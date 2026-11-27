@@ -20,6 +20,7 @@ void rr_meta_free(rr_meta_t *m)
 	rr_free(m->prepared);
 	rr_free(m->decided);
 	rr_free(m->cursors);
+	rr_free(m->local_cursors);
 	rr_meta_init(m, m->group_id);
 }
 
@@ -32,7 +33,8 @@ static int cursor_cmp(const rr_meta_cursor_t *a, const rr_meta_cursor_t *b)
 	return strcmp(a->name, b->name);
 }
 
-rr_status_t rr_meta_set_cursors(rr_meta_t *m, const rr_meta_cursor_t *rows, size_t count)
+/* Check and copy rows. *out gets the copy, NULL for no rows. */
+static rr_status_t copy_cursors(const rr_meta_cursor_t *rows, size_t count, rr_meta_cursor_t **out)
 {
 	if (count > RR_META_CURSORS_MAX || (count > 0 && rows == NULL)) {
 		return RR_ERR_INVALID;
@@ -57,9 +59,37 @@ rr_status_t rr_meta_set_cursors(rr_meta_t *m, const rr_meta_cursor_t *rows, size
 		memcpy(copy, rows, count * sizeof(*copy));
 	}
 
+	*out = copy;
+	return RR_OK;
+}
+
+rr_status_t rr_meta_set_cursors(rr_meta_t *m, const rr_meta_cursor_t *rows, size_t count)
+{
+	rr_meta_cursor_t *copy = NULL;
+	rr_status_t st = copy_cursors(rows, count, &copy);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
 	rr_free(m->cursors);
 	m->cursors = copy;
 	m->cursor_count = count;
+	return RR_OK;
+}
+
+rr_status_t rr_meta_set_local_cursors(rr_meta_t *m, const rr_meta_cursor_t *rows, size_t count)
+{
+	rr_meta_cursor_t *copy = NULL;
+	rr_status_t st = copy_cursors(rows, count, &copy);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	rr_free(m->local_cursors);
+	m->local_cursors = copy;
+	m->local_cursor_count = count;
 	return RR_OK;
 }
 

@@ -149,6 +149,11 @@ rr_status_t rr_apply_topic_next_seq(const rr_apply_t *a, uint32_t topic_id, uint
 	return RR_OK;
 }
 
+uint64_t rr_apply_visible_epoch(const rr_apply_t *a)
+{
+	return a->visible_epoch;
+}
+
 const _Atomic uint64_t *rr_apply_topic_visible(const rr_apply_t *a, uint32_t topic_id)
 {
 	size_t i = rr_apply_find_topic(a, topic_id);

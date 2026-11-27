@@ -8,8 +8,8 @@
 
 #define RR_META_MAGIC 0x4D4D5252u /* "RRMM" in file order */
 /* 2 adds the members, 3 the config of each topic, 4 the ACL table, 5 the prepared and decided
- * tables, 6 the cursor table. Older files still load */
-#define RR_META_VERSION 6u
+ * tables, 6 the cursor table, 7 the local cursors. Older files still load */
+#define RR_META_VERSION 7u
 #define RR_META_NAME "meta.rrm"
 #define RR_META_TMP_NAME "meta.rrm.tmp"
 
@@ -32,8 +32,9 @@
  * index (8), decided time (8), outcome (1).
  */
 /*
- * Version 6, after the decided table: cursor count (4), then each row: topic id (4), generation (4),
- * value (8), name length (1), reserved (3), then the name bytes.
+ * Version 6, after the decided table: cursor count (4), then each row: topic id (4), generation
+ * (4), value (8), name length (1), reserved (3), then the name bytes. Version 7 adds a second table
+ * of the same layout after it: the local cursors.
  */
 #define RR_META_CURSOR_BYTES 20u
 #define RR_META_PREPARED_BYTES 44u

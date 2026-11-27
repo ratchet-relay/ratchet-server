@@ -4,6 +4,7 @@ add_library(rr_net STATIC
 	client_serve.c
 	client_slots.c
 	client_txn_frame.c
+	client_wake.c
 	conn_handshake.c
 	conn_io.c
 	frame.c

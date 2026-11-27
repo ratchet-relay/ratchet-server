@@ -116,6 +116,9 @@ static int test_example_file(void)
 	CHECK(cfg.global.prepared_txn_max_count == 10000 &&
 	      cfg.global.prepared_txn_max_bytes == (1ull << 30));
 	CHECK(cfg.global.ack_flush_interval_ms == 200);
+	CHECK(cfg.global.window_messages == 1000 && cfg.global.batch_messages == 100 &&
+	      cfg.global.batch_max_messages == 4096);
+	CHECK(cfg.global.batch_bytes == (1u << 20) && cfg.global.batch_max_bytes == (8u << 20));
 	CHECK(cfg.global.txlog_file_bytes == (256ull << 20));
 	CHECK(cfg.global.checkpoint_interval_ms == 30000 &&
 	      cfg.global.txlog_retain_bytes == (1ull << 30));
@@ -404,7 +407,17 @@ static int test_validate_topic_defaults(void)
 	                     "[transactions]\nprepared_txn_max_bytes = 8MB\n",
 	                     "[transactions]\nprepared_txn_max_bytes = 2TB\n",
 	                     "[consume]\nack_flush_interval = 9ms\n",
-	                     "[consume]\nack_flush_interval = 61s\n"};
+	                     "[consume]\nack_flush_interval = 61s\n",
+	                     "[consume]\nwindow_messages = 0\n",
+	                     "[consume]\nwindow_messages = 1000001\n",
+	                     "[consume]\nbatch_messages = 0\n",
+	                     "[consume]\nbatch_messages = 4097\n",
+	                     "[consume]\nbatch_max_messages = 0\n",
+	                     "[consume]\nbatch_max_messages = 4097\n",
+	                     "[consume]\nbatch_messages = 50\nbatch_max_messages = 49\n",
+	                     "[consume]\nbatch_bytes = 1KB\n",
+	                     "[consume]\nbatch_max_bytes = 9MB\n",
+	                     "[consume]\nbatch_bytes = 2MB\nbatch_max_bytes = 1MB\n"};
 
 	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
 		snprintf(text, sizeof(text), "%s%s", base, bad[i]);
@@ -444,6 +457,26 @@ static int test_validate_topic_defaults(void)
 	CHECK(load(text, "/d") == RR_OK &&
 	      rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
 	CHECK(strstr(err, "ack_flush_interval = 5 ms") != NULL);
+
+	snprintf(text, sizeof(text),
+	         "%s[consume]\nwindow_messages = 5\nbatch_messages = 2\nbatch_max_messages = 8\n"
+	         "batch_bytes = 64KB\nbatch_max_bytes = 2MB\n",
+	         base);
+	CHECK(load(text, "/d") == RR_OK && rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+	CHECK(cfg.global.window_messages == 5 && cfg.global.batch_messages == 2 &&
+	      cfg.global.batch_max_messages == 8);
+	CHECK(cfg.global.batch_bytes == (64u << 10) && cfg.global.batch_max_bytes == (2u << 20));
+
+	snprintf(text, sizeof(text), "%s[consume]\nwindow_messages = 0\n", base);
+	CHECK(load(text, "/d") == RR_OK &&
+	      rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+	CHECK(strstr(err, "window_messages = 0") != NULL);
+
+	snprintf(text, sizeof(text), "%s[consume]\nbatch_bytes = 2MB\nbatch_max_bytes = 1MB\n", base);
+	CHECK(load(text, "/d") == RR_OK &&
+	      rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+	CHECK(strstr(err, "batch_bytes = 2097152") != NULL &&
+	      strstr(err, "batch_max_bytes = 1048576") != NULL);
 
 	snprintf(text, sizeof(text), "%s[topic_defaults]\npartitions = 64\n", base);
 	CHECK(load(text, "/d") == RR_OK && rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);

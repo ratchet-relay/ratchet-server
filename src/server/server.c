@@ -170,6 +170,7 @@ void rr_server_destroy(rr_server_t *srv)
 	}
 
 	rr_server_capture_members(srv);
+	rr_srvcur_capture(srv);
 	rr_server_clients_close(srv);
 	rr_net_peers_stop(srv->net);
 	rr_server_clients_destroy(srv);

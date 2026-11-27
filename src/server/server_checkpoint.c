@@ -10,9 +10,14 @@ rr_status_t rr_server_save_checkpoint(struct rr_server *srv)
 	rr_status_t st = rr_apply_checkpoint(srv->replay.apply, &srv->replay.meta);
 
 	rr_server_capture_members(srv);
+	rr_srvcur_capture(srv);
 
 	if (st == RR_OK) {
 		st = rr_meta_save(srv->group_dir, &srv->replay.meta);
+	}
+
+	if (st == RR_OK) {
+		srv->cur_dirty = false;
 	}
 
 	if (st != RR_OK) {
@@ -110,7 +115,8 @@ rr_status_t rr_server_checkpoint_tick(struct rr_server *srv)
 
 	srv->last_checkpoint_us = now;
 
-	if (rr_consensus_applied_index(srv->consensus) != srv->replay.meta.applied_index &&
+	if ((rr_consensus_applied_index(srv->consensus) != srv->replay.meta.applied_index ||
+	     srv->cur_dirty) &&
 	    rr_server_save_checkpoint(srv) != RR_OK) {
 		return RR_OK;
 	}

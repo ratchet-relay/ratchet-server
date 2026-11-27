@@ -8,6 +8,49 @@
 #include "storage/metafile.h"
 #include "storage_metafile_internal.h"
 
+/* Add the bytes of a count and its rows to *total. */
+static rr_status_t cursors_size(const rr_meta_cursor_t *rows, size_t count, uint64_t *total)
+{
+	if (count > RR_META_CURSORS_MAX || (count > 0 && rows == NULL)) {
+		return RR_ERR_INVALID;
+	}
+
+	*total += 4u;
+
+	for (size_t i = 0; i < count; i++) {
+		size_t nlen = strnlen(rows[i].name, RR_TOPIC_NAME_MAX);
+
+		if (rows[i].topic_id == 0 || nlen == 0 || nlen >= RR_TOPIC_NAME_MAX) {
+			return RR_ERR_INVALID;
+		}
+
+		*total += RR_META_CURSOR_BYTES + nlen;
+	}
+
+	return RR_OK;
+}
+
+static uint8_t *encode_cursors(const rr_meta_cursor_t *rows, size_t count, uint8_t *p)
+{
+	rr_put_le32(p, (uint32_t) count);
+	p += 4;
+
+	for (size_t i = 0; i < count; i++) {
+		size_t nlen = strlen(rows[i].name);
+
+		rr_put_le32(p, rows[i].topic_id);
+		rr_put_le32(p + 4, rows[i].generation);
+		rr_put_le64(p + 8, rows[i].value);
+		p[16] = (uint8_t) nlen;
+		p[17] = 0;
+		rr_put_le16(p + 18, 0);
+		memcpy(p + RR_META_CURSOR_BYTES, rows[i].name, nlen);
+		p += RR_META_CURSOR_BYTES + nlen;
+	}
+
+	return p;
+}
+
 static rr_status_t encoded_size(const rr_meta_t *m, size_t *out)
 {
 	uint64_t total = RR_META_FIXED_BYTES + RR_META_CRC_BYTES + 4u;
@@ -77,21 +120,14 @@ static rr_status_t encoded_size(const rr_meta_t *m, size_t *out)
 		total += m->prepared[i].principal_len;
 	}
 
-	if (m->cursor_count > RR_META_CURSORS_MAX || (m->cursor_count > 0 && m->cursors == NULL)) {
+	uint64_t cursor_bytes = 0;
+
+	if (cursors_size(m->cursors, m->cursor_count, &cursor_bytes) != RR_OK ||
+	    cursors_size(m->local_cursors, m->local_cursor_count, &cursor_bytes) != RR_OK) {
 		return RR_ERR_INVALID;
 	}
 
-	total += 4u;
-
-	for (size_t i = 0; i < m->cursor_count; i++) {
-		size_t nlen = strnlen(m->cursors[i].name, RR_TOPIC_NAME_MAX);
-
-		if (m->cursors[i].topic_id == 0 || nlen == 0 || nlen >= RR_TOPIC_NAME_MAX) {
-			return RR_ERR_INVALID;
-		}
-
-		total += RR_META_CURSOR_BYTES + nlen;
-	}
+	total += cursor_bytes;
 
 	if (total > RR_META_MAX_BYTES) {
 		return RR_ERR_INVALID;
@@ -201,22 +237,8 @@ static void encode(const rr_meta_t *m, uint8_t *buf, size_t size)
 		p += RR_META_DECIDED_BYTES;
 	}
 
-	rr_put_le32(p, (uint32_t) m->cursor_count);
-	p += 4;
-
-	for (size_t i = 0; i < m->cursor_count; i++) {
-		const rr_meta_cursor_t *c = &m->cursors[i];
-		size_t nlen = strlen(c->name);
-
-		rr_put_le32(p, c->topic_id);
-		rr_put_le32(p + 4, c->generation);
-		rr_put_le64(p + 8, c->value);
-		p[16] = (uint8_t) nlen;
-		p[17] = 0;
-		rr_put_le16(p + 18, 0);
-		memcpy(p + RR_META_CURSOR_BYTES, c->name, nlen);
-		p += RR_META_CURSOR_BYTES + nlen;
-	}
+	p = encode_cursors(m->cursors, m->cursor_count, p);
+	p = encode_cursors(m->local_cursors, m->local_cursor_count, p);
 
 	rr_put_le32(p, rr_crc32c(buf, size - RR_META_CRC_BYTES));
 }

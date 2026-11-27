@@ -109,7 +109,91 @@ rr_status_t rr_server_cursor_ack(rr_server_t *srv, uint32_t topic_id, const char
 		return RR_ERR_CONFLICT;
 	}
 
-	return rr_cursor_table_update(srv->cur_local, topic_id, name, generation, value);
+	st = rr_cursor_table_update(srv->cur_local, topic_id, name, generation, value);
+
+	if (st == RR_OK) {
+		srv->cur_dirty = true;
+	}
+
+	return st;
+}
+
+void rr_srvcur_capture(struct rr_server *srv)
+{
+	rr_meta_cursor_t *rows = NULL;
+	size_t n = 0;
+
+	if (srv->cur_local == NULL) {
+		return;
+	}
+
+	size_t count = rr_cursor_table_count(srv->cur_local);
+
+	if (count > 0) {
+		rows = rr_alloc(RR_MEM_DELIVERY, count * sizeof(*rows));
+
+		if (rows == NULL) {
+			RR_LOG_WARN("cannot save the local cursors: out of memory");
+			return;
+		}
+	}
+
+	for (size_t i = 0; i < count; i++) {
+		const rr_cursor_t *c = rr_cursor_table_row(srv->cur_local, i);
+
+		if (!beats_replicated(srv, c)) {
+			continue;
+		}
+
+		rows[n].topic_id = c->topic_id;
+		rows[n].generation = c->generation;
+		rows[n].value = c->value;
+		memcpy(rows[n].name, c->name, sizeof(rows[n].name));
+		n++;
+	}
+
+	rr_status_t st = rr_meta_set_local_cursors(&srv->replay.meta, rows, n);
+
+	if (st != RR_OK) {
+		RR_LOG_WARN("cannot save the local cursors, status %d", (int) st);
+	}
+
+	rr_free(rows);
+}
+
+void rr_srvcur_load(struct rr_server *srv)
+{
+	const rr_meta_t *m = &srv->replay.meta;
+	size_t n = m->local_cursor_count;
+	rr_cursor_t *rows = NULL;
+
+	if (n == 0) {
+		return;
+	}
+
+	rows = rr_alloc(RR_MEM_DELIVERY, n * sizeof(*rows));
+
+	if (rows == NULL) {
+		RR_LOG_WARN("cannot load the local cursors: out of memory");
+		return;
+	}
+
+	for (size_t i = 0; i < n; i++) {
+		memset(&rows[i], 0, sizeof(rows[i]));
+		rows[i].topic_id = m->local_cursors[i].topic_id;
+		rows[i].generation = m->local_cursors[i].generation;
+		rows[i].value = m->local_cursors[i].value;
+		memcpy(rows[i].name, m->local_cursors[i].name, sizeof(rows[i].name));
+	}
+
+	rr_status_t st = rr_cursor_table_load(srv->cur_local, rows, n);
+
+	if (st != RR_OK) {
+		RR_LOG_WARN("cannot load the local cursors, status %d: consumers may see redeliveries",
+		            (int) st);
+	}
+
+	rr_free(rows);
 }
 
 typedef rr_status_t (*emit_fn)(struct rr_server *srv, const uint8_t *buf, size_t len);

@@ -229,6 +229,30 @@ static rr_status_t validate_global(const rr_global_config_t *g, char *err, size_
 		            (unsigned long long) g->ack_flush_interval_ms);
 	}
 
+	if (g->window_messages < 1 || g->window_messages > 1000000u) {
+		return fail(err, err_len,
+		            "window_messages must be between 1 and 1000000 (window_messages = %u)",
+		            (unsigned) g->window_messages);
+	}
+
+	if (g->batch_max_messages < 1 || g->batch_max_messages > RR_CONFIG_BATCH_MESSAGES_MAX ||
+	    g->batch_messages < 1 || g->batch_messages > g->batch_max_messages) {
+		return fail(err, err_len,
+		            "batch_max_messages must be between 1 and %u and batch_messages between 1 and "
+		            "batch_max_messages (batch_messages = %u, batch_max_messages = %u)",
+		            (unsigned) RR_CONFIG_BATCH_MESSAGES_MAX, (unsigned) g->batch_messages,
+		            (unsigned) g->batch_max_messages);
+	}
+
+	if (g->batch_max_bytes < 4096u || g->batch_max_bytes > RR_MESSAGE_HARD_MAX_BYTES ||
+	    g->batch_bytes < 4096u || g->batch_bytes > g->batch_max_bytes) {
+		return fail(
+		    err, err_len,
+		    "batch_max_bytes must be between 4 KB and 8 MB and batch_bytes between 4 KB and "
+		    "batch_max_bytes (batch_bytes = %u, batch_max_bytes = %u)",
+		    (unsigned) g->batch_bytes, (unsigned) g->batch_max_bytes);
+	}
+
 	if (g->encryption_enabled && g->kek_path[0] == '\0') {
 		return fail(err, err_len,
 		            "encryption requires kek_path (encryption = true, kek_path = '%s')",

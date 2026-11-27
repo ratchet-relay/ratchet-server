@@ -33,9 +33,6 @@
 /* Most subscriptions open on one node. A guess until the benchmark. */
 #define RR_SERVER_SUBS_MAX 4096u
 
-/* Unacked messages that a subscription may have in flight. A guess until the benchmark. */
-#define RR_SERVER_WINDOW_MESSAGES 1000u
-
 /* One open subscription of a client connection. The Raft thread owns the list (server_sub.c). */
 typedef struct rr_sub {
 	struct rr_sub *next; /* oldest first: the oldest standby takes over */
@@ -68,6 +65,7 @@ struct rr_server {
 	uint64_t cur_flush_us;     /* monotonic time of the last flush, 0 until the first */
 	uint64_t cursor_index;     /* log index of the last CURSOR entry proposed here, 0 for none */
 	int32_t cur_target;        /* the node that the batch being built goes to */
+	bool cur_dirty;            /* an ack changed cur_local since the last checkpoint save */
 	rr_flusher_t *flusher;
 	rr_consensus_t *consensus;
 	rr_net_peers_t *net; /* NULL for a single voting node. Started after consensus */
@@ -91,6 +89,8 @@ struct rr_server {
 	bool sub_mu_ready;
 	size_t sub_count;
 	uint32_t sub_next_id;
+	uint64_t feed_epoch; /* visible epoch at the last wake of the client threads */
+	bool feed_wake;      /* a window opened or a subscription started since the last wake */
 
 	/* Open client transactions, keyed by session. The Raft thread owns them (server_txn.c). */
 	struct txn_session *txn_sessions[RR_SERVER_TXN_BUCKETS];
@@ -205,11 +205,26 @@ rr_status_t rr_srvsub_init(struct rr_server *srv);
 /* Free it. Call after the network has stopped. Safe after a failed init. */
 void rr_srvsub_destroy(struct rr_server *srv);
 
+/*
+ * Raft thread, every tick: end the wait of the client threads that have feeds when the apply step
+ * has published new messages, an ack has opened a window, or a subscription has started.
+ */
+void rr_srvsub_wake(struct rr_server *srv);
+
 /* Make the cursor tables and the buffer. Call before the network starts. */
 rr_status_t rr_srvcur_init(struct rr_server *srv);
 
 /* Free them. Call after the network has stopped. Safe after a failed init. */
 void rr_srvcur_destroy(struct rr_server *srv);
+
+/*
+ * Copy the local cursors that are ahead of the applied table into the state that the checkpoint
+ * saves. Raft thread. Does nothing after rr_srvcur_destroy.
+ */
+void rr_srvcur_capture(struct rr_server *srv);
+
+/* Fill the local cursors from the saved state. Call once after rr_server_recover. */
+void rr_srvcur_load(struct rr_server *srv);
 
 /*
  * Raft thread, every tick: every ack_flush_interval, a leader proposes one CURSOR entry for the

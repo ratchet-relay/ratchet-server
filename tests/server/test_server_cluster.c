@@ -706,6 +706,44 @@ static int test_cursors(void)
 	return 0;
 }
 
+/* An ack that no leader has seen survives a restart of the node that took it. */
+static int test_local_cursor_restart(void)
+{
+	int leader = -1;
+	uint64_t last = 0;
+	uint32_t g = 0;
+	uint64_t v = 0;
+
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(create_topic(leader, "orders", &last) == 0);
+
+	for (uint8_t k = 1; k <= 5; k++) {
+		CHECK(commit_msg(leader, 1, k, k, &last) == 0);
+	}
+
+	CHECK(wait_applied(last, 15000) == 0);
+
+	int f1 = (leader + 1) % NODES;
+	int f2 = (leader + 2) % NODES;
+
+	/* No tick between the ack and the loss of the other nodes: the flush never leaves f1. */
+	CHECK(rr_server_cursor_ack(srv[f1], 1, "billing", 0, 3) == RR_OK);
+	rr_server_destroy(srv[leader]);
+	srv[leader] = NULL;
+	rr_server_destroy(srv[f2]);
+	srv[f2] = NULL;
+	rr_server_destroy(srv[f1]);
+	srv[f1] = NULL;
+
+	CHECK(rr_server_create(&cfgs[f1], &srv[f1]) == RR_OK);
+	rr_server_cursor_get(srv[f1], 1, "billing", 1, &g, &v);
+	CHECK(g == 0 && v == 0);
+	rr_server_cursor_get(srv[f1], 1, "billing", 0, &g, &v);
+	CHECK(g == 0 && v == 3);
+	return 0;
+}
+
 int main(void)
 {
 	rrt_ca_t ca;
@@ -756,6 +794,16 @@ int main(void)
 
 			clean_nodes();
 			rc = test_cursors();
+		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_local_cursor_restart();
 		}
 
 		rrt_ca_free(&ca);

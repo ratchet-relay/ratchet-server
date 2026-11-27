@@ -37,8 +37,11 @@ rr_net_clients_t *rr_net_clients_create(const rr_net_client_hooks_t *hooks,
 	cl->stopping = stopping;
 	cl->next_session = base | 1u;
 	cl->slots = rr_zalloc(RR_MEM_NET, cl->cap, sizeof(*cl->slots));
+	cl->wakes = rr_zalloc(RR_MEM_NET, cl->cap, sizeof(*cl->wakes));
 
-	if (cl->slots == NULL) {
+	if (cl->slots == NULL || cl->wakes == NULL || rr_mutex_init(&cl->wake_mu) != RR_OK) {
+		rr_free(cl->slots);
+		rr_free(cl->wakes);
 		rr_free(cl);
 		return NULL;
 	}
@@ -141,6 +144,8 @@ void rr_net_clients_destroy(rr_net_clients_t *cl)
 		}
 	}
 
+	rr_mutex_destroy(&cl->wake_mu);
+	rr_free(cl->wakes);
 	rr_free(cl->slots);
 	rr_free(cl);
 }

@@ -173,6 +173,7 @@ rr_status_t rr_apply_messages(rr_apply_t *a, const uint8_t *payload, size_t len,
 			apply_topic_t *t = &a->topics[a->slots[i].topic_idx];
 
 			atomic_store_explicit(t->visible, t->next_seq, memory_order_release);
+			a->visible_epoch++;
 		}
 	}
 

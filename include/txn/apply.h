@@ -235,6 +235,12 @@ rr_status_t rr_apply_topic_next_seq(const rr_apply_t *a, uint32_t topic_id, uint
  */
 const _Atomic uint64_t *rr_apply_topic_visible(const rr_apply_t *a, uint32_t topic_id);
 
+/*
+ * How many times the apply step has published a visible sequence since it was created. It changes
+ * when a reader has new messages. Only the thread that applies entries may call this.
+ */
+uint64_t rr_apply_visible_epoch(const rr_apply_t *a);
+
 /* RR_OK and a copy of the TOPIC_CREATE config. RR_ERR_NOT_FOUND for an unknown topic or no config.
  */
 rr_status_t rr_apply_topic_def(const rr_apply_t *a, uint32_t topic_id, rr_topic_def_t *out);

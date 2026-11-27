@@ -51,6 +51,7 @@ rr_status_t rr_server_recover(struct rr_server *srv)
 		             srv->cfg.global.txlog_dir);
 	} else {
 		rr_server_prepared_setup(srv);
+		rr_srvcur_load(srv);
 	}
 
 	return st;
