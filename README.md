@@ -1,8 +1,8 @@
-# Ratchet Relay
+# Ratchet Relay Server
 
-## What is Ratchet Relay?
+## What is Ratchet Relay Server?
 
-Ratchet Relay is a transactional event broker written in C11. It gives you the guarantees of a
+Ratchet Relay Server is a transactional event broker written in C11. It gives you the guarantees of a
 database transaction log in a message broker. A producer publishes a group of messages in one
 transaction. Consumers see it all or not at all, in commit order.
 
