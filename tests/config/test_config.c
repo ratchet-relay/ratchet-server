@@ -123,6 +123,7 @@ static int test_example_file(void)
 	CHECK(strcmp(cfg.global.peer_id_prefix, "spiffe://example.org/rr/node/") == 0);
 	CHECK(cfg.global.peer_queue_bytes == (64ull << 20));
 	CHECK(cfg.global.client_listener && cfg.global.max_connections == 256);
+	CHECK(cfg.global.client_keepalive_ms == 30000);
 	CHECK(cfg.global.admin_principal[0] == '\0');
 	CHECK(strcmp(cfg.global.peer_tls_ca_path, RR_EXAMPLE_ETC "/tls/nodes-ca.pem") == 0);
 
@@ -608,12 +609,21 @@ static int test_client_settings(void)
 	CHECK(cfg.global.client_listener && cfg.global.max_connections == 4096);
 	CHECK(strcmp(cfg.global.admin_principal, "spiffe://example.org/rr/admin") == 0);
 
-	const char *bad[] = {"[server]\nmax_connections = 0\n", "[server]\nmax_connections = 4097\n",
+	snprintf(text, sizeof(text), "%s[server]\nclient_keepalive_ms = 0\n", base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK &&
+	      cfg.global.client_keepalive_ms == 0);
+
+	const char *bad[] = {"[server]\nmax_connections = 0\n",
+	                     "[server]\nmax_connections = 4097\n",
+	                     "[server]\nclient_keepalive_ms = 999\n",
+	                     "[server]\nclient_keepalive_ms = 3600001\n",
 	                     "[bootstrap]\nadmin_principal = admin\n",
 	                     "[bootstrap]\nadmin_principal = spiffe://\n",
 	                     "[bootstrap]\nadmin_principal = spiffe://a b\n"};
-	const char *named[] = {"max_connections = ", "max_connections = ", "admin_principal = ",
-	                       "admin_principal = ", "admin_principal = "};
+	const char *named[] = {"max_connections = ",     "max_connections = ", "client_keepalive_ms = ",
+	                       "client_keepalive_ms = ", "admin_principal = ", "admin_principal = ",
+	                       "admin_principal = "};
 
 	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
 		snprintf(text, sizeof(text), "%s%s", base, bad[i]);

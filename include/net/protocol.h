@@ -85,6 +85,11 @@
  * generation is dropped. SEEK:            request id (4), subscription id (4), kind (1), reserved
  * (3), value (8): a sequence for SEQUENCE, a commit time in microseconds for TIME, else ignored
  *   SEEK_OK:         request id (4), generation (4), cursor (8)
+ *   PING:            token (8). Either side sends it at any time, also between the frames of a
+ *                    subscription. The receiver answers PONG at once with the same token.
+ *   PONG:            token (8). A node that sends no PING counts any frame as a sign of life. With
+ *                    [server] client_keepalive_ms above 0 the node sends a PING to a connection
+ *                    that was silent for that long, and closes it after three times that long.
  * One open transaction per connection. A PUBLISH in mode ALONE is its own transaction and has one
  * message. A PUBLISH in mode IN_TXN needs a BEGIN and always gets a reply. Ack mode NONE has no
  * reply. PREPARE makes the open transaction durable and ends it: the reply names the prepared
@@ -137,6 +142,7 @@
 #define RR_NET_ACK_BYTES 20u
 #define RR_NET_SEEK_BYTES 20u
 #define RR_NET_SEEK_OK_BYTES 16u
+#define RR_NET_PING_BYTES 8u
 
 /* Most entries in one BATCH frame. */
 #define RR_NET_BATCH_COUNT_MAX 4096u
@@ -216,7 +222,9 @@ typedef enum rr_net_frame_type {
 	RR_NET_FRAME_BATCH = 40,           /* pushed: a run of messages */
 	RR_NET_FRAME_ACK = 41,             /* cumulative ack, no reply */
 	RR_NET_FRAME_SEEK = 42,            /* move the cursor */
-	RR_NET_FRAME_SEEK_OK = 43          /* the cursor moved */
+	RR_NET_FRAME_SEEK_OK = 43,         /* the cursor moved */
+	RR_NET_FRAME_PING = 44,            /* either side: are you there? The token comes back */
+	RR_NET_FRAME_PONG = 45             /* the answer to a PING */
 } rr_net_frame_type_t;
 
 /* Codes of an ERROR frame. Codes marked retry may succeed when the client tries again. */

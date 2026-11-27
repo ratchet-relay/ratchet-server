@@ -38,6 +38,7 @@ static const rr_config_key_t keys[] = {
     G("server", "peer_tls_ca", RR_CFG_STR, peer_tls_ca_path),
     G("server", "client_listener", RR_CFG_BOOL, client_listener),
     G("server", "max_connections", RR_CFG_U32, max_connections),
+    G("server", "client_keepalive_ms", RR_CFG_U32, client_keepalive_ms),
     G("bootstrap", "admin_principal", RR_CFG_STR, admin_principal),
     G("resources", "network_threads", RR_CFG_U32, network_threads),
     G("resources", "writer_threads", RR_CFG_U32, writer_threads),

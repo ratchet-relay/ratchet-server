@@ -52,7 +52,11 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 		return st;
 	}
 
-	st = rr_srvcur_init(srv);
+	st = rr_srvsub_init(srv);
+
+	if (st == RR_OK) {
+		st = rr_srvcur_init(srv);
+	}
 
 	if (st != RR_OK) {
 		rr_server_destroy(srv);
@@ -170,6 +174,7 @@ void rr_server_destroy(rr_server_t *srv)
 	rr_net_peers_stop(srv->net);
 	rr_server_clients_destroy(srv);
 	rr_srvcur_destroy(srv);
+	rr_srvsub_destroy(srv);
 
 	if (srv->flusher != NULL) {
 		rr_flusher_stop(srv->flusher);

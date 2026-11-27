@@ -7,8 +7,9 @@
 
 /*
  * Commit times that always go up: two entries never share a time, so the time names the entry.
- * A consumer finds the end of a transaction in a topic by a change of the time. The thread that proposes log entries owns the stamp and takes
- * the time before it encodes the payload, so the time is inside the bytes that replicate.
+ * A consumer finds the end of a transaction in a topic by a change of the time. The thread that
+ * proposes log entries owns the stamp and takes the time before it encodes the payload, so the time
+ * is inside the bytes that replicate.
  */
 typedef struct rr_txn_stamp {
 	uint64_t last_us;

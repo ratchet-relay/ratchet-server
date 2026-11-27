@@ -51,6 +51,14 @@ static rr_status_t validate_global(const rr_global_config_t *g, char *err, size_
 		            (unsigned) g->listen_port);
 	}
 
+	if (g->client_keepalive_ms != 0 &&
+	    (g->client_keepalive_ms < 1000 || g->client_keepalive_ms > 3600u * 1000u)) {
+		return fail(err, err_len,
+		            "client_keepalive_ms must be 0 or between 1000 and 3600000 "
+		            "(client_keepalive_ms = %u)",
+		            (unsigned) g->client_keepalive_ms);
+	}
+
 	if (g->max_connections == 0 || g->max_connections > RR_CONNECTIONS_MAX) {
 		return fail(err, err_len, "max_connections must be between 1 and %u (max_connections = %u)",
 		            (unsigned) RR_CONNECTIONS_MAX, (unsigned) g->max_connections);

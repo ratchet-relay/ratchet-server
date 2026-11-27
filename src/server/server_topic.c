@@ -30,14 +30,21 @@ static rr_status_t keep_segment(struct rr_server *srv, rr_segment_t *seg)
 	return RR_OK;
 }
 
+rr_status_t rr_server_segment_path(const struct rr_server *srv, const char *topic, uint32_t part,
+                                   char *out, size_t cap)
+{
+	int n = snprintf(out, cap, "%s/%s/p%05u-%020llu.rrs", srv->cfg.global.data_dir, topic,
+	                 (unsigned) part, 0ull);
+
+	return n < 0 || (size_t) n >= cap ? RR_ERR_INVALID : RR_OK;
+}
+
 static rr_status_t open_partition(struct rr_server *srv, const rr_topic_def_t *def, uint32_t part,
-                                  const char *dir, const uint8_t *kek, rr_segment_t **out,
-                                  bool *created)
+                                  const uint8_t *kek, rr_segment_t **out, bool *created)
 {
 	char path[TOPIC_PATH_MAX];
-	int n = snprintf(path, sizeof(path), "%s/p%05u-%020llu.rrs", dir, (unsigned) part, 0ull);
 
-	if (n < 0 || (size_t) n >= sizeof(path)) {
+	if (rr_server_segment_path(srv, def->name, part, path, sizeof(path)) != RR_OK) {
 		return RR_ERR_INVALID;
 	}
 
@@ -95,7 +102,7 @@ rr_status_t rr_server_open_topic(void *ctx, const rr_topic_def_t *def, rr_segmen
 	bool created = false;
 
 	for (uint32_t p = 0; p < def->partition_count && st == RR_OK; p++) {
-		st = open_partition(srv, def, p, dir, kek, &segments[p], &created);
+		st = open_partition(srv, def, p, kek, &segments[p], &created);
 	}
 
 	/* A new file must survive a crash, because the checkpoint can already name the topic. */

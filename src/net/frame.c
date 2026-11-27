@@ -40,7 +40,7 @@ rr_status_t rr_net_frame_header_decode(const uint8_t *hdr, rr_net_frame_header_t
 		return RR_ERR_CORRUPT;
 	}
 
-	bool client = hdr[1] >= RR_NET_FRAME_CLIENT_HELLO && hdr[1] <= RR_NET_FRAME_SEEK_OK;
+	bool client = hdr[1] >= RR_NET_FRAME_CLIENT_HELLO && hdr[1] <= RR_NET_FRAME_PONG;
 
 	if (!client && hdr[1] != RR_NET_FRAME_HELLO && hdr[1] != RR_NET_FRAME_CONSENSUS &&
 	    hdr[1] != RR_NET_FRAME_FRAGMENT && hdr[1] != RR_NET_FRAME_CURSOR_UPDATE) {

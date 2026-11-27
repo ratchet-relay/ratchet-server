@@ -33,6 +33,9 @@ typedef struct client_req {
 	uint8_t wait_kind;            /* RR_SRVCL_WAIT_* */
 	uint64_t txn_index;           /* the PREPARE index, for a PREPARE or a decision */
 	uint64_t pending_bytes;       /* payload bytes of a PREPARE that is not applied yet */
+	uint32_t seek_sub;            /* a SEEK that waits: the subscription id, */
+	uint32_t seek_gen;            /* the generation that its SET will make, */
+	uint64_t seek_value;          /* and the cursor value that it sets */
 } client_req_t;
 
 /* What a request in the wait list waits for. */
@@ -42,6 +45,12 @@ typedef struct client_req {
 
 /* The type of the request that tells the server a session has ended. It has no reply. */
 #define RR_SRVCL_CLOSE 0u
+
+/* A request that waits for its log entry is answered BUSY when it is not done by then. */
+#define CLIENT_PENDING_US (10ull * 1000000ull)
+
+/* Raft thread. One request waits in cl_pending: when it is taken, answer this one BUSY. */
+bool rr_srvcl_pending_busy(struct rr_server *srv, client_req_t *req);
 
 /* The request id at the start of a body, or 0 for a short body. */
 uint32_t rr_srvcl_request_id(const uint8_t *body, size_t len);
@@ -87,6 +96,29 @@ void rr_srvprepared_tick(struct rr_server *srv);
  * than RESUME, or EARLIEST on a cursor at 0, needs SEEK and is refused until that is built.
  */
 void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req);
+
+/* Raft thread: ACK. Checks the subscription, the generation and the right, then records the cursor.
+ */
+void rr_srvsub_ack(struct rr_server *srv, client_req_t *req);
+
+/*
+ * Raft thread: SEEK. Needs consume on the topic. Turns the kind into a cursor value, then asks for
+ * a SET entry (the leader proposes it, another node sends it to the leader). The request waits in
+ * cl_pending until this node has applied the SET, then SEEK_OK goes back and the delivery starts
+ * again from the new cursor. TIME is turned into a sequence before the request gets here
+ * (rr_srvsub_hold and rr_delivery_find_time).
+ */
+void rr_srvsub_seek(struct rr_server *srv, client_req_t *req);
+
+/* Raft thread: answer the waiting SEEK when its SET is applied or it is late. True when answered.
+ */
+bool rr_srvsub_seek_answer(struct rr_server *srv, client_req_t *req);
+
+/*
+ * Client thread: a reference to the delivery of a subscription of a session, or NULL. The caller
+ * releases it with rr_delivery_release.
+ */
+rr_delivery_t *rr_srvsub_hold(struct rr_server *srv, uint64_t session_id, uint32_t sub_id);
 
 /* Raft thread: drop the subscriptions of a session. A standby takes over a stream that it frees. */
 void rr_srvsub_close_session(struct rr_server *srv, uint64_t session_id);

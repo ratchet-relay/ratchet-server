@@ -556,12 +556,12 @@ static int test_client_frames(void)
 	CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_ERR_CORRUPT);
 	rr_put_le32(hdr + 4, 0);
 
-	for (uint8_t type = RR_NET_FRAME_CLIENT_HELLO; type <= RR_NET_FRAME_SEEK_OK; type++) {
+	for (uint8_t type = RR_NET_FRAME_CLIENT_HELLO; type <= RR_NET_FRAME_PONG; type++) {
 		hdr[1] = type;
 		CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_OK && fh.type == type);
 	}
 
-	hdr[1] = RR_NET_FRAME_SEEK_OK + 1;
+	hdr[1] = RR_NET_FRAME_PONG + 1;
 	CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_ERR_CORRUPT);
 
 	rr_net_acl_change_t ac = {6, 77, RR_NET_ACL_PUBLISH | RR_NET_ACL_ADMIN, "spiffe://org/a/*",

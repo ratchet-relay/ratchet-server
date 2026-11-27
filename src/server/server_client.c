@@ -12,9 +12,6 @@
 
 _Static_assert(RR_NET_PRINCIPAL_MAX == RR_PRINCIPAL_MAX, "one principal size on both sides");
 
-/* A topic create that is not applied by then is answered BUSY: the outcome is unknown. */
-#define CLIENT_PENDING_US (10ull * 1000000ull)
-
 uint32_t rr_srvcl_request_id(const uint8_t *body, size_t len)
 {
 	return len >= 4 ? rr_get_le32(body) : 0;
@@ -122,7 +119,7 @@ static uint8_t encryption_of(uint8_t wire)
 }
 
 /* Raft thread. One request that waits for its log entry holds cl_pending: others get BUSY. */
-static bool pending_busy(struct rr_server *srv, client_req_t *req)
+bool rr_srvcl_pending_busy(struct rr_server *srv, client_req_t *req)
 {
 	if (srv->cl_pending == NULL) {
 		return false;
@@ -140,7 +137,7 @@ static void handle_topic_create(struct rr_server *srv, client_req_t *req)
 	rr_server_topic_spec_t spec = {0};
 	uint64_t now = 0;
 
-	if (pending_busy(srv, req)) {
+	if (rr_srvcl_pending_busy(srv, req)) {
 		return;
 	}
 
@@ -226,7 +223,11 @@ static void check_pending(struct rr_server *srv)
 		return;
 	}
 
-	if (rr_consensus_applied_index(srv->consensus) >= req->index) {
+	if (req->type == RR_NET_FRAME_SEEK) {
+		if (!rr_srvsub_seek_answer(srv, req)) {
+			return;
+		}
+	} else if (rr_consensus_applied_index(srv->consensus) >= req->index) {
 		if (req->type == RR_NET_FRAME_TOPIC_CREATE) {
 			answer_topic(srv, req);
 		} else {
@@ -249,7 +250,7 @@ static void handle_acl_change(struct rr_server *srv, client_req_t *req, uint8_t 
 	rr_acl_change_t c = {0};
 	uint64_t now = 0;
 
-	if (pending_busy(srv, req)) {
+	if (rr_srvcl_pending_busy(srv, req)) {
 		return;
 	}
 
@@ -346,6 +347,12 @@ static void dispatch(struct rr_server *srv, client_req_t *req)
 		break;
 	case RR_NET_FRAME_SUBSCRIBE:
 		rr_srvsub_subscribe(srv, req);
+		break;
+	case RR_NET_FRAME_ACK:
+		rr_srvsub_ack(srv, req);
+		break;
+	case RR_NET_FRAME_SEEK:
+		rr_srvsub_seek(srv, req);
 		break;
 	case RR_SRVCL_CLOSE:
 		rr_srvsub_close_session(srv, req->session_id);
@@ -446,10 +453,57 @@ static void submit(struct rr_server *srv, client_req_t *req, uint32_t rid)
 	RR_UNUSED(st);
 }
 
+/*
+ * Client thread. A SEEK with kind TIME becomes a SEEK with kind SEQUENCE (the first message at or
+ * after the time) or LATEST (none yet), written to out. True when the body was a TIME seek. A scan
+ * that fails fills the reply with an error.
+ */
+static bool resolve_seek_time(struct rr_server *srv, uint64_t session_id, const uint8_t *body,
+                              size_t len, uint8_t out[RR_NET_SEEK_BYTES],
+                              rr_net_client_reply_t *reply)
+{
+	rr_net_seek_t m;
+	uint64_t seq = 0;
+
+	if (rr_net_seek_decode(body, len, &m) != RR_OK || m.kind != RR_NET_SEEK_TIME) {
+		return false;
+	}
+
+	rr_delivery_t *d = rr_srvsub_hold(srv, session_id, m.subscription_id);
+
+	if (d == NULL) {
+		return false;
+	}
+
+	rr_status_t st = rr_delivery_find_time(d, m.value, &seq);
+
+	rr_delivery_release(d);
+
+	if (st != RR_OK) {
+		rr_srvcl_set_error(reply, m.request_id, RR_NET_ERR_INTERNAL);
+		return true;
+	}
+
+	m.kind = seq == 0 ? RR_NET_SEEK_LATEST : RR_NET_SEEK_SEQUENCE;
+	m.value = seq;
+	rr_net_seek_encode(&m, out);
+	return true;
+}
+
 static void client_handle(void *ctx, uint64_t session_id, const char *principal, uint8_t type,
                           const uint8_t *body, size_t len, rr_net_client_reply_t *reply)
 {
 	client_req_t req = {0};
+	uint8_t seek[RR_NET_SEEK_BYTES];
+
+	/* A SEEK by time scans the topic: do it here, on the client thread, not on the Raft thread. */
+	if (type == RR_NET_FRAME_SEEK && resolve_seek_time(ctx, session_id, body, len, seek, reply)) {
+		if (reply->type != 0) {
+			return;
+		}
+
+		body = seek;
+	}
 
 	req.principal = principal;
 	req.session_id = session_id;
@@ -458,6 +512,19 @@ static void client_handle(void *ctx, uint64_t session_id, const char *principal,
 	req.len = len;
 	req.reply = reply;
 	submit(ctx, &req, rr_srvcl_request_id(body, len));
+}
+
+/* Client thread: the next frame of a subscription, or false when it has none now. */
+static bool feed_next(void *ctx, void *feed, const uint8_t **frame, size_t *len)
+{
+	RR_UNUSED(ctx);
+	return rr_delivery_next(feed, frame, len);
+}
+
+static void feed_release(void *ctx, void *feed)
+{
+	RR_UNUSED(ctx);
+	rr_delivery_release(feed);
 }
 
 /* The session is over: the Raft thread drops its open transaction. */
@@ -496,7 +563,10 @@ void rr_server_clients_hooks(struct rr_server *srv, rr_net_client_hooks_t *out)
 {
 	out->handle = client_handle;
 	out->closed = client_closed;
+	out->feed_next = feed_next;
+	out->feed_release = feed_release;
 	out->max_connections = srv->cfg.global.max_connections;
+	out->keepalive_ms = srv->cfg.global.client_keepalive_ms;
 	out->max_message_bytes = RR_MESSAGE_HARD_MAX_BYTES;
 	out->txn_max_bytes = (uint32_t) srv->cfg.global.txn_max_bytes;
 	out->txn_max_messages = srv->cfg.global.txn_max_messages;

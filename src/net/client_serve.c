@@ -142,6 +142,7 @@ static bool is_request(uint8_t type)
 	case RR_NET_FRAME_PREPARE:
 	case RR_NET_FRAME_SUBSCRIBE:
 	case RR_NET_FRAME_ACK:
+	case RR_NET_FRAME_SEEK:
 		return true;
 	default:
 		return false;
@@ -177,16 +178,49 @@ typedef struct conn_state {
 	size_t hdr_got;
 	uint64_t hdr_deadline;  /* a started header must finish by then */
 	uint64_t idle_deadline; /* a connection with no feed and no request by then is closed */
+	uint64_t last_rx_us;    /* the last time that a byte came in */
+	uint64_t last_ping_us;  /* the last PING that this node sent, 0 for none */
+	uint64_t ping_token;
 	void *feeds[RR_NET_CLIENT_FEEDS_MAX];
 	size_t feed_count;
 	size_t feed_next; /* where the next round of polling starts */
 } conn_state_t;
+
+/* A PING gets a PONG with its token and counts as a request. A PONG only counts as a sign of life.
+ */
+static bool serve_ping(const client_t *k, conn_state_t *st, const rr_net_frame_header_t *fh)
+{
+	uint8_t *body = read_body(k, st->hdr, fh->body_len);
+	uint64_t token = 0;
+	bool ok = body != NULL && rr_net_ping_decode(body, fh->body_len, &token) == RR_OK;
+
+	rr_free(body);
+
+	if (!ok) {
+		return false;
+	}
+
+	if (fh->type == RR_NET_FRAME_PONG) {
+		return true;
+	}
+
+	uint8_t out[RR_NET_PING_BYTES];
+
+	rr_net_ping_encode(token, out);
+	return send_frame(k, RR_NET_FRAME_PONG, out, sizeof(out)) &&
+	       deadline_after(IDLE_US, &st->idle_deadline);
+}
 
 /* One request whose header is read: read the body, check it, let the server answer, send it. */
 static bool serve_request(const client_t *k, const rr_net_client_slot_t *s, conn_state_t *st)
 {
 	rr_net_frame_header_t fh;
 	rr_net_client_reply_t reply;
+
+	if (rr_net_frame_header_decode(st->hdr, &fh) == RR_OK &&
+	    (fh.type == RR_NET_FRAME_PING || fh.type == RR_NET_FRAME_PONG)) {
+		return serve_ping(k, st, &fh);
+	}
 
 	/* Any frame that is not a request of this version ends the connection. */
 	if (rr_net_frame_header_decode(st->hdr, &fh) != RR_OK || !is_request(fh.type)) {
@@ -223,13 +257,16 @@ static bool intake(const client_t *k, const rr_net_client_slot_t *s, conn_state_
 {
 	size_t n = 0;
 	uint64_t now = 0;
-	rr_net_io_t r = rr_net_conn_read(k->c, st->hdr + st->hdr_got, sizeof(st->hdr) - st->hdr_got, &n);
+	rr_net_io_t r =
+	    rr_net_conn_read(k->c, st->hdr + st->hdr_got, sizeof(st->hdr) - st->hdr_got, &n);
 
 	if (r == RR_NET_IO_CLOSED || rr_clock_monotonic_us(&now) != RR_OK) {
 		return false;
 	}
 
 	if (r == RR_NET_IO_DONE && n > 0) {
+		st->last_rx_us = now;
+
 		if (st->hdr_got == 0) {
 			st->hdr_deadline = now + FRAME_US;
 		}
@@ -272,6 +309,36 @@ static bool push_feeds(const client_t *k, conn_state_t *st, bool *progress)
 	return true;
 }
 
+/*
+ * Ping a connection that was silent for the keepalive time. Close it when it stayed silent for
+ * three times that. False when the connection is over.
+ */
+static bool keepalive(const client_t *k, conn_state_t *st, uint64_t now)
+{
+	uint64_t span = (uint64_t) k->cl->hooks.keepalive_ms * 1000ull;
+	uint64_t quiet_since = st->last_rx_us > st->last_ping_us ? st->last_rx_us : st->last_ping_us;
+
+	if (span == 0) {
+		return true;
+	}
+
+	if (now - st->last_rx_us > 3ull * span) {
+		RR_LOG_DEBUG("closing a client connection: no sign of life (client_keepalive_ms = %u)",
+		             (unsigned) k->cl->hooks.keepalive_ms);
+		return false;
+	}
+
+	if (now - quiet_since < span) {
+		return true;
+	}
+
+	uint8_t body[RR_NET_PING_BYTES];
+
+	rr_net_ping_encode(++st->ping_token, body);
+	st->last_ping_us = now;
+	return send_frame(k, RR_NET_FRAME_PING, body, sizeof(body));
+}
+
 static void release_feeds(const client_t *k, conn_state_t *st)
 {
 	for (size_t i = 0; i < st->feed_count; i++) {
@@ -289,7 +356,7 @@ static void serve_loop(const client_t *k, const rr_net_client_slot_t *s)
 
 	memset(&st, 0, sizeof(st));
 
-	if (!deadline_after(IDLE_US, &st.idle_deadline)) {
+	if (!deadline_after(IDLE_US, &st.idle_deadline) || !deadline_after(0, &st.last_rx_us)) {
 		return;
 	}
 
@@ -301,11 +368,15 @@ static void serve_loop(const client_t *k, const rr_net_client_slot_t *s)
 			break;
 		}
 
+		if (rr_clock_monotonic_us(&now) != RR_OK || !keepalive(k, &st, now)) {
+			break;
+		}
+
 		if (progress) {
 			continue;
 		}
 
-		if (rr_clock_monotonic_us(&now) != RR_OK || (st.feed_count == 0 && now > st.idle_deadline)) {
+		if (st.feed_count == 0 && now > st.idle_deadline) {
 			break;
 		}
 
