@@ -1,0 +1,534 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "core/log.h"
+#include "core/mem.h"
+#include "net/peers.h"
+#include "platform/clock.h"
+#include "platform/dir.h"
+#include "platform/file.h"
+#include "platform/socket.h"
+#include "testpki.h"
+
+#define RR_PEERS_MAX_TEST 16u
+
+#define CHECK(c)                                                                                   \
+	do {                                                                                           \
+		if (!(c)) {                                                                                \
+			fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c);                            \
+			return 1;                                                                              \
+		}                                                                                          \
+	} while (0)
+
+#define DIR_NAME "testdata"
+#define PREFIX "spiffe://rr.test/node/"
+#define GROUP 1u
+#define NODES 3
+
+typedef struct node {
+	rr_net_peers_t *p;
+	int32_t id;
+	uint16_t port;
+	uint64_t got;
+	uint64_t last_term;
+	uint64_t last_msg_id;
+	uint64_t out_of_order;
+	uint32_t last_entry_len;
+	int big_ok;
+	uint64_t refuse_term; /* a message with this term is refused as invalid */
+} node_t;
+
+static rrt_ca_t ca;
+static rrt_ca_t other_ca;
+
+static uint64_t now_ms(void)
+{
+	uint64_t us = 0;
+
+	rr_clock_monotonic_us(&us);
+	return us / 1000;
+}
+
+static void sleep_ms(long ms)
+{
+	struct timespec ts = {ms / 1000, (ms % 1000) * 1000000L};
+
+	nanosleep(&ts, NULL);
+}
+
+static uint16_t free_port(void)
+{
+	rr_socket_t s;
+	uint16_t port = 0;
+
+	if (rr_socket_listen("127.0.0.1", 0, &s) == RR_OK) {
+		rr_socket_port(&s, &port);
+		rr_socket_close(&s);
+	}
+
+	return port;
+}
+
+static rr_status_t on_recv(void *ctx, int32_t from, const rr_consensus_msg_t *m)
+{
+	node_t *n = ctx;
+
+	(void) from;
+
+	if (m->term == n->refuse_term && n->refuse_term != 0) {
+		return RR_ERR_INVALID;
+	}
+
+	if (m->type == RR_CONSENSUS_APPEND_RESP) {
+		if (m->msg_id != n->last_msg_id + 1 && n->last_msg_id != 0 && m->msg_id != 1) {
+			n->out_of_order++;
+		}
+
+		n->last_msg_id = m->msg_id;
+	}
+
+	if (m->type == RR_CONSENSUS_APPEND_REQ && m->entry_count == 1) {
+		n->last_entry_len = m->entries[0].payload_len;
+		n->big_ok = 1;
+
+		for (uint32_t i = 0; i < m->entries[0].payload_len; i++) {
+			if (m->entries[0].payload[i] != (uint8_t) (i * 31u + 7u)) {
+				n->big_ok = 0;
+				break;
+			}
+		}
+	}
+
+	n->last_term = m->term;
+	n->got++;
+	return RR_OK;
+}
+
+static void pump(node_t *nodes, size_t count, long ms)
+{
+	uint64_t end = now_ms() + (uint64_t) ms;
+
+	do {
+		for (size_t i = 0; i < count; i++) {
+			if (nodes[i].p != NULL) {
+				rr_net_peers_drain(nodes[i].p, 64, on_recv, &nodes[i]);
+			}
+		}
+
+		sleep_ms(2);
+	} while (now_ms() < end);
+}
+
+static int start_node(node_t *n, int32_t id, uint16_t port, const int32_t *peer_ids,
+                      const uint16_t *peer_ports, size_t peer_count, const char *cert_name,
+                      const char *ca_file)
+{
+	rr_net_peer_t peers[NODES];
+	char cert[128];
+	char key[128];
+	rr_net_peers_config_t cfg;
+
+	for (size_t i = 0; i < peer_count; i++) {
+		peers[i].id = peer_ids[i];
+		peers[i].host = "127.0.0.1";
+		peers[i].port = peer_ports[i];
+	}
+
+	snprintf(cert, sizeof(cert), DIR_NAME "/%s.crt", cert_name);
+	snprintf(key, sizeof(key), DIR_NAME "/%s.key", cert_name);
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.node_id = id;
+	cfg.group_id = GROUP;
+	cfg.peers = peers;
+	cfg.peer_count = peer_count;
+	cfg.listen_addr = "127.0.0.1";
+	cfg.listen_port = port;
+	cfg.cert_path = cert;
+	cfg.key_path = key;
+	cfg.ca_path = ca_file;
+	cfg.id_prefix = PREFIX;
+	cfg.frame_bytes = 64u * 1024u;
+	n->id = id;
+	n->port = port;
+	return rr_net_peers_start(&cfg, &n->p) == RR_OK ? 0 : 1;
+}
+
+static int make_pki(void)
+{
+	char cert[128];
+	char key[128];
+	char uri[128];
+
+	rr_dir_create(DIR_NAME);
+	CHECK(rrt_ca_create(&ca, "rr test ca") == 0);
+	CHECK(rrt_ca_create(&other_ca, "other ca") == 0);
+	CHECK(rrt_ca_write(&ca, DIR_NAME "/ca.crt") == 0);
+	CHECK(rrt_ca_write(&other_ca, DIR_NAME "/other-ca.crt") == 0);
+
+	for (int id = 1; id <= 3; id++) {
+		snprintf(cert, sizeof(cert), DIR_NAME "/node%d.crt", id);
+		snprintf(key, sizeof(key), DIR_NAME "/node%d.key", id);
+		snprintf(uri, sizeof(uri), PREFIX "%d", id);
+		CHECK(rrt_issue(&ca, uri, cert, key) == 0);
+	}
+
+	/* A certificate of the right CA that names node 9, and one named node 2 from another CA. */
+	CHECK(rrt_issue(&ca, PREFIX "9", DIR_NAME "/rogue-name.crt", DIR_NAME "/rogue-name.key") == 0);
+	CHECK(rrt_issue(&other_ca, PREFIX "2", DIR_NAME "/rogue-ca.crt", DIR_NAME "/rogue-ca.key") ==
+	      0);
+	return 0;
+}
+
+static rr_consensus_msg_t vote(uint64_t term)
+{
+	rr_consensus_msg_t m;
+
+	memset(&m, 0, sizeof(m));
+	m.type = RR_CONSENSUS_VOTE_REQ;
+	m.term = term;
+	m.candidate_id = 1;
+	return m;
+}
+
+/* Send once per 50 ms until the receiver counts a new message. 0 on success. */
+static int deliver(node_t *all, size_t count, node_t *from, node_t *to, rr_consensus_msg_t m,
+                   long timeout_ms)
+{
+	uint64_t before = to->got;
+	uint64_t end = now_ms() + (uint64_t) timeout_ms;
+
+	while (now_ms() < end) {
+		if (rr_net_peers_send(from->p, to->id, &m) != RR_OK) {
+			return 1;
+		}
+
+		pump(all, count, 50);
+
+		if (to->got > before) {
+			return 0;
+		}
+	}
+
+	return 1;
+}
+
+static int test_cluster(node_t *n)
+{
+	int32_t ids[NODES] = {1, 2, 3};
+	uint16_t ports[NODES];
+
+	for (int i = 0; i < NODES; i++) {
+		ports[i] = free_port();
+		CHECK(ports[i] != 0);
+	}
+
+	for (int i = 0; i < NODES; i++) {
+		int32_t pid[2];
+		uint16_t pport[2];
+		size_t k = 0;
+
+		for (int j = 0; j < NODES; j++) {
+			if (j != i) {
+				pid[k] = ids[j];
+				pport[k++] = ports[j];
+			}
+		}
+
+		CHECK(start_node(&n[i], ids[i], ports[i], pid, pport, 2,
+		                 i == 0 ? "node1" : (i == 1 ? "node2" : "node3"), DIR_NAME "/ca.crt") == 0);
+	}
+
+	/* Every direction: the dialing side and the accepting side both send. */
+	for (int a = 0; a < NODES; a++) {
+		for (int b = 0; b < NODES; b++) {
+			if (a != b) {
+				rr_consensus_msg_t m = vote((uint64_t) (10 * (a + 1) + b));
+
+				CHECK(deliver(n, NODES, &n[a], &n[b], m, 10000) == 0);
+				CHECK(n[b].last_term == m.term);
+			}
+		}
+	}
+
+	return 0;
+}
+
+static int test_order_and_size(node_t *n)
+{
+	rr_consensus_msg_t m;
+	uint64_t base = n[1].got;
+	static uint8_t big[3u * 1024 * 1024];
+	rr_consensus_entry_t e;
+
+	memset(&m, 0, sizeof(m));
+	m.type = RR_CONSENSUS_APPEND_RESP;
+	m.success = 1;
+	n[1].last_msg_id = 0;
+
+	for (uint64_t i = 1; i <= 300; i++) {
+		m.msg_id = i;
+		CHECK(rr_net_peers_send(n[0].p, 2, &m) == RR_OK);
+	}
+
+	pump(n, NODES, 500);
+	CHECK(n[1].got == base + 300 && n[1].last_msg_id == 300 && n[1].out_of_order == 0);
+
+	for (size_t i = 0; i < sizeof(big); i++) {
+		big[i] = (uint8_t) (i * 31u + 7u);
+	}
+
+	memset(&e, 0, sizeof(e));
+	e.term = 3;
+	e.kind = 4;
+	e.payload = big;
+	e.payload_len = sizeof(big);
+	memset(&m, 0, sizeof(m));
+	m.type = RR_CONSENSUS_APPEND_REQ;
+	m.term = 3;
+	m.leader_id = 3;
+	m.entries = &e;
+	m.entry_count = 1;
+	uint64_t frags = rr_net_peers_progress(n[0].p, 3);
+
+	CHECK(deliver(n, NODES, &n[2], &n[0], m, 10000) == 0);
+	CHECK(n[0].last_entry_len == sizeof(big) && n[0].big_ok == 1);
+	CHECK(rr_net_peers_progress(n[0].p, 3) >= frags + sizeof(big) / (64u * 1024u));
+
+	/* Sizes around the frame size and a multiple of it: one frame, two frames, a short last. */
+	static const size_t sizes[] = {1000, 65000, 65536, 65600, 131072, 131073, 200000};
+
+	for (size_t k = 0; k < sizeof(sizes) / sizeof(sizes[0]); k++) {
+		e.payload_len = (uint32_t) sizes[k];
+		CHECK(deliver(n, NODES, &n[2], &n[0], m, 10000) == 0);
+		CHECK(n[0].last_entry_len == sizes[k] && n[0].big_ok == 1);
+	}
+
+	return 0;
+}
+
+/* A link is removed at run time and added again. Other links are not touched. */
+static int test_remove_and_add(node_t *n)
+{
+	rr_consensus_msg_t m = vote(777);
+	rr_net_peer_t peer = {.id = 2, .host = "127.0.0.1", .port = n[1].port};
+
+	CHECK(rr_net_peers_remove(n[0].p, 2) == RR_OK);
+	CHECK(rr_net_peers_send(n[0].p, 2, &m) == RR_ERR_INVALID);
+	CHECK(rr_net_peers_remove(n[0].p, 2) == RR_OK);
+	CHECK(rr_net_peers_remove(n[0].p, 99) == RR_OK);
+	CHECK(deliver(n, NODES, &n[2], &n[0], vote(778), 10000) == 0);
+
+	rr_net_peer_t bad[4] = {{.id = 0, .host = "h", .port = 1},
+	                        {.id = 1, .host = "h", .port = 1},
+	                        {.id = 5, .host = "", .port = 1},
+	                        {.id = 5, .host = "h", .port = 0}};
+
+	for (size_t i = 0; i < 4; i++) {
+		CHECK(rr_net_peers_add(n[0].p, &bad[i]) == RR_ERR_INVALID);
+	}
+
+	CHECK(rr_net_peers_add(n[0].p, &peer) == RR_OK);
+	CHECK(rr_net_peers_add(n[0].p, &peer) == RR_OK);
+	CHECK(deliver(n, NODES, &n[0], &n[1], vote(779), 15000) == 0);
+	CHECK(n[1].last_term == 779);
+
+	int32_t ids[RR_PEERS_MAX_TEST];
+
+	CHECK(rr_net_peers_take_progress(n[0].p, ids, RR_PEERS_MAX_TEST) <= RR_PEERS_MAX_TEST);
+	return 0;
+}
+
+static int test_refused_message_closes_link(node_t *n)
+{
+	rr_consensus_msg_t bad = vote(999);
+
+	n[1].refuse_term = 999;
+	CHECK(rr_net_peers_send(n[0].p, 2, &bad) == RR_OK);
+	pump(n, NODES, 300);
+	n[1].refuse_term = 0;
+
+	/* The link is closed and node 1 dials again. */
+	CHECK(deliver(n, NODES, &n[0], &n[1], vote(5), 15000) == 0);
+	return 0;
+}
+
+static int test_restart(node_t *n)
+{
+	int32_t pid[2] = {1, 3};
+	uint16_t pport[2] = {n[0].port, n[2].port};
+	uint16_t port = n[1].port;
+
+	rr_net_peers_stop(n[1].p);
+	n[1].p = NULL;
+	CHECK(start_node(&n[1], 2, port, pid, pport, 2, "node2", DIR_NAME "/ca.crt") == 0);
+	CHECK(deliver(n, NODES, &n[0], &n[1], vote(6), 15000) == 0);
+	CHECK(deliver(n, NODES, &n[1], &n[0], vote(7), 15000) == 0);
+	return 0;
+}
+
+static int test_unknown_peer_and_bad_message(node_t *n)
+{
+	rr_consensus_msg_t m = vote(1);
+
+	CHECK(rr_net_peers_send(n[0].p, 77, &m) == RR_ERR_INVALID);
+	CHECK(rr_net_peers_send(n[0].p, 1, &m) == RR_ERR_INVALID);
+	m.type = 0;
+	CHECK(rr_net_peers_send(n[0].p, 2, &m) == RR_ERR_INVALID);
+	return 0;
+}
+
+/* Node 3 accepts only a node 2 with the right certificate name from the right CA. */
+static int test_impostors(void)
+{
+	node_t real3;
+	node_t rogue;
+	node_t all[2];
+	int32_t pid3[1] = {2};
+	int32_t pid2[1] = {3};
+	uint16_t p3 = free_port();
+	uint16_t p2 = free_port();
+	uint16_t pport3[1];
+	uint16_t pport2[1];
+
+	memset(&real3, 0, sizeof(real3));
+	memset(&rogue, 0, sizeof(rogue));
+	pport3[0] = p2;
+	pport2[0] = p3;
+	CHECK(start_node(&real3, 3, p3, pid3, pport3, 1, "node3", DIR_NAME "/ca.crt") == 0);
+
+	/* A certificate of the right CA with the wrong node name. */
+	CHECK(start_node(&rogue, 2, p2, pid2, pport2, 1, "rogue-name", DIR_NAME "/ca.crt") == 0);
+	all[0] = real3;
+	all[1] = rogue;
+
+	for (int i = 0; i < 20; i++) {
+		rr_consensus_msg_t m = vote(50);
+
+		CHECK(rr_net_peers_send(rogue.p, 3, &m) == RR_OK);
+		pump(&real3, 1, 75);
+	}
+
+	CHECK(real3.got == 0);
+	rr_net_peers_stop(rogue.p);
+
+	/* A certificate from another CA. */
+	memset(&rogue, 0, sizeof(rogue));
+	CHECK(start_node(&rogue, 2, p2, pid2, pport2, 1, "rogue-ca", DIR_NAME "/ca.crt") == 0);
+
+	for (int i = 0; i < 20; i++) {
+		rr_consensus_msg_t m = vote(51);
+
+		CHECK(rr_net_peers_send(rogue.p, 3, &m) == RR_OK);
+		pump(&real3, 1, 75);
+	}
+
+	CHECK(real3.got == 0);
+	rr_net_peers_stop(rogue.p);
+
+	/* The real node 2 gets through, so node 3 was working all along. */
+	memset(&rogue, 0, sizeof(rogue));
+	CHECK(start_node(&rogue, 2, p2, pid2, pport2, 1, "node2", DIR_NAME "/ca.crt") == 0);
+	all[0] = real3;
+	all[1] = rogue;
+	{
+		node_t pair[2];
+
+		pair[0] = real3;
+		pair[1] = rogue;
+		CHECK(deliver(pair, 2, &pair[1], &pair[0], vote(52), 15000) == 0);
+		real3 = pair[0];
+		rogue = pair[1];
+	}
+
+	rr_net_peers_stop(rogue.p);
+	rr_net_peers_stop(real3.p);
+	return 0;
+}
+
+static int test_bad_config(void)
+{
+	rr_net_peers_t *p = NULL;
+	rr_net_peers_config_t cfg;
+	rr_net_peer_t peers[1] = {{1, "127.0.0.1", 9}};
+
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.node_id = 1;
+	cfg.group_id = GROUP;
+	cfg.listen_addr = "127.0.0.1";
+	cfg.cert_path = DIR_NAME "/node1.crt";
+	cfg.key_path = DIR_NAME "/node1.key";
+	cfg.ca_path = DIR_NAME "/ca.crt";
+	cfg.id_prefix = PREFIX;
+	cfg.peers = peers;
+	cfg.peer_count = 1; /* a peer with this node's id */
+	CHECK(rr_net_peers_start(&cfg, &p) == RR_ERR_INVALID);
+
+	cfg.peer_count = 0;
+	cfg.id_prefix = "";
+	CHECK(rr_net_peers_start(&cfg, &p) == RR_ERR_INVALID);
+
+	cfg.id_prefix = PREFIX;
+	cfg.cert_path = DIR_NAME "/missing.crt";
+	CHECK(rr_net_peers_start(&cfg, &p) == RR_ERR_CRYPTO);
+	return 0;
+}
+
+static void clean(void)
+{
+	static const char *files[] = {"ca.crt",         "other-ca.crt", "node1.crt",
+	                              "node1.key",      "node2.crt",    "node2.key",
+	                              "node3.crt",      "node3.key",    "rogue-name.crt",
+	                              "rogue-name.key", "rogue-ca.crt", "rogue-ca.key"};
+	char path[128];
+
+	for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+		snprintf(path, sizeof(path), DIR_NAME "/%s", files[i]);
+		rr_file_unlink(path);
+	}
+
+	rr_dir_remove(DIR_NAME);
+}
+
+int main(void)
+{
+	node_t nodes[NODES];
+	int rc;
+
+	memset(nodes, 0, sizeof(nodes));
+	rr_log_set_level(RR_LOG_ERROR);
+	clean();
+
+	rc = make_pki() != 0 || test_bad_config() != 0 || test_cluster(nodes) != 0 ||
+	     test_order_and_size(nodes) != 0 || test_remove_and_add(nodes) != 0 ||
+	     test_unknown_peer_and_bad_message(nodes) != 0 ||
+	     test_refused_message_closes_link(nodes) != 0 || test_restart(nodes) != 0 ||
+	     test_impostors() != 0;
+
+	for (int i = 0; i < NODES; i++) {
+		rr_net_peers_stop(nodes[i].p);
+	}
+
+	rrt_ca_free(&ca);
+	rrt_ca_free(&other_ca);
+
+	if (getenv("RR_TEST_KEEP") == NULL) {
+		clean();
+	}
+
+	if (rc == 0) {
+		rr_mem_stats_t st;
+
+		rr_mem_get_stats(RR_MEM_NET, &st);
+
+		if (st.used_bytes != 0) {
+			fprintf(stderr, "FAIL leaked %llu bytes\n", (unsigned long long) st.used_bytes);
+			return 1;
+		}
+
+		puts("net_peers: ok");
+	}
+
+	return rc;
+}

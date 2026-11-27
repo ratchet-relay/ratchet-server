@@ -1,0 +1,66 @@
+#ifndef RR_TOPIC_READER_H
+#define RR_TOPIC_READER_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "core/status.h"
+#include "core/types.h"
+#include "format/record.h"
+
+/*
+ * Reads one topic as a single stream in topic sequence order. It merges the segments of all
+ * partitions. It opens the files read-only, so it may run on a thread other than the writer.
+ * Owner: one thread per reader.
+ *
+ * The caller gives a limit with each read: the next topic sequence the apply step will assign. The
+ * apply step writes a message before it moves that number, so every sequence below the limit is
+ * complete in its file. The reader never returns a sequence at or above the limit and treats a
+ * partly written block at the end of a file as not there yet. Damage anywhere else returns
+ * RR_ERR_CORRUPT.
+ *
+ * There is no index: opening at a sequence scans each partition from its first block.
+ */
+typedef struct rr_topic_reader rr_topic_reader_t;
+
+typedef struct rr_topic_msg {
+	uint32_t partition;
+	rr_offset_t offset;
+	uint64_t topic_seq;
+	rr_timestamp_us_t commit_ts_us;
+	uint32_t schema_id;
+	uint8_t idem_key[RR_IDEM_KEY_BYTES];
+	const uint8_t *hdr_block; /* encoded header block, or NULL for none */
+	uint32_t hdr_block_len;
+	const uint8_t *key;
+	uint32_t key_len;
+	const uint8_t *value;
+	uint32_t value_len;
+} rr_topic_msg_t;
+
+/*
+ * paths holds one segment path per partition, in partition order. kek is NULL for an unencrypted
+ * topic. The first message returned has a sequence of at least from_seq. RR_ERR_NOT_FOUND when a
+ * file is missing. A wrong KEK returns RR_ERR_CRYPTO.
+ */
+rr_status_t rr_topic_reader_open(const char *const *paths, uint32_t count, const uint8_t *kek,
+                                 uint64_t from_seq, rr_topic_reader_t **out);
+
+/*
+ * The next message below limit_seq. *got is false when none is ready: call again after the limit
+ * grows. The pointers in out stay valid until the next call on this reader.
+ */
+rr_status_t rr_topic_reader_next(rr_topic_reader_t *r, uint64_t limit_seq, rr_topic_msg_t *out,
+                                 bool *got);
+
+/*
+ * Like rr_topic_reader_next, but the message stays: the next peek or next returns it again. Its
+ * pointers stay valid until a call that follows a next.
+ */
+rr_status_t rr_topic_reader_peek(rr_topic_reader_t *r, uint64_t limit_seq, rr_topic_msg_t *out,
+                                 bool *got);
+
+void rr_topic_reader_close(rr_topic_reader_t *r);
+
+#endif

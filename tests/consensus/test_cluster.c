@@ -1,0 +1,984 @@
+#include <stdio.h>
+#include <string.h>
+
+#include "consensus/consensus.h"
+#include "core/macros.h"
+#include "core/mem.h"
+#include "format/txlog_entry.h"
+
+#define CHECK(c)                                                                                   \
+	do {                                                                                           \
+		if (!(c)) {                                                                                \
+			fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c);                            \
+			return 1;                                                                              \
+		}                                                                                          \
+	} while (0)
+
+#define NODES 3 /* the nodes that start together */
+#define MAXN 4  /* room for one node that joins */
+#define MAX_LOG 512
+#define MAX_MSGS 4096
+#define PAYLOAD 40u
+#define STEP_US 10000u
+#define LATENCY_US 20000u
+
+/* A three-node cluster in one process. A fake clock, an in-memory network and one in-memory log
+ * per node. The writer is instant: entries are durable at the start of the next step. */
+
+typedef struct log_entry {
+	uint64_t term;
+	uint8_t kind;
+	uint8_t tag;
+	uint32_t len;
+	uint8_t data[PAYLOAD];
+} log_entry_t;
+
+typedef struct applied_entry {
+	uint64_t index;
+	uint64_t term;
+	uint8_t kind;
+	uint8_t tag;
+} applied_entry_t;
+
+typedef struct sim sim_t;
+
+typedef struct node {
+	sim_t *sim;
+	int32_t id;
+	rr_consensus_t *c;
+	log_entry_t log[MAX_LOG];
+	size_t log_n;
+	uint64_t synced;
+	applied_entry_t applied[MAX_LOG];
+	size_t applied_n;
+	uint64_t term;
+	int32_t vote;
+	size_t truncates;
+	size_t truncated_entries;
+	size_t reads;
+	size_t reads_entries;
+	size_t ev_n; /* membership events seen */
+	struct {
+		int added;
+		int32_t id;
+		uint16_t port;
+		char host[RR_CONSENSUS_HOST_MAX];
+	} ev[8];
+	size_t waits;  /* calls of wait_synced */
+	int hold_sync; /* the writer is slow: synced does not move */
+	int down;
+} node_t;
+
+typedef struct net_msg {
+	int used;
+	int32_t from;
+	int32_t to;
+	uint64_t due_us;
+	rr_consensus_msg_t m;
+	rr_consensus_entry_t *entries;
+	uint8_t *bytes;
+} net_msg_t;
+
+struct sim {
+	uint64_t now_us;
+	node_t nodes[MAXN];
+	int count; /* nodes started */
+	net_msg_t msgs[MAX_MSGS];
+	int cut[MAXN + 1][MAXN + 1]; /* cut[a][b]: messages from a to b are lost */
+	size_t max_append_bytes;
+	size_t append_msgs;
+	size_t append_tries[MAXN + 1]; /* AppendEntries with entries, by target, even if lost */
+};
+
+static node_t *node_by_id(sim_t *s, int32_t id)
+{
+	return &s->nodes[id - 1];
+}
+
+static rr_status_t op_write(void *ctx, const rr_consensus_entry_t *e)
+{
+	node_t *n = ctx;
+
+	if (e->index != n->log_n + 1 || n->log_n == MAX_LOG || e->payload_len > PAYLOAD) {
+		return RR_ERR_INVALID;
+	}
+
+	log_entry_t *l = &n->log[n->log_n++];
+
+	l->term = e->term;
+	l->kind = e->kind;
+	l->len = e->payload_len;
+	l->tag = e->payload_len > 0 ? e->payload[0] : 0;
+	memcpy(l->data, e->payload, e->payload_len);
+
+	return RR_OK;
+}
+
+static rr_status_t op_wait_synced(void *ctx, uint64_t index)
+{
+	node_t *n = ctx;
+
+	n->waits++;
+
+	if (!n->hold_sync) {
+		n->synced = n->log_n;
+	}
+
+	return n->synced >= index ? RR_OK : RR_ERR_IO;
+}
+
+static uint64_t op_synced_index(void *ctx)
+{
+	node_t *n = ctx;
+
+	return n->synced;
+}
+
+static rr_status_t op_apply(void *ctx, const rr_consensus_entry_t *e)
+{
+	node_t *n = ctx;
+
+	if (n->applied_n == MAX_LOG) {
+		return RR_ERR_IO;
+	}
+
+	applied_entry_t *a = &n->applied[n->applied_n++];
+
+	a->index = e->index;
+	a->term = e->term;
+	a->kind = e->kind;
+	a->tag = e->payload_len > 0 ? e->payload[0] : 0;
+
+	return RR_OK;
+}
+
+static void op_member_event(void *ctx, int added, const rr_consensus_member_t *m)
+{
+	node_t *n = ctx;
+
+	if (n->ev_n < sizeof(n->ev) / sizeof(n->ev[0])) {
+		n->ev[n->ev_n].added = added;
+		n->ev[n->ev_n].id = m->id;
+		n->ev[n->ev_n].port = m->port;
+		memcpy(n->ev[n->ev_n].host, m->host, sizeof(m->host));
+		n->ev_n++;
+	}
+}
+
+static rr_status_t op_persist(void *ctx, uint64_t term, int32_t vote)
+{
+	node_t *n = ctx;
+
+	n->term = term;
+	n->vote = vote;
+
+	return RR_OK;
+}
+
+static uint64_t op_clock(void *ctx)
+{
+	node_t *n = ctx;
+
+	return n->sim->now_us;
+}
+
+static rr_status_t op_truncate(void *ctx, uint64_t from_index)
+{
+	node_t *n = ctx;
+
+	if (from_index == 0 || from_index > n->log_n + 1) {
+		return RR_ERR_INVALID;
+	}
+
+	n->truncated_entries += n->log_n - (from_index - 1);
+	n->log_n = from_index - 1;
+
+	if (n->synced > n->log_n) {
+		n->synced = n->log_n;
+	}
+
+	n->truncates++;
+
+	return RR_OK;
+}
+
+static rr_status_t op_read(void *ctx, uint64_t first, uint32_t max_entries, uint32_t max_bytes,
+                           rr_consensus_read_fn visit, void *visit_ctx)
+{
+	node_t *n = ctx;
+	uint64_t bytes = 0;
+
+	if (first == 0 || first > n->log_n) {
+		return RR_ERR_NOT_FOUND;
+	}
+
+	n->reads++;
+
+	for (uint32_t i = 0; i < max_entries && first + i <= n->log_n; i++) {
+		const log_entry_t *l = &n->log[first + i - 1];
+
+		if (i > 0 && bytes + l->len > max_bytes) {
+			break;
+		}
+
+		rr_consensus_entry_t e = {.index = first + i,
+		                          .term = l->term,
+		                          .kind = l->kind,
+		                          .payload = l->data,
+		                          .payload_len = l->len};
+		rr_status_t st = visit(visit_ctx, &e);
+
+		if (st != RR_OK) {
+			return st;
+		}
+
+		bytes += l->len;
+		n->reads_entries++;
+	}
+
+	return RR_OK;
+}
+
+static rr_status_t op_send(void *ctx, int32_t to, const rr_consensus_msg_t *m)
+{
+	node_t *n = ctx;
+	sim_t *s = n->sim;
+
+	if (m->type == RR_CONSENSUS_APPEND_REQ && m->entry_count > 0) {
+		s->append_tries[to]++;
+	}
+
+	if (s->cut[n->id][to] || node_by_id(s, to)->down) {
+		return RR_OK;
+	}
+
+	size_t payload_bytes = 0;
+
+	for (uint32_t i = 0; i < m->entry_count; i++) {
+		payload_bytes += m->entries[i].payload_len;
+	}
+
+	if (m->type == RR_CONSENSUS_APPEND_REQ && m->entry_count > 0) {
+		s->append_msgs++;
+
+		if (payload_bytes > s->max_append_bytes) {
+			s->max_append_bytes = payload_bytes;
+		}
+	}
+
+	for (size_t i = 0; i < MAX_MSGS; i++) {
+		net_msg_t *q = &s->msgs[i];
+
+		if (q->used) {
+			continue;
+		}
+
+		q->used = 1;
+		q->from = n->id;
+		q->to = to;
+		q->due_us = s->now_us + LATENCY_US;
+		q->m = *m;
+		q->entries = NULL;
+		q->bytes = NULL;
+
+		if (m->entry_count > 0) {
+			q->entries = rr_alloc(RR_MEM_MISC, m->entry_count * sizeof(*q->entries));
+			q->bytes = rr_alloc(RR_MEM_MISC, payload_bytes > 0 ? payload_bytes : 1);
+
+			if (q->entries == NULL || q->bytes == NULL) {
+				return RR_ERR_NOMEM;
+			}
+
+			size_t off = 0;
+
+			for (uint32_t k = 0; k < m->entry_count; k++) {
+				q->entries[k] = m->entries[k];
+				memcpy(q->bytes + off, m->entries[k].payload, m->entries[k].payload_len);
+				q->entries[k].payload = q->bytes + off;
+				off += m->entries[k].payload_len;
+			}
+
+			q->m.entries = q->entries;
+		}
+
+		return RR_OK;
+	}
+
+	return RR_ERR_NOMEM;
+}
+
+static void msg_free(net_msg_t *q)
+{
+	rr_free(q->entries);
+	rr_free(q->bytes);
+	memset(q, 0, sizeof(*q));
+}
+
+static int node_start(sim_t *s, int32_t id, uint64_t window_bytes, uint32_t append_bytes)
+{
+	node_t *n = node_by_id(s, id);
+	int32_t peers[NODES - 1];
+	size_t pc = 0;
+	rr_consensus_config_t cfg = {0};
+
+	n->sim = s;
+	n->id = id;
+	n->vote = -1;
+
+	for (int32_t p = 1; p <= NODES; p++) {
+		if (p != id) {
+			peers[pc++] = p;
+		}
+	}
+
+	cfg.node_id = id;
+	cfg.vote = -1;
+	cfg.peers = peers;
+	cfg.peer_count = pc;
+	cfg.window_bytes = window_bytes;
+	cfg.append_bytes = append_bytes;
+	cfg.ops.write = op_write;
+	cfg.ops.wait_synced = op_wait_synced;
+	cfg.ops.synced_index = op_synced_index;
+	cfg.ops.apply = op_apply;
+	cfg.ops.persist = op_persist;
+	cfg.ops.monotonic_us = op_clock;
+	cfg.ops.truncate = op_truncate;
+	cfg.ops.read = op_read;
+	cfg.ops.send = op_send;
+	cfg.ops.member_event = op_member_event;
+	cfg.ops.ctx = n;
+	CHECK(rr_consensus_create(&cfg, &n->c) == RR_OK);
+	CHECK(rr_consensus_start(n->c) == RR_OK);
+
+	if (id > s->count) {
+		s->count = id;
+	}
+
+	return 0;
+}
+
+/* A node that joins a running group: it knows the others and itself, without a vote. */
+static int node_start_joiner(sim_t *s, int32_t id)
+{
+	node_t *n = node_by_id(s, id);
+	rr_consensus_member_t members[MAXN];
+	rr_consensus_config_t cfg = {0};
+	size_t mc = 0;
+
+	n->sim = s;
+	n->id = id;
+	n->vote = -1;
+	memset(members, 0, sizeof(members));
+
+	for (int32_t p = 1; p <= NODES; p++) {
+		members[mc].id = p;
+		members[mc++].voting = 1;
+	}
+
+	members[mc].id = id;
+	members[mc++].voting = 0;
+	cfg.node_id = id;
+	cfg.vote = -1;
+	cfg.members = members;
+	cfg.member_count = mc;
+	cfg.ops.write = op_write;
+	cfg.ops.wait_synced = op_wait_synced;
+	cfg.ops.synced_index = op_synced_index;
+	cfg.ops.apply = op_apply;
+	cfg.ops.persist = op_persist;
+	cfg.ops.monotonic_us = op_clock;
+	cfg.ops.truncate = op_truncate;
+	cfg.ops.read = op_read;
+	cfg.ops.send = op_send;
+	cfg.ops.member_event = op_member_event;
+	cfg.ops.ctx = n;
+	CHECK(rr_consensus_create(&cfg, &n->c) == RR_OK);
+	CHECK(rr_consensus_start(n->c) == RR_OK);
+	s->count = id;
+
+	return 0;
+}
+
+static int sim_step(sim_t *s)
+{
+	s->now_us += STEP_US;
+
+	for (int32_t id = 1; id <= s->count; id++) {
+		node_t *n = node_by_id(s, id);
+
+		if (n->down) {
+			continue;
+		}
+
+		if (!n->hold_sync) {
+			n->synced = n->log_n;
+		}
+
+		for (size_t i = 0; i < MAX_MSGS; i++) {
+			net_msg_t *q = &s->msgs[i];
+
+			if (!q->used || q->to != id || q->due_us > s->now_us) {
+				continue;
+			}
+
+			rr_consensus_msg_t m = q->m;
+			int32_t from = q->from;
+
+			rr_status_t rst = rr_consensus_recv(n->c, from, &m);
+
+			/* A node that is not in the group is refused, as the link would be. */
+			CHECK(rst == RR_OK || rst == RR_ERR_INVALID);
+			msg_free(q);
+		}
+
+		CHECK(rr_consensus_tick(n->c) == RR_OK);
+	}
+
+	return 0;
+}
+
+static int sim_run(sim_t *s, unsigned ms)
+{
+	for (unsigned t = 0; t < ms; t += STEP_US / 1000u) {
+		if (sim_step(s) != 0) {
+			return 1;
+		}
+	}
+
+	return 0;
+}
+
+static node_t *leader_of(sim_t *s)
+{
+	node_t *found = NULL;
+
+	for (int i = 0; i < s->count; i++) {
+		node_t *n = &s->nodes[i];
+
+		if (!n->down && rr_consensus_is_leader(n->c)) {
+			if (found != NULL && rr_consensus_term(n->c) == rr_consensus_term(found->c)) {
+				return NULL;
+			}
+
+			if (found == NULL || rr_consensus_term(n->c) > rr_consensus_term(found->c)) {
+				found = n;
+			}
+		}
+	}
+
+	return found;
+}
+
+static rr_status_t fill_tag(void *ctx, uint8_t *out, size_t len)
+{
+	memset(out, *(const uint8_t *) ctx, len);
+
+	return RR_OK;
+}
+
+static int propose_tag(node_t *n, uint8_t tag)
+{
+	uint64_t index = 0;
+
+	CHECK(rr_consensus_propose(n->c, RR_TXLOG_COMMIT, PAYLOAD, fill_tag, &tag, &index) == RR_OK);
+
+	return 0;
+}
+
+static void sim_free(sim_t *s)
+{
+	for (int i = 0; i < s->count; i++) {
+		rr_consensus_destroy(s->nodes[i].c);
+	}
+
+	for (size_t i = 0; i < MAX_MSGS; i++) {
+		if (s->msgs[i].used) {
+			msg_free(&s->msgs[i]);
+		}
+	}
+}
+
+static int mem_clean(void)
+{
+	rr_mem_stats_t m;
+
+	rr_mem_get_total_stats(&m);
+	CHECK(m.used_bytes == 0);
+
+	return 0;
+}
+
+/* Every node that is up applied the same entries in the same order. */
+static int same_applied(sim_t *s, const node_t *a, const node_t *b)
+{
+	RR_UNUSED(s);
+	CHECK(a->applied_n == b->applied_n);
+
+	for (size_t i = 0; i < a->applied_n; i++) {
+		CHECK(a->applied[i].index == b->applied[i].index);
+		CHECK(a->applied[i].term == b->applied[i].term);
+		CHECK(a->applied[i].kind == b->applied[i].kind);
+		CHECK(a->applied[i].tag == b->applied[i].tag);
+	}
+
+	return 0;
+}
+
+static int tag_applied(const node_t *n, uint8_t tag)
+{
+	for (size_t i = 0; i < n->applied_n; i++) {
+		if (n->applied[i].kind == RR_TXLOG_COMMIT && n->applied[i].tag == tag) {
+			return 1;
+		}
+	}
+
+	return 0;
+}
+
+static sim_t g_sim;
+
+static int test_election_and_replication(void)
+{
+	sim_t *s = &g_sim;
+
+	memset(s, 0, sizeof(*s));
+
+	for (int32_t id = 1; id <= NODES; id++) {
+		CHECK(node_start(s, id, 0, 0) == 0);
+	}
+
+	CHECK(leader_of(s) == NULL);
+	CHECK(sim_run(s, 10000) == 0);
+
+	node_t *l = leader_of(s);
+
+	CHECK(l != NULL);
+
+	for (int i = 0; i < NODES; i++) {
+		CHECK(rr_consensus_term(s->nodes[i].c) == rr_consensus_term(l->c));
+		CHECK(s->nodes[i].term >= 1);
+	}
+
+	for (uint8_t t = 1; t <= 50; t++) {
+		CHECK(propose_tag(l, t) == 0);
+	}
+
+	CHECK(sim_run(s, 3000) == 0);
+	CHECK(l->applied_n == 51);
+
+	for (int i = 0; i < NODES; i++) {
+		CHECK(same_applied(s, l, &s->nodes[i]) == 0);
+	}
+
+	uint8_t tag = 1;
+	uint64_t index = 0;
+
+	CHECK(rr_consensus_propose(s->nodes[l->id % NODES].c, RR_TXLOG_COMMIT, PAYLOAD, fill_tag, &tag,
+	                           &index) == RR_ERR_DENIED);
+
+	sim_free(s);
+
+	return mem_clean();
+}
+
+static int test_failover_truncates_stale_tail(void)
+{
+	sim_t *s = &g_sim;
+
+	memset(s, 0, sizeof(*s));
+
+	for (int32_t id = 1; id <= NODES; id++) {
+		CHECK(node_start(s, id, 0, 0) == 0);
+	}
+
+	CHECK(sim_run(s, 10000) == 0);
+
+	node_t *old = leader_of(s);
+
+	CHECK(old != NULL);
+	CHECK(propose_tag(old, 1) == 0 && sim_run(s, 2000) == 0);
+
+	for (int32_t id = 1; id <= NODES; id++) {
+		s->cut[old->id][id] = 1;
+		s->cut[id][old->id] = 1;
+	}
+
+	/* The cut-off leader accepts entries that no one else will ever see. */
+	for (uint8_t t = 100; t < 105; t++) {
+		CHECK(propose_tag(old, t) == 0);
+	}
+
+	CHECK(sim_run(s, 6000) == 0);
+
+	node_t *next = NULL;
+
+	for (int i = 0; i < NODES; i++) {
+		node_t *n = &s->nodes[i];
+
+		if (n != old && rr_consensus_is_leader(n->c)) {
+			next = n;
+		}
+	}
+
+	CHECK(next != NULL && rr_consensus_term(next->c) > 1);
+
+	for (uint8_t t = 10; t < 20; t++) {
+		CHECK(propose_tag(next, t) == 0);
+	}
+
+	CHECK(sim_run(s, 2000) == 0);
+	CHECK(tag_applied(next, 19) && !tag_applied(old, 19));
+	CHECK(old->log_n >= 6);
+
+	memset(s->cut, 0, sizeof(s->cut));
+	CHECK(sim_run(s, 6000) == 0);
+
+	CHECK(old->truncates > 0 && old->truncated_entries >= old->truncates);
+	CHECK(leader_of(s) != NULL && !rr_consensus_is_leader(old->c));
+
+	for (int i = 0; i < NODES; i++) {
+		CHECK(same_applied(s, next, &s->nodes[i]) == 0);
+		CHECK(s->nodes[i].log_n == next->log_n);
+		CHECK(tag_applied(&s->nodes[i], 19) && !tag_applied(&s->nodes[i], 100));
+
+		for (size_t k = 0; k < next->log_n; k++) {
+			CHECK(s->nodes[i].log[k].term == next->log[k].term);
+			CHECK(s->nodes[i].log[k].tag == next->log[k].tag);
+		}
+	}
+
+	sim_free(s);
+
+	return mem_clean();
+}
+
+static int test_lagging_follower_reads_the_log(void)
+{
+	sim_t *s = &g_sim;
+
+	memset(s, 0, sizeof(*s));
+
+	for (int32_t id = 1; id <= NODES; id++) {
+		CHECK(node_start(s, id, 256, 200) == 0);
+	}
+
+	CHECK(sim_run(s, 10000) == 0);
+
+	node_t *l = leader_of(s);
+
+	CHECK(l != NULL);
+
+	node_t *lag = &s->nodes[l->id % NODES];
+
+	lag->down = 1;
+
+	for (int round = 0; round < 10; round++) {
+		for (uint8_t t = 1; t <= 10; t++) {
+			CHECK(propose_tag(l, (uint8_t) (round * 10 + t)) == 0);
+		}
+
+		CHECK(sim_run(s, 200) == 0);
+	}
+
+	CHECK(l->applied_n == 101 && lag->applied_n == 1);
+
+	size_t reads_before = l->reads;
+	size_t entries_before = l->reads_entries;
+
+	lag->down = 0;
+	CHECK(sim_run(s, 6000) == 0);
+
+	CHECK(l->reads > reads_before);
+	CHECK(l->reads_entries - entries_before > 2 * (l->reads - reads_before));
+	CHECK(s->max_append_bytes <= 200);
+	CHECK(s->append_msgs > 10);
+	CHECK(same_applied(s, l, lag) == 0);
+
+	sim_free(s);
+
+	return mem_clean();
+}
+
+static int test_inflight_limit(void)
+{
+	sim_t *s = &g_sim;
+
+	memset(s, 0, sizeof(*s));
+
+	for (int32_t id = 1; id <= NODES; id++) {
+		CHECK(node_start(s, id, 0, 0) == 0);
+	}
+
+	CHECK(sim_run(s, 10000) == 0);
+
+	node_t *l = leader_of(s);
+
+	CHECK(l != NULL);
+
+	node_t *lag = &s->nodes[l->id % NODES];
+
+	s->cut[l->id][lag->id] = 1;
+	s->append_tries[lag->id] = 0;
+
+	for (uint8_t t = 1; t <= 30; t++) {
+		CHECK(propose_tag(l, t) == 0);
+		CHECK(sim_run(s, 5) == 0);
+	}
+
+	CHECK(s->append_tries[lag->id] <= 4);
+
+	s->cut[l->id][lag->id] = 0;
+	CHECK(sim_run(s, 6000) == 0);
+	CHECK(same_applied(s, l, lag) == 0);
+	CHECK(lag->applied_n == l->applied_n);
+
+	sim_free(s);
+
+	return mem_clean();
+}
+
+/* Followers that hear the leader in pieces do not start an election. */
+static int leader_silent_for(sim_t *s, node_t *l, int alive)
+{
+	uint64_t terms[NODES + 1];
+
+	for (int32_t id = 1; id <= NODES; id++) {
+		terms[id] = rr_consensus_term(s->nodes[id - 1].c);
+	}
+
+	for (int i = 0; i < 50; i++) {
+		CHECK(sim_run(s, 100) == 0);
+
+		for (int32_t id = 1; id <= NODES; id++) {
+			if (alive && id != l->id) {
+				rr_consensus_leader_alive(s->nodes[id - 1].c, l->id);
+			}
+		}
+	}
+
+	for (int32_t id = 1; id <= NODES; id++) {
+		if (id != l->id && (rr_consensus_term(s->nodes[id - 1].c) != terms[id]) == alive) {
+			return 1;
+		}
+	}
+
+	return 0;
+}
+
+static int test_leader_alive_holds_off_election(void)
+{
+	for (int alive = 0; alive <= 1; alive++) {
+		sim_t *s = &g_sim;
+
+		memset(s, 0, sizeof(*s));
+
+		for (int32_t id = 1; id <= NODES; id++) {
+			CHECK(node_start(s, id, 0, 0) == 0);
+		}
+
+		CHECK(sim_run(s, 10000) == 0);
+
+		node_t *l = leader_of(s);
+
+		CHECK(l != NULL);
+
+		for (int32_t id = 1; id <= NODES; id++) {
+			s->cut[l->id][id] = 1;
+		}
+
+		CHECK(leader_silent_for(s, l, alive) == 0);
+		sim_free(s);
+		CHECK(mem_clean() == 0);
+	}
+
+	return 0;
+}
+
+/* A follower with a slow writer takes the entries, but answers and applies only after the sync. */
+static int test_follower_replies_after_sync(void)
+{
+	sim_t *s = &g_sim;
+
+	memset(s, 0, sizeof(*s));
+
+	for (int32_t id = 1; id <= NODES; id++) {
+		CHECK(node_start(s, id, 0, 0) == 0);
+	}
+
+	CHECK(sim_run(s, 10000) == 0);
+
+	node_t *l = leader_of(s);
+
+	CHECK(l != NULL);
+
+	node_t *slow = &s->nodes[l->id % NODES];
+	int32_t slowest = 0;
+
+	CHECK(sim_run(s, 500) == 0);
+
+	uint64_t synced_before = slow->synced;
+	size_t applied_before = slow->applied_n;
+	size_t waits_before = slow->waits;
+
+	slow->hold_sync = 1;
+
+	for (uint8_t t = 1; t <= 5; t++) {
+		CHECK(propose_tag(l, t) == 0);
+	}
+
+	CHECK(sim_run(s, 1000) == 0);
+
+	/* The slow follower has the entries in its log and did not wait for the sync. */
+	CHECK(slow->log_n > synced_before);
+	CHECK(slow->waits == waits_before);
+	CHECK(slow->synced == synced_before);
+	CHECK(slow->applied_n == applied_before);
+
+	/* The leader committed with the other follower, and has no ack from the slow one. */
+	CHECK(l->applied_n > applied_before);
+	CHECK(rr_consensus_peer_floor(l->c, &slowest) <= synced_before);
+	CHECK(slowest == slow->id);
+
+	slow->hold_sync = 0;
+	CHECK(sim_run(s, 1000) == 0);
+	CHECK(slow->synced == slow->log_n);
+	CHECK(rr_consensus_peer_floor(l->c, &slowest) >= slow->log_n);
+	CHECK(same_applied(s, l, slow) == 0);
+
+	sim_free(s);
+
+	return mem_clean();
+}
+
+static int has_event(const node_t *n, int added, int32_t id, uint16_t port, const char *host)
+{
+	for (size_t i = 0; i < n->ev_n; i++) {
+		if (n->ev[i].added == added && n->ev[i].id == id && n->ev[i].port == port &&
+		    strcmp(n->ev[i].host, host) == 0) {
+			return 1;
+		}
+	}
+
+	return 0;
+}
+
+/* The voting flag of a member in the table of a node, or -1 when it is not a member. */
+static int voting_in_table(const node_t *n, int32_t id, size_t *count)
+{
+	rr_consensus_member_t tab[RR_CONSENSUS_MEMBERS_MAX];
+	size_t total = rr_consensus_members(n->c, tab, RR_CONSENSUS_MEMBERS_MAX);
+
+	*count = total;
+
+	for (size_t i = 0; i < total; i++) {
+		if (tab[i].id == id) {
+			return tab[i].voting;
+		}
+	}
+
+	return -1;
+}
+
+/* A node joins without a vote, catches up, is promoted, and a founder is removed. */
+static int test_membership(void)
+{
+	sim_t *s = &g_sim;
+	size_t n_members = 0;
+
+	memset(s, 0, sizeof(*s));
+
+	for (int32_t id = 1; id <= NODES; id++) {
+		CHECK(node_start(s, id, 0, 0) == 0);
+	}
+
+	CHECK(sim_run(s, 10000) == 0);
+
+	node_t *l = leader_of(s);
+
+	CHECK(l != NULL);
+
+	for (uint8_t t = 1; t <= 5; t++) {
+		CHECK(propose_tag(l, t) == 0);
+	}
+
+	CHECK(sim_run(s, 500) == 0);
+	CHECK(node_start_joiner(s, 4) == 0);
+
+	node_t *j = node_by_id(s, 4);
+	node_t *f = &s->nodes[l->id % NODES];
+
+	/* Nobody knows the joiner yet, and it does not start an election: it has no vote. */
+	CHECK(sim_run(s, 3000) == 0);
+	CHECK(!rr_consensus_is_leader(j->c) && rr_consensus_term(j->c) == 0 && j->log_n == 0);
+
+	CHECK(rr_consensus_member_add(f->c, 4, "n4.example", 7443) == RR_ERR_DENIED);
+	CHECK(rr_consensus_member_promote(l->c, 4) == RR_ERR_INVALID);
+	CHECK(rr_consensus_member_add(l->c, 1, "x", 1) == RR_ERR_INVALID);
+	CHECK(rr_consensus_member_add(l->c, 4, "bad host", 7443) == RR_ERR_INVALID);
+	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443) == RR_OK);
+	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443) == RR_ERR_INVALID);
+	CHECK(rr_consensus_member_promote(l->c, 4) == RR_ERR_INVALID);
+
+	/* The node catches up from the start of the log. */
+	CHECK(sim_run(s, 3000) == 0);
+	CHECK(j->log_n == l->log_n && same_applied(s, l, j) == 0);
+	CHECK(rr_consensus_member_caught_up(l->c, 4));
+	CHECK(has_event(l, 1, 4, 7443, "n4.example") && has_event(f, 1, 4, 7443, "n4.example"));
+	CHECK(voting_in_table(l, 4, &n_members) == 0 && n_members == 4);
+	CHECK(voting_in_table(j, 4, &n_members) == 0);
+
+	/* Promotion makes it a voter in every table. */
+	CHECK(rr_consensus_member_promote(l->c, 4) == RR_OK);
+	CHECK(sim_run(s, 2000) == 0);
+	CHECK(voting_in_table(l, 4, &n_members) == 1 && voting_in_table(j, 4, &n_members) == 1);
+
+	for (uint8_t t = 10; t <= 12; t++) {
+		CHECK(propose_tag(l, t) == 0);
+	}
+
+	CHECK(sim_run(s, 1000) == 0);
+	CHECK(same_applied(s, l, j) == 0 && same_applied(s, l, f) == 0);
+
+	/* A founder is removed. The leader cannot remove itself. */
+	node_t *gone = &s->nodes[(l->id + 1) % NODES];
+	node_t *third = &s->nodes[l->id % NODES];
+
+	CHECK(gone->id != l->id && gone->id != 4);
+	CHECK(rr_consensus_member_remove(l->c, l->id) == RR_ERR_DENIED);
+	CHECK(rr_consensus_member_remove(l->c, 9) == RR_ERR_INVALID);
+	CHECK(rr_consensus_member_remove(l->c, gone->id) == RR_OK);
+	CHECK(sim_run(s, 2000) == 0);
+	CHECK(voting_in_table(l, gone->id, &n_members) == -1 && n_members == 3);
+	CHECK(has_event(l, 0, gone->id, 0, ""));
+
+	size_t gone_applied = gone->applied_n;
+
+	for (uint8_t t = 20; t <= 22; t++) {
+		CHECK(propose_tag(l, t) == 0);
+	}
+
+	CHECK(sim_run(s, 1500) == 0);
+	CHECK(same_applied(s, l, j) == 0 && same_applied(s, l, third) == 0);
+	CHECK(gone->applied_n == gone_applied && l->applied_n > gone_applied);
+
+	sim_free(s);
+
+	return mem_clean();
+}
+
+int main(void)
+{
+	rr_consensus_init();
+
+	int rc = test_election_and_replication() | test_failover_truncates_stale_tail() |
+	         test_lagging_follower_reads_the_log() | test_inflight_limit() |
+	         test_leader_alive_holds_off_election() | test_follower_replies_after_sync() |
+	         test_membership();
+
+	if (rc == 0) {
+		puts("cluster ok");
+	}
+
+	return rc;
+}

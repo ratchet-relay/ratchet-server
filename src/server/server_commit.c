@@ -1,0 +1,242 @@
+#include <string.h>
+
+#include "core/limits.h"
+#include "core/log.h"
+#include "format/txlog_entry.h"
+#include "server/server.h"
+#include "server_state_internal.h"
+
+typedef struct fill_ctx {
+	const rr_txn_payload_t *payload;
+} fill_ctx_t;
+
+static rr_status_t fill_payload(void *ctx, uint8_t *out, size_t len)
+{
+	const fill_ctx_t *f = ctx;
+	size_t written = 0;
+
+	return rr_txn_payload_encode(f->payload, out, len, &written);
+}
+
+rr_status_t rr_server_commit(rr_server_t *srv, const rr_txn_payload_t *payload, uint64_t *index)
+{
+	if (!rr_consensus_is_leader(srv->consensus)) {
+		return RR_ERR_DENIED;
+	}
+
+	if (rr_server_queue_room(srv) == 0) {
+		return RR_ERR_NOMEM;
+	}
+
+	rr_txn_payload_t p = *payload;
+	size_t size = 0;
+	rr_status_t st = rr_txn_stamp_next(&srv->stamp, &p.commit_ts_us);
+
+	if (st == RR_OK) {
+		st = rr_txn_payload_size(&p, &size);
+	}
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	fill_ctx_t fc = {.payload = &p};
+
+	return rr_consensus_propose(srv->consensus, RR_TXLOG_COMMIT, size, fill_payload, &fc, index);
+}
+
+typedef struct encoded_ctx {
+	uint64_t producer_id;
+	uint64_t txn_seq;
+	uint64_t commit_ts_us;
+	uint32_t msg_count;
+	const uint8_t *msgs;
+	size_t msgs_len;
+} encoded_ctx_t;
+
+static rr_status_t fill_encoded(void *ctx, uint8_t *out, size_t len)
+{
+	const encoded_ctx_t *e = ctx;
+
+	if (len != RR_TXN_PAYLOAD_FIXED_BYTES + e->msgs_len) {
+		return RR_ERR_INVALID;
+	}
+
+	rr_txn_payload_head_encode(out, e->msg_count, e->producer_id, e->txn_seq, e->commit_ts_us);
+
+	if (e->msgs_len > 0) {
+		memcpy(out + RR_TXN_PAYLOAD_FIXED_BYTES, e->msgs, e->msgs_len);
+	}
+
+	return RR_OK;
+}
+
+rr_status_t rr_server_commit_encoded(rr_server_t *srv, uint64_t producer_id, uint64_t txn_seq,
+                                     uint32_t msg_count, const uint8_t *msgs, size_t msgs_len,
+                                     uint64_t *index)
+{
+	if (!rr_consensus_is_leader(srv->consensus)) {
+		return RR_ERR_DENIED;
+	}
+
+	if (msgs_len > RR_TXN_ENTRY_MAX_BYTES - RR_TXN_PAYLOAD_FIXED_BYTES) {
+		return RR_ERR_INVALID;
+	}
+
+	if (rr_server_queue_room(srv) == 0) {
+		return RR_ERR_NOMEM;
+	}
+
+	encoded_ctx_t e = {.producer_id = producer_id,
+	                   .txn_seq = txn_seq,
+	                   .msg_count = msg_count,
+	                   .msgs = msgs,
+	                   .msgs_len = msgs_len};
+	rr_status_t st = rr_txn_stamp_next(&srv->stamp, &e.commit_ts_us);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	return rr_consensus_propose(srv->consensus, RR_TXLOG_COMMIT,
+	                            RR_TXN_PAYLOAD_FIXED_BYTES + msgs_len, fill_encoded, &e, index);
+}
+
+typedef struct prepare_ctx {
+	const uint8_t *principal;
+	size_t principal_len;
+	uint64_t producer_id;
+	uint64_t txn_seq;
+	uint64_t commit_ts_us;
+	uint32_t msg_count;
+	const uint8_t *msgs;
+	size_t msgs_len;
+} prepare_ctx_t;
+
+static rr_status_t fill_prepare(void *ctx, uint8_t *out, size_t len)
+{
+	const prepare_ctx_t *p = ctx;
+	size_t head = rr_txn_prepare_head_encode(out, p->msg_count, p->producer_id, p->txn_seq,
+	                                         p->commit_ts_us, p->principal, p->principal_len);
+
+	if (head == 0 || len != head + p->msgs_len) {
+		return RR_ERR_INVALID;
+	}
+
+	if (p->msgs_len > 0) {
+		memcpy(out + head, p->msgs, p->msgs_len);
+	}
+
+	return RR_OK;
+}
+
+rr_status_t rr_server_prepare_encoded(rr_server_t *srv, const char *principal, uint64_t producer_id,
+                                      uint64_t txn_seq, uint32_t msg_count, const uint8_t *msgs,
+                                      size_t msgs_len, uint64_t *index)
+{
+	size_t plen = principal == NULL ? 0 : strlen(principal);
+
+	if (plen == 0 || plen > RR_TXN_PRINCIPAL_MAX || msgs_len > RR_TXN_ENTRY_MAX_BYTES ||
+	    RR_TXN_PAYLOAD_FIXED_BYTES + 2 + plen + msgs_len > RR_TXN_ENTRY_MAX_BYTES) {
+		return RR_ERR_INVALID;
+	}
+
+	if (!rr_consensus_is_leader(srv->consensus)) {
+		return RR_ERR_DENIED;
+	}
+
+	if (rr_server_queue_room(srv) == 0) {
+		return RR_ERR_NOMEM;
+	}
+
+	prepare_ctx_t p = {.principal = (const uint8_t *) principal,
+	                   .principal_len = plen,
+	                   .producer_id = producer_id,
+	                   .txn_seq = txn_seq,
+	                   .msg_count = msg_count,
+	                   .msgs = msgs,
+	                   .msgs_len = msgs_len};
+	rr_status_t st = rr_txn_stamp_next(&srv->stamp, &p.commit_ts_us);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	return rr_consensus_propose(srv->consensus, RR_TXLOG_PREPARE,
+	                            RR_TXN_PAYLOAD_FIXED_BYTES + 2 + plen + msgs_len, fill_prepare, &p,
+	                            index);
+}
+
+typedef struct decide_ctx {
+	uint64_t producer_id;
+	uint64_t txn_seq;
+	uint64_t commit_ts_us;
+	uint64_t prepare_index;
+} decide_ctx_t;
+
+static rr_status_t fill_decision(void *ctx, uint8_t *out, size_t len)
+{
+	const decide_ctx_t *d = ctx;
+
+	if (len != RR_TXN_DECISION_BYTES) {
+		return RR_ERR_INVALID;
+	}
+
+	rr_txn_decision_encode(out, d->producer_id, d->txn_seq, d->commit_ts_us, d->prepare_index);
+	return RR_OK;
+}
+
+rr_status_t rr_server_decide(rr_server_t *srv, bool commit, uint64_t prepare_index,
+                             uint64_t producer_id, uint64_t txn_seq, uint64_t *index)
+{
+	if (!rr_consensus_is_leader(srv->consensus)) {
+		return RR_ERR_DENIED;
+	}
+
+	if (rr_server_queue_room(srv) == 0) {
+		return RR_ERR_NOMEM;
+	}
+
+	decide_ctx_t d = {
+	    .producer_id = producer_id, .txn_seq = txn_seq, .prepare_index = prepare_index};
+	rr_status_t st = rr_txn_stamp_next(&srv->stamp, &d.commit_ts_us);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	return rr_consensus_propose(srv->consensus, commit ? RR_TXLOG_COMMIT : RR_TXLOG_ABORT,
+	                            RR_TXN_DECISION_BYTES, fill_decision, &d, index);
+}
+
+rr_status_t rr_server_tick(rr_server_t *srv)
+{
+	rr_status_t st = rr_server_net_pump(srv);
+
+	if (st == RR_OK) {
+		st = rr_consensus_tick(srv->consensus);
+	}
+
+	if (st == RR_OK) {
+		rr_server_clients_pump(srv);
+		rr_srvcur_tick(srv);
+		st = rr_server_checkpoint_tick(srv);
+	}
+
+	return st;
+}
+
+int rr_server_is_leader(const rr_server_t *srv)
+{
+	return rr_consensus_is_leader(srv->consensus);
+}
+
+uint64_t rr_server_term(const rr_server_t *srv)
+{
+	return rr_consensus_term(srv->consensus);
+}
+
+uint64_t rr_server_applied_index(const rr_server_t *srv)
+{
+	return rr_consensus_applied_index(srv->consensus);
+}

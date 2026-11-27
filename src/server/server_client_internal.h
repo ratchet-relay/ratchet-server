@@ -1,0 +1,108 @@
+#ifndef RR_SERVER_CLIENT_INTERNAL_H
+#define RR_SERVER_CLIENT_INTERNAL_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "core/topic_name.h"
+#include "net/client.h"
+#include "server_state_internal.h"
+
+/*
+ * A client request lives on the stack of its client thread, which waits until done is set. The Raft
+ * thread owns it from the queue until it calls rr_srvcl_complete.
+ */
+typedef struct client_req {
+	struct client_req *next;
+	const char *principal;
+	uint64_t session_id;
+	uint8_t type; /* a frame type, or RR_SRVCL_CLOSE */
+	const uint8_t *body;
+	size_t len;
+	rr_net_client_reply_t *reply;
+	bool done; /* guarded by cl_mu */
+
+	/* A request that waits for its log entry to be applied. Raft thread. */
+	uint32_t request_id;
+	uint32_t topic_id;
+	uint64_t index;
+	uint64_t deadline_us;
+	char name[RR_TOPIC_NAME_MAX];
+	struct client_req *wait_next; /* the list of commits that wait, in log order */
+	uint8_t wait_kind;            /* RR_SRVCL_WAIT_* */
+	uint64_t txn_index;           /* the PREPARE index, for a PREPARE or a decision */
+	uint64_t pending_bytes;       /* payload bytes of a PREPARE that is not applied yet */
+} client_req_t;
+
+/* What a request in the wait list waits for. */
+#define RR_SRVCL_WAIT_COMMIT 0u  /* a COMMIT or a publish: COMMIT_OK or PUBLISH_OK */
+#define RR_SRVCL_WAIT_PREPARE 1u /* a PREPARE: PREPARE_OK */
+#define RR_SRVCL_WAIT_DECIDE 2u  /* a COMMIT or ROLLBACK by transaction id */
+
+/* The type of the request that tells the server a session has ended. It has no reply. */
+#define RR_SRVCL_CLOSE 0u
+
+/* The request id at the start of a body, or 0 for a short body. */
+uint32_t rr_srvcl_request_id(const uint8_t *body, size_t len);
+
+void rr_srvcl_set_error(rr_net_client_reply_t *r, uint32_t request_id, uint16_t code);
+
+/* The reply is complete: wake the client thread. It owns the request again after this. */
+void rr_srvcl_complete(struct rr_server *srv, client_req_t *req);
+
+/* Point the client at the leader, or tell it that no leader is known. */
+void rr_srvcl_redirect(struct rr_server *srv, uint32_t request_id, rr_net_client_reply_t *reply);
+
+/* Map a status of the server to an error frame. RR_ERR_DENIED becomes a redirect. */
+void rr_srvcl_reply_status(struct rr_server *srv, rr_status_t st, uint32_t request_id,
+                           rr_net_client_reply_t *reply);
+
+/* Raft thread: answer the request when log entry index is applied, or BUSY when it is late. */
+void rr_srvtxn_wait(struct rr_server *srv, client_req_t *req, uint32_t request_id, uint64_t index);
+
+/* Reply with an error frame and complete the request. */
+void rr_srvtxn_reply_error(struct rr_server *srv, client_req_t *req, uint32_t request_id,
+                           uint16_t code);
+
+/* Raft thread: COMMIT (commit true) or ROLLBACK of a prepared transaction by id. */
+void rr_srvdecide_handle(struct rr_server *srv, client_req_t *req, bool commit,
+                         const uint8_t id[RR_NET_TXN_ID_BYTES], uint32_t request_id);
+
+/* The decision entry of a waiting request is applied: tell the client. */
+void rr_srvdecide_answer(struct rr_server *srv, client_req_t *req);
+
+/* Room for one more prepared transaction of this payload size, counting the ones in flight. */
+bool rr_srvprepared_room(const struct rr_server *srv, uint64_t payload_bytes);
+
+/* A PREPARE left the wait list (applied, late or closed): drop it from the in-flight count. */
+void rr_srvprepared_release(struct rr_server *srv, const client_req_t *req);
+
+/* Raft thread, every tick: warn about the oldest prepared transaction, abort the too old ones. */
+void rr_srvprepared_tick(struct rr_server *srv);
+
+/*
+ * Raft thread: open a subscription (SUBSCRIBE). Needs consume on the topic, checked before the
+ * topic lookup. A second connection for the same name and topic waits as a standby. A start other
+ * than RESUME, or EARLIEST on a cursor at 0, needs SEEK and is refused until that is built.
+ */
+void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req);
+
+/* Raft thread: drop the subscriptions of a session. A standby takes over a stream that it frees. */
+void rr_srvsub_close_session(struct rr_server *srv, uint64_t session_id);
+
+/* Raft thread: drop every subscription. */
+void rr_srvsub_close_all(struct rr_server *srv);
+
+/* Raft thread: handle a transaction frame (BEGIN, PUBLISH, COMMIT, ROLLBACK, PREPARE) or a close.
+ */
+void rr_srvtxn_handle(struct rr_server *srv, client_req_t *req);
+
+/* Raft thread, every tick: answer the commits that are applied or late, and drop late transactions.
+ */
+void rr_srvtxn_tick(struct rr_server *srv);
+
+/* Raft thread: answer every waiting commit BUSY and free every open transaction. */
+void rr_srvtxn_close(struct rr_server *srv);
+
+#endif

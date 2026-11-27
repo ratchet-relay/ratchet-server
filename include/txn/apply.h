@@ -1,0 +1,244 @@
+#ifndef RR_APPLY_H
+#define RR_APPLY_H
+
+#include <stdatomic.h>
+#include <stdint.h>
+
+#include "core/status.h"
+#include "format/acl.h"
+#include "format/topic_payload.h"
+#include "format/txlog_entry.h"
+#include "storage/metafile.h"
+#include "storage/segment.h"
+#include "txn/acl.h"
+#include "txn/cursor.h"
+
+/*
+ * The apply step copies the messages of committed log entries into topic segments. It runs in log
+ * order and is deterministic: topic sequence, partition and offset depend only on the log, so every
+ * node writes the same segment bytes. One thread owns an apply.
+ *
+ * Per entry, each message gets the next topic sequence of its topic, and a partition from
+ * rr_partition_for over its message id. The messages of one partition go to its segment as one
+ * batch. The commit time of the entry is the time of every message in it.
+ *
+ * Replay: a segment can hold more than the checkpoint says. Messages whose offset is below the
+ * segment's next offset are skipped, so applying an entry twice writes it once. Sequences and
+ * offsets still advance for skipped messages.
+ *
+ * The apply does not roll, sync or close segments. The caller owns the writers. It opens the
+ * segments of a new topic only through the topic ops (see rr_apply_set_topic_ops).
+ * Not built yet: segment roll, duplicate producer transactions and duplicate message ids.
+ */
+typedef struct rr_apply rr_apply_t;
+
+typedef struct rr_apply_topic {
+	uint32_t topic_id;
+	uint32_t partition_count; /* above zero */
+	/* One writer per partition. The apply copies the pointers, the caller keeps the writers. */
+	rr_segment_t *const *segments;
+	uint64_t next_seq; /* the sequence of the next message of the topic. At least 1 */
+	/* The offset the apply expects to assign next in each partition, or NULL for all zero. */
+	const uint64_t *next_offsets;
+	/* The TOPIC_CREATE config, copied, or NULL for a topic made by the caller. */
+	const rr_topic_def_t *def;
+} rr_apply_topic_t;
+
+/*
+ * How the apply gets the segments of a topic that a TOPIC_CREATE entry adds. open_topic fills
+ * segments[0 .. partition_count) with one writer per partition. It must open a segment that already
+ * exists (replay applies an entry again after a crash) and create it otherwise. The caller keeps
+ * the writers and closes them.
+ */
+typedef struct rr_apply_topic_ops {
+	rr_status_t (*open_topic)(void *ctx, const rr_topic_def_t *def, rr_segment_t **segments);
+	void *ctx;
+} rr_apply_topic_ops_t;
+
+/* Without ops, a TOPIC_CREATE entry returns RR_ERR_UNIMPL. The apply copies the table. */
+void rr_apply_set_topic_ops(rr_apply_t *a, const rr_apply_topic_ops_t *ops);
+
+/* applied_index is the last log index already applied, 0 for a new log. */
+rr_status_t rr_apply_create(uint64_t applied_index, rr_apply_t **out);
+void rr_apply_destroy(rr_apply_t *a);
+
+/* RR_ERR_INVALID for a bad description or a topic id that is already added. */
+rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t);
+
+/*
+ * Apply one entry. An index at or below the applied index is a no-op. A gap returns
+ * RR_ERR_INVALID. NOOP and CONFIG entries only advance the index. A committed entry that names an
+ * unknown topic or has a bad payload returns RR_ERR_CORRUPT. After any failure inside a commit or
+ * a topic create the apply is unusable and every later call returns RR_ERR_IO: the node must stop
+ * and recover.
+ *
+ * A TOPIC_CREATE entry adds an empty topic (next sequence 1) through the topic ops. A topic id or
+ * name that is already in use makes the entry a no-op with a warning, the same on every node: the
+ * leader checks before it proposes, but two entries can race. A bad payload returns RR_ERR_CORRUPT.
+ */
+rr_status_t rr_apply_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
+
+/*
+ * Sync every segment. *synced_index is the applied index from before the sync: every entry up to
+ * it is durable in the segments. This is the value for the checkpoint.
+ */
+rr_status_t rr_apply_sync(rr_apply_t *a, uint64_t *synced_index);
+
+/*
+ * The largest commit time of the COMMIT entries applied so far. After a restart, seed it with the
+ * value from the checkpoint before the first rr_apply_entry.
+ */
+void rr_apply_set_last_commit_ts(rr_apply_t *a, uint64_t ts_us);
+uint64_t rr_apply_last_commit_ts(const rr_apply_t *a);
+
+/*
+ * Sync every segment, then write the applied index, the last commit time and the next sequence and
+ * offsets of every topic into m. Other fields of m (group, term, vote) are not touched. The caller
+ * then saves m with rr_meta_save. On an error m may be partly updated: do not save it.
+ */
+rr_status_t rr_apply_checkpoint(rr_apply_t *a, rr_meta_t *m);
+
+uint64_t rr_apply_applied_index(const rr_apply_t *a);
+
+/* RR_OK and *id for a topic made by TOPIC_CREATE with this name, else RR_ERR_NOT_FOUND. */
+rr_status_t rr_apply_find_topic_name(const rr_apply_t *a, const char *name, uint32_t *id);
+
+/*
+ * ACL entries change the ACL table. A change that fails its checks (version, missing rule, full
+ * table) is a no-op with a warning, the same on every node: rr_apply_acl_result tells which. A bad
+ * payload returns RR_ERR_CORRUPT.
+ */
+const rr_acl_table_t *rr_apply_acl(const rr_apply_t *a);
+
+/* Seed the table from the checkpoint, before the first rr_apply_entry. */
+rr_status_t rr_apply_acl_load(rr_apply_t *a, uint64_t version, const rr_acl_rule_t *rules,
+                              size_t count);
+
+/* The status of the last ACL entry applied, and its log index. Index 0 means none yet. */
+uint64_t rr_apply_acl_result(const rr_apply_t *a, rr_status_t *status);
+
+/*
+ * CURSOR entries change the cursor table (txn/cursor.h). An UPDATE row merges by generation: a
+ * stale row is dropped without a warning, because acks race with a SEEK. A row for an unknown
+ * topic, or with a value at or above the next sequence of its topic, is dropped with a warning. A
+ * SET (from a SEEK) that finds another generation, an unknown topic or a value above the last
+ * sequence is a no-op with a warning: rr_apply_cursor_result tells which. All of this is the same
+ * on every node. A bad payload returns RR_ERR_CORRUPT.
+ */
+const rr_cursor_table_t *rr_apply_cursors(const rr_apply_t *a);
+
+/* Seed the table from the checkpoint, before the first rr_apply_entry. */
+rr_status_t rr_apply_cursor_load(rr_apply_t *a, const rr_cursor_t *rows, size_t count);
+
+/* The status of the last SET entry applied, and its log index. Index 0 means none yet. */
+uint64_t rr_apply_cursor_result(const rr_apply_t *a, rr_status_t *status);
+
+/*
+ * Prepared transactions. A PREPARE entry adds a row to the prepared table and writes nothing to the
+ * segments. The transaction id is the log index of the PREPARE entry. A COMMIT entry with the
+ * DECISION flag (format/txn_payload.h) reads the PREPARE payload through the log reader, writes its
+ * messages with the commit time of the decision, and moves the row to the decided table. An ABORT
+ * entry moves the row with no write. A decision for an id that is not prepared (a repeat, or a
+ * conflicting decision) is a no-op with a warning, the same on every node.
+ *
+ * The log must keep the PREPARE entry while its row is in the table: the caller holds the log floor
+ * at rr_apply_prepared_oldest.
+ */
+typedef enum rr_txn_outcome {
+	RR_TXN_OUTCOME_COMMITTED = 1,
+	RR_TXN_OUTCOME_ABORTED = 2
+} rr_txn_outcome_t;
+
+typedef struct rr_prepared_info {
+	uint64_t index; /* the transaction id */
+	uint64_t producer_id;
+	uint64_t txn_seq;
+	uint64_t prepare_ts_us;
+	uint32_t payload_len; /* size of the PREPARE payload in the log */
+	uint32_t msg_count;
+	const uint8_t *principal; /* valid until the next rr_apply_entry */
+	size_t principal_len;
+} rr_prepared_info_t;
+
+/* A prepared row as the checkpoint stores it. The principal is copied. */
+typedef struct rr_prepared_row {
+	uint64_t index;
+	uint64_t producer_id;
+	uint64_t txn_seq;
+	uint64_t prepare_ts_us;
+	uint32_t payload_len;
+	uint32_t msg_count;
+	const uint8_t *principal;
+	size_t principal_len;
+} rr_prepared_row_t;
+
+typedef struct rr_decided_row {
+	uint64_t index; /* the PREPARE index */
+	uint64_t decided_ts_us;
+	rr_txn_outcome_t outcome;
+} rr_decided_row_t;
+
+/*
+ * Seed the tables from the checkpoint, before the first rr_apply_entry. Rows are in ascending index
+ * order. RR_ERR_INVALID for a row with no principal or an order that is not ascending.
+ */
+rr_status_t rr_apply_prepared_load(rr_apply_t *a, const rr_prepared_row_t *rows, size_t count);
+rr_status_t rr_apply_decided_add(rr_apply_t *a, uint64_t index, uint64_t decided_ts_us,
+                                 rr_txn_outcome_t outcome);
+
+size_t rr_apply_decided_count(const rr_apply_t *a);
+rr_status_t rr_apply_decided_at(const rr_apply_t *a, size_t i, rr_decided_row_t *out);
+
+/*
+ * How the apply reads a PREPARE entry. It fills out with exactly len payload bytes of the entry at
+ * index, which must be a PREPARE entry. Without it, a COMMIT decision returns RR_ERR_UNIMPL.
+ */
+typedef struct rr_apply_log_ops {
+	rr_status_t (*read_prepare)(void *ctx, uint64_t index, uint8_t *out, size_t len);
+	void *ctx;
+} rr_apply_log_ops_t;
+
+void rr_apply_set_log_ops(rr_apply_t *a, const rr_apply_log_ops_t *ops);
+
+/* Decided rows older than this (by commit time) are dropped. 0 keeps them for ever. */
+void rr_apply_set_decided_retention(rr_apply_t *a, uint64_t retention_us);
+
+size_t rr_apply_prepared_count(const rr_apply_t *a);
+uint64_t rr_apply_prepared_bytes(const rr_apply_t *a);
+
+/* RR_OK and the log index of the oldest prepared transaction, or RR_ERR_NOT_FOUND when none. */
+rr_status_t rr_apply_prepared_oldest(const rr_apply_t *a, uint64_t *index);
+
+/* The i-th prepared row, oldest first. RR_ERR_NOT_FOUND past the end. */
+rr_status_t rr_apply_prepared_at(const rr_apply_t *a, size_t i, rr_prepared_info_t *out);
+
+rr_status_t rr_apply_prepared_find(const rr_apply_t *a, uint64_t index, rr_prepared_info_t *out);
+
+/* RR_OK and *outcome for a transaction decided within the retention window, else NOT_FOUND. */
+rr_status_t rr_apply_decided_find(const rr_apply_t *a, uint64_t index, rr_txn_outcome_t *outcome);
+
+/*
+ * The status of the last decision entry applied and its log index (0 for none yet): RR_OK, or
+ * RR_ERR_NOT_FOUND when the id was not prepared.
+ */
+uint64_t rr_apply_decision_result(const rr_apply_t *a, rr_status_t *status);
+
+/* One above the largest topic id in use, so an id is never reused while no topic is deleted. */
+uint32_t rr_apply_next_topic_id(const rr_apply_t *a);
+rr_status_t rr_apply_topic_next_seq(const rr_apply_t *a, uint32_t topic_id, uint64_t *seq);
+
+/*
+ * The next topic sequence that is not yet complete in the segments: every sequence below it can be
+ * read. The apply step stores it with release order after it has written an entry. Another thread
+ * loads it with acquire order and gives it to rr_topic_reader_next as the limit. The pointer stays
+ * valid until the apply step is destroyed. NULL for an unknown topic.
+ */
+const _Atomic uint64_t *rr_apply_topic_visible(const rr_apply_t *a, uint32_t topic_id);
+
+/* RR_OK and a copy of the TOPIC_CREATE config. RR_ERR_NOT_FOUND for an unknown topic or no config. */
+rr_status_t rr_apply_topic_def(const rr_apply_t *a, uint32_t topic_id, rr_topic_def_t *out);
+
+/* The largest key plus value of a message of the topic. RR_ERR_NOT_FOUND for an unknown topic. */
+rr_status_t rr_apply_topic_max_message(const rr_apply_t *a, uint32_t topic_id, uint32_t *max);
+
+#endif

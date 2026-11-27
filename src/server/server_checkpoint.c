@@ -1,0 +1,126 @@
+#include <string.h>
+
+#include "core/log.h"
+#include "platform/clock.h"
+#include "server/server.h"
+#include "server_state_internal.h"
+
+rr_status_t rr_server_save_checkpoint(struct rr_server *srv)
+{
+	rr_status_t st = rr_apply_checkpoint(srv->replay.apply, &srv->replay.meta);
+
+	rr_server_capture_members(srv);
+
+	if (st == RR_OK) {
+		st = rr_meta_save(srv->group_dir, &srv->replay.meta);
+	}
+
+	if (st != RR_OK) {
+		RR_LOG_ERROR("cannot save the checkpoint, status %d: the next start replays the log",
+		             (int) st);
+	}
+
+	return st;
+}
+
+/* Runs on the flusher thread, after the files are deleted. */
+static void on_compacted(rr_flush_req_t *req, rr_status_t st)
+{
+	struct rr_server *srv = req->ctx;
+	uint64_t retain = srv->cfg.global.txlog_retain_bytes;
+
+	if (st != RR_OK) {
+		RR_LOG_ERROR("log compaction failed, status %d", (int) st);
+	} else if (srv->compact_pinned && req->log_bytes > retain) {
+		RR_LOG_WARN("the transaction log is held by node %d, %llu entries behind: %llu bytes on "
+		            "disk (txlog_retain_bytes = %llu)",
+		            (int) srv->compact_slowest, (unsigned long long) srv->compact_lag,
+		            (unsigned long long) req->log_bytes, (unsigned long long) retain);
+	} else {
+		RR_LOG_DEBUG("log compaction done, floor %llu, %llu bytes on disk",
+		             (unsigned long long) req->at_index, (unsigned long long) req->log_bytes);
+	}
+
+	atomic_store(&srv->compact_busy, false);
+}
+
+static void submit_compaction(struct rr_server *srv)
+{
+	if (atomic_load(&srv->compact_busy)) {
+		return;
+	}
+
+	int32_t slowest = -1;
+	uint64_t peers = rr_consensus_peer_floor(srv->consensus, &slowest);
+	uint64_t saved = srv->replay.meta.applied_index;
+	bool pinned = peers < saved;
+	uint64_t floor = pinned ? peers : saved;
+	uint64_t prepared = rr_server_prepared_floor(srv);
+
+	if (prepared < floor) {
+		floor = prepared;
+	}
+
+	if (floor == 0 || (floor <= srv->last_compact_floor && !pinned)) {
+		return;
+	}
+
+	srv->compact_pinned = pinned;
+	srv->compact_slowest = slowest;
+	srv->compact_lag = pinned ? saved - peers : 0;
+
+	rr_flush_req_t *req = &srv->compact_req;
+
+	memset(req, 0, sizeof(*req));
+	req->op = RR_FLUSH_COMPACT;
+	req->at_index = floor;
+	req->retain_bytes = srv->cfg.global.txlog_retain_bytes;
+	req->done = on_compacted;
+	req->ctx = srv;
+	atomic_store(&srv->compact_busy, true);
+
+	rr_status_t st = rr_flusher_submit(srv->flusher, req);
+
+	if (st != RR_OK) {
+		atomic_store(&srv->compact_busy, false);
+		RR_LOG_WARN("cannot queue the log compaction, status %d", (int) st);
+
+		return;
+	}
+
+	srv->last_compact_floor = floor;
+}
+
+rr_status_t rr_server_checkpoint_tick(struct rr_server *srv)
+{
+	uint64_t now = 0;
+
+	if (rr_clock_monotonic_us(&now) != RR_OK) {
+		return RR_OK;
+	}
+
+	if (srv->last_checkpoint_us == 0) {
+		srv->last_checkpoint_us = now;
+		return RR_OK;
+	}
+
+	if (now - srv->last_checkpoint_us < srv->cfg.global.checkpoint_interval_ms * 1000u) {
+		return RR_OK;
+	}
+
+	srv->last_checkpoint_us = now;
+
+	if (rr_consensus_applied_index(srv->consensus) != srv->replay.meta.applied_index &&
+	    rr_server_save_checkpoint(srv) != RR_OK) {
+		return RR_OK;
+	}
+
+	submit_compaction(srv);
+
+	return RR_OK;
+}
+
+uint64_t rr_server_checkpoint_index(const rr_server_t *srv)
+{
+	return srv->replay.meta.applied_index;
+}

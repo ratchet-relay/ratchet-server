@@ -1,0 +1,84 @@
+#ifndef RR_STORAGE_TXLOG_INTERNAL_H
+#define RR_STORAGE_TXLOG_INTERNAL_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "storage/txlog.h"
+#include "storage_scan_internal.h"
+
+#define TXLOG_PATH_MAX 512u
+#define TXLOG_DIR_MAX 480u
+/* The log keeps the file offset of every 32nd entry. A read walks at most 31 block headers. */
+#define TXLOG_INDEX_STRIDE 32u
+/* Entries are batched in one buffer up to this size, then written. */
+#define TXLOG_WRITE_BATCH_BYTES (1024u * 1024u)
+/* A buffer that grew beyond this for a large entry is freed after the append. */
+#define TXLOG_WRITE_KEEP_BYTES (4u * 1024u * 1024u)
+
+typedef struct txlog_file {
+	uint64_t first_index;
+	uint64_t count;
+	uint64_t size; /* bytes written to the file */
+	rr_file_t file;
+	rr_file_header_t hdr;
+	rr_aead_t *aead;
+	uint64_t *offsets; /* file offset of entry first_index + i * TXLOG_INDEX_STRIDE */
+	size_t offsets_len;
+	size_t offsets_cap;
+	bool dirty;
+} txlog_file_t;
+
+/* Owner: the thread that appends. */
+struct rr_txlog {
+	char dir[TXLOG_PATH_MAX];
+	uint32_t group_id;
+	uint64_t file_bytes;
+	uint8_t kek[RR_KEY_BYTES];
+	bool encrypted;
+	txlog_file_t *files; /* ascending by first_index, the last one takes appends */
+	size_t nfiles;
+	size_t files_cap;
+	uint64_t first_index;
+	uint64_t last_index;
+	uint64_t last_term;
+	uint64_t synced_index;
+	bool dir_dirty;
+	bool broken;
+	uint8_t *wbuf;
+	size_t wbuf_cap;
+	bool cur_valid; /* the offset of entry cur_index in file cur_file, for in-order reads */
+	size_t cur_file;
+	uint64_t cur_index;
+	uint64_t cur_off;
+};
+
+rr_status_t rr_txlog_file_path(const rr_txlog_t *log, uint64_t first_index, char *out, size_t cap);
+
+/* Make a new empty file that starts at first_index and add it as the active file. */
+rr_status_t rr_txlog_file_create(rr_txlog_t *log, uint64_t first_index);
+
+/*
+ * Open an existing file, check it and add it. is_last allows a torn tail (cut off) and a torn
+ * header (the file is removed, and *dropped is set). *term and *has_term carry the last term over
+ * from the file before and are updated.
+ */
+rr_status_t rr_txlog_file_load(rr_txlog_t *log, uint64_t first_index, bool is_last, uint64_t *term,
+                               bool *has_term, bool *dropped);
+
+void rr_txlog_file_free(txlog_file_t *f);
+
+/* Remember the offset of the next entry. Call once per entry, in order, before count grows. */
+rr_status_t rr_txlog_file_note(txlog_file_t *f, uint64_t off);
+
+/* The file offset of an entry that the file holds. */
+rr_status_t rr_txlog_file_locate(rr_txlog_t *log, size_t file_idx, uint64_t index, uint64_t *off);
+
+rr_status_t rr_txlog_check_entry(rr_block_scan_t *s, const rr_block_header_t *h,
+                                 const uint8_t *records, size_t len);
+
+/* Remove files[idx] from disk and from the list. */
+rr_status_t rr_txlog_file_remove(rr_txlog_t *log, size_t idx);
+
+#endif

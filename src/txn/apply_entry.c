@@ -1,0 +1,242 @@
+#include <stdbool.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "core/log.h"
+#include "format/partition.h"
+#include "format/txn_payload.h"
+#include "txn_apply_internal.h"
+
+static int slot_cmp(const void *pa, const void *pb)
+{
+	const apply_slot_t *a = pa;
+	const apply_slot_t *b = pb;
+
+	if (a->topic_idx != b->topic_idx) {
+		return a->topic_idx < b->topic_idx ? -1 : 1;
+	}
+
+	if (a->part != b->part) {
+		return a->part < b->part ? -1 : 1;
+	}
+
+	if (a->seq != b->seq) {
+		return a->seq < b->seq ? -1 : 1;
+	}
+
+	return 0;
+}
+
+/* Give every message its topic sequence and partition, in log order. */
+static rr_status_t assign(rr_apply_t *a, rr_txn_reader_t *r)
+{
+	for (uint32_t i = 0; i < r->msg_count; i++) {
+		rr_txn_msg_t m;
+		size_t pos = r->pos;
+		rr_status_t st = rr_txn_reader_next(r, &m);
+
+		if (st != RR_OK) {
+			return st;
+		}
+
+		size_t ti = rr_apply_find_topic(a, m.topic_id);
+
+		if (ti == SIZE_MAX) {
+			return RR_ERR_CORRUPT;
+		}
+
+		apply_topic_t *t = &a->topics[ti];
+
+		a->slots[i].topic_idx = (uint32_t) ti;
+		a->slots[i].part = rr_partition_for(m.rec.idem_key, t->part_count);
+		a->slots[i].seq = t->next_seq++;
+		a->slots[i].pos = pos;
+	}
+
+	return rr_txn_reader_finish(r);
+}
+
+static rr_status_t fill_view(const uint8_t *payload, size_t len, uint64_t commit_ts_us,
+                             const apply_slot_t *s, rr_message_view_t *v)
+{
+	rr_record_t rec;
+	size_t used;
+	size_t start = s->pos + RR_TXN_MSG_PREFIX_BYTES;
+	rr_status_t st = rr_record_decode(payload + start, len - start, &rec, &used);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	v->topic_seq = s->seq;
+	v->commit_ts_us = commit_ts_us;
+	v->schema_id = rec.schema_id;
+	memcpy(v->idem_key, rec.idem_key, RR_IDEM_KEY_BYTES);
+	v->hdr_block = rec.hdr_block;
+	v->hdr_block_len = rec.hdr_block_len;
+	v->key = rec.key;
+	v->key_len = rec.key_len;
+	v->value = rec.value;
+	v->value_len = rec.value_len;
+	return RR_OK;
+}
+
+/* Write the messages of one partition. Skip the ones the segment already holds. */
+static rr_status_t write_run(rr_apply_t *a, const uint8_t *payload, size_t payload_len,
+                             uint64_t commit_ts_us, size_t first, size_t end)
+{
+	apply_part_t *part = &a->topics[a->slots[first].topic_idx].parts[a->slots[first].part];
+	size_t len = end - first;
+
+	for (size_t i = 0; i < len; i++) {
+		rr_status_t st =
+		    fill_view(payload, payload_len, commit_ts_us, &a->slots[first + i], &a->views[i]);
+
+		if (st != RR_OK) {
+			return st;
+		}
+	}
+
+	uint64_t base = part->next_offset;
+	uint64_t have = rr_segment_next_offset(part->seg);
+
+	if (have < base) {
+		return RR_ERR_CORRUPT;
+	}
+
+	size_t skip = have - base < len ? (size_t) (have - base) : len;
+
+	if (skip < len) {
+		rr_offset_t last;
+		rr_status_t st = rr_segment_append_batch(part->seg, a->views + skip, len - skip, &last);
+
+		if (st != RR_OK) {
+			return st;
+		}
+
+		if (last != base + len - 1) {
+			return RR_ERR_CORRUPT;
+		}
+	}
+
+	part->next_offset = base + len;
+	return RR_OK;
+}
+
+rr_status_t rr_apply_messages(rr_apply_t *a, const uint8_t *payload, size_t len, rr_txn_reader_t *r,
+                              uint64_t commit_ts_us)
+{
+	if (commit_ts_us > a->last_commit_ts_us) {
+		a->last_commit_ts_us = commit_ts_us;
+	}
+
+	if (r->msg_count == 0) {
+		return RR_OK;
+	}
+
+	rr_status_t st = rr_apply_scratch_reserve(a, r->msg_count);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	st = assign(a, r);
+
+	if (st != RR_OK) {
+		return RR_ERR_CORRUPT;
+	}
+
+	qsort(a->slots, r->msg_count, sizeof(a->slots[0]), slot_cmp);
+
+	size_t first = 0;
+
+	while (first < r->msg_count) {
+		size_t end = first + 1;
+
+		while (end < r->msg_count && a->slots[end].topic_idx == a->slots[first].topic_idx &&
+		       a->slots[end].part == a->slots[first].part) {
+			end++;
+		}
+
+		st = write_run(a, payload, len, commit_ts_us, first, end);
+
+		if (st != RR_OK) {
+			return st;
+		}
+
+		first = end;
+	}
+
+	/* The slots are sorted by topic: publish each topic once, after all its writes. */
+	for (size_t i = 0; i < r->msg_count; i++) {
+		if (i + 1 == r->msg_count || a->slots[i + 1].topic_idx != a->slots[i].topic_idx) {
+			apply_topic_t *t = &a->topics[a->slots[i].topic_idx];
+
+			atomic_store_explicit(t->visible, t->next_seq, memory_order_release);
+		}
+	}
+
+	return RR_OK;
+}
+
+static rr_status_t apply_commit(rr_apply_t *a, const rr_txlog_entry_t *e)
+{
+	rr_txn_reader_t r;
+
+	if (rr_txn_reader_open(e->payload, e->payload_len, &r) != RR_OK || r.decision) {
+		return RR_ERR_CORRUPT;
+	}
+
+	return rr_apply_messages(a, e->payload, e->payload_len, &r, r.commit_ts_us);
+}
+
+static bool is_decision(const rr_txlog_entry_t *e)
+{
+	return e->payload_len >= 2 && e->payload[1] == RR_TXN_FLAG_DECISION;
+}
+
+rr_status_t rr_apply_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
+{
+	if (a->broken) {
+		return RR_ERR_IO;
+	}
+
+	if (e->index <= a->applied_index) {
+		return RR_OK;
+	}
+
+	if (e->index != a->applied_index + 1) {
+		return RR_ERR_INVALID;
+	}
+
+	if (e->kind == RR_TXLOG_COMMIT || e->kind == RR_TXLOG_TOPIC_CREATE || e->kind == RR_TXLOG_ACL ||
+	    e->kind == RR_TXLOG_PREPARE || e->kind == RR_TXLOG_ABORT || e->kind == RR_TXLOG_CURSOR) {
+		rr_status_t st = RR_OK;
+
+		if (e->kind == RR_TXLOG_COMMIT && !is_decision(e)) {
+			st = apply_commit(a, e);
+		} else if (e->kind == RR_TXLOG_COMMIT || e->kind == RR_TXLOG_ABORT) {
+			st = rr_apply_decision_entry(a, e);
+		} else if (e->kind == RR_TXLOG_PREPARE) {
+			st = rr_apply_prepare_entry(a, e);
+		} else if (e->kind == RR_TXLOG_TOPIC_CREATE) {
+			st = rr_apply_topic_create(a, e);
+		} else if (e->kind == RR_TXLOG_CURSOR) {
+			st = rr_apply_cursor_entry(a, e);
+		} else {
+			st = rr_apply_acl_entry(a, e);
+		}
+
+		if (st != RR_OK) {
+			RR_LOG_ERROR("apply of log index %llu failed, status %d, apply stopped",
+			             (unsigned long long) e->index, (int) st);
+			a->broken = true;
+			return st;
+		}
+	} else if (e->kind != RR_TXLOG_NOOP && e->kind != RR_TXLOG_CONFIG) {
+		return RR_ERR_UNIMPL;
+	}
+
+	a->applied_index = e->index;
+	return RR_OK;
+}

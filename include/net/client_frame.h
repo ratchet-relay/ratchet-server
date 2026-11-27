@@ -1,0 +1,372 @@
+#ifndef RR_NET_CLIENT_FRAME_H
+#define RR_NET_CLIENT_FRAME_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "core/status.h"
+#include "format/record.h"
+#include "net/protocol.h"
+
+/*
+ * Bodies of the client frames (layouts in net/protocol.h). Encoders write into out and return the
+ * body length. Decoders check every length against the bytes given and need an exact length. A
+ * whole frame is a header (net/frame.h) and a body: rr_net_client_frame_build joins them.
+ */
+
+/* The longest reply body: an ACL rule with the longest patterns. */
+#define RR_NET_CLIENT_REPLY_MAX (RR_NET_ACL_RULE_FIXED + 2u * RR_NET_ACL_PATTERN_MAX)
+
+_Static_assert(RR_NET_CLIENT_REPLY_MAX >= RR_NET_REDIRECT_FIXED + RR_NET_REDIRECT_HOST_MAX,
+               "a redirect fits in a reply");
+_Static_assert(RR_NET_CLIENT_REPLY_MAX >= RR_NET_PUBLISH_OK_FIXED + RR_NET_PUBLISH_COUNT_MAX,
+               "a publish reply fits in a reply");
+
+/* A topic name has at most 127 bytes, as in core/topic_name.h. */
+#define RR_NET_TOPIC_NAME_BYTES 127u
+
+typedef struct rr_net_client_hello {
+	uint16_t version;
+	uint32_t caps;
+} rr_net_client_hello_t;
+
+typedef struct rr_net_server_hello {
+	uint16_t version;
+	uint32_t caps;
+	uint64_t session_id; /* also the producer id */
+	uint32_t max_message_bytes;
+	uint32_t max_frame_bytes; /* the largest body of a client frame */
+	uint32_t txn_max_bytes;
+	uint32_t txn_max_messages;
+	uint32_t txn_timeout_ms;
+} rr_net_server_hello_t;
+
+typedef struct rr_net_error {
+	uint32_t request_id;
+	uint16_t code; /* rr_net_error_code_t */
+} rr_net_error_t;
+
+typedef struct rr_net_redirect {
+	uint32_t request_id;
+	uint64_t term;
+	uint16_t port;
+	char host[RR_NET_REDIRECT_HOST_MAX + 1];
+} rr_net_redirect_t;
+
+typedef struct rr_net_topic_create {
+	uint32_t request_id;
+	uint32_t partition_count;
+	uint64_t segment_bytes;
+	uint64_t max_message_bytes;
+	uint8_t encryption; /* RR_NET_ENC_* */
+	char name[RR_NET_TOPIC_NAME_BYTES + 1];
+} rr_net_topic_create_t;
+
+typedef struct rr_net_topic_create_ok {
+	uint32_t request_id;
+	uint32_t topic_id;
+	uint64_t index;
+} rr_net_topic_create_ok_t;
+
+/* ACL_ADD and ACL_REMOVE carry the same body. */
+typedef struct rr_net_acl_change {
+	uint32_t request_id;
+	uint64_t expected_version;
+	uint8_t actions; /* RR_NET_ACL_* bits */
+	char principal[RR_NET_ACL_PATTERN_MAX + 1];
+	char topic[RR_NET_ACL_PATTERN_MAX + 1];
+} rr_net_acl_change_t;
+
+typedef struct rr_net_acl_ok {
+	uint32_t request_id;
+	uint64_t version;
+	uint64_t index;
+} rr_net_acl_ok_t;
+
+typedef struct rr_net_acl_list {
+	uint32_t request_id;
+	uint32_t index;
+} rr_net_acl_list_t;
+
+typedef struct rr_net_acl_rule {
+	uint32_t request_id;
+	uint64_t version;
+	uint32_t total;
+	uint32_t index;
+	uint8_t actions; /* 0 when index is past the end */
+	char principal[RR_NET_ACL_PATTERN_MAX + 1];
+	char topic[RR_NET_ACL_PATTERN_MAX + 1];
+} rr_net_acl_rule_t;
+
+typedef struct rr_net_begin_ok {
+	uint32_t request_id;
+	uint32_t timeout_ms;
+} rr_net_begin_ok_t;
+
+/* COMMIT and ROLLBACK carry the same body. An all-zero id means the open transaction. */
+typedef struct rr_net_txn_ref {
+	uint32_t request_id;
+	uint8_t id[RR_NET_TXN_ID_BYTES];
+} rr_net_txn_ref_t;
+
+typedef struct rr_net_commit_ok {
+	uint32_t request_id;
+	uint64_t index;
+} rr_net_commit_ok_t;
+
+typedef struct rr_net_publish {
+	uint32_t request_id;
+	uint8_t mode; /* RR_NET_PUBLISH_* */
+	uint8_t ack;  /* RR_NET_ACK_* */
+	uint16_t count;
+} rr_net_publish_t;
+
+/* Walks the messages of a PUBLISH body. The record points into the body. */
+typedef struct rr_net_publish_iter {
+	const uint8_t *in;
+	size_t len;
+	size_t pos;
+	uint16_t left;
+} rr_net_publish_iter_t;
+
+typedef struct rr_net_publish_msg {
+	char topic[RR_NET_TOPIC_NAME_BYTES + 1];
+	rr_record_t rec;
+	const uint8_t *record_bytes; /* the encoded record, as sent */
+	size_t record_len;
+} rr_net_publish_msg_t;
+
+void rr_net_client_hello_encode(const rr_net_client_hello_t *m, uint8_t *out);
+rr_status_t rr_net_client_hello_decode(const uint8_t *body, size_t len, rr_net_client_hello_t *out);
+
+void rr_net_server_hello_encode(const rr_net_server_hello_t *m, uint8_t *out);
+rr_status_t rr_net_server_hello_decode(const uint8_t *body, size_t len, rr_net_server_hello_t *out);
+
+void rr_net_error_encode(const rr_net_error_t *m, uint8_t *out);
+rr_status_t rr_net_error_decode(const uint8_t *body, size_t len, rr_net_error_t *out);
+
+/* RR_ERR_INVALID when the host is longer than RR_NET_REDIRECT_HOST_MAX. */
+rr_status_t rr_net_redirect_encode(const rr_net_redirect_t *m, uint8_t *out, size_t *len);
+rr_status_t rr_net_redirect_decode(const uint8_t *body, size_t len, rr_net_redirect_t *out);
+
+/* out has FIXED + RR_NET_TOPIC_NAME_BYTES bytes. RR_ERR_INVALID for a long name. */
+rr_status_t rr_net_topic_create_encode(const rr_net_topic_create_t *m, uint8_t *out, size_t *len);
+
+/* RR_ERR_CORRUPT for a wrong length or a reserved field that is not zero. The name is unchecked. */
+rr_status_t rr_net_topic_create_decode(const uint8_t *body, size_t len, rr_net_topic_create_t *out);
+
+void rr_net_topic_create_ok_encode(const rr_net_topic_create_ok_t *m, uint8_t *out);
+rr_status_t rr_net_topic_create_ok_decode(const uint8_t *body, size_t len,
+                                          rr_net_topic_create_ok_t *out);
+
+/* out has FIXED + 2 * RR_NET_ACL_PATTERN_MAX bytes. RR_ERR_INVALID for a pattern that is too long.
+ */
+rr_status_t rr_net_acl_change_encode(const rr_net_acl_change_t *m, uint8_t *out, size_t *len);
+
+/* RR_ERR_CORRUPT for a wrong length or a reserved field that is not zero. Patterns are unchecked.
+ */
+rr_status_t rr_net_acl_change_decode(const uint8_t *body, size_t len, rr_net_acl_change_t *out);
+
+void rr_net_acl_ok_encode(const rr_net_acl_ok_t *m, uint8_t *out);
+rr_status_t rr_net_acl_ok_decode(const uint8_t *body, size_t len, rr_net_acl_ok_t *out);
+
+void rr_net_acl_list_encode(const rr_net_acl_list_t *m, uint8_t *out);
+rr_status_t rr_net_acl_list_decode(const uint8_t *body, size_t len, rr_net_acl_list_t *out);
+
+/* out has FIXED + 2 * RR_NET_ACL_PATTERN_MAX bytes. RR_ERR_INVALID for a pattern that is too long.
+ */
+rr_status_t rr_net_acl_rule_encode(const rr_net_acl_rule_t *m, uint8_t *out, size_t *len);
+rr_status_t rr_net_acl_rule_decode(const uint8_t *body, size_t len, rr_net_acl_rule_t *out);
+
+void rr_net_begin_encode(uint32_t request_id, uint8_t *out);
+rr_status_t rr_net_begin_decode(const uint8_t *body, size_t len, uint32_t *request_id);
+
+void rr_net_begin_ok_encode(const rr_net_begin_ok_t *m, uint8_t *out);
+rr_status_t rr_net_begin_ok_decode(const uint8_t *body, size_t len, rr_net_begin_ok_t *out);
+
+void rr_net_txn_ref_encode(const rr_net_txn_ref_t *m, uint8_t *out);
+rr_status_t rr_net_txn_ref_decode(const uint8_t *body, size_t len, rr_net_txn_ref_t *out);
+
+/* PREPARE has the body of BEGIN. */
+void rr_net_prepare_encode(uint32_t request_id, uint8_t *out);
+rr_status_t rr_net_prepare_decode(const uint8_t *body, size_t len, uint32_t *request_id);
+
+/* PREPARE_OK has the layout of a transaction reference: request id and the transaction id. */
+void rr_net_prepare_ok_encode(const rr_net_txn_ref_t *m, uint8_t *out);
+rr_status_t rr_net_prepare_ok_decode(const uint8_t *body, size_t len, rr_net_txn_ref_t *out);
+
+/* A transaction id is the group id (4) and the log index (8) of the PREPARE entry. */
+void rr_net_txn_id_make(uint32_t group_id, uint64_t index, uint8_t id[RR_NET_TXN_ID_BYTES]);
+void rr_net_txn_id_split(const uint8_t id[RR_NET_TXN_ID_BYTES], uint32_t *group_id,
+                         uint64_t *index);
+
+void rr_net_commit_ok_encode(const rr_net_commit_ok_t *m, uint8_t *out);
+rr_status_t rr_net_commit_ok_decode(const uint8_t *body, size_t len, rr_net_commit_ok_t *out);
+
+void rr_net_rollback_ok_encode(uint32_t request_id, uint8_t *out);
+rr_status_t rr_net_rollback_ok_decode(const uint8_t *body, size_t len, uint32_t *request_id);
+
+/* out has RR_NET_PUBLISH_FIXED bytes. */
+void rr_net_publish_head_encode(const rr_net_publish_t *m, uint8_t *out);
+
+/* Appends one message at out. RR_ERR_INVALID for a bad topic name or a record that does not fit. */
+rr_status_t rr_net_publish_msg_encode(const char *topic, const rr_record_t *rec, uint8_t *out,
+                                      size_t cap, size_t *len);
+
+/*
+ * Reads the fixed part. RR_ERR_CORRUPT for a short body, a reserved byte that is not zero, a mode
+ * or ack value that is not defined, or a count of 0 or above RR_NET_PUBLISH_COUNT_MAX.
+ */
+rr_status_t rr_net_publish_decode(const uint8_t *body, size_t len, rr_net_publish_t *out,
+                                  rr_net_publish_iter_t *it);
+
+/* Call count times. RR_ERR_CORRUPT for a bad name length or a record that is not whole. */
+rr_status_t rr_net_publish_next(rr_net_publish_iter_t *it, rr_net_publish_msg_t *m);
+
+/* RR_ERR_CORRUPT unless every message was read and no bytes remain. */
+rr_status_t rr_net_publish_finish(const rr_net_publish_iter_t *it);
+
+/* statuses has count bytes. out has RR_NET_PUBLISH_OK_FIXED + count bytes. */
+void rr_net_publish_ok_encode(uint32_t request_id, const uint8_t *statuses, uint16_t count,
+                              uint8_t *out, size_t *len);
+
+/* statuses has RR_NET_PUBLISH_COUNT_MAX bytes. */
+rr_status_t rr_net_publish_ok_decode(const uint8_t *body, size_t len, uint32_t *request_id,
+                                     uint8_t *statuses, uint16_t *count);
+
+typedef struct rr_net_subscribe {
+	uint32_t request_id;
+	uint8_t form;  /* RR_NET_SUB_* */
+	uint8_t start; /* RR_NET_START_* */
+	uint32_t batch_max_messages;
+	uint32_t batch_max_bytes;
+	char name[RR_NET_SUB_NAME_BYTES + 1];
+	char topic[RR_NET_TOPIC_NAME_BYTES + 1];
+	uint16_t flags; /* reserved for a join: zero. The extension bytes are empty too */
+} rr_net_subscribe_t;
+
+typedef struct rr_net_subscribe_ok {
+	uint32_t request_id;
+	uint32_t subscription_id;
+	uint32_t generation; /* changes on a SEEK or a takeover, see DESIGN.md */
+	uint64_t cursor;
+	uint32_t batch_max_messages;
+	uint32_t batch_max_bytes;
+	uint16_t flags; /* the shape the server opened: zero until a join exists */
+} rr_net_subscribe_ok_t;
+
+typedef struct rr_net_ack {
+	uint32_t request_id;
+	uint32_t subscription_id;
+	uint32_t generation;
+	uint64_t sequence;
+} rr_net_ack_t;
+
+typedef struct rr_net_seek {
+	uint32_t request_id;
+	uint32_t subscription_id;
+	uint8_t kind;   /* RR_NET_SEEK_* */
+	uint64_t value; /* a sequence, or a commit time in microseconds for TIME */
+} rr_net_seek_t;
+
+typedef struct rr_net_seek_ok {
+	uint32_t request_id;
+	uint32_t generation;
+	uint64_t cursor;
+} rr_net_seek_ok_t;
+
+/* The fixed part of MESSAGE. The record follows it. */
+typedef struct rr_net_message {
+	uint32_t subscription_id;
+	uint32_t generation;
+	uint8_t flags; /* RR_NET_DELIVER_* */
+	uint16_t delivery_count;
+	uint64_t sequence;
+	uint64_t commit_time_us;
+	rr_record_t rec;
+	const uint8_t *record_bytes;
+	size_t record_len;
+} rr_net_message_t;
+
+/* The fixed part of BATCH. The entries follow it. */
+typedef struct rr_net_batch {
+	uint32_t subscription_id;
+	uint32_t generation;
+	uint8_t flags;
+	uint16_t delivery_count;
+	uint64_t first_sequence;
+	uint32_t count;
+} rr_net_batch_t;
+
+typedef struct rr_net_batch_entry {
+	uint64_t sequence;
+	uint64_t commit_time_us;
+	uint8_t flags;
+	rr_record_t rec;
+	const uint8_t *record_bytes;
+	size_t record_len;
+} rr_net_batch_entry_t;
+
+typedef struct rr_net_batch_iter {
+	const uint8_t *in;
+	size_t len;
+	size_t pos;
+	uint32_t left;
+} rr_net_batch_iter_t;
+
+/* out has FIXED + 2 * RR_NET_TOPIC_NAME_BYTES bytes. RR_ERR_INVALID for a name that is too long. */
+rr_status_t rr_net_subscribe_encode(const rr_net_subscribe_t *m, uint8_t *out, size_t *len);
+
+/*
+ * RR_ERR_CORRUPT for a wrong length, a form or start that is not defined, an empty name, or flags
+ * or an extension length that is not zero (reserved). Names are unchecked. The encoder returns
+ * RR_ERR_INVALID for non-zero flags.
+ */
+rr_status_t rr_net_subscribe_decode(const uint8_t *body, size_t len, rr_net_subscribe_t *out);
+
+/* The decoder returns RR_ERR_CORRUPT for flags or a reserved field that is not zero. */
+void rr_net_subscribe_ok_encode(const rr_net_subscribe_ok_t *m, uint8_t *out);
+rr_status_t rr_net_subscribe_ok_decode(const uint8_t *body, size_t len, rr_net_subscribe_ok_t *out);
+
+void rr_net_ack_encode(const rr_net_ack_t *m, uint8_t *out);
+rr_status_t rr_net_ack_decode(const uint8_t *body, size_t len, rr_net_ack_t *out);
+
+void rr_net_seek_encode(const rr_net_seek_t *m, uint8_t *out);
+
+/*
+ * RR_ERR_CORRUPT for a wrong length, an undefined kind or a reserved field that is not zero. The
+ * value must be 0 for EARLIEST and LATEST.
+ */
+rr_status_t rr_net_seek_decode(const uint8_t *body, size_t len, rr_net_seek_t *out);
+
+void rr_net_seek_ok_encode(const rr_net_seek_ok_t *m, uint8_t *out);
+rr_status_t rr_net_seek_ok_decode(const uint8_t *body, size_t len, rr_net_seek_ok_t *out);
+
+/* out has RR_NET_MESSAGE_FIXED bytes. The caller appends the encoded record. */
+void rr_net_message_head_encode(const rr_net_message_t *m, uint8_t *out);
+
+/* RR_ERR_CORRUPT for a bad fixed part, a record that is not whole or has a delta, or extra bytes.
+ */
+rr_status_t rr_net_message_decode(const uint8_t *body, size_t len, rr_net_message_t *out);
+
+/* out has RR_NET_BATCH_FIXED bytes. */
+void rr_net_batch_head_encode(const rr_net_batch_t *m, uint8_t *out);
+
+/* out has RR_NET_BATCH_ENTRY_FIXED bytes. The caller appends the encoded record. */
+void rr_net_batch_entry_head_encode(const rr_net_batch_entry_t *m, uint8_t *out);
+
+/* RR_ERR_CORRUPT for a short body, a reserved field that is not zero, or a count of 0 or too big.
+ */
+rr_status_t rr_net_batch_decode(const uint8_t *body, size_t len, rr_net_batch_t *out,
+                                rr_net_batch_iter_t *it);
+
+/* Call count times. RR_ERR_CORRUPT for a record that is not whole or has a delta. */
+rr_status_t rr_net_batch_next(rr_net_batch_iter_t *it, rr_net_batch_entry_t *e);
+
+/* RR_ERR_CORRUPT unless every entry was read and no bytes remain. */
+rr_status_t rr_net_batch_finish(const rr_net_batch_iter_t *it);
+
+/* out has RR_NET_FRAME_HEADER_BYTES + len bytes. Returns the frame length. */
+size_t rr_net_client_frame_build(uint8_t *out, uint8_t type, const uint8_t *body, size_t len);
+
+#endif

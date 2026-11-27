@@ -1,0 +1,109 @@
+#include <string.h>
+
+#include "core/endian.h"
+#include "format/hdrblock.h"
+
+static int name_char_ok(uint8_t c)
+{
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' ||
+	       c == '_' || c == '-';
+}
+
+static int name_ok(const uint8_t *name, size_t len)
+{
+	if (len == 0 || len > RR_HDR_NAME_MAX) {
+		return 0;
+	}
+
+	for (size_t i = 0; i < len; i++) {
+		if (!name_char_ok(name[i])) {
+			return 0;
+		}
+	}
+
+	return 1;
+}
+
+rr_status_t rr_hdrblock_encode(const rr_header_t *hdrs, size_t count, uint8_t *out, size_t cap,
+                               size_t *len)
+{
+	if (count > 0 && hdrs == NULL) {
+		return RR_ERR_INVALID;
+	}
+
+	size_t pos = RR_HDRBLOCK_MIN_BYTES;
+
+	if (cap < pos || count > UINT16_MAX) {
+		return RR_ERR_INVALID;
+	}
+
+	rr_put_le16(out, (uint16_t) count);
+
+	for (size_t i = 0; i < count; i++) {
+		const rr_header_t *h = &hdrs[i];
+
+		if (!name_ok((const uint8_t *) h->name, h->name_len) || h->value_len > RR_HDR_VALUE_MAX ||
+		    (h->value_len > 0 && h->value == NULL)) {
+			return RR_ERR_INVALID;
+		}
+
+		size_t need = 2u + h->name_len + 2u + h->value_len;
+
+		if (pos - RR_HDRBLOCK_MIN_BYTES + need > RR_HDR_ENTRIES_MAX_BYTES || cap - pos < need) {
+			return RR_ERR_INVALID;
+		}
+
+		rr_put_le16(out + pos, h->name_len);
+		memcpy(out + pos + 2, h->name, h->name_len);
+		pos += 2u + h->name_len;
+		rr_put_le16(out + pos, h->value_len);
+		memcpy(out + pos + 2, h->value, h->value_len);
+		pos += 2u + h->value_len;
+	}
+
+	*len = pos;
+	return RR_OK;
+}
+
+rr_status_t rr_hdrblock_parse(const uint8_t *in, size_t avail, size_t *len)
+{
+	if (avail < RR_HDRBLOCK_MIN_BYTES) {
+		return RR_ERR_CORRUPT;
+	}
+
+	size_t count = rr_get_le16(in);
+	size_t pos = RR_HDRBLOCK_MIN_BYTES;
+
+	for (size_t i = 0; i < count; i++) {
+		if (avail - pos < 2) {
+			return RR_ERR_CORRUPT;
+		}
+
+		size_t name_len = rr_get_le16(in + pos);
+
+		pos += 2;
+
+		if (avail - pos < name_len + 2u || !name_ok(in + pos, name_len)) {
+			return RR_ERR_CORRUPT;
+		}
+
+		pos += name_len;
+
+		size_t value_len = rr_get_le16(in + pos);
+
+		pos += 2;
+
+		if (value_len > RR_HDR_VALUE_MAX || avail - pos < value_len) {
+			return RR_ERR_CORRUPT;
+		}
+
+		pos += value_len;
+
+		if (pos - RR_HDRBLOCK_MIN_BYTES > RR_HDR_ENTRIES_MAX_BYTES) {
+			return RR_ERR_CORRUPT;
+		}
+	}
+
+	*len = pos;
+	return RR_OK;
+}

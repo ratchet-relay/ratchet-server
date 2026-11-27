@@ -1,0 +1,87 @@
+#ifndef RR_SEGMENT_H
+#define RR_SEGMENT_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "core/status.h"
+#include "core/types.h"
+#include "format/block.h"
+#include "format/record.h"
+
+/*
+ * Append-only partition segment. One writer thread owns each open writer.
+ * File layout: a 128-byte file header, then blocks (see format/block.h).
+ */
+typedef struct rr_segment rr_segment_t;
+
+#define RR_SEGMENT_BLOCK_DEFAULT_BYTES (2u * 1024u * 1024u)
+#define RR_SEGMENT_BLOCK_MIN_BYTES 4096u
+
+typedef struct rr_message_view {
+	uint64_t topic_seq;
+	rr_timestamp_us_t commit_ts_us;
+	uint32_t schema_id;
+	uint8_t idem_key[RR_IDEM_KEY_BYTES];
+	const uint8_t *hdr_block; /* encoded header block, or NULL for none */
+	uint32_t hdr_block_len;
+	const void *key;
+	uint32_t key_len;
+	const void *value;
+	uint32_t value_len;
+} rr_message_view_t;
+
+typedef struct rr_segment_config {
+	const char *path;
+	uint32_t group_id;
+	uint32_t segment_id;
+	rr_offset_t base_offset;
+	uint32_t partition_map_version;
+	uint32_t block_bytes; /* largest block body (records and CRC). 0 means the default */
+	const uint8_t *kek;   /* RR_KEY_BYTES long. NULL means no encryption */
+} rr_segment_config_t;
+
+/* Fails when the file exists. Generates a random data key and stores it wrapped by the KEK. */
+rr_status_t rr_segment_create(const rr_segment_config_t *cfg, rr_segment_t **out);
+
+/*
+ * Open for append. The kek must be given exactly when the file is encrypted, else RR_ERR_INVALID.
+ * A wrong KEK returns RR_ERR_CRYPTO. A torn last block is cut off. Damage before the last block
+ * returns RR_ERR_CORRUPT.
+ */
+rr_status_t rr_segment_open(const char *path, uint32_t block_bytes, const uint8_t *kek,
+                            rr_segment_t **out);
+
+/*
+ * Append the messages in order. Offsets continue from rr_segment_next_offset. Topic sequences must
+ * increase and commit times must not decrease. A batch writes one block per full buffer and one
+ * for the rest. On an error the messages before the failing one are in the file. After an I/O
+ * error the segment is unusable and every later append fails.
+ */
+rr_status_t rr_segment_append_batch(rr_segment_t *seg, const rr_message_view_t *msgs, size_t count,
+                                    rr_offset_t *last_offset);
+
+/* Flush appended data to stable storage. */
+rr_status_t rr_segment_sync(rr_segment_t *seg);
+
+rr_offset_t rr_segment_next_offset(const rr_segment_t *seg);
+uint64_t rr_segment_size_bytes(const rr_segment_t *seg);
+void rr_segment_close(rr_segment_t *seg);
+
+/* Sequential reader. It is strict: a torn tail returns RR_ERR_CORRUPT. */
+typedef struct rr_segment_reader rr_segment_reader_t;
+
+typedef struct rr_block_view {
+	rr_block_header_t hdr;
+	const uint8_t *records; /* record_count records, valid until the next call */
+	size_t records_len;
+} rr_block_view_t;
+
+rr_status_t rr_segment_reader_open(const char *path, const uint8_t *kek, rr_segment_reader_t **out);
+
+/* *got is false at the clean end of the file. */
+rr_status_t rr_segment_reader_next(rr_segment_reader_t *r, rr_block_view_t *out, bool *got);
+void rr_segment_reader_close(rr_segment_reader_t *r);
+
+#endif

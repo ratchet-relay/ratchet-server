@@ -1,0 +1,167 @@
+#ifndef RR_METAFILE_H
+#define RR_METAFILE_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "core/status.h"
+#include "core/topic_name.h"
+#include "format/acl.h"
+#include "format/topic_payload.h"
+
+/*
+ * The local metadata file of one consensus group: <dir>/meta.rrm, next to the transaction log. It
+ * holds the Raft term and vote, and the checkpoint of the apply step: the applied index, the last
+ * commit time, the next sequence of each topic and the next offset of each partition, all as of the
+ * last rr_apply_sync. It is local state, never replicated, and not encrypted (no message content).
+ *
+ * Format: magic, version, fields, topics, CRC32C over everything before it. All integers are
+ * little-endian. A save writes meta.rrm.tmp, syncs it, renames it over meta.rrm and syncs the
+ * folder, so a crash leaves the old file or the new file. Write order for compaction: sync the
+ * segments, save the checkpoint, then call rr_txlog_drop_before.
+ *
+ * An rr_meta_t owns its heap memory. One thread owns it. Node ids are above 0: voted_for 0 means
+ * no vote.
+ */
+
+#define RR_META_MAX_BYTES (16u * 1024u * 1024u)
+
+typedef struct rr_meta_topic {
+	uint32_t topic_id;
+	uint32_t partition_count;
+	uint64_t next_seq;      /* at least 1 */
+	uint64_t *next_offsets; /* partition_count values */
+	/* The config from TOPIC_CREATE. An empty name means none was saved (a caller-made topic). */
+	char name[RR_TOPIC_NAME_MAX];
+	uint8_t encrypted;
+	uint32_t max_message_bytes;
+	uint64_t segment_bytes;
+} rr_meta_topic_t;
+
+#define RR_META_MEMBERS_MAX 16u
+#define RR_META_HOST_MAX 64u
+
+/* A node of the group as of the applied index. This node has port 0 and no host. */
+typedef struct rr_meta_member {
+	uint32_t id;
+	uint8_t voting;
+	uint16_t port;
+	char host[RR_META_HOST_MAX];
+} rr_meta_member_t;
+
+#define RR_META_PRINCIPAL_MAX 256u
+
+/* A prepared transaction as of applied_index (version 5). The PREPARE payload stays in the log. */
+typedef struct rr_meta_prepared {
+	uint64_t index; /* the transaction id: log index of the PREPARE entry */
+	uint64_t producer_id;
+	uint64_t txn_seq;
+	uint64_t prepare_ts_us;
+	uint32_t payload_len;
+	uint32_t msg_count;
+	uint16_t principal_len; /* 1 to RR_META_PRINCIPAL_MAX */
+	uint8_t principal[RR_META_PRINCIPAL_MAX];
+} rr_meta_prepared_t;
+
+/* A decided transaction still inside the retention window (version 5). outcome: 1 or 2. */
+typedef struct rr_meta_decided {
+	uint64_t index;
+	uint64_t decided_ts_us;
+	uint8_t outcome;
+} rr_meta_decided_t;
+
+#define RR_META_CURSORS_MAX 65536u
+
+/* A replicated subscription cursor as of applied_index (version 6). */
+typedef struct rr_meta_cursor {
+	uint32_t topic_id;
+	uint32_t generation;
+	uint64_t value;
+	char name[RR_TOPIC_NAME_MAX];
+} rr_meta_cursor_t;
+
+typedef struct rr_meta {
+	uint32_t group_id;
+	uint64_t term;
+	uint64_t voted_for;
+	uint64_t applied_index;    /* 0 for a new log */
+	uint64_t last_commit_time; /* microseconds, 0 when nothing was committed */
+	size_t topic_count;
+	rr_meta_topic_t *topics;
+	size_t topic_cap;
+	/* The group members as of applied_index. Empty for a node that never saved any. */
+	rr_meta_member_t members[RR_META_MEMBERS_MAX];
+	size_t member_count;
+	/* The ACL table as of applied_index (version 4). Version 0 and no rules for a new node. */
+	uint64_t acl_version;
+	rr_acl_rule_t *acl_rules;
+	size_t acl_count;
+	/* Both tables are sorted by index. Empty for a node with no prepared transaction (version 5).
+	 */
+	rr_meta_prepared_t *prepared;
+	size_t prepared_count;
+	rr_meta_decided_t *decided;
+	size_t decided_count;
+	/* Sorted by topic id, then name. Empty for a node with no cursor (version 6). */
+	rr_meta_cursor_t *cursors;
+	size_t cursor_count;
+} rr_meta_t;
+
+/* A new state: term, vote and checkpoint zero, no topics. */
+void rr_meta_init(rr_meta_t *m, uint32_t group_id);
+void rr_meta_free(rr_meta_t *m);
+
+/*
+ * Add a topic, or replace the values of a topic with the same id. The offsets are copied.
+ * RR_ERR_INVALID for a zero partition count, a next_seq of 0 or NULL offsets.
+ */
+rr_status_t rr_meta_set_topic(rr_meta_t *m, uint32_t topic_id, uint64_t next_seq,
+                              uint32_t partition_count, const uint64_t *next_offsets);
+
+/*
+ * Store the TOPIC_CREATE config of a topic that rr_meta_set_topic already added, with the same
+ * partition count. RR_ERR_NOT_FOUND for an unknown topic, RR_ERR_INVALID for a bad definition.
+ */
+rr_status_t rr_meta_set_topic_def(rr_meta_t *m, const rr_topic_def_t *def);
+
+/*
+ * Replace the ACL table: copies the rules. RR_ERR_INVALID for more than RR_ACL_RULES_MAX rules or
+ * a rule that rr_acl_rule_check refuses.
+ */
+rr_status_t rr_meta_set_acl(rr_meta_t *m, uint64_t version, const rr_acl_rule_t *rules,
+                            size_t count);
+
+/*
+ * Replace the prepared table: copies the rows. RR_ERR_INVALID for rows that are not in ascending
+ * index order, or a principal length of 0 or above RR_META_PRINCIPAL_MAX.
+ */
+rr_status_t rr_meta_set_prepared(rr_meta_t *m, const rr_meta_prepared_t *rows, size_t count);
+
+/* Replace the decided table. RR_ERR_INVALID for an order that is not ascending or a bad outcome. */
+rr_status_t rr_meta_set_decided(rr_meta_t *m, const rr_meta_decided_t *rows, size_t count);
+
+/*
+ * Replace the cursor table: copies the rows. RR_ERR_INVALID for more than RR_META_CURSORS_MAX rows,
+ * rows that are not in ascending order of topic id and name, a topic id of 0 or a bad name.
+ */
+rr_status_t rr_meta_set_cursors(rr_meta_t *m, const rr_meta_cursor_t *rows, size_t count);
+
+/* Fills *out and returns true when the topic has a saved config. */
+bool rr_meta_topic_def(const rr_meta_topic_t *t, rr_topic_def_t *out);
+
+/* Returns NULL when the topic is not in the state. */
+const rr_meta_topic_t *rr_meta_find_topic(const rr_meta_t *m, uint32_t topic_id);
+
+/* dir must exist. At most 480 bytes. RR_ERR_INVALID when the state is bigger than the file limit.
+ */
+rr_status_t rr_meta_save(const char *dir, const rr_meta_t *m);
+
+/*
+ * *out is a new state for group_id in every case, and is filled on RR_OK. RR_ERR_NOT_FOUND means
+ * no file: a new node. RR_ERR_CORRUPT for a bad magic, version, length or CRC, or a file of
+ * another group. A stale meta.rrm.tmp from a crash is ignored. Free *out with rr_meta_free.
+ */
+rr_status_t rr_meta_load(const char *dir, uint32_t group_id, rr_meta_t *out);
+
+#endif

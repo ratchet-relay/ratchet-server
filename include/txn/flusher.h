@@ -1,0 +1,133 @@
+#ifndef RR_FLUSHER_H
+#define RR_FLUSHER_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "core/status.h"
+#include "storage/txlog.h"
+
+/*
+ * The flusher is the one thread that writes the transaction log of a group. It takes entries that
+ * are already encoded, from any number of threads, appends them in submit order, makes each batch
+ * durable with one rr_txlog_sync, publishes the synced index, and only then calls done. That is the
+ * group commit. It does not stamp times and does not decide terms: the proposer does (see stamp.h).
+ *
+ * Ownership: after rr_flusher_start the flusher thread owns the log. No other thread may use it
+ * until rr_flusher_stop returns. A done callback runs on the flusher thread and may read the log.
+ * It must be short and must not block or submit.
+ */
+typedef struct rr_flusher rr_flusher_t;
+typedef struct rr_flush_req rr_flush_req_t;
+
+/* st is RR_OK only when the change is durable. RR_ERR_INVALID means nothing was changed. */
+typedef void (*rr_flush_done_fn)(rr_flush_req_t *req, rr_status_t st);
+
+/*
+ * A request is one of four operations. The flusher runs them in submit order, so a truncate, a
+ * read or a compaction sees every earlier append. The batch sync covers appends and truncations.
+ */
+typedef enum rr_flush_op {
+	RR_FLUSH_APPEND = 0,
+	RR_FLUSH_TRUNCATE = 1,  /* remove the entries from at_index on, then sync */
+	RR_FLUSH_READ = 2,      /* copy the entry at at_index into read_buf */
+	RR_FLUSH_COMPACT = 3,   /* delete the log files below at_index (see rr_txlog_compact) */
+	RR_FLUSH_READ_RANGE = 4 /* copy the entries from at_index on into read_buf, packed */
+} rr_flush_op_t;
+
+struct rr_flush_req {
+	rr_flush_op_t op;
+	uint8_t kind;  /* APPEND: an rr_txlog_kind_t. READ: set by the flusher */
+	uint64_t term; /* APPEND: the entry term. READ: set by the flusher */
+	/* APPEND: the bytes stay valid and unchanged until done runs. */
+	const uint8_t *payload;
+	uint32_t payload_len; /* APPEND: the size. READ: set by the flusher */
+	/* APPEND: the index the proposer expects. 0 skips the check. A mismatch is RR_ERR_INVALID. */
+	uint64_t expected_index;
+	/* TRUNCATE: the first index to remove. READ: the index to read. COMPACT: the delete floor. */
+	uint64_t at_index;
+	/* COMPACT: keep at least this many bytes of the newest files. */
+	uint64_t retain_bytes;
+	/* COMPACT: set by the flusher before done. The size of the log files after the delete. */
+	uint64_t log_bytes;
+	/* READ: the buffer. RR_ERR_INVALID when read_cap is too small, with payload_len set. */
+	uint8_t *read_buf;
+	uint32_t read_cap;
+	/* READ_RANGE: the most entries to copy (in), the entries and bytes copied (out). */
+	uint32_t read_max;
+	uint32_t read_n;
+	uint32_t read_used;
+	rr_flush_done_fn done;
+	void *ctx;
+
+	/* APPEND: set by the flusher before done. Valid when st is RR_OK. */
+	uint64_t index;
+
+	/* Private. The request stays valid until done runs. */
+	rr_status_t status;
+	rr_flush_req_t *next;
+};
+
+typedef struct rr_flusher_config {
+	rr_txlog_t *log;
+	/* Longest idle sleep. A lost wake-up delays a request by at most this. 0 means the default. */
+	uint32_t idle_poll_ms;
+} rr_flusher_config_t;
+
+#define RR_FLUSHER_POLL_MS_DEFAULT 100u
+
+rr_status_t rr_flusher_start(const rr_flusher_config_t *cfg, rr_flusher_t **out);
+
+/* Safe from any thread. RR_ERR_INVALID once stop has begun. done runs exactly once after RR_OK. */
+rr_status_t rr_flusher_submit(rr_flusher_t *f, rr_flush_req_t *req);
+
+/* The last index that is durable. Safe from any thread. */
+uint64_t rr_flusher_synced_index(const rr_flusher_t *f);
+
+/*
+ * Block until the synced index reaches index. RR_ERR_IO after an append or sync failed: the log is
+ * then unusable. Safe from any thread. Do not call it after stop has begun.
+ */
+rr_status_t rr_flusher_wait_synced(rr_flusher_t *f, uint64_t index);
+
+/*
+ * Blocking forms of TRUNCATE and READ, for one calling thread at a time per call. Any thread may
+ * call them, but not the flusher thread. They wait for the flusher, so a caller that already
+ * submitted appends gets them after those appends.
+ *
+ * rr_flusher_read_sync: RR_ERR_NOT_FOUND outside the log, RR_ERR_INVALID when cap is too small
+ * (out->payload_len then holds the size). out is set whenever the entry exists.
+ */
+typedef struct rr_flusher_entry {
+	uint8_t kind;
+	uint64_t term;
+	uint32_t payload_len;
+} rr_flusher_entry_t;
+
+/*
+ * rr_flusher_read_range_sync: one request reads up to max_entries entries from first on, in index
+ * order, and stops at the end of the log, at max_entries, or when the next entry does not fit in
+ * cap bytes. The first entry always counts: if it does not fit, the result is RR_ERR_INVALID and
+ * *needed holds the bytes it takes. RR_ERR_NOT_FOUND when first is outside the log. On RR_OK the
+ * buffer holds *n entries in *used bytes. Walk them with rr_flusher_range_next.
+ */
+rr_status_t rr_flusher_read_range_sync(rr_flusher_t *f, uint64_t first, uint32_t max_entries,
+                                       uint8_t *buf, uint32_t cap, uint32_t *n, uint32_t *used,
+                                       uint32_t *needed);
+
+/* The next entry of a packed range. False at the end. The payload points into buf. */
+bool rr_flusher_range_next(const uint8_t *buf, uint32_t used, uint32_t *pos, rr_flusher_entry_t *e,
+                           const uint8_t **payload);
+
+rr_status_t rr_flusher_truncate_sync(rr_flusher_t *f, uint64_t from_index);
+rr_status_t rr_flusher_read_sync(rr_flusher_t *f, uint64_t index, uint8_t *buf, uint32_t cap,
+                                 rr_flusher_entry_t *out);
+
+/*
+ * Flush every request that was submitted, then join the thread and free f. Stop submitting first.
+ * The log is not closed. The caller owns it again.
+ */
+void rr_flusher_stop(rr_flusher_t *f);
+
+#endif

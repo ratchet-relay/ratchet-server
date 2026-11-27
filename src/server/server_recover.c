@@ -1,0 +1,57 @@
+#include <stdio.h>
+
+#include "core/log.h"
+#include "platform/dir.h"
+#include "server_state_internal.h"
+
+rr_status_t rr_server_recover(struct rr_server *srv)
+{
+	int n = snprintf(srv->group_dir, sizeof(srv->group_dir), "%s/%u", srv->cfg.global.txlog_dir,
+	                 RR_SERVER_GROUP_ID);
+
+	if (n < 0 || (size_t) n >= sizeof(srv->group_dir)) {
+		return RR_ERR_INVALID;
+	}
+
+	rr_status_t st = rr_dir_create(srv->cfg.global.txlog_dir);
+
+	if (st != RR_OK) {
+		RR_LOG_ERROR("cannot create the transaction log folder, status %d (txlog_dir = %s)",
+		             (int) st, srv->cfg.global.txlog_dir);
+		return st;
+	}
+
+	rr_txlog_config_t lcfg = {0};
+
+	lcfg.dir = srv->group_dir;
+	lcfg.group_id = RR_SERVER_GROUP_ID;
+	lcfg.file_bytes = srv->cfg.global.txlog_file_bytes;
+	lcfg.kek = srv->has_kek ? srv->kek : NULL;
+	st = rr_txlog_open(&lcfg, &srv->log);
+
+	if (st != RR_OK) {
+		RR_LOG_ERROR("cannot open the transaction log, status %d (txlog_dir = %s, encryption = %s)",
+		             (int) st, srv->cfg.global.txlog_dir,
+		             srv->cfg.global.encryption_enabled ? "true" : "false");
+		return st;
+	}
+
+	/* Topics come from TOPIC_CREATE entries and the checkpoint, until the metadata group exists. */
+	rr_apply_topic_ops_t topic_ops = {.open_topic = rr_server_open_topic, .ctx = srv};
+	rr_replay_config_t rcfg = {0};
+
+	rcfg.log = srv->log;
+	rcfg.meta_dir = srv->group_dir;
+	rcfg.group_id = RR_SERVER_GROUP_ID;
+	rcfg.topic_ops = &topic_ops;
+	st = rr_replay_open(&rcfg, &srv->replay);
+
+	if (st != RR_OK) {
+		RR_LOG_ERROR("cannot open the saved state, status %d (txlog_dir = %s)", (int) st,
+		             srv->cfg.global.txlog_dir);
+	} else {
+		rr_server_prepared_setup(srv);
+	}
+
+	return st;
+}

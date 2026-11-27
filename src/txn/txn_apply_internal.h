@@ -1,0 +1,116 @@
+#ifndef RR_TXN_APPLY_INTERNAL_H
+#define RR_TXN_APPLY_INTERNAL_H
+
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "format/txn_payload.h"
+#include "txn/apply.h"
+
+typedef struct apply_part {
+	rr_segment_t *seg;
+	uint64_t next_offset;
+} apply_part_t;
+
+typedef struct apply_topic {
+	uint32_t id;
+	uint32_t part_count;
+	uint64_t next_seq;
+	_Atomic uint64_t *visible; /* next_seq as of the last finished entry. Other threads read it */
+	apply_part_t *parts;
+	bool has_def;
+	rr_topic_def_t def; /* valid when has_def */
+} apply_topic_t;
+
+/* One message of the entry being applied. Sorted so each partition's messages are contiguous. */
+typedef struct apply_slot {
+	uint32_t topic_idx;
+	uint32_t part;
+	uint64_t seq;
+	size_t pos; /* start of the message in the entry payload */
+} apply_slot_t;
+
+typedef struct apply_prepared {
+	uint64_t index;
+	uint64_t producer_id;
+	uint64_t txn_seq;
+	uint64_t prepare_ts_us;
+	uint32_t payload_len;
+	uint32_t msg_count;
+	uint8_t *principal; /* owned */
+	size_t principal_len;
+} apply_prepared_t;
+
+typedef struct apply_decided {
+	uint64_t index; /* the PREPARE index */
+	uint64_t decided_ts_us;
+	uint8_t outcome;
+} apply_decided_t;
+
+struct rr_apply {
+	uint64_t applied_index;
+	uint64_t last_commit_ts_us;
+	bool broken;
+	rr_apply_topic_ops_t topic_ops;
+	apply_topic_t *topics; /* sorted by id */
+	size_t topic_count;
+	apply_slot_t *slots;
+	rr_message_view_t *views;
+	size_t scratch_cap; /* messages that slots and views can hold */
+	rr_acl_table_t *acl;
+	uint64_t acl_result_index; /* log index of the last ACL entry applied, 0 for none */
+	rr_status_t acl_result;
+	rr_cursor_table_t *cursors;
+	uint64_t cursor_result_index; /* log index of the last CURSOR SET applied, 0 for none */
+	rr_status_t cursor_result;
+	rr_apply_log_ops_t log_ops;
+	apply_prepared_t *prepared; /* sorted by index */
+	size_t prepared_count;
+	size_t prepared_cap;
+	uint64_t prepared_bytes;
+	apply_decided_t *decided; /* sorted by index */
+	size_t decided_count;
+	size_t decided_cap;
+	uint64_t decided_retention_us;
+	uint32_t decided_since_prune;
+	uint64_t decision_result_index;
+	rr_status_t decision_result;
+	uint8_t *prepare_buf; /* reused to read a PREPARE payload */
+	size_t prepare_buf_cap;
+};
+
+/* RR_ERR_NOMEM when the memory limit is hit. */
+rr_status_t rr_apply_scratch_reserve(rr_apply_t *a, size_t count);
+
+/* Apply a TOPIC_CREATE entry. See rr_apply_entry. */
+rr_status_t rr_apply_topic_create(rr_apply_t *a, const rr_txlog_entry_t *e);
+
+/* Apply an ACL entry. See rr_apply_entry. */
+rr_status_t rr_apply_acl_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
+
+/* Apply a CURSOR entry. See rr_apply_entry. */
+rr_status_t rr_apply_cursor_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
+
+/*
+ * Write the messages of a payload that the reader r has just opened. The commit time of every
+ * message is commit_ts_us. payload is the buffer r reads.
+ */
+rr_status_t rr_apply_messages(rr_apply_t *a, const uint8_t *payload, size_t len, rr_txn_reader_t *r,
+                              uint64_t commit_ts_us);
+
+/* Apply a PREPARE, a COMMIT with the DECISION flag, or an ABORT entry. See rr_apply_entry. */
+rr_status_t rr_apply_prepare_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
+rr_status_t rr_apply_decision_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
+
+/* Insert a prepared row, keeping the table sorted. */
+rr_status_t rr_apply_prepared_add(rr_apply_t *a, const rr_prepared_row_t *row);
+
+/* Free the rows and the buffer. */
+void rr_apply_prepared_free(rr_apply_t *a);
+
+/* Index of the topic in a->topics, or SIZE_MAX. */
+size_t rr_apply_find_topic(const rr_apply_t *a, uint32_t topic_id);
+
+#endif

@@ -1,0 +1,97 @@
+#ifndef RR_NET_CONN_INTERNAL_H
+#define RR_NET_CONN_INTERNAL_H
+
+#include <openssl/ssl.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "core/status.h"
+#include "net/client.h"
+#include "net/client_frame.h"
+#include "platform/socket.h"
+
+#define RR_NET_PREFIX_MAX 128
+
+/* TLS settings shared by every link of a node. Read only after create. */
+typedef struct rr_net_tls {
+	SSL_CTX *ctx;
+	X509_STORE *client_store; /* the CA that vouches for clients */
+	X509_STORE *node_store;   /* the CA that vouches for nodes. NULL when it is the client CA */
+	bool separate_node_ca;
+	char id_prefix[RR_NET_PREFIX_MAX];
+} rr_net_tls_t;
+
+/* The CA that must have signed the certificate of a peer. */
+typedef enum rr_net_ca { RR_NET_CA_NODE = 1, RR_NET_CA_CLIENT = 2 } rr_net_ca_t;
+
+/*
+ * TLS 1.3 only, AES-256-GCM, a certificate on both sides. The handshake trusts ca (clients) and
+ * node_ca (nodes); NULL or empty node_ca means one CA for both. A peer is the node whose
+ * certificate carries the URI SAN id_prefix followed by the node id in decimal. A certificate
+ * without that name is refused. RR_ERR_INVALID for a bad setting, RR_ERR_CRYPTO when OpenSSL
+ * rejects a file.
+ */
+rr_status_t rr_net_tls_create(const char *cert, const char *key, const char *ca,
+                              const char *node_ca, const char *id_prefix, rr_net_tls_t *out);
+void rr_net_tls_destroy(rr_net_tls_t *t);
+
+/*
+ * Check that the peer certificate of a finished handshake chains to the CA for that kind of peer.
+ * The handshake alone accepts either CA. RR_ERR_DENIED when it does not chain. peer_is_server is
+ * true when this side dialed and the peer acts as the TLS server.
+ */
+rr_status_t rr_net_tls_check_chain(const rr_net_tls_t *t, const SSL *ssl, rr_net_ca_t ca,
+                                   bool peer_is_server);
+
+/* One TLS link to one peer. The thread that serves the link owns it. */
+typedef struct rr_net_conn {
+	rr_socket_t sock;
+	SSL *ssl;
+	int32_t peer_id;
+} rr_net_conn_t;
+
+/*
+ * Connect, run the TLS handshake with a timeout, check that the peer certificate names expect_id,
+ * and send a HELLO. The link is non-blocking when this returns.
+ */
+rr_status_t rr_net_conn_dial(const rr_net_tls_t *t, const char *host, uint16_t port,
+                             int32_t expect_id, uint32_t my_id, uint32_t group_id,
+                             uint32_t timeout_ms, rr_net_conn_t **out);
+
+typedef enum rr_net_accept_kind {
+	RR_NET_ACCEPT_NODE = 1,
+	RR_NET_ACCEPT_CLIENT = 2
+} rr_net_accept_kind_t;
+
+/* The result of an accepted connection. conn belongs to the caller. */
+typedef struct rr_net_accepted {
+	rr_net_conn_t *conn;
+	rr_net_accept_kind_t kind;
+	rr_net_client_hello_t client; /* a client */
+	char principal[RR_NET_PRINCIPAL_MAX];
+} rr_net_accepted_t;
+
+/*
+ * Take over an accepted socket (closed on any failure), run the handshake and read the first
+ * frame. A HELLO is a node: the certificate must name the node id in it and the group must match,
+ * and conn->peer_id is set. A CLIENT_HELLO is a client, accepted only when allow_clients is set:
+ * the certificate must carry a SPIFFE ID, which becomes the principal. Any other first frame, or a
+ * body above RR_NET_CLIENT_PREAUTH_MAX, is refused. The link is non-blocking when this returns.
+ */
+rr_status_t rr_net_conn_accept(const rr_net_tls_t *t, rr_socket_t sock, uint32_t group_id,
+                               bool allow_clients, uint32_t timeout_ms, rr_net_accepted_t *out);
+
+void rr_net_conn_free(rr_net_conn_t *c);
+
+typedef enum rr_net_io {
+	RR_NET_IO_DONE = 0,   /* n bytes moved, maybe 0 */
+	RR_NET_IO_WANT_READ,  /* wait until the socket is readable */
+	RR_NET_IO_WANT_WRITE, /* wait until the socket is writable */
+	RR_NET_IO_CLOSED      /* the link failed or the peer closed it */
+} rr_net_io_t;
+
+rr_net_io_t rr_net_conn_read(rr_net_conn_t *c, uint8_t *buf, size_t cap, size_t *n);
+rr_net_io_t rr_net_conn_write(rr_net_conn_t *c, const uint8_t *buf, size_t len, size_t *n);
+
+#endif

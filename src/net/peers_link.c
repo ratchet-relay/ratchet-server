@@ -1,0 +1,82 @@
+#include "core/log.h"
+#include "core/macros.h"
+#include "net_peers_internal.h"
+
+/* Wait on the link condition. Returns when signalled, on a timeout or when the node stops. */
+static void rest(rr_net_link_t *l, uint32_t ms)
+{
+	if (rr_mutex_lock(&l->mu) != RR_OK) {
+		return;
+	}
+
+	if (!atomic_load(&l->owner->stopping) && l->pending == NULL) {
+		rr_status_t st = rr_cond_timedwait(&l->cv, &l->mu, ms);
+
+		RR_UNUSED(st);
+	}
+
+	rr_status_t st = rr_mutex_unlock(&l->mu);
+
+	RR_UNUSED(st);
+}
+
+static rr_net_conn_t *take_pending(rr_net_link_t *l)
+{
+	rr_net_conn_t *c = NULL;
+
+	if (rr_mutex_lock(&l->mu) != RR_OK) {
+		return NULL;
+	}
+
+	c = l->pending;
+	l->pending = NULL;
+
+	rr_status_t st = rr_mutex_unlock(&l->mu);
+
+	RR_UNUSED(st);
+	return c;
+}
+
+static rr_net_conn_t *dial_once(rr_net_link_t *l)
+{
+	rr_net_peers_t *p = l->owner;
+	rr_net_conn_t *c = NULL;
+	rr_status_t st = rr_net_conn_dial(&p->tls, l->host, l->port, l->id, (uint32_t) p->node_id,
+	                                  p->group_id, RR_NET_CONNECT_MS, &c);
+
+	if (st == RR_OK) {
+		return c;
+	}
+
+	RR_LOG_DEBUG("cannot connect to node %d, status %d (host = %s, port = %u)", (int) l->id,
+	             (int) st, l->host, (unsigned) l->port);
+	rest(l, RR_NET_RETRY_MS);
+	return NULL;
+}
+
+void *rr_net_link_main(void *arg)
+{
+	rr_net_link_t *l = arg;
+
+	while (!atomic_load(&l->owner->stopping) && !atomic_load(&l->removed)) {
+		rr_net_conn_t *c = NULL;
+
+		if (l->dial) {
+			c = dial_once(l);
+		} else {
+			c = take_pending(l);
+
+			if (c == NULL) {
+				rest(l, RR_NET_POLL_MS);
+			}
+		}
+
+		if (c != NULL) {
+			rr_net_link_serve(l, c);
+		}
+	}
+
+	atomic_store(&l->done, true);
+
+	return NULL;
+}

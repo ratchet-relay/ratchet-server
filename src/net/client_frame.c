@@ -1,0 +1,320 @@
+#include "net/client_frame.h"
+
+#include <string.h>
+
+#include "core/endian.h"
+#include "format/acl.h"
+#include "net/frame.h"
+
+_Static_assert(RR_NET_TOPIC_NAME_BYTES < 128u, "the name length is one byte");
+_Static_assert(RR_NET_ACL_PATTERN_MAX == RR_ACL_PATTERN_MAX, "one pattern size on both sides");
+_Static_assert(RR_NET_ACL_PUBLISH == RR_ACL_PUBLISH && RR_NET_ACL_CONSUME == RR_ACL_CONSUME &&
+                   RR_NET_ACL_ADMIN == RR_ACL_ADMIN,
+               "one action value on both sides");
+
+void rr_net_client_hello_encode(const rr_net_client_hello_t *m, uint8_t *out)
+{
+	rr_put_le16(out, m->version);
+	rr_put_le16(out + 2, 0);
+	rr_put_le32(out + 4, m->caps);
+}
+
+rr_status_t rr_net_client_hello_decode(const uint8_t *body, size_t len, rr_net_client_hello_t *out)
+{
+	if (len != RR_NET_CLIENT_HELLO_BYTES || rr_get_le16(body + 2) != 0) {
+		return RR_ERR_CORRUPT;
+	}
+
+	out->version = rr_get_le16(body);
+	out->caps = rr_get_le32(body + 4);
+	return RR_OK;
+}
+
+void rr_net_server_hello_encode(const rr_net_server_hello_t *m, uint8_t *out)
+{
+	rr_put_le16(out, m->version);
+	rr_put_le16(out + 2, 0);
+	rr_put_le32(out + 4, m->caps);
+	rr_put_le64(out + 8, m->session_id);
+	rr_put_le32(out + 16, m->max_message_bytes);
+	rr_put_le32(out + 20, m->max_frame_bytes);
+	rr_put_le32(out + 24, m->txn_max_bytes);
+	rr_put_le32(out + 28, m->txn_max_messages);
+	rr_put_le32(out + 32, m->txn_timeout_ms);
+}
+
+rr_status_t rr_net_server_hello_decode(const uint8_t *body, size_t len, rr_net_server_hello_t *out)
+{
+	if (len != RR_NET_SERVER_HELLO_BYTES || rr_get_le16(body + 2) != 0) {
+		return RR_ERR_CORRUPT;
+	}
+
+	out->version = rr_get_le16(body);
+	out->caps = rr_get_le32(body + 4);
+	out->session_id = rr_get_le64(body + 8);
+	out->max_message_bytes = rr_get_le32(body + 16);
+	out->max_frame_bytes = rr_get_le32(body + 20);
+	out->txn_max_bytes = rr_get_le32(body + 24);
+	out->txn_max_messages = rr_get_le32(body + 28);
+	out->txn_timeout_ms = rr_get_le32(body + 32);
+	return RR_OK;
+}
+
+void rr_net_error_encode(const rr_net_error_t *m, uint8_t *out)
+{
+	rr_put_le32(out, m->request_id);
+	rr_put_le16(out + 4, m->code);
+	rr_put_le16(out + 6, 0);
+}
+
+rr_status_t rr_net_error_decode(const uint8_t *body, size_t len, rr_net_error_t *out)
+{
+	if (len != RR_NET_ERROR_BYTES || rr_get_le16(body + 6) != 0) {
+		return RR_ERR_CORRUPT;
+	}
+
+	out->request_id = rr_get_le32(body);
+	out->code = rr_get_le16(body + 4);
+	return RR_OK;
+}
+
+rr_status_t rr_net_redirect_encode(const rr_net_redirect_t *m, uint8_t *out, size_t *len)
+{
+	size_t host_len = strnlen(m->host, RR_NET_REDIRECT_HOST_MAX + 1u);
+
+	if (host_len > RR_NET_REDIRECT_HOST_MAX) {
+		return RR_ERR_INVALID;
+	}
+
+	rr_put_le32(out, m->request_id);
+	rr_put_le64(out + 4, m->term);
+	rr_put_le16(out + 12, m->port);
+	out[14] = (uint8_t) host_len;
+	memcpy(out + RR_NET_REDIRECT_FIXED, m->host, host_len);
+	*len = RR_NET_REDIRECT_FIXED + host_len;
+	return RR_OK;
+}
+
+rr_status_t rr_net_redirect_decode(const uint8_t *body, size_t len, rr_net_redirect_t *out)
+{
+	if (len < RR_NET_REDIRECT_FIXED) {
+		return RR_ERR_CORRUPT;
+	}
+
+	size_t host_len = body[14];
+
+	if (host_len > RR_NET_REDIRECT_HOST_MAX || len != RR_NET_REDIRECT_FIXED + host_len) {
+		return RR_ERR_CORRUPT;
+	}
+
+	out->request_id = rr_get_le32(body);
+	out->term = rr_get_le64(body + 4);
+	out->port = rr_get_le16(body + 12);
+	memcpy(out->host, body + RR_NET_REDIRECT_FIXED, host_len);
+	out->host[host_len] = '\0';
+	return RR_OK;
+}
+
+rr_status_t rr_net_topic_create_encode(const rr_net_topic_create_t *m, uint8_t *out, size_t *len)
+{
+	size_t name_len = strnlen(m->name, RR_NET_TOPIC_NAME_BYTES + 1u);
+
+	if (name_len > RR_NET_TOPIC_NAME_BYTES) {
+		return RR_ERR_INVALID;
+	}
+
+	rr_put_le32(out, m->request_id);
+	rr_put_le32(out + 4, m->partition_count);
+	rr_put_le64(out + 8, m->segment_bytes);
+	rr_put_le64(out + 16, m->max_message_bytes);
+	out[24] = m->encryption;
+	out[25] = (uint8_t) name_len;
+	rr_put_le16(out + 26, 0);
+	memcpy(out + RR_NET_TOPIC_CREATE_FIXED, m->name, name_len);
+	*len = RR_NET_TOPIC_CREATE_FIXED + name_len;
+	return RR_OK;
+}
+
+rr_status_t rr_net_topic_create_decode(const uint8_t *body, size_t len, rr_net_topic_create_t *out)
+{
+	if (len < RR_NET_TOPIC_CREATE_FIXED || rr_get_le16(body + 26) != 0) {
+		return RR_ERR_CORRUPT;
+	}
+
+	size_t name_len = body[25];
+
+	if (name_len > RR_NET_TOPIC_NAME_BYTES || len != RR_NET_TOPIC_CREATE_FIXED + name_len) {
+		return RR_ERR_CORRUPT;
+	}
+
+	out->request_id = rr_get_le32(body);
+	out->partition_count = rr_get_le32(body + 4);
+	out->segment_bytes = rr_get_le64(body + 8);
+	out->max_message_bytes = rr_get_le64(body + 16);
+	out->encryption = body[24];
+	memcpy(out->name, body + RR_NET_TOPIC_CREATE_FIXED, name_len);
+	out->name[name_len] = '\0';
+	return RR_OK;
+}
+
+void rr_net_topic_create_ok_encode(const rr_net_topic_create_ok_t *m, uint8_t *out)
+{
+	rr_put_le32(out, m->request_id);
+	rr_put_le32(out + 4, m->topic_id);
+	rr_put_le64(out + 8, m->index);
+}
+
+rr_status_t rr_net_topic_create_ok_decode(const uint8_t *body, size_t len,
+                                          rr_net_topic_create_ok_t *out)
+{
+	if (len != RR_NET_TOPIC_CREATE_OK_BYTES) {
+		return RR_ERR_CORRUPT;
+	}
+
+	out->request_id = rr_get_le32(body);
+	out->topic_id = rr_get_le32(body + 4);
+	out->index = rr_get_le64(body + 8);
+	return RR_OK;
+}
+
+rr_status_t rr_net_acl_change_encode(const rr_net_acl_change_t *m, uint8_t *out, size_t *len)
+{
+	size_t plen = strnlen(m->principal, RR_NET_ACL_PATTERN_MAX + 1u);
+	size_t tlen = strnlen(m->topic, RR_NET_ACL_PATTERN_MAX + 1u);
+
+	if (plen > RR_NET_ACL_PATTERN_MAX || tlen > RR_NET_ACL_PATTERN_MAX) {
+		return RR_ERR_INVALID;
+	}
+
+	rr_put_le32(out, m->request_id);
+	rr_put_le64(out + 4, m->expected_version);
+	out[12] = m->actions;
+	out[13] = 0;
+	rr_put_le16(out + 14, (uint16_t) plen);
+	rr_put_le16(out + 16, (uint16_t) tlen);
+	rr_put_le16(out + 18, 0);
+	memcpy(out + RR_NET_ACL_CHANGE_FIXED, m->principal, plen);
+	memcpy(out + RR_NET_ACL_CHANGE_FIXED + plen, m->topic, tlen);
+	*len = RR_NET_ACL_CHANGE_FIXED + plen + tlen;
+	return RR_OK;
+}
+
+rr_status_t rr_net_acl_change_decode(const uint8_t *body, size_t len, rr_net_acl_change_t *out)
+{
+	if (len < RR_NET_ACL_CHANGE_FIXED || body[13] != 0 || rr_get_le16(body + 18) != 0) {
+		return RR_ERR_CORRUPT;
+	}
+
+	size_t plen = rr_get_le16(body + 14);
+	size_t tlen = rr_get_le16(body + 16);
+
+	if (plen > RR_NET_ACL_PATTERN_MAX || tlen > RR_NET_ACL_PATTERN_MAX ||
+	    len != RR_NET_ACL_CHANGE_FIXED + plen + tlen) {
+		return RR_ERR_CORRUPT;
+	}
+
+	out->request_id = rr_get_le32(body);
+	out->expected_version = rr_get_le64(body + 4);
+	out->actions = body[12];
+	memcpy(out->principal, body + RR_NET_ACL_CHANGE_FIXED, plen);
+	out->principal[plen] = '\0';
+	memcpy(out->topic, body + RR_NET_ACL_CHANGE_FIXED + plen, tlen);
+	out->topic[tlen] = '\0';
+	return RR_OK;
+}
+
+void rr_net_acl_ok_encode(const rr_net_acl_ok_t *m, uint8_t *out)
+{
+	rr_put_le32(out, m->request_id);
+	rr_put_le64(out + 4, m->version);
+	rr_put_le64(out + 12, m->index);
+}
+
+rr_status_t rr_net_acl_ok_decode(const uint8_t *body, size_t len, rr_net_acl_ok_t *out)
+{
+	if (len != RR_NET_ACL_OK_BYTES) {
+		return RR_ERR_CORRUPT;
+	}
+
+	out->request_id = rr_get_le32(body);
+	out->version = rr_get_le64(body + 4);
+	out->index = rr_get_le64(body + 12);
+	return RR_OK;
+}
+
+void rr_net_acl_list_encode(const rr_net_acl_list_t *m, uint8_t *out)
+{
+	rr_put_le32(out, m->request_id);
+	rr_put_le32(out + 4, m->index);
+}
+
+rr_status_t rr_net_acl_list_decode(const uint8_t *body, size_t len, rr_net_acl_list_t *out)
+{
+	if (len != RR_NET_ACL_LIST_BYTES) {
+		return RR_ERR_CORRUPT;
+	}
+
+	out->request_id = rr_get_le32(body);
+	out->index = rr_get_le32(body + 4);
+	return RR_OK;
+}
+
+rr_status_t rr_net_acl_rule_encode(const rr_net_acl_rule_t *m, uint8_t *out, size_t *len)
+{
+	size_t plen = strnlen(m->principal, RR_NET_ACL_PATTERN_MAX + 1u);
+	size_t tlen = strnlen(m->topic, RR_NET_ACL_PATTERN_MAX + 1u);
+
+	if (plen > RR_NET_ACL_PATTERN_MAX || tlen > RR_NET_ACL_PATTERN_MAX) {
+		return RR_ERR_INVALID;
+	}
+
+	rr_put_le32(out, m->request_id);
+	rr_put_le64(out + 4, m->version);
+	rr_put_le32(out + 12, m->total);
+	rr_put_le32(out + 16, m->index);
+	out[20] = m->actions;
+	out[21] = 0;
+	rr_put_le16(out + 22, (uint16_t) plen);
+	rr_put_le16(out + 24, (uint16_t) tlen);
+	rr_put_le16(out + 26, 0);
+	memcpy(out + RR_NET_ACL_RULE_FIXED, m->principal, plen);
+	memcpy(out + RR_NET_ACL_RULE_FIXED + plen, m->topic, tlen);
+	*len = RR_NET_ACL_RULE_FIXED + plen + tlen;
+	return RR_OK;
+}
+
+rr_status_t rr_net_acl_rule_decode(const uint8_t *body, size_t len, rr_net_acl_rule_t *out)
+{
+	if (len < RR_NET_ACL_RULE_FIXED || body[21] != 0 || rr_get_le16(body + 26) != 0) {
+		return RR_ERR_CORRUPT;
+	}
+
+	size_t plen = rr_get_le16(body + 22);
+	size_t tlen = rr_get_le16(body + 24);
+
+	if (plen > RR_NET_ACL_PATTERN_MAX || tlen > RR_NET_ACL_PATTERN_MAX ||
+	    len != RR_NET_ACL_RULE_FIXED + plen + tlen) {
+		return RR_ERR_CORRUPT;
+	}
+
+	out->request_id = rr_get_le32(body);
+	out->version = rr_get_le64(body + 4);
+	out->total = rr_get_le32(body + 12);
+	out->index = rr_get_le32(body + 16);
+	out->actions = body[20];
+	memcpy(out->principal, body + RR_NET_ACL_RULE_FIXED, plen);
+	out->principal[plen] = '\0';
+	memcpy(out->topic, body + RR_NET_ACL_RULE_FIXED + plen, tlen);
+	out->topic[tlen] = '\0';
+	return RR_OK;
+}
+
+size_t rr_net_client_frame_build(uint8_t *out, uint8_t type, const uint8_t *body, size_t len)
+{
+	if (len > 0) {
+		memcpy(out + RR_NET_FRAME_HEADER_BYTES, body, len);
+	}
+
+	rr_net_frame_header_encode(out, type, out + RR_NET_FRAME_HEADER_BYTES, (uint32_t) len);
+	return RR_NET_FRAME_HEADER_BYTES + len;
+}

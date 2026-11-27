@@ -1,0 +1,860 @@
+#include <stdio.h>
+#include <string.h>
+
+#include "core/endian.h"
+#include "core/mem.h"
+#include "net/client_frame.h"
+#include "net/frame.h"
+#include "net/msg.h"
+
+#define CHECK(c)                                                                                   \
+	do {                                                                                           \
+		if (!(c)) {                                                                                \
+			fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c);                            \
+			return 1;                                                                              \
+		}                                                                                          \
+	} while (0)
+
+static uint8_t buf[4096];
+
+static int round_trip(const rr_consensus_msg_t *m, rr_net_decoded_t *d)
+{
+	size_t size = 0;
+	size_t len = 0;
+
+	CHECK(rr_net_msg_size(m, &size) == RR_OK);
+	CHECK(size <= sizeof(buf));
+	CHECK(rr_net_msg_encode(m, buf, size, &len) == RR_OK && len == size);
+	CHECK(rr_net_msg_decode(buf, len, d) == RR_OK);
+	return 0;
+}
+
+static int test_vote(void)
+{
+	rr_consensus_msg_t m = {0};
+	rr_net_decoded_t d;
+
+	m.type = RR_CONSENSUS_VOTE_REQ;
+	m.term = 7;
+	m.prevote = 1;
+	m.candidate_id = 3;
+	m.last_log_idx = 99;
+	m.last_log_term = 6;
+	CHECK(round_trip(&m, &d) == 0);
+	CHECK(d.msg.type == m.type && d.msg.term == 7 && d.msg.prevote == 1);
+	CHECK(d.msg.candidate_id == 3 && d.msg.last_log_idx == 99 && d.msg.last_log_term == 6);
+	rr_net_decoded_release(&d);
+
+	memset(&m, 0, sizeof(m));
+	m.type = RR_CONSENSUS_VOTE_RESP;
+	m.term = 8;
+	m.request_term = 7;
+	m.vote_granted = 1;
+	CHECK(round_trip(&m, &d) == 0);
+	CHECK(d.msg.term == 8 && d.msg.request_term == 7 && d.msg.vote_granted == 1);
+	CHECK(d.msg.prevote == 0);
+	rr_net_decoded_release(&d);
+	return 0;
+}
+
+static int test_append(void)
+{
+	static const uint8_t p1[] = {1, 2, 3};
+	static const uint8_t p2[] = {9};
+	rr_consensus_entry_t es[3] = {{0, 4, 4, p1, 3}, {0, 5, 1, NULL, 0}, {0, 5, 4, p2, 1}};
+	rr_consensus_msg_t m = {0};
+	rr_net_decoded_t d;
+
+	m.type = RR_CONSENSUS_APPEND_REQ;
+	m.term = 5;
+	m.leader_id = 2;
+	m.msg_id = 1ull << 40;
+	m.prev_log_idx = 10;
+	m.prev_log_term = 4;
+	m.leader_commit = 9;
+	m.entries = es;
+	m.entry_count = 3;
+	CHECK(round_trip(&m, &d) == 0);
+	CHECK(d.msg.leader_id == 2 && d.msg.msg_id == (1ull << 40) && d.msg.prev_log_idx == 10);
+	CHECK(d.msg.prev_log_term == 4 && d.msg.leader_commit == 9 && d.msg.entry_count == 3);
+	CHECK(d.msg.entries[0].term == 4 && d.msg.entries[0].kind == 4);
+	CHECK(d.msg.entries[0].payload_len == 3 && memcmp(d.msg.entries[0].payload, p1, 3) == 0);
+	CHECK(d.msg.entries[1].kind == 1 && d.msg.entries[1].payload_len == 0);
+	CHECK(d.msg.entries[2].payload_len == 1 && d.msg.entries[2].payload[0] == 9);
+	rr_net_decoded_release(&d);
+
+	m.entry_count = 0;
+	m.entries = NULL;
+	CHECK(round_trip(&m, &d) == 0 && d.msg.entry_count == 0 && d.msg.entries == NULL);
+	rr_net_decoded_release(&d);
+
+	memset(&m, 0, sizeof(m));
+	m.type = RR_CONSENSUS_APPEND_RESP;
+	m.term = 5;
+	m.msg_id = 77;
+	m.success = 1;
+	m.current_idx = 12;
+	CHECK(round_trip(&m, &d) == 0);
+	CHECK(d.msg.msg_id == 77 && d.msg.success == 1 && d.msg.current_idx == 12);
+	rr_net_decoded_release(&d);
+	return 0;
+}
+
+/* Every cut of a valid body, and one extra byte, is rejected. */
+static int test_truncation(void)
+{
+	static const uint8_t p1[] = {1, 2, 3};
+	rr_consensus_entry_t e = {0, 4, 4, p1, 3};
+	rr_consensus_msg_t m = {0};
+	rr_net_decoded_t d;
+	size_t len = 0;
+
+	m.type = RR_CONSENSUS_APPEND_REQ;
+	m.term = 5;
+	m.leader_id = 2;
+	m.entries = &e;
+	m.entry_count = 1;
+	CHECK(rr_net_msg_encode(&m, buf, sizeof(buf), &len) == RR_OK);
+
+	for (size_t cut = 0; cut < len; cut++) {
+		CHECK(rr_net_msg_decode(buf, cut, &d) == RR_ERR_CORRUPT);
+	}
+
+	buf[len] = 0;
+	CHECK(rr_net_msg_decode(buf, len + 1, &d) == RR_ERR_CORRUPT);
+	return 0;
+}
+
+static int test_malformed(void)
+{
+	rr_consensus_msg_t m = {0};
+	rr_net_decoded_t d;
+	size_t len = 0;
+
+	m.type = RR_CONSENSUS_VOTE_REQ;
+	CHECK(rr_net_msg_encode(&m, buf, sizeof(buf), &len) == RR_OK);
+
+	buf[0] = 0;
+	CHECK(rr_net_msg_decode(buf, len, &d) == RR_ERR_CORRUPT);
+	buf[0] = 5;
+	CHECK(rr_net_msg_decode(buf, len, &d) == RR_ERR_CORRUPT);
+	buf[0] = RR_CONSENSUS_VOTE_REQ;
+
+	buf[9] = 2; /* prevote must be 0 or 1 */
+	CHECK(rr_net_msg_decode(buf, len, &d) == RR_ERR_CORRUPT);
+	buf[9] = 0;
+
+	rr_put_le32(buf + 10, 0x80000000u); /* a negative node id */
+	CHECK(rr_net_msg_decode(buf, len, &d) == RR_ERR_CORRUPT);
+
+	m.type = RR_CONSENSUS_APPEND_REQ;
+	CHECK(rr_net_msg_encode(&m, buf, sizeof(buf), &len) == RR_OK);
+	rr_put_le32(buf + 45, 1000); /* more entries than bytes */
+	CHECK(rr_net_msg_decode(buf, len, &d) == RR_ERR_CORRUPT);
+	rr_put_le32(buf + 45, RR_NET_MSG_MAX_ENTRIES + 1);
+	CHECK(rr_net_msg_decode(buf, len, &d) == RR_ERR_CORRUPT);
+
+	rr_mem_stats_t st;
+
+	rr_mem_get_stats(RR_MEM_NET, &st);
+	CHECK(st.used_bytes == 0);
+	return 0;
+}
+
+static int test_entry_length_lies(void)
+{
+	static const uint8_t p1[] = {1, 2, 3};
+	rr_consensus_entry_t e = {0, 4, 4, p1, 3};
+	rr_consensus_msg_t m = {0};
+	rr_net_decoded_t d;
+	size_t len = 0;
+
+	m.type = RR_CONSENSUS_APPEND_REQ;
+	m.entries = &e;
+	m.entry_count = 1;
+	CHECK(rr_net_msg_encode(&m, buf, sizeof(buf), &len) == RR_OK);
+	rr_put_le32(buf + 49 + 9, 4); /* payload length one too long */
+	CHECK(rr_net_msg_decode(buf, len, &d) == RR_ERR_CORRUPT);
+	rr_put_le32(buf + 49 + 9, RR_TXN_ENTRY_MAX_BYTES + 1);
+	CHECK(rr_net_msg_decode(buf, len, &d) == RR_ERR_CORRUPT);
+
+	rr_mem_stats_t st;
+
+	rr_mem_get_stats(RR_MEM_NET, &st);
+	CHECK(st.used_bytes == 0);
+	return 0;
+}
+
+static int test_encode_rejects(void)
+{
+	rr_consensus_msg_t m = {0};
+	size_t len = 0;
+	rr_consensus_entry_t e = {0, 1, 4, NULL, 5};
+
+	CHECK(rr_net_msg_encode(&m, buf, sizeof(buf), &len) == RR_ERR_INVALID); /* type 0 */
+
+	m.type = RR_CONSENSUS_VOTE_REQ;
+	m.candidate_id = -1;
+	CHECK(rr_net_msg_encode(&m, buf, sizeof(buf), &len) == RR_ERR_INVALID);
+	m.candidate_id = 1;
+	CHECK(rr_net_msg_encode(&m, buf, 10, &len) == RR_ERR_INVALID); /* too small */
+
+	m.type = RR_CONSENSUS_APPEND_REQ;
+	m.entries = &e;
+	m.entry_count = 1;
+	CHECK(rr_net_msg_encode(&m, buf, sizeof(buf), &len) == RR_ERR_INVALID); /* payload NULL */
+
+	e.payload_len = RR_TXN_ENTRY_MAX_BYTES + 1;
+	CHECK(rr_net_msg_size(&m, &len) == RR_ERR_INVALID);
+	return 0;
+}
+
+static int test_frame(void)
+{
+	static const uint8_t body[] = {1, 2, 3, 4, 5};
+	uint8_t hdr[RR_NET_FRAME_HEADER_BYTES];
+	rr_net_frame_header_t h;
+
+	rr_net_frame_header_encode(hdr, RR_NET_FRAME_CONSENSUS, body, sizeof(body));
+	CHECK(rr_net_frame_header_decode(hdr, &h) == RR_OK);
+	CHECK(h.type == RR_NET_FRAME_CONSENSUS && h.body_len == sizeof(body));
+	CHECK(rr_net_frame_check(hdr, body, sizeof(body)) == RR_OK);
+
+	/* A flipped bit anywhere in the header or the body fails decode or the CRC. */
+	for (size_t i = 0; i < sizeof(hdr); i++) {
+		uint8_t bad[RR_NET_FRAME_HEADER_BYTES];
+
+		memcpy(bad, hdr, sizeof(bad));
+		bad[i] ^= 0x10;
+		CHECK(rr_net_frame_header_decode(bad, &h) != RR_OK ||
+		      rr_net_frame_check(bad, body, sizeof(body)) != RR_OK);
+	}
+
+	for (size_t i = 0; i < sizeof(body); i++) {
+		uint8_t bad[sizeof(body)];
+
+		memcpy(bad, body, sizeof(bad));
+		bad[i] ^= 1;
+		CHECK(rr_net_frame_check(hdr, bad, sizeof(bad)) == RR_ERR_CORRUPT);
+	}
+
+	rr_net_frame_header_encode(hdr, RR_NET_FRAME_HELLO, NULL, 0);
+	CHECK(rr_net_frame_header_decode(hdr, &h) == RR_OK && h.body_len == 0);
+	CHECK(rr_net_frame_check(hdr, NULL, 0) == RR_OK);
+
+	rr_net_frame_header_encode(hdr, RR_NET_FRAME_HELLO, NULL, 0);
+	rr_put_le32(hdr + 4, RR_NET_FRAME_MAX_BODY + 1);
+	CHECK(rr_net_frame_header_decode(hdr, &h) == RR_ERR_CORRUPT);
+	rr_put_le32(hdr + 4, RR_NET_FRAME_MAX_BODY);
+	CHECK(rr_net_frame_header_decode(hdr, &h) == RR_OK);
+
+	hdr[1] = 9;
+	CHECK(rr_net_frame_header_decode(hdr, &h) == RR_ERR_CORRUPT);
+	hdr[1] = RR_NET_FRAME_HELLO;
+	hdr[0] = 2;
+	CHECK(rr_net_frame_header_decode(hdr, &h) == RR_ERR_CORRUPT);
+	return 0;
+}
+
+static int test_fragment_frame(void)
+{
+	static const uint8_t prefix[] = {RR_NET_FRAG_FIRST, 9, 0, 0, 0};
+	static const uint8_t chunk[] = {7, 8, 9, 10};
+	uint8_t joined[sizeof(prefix) + sizeof(chunk)];
+	uint8_t a[RR_NET_FRAME_HEADER_BYTES];
+	uint8_t b[RR_NET_FRAME_HEADER_BYTES];
+	rr_net_frame_header_t h;
+
+	memcpy(joined, prefix, sizeof(prefix));
+	memcpy(joined + sizeof(prefix), chunk, sizeof(chunk));
+	rr_net_frame_header_encode2(a, RR_NET_FRAME_FRAGMENT, prefix, sizeof(prefix), chunk,
+	                            sizeof(chunk));
+	rr_net_frame_header_encode(b, RR_NET_FRAME_FRAGMENT, joined, sizeof(joined));
+	CHECK(memcmp(a, b, sizeof(a)) == 0);
+	CHECK(rr_net_frame_header_decode(a, &h) == RR_OK && h.type == RR_NET_FRAME_FRAGMENT);
+	CHECK(h.body_len == sizeof(joined));
+	CHECK(rr_net_frame_check(a, joined, sizeof(joined)) == RR_OK);
+
+	rr_put_le32(a + 4, RR_NET_FRAGMENT_MAX_BODY);
+	CHECK(rr_net_frame_header_decode(a, &h) == RR_OK);
+	rr_put_le32(a + 4, RR_NET_FRAGMENT_MAX_BODY + 1);
+	CHECK(rr_net_frame_header_decode(a, &h) == RR_ERR_CORRUPT);
+	return 0;
+}
+
+static int test_hello(void)
+{
+	uint8_t b[RR_NET_HELLO_BYTES];
+	rr_net_hello_t in = {5, 1};
+	rr_net_hello_t out;
+
+	rr_net_hello_encode(&in, b);
+	CHECK(rr_net_hello_decode(b, sizeof(b), &out) == RR_OK);
+	CHECK(out.node_id == 5 && out.group_id == 1);
+	CHECK(rr_net_hello_decode(b, sizeof(b) - 1, &out) == RR_ERR_CORRUPT);
+	return 0;
+}
+
+static void make_record(rr_record_t *r, uint8_t id, const char *value)
+{
+	memset(r, 0, sizeof(*r));
+	memset(r->idem_key, id, RR_IDEM_KEY_BYTES);
+	r->value = (const uint8_t *) value;
+	r->value_len = (uint32_t) strlen(value);
+}
+
+static int test_publish_frames(void)
+{
+	uint8_t b[RR_NET_CLIENT_REPLY_MAX];
+	uint8_t big[1024];
+	size_t len = 0;
+	uint32_t rid = 0;
+
+	rr_net_begin_encode(5, b);
+	CHECK(rr_net_begin_decode(b, RR_NET_BEGIN_BYTES, &rid) == RR_OK && rid == 5);
+	CHECK(rr_net_begin_decode(b, RR_NET_BEGIN_BYTES + 1, &rid) == RR_ERR_CORRUPT);
+
+	rr_net_begin_ok_t bo = {6, 30000};
+	rr_net_begin_ok_t bo2;
+
+	rr_net_begin_ok_encode(&bo, b);
+	CHECK(rr_net_begin_ok_decode(b, RR_NET_BEGIN_OK_BYTES, &bo2) == RR_OK);
+	CHECK(bo2.request_id == 6 && bo2.timeout_ms == 30000);
+	CHECK(rr_net_begin_ok_decode(b, RR_NET_BEGIN_OK_BYTES - 1, &bo2) == RR_ERR_CORRUPT);
+
+	rr_net_txn_ref_t tr = {7, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}};
+	rr_net_txn_ref_t tr2;
+
+	rr_net_txn_ref_encode(&tr, b);
+	CHECK(rr_net_txn_ref_decode(b, RR_NET_COMMIT_BYTES, &tr2) == RR_OK);
+	CHECK(tr2.request_id == 7 && memcmp(tr2.id, tr.id, RR_NET_TXN_ID_BYTES) == 0);
+	CHECK(rr_net_txn_ref_decode(b, RR_NET_COMMIT_BYTES - 1, &tr2) == RR_ERR_CORRUPT);
+
+	rr_net_commit_ok_t co = {8, 4242};
+	rr_net_commit_ok_t co2;
+
+	rr_net_commit_ok_encode(&co, b);
+	CHECK(rr_net_commit_ok_decode(b, RR_NET_COMMIT_OK_BYTES, &co2) == RR_OK);
+	CHECK(co2.request_id == 8 && co2.index == 4242);
+	CHECK(rr_net_commit_ok_decode(b, RR_NET_COMMIT_OK_BYTES + 1, &co2) == RR_ERR_CORRUPT);
+
+	rr_net_rollback_ok_encode(9, b);
+	CHECK(rr_net_rollback_ok_decode(b, RR_NET_ROLLBACK_OK_BYTES, &rid) == RR_OK && rid == 9);
+	CHECK(rr_net_rollback_ok_decode(b, 3, &rid) == RR_ERR_CORRUPT);
+
+	rr_net_prepare_encode(10, b);
+	CHECK(rr_net_prepare_decode(b, RR_NET_PREPARE_BYTES, &rid) == RR_OK && rid == 10);
+	CHECK(rr_net_prepare_decode(b, RR_NET_PREPARE_BYTES + 1, &rid) == RR_ERR_CORRUPT);
+
+	rr_net_txn_ref_t po = {.request_id = 11};
+	rr_net_txn_ref_t po2;
+	uint32_t group = 0;
+	uint64_t index = 0;
+
+	rr_net_txn_id_make(1, 123456789012ull, po.id);
+	rr_net_prepare_ok_encode(&po, b);
+	CHECK(rr_net_prepare_ok_decode(b, RR_NET_PREPARE_OK_BYTES, &po2) == RR_OK);
+	CHECK(po2.request_id == 11 && memcmp(po2.id, po.id, RR_NET_TXN_ID_BYTES) == 0);
+	CHECK(rr_net_prepare_ok_decode(b, RR_NET_PREPARE_OK_BYTES - 1, &po2) == RR_ERR_CORRUPT);
+	rr_net_txn_id_split(po2.id, &group, &index);
+	CHECK(group == 1 && index == 123456789012ull);
+
+	/* A frame of two messages: head, then each message. */
+	rr_record_t r1;
+	rr_record_t r2;
+	rr_net_publish_t head = {11, RR_NET_PUBLISH_IN_TXN, RR_NET_ACK_COMMIT, 2};
+	size_t n = 0;
+
+	make_record(&r1, 1, "first");
+	make_record(&r2, 2, "second one");
+	rr_net_publish_head_encode(&head, big);
+	len = RR_NET_PUBLISH_FIXED;
+	CHECK(rr_net_publish_msg_encode("orders", &r1, big + len, sizeof(big) - len, &n) == RR_OK);
+	len += n;
+	CHECK(rr_net_publish_msg_encode("payments.v1", &r2, big + len, sizeof(big) - len, &n) == RR_OK);
+	len += n;
+
+	rr_net_publish_t h2;
+	rr_net_publish_iter_t it;
+	rr_net_publish_msg_t m;
+
+	CHECK(rr_net_publish_decode(big, len, &h2, &it) == RR_OK);
+	CHECK(h2.request_id == 11 && h2.mode == RR_NET_PUBLISH_IN_TXN && h2.count == 2);
+	CHECK(rr_net_publish_next(&it, &m) == RR_OK && strcmp(m.topic, "orders") == 0);
+	CHECK(m.rec.value_len == 5 && memcmp(m.rec.value, "first", 5) == 0 && m.rec.idem_key[0] == 1);
+	CHECK(rr_net_publish_finish(&it) == RR_ERR_CORRUPT);
+	CHECK(rr_net_publish_next(&it, &m) == RR_OK && strcmp(m.topic, "payments.v1") == 0);
+	CHECK(m.rec.value_len == 10 && rr_net_publish_finish(&it) == RR_OK);
+	CHECK(rr_net_publish_next(&it, &m) == RR_ERR_CORRUPT);
+
+	/* Every shorter body fails on the head or on a message. */
+	for (size_t cut = 0; cut < len; cut++) {
+		rr_status_t st = rr_net_publish_decode(big, cut, &h2, &it);
+
+		for (uint16_t i = 0; st == RR_OK && i < h2.count; i++) {
+			st = rr_net_publish_next(&it, &m);
+		}
+
+		CHECK(st != RR_OK || rr_net_publish_finish(&it) != RR_OK);
+	}
+
+	CHECK(rr_net_publish_decode(big, len + 1, &h2, &it) == RR_OK);
+	CHECK(rr_net_publish_next(&it, &m) == RR_OK && rr_net_publish_next(&it, &m) == RR_OK);
+	CHECK(rr_net_publish_finish(&it) == RR_ERR_CORRUPT);
+
+	/* Bad head values. */
+	uint8_t bad[RR_NET_PUBLISH_FIXED];
+
+	memcpy(bad, big, sizeof(bad));
+	bad[4] = 2;
+	CHECK(rr_net_publish_decode(bad, sizeof(bad), &h2, &it) == RR_ERR_CORRUPT);
+	memcpy(bad, big, sizeof(bad));
+	bad[5] = 0;
+	CHECK(rr_net_publish_decode(bad, sizeof(bad), &h2, &it) == RR_ERR_CORRUPT);
+	memcpy(bad, big, sizeof(bad));
+	rr_put_le16(bad + 6, 0);
+	CHECK(rr_net_publish_decode(bad, sizeof(bad), &h2, &it) == RR_ERR_CORRUPT);
+	rr_put_le16(bad + 6, RR_NET_PUBLISH_COUNT_MAX + 1u);
+	CHECK(rr_net_publish_decode(bad, sizeof(bad), &h2, &it) == RR_ERR_CORRUPT);
+
+	/* A bad topic name length, and a name that does not fit. */
+	memcpy(bad, big, sizeof(bad));
+	big[RR_NET_PUBLISH_FIXED] = 0;
+	CHECK(rr_net_publish_decode(big, len, &h2, &it) == RR_OK);
+	CHECK(rr_net_publish_next(&it, &m) == RR_ERR_CORRUPT);
+	CHECK(rr_net_publish_msg_encode("", &r1, big, sizeof(big), &n) == RR_ERR_INVALID);
+	CHECK(rr_net_publish_msg_encode("orders", &r1, big, 8, &n) == RR_ERR_INVALID);
+
+	uint8_t st[RR_NET_PUBLISH_COUNT_MAX];
+	uint8_t st2[RR_NET_PUBLISH_COUNT_MAX];
+	uint16_t count = 0;
+
+	st[0] = RR_NET_MSG_OK;
+	st[1] = RR_NET_MSG_CONFLICT;
+	rr_net_publish_ok_encode(12, st, 2, b, &len);
+	CHECK(len == RR_NET_PUBLISH_OK_FIXED + 2u);
+	CHECK(rr_net_publish_ok_decode(b, len, &rid, st2, &count) == RR_OK);
+	CHECK(rid == 12 && count == 2 && st2[0] == RR_NET_MSG_OK && st2[1] == RR_NET_MSG_CONFLICT);
+	CHECK(rr_net_publish_ok_decode(b, len - 1, &rid, st2, &count) == RR_ERR_CORRUPT);
+	CHECK(rr_net_publish_ok_decode(b, len + 1, &rid, st2, &count) == RR_ERR_CORRUPT);
+	b[7] = 1;
+	CHECK(rr_net_publish_ok_decode(b, len, &rid, st2, &count) == RR_ERR_CORRUPT);
+
+	memset(st, 0, sizeof(st));
+	rr_net_publish_ok_encode(13, st, RR_NET_PUBLISH_COUNT_MAX, b, &len);
+	CHECK(len == RR_NET_PUBLISH_OK_FIXED + RR_NET_PUBLISH_COUNT_MAX &&
+	      len <= RR_NET_CLIENT_REPLY_MAX);
+	return 0;
+}
+
+static int test_client_frames(void)
+{
+	uint8_t b[RR_NET_CLIENT_REPLY_MAX];
+	size_t len = 0;
+
+	rr_net_client_hello_t ch = {1, 0xa5};
+	rr_net_client_hello_t ch2;
+
+	rr_net_client_hello_encode(&ch, b);
+	CHECK(rr_net_client_hello_decode(b, RR_NET_CLIENT_HELLO_BYTES, &ch2) == RR_OK);
+	CHECK(ch2.version == 1 && ch2.caps == 0xa5);
+	CHECK(rr_net_client_hello_decode(b, RR_NET_CLIENT_HELLO_BYTES - 1, &ch2) == RR_ERR_CORRUPT);
+	b[2] = 1;
+	CHECK(rr_net_client_hello_decode(b, RR_NET_CLIENT_HELLO_BYTES, &ch2) == RR_ERR_CORRUPT);
+
+	rr_net_server_hello_t sh = {1,    2,    0x1122334455667788ull, 1u << 20, 9u << 20, 16u << 20,
+	                            1000, 30000};
+	rr_net_server_hello_t sh2;
+
+	rr_net_server_hello_encode(&sh, b);
+	CHECK(rr_net_server_hello_decode(b, RR_NET_SERVER_HELLO_BYTES, &sh2) == RR_OK);
+	CHECK(sh2.session_id == sh.session_id && sh2.max_message_bytes == (1u << 20) && sh2.caps == 2);
+	CHECK(sh2.max_frame_bytes == (9u << 20) && sh2.txn_max_bytes == (16u << 20));
+	CHECK(sh2.txn_max_messages == 1000 && sh2.txn_timeout_ms == 30000);
+	CHECK(rr_net_server_hello_decode(b, RR_NET_SERVER_HELLO_BYTES + 1, &sh2) == RR_ERR_CORRUPT);
+
+	rr_net_error_t e = {77, RR_NET_ERR_BUSY};
+	rr_net_error_t e2;
+
+	rr_net_error_encode(&e, b);
+	CHECK(rr_net_error_decode(b, RR_NET_ERROR_BYTES, &e2) == RR_OK);
+	CHECK(e2.request_id == 77 && e2.code == RR_NET_ERR_BUSY);
+	CHECK(rr_net_error_decode(b, RR_NET_ERROR_BYTES - 1, &e2) == RR_ERR_CORRUPT);
+
+	rr_net_redirect_t r = {5, 9, 7443, "leader.example"};
+	rr_net_redirect_t r2;
+
+	CHECK(rr_net_redirect_encode(&r, b, &len) == RR_OK && len == RR_NET_REDIRECT_FIXED + 14u);
+	CHECK(rr_net_redirect_decode(b, len, &r2) == RR_OK);
+	CHECK(r2.request_id == 5 && r2.term == 9 && r2.port == 7443);
+	CHECK(strcmp(r2.host, "leader.example") == 0);
+	CHECK(rr_net_redirect_decode(b, len - 1, &r2) == RR_ERR_CORRUPT);
+	CHECK(rr_net_redirect_decode(b, len + 1, &r2) == RR_ERR_CORRUPT);
+	CHECK(rr_net_redirect_decode(b, RR_NET_REDIRECT_FIXED - 1, &r2) == RR_ERR_CORRUPT);
+	b[14] = RR_NET_REDIRECT_HOST_MAX + 1;
+	CHECK(rr_net_redirect_decode(b, RR_NET_REDIRECT_FIXED + b[14], &r2) == RR_ERR_CORRUPT);
+	memset(r.host, 'h', sizeof(r.host) - 1);
+	r.host[sizeof(r.host) - 1] = '\0';
+	memset(r.host, 'h', RR_NET_REDIRECT_HOST_MAX);
+	CHECK(rr_net_redirect_encode(&r, b, &len) == RR_OK &&
+	      len == RR_NET_REDIRECT_FIXED + RR_NET_REDIRECT_HOST_MAX);
+	r.host[RR_NET_REDIRECT_HOST_MAX] = 'h';
+	CHECK(rr_net_redirect_encode(&r, b, &len) == RR_ERR_INVALID);
+
+	rr_net_topic_create_t t = {3, 4, 1u << 30, 1u << 20, RR_NET_ENC_OFF, "orders"};
+	rr_net_topic_create_t t2;
+
+	CHECK(rr_net_topic_create_encode(&t, b, &len) == RR_OK);
+	CHECK(len == RR_NET_TOPIC_CREATE_FIXED + 6u);
+	CHECK(rr_net_topic_create_decode(b, len, &t2) == RR_OK);
+	CHECK(t2.request_id == 3 && t2.partition_count == 4 && t2.segment_bytes == (1u << 30));
+	CHECK(t2.max_message_bytes == (1u << 20) && t2.encryption == RR_NET_ENC_OFF);
+	CHECK(strcmp(t2.name, "orders") == 0);
+	CHECK(rr_net_topic_create_decode(b, len - 1, &t2) == RR_ERR_CORRUPT);
+	CHECK(rr_net_topic_create_decode(b, len + 1, &t2) == RR_ERR_CORRUPT);
+	CHECK(rr_net_topic_create_decode(b, RR_NET_TOPIC_CREATE_FIXED - 1, &t2) == RR_ERR_CORRUPT);
+	b[26] = 1;
+	CHECK(rr_net_topic_create_decode(b, len, &t2) == RR_ERR_CORRUPT);
+	b[26] = 0;
+	b[25] = 128;
+	CHECK(rr_net_topic_create_decode(b, RR_NET_TOPIC_CREATE_FIXED + 128u, &t2) == RR_ERR_CORRUPT);
+	memset(t.name, 'n', sizeof(t.name) - 1);
+	t.name[sizeof(t.name) - 1] = '\0';
+	t.name[RR_NET_TOPIC_NAME_BYTES] = 'n';
+	CHECK(rr_net_topic_create_encode(&t, b, &len) == RR_ERR_INVALID);
+
+	rr_net_topic_create_ok_t ok = {8, 2, 1000};
+	rr_net_topic_create_ok_t ok2;
+
+	rr_net_topic_create_ok_encode(&ok, b);
+	CHECK(rr_net_topic_create_ok_decode(b, RR_NET_TOPIC_CREATE_OK_BYTES, &ok2) == RR_OK);
+	CHECK(ok2.request_id == 8 && ok2.topic_id == 2 && ok2.index == 1000);
+	CHECK(rr_net_topic_create_ok_decode(b, RR_NET_TOPIC_CREATE_OK_BYTES + 1, &ok2) ==
+	      RR_ERR_CORRUPT);
+
+	/* Client types decode with their own size cap. Types in the gap between the kinds do not. */
+	uint8_t hdr[RR_NET_FRAME_HEADER_BYTES];
+	rr_net_frame_header_t fh;
+
+	rr_net_frame_header_encode(hdr, RR_NET_FRAME_TOPIC_CREATE, b, 0);
+	CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_OK && fh.type == RR_NET_FRAME_TOPIC_CREATE);
+	rr_put_le32(hdr + 4, RR_NET_CLIENT_BODY_MAX);
+	CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_OK);
+	rr_put_le32(hdr + 4, RR_NET_CLIENT_BODY_MAX + 1u);
+	CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_ERR_CORRUPT);
+	rr_put_le32(hdr + 4, 0);
+
+	for (uint8_t type = 5; type < 16; type++) {
+		hdr[1] = type;
+		CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_ERR_CORRUPT);
+	}
+
+	hdr[1] = RR_NET_FRAME_CURSOR_UPDATE;
+	rr_put_le32(hdr + 4, RR_NET_AUX_BODY_MAX);
+	CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_OK && fh.type == RR_NET_FRAME_CURSOR_UPDATE);
+	rr_put_le32(hdr + 4, RR_NET_AUX_BODY_MAX + 1u);
+	CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_ERR_CORRUPT);
+	rr_put_le32(hdr + 4, 0);
+
+	for (uint8_t type = RR_NET_FRAME_CLIENT_HELLO; type <= RR_NET_FRAME_SEEK_OK; type++) {
+		hdr[1] = type;
+		CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_OK && fh.type == type);
+	}
+
+	hdr[1] = RR_NET_FRAME_SEEK_OK + 1;
+	CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_ERR_CORRUPT);
+
+	rr_net_acl_change_t ac = {6, 77, RR_NET_ACL_PUBLISH | RR_NET_ACL_ADMIN, "spiffe://org/a/*",
+	                          "t.*"};
+	rr_net_acl_change_t ac2;
+
+	CHECK(rr_net_acl_change_encode(&ac, b, &len) == RR_OK);
+	CHECK(len == RR_NET_ACL_CHANGE_FIXED + strlen(ac.principal) + strlen(ac.topic));
+	CHECK(rr_net_acl_change_decode(b, len, &ac2) == RR_OK);
+	CHECK(ac2.request_id == 6 && ac2.expected_version == 77 && ac2.actions == 5);
+	CHECK(strcmp(ac2.principal, "spiffe://org/a/*") == 0 && strcmp(ac2.topic, "t.*") == 0);
+
+	for (size_t n = 0; n < len; n++) {
+		CHECK(rr_net_acl_change_decode(b, n, &ac2) == RR_ERR_CORRUPT);
+	}
+
+	CHECK(rr_net_acl_change_decode(b, len + 1, &ac2) == RR_ERR_CORRUPT);
+	b[13] = 1;
+	CHECK(rr_net_acl_change_decode(b, len, &ac2) == RR_ERR_CORRUPT);
+	b[13] = 0;
+	b[19] = 1;
+	CHECK(rr_net_acl_change_decode(b, len, &ac2) == RR_ERR_CORRUPT);
+	b[19] = 0;
+	rr_put_le16(b + 14, RR_NET_ACL_PATTERN_MAX + 1u);
+	CHECK(rr_net_acl_change_decode(b, len, &ac2) == RR_ERR_CORRUPT);
+
+	memset(ac.principal, 'p', RR_NET_ACL_PATTERN_MAX);
+	ac.principal[RR_NET_ACL_PATTERN_MAX] = '\0';
+	memset(ac.topic, 't', RR_NET_ACL_PATTERN_MAX);
+	ac.topic[RR_NET_ACL_PATTERN_MAX] = '\0';
+	CHECK(rr_net_acl_change_encode(&ac, b, &len) == RR_OK && len == RR_NET_CLIENT_REPLY_MAX - 8u);
+	CHECK(rr_net_acl_change_decode(b, len, &ac2) == RR_OK);
+	ac.principal[RR_NET_ACL_PATTERN_MAX] = 'p';
+	CHECK(rr_net_acl_change_encode(&ac, b, &len) == RR_ERR_INVALID);
+
+	rr_net_acl_ok_t ao = {4, 12, 99};
+	rr_net_acl_ok_t ao2;
+
+	rr_net_acl_ok_encode(&ao, b);
+	CHECK(rr_net_acl_ok_decode(b, RR_NET_ACL_OK_BYTES, &ao2) == RR_OK);
+	CHECK(ao2.request_id == 4 && ao2.version == 12 && ao2.index == 99);
+	CHECK(rr_net_acl_ok_decode(b, RR_NET_ACL_OK_BYTES - 1, &ao2) == RR_ERR_CORRUPT);
+
+	rr_net_acl_list_t al = {5, 3};
+	rr_net_acl_list_t al2;
+
+	rr_net_acl_list_encode(&al, b);
+	CHECK(rr_net_acl_list_decode(b, RR_NET_ACL_LIST_BYTES, &al2) == RR_OK);
+	CHECK(al2.request_id == 5 && al2.index == 3);
+	CHECK(rr_net_acl_list_decode(b, RR_NET_ACL_LIST_BYTES + 1, &al2) == RR_ERR_CORRUPT);
+
+	rr_net_acl_rule_t ar = {7, 8, 9, 2, RR_NET_ACL_CONSUME, "p", "t"};
+	rr_net_acl_rule_t ar2;
+
+	CHECK(rr_net_acl_rule_encode(&ar, b, &len) == RR_OK && len == RR_NET_ACL_RULE_FIXED + 2u);
+	CHECK(rr_net_acl_rule_decode(b, len, &ar2) == RR_OK);
+	CHECK(ar2.request_id == 7 && ar2.version == 8 && ar2.total == 9 && ar2.index == 2);
+	CHECK(ar2.actions == 2 && strcmp(ar2.principal, "p") == 0 && strcmp(ar2.topic, "t") == 0);
+	CHECK(rr_net_acl_rule_decode(b, len - 1, &ar2) == RR_ERR_CORRUPT);
+	b[21] = 1;
+	CHECK(rr_net_acl_rule_decode(b, len, &ar2) == RR_ERR_CORRUPT);
+	b[21] = 0;
+
+	ar.actions = 0;
+	ar.principal[0] = '\0';
+	ar.topic[0] = '\0';
+	CHECK(rr_net_acl_rule_encode(&ar, b, &len) == RR_OK && len == RR_NET_ACL_RULE_FIXED);
+	CHECK(rr_net_acl_rule_decode(b, len, &ar2) == RR_OK && ar2.actions == 0);
+
+	uint8_t frame[RR_NET_FRAME_HEADER_BYTES + RR_NET_ERROR_BYTES];
+
+	rr_net_error_encode(&e, b);
+	CHECK(rr_net_client_frame_build(frame, RR_NET_FRAME_ERROR, b, RR_NET_ERROR_BYTES) ==
+	      sizeof(frame));
+	CHECK(rr_net_frame_header_decode(frame, &fh) == RR_OK && fh.type == RR_NET_FRAME_ERROR);
+	CHECK(rr_net_frame_check(frame, frame + RR_NET_FRAME_HEADER_BYTES, RR_NET_ERROR_BYTES) ==
+	      RR_OK);
+	return 0;
+}
+
+static int test_consume_frames(void)
+{
+	uint8_t b[512];
+	size_t len = 0;
+
+	rr_net_subscribe_t s = {
+	    21, RR_NET_SUB_BATCH, RR_NET_START_EARLIEST, 100, 1u << 20, "billing", "orders", 0};
+	rr_net_subscribe_t s2;
+
+	CHECK(rr_net_subscribe_encode(&s, b, &len) == RR_OK);
+	CHECK(len == RR_NET_SUBSCRIBE_FIXED + 7u + 6u);
+	CHECK(rr_net_subscribe_decode(b, len, &s2) == RR_OK);
+	CHECK(s2.request_id == 21 && s2.form == RR_NET_SUB_BATCH && s2.start == RR_NET_START_EARLIEST);
+	CHECK(s2.batch_max_messages == 100 && s2.batch_max_bytes == (1u << 20));
+	CHECK(strcmp(s2.name, "billing") == 0 && strcmp(s2.topic, "orders") == 0);
+
+	for (size_t n = 0; n < len; n++) {
+		CHECK(rr_net_subscribe_decode(b, n, &s2) == RR_ERR_CORRUPT);
+	}
+
+	CHECK(rr_net_subscribe_decode(b, len + 1, &s2) == RR_ERR_CORRUPT);
+
+	/* The flags and the extension are reserved for a join: a decoder refuses any value. */
+	b[16] = 1;
+	CHECK(rr_net_subscribe_decode(b, len, &s2) == RR_ERR_CORRUPT);
+	b[16] = 0;
+	b[18] = 1;
+	CHECK(rr_net_subscribe_decode(b, len + 1, &s2) == RR_ERR_CORRUPT);
+	b[18] = 0;
+	s.flags = 1;
+	CHECK(rr_net_subscribe_encode(&s, b, &len) == RR_ERR_INVALID);
+	s.flags = 0;
+	CHECK(rr_net_subscribe_encode(&s, b, &len) == RR_OK);
+	b[4] = 2;
+	CHECK(rr_net_subscribe_decode(b, len, &s2) == RR_ERR_CORRUPT);
+	b[4] = 0;
+	b[5] = 3;
+	CHECK(rr_net_subscribe_decode(b, len, &s2) == RR_ERR_CORRUPT);
+	b[5] = 0;
+	b[6] = 0;
+	CHECK(rr_net_subscribe_decode(b, len, &s2) == RR_ERR_CORRUPT);
+	s.name[0] = '\0';
+	CHECK(rr_net_subscribe_encode(&s, b, &len) == RR_ERR_INVALID);
+
+	rr_net_subscribe_ok_t so = {22, 5, 9, 1234567890123ull, 50, 1u << 19, 0};
+	rr_net_subscribe_ok_t so2;
+
+	rr_net_subscribe_ok_encode(&so, b);
+	CHECK(rr_net_subscribe_ok_decode(b, RR_NET_SUBSCRIBE_OK_BYTES, &so2) == RR_OK);
+	CHECK(so2.request_id == 22 && so2.subscription_id == 5 && so2.generation == 9);
+	CHECK(so2.cursor == so.cursor);
+	CHECK(so2.batch_max_messages == 50 && so2.batch_max_bytes == (1u << 19));
+	CHECK(rr_net_subscribe_ok_decode(b, RR_NET_SUBSCRIBE_OK_BYTES + 1, &so2) == RR_ERR_CORRUPT);
+	b[28] = 1;
+	CHECK(rr_net_subscribe_ok_decode(b, RR_NET_SUBSCRIBE_OK_BYTES, &so2) == RR_ERR_CORRUPT);
+	b[28] = 0;
+	b[30] = 1;
+	CHECK(rr_net_subscribe_ok_decode(b, RR_NET_SUBSCRIBE_OK_BYTES, &so2) == RR_ERR_CORRUPT);
+	b[30] = 0;
+
+	rr_net_ack_t a = {23, 5, 9, 99};
+	rr_net_ack_t a2;
+
+	rr_net_ack_encode(&a, b);
+	CHECK(rr_net_ack_decode(b, RR_NET_ACK_BYTES, &a2) == RR_OK);
+	CHECK(a2.request_id == 23 && a2.subscription_id == 5 && a2.generation == 9);
+	CHECK(a2.sequence == 99);
+	CHECK(rr_net_ack_decode(b, RR_NET_ACK_BYTES - 1, &a2) == RR_ERR_CORRUPT);
+
+	rr_net_seek_t k = {24, 5, RR_NET_SEEK_SEQUENCE, 77};
+	rr_net_seek_t k2;
+
+	rr_net_seek_encode(&k, b);
+	CHECK(rr_net_seek_decode(b, RR_NET_SEEK_BYTES, &k2) == RR_OK);
+	CHECK(k2.request_id == 24 && k2.subscription_id == 5 && k2.kind == 0 && k2.value == 77);
+	CHECK(rr_net_seek_decode(b, RR_NET_SEEK_BYTES + 1, &k2) == RR_ERR_CORRUPT);
+	b[8] = RR_NET_SEEK_TIME;
+	CHECK(rr_net_seek_decode(b, RR_NET_SEEK_BYTES, &k2) == RR_OK && k2.kind == RR_NET_SEEK_TIME);
+	b[8] = RR_NET_SEEK_EARLIEST;
+	CHECK(rr_net_seek_decode(b, RR_NET_SEEK_BYTES, &k2) == RR_ERR_CORRUPT);
+	k.kind = RR_NET_SEEK_LATEST;
+	k.value = 0;
+	rr_net_seek_encode(&k, b);
+	CHECK(rr_net_seek_decode(b, RR_NET_SEEK_BYTES, &k2) == RR_OK);
+	b[8] = 4;
+	CHECK(rr_net_seek_decode(b, RR_NET_SEEK_BYTES, &k2) == RR_ERR_CORRUPT);
+	b[8] = 0;
+	b[9] = 1;
+	CHECK(rr_net_seek_decode(b, RR_NET_SEEK_BYTES, &k2) == RR_ERR_CORRUPT);
+
+	rr_net_seek_ok_t ko = {25, 9, 4000};
+	rr_net_seek_ok_t ko2;
+
+	rr_net_seek_ok_encode(&ko, b);
+	CHECK(rr_net_seek_ok_decode(b, RR_NET_SEEK_OK_BYTES, &ko2) == RR_OK);
+	CHECK(ko2.request_id == 25 && ko2.generation == 9 && ko2.cursor == 4000);
+	CHECK(rr_net_seek_ok_decode(b, RR_NET_SEEK_OK_BYTES - 1, &ko2) == RR_ERR_CORRUPT);
+
+	/* MESSAGE: the fixed part, then the record. */
+	rr_net_message_t m;
+	rr_net_message_t m2;
+	rr_record_t rec;
+	size_t rl = 0;
+
+	memset(&m, 0, sizeof(m));
+	m.subscription_id = 5;
+	m.generation = 9;
+	m.flags = RR_NET_DELIVER_REDELIVERED | RR_NET_DELIVER_TXN_LAST;
+	m.delivery_count = 3;
+	m.sequence = 42;
+	m.commit_time_us = 1700000000ull;
+
+	make_record(&rec, 7, "payload");
+	rr_net_message_head_encode(&m, b);
+	CHECK(rr_record_encode(&rec, b + RR_NET_MESSAGE_FIXED, sizeof(b) - RR_NET_MESSAGE_FIXED, &rl) ==
+	      RR_OK);
+	len = RR_NET_MESSAGE_FIXED + rl;
+	CHECK(rr_net_message_decode(b, len, &m2) == RR_OK);
+	CHECK(m2.subscription_id == 5 && m2.generation == 9 && m2.flags == m.flags);
+	CHECK(m2.delivery_count == 3);
+	CHECK(m2.sequence == 42 && m2.commit_time_us == 1700000000ull);
+	CHECK(m2.rec.value_len == 7 && memcmp(m2.rec.value, "payload", 7) == 0 && m2.record_len == rl);
+
+	for (size_t n = 0; n < len; n++) {
+		CHECK(rr_net_message_decode(b, n, &m2) == RR_ERR_CORRUPT);
+	}
+
+	CHECK(rr_net_message_decode(b, len + 1, &m2) == RR_ERR_CORRUPT);
+	b[9] = 1;
+	CHECK(rr_net_message_decode(b, len, &m2) == RR_ERR_CORRUPT);
+	b[9] = 0;
+	rr_put_le32(b + RR_NET_MESSAGE_FIXED, 1);
+	CHECK(rr_net_message_decode(b, len, &m2) == RR_ERR_CORRUPT);
+
+	/* BATCH: the fixed part, then each entry with its record. */
+	uint8_t big[1024];
+	rr_net_batch_t bh = {5, 9, RR_NET_DELIVER_REDELIVERED, 2, 10, 2};
+	rr_net_batch_t bh2;
+	rr_net_batch_iter_t it;
+	rr_net_batch_entry_t e1;
+	rr_net_batch_entry_t e2;
+	rr_net_batch_entry_t g;
+
+	memset(&e1, 0, sizeof(e1));
+	memset(&e2, 0, sizeof(e2));
+	e1.sequence = 10;
+	e1.commit_time_us = 1000;
+	e1.flags = RR_NET_DELIVER_TXN_FIRST;
+	e2.sequence = 11;
+	e2.commit_time_us = 1000;
+	e2.flags = RR_NET_DELIVER_TXN_LAST;
+
+	rr_net_batch_head_encode(&bh, big);
+	len = RR_NET_BATCH_FIXED;
+	rr_net_batch_entry_head_encode(&e1, big + len);
+	len += RR_NET_BATCH_ENTRY_FIXED;
+	make_record(&rec, 1, "one");
+	CHECK(rr_record_encode(&rec, big + len, sizeof(big) - len, &rl) == RR_OK);
+	len += rl;
+	rr_net_batch_entry_head_encode(&e2, big + len);
+	len += RR_NET_BATCH_ENTRY_FIXED;
+	make_record(&rec, 2, "two!");
+	CHECK(rr_record_encode(&rec, big + len, sizeof(big) - len, &rl) == RR_OK);
+	len += rl;
+
+	CHECK(rr_net_batch_decode(big, len, &bh2, &it) == RR_OK);
+	CHECK(bh2.subscription_id == 5 && bh2.generation == 9);
+	CHECK(bh2.flags == RR_NET_DELIVER_REDELIVERED);
+	CHECK(bh2.delivery_count == 2 && bh2.first_sequence == 10 && bh2.count == 2);
+	CHECK(rr_net_batch_next(&it, &g) == RR_OK && g.sequence == 10 && g.rec.value_len == 3);
+	CHECK(g.flags == RR_NET_DELIVER_TXN_FIRST && rr_net_batch_finish(&it) == RR_ERR_CORRUPT);
+	CHECK(rr_net_batch_next(&it, &g) == RR_OK && g.sequence == 11 && g.rec.value_len == 4);
+	CHECK(g.flags == RR_NET_DELIVER_TXN_LAST && rr_net_batch_finish(&it) == RR_OK);
+	CHECK(rr_net_batch_next(&it, &g) == RR_ERR_CORRUPT);
+
+	/* Every shorter body fails on the head or on an entry. */
+	for (size_t cut = 0; cut < len; cut++) {
+		rr_status_t st = rr_net_batch_decode(big, cut, &bh2, &it);
+
+		for (uint32_t i = 0; st == RR_OK && i < bh2.count; i++) {
+			st = rr_net_batch_next(&it, &g);
+		}
+
+		CHECK(st != RR_OK || rr_net_batch_finish(&it) != RR_OK);
+	}
+
+	CHECK(rr_net_batch_decode(big, len + 1, &bh2, &it) == RR_OK);
+	CHECK(rr_net_batch_next(&it, &g) == RR_OK && rr_net_batch_next(&it, &g) == RR_OK);
+	CHECK(rr_net_batch_finish(&it) == RR_ERR_CORRUPT);
+
+	rr_put_le32(big + 20, 0);
+	CHECK(rr_net_batch_decode(big, len, &bh2, &it) == RR_ERR_CORRUPT);
+	rr_put_le32(big + 20, RR_NET_BATCH_COUNT_MAX + 1u);
+	CHECK(rr_net_batch_decode(big, len, &bh2, &it) == RR_ERR_CORRUPT);
+	rr_put_le32(big + 20, 2);
+	big[9] = 1;
+	CHECK(rr_net_batch_decode(big, len, &bh2, &it) == RR_ERR_CORRUPT);
+	big[9] = 0;
+	big[RR_NET_BATCH_FIXED + 17] = 1;
+	CHECK(rr_net_batch_decode(big, len, &bh2, &it) == RR_OK);
+	CHECK(rr_net_batch_next(&it, &g) == RR_ERR_CORRUPT);
+	return 0;
+}
+
+int main(void)
+{
+	if (test_client_frames() != 0 || test_publish_frames() != 0 || test_consume_frames() != 0 ||
+	    test_vote() != 0 || test_append() != 0 || test_truncation() != 0 || test_malformed() != 0 ||
+	    test_entry_length_lies() != 0 || test_encode_rejects() != 0 || test_frame() != 0 ||
+	    test_fragment_frame() != 0 || test_hello() != 0) {
+		return 1;
+	}
+
+	puts("net_codec: ok");
+	return 0;
+}

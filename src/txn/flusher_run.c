@@ -1,0 +1,185 @@
+#include <stdbool.h>
+#include <string.h>
+
+#include "core/log.h"
+#include "core/macros.h"
+#include "txn_flusher_internal.h"
+
+/* Take every queued request, oldest first. */
+static rr_flush_req_t *take(rr_flusher_t *f)
+{
+	rr_flush_req_t *list = atomic_exchange(&f->head, NULL);
+	rr_flush_req_t *fifo = NULL;
+
+	while (list != NULL) {
+		rr_flush_req_t *next = list->next;
+
+		list->next = fifo;
+		fifo = list;
+		list = next;
+	}
+
+	return fifo;
+}
+
+static rr_status_t read_one(rr_flusher_t *f, rr_flush_req_t *req)
+{
+	rr_txlog_entry_t e;
+	rr_status_t st = rr_txlog_read(f->log, req->at_index, &f->rbuf, &e);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	req->kind = e.kind;
+	req->term = e.term;
+	req->payload_len = e.payload_len;
+
+	if (e.payload_len > req->read_cap) {
+		return RR_ERR_INVALID;
+	}
+
+	if (e.payload_len > 0) {
+		memcpy(req->read_buf, e.payload, e.payload_len);
+	}
+
+	return RR_OK;
+}
+
+static rr_status_t compact_one(rr_flusher_t *f, rr_flush_req_t *req)
+{
+	return rr_txlog_compact(f->log, req->at_index, req->retain_bytes, &req->log_bytes);
+}
+
+static rr_status_t append_one(rr_flusher_t *f, rr_flush_req_t *req)
+{
+	if (req->expected_index != 0 && req->expected_index != rr_txlog_last_index(f->log) + 1) {
+		return RR_ERR_INVALID;
+	}
+
+	rr_txlog_entry_t e = {0};
+
+	e.term = req->term;
+	e.kind = req->kind;
+	e.payload = req->payload;
+	e.payload_len = req->payload_len;
+
+	return rr_txlog_append(f->log, &e, 1, &req->index);
+}
+
+static void flush_batch(rr_flusher_t *f, rr_flush_req_t *batch)
+{
+	size_t appended = 0;
+	size_t total = 0;
+	bool failed = atomic_load(&f->failed);
+
+	for (rr_flush_req_t *r = batch; r != NULL; r = r->next) {
+		total++;
+
+		if (r->op == RR_FLUSH_READ) {
+			r->status = failed ? RR_ERR_IO : read_one(f, r);
+		} else if (r->op == RR_FLUSH_READ_RANGE) {
+			r->status = failed ? RR_ERR_IO : rr_flusher_read_range_one(f, r);
+		} else if (r->op == RR_FLUSH_TRUNCATE) {
+			r->status = failed ? RR_ERR_IO : rr_txlog_truncate_suffix(f->log, r->at_index);
+		} else if (r->op == RR_FLUSH_COMPACT) {
+			r->status = failed ? RR_ERR_IO : compact_one(f, r);
+		} else {
+			r->status = failed ? RR_ERR_IO : append_one(f, r);
+		}
+
+		bool is_read = r->op == RR_FLUSH_READ || r->op == RR_FLUSH_READ_RANGE;
+
+		if (r->status == RR_OK && !is_read && r->op != RR_FLUSH_COMPACT) {
+			appended++;
+		} else if (r->status == RR_ERR_INVALID || r->status == RR_ERR_NOT_FOUND) {
+			RR_LOG_WARN("flush request rejected, status %d", (int) r->status);
+		} else if (r->status != RR_OK && is_read) {
+			RR_LOG_ERROR("log read failed, status %d", (int) r->status);
+		} else if (r->status != RR_OK) {
+			RR_LOG_ERROR("log write failed, status %d", (int) r->status);
+			failed = true;
+		}
+	}
+
+	rr_status_t sync_st = RR_OK;
+
+	if (appended > 0) {
+		sync_st = rr_txlog_sync(f->log);
+
+		if (sync_st != RR_OK) {
+			RR_LOG_ERROR("log sync failed, status %d, %zu entries not durable", (int) sync_st,
+			             appended);
+			failed = true;
+		}
+	}
+
+	uint64_t synced = rr_txlog_synced_index(f->log);
+
+	RR_LOG_TRACE("flushed batch: %zu requests, %zu appended, synced index %llu", total, appended,
+	             (unsigned long long) synced);
+	rr_flusher_publish(f, synced, failed);
+
+	rr_flush_req_t *r = batch;
+
+	while (r != NULL) {
+		rr_flush_req_t *next = r->next;
+
+		if (r->status == RR_OK && sync_st != RR_OK) {
+			r->status = sync_st;
+		}
+
+		r->done(r, r->status);
+		r = next;
+	}
+}
+
+static void sleep_until_work(rr_flusher_t *f)
+{
+	if (rr_mutex_lock(&f->mu) != RR_OK) {
+		return;
+	}
+
+	atomic_store(&f->sleeping, true);
+
+	if (atomic_load(&f->head) == NULL && !atomic_load(&f->stopping)) {
+		rr_status_t st = rr_cond_timedwait(&f->cv, &f->mu, f->poll_ms);
+
+		RR_UNUSED(st);
+	}
+
+	atomic_store(&f->sleeping, false);
+
+	rr_status_t st = rr_mutex_unlock(&f->mu);
+
+	RR_UNUSED(st);
+}
+
+void *rr_flusher_run(void *arg)
+{
+	rr_flusher_t *f = arg;
+
+	for (;;) {
+		rr_flush_req_t *batch = take(f);
+
+		if (batch != NULL) {
+			flush_batch(f, batch);
+			continue;
+		}
+
+		if (atomic_load(&f->stopping)) {
+			batch = take(f);
+
+			if (batch == NULL) {
+				break;
+			}
+
+			flush_batch(f, batch);
+			continue;
+		}
+
+		sleep_until_work(f);
+	}
+
+	return NULL;
+}

@@ -1,0 +1,143 @@
+#include "testclient.h"
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <openssl/err.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+#include "core/mem.h"
+#include "net/client_frame.h"
+#include "net/frame.h"
+
+static int read_all(rrt_client_t *c, uint8_t *buf, size_t len)
+{
+	size_t got = 0;
+
+	while (got < len) {
+		size_t n = 0;
+
+		if (SSL_read_ex(c->ssl, buf + got, len - got, &n) != 1) {
+			ERR_clear_error();
+			return -1;
+		}
+
+		got += n;
+	}
+
+	return 0;
+}
+
+int rrt_client_open(rrt_client_t *c, uint16_t port, const char *cert, const char *key,
+                    const char *ca)
+{
+	struct sockaddr_in addr;
+	struct timeval tv = {5, 0};
+
+	memset(c, 0, sizeof(*c));
+	c->fd = -1;
+	c->ctx = SSL_CTX_new(TLS_client_method());
+
+	if (c->ctx == NULL || SSL_CTX_set_min_proto_version(c->ctx, TLS1_3_VERSION) != 1 ||
+	    SSL_CTX_use_certificate_chain_file(c->ctx, cert) != 1 ||
+	    SSL_CTX_use_PrivateKey_file(c->ctx, key, SSL_FILETYPE_PEM) != 1 ||
+	    SSL_CTX_load_verify_locations(c->ctx, ca, NULL) != 1) {
+		ERR_clear_error();
+		rrt_client_close(c);
+		return -1;
+	}
+
+	SSL_CTX_set_verify(c->ctx, SSL_VERIFY_PEER, NULL);
+	c->fd = socket(AF_INET, SOCK_STREAM, 0);
+	memset(&addr, 0, sizeof(addr));
+	addr.sin_family = AF_INET;
+	addr.sin_port = htons(port);
+
+	if (inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr) != 1 || c->fd < 0 ||
+	    connect(c->fd, (struct sockaddr *) &addr, sizeof(addr)) != 0 ||
+	    setsockopt(c->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) != 0 ||
+	    setsockopt(c->fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv)) != 0) {
+		rrt_client_close(c);
+		return -1;
+	}
+
+	c->ssl = SSL_new(c->ctx);
+
+	if (c->ssl == NULL || SSL_set_fd(c->ssl, c->fd) != 1 || SSL_connect(c->ssl) != 1) {
+		ERR_clear_error();
+		rrt_client_close(c);
+		return -1;
+	}
+
+	return 0;
+}
+
+int rrt_client_send(rrt_client_t *c, const uint8_t *data, size_t len)
+{
+	size_t sent = 0;
+
+	while (sent < len) {
+		size_t n = 0;
+
+		if (SSL_write_ex(c->ssl, data + sent, len - sent, &n) != 1) {
+			ERR_clear_error();
+			return -1;
+		}
+
+		sent += n;
+	}
+
+	return 0;
+}
+
+int rrt_client_send_frame(rrt_client_t *c, uint8_t type, const uint8_t *body, size_t len)
+{
+	if (len > RR_NET_CLIENT_BODY_MAX) {
+		return -1;
+	}
+
+	uint8_t *frame = rr_alloc(RR_MEM_MISC, RR_NET_FRAME_HEADER_BYTES + len);
+
+	if (frame == NULL) {
+		return -1;
+	}
+
+	size_t n = rr_net_client_frame_build(frame, type, body, len);
+	int rc = rrt_client_send(c, frame, n);
+
+	rr_free(frame);
+	return rc;
+}
+
+int rrt_client_recv_frame(rrt_client_t *c, uint8_t *type, uint8_t *body, size_t cap, size_t *len)
+{
+	uint8_t hdr[RR_NET_FRAME_HEADER_BYTES];
+	rr_net_frame_header_t fh;
+
+	if (read_all(c, hdr, sizeof(hdr)) != 0 || rr_net_frame_header_decode(hdr, &fh) != RR_OK ||
+	    fh.body_len > cap || read_all(c, body, fh.body_len) != 0 ||
+	    rr_net_frame_check(hdr, body, fh.body_len) != RR_OK) {
+		return -1;
+	}
+
+	*type = fh.type;
+	*len = fh.body_len;
+	return 0;
+}
+
+void rrt_client_close(rrt_client_t *c)
+{
+	if (c->ssl != NULL) {
+		SSL_free(c->ssl);
+	}
+
+	if (c->fd >= 0) {
+		close(c->fd);
+	}
+
+	SSL_CTX_free(c->ctx);
+	memset(c, 0, sizeof(*c));
+	c->fd = -1;
+}

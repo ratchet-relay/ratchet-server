@@ -1,0 +1,499 @@
+#include <stdatomic.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "format/txn_payload.h"
+#include "platform/clock.h"
+#include "platform/cond.h"
+#include "platform/dir.h"
+#include "platform/file.h"
+#include "platform/mutex.h"
+#include "platform/thread.h"
+#include "storage/txlog.h"
+#include "txn/flusher.h"
+
+#define CHECK(c)                                                                                   \
+	do {                                                                                           \
+		if (!(c)) {                                                                                \
+			fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c);                            \
+			return 1;                                                                              \
+		}                                                                                          \
+	} while (0)
+
+#define DIR_NAME "test_flusher.d"
+#define GROUP 3u
+#define PRODUCERS 4
+#define PER_PRODUCER 50
+#define TOTAL (PRODUCERS * PER_PRODUCER)
+#define PAYLOAD_MAX 128u
+
+static rr_status_t unlink_visit(const char *name, void *ctx)
+{
+	char path[256];
+
+	(void) ctx;
+	snprintf(path, sizeof(path), "%s/%s", DIR_NAME, name);
+	return rr_file_unlink(path);
+}
+
+static void clean(void)
+{
+	if (rr_dir_list(DIR_NAME, unlink_visit, NULL) == RR_OK) {
+		rr_dir_remove(DIR_NAME);
+	}
+}
+
+static rr_txlog_t *open_log(void)
+{
+	rr_txlog_config_t cfg = {0};
+	rr_txlog_t *log = NULL;
+
+	cfg.dir = DIR_NAME;
+	cfg.group_id = GROUP;
+
+	if (rr_txlog_open(&cfg, &log) != RR_OK) {
+		return NULL;
+	}
+
+	return log;
+}
+
+typedef struct tracker {
+	rr_txlog_t *log;
+	atomic_int done_count;
+	atomic_int early; /* done ran before the entry was durable */
+	atomic_int failed;
+} tracker_t;
+
+typedef struct job {
+	rr_flush_req_t req;
+	uint8_t bytes[PAYLOAD_MAX];
+	tracker_t *tr;
+	rr_status_t result;
+} job_t;
+
+static void on_done(rr_flush_req_t *req, rr_status_t st)
+{
+	job_t *j = req->ctx;
+
+	j->result = st;
+
+	if (st == RR_OK && rr_txlog_synced_index(j->tr->log) < req->index) {
+		atomic_fetch_add(&j->tr->early, 1);
+	}
+
+	if (st != RR_OK) {
+		atomic_fetch_add(&j->tr->failed, 1);
+	}
+
+	atomic_fetch_add(&j->tr->done_count, 1);
+}
+
+static int job_init(job_t *j, tracker_t *tr, uint64_t producer, uint64_t seq, uint64_t term)
+{
+	rr_txn_msg_t msg;
+	rr_txn_payload_t p = {0};
+	size_t len = 0;
+
+	memset(j, 0, sizeof(*j));
+	memset(&msg, 0, sizeof(msg));
+	msg.topic_id = 1;
+	msg.rec.schema_id = 5;
+	memset(msg.rec.idem_key, (int) (seq & 0xFFu) | 1, RR_IDEM_KEY_BYTES);
+	msg.rec.value = (const uint8_t *) "payload";
+	msg.rec.value_len = 7;
+	p.producer_id = producer;
+	p.txn_seq = seq;
+	p.commit_ts_us = 1000;
+	p.msgs = &msg;
+	p.msg_count = 1;
+
+	if (rr_txn_payload_encode(&p, j->bytes, sizeof(j->bytes), &len) != RR_OK) {
+		return 1;
+	}
+
+	j->tr = tr;
+	j->req.kind = RR_TXLOG_COMMIT;
+	j->req.term = term;
+	j->req.payload = j->bytes;
+	j->req.payload_len = (uint32_t) len;
+	j->req.done = on_done;
+	j->req.ctx = j;
+	return 0;
+}
+
+typedef struct producer {
+	rr_flusher_t *f;
+	job_t *jobs;
+	int ok;
+} producer_t;
+
+static void *producer_main(void *arg)
+{
+	producer_t *p = arg;
+
+	p->ok = 1;
+
+	for (int i = 0; i < PER_PRODUCER; i++) {
+		if (rr_flusher_submit(p->f, &p->jobs[i].req) != RR_OK) {
+			p->ok = 0;
+		}
+	}
+
+	return NULL;
+}
+
+static int test_basic(void)
+{
+	clean();
+
+	rr_txlog_t *log = open_log();
+	tracker_t tr = {0};
+	job_t j;
+	rr_flusher_t *f = NULL;
+
+	CHECK(log != NULL);
+	tr.log = log;
+	CHECK(job_init(&j, &tr, 77, 9, 4) == 0);
+
+	rr_flusher_config_t cfg = {0};
+
+	cfg.log = log;
+	CHECK(rr_flusher_start(&cfg, &f) == RR_OK);
+	CHECK(rr_flusher_synced_index(f) == 0);
+	CHECK(rr_flusher_submit(f, &j.req) == RR_OK);
+	CHECK(rr_flusher_wait_synced(f, 1) == RR_OK);
+	CHECK(rr_flusher_synced_index(f) == 1);
+	rr_flusher_stop(f);
+
+	CHECK(atomic_load(&tr.done_count) == 1 && j.result == RR_OK && atomic_load(&tr.early) == 0);
+	CHECK(j.req.index == 1);
+	CHECK(rr_txlog_synced_index(log) == 1 && rr_txlog_last_term(log) == 4);
+
+	rr_txlog_buf_t buf = {0};
+	rr_txlog_entry_t e;
+	rr_txn_reader_t r;
+	rr_txn_msg_t m;
+
+	CHECK(rr_txlog_read(log, 1, &buf, &e) == RR_OK && e.kind == RR_TXLOG_COMMIT && e.term == 4);
+	CHECK(e.payload_len == j.req.payload_len && memcmp(e.payload, j.bytes, e.payload_len) == 0);
+	CHECK(rr_txn_reader_open(e.payload, e.payload_len, &r) == RR_OK);
+	CHECK(r.producer_id == 77 && r.txn_seq == 9 && r.commit_ts_us == 1000);
+	CHECK(rr_txn_reader_next(&r, &m) == RR_OK && m.topic_id == 1 && m.rec.value_len == 7);
+	CHECK(rr_txn_reader_finish(&r) == RR_OK);
+	rr_txlog_buf_free(&buf);
+	rr_txlog_close(log);
+	return 0;
+}
+
+static job_t all_jobs[PRODUCERS][PER_PRODUCER];
+
+static int test_concurrent(void)
+{
+	clean();
+
+	rr_txlog_t *log = open_log();
+	tracker_t tr = {0};
+	rr_flusher_t *f = NULL;
+	rr_thread_t th[PRODUCERS];
+	producer_t pr[PRODUCERS];
+
+	CHECK(log != NULL);
+	tr.log = log;
+
+	rr_flusher_config_t cfg = {0};
+
+	cfg.log = log;
+	CHECK(rr_flusher_start(&cfg, &f) == RR_OK);
+
+	for (int p = 0; p < PRODUCERS; p++) {
+		for (int i = 0; i < PER_PRODUCER; i++) {
+			CHECK(job_init(&all_jobs[p][i], &tr, (uint64_t) p + 1, (uint64_t) i + 1, 1) == 0);
+		}
+
+		pr[p].f = f;
+		pr[p].jobs = all_jobs[p];
+		pr[p].ok = 0;
+		CHECK(rr_thread_create(&th[p], producer_main, &pr[p]) == RR_OK);
+	}
+
+	for (int p = 0; p < PRODUCERS; p++) {
+		CHECK(rr_thread_join(&th[p], NULL) == RR_OK && pr[p].ok == 1);
+	}
+
+	CHECK(rr_flusher_wait_synced(f, TOTAL) == RR_OK);
+	rr_flusher_stop(f);
+	CHECK(atomic_load(&tr.done_count) == TOTAL && atomic_load(&tr.failed) == 0);
+	CHECK(atomic_load(&tr.early) == 0);
+	CHECK(rr_txlog_last_index(log) == TOTAL && rr_txlog_synced_index(log) == TOTAL);
+
+	uint64_t next_seq[PRODUCERS + 1] = {0};
+	rr_txlog_buf_t buf = {0};
+
+	for (uint64_t idx = 1; idx <= TOTAL; idx++) {
+		rr_txlog_entry_t e;
+		rr_txn_reader_t r;
+
+		CHECK(rr_txlog_read(log, idx, &buf, &e) == RR_OK);
+		CHECK(rr_txn_reader_open(e.payload, e.payload_len, &r) == RR_OK);
+		CHECK(r.producer_id >= 1 && r.producer_id <= PRODUCERS);
+		CHECK(r.txn_seq == ++next_seq[r.producer_id]);
+	}
+
+	rr_txlog_buf_free(&buf);
+	rr_txlog_close(log);
+	return 0;
+}
+
+static int test_invalid(void)
+{
+	clean();
+
+	rr_txlog_t *log = open_log();
+	tracker_t tr = {0};
+	job_t bad_kind;
+	job_t bad_index;
+	job_t good;
+	job_t old_term;
+	rr_flusher_t *f = NULL;
+
+	CHECK(log != NULL);
+	tr.log = log;
+	CHECK(job_init(&bad_kind, &tr, 1, 1, 2) == 0);
+	CHECK(job_init(&bad_index, &tr, 1, 2, 2) == 0);
+	CHECK(job_init(&good, &tr, 1, 3, 2) == 0);
+	CHECK(job_init(&old_term, &tr, 1, 4, 1) == 0);
+	bad_kind.req.kind = 99;
+	bad_index.req.expected_index = 5;
+	good.req.expected_index = 1;
+
+	rr_flusher_config_t cfg = {0};
+
+	cfg.log = log;
+	CHECK(rr_flusher_start(&cfg, &f) == RR_OK);
+	CHECK(rr_flusher_submit(f, &bad_kind.req) == RR_OK);
+	CHECK(rr_flusher_submit(f, &bad_index.req) == RR_OK);
+	CHECK(rr_flusher_submit(f, &good.req) == RR_OK);
+	CHECK(rr_flusher_submit(f, &old_term.req) == RR_OK);
+	rr_flusher_stop(f);
+
+	CHECK(atomic_load(&tr.done_count) == 4);
+	CHECK(bad_kind.result == RR_ERR_INVALID && bad_index.result == RR_ERR_INVALID);
+	CHECK(old_term.result == RR_ERR_INVALID);
+	CHECK(good.result == RR_OK && good.req.index == 1);
+	CHECK(rr_txlog_last_index(log) == 1);
+	rr_txlog_close(log);
+	return 0;
+}
+
+static int test_start_rejects(void)
+{
+	clean();
+
+	rr_txlog_t *log = open_log();
+	rr_flusher_t *f = NULL;
+	rr_flusher_config_t none = {0};
+
+	CHECK(log != NULL);
+	CHECK(rr_flusher_start(&none, &f) == RR_ERR_INVALID);
+	rr_txlog_close(log);
+	return 0;
+}
+
+static void pause_ms(uint64_t ms)
+{
+	rr_mutex_t mu;
+	rr_cond_t cv;
+
+	if (rr_mutex_init(&mu) != RR_OK || rr_cond_init(&cv) != RR_OK) {
+		return;
+	}
+
+	if (rr_mutex_lock(&mu) == RR_OK) {
+		rr_status_t st = rr_cond_timedwait(&cv, &mu, ms);
+
+		(void) st;
+		st = rr_mutex_unlock(&mu);
+		(void) st;
+	}
+
+	rr_cond_destroy(&cv);
+	rr_mutex_destroy(&mu);
+}
+
+/* With a 60 s poll, only the wake-up can finish a request inside 5 s. */
+static int test_wake_without_poll(void)
+{
+	clean();
+
+	rr_txlog_t *log = open_log();
+	tracker_t tr = {0};
+	job_t j;
+	rr_flusher_t *f = NULL;
+	uint64_t start;
+	uint64_t now;
+
+	CHECK(log != NULL);
+	tr.log = log;
+	CHECK(job_init(&j, &tr, 1, 1, 1) == 0);
+
+	rr_flusher_config_t cfg = {0};
+
+	cfg.log = log;
+	cfg.idle_poll_ms = 60000;
+	CHECK(rr_flusher_start(&cfg, &f) == RR_OK);
+	pause_ms(200);
+	CHECK(rr_clock_realtime_us(&start) == RR_OK);
+	CHECK(rr_flusher_submit(f, &j.req) == RR_OK);
+
+	do {
+		pause_ms(5);
+		CHECK(rr_clock_realtime_us(&now) == RR_OK);
+	} while (atomic_load(&tr.done_count) == 0 && now - start < 5000000u);
+
+	CHECK(atomic_load(&tr.done_count) == 1 && j.result == RR_OK);
+	rr_flusher_stop(f);
+	rr_txlog_close(log);
+	return 0;
+}
+
+static rr_status_t flush_sync(rr_flusher_t *f, rr_flush_req_t *req)
+{
+	job_t *j = req->ctx;
+
+	j->result = RR_ERR_TIMEOUT;
+
+	rr_status_t st = rr_flusher_submit(f, req);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	while (atomic_load(&j->tr->done_count) == 0) {
+		pause_ms(1);
+	}
+
+	atomic_store(&j->tr->done_count, 0);
+	return j->result;
+}
+
+static int test_truncate_and_read(void)
+{
+	clean();
+
+	rr_txlog_t *log = open_log();
+	tracker_t tr = {0};
+	job_t jobs[5];
+	rr_flusher_t *f = NULL;
+
+	CHECK(log != NULL);
+	tr.log = log;
+
+	rr_flusher_config_t cfg = {0};
+
+	cfg.log = log;
+	CHECK(rr_flusher_start(&cfg, &f) == RR_OK);
+
+	for (uint64_t i = 0; i < 5; i++) {
+		CHECK(job_init(&jobs[i], &tr, 1, i + 1, 1) == 0);
+		CHECK(flush_sync(f, &jobs[i].req) == RR_OK && jobs[i].req.index == i + 1);
+	}
+
+	CHECK(rr_flusher_synced_index(f) == 5);
+
+	job_t cut;
+	uint8_t small[4];
+	uint8_t big[PAYLOAD_MAX];
+
+	CHECK(job_init(&cut, &tr, 1, 0, 1) == 0);
+	cut.req.op = RR_FLUSH_TRUNCATE;
+	cut.req.at_index = 4;
+	CHECK(flush_sync(f, &cut.req) == RR_OK);
+	CHECK(rr_flusher_synced_index(f) == 3);
+
+	job_t rd;
+
+	CHECK(job_init(&rd, &tr, 1, 0, 1) == 0);
+	rd.req.op = RR_FLUSH_READ;
+	rd.req.at_index = 3;
+	rd.req.read_buf = big;
+	rd.req.read_cap = sizeof(big);
+	CHECK(flush_sync(f, &rd.req) == RR_OK);
+	CHECK(rd.req.kind == RR_TXLOG_COMMIT && rd.req.term == 1);
+	CHECK(rd.req.payload_len == jobs[2].req.payload_len);
+	CHECK(memcmp(big, jobs[2].bytes, rd.req.payload_len) == 0);
+
+	rd.req.read_buf = small;
+	rd.req.read_cap = sizeof(small);
+	CHECK(flush_sync(f, &rd.req) == RR_ERR_INVALID);
+	CHECK(rd.req.payload_len == jobs[2].req.payload_len);
+
+	rd.req.at_index = 4;
+	rd.req.read_buf = big;
+	rd.req.read_cap = sizeof(big);
+	CHECK(flush_sync(f, &rd.req) == RR_ERR_NOT_FOUND);
+
+	CHECK(job_init(&jobs[3], &tr, 1, 9, 2) == 0);
+	jobs[3].req.expected_index = 4;
+	CHECK(flush_sync(f, &jobs[3].req) == RR_OK && jobs[3].req.index == 4);
+	CHECK(rr_flusher_synced_index(f) == 4);
+
+	rr_flusher_entry_t fe;
+
+	CHECK(rr_flusher_read_sync(f, 4, big, sizeof(big), &fe) == RR_OK && fe.term == 2);
+	CHECK(fe.kind == RR_TXLOG_COMMIT && fe.payload_len == jobs[3].req.payload_len);
+	CHECK(rr_flusher_read_sync(f, 4, small, sizeof(small), &fe) == RR_ERR_INVALID);
+	CHECK(fe.payload_len == jobs[3].req.payload_len);
+	CHECK(rr_flusher_read_sync(f, 9, big, sizeof(big), &fe) == RR_ERR_NOT_FOUND);
+
+	uint32_t n = 0;
+	uint32_t used = 0;
+	uint32_t needed = 0;
+	uint32_t pos = 0;
+	const uint8_t *payload;
+	uint8_t wide[3 * (PAYLOAD_MAX + 13)];
+
+	CHECK(rr_flusher_read_range_sync(f, 2, 10, wide, sizeof(wide), &n, &used, &needed) == RR_OK);
+	CHECK(n == 3);
+
+	for (uint32_t i = 0; i < 3; i++) {
+		CHECK(rr_flusher_range_next(wide, used, &pos, &fe, &payload));
+		CHECK(fe.payload_len == jobs[i + 1].req.payload_len);
+		CHECK(fe.term == jobs[i + 1].req.term);
+		CHECK(memcmp(payload, jobs[i + 1].bytes, fe.payload_len) == 0);
+	}
+
+	CHECK(!rr_flusher_range_next(wide, used, &pos, &fe, &payload) && pos == used);
+
+	/* A cap that holds one entry stops the range after it. */
+	uint32_t one = 13u + jobs[1].req.payload_len;
+
+	CHECK(rr_flusher_read_range_sync(f, 2, 10, big, one, &n, &used, &needed) == RR_OK);
+	CHECK(n == 1 && used == one);
+	CHECK(rr_flusher_read_range_sync(f, 2, 10, big, one - 1, &n, &used, &needed) == RR_ERR_INVALID);
+	CHECK(needed == one && n == 0);
+	CHECK(rr_flusher_read_range_sync(f, 3, 1, big, sizeof(big), &n, &used, &needed) == RR_OK);
+	CHECK(n == 1);
+	CHECK(rr_flusher_read_range_sync(f, 9, 5, big, sizeof(big), &n, &used, &needed) ==
+	      RR_ERR_NOT_FOUND);
+	CHECK(rr_flusher_truncate_sync(f, 3) == RR_OK && rr_flusher_synced_index(f) == 2);
+	rr_flusher_stop(f);
+
+	CHECK(rr_txlog_last_index(log) == 2 && rr_txlog_last_term(log) == 1);
+	rr_txlog_close(log);
+	return 0;
+}
+
+int main(void)
+{
+	int rc = test_basic() | test_concurrent() | test_invalid() | test_start_rejects() |
+	         test_wake_without_poll() | test_truncate_and_read();
+
+	clean();
+
+	if (rc == 0) {
+		puts("flusher ok");
+	}
+
+	return rc;
+}

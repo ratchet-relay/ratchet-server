@@ -1,0 +1,69 @@
+#include <errno.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <signal.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+#include "core/macros.h"
+#include "platform/socket.h"
+#include "platform_socket_internal.h"
+
+void rr_socket_init(void)
+{
+	void (*prev)(int) = signal(SIGPIPE, SIG_IGN);
+
+	RR_UNUSED(prev);
+}
+
+rr_status_t rr_socket_tune(int fd)
+{
+	int on = 1;
+
+	if (setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on)) != 0) {
+		return RR_ERR_IO;
+	}
+
+#ifdef SO_NOSIGPIPE
+	if (setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on)) != 0) {
+		return RR_ERR_IO;
+	}
+#endif
+
+	return RR_OK;
+}
+
+rr_status_t rr_socket_set_timeout(const rr_socket_t *s, uint32_t timeout_ms)
+{
+	struct timeval tv;
+
+	tv.tv_sec = (time_t) (timeout_ms / 1000u);
+	tv.tv_usec = (suseconds_t) ((timeout_ms % 1000u) * 1000u);
+
+	if (setsockopt(s->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) != 0 ||
+	    setsockopt(s->fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv)) != 0) {
+		return RR_ERR_IO;
+	}
+
+	return RR_OK;
+}
+
+void rr_socket_shutdown(const rr_socket_t *s)
+{
+	if (s->fd >= 0) {
+		int rc = shutdown(s->fd, SHUT_RDWR);
+
+		RR_UNUSED(rc);
+	}
+}
+
+void rr_socket_close(rr_socket_t *s)
+{
+	if (s->fd >= 0) {
+		int rc = close(s->fd);
+
+		RR_UNUSED(rc);
+		s->fd = -1;
+	}
+}

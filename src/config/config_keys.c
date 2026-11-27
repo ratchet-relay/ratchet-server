@@ -1,0 +1,236 @@
+#include <stddef.h>
+#include <string.h>
+
+#include "config_parse_internal.h"
+
+#define MEMBER_SIZE(type, member) sizeof(((type *) 0)->member)
+
+#define G(sec, key, kind, member)                                                                  \
+	{sec,                                                                                          \
+	 key,                                                                                          \
+	 RR_CFG_TARGET_GLOBAL,                                                                         \
+	 kind,                                                                                         \
+	 offsetof(rr_global_config_t, member),                                                         \
+	 MEMBER_SIZE(rr_global_config_t, member)}
+
+#define T(key, kind, member)                                                                       \
+	{"topic_defaults",                                                                             \
+	 key,                                                                                          \
+	 RR_CFG_TARGET_TOPIC_DEFAULTS,                                                                 \
+	 kind,                                                                                         \
+	 offsetof(rr_topic_defaults_t, member),                                                        \
+	 MEMBER_SIZE(rr_topic_defaults_t, member)}
+
+static const rr_config_key_t keys[] = {
+    G("cluster", "node_id", RR_CFG_U32, node_id),
+    G("cluster", "peers", RR_CFG_PEERS, peers),
+    G("cluster", "peer_id_prefix", RR_CFG_STR, peer_id_prefix),
+    G("cluster", "peer_queue_bytes", RR_CFG_SIZE, peer_queue_bytes),
+    G("cluster", "non_voting", RR_CFG_BOOL, non_voting),
+    G("cluster", "max_inflight_appends", RR_CFG_U32, max_inflight_appends),
+    G("cluster", "max_frame_bytes", RR_CFG_SIZE, max_frame_bytes),
+    G("extensions", "load", RR_CFG_EXTENSIONS, extension_count),
+    G("server", "listen_addr", RR_CFG_STR, listen_addr),
+    G("server", "listen_port", RR_CFG_U16, listen_port),
+    G("server", "tls_cert", RR_CFG_STR, tls_cert_path),
+    G("server", "tls_key", RR_CFG_STR, tls_key_path),
+    G("server", "tls_ca", RR_CFG_STR, tls_ca_path),
+    G("server", "peer_tls_ca", RR_CFG_STR, peer_tls_ca_path),
+    G("server", "client_listener", RR_CFG_BOOL, client_listener),
+    G("server", "max_connections", RR_CFG_U32, max_connections),
+    G("bootstrap", "admin_principal", RR_CFG_STR, admin_principal),
+    G("resources", "network_threads", RR_CFG_U32, network_threads),
+    G("resources", "writer_threads", RR_CFG_U32, writer_threads),
+    G("resources", "indexer_threads", RR_CFG_U32, indexer_threads),
+    G("resources", "pin_threads", RR_CFG_BOOL, pin_threads),
+    G("storage", "data_dir", RR_CFG_STR, data_dir),
+    G("storage", "txlog_dir", RR_CFG_STR, txlog_dir),
+    G("storage", "index_dir", RR_CFG_STR, index_dir),
+    G("storage", "fsync_policy", RR_CFG_FSYNC, fsync_policy),
+    G("storage", "group_commit_max_delay_us", RR_CFG_U32, group_commit_max_delay_us),
+    G("storage", "flusher_idle_poll_ms", RR_CFG_U32, flusher_idle_poll_ms),
+    G("storage", "flusher_queue_entries", RR_CFG_U32, flusher_queue_entries),
+    G("storage", "txlog_file_bytes", RR_CFG_SIZE, txlog_file_bytes),
+    G("storage", "checkpoint_interval", RR_CFG_DURATION_MS, checkpoint_interval_ms),
+    G("storage", "txlog_retain_bytes", RR_CFG_SIZE, txlog_retain_bytes),
+    G("security", "encryption", RR_CFG_BOOL, encryption_enabled),
+    G("security", "kek_path", RR_CFG_STR, kek_path),
+    G("transactions", "txn_timeout_ms", RR_CFG_U32, txn_timeout_ms),
+    G("transactions", "txn_max_bytes", RR_CFG_SIZE, txn_max_bytes),
+    G("transactions", "txn_max_messages", RR_CFG_U32, txn_max_messages),
+    G("transactions", "txn_staging_bytes", RR_CFG_SIZE, txn_staging_bytes),
+    G("transactions", "prepared_txn_max_age", RR_CFG_DURATION_MS, prepared_txn_max_age_ms),
+    G("transactions", "decided_txn_retention", RR_CFG_DURATION_MS, decided_txn_retention_ms),
+    G("transactions", "prepared_txn_max_count", RR_CFG_U32, prepared_txn_max_count),
+    G("transactions", "prepared_txn_max_bytes", RR_CFG_SIZE, prepared_txn_max_bytes),
+    G("consume", "ack_flush_interval", RR_CFG_DURATION_MS, ack_flush_interval_ms),
+    G("logging", "level", RR_CFG_LOGLEVEL, log_level),
+    G("logging", "format", RR_CFG_LOGFORMAT, log_format),
+    T("partitions", RR_CFG_U32, partitions),
+    T("segment_bytes", RR_CFG_SIZE, segment_bytes),
+    T("retention", RR_CFG_DURATION_MS, retention_ms),
+    T("retention_bytes", RR_CFG_SIZE, retention_bytes),
+    T("max_message_bytes", RR_CFG_SIZE, max_message_bytes),
+    T("index_interval_bytes", RR_CFG_SIZE_U32, index_interval_bytes),
+    T("time_index_interval_ms", RR_CFG_U32, time_index_interval_ms),
+    T("encryption", RR_CFG_BOOL, encryption_enabled),
+};
+
+#define KEY_COUNT (sizeof(keys) / sizeof(keys[0]))
+
+bool rr_config_is_section(const char *name)
+{
+	for (size_t i = 0; i < KEY_COUNT; i++) {
+		if (strcmp(keys[i].section, name) == 0) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+const rr_config_key_t *rr_config_find_key(const char *section, const char *name)
+{
+	for (size_t i = 0; i < KEY_COUNT; i++) {
+		if (strcmp(keys[i].section, section) == 0 && strcmp(keys[i].name, name) == 0) {
+			return &keys[i];
+		}
+	}
+
+	return NULL;
+}
+
+static rr_status_t parse_fsync(const char *value, rr_fsync_policy_t *out)
+{
+	if (strcmp(value, "every_commit") == 0) {
+		*out = RR_FSYNC_EVERY_COMMIT;
+	} else if (strcmp(value, "group") == 0) {
+		*out = RR_FSYNC_GROUP;
+	} else if (strcmp(value, "interval") == 0) {
+		*out = RR_FSYNC_INTERVAL;
+	} else {
+		return RR_ERR_INVALID;
+	}
+
+	return RR_OK;
+}
+
+static rr_status_t store_number(const rr_config_key_t *key, uint8_t *dst, uint64_t v)
+{
+	if (key->kind == RR_CFG_U16) {
+		uint16_t x = (uint16_t) v;
+
+		if (v > UINT16_MAX) {
+			return RR_ERR_INVALID;
+		}
+
+		memcpy(dst, &x, sizeof(x));
+	} else if (key->kind == RR_CFG_U32 || key->kind == RR_CFG_SIZE_U32) {
+		uint32_t x = (uint32_t) v;
+
+		if (v > UINT32_MAX) {
+			return RR_ERR_INVALID;
+		}
+
+		memcpy(dst, &x, sizeof(x));
+	} else {
+		memcpy(dst, &v, sizeof(v));
+	}
+
+	return RR_OK;
+}
+
+static rr_status_t set_string(const rr_config_key_t *key, uint8_t *dst, const char *value)
+{
+	size_t len = strlen(value);
+
+	if (len >= key->cap) {
+		return RR_ERR_INVALID;
+	}
+
+	memcpy(dst, value, len + 1);
+	return RR_OK;
+}
+
+rr_status_t rr_config_set_value(const rr_config_key_t *key, rr_config_t *cfg, const char *value)
+{
+	void *base =
+	    key->target == RR_CFG_TARGET_GLOBAL ? (void *) &cfg->global : (void *) &cfg->topic_defaults;
+	uint8_t *dst = (uint8_t *) base + key->offset;
+	uint64_t v = 0;
+	rr_status_t st;
+
+	if (key->kind == RR_CFG_STR) {
+		return set_string(key, dst, value);
+	}
+
+	if (key->kind == RR_CFG_BOOL) {
+		bool b;
+
+		st = rr_config_parse_bool(value, &b);
+
+		if (st == RR_OK) {
+			memcpy(dst, &b, sizeof(b));
+		}
+
+		return st;
+	}
+
+	if (key->kind == RR_CFG_PEERS) {
+		rr_global_config_t *g = &cfg->global;
+
+		return rr_config_parse_peers(value, g->peers, &g->peer_count);
+	}
+
+	if (key->kind == RR_CFG_EXTENSIONS) {
+		rr_global_config_t *g = &cfg->global;
+
+		return rr_config_parse_extensions(value, g->extensions, &g->extension_count);
+	}
+
+	if (key->kind == RR_CFG_FSYNC) {
+		rr_fsync_policy_t p;
+
+		st = parse_fsync(value, &p);
+
+		if (st == RR_OK) {
+			memcpy(dst, &p, sizeof(p));
+		}
+
+		return st;
+	}
+
+	if (key->kind == RR_CFG_LOGLEVEL) {
+		rr_log_level_t lv;
+
+		st = rr_log_level_parse(value, &lv);
+
+		if (st == RR_OK) {
+			memcpy(dst, &lv, sizeof(lv));
+		}
+
+		return st;
+	}
+
+	if (key->kind == RR_CFG_LOGFORMAT) {
+		rr_log_format_t lf;
+
+		st = rr_log_format_parse(value, &lf);
+
+		if (st == RR_OK) {
+			memcpy(dst, &lf, sizeof(lf));
+		}
+
+		return st;
+	}
+
+	if (key->kind == RR_CFG_SIZE || key->kind == RR_CFG_SIZE_U32) {
+		st = rr_config_parse_size(value, &v);
+	} else if (key->kind == RR_CFG_DURATION_MS) {
+		st = rr_config_parse_duration_ms(value, &v);
+	} else {
+		st = rr_config_parse_u64(value, &v);
+	}
+
+	return st == RR_OK ? store_number(key, dst, v) : st;
+}

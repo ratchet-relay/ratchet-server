@@ -1,0 +1,139 @@
+#ifndef RR_CONFIG_H
+#define RR_CONFIG_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "core/log.h"
+#include "core/status.h"
+
+#define RR_PATH_MAX 512
+#define RR_NAME_MAX 128
+
+/* Longest principal (a SPIFFE ID) with its terminating zero. */
+#define RR_PRINCIPAL_MAX 256
+
+/* Most client connections that max_connections allows. One thread serves each. */
+#define RR_CONNECTIONS_MAX 4096u
+
+typedef enum rr_fsync_policy {
+	RR_FSYNC_EVERY_COMMIT = 0,
+	RR_FSYNC_GROUP = 1,
+	RR_FSYNC_INTERVAL = 2
+} rr_fsync_policy_t;
+
+/* Most other voting nodes in one group. */
+#define RR_PEERS_MAX 15u
+#define RR_PEER_HOST_MAX 64
+
+/* Another node of the group. Its id is above 0 and differs from every other id. */
+typedef struct rr_peer_config {
+	int32_t id;
+	char host[RR_PEER_HOST_MAX];
+	uint16_t port;
+} rr_peer_config_t;
+
+#define RR_EXTENSIONS_MAX 8u
+#define RR_EXT_DIGEST_BYTES 32u
+
+/* A shared object to load at startup. The digest is the SHA-256 of the file. */
+typedef struct rr_extension_config {
+	char path[RR_PATH_MAX]; /* absolute */
+	uint8_t sha256[RR_EXT_DIGEST_BYTES];
+} rr_extension_config_t;
+
+typedef struct rr_global_config {
+	char datadir[RR_PATH_MAX]; /* base of the relative paths below. Set by rr_config_load */
+	uint32_t node_id;          /* 1 to INT32_MAX */
+	rr_peer_config_t peers[RR_PEERS_MAX];
+	uint32_t peer_count;              /* 0 means a single voting node */
+	char peer_id_prefix[RR_NAME_MAX]; /* a peer certificate has the URI SAN prefix + node id */
+	uint64_t peer_queue_bytes;        /* 1 MB to 1 GB: queued bytes per peer link */
+	uint64_t max_frame_bytes;         /* 64 KB to 8 MB: largest chunk of a fragment */
+	bool non_voting; /* start without a vote: join a running group, then be promoted */
+	uint32_t max_inflight_appends; /* 1 to 1024: unanswered AppendEntries per peer */
+
+	rr_extension_config_t extensions[RR_EXTENSIONS_MAX];
+	uint32_t extension_count; /* 0 to RR_EXTENSIONS_MAX */
+
+	char listen_addr[64];
+	uint16_t listen_port;
+	char tls_cert_path[RR_PATH_MAX];
+	char tls_key_path[RR_PATH_MAX];
+	char tls_ca_path[RR_PATH_MAX];
+	char peer_tls_ca_path[RR_PATH_MAX];     /* CA of node certificates. Empty means tls_ca */
+	bool client_listener;                   /* serve the client protocol on the listener */
+	uint32_t max_connections;               /* 1 to 4096: client connections */
+	char admin_principal[RR_PRINCIPAL_MAX]; /* empty or a SPIFFE ID with admin rights */
+
+	char data_dir[RR_PATH_MAX];
+	char txlog_dir[RR_PATH_MAX];
+	char index_dir[RR_PATH_MAX];
+
+	uint32_t network_threads;
+	uint32_t writer_threads;
+	uint32_t indexer_threads;
+	bool pin_threads;
+
+	char kek_path[RR_PATH_MAX];
+	bool encryption_enabled;
+
+	uint32_t txn_timeout_ms;
+	uint64_t txn_max_bytes;     /* at least the topic default message size, at most 64 MB */
+	uint32_t txn_max_messages;  /* 1 to 10000 */
+	uint64_t txn_staging_bytes; /* txn_max_bytes to 1 TB: staged bytes of all open transactions */
+	uint64_t prepared_txn_max_age_ms;  /* 0 (never) or 1 s to 10 years: abort older prepared */
+	uint64_t decided_txn_retention_ms; /* 1 h to 10 years: how long a decided id is remembered */
+	uint32_t prepared_txn_max_count;   /* 1 to 1000000 */
+	uint64_t prepared_txn_max_bytes;   /* txn_max_bytes to 1 TB: payload bytes of prepared ones */
+	uint64_t ack_flush_interval_ms;    /* 10 ms to 1 min: how often cursor acks go to the leader */
+	uint32_t group_commit_max_delay_us;
+	uint32_t flusher_idle_poll_ms;   /* 1 to 60000 */
+	uint32_t flusher_queue_entries;  /* 64 to 1048576 */
+	uint64_t txlog_file_bytes;       /* 128 MB to 1 GB */
+	uint64_t checkpoint_interval_ms; /* 1 s to 1 h */
+	uint64_t txlog_retain_bytes;     /* 0 to 1 TB */
+	rr_fsync_policy_t fsync_policy;
+
+	rr_log_level_t log_level; /* lines below this level are dropped */
+	rr_log_format_t log_format;
+} rr_global_config_t;
+
+/*
+ * Bootstrap defaults for new topics. Topics are not in this file: they are created at run time and
+ * kept in the replicated metadata. A create request that leaves a value out gets the value here.
+ */
+typedef struct rr_topic_defaults {
+	uint32_t partitions;
+	uint64_t segment_bytes;
+	uint64_t retention_ms; /* 0 means keep for ever */
+	uint64_t retention_bytes;
+	uint64_t max_message_bytes;
+	uint32_t index_interval_bytes;
+	uint32_t time_index_interval_ms;
+	bool encryption_enabled;
+} rr_topic_defaults_t;
+
+typedef struct rr_config {
+	rr_global_config_t global;
+	rr_topic_defaults_t topic_defaults;
+} rr_config_t;
+
+void rr_config_defaults(rr_config_t *cfg);
+
+/*
+ * Read an INI file. path NULL means <datadir>/rr.conf. Relative paths in the file resolve against
+ * datadir. When datadir is NULL the data directory is "data" next to the folder of path, so
+ * etc/rr.conf gives data (the install layout). It is stored in global.datadir. Unset topic
+ * defaults take the
+ * built-in values. Partitions default to writer_threads and encryption to the global setting.
+ * Unknown sections and settings are errors. Comments are whole lines that start with # or ;.
+ * Sizes take KB, MB, GB or TB. Durations take ms, s, m, h or d. On an error cfg is unspecified.
+ * Call rr_config_defaults first, and rr_config_validate after.
+ */
+rr_status_t rr_config_load(rr_config_t *cfg, const char *datadir, const char *path, char *err,
+                           size_t err_len);
+rr_status_t rr_config_validate(const rr_config_t *cfg, char *err, size_t err_len);
+
+#endif

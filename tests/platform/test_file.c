@@ -1,0 +1,135 @@
+#include <stdio.h>
+#include <string.h>
+
+#include "platform/dir.h"
+#include "platform/file.h"
+
+#define CHECK(c)                                                                                   \
+	do {                                                                                           \
+		if (!(c)) {                                                                                \
+			fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c);                            \
+			return 1;                                                                              \
+		}                                                                                          \
+	} while (0)
+
+#define PATH "test_file.tmp"
+
+static int test_io(void)
+{
+	rr_file_unlink(PATH);
+
+	rr_file_t f;
+
+	CHECK(rr_file_open(PATH, RR_FILE_READ | RR_FILE_WRITE | RR_FILE_CREATE | RR_FILE_EXCL, &f) ==
+	      RR_OK);
+	CHECK(rr_file_pwrite(&f, "hello", 5, 0) == RR_OK);
+	CHECK(rr_file_pwrite(&f, "world", 5, 10) == RR_OK);
+	CHECK(rr_file_sync(&f) == RR_OK);
+
+	uint64_t size = 0;
+
+	CHECK(rr_file_size(&f, &size) == RR_OK && size == 15);
+
+	char buf[32];
+	size_t n = 99;
+
+	CHECK(rr_file_pread(&f, buf, 15, 0, &n) == RR_OK && n == 15);
+	CHECK(memcmp(buf, "hello", 5) == 0 && memcmp(buf + 10, "world", 5) == 0);
+	CHECK(buf[5] == 0 && buf[9] == 0);
+	CHECK(rr_file_pread(&f, buf, 10, 12, &n) == RR_OK && n == 3);
+	CHECK(rr_file_pread(&f, buf, 5, 20, &n) == RR_OK && n == 0);
+	CHECK(rr_file_pread(&f, buf, 0, 0, &n) == RR_OK && n == 0);
+
+	CHECK(rr_file_truncate(&f, 5) == RR_OK);
+	CHECK(rr_file_size(&f, &size) == RR_OK && size == 5);
+	rr_file_close(&f);
+	CHECK(f.fd == -1);
+	rr_file_close(&f);
+
+	CHECK(rr_file_unlink(PATH) == RR_OK);
+	CHECK(rr_file_unlink(PATH) == RR_ERR_NOT_FOUND);
+	return 0;
+}
+
+static int test_prealloc(void)
+{
+	rr_file_t f;
+	uint64_t size;
+	char buf[16];
+	size_t n;
+
+	rr_file_unlink(PATH);
+	CHECK(rr_file_open(PATH, RR_FILE_READ | RR_FILE_WRITE | RR_FILE_CREATE | RR_FILE_EXCL, &f) ==
+	      RR_OK);
+	CHECK(rr_file_pwrite(&f, "head", 4, 0) == RR_OK);
+	CHECK(rr_file_prealloc(&f, 1u << 20) == RR_OK);
+	CHECK(rr_file_size(&f, &size) == RR_OK && size == (1u << 20));
+
+	/* The old bytes stay, and the new bytes read as zero. */
+	CHECK(rr_file_pread(&f, buf, 8, 0, &n) == RR_OK && n == 8);
+	CHECK(memcmp(buf, "head", 4) == 0 && buf[4] == 0 && buf[7] == 0);
+	CHECK(rr_file_pread(&f, buf, 16, (1u << 20) - 16, &n) == RR_OK && n == 16 && buf[15] == 0);
+
+	/* A shorter request changes nothing. */
+	CHECK(rr_file_prealloc(&f, 100) == RR_OK);
+	CHECK(rr_file_size(&f, &size) == RR_OK && size == (1u << 20));
+	CHECK(rr_file_prealloc(&f, UINT64_MAX) == RR_ERR_INVALID);
+	rr_file_close(&f);
+	CHECK(rr_file_unlink(PATH) == RR_OK);
+	return 0;
+}
+
+static int test_open_errors(void)
+{
+	rr_file_unlink(PATH);
+
+	rr_file_t f;
+
+	CHECK(rr_file_open(PATH, RR_FILE_READ, &f) == RR_ERR_NOT_FOUND);
+	CHECK(rr_file_open(PATH, RR_FILE_CREATE, &f) == RR_ERR_INVALID);
+	CHECK(rr_file_open(PATH, RR_FILE_WRITE | RR_FILE_CREATE | RR_FILE_EXCL, &f) == RR_OK);
+	rr_file_close(&f);
+	CHECK(rr_file_open(PATH, RR_FILE_WRITE | RR_FILE_CREATE | RR_FILE_EXCL, &f) == RR_ERR_IO);
+	CHECK(rr_file_open(PATH, RR_FILE_READ, &f) == RR_OK);
+	CHECK(rr_file_pwrite(&f, "x", 1, 0) == RR_ERR_IO);
+	CHECK(rr_file_pwrite(&f, "x", 1, UINT64_MAX) == RR_ERR_INVALID);
+	rr_file_close(&f);
+	CHECK(rr_file_unlink(PATH) == RR_OK);
+	return 0;
+}
+
+static int test_dir_create_all(void)
+{
+	CHECK(rr_dir_create_all("test_dirs.tmp/a/b/c") == RR_OK);
+	CHECK(rr_dir_create_all("test_dirs.tmp/a/b/c") == RR_OK);
+	CHECK(rr_dir_create_all("test_dirs.tmp/a/../a/d/") == RR_OK);
+	CHECK(rr_dir_create("test_dirs.tmp/a/b/c") == RR_OK);
+	CHECK(rr_dir_create("test_dirs.tmp/x/y") == RR_ERR_NOT_FOUND);
+	CHECK(rr_dir_create_all("") == RR_ERR_INVALID);
+
+	/* A file in the way is an error. */
+	rr_file_t f;
+
+	CHECK(rr_file_open("test_dirs.tmp/file", RR_FILE_WRITE | RR_FILE_CREATE, &f) == RR_OK);
+	rr_file_close(&f);
+	CHECK(rr_dir_create_all("test_dirs.tmp/file/sub") != RR_OK);
+
+	CHECK(rr_file_unlink("test_dirs.tmp/file") == RR_OK);
+	CHECK(rr_dir_remove("test_dirs.tmp/a/d") == RR_OK);
+	CHECK(rr_dir_remove("test_dirs.tmp/a/b/c") == RR_OK);
+	CHECK(rr_dir_remove("test_dirs.tmp/a/b") == RR_OK);
+	CHECK(rr_dir_remove("test_dirs.tmp/a") == RR_OK);
+	CHECK(rr_dir_remove("test_dirs.tmp") == RR_OK);
+	return 0;
+}
+
+int main(void)
+{
+	if (test_io() != 0 || test_prealloc() != 0 || test_open_errors() != 0 ||
+	    test_dir_create_all() != 0) {
+		return 1;
+	}
+
+	puts("file: ok");
+	return 0;
+}

@@ -1,0 +1,222 @@
+#include <stdio.h>
+#include <string.h>
+
+#include "core/log.h"
+#include "core/mem.h"
+#include "core/topic_name.h"
+#include "format/txlog_entry.h"
+#include "platform/dir.h"
+#include "server/server.h"
+#include "server_state_internal.h"
+
+#define TOPIC_PATH_MAX (RR_PATH_MAX + RR_TOPIC_NAME_MAX + 48)
+
+static rr_status_t keep_segment(struct rr_server *srv, rr_segment_t *seg)
+{
+	if (srv->seg_count == srv->seg_cap) {
+		size_t cap = srv->seg_cap == 0 ? 16 : srv->seg_cap * 2;
+		rr_segment_t **p = rr_realloc(RR_MEM_SEGMENT, srv->segs, cap * sizeof(*p));
+
+		if (p == NULL) {
+			rr_segment_close(seg);
+			return RR_ERR_NOMEM;
+		}
+
+		srv->segs = p;
+		srv->seg_cap = cap;
+	}
+
+	srv->segs[srv->seg_count++] = seg;
+	return RR_OK;
+}
+
+static rr_status_t open_partition(struct rr_server *srv, const rr_topic_def_t *def, uint32_t part,
+                                  const char *dir, const uint8_t *kek, rr_segment_t **out,
+                                  bool *created)
+{
+	char path[TOPIC_PATH_MAX];
+	int n = snprintf(path, sizeof(path), "%s/p%05u-%020llu.rrs", dir, (unsigned) part, 0ull);
+
+	if (n < 0 || (size_t) n >= sizeof(path)) {
+		return RR_ERR_INVALID;
+	}
+
+	rr_segment_t *seg = NULL;
+	rr_status_t st = rr_segment_open(path, 0, kek, &seg);
+
+	if (st == RR_ERR_NOT_FOUND) {
+		rr_segment_config_t cfg = {0};
+
+		cfg.path = path;
+		cfg.group_id = RR_SERVER_GROUP_ID;
+		cfg.segment_id = part;
+		cfg.partition_map_version = 1;
+		cfg.kek = kek;
+		st = rr_segment_create(&cfg, &seg);
+		*created = *created || st == RR_OK;
+	}
+
+	if (st != RR_OK) {
+		RR_LOG_ERROR("cannot open a topic segment, status %d (topic_id = %u, partition = %u, "
+		             "data_dir = %s)",
+		             (int) st, (unsigned) def->topic_id, (unsigned) part, srv->cfg.global.data_dir);
+		return st;
+	}
+
+	*out = seg;
+	return keep_segment(srv, seg);
+}
+
+rr_status_t rr_server_open_topic(void *ctx, const rr_topic_def_t *def, rr_segment_t **segments)
+{
+	struct rr_server *srv = ctx;
+	char dir[TOPIC_PATH_MAX];
+	int n = snprintf(dir, sizeof(dir), "%s/%s", srv->cfg.global.data_dir, def->name);
+
+	if (n < 0 || (size_t) n >= sizeof(dir)) {
+		return RR_ERR_INVALID;
+	}
+
+	if (def->encrypted && !srv->has_kek) {
+		RR_LOG_ERROR("topic %u is encrypted but the server has no key (encryption = false)",
+		             (unsigned) def->topic_id);
+		return RR_ERR_INVALID;
+	}
+
+	rr_status_t st = rr_dir_create_all(dir);
+
+	if (st != RR_OK) {
+		RR_LOG_ERROR("cannot create the topic folder, status %d (data_dir = %s)", (int) st,
+		             srv->cfg.global.data_dir);
+		return st;
+	}
+
+	const uint8_t *kek = def->encrypted ? srv->kek : NULL;
+	bool created = false;
+
+	for (uint32_t p = 0; p < def->partition_count && st == RR_OK; p++) {
+		st = open_partition(srv, def, p, dir, kek, &segments[p], &created);
+	}
+
+	/* A new file must survive a crash, because the checkpoint can already name the topic. */
+	if (st == RR_OK && created) {
+		st = rr_dir_sync(dir);
+	}
+
+	if (st == RR_OK && created) {
+		st = rr_dir_sync(srv->cfg.global.data_dir);
+	}
+
+	return st;
+}
+
+void rr_server_close_segments(struct rr_server *srv)
+{
+	for (size_t i = 0; i < srv->seg_count; i++) {
+		rr_segment_close(srv->segs[i]);
+	}
+
+	rr_free(srv->segs);
+	srv->segs = NULL;
+	srv->seg_count = 0;
+	srv->seg_cap = 0;
+}
+
+static rr_status_t resolve(const struct rr_server *srv, const rr_server_topic_spec_t *spec,
+                           rr_topic_def_t *def)
+{
+	const rr_topic_defaults_t *d = &srv->cfg.topic_defaults;
+	uint64_t max_message =
+	    spec->max_message_bytes != 0 ? spec->max_message_bytes : d->max_message_bytes;
+
+	if (max_message > UINT32_MAX || spec->name == NULL ||
+	    strnlen(spec->name, sizeof(def->name)) >= sizeof(def->name)) {
+		return RR_ERR_INVALID;
+	}
+
+	memset(def, 0, sizeof(*def));
+	def->partition_count = spec->partition_count != 0 ? spec->partition_count : d->partitions;
+	def->segment_bytes = spec->segment_bytes != 0 ? spec->segment_bytes : d->segment_bytes;
+	def->max_message_bytes = (uint32_t) max_message;
+	memcpy(def->name, spec->name, strlen(spec->name));
+
+	switch (spec->encryption) {
+	case RR_SERVER_TOPIC_ENC_DEFAULT:
+		def->encrypted = d->encryption_enabled ? 1 : 0;
+		return RR_OK;
+	case RR_SERVER_TOPIC_ENC_ON:
+		def->encrypted = 1;
+		return RR_OK;
+	case RR_SERVER_TOPIC_ENC_OFF:
+		def->encrypted = 0;
+		return RR_OK;
+	default:
+		return RR_ERR_INVALID;
+	}
+}
+
+static rr_status_t fill_payload(void *ctx, uint8_t *out, size_t len)
+{
+	size_t written = 0;
+	rr_status_t st = rr_topic_payload_encode(ctx, out, &written);
+
+	return st == RR_OK && written != len ? RR_ERR_INVALID : st;
+}
+
+rr_status_t rr_server_topic_create(rr_server_t *srv, const rr_server_topic_spec_t *spec,
+                                   uint32_t *topic_id, uint64_t *index)
+{
+	if (!rr_consensus_is_leader(srv->consensus)) {
+		return RR_ERR_DENIED;
+	}
+
+	rr_topic_def_t def;
+	rr_status_t st = resolve(srv, spec, &def);
+
+	if (st != RR_OK || !rr_topic_name_valid(def.name)) {
+		return RR_ERR_INVALID;
+	}
+
+	if (srv->topic_create_index > rr_consensus_applied_index(srv->consensus)) {
+		return RR_ERR_TIMEOUT;
+	}
+
+	uint32_t other = 0;
+
+	if (rr_apply_find_topic_name(srv->replay.apply, def.name, &other) == RR_OK) {
+		return RR_ERR_EXISTS;
+	}
+
+	def.topic_id = rr_apply_next_topic_id(srv->replay.apply);
+
+	if ((def.encrypted && !srv->has_kek) || rr_topic_def_check(&def) != RR_OK) {
+		return RR_ERR_INVALID;
+	}
+
+	if (rr_server_queue_room(srv) == 0) {
+		return RR_ERR_NOMEM;
+	}
+
+	uint8_t probe[RR_TOPIC_PAYLOAD_MAX_BYTES];
+	size_t size = 0;
+
+	st = rr_topic_payload_encode(&def, probe, &size);
+
+	if (st == RR_OK) {
+		st = rr_consensus_propose(srv->consensus, RR_TXLOG_TOPIC_CREATE, size, fill_payload, &def,
+		                          index);
+	}
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	srv->topic_create_index = *index;
+	*topic_id = def.topic_id;
+	return RR_OK;
+}
+
+rr_status_t rr_server_topic_find(const rr_server_t *srv, const char *name, uint32_t *topic_id)
+{
+	return rr_apply_find_topic_name(srv->replay.apply, name, topic_id);
+}

@@ -1,0 +1,22 @@
+add_library(rr_platform STATIC
+	clock.c
+	cond.c
+	dir.c
+	dl.c
+	file_io.c
+	file_open.c
+	file_prealloc.c
+	file_rename.c
+	file_sync.c
+	mutex.c
+	socket_connect.c
+	socket_ctl.c
+	socket_listen.c
+	thread.c
+	wakeup.c)
+
+target_link_libraries(rr_platform PUBLIC rr_core Threads::Threads ${CMAKE_DL_LIBS})
+
+if(APPLE)
+	target_compile_definitions(rr_platform PRIVATE _DARWIN_C_SOURCE)
+endif()

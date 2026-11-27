@@ -1,0 +1,15 @@
+add_executable(test_metafile test_metafile.c)
+target_link_libraries(test_metafile PRIVATE rr_storage)
+add_test(NAME metafile COMMAND test_metafile)
+
+add_executable(test_segment test_segment.c)
+target_link_libraries(test_segment PRIVATE rr_storage)
+add_test(NAME segment COMMAND test_segment)
+
+add_executable(test_topic_reader test_topic_reader.c)
+target_link_libraries(test_topic_reader PRIVATE rr_storage)
+add_test(NAME topic_reader COMMAND test_topic_reader)
+
+add_executable(test_txlog test_txlog.c)
+target_link_libraries(test_txlog PRIVATE rr_storage)
+add_test(NAME txlog COMMAND test_txlog)

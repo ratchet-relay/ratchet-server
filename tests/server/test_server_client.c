@@ -1,0 +1,1205 @@
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+#include "core/endian.h"
+#include "core/log.h"
+#include "net/client_frame.h"
+#include "platform/clock.h"
+#include "platform/dir.h"
+#include "platform/file.h"
+#include "platform/socket.h"
+#include "platform/thread.h"
+#include "server/server.h"
+#include "storage/segment.h"
+#include "testclient.h"
+#include "testpki.h"
+
+#define CHECK(c)                                                                                   \
+	do {                                                                                           \
+		if (!(c)) {                                                                                \
+			fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c);                            \
+			return 1;                                                                              \
+		}                                                                                          \
+	} while (0)
+
+#define ROOT "testdata/srvclient"
+#define PREFIX "spiffe://rr.test/node/"
+#define ADMIN "spiffe://rr.test/admin"
+#define USER "spiffe://rr.test/user"
+#define OTHER "spiffe://rr.test/other"
+#define NODES 3
+
+static rr_config_t cfgs[NODES];
+static rr_server_t *srv[NODES];
+static rr_thread_t threads[NODES];
+static uint16_t ports[NODES];
+
+typedef struct reply {
+	uint8_t type;
+	uint8_t body[RR_NET_CLIENT_REPLY_MAX];
+	size_t len;
+} reply_t;
+
+static void sleep_ms(long ms)
+{
+	struct timespec ts = {ms / 1000, (ms % 1000) * 1000000L};
+
+	nanosleep(&ts, NULL);
+}
+
+static uint16_t free_port(void)
+{
+	rr_socket_t s;
+	uint16_t port = 0;
+
+	if (rr_socket_listen("127.0.0.1", 0, &s) == RR_OK) {
+		rr_socket_port(&s, &port);
+		rr_socket_close(&s);
+	}
+
+	return port;
+}
+
+static rr_status_t rm_visit(const char *name, void *ctx)
+{
+	char path[256];
+
+	snprintf(path, sizeof(path), "%s/%s", (const char *) ctx, name);
+
+	if (rr_dir_remove(path) != RR_OK) {
+		rr_file_unlink(path);
+	}
+
+	return RR_OK;
+}
+
+static void rm_tree(const char *path)
+{
+	char base[256];
+
+	snprintf(base, sizeof(base), "%s", path);
+
+	if (rr_dir_list(path, rm_visit, base) == RR_OK) {
+		rr_dir_list(path, rm_visit, base);
+		rr_dir_remove(path);
+	}
+}
+
+static void clean_nodes(void)
+{
+	char path[128];
+
+	for (int i = 1; i <= NODES; i++) {
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/orders", i);
+		rm_tree(path);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/payments", i);
+		rm_tree(path);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/pt", i);
+		rm_tree(path);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics", i);
+		rm_tree(path);
+		snprintf(path, sizeof(path), ROOT "/n%d/txlog/1", i);
+		rm_tree(path);
+		snprintf(path, sizeof(path), ROOT "/n%d/txlog", i);
+		rm_tree(path);
+		snprintf(path, sizeof(path), ROOT "/n%d", i);
+		rm_tree(path);
+	}
+}
+
+static int make_pki(rrt_ca_t *ca)
+{
+	char cert[128];
+	char key[128];
+	char uri[128];
+
+	CHECK(rr_dir_create_all(ROOT) == RR_OK);
+	CHECK(rrt_ca_create(ca, "rr server client test ca") == 0);
+	CHECK(rrt_ca_write(ca, ROOT "/ca.crt") == 0);
+
+	for (int i = 1; i <= NODES; i++) {
+		snprintf(cert, sizeof(cert), ROOT "/node%d.crt", i);
+		snprintf(key, sizeof(key), ROOT "/node%d.key", i);
+		snprintf(uri, sizeof(uri), PREFIX "%d", i);
+		CHECK(rrt_issue(ca, uri, cert, key) == 0);
+	}
+
+	CHECK(rrt_issue(ca, ADMIN, ROOT "/admin.crt", ROOT "/admin.key") == 0);
+	CHECK(rrt_issue(ca, USER, ROOT "/user.crt", ROOT "/user.key") == 0);
+	CHECK(rrt_issue(ca, OTHER, ROOT "/other.crt", ROOT "/other.key") == 0);
+	return 0;
+}
+
+/* Transaction limits that a test sets before start_nodes. Zero keeps the default. */
+static uint32_t limit_messages;
+static uint32_t limit_timeout_ms;
+static uint32_t limit_prepared;
+static uint64_t limit_prepared_age_ms;
+
+/* nodes is 1 for a single node, or NODES for a group. */
+static void make_config(int i, int nodes, const char *admin)
+{
+	rr_config_t *c = &cfgs[i];
+	rr_global_config_t *g;
+	uint32_t k = 0;
+
+	rr_config_defaults(c);
+	g = &c->global;
+	g->node_id = (uint32_t) i + 1;
+	g->encryption_enabled = false;
+	c->topic_defaults.encryption_enabled = false;
+	g->txlog_file_bytes = 1u << 20;
+	g->checkpoint_interval_ms = 50;
+	g->txlog_retain_bytes = 0;
+	g->client_listener = true;
+	g->max_connections = 8;
+	snprintf(g->admin_principal, sizeof(g->admin_principal), "%s", admin);
+	snprintf(g->listen_addr, sizeof(g->listen_addr), "127.0.0.1");
+	g->listen_port = ports[i];
+	snprintf(g->tls_cert_path, sizeof(g->tls_cert_path), ROOT "/node%d.crt", i + 1);
+	snprintf(g->tls_key_path, sizeof(g->tls_key_path), ROOT "/node%d.key", i + 1);
+	snprintf(g->tls_ca_path, sizeof(g->tls_ca_path), ROOT "/ca.crt");
+	snprintf(g->peer_id_prefix, sizeof(g->peer_id_prefix), "%s", PREFIX);
+	snprintf(g->txlog_dir, sizeof(g->txlog_dir), ROOT "/n%d/txlog", i + 1);
+	snprintf(g->data_dir, sizeof(g->data_dir), ROOT "/n%d/topics", i + 1);
+
+	for (int j = 0; j < nodes; j++) {
+		if (j != i) {
+			g->peers[k].id = j + 1;
+			snprintf(g->peers[k].host, sizeof(g->peers[k].host), "127.0.0.1");
+			g->peers[k].port = ports[j];
+			k++;
+		}
+	}
+
+	g->peer_count = k;
+
+	if (limit_messages != 0) {
+		g->txn_max_messages = limit_messages;
+	}
+
+	if (limit_timeout_ms != 0) {
+		g->txn_timeout_ms = limit_timeout_ms;
+	}
+
+	if (limit_prepared != 0) {
+		g->prepared_txn_max_count = limit_prepared;
+	}
+
+	g->prepared_txn_max_age_ms = limit_prepared_age_ms;
+}
+
+static void *run_main(void *arg)
+{
+	rr_status_t st = rr_server_run(arg);
+
+	return (void *) (long) st;
+}
+
+static int start_nodes(int nodes, const char *admin)
+{
+	for (int i = 0; i < nodes; i++) {
+		ports[i] = free_port();
+	}
+
+	for (int i = 0; i < nodes; i++) {
+		make_config(i, nodes, admin);
+		CHECK(rr_dir_create_all(cfgs[i].global.txlog_dir) == RR_OK);
+		CHECK(rr_dir_create_all(cfgs[i].global.data_dir) == RR_OK);
+		CHECK(rr_server_create(&cfgs[i], &srv[i]) == RR_OK);
+	}
+
+	for (int i = 0; i < nodes; i++) {
+		CHECK(rr_thread_create(&threads[i], run_main, srv[i]) == RR_OK);
+	}
+
+	return 0;
+}
+
+static void stop_nodes(int nodes)
+{
+	for (int i = 0; i < nodes; i++) {
+		if (srv[i] != NULL) {
+			rr_server_stop(srv[i]);
+		}
+	}
+
+	for (int i = 0; i < nodes; i++) {
+		if (srv[i] != NULL) {
+			rr_thread_join(&threads[i], NULL);
+			rr_server_destroy(srv[i]);
+			srv[i] = NULL;
+		}
+	}
+}
+
+static int connect_as(rrt_client_t *c, uint16_t port, const char *who)
+{
+	char cert[128];
+	char key[128];
+	uint8_t body[RR_NET_CLIENT_HELLO_BYTES];
+	rr_net_client_hello_t h = {RR_NET_CLIENT_VERSION, 0};
+	uint8_t type = 0;
+	uint8_t rbody[64];
+	size_t len = 0;
+
+	snprintf(cert, sizeof(cert), ROOT "/%s.crt", who);
+	snprintf(key, sizeof(key), ROOT "/%s.key", who);
+	CHECK(rrt_client_open(c, port, cert, key, ROOT "/ca.crt") == 0);
+	rr_net_client_hello_encode(&h, body);
+	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_CLIENT_HELLO, body, sizeof(body)) == 0);
+	CHECK(rrt_client_recv_frame(c, &type, rbody, sizeof(rbody), &len) == 0);
+	CHECK(type == RR_NET_FRAME_SERVER_HELLO);
+	return 0;
+}
+
+static int create(rrt_client_t *c, uint32_t rid, const char *name, uint32_t parts, uint8_t enc,
+                  reply_t *r)
+{
+	rr_net_topic_create_t m = {0};
+	uint8_t body[RR_NET_TOPIC_CREATE_FIXED + RR_NET_TOPIC_NAME_BYTES];
+	size_t len = 0;
+
+	m.request_id = rid;
+	m.partition_count = parts;
+	m.encryption = enc;
+	snprintf(m.name, sizeof(m.name), "%s", name);
+	CHECK(rr_net_topic_create_encode(&m, body, &len) == RR_OK);
+	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_TOPIC_CREATE, body, len) == 0);
+	CHECK(rrt_client_recv_frame(c, &r->type, r->body, sizeof(r->body), &r->len) == 0);
+	return 0;
+}
+
+static int is_error(const reply_t *r, uint32_t rid, uint16_t code)
+{
+	rr_net_error_t e;
+
+	return r->type == RR_NET_FRAME_ERROR && rr_net_error_decode(r->body, r->len, &e) == RR_OK &&
+	       e.request_id == rid && e.code == code;
+}
+
+static int is_ok(const reply_t *r, uint32_t rid, uint32_t *topic_id)
+{
+	rr_net_topic_create_ok_t ok;
+
+	if (r->type != RR_NET_FRAME_TOPIC_CREATE_OK ||
+	    rr_net_topic_create_ok_decode(r->body, r->len, &ok) != RR_OK || ok.request_id != rid) {
+		return 0;
+	}
+
+	*topic_id = ok.topic_id;
+	return ok.index > 0;
+}
+
+static int test_single_node(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint32_t id = 0;
+
+	clean_nodes();
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+
+	CHECK(create(&admin, 1, "orders", 2, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_ok(&r, 1, &id) && id == 1);
+	CHECK(create(&admin, 2, "orders", 2, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_error(&r, 2, RR_NET_ERR_TOPIC_EXISTS));
+	CHECK(create(&admin, 3, "payments", 1, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_ok(&r, 3, &id) && id == 2);
+
+	/* Only the admin principal may create topics. */
+	CHECK(create(&user, 4, "audit", 1, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_error(&r, 4, RR_NET_ERR_DENIED));
+
+	/* Bad requests keep the connection open. */
+	CHECK(create(&admin, 5, "../x", 1, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_error(&r, 5, RR_NET_ERR_BAD_REQUEST));
+	CHECK(create(&admin, 6, "__cursors", 1, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_error(&r, 6, RR_NET_ERR_BAD_REQUEST));
+	CHECK(create(&admin, 7, "audit", 65, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_error(&r, 7, RR_NET_ERR_BAD_REQUEST));
+	CHECK(create(&admin, 8, "audit", 1, 9, &r) == 0);
+	CHECK(is_error(&r, 8, RR_NET_ERR_BAD_REQUEST));
+	CHECK(create(&admin, 9, "audit", 1, RR_NET_ENC_ON, &r) == 0);
+	CHECK(is_error(&r, 9, RR_NET_ERR_BAD_REQUEST)); /* no key on this server */
+	CHECK(create(&admin, 10, "audit", 1, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_ok(&r, 10, &id) && id == 3);
+
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	return 0;
+}
+
+static int acl_change(rrt_client_t *c, uint8_t type, uint32_t rid, uint64_t version,
+                      uint8_t actions, const char *principal, const char *topic, reply_t *r)
+{
+	rr_net_acl_change_t m = {0};
+	uint8_t body[RR_NET_ACL_CHANGE_FIXED + 2u * RR_NET_ACL_PATTERN_MAX];
+	size_t len = 0;
+
+	m.request_id = rid;
+	m.expected_version = version;
+	m.actions = actions;
+	snprintf(m.principal, sizeof(m.principal), "%s", principal);
+	snprintf(m.topic, sizeof(m.topic), "%s", topic);
+	CHECK(rr_net_acl_change_encode(&m, body, &len) == RR_OK);
+	CHECK(rrt_client_send_frame(c, type, body, len) == 0);
+	CHECK(rrt_client_recv_frame(c, &r->type, r->body, sizeof(r->body), &r->len) == 0);
+	return 0;
+}
+
+static int acl_list(rrt_client_t *c, uint32_t rid, uint32_t index, reply_t *r)
+{
+	rr_net_acl_list_t m = {rid, index};
+	uint8_t body[RR_NET_ACL_LIST_BYTES];
+
+	rr_net_acl_list_encode(&m, body);
+	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_ACL_LIST, body, sizeof(body)) == 0);
+	CHECK(rrt_client_recv_frame(c, &r->type, r->body, sizeof(r->body), &r->len) == 0);
+	return 0;
+}
+
+static int is_acl_ok(const reply_t *r, uint32_t rid, uint64_t version)
+{
+	rr_net_acl_ok_t ok;
+
+	return r->type == RR_NET_FRAME_ACL_OK && rr_net_acl_ok_decode(r->body, r->len, &ok) == RR_OK &&
+	       ok.request_id == rid && ok.version == version && ok.index > 0;
+}
+
+static int is_rule(const reply_t *r, uint32_t rid, uint64_t version, uint32_t total, uint32_t index,
+                   uint8_t actions, const char *principal, const char *topic)
+{
+	rr_net_acl_rule_t m;
+
+	return r->type == RR_NET_FRAME_ACL_RULE &&
+	       rr_net_acl_rule_decode(r->body, r->len, &m) == RR_OK && m.request_id == rid &&
+	       m.version == version && m.total == total && m.index == index && m.actions == actions &&
+	       strcmp(m.principal, principal) == 0 && strcmp(m.topic, topic) == 0;
+}
+
+#define PUB_CON (RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME)
+
+static int test_acl_admin(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint32_t id = 0;
+
+	clean_nodes();
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+
+	/* The bootstrap admin reads an empty table. */
+	CHECK(acl_list(&admin, 1, 0, &r) == 0);
+	CHECK(is_rule(&r, 1, 0, 0, 0, 0, "", ""));
+
+	/* Only an admin changes rules. */
+	CHECK(acl_change(&user, RR_NET_FRAME_ACL_ADD, 2, 0, PUB_CON, USER, "orders.*", &r) == 0);
+	CHECK(is_error(&r, 2, RR_NET_ERR_DENIED));
+	CHECK(acl_list(&user, 3, 0, &r) == 0);
+	CHECK(is_error(&r, 3, RR_NET_ERR_DENIED));
+
+	CHECK(acl_change(&admin, RR_NET_FRAME_ACL_ADD, 4, 0, PUB_CON, USER, "orders.*", &r) == 0);
+	CHECK(is_acl_ok(&r, 4, 1));
+
+	/* A stale version, a bad rule and a missing rule leave the table alone. */
+	CHECK(acl_change(&admin, RR_NET_FRAME_ACL_ADD, 5, 0, PUB_CON, USER, "x", &r) == 0);
+	CHECK(is_error(&r, 5, RR_NET_ERR_ACL_VERSION));
+	CHECK(acl_change(&admin, RR_NET_FRAME_ACL_ADD, 6, 1, PUB_CON, USER, "a*b", &r) == 0);
+	CHECK(is_error(&r, 6, RR_NET_ERR_BAD_REQUEST));
+	CHECK(acl_change(&admin, RR_NET_FRAME_ACL_ADD, 7, 1, 0, USER, "x", &r) == 0);
+	CHECK(is_error(&r, 7, RR_NET_ERR_BAD_REQUEST));
+	CHECK(acl_change(&admin, RR_NET_FRAME_ACL_ADD, 8, 1, 8, USER, "x", &r) == 0);
+	CHECK(is_error(&r, 8, RR_NET_ERR_BAD_REQUEST));
+	CHECK(acl_change(&admin, RR_NET_FRAME_ACL_REMOVE, 9, 1, RR_NET_ACL_PUBLISH, USER, "missing",
+	                 &r) == 0);
+	CHECK(is_error(&r, 9, RR_NET_ERR_NOT_FOUND));
+
+	CHECK(acl_list(&admin, 10, 0, &r) == 0);
+	CHECK(is_rule(&r, 10, 1, 1, 0, PUB_CON, USER, "orders.*"));
+	CHECK(acl_list(&admin, 11, 1, &r) == 0);
+	CHECK(is_rule(&r, 11, 1, 1, 1, 0, "", ""));
+
+	/* Publish and consume do not allow a topic create. */
+	CHECK(create(&user, 12, "audit1", 1, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_error(&r, 12, RR_NET_ERR_DENIED));
+
+	/* Admin on a topic pattern allows a create for matching names only. */
+	CHECK(acl_change(&admin, RR_NET_FRAME_ACL_ADD, 13, 1, RR_NET_ACL_ADMIN, USER, "audit*", &r) ==
+	      0);
+	CHECK(is_acl_ok(&r, 13, 2));
+	CHECK(create(&user, 14, "audit1", 1, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_ok(&r, 14, &id));
+	CHECK(create(&user, 15, "other", 1, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_error(&r, 15, RR_NET_ERR_DENIED));
+
+	/* ACL changes need admin on "*". */
+	CHECK(acl_change(&user, RR_NET_FRAME_ACL_ADD, 16, 2, RR_NET_ACL_ADMIN, USER, "*", &r) == 0);
+	CHECK(is_error(&r, 16, RR_NET_ERR_DENIED));
+
+	/* A full-admin rule switches the bootstrap admin off. */
+	CHECK(acl_change(&admin, RR_NET_FRAME_ACL_ADD, 17, 2, RR_NET_ACL_ADMIN, USER, "*", &r) == 0);
+	CHECK(is_acl_ok(&r, 17, 3));
+	CHECK(create(&admin, 18, "first", 1, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_error(&r, 18, RR_NET_ERR_DENIED));
+	CHECK(create(&user, 19, "other", 1, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_ok(&r, 19, &id));
+
+	/* The new admin removes the rule. With no full admin left, the bootstrap admin works again. */
+	CHECK(acl_change(&user, RR_NET_FRAME_ACL_REMOVE, 20, 3, RR_NET_ACL_ADMIN, USER, "*", &r) == 0);
+	CHECK(is_acl_ok(&r, 20, 4));
+	CHECK(create(&admin, 21, "again", 1, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_ok(&r, 21, &id));
+
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+
+	/* The table survives a restart. */
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(acl_list(&admin, 22, 1, &r) == 0);
+	CHECK(is_rule(&r, 22, 4, 2, 1, RR_NET_ACL_ADMIN, USER, "audit*"));
+	CHECK(acl_list(&admin, 23, 0, &r) == 0);
+	CHECK(is_rule(&r, 23, 4, 2, 0, PUB_CON, USER, "orders.*"));
+
+	rrt_client_close(&admin);
+	stop_nodes(1);
+	return 0;
+}
+
+static uint8_t frame_buf[3u << 20];
+
+/* Send one PUBLISH frame with one message of value_len bytes, filled with 'v'. */
+static int send_publish(rrt_client_t *c, uint32_t rid, uint8_t mode, uint8_t ack, const char *topic,
+                        uint8_t id, size_t value_len)
+{
+	static uint8_t value[2u << 20];
+	rr_record_t rec = {0};
+	rr_net_publish_t head = {rid, mode, ack, 1};
+	size_t n = 0;
+
+	memset(value, 'v', value_len);
+	memset(rec.idem_key, id, RR_IDEM_KEY_BYTES);
+	rec.value = value;
+	rec.value_len = (uint32_t) value_len;
+	rr_net_publish_head_encode(&head, frame_buf);
+	CHECK(rr_net_publish_msg_encode(topic, &rec, frame_buf + RR_NET_PUBLISH_FIXED,
+	                                sizeof(frame_buf) - RR_NET_PUBLISH_FIXED, &n) == RR_OK);
+	return rrt_client_send_frame(c, RR_NET_FRAME_PUBLISH, frame_buf, RR_NET_PUBLISH_FIXED + n);
+}
+
+static int recv_reply(rrt_client_t *c, reply_t *r)
+{
+	CHECK(rrt_client_recv_frame(c, &r->type, r->body, sizeof(r->body), &r->len) == 0);
+	return 0;
+}
+
+static int publish(rrt_client_t *c, uint32_t rid, uint8_t mode, const char *topic, uint8_t id,
+                   size_t value_len, reply_t *r)
+{
+	CHECK(send_publish(c, rid, mode, RR_NET_ACK_COMMIT, topic, id, value_len) == 0);
+	return recv_reply(c, r);
+}
+
+/* Two messages in one frame: ids id and id + 1. */
+static int publish_two(rrt_client_t *c, uint32_t rid, const char *topic, uint8_t id, uint8_t id2,
+                       reply_t *r)
+{
+	rr_net_publish_t head = {rid, RR_NET_PUBLISH_IN_TXN, RR_NET_ACK_COMMIT, 2};
+	size_t len = RR_NET_PUBLISH_FIXED;
+
+	rr_net_publish_head_encode(&head, frame_buf);
+
+	for (int i = 0; i < 2; i++) {
+		rr_record_t rec = {0};
+		size_t n = 0;
+
+		memset(rec.idem_key, i == 0 ? id : id2, RR_IDEM_KEY_BYTES);
+		rec.value = (const uint8_t *) "pair";
+		rec.value_len = 4;
+		CHECK(rr_net_publish_msg_encode(topic, &rec, frame_buf + len, sizeof(frame_buf) - len,
+		                                &n) == RR_OK);
+		len += n;
+	}
+
+	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_PUBLISH, frame_buf, len) == 0);
+	return recv_reply(c, r);
+}
+
+static int simple(rrt_client_t *c, uint8_t type, uint32_t rid, reply_t *r)
+{
+	uint8_t body[RR_NET_COMMIT_BYTES] = {0};
+
+	rr_put_le32(body, rid);
+	CHECK(rrt_client_send_frame(
+	          c, type, body, type == RR_NET_FRAME_BEGIN ? RR_NET_BEGIN_BYTES : sizeof(body)) == 0);
+	return recv_reply(c, r);
+}
+
+static int is_publish_ok(const reply_t *r, uint32_t rid, uint16_t count, uint8_t s0, uint8_t s1)
+{
+	uint8_t st[RR_NET_PUBLISH_COUNT_MAX];
+	uint32_t got = 0;
+	uint16_t n = 0;
+
+	return r->type == RR_NET_FRAME_PUBLISH_OK &&
+	       rr_net_publish_ok_decode(r->body, r->len, &got, st, &n) == RR_OK && got == rid &&
+	       n == count && st[0] == s0 && (count < 2 || st[1] == s1);
+}
+
+static int is_commit_ok(const reply_t *r, uint32_t rid)
+{
+	rr_net_commit_ok_t ok;
+
+	return r->type == RR_NET_FRAME_COMMIT_OK &&
+	       rr_net_commit_ok_decode(r->body, r->len, &ok) == RR_OK && ok.request_id == rid &&
+	       ok.index > 0;
+}
+
+static int is_simple_ok(const reply_t *r, uint8_t type, uint32_t rid)
+{
+	uint32_t got = 0;
+
+	return r->type == type && rr_net_rollback_ok_decode(r->body, r->len, &got) == RR_OK &&
+	       got == rid;
+}
+
+/* Messages that the segments of the topic hold, summed over its partitions. */
+static int count_messages(const char *topic, uint32_t parts, uint64_t *total)
+{
+	*total = 0;
+
+	for (uint32_t p = 0; p < parts; p++) {
+		char path[256];
+		rr_segment_t *seg = NULL;
+
+		snprintf(path, sizeof(path), ROOT "/n1/topics/%s/p%05u-%020llu.rrs", topic, (unsigned) p,
+		         0ull);
+		CHECK(rr_segment_open(path, 0, NULL, &seg) == RR_OK);
+		*total += rr_segment_next_offset(seg);
+		rr_segment_close(seg);
+	}
+
+	return 0;
+}
+
+static int test_publish(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint32_t id = 0;
+	uint64_t total = 0;
+
+	clean_nodes();
+	limit_messages = 3;
+	limit_timeout_ms = 400;
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+
+	CHECK(create(&admin, 1, "orders", 2, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_ok(&r, 1, &id));
+
+	/* No rule, no publish. */
+	CHECK(publish(&user, 2, RR_NET_PUBLISH_ALONE, "orders", 1, 10, &r) == 0);
+	CHECK(is_error(&r, 2, RR_NET_ERR_DENIED));
+	CHECK(acl_change(&admin, RR_NET_FRAME_ACL_ADD, 3, 0, RR_NET_ACL_PUBLISH, USER, "orders*", &r) ==
+	      0);
+	CHECK(is_acl_ok(&r, 3, 1));
+
+	/* One message alone, and one with no reply. The second reply arrives after both commits. */
+	CHECK(publish(&user, 4, RR_NET_PUBLISH_ALONE, "orders", 1, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 4, 1, RR_NET_MSG_OK, 0));
+	CHECK(send_publish(&user, 5, RR_NET_PUBLISH_ALONE, RR_NET_ACK_NONE, "orders", 2, 10) == 0);
+	CHECK(publish(&user, 6, RR_NET_PUBLISH_ALONE, "orders", 3, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 6, 1, RR_NET_MSG_OK, 0));
+
+	/* Refused messages. */
+	CHECK(publish(&user, 7, RR_NET_PUBLISH_ALONE, "billing", 4, 10, &r) == 0);
+	CHECK(is_error(&r, 7, RR_NET_ERR_DENIED));
+	CHECK(publish(&user, 8, RR_NET_PUBLISH_ALONE, "orders2", 4, 10, &r) == 0);
+	CHECK(is_error(&r, 8, RR_NET_ERR_UNKNOWN_TOPIC));
+	CHECK(publish(&user, 9, RR_NET_PUBLISH_ALONE, "orders", 0, 10, &r) == 0);
+	CHECK(is_error(&r, 9, RR_NET_ERR_BAD_REQUEST));
+	CHECK(publish(&user, 10, RR_NET_PUBLISH_ALONE, "orders", 4, (2u << 20) - 1, &r) == 0);
+	CHECK(is_error(&r, 10, RR_NET_ERR_MESSAGE_TOO_LARGE));
+	CHECK(publish(&user, 11, RR_NET_PUBLISH_IN_TXN, "orders", 4, 10, &r) == 0);
+	CHECK(is_error(&r, 11, RR_NET_ERR_TXN_UNKNOWN));
+
+	/* A transaction: BEGIN, two PUBLISH frames, COMMIT. A repeated id is a soft conflict. */
+	CHECK(simple(&user, RR_NET_FRAME_BEGIN, 12, &r) == 0);
+	CHECK(r.type == RR_NET_FRAME_BEGIN_OK);
+	CHECK(simple(&user, RR_NET_FRAME_BEGIN, 13, &r) == 0);
+	CHECK(is_error(&r, 13, RR_NET_ERR_BAD_REQUEST));
+	CHECK(publish_two(&user, 14, "orders", 20, 21, &r) == 0);
+	CHECK(is_publish_ok(&r, 14, 2, RR_NET_MSG_OK, RR_NET_MSG_OK));
+	CHECK(publish_two(&user, 15, "orders", 22, 20, &r) == 0);
+	CHECK(is_publish_ok(&r, 15, 2, RR_NET_MSG_OK, RR_NET_MSG_CONFLICT));
+	CHECK(simple(&user, RR_NET_FRAME_COMMIT, 16, &r) == 0);
+	CHECK(is_commit_ok(&r, 16));
+	CHECK(simple(&user, RR_NET_FRAME_COMMIT, 17, &r) == 0);
+	CHECK(is_error(&r, 17, RR_NET_ERR_TXN_UNKNOWN));
+
+	/* A rollback discards the messages. */
+	CHECK(simple(&user, RR_NET_FRAME_BEGIN, 18, &r) == 0);
+	CHECK(publish(&user, 19, RR_NET_PUBLISH_IN_TXN, "orders", 30, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 19, 1, RR_NET_MSG_OK, 0));
+	CHECK(simple(&user, RR_NET_FRAME_ROLLBACK, 20, &r) == 0);
+	CHECK(is_simple_ok(&r, RR_NET_FRAME_ROLLBACK_OK, 20));
+	CHECK(simple(&user, RR_NET_FRAME_COMMIT, 21, &r) == 0);
+	CHECK(is_error(&r, 21, RR_NET_ERR_TXN_UNKNOWN));
+
+	/* A refused message aborts the transaction. */
+	CHECK(simple(&user, RR_NET_FRAME_BEGIN, 22, &r) == 0);
+	CHECK(publish(&user, 23, RR_NET_PUBLISH_IN_TXN, "orders2", 31, 10, &r) == 0);
+	CHECK(is_error(&r, 23, RR_NET_ERR_UNKNOWN_TOPIC));
+	CHECK(simple(&user, RR_NET_FRAME_COMMIT, 24, &r) == 0);
+	CHECK(is_error(&r, 24, RR_NET_ERR_TXN_ABORTED));
+
+	/* Three messages fit, a fourth passes txn_max_messages. */
+	CHECK(simple(&user, RR_NET_FRAME_BEGIN, 25, &r) == 0);
+	CHECK(publish_two(&user, 26, "orders", 40, 41, &r) == 0);
+	CHECK(is_publish_ok(&r, 26, 2, RR_NET_MSG_OK, RR_NET_MSG_OK));
+	CHECK(publish_two(&user, 27, "orders", 42, 43, &r) == 0);
+	CHECK(is_error(&r, 27, RR_NET_ERR_TXN_TOO_LARGE));
+	CHECK(simple(&user, RR_NET_FRAME_COMMIT, 28, &r) == 0);
+	CHECK(is_error(&r, 28, RR_NET_ERR_TXN_ABORTED));
+
+	/* An open transaction that waits too long is rolled back by the server. */
+	CHECK(simple(&user, RR_NET_FRAME_BEGIN, 29, &r) == 0);
+	sleep_ms(900);
+	CHECK(publish(&user, 30, RR_NET_PUBLISH_IN_TXN, "orders", 50, 10, &r) == 0);
+	CHECK(is_error(&r, 30, RR_NET_ERR_TXN_ABORTED));
+
+	/* A connection that ends with an open transaction leaves nothing behind. */
+	CHECK(simple(&user, RR_NET_FRAME_ROLLBACK, 31, &r) == 0);
+	CHECK(simple(&user, RR_NET_FRAME_BEGIN, 32, &r) == 0);
+	CHECK(publish(&user, 33, RR_NET_PUBLISH_IN_TXN, "orders", 60, 10, &r) == 0);
+	rrt_client_close(&user);
+
+	rrt_client_close(&admin);
+	stop_nodes(1);
+	limit_messages = 0;
+	limit_timeout_ms = 0;
+
+	/* Committed: 1 alone, 1 with no reply, 1 carrier, and 3 from the transaction. */
+	CHECK(count_messages("orders", 2, &total) == 0);
+	CHECK(total == 6);
+	return 0;
+}
+
+static int prepare(rrt_client_t *c, uint32_t rid, reply_t *r)
+{
+	uint8_t body[RR_NET_PREPARE_BYTES];
+
+	rr_net_prepare_encode(rid, body);
+	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_PREPARE, body, sizeof(body)) == 0);
+	return recv_reply(c, r);
+}
+
+static int is_prepare_ok(const reply_t *r, uint32_t rid, uint8_t id[RR_NET_TXN_ID_BYTES])
+{
+	rr_net_txn_ref_t ref;
+
+	if (r->type != RR_NET_FRAME_PREPARE_OK ||
+	    rr_net_prepare_ok_decode(r->body, r->len, &ref) != RR_OK || ref.request_id != rid) {
+		return 0;
+	}
+
+	memcpy(id, ref.id, RR_NET_TXN_ID_BYTES);
+	return 1;
+}
+
+/* COMMIT or ROLLBACK of a prepared transaction. */
+static int decide(rrt_client_t *c, uint8_t type, uint32_t rid,
+                  const uint8_t id[RR_NET_TXN_ID_BYTES], reply_t *r)
+{
+	uint8_t body[RR_NET_COMMIT_BYTES];
+	rr_net_txn_ref_t ref = {.request_id = rid};
+
+	memcpy(ref.id, id, RR_NET_TXN_ID_BYTES);
+	rr_net_txn_ref_encode(&ref, body);
+	CHECK(rrt_client_send_frame(c, type, body, sizeof(body)) == 0);
+	return recv_reply(c, r);
+}
+
+/* BEGIN, one message with the given id, PREPARE. */
+static int begin_publish_prepare(rrt_client_t *c, uint32_t rid, uint8_t msg_id, reply_t *r,
+                                 uint8_t id[RR_NET_TXN_ID_BYTES])
+{
+	CHECK(simple(c, RR_NET_FRAME_BEGIN, rid, r) == 0 && r->type == RR_NET_FRAME_BEGIN_OK);
+	CHECK(publish(c, rid + 1, RR_NET_PUBLISH_IN_TXN, "pt", msg_id, 10, r) == 0);
+	CHECK(is_publish_ok(r, rid + 1, 1, RR_NET_MSG_OK, 0));
+	CHECK(prepare(c, rid + 2, r) == 0);
+	CHECK(is_prepare_ok(r, rid + 2, id));
+	return 0;
+}
+
+static int test_prepare(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	rrt_client_t other;
+	reply_t r;
+	uint32_t topic = 0;
+	uint8_t id1[RR_NET_TXN_ID_BYTES];
+	uint8_t id2[RR_NET_TXN_ID_BYTES];
+	uint8_t id3[RR_NET_TXN_ID_BYTES];
+	uint8_t id4[RR_NET_TXN_ID_BYTES];
+	uint8_t id5[RR_NET_TXN_ID_BYTES];
+	uint8_t unknown[RR_NET_TXN_ID_BYTES];
+	uint64_t total = 0;
+
+	clean_nodes();
+	limit_prepared = 2;
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(connect_as(&other, ports[0], "other") == 0);
+	CHECK(create(&admin, 1, "pt", 1, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 1, &topic));
+	CHECK(acl_change(&admin, RR_NET_FRAME_ACL_ADD, 2, 0, RR_NET_ACL_PUBLISH, USER, "pt", &r) == 0);
+	CHECK(is_acl_ok(&r, 2, 1));
+
+	/* PREPARE needs an open transaction with a message. */
+	CHECK(prepare(&user, 3, &r) == 0 && is_error(&r, 3, RR_NET_ERR_TXN_UNKNOWN));
+	CHECK(simple(&user, RR_NET_FRAME_BEGIN, 4, &r) == 0 && r.type == RR_NET_FRAME_BEGIN_OK);
+	CHECK(prepare(&user, 5, &r) == 0 && is_error(&r, 5, RR_NET_ERR_BAD_REQUEST));
+	CHECK(simple(&user, RR_NET_FRAME_ROLLBACK, 6, &r) == 0);
+
+	/* A prepared transaction ends the open one: the connection has none left. */
+	CHECK(begin_publish_prepare(&user, 10, 1, &r, id1) == 0);
+	CHECK(simple(&user, RR_NET_FRAME_COMMIT, 13, &r) == 0);
+	CHECK(is_error(&r, 13, RR_NET_ERR_TXN_UNKNOWN));
+
+	/* Another principal may not decide it, an admin may, a repeat gets the same answer. */
+	CHECK(decide(&other, RR_NET_FRAME_COMMIT, 14, id1, &r) == 0);
+	CHECK(is_error(&r, 14, RR_NET_ERR_DENIED));
+	CHECK(decide(&admin, RR_NET_FRAME_COMMIT, 15, id1, &r) == 0 && is_commit_ok(&r, 15));
+	CHECK(decide(&user, RR_NET_FRAME_COMMIT, 16, id1, &r) == 0);
+	CHECK(r.type == RR_NET_FRAME_COMMIT_OK);
+	CHECK(decide(&user, RR_NET_FRAME_ROLLBACK, 17, id1, &r) == 0);
+	CHECK(is_error(&r, 17, RR_NET_ERR_TXN_COMMITTED));
+
+	/* A rolled back transaction stays rolled back. */
+	CHECK(begin_publish_prepare(&user, 20, 2, &r, id2) == 0);
+	CHECK(decide(&user, RR_NET_FRAME_ROLLBACK, 23, id2, &r) == 0);
+	CHECK(is_simple_ok(&r, RR_NET_FRAME_ROLLBACK_OK, 23));
+	CHECK(decide(&user, RR_NET_FRAME_COMMIT, 24, id2, &r) == 0);
+	CHECK(is_error(&r, 24, RR_NET_ERR_TXN_ABORTED));
+	CHECK(decide(&user, RR_NET_FRAME_ROLLBACK, 25, id2, &r) == 0);
+	CHECK(is_simple_ok(&r, RR_NET_FRAME_ROLLBACK_OK, 25));
+
+	/* The count limit: two prepared at a time. The refused PREPARE leaves the transaction open. */
+	CHECK(begin_publish_prepare(&user, 30, 3, &r, id3) == 0);
+	CHECK(begin_publish_prepare(&user, 40, 4, &r, id4) == 0);
+	CHECK(simple(&user, RR_NET_FRAME_BEGIN, 50, &r) == 0 && r.type == RR_NET_FRAME_BEGIN_OK);
+	CHECK(publish(&user, 51, RR_NET_PUBLISH_IN_TXN, "pt", 5, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 51, 1, RR_NET_MSG_OK, 0));
+	CHECK(prepare(&user, 52, &r) == 0 && is_error(&r, 52, RR_NET_ERR_LIMIT));
+	CHECK(decide(&user, RR_NET_FRAME_ROLLBACK, 53, id3, &r) == 0);
+	CHECK(is_simple_ok(&r, RR_NET_FRAME_ROLLBACK_OK, 53));
+	CHECK(prepare(&user, 54, &r) == 0);
+	CHECK(is_prepare_ok(&r, 54, id5));
+
+	/* Ids that do not exist. */
+	memset(unknown, 0, sizeof(unknown));
+	rr_net_txn_id_make(1, 99999, unknown);
+	CHECK(decide(&user, RR_NET_FRAME_COMMIT, 60, unknown, &r) == 0);
+	CHECK(is_error(&r, 60, RR_NET_ERR_TXN_UNKNOWN));
+	rr_net_txn_id_make(7, 1, unknown);
+	CHECK(decide(&user, RR_NET_FRAME_COMMIT, 61, unknown, &r) == 0);
+	CHECK(is_error(&r, 61, RR_NET_ERR_TXN_UNKNOWN));
+
+	/* id4 and id5 are prepared when the node stops: they survive the restart. */
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	rrt_client_close(&other);
+	stop_nodes(1);
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(decide(&user, RR_NET_FRAME_COMMIT, 70, id5, &r) == 0 && is_commit_ok(&r, 70));
+	CHECK(decide(&user, RR_NET_FRAME_ROLLBACK, 71, id4, &r) == 0);
+	CHECK(is_simple_ok(&r, RR_NET_FRAME_ROLLBACK_OK, 71));
+	CHECK(decide(&user, RR_NET_FRAME_COMMIT, 72, id1, &r) == 0);
+	CHECK(r.type == RR_NET_FRAME_COMMIT_OK);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	limit_prepared = 0;
+
+	/* Committed: the first transaction and the one after the restart. */
+	CHECK(count_messages("pt", 1, &total) == 0);
+	CHECK(total == 2);
+	return 0;
+}
+
+/* The age limit aborts a prepared transaction that nobody decides. */
+static int test_prepared_age(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint32_t topic = 0;
+	uint8_t id[RR_NET_TXN_ID_BYTES];
+
+	clean_nodes();
+	limit_prepared_age_ms = 1000;
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "pt", 1, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 1, &topic));
+	CHECK(acl_change(&admin, RR_NET_FRAME_ACL_ADD, 2, 0, RR_NET_ACL_PUBLISH, USER, "pt", &r) == 0);
+	CHECK(begin_publish_prepare(&user, 10, 1, &r, id) == 0);
+	sleep_ms(3500);
+	CHECK(decide(&user, RR_NET_FRAME_COMMIT, 20, id, &r) == 0);
+	CHECK(is_error(&r, 20, RR_NET_ERR_TXN_ABORTED));
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	limit_prepared_age_ms = 0;
+	return 0;
+}
+
+/* The log keeps the PREPARE entry while the transaction waits, however many files roll after it. */
+static int test_prepared_pins_log(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint32_t topic = 0;
+	uint8_t id[RR_NET_TXN_ID_BYTES];
+	uint64_t total = 0;
+
+	clean_nodes();
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "pt", 1, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 1, &topic));
+	CHECK(acl_change(&admin, RR_NET_FRAME_ACL_ADD, 2, 0, RR_NET_ACL_PUBLISH, USER, "pt", &r) == 0);
+	CHECK(begin_publish_prepare(&user, 10, 1, &r, id) == 0);
+
+	/* About 4 MB of commits roll the 1 MB log files, and the 50 ms checkpoint compacts the log. */
+	for (uint32_t i = 0; i < 40; i++) {
+		CHECK(publish(&user, 100 + i, RR_NET_PUBLISH_ALONE, "pt", (uint8_t) (10 + i), 100000, &r) ==
+		      0);
+		CHECK(is_publish_ok(&r, 100 + i, 1, RR_NET_MSG_OK, 0));
+	}
+
+	sleep_ms(400);
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+
+	/* After the restart the decision still finds the PREPARE entry in the log. */
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(decide(&user, RR_NET_FRAME_COMMIT, 200, id, &r) == 0 && is_commit_ok(&r, 200));
+	rrt_client_close(&user);
+	stop_nodes(1);
+
+	CHECK(count_messages("pt", 1, &total) == 0);
+	CHECK(total == 41);
+	return 0;
+}
+
+static int test_no_admin_configured(void)
+{
+	rrt_client_t admin;
+	reply_t r;
+
+	clean_nodes();
+	CHECK(start_nodes(1, "") == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(create(&admin, 1, "orders", 1, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_error(&r, 1, RR_NET_ERR_DENIED));
+	rrt_client_close(&admin);
+	stop_nodes(1);
+	return 0;
+}
+
+/* The outcome of one create request sent to one node. */
+typedef enum outcome { OUT_FAILED, OUT_OK, OUT_REDIRECT, OUT_RETRY } outcome_t;
+
+static outcome_t try_create(uint16_t port, const char *name, uint32_t rid, uint16_t *redirect,
+                            uint32_t *topic_id)
+{
+	rrt_client_t c;
+	reply_t r;
+	rr_net_redirect_t rd;
+	rr_net_error_t e;
+	outcome_t out = OUT_FAILED;
+
+	if (connect_as(&c, port, "admin") != 0) {
+		return OUT_FAILED;
+	}
+
+	if (create(&c, rid, name, 1, RR_NET_ENC_OFF, &r) == 0) {
+		if (is_ok(&r, rid, topic_id)) {
+			out = OUT_OK;
+		} else if (r.type == RR_NET_FRAME_REDIRECT &&
+		           rr_net_redirect_decode(r.body, r.len, &rd) == RR_OK && rd.request_id == rid &&
+		           rd.term > 0 && strcmp(rd.host, "127.0.0.1") == 0) {
+			*redirect = rd.port;
+			out = OUT_REDIRECT;
+		} else if (r.type == RR_NET_FRAME_ERROR &&
+		           rr_net_error_decode(r.body, r.len, &e) == RR_OK &&
+		           (e.code == RR_NET_ERR_NO_LEADER || e.code == RR_NET_ERR_BUSY)) {
+			out = OUT_RETRY;
+		}
+	}
+
+	rrt_client_close(&c);
+	return out;
+}
+
+static int test_redirect(void)
+{
+	uint16_t leader_port = 0;
+	uint32_t id = 0;
+	int ok_nodes = 0;
+	int redirects = 0;
+	uint64_t end = 0;
+	uint64_t now = 0;
+
+	clean_nodes();
+	CHECK(start_nodes(NODES, ADMIN) == 0);
+
+	/* Ask every node until the group has a leader: it answers OK, the others REDIRECT to it. */
+	rr_clock_monotonic_us(&now);
+	end = now / 1000 + 30000;
+
+	while (ok_nodes == 0 && now / 1000 < end) {
+		ok_nodes = redirects = 0;
+
+		for (int i = 0; i < NODES; i++) {
+			uint16_t to = 0;
+			outcome_t o = try_create(ports[i], "orders", 100u + (uint32_t) i, &to, &id);
+
+			if (o == OUT_OK) {
+				ok_nodes++;
+				leader_port = ports[i];
+			} else if (o == OUT_REDIRECT) {
+				redirects++;
+			}
+		}
+
+		sleep_ms(50);
+		rr_clock_monotonic_us(&now);
+	}
+
+	CHECK(ok_nodes == 1 && id == 1);
+
+	/* Every follower now names the same leader. Following the redirect works. */
+	for (int i = 0; i < NODES; i++) {
+		uint16_t to = 0;
+		outcome_t o = OUT_RETRY;
+
+		if (ports[i] == leader_port) {
+			continue;
+		}
+
+		for (int attempt = 0; attempt < 200 && o == OUT_RETRY; attempt++) {
+			o = try_create(ports[i], "payments", 200u + (uint32_t) i, &to, &id);
+
+			if (o == OUT_RETRY) {
+				sleep_ms(50);
+			}
+		}
+
+		CHECK(o == OUT_REDIRECT && to == leader_port);
+	}
+
+	CHECK(try_create(leader_port, "payments", 300, &leader_port, &id) == OUT_OK && id == 2);
+
+	/* A principal that is not the admin is refused by a follower too, with no redirect. */
+	for (int i = 0; i < NODES; i++) {
+		rrt_client_t c;
+		reply_t r;
+
+		CHECK(connect_as(&c, ports[i], "user") == 0);
+		CHECK(create(&c, 400, "audit", 1, RR_NET_ENC_OFF, &r) == 0);
+		CHECK(is_error(&r, 400, RR_NET_ERR_DENIED));
+		rrt_client_close(&c);
+	}
+
+	CHECK(redirects >= 0);
+	stop_nodes(NODES);
+	return 0;
+}
+
+static int subscribe(rrt_client_t *c, uint32_t rid, uint8_t form, uint8_t start, uint32_t max_msgs,
+                     const char *name, const char *topic, reply_t *r)
+{
+	rr_net_subscribe_t m = {0};
+	uint8_t body[RR_NET_SUBSCRIBE_FIXED + 2u * RR_NET_TOPIC_NAME_BYTES];
+	size_t len = 0;
+
+	m.request_id = rid;
+	m.form = form;
+	m.start = start;
+	m.batch_max_messages = max_msgs;
+	snprintf(m.name, sizeof(m.name), "%s", name);
+	snprintf(m.topic, sizeof(m.topic), "%s", topic);
+	CHECK(rr_net_subscribe_encode(&m, body, &len) == RR_OK);
+	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_SUBSCRIBE, body, len) == 0);
+	return recv_reply(c, r);
+}
+
+static int is_subscribe_ok(const reply_t *r, uint32_t rid, uint32_t max_msgs, uint32_t *sub_id)
+{
+	rr_net_subscribe_ok_t ok;
+
+	if (r->type != RR_NET_FRAME_SUBSCRIBE_OK ||
+	    rr_net_subscribe_ok_decode(r->body, r->len, &ok) != RR_OK || ok.request_id != rid) {
+		return 0;
+	}
+
+	*sub_id = ok.subscription_id;
+	return ok.generation == 0 && ok.cursor == 0 && ok.batch_max_messages == max_msgs &&
+	       ok.batch_max_bytes == (1u << 20);
+}
+
+static int test_subscribe(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	rrt_client_t second;
+	reply_t r;
+	uint32_t id = 0;
+	uint32_t sub_a = 0;
+	uint32_t sub_b = 0;
+
+	clean_nodes();
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(connect_as(&second, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "orders", 2, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_ok(&r, 1, &id));
+
+	/* No rule: denied, and the same answer for a topic that does not exist. */
+	CHECK(subscribe(&user, 2, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 0, "billing-app", "orders",
+	                &r) == 0);
+	CHECK(is_error(&r, 2, RR_NET_ERR_DENIED));
+	CHECK(subscribe(&user, 3, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 0, "billing-app", "ghost",
+	                &r) == 0);
+	CHECK(is_error(&r, 3, RR_NET_ERR_DENIED));
+
+	/* A publish rule is not a consume rule. */
+	CHECK(acl_change(&admin, RR_NET_FRAME_ACL_ADD, 4, 0, RR_NET_ACL_PUBLISH, USER, "orders*", &r) ==
+	      0);
+	CHECK(is_acl_ok(&r, 4, 1));
+	CHECK(subscribe(&user, 5, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 0, "billing-app", "orders",
+	                &r) == 0);
+	CHECK(is_error(&r, 5, RR_NET_ERR_DENIED));
+	CHECK(acl_change(&admin, RR_NET_FRAME_ACL_ADD, 6, 1, RR_NET_ACL_CONSUME, USER, "orders*", &r) ==
+	      0);
+	CHECK(is_acl_ok(&r, 6, 2));
+
+	CHECK(subscribe(&user, 7, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 0, "billing-app", "orders2",
+	                &r) == 0);
+	CHECK(is_error(&r, 7, RR_NET_ERR_UNKNOWN_TOPIC));
+	CHECK(subscribe(&user, 8, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 0, "billing-app", "orders",
+	                &r) == 0);
+	CHECK(is_subscribe_ok(&r, 8, 100, &sub_a));
+
+	/* One name once per connection. Another connection waits as a standby with its own id. */
+	CHECK(subscribe(&user, 9, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 0, "billing-app", "orders",
+	                &r) == 0);
+	CHECK(is_error(&r, 9, RR_NET_ERR_BAD_REQUEST));
+	CHECK(subscribe(&second, 10, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 0, "billing-app", "orders",
+	                &r) == 0);
+	CHECK(is_subscribe_ok(&r, 10, 100, &sub_b));
+	CHECK(sub_a != sub_b);
+
+	/* Limits: a message form takes one message, a batch form is cut to the maximum. */
+	CHECK(subscribe(&user, 11, RR_NET_SUB_MESSAGE, RR_NET_START_RESUME, 0, "one", "orders", &r) ==
+	      0);
+	CHECK(is_subscribe_ok(&r, 11, 1, &id));
+	CHECK(subscribe(&user, 12, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 100000, "big", "orders",
+	                &r) == 0);
+	CHECK(is_subscribe_ok(&r, 12, RR_NET_BATCH_COUNT_MAX, &id));
+
+	/* A start that needs a SEEK is refused for now. EARLIEST on a new name is the same as RESUME.
+	 */
+	CHECK(subscribe(&user, 13, RR_NET_SUB_BATCH, RR_NET_START_LATEST, 0, "late", "orders", &r) ==
+	      0);
+	CHECK(is_error(&r, 13, RR_NET_ERR_BAD_REQUEST));
+	CHECK(subscribe(&user, 14, RR_NET_SUB_BATCH, RR_NET_START_EARLIEST, 0, "early", "orders", &r) ==
+	      0);
+	CHECK(is_subscribe_ok(&r, 14, 100, &id));
+	CHECK(subscribe(&user, 15, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 0, "bad name!", "orders",
+	                &r) == 0);
+	CHECK(is_error(&r, 15, RR_NET_ERR_BAD_REQUEST));
+
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	rrt_client_close(&second);
+	stop_nodes(1);
+	return 0;
+}
+
+int main(void)
+{
+	rrt_ca_t ca;
+	int rc;
+
+	rr_log_set_level(RR_LOG_ERROR);
+	rm_tree(ROOT);
+	rc = make_pki(&ca);
+
+	if (rc == 0) {
+		rc = test_single_node();
+	}
+
+	if (rc == 0) {
+		rc = test_acl_admin();
+	}
+
+	if (rc == 0) {
+		rc = test_publish();
+	}
+
+	if (rc == 0) {
+		rc = test_subscribe();
+	}
+
+	if (rc == 0) {
+		rc = test_prepare();
+	}
+
+	if (rc == 0) {
+		rc = test_prepared_age();
+	}
+
+	if (rc == 0) {
+		rc = test_prepared_pins_log();
+	}
+
+	if (rc == 0) {
+		rc = test_no_admin_configured();
+	}
+
+	if (rc == 0) {
+		rc = test_redirect();
+	}
+
+	stop_nodes(NODES);
+	clean_nodes();
+	rrt_ca_free(&ca);
+
+	if (rc == 0) {
+		puts("server_client: ok");
+	}
+
+	return rc;
+}

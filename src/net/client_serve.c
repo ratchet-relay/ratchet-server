@@ -1,0 +1,354 @@
+#include <string.h>
+
+#include "core/log.h"
+#include "core/macros.h"
+#include "core/mem.h"
+#include "net/frame.h"
+#include "net_client_internal.h"
+#include "platform/clock.h"
+#include "platform/wakeup.h"
+
+/* How often a waiting client thread looks at the stop flag. */
+#define POLL_MS 100u
+
+/* A client with no request for this long is closed. */
+#define IDLE_US (300ull * 1000000ull)
+
+/* Once a frame has started, its body and every reply must finish in this time. */
+#define FRAME_US (10ull * 1000000ull)
+
+typedef struct client {
+	rr_net_clients_t *cl;
+	rr_net_conn_t *c;
+} client_t;
+
+static bool deadline_after(uint64_t span_us, uint64_t *deadline)
+{
+	uint64_t now = 0;
+
+	if (rr_clock_monotonic_us(&now) != RR_OK) {
+		return false;
+	}
+
+	*deadline = now + span_us;
+	return true;
+}
+
+/* Wait for the socket. False when the connection is gone, the node stops or the time is up. */
+static bool wait_socket(const client_t *k, rr_net_io_t why, uint64_t deadline)
+{
+	rr_wait_result_t res;
+	uint64_t now = 0;
+
+	if (atomic_load(k->cl->stopping) || rr_clock_monotonic_us(&now) != RR_OK || now > deadline) {
+		return false;
+	}
+
+	if (rr_socket_wait(&k->c->sock, NULL, why == RR_NET_IO_WANT_READ, why == RR_NET_IO_WANT_WRITE,
+	                   POLL_MS, &res) != RR_OK) {
+		return false;
+	}
+
+	return !(res.hangup && !res.readable);
+}
+
+static bool read_exact(const client_t *k, uint8_t *buf, size_t len, uint64_t deadline)
+{
+	size_t got = 0;
+
+	while (got < len) {
+		size_t n = 0;
+		rr_net_io_t r = rr_net_conn_read(k->c, buf + got, len - got, &n);
+
+		if (r == RR_NET_IO_DONE) {
+			got += n;
+		} else if (r == RR_NET_IO_CLOSED || !wait_socket(k, r, deadline)) {
+			return false;
+		}
+	}
+
+	return true;
+}
+
+static bool write_all(const client_t *k, const uint8_t *buf, size_t len)
+{
+	uint64_t deadline = 0;
+	size_t sent = 0;
+
+	if (!deadline_after(FRAME_US, &deadline)) {
+		return false;
+	}
+
+	while (sent < len) {
+		size_t n = 0;
+		rr_net_io_t r = rr_net_conn_write(k->c, buf + sent, len - sent, &n);
+
+		if (r == RR_NET_IO_DONE) {
+			sent += n;
+		} else if (r == RR_NET_IO_CLOSED || !wait_socket(k, r, deadline)) {
+			return false;
+		}
+	}
+
+	return true;
+}
+
+static bool send_frame(const client_t *k, uint8_t type, const uint8_t *body, size_t len)
+{
+	uint8_t frame[RR_NET_FRAME_HEADER_BYTES + RR_NET_CLIENT_REPLY_MAX];
+
+	if (len > RR_NET_CLIENT_REPLY_MAX) {
+		return false;
+	}
+
+	size_t n = rr_net_client_frame_build(frame, type, body, len);
+
+	return write_all(k, frame, n);
+}
+
+static bool send_error(const client_t *k, uint16_t code)
+{
+	uint8_t body[RR_NET_ERROR_BYTES];
+	rr_net_error_t e = {0, code};
+
+	rr_net_error_encode(&e, body);
+	return send_frame(k, RR_NET_FRAME_ERROR, body, sizeof(body));
+}
+
+static bool send_hello(const client_t *k, const rr_net_client_slot_t *s)
+{
+	uint8_t body[RR_NET_SERVER_HELLO_BYTES];
+	const rr_net_client_hooks_t *hk = &k->cl->hooks;
+	rr_net_server_hello_t h = {RR_NET_CLIENT_VERSION,  0,
+	                           s->session_id,          hk->max_message_bytes,
+	                           RR_NET_CLIENT_BODY_MAX, hk->txn_max_bytes,
+	                           hk->txn_max_messages,   hk->txn_timeout_ms};
+
+	rr_net_server_hello_encode(&h, body);
+	return send_frame(k, RR_NET_FRAME_SERVER_HELLO, body, sizeof(body));
+}
+
+static bool is_request(uint8_t type)
+{
+	switch (type) {
+	case RR_NET_FRAME_TOPIC_CREATE:
+	case RR_NET_FRAME_ACL_ADD:
+	case RR_NET_FRAME_ACL_REMOVE:
+	case RR_NET_FRAME_ACL_LIST:
+	case RR_NET_FRAME_BEGIN:
+	case RR_NET_FRAME_PUBLISH:
+	case RR_NET_FRAME_COMMIT:
+	case RR_NET_FRAME_ROLLBACK:
+	case RR_NET_FRAME_PREPARE:
+	case RR_NET_FRAME_SUBSCRIBE:
+	case RR_NET_FRAME_ACK:
+		return true;
+	default:
+		return false;
+	}
+}
+
+/* Read the body into a buffer of its own size: most frames are small and a message can be 8 MB. */
+static uint8_t *read_body(const client_t *k, const uint8_t *hdr, uint32_t len)
+{
+	uint64_t deadline = 0;
+	uint8_t *body = rr_alloc(RR_MEM_NET, len > 0 ? len : 1u);
+
+	if (body == NULL) {
+		RR_LOG_WARN("cannot read a client frame of %u bytes: out of memory", (unsigned) len);
+		return NULL;
+	}
+
+	if (!deadline_after(FRAME_US, &deadline) || !read_exact(k, body, len, deadline) ||
+	    rr_net_frame_check(hdr, body, len) != RR_OK) {
+		rr_free(body);
+		return NULL;
+	}
+
+	return body;
+}
+
+/* How often a connection with feeds looks at them when nothing else happens. */
+#define FEED_POLL_MS 20u
+
+/* The state of one connection that the loop keeps between steps. */
+typedef struct conn_state {
+	uint8_t hdr[RR_NET_FRAME_HEADER_BYTES];
+	size_t hdr_got;
+	uint64_t hdr_deadline;  /* a started header must finish by then */
+	uint64_t idle_deadline; /* a connection with no feed and no request by then is closed */
+	void *feeds[RR_NET_CLIENT_FEEDS_MAX];
+	size_t feed_count;
+	size_t feed_next; /* where the next round of polling starts */
+} conn_state_t;
+
+/* One request whose header is read: read the body, check it, let the server answer, send it. */
+static bool serve_request(const client_t *k, const rr_net_client_slot_t *s, conn_state_t *st)
+{
+	rr_net_frame_header_t fh;
+	rr_net_client_reply_t reply;
+
+	/* Any frame that is not a request of this version ends the connection. */
+	if (rr_net_frame_header_decode(st->hdr, &fh) != RR_OK || !is_request(fh.type)) {
+		RR_LOG_DEBUG("closing client session %llu: unexpected frame",
+		             (unsigned long long) s->session_id);
+		return false;
+	}
+
+	uint8_t *body = read_body(k, st->hdr, fh.body_len);
+
+	if (body == NULL) {
+		return false;
+	}
+
+	memset(&reply, 0, sizeof(reply));
+	k->cl->hooks.handle(k->cl->hooks.ctx, s->session_id, s->principal, fh.type, body, fh.body_len,
+	                    &reply);
+	rr_free(body);
+
+	if (reply.feed != NULL) {
+		if (st->feed_count < RR_NET_CLIENT_FEEDS_MAX && k->cl->hooks.feed_release != NULL) {
+			st->feeds[st->feed_count++] = reply.feed;
+		} else if (k->cl->hooks.feed_release != NULL) {
+			k->cl->hooks.feed_release(k->cl->hooks.ctx, reply.feed);
+		}
+	}
+
+	return reply.type == 0 || send_frame(k, reply.type, reply.body, reply.len);
+}
+
+/* Read what the client has sent. Handles one whole request when its header is complete. */
+static bool intake(const client_t *k, const rr_net_client_slot_t *s, conn_state_t *st,
+                   bool *progress)
+{
+	size_t n = 0;
+	uint64_t now = 0;
+	rr_net_io_t r = rr_net_conn_read(k->c, st->hdr + st->hdr_got, sizeof(st->hdr) - st->hdr_got, &n);
+
+	if (r == RR_NET_IO_CLOSED || rr_clock_monotonic_us(&now) != RR_OK) {
+		return false;
+	}
+
+	if (r == RR_NET_IO_DONE && n > 0) {
+		if (st->hdr_got == 0) {
+			st->hdr_deadline = now + FRAME_US;
+		}
+
+		st->hdr_got += n;
+		*progress = true;
+	}
+
+	if (st->hdr_got < sizeof(st->hdr)) {
+		return st->hdr_got == 0 || now <= st->hdr_deadline;
+	}
+
+	st->hdr_got = 0;
+
+	if (!serve_request(k, s, st) || rr_clock_monotonic_us(&now) != RR_OK) {
+		return false;
+	}
+
+	st->idle_deadline = now + IDLE_US;
+	return true;
+}
+
+/* Send one frame from the next feed that has one. A write that fails ends the connection. */
+static bool push_feeds(const client_t *k, conn_state_t *st, bool *progress)
+{
+	const rr_net_client_hooks_t *hk = &k->cl->hooks;
+
+	for (size_t i = 0; i < st->feed_count; i++) {
+		size_t at = (st->feed_next + i) % st->feed_count;
+		const uint8_t *frame = NULL;
+		size_t len = 0;
+
+		if (hk->feed_next(hk->ctx, st->feeds[at], &frame, &len)) {
+			st->feed_next = (at + 1u) % st->feed_count;
+			*progress = true;
+			return write_all(k, frame, len);
+		}
+	}
+
+	return true;
+}
+
+static void release_feeds(const client_t *k, conn_state_t *st)
+{
+	for (size_t i = 0; i < st->feed_count; i++) {
+		k->cl->hooks.feed_release(k->cl->hooks.ctx, st->feeds[i]);
+	}
+
+	st->feed_count = 0;
+}
+
+/* One connection. Reads requests, answers them and pushes feed frames until it ends. */
+static void serve_loop(const client_t *k, const rr_net_client_slot_t *s)
+{
+	conn_state_t st;
+	uint64_t now = 0;
+
+	memset(&st, 0, sizeof(st));
+
+	if (!deadline_after(IDLE_US, &st.idle_deadline)) {
+		return;
+	}
+
+	while (!atomic_load(k->cl->stopping)) {
+		bool progress = false;
+		rr_wait_result_t res;
+
+		if (!intake(k, s, &st, &progress) || !push_feeds(k, &st, &progress)) {
+			break;
+		}
+
+		if (progress) {
+			continue;
+		}
+
+		if (rr_clock_monotonic_us(&now) != RR_OK || (st.feed_count == 0 && now > st.idle_deadline)) {
+			break;
+		}
+
+		if (rr_socket_wait(&k->c->sock, NULL, true, false,
+		                   st.feed_count > 0 ? FEED_POLL_MS : POLL_MS, &res) != RR_OK ||
+		    (res.hangup && !res.readable)) {
+			break;
+		}
+	}
+
+	release_feeds(k, &st);
+}
+
+static void serve(rr_net_clients_t *cl, rr_net_client_slot_t *s)
+{
+	client_t k = {cl, s->conn};
+
+	if (s->hello.version != RR_NET_CLIENT_VERSION) {
+		RR_LOG_DEBUG("client session %llu asks for protocol version %u, this node speaks %u",
+		             (unsigned long long) s->session_id, (unsigned) s->hello.version,
+		             (unsigned) RR_NET_CLIENT_VERSION);
+		bool sent = send_error(&k, RR_NET_ERR_BAD_REQUEST);
+
+		RR_UNUSED(sent);
+	} else if (send_hello(&k, s)) {
+		RR_LOG_INFO("client session %llu is up", (unsigned long long) s->session_id);
+		serve_loop(&k, s);
+
+		if (cl->hooks.closed != NULL) {
+			cl->hooks.closed(cl->hooks.ctx, s->session_id);
+		}
+
+		RR_LOG_INFO("client session %llu is down", (unsigned long long) s->session_id);
+	}
+}
+
+void *rr_net_client_main(void *arg)
+{
+	rr_net_client_slot_t *s = arg;
+
+	serve(s->owner, s);
+	rr_net_conn_free(s->conn);
+	s->conn = NULL;
+	atomic_store(&s->done, true);
+	return NULL;
+}
