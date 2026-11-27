@@ -1,0 +1,553 @@
+#include <string.h>
+
+#include "core/endian.h"
+#include "core/limits.h"
+#include "core/log.h"
+#include "core/macros.h"
+#include "core/topic_name.h"
+#include "net/client.h"
+#include "platform/clock.h"
+#include "server/server.h"
+#include "server_client_internal.h"
+
+_Static_assert(RR_NET_PRINCIPAL_MAX == RR_PRINCIPAL_MAX, "one principal size on both sides");
+
+/* A topic create that is not applied by then is answered BUSY: the outcome is unknown. */
+#define CLIENT_PENDING_US (10ull * 1000000ull)
+
+uint32_t rr_srvcl_request_id(const uint8_t *body, size_t len)
+{
+	return len >= 4 ? rr_get_le32(body) : 0;
+}
+
+void rr_srvcl_set_error(rr_net_client_reply_t *r, uint32_t request_id, uint16_t code)
+{
+	rr_net_error_t e = {request_id, code};
+
+	r->type = RR_NET_FRAME_ERROR;
+	rr_net_error_encode(&e, r->body);
+	r->len = RR_NET_ERROR_BYTES;
+}
+
+/* The reply is rr_srvcl_complete: wake the client thread. It owns the request again after this. */
+void rr_srvcl_complete(struct rr_server *srv, client_req_t *req)
+{
+	if (rr_mutex_lock(&srv->cl_mu) != RR_OK) {
+		RR_LOG_ERROR("cannot answer a client request: the lock failed");
+		return;
+	}
+
+	req->done = true;
+
+	rr_status_t st = rr_cond_broadcast(&srv->cl_cv);
+
+	RR_UNUSED(st);
+	st = rr_mutex_unlock(&srv->cl_mu);
+	RR_UNUSED(st);
+}
+
+/* Point the client at the leader, or tell it that no leader is known. */
+void rr_srvcl_redirect(struct rr_server *srv, uint32_t request_id, rr_net_client_reply_t *reply)
+{
+	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
+	int32_t leader = rr_consensus_leader_id(srv->consensus);
+	size_t count = rr_consensus_members(srv->consensus, members, RR_CONSENSUS_MEMBERS_MAX);
+
+	for (size_t i = 0; leader >= 0 && i < count && i < RR_CONSENSUS_MEMBERS_MAX; i++) {
+		rr_net_redirect_t r = {0};
+		size_t len = 0;
+
+		if (members[i].id != leader || members[i].port == 0 ||
+		    strlen(members[i].host) > RR_NET_REDIRECT_HOST_MAX) {
+			continue;
+		}
+
+		r.request_id = request_id;
+		r.term = rr_consensus_term(srv->consensus);
+		r.port = members[i].port;
+		memcpy(r.host, members[i].host, strlen(members[i].host));
+
+		if (rr_net_redirect_encode(&r, reply->body, &len) == RR_OK) {
+			reply->type = RR_NET_FRAME_REDIRECT;
+			reply->len = len;
+			return;
+		}
+	}
+
+	rr_srvcl_set_error(reply, request_id, RR_NET_ERR_NO_LEADER);
+}
+
+void rr_srvcl_reply_status(struct rr_server *srv, rr_status_t st, uint32_t request_id,
+                           rr_net_client_reply_t *reply)
+{
+	switch (st) {
+	case RR_ERR_EXISTS:
+		rr_srvcl_set_error(reply, request_id, RR_NET_ERR_TOPIC_EXISTS);
+		break;
+	case RR_ERR_INVALID:
+		rr_srvcl_set_error(reply, request_id, RR_NET_ERR_BAD_REQUEST);
+		break;
+	case RR_ERR_CONFLICT:
+		rr_srvcl_set_error(reply, request_id, RR_NET_ERR_ACL_VERSION);
+		break;
+	case RR_ERR_NOT_FOUND:
+		rr_srvcl_set_error(reply, request_id, RR_NET_ERR_NOT_FOUND);
+		break;
+	case RR_ERR_LIMIT:
+		rr_srvcl_set_error(reply, request_id, RR_NET_ERR_LIMIT);
+		break;
+	case RR_ERR_DENIED:
+		rr_srvcl_redirect(srv, request_id, reply);
+		break;
+	case RR_ERR_TIMEOUT:
+	case RR_ERR_NOMEM:
+		rr_srvcl_set_error(reply, request_id, RR_NET_ERR_BUSY);
+		break;
+	default:
+		rr_srvcl_set_error(reply, request_id, RR_NET_ERR_INTERNAL);
+		break;
+	}
+}
+
+static uint8_t encryption_of(uint8_t wire)
+{
+	switch (wire) {
+	case RR_NET_ENC_ON:
+		return RR_SERVER_TOPIC_ENC_ON;
+	case RR_NET_ENC_OFF:
+		return RR_SERVER_TOPIC_ENC_OFF;
+	default:
+		return RR_SERVER_TOPIC_ENC_DEFAULT;
+	}
+}
+
+/* Raft thread. One request that waits for its log entry holds cl_pending: others get BUSY. */
+static bool pending_busy(struct rr_server *srv, client_req_t *req)
+{
+	if (srv->cl_pending == NULL) {
+		return false;
+	}
+
+	rr_srvcl_set_error(req->reply, rr_srvcl_request_id(req->body, req->len), RR_NET_ERR_BUSY);
+	rr_srvcl_complete(srv, req);
+	return true;
+}
+
+/* Raft thread. Either answers the request or leaves it in cl_pending. */
+static void handle_topic_create(struct rr_server *srv, client_req_t *req)
+{
+	rr_net_topic_create_t m;
+	rr_server_topic_spec_t spec = {0};
+	uint64_t now = 0;
+
+	if (pending_busy(srv, req)) {
+		return;
+	}
+
+	if (rr_net_topic_create_decode(req->body, req->len, &m) != RR_OK ||
+	    m.encryption > RR_NET_ENC_OFF) {
+		rr_srvcl_set_error(req->reply, rr_srvcl_request_id(req->body, req->len),
+		                   RR_NET_ERR_BAD_REQUEST);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
+	if (!rr_server_authorize(srv, req->principal, m.name, RR_ACL_ADMIN)) {
+		RR_LOG_WARN("a client was denied a topic create: no ACL rule gives it admin on the topic");
+		rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_DENIED);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
+	spec.name = m.name;
+	spec.partition_count = m.partition_count;
+	spec.segment_bytes = m.segment_bytes;
+	spec.max_message_bytes = m.max_message_bytes;
+	spec.encryption = encryption_of(m.encryption);
+
+	rr_status_t st = rr_server_topic_create(srv, &spec, &req->topic_id, &req->index);
+
+	if (st != RR_OK || rr_clock_monotonic_us(&now) != RR_OK) {
+		rr_srvcl_reply_status(srv, st != RR_OK ? st : RR_ERR_IO, m.request_id, req->reply);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
+	req->request_id = m.request_id;
+	req->deadline_us = now + CLIENT_PENDING_US;
+	memcpy(req->name, m.name, strlen(m.name) + 1u);
+	srv->cl_pending = req;
+}
+
+/* Raft thread. The ACL change is applied: tell the client what the apply did with it. */
+static void answer_acl(struct rr_server *srv, client_req_t *req)
+{
+	rr_status_t st = RR_OK;
+
+	if (rr_apply_acl_result(srv->replay.apply, &st) != req->index) {
+		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_BUSY);
+	} else if (st == RR_OK) {
+		rr_net_acl_ok_t ok = {req->request_id, rr_server_acl_version(srv), req->index};
+
+		rr_net_acl_ok_encode(&ok, req->reply->body);
+		req->reply->type = RR_NET_FRAME_ACL_OK;
+		req->reply->len = RR_NET_ACL_OK_BYTES;
+	} else {
+		rr_srvcl_reply_status(srv, st, req->request_id, req->reply);
+	}
+}
+
+/* Raft thread. The topic create is applied: tell the client whether its topic exists. */
+static void answer_topic(struct rr_server *srv, client_req_t *req)
+{
+	uint32_t found = 0;
+	rr_status_t st = rr_server_topic_find(srv, req->name, &found);
+
+	if (st == RR_OK && found == req->topic_id) {
+		rr_net_topic_create_ok_t ok = {req->request_id, found, req->index};
+
+		rr_net_topic_create_ok_encode(&ok, req->reply->body);
+		req->reply->type = RR_NET_FRAME_TOPIC_CREATE_OK;
+		req->reply->len = RR_NET_TOPIC_CREATE_OK_BYTES;
+	} else if (st == RR_OK) {
+		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_TOPIC_EXISTS);
+	} else {
+		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_BUSY);
+	}
+}
+
+/* Raft thread. Answer the pending request once its entry is applied, or when it times out. */
+static void check_pending(struct rr_server *srv)
+{
+	client_req_t *req = srv->cl_pending;
+	uint64_t now = 0;
+
+	if (req == NULL) {
+		return;
+	}
+
+	if (rr_consensus_applied_index(srv->consensus) >= req->index) {
+		if (req->type == RR_NET_FRAME_TOPIC_CREATE) {
+			answer_topic(srv, req);
+		} else {
+			answer_acl(srv, req);
+		}
+	} else if (rr_clock_monotonic_us(&now) == RR_OK && now <= req->deadline_us) {
+		return;
+	} else {
+		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_BUSY);
+	}
+
+	srv->cl_pending = NULL;
+	rr_srvcl_complete(srv, req);
+}
+
+/* Raft thread. An ACL add or remove: admin on "*" is needed. Waits in cl_pending like a create. */
+static void handle_acl_change(struct rr_server *srv, client_req_t *req, uint8_t op)
+{
+	rr_net_acl_change_t m;
+	rr_acl_change_t c = {0};
+	uint64_t now = 0;
+
+	if (pending_busy(srv, req)) {
+		return;
+	}
+
+	if (rr_net_acl_change_decode(req->body, req->len, &m) != RR_OK) {
+		rr_srvcl_set_error(req->reply, rr_srvcl_request_id(req->body, req->len),
+		                   RR_NET_ERR_BAD_REQUEST);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
+	if (!rr_server_authorize(srv, req->principal, "*", RR_ACL_ADMIN)) {
+		RR_LOG_WARN("a client was denied an ACL change: no ACL rule gives it full admin");
+		rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_DENIED);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
+	c.op = op;
+	c.expected_version = m.expected_version;
+	c.rule.actions = m.actions;
+	memcpy(c.rule.principal, m.principal, sizeof(c.rule.principal));
+	memcpy(c.rule.topic, m.topic, sizeof(c.rule.topic));
+
+	rr_status_t st = rr_acl_rule_check(&c.rule);
+
+	if (st == RR_OK) {
+		st = rr_server_acl_change(srv, &c, &req->index);
+	}
+
+	if (st != RR_OK || rr_clock_monotonic_us(&now) != RR_OK) {
+		rr_srvcl_reply_status(srv, st != RR_OK ? st : RR_ERR_IO, m.request_id, req->reply);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
+	req->request_id = m.request_id;
+	req->deadline_us = now + CLIENT_PENDING_US;
+	srv->cl_pending = req;
+}
+
+/* Raft thread. Read one rule of the applied table. Answered at once, on any node. */
+static void handle_acl_list(struct rr_server *srv, client_req_t *req)
+{
+	rr_net_acl_list_t m;
+	rr_net_acl_rule_t r = {0};
+	size_t len = 0;
+
+	if (rr_net_acl_list_decode(req->body, req->len, &m) != RR_OK) {
+		rr_srvcl_set_error(req->reply, rr_srvcl_request_id(req->body, req->len),
+		                   RR_NET_ERR_BAD_REQUEST);
+	} else if (!rr_server_authorize(srv, req->principal, "*", RR_ACL_ADMIN)) {
+		RR_LOG_WARN("a client was denied an ACL read: no ACL rule gives it full admin");
+		rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_DENIED);
+	} else {
+		const rr_acl_table_t *t = rr_apply_acl(srv->replay.apply);
+		const rr_acl_rule_t *rule = rr_acl_table_rule(t, m.index);
+
+		r.request_id = m.request_id;
+		r.version = rr_acl_table_version(t);
+		r.total = (uint32_t) rr_acl_table_count(t);
+		r.index = m.index;
+
+		if (rule != NULL) {
+			r.actions = rule->actions;
+			memcpy(r.principal, rule->principal, sizeof(r.principal));
+			memcpy(r.topic, rule->topic, sizeof(r.topic));
+		}
+
+		if (rr_net_acl_rule_encode(&r, req->reply->body, &len) == RR_OK) {
+			req->reply->type = RR_NET_FRAME_ACL_RULE;
+			req->reply->len = len;
+		} else {
+			rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_INTERNAL);
+		}
+	}
+
+	rr_srvcl_complete(srv, req);
+}
+
+static void dispatch(struct rr_server *srv, client_req_t *req)
+{
+	switch (req->type) {
+	case RR_NET_FRAME_TOPIC_CREATE:
+		handle_topic_create(srv, req);
+		break;
+	case RR_NET_FRAME_ACL_ADD:
+		handle_acl_change(srv, req, RR_ACL_OP_ADD);
+		break;
+	case RR_NET_FRAME_ACL_REMOVE:
+		handle_acl_change(srv, req, RR_ACL_OP_REMOVE);
+		break;
+	case RR_NET_FRAME_ACL_LIST:
+		handle_acl_list(srv, req);
+		break;
+	case RR_NET_FRAME_SUBSCRIBE:
+		rr_srvsub_subscribe(srv, req);
+		break;
+	case RR_SRVCL_CLOSE:
+		rr_srvsub_close_session(srv, req->session_id);
+		rr_srvtxn_handle(srv, req);
+		break;
+	case RR_NET_FRAME_BEGIN:
+	case RR_NET_FRAME_PUBLISH:
+	case RR_NET_FRAME_COMMIT:
+	case RR_NET_FRAME_ROLLBACK:
+	case RR_NET_FRAME_PREPARE:
+		rr_srvtxn_handle(srv, req);
+		break;
+	default:
+		rr_srvcl_set_error(req->reply, rr_srvcl_request_id(req->body, req->len),
+		                   RR_NET_ERR_BAD_REQUEST);
+		rr_srvcl_complete(srv, req);
+		break;
+	}
+}
+
+void rr_server_clients_pump(struct rr_server *srv)
+{
+	client_req_t *list = NULL;
+
+	if (!srv->cl_ready) {
+		return;
+	}
+
+	if (rr_mutex_lock(&srv->cl_mu) == RR_OK) {
+		list = srv->cl_head;
+		srv->cl_head = NULL;
+		srv->cl_tail = NULL;
+		srv->cl_queued = 0;
+
+		rr_status_t st = rr_mutex_unlock(&srv->cl_mu);
+
+		RR_UNUSED(st);
+	}
+
+	while (list != NULL) {
+		client_req_t *req = list;
+
+		/* Read the link first: the client thread owns the request again once it is answered. */
+		list = req->next;
+		dispatch(srv, req);
+	}
+
+	check_pending(srv);
+	rr_srvtxn_tick(srv);
+}
+
+/* Client thread. Queue the request and block until the Raft thread has answered, or the server
+ * closes. */
+static void submit(struct rr_server *srv, client_req_t *req, uint32_t rid)
+{
+	if (rr_mutex_lock(&srv->cl_mu) != RR_OK) {
+		rr_srvcl_set_error(req->reply, rid, RR_NET_ERR_INTERNAL);
+		return;
+	}
+
+	if (srv->cl_closing || srv->cl_queued >= srv->cfg.global.max_connections) {
+		rr_srvcl_set_error(req->reply, rid, RR_NET_ERR_BUSY);
+
+		rr_status_t st = rr_mutex_unlock(&srv->cl_mu);
+
+		RR_UNUSED(st);
+		return;
+	}
+
+	if (srv->cl_tail != NULL) {
+		srv->cl_tail->next = req;
+	} else {
+		srv->cl_head = req;
+	}
+
+	srv->cl_tail = req;
+	srv->cl_queued++;
+
+	rr_status_t st = rr_mutex_unlock(&srv->cl_mu);
+
+	RR_UNUSED(st);
+	rr_server_wake(srv);
+
+	if (rr_mutex_lock(&srv->cl_mu) != RR_OK) {
+		RR_LOG_ERROR("a client thread cannot wait for its answer: the lock failed");
+		return;
+	}
+
+	while (!req->done) {
+		st = rr_cond_wait(&srv->cl_cv, &srv->cl_mu);
+
+		if (st != RR_OK) {
+			break;
+		}
+	}
+
+	st = rr_mutex_unlock(&srv->cl_mu);
+	RR_UNUSED(st);
+}
+
+static void client_handle(void *ctx, uint64_t session_id, const char *principal, uint8_t type,
+                          const uint8_t *body, size_t len, rr_net_client_reply_t *reply)
+{
+	client_req_t req = {0};
+
+	req.principal = principal;
+	req.session_id = session_id;
+	req.type = type;
+	req.body = body;
+	req.len = len;
+	req.reply = reply;
+	submit(ctx, &req, rr_srvcl_request_id(body, len));
+}
+
+/* The session is over: the Raft thread drops its open transaction. */
+static void client_closed(void *ctx, uint64_t session_id)
+{
+	client_req_t req = {0};
+	rr_net_client_reply_t reply;
+
+	memset(&reply, 0, sizeof(reply));
+	req.session_id = session_id;
+	req.type = RR_SRVCL_CLOSE;
+	req.reply = &reply;
+	submit(ctx, &req, 0);
+}
+
+rr_status_t rr_server_clients_init(struct rr_server *srv)
+{
+	rr_status_t st = rr_mutex_init(&srv->cl_mu);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	st = rr_cond_init(&srv->cl_cv);
+
+	if (st != RR_OK) {
+		rr_mutex_destroy(&srv->cl_mu);
+		return st;
+	}
+
+	srv->cl_ready = true;
+	return RR_OK;
+}
+
+void rr_server_clients_hooks(struct rr_server *srv, rr_net_client_hooks_t *out)
+{
+	out->handle = client_handle;
+	out->closed = client_closed;
+	out->max_connections = srv->cfg.global.max_connections;
+	out->max_message_bytes = RR_MESSAGE_HARD_MAX_BYTES;
+	out->txn_max_bytes = (uint32_t) srv->cfg.global.txn_max_bytes;
+	out->txn_max_messages = srv->cfg.global.txn_max_messages;
+	out->txn_timeout_ms = srv->cfg.global.txn_timeout_ms;
+	out->ctx = srv;
+}
+
+/* Answer every waiting request BUSY, so the client threads can end before the network stops. */
+void rr_server_clients_close(struct rr_server *srv)
+{
+	client_req_t *list = NULL;
+
+	if (!srv->cl_ready || rr_mutex_lock(&srv->cl_mu) != RR_OK) {
+		return;
+	}
+
+	srv->cl_closing = true;
+	list = srv->cl_head;
+	srv->cl_head = NULL;
+	srv->cl_tail = NULL;
+	srv->cl_queued = 0;
+
+	rr_status_t st = rr_mutex_unlock(&srv->cl_mu);
+
+	RR_UNUSED(st);
+
+	if (srv->cl_pending != NULL) {
+		client_req_t *pending = srv->cl_pending;
+
+		srv->cl_pending = NULL;
+		rr_srvcl_set_error(pending->reply, pending->request_id, RR_NET_ERR_BUSY);
+		rr_srvcl_complete(srv, pending);
+	}
+
+	rr_srvtxn_close(srv);
+	rr_srvsub_close_all(srv);
+
+	while (list != NULL) {
+		client_req_t *req = list;
+
+		list = req->next;
+		rr_srvcl_set_error(req->reply, rr_srvcl_request_id(req->body, req->len), RR_NET_ERR_BUSY);
+		rr_srvcl_complete(srv, req);
+	}
+}
+
+void rr_server_clients_destroy(struct rr_server *srv)
+{
+	if (srv->cl_ready) {
+		rr_cond_destroy(&srv->cl_cv);
+		rr_mutex_destroy(&srv->cl_mu);
+		srv->cl_ready = false;
+	}
+}

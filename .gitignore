@@ -1,0 +1,71 @@
+# Build directories
+/build/
+/build-*/
+/cmake-build-*/
+/out/
+
+# CMake output of an in-source build
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+/Makefile
+/tests/Makefile
+/Testing/
+/compile_commands.json
+install_manifest.txt
+/docs/
+
+# C objects, libraries and executables
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.so.*
+*.dylib
+*.dll
+*.d
+*.gch
+*.pch
+*.exe
+*.out
+*.dSYM/
+/rrd
+/tests/test_*
+!/tests/test_*.c
+
+# Sanitizer, coverage and profiling output
+*.gcda
+*.gcno
+*.gcov
+*.profraw
+*.profdata
+callgrind.out.*
+perf.data*
+
+# Crash dumps and logs
+/core
+core.[0-9]*
+*.log
+
+# Local keys and data
+*.pem
+*.key
+*.crt
+*.csr
+
+# IDE and editor
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.cache/
+
+# Claude Code local files
+.claude/settings.local.json
+.claude/.cc-writes
+
+# macOS
+.DS_Store

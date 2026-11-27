@@ -1,0 +1,133 @@
+#ifndef RR_NET_PEERS_H
+#define RR_NET_PEERS_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "consensus/consensus.h"
+#include "core/status.h"
+#include "net/client.h"
+
+/*
+ * Links between the nodes of one consensus group, over mTLS (TLS 1.3, certificates on both sides).
+ * A node dials every peer with a higher id and accepts a link from every peer with a lower id, so
+ * each pair has one link. A link is one TCP connection served by one thread, which sends and
+ * receives with non-blocking I/O. A peer is trusted only when its certificate carries the URI SAN
+ * id_prefix + node id (for example spiffe://org/rr/node/3): another certificate of the same CA is
+ * refused.
+ *
+ * Owner: the Raft thread calls send and drain. Network threads, owned by this module, move the
+ * bytes. A message to a peer that is down, or whose queue is full, is dropped: Raft sends it again.
+ * The listener also serves clients when the config has client hooks. The first frame decides: a
+ * HELLO is a node, which needs the node certificate name, and a CLIENT_HELLO is a client, which
+ * needs only a certificate of the CA with a SPIFFE ID.
+ */
+typedef struct rr_net_peers rr_net_peers_t;
+
+typedef struct rr_net_peer {
+	int32_t id;
+	const char *host;
+	uint16_t port;
+} rr_net_peer_t;
+
+typedef struct rr_net_peers_config {
+	int32_t node_id;
+	uint32_t group_id;
+	const rr_net_peer_t *peers; /* the other nodes, ids above 0 and unique */
+	size_t peer_count;
+	const char *listen_addr;
+	uint16_t listen_port; /* 0 picks a free port: see rr_net_peers_port */
+	const char *cert_path;
+	const char *key_path;
+	const char *ca_path;      /* verifies client certificates */
+	const char *peer_ca_path; /* verifies node certificates. NULL or empty means ca_path */
+	const char *id_prefix;
+	/*
+	 * Bytes held in the queue of each peer, and in the queue of received messages. A message that
+	 * is larger than this passes when its queue is empty. 0 means 64 MB.
+	 */
+	uint64_t queue_bytes;
+	/* Largest chunk of one fragment. A larger message is cut. 0 means 256 KB, at most 8 MB. */
+	uint32_t frame_bytes;
+	/* Called from a network thread after a message was queued. Must not block. May be NULL. */
+	void (*wake)(void *ctx);
+	void *ctx;
+	/* NULL means the listener carries node links only. Copied at start. */
+	const rr_net_client_hooks_t *clients;
+} rr_net_peers_config_t;
+
+/* Open the listener, load the TLS files and start the threads. */
+rr_status_t rr_net_peers_start(const rr_net_peers_config_t *cfg, rr_net_peers_t **out);
+
+/* Stop and join every thread, close every link and free the queues. */
+void rr_net_peers_stop(rr_net_peers_t *p);
+
+/* The port the listener is bound to. */
+uint16_t rr_net_peers_port(const rr_net_peers_t *p);
+
+/*
+ * Queue a message for a peer. It never blocks. RR_ERR_INVALID for an unknown peer or a message
+ * above the largest frame body. A message above frame_bytes is sent as fragments. The bytes are
+ * copied.
+ */
+rr_status_t rr_net_peers_send(rr_net_peers_t *p, int32_t to, const rr_consensus_msg_t *msg);
+
+/*
+ * Counts the fragments received from a peer. When it changes, bytes of a large message are
+ * arriving, which is a sign of life of the sender. Safe from any thread. 0 for an unknown peer.
+ */
+uint64_t rr_net_peers_progress(rr_net_peers_t *p, int32_t id);
+
+/*
+ * Add a link to a node at run time, or do nothing when the node is known. The Raft thread calls it.
+ * The node needs a certificate with the URI SAN id_prefix + its id. RR_ERR_INVALID for a bad id
+ * or address, RR_ERR_NOMEM when all 16 slots are taken.
+ */
+rr_status_t rr_net_peers_add(rr_net_peers_t *p, const rr_net_peer_t *peer);
+
+/*
+ * Close the link to a node and refuse its connections from now on. It does not wait for the
+ * thread of the link: a dial to a dead host may take seconds. The slot is reused after the thread
+ * ends. An unknown node is not an error.
+ */
+rr_status_t rr_net_peers_remove(rr_net_peers_t *p, int32_t id);
+
+/*
+ * Fill ids with the peers whose fragment counter changed since the last call, at most max.
+ * Returns the count. Only the Raft thread calls it.
+ */
+size_t rr_net_peers_take_progress(rr_net_peers_t *p, int32_t *ids, size_t max);
+
+/* True when received messages wait for rr_net_peers_drain. Safe from any thread. */
+int rr_net_peers_has_inbound(rr_net_peers_t *p);
+
+/*
+ * Call fn for up to max received messages, in the order they arrived on each link. The message is
+ * valid only during the call. If fn returns RR_ERR_INVALID the link of that peer is closed and
+ * the drain goes on. Any other error stops the drain and is returned.
+ */
+typedef rr_status_t (*rr_net_recv_fn)(void *ctx, int32_t from, const rr_consensus_msg_t *msg);
+
+rr_status_t rr_net_peers_drain(rr_net_peers_t *p, size_t max, rr_net_recv_fn fn, void *ctx);
+
+/*
+ * Auxiliary frames (see RR_NET_FRAME_CURSOR_UPDATE in net/protocol.h). Queue one for a peer. It
+ * never blocks and the bytes are copied. RR_ERR_INVALID for an unknown peer, an unknown type or a
+ * body above RR_NET_AUX_BODY_MAX. A peer that is down, or a full queue, drops the frame and returns
+ * RR_OK: the sender sends the state again.
+ */
+rr_status_t rr_net_peers_send_aux(rr_net_peers_t *p, int32_t to, uint8_t type, const uint8_t *body,
+                                  size_t len);
+
+/*
+ * Where received auxiliary frames go. rr_net_peers_drain calls fn on the Raft thread, in arrival
+ * order with the consensus messages. The body is valid only during the call. RR_ERR_INVALID closes
+ * the link of that peer. Any other error stops the drain. Without a handler the frames are dropped.
+ * Set it once, before the first drain.
+ */
+typedef rr_status_t (*rr_net_aux_fn)(void *ctx, int32_t from, uint8_t type, const uint8_t *body,
+                                     size_t len);
+
+void rr_net_peers_set_aux(rr_net_peers_t *p, rr_net_aux_fn fn, void *ctx);
+
+#endif

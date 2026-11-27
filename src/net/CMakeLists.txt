@@ -1,0 +1,21 @@
+add_library(rr_net STATIC
+	client_consume_frame.c
+	client_frame.c
+	client_serve.c
+	client_slots.c
+	client_txn_frame.c
+	conn_handshake.c
+	conn_io.c
+	frame.c
+	msg_decode.c
+	msg_encode.c
+	peers_accept.c
+	peers_io.c
+	peers_link.c
+	peers_members.c
+	peers_queue.c
+	peers_start.c
+	tls_ctx.c)
+
+target_link_libraries(rr_net PUBLIC rr_core rr_platform rr_format rr_consensus
+	OpenSSL::SSL OpenSSL::Crypto)

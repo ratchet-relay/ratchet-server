@@ -1,0 +1,787 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "core/log.h"
+#include "platform/clock.h"
+#include "platform/dir.h"
+#include "platform/file.h"
+#include "platform/socket.h"
+#include "server/server.h"
+#include "testpki.h"
+
+#define CHECK(c)                                                                                   \
+	do {                                                                                           \
+		if (!(c)) {                                                                                \
+			fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c);                            \
+			return 1;                                                                              \
+		}                                                                                          \
+	} while (0)
+
+#define ROOT "testdata"
+#define PREFIX "spiffe://rr.test/node/"
+#define NODES 3 /* the nodes that start together */
+#define SLOTS 4 /* room for one node that joins */
+
+static rr_config_t cfgs[SLOTS];
+static uint32_t pool_entries; /* 0 keeps the default flusher queue */
+static rr_server_t *srv[SLOTS];
+static uint16_t ports[SLOTS];
+
+static uint64_t now_ms(void)
+{
+	uint64_t us = 0;
+
+	rr_clock_monotonic_us(&us);
+	return us / 1000;
+}
+
+static void sleep_ms(long ms)
+{
+	struct timespec ts = {ms / 1000, (ms % 1000) * 1000000L};
+
+	nanosleep(&ts, NULL);
+}
+
+static uint16_t free_port(void)
+{
+	rr_socket_t s;
+	uint16_t port = 0;
+
+	if (rr_socket_listen("127.0.0.1", 0, &s) == RR_OK) {
+		rr_socket_port(&s, &port);
+		rr_socket_close(&s);
+	}
+
+	return port;
+}
+
+static rr_status_t rm_visit(const char *name, void *ctx)
+{
+	char path[256];
+
+	snprintf(path, sizeof(path), "%s/%s", (const char *) ctx, name);
+
+	if (rr_dir_remove(path) != RR_OK) {
+		rr_file_unlink(path);
+	}
+
+	return RR_OK;
+}
+
+static void rm_tree(const char *path)
+{
+	char base[256];
+
+	snprintf(base, sizeof(base), "%s", path);
+
+	if (rr_dir_list(path, rm_visit, base) == RR_OK) {
+		rr_dir_list(path, rm_visit, base);
+		rr_dir_remove(path);
+	}
+}
+
+static void clean_nodes(void)
+{
+	char path[128];
+
+	for (int i = 1; i <= SLOTS; i++) {
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/orders", i);
+		rm_tree(path);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/audit", i);
+		rm_tree(path);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics", i);
+		rm_tree(path);
+		snprintf(path, sizeof(path), ROOT "/n%d/txlog/1", i);
+		rm_tree(path);
+		snprintf(path, sizeof(path), ROOT "/n%d/txlog", i);
+		rm_tree(path);
+		snprintf(path, sizeof(path), ROOT "/n%d", i);
+		rm_tree(path);
+	}
+}
+
+static void clean(void)
+{
+	clean_nodes();
+	rm_tree(ROOT);
+}
+
+static int make_pki(rrt_ca_t *ca)
+{
+	char cert[128];
+	char key[128];
+	char uri[128];
+
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	CHECK(rrt_ca_create(ca, "rr cluster test ca") == 0);
+	CHECK(rrt_ca_write(ca, ROOT "/ca.crt") == 0);
+
+	for (int i = 1; i <= SLOTS; i++) {
+		snprintf(cert, sizeof(cert), ROOT "/node%d.crt", i);
+		snprintf(key, sizeof(key), ROOT "/node%d.key", i);
+		snprintf(uri, sizeof(uri), PREFIX "%d", i);
+		CHECK(rrt_issue(ca, uri, cert, key) == 0);
+	}
+
+	return 0;
+}
+
+static void make_config(int i)
+{
+	rr_config_t *c = &cfgs[i];
+	rr_global_config_t *g;
+	uint32_t k = 0;
+
+	rr_config_defaults(c);
+	g = &c->global;
+	g->node_id = (uint32_t) i + 1;
+	g->encryption_enabled = false;
+	c->topic_defaults.encryption_enabled = false;
+	g->txlog_file_bytes = 4096;
+	g->checkpoint_interval_ms = 50;
+	g->txlog_retain_bytes = 0;
+	g->ack_flush_interval_ms = 20;
+
+	if (pool_entries != 0) {
+		g->flusher_queue_entries = pool_entries;
+	}
+
+	snprintf(g->listen_addr, sizeof(g->listen_addr), "127.0.0.1");
+	g->listen_port = ports[i];
+	snprintf(g->tls_cert_path, sizeof(g->tls_cert_path), ROOT "/node%d.crt", i + 1);
+	snprintf(g->tls_key_path, sizeof(g->tls_key_path), ROOT "/node%d.key", i + 1);
+	snprintf(g->tls_ca_path, sizeof(g->tls_ca_path), ROOT "/ca.crt");
+	snprintf(g->peer_id_prefix, sizeof(g->peer_id_prefix), "%s", PREFIX);
+	snprintf(g->txlog_dir, sizeof(g->txlog_dir), ROOT "/n%d/txlog", i + 1);
+	snprintf(g->data_dir, sizeof(g->data_dir), ROOT "/n%d/topics", i + 1);
+
+	for (int j = 0; j < NODES; j++) {
+		if (j != i) {
+			g->peers[k].id = j + 1;
+			snprintf(g->peers[k].host, sizeof(g->peers[k].host), "127.0.0.1");
+			g->peers[k].port = ports[j];
+			k++;
+		}
+	}
+
+	g->peer_count = k;
+}
+
+static int tick_all(void)
+{
+	for (int i = 0; i < SLOTS; i++) {
+		if (srv[i] != NULL) {
+			rr_status_t st = rr_server_tick(srv[i]);
+
+			if (st != RR_OK) {
+				fprintf(stderr, "node %d tick failed, status %d\n", i + 1, (int) st);
+				return 1;
+			}
+		}
+	}
+
+	return 0;
+}
+
+static int leader_count(int *which)
+{
+	int n = 0;
+
+	for (int i = 0; i < SLOTS; i++) {
+		if (srv[i] != NULL && rr_server_is_leader(srv[i])) {
+			n++;
+			*which = i;
+		}
+	}
+
+	return n;
+}
+
+/* Tick every node until exactly one is the leader and it has applied an entry of its own term. */
+static int wait_leader(int *which)
+{
+	uint64_t end = now_ms() + 30000;
+
+	while (now_ms() < end) {
+		CHECK(tick_all() == 0);
+
+		if (leader_count(which) == 1 && rr_server_applied_index(srv[*which]) > 0) {
+			return 0;
+		}
+
+		sleep_ms(1);
+	}
+
+	return 1;
+}
+
+static int wait_applied(uint64_t index, long timeout_ms)
+{
+	uint64_t end = now_ms() + (uint64_t) timeout_ms;
+
+	while (now_ms() < end) {
+		int all = 1;
+
+		CHECK(tick_all() == 0);
+
+		for (int i = 0; i < SLOTS; i++) {
+			if (srv[i] != NULL && rr_server_applied_index(srv[i]) < index) {
+				all = 0;
+			}
+		}
+
+		if (all) {
+			return 0;
+		}
+
+		sleep_ms(1);
+	}
+
+	return 1;
+}
+
+static int commit_n(int leader, uint64_t first_seq, uint64_t n, uint64_t *last)
+{
+	for (uint64_t i = 0; i < n; i++) {
+		rr_txn_payload_t p = {0};
+
+		p.producer_id = 1;
+		p.txn_seq = first_seq + i;
+		CHECK(rr_server_commit(srv[leader], &p, last) == RR_OK);
+	}
+
+	return 0;
+}
+
+/* Tick until the leader takes the commit: its flusher queue is small. */
+static int commit_ticking(int leader, uint64_t first_seq, uint64_t n, uint64_t *last)
+{
+	for (uint64_t i = 0; i < n; i++) {
+		rr_txn_payload_t p = {0};
+		rr_status_t st = RR_ERR_NOMEM;
+		uint64_t end = now_ms() + 15000;
+
+		p.producer_id = 1;
+		p.txn_seq = first_seq + i;
+
+		while (st == RR_ERR_NOMEM && now_ms() < end) {
+			st = rr_server_commit(srv[leader], &p, last);
+
+			if (st == RR_ERR_NOMEM) {
+				CHECK(tick_all() == 0);
+				sleep_ms(1);
+			}
+		}
+
+		CHECK(st == RR_OK);
+	}
+
+	return 0;
+}
+
+static int create_topic(int leader, const char *name, uint64_t *index)
+{
+	rr_server_topic_spec_t spec = {0};
+	uint32_t id = 0;
+
+	spec.name = name;
+	spec.partition_count = 2;
+	CHECK(rr_server_topic_create(srv[leader], &spec, &id, index) == RR_OK);
+	return 0;
+}
+
+/* Every running node has the topic, with the same id. */
+static int all_have_topic(const char *name, uint32_t want_id)
+{
+	for (int i = 0; i < SLOTS; i++) {
+		uint32_t id = 0;
+
+		if (srv[i] != NULL) {
+			CHECK(rr_server_topic_find(srv[i], name, &id) == RR_OK && id == want_id);
+		}
+	}
+
+	return 0;
+}
+
+static int commit_msg(int leader, uint32_t topic_id, uint8_t key, uint64_t seq, uint64_t *last)
+{
+	static const uint8_t value[1] = {7};
+	rr_txn_msg_t m = {0};
+	rr_txn_payload_t p = {0};
+
+	m.topic_id = topic_id;
+	memset(m.rec.idem_key, key, RR_IDEM_KEY_BYTES);
+	m.rec.value = value;
+	m.rec.value_len = 1;
+	p.producer_id = 1;
+	p.txn_seq = seq;
+	p.msgs = &m;
+	p.msg_count = 1;
+	CHECK(rr_server_commit(srv[leader], &p, last) == RR_OK);
+	return 0;
+}
+
+static int test_cluster(void)
+{
+	int leader = -1;
+	int old;
+	uint64_t last = 0;
+
+	for (int i = 0; i < NODES; i++) {
+		ports[i] = free_port();
+		CHECK(ports[i] != 0);
+	}
+
+	for (int i = 0; i < NODES; i++) {
+		char dir[64];
+
+		snprintf(dir, sizeof(dir), ROOT "/n%d", i + 1);
+		CHECK(rr_dir_create(dir) == RR_OK);
+		make_config(i);
+		CHECK(rr_server_create(&cfgs[i], &srv[i]) == RR_OK);
+	}
+
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(commit_n(leader, 1, 25, &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+
+	/* A topic made on the leader reaches every node, and so does a message to it. */
+	CHECK(create_topic(leader, "orders", &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+	CHECK(all_have_topic("orders", 1) == 0);
+	CHECK(commit_msg(leader, 1, 1, 50, &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+
+	/* Lose the leader: the other two elect a new one and keep committing. */
+	old = leader;
+	rr_server_destroy(srv[old]);
+	srv[old] = NULL;
+	CHECK(wait_leader(&leader) == 0 && leader != old);
+	CHECK(commit_n(leader, 100, 10, &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+
+	/* The new leader makes a topic while the old one is down: it takes the next id. */
+	CHECK(create_topic(leader, "audit", &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+	CHECK(all_have_topic("audit", 2) == 0);
+	CHECK(commit_msg(leader, 2, 2, 60, &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+
+	/* The old leader comes back as a follower and catches up from the log on disk. */
+	CHECK(rr_server_create(&cfgs[old], &srv[old]) == RR_OK);
+	CHECK(commit_n(leader, 200, 5, &last) == 0);
+	CHECK(wait_applied(last, 20000) == 0);
+	CHECK(!rr_server_is_leader(srv[old]));
+	CHECK(all_have_topic("orders", 1) == 0 && all_have_topic("audit", 2) == 0);
+	return 0;
+}
+
+static int tick_ms(uint64_t ms)
+{
+	uint64_t end = now_ms() + ms;
+
+	while (now_ms() < end) {
+		CHECK(tick_all() == 0);
+		sleep_ms(1);
+	}
+
+	return 0;
+}
+
+static rr_status_t first_visit(const char *name, void *ctx)
+{
+	unsigned long long v = 0;
+	unsigned long long *first = ctx;
+
+	if (strncmp(name, "log-", 4) == 0 && sscanf(name + 4, "%llu", &v) == 1 &&
+	    (*first == 0 || v < *first)) {
+		*first = v;
+	}
+
+	return RR_OK;
+}
+
+/* The first index of the oldest log file of a node. */
+static unsigned long long first_log_index(int i)
+{
+	char dir[64];
+	unsigned long long first = 0;
+
+	snprintf(dir, sizeof(dir), ROOT "/n%d/txlog/1", i + 1);
+	rr_dir_list(dir, first_visit, &first);
+	return first;
+}
+
+static int start_all(void)
+{
+	for (int i = 0; i < NODES; i++) {
+		char dir[64];
+
+		snprintf(dir, sizeof(dir), ROOT "/n%d", i + 1);
+		CHECK(rr_dir_create(dir) == RR_OK);
+		make_config(i);
+		CHECK(rr_server_create(&cfgs[i], &srv[i]) == RR_OK);
+	}
+
+	return 0;
+}
+
+/* A peer that is down pins the leader's log. When it returns, it catches up from that log. */
+static int test_pinning(void)
+{
+	int leader = -1;
+	uint64_t last = 0;
+
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(commit_n(leader, 1, 100, &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+	CHECK(tick_ms(500) == 0);
+
+	/* Every peer is caught up: the leader gave up its old files. */
+	CHECK(first_log_index(leader) > 1);
+
+	int down = (leader + 1) % NODES;
+	uint64_t at_down = rr_server_applied_index(srv[down]);
+
+	rr_server_destroy(srv[down]);
+	srv[down] = NULL;
+	CHECK(commit_n(leader, 200, 150, &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+	CHECK(tick_ms(500) == 0);
+	CHECK(last > at_down + 100);
+
+	/* The checkpoint is far ahead, but the files that the down peer needs stay. */
+	CHECK(rr_server_checkpoint_index(srv[leader]) > at_down + 100);
+	CHECK(first_log_index(leader) <= at_down + 40);
+
+	CHECK(rr_server_create(&cfgs[down], &srv[down]) == RR_OK);
+	CHECK(commit_n(leader, 500, 5, &last) == 0);
+	CHECK(wait_applied(last, 30000) == 0);
+	CHECK(tick_ms(500) == 0);
+
+	/* Caught up again: the pin is gone. */
+	CHECK(first_log_index(leader) > at_down + 40);
+	return 0;
+}
+
+/* The voting flag of a member in the table of a node, or -1. *count is the size of the table. */
+static int voting_of(int idx, int32_t id, size_t *count)
+{
+	rr_consensus_member_t tab[RR_CONSENSUS_MEMBERS_MAX];
+
+	*count = rr_server_members(srv[idx], tab, RR_CONSENSUS_MEMBERS_MAX);
+
+	for (size_t i = 0; i < *count; i++) {
+		if (tab[i].id == id) {
+			return tab[i].voting;
+		}
+	}
+
+	return -1;
+}
+
+/* Tick until the leader's table has n members. */
+static int wait_member_count(int leader, size_t n, long timeout_ms)
+{
+	uint64_t end = now_ms() + (uint64_t) timeout_ms;
+	size_t count = 0;
+
+	while (now_ms() < end) {
+		CHECK(tick_all() == 0);
+		voting_of(leader, 0, &count);
+
+		if (count == n) {
+			return 0;
+		}
+
+		sleep_ms(1);
+	}
+
+	return 1;
+}
+
+/*
+ * A node joins without a vote, catches up and is promoted. A founder is removed. A node that
+ * restarts takes the saved member list, not the stale peers of rr.conf.
+ */
+static int test_membership(void)
+{
+	int leader = -1;
+	uint64_t last = 0;
+	size_t count = 0;
+
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(commit_n(leader, 1, 20, &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+
+	ports[3] = free_port();
+	CHECK(ports[3] != 0);
+	CHECK(rr_dir_create(ROOT "/n4") == RR_OK);
+	make_config(3);
+	cfgs[3].global.non_voting = true;
+	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
+	CHECK(!rr_server_is_leader(srv[3]));
+
+	int follower = (leader + 1) % NODES;
+
+	CHECK(rr_server_member_add(srv[follower], 4, "127.0.0.1", ports[3]) == RR_ERR_DENIED);
+	CHECK(rr_server_member_add(srv[leader], 4, "127.0.0.1", ports[3]) == RR_OK);
+
+	/* It gets the whole log, and the leader sees that it has caught up. */
+	CHECK(wait_applied(rr_server_applied_index(srv[leader]), 30000) == 0);
+
+	uint64_t end = now_ms() + 30000;
+
+	while (now_ms() < end && !rr_server_member_caught_up(srv[leader], 4)) {
+		CHECK(tick_all() == 0);
+		sleep_ms(1);
+	}
+
+	CHECK(rr_server_member_caught_up(srv[leader], 4));
+	CHECK(voting_of(leader, 4, &count) == 0 && count == 4);
+
+	CHECK(rr_server_member_promote(srv[leader], 4) == RR_OK);
+	CHECK(commit_n(leader, 100, 5, &last) == 0);
+	CHECK(wait_applied(last, 30000) == 0);
+	CHECK(voting_of(leader, 4, &count) == 1 && voting_of(3, 4, &count) == 1 && count == 4);
+
+	/* A founder goes. The leader cannot remove itself. */
+	int gone = follower;
+
+	CHECK(rr_server_member_remove(srv[leader], leader + 1) == RR_ERR_DENIED);
+	CHECK(rr_server_member_remove(srv[leader], gone + 1) == RR_OK);
+	CHECK(wait_member_count(leader, 3, 30000) == 0);
+	rr_server_destroy(srv[gone]);
+	srv[gone] = NULL;
+	CHECK(commit_n(leader, 200, 5, &last) == 0);
+	CHECK(wait_applied(last, 30000) == 0);
+
+	/* The joiner restarts with the old rr.conf: the saved list has 3 members and it votes. */
+	rr_server_destroy(srv[3]);
+	srv[3] = NULL;
+	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
+	CHECK(voting_of(3, 4, &count) == 1 && count == 3 && voting_of(3, gone + 1, &count) == -1);
+	CHECK(commit_n(leader, 300, 3, &last) == 0);
+	CHECK(wait_applied(last, 30000) == 0);
+	return 0;
+}
+
+/*
+ * A follower that catches up gets more entries in one message than its flusher queue holds. It
+ * waits for the writer and does not stop.
+ */
+static int test_small_pool(void)
+{
+	int leader = -1;
+	uint64_t last = 0;
+
+	pool_entries = 64;
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(commit_ticking(leader, 1, 20, &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+
+	int down = (leader + 1) % NODES;
+
+	rr_server_destroy(srv[down]);
+	srv[down] = NULL;
+	CHECK(commit_ticking(leader, 100, 400, &last) == 0);
+	CHECK(wait_applied(last, 30000) == 0);
+
+	CHECK(rr_server_create(&cfgs[down], &srv[down]) == RR_OK);
+	CHECK(commit_ticking(leader, 1000, 5, &last) == 0);
+	CHECK(wait_applied(last, 30000) == 0);
+	pool_entries = 0;
+	return 0;
+}
+
+/* Tick until every running node has this replicated cursor. */
+static int wait_cursor(uint32_t topic, const char *name, uint32_t gen, uint64_t value, long ms)
+{
+	uint64_t end = now_ms() + (uint64_t) ms;
+
+	while (now_ms() < end) {
+		int all = 1;
+
+		CHECK(tick_all() == 0);
+
+		for (int i = 0; i < SLOTS; i++) {
+			uint32_t g = 0;
+			uint64_t v = 0;
+
+			if (srv[i] != NULL) {
+				rr_server_cursor_get(srv[i], topic, name, 1, &g, &v);
+
+				if (g != gen || v != value) {
+					all = 0;
+				}
+			}
+		}
+
+		if (all) {
+			return 0;
+		}
+
+		sleep_ms(1);
+	}
+
+	return 1;
+}
+
+static int test_cursors(void)
+{
+	int leader = -1;
+	uint64_t last = 0;
+	uint32_t g = 0;
+	uint64_t v = 0;
+
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(create_topic(leader, "orders", &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+
+	for (uint8_t k = 1; k <= 5; k++) {
+		CHECK(commit_msg(leader, 1, k, k, &last) == 0);
+	}
+
+	CHECK(wait_applied(last, 15000) == 0);
+
+	int f1 = (leader + 1) % NODES;
+	int f2 = (leader + 2) % NODES;
+
+	/* A follower acks. Only that node knows it until the flush reaches the leader and the log. */
+	CHECK(rr_server_cursor_ack(srv[f1], 1, "billing", 0, 3) == RR_OK);
+	rr_server_cursor_get(srv[f1], 1, "billing", 0, &g, &v);
+	CHECK(g == 0 && v == 3);
+	rr_server_cursor_get(srv[f2], 1, "billing", 0, &g, &v);
+	CHECK(g == 0 && v == 0);
+	CHECK(wait_cursor(1, "billing", 0, 3, 15000) == 0);
+
+	/* The leader acks for itself. A lower ack of the same generation changes nothing. */
+	CHECK(rr_server_cursor_ack(srv[leader], 1, "billing", 0, 5) == RR_OK);
+	CHECK(rr_server_cursor_ack(srv[f1], 1, "billing", 0, 2) == RR_OK);
+	CHECK(wait_cursor(1, "billing", 0, 5, 15000) == 0);
+
+	/* A higher generation replaces the cursor, even with a lower value. */
+	CHECK(rr_server_cursor_ack(srv[f2], 1, "billing", 1, 1) == RR_OK);
+	CHECK(wait_cursor(1, "billing", 1, 1, 15000) == 0);
+
+	/* An ack of the old generation is refused at once, and one that is in flight is dropped. */
+	CHECK(rr_server_cursor_ack(srv[f1], 1, "billing", 0, 4) == RR_ERR_CONFLICT);
+	CHECK(rr_server_cursor_ack(srv[f1], 1, "billing", 1, 4) == RR_OK);
+	CHECK(wait_cursor(1, "billing", 1, 4, 15000) == 0);
+
+	/* A second subscription is its own row. */
+	CHECK(rr_server_cursor_ack(srv[f2], 1, "audit", 0, 2) == RR_OK);
+	CHECK(wait_cursor(1, "audit", 0, 2, 15000) == 0);
+	CHECK(wait_cursor(1, "billing", 1, 4, 15000) == 0);
+
+	/* A bad ack is refused on the node. */
+	CHECK(rr_server_cursor_ack(srv[f1], 9, "billing", 0, 1) == RR_ERR_NOT_FOUND);
+	CHECK(rr_server_cursor_ack(srv[f1], 1, "billing", 1, 6) == RR_ERR_INVALID);
+	CHECK(rr_server_cursor_ack(srv[f1], 1, "bad name", 1, 1) == RR_ERR_INVALID);
+
+	/* Lose the leader: an ack on a follower reaches the new leader. */
+	rr_server_destroy(srv[leader]);
+	srv[leader] = NULL;
+
+	int nl = -1;
+
+	CHECK(wait_leader(&nl) == 0 && nl != leader);
+
+	int other = nl == f1 ? f2 : f1;
+
+	CHECK(rr_server_cursor_ack(srv[other], 1, "billing", 1, 5) == RR_OK);
+	CHECK(wait_cursor(1, "billing", 1, 5, 20000) == 0);
+
+	/* The old leader comes back and learns the cursor from the log. */
+	CHECK(rr_server_create(&cfgs[leader], &srv[leader]) == RR_OK);
+	CHECK(wait_cursor(1, "billing", 1, 5, 20000) == 0);
+	CHECK(wait_cursor(1, "audit", 0, 2, 20000) == 0);
+	return 0;
+}
+
+int main(void)
+{
+	rrt_ca_t ca;
+	int rc;
+
+	rr_log_set_level(RR_LOG_ERROR);
+	clean();
+	rc = make_pki(&ca);
+
+	if (rc == 0) {
+		rc = test_cluster();
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_pinning();
+		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_small_pool();
+		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_membership();
+		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_cursors();
+		}
+
+		rrt_ca_free(&ca);
+	}
+
+	for (int i = 0; i < SLOTS; i++) {
+		rr_server_destroy(srv[i]);
+	}
+
+	if (getenv("RR_TEST_KEEP") == NULL) {
+		for (int i = 1; i <= SLOTS; i++) {
+			char path[64];
+
+			snprintf(path, sizeof(path), ROOT "/node%d.crt", i);
+			rr_file_unlink(path);
+			snprintf(path, sizeof(path), ROOT "/node%d.key", i);
+			rr_file_unlink(path);
+		}
+
+		rr_file_unlink(ROOT "/ca.crt");
+		clean();
+	}
+
+	if (rc == 0) {
+		puts("server_cluster: ok");
+	}
+
+	return rc;
+}

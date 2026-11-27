@@ -1,0 +1,196 @@
+#include "server/server.h"
+
+#include "core/log.h"
+#include "core/macros.h"
+#include "core/mem.h"
+#include "server_state_internal.h"
+
+static rr_status_t init_wake(struct rr_server *srv)
+{
+	atomic_init(&srv->sleeping, false);
+	atomic_init(&srv->stopping, false);
+	srv->wake_ready = false;
+
+	rr_status_t st = rr_mutex_init(&srv->wake_mu);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	st = rr_cond_init(&srv->wake_cv);
+
+	if (st != RR_OK) {
+		rr_mutex_destroy(&srv->wake_mu);
+	}
+
+	return st;
+}
+
+rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
+{
+	rr_server_t *srv = RR_NEW(RR_MEM_MISC, rr_server_t);
+
+	if (srv == NULL) {
+		return RR_ERR_NOMEM;
+	}
+
+	srv->cfg = *cfg;
+
+	rr_status_t st = init_wake(srv);
+
+	if (st != RR_OK) {
+		rr_free(srv);
+		return st;
+	}
+
+	st = rr_server_clients_init(srv);
+
+	if (st != RR_OK) {
+		rr_cond_destroy(&srv->wake_cv);
+		rr_mutex_destroy(&srv->wake_mu);
+		rr_free(srv);
+		return st;
+	}
+
+	st = rr_srvcur_init(srv);
+
+	if (st != RR_OK) {
+		rr_server_destroy(srv);
+		return st;
+	}
+
+	if (cfg->global.encryption_enabled) {
+		st = rr_crypto_load_kek(cfg->global.kek_path, srv->kek);
+		srv->has_kek = st == RR_OK;
+
+		if (st != RR_OK) {
+			RR_LOG_ERROR("cannot load the key file, status %d (kek_path = %s)", (int) st,
+			             cfg->global.kek_path);
+		}
+	}
+
+	if (st == RR_OK) {
+		st = rr_server_recover(srv);
+	}
+
+	if (st == RR_OK) {
+		st = rr_server_start_consensus(srv);
+	}
+
+	if (st == RR_OK) {
+		st = rr_consensus_tick(srv->consensus);
+	}
+
+	if (st == RR_OK) {
+		st = rr_server_start_net(srv);
+	}
+
+	if (st != RR_OK) {
+		rr_server_destroy(srv);
+		return st;
+	}
+
+	RR_LOG_WARN("server listening on %s on port %d", srv->cfg.global.listen_addr,
+	            srv->cfg.global.listen_port);
+
+	rr_server_acl_warn_bootstrap(srv);
+
+	RR_LOG_INFO("server started, term %llu, applied index %llu, leader %d",
+	            (unsigned long long) rr_consensus_term(srv->consensus),
+	            (unsigned long long) rr_consensus_applied_index(srv->consensus),
+	            rr_consensus_is_leader(srv->consensus));
+	*out = srv;
+	return RR_OK;
+}
+
+static void wait_for_work(struct rr_server *srv)
+{
+	if (rr_mutex_lock(&srv->wake_mu) != RR_OK) {
+		return;
+	}
+
+	atomic_store(&srv->sleeping, true);
+
+	if (!srv->wake_ready && !atomic_load(&srv->stopping)) {
+		rr_status_t st = rr_cond_timedwait(&srv->wake_cv, &srv->wake_mu, RR_SERVER_TICK_MAX_MS);
+
+		RR_UNUSED(st);
+	}
+
+	srv->wake_ready = false;
+	atomic_store(&srv->sleeping, false);
+
+	rr_status_t st = rr_mutex_unlock(&srv->wake_mu);
+
+	RR_UNUSED(st);
+}
+
+rr_status_t rr_server_run(rr_server_t *srv)
+{
+	while (!atomic_load(&srv->stopping)) {
+		rr_status_t st = rr_server_tick(srv);
+
+		if (st != RR_OK) {
+			return st;
+		}
+
+		if (!rr_consensus_pending(srv->consensus) && !rr_server_net_pending(srv)) {
+			wait_for_work(srv);
+		}
+	}
+
+	return RR_OK;
+}
+
+void rr_server_stop(rr_server_t *srv)
+{
+	atomic_store(&srv->stopping, true);
+
+	if (rr_mutex_lock(&srv->wake_mu) != RR_OK) {
+		return;
+	}
+
+	srv->wake_ready = true;
+
+	rr_status_t st = rr_cond_signal(&srv->wake_cv);
+
+	RR_UNUSED(st);
+	st = rr_mutex_unlock(&srv->wake_mu);
+	RR_UNUSED(st);
+}
+
+void rr_server_destroy(rr_server_t *srv)
+{
+	if (srv == NULL) {
+		return;
+	}
+
+	rr_server_capture_members(srv);
+	rr_server_clients_close(srv);
+	rr_net_peers_stop(srv->net);
+	rr_server_clients_destroy(srv);
+	rr_srvcur_destroy(srv);
+
+	if (srv->flusher != NULL) {
+		rr_flusher_stop(srv->flusher);
+	}
+
+	rr_consensus_destroy(srv->consensus);
+	srv->consensus = NULL;
+	rr_pool_destroy(srv->reqs);
+	rr_free(srv->read_buf);
+
+	if (srv->replay.apply != NULL) {
+		rr_status_t st = rr_server_save_checkpoint(srv);
+
+		RR_UNUSED(st);
+	}
+
+	rr_replay_result_free(&srv->replay);
+	rr_server_close_segments(srv);
+	rr_txlog_close(srv->log);
+	rr_crypto_cleanse(srv->kek, sizeof(srv->kek));
+	rr_cond_destroy(&srv->wake_cv);
+	rr_mutex_destroy(&srv->wake_mu);
+	rr_free(srv);
+}

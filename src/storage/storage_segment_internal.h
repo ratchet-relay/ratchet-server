@@ -1,0 +1,38 @@
+#ifndef RR_STORAGE_SEGMENT_INTERNAL_H
+#define RR_STORAGE_SEGMENT_INTERNAL_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "crypto/crypto.h"
+#include "format/block.h"
+#include "format/file_header.h"
+#include "platform/file.h"
+#include "storage/segment.h"
+#include "storage_scan_internal.h"
+
+/* Owner: the writer thread. */
+struct rr_segment {
+	rr_file_t file;
+	rr_file_header_t hdr;
+	rr_aead_t *aead;
+	uint8_t *buf;
+	size_t buf_cap;
+	size_t rec_cap;
+	uint64_t write_pos;
+	uint64_t next_offset;
+	uint64_t last_seq;
+	uint64_t last_ts;
+	bool has_last;
+	bool dirty;
+	bool broken;
+};
+
+rr_status_t rr_segment_alloc(uint32_t block_bytes, rr_segment_t **out);
+
+/* The block validator for segment files: message records with increasing sequence and time. */
+rr_status_t rr_segment_check_records(rr_block_scan_t *s, const rr_block_header_t *h,
+                                     const uint8_t *records, size_t len);
+
+#endif

@@ -1,0 +1,640 @@
+#include <stdio.h>
+#include <string.h>
+
+#include "config/config.h"
+#include "platform/file.h"
+
+#define CHECK(c)                                                                                   \
+	do {                                                                                           \
+		if (!(c)) {                                                                                \
+			fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c);                            \
+			return 1;                                                                              \
+		}                                                                                          \
+	} while (0)
+
+#define PATH "test_config.tmp"
+
+static rr_config_t cfg;
+static char err[256];
+
+static int write_text(const char *text, size_t len)
+{
+	rr_file_t f;
+
+	rr_file_unlink(PATH);
+	CHECK(rr_file_open(PATH, RR_FILE_WRITE | RR_FILE_CREATE | RR_FILE_EXCL, &f) == RR_OK);
+	CHECK(rr_file_pwrite(&f, text, len, 0) == RR_OK);
+	rr_file_close(&f);
+	return 0;
+}
+
+static rr_status_t load(const char *text, const char *datadir)
+{
+	if (write_text(text, strlen(text)) != 0) {
+		return RR_ERR_IO;
+	}
+
+	rr_config_defaults(&cfg);
+	err[0] = '\0';
+	return rr_config_load(&cfg, datadir, PATH, err, sizeof(err));
+}
+
+static const char DIGEST_A[] = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+static const char DIGEST_B[] = "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100";
+
+static int test_extensions(void)
+{
+	char text[2048];
+
+	snprintf(text, sizeof(text), "[extensions]\nload = %s /opt/rr/a.so, %s  /opt/rr/b.so\n",
+	         DIGEST_A, DIGEST_B);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(cfg.global.extension_count == 2);
+	CHECK(strcmp(cfg.global.extensions[0].path, "/opt/rr/a.so") == 0);
+	CHECK(strcmp(cfg.global.extensions[1].path, "/opt/rr/b.so") == 0);
+	CHECK(cfg.global.extensions[0].sha256[0] == 0x00 &&
+	      cfg.global.extensions[0].sha256[31] == 0xff);
+	CHECK(cfg.global.extensions[1].sha256[0] == 0xff &&
+	      cfg.global.extensions[1].sha256[31] == 0x00);
+
+	CHECK(load("[extensions]\nload =\n", "/d") == RR_OK);
+	CHECK(cfg.global.extension_count == 0);
+
+	const char *bad[] = {
+	    "relative.so",
+	    "0011 /opt/a.so",
+	    "00112233445566778899AABBCCDDEEFF00112233445566778899aabbccddeeff /opt/a.so",
+	    "00112233445566778899aabbccddeeff00112233445566778899aabbccddeefg /opt/a.so",
+	    "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff a.so",
+	};
+
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		snprintf(text, sizeof(text), "[extensions]\nload = %s\n", bad[i]);
+		CHECK(load(text, "/d") != RR_OK);
+		CHECK(strstr(err, "load") != NULL);
+	}
+
+	snprintf(text, sizeof(text), "[extensions]\nload = %s /opt/a.so, %s /opt/a.so\n", DIGEST_A,
+	         DIGEST_B);
+	CHECK(load(text, "/d") != RR_OK);
+	return 0;
+}
+
+static int test_defaults_and_validate(void)
+{
+	rr_config_defaults(&cfg);
+	CHECK(cfg.global.encryption_enabled && cfg.topic_defaults.encryption_enabled);
+	CHECK(cfg.topic_defaults.partitions == cfg.global.writer_threads);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+
+	strcpy(cfg.global.tls_cert_path, "c.pem");
+	strcpy(cfg.global.tls_key_path, "k.pem");
+	strcpy(cfg.global.tls_ca_path, "ca.pem");
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+
+	strcpy(cfg.global.kek_path, "kek.bin");
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+	return 0;
+}
+
+static int test_example_file(void)
+{
+	rr_config_defaults(&cfg);
+	CHECK(rr_config_load(&cfg, "/srv/rr", RR_EXAMPLE_CONF, err, sizeof(err)) == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+	CHECK(strcmp(cfg.global.tls_cert_path, RR_EXAMPLE_ETC "/tls/server.pem") == 0);
+	CHECK(strcmp(cfg.global.kek_path, RR_EXAMPLE_ETC "/keys/kek.bin") == 0);
+	CHECK(cfg.global.listen_port == 7443 && cfg.global.network_threads == 4);
+	CHECK(cfg.global.fsync_policy == RR_FSYNC_GROUP && cfg.global.group_commit_max_delay_us == 200);
+	CHECK(cfg.global.flusher_idle_poll_ms == 100 && cfg.global.log_level == RR_LOG_TRACE);
+	CHECK(cfg.global.log_format == RR_LOG_FORMAT_TEXT);
+	CHECK(cfg.global.flusher_queue_entries == 4096);
+	CHECK(cfg.global.txn_timeout_ms == 30000 && cfg.global.txn_max_bytes == (16ull << 20));
+	CHECK(cfg.global.txn_max_messages == 1000 && cfg.global.txn_staging_bytes == (256ull << 20));
+	CHECK(cfg.global.prepared_txn_max_age_ms == 0 &&
+	      cfg.global.decided_txn_retention_ms == 30ull * 86400ull * 1000ull);
+	CHECK(cfg.global.prepared_txn_max_count == 10000 &&
+	      cfg.global.prepared_txn_max_bytes == (1ull << 30));
+	CHECK(cfg.global.ack_flush_interval_ms == 200);
+	CHECK(cfg.global.txlog_file_bytes == (256ull << 20));
+	CHECK(cfg.global.checkpoint_interval_ms == 30000 &&
+	      cfg.global.txlog_retain_bytes == (1ull << 30));
+	CHECK(cfg.global.node_id == 1 && cfg.global.peer_count == 0);
+	CHECK(strcmp(cfg.global.peer_id_prefix, "spiffe://example.org/rr/node/") == 0);
+	CHECK(cfg.global.peer_queue_bytes == (64ull << 20));
+	CHECK(cfg.global.client_listener && cfg.global.max_connections == 256);
+	CHECK(cfg.global.admin_principal[0] == '\0');
+	CHECK(strcmp(cfg.global.peer_tls_ca_path, RR_EXAMPLE_ETC "/tls/nodes-ca.pem") == 0);
+
+	const rr_topic_defaults_t *t = &cfg.topic_defaults;
+
+	CHECK(t->partitions == 4 && t->segment_bytes == (1ull << 30));
+	CHECK(t->retention_ms == 7ull * 86400 * 1000 && t->max_message_bytes == (1u << 20));
+	CHECK(t->index_interval_bytes == 4096 && t->time_index_interval_ms == 1000);
+	return 0;
+}
+
+static int test_values(void)
+{
+	static const char text[] = "# a comment\n"
+	                           "; another\n"
+	                           "\n"
+	                           "[server]\r\n"
+	                           "  listen_addr =  127.0.0.1  \r\n"
+	                           "listen_port=9000\n"
+	                           "tls_cert = /abs/c.pem\n"
+	                           "tls_key = rel/k.pem\n"
+	                           "tls_ca = ca.pem\n"
+	                           "[resources]\n"
+	                           "network_threads = 3\n"
+	                           "writer_threads = 5\n"
+	                           "pin_threads = true\n"
+	                           "[storage]\n"
+	                           "fsync_policy = every_commit\n"
+	                           "flusher_idle_poll_ms = 25\n"
+	                           "flusher_queue_entries = 128\n"
+	                           "[logging]\n"
+	                           "level = trace\n"
+	                           "format = json\n"
+	                           "[security]\n"
+	                           "encryption = false\n"
+	                           "[security]\n"
+	                           "kek_path = keys/kek.bin\n"
+	                           "[transactions]\n"
+	                           "txn_timeout_ms = 1500\n"
+	                           "[topic_defaults]\n"
+	                           "retention = 36h\n"
+	                           "segment_bytes = 64MB\n"
+	                           "retention_bytes = 2TB\n"
+	                           "max_message_bytes = 8MB\n"
+	                           "index_interval_bytes = 8KB\n"
+	                           "time_index_interval_ms = 250\n";
+
+	CHECK(load(text, "/data") == RR_OK);
+	CHECK(strcmp(cfg.global.listen_addr, "127.0.0.1") == 0 && cfg.global.listen_port == 9000);
+	CHECK(strcmp(cfg.global.tls_cert_path, "/abs/c.pem") == 0);
+	CHECK(strcmp(cfg.global.tls_key_path, "/data/rel/k.pem") == 0);
+	CHECK(cfg.global.network_threads == 3 && cfg.global.writer_threads == 5);
+	CHECK(cfg.global.pin_threads && !cfg.global.encryption_enabled);
+	CHECK(cfg.global.fsync_policy == RR_FSYNC_EVERY_COMMIT && cfg.global.txn_timeout_ms == 1500);
+	CHECK(cfg.global.flusher_idle_poll_ms == 25 && cfg.global.log_level == RR_LOG_TRACE);
+	CHECK(cfg.global.flusher_queue_entries == 128 && cfg.global.log_format == RR_LOG_FORMAT_JSON);
+	CHECK(strcmp(cfg.global.kek_path, "/data/keys/kek.bin") == 0);
+	CHECK(strcmp(cfg.global.data_dir, "/data/topics") == 0);
+
+	const rr_topic_defaults_t *t = &cfg.topic_defaults;
+
+	CHECK(t->retention_ms == 36ull * 3600 * 1000 && t->segment_bytes == (64ull << 20));
+	CHECK(t->retention_bytes == (2ull << 40) && t->max_message_bytes == (8u << 20));
+	CHECK(t->index_interval_bytes == 8192 && t->time_index_interval_ms == 250);
+	CHECK(t->partitions == 5 && !t->encryption_enabled);
+	return 0;
+}
+
+static int test_unset_defaults_follow_global(void)
+{
+	CHECK(load("[resources]\nwriter_threads = 7\n[security]\nencryption = false\n", "/d") == RR_OK);
+	CHECK(cfg.topic_defaults.partitions == 7 && !cfg.topic_defaults.encryption_enabled);
+	CHECK(cfg.topic_defaults.segment_bytes == (1ull << 30));
+
+	CHECK(load("[topic_defaults]\npartitions = 2\nencryption = false\n[resources]\n"
+	           "writer_threads = 7\n",
+	           "/d") == RR_OK);
+	CHECK(cfg.topic_defaults.partitions == 2 && !cfg.topic_defaults.encryption_enabled);
+	CHECK(cfg.global.encryption_enabled);
+	return 0;
+}
+
+static int test_directory_of_file(void)
+{
+	CHECK(load("[security]\nkek_path = k.bin\n", NULL) == RR_OK);
+	CHECK(strcmp(cfg.global.kek_path, "../data/k.bin") == 0);
+	CHECK(strcmp(cfg.global.datadir, "../data") == 0);
+	CHECK(strcmp(cfg.global.txlog_dir, "../data/txlog") == 0);
+
+	/* A config in etc/ gives the data directory next to it, not inside it. */
+	rr_config_defaults(&cfg);
+	CHECK(rr_config_load(&cfg, NULL, RR_EXAMPLE_CONF, err, sizeof(err)) == RR_OK);
+	CHECK(strstr(cfg.global.datadir, "..") == NULL);
+	CHECK(strstr(cfg.global.datadir, "/build/data") != NULL ||
+	      strstr(cfg.global.datadir, "/data") != NULL);
+	CHECK(strstr(cfg.global.txlog_dir, "/data/txlog") != NULL);
+
+	/* -D wins. */
+	CHECK(load("", "/srv/rr") == RR_OK);
+	CHECK(strcmp(cfg.global.datadir, "/srv/rr") == 0);
+	CHECK(strcmp(cfg.global.index_dir, "/srv/rr/index") == 0);
+	return 0;
+}
+
+static int expect_error(const char *text, const char *needle)
+{
+	CHECK(load(text, "/d") == RR_ERR_INVALID);
+	CHECK(strstr(err, needle) != NULL);
+	return 0;
+}
+
+/* A failure names the setting and shows the value that caused it. */
+static int test_error_values(void)
+{
+	char text[512];
+	const char *base =
+	    "[server]\ntls_cert = c\ntls_key = k\ntls_ca = a\n[security]\nkek_path = kek\n";
+
+	CHECK(expect_error("[resources]\npin_threads = yes\n", "pin_threads = yes") == 0);
+	CHECK(expect_error("[server]\nlisten_port = 70000\n", "listen_port = 70000") == 0);
+
+	snprintf(text, sizeof(text), "%s[storage]\nflusher_idle_poll_ms = 60001\n", base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+	CHECK(strstr(err, "flusher_idle_poll_ms = 60001") != NULL);
+
+	snprintf(text, sizeof(text), "%s[storage]\nflusher_queue_entries = 63\n", base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+	CHECK(strstr(err, "flusher_queue_entries = 63") != NULL);
+
+	snprintf(text, sizeof(text), "%s[storage]\ntxlog_file_bytes = 127MB\n", base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+	CHECK(strstr(err, "txlog_file_bytes") != NULL);
+
+	snprintf(text, sizeof(text), "%s[storage]\ntxlog_file_bytes = 1GB\n", base);
+	CHECK(load(text, "/d") == RR_OK && cfg.global.txlog_file_bytes == (1ull << 30));
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+
+	snprintf(text, sizeof(text), "%s[storage]\ntxlog_file_bytes = 128MB\n", base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+
+	snprintf(text, sizeof(text), "%s[storage]\ncheckpoint_interval = 999ms\n", base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+	CHECK(strstr(err, "checkpoint_interval") != NULL);
+
+	snprintf(text, sizeof(text), "%s[storage]\ncheckpoint_interval = 1h\ntxlog_retain_bytes = 0\n",
+	         base);
+	CHECK(load(text, "/d") == RR_OK && cfg.global.checkpoint_interval_ms == 3600000);
+	CHECK(cfg.global.txlog_retain_bytes == 0);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+
+	snprintf(text, sizeof(text), "%s[storage]\ntxlog_retain_bytes = 2TB\n", base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+	CHECK(strstr(err, "txlog_retain_bytes") != NULL);
+
+	snprintf(text, sizeof(text), "%s[topic_defaults]\nmax_message_bytes = 9MB\n", base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+	CHECK(strstr(err, "max_message_bytes = 9437184") != NULL);
+
+	CHECK(load("[server]\nlisten_port = 1\n", "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+	CHECK(strstr(err, "tls_cert = ''") != NULL);
+	return 0;
+}
+
+static int test_errors(void)
+{
+	CHECK(expect_error("[server]\nbogus = 1\n", "line 2: unknown setting: bogus") == 0);
+	CHECK(expect_error("[nope]\n", "line 1: unknown section: nope") == 0);
+	CHECK(expect_error("listen_port = 1\n", "line 1: setting outside a section") == 0);
+	CHECK(expect_error("[server]\nlisten_port = 70000\n", "line 2: invalid value for") == 0);
+	CHECK(expect_error("[server]\nlisten_port = -1\n", "line 2: invalid value for") == 0);
+	CHECK(expect_error("[server]\nlisten_port = \n", "line 2: invalid value for") == 0);
+	CHECK(expect_error("[server]\nlisten_port = 1x\n", "invalid value") == 0);
+	CHECK(expect_error("[server]\nlisten_port\n", "line 2: expected name = value") == 0);
+	CHECK(expect_error("[server]\n= 5\n", "line 2: setting has no name") == 0);
+	CHECK(expect_error("[server\n", "line 1: section header has no closing bracket") == 0);
+	CHECK(expect_error("[resources]\npin_threads = yes\n", "invalid value for: pin_threads") == 0);
+	CHECK(expect_error("[storage]\nfsync_policy = never\n", "invalid value for: fsync_policy") ==
+	      0);
+	CHECK(expect_error("[logging]\nlevel = verbose\n", "invalid value for: level") == 0);
+	CHECK(expect_error("[logging]\nlevel = INFO\n", "invalid value for: level") == 0);
+	CHECK(expect_error("[logging]\nformat = xml\n", "invalid value for: format") == 0);
+	CHECK(expect_error("[logging]\nformat = JSON\n", "invalid value for: format") == 0);
+	CHECK(expect_error("[topic_defaults]\nretention = 7\n", "invalid value for: retention") == 0);
+	CHECK(expect_error("[topic_defaults]\nretention = 7w\n", "invalid value for: retention") == 0);
+	CHECK(expect_error("[topic_defaults]\nsegment_bytes = 99999999999999TB\n", "invalid") == 0);
+	CHECK(expect_error("[topic_defaults]\nsegment_bytes = 1gb\n", "invalid value") == 0);
+	CHECK(expect_error("[topic_defaults]\nsegment_bytes = 1GiB\n", "invalid value") == 0);
+	CHECK(expect_error("[topic_defaults]\nsegment_bytes = 1 GB\n", "invalid value") == 0);
+	CHECK(expect_error("[topic_defaults]\nsegment_bytes = GB\n", "invalid value") == 0);
+	CHECK(expect_error("[topic_defaults]\nindex_interval_bytes = 8GB\n", "invalid value") == 0);
+	CHECK(expect_error("[topic_defaults]\nlisten_port = 1\n", "unknown setting: listen_port") == 0);
+	CHECK(expect_error("[server]\npartitions = 1\n", "unknown setting: partitions") == 0);
+	CHECK(expect_error("[topic orders]\npartitions = 8\n",
+	                   "line 1: unknown section: topic orders") == 0);
+	CHECK(expect_error("[resources]\nmax_memory = 4GB\n", "unknown setting: max_memory") == 0);
+
+	char long_line[1100];
+
+	memset(long_line, 'a', sizeof(long_line) - 1);
+	long_line[sizeof(long_line) - 1] = '\0';
+	CHECK(expect_error(long_line, "line 1: line is too long") == 0);
+
+	char long_value[600];
+
+	memcpy(long_value, "[server]\ntls_cert = ", 20);
+	memset(long_value + 20, 'p', sizeof(long_value) - 21);
+	long_value[sizeof(long_value) - 1] = '\0';
+	CHECK(expect_error(long_value, "invalid value for: tls_cert") == 0);
+
+	CHECK(write_text("[server]\0\n", 10) == 0);
+	rr_config_defaults(&cfg);
+	CHECK(rr_config_load(&cfg, "/d", PATH, err, sizeof(err)) == RR_ERR_INVALID);
+	CHECK(strstr(err, "NUL") != NULL);
+
+	CHECK(rr_config_load(&cfg, "/d", "does-not-exist.conf", err, sizeof(err)) == RR_ERR_NOT_FOUND);
+	CHECK(rr_config_load(&cfg, NULL, NULL, err, sizeof(err)) == RR_ERR_INVALID);
+	CHECK(rr_config_load(&cfg, "/d", ".", err, sizeof(err)) == RR_ERR_INVALID);
+
+	char deep[RR_PATH_MAX];
+
+	memset(deep, 'x', sizeof(deep) - 1);
+	deep[sizeof(deep) - 1] = '\0';
+	CHECK(load("[security]\nkek_path = kek\n", deep) == RR_ERR_INVALID);
+	CHECK(strstr(err, "too long") != NULL);
+	return 0;
+}
+
+static int test_validate_topic_defaults(void)
+{
+	static const char base[] =
+	    "[server]\ntls_cert = c\ntls_key = k\ntls_ca = a\n[security]\nkek_path = kek\n";
+	char text[512];
+
+	snprintf(text, sizeof(text), "%s[topic_defaults]\npartitions = 3\n", base);
+	CHECK(load(text, "/d") == RR_OK && rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+
+	const char *bad[] = {"[topic_defaults]\npartitions = 0\n",
+	                     "[topic_defaults]\npartitions = 65\n",
+	                     "[resources]\nwriter_threads = 65\n",
+	                     "[topic_defaults]\nsegment_bytes = 0\n",
+	                     "[topic_defaults]\nindex_interval_bytes = 0\n",
+	                     "[topic_defaults]\ntime_index_interval_ms = 0\n",
+	                     "[topic_defaults]\nmax_message_bytes = 9MB\n",
+	                     "[topic_defaults]\nmax_message_bytes = 0\n",
+	                     "[security]\nencryption = false\n[topic_defaults]\nencryption = true\n",
+	                     "[server]\nlisten_port = 0\n",
+	                     "[storage]\nflusher_idle_poll_ms = 0\n",
+	                     "[storage]\nflusher_idle_poll_ms = 60001\n",
+	                     "[storage]\nflusher_queue_entries = 63\n",
+	                     "[storage]\nflusher_queue_entries = 1048577\n",
+	                     "[storage]\ntxlog_file_bytes = 127MB\n",
+	                     "[storage]\ntxlog_file_bytes = 1025MB\n",
+	                     "[storage]\ncheckpoint_interval = 999ms\n",
+	                     "[storage]\ncheckpoint_interval = 2h\n",
+	                     "[storage]\ntxlog_retain_bytes = 2TB\n",
+	                     "[transactions]\ntxn_timeout_ms = 0\n",
+	                     "[transactions]\ntxn_max_bytes = 0\n",
+	                     "[transactions]\ntxn_max_bytes = 65MB\n",
+	                     "[transactions]\ntxn_max_bytes = 512KB\n",
+	                     "[transactions]\ntxn_max_messages = 0\n",
+	                     "[transactions]\ntxn_max_messages = 10001\n",
+	                     "[transactions]\ntxn_staging_bytes = 8MB\n",
+	                     "[transactions]\ntxn_staging_bytes = 2TB\n",
+	                     "[transactions]\nprepared_txn_max_age = 500ms\n",
+	                     "[transactions]\nprepared_txn_max_age = 4000d\n",
+	                     "[transactions]\ndecided_txn_retention = 59m\n",
+	                     "[transactions]\ndecided_txn_retention = 4000d\n",
+	                     "[transactions]\nprepared_txn_max_count = 0\n",
+	                     "[transactions]\nprepared_txn_max_count = 1000001\n",
+	                     "[transactions]\nprepared_txn_max_bytes = 8MB\n",
+	                     "[transactions]\nprepared_txn_max_bytes = 2TB\n",
+	                     "[consume]\nack_flush_interval = 9ms\n",
+	                     "[consume]\nack_flush_interval = 61s\n"};
+
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		snprintf(text, sizeof(text), "%s%s", base, bad[i]);
+		CHECK(load(text, "/d") == RR_OK);
+		CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+	}
+
+	snprintf(text, sizeof(text), "%s[topic_defaults]\nmax_message_bytes = 8MB\n", base);
+	CHECK(load(text, "/d") == RR_OK && rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+
+	snprintf(text, sizeof(text),
+	         "%s[transactions]\ntxn_max_bytes = 64MB\ntxn_max_messages = 10000\n"
+	         "txn_staging_bytes = 64MB\n",
+	         base);
+	CHECK(load(text, "/d") == RR_OK && rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+	CHECK(cfg.global.txn_max_bytes == (64ull << 20) && cfg.global.txn_max_messages == 10000);
+
+	snprintf(text, sizeof(text), "%s[transactions]\ntxn_max_bytes = 512KB\n", base);
+	CHECK(load(text, "/d") == RR_OK &&
+	      rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+	CHECK(strstr(err, "txn_max_bytes = 524288") != NULL);
+
+	snprintf(text, sizeof(text),
+	         "%s[transactions]\nprepared_txn_max_age = 7d\ndecided_txn_retention = 1h\n"
+	         "prepared_txn_max_count = 5\nprepared_txn_max_bytes = 64MB\n",
+	         base);
+	CHECK(load(text, "/d") == RR_OK && rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+	CHECK(cfg.global.prepared_txn_max_age_ms == 7ull * 86400ull * 1000ull);
+	CHECK(cfg.global.decided_txn_retention_ms == 3600ull * 1000ull);
+	CHECK(cfg.global.prepared_txn_max_count == 5);
+
+	snprintf(text, sizeof(text), "%s[consume]\nack_flush_interval = 1s\n", base);
+	CHECK(load(text, "/d") == RR_OK && rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+	CHECK(cfg.global.ack_flush_interval_ms == 1000);
+
+	snprintf(text, sizeof(text), "%s[consume]\nack_flush_interval = 5ms\n", base);
+	CHECK(load(text, "/d") == RR_OK &&
+	      rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+	CHECK(strstr(err, "ack_flush_interval = 5 ms") != NULL);
+
+	snprintf(text, sizeof(text), "%s[topic_defaults]\npartitions = 64\n", base);
+	CHECK(load(text, "/d") == RR_OK && rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+
+	snprintf(text, sizeof(text), "%s[resources]\nwriter_threads = 64\n", base);
+	CHECK(load(text, "/d") == RR_OK && rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+	CHECK(cfg.topic_defaults.partitions == 64);
+	return 0;
+}
+
+static int test_cluster(void)
+{
+	static const char base[] =
+	    "[server]\ntls_cert = c\ntls_key = k\ntls_ca = a\n[security]\nkek_path = kek\n";
+	char text[512];
+
+	rr_config_defaults(&cfg);
+	CHECK(cfg.global.node_id == 1 && cfg.global.peer_count == 0);
+
+	CHECK(load("[cluster]\nnode_id = 2\npeers = 1=10.0.0.1:7443, 3 = [::1]:9000 ,4=h:1\n", "/d") ==
+	      RR_OK);
+	CHECK(cfg.global.node_id == 2 && cfg.global.peer_count == 3);
+	CHECK(cfg.global.peers[0].id == 1 && strcmp(cfg.global.peers[0].host, "10.0.0.1") == 0);
+	CHECK(cfg.global.peers[0].port == 7443);
+	CHECK(cfg.global.peers[1].id == 3 && strcmp(cfg.global.peers[1].host, "::1") == 0);
+	CHECK(cfg.global.peers[1].port == 9000);
+	CHECK(cfg.global.peers[2].id == 4 && cfg.global.peers[2].port == 1);
+
+	CHECK(load("[cluster]\npeers =\n", "/d") == RR_OK && cfg.global.peer_count == 0);
+
+	const char *bad[] = {"peers = 2",
+	                     "peers = 2=h",
+	                     "peers = 2=h:0",
+	                     "peers = 2=h:65536",
+	                     "peers = 2=:80",
+	                     "peers = 0=h:80",
+	                     "peers = 2147483648=h:80",
+	                     "peers = x=h:80",
+	                     "peers = 2=h:80,2=g:80",
+	                     "peers = 2=h:80,",
+	                     "peers = 2=a:b:80",
+	                     "peers = 2=[::1:80",
+	                     "peers = 2=h h:80",
+	                     "node_id = -1"};
+
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		snprintf(text, sizeof(text), "[cluster]\n%s\n", bad[i]);
+		CHECK(load(text, "/d") == RR_ERR_INVALID);
+		CHECK(strstr(err, "invalid value for") != NULL);
+	}
+
+	char many[256] = "[cluster]\npeers = ";
+
+	for (unsigned i = 1; i <= RR_PEERS_MAX + 1; i++) {
+		char item[24];
+
+		snprintf(item, sizeof(item), "%s%u=h:80", i > 1 ? "," : "", i + 1);
+		strcat(many, item);
+	}
+
+	CHECK(load(many, "/d") == RR_ERR_INVALID);
+
+	snprintf(text, sizeof(text), "%s[cluster]\nnode_id = 0\n", base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+	CHECK(strstr(err, "node_id = 0") != NULL);
+
+	snprintf(text, sizeof(text), "%s[cluster]\nnode_id = 2\npeers = 1=a:1,2=b:1\n", base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+	CHECK(strstr(err, "node_id = 2") != NULL);
+
+	snprintf(text, sizeof(text), "%s[cluster]\nnode_id = 2\npeers = 1=a:1,3=b:1\n", base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+	CHECK(strstr(err, "peer_id_prefix") != NULL);
+
+	snprintf(text, sizeof(text),
+	         "%s[cluster]\nnode_id = 2\npeers = 1=a:1,3=b:1\npeer_id_prefix = spiffe://x/n/\n"
+	         "peer_queue_bytes = 8MB\n",
+	         base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+	CHECK(strcmp(cfg.global.peer_id_prefix, "spiffe://x/n/") == 0);
+	CHECK(cfg.global.peer_queue_bytes == (8ull << 20));
+
+	const char *bad_queue[] = {"peer_queue_bytes = 1023KB", "peer_queue_bytes = 2GB"};
+
+	for (size_t i = 0; i < sizeof(bad_queue) / sizeof(bad_queue[0]); i++) {
+		snprintf(text, sizeof(text), "%s[cluster]\n%s\n", base, bad_queue[i]);
+		CHECK(load(text, "/d") == RR_OK);
+		CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+		CHECK(strstr(err, "peer_queue_bytes = ") != NULL);
+	}
+
+	snprintf(text, sizeof(text), "%s[cluster]\nmax_inflight_appends = 16\n", base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+	CHECK(cfg.global.max_inflight_appends == 16);
+
+	const char *bad_inflight[] = {"max_inflight_appends = 0", "max_inflight_appends = 1025"};
+
+	for (size_t i = 0; i < sizeof(bad_inflight) / sizeof(bad_inflight[0]); i++) {
+		snprintf(text, sizeof(text), "%s[cluster]\n%s\n", base, bad_inflight[i]);
+		CHECK(load(text, "/d") == RR_OK);
+		CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+		CHECK(strstr(err, "max_inflight_appends = ") != NULL);
+	}
+
+	snprintf(text, sizeof(text), "%s[cluster]\nnon_voting = true\n", base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+	CHECK(strstr(err, "non_voting") != NULL);
+	snprintf(text, sizeof(text),
+	         "%s[cluster]\nnon_voting = true\npeers = 1=h:1\npeer_id_prefix = s/\nnode_id = 2\n",
+	         base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK && cfg.global.non_voting);
+
+	snprintf(text, sizeof(text), "%s[cluster]\nmax_frame_bytes = 1MB\n", base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+	CHECK(cfg.global.max_frame_bytes == (1ull << 20));
+
+	const char *bad_frame[] = {"max_frame_bytes = 63KB", "max_frame_bytes = 9MB"};
+
+	for (size_t i = 0; i < sizeof(bad_frame) / sizeof(bad_frame[0]); i++) {
+		snprintf(text, sizeof(text), "%s[cluster]\n%s\n", base, bad_frame[i]);
+		CHECK(load(text, "/d") == RR_OK);
+		CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+		CHECK(strstr(err, "max_frame_bytes = ") != NULL);
+	}
+
+	rr_config_defaults(&cfg);
+	CHECK(cfg.global.extension_count == 0 && !cfg.global.non_voting);
+	CHECK(cfg.global.max_frame_bytes == (256ull << 10));
+	CHECK(cfg.global.peer_queue_bytes == (64ull << 20) && cfg.global.peer_id_prefix[0] == '\0');
+	CHECK(cfg.global.max_inflight_appends == 4);
+	return 0;
+}
+
+static int test_client_settings(void)
+{
+	static const char base[] =
+	    "[server]\ntls_cert = c\ntls_key = k\ntls_ca = a\n[security]\nkek_path = kek\n";
+	char text[512];
+
+	rr_config_defaults(&cfg);
+	CHECK(!cfg.global.client_listener && cfg.global.max_connections == 256);
+	CHECK(cfg.global.admin_principal[0] == '\0' && cfg.global.peer_tls_ca_path[0] == '\0');
+
+	snprintf(text, sizeof(text), "%s[server]\npeer_tls_ca = nodes.pem\n", base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+	CHECK(strcmp(cfg.global.peer_tls_ca_path, "/d/nodes.pem") == 0);
+
+	snprintf(text, sizeof(text),
+	         "%s[server]\nclient_listener = true\nmax_connections = 4096\n"
+	         "[bootstrap]\nadmin_principal = spiffe://example.org/rr/admin\n",
+	         base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+	CHECK(cfg.global.client_listener && cfg.global.max_connections == 4096);
+	CHECK(strcmp(cfg.global.admin_principal, "spiffe://example.org/rr/admin") == 0);
+
+	const char *bad[] = {"[server]\nmax_connections = 0\n", "[server]\nmax_connections = 4097\n",
+	                     "[bootstrap]\nadmin_principal = admin\n",
+	                     "[bootstrap]\nadmin_principal = spiffe://\n",
+	                     "[bootstrap]\nadmin_principal = spiffe://a b\n"};
+	const char *named[] = {"max_connections = ", "max_connections = ", "admin_principal = ",
+	                       "admin_principal = ", "admin_principal = "};
+
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		snprintf(text, sizeof(text), "%s%s", base, bad[i]);
+		CHECK(load(text, "/d") == RR_OK);
+		CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+		CHECK(strstr(err, named[i]) != NULL);
+	}
+
+	return 0;
+}
+
+int main(void)
+{
+	if (test_defaults_and_validate() != 0 || test_example_file() != 0 || test_values() != 0 ||
+	    test_unset_defaults_follow_global() != 0 || test_directory_of_file() != 0 ||
+	    test_errors() != 0 || test_error_values() != 0 || test_validate_topic_defaults() != 0 ||
+	    test_cluster() != 0 || test_extensions() != 0 || test_client_settings() != 0) {
+		return 1;
+	}
+
+	rr_file_unlink(PATH);
+	puts("config: ok");
+	return 0;
+}

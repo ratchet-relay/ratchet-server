@@ -1,0 +1,585 @@
+#include <stdio.h>
+#include <string.h>
+
+#include "core/mem.h"
+#include "crypto/crypto.h"
+#include "platform/clock.h"
+#include "platform/dir.h"
+#include "platform/file.h"
+#include "platform/thread.h"
+#include "server/server.h"
+#include "storage/metafile.h"
+
+#define CHECK(c)                                                                                   \
+	do {                                                                                           \
+		if (!(c)) {                                                                                \
+			fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c);                            \
+			return 1;                                                                              \
+		}                                                                                          \
+	} while (0)
+
+#define ROOT "test_server.d"
+#define TXLOG ROOT "/txlog"
+#define GROUP_DIR TXLOG "/1"
+#define META GROUP_DIR "/meta.rrm"
+#define KEK ROOT "/kek.bin"
+#define TOPICS ROOT "/topics"
+#define SEG_FILE "/p00000-00000000000000000000.rrs"
+
+static rr_status_t rm_visit(const char *name, void *ctx)
+{
+	char path[256];
+
+	snprintf(path, sizeof(path), "%s/%s", (const char *) ctx, name);
+	rr_file_unlink(path);
+	return RR_OK;
+}
+
+static void rm_dir(const char *path)
+{
+	char base[256];
+
+	snprintf(base, sizeof(base), "%s", path);
+
+	if (rr_dir_list(path, rm_visit, base) == RR_OK) {
+		rr_dir_remove(path);
+	}
+}
+
+static void clean(void)
+{
+	rm_dir(TOPICS "/orders");
+	rm_dir(TOPICS "/payments");
+	rm_dir(TOPICS "/audit");
+	rm_dir(TOPICS);
+	rm_dir(GROUP_DIR);
+	rm_dir(TXLOG);
+	rm_dir(ROOT);
+}
+
+static void make_config(rr_config_t *cfg, bool encrypted)
+{
+	rr_config_defaults(cfg);
+	snprintf(cfg->global.txlog_dir, sizeof(cfg->global.txlog_dir), "%s", TXLOG);
+	snprintf(cfg->global.kek_path, sizeof(cfg->global.kek_path), "%s", KEK);
+	snprintf(cfg->global.data_dir, sizeof(cfg->global.data_dir), "%s", TOPICS);
+	cfg->global.encryption_enabled = encrypted;
+	cfg->topic_defaults.encryption_enabled = encrypted;
+	cfg->global.txlog_file_bytes = 4ull << 20;
+	rr_log_set_level(RR_LOG_ERROR);
+}
+
+static int meta_exists(void)
+{
+	rr_file_t f;
+
+	if (rr_file_open(META, RR_FILE_READ, &f) != RR_OK) {
+		return 0;
+	}
+
+	rr_file_close(&f);
+	return 1;
+}
+
+/* Start, stop and start again, with and without encryption. */
+static int test_start_twice(bool encrypted)
+{
+	static rr_config_t cfg;
+	rr_server_t *srv = NULL;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(&cfg, encrypted);
+
+	if (encrypted) {
+		CHECK(rr_crypto_create_kek(KEK) == RR_OK);
+	}
+
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK && srv != NULL);
+	CHECK(meta_exists());
+	rr_server_destroy(srv);
+
+	srv = NULL;
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK && srv != NULL);
+	rr_server_destroy(srv);
+	return 0;
+}
+
+static int test_refuse_to_start(void)
+{
+	static rr_config_t cfg;
+	rr_server_t *srv = NULL;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+
+	/* A missing KEK file stops the start. */
+	make_config(&cfg, true);
+	CHECK(rr_server_create(&cfg, &srv) == RR_ERR_NOT_FOUND && srv == NULL);
+
+	/* A damaged metadata file stops the start. */
+	make_config(&cfg, false);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	rr_server_destroy(srv);
+
+	rr_file_t f;
+
+	CHECK(rr_file_open(META, RR_FILE_WRITE, &f) == RR_OK);
+	CHECK(rr_file_pwrite(&f, "x", 1, 20) == RR_OK);
+	rr_file_close(&f);
+	srv = NULL;
+	CHECK(rr_server_create(&cfg, &srv) == RR_ERR_CORRUPT && srv == NULL);
+	return 0;
+}
+
+static int copy_file(const char *from, const char *to)
+{
+	FILE *in = fopen(from, "rb");
+	FILE *out = fopen(to, "wb");
+	char buf[4096];
+	size_t n;
+	int ok = in != NULL && out != NULL;
+
+	while (ok && (n = fread(buf, 1, sizeof(buf), in)) > 0) {
+		ok = fwrite(buf, 1, n, out) == n;
+	}
+
+	if (in != NULL) {
+		fclose(in);
+	}
+
+	if (out != NULL) {
+		ok = fclose(out) == 0 && ok;
+	}
+
+	return ok;
+}
+
+/* Tick until the node has applied index. The test thread is the Raft thread. */
+static int run_to(rr_server_t *srv, uint64_t index)
+{
+	uint64_t start = 0;
+	uint64_t now = 0;
+
+	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
+
+	while (rr_server_applied_index(srv) < index) {
+		CHECK(rr_server_tick(srv) == RR_OK);
+		CHECK(rr_clock_monotonic_us(&now) == RR_OK && now - start < 5000000u);
+	}
+
+	return 0;
+}
+
+static int commit_n(rr_server_t *srv, uint64_t first_seq, uint64_t n, uint64_t *last_index)
+{
+	for (uint64_t i = 0; i < n; i++) {
+		rr_txn_payload_t p = {0};
+
+		p.producer_id = 1;
+		p.txn_seq = first_seq + i;
+		CHECK(rr_server_commit(srv, &p, last_index) == RR_OK);
+	}
+
+	return 0;
+}
+
+static int test_commit_and_restart(void)
+{
+	static rr_config_t cfg;
+	rr_server_t *srv = NULL;
+	uint64_t index = 0;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(&cfg, false);
+
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(rr_server_is_leader(srv) && rr_server_term(srv) == 1 &&
+	      rr_server_applied_index(srv) == 1);
+	CHECK(copy_file(META, ROOT "/meta.old") == 1);
+	CHECK(commit_n(srv, 1, 20, &index) == 0 && index == 21);
+	CHECK(run_to(srv, 21) == 0);
+	rr_server_destroy(srv);
+
+	/* A clean stop saved a checkpoint. A new term appends one no-op. */
+	srv = NULL;
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(rr_server_term(srv) == 2 && rr_server_applied_index(srv) == 22);
+	CHECK(commit_n(srv, 21, 5, &index) == 0 && index == 27);
+	CHECK(run_to(srv, 27) == 0);
+	rr_server_destroy(srv);
+
+	/* A crash before any checkpoint: the old file, the whole log replays through consensus. */
+	CHECK(copy_file(ROOT "/meta.old", META) == 1);
+	srv = NULL;
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(rr_server_term(srv) == 3 && rr_server_applied_index(srv) == 28);
+	rr_server_destroy(srv);
+	return 0;
+}
+
+static int create_topic(rr_server_t *srv, const char *name, uint32_t parts, uint32_t *id)
+{
+	rr_server_topic_spec_t spec = {0};
+	uint64_t index = 0;
+
+	spec.name = name;
+	spec.partition_count = parts;
+	CHECK(rr_server_topic_create(srv, &spec, id, &index) == RR_OK);
+	CHECK(run_to(srv, index) == 0);
+	return 0;
+}
+
+static int commit_to_topic(rr_server_t *srv, uint32_t topic_id, uint8_t key, uint64_t seq)
+{
+	static const uint8_t value[1] = {7};
+	rr_txn_msg_t m = {0};
+	rr_txn_payload_t p = {0};
+	uint64_t index = 0;
+
+	m.topic_id = topic_id;
+	memset(m.rec.idem_key, key, RR_IDEM_KEY_BYTES);
+	m.rec.value = value;
+	m.rec.value_len = 1;
+	p.producer_id = 1;
+	p.txn_seq = seq;
+	p.msgs = &m;
+	p.msg_count = 1;
+	CHECK(rr_server_commit(srv, &p, &index) == RR_OK);
+	CHECK(run_to(srv, index) == 0);
+	return 0;
+}
+
+static int topic_rules(rr_server_t *srv, bool encrypted)
+{
+	rr_server_topic_spec_t spec = {0};
+	uint32_t id = 0;
+	uint64_t index = 0;
+
+	spec.name = "orders";
+	spec.partition_count = 2;
+	CHECK(rr_server_topic_find(srv, "orders", &id) == RR_ERR_NOT_FOUND);
+	CHECK(rr_server_topic_create(srv, &spec, &id, &index) == RR_OK && id == 1);
+
+	/* The first create is not applied yet, so the node does not take a second one. */
+	rr_server_topic_spec_t second = {.name = "payments"};
+
+	CHECK(rr_server_topic_create(srv, &second, &id, &index) == RR_ERR_TIMEOUT);
+	CHECK(run_to(srv, index) == 0);
+	CHECK(rr_server_topic_find(srv, "orders", &id) == RR_OK && id == 1);
+	CHECK(rr_server_topic_create(srv, &spec, &id, &index) == RR_ERR_EXISTS);
+
+	rr_server_topic_spec_t bad = {.name = "../x"};
+
+	CHECK(rr_server_topic_create(srv, &bad, &id, &index) == RR_ERR_INVALID);
+	bad.name = "__cursors";
+	CHECK(rr_server_topic_create(srv, &bad, &id, &index) == RR_ERR_INVALID);
+	bad.name = NULL;
+	CHECK(rr_server_topic_create(srv, &bad, &id, &index) == RR_ERR_INVALID);
+	bad.name = "audit";
+	bad.encryption = 9;
+	CHECK(rr_server_topic_create(srv, &bad, &id, &index) == RR_ERR_INVALID);
+	bad.encryption = encrypted ? RR_SERVER_TOPIC_ENC_DEFAULT : RR_SERVER_TOPIC_ENC_ON;
+	CHECK(rr_server_topic_create(srv, &bad, &id, &index) == (encrypted ? RR_OK : RR_ERR_INVALID));
+
+	if (encrypted) {
+		CHECK(id == 2 && run_to(srv, index) == 0);
+	}
+
+	return 0;
+}
+
+static int test_topics(bool encrypted)
+{
+	static rr_config_t cfg;
+	rr_server_t *srv = NULL;
+	uint32_t id = 0;
+	rr_meta_t m;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(&cfg, encrypted);
+
+	if (encrypted) {
+		CHECK(rr_crypto_create_kek(KEK) == RR_OK);
+	}
+
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(copy_file(META, ROOT "/meta.old") == 1);
+	CHECK(topic_rules(srv, encrypted) == 0);
+	CHECK(commit_to_topic(srv, 1, 1, 1) == 0);
+	CHECK(create_topic(srv, "payments", 1, &id) == 0 && id == (encrypted ? 3u : 2u));
+	rr_server_destroy(srv);
+
+	/* The checkpoint holds the topics with their config, and the first message of orders. */
+	CHECK(rr_meta_load(GROUP_DIR, 1, &m) == RR_OK);
+	CHECK(m.topic_count == (encrypted ? 3u : 2u));
+
+	rr_topic_def_t def;
+
+	CHECK(rr_meta_topic_def(rr_meta_find_topic(&m, 1), &def));
+	CHECK(strcmp(def.name, "orders") == 0 && def.partition_count == 2 &&
+	      def.encrypted == encrypted);
+	CHECK(rr_meta_find_topic(&m, 1)->next_seq == 2);
+	rr_meta_free(&m);
+
+	/* A restart opens the topics from the checkpoint and keeps creating ids upward. */
+	srv = NULL;
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(rr_server_topic_find(srv, "orders", &id) == RR_OK && id == 1);
+	CHECK(rr_server_topic_find(srv, "payments", &id) == RR_OK);
+	CHECK(commit_to_topic(srv, 1, 2, 2) == 0);
+	CHECK(create_topic(srv, "audit-2", 1, &id) == 0 && id == (encrypted ? 4u : 3u));
+	rr_server_destroy(srv);
+	rm_dir(TOPICS "/audit-2");
+
+	/* A crash before any checkpoint: the log creates the topics again over the files. */
+	CHECK(copy_file(ROOT "/meta.old", META) == 1);
+	srv = NULL;
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(rr_server_topic_find(srv, "orders", &id) == RR_OK && id == 1);
+	CHECK(rr_server_topic_find(srv, "payments", &id) == RR_OK);
+	rr_server_destroy(srv);
+	rm_dir(TOPICS "/audit-2");
+	return 0;
+}
+
+static int file_exists(const char *path)
+{
+	rr_file_t f;
+
+	if (rr_file_open(path, RR_FILE_READ, &f) != RR_OK) {
+		return 0;
+	}
+
+	rr_file_close(&f);
+	return 1;
+}
+
+static int check_partitions(uint32_t topic_id, uint32_t want)
+{
+	rr_meta_t m;
+	const rr_meta_topic_t *t;
+
+	CHECK(rr_meta_load(GROUP_DIR, 1, &m) == RR_OK);
+	t = rr_meta_find_topic(&m, topic_id);
+	CHECK(t != NULL && t->partition_count == want);
+	rr_meta_free(&m);
+	return 0;
+}
+
+/* A topic keeps the settings it was created with. A new [topic_defaults] only seeds new topics. */
+static int test_topic_settings_frozen(void)
+{
+	static rr_config_t cfg;
+	rr_server_t *srv = NULL;
+	uint32_t id = 0;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(&cfg, false);
+	cfg.topic_defaults.partitions = 2;
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(copy_file(META, ROOT "/meta.old") == 1);
+	CHECK(create_topic(srv, "orders", 0, &id) == 0 && id == 1);
+	CHECK(commit_to_topic(srv, 1, 1, 1) == 0);
+	rr_server_destroy(srv);
+	CHECK(check_partitions(1, 2) == 0);
+
+	/* The default grows from 2 to 8: orders stays at 2, the next topic gets 8. */
+	cfg.topic_defaults.partitions = 8;
+	srv = NULL;
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(create_topic(srv, "payments", 0, &id) == 0 && id == 2);
+	CHECK(commit_to_topic(srv, 1, 2, 2) == 0);
+	rr_server_destroy(srv);
+	CHECK(check_partitions(1, 2) == 0 && check_partitions(2, 8) == 0);
+	CHECK(file_exists(TOPICS "/orders/p00001-00000000000000000000.rrs"));
+	CHECK(!file_exists(TOPICS "/orders/p00002-00000000000000000000.rrs"));
+
+	/* The default shrinks to 1, and a replay from the old checkpoint still uses the log. */
+	cfg.topic_defaults.partitions = 1;
+	CHECK(copy_file(ROOT "/meta.old", META) == 1);
+	srv = NULL;
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(rr_server_topic_find(srv, "payments", &id) == RR_OK && id == 2);
+	rr_server_destroy(srv);
+	CHECK(check_partitions(1, 2) == 0 && check_partitions(2, 8) == 0);
+	CHECK(!file_exists(TOPICS "/payments/p00008-00000000000000000000.rrs"));
+	return 0;
+}
+
+/* A topic file that the checkpoint says held messages is lost data: the node refuses to start. */
+static int test_topic_file_lost(void)
+{
+	static rr_config_t cfg;
+	rr_server_t *srv = NULL;
+	uint32_t id = 0;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(&cfg, false);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(create_topic(srv, "orders", 1, &id) == 0 && id == 1);
+	CHECK(commit_to_topic(srv, 1, 1, 1) == 0);
+	rr_server_destroy(srv);
+
+	CHECK(rr_file_unlink(TOPICS "/orders" SEG_FILE) == RR_OK);
+	srv = NULL;
+	CHECK(rr_server_create(&cfg, &srv) == RR_ERR_CORRUPT && srv == NULL);
+	return 0;
+}
+
+typedef struct logfiles {
+	size_t count;
+	unsigned long long first;
+} logfiles_t;
+
+static rr_status_t logfiles_visit(const char *name, void *ctx)
+{
+	logfiles_t *l = ctx;
+	unsigned long long v = 0;
+
+	if (strncmp(name, "log-", 4) == 0 && sscanf(name + 4, "%llu", &v) == 1) {
+		l->count++;
+
+		if (l->first == 0 || v < l->first) {
+			l->first = v;
+		}
+	}
+
+	return RR_OK;
+}
+
+static logfiles_t log_files(void)
+{
+	logfiles_t l = {0, 0};
+
+	rr_dir_list(GROUP_DIR, logfiles_visit, &l);
+	return l;
+}
+
+/* Tick for ms so the checkpoint timer fires and the flusher runs the compaction. */
+static int tick_for(rr_server_t *srv, uint64_t ms)
+{
+	uint64_t start = 0;
+	uint64_t now = 0;
+
+	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
+
+	do {
+		CHECK(rr_server_tick(srv) == RR_OK);
+		CHECK(rr_clock_monotonic_us(&now) == RR_OK);
+	} while (now - start < ms * 1000u);
+
+	return 0;
+}
+
+static int test_compaction(uint64_t retain, int expect_delete)
+{
+	static rr_config_t cfg;
+	rr_server_t *srv = NULL;
+	uint64_t index = 0;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(&cfg, false);
+	cfg.global.txlog_file_bytes = 4096;
+	cfg.global.checkpoint_interval_ms = 50;
+	cfg.global.txlog_retain_bytes = retain;
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+
+	for (int round = 0; round < 6; round++) {
+		CHECK(commit_n(srv, 1 + (uint64_t) round * 50, 50, &index) == 0);
+		CHECK(run_to(srv, index) == 0);
+	}
+
+	CHECK(tick_for(srv, 400) == 0);
+	CHECK(rr_server_checkpoint_index(srv) == index);
+
+	logfiles_t after = log_files();
+
+	if (expect_delete) {
+		CHECK(after.first > 1 && after.first <= rr_server_checkpoint_index(srv));
+	} else {
+		CHECK(after.count >= 5 && after.first == 1);
+	}
+
+	rr_server_destroy(srv);
+
+	/* The restart replays from the checkpoint, with the old files gone. */
+	srv = NULL;
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(rr_server_applied_index(srv) == index + 1);
+	CHECK(commit_n(srv, 1000, 3, &index) == 0 && run_to(srv, index) == 0);
+	rr_server_destroy(srv);
+	return 0;
+}
+
+typedef struct runner {
+	rr_server_t *srv;
+	rr_status_t st;
+} runner_t;
+
+static void *run_main(void *arg)
+{
+	runner_t *r = arg;
+
+	r->st = rr_server_run(r->srv);
+	return NULL;
+}
+
+/* rr_server_run ticks on its own thread until another thread stops it. */
+static int test_run_and_stop(void)
+{
+	static rr_config_t cfg;
+	runner_t r = {NULL, RR_ERR_INVALID};
+	rr_thread_t th;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(&cfg, false);
+	CHECK(rr_server_create(&cfg, &r.srv) == RR_OK);
+	CHECK(rr_thread_create(&th, run_main, &r) == RR_OK);
+
+	uint64_t start = 0;
+	uint64_t now = 0;
+
+	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
+
+	do {
+		CHECK(rr_clock_monotonic_us(&now) == RR_OK);
+	} while (now - start < 50000u);
+
+	rr_server_stop(r.srv);
+	CHECK(rr_thread_join(&th, NULL) == RR_OK && r.st == RR_OK);
+	rr_server_destroy(r.srv);
+	return 0;
+}
+
+int main(void)
+{
+	if (test_start_twice(false) != 0 || test_start_twice(true) != 0 ||
+	    test_refuse_to_start() != 0 || test_commit_and_restart() != 0 || test_topics(false) != 0 ||
+	    test_topics(true) != 0 || test_topic_settings_frozen() != 0 ||
+	    test_topic_file_lost() != 0 || test_compaction(0, 1) != 0 ||
+	    test_compaction(1u << 20, 0) != 0 || test_run_and_stop() != 0) {
+		clean();
+		return 1;
+	}
+
+	clean();
+
+	rr_mem_stats_t s;
+
+	rr_mem_get_total_stats(&s);
+
+	if (s.used_bytes != 0) {
+		fprintf(stderr, "FAIL leak %llu bytes\n", (unsigned long long) s.used_bytes);
+		return 1;
+	}
+
+	puts("server: ok");
+	return 0;
+}

@@ -1,0 +1,29 @@
+set(ext_variants
+	GOOD
+	BAD_ABI
+	NO_INIT
+	INIT_FAILS
+	SINK_LOGS)
+
+foreach(variant IN LISTS ext_variants)
+	string(TOLOWER ${variant} lower)
+	add_library(ext_test_${lower} MODULE ext_test_module.c)
+	target_include_directories(ext_test_${lower} PRIVATE ${PROJECT_SOURCE_DIR}/include)
+	set_target_properties(ext_test_${lower} PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden)
+
+	if(NOT variant STREQUAL "GOOD")
+		target_compile_definitions(ext_test_${lower} PRIVATE VARIANT_${variant})
+	endif()
+endforeach()
+
+add_executable(test_ext test_ext.c)
+target_link_libraries(test_ext PRIVATE rr_ext)
+target_compile_definitions(test_ext PRIVATE
+	EXT_GOOD="$<TARGET_FILE:ext_test_good>"
+	EXT_BAD_ABI="$<TARGET_FILE:ext_test_bad_abi>"
+	EXT_NO_INIT="$<TARGET_FILE:ext_test_no_init>"
+	EXT_INIT_FAILS="$<TARGET_FILE:ext_test_init_fails>"
+	EXT_SINK_LOGS="$<TARGET_FILE:ext_test_sink_logs>")
+add_dependencies(test_ext
+	ext_test_good ext_test_bad_abi ext_test_no_init ext_test_init_fails ext_test_sink_logs)
+add_test(NAME ext COMMAND test_ext)

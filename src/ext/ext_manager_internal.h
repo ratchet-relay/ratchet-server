@@ -1,0 +1,44 @@
+#ifndef RR_EXT_MANAGER_INTERNAL_H
+#define RR_EXT_MANAGER_INTERNAL_H
+
+#include <stdbool.h>
+
+#include "ext/ext.h"
+#include "ext/rr_ext.h"
+#include "platform/dl.h"
+
+#define RR_EXT_NAME_MAX 64
+#define RR_EXT_SINKS_MAX 4u
+
+struct rr_ext_manager;
+
+typedef struct ext_slot {
+	struct rr_ext_manager *owner;
+	char name[RR_EXT_NAME_MAX]; /* the file name of the object */
+	rr_dl_t dl;
+	rr_ext_host_t host;
+	void *ctx;
+	void (*shutdown)(void *ctx);
+	bool initialized;
+} ext_slot_t;
+
+typedef struct ext_sink {
+	rr_ext_log_sink_fn fn;
+	void *ctx;
+} ext_sink_t;
+
+struct rr_ext_manager {
+	ext_slot_t slots[RR_EXT_MAX];
+	size_t count;
+	ext_sink_t sinks[RR_EXT_SINKS_MAX];
+	size_t sink_count;
+	bool registering; /* true only while rr_ext_init runs */
+};
+
+/* Fill the host table of a slot. */
+void rr_ext_host_fill(ext_slot_t *slot);
+
+/* Send every line to stderr and to the sinks of the extensions. Needs sink_count above zero. */
+void rr_ext_sink_install(struct rr_ext_manager *m);
+
+#endif

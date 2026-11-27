@@ -1,0 +1,158 @@
+#include <string.h>
+
+#include "storage_scan_internal.h"
+
+rr_status_t rr_block_scan_init(rr_block_scan_t *s, const rr_file_t *file,
+                               const rr_file_header_t *hdr, rr_aead_t *aead,
+                               rr_scan_validate_fn validate, rr_mem_tag_t tag)
+{
+	memset(s, 0, sizeof(*s));
+	s->file = file;
+	s->hdr = hdr;
+	s->aead = aead;
+	s->validate = validate;
+	s->tag = tag;
+
+	rr_status_t st = rr_file_size(file, &s->file_size);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	if (s->file_size < RR_FILE_HEADER_BYTES) {
+		return RR_ERR_CORRUPT;
+	}
+
+	s->pos = RR_FILE_HEADER_BYTES;
+	s->next_offset = hdr->base_offset;
+	return RR_OK;
+}
+
+void rr_block_scan_free(rr_block_scan_t *s)
+{
+	rr_free(s->buf);
+	s->buf = NULL;
+	s->buf_cap = 0;
+}
+
+static int all_zero(const uint8_t *p, size_t len)
+{
+	for (size_t i = 0; i < len; i++) {
+		if (p[i] != 0) {
+			return 0;
+		}
+	}
+
+	return 1;
+}
+
+rr_status_t rr_block_scan_next(rr_block_scan_t *s, rr_scan_result_t *res, rr_block_header_t *h,
+                               const uint8_t **records, size_t *records_len)
+{
+	uint64_t remaining = s->file_size - s->pos;
+	uint8_t raw[RR_BLOCK_HEADER_BYTES];
+	size_t n = 0;
+
+	*res = RR_SCAN_TORN;
+
+	if (remaining == 0) {
+		*res = RR_SCAN_END;
+		return RR_OK;
+	}
+
+	bool zero = false;
+	rr_status_t st = RR_OK;
+
+	if (remaining < RR_BLOCK_HEADER_BYTES) {
+		if (s->zero_tail) {
+			st = rr_storage_range_zero(s->file, s->pos, s->file_size, s->tag, &zero);
+			*res = st == RR_OK && zero ? RR_SCAN_END : RR_SCAN_TORN;
+		}
+
+		return st;
+	}
+
+	st = rr_file_pread(s->file, raw, sizeof(raw), s->pos, &n);
+
+	if (st != RR_OK || n < sizeof(raw)) {
+		return st;
+	}
+
+	st = rr_block_header_decode(raw, h);
+
+	if (st != RR_OK) {
+		if (all_zero(raw, sizeof(raw))) {
+			*res = s->zero_tail ? RR_SCAN_END : RR_SCAN_TORN;
+			return RR_OK;
+		}
+
+		if (s->zero_tail) {
+			rr_status_t zst =
+			    rr_storage_range_zero(s->file, s->pos + sizeof(raw), s->file_size, s->tag, &zero);
+
+			return zst == RR_OK && !zero ? st : zst;
+		}
+
+		return st;
+	}
+
+	size_t tail = rr_block_tail_len(h, s->aead != NULL);
+	uint64_t need = RR_BLOCK_HEADER_BYTES + (uint64_t) tail;
+
+	if (remaining < need) {
+		return RR_OK;
+	}
+
+	if (s->buf_cap < tail) {
+		uint8_t *grown = rr_realloc(s->tag, s->buf, tail);
+
+		if (grown == NULL) {
+			return RR_ERR_NOMEM;
+		}
+
+		s->buf = grown;
+		s->buf_cap = tail;
+	}
+
+	st = rr_file_pread(s->file, s->buf, tail, s->pos + RR_BLOCK_HEADER_BYTES, &n);
+
+	if (st != RR_OK || n < tail) {
+		return st;
+	}
+
+	size_t rec_len;
+
+	st = rr_block_open(h, raw, s->aead, s->buf, &rec_len);
+
+	if (st != RR_OK) {
+		if (s->pos + need == s->file_size) {
+			return RR_OK;
+		}
+
+		if (s->zero_tail) {
+			rr_status_t zst =
+			    rr_storage_range_zero(s->file, s->pos + need, s->file_size, s->tag, &zero);
+
+			return zst == RR_OK && !zero ? st : zst;
+		}
+
+		return st;
+	}
+
+	if (h->base_offset != s->next_offset) {
+		return RR_ERR_CORRUPT;
+	}
+
+	st = s->validate(s, h, s->buf, rec_len);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	s->pos += need;
+	s->next_offset += h->record_count;
+	*records = s->buf;
+	*records_len = rec_len;
+	*res = RR_SCAN_BLOCK;
+	return RR_OK;
+}

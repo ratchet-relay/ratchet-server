@@ -1,0 +1,232 @@
+#ifndef RR_SERVER_STATE_INTERNAL_H
+#define RR_SERVER_STATE_INTERNAL_H
+
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "config/config.h"
+#include "consensus/consensus.h"
+#include "core/pool.h"
+#include "core/topic_name.h"
+#include "crypto/crypto.h"
+#include "net/peers.h"
+#include "platform/cond.h"
+#include "platform/mutex.h"
+#include "storage/segment.h"
+#include "storage/txlog.h"
+#include "txn/cursor.h"
+#include "txn/flusher.h"
+#include "txn/replay.h"
+#include "txn/stamp.h"
+
+/* v1 runs one consensus group. Every file header and log record carries this id. */
+#define RR_SERVER_GROUP_ID 1u
+
+/* Longest sleep of the Raft loop. A timer or a lost wake-up waits at most this long. */
+#define RR_SERVER_TICK_MAX_MS 10u
+
+/* Buckets of the table of open client transactions. */
+#define RR_SERVER_TXN_BUCKETS 256u
+
+/* Most subscriptions open on one node. A guess until the benchmark. */
+#define RR_SERVER_SUBS_MAX 4096u
+
+/* One open subscription of a client connection. The Raft thread owns the list (server_sub.c). */
+typedef struct rr_sub {
+	struct rr_sub *next; /* oldest first: the oldest standby takes over */
+	uint32_t id;
+	uint64_t session_id;
+	uint32_t topic_id;
+	char name[RR_TOPIC_NAME_MAX];
+	uint8_t form; /* RR_NET_SUB_* */
+	uint32_t batch_max_messages;
+	uint32_t batch_max_bytes;
+	bool active;         /* one connection per name delivers: the others wait as standbys */
+	uint32_t generation; /* the cursor generation that this subscription reads and acks in */
+	uint64_t position;   /* the last topic sequence delivered, or the cursor at open */
+} rr_sub_t;
+
+struct rr_server {
+	rr_config_t cfg;
+	uint8_t kek[RR_KEY_BYTES];
+	bool has_kek;
+	char group_dir[RR_PATH_MAX + 16]; /* <txlog_dir>/<group id>: the log and meta.rrm */
+	rr_txlog_t *log;
+	rr_replay_result_t replay; /* the apply step and the saved state. Owned by the Raft thread */
+	rr_segment_t **segs;       /* every open topic segment. Raft thread. Closed at destroy */
+	size_t seg_count;
+	size_t seg_cap;
+	uint64_t topic_create_index; /* log index of the last topic create proposed here, 0 for none */
+	uint64_t acl_change_index;   /* log index of the last ACL change proposed here, 0 for none */
+
+	/* Cursors (server_cursor.c). The Raft thread owns all of these. */
+	rr_cursor_table_t *cur_local;   /* the latest cursor of the consumers of this node */
+	rr_cursor_table_t *cur_pending; /* leader: cursors received, not yet proposed */
+	uint8_t *cur_buf;               /* RR_NET_AUX_BODY_MAX bytes to build one batch of rows */
+	uint64_t cur_flush_us;          /* monotonic time of the last flush, 0 until the first */
+	uint64_t cursor_index; /* log index of the last CURSOR entry proposed here, 0 for none */
+	int32_t cur_target;    /* the node that the batch being built goes to */
+	rr_flusher_t *flusher;
+	rr_consensus_t *consensus;
+	rr_net_peers_t *net; /* NULL for a single voting node. Started after consensus */
+
+	/*
+	 * Client requests. Client threads queue them under cl_mu and wait. The Raft thread answers
+	 * them in rr_server_clients_pump and owns cl_pending.
+	 */
+	rr_mutex_t cl_mu;
+	rr_cond_t cl_cv;
+	bool cl_ready;
+	bool cl_closing;
+	struct client_req *cl_head;
+	struct client_req *cl_tail;
+	size_t cl_queued;
+	struct client_req *cl_pending;
+
+	rr_sub_t *subs; /* open subscriptions. Raft thread */
+	size_t sub_count;
+	uint32_t sub_next_id;
+
+	/* Open client transactions, keyed by session. The Raft thread owns them (server_txn.c). */
+	struct txn_session *txn_sessions[RR_SERVER_TXN_BUCKETS];
+	uint64_t txn_staged_bytes;       /* staged bytes of all open transactions */
+	uint64_t txn_seq;                /* the last transaction sequence issued */
+	struct client_req *cl_wait_head; /* commits that wait for their entry to be applied */
+	struct client_req *cl_wait_tail;
+	uint64_t prepare_pending_count; /* PREPARE entries proposed and not yet applied */
+	uint64_t prepare_pending_bytes;
+	uint64_t prepared_scan_us; /* monotonic time of the last age scan */
+	uint64_t prepared_warn_us; /* monotonic time of the last warning about the oldest one */
+	uint64_t age_abort_index;  /* log index of the last abort that the age limit proposed */
+	uint64_t none_rejects; /* publishes with no reply that were refused since the last warning */
+	uint64_t none_warn_us;
+	rr_txn_stamp_t stamp;
+	rr_pool_t *reqs; /* flush requests: the Raft thread gets, the flusher thread puts back */
+	uint64_t req_capacity;
+	uint8_t *read_buf; /* the Raft thread reads old log entries into it */
+	uint32_t read_cap;
+
+	/* The Raft thread sets these. compact_req is the one compaction request, owned by the flusher
+	 * while compact_busy is set. */
+	uint64_t last_checkpoint_us; /* 0 until the first tick */
+	uint64_t last_compact_floor;
+	rr_flush_req_t compact_req;
+	_Atomic bool compact_busy;
+	bool compact_pinned; /* a peer holds the delete floor below the checkpoint */
+	int32_t compact_slowest;
+	uint64_t compact_lag; /* entries between that peer and the checkpoint */
+
+	/* The Raft loop sleeps on wake_cv. The flusher done callback and stop signal it. */
+	rr_mutex_t wake_mu;
+	rr_cond_t wake_cv;
+	_Atomic bool sleeping;
+	_Atomic bool stopping;
+	bool wake_ready;
+};
+
+/*
+ * Open the log and the saved state, and create the apply step at the checkpoint. It applies
+ * nothing: consensus does that. Needs srv->cfg and srv->kek. On an error the caller destroys the
+ * server, which releases whatever was opened. RR_ERR_CORRUPT means lost data: the node must refuse
+ * to start.
+ */
+rr_status_t rr_server_recover(struct rr_server *srv);
+
+/*
+ * The apply step's way to open the segments of a topic (rr_apply_topic_ops_t). Creates
+ * <data_dir>/<name> and one file per partition when they are missing, opens them when they exist,
+ * and keeps every writer in srv->segs. ctx is the server.
+ */
+rr_status_t rr_server_open_topic(void *ctx, const rr_topic_def_t *def, rr_segment_t **segments);
+
+/* Close every segment in srv->segs. Call after the apply step is destroyed. */
+void rr_server_close_segments(struct rr_server *srv);
+
+/*
+ * Create consensus at the checkpoint and load the log entries after it, then start the flusher.
+ * The log belongs to the flusher until it stops.
+ */
+rr_status_t rr_server_start_consensus(struct rr_server *srv);
+
+/* Start the links to the other members. Does nothing for a group of one. Needs consensus. */
+rr_status_t rr_server_start_net(struct rr_server *srv);
+
+/* Start the network with no links, when it is not running yet. Links come from member events. */
+rr_status_t rr_server_net_ensure(struct rr_server *srv);
+
+/* Copy the members of the group, as of the applied index, into the state that is saved. */
+void rr_server_capture_members(struct rr_server *srv);
+
+/* Hand the messages that arrived from peers to consensus. Raft thread. */
+rr_status_t rr_server_net_pump(struct rr_server *srv);
+
+/* True when received messages wait. Safe from any thread. */
+int rr_server_net_pending(struct rr_server *srv);
+
+/* The consensus ops over the flusher, the apply step and meta.rrm. ctx is the server. */
+void rr_server_make_ops(struct rr_server *srv, rr_consensus_ops_t *ops);
+
+/* How many more commits the flusher queue takes before it rejects them. */
+uint64_t rr_server_queue_room(const struct rr_server *srv);
+
+/*
+ * Sync the segments and save the checkpoint (meta.rrm). Raft thread. Logs a failure and returns it:
+ * the node keeps running, and the next start replays more of the log.
+ */
+rr_status_t rr_server_save_checkpoint(struct rr_server *srv);
+
+/*
+ * Every checkpoint_interval: save the checkpoint, then ask the flusher to delete the log files that
+ * no node needs (see "Checkpoint and log compaction" in docs/DESIGN.md). Raft thread. Never fails
+ * the tick: a failed save only delays the compaction.
+ */
+rr_status_t rr_server_checkpoint_tick(struct rr_server *srv);
+
+/* Log a WARN when the bootstrap admin_principal is set and no full-admin ACL rule exists. */
+void rr_server_acl_warn_bootstrap(const struct rr_server *srv);
+
+/* Give the apply step its way to read PREPARE entries. Call after the replay state is open. */
+void rr_server_prepared_setup(struct rr_server *srv);
+
+/*
+ * The lowest log index that the saved checkpoint still needs for a prepared transaction, or
+ * UINT64_MAX when none is prepared. The log delete floor never goes above it.
+ */
+uint64_t rr_server_prepared_floor(const struct rr_server *srv);
+
+/* Make the cursor tables and the buffer. Call before the network starts. */
+rr_status_t rr_srvcur_init(struct rr_server *srv);
+
+/* Free them. Call after the network has stopped. Safe after a failed init. */
+void rr_srvcur_destroy(struct rr_server *srv);
+
+/*
+ * Raft thread, every tick: every ack_flush_interval, a leader proposes one CURSOR entry for the
+ * cursors that are ahead of the applied table, and a follower sends them to the leader.
+ */
+void rr_srvcur_tick(struct rr_server *srv);
+
+/* The handler for auxiliary node frames: a CURSOR_UPDATE goes to the pending table of a leader. */
+rr_status_t rr_srvcur_on_frame(void *ctx, int32_t from, uint8_t type, const uint8_t *body,
+                               size_t len);
+
+/* Wake the Raft loop. Safe from any thread. */
+void rr_server_wake(struct rr_server *srv);
+
+/* Set up the lock for client requests. Call before the network starts. */
+rr_status_t rr_server_clients_init(struct rr_server *srv);
+
+/* The hooks that the network layer calls for each client request. */
+void rr_server_clients_hooks(struct rr_server *srv, rr_net_client_hooks_t *out);
+
+/* Raft thread, every tick: take queued client requests and answer the ones that are done. */
+void rr_server_clients_pump(struct rr_server *srv);
+
+/* Raft thread: answer every waiting request BUSY. Call before the network stops. */
+void rr_server_clients_close(struct rr_server *srv);
+
+/* Free the lock. Call after the network has stopped. */
+void rr_server_clients_destroy(struct rr_server *srv);
+
+#endif

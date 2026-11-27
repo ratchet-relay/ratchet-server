@@ -1,0 +1,31 @@
+add_executable(test_acl_payload test_acl_payload.c)
+target_link_libraries(test_acl_payload PRIVATE rr_format)
+add_test(NAME acl_payload COMMAND test_acl_payload)
+
+add_executable(test_crc32c test_crc32c.c)
+target_link_libraries(test_crc32c PRIVATE rr_format)
+add_test(NAME crc32c COMMAND test_crc32c)
+
+add_executable(test_format test_format.c)
+target_link_libraries(test_format PRIVATE rr_format)
+add_test(NAME format COMMAND test_format)
+
+add_executable(test_partition test_partition.c)
+target_link_libraries(test_partition PRIVATE rr_format)
+add_test(NAME partition COMMAND test_partition)
+
+add_executable(test_txn_payload test_txn_payload.c)
+target_link_libraries(test_txn_payload PRIVATE rr_format)
+add_test(NAME txn_payload COMMAND test_txn_payload)
+
+add_executable(test_config_payload test_config_payload.c)
+target_link_libraries(test_config_payload PRIVATE rr_format)
+add_test(NAME config_payload COMMAND test_config_payload)
+
+add_executable(test_topic_payload test_topic_payload.c)
+target_link_libraries(test_topic_payload PRIVATE rr_format)
+add_test(NAME topic_payload COMMAND test_topic_payload)
+
+add_executable(test_cursor_payload test_cursor_payload.c)
+target_link_libraries(test_cursor_payload PRIVATE rr_format)
+add_test(NAME cursor_payload COMMAND test_cursor_payload)

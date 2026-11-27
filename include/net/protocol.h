@@ -1,0 +1,243 @@
+#ifndef RR_NET_PROTOCOL_H
+#define RR_NET_PROTOCOL_H
+
+/*
+ * Every raw constant of the network protocol lives here: versions, sizes, markers, frame types and
+ * later the error codes. This file has no includes and no derived values. A value that combines
+ * constants, and the codec, live in net/frame.h.
+ */
+
+/* Frame header: version (1), type (1), reserved (2), body length (4), CRC32C (4). */
+#define RR_NET_FRAME_VERSION 1u
+#define RR_NET_FRAME_HEADER_BYTES 12u
+
+/* Room above the largest log entry for the other fields of an AppendEntries message. */
+#define RR_NET_FRAME_BODY_SLACK (1024u * 1024u)
+
+/* Markers of a FRAGMENT frame, and the most bytes in front of its chunk: marker (1), total (4). */
+#define RR_NET_FRAG_FIRST 1u
+#define RR_NET_FRAG_MORE 2u
+#define RR_NET_FRAG_LAST 3u
+#define RR_NET_FRAG_PREFIX_MAX 5u
+
+/* The largest chunk a sender may use, and the largest chunk a receiver accepts. */
+#define RR_NET_FRAME_CHUNK_MAX (8u * 1024u * 1024u)
+
+/*
+ * Auxiliary node frames carry no consensus message. CURSOR_UPDATE: the body is the payload of a
+ * CURSOR log entry with the UPDATE operation (format/cursor.h). A follower sends the latest cursors
+ * of its consumers to the leader. The leader merges them and writes one CURSOR entry. There is no
+ * reply. The writer sends frames in queue order, so one never lands between the fragments of a
+ * large message.
+ */
+#define RR_NET_AUX_BODY_MAX (64u * 1024u)
+
+/* Body of a HELLO frame: node id (4), group id (4). */
+#define RR_NET_HELLO_BYTES 8u
+
+/*
+ * Client protocol (version 1). Node frame types are below 16 and client frame types start at 16,
+ * so a type of one kind is never read as the other. Bodies are little endian. Every request has a
+ * request id that its reply repeats.
+ *   CLIENT_HELLO:    version (2), reserved (2), capabilities (4)
+ *   SERVER_HELLO:    version (2), reserved (2), capabilities (4), session id (8), max message (4),
+ *                    max frame body (4), transaction max bytes (4), transaction max messages (4),
+ *                    transaction timeout ms (4). The session id is also the producer id.
+ *   ERROR:           request id (4), code (2), reserved (2)
+ *   REDIRECT:        request id (4), term (8), port (2), host length (1), host
+ *   TOPIC_CREATE:    request id (4), partitions (4), segment bytes (8), max message bytes (8),
+ *                    encryption (1), name length (1), reserved (2), name
+ *   TOPIC_CREATE_OK: request id (4), topic id (4), log index (8)
+ *   ACL_ADD, ACL_REMOVE: request id (4), expected ACL version (8), actions (1), reserved (1),
+ *                    principal length (2), topic length (2), reserved (2), principal, topic
+ *   ACL_OK:          request id (4), ACL version (8), log index (8)
+ *   ACL_LIST:        request id (4), rule index (4)
+ *   ACL_RULE:        request id (4), ACL version (8), rule count (4), rule index (4), actions (1),
+ *                    reserved (1), principal length (2), topic length (2), reserved (2),
+ *                    principal, topic. A rule index past the end has actions 0 and no patterns.
+ *   BEGIN:           request id (4)
+ *   BEGIN_OK:        request id (4), transaction timeout ms (4)
+ *   PUBLISH:         request id (4), mode (1), ack (1), count (2), then count messages: topic name
+ *                    length (1), topic name, one record (format/record.h, zero deltas, schema 0)
+ *   PUBLISH_OK:      request id (4), count (2), reserved (2), one status byte per message
+ *   COMMIT:          request id (4), transaction id (12, zero for the open transaction)
+ *   COMMIT_OK:       request id (4), log index (8)
+ *   ROLLBACK:        request id (4), transaction id (12, zero for the open transaction)
+ *   ROLLBACK_OK:     request id (4)
+ *   PREPARE:         request id (4)
+ *   PREPARE_OK:      request id (4), transaction id (12): group id (4), log index (8)
+ *   SUBSCRIBE:       request id (4), form (1), start (1), subscription name length (1), topic name
+ *                    length (1), batch max messages (4, 0 for the server default), batch max bytes
+ *                    (4, 0 for the server default), flags (2), extension length (2), subscription
+ *                    name, topic name, extension bytes. Flags and the extension are reserved for
+ *                    a join of topics (docs/joins.md): both must be zero until then, and a decoder
+ *                    rejects anything else.
+ *   SUBSCRIBE_OK:    request id (4), subscription id (4), generation (4), cursor (8), batch max
+ *                    messages (4), batch max bytes (4), flags (2), reserved (2). The flags tell
+ *                    the shape the server opened: zero until a join exists. The first message sent
+ *                    has the sequence cursor + 1.
+ *   MESSAGE:         subscription id (4), generation (4), flags (1), reserved (1), delivery count
+ *                    (2), topic sequence (8), commit time (8), record (format/record.h, zero
+ * deltas) BATCH:           subscription id (4), generation (4), flags (1), reserved (1), delivery
+ * count (2), first topic sequence (8), count (4), then count entries: topic sequence (8), commit
+ * time (8), flags (1), reserved (1), record (zero deltas) ACK:             request id (4),
+ * subscription id (4), generation (4), topic sequence (8). Cumulative, no reply. An ack with an old
+ * generation is dropped. SEEK:            request id (4), subscription id (4), kind (1), reserved
+ * (3), value (8): a sequence for SEQUENCE, a commit time in microseconds for TIME, else ignored
+ *   SEEK_OK:         request id (4), generation (4), cursor (8)
+ * One open transaction per connection. A PUBLISH in mode ALONE is its own transaction and has one
+ * message. A PUBLISH in mode IN_TXN needs a BEGIN and always gets a reply. Ack mode NONE has no
+ * reply. PREPARE makes the open transaction durable and ends it: the reply names the prepared
+ * transaction. COMMIT and ROLLBACK with that id decide it, from any connection of the principal
+ * that prepared it or of an admin. A repeat of the same decision gets the same reply.
+ */
+#define RR_NET_CLIENT_VERSION 1u
+
+/* The largest body of a client frame before the handshake is done. */
+#define RR_NET_CLIENT_PREAUTH_MAX 4096u
+
+/* Room above the largest message in a client frame for its other fields. */
+#define RR_NET_CLIENT_BODY_SLACK (64u * 1024u)
+
+#define RR_NET_CLIENT_HELLO_BYTES 8u
+#define RR_NET_SERVER_HELLO_BYTES 36u
+#define RR_NET_ERROR_BYTES 8u
+#define RR_NET_REDIRECT_FIXED 15u
+#define RR_NET_REDIRECT_HOST_MAX 64u
+#define RR_NET_TOPIC_CREATE_FIXED 28u
+#define RR_NET_TOPIC_CREATE_OK_BYTES 16u
+
+#define RR_NET_ACL_PATTERN_MAX 256u
+#define RR_NET_ACL_CHANGE_FIXED 20u
+#define RR_NET_ACL_OK_BYTES 20u
+#define RR_NET_ACL_LIST_BYTES 8u
+#define RR_NET_ACL_RULE_FIXED 28u
+
+/* Most messages in one PUBLISH frame, so that its reply fits in a reply body. */
+#define RR_NET_PUBLISH_COUNT_MAX 512u
+
+#define RR_NET_BEGIN_BYTES 4u
+#define RR_NET_BEGIN_OK_BYTES 8u
+#define RR_NET_PUBLISH_FIXED 8u
+#define RR_NET_PUBLISH_OK_FIXED 8u
+#define RR_NET_TXN_ID_BYTES 12u
+#define RR_NET_COMMIT_BYTES (4u + RR_NET_TXN_ID_BYTES)
+#define RR_NET_COMMIT_OK_BYTES 12u
+#define RR_NET_ROLLBACK_BYTES (4u + RR_NET_TXN_ID_BYTES)
+#define RR_NET_ROLLBACK_OK_BYTES 4u
+#define RR_NET_PREPARE_BYTES 4u
+#define RR_NET_PREPARE_OK_BYTES (4u + RR_NET_TXN_ID_BYTES)
+
+#define RR_NET_SUB_NAME_BYTES 127u
+#define RR_NET_SUBSCRIBE_FIXED 20u
+#define RR_NET_SUBSCRIBE_OK_BYTES 32u
+#define RR_NET_MESSAGE_FIXED 28u
+#define RR_NET_BATCH_FIXED 24u
+#define RR_NET_BATCH_ENTRY_FIXED 18u
+#define RR_NET_ACK_BYTES 20u
+#define RR_NET_SEEK_BYTES 20u
+#define RR_NET_SEEK_OK_BYTES 16u
+
+/* Most entries in one BATCH frame. */
+#define RR_NET_BATCH_COUNT_MAX 4096u
+
+/* Values of the form byte of SUBSCRIBE: what the server sends. Fixed for the subscription. */
+#define RR_NET_SUB_MESSAGE 0u
+#define RR_NET_SUB_BATCH 1u
+
+/* Values of the start byte of SUBSCRIBE. */
+#define RR_NET_START_RESUME 0u
+#define RR_NET_START_EARLIEST 1u
+#define RR_NET_START_LATEST 2u
+
+/* Values of the kind byte of SEEK. */
+#define RR_NET_SEEK_SEQUENCE 0u
+#define RR_NET_SEEK_EARLIEST 1u
+#define RR_NET_SEEK_LATEST 2u
+#define RR_NET_SEEK_TIME 3u
+
+/* Bits of a flags byte of MESSAGE, BATCH and a BATCH entry. */
+#define RR_NET_DELIVER_REDELIVERED 1u
+#define RR_NET_DELIVER_TXN_FIRST 2u
+#define RR_NET_DELIVER_TXN_LAST 4u
+
+/* Values of the mode byte of PUBLISH. */
+#define RR_NET_PUBLISH_ALONE 0u
+#define RR_NET_PUBLISH_IN_TXN 1u
+
+/* Values of the ack byte of PUBLISH. Inside a transaction the reply always comes. */
+#define RR_NET_ACK_COMMIT 1u
+#define RR_NET_ACK_NONE 2u
+
+/* Values of a status byte of PUBLISH_OK. */
+#define RR_NET_MSG_OK 0u
+#define RR_NET_MSG_CONFLICT 1u
+
+/* Bits of the actions byte of an ACL frame. */
+#define RR_NET_ACL_PUBLISH 1u
+#define RR_NET_ACL_CONSUME 2u
+#define RR_NET_ACL_ADMIN 4u
+
+/* Values of the encryption byte of TOPIC_CREATE. */
+#define RR_NET_ENC_DEFAULT 0u
+#define RR_NET_ENC_ON 1u
+#define RR_NET_ENC_OFF 2u
+
+typedef enum rr_net_frame_type {
+	RR_NET_FRAME_HELLO = 1,         /* the first frame of a node link: who is calling */
+	RR_NET_FRAME_CONSENSUS = 2,     /* one rr_consensus_msg_t (net/msg.h) */
+	RR_NET_FRAME_FRAGMENT = 3,      /* a piece of a large CONSENSUS body */
+	RR_NET_FRAME_CURSOR_UPDATE = 4, /* a follower's latest cursors for the leader */
+
+	RR_NET_FRAME_CLIENT_HELLO = 16,    /* the first frame of a client connection */
+	RR_NET_FRAME_SERVER_HELLO = 17,    /* the reply to CLIENT_HELLO */
+	RR_NET_FRAME_ERROR = 18,           /* a failed request: an error code and no text */
+	RR_NET_FRAME_REDIRECT = 19,        /* this node is not the leader: where the leader is */
+	RR_NET_FRAME_TOPIC_CREATE = 20,    /* admin request */
+	RR_NET_FRAME_TOPIC_CREATE_OK = 21, /* the topic exists */
+	RR_NET_FRAME_ACL_ADD = 22,         /* admin request: add actions to a rule */
+	RR_NET_FRAME_ACL_REMOVE = 23,      /* admin request: take actions from a rule */
+	RR_NET_FRAME_ACL_LIST = 24,        /* admin request: read one rule */
+	RR_NET_FRAME_ACL_OK = 25,          /* the change is applied */
+	RR_NET_FRAME_ACL_RULE = 26,        /* the reply to ACL_LIST */
+	RR_NET_FRAME_BEGIN = 27,           /* open the transaction of this connection */
+	RR_NET_FRAME_BEGIN_OK = 28,        /* the transaction is open */
+	RR_NET_FRAME_PUBLISH = 29,         /* messages, alone or in the open transaction */
+	RR_NET_FRAME_PUBLISH_OK = 30,      /* one status per message */
+	RR_NET_FRAME_COMMIT = 31,          /* commit the transaction */
+	RR_NET_FRAME_COMMIT_OK = 32,       /* the transaction is committed */
+	RR_NET_FRAME_ROLLBACK = 33,        /* discard the transaction */
+	RR_NET_FRAME_ROLLBACK_OK = 34,     /* the transaction is gone */
+	RR_NET_FRAME_PREPARE = 35,         /* make the open transaction durable, not yet decided */
+	RR_NET_FRAME_PREPARE_OK = 36,      /* the transaction is prepared: its id */
+	RR_NET_FRAME_SUBSCRIBE = 37,       /* start or resume a named subscription */
+	RR_NET_FRAME_SUBSCRIBE_OK = 38,    /* the subscription id and its cursor */
+	RR_NET_FRAME_MESSAGE = 39,         /* pushed: one message */
+	RR_NET_FRAME_BATCH = 40,           /* pushed: a run of messages */
+	RR_NET_FRAME_ACK = 41,             /* cumulative ack, no reply */
+	RR_NET_FRAME_SEEK = 42,            /* move the cursor */
+	RR_NET_FRAME_SEEK_OK = 43          /* the cursor moved */
+} rr_net_frame_type_t;
+
+/* Codes of an ERROR frame. Codes marked retry may succeed when the client tries again. */
+typedef enum rr_net_error_code {
+	RR_NET_ERR_BAD_REQUEST = 1,          /* malformed or unsupported request */
+	RR_NET_ERR_DENIED = 2,               /* the principal may not do this */
+	RR_NET_ERR_TOPIC_EXISTS = 3,         /* the name or id is taken */
+	RR_NET_ERR_NO_LEADER = 4,            /* retry: no leader is known */
+	RR_NET_ERR_TOO_MANY_CONNECTIONS = 5, /* the node is at max_connections */
+	RR_NET_ERR_BUSY = 6,                 /* retry: the node cannot take the request now */
+	RR_NET_ERR_INTERNAL = 7,             /* the node failed: the outcome may be unknown */
+	RR_NET_ERR_ACL_VERSION = 8,          /* the ACL table changed: read it and try again */
+	RR_NET_ERR_NOT_FOUND = 9,            /* the rule does not exist */
+	RR_NET_ERR_LIMIT = 10,               /* a fixed capacity is full */
+	RR_NET_ERR_UNKNOWN_TOPIC = 11,       /* the topic does not exist */
+	RR_NET_ERR_MESSAGE_TOO_LARGE = 12,   /* key plus value is above the topic limit */
+	RR_NET_ERR_TXN_TOO_LARGE = 13,       /* the transaction passes a size or count limit */
+	RR_NET_ERR_TXN_ABORTED = 14,         /* the transaction is gone: timeout or leader change */
+	RR_NET_ERR_TXN_UNKNOWN = 15,         /* no open transaction, or an id the node does not know */
+	RR_NET_ERR_TXN_COMMITTED = 16,       /* ROLLBACK of a transaction that is already committed */
+	RR_NET_ERR_UNKNOWN_SUBSCRIPTION = 17 /* the subscription id is not open on this connection */
+} rr_net_error_code_t;
+
+#endif

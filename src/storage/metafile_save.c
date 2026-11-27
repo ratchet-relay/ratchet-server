@@ -1,0 +1,300 @@
+#include <string.h>
+
+#include "core/endian.h"
+#include "core/mem.h"
+#include "format/crc32c.h"
+#include "platform/dir.h"
+#include "platform/file.h"
+#include "storage/metafile.h"
+#include "storage_metafile_internal.h"
+
+static rr_status_t encoded_size(const rr_meta_t *m, size_t *out)
+{
+	uint64_t total = RR_META_FIXED_BYTES + RR_META_CRC_BYTES + 4u;
+
+	if (m->member_count > RR_META_MEMBERS_MAX) {
+		return RR_ERR_INVALID;
+	}
+
+	for (size_t i = 0; i < m->member_count; i++) {
+		size_t host_len = strnlen(m->members[i].host, RR_META_HOST_MAX);
+
+		if (host_len >= RR_META_HOST_MAX || m->members[i].id == 0) {
+			return RR_ERR_INVALID;
+		}
+
+		total += RR_META_MEMBER_BYTES + host_len;
+	}
+
+	for (size_t i = 0; i < m->topic_count; i++) {
+		const rr_meta_topic_t *t = &m->topics[i];
+
+		size_t name_len = strnlen(t->name, RR_TOPIC_NAME_MAX);
+
+		if (t->partition_count == 0 || t->next_seq == 0 || t->next_offsets == NULL ||
+		    name_len >= RR_TOPIC_NAME_MAX) {
+			return RR_ERR_INVALID;
+		}
+
+		total += RR_META_TOPIC_BYTES + RR_META_TOPIC_DEF_BYTES + name_len +
+		         8u * (uint64_t) t->partition_count;
+
+		if (total > RR_META_MAX_BYTES) {
+			return RR_ERR_INVALID;
+		}
+	}
+
+	if (m->acl_count > RR_ACL_RULES_MAX || (m->acl_count > 0 && m->acl_rules == NULL)) {
+		return RR_ERR_INVALID;
+	}
+
+	total += RR_META_ACL_HEAD_BYTES;
+
+	for (size_t i = 0; i < m->acl_count; i++) {
+		if (rr_acl_rule_check(&m->acl_rules[i]) != RR_OK) {
+			return RR_ERR_INVALID;
+		}
+
+		total += RR_META_ACL_RULE_BYTES + strlen(m->acl_rules[i].principal) +
+		         strlen(m->acl_rules[i].topic);
+	}
+
+	if ((m->prepared_count > 0 && m->prepared == NULL) ||
+	    (m->decided_count > 0 && m->decided == NULL) || m->prepared_count > RR_META_MAX_BYTES ||
+	    m->decided_count > RR_META_MAX_BYTES) {
+		return RR_ERR_INVALID;
+	}
+
+	total += 8u + (uint64_t) m->decided_count * RR_META_DECIDED_BYTES +
+	         (uint64_t) m->prepared_count * RR_META_PREPARED_BYTES;
+
+	for (size_t i = 0; i < m->prepared_count; i++) {
+		if (m->prepared[i].principal_len == 0 ||
+		    m->prepared[i].principal_len > RR_META_PRINCIPAL_MAX) {
+			return RR_ERR_INVALID;
+		}
+
+		total += m->prepared[i].principal_len;
+	}
+
+	if (m->cursor_count > RR_META_CURSORS_MAX || (m->cursor_count > 0 && m->cursors == NULL)) {
+		return RR_ERR_INVALID;
+	}
+
+	total += 4u;
+
+	for (size_t i = 0; i < m->cursor_count; i++) {
+		size_t nlen = strnlen(m->cursors[i].name, RR_TOPIC_NAME_MAX);
+
+		if (m->cursors[i].topic_id == 0 || nlen == 0 || nlen >= RR_TOPIC_NAME_MAX) {
+			return RR_ERR_INVALID;
+		}
+
+		total += RR_META_CURSOR_BYTES + nlen;
+	}
+
+	if (total > RR_META_MAX_BYTES) {
+		return RR_ERR_INVALID;
+	}
+
+	*out = (size_t) total;
+	return RR_OK;
+}
+
+static void encode(const rr_meta_t *m, uint8_t *buf, size_t size)
+{
+	uint8_t *p = buf;
+
+	rr_put_le32(p, RR_META_MAGIC);
+	rr_put_le32(p + 4, RR_META_VERSION);
+	rr_put_le32(p + 8, m->group_id);
+	rr_put_le64(p + 12, m->term);
+	rr_put_le64(p + 20, m->voted_for);
+	rr_put_le64(p + 28, m->applied_index);
+	rr_put_le64(p + 36, m->last_commit_time);
+	rr_put_le32(p + 44, (uint32_t) m->topic_count);
+	p += RR_META_FIXED_BYTES;
+
+	for (size_t i = 0; i < m->topic_count; i++) {
+		const rr_meta_topic_t *t = &m->topics[i];
+
+		rr_put_le32(p, t->topic_id);
+		rr_put_le32(p + 4, t->partition_count);
+		rr_put_le64(p + 8, t->next_seq);
+		p += RR_META_TOPIC_BYTES;
+
+		size_t name_len = strlen(t->name);
+
+		p[0] = (uint8_t) name_len;
+		p[1] = t->encrypted;
+		rr_put_le16(p + 2, 0);
+		rr_put_le32(p + 4, t->max_message_bytes);
+		rr_put_le64(p + 8, t->segment_bytes);
+		memcpy(p + RR_META_TOPIC_DEF_BYTES, t->name, name_len);
+		p += RR_META_TOPIC_DEF_BYTES + name_len;
+
+		for (uint32_t j = 0; j < t->partition_count; j++) {
+			rr_put_le64(p, t->next_offsets[j]);
+			p += 8;
+		}
+	}
+
+	rr_put_le32(p, (uint32_t) m->member_count);
+	p += 4;
+
+	for (size_t i = 0; i < m->member_count; i++) {
+		const rr_meta_member_t *mb = &m->members[i];
+		size_t host_len = strlen(mb->host);
+
+		rr_put_le32(p, mb->id);
+		p[4] = mb->voting;
+		p[5] = (uint8_t) host_len;
+		rr_put_le16(p + 6, mb->port);
+		memcpy(p + RR_META_MEMBER_BYTES, mb->host, host_len);
+		p += RR_META_MEMBER_BYTES + host_len;
+	}
+
+	rr_put_le64(p, m->acl_version);
+	rr_put_le32(p + 8, (uint32_t) m->acl_count);
+	p += RR_META_ACL_HEAD_BYTES;
+
+	for (size_t i = 0; i < m->acl_count; i++) {
+		const rr_acl_rule_t *r = &m->acl_rules[i];
+		size_t plen = strlen(r->principal);
+		size_t tlen = strlen(r->topic);
+
+		p[0] = r->actions;
+		p[1] = 0;
+		rr_put_le16(p + 2, (uint16_t) plen);
+		rr_put_le16(p + 4, (uint16_t) tlen);
+		rr_put_le16(p + 6, 0);
+		memcpy(p + RR_META_ACL_RULE_BYTES, r->principal, plen);
+		memcpy(p + RR_META_ACL_RULE_BYTES + plen, r->topic, tlen);
+		p += RR_META_ACL_RULE_BYTES + plen + tlen;
+	}
+
+	rr_put_le32(p, (uint32_t) m->prepared_count);
+	p += 4;
+
+	for (size_t i = 0; i < m->prepared_count; i++) {
+		const rr_meta_prepared_t *r = &m->prepared[i];
+
+		rr_put_le64(p, r->index);
+		rr_put_le64(p + 8, r->producer_id);
+		rr_put_le64(p + 16, r->txn_seq);
+		rr_put_le64(p + 24, r->prepare_ts_us);
+		rr_put_le32(p + 32, r->payload_len);
+		rr_put_le32(p + 36, r->msg_count);
+		rr_put_le16(p + 40, r->principal_len);
+		rr_put_le16(p + 42, 0);
+		memcpy(p + RR_META_PREPARED_BYTES, r->principal, r->principal_len);
+		p += RR_META_PREPARED_BYTES + r->principal_len;
+	}
+
+	rr_put_le32(p, (uint32_t) m->decided_count);
+	p += 4;
+
+	for (size_t i = 0; i < m->decided_count; i++) {
+		rr_put_le64(p, m->decided[i].index);
+		rr_put_le64(p + 8, m->decided[i].decided_ts_us);
+		p[16] = m->decided[i].outcome;
+		p += RR_META_DECIDED_BYTES;
+	}
+
+	rr_put_le32(p, (uint32_t) m->cursor_count);
+	p += 4;
+
+	for (size_t i = 0; i < m->cursor_count; i++) {
+		const rr_meta_cursor_t *c = &m->cursors[i];
+		size_t nlen = strlen(c->name);
+
+		rr_put_le32(p, c->topic_id);
+		rr_put_le32(p + 4, c->generation);
+		rr_put_le64(p + 8, c->value);
+		p[16] = (uint8_t) nlen;
+		p[17] = 0;
+		rr_put_le16(p + 18, 0);
+		memcpy(p + RR_META_CURSOR_BYTES, c->name, nlen);
+		p += RR_META_CURSOR_BYTES + nlen;
+	}
+
+	rr_put_le32(p, rr_crc32c(buf, size - RR_META_CRC_BYTES));
+}
+
+rr_status_t rr_meta_save(const char *dir, const rr_meta_t *m)
+{
+	char tmp[RR_META_DIR_MAX + 32];
+	char dst[RR_META_DIR_MAX + 32];
+	size_t size = 0;
+	uint8_t *buf = NULL;
+	bool open = false;
+	rr_file_t f = {.fd = -1};
+
+	if (m->topic_count > UINT32_MAX) {
+		return RR_ERR_INVALID;
+	}
+
+	rr_status_t st = rr_meta_path(tmp, sizeof(tmp), dir, RR_META_TMP_NAME);
+
+	if (st == RR_OK) {
+		st = rr_meta_path(dst, sizeof(dst), dir, RR_META_NAME);
+	}
+
+	if (st == RR_OK) {
+		st = encoded_size(m, &size);
+	}
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	buf = rr_alloc(RR_MEM_TXLOG, size);
+
+	if (buf == NULL) {
+		return RR_ERR_NOMEM;
+	}
+
+	encode(m, buf, size);
+
+	st = rr_file_unlink(tmp);
+
+	if (st != RR_OK && st != RR_ERR_NOT_FOUND) {
+		goto cleanup;
+	}
+
+	st = rr_file_open(tmp, RR_FILE_WRITE | RR_FILE_CREATE | RR_FILE_EXCL, &f);
+
+	if (st != RR_OK) {
+		goto cleanup;
+	}
+
+	open = true;
+	st = rr_file_pwrite(&f, buf, size, 0);
+
+	if (st == RR_OK) {
+		st = rr_file_sync(&f);
+	}
+
+	rr_file_close(&f);
+	open = false;
+
+	if (st == RR_OK) {
+		st = rr_file_rename(tmp, dst);
+	}
+
+	if (st == RR_OK) {
+		st = rr_dir_sync(dir);
+	}
+
+cleanup:
+	if (open) {
+		rr_file_close(&f);
+	}
+
+	if (st != RR_OK) {
+		rr_file_unlink(tmp);
+	}
+
+	rr_free(buf);
+	return st;
+}

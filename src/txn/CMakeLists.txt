@@ -1,0 +1,20 @@
+add_library(rr_txn STATIC
+	acl_table.c
+	apply_acl.c
+	apply_checkpoint.c
+	apply_create.c
+	apply_cursor.c
+	apply_entry.c
+	apply_prepared.c
+	apply_sync.c
+	apply_topic.c
+	cursor_table.c
+	flusher_range.c
+	flusher_run.c
+	flusher_start.c
+	flusher_submit.c
+	flusher_sync.c
+	replay_run.c
+	stamp.c)
+
+target_link_libraries(rr_txn PUBLIC rr_core rr_platform rr_format rr_storage)

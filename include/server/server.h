@@ -1,0 +1,165 @@
+#ifndef RR_SERVER_H
+#define RR_SERVER_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "config/config.h"
+#include "consensus/consensus.h"
+#include "core/status.h"
+#include "format/acl.h"
+#include "format/txn_payload.h"
+
+/*
+ * One node of one consensus group. The Raft thread owns the server: it calls rr_server_commit,
+ * rr_server_tick and rr_server_run, and reads the state below. rr_server_stop is safe from any
+ * thread. The flusher thread writes the transaction log (txn/flusher.h).
+ */
+typedef struct rr_server rr_server_t;
+
+/*
+ * Recover, then take part in the group. A single voting node is the leader when this returns. It
+ * refuses to start with RR_ERR_CORRUPT when data is lost.
+ */
+rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out);
+
+/* Ticks until rr_server_stop is called or a fatal error occurs. */
+rr_status_t rr_server_run(rr_server_t *srv);
+void rr_server_stop(rr_server_t *srv);
+
+/* Saves a checkpoint, so the next start replays less. */
+void rr_server_destroy(rr_server_t *srv);
+
+/*
+ * Stamp the commit time, encode the payload and propose it as a COMMIT entry. On RR_OK the entry
+ * has *index and is queued. It is applied after it is durable and committed (see rr_server_tick).
+ * RR_ERR_DENIED when this node is not the leader. RR_ERR_NOMEM when the flusher queue is full.
+ * payload->commit_ts_us is ignored.
+ */
+rr_status_t rr_server_commit(rr_server_t *srv, const rr_txn_payload_t *payload, uint64_t *index);
+
+/*
+ * Like rr_server_commit, for messages that are already encoded: msgs is msg_count messages, each a
+ * topic id (4) and one record, as in the payload of a COMMIT entry (format/txn_payload.h). The
+ * caller has checked them. RR_ERR_INVALID when the entry would pass the entry maximum.
+ */
+rr_status_t rr_server_commit_encoded(rr_server_t *srv, uint64_t producer_id, uint64_t txn_seq,
+                                     uint32_t msg_count, const uint8_t *msgs, size_t msgs_len,
+                                     uint64_t *index);
+
+/*
+ * Propose a PREPARE entry for messages that are already encoded, as for rr_server_commit_encoded.
+ * The principal (1 to RR_TXN_PRINCIPAL_MAX bytes) is stored with the entry: only that principal or
+ * an admin may decide the transaction. The transaction id is the log index in *index. The messages
+ * are written when a decision entry commits the transaction.
+ */
+rr_status_t rr_server_prepare_encoded(rr_server_t *srv, const char *principal, uint64_t producer_id,
+                                      uint64_t txn_seq, uint32_t msg_count, const uint8_t *msgs,
+                                      size_t msgs_len, uint64_t *index);
+
+/*
+ * Propose a COMMIT (commit true) or ABORT decision for the prepared transaction whose PREPARE entry
+ * is at prepare_index. The caller has checked that it is prepared and who may decide it. A decision
+ * for a transaction that is no longer prepared is a no-op when it applies.
+ */
+rr_status_t rr_server_decide(rr_server_t *srv, bool commit, uint64_t prepare_index,
+                             uint64_t producer_id, uint64_t txn_seq, uint64_t *index);
+
+/* Run timers, commit and apply. After an error the node must stop. */
+rr_status_t rr_server_tick(rr_server_t *srv);
+
+/*
+ * Membership changes, on the Raft thread, on the leader (RR_ERR_DENIED elsewhere). A node is added
+ * without a vote, and promoted when rr_server_member_caught_up says it has the log. Removing this
+ * node is refused. The change is replicated as a CONFIG entry. See consensus.h for the errors.
+ */
+rr_status_t rr_server_member_add(rr_server_t *srv, int32_t id, const char *host, uint16_t port);
+rr_status_t rr_server_member_promote(rr_server_t *srv, int32_t id);
+rr_status_t rr_server_member_remove(rr_server_t *srv, int32_t id);
+int rr_server_member_caught_up(const rr_server_t *srv, int32_t id);
+
+/* The members of the group as of the applied index. Returns the count, at most max are copied. */
+size_t rr_server_members(const rr_server_t *srv, rr_consensus_member_t *out, size_t max);
+
+/* Encryption of a new topic. The default is [topic_defaults] encryption. */
+#define RR_SERVER_TOPIC_ENC_DEFAULT 0
+#define RR_SERVER_TOPIC_ENC_ON 1
+#define RR_SERVER_TOPIC_ENC_OFF 2
+
+typedef struct rr_server_topic_spec {
+	const char *name; /* rr_topic_name_valid */
+	/* Zero takes the value from [topic_defaults]. */
+	uint32_t partition_count;
+	uint64_t segment_bytes;
+	uint64_t max_message_bytes;
+	uint8_t encryption; /* RR_SERVER_TOPIC_ENC_* */
+} rr_server_topic_spec_t;
+
+/*
+ * Create a topic, on the Raft thread, on the leader. The leader picks the next topic id and
+ * proposes a TOPIC_CREATE entry. Every node opens the topic when it applies the entry, and the
+ * checkpoint keeps it. RR_ERR_DENIED on a node that is not the leader. RR_ERR_INVALID for a bad
+ * name or setting, or encryption on a server with no key. RR_ERR_EXISTS when the name is in use.
+ * RR_ERR_TIMEOUT while an earlier create of this node is not applied: try again. RR_ERR_NOMEM when
+ * the flusher queue is full.
+ *
+ * On RR_OK, *topic_id is the id and *index the log index of the entry. The topic exists on a node
+ * once that index is applied. If a create from another leader took the id or name first, the entry
+ * is ignored on every node with a warning: look for the name with rr_server_topic_find.
+ */
+rr_status_t rr_server_topic_create(rr_server_t *srv, const rr_server_topic_spec_t *spec,
+                                   uint32_t *topic_id, uint64_t *index);
+
+/* RR_OK and *topic_id when the applied state has a topic with this name, else RR_ERR_NOT_FOUND. */
+rr_status_t rr_server_topic_find(const rr_server_t *srv, const char *name, uint32_t *topic_id);
+
+/*
+ * Change the ACL table, on the Raft thread, on the leader. Proposes an ACL entry. The change takes
+ * effect on a node when that node applies the entry. RR_ERR_DENIED on a node that is not the
+ * leader. RR_ERR_CONFLICT when expected_version is not the version of the applied table,
+ * RR_ERR_NOT_FOUND for a REMOVE of a missing rule, RR_ERR_LIMIT for a full table, RR_ERR_INVALID
+ * for a bad change. RR_ERR_TIMEOUT while an earlier change of this node is not applied: try again.
+ * RR_ERR_NOMEM when the flusher queue is full. On RR_OK, *index is the log index of the entry.
+ */
+rr_status_t rr_server_acl_change(rr_server_t *srv, const rr_acl_change_t *c, uint64_t *index);
+
+/* The version of the applied ACL table. */
+uint64_t rr_server_acl_version(const rr_server_t *srv);
+
+/*
+ * True when the principal may do the action on the topic. Deny by default. The bootstrap
+ * admin_principal may do the admin action while no rule gives full admin (see docs/DESIGN.md).
+ */
+int rr_server_authorize(const rr_server_t *srv, const char *principal, const char *topic,
+                        uint8_t action);
+
+/*
+ * Consumer cursors (see "Consume path and cursors" in docs/DESIGN.md). On the Raft thread, on any
+ * node. A node keeps the latest cursor of its consumers locally. Every ack_flush_interval it sends
+ * the ones that are ahead of the replicated cursor to the leader, which writes them to the log in
+ * one CURSOR entry. The caller has checked that the principal may consume the topic.
+ *
+ * rr_server_cursor_ack records that the subscription (topic id and name) has processed every
+ * message up to the topic sequence value in the given generation. RR_ERR_NOT_FOUND for an unknown
+ * topic, RR_ERR_INVALID for a bad name or a value that was never assigned, RR_ERR_CONFLICT when the
+ * generation is older than the one the node holds (a stale ack: nothing changes), RR_ERR_LIMIT when
+ * the node holds the most cursors it may.
+ */
+rr_status_t rr_server_cursor_ack(rr_server_t *srv, uint32_t topic_id, const char *name,
+                                 uint32_t generation, uint64_t value);
+
+/*
+ * Read a cursor. With replicated_only the answer is the applied table, otherwise it is the more
+ * advanced of the local and the replicated cursor, which is where delivery starts. A subscription
+ * with no cursor has generation 0 and value 0.
+ */
+void rr_server_cursor_get(const rr_server_t *srv, uint32_t topic_id, const char *name,
+                          int replicated_only, uint32_t *generation, uint64_t *value);
+
+int rr_server_is_leader(const rr_server_t *srv);
+uint64_t rr_server_term(const rr_server_t *srv);
+uint64_t rr_server_applied_index(const rr_server_t *srv);
+/* The applied index of the last saved checkpoint. Old log files below it may be deleted. */
+uint64_t rr_server_checkpoint_index(const rr_server_t *srv);
+
+#endif

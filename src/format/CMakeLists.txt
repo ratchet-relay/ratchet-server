@@ -1,0 +1,19 @@
+add_library(rr_format STATIC
+	acl_pattern.c
+	acl_payload.c
+	block_header.c
+	block_seal.c
+	config_payload.c
+	crc32c.c
+	cursor_payload.c
+	file_header.c
+	hdrblock.c
+	partition.c
+	record_decode.c
+	record_encode.c
+	topic_payload.c
+	txlog_entry.c
+	txn_payload_decode.c
+	txn_payload_encode.c)
+
+target_link_libraries(rr_format PUBLIC rr_core rr_crypto)

@@ -1,0 +1,160 @@
+#ifndef RR_CONSENSUS_INTERNAL_H
+#define RR_CONSENSUS_INTERNAL_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "consensus/consensus.h"
+#include "format/config_payload.h"
+#include "raft.h"
+
+#define RR_CONSENSUS_WINDOW_BYTES_DEFAULT (64ull * 1024 * 1024)
+#define RR_CONSENSUS_APPEND_BYTES_DEFAULT (1024u * 1024u)
+#define RR_CONSENSUS_INFLIGHT_DEFAULT 4u
+#define RR_CONSENSUS_ELECTION_MS_DEFAULT 1000u
+
+/* True after rr_consensus_init has run. */
+bool rr_consensus_is_initialized(void);
+
+/* A ring of the entries that the log writer or the apply step may still need. Owner thread only. */
+typedef struct rr_cons_window {
+	raft_entry_t **slots;
+	size_t cap; /* a power of two, or 0 before the first push */
+	size_t head;
+	size_t count;
+	uint64_t base;  /* the index just before the first held entry */
+	uint64_t bytes; /* payload bytes held */
+} rr_cons_window_t;
+
+/* Msg ids of the AppendEntries with entries that a follower has not answered. A ring. */
+typedef struct rr_cons_inflight {
+	uint64_t *ids;
+	size_t head;
+	size_t count;
+	uint64_t since_us; /* when the oldest unanswered message was sent, or the last answer came */
+} rr_cons_inflight_t;
+
+#define RR_CONSENSUS_PENDING_REPLIES 256u
+
+/* An AppendEntries reply that waits until the entries it vouches for are durable. */
+typedef struct rr_cons_reply {
+	int32_t to;
+	uint64_t needed; /* the synced index at which the reply may go out */
+	rr_consensus_msg_t msg;
+} rr_cons_reply_t;
+
+struct rr_consensus {
+	raft_server_t *raft;
+	rr_consensus_ops_t ops;
+	rr_cons_window_t win;
+	bool failed;
+	bool in_append;           /* inside raft_recv_appendentries: the log must not wait for fsync */
+	rr_cons_reply_t *replies; /* a ring, in the order the messages came */
+	size_t reply_head;
+	size_t reply_count;
+	int32_t self_id;
+	int32_t *peers; /* the other nodes, voting or not: RR_CONSENSUS_PEERS_MAX slots */
+	size_t peer_count;
+	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX]; /* as of the applied index */
+	size_t member_count;
+	uint64_t window_bytes;
+	uint32_t append_bytes;
+	uint32_t inflight_cap;
+	uint64_t inflight_timeout_us;
+	rr_cons_inflight_t *inflight; /* one per peer, in the order of peers */
+	uint64_t *inflight_ids;
+	/* Scratch for the entries of one message. Grown on demand, never per message. */
+	rr_consensus_entry_t *msg_entries;
+	size_t msg_entries_cap;
+	raft_entry_t **msg_raft_entries;
+	size_t msg_raft_entries_cap;
+};
+
+rr_status_t rr_cons_replies_init(rr_consensus_t *c);
+void rr_cons_replies_free(rr_consensus_t *c);
+
+/* Send the replies whose entries are durable, oldest first. */
+rr_status_t rr_cons_replies_flush(rr_consensus_t *c);
+
+/* Queue a reply, or send it at once when nothing waits and it needs no sync. */
+rr_status_t rr_cons_reply(rr_consensus_t *c, int32_t to, const rr_consensus_msg_t *msg,
+                          uint64_t needed);
+
+/* Allocate the rings. Call after the peers are set. */
+rr_status_t rr_cons_inflight_init(rr_consensus_t *c, uint32_t cap);
+void rr_cons_inflight_free(rr_consensus_t *c);
+/* A new peer takes slot idx, or the peer in slot idx is gone. The slots after it move down. */
+void rr_cons_inflight_reset(rr_consensus_t *c, size_t idx);
+void rr_cons_inflight_drop(rr_consensus_t *c, size_t idx);
+size_t rr_cons_inflight_count(rr_consensus_t *c, int32_t peer);
+void rr_cons_inflight_push(rr_consensus_t *c, int32_t peer, uint64_t msg_id, uint64_t now_us);
+void rr_cons_inflight_ack(rr_consensus_t *c, int32_t peer, uint64_t msg_id, uint64_t now_us);
+/* True when the oldest message went unanswered for the timeout. The ring is then cleared. */
+bool rr_cons_inflight_expire(rr_consensus_t *c, int32_t peer, uint64_t now_us);
+
+/* The error code of the library as a status. */
+rr_status_t rr_cons_map_error(int e);
+
+/* Peers: the other nodes. Adding a known peer is a no-op. */
+rr_status_t rr_cons_peer_add(rr_consensus_t *c, int32_t id);
+void rr_cons_peer_remove(rr_consensus_t *c, int32_t id);
+
+/* The table of members as of the applied index. */
+rr_status_t rr_cons_members_init(rr_consensus_t *c, const rr_consensus_config_t *cfg);
+
+/* Apply one decoded CONFIG entry to the table. RR_ERR_DENIED when it removes this node. */
+rr_status_t rr_cons_members_apply(rr_consensus_t *c, const rr_config_change_t *ch);
+
+/* Tell the ops about a node that came or went. */
+void rr_cons_member_event(rr_consensus_t *c, int added, const rr_consensus_member_t *m);
+
+/* The library node type for a CONFIG payload, or -1 when the payload is bad. */
+int rr_cons_type_for_config(const uint8_t *payload, size_t len);
+
+/* One entry by index: from the window, or read through the ops. A reference is held. */
+raft_entry_t *rr_cons_get(rr_consensus_t *c, uint64_t idx);
+
+/*
+ * Up to max_n entries from idx on, with a reference held on each. The entries on disk come from
+ * one read. Stops before the entry that would take the payload past max_bytes, but always takes
+ * the first. Returns the count, 0 when idx is not in the log.
+ */
+size_t rr_cons_get_many(rr_consensus_t *c, uint64_t idx, size_t max_n, uint64_t max_bytes,
+                        raft_entry_t **out);
+
+/* The library type for a log entry, or -1. NOOP and CONFIG have their own types. */
+int rr_cons_type_for_entry(uint8_t kind, const uint8_t *payload, size_t len);
+
+extern const raft_log_impl_t rr_cons_log_impl;
+
+/* Fill the library's callback table. */
+void rr_cons_callbacks(raft_cbs_t *out, bool with_send);
+
+void rr_cons_window_init(rr_cons_window_t *w, uint64_t base);
+void rr_cons_window_free(rr_cons_window_t *w);
+
+/* Release every entry and set a new base. */
+void rr_cons_window_reset(rr_cons_window_t *w, uint64_t base);
+
+/* Holds a reference to e. The entry gets the index base + count + 1. */
+rr_status_t rr_cons_window_push(rr_cons_window_t *w, raft_entry_t *e);
+
+/* No reference is taken. NULL when idx is outside the window. */
+raft_entry_t *rr_cons_window_get(const rr_cons_window_t *w, uint64_t idx);
+
+uint64_t rr_cons_window_last(const rr_cons_window_t *w);
+
+/* Release the youngest entry, or every entry from index from on. */
+void rr_cons_window_pop_from(rr_cons_window_t *w, uint64_t from);
+
+/* Release entries at or below upto. The youngest stays: the library reads its term. */
+void rr_cons_window_trim(rr_cons_window_t *w, uint64_t upto);
+
+/* Map a library entry to a log entry. False for a type that has no kind. */
+bool rr_cons_entry_view(const raft_entry_t *e, uint64_t index, rr_consensus_entry_t *out);
+
+/* The library type for a log kind, or -1 for a kind that cannot be proposed. */
+int rr_cons_type_for_kind(uint8_t kind);
+
+#endif

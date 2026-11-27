@@ -1,0 +1,294 @@
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "config/config.h"
+#include "core/limits.h"
+#include "core/macros.h"
+
+RR_PRINTF_LIKE(3, 4)
+static rr_status_t fail(char *err, size_t err_len, const char *fmt, ...)
+{
+	va_list ap;
+
+	va_start(ap, fmt);
+	vsnprintf(err, err_len, fmt, ap);
+	va_end(ap);
+
+	return RR_ERR_INVALID;
+}
+
+/* "spiffe://" and at least one more byte, then printable ASCII with no space. */
+static bool principal_valid(const char *p)
+{
+	size_t len = strlen(p);
+
+	if (len <= 9 || len >= RR_PRINCIPAL_MAX || strncmp(p, "spiffe://", 9) != 0) {
+		return false;
+	}
+
+	for (size_t i = 0; i < len; i++) {
+		if ((unsigned char) p[i] <= 0x20 || (unsigned char) p[i] >= 0x7f) {
+			return false;
+		}
+	}
+
+	return true;
+}
+
+static rr_status_t validate_global(const rr_global_config_t *g, char *err, size_t err_len)
+{
+	if (g->tls_cert_path[0] == '\0' || g->tls_key_path[0] == '\0' || g->tls_ca_path[0] == '\0') {
+		return fail(err, err_len,
+		            "mTLS requires tls_cert, tls_key and tls_ca (tls_cert = '%s', tls_key = '%s', "
+		            "tls_ca = '%s')",
+		            g->tls_cert_path, g->tls_key_path, g->tls_ca_path);
+	}
+
+	if (g->listen_port == 0) {
+		return fail(err, err_len, "listen_port must be between 1 and 65535 (listen_port = %u)",
+		            (unsigned) g->listen_port);
+	}
+
+	if (g->max_connections == 0 || g->max_connections > RR_CONNECTIONS_MAX) {
+		return fail(err, err_len, "max_connections must be between 1 and %u (max_connections = %u)",
+		            (unsigned) RR_CONNECTIONS_MAX, (unsigned) g->max_connections);
+	}
+
+	if (g->admin_principal[0] != '\0' && !principal_valid(g->admin_principal)) {
+		return fail(err, err_len,
+		            "admin_principal must be a SPIFFE ID of printable characters, at most 255 "
+		            "bytes (admin_principal = '%s')",
+		            g->admin_principal);
+	}
+
+	if (g->network_threads == 0 || g->writer_threads == 0 || g->indexer_threads == 0) {
+		return fail(err, err_len,
+		            "thread counts must be at least 1 (network_threads = %u, writer_threads = %u, "
+		            "indexer_threads = %u)",
+		            (unsigned) g->network_threads, (unsigned) g->writer_threads,
+		            (unsigned) g->indexer_threads);
+	}
+
+	if (g->node_id == 0 || g->node_id > INT32_MAX) {
+		return fail(err, err_len, "node_id must be between 1 and 2147483647 (node_id = %u)",
+		            (unsigned) g->node_id);
+	}
+
+	if (g->peer_count > RR_PEERS_MAX) {
+		return fail(err, err_len, "too many peers (peers = %u, at most %u)",
+		            (unsigned) g->peer_count, (unsigned) RR_PEERS_MAX);
+	}
+
+	for (uint32_t i = 0; i < g->peer_count; i++) {
+		if (g->peers[i].id == (int32_t) g->node_id) {
+			return fail(err, err_len, "a peer has the id of this node (node_id = %u, peers = %d)",
+			            (unsigned) g->node_id, (int) g->peers[i].id);
+		}
+	}
+
+	if (g->peer_count > 0 && g->peer_id_prefix[0] == '\0') {
+		return fail(err, err_len,
+		            "peers need peer_id_prefix, the certificate name that proves a node id "
+		            "(peers = %u, peer_id_prefix = '')",
+		            (unsigned) g->peer_count);
+	}
+
+	if (g->peer_queue_bytes < (1ull << 20) || g->peer_queue_bytes > (1ull << 30)) {
+		return fail(err, err_len,
+		            "peer_queue_bytes must be between 1 MB and 1 GB (peer_queue_bytes = %llu)",
+		            (unsigned long long) g->peer_queue_bytes);
+	}
+
+	if (g->max_frame_bytes < (64ull << 10) || g->max_frame_bytes > (8ull << 20)) {
+		return fail(err, err_len,
+		            "max_frame_bytes must be between 64 KB and 8 MB (max_frame_bytes = %llu)",
+		            (unsigned long long) g->max_frame_bytes);
+	}
+
+	if (g->non_voting && g->peer_count == 0) {
+		return fail(err, err_len,
+		            "a non-voting node needs peers to join (non_voting = true, peers = '')");
+	}
+
+	if (g->max_inflight_appends < 1 || g->max_inflight_appends > 1024) {
+		return fail(err, err_len,
+		            "max_inflight_appends must be between 1 and 1024 (max_inflight_appends = %u)",
+		            (unsigned) g->max_inflight_appends);
+	}
+
+	if ((unsigned) g->log_level > (unsigned) RR_LOG_ERROR) {
+		return fail(err, err_len, "unknown logging level (level = %u)", (unsigned) g->log_level);
+	}
+
+	if (g->log_format != RR_LOG_FORMAT_TEXT && g->log_format != RR_LOG_FORMAT_JSON) {
+		return fail(err, err_len, "unknown logging format (format = %d)", (int) g->log_format);
+	}
+
+	if (g->flusher_idle_poll_ms == 0 || g->flusher_idle_poll_ms > 60000) {
+		return fail(err, err_len,
+		            "flusher_idle_poll_ms must be between 1 and 60000 (flusher_idle_poll_ms = %u)",
+		            (unsigned) g->flusher_idle_poll_ms);
+	}
+
+	if (g->flusher_queue_entries < 64 || g->flusher_queue_entries > 1048576) {
+		return fail(
+		    err, err_len,
+		    "flusher_queue_entries must be between 64 and 1048576 (flusher_queue_entries = %u)",
+		    (unsigned) g->flusher_queue_entries);
+	}
+
+	if (g->txlog_file_bytes < (128ull << 20) || g->txlog_file_bytes > (1ull << 30)) {
+		return fail(err, err_len,
+		            "txlog_file_bytes must be between 128 MB and 1 GB (txlog_file_bytes = %llu)",
+		            (unsigned long long) g->txlog_file_bytes);
+	}
+
+	if (g->checkpoint_interval_ms < 1000 || g->checkpoint_interval_ms > 3600ull * 1000) {
+		return fail(err, err_len,
+		            "checkpoint_interval must be between 1s and 1h (checkpoint_interval = %llu ms)",
+		            (unsigned long long) g->checkpoint_interval_ms);
+	}
+
+	if (g->txlog_retain_bytes > (1ull << 40)) {
+		return fail(err, err_len,
+		            "txlog_retain_bytes must be at most 1 TB (txlog_retain_bytes = %llu)",
+		            (unsigned long long) g->txlog_retain_bytes);
+	}
+
+	if (g->txn_timeout_ms == 0) {
+		return fail(err, err_len, "txn_timeout_ms must be above 0 (txn_timeout_ms = 0)");
+	}
+
+	if (g->txn_max_bytes == 0 || g->txn_max_bytes > RR_TXN_ENTRY_MAX_BYTES) {
+		return fail(err, err_len,
+		            "txn_max_bytes must be between 1 and 64 MB (txn_max_bytes = %llu)",
+		            (unsigned long long) g->txn_max_bytes);
+	}
+
+	if (g->txn_max_messages == 0 || g->txn_max_messages > RR_TXN_MESSAGES_HARD_MAX) {
+		return fail(err, err_len,
+		            "txn_max_messages must be between 1 and %u (txn_max_messages = %u)",
+		            (unsigned) RR_TXN_MESSAGES_HARD_MAX, (unsigned) g->txn_max_messages);
+	}
+
+	if (g->txn_staging_bytes < g->txn_max_bytes || g->txn_staging_bytes > (1ull << 40)) {
+		return fail(err, err_len,
+		            "txn_staging_bytes must be between txn_max_bytes and 1 TB (txn_staging_bytes = "
+		            "%llu, txn_max_bytes = %llu)",
+		            (unsigned long long) g->txn_staging_bytes,
+		            (unsigned long long) g->txn_max_bytes);
+	}
+
+	const uint64_t ten_years_ms = 3650ull * 86400ull * 1000ull;
+
+	if (g->prepared_txn_max_age_ms != 0 &&
+	    (g->prepared_txn_max_age_ms < 1000 || g->prepared_txn_max_age_ms > ten_years_ms)) {
+		return fail(err, err_len,
+		            "prepared_txn_max_age must be 0 or between 1 s and 10 years "
+		            "(prepared_txn_max_age = %llu ms)",
+		            (unsigned long long) g->prepared_txn_max_age_ms);
+	}
+
+	if (g->decided_txn_retention_ms < 3600ull * 1000ull ||
+	    g->decided_txn_retention_ms > ten_years_ms) {
+		return fail(err, err_len,
+		            "decided_txn_retention must be between 1 h and 10 years "
+		            "(decided_txn_retention = %llu ms)",
+		            (unsigned long long) g->decided_txn_retention_ms);
+	}
+
+	if (g->prepared_txn_max_count == 0 || g->prepared_txn_max_count > 1000000u) {
+		return fail(err, err_len,
+		            "prepared_txn_max_count must be between 1 and 1000000 "
+		            "(prepared_txn_max_count = %u)",
+		            (unsigned) g->prepared_txn_max_count);
+	}
+
+	if (g->prepared_txn_max_bytes < g->txn_max_bytes || g->prepared_txn_max_bytes > (1ull << 40)) {
+		return fail(err, err_len,
+		            "prepared_txn_max_bytes must be between txn_max_bytes and 1 TB "
+		            "(prepared_txn_max_bytes = %llu, txn_max_bytes = %llu)",
+		            (unsigned long long) g->prepared_txn_max_bytes,
+		            (unsigned long long) g->txn_max_bytes);
+	}
+
+	if (g->ack_flush_interval_ms < 10 || g->ack_flush_interval_ms > 60ull * 1000ull) {
+		return fail(err, err_len,
+		            "ack_flush_interval must be between 10 ms and 1 min "
+		            "(ack_flush_interval = %llu ms)",
+		            (unsigned long long) g->ack_flush_interval_ms);
+	}
+
+	if (g->encryption_enabled && g->kek_path[0] == '\0') {
+		return fail(err, err_len,
+		            "encryption requires kek_path (encryption = true, kek_path = '%s')",
+		            g->kek_path);
+	}
+
+	if (g->fsync_policy != RR_FSYNC_EVERY_COMMIT && g->fsync_policy != RR_FSYNC_GROUP &&
+	    g->fsync_policy != RR_FSYNC_INTERVAL) {
+		return fail(err, err_len, "unknown fsync_policy (fsync_policy = %d)",
+		            (int) g->fsync_policy);
+	}
+
+	return RR_OK;
+}
+
+static rr_status_t validate_topic_defaults(const rr_global_config_t *g,
+                                           const rr_topic_defaults_t *t, char *err, size_t err_len)
+{
+	if (t->partitions == 0 || t->partitions > RR_TOPIC_PARTITIONS_MAX) {
+		return fail(err, err_len,
+		            "topic_defaults: partitions must be between 1 and %u (partitions = %u, "
+		            "writer_threads = %u)",
+		            (unsigned) RR_TOPIC_PARTITIONS_MAX, (unsigned) t->partitions,
+		            (unsigned) g->writer_threads);
+	}
+
+	if (t->max_message_bytes > g->txn_max_bytes) {
+		return fail(err, err_len,
+		            "topic_defaults: max_message_bytes must not exceed txn_max_bytes "
+		            "(max_message_bytes = %llu, txn_max_bytes = %llu)",
+		            (unsigned long long) t->max_message_bytes,
+		            (unsigned long long) g->txn_max_bytes);
+	}
+
+	if (t->segment_bytes == 0 || t->index_interval_bytes == 0 || t->time_index_interval_ms == 0) {
+		return fail(
+		    err, err_len,
+		    "topic_defaults: segment and index intervals must not be 0 (segment_bytes = %llu, "
+		    "index_interval_bytes = %u, time_index_interval_ms = %u)",
+		    (unsigned long long) t->segment_bytes, (unsigned) t->index_interval_bytes,
+		    (unsigned) t->time_index_interval_ms);
+	}
+
+	if (t->max_message_bytes == 0 || t->max_message_bytes > RR_MESSAGE_HARD_MAX_BYTES) {
+		return fail(
+		    err, err_len,
+		    "topic_defaults: max_message_bytes must be between 1 and 8 MB (max_message_bytes = "
+		    "%llu)",
+		    (unsigned long long) t->max_message_bytes);
+	}
+
+	if (t->encryption_enabled && !g->encryption_enabled) {
+		return fail(
+		    err, err_len,
+		    "topic_defaults: encryption requires global encryption (topic_defaults encryption = "
+		    "true, security encryption = false)");
+	}
+
+	return RR_OK;
+}
+
+rr_status_t rr_config_validate(const rr_config_t *cfg, char *err, size_t err_len)
+{
+	rr_status_t st = validate_global(&cfg->global, err, err_len);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	return validate_topic_defaults(&cfg->global, &cfg->topic_defaults, err, err_len);
+}

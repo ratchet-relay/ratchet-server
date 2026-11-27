@@ -1,0 +1,93 @@
+#ifndef RR_TXLOG_H
+#define RR_TXLOG_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "core/status.h"
+#include "format/txlog_entry.h"
+
+/*
+ * The transaction log of one consensus group. It is the replicated log: every entry has an index
+ * (from 1, no gaps), a term (never decreasing) and a kind. One thread owns a log.
+ *
+ * Files: <dir>/log-<first index, 20 digits>.rrl. Each file is a 128-byte file header, then one
+ * block per entry (see format/txlog_entry.h). A file has its own data key, wrapped by the KEK.
+ * A file reserves file_bytes when it is made, and bytes after the last entry are zero. An append
+ * rolls to a new file when the entry would not fit. A full disk returns RR_ERR_NOSPACE.
+ *
+ * Durability: append writes but does not sync. rr_txlog_sync makes every appended entry durable
+ * with one fsync per dirty file, which is the group commit.
+ */
+typedef struct rr_txlog rr_txlog_t;
+
+#define RR_TXLOG_FILE_BYTES_DEFAULT (256u * 1024u * 1024u)
+
+typedef struct rr_txlog_config {
+	const char *dir; /* made if missing; its parent must exist. At most 480 bytes */
+	uint32_t group_id;
+	uint64_t file_bytes; /* reserved per file, 0 means the default */
+	const uint8_t *kek;  /* RR_KEY_BYTES long. NULL means no encryption */
+} rr_txlog_config_t;
+
+/*
+ * Open or create. Recovery reads every file: a torn last entry is cut off, a torn new file is
+ * removed. Damage anywhere else, a gap between files, or another group id returns an error. All
+ * entries that survive are synced before open returns. The kek must be given exactly when the
+ * files are encrypted, else RR_ERR_INVALID. A wrong KEK returns RR_ERR_CRYPTO.
+ */
+rr_status_t rr_txlog_open(const rr_txlog_config_t *cfg, rr_txlog_t **out);
+void rr_txlog_close(rr_txlog_t *log);
+
+/* A new log has first index 1 and last index 0. The log is empty when first is above last. */
+uint64_t rr_txlog_first_index(const rr_txlog_t *log);
+uint64_t rr_txlog_last_index(const rr_txlog_t *log);
+uint64_t rr_txlog_last_term(const rr_txlog_t *log); /* 0 when the log was never written */
+/* The last index that a successful sync made durable. */
+uint64_t rr_txlog_synced_index(const rr_txlog_t *log);
+/* Bytes in use in the newest file, file header included. The rest of the file is reserved. */
+uint64_t rr_txlog_active_bytes(const rr_txlog_t *log);
+
+/*
+ * Append entries. They get the indexes last + 1 and up. The caller's index and group id are
+ * ignored. A term below the last term, a bad kind, or a payload above RR_TXLOG_ENTRY_MAX_BYTES
+ * returns RR_ERR_INVALID before anything is written. After an I/O error the log is unusable.
+ */
+rr_status_t rr_txlog_append(rr_txlog_t *log, const rr_txlog_entry_t *entries, size_t count,
+                            uint64_t *first_index);
+
+rr_status_t rr_txlog_sync(rr_txlog_t *log);
+
+/* A read buffer that many reads reuse. Start with all zero and free it with the call below. */
+typedef struct rr_txlog_buf {
+	uint8_t *data;
+	size_t cap;
+} rr_txlog_buf_t;
+
+void rr_txlog_buf_free(rr_txlog_buf_t *buf);
+
+/*
+ * Read one entry. The payload points into buf and stays valid until the next read with buf.
+ * RR_ERR_NOT_FOUND when the index is outside first..last. Reading in index order is cheap.
+ */
+rr_status_t rr_txlog_read(rr_txlog_t *log, uint64_t index, rr_txlog_buf_t *buf,
+                          rr_txlog_entry_t *out);
+
+/*
+ * Remove the entries from from_index on. It is a no-op above the last index. RR_ERR_INVALID below
+ * the first index, and when it would empty a log that was compacted (the last term would be lost).
+ * The cut zeroes the file from an entry boundary, so no entry is ever rewritten.
+ */
+rr_status_t rr_txlog_truncate_suffix(rr_txlog_t *log, uint64_t from_index);
+
+/*
+ * Delete whole files in which every entry is below index, oldest first, while the files that stay
+ * hold at least retain_bytes. The last file is always kept. The first index moves to the start of
+ * the first file that is left, which can be below index. *total_bytes (may be NULL) is the size of
+ * the log files in use after the delete. rr_txlog_drop_before is the same with retain_bytes 0.
+ */
+rr_status_t rr_txlog_compact(rr_txlog_t *log, uint64_t index, uint64_t retain_bytes,
+                             uint64_t *total_bytes);
+rr_status_t rr_txlog_drop_before(rr_txlog_t *log, uint64_t index);
+
+#endif

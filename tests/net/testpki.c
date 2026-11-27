@@ -1,0 +1,123 @@
+#include <openssl/asn1.h>
+#include <openssl/bio.h>
+#include <openssl/pem.h>
+#include <openssl/x509v3.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "testpki.h"
+
+#define DAY_SECONDS (24 * 60 * 60)
+
+static long next_serial = 1;
+
+static EVP_PKEY *new_key(void)
+{
+	return EVP_PKEY_Q_keygen(NULL, NULL, "EC", "P-256");
+}
+
+static int fill_common(X509 *x, EVP_PKEY *pub, const char *cn)
+{
+	X509_NAME *name = X509_NAME_new();
+	int ok = name != NULL &&
+	         X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, (const unsigned char *) cn, -1,
+	                                    -1, 0) == 1 &&
+	         X509_set_subject_name(x, name) == 1;
+
+	X509_NAME_free(name);
+
+	return ok && X509_set_version(x, X509_VERSION_3) == 1 &&
+	       ASN1_INTEGER_set(X509_get_serialNumber(x), next_serial++) == 1 &&
+	       X509_gmtime_adj(X509_getm_notBefore(x), -60) != NULL &&
+	       X509_gmtime_adj(X509_getm_notAfter(x), DAY_SECONDS) != NULL &&
+	       X509_set_pubkey(x, pub) == 1;
+}
+
+int rrt_ca_create(rrt_ca_t *ca, const char *common_name)
+{
+	BASIC_CONSTRAINTS *bc = BASIC_CONSTRAINTS_new();
+	int ok;
+
+	memset(ca, 0, sizeof(*ca));
+	ca->key = new_key();
+	ca->cert = X509_new();
+
+	if (bc == NULL || ca->key == NULL || ca->cert == NULL) {
+		BASIC_CONSTRAINTS_free(bc);
+		rrt_ca_free(ca);
+		return 1;
+	}
+
+	bc->ca = 0xFF;
+	ok = fill_common(ca->cert, ca->key, common_name) &&
+	     X509_set_issuer_name(ca->cert, X509_get_subject_name(ca->cert)) == 1 &&
+	     X509_add1_ext_i2d(ca->cert, NID_basic_constraints, bc, 1, 0) == 1 &&
+	     X509_sign(ca->cert, ca->key, EVP_sha256()) > 0;
+	BASIC_CONSTRAINTS_free(bc);
+
+	if (!ok) {
+		rrt_ca_free(ca);
+		return 1;
+	}
+
+	return 0;
+}
+
+void rrt_ca_free(rrt_ca_t *ca)
+{
+	X509_free(ca->cert);
+	EVP_PKEY_free(ca->key);
+	ca->cert = NULL;
+	ca->key = NULL;
+}
+
+static int write_cert(const X509 *x, const char *path)
+{
+	BIO *b = BIO_new_file(path, "w");
+	int ok = b != NULL && PEM_write_bio_X509(b, x) == 1;
+
+	BIO_free(b);
+	return ok ? 0 : 1;
+}
+
+int rrt_ca_write(const rrt_ca_t *ca, const char *cert_path)
+{
+	return write_cert(ca->cert, cert_path);
+}
+
+static int add_uri_san(X509 *x, const char *uri)
+{
+	char value[256];
+	X509V3_CTX ctx;
+
+	snprintf(value, sizeof(value), "URI:%s", uri);
+	X509V3_set_ctx_nodb(&ctx);
+	X509V3_set_ctx(&ctx, NULL, x, NULL, NULL, 0);
+
+	X509_EXTENSION *ext = X509V3_EXT_conf_nid(NULL, &ctx, NID_subject_alt_name, value);
+	int ok = ext != NULL && X509_add_ext(x, ext, -1) == 1;
+
+	X509_EXTENSION_free(ext);
+	return ok;
+}
+
+int rrt_issue(const rrt_ca_t *ca, const char *uri, const char *cert_path, const char *key_path)
+{
+	EVP_PKEY *key = new_key();
+	X509 *x = X509_new();
+	int rc = 1;
+
+	if (key != NULL && x != NULL && fill_common(x, key, "node") &&
+	    X509_set_issuer_name(x, X509_get_subject_name(ca->cert)) == 1 && add_uri_san(x, uri) &&
+	    X509_sign(x, ca->key, EVP_sha256()) > 0 && write_cert(x, cert_path) == 0) {
+		BIO *b = BIO_new_file(key_path, "w");
+
+		rc =
+		    (b != NULL && PEM_write_bio_PrivateKey(b, key, NULL, NULL, 0, NULL, NULL) == 1) ? 0 : 1;
+		BIO_free(b);
+	}
+
+	X509_free(x);
+	EVP_PKEY_free(key);
+	return rc;
+}

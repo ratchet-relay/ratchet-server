@@ -1,0 +1,212 @@
+#include "core/log.h"
+
+#include <stdarg.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+#include "core_log_internal.h"
+
+static _Atomic int g_level = RR_LOG_INFO;
+static _Atomic int g_format = RR_LOG_FORMAT_TEXT;
+static rr_log_sink_fn g_sink;
+static void *g_sink_ctx;
+
+/* The message needs room for the "(bad log format)" text and for the "..." of a cut. */
+#define MIN_ROOM 32u
+
+static const char *const level_names[] = {"trace", "debug", "info", "warn", "error"};
+static const char *const level_tags[] = {"TRACE", "DEBUG", "INFO", "WARN", "ERROR"};
+
+void rr_log_set_level(rr_log_level_t level)
+{
+	atomic_store_explicit(&g_level, (int) level, memory_order_release);
+}
+
+rr_log_level_t rr_log_get_level(void)
+{
+	return (rr_log_level_t) atomic_load_explicit(&g_level, memory_order_acquire);
+}
+
+bool rr_log_enabled(rr_log_level_t level)
+{
+	return (int) level >= atomic_load_explicit(&g_level, memory_order_acquire);
+}
+
+const char *rr_log_level_name(rr_log_level_t level)
+{
+	return (unsigned) level <= (unsigned) RR_LOG_ERROR ? level_names[level] : "unknown";
+}
+
+rr_status_t rr_log_level_parse(const char *name, rr_log_level_t *out)
+{
+	for (int i = RR_LOG_TRACE; i <= RR_LOG_ERROR; i++) {
+		if (strcmp(name, level_names[i]) == 0) {
+			*out = (rr_log_level_t) i;
+			return RR_OK;
+		}
+	}
+
+	return RR_ERR_INVALID;
+}
+
+void rr_log_set_format(rr_log_format_t format)
+{
+	atomic_store_explicit(&g_format, (int) format, memory_order_release);
+}
+
+rr_log_format_t rr_log_get_format(void)
+{
+	return (rr_log_format_t) atomic_load_explicit(&g_format, memory_order_acquire);
+}
+
+const char *rr_log_format_name(rr_log_format_t format)
+{
+	return format == RR_LOG_FORMAT_JSON ? "json" : "text";
+}
+
+rr_status_t rr_log_format_parse(const char *name, rr_log_format_t *out)
+{
+	if (strcmp(name, "text") == 0) {
+		*out = RR_LOG_FORMAT_TEXT;
+		return RR_OK;
+	}
+
+	if (strcmp(name, "json") == 0) {
+		*out = RR_LOG_FORMAT_JSON;
+		return RR_OK;
+	}
+
+	return RR_ERR_INVALID;
+}
+
+void rr_log_set_sink(rr_log_sink_fn fn, void *ctx)
+{
+	g_sink = fn;
+	g_sink_ctx = ctx;
+}
+
+void rr_log_stderr_sink(void *ctx, rr_log_level_t level, const char *line, size_t len)
+{
+	RR_UNUSED(ctx);
+	RR_UNUSED(level);
+	fwrite(line, 1, len, stderr);
+}
+
+/* Days since 1970-01-01 to a civil date (proleptic Gregorian). */
+static void civil_from_days(int64_t days, int64_t *y, unsigned *m, unsigned *d)
+{
+	int64_t z = days + 719468;
+	int64_t era = z / 146097;
+	int64_t doe = z - era * 146097;
+	int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+	int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+	int64_t mp = (5 * doy + 2) / 153;
+
+	*d = (unsigned) (doy - (153 * mp + 2) / 5 + 1);
+	*m = (unsigned) (mp < 10 ? mp + 3 : mp - 9);
+	*y = yoe + era * 400 + (*m <= 2 ? 1 : 0);
+}
+
+void rr_log_format_time(uint64_t unix_ms, char out[RR_LOG_TIME_BYTES])
+{
+	uint64_t secs = unix_ms / 1000u;
+	int64_t days = (int64_t) (secs / 86400u);
+	unsigned rem = (unsigned) (secs % 86400u);
+	int64_t y;
+	unsigned mo;
+	unsigned d;
+
+	civil_from_days(days, &y, &mo, &d);
+	snprintf(out, RR_LOG_TIME_BYTES, "%04lld-%02u-%02uT%02u:%02u:%02u.%03uZ", (long long) y, mo, d,
+	         rem / 3600u, rem % 3600u / 60u, rem % 60u, (unsigned) (unix_ms % 1000u));
+}
+
+static void now_string(char out[RR_LOG_TIME_BYTES])
+{
+	struct timespec ts;
+
+	if (timespec_get(&ts, TIME_UTC) != TIME_UTC || ts.tv_sec < 0) {
+		snprintf(out, RR_LOG_TIME_BYTES, "0000-00-00T00:00:00.000Z");
+		return;
+	}
+
+	rr_log_format_time((uint64_t) ts.tv_sec * 1000u + (uint64_t) ts.tv_nsec / 1000000u, out);
+}
+
+static const char *base_name(const char *path)
+{
+	const char *slash = strrchr(path, '/');
+
+	return slash != NULL ? slash + 1 : path;
+}
+
+void rr_log_write(rr_log_level_t level, const char *file, int line, const char *fmt, ...)
+{
+	char buf[RR_LOG_LINE_MAX];
+	char now[RR_LOG_TIME_BYTES];
+
+	now_string(now);
+
+	if (rr_log_get_format() == RR_LOG_FORMAT_JSON) {
+		va_list jap;
+
+		va_start(jap, fmt);
+
+		size_t jlen = rr_log_json_build(buf, sizeof(buf), now, rr_log_level_name(level),
+		                                base_name(file), line, fmt, jap);
+
+		va_end(jap);
+
+		if (jlen > 0) {
+			rr_log_sink_fn jsink = g_sink != NULL ? g_sink : rr_log_stderr_sink;
+
+			jsink(g_sink_ctx, level, buf, jlen);
+		}
+
+		return;
+	}
+
+	const char *tag = (unsigned) level <= (unsigned) RR_LOG_ERROR ? level_tags[level] : "?";
+	int head = snprintf(buf, sizeof(buf), "[%s][%-5s][%s:%d] - ", now, tag, base_name(file), line);
+
+	if (head < 0 || (size_t) head + MIN_ROOM >= sizeof(buf)) {
+		return;
+	}
+
+	size_t start = (size_t) head;
+	size_t room = sizeof(buf) - start - 1; /* the last byte is the newline */
+	va_list ap;
+
+	va_start(ap, fmt);
+
+	int n = vsnprintf(buf + start, room + 1, fmt, ap);
+
+	va_end(ap);
+
+	size_t len;
+
+	if (n < 0) {
+		len = (size_t) snprintf(buf + start, room + 1, "(bad log format)");
+	} else if ((size_t) n > room) {
+		len = room;
+		memcpy(buf + start + room - 3, "...", 3);
+	} else {
+		len = (size_t) n;
+	}
+
+	for (size_t i = start; i < start + len; i++) {
+		unsigned char c = (unsigned char) buf[i];
+
+		if (c < 0x20u || c == 0x7Fu) {
+			buf[i] = '?';
+		}
+	}
+
+	buf[start + len] = '\n';
+
+	rr_log_sink_fn sink = g_sink != NULL ? g_sink : rr_log_stderr_sink;
+
+	sink(g_sink_ctx, level, buf, start + len + 1);
+}

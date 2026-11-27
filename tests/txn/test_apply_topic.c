@@ -1,0 +1,373 @@
+#include <stdio.h>
+#include <string.h>
+
+#include "format/topic_payload.h"
+#include "format/txn_payload.h"
+#include "platform/dir.h"
+#include "platform/file.h"
+#include "storage/metafile.h"
+#include "storage/segment.h"
+#include "txn/apply.h"
+
+#define CHECK(c)                                                                                   \
+	do {                                                                                           \
+		if (!(c)) {                                                                                \
+			fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c);                            \
+			return 1;                                                                              \
+		}                                                                                          \
+	} while (0)
+
+#define DIR_NAME "test_apply_topic.d"
+#define GROUP 3u
+#define SEGS_MAX 16u
+
+static rr_segment_t *open_segs[SEGS_MAX];
+static size_t open_count;
+static int fail_open; /* 1: open_topic returns RR_ERR_IO */
+static int open_calls;
+
+static rr_status_t unlink_visit(const char *name, void *ctx)
+{
+	char path[256];
+
+	(void) ctx;
+	snprintf(path, sizeof(path), "%s/%s", DIR_NAME, name);
+	return rr_file_unlink(path);
+}
+
+static void close_all(void)
+{
+	for (size_t i = 0; i < open_count; i++) {
+		rr_segment_close(open_segs[i]);
+	}
+
+	open_count = 0;
+}
+
+static void clean(void)
+{
+	close_all();
+
+	if (rr_dir_list(DIR_NAME, unlink_visit, NULL) == RR_OK) {
+		rr_dir_remove(DIR_NAME);
+	}
+}
+
+/* Open the file of each partition, or create it: the same contract as the server's ops. */
+static rr_status_t fake_open(void *ctx, const rr_topic_def_t *def, rr_segment_t **segments)
+{
+	(void) ctx;
+	open_calls++;
+
+	if (fail_open) {
+		return RR_ERR_IO;
+	}
+
+	for (uint32_t p = 0; p < def->partition_count; p++) {
+		char path[128];
+		rr_segment_t *seg = NULL;
+
+		snprintf(path, sizeof(path), "%s/t%u-p%u.rrs", DIR_NAME, (unsigned) def->topic_id,
+		         (unsigned) p);
+
+		rr_status_t st = rr_segment_open(path, 0, NULL, &seg);
+
+		if (st == RR_ERR_NOT_FOUND) {
+			rr_segment_config_t cfg = {0};
+
+			cfg.path = path;
+			cfg.group_id = GROUP;
+			cfg.segment_id = p;
+			cfg.partition_map_version = 1;
+			st = rr_segment_create(&cfg, &seg);
+		}
+
+		if (st != RR_OK || open_count == SEGS_MAX) {
+			return RR_ERR_IO;
+		}
+
+		open_segs[open_count++] = seg;
+		segments[p] = seg;
+	}
+
+	return RR_OK;
+}
+
+static rr_topic_def_t make_def(uint32_t id, uint32_t parts, const char *name)
+{
+	rr_topic_def_t d;
+
+	memset(&d, 0, sizeof(d));
+	d.topic_id = id;
+	d.partition_count = parts;
+	d.max_message_bytes = 1u << 20;
+	d.segment_bytes = 1ull << 30;
+	snprintf(d.name, sizeof(d.name), "%s", name);
+	return d;
+}
+
+static uint8_t pay[RR_TOPIC_PAYLOAD_MAX_BYTES];
+
+static rr_txlog_entry_t topic_entry(uint64_t index, const rr_topic_def_t *d)
+{
+	size_t len = 0;
+	rr_txlog_entry_t e = {0};
+
+	if (rr_topic_payload_encode(d, pay, &len) != RR_OK) {
+		len = 0;
+	}
+
+	e.index = index;
+	e.term = 1;
+	e.kind = RR_TXLOG_TOPIC_CREATE;
+	e.group_id = GROUP;
+	e.payload = pay;
+	e.payload_len = (uint32_t) len;
+	return e;
+}
+
+static uint8_t commit_buf[256];
+
+static rr_txlog_entry_t commit_entry(uint64_t index, uint32_t topic_id)
+{
+	static const uint8_t value[1] = {9};
+	rr_txn_msg_t m;
+	size_t len = 0;
+	rr_txlog_entry_t e = {0};
+
+	memset(&m, 0, sizeof(m));
+	m.topic_id = topic_id;
+	memset(m.rec.idem_key, 5, RR_IDEM_KEY_BYTES);
+	m.rec.value = value;
+	m.rec.value_len = 1;
+
+	rr_txn_payload_t p = {1, 1, 1000u * index, &m, 1};
+
+	if (rr_txn_payload_encode(&p, commit_buf, sizeof(commit_buf), &len) != RR_OK) {
+		len = 0;
+	}
+
+	e.index = index;
+	e.term = 1;
+	e.kind = RR_TXLOG_COMMIT;
+	e.group_id = GROUP;
+	e.payload = commit_buf;
+	e.payload_len = (uint32_t) len;
+	return e;
+}
+
+static int new_apply(rr_apply_t **a, int with_ops)
+{
+	rr_apply_topic_ops_t ops = {.open_topic = fake_open, .ctx = NULL};
+
+	clean();
+	CHECK(rr_dir_create(DIR_NAME) == RR_OK);
+	CHECK(rr_apply_create(0, a) == RR_OK);
+
+	if (with_ops) {
+		rr_apply_set_topic_ops(*a, &ops);
+	}
+
+	fail_open = 0;
+	open_calls = 0;
+	return 0;
+}
+
+static int test_create_and_commit(void)
+{
+	rr_apply_t *a;
+
+	CHECK(new_apply(&a, 1) == 0);
+	CHECK(rr_apply_next_topic_id(a) == 1);
+
+	rr_topic_def_t d = make_def(1, 2, "orders");
+	rr_txlog_entry_t e = topic_entry(1, &d);
+
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_applied_index(a) == 1 && open_calls == 1 && open_count == 2);
+	CHECK(rr_apply_next_topic_id(a) == 2);
+
+	uint32_t id = 0;
+	uint64_t seq = 0;
+
+	CHECK(rr_apply_find_topic_name(a, "orders", &id) == RR_OK && id == 1);
+	CHECK(rr_apply_find_topic_name(a, "other", &id) == RR_ERR_NOT_FOUND);
+	CHECK(rr_apply_topic_next_seq(a, 1, &seq) == RR_OK && seq == 1);
+
+	rr_txlog_entry_t c = commit_entry(2, 1);
+
+	CHECK(rr_apply_entry(a, &c) == RR_OK);
+	CHECK(rr_apply_topic_next_seq(a, 1, &seq) == RR_OK && seq == 2);
+
+	rr_topic_def_t d2 = make_def(5, 1, "payments");
+
+	e = topic_entry(3, &d2);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_next_topic_id(a) == 6);
+
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
+/* A repeat of an id or a name is a no-op on every node, never a fatal error. */
+static int test_duplicates(void)
+{
+	rr_apply_t *a;
+
+	CHECK(new_apply(&a, 1) == 0);
+
+	rr_topic_def_t d = make_def(1, 1, "orders");
+	rr_txlog_entry_t e = topic_entry(1, &d);
+
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+
+	rr_topic_def_t same_id = make_def(1, 1, "other");
+
+	e = topic_entry(2, &same_id);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_applied_index(a) == 2);
+
+	rr_topic_def_t same_name = make_def(2, 1, "orders");
+
+	e = topic_entry(3, &same_name);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_applied_index(a) == 3);
+
+	uint32_t id = 0;
+
+	CHECK(open_calls == 1 && rr_apply_next_topic_id(a) == 2);
+	CHECK(rr_apply_find_topic_name(a, "other", &id) == RR_ERR_NOT_FOUND);
+
+	rr_txlog_entry_t c = commit_entry(4, 1);
+
+	CHECK(rr_apply_entry(a, &c) == RR_OK);
+
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
+static int test_checkpoint_keeps_config(void)
+{
+	rr_apply_t *a;
+
+	CHECK(new_apply(&a, 1) == 0);
+
+	rr_topic_def_t d = make_def(1, 2, "orders");
+
+	d.encrypted = 0;
+	d.max_message_bytes = 4096;
+	d.segment_bytes = 65536;
+
+	rr_txlog_entry_t e = topic_entry(1, &d);
+	rr_txlog_entry_t c = commit_entry(2, 1);
+
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_entry(a, &c) == RR_OK);
+
+	rr_meta_t m;
+	rr_topic_def_t got;
+
+	rr_meta_init(&m, GROUP);
+	CHECK(rr_apply_checkpoint(a, &m) == RR_OK);
+	CHECK(m.applied_index == 2 && m.topic_count == 1);
+	CHECK(rr_meta_topic_def(&m.topics[0], &got));
+	CHECK(got.topic_id == 1 && got.partition_count == 2 && strcmp(got.name, "orders") == 0);
+	CHECK(got.max_message_bytes == 4096 && got.segment_bytes == 65536 && got.encrypted == 0);
+	CHECK(m.topics[0].next_seq == 2);
+
+	uint64_t msgs = m.topics[0].next_offsets[0] + m.topics[0].next_offsets[1];
+
+	CHECK(msgs == 1);
+	rr_meta_free(&m);
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
+/* A crash before the checkpoint: the entry is applied again and finds the files it made. */
+static int test_apply_again_after_crash(void)
+{
+	rr_apply_t *a;
+
+	CHECK(new_apply(&a, 1) == 0);
+
+	rr_topic_def_t d = make_def(1, 2, "orders");
+	rr_txlog_entry_t e = topic_entry(1, &d);
+	rr_txlog_entry_t c = commit_entry(2, 1);
+
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_entry(a, &c) == RR_OK);
+	rr_apply_destroy(a);
+	close_all();
+
+	rr_apply_topic_ops_t ops = {.open_topic = fake_open, .ctx = NULL};
+
+	CHECK(rr_apply_create(0, &a) == RR_OK);
+	rr_apply_set_topic_ops(a, &ops);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_entry(a, &c) == RR_OK);
+
+	uint64_t seq = 0;
+
+	CHECK(rr_apply_topic_next_seq(a, 1, &seq) == RR_OK && seq == 2);
+
+	/* The segments held the message already, so it was written once. */
+	rr_meta_t m;
+
+	rr_meta_init(&m, GROUP);
+	CHECK(rr_apply_checkpoint(a, &m) == RR_OK);
+	CHECK(m.topics[0].next_offsets[0] + m.topics[0].next_offsets[1] == 1);
+	rr_meta_free(&m);
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
+static int test_failures(void)
+{
+	rr_apply_t *a;
+	rr_topic_def_t d = make_def(1, 1, "orders");
+	rr_txlog_entry_t e = topic_entry(1, &d);
+
+	/* No ops: the entry cannot be applied, and the apply stops for good. */
+	CHECK(new_apply(&a, 0) == 0);
+	CHECK(rr_apply_entry(a, &e) == RR_ERR_UNIMPL);
+	CHECK(rr_apply_entry(a, &e) == RR_ERR_IO);
+	rr_apply_destroy(a);
+
+	/* The ops fail. */
+	CHECK(new_apply(&a, 1) == 0);
+	fail_open = 1;
+	CHECK(rr_apply_entry(a, &e) == RR_ERR_IO);
+	CHECK(rr_apply_applied_index(a) == 0);
+	CHECK(rr_apply_entry(a, &e) == RR_ERR_IO);
+	rr_apply_destroy(a);
+
+	/* A bad payload is corrupt. */
+	CHECK(new_apply(&a, 1) == 0);
+	e = topic_entry(1, &d);
+	e.payload_len--;
+	CHECK(rr_apply_entry(a, &e) == RR_ERR_CORRUPT);
+	CHECK(open_calls == 0);
+	rr_apply_destroy(a);
+
+	CHECK(new_apply(&a, 1) == 0);
+	d.name[0] = '/';
+	e = topic_entry(1, &d);
+	CHECK(e.payload_len == 0);
+	CHECK(rr_apply_entry(a, &e) == RR_ERR_CORRUPT);
+	rr_apply_destroy(a);
+
+	clean();
+	return 0;
+}
+
+int main(void)
+{
+	if (test_create_and_commit() != 0 || test_duplicates() != 0 ||
+	    test_checkpoint_keeps_config() != 0 || test_apply_again_after_crash() != 0 ||
+	    test_failures() != 0) {
+		clean();
+		return 1;
+	}
+
+	clean();
+	return 0;
+}

@@ -1,0 +1,565 @@
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+#include "core/endian.h"
+#include "core/log.h"
+#include "net/client_frame.h"
+#include "net/frame.h"
+#include "net/peers.h"
+#include "platform/dir.h"
+#include "testclient.h"
+#include "testpki.h"
+
+#define CHECK(c)                                                                                   \
+	do {                                                                                           \
+		if (!(c)) {                                                                                \
+			fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c);                            \
+			return 1;                                                                              \
+		}                                                                                          \
+	} while (0)
+
+#define DIR_NAME "testdata/client"
+#define PREFIX "spiffe://rr.test/node/"
+#define PRINCIPAL "spiffe://rr.test/client/a"
+
+static rrt_ca_t ca;
+static rrt_ca_t other_ca;
+
+static char last_principal[256];
+static unsigned handled;
+
+/* Answers every TOPIC_CREATE with an OK that repeats the request id. */
+static void handle(void *ctx, uint64_t session_id, const char *principal, uint8_t type,
+                   const uint8_t *body, size_t len, rr_net_client_reply_t *reply)
+{
+	rr_net_topic_create_ok_t ok = {0, 7, 9};
+
+	(void) ctx;
+	(void) session_id;
+	handled++;
+	snprintf(last_principal, sizeof(last_principal), "%s", principal);
+	ok.request_id = len >= 4 && type == RR_NET_FRAME_TOPIC_CREATE ? rr_get_le32(body) : 0;
+	rr_net_topic_create_ok_encode(&ok, reply->body);
+	reply->type = RR_NET_FRAME_TOPIC_CREATE_OK;
+	reply->len = RR_NET_TOPIC_CREATE_OK_BYTES;
+}
+
+static int make_pki(void)
+{
+	CHECK(rr_dir_create_all(DIR_NAME) == RR_OK);
+	CHECK(rrt_ca_create(&ca, "rr test ca") == 0);
+	CHECK(rrt_ca_create(&other_ca, "other ca") == 0);
+	CHECK(rrt_ca_write(&ca, DIR_NAME "/ca.crt") == 0);
+	CHECK(rrt_issue(&ca, PREFIX "1", DIR_NAME "/server.crt", DIR_NAME "/server.key") == 0);
+	CHECK(rrt_issue(&ca, PRINCIPAL, DIR_NAME "/client.crt", DIR_NAME "/client.key") == 0);
+	CHECK(rrt_issue(&ca, PREFIX "2", DIR_NAME "/node2.crt", DIR_NAME "/node2.key") == 0);
+	CHECK(rrt_issue(&ca, "https://example.org/x", DIR_NAME "/web.crt", DIR_NAME "/web.key") == 0);
+	CHECK(rrt_issue(&other_ca, PRINCIPAL, DIR_NAME "/rogue.crt", DIR_NAME "/rogue.key") == 0);
+	return 0;
+}
+
+static int start(const rr_net_client_hooks_t *hooks, rr_net_peers_t **p, uint16_t *port)
+{
+	rr_net_peers_config_t cfg;
+
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.node_id = 1;
+	cfg.group_id = 1;
+	cfg.listen_addr = "127.0.0.1";
+	cfg.cert_path = DIR_NAME "/server.crt";
+	cfg.key_path = DIR_NAME "/server.key";
+	cfg.ca_path = DIR_NAME "/ca.crt";
+	cfg.id_prefix = PREFIX;
+	cfg.clients = hooks;
+	CHECK(rr_net_peers_start(&cfg, p) == RR_OK);
+	*port = rr_net_peers_port(*p);
+	return 0;
+}
+
+static int open_client(rrt_client_t *c, uint16_t port, const char *name)
+{
+	char cert[128];
+	char key[128];
+
+	snprintf(cert, sizeof(cert), DIR_NAME "/%s.crt", name);
+	snprintf(key, sizeof(key), DIR_NAME "/%s.key", name);
+	return rrt_client_open(c, port, cert, key, DIR_NAME "/ca.crt");
+}
+
+static int send_hello(rrt_client_t *c, uint16_t version)
+{
+	uint8_t body[RR_NET_CLIENT_HELLO_BYTES];
+	rr_net_client_hello_t h = {version, 0};
+
+	rr_net_client_hello_encode(&h, body);
+	return rrt_client_send_frame(c, RR_NET_FRAME_CLIENT_HELLO, body, sizeof(body));
+}
+
+/* The next frame is the SERVER_HELLO. */
+static int expect_hello(rrt_client_t *c, rr_net_server_hello_t *h)
+{
+	uint8_t type = 0;
+	uint8_t body[64];
+	size_t len = 0;
+
+	CHECK(rrt_client_recv_frame(c, &type, body, sizeof(body), &len) == 0);
+	CHECK(type == RR_NET_FRAME_SERVER_HELLO);
+	CHECK(rr_net_server_hello_decode(body, len, h) == RR_OK);
+	return 0;
+}
+
+static int expect_error(rrt_client_t *c, uint16_t code)
+{
+	uint8_t type = 0;
+	uint8_t body[64];
+	size_t len = 0;
+	rr_net_error_t e;
+
+	CHECK(rrt_client_recv_frame(c, &type, body, sizeof(body), &len) == 0);
+	CHECK(type == RR_NET_FRAME_ERROR && rr_net_error_decode(body, len, &e) == RR_OK);
+	CHECK(e.code == code);
+	return 0;
+}
+
+/* The server closed the connection, or the TLS handshake failed. */
+static int expect_closed(rrt_client_t *c)
+{
+	uint8_t type = 0;
+	uint8_t body[64];
+	size_t len = 0;
+
+	CHECK(rrt_client_recv_frame(c, &type, body, sizeof(body), &len) != 0);
+	return 0;
+}
+
+static int send_topic_create(rrt_client_t *c, uint32_t request_id)
+{
+	rr_net_topic_create_t m = {0};
+	uint8_t body[RR_NET_TOPIC_CREATE_FIXED + RR_NET_TOPIC_NAME_BYTES];
+	size_t len = 0;
+
+	m.request_id = request_id;
+	m.partition_count = 2;
+	snprintf(m.name, sizeof(m.name), "orders");
+	CHECK(rr_net_topic_create_encode(&m, body, &len) == RR_OK);
+	return rrt_client_send_frame(c, RR_NET_FRAME_TOPIC_CREATE, body, len);
+}
+
+static int test_handshake_and_request(uint16_t port)
+{
+	rrt_client_t c;
+	rr_net_server_hello_t h;
+	uint8_t type = 0;
+	uint8_t body[64];
+	size_t len = 0;
+	rr_net_topic_create_ok_t ok;
+
+	CHECK(open_client(&c, port, "client") == 0);
+	CHECK(send_hello(&c, RR_NET_CLIENT_VERSION) == 0);
+	CHECK(expect_hello(&c, &h) == 0);
+	CHECK(h.version == RR_NET_CLIENT_VERSION && h.session_id >= 1 && h.max_message_bytes > 0);
+
+	CHECK(send_topic_create(&c, 4242) == 0);
+	CHECK(rrt_client_recv_frame(&c, &type, body, sizeof(body), &len) == 0);
+	CHECK(type == RR_NET_FRAME_TOPIC_CREATE_OK);
+	CHECK(rr_net_topic_create_ok_decode(body, len, &ok) == RR_OK);
+	CHECK(ok.request_id == 4242 && ok.topic_id == 7 && ok.index == 9);
+
+	/* The principal is the SPIFFE ID of the certificate. */
+	CHECK(strcmp(last_principal, PRINCIPAL) == 0);
+
+	/* A second request on the same connection works. */
+	CHECK(send_topic_create(&c, 4243) == 0);
+	CHECK(rrt_client_recv_frame(&c, &type, body, sizeof(body), &len) == 0);
+	CHECK(rr_net_topic_create_ok_decode(body, len, &ok) == RR_OK && ok.request_id == 4243);
+	rrt_client_close(&c);
+	return 0;
+}
+
+static int test_refusals(uint16_t port)
+{
+	rrt_client_t c;
+	unsigned before = handled;
+	uint8_t junk[RR_NET_FRAME_HEADER_BYTES];
+
+	/* A newer protocol version gets an error code and a close. */
+	CHECK(open_client(&c, port, "client") == 0);
+	CHECK(send_hello(&c, 2) == 0);
+	CHECK(expect_error(&c, RR_NET_ERR_BAD_REQUEST) == 0);
+	CHECK(expect_closed(&c) == 0);
+	rrt_client_close(&c);
+
+	/* A request before the hello ends the connection. */
+	CHECK(open_client(&c, port, "client") == 0);
+	CHECK(send_topic_create(&c, 1) == 0);
+	CHECK(expect_closed(&c) == 0);
+	rrt_client_close(&c);
+
+	/* A hello whose body is above the limit before the handshake is refused on the header. */
+	memset(junk, 0, sizeof(junk));
+	junk[0] = (uint8_t) RR_NET_FRAME_VERSION;
+	junk[1] = (uint8_t) RR_NET_FRAME_CLIENT_HELLO;
+	rr_put_le32(junk + 4, RR_NET_CLIENT_PREAUTH_MAX + 1u);
+	CHECK(open_client(&c, port, "client") == 0);
+	CHECK(rrt_client_send(&c, junk, sizeof(junk)) == 0);
+	CHECK(expect_closed(&c) == 0);
+	rrt_client_close(&c);
+
+	/* A client certificate cannot take the node path, even with a node's HELLO. */
+	CHECK(open_client(&c, port, "client") == 0);
+
+	uint8_t hello[RR_NET_HELLO_BYTES];
+	rr_net_hello_t nh = {2, 1};
+
+	rr_net_hello_encode(&nh, hello);
+	CHECK(rrt_client_send_frame(&c, RR_NET_FRAME_HELLO, hello, sizeof(hello)) == 0);
+	CHECK(expect_closed(&c) == 0);
+	rrt_client_close(&c);
+
+	/* A certificate with no SPIFFE ID has no principal. */
+	CHECK(open_client(&c, port, "web") == 0);
+	CHECK(send_hello(&c, RR_NET_CLIENT_VERSION) == 0);
+	CHECK(expect_closed(&c) == 0);
+	rrt_client_close(&c);
+
+	/* A certificate from another CA never gets through the handshake. */
+	if (open_client(&c, port, "rogue") == 0) {
+		CHECK(send_hello(&c, RR_NET_CLIENT_VERSION) == 0);
+		CHECK(expect_closed(&c) == 0);
+		rrt_client_close(&c);
+	}
+
+	/* After the handshake: a second hello, a bad CRC and an unknown type end the connection. */
+	rr_net_server_hello_t h;
+
+	CHECK(open_client(&c, port, "client") == 0);
+	CHECK(send_hello(&c, RR_NET_CLIENT_VERSION) == 0);
+	CHECK(expect_hello(&c, &h) == 0);
+	CHECK(send_hello(&c, RR_NET_CLIENT_VERSION) == 0);
+	CHECK(expect_closed(&c) == 0);
+	rrt_client_close(&c);
+
+	CHECK(open_client(&c, port, "client") == 0);
+	CHECK(send_hello(&c, RR_NET_CLIENT_VERSION) == 0);
+	CHECK(expect_hello(&c, &h) == 0);
+
+	uint8_t frame[RR_NET_FRAME_HEADER_BYTES + 4];
+
+	memset(frame, 0, sizeof(frame));
+	rr_net_client_frame_build(frame, RR_NET_FRAME_TOPIC_CREATE, frame + RR_NET_FRAME_HEADER_BYTES,
+	                          4);
+	frame[RR_NET_FRAME_HEADER_BYTES] ^= 0xff;
+	CHECK(rrt_client_send(&c, frame, sizeof(frame)) == 0);
+	CHECK(expect_closed(&c) == 0);
+	rrt_client_close(&c);
+
+	/* None of these reached the server hook. */
+	CHECK(handled == before);
+	return 0;
+}
+
+static int test_connection_limit(void)
+{
+	rr_net_client_hooks_t hooks = {
+	    .handle = handle, .max_connections = 2, .max_message_bytes = 1u << 20};
+	rr_net_peers_t *p = NULL;
+	uint16_t port = 0;
+	rrt_client_t a;
+	rrt_client_t b;
+	rrt_client_t over;
+	rr_net_server_hello_t h;
+
+	CHECK(start(&hooks, &p, &port) == 0);
+	CHECK(open_client(&a, port, "client") == 0 && send_hello(&a, RR_NET_CLIENT_VERSION) == 0);
+	CHECK(expect_hello(&a, &h) == 0);
+	CHECK(open_client(&b, port, "client") == 0 && send_hello(&b, RR_NET_CLIENT_VERSION) == 0);
+	CHECK(expect_hello(&b, &h) == 0);
+
+	/* The third connection gets an error code and a close. The first two still work. */
+	CHECK(open_client(&over, port, "client") == 0 && send_hello(&over, RR_NET_CLIENT_VERSION) == 0);
+	CHECK(expect_error(&over, RR_NET_ERR_TOO_MANY_CONNECTIONS) == 0);
+	rrt_client_close(&over);
+	CHECK(send_topic_create(&a, 5) == 0);
+
+	uint8_t type = 0;
+	uint8_t body[64];
+	size_t len = 0;
+
+	CHECK(rrt_client_recv_frame(&a, &type, body, sizeof(body), &len) == 0);
+	CHECK(type == RR_NET_FRAME_TOPIC_CREATE_OK);
+
+	/* A slot is free again after a client leaves. */
+	rrt_client_close(&b);
+
+	struct timespec ts = {0, 300 * 1000000L};
+
+	nanosleep(&ts, NULL);
+	CHECK(open_client(&over, port, "client") == 0 && send_hello(&over, RR_NET_CLIENT_VERSION) == 0);
+	CHECK(expect_hello(&over, &h) == 0);
+	rrt_client_close(&over);
+	rrt_client_close(&a);
+	rr_net_peers_stop(p);
+	return 0;
+}
+
+static int test_node_only_listener(void)
+{
+	rr_net_peers_t *p = NULL;
+	uint16_t port = 0;
+	rrt_client_t c;
+
+	CHECK(start(NULL, &p, &port) == 0);
+	CHECK(open_client(&c, port, "client") == 0);
+	CHECK(send_hello(&c, RR_NET_CLIENT_VERSION) == 0);
+	CHECK(expect_closed(&c) == 0);
+	rrt_client_close(&c);
+	rr_net_peers_stop(p);
+	return 0;
+}
+
+/* Certificates for a listener with a node CA and a client CA. Node 5 expects node 2 to dial. */
+static int make_split_pki(rrt_ca_t *node_ca, rrt_ca_t *client_ca)
+{
+	CHECK(rrt_ca_create(node_ca, "rr node ca") == 0);
+	CHECK(rrt_ca_create(client_ca, "rr client ca") == 0);
+	CHECK(rrt_ca_write(node_ca, DIR_NAME "/nodeca.crt") == 0);
+	CHECK(rrt_ca_write(client_ca, DIR_NAME "/clientca.crt") == 0);
+	CHECK(rrt_issue(node_ca, PREFIX "5", DIR_NAME "/s5.crt", DIR_NAME "/s5.key") == 0);
+	CHECK(rrt_issue(node_ca, PREFIX "1", DIR_NAME "/n1.crt", DIR_NAME "/n1.key") == 0);
+	CHECK(rrt_issue(node_ca, PREFIX "2", DIR_NAME "/n2good.crt", DIR_NAME "/n2good.key") == 0);
+	CHECK(rrt_issue(client_ca, PREFIX "2", DIR_NAME "/n2bad.crt", DIR_NAME "/n2bad.key") == 0);
+	CHECK(rrt_issue(client_ca, PRINCIPAL, DIR_NAME "/cgood.crt", DIR_NAME "/cgood.key") == 0);
+	CHECK(rrt_issue(node_ca, PRINCIPAL, DIR_NAME "/cbad.crt", DIR_NAME "/cbad.key") == 0);
+	CHECK(rrt_issue(client_ca, PREFIX "9", DIR_NAME "/cres.crt", DIR_NAME "/cres.key") == 0);
+	return 0;
+}
+
+static int open_with(rrt_client_t *c, uint16_t port, const char *name)
+{
+	char cert[128];
+	char key[128];
+
+	snprintf(cert, sizeof(cert), DIR_NAME "/%s.crt", name);
+	snprintf(key, sizeof(key), DIR_NAME "/%s.key", name);
+	return rrt_client_open(c, port, cert, key, DIR_NAME "/nodeca.crt");
+}
+
+static int send_node_hello(rrt_client_t *c)
+{
+	uint8_t body[RR_NET_HELLO_BYTES];
+	rr_net_hello_t h = {2, 1};
+
+	rr_net_hello_encode(&h, body);
+	return rrt_client_send_frame(c, RR_NET_FRAME_HELLO, body, sizeof(body));
+}
+
+/* Only the node CA can vouch for a node, and a node name is never a client principal. */
+static int test_separate_cas(void)
+{
+	rr_net_client_hooks_t hooks = {
+	    .handle = handle, .max_connections = 4, .max_message_bytes = 1u << 20};
+	rr_net_peer_t peer = {2, "127.0.0.1", 1};
+	rr_net_peers_config_t cfg;
+	rr_net_peers_t *p = NULL;
+	rrt_ca_t node_ca;
+	rrt_ca_t client_ca;
+	rrt_client_t c;
+	rr_net_server_hello_t h;
+
+	CHECK(make_split_pki(&node_ca, &client_ca) == 0);
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.node_id = 5;
+	cfg.group_id = 1;
+	cfg.peers = &peer;
+	cfg.peer_count = 1;
+	cfg.listen_addr = "127.0.0.1";
+	cfg.cert_path = DIR_NAME "/s5.crt";
+	cfg.key_path = DIR_NAME "/s5.key";
+	cfg.ca_path = DIR_NAME "/clientca.crt";
+	cfg.peer_ca_path = DIR_NAME "/nodeca.crt";
+	cfg.id_prefix = PREFIX;
+	cfg.clients = &hooks;
+	CHECK(rr_net_peers_start(&cfg, &p) == RR_OK);
+
+	uint16_t port = rr_net_peers_port(p);
+
+	/* A client certificate from the client CA is a client, and the server certificate is checked.
+	 */
+	CHECK(open_with(&c, port, "cgood") == 0 && send_hello(&c, RR_NET_CLIENT_VERSION) == 0);
+	CHECK(expect_hello(&c, &h) == 0);
+	rrt_client_close(&c);
+
+	/* A certificate from the node CA is not a client, whatever name it has. */
+	CHECK(open_with(&c, port, "cbad") == 0 && send_hello(&c, RR_NET_CLIENT_VERSION) == 0);
+	CHECK(expect_closed(&c) == 0);
+	rrt_client_close(&c);
+
+	/* A client certificate with a node name is refused: that name is reserved. */
+	CHECK(open_with(&c, port, "cres") == 0 && send_hello(&c, RR_NET_CLIENT_VERSION) == 0);
+	CHECK(expect_closed(&c) == 0);
+	rrt_client_close(&c);
+
+	/* A certificate from the client CA with the right node name cannot take the node path. */
+	CHECK(open_with(&c, port, "n2bad") == 0 && send_node_hello(&c) == 0);
+	CHECK(expect_closed(&c) == 0);
+	rrt_client_close(&c);
+
+	/* The same name from the node CA is node 2: the server can now send it a message. */
+	CHECK(open_with(&c, port, "n2good") == 0 && send_node_hello(&c) == 0);
+
+	rr_consensus_msg_t m = {0};
+	uint8_t type = 0;
+	uint8_t body[256];
+	size_t len = 0;
+
+	m.type = RR_CONSENSUS_APPEND_RESP;
+	m.term = 3;
+
+	for (int i = 0; i < 5; i++) {
+		struct timespec ts = {0, 100 * 1000000L};
+
+		nanosleep(&ts, NULL);
+		CHECK(rr_net_peers_send(p, 2, &m) == RR_OK);
+	}
+
+	CHECK(rrt_client_recv_frame(&c, &type, body, sizeof(body), &len) == 0);
+	CHECK(type == RR_NET_FRAME_CONSENSUS);
+	rrt_client_close(&c);
+
+	rr_net_peers_stop(p);
+	rrt_ca_free(&node_ca);
+	rrt_ca_free(&client_ca);
+	return 0;
+}
+
+static rr_status_t count_recv(void *ctx, int32_t from, const rr_consensus_msg_t *msg)
+{
+	(void) from;
+	(void) msg;
+	(*(unsigned *) ctx)++;
+	return RR_OK;
+}
+
+/* Node 1 dials node 2 and sends for a while. Returns how many messages node 2 received. */
+static int dial_count(const char *server_cert, unsigned *received)
+{
+	rr_net_peers_config_t cfg;
+	rr_net_peers_t *n1 = NULL;
+	rr_net_peers_t *n2 = NULL;
+	rr_net_peer_t peer = {2, "127.0.0.1", 0};
+	rr_net_peer_t back = {1, "127.0.0.1", 1};
+	rr_consensus_msg_t m = {0};
+	char cert[128];
+	char key[128];
+
+	snprintf(cert, sizeof(cert), DIR_NAME "/%s.crt", server_cert);
+	snprintf(key, sizeof(key), DIR_NAME "/%s.key", server_cert);
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.node_id = 2;
+	cfg.group_id = 1;
+	cfg.listen_addr = "127.0.0.1";
+	cfg.cert_path = cert;
+	cfg.key_path = key;
+	cfg.ca_path = DIR_NAME "/nodeca.crt";
+	cfg.id_prefix = PREFIX;
+	cfg.peers = &back;
+	cfg.peer_count = 1;
+	CHECK(rr_net_peers_start(&cfg, &n2) == RR_OK);
+	peer.port = rr_net_peers_port(n2);
+
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.node_id = 1;
+	cfg.group_id = 1;
+	cfg.peers = &peer;
+	cfg.peer_count = 1;
+	cfg.listen_addr = "127.0.0.1";
+	cfg.cert_path = DIR_NAME "/n1.crt";
+	cfg.key_path = DIR_NAME "/n1.key";
+	cfg.ca_path = DIR_NAME "/clientca.crt";
+	cfg.peer_ca_path = DIR_NAME "/nodeca.crt";
+	cfg.id_prefix = PREFIX;
+	CHECK(rr_net_peers_start(&cfg, &n1) == RR_OK);
+
+	m.type = RR_CONSENSUS_APPEND_RESP;
+	m.term = 3;
+	*received = 0;
+
+	for (int i = 0; i < 15; i++) {
+		struct timespec ts = {0, 100 * 1000000L};
+
+		nanosleep(&ts, NULL);
+		CHECK(rr_net_peers_send(n1, 2, &m) == RR_OK);
+		CHECK(rr_net_peers_drain(n2, 64, count_recv, received) == RR_OK);
+	}
+
+	rr_net_peers_stop(n1);
+	rr_net_peers_stop(n2);
+	return 0;
+}
+
+/* A dialer takes a server as node 2 only if the node CA vouches for it. */
+static int test_separate_cas_dial(void)
+{
+	rrt_ca_t node_ca;
+	rrt_ca_t client_ca;
+	unsigned received = 0;
+
+	CHECK(make_split_pki(&node_ca, &client_ca) == 0);
+	CHECK(dial_count("n2good", &received) == 0);
+	CHECK(received > 0);
+	CHECK(dial_count("n2bad", &received) == 0);
+	CHECK(received == 0);
+	rrt_ca_free(&node_ca);
+	rrt_ca_free(&client_ca);
+	return 0;
+}
+
+static int test_stop_with_clients(void)
+{
+	rr_net_client_hooks_t hooks = {
+	    .handle = handle, .max_connections = 4, .max_message_bytes = 1u << 20};
+	rr_net_peers_t *p = NULL;
+	uint16_t port = 0;
+	rrt_client_t c;
+	rr_net_server_hello_t h;
+
+	CHECK(start(&hooks, &p, &port) == 0);
+	CHECK(open_client(&c, port, "client") == 0 && send_hello(&c, RR_NET_CLIENT_VERSION) == 0);
+	CHECK(expect_hello(&c, &h) == 0);
+
+	/* Stopping the node ends the client thread even though the client stays connected. */
+	rr_net_peers_stop(p);
+	CHECK(expect_closed(&c) == 0);
+	rrt_client_close(&c);
+	return 0;
+}
+
+int main(void)
+{
+	rr_net_client_hooks_t hooks = {
+	    .handle = handle, .max_connections = 8, .max_message_bytes = 1u << 20};
+	rr_net_peers_t *p = NULL;
+	uint16_t port = 0;
+
+	rr_log_set_level(RR_LOG_ERROR);
+
+	if (make_pki() != 0 || start(&hooks, &p, &port) != 0) {
+		return 1;
+	}
+
+	int rc = test_handshake_and_request(port) || test_refusals(port);
+
+	rr_net_peers_stop(p);
+
+	if (rc != 0 || test_connection_limit() != 0 || test_node_only_listener() != 0 ||
+	    test_stop_with_clients() != 0 || test_separate_cas() != 0 ||
+	    test_separate_cas_dial() != 0) {
+		return 1;
+	}
+
+	rrt_ca_free(&ca);
+	rrt_ca_free(&other_ca);
+	puts("net_client: ok");
+	return 0;
+}

@@ -1,0 +1,31 @@
+add_executable(test_acl test_acl.c)
+target_link_libraries(test_acl PRIVATE rr_txn)
+add_test(NAME acl COMMAND test_acl)
+
+add_executable(test_apply test_apply.c)
+target_link_libraries(test_apply PRIVATE rr_txn)
+add_test(NAME apply COMMAND test_apply)
+
+add_executable(test_flusher test_flusher.c)
+target_link_libraries(test_flusher PRIVATE rr_txn)
+add_test(NAME flusher COMMAND test_flusher)
+
+add_executable(test_replay test_replay.c)
+target_link_libraries(test_replay PRIVATE rr_txn)
+add_test(NAME replay COMMAND test_replay)
+
+add_executable(test_stamp test_stamp.c)
+target_link_libraries(test_stamp PRIVATE rr_txn)
+add_test(NAME stamp COMMAND test_stamp)
+
+add_executable(test_apply_topic test_apply_topic.c)
+target_link_libraries(test_apply_topic PRIVATE rr_txn)
+add_test(NAME apply_topic COMMAND test_apply_topic)
+
+add_executable(test_apply_prepare test_apply_prepare.c)
+target_link_libraries(test_apply_prepare PRIVATE rr_txn)
+add_test(NAME apply_prepare COMMAND test_apply_prepare)
+
+add_executable(test_cursor test_cursor.c)
+target_link_libraries(test_cursor PRIVATE rr_txn)
+add_test(NAME cursor COMMAND test_cursor)

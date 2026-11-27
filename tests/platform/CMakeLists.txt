@@ -1,0 +1,7 @@
+add_executable(test_file test_file.c)
+target_link_libraries(test_file PRIVATE rr_platform)
+add_test(NAME file COMMAND test_file)
+
+add_executable(test_thread test_thread.c)
+target_link_libraries(test_thread PRIVATE rr_platform)
+add_test(NAME thread COMMAND test_thread)

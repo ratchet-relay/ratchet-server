@@ -1,0 +1,60 @@
+#ifndef RR_NET_CLIENT_H
+#define RR_NET_CLIENT_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "net/client_frame.h"
+
+/* Longest principal read from a client certificate, with the terminating zero. */
+#define RR_NET_PRINCIPAL_MAX 256u
+
+/* Most feeds (open subscriptions) that one connection can hold. */
+#define RR_NET_CLIENT_FEEDS_MAX 8u
+
+/*
+ * The reply to one request: a whole frame type and body. Type 0 means no reply is sent. A request
+ * that opens a feed sets feed: the connection sends the reply, then polls the feed for frames until
+ * the connection ends, and then releases it. The reference it holds belongs to the connection.
+ */
+typedef struct rr_net_client_reply {
+	uint8_t type;
+	uint8_t body[RR_NET_CLIENT_REPLY_MAX];
+	size_t len;
+	void *feed;
+} rr_net_client_reply_t;
+
+/*
+ * What the server gives the network layer to serve clients on the listener. One thread serves each
+ * client connection. The principal is the SPIFFE ID of the client certificate: the client never
+ * sends it.
+ */
+typedef struct rr_net_client_hooks {
+	/*
+	 * Called on a client thread for each request frame after the handshake, in the order the client
+	 * sent them. It may block until the answer is known. It must always fill the reply. The body
+	 * is valid only during the call and has not been checked beyond its frame CRC and length.
+	 */
+	void (*handle)(void *ctx, uint64_t session_id, const char *principal, uint8_t type,
+	               const uint8_t *body, size_t len, rr_net_client_reply_t *reply);
+	/* Optional. Called on the client thread once, after the last request of the session. */
+	void (*closed)(void *ctx, uint64_t session_id);
+	/*
+	 * Optional, both or neither. A feed pushes frames that the client did not ask for, such as
+	 * messages. feed_next runs on the client thread, never blocks, and gives a whole frame (header
+	 * and body) that stays valid until the next call for the same feed, or false when it has none
+	 * now. The connection calls it again soon, and after every frame that the client sends.
+	 * feed_release runs once per feed on the client thread when the connection ends.
+	 */
+	bool (*feed_next)(void *ctx, void *feed, const uint8_t **frame, size_t *len);
+	void (*feed_release)(void *ctx, void *feed);
+	uint32_t max_connections;   /* at least 1. More connections get TOO_MANY_CONNECTIONS */
+	uint32_t max_message_bytes; /* announced in SERVER_HELLO, as are the next three */
+	uint32_t txn_max_bytes;
+	uint32_t txn_max_messages;
+	uint32_t txn_timeout_ms;
+	void *ctx;
+} rr_net_client_hooks_t;
+
+#endif
