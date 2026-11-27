@@ -1,0 +1,179 @@
+# Ratchet Relay
+
+## What is Ratchet Relay?
+
+Ratchet Relay is a transactional event broker written in C11. It gives you the guarantees of a
+database transaction log in a message broker. A producer publishes a group of messages in one
+transaction. Consumers see it all or not at all, in commit order.
+
+Why use it:
+
+- **Transactional publish** - `BEGIN`, `PUBLISH`, `COMMIT` and `ROLLBACK`. For a "write to my
+  database and publish an event" flow, `PREPARE` lets the broker take part in two-phase commit, so
+  the event and the database row stay in step.
+- **Replicated and highly available** - the transaction log is the replicated log (Raft). A leader
+  failure elects a new leader. A new node joins as a non-voting member and is promoted later.
+- **Push delivery with durable cursors** - one ordered stream per topic subscription. Delivery is
+  at-least-once with a `redelivered` flag. Consumers can `SEEK` to a sequence, a time, the earliest
+  or the latest message.
+- **Idempotent by design** - every message carries a publisher-supplied 16-byte id. A repeated id
+  gets a soft `CONFLICT` and does not abort the transaction.
+- **Secure by default** - custom binary protocol over mutual TLS 1.3. Client identity is a SPIFFE ID
+  with prefix-pattern ACLs that are replicated. Data at rest is encrypted with AES-256-GCM.
+- **Small and operable** - one binary (`rrd`), one INI config file (`rr.conf`), JSON or plain-text logs and a load-time extension API for log sinks.
+
+Status: pre-release. The broker, replication, client protocol, publish and consume paths run and are
+tested (ctest, plus ASan, UBSan and TSan builds). Nothing is benchmarked yet, the wire format is not
+frozen, there is no client SDK yet, and the Linux build has not been verified.
+
+## Requirements
+
+| Need | Minimum |
+|------|---------|
+| C compiler | C11 (clang or gcc), with `<stdatomic.h>` |
+| CMake | 3.20 |
+| OpenSSL | 3.5 LTS or newer (headers and libraries) |
+| POSIX threads | POSIX.1-2008 (`pthread`) |
+| `openssl` command | Any recent version. `cmake --install` uses it to make default keys. |
+
+The Raft library is vendored in `third_party/raft` and comes from [RedisLabs/raft](https://github.com/RedisLabs/raft). Nothing else needs to be installed.
+
+Platforms: Linux (primary) and macOS (development). Windows is not supported.
+
+## Build
+
+### Linux
+
+```sh
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+cmake --install build --prefix /opt/ratchet-server
+```
+
+If CMake does not find OpenSSL 3.5, add `-DOPENSSL_ROOT_DIR=/path/to/openssl`.
+
+### macOS
+
+```sh
+brew install cmake openssl
+cmake -B build -DCMAKE_BUILD_TYPE=Release \
+	-DOPENSSL_ROOT_DIR="$(brew --prefix openssl)" \
+	-DCMAKE_OSX_SYSROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX15.sdk
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+cmake --install build --prefix "$HOME/ratchet-server"
+```
+
+The `CMAKE_OSX_SYSROOT` line works around a linker error with the newest default SDK. Drop it if
+your build links without it.
+
+### Build options
+
+| Option | Default | Effect |
+|--------|---------|--------|
+| `-DCMAKE_INSTALL_PREFIX=<dir>` | system default | Install base folder. `--prefix` at install time overrides it. |
+| `-DRR_BUILD_TESTS=ON\|OFF` | ON | Build the unit tests. |
+| `-DRR_WERROR=ON\|OFF` | ON | Treat warnings as errors. |
+| `-DRR_SANITIZE=ON` | OFF | Build with ASan and UBSan. |
+| `-DRR_INSTALL_KEYS=ON\|OFF` | ON | Make a KEK, two CAs and a node certificate on install. |
+| `-DRR_KEYS_NODE_ID=<n>` | 1 | Node id in the certificate made on install. |
+| `-DRR_KEYS_ID_PREFIX=<uri>` | `spiffe://example.org/rr/node/` | Node certificate URI prefix. |
+| `-DRR_KEYS_DAYS=<n>` | 365 | Certificate validity in days. |
+| `-DRR_INSTALL_{BIN,SBIN,SYSCONF,LIB,INCLUDE,DATA,STATE}DIR=<dir>` | `bin`, `sbin`, `etc`, ... | Folder inside the prefix. |
+
+Install layout under the prefix: `bin/rrd`, `etc/` (config, keys, TLS files), `data/`, `var/`,
+`lib/` and `include/`.
+
+Sanitizer and thread-sanitizer builds:
+
+```sh
+cmake -B build-san -DRR_SANITIZE=ON && cmake --build build-san && ctest --test-dir build-san
+cmake -B build-tsan -DCMAKE_C_FLAGS="-fsanitize=thread -g" \
+	-DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" && cmake --build build-tsan
+```
+
+## Starting a Ratchet Relay Server
+
+The steps below start a single node. Replace `/opt/ratchet` with your install prefix.
+
+### 1. Install
+
+`cmake --install` makes these files. It never overwrites a file that exists.
+
+- `etc/rr.conf.example`: the sample config, with paths already set to your prefix.
+- `etc/keys/kek.bin`: the key-encryption key. It is 32 random bytes with mode 0600.
+- `etc/tls/nodes-ca.pem` and `etc/tls/clients-ca.pem`: one CA for nodes and one for clients. The CA
+  private keys are in `etc/tls/ca/`. Keep them private, or move them off the host.
+- `etc/tls/server.pem` and `server.key`: the certificate of this node.
+
+The `openssl` command must be on the `PATH` at install time. Without it, no keys are made.
+
+### 2. Configure
+
+```sh
+cp /opt/ratchet-server/etc/rr.conf.example /opt/ratchet-server/etc/rr.conf
+```
+
+Edit `rr.conf`. Every setting has a comment above it. The ones you will usually change:
+
+| Section | Setting | Why |
+|---------|---------|-----|
+| `[bootstrap]` | `admin_principal` | SPIFFE ID of the client that may create topics and set ACLs. Empty means nobody. |
+| `[server]` | `listen_addr`, `listen_port` | Where the mTLS listener binds (default `0.0.0.0:7443`). |
+| `[server]` | `client_listener` | `true` serves clients on the listener. `false` carries node links only. |
+| `[logging]` | `level`, `format` | The sample sets `trace`. Use `info` or `json` . |
+| `[security]` | `encryption` | `true` needs `kek_path`. |
+
+A relative path in `rr.conf` resolves against the data directory, not the config folder.
+
+Client certificates: issue them from `etc/tls/ca/clients-ca.key`. The client identity is the SPIFFE
+URI SAN of its certificate. Do not use a certificate with the node prefix (`peer_id_prefix`): that
+name is reserved for nodes.
+
+### 3. Run
+
+```sh
+/opt/ratchet/bin/rrd --config /opt/ratchet/etc/rr.conf
+```
+
+With `--config` alone, the data directory is `data` next to the config folder (`/opt/ratchet/data`).
+`rrd` creates it, with the transaction log (`txlog/`), the topic segments and the index folders.
+
+Other ways to start:
+
+```sh
+rrd -D /var/lib/ratchet                             # reads /var/lib/ratchet/rr.conf
+RRDATA=/var/lib/ratchet rrd                         # same, from the environment
+rrd --config /etc/ratchet/rr.conf -D /var/lib/ratchet   # config here, data there
+```
+
+Rules at startup:
+
+- The KEK file must be a regular file of exactly 32 bytes with mode 0600 or tighter. If not, `rrd`
+  logs the reason and exits with status 1.
+- Extensions listed in `[extensions] load` are checked by SHA-256 pin, owner and mode before the
+  server starts.
+- A config error prints `rrd: config error: ...` and exits with status 1. A bad command line exits
+  with status 2.
+
+Success looks like `rrd ready` in the log. `rrd` has no signal handler yet, so `SIGINT` or `SIGTERM`
+ends the process at once, with no final checkpoint. This is safe: the next start replays the log
+from the last checkpoint. It's saved every `checkpoint_interval` with a default of 30 seconds.
+
+### 4. Run a three-node cluster
+
+Each node needs its own `rr.conf`, data directory and certificate.
+
+1. Pick a unique `node_id` for each node in `[cluster]`.
+2. List the other voting nodes in `peers`, as `id=host:port`. Example for node 1:
+   `peers = 2=node2.example.com:7443,3=node3.example.com:7443`.
+3. Give each node a certificate from the node CA with the URI SAN `peer_id_prefix` + its node id.
+   Example: `spiffe://example.org/rr/node/2`. All nodes must trust the same `peer_tls_ca`.
+   `cmake --install` makes only one node certificate (`-DRR_KEYS_NODE_ID`). A tool for more is not
+   built yet.
+4. Start all nodes. They elect a leader. A write (publish) sent to a follower gets `REDIRECT` to the leader.
+
+To add a node to a running group, set `non_voting = true` on it. The leader adds it and promotes it
+later. A node that joins after the leader deleted old log files cannot catch up yet: the joiner
+snapshot is not built.
