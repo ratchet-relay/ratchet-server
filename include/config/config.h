@@ -65,6 +65,7 @@ typedef struct rr_global_config {
 	char peer_tls_ca_path[RR_PATH_MAX];     /* CA of node certificates. Empty means tls_ca */
 	bool client_listener;                   /* serve the client protocol on the listener */
 	uint32_t max_connections;               /* 1 to 4096: client connections */
+	uint32_t client_keepalive_ms;           /* 0, or 1 s to 1 h: ping a silent client connection */
 	char admin_principal[RR_PRINCIPAL_MAX]; /* empty or a SPIFFE ID with admin rights */
 
 	char data_dir[RR_PATH_MAX];

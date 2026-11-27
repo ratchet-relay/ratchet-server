@@ -109,6 +109,21 @@ rr_status_t rr_net_ack_decode(const uint8_t *body, size_t len, rr_net_ack_t *out
 	return RR_OK;
 }
 
+void rr_net_ping_encode(uint64_t token, uint8_t *out)
+{
+	rr_put_le64(out, token);
+}
+
+rr_status_t rr_net_ping_decode(const uint8_t *body, size_t len, uint64_t *token)
+{
+	if (len != RR_NET_PING_BYTES) {
+		return RR_ERR_CORRUPT;
+	}
+
+	*token = rr_get_le64(body);
+	return RR_OK;
+}
+
 void rr_net_seek_encode(const rr_net_seek_t *m, uint8_t *out)
 {
 	rr_put_le32(out, m->request_id);

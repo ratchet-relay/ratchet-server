@@ -2,6 +2,7 @@ add_library(rr_server STATIC
 	server.c
 	server_acl.c
 	server_cursor.c
+	server_deliver.c
 	server_checkpoint.c
 	server_client.c
 	server_commit.c

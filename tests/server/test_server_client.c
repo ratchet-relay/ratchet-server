@@ -134,6 +134,7 @@ static int make_pki(rrt_ca_t *ca)
 /* Transaction limits that a test sets before start_nodes. Zero keeps the default. */
 static uint32_t limit_messages;
 static uint32_t limit_timeout_ms;
+static uint32_t limit_keepalive_ms;
 static uint32_t limit_prepared;
 static uint64_t limit_prepared_age_ms;
 
@@ -181,6 +182,10 @@ static void make_config(int i, int nodes, const char *admin)
 
 	if (limit_timeout_ms != 0) {
 		g->txn_timeout_ms = limit_timeout_ms;
+	}
+
+	if (limit_keepalive_ms != 0) {
+		g->client_keepalive_ms = limit_keepalive_ms;
 	}
 
 	if (limit_prepared != 0) {
@@ -1148,6 +1153,487 @@ static int test_subscribe(void)
 	return 0;
 }
 
+static uint8_t dbuf[8192];
+
+typedef struct delivered {
+	uint8_t type;
+	uint8_t redelivered; /* the flag of the frame */
+	uint32_t count;
+	uint32_t generation;
+	uint64_t ts[8];
+	uint64_t seq[8];
+	uint8_t flags[8]; /* RR_NET_DELIVER_TXN_FIRST and RR_NET_DELIVER_TXN_LAST of each message */
+} delivered_t;
+
+/* Read the next MESSAGE or BATCH frame. */
+static int recv_delivered(rrt_client_t *c, delivered_t *d)
+{
+	size_t len = 0;
+
+	memset(d, 0, sizeof(*d));
+	CHECK(rrt_client_recv_frame(c, &d->type, dbuf, sizeof(dbuf), &len) == 0);
+
+	if (d->type == RR_NET_FRAME_MESSAGE) {
+		rr_net_message_t m;
+
+		CHECK(rr_net_message_decode(dbuf, len, &m) == RR_OK);
+		d->count = 1;
+		d->generation = m.generation;
+		d->ts[0] = m.commit_time_us;
+		d->seq[0] = m.sequence;
+		d->flags[0] = (uint8_t) (m.flags & (RR_NET_DELIVER_TXN_FIRST | RR_NET_DELIVER_TXN_LAST));
+		d->redelivered = (m.flags & RR_NET_DELIVER_REDELIVERED) != 0;
+		return 0;
+	}
+
+	CHECK(d->type == RR_NET_FRAME_BATCH);
+
+	rr_net_batch_t h;
+	rr_net_batch_iter_t it;
+
+	CHECK(rr_net_batch_decode(dbuf, len, &h, &it) == RR_OK && h.count <= 8);
+	d->count = h.count;
+	d->generation = h.generation;
+	d->redelivered = (h.flags & RR_NET_DELIVER_REDELIVERED) != 0;
+
+	for (uint32_t i = 0; i < h.count; i++) {
+		rr_net_batch_entry_t e;
+
+		CHECK(rr_net_batch_next(&it, &e) == RR_OK);
+		d->seq[i] = e.sequence;
+		d->ts[i] = e.commit_time_us;
+		d->flags[i] = e.flags;
+	}
+
+	return 0;
+}
+
+static int send_ack(rrt_client_t *c, uint32_t sub_id, uint32_t generation, uint64_t seq)
+{
+	rr_net_ack_t a = {0, sub_id, generation, seq};
+	uint8_t body[RR_NET_ACK_BYTES];
+
+	rr_net_ack_encode(&a, body);
+	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_ACK, body, sizeof(body)) == 0);
+	return 0;
+}
+
+static int subscribe_ok(rrt_client_t *c, uint32_t rid, uint8_t form, const char *name,
+                        rr_net_subscribe_ok_t *ok)
+{
+	reply_t r;
+
+	CHECK(subscribe(c, rid, form, RR_NET_START_RESUME, 0, name, "events", &r) == 0);
+	CHECK(r.type == RR_NET_FRAME_SUBSCRIBE_OK);
+	CHECK(rr_net_subscribe_ok_decode(r.body, r.len, ok) == RR_OK && ok->request_id == rid);
+	return 0;
+}
+
+static int seek(rrt_client_t *c, uint32_t rid, uint32_t sub_id, uint8_t kind, uint64_t value,
+                reply_t *r)
+{
+	rr_net_seek_t m = {rid, sub_id, kind, value};
+	uint8_t body[RR_NET_SEEK_BYTES];
+
+	rr_net_seek_encode(&m, body);
+	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_SEEK, body, sizeof(body)) == 0);
+	return recv_reply(c, r);
+}
+
+static int is_seek_ok(const reply_t *r, uint32_t rid, uint32_t generation, uint64_t cursor)
+{
+	rr_net_seek_ok_t ok;
+
+	return r->type == RR_NET_FRAME_SEEK_OK &&
+	       rr_net_seek_ok_decode(r->body, r->len, &ok) == RR_OK && ok.request_id == rid &&
+	       ok.generation == generation && ok.cursor == cursor;
+}
+
+#define TXN (RR_NET_DELIVER_TXN_FIRST | RR_NET_DELIVER_TXN_LAST)
+
+static int test_consume(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	rrt_client_t c1;
+	rrt_client_t c2;
+	reply_t r;
+	delivered_t d;
+	rr_net_subscribe_ok_t ok;
+	uint32_t id = 0;
+	uint32_t sub1 = 0;
+
+	clean_nodes();
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "events", 2, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_ok(&r, 1, &id));
+	CHECK(acl_change(&admin, RR_NET_FRAME_ACL_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME,
+	                 USER, "events*", &r) == 0);
+	CHECK(is_acl_ok(&r, 2, 1));
+
+	/* Three single-message transactions (sequences 1 to 3), then one of two messages (4 and 5). */
+	for (uint8_t i = 1; i <= 3; i++) {
+		CHECK(publish(&user, 10u + i, RR_NET_PUBLISH_ALONE, "events", i, 10, &r) == 0);
+		CHECK(is_publish_ok(&r, 10u + i, 1, RR_NET_MSG_OK, 0));
+	}
+
+	CHECK(simple(&user, RR_NET_FRAME_BEGIN, 20, &r) == 0);
+	CHECK(publish_two(&user, 21, "events", 20, 21, &r) == 0);
+	CHECK(simple(&user, RR_NET_FRAME_COMMIT, 22, &r) == 0);
+	CHECK(is_commit_ok(&r, 22));
+
+	/* A batch subscription gets all five in one frame, in sequence order across partitions. */
+	CHECK(connect_as(&c1, ports[0], "user") == 0);
+	CHECK(subscribe_ok(&c1, 30, RR_NET_SUB_BATCH, "app", &ok) == 0);
+	CHECK(ok.cursor == 0 && ok.generation == 0);
+	sub1 = ok.subscription_id;
+	CHECK(recv_delivered(&c1, &d) == 0);
+	CHECK(d.type == RR_NET_FRAME_BATCH && d.count == 5 && !d.redelivered);
+
+	for (uint32_t i = 0; i < 5; i++) {
+		CHECK(d.seq[i] == i + 1u);
+	}
+
+	CHECK(d.flags[0] == TXN && d.flags[1] == TXN && d.flags[2] == TXN);
+	CHECK(d.flags[3] == RR_NET_DELIVER_TXN_FIRST && d.flags[4] == RR_NET_DELIVER_TXN_LAST);
+
+	/* A message form subscription gets one message a frame. */
+	CHECK(connect_as(&c2, ports[0], "user") == 0);
+	CHECK(subscribe_ok(&c2, 31, RR_NET_SUB_MESSAGE, "single", &ok) == 0);
+
+	for (uint32_t i = 1; i <= 5; i++) {
+		CHECK(recv_delivered(&c2, &d) == 0);
+		CHECK(d.type == RR_NET_FRAME_MESSAGE && d.seq[0] == i && !d.redelivered);
+		CHECK(d.flags[0] == (i == 4   ? RR_NET_DELIVER_TXN_FIRST
+		                     : i == 5 ? RR_NET_DELIVER_TXN_LAST
+		                              : TXN));
+	}
+
+	/* A new message reaches a consumer that waits at the tail. */
+	CHECK(publish(&user, 40, RR_NET_PUBLISH_ALONE, "events", 30, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 40, 1, RR_NET_MSG_OK, 0));
+	CHECK(recv_delivered(&c1, &d) == 0);
+	CHECK(d.count == 1 && d.seq[0] == 6 && d.flags[0] == TXN);
+	CHECK(recv_delivered(&c2, &d) == 0);
+	CHECK(d.seq[0] == 6);
+
+	/* An ack of a sequence that was never sent is dropped. A good ack moves the cursor. */
+	CHECK(send_ack(&c1, sub1, 0, 999) == 0);
+	rrt_client_close(&c2);
+	CHECK(connect_as(&c2, ports[0], "user") == 0);
+	CHECK(subscribe_ok(&c2, 32, RR_NET_SUB_BATCH, "other", &ok) == 0);
+	CHECK(recv_delivered(&c2, &d) == 0);
+	CHECK(d.count == 6);
+	rrt_client_close(&c2);
+
+	rrt_client_close(&c1);
+	CHECK(connect_as(&c1, ports[0], "user") == 0);
+	CHECK(subscribe_ok(&c1, 33, RR_NET_SUB_BATCH, "app", &ok) == 0);
+	CHECK(ok.cursor == 0);
+	CHECK(recv_delivered(&c1, &d) == 0);
+	CHECK(d.count == 6 && d.seq[0] == 1 && d.redelivered);
+	CHECK(send_ack(&c1, ok.subscription_id, ok.generation, 4) == 0);
+
+	/* After the ack a new connection starts at 5, and what it gets again is flagged. */
+	rrt_client_close(&c1);
+	CHECK(connect_as(&c1, ports[0], "user") == 0);
+	CHECK(subscribe_ok(&c1, 34, RR_NET_SUB_BATCH, "app", &ok) == 0);
+	CHECK(ok.cursor == 4);
+	CHECK(recv_delivered(&c1, &d) == 0);
+	CHECK(d.count == 2 && d.seq[0] == 5 && d.seq[1] == 6 && d.redelivered);
+	CHECK(d.flags[0] == RR_NET_DELIVER_TXN_LAST && d.flags[1] == TXN);
+
+	/* A second connection with the same name waits. It takes over when the first one ends. */
+	rrt_client_close(&c1);
+	CHECK(connect_as(&c1, ports[0], "user") == 0);
+	CHECK(connect_as(&c2, ports[0], "user") == 0);
+	CHECK(subscribe_ok(&c1, 35, RR_NET_SUB_MESSAGE, "group", &ok) == 0);
+	sub1 = ok.subscription_id;
+	CHECK(recv_delivered(&c1, &d) == 0 && d.seq[0] == 1);
+	CHECK(subscribe_ok(&c2, 36, RR_NET_SUB_MESSAGE, "group", &ok) == 0);
+	CHECK(send_ack(&c1, sub1, 0, 1) == 0);
+	rrt_client_close(&c1);
+	CHECK(recv_delivered(&c2, &d) == 0 && d.seq[0] == 2 && d.redelivered);
+
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	rrt_client_close(&c2);
+	stop_nodes(1);
+	return 0;
+}
+
+static int send_token(rrt_client_t *c, uint8_t type, uint64_t token)
+{
+	uint8_t body[RR_NET_PING_BYTES];
+
+	rr_net_ping_encode(token, body);
+	CHECK(rrt_client_send_frame(c, type, body, sizeof(body)) == 0);
+	return 0;
+}
+
+/* Read frames until a PONG with this token. A PING from the server is answered on the way. */
+static int wait_pong(rrt_client_t *c, uint64_t token)
+{
+	for (int i = 0; i < 16; i++) {
+		uint8_t type = 0;
+		uint8_t body[64];
+		size_t len = 0;
+		uint64_t got = 0;
+
+		CHECK(rrt_client_recv_frame(c, &type, body, sizeof(body), &len) == 0);
+		CHECK(rr_net_ping_decode(body, len, &got) == RR_OK);
+
+		if (type == RR_NET_FRAME_PING) {
+			CHECK(send_token(c, RR_NET_FRAME_PONG, got) == 0);
+		} else if (type == RR_NET_FRAME_PONG && got == token) {
+			return 0;
+		}
+	}
+
+	return 1;
+}
+
+static int test_keepalive(void)
+{
+	rrt_client_t a;
+	rrt_client_t b;
+	uint64_t t0 = 0;
+	uint64_t t1 = 0;
+	int pings = 0;
+
+	clean_nodes();
+	limit_keepalive_ms = 1000;
+	CHECK(start_nodes(1, ADMIN) == 0);
+
+	/* A client that answers stays connected, and its own PING gets a PONG. */
+	CHECK(connect_as(&a, ports[0], "user") == 0);
+
+	for (int i = 0; i < 4; i++) {
+		uint8_t type = 0;
+		uint8_t body[64];
+		size_t len = 0;
+		uint64_t token = 0;
+
+		CHECK(rrt_client_recv_frame(&a, &type, body, sizeof(body), &len) == 0);
+		CHECK(type == RR_NET_FRAME_PING && rr_net_ping_decode(body, len, &token) == RR_OK);
+		CHECK(token == (uint64_t) i + 1u);
+		CHECK(send_token(&a, RR_NET_FRAME_PONG, token) == 0);
+	}
+
+	CHECK(send_token(&a, RR_NET_FRAME_PING, 99) == 0);
+	CHECK(wait_pong(&a, 99) == 0);
+
+	/* A client that never answers is closed after about three keepalive times. */
+	CHECK(connect_as(&b, ports[0], "user") == 0);
+	CHECK(rr_clock_monotonic_us(&t0) == RR_OK);
+
+	for (;;) {
+		uint8_t type = 0;
+		uint8_t body[64];
+		size_t len = 0;
+
+		if (rrt_client_recv_frame(&b, &type, body, sizeof(body), &len) != 0) {
+			break;
+		}
+
+		CHECK(type == RR_NET_FRAME_PING);
+		pings++;
+	}
+
+	CHECK(rr_clock_monotonic_us(&t1) == RR_OK);
+	CHECK(pings >= 2 && pings <= 3);
+	CHECK(t1 - t0 >= 2500000u && t1 - t0 < 4500000u);
+
+	limit_keepalive_ms = 0;
+	rrt_client_close(&a);
+	rrt_client_close(&b);
+	stop_nodes(1);
+	return 0;
+}
+
+static int test_seek(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	rrt_client_t c;
+	reply_t r;
+	delivered_t d;
+	rr_net_subscribe_ok_t ok;
+	uint32_t id = 0;
+	uint32_t sub_id = 0;
+	uint64_t ts[8] = {0};
+
+	clean_nodes();
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "events", 2, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_ok(&r, 1, &id));
+	CHECK(acl_change(&admin, RR_NET_FRAME_ACL_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME,
+	                 USER, "events*", &r) == 0);
+	CHECK(is_acl_ok(&r, 2, 1));
+
+	for (uint8_t i = 1; i <= 5; i++) {
+		CHECK(publish(&user, 10u + i, RR_NET_PUBLISH_ALONE, "events", i, 10, &r) == 0);
+		CHECK(is_publish_ok(&r, 10u + i, 1, RR_NET_MSG_OK, 0));
+	}
+
+	CHECK(connect_as(&c, ports[0], "user") == 0);
+	CHECK(subscribe_ok(&c, 20, RR_NET_SUB_BATCH, "s", &ok) == 0);
+	sub_id = ok.subscription_id;
+	CHECK(recv_delivered(&c, &d) == 0 && d.count == 5 && d.generation == 0);
+
+	for (uint32_t i = 0; i < 5; i++) {
+		ts[i + 1] = d.ts[i];
+	}
+
+	/* Back to the start: a new generation, and the messages come again, flagged. */
+	CHECK(seek(&c, 21, sub_id, RR_NET_SEEK_EARLIEST, 0, &r) == 0);
+	CHECK(is_seek_ok(&r, 21, 1, 0));
+	CHECK(recv_delivered(&c, &d) == 0);
+	CHECK(d.generation == 1 && d.count == 5 && d.seq[0] == 1 && d.redelivered);
+
+	/* To a sequence: that message is the next one sent. */
+	CHECK(seek(&c, 22, sub_id, RR_NET_SEEK_SEQUENCE, 3, &r) == 0);
+	CHECK(is_seek_ok(&r, 22, 2, 2));
+	CHECK(recv_delivered(&c, &d) == 0);
+	CHECK(d.generation == 2 && d.count == 3 && d.seq[0] == 3 && d.redelivered);
+
+	/* To a time: the first message at or after it. */
+	CHECK(seek(&c, 23, sub_id, RR_NET_SEEK_TIME, ts[4], &r) == 0);
+	CHECK(is_seek_ok(&r, 23, 3, 3));
+	CHECK(recv_delivered(&c, &d) == 0);
+	CHECK(d.generation == 3 && d.count == 2 && d.seq[0] == 4);
+
+	/* To the end: nothing comes until a new message does, and it is not flagged. */
+	CHECK(seek(&c, 24, sub_id, RR_NET_SEEK_TIME, ts[5] + 1000000u, &r) == 0);
+	CHECK(is_seek_ok(&r, 24, 4, 5));
+	CHECK(publish(&user, 30, RR_NET_PUBLISH_ALONE, "events", 9, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 30, 1, RR_NET_MSG_OK, 0));
+	CHECK(recv_delivered(&c, &d) == 0);
+	CHECK(d.generation == 4 && d.count == 1 && d.seq[0] == 6 && !d.redelivered);
+
+	/* Refused: a sequence out of range, an unknown subscription. The connection stays up. */
+	CHECK(seek(&c, 25, sub_id, RR_NET_SEEK_SEQUENCE, 0, &r) == 0);
+	CHECK(is_error(&r, 25, RR_NET_ERR_BAD_REQUEST));
+	CHECK(seek(&c, 26, sub_id, RR_NET_SEEK_SEQUENCE, 8, &r) == 0);
+	CHECK(is_error(&r, 26, RR_NET_ERR_BAD_REQUEST));
+	CHECK(seek(&c, 27, sub_id + 100u, RR_NET_SEEK_EARLIEST, 0, &r) == 0);
+	CHECK(is_error(&r, 27, RR_NET_ERR_UNKNOWN_SUBSCRIPTION));
+
+	/* An ack of the old generation is dropped. One of the new generation moves the cursor. */
+	CHECK(send_ack(&c, sub_id, 3, 5) == 0);
+	CHECK(send_ack(&c, sub_id, 4, 6) == 0);
+	rrt_client_close(&c);
+	CHECK(connect_as(&c, ports[0], "user") == 0);
+	CHECK(subscribe_ok(&c, 28, RR_NET_SUB_BATCH, "s", &ok) == 0);
+	CHECK(ok.generation == 4 && ok.cursor == 6);
+
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	rrt_client_close(&c);
+	stop_nodes(1);
+	return 0;
+}
+
+/* A consumer on a follower: its SEEK goes to the leader as a SET and comes back through the log. */
+static int test_seek_follower(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	rrt_client_t fol;
+	rrt_client_t lead;
+	reply_t r;
+	delivered_t d;
+	rr_net_subscribe_ok_t ok;
+	uint16_t leader_port = 0;
+	uint16_t follower_port = 0;
+	uint32_t id = 0;
+	uint64_t now = 0;
+	uint64_t end = 0;
+	int found = 0;
+
+	clean_nodes();
+	CHECK(start_nodes(NODES, ADMIN) == 0);
+	rr_clock_monotonic_us(&now);
+	end = now / 1000 + 30000;
+
+	while (!found && now / 1000 < end) {
+		for (int i = 0; i < NODES; i++) {
+			uint16_t to = 0;
+
+			if (try_create(ports[i], "events", 100u + (uint32_t) i, &to, &id) == OUT_OK) {
+				leader_port = ports[i];
+				found = 1;
+			}
+		}
+
+		sleep_ms(50);
+		rr_clock_monotonic_us(&now);
+	}
+
+	CHECK(found);
+
+	for (int i = 0; i < NODES; i++) {
+		follower_port = ports[i] != leader_port ? ports[i] : follower_port;
+	}
+
+	CHECK(connect_as(&admin, leader_port, "admin") == 0);
+	CHECK(connect_as(&user, leader_port, "user") == 0);
+	CHECK(acl_change(&admin, RR_NET_FRAME_ACL_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME,
+	                 USER, "events*", &r) == 0);
+	CHECK(is_acl_ok(&r, 2, 1));
+
+	for (uint8_t i = 1; i <= 3; i++) {
+		CHECK(publish(&user, 10u + i, RR_NET_PUBLISH_ALONE, "events", i, 10, &r) == 0);
+		CHECK(is_publish_ok(&r, 10u + i, 1, RR_NET_MSG_OK, 0));
+	}
+
+	/* The follower learns the topic and the rule from its log: ask until it knows them. */
+	CHECK(connect_as(&fol, follower_port, "user") == 0);
+
+	for (int i = 0; i < 100; i++) {
+		CHECK(subscribe(&fol, 20, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 0, "f", "events", &r) ==
+		      0);
+
+		if (r.type == RR_NET_FRAME_SUBSCRIBE_OK) {
+			break;
+		}
+
+		sleep_ms(50);
+	}
+
+	CHECK(r.type == RR_NET_FRAME_SUBSCRIBE_OK);
+	CHECK(rr_net_subscribe_ok_decode(r.body, r.len, &ok) == RR_OK);
+
+	/* The follower may have applied only some of the messages yet: read until the third. */
+	uint64_t last = 0;
+
+	while (last < 3) {
+		CHECK(recv_delivered(&fol, &d) == 0 && d.count >= 1 && d.seq[0] == last + 1u);
+		last = d.seq[d.count - 1u];
+	}
+
+	CHECK(seek(&fol, 21, ok.subscription_id, RR_NET_SEEK_SEQUENCE, 2, &r) == 0);
+	CHECK(is_seek_ok(&r, 21, 1, 1));
+	CHECK(recv_delivered(&fol, &d) == 0);
+	CHECK(d.generation == 1 && d.count == 2 && d.seq[0] == 2 && d.redelivered);
+
+	/* The leader holds the new generation too: a consumer of the same name starts from it. */
+	CHECK(connect_as(&lead, leader_port, "user") == 0);
+	CHECK(subscribe_ok(&lead, 30, RR_NET_SUB_BATCH, "f", &ok) == 0);
+	CHECK(ok.generation == 1 && ok.cursor == 1);
+
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	rrt_client_close(&fol);
+	rrt_client_close(&lead);
+	stop_nodes(NODES);
+	return 0;
+}
+
 int main(void)
 {
 	rrt_ca_t ca;
@@ -1171,6 +1657,22 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_subscribe();
+	}
+
+	if (rc == 0) {
+		rc = test_consume();
+	}
+
+	if (rc == 0) {
+		rc = test_seek();
+	}
+
+	if (rc == 0) {
+		rc = test_seek_follower();
+	}
+
+	if (rc == 0) {
+		rc = test_keepalive();
 	}
 
 	if (rc == 0) {

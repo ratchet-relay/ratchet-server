@@ -2,7 +2,9 @@
 
 #include "core/limits.h"
 #include "core/log.h"
+#include "core/macros.h"
 #include "core/mem.h"
+#include "platform/clock.h"
 #include "server/server.h"
 #include "server_client_internal.h"
 
@@ -17,28 +19,99 @@ static uint32_t clamp(uint32_t asked, uint32_t def, uint32_t max)
 	return v > max ? max : v;
 }
 
+/* The Raft thread changes the list under the lock. It reads the list with no lock. */
+static void list_lock(struct rr_server *srv)
+{
+	if (rr_mutex_lock(&srv->sub_mu) != RR_OK) {
+		RR_LOG_ERROR("cannot lock the subscription list");
+	}
+}
+
+static void list_unlock(struct rr_server *srv)
+{
+	if (rr_mutex_unlock(&srv->sub_mu) != RR_OK) {
+		RR_LOG_ERROR("cannot unlock the subscription list");
+	}
+}
+
+rr_status_t rr_srvsub_init(struct rr_server *srv)
+{
+	rr_status_t st = rr_mutex_init(&srv->sub_mu);
+
+	srv->sub_mu_ready = st == RR_OK;
+	return st;
+}
+
+void rr_srvsub_destroy(struct rr_server *srv)
+{
+	if (srv->sub_mu_ready) {
+		rr_mutex_destroy(&srv->sub_mu);
+		srv->sub_mu_ready = false;
+	}
+}
+
+static const rr_sub_t *find_sub(const struct rr_server *srv, uint64_t session_id, uint32_t id)
+{
+	for (const rr_sub_t *s = srv->subs; s != NULL; s = s->next) {
+		if (s->id == id && s->session_id == session_id) {
+			return s;
+		}
+	}
+
+	return NULL;
+}
+
+rr_delivery_t *rr_srvsub_hold(struct rr_server *srv, uint64_t session_id, uint32_t sub_id)
+{
+	rr_delivery_t *d = NULL;
+
+	list_lock(srv);
+
+	const rr_sub_t *s = find_sub(srv, session_id, sub_id);
+
+	if (s != NULL) {
+		d = s->delivery;
+		rr_delivery_retain(d);
+	}
+
+	list_unlock(srv);
+	return d;
+}
+
 static bool same_stream(const rr_sub_t *s, uint32_t topic_id, const char *name)
 {
 	return s->topic_id == topic_id && strcmp(s->name, name) == 0;
 }
 
-/* The subscription starts, or starts again, from the cursor that this node holds. */
-static void activate(const struct rr_server *srv, rr_sub_t *s)
+/* The highest sequence that this node sent to a closed subscription of the stream, in a generation.
+ */
+static uint64_t sent_before(const struct rr_server *srv, uint32_t topic_id, const char *name,
+                            uint32_t generation)
 {
-	rr_server_cursor_get(srv, s->topic_id, s->name, 0, &s->generation, &s->position);
-	s->active = true;
+	const rr_cursor_t *row = rr_cursor_table_find(srv->sub_hw, topic_id, name);
+
+	return row != NULL && row->generation == generation ? row->value : 0;
 }
 
-/* A standby of the same stream takes over from the oldest one. Raft thread. */
+/* Start delivery from the cursor that this node holds. Messages sent before are flagged. */
+static void activate(const struct rr_server *srv, const rr_sub_t *s)
+{
+	uint32_t gen = 0;
+	uint64_t cursor = 0;
+
+	rr_server_cursor_get(srv, s->topic_id, s->name, 0, &gen, &cursor);
+	rr_delivery_activate(s->delivery, gen, cursor, sent_before(srv, s->topic_id, s->name, gen));
+}
+
+/* The oldest standby of the stream takes over. Raft thread. */
 static void promote_standby(struct rr_server *srv, uint32_t topic_id, const char *name)
 {
-	for (rr_sub_t *s = srv->subs; s != NULL; s = s->next) {
+	for (const rr_sub_t *s = srv->subs; s != NULL; s = s->next) {
 		if (same_stream(s, topic_id, name)) {
-			if (s->active) {
-				return;
+			if (!rr_delivery_is_active(s->delivery)) {
+				activate(srv, s);
 			}
 
-			activate(srv, s);
 			return;
 		}
 	}
@@ -47,13 +120,25 @@ static void promote_standby(struct rr_server *srv, uint32_t topic_id, const char
 static void unlink_sub(struct rr_server *srv, rr_sub_t **link)
 {
 	rr_sub_t *s = *link;
-	bool was_active = s->active;
+	bool was_active = rr_delivery_is_active(s->delivery);
 	uint32_t topic_id = s->topic_id;
+	uint32_t gen = 0;
+	uint64_t sent = rr_delivery_sent(s->delivery, &gen);
 	char name[RR_TOPIC_NAME_MAX];
 
 	memcpy(name, s->name, sizeof(name));
+
+	if (was_active && sent > 0) {
+		rr_status_t st = rr_cursor_table_update(srv->sub_hw, topic_id, name, gen, sent);
+
+		RR_UNUSED(st);
+	}
+
+	list_lock(srv);
 	*link = s->next;
 	srv->sub_count--;
+	list_unlock(srv);
+	rr_delivery_release(s->delivery);
 	rr_free(s);
 
 	if (was_active) {
@@ -79,11 +164,13 @@ void rr_srvsub_close_all(struct rr_server *srv)
 	while (srv->subs != NULL) {
 		rr_sub_t *s = srv->subs;
 
+		list_lock(srv);
 		srv->subs = s->next;
+		srv->sub_count--;
+		list_unlock(srv);
+		rr_delivery_release(s->delivery);
 		rr_free(s);
 	}
-
-	srv->sub_count = 0;
 }
 
 /* RR_OK when the start can be served with the cursor as it is. A start that needs a SEEK is not. */
@@ -105,6 +192,67 @@ static void fail(struct rr_server *srv, client_req_t *req, uint32_t rid, uint16_
 {
 	rr_srvcl_set_error(req->reply, rid, code);
 	rr_srvcl_complete(srv, req);
+}
+
+/* Make the delivery of a subscription on a topic. Needs the config of the topic. */
+static rr_status_t make_delivery(struct rr_server *srv, uint32_t topic_id, const char *topic,
+                                 uint32_t id, uint8_t form, uint32_t max_msgs, uint32_t max_bytes,
+                                 rr_delivery_t **out)
+{
+	rr_topic_def_t def;
+	const _Atomic uint64_t *visible = rr_apply_topic_visible(srv->replay.apply, topic_id);
+
+	if (visible == NULL || rr_apply_topic_def(srv->replay.apply, topic_id, &def) != RR_OK ||
+	    def.partition_count > RR_TOPIC_PARTITIONS_MAX || (def.encrypted && !srv->has_kek)) {
+		return RR_ERR_NOT_FOUND;
+	}
+
+	const size_t path_bytes = RR_PATH_MAX + RR_TOPIC_NAME_MAX + 48;
+	const char *paths[RR_TOPIC_PARTITIONS_MAX];
+	char *bufs = rr_alloc(RR_MEM_DELIVERY, path_bytes * def.partition_count);
+
+	if (bufs == NULL) {
+		return RR_ERR_NOMEM;
+	}
+
+	for (uint32_t p = 0; p < def.partition_count; p++) {
+		char *path = bufs + (size_t) p * path_bytes;
+
+		if (rr_server_segment_path(srv, topic, p, path, path_bytes) != RR_OK) {
+			rr_free(bufs);
+			return RR_ERR_INVALID;
+		}
+
+		paths[p] = path;
+	}
+
+	rr_delivery_cfg_t cfg = {0};
+
+	cfg.subscription_id = id;
+	cfg.form = form;
+	cfg.batch_max_messages = max_msgs;
+	cfg.batch_max_bytes = max_bytes;
+	cfg.window_messages = RR_SERVER_WINDOW_MESSAGES;
+	cfg.part_count = def.partition_count;
+	cfg.paths = paths;
+	cfg.kek = def.encrypted ? srv->kek : NULL;
+	cfg.visible = visible;
+
+	rr_status_t st = rr_delivery_create(&cfg, out);
+
+	rr_free(bufs);
+	return st;
+}
+
+static size_t session_subs(const struct rr_server *srv, uint64_t session_id)
+{
+	size_t n = 0;
+
+	for (const rr_sub_t *s = srv->subs; s != NULL; s = s->next) {
+		n += s->session_id == session_id ? 1u : 0u;
+	}
+
+	return n;
 }
 
 void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req)
@@ -150,11 +298,18 @@ void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req)
 		}
 	}
 
-	if (srv->sub_count >= RR_SERVER_SUBS_MAX || srv->sub_next_id == UINT32_MAX) {
+	if (srv->sub_count >= RR_SERVER_SUBS_MAX || srv->sub_next_id == UINT32_MAX ||
+	    session_subs(srv, req->session_id) >= RR_NET_CLIENT_FEEDS_MAX) {
 		fail(srv, req, rid, RR_NET_ERR_LIMIT);
 		return;
 	}
 
+	uint32_t max_msgs =
+	    m.form == RR_NET_SUB_MESSAGE
+	        ? 1u
+	        : clamp(m.batch_max_messages, SUB_BATCH_DEFAULT_MESSAGES, RR_NET_BATCH_COUNT_MAX);
+	uint32_t max_bytes =
+	    clamp(m.batch_max_bytes, SUB_BATCH_DEFAULT_BYTES, RR_MESSAGE_HARD_MAX_BYTES);
 	rr_sub_t *s = RR_NEW(RR_MEM_DELIVERY, rr_sub_t);
 
 	if (s == NULL) {
@@ -162,22 +317,27 @@ void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	s->id = ++srv->sub_next_id;
+	s->id = srv->sub_next_id + 1u;
+
+	rr_status_t st =
+	    make_delivery(srv, topic_id, m.topic, s->id, m.form, max_msgs, max_bytes, &s->delivery);
+
+	if (st != RR_OK) {
+		RR_LOG_ERROR("cannot open a delivery, status %d (topic_id = %u)", (int) st,
+		             (unsigned) topic_id);
+		rr_free(s);
+		fail(srv, req, rid, st == RR_ERR_NOMEM ? RR_NET_ERR_BUSY : RR_NET_ERR_INTERNAL);
+		return;
+	}
+
+	srv->sub_next_id = s->id;
 	s->session_id = req->session_id;
 	s->topic_id = topic_id;
-	s->form = m.form;
-	s->batch_max_messages =
-	    m.form == RR_NET_SUB_MESSAGE
-	        ? 1u
-	        : clamp(m.batch_max_messages, SUB_BATCH_DEFAULT_MESSAGES, RR_NET_BATCH_COUNT_MAX);
-	s->batch_max_bytes =
-	    clamp(m.batch_max_bytes, SUB_BATCH_DEFAULT_BYTES, RR_MESSAGE_HARD_MAX_BYTES);
 	memcpy(s->name, m.name, strlen(m.name) + 1u);
+	memcpy(s->topic, m.topic, strlen(m.topic) + 1u);
 
 	/* A second connection for the same name waits as a standby: one connection delivers. */
-	if (taken) {
-		rr_server_cursor_get(srv, topic_id, m.name, 0, &s->generation, &s->position);
-	} else {
+	if (!taken) {
 		activate(srv, s);
 	}
 
@@ -187,19 +347,195 @@ void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req)
 		tail = &(*tail)->next;
 	}
 
+	list_lock(srv);
 	*tail = s;
 	srv->sub_count++;
+	list_unlock(srv);
 
 	rr_net_subscribe_ok_t ok = {0};
 
+	rr_server_cursor_get(srv, topic_id, m.name, 0, &ok.generation, &ok.cursor);
 	ok.request_id = m.request_id;
 	ok.subscription_id = s->id;
-	ok.generation = s->generation;
-	ok.cursor = s->position;
-	ok.batch_max_messages = s->batch_max_messages;
-	ok.batch_max_bytes = s->batch_max_bytes;
+	ok.batch_max_messages = max_msgs;
+	ok.batch_max_bytes = max_bytes;
 	rr_net_subscribe_ok_encode(&ok, req->reply->body);
 	req->reply->type = RR_NET_FRAME_SUBSCRIBE_OK;
 	req->reply->len = RR_NET_SUBSCRIBE_OK_BYTES;
+
+	/* The connection holds its own reference and releases it when it ends. */
+	rr_delivery_retain(s->delivery);
+	req->reply->feed = s->delivery;
 	rr_srvcl_complete(srv, req);
+}
+
+/* ACK has no reply. A frame that does not pass is dropped: it is stale, or the client is wrong. */
+void rr_srvsub_ack(struct rr_server *srv, client_req_t *req)
+{
+	rr_net_ack_t m;
+
+	req->reply->type = 0;
+
+	if (rr_net_ack_decode(req->body, req->len, &m) == RR_OK) {
+		for (const rr_sub_t *s = srv->subs; s != NULL; s = s->next) {
+			if (s->id != m.subscription_id || s->session_id != req->session_id) {
+				continue;
+			}
+
+			if (!rr_server_authorize(srv, req->principal, s->topic, RR_ACL_CONSUME)) {
+				RR_LOG_WARN(
+				    "an ack was dropped: no ACL rule gives the client consume on the topic");
+			} else if (rr_delivery_ack(s->delivery, m.generation, m.sequence) == RR_OK) {
+				rr_status_t st =
+				    rr_server_cursor_ack(srv, s->topic_id, s->name, m.generation, m.sequence);
+
+				if (st != RR_OK) {
+					RR_LOG_DEBUG("an ack was not recorded, status %d", (int) st);
+				}
+			} else {
+				RR_LOG_DEBUG("an ack was dropped: stale generation or a sequence never sent");
+			}
+
+			break;
+		}
+	}
+
+	rr_srvcl_complete(srv, req);
+}
+
+/* The cursor that a SEEK sets, or an error code for a request that cannot be served. */
+static bool seek_cursor(const struct rr_server *srv, const rr_sub_t *s, const rr_net_seek_t *m,
+                        uint64_t *cursor)
+{
+	uint64_t next_seq = 0;
+
+	if (rr_apply_topic_next_seq(srv->replay.apply, s->topic_id, &next_seq) != RR_OK) {
+		return false;
+	}
+
+	switch (m->kind) {
+	case RR_NET_SEEK_SEQUENCE:
+		/* The next message sent has this sequence. The tail itself is allowed. */
+		*cursor = m->value - 1u;
+		return m->value >= 1u && m->value <= next_seq;
+	case RR_NET_SEEK_EARLIEST:
+		*cursor = 0;
+		return true;
+	case RR_NET_SEEK_LATEST:
+		*cursor = next_seq - 1u;
+		return true;
+	default:
+		return false;
+	}
+}
+
+void rr_srvsub_seek(struct rr_server *srv, client_req_t *req)
+{
+	rr_net_seek_t m;
+	uint32_t rid = rr_srvcl_request_id(req->body, req->len);
+	uint64_t cursor = 0;
+	uint64_t now = 0;
+
+	if (rr_srvcl_pending_busy(srv, req)) {
+		return;
+	}
+
+	if (rr_net_seek_decode(req->body, req->len, &m) != RR_OK) {
+		fail(srv, req, rid, RR_NET_ERR_BAD_REQUEST);
+		return;
+	}
+
+	const rr_sub_t *s = find_sub(srv, req->session_id, m.subscription_id);
+
+	if (s == NULL) {
+		fail(srv, req, rid, RR_NET_ERR_UNKNOWN_SUBSCRIPTION);
+		return;
+	}
+
+	if (!rr_server_authorize(srv, req->principal, s->topic, RR_ACL_CONSUME)) {
+		RR_LOG_WARN("a seek was denied: no ACL rule gives the client consume on the topic");
+		fail(srv, req, rid, RR_NET_ERR_DENIED);
+		return;
+	}
+
+	if (!rr_delivery_is_active(s->delivery) || !seek_cursor(srv, s, &m, &cursor)) {
+		fail(srv, req, rid, RR_NET_ERR_BAD_REQUEST);
+		return;
+	}
+
+	uint32_t gen = 0;
+	uint64_t unused = 0;
+
+	/* The SET needs the generation of the replicated table, which may be behind the local one. */
+	rr_server_cursor_get(srv, s->topic_id, s->name, 1, &gen, &unused);
+
+	rr_status_t st = rr_srvcur_seek(srv, s->topic_id, s->name, gen, cursor);
+
+	if (st != RR_OK || rr_clock_monotonic_us(&now) != RR_OK) {
+		if (st == RR_ERR_DENIED) {
+			rr_srvcl_set_error(req->reply, rid, RR_NET_ERR_NO_LEADER);
+			rr_srvcl_complete(srv, req);
+		} else {
+			rr_srvcl_reply_status(srv, st != RR_OK ? st : RR_ERR_IO, rid, req->reply);
+			rr_srvcl_complete(srv, req);
+		}
+
+		return;
+	}
+
+	req->request_id = rid;
+	req->topic_id = s->topic_id;
+	req->seek_sub = s->id;
+	req->seek_gen = gen + 1u;
+	req->seek_value = cursor;
+	req->deadline_us = now + CLIENT_PENDING_US;
+	memcpy(req->name, s->name, strlen(s->name) + 1u);
+	srv->cl_pending = req;
+}
+
+bool rr_srvsub_seek_answer(struct rr_server *srv, client_req_t *req)
+{
+	const rr_cursor_t *row =
+	    rr_cursor_table_find(rr_apply_cursors(srv->replay.apply), req->topic_id, req->name);
+	uint32_t gen = row != NULL ? row->generation : 0;
+	uint64_t now = 0;
+
+	if (gen < req->seek_gen) {
+		if (rr_clock_monotonic_us(&now) == RR_OK && now <= req->deadline_us) {
+			return false;
+		}
+
+		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_BUSY);
+		return true;
+	}
+
+	/* Another SEEK of the same stream got there first, or the SET was dropped: try again. */
+	if (gen != req->seek_gen || row->value != req->seek_value) {
+		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_BUSY);
+		return true;
+	}
+
+	const rr_sub_t *s = find_sub(srv, req->session_id, req->seek_sub);
+
+	if (s == NULL) {
+		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_UNKNOWN_SUBSCRIPTION);
+		return true;
+	}
+
+	uint32_t old_gen = 0;
+	uint64_t sent = rr_delivery_sent(s->delivery, &old_gen);
+	rr_status_t st =
+	    rr_cursor_table_update(srv->cur_local, req->topic_id, req->name, gen, row->value);
+
+	RR_UNUSED(st);
+
+	/* What was sent before the SEEK and lies after the new cursor is sent again: flag it. */
+	rr_delivery_activate(s->delivery, gen, row->value, sent);
+
+	rr_net_seek_ok_t ok = {req->request_id, gen, row->value};
+
+	rr_net_seek_ok_encode(&ok, req->reply->body);
+	req->reply->type = RR_NET_FRAME_SEEK_OK;
+	req->reply->len = RR_NET_SEEK_OK_BYTES;
+	return true;
 }

@@ -22,6 +22,10 @@ rr_status_t rr_srvcur_init(struct rr_server *srv)
 	}
 
 	if (st == RR_OK) {
+		st = rr_cursor_table_create(&srv->sub_hw);
+	}
+
+	if (st == RR_OK) {
 		srv->cur_buf = rr_alloc(RR_MEM_DELIVERY, CUR_BUF_BYTES);
 		st = srv->cur_buf == NULL ? RR_ERR_NOMEM : RR_OK;
 	}
@@ -33,7 +37,9 @@ void rr_srvcur_destroy(struct rr_server *srv)
 {
 	rr_cursor_table_destroy(srv->cur_local);
 	rr_cursor_table_destroy(srv->cur_pending);
+	rr_cursor_table_destroy(srv->sub_hw);
 	rr_free(srv->cur_buf);
+	srv->sub_hw = NULL;
 	srv->cur_local = NULL;
 	srv->cur_pending = NULL;
 	srv->cur_buf = NULL;
@@ -256,6 +262,63 @@ void rr_srvcur_tick(struct rr_server *srv)
 	flush_follower(srv);
 }
 
+rr_status_t rr_srvcur_seek(struct rr_server *srv, uint32_t topic_id, const char *name,
+                           uint32_t expected, uint64_t value)
+{
+	uint8_t buf[RR_CURSOR_HEAD_BYTES + RR_CURSOR_ROW_FIXED_BYTES + RR_TOPIC_NAME_MAX];
+	rr_cursor_row_t row;
+	size_t n = 0;
+
+	memset(&row, 0, sizeof(row));
+	row.topic_id = topic_id;
+	row.generation = expected + 1u;
+	row.expected_generation = expected;
+	row.value = value;
+	memcpy(row.name, name, strlen(name) + 1u);
+
+	if (rr_cursor_head_encode(RR_CURSOR_OP_SET, 1, buf) != RR_OK ||
+	    rr_cursor_row_encode(RR_CURSOR_OP_SET, &row, buf + RR_CURSOR_HEAD_BYTES,
+	                         sizeof(buf) - RR_CURSOR_HEAD_BYTES, &n) != RR_OK) {
+		return RR_ERR_INVALID;
+	}
+
+	if (rr_consensus_is_leader(srv->consensus)) {
+		uint64_t index = 0;
+
+		if (rr_server_queue_room(srv) == 0) {
+			return RR_ERR_NOMEM;
+		}
+
+		return rr_consensus_propose(srv->consensus, RR_TXLOG_CURSOR, RR_CURSOR_HEAD_BYTES + n,
+		                            fill_entry, buf, &index);
+	}
+
+	if (srv->net == NULL || rr_consensus_leader_id(srv->consensus) <= 0) {
+		return RR_ERR_DENIED;
+	}
+
+	return rr_net_peers_send_aux(srv->net, rr_consensus_leader_id(srv->consensus),
+	                             RR_NET_FRAME_CURSOR_UPDATE, buf, RR_CURSOR_HEAD_BYTES + n);
+}
+
+/* The leader proposes a SET that a follower sent, when it still fits the applied generation. */
+static rr_status_t propose_set(struct rr_server *srv, const uint8_t *body, size_t len,
+                               const rr_cursor_row_t *row)
+{
+	const rr_cursor_t *have = rr_cursor_table_find(replicated(srv), row->topic_id, row->name);
+	uint64_t index = 0;
+
+	if ((have != NULL ? have->generation : 0) != row->expected_generation ||
+	    rr_server_queue_room(srv) == 0) {
+		return RR_OK;
+	}
+
+	/* fill_entry copies at once, so the batch buffer is free to hold the payload. */
+	memcpy(srv->cur_buf, body, len);
+	return rr_consensus_propose(srv->consensus, RR_TXLOG_CURSOR, len, fill_entry, srv->cur_buf,
+	                            &index);
+}
+
 rr_status_t rr_srvcur_on_frame(void *ctx, int32_t from, uint8_t type, const uint8_t *body,
                                size_t len)
 {
@@ -264,7 +327,7 @@ rr_status_t rr_srvcur_on_frame(void *ctx, int32_t from, uint8_t type, const uint
 	rr_cursor_row_t row;
 
 	if (type != RR_NET_FRAME_CURSOR_UPDATE || rr_cursor_reader_open(body, len, &r) != RR_OK ||
-	    r.op != RR_CURSOR_OP_UPDATE) {
+	    (r.op != RR_CURSOR_OP_UPDATE && r.op != RR_CURSOR_OP_SET)) {
 		RR_LOG_WARN("node %d sent a bad cursor frame", (int) from);
 		return RR_ERR_INVALID;
 	}
@@ -287,6 +350,11 @@ rr_status_t rr_srvcur_on_frame(void *ctx, int32_t from, uint8_t type, const uint
 	/* A node that is not the leader drops the frame: the sender sends it again to the leader. */
 	if (!rr_consensus_is_leader(srv->consensus)) {
 		return RR_OK;
+	}
+
+	if (r.op == RR_CURSOR_OP_SET) {
+		return rr_cursor_reader_next(&r, &row) == RR_OK ? propose_set(srv, body, len, &row)
+		                                                : RR_ERR_INVALID;
 	}
 
 	for (uint32_t i = 0; i < r.count; i++) {

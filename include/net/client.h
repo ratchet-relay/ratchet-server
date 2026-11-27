@@ -49,6 +49,7 @@ typedef struct rr_net_client_hooks {
 	 */
 	bool (*feed_next)(void *ctx, void *feed, const uint8_t **frame, size_t *len);
 	void (*feed_release)(void *ctx, void *feed);
+	uint32_t keepalive_ms;      /* 0 turns pings off. See PING in protocol.h */
 	uint32_t max_connections;   /* at least 1. More connections get TOO_MANY_CONNECTIONS */
 	uint32_t max_message_bytes; /* announced in SERVER_HELLO, as are the next three */
 	uint32_t txn_max_bytes;

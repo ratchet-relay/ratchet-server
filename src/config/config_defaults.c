@@ -16,6 +16,7 @@ void rr_config_defaults(rr_config_t *cfg)
 	snprintf(g->listen_addr, sizeof(g->listen_addr), "0.0.0.0");
 	g->listen_port = 7443;
 	g->max_connections = 256;
+	g->client_keepalive_ms = 30000;
 	snprintf(g->data_dir, sizeof(g->data_dir), "topics");
 	snprintf(g->txlog_dir, sizeof(g->txlog_dir), "txlog");
 	snprintf(g->index_dir, sizeof(g->index_dir), "index");

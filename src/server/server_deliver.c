@@ -1,0 +1,550 @@
+#include <string.h>
+
+#include "core/log.h"
+#include "core/mem.h"
+#include "crypto/crypto.h"
+#include "net/client_frame.h"
+#include "net/frame.h"
+#include "platform/mutex.h"
+#include "server_deliver_internal.h"
+#include "storage/topic_reader.h"
+
+/* Room kept free in the frame buffer for the head of one more entry. */
+#define BUF_MIN_BYTES 4096u
+
+/* The fields that both threads read and write, behind the mutex. */
+typedef struct delivery_ctl {
+	bool active;
+	uint32_t epoch; /* changes at each activation: the client thread starts again */
+	uint32_t generation;
+	uint64_t start; /* the cursor at activation */
+	uint64_t hw;    /* sequences up to here were sent before: they carry the redelivered flag */
+	uint64_t acked; /* the highest sequence the client acked */
+	uint64_t sent;  /* the highest sequence sent */
+} delivery_ctl_t;
+
+struct rr_delivery {
+	_Atomic uint32_t refs;
+	rr_mutex_t mu;
+	delivery_ctl_t ctl;
+
+	/* Fixed at create. */
+	uint32_t subscription_id;
+	uint8_t form;
+	uint32_t batch_max_messages;
+	uint32_t batch_max_bytes;
+	uint32_t window;
+	uint32_t part_count;
+	char *path_block;
+	const char **paths;
+	uint8_t kek[RR_KEY_BYTES];
+	bool encrypted;
+	const _Atomic uint64_t *visible;
+
+	/* The client thread only. */
+	uint32_t my_epoch;
+	rr_topic_reader_t *reader;
+	uint64_t position; /* the last sequence sent in this epoch */
+	uint64_t prev_ts;  /* the commit time of the last message sent, when has_prev */
+	bool has_prev;
+	bool dead;
+	uint8_t *buf;
+	size_t cap;
+};
+
+rr_status_t rr_delivery_create(const rr_delivery_cfg_t *cfg, rr_delivery_t **out)
+{
+	if (cfg == NULL || out == NULL || cfg->part_count == 0 || cfg->paths == NULL ||
+	    cfg->visible == NULL || cfg->window_messages == 0 || cfg->batch_max_messages == 0 ||
+	    cfg->batch_max_bytes == 0) {
+		return RR_ERR_INVALID;
+	}
+
+	rr_delivery_t *d = RR_NEW(RR_MEM_DELIVERY, rr_delivery_t);
+
+	if (d == NULL) {
+		return RR_ERR_NOMEM;
+	}
+
+	size_t total = 0;
+
+	for (uint32_t i = 0; i < cfg->part_count; i++) {
+		total += strlen(cfg->paths[i]) + 1u;
+	}
+
+	d->path_block = rr_alloc(RR_MEM_DELIVERY, total);
+	d->paths = rr_zalloc(RR_MEM_DELIVERY, cfg->part_count, sizeof(*d->paths));
+
+	if (d->path_block == NULL || d->paths == NULL || rr_mutex_init(&d->mu) != RR_OK) {
+		rr_free(d->path_block);
+		rr_free(d->paths);
+		rr_free(d);
+		return RR_ERR_NOMEM;
+	}
+
+	size_t at = 0;
+
+	for (uint32_t i = 0; i < cfg->part_count; i++) {
+		size_t n = strlen(cfg->paths[i]) + 1u;
+
+		memcpy(d->path_block + at, cfg->paths[i], n);
+		d->paths[i] = d->path_block + at;
+		at += n;
+	}
+
+	d->subscription_id = cfg->subscription_id;
+	d->form = cfg->form;
+	d->batch_max_messages = cfg->batch_max_messages;
+	d->batch_max_bytes = cfg->batch_max_bytes;
+	d->window = cfg->window_messages;
+	d->part_count = cfg->part_count;
+	d->visible = cfg->visible;
+	d->encrypted = cfg->kek != NULL;
+
+	if (cfg->kek != NULL) {
+		memcpy(d->kek, cfg->kek, RR_KEY_BYTES);
+	}
+
+	atomic_init(&d->refs, 1u);
+	*out = d;
+	return RR_OK;
+}
+
+void rr_delivery_retain(rr_delivery_t *d)
+{
+	atomic_fetch_add_explicit(&d->refs, 1u, memory_order_relaxed);
+}
+
+void rr_delivery_release(rr_delivery_t *d)
+{
+	if (d == NULL || atomic_fetch_sub_explicit(&d->refs, 1u, memory_order_acq_rel) != 1u) {
+		return;
+	}
+
+	rr_topic_reader_close(d->reader);
+	rr_mutex_destroy(&d->mu);
+	rr_crypto_cleanse(d->kek, sizeof(d->kek));
+	rr_free(d->path_block);
+	rr_free(d->paths);
+	rr_free(d->buf);
+	rr_free(d);
+}
+
+static bool lock(rr_delivery_t *d)
+{
+	return rr_mutex_lock(&d->mu) == RR_OK;
+}
+
+static void unlock(rr_delivery_t *d)
+{
+	rr_status_t st = rr_mutex_unlock(&d->mu);
+
+	if (st != RR_OK) {
+		RR_LOG_ERROR("cannot unlock a delivery, status %d", (int) st);
+	}
+}
+
+void rr_delivery_activate(rr_delivery_t *d, uint32_t generation, uint64_t cursor,
+                          uint64_t redeliver_below)
+{
+	if (!lock(d)) {
+		return;
+	}
+
+	d->ctl.active = true;
+	d->ctl.epoch++;
+	d->ctl.generation = generation;
+	d->ctl.start = cursor;
+	d->ctl.hw = redeliver_below;
+	d->ctl.acked = cursor;
+	d->ctl.sent = cursor;
+	unlock(d);
+}
+
+bool rr_delivery_is_active(rr_delivery_t *d)
+{
+	bool active = false;
+
+	if (lock(d)) {
+		active = d->ctl.active;
+		unlock(d);
+	}
+
+	return active;
+}
+
+rr_status_t rr_delivery_ack(rr_delivery_t *d, uint32_t generation, uint64_t seq)
+{
+	rr_status_t st = RR_OK;
+
+	if (!lock(d)) {
+		return RR_ERR_IO;
+	}
+
+	if (!d->ctl.active || generation != d->ctl.generation) {
+		st = RR_ERR_CONFLICT;
+	} else if (seq > d->ctl.sent) {
+		st = RR_ERR_INVALID;
+	} else if (seq > d->ctl.acked) {
+		d->ctl.acked = seq;
+	}
+
+	unlock(d);
+	return st;
+}
+
+uint64_t rr_delivery_sent(rr_delivery_t *d, uint32_t *generation)
+{
+	uint64_t sent = 0;
+
+	*generation = 0;
+
+	if (lock(d)) {
+		*generation = d->ctl.generation;
+		sent = d->ctl.active ? d->ctl.sent : 0;
+		unlock(d);
+	}
+
+	return sent;
+}
+
+static bool reserve(rr_delivery_t *d, size_t need)
+{
+	if (need <= d->cap) {
+		return true;
+	}
+
+	size_t cap = d->cap == 0 ? BUF_MIN_BYTES : d->cap;
+
+	while (cap < need) {
+		cap *= 2u;
+	}
+
+	uint8_t *p = rr_realloc(RR_MEM_DELIVERY, d->buf, cap);
+
+	if (p == NULL) {
+		return false;
+	}
+
+	d->buf = p;
+	d->cap = cap;
+	return true;
+}
+
+/* Start reading after the position. One message before it tells whether the next one starts a txn.
+ */
+static rr_status_t open_reader(rr_delivery_t *d, uint64_t visible)
+{
+	rr_topic_msg_t m;
+	bool got = false;
+	rr_status_t st = rr_topic_reader_open(d->paths, d->part_count, d->encrypted ? d->kek : NULL,
+	                                      d->position > 0 ? d->position : 1u, &d->reader);
+
+	d->has_prev = false;
+
+	if (st != RR_OK || d->position == 0) {
+		return st;
+	}
+
+	st = rr_topic_reader_next(d->reader, visible, &m, &got);
+
+	if (st == RR_OK && got && m.topic_seq == d->position) {
+		d->prev_ts = m.commit_ts_us;
+		d->has_prev = true;
+	}
+
+	return st;
+}
+
+static void start_epoch(rr_delivery_t *d, const delivery_ctl_t *c)
+{
+	rr_topic_reader_close(d->reader);
+	d->reader = NULL;
+	d->position = c->start;
+	d->has_prev = false;
+	d->my_epoch = c->epoch;
+}
+
+static void seal(rr_delivery_t *d, uint8_t type, size_t body_len)
+{
+	rr_net_frame_header_encode(d->buf, type, d->buf + RR_NET_FRAME_HEADER_BYTES,
+	                           (uint32_t) body_len);
+}
+
+/* A read failed. The client gets one ERROR frame and the delivery stops. */
+static bool fail_frame(rr_delivery_t *d, const uint8_t **frame, size_t *len)
+{
+	rr_net_error_t e = {0, RR_NET_ERR_INTERNAL};
+
+	d->dead = true;
+
+	if (!reserve(d, RR_NET_FRAME_HEADER_BYTES + RR_NET_ERROR_BYTES)) {
+		return false;
+	}
+
+	rr_net_error_encode(&e, d->buf + RR_NET_FRAME_HEADER_BYTES);
+	seal(d, RR_NET_FRAME_ERROR, RR_NET_ERROR_BYTES);
+	*frame = d->buf;
+	*len = RR_NET_FRAME_HEADER_BYTES + RR_NET_ERROR_BYTES;
+	return true;
+}
+
+typedef struct entry_ref {
+	size_t off; /* where the head of the last entry starts in the buffer */
+	uint64_t seq;
+	uint64_t ts;
+	uint8_t flags;
+	bool redelivered;
+} entry_ref_t;
+
+static size_t head_bytes(const rr_delivery_t *d)
+{
+	return d->form == RR_NET_SUB_MESSAGE ? RR_NET_MESSAGE_FIXED : RR_NET_BATCH_ENTRY_FIXED;
+}
+
+/* Write the head of an entry. The record follows it. */
+static void put_head(const rr_delivery_t *d, uint32_t generation, const entry_ref_t *e,
+                     uint8_t *out)
+{
+	if (d->form == RR_NET_SUB_MESSAGE) {
+		rr_net_message_t h = {0};
+
+		h.subscription_id = d->subscription_id;
+		h.generation = generation;
+		h.flags = (uint8_t) (e->flags | (e->redelivered ? RR_NET_DELIVER_REDELIVERED : 0u));
+		h.delivery_count = e->redelivered ? 2u : 1u;
+		h.sequence = e->seq;
+		h.commit_time_us = e->ts;
+		rr_net_message_head_encode(&h, out);
+	} else {
+		rr_net_batch_entry_t h = {0};
+
+		h.sequence = e->seq;
+		h.commit_time_us = e->ts;
+		h.flags = e->flags;
+		rr_net_batch_entry_head_encode(&h, out);
+	}
+}
+
+static void fill_record(const rr_topic_msg_t *m, rr_record_t *rec)
+{
+	memset(rec, 0, sizeof(*rec));
+	memcpy(rec->idem_key, m->idem_key, RR_IDEM_KEY_BYTES);
+	rec->schema_id = m->schema_id;
+	rec->hdr_block = m->hdr_block;
+	rec->hdr_block_len = m->hdr_block_len;
+	rec->key = m->key;
+	rec->key_len = m->key_len;
+	rec->value = m->value;
+	rec->value_len = m->value_len;
+}
+
+static rr_status_t put_record(const rr_topic_msg_t *m, uint8_t *out, size_t cap, size_t *len)
+{
+	rr_record_t rec;
+
+	fill_record(m, &rec);
+	return rr_record_encode(&rec, out, cap, len);
+}
+
+static rr_status_t record_size(const rr_topic_msg_t *m, size_t *size)
+{
+	rr_record_t rec;
+
+	fill_record(m, &rec);
+	return rr_record_size(&rec, size);
+}
+
+/* The message after the last entry is known: set the last-of-transaction flag when it differs. */
+static void settle_last(const rr_delivery_t *d, uint32_t generation, entry_ref_t *last,
+                        const rr_topic_msg_t *next, bool got_next)
+{
+	if (!got_next || next->commit_ts_us != last->ts) {
+		last->flags |= RR_NET_DELIVER_TXN_LAST;
+		put_head(d, generation, last, d->buf + last->off);
+	}
+}
+
+static void finish_batch_head(const rr_delivery_t *d, uint32_t generation, size_t count,
+                              const entry_ref_t *first, uint8_t *out)
+{
+	rr_net_batch_t h = {0};
+
+	h.subscription_id = d->subscription_id;
+	h.generation = generation;
+	h.flags = first->redelivered ? RR_NET_DELIVER_REDELIVERED : 0u;
+	h.delivery_count = first->redelivered ? 2u : 1u;
+	h.first_sequence = first->seq;
+	h.count = (uint32_t) count;
+	rr_net_batch_head_encode(&h, out);
+}
+
+static bool build(rr_delivery_t *d, const delivery_ctl_t *c, uint64_t visible,
+                  const uint8_t **frame, size_t *len)
+{
+	size_t room = d->window - (size_t) (d->position - c->acked);
+	size_t max_msgs = d->batch_max_messages < room ? d->batch_max_messages : room;
+	size_t pos =
+	    RR_NET_FRAME_HEADER_BYTES + (d->form == RR_NET_SUB_MESSAGE ? 0 : RR_NET_BATCH_FIXED);
+	size_t head = head_bytes(d);
+	size_t count = 0;
+	entry_ref_t first = {0};
+	entry_ref_t last = {0};
+	bool settled = true;
+
+	while (count < max_msgs) {
+		rr_topic_msg_t cur;
+		bool got = false;
+		size_t rsize = 0;
+
+		if (rr_topic_reader_peek(d->reader, visible, &cur, &got) != RR_OK) {
+			return fail_frame(d, frame, len);
+		}
+
+		if (!settled) {
+			settle_last(d, c->generation, &last, &cur, got);
+			settled = true;
+		}
+
+		if (!got) {
+			break;
+		}
+
+		if (record_size(&cur, &rsize) != RR_OK) {
+			return fail_frame(d, frame, len);
+		}
+
+		/* A message above the byte limit goes alone. */
+		if (count > 0 && pos - RR_NET_FRAME_HEADER_BYTES + head + rsize > d->batch_max_bytes) {
+			break;
+		}
+
+		if (!reserve(d, pos + head + rsize + BUF_MIN_BYTES)) {
+			return false;
+		}
+
+		size_t used = 0;
+		entry_ref_t e = {pos, cur.topic_seq, cur.commit_ts_us,
+		                 !d->has_prev || cur.commit_ts_us != d->prev_ts ? RR_NET_DELIVER_TXN_FIRST
+		                                                                : 0u,
+		                 cur.topic_seq <= c->hw};
+
+		put_head(d, c->generation, &e, d->buf + pos);
+
+		if (put_record(&cur, d->buf + pos + head, d->cap - pos - head, &used) != RR_OK) {
+			return fail_frame(d, frame, len);
+		}
+
+		bool consumed = false;
+
+		if (rr_topic_reader_next(d->reader, visible, &cur, &consumed) != RR_OK || !consumed) {
+			return fail_frame(d, frame, len);
+		}
+
+		first = count == 0 ? e : first;
+		last = e;
+		settled = false;
+		pos += head + used;
+		d->prev_ts = e.ts;
+		d->has_prev = true;
+		count++;
+	}
+
+	if (count == 0) {
+		return false;
+	}
+
+	if (!settled) {
+		rr_topic_msg_t next;
+		bool got_next = false;
+
+		if (rr_topic_reader_peek(d->reader, visible, &next, &got_next) != RR_OK) {
+			return fail_frame(d, frame, len);
+		}
+
+		settle_last(d, c->generation, &last, &next, got_next);
+	}
+
+	if (d->form == RR_NET_SUB_BATCH) {
+		finish_batch_head(d, c->generation, count, &first, d->buf + RR_NET_FRAME_HEADER_BYTES);
+	}
+
+	seal(d, d->form == RR_NET_SUB_MESSAGE ? RR_NET_FRAME_MESSAGE : RR_NET_FRAME_BATCH,
+	     pos - RR_NET_FRAME_HEADER_BYTES);
+	d->position = last.seq;
+
+	if (lock(d)) {
+		if (d->ctl.epoch == d->my_epoch && last.seq > d->ctl.sent) {
+			d->ctl.sent = last.seq;
+		}
+
+		unlock(d);
+	}
+
+	*frame = d->buf;
+	*len = pos;
+	return true;
+}
+
+rr_status_t rr_delivery_find_time(rr_delivery_t *d, uint64_t ts_us, uint64_t *seq)
+{
+	rr_topic_reader_t *r = NULL;
+	uint64_t limit = atomic_load_explicit(d->visible, memory_order_acquire);
+	rr_status_t st =
+	    rr_topic_reader_open(d->paths, d->part_count, d->encrypted ? d->kek : NULL, 1u, &r);
+
+	*seq = 0;
+
+	while (st == RR_OK) {
+		rr_topic_msg_t m;
+		bool got = false;
+
+		st = rr_topic_reader_next(r, limit, &m, &got);
+
+		if (st != RR_OK || !got) {
+			break;
+		}
+
+		if (m.commit_ts_us >= ts_us) {
+			*seq = m.topic_seq;
+			break;
+		}
+	}
+
+	rr_topic_reader_close(r);
+	return st;
+}
+
+bool rr_delivery_next(rr_delivery_t *d, const uint8_t **frame, size_t *len)
+{
+	delivery_ctl_t c;
+
+	if (d->dead || !lock(d)) {
+		return false;
+	}
+
+	c = d->ctl;
+	unlock(d);
+
+	if (!c.active) {
+		return false;
+	}
+
+	if (c.epoch != d->my_epoch) {
+		start_epoch(d, &c);
+	}
+
+	uint64_t visible = atomic_load_explicit(d->visible, memory_order_acquire);
+
+	if (d->position - c.acked >= d->window || d->position + 1u >= visible) {
+		return false;
+	}
+
+	if (d->reader == NULL && open_reader(d, visible) != RR_OK) {
+		RR_LOG_ERROR("cannot open a topic for delivery (subscription = %u)",
+		             (unsigned) d->subscription_id);
+		return fail_frame(d, frame, len);
+	}
+
+	return build(d, &c, visible, frame, len);
+}

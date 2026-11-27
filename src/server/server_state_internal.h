@@ -13,6 +13,7 @@
 #include "net/peers.h"
 #include "platform/cond.h"
 #include "platform/mutex.h"
+#include "server_deliver_internal.h"
 #include "storage/segment.h"
 #include "storage/txlog.h"
 #include "txn/cursor.h"
@@ -32,19 +33,18 @@
 /* Most subscriptions open on one node. A guess until the benchmark. */
 #define RR_SERVER_SUBS_MAX 4096u
 
+/* Unacked messages that a subscription may have in flight. A guess until the benchmark. */
+#define RR_SERVER_WINDOW_MESSAGES 1000u
+
 /* One open subscription of a client connection. The Raft thread owns the list (server_sub.c). */
 typedef struct rr_sub {
 	struct rr_sub *next; /* oldest first: the oldest standby takes over */
 	uint32_t id;
 	uint64_t session_id;
 	uint32_t topic_id;
+	char topic[RR_TOPIC_NAME_MAX];
 	char name[RR_TOPIC_NAME_MAX];
-	uint8_t form; /* RR_NET_SUB_* */
-	uint32_t batch_max_messages;
-	uint32_t batch_max_bytes;
-	bool active;         /* one connection per name delivers: the others wait as standbys */
-	uint32_t generation; /* the cursor generation that this subscription reads and acks in */
-	uint64_t position;   /* the last topic sequence delivered, or the cursor at open */
+	rr_delivery_t *delivery; /* shared with the client thread. One of its references is ours */
 } rr_sub_t;
 
 struct rr_server {
@@ -63,10 +63,11 @@ struct rr_server {
 	/* Cursors (server_cursor.c). The Raft thread owns all of these. */
 	rr_cursor_table_t *cur_local;   /* the latest cursor of the consumers of this node */
 	rr_cursor_table_t *cur_pending; /* leader: cursors received, not yet proposed */
-	uint8_t *cur_buf;               /* RR_NET_AUX_BODY_MAX bytes to build one batch of rows */
-	uint64_t cur_flush_us;          /* monotonic time of the last flush, 0 until the first */
-	uint64_t cursor_index; /* log index of the last CURSOR entry proposed here, 0 for none */
-	int32_t cur_target;    /* the node that the batch being built goes to */
+	rr_cursor_table_t *sub_hw; /* the last sequence sent to each closed subscription of this node */
+	uint8_t *cur_buf;          /* RR_NET_AUX_BODY_MAX bytes to build one batch of rows */
+	uint64_t cur_flush_us;     /* monotonic time of the last flush, 0 until the first */
+	uint64_t cursor_index;     /* log index of the last CURSOR entry proposed here, 0 for none */
+	int32_t cur_target;        /* the node that the batch being built goes to */
 	rr_flusher_t *flusher;
 	rr_consensus_t *consensus;
 	rr_net_peers_t *net; /* NULL for a single voting node. Started after consensus */
@@ -84,7 +85,10 @@ struct rr_server {
 	size_t cl_queued;
 	struct client_req *cl_pending;
 
-	rr_sub_t *subs; /* open subscriptions. Raft thread */
+	rr_sub_t *subs; /* open subscriptions. The Raft thread changes the list under sub_mu */
+	rr_mutex_t
+	    sub_mu; /* a client thread looks a subscription up while the Raft thread changes it */
+	bool sub_mu_ready;
 	size_t sub_count;
 	uint32_t sub_next_id;
 
@@ -195,6 +199,12 @@ void rr_server_prepared_setup(struct rr_server *srv);
  */
 uint64_t rr_server_prepared_floor(const struct rr_server *srv);
 
+/* Set up the lock of the subscription list. Call before the network starts. */
+rr_status_t rr_srvsub_init(struct rr_server *srv);
+
+/* Free it. Call after the network has stopped. Safe after a failed init. */
+void rr_srvsub_destroy(struct rr_server *srv);
+
 /* Make the cursor tables and the buffer. Call before the network starts. */
 rr_status_t rr_srvcur_init(struct rr_server *srv);
 
@@ -207,9 +217,25 @@ void rr_srvcur_destroy(struct rr_server *srv);
  */
 void rr_srvcur_tick(struct rr_server *srv);
 
+/*
+ * Raft thread: ask for a SET entry that moves a cursor (a SEEK). The leader proposes it. Another
+ * node sends it to the leader, which proposes it when the generation still fits: no reply comes
+ * back, the caller watches its applied cursor table. RR_ERR_DENIED when no leader is known,
+ * RR_ERR_NOMEM when a queue is full.
+ */
+rr_status_t rr_srvcur_seek(struct rr_server *srv, uint32_t topic_id, const char *name,
+                           uint32_t expected, uint64_t value);
+
 /* The handler for auxiliary node frames: a CURSOR_UPDATE goes to the pending table of a leader. */
 rr_status_t rr_srvcur_on_frame(void *ctx, int32_t from, uint8_t type, const uint8_t *body,
                                size_t len);
+
+/*
+ * The path of the segment file of one partition of a topic. RR_ERR_INVALID when it does not fit in
+ * cap bytes.
+ */
+rr_status_t rr_server_segment_path(const struct rr_server *srv, const char *topic, uint32_t part,
+                                   char *out, size_t cap);
 
 /* Wake the Raft loop. Safe from any thread. */
 void rr_server_wake(struct rr_server *srv);

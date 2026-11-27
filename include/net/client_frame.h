@@ -366,6 +366,10 @@ rr_status_t rr_net_batch_next(rr_net_batch_iter_t *it, rr_net_batch_entry_t *e);
 /* RR_ERR_CORRUPT unless every entry was read and no bytes remain. */
 rr_status_t rr_net_batch_finish(const rr_net_batch_iter_t *it);
 
+/* PING and PONG carry a token. out has RR_NET_PING_BYTES. RR_ERR_CORRUPT for any other length. */
+void rr_net_ping_encode(uint64_t token, uint8_t *out);
+rr_status_t rr_net_ping_decode(const uint8_t *body, size_t len, uint64_t *token);
+
 /* out has RR_NET_FRAME_HEADER_BYTES + len bytes. Returns the frame length. */
 size_t rr_net_client_frame_build(uint8_t *out, uint8_t type, const uint8_t *body, size_t len);
 
