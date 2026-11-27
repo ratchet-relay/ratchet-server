@@ -106,6 +106,9 @@ typedef struct rr_meta {
 	/* Sorted by topic id, then name. Empty for a node with no cursor (version 6). */
 	rr_meta_cursor_t *cursors;
 	size_t cursor_count;
+	/* Cursors acked at this node and not yet replicated, same order (version 7). Local state. */
+	rr_meta_cursor_t *local_cursors;
+	size_t local_cursor_count;
 } rr_meta_t;
 
 /* A new state: term, vote and checkpoint zero, no topics. */
@@ -146,6 +149,9 @@ rr_status_t rr_meta_set_decided(rr_meta_t *m, const rr_meta_decided_t *rows, siz
  * rows that are not in ascending order of topic id and name, a topic id of 0 or a bad name.
  */
 rr_status_t rr_meta_set_cursors(rr_meta_t *m, const rr_meta_cursor_t *rows, size_t count);
+
+/* Replace the local cursors. The same rules as rr_meta_set_cursors. */
+rr_status_t rr_meta_set_local_cursors(rr_meta_t *m, const rr_meta_cursor_t *rows, size_t count);
 
 /* Fills *out and returns true when the topic has a saved config. */
 bool rr_meta_topic_def(const rr_meta_topic_t *t, rr_topic_def_t *out);

@@ -17,6 +17,9 @@
 /* Most client connections that max_connections allows. One thread serves each. */
 #define RR_CONNECTIONS_MAX 4096u
 
+/* Most messages that batch_max_messages allows. The server checks it equals the protocol limit. */
+#define RR_CONFIG_BATCH_MESSAGES_MAX 4096u
+
 typedef enum rr_fsync_policy {
 	RR_FSYNC_EVERY_COMMIT = 0,
 	RR_FSYNC_GROUP = 1,
@@ -89,6 +92,11 @@ typedef struct rr_global_config {
 	uint32_t prepared_txn_max_count;   /* 1 to 1000000 */
 	uint64_t prepared_txn_max_bytes;   /* txn_max_bytes to 1 TB: payload bytes of prepared ones */
 	uint64_t ack_flush_interval_ms;    /* 10 ms to 1 min: how often cursor acks go to the leader */
+	uint32_t window_messages;    /* 1 to 1000000: unacked messages in flight per subscription */
+	uint32_t batch_messages;     /* 1 to batch_max_messages: default messages in a BATCH */
+	uint32_t batch_max_messages; /* 1 to RR_CONFIG_BATCH_MESSAGES_MAX */
+	uint32_t batch_bytes;        /* 4 KB to batch_max_bytes: default bytes in a BATCH */
+	uint32_t batch_max_bytes;    /* 4 KB to 8 MB, the hard message maximum */
 	uint32_t group_commit_max_delay_us;
 	uint32_t flusher_idle_poll_ms;   /* 1 to 60000 */
 	uint32_t flusher_queue_entries;  /* 64 to 1048576 */

@@ -50,6 +50,7 @@ typedef struct apply_decided {
 } apply_decided_t;
 
 struct rr_apply {
+	uint64_t visible_epoch; /* counts the publishes of a visible sequence. Apply thread only */
 	uint64_t applied_index;
 	uint64_t last_commit_ts_us;
 	bool broken;

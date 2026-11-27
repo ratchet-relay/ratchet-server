@@ -169,8 +169,8 @@ static uint8_t *read_body(const client_t *k, const uint8_t *hdr, uint32_t len)
 	return body;
 }
 
-/* How often a connection with feeds looks at them when nothing else happens. */
-#define FEED_POLL_MS 20u
+/* How often a connection with feeds looks at them when no wake-up comes. A backstop only. */
+#define FEED_POLL_MS 100u
 
 /* The state of one connection that the loop keeps between steps. */
 typedef struct conn_state {
@@ -184,7 +184,33 @@ typedef struct conn_state {
 	void *feeds[RR_NET_CLIENT_FEEDS_MAX];
 	size_t feed_count;
 	size_t feed_next; /* where the next round of polling starts */
+	rr_wakeup_t wake; /* registered with the clients while wake_on is set */
+	bool wake_on;
 } conn_state_t;
+
+/* Register a wake-up when the first feed opens. Without one the loop polls the feeds. */
+static void wake_enable(const client_t *k, conn_state_t *st)
+{
+	if (st->wake_on || rr_wakeup_create(&st->wake) != RR_OK) {
+		return;
+	}
+
+	if (rr_net_clients_wake_add(k->cl, &st->wake) != RR_OK) {
+		rr_wakeup_destroy(&st->wake);
+		return;
+	}
+
+	st->wake_on = true;
+}
+
+static void wake_disable(const client_t *k, conn_state_t *st)
+{
+	if (st->wake_on) {
+		rr_net_clients_wake_remove(k->cl, &st->wake);
+		rr_wakeup_destroy(&st->wake);
+		st->wake_on = false;
+	}
+}
 
 /* A PING gets a PONG with its token and counts as a request. A PONG only counts as a sign of life.
  */
@@ -243,6 +269,7 @@ static bool serve_request(const client_t *k, const rr_net_client_slot_t *s, conn
 	if (reply.feed != NULL) {
 		if (st->feed_count < RR_NET_CLIENT_FEEDS_MAX && k->cl->hooks.feed_release != NULL) {
 			st->feeds[st->feed_count++] = reply.feed;
+			wake_enable(k, st);
 		} else if (k->cl->hooks.feed_release != NULL) {
 			k->cl->hooks.feed_release(k->cl->hooks.ctx, reply.feed);
 		}
@@ -380,13 +407,18 @@ static void serve_loop(const client_t *k, const rr_net_client_slot_t *s)
 			break;
 		}
 
-		if (rr_socket_wait(&k->c->sock, NULL, true, false,
+		if (rr_socket_wait(&k->c->sock, st.wake_on ? &st.wake : NULL, true, false,
 		                   st.feed_count > 0 ? FEED_POLL_MS : POLL_MS, &res) != RR_OK ||
 		    (res.hangup && !res.readable)) {
 			break;
 		}
+
+		if (res.woken) {
+			rr_wakeup_drain(&st.wake);
+		}
 	}
 
+	wake_disable(k, &st);
 	release_feeds(k, &st);
 }
 

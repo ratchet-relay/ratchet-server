@@ -97,6 +97,8 @@ static void clean_nodes(void)
 		rm_tree(path);
 		snprintf(path, sizeof(path), ROOT "/n%d/topics/pt", i);
 		rm_tree(path);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/events", i);
+		rm_tree(path);
 		snprintf(path, sizeof(path), ROOT "/n%d/topics", i);
 		rm_tree(path);
 		snprintf(path, sizeof(path), ROOT "/n%d/txlog/1", i);
@@ -137,6 +139,9 @@ static uint32_t limit_timeout_ms;
 static uint32_t limit_keepalive_ms;
 static uint32_t limit_prepared;
 static uint64_t limit_prepared_age_ms;
+static uint32_t limit_window;      /* [consume] window_messages */
+static uint32_t limit_batch;       /* [consume] batch_messages and batch_max_messages */
+static uint32_t limit_batch_bytes; /* [consume] batch_bytes and batch_max_bytes */
 
 /* nodes is 1 for a single node, or NODES for a group. */
 static void make_config(int i, int nodes, const char *admin)
@@ -193,6 +198,20 @@ static void make_config(int i, int nodes, const char *admin)
 	}
 
 	g->prepared_txn_max_age_ms = limit_prepared_age_ms;
+
+	if (limit_window != 0) {
+		g->window_messages = limit_window;
+	}
+
+	if (limit_batch != 0) {
+		g->batch_messages = limit_batch;
+		g->batch_max_messages = limit_batch;
+	}
+
+	if (limit_batch_bytes != 0) {
+		g->batch_bytes = limit_batch_bytes;
+		g->batch_max_bytes = limit_batch_bytes;
+	}
 }
 
 static void *run_main(void *arg)
@@ -1453,6 +1472,99 @@ static int test_keepalive(void)
 	return 0;
 }
 
+/* The settings of a subscription: a full window pauses delivery, and the batch limits cap a BATCH.
+ */
+static int test_window_and_batch(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	rrt_client_t c1;
+	rrt_client_t c2;
+	rrt_client_t c3;
+	reply_t r;
+	delivered_t d;
+	rr_net_subscribe_ok_t ok;
+	uint32_t id = 0;
+	uint32_t sub = 0;
+
+	clean_nodes();
+	limit_window = 3;
+	limit_batch = 2;
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "events", 2, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_ok(&r, 1, &id));
+	CHECK(acl_change(&admin, RR_NET_FRAME_ACL_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME,
+	                 USER, "events*", &r) == 0);
+	CHECK(is_acl_ok(&r, 2, 1));
+
+	for (uint8_t i = 1; i <= 5; i++) {
+		CHECK(publish(&user, 10u + i, RR_NET_PUBLISH_ALONE, "events", i, 10, &r) == 0);
+		CHECK(is_publish_ok(&r, 10u + i, 1, RR_NET_MSG_OK, 0));
+	}
+
+	/* The window holds three messages. Nothing else comes until an ack: a PONG shows it. */
+	CHECK(connect_as(&c1, ports[0], "user") == 0);
+	CHECK(subscribe_ok(&c1, 30, RR_NET_SUB_MESSAGE, "app", &ok) == 0);
+	sub = ok.subscription_id;
+
+	for (uint32_t i = 1; i <= 3; i++) {
+		CHECK(recv_delivered(&c1, &d) == 0 && d.seq[0] == i);
+	}
+
+	CHECK(send_token(&c1, RR_NET_FRAME_PING, 1) == 0);
+	CHECK(wait_pong(&c1, 1) == 0);
+	sleep_ms(200);
+	CHECK(send_token(&c1, RR_NET_FRAME_PING, 2) == 0);
+	CHECK(wait_pong(&c1, 2) == 0);
+
+	/* An ack opens the window. The ack wakes the connection, so the next frames come at once. */
+	CHECK(send_ack(&c1, sub, 0, 3) == 0);
+	CHECK(recv_delivered(&c1, &d) == 0 && d.seq[0] == 4);
+	CHECK(recv_delivered(&c1, &d) == 0 && d.seq[0] == 5);
+
+	/* A BATCH has the default of batch_messages, and a larger ask is cut to batch_max_messages. */
+	CHECK(connect_as(&c2, ports[0], "user") == 0);
+	CHECK(subscribe_ok(&c2, 31, RR_NET_SUB_BATCH, "batched", &ok) == 0);
+	CHECK(ok.batch_max_messages == 2);
+	CHECK(recv_delivered(&c2, &d) == 0 && d.count == 2 && d.seq[0] == 1 && d.seq[1] == 2);
+	CHECK(recv_delivered(&c2, &d) == 0 && d.count == 1 && d.seq[0] == 3);
+
+	CHECK(connect_as(&c3, ports[0], "user") == 0);
+	CHECK(subscribe(&c3, 32, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 100, "greedy", "events", &r) ==
+	      0);
+	CHECK(r.type == RR_NET_FRAME_SUBSCRIBE_OK);
+	CHECK(rr_net_subscribe_ok_decode(r.body, r.len, &ok) == RR_OK && ok.batch_max_messages == 2);
+	CHECK(recv_delivered(&c3, &d) == 0 && d.count == 2);
+
+	/* A consumer at the tail is woken when a message is applied: it does not wait for a poll. */
+	for (uint32_t i = 0; i < 12; i++) {
+		uint64_t t0 = 0;
+		uint64_t t1 = 0;
+		uint32_t seq = 6u + i;
+
+		CHECK(publish(&user, 100u + i, RR_NET_PUBLISH_ALONE, "events", (uint8_t) (40u + i), 10,
+		              &r) == 0);
+		CHECK(is_publish_ok(&r, 100u + i, 1, RR_NET_MSG_OK, 0));
+		CHECK(rr_clock_monotonic_us(&t0) == RR_OK);
+		CHECK(recv_delivered(&c1, &d) == 0 && d.seq[0] == seq);
+		CHECK(rr_clock_monotonic_us(&t1) == RR_OK);
+		CHECK(t1 - t0 < 60000u);
+		CHECK(send_ack(&c1, sub, 0, seq) == 0);
+	}
+
+	limit_window = 0;
+	limit_batch = 0;
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	rrt_client_close(&c1);
+	rrt_client_close(&c2);
+	rrt_client_close(&c3);
+	stop_nodes(1);
+	return 0;
+}
+
 static int test_seek(void)
 {
 	rrt_client_t admin;
@@ -1634,6 +1746,141 @@ static int test_seek_follower(void)
 	return 0;
 }
 
+/* Read delivery frames until the last sequence of a frame reaches want. */
+static int read_until(rrt_client_t *c, uint64_t from, uint64_t want, int *flagged)
+{
+	delivered_t d;
+	uint64_t last = from - 1u;
+
+	*flagged = 0;
+
+	while (last < want) {
+		CHECK(recv_delivered(c, &d) == 0 && d.count >= 1 && d.seq[0] == last + 1u);
+		*flagged |= d.redelivered;
+		last = d.seq[d.count - 1u];
+	}
+
+	return 0;
+}
+
+/*
+ * A consumer moves between nodes. The acks of the first node reach the other nodes through the
+ * leader. A consumer that starts on another node begins after the replicated cursor, and the node
+ * does not flag what the first node sent. When it returns to a node that sent the messages before,
+ * those are flagged.
+ */
+static int test_consumer_moves(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	rrt_client_t a;
+	rrt_client_t b;
+	reply_t r;
+	rr_net_subscribe_ok_t ok;
+	uint16_t leader_port = 0;
+	uint16_t ports_f[2] = {0, 0};
+	uint32_t id = 0;
+	uint64_t now = 0;
+	uint64_t end = 0;
+	int found = 0;
+	int flagged = 0;
+	size_t nf = 0;
+
+	clean_nodes();
+	CHECK(start_nodes(NODES, ADMIN) == 0);
+	rr_clock_monotonic_us(&now);
+	end = now / 1000 + 30000;
+
+	while (!found && now / 1000 < end) {
+		for (int i = 0; i < NODES; i++) {
+			uint16_t to = 0;
+
+			if (try_create(ports[i], "events", 100u + (uint32_t) i, &to, &id) == OUT_OK) {
+				leader_port = ports[i];
+				found = 1;
+			}
+		}
+
+		sleep_ms(50);
+		rr_clock_monotonic_us(&now);
+	}
+
+	CHECK(found);
+
+	for (int i = 0; i < NODES; i++) {
+		if (ports[i] != leader_port) {
+			ports_f[nf++] = ports[i];
+		}
+	}
+
+	CHECK(connect_as(&admin, leader_port, "admin") == 0);
+	CHECK(connect_as(&user, leader_port, "user") == 0);
+	CHECK(acl_change(&admin, RR_NET_FRAME_ACL_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME,
+	                 USER, "events*", &r) == 0);
+	CHECK(is_acl_ok(&r, 2, 1));
+
+	for (uint8_t i = 1; i <= 6; i++) {
+		CHECK(publish(&user, 10u + i, RR_NET_PUBLISH_ALONE, "events", i, 10, &r) == 0);
+		CHECK(is_publish_ok(&r, 10u + i, 1, RR_NET_MSG_OK, 0));
+	}
+
+	/* The first follower learns the topic and the rule from its log: ask until it knows them. */
+	CHECK(connect_as(&a, ports_f[0], "user") == 0);
+
+	for (int i = 0; i < 100; i++) {
+		CHECK(subscribe(&a, 20, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 0, "app", "events", &r) ==
+		      0);
+
+		if (r.type == RR_NET_FRAME_SUBSCRIBE_OK) {
+			break;
+		}
+
+		sleep_ms(50);
+	}
+
+	CHECK(r.type == RR_NET_FRAME_SUBSCRIBE_OK);
+	CHECK(rr_net_subscribe_ok_decode(r.body, r.len, &ok) == RR_OK);
+	CHECK(read_until(&a, 1, 6, &flagged) == 0 && !flagged);
+
+	/* It acks four of the six, and the ack travels through the leader to the other follower. */
+	CHECK(send_ack(&a, ok.subscription_id, ok.generation, 4) == 0);
+	sleep_ms(1500);
+
+	/* The other follower resumes after 4 and does not flag 5 and 6: it never sent them. */
+	CHECK(connect_as(&b, ports_f[1], "user") == 0);
+
+	for (int i = 0; i < 100; i++) {
+		CHECK(subscribe(&b, 21, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 0, "app", "events", &r) ==
+		      0);
+
+		if (r.type == RR_NET_FRAME_SUBSCRIBE_OK) {
+			break;
+		}
+
+		sleep_ms(50);
+	}
+
+	CHECK(r.type == RR_NET_FRAME_SUBSCRIBE_OK);
+	CHECK(rr_net_subscribe_ok_decode(r.body, r.len, &ok) == RR_OK);
+	CHECK(ok.cursor == 4);
+	CHECK(read_until(&b, 5, 6, &flagged) == 0 && !flagged);
+
+	/* It acks 5 and leaves. On return the node flags 6, which it sent before. */
+	CHECK(send_ack(&b, ok.subscription_id, ok.generation, 5) == 0);
+	rrt_client_close(&b);
+	CHECK(connect_as(&b, ports_f[1], "user") == 0);
+	CHECK(subscribe_ok(&b, 22, RR_NET_SUB_BATCH, "app", &ok) == 0);
+	CHECK(ok.cursor == 5);
+	CHECK(read_until(&b, 6, 6, &flagged) == 0 && flagged);
+
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	rrt_client_close(&a);
+	rrt_client_close(&b);
+	stop_nodes(NODES);
+	return 0;
+}
+
 int main(void)
 {
 	rrt_ca_t ca;
@@ -1673,6 +1920,14 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_keepalive();
+	}
+
+	if (rc == 0) {
+		rc = test_window_and_batch();
+	}
+
+	if (rc == 0) {
+		rc = test_consumer_moves();
 	}
 
 	if (rc == 0) {

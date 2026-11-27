@@ -31,6 +31,11 @@ void rr_config_defaults(rr_config_t *cfg)
 	g->prepared_txn_max_age_ms = 0;
 	g->decided_txn_retention_ms = 30ull * 86400ull * 1000ull;
 	g->ack_flush_interval_ms = 200;
+	g->window_messages = 1000;
+	g->batch_messages = 100;
+	g->batch_max_messages = RR_CONFIG_BATCH_MESSAGES_MAX;
+	g->batch_bytes = 1u << 20;
+	g->batch_max_bytes = 8u << 20;
 	g->prepared_txn_max_count = 10000;
 	g->prepared_txn_max_bytes = 1ull << 30;
 	g->group_commit_max_delay_us = 200;

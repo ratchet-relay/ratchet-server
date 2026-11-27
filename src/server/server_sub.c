@@ -8,9 +8,21 @@
 #include "server/server.h"
 #include "server_client_internal.h"
 
-/* Defaults of the batch limits until they become settings. Guesses until the benchmark. */
-#define SUB_BATCH_DEFAULT_MESSAGES 100u
-#define SUB_BATCH_DEFAULT_BYTES (1u << 20)
+_Static_assert(RR_CONFIG_BATCH_MESSAGES_MAX == RR_NET_BATCH_COUNT_MAX,
+               "batch_max_messages must match the protocol limit");
+
+void rr_srvsub_wake(struct rr_server *srv)
+{
+	uint64_t epoch = rr_apply_visible_epoch(srv->replay.apply);
+
+	if (!srv->feed_wake && epoch == srv->feed_epoch) {
+		return;
+	}
+
+	srv->feed_epoch = epoch;
+	srv->feed_wake = false;
+	rr_net_peers_wake_clients(srv->net);
+}
 
 static uint32_t clamp(uint32_t asked, uint32_t def, uint32_t max)
 {
@@ -94,11 +106,12 @@ static uint64_t sent_before(const struct rr_server *srv, uint32_t topic_id, cons
 }
 
 /* Start delivery from the cursor that this node holds. Messages sent before are flagged. */
-static void activate(const struct rr_server *srv, const rr_sub_t *s)
+static void activate(struct rr_server *srv, const rr_sub_t *s)
 {
 	uint32_t gen = 0;
 	uint64_t cursor = 0;
 
+	srv->feed_wake = true;
 	rr_server_cursor_get(srv, s->topic_id, s->name, 0, &gen, &cursor);
 	rr_delivery_activate(s->delivery, gen, cursor, sent_before(srv, s->topic_id, s->name, gen));
 }
@@ -232,7 +245,7 @@ static rr_status_t make_delivery(struct rr_server *srv, uint32_t topic_id, const
 	cfg.form = form;
 	cfg.batch_max_messages = max_msgs;
 	cfg.batch_max_bytes = max_bytes;
-	cfg.window_messages = RR_SERVER_WINDOW_MESSAGES;
+	cfg.window_messages = srv->cfg.global.window_messages;
 	cfg.part_count = def.partition_count;
 	cfg.paths = paths;
 	cfg.kek = def.encrypted ? srv->kek : NULL;
@@ -304,12 +317,11 @@ void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	uint32_t max_msgs =
-	    m.form == RR_NET_SUB_MESSAGE
-	        ? 1u
-	        : clamp(m.batch_max_messages, SUB_BATCH_DEFAULT_MESSAGES, RR_NET_BATCH_COUNT_MAX);
-	uint32_t max_bytes =
-	    clamp(m.batch_max_bytes, SUB_BATCH_DEFAULT_BYTES, RR_MESSAGE_HARD_MAX_BYTES);
+	const rr_global_config_t *g = &srv->cfg.global;
+	uint32_t max_msgs = m.form == RR_NET_SUB_MESSAGE
+	                        ? 1u
+	                        : clamp(m.batch_max_messages, g->batch_messages, g->batch_max_messages);
+	uint32_t max_bytes = clamp(m.batch_max_bytes, g->batch_bytes, g->batch_max_bytes);
 	rr_sub_t *s = RR_NEW(RR_MEM_DELIVERY, rr_sub_t);
 
 	if (s == NULL) {
@@ -386,6 +398,7 @@ void rr_srvsub_ack(struct rr_server *srv, client_req_t *req)
 				RR_LOG_WARN(
 				    "an ack was dropped: no ACL rule gives the client consume on the topic");
 			} else if (rr_delivery_ack(s->delivery, m.generation, m.sequence) == RR_OK) {
+				srv->feed_wake = true;
 				rr_status_t st =
 				    rr_server_cursor_ack(srv, s->topic_id, s->name, m.generation, m.sequence);
 
@@ -531,6 +544,7 @@ bool rr_srvsub_seek_answer(struct rr_server *srv, client_req_t *req)
 
 	/* What was sent before the SEEK and lies after the new cursor is sent again: flag it. */
 	rr_delivery_activate(s->delivery, gen, row->value, sent);
+	srv->feed_wake = true;
 
 	rr_net_seek_ok_t ok = {req->request_id, gen, row->value};
 

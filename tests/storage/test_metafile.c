@@ -447,11 +447,74 @@ static int test_prepared(void)
 	return 0;
 }
 
+static int test_local_cursors(void)
+{
+	rr_meta_t m;
+	rr_meta_t in;
+	rr_meta_cursor_t rep[1];
+	rr_meta_cursor_t loc[2];
+	uint8_t buf[2048];
+	size_t len = 0;
+
+	clean();
+	CHECK(rr_dir_create(DIR) == RR_OK);
+	rr_meta_init(&m, GROUP);
+	CHECK(fill(&m) == 0);
+
+	memset(rep, 0, sizeof(rep));
+	memset(loc, 0, sizeof(loc));
+	rep[0] = (rr_meta_cursor_t) {.topic_id = 1, .generation = 2, .value = 30};
+	snprintf(rep[0].name, sizeof(rep[0].name), "a");
+	loc[0] = (rr_meta_cursor_t) {.topic_id = 1, .generation = 2, .value = 35};
+	snprintf(loc[0].name, sizeof(loc[0].name), "a");
+	loc[1] = (rr_meta_cursor_t) {.topic_id = 2, .generation = 0, .value = 9};
+	snprintf(loc[1].name, sizeof(loc[1].name), "b");
+	CHECK(rr_meta_set_cursors(&m, rep, 1) == RR_OK);
+	CHECK(rr_meta_set_local_cursors(&m, loc, 2) == RR_OK);
+	CHECK(rr_meta_save(DIR, &m) == RR_OK);
+
+	/* Both tables come back and stay apart. */
+	CHECK(rr_meta_load(DIR, GROUP, &in) == RR_OK);
+	CHECK(in.cursor_count == 1 && in.cursors[0].value == 30);
+	CHECK(in.local_cursor_count == 2 && in.local_cursors[0].value == 35 &&
+	      in.local_cursors[0].generation == 2 && strcmp(in.local_cursors[1].name, "b") == 0 &&
+	      in.local_cursors[1].topic_id == 2 && in.local_cursors[1].value == 9);
+	rr_meta_free(&in);
+
+	/* A cut file fails the load. */
+	CHECK(read_all(FILE_PATH, buf, sizeof(buf), &len) == 0);
+
+	for (size_t cut = 0; cut < len; cut += 5) {
+		CHECK(write_all(FILE_PATH, buf, cut) == 0);
+		CHECK(rr_meta_load(DIR, GROUP, &in) == RR_ERR_CORRUPT);
+	}
+
+	/* Rows out of order, a zero topic id or too many rows are refused. */
+	CHECK(rr_meta_set_local_cursors(&m, loc, 2) == RR_OK);
+	loc[1].topic_id = 1;
+	snprintf(loc[1].name, sizeof(loc[1].name), "0");
+	CHECK(rr_meta_set_local_cursors(&m, loc, 2) == RR_ERR_INVALID);
+	loc[1].topic_id = 0;
+	CHECK(rr_meta_set_local_cursors(&m, loc, 2) == RR_ERR_INVALID);
+	CHECK(rr_meta_set_local_cursors(&m, NULL, 1) == RR_ERR_INVALID);
+	CHECK(m.local_cursor_count == 2);
+
+	/* No local cursors saves and loads as empty. */
+	CHECK(rr_meta_set_local_cursors(&m, NULL, 0) == RR_OK);
+	CHECK(rr_meta_save(DIR, &m) == RR_OK);
+	CHECK(rr_meta_load(DIR, GROUP, &in) == RR_OK && in.local_cursor_count == 0 &&
+	      in.cursor_count == 1);
+	rr_meta_free(&in);
+	rr_meta_free(&m);
+	clean();
+	return 0;
+}
+
 int main(void)
 {
 	if (test_roundtrip() != 0 || test_invalid() != 0 || test_stale_tmp() != 0 ||
 	    test_damage() != 0 || test_old_versions() != 0 || test_topic_def() != 0 ||
-	    test_member_limits() != 0 || test_prepared() != 0) {
+	    test_member_limits() != 0 || test_prepared() != 0 || test_local_cursors() != 0) {
 		clean();
 		return 1;
 	}

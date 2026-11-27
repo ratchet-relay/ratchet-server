@@ -218,9 +218,12 @@ static rr_status_t decode_prepared(const uint8_t *buf, size_t body, size_t pos, 
 	return st == RR_ERR_INVALID ? RR_ERR_CORRUPT : st;
 }
 
-/* Version 6: the cursor table after the decided table. *end is where it stops. */
+/*
+ * Version 6: the cursor table after the decided table. Version 7: the local cursors after it, in
+ * the same layout (local). *end is where the rows stop.
+ */
 static rr_status_t decode_cursors(const uint8_t *buf, size_t body, size_t pos, rr_meta_t *out,
-                                  size_t *end)
+                                  bool local, size_t *end)
 {
 	if (body - pos < 4u) {
 		return RR_ERR_CORRUPT;
@@ -269,7 +272,8 @@ static rr_status_t decode_cursors(const uint8_t *buf, size_t body, size_t pos, r
 	}
 
 	if (st == RR_OK) {
-		st = rr_meta_set_cursors(out, rows, count);
+		st = local ? rr_meta_set_local_cursors(out, rows, count)
+		           : rr_meta_set_cursors(out, rows, count);
 	}
 
 	rr_free(rows);
@@ -407,7 +411,11 @@ static rr_status_t decode(const uint8_t *buf, size_t size, uint32_t group_id, rr
 	}
 
 	if (st == RR_OK && version >= 6u) {
-		st = decode_cursors(buf, body, pos, out, &pos);
+		st = decode_cursors(buf, body, pos, out, false, &pos);
+	}
+
+	if (st == RR_OK && version >= 7u) {
+		st = decode_cursors(buf, body, pos, out, true, &pos);
 	}
 
 	if (st == RR_OK && pos != body) {
