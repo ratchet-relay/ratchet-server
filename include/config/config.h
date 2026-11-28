@@ -92,6 +92,7 @@ typedef struct rr_global_config {
 	uint32_t prepared_txn_max_count;   /* 1 to 1000000 */
 	uint64_t prepared_txn_max_bytes;   /* txn_max_bytes to 1 TB: payload bytes of prepared ones */
 	uint64_t ack_flush_interval_ms;    /* 10 ms to 1 min: how often cursor acks go to the leader */
+	uint64_t owner_timeout_ms;         /* 1 s to 1 h: silence before a lease owner is replaced */
 	uint32_t window_messages;    /* 1 to 1000000: unacked messages in flight per subscription */
 	uint32_t batch_messages;     /* 1 to batch_max_messages: default messages in a BATCH */
 	uint32_t batch_max_messages; /* 1 to RR_CONFIG_BATCH_MESSAGES_MAX */

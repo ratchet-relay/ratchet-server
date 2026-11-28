@@ -65,6 +65,7 @@ static const rr_config_key_t keys[] = {
     G("transactions", "prepared_txn_max_count", RR_CFG_U32, prepared_txn_max_count),
     G("transactions", "prepared_txn_max_bytes", RR_CFG_SIZE, prepared_txn_max_bytes),
     G("consume", "ack_flush_interval", RR_CFG_DURATION_MS, ack_flush_interval_ms),
+    G("consume", "owner_timeout", RR_CFG_DURATION_MS, owner_timeout_ms),
     G("consume", "window_messages", RR_CFG_U32, window_messages),
     G("consume", "batch_messages", RR_CFG_U32, batch_messages),
     G("consume", "batch_max_messages", RR_CFG_U32, batch_max_messages),

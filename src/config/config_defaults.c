@@ -31,6 +31,7 @@ void rr_config_defaults(rr_config_t *cfg)
 	g->prepared_txn_max_age_ms = 0;
 	g->decided_txn_retention_ms = 30ull * 86400ull * 1000ull;
 	g->ack_flush_interval_ms = 200;
+	g->owner_timeout_ms = 5000;
 	g->window_messages = 1000;
 	g->batch_messages = 100;
 	g->batch_max_messages = RR_CONFIG_BATCH_MESSAGES_MAX;

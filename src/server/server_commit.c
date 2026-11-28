@@ -219,6 +219,7 @@ rr_status_t rr_server_tick(rr_server_t *srv)
 
 	if (st == RR_OK) {
 		rr_server_clients_pump(srv);
+		rr_srvlease_fence_check(srv);
 		rr_srvsub_reconcile(srv);
 		rr_srvsub_wake(srv);
 		rr_srvcur_tick(srv);

@@ -25,15 +25,16 @@
 /* The most releases that wait to be sent. */
 #define LEASE_RELEASE_MAX 4096u
 
-/* The leader waits this many refresh intervals after it was elected before it moves a lease. */
-#define LEASE_GRACE_INTERVALS 3u
-
 rr_status_t rr_srvlease_init(struct rr_server *srv)
 {
 	rr_status_t st = rr_standby_create(&srv->lease_local);
 
 	if (st == RR_OK) {
 		st = rr_standby_create(&srv->lease_registry);
+	}
+
+	if (st == RR_OK) {
+		st = rr_standby_create(&srv->lease_released);
 	}
 
 	if (st == RR_OK) {
@@ -48,10 +49,12 @@ void rr_srvlease_destroy(struct rr_server *srv)
 {
 	rr_standby_destroy(srv->lease_local);
 	rr_standby_destroy(srv->lease_registry);
+	rr_standby_destroy(srv->lease_released);
 	rr_free(srv->lease_buf);
 	rr_free(srv->lease_rel);
 	srv->lease_local = NULL;
 	srv->lease_registry = NULL;
+	srv->lease_released = NULL;
 	srv->lease_buf = NULL;
 	srv->lease_rel = NULL;
 	srv->lease_rel_count = 0;
@@ -95,6 +98,11 @@ int rr_server_lease_owner(const rr_server_t *srv, uint32_t topic_id, const char 
 size_t rr_server_lease_standbys(const rr_server_t *srv)
 {
 	return rr_standby_count(srv->lease_registry);
+}
+
+int rr_server_lease_fenced(const rr_server_t *srv)
+{
+	return srv->lease_fenced ? 1 : 0;
 }
 
 /* Builds the frames of one type from this node to the leader, one frame for many rows. */
@@ -165,6 +173,15 @@ static void b_add(builder_t *b, uint32_t topic_id, const char *name, uint64_t se
 	}
 }
 
+/* The owner left on its own: its cursor reached the leader first, so the hand-off needs no fence. */
+static void note_released(struct rr_server *srv, uint32_t topic_id, const char *name, uint32_t node,
+                          uint64_t session)
+{
+	rr_status_t st = rr_standby_add(srv->lease_released, topic_id, name, node, session);
+
+	RR_UNUSED(st);
+}
+
 rr_status_t rr_server_lease_request(rr_server_t *srv, uint32_t topic_id, const char *name,
                                     uint64_t session)
 {
@@ -219,6 +236,7 @@ rr_status_t rr_server_lease_release(rr_server_t *srv, uint32_t topic_id, const c
 
 	if (rr_consensus_is_leader(srv->consensus)) {
 		st = rr_standby_remove(srv->lease_registry, topic_id, name, self_id(srv), session);
+		note_released(srv, topic_id, name, self_id(srv), session);
 		srv->lease_dirty = true;
 		return st == RR_ERR_NOT_FOUND ? RR_OK : st;
 	}
@@ -315,7 +333,11 @@ static void assign_rows(struct rr_server *srv, bool grace)
 		    rr_lease_table_find(rr_apply_leases(srv->replay.apply), topic_id, name);
 		bool move = owner == NULL;
 
-		if (owner != NULL && !grace) {
+		/* Grace waits for a silent owner. No wait for an owner that released or is this node. */
+		if (owner != NULL &&
+		    (!grace || owner->owner_node == self_id(srv) ||
+		     rr_standby_contains(srv->lease_released, topic_id, name, owner->owner_node,
+		                         owner->owner_session))) {
 			move = !rr_standby_contains(srv->lease_registry, topic_id, name, owner->owner_node,
 			                            owner->owner_session);
 		}
@@ -329,6 +351,16 @@ static void assign_rows(struct rr_server *srv, bool grace)
 			row.owner_node = first->node;
 			row.owner_session = first->session;
 			memcpy(row.name, name, strnlen(name, RR_TOPIC_NAME_MAX - 1));
+
+			/* An owner on another node that did not release may still send acks: fence them out. */
+			if (owner != NULL && owner->owner_node != self_id(srv) &&
+			    !rr_standby_contains(srv->lease_released, topic_id, name, owner->owner_node,
+			                         owner->owner_session)) {
+				uint64_t value = 0;
+
+				row.fence = 1;
+				rr_server_cursor_get(srv, topic_id, name, 1, &row.expected_generation, &value);
+			}
 
 			if (!e_add(&e, &row)) {
 				break;
@@ -375,6 +407,56 @@ static void release_rows(struct rr_server *srv)
 	e_propose(&e);
 }
 
+static uint64_t timeout_us(const struct rr_server *srv)
+{
+	return srv->cfg.global.owner_timeout_ms * 1000ull;
+}
+
+/* A consumer of another node that has not refreshed for owner_timeout and the margin is gone. */
+static void expire_standbys(struct rr_server *srv, uint64_t now)
+{
+	uint64_t limit = timeout_us(srv) + 2u * interval_us(srv);
+
+	for (size_t i = 0; i < rr_standby_count(srv->lease_registry);) {
+		const rr_standby_t *s = rr_standby_at(srv->lease_registry, i);
+
+		if (s->node == self_id(srv) || now - s->seen_us <= limit) {
+			i++;
+			continue;
+		}
+
+		rr_standby_t gone = *s;
+
+		RR_LOG_WARN("a consumer of node %u is dropped, no refresh (owner_timeout = %llu ms)",
+		            (unsigned) gone.node, (unsigned long long) srv->cfg.global.owner_timeout_ms);
+		rr_status_t st = rr_standby_remove(srv->lease_registry, gone.topic_id, gone.name, gone.node,
+		                                   gone.session);
+
+		RR_UNUSED(st);
+	}
+}
+
+/* Forget a release once the lease names another owner: the list stays short. */
+static void prune_released(struct rr_server *srv)
+{
+	for (size_t i = 0; i < rr_standby_count(srv->lease_released);) {
+		const rr_standby_t *s = rr_standby_at(srv->lease_released, i);
+		const rr_lease_t *l =
+		    rr_lease_table_find(rr_apply_leases(srv->replay.apply), s->topic_id, s->name);
+
+		if (l != NULL && l->owner_node == s->node && l->owner_session == s->session) {
+			i++;
+			continue;
+		}
+
+		rr_standby_t gone = *s;
+		rr_status_t st = rr_standby_remove(srv->lease_released, gone.topic_id, gone.name, gone.node,
+		                                   gone.session);
+
+		RR_UNUSED(st);
+	}
+}
+
 static void leader_work(struct rr_server *srv, uint64_t now)
 {
 	/* One lease entry in flight: the next one waits until it is applied. */
@@ -383,8 +465,14 @@ static void leader_work(struct rr_server *srv, uint64_t now)
 		return;
 	}
 
-	bool grace = now < srv->lease_leader_us + LEASE_GRACE_INTERVALS * interval_us(srv);
+	bool grace = now < srv->lease_leader_us + timeout_us(srv);
 	uint64_t before = srv->lease_index;
+
+	if (!grace) {
+		expire_standbys(srv, now);
+	}
+
+	prune_released(srv);
 
 	assign_rows(srv, grace);
 
@@ -398,6 +486,7 @@ static void become_leader(struct rr_server *srv, uint64_t now)
 {
 	srv->lease_leader_us = now;
 	rr_standby_clear(srv->lease_registry);
+	rr_standby_clear(srv->lease_released);
 
 	for (size_t i = 0; i < rr_standby_count(srv->lease_local); i++) {
 		const rr_standby_t *s = rr_standby_at(srv->lease_local, i);
@@ -421,7 +510,8 @@ static void follower_send(struct rr_server *srv, bool refresh)
 		return;
 	}
 
-	if (refresh) {
+	/* A fenced node stays silent about its consumers, so the leader can replace them. */
+	if (refresh && !srv->lease_fenced) {
 		builder_t b;
 
 		b_init(&b, srv, RR_NET_FRAME_LEASE_REQUEST, RR_LEASE_OP_ASSIGN, to);
@@ -488,6 +578,7 @@ void rr_srvlease_tick(struct rr_server *srv)
 	if (srv->lease_leader_us != 0) {
 		srv->lease_leader_us = 0;
 		rr_standby_clear(srv->lease_registry);
+		rr_standby_clear(srv->lease_released);
 	}
 
 	follower_send(srv, refresh);
@@ -539,7 +630,16 @@ rr_status_t rr_srvlease_on_frame(void *ctx, int32_t from, uint8_t type, const ui
 			if (st == RR_ERR_NOMEM) {
 				return st;
 			}
+
+			uint64_t now = 0;
+
+			if (rr_clock_monotonic_us(&now) == RR_OK) {
+				st = rr_standby_touch(srv->lease_registry, row.topic_id, row.name, row.owner_node,
+				                      row.owner_session, now);
+				RR_UNUSED(st);
+			}
 		} else {
+			note_released(srv, row.topic_id, row.name, row.owner_node, row.owner_session);
 			rr_status_t st = rr_standby_remove(srv->lease_registry, row.topic_id, row.name,
 			                                   row.owner_node, row.owner_session);
 
