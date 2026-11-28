@@ -2,12 +2,17 @@
 #include <string.h>
 #include <time.h>
 
+#include "abi/ext.h"
+#include "abi/rr_ext_hooks.h"
 #include "core/endian.h"
 #include "core/log.h"
+#include "crypto/crypto.h"
 #include "net/client_frame.h"
 #include "net/frame.h"
 #include "net/peers.h"
 #include "platform/dir.h"
+#include "platform/dl.h"
+#include "platform/file.h"
 #include "testclient.h"
 #include "testpki.h"
 
@@ -535,6 +540,105 @@ static int test_stop_with_clients(void)
 	return 0;
 }
 
+typedef int (*int1_fn)(int);
+
+static int hook_count(const rr_dl_t *dl, int which)
+{
+	rr_dl_fn_t fn = NULL;
+
+	if (rr_dl_sym(dl, "rr_test_ext_hook_count", &fn) != RR_OK) {
+		return -1000;
+	}
+
+	return ((int1_fn) fn)(which);
+}
+
+static int wait_count(const rr_dl_t *dl, int which, int want)
+{
+	struct timespec ts = {0, 20 * 1000000L};
+
+	for (int i = 0; i < 100 && hook_count(dl, which) != want; i++) {
+		nanosleep(&ts, NULL);
+	}
+
+	return hook_count(dl, which) == want;
+}
+
+static int load_ext(const char *path, rr_ext_manager_t **m)
+{
+	rr_ext_spec_t spec;
+	rr_file_t f;
+
+	spec.path = path;
+	CHECK(rr_file_open(path, RR_FILE_READ, &f) == RR_OK);
+	CHECK(rr_crypto_sha256_file(&f, spec.sha256) == RR_OK);
+	rr_file_close(&f);
+	CHECK(rr_ext_load(&spec, 1, m) == RR_OK);
+	return 0;
+}
+
+/* The hooks see an accepted connection, its end, and a connection over the limit. */
+static int test_accept_hooks(void)
+{
+	rr_net_client_hooks_t hooks = {
+	    .handle = handle, .max_connections = 1, .max_message_bytes = 1u << 20};
+	rr_ext_manager_t *m = NULL;
+	rr_net_peers_t *p = NULL;
+	uint16_t port = 0;
+	rrt_client_t a;
+	rrt_client_t over;
+	rr_net_server_hello_t h;
+	rr_dl_t dl;
+
+	CHECK(rr_dl_open(EXT_GOOD, &dl) == RR_OK);
+	CHECK(load_ext(EXT_GOOD, &m) == 0);
+	CHECK(start(&hooks, &p, &port) == 0);
+	CHECK(open_client(&a, port, "client") == 0 && send_hello(&a, RR_NET_CLIENT_VERSION) == 0);
+	CHECK(expect_hello(&a, &h) == 0);
+	CHECK(wait_count(&dl, 1, 1) && hook_count(&dl, 3) == RR_EXT_ACCEPT_OK);
+	CHECK(hook_count(&dl, 4) == 0);
+
+	CHECK(open_client(&over, port, "client") == 0 && send_hello(&over, RR_NET_CLIENT_VERSION) == 0);
+	CHECK(expect_error(&over, RR_NET_ERR_TOO_MANY_CONNECTIONS) == 0);
+	rrt_client_close(&over);
+	CHECK(wait_count(&dl, 1, 2) && hook_count(&dl, 3) == RR_EXT_ACCEPT_AT_LIMIT);
+	CHECK(hook_count(&dl, 4) == 1);
+	CHECK(hook_count(&dl, 2) == 0);
+
+	rrt_client_close(&a);
+	CHECK(wait_count(&dl, 2, 1) && hook_count(&dl, 5) == 1);
+	rr_net_peers_stop(p);
+	rr_ext_unload(m);
+	rr_dl_close(&dl);
+	return 0;
+}
+
+/* A hook that rejects closes the connection with DENIED, and no session starts. */
+static int test_accept_reject(void)
+{
+	rr_net_client_hooks_t hooks = {
+	    .handle = handle, .max_connections = 4, .max_message_bytes = 1u << 20};
+	rr_ext_manager_t *m = NULL;
+	rr_net_peers_t *p = NULL;
+	uint16_t port = 0;
+	rrt_client_t c;
+	unsigned before = handled;
+	rr_dl_t dl;
+
+	CHECK(rr_dl_open(EXT_REJECT, &dl) == RR_OK);
+	CHECK(load_ext(EXT_REJECT, &m) == 0);
+	CHECK(start(&hooks, &p, &port) == 0);
+	CHECK(open_client(&c, port, "client") == 0 && send_hello(&c, RR_NET_CLIENT_VERSION) == 0);
+	CHECK(expect_error(&c, RR_NET_ERR_DENIED) == 0);
+	rrt_client_close(&c);
+	CHECK(wait_count(&dl, 1, 1) && hook_count(&dl, 3) == RR_EXT_ACCEPT_REJECTED);
+	CHECK(hook_count(&dl, 2) == 0 && handled == before);
+	rr_net_peers_stop(p);
+	rr_ext_unload(m);
+	rr_dl_close(&dl);
+	return 0;
+}
+
 int main(void)
 {
 	rr_net_client_hooks_t hooks = {
@@ -554,7 +658,7 @@ int main(void)
 
 	if (rc != 0 || test_connection_limit() != 0 || test_node_only_listener() != 0 ||
 	    test_stop_with_clients() != 0 || test_separate_cas() != 0 ||
-	    test_separate_cas_dial() != 0) {
+	    test_separate_cas_dial() != 0 || test_accept_hooks() != 0 || test_accept_reject() != 0) {
 		return 1;
 	}
 

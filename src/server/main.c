@@ -8,7 +8,7 @@
 #include "core/log.h"
 #include "core/macros.h"
 #include "crypto/crypto.h"
-#include "ext/ext.h"
+#include "abi/ext.h"
 #include "platform/dir.h"
 #include "platform/mutex.h"
 #include "platform/signal.h"

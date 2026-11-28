@@ -1,9 +1,12 @@
 #include <openssl/rand.h>
 #include <string.h>
 
+#include "abi/hooks.h"
+#include "core/endian.h"
 #include "core/log.h"
 #include "core/macros.h"
 #include "core/mem.h"
+#include "format/principal_hash.h"
 #include "net_client_internal.h"
 #include "platform/clock.h"
 
@@ -66,14 +69,13 @@ static void reap(rr_net_clients_t *cl)
 	}
 }
 
-/* One best-effort write: the accept thread must not wait for a client that is over the limit. */
-static void refuse(rr_net_clients_t *cl, rr_net_conn_t *conn)
+/* One best-effort write: the accept thread must not wait for a client that is refused. */
+static void send_refusal(rr_net_conn_t *conn, rr_net_error_code_t code)
 {
 	uint8_t body[RR_NET_ERROR_BYTES];
 	uint8_t frame[RR_NET_FRAME_HEADER_BYTES + RR_NET_ERROR_BYTES];
-	rr_net_error_t e = {0, RR_NET_ERR_TOO_MANY_CONNECTIONS};
+	rr_net_error_t e = {0, (uint16_t) code};
 	size_t n = 0;
-	uint64_t now = 0;
 
 	rr_net_error_encode(&e, body);
 	size_t len = rr_net_client_frame_build(frame, RR_NET_FRAME_ERROR, body, sizeof(body));
@@ -82,6 +84,13 @@ static void refuse(rr_net_clients_t *cl, rr_net_conn_t *conn)
 
 	RR_UNUSED(r);
 	rr_net_conn_free(conn);
+}
+
+static void refuse(rr_net_clients_t *cl, rr_net_conn_t *conn)
+{
+	uint64_t now = 0;
+
+	send_refusal(conn, RR_NET_ERR_TOO_MANY_CONNECTIONS);
 	cl->refused++;
 
 	if (rr_clock_monotonic_us(&now) == RR_OK && now - cl->last_warn_us >= WARN_INTERVAL_US) {
@@ -92,11 +101,52 @@ static void refuse(rr_net_clients_t *cl, rr_net_conn_t *conn)
 	}
 }
 
+static uint64_t hash_of(const char *principal)
+{
+	uint8_t h[RR_PRINCIPAL_HASH_BYTES] = {0};
+
+	if (rr_principal_hash((const uint8_t *) principal, strlen(principal), h) != RR_OK) {
+		return 0;
+	}
+
+	return rr_get_le64(h);
+}
+
+static uint32_t connections_in_use(const rr_net_clients_t *cl)
+{
+	uint32_t n = 0;
+
+	for (size_t i = 0; i < cl->cap; i++) {
+		if (cl->slots[i].in_use) {
+			n++;
+		}
+	}
+
+	return n;
+}
+
 void rr_net_clients_adopt(rr_net_clients_t *cl, rr_net_accepted_t *a)
 {
 	rr_net_client_slot_t *slot = NULL;
+	rr_ext_accept_event_t ev;
+	bool hooked = rr_hooks_active();
 
 	reap(cl);
+
+	if (hooked) {
+		memset(&ev, 0, sizeof(ev));
+		ev.connections = connections_in_use(cl);
+		ev.max_connections = (uint32_t) cl->cap;
+		ev.principal = a->principal;
+		ev.principal_hash = hash_of(a->principal);
+
+		if (rr_hooks_before_accept(&ev) == RR_EXT_REJECT) {
+			send_refusal(a->conn, RR_NET_ERR_DENIED);
+			a->conn = NULL;
+			rr_hooks_after_accept(&ev, RR_EXT_ACCEPT_REJECTED);
+			return;
+		}
+	}
 
 	for (size_t i = 0; i < cl->cap && slot == NULL; i++) {
 		if (!cl->slots[i].in_use) {
@@ -107,6 +157,11 @@ void rr_net_clients_adopt(rr_net_clients_t *cl, rr_net_accepted_t *a)
 	if (slot == NULL) {
 		refuse(cl, a->conn);
 		a->conn = NULL;
+
+		if (hooked) {
+			rr_hooks_after_accept(&ev, RR_EXT_ACCEPT_AT_LIMIT);
+		}
+
 		return;
 	}
 
@@ -115,6 +170,8 @@ void rr_net_clients_adopt(rr_net_clients_t *cl, rr_net_accepted_t *a)
 	slot->hello = a->client;
 	memcpy(slot->principal, a->principal, sizeof(slot->principal));
 	slot->session_id = cl->next_session++;
+	slot->principal_hash = hooked ? ev.principal_hash : 0;
+	slot->start_us = hooked ? ev.start_us : 0;
 	atomic_store(&slot->done, false);
 	a->conn = NULL;
 
@@ -122,10 +179,20 @@ void rr_net_clients_adopt(rr_net_clients_t *cl, rr_net_accepted_t *a)
 		RR_LOG_ERROR("cannot start a client thread, closing the connection");
 		rr_net_conn_free(slot->conn);
 		slot->conn = NULL;
+
+		if (hooked) {
+			rr_hooks_after_accept(&ev, RR_EXT_ACCEPT_FAILED);
+		}
+
 		return;
 	}
 
 	slot->in_use = true;
+
+	if (hooked) {
+		ev.session_id = slot->session_id;
+		rr_hooks_after_accept(&ev, RR_EXT_ACCEPT_OK);
+	}
 }
 
 void rr_net_clients_destroy(rr_net_clients_t *cl)

@@ -4,6 +4,10 @@ add_test(NAME net_codec COMMAND test_net_codec)
 
 add_executable(test_net_client test_net_client.c testclient.c testpki.c)
 target_link_libraries(test_net_client PRIVATE rr_net)
+target_compile_definitions(test_net_client PRIVATE
+	EXT_GOOD="$<TARGET_FILE:ext_test_good>"
+	EXT_REJECT="$<TARGET_FILE:ext_test_reject>")
+add_dependencies(test_net_client ext_test_good ext_test_reject)
 add_test(NAME net_client COMMAND test_net_client)
 
 add_executable(test_net_peers test_net_peers.c testpki.c)

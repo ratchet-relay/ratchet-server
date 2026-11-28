@@ -2,9 +2,10 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#include "abi/ext.h"
+#include "abi/hooks.h"
 #include "core/log.h"
 #include "crypto/crypto.h"
-#include "ext/ext.h"
 #include "platform/dl.h"
 #include "platform/file.h"
 
@@ -17,6 +18,7 @@
 	} while (0)
 
 typedef int (*int_fn)(void);
+typedef int (*int1_fn)(int);
 typedef const char *(*str_fn)(void);
 
 static rr_status_t digest_of(const char *path, uint8_t out[RR_SHA256_BYTES])
@@ -53,6 +55,17 @@ static int call_int(const rr_dl_t *dl, const char *name)
 	}
 
 	return ((int_fn) fn)();
+}
+
+static int call_int1(const rr_dl_t *dl, const char *name, int arg)
+{
+	rr_dl_fn_t fn = NULL;
+
+	if (rr_dl_sym(dl, name, &fn) != RR_OK) {
+		return -1000;
+	}
+
+	return ((int1_fn) fn)(arg);
 }
 
 static int test_good(void)
@@ -109,6 +122,8 @@ static int test_refusals(void)
 	CHECK(load_path(EXT_BAD_ABI, &m) == RR_ERR_INVALID && m == NULL);
 	CHECK(load_path(EXT_NO_INIT, &m) == RR_ERR_INVALID && m == NULL);
 	CHECK(load_path(EXT_INIT_FAILS, &m) == RR_ERR_INVALID && m == NULL);
+	CHECK(load_path(EXT_BAD_NAME, &m) == RR_ERR_INVALID && m == NULL);
+	CHECK(load_path(EXT_NO_NAME, &m) == RR_ERR_INVALID && m == NULL);
 	CHECK(load_path("/nonexistent/rr/ext.so", &m) == RR_ERR_NOT_FOUND && m == NULL);
 
 	spec.path = EXT_GOOD;
@@ -154,10 +169,104 @@ static int test_file_mode(void)
 	return 0;
 }
 
+static int test_hooks(void)
+{
+	rr_ext_manager_t *m = NULL;
+	rr_dl_t dl;
+	rr_ext_accept_event_t ev;
+	rr_ext_disconnect_event_t d;
+
+	CHECK(rr_dl_open(EXT_GOOD, &dl) == RR_OK);
+	CHECK(!rr_hooks_active());
+	CHECK(load_path(EXT_GOOD, &m) == RR_OK && m != NULL);
+	CHECK(rr_hooks_active());
+
+	/* A second registration and a late one are refused. */
+	CHECK(call_int(&dl, "rr_test_ext_second_register") == -1);
+	CHECK(call_int(&dl, "rr_test_ext_late_hooks") == -1);
+
+	memset(&ev, 0, sizeof(ev));
+	ev.connections = 7;
+	CHECK(rr_hooks_before_accept(&ev) == RR_EXT_CONTINUE);
+	CHECK(ev.start_us != 0 && ev.size == sizeof(ev));
+	rr_hooks_after_accept(&ev, RR_EXT_ACCEPT_AT_LIMIT);
+
+	memset(&d, 0, sizeof(d));
+	d.established = 1;
+	d.start_us = ev.start_us;
+	rr_hooks_on_disconnect(&d);
+	CHECK(d.end_us >= d.start_us);
+
+	CHECK(call_int1(&dl, "rr_test_ext_hook_count", 0) == 1);
+	CHECK(call_int1(&dl, "rr_test_ext_hook_count", 1) == 1);
+	CHECK(call_int1(&dl, "rr_test_ext_hook_count", 2) == 1);
+	CHECK(call_int1(&dl, "rr_test_ext_hook_count", 3) == RR_EXT_ACCEPT_AT_LIMIT);
+	CHECK(call_int1(&dl, "rr_test_ext_hook_count", 4) == 7);
+	CHECK(call_int1(&dl, "rr_test_ext_hook_count", 5) == 1);
+
+	rr_ext_unload(m);
+	CHECK(!rr_hooks_active());
+	CHECK(rr_hooks_before_accept(&ev) == RR_EXT_CONTINUE);
+	CHECK(call_int1(&dl, "rr_test_ext_hook_count", 0) == 1);
+	rr_dl_close(&dl);
+	return 0;
+}
+
+static int test_hook_chain(void)
+{
+	rr_ext_manager_t *m = NULL;
+	rr_ext_spec_t specs[2];
+	rr_ext_accept_event_t ev;
+	rr_dl_t reject;
+	rr_dl_t good;
+
+	specs[0].path = EXT_REJECT;
+	specs[1].path = EXT_GOOD;
+	CHECK(digest_of(EXT_REJECT, specs[0].sha256) == RR_OK);
+	CHECK(digest_of(EXT_GOOD, specs[1].sha256) == RR_OK);
+	CHECK(rr_dl_open(EXT_REJECT, &reject) == RR_OK);
+	CHECK(rr_dl_open(EXT_GOOD, &good) == RR_OK);
+	CHECK(rr_ext_load(specs, 2, &m) == RR_OK && m != NULL);
+
+	memset(&ev, 0, sizeof(ev));
+	CHECK(rr_hooks_before_accept(&ev) == RR_EXT_REJECT);
+	rr_hooks_after_accept(&ev, RR_EXT_ACCEPT_REJECTED);
+
+	/* The first reject stops the before chain. Every after hook still runs. */
+	CHECK(call_int1(&reject, "rr_test_ext_hook_count", 0) == 1);
+	CHECK(call_int1(&good, "rr_test_ext_hook_count", 0) == 0);
+	CHECK(call_int1(&reject, "rr_test_ext_hook_count", 1) == 1);
+	CHECK(call_int1(&good, "rr_test_ext_hook_count", 1) == 1);
+	CHECK(call_int1(&good, "rr_test_ext_hook_count", 3) == RR_EXT_ACCEPT_REJECTED);
+
+	rr_ext_unload(m);
+	rr_dl_close(&reject);
+	rr_dl_close(&good);
+	return 0;
+}
+
+static int test_name_repeated(void)
+{
+	rr_ext_manager_t *m = NULL;
+	rr_ext_spec_t specs[2];
+	const char *copy = "test_ext_same_name.so";
+
+	CHECK(copy_file(EXT_GOOD, copy, 0755) == 0);
+	specs[0].path = EXT_GOOD;
+	specs[1].path = copy;
+	CHECK(digest_of(EXT_GOOD, specs[0].sha256) == RR_OK);
+	CHECK(digest_of(copy, specs[1].sha256) == RR_OK);
+	CHECK(rr_ext_load(specs, 2, &m) == RR_ERR_INVALID && m == NULL);
+	CHECK(!rr_hooks_active());
+	rr_file_unlink(copy);
+	return 0;
+}
+
 int main(void)
 {
 	if (test_good() != 0 || test_sink_that_logs() != 0 || test_refusals() != 0 ||
-	    test_file_mode() != 0) {
+	    test_file_mode() != 0 || test_hooks() != 0 || test_hook_chain() != 0 ||
+	    test_name_repeated() != 0) {
 		return 1;
 	}
 

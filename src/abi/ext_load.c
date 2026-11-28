@@ -10,6 +10,7 @@
 #define ROOT_UID 0u
 
 typedef uint32_t (*abi_fn)(void);
+typedef const char *(*name_fn)(void);
 typedef int (*init_fn)(const rr_ext_host_t *host, void **ctx);
 typedef void (*shutdown_fn)(void *ctx);
 
@@ -68,25 +69,76 @@ static rr_status_t check_file(const rr_ext_spec_t *spec)
 	return st;
 }
 
-static rr_status_t resolve(ext_slot_t *s, const char *path, abi_fn *abi, init_fn *init)
+static rr_status_t resolve(ext_slot_t *s, const char *path, abi_fn *abi, name_fn *name,
+                           init_fn *init)
 {
 	rr_dl_fn_t fabi = NULL;
+	rr_dl_fn_t fname = NULL;
 	rr_dl_fn_t finit = NULL;
 	rr_dl_fn_t fshut = NULL;
 
 	if (rr_dl_sym(&s->dl, "rr_ext_abi_version", &fabi) != RR_OK ||
+	    rr_dl_sym(&s->dl, "rr_ext_name", &fname) != RR_OK ||
 	    rr_dl_sym(&s->dl, "rr_ext_init", &finit) != RR_OK ||
 	    rr_dl_sym(&s->dl, "rr_ext_shutdown", &fshut) != RR_OK) {
-		RR_LOG_ERROR("the extension lacks rr_ext_abi_version, rr_ext_init or rr_ext_shutdown "
-		             "(extensions load = %s)",
+		RR_LOG_ERROR("the extension lacks rr_ext_abi_version, rr_ext_name, rr_ext_init or "
+		             "rr_ext_shutdown (extensions load = %s)",
 		             path);
 
 		return RR_ERR_INVALID;
 	}
 
 	*abi = (abi_fn) fabi;
+	*name = (name_fn) fname;
 	*init = (init_fn) finit;
 	s->shutdown = (shutdown_fn) fshut;
+
+	return RR_OK;
+}
+
+static bool name_valid(const char *name)
+{
+	size_t len = name != NULL ? strnlen(name, RR_EXT_NAME_MAX) : 0;
+
+	if (len == 0 || len >= RR_EXT_NAME_MAX) {
+		return false;
+	}
+
+	for (size_t i = 0; i < len; i++) {
+		bool ok = (name[i] >= 'a' && name[i] <= 'z') || (name[i] >= '0' && name[i] <= '9') ||
+		          name[i] == '_';
+
+		if (!ok) {
+			return false;
+		}
+	}
+
+	return true;
+}
+
+/* Takes the name of the extension for its log lines. Refuses a bad name and a repeated one. */
+static rr_status_t take_name(struct rr_ext_manager *m, ext_slot_t *s, name_fn name_of,
+                             const char *path)
+{
+	const char *name = name_of();
+
+	if (!name_valid(name)) {
+		RR_LOG_ERROR("the extension name must be 1 to %u characters of a-z, 0-9 and _ "
+		             "(extensions load = %s)",
+		             (unsigned) (RR_EXT_NAME_MAX - 1), path);
+
+		return RR_ERR_INVALID;
+	}
+
+	for (size_t i = 0; i < m->count; i++) {
+		if (strcmp(m->slots[i].name, name) == 0) {
+			RR_LOG_ERROR("two extensions have the name %s (extensions load = %s)", name, path);
+
+			return RR_ERR_INVALID;
+		}
+	}
+
+	snprintf(s->name, sizeof(s->name), "%s", name);
 
 	return RR_OK;
 }
@@ -111,6 +163,7 @@ static rr_status_t load_one(struct rr_ext_manager *m, const rr_ext_spec_t *spec)
 
 	ext_slot_t *s = &m->slots[m->count];
 	abi_fn abi = NULL;
+	name_fn name_of = NULL;
 	init_fn init = NULL;
 
 	memset(s, 0, sizeof(*s));
@@ -124,12 +177,16 @@ static rr_status_t load_one(struct rr_ext_manager *m, const rr_ext_spec_t *spec)
 		return RR_ERR_INVALID;
 	}
 
-	st = resolve(s, spec->path, &abi, &init);
+	st = resolve(s, spec->path, &abi, &name_of, &init);
 
 	if (st == RR_OK && abi() != RR_EXT_ABI_VERSION) {
 		RR_LOG_ERROR("the extension has ABI version %u, the server has %u (extensions load = %s)",
 		             (unsigned) abi(), (unsigned) RR_EXT_ABI_VERSION, spec->path);
 		st = RR_ERR_INVALID;
+	}
+
+	if (st == RR_OK) {
+		st = take_name(m, s, name_of, spec->path);
 	}
 
 	if (st == RR_OK) {
@@ -155,7 +212,7 @@ static rr_status_t load_one(struct rr_ext_manager *m, const rr_ext_spec_t *spec)
 	}
 
 	m->count++;
-	RR_LOG_INFO("extension loaded (extensions load = %s)", spec->path);
+	RR_LOG_INFO("extension %s loaded (extensions load = %s)", s->name, spec->path);
 
 	return RR_OK;
 }
@@ -194,6 +251,7 @@ rr_status_t rr_ext_load(const rr_ext_spec_t *specs, size_t count, rr_ext_manager
 		rr_ext_sink_install(m);
 	}
 
+	rr_hooks_set_manager(m);
 	*out = m;
 
 	return RR_OK;
@@ -204,6 +262,8 @@ void rr_ext_unload(rr_ext_manager_t *m)
 	if (m == NULL) {
 		return;
 	}
+
+	rr_hooks_set_manager(NULL);
 
 	if (m->sink_count > 0) {
 		rr_log_set_sink(NULL, NULL);
