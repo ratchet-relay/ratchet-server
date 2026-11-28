@@ -1,3 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+
 set(allow_core core)
 set(allow_platform core platform)
 set(allow_crypto core platform crypto)
