@@ -273,6 +273,26 @@ rr_status_t rr_acl_table_change(rr_acl_table_t *t, const rr_acl_change_t *c)
 	return RR_OK;
 }
 
+size_t rr_acl_table_drop_topic(rr_acl_table_t *t, const char *topic)
+{
+	size_t kept = 0;
+
+	for (size_t i = 0; i < t->count; i++) {
+		if (strcmp(t->rules[i].topic, topic) != 0) {
+			t->rules[kept++] = t->rules[i];
+		}
+	}
+
+	size_t removed = t->count - kept;
+
+	if (removed > 0) {
+		t->count = kept;
+		t->version++;
+	}
+
+	return removed;
+}
+
 bool rr_acl_table_allows(const rr_acl_table_t *t, const char *principal, const char *topic,
                          uint8_t action)
 {

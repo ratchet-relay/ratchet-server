@@ -201,6 +201,25 @@ void rr_srvsub_close_session(struct rr_server *srv, uint64_t session_id)
 	}
 }
 
+size_t rr_srvsub_drop_topic(struct rr_server *srv, uint32_t topic_id)
+{
+	size_t ended = 0;
+	rr_sub_t **link = &srv->subs;
+
+	while (*link != NULL) {
+		if ((*link)->topic_id == topic_id) {
+			rr_delivery_end((*link)->delivery, RR_NET_ERR_TOPIC_DELETED);
+			unlink_sub(srv, link);
+			ended++;
+		} else {
+			link = &(*link)->next;
+		}
+	}
+
+	srv->feed_wake = true;
+	return ended;
+}
+
 void rr_srvsub_close_all(struct rr_server *srv)
 {
 	while (srv->subs != NULL) {
@@ -316,7 +335,8 @@ void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	if (rr_server_topic_find(srv, m.topic, &topic_id) != RR_OK) {
+	if (rr_server_topic_find(srv, m.topic, &topic_id) != RR_OK ||
+	    rr_server_topic_dropping(srv, topic_id)) {
 		fail(srv, req, rid, RR_NET_ERR_UNKNOWN_TOPIC);
 		return;
 	}

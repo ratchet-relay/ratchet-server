@@ -43,6 +43,9 @@ const rr_lease_t *rr_lease_table_rows(const rr_lease_table_t *t);
 const rr_lease_t *rr_lease_table_find(const rr_lease_table_t *t, uint32_t topic_id,
                                       const char *name);
 
+/* Remove every row of the topic. Returns how many rows went. */
+size_t rr_lease_table_drop_topic(rr_lease_table_t *t, uint32_t topic_id);
+
 /* Make the node and session the owner, replacing any other. RR_ERR_LIMIT: a new row, table full. */
 rr_status_t rr_lease_table_assign(rr_lease_table_t *t, uint32_t topic_id, const char *name,
                                   uint32_t owner_node, uint64_t owner_session);

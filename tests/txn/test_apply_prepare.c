@@ -2,6 +2,8 @@
 #include <string.h>
 
 #include "core/endian.h"
+#include "format/drop_payload.h"
+#include "format/topic_payload.h"
 #include "format/txn_payload.h"
 #include "platform/dir.h"
 #include "platform/file.h"
@@ -94,8 +96,9 @@ static int make_msgs(uint8_t first_id, uint32_t n, uint8_t *values, rr_txn_msg_t
 	return 0;
 }
 
-/* A PREPARE entry at index with n messages whose ids start at first_id. */
-static int build_prepare(uint32_t index, uint8_t first_id, uint32_t n, uint64_t ts)
+/* A PREPARE entry at index with n messages whose ids start at first_id. topics: one per message. */
+static int build_prepare_on(uint32_t index, uint8_t first_id, uint32_t n, const uint32_t *topics,
+                            uint64_t ts)
 {
 	uint8_t values[4];
 	rr_txn_msg_t msgs[4];
@@ -103,6 +106,11 @@ static int build_prepare(uint32_t index, uint8_t first_id, uint32_t n, uint64_t 
 	size_t used;
 
 	CHECK(make_msgs(first_id, n, values, msgs) == 0);
+
+	for (uint32_t i = 0; topics != NULL && i < n; i++) {
+		msgs[i].topic_id = topics[i];
+	}
+
 	pos = rr_txn_prepare_head_encode(bufs[index], n, 1, index, ts, (const uint8_t *) principal,
 	                                 sizeof(principal) - 1);
 	CHECK(pos > 0);
@@ -117,6 +125,11 @@ static int build_prepare(uint32_t index, uint8_t first_id, uint32_t n, uint64_t 
 	lens[index] = (uint32_t) pos;
 	kinds[index] = RR_TXLOG_PREPARE;
 	return 0;
+}
+
+static int build_prepare(uint32_t index, uint8_t first_id, uint32_t n, uint64_t ts)
+{
+	return build_prepare_on(index, first_id, n, NULL, ts);
 }
 
 static int build_direct(uint32_t index, uint8_t id, uint64_t ts)
@@ -460,8 +473,88 @@ static int test_retention(void)
 	return 0;
 }
 
+#define SEG2_PATH DIR_NAME "/seg2.rrs"
+
+static int build_drop(uint32_t index, uint32_t topic_id, const char *name)
+{
+	rr_drop_t d = {.topic_id = topic_id};
+	size_t len = 0;
+
+	snprintf(d.name, sizeof(d.name), "%s", name);
+	CHECK(rr_drop_encode(&d, bufs[index], &len) == RR_OK);
+	lens[index] = (uint32_t) len;
+	kinds[index] = RR_TXLOG_TOPIC_DROP;
+	return 0;
+}
+
+/* A drop aborts every prepared transaction with a message for the topic, whole, and no other. */
+static int test_drop_aborts_prepared(void)
+{
+	rr_apply_t *a = NULL;
+	rr_segment_t *seg2 = NULL;
+	rr_segment_config_t cfg = {0};
+	rr_topic_def_t def1 = {.topic_id = TOPIC, .partition_count = 1, .name = "orders"};
+	rr_topic_def_t def2 = {.topic_id = TOPIC + 1, .partition_count = 1, .name = "payments"};
+	rr_apply_topic_t t1 = {TOPIC, 1, &seg, 1, NULL, &def1, 0};
+	rr_apply_topic_t t2 = {TOPIC + 1, 1, &seg2, 1, NULL, &def2, 0};
+	rr_apply_log_ops_t ops = {read_prepare, NULL};
+	rr_txn_outcome_t outcome;
+	rr_prepared_info_t info;
+	const uint32_t both[2] = {TOPIC, TOPIC + 1};
+	const uint32_t second[1] = {TOPIC + 1};
+	uint64_t seq = 0;
+
+	CHECK(open_segment() == 0);
+	cfg.path = SEG2_PATH;
+	cfg.group_id = GROUP;
+	cfg.segment_id = 1;
+	cfg.partition_map_version = 1;
+	CHECK(rr_segment_create(&cfg, &seg2) == RR_OK);
+	memset(kinds, 0, sizeof(kinds));
+	CHECK(build_prepare(1, 1, 2, 1000) == 0);
+	CHECK(build_prepare_on(2, 5, 2, both, 2000) == 0);
+	CHECK(build_prepare_on(3, 9, 1, second, 3000) == 0);
+	CHECK(build_drop(4, TOPIC, "orders") == 0);
+	CHECK(build_decision(5, RR_TXLOG_COMMIT, 3, 5000) == 0);
+	CHECK(build_prepare(6, 20, 1, 6000) == 0);
+	CHECK(build_decision(7, RR_TXLOG_COMMIT, 1, 7000) == 0);
+
+	CHECK(rr_apply_create(0, &a) == RR_OK);
+	rr_apply_set_log_ops(a, &ops);
+	CHECK(rr_apply_add_topic(a, &t1) == RR_OK && rr_apply_add_topic(a, &t2) == RR_OK);
+	CHECK(apply_to(a, 1, 3) == 0 && rr_apply_prepared_count(a) == 3);
+	CHECK(apply_to(a, 4, 4) == 0);
+
+	/* Prepared 1 and 2 name the dropped topic (2 also names the live one). Prepared 3 stays. */
+	CHECK(rr_apply_prepared_count(a) == 1 && rr_apply_prepared_bytes(a) == lens[3]);
+	CHECK(rr_apply_prepared_find(a, 3, &info) == RR_OK);
+	CHECK(rr_apply_decided_find(a, 1, &outcome) == RR_OK && outcome == RR_TXN_OUTCOME_ABORTED);
+	CHECK(rr_apply_decided_find(a, 2, &outcome) == RR_OK && outcome == RR_TXN_OUTCOME_ABORTED);
+	CHECK(rr_apply_decided_find(a, 3, &outcome) == RR_ERR_NOT_FOUND);
+	CHECK(rr_apply_decided_owned_by(a, 2, (const uint8_t *) principal, sizeof(principal) - 1));
+	CHECK(rr_apply_topic_next_seq(a, TOPIC + 1, &seq) == RR_OK && seq == 1);
+
+	/* The prepared transaction of the live topic still commits. */
+	CHECK(apply_to(a, 5, 5) == 0);
+	CHECK(rr_apply_prepared_count(a) == 0);
+	CHECK(rr_apply_topic_next_seq(a, TOPIC + 1, &seq) == RR_OK && seq == 2);
+
+	/* A prepare for the dropped topic that comes after the drop is ignored. A late commit of an
+	 * aborted transaction is a no-op too. */
+	CHECK(apply_to(a, 6, 7) == 0);
+	CHECK(rr_apply_prepared_count(a) == 0 && rr_apply_applied_index(a) == 7);
+	CHECK(rr_apply_decided_find(a, 1, &outcome) == RR_OK && outcome == RR_TXN_OUTCOME_ABORTED);
+
+	rr_apply_destroy(a);
+	rr_segment_close(seg2);
+	rr_segment_close(seg);
+	clean();
+	return 0;
+}
+
 int main(void)
 {
+	CHECK(test_drop_aborts_prepared() == 0);
 	CHECK(test_prepare_commit_abort() == 0);
 	CHECK(test_seed_tables() == 0);
 	CHECK(test_bad_entries() == 0);

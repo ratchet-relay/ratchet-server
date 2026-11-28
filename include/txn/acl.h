@@ -45,6 +45,12 @@ const rr_acl_rule_t *rr_acl_table_rules(const rr_acl_table_t *t);
 rr_status_t rr_acl_table_change(rr_acl_table_t *t, const rr_acl_change_t *c);
 
 /*
+ * Remove every rule whose topic pattern is exactly the topic name, for any principal. A rule with a
+ * prefix pattern stays. The version grows by 1 when a rule went. Returns how many rules went.
+ */
+size_t rr_acl_table_drop_topic(rr_acl_table_t *t, const char *topic);
+
+/*
  * The status rr_acl_table_change would return, without changing the table. On RR_OK, *changed
  * (when not NULL) tells whether the table would change.
  */

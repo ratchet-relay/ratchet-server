@@ -1388,6 +1388,161 @@ static int test_retention(void)
 	CHECK(0);
 }
 
+static rr_status_t nop_visit(const char *name, void *ctx)
+{
+	(void) name;
+	(void) ctx;
+	return RR_OK;
+}
+
+static int folder_gone(int i, const char *name)
+{
+	char dir[96];
+
+	snprintf(dir, sizeof(dir), ROOT "/n%d/topics/%s", i + 1, name);
+	return rr_dir_list(dir, nop_visit, NULL) != RR_OK;
+}
+
+/* Tick until every running node has deleted the folder of the topic. */
+static int wait_folder_gone(const char *name, long ms)
+{
+	uint64_t end = now_ms() + (uint64_t) ms;
+
+	while (now_ms() < end) {
+		int all = 1;
+
+		CHECK(tick_all() == 0);
+
+		for (int i = 0; i < SLOTS; i++) {
+			all = all && (srv[i] == NULL || folder_gone(i, name));
+		}
+
+		if (all) {
+			return 0;
+		}
+
+		sleep_ms(1);
+	}
+
+	return 1;
+}
+
+static int topic_records(int i, const char *name, uint64_t *records)
+{
+	char dir[96];
+	count_ctx_t c = {.dir = dir};
+
+	snprintf(dir, sizeof(dir), ROOT "/n%d/topics/%s", i + 1, name);
+	CHECK(rr_dir_list(dir, count_visit, &c) == RR_OK);
+	CHECK(c.bad == 0);
+	*records = c.records;
+	return 0;
+}
+
+/*
+ * The leader proposes one TOPIC_DROP. Every node deletes the topic, its files, its cursor rows and
+ * its prepared transaction. A node that was down catches up. The id is never used again, and a
+ * restart does not bring the topic back.
+ */
+static int test_topic_drop(void)
+{
+	int leader = -1;
+	int down = -1;
+	uint64_t last = 0;
+	uint64_t prep = 0;
+	uint64_t drop = 0;
+	uint64_t unused = 0;
+	uint32_t orders = 0;
+	uint32_t keep = 0;
+	uint32_t g = 0;
+	uint64_t v = 0;
+
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(create_topic(leader, "orders", &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+	CHECK(create_topic(leader, "keep", &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+	CHECK(rr_server_topic_find(srv[leader], "orders", &orders) == RR_OK && orders == 1);
+	CHECK(rr_server_topic_find(srv[leader], "keep", &keep) == RR_OK && keep == 2);
+
+	for (uint8_t k = 0; k < 3; k++) {
+		CHECK(commit_msg(leader, orders, k, 100u + k, &last) == 0);
+	}
+
+	for (uint8_t k = 0; k < 2; k++) {
+		CHECK(commit_msg(leader, keep, (uint8_t) (10 + k), 200u + k, &last) == 0);
+	}
+
+	CHECK(prepare_msg(leader, orders, 50, 300, &prep) == 0);
+	last = prep > last ? prep : last;
+	CHECK(wait_applied(last, 15000) == 0);
+	CHECK(rr_server_cursor_ack(srv[leader], orders, "sub", 0, 2) == RR_OK);
+	CHECK(wait_cursor(orders, "sub", 0, 2, 15000) == 0);
+
+	down = (leader + 1) % NODES;
+	rr_server_destroy(srv[down]);
+	srv[down] = NULL;
+
+	CHECK(rr_server_topic_drop(srv[leader], "orders", &drop) == RR_OK);
+	CHECK(rr_server_topic_drop(srv[leader], "keep", &unused) == RR_ERR_TIMEOUT);
+	CHECK(wait_applied(drop, 15000) == 0);
+	CHECK(wait_folder_gone("orders", 15000) == 0);
+
+	CHECK(rr_server_topic_drop(srv[leader], "orders", &unused) == RR_ERR_NOT_FOUND);
+	CHECK(rr_server_topic_drop(srv[leader], "bad/name", &unused) == RR_ERR_INVALID);
+	CHECK(rr_server_topic_find(srv[leader], "orders", &g) == RR_ERR_NOT_FOUND);
+
+	rr_server_cursor_get(srv[leader], orders, "sub", 1, &g, &v);
+	CHECK(v == 0);
+
+	/* The other topic is untouched. */
+	for (int i = 0; i < NODES; i++) {
+		if (srv[i] != NULL) {
+			uint64_t records = 0;
+
+			CHECK(topic_records(i, "keep", &records) == 0 && records == 2);
+		}
+	}
+
+	/* The node that was down gets the entry from the log and deletes its files too. */
+	CHECK(!folder_gone(down, "orders"));
+	CHECK(rr_server_create(&cfgs[down], &srv[down]) == RR_OK);
+	CHECK(wait_applied(drop, 20000) == 0);
+	CHECK(wait_folder_gone("orders", 15000) == 0);
+	CHECK(!rr_server_is_leader(srv[down]));
+	CHECK(rr_server_topic_drop(srv[down], "keep", &unused) == RR_ERR_DENIED);
+
+	/* The id is never used again: the same name gets a new one. */
+	CHECK(create_topic(leader, "orders", &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+	CHECK(all_have_topic("orders", 3) == 0);
+
+	for (int i = 0; i < NODES; i++) {
+		rr_server_destroy(srv[i]);
+		srv[i] = NULL;
+	}
+
+	for (int i = 0; i < NODES; i++) {
+		char dir[96];
+		rr_meta_t m;
+
+		snprintf(dir, sizeof(dir), ROOT "/n%d/txlog/1", i + 1);
+		CHECK(rr_meta_load(dir, 1, &m) == RR_OK);
+		CHECK(m.topic_count == 2 && m.topic_id_hwm == 3);
+		CHECK(m.prepared_count == 0 && m.decided_count == 1);
+		CHECK(m.decided[0].index == prep && m.decided[0].outcome == RR_TXN_OUTCOME_ABORTED);
+		rr_meta_free(&m);
+	}
+
+	/* A restart keeps the topic gone. */
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(all_have_topic("keep", 2) == 0);
+	CHECK(all_have_topic("orders", 3) == 0);
+	return 0;
+}
+
 static int test_prepare_failover(void)
 {
 	int leader = -1;
@@ -1586,6 +1741,16 @@ int main(void)
 
 			clean_nodes();
 			rc = test_retention();
+		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_topic_drop();
 		}
 
 		rrt_ca_free(&ca);

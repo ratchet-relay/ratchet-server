@@ -330,6 +330,21 @@ rr_status_t rr_meta_set_topic(rr_meta_t *m, uint32_t topic_id, uint64_t next_seq
 	return RR_OK;
 }
 
+rr_status_t rr_meta_remove_topic(rr_meta_t *m, uint32_t topic_id)
+{
+	for (size_t i = 0; i < m->topic_count; i++) {
+		if (m->topics[i].topic_id == topic_id) {
+			rr_free(m->topics[i].next_offsets);
+			memmove(&m->topics[i], &m->topics[i + 1],
+			        (m->topic_count - i - 1) * sizeof(*m->topics));
+			m->topic_count--;
+			return RR_OK;
+		}
+	}
+
+	return RR_ERR_NOT_FOUND;
+}
+
 rr_status_t rr_meta_set_topic_def(rr_meta_t *m, const rr_topic_def_t *def)
 {
 	rr_meta_topic_t *t = find_mut(m, def->topic_id);

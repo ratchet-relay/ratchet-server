@@ -60,6 +60,8 @@ struct rr_apply {
 	rr_apply_topic_ops_t topic_ops;
 	apply_topic_t *topics; /* sorted by id */
 	size_t topic_count;
+	_Atomic uint64_t **retired; /* atomics of dropped topics, freed at destroy */
+	size_t retired_count;
 	uint32_t topic_id_hwm; /* the highest topic id ever added, never lowered */
 	apply_slot_t *slots;
 	rr_message_view_t *views;
@@ -96,6 +98,16 @@ rr_status_t rr_apply_topic_create(rr_apply_t *a, const rr_txlog_entry_t *e);
 
 /* Apply a DETACH entry. See rr_apply_entry. */
 rr_status_t rr_apply_detach_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
+
+/* Apply a TOPIC_DROP entry. See rr_apply_entry. */
+rr_status_t rr_apply_drop_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
+
+/*
+ * Abort every prepared transaction that has a message for the topic, with the decision time ts_us.
+ * *aborted gets the count. RR_ERR_UNIMPL when a row exists and there are no log ops.
+ */
+rr_status_t rr_apply_prepared_abort_topic(rr_apply_t *a, uint32_t topic_id, uint64_t ts_us,
+                                          size_t *aborted);
 
 /* Apply an ACL entry. See rr_apply_entry. */
 rr_status_t rr_apply_acl_entry(rr_apply_t *a, const rr_txlog_entry_t *e);

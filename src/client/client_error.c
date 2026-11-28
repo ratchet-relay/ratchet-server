@@ -69,6 +69,8 @@ const char *rrc_server_strerror(int code)
 			return "unknown subscription";
 		case RRC_SRV_CURSOR_BEHIND_RETENTION:
 			return "the cursor is behind retention";
+		case RRC_SRV_TOPIC_DELETED:
+			return "the topic was deleted";
 		default:
 			return "unknown server error";
 	}

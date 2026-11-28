@@ -13,7 +13,8 @@ _Static_assert(RR_EXT_ENTRY_NOOP == RR_TXLOG_NOOP && RR_EXT_ENTRY_CONFIG == RR_T
                    RR_EXT_ENTRY_COMMIT == RR_TXLOG_COMMIT && RR_EXT_ENTRY_ABORT == RR_TXLOG_ABORT &&
                    RR_EXT_ENTRY_TOPIC_CREATE == RR_TXLOG_TOPIC_CREATE &&
                    RR_EXT_ENTRY_ACL == RR_TXLOG_ACL && RR_EXT_ENTRY_CURSOR == RR_TXLOG_CURSOR &&
-                   RR_EXT_ENTRY_LEASE == RR_TXLOG_LEASE && RR_EXT_ENTRY_DETACH == RR_TXLOG_DETACH,
+                   RR_EXT_ENTRY_LEASE == RR_TXLOG_LEASE && RR_EXT_ENTRY_DETACH == RR_TXLOG_DETACH &&
+                   RR_EXT_ENTRY_TOPIC_DROP == RR_TXLOG_TOPIC_DROP,
                "the extension entry kinds match the log format");
 
 static int slot_cmp(const void *pa, const void *pb)
@@ -36,7 +37,17 @@ static int slot_cmp(const void *pa, const void *pb)
 	return 0;
 }
 
-/* Give every message its topic sequence and partition, in log order. */
+static void unassign(rr_apply_t *a, uint32_t count)
+{
+	for (uint32_t j = 0; j < count; j++) {
+		a->topics[a->slots[j].topic_idx].next_seq--;
+	}
+}
+
+/*
+ * Give every message its topic sequence and partition, in log order. RR_ERR_NOT_FOUND when a
+ * message names a topic that was dropped: the sequences are given back and nothing is assigned.
+ */
 static rr_status_t assign(rr_apply_t *a, rr_txn_reader_t *r)
 {
 	for (uint32_t i = 0; i < r->msg_count; i++) {
@@ -45,13 +56,16 @@ static rr_status_t assign(rr_apply_t *a, rr_txn_reader_t *r)
 		rr_status_t st = rr_txn_reader_next(r, &m);
 
 		if (st != RR_OK) {
+			unassign(a, i);
 			return st;
 		}
 
 		size_t ti = rr_apply_find_topic(a, m.topic_id);
 
 		if (ti == SIZE_MAX) {
-			return RR_ERR_CORRUPT;
+			unassign(a, i);
+			return m.topic_id != 0 && m.topic_id <= a->topic_id_hwm ? RR_ERR_NOT_FOUND
+			                                                        : RR_ERR_CORRUPT;
 		}
 
 		apply_topic_t *t = &a->topics[ti];
@@ -176,6 +190,12 @@ rr_status_t rr_apply_messages(rr_apply_t *a, const uint8_t *payload, size_t len,
 
 	st = assign(a, r);
 
+	if (st == RR_ERR_NOT_FOUND) {
+		RR_LOG_WARN("a transaction names a dropped topic and is ignored (commit time = %llu)",
+		            (unsigned long long) commit_ts_us);
+		return RR_OK;
+	}
+
 	if (st != RR_OK) {
 		return RR_ERR_CORRUPT;
 	}
@@ -247,7 +267,7 @@ rr_status_t rr_apply_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 
 	if (e->kind == RR_TXLOG_COMMIT || e->kind == RR_TXLOG_TOPIC_CREATE || e->kind == RR_TXLOG_ACL ||
 	    e->kind == RR_TXLOG_PREPARE || e->kind == RR_TXLOG_ABORT || e->kind == RR_TXLOG_CURSOR ||
-	    e->kind == RR_TXLOG_LEASE || e->kind == RR_TXLOG_DETACH) {
+	    e->kind == RR_TXLOG_LEASE || e->kind == RR_TXLOG_DETACH || e->kind == RR_TXLOG_TOPIC_DROP) {
 		rr_status_t st = RR_OK;
 		uint32_t messages = 0;
 		uint64_t start_us = rr_hooks_active() ? rr_hooks_now_us() : 0;
@@ -266,6 +286,8 @@ rr_status_t rr_apply_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 			st = rr_apply_lease_entry(a, e);
 		} else if (e->kind == RR_TXLOG_DETACH) {
 			st = rr_apply_detach_entry(a, e);
+		} else if (e->kind == RR_TXLOG_TOPIC_DROP) {
+			st = rr_apply_drop_entry(a, e);
 		} else {
 			st = rr_apply_acl_entry(a, e);
 		}

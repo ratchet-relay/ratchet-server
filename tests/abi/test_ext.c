@@ -372,6 +372,13 @@ static int test_hooks(void)
 		rr_hooks_after_roll(&ro, 0);
 		rr_hooks_after_detach(&de, 0);
 		rr_hooks_after_detach(&de, 1);
+
+		rr_ext_drop_event_t dr = {0};
+
+		dr.files = 5;
+		rr_hooks_after_drop(&dr, 0);
+		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 30) == 1);
+		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 31) == 5);
 		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 18) == 1);
 		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 22) == 1);
 		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 19) == 1);

@@ -6,6 +6,7 @@ add_library(rr_format STATIC
 	config_payload.c
 	crc32c.c
 	detach_payload.c
+	drop_payload.c
 	cursor_payload.c
 	file_header.c
 	hdrblock.c

@@ -50,7 +50,8 @@ typedef enum rrc_server_error {
 	RRC_SRV_TXN_UNKNOWN = 15,
 	RRC_SRV_TXN_COMMITTED = 16,
 	RRC_SRV_UNKNOWN_SUBSCRIPTION = 17,
-	RRC_SRV_CURSOR_BEHIND_RETENTION = 18
+	RRC_SRV_CURSOR_BEHIND_RETENTION = 18,
+	RRC_SRV_TOPIC_DELETED = 19
 } rrc_server_error_t;
 
 typedef struct rrc_conn rrc_conn_t;

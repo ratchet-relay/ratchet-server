@@ -334,19 +334,19 @@ static int test_entry_rules(void)
 static int test_unknown_topic_breaks(void)
 {
 	rr_apply_t *a = NULL;
-	rr_apply_t *only_b = NULL;
-	rr_apply_topic_t tb = {TOPIC_B, PARTS_B, segs_b, 1, NULL, NULL, 0};
+	rr_apply_t *only_a = NULL;
+	rr_apply_topic_t ta = {TOPIC_A, PARTS_A, segs_a, 1, NULL, NULL, 0};
 	uint64_t synced;
 
 	CHECK(open_segments() == 0 && build_entries() == 0);
-	CHECK(rr_apply_create(0, &only_b) == RR_OK && rr_apply_add_topic(only_b, &tb) == RR_OK);
+	CHECK(rr_apply_create(0, &only_a) == RR_OK && rr_apply_add_topic(only_a, &ta) == RR_OK);
 
 	rr_txlog_entry_t e1 = entry(1, RR_TXLOG_COMMIT);
 
-	CHECK(rr_apply_entry(only_b, &e1) == RR_ERR_CORRUPT);
-	CHECK(rr_apply_entry(only_b, &e1) == RR_ERR_IO);
-	CHECK(rr_apply_sync(only_b, &synced) == RR_ERR_IO);
-	rr_apply_destroy(only_b);
+	CHECK(rr_apply_entry(only_a, &e1) == RR_ERR_CORRUPT);
+	CHECK(rr_apply_entry(only_a, &e1) == RR_ERR_IO);
+	CHECK(rr_apply_sync(only_a, &synced) == RR_ERR_IO);
+	rr_apply_destroy(only_a);
 
 	rr_txlog_entry_t bad = entry(1, RR_TXLOG_COMMIT);
 	uint8_t junk[8] = {1};

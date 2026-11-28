@@ -292,17 +292,37 @@ rr_status_t rr_apply_prepare_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 	}
 
 	uint32_t count = r.msg_count;
+	bool dropped = false;
 
 	for (uint32_t i = 0; i < count; i++) {
 		rr_txn_msg_t m;
 
-		if (rr_txn_reader_next(&r, &m) != RR_OK || rr_apply_find_topic(a, m.topic_id) == SIZE_MAX) {
+		if (rr_txn_reader_next(&r, &m) != RR_OK) {
 			return RR_ERR_CORRUPT;
+		}
+
+		if (rr_apply_find_topic(a, m.topic_id) == SIZE_MAX) {
+			if (m.topic_id == 0 || m.topic_id > a->topic_id_hwm) {
+				return RR_ERR_CORRUPT;
+			}
+
+			dropped = true;
 		}
 	}
 
 	if (rr_txn_reader_finish(&r) != RR_OK) {
 		return RR_ERR_CORRUPT;
+	}
+
+	if (dropped) {
+		RR_LOG_WARN("prepare at log index %llu names a dropped topic and is ignored",
+		            (unsigned long long) e->index);
+
+		if (r.commit_ts_us > a->last_commit_ts_us) {
+			a->last_commit_ts_us = r.commit_ts_us;
+		}
+
+		return RR_OK;
 	}
 
 	rr_prepared_row_t row = {.index = e->index,
@@ -348,6 +368,75 @@ static void remove_prepared(rr_apply_t *a, size_t at)
 	memmove(&a->prepared[at], &a->prepared[at + 1],
 	        (a->prepared_count - at - 1) * sizeof(*a->prepared));
 	a->prepared_count--;
+}
+
+static rr_status_t payload_names_topic(const uint8_t *payload, size_t len, uint32_t topic_id,
+                                       bool *names)
+{
+	rr_txn_reader_t r;
+
+	*names = false;
+
+	if (rr_txn_reader_open(payload, len, &r) != RR_OK || r.decision) {
+		return RR_ERR_CORRUPT;
+	}
+
+	for (uint32_t i = 0; i < r.msg_count; i++) {
+		rr_txn_msg_t m;
+
+		if (rr_txn_reader_next(&r, &m) != RR_OK) {
+			return RR_ERR_CORRUPT;
+		}
+
+		if (m.topic_id == topic_id) {
+			*names = true;
+		}
+	}
+
+	return rr_txn_reader_finish(&r);
+}
+
+rr_status_t rr_apply_prepared_abort_topic(rr_apply_t *a, uint32_t topic_id, uint64_t ts_us,
+                                          size_t *aborted)
+{
+	*aborted = 0;
+
+	for (size_t i = a->prepared_count; i > 0; i--) {
+		const apply_prepared_t *p = &a->prepared[i - 1];
+		uint8_t owner[RR_PRINCIPAL_HASH_BYTES];
+		uint64_t index = p->index;
+		bool names = false;
+		rr_status_t st = read_prepare(a, p);
+
+		if (st == RR_OK) {
+			st = payload_names_topic(a->prepare_buf, p->payload_len, topic_id, &names);
+		}
+
+		if (st != RR_OK) {
+			return st;
+		}
+
+		if (!names) {
+			continue;
+		}
+
+		st = rr_principal_hash(p->principal, p->principal_len, owner);
+
+		if (st != RR_OK) {
+			return st;
+		}
+
+		remove_prepared(a, i - 1);
+		st = rr_apply_decided_add(a, index, ts_us, RR_TXN_OUTCOME_ABORTED, owner);
+
+		if (st != RR_OK) {
+			return st;
+		}
+
+		(*aborted)++;
+	}
+
+	return RR_OK;
 }
 
 rr_status_t rr_apply_decision_entry(rr_apply_t *a, const rr_txlog_entry_t *e)

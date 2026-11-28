@@ -1,0 +1,83 @@
+#include <string.h>
+
+#include "core/log.h"
+#include "core/mem.h"
+#include "format/drop_payload.h"
+#include "txn_apply_internal.h"
+
+static rr_status_t retire(rr_apply_t *a, const apply_topic_t *t)
+{
+	_Atomic uint64_t **r =
+	    rr_realloc(RR_MEM_TXN, a->retired, (a->retired_count + 2) * sizeof(*a->retired));
+
+	if (r == NULL) {
+		return RR_ERR_NOMEM;
+	}
+
+	r[a->retired_count++] = t->visible;
+	r[a->retired_count++] = t->first_seq;
+	a->retired = r;
+	return RR_OK;
+}
+
+rr_status_t rr_apply_drop_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
+{
+	rr_drop_t d;
+
+	if (rr_drop_decode(e->payload, e->payload_len, &d) != RR_OK) {
+		return RR_ERR_CORRUPT;
+	}
+
+	size_t ti = rr_apply_find_topic(a, d.topic_id);
+
+	if (ti == SIZE_MAX || !a->topics[ti].has_def || strcmp(a->topics[ti].def.name, d.name) != 0) {
+		RR_LOG_WARN("topic drop at log index %llu ignored: unknown topic or another name "
+		            "(topic_id = %u)",
+		            (unsigned long long) e->index, (unsigned) d.topic_id);
+		return RR_OK;
+	}
+
+	apply_topic_t gone = a->topics[ti];
+	rr_status_t st = retire(a, &gone);
+	size_t aborted = 0;
+
+	if (st == RR_OK) {
+		st = rr_apply_prepared_abort_topic(a, d.topic_id, a->last_commit_ts_us, &aborted);
+	}
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	size_t cursors = rr_cursor_table_drop_topic(a->cursors, d.topic_id);
+	size_t leases = rr_lease_table_drop_topic(a->leases, d.topic_id);
+	size_t rules = rr_acl_table_drop_topic(a->acl, d.name);
+
+	memmove(&a->topics[ti], &a->topics[ti + 1], (a->topic_count - ti - 1) * sizeof(*a->topics));
+	a->topic_count--;
+
+	if (a->topic_ops.drop != NULL && gone.part_count <= RR_TOPIC_PARTITIONS_MAX) {
+		rr_segment_t *segs[RR_TOPIC_PARTITIONS_MAX];
+
+		for (uint32_t p = 0; p < gone.part_count; p++) {
+			segs[p] = gone.parts[p].seg;
+		}
+
+		st = a->topic_ops.drop(a->topic_ops.ctx, &gone.def, segs);
+
+		if (st != RR_OK) {
+			RR_LOG_WARN("cannot delete the files of a dropped topic, status %d (topic_id = %u)",
+			            (int) st, (unsigned) d.topic_id);
+		}
+	}
+
+	rr_free(gone.parts);
+
+	RR_LOG_INFO("topic dropped at log index %llu (topic_id = %u, prepared aborted = %zu, cursors = "
+	            "%zu, leases = %zu, acl rules = %zu)",
+	            (unsigned long long) e->index, (unsigned) d.topic_id, aborted, cursors, leases,
+	            rules);
+	a->lease_epoch++;
+	a->visible_epoch++;
+	return RR_OK;
+}
