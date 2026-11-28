@@ -8,8 +8,9 @@
 
 #define RR_META_MAGIC 0x4D4D5252u /* "RRMM" in file order */
 /* 2 adds the members, 3 the config of each topic, 4 the ACL table, 5 the prepared and decided
- * tables, 6 the cursor table, 7 the local cursors, 8 the lease table. Older files still load */
-#define RR_META_VERSION 8u
+ * tables, 6 the cursor table, 7 the local cursors, 8 the lease table, 9 the owner hash of a decided
+ * row. Older files still load */
+#define RR_META_VERSION 9u
 #define RR_META_NAME "meta.rrm"
 #define RR_META_TMP_NAME "meta.rrm.tmp"
 
@@ -43,7 +44,9 @@
 #define RR_META_LEASE_BYTES 20u
 #define RR_META_CURSOR_BYTES 20u
 #define RR_META_PREPARED_BYTES 44u
-#define RR_META_DECIDED_BYTES 17u
+/* A decided row: version 5 to 8 stop after the outcome, version 9 adds the owner hash (8). */
+#define RR_META_DECIDED_V5_BYTES 17u
+#define RR_META_DECIDED_BYTES 25u
 #define RR_META_CRC_BYTES 4u
 #define RR_META_DIR_MAX 480u
 

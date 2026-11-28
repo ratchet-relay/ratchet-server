@@ -9,7 +9,10 @@
 #include "platform/file.h"
 #include "platform/socket.h"
 #include "server/server.h"
+#include "storage/metafile.h"
+#include "storage/segment.h"
 #include "testpki.h"
+#include "txn/apply.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \
@@ -1216,6 +1219,143 @@ static int test_lease_self_fence(void)
 	return 0;
 }
 
+#define PREPARE_PRINCIPAL "spiffe://rr.test/client/a"
+
+static int prepare_msg(int leader, uint32_t topic_id, uint8_t key, uint64_t seq, uint64_t *index)
+{
+	static const uint8_t value[1] = {9};
+	uint8_t buf[256];
+	rr_txn_msg_t m = {0};
+	rr_txn_payload_t p = {0};
+	size_t len = 0;
+
+	m.topic_id = topic_id;
+	memset(m.rec.idem_key, key, RR_IDEM_KEY_BYTES);
+	m.rec.value = value;
+	m.rec.value_len = 1;
+	p.producer_id = 1;
+	p.txn_seq = seq;
+	p.msgs = &m;
+	p.msg_count = 1;
+	CHECK(rr_txn_payload_encode(&p, buf, sizeof(buf), &len) == RR_OK);
+	CHECK(rr_server_prepare_encoded(srv[leader], PREPARE_PRINCIPAL, 1, seq, 1,
+	                                buf + RR_TXN_PAYLOAD_FIXED_BYTES,
+	                                len - RR_TXN_PAYLOAD_FIXED_BYTES, index) == RR_OK);
+	return 0;
+}
+
+typedef struct count_ctx {
+	const char *dir;
+	uint64_t records;
+	int bad;
+} count_ctx_t;
+
+static rr_status_t count_visit(const char *name, void *ctx)
+{
+	count_ctx_t *c = ctx;
+	size_t len = strlen(name);
+	char path[256];
+	rr_segment_reader_t *r = NULL;
+	rr_block_view_t v;
+	bool got = true;
+
+	if (len < 4 || strcmp(name + len - 4, ".rrs") != 0) {
+		return RR_OK;
+	}
+
+	snprintf(path, sizeof(path), "%s/%s", c->dir, name);
+
+	if (rr_segment_reader_open(path, NULL, &r) != RR_OK) {
+		c->bad = 1;
+		return RR_OK;
+	}
+
+	while (got && rr_segment_reader_next(r, &v, &got) == RR_OK) {
+		if (got) {
+			c->records += v.hdr.record_count;
+		}
+	}
+
+	rr_segment_reader_close(r);
+	return RR_OK;
+}
+
+/* The records in the segment files of the topic "orders" on node i. */
+static int node_records(int i, uint64_t *records)
+{
+	char dir[96];
+	count_ctx_t c = {.dir = dir};
+
+	snprintf(dir, sizeof(dir), ROOT "/n%d/topics/orders", i + 1);
+	CHECK(rr_dir_list(dir, count_visit, &c) == RR_OK);
+	CHECK(c.bad == 0);
+	*records = c.records;
+	return 0;
+}
+
+/*
+ * Two prepared transactions survive the loss of the leader. The new leader decides them (commit one,
+ * abort one), the old leader returns and applies both decisions from the log. Every node ends with
+ * the same tables and the same one message.
+ */
+static int test_prepare_failover(void)
+{
+	int leader = -1;
+	int old;
+	uint64_t last = 0;
+	uint64_t id_a = 0;
+	uint64_t id_b = 0;
+
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(create_topic(leader, "orders", &last) == 0);
+	CHECK(prepare_msg(leader, 1, 1, 1, &id_a) == 0);
+	CHECK(prepare_msg(leader, 1, 2, 2, &id_b) == 0);
+	last = id_b;
+	CHECK(wait_applied(last, 15000) == 0);
+
+	/* Nothing is written for a prepared transaction. */
+	for (int i = 0; i < NODES; i++) {
+		uint64_t records = 1;
+
+		CHECK(node_records(i, &records) == 0 && records == 0);
+	}
+
+	old = leader;
+	rr_server_destroy(srv[old]);
+	srv[old] = NULL;
+	CHECK(wait_leader(&leader) == 0 && leader != old);
+	CHECK(rr_server_decide(srv[leader], true, id_a, 2, 3, &last) == RR_OK);
+	CHECK(rr_server_decide(srv[leader], false, id_b, 2, 4, &last) == RR_OK);
+	CHECK(wait_applied(last, 15000) == 0);
+
+	CHECK(rr_server_create(&cfgs[old], &srv[old]) == RR_OK);
+	CHECK(commit_n(leader, 300, 1, &last) == 0);
+	CHECK(wait_applied(last, 20000) == 0);
+	CHECK(!rr_server_is_leader(srv[old]));
+
+	for (int i = 0; i < NODES; i++) {
+		rr_server_destroy(srv[i]);
+		srv[i] = NULL;
+	}
+
+	for (int i = 0; i < NODES; i++) {
+		char dir[96];
+		rr_meta_t m;
+		uint64_t records = 0;
+
+		snprintf(dir, sizeof(dir), ROOT "/n%d/txlog/1", i + 1);
+		CHECK(rr_meta_load(dir, 1, &m) == RR_OK);
+		CHECK(m.prepared_count == 0 && m.decided_count == 2);
+		CHECK(m.decided[0].index == id_a && m.decided[0].outcome == RR_TXN_OUTCOME_COMMITTED);
+		CHECK(m.decided[1].index == id_b && m.decided[1].outcome == RR_TXN_OUTCOME_ABORTED);
+		rr_meta_free(&m);
+		CHECK(node_records(i, &records) == 0 && records == 1);
+	}
+
+	return 0;
+}
+
 int main(void)
 {
 	rrt_ca_t ca;
@@ -1336,6 +1476,16 @@ int main(void)
 
 			clean_nodes();
 			rc = test_lease_leader_owner_death();
+		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_prepare_failover();
 		}
 
 		rrt_ca_free(&ca);

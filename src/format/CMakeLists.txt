@@ -10,6 +10,7 @@ add_library(rr_format STATIC
 	hdrblock.c
 	lease_payload.c
 	partition.c
+	principal_hash.c
 	record_decode.c
 	record_encode.c
 	topic_payload.c

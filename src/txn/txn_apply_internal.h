@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "format/principal_hash.h"
 #include "format/txn_payload.h"
 #include "txn/apply.h"
 
@@ -47,6 +48,7 @@ typedef struct apply_decided {
 	uint64_t index; /* the PREPARE index */
 	uint64_t decided_ts_us;
 	uint8_t outcome;
+	uint8_t owner[RR_PRINCIPAL_HASH_BYTES]; /* all zero when unknown */
 } apply_decided_t;
 
 struct rr_apply {

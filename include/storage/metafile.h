@@ -8,6 +8,7 @@
 #include "core/status.h"
 #include "core/topic_name.h"
 #include "format/acl.h"
+#include "format/principal_hash.h"
 #include "format/topic_payload.h"
 
 /*
@@ -64,11 +65,15 @@ typedef struct rr_meta_prepared {
 	uint8_t principal[RR_META_PRINCIPAL_MAX];
 } rr_meta_prepared_t;
 
-/* A decided transaction still inside the retention window (version 5). outcome: 1 or 2. */
+/*
+ * A decided transaction still inside the retention window (version 5). outcome: 1 or 2. owner is
+ * the principal hash of the preparing client (version 9), all zero when the file is older.
+ */
 typedef struct rr_meta_decided {
 	uint64_t index;
 	uint64_t decided_ts_us;
 	uint8_t outcome;
+	uint8_t owner[RR_PRINCIPAL_HASH_BYTES];
 } rr_meta_decided_t;
 
 #define RR_META_CURSORS_MAX 65536u

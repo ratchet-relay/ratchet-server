@@ -832,6 +832,12 @@ static int test_prepare(void)
 	CHECK(decide(&user, RR_NET_FRAME_ROLLBACK, 17, id1, &r) == 0);
 	CHECK(is_error(&r, 17, RR_NET_ERR_TXN_COMMITTED));
 
+	/* The outcome of a decided id is not shown to a client that did not prepare it. */
+	CHECK(decide(&other, RR_NET_FRAME_COMMIT, 18, id1, &r) == 0);
+	CHECK(is_error(&r, 18, RR_NET_ERR_TXN_UNKNOWN));
+	CHECK(decide(&admin, RR_NET_FRAME_ROLLBACK, 19, id1, &r) == 0);
+	CHECK(is_error(&r, 19, RR_NET_ERR_TXN_COMMITTED));
+
 	/* A rolled back transaction stays rolled back. */
 	CHECK(begin_publish_prepare(&user, 20, 2, &r, id2) == 0);
 	CHECK(decide(&user, RR_NET_FRAME_ROLLBACK, 23, id2, &r) == 0);
@@ -874,6 +880,12 @@ static int test_prepare(void)
 	CHECK(is_simple_ok(&r, RR_NET_FRAME_ROLLBACK_OK, 71));
 	CHECK(decide(&user, RR_NET_FRAME_COMMIT, 72, id1, &r) == 0);
 	CHECK(r.type == RR_NET_FRAME_COMMIT_OK);
+
+	/* The owner survives the restart: the checkpoint keeps it. */
+	CHECK(connect_as(&other, ports[0], "other") == 0);
+	CHECK(decide(&other, RR_NET_FRAME_COMMIT, 73, id1, &r) == 0);
+	CHECK(is_error(&r, 73, RR_NET_ERR_TXN_UNKNOWN));
+	rrt_client_close(&other);
 	rrt_client_close(&user);
 	stop_nodes(1);
 	limit_prepared = 0;

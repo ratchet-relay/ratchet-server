@@ -33,6 +33,9 @@ struct rr_file;
 /* SHA-256 of the whole file, read from offset 0. */
 rr_status_t rr_crypto_sha256_file(const struct rr_file *f, uint8_t out[RR_SHA256_BYTES]);
 
+/* SHA-256 of a buffer. */
+rr_status_t rr_crypto_sha256(const void *in, size_t len, uint8_t out[RR_SHA256_BYTES]);
+
 /* AES-256 key wrap (RFC 3394). Unwrap returns RR_ERR_CRYPTO for a wrong key or damaged data. */
 rr_status_t rr_crypto_wrap_key(const uint8_t kek[RR_KEY_BYTES], const uint8_t key[RR_KEY_BYTES],
                                uint8_t out[RR_WRAPPED_KEY_BYTES]);

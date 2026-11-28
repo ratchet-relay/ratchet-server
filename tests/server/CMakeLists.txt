@@ -12,6 +12,11 @@ target_link_libraries(test_server_crash PRIVATE rr_server)
 add_test(NAME server_crash COMMAND test_server_crash)
 set_tests_properties(server_crash PROPERTIES TIMEOUT 300)
 
+add_executable(test_server_crash_prepare test_server_crash_prepare.c)
+target_link_libraries(test_server_crash_prepare PRIVATE rr_server)
+add_test(NAME server_crash_prepare COMMAND test_server_crash_prepare)
+set_tests_properties(server_crash_prepare PROPERTIES TIMEOUT 300)
+
 add_executable(test_server_client test_server_client.c ../net/testpki.c ../net/testclient.c)
 target_include_directories(test_server_client PRIVATE ../net)
 target_link_libraries(test_server_client PRIVATE rr_server)

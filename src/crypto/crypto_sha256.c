@@ -5,6 +5,17 @@
 
 #define CHUNK 16384u
 
+rr_status_t rr_crypto_sha256(const void *in, size_t len, uint8_t out[RR_SHA256_BYTES])
+{
+	unsigned int n = 0;
+
+	if (EVP_Digest(in, len, out, &n, EVP_sha256(), NULL) != 1 || n != RR_SHA256_BYTES) {
+		return RR_ERR_CRYPTO;
+	}
+
+	return RR_OK;
+}
+
 rr_status_t rr_crypto_sha256_file(const rr_file_t *f, uint8_t out[RR_SHA256_BYTES])
 {
 	uint8_t buf[CHUNK];

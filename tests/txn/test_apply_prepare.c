@@ -264,6 +264,9 @@ static int test_prepare_commit_abort(void)
 	CHECK(rr_apply_prepared_oldest(a, &index) == RR_OK && index == 2);
 	CHECK(rr_segment_next_offset(seg) == 3);
 	CHECK(rr_apply_decided_find(a, 1, &outcome) == RR_OK && outcome == RR_TXN_OUTCOME_COMMITTED);
+	CHECK(rr_apply_decided_owned_by(a, 1, (const uint8_t *) principal, sizeof(principal) - 1));
+	CHECK(!rr_apply_decided_owned_by(a, 1, (const uint8_t *) "other", 5));
+	CHECK(!rr_apply_decided_owned_by(a, 77, (const uint8_t *) principal, sizeof(principal) - 1));
 
 	CHECK(apply_to(a, 5, 5) == 0);
 	CHECK(rr_apply_prepared_count(a) == 0);
@@ -325,7 +328,9 @@ static int test_seed_tables(void)
 
 	CHECK(apply_new(&b, 3) == RR_OK);
 	CHECK(rr_apply_prepared_load(b, rows, 2) == RR_OK);
-	CHECK(rr_apply_decided_add(b, 99, 1, RR_TXN_OUTCOME_ABORTED) == RR_OK);
+	static const uint8_t no_owner[RR_PRINCIPAL_HASH_BYTES] = {0};
+
+	CHECK(rr_apply_decided_add(b, 99, 1, RR_TXN_OUTCOME_ABORTED, no_owner) == RR_OK);
 	CHECK(rr_apply_decided_count(b) == 1);
 	CHECK(rr_apply_decided_at(b, 0, &d) == RR_OK && d.index == 99);
 	CHECK(rr_apply_decided_find(b, 99, &outcome) == RR_OK && outcome == RR_TXN_OUTCOME_ABORTED);

@@ -43,6 +43,16 @@ static bool may_decide(struct rr_server *srv, const client_req_t *req,
 	return rr_server_authorize(srv, req->principal, "*", RR_ACL_ADMIN);
 }
 
+static bool may_read_outcome(struct rr_server *srv, const client_req_t *req, uint64_t prepare_index)
+{
+	if (rr_apply_decided_owned_by(srv->replay.apply, prepare_index,
+	                              (const uint8_t *) req->principal, strlen(req->principal))) {
+		return true;
+	}
+
+	return rr_server_authorize(srv, req->principal, "*", RR_ACL_ADMIN);
+}
+
 /* Reply for a transaction whose outcome is known. */
 static void reply_outcome(struct rr_server *srv, client_req_t *req, bool commit,
                           rr_txn_outcome_t outcome, uint32_t request_id, uint64_t index)
@@ -87,7 +97,9 @@ void rr_srvdecide_handle(struct rr_server *srv, client_req_t *req, bool commit,
 	}
 
 	if (rr_apply_prepared_find(srv->replay.apply, prepare_index, &info) != RR_OK) {
-		if (rr_apply_decided_find(srv->replay.apply, prepare_index, &outcome) == RR_OK) {
+		/* The outcome of a decided id goes only to its owner or an admin: others see "unknown". */
+		if (rr_apply_decided_find(srv->replay.apply, prepare_index, &outcome) == RR_OK &&
+		    may_read_outcome(srv, req, prepare_index)) {
 			reply_outcome(srv, req, commit, outcome, request_id, 0);
 		} else {
 			rr_srvtxn_reply_error(srv, req, request_id, RR_NET_ERR_TXN_UNKNOWN);
