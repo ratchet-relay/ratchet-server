@@ -3,9 +3,14 @@
 #include <string.h>
 #include <sys/wait.h>
 
+#include "client/rr_client.h"
+#include "core/endian.h"
 #include "core/log.h"
+#include "format/record.h"
+#include "net/client_frame.h"
 #include "platform/clock.h"
 #include "platform/dir.h"
+#include "testclient.h"
 #include "testcluster.h"
 
 #define CHECK(c)                                                                                   \
@@ -55,6 +60,37 @@ static int run_out(const char *who, uint16_t port, const char *args, char *out, 
 	snprintf(cmd, sizeof(cmd),
 	         "%s %s --host 127.0.0.1 --port %u --cert %s --key %s --ca %s "
 	         "--timeout 20 >" OUT_FILE " 2>/dev/null",
+	         RR_TOPIC_PATH, args, (unsigned) port, cert, key, ca);
+	st = system(cmd);
+	out[0] = '\0';
+
+	FILE *f = fopen(OUT_FILE, "r");
+
+	if (f != NULL) {
+		size_t n = fread(out, 1, cap - 1, f);
+
+		out[n] = '\0';
+		fclose(f);
+	}
+
+	return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
+/* Like run, with the error output of the tool in out. */
+static int run_err(const char *who, uint16_t port, const char *args, char *out, size_t cap)
+{
+	char cert[160];
+	char key[160];
+	char ca[160];
+	char cmd[1024];
+	int st;
+
+	tc_cert_path(who, cert, sizeof(cert));
+	tc_key_path(who, key, sizeof(key));
+	tc_ca_path(ca, sizeof(ca));
+	snprintf(cmd, sizeof(cmd),
+	         "%s %s --host 127.0.0.1 --port %u --cert %s --key %s --ca %s "
+	         "--timeout 20 >/dev/null 2>" OUT_FILE,
 	         RR_TOPIC_PATH, args, (unsigned) port, cert, key, ca);
 	st = system(cmd);
 	out[0] = '\0';
@@ -241,6 +277,206 @@ static int test_list_usage(void)
 	return 0;
 }
 
+static int test_drop_usage(void)
+{
+	CHECK(run_plain("drop-topic --help") == 0);
+	CHECK(run_plain("drop-topic") == 2);
+	CHECK(run_plain("drop-topic a b") == 2);
+	CHECK(run_plain("drop-topic --bogus a") == 2);
+	CHECK(run_plain("drop-topic --port 0 a") == 2);
+	return 0;
+}
+
+/* Run with a terminal on standard input that types the line. Returns the exit code or -1. */
+static int run_typed(uint16_t port, const char *line, const char *args)
+{
+	char cert[160];
+	char key[160];
+	char ca[160];
+	char cmd[1536];
+	int st;
+
+	tc_cert_path("admin", cert, sizeof(cert));
+	tc_key_path("admin", key, sizeof(key));
+	tc_ca_path(ca, sizeof(ca));
+#ifdef __linux__
+#define PTY_PREFIX                                                                                 \
+	"script -qec \"%s %s --host 127.0.0.1 --port %u --cert %s --key %s --ca %s --timeout 20\" "    \
+	"/dev/null"
+	snprintf(cmd, sizeof(cmd), "printf '%%s\\n' '%s' | " PTY_PREFIX " >/dev/null 2>&1", line,
+	         RR_TOPIC_PATH, args, (unsigned) port, cert, key, ca);
+#else
+	snprintf(
+	    cmd, sizeof(cmd),
+	    "printf '%%s\\n' '%s' | script -q /dev/null %s %s --host 127.0.0.1 --port %u --cert %s "
+	    "--key %s --ca %s --timeout 20 >/dev/null 2>&1",
+	    line, RR_TOPIC_PATH, args, (unsigned) port, cert, key, ca);
+#endif
+	st = system(cmd);
+	return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
+/* A sandbox may refuse a pseudo terminal. */
+static int pty_works(void)
+{
+	char cmd[128];
+	int st;
+
+#ifdef __linux__
+	snprintf(cmd, sizeof(cmd), "script -qec 'test -t 0' /dev/null </dev/null >/dev/null 2>&1");
+#else
+	snprintf(cmd, sizeof(cmd), "script -q /dev/null test -t 0 </dev/null >/dev/null 2>&1");
+#endif
+	st = system(cmd);
+	return WIFEXITED(st) && WEXITSTATUS(st) == 0;
+}
+
+static rrc_options_t conn_options(uint16_t port, const char *who)
+{
+	static char cert[160];
+	static char key[160];
+	static char ca[160];
+	rrc_options_t o = {0};
+
+	tc_cert_path(who, cert, sizeof(cert));
+	tc_key_path(who, key, sizeof(key));
+	tc_ca_path(ca, sizeof(ca));
+	o.host = "127.0.0.1";
+	o.port = port;
+	o.cert_file = cert;
+	o.key_file = key;
+	o.ca_file = ca;
+	o.timeout_ms = 5000;
+	return o;
+}
+
+/* Open a transaction of the user on the topic and leave it open. */
+static int stage_message(rrt_client_t *c, uint16_t port, const char *topic)
+{
+	char cert[160];
+	char key[160];
+	char ca[160];
+	uint8_t body[RR_NET_CLIENT_HELLO_BYTES];
+	uint8_t begin[RR_NET_BEGIN_BYTES] = {0};
+	uint8_t buf[512];
+	uint8_t rbody[RR_NET_CLIENT_REPLY_MAX];
+	rr_net_client_hello_t h = {RR_NET_CLIENT_VERSION, 0};
+	rr_net_publish_t head = {3, RR_NET_PUBLISH_IN_TXN, RR_NET_ACK_COMMIT, 1};
+	rr_record_t rec = {0};
+	uint8_t type = 0;
+	size_t len = 0;
+	size_t n = 0;
+
+	tc_cert_path("user", cert, sizeof(cert));
+	tc_key_path("user", key, sizeof(key));
+	tc_ca_path(ca, sizeof(ca));
+	CHECK(rrt_client_open(c, port, cert, key, ca) == 0);
+	rr_net_client_hello_encode(&h, body);
+	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_CLIENT_HELLO, body, sizeof(body)) == 0);
+	CHECK(rrt_client_recv_frame(c, &type, rbody, sizeof(rbody), &len) == 0);
+	CHECK(type == RR_NET_FRAME_SERVER_HELLO);
+
+	rr_put_le32(begin, 2);
+	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_BEGIN, begin, sizeof(begin)) == 0);
+	CHECK(rrt_client_recv_frame(c, &type, rbody, sizeof(rbody), &len) == 0);
+	CHECK(type == RR_NET_FRAME_BEGIN_OK);
+
+	memset(rec.idem_key, 7, RR_IDEM_KEY_BYTES);
+	rec.value = (const uint8_t *) "v";
+	rec.value_len = 1;
+	rr_net_publish_head_encode(&head, buf);
+	CHECK(rr_net_publish_msg_encode(topic, &rec, buf + RR_NET_PUBLISH_FIXED,
+	                                sizeof(buf) - RR_NET_PUBLISH_FIXED, &n) == RR_OK);
+	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_PUBLISH, buf, RR_NET_PUBLISH_FIXED + n) == 0);
+	CHECK(rrt_client_recv_frame(c, &type, rbody, sizeof(rbody), &len) == 0);
+	CHECK(type == RR_NET_FRAME_PUBLISH_OK);
+	return 0;
+}
+
+static int topic_exists(int node, const char *name)
+{
+	uint32_t id = 0;
+
+	return rr_server_topic_find(tc_srv[node], name, &id) == RR_OK;
+}
+
+static int test_drop(void)
+{
+	char out[4096];
+	int leader = tc_leader();
+	uint16_t port = tc_ports[leader];
+	rrc_options_t o = conn_options(port, "admin");
+	rrc_conn_t *c = NULL;
+	rrc_acl_row_t rows[2];
+	rrc_acl_changed_t done;
+	rrc_acl_rule_t *rules = NULL;
+	size_t count = 0;
+	uint64_t version = 0;
+	rrt_client_t raw;
+
+	/* Rules for the user: one on the exact name a1 and one on the prefix a*. */
+	memset(rows, 0, sizeof(rows));
+	rows[0].op = RRC_ACL_ADD;
+	snprintf(rows[0].rule.principal, sizeof(rows[0].rule.principal), "%s", TC_USER);
+	snprintf(rows[0].rule.topic, sizeof(rows[0].rule.topic), "a1");
+	rows[0].rule.actions = RRC_ACL_PUBLISH;
+	rows[1] = rows[0];
+	snprintf(rows[1].rule.topic, sizeof(rows[1].rule.topic), "a*");
+	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_acl_list(c, NULL, &rules, &count, &version) == RRC_OK);
+	rrc_acl_free(rules);
+	CHECK(rrc_acl_change(c, version, rows, 2, &done) == RRC_OK);
+	rrc_close(c);
+
+	/* No terminal and no --force: it prints the impact and refuses. */
+	CHECK(run_out("admin", port, "drop-topic payments </dev/null", out, sizeof(out)) == 1);
+	CHECK(strstr(out, "active consumers:") != NULL && strstr(out, "messages:") != NULL);
+	CHECK(topic_exists(leader, "payments"));
+
+	/* An unknown topic, and a principal with no admin right, even with --force. */
+	CHECK(run("admin", port, "drop-topic --force nosuch") == 1);
+	CHECK(run("user", port, "drop-topic --force payments") == 1);
+	CHECK(topic_exists(leader, "payments"));
+
+	/* An open transaction of the topic cancels the drop unless --force. */
+	CHECK(stage_message(&raw, port, "a1") == 0);
+	CHECK(run_out("admin", port, "drop-topic a1 </dev/null", out, sizeof(out)) == 1);
+	CHECK(strstr(out, "open transactions:   1") != NULL);
+	CHECK(run_err("admin", port, "drop-topic a1 </dev/null", out, sizeof(out)) == 1);
+	CHECK(strstr(out, "use --force to abort them") != NULL);
+	CHECK(topic_exists(leader, "a1"));
+	CHECK(run("admin", port, "drop-topic --force a1") == 0);
+	CHECK(!topic_exists(leader, "a1"));
+	CHECK(segment_files(leader, "a1") == -1);
+	rrt_client_close(&raw);
+
+	/* The exact-name rule went with the topic. The prefix rule stays. */
+	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_acl_list(c, TC_USER, &rules, &count, &version) == RRC_OK);
+	CHECK(count == 1 && strcmp(rules[0].topic, "a*") == 0);
+	rrc_acl_free(rules);
+	rrc_close(c);
+
+	/* A wrong name at the question drops nothing, the right name drops. */
+	if (pty_works()) {
+		CHECK(run_typed(port, "nope", "drop-topic payments") == 1);
+		CHECK(topic_exists(leader, "payments"));
+		CHECK(run_typed(port, "payments", "drop-topic payments") == 0);
+	} else {
+		fputs("rr_topic: no pseudo terminal here, the typed confirmation is not tested\n", stderr);
+		CHECK(run("admin", port, "drop-topic --force payments") == 0);
+	}
+
+	CHECK(!topic_exists(leader, "payments"));
+
+	/* Through a follower the tool follows the redirect. */
+	CHECK(run("admin", tc_ports[(leader + 1) % TC_NODES],
+	          "drop-topic --force --server-id '" TC_NODE_PREFIX "*' orders") == 0);
+	CHECK(!topic_exists(leader, "orders"));
+	CHECK(run("admin", port, "drop-topic --force orders") == 1);
+	return 0;
+}
+
 int main(void)
 {
 	int rc;
@@ -257,6 +493,10 @@ int main(void)
 	}
 
 	if (rc == 0) {
+		rc = test_drop_usage();
+	}
+
+	if (rc == 0) {
 		rc = tc_start();
 	}
 
@@ -266,6 +506,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_list();
+	}
+
+	if (rc == 0) {
+		rc = test_drop();
 	}
 
 	tc_stop();
