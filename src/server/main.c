@@ -1,3 +1,4 @@
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -5,12 +6,73 @@
 
 #include "config/config.h"
 #include "core/log.h"
+#include "core/macros.h"
 #include "crypto/crypto.h"
 #include "ext/ext.h"
 #include "platform/dir.h"
+#include "platform/mutex.h"
+#include "platform/signal.h"
 #include "server/server.h"
+#include "server/shutdown.h"
 
 #define USAGE "usage: rrd -D <datadir> | rrd --config <file> [-D <datadir>]\n"
+
+/* While a shutdown runs, the current step is logged again at this interval. */
+#define SHUTDOWN_WATCH_MS 5000u
+
+/* The signal thread reads srv. Both threads take mu to set or use it. */
+typedef struct run_state {
+	rr_mutex_t mu;
+	rr_server_t *srv;
+	atomic_bool stopping;
+} run_state_t;
+
+static run_state_t g_run;
+
+static void stop_server(run_state_t *rs)
+{
+	if (rr_mutex_lock(&rs->mu) != RR_OK) {
+		return;
+	}
+
+	if (rs->srv != NULL) {
+		rr_server_stop(rs->srv);
+	}
+
+	rr_status_t st = rr_mutex_unlock(&rs->mu);
+
+	RR_UNUSED(st);
+}
+
+static void on_signal(rr_signal_kind_t kind, int signo, void *ctx)
+{
+	run_state_t *rs = ctx;
+	const char *name = rr_signal_name(signo);
+
+	if (kind == RR_SIGNAL_RELOAD) {
+		RR_LOG_INFO("received %s: reload is not supported, ignored", name);
+		return;
+	}
+
+	if (atomic_exchange(&rs->stopping, true)) {
+		uint64_t ms = 0;
+		const char *step = rr_shutdown_current(&ms);
+
+		RR_LOG_WARN("received %s again: shutdown is already in progress (%s, for %llu s), waiting "
+		            "for it to finish; a SIGKILL is safe, the next start recovers from the log",
+		            name, step != NULL ? step : "starting", (unsigned long long) (ms / 1000u));
+		return;
+	}
+
+	RR_LOG_WARN("received %s: shutting down gracefully", name);
+	rr_shutdown_step("waiting for the run loop to stop (it finishes the current tick)");
+
+	if (rr_shutdown_watch_start(SHUTDOWN_WATCH_MS) != RR_OK) {
+		RR_LOG_WARN("cannot start the shutdown progress log, steps are still logged");
+	}
+
+	stop_server(rs);
+}
 
 static const char *kek_problem(rr_status_t st)
 {
@@ -131,11 +193,22 @@ int main(int argc, char **argv)
 		}
 	}
 
+	/* First, before any thread exists, so every thread inherits the signal block. */
+	rr_signal_t sig;
+
+	atomic_init(&g_run.stopping, false);
+
+	if (rr_mutex_init(&g_run.mu) != RR_OK || rr_signal_start(&sig, on_signal, &g_run) != RR_OK) {
+		RR_LOG_ERROR("cannot start the signal handling");
+		return 1;
+	}
+
 	rr_ext_manager_t *ext = NULL;
 	rr_status_t st = load_extensions(&cfg.global, &ext);
 
 	if (st != RR_OK) {
 		RR_LOG_ERROR("cannot load the extensions, status %d", (int) st);
+		rr_signal_stop(&sig);
 		return 1;
 	}
 
@@ -151,11 +224,42 @@ int main(int argc, char **argv)
 			RR_LOG_INFO("Ratchet Relay Server (rrd) ready, single node, no network listener (no peers)");
 		}
 
+		/* A signal that came before this point could not stop the server: do it now. */
+		if (rr_mutex_lock(&g_run.mu) == RR_OK) {
+			g_run.srv = srv;
+
+			if (atomic_load(&g_run.stopping)) {
+				rr_server_stop(srv);
+			}
+
+			rr_status_t ust = rr_mutex_unlock(&g_run.mu);
+
+			RR_UNUSED(ust);
+		}
+
 		st = rr_server_run(srv);
+
+		if (rr_mutex_lock(&g_run.mu) == RR_OK) {
+			g_run.srv = NULL;
+
+			rr_status_t ust = rr_mutex_unlock(&g_run.mu);
+
+			RR_UNUSED(ust);
+		}
+
 		rr_server_destroy(srv);
 	}
 
+	rr_shutdown_step("unloading the extensions");
 	rr_ext_unload(ext);
+
+	if (atomic_load(&g_run.stopping)) {
+		RR_LOG_WARN("shutdown complete");
+	}
+
+	rr_shutdown_watch_stop();
+	rr_signal_stop(&sig);
+	rr_mutex_destroy(&g_run.mu);
 
 	if (st != RR_OK) {
 		RR_LOG_ERROR("server failed with status %d", (int) st);

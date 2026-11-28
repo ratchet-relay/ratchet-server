@@ -3,6 +3,7 @@
 #include "core/log.h"
 #include "core/macros.h"
 #include "core/mem.h"
+#include "server/shutdown.h"
 #include "server_state_internal.h"
 
 static rr_status_t init_wake(struct rr_server *srv)
@@ -173,30 +174,43 @@ void rr_server_destroy(rr_server_t *srv)
 		return;
 	}
 
+	rr_shutdown_step("saving the member list and the local cursors");
 	rr_server_capture_members(srv);
 	rr_srvcur_capture(srv);
+	rr_shutdown_step("closing client connections");
 	rr_server_clients_close(srv);
+	rr_shutdown_step("stopping the node links");
 	rr_net_peers_stop(srv->net);
+	rr_shutdown_step("releasing client requests, leases, cursors and subscriptions");
 	rr_server_clients_destroy(srv);
 	rr_srvlease_destroy(srv);
 	rr_srvcur_destroy(srv);
 	rr_srvsub_destroy(srv);
 
 	if (srv->flusher != NULL) {
+		rr_shutdown_step("stopping the log flusher (queued writes reach the disk first)");
 		rr_flusher_stop(srv->flusher);
 	}
 
+	rr_shutdown_step("stopping consensus");
 	rr_consensus_destroy(srv->consensus);
 	srv->consensus = NULL;
 	rr_pool_destroy(srv->reqs);
 	rr_free(srv->read_buf);
 
 	if (srv->replay.apply != NULL) {
+		rr_shutdown_step("saving the final checkpoint (syncs the topic segments)");
+
 		rr_status_t st = rr_server_save_checkpoint(srv);
 
-		RR_UNUSED(st);
+		if (st != RR_OK) {
+			RR_LOG_ERROR("the final checkpoint failed with status %d: the next start replays the "
+			             "log since the last checkpoint",
+			             (int) st);
+		}
 	}
 
+	rr_shutdown_step("closing the topic segments and the log");
 	rr_replay_result_free(&srv->replay);
 	rr_server_close_segments(srv);
 	rr_txlog_close(srv->log);

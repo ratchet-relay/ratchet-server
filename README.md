@@ -157,9 +157,15 @@ Rules at startup:
 - A config error prints `rrd: config error: ...` and exits with status 1. A bad command line exits
   with status 2.
 
-Success looks like `rrd ready` in the log. `rrd` has no signal handler yet, so `SIGINT` or `SIGTERM`
-ends the process at once, with no final checkpoint. This is safe: the next start replays the log
-from the last checkpoint. It's saved every `checkpoint_interval` with a default of 30 seconds.
+Success looks like `rrd ready` in the log.
+
+To stop `rrd`, send `SIGINT` or `SIGTERM`. It shuts down in steps and exits with status 0. Each step
+is logged as a `WARN` line that starts with `shutdown:`, and the last line is `shutdown complete`.
+While a step takes long, the log repeats it every 5 seconds. A second signal does not cut the
+shutdown short: it logs the current step and the shutdown goes on. `SIGHUP` is ignored.
+
+A `SIGKILL` or a crash is safe too: the next start replays the log from the last checkpoint. The
+checkpoint is saved every `checkpoint_interval` with a default of 30 seconds, and at a clean stop.
 
 ### 4. Run a three-node cluster
 
