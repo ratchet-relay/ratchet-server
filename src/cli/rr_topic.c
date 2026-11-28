@@ -12,6 +12,7 @@ typedef struct subcommand {
 
 static const subcommand_t commands[] = {
     {"create-topic", topic_create, "create a topic"},
+    {"drop-topic", topic_drop, "drop a topic and all its data"},
     {"list-topics", topic_list, "list the topics you may see"},
     {"list-topic", topic_show, "show the settings of one topic"},
 };

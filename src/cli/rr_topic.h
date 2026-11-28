@@ -5,5 +5,6 @@
 int topic_create(int argc, char **argv);
 int topic_list(int argc, char **argv);
 int topic_show(int argc, char **argv);
+int topic_drop(int argc, char **argv);
 
 #endif
