@@ -30,8 +30,8 @@ typedef struct rr_delivery_cfg {
 	uint32_t batch_max_bytes;
 	uint32_t window_messages; /* unacked messages in flight, at least 1 */
 	uint32_t part_count;
-	const char *const *paths; /* one segment path per partition. Copied */
-	const uint8_t *kek;       /* NULL for an unencrypted topic. Copied */
+	const char *dir;    /* the topic folder. Copied */
+	const uint8_t *kek; /* NULL for an unencrypted topic. Copied */
 	const _Atomic uint64_t *visible;
 } rr_delivery_cfg_t;
 

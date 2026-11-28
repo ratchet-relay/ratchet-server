@@ -10,6 +10,7 @@
 #include "abi/rr_ext_hooks.h"
 #include "core/endian.h"
 #include "core/log.h"
+#include "core/mem.h"
 #include "crypto/crypto.h"
 #include "format/block.h"
 #include "format/file_header.h"
@@ -22,6 +23,7 @@
 #include "platform/thread.h"
 #include "server/server.h"
 #include "storage/segment.h"
+#include "storage/segment_files.h"
 #include "testclient.h"
 #include "testpki.h"
 
@@ -153,11 +155,12 @@ static uint32_t limit_timeout_ms;
 static uint32_t limit_keepalive_ms;
 static uint32_t limit_prepared;
 static uint64_t limit_prepared_age_ms;
-static uint32_t limit_window;      /* [consume] window_messages */
-static uint32_t limit_batch;       /* [consume] batch_messages and batch_max_messages */
-static uint32_t limit_batch_bytes; /* [consume] batch_bytes and batch_max_bytes */
-static uint64_t limit_flush_ms;    /* [consume] ack_flush_interval */
-static uint64_t limit_owner_ms;    /* [consume] owner_timeout */
+static uint32_t limit_window;         /* [consume] window_messages */
+static uint32_t limit_batch;          /* [consume] batch_messages and batch_max_messages */
+static uint32_t limit_batch_bytes;    /* [consume] batch_bytes and batch_max_bytes */
+static uint64_t limit_flush_ms;       /* [consume] ack_flush_interval */
+static uint64_t limit_owner_ms;       /* [consume] owner_timeout */
+static uint64_t create_segment_bytes; /* segment_bytes that create() asks for. Zero: the default */
 
 /* nodes is 1 for a single node, or NODES for a group. */
 static void make_config(int i, int nodes, const char *admin)
@@ -314,6 +317,7 @@ static int create(rrt_client_t *c, uint32_t rid, const char *name, uint32_t part
 	m.request_id = rid;
 	m.partition_count = parts;
 	m.encryption = enc;
+	m.segment_bytes = create_segment_bytes;
 	snprintf(m.name, sizeof(m.name), "%s", name);
 	CHECK(rr_net_topic_create_encode(&m, body, &len) == RR_OK);
 	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_TOPIC_CREATE, body, len) == 0);
@@ -1783,6 +1787,73 @@ static int test_kill_during_consume(void)
 	return 0;
 }
 
+#define ROLL_MESSAGES 40u
+#define ROLL_TAIL 10u
+
+/* A tiny segment_bytes rolls each partition many times. A consumer still gets every message in
+ * order, from the start and at the tail while the files roll. */
+static int test_consume_across_rolls(void)
+{
+	rr_net_subscribe_ok_t ok;
+	rrt_client_t admin;
+	rrt_client_t user;
+	rrt_client_t c;
+	reply_t r;
+	uint32_t id = 0;
+	uint64_t acked = 0;
+
+	clean_nodes();
+	create_segment_bytes = 256;
+	limit_window = 16;
+	limit_batch = 8;
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "events", 2, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_ok(&r, 1, &id));
+	CHECK(acl_change(&admin, RR_NET_FRAME_ACL_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME,
+	                 USER, "events*", &r) == 0);
+	CHECK(is_acl_ok(&r, 2, 1));
+
+	for (uint32_t i = 1; i <= ROLL_MESSAGES; i++) {
+		CHECK(publish(&user, 10u + i, RR_NET_PUBLISH_ALONE, "events", (uint8_t) i, 10, &r) == 0);
+		CHECK(is_publish_ok(&r, 10u + i, 1, RR_NET_MSG_OK, 0));
+	}
+
+	for (uint32_t p = 0; p < 2; p++) {
+		uint64_t *bases = NULL;
+		size_t n = 0;
+
+		CHECK(rr_segment_list(ROOT "/n1/topics/events", p, &bases, &n) == RR_OK);
+		CHECK(n >= 3);
+		rr_free(bases);
+	}
+
+	CHECK(connect_as(&c, ports[0], "user") == 0);
+	CHECK(subscribe_ok(&c, 30, RR_NET_SUB_BATCH, "app", &ok) == 0);
+	CHECK(ok.cursor == 0);
+	CHECK(consume_to(&c, &ok, ROLL_MESSAGES, &acked) == 0);
+	CHECK(acked == ROLL_MESSAGES);
+
+	for (uint32_t i = 1; i <= ROLL_TAIL; i++) {
+		CHECK(publish(&user, 100u + i, RR_NET_PUBLISH_ALONE, "events",
+		              (uint8_t) (ROLL_MESSAGES + i), 10, &r) == 0);
+		CHECK(is_publish_ok(&r, 100u + i, 1, RR_NET_MSG_OK, 0));
+	}
+
+	ok.cursor = acked;
+	CHECK(consume_to(&c, &ok, ROLL_MESSAGES + ROLL_TAIL, &acked) == 0);
+	CHECK(acked == ROLL_MESSAGES + ROLL_TAIL);
+
+	rrt_client_close(&c);
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	create_segment_bytes = 0;
+	limit_window = 0;
+	limit_batch = 0;
+	return 0;
+}
+
 static int send_token(rrt_client_t *c, uint8_t type, uint64_t token)
 {
 	uint8_t body[RR_NET_PING_BYTES];
@@ -2847,6 +2918,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_kill_during_consume();
+	}
+
+	if (rc == 0) {
+		rc = test_consume_across_rolls();
 	}
 
 	if (rc == 0) {

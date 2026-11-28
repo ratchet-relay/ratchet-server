@@ -1,8 +1,11 @@
 #include <string.h>
 
 #include "core/mem.h"
+#include "storage/segment_files.h"
 #include "storage/topic_reader.h"
 #include "storage_segment_internal.h"
+
+#define PATH_BYTES 1100u
 
 typedef struct part {
 	rr_file_t file;
@@ -10,6 +13,7 @@ typedef struct part {
 	rr_aead_t *aead;
 	rr_block_scan_t scan;
 	bool scan_ready;
+	bool torn; /* the last scan stopped inside a block */
 	bool in_block;
 	rr_block_header_t bh;
 	const uint8_t *records;
@@ -19,6 +23,7 @@ typedef struct part {
 	bool has_head;
 	rr_record_t head;
 	size_t head_used;
+	uint32_t part_no;
 } part_t;
 
 struct rr_topic_reader {
@@ -28,6 +33,9 @@ struct rr_topic_reader {
 	bool pending;
 	uint32_t pending_part;
 	uint32_t peeked_part;
+	char *dir;
+	uint8_t kek[RR_KEY_BYTES];
+	bool encrypted;
 };
 
 static void part_close(part_t *p)
@@ -60,7 +68,7 @@ static rr_status_t part_open(part_t *p, const char *path, const uint8_t *kek)
 }
 
 /* Next block of the file. *got is false at the end of what is complete on disk right now. */
-static rr_status_t part_next_block(part_t *p, bool *got)
+static rr_status_t scan_blocks(part_t *p, bool *got)
 {
 	for (int attempt = 0; attempt < 2; attempt++) {
 		rr_scan_result_t res;
@@ -77,6 +85,8 @@ static rr_status_t part_next_block(part_t *p, bool *got)
 			*got = true;
 			return RR_OK;
 		}
+
+		p->torn = res == RR_SCAN_TORN;
 
 		uint64_t size = 0;
 
@@ -97,13 +107,94 @@ static rr_status_t part_next_block(part_t *p, bool *got)
 	return RR_OK;
 }
 
+/*
+ * The file that starts where this one ends, when it exists with a whole header. *path holds its
+ * path then. A file the writer has just made, with no header yet, counts as not there.
+ */
+static rr_status_t next_file(const rr_topic_reader_t *r, const part_t *p, char *path, size_t cap,
+                             bool *exists)
+{
+	rr_file_t probe;
+	uint64_t size = 0;
+
+	*exists = false;
+	probe.fd = -1;
+
+	rr_status_t st = rr_segment_file_path(r->dir, p->part_no, p->scan.next_offset, path, cap);
+
+	if (st == RR_OK) {
+		st = rr_file_open(path, RR_FILE_READ, &probe);
+	}
+
+	if (st == RR_ERR_NOT_FOUND) {
+		return RR_OK;
+	}
+
+	if (st == RR_OK) {
+		st = rr_file_size(&probe, &size);
+	}
+
+	rr_file_close(&probe);
+	*exists = st == RR_OK && size >= RR_FILE_HEADER_BYTES;
+	return st;
+}
+
+static rr_status_t part_switch(const rr_topic_reader_t *r, part_t *p, const char *path, bool *got)
+{
+	uint64_t base = p->scan.next_offset;
+	uint32_t part_no = p->part_no;
+
+	part_close(p);
+	memset(p, 0, sizeof(*p));
+	p->part_no = part_no;
+
+	rr_status_t st = part_open(p, path, r->encrypted ? r->kek : NULL);
+
+	if (st == RR_OK && p->hdr.base_offset != base) {
+		st = RR_ERR_CORRUPT;
+	}
+
+	return st == RR_OK ? scan_blocks(p, got) : st;
+}
+
+/* The next block of the partition. At the end of a file it goes on to the next file, if any. */
+static rr_status_t part_next_block(const rr_topic_reader_t *r, part_t *p, bool *got)
+{
+	char path[PATH_BYTES];
+	bool exists = false;
+	rr_status_t st = scan_blocks(p, got);
+
+	if (st != RR_OK || *got) {
+		return st;
+	}
+
+	st = next_file(r, p, path, sizeof(path), &exists);
+
+	if (st != RR_OK || !exists) {
+		return st;
+	}
+
+	/* The next file exists, so the writer is done with this one: read what it added. */
+	st = scan_blocks(p, got);
+
+	if (st != RR_OK || *got) {
+		return st;
+	}
+
+	if (p->torn) {
+		return RR_ERR_CORRUPT;
+	}
+
+	return part_switch(r, p, path, got);
+}
+
 /* Make head the first message at or above from_seq, or clear has_head when none is ready. */
-static rr_status_t part_fill(part_t *p, uint64_t from_seq)
+static rr_status_t part_fill(const rr_topic_reader_t *r, part_t *p, uint64_t from_seq)
 {
 	while (!p->has_head) {
 		if (!p->in_block || p->idx >= p->bh.record_count) {
 			bool got = false;
-			rr_status_t st = part_next_block(p, &got);
+			rr_status_t st = part_next_block(r, p, &got);
 
 			if (st != RR_OK) {
 				return st;
@@ -138,10 +229,36 @@ static void part_advance(part_t *p)
 	p->has_head = false;
 }
 
-rr_status_t rr_topic_reader_open(const char *const *paths, uint32_t count, const uint8_t *kek,
+/* Open the oldest file of the partition. */
+static rr_status_t open_first(rr_topic_reader_t *r, uint32_t i)
+{
+	uint64_t *bases = NULL;
+	size_t n = 0;
+	char path[PATH_BYTES];
+	rr_status_t st = rr_segment_list(r->dir, i, &bases, &n);
+
+	if (st == RR_OK && n == 0) {
+		st = RR_ERR_NOT_FOUND;
+	}
+
+	if (st == RR_OK) {
+		st = rr_segment_file_path(r->dir, i, bases[0], path, sizeof(path));
+	}
+
+	rr_free(bases);
+
+	if (st == RR_OK) {
+		r->parts[i].part_no = i;
+		st = part_open(&r->parts[i], path, r->encrypted ? r->kek : NULL);
+	}
+
+	return st;
+}
+
+rr_status_t rr_topic_reader_open(const char *dir, uint32_t count, const uint8_t *kek,
                                  uint64_t from_seq, rr_topic_reader_t **out)
 {
-	if (paths == NULL || count == 0 || out == NULL) {
+	if (dir == NULL || count == 0 || out == NULL) {
 		return RR_ERR_INVALID;
 	}
 
@@ -151,15 +268,26 @@ rr_status_t rr_topic_reader_open(const char *const *paths, uint32_t count, const
 		return RR_ERR_NOMEM;
 	}
 
-	r->parts = rr_zalloc(RR_MEM_SEGMENT, count, sizeof(*r->parts));
+	size_t dir_len = strlen(dir) + 1u;
 
-	if (r->parts == NULL) {
+	r->parts = rr_zalloc(RR_MEM_SEGMENT, count, sizeof(*r->parts));
+	r->dir = rr_alloc(RR_MEM_SEGMENT, dir_len);
+
+	if (r->parts == NULL || r->dir == NULL) {
+		rr_free(r->parts);
+		rr_free(r->dir);
 		rr_free(r);
 		return RR_ERR_NOMEM;
 	}
 
+	memcpy(r->dir, dir, dir_len);
 	r->count = count;
 	r->from_seq = from_seq;
+	r->encrypted = kek != NULL;
+
+	if (kek != NULL) {
+		memcpy(r->kek, kek, RR_KEY_BYTES);
+	}
 
 	for (uint32_t i = 0; i < count; i++) {
 		r->parts[i].file.fd = -1;
@@ -168,7 +296,7 @@ rr_status_t rr_topic_reader_open(const char *const *paths, uint32_t count, const
 	rr_status_t st = RR_OK;
 
 	for (uint32_t i = 0; i < count && st == RR_OK; i++) {
-		st = part_open(&r->parts[i], paths[i], kek);
+		st = open_first(r, i);
 	}
 
 	if (st != RR_OK) {
@@ -200,7 +328,7 @@ rr_status_t rr_topic_reader_peek(rr_topic_reader_t *r, uint64_t limit_seq, rr_to
 
 	for (uint32_t i = 0; i < r->count; i++) {
 		part_t *p = &r->parts[i];
-		rr_status_t st = part_fill(p, r->from_seq);
+		rr_status_t st = part_fill(r, p, r->from_seq);
 
 		if (st != RR_OK) {
 			return st;
@@ -266,6 +394,8 @@ void rr_topic_reader_close(rr_topic_reader_t *r)
 		part_close(&r->parts[i]);
 	}
 
+	rr_crypto_cleanse(r->kek, sizeof(r->kek));
 	rr_free(r->parts);
+	rr_free(r->dir);
 	rr_free(r);
 }

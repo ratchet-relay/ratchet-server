@@ -1,0 +1,37 @@
+#ifndef RR_SEGMENT_FILES_H
+#define RR_SEGMENT_FILES_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "core/status.h"
+
+/*
+ * Segment files of a topic folder. A file is p<partition>-<base offset>.rrs. A partition has one
+ * file at a time that grows, and a new one starts at the offset where the old one ended.
+ */
+
+/* Bytes of a segment file name, with the end mark. */
+#define RR_SEGMENT_NAME_BYTES 32u
+
+rr_status_t rr_segment_file_name(uint32_t part, uint64_t base_offset, char *out, size_t cap);
+
+/* dir and name joined. RR_ERR_INVALID when the path does not fit. */
+rr_status_t rr_segment_file_path(const char *dir, uint32_t part, uint64_t base_offset, char *out,
+                                 size_t cap);
+
+/*
+ * The base offsets of the segment files of a partition, lowest first. *bases is NULL when there
+ * are none. The caller frees it with rr_free. Names that are not segment files are ignored.
+ */
+rr_status_t rr_segment_list(const char *dir, uint32_t part, uint64_t **bases, size_t *count);
+
+/*
+ * Remove the file when it is what a crash leaves while a segment is made: no longer than a file
+ * header, and shorter than one or all zero. Such a file holds no message. *dropped tells whether it
+ * was removed. The caller makes the folder entry durable.
+ */
+rr_status_t rr_segment_drop_torn(const char *path, bool *dropped);
+
+#endif

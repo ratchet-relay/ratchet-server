@@ -93,6 +93,48 @@ static rr_status_t fake_open(void *ctx, const rr_topic_def_t *def, rr_segment_t 
 	return RR_OK;
 }
 
+static int roll_calls;
+static int fail_roll; /* 1: roll returns RR_ERR_IO */
+
+/* The server's contract: sync the old writer, make the next file, take over the old writer. */
+static rr_status_t fake_roll(void *ctx, const rr_topic_def_t *def, uint32_t part, rr_segment_t *old,
+                             rr_segment_t **fresh)
+{
+	(void) ctx;
+	roll_calls++;
+
+	if (fail_roll || rr_segment_sync(old) != RR_OK) {
+		return RR_ERR_IO;
+	}
+
+	char path[128];
+	rr_segment_t *seg = NULL;
+	rr_segment_config_t cfg = {0};
+	uint64_t base = rr_segment_next_offset(old);
+
+	snprintf(path, sizeof(path), "%s/t%u-p%u-%llu.rrs", DIR_NAME, (unsigned) def->topic_id,
+	         (unsigned) part, (unsigned long long) base);
+	cfg.path = path;
+	cfg.group_id = GROUP;
+	cfg.segment_id = part;
+	cfg.base_offset = base;
+	cfg.partition_map_version = 1;
+
+	if (rr_segment_create(&cfg, &seg) != RR_OK) {
+		return RR_ERR_IO;
+	}
+
+	for (size_t i = 0; i < open_count; i++) {
+		if (open_segs[i] == old) {
+			open_segs[i] = seg;
+		}
+	}
+
+	rr_segment_close(old);
+	*fresh = seg;
+	return RR_OK;
+}
+
 static rr_topic_def_t make_def(uint32_t id, uint32_t parts, const char *name)
 {
 	rr_topic_def_t d;
@@ -359,11 +401,105 @@ static int test_failures(void)
 	return 0;
 }
 
+static int new_rolling_apply(rr_apply_t **a, rr_topic_def_t *d)
+{
+	rr_apply_topic_ops_t ops = {.open_topic = fake_open, .roll = fake_roll, .ctx = NULL};
+
+	CHECK(new_apply(a, 0) == 0);
+	rr_apply_set_topic_ops(*a, &ops);
+	roll_calls = 0;
+	fail_roll = 0;
+	*d = make_def(1, 1, "orders");
+	d->segment_bytes = 1;
+	return 0;
+}
+
+/* A full segment is replaced before the next batch. An empty one never rolls. */
+static int test_roll(void)
+{
+	rr_apply_t *a;
+	rr_topic_def_t d;
+
+	CHECK(new_rolling_apply(&a, &d) == 0);
+
+	rr_txlog_entry_t e = topic_entry(1, &d);
+
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+
+	for (uint64_t i = 2; i <= 6; i++) {
+		rr_txlog_entry_t c = commit_entry(i, 1);
+
+		CHECK(rr_apply_entry(a, &c) == RR_OK);
+		CHECK(roll_calls == (int) (i - 2));
+	}
+
+	uint64_t seq = 0;
+
+	CHECK(rr_apply_topic_next_seq(a, 1, &seq) == RR_OK && seq == 6);
+	CHECK(open_count == 1);
+	CHECK(rr_segment_base_offset(open_segs[0]) == 4 && rr_segment_next_offset(open_segs[0]) == 5);
+
+	rr_meta_t m;
+
+	rr_meta_init(&m, GROUP);
+	CHECK(rr_apply_checkpoint(a, &m) == RR_OK && m.topics[0].next_offsets[0] == 5);
+	rr_meta_free(&m);
+
+	/* Applied again over the same files: every message is skipped and nothing rolls. */
+	rr_apply_t *b;
+	rr_segment_t *last = open_segs[0];
+	rr_apply_topic_t t = {
+	    .topic_id = 1, .partition_count = 1, .segments = &last, .next_seq = 1, .def = &d};
+
+	CHECK(rr_apply_create(1, &b) == RR_OK);
+
+	rr_apply_topic_ops_t ops = {.open_topic = fake_open, .roll = fake_roll, .ctx = NULL};
+
+	rr_apply_set_topic_ops(b, &ops);
+	CHECK(rr_apply_add_topic(b, &t) == RR_OK);
+
+	for (uint64_t i = 2; i <= 6; i++) {
+		rr_txlog_entry_t c = commit_entry(i, 1);
+
+		CHECK(rr_apply_entry(b, &c) == RR_OK);
+	}
+
+	CHECK(roll_calls == 4);
+	CHECK(rr_apply_topic_next_seq(b, 1, &seq) == RR_OK && seq == 6);
+	CHECK(rr_segment_next_offset(last) == 5);
+
+	rr_apply_destroy(b);
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
+static int test_roll_failure(void)
+{
+	rr_apply_t *a;
+	rr_topic_def_t d;
+
+	CHECK(new_rolling_apply(&a, &d) == 0);
+
+	rr_txlog_entry_t e = topic_entry(1, &d);
+	rr_txlog_entry_t c = commit_entry(2, 1);
+
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_entry(a, &c) == RR_OK);
+	fail_roll = 1;
+	c = commit_entry(3, 1);
+	CHECK(rr_apply_entry(a, &c) == RR_ERR_IO && rr_apply_applied_index(a) == 2);
+	CHECK(rr_apply_entry(a, &c) == RR_ERR_IO);
+	CHECK(rr_segment_next_offset(open_segs[0]) == 1);
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
 int main(void)
 {
 	if (test_create_and_commit() != 0 || test_duplicates() != 0 ||
 	    test_checkpoint_keeps_config() != 0 || test_apply_again_after_crash() != 0 ||
-	    test_failures() != 0) {
+	    test_failures() != 0 || test_roll() != 0 || test_roll_failure() != 0) {
 		clean();
 		return 1;
 	}

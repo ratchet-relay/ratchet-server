@@ -37,7 +37,8 @@ rr_status_t rr_server_recover(struct rr_server *srv)
 	}
 
 	/* Topics come from TOPIC_CREATE entries and the checkpoint, until the metadata group exists. */
-	rr_apply_topic_ops_t topic_ops = {.open_topic = rr_server_open_topic, .ctx = srv};
+	rr_apply_topic_ops_t topic_ops = {
+	    .open_topic = rr_server_open_topic, .roll = rr_server_roll_segment, .ctx = srv};
 	rr_replay_config_t rcfg = {0};
 
 	rcfg.log = srv->log;

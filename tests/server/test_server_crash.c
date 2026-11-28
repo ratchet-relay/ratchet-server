@@ -33,6 +33,7 @@
 #define WINDOW 32u
 #define PARTITIONS 2u
 #define VALUE_BYTES 4096u
+#define SEGMENT_BYTES (64u * 1024u)
 
 /* One message of the child's progress: the applied index and the commits applied so far. */
 typedef struct ack {
@@ -142,7 +143,8 @@ static void child_main(int fd, uint32_t round)
 	}
 
 	if (rr_server_topic_find(srv, TOPIC_NAME, &topic_id) != RR_OK) {
-		rr_server_topic_spec_t spec = {.name = TOPIC_NAME, .partition_count = PARTITIONS};
+		rr_server_topic_spec_t spec = {
+		    .name = TOPIC_NAME, .partition_count = PARTITIONS, .segment_bytes = SEGMENT_BYTES};
 		uint64_t index = 0;
 
 		if (rr_server_topic_create(srv, &spec, &topic_id, &index) != RR_OK ||
@@ -224,6 +226,7 @@ static int read_acks(int fd, uint64_t want, ack_t *last, int blocking)
 }
 
 static int count_visit_total;
+static int files_seen; /* segment files after the last verify */
 
 typedef struct count_ctx {
 	uint64_t records;
@@ -304,8 +307,9 @@ static int verify(uint64_t acked_commits, uint64_t acked_index, uint64_t *total_
 		count_visit_total = 0;
 		CHECK(rr_dir_list(TOPIC_DIR, count_segment, &c) == RR_OK);
 		CHECK(c.bad == 0);
-		CHECK(count_visit_total == (int) PARTITIONS);
+		CHECK(count_visit_total >= (int) PARTITIONS);
 		CHECK(c.records == *total_messages);
+		files_seen = count_visit_total;
 	}
 
 	return 0;
@@ -359,6 +363,10 @@ static int test_kill_and_recover(void)
 		       (unsigned long long) last.commits, (unsigned long long) total_messages);
 	}
 
+	/* Every round wrote more than SEGMENT_BYTES, so the partitions rolled and the kills met rolls.
+	 */
+	CHECK(files_seen > (int) PARTITIONS);
+	printf("segment files after the last round: %d\n", files_seen);
 	return 0;
 }
 

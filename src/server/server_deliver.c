@@ -35,8 +35,7 @@ struct rr_delivery {
 	uint32_t batch_max_bytes;
 	uint32_t window;
 	uint32_t part_count;
-	char *path_block;
-	const char **paths;
+	char *dir;
 	uint8_t kek[RR_KEY_BYTES];
 	bool encrypted;
 	const _Atomic uint64_t *visible;
@@ -54,7 +53,7 @@ struct rr_delivery {
 
 rr_status_t rr_delivery_create(const rr_delivery_cfg_t *cfg, rr_delivery_t **out)
 {
-	if (cfg == NULL || out == NULL || cfg->part_count == 0 || cfg->paths == NULL ||
+	if (cfg == NULL || out == NULL || cfg->part_count == 0 || cfg->dir == NULL ||
 	    cfg->visible == NULL || cfg->window_messages == 0 || cfg->batch_max_messages == 0 ||
 	    cfg->batch_max_bytes == 0) {
 		return RR_ERR_INVALID;
@@ -66,31 +65,17 @@ rr_status_t rr_delivery_create(const rr_delivery_cfg_t *cfg, rr_delivery_t **out
 		return RR_ERR_NOMEM;
 	}
 
-	size_t total = 0;
+	size_t dir_len = strlen(cfg->dir) + 1u;
 
-	for (uint32_t i = 0; i < cfg->part_count; i++) {
-		total += strlen(cfg->paths[i]) + 1u;
-	}
+	d->dir = rr_alloc(RR_MEM_DELIVERY, dir_len);
 
-	d->path_block = rr_alloc(RR_MEM_DELIVERY, total);
-	d->paths = rr_zalloc(RR_MEM_DELIVERY, cfg->part_count, sizeof(*d->paths));
-
-	if (d->path_block == NULL || d->paths == NULL || rr_mutex_init(&d->mu) != RR_OK) {
-		rr_free(d->path_block);
-		rr_free(d->paths);
+	if (d->dir == NULL || rr_mutex_init(&d->mu) != RR_OK) {
+		rr_free(d->dir);
 		rr_free(d);
 		return RR_ERR_NOMEM;
 	}
 
-	size_t at = 0;
-
-	for (uint32_t i = 0; i < cfg->part_count; i++) {
-		size_t n = strlen(cfg->paths[i]) + 1u;
-
-		memcpy(d->path_block + at, cfg->paths[i], n);
-		d->paths[i] = d->path_block + at;
-		at += n;
-	}
+	memcpy(d->dir, cfg->dir, dir_len);
 
 	d->subscription_id = cfg->subscription_id;
 	d->form = cfg->form;
@@ -124,8 +109,7 @@ void rr_delivery_release(rr_delivery_t *d)
 	rr_topic_reader_close(d->reader);
 	rr_mutex_destroy(&d->mu);
 	rr_crypto_cleanse(d->kek, sizeof(d->kek));
-	rr_free(d->path_block);
-	rr_free(d->paths);
+	rr_free(d->dir);
 	rr_free(d->buf);
 	rr_free(d);
 }
@@ -247,7 +231,7 @@ static rr_status_t open_reader(rr_delivery_t *d, uint64_t visible)
 {
 	rr_topic_msg_t m;
 	bool got = false;
-	rr_status_t st = rr_topic_reader_open(d->paths, d->part_count, d->encrypted ? d->kek : NULL,
+	rr_status_t st = rr_topic_reader_open(d->dir, d->part_count, d->encrypted ? d->kek : NULL,
 	                                      d->position > 0 ? d->position : 1u, &d->reader);
 
 	d->has_prev = false;
@@ -501,7 +485,7 @@ rr_status_t rr_delivery_find_time(rr_delivery_t *d, uint64_t ts_us, uint64_t *se
 	rr_topic_reader_t *r = NULL;
 	uint64_t limit = atomic_load_explicit(d->visible, memory_order_acquire);
 	rr_status_t st =
-	    rr_topic_reader_open(d->paths, d->part_count, d->encrypted ? d->kek : NULL, 1u, &r);
+	    rr_topic_reader_open(d->dir, d->part_count, d->encrypted ? d->kek : NULL, 1u, &r);
 
 	*seq = 0;
 

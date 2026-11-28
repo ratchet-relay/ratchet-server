@@ -20,6 +20,10 @@
  * partly written block at the end of a file as not there yet. Damage anywhere else returns
  * RR_ERR_CORRUPT.
  *
+ * A partition is a list of segment files (storage/segment_files.h). The reader starts at the oldest
+ * file and goes on to the file that starts where the last one ended, once that file exists. A
+ * rolled file is final before the next one is made.
+ *
  * There is no index: opening at a sequence scans each partition from its first block.
  */
 typedef struct rr_topic_reader rr_topic_reader_t;
@@ -40,11 +44,11 @@ typedef struct rr_topic_msg {
 } rr_topic_msg_t;
 
 /*
- * paths holds one segment path per partition, in partition order. kek is NULL for an unencrypted
- * topic. The first message returned has a sequence of at least from_seq. RR_ERR_NOT_FOUND when a
- * file is missing. A wrong KEK returns RR_ERR_CRYPTO.
+ * dir is the topic folder and count the number of partitions. kek is NULL for an unencrypted topic
+ * and is copied. The first message returned has a sequence of at least from_seq.
+ * RR_ERR_NOT_FOUND when a partition has no file. A wrong KEK returns RR_ERR_CRYPTO.
  */
-rr_status_t rr_topic_reader_open(const char *const *paths, uint32_t count, const uint8_t *kek,
+rr_status_t rr_topic_reader_open(const char *dir, uint32_t count, const uint8_t *kek,
                                  uint64_t from_seq, rr_topic_reader_t **out);
 
 /*

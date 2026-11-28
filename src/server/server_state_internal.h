@@ -318,12 +318,17 @@ rr_status_t rr_srvcur_seek(struct rr_server *srv, uint32_t topic_id, const char 
 rr_status_t rr_srvcur_on_frame(void *ctx, int32_t from, uint8_t type, const uint8_t *body,
                                size_t len);
 
+/* The folder of a topic. RR_ERR_INVALID when it does not fit in cap bytes. */
+rr_status_t rr_server_topic_dir(const struct rr_server *srv, const char *topic, char *out,
+                                size_t cap);
+
 /*
- * The path of the segment file of one partition of a topic. RR_ERR_INVALID when it does not fit in
- * cap bytes.
+ * The apply step's way to start a new segment of a partition (rr_apply_topic_ops_t). Syncs the old
+ * writer, makes the file for base_offset, syncs the folder, and replaces the old writer in
+ * srv->segs, closing it. ctx is the server.
  */
-rr_status_t rr_server_segment_path(const struct rr_server *srv, const char *topic, uint32_t part,
-                                   char *out, size_t cap);
+rr_status_t rr_server_roll_segment(void *ctx, const rr_topic_def_t *def, uint32_t part,
+                                   rr_segment_t *old, rr_segment_t **fresh);
 
 /* Wake the Raft loop. Safe from any thread. */
 void rr_server_wake(struct rr_server *srv);

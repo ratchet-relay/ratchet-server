@@ -20,7 +20,7 @@
 /*
  * The apply step copies the messages of committed log entries into topic segments. It runs in log
  * order and is deterministic: topic sequence, partition and offset depend only on the log, so every
- * node writes the same segment bytes. One thread owns an apply.
+ * node writes the same messages at the same offsets. One thread owns an apply.
  *
  * Per entry, each message gets the next topic sequence of its topic, and a partition from
  * rr_partition_for over its message id. The messages of one partition go to its segment as one
@@ -30,9 +30,14 @@
  * segment's next offset are skipped, so applying an entry twice writes it once. Sequences and
  * offsets still advance for skipped messages.
  *
- * The apply does not roll, sync or close segments. The caller owns the writers. It opens the
- * segments of a new topic only through the topic ops (see rr_apply_set_topic_ops).
- * Not built yet: segment roll, duplicate producer transactions and duplicate message ids.
+ * Roll: before it writes to a partition, the apply asks the roll op for a new segment when the
+ * current one is at least the topic's segment_bytes. It never rolls an empty segment, so a segment
+ * can pass segment_bytes by one batch. Roll points depend on file size, so nodes may differ in
+ * where a partition's files end. Offsets, sequences and partitions do not differ.
+ *
+ * The apply does not sync or close segments. The caller owns the writers. It opens the segments of
+ * a new topic only through the topic ops (see rr_apply_set_topic_ops).
+ * Not built yet: duplicate producer transactions and duplicate message ids.
  */
 typedef struct rr_apply rr_apply_t;
 
@@ -56,6 +61,14 @@ typedef struct rr_apply_topic {
  */
 typedef struct rr_apply_topic_ops {
 	rr_status_t (*open_topic)(void *ctx, const rr_topic_def_t *def, rr_segment_t **segments);
+	/*
+	 * Start the next segment of a partition. The old writer is full and holds every message below
+	 * rr_segment_next_offset. roll makes the data of the old one durable, makes a writer whose base
+	 * offset is that next offset, and returns it in *fresh. It takes over the old writer: the apply
+	 * does not use it again. NULL means the topic never rolls.
+	 */
+	rr_status_t (*roll)(void *ctx, const rr_topic_def_t *def, uint32_t part, rr_segment_t *old,
+	                    rr_segment_t **fresh);
 	void *ctx;
 } rr_apply_topic_ops_t;
 

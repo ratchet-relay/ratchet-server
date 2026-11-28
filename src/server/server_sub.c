@@ -249,23 +249,10 @@ static rr_status_t make_delivery(struct rr_server *srv, uint32_t topic_id, const
 		return RR_ERR_NOT_FOUND;
 	}
 
-	const size_t path_bytes = RR_PATH_MAX + RR_TOPIC_NAME_MAX + 48;
-	const char *paths[RR_TOPIC_PARTITIONS_MAX];
-	char *bufs = rr_alloc(RR_MEM_DELIVERY, path_bytes * def.partition_count);
+	char dir[RR_PATH_MAX + RR_TOPIC_NAME_MAX + 48];
 
-	if (bufs == NULL) {
-		return RR_ERR_NOMEM;
-	}
-
-	for (uint32_t p = 0; p < def.partition_count; p++) {
-		char *path = bufs + (size_t) p * path_bytes;
-
-		if (rr_server_segment_path(srv, topic, p, path, path_bytes) != RR_OK) {
-			rr_free(bufs);
-			return RR_ERR_INVALID;
-		}
-
-		paths[p] = path;
+	if (rr_server_topic_dir(srv, topic, dir, sizeof(dir)) != RR_OK) {
+		return RR_ERR_INVALID;
 	}
 
 	rr_delivery_cfg_t cfg = {0};
@@ -276,14 +263,10 @@ static rr_status_t make_delivery(struct rr_server *srv, uint32_t topic_id, const
 	cfg.batch_max_bytes = max_bytes;
 	cfg.window_messages = srv->cfg.global.window_messages;
 	cfg.part_count = def.partition_count;
-	cfg.paths = paths;
+	cfg.dir = dir;
 	cfg.kek = def.encrypted ? srv->kek : NULL;
 	cfg.visible = visible;
-
-	rr_status_t st = rr_delivery_create(&cfg, out);
-
-	rr_free(bufs);
-	return st;
+	return rr_delivery_create(&cfg, out);
 }
 
 static size_t session_subs(const struct rr_server *srv, uint64_t session_id)

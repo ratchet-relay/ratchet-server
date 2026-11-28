@@ -65,6 +65,7 @@ rr_status_t rr_segment_append_batch(rr_segment_t *seg, const rr_message_view_t *
 /* Flush appended data to stable storage. */
 rr_status_t rr_segment_sync(rr_segment_t *seg);
 
+rr_offset_t rr_segment_base_offset(const rr_segment_t *seg);
 rr_offset_t rr_segment_next_offset(const rr_segment_t *seg);
 uint64_t rr_segment_size_bytes(const rr_segment_t *seg);
 void rr_segment_close(rr_segment_t *seg);
