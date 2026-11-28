@@ -294,7 +294,6 @@ rr_status_t rr_meta_save(const char *dir, const rr_meta_t *m)
 	char dst[RR_META_DIR_MAX + 32];
 	size_t size = 0;
 	uint8_t *buf = NULL;
-	bool open = false;
 	rr_file_t f = {.fd = -1};
 
 	if (m->topic_count > UINT32_MAX) {
@@ -335,7 +334,6 @@ rr_status_t rr_meta_save(const char *dir, const rr_meta_t *m)
 		goto cleanup;
 	}
 
-	open = true;
 	st = rr_file_pwrite(&f, buf, size, 0);
 
 	if (st == RR_OK) {
@@ -343,7 +341,6 @@ rr_status_t rr_meta_save(const char *dir, const rr_meta_t *m)
 	}
 
 	rr_file_close(&f);
-	open = false;
 
 	if (st == RR_OK) {
 		st = rr_file_rename(tmp, dst);
@@ -354,10 +351,6 @@ rr_status_t rr_meta_save(const char *dir, const rr_meta_t *m)
 	}
 
 cleanup:
-	if (open) {
-		rr_file_close(&f);
-	}
-
 	if (st != RR_OK) {
 		rr_file_unlink(tmp);
 	}

@@ -556,7 +556,7 @@ bool rr_srvsub_seek_answer(struct rr_server *srv, client_req_t *req)
 	}
 
 	/* Another SEEK of the same stream got there first, or the SET was dropped: try again. */
-	if (gen != req->seek_gen || row->value != req->seek_value) {
+	if (row == NULL || gen != req->seek_gen || row->value != req->seek_value) {
 		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_BUSY);
 		return true;
 	}
