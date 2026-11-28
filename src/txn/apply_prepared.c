@@ -399,7 +399,8 @@ rr_status_t rr_apply_decision_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 	}
 
 	uint8_t owner[RR_PRINCIPAL_HASH_BYTES];
-	rr_status_t st = rr_principal_hash(a->prepared[at].principal, a->prepared[at].principal_len, owner);
+	rr_status_t st =
+	    rr_principal_hash(a->prepared[at].principal, a->prepared[at].principal_len, owner);
 
 	if (st != RR_OK) {
 		return st;

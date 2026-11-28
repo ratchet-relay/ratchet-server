@@ -1,5 +1,6 @@
 /* One source, built several ways. The variant macros pick what the module gets wrong. */
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "abi/rr_ext.h"
@@ -186,32 +187,32 @@ int rr_test_ext_late_hooks(void)
 int rr_test_ext_hook_count(int which)
 {
 	switch (which) {
-	case 0:
-		return g_before;
-	case 1:
-		return g_after;
-	case 2:
-		return g_disc;
-	case 3:
-		return g_last_result;
-	case 4:
-		return (int) g_last_connections;
-	case 5:
-		return (int) g_last_established;
-	case 12:
-		return g_last_publish;
-	case 13:
-		return g_last_commit;
-	case 14:
-		return g_last_kind;
-	case 15:
-		return g_last_reason;
-	case 16:
-		return g_last_index;
-	case 17:
-		return g_last_timing;
-	default:
-		return which >= 6 && which <= 11 ? g_n[which - 6] : -1;
+		case 0:
+			return g_before;
+		case 1:
+			return g_after;
+		case 2:
+			return g_disc;
+		case 3:
+			return g_last_result;
+		case 4:
+			return (int) g_last_connections;
+		case 5:
+			return (int) g_last_established;
+		case 12:
+			return g_last_publish;
+		case 13:
+			return g_last_commit;
+		case 14:
+			return g_last_kind;
+		case 15:
+			return g_last_reason;
+		case 16:
+			return g_last_index;
+		case 17:
+			return g_last_timing;
+		default:
+			return which >= 6 && which <= 11 ? g_n[which - 6] : -1;
 	}
 }
 
@@ -219,6 +220,109 @@ int rr_test_ext_second_register(void)
 {
 	return g_second_register;
 }
+
+#if defined(VARIANT_SETTINGS) || defined(VARIANT_SETTINGS_REQ)
+#define HAS_SETTINGS 1
+#endif
+
+#ifdef HAS_SETTINGS
+static uint64_t g_num[5];
+static char g_text[4][256];
+static int g_wrong_type;
+
+RR_EXT_EXPORT uint64_t rr_test_ext_num(int idx);
+RR_EXT_EXPORT const char *rr_test_ext_text(int idx);
+RR_EXT_EXPORT int rr_test_ext_wrong_type(void);
+RR_EXT_EXPORT int rr_test_ext_late_setting(void);
+
+uint64_t rr_test_ext_num(int idx)
+{
+	return g_num[idx];
+}
+
+const char *rr_test_ext_text(int idx)
+{
+	return g_text[idx];
+}
+
+int rr_test_ext_wrong_type(void)
+{
+	return g_wrong_type;
+}
+
+int rr_test_ext_late_setting(void)
+{
+	rr_ext_setting_def_t d = {sizeof(d), RR_EXT_SETTING_U32, 0, "late", "1", 0, 0, NULL};
+
+	return g_host->register_setting(g_host->host_ctx, &d);
+}
+
+static void copy_text(int idx, const char *p)
+{
+	snprintf(g_text[idx], sizeof(g_text[idx]), "%s", p);
+}
+
+static int declare(const rr_ext_host_t *h)
+{
+	void *c = h->host_ctx;
+	rr_ext_setting_def_t count = {sizeof(count), RR_EXT_SETTING_U32, 0, "count", "5", 1, 100, NULL};
+	rr_ext_setting_def_t cache = {sizeof(cache), RR_EXT_SETTING_SIZE, 0,   "cache", "1MB",
+	                              1024,          1ull << 30,          NULL};
+	rr_ext_setting_def_t every = {
+	    sizeof(every), RR_EXT_SETTING_DURATION, 0, "every", "10s", 1000, 3600000, NULL};
+	rr_ext_setting_def_t on = {sizeof(on), RR_EXT_SETTING_BOOL, 0, "on", "false", 0, 0, NULL};
+	rr_ext_setting_def_t mode = {sizeof(mode),   RR_EXT_SETTING_ENUM, 0, "mode", "fast", 0, 0,
+	                             "off,fast,full"};
+	rr_ext_setting_def_t file = {
+	    sizeof(file), RR_EXT_SETTING_PATH, 0, "file", "stats/x.dat", 0, 100, NULL};
+	rr_ext_setting_def_t token = {
+	    sizeof(token), RR_EXT_SETTING_STRING, RR_EXT_SETTING_SECRET, "token", "default-token", 0, 0,
+	    NULL};
+	const char *p = NULL;
+	uint64_t scratch = 0;
+
+	if (h->register_setting(c, &count) != 0 || h->register_setting(c, &cache) != 0 ||
+	    h->register_setting(c, &every) != 0 || h->register_setting(c, &on) != 0 ||
+	    h->register_setting(c, &mode) != 0 || h->register_setting(c, &file) != 0 ||
+	    h->register_setting(c, &token) != 0) {
+		return 1;
+	}
+
+#ifdef VARIANT_SETTINGS_REQ
+	rr_ext_setting_def_t must = {sizeof(must), RR_EXT_SETTING_STRING, 0, "must", NULL, 0, 0, NULL};
+
+	if (h->register_setting(c, &must) != 0 || h->get_string(c, "must", &p) != 0) {
+		return 1;
+	}
+
+	copy_text(3, p);
+#endif
+
+	if (h->get_u64(c, "count", &g_num[0]) != 0 || h->get_u64(c, "cache", &g_num[1]) != 0 ||
+	    h->get_u64(c, "every", &g_num[2]) != 0 || h->get_u64(c, "on", &g_num[3]) != 0 ||
+	    h->get_u64(c, "mode", &g_num[4]) != 0 || h->get_string(c, "mode", &p) != 0) {
+		return 1;
+	}
+
+	copy_text(0, p);
+
+	if (h->get_string(c, "file", &p) != 0) {
+		return 1;
+	}
+
+	copy_text(1, p);
+
+	if (h->get_string(c, "token", &p) != 0) {
+		return 1;
+	}
+
+	copy_text(2, p);
+	g_wrong_type = (h->get_u64(c, "file", &scratch) == -1 ? 1 : 0) +
+	               (h->get_string(c, "count", &p) == -1 ? 1 : 0) +
+	               (h->get_u64(c, "nokey", &scratch) == -1 ? 1 : 0);
+	return 0;
+}
+#endif
 
 #ifdef VARIANT_OTHER
 const char *rr_ext_name(void)
@@ -239,6 +343,11 @@ const char *rr_ext_name(void)
 const char *rr_ext_name(void)
 {
 	return "test_veto";
+}
+#elif defined(HAS_SETTINGS)
+const char *rr_ext_name(void)
+{
+	return "test_settings";
 }
 #elif !defined(VARIANT_NO_NAME)
 const char *rr_ext_name(void)
@@ -283,6 +392,13 @@ int rr_ext_init(const rr_ext_host_t *host, void **ctx)
 	}
 
 	g_second_register = host->register_hooks(host->host_ctx, &g_hooks);
+
+#ifdef HAS_SETTINGS
+	if (declare(host) != 0) {
+		return 4;
+	}
+#endif
+
 	return host->register_log_sink(host->host_ctx, sink, NULL);
 #endif
 }

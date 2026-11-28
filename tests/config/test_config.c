@@ -675,12 +675,70 @@ static int test_client_settings(void)
 	return 0;
 }
 
+/* [ext.<name>] sections keep their lines as text for the extension loader. */
+static int test_ext_sections(void)
+{
+	static char text[4096];
+	char long_value[300];
+
+	CHECK(load("[ext.rr_extended_stats]\nsync_interval = 10s\nfile = stats/x.dat\n\n"
+	           "[logging]\nlevel = warn\n\n[ext.other]\na = 1\n\n"
+	           "[ext.rr_extended_stats]\nmore = yes\n",
+	           "/d") == RR_OK);
+	CHECK(cfg.ext_section_count == 2 && cfg.global.log_level == RR_LOG_WARN);
+	CHECK(strcmp(cfg.ext_sections[0].name, "rr_extended_stats") == 0 &&
+	      cfg.ext_sections[0].line == 1);
+	CHECK(cfg.ext_sections[0].count == 3);
+	CHECK(strcmp(cfg.ext_sections[0].items[0].key, "sync_interval") == 0);
+	CHECK(strcmp(cfg.ext_sections[0].items[0].value, "10s") == 0 &&
+	      cfg.ext_sections[0].items[0].line == 2);
+	CHECK(strcmp(cfg.ext_sections[0].items[2].key, "more") == 0 &&
+	      cfg.ext_sections[0].items[2].line == 12);
+	CHECK(strcmp(cfg.ext_sections[1].name, "other") == 0 && cfg.ext_sections[1].count == 1);
+
+	/* A file with no extension section has none. */
+	CHECK(load("[logging]\nlevel = info\n", "/d") == RR_OK && cfg.ext_section_count == 0);
+
+	CHECK(expect_error("[ext.Bad]\n", "an extension name") == 0);
+	CHECK(expect_error("[ext.]\n", "an extension name") == 0);
+	CHECK(expect_error("[ext.a-b]\n", "an extension name") == 0);
+	CHECK(expect_error("[ext.a]\nBad = 1\n", "a setting name") == 0);
+	CHECK(expect_error("[ext.a]\nk = 1\nk = 2\n", "repeated setting: k") == 0);
+	CHECK(expect_error("[extx.a]\n", "unknown section") == 0);
+
+	memset(long_value, 'v', sizeof(long_value) - 1);
+	long_value[sizeof(long_value) - 1] = '\0';
+	snprintf(text, sizeof(text), "[ext.a]\nk = %s\n", long_value);
+	CHECK(expect_error(text, "value is too long") == 0);
+
+	text[0] = '\0';
+
+	for (unsigned i = 0; i <= RR_EXTENSIONS_MAX; i++) {
+		size_t n = strlen(text);
+
+		snprintf(text + n, sizeof(text) - n, "[ext.e%u]\n", i);
+	}
+
+	CHECK(expect_error(text, "too many extension sections") == 0);
+	snprintf(text, sizeof(text), "[ext.a]\n");
+
+	for (unsigned i = 0; i <= RR_EXT_ITEMS_MAX; i++) {
+		size_t n = strlen(text);
+
+		snprintf(text + n, sizeof(text) - n, "k%u = 1\n", i);
+	}
+
+	CHECK(expect_error(text, "too many settings") == 0);
+	return 0;
+}
+
 int main(void)
 {
 	if (test_defaults_and_validate() != 0 || test_example_file() != 0 || test_values() != 0 ||
 	    test_unset_defaults_follow_global() != 0 || test_directory_of_file() != 0 ||
 	    test_errors() != 0 || test_error_values() != 0 || test_validate_topic_defaults() != 0 ||
-	    test_cluster() != 0 || test_extensions() != 0 || test_client_settings() != 0) {
+	    test_cluster() != 0 || test_extensions() != 0 || test_client_settings() != 0 ||
+	    test_ext_sections() != 0) {
 		return 1;
 	}
 

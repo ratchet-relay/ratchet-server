@@ -178,20 +178,20 @@ rr_status_t rr_consensus_recv(rr_consensus_t *c, int32_t from, const rr_consensu
 	rr_status_t st;
 
 	switch (msg->type) {
-	case RR_CONSENSUS_VOTE_REQ:
-		st = recv_vote_req(c, node, from, msg);
-		break;
-	case RR_CONSENSUS_VOTE_RESP:
-		st = recv_vote_resp(c, node, msg);
-		break;
-	case RR_CONSENSUS_APPEND_REQ:
-		st = recv_append_req(c, node, from, msg);
-		break;
-	case RR_CONSENSUS_APPEND_RESP:
-		st = recv_append_resp(c, node, msg);
-		break;
-	default:
-		return RR_ERR_INVALID;
+		case RR_CONSENSUS_VOTE_REQ:
+			st = recv_vote_req(c, node, from, msg);
+			break;
+		case RR_CONSENSUS_VOTE_RESP:
+			st = recv_vote_resp(c, node, msg);
+			break;
+		case RR_CONSENSUS_APPEND_REQ:
+			st = recv_append_req(c, node, from, msg);
+			break;
+		case RR_CONSENSUS_APPEND_RESP:
+			st = recv_append_resp(c, node, msg);
+			break;
+		default:
+			return RR_ERR_INVALID;
 	}
 
 	if (st == RR_ERR_IO) {

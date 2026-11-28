@@ -117,8 +117,7 @@ static int test_limit(void)
 
 int main(void)
 {
-	if (test_order() != 0 || test_remove() != 0 || test_touch() != 0 ||
-	    test_limit() != 0) {
+	if (test_order() != 0 || test_remove() != 0 || test_touch() != 0 || test_limit() != 0) {
 		return 1;
 	}
 

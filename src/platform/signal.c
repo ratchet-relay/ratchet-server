@@ -20,14 +20,14 @@ static void make_set(sigset_t *set)
 const char *rr_signal_name(int signo)
 {
 	switch (signo) {
-	case SIGINT:
-		return "SIGINT";
-	case SIGTERM:
-		return "SIGTERM";
-	case SIGHUP:
-		return "SIGHUP";
-	default:
-		return "signal";
+		case SIGINT:
+			return "SIGINT";
+		case SIGTERM:
+			return "SIGTERM";
+		case SIGHUP:
+			return "SIGHUP";
+		default:
+			return "signal";
 	}
 }
 

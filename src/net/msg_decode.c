@@ -111,49 +111,49 @@ static void read_fields(reader_t *r, rr_net_decoded_t *d)
 	rr_consensus_msg_t *m = &d->msg;
 
 	switch (m->type) {
-	case RR_CONSENSUS_VOTE_REQ:
-		m->prevote = get_bool(r);
-		m->candidate_id = get_id(r);
-		m->last_log_idx = get64(r);
-		m->last_log_term = get64(r);
-		break;
-	case RR_CONSENSUS_VOTE_RESP:
-		m->prevote = get_bool(r);
-		m->request_term = get64(r);
-		m->vote_granted = get_bool(r);
-		break;
-	case RR_CONSENSUS_APPEND_REQ:
-		m->leader_id = get_id(r);
-		m->msg_id = get64(r);
-		m->prev_log_idx = get64(r);
-		m->prev_log_term = get64(r);
-		m->leader_commit = get64(r);
-		m->entry_count = get32(r);
+		case RR_CONSENSUS_VOTE_REQ:
+			m->prevote = get_bool(r);
+			m->candidate_id = get_id(r);
+			m->last_log_idx = get64(r);
+			m->last_log_term = get64(r);
+			break;
+		case RR_CONSENSUS_VOTE_RESP:
+			m->prevote = get_bool(r);
+			m->request_term = get64(r);
+			m->vote_granted = get_bool(r);
+			break;
+		case RR_CONSENSUS_APPEND_REQ:
+			m->leader_id = get_id(r);
+			m->msg_id = get64(r);
+			m->prev_log_idx = get64(r);
+			m->prev_log_term = get64(r);
+			m->leader_commit = get64(r);
+			m->entry_count = get32(r);
 
-		/* Each entry takes at least its fixed bytes, so the count is bounded by the body. */
-		if (!r->bad && (m->entry_count > RR_NET_MSG_MAX_ENTRIES ||
-		                (size_t) m->entry_count * RR_NET_ENTRY_FIXED_BYTES > r->left)) {
-			r->bad = true;
-		}
-
-		if (!r->bad && m->entry_count > 0) {
-			d->entries = rr_zalloc(RR_MEM_NET, m->entry_count, sizeof(*d->entries));
-
-			if (d->entries == NULL) {
+			/* Each entry takes at least its fixed bytes, so the count is bounded by the body. */
+			if (!r->bad && (m->entry_count > RR_NET_MSG_MAX_ENTRIES ||
+			                (size_t) m->entry_count * RR_NET_ENTRY_FIXED_BYTES > r->left)) {
 				r->bad = true;
-				return;
 			}
 
-			m->entries = d->entries;
-			read_entries(r, d);
-		}
+			if (!r->bad && m->entry_count > 0) {
+				d->entries = rr_zalloc(RR_MEM_NET, m->entry_count, sizeof(*d->entries));
 
-		break;
-	default:
-		m->msg_id = get64(r);
-		m->success = get_bool(r);
-		m->current_idx = get64(r);
-		break;
+				if (d->entries == NULL) {
+					r->bad = true;
+					return;
+				}
+
+				m->entries = d->entries;
+				read_entries(r, d);
+			}
+
+			break;
+		default:
+			m->msg_id = get64(r);
+			m->success = get_bool(r);
+			m->current_idx = get64(r);
+			break;
 	}
 }
 

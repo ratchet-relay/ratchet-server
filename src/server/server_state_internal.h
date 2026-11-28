@@ -19,8 +19,8 @@
 #include "txn/cursor.h"
 #include "txn/flusher.h"
 #include "txn/replay.h"
-#include "txn/standby.h"
 #include "txn/stamp.h"
+#include "txn/standby.h"
 
 /* v1 runs one consensus group. Every file header and log record carries this id. */
 #define RR_SERVER_GROUP_ID 1u
@@ -94,8 +94,9 @@ struct rr_server {
 	uint64_t lease_index;     /* log index of the last LEASE entry proposed here, 0 for none */
 	uint64_t lease_leader_us; /* monotonic time this node became leader, 0 when it is not */
 	bool lease_dirty;         /* the leader should look at the leases at the next tick */
-	rr_standby_list_t *lease_released; /* leader: owners that sent a release, until the lease moves */
-	bool lease_fenced;        /* owner timeout: this node delivers for no subscription */
+	rr_standby_list_t
+	    *lease_released; /* leader: owners that sent a release, until the lease moves */
+	bool lease_fenced;   /* owner timeout: this node delivers for no subscription */
 	rr_heard_t heard[RR_CONSENSUS_MEMBERS_MAX]; /* last message from each peer */
 	size_t heard_count;
 	uint64_t leader_heard_us; /* last message from the leader, 0 until the first tick */
@@ -122,8 +123,8 @@ struct rr_server {
 	bool sub_mu_ready;
 	size_t sub_count;
 	uint32_t sub_next_id;
-	uint64_t feed_epoch; /* visible epoch at the last wake of the client threads */
-	bool feed_wake;      /* a window opened or a subscription started since the last wake */
+	uint64_t feed_epoch;      /* visible epoch at the last wake of the client threads */
+	bool feed_wake;           /* a window opened or a subscription started since the last wake */
 	uint64_t sub_lease_epoch; /* lease epoch at the last reconcile of the subscriptions */
 	bool sub_reconcile;       /* a subscription was added since the last reconcile */
 

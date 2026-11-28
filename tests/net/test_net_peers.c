@@ -455,7 +455,8 @@ static int test_aux_queue_full(node_t *n)
 
 	/* The link is still up: a frame sent now arrives. */
 	rr_put_le64(body, AUX_FRAMES + 1u);
-	CHECK(rr_net_peers_send_aux(n[0].p, 2, RR_NET_FRAME_CURSOR_UPDATE, body, sizeof(body)) == RR_OK);
+	CHECK(rr_net_peers_send_aux(n[0].p, 2, RR_NET_FRAME_CURSOR_UPDATE, body, sizeof(body)) ==
+	      RR_OK);
 	CHECK(wait_aux(n, &n[1], n[1].aux_got + 1u, 15000) == 0);
 	CHECK(n[1].aux_last == AUX_FRAMES + 1u && n[1].aux_bad == 0);
 	return 0;
@@ -592,8 +593,7 @@ int main(void)
 	     test_order_and_size(nodes) != 0 || test_remove_and_add(nodes) != 0 ||
 	     test_unknown_peer_and_bad_message(nodes) != 0 ||
 	     test_refused_message_closes_link(nodes) != 0 || test_restart(nodes) != 0 ||
-	     test_aux_queue_full(nodes) != 0 ||
-	     test_impostors() != 0;
+	     test_aux_queue_full(nodes) != 0 || test_impostors() != 0;
 
 	for (int i = 0; i < NODES; i++) {
 		rr_net_peers_stop(nodes[i].p);

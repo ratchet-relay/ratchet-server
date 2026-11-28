@@ -173,7 +173,8 @@ static void b_add(builder_t *b, uint32_t topic_id, const char *name, uint64_t se
 	}
 }
 
-/* The owner left on its own: its cursor reached the leader first, so the hand-off needs no fence. */
+/* The owner left on its own: its cursor reached the leader first, so the hand-off needs no fence.
+ */
 static void note_released(struct rr_server *srv, uint32_t topic_id, const char *name, uint32_t node,
                           uint64_t session)
 {
@@ -334,10 +335,9 @@ static void assign_rows(struct rr_server *srv, bool grace)
 		bool move = owner == NULL;
 
 		/* Grace waits for a silent owner. No wait for an owner that released or is this node. */
-		if (owner != NULL &&
-		    (!grace || owner->owner_node == self_id(srv) ||
-		     rr_standby_contains(srv->lease_released, topic_id, name, owner->owner_node,
-		                         owner->owner_session))) {
+		if (owner != NULL && (!grace || owner->owner_node == self_id(srv) ||
+		                      rr_standby_contains(srv->lease_released, topic_id, name,
+		                                          owner->owner_node, owner->owner_session))) {
 			move = !rr_standby_contains(srv->lease_registry, topic_id, name, owner->owner_node,
 			                            owner->owner_session);
 		}

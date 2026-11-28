@@ -573,7 +573,7 @@ static int load_ext(const char *path, rr_ext_manager_t **m)
 	CHECK(rr_file_open(path, RR_FILE_READ, &f) == RR_OK);
 	CHECK(rr_crypto_sha256_file(&f, spec.sha256) == RR_OK);
 	rr_file_close(&f);
-	CHECK(rr_ext_load(&spec, 1, m) == RR_OK);
+	CHECK(rr_ext_load(&spec, 1, NULL, m) == RR_OK);
 	return 0;
 }
 

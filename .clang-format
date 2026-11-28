@@ -13,3 +13,4 @@ AllowShortLoopsOnASingleLine: false
 PointerAlignment: Right
 SortIncludes: true
 SpaceAfterCStyleCast: true
+IndentCaseLabels: true

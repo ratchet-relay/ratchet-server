@@ -13,6 +13,17 @@
 
 struct rr_ext_manager;
 
+#define RR_EXT_KEY_BYTES 48u   /* a setting key with its terminating zero */
+#define RR_EXT_TEXT_BYTES 512u /* a string, path or enum value with its terminating zero */
+
+typedef struct ext_setting {
+	char key[RR_EXT_KEY_BYTES];
+	uint32_t type;
+	uint32_t flags;
+	uint64_t num;
+	char text[RR_EXT_TEXT_BYTES];
+} ext_setting_t;
+
 typedef struct ext_slot {
 	struct rr_ext_manager *owner;
 	char name[RR_EXT_NAME_MAX]; /* rr_ext_name, or the file name until it is read */
@@ -23,6 +34,12 @@ typedef struct ext_slot {
 	bool initialized;
 	bool has_hooks;
 	rr_ext_hooks_t hooks; /* a copy, with the fields the extension did not set zeroed */
+
+	const rr_ext_section_t *section; /* [ext.<name>] of the file, or NULL */
+	bool item_used[RR_EXT_SETTINGS_MAX];
+	bool settings_failed;
+	size_t setting_count;
+	ext_setting_t settings[RR_EXT_SETTINGS_MAX];
 } ext_slot_t;
 
 typedef struct ext_sink {
@@ -35,7 +52,8 @@ struct rr_ext_manager {
 	size_t count;
 	ext_sink_t sinks[RR_EXT_SINKS_MAX];
 	size_t sink_count;
-	bool registering; /* true only while rr_ext_init runs */
+	bool registering;                /* true only while rr_ext_init runs */
+	const rr_ext_settings_t *config; /* valid only while rr_ext_load runs. May be NULL */
 };
 
 /* Smallest hook table the host accepts: the header and the context. */
@@ -43,6 +61,14 @@ struct rr_ext_manager {
 
 /* The hook dispatch of abi/hooks.h reads the slots of this manager. NULL clears it. */
 void rr_hooks_set_manager(const struct rr_ext_manager *m);
+
+/* register_setting, get_u64 and get_string of the host table. See abi/rr_ext.h. */
+int rr_ext_setting_register(void *host_ctx, const rr_ext_setting_def_t *def);
+int rr_ext_setting_get_u64(void *host_ctx, const char *key, uint64_t *out);
+int rr_ext_setting_get_string(void *host_ctx, const char *key, const char **out);
+
+/* Log every key of the section that the extension did not declare. False when there was one. */
+bool rr_ext_settings_all_used(const ext_slot_t *slot);
 
 /* Fill the host table of a slot. */
 void rr_ext_host_fill(ext_slot_t *slot);

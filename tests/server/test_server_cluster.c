@@ -28,7 +28,7 @@
 #define SLOTS 4 /* room for one node that joins */
 
 static rr_config_t cfgs[SLOTS];
-static uint32_t pool_entries; /* 0 keeps the default flusher queue */
+static uint32_t pool_entries;   /* 0 keeps the default flusher queue */
 static uint64_t limit_owner_ms; /* [consume] owner_timeout, 0 keeps the default */
 static rr_server_t *srv[SLOTS];
 static uint16_t ports[SLOTS];
@@ -958,8 +958,9 @@ static int test_lease_handoff(void)
 }
 
 /*
- * An owner node dies. The leader drops its consumers after owner_timeout, then gives the role to the
- * next one with the fence flag: the generation goes up, so a late ack of the dead owner is dropped.
+ * An owner node dies. The leader drops its consumers after owner_timeout, then gives the role to
+ * the next one with the fence flag: the generation goes up, so a late ack of the dead owner is
+ * dropped.
  */
 static int test_lease_owner_death(void)
 {
@@ -1294,9 +1295,9 @@ static int node_records(int i, uint64_t *records)
 }
 
 /*
- * Two prepared transactions survive the loss of the leader. The new leader decides them (commit one,
- * abort one), the old leader returns and applies both decisions from the log. Every node ends with
- * the same tables and the same one message.
+ * Two prepared transactions survive the loss of the leader. The new leader decides them (commit
+ * one, abort one), the old leader returns and applies both decisions from the log. Every node ends
+ * with the same tables and the same one message.
  */
 static int test_prepare_failover(void)
 {

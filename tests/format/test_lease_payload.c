@@ -118,7 +118,8 @@ static int test_encode_rejects(void)
 	r = row(1, "__internal", 0, 1, 1);
 	CHECK(rr_lease_row_encode(RR_LEASE_OP_ASSIGN, &r, buf, sizeof(buf), &n) == RR_ERR_INVALID);
 
-	/* The generation rules: a fence needs room to bump and a generation to name, no fence needs 0. */
+	/* The generation rules: a fence needs room to bump and a generation to name, no fence needs 0.
+	 */
 	r = frow(1, "ok", UINT32_MAX, 1, 1);
 	CHECK(rr_lease_row_encode(RR_LEASE_OP_ASSIGN, &r, buf, sizeof(buf), &n) == RR_ERR_INVALID);
 	r = frow(1, "ok", 0, 1, 1);
@@ -189,27 +190,27 @@ static int test_malformed(void)
 		memcpy(bad, buf, len);
 
 		switch (field) {
-		case 0:
-			bad[first + 13] = 2;
-			break;
-		case 1:
-			bad[first + 14] = 1;
-			break;
-		case 2:
-			bad[first + 12] = 0;
-			break;
-		case 3:
-			rr_put_le32(bad + first + 8, 0);
-			break;
-		case 4:
-			rr_put_le64(bad + first + 16, 0);
-			break;
-		case 5:
-			rr_put_le32(bad + first, 0);
-			break;
-		default:
-			rr_put_le32(bad + first + 8, 0x80000000u);
-			break;
+			case 0:
+				bad[first + 13] = 2;
+				break;
+			case 1:
+				bad[first + 14] = 1;
+				break;
+			case 2:
+				bad[first + 12] = 0;
+				break;
+			case 3:
+				rr_put_le32(bad + first + 8, 0);
+				break;
+			case 4:
+				rr_put_le64(bad + first + 16, 0);
+				break;
+			case 5:
+				rr_put_le32(bad + first, 0);
+				break;
+			default:
+				rr_put_le32(bad + first + 8, 0x80000000u);
+				break;
 		}
 
 		CHECK(rr_lease_reader_open(bad, len, &r) == RR_OK);

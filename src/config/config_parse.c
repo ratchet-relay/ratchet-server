@@ -4,11 +4,14 @@
 #include "config_parse_internal.h"
 
 #define LINE_MAX_BYTES 1024u
-#define SECTION_MAX_BYTES 24u
+#define SECTION_MAX_BYTES 80u
+#define EXT_PREFIX "ext."
+#define EXT_PREFIX_LEN 4u
 
 typedef struct parser {
 	rr_config_t *cfg;
 	char section[SECTION_MAX_BYTES];
+	rr_ext_section_config_t *ext; /* the open [ext.<name>] section, or NULL */
 	bool partitions_set;
 	bool encryption_set;
 	unsigned line;
@@ -39,10 +42,89 @@ static char *trim(char *s)
 	return s;
 }
 
+static bool name_chars(const char *s, size_t max)
+{
+	size_t len = strlen(s);
+
+	if (len == 0 || len >= max) {
+		return false;
+	}
+
+	for (size_t i = 0; i < len; i++) {
+		if (!((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= '0' && s[i] <= '9') || s[i] == '_')) {
+			return false;
+		}
+	}
+
+	return true;
+}
+
+/* [ext.<name>]: find the section of that name or open a new one. */
+static rr_status_t open_ext_section(parser_t *p, const char *name)
+{
+	rr_config_t *cfg = p->cfg;
+
+	if (!name_chars(name, RR_EXT_SECTION_NAME_MAX)) {
+		return fail(p, "an extension name has 1 to 63 characters of a-z, 0-9 and _", name);
+	}
+
+	for (uint32_t i = 0; i < cfg->ext_section_count; i++) {
+		if (strcmp(cfg->ext_sections[i].name, name) == 0) {
+			p->ext = &cfg->ext_sections[i];
+			return RR_OK;
+		}
+	}
+
+	if (cfg->ext_section_count == RR_EXTENSIONS_MAX) {
+		return fail(p, "too many extension sections", name);
+	}
+
+	rr_ext_section_config_t *sec = &cfg->ext_sections[cfg->ext_section_count++];
+
+	snprintf(sec->name, sizeof(sec->name), "%s", name);
+	sec->line = p->line;
+	p->ext = sec;
+	return RR_OK;
+}
+
+static rr_status_t apply_ext_item(parser_t *p, const char *name, const char *value)
+{
+	rr_ext_section_config_t *sec = p->ext;
+
+	if (!name_chars(name, RR_EXT_KEY_MAX)) {
+		return fail(p, "a setting name has 1 to 47 characters of a-z, 0-9 and _", name);
+	}
+
+	if (strlen(value) >= RR_EXT_VALUE_MAX) {
+		return fail(p, "value is too long", name);
+	}
+
+	for (uint32_t i = 0; i < sec->count; i++) {
+		if (strcmp(sec->items[i].key, name) == 0) {
+			return fail(p, "repeated setting", name);
+		}
+	}
+
+	if (sec->count == RR_EXT_ITEMS_MAX) {
+		return fail(p, "too many settings in one extension section", name);
+	}
+
+	rr_ext_item_config_t *it = &sec->items[sec->count++];
+
+	snprintf(it->key, sizeof(it->key), "%s", name);
+	snprintf(it->value, sizeof(it->value), "%s", value);
+	it->line = p->line;
+	return RR_OK;
+}
+
 static rr_status_t apply_setting(parser_t *p, const char *name, const char *value)
 {
 	if (p->section[0] == '\0') {
 		return fail(p, "setting outside a section", name);
+	}
+
+	if (p->ext != NULL) {
+		return apply_ext_item(p, name, value);
 	}
 
 	const rr_config_key_t *key = rr_config_find_key(p->section, name);
@@ -88,6 +170,18 @@ static rr_status_t parse_line(parser_t *p, char *raw)
 		line[len - 1] = '\0';
 
 		char *name = trim(line + 1);
+
+		p->ext = NULL;
+
+		if (strncmp(name, EXT_PREFIX, EXT_PREFIX_LEN) == 0) {
+			rr_status_t st = open_ext_section(p, name + EXT_PREFIX_LEN);
+
+			if (st == RR_OK) {
+				snprintf(p->section, sizeof(p->section), "%s", name);
+			}
+
+			return st;
+		}
 
 		if (!rr_config_is_section(name)) {
 			return fail(p, "unknown section", name);

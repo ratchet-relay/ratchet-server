@@ -4,11 +4,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "abi/ext.h"
 #include "config/config.h"
 #include "core/log.h"
 #include "core/macros.h"
 #include "crypto/crypto.h"
-#include "abi/ext.h"
 #include "platform/dir.h"
 #include "platform/mutex.h"
 #include "platform/signal.h"
@@ -77,14 +77,14 @@ static void on_signal(rr_signal_kind_t kind, int signo, void *ctx)
 static const char *kek_problem(rr_status_t st)
 {
 	switch (st) {
-	case RR_ERR_NOT_FOUND:
-		return "the KEK file does not exist";
-	case RR_ERR_DENIED:
-		return "the KEK file must have mode 0600 or tighter";
-	case RR_ERR_INVALID:
-		return "the KEK file must be a regular file of exactly 32 bytes";
-	default:
-		return "the KEK file cannot be read";
+		case RR_ERR_NOT_FOUND:
+			return "the KEK file does not exist";
+		case RR_ERR_DENIED:
+			return "the KEK file must have mode 0600 or tighter";
+		case RR_ERR_INVALID:
+			return "the KEK file must be a regular file of exactly 32 bytes";
+		default:
+			return "the KEK file cannot be read";
 	}
 }
 
@@ -108,16 +108,35 @@ static bool make_dirs(const rr_global_config_t *g)
 
 _Static_assert(RR_EXTENSIONS_MAX == RR_EXT_MAX, "the config and the loader agree on the limit");
 
-static rr_status_t load_extensions(const rr_global_config_t *g, rr_ext_manager_t **out)
+static rr_status_t load_extensions(const rr_config_t *cfg, rr_ext_manager_t **out)
 {
+	const rr_global_config_t *g = &cfg->global;
 	rr_ext_spec_t specs[RR_EXT_MAX];
+	rr_ext_section_t sections[RR_EXTENSIONS_MAX];
+	rr_ext_item_t items[RR_EXTENSIONS_MAX][RR_EXT_ITEMS_MAX];
+	rr_ext_settings_t settings = {g->datadir, sections, cfg->ext_section_count};
 
 	for (uint32_t i = 0; i < g->extension_count; i++) {
 		specs[i].path = g->extensions[i].path;
 		memcpy(specs[i].sha256, g->extensions[i].sha256, sizeof(specs[i].sha256));
 	}
 
-	return rr_ext_load(specs, g->extension_count, out);
+	for (uint32_t i = 0; i < cfg->ext_section_count; i++) {
+		const rr_ext_section_config_t *c = &cfg->ext_sections[i];
+
+		for (uint32_t j = 0; j < c->count; j++) {
+			items[i][j].key = c->items[j].key;
+			items[i][j].value = c->items[j].value;
+			items[i][j].line = c->items[j].line;
+		}
+
+		sections[i].name = c->name;
+		sections[i].line = c->line;
+		sections[i].items = items[i];
+		sections[i].count = c->count;
+	}
+
+	return rr_ext_load(specs, g->extension_count, &settings, out);
 }
 
 static void log_startup(const rr_global_config_t *g, const char *config_path)
@@ -204,7 +223,7 @@ int main(int argc, char **argv)
 	}
 
 	rr_ext_manager_t *ext = NULL;
-	rr_status_t st = load_extensions(&cfg.global, &ext);
+	rr_status_t st = load_extensions(&cfg, &ext);
 
 	if (st != RR_OK) {
 		RR_LOG_ERROR("cannot load the extensions, status %d", (int) st);
@@ -221,7 +240,8 @@ int main(int argc, char **argv)
 			RR_LOG_INFO("rrd ready, node links on %s:%u (TLS 1.3, mTLS)", cfg.global.listen_addr,
 			            (unsigned) cfg.global.listen_port);
 		} else {
-			RR_LOG_INFO("Ratchet Relay Server (rrd) ready, single node, no network listener (no peers)");
+			RR_LOG_INFO(
+			    "Ratchet Relay Server (rrd) ready, single node, no network listener (no peers)");
 		}
 
 		/* A signal that came before this point could not stop the server: do it now. */

@@ -296,7 +296,8 @@ static int test_apply_rules(void)
 	CHECK(l->owner_node == 5);
 	CHECK(rr_cursor_table_find(rr_apply_cursors(a), TOPIC, "a")->generation == 1);
 
-	/* Naming the owner that holds the role is a no-op, even with a fence: it does not fence itself. */
+	/* Naming the owner that holds the role is a no-op, even with a fence: it does not fence itself.
+	 */
 	rows[0] = frow(TOPIC, "a", 1, 5, 60);
 	e = lease_entry(7, RR_LEASE_OP_ASSIGN, rows, 1);
 	CHECK(rr_apply_entry(a, &e) == RR_OK);

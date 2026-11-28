@@ -52,12 +52,12 @@ int rr_cons_type_for_config(const uint8_t *payload, size_t len)
 	}
 
 	switch (ch.op) {
-	case RR_CONFIG_ADD_NONVOTING:
-		return RAFT_LOGTYPE_ADD_NONVOTING_NODE;
-	case RR_CONFIG_PROMOTE:
-		return RAFT_LOGTYPE_ADD_NODE;
-	default:
-		return RAFT_LOGTYPE_REMOVE_NODE;
+		case RR_CONFIG_ADD_NONVOTING:
+			return RAFT_LOGTYPE_ADD_NONVOTING_NODE;
+		case RR_CONFIG_PROMOTE:
+			return RAFT_LOGTYPE_ADD_NODE;
+		default:
+			return RAFT_LOGTYPE_REMOVE_NODE;
 	}
 }
 

@@ -9,7 +9,8 @@ rr_status_t rr_dl_open(const char *path, rr_dl_t *out)
 {
 	char local[PATH_MAX];
 
-	/* dlopen searches the library paths for a name with no slash: open the file that was checked. */
+	/* dlopen searches the library paths for a name with no slash: open the file that was checked.
+	 */
 	if (strchr(path, '/') == NULL) {
 		if (snprintf(local, sizeof(local), "./%s", path) >= (int) sizeof(local)) {
 			return RR_ERR_INVALID;

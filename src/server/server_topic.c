@@ -148,17 +148,17 @@ static rr_status_t resolve(const struct rr_server *srv, const rr_server_topic_sp
 	memcpy(def->name, spec->name, strlen(spec->name));
 
 	switch (spec->encryption) {
-	case RR_SERVER_TOPIC_ENC_DEFAULT:
-		def->encrypted = d->encryption_enabled ? 1 : 0;
-		return RR_OK;
-	case RR_SERVER_TOPIC_ENC_ON:
-		def->encrypted = 1;
-		return RR_OK;
-	case RR_SERVER_TOPIC_ENC_OFF:
-		def->encrypted = 0;
-		return RR_OK;
-	default:
-		return RR_ERR_INVALID;
+		case RR_SERVER_TOPIC_ENC_DEFAULT:
+			def->encrypted = d->encryption_enabled ? 1 : 0;
+			return RR_OK;
+		case RR_SERVER_TOPIC_ENC_ON:
+			def->encrypted = 1;
+			return RR_OK;
+		case RR_SERVER_TOPIC_ENC_OFF:
+			def->encrypted = 0;
+			return RR_OK;
+		default:
+			return RR_ERR_INVALID;
 	}
 }
 
