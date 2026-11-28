@@ -53,11 +53,15 @@
  *   TOPIC_CREATE:    request id (4), partitions (4), segment bytes (8), max message bytes (8),
  *                    retention ms (8), encryption (1), name length (1), reserved (2), name
  *   TOPIC_CREATE_OK: request id (4), topic id (4), log index (8)
- *   ACL_ADD, ACL_REMOVE: request id (4), expected ACL version (8), actions (1), reserved (1),
- *                    principal length (2), topic length (2), reserved (2), principal, topic
+ *   ACL_CHANGE:      request id (4), expected ACL version (8), row count (2, 1 to 64), reserved
+ *                    (2), then each row: operation (1: 1 add, 2 remove, 3 remove principal),
+ *                    actions (1), principal length (2), topic length (2), principal, topic. A
+ *                    remove principal row has actions 0 and no topic.
  *   ACL_OK:          request id (4), ACL version (8), log index (8)
- *   ACL_LIST:        request id (4), rule index (4)
- *   ACL_RULE:        request id (4), ACL version (8), rule count (4), rule index (4), actions (1),
+ *   ACL_LIST:        request id (4), rule index (4), principal length (2), reserved (2), principal.
+ *                    A principal length of 0 lists every rule, else only the rules whose principal
+ *                    pattern equals the principal. The index counts inside the filtered list.
+ *   ACL_RULE:        request id (4), ACL version (8), filtered rule count (4), rule index (4), actions (1),
  *                    reserved (1), principal length (2), topic length (2), reserved (2),
  *                    principal, topic. A rule index past the end has actions 0 and no patterns.
  *   BEGIN:           request id (4)
@@ -118,9 +122,11 @@
 #define RR_NET_TOPIC_CREATE_OK_BYTES 16u
 
 #define RR_NET_ACL_PATTERN_MAX 256u
-#define RR_NET_ACL_CHANGE_FIXED 20u
+#define RR_NET_ACL_BATCH_MAX 64u
+#define RR_NET_ACL_CHANGE_FIXED 16u
+#define RR_NET_ACL_ROW_FIXED 6u
 #define RR_NET_ACL_OK_BYTES 20u
-#define RR_NET_ACL_LIST_BYTES 8u
+#define RR_NET_ACL_LIST_FIXED 12u
 #define RR_NET_ACL_RULE_FIXED 28u
 
 /* Most messages in one PUBLISH frame, so that its reply fits in a reply body. */
@@ -184,6 +190,11 @@
 #define RR_NET_MSG_OK 0u
 #define RR_NET_MSG_CONFLICT 1u
 
+/* Operations of an ACL_CHANGE row. */
+#define RR_NET_ACL_OP_ADD 1u
+#define RR_NET_ACL_OP_REMOVE 2u
+#define RR_NET_ACL_OP_REMOVE_PRINCIPAL 3u
+
 /* Bits of the actions byte of an ACL frame. */
 #define RR_NET_ACL_PUBLISH 1u
 #define RR_NET_ACL_CONSUME 2u
@@ -208,8 +219,8 @@ typedef enum rr_net_frame_type {
 	RR_NET_FRAME_REDIRECT = 19,        /* this node is not the leader: where the leader is */
 	RR_NET_FRAME_TOPIC_CREATE = 20,    /* admin request */
 	RR_NET_FRAME_TOPIC_CREATE_OK = 21, /* the topic exists */
-	RR_NET_FRAME_ACL_ADD = 22,         /* admin request: add actions to a rule */
-	RR_NET_FRAME_ACL_REMOVE = 23,      /* admin request: take actions from a rule */
+	RR_NET_FRAME_ACL_CHANGE = 22,      /* admin request: a batch of rule changes, all or nothing */
+	/* 23 is retired: never reuse it */
 	RR_NET_FRAME_ACL_LIST = 24,        /* admin request: read one rule */
 	RR_NET_FRAME_ACL_OK = 25,          /* the change is applied */
 	RR_NET_FRAME_ACL_RULE = 26,        /* the reply to ACL_LIST */

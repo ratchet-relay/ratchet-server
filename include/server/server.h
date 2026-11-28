@@ -118,12 +118,14 @@ rr_status_t rr_server_topic_create(rr_server_t *srv, const rr_server_topic_spec_
 rr_status_t rr_server_topic_find(const rr_server_t *srv, const char *name, uint32_t *topic_id);
 
 /*
- * Change the ACL table, on the Raft thread, on the leader. Proposes an ACL entry. The change takes
- * effect on a node when that node applies the entry. RR_ERR_DENIED on a node that is not the
- * leader. RR_ERR_CONFLICT when expected_version is not the version of the applied table,
- * RR_ERR_NOT_FOUND for a REMOVE of a missing rule, RR_ERR_LIMIT for a full table, RR_ERR_INVALID
- * for a bad change. RR_ERR_TIMEOUT while an earlier change of this node is not applied: try again.
- * RR_ERR_NOMEM when the flusher queue is full. On RR_OK, *index is the log index of the entry.
+ * Change the ACL table with a batch of rows, all or nothing, on the Raft thread, on the leader.
+ * Proposes an ACL entry. The change takes effect on a node when that node applies the entry.
+ * RR_ERR_DENIED on a node that is not the leader. RR_ERR_CONFLICT when expected_version is not the
+ * version of the applied table, RR_ERR_NOT_FOUND for a REMOVE or REMOVE_PRINCIPAL that finds
+ * nothing, RR_ERR_LIMIT for a full table, RR_ERR_INVALID for a bad batch. RR_ERR_TIMEOUT while an
+ * earlier change of this node is not applied: try again. RR_ERR_NOMEM when the flusher queue is
+ * full. On RR_OK, *index is the log index of the entry, or 0 when the batch changes nothing and no
+ * entry was proposed.
  */
 rr_status_t rr_server_acl_change(rr_server_t *srv, const rr_acl_change_t *c, uint64_t *index);
 

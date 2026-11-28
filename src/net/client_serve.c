@@ -133,8 +133,7 @@ static bool is_request(uint8_t type)
 {
 	switch (type) {
 		case RR_NET_FRAME_TOPIC_CREATE:
-		case RR_NET_FRAME_ACL_ADD:
-		case RR_NET_FRAME_ACL_REMOVE:
+		case RR_NET_FRAME_ACL_CHANGE:
 		case RR_NET_FRAME_ACL_LIST:
 		case RR_NET_FRAME_BEGIN:
 		case RR_NET_FRAME_PUBLISH:

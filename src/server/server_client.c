@@ -244,11 +244,10 @@ static void check_pending(struct rr_server *srv)
 	rr_srvcl_complete(srv, req);
 }
 
-/* Raft thread. An ACL add or remove: admin on "*" is needed. Waits in cl_pending like a create. */
-static void handle_acl_change(struct rr_server *srv, client_req_t *req, uint8_t op)
+/* Raft thread. An ACL batch: admin on "*" is needed. Waits in cl_pending like a create. */
+static void handle_acl_change(struct rr_server *srv, client_req_t *req)
 {
 	rr_net_acl_change_t m;
-	rr_acl_change_t c = {0};
 	uint64_t now = 0;
 
 	if (rr_srvcl_pending_busy(srv, req)) {
@@ -269,16 +268,16 @@ static void handle_acl_change(struct rr_server *srv, client_req_t *req, uint8_t 
 		return;
 	}
 
-	c.op = op;
-	c.expected_version = m.expected_version;
-	c.rule.actions = m.actions;
-	memcpy(c.rule.principal, m.principal, sizeof(c.rule.principal));
-	memcpy(c.rule.topic, m.topic, sizeof(c.rule.topic));
+	rr_status_t st = rr_server_acl_change(srv, &m.change, &req->index);
 
-	rr_status_t st = rr_acl_rule_check(&c.rule);
+	if (st == RR_OK && req->index == 0) {
+		rr_net_acl_ok_t ok = {m.request_id, rr_server_acl_version(srv), 0};
 
-	if (st == RR_OK) {
-		st = rr_server_acl_change(srv, &c, &req->index);
+		rr_net_acl_ok_encode(&ok, req->reply->body);
+		req->reply->type = RR_NET_FRAME_ACL_OK;
+		req->reply->len = RR_NET_ACL_OK_BYTES;
+		rr_srvcl_complete(srv, req);
+		return;
 	}
 
 	if (st != RR_OK || rr_clock_monotonic_us(&now) != RR_OK) {
@@ -292,7 +291,7 @@ static void handle_acl_change(struct rr_server *srv, client_req_t *req, uint8_t 
 	srv->cl_pending = req;
 }
 
-/* Raft thread. Read one rule of the applied table. Answered at once, on any node. */
+/* Raft thread. Read one rule of the applied table, filtered by principal when one is given. */
 static void handle_acl_list(struct rr_server *srv, client_req_t *req)
 {
 	rr_net_acl_list_t m;
@@ -307,11 +306,26 @@ static void handle_acl_list(struct rr_server *srv, client_req_t *req)
 		rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_DENIED);
 	} else {
 		const rr_acl_table_t *t = rr_apply_acl(srv->replay.apply);
-		const rr_acl_rule_t *rule = rr_acl_table_rule(t, m.index);
+		const rr_acl_rule_t *rule = NULL;
+		uint32_t total = 0;
+
+		for (size_t i = 0; i < rr_acl_table_count(t); i++) {
+			const rr_acl_rule_t *cand = rr_acl_table_rule(t, i);
+
+			if (m.principal[0] != '\0' && strcmp(cand->principal, m.principal) != 0) {
+				continue;
+			}
+
+			if (total == m.index) {
+				rule = cand;
+			}
+
+			total++;
+		}
 
 		r.request_id = m.request_id;
 		r.version = rr_acl_table_version(t);
-		r.total = (uint32_t) rr_acl_table_count(t);
+		r.total = total;
 		r.index = m.index;
 
 		if (rule != NULL) {
@@ -337,11 +351,8 @@ static void dispatch(struct rr_server *srv, client_req_t *req)
 		case RR_NET_FRAME_TOPIC_CREATE:
 			handle_topic_create(srv, req);
 			break;
-		case RR_NET_FRAME_ACL_ADD:
-			handle_acl_change(srv, req, RR_ACL_OP_ADD);
-			break;
-		case RR_NET_FRAME_ACL_REMOVE:
-			handle_acl_change(srv, req, RR_ACL_OP_REMOVE);
+		case RR_NET_FRAME_ACL_CHANGE:
+			handle_acl_change(srv, req);
 			break;
 		case RR_NET_FRAME_ACL_LIST:
 			handle_acl_list(srv, req);
