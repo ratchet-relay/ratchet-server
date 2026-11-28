@@ -70,12 +70,12 @@ add_subdirectory(src/storage)
 add_subdirectory(src/consensus)
 add_subdirectory(src/txn)
 add_subdirectory(src/net)
-add_subdirectory(src/ext)
+add_subdirectory(src/abi)
 add_subdirectory(src/server)
 
 add_library(rrcore INTERFACE)
 target_link_libraries(rrcore INTERFACE
-	rr_core rr_platform rr_crypto rr_format rr_config rr_storage rr_consensus rr_txn rr_net rr_ext rr_server
+	rr_core rr_platform rr_crypto rr_format rr_config rr_storage rr_consensus rr_txn rr_net rr_abi rr_server
 	OpenSSL::Crypto OpenSSL::SSL)
 
 add_executable(rrd src/server/main.c)

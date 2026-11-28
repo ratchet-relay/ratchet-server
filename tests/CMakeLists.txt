@@ -7,7 +7,7 @@ add_subdirectory(config)
 add_subdirectory(consensus)
 add_subdirectory(txn)
 add_subdirectory(net)
-add_subdirectory(ext)
+add_subdirectory(abi)
 add_subdirectory(server)
 
 foreach(check no_raw_alloc layering private_headers raft_include)

@@ -3,7 +3,11 @@ set(ext_variants
 	BAD_ABI
 	NO_INIT
 	INIT_FAILS
-	SINK_LOGS)
+	SINK_LOGS
+	OTHER
+	BAD_NAME
+	NO_NAME
+	REJECT)
 
 foreach(variant IN LISTS ext_variants)
 	string(TOLOWER ${variant} lower)
@@ -17,13 +21,18 @@ foreach(variant IN LISTS ext_variants)
 endforeach()
 
 add_executable(test_ext test_ext.c)
-target_link_libraries(test_ext PRIVATE rr_ext)
+target_link_libraries(test_ext PRIVATE rr_abi)
 target_compile_definitions(test_ext PRIVATE
 	EXT_GOOD="$<TARGET_FILE:ext_test_good>"
 	EXT_BAD_ABI="$<TARGET_FILE:ext_test_bad_abi>"
 	EXT_NO_INIT="$<TARGET_FILE:ext_test_no_init>"
 	EXT_INIT_FAILS="$<TARGET_FILE:ext_test_init_fails>"
-	EXT_SINK_LOGS="$<TARGET_FILE:ext_test_sink_logs>")
+	EXT_SINK_LOGS="$<TARGET_FILE:ext_test_sink_logs>"
+	EXT_OTHER="$<TARGET_FILE:ext_test_other>"
+	EXT_BAD_NAME="$<TARGET_FILE:ext_test_bad_name>"
+	EXT_NO_NAME="$<TARGET_FILE:ext_test_no_name>"
+	EXT_REJECT="$<TARGET_FILE:ext_test_reject>")
 add_dependencies(test_ext
-	ext_test_good ext_test_bad_abi ext_test_no_init ext_test_init_fails ext_test_sink_logs)
-add_test(NAME ext COMMAND test_ext)
+	ext_test_good ext_test_bad_abi ext_test_no_init ext_test_init_fails ext_test_sink_logs
+	ext_test_other ext_test_bad_name ext_test_no_name ext_test_reject)
+add_test(NAME abi COMMAND test_ext)

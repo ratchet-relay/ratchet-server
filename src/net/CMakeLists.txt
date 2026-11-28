@@ -18,5 +18,5 @@ add_library(rr_net STATIC
 	peers_start.c
 	tls_ctx.c)
 
-target_link_libraries(rr_net PUBLIC rr_core rr_platform rr_format rr_consensus
+target_link_libraries(rr_net PUBLIC rr_core rr_platform rr_format rr_consensus rr_abi
 	OpenSSL::SSL OpenSSL::Crypto)

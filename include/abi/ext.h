@@ -7,7 +7,7 @@
 #include "core/status.h"
 #include "crypto/crypto.h"
 
-/* The host side of the extension API. The API of an extension is in ext/rr_ext.h. */
+/* The host side of the extension API. The API of an extension is in abi/rr_ext.h. */
 
 #define RR_EXT_MAX 8u
 

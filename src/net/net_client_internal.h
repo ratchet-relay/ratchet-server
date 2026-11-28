@@ -26,6 +26,8 @@ typedef struct rr_net_client_slot {
 	rr_net_client_hello_t hello;
 	char principal[RR_NET_PRINCIPAL_MAX];
 	uint64_t session_id;
+	uint64_t principal_hash; /* set only while an extension has hooks */
+	uint64_t start_us;       /* when the connection was accepted */
 } rr_net_client_slot_t;
 
 typedef struct rr_net_clients {

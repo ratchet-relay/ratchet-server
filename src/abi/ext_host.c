@@ -1,3 +1,5 @@
+#include <string.h>
+
 #include "core/log.h"
 #include "core/macros.h"
 #include "core/mem.h"
@@ -30,6 +32,25 @@ static int host_register_log_sink(void *host_ctx, rr_ext_log_sink_fn fn, void *s
 	return 0;
 }
 
+static int host_register_hooks(void *host_ctx, const rr_ext_hooks_t *hooks)
+{
+	ext_slot_t *s = host_ctx;
+
+	if (!s->owner->registering || hooks == NULL || s->has_hooks ||
+	    hooks->size < RR_EXT_HOOKS_MIN_SIZE) {
+		return -1;
+	}
+
+	size_t n = hooks->size < sizeof(s->hooks) ? hooks->size : sizeof(s->hooks);
+
+	memset(&s->hooks, 0, sizeof(s->hooks));
+	memcpy(&s->hooks, hooks, n);
+	s->hooks.size = (uint32_t) sizeof(s->hooks);
+	s->has_hooks = true;
+
+	return 0;
+}
+
 static void *host_alloc(void *host_ctx, size_t size)
 {
 	RR_UNUSED(host_ctx);
@@ -52,4 +73,5 @@ void rr_ext_host_fill(ext_slot_t *slot)
 	slot->host.register_log_sink = host_register_log_sink;
 	slot->host.alloc = host_alloc;
 	slot->host.release = host_release;
+	slot->host.register_hooks = host_register_hooks;
 }

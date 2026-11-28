@@ -1,5 +1,6 @@
 #include <string.h>
 
+#include "abi/hooks.h"
 #include "core/log.h"
 #include "core/macros.h"
 #include "core/mem.h"
@@ -422,9 +423,11 @@ static void serve_loop(const client_t *k, const rr_net_client_slot_t *s)
 	release_feeds(k, &st);
 }
 
-static void serve(rr_net_clients_t *cl, rr_net_client_slot_t *s)
+/* Returns true when the session started. */
+static bool serve(rr_net_clients_t *cl, rr_net_client_slot_t *s)
 {
 	client_t k = {cl, s->conn};
+	bool established = false;
 
 	if (s->hello.version != RR_NET_CLIENT_VERSION) {
 		RR_LOG_DEBUG("client session %llu asks for protocol version %u, this node speaks %u",
@@ -434,6 +437,7 @@ static void serve(rr_net_clients_t *cl, rr_net_client_slot_t *s)
 
 		RR_UNUSED(sent);
 	} else if (send_hello(&k, s)) {
+		established = true;
 		RR_LOG_INFO("client session %llu is up", (unsigned long long) s->session_id);
 		serve_loop(&k, s);
 
@@ -443,13 +447,27 @@ static void serve(rr_net_clients_t *cl, rr_net_client_slot_t *s)
 
 		RR_LOG_INFO("client session %llu is down", (unsigned long long) s->session_id);
 	}
+
+	return established;
 }
 
 void *rr_net_client_main(void *arg)
 {
 	rr_net_client_slot_t *s = arg;
 
-	serve(s->owner, s);
+	bool established = serve(s->owner, s);
+
+	if (rr_hooks_active()) {
+		rr_ext_disconnect_event_t ev = {0};
+
+		ev.established = established ? 1u : 0u;
+		ev.session_id = s->session_id;
+		ev.principal_hash = s->principal_hash;
+		ev.principal = s->principal;
+		ev.start_us = s->start_us;
+		rr_hooks_on_disconnect(&ev);
+	}
+
 	rr_net_conn_free(s->conn);
 	s->conn = NULL;
 	atomic_store(&s->done, true);
