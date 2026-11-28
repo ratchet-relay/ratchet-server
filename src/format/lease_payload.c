@@ -10,11 +10,15 @@ static int row_ok(uint8_t op, const rr_lease_row_t *r)
 		return 0;
 	}
 
-	if (op == RR_LEASE_OP_RELEASE) {
-		return r->expected_generation == 0;
+	if (r->fence > 1u) {
+		return 0;
 	}
 
-	return r->expected_generation != UINT32_MAX;
+	if (op == RR_LEASE_OP_RELEASE) {
+		return r->expected_generation == 0 && r->fence == 0;
+	}
+
+	return r->fence != 0 ? r->expected_generation != UINT32_MAX : r->expected_generation == 0;
 }
 
 static int op_ok(uint8_t op)
@@ -49,7 +53,7 @@ rr_status_t rr_lease_row_encode(uint8_t op, const rr_lease_row_t *r, uint8_t *ou
 	rr_put_le32(out + 4, r->expected_generation);
 	rr_put_le32(out + 8, r->owner_node);
 	out[12] = (uint8_t) name_len;
-	out[13] = 0;
+	out[13] = r->fence;
 	rr_put_le16(out + 14, 0);
 	rr_put_le64(out + 16, r->owner_session);
 	memcpy(out + RR_LEASE_ROW_FIXED_BYTES, r->name, name_len);
@@ -88,7 +92,7 @@ rr_status_t rr_lease_reader_next(rr_lease_reader_t *r, rr_lease_row_t *out)
 	const uint8_t *p = r->in + r->pos;
 	size_t name_len = p[12];
 
-	if (p[13] != 0 || rr_get_le16(p + 14) != 0 || name_len == 0 || name_len > RR_LEASE_NAME_MAX ||
+	if (p[13] > 1u || rr_get_le16(p + 14) != 0 || name_len == 0 || name_len > RR_LEASE_NAME_MAX ||
 	    r->len - r->pos - RR_LEASE_ROW_FIXED_BYTES < name_len) {
 		return RR_ERR_CORRUPT;
 	}
@@ -100,6 +104,7 @@ rr_status_t rr_lease_reader_next(rr_lease_reader_t *r, rr_lease_row_t *out)
 	row.expected_generation = rr_get_le32(p + 4);
 	row.owner_node = rr_get_le32(p + 8);
 	row.owner_session = rr_get_le64(p + 16);
+	row.fence = p[13];
 	memcpy(row.name, p + RR_LEASE_ROW_FIXED_BYTES, name_len);
 
 	if (!row_ok(r->op, &row)) {

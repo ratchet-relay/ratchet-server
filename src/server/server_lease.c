@@ -251,15 +251,6 @@ static rr_status_t fill_entry(void *ctx, uint8_t *out, size_t len)
 	return RR_OK;
 }
 
-/* The cursor generation that an ASSIGN must name: the applied one, 0 for a new subscription. */
-static uint32_t applied_generation(const struct rr_server *srv, uint32_t topic_id, const char *name)
-{
-	const rr_cursor_t *c =
-	    rr_cursor_table_find(rr_apply_cursors(srv->replay.apply), topic_id, name);
-
-	return c != NULL ? c->generation : 0;
-}
-
 /* Build and propose one entry of rows. *rows is the count in buf, *len the bytes. */
 typedef struct entry_builder {
 	struct rr_server *srv;
@@ -330,7 +321,6 @@ static void assign_rows(struct rr_server *srv, bool grace)
 
 			memset(&row, 0, sizeof(row));
 			row.topic_id = topic_id;
-			row.expected_generation = applied_generation(srv, topic_id, name);
 			row.owner_node = first->node;
 			row.owner_session = first->session;
 			memcpy(row.name, name, strnlen(name, RR_TOPIC_NAME_MAX - 1));

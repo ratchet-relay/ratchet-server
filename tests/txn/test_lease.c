@@ -230,6 +230,16 @@ static rr_txlog_entry_t cursor_entry(uint64_t index, uint32_t gen, uint64_t valu
 	return e;
 }
 
+/* An ASSIGN row with the fence flag, which names the generation that it bumps. */
+static rr_lease_row_t frow(uint32_t topic, const char *name, uint32_t expected, uint32_t node,
+                           uint64_t session)
+{
+	rr_lease_row_t r = row(topic, name, expected, node, session);
+
+	r.fence = 1;
+	return r;
+}
+
 static int test_apply_rules(void)
 {
 	rr_apply_t *a = NULL;
@@ -237,67 +247,84 @@ static int test_apply_rules(void)
 	const rr_cursor_t *c = NULL;
 
 	CHECK(new_apply(0, &a) == 0);
+	CHECK(rr_apply_lease_epoch(a) == 0);
 
-	/* A first ASSIGN makes the cursor row at generation 1 and names the owner. */
+	/* A first ASSIGN names the owner and leaves the generation alone: no cursor row appears. */
 	rr_lease_row_t rows[3] = {row(TOPIC, "a", 0, 2, 40), row(9, "a", 0, 2, 40),
 	                          row(TOPIC, "b", 0, 3, 41)};
 	rr_txlog_entry_t e = lease_entry(1, RR_LEASE_OP_ASSIGN, rows, 3);
 
 	/* The second row names an unknown topic and is dropped. */
 	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_lease_epoch(a) == 1);
 	CHECK(rr_lease_table_count(rr_apply_leases(a)) == 2);
 	l = rr_lease_table_find(rr_apply_leases(a), TOPIC, "a");
 	CHECK(l != NULL && l->owner_node == 2 && l->owner_session == 40);
 	CHECK(rr_lease_table_find(rr_apply_leases(a), 9, "a") == NULL);
-	CHECK(rr_cursor_table_find(rr_apply_cursors(a), TOPIC, "a")->generation == 1);
-	CHECK(rr_cursor_table_find(rr_apply_cursors(a), 9, "a") == NULL);
+	CHECK(rr_cursor_table_find(rr_apply_cursors(a), TOPIC, "a") == NULL);
 
-	/* An ack at the new generation moves the value. A takeover keeps it and bumps the generation.
-	 */
-	e = cursor_entry(2, 1, 6);
+	/* A hand-off after a release replaces the owner and keeps the generation and the cursor. */
+	e = cursor_entry(2, 0, 6);
 	CHECK(rr_apply_entry(a, &e) == RR_OK);
-	rows[0] = row(TOPIC, "a", 1, 4, 50);
+	rows[0] = row(TOPIC, "a", 0, 4, 50);
 	e = lease_entry(3, RR_LEASE_OP_ASSIGN, rows, 1);
 	CHECK(rr_apply_entry(a, &e) == RR_OK);
 	l = rr_lease_table_find(rr_apply_leases(a), TOPIC, "a");
 	CHECK(l->owner_node == 4 && l->owner_session == 50);
 	c = rr_cursor_table_find(rr_apply_cursors(a), TOPIC, "a");
-	CHECK(c->generation == 2 && c->value == 6);
+	CHECK(c->generation == 0 && c->value == 6);
 
-	/* The old owner's ack at generation 1 is dropped: it is fenced. */
-	e = cursor_entry(4, 1, 9);
+	/* A fenced ASSIGN bumps the generation and keeps the value. */
+	rows[0] = frow(TOPIC, "a", 0, 5, 60);
+	e = lease_entry(4, RR_LEASE_OP_ASSIGN, rows, 1);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	l = rr_lease_table_find(rr_apply_leases(a), TOPIC, "a");
+	CHECK(l->owner_node == 5 && l->owner_session == 60);
+	c = rr_cursor_table_find(rr_apply_cursors(a), TOPIC, "a");
+	CHECK(c->generation == 1 && c->value == 6);
+
+	/* The old owner's ack at generation 0 is dropped: it is fenced. */
+	e = cursor_entry(5, 0, 9);
 	CHECK(rr_apply_entry(a, &e) == RR_OK);
 	CHECK(rr_cursor_table_find(rr_apply_cursors(a), TOPIC, "a")->value == 6);
 
-	/* An ASSIGN with a stale expected generation changes nothing: the owner stays. */
-	rows[0] = row(TOPIC, "a", 1, 5, 60);
-	e = lease_entry(5, RR_LEASE_OP_ASSIGN, rows, 1);
+	/* A fenced ASSIGN with a stale expected generation changes nothing: the owner stays. */
+	rows[0] = frow(TOPIC, "a", 0, 6, 70);
+	e = lease_entry(6, RR_LEASE_OP_ASSIGN, rows, 1);
 	CHECK(rr_apply_entry(a, &e) == RR_OK);
 	l = rr_lease_table_find(rr_apply_leases(a), TOPIC, "a");
-	CHECK(l->owner_node == 4 &&
-	      rr_cursor_table_find(rr_apply_cursors(a), TOPIC, "a")->generation == 2);
+	CHECK(l->owner_node == 5);
+	CHECK(rr_cursor_table_find(rr_apply_cursors(a), TOPIC, "a")->generation == 1);
+
+	/* Naming the owner that holds the role is a no-op, even with a fence: it does not fence itself. */
+	rows[0] = frow(TOPIC, "a", 1, 5, 60);
+	e = lease_entry(7, RR_LEASE_OP_ASSIGN, rows, 1);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_cursor_table_find(rr_apply_cursors(a), TOPIC, "a")->generation == 1);
+	CHECK(rr_lease_table_find(rr_apply_leases(a), TOPIC, "a")->owner_session == 60);
 
 	/* A RELEASE by someone who is not the owner changes nothing. By the owner, it clears. */
 	rows[0] = row(TOPIC, "a", 0, 2, 40);
-	e = lease_entry(6, RR_LEASE_OP_RELEASE, rows, 1);
-	CHECK(rr_apply_entry(a, &e) == RR_OK);
-	CHECK(rr_lease_table_find(rr_apply_leases(a), TOPIC, "a") != NULL);
-	rows[0] = row(TOPIC, "a", 0, 4, 50);
-	e = lease_entry(7, RR_LEASE_OP_RELEASE, rows, 1);
-	CHECK(rr_apply_entry(a, &e) == RR_OK);
-	CHECK(rr_lease_table_find(rr_apply_leases(a), TOPIC, "a") == NULL);
-	CHECK(rr_cursor_table_find(rr_apply_cursors(a), TOPIC, "a")->generation == 2);
-
-	/* A RELEASE of a lease that is gone, or for an unknown topic, is a no-op. */
 	e = lease_entry(8, RR_LEASE_OP_RELEASE, rows, 1);
 	CHECK(rr_apply_entry(a, &e) == RR_OK);
-	rows[0] = row(9, "a", 0, 4, 50);
+	CHECK(rr_lease_table_find(rr_apply_leases(a), TOPIC, "a") != NULL);
+	rows[0] = row(TOPIC, "a", 0, 5, 60);
 	e = lease_entry(9, RR_LEASE_OP_RELEASE, rows, 1);
 	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_lease_table_find(rr_apply_leases(a), TOPIC, "a") == NULL);
+	CHECK(rr_cursor_table_find(rr_apply_cursors(a), TOPIC, "a")->generation == 1);
+
+	/* A RELEASE of a lease that is gone, or for an unknown topic, is a no-op. */
+	e = lease_entry(10, RR_LEASE_OP_RELEASE, rows, 1);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	rows[0] = row(9, "a", 0, 4, 50);
+	e = lease_entry(11, RR_LEASE_OP_RELEASE, rows, 1);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_lease_epoch(a) == 9);
 
 	/* A bad payload stops the apply for good. */
-	rows[0] = row(TOPIC, "a", 2, 4, 50);
-	e = lease_entry(10, RR_LEASE_OP_ASSIGN, rows, 1);
+	rows[0] = row(TOPIC, "a", 0, 4, 50);
+	e = lease_entry(12, RR_LEASE_OP_ASSIGN, rows, 1);
 	e.payload_len--;
 	CHECK(rr_apply_entry(a, &e) == RR_ERR_CORRUPT);
 	CHECK(rr_apply_entry(a, &e) == RR_ERR_IO);
@@ -320,21 +347,26 @@ static int test_checkpoint(void)
 
 	CHECK(rr_apply_entry(a, &e) == RR_OK);
 
+	/* A fenced takeover of "audit" leaves a cursor row at generation 1. */
+	rows[0] = frow(TOPIC, "audit", 0, 4, 44);
+	e = lease_entry(2, RR_LEASE_OP_ASSIGN, rows, 1);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+
 	rr_meta_init(&m, GROUP);
 	CHECK(rr_apply_checkpoint(a, &m) == RR_OK);
-	CHECK(m.lease_count == 2 && m.applied_index == 1);
+	CHECK(m.lease_count == 2 && m.applied_index == 2);
 	CHECK(rr_meta_save(DIR_NAME, &m) == RR_OK);
 	CHECK(rr_meta_load(DIR_NAME, GROUP, &loaded) == RR_OK);
 	CHECK(loaded.lease_count == 2);
-	CHECK(strcmp(loaded.leases[0].name, "audit") == 0 && loaded.leases[0].owner_node == 3);
-	CHECK(loaded.leases[0].owner_session == 41 && loaded.leases[1].owner_session == 40);
-	CHECK(loaded.cursor_count == 2 && loaded.cursors[0].generation == 1);
+	CHECK(strcmp(loaded.leases[0].name, "audit") == 0 && loaded.leases[0].owner_node == 4);
+	CHECK(loaded.leases[0].owner_session == 44 && loaded.leases[1].owner_session == 40);
+	CHECK(loaded.cursor_count == 1 && loaded.cursors[0].generation == 1);
 
-	/* A restart seeds both tables, and a takeover then needs the saved generation. */
+	/* A restart seeds both tables, and a fenced takeover then needs the saved generation. */
 	CHECK(new_apply(loaded.applied_index, &b) == 0);
 
 	rr_lease_t seed[2];
-	rr_cursor_t cseed[2];
+	rr_cursor_t cseed[1];
 
 	for (size_t i = 0; i < 2; i++) {
 		memset(&seed[i], 0, sizeof(seed[i]));
@@ -342,17 +374,22 @@ static int test_checkpoint(void)
 		seed[i].owner_node = loaded.leases[i].owner_node;
 		seed[i].owner_session = loaded.leases[i].owner_session;
 		memcpy(seed[i].name, loaded.leases[i].name, sizeof(seed[i].name));
-		memset(&cseed[i], 0, sizeof(cseed[i]));
-		cseed[i].topic_id = loaded.cursors[i].topic_id;
-		cseed[i].generation = loaded.cursors[i].generation;
-		cseed[i].value = loaded.cursors[i].value;
-		memcpy(cseed[i].name, loaded.cursors[i].name, sizeof(cseed[i].name));
 	}
 
+	memset(&cseed[0], 0, sizeof(cseed[0]));
+	cseed[0].topic_id = loaded.cursors[0].topic_id;
+	cseed[0].generation = loaded.cursors[0].generation;
+	cseed[0].value = loaded.cursors[0].value;
+	memcpy(cseed[0].name, loaded.cursors[0].name, sizeof(cseed[0].name));
+
 	CHECK(rr_apply_lease_load(b, seed, 2) == RR_OK);
-	CHECK(rr_apply_cursor_load(b, cseed, 2) == RR_OK);
-	rows[0] = row(TOPIC, "audit", 1, 7, 70);
-	e = lease_entry(2, RR_LEASE_OP_ASSIGN, rows, 1);
+	CHECK(rr_apply_cursor_load(b, cseed, 1) == RR_OK);
+	rows[0] = frow(TOPIC, "audit", 0, 7, 70);
+	e = lease_entry(3, RR_LEASE_OP_ASSIGN, rows, 1);
+	CHECK(rr_apply_entry(b, &e) == RR_OK);
+	CHECK(rr_lease_table_find(rr_apply_leases(b), TOPIC, "audit")->owner_node == 4);
+	rows[0] = frow(TOPIC, "audit", 1, 7, 70);
+	e = lease_entry(4, RR_LEASE_OP_ASSIGN, rows, 1);
 	CHECK(rr_apply_entry(b, &e) == RR_OK);
 	CHECK(rr_lease_table_find(rr_apply_leases(b), TOPIC, "audit")->owner_node == 7);
 	CHECK(rr_cursor_table_find(rr_apply_cursors(b), TOPIC, "audit")->generation == 2);

@@ -869,8 +869,8 @@ static void tick_for(long ms)
 /*
  * One active consumer for a subscription in the whole group. The oldest request gets the role. A
  * later one waits. When the owner leaves, its last ack reaches the log first, then the role moves
- * to the next one with a higher generation and the same cursor. A new leader learns the consumers
- * again from the nodes.
+ * to the next one with the same generation and cursor. A new leader learns the consumers again from
+ * the nodes.
  */
 static int test_lease_handoff(void)
 {
@@ -898,10 +898,10 @@ static int test_lease_handoff(void)
 	CHECK(rr_server_lease_request(srv[f1], 1, "g", 0) == RR_ERR_INVALID);
 	CHECK(rr_server_lease_release(srv[f1], 1, "g", 101) == RR_ERR_NOT_FOUND);
 
-	/* The first request gets the role, on every node, and the generation is 1. */
+	/* The first request gets the role, on every node, and the generation stays 0. */
 	CHECK(rr_server_lease_request(srv[f1], 1, "g", 101) == RR_OK);
 	CHECK(wait_owner(1, "g", n1, 101, 15000) == 0);
-	CHECK(wait_cursor(1, "g", 1, 0, 15000) == 0);
+	CHECK(wait_cursor(1, "g", 0, 0, 15000) == 0);
 
 	/* A second request waits: the owner stays. */
 	CHECK(rr_server_lease_request(srv[f2], 1, "g", 102) == RR_OK);
@@ -910,10 +910,18 @@ static int test_lease_handoff(void)
 	CHECK(wait_owner(1, "g", n1, 101, 1000) == 0);
 
 	/* The owner acks 3 and leaves. The ack reaches the log, then the role moves with the cursor. */
-	CHECK(rr_server_cursor_ack(srv[f1], 1, "g", 1, 3) == RR_OK);
+	CHECK(rr_server_cursor_ack(srv[f1], 1, "g", 0, 3) == RR_OK);
 	CHECK(rr_server_lease_release(srv[f1], 1, "g", 101) == RR_OK);
 	CHECK(wait_owner(1, "g", n2, 102, 15000) == 0);
-	CHECK(wait_cursor(1, "g", 2, 3, 15000) == 0);
+
+	/* The generation does not change, so the order in the log is the only fence: the new owner's
+	 * lease is applied after the ack. */
+	uint32_t g = 0;
+	uint64_t v = 0;
+
+	rr_server_cursor_get(srv[f2], 1, "g", 1, &g, &v);
+	CHECK(g == 0 && v == 3);
+	CHECK(wait_cursor(1, "g", 0, 3, 15000) == 0);
 
 	/* A request that comes while the role is taken waits behind it. */
 	CHECK(rr_server_lease_request(srv[f1], 1, "g", 103) == RR_OK);
@@ -929,10 +937,10 @@ static int test_lease_handoff(void)
 	CHECK(wait_standbys(2, 15000) == 0);
 	CHECK(wait_owner(1, "g", n2, 102, 1000) == 0);
 
-	/* The owner leaves: the waiting consumer gets the role, with the next generation. */
+	/* The owner leaves: the waiting consumer gets the role, with the same generation and cursor. */
 	CHECK(rr_server_lease_release(srv[f2], 1, "g", 102) == RR_OK);
 	CHECK(wait_owner(1, "g", n1, 103, 15000) == 0);
-	CHECK(wait_cursor(1, "g", 3, 3, 15000) == 0);
+	CHECK(wait_cursor(1, "g", 0, 3, 15000) == 0);
 
 	/* The last consumer leaves: the role is free. */
 	CHECK(rr_server_lease_release(srv[f1], 1, "g", 103) == RR_OK);
