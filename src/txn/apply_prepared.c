@@ -141,6 +141,22 @@ uint64_t rr_apply_decision_result(const rr_apply_t *a, rr_status_t *status)
 	return a->decision_result_index;
 }
 
+bool rr_apply_decided_owned_by(const rr_apply_t *a, uint64_t index, const uint8_t *principal,
+                               size_t principal_len)
+{
+	static const uint8_t unknown[RR_PRINCIPAL_HASH_BYTES] = {0};
+	uint8_t hash[RR_PRINCIPAL_HASH_BYTES];
+	size_t i = decided_lower(a, index);
+
+	if (i >= a->decided_count || a->decided[i].index != index ||
+	    memcmp(a->decided[i].owner, unknown, sizeof(unknown)) == 0 ||
+	    rr_principal_hash(principal, principal_len, hash) != RR_OK) {
+		return false;
+	}
+
+	return memcmp(a->decided[i].owner, hash, sizeof(hash)) == 0;
+}
+
 rr_status_t rr_apply_prepared_load(rr_apply_t *a, const rr_prepared_row_t *rows, size_t count)
 {
 	for (size_t i = 0; i < count; i++) {
@@ -201,7 +217,8 @@ rr_status_t rr_apply_prepared_add(rr_apply_t *a, const rr_prepared_row_t *row)
 }
 
 rr_status_t rr_apply_decided_add(rr_apply_t *a, uint64_t index, uint64_t decided_ts_us,
-                                 rr_txn_outcome_t outcome)
+                                 rr_txn_outcome_t outcome,
+                                 const uint8_t owner[RR_PRINCIPAL_HASH_BYTES])
 {
 	size_t at = decided_lower(a, index);
 
@@ -224,6 +241,7 @@ rr_status_t rr_apply_decided_add(rr_apply_t *a, uint64_t index, uint64_t decided
 	memmove(&a->decided[at + 1], &a->decided[at], (a->decided_count - at) * sizeof(*a->decided));
 	a->decided[at] = (apply_decided_t) {
 	    .index = index, .decided_ts_us = decided_ts_us, .outcome = (uint8_t) outcome};
+	memcpy(a->decided[at].owner, owner, RR_PRINCIPAL_HASH_BYTES);
 	a->decided_count++;
 	return RR_OK;
 }
@@ -242,6 +260,7 @@ rr_status_t rr_apply_decided_at(const rr_apply_t *a, size_t i, rr_decided_row_t 
 	out->index = a->decided[i].index;
 	out->decided_ts_us = a->decided[i].decided_ts_us;
 	out->outcome = (rr_txn_outcome_t) a->decided[i].outcome;
+	memcpy(out->owner, a->decided[i].owner, RR_PRINCIPAL_HASH_BYTES);
 	return RR_OK;
 }
 
@@ -379,11 +398,16 @@ rr_status_t rr_apply_decision_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 		a->last_commit_ts_us = d.commit_ts_us;
 	}
 
-	remove_prepared(a, at);
+	uint8_t owner[RR_PRINCIPAL_HASH_BYTES];
+	rr_status_t st = rr_principal_hash(a->prepared[at].principal, a->prepared[at].principal_len, owner);
 
-	rr_status_t st =
-	    rr_apply_decided_add(a, d.prepare_index, d.commit_ts_us,
-	                         commit ? RR_TXN_OUTCOME_COMMITTED : RR_TXN_OUTCOME_ABORTED);
+	if (st != RR_OK) {
+		return st;
+	}
+
+	remove_prepared(a, at);
+	st = rr_apply_decided_add(a, d.prepare_index, d.commit_ts_us,
+	                          commit ? RR_TXN_OUTCOME_COMMITTED : RR_TXN_OUTCOME_ABORTED, owner);
 
 	if (st != RR_OK) {
 		return st;

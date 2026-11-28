@@ -401,7 +401,8 @@ static int test_prepared(void)
 	                                .principal_len = 1};
 	prep[1].principal[0] = 'x';
 	dec[0] = (rr_meta_decided_t) {.index = 10, .decided_ts_us = 100, .outcome = 1};
-	dec[1] = (rr_meta_decided_t) {.index = 20, .decided_ts_us = 200, .outcome = 2};
+	dec[1] = (rr_meta_decided_t) {
+	    .index = 20, .decided_ts_us = 200, .outcome = 2, .owner = {1, 2, 3, 4, 5, 6, 7, 8}};
 	dec[2] = (rr_meta_decided_t) {.index = 30, .decided_ts_us = 300, .outcome = 1};
 	CHECK(rr_meta_set_prepared(&m, prep, 2) == RR_OK);
 	CHECK(rr_meta_set_decided(&m, dec, 3) == RR_OK);
@@ -417,6 +418,8 @@ static int test_prepared(void)
 	CHECK(in.prepared[1].index == 50 && in.prepared[1].principal[0] == 'x');
 	CHECK(in.decided[1].index == 20 && in.decided[1].decided_ts_us == 200 &&
 	      in.decided[1].outcome == 2);
+	CHECK(in.decided[1].owner[0] == 1 && in.decided[1].owner[7] == 8);
+	CHECK(in.decided[0].owner[0] == 0 && in.decided[2].owner[7] == 0);
 	rr_meta_free(&in);
 
 	/* A cut or a flipped bit fails the load. */

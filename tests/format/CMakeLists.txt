@@ -14,6 +14,10 @@ add_executable(test_partition test_partition.c)
 target_link_libraries(test_partition PRIVATE rr_format)
 add_test(NAME partition COMMAND test_partition)
 
+add_executable(test_principal_hash test_principal_hash.c)
+target_link_libraries(test_principal_hash PRIVATE rr_format)
+add_test(NAME principal_hash COMMAND test_principal_hash)
+
 add_executable(test_txn_payload test_txn_payload.c)
 target_link_libraries(test_txn_payload PRIVATE rr_format)
 add_test(NAME txn_payload COMMAND test_txn_payload)

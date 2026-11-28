@@ -150,9 +150,10 @@ static rr_status_t decode_prepared_rows(const uint8_t *buf, size_t body, size_t 
 }
 
 /* Version 5: the prepared and decided tables after the ACL table. *end is where they stop. */
-static rr_status_t decode_prepared(const uint8_t *buf, size_t body, size_t pos, rr_meta_t *out,
-                                   size_t *end)
+static rr_status_t decode_prepared(const uint8_t *buf, size_t body, size_t pos, uint32_t version,
+                                   rr_meta_t *out, size_t *end)
 {
+	size_t drow = version >= 9u ? RR_META_DECIDED_BYTES : RR_META_DECIDED_V5_BYTES;
 	rr_meta_prepared_t *prep = NULL;
 	rr_meta_decided_t *dec = NULL;
 	uint32_t count;
@@ -187,7 +188,7 @@ static rr_status_t decode_prepared(const uint8_t *buf, size_t body, size_t pos, 
 		dcount = rr_get_le32(buf + pos);
 		pos += 4;
 
-		if ((uint64_t) dcount > (uint64_t) (body - pos) / RR_META_DECIDED_BYTES) {
+		if ((uint64_t) dcount > (uint64_t) (body - pos) / drow) {
 			st = RR_ERR_CORRUPT;
 		}
 	}
@@ -201,7 +202,12 @@ static rr_status_t decode_prepared(const uint8_t *buf, size_t body, size_t pos, 
 		dec[i].index = rr_get_le64(buf + pos);
 		dec[i].decided_ts_us = rr_get_le64(buf + pos + 8);
 		dec[i].outcome = buf[pos + 16];
-		pos += RR_META_DECIDED_BYTES;
+
+		if (version >= 9u) {
+			memcpy(dec[i].owner, buf + pos + 17, RR_PRINCIPAL_HASH_BYTES);
+		}
+
+		pos += drow;
 	}
 
 	if (st == RR_OK) {
@@ -466,7 +472,7 @@ static rr_status_t decode(const uint8_t *buf, size_t size, uint32_t group_id, rr
 	}
 
 	if (st == RR_OK && version >= 5u) {
-		st = decode_prepared(buf, body, pos, out, &pos);
+		st = decode_prepared(buf, body, pos, version, out, &pos);
 	}
 
 	if (st == RR_OK && version >= 6u) {

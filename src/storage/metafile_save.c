@@ -277,6 +277,7 @@ static void encode(const rr_meta_t *m, uint8_t *buf, size_t size)
 		rr_put_le64(p, m->decided[i].index);
 		rr_put_le64(p + 8, m->decided[i].decided_ts_us);
 		p[16] = m->decided[i].outcome;
+		memcpy(p + 17, m->decided[i].owner, RR_PRINCIPAL_HASH_BYTES);
 		p += RR_META_DECIDED_BYTES;
 	}
 

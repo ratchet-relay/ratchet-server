@@ -70,6 +70,7 @@ static rr_status_t record_prepared(const rr_apply_t *a, rr_meta_t *m)
 		dec[i].index = a->decided[i].index;
 		dec[i].decided_ts_us = a->decided[i].decided_ts_us;
 		dec[i].outcome = a->decided[i].outcome;
+		memcpy(dec[i].owner, a->decided[i].owner, RR_PRINCIPAL_HASH_BYTES);
 	}
 
 	if (st == RR_OK) {

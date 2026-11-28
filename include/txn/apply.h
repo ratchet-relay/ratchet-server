@@ -2,10 +2,13 @@
 #define RR_APPLY_H
 
 #include <stdatomic.h>
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "core/status.h"
 #include "format/acl.h"
+#include "format/principal_hash.h"
 #include "format/topic_payload.h"
 #include "format/txlog_entry.h"
 #include "storage/metafile.h"
@@ -192,6 +195,7 @@ typedef struct rr_decided_row {
 	uint64_t index; /* the PREPARE index */
 	uint64_t decided_ts_us;
 	rr_txn_outcome_t outcome;
+	uint8_t owner[RR_PRINCIPAL_HASH_BYTES]; /* rr_principal_hash of the preparing client */
 } rr_decided_row_t;
 
 /*
@@ -200,7 +204,8 @@ typedef struct rr_decided_row {
  */
 rr_status_t rr_apply_prepared_load(rr_apply_t *a, const rr_prepared_row_t *rows, size_t count);
 rr_status_t rr_apply_decided_add(rr_apply_t *a, uint64_t index, uint64_t decided_ts_us,
-                                 rr_txn_outcome_t outcome);
+                                 rr_txn_outcome_t outcome,
+                                 const uint8_t owner[RR_PRINCIPAL_HASH_BYTES]);
 
 size_t rr_apply_decided_count(const rr_apply_t *a);
 rr_status_t rr_apply_decided_at(const rr_apply_t *a, size_t i, rr_decided_row_t *out);
@@ -232,6 +237,13 @@ rr_status_t rr_apply_prepared_find(const rr_apply_t *a, uint64_t index, rr_prepa
 
 /* RR_OK and *outcome for a transaction decided within the retention window, else NOT_FOUND. */
 rr_status_t rr_apply_decided_find(const rr_apply_t *a, uint64_t index, rr_txn_outcome_t *outcome);
+
+/*
+ * True when the decided transaction at index was prepared by the principal. False for an id that is
+ * not decided, another principal, or a row from an old checkpoint that has no owner.
+ */
+bool rr_apply_decided_owned_by(const rr_apply_t *a, uint64_t index, const uint8_t *principal,
+                               size_t principal_len);
 
 /*
  * The status of the last decision entry applied and its log index (0 for none yet): RR_OK, or

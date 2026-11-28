@@ -201,7 +201,8 @@ static rr_status_t seed_prepared(rr_apply_t *a, const rr_meta_t *meta)
 
 	for (size_t i = 0; i < meta->decided_count && st == RR_OK; i++) {
 		st = rr_apply_decided_add(a, meta->decided[i].index, meta->decided[i].decided_ts_us,
-		                          (rr_txn_outcome_t) meta->decided[i].outcome);
+		                          (rr_txn_outcome_t) meta->decided[i].outcome,
+		                          meta->decided[i].owner);
 	}
 
 	return st;
