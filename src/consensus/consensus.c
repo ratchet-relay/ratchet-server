@@ -10,19 +10,19 @@
 rr_status_t rr_cons_map_error(int e)
 {
 	switch (e) {
-	case RAFT_ERR_NOT_LEADER:
-		return RR_ERR_DENIED;
-	case RAFT_ERR_NOMEM:
-		return RR_ERR_NOMEM;
-	case RAFT_ERR_MISUSE:
-		return RR_ERR_INVALID;
-	case RAFT_ERR_ONE_VOTING_CHANGE_ONLY:
-	case RAFT_ERR_TRYAGAIN:
-	case RAFT_ERR_LEADER_TRANSFER_IN_PROGRESS:
-	case RAFT_ERR_SNAPSHOT_IN_PROGRESS:
-		return RR_ERR_TIMEOUT;
-	default:
-		return RR_ERR_IO;
+		case RAFT_ERR_NOT_LEADER:
+			return RR_ERR_DENIED;
+		case RAFT_ERR_NOMEM:
+			return RR_ERR_NOMEM;
+		case RAFT_ERR_MISUSE:
+			return RR_ERR_INVALID;
+		case RAFT_ERR_ONE_VOTING_CHANGE_ONLY:
+		case RAFT_ERR_TRYAGAIN:
+		case RAFT_ERR_LEADER_TRANSFER_IN_PROGRESS:
+		case RAFT_ERR_SNAPSHOT_IN_PROGRESS:
+			return RR_ERR_TIMEOUT;
+		default:
+			return RR_ERR_IO;
 	}
 }
 

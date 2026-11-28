@@ -132,21 +132,21 @@ static bool send_hello(const client_t *k, const rr_net_client_slot_t *s)
 static bool is_request(uint8_t type)
 {
 	switch (type) {
-	case RR_NET_FRAME_TOPIC_CREATE:
-	case RR_NET_FRAME_ACL_ADD:
-	case RR_NET_FRAME_ACL_REMOVE:
-	case RR_NET_FRAME_ACL_LIST:
-	case RR_NET_FRAME_BEGIN:
-	case RR_NET_FRAME_PUBLISH:
-	case RR_NET_FRAME_COMMIT:
-	case RR_NET_FRAME_ROLLBACK:
-	case RR_NET_FRAME_PREPARE:
-	case RR_NET_FRAME_SUBSCRIBE:
-	case RR_NET_FRAME_ACK:
-	case RR_NET_FRAME_SEEK:
-		return true;
-	default:
-		return false;
+		case RR_NET_FRAME_TOPIC_CREATE:
+		case RR_NET_FRAME_ACL_ADD:
+		case RR_NET_FRAME_ACL_REMOVE:
+		case RR_NET_FRAME_ACL_LIST:
+		case RR_NET_FRAME_BEGIN:
+		case RR_NET_FRAME_PUBLISH:
+		case RR_NET_FRAME_COMMIT:
+		case RR_NET_FRAME_ROLLBACK:
+		case RR_NET_FRAME_PREPARE:
+		case RR_NET_FRAME_SUBSCRIBE:
+		case RR_NET_FRAME_ACK:
+		case RR_NET_FRAME_SEEK:
+			return true;
+		default:
+			return false;
 	}
 }
 

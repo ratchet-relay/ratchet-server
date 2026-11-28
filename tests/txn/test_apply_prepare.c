@@ -339,7 +339,8 @@ static int test_seed_tables(void)
 	/* The segment holds the direct commit, so the next sequence of the seeded apply is 1 less. */
 	CHECK(rr_segment_next_offset(seg) == 1);
 
-	/* Seed the topic position as the checkpoint would: one message written. The rows point into a. */
+	/* Seed the topic position as the checkpoint would: one message written. The rows point into a.
+	 */
 	rr_apply_destroy(b);
 	{
 		rr_apply_topic_t t = {TOPIC, 1, &seg, 2, (const uint64_t[]) {1}, NULL};

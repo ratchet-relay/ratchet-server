@@ -9,7 +9,7 @@ set(allow_storage core platform crypto format storage)
 set(allow_consensus core format consensus)
 set(allow_txn core platform format storage txn)
 set(allow_net core platform crypto format consensus abi net)
-set(allow_abi core platform crypto abi)
+set(allow_abi core platform crypto config abi)
 set(allow_server core platform crypto format config storage txn consensus net abi server)
 
 file(GLOB modules RELATIVE "${SRC_DIR}/src" "${SRC_DIR}/src/*")

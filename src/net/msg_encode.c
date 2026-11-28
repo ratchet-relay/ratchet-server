@@ -8,16 +8,16 @@
 size_t rr_net_msg_fixed_bytes(uint8_t type)
 {
 	switch (type) {
-	case RR_CONSENSUS_VOTE_REQ:
-		return 30;
-	case RR_CONSENSUS_VOTE_RESP:
-		return 19;
-	case RR_CONSENSUS_APPEND_REQ:
-		return 49;
-	case RR_CONSENSUS_APPEND_RESP:
-		return 26;
-	default:
-		return 0;
+		case RR_CONSENSUS_VOTE_REQ:
+			return 30;
+		case RR_CONSENSUS_VOTE_RESP:
+			return 19;
+		case RR_CONSENSUS_APPEND_REQ:
+			return 49;
+		case RR_CONSENSUS_APPEND_RESP:
+			return 26;
+		default:
+			return 0;
 	}
 }
 
@@ -109,31 +109,31 @@ rr_status_t rr_net_msg_encode(const rr_consensus_msg_t *m, uint8_t *out, size_t 
 	put64(&w, m->term);
 
 	switch (m->type) {
-	case RR_CONSENSUS_VOTE_REQ:
-		put8(&w, m->prevote != 0);
-		put32(&w, (uint32_t) m->candidate_id);
-		put64(&w, m->last_log_idx);
-		put64(&w, m->last_log_term);
-		break;
-	case RR_CONSENSUS_VOTE_RESP:
-		put8(&w, m->prevote != 0);
-		put64(&w, m->request_term);
-		put8(&w, m->vote_granted != 0);
-		break;
-	case RR_CONSENSUS_APPEND_REQ:
-		put32(&w, (uint32_t) m->leader_id);
-		put64(&w, m->msg_id);
-		put64(&w, m->prev_log_idx);
-		put64(&w, m->prev_log_term);
-		put64(&w, m->leader_commit);
-		put32(&w, m->entry_count);
-		put_entries(&w, m);
-		break;
-	default:
-		put64(&w, m->msg_id);
-		put8(&w, m->success != 0);
-		put64(&w, m->current_idx);
-		break;
+		case RR_CONSENSUS_VOTE_REQ:
+			put8(&w, m->prevote != 0);
+			put32(&w, (uint32_t) m->candidate_id);
+			put64(&w, m->last_log_idx);
+			put64(&w, m->last_log_term);
+			break;
+		case RR_CONSENSUS_VOTE_RESP:
+			put8(&w, m->prevote != 0);
+			put64(&w, m->request_term);
+			put8(&w, m->vote_granted != 0);
+			break;
+		case RR_CONSENSUS_APPEND_REQ:
+			put32(&w, (uint32_t) m->leader_id);
+			put64(&w, m->msg_id);
+			put64(&w, m->prev_log_idx);
+			put64(&w, m->prev_log_term);
+			put64(&w, m->leader_commit);
+			put32(&w, m->entry_count);
+			put_entries(&w, m);
+			break;
+		default:
+			put64(&w, m->msg_id);
+			put8(&w, m->success != 0);
+			put64(&w, m->current_idx);
+			break;
 	}
 
 	*len = need;

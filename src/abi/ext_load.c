@@ -143,6 +143,38 @@ static rr_status_t take_name(struct rr_ext_manager *m, ext_slot_t *s, name_fn na
 	return RR_OK;
 }
 
+static const rr_ext_section_t *find_section(const rr_ext_settings_t *cfg, const char *name)
+{
+	for (size_t i = 0; cfg != NULL && i < cfg->section_count; i++) {
+		if (strcmp(cfg->sections[i].name, name) == 0) {
+			return &cfg->sections[i];
+		}
+	}
+
+	return NULL;
+}
+
+/* A section that no loaded extension owns is a typo or a missing load entry. */
+static rr_status_t check_sections(const struct rr_ext_manager *m, const rr_ext_settings_t *cfg)
+{
+	for (size_t i = 0; cfg != NULL && i < cfg->section_count; i++) {
+		bool owned = false;
+
+		for (size_t j = 0; m != NULL && j < m->count; j++) {
+			owned = owned || strcmp(m->slots[j].name, cfg->sections[i].name) == 0;
+		}
+
+		if (!owned) {
+			RR_LOG_ERROR("no loaded extension is named %s (line %u, [ext.%s])",
+			             cfg->sections[i].name, cfg->sections[i].line, cfg->sections[i].name);
+
+			return RR_ERR_INVALID;
+		}
+	}
+
+	return RR_OK;
+}
+
 static void slot_unload(ext_slot_t *s)
 {
 	if (s->initialized) {
@@ -190,6 +222,10 @@ static rr_status_t load_one(struct rr_ext_manager *m, const rr_ext_spec_t *spec)
 	}
 
 	if (st == RR_OK) {
+		s->section = find_section(m->config, s->name);
+	}
+
+	if (st == RR_OK) {
 		m->registering = true;
 
 		int rc = init(&s->host, &s->ctx);
@@ -202,11 +238,15 @@ static rr_status_t load_one(struct rr_ext_manager *m, const rr_ext_spec_t *spec)
 			st = RR_ERR_INVALID;
 		} else {
 			s->initialized = true;
+
+			if (s->settings_failed || !rr_ext_settings_all_used(s)) {
+				st = RR_ERR_INVALID;
+			}
 		}
 	}
 
 	if (st != RR_OK) {
-		rr_dl_close(&s->dl);
+		slot_unload(s);
 
 		return st;
 	}
@@ -217,12 +257,13 @@ static rr_status_t load_one(struct rr_ext_manager *m, const rr_ext_spec_t *spec)
 	return RR_OK;
 }
 
-rr_status_t rr_ext_load(const rr_ext_spec_t *specs, size_t count, rr_ext_manager_t **out)
+rr_status_t rr_ext_load(const rr_ext_spec_t *specs, size_t count, const rr_ext_settings_t *settings,
+                        rr_ext_manager_t **out)
 {
 	*out = NULL;
 
 	if (count == 0) {
-		return RR_OK;
+		return check_sections(NULL, settings);
 	}
 
 	if (count > RR_EXT_MAX) {
@@ -237,9 +278,17 @@ rr_status_t rr_ext_load(const rr_ext_spec_t *specs, size_t count, rr_ext_manager
 
 	rr_status_t st = RR_OK;
 
+	m->config = settings;
+
 	for (size_t i = 0; st == RR_OK && i < count; i++) {
 		st = load_one(m, &specs[i]);
 	}
+
+	if (st == RR_OK) {
+		st = check_sections(m, settings);
+	}
+
+	m->config = NULL;
 
 	if (st != RR_OK) {
 		rr_ext_unload(m);

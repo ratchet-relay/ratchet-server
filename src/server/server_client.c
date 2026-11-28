@@ -78,43 +78,43 @@ void rr_srvcl_reply_status(struct rr_server *srv, rr_status_t st, uint32_t reque
                            rr_net_client_reply_t *reply)
 {
 	switch (st) {
-	case RR_ERR_EXISTS:
-		rr_srvcl_set_error(reply, request_id, RR_NET_ERR_TOPIC_EXISTS);
-		break;
-	case RR_ERR_INVALID:
-		rr_srvcl_set_error(reply, request_id, RR_NET_ERR_BAD_REQUEST);
-		break;
-	case RR_ERR_CONFLICT:
-		rr_srvcl_set_error(reply, request_id, RR_NET_ERR_ACL_VERSION);
-		break;
-	case RR_ERR_NOT_FOUND:
-		rr_srvcl_set_error(reply, request_id, RR_NET_ERR_NOT_FOUND);
-		break;
-	case RR_ERR_LIMIT:
-		rr_srvcl_set_error(reply, request_id, RR_NET_ERR_LIMIT);
-		break;
-	case RR_ERR_DENIED:
-		rr_srvcl_redirect(srv, request_id, reply);
-		break;
-	case RR_ERR_TIMEOUT:
-	case RR_ERR_NOMEM:
-		rr_srvcl_set_error(reply, request_id, RR_NET_ERR_BUSY);
-		break;
-	default:
-		rr_srvcl_set_error(reply, request_id, RR_NET_ERR_INTERNAL);
-		break;
+		case RR_ERR_EXISTS:
+			rr_srvcl_set_error(reply, request_id, RR_NET_ERR_TOPIC_EXISTS);
+			break;
+		case RR_ERR_INVALID:
+			rr_srvcl_set_error(reply, request_id, RR_NET_ERR_BAD_REQUEST);
+			break;
+		case RR_ERR_CONFLICT:
+			rr_srvcl_set_error(reply, request_id, RR_NET_ERR_ACL_VERSION);
+			break;
+		case RR_ERR_NOT_FOUND:
+			rr_srvcl_set_error(reply, request_id, RR_NET_ERR_NOT_FOUND);
+			break;
+		case RR_ERR_LIMIT:
+			rr_srvcl_set_error(reply, request_id, RR_NET_ERR_LIMIT);
+			break;
+		case RR_ERR_DENIED:
+			rr_srvcl_redirect(srv, request_id, reply);
+			break;
+		case RR_ERR_TIMEOUT:
+		case RR_ERR_NOMEM:
+			rr_srvcl_set_error(reply, request_id, RR_NET_ERR_BUSY);
+			break;
+		default:
+			rr_srvcl_set_error(reply, request_id, RR_NET_ERR_INTERNAL);
+			break;
 	}
 }
 
 static uint8_t encryption_of(uint8_t wire)
 {
 	switch (wire) {
-	case RR_NET_ENC_ON:
-		return RR_SERVER_TOPIC_ENC_ON;
-	case RR_NET_ENC_OFF:
-		return RR_SERVER_TOPIC_ENC_OFF;
-	default:
-		return RR_SERVER_TOPIC_ENC_DEFAULT;
+		case RR_NET_ENC_ON:
+			return RR_SERVER_TOPIC_ENC_ON;
+		case RR_NET_ENC_OFF:
+			return RR_SERVER_TOPIC_ENC_OFF;
+		default:
+			return RR_SERVER_TOPIC_ENC_DEFAULT;
 	}
 }
 
@@ -333,43 +333,43 @@ static void handle_acl_list(struct rr_server *srv, client_req_t *req)
 static void dispatch(struct rr_server *srv, client_req_t *req)
 {
 	switch (req->type) {
-	case RR_NET_FRAME_TOPIC_CREATE:
-		handle_topic_create(srv, req);
-		break;
-	case RR_NET_FRAME_ACL_ADD:
-		handle_acl_change(srv, req, RR_ACL_OP_ADD);
-		break;
-	case RR_NET_FRAME_ACL_REMOVE:
-		handle_acl_change(srv, req, RR_ACL_OP_REMOVE);
-		break;
-	case RR_NET_FRAME_ACL_LIST:
-		handle_acl_list(srv, req);
-		break;
-	case RR_NET_FRAME_SUBSCRIBE:
-		rr_srvsub_subscribe(srv, req);
-		break;
-	case RR_NET_FRAME_ACK:
-		rr_srvsub_ack(srv, req);
-		break;
-	case RR_NET_FRAME_SEEK:
-		rr_srvsub_seek(srv, req);
-		break;
-	case RR_SRVCL_CLOSE:
-		rr_srvsub_close_session(srv, req->session_id);
-		rr_srvtxn_handle(srv, req);
-		break;
-	case RR_NET_FRAME_BEGIN:
-	case RR_NET_FRAME_PUBLISH:
-	case RR_NET_FRAME_COMMIT:
-	case RR_NET_FRAME_ROLLBACK:
-	case RR_NET_FRAME_PREPARE:
-		rr_srvtxn_handle(srv, req);
-		break;
-	default:
-		rr_srvcl_set_error(req->reply, rr_srvcl_request_id(req->body, req->len),
-		                   RR_NET_ERR_BAD_REQUEST);
-		rr_srvcl_complete(srv, req);
-		break;
+		case RR_NET_FRAME_TOPIC_CREATE:
+			handle_topic_create(srv, req);
+			break;
+		case RR_NET_FRAME_ACL_ADD:
+			handle_acl_change(srv, req, RR_ACL_OP_ADD);
+			break;
+		case RR_NET_FRAME_ACL_REMOVE:
+			handle_acl_change(srv, req, RR_ACL_OP_REMOVE);
+			break;
+		case RR_NET_FRAME_ACL_LIST:
+			handle_acl_list(srv, req);
+			break;
+		case RR_NET_FRAME_SUBSCRIBE:
+			rr_srvsub_subscribe(srv, req);
+			break;
+		case RR_NET_FRAME_ACK:
+			rr_srvsub_ack(srv, req);
+			break;
+		case RR_NET_FRAME_SEEK:
+			rr_srvsub_seek(srv, req);
+			break;
+		case RR_SRVCL_CLOSE:
+			rr_srvsub_close_session(srv, req->session_id);
+			rr_srvtxn_handle(srv, req);
+			break;
+		case RR_NET_FRAME_BEGIN:
+		case RR_NET_FRAME_PUBLISH:
+		case RR_NET_FRAME_COMMIT:
+		case RR_NET_FRAME_ROLLBACK:
+		case RR_NET_FRAME_PREPARE:
+			rr_srvtxn_handle(srv, req);
+			break;
+		default:
+			rr_srvcl_set_error(req->reply, rr_srvcl_request_id(req->body, req->len),
+			                   RR_NET_ERR_BAD_REQUEST);
+			rr_srvcl_complete(srv, req);
+			break;
 	}
 }
 

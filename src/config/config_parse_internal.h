@@ -6,13 +6,8 @@
 #include <stdint.h>
 
 #include "config/config.h"
+#include "config/config_value.h"
 
-rr_status_t rr_config_parse_u64(const char *s, uint64_t *out);
-/* Plain bytes, or a number with the suffix KB, MB, GB or TB. */
-rr_status_t rr_config_parse_size(const char *s, uint64_t *out);
-/* A number with the unit ms, s, m, h or d. A bare number is rejected. */
-rr_status_t rr_config_parse_duration_ms(const char *s, uint64_t *out);
-rr_status_t rr_config_parse_bool(const char *s, bool *out);
 /*
  * "id=host:port, id=host:port". An empty value gives no peers. A bad item, a repeated id, an id
  * outside 1 to INT32_MAX, a port outside 1 to 65535 or more than RR_PEERS_MAX items is an error.

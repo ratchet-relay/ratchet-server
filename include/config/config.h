@@ -125,9 +125,33 @@ typedef struct rr_topic_defaults {
 	bool encryption_enabled;
 } rr_topic_defaults_t;
 
+/*
+ * The settings of an extension are kept as text. The extension declares their types when it loads,
+ * and the loader checks them then (see abi/ext.h). A section is [ext.<name>].
+ */
+#define RR_EXT_ITEMS_MAX 32u
+#define RR_EXT_KEY_MAX 48
+#define RR_EXT_VALUE_MAX 256
+#define RR_EXT_SECTION_NAME_MAX 64
+
+typedef struct rr_ext_item_config {
+	char key[RR_EXT_KEY_MAX];
+	char value[RR_EXT_VALUE_MAX];
+	unsigned line;
+} rr_ext_item_config_t;
+
+typedef struct rr_ext_section_config {
+	char name[RR_EXT_SECTION_NAME_MAX]; /* the part after "ext." */
+	unsigned line;                      /* of the first header */
+	uint32_t count;
+	rr_ext_item_config_t items[RR_EXT_ITEMS_MAX];
+} rr_ext_section_config_t;
+
 typedef struct rr_config {
 	rr_global_config_t global;
 	rr_topic_defaults_t topic_defaults;
+	rr_ext_section_config_t ext_sections[RR_EXTENSIONS_MAX];
+	uint32_t ext_section_count;
 } rr_config_t;
 
 void rr_config_defaults(rr_config_t *cfg);

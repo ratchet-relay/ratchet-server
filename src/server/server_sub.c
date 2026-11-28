@@ -371,7 +371,8 @@ void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req)
 	memcpy(s->name, m.name, strlen(m.name) + 1u);
 	memcpy(s->topic, m.topic, strlen(m.topic) + 1u);
 
-	/* The subscription waits as a standby until an applied lease names it: one consumer delivers. */
+	/* The subscription waits as a standby until an applied lease names it: one consumer delivers.
+	 */
 	st = rr_server_lease_request(srv, topic_id, m.name, req->session_id);
 
 	if (st != RR_OK) {
@@ -459,18 +460,18 @@ static bool seek_cursor(const struct rr_server *srv, const rr_sub_t *s, const rr
 	}
 
 	switch (m->kind) {
-	case RR_NET_SEEK_SEQUENCE:
-		/* The next message sent has this sequence. The tail itself is allowed. */
-		*cursor = m->value - 1u;
-		return m->value >= 1u && m->value <= next_seq;
-	case RR_NET_SEEK_EARLIEST:
-		*cursor = 0;
-		return true;
-	case RR_NET_SEEK_LATEST:
-		*cursor = next_seq - 1u;
-		return true;
-	default:
-		return false;
+		case RR_NET_SEEK_SEQUENCE:
+			/* The next message sent has this sequence. The tail itself is allowed. */
+			*cursor = m->value - 1u;
+			return m->value >= 1u && m->value <= next_seq;
+		case RR_NET_SEEK_EARLIEST:
+			*cursor = 0;
+			return true;
+		case RR_NET_SEEK_LATEST:
+			*cursor = next_seq - 1u;
+			return true;
+		default:
+			return false;
 	}
 }
 

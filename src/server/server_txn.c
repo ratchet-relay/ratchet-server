@@ -680,31 +680,31 @@ void rr_srvtxn_handle(struct rr_server *srv, client_req_t *req)
 	txn_session_t *s = NULL;
 
 	switch (req->type) {
-	case RR_SRVCL_CLOSE:
-		s = find(srv, req->session_id);
+		case RR_SRVCL_CLOSE:
+			s = find(srv, req->session_id);
 
-		if (s != NULL) {
-			hook_txn_abort(s, RR_EXT_ABORT_DISCONNECT);
-			drop_session(srv, s);
-		}
+			if (s != NULL) {
+				hook_txn_abort(s, RR_EXT_ABORT_DISCONNECT);
+				drop_session(srv, s);
+			}
 
-		rr_srvcl_complete(srv, req);
-		break;
-	case RR_NET_FRAME_BEGIN:
-		handle_begin(srv, req);
-		break;
-	case RR_NET_FRAME_PUBLISH:
-		handle_publish(srv, req);
-		break;
-	case RR_NET_FRAME_COMMIT:
-		handle_commit(srv, req);
-		break;
-	case RR_NET_FRAME_PREPARE:
-		handle_prepare(srv, req);
-		break;
-	default:
-		handle_rollback(srv, req);
-		break;
+			rr_srvcl_complete(srv, req);
+			break;
+		case RR_NET_FRAME_BEGIN:
+			handle_begin(srv, req);
+			break;
+		case RR_NET_FRAME_PUBLISH:
+			handle_publish(srv, req);
+			break;
+		case RR_NET_FRAME_COMMIT:
+			handle_commit(srv, req);
+			break;
+		case RR_NET_FRAME_PREPARE:
+			handle_prepare(srv, req);
+			break;
+		default:
+			handle_rollback(srv, req);
+			break;
 	}
 }
 

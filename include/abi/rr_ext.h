@@ -39,6 +39,38 @@
  */
 typedef void (*rr_ext_log_sink_fn)(void *sink_ctx, int level, const char *line, size_t len);
 
+/*
+ * Settings. An extension has the section [ext.<name>] in rr.conf. It declares each setting inside
+ * rr_ext_init with register_setting, and the server reads and checks the value then, with the same
+ * rules as the settings of the server: sizes take KB, MB, GB and TB, durations take ms, s, m, h and
+ * d, a bool is true or false. A bad value, an unknown key in the section, a missing setting with no
+ * default, or a section with no loaded extension stops startup, and the log line names the line.
+ */
+#define RR_EXT_SETTING_U32 1      /* number from min to max, at most 4294967295 */
+#define RR_EXT_SETTING_U64 2      /* number from min to max */
+#define RR_EXT_SETTING_BOOL 3     /* true or false, read as 1 or 0 */
+#define RR_EXT_SETTING_SIZE 4     /* bytes from min to max, read in bytes */
+#define RR_EXT_SETTING_DURATION 5 /* milliseconds from min to max, read in milliseconds */
+#define RR_EXT_SETTING_STRING 6   /* text of at most max bytes (max 255) */
+#define RR_EXT_SETTING_ENUM 7     /* one word of choices, read as its index or as text */
+#define RR_EXT_SETTING_PATH 8     /* like a string. A relative path starts at the data directory. */
+
+/* The server never writes the value of this setting to a log line. */
+#define RR_EXT_SETTING_SECRET 1u
+
+#define RR_EXT_SETTINGS_MAX 32u
+
+typedef struct rr_ext_setting_def {
+	uint32_t size;             /* bytes in this struct */
+	uint32_t type;             /* RR_EXT_SETTING_* */
+	uint32_t flags;            /* RR_EXT_SETTING_SECRET, or 0 */
+	const char *key;           /* 1 to 47 characters of a-z, 0-9 and _ */
+	const char *default_value; /* text as in the file. NULL means the setting is required */
+	uint64_t min;              /* numbers only */
+	uint64_t max;        /* numbers: the largest value, 0 for no limit. Text: the longest text */
+	const char *choices; /* enum: words split by commas, such as "off,fast,full" */
+} rr_ext_setting_def_t;
+
 /* The server passes this table to rr_ext_init. It stays valid until rr_ext_shutdown returns. */
 typedef struct rr_ext_host {
 	uint32_t size;        /* bytes in this struct. A larger size means newer fields at the end */
@@ -58,6 +90,22 @@ typedef struct rr_ext_host {
 	/* Only inside rr_ext_init, once. Returns 0, or -1 when called later, twice or with a bad size.
 	 */
 	int (*register_hooks)(void *host_ctx, const rr_ext_hooks_t *hooks);
+
+	/*
+	 * Only inside rr_ext_init. Declares a setting and reads its value from the file at once, so
+	 * get_u64 and get_string work right after. Returns 0, or -1 on a bad definition, a repeated
+	 * key, a bad or missing value, or a full table (RR_EXT_SETTINGS_MAX). The server logs the
+	 * reason and stops startup when init returns, so the extension can return at once.
+	 */
+	int (*register_setting)(void *host_ctx, const rr_ext_setting_def_t *def);
+
+	/* A number, bool, size, duration or enum (its index). Returns 0, or -1 for a key not declared
+	 * or of a text type. */
+	int (*get_u64)(void *host_ctx, const char *key, uint64_t *out);
+
+	/* A string, path (absolute) or enum (the word). The pointer is valid until rr_ext_shutdown
+	 * returns. Returns 0, or -1 for a key not declared or of a number type. */
+	int (*get_string)(void *host_ctx, const char *key, const char **out);
 } rr_ext_host_t;
 
 /* Exports of an extension. The server refuses to load one that lacks any of them. */

@@ -74,4 +74,7 @@ void rr_ext_host_fill(ext_slot_t *slot)
 	slot->host.alloc = host_alloc;
 	slot->host.release = host_release;
 	slot->host.register_hooks = host_register_hooks;
+	slot->host.register_setting = rr_ext_setting_register;
+	slot->host.get_u64 = rr_ext_setting_get_u64;
+	slot->host.get_string = rr_ext_setting_get_string;
 }
