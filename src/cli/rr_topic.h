@@ -3,5 +3,7 @@
 
 /* argv[0] is the name of the subcommand. Each returns a CLI_EXIT_* code. */
 int topic_create(int argc, char **argv);
+int topic_list(int argc, char **argv);
+int topic_show(int argc, char **argv);
 
 #endif

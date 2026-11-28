@@ -140,6 +140,12 @@ int rr_server_authorize(const rr_server_t *srv, const char *principal, const cha
                         uint8_t action);
 
 /*
+ * True when the principal holds at least one of publish, consume or admin on the topic. Same rules
+ * as rr_server_authorize, and it does not log when the bootstrap admin_principal is used.
+ */
+int rr_server_topic_visible(const rr_server_t *srv, const char *principal, const char *topic);
+
+/*
  * Consumer cursors. On the Raft thread, on any node. A node keeps
  * the latest cursor of its consumers locally. Every ack_flush_interval it sends the ones that are
  * ahead of the replicated cursor to the leader, which writes them to the log in one CURSOR entry.

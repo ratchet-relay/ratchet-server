@@ -564,12 +564,12 @@ static int test_client_frames(void)
 	CHECK(!rr_net_frame_is_aux(RR_NET_FRAME_FRAGMENT) && !rr_net_frame_is_aux(7));
 	rr_put_le32(hdr + 4, 0);
 
-	for (uint8_t type = RR_NET_FRAME_CLIENT_HELLO; type <= RR_NET_FRAME_PONG; type++) {
+	for (uint8_t type = RR_NET_FRAME_CLIENT_HELLO; type <= RR_NET_FRAME_TOPIC_INFO; type++) {
 		hdr[1] = type;
 		CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_OK && fh.type == type);
 	}
 
-	hdr[1] = RR_NET_FRAME_PONG + 1;
+	hdr[1] = RR_NET_FRAME_TOPIC_INFO + 1;
 	CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_ERR_CORRUPT);
 
 	static uint8_t big[RR_NET_ACL_CHANGE_MAX];
@@ -600,10 +600,12 @@ static int test_client_frames(void)
 	CHECK(ac2.change.rows[0].op == RR_ACL_OP_ADD && ac2.change.rows[0].rule.actions == 5);
 	CHECK(strcmp(ac2.change.rows[0].rule.principal, "spiffe://org/a/*") == 0);
 	CHECK(strcmp(ac2.change.rows[0].rule.topic, "t.*") == 0);
-	CHECK(ac2.change.rows[1].op == RR_ACL_OP_REMOVE_PRINCIPAL && ac2.change.rows[1].rule.actions == 0);
+	CHECK(ac2.change.rows[1].op == RR_ACL_OP_REMOVE_PRINCIPAL &&
+	      ac2.change.rows[1].rule.actions == 0);
 	CHECK(strcmp(ac2.change.rows[1].rule.principal, "p2") == 0);
 	CHECK(ac2.change.rows[1].rule.topic[0] == '\0');
-	CHECK(ac2.change.rows[2].op == RR_ACL_OP_REMOVE && strcmp(ac2.change.rows[2].rule.topic, "t3") == 0);
+	CHECK(ac2.change.rows[2].op == RR_ACL_OP_REMOVE &&
+	      strcmp(ac2.change.rows[2].rule.topic, "t3") == 0);
 
 	for (size_t n = 0; n < len; n++) {
 		CHECK(rr_net_acl_change_decode(big, n, &ac2) == RR_ERR_CORRUPT);
@@ -913,12 +915,91 @@ static int test_consume_frames(void)
 	return 0;
 }
 
+static int test_topic_list_frames(void)
+{
+	uint8_t b[RR_NET_TOPIC_INFO_FIXED + RR_NET_TOPIC_NAME_BYTES + 8];
+	size_t len = 0;
+	rr_net_topic_list_t l = {7, 3, ""};
+	rr_net_topic_list_t l2;
+	rr_net_topic_info_t t;
+	rr_net_topic_info_t t2;
+
+	CHECK(rr_net_topic_list_encode(&l, b, &len) == RR_OK && len == RR_NET_TOPIC_LIST_FIXED);
+	CHECK(rr_net_topic_list_decode(b, len, &l2) == RR_OK);
+	CHECK(l2.request_id == 7 && l2.index == 3 && l2.pattern[0] == '\0');
+	CHECK(rr_net_topic_list_decode(b, len + 1, &l2) == RR_ERR_CORRUPT);
+	CHECK(rr_net_topic_list_decode(b, len - 1, &l2) == RR_ERR_CORRUPT);
+
+	snprintf(l.pattern, sizeof(l.pattern), "%s", "orders.*");
+	CHECK(rr_net_topic_list_encode(&l, b, &len) == RR_OK);
+	CHECK(len == RR_NET_TOPIC_LIST_FIXED + strlen("orders.*"));
+	CHECK(rr_net_topic_list_decode(b, len, &l2) == RR_OK && strcmp(l2.pattern, "orders.*") == 0);
+
+	for (size_t n = 0; n < len; n++) {
+		CHECK(rr_net_topic_list_decode(b, n, &l2) == RR_ERR_CORRUPT);
+	}
+
+	b[10] = 1;
+	CHECK(rr_net_topic_list_decode(b, len, &l2) == RR_ERR_CORRUPT);
+	b[10] = 0;
+	b[RR_NET_TOPIC_LIST_FIXED + 1] = '*';
+	CHECK(rr_net_topic_list_decode(b, len, &l2) == RR_ERR_CORRUPT);
+
+	snprintf(l.pattern, sizeof(l.pattern), "%s", "a*b");
+	CHECK(rr_net_topic_list_encode(&l, b, &len) == RR_ERR_INVALID);
+
+	memset(&t, 0, sizeof(t));
+	t.request_id = 9;
+	t.total = 5;
+	t.index = 4;
+	t.topic_id = 12;
+	t.partition_count = 8;
+	t.max_message_bytes = 1u << 20;
+	t.segment_bytes = 1ull << 30;
+	t.retention_ms = 86400000ull;
+	t.messages = 123456789012ull;
+	t.encrypted = 1;
+	snprintf(t.name, sizeof(t.name), "%s", "orders.eu");
+	CHECK(rr_net_topic_info_encode(&t, b, &len) == RR_OK);
+	CHECK(len == RR_NET_TOPIC_INFO_FIXED + strlen("orders.eu"));
+	CHECK(rr_net_topic_info_decode(b, len, &t2) == RR_OK);
+	CHECK(t2.request_id == 9 && t2.total == 5 && t2.index == 4 && t2.topic_id == 12);
+	CHECK(t2.partition_count == 8 && t2.max_message_bytes == (1u << 20));
+	CHECK(t2.segment_bytes == (1ull << 30) && t2.retention_ms == 86400000ull);
+	CHECK(t2.messages == 123456789012ull && t2.encrypted == 1 && strcmp(t2.name, "orders.eu") == 0);
+
+	for (size_t n = 0; n < len; n++) {
+		CHECK(rr_net_topic_info_decode(b, n, &t2) == RR_ERR_CORRUPT);
+	}
+
+	CHECK(rr_net_topic_info_decode(b, len + 1, &t2) == RR_ERR_CORRUPT);
+	b[49] = 1;
+	CHECK(rr_net_topic_info_decode(b, len, &t2) == RR_ERR_CORRUPT);
+	b[49] = 0;
+	b[48] = 2;
+	CHECK(rr_net_topic_info_decode(b, len, &t2) == RR_ERR_CORRUPT);
+	b[48] = 1;
+	rr_put_le16(b + 50, RR_NET_TOPIC_NAME_BYTES + 1u);
+	CHECK(rr_net_topic_info_decode(b, len, &t2) == RR_ERR_CORRUPT);
+
+	/* A past-the-end reply has no name. */
+	memset(&t, 0, sizeof(t));
+	t.request_id = 10;
+	CHECK(rr_net_topic_info_encode(&t, b, &len) == RR_OK && len == RR_NET_TOPIC_INFO_FIXED);
+	CHECK(rr_net_topic_info_decode(b, len, &t2) == RR_OK && t2.topic_id == 0 && t2.name[0] == '\0');
+
+	memset(t.name, 'x', sizeof(t.name));
+	CHECK(rr_net_topic_info_encode(&t, b, &len) == RR_ERR_INVALID);
+	return 0;
+}
+
 int main(void)
 {
-	if (test_client_frames() != 0 || test_publish_frames() != 0 || test_consume_frames() != 0 ||
-	    test_vote() != 0 || test_append() != 0 || test_truncation() != 0 || test_malformed() != 0 ||
-	    test_entry_length_lies() != 0 || test_encode_rejects() != 0 || test_frame() != 0 ||
-	    test_fragment_frame() != 0 || test_hello() != 0) {
+	if (test_topic_list_frames() != 0 || test_client_frames() != 0 || test_publish_frames() != 0 ||
+	    test_consume_frames() != 0 || test_vote() != 0 || test_append() != 0 ||
+	    test_truncation() != 0 || test_malformed() != 0 || test_entry_length_lies() != 0 ||
+	    test_encode_rejects() != 0 || test_frame() != 0 || test_fragment_frame() != 0 ||
+	    test_hello() != 0) {
 		return 1;
 	}
 

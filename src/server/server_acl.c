@@ -88,6 +88,20 @@ int rr_server_authorize(const rr_server_t *srv, const char *principal, const cha
 	return 0;
 }
 
+int rr_server_topic_visible(const rr_server_t *srv, const char *principal, const char *topic)
+{
+	const rr_acl_table_t *t = table(srv);
+	const char *admin = srv->cfg.global.admin_principal;
+
+	if (rr_acl_table_allows(t, principal, topic, RR_ACL_PUBLISH) ||
+	    rr_acl_table_allows(t, principal, topic, RR_ACL_CONSUME) ||
+	    rr_acl_table_allows(t, principal, topic, RR_ACL_ADMIN)) {
+		return 1;
+	}
+
+	return admin[0] != '\0' && strcmp(admin, principal) == 0 && !rr_acl_table_has_full_admin(t);
+}
+
 void rr_server_acl_warn_bootstrap(const struct rr_server *srv)
 {
 	if (srv->cfg.global.admin_principal[0] != '\0' && !rr_acl_table_has_full_admin(table(srv))) {

@@ -1,6 +1,8 @@
 #include <stdio.h>
+#include <string.h>
 
 #include "client_conn_internal.h"
+#include "core/mem.h"
 #include "core/topic_name.h"
 #include "net/client_frame.h"
 
@@ -10,6 +12,9 @@ _Static_assert(RRC_ENC_DEFAULT == RR_NET_ENC_DEFAULT && RRC_ENC_ON == RR_NET_ENC
 _Static_assert((int) RRC_SRV_CURSOR_BEHIND_RETENTION == (int) RR_NET_ERR_CURSOR_BEHIND_RETENTION &&
                    (int) RRC_SRV_TOPIC_EXISTS == (int) RR_NET_ERR_TOPIC_EXISTS,
                "the public error codes are the wire codes");
+
+_Static_assert(RRC_TOPIC_NAME_MAX == RR_NET_TOPIC_NAME_BYTES,
+               "the public name limit is the wire limit");
 
 rrc_status_t rrc_topic_create(rrc_conn_t *c, const char *name, const rrc_topic_options_t *opts,
                               rrc_topic_created_t *out)
@@ -59,4 +64,119 @@ rrc_status_t rrc_topic_create(rrc_conn_t *c, const char *name, const rrc_topic_o
 	}
 
 	return RRC_OK;
+}
+
+#define LIST_ATTEMPTS 5u
+
+static rrc_status_t read_topic(rrc_conn_t *c, const char *pattern, uint32_t index,
+                               rr_net_topic_info_t *out)
+{
+	rr_net_topic_list_t m;
+	uint8_t body[RR_NET_TOPIC_LIST_FIXED + RR_NET_ACL_PATTERN_MAX];
+	uint8_t reply[RRC_REPLY_MAX];
+	size_t len = 0;
+	size_t rlen = 0;
+
+	memset(&m, 0, sizeof(m));
+	m.request_id = c->next_id++;
+	m.index = index;
+	snprintf(m.pattern, sizeof(m.pattern), "%s", pattern);
+
+	if (rr_net_topic_list_encode(&m, body, &len) != RR_OK) {
+		return RRC_ERR_ARG;
+	}
+
+	rrc_status_t rc = rrci_request(c, RR_NET_FRAME_TOPIC_LIST, body, len, RR_NET_FRAME_TOPIC_INFO,
+	                               reply, sizeof(reply), &rlen);
+
+	if (rc != RRC_OK) {
+		return rc;
+	}
+
+	return rr_net_topic_info_decode(reply, rlen, out) == RR_OK ? RRC_OK : RRC_ERR_PROTOCOL;
+}
+
+/* One pass. *stale is set when the total moved during the pass. */
+static rrc_status_t list_pass(rrc_conn_t *c, const char *pattern, rrc_topic_info_t **topics,
+                              size_t *count, int *stale)
+{
+	rr_net_topic_info_t r;
+	rrc_status_t rc = read_topic(c, pattern, 0, &r);
+
+	if (rc != RRC_OK) {
+		return rc;
+	}
+
+	uint32_t total = r.total;
+	rrc_topic_info_t *list = NULL;
+
+	if (total > 0) {
+		list = rr_zalloc(RR_MEM_CLIENT, total, sizeof(*list));
+
+		if (list == NULL) {
+			return RRC_ERR_NOMEM;
+		}
+	}
+
+	for (uint32_t i = 0; i < total; i++) {
+		if (i > 0) {
+			rc = read_topic(c, pattern, i, &r);
+		}
+
+		if (rc != RRC_OK) {
+			rr_free(list);
+			return rc;
+		}
+
+		if (r.total != total) {
+			rr_free(list);
+			*stale = 1;
+			return RRC_OK;
+		}
+
+		if (r.topic_id == 0 || r.index != i) {
+			rr_free(list);
+			return RRC_ERR_PROTOCOL;
+		}
+
+		snprintf(list[i].name, sizeof(list[i].name), "%s", r.name);
+		list[i].topic_id = r.topic_id;
+		list[i].partitions = r.partition_count;
+		list[i].max_message_bytes = r.max_message_bytes;
+		list[i].segment_bytes = r.segment_bytes;
+		list[i].retention_ms = r.retention_ms;
+		list[i].messages = r.messages;
+		list[i].encrypted = r.encrypted;
+	}
+
+	*stale = 0;
+	*topics = list;
+	*count = total;
+	return RRC_OK;
+}
+
+rrc_status_t rrc_topic_list(rrc_conn_t *c, const char *pattern, rrc_topic_info_t **topics,
+                            size_t *count)
+{
+	if (c == NULL || topics == NULL || count == NULL ||
+	    (pattern != NULL && pattern[0] != '\0' && !rr_acl_pattern_valid(pattern))) {
+		return RRC_ERR_ARG;
+	}
+
+	for (unsigned attempt = 0; attempt < LIST_ATTEMPTS; attempt++) {
+		int stale = 0;
+		rrc_status_t rc = list_pass(c, pattern == NULL ? "" : pattern, topics, count, &stale);
+
+		if (rc != RRC_OK || !stale) {
+			return rc;
+		}
+	}
+
+	c->server_error = RRC_SRV_BUSY;
+	return RRC_ERR_SERVER;
+}
+
+void rrc_topic_free(rrc_topic_info_t *topics)
+{
+	rr_free(topics);
 }

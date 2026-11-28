@@ -101,6 +101,20 @@ typedef struct rrc_topic_created {
 	uint64_t log_index;
 } rrc_topic_created_t;
 
+#define RRC_TOPIC_NAME_MAX 127u
+
+/* The settings of a topic and a snapshot of its size. */
+typedef struct rrc_topic_info {
+	char name[RRC_TOPIC_NAME_MAX + 1];
+	uint32_t topic_id;
+	uint32_t partitions;
+	uint32_t max_message_bytes;
+	uint64_t segment_bytes;
+	uint64_t retention_ms; /* 0 keeps for ever */
+	uint64_t messages;     /* held now: a snapshot, not exact */
+	uint8_t encrypted;     /* 0 or 1 */
+} rrc_topic_info_t;
+
 #define RRC_ACL_PUBLISH 1u
 #define RRC_ACL_CONSUME 2u
 #define RRC_ACL_ADMIN 4u
@@ -155,6 +169,19 @@ const char *rrc_server_strerror(int code);
  */
 rrc_status_t rrc_topic_create(rrc_conn_t *conn, const char *name, const rrc_topic_options_t *opts,
                               rrc_topic_created_t *out);
+
+/*
+ * List the topics that the principal may see: those with at least one of publish, consume or admin
+ * on them. pattern is NULL, "" or "*" for every such topic, an exact name, or a prefix that ends in
+ * '*'. Any node answers. On success *topics is an array of *count entries in topic id order (NULL
+ * when *count is 0) that rrc_topic_free releases. The sizes are a snapshot, and a list that changes
+ * length during the read is read again: RRC_ERR_SERVER with RRC_SRV_BUSY when it keeps changing.
+ */
+rrc_status_t rrc_topic_list(rrc_conn_t *conn, const char *pattern, rrc_topic_info_t **topics,
+                            size_t *count);
+
+/* Safe with NULL. */
+void rrc_topic_free(rrc_topic_info_t *topics);
 
 /*
  * Read the ACL rules. Needs admin on "*". principal is NULL for every rule, else only the rules

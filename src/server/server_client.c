@@ -1,3 +1,5 @@
+#include <stdatomic.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "core/endian.h"
@@ -345,6 +347,73 @@ static void handle_acl_list(struct rr_server *srv, client_req_t *req)
 	rr_srvcl_complete(srv, req);
 }
 
+/* Raft thread. One topic of the applied state that the principal may see, in topic id order. */
+static void handle_topic_list(struct rr_server *srv, client_req_t *req)
+{
+	rr_net_topic_list_t m;
+	rr_net_topic_info_t r = {0};
+	size_t len = 0;
+
+	if (rr_net_topic_list_decode(req->body, req->len, &m) != RR_OK) {
+		rr_srvcl_set_error(req->reply, rr_srvcl_request_id(req->body, req->len),
+		                   RR_NET_ERR_BAD_REQUEST);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
+	const rr_apply_t *a = srv->replay.apply;
+	uint32_t total = 0;
+	rr_topic_def_t found;
+	bool have = false;
+
+	for (size_t i = 0; i < rr_apply_topic_count(a); i++) {
+		uint32_t id = rr_apply_topic_id_at(a, i);
+		rr_topic_def_t def;
+
+		if (rr_apply_topic_def(a, id, &def) != RR_OK ||
+		    (m.pattern[0] != '\0' && !rr_acl_pattern_match(m.pattern, def.name)) ||
+		    !rr_server_topic_visible(srv, req->principal, def.name)) {
+			continue;
+		}
+
+		if (total == m.index) {
+			found = def;
+			have = true;
+		}
+
+		total++;
+	}
+
+	r.request_id = m.request_id;
+	r.total = total;
+	r.index = m.index;
+
+	if (have) {
+		const _Atomic uint64_t *next = rr_apply_topic_visible(a, found.topic_id);
+		const _Atomic uint64_t *first = rr_apply_topic_first(a, found.topic_id);
+		uint64_t n = next != NULL ? atomic_load_explicit(next, memory_order_acquire) : 0;
+		uint64_t f = first != NULL ? atomic_load_explicit(first, memory_order_acquire) : 0;
+
+		r.topic_id = found.topic_id;
+		r.partition_count = found.partition_count;
+		r.max_message_bytes = found.max_message_bytes;
+		r.segment_bytes = found.segment_bytes;
+		r.retention_ms = found.retention_ms;
+		r.messages = n > f ? n - f : 0;
+		r.encrypted = found.encrypted;
+		snprintf(r.name, sizeof(r.name), "%s", found.name);
+	}
+
+	if (rr_net_topic_info_encode(&r, req->reply->body, &len) == RR_OK) {
+		req->reply->type = RR_NET_FRAME_TOPIC_INFO;
+		req->reply->len = len;
+	} else {
+		rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_INTERNAL);
+	}
+
+	rr_srvcl_complete(srv, req);
+}
+
 static void dispatch(struct rr_server *srv, client_req_t *req)
 {
 	switch (req->type) {
@@ -356,6 +425,9 @@ static void dispatch(struct rr_server *srv, client_req_t *req)
 			break;
 		case RR_NET_FRAME_ACL_LIST:
 			handle_acl_list(srv, req);
+			break;
+		case RR_NET_FRAME_TOPIC_LIST:
+			handle_topic_list(srv, req);
 			break;
 		case RR_NET_FRAME_SUBSCRIBE:
 			rr_srvsub_subscribe(srv, req);
