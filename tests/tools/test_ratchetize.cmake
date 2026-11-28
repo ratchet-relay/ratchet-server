@@ -166,21 +166,21 @@ file(MAKE_DIRECTORY "${WORK_DIR}/here/CMakeFiles")
 file(MAKE_DIRECTORY "${WORK_DIR}/here/cmake-build-debug")
 file(WRITE "${WORK_DIR}/here/cmake-build-debug/CMakeCache.txt" "stray\n")
 
-# The find_package line is stale and the file has a line of the developer.
+# The find_package line is stale and the file has a line of the developer: --clean writes it again.
 file(READ "${WORK_DIR}/here/CMakeLists.txt" cml)
 string(REGEX REPLACE "find_package[(]RatchetExt[^\n]*" "find_package(RatchetExt REQUIRED HINTS \"/old/place\")"
 	stale "${cml}")
 file(WRITE "${WORK_DIR}/here/CMakeLists.txt" "${stale}# my own line\n")
 run(0 "${WORK_DIR}/here" ${tool} --clean)
 
-if(NOT RUN_OUT MATCHES "find_package[(]RatchetExt[)] now uses")
+if(NOT RUN_OUT MATCHES "again from the template")
 	message(FATAL_ERROR "--clean did not refresh CMakeLists.txt:\n${RUN_OUT}")
 endif()
 
 file(READ "${WORK_DIR}/here/CMakeLists.txt" cml_after)
 
 if(NOT cml_after MATCHES "HINTS \"${PREFIX}/lib/cmake/RatchetExt\"" OR cml_after MATCHES "/old/place"
-	OR NOT cml_after MATCHES "# my own line")
+	OR cml_after MATCHES "# my own line")
 	message(FATAL_ERROR "--clean changed CMakeLists.txt in a wrong way:\n${cml_after}")
 endif()
 
