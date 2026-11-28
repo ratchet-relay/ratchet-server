@@ -232,6 +232,9 @@ void rr_srvcur_load(struct rr_server *srv);
  */
 void rr_srvcur_tick(struct rr_server *srv);
 
+/* Raft thread: the next rr_srvcur_tick flushes without waiting for the interval. */
+void rr_srvcur_expedite(struct rr_server *srv);
+
 /*
  * Raft thread: ask for a SET entry that moves a cursor (a SEEK). The leader proposes it. Another
  * node sends it to the leader, which proposes it when the generation still fits: no reply comes

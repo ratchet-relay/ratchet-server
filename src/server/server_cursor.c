@@ -346,6 +346,11 @@ void rr_srvcur_tick(struct rr_server *srv)
 	flush_follower(srv);
 }
 
+void rr_srvcur_expedite(struct rr_server *srv)
+{
+	srv->cur_flush_us = 0;
+}
+
 rr_status_t rr_srvcur_seek(struct rr_server *srv, uint32_t topic_id, const char *name,
                            uint32_t expected, uint64_t value)
 {
@@ -454,5 +459,7 @@ rr_status_t rr_srvcur_on_frame(void *ctx, int32_t from, uint8_t type, const uint
 		}
 	}
 
+	/* A follower sends at most once an interval, so this costs one entry per node an interval. */
+	rr_srvcur_expedite(srv);
 	return RR_OK;
 }
