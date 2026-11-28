@@ -1,3 +1,4 @@
+#include <stdio.h>
 #include <string.h>
 
 #include "core/log.h"
@@ -5,15 +6,62 @@
 #include "core/mem.h"
 #include "ext_manager_internal.h"
 
+/* Control characters become blanks, so a message cannot forge a second log line. */
+static void clean_message(char *dst, size_t cap, const char *msg)
+{
+	size_t i = 0;
+
+	for (; i + 1 < cap && msg[i] != '\0'; i++) {
+		unsigned char c = (unsigned char) msg[i];
+
+		dst[i] = (c < 0x20u || c == 0x7Fu) ? ' ' : (char) c;
+	}
+
+	dst[i] = '\0';
+}
+
+static const char *base_of(const char *path)
+{
+	const char *slash = strrchr(path, '/');
+
+	return slash != NULL ? slash + 1 : path;
+}
+
 static void host_log(void *host_ctx, int level, const char *message)
 {
 	ext_slot_t *s = host_ctx;
+	char text[RR_EXT_LOG_MAX];
 
 	if (level < RR_EXT_LOG_TRACE || level > RR_EXT_LOG_ERROR || message == NULL) {
 		return;
 	}
 
-	rr_log_write((rr_log_level_t) level, s->name, 0, "%s", message);
+	clean_message(text, sizeof(text), message);
+	rr_log_write((rr_log_level_t) level, s->name, 0, "%s", text);
+}
+
+static int host_log_enabled(void *host_ctx, int level)
+{
+	RR_UNUSED(host_ctx);
+
+	return level >= RR_EXT_LOG_TRACE && level <= RR_EXT_LOG_ERROR &&
+	       rr_log_enabled((rr_log_level_t) level);
+}
+
+static void host_log_write(void *host_ctx, int level, const char *file, int line,
+                           const char *message)
+{
+	ext_slot_t *s = host_ctx;
+	char tag[96];
+	char text[RR_EXT_LOG_MAX];
+
+	if (level < RR_EXT_LOG_TRACE || level > RR_EXT_LOG_ERROR || message == NULL) {
+		return;
+	}
+
+	clean_message(text, sizeof(text), message);
+	snprintf(tag, sizeof(tag), "%s/%s", s->name, file != NULL ? base_of(file) : "");
+	rr_log_write_tagged((rr_log_level_t) level, tag, line, "%s", text);
 }
 
 static int host_register_log_sink(void *host_ctx, rr_ext_log_sink_fn fn, void *sink_ctx)
@@ -77,4 +125,7 @@ void rr_ext_host_fill(ext_slot_t *slot)
 	slot->host.register_setting = rr_ext_setting_register;
 	slot->host.get_u64 = rr_ext_setting_get_u64;
 	slot->host.get_string = rr_ext_setting_get_string;
+	slot->host.register_settings = rr_ext_setting_register_table;
+	slot->host.log_enabled = host_log_enabled;
+	slot->host.log_write = host_log_write;
 }

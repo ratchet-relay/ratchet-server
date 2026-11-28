@@ -58,6 +58,10 @@ void rr_log_format_time(uint64_t unix_ms, char out[RR_LOG_TIME_BYTES]);
 void rr_log_write(rr_log_level_t level, const char *file, int line, const char *fmt, ...)
     RR_PRINTF_LIKE(4, 5);
 
+/* Like rr_log_write, but tag is shown as it is: a path in file is cut to its last part. */
+void rr_log_write_tagged(rr_log_level_t level, const char *tag, int line, const char *fmt, ...)
+    RR_PRINTF_LIKE(4, 5);
+
 #define RR_LOG(level, ...)                                                                         \
 	do {                                                                                           \
 		if (rr_log_enabled(level)) {                                                               \

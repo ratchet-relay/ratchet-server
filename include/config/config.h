@@ -38,12 +38,10 @@ typedef struct rr_peer_config {
 } rr_peer_config_t;
 
 #define RR_EXTENSIONS_MAX 8u
-#define RR_EXT_DIGEST_BYTES 32u
 
-/* A shared object to load at startup. The digest is the SHA-256 of the file. */
+/* A shared object to load at startup: an absolute path, or a file name in extension_path. */
 typedef struct rr_extension_config {
-	char path[RR_PATH_MAX]; /* absolute */
-	uint8_t sha256[RR_EXT_DIGEST_BYTES];
+	char path[RR_PATH_MAX]; /* a file name until rr_config_load makes it absolute */
 } rr_extension_config_t;
 
 typedef struct rr_global_config {
@@ -58,7 +56,8 @@ typedef struct rr_global_config {
 	uint32_t max_inflight_appends; /* 1 to 1024: unanswered AppendEntries per peer */
 
 	rr_extension_config_t extensions[RR_EXTENSIONS_MAX];
-	uint32_t extension_count; /* 0 to RR_EXTENSIONS_MAX */
+	uint32_t extension_count;         /* 0 to RR_EXTENSIONS_MAX */
+	char extension_path[RR_PATH_MAX]; /* folder of the extensions that have a file name only */
 
 	char listen_addr[64];
 	uint16_t listen_port;

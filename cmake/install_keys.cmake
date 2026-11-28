@@ -50,7 +50,8 @@ rr_private_dir("${_keys}")
 rr_private_dir("${_tls}")
 rr_private_dir("${_ca}")
 
-# The KEK is exactly 32 random bytes with mode 0600 (see "Configuration" in docs/DESIGN.md).
+# The KEK is exactly 32 random bytes with mode 0600.
+# See "Configuration" in ~/projects/claude-files/ratchet-server/DESIGN.md.
 if(EXISTS "${_keys}/kek.bin")
 	message(STATUS "Keeping existing ${_keys}/kek.bin")
 else()

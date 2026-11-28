@@ -39,43 +39,55 @@ static rr_status_t load(const char *text, const char *datadir)
 	return rr_config_load(&cfg, datadir, PATH, err, sizeof(err));
 }
 
-static const char DIGEST_A[] = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
-static const char DIGEST_B[] = "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100";
-
 static int test_extensions(void)
 {
 	char text[2048];
 
-	snprintf(text, sizeof(text), "[extensions]\nload = %s /opt/rr/a.so, %s  /opt/rr/b.so\n",
-	         DIGEST_A, DIGEST_B);
-	CHECK(load(text, "/d") == RR_OK);
+	/* A file name goes in extension_path, which starts at the data directory. */
+	CHECK(load("[extensions]\nextension = a.so\nextension = /opt/rr/b.so\n", "/d") == RR_OK);
 	CHECK(cfg.global.extension_count == 2);
-	CHECK(strcmp(cfg.global.extensions[0].path, "/opt/rr/a.so") == 0);
+	CHECK(strcmp(cfg.global.extensions[0].path, "/d/lib/extensions/a.so") == 0);
 	CHECK(strcmp(cfg.global.extensions[1].path, "/opt/rr/b.so") == 0);
-	CHECK(cfg.global.extensions[0].sha256[0] == 0x00 &&
-	      cfg.global.extensions[0].sha256[31] == 0xff);
-	CHECK(cfg.global.extensions[1].sha256[0] == 0xff &&
-	      cfg.global.extensions[1].sha256[31] == 0x00);
 
-	CHECK(load("[extensions]\nload =\n", "/d") == RR_OK);
+	CHECK(load("[extensions]\nextension_path = /opt/ext\nextension = a.so\n", "/d") == RR_OK);
+	CHECK(strcmp(cfg.global.extensions[0].path, "/opt/ext/a.so") == 0);
+	CHECK(load("[extensions]\nextension_path = ext\nextension = a.so\n", "/d") == RR_OK);
+	CHECK(strcmp(cfg.global.extensions[0].path, "/d/ext/a.so") == 0);
+
+	CHECK(load("[extensions]\n", "/d") == RR_OK);
 	CHECK(cfg.global.extension_count == 0);
+	CHECK(strcmp(cfg.global.extension_path, "/d/lib/extensions") == 0);
 
-	const char *bad[] = {
-	    "relative.so",
-	    "0011 /opt/a.so",
-	    "00112233445566778899AABBCCDDEEFF00112233445566778899aabbccddeeff /opt/a.so",
-	    "00112233445566778899aabbccddeeff00112233445566778899aabbccddeefg /opt/a.so",
-	    "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff a.so",
-	};
+	const char *bad[] = {"", "a/b.so", "../a.so", "..", ".hidden.so", "a b.so", "a..so", "x;y.so"};
 
 	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
-		snprintf(text, sizeof(text), "[extensions]\nload = %s\n", bad[i]);
+		snprintf(text, sizeof(text), "[extensions]\nextension = %s\n", bad[i]);
 		CHECK(load(text, "/d") != RR_OK);
-		CHECK(strstr(err, "load") != NULL);
+		CHECK(strstr(err, "extension") != NULL);
 	}
 
-	snprintf(text, sizeof(text), "[extensions]\nload = %s /opt/a.so, %s /opt/a.so\n", DIGEST_A,
-	         DIGEST_B);
+	CHECK(load("[extensions]\nextension = a.so\nextension = a.so\n", "/d") != RR_OK);
+
+	/* An empty extension_path leaves a bare file name with no folder. An absolute path still works.
+	 */
+	CHECK(load("[extensions]\nextension_path =\nextension = a.so\n", "/d") != RR_OK);
+	CHECK(strstr(err, "extension_path") != NULL);
+	CHECK(load("[extensions]\nextension_path =\nextension = /opt/a.so\n", "/d") == RR_OK);
+
+	/* The old key is gone. */
+	CHECK(load("[extensions]\nload = x\n", "/d") != RR_OK);
+	CHECK(strstr(err, "load") != NULL);
+
+	text[0] = '\0';
+	strcat(text, "[extensions]\n");
+
+	for (unsigned i = 0; i <= RR_EXTENSIONS_MAX; i++) {
+		char line[64];
+
+		snprintf(line, sizeof(line), "extension = e%u.so\n", i);
+		strcat(text, line);
+	}
+
 	CHECK(load(text, "/d") != RR_OK);
 	return 0;
 }

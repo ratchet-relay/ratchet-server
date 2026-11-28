@@ -64,6 +64,7 @@ void rr_hooks_set_manager(const struct rr_ext_manager *m);
 
 /* register_setting, get_u64 and get_string of the host table. See abi/rr_ext.h. */
 int rr_ext_setting_register(void *host_ctx, const rr_ext_setting_def_t *def);
+int rr_ext_setting_register_table(void *host_ctx, const rr_ext_setting_def_t *defs, size_t count);
 int rr_ext_setting_get_u64(void *host_ctx, const char *key, uint64_t *out);
 int rr_ext_setting_get_string(void *host_ctx, const char *key, const char **out);
 

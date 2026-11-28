@@ -29,7 +29,8 @@ static const rr_config_key_t keys[] = {
     G("cluster", "non_voting", RR_CFG_BOOL, non_voting),
     G("cluster", "max_inflight_appends", RR_CFG_U32, max_inflight_appends),
     G("cluster", "max_frame_bytes", RR_CFG_SIZE, max_frame_bytes),
-    G("extensions", "load", RR_CFG_EXTENSIONS, extension_count),
+    G("extensions", "extension_path", RR_CFG_STR, extension_path),
+    G("extensions", "extension", RR_CFG_EXTENSION, extension_count),
     G("server", "listen_addr", RR_CFG_STR, listen_addr),
     G("server", "listen_port", RR_CFG_U16, listen_port),
     G("server", "tls_cert", RR_CFG_STR, tls_cert_path),
@@ -190,10 +191,10 @@ rr_status_t rr_config_set_value(const rr_config_key_t *key, rr_config_t *cfg, co
 		return rr_config_parse_peers(value, g->peers, &g->peer_count);
 	}
 
-	if (key->kind == RR_CFG_EXTENSIONS) {
+	if (key->kind == RR_CFG_EXTENSION) {
 		rr_global_config_t *g = &cfg->global;
 
-		return rr_config_parse_extensions(value, g->extensions, &g->extension_count);
+		return rr_config_add_extension(value, g->extensions, &g->extension_count);
 	}
 
 	if (key->kind == RR_CFG_FSYNC) {

@@ -4,8 +4,8 @@
 /*
  * The C API of a Ratchet Relay extension. An extension is a shared object that exports
  * rr_ext_abi_version, rr_ext_init and rr_ext_shutdown. The server loads it at startup from the
- * [extensions] list of rr.conf. This header includes nothing of the server: extension code must not
- * use any other header of the server.
+ * [extensions] section of rr.conf. This header includes nothing of the server: extension code must
+ * not use any other header of the server.
  *
  * The API is unstable until 1.0. An extension is trusted code: it runs with the privileges of the
  * server and can read payloads. Hooks run on server threads and must not block for long. A hook
@@ -14,6 +14,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #include "rr_ext_hooks.h"
 
@@ -71,6 +72,39 @@ typedef struct rr_ext_setting_def {
 	const char *choices; /* enum: words split by commas, such as "off,fast,full" */
 } rr_ext_setting_def_t;
 
+/*
+ * One line of a settings table. A NULL default makes the setting required. Numbers take min and
+ * max, text takes the longest length in max. Declare the table static const and pass it to
+ * register_settings.
+ */
+#define RR_EXT_SETTING_ENTRY(type, flags, key, def, min, max, choices)                             \
+	{(uint32_t) sizeof(rr_ext_setting_def_t),                                                      \
+	 (type),                                                                                       \
+	 (flags),                                                                                      \
+	 (key),                                                                                        \
+	 (def),                                                                                        \
+	 (min),                                                                                        \
+	 (max),                                                                                        \
+	 (choices)}
+
+#define RR_EXT_U32(key, def, min, max)                                                             \
+	RR_EXT_SETTING_ENTRY(RR_EXT_SETTING_U32, 0, key, def, min, max, NULL)
+#define RR_EXT_U64(key, def, min, max)                                                             \
+	RR_EXT_SETTING_ENTRY(RR_EXT_SETTING_U64, 0, key, def, min, max, NULL)
+#define RR_EXT_BOOL(key, def) RR_EXT_SETTING_ENTRY(RR_EXT_SETTING_BOOL, 0, key, def, 0, 0, NULL)
+#define RR_EXT_SIZE(key, def, min, max)                                                            \
+	RR_EXT_SETTING_ENTRY(RR_EXT_SETTING_SIZE, 0, key, def, min, max, NULL)
+#define RR_EXT_DURATION(key, def, min, max)                                                        \
+	RR_EXT_SETTING_ENTRY(RR_EXT_SETTING_DURATION, 0, key, def, min, max, NULL)
+#define RR_EXT_STRING(key, def, maxlen)                                                            \
+	RR_EXT_SETTING_ENTRY(RR_EXT_SETTING_STRING, 0, key, def, 0, maxlen, NULL)
+#define RR_EXT_SECRET(key, def, maxlen)                                                            \
+	RR_EXT_SETTING_ENTRY(RR_EXT_SETTING_STRING, RR_EXT_SETTING_SECRET, key, def, 0, maxlen, NULL)
+#define RR_EXT_PATH(key, def, maxlen)                                                              \
+	RR_EXT_SETTING_ENTRY(RR_EXT_SETTING_PATH, 0, key, def, 0, maxlen, NULL)
+#define RR_EXT_ENUM(key, def, choices)                                                             \
+	RR_EXT_SETTING_ENTRY(RR_EXT_SETTING_ENUM, 0, key, def, 0, 0, choices)
+
 /* The server passes this table to rr_ext_init. It stays valid until rr_ext_shutdown returns. */
 typedef struct rr_ext_host {
 	uint32_t size;        /* bytes in this struct. A larger size means newer fields at the end */
@@ -106,7 +140,51 @@ typedef struct rr_ext_host {
 	/* A string, path (absolute) or enum (the word). The pointer is valid until rr_ext_shutdown
 	 * returns. Returns 0, or -1 for a key not declared or of a number type. */
 	int (*get_string)(void *host_ctx, const char *key, const char **out);
+
+	/*
+	 * Only inside rr_ext_init. Declares a table of settings, as register_setting does for each
+	 * entry in order. Returns 0, or -1 at the first entry that fails. Check RR_EXT_HOST_HAS first.
+	 */
+	int (*register_settings)(void *host_ctx, const rr_ext_setting_def_t *defs, size_t count);
+
+	/*
+	 * Logging. Use the macros RR_EXT_TRACE to RR_EXT_ERROR below, not these calls. log_enabled
+	 * returns 1 when a line of that level would be written. log_write writes message as one line:
+	 * the host replaces control characters with blanks and keeps at most RR_EXT_LOG_MAX bytes.
+	 */
+	int (*log_enabled)(void *host_ctx, int level);
+	void (*log_write)(void *host_ctx, int level, const char *file, int line, const char *message);
 } rr_ext_host_t;
+
+/* True when the server that made host knows the field. A newer extension may meet an older server.
+ */
+#define RR_EXT_HOST_HAS(host, field)                                                               \
+	((host)->size >= offsetof(rr_ext_host_t, field) + sizeof((host)->field))
+
+/*
+ * Logging. Write to the server log with these macros, and not with printf, fprintf, syslog or
+ * write: the macros keep every line in the server log, with the name of the extension, the file
+ * and the line, and they skip the arguments when the level is off. They take a printf format.
+ * A message is at most RR_EXT_LOG_MAX bytes, the end mark included: a longer one is cut. Never log
+ * payloads, keys or personal data. Example: RR_EXT_INFO(self->host, "started, %u settings", n).
+ */
+#define RR_EXT_LOG_MAX 512u
+
+#define RR_EXT_LOG_AT(host, level, ...)                                                            \
+	do {                                                                                           \
+		if (RR_EXT_HOST_HAS((host), log_write) &&                                                  \
+		    (host)->log_enabled((host)->host_ctx, (level))) {                                      \
+			char rr_ext_msg[RR_EXT_LOG_MAX];                                                       \
+			snprintf(rr_ext_msg, sizeof(rr_ext_msg), __VA_ARGS__);                                 \
+			(host)->log_write((host)->host_ctx, (level), __FILE__, __LINE__, rr_ext_msg);          \
+		}                                                                                          \
+	} while (0)
+
+#define RR_EXT_TRACE(host, ...) RR_EXT_LOG_AT(host, RR_EXT_LOG_TRACE, __VA_ARGS__)
+#define RR_EXT_DEBUG(host, ...) RR_EXT_LOG_AT(host, RR_EXT_LOG_DEBUG, __VA_ARGS__)
+#define RR_EXT_INFO(host, ...) RR_EXT_LOG_AT(host, RR_EXT_LOG_INFO, __VA_ARGS__)
+#define RR_EXT_WARN(host, ...) RR_EXT_LOG_AT(host, RR_EXT_LOG_WARN, __VA_ARGS__)
+#define RR_EXT_ERROR(host, ...) RR_EXT_LOG_AT(host, RR_EXT_LOG_ERROR, __VA_ARGS__)
 
 /* Exports of an extension. The server refuses to load one that lacks any of them. */
 
@@ -125,5 +203,20 @@ RR_EXT_EXPORT int rr_ext_init(const rr_ext_host_t *host, void **ctx);
 
 /* Called once at shutdown, after the last hook call. */
 RR_EXT_EXPORT void rr_ext_shutdown(void *ctx);
+
+/*
+ * Optional. Return the settings table of the extension and its length: the table that the
+ * extension passes to register_settings. The install reads it with dlopen, without running
+ * rr_ext_init, to add the settings to rr.conf. RR_EXT_SETTINGS_EXPORT(table) defines it from a
+ * static table.
+ */
+RR_EXT_EXPORT const rr_ext_setting_def_t *rr_ext_settings(size_t *count);
+
+#define RR_EXT_SETTINGS_EXPORT(table)                                                              \
+	const rr_ext_setting_def_t *rr_ext_settings(size_t *count)                                     \
+	{                                                                                              \
+		*count = sizeof(table) / sizeof((table)[0]);                                               \
+		return (table);                                                                            \
+	}
 
 #endif

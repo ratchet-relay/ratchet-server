@@ -12,16 +12,27 @@ install(TARGETS rr_core rr_platform rr_crypto rr_format rr_config rr_storage rr_
 	rr_server raft_vendored
 	ARCHIVE DESTINATION ${RR_INSTALL_LIBDIR})
 
+set(RR_INSTALL_EXTDIR lib/extensions CACHE STRING
+	"Folder of installed extensions, relative to the install prefix")
+
 install(DIRECTORY ${PROJECT_SOURCE_DIR}/include/ DESTINATION ${RR_INSTALL_INCLUDEDIR}
-	FILES_MATCHING PATTERN "*.h")
+	COMPONENT devel FILES_MATCHING PATTERN "*.h")
+
+install(DIRECTORY DESTINATION ${RR_INSTALL_EXTDIR})
 
 # The source file is conf/rr.conf. The token @RR_SYSCONFDIR@ stands for the config folder of the
-# install. The build copy (used by the tests) takes the configure-time prefix. The installed copy
+# install, and @RR_EXTDIR@ for its extension folder. The build copy (used by the tests) takes the configure-time prefix. The installed copy
 # takes the prefix given to cmake --install.
 if(IS_ABSOLUTE "${RR_INSTALL_SYSCONFDIR}")
 	set(RR_SYSCONFDIR "${RR_INSTALL_SYSCONFDIR}")
 else()
 	set(RR_SYSCONFDIR "${CMAKE_INSTALL_PREFIX}/${RR_INSTALL_SYSCONFDIR}")
+endif()
+
+if(IS_ABSOLUTE "${RR_INSTALL_EXTDIR}")
+	set(RR_EXTDIR "${RR_INSTALL_EXTDIR}")
+else()
+	set(RR_EXTDIR "${CMAKE_INSTALL_PREFIX}/${RR_INSTALL_EXTDIR}")
 endif()
 
 configure_file(${PROJECT_SOURCE_DIR}/conf/rr.conf ${PROJECT_BINARY_DIR}/conf/rr.conf.example @ONLY)
@@ -30,6 +41,12 @@ install(CODE "
 		set(RR_SYSCONFDIR \"${RR_INSTALL_SYSCONFDIR}\")
 	else()
 		set(RR_SYSCONFDIR \"\${CMAKE_INSTALL_PREFIX}/${RR_INSTALL_SYSCONFDIR}\")
+	endif()
+
+	if(IS_ABSOLUTE \"${RR_INSTALL_EXTDIR}\")
+		set(RR_EXTDIR \"${RR_INSTALL_EXTDIR}\")
+	else()
+		set(RR_EXTDIR \"\${CMAKE_INSTALL_PREFIX}/${RR_INSTALL_EXTDIR}\")
 	endif()
 
 	configure_file(\"${PROJECT_SOURCE_DIR}/conf/rr.conf\"
