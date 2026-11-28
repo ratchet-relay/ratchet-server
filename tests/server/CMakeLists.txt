@@ -28,6 +28,8 @@ set_tests_properties(rrd_signal PROPERTIES TIMEOUT 300)
 add_executable(test_server_client test_server_client.c ../net/testpki.c ../net/testclient.c)
 target_include_directories(test_server_client PRIVATE ../net)
 target_link_libraries(test_server_client PRIVATE rr_server)
+target_compile_definitions(test_server_client PRIVATE EXT_VETO="$<TARGET_FILE:ext_test_veto>")
+add_dependencies(test_server_client ext_test_veto)
 add_test(NAME server_client COMMAND test_server_client)
 set_tests_properties(server_client PROPERTIES TIMEOUT 300)
 

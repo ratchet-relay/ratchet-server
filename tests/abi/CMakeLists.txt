@@ -7,7 +7,8 @@ set(ext_variants
 	OTHER
 	BAD_NAME
 	NO_NAME
-	REJECT)
+	REJECT
+	VETO)
 
 foreach(variant IN LISTS ext_variants)
 	string(TOLOWER ${variant} lower)

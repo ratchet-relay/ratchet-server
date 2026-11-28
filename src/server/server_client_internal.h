@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "abi/rr_ext_hooks.h"
 #include "core/topic_name.h"
 #include "net/client.h"
 #include "server_state_internal.h"
@@ -36,12 +37,34 @@ typedef struct client_req {
 	uint32_t seek_sub;            /* a SEEK that waits: the subscription id, */
 	uint32_t seek_gen;            /* the generation that its SET will make, */
 	uint64_t seek_value;          /* and the cursor value that it sets */
+
+	/* A commit that an extension watches: set by rr_srvhook_commit_before, cleared by _after. */
+	uint32_t hook_kind; /* RR_EXT_COMMIT_*, 0 when no after_commit is owed */
+	uint32_t hook_messages;
+	uint32_t hook_bytes;
+	uint64_t hook_start_us;
 } client_req_t;
 
 /* What a request in the wait list waits for. */
 #define RR_SRVCL_WAIT_COMMIT 0u  /* a COMMIT or a publish: COMMIT_OK or PUBLISH_OK */
 #define RR_SRVCL_WAIT_PREPARE 1u /* a PREPARE: PREPARE_OK */
 #define RR_SRVCL_WAIT_DECIDE 2u  /* a COMMIT or ROLLBACK by transaction id */
+
+/*
+ * Extension hooks of the publish and commit path. Raft thread. Each does nothing when no extension
+ * has hooks. A before function returns the error code of a reject by an extension, or 0.
+ */
+uint16_t rr_srvhook_publish_before(const client_req_t *req, const rr_net_publish_msg_t *m,
+                                   bool in_txn, rr_ext_publish_event_t *ev);
+void rr_srvhook_publish_after(rr_ext_publish_event_t *ev, uint32_t topic_id, int result);
+
+/* Remember the commit in req, then run before_commit. Pair it with one rr_srvhook_commit_after. */
+uint16_t rr_srvhook_commit_before(client_req_t *req, uint32_t kind, uint32_t messages,
+                                  size_t bytes);
+
+/* Run after_commit for a commit that rr_srvhook_commit_before saw, once. req->index is the entry.
+ */
+void rr_srvhook_commit_after(client_req_t *req, int result);
 
 /* The type of the request that tells the server a session has ended. It has no reply. */
 #define RR_SRVCL_CLOSE 0u

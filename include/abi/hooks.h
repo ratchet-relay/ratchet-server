@@ -25,4 +25,27 @@ void rr_hooks_after_accept(const rr_ext_accept_event_t *ev, int result);
 /* The caller sets start_us. The end time is taken here. */
 void rr_hooks_on_disconnect(rr_ext_disconnect_event_t *ev);
 
+/* The hooks of the transaction path run on the Raft thread of the leader. */
+
+/* Sets ev->start_us. Returns RR_EXT_REJECT when a hook rejected. */
+int rr_hooks_before_publish(rr_ext_publish_event_t *ev);
+
+/* The end time is taken here. result is 0, RR_EXT_RESULT_CONFLICT or an error code. */
+void rr_hooks_after_publish(const rr_ext_publish_event_t *ev, int result);
+
+/* Sets ev->start_us. Returns RR_EXT_REJECT when a hook rejected. */
+int rr_hooks_before_commit(rr_ext_commit_event_t *ev);
+
+/* The end time is taken here. result is 0 or an error code. */
+void rr_hooks_after_commit(const rr_ext_commit_event_t *ev, int result);
+
+/* Sets ev->start_us. */
+void rr_hooks_on_txn_begin(rr_ext_txn_event_t *ev);
+
+/* The caller sets start_us and reason. The end time is taken here. */
+void rr_hooks_on_txn_abort(rr_ext_txn_event_t *ev);
+
+/* The first 8 bytes of SHA-256 over the principal, little-endian. 0 when it cannot be made. */
+uint64_t rr_hooks_principal_hash(const char *principal);
+
 #endif
