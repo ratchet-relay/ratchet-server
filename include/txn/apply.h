@@ -336,6 +336,13 @@ const _Atomic uint64_t *rr_apply_topic_first(const rr_apply_t *a, uint32_t topic
  * destroyed, so a reader on another thread never reads freed memory.
  */
 
+/*
+ * How many prepared transactions have a message for the topic. Reads each PREPARE entry through the
+ * log ops, so it costs one read per prepared transaction. Apply thread only. RR_ERR_UNIMPL when a
+ * row exists and there are no log ops.
+ */
+rr_status_t rr_apply_prepared_topic_count(rr_apply_t *a, uint32_t topic_id, size_t *count);
+
 /* The topics in id order, for a task that visits all of them. Apply thread only. */
 size_t rr_apply_topic_count(const rr_apply_t *a);
 uint32_t rr_apply_topic_id_at(const rr_apply_t *a, size_t index);

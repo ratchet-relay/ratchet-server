@@ -564,12 +564,12 @@ static int test_client_frames(void)
 	CHECK(!rr_net_frame_is_aux(RR_NET_FRAME_FRAGMENT) && !rr_net_frame_is_aux(7));
 	rr_put_le32(hdr + 4, 0);
 
-	for (uint8_t type = RR_NET_FRAME_CLIENT_HELLO; type <= RR_NET_FRAME_TOPIC_INFO; type++) {
+	for (uint8_t type = RR_NET_FRAME_CLIENT_HELLO; type <= RR_NET_FRAME_TOPIC_DROP_OK; type++) {
 		hdr[1] = type;
 		CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_OK && fh.type == type);
 	}
 
-	hdr[1] = RR_NET_FRAME_TOPIC_INFO + 1;
+	hdr[1] = RR_NET_FRAME_TOPIC_DROP_OK + 1;
 	CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_ERR_CORRUPT);
 
 	static uint8_t big[RR_NET_ACL_CHANGE_MAX];
@@ -993,13 +993,83 @@ static int test_topic_list_frames(void)
 	return 0;
 }
 
+static int test_topic_drop_frames(void)
+{
+	uint8_t b[RR_NET_TOPIC_DROP_OK_BYTES + 8];
+	size_t len = 0;
+	rr_net_topic_drop_t d = {.request_id = 7, .flags = RR_NET_DROP_DRY_RUN, .name = "orders.eu"};
+	rr_net_topic_drop_t d2;
+	rr_net_topic_drop_ok_t ok = {.request_id = 8,
+	                             .flags = RR_NET_DROP_DRY_RUN,
+	                             .index = 99,
+	                             .topic_id = 3,
+	                             .partitions = 4,
+	                             .messages = 123456789012ull,
+	                             .bytes = 1ull << 40,
+	                             .acl_rules = 5,
+	                             .consumers = 6,
+	                             .cursors = 7,
+	                             .staged_txns = 8,
+	                             .prepared_txns = 9};
+	rr_net_topic_drop_ok_t ok2;
+
+	CHECK(rr_net_topic_drop_encode(&d, b, &len) == RR_OK);
+	CHECK(len == RR_NET_TOPIC_DROP_FIXED + strlen("orders.eu"));
+	CHECK(rr_net_topic_drop_decode(b, len, &d2) == RR_OK);
+	CHECK(d2.request_id == 7 && d2.flags == RR_NET_DROP_DRY_RUN &&
+	      strcmp(d2.name, "orders.eu") == 0);
+
+	for (size_t n = 0; n < len; n++) {
+		CHECK(rr_net_topic_drop_decode(b, n, &d2) == RR_ERR_CORRUPT);
+	}
+
+	CHECK(rr_net_topic_drop_decode(b, len + 1, &d2) == RR_ERR_CORRUPT);
+	rr_put_le16(b + 4, 2);
+	CHECK(rr_net_topic_drop_decode(b, len, &d2) == RR_ERR_CORRUPT);
+	rr_put_le16(b + 4, 1);
+	b[RR_NET_TOPIC_DROP_FIXED] = '/';
+	CHECK(rr_net_topic_drop_decode(b, len, &d2) == RR_ERR_CORRUPT);
+	b[RR_NET_TOPIC_DROP_FIXED] = 'o';
+	rr_put_le16(b + 6, 0);
+	CHECK(rr_net_topic_drop_decode(b, RR_NET_TOPIC_DROP_FIXED, &d2) == RR_ERR_CORRUPT);
+
+	d.flags = 2;
+	CHECK(rr_net_topic_drop_encode(&d, b, &len) == RR_ERR_INVALID);
+	d.flags = 0;
+	snprintf(d.name, sizeof(d.name), "%s", "__cursors");
+	CHECK(rr_net_topic_drop_encode(&d, b, &len) == RR_ERR_INVALID);
+	d.name[0] = '\0';
+	CHECK(rr_net_topic_drop_encode(&d, b, &len) == RR_ERR_INVALID);
+	memset(d.name, 'x', sizeof(d.name));
+	CHECK(rr_net_topic_drop_encode(&d, b, &len) == RR_ERR_INVALID);
+
+	rr_net_topic_drop_ok_encode(&ok, b);
+	CHECK(rr_net_topic_drop_ok_decode(b, RR_NET_TOPIC_DROP_OK_BYTES, &ok2) == RR_OK);
+	CHECK(ok2.request_id == 8 && ok2.flags == RR_NET_DROP_DRY_RUN && ok2.index == 99);
+	CHECK(ok2.topic_id == 3 && ok2.partitions == 4 && ok2.messages == 123456789012ull);
+	CHECK(ok2.bytes == (1ull << 40) && ok2.acl_rules == 5 && ok2.consumers == 6);
+	CHECK(ok2.cursors == 7 && ok2.staged_txns == 8 && ok2.prepared_txns == 9);
+
+	for (size_t n = 0; n < RR_NET_TOPIC_DROP_OK_BYTES; n++) {
+		CHECK(rr_net_topic_drop_ok_decode(b, n, &ok2) == RR_ERR_CORRUPT);
+	}
+
+	CHECK(rr_net_topic_drop_ok_decode(b, RR_NET_TOPIC_DROP_OK_BYTES + 1, &ok2) == RR_ERR_CORRUPT);
+	b[6] = 1;
+	CHECK(rr_net_topic_drop_ok_decode(b, RR_NET_TOPIC_DROP_OK_BYTES, &ok2) == RR_ERR_CORRUPT);
+	b[6] = 0;
+	b[4] = 2;
+	CHECK(rr_net_topic_drop_ok_decode(b, RR_NET_TOPIC_DROP_OK_BYTES, &ok2) == RR_ERR_CORRUPT);
+	return 0;
+}
+
 int main(void)
 {
-	if (test_topic_list_frames() != 0 || test_client_frames() != 0 || test_publish_frames() != 0 ||
-	    test_consume_frames() != 0 || test_vote() != 0 || test_append() != 0 ||
-	    test_truncation() != 0 || test_malformed() != 0 || test_entry_length_lies() != 0 ||
-	    test_encode_rejects() != 0 || test_frame() != 0 || test_fragment_frame() != 0 ||
-	    test_hello() != 0) {
+	if (test_topic_list_frames() != 0 || test_topic_drop_frames() != 0 ||
+	    test_client_frames() != 0 || test_publish_frames() != 0 || test_consume_frames() != 0 ||
+	    test_vote() != 0 || test_append() != 0 || test_truncation() != 0 || test_malformed() != 0 ||
+	    test_entry_length_lies() != 0 || test_encode_rejects() != 0 || test_frame() != 0 ||
+	    test_fragment_frame() != 0 || test_hello() != 0) {
 		return 1;
 	}
 

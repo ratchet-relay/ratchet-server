@@ -89,6 +89,27 @@ typedef struct rr_net_topic_info {
 	char name[RR_NET_TOPIC_NAME_BYTES + 1];
 } rr_net_topic_info_t;
 
+typedef struct rr_net_topic_drop {
+	uint32_t request_id;
+	uint16_t flags; /* RR_NET_DROP_* bits */
+	char name[RR_NET_TOPIC_NAME_BYTES + 1];
+} rr_net_topic_drop_t;
+
+typedef struct rr_net_topic_drop_ok {
+	uint32_t request_id;
+	uint16_t flags;
+	uint64_t index; /* 0 for a dry run */
+	uint32_t topic_id;
+	uint32_t partitions;
+	uint64_t messages;
+	uint64_t bytes;
+	uint32_t acl_rules;
+	uint32_t consumers;
+	uint32_t cursors;
+	uint32_t staged_txns;
+	uint32_t prepared_txns;
+} rr_net_topic_drop_ok_t;
+
 typedef struct rr_net_topic_create_ok {
 	uint32_t request_id;
 	uint32_t topic_id;
@@ -215,6 +236,20 @@ rr_status_t rr_net_topic_list_decode(const uint8_t *body, size_t len, rr_net_top
  */
 rr_status_t rr_net_topic_info_encode(const rr_net_topic_info_t *m, uint8_t *out, size_t *len);
 rr_status_t rr_net_topic_info_decode(const uint8_t *body, size_t len, rr_net_topic_info_t *out);
+
+/* out has RR_NET_TOPIC_DROP_FIXED + RR_NET_TOPIC_NAME_BYTES bytes. RR_ERR_INVALID for a bad name or
+ * flags. */
+rr_status_t rr_net_topic_drop_encode(const rr_net_topic_drop_t *m, uint8_t *out, size_t *len);
+
+/* RR_ERR_CORRUPT for a wrong length, an unknown flag bit or a name that is not a topic name. */
+rr_status_t rr_net_topic_drop_decode(const uint8_t *body, size_t len, rr_net_topic_drop_t *out);
+
+/* out has RR_NET_TOPIC_DROP_OK_BYTES bytes. */
+void rr_net_topic_drop_ok_encode(const rr_net_topic_drop_ok_t *m, uint8_t *out);
+
+/* RR_ERR_CORRUPT for a wrong length, a reserved field that is not zero or an unknown flag bit. */
+rr_status_t rr_net_topic_drop_ok_decode(const uint8_t *body, size_t len,
+                                        rr_net_topic_drop_ok_t *out);
 
 void rr_net_begin_encode(uint32_t request_id, uint8_t *out);
 rr_status_t rr_net_begin_decode(const uint8_t *body, size_t len, uint32_t *request_id);

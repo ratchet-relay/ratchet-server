@@ -2269,6 +2269,119 @@ static int test_retention(void)
 	return 0;
 }
 
+static int drop_for(rrt_client_t *c, uint32_t rid, const char *name, uint16_t flags, reply_t *r)
+{
+	rr_net_topic_drop_t m = {.request_id = rid, .flags = flags};
+	uint8_t body[RR_NET_TOPIC_DROP_FIXED + RR_NET_TOPIC_NAME_BYTES];
+	size_t len = 0;
+
+	snprintf(m.name, sizeof(m.name), "%s", name);
+	CHECK(rr_net_topic_drop_encode(&m, body, &len) == RR_OK);
+	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_TOPIC_DROP, body, len) == 0);
+	return recv_reply(c, r);
+}
+
+/* The counts of a TOPIC_DROP_OK: partitions, messages, ACL rules, consumers, staged, prepared. */
+static int is_drop_ok(const reply_t *r, uint32_t rid, uint16_t flags, uint32_t parts,
+                      uint64_t messages, uint32_t rules, uint32_t consumers, uint32_t staged,
+                      uint32_t prepared)
+{
+	rr_net_topic_drop_ok_t ok;
+
+	return r->type == RR_NET_FRAME_TOPIC_DROP_OK &&
+	       rr_net_topic_drop_ok_decode(r->body, r->len, &ok) == RR_OK && ok.request_id == rid &&
+	       ok.flags == flags && (flags != 0 ? ok.index == 0 : ok.index > 0) &&
+	       ok.partitions == parts && ok.messages == messages && ok.bytes > 0 &&
+	       ok.acl_rules == rules && ok.consumers == consumers && ok.staged_txns == staged &&
+	       ok.prepared_txns == prepared;
+}
+
+/*
+ * A dry run reports and changes nothing. A drop needs admin on the name. A drop ends the
+ * subscriptions of the topic with TOPIC_DELETED, rolls back an open transaction, removes the
+ * exact-name ACL rules and frees the name.
+ */
+static int test_topic_drop(void)
+{
+	rr_net_subscribe_ok_t ok;
+	rrt_client_t admin;
+	rrt_client_t user;
+	rrt_client_t app;
+	reply_t r;
+	uint32_t id = 0;
+	uint64_t acked = 0;
+
+	clean_nodes();
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "events", 2, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_ok(&r, 1, &id) && id == 1);
+	CHECK(create(&admin, 2, "keep", 1, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_ok(&r, 2, &id) && id == 2);
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 3, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
+	                 "events", &r) == 0);
+	CHECK(is_acl_ok(&r, 3, 1));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 4, 1, RR_NET_ACL_PUBLISH, USER, "keep", &r) == 0);
+	CHECK(is_acl_ok(&r, 4, 2));
+	CHECK(publish(&user, 5, RR_NET_PUBLISH_ALONE, "events", 1, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 5, 1, RR_NET_MSG_OK, 0));
+	CHECK(publish(&user, 6, RR_NET_PUBLISH_ALONE, "events", 2, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 6, 1, RR_NET_MSG_OK, 0));
+
+	/* The right is checked before the topic is looked up. */
+	CHECK(drop_for(&user, 10, "events", RR_NET_DROP_DRY_RUN, &r) == 0);
+	CHECK(is_error(&r, 10, RR_NET_ERR_DENIED));
+	CHECK(drop_for(&user, 11, "nothing", RR_NET_DROP_DRY_RUN, &r) == 0);
+	CHECK(is_error(&r, 11, RR_NET_ERR_DENIED));
+	CHECK(drop_for(&admin, 12, "nothing", RR_NET_DROP_DRY_RUN, &r) == 0);
+	CHECK(is_error(&r, 12, RR_NET_ERR_UNKNOWN_TOPIC));
+	CHECK(drop_for(&admin, 13, "nothing", 0, &r) == 0);
+	CHECK(is_error(&r, 13, RR_NET_ERR_UNKNOWN_TOPIC));
+
+	/* A consumer and an open transaction show in the report. */
+	CHECK(connect_as(&app, ports[0], "user") == 0);
+	CHECK(subscribe_ok(&app, 20, RR_NET_SUB_BATCH, "app", &ok) == 0);
+	CHECK(consume_to(&app, &ok, 2, &acked) == 0);
+	CHECK(simple(&user, RR_NET_FRAME_BEGIN, 21, &r) == 0);
+	CHECK(r.type == RR_NET_FRAME_BEGIN_OK);
+	CHECK(publish(&user, 22, RR_NET_PUBLISH_IN_TXN, "events", 3, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 22, 1, RR_NET_MSG_OK, 0));
+	CHECK(drop_for(&admin, 23, "events", RR_NET_DROP_DRY_RUN, &r) == 0);
+	CHECK(is_drop_ok(&r, 23, RR_NET_DROP_DRY_RUN, 2, 2, 1, 1, 1, 0));
+
+	/* The dry run changed nothing: the topic is still there with its messages. */
+	CHECK(topic_list_for(&admin, 24, 0, "events", &r) == 0);
+	CHECK(is_topic(&r, 24, 1, 0, 1, "events", 2, 2));
+
+	/* The drop answers with the counts from just before it. */
+	CHECK(drop_for(&admin, 30, "events", 0, &r) == 0);
+	CHECK(is_drop_ok(&r, 30, 0, 2, 2, 1, 1, 1, 0));
+	CHECK(read_closing_error(&app, RR_NET_ERR_TOPIC_DELETED) == 0);
+
+	/* The open transaction is gone, the exact-name rule is gone and the other topic stays. */
+	CHECK(simple(&user, RR_NET_FRAME_COMMIT, 31, &r) == 0);
+	CHECK(is_error(&r, 31, RR_NET_ERR_TXN_ABORTED));
+	CHECK(publish(&user, 32, RR_NET_PUBLISH_ALONE, "events", 4, 10, &r) == 0);
+	CHECK(is_error(&r, 32, RR_NET_ERR_DENIED));
+	CHECK(publish(&user, 33, RR_NET_PUBLISH_ALONE, "keep", 5, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 33, 1, RR_NET_MSG_OK, 0));
+	CHECK(topic_list_for(&admin, 34, 0, "", &r) == 0);
+	CHECK(is_topic(&r, 34, 1, 0, 2, "keep", 1, 1));
+	CHECK(drop_for(&admin, 35, "events", 0, &r) == 0);
+	CHECK(is_error(&r, 35, RR_NET_ERR_UNKNOWN_TOPIC));
+
+	/* The name is free again and the new topic has a new id. */
+	CHECK(create(&admin, 36, "events", 1, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_ok(&r, 36, &id) && id == 3);
+
+	rrt_client_close(&app);
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	return 0;
+}
+
 static int send_token(rrt_client_t *c, uint8_t type, uint64_t token)
 {
 	uint8_t body[RR_NET_PING_BYTES];
@@ -3350,6 +3463,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_retention();
+	}
+
+	if (rc == 0) {
+		rc = test_topic_drop();
 	}
 
 	if (rc == 0) {

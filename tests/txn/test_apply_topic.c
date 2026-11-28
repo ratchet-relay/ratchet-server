@@ -803,6 +803,13 @@ static int test_drop(void)
 	CHECK(rr_apply_entry(a, &e) == RR_OK);
 	CHECK(seed_tables(a) == 0);
 
+	/* The counts that a dry run reports. */
+	CHECK(rr_cursor_table_count_topic(rr_apply_cursors(a), 1) == 2);
+	CHECK(rr_cursor_table_count_topic(rr_apply_cursors(a), 2) == 1);
+	CHECK(rr_lease_table_count_topic(rr_apply_leases(a), 1) == 1);
+	CHECK(rr_acl_table_count_topic(rr_apply_acl(a), "orders") == 2);
+	CHECK(rr_acl_table_count_topic(rr_apply_acl(a), "ord") == 0);
+
 	/* The same meta object is saved again after the drop, as the server does. */
 	rr_meta_t m;
 

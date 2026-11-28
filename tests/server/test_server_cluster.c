@@ -1480,12 +1480,27 @@ static int test_topic_drop(void)
 	CHECK(rr_server_cursor_ack(srv[leader], orders, "sub", 0, 2) == RR_OK);
 	CHECK(wait_cursor(orders, "sub", 0, 2, 15000) == 0);
 
+	/* The dry run reports the impact and changes nothing. */
+	rr_server_drop_impact_t im;
+
+	CHECK(rr_server_topic_drop_impact(srv[leader], "orders", &im) == RR_OK);
+	CHECK(im.topic_id == orders && im.partitions == 2 && im.messages == 3 && im.bytes > 0);
+	CHECK(im.acl_rules == 0 && im.subscriptions == 0 && im.cursors == 1);
+	CHECK(im.staged_txns == 0 && im.prepared_txns == 1);
+	CHECK(rr_server_topic_drop_impact(srv[leader], "keep", &im) == RR_OK && im.messages == 2);
+	CHECK(im.cursors == 0 && im.prepared_txns == 0);
+	CHECK(rr_server_topic_drop_impact(srv[leader], "nothing", &im) == RR_ERR_NOT_FOUND);
+	CHECK(rr_server_topic_drop_impact(srv[leader], "bad/name", &im) == RR_ERR_INVALID);
+	CHECK(rr_server_topic_drop_impact(srv[(leader + 1) % NODES], "orders", &im) == RR_ERR_DENIED);
+	CHECK(rr_server_topic_find(srv[leader], "orders", &g) == RR_OK && g == orders);
+
 	down = (leader + 1) % NODES;
 	rr_server_destroy(srv[down]);
 	srv[down] = NULL;
 
 	CHECK(rr_server_topic_drop(srv[leader], "orders", &drop) == RR_OK);
 	CHECK(rr_server_topic_drop(srv[leader], "keep", &unused) == RR_ERR_TIMEOUT);
+	CHECK(rr_server_topic_drop_impact(srv[leader], "orders", &im) == RR_ERR_TIMEOUT);
 	CHECK(wait_applied(drop, 15000) == 0);
 	CHECK(wait_folder_gone("orders", 15000) == 0);
 

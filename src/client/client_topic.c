@@ -181,3 +181,54 @@ void rrc_topic_free(rrc_topic_info_t *topics)
 {
 	rr_free(topics);
 }
+
+rrc_status_t rrc_topic_drop(rrc_conn_t *c, const char *name, int dry_run,
+                            rrc_topic_drop_info_t *out)
+{
+	rr_net_topic_drop_t m = {0};
+	uint8_t body[RR_NET_TOPIC_DROP_FIXED + RR_NET_TOPIC_NAME_BYTES];
+	uint8_t reply[RRC_REPLY_MAX];
+	size_t len = 0;
+	size_t rlen = 0;
+
+	if (c == NULL || name == NULL || !rr_topic_name_valid(name)) {
+		return RRC_ERR_ARG;
+	}
+
+	m.request_id = c->next_id++;
+	m.flags = dry_run ? RR_NET_DROP_DRY_RUN : 0;
+	snprintf(m.name, sizeof(m.name), "%s", name);
+
+	if (rr_net_topic_drop_encode(&m, body, &len) != RR_OK) {
+		return RRC_ERR_ARG;
+	}
+
+	rrc_status_t rc = rrci_request(c, RR_NET_FRAME_TOPIC_DROP, body, len,
+	                               RR_NET_FRAME_TOPIC_DROP_OK, reply, sizeof(reply), &rlen);
+
+	if (rc != RRC_OK) {
+		return rc;
+	}
+
+	rr_net_topic_drop_ok_t ok;
+
+	if (rr_net_topic_drop_ok_decode(reply, rlen, &ok) != RR_OK ||
+	    (ok.flags & RR_NET_DROP_DRY_RUN) != (m.flags & RR_NET_DROP_DRY_RUN)) {
+		return RRC_ERR_PROTOCOL;
+	}
+
+	if (out != NULL) {
+		out->topic_id = ok.topic_id;
+		out->partitions = ok.partitions;
+		out->messages = ok.messages;
+		out->bytes = ok.bytes;
+		out->acl_rules = ok.acl_rules;
+		out->consumers = ok.consumers;
+		out->cursors = ok.cursors;
+		out->staged_txns = ok.staged_txns;
+		out->prepared_txns = ok.prepared_txns;
+		out->log_index = ok.index;
+	}
+
+	return RRC_OK;
+}

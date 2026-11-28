@@ -141,6 +141,80 @@ rr_status_t rr_server_drop_files(void *ctx, const rr_topic_def_t *def,
 	return st;
 }
 
+static rr_status_t size_visit(const char *name, void *ctx)
+{
+	purge_t *p = ctx;
+	char path[TOPIC_PATH_MAX];
+	int n = snprintf(path, sizeof(path), "%s/%s", p->dir, name);
+
+	if (n < 0 || (size_t) n >= sizeof(path)) {
+		return RR_ERR_INVALID;
+	}
+
+	p->bytes += rr_server_file_bytes(path);
+	return RR_OK;
+}
+
+rr_status_t rr_server_topic_drop_impact(rr_server_t *srv, const char *name,
+                                        rr_server_drop_impact_t *out)
+{
+	rr_apply_t *a = srv->replay.apply;
+	rr_topic_def_t def;
+	uint32_t id = 0;
+
+	if (!rr_consensus_is_leader(srv->consensus)) {
+		return RR_ERR_DENIED;
+	}
+
+	if (name == NULL || !rr_topic_name_valid(name)) {
+		return RR_ERR_INVALID;
+	}
+
+	if (rr_apply_find_topic_name(a, name, &id) != RR_OK ||
+	    rr_apply_topic_def(a, id, &def) != RR_OK) {
+		return RR_ERR_NOT_FOUND;
+	}
+
+	if (rr_server_topic_dropping(srv, id)) {
+		return RR_ERR_TIMEOUT;
+	}
+
+	char dir[TOPIC_PATH_MAX];
+	purge_t sizes = {.dir = dir};
+	rr_status_t st = rr_server_topic_dir(srv, name, dir, sizeof(dir));
+
+	if (st == RR_OK) {
+		st = rr_dir_list(dir, size_visit, &sizes);
+	}
+
+	size_t prepared = 0;
+
+	if (st == RR_OK) {
+		st = rr_apply_prepared_topic_count(a, id, &prepared);
+	}
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	const _Atomic uint64_t *visible = rr_apply_topic_visible(a, id);
+	const _Atomic uint64_t *first = rr_apply_topic_first(a, id);
+	uint64_t vis = atomic_load_explicit(visible, memory_order_acquire);
+	uint64_t fst = atomic_load_explicit(first, memory_order_acquire);
+
+	memset(out, 0, sizeof(*out));
+	out->topic_id = id;
+	out->partitions = def.partition_count;
+	out->messages = vis > fst ? vis - fst : 0;
+	out->bytes = sizes.bytes;
+	out->acl_rules = (uint32_t) rr_acl_table_count_topic(rr_apply_acl(a), name);
+	out->subscriptions = (uint32_t) rr_lease_table_count_topic(rr_apply_leases(a), id);
+	out->cursors = (uint32_t) rr_cursor_table_count_topic(rr_apply_cursors(a), id);
+	out->staged_txns = (uint32_t) rr_srvtxn_count_topic(srv, id);
+	out->prepared_txns = (uint32_t) prepared;
+	return RR_OK;
+}
+
 static rr_status_t fill_payload(void *ctx, uint8_t *out, size_t len)
 {
 	size_t written = 0;

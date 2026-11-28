@@ -216,6 +216,8 @@ static void answer_topic(struct rr_server *srv, client_req_t *req)
 	}
 }
 
+static void answer_drop(struct rr_server *srv, client_req_t *req);
+
 /* Raft thread. Answer the pending request once its entry is applied, or when it times out. */
 static void check_pending(struct rr_server *srv)
 {
@@ -233,6 +235,8 @@ static void check_pending(struct rr_server *srv)
 	} else if (rr_consensus_applied_index(srv->consensus) >= req->index) {
 		if (req->type == RR_NET_FRAME_TOPIC_CREATE) {
 			answer_topic(srv, req);
+		} else if (req->type == RR_NET_FRAME_TOPIC_DROP) {
+			answer_drop(srv, req);
 		} else {
 			answer_acl(srv, req);
 		}
@@ -291,6 +295,107 @@ static void handle_acl_change(struct rr_server *srv, client_req_t *req)
 	req->request_id = m.request_id;
 	req->deadline_us = now + CLIENT_PENDING_US;
 	srv->cl_pending = req;
+}
+
+static void drop_reply(rr_net_client_reply_t *reply, uint32_t request_id, uint16_t flags,
+                       uint64_t index, const rr_server_drop_impact_t *im)
+{
+	rr_net_topic_drop_ok_t ok = {.request_id = request_id,
+	                             .flags = flags,
+	                             .index = index,
+	                             .topic_id = im->topic_id,
+	                             .partitions = im->partitions,
+	                             .messages = im->messages,
+	                             .bytes = im->bytes,
+	                             .acl_rules = im->acl_rules,
+	                             .consumers = im->subscriptions,
+	                             .cursors = im->cursors,
+	                             .staged_txns = im->staged_txns,
+	                             .prepared_txns = im->prepared_txns};
+
+	rr_net_topic_drop_ok_encode(&ok, reply->body);
+	reply->type = RR_NET_FRAME_TOPIC_DROP_OK;
+	reply->len = RR_NET_TOPIC_DROP_OK_BYTES;
+}
+
+/* An unknown topic is UNKNOWN_TOPIC here, not the code for a missing ACL rule. */
+static void drop_status(struct rr_server *srv, rr_status_t st, uint32_t request_id,
+                        rr_net_client_reply_t *reply)
+{
+	if (st == RR_ERR_NOT_FOUND) {
+		rr_srvcl_set_error(reply, request_id, RR_NET_ERR_UNKNOWN_TOPIC);
+	} else {
+		rr_srvcl_reply_status(srv, st, request_id, reply);
+	}
+}
+
+/*
+ * Raft thread. A dry run answers at once. A drop waits in cl_pending like a create, and its answer
+ * carries the counts that were measured just before the entry was proposed.
+ */
+static void handle_topic_drop(struct rr_server *srv, client_req_t *req)
+{
+	rr_net_topic_drop_t m;
+	uint64_t now = 0;
+	rr_status_t st;
+
+	if (rr_net_topic_drop_decode(req->body, req->len, &m) != RR_OK) {
+		rr_srvcl_set_error(req->reply, rr_srvcl_request_id(req->body, req->len),
+		                   RR_NET_ERR_BAD_REQUEST);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
+	bool dry = (m.flags & RR_NET_DROP_DRY_RUN) != 0;
+
+	if (!dry && rr_srvcl_pending_busy(srv, req)) {
+		return;
+	}
+
+	/* Check the right first, so a client cannot find out which topics exist. */
+	if (!rr_server_authorize(srv, req->principal, m.name, RR_ACL_ADMIN)) {
+		RR_LOG_WARN("a client was denied a topic drop: no ACL rule gives it admin on the topic");
+		rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_DENIED);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
+	st = rr_server_topic_drop_impact(srv, m.name, &req->impact);
+
+	if (st == RR_OK && dry) {
+		drop_reply(req->reply, m.request_id, RR_NET_DROP_DRY_RUN, 0, &req->impact);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
+	if (st == RR_OK) {
+		st = rr_server_topic_drop(srv, m.name, &req->index);
+	}
+
+	if (st != RR_OK || rr_clock_monotonic_us(&now) != RR_OK) {
+		drop_status(srv, st != RR_OK ? st : RR_ERR_IO, m.request_id, req->reply);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
+	req->request_id = m.request_id;
+	req->topic_id = req->impact.topic_id;
+	req->deadline_us = now + CLIENT_PENDING_US;
+	memcpy(req->name, m.name, strlen(m.name) + 1u);
+	srv->cl_pending = req;
+}
+
+/* Raft thread. The drop is applied: tell the client whether the topic is gone. */
+static void answer_drop(struct rr_server *srv, client_req_t *req)
+{
+	uint32_t found = 0;
+	rr_status_t st = rr_server_topic_find(srv, req->name, &found);
+
+	if (st == RR_ERR_NOT_FOUND || (st == RR_OK && found != req->topic_id)) {
+		drop_reply(req->reply, req->request_id, 0, req->index, &req->impact);
+	} else {
+		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_BUSY);
+	}
 }
 
 /* Raft thread. Read one rule of the applied table, filtered by principal when one is given. */
@@ -428,6 +533,9 @@ static void dispatch(struct rr_server *srv, client_req_t *req)
 			break;
 		case RR_NET_FRAME_TOPIC_LIST:
 			handle_topic_list(srv, req);
+			break;
+		case RR_NET_FRAME_TOPIC_DROP:
+			handle_topic_drop(srv, req);
 			break;
 		case RR_NET_FRAME_SUBSCRIBE:
 			rr_srvsub_subscribe(srv, req);

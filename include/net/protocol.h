@@ -106,6 +106,14 @@
  *                    keeps for ever), messages (8), encrypted (1), reserved (1), name length (2),
  *                    name. Messages is a snapshot of the messages held now. A topic index past the
  *                    end has topic id 0 and no name.
+ *   TOPIC_DROP:      request id (4), flags (2), name length (2), name. Flags: bit 0 is DRY_RUN, the
+ *                    others must be zero. A dry run changes nothing and reports what a drop would
+ *                    remove. A drop needs admin on the name and goes to the leader.
+ *   TOPIC_DROP_OK:   request id (4), flags (2, bit 0 set for a dry run), reserved (2), log index (8, 0
+ *                    for a dry run), topic id (4), partitions (4), messages (8), bytes (8), ACL rules
+ *                    (4), active consumers (4), cursors (4), staged transactions (4), prepared
+ *                    transactions (4). The counts are measured just before the drop is proposed. The
+ *                    reply of a drop comes after the serving node has applied the entry.
  *   PONG:            token (8). A node that sends no PING counts any frame as a sign of life. With
  *                    [server] client_keepalive_ms above 0 the node sends a PING to a connection
  *                    that was silent for that long, and closes it after three times that long.
@@ -140,6 +148,11 @@
 #define RR_NET_ACL_RULE_FIXED 28u
 #define RR_NET_TOPIC_LIST_FIXED 12u
 #define RR_NET_TOPIC_INFO_FIXED 52u
+#define RR_NET_TOPIC_DROP_FIXED 8u
+#define RR_NET_TOPIC_DROP_OK_BYTES 60u
+
+/* Flag bits of TOPIC_DROP and TOPIC_DROP_OK. */
+#define RR_NET_DROP_DRY_RUN 1u
 
 /* Most messages in one PUBLISH frame, so that its reply fits in a reply body. */
 #define RR_NET_PUBLISH_COUNT_MAX 512u
@@ -256,7 +269,9 @@ typedef enum rr_net_frame_type {
 	RR_NET_FRAME_PING = 44,            /* either side: are you there? The token comes back */
 	RR_NET_FRAME_PONG = 45,            /* the answer to a PING */
 	RR_NET_FRAME_TOPIC_LIST = 46,      /* request: read one topic the principal may see */
-	RR_NET_FRAME_TOPIC_INFO = 47       /* the reply to TOPIC_LIST */
+	RR_NET_FRAME_TOPIC_INFO = 47,      /* the reply to TOPIC_LIST */
+	RR_NET_FRAME_TOPIC_DROP = 48,      /* request: drop a topic, or ask what a drop would remove */
+	RR_NET_FRAME_TOPIC_DROP_OK = 49    /* the reply to TOPIC_DROP */
 } rr_net_frame_type_t;
 
 /* Codes of an ERROR frame. Codes marked retry may succeed when the client tries again. */
