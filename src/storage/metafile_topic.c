@@ -292,10 +292,6 @@ rr_status_t rr_meta_set_topic(rr_meta_t *m, uint32_t topic_id, uint64_t next_seq
 		return RR_ERR_INVALID;
 	}
 
-	if ((size_t) partition_count > SIZE_MAX / sizeof(uint64_t)) {
-		return RR_ERR_INVALID;
-	}
-
 	uint64_t *offsets = rr_alloc(RR_MEM_TXLOG, (size_t) partition_count * sizeof(uint64_t));
 
 	if (offsets == NULL) {

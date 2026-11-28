@@ -477,7 +477,6 @@ static int test_impostors(void)
 {
 	node_t real3;
 	node_t rogue;
-	node_t all[2];
 	int32_t pid3[1] = {2};
 	int32_t pid2[1] = {3};
 	uint16_t p3 = free_port();
@@ -493,8 +492,6 @@ static int test_impostors(void)
 
 	/* A certificate of the right CA with the wrong node name. */
 	CHECK(start_node(&rogue, 2, p2, pid2, pport2, 1, "rogue-name", DIR_NAME "/ca.crt") == 0);
-	all[0] = real3;
-	all[1] = rogue;
 
 	for (int i = 0; i < 20; i++) {
 		rr_consensus_msg_t m = vote(50);
@@ -523,8 +520,6 @@ static int test_impostors(void)
 	/* The real node 2 gets through, so node 3 was working all along. */
 	memset(&rogue, 0, sizeof(rogue));
 	CHECK(start_node(&rogue, 2, p2, pid2, pport2, 1, "node2", DIR_NAME "/ca.crt") == 0);
-	all[0] = real3;
-	all[1] = rogue;
 	{
 		node_t pair[2];
 

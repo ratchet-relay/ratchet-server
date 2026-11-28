@@ -117,10 +117,14 @@ void rr_log_format_time(uint64_t unix_ms, char out[RR_LOG_TIME_BYTES])
 	int64_t y;
 	unsigned mo;
 	unsigned d;
+	/* GCC cannot bound the date fields, so format into room for the widest output. */
+	char tmp[64];
 
 	civil_from_days(days, &y, &mo, &d);
-	snprintf(out, RR_LOG_TIME_BYTES, "%04lld-%02u-%02uT%02u:%02u:%02u.%03uZ", (long long) y, mo, d,
+	snprintf(tmp, sizeof(tmp), "%04lld-%02u-%02uT%02u:%02u:%02u.%03uZ", (long long) y, mo, d,
 	         rem / 3600u, rem % 3600u / 60u, rem % 60u, (unsigned) (unix_ms % 1000u));
+	memcpy(out, tmp, RR_LOG_TIME_BYTES - 1u);
+	out[RR_LOG_TIME_BYTES - 1u] = '\0';
 }
 
 static void now_string(char out[RR_LOG_TIME_BYTES])
