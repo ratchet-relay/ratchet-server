@@ -137,6 +137,16 @@ RR_DEFINE_AFTER(rr_hooks_after_publish, rr_ext_publish_event_t, after_publish)
 RR_DEFINE_BEFORE(rr_hooks_before_commit, rr_ext_commit_event_t, before_commit)
 RR_DEFINE_AFTER(rr_hooks_after_commit, rr_ext_commit_event_t, after_commit)
 
+RR_DEFINE_AFTER(rr_hooks_after_flush, rr_ext_flush_event_t, after_flush)
+RR_DEFINE_AFTER(rr_hooks_after_apply, rr_ext_apply_event_t, after_apply)
+RR_DEFINE_AFTER(rr_hooks_after_checkpoint, rr_ext_checkpoint_event_t, after_checkpoint)
+RR_DEFINE_AFTER(rr_hooks_after_compact, rr_ext_compact_event_t, after_compact)
+
+uint64_t rr_hooks_now_us(void)
+{
+	return now_us();
+}
+
 void rr_hooks_on_txn_begin(rr_ext_txn_event_t *ev)
 {
 	if (!g_active) {

@@ -45,6 +45,15 @@ void rr_hooks_on_txn_begin(rr_ext_txn_event_t *ev);
 /* The caller sets start_us and reason. The end time is taken here. */
 void rr_hooks_on_txn_abort(rr_ext_txn_event_t *ev);
 
+/* Monotonic microseconds, for the start time of a storage event. 0 when the clock fails. */
+uint64_t rr_hooks_now_us(void);
+
+/* The storage hooks run after the work, on the thread that did it. The end time is taken here. */
+void rr_hooks_after_flush(const rr_ext_flush_event_t *ev, int result);
+void rr_hooks_after_apply(const rr_ext_apply_event_t *ev, int result);
+void rr_hooks_after_checkpoint(const rr_ext_checkpoint_event_t *ev, int result);
+void rr_hooks_after_compact(const rr_ext_compact_event_t *ev, int result);
+
 /* The first 8 bytes of SHA-256 over the principal, little-endian. 0 when it cannot be made. */
 uint64_t rr_hooks_principal_hash(const char *principal);
 

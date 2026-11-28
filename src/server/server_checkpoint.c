@@ -1,5 +1,6 @@
 #include <string.h>
 
+#include "abi/hooks.h"
 #include "core/log.h"
 #include "platform/clock.h"
 #include "server/server.h"
@@ -7,6 +8,7 @@
 
 rr_status_t rr_server_save_checkpoint(struct rr_server *srv)
 {
+	uint64_t start_us = rr_hooks_active() ? rr_hooks_now_us() : 0;
 	rr_status_t st = rr_apply_checkpoint(srv->replay.apply, &srv->replay.meta);
 
 	rr_server_capture_members(srv);
@@ -23,6 +25,15 @@ rr_status_t rr_server_save_checkpoint(struct rr_server *srv)
 	if (st != RR_OK) {
 		RR_LOG_ERROR("cannot save the checkpoint, status %d: the next start replays the log",
 		             (int) st);
+	}
+
+	if (start_us != 0) {
+		rr_ext_checkpoint_event_t ev = {0};
+
+		ev.size = (uint32_t) sizeof(ev);
+		ev.applied_index = srv->replay.meta.applied_index;
+		ev.start_us = start_us;
+		rr_hooks_after_checkpoint(&ev, st == RR_OK ? 0 : 1);
 	}
 
 	return st;
@@ -44,6 +55,17 @@ static void on_compacted(rr_flush_req_t *req, rr_status_t st)
 	} else {
 		RR_LOG_DEBUG("log compaction done, floor %llu, %llu bytes on disk",
 		             (unsigned long long) req->at_index, (unsigned long long) req->log_bytes);
+	}
+
+	if (srv->compact_start_us != 0) {
+		rr_ext_compact_event_t ev = {0};
+
+		ev.size = (uint32_t) sizeof(ev);
+		ev.pinned = srv->compact_pinned ? 1u : 0u;
+		ev.floor_index = req->at_index;
+		ev.log_bytes = req->log_bytes;
+		ev.start_us = srv->compact_start_us;
+		rr_hooks_after_compact(&ev, st == RR_OK ? 0 : 1);
 	}
 
 	atomic_store(&srv->compact_busy, false);
@@ -82,6 +104,7 @@ static void submit_compaction(struct rr_server *srv)
 	req->retain_bytes = srv->cfg.global.txlog_retain_bytes;
 	req->done = on_compacted;
 	req->ctx = srv;
+	srv->compact_start_us = rr_hooks_active() ? rr_hooks_now_us() : 0;
 	atomic_store(&srv->compact_busy, true);
 
 	rr_status_t st = rr_flusher_submit(srv->flusher, req);

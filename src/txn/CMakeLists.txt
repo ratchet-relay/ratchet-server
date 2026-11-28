@@ -20,4 +20,4 @@ add_library(rr_txn STATIC
 	standby_list.c
 	stamp.c)
 
-target_link_libraries(rr_txn PUBLIC rr_core rr_platform rr_format rr_storage)
+target_link_libraries(rr_txn PUBLIC rr_core rr_platform rr_format rr_storage rr_abi)

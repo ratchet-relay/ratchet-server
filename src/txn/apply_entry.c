@@ -2,10 +2,19 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "abi/hooks.h"
 #include "core/log.h"
 #include "format/partition.h"
 #include "format/txn_payload.h"
 #include "txn_apply_internal.h"
+
+_Static_assert(RR_EXT_ENTRY_NOOP == RR_TXLOG_NOOP && RR_EXT_ENTRY_CONFIG == RR_TXLOG_CONFIG &&
+                   RR_EXT_ENTRY_PREPARE == RR_TXLOG_PREPARE &&
+                   RR_EXT_ENTRY_COMMIT == RR_TXLOG_COMMIT && RR_EXT_ENTRY_ABORT == RR_TXLOG_ABORT &&
+                   RR_EXT_ENTRY_TOPIC_CREATE == RR_TXLOG_TOPIC_CREATE &&
+                   RR_EXT_ENTRY_ACL == RR_TXLOG_ACL && RR_EXT_ENTRY_CURSOR == RR_TXLOG_CURSOR &&
+                   RR_EXT_ENTRY_LEASE == RR_TXLOG_LEASE,
+               "the extension entry kinds match the log format");
 
 static int slot_cmp(const void *pa, const void *pb)
 {
@@ -180,7 +189,7 @@ rr_status_t rr_apply_messages(rr_apply_t *a, const uint8_t *payload, size_t len,
 	return RR_OK;
 }
 
-static rr_status_t apply_commit(rr_apply_t *a, const rr_txlog_entry_t *e)
+static rr_status_t apply_commit(rr_apply_t *a, const rr_txlog_entry_t *e, uint32_t *messages)
 {
 	rr_txn_reader_t r;
 
@@ -188,6 +197,7 @@ static rr_status_t apply_commit(rr_apply_t *a, const rr_txlog_entry_t *e)
 		return RR_ERR_CORRUPT;
 	}
 
+	*messages = (uint32_t) r.msg_count;
 	return rr_apply_messages(a, e->payload, e->payload_len, &r, r.commit_ts_us);
 }
 
@@ -214,9 +224,11 @@ rr_status_t rr_apply_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 	    e->kind == RR_TXLOG_PREPARE || e->kind == RR_TXLOG_ABORT || e->kind == RR_TXLOG_CURSOR ||
 	    e->kind == RR_TXLOG_LEASE) {
 		rr_status_t st = RR_OK;
+		uint32_t messages = 0;
+		uint64_t start_us = rr_hooks_active() ? rr_hooks_now_us() : 0;
 
 		if (e->kind == RR_TXLOG_COMMIT && !is_decision(e)) {
-			st = apply_commit(a, e);
+			st = apply_commit(a, e, &messages);
 		} else if (e->kind == RR_TXLOG_COMMIT || e->kind == RR_TXLOG_ABORT) {
 			st = rr_apply_decision_entry(a, e);
 		} else if (e->kind == RR_TXLOG_PREPARE) {
@@ -229,6 +241,19 @@ rr_status_t rr_apply_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 			st = rr_apply_lease_entry(a, e);
 		} else {
 			st = rr_apply_acl_entry(a, e);
+		}
+
+		if (start_us != 0) {
+			rr_ext_apply_event_t ev = {0};
+
+			ev.size = (uint32_t) sizeof(ev);
+			ev.kind = (uint32_t) e->kind;
+			ev.messages = messages;
+			ev.payload_bytes = (uint32_t) e->payload_len;
+			ev.index = e->index;
+			ev.term = e->term;
+			ev.start_us = start_us;
+			rr_hooks_after_apply(&ev, st == RR_OK ? 0 : 1);
 		}
 
 		if (st != RR_OK) {
