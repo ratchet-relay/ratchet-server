@@ -322,6 +322,11 @@ rr_status_t rr_meta_set_topic(rr_meta_t *m, uint32_t topic_id, uint64_t next_seq
 	t->partition_count = partition_count;
 	t->next_seq = next_seq;
 	t->next_offsets = offsets;
+
+	if (topic_id > m->topic_id_hwm) {
+		m->topic_id_hwm = topic_id;
+	}
+
 	return RR_OK;
 }
 

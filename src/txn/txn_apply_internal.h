@@ -60,6 +60,7 @@ struct rr_apply {
 	rr_apply_topic_ops_t topic_ops;
 	apply_topic_t *topics; /* sorted by id */
 	size_t topic_count;
+	uint32_t topic_id_hwm; /* the highest topic id ever added, never lowered */
 	apply_slot_t *slots;
 	rr_message_view_t *views;
 	size_t scratch_cap; /* messages that slots and views can hold */

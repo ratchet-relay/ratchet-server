@@ -105,6 +105,8 @@ typedef struct rr_meta {
 	uint64_t voted_for;
 	uint64_t applied_index;    /* 0 for a new log */
 	uint64_t last_commit_time; /* microseconds, 0 when nothing was committed */
+	/* The highest topic id ever used, never lowered. At least the largest id in topics. */
+	uint32_t topic_id_hwm;
 	size_t topic_count;
 	rr_meta_topic_t *topics;
 	size_t topic_cap;

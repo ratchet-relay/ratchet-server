@@ -231,6 +231,43 @@ static int test_damage(void)
 	return 0;
 }
 
+/* The topic id mark survives a save and load, also above every id, and never lies below one. */
+static int test_topic_id_mark(void)
+{
+	clean();
+	CHECK(rr_dir_create(DIR) == RR_OK);
+
+	rr_meta_t m;
+	rr_meta_t in;
+	uint8_t buf[1024];
+	size_t len = 0;
+
+	rr_meta_init(&m, GROUP);
+	CHECK(fill(&m) == 0);
+	CHECK(m.topic_id_hwm == 2);
+	m.topic_id_hwm = 40;
+	CHECK(rr_meta_save(DIR, &m) == RR_OK);
+	CHECK(rr_meta_load(DIR, GROUP, &in) == RR_OK && in.topic_id_hwm == 40);
+	rr_meta_free(&in);
+
+	/* A mark below a topic id is refused on save. */
+	m.topic_id_hwm = 1;
+	CHECK(rr_meta_save(DIR, &m) == RR_ERR_INVALID);
+	m.topic_id_hwm = 40;
+	CHECK(rr_meta_save(DIR, &m) == RR_OK);
+
+	/* A file with such a mark, and a good CRC, is refused on load. */
+	CHECK(read_all(FILE_PATH, buf, sizeof(buf), &len) == 0);
+	rr_put_le32(buf + 48, 1);
+	rr_put_le32(buf + len - RR_META_CRC_BYTES_TEST, rr_crc32c(buf, len - RR_META_CRC_BYTES_TEST));
+	CHECK(write_all(FILE_PATH, buf, len) == 0);
+	CHECK(rr_meta_load(DIR, GROUP, &in) == RR_ERR_CORRUPT);
+
+	rr_meta_free(&m);
+	clean();
+	return 0;
+}
+
 static int test_topic_def(void)
 {
 	rr_meta_t m;
@@ -562,7 +599,7 @@ static int test_retention(void)
 int main(void)
 {
 	if (test_roundtrip() != 0 || test_invalid() != 0 || test_stale_tmp() != 0 ||
-	    test_damage() != 0 || test_topic_def() != 0 ||
+	    test_damage() != 0 || test_topic_id_mark() != 0 || test_topic_def() != 0 ||
 	    test_member_limits() != 0 || test_prepared() != 0 || test_local_cursors() != 0 ||
 	    test_leases() != 0 || test_retention() != 0) {
 		clean();

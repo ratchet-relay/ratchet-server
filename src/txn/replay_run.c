@@ -325,6 +325,7 @@ rr_status_t rr_replay_open(const rr_replay_config_t *cfg, rr_replay_result_t *ou
 	}
 
 	if (st == RR_OK) {
+		rr_apply_set_topic_id_hwm(out->apply, out->meta.topic_id_hwm);
 		st = add_topics(cfg, &out->meta, out->apply);
 	}
 

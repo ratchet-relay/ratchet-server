@@ -23,8 +23,19 @@ rr_status_t rr_apply_find_topic_name(const rr_apply_t *a, const char *name, uint
 
 uint32_t rr_apply_next_topic_id(const rr_apply_t *a)
 {
-	/* The topics are sorted by id. */
-	return a->topic_count == 0 ? 1u : a->topics[a->topic_count - 1].id + 1u;
+	return a->topic_id_hwm == UINT32_MAX ? 0 : a->topic_id_hwm + 1u;
+}
+
+uint32_t rr_apply_topic_id_hwm(const rr_apply_t *a)
+{
+	return a->topic_id_hwm;
+}
+
+void rr_apply_set_topic_id_hwm(rr_apply_t *a, uint32_t hwm)
+{
+	if (hwm > a->topic_id_hwm) {
+		a->topic_id_hwm = hwm;
+	}
 }
 
 rr_status_t rr_apply_topic_create(rr_apply_t *a, const rr_txlog_entry_t *e)
@@ -37,9 +48,9 @@ rr_status_t rr_apply_topic_create(rr_apply_t *a, const rr_txlog_entry_t *e)
 
 	uint32_t other = 0;
 
-	if (rr_apply_find_topic(a, def.topic_id) != SIZE_MAX ||
-	    rr_apply_find_topic_name(a, def.name, &other) == RR_OK) {
-		RR_LOG_WARN("topic create at log index %llu ignored: id or name in use (topic_id = %u)",
+	if (def.topic_id <= a->topic_id_hwm || rr_apply_find_topic_name(a, def.name, &other) == RR_OK) {
+		RR_LOG_WARN("topic create at log index %llu ignored: id used before or name in use "
+		            "(topic_id = %u)",
 		            (unsigned long long) e->index, (unsigned) def.topic_id);
 		return RR_OK;
 	}

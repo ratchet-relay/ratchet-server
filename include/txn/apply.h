@@ -272,8 +272,17 @@ bool rr_apply_decided_owned_by(const rr_apply_t *a, uint64_t index, const uint8_
  */
 uint64_t rr_apply_decision_result(const rr_apply_t *a, rr_status_t *status);
 
-/* One above the largest topic id in use, so an id is never reused while no topic is deleted. */
+/*
+ * One above the topic id high-water mark, so an id is never reused, also after a topic is deleted.
+ * 0 when the ids are used up. A TOPIC_CREATE entry with an id at or below the mark is ignored.
+ */
 uint32_t rr_apply_next_topic_id(const rr_apply_t *a);
+
+/* The highest topic id ever added. It is saved in the checkpoint and never lowered. */
+uint32_t rr_apply_topic_id_hwm(const rr_apply_t *a);
+
+/* Raise the mark, for a checkpoint load. A lower value changes nothing. */
+void rr_apply_set_topic_id_hwm(rr_apply_t *a, uint32_t hwm);
 rr_status_t rr_apply_topic_next_seq(const rr_apply_t *a, uint32_t topic_id, uint64_t *seq);
 
 /*
