@@ -11,6 +11,7 @@ add_library(rr_platform STATIC
 	mutex.c
 	socket_connect.c
 	socket_ctl.c
+	signal.c
 	socket_listen.c
 	thread.c
 	wakeup.c)

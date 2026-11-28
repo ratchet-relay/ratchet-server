@@ -14,6 +14,7 @@ add_library(rr_server STATIC
 	server_ops.c
 	server_prepared.c
 	server_recover.c
+	server_shutdown.c
 	server_sub.c
 	server_topic.c
 	server_txn.c
