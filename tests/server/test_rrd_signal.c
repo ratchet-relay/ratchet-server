@@ -138,6 +138,9 @@ static int wait_log(const char *text, long ms)
 
 static pid_t start_rrd(void)
 {
+	/* The log of the last run must not satisfy wait_log before the new child truncates it. */
+	unlink(LOG);
+
 	pid_t pid = fork();
 
 	if (pid == 0) {

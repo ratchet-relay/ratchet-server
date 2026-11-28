@@ -1,33 +1,35 @@
 /* One source, built several ways. The variant macros pick what the module gets wrong. */
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "abi/rr_ext.h"
 
-static int g_lines;
-static int g_shutdown_called;
+static _Atomic int g_lines;
+static _Atomic int g_shutdown_called;
 static char g_last[256];
 static const rr_ext_host_t *g_host;
-static int g_before;
-static int g_after;
-static int g_disc;
-static int g_last_result = -1;
-static uint32_t g_last_connections;
-static uint32_t g_last_established;
-static int g_second_register = 1;
-static int g_n[8]; /* publish before and after, commit before and after, txn begin and abort */
-static int g_last_publish;
-static int g_last_commit;
-static int g_last_kind;
-static int g_last_reason;
-static int g_last_index;
-static int g_last_timing;
-static int g_store[4]; /* flush, apply, checkpoint and compact calls */
-static int g_flush_synced;
-static int g_apply_kind;
-static int g_apply_messages;
-static int g_compact_floor;
+static _Atomic int g_before;
+static _Atomic int g_after;
+static _Atomic int g_disc;
+static _Atomic int g_last_result = -1;
+static _Atomic uint32_t g_last_connections;
+static _Atomic uint32_t g_last_established;
+static _Atomic int g_second_register = 1;
+static _Atomic int
+    g_n[8]; /* publish before and after, commit before and after, txn begin and abort */
+static _Atomic int g_last_publish;
+static _Atomic int g_last_commit;
+static _Atomic int g_last_kind;
+static _Atomic int g_last_reason;
+static _Atomic int g_last_index;
+static _Atomic int g_last_timing;
+static _Atomic int g_store[4]; /* flush, apply, checkpoint and compact calls */
+static _Atomic int g_flush_synced;
+static _Atomic int g_apply_kind;
+static _Atomic int g_apply_messages;
+static _Atomic int g_compact_floor;
 
 RR_EXT_EXPORT int rr_test_ext_lines(void);
 RR_EXT_EXPORT int rr_test_ext_shutdown_called(void);
