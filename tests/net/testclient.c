@@ -127,6 +127,13 @@ int rrt_client_recv_frame(rrt_client_t *c, uint8_t *type, uint8_t *body, size_t 
 	return 0;
 }
 
+int rrt_client_set_timeout(rrt_client_t *c, unsigned seconds)
+{
+	struct timeval tv = {(time_t) seconds, 0};
+
+	return setsockopt(c->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) == 0 ? 0 : -1;
+}
+
 void rrt_client_close(rrt_client_t *c)
 {
 	if (c->ssl != NULL) {

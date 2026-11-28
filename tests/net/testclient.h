@@ -30,4 +30,7 @@ int rrt_client_recv_frame(rrt_client_t *c, uint8_t *type, uint8_t *body, size_t 
 
 void rrt_client_close(rrt_client_t *c);
 
+/* Change the read timeout of an open client. The default is 5 seconds. */
+int rrt_client_set_timeout(rrt_client_t *c, unsigned seconds);
+
 #endif
