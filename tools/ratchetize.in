@@ -41,9 +41,9 @@ usage()
 	echo "--hooks takes categories or hook names, separated by commas, or all, or none (default)."
 	echo "Run --list-hooks to see them."
 	echo
-	echo "--clean removes the cmake build files in path (default: the current directory) and points"
-	echo "the find_package line of CMakeLists.txt at this install. It keeps your sources, the rest of"
-	echo "CMakeLists.txt and the installed module."
+	echo "--clean removes the cmake build files in path (default: the current directory) and writes"
+	echo "CMakeLists.txt again from the template, so edits to that file are lost. It keeps your"
+	echo "sources and the installed module."
 	echo
 	echo "--register is run by the install of an extension. It adds the extension and its settings"
 	echo "to rr.conf (rr.conf.example when there is no rr.conf) when the module is in the extension"
@@ -403,14 +403,13 @@ clean_project()
 
 	[ "$found" = 1 ] || echo "nothing to remove in $dir"
 
-	refresh_cmake "$dir"
+	regen_cmake "$dir"
 }
 
-# Point the find_package line that ratchetize wrote at this install. The rest of the file is kept.
-refresh_cmake()
+# Write CMakeLists.txt again from the template. The project name is read from the old file.
+regen_cmake()
 {
-	local file="$1/CMakeLists.txt" tmp="$1/CMakeLists.txt.tmp" line seen=0 changed=0
-	local want="find_package(RatchetExt REQUIRED HINTS \"$cmakedir\")"
+	local file="$1/CMakeLists.txt" tmp="$1/CMakeLists.txt.tmp" line pname="" seen=0 guard
 
 	if [ ! -f "$cmakedir/RatchetExtConfig.cmake" ]; then
 		echo "CMakeLists.txt left alone: no Ratchet Relay development files in $cmakedir"
@@ -419,24 +418,29 @@ refresh_cmake()
 
 	while IFS= read -r line || [ -n "$line" ]; do
 		case "$line" in
-		"find_package(RatchetExt "*)
-			seen=1
-			[ "$line" = "$want" ] || changed=1
-			printf '%s\n' "$want"
+		"find_package(RatchetExt "*) seen=1 ;;
+		"project("*)
+			line="${line#project(}"
+			pname="${line%%[ )]*}"
 			;;
-		*) printf '%s\n' "$line" ;;
 		esac
-	done <"$file" >"$tmp"
+	done <"$file"
 
 	if [ "$seen" = 0 ]; then
-		rm -f "$tmp"
 		echo "CMakeLists.txt left alone: it has no find_package(RatchetExt ...) line"
-	elif [ "$changed" = 1 ]; then
-		mv "$tmp" "$file"
-		echo "updated $file: find_package(RatchetExt) now uses $cmakedir"
-	else
+		return 0
+	fi
+
+	valid_name "$pname" || fail "cannot read the project name from $file"
+	guard="$(printf '%s' "$pname" | tr 'a-z' 'A-Z')"
+	write_cmake | sed -e "s/__NAME__/$pname/g" -e "s/__GUARD__/$guard/g" >"$tmp"
+
+	if cmp -s "$tmp" "$file"; then
 		rm -f "$tmp"
 		echo "$file is current"
+	else
+		mv "$tmp" "$file"
+		echo "wrote $file again from the template"
 	fi
 }
 
