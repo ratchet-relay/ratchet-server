@@ -398,6 +398,16 @@ rr_status_t rr_srvcur_seek(struct rr_server *srv, uint32_t topic_id, const char 
 	                             RR_NET_FRAME_CURSOR_UPDATE, buf, RR_CURSOR_HEAD_BYTES + n);
 }
 
+rr_status_t rr_server_cursor_seek(rr_server_t *srv, uint32_t topic_id, const char *name,
+                                  uint32_t expected_generation, uint64_t value)
+{
+	if (!rr_topic_name_valid(name) || expected_generation == UINT32_MAX) {
+		return RR_ERR_INVALID;
+	}
+
+	return rr_srvcur_seek(srv, topic_id, name, expected_generation, value);
+}
+
 /* The leader proposes a SET that a follower sent, when it still fits the applied generation. */
 static rr_status_t propose_set(struct rr_server *srv, const uint8_t *body, size_t len,
                                const rr_cursor_row_t *row)
