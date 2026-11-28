@@ -148,6 +148,7 @@ static uint64_t limit_prepared_age_ms;
 static uint32_t limit_window;      /* [consume] window_messages */
 static uint32_t limit_batch;       /* [consume] batch_messages and batch_max_messages */
 static uint32_t limit_batch_bytes; /* [consume] batch_bytes and batch_max_bytes */
+static uint64_t limit_flush_ms;    /* [consume] ack_flush_interval */
 
 /* nodes is 1 for a single node, or NODES for a group. */
 static void make_config(int i, int nodes, const char *admin)
@@ -212,6 +213,10 @@ static void make_config(int i, int nodes, const char *admin)
 	if (limit_batch != 0) {
 		g->batch_messages = limit_batch;
 		g->batch_max_messages = limit_batch;
+	}
+
+	if (limit_flush_ms != 0) {
+		g->ack_flush_interval_ms = limit_flush_ms;
 	}
 
 	if (limit_batch_bytes != 0) {
@@ -1981,6 +1986,138 @@ static int test_seek_follower(void)
 	return 0;
 }
 
+/* Ask node port for the cursor of subscription name until it is want, for at most ms. */
+static int wait_cursor_on(uint16_t port, const char *name, uint64_t want, long ms)
+{
+	uint64_t t0 = 0;
+	uint64_t now = 0;
+
+	CHECK(rr_clock_monotonic_us(&t0) == RR_OK);
+
+	for (;;) {
+		rrt_client_t c;
+		reply_t r;
+		rr_net_subscribe_ok_t ok;
+
+		CHECK(connect_as(&c, port, "user") == 0);
+		CHECK(subscribe(&c, 70, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 0, name, "events", &r) == 0);
+		rrt_client_close(&c);
+
+		if (r.type == RR_NET_FRAME_SUBSCRIBE_OK) {
+			CHECK(rr_net_subscribe_ok_decode(r.body, r.len, &ok) == RR_OK);
+
+			if (ok.cursor == want) {
+				return 0;
+			}
+
+			CHECK(ok.cursor < want);
+		}
+
+		CHECK(rr_clock_monotonic_us(&now) == RR_OK && (long) ((now - t0) / 1000u) < ms);
+		sleep_ms(20);
+	}
+}
+
+/*
+ * The flush interval is 30 seconds, so only the flush on disconnect can move a cursor to the other
+ * nodes within the wait. A consumer acks and closes: the node sends at once, the leader proposes
+ * at once, and a consumer of the same name on another node starts after the ack.
+ */
+static int test_flush_on_disconnect(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	rrt_client_t c;
+	reply_t r;
+	delivered_t d;
+	rr_net_subscribe_ok_t ok;
+	uint16_t leader_port = 0;
+	uint16_t f1_port = 0;
+	uint16_t f2_port = 0;
+	int leader_idx = -1;
+	uint32_t id = 0;
+	uint64_t now = 0;
+	uint64_t end = 0;
+	uint64_t last = 0;
+	int found = 0;
+
+	clean_nodes();
+	limit_flush_ms = 30000;
+	CHECK(start_nodes(NODES, ADMIN) == 0);
+	rr_clock_monotonic_us(&now);
+	end = now / 1000 + 30000;
+
+	while (!found && now / 1000 < end) {
+		for (int i = 0; i < NODES; i++) {
+			uint16_t to = 0;
+
+			if (try_create(ports[i], "events", 100u + (uint32_t) i, &to, &id) == OUT_OK) {
+				leader_port = ports[i];
+				leader_idx = i;
+				found = 1;
+			}
+		}
+
+		sleep_ms(50);
+		rr_clock_monotonic_us(&now);
+	}
+
+	CHECK(found);
+
+	for (int i = 0; i < NODES; i++) {
+		if (i != leader_idx && f1_port == 0) {
+			f1_port = ports[i];
+		} else if (i != leader_idx) {
+			f2_port = ports[i];
+		}
+	}
+
+	CHECK(connect_as(&admin, leader_port, "admin") == 0);
+	CHECK(connect_as(&user, leader_port, "user") == 0);
+	CHECK(acl_change(&admin, RR_NET_FRAME_ACL_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME,
+	                 USER, "events*", &r) == 0);
+	CHECK(is_acl_ok(&r, 2, 1));
+
+	for (uint8_t i = 1; i <= 3; i++) {
+		CHECK(publish(&user, 10u + i, RR_NET_PUBLISH_ALONE, "events", i, 10, &r) == 0);
+		CHECK(is_publish_ok(&r, 10u + i, 1, RR_NET_MSG_OK, 0));
+	}
+
+	/* A consumer on a follower acks 3 and closes. The other follower sees the cursor soon. */
+	CHECK(wait_cursor_on(f1_port, "g", 0, 10000) == 0);
+	CHECK(connect_as(&c, f1_port, "user") == 0);
+	CHECK(subscribe_ok(&c, 71, RR_NET_SUB_BATCH, "g", &ok) == 0);
+
+	while (last < 3) {
+		CHECK(recv_delivered(&c, &d) == 0 && d.count >= 1 && d.seq[0] == last + 1u);
+		last = d.seq[d.count - 1u];
+	}
+
+	CHECK(send_ack(&c, ok.subscription_id, ok.generation, 3) == 0);
+	rrt_client_close(&c);
+	CHECK(wait_cursor_on(f2_port, "g", 3, 3000) == 0);
+
+	/* The same on the leader: its consumer acks 2 and closes. A follower sees it. */
+	CHECK(connect_as(&c, leader_port, "user") == 0);
+	CHECK(subscribe_ok(&c, 72, RR_NET_SUB_BATCH, "h", &ok) == 0);
+	last = 0;
+
+	while (last < 3) {
+		CHECK(recv_delivered(&c, &d) == 0 && d.count >= 1 && d.seq[0] == last + 1u);
+		last = d.seq[d.count - 1u];
+	}
+
+	CHECK(send_ack(&c, ok.subscription_id, ok.generation, 2) == 0);
+	rrt_client_close(&c);
+	CHECK(wait_cursor_on(f1_port, "h", 2, 3000) == 0);
+
+	limit_flush_ms = 0;
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(NODES);
+	return 0;
+}
+
 static void stop_node(int i)
 {
 	if (srv[i] != NULL) {
@@ -2311,6 +2448,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_seek_leader_change();
+	}
+
+	if (rc == 0) {
+		rc = test_flush_on_disconnect();
 	}
 
 	if (rc == 0) {

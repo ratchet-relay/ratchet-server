@@ -155,6 +155,7 @@ static void unlink_sub(struct rr_server *srv, rr_sub_t **link)
 	rr_free(s);
 
 	if (was_active) {
+		rr_srvcur_expedite(srv);
 		promote_standby(srv, topic_id, name);
 	}
 }
