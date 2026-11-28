@@ -40,6 +40,16 @@ int rr_server_net_pending(struct rr_server *srv)
 	return srv->net != NULL && rr_net_peers_has_inbound(srv->net);
 }
 
+/* The auxiliary node frames: the cursors of a follower, and the consumers that want a lease. */
+static rr_status_t aux_frame(void *ctx, int32_t from, uint8_t type, const uint8_t *body, size_t len)
+{
+	if (type == RR_NET_FRAME_CURSOR_UPDATE) {
+		return rr_srvcur_on_frame(ctx, from, type, body, len);
+	}
+
+	return rr_srvlease_on_frame(ctx, from, type, body, len);
+}
+
 rr_status_t rr_server_net_ensure(struct rr_server *srv)
 {
 	const rr_global_config_t *g = &srv->cfg.global;
@@ -73,7 +83,7 @@ rr_status_t rr_server_net_ensure(struct rr_server *srv)
 	rr_status_t st = rr_net_peers_start(&ncfg, &srv->net);
 
 	if (st == RR_OK) {
-		rr_net_peers_set_aux(srv->net, rr_srvcur_on_frame, srv);
+		rr_net_peers_set_aux(srv->net, aux_frame, srv);
 	}
 
 	if (st != RR_OK) {

@@ -12,6 +12,7 @@
 #include "storage/segment.h"
 #include "txn/acl.h"
 #include "txn/cursor.h"
+#include "txn/lease.h"
 
 /*
  * The apply step copies the messages of committed log entries into topic segments. It runs in log
@@ -132,6 +133,17 @@ rr_status_t rr_apply_cursor_load(rr_apply_t *a, const rr_cursor_t *rows, size_t 
 
 /* The status of the last SET entry applied, and its log index. Index 0 means none yet. */
 uint64_t rr_apply_cursor_result(const rr_apply_t *a, rr_status_t *status);
+
+/*
+ * LEASE entries change the lease table (txn/lease.h). An ASSIGN needs the cursor table to hold the
+ * expected generation and bumps it, so the old owner is fenced: any other generation, or an
+ * unknown topic, is a no-op with a warning. A RELEASE clears the lease only when the named node and
+ * session still own it. The same on every node. A bad payload returns RR_ERR_CORRUPT.
+ */
+const rr_lease_table_t *rr_apply_leases(const rr_apply_t *a);
+
+/* Seed the table from the checkpoint, before the first rr_apply_entry. */
+rr_status_t rr_apply_lease_load(rr_apply_t *a, const rr_lease_t *rows, size_t count);
 
 /*
  * Prepared transactions. A PREPARE entry adds a row to the prepared table and writes nothing to the

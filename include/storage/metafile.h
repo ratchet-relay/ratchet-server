@@ -81,6 +81,16 @@ typedef struct rr_meta_cursor {
 	char name[RR_TOPIC_NAME_MAX];
 } rr_meta_cursor_t;
 
+#define RR_META_LEASES_MAX 65536u
+
+/* The active role of a subscription as of applied_index (version 8). */
+typedef struct rr_meta_lease {
+	uint32_t topic_id;
+	uint32_t owner_node;
+	uint64_t owner_session;
+	char name[RR_TOPIC_NAME_MAX];
+} rr_meta_lease_t;
+
 typedef struct rr_meta {
 	uint32_t group_id;
 	uint64_t term;
@@ -109,6 +119,9 @@ typedef struct rr_meta {
 	/* Cursors acked at this node and not yet replicated, same order (version 7). Local state. */
 	rr_meta_cursor_t *local_cursors;
 	size_t local_cursor_count;
+	/* Sorted by topic id, then name. Empty for a node with no lease (version 8). */
+	rr_meta_lease_t *leases;
+	size_t lease_count;
 } rr_meta_t;
 
 /* A new state: term, vote and checkpoint zero, no topics. */
@@ -152,6 +165,13 @@ rr_status_t rr_meta_set_cursors(rr_meta_t *m, const rr_meta_cursor_t *rows, size
 
 /* Replace the local cursors. The same rules as rr_meta_set_cursors. */
 rr_status_t rr_meta_set_local_cursors(rr_meta_t *m, const rr_meta_cursor_t *rows, size_t count);
+
+/*
+ * Replace the lease table: copies the rows. RR_ERR_INVALID for more than RR_META_LEASES_MAX rows,
+ * rows that are not in ascending order of topic id and name, a topic id, node or session of 0 or a
+ * bad name.
+ */
+rr_status_t rr_meta_set_leases(rr_meta_t *m, const rr_meta_lease_t *rows, size_t count);
 
 /* Fills *out and returns true when the topic has a saved config. */
 bool rr_meta_topic_def(const rr_meta_topic_t *t, rr_topic_def_t *out);

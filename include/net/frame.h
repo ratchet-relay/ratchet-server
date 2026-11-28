@@ -1,6 +1,7 @@
 #ifndef RR_NET_FRAME_H
 #define RR_NET_FRAME_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -50,6 +51,9 @@ void rr_net_frame_header_encode2(uint8_t *out, uint8_t type, const uint8_t *pref
  * connection.
  */
 rr_status_t rr_net_frame_header_decode(const uint8_t *hdr, rr_net_frame_header_t *out);
+
+/* True for the auxiliary node frames: CURSOR_UPDATE, LEASE_REQUEST and LEASE_RELEASE. */
+bool rr_net_frame_is_aux(uint8_t type);
 
 /* RR_ERR_CORRUPT when the CRC of the header and body differs from the one in the header. */
 rr_status_t rr_net_frame_check(const uint8_t *hdr, const uint8_t *body, size_t body_len);

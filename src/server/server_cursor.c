@@ -346,6 +346,14 @@ void rr_srvcur_tick(struct rr_server *srv)
 	flush_follower(srv);
 }
 
+bool rr_srvcur_stream_quiet(const struct rr_server *srv, uint32_t topic_id, const char *name)
+{
+	const rr_cursor_t *local = rr_cursor_table_find(srv->cur_local, topic_id, name);
+
+	return rr_cursor_table_find(srv->cur_pending, topic_id, name) == NULL &&
+	       (local == NULL || !beats_replicated(srv, local));
+}
+
 void rr_srvcur_expedite(struct rr_server *srv)
 {
 	srv->cur_flush_us = 0;

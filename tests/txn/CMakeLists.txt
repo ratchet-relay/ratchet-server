@@ -29,3 +29,11 @@ add_test(NAME apply_prepare COMMAND test_apply_prepare)
 add_executable(test_cursor test_cursor.c)
 target_link_libraries(test_cursor PRIVATE rr_txn)
 add_test(NAME cursor COMMAND test_cursor)
+
+add_executable(test_lease test_lease.c)
+target_link_libraries(test_lease PRIVATE rr_txn)
+add_test(NAME lease COMMAND test_lease)
+
+add_executable(test_standby test_standby.c)
+target_link_libraries(test_standby PRIVATE rr_txn)
+add_test(NAME standby COMMAND test_standby)

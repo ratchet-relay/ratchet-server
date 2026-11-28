@@ -34,6 +34,12 @@ void rr_net_frame_header_encode(uint8_t *out, uint8_t type, const uint8_t *body,
 	rr_net_frame_header_encode2(out, type, NULL, 0, body, body_len);
 }
 
+bool rr_net_frame_is_aux(uint8_t type)
+{
+	return type == RR_NET_FRAME_CURSOR_UPDATE || type == RR_NET_FRAME_LEASE_REQUEST ||
+	       type == RR_NET_FRAME_LEASE_RELEASE;
+}
+
 rr_status_t rr_net_frame_header_decode(const uint8_t *hdr, rr_net_frame_header_t *out)
 {
 	if (hdr[0] != RR_NET_FRAME_VERSION || rr_get_le16(hdr + 2) != 0) {
@@ -43,7 +49,7 @@ rr_status_t rr_net_frame_header_decode(const uint8_t *hdr, rr_net_frame_header_t
 	bool client = hdr[1] >= RR_NET_FRAME_CLIENT_HELLO && hdr[1] <= RR_NET_FRAME_PONG;
 
 	if (!client && hdr[1] != RR_NET_FRAME_HELLO && hdr[1] != RR_NET_FRAME_CONSENSUS &&
-	    hdr[1] != RR_NET_FRAME_FRAGMENT && hdr[1] != RR_NET_FRAME_CURSOR_UPDATE) {
+	    hdr[1] != RR_NET_FRAME_FRAGMENT && !rr_net_frame_is_aux(hdr[1])) {
 		return RR_ERR_CORRUPT;
 	}
 
@@ -57,7 +63,7 @@ rr_status_t rr_net_frame_header_decode(const uint8_t *hdr, rr_net_frame_header_t
 		max = RR_NET_CLIENT_BODY_MAX;
 	} else if (out->type == RR_NET_FRAME_FRAGMENT) {
 		max = RR_NET_FRAGMENT_MAX_BODY;
-	} else if (out->type == RR_NET_FRAME_CURSOR_UPDATE) {
+	} else if (rr_net_frame_is_aux(out->type)) {
 		max = RR_NET_AUX_BODY_MAX;
 	}
 

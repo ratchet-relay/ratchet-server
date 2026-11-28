@@ -20,6 +20,7 @@
 #define FILE_PATH DIR "/meta.rrm"
 #define TMP_PATH DIR "/meta.rrm.tmp"
 #define GROUP 7u
+#define RR_META_CRC_BYTES_TEST 4u /* the CRC32C at the end of the file */
 
 static void clean(void)
 {
@@ -510,11 +511,83 @@ static int test_local_cursors(void)
 	return 0;
 }
 
+/* Version 8 adds the lease table. A file with leases survives only whole, and version 7 loads. */
+static int test_leases(void)
+{
+	rr_meta_t m;
+	rr_meta_t in;
+	rr_meta_lease_t rows[2];
+	uint8_t buf[2048];
+	size_t len = 0;
+
+	clean();
+	CHECK(rr_dir_create(DIR) == RR_OK);
+	rr_meta_init(&m, GROUP);
+	CHECK(fill(&m) == 0);
+
+	memset(rows, 0, sizeof(rows));
+	rows[0] = (rr_meta_lease_t) {.topic_id = 1, .owner_node = 2, .owner_session = 40};
+	snprintf(rows[0].name, sizeof(rows[0].name), "audit");
+	rows[1] = (rr_meta_lease_t) {.topic_id = 2, .owner_node = 3, .owner_session = 41};
+	snprintf(rows[1].name, sizeof(rows[1].name), "billing");
+	CHECK(rr_meta_set_leases(&m, rows, 2) == RR_OK);
+	CHECK(rr_meta_save(DIR, &m) == RR_OK);
+
+	CHECK(rr_meta_load(DIR, GROUP, &in) == RR_OK);
+	CHECK(in.lease_count == 2 && in.leases[0].owner_node == 2 && in.leases[0].owner_session == 40);
+	CHECK(strcmp(in.leases[1].name, "billing") == 0 && in.leases[1].topic_id == 2);
+	CHECK(in.leases[1].owner_node == 3 && in.leases[1].owner_session == 41);
+	rr_meta_free(&in);
+
+	/* Every cut and every flipped byte fails the load. */
+	CHECK(read_all(FILE_PATH, buf, sizeof(buf), &len) == 0);
+
+	for (size_t cut = 0; cut < len; cut++) {
+		CHECK(write_all(FILE_PATH, buf, cut) == 0);
+		CHECK(rr_meta_load(DIR, GROUP, &in) == RR_ERR_CORRUPT);
+	}
+
+	for (size_t i = 0; i < len; i++) {
+		buf[i] ^= 0x10u;
+		CHECK(write_all(FILE_PATH, buf, len) == 0);
+		CHECK(rr_meta_load(DIR, GROUP, &in) == RR_ERR_CORRUPT);
+		buf[i] ^= 0x10u;
+	}
+
+	/* A version 7 file has no lease table: take the empty count out and say version 7. */
+	CHECK(rr_meta_set_leases(&m, NULL, 0) == RR_OK);
+	CHECK(rr_meta_save(DIR, &m) == RR_OK);
+	CHECK(read_all(FILE_PATH, buf, sizeof(buf), &len) == 0);
+	len -= 4u;
+	rr_put_le32(buf + 4, 7);
+	rr_put_le32(buf + len - RR_META_CRC_BYTES_TEST, rr_crc32c(buf, len - RR_META_CRC_BYTES_TEST));
+	CHECK(write_all(FILE_PATH, buf, len) == 0);
+	CHECK(rr_meta_load(DIR, GROUP, &in) == RR_OK && in.lease_count == 0);
+	CHECK(same(&m, &in) == 0);
+	rr_meta_free(&in);
+
+	/* Rows out of order, a zero owner or too many rows are refused. */
+	CHECK(rr_meta_set_leases(&m, rows, 2) == RR_OK);
+	rows[1].topic_id = 1;
+	snprintf(rows[1].name, sizeof(rows[1].name), "0");
+	CHECK(rr_meta_set_leases(&m, rows, 2) == RR_ERR_INVALID);
+	rows[1] = (rr_meta_lease_t) {.topic_id = 2, .owner_node = 0, .owner_session = 41};
+	snprintf(rows[1].name, sizeof(rows[1].name), "b");
+	CHECK(rr_meta_set_leases(&m, rows, 2) == RR_ERR_INVALID);
+	CHECK(rr_meta_set_leases(&m, NULL, 1) == RR_ERR_INVALID);
+	CHECK(m.lease_count == 2);
+
+	rr_meta_free(&m);
+	clean();
+	return 0;
+}
+
 int main(void)
 {
 	if (test_roundtrip() != 0 || test_invalid() != 0 || test_stale_tmp() != 0 ||
 	    test_damage() != 0 || test_old_versions() != 0 || test_topic_def() != 0 ||
-	    test_member_limits() != 0 || test_prepared() != 0 || test_local_cursors() != 0) {
+	    test_member_limits() != 0 || test_prepared() != 0 || test_local_cursors() != 0 ||
+	    test_leases() != 0) {
 		clean();
 		return 1;
 	}

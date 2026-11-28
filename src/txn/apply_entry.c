@@ -211,7 +211,8 @@ rr_status_t rr_apply_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 	}
 
 	if (e->kind == RR_TXLOG_COMMIT || e->kind == RR_TXLOG_TOPIC_CREATE || e->kind == RR_TXLOG_ACL ||
-	    e->kind == RR_TXLOG_PREPARE || e->kind == RR_TXLOG_ABORT || e->kind == RR_TXLOG_CURSOR) {
+	    e->kind == RR_TXLOG_PREPARE || e->kind == RR_TXLOG_ABORT || e->kind == RR_TXLOG_CURSOR ||
+	    e->kind == RR_TXLOG_LEASE) {
 		rr_status_t st = RR_OK;
 
 		if (e->kind == RR_TXLOG_COMMIT && !is_decision(e)) {
@@ -224,6 +225,8 @@ rr_status_t rr_apply_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 			st = rr_apply_topic_create(a, e);
 		} else if (e->kind == RR_TXLOG_CURSOR) {
 			st = rr_apply_cursor_entry(a, e);
+		} else if (e->kind == RR_TXLOG_LEASE) {
+			st = rr_apply_lease_entry(a, e);
 		} else {
 			st = rr_apply_acl_entry(a, e);
 		}

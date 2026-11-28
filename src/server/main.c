@@ -148,7 +148,7 @@ int main(int argc, char **argv)
 			RR_LOG_INFO("rrd ready, node links on %s:%u (TLS 1.3, mTLS)", cfg.global.listen_addr,
 			            (unsigned) cfg.global.listen_port);
 		} else {
-			RR_LOG_INFO("rrd ready, single node, no network listener (no peers)");
+			RR_LOG_INFO("Ratchet Relay Server (rrd) ready, single node, no network listener (no peers)");
 		}
 
 		st = rr_server_run(srv);

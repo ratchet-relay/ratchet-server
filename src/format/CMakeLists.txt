@@ -8,6 +8,7 @@ add_library(rr_format STATIC
 	cursor_payload.c
 	file_header.c
 	hdrblock.c
+	lease_payload.c
 	partition.c
 	record_decode.c
 	record_encode.c

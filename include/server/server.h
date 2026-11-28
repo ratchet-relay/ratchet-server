@@ -156,6 +156,29 @@ rr_status_t rr_server_cursor_ack(rr_server_t *srv, uint32_t topic_id, const char
 void rr_server_cursor_get(const rr_server_t *srv, uint32_t topic_id, const char *name,
                           int replicated_only, uint32_t *generation, uint64_t *value);
 
+/*
+ * The active role of a subscription (see "Phase 3" in docs/DESIGN.md). On the Raft thread, on any
+ * node. rr_server_lease_request says that the connection with this session (not 0) of this node
+ * wants the active role of the subscription. The leader keeps the requests in order of arrival and
+ * gives the role to the oldest one when it is free, with a LEASE entry that also bumps the
+ * generation. The node tells the leader again at each refresh, so a lost frame or a leader change
+ * heals. rr_server_lease_release gives the role up, or leaves the queue: the cursor flush of the
+ * subscription goes first and the next owner starts after the last ack. RR_ERR_NOT_FOUND for an
+ * unknown topic, or a release of a request that is not there, RR_ERR_INVALID for a bad name or a
+ * session of 0, RR_ERR_LIMIT when a list is full.
+ */
+rr_status_t rr_server_lease_request(rr_server_t *srv, uint32_t topic_id, const char *name,
+                                    uint64_t session);
+rr_status_t rr_server_lease_release(rr_server_t *srv, uint32_t topic_id, const char *name,
+                                    uint64_t session);
+
+/* The owner in the applied table: returns 1 and fills node and session, or 0 for no owner. */
+int rr_server_lease_owner(const rr_server_t *srv, uint32_t topic_id, const char *name,
+                          uint32_t *node, uint64_t *session);
+
+/* On a leader, the number of consumers that it holds in memory, owners included. 0 elsewhere. */
+size_t rr_server_lease_standbys(const rr_server_t *srv);
+
 int rr_server_is_leader(const rr_server_t *srv);
 uint64_t rr_server_term(const rr_server_t *srv);
 uint64_t rr_server_applied_index(const rr_server_t *srv);

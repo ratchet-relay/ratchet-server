@@ -25,7 +25,8 @@ typedef enum rr_txlog_kind {
 	RR_TXLOG_ABORT = 5,
 	RR_TXLOG_TOPIC_CREATE = 6, /* a new topic: format/topic_payload.h */
 	RR_TXLOG_ACL = 7,          /* an ACL rule change: format/acl.h */
-	RR_TXLOG_CURSOR = 8        /* subscription cursors: format/cursor.h */
+	RR_TXLOG_CURSOR = 8,       /* subscription cursors: format/cursor.h */
+	RR_TXLOG_LEASE = 9         /* the active role of a subscription: format/lease.h */
 } rr_txlog_kind_t;
 
 typedef struct rr_txlog_entry {

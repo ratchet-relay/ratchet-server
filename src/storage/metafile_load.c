@@ -281,6 +281,65 @@ static rr_status_t decode_cursors(const uint8_t *buf, size_t body, size_t pos, r
 	return st == RR_ERR_INVALID ? RR_ERR_CORRUPT : st;
 }
 
+/* Version 8: the lease table after the local cursors. *end is where the rows stop. */
+static rr_status_t decode_leases(const uint8_t *buf, size_t body, size_t pos, rr_meta_t *out,
+                                 size_t *end)
+{
+	if (body - pos < 4u) {
+		return RR_ERR_CORRUPT;
+	}
+
+	uint32_t count = rr_get_le32(buf + pos);
+
+	pos += 4;
+
+	if (count > RR_META_LEASES_MAX ||
+	    (uint64_t) count > (uint64_t) (body - pos) / RR_META_LEASE_BYTES) {
+		return RR_ERR_CORRUPT;
+	}
+
+	rr_meta_lease_t *rows = NULL;
+
+	if (count > 0) {
+		rows = rr_zalloc(RR_MEM_TXLOG, count, sizeof(*rows));
+
+		if (rows == NULL) {
+			return RR_ERR_NOMEM;
+		}
+	}
+
+	rr_status_t st = RR_OK;
+
+	for (uint32_t i = 0; i < count && st == RR_OK; i++) {
+		if (body - pos < RR_META_LEASE_BYTES) {
+			st = RR_ERR_CORRUPT;
+			break;
+		}
+
+		size_t nlen = buf[pos + 16];
+
+		if (buf[pos + 17] != 0 || rr_get_le16(buf + pos + 18) != 0 || nlen == 0 ||
+		    nlen >= RR_TOPIC_NAME_MAX || body - pos - RR_META_LEASE_BYTES < nlen) {
+			st = RR_ERR_CORRUPT;
+			break;
+		}
+
+		rows[i].topic_id = rr_get_le32(buf + pos);
+		rows[i].owner_node = rr_get_le32(buf + pos + 4);
+		rows[i].owner_session = rr_get_le64(buf + pos + 8);
+		memcpy(rows[i].name, buf + pos + RR_META_LEASE_BYTES, nlen);
+		pos += RR_META_LEASE_BYTES + nlen;
+	}
+
+	if (st == RR_OK) {
+		st = rr_meta_set_leases(out, rows, count);
+	}
+
+	rr_free(rows);
+	*end = pos;
+	return st == RR_ERR_INVALID ? RR_ERR_CORRUPT : st;
+}
+
 /* Version 3: the config after the fixed topic fields. An empty name means no config, all zero. */
 static rr_status_t decode_topic_def(const uint8_t *buf, size_t body, size_t *pos, uint32_t topic_id,
                                     uint32_t parts, rr_topic_def_t *def, bool *has)
@@ -416,6 +475,10 @@ static rr_status_t decode(const uint8_t *buf, size_t size, uint32_t group_id, rr
 
 	if (st == RR_OK && version >= 7u) {
 		st = decode_cursors(buf, body, pos, out, true, &pos);
+	}
+
+	if (st == RR_OK && version >= 8u) {
+		st = decode_leases(buf, body, pos, out, &pos);
 	}
 
 	if (st == RR_OK && pos != body) {

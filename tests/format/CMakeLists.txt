@@ -29,3 +29,7 @@ add_test(NAME topic_payload COMMAND test_topic_payload)
 add_executable(test_cursor_payload test_cursor_payload.c)
 target_link_libraries(test_cursor_payload PRIVATE rr_format)
 add_test(NAME cursor_payload COMMAND test_cursor_payload)
+
+add_executable(test_lease_payload test_lease_payload.c)
+target_link_libraries(test_lease_payload PRIVATE rr_format)
+add_test(NAME lease_payload COMMAND test_lease_payload)

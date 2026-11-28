@@ -257,6 +257,32 @@ static rr_status_t seed_cursors(rr_apply_t *a, const rr_meta_t *m)
 	return st;
 }
 
+static rr_status_t seed_leases(rr_apply_t *a, const rr_meta_t *m)
+{
+	rr_lease_t *rows = NULL;
+
+	if (m->lease_count > 0) {
+		rows = rr_alloc(RR_MEM_TXN, m->lease_count * sizeof(*rows));
+
+		if (rows == NULL) {
+			return RR_ERR_NOMEM;
+		}
+	}
+
+	for (size_t i = 0; i < m->lease_count; i++) {
+		memset(&rows[i], 0, sizeof(rows[i]));
+		rows[i].topic_id = m->leases[i].topic_id;
+		rows[i].owner_node = m->leases[i].owner_node;
+		rows[i].owner_session = m->leases[i].owner_session;
+		memcpy(rows[i].name, m->leases[i].name, sizeof(rows[i].name));
+	}
+
+	rr_status_t st = rr_apply_lease_load(a, rows, m->lease_count);
+
+	rr_free(rows);
+	return st;
+}
+
 rr_status_t rr_replay_open(const rr_replay_config_t *cfg, rr_replay_result_t *out)
 {
 	memset(out, 0, sizeof(*out));
@@ -284,6 +310,10 @@ rr_status_t rr_replay_open(const rr_replay_config_t *cfg, rr_replay_result_t *ou
 
 	if (st == RR_OK) {
 		st = seed_cursors(out->apply, &out->meta);
+	}
+
+	if (st == RR_OK) {
+		st = seed_leases(out->apply, &out->meta);
 	}
 
 	if (st == RR_OK) {

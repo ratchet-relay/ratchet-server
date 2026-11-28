@@ -51,6 +51,48 @@ static uint8_t *encode_cursors(const rr_meta_cursor_t *rows, size_t count, uint8
 	return p;
 }
 
+static rr_status_t leases_size(const rr_meta_t *m, uint64_t *total)
+{
+	if (m->lease_count > RR_META_LEASES_MAX || (m->lease_count > 0 && m->leases == NULL)) {
+		return RR_ERR_INVALID;
+	}
+
+	*total += 4u;
+
+	for (size_t i = 0; i < m->lease_count; i++) {
+		size_t nlen = strnlen(m->leases[i].name, RR_TOPIC_NAME_MAX);
+
+		if (m->leases[i].topic_id == 0 || nlen == 0 || nlen >= RR_TOPIC_NAME_MAX) {
+			return RR_ERR_INVALID;
+		}
+
+		*total += RR_META_LEASE_BYTES + nlen;
+	}
+
+	return RR_OK;
+}
+
+static uint8_t *encode_leases(const rr_meta_t *m, uint8_t *p)
+{
+	rr_put_le32(p, (uint32_t) m->lease_count);
+	p += 4;
+
+	for (size_t i = 0; i < m->lease_count; i++) {
+		size_t nlen = strlen(m->leases[i].name);
+
+		rr_put_le32(p, m->leases[i].topic_id);
+		rr_put_le32(p + 4, m->leases[i].owner_node);
+		rr_put_le64(p + 8, m->leases[i].owner_session);
+		p[16] = (uint8_t) nlen;
+		p[17] = 0;
+		rr_put_le16(p + 18, 0);
+		memcpy(p + RR_META_LEASE_BYTES, m->leases[i].name, nlen);
+		p += RR_META_LEASE_BYTES + nlen;
+	}
+
+	return p;
+}
+
 static rr_status_t encoded_size(const rr_meta_t *m, size_t *out)
 {
 	uint64_t total = RR_META_FIXED_BYTES + RR_META_CRC_BYTES + 4u;
@@ -123,7 +165,8 @@ static rr_status_t encoded_size(const rr_meta_t *m, size_t *out)
 	uint64_t cursor_bytes = 0;
 
 	if (cursors_size(m->cursors, m->cursor_count, &cursor_bytes) != RR_OK ||
-	    cursors_size(m->local_cursors, m->local_cursor_count, &cursor_bytes) != RR_OK) {
+	    cursors_size(m->local_cursors, m->local_cursor_count, &cursor_bytes) != RR_OK ||
+	    leases_size(m, &cursor_bytes) != RR_OK) {
 		return RR_ERR_INVALID;
 	}
 
@@ -239,6 +282,7 @@ static void encode(const rr_meta_t *m, uint8_t *buf, size_t size)
 
 	p = encode_cursors(m->cursors, m->cursor_count, p);
 	p = encode_cursors(m->local_cursors, m->local_cursor_count, p);
+	p = encode_leases(m, p);
 
 	rr_put_le32(p, rr_crc32c(buf, size - RR_META_CRC_BYTES));
 }
