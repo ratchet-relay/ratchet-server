@@ -1007,6 +1007,127 @@ static int test_lease_owner_death(void)
 	return 0;
 }
 
+#define RACE_STREAMS 5
+
+/* Both nodes hold the same replicated cursor. Poll for it, then fill g and v. */
+static int cursor_agreed(int a, int b, const char *name, uint32_t *g, uint64_t *v, long ms)
+{
+	uint64_t end = now_ms() + (uint64_t) ms;
+
+	while (now_ms() < end) {
+		uint32_t ga = 0;
+		uint32_t gb = 0;
+		uint64_t va = 0;
+		uint64_t vb = 0;
+
+		CHECK(tick_all() == 0);
+		rr_server_cursor_get(srv[a], 1, name, 1, &ga, &va);
+		rr_server_cursor_get(srv[b], 1, name, 1, &gb, &vb);
+
+		if (ga == gb && va == vb) {
+			*g = ga;
+			*v = va;
+			return 0;
+		}
+
+		sleep_ms(1);
+	}
+
+	return 1;
+}
+
+/*
+ * A SEEK races the forced hand-off of a dead owner. Both entries expect generation 0 and only one
+ * can win. Five streams get the SEEK at different times around the moment the leader drops the
+ * owner, so both orders in the log happen. Either way the role ends on the standby and the cursor
+ * is one of two states: the SEEK won and the retried hand-off fenced on top of it (generation 2,
+ * value 1), or the hand-off won and the late SEEK was dropped (generation 1, value 3).
+ */
+static int test_lease_seek_race(void)
+{
+	char names[RACE_STREAMS][8];
+	int seeked[RACE_STREAMS] = {0};
+	int leader = -1;
+	uint64_t last = 0;
+	int seek_won = 0;
+
+	limit_owner_ms = 300;
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(create_topic(leader, "orders", &last) == 0);
+
+	for (uint8_t k = 1; k <= 5; k++) {
+		CHECK(commit_msg(leader, 1, k, k, &last) == 0);
+	}
+
+	CHECK(wait_applied(last, 15000) == 0);
+
+	int f1 = (leader + 1) % NODES;
+	int f2 = (leader + 2) % NODES;
+	uint32_t n1 = (uint32_t) f1 + 1u;
+	uint32_t n2 = (uint32_t) f2 + 1u;
+
+	for (int k = 0; k < RACE_STREAMS; k++) {
+		snprintf(names[k], sizeof(names[k]), "g%d", k);
+		CHECK(rr_server_lease_request(srv[f1], 1, names[k], 101) == RR_OK);
+		CHECK(wait_owner(1, names[k], n1, 101, 15000) == 0);
+	}
+
+	for (int k = 0; k < RACE_STREAMS; k++) {
+		CHECK(rr_server_lease_request(srv[f2], 1, names[k], 102) == RR_OK);
+	}
+
+	CHECK(wait_standbys(2 * RACE_STREAMS, 15000) == 0);
+
+	for (int k = 0; k < RACE_STREAMS; k++) {
+		CHECK(rr_server_cursor_ack(srv[f1], 1, names[k], 0, 3) == RR_OK);
+		CHECK(wait_cursor(1, names[k], 0, 3, 15000) == 0);
+	}
+
+	/* The owner node dies. The leader drops it about owner_timeout plus the margin later. */
+	rr_server_destroy(srv[f1]);
+	srv[f1] = NULL;
+
+	uint64_t t0 = now_ms();
+	int done = 0;
+
+	while (!done && now_ms() < t0 + 15000u) {
+		CHECK(tick_all() == 0);
+		done = 1;
+
+		for (int k = 0; k < RACE_STREAMS; k++) {
+			if (!seeked[k] && now_ms() >= t0 + 200u + 40u * (uint64_t) k) {
+				CHECK(rr_server_cursor_seek(srv[leader], 1, names[k], 0, 1) == RR_OK);
+				seeked[k] = 1;
+			}
+
+			done = done && seeked[k];
+		}
+
+		sleep_ms(1);
+	}
+
+	CHECK(done);
+
+	for (int k = 0; k < RACE_STREAMS; k++) {
+		uint32_t g = 0;
+		uint64_t v = 0;
+
+		CHECK(wait_owner(1, names[k], n2, 102, 15000) == 0);
+		CHECK(cursor_agreed(leader, f2, names[k], &g, &v, 15000) == 0);
+
+		/* Stays put: no entry is left that moves it again. */
+		tick_for(200);
+		CHECK(cursor_agreed(leader, f2, names[k], &g, &v, 15000) == 0);
+		CHECK((g == 2 && v == 1) || (g == 1 && v == 3));
+		seek_won += g == 2 ? 1 : 0;
+	}
+
+	fprintf(stderr, "seek race: the SEEK won on %d of %d streams\n", seek_won, RACE_STREAMS);
+	limit_owner_ms = 0;
+	return 0;
+}
+
 /* An owner node that hears nothing from the leader for owner_timeout fences itself. */
 static int test_lease_self_fence(void)
 {
@@ -1143,6 +1264,16 @@ int main(void)
 
 			clean_nodes();
 			rc = test_lease_self_fence();
+		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_lease_seek_race();
 		}
 
 		rrt_ca_free(&ca);

@@ -149,6 +149,15 @@ rr_status_t rr_server_cursor_ack(rr_server_t *srv, uint32_t topic_id, const char
                                  uint32_t generation, uint64_t value);
 
 /*
+ * Move the cursor to value with a SET entry for generation expected_generation + 1. The leader
+ * proposes it, a follower sends it to the leader. The apply step drops it when the replicated
+ * generation is no longer expected_generation, and nothing tells the caller. RR_ERR_INVALID for a
+ * bad name, RR_ERR_DENIED for a follower with no leader.
+ */
+rr_status_t rr_server_cursor_seek(rr_server_t *srv, uint32_t topic_id, const char *name,
+                                  uint32_t expected_generation, uint64_t value);
+
+/*
  * Read a cursor. With replicated_only the answer is the applied table, otherwise it is the more
  * advanced of the local and the replicated cursor, which is where delivery starts. A subscription
  * with no cursor has generation 0 and value 0.
