@@ -16,7 +16,7 @@ add_executable(test_server_client test_server_client.c ../net/testpki.c ../net/t
 target_include_directories(test_server_client PRIVATE ../net)
 target_link_libraries(test_server_client PRIVATE rr_server)
 add_test(NAME server_client COMMAND test_server_client)
-set_tests_properties(server_client PROPERTIES TIMEOUT 120)
+set_tests_properties(server_client PROPERTIES TIMEOUT 300)
 
 add_executable(test_consensus_flusher test_consensus_flusher.c)
 target_link_libraries(test_consensus_flusher PRIVATE rr_server)

@@ -3,9 +3,11 @@
 #include <string.h>
 #include <time.h>
 
+#include "core/endian.h"
 #include "core/log.h"
 #include "core/mem.h"
 #include "net/peers.h"
+#include "net/protocol.h"
 #include "platform/clock.h"
 #include "platform/dir.h"
 #include "platform/file.h"
@@ -38,10 +40,14 @@ typedef struct node {
 	uint32_t last_entry_len;
 	int big_ok;
 	uint64_t refuse_term; /* a message with this term is refused as invalid */
+	uint64_t aux_got;     /* auxiliary frames received */
+	uint64_t aux_last;    /* sequence of the last one */
+	uint64_t aux_bad;     /* frames out of order or of the wrong size */
 } node_t;
 
 static rrt_ca_t ca;
 static rrt_ca_t other_ca;
+static uint64_t queue_override; /* queue_bytes of the nodes that start next, 0 for the default */
 
 static uint64_t now_ms(void)
 {
@@ -150,6 +156,7 @@ static int start_node(node_t *n, int32_t id, uint16_t port, const int32_t *peer_
 	cfg.ca_path = ca_file;
 	cfg.id_prefix = PREFIX;
 	cfg.frame_bytes = 64u * 1024u;
+	cfg.queue_bytes = queue_override;
 	n->id = id;
 	n->port = port;
 	return rr_net_peers_start(&cfg, &n->p) == RR_OK ? 0 : 1;
@@ -368,6 +375,92 @@ static int test_restart(node_t *n)
 	return 0;
 }
 
+#define AUX_FRAMES 300u
+#define AUX_BYTES RR_NET_AUX_BODY_MAX
+
+static rr_status_t on_aux(void *ctx, int32_t from, uint8_t type, const uint8_t *body, size_t len)
+{
+	node_t *n = ctx;
+
+	(void) from;
+
+	if (type != RR_NET_FRAME_CURSOR_UPDATE || len != AUX_BYTES ||
+	    (n->aux_got > 0 && rr_get_le64(body) <= n->aux_last)) {
+		n->aux_bad++;
+	}
+
+	n->aux_last = rr_get_le64(body);
+	n->aux_got++;
+	return RR_OK;
+}
+
+/* Wait until node n has drained at least want auxiliary frames in total. */
+static int wait_aux(node_t *nodes, node_t *n, uint64_t want, long ms)
+{
+	uint64_t end = now_ms() + (uint64_t) ms;
+
+	while (now_ms() < end) {
+		pump(nodes, NODES, 20);
+
+		if (n->aux_got >= want) {
+			return 0;
+		}
+	}
+
+	return 1;
+}
+
+/*
+ * A peer that does not read lets its queue fill. The surplus frames are dropped, the sender is
+ * never told, the frames that arrive keep their order, and the link stays up for the next frame.
+ */
+static int test_aux_queue_full(node_t *n)
+{
+	int32_t pid0[2] = {2, 3};
+	uint16_t pport0[2] = {n[1].port, n[2].port};
+	int32_t pid1[2] = {1, 3};
+	uint16_t pport1[2] = {n[0].port, n[2].port};
+	uint16_t port0 = n[0].port;
+	uint16_t port1 = n[1].port;
+	static uint8_t body[AUX_BYTES];
+	uint64_t sent_before = 0;
+
+	rr_net_peers_stop(n[0].p);
+	rr_net_peers_stop(n[1].p);
+	n[0].p = NULL;
+	n[1].p = NULL;
+	queue_override = 1u << 20;
+	CHECK(start_node(&n[0], 1, port0, pid0, pport0, 2, "node1", DIR_NAME "/ca.crt") == 0);
+	CHECK(start_node(&n[1], 2, port1, pid1, pport1, 2, "node2", DIR_NAME "/ca.crt") == 0);
+	queue_override = 0;
+	rr_net_peers_set_aux(n[1].p, on_aux, &n[1]);
+	CHECK(deliver(n, NODES, &n[0], &n[1], vote(20), 15000) == 0);
+
+	/* Node 2 does not drain: its link thread stops reading when its own queue is full. */
+	memset(body, 0xab, sizeof(body));
+
+	for (uint64_t i = 1; i <= AUX_FRAMES; i++) {
+		rr_put_le64(body, i);
+		CHECK(rr_net_peers_send_aux(n[0].p, 2, RR_NET_FRAME_CURSOR_UPDATE, body, sizeof(body)) ==
+		      RR_OK);
+	}
+
+	sent_before = n[1].aux_got;
+	CHECK(sent_before == 0);
+
+	/* Drain: some frames arrived, not all, in order. The first frame is never the one dropped. */
+	pump(n, NODES, 1500);
+	CHECK(n[1].aux_got > 0 && n[1].aux_got < AUX_FRAMES);
+	CHECK(n[1].aux_bad == 0);
+
+	/* The link is still up: a frame sent now arrives. */
+	rr_put_le64(body, AUX_FRAMES + 1u);
+	CHECK(rr_net_peers_send_aux(n[0].p, 2, RR_NET_FRAME_CURSOR_UPDATE, body, sizeof(body)) == RR_OK);
+	CHECK(wait_aux(n, &n[1], n[1].aux_got + 1u, 15000) == 0);
+	CHECK(n[1].aux_last == AUX_FRAMES + 1u && n[1].aux_bad == 0);
+	return 0;
+}
+
 static int test_unknown_peer_and_bad_message(node_t *n)
 {
 	rr_consensus_msg_t m = vote(1);
@@ -504,6 +597,7 @@ int main(void)
 	     test_order_and_size(nodes) != 0 || test_remove_and_add(nodes) != 0 ||
 	     test_unknown_peer_and_bad_message(nodes) != 0 ||
 	     test_refused_message_closes_link(nodes) != 0 || test_restart(nodes) != 0 ||
+	     test_aux_queue_full(nodes) != 0 ||
 	     test_impostors() != 0;
 
 	for (int i = 0; i < NODES; i++) {

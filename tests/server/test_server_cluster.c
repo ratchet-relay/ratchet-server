@@ -744,6 +744,65 @@ static int test_local_cursor_restart(void)
 	return 0;
 }
 
+/* Tick only node i for ms. The other nodes read nothing and answer nothing. */
+static int tick_one(int i, long ms)
+{
+	uint64_t end = now_ms() + (uint64_t) ms;
+
+	while (now_ms() < end) {
+		CHECK(rr_server_tick(srv[i]) == RR_OK);
+		sleep_ms(1);
+	}
+
+	return 0;
+}
+
+/*
+ * A CURSOR_UPDATE that is dropped is sent again. The leader dies, a follower acks, and its flush
+ * goes to a link that is down for many intervals. No node learns the cursor then. After the
+ * election the cursor reaches the log.
+ */
+static int test_cursor_frame_dropped(void)
+{
+	int leader = -1;
+	uint64_t last = 0;
+	uint32_t g = 0;
+	uint64_t v = 0;
+
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(create_topic(leader, "orders", &last) == 0);
+
+	for (uint8_t k = 1; k <= 5; k++) {
+		CHECK(commit_msg(leader, 1, k, k, &last) == 0);
+	}
+
+	CHECK(wait_applied(last, 15000) == 0);
+
+	int f1 = (leader + 1) % NODES;
+	int f2 = (leader + 2) % NODES;
+
+	rr_server_destroy(srv[leader]);
+	srv[leader] = NULL;
+	CHECK(rr_server_cursor_ack(srv[f1], 1, "billing", 0, 3) == RR_OK);
+
+	/* About ten flush intervals, with f1 still sure that the dead node leads. */
+	CHECK(tick_one(f1, 200) == 0);
+	rr_server_cursor_get(srv[f2], 1, "billing", 0, &g, &v);
+	CHECK(g == 0 && v == 0);
+
+	/* The election happens and the sender sends the cursor again. */
+	int nl = -1;
+
+	CHECK(wait_leader(&nl) == 0 && nl != leader);
+	CHECK(wait_cursor(1, "billing", 0, 3, 20000) == 0);
+
+	/* The old leader comes back and learns it from the log. */
+	CHECK(rr_server_create(&cfgs[leader], &srv[leader]) == RR_OK);
+	CHECK(wait_cursor(1, "billing", 0, 3, 20000) == 0);
+	return 0;
+}
+
 int main(void)
 {
 	rrt_ca_t ca;
@@ -804,6 +863,16 @@ int main(void)
 
 			clean_nodes();
 			rc = test_local_cursor_restart();
+		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_cursor_frame_dropped();
 		}
 
 		rrt_ca_free(&ca);

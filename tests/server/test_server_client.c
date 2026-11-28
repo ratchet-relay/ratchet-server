@@ -1,9 +1,15 @@
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/types.h>
+#include <sys/wait.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "core/endian.h"
 #include "core/log.h"
+#include "format/block.h"
+#include "format/file_header.h"
 #include "net/client_frame.h"
 #include "platform/clock.h"
 #include "platform/dir.h"
@@ -221,10 +227,12 @@ static void *run_main(void *arg)
 	return (void *) (long) st;
 }
 
+static uint16_t fixed_port; /* when set, node 1 listens here */
+
 static int start_nodes(int nodes, const char *admin)
 {
 	for (int i = 0; i < nodes; i++) {
-		ports[i] = free_port();
+		ports[i] = i == 0 && fixed_port != 0 ? fixed_port : free_port();
 	}
 
 	for (int i = 0; i < nodes; i++) {
@@ -1383,6 +1391,233 @@ static int test_consume(void)
 	return 0;
 }
 
+static rr_status_t flip_visit(const char *name, void *ctx)
+{
+	size_t n = strlen(name);
+	char path[256];
+	rr_file_t f;
+	uint8_t b = 0;
+	size_t got = 0;
+	uint64_t off = RR_FILE_HEADER_BYTES + RR_BLOCK_HEADER_BYTES + 2u;
+
+	if (n < 5 || strcmp(name + n - 4, ".rrs") != 0) {
+		return RR_OK;
+	}
+
+	snprintf(path, sizeof(path), "%s/%s", (const char *) ctx, name);
+
+	if (rr_file_open(path, RR_FILE_READ | RR_FILE_WRITE, &f) != RR_OK) {
+		return RR_ERR_IO;
+	}
+
+	if (rr_file_pread(&f, &b, 1, off, &got) == RR_OK && got == 1) {
+		b = (uint8_t) (b ^ 0xffu);
+		rr_file_pwrite(&f, &b, 1, off);
+	}
+
+	rr_file_close(&f);
+	return RR_OK;
+}
+
+/* A segment that fails its checksum gives the client one ERROR frame, and delivery stops. */
+static int test_read_error(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	rrt_client_t c;
+	reply_t r;
+	rr_net_error_t e;
+	uint8_t type = 0;
+	size_t len = 0;
+	uint32_t id = 0;
+
+	clean_nodes();
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "events", 1, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_ok(&r, 1, &id));
+	CHECK(acl_change(&admin, RR_NET_FRAME_ACL_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME,
+	                 USER, "events*", &r) == 0);
+	CHECK(is_acl_ok(&r, 2, 1));
+
+	for (uint8_t i = 1; i <= 3; i++) {
+		CHECK(publish(&user, 10u + i, RR_NET_PUBLISH_ALONE, "events", i, 10, &r) == 0);
+		CHECK(is_publish_ok(&r, 10u + i, 1, RR_NET_MSG_OK, 0));
+	}
+
+	/* The apply step wrote the messages before COMMIT_OK, so the files are complete. */
+	CHECK(rr_dir_list(ROOT "/n1/topics/events", flip_visit, (void *) ROOT "/n1/topics/events") ==
+	      RR_OK);
+
+	CHECK(connect_as(&c, ports[0], "user") == 0);
+	CHECK(subscribe(&c, 30, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 0, "app", "events", &r) == 0);
+	CHECK(r.type == RR_NET_FRAME_SUBSCRIBE_OK);
+	CHECK(rrt_client_recv_frame(&c, &type, dbuf, sizeof(dbuf), &len) == 0);
+	CHECK(type == RR_NET_FRAME_ERROR);
+	CHECK(rr_net_error_decode(dbuf, len, &e) == RR_OK && e.code == RR_NET_ERR_INTERNAL);
+
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	rrt_client_close(&c);
+	stop_nodes(1);
+	return 0;
+}
+
+#define KILL_ROUNDS 8
+#define KILL_MESSAGES 120
+#define KILL_SETTLE_MS 700
+
+/* The child is a whole server. The parent drives it as a client and ends it with SIGKILL. */
+static pid_t spawn_server(uint16_t port)
+{
+	pid_t pid = fork();
+
+	if (pid == 0) {
+		fixed_port = port;
+
+		if (start_nodes(1, ADMIN) != 0) {
+			_exit(2);
+		}
+
+		for (;;) {
+			pause();
+		}
+	}
+
+	return pid;
+}
+
+static int connect_retry(rrt_client_t *c, uint16_t port, const char *who)
+{
+	for (int i = 0; i < 100; i++) {
+		rr_socket_t probe;
+
+		if (rr_socket_connect("127.0.0.1", port, 200, &probe) == RR_OK) {
+			rr_socket_close(&probe);
+			return connect_as(c, port, who);
+		}
+
+		sleep_ms(50);
+	}
+
+	return 1;
+}
+
+static int kill_server(pid_t pid)
+{
+	int status = 0;
+
+	CHECK(kill(pid, SIGKILL) == 0);
+	CHECK(waitpid(pid, &status, 0) == pid);
+	CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+	return 0;
+}
+
+/* Read from the first message after the cursor, in order with no gap. Ack each frame. Stop after
+ * an ack at or past stop_at. *acked is the last sequence acked. */
+static int consume_to(rrt_client_t *c, const rr_net_subscribe_ok_t *ok, uint64_t stop_at,
+                      uint64_t *acked)
+{
+	uint64_t want = ok->cursor + 1u;
+	delivered_t d;
+
+	*acked = ok->cursor;
+
+	while (*acked < stop_at) {
+		CHECK(recv_delivered(c, &d) == 0);
+
+		for (uint32_t i = 0; i < d.count; i++) {
+			CHECK(d.seq[i] == want);
+			want++;
+		}
+
+		*acked = want - 1u;
+		CHECK(send_ack(c, ok->subscription_id, ok->generation, *acked) == 0);
+	}
+
+	return 0;
+}
+
+/* SIGKILL while a consumer reads and acks, with the kill at different times after the last ack,
+ * some before and some after the cursor flush. A restart must never lose a message and never put
+ * the cursor ahead of an ack. A cursor that had time to flush must survive. */
+static int test_kill_during_consume(void)
+{
+	static const long jitter_ms[KILL_ROUNDS] = {0, 0, 60, 0, 130, 0, 190, 0};
+	uint64_t prev_acked = 0;
+	int prev_settled = 0;
+	rr_net_subscribe_ok_t ok;
+	rrt_client_t admin;
+	rrt_client_t user;
+	rrt_client_t c;
+	reply_t r;
+	uint32_t id = 0;
+
+	clean_nodes();
+	limit_window = 16;
+	limit_batch = 8;
+
+	for (int round = 0; round <= KILL_ROUNDS; round++) {
+		uint16_t port = free_port();
+		pid_t pid;
+		uint64_t acked = 0;
+		int settled = round % 3 == 0;
+
+		CHECK(port != 0);
+		pid = spawn_server(port);
+		CHECK(pid > 0);
+		ports[0] = port;
+
+		if (round == 0) {
+			CHECK(connect_retry(&admin, port, "admin") == 0);
+			CHECK(connect_retry(&user, port, "user") == 0);
+			CHECK(create(&admin, 1, "events", 2, RR_NET_ENC_OFF, &r) == 0);
+			CHECK(is_ok(&r, 1, &id));
+			CHECK(acl_change(&admin, RR_NET_FRAME_ACL_ADD, 2, 0,
+			                 RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER, "events*", &r) == 0);
+			CHECK(is_acl_ok(&r, 2, 1));
+
+			for (uint32_t i = 1; i <= KILL_MESSAGES; i++) {
+				CHECK(publish(&user, 10u + i, RR_NET_PUBLISH_ALONE, "events", (uint8_t) i, 10,
+				              &r) == 0);
+				CHECK(is_publish_ok(&r, 10u + i, 1, RR_NET_MSG_OK, 0));
+			}
+
+			rrt_client_close(&admin);
+			rrt_client_close(&user);
+		}
+
+		CHECK(connect_retry(&c, port, "user") == 0);
+		CHECK(subscribe_ok(&c, 500u + (uint32_t) round, RR_NET_SUB_BATCH, "app", &ok) == 0);
+
+		/* Never ahead of an ack. After a flush interval it is not behind one either. */
+		CHECK(ok.cursor <= prev_acked);
+		CHECK(!prev_settled || ok.cursor == prev_acked);
+
+		if (round == KILL_ROUNDS) {
+			CHECK(consume_to(&c, &ok, KILL_MESSAGES, &acked) == 0);
+			CHECK(acked == KILL_MESSAGES);
+		} else {
+			uint64_t target = ok.cursor + 6u + (uint64_t) round;
+
+			target = target > KILL_MESSAGES ? KILL_MESSAGES : target;
+
+			CHECK(consume_to(&c, &ok, target, &acked) == 0);
+			sleep_ms(settled ? KILL_SETTLE_MS : jitter_ms[round]);
+		}
+
+		rrt_client_close(&c);
+		CHECK(kill_server(pid) == 0);
+		prev_acked = acked;
+		prev_settled = settled;
+	}
+
+	limit_window = 0;
+	limit_batch = 0;
+	return 0;
+}
+
 static int send_token(rrt_client_t *c, uint8_t type, uint64_t token)
 {
 	uint8_t body[RR_NET_PING_BYTES];
@@ -1746,6 +1981,154 @@ static int test_seek_follower(void)
 	return 0;
 }
 
+static void stop_node(int i)
+{
+	if (srv[i] != NULL) {
+		rr_server_stop(srv[i]);
+		rr_thread_join(&threads[i], NULL);
+		rr_server_destroy(srv[i]);
+		srv[i] = NULL;
+	}
+}
+
+/*
+ * The leader stops, then a consumer on a follower asks for a SEEK. The follower may still send the
+ * SET to the dead leader, which drops it: the client then gets BUSY after the wait and asks again.
+ * Either way the generation moves once, not twice, and every node ends with the same cursor.
+ */
+static int test_seek_leader_change(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	rrt_client_t fol;
+	rrt_client_t other_c;
+	reply_t r;
+	delivered_t d;
+	rr_net_subscribe_ok_t ok;
+	uint16_t leader_port = 0;
+	uint16_t follower_port = 0;
+	uint16_t other_port = 0;
+	int leader_idx = -1;
+	uint32_t id = 0;
+	uint64_t now = 0;
+	uint64_t end = 0;
+	uint64_t last = 0;
+	uint32_t rid = 40;
+	int found = 0;
+
+	clean_nodes();
+	CHECK(start_nodes(NODES, ADMIN) == 0);
+	rr_clock_monotonic_us(&now);
+	end = now / 1000 + 30000;
+
+	while (!found && now / 1000 < end) {
+		for (int i = 0; i < NODES; i++) {
+			uint16_t to = 0;
+
+			if (try_create(ports[i], "events", 100u + (uint32_t) i, &to, &id) == OUT_OK) {
+				leader_port = ports[i];
+				leader_idx = i;
+				found = 1;
+			}
+		}
+
+		sleep_ms(50);
+		rr_clock_monotonic_us(&now);
+	}
+
+	CHECK(found);
+
+	for (int i = 0; i < NODES; i++) {
+		if (i != leader_idx && follower_port == 0) {
+			follower_port = ports[i];
+		} else if (i != leader_idx) {
+			other_port = ports[i];
+		}
+	}
+
+	CHECK(connect_as(&admin, leader_port, "admin") == 0);
+	CHECK(connect_as(&user, leader_port, "user") == 0);
+	CHECK(acl_change(&admin, RR_NET_FRAME_ACL_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME,
+	                 USER, "events*", &r) == 0);
+	CHECK(is_acl_ok(&r, 2, 1));
+
+	for (uint8_t i = 1; i <= 3; i++) {
+		CHECK(publish(&user, 10u + i, RR_NET_PUBLISH_ALONE, "events", i, 10, &r) == 0);
+		CHECK(is_publish_ok(&r, 10u + i, 1, RR_NET_MSG_OK, 0));
+	}
+
+	CHECK(connect_as(&fol, follower_port, "user") == 0);
+
+	for (int i = 0; i < 100; i++) {
+		CHECK(subscribe(&fol, 20, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 0, "f", "events", &r) ==
+		      0);
+
+		if (r.type == RR_NET_FRAME_SUBSCRIBE_OK) {
+			break;
+		}
+
+		sleep_ms(50);
+	}
+
+	CHECK(r.type == RR_NET_FRAME_SUBSCRIBE_OK);
+	CHECK(rr_net_subscribe_ok_decode(r.body, r.len, &ok) == RR_OK);
+
+	while (last < 3) {
+		CHECK(recv_delivered(&fol, &d) == 0 && d.count >= 1 && d.seq[0] == last + 1u);
+		last = d.seq[d.count - 1u];
+	}
+
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_node(leader_idx);
+
+	/* The server waits 10 seconds for a SEEK, so the client waits longer than that. */
+	CHECK(rrt_client_set_timeout(&fol, 15) == 0);
+
+	/* A refusal during the change (BUSY after the wait, NO_LEADER) is fine. Ask again. */
+	for (int attempt = 0; attempt < 5; attempt++) {
+		rid++;
+		CHECK(seek(&fol, rid, ok.subscription_id, RR_NET_SEEK_SEQUENCE, 2, &r) == 0);
+
+		if (r.type == RR_NET_FRAME_SEEK_OK) {
+			break;
+		}
+
+		CHECK(is_error(&r, rid, RR_NET_ERR_BUSY) || is_error(&r, rid, RR_NET_ERR_NO_LEADER));
+		sleep_ms(100);
+	}
+
+	/* One generation, not one per attempt: a lost SET is never applied later. */
+	CHECK(is_seek_ok(&r, rid, 1, 1));
+	CHECK(recv_delivered(&fol, &d) == 0);
+	CHECK(d.generation == 1 && d.count == 2 && d.seq[0] == 2 && d.redelivered);
+
+	/* The other node, which may be the new leader, ends with the same cursor and generation. */
+	for (int i = 0; i < 100; i++) {
+		CHECK(connect_as(&other_c, other_port, "user") == 0);
+		CHECK(subscribe(&other_c, 60, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 0, "f", "events",
+		                &r) == 0);
+		ok.generation = 0;
+
+		if (r.type == RR_NET_FRAME_SUBSCRIBE_OK) {
+			CHECK(rr_net_subscribe_ok_decode(r.body, r.len, &ok) == RR_OK);
+		}
+
+		rrt_client_close(&other_c);
+
+		if (ok.generation == 1) {
+			break;
+		}
+
+		sleep_ms(100);
+	}
+
+	CHECK(ok.generation == 1 && ok.cursor == 1);
+	rrt_client_close(&fol);
+	stop_nodes(NODES);
+	return 0;
+}
+
 /* Read delivery frames until the last sequence of a frame reaches want. */
 static int read_until(rrt_client_t *c, uint64_t from, uint64_t want, int *flagged)
 {
@@ -1911,11 +2294,23 @@ int main(void)
 	}
 
 	if (rc == 0) {
+		rc = test_read_error();
+	}
+
+	if (rc == 0) {
+		rc = test_kill_during_consume();
+	}
+
+	if (rc == 0) {
 		rc = test_seek();
 	}
 
 	if (rc == 0) {
 		rc = test_seek_follower();
+	}
+
+	if (rc == 0) {
+		rc = test_seek_leader_change();
 	}
 
 	if (rc == 0) {
