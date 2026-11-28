@@ -231,84 +231,6 @@ static int test_damage(void)
 	return 0;
 }
 
-/* The layout of an older version: no topic config, and the members only from version 2. */
-static size_t build_old(const rr_meta_t *m, uint32_t version, uint8_t *buf)
-{
-	uint8_t *p = buf;
-
-	rr_put_le32(p, 0x4D4D5252u);
-	rr_put_le32(p + 4, version);
-	rr_put_le32(p + 8, m->group_id);
-	rr_put_le64(p + 12, m->term);
-	rr_put_le64(p + 20, m->voted_for);
-	rr_put_le64(p + 28, m->applied_index);
-	rr_put_le64(p + 36, m->last_commit_time);
-	rr_put_le32(p + 44, (uint32_t) m->topic_count);
-	p += 48;
-
-	for (size_t i = 0; i < m->topic_count; i++) {
-		const rr_meta_topic_t *t = &m->topics[i];
-
-		rr_put_le32(p, t->topic_id);
-		rr_put_le32(p + 4, t->partition_count);
-		rr_put_le64(p + 8, t->next_seq);
-		p += 16;
-
-		for (uint32_t j = 0; j < t->partition_count; j++) {
-			rr_put_le64(p, t->next_offsets[j]);
-			p += 8;
-		}
-	}
-
-	if (version >= 2u) {
-		rr_put_le32(p, (uint32_t) m->member_count);
-		p += 4;
-
-		for (size_t i = 0; i < m->member_count; i++) {
-			size_t host_len = strlen(m->members[i].host);
-
-			rr_put_le32(p, m->members[i].id);
-			p[4] = m->members[i].voting;
-			p[5] = (uint8_t) host_len;
-			rr_put_le16(p + 6, m->members[i].port);
-			memcpy(p + 8, m->members[i].host, host_len);
-			p += 8 + host_len;
-		}
-	}
-
-	rr_put_le32(p, rr_crc32c(buf, (size_t) (p - buf)));
-	return (size_t) (p - buf) + 4u;
-}
-
-/* An older file still loads. Its topics have no config and version 1 has no members. */
-static int test_old_versions(void)
-{
-	clean();
-	CHECK(rr_dir_create(DIR) == RR_OK);
-
-	rr_meta_t m;
-	rr_meta_t in;
-	uint8_t buf[1024];
-
-	rr_meta_init(&m, GROUP);
-	CHECK(fill(&m) == 0);
-
-	for (uint32_t version = 1; version <= 2; version++) {
-		size_t len = build_old(&m, version, buf);
-
-		CHECK(write_all(FILE_PATH, buf, len) == 0);
-		CHECK(rr_meta_load(DIR, GROUP, &in) == RR_OK);
-		CHECK(in.topic_count == 2 && in.member_count == (version == 1 ? 0u : 3u));
-		CHECK(rr_meta_find_topic(&in, 1)->name[0] == '\0');
-		CHECK(rr_meta_find_topic(&in, 1)->next_seq == 11);
-		rr_meta_free(&in);
-	}
-
-	rr_meta_free(&m);
-	clean();
-	return 0;
-}
-
 static int test_topic_def(void)
 {
 	rr_meta_t m;
@@ -514,7 +436,7 @@ static int test_local_cursors(void)
 	return 0;
 }
 
-/* Version 8 adds the lease table. A file with leases survives only whole, and version 7 loads. */
+/* A file with leases survives only whole. */
 static int test_leases(void)
 {
 	rr_meta_t m;
@@ -557,18 +479,6 @@ static int test_leases(void)
 		buf[i] ^= 0x10u;
 	}
 
-	/* A version 7 file has no lease table: take the empty count out and say version 7. */
-	CHECK(rr_meta_set_leases(&m, NULL, 0) == RR_OK);
-	CHECK(rr_meta_save(DIR, &m) == RR_OK);
-	CHECK(read_all(FILE_PATH, buf, sizeof(buf), &len) == 0);
-	len -= 4u + 16u * (size_t) m.topic_count;
-	rr_put_le32(buf + 4, 7);
-	rr_put_le32(buf + len - RR_META_CRC_BYTES_TEST, rr_crc32c(buf, len - RR_META_CRC_BYTES_TEST));
-	CHECK(write_all(FILE_PATH, buf, len) == 0);
-	CHECK(rr_meta_load(DIR, GROUP, &in) == RR_OK && in.lease_count == 0);
-	CHECK(same(&m, &in) == 0);
-	rr_meta_free(&in);
-
 	/* Rows out of order, a zero owner or too many rows are refused. */
 	CHECK(rr_meta_set_leases(&m, rows, 2) == RR_OK);
 	rows[1].topic_id = 1;
@@ -585,7 +495,7 @@ static int test_leases(void)
 	return 0;
 }
 
-/* Version 10 adds the first sequence and the retention of each topic. Version 9 loads. */
+/* The first sequence and the retention of each topic survive a save and a load. */
 static int test_retention(void)
 {
 	rr_meta_t m;
@@ -644,20 +554,6 @@ static int test_retention(void)
 	CHECK(write_all(FILE_PATH, buf, len) == 0);
 	CHECK(rr_meta_load(DIR, GROUP, &in) == RR_ERR_CORRUPT);
 
-	/* A version 9 file has no retention table. Its topics load with first sequence 1. */
-	m.topics[1].retention_ms = 0;
-	CHECK(rr_meta_set_topic_first_seq(&m, m.topics[1].topic_id, 1) == RR_OK);
-	CHECK(rr_meta_save(DIR, &m) == RR_OK);
-	CHECK(read_all(FILE_PATH, buf, sizeof(buf), &len) == 0);
-	len -= 16u * (size_t) m.topic_count;
-	rr_put_le32(buf + 4, 9);
-	rr_put_le32(buf + len - RR_META_CRC_BYTES_TEST, rr_crc32c(buf, len - RR_META_CRC_BYTES_TEST));
-	CHECK(write_all(FILE_PATH, buf, len) == 0);
-	CHECK(rr_meta_load(DIR, GROUP, &in) == RR_OK);
-	CHECK(in.topics[0].first_seq == 1 && in.topics[1].first_seq == 1);
-	CHECK(same(&m, &in) == 0);
-	rr_meta_free(&in);
-
 	rr_meta_free(&m);
 	clean();
 	return 0;
@@ -666,7 +562,7 @@ static int test_retention(void)
 int main(void)
 {
 	if (test_roundtrip() != 0 || test_invalid() != 0 || test_stale_tmp() != 0 ||
-	    test_damage() != 0 || test_old_versions() != 0 || test_topic_def() != 0 ||
+	    test_damage() != 0 || test_topic_def() != 0 ||
 	    test_member_limits() != 0 || test_prepared() != 0 || test_local_cursors() != 0 ||
 	    test_leases() != 0 || test_retention() != 0) {
 		clean();

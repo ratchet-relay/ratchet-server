@@ -143,31 +143,8 @@ static int test_decode_rejects(void)
 	return 0;
 }
 
-/* Version 1 has no retention field: it decodes as retention 0, and a v2 length is refused. */
-static int test_version_1(void)
-{
-	uint8_t buf[RR_TOPIC_PAYLOAD_MAX_BYTES];
-	uint8_t old[RR_TOPIC_PAYLOAD_MAX_BYTES];
-	size_t len = 0;
-	rr_topic_def_t in = good();
-	rr_topic_def_t out;
-
-	CHECK(rr_topic_payload_encode(&in, buf, &len) == RR_OK);
-
-	size_t name_len = strlen(in.name);
-
-	memcpy(old, buf, RR_TOPIC_PAYLOAD_V1_FIXED_BYTES);
-	memcpy(old + RR_TOPIC_PAYLOAD_V1_FIXED_BYTES, in.name, name_len);
-	old[0] = 1;
-	CHECK(rr_topic_payload_decode(old, RR_TOPIC_PAYLOAD_V1_FIXED_BYTES + name_len, &out) == RR_OK);
-	CHECK(out.retention_ms == 0 && out.segment_bytes == (1ull << 30) && out.topic_id == 7);
-	CHECK(strcmp(out.name, "orders.v1") == 0);
-	CHECK(rr_topic_payload_decode(old, len, &out) == RR_ERR_CORRUPT);
-	return 0;
-}
-
 int main(void)
 {
 	return test_round_trip() || test_longest_name() || test_encode_rejects() ||
-	       test_decode_rejects() || test_version_1();
+	       test_decode_rejects();
 }

@@ -7,7 +7,7 @@
 #include "storage/metafile.h"
 #include "storage_metafile_internal.h"
 
-/* Version 2: a count, then each member. *end is where the members stop. */
+/* A count, then each member. *end is where the members stop. */
 static rr_status_t decode_members(const uint8_t *buf, size_t body, size_t pos, rr_meta_t *out,
                                   size_t *end)
 {
@@ -52,7 +52,7 @@ static rr_status_t decode_members(const uint8_t *buf, size_t body, size_t pos, r
 	return RR_OK;
 }
 
-/* Version 4: the ACL table after the members. *end is where the table stops. */
+/* The ACL table after the members. *end is where the table stops. */
 static rr_status_t decode_acl(const uint8_t *buf, size_t body, size_t pos, rr_meta_t *out,
                               size_t *end)
 {
@@ -149,11 +149,11 @@ static rr_status_t decode_prepared_rows(const uint8_t *buf, size_t body, size_t 
 	return RR_OK;
 }
 
-/* Version 5: the prepared and decided tables after the ACL table. *end is where they stop. */
-static rr_status_t decode_prepared(const uint8_t *buf, size_t body, size_t pos, uint32_t version,
-                                   rr_meta_t *out, size_t *end)
+/* The prepared and decided tables after the ACL table. *end is where they stop. */
+static rr_status_t decode_prepared(const uint8_t *buf, size_t body, size_t pos, rr_meta_t *out,
+                                   size_t *end)
 {
-	size_t drow = version >= 9u ? RR_META_DECIDED_BYTES : RR_META_DECIDED_V5_BYTES;
+	size_t drow = RR_META_DECIDED_BYTES;
 	rr_meta_prepared_t *prep = NULL;
 	rr_meta_decided_t *dec = NULL;
 	uint32_t count;
@@ -203,10 +203,7 @@ static rr_status_t decode_prepared(const uint8_t *buf, size_t body, size_t pos, 
 		dec[i].decided_ts_us = rr_get_le64(buf + pos + 8);
 		dec[i].outcome = buf[pos + 16];
 
-		if (version >= 9u) {
-			memcpy(dec[i].owner, buf + pos + 17, RR_PRINCIPAL_HASH_BYTES);
-		}
-
+		memcpy(dec[i].owner, buf + pos + 17, RR_PRINCIPAL_HASH_BYTES);
 		pos += drow;
 	}
 
@@ -225,8 +222,8 @@ static rr_status_t decode_prepared(const uint8_t *buf, size_t body, size_t pos, 
 }
 
 /*
- * Version 6: the cursor table after the decided table. Version 7: the local cursors after it, in
- * the same layout (local). *end is where the rows stop.
+ * The cursor table after the decided table, then the local cursors after it in the same layout
+ * (local). *end is where the rows stop.
  */
 static rr_status_t decode_cursors(const uint8_t *buf, size_t body, size_t pos, rr_meta_t *out,
                                   bool local, size_t *end)
@@ -287,7 +284,7 @@ static rr_status_t decode_cursors(const uint8_t *buf, size_t body, size_t pos, r
 	return st == RR_ERR_INVALID ? RR_ERR_CORRUPT : st;
 }
 
-/* Version 8: the lease table after the local cursors. *end is where the rows stop. */
+/* The lease table after the local cursors. *end is where the rows stop. */
 static rr_status_t decode_leases(const uint8_t *buf, size_t body, size_t pos, rr_meta_t *out,
                                  size_t *end)
 {
@@ -346,7 +343,7 @@ static rr_status_t decode_leases(const uint8_t *buf, size_t body, size_t pos, rr
 	return st == RR_ERR_INVALID ? RR_ERR_CORRUPT : st;
 }
 
-/* Version 3: the config after the fixed topic fields. An empty name means no config, all zero. */
+/* The config after the fixed topic fields. An empty name means no config, all zero. */
 static rr_status_t decode_topic_def(const uint8_t *buf, size_t body, size_t *pos, uint32_t topic_id,
                                     uint32_t parts, rr_topic_def_t *def, bool *has)
 {
@@ -384,7 +381,7 @@ static rr_status_t decode_topic_def(const uint8_t *buf, size_t body, size_t *pos
 	return RR_OK;
 }
 
-/* Version 10: the first sequence and the retention of each topic. */
+/* The first sequence and the retention of each topic. */
 static rr_status_t decode_retention(const uint8_t *buf, size_t body, size_t pos, rr_meta_t *out,
                                     size_t *end)
 {
@@ -424,7 +421,7 @@ static rr_status_t decode(const uint8_t *buf, size_t size, uint32_t group_id, rr
 
 	uint32_t version = rr_get_le32(buf + 4);
 
-	if (rr_get_le32(buf) != RR_META_MAGIC || version < 1u || version > RR_META_VERSION ||
+	if (rr_get_le32(buf) != RR_META_MAGIC || version != RR_META_VERSION ||
 	    rr_get_le32(buf + 8) != group_id) {
 		return RR_ERR_CORRUPT;
 	}
@@ -454,12 +451,10 @@ static rr_status_t decode(const uint8_t *buf, size_t size, uint32_t group_id, rr
 		rr_topic_def_t def;
 		bool has_def = false;
 
-		if (version >= 3u) {
-			st = decode_topic_def(buf, body, &pos, topic_id, parts, &def, &has_def);
+		st = decode_topic_def(buf, body, &pos, topic_id, parts, &def, &has_def);
 
-			if (st != RR_OK) {
-				break;
-			}
+		if (st != RR_OK) {
+			break;
 		}
 
 		if (parts == 0 || next_seq == 0 || (uint64_t) (body - pos) / 8u < parts ||
@@ -489,31 +484,31 @@ static rr_status_t decode(const uint8_t *buf, size_t size, uint32_t group_id, rr
 		}
 	}
 
-	if (st == RR_OK && version >= 2u) {
+	if (st == RR_OK) {
 		st = decode_members(buf, body, pos, out, &pos);
 	}
 
-	if (st == RR_OK && version >= 4u) {
+	if (st == RR_OK) {
 		st = decode_acl(buf, body, pos, out, &pos);
 	}
 
-	if (st == RR_OK && version >= 5u) {
-		st = decode_prepared(buf, body, pos, version, out, &pos);
+	if (st == RR_OK) {
+		st = decode_prepared(buf, body, pos, out, &pos);
 	}
 
-	if (st == RR_OK && version >= 6u) {
+	if (st == RR_OK) {
 		st = decode_cursors(buf, body, pos, out, false, &pos);
 	}
 
-	if (st == RR_OK && version >= 7u) {
+	if (st == RR_OK) {
 		st = decode_cursors(buf, body, pos, out, true, &pos);
 	}
 
-	if (st == RR_OK && version >= 8u) {
+	if (st == RR_OK) {
 		st = decode_leases(buf, body, pos, out, &pos);
 	}
 
-	if (st == RR_OK && version >= 10u) {
+	if (st == RR_OK) {
 		st = decode_retention(buf, body, pos, out, &pos);
 	}
 
