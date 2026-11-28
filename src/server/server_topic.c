@@ -8,6 +8,7 @@
 #include "platform/dir.h"
 #include "server/server.h"
 #include "server_state_internal.h"
+#include "storage/segment_files.h"
 
 #define TOPIC_PATH_MAX (RR_PATH_MAX + RR_TOPIC_NAME_MAX + 48)
 
@@ -30,36 +31,60 @@ static rr_status_t keep_segment(struct rr_server *srv, rr_segment_t *seg)
 	return RR_OK;
 }
 
-rr_status_t rr_server_segment_path(const struct rr_server *srv, const char *topic, uint32_t part,
-                                   char *out, size_t cap)
+rr_status_t rr_server_topic_dir(const struct rr_server *srv, const char *topic, char *out,
+                                size_t cap)
 {
-	int n = snprintf(out, cap, "%s/%s/p%05u-%020llu.rrs", srv->cfg.global.data_dir, topic,
-	                 (unsigned) part, 0ull);
+	int n = snprintf(out, cap, "%s/%s", srv->cfg.global.data_dir, topic);
 
 	return n < 0 || (size_t) n >= cap ? RR_ERR_INVALID : RR_OK;
 }
 
-static rr_status_t open_partition(struct rr_server *srv, const rr_topic_def_t *def, uint32_t part,
-                                  const uint8_t *kek, rr_segment_t **out, bool *created)
+static rr_status_t make_segment(const char *path, uint32_t part, uint64_t base, const uint8_t *kek,
+                                rr_segment_t **out)
+{
+	rr_segment_config_t cfg = {0};
+
+	cfg.path = path;
+	cfg.group_id = RR_SERVER_GROUP_ID;
+	cfg.segment_id = part;
+	cfg.base_offset = base;
+	cfg.partition_map_version = 1;
+	cfg.kek = kek;
+	return rr_segment_create(&cfg, out);
+}
+
+/* Open the newest segment of the partition, or make the first one. */
+static rr_status_t open_partition(struct rr_server *srv, const rr_topic_def_t *def, const char *dir,
+                                  uint32_t part, const uint8_t *kek, rr_segment_t **out,
+                                  bool *created)
 {
 	char path[TOPIC_PATH_MAX];
+	uint64_t *bases = NULL;
+	size_t count = 0;
+	rr_status_t st = rr_segment_list(dir, part, &bases, &count);
+	uint64_t base = st == RR_OK && count > 0 ? bases[count - 1] : 0;
 
-	if (rr_server_segment_path(srv, def->name, part, path, sizeof(path)) != RR_OK) {
-		return RR_ERR_INVALID;
+	rr_free(bases);
+
+	if (st == RR_OK) {
+		st = rr_segment_file_path(dir, part, base, path, sizeof(path));
+	}
+
+	if (st == RR_OK && count > 0) {
+		bool dropped = false;
+
+		st = rr_segment_drop_torn(path, &dropped);
+		*created = *created || dropped;
 	}
 
 	rr_segment_t *seg = NULL;
-	rr_status_t st = rr_segment_open(path, 0, kek, &seg);
+
+	if (st == RR_OK) {
+		st = rr_segment_open(path, 0, kek, &seg);
+	}
 
 	if (st == RR_ERR_NOT_FOUND) {
-		rr_segment_config_t cfg = {0};
-
-		cfg.path = path;
-		cfg.group_id = RR_SERVER_GROUP_ID;
-		cfg.segment_id = part;
-		cfg.partition_map_version = 1;
-		cfg.kek = kek;
-		st = rr_segment_create(&cfg, &seg);
+		st = make_segment(path, part, base, kek, &seg);
 		*created = *created || st == RR_OK;
 	}
 
@@ -78,9 +103,8 @@ rr_status_t rr_server_open_topic(void *ctx, const rr_topic_def_t *def, rr_segmen
 {
 	struct rr_server *srv = ctx;
 	char dir[TOPIC_PATH_MAX];
-	int n = snprintf(dir, sizeof(dir), "%s/%s", srv->cfg.global.data_dir, def->name);
 
-	if (n < 0 || (size_t) n >= sizeof(dir)) {
+	if (rr_server_topic_dir(srv, def->name, dir, sizeof(dir)) != RR_OK) {
 		return RR_ERR_INVALID;
 	}
 
@@ -102,7 +126,7 @@ rr_status_t rr_server_open_topic(void *ctx, const rr_topic_def_t *def, rr_segmen
 	bool created = false;
 
 	for (uint32_t p = 0; p < def->partition_count && st == RR_OK; p++) {
-		st = open_partition(srv, def, p, kek, &segments[p], &created);
+		st = open_partition(srv, def, dir, p, kek, &segments[p], &created);
 	}
 
 	/* A new file must survive a crash, because the checkpoint can already name the topic. */
@@ -115,6 +139,54 @@ rr_status_t rr_server_open_topic(void *ctx, const rr_topic_def_t *def, rr_segmen
 	}
 
 	return st;
+}
+
+rr_status_t rr_server_roll_segment(void *ctx, const rr_topic_def_t *def, uint32_t part,
+                                   rr_segment_t *old, rr_segment_t **fresh)
+{
+	struct rr_server *srv = ctx;
+	char dir[TOPIC_PATH_MAX];
+	char path[TOPIC_PATH_MAX];
+	uint64_t base = rr_segment_next_offset(old);
+	rr_segment_t *seg = NULL;
+	rr_status_t st = rr_server_topic_dir(srv, def->name, dir, sizeof(dir));
+
+	if (st == RR_OK) {
+		st = rr_segment_file_path(dir, part, base, path, sizeof(path));
+	}
+
+	/* The reader goes on to the new file once it exists, so the old one must be complete first. */
+	if (st == RR_OK) {
+		st = rr_segment_sync(old);
+	}
+
+	if (st == RR_OK) {
+		st = make_segment(path, part, base, def->encrypted ? srv->kek : NULL, &seg);
+	}
+
+	if (st == RR_OK) {
+		st = rr_dir_sync(dir);
+	}
+
+	if (st != RR_OK) {
+		RR_LOG_ERROR("cannot start a new topic segment, status %d (topic_id = %u, partition = %u, "
+		             "data_dir = %s)",
+		             (int) st, (unsigned) def->topic_id, (unsigned) part, srv->cfg.global.data_dir);
+		rr_segment_close(seg);
+		return st;
+	}
+
+	for (size_t i = 0; i < srv->seg_count; i++) {
+		if (srv->segs[i] == old) {
+			srv->segs[i] = seg;
+			rr_segment_close(old);
+			*fresh = seg;
+			return RR_OK;
+		}
+	}
+
+	*fresh = seg;
+	return keep_segment(srv, seg);
 }
 
 void rr_server_close_segments(struct rr_server *srv)

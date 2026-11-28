@@ -43,6 +43,11 @@ void rr_segment_close(rr_segment_t *seg)
 	rr_free(seg);
 }
 
+rr_offset_t rr_segment_base_offset(const rr_segment_t *seg)
+{
+	return seg->hdr.base_offset;
+}
+
 rr_offset_t rr_segment_next_offset(const rr_segment_t *seg)
 {
 	return seg->next_offset;

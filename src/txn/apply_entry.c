@@ -90,11 +90,32 @@ static rr_status_t fill_view(const uint8_t *payload, size_t len, uint64_t commit
 	return RR_OK;
 }
 
+/* Start a new segment when this one has reached segment_bytes. Only a topic with a config rolls. */
+static rr_status_t roll_if_full(rr_apply_t *a, const apply_topic_t *t, uint32_t part_no,
+                                apply_part_t *part)
+{
+	if (a->topic_ops.roll == NULL || !t->has_def ||
+	    rr_segment_size_bytes(part->seg) < t->def.segment_bytes ||
+	    rr_segment_next_offset(part->seg) == rr_segment_base_offset(part->seg)) {
+		return RR_OK;
+	}
+
+	rr_segment_t *fresh = NULL;
+	rr_status_t st = a->topic_ops.roll(a->topic_ops.ctx, &t->def, part_no, part->seg, &fresh);
+
+	if (st == RR_OK) {
+		part->seg = fresh;
+	}
+
+	return st;
+}
+
 /* Write the messages of one partition. Skip the ones the segment already holds. */
 static rr_status_t write_run(rr_apply_t *a, const uint8_t *payload, size_t payload_len,
                              uint64_t commit_ts_us, size_t first, size_t end)
 {
-	apply_part_t *part = &a->topics[a->slots[first].topic_idx].parts[a->slots[first].part];
+	const apply_topic_t *topic = &a->topics[a->slots[first].topic_idx];
+	apply_part_t *part = &topic->parts[a->slots[first].part];
 	size_t len = end - first;
 
 	for (size_t i = 0; i < len; i++) {
@@ -117,7 +138,11 @@ static rr_status_t write_run(rr_apply_t *a, const uint8_t *payload, size_t paylo
 
 	if (skip < len) {
 		rr_offset_t last;
-		rr_status_t st = rr_segment_append_batch(part->seg, a->views + skip, len - skip, &last);
+		rr_status_t st = roll_if_full(a, topic, a->slots[first].part, part);
+
+		if (st == RR_OK) {
+			st = rr_segment_append_batch(part->seg, a->views + skip, len - skip, &last);
+		}
 
 		if (st != RR_OK) {
 			return st;

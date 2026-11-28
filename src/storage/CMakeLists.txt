@@ -10,6 +10,7 @@ add_library(rr_storage STATIC
 	segment_check.c
 	segment_close.c
 	segment_create.c
+	segment_files.c
 	segment_open.c
 	segment_reader.c
 	segment_sync.c

@@ -1,0 +1,182 @@
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "core/mem.h"
+#include "format/file_header.h"
+#include "platform/dir.h"
+#include "platform/file.h"
+#include "storage/segment_files.h"
+
+#define PART_DIGITS 5u
+#define OFFSET_DIGITS 20u
+
+typedef struct list_ctx {
+	uint32_t part;
+	uint64_t *bases;
+	size_t count;
+	size_t cap;
+} list_ctx_t;
+
+rr_status_t rr_segment_file_name(uint32_t part, uint64_t base_offset, char *out, size_t cap)
+{
+	int n =
+	    snprintf(out, cap, "p%05u-%020llu.rrs", (unsigned) part, (unsigned long long) base_offset);
+
+	return n > 0 && (size_t) n < cap ? RR_OK : RR_ERR_INVALID;
+}
+
+rr_status_t rr_segment_file_path(const char *dir, uint32_t part, uint64_t base_offset, char *out,
+                                 size_t cap)
+{
+	int n = snprintf(out, cap, "%s/p%05u-%020llu.rrs", dir, (unsigned) part,
+	                 (unsigned long long) base_offset);
+
+	return n > 0 && (size_t) n < cap ? RR_OK : RR_ERR_INVALID;
+}
+
+static bool digits(const char *s, size_t n, uint64_t *value)
+{
+	uint64_t v = 0;
+
+	for (size_t i = 0; i < n; i++) {
+		if (s[i] < '0' || s[i] > '9') {
+			return false;
+		}
+
+		uint64_t d = (uint64_t) (s[i] - '0');
+
+		if (v > (UINT64_MAX - d) / 10u) {
+			return false;
+		}
+
+		v = v * 10u + d;
+	}
+
+	*value = v;
+	return true;
+}
+
+/* Strict: the name must be exactly what rr_segment_file_name makes. */
+static bool parse_name(const char *name, uint32_t *part, uint64_t *base)
+{
+	const size_t len = 1u + PART_DIGITS + 1u + OFFSET_DIGITS + 4u;
+	uint64_t p = 0;
+
+	if (strlen(name) != len || name[0] != 'p' || name[1 + PART_DIGITS] != '-' ||
+	    strcmp(name + len - 4u, ".rrs") != 0) {
+		return false;
+	}
+
+	if (!digits(name + 1, PART_DIGITS, &p) ||
+	    !digits(name + 2u + PART_DIGITS, OFFSET_DIGITS, base)) {
+		return false;
+	}
+
+	*part = (uint32_t) p;
+	return true;
+}
+
+static rr_status_t visit(const char *name, void *ctx)
+{
+	list_ctx_t *c = ctx;
+	uint32_t part = 0;
+	uint64_t base = 0;
+
+	if (!parse_name(name, &part, &base) || part != c->part) {
+		return RR_OK;
+	}
+
+	if (c->count == c->cap) {
+		size_t cap = c->cap == 0 ? 8 : c->cap * 2;
+		uint64_t *grown = rr_realloc(RR_MEM_SEGMENT, c->bases, cap * sizeof(*grown));
+
+		if (grown == NULL) {
+			return RR_ERR_NOMEM;
+		}
+
+		c->bases = grown;
+		c->cap = cap;
+	}
+
+	c->bases[c->count++] = base;
+	return RR_OK;
+}
+
+static int base_cmp(const void *pa, const void *pb)
+{
+	uint64_t a = *(const uint64_t *) pa;
+	uint64_t b = *(const uint64_t *) pb;
+
+	return a < b ? -1 : (a > b ? 1 : 0);
+}
+
+rr_status_t rr_segment_list(const char *dir, uint32_t part, uint64_t **bases, size_t *count)
+{
+	if (dir == NULL || bases == NULL || count == NULL) {
+		return RR_ERR_INVALID;
+	}
+
+	list_ctx_t c = {.part = part};
+	rr_status_t st = rr_dir_list(dir, visit, &c);
+
+	if (st != RR_OK) {
+		rr_free(c.bases);
+		return st;
+	}
+
+	if (c.count > 1) {
+		qsort(c.bases, c.count, sizeof(*c.bases), base_cmp);
+	}
+
+	*bases = c.bases;
+	*count = c.count;
+	return RR_OK;
+}
+
+static bool all_zero(const uint8_t *p, size_t len)
+{
+	for (size_t i = 0; i < len; i++) {
+		if (p[i] != 0) {
+			return false;
+		}
+	}
+
+	return true;
+}
+
+rr_status_t rr_segment_drop_torn(const char *path, bool *dropped)
+{
+	if (path == NULL || dropped == NULL) {
+		return RR_ERR_INVALID;
+	}
+
+	rr_file_t f;
+	uint8_t raw[RR_FILE_HEADER_BYTES];
+	uint64_t size = 0;
+	size_t n = 0;
+
+	*dropped = false;
+	f.fd = -1;
+
+	rr_status_t st = rr_file_open(path, RR_FILE_READ, &f);
+
+	if (st == RR_OK) {
+		st = rr_file_size(&f, &size);
+	}
+
+	if (st == RR_OK && size <= sizeof(raw)) {
+		st = rr_file_pread(&f, raw, sizeof(raw), 0, &n);
+	}
+
+	rr_file_close(&f);
+
+	if (st != RR_OK || size > sizeof(raw) || (n == sizeof(raw) && !all_zero(raw, n))) {
+		return st;
+	}
+
+	st = rr_file_unlink(path);
+	*dropped = st == RR_OK;
+	return st;
+}

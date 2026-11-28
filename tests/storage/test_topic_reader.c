@@ -1,9 +1,13 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "core/mem.h"
 #include "crypto/crypto.h"
+#include "format/file_header.h"
+#include "platform/dir.h"
 #include "platform/file.h"
 #include "storage/segment.h"
+#include "storage/segment_files.h"
 #include "storage/topic_reader.h"
 
 #define CHECK(c)                                                                                   \
@@ -16,30 +20,70 @@
 
 #define PARTS 3u
 
-static const char *const paths[PARTS] = {"test_topic_reader_p0.tmp", "test_topic_reader_p1.tmp",
-                                         "test_topic_reader_p2.tmp"};
+#define DIR "test_topic_reader_dir"
+
 static uint8_t kek[RR_KEY_BYTES];
 
 static void cleanup(void)
 {
 	for (uint32_t p = 0; p < PARTS; p++) {
-		rr_file_unlink(paths[p]);
+		uint64_t *bases = NULL;
+		size_t n = 0;
+
+		if (rr_segment_list(DIR, p, &bases, &n) != RR_OK) {
+			continue;
+		}
+
+		for (size_t i = 0; i < n; i++) {
+			char path[256];
+
+			if (rr_segment_file_path(DIR, p, bases[i], path, sizeof(path)) == RR_OK) {
+				rr_file_unlink(path);
+			}
+		}
+
+		rr_free(bases);
 	}
+
+	rr_dir_remove(DIR);
+}
+
+static int make_segment(uint32_t p, uint64_t base, const uint8_t *k, rr_segment_t **out)
+{
+	char path[256];
+	rr_segment_config_t cfg = {0};
+
+	CHECK(rr_segment_file_path(DIR, p, base, path, sizeof(path)) == RR_OK);
+	cfg.path = path;
+	cfg.group_id = 1;
+	cfg.segment_id = p;
+	cfg.base_offset = base;
+	cfg.partition_map_version = 1;
+	cfg.kek = k;
+	CHECK(rr_segment_create(&cfg, out) == RR_OK);
+	return 0;
 }
 
 static int create_all(const uint8_t *k, rr_segment_t **segs)
 {
-	for (uint32_t p = 0; p < PARTS; p++) {
-		rr_segment_config_t cfg = {0};
+	CHECK(rr_dir_create_all(DIR) == RR_OK);
 
-		cfg.path = paths[p];
-		cfg.group_id = 1;
-		cfg.segment_id = p;
-		cfg.partition_map_version = 1;
-		cfg.kek = k;
-		CHECK(rr_segment_create(&cfg, &segs[p]) == RR_OK);
+	for (uint32_t p = 0; p < PARTS; p++) {
+		CHECK(make_segment(p, 0, k, &segs[p]) == 0);
 	}
 
+	return 0;
+}
+
+/* Close the full segment of a partition and go on in a new file that starts where it ended. */
+static int roll(rr_segment_t **segs, uint32_t p, const uint8_t *k)
+{
+	rr_segment_t *fresh = NULL;
+
+	CHECK(rr_segment_sync(segs[p]) == RR_OK);
+	CHECK(make_segment(p, rr_segment_next_offset(segs[p]), k, &fresh) == 0);
+	rr_segment_close(segs[p]);
+	segs[p] = fresh;
 	return 0;
 }
 
@@ -112,16 +156,16 @@ static int test_merge_and_start(const uint8_t *k)
 	CHECK(create_all(k, segs) == 0);
 	CHECK(append_range(segs, 1, 40) == 0);
 
-	CHECK(rr_topic_reader_open(paths, PARTS, k, 1, &r) == RR_OK);
+	CHECK(rr_topic_reader_open(DIR, PARTS, k, 1, &r) == RR_OK);
 	CHECK(expect_range(r, 41, 1, 40) == 0);
 	CHECK(expect_none(r, 41) == 0);
 	rr_topic_reader_close(r);
 
-	CHECK(rr_topic_reader_open(paths, PARTS, k, 17, &r) == RR_OK);
+	CHECK(rr_topic_reader_open(DIR, PARTS, k, 17, &r) == RR_OK);
 	CHECK(expect_range(r, 41, 17, 40) == 0);
 	rr_topic_reader_close(r);
 
-	CHECK(rr_topic_reader_open(paths, PARTS, k, 41, &r) == RR_OK);
+	CHECK(rr_topic_reader_open(DIR, PARTS, k, 41, &r) == RR_OK);
 	CHECK(expect_none(r, 100) == 0);
 	rr_topic_reader_close(r);
 
@@ -141,7 +185,7 @@ static int test_limit_and_growth(const uint8_t *k)
 	cleanup();
 	CHECK(create_all(k, segs) == 0);
 	CHECK(append_range(segs, 1, 12) == 0);
-	CHECK(rr_topic_reader_open(paths, PARTS, k, 1, &r) == RR_OK);
+	CHECK(rr_topic_reader_open(DIR, PARTS, k, 1, &r) == RR_OK);
 
 	CHECK(expect_range(r, 10, 1, 9) == 0);
 	CHECK(expect_none(r, 10) == 0);
@@ -172,7 +216,11 @@ static int test_partial_tail(const uint8_t *k)
 	CHECK(create_all(k, segs) == 0);
 	CHECK(append_range(segs, 1, 9) == 0);
 
-	FILE *f = fopen(paths[1], "ab");
+	char path[256];
+
+	CHECK(rr_segment_file_path(DIR, 1, 0, path, sizeof(path)) == RR_OK);
+
+	FILE *f = fopen(path, "ab");
 
 	CHECK(f != NULL);
 
@@ -181,7 +229,7 @@ static int test_partial_tail(const uint8_t *k)
 	CHECK(fwrite(junk, 1, sizeof(junk), f) == sizeof(junk));
 	CHECK(fclose(f) == 0);
 
-	CHECK(rr_topic_reader_open(paths, PARTS, k, 1, &r) == RR_OK);
+	CHECK(rr_topic_reader_open(DIR, PARTS, k, 1, &r) == RR_OK);
 	CHECK(expect_range(r, 10, 1, 9) == 0);
 	CHECK(expect_none(r, 10) == 0);
 	rr_topic_reader_close(r);
@@ -204,7 +252,7 @@ static int test_peek(void)
 	cleanup();
 	CHECK(create_all(NULL, segs) == 0);
 	CHECK(append_range(segs, 1, 6) == 0);
-	CHECK(rr_topic_reader_open(paths, PARTS, NULL, 1, &r) == RR_OK);
+	CHECK(rr_topic_reader_open(DIR, PARTS, NULL, 1, &r) == RR_OK);
 
 	CHECK(rr_topic_reader_peek(r, 7, &m, &got) == RR_OK && got && m.topic_seq == 1);
 	CHECK(rr_topic_reader_peek(r, 7, &m, &got) == RR_OK && got && m.topic_seq == 1);
@@ -226,11 +274,161 @@ static int test_peek(void)
 static int test_errors(void)
 {
 	rr_topic_reader_t *r = NULL;
-	const char *missing[1] = {"test_topic_reader_none.tmp"};
+	rr_segment_t *segs[PARTS];
 
-	CHECK(rr_topic_reader_open(missing, 1, NULL, 1, &r) == RR_ERR_NOT_FOUND);
+	cleanup();
+	CHECK(rr_topic_reader_open("test_topic_reader_none", 1, NULL, 1, &r) == RR_ERR_NOT_FOUND);
 	CHECK(rr_topic_reader_open(NULL, 1, NULL, 1, &r) == RR_ERR_INVALID);
-	CHECK(rr_topic_reader_open(missing, 0, NULL, 1, &r) == RR_ERR_INVALID);
+	CHECK(rr_topic_reader_open(DIR, 0, NULL, 1, &r) == RR_ERR_INVALID);
+
+	CHECK(create_all(NULL, segs) == 0);
+	CHECK(rr_topic_reader_open(DIR, PARTS + 1u, NULL, 1, &r) == RR_ERR_NOT_FOUND);
+
+	for (uint32_t p = 0; p < PARTS; p++) {
+		rr_segment_close(segs[p]);
+	}
+
+	cleanup();
+	return 0;
+}
+
+/* Sequences 1 to 12, then a roll of every partition, then 13 to 24, then a roll of one, 25 to 30.
+ */
+static int test_rolled_files(const uint8_t *k)
+{
+	rr_segment_t *segs[PARTS];
+	rr_topic_reader_t *early;
+	rr_topic_reader_t *r;
+
+	cleanup();
+	CHECK(create_all(k, segs) == 0);
+	CHECK(append_range(segs, 1, 12) == 0);
+	CHECK(rr_topic_reader_open(DIR, PARTS, k, 1, &early) == RR_OK);
+	CHECK(expect_range(early, 13, 1, 12) == 0);
+	CHECK(expect_none(early, 13) == 0);
+
+	for (uint32_t p = 0; p < PARTS; p++) {
+		CHECK(roll(segs, p, k) == 0);
+	}
+
+	CHECK(expect_none(early, 13) == 0);
+	CHECK(append_range(segs, 13, 24) == 0);
+	CHECK(expect_range(early, 25, 13, 24) == 0);
+	CHECK(roll(segs, 1, k) == 0);
+	CHECK(append_range(segs, 25, 30) == 0);
+	CHECK(expect_range(early, 31, 25, 30) == 0);
+	CHECK(expect_none(early, 31) == 0);
+	rr_topic_reader_close(early);
+
+	CHECK(rr_topic_reader_open(DIR, PARTS, k, 1, &r) == RR_OK);
+	CHECK(expect_range(r, 31, 1, 30) == 0);
+	rr_topic_reader_close(r);
+
+	CHECK(rr_topic_reader_open(DIR, PARTS, k, 20, &r) == RR_OK);
+	CHECK(expect_range(r, 31, 20, 30) == 0);
+	rr_topic_reader_close(r);
+
+	for (uint32_t p = 0; p < PARTS; p++) {
+		rr_segment_close(segs[p]);
+	}
+
+	cleanup();
+	return 0;
+}
+
+/* A file the writer has made but not yet given a header is not there yet: no error, no skip. */
+static int test_new_file_without_header(void)
+{
+	rr_segment_t *segs[PARTS];
+	rr_topic_reader_t *r;
+	char path[256];
+
+	cleanup();
+	CHECK(create_all(NULL, segs) == 0);
+	CHECK(append_range(segs, 1, 3) == 0);
+	CHECK(rr_segment_sync(segs[1]) == RR_OK);
+	CHECK(rr_topic_reader_open(DIR, PARTS, NULL, 1, &r) == RR_OK);
+	CHECK(expect_range(r, 4, 1, 3) == 0);
+
+	CHECK(rr_segment_file_path(DIR, 1, rr_segment_next_offset(segs[1]), path, sizeof(path)) ==
+	      RR_OK);
+
+	FILE *f = fopen(path, "wb");
+
+	CHECK(f != NULL);
+	CHECK(fclose(f) == 0);
+	CHECK(expect_none(r, 4) == 0);
+	rr_topic_reader_close(r);
+
+	for (uint32_t p = 0; p < PARTS; p++) {
+		rr_segment_close(segs[p]);
+	}
+
+	cleanup();
+	return 0;
+}
+
+static int test_file_list_and_torn(void)
+{
+	uint64_t *bases = NULL;
+	size_t n = 0;
+	char path[256];
+	bool dropped = true;
+	FILE *f;
+
+	cleanup();
+	CHECK(rr_dir_create_all(DIR) == RR_OK);
+
+	const uint64_t made[] = {500, 0, 70};
+
+	for (size_t i = 0; i < 3; i++) {
+		CHECK(rr_segment_file_path(DIR, 2, made[i], path, sizeof(path)) == RR_OK);
+		f = fopen(path, "wb");
+		CHECK(f != NULL && fclose(f) == 0);
+	}
+
+	CHECK(rr_segment_file_path(DIR, 1, 9, path, sizeof(path)) == RR_OK);
+	f = fopen(path, "wb");
+	CHECK(f != NULL && fclose(f) == 0);
+	f = fopen(DIR "/p00002-7.rrs", "wb");
+	CHECK(f != NULL && fclose(f) == 0);
+	f = fopen(DIR "/notes.txt", "wb");
+	CHECK(f != NULL && fclose(f) == 0);
+
+	CHECK(rr_segment_list(DIR, 2, &bases, &n) == RR_OK);
+	CHECK(n == 3 && bases[0] == 0 && bases[1] == 70 && bases[2] == 500);
+	rr_free(bases);
+	CHECK(rr_segment_list(DIR, 5, &bases, &n) == RR_OK && n == 0 && bases == NULL);
+
+	/* An empty file and a short file are torn. */
+	CHECK(rr_segment_file_path(DIR, 2, 500, path, sizeof(path)) == RR_OK);
+	CHECK(rr_segment_drop_torn(path, &dropped) == RR_OK && dropped);
+	CHECK(rr_segment_list(DIR, 2, &bases, &n) == RR_OK && n == 2);
+	rr_free(bases);
+	CHECK(rr_segment_file_path(DIR, 2, 70, path, sizeof(path)) == RR_OK);
+	f = fopen(path, "wb");
+	CHECK(f != NULL && fwrite("abc", 1, 3, f) == 3 && fclose(f) == 0);
+	CHECK(rr_segment_drop_torn(path, &dropped) == RR_OK && dropped);
+
+	/* A header of zeros is torn, a header with content is not. */
+	CHECK(rr_segment_file_path(DIR, 2, 0, path, sizeof(path)) == RR_OK);
+	f = fopen(path, "wb");
+
+	uint8_t zeros[RR_FILE_HEADER_BYTES] = {0};
+
+	CHECK(f != NULL && fwrite(zeros, 1, sizeof(zeros), f) == sizeof(zeros) && fclose(f) == 0);
+	CHECK(rr_segment_drop_torn(path, &dropped) == RR_OK && dropped);
+
+	rr_segment_t *seg;
+
+	CHECK(make_segment(2, 0, NULL, &seg) == 0);
+	rr_segment_close(seg);
+	CHECK(rr_segment_drop_torn(path, &dropped) == RR_OK && !dropped);
+	CHECK(rr_segment_drop_torn(DIR "/p00002-99.rrs", &dropped) == RR_ERR_NOT_FOUND && !dropped);
+
+	rr_file_unlink(DIR "/p00002-7.rrs");
+	rr_file_unlink(DIR "/notes.txt");
+	cleanup();
 	return 0;
 }
 
@@ -246,5 +444,9 @@ int main(void)
 	CHECK(test_partial_tail(kek) == 0);
 	CHECK(test_peek() == 0);
 	CHECK(test_errors() == 0);
+	CHECK(test_rolled_files(NULL) == 0);
+	CHECK(test_rolled_files(kek) == 0);
+	CHECK(test_new_file_without_header() == 0);
+	CHECK(test_file_list_and_torn() == 0);
 	return 0;
 }
