@@ -26,6 +26,16 @@ static rr_lease_row_t row(uint32_t topic, const char *name, uint32_t expected, u
 	return r;
 }
 
+/* An ASSIGN row with the fence flag: it names the generation that it bumps. */
+static rr_lease_row_t frow(uint32_t topic, const char *name, uint32_t expected, uint32_t node,
+                           uint64_t session)
+{
+	rr_lease_row_t r = row(topic, name, expected, node, session);
+
+	r.fence = 1;
+	return r;
+}
+
 static size_t build(uint8_t op, const rr_lease_row_t *rows, uint32_t count, uint8_t *buf,
                     size_t cap)
 {
@@ -50,7 +60,7 @@ static size_t build(uint8_t op, const rr_lease_row_t *rows, uint32_t count, uint
 static int test_round_trip(void)
 {
 	uint8_t buf[1024];
-	rr_lease_row_t rows[2] = {row(1, "billing", 3, 2, 77), row(2, "audit.v2", 0, 2147483647, 9)};
+	rr_lease_row_t rows[2] = {frow(1, "billing", 3, 2, 77), row(2, "audit.v2", 0, 2147483647, 9)};
 	size_t len = build(RR_LEASE_OP_ASSIGN, rows, 2, buf, sizeof(buf));
 
 	CHECK(len == RR_LEASE_HEAD_BYTES + 2u * RR_LEASE_ROW_FIXED_BYTES + 7u + 8u);
@@ -62,10 +72,10 @@ static int test_round_trip(void)
 	CHECK(r.op == RR_LEASE_OP_ASSIGN && r.count == 2);
 	CHECK(rr_lease_reader_next(&r, &out) == RR_OK);
 	CHECK(out.topic_id == 1 && out.expected_generation == 3 && out.owner_node == 2);
-	CHECK(out.owner_session == 77 && strcmp(out.name, "billing") == 0);
+	CHECK(out.owner_session == 77 && strcmp(out.name, "billing") == 0 && out.fence == 1);
 	CHECK(rr_lease_reader_finish(&r) == RR_ERR_CORRUPT);
 	CHECK(rr_lease_reader_next(&r, &out) == RR_OK);
-	CHECK(out.owner_node == 2147483647 && strcmp(out.name, "audit.v2") == 0);
+	CHECK(out.owner_node == 2147483647 && strcmp(out.name, "audit.v2") == 0 && out.fence == 0);
 	CHECK(rr_lease_reader_finish(&r) == RR_OK);
 	CHECK(rr_lease_reader_next(&r, &out) == RR_ERR_CORRUPT);
 
@@ -108,8 +118,17 @@ static int test_encode_rejects(void)
 	r = row(1, "__internal", 0, 1, 1);
 	CHECK(rr_lease_row_encode(RR_LEASE_OP_ASSIGN, &r, buf, sizeof(buf), &n) == RR_ERR_INVALID);
 
-	/* The generation rules: an ASSIGN needs room to bump, a RELEASE has no expected generation. */
-	r = row(1, "ok", UINT32_MAX, 1, 1);
+	/* The generation rules: a fence needs room to bump and a generation to name, no fence needs 0. */
+	r = frow(1, "ok", UINT32_MAX, 1, 1);
+	CHECK(rr_lease_row_encode(RR_LEASE_OP_ASSIGN, &r, buf, sizeof(buf), &n) == RR_ERR_INVALID);
+	r = frow(1, "ok", 0, 1, 1);
+	CHECK(rr_lease_row_encode(RR_LEASE_OP_ASSIGN, &r, buf, sizeof(buf), &n) == RR_OK);
+	r = row(1, "ok", 3, 1, 1);
+	CHECK(rr_lease_row_encode(RR_LEASE_OP_ASSIGN, &r, buf, sizeof(buf), &n) == RR_ERR_INVALID);
+	r = frow(1, "ok", 0, 1, 1);
+	CHECK(rr_lease_row_encode(RR_LEASE_OP_RELEASE, &r, buf, sizeof(buf), &n) == RR_ERR_INVALID);
+	r = row(1, "ok", 0, 1, 1);
+	r.fence = 2;
 	CHECK(rr_lease_row_encode(RR_LEASE_OP_ASSIGN, &r, buf, sizeof(buf), &n) == RR_ERR_INVALID);
 	r = row(1, "ok", 5, 1, 1);
 	CHECK(rr_lease_row_encode(RR_LEASE_OP_RELEASE, &r, buf, sizeof(buf), &n) == RR_ERR_INVALID);
@@ -123,7 +142,7 @@ static int test_malformed(void)
 {
 	uint8_t buf[1024];
 	uint8_t bad[1024];
-	rr_lease_row_t rows[2] = {row(1, "billing", 3, 2, 77), row(2, "audit", 0, 4, 9)};
+	rr_lease_row_t rows[2] = {frow(1, "billing", 3, 2, 77), row(2, "audit", 0, 4, 9)};
 	size_t len = build(RR_LEASE_OP_ASSIGN, rows, 2, buf, sizeof(buf));
 	rr_lease_reader_t r;
 	rr_lease_row_t out;
@@ -171,7 +190,7 @@ static int test_malformed(void)
 
 		switch (field) {
 		case 0:
-			bad[first + 13] = 1;
+			bad[first + 13] = 2;
 			break;
 		case 1:
 			bad[first + 14] = 1;

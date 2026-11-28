@@ -7,6 +7,11 @@ const rr_lease_table_t *rr_apply_leases(const rr_apply_t *a)
 	return a->leases;
 }
 
+uint64_t rr_apply_lease_epoch(const rr_apply_t *a)
+{
+	return a->lease_epoch;
+}
+
 rr_status_t rr_apply_lease_load(rr_apply_t *a, const rr_lease_t *rows, size_t count)
 {
 	return rr_lease_table_load(a->leases, rows, count);
@@ -14,11 +19,21 @@ rr_status_t rr_apply_lease_load(rr_apply_t *a, const rr_lease_t *rows, size_t co
 
 static rr_status_t assign_row(rr_apply_t *a, const rr_lease_row_t *row)
 {
-	rr_status_t st =
-	    rr_cursor_table_bump(a->cursors, row->topic_id, row->name, row->expected_generation);
+	const rr_lease_t *old = rr_lease_table_find(a->leases, row->topic_id, row->name);
 
-	if (st != RR_OK) {
-		return st;
+	/* The owner that is named is the owner already: nothing to move, nothing to fence. */
+	if (old != NULL && old->owner_node == row->owner_node &&
+	    old->owner_session == row->owner_session) {
+		return RR_OK;
+	}
+
+	if (row->fence) {
+		rr_status_t st =
+		    rr_cursor_table_bump(a->cursors, row->topic_id, row->name, row->expected_generation);
+
+		if (st != RR_OK) {
+			return st;
+		}
 	}
 
 	return rr_lease_table_assign(a->leases, row->topic_id, row->name, row->owner_node,
@@ -42,6 +57,8 @@ static rr_status_t apply_row(rr_apply_t *a, uint8_t op, const rr_lease_row_t *ro
 rr_status_t rr_apply_lease_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 {
 	rr_lease_reader_t r;
+
+	a->lease_epoch++;
 
 	if (rr_lease_reader_open(e->payload, e->payload_len, &r) != RR_OK) {
 		return RR_ERR_CORRUPT;

@@ -67,6 +67,7 @@ struct rr_apply {
 	uint64_t cursor_result_index; /* log index of the last CURSOR SET applied, 0 for none */
 	rr_status_t cursor_result;
 	rr_lease_table_t *leases;
+	uint64_t lease_epoch; /* counts the LEASE entries applied. The apply thread writes it */
 	rr_apply_log_ops_t log_ops;
 	apply_prepared_t *prepared; /* sorted by index */
 	size_t prepared_count;

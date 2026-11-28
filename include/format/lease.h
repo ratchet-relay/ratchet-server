@@ -10,10 +10,12 @@
 /*
  * The payload of a LEASE log entry, little endian: version (1), operation (1), reserved (2, zero),
  * row count (4), then each row: topic id (4), expected generation (4), owner node (4), name length
- * (1), reserved (3, zero), owner session (8), name bytes. A subscription is a topic id and a name.
- * ASSIGN gives the active role to a node and its connection (the session). It needs the cursor
- * table to hold the expected generation and then bumps it, so the old owner is fenced. RELEASE
- * clears the role when the owner is still the one named. Its expected generation is 0.
+ * (1), flags (1), reserved (2, zero), owner session (8), name bytes. A subscription is a topic id
+ * and a name. ASSIGN gives the active role to a node and its connection (the session), replacing
+ * any owner. Flag 1 (fence) is for an owner that did not leave: the cursor table must hold the
+ * expected generation and the apply step bumps it, so the old owner's acks are dropped. Without the
+ * flag the expected generation is 0 and the generation does not change. RELEASE clears the role
+ * when the owner is still the one named. Its expected generation is 0 and it has no flags.
  */
 
 #define RR_LEASE_PAYLOAD_VERSION 1u
@@ -35,6 +37,7 @@ typedef struct rr_lease_row {
 	uint32_t expected_generation;
 	uint32_t owner_node; /* a node id, 1 to 2147483647 */
 	uint64_t owner_session;
+	uint8_t fence; /* 0 or 1: an ASSIGN that bumps the generation */
 	char name[RR_TOPIC_NAME_MAX];
 } rr_lease_row_t;
 
@@ -53,7 +56,7 @@ rr_status_t rr_lease_head_encode(uint8_t op, uint32_t count, uint8_t *out);
 
 /*
  * Appends one row at out. RR_ERR_INVALID for a bad name, a topic id, node or session of 0, a row
- * that does not fit in cap, or a generation rule that the operation breaks.
+ * that does not fit in cap, or a generation or fence rule that the operation breaks.
  */
 rr_status_t rr_lease_row_encode(uint8_t op, const rr_lease_row_t *r, uint8_t *out, size_t cap,
                                 size_t *len);
