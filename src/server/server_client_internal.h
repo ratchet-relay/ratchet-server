@@ -149,6 +149,18 @@ void rr_srvsub_close_session(struct rr_server *srv, uint64_t session_id);
 /* Raft thread: drop every subscription. */
 void rr_srvsub_close_all(struct rr_server *srv);
 
+/*
+ * Raft thread: end every subscription of a dropped topic. Each client gets one ERROR frame
+ * TOPIC_DELETED. Returns how many subscriptions ended.
+ */
+size_t rr_srvsub_drop_topic(struct rr_server *srv, uint32_t topic_id);
+
+/*
+ * Raft thread: roll back every open transaction that has a staged message for the topic. The next
+ * request on such a transaction answers TXN_ABORTED. Returns how many were rolled back.
+ */
+size_t rr_srvtxn_abort_topic(struct rr_server *srv, uint32_t topic_id);
+
 /* Raft thread: handle a transaction frame (BEGIN, PUBLISH, COMMIT, ROLLBACK, PREPARE) or a close.
  */
 void rr_srvtxn_handle(struct rr_server *srv, client_req_t *req);

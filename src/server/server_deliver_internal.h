@@ -57,6 +57,12 @@ void rr_delivery_deactivate(rr_delivery_t *d);
 bool rr_delivery_is_active(rr_delivery_t *d);
 
 /*
+ * Raft thread. End the subscription: the client thread sends one ERROR frame with the code and then
+ * nothing more. A later activate does not start it again.
+ */
+void rr_delivery_end(rr_delivery_t *d, uint16_t code);
+
+/*
  * Raft thread. Check an ACK: RR_ERR_CONFLICT for a standby or another generation, RR_ERR_INVALID
  * for a sequence that was never sent. On RR_OK the window opens up to seq.
  */

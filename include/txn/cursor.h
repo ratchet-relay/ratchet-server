@@ -46,6 +46,9 @@ const rr_cursor_t *rr_cursor_table_rows(const rr_cursor_table_t *t);
 const rr_cursor_t *rr_cursor_table_find(const rr_cursor_table_t *t, uint32_t topic_id,
                                         const char *name);
 
+/* Remove every row of the topic. Returns how many rows went. */
+size_t rr_cursor_table_drop_topic(rr_cursor_table_t *t, uint32_t topic_id);
+
 /*
  * Merge an UPDATE. A higher generation replaces the row, even with a lower value. The same
  * generation keeps the larger value. RR_ERR_CONFLICT for a lower generation than the row has (a

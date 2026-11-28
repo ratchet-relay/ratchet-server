@@ -77,6 +77,12 @@ typedef struct rr_apply_topic_ops {
 	 */
 	rr_status_t (*detach)(void *ctx, const rr_topic_def_t *def, uint32_t part,
 	                      uint64_t floor_offset);
+	/*
+	 * Close the writers of the topic and delete its files. The apply does not use the writers
+	 * again. A failure is logged and the apply goes on: the files stay on disk. NULL means nothing
+	 * is done.
+	 */
+	rr_status_t (*drop)(void *ctx, const rr_topic_def_t *def, rr_segment_t *const *segments);
 	void *ctx;
 } rr_apply_topic_ops_t;
 
@@ -318,6 +324,17 @@ rr_status_t rr_apply_topic_max_message(const rr_apply_t *a, uint32_t topic_id, u
  * valid until the apply step is destroyed. NULL for an unknown topic.
  */
 const _Atomic uint64_t *rr_apply_topic_first(const rr_apply_t *a, uint32_t topic_id);
+
+/*
+ * A TOPIC_DROP entry (format/drop_payload.h) deletes a topic. It runs only when the id still has
+ * the name in the entry: any other entry is a no-op with a warning, the same on every node. In one
+ * step the apply removes the topic, its cursor and lease rows and the ACL rules whose topic pattern
+ * is exactly its name, aborts every prepared transaction that names it (a transaction with several
+ * topics is aborted whole) and calls the drop op. The id stays below the high-water mark, so it is
+ * never used again. A COMMIT or PREPARE after the drop that names the topic is a no-op with a
+ * warning. The visible and first-sequence atomics of the topic stay allocated until the apply is
+ * destroyed, so a reader on another thread never reads freed memory.
+ */
 
 /* The topics in id order, for a task that visits all of them. Apply thread only. */
 size_t rr_apply_topic_count(const rr_apply_t *a);

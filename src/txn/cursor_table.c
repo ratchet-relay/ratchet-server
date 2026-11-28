@@ -148,6 +148,22 @@ rr_status_t rr_cursor_table_load(rr_cursor_table_t *t, const rr_cursor_t *rows, 
 	return RR_OK;
 }
 
+size_t rr_cursor_table_drop_topic(rr_cursor_table_t *t, uint32_t topic_id)
+{
+	size_t kept = 0;
+
+	for (size_t i = 0; i < t->count; i++) {
+		if (t->rows[i].topic_id != topic_id) {
+			t->rows[kept++] = t->rows[i];
+		}
+	}
+
+	size_t removed = t->count - kept;
+
+	t->count = kept;
+	return removed;
+}
+
 /* Insert a new row at the position that search found. */
 static rr_status_t insert(rr_cursor_table_t *t, size_t at, uint32_t topic_id, const char *name,
                           uint32_t generation, uint64_t value)

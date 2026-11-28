@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include "format/detach_payload.h"
+#include "format/drop_payload.h"
 #include "format/topic_payload.h"
 #include "format/txn_payload.h"
 #include "platform/dir.h"
@@ -693,12 +694,253 @@ static int test_roll_failure(void)
 	return 0;
 }
 
+static uint8_t drop_buf[RR_DROP_PAYLOAD_MAX_BYTES];
+
+static rr_txlog_entry_t drop_entry(uint64_t index, uint32_t topic_id, const char *name)
+{
+	size_t len = 0;
+	rr_drop_t d = {.topic_id = topic_id};
+	rr_txlog_entry_t e = {0};
+
+	snprintf(d.name, sizeof(d.name), "%s", name);
+
+	if (rr_drop_encode(&d, drop_buf, &len) != RR_OK) {
+		len = 0;
+	}
+
+	e.index = index;
+	e.term = 1;
+	e.kind = RR_TXLOG_TOPIC_DROP;
+	e.group_id = GROUP;
+	e.payload = drop_buf;
+	e.payload_len = (uint32_t) len;
+	return e;
+}
+
+static unsigned drop_count;
+static uint32_t dropped_id;
+static int fail_drop; /* 1: drop returns RR_ERR_IO */
+static int drop_segs_ok;
+
+static rr_status_t fake_drop(void *ctx, const rr_topic_def_t *def, rr_segment_t *const *segments)
+{
+	(void) ctx;
+	drop_segs_ok = segments[0] != NULL && segments[def->partition_count - 1] != NULL;
+	drop_count++;
+	dropped_id = def->topic_id;
+	return fail_drop ? RR_ERR_IO : RR_OK;
+}
+
+/* One commit with a message for each of two topics. */
+static rr_txlog_entry_t commit_two(uint64_t index, uint32_t topic_a, uint32_t topic_b)
+{
+	static const uint8_t value[1] = {9};
+	rr_txn_msg_t m[2];
+	size_t len = 0;
+	rr_txlog_entry_t e = {0};
+
+	memset(m, 0, sizeof(m));
+	m[0].topic_id = topic_a;
+	m[1].topic_id = topic_b;
+
+	for (uint8_t i = 0; i < 2; i++) {
+		memset(m[i].rec.idem_key, 6 + i, RR_IDEM_KEY_BYTES);
+		m[i].rec.value = value;
+		m[i].rec.value_len = 1;
+	}
+
+	rr_txn_payload_t p = {1, 1, 1000u * index, m, 2};
+
+	if (rr_txn_payload_encode(&p, commit_buf, sizeof(commit_buf), &len) != RR_OK) {
+		len = 0;
+	}
+
+	e.index = index;
+	e.term = 1;
+	e.kind = RR_TXLOG_COMMIT;
+	e.group_id = GROUP;
+	e.payload = commit_buf;
+	e.payload_len = (uint32_t) len;
+	return e;
+}
+
+static int seed_tables(rr_apply_t *a)
+{
+	rr_cursor_t cursors[3] = {{.topic_id = 1, .generation = 1, .value = 1, .name = "a"},
+	                          {.topic_id = 1, .generation = 1, .value = 1, .name = "b"},
+	                          {.topic_id = 2, .generation = 1, .value = 1, .name = "a"}};
+	rr_lease_t leases[2] = {{.topic_id = 1, .owner_node = 1, .owner_session = 1, .name = "a"},
+	                        {.topic_id = 2, .owner_node = 1, .owner_session = 2, .name = "a"}};
+	rr_acl_rule_t rules[4] = {{"spiffe://x/a", "orders", RR_ACL_PUBLISH},
+	                          {"spiffe://x/b", "orders", RR_ACL_CONSUME},
+	                          {"spiffe://x/a", "ord*", RR_ACL_PUBLISH},
+	                          {"spiffe://x/a", "payments", RR_ACL_PUBLISH}};
+
+	CHECK(rr_apply_cursor_load(a, cursors, 3) == RR_OK);
+	CHECK(rr_apply_lease_load(a, leases, 2) == RR_OK);
+	CHECK(rr_apply_acl_load(a, 5, rules, 4) == RR_OK);
+	return 0;
+}
+
+/* A drop removes the topic and its rows in one step, and its id is never used again. */
+static int test_drop(void)
+{
+	rr_apply_t *a;
+	rr_apply_topic_ops_t ops = {.open_topic = fake_open, .drop = fake_drop, .ctx = NULL};
+	rr_topic_def_t d1 = make_def(1, 2, "orders");
+	rr_topic_def_t d2 = make_def(2, 1, "payments");
+	rr_txlog_entry_t e = topic_entry(1, &d1);
+	uint64_t index = 1;
+
+	CHECK(new_apply(&a, 0) == 0);
+	rr_apply_set_topic_ops(a, &ops);
+	drop_count = 0;
+	fail_drop = 0;
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	e = topic_entry(++index, &d2);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	e = commit_entry(++index, 1);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(seed_tables(a) == 0);
+
+	/* The same meta object is saved again after the drop, as the server does. */
+	rr_meta_t m;
+
+	rr_meta_init(&m, GROUP);
+	CHECK(rr_apply_checkpoint(a, &m) == RR_OK && m.topic_count == 2);
+
+	/* The wrong name and an unknown id change nothing. */
+	e = drop_entry(++index, 1, "payments");
+	CHECK(rr_apply_entry(a, &e) == RR_OK && drop_count == 0 && rr_apply_topic_count(a) == 2);
+	e = drop_entry(++index, 9, "orders");
+	CHECK(rr_apply_entry(a, &e) == RR_OK && drop_count == 0 && rr_apply_topic_count(a) == 2);
+
+	uint64_t version = rr_acl_table_version(rr_apply_acl(a));
+	uint64_t epoch = rr_apply_lease_epoch(a);
+
+	e = drop_entry(++index, 1, "orders");
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_applied_index(a) == index);
+	CHECK(drop_count == 1 && dropped_id == 1 && drop_segs_ok);
+	CHECK(rr_apply_topic_count(a) == 1 && rr_apply_topic_id_at(a, 0) == 2);
+	CHECK(rr_apply_topic_first(a, 1) == NULL && rr_apply_topic_visible(a, 1) == NULL);
+
+	const rr_cursor_table_t *ct = rr_apply_cursors(a);
+
+	CHECK(rr_cursor_table_count(ct) == 1 && rr_cursor_table_find(ct, 2, "a") != NULL);
+
+	const rr_lease_table_t *lt = rr_apply_leases(a);
+
+	CHECK(rr_lease_table_count(lt) == 1 && rr_lease_table_find(lt, 2, "a") != NULL);
+	CHECK(rr_apply_lease_epoch(a) == epoch + 1);
+
+	const rr_acl_table_t *at = rr_apply_acl(a);
+
+	CHECK(rr_acl_table_count(at) == 2 && rr_acl_table_version(at) == version + 1);
+	CHECK(rr_acl_table_allows(at, "spiffe://x/a", "payments", RR_ACL_PUBLISH));
+	CHECK(rr_acl_table_allows(at, "spiffe://x/a", "orders", RR_ACL_PUBLISH));
+	CHECK(!rr_acl_table_allows(at, "spiffe://x/b", "orders", RR_ACL_CONSUME));
+
+	/* A second drop of the same id is a no-op. */
+	e = drop_entry(++index, 1, "orders");
+	CHECK(rr_apply_entry(a, &e) == RR_OK && drop_count == 1);
+
+	/* The id is gone for good. A new topic with the old name gets a new id. */
+	CHECK(rr_apply_topic_id_hwm(a) == 2 && rr_apply_next_topic_id(a) == 3);
+
+	rr_topic_def_t again = make_def(1, 1, "orders");
+
+	e = topic_entry(++index, &again);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_topic_count(a) == 1);
+
+	rr_topic_def_t fresh = make_def(3, 1, "orders");
+	uint32_t id = 0;
+
+	e = topic_entry(++index, &fresh);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_topic_count(a) == 2);
+	CHECK(rr_apply_find_topic_name(a, "orders", &id) == RR_OK && id == 3);
+
+	/* The checkpoint holds the topics that are left and the mark. */
+	CHECK(rr_apply_checkpoint(a, &m) == RR_OK && m.topic_count == 2 && m.topic_id_hwm == 3);
+	CHECK(m.topics[0].topic_id == 2 && m.topics[1].topic_id == 3);
+	CHECK(m.cursor_count == 1 && m.lease_count == 1 && m.acl_count == 2);
+	rr_meta_free(&m);
+
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
+/* A commit or prepare that is in the log after the drop and names the topic must not stop the
+ * apply. */
+static int test_drop_then_commit(void)
+{
+	rr_apply_t *a;
+	rr_apply_topic_ops_t ops = {.open_topic = fake_open, .drop = fake_drop, .ctx = NULL};
+	rr_topic_def_t d1 = make_def(1, 1, "orders");
+	rr_topic_def_t d2 = make_def(2, 1, "payments");
+	rr_txlog_entry_t e = topic_entry(1, &d1);
+	uint64_t seq = 0;
+
+	CHECK(new_apply(&a, 0) == 0);
+	rr_apply_set_topic_ops(a, &ops);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	e = topic_entry(2, &d2);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	e = drop_entry(3, 1, "orders");
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+
+	e = commit_entry(4, 1);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_applied_index(a) == 4);
+
+	/* A commit with one message for each topic writes nothing, not even for the live topic. */
+	e = commit_two(5, 2, 1);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_applied_index(a) == 5);
+	CHECK(rr_apply_topic_next_seq(a, 2, &seq) == RR_OK && seq == 1);
+
+	e = commit_two(6, 1, 2);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_topic_next_seq(a, 2, &seq) == RR_OK &&
+	      seq == 1);
+
+	/* An id that never existed is still corrupt and stops the apply. */
+	e = commit_entry(7, 9);
+	CHECK(rr_apply_entry(a, &e) == RR_ERR_CORRUPT);
+	e = commit_entry(8, 2);
+	CHECK(rr_apply_entry(a, &e) == RR_ERR_IO);
+
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
+/* A failed delete of the files is logged and the topic is gone from the apply state. */
+static int test_drop_delete_fails(void)
+{
+	rr_apply_t *a;
+	rr_apply_topic_ops_t ops = {.open_topic = fake_open, .drop = fake_drop, .ctx = NULL};
+	rr_topic_def_t d1 = make_def(1, 1, "orders");
+	rr_txlog_entry_t e = topic_entry(1, &d1);
+
+	CHECK(new_apply(&a, 0) == 0);
+	rr_apply_set_topic_ops(a, &ops);
+	drop_count = 0;
+	fail_drop = 1;
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	e = drop_entry(2, 1, "orders");
+	CHECK(rr_apply_entry(a, &e) == RR_OK && drop_count == 1 && rr_apply_topic_count(a) == 0);
+	fail_drop = 0;
+
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
 int main(void)
 {
 	if (test_create_and_commit() != 0 || test_duplicates() != 0 || test_id_mark() != 0 ||
 	    test_checkpoint_keeps_config() != 0 || test_apply_again_after_crash() != 0 ||
 	    test_failures() != 0 || test_roll() != 0 || test_roll_failure() != 0 ||
-	    test_detach() != 0) {
+	    test_detach() != 0 || test_drop() != 0 || test_drop_then_commit() != 0 ||
+	    test_drop_delete_fails() != 0) {
 		clean();
 		return 1;
 	}

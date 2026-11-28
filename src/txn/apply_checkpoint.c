@@ -191,6 +191,17 @@ rr_status_t rr_apply_checkpoint(rr_apply_t *a, rr_meta_t *m)
 		return st;
 	}
 
+	/* A dropped topic must not come back at a restart. */
+	for (size_t i = m->topic_count; i > 0; i--) {
+		if (rr_apply_find_topic(a, m->topics[i - 1].topic_id) == SIZE_MAX) {
+			st = rr_meta_remove_topic(m, m->topics[i - 1].topic_id);
+
+			if (st != RR_OK) {
+				return st;
+			}
+		}
+	}
+
 	for (size_t i = 0; i < a->topic_count; i++) {
 		st = record_topic(&a->topics[i], m);
 

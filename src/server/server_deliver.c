@@ -17,10 +17,11 @@ typedef struct delivery_ctl {
 	bool active;
 	uint32_t epoch; /* changes at each activation: the client thread starts again */
 	uint32_t generation;
-	uint64_t start; /* the cursor at activation */
-	uint64_t hw;    /* sequences up to here were sent before: they carry the redelivered flag */
-	uint64_t acked; /* the highest sequence the client acked */
-	uint64_t sent;  /* the highest sequence sent */
+	uint64_t start;    /* the cursor at activation */
+	uint64_t hw;       /* sequences up to here were sent before: they carry the redelivered flag */
+	uint64_t acked;    /* the highest sequence the client acked */
+	uint64_t sent;     /* the highest sequence sent */
+	uint16_t end_code; /* not 0: send one ERROR frame with this code, then stop */
 } delivery_ctl_t;
 
 struct rr_delivery {
@@ -160,6 +161,17 @@ void rr_delivery_deactivate(rr_delivery_t *d)
 		return;
 	}
 
+	d->ctl.active = false;
+	unlock(d);
+}
+
+void rr_delivery_end(rr_delivery_t *d, uint16_t code)
+{
+	if (!lock(d)) {
+		return;
+	}
+
+	d->ctl.end_code = code;
 	d->ctl.active = false;
 	unlock(d);
 }
@@ -536,6 +548,10 @@ bool rr_delivery_next(rr_delivery_t *d, const uint8_t **frame, size_t *len)
 
 	c = d->ctl;
 	unlock(d);
+
+	if (c.end_code != 0) {
+		return fail_frame(d, c.end_code, frame, len);
+	}
 
 	if (!c.active) {
 		return false;

@@ -27,7 +27,8 @@ typedef enum rr_txlog_kind {
 	RR_TXLOG_ACL = 7,          /* an ACL rule change: format/acl.h */
 	RR_TXLOG_CURSOR = 8,       /* subscription cursors: format/cursor.h */
 	RR_TXLOG_LEASE = 9,        /* the active role of a subscription: format/lease.h */
-	RR_TXLOG_DETACH = 10       /* the old end of a topic is cut: format/detach_payload.h */
+	RR_TXLOG_DETACH = 10,      /* the old end of a topic is cut: format/detach_payload.h */
+	RR_TXLOG_TOPIC_DROP = 11   /* a topic is deleted: format/drop_payload.h */
 } rr_txlog_kind_t;
 
 typedef struct rr_txlog_entry {

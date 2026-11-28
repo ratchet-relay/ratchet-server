@@ -146,6 +146,12 @@ rr_status_t rr_meta_set_topic(rr_meta_t *m, uint32_t topic_id, uint64_t next_seq
                               uint32_t partition_count, const uint64_t *next_offsets);
 
 /*
+ * Remove a topic. The mark topic_id_hwm stays, so the id is never used again. RR_ERR_NOT_FOUND
+ * for an unknown topic.
+ */
+rr_status_t rr_meta_remove_topic(rr_meta_t *m, uint32_t topic_id);
+
+/*
  * Store the TOPIC_CREATE config of a topic that rr_meta_set_topic already added, with the same
  * partition count. RR_ERR_NOT_FOUND for an unknown topic, RR_ERR_INVALID for a bad definition.
  */

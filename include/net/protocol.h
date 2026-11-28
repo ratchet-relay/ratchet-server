@@ -278,7 +278,8 @@ typedef enum rr_net_error_code {
 	RR_NET_ERR_TXN_UNKNOWN = 15,          /* no open transaction, or an id the node does not know */
 	RR_NET_ERR_TXN_COMMITTED = 16,        /* ROLLBACK of a transaction that is already committed */
 	RR_NET_ERR_UNKNOWN_SUBSCRIPTION = 17, /* the subscription id is not open on this connection */
-	RR_NET_ERR_CURSOR_BEHIND_RETENTION = 18 /* the next message was deleted by retention */
+	RR_NET_ERR_CURSOR_BEHIND_RETENTION = 18, /* the next message was deleted by retention */
+	RR_NET_ERR_TOPIC_DELETED = 19            /* the topic of the subscription was dropped */
 } rr_net_error_code_t;
 
 #endif

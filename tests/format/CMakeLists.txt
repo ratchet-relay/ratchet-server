@@ -10,6 +10,10 @@ add_executable(test_detach_payload test_detach_payload.c)
 target_link_libraries(test_detach_payload PRIVATE rr_format)
 add_test(NAME detach_payload COMMAND test_detach_payload)
 
+add_executable(test_drop_payload test_drop_payload.c)
+target_link_libraries(test_drop_payload PRIVATE rr_format)
+add_test(NAME drop_payload COMMAND test_drop_payload)
+
 add_executable(test_format test_format.c)
 target_link_libraries(test_format PRIVATE rr_format)
 add_test(NAME format COMMAND test_format)

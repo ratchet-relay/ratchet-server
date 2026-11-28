@@ -15,7 +15,7 @@
 
 #define TOPIC_PATH_MAX (RR_PATH_MAX + RR_TOPIC_NAME_MAX + 48)
 
-static uint64_t file_bytes(const char *path)
+uint64_t rr_server_file_bytes(const char *path)
 {
 	rr_file_t f;
 	uint64_t size = 0;
@@ -52,7 +52,7 @@ static rr_status_t detach_files(struct rr_server *srv, const rr_topic_def_t *def
 	for (size_t i = 0; st == RR_OK && i + 1 < count && bases[i + 1] <= floor_offset; i++) {
 		st = rr_segment_file_path(dir, part, bases[i], path, sizeof(path));
 
-		uint64_t bytes = st == RR_OK && ev->start_us != 0 ? file_bytes(path) : 0;
+		uint64_t bytes = st == RR_OK && ev->start_us != 0 ? rr_server_file_bytes(path) : 0;
 
 		if (st == RR_OK) {
 			st = rr_file_unlink(path);

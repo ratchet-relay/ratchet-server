@@ -48,6 +48,11 @@ void rr_apply_destroy(rr_apply_t *a)
 		rr_free(a->topics[i].first_seq);
 	}
 
+	for (size_t i = 0; i < a->retired_count; i++) {
+		rr_free(a->retired[i]);
+	}
+
+	rr_free(a->retired);
 	rr_apply_prepared_free(a);
 	rr_acl_table_destroy(a->acl);
 	rr_cursor_table_destroy(a->cursors);

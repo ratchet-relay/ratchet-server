@@ -114,6 +114,20 @@ typedef struct rr_server_topic_spec {
 rr_status_t rr_server_topic_create(rr_server_t *srv, const rr_server_topic_spec_t *spec,
                                    uint32_t *topic_id, uint64_t *index);
 
+/*
+ * Delete a topic with its data, on the Raft thread, on the leader. Proposes a TOPIC_DROP entry.
+ * RR_ERR_DENIED on a node that is not the leader, RR_ERR_INVALID for a bad name, RR_ERR_NOT_FOUND
+ * for an unknown topic, RR_ERR_TIMEOUT while an earlier drop of this node is not applied, and
+ * RR_ERR_NOMEM when the flusher queue is full. On RR_OK, *index is the log index of the entry.
+ *
+ * The open transactions of the topic on this node are rolled back at once, and the topic takes no
+ * new message. When a node applies the entry it ends the subscriptions of the topic with a
+ * TOPIC_DELETED error, aborts the prepared transactions that name the topic, removes its cursor,
+ * lease and exact-name ACL rows, saves the checkpoint and deletes the files. The id is never used
+ * again. The caller checks the right to drop, and what the drop will cost, before it calls this.
+ */
+rr_status_t rr_server_topic_drop(rr_server_t *srv, const char *name, uint64_t *index);
+
 /* RR_OK and *topic_id when the applied state has a topic with this name, else RR_ERR_NOT_FOUND. */
 rr_status_t rr_server_topic_find(const rr_server_t *srv, const char *name, uint32_t *topic_id);
 

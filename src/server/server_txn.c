@@ -139,7 +139,8 @@ static uint16_t check_message(struct rr_server *srv, const char *principal,
 		return RR_NET_ERR_DENIED;
 	}
 
-	if (rr_apply_find_topic_name(srv->replay.apply, m->topic, topic_id) != RR_OK) {
+	if (rr_apply_find_topic_name(srv->replay.apply, m->topic, topic_id) != RR_OK ||
+	    rr_server_topic_dropping(srv, *topic_id)) {
 		return RR_NET_ERR_UNKNOWN_TOPIC;
 	}
 
@@ -771,6 +772,51 @@ static void answer_waits(struct rr_server *srv)
 	if (srv->cl_wait_head == NULL) {
 		srv->cl_wait_tail = NULL;
 	}
+}
+
+static bool stages_topic(const txn_session_t *s, uint32_t topic_id)
+{
+	size_t pos = 0;
+
+	while (pos < s->len) {
+		rr_record_t rec;
+		size_t used = 0;
+
+		if (s->len - pos < RR_TXN_MSG_PREFIX_BYTES) {
+			return false;
+		}
+
+		if (rr_get_le32(s->buf + pos) == topic_id) {
+			return true;
+		}
+
+		pos += RR_TXN_MSG_PREFIX_BYTES;
+
+		if (rr_record_decode(s->buf + pos, s->len - pos, &rec, &used) != RR_OK) {
+			return false;
+		}
+
+		pos += used;
+	}
+
+	return false;
+}
+
+size_t rr_srvtxn_abort_topic(struct rr_server *srv, uint32_t topic_id)
+{
+	size_t n = 0;
+
+	for (size_t b = 0; b < RR_SERVER_TXN_BUCKETS; b++) {
+		for (txn_session_t *s = srv->txn_sessions[b]; s != NULL; s = s->next) {
+			if (!s->aborted && stages_topic(s, topic_id)) {
+				hook_txn_abort(s, RR_EXT_ABORT_ERROR);
+				abort_session(srv, s);
+				n++;
+			}
+		}
+	}
+
+	return n;
 }
 
 void rr_srvtxn_tick(struct rr_server *srv)

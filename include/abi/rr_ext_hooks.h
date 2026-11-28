@@ -132,6 +132,7 @@ typedef struct rr_ext_txn_event {
 #define RR_EXT_ENTRY_CURSOR 8
 #define RR_EXT_ENTRY_LEASE 9
 #define RR_EXT_ENTRY_DETACH 10
+#define RR_EXT_ENTRY_TOPIC_DROP 11
 
 /* A batch of the flusher that made entries durable: one fsync for all of them. */
 typedef struct rr_ext_flush_event {
@@ -195,6 +196,16 @@ typedef struct rr_ext_detach_event {
 	uint64_t start_us;
 } rr_ext_detach_event_t;
 
+/* A topic was dropped: its writers are closed and its files are deleted. Runs on every node. */
+typedef struct rr_ext_drop_event {
+	uint32_t size;
+	uint32_t topic_id;
+	uint32_t partitions;
+	uint32_t files; /* files deleted */
+	uint64_t bytes; /* the size of the files deleted */
+	uint64_t start_us;
+} rr_ext_drop_event_t;
+
 typedef int (*rr_ext_before_accept_fn)(void *ext_ctx, rr_ext_accept_event_t *ev);
 typedef void (*rr_ext_after_accept_fn)(void *ext_ctx, const rr_ext_accept_event_t *ev, int result,
                                        uint64_t end_us);
@@ -219,6 +230,8 @@ typedef void (*rr_ext_after_roll_fn)(void *ext_ctx, const rr_ext_roll_event_t *e
                                      uint64_t end_us);
 typedef void (*rr_ext_after_detach_fn)(void *ext_ctx, const rr_ext_detach_event_t *ev, int result,
                                        uint64_t end_us);
+typedef void (*rr_ext_after_drop_fn)(void *ext_ctx, const rr_ext_drop_event_t *ev, int result,
+                                     uint64_t end_us);
 
 /*
  * The hooks of one extension. Set size to sizeof of this struct as the extension was built: a
@@ -244,6 +257,7 @@ typedef struct rr_ext_hooks {
 	rr_ext_after_compact_fn after_compact;
 	rr_ext_after_roll_fn after_roll;
 	rr_ext_after_detach_fn after_detach;
+	rr_ext_after_drop_fn after_drop;
 } rr_ext_hooks_t;
 
 #endif

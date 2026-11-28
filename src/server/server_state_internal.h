@@ -72,6 +72,8 @@ struct rr_server {
 	size_t seg_cap;
 	uint64_t topic_create_index; /* log index of the last topic create proposed here, 0 for none */
 	uint64_t detach_index;       /* log index of the last DETACH proposed here, 0 for none */
+	uint64_t drop_index;         /* log index of the last TOPIC_DROP proposed here, 0 for none */
+	uint32_t drop_topic_id;      /* the topic of that drop */
 	uint64_t retention_last_us;  /* monotonic time of the last retention check, 0 for none */
 	uint64_t acl_change_index;   /* log index of the last ACL change proposed here, 0 for none */
 
@@ -339,6 +341,21 @@ rr_status_t rr_server_roll_segment(void *ctx, const rr_topic_def_t *def, uint32_
  */
 rr_status_t rr_server_detach_files(void *ctx, const rr_topic_def_t *def, uint32_t part,
                                    uint64_t floor_offset);
+
+/*
+ * The apply step's way to delete a topic (rr_apply_topic_ops_t). Ends the subscriptions of the
+ * topic, closes its writers, saves the checkpoint (so a restart never needs the files), then
+ * deletes the files and the folder. When the checkpoint cannot be saved the files stay. ctx is the
+ * server.
+ */
+rr_status_t rr_server_drop_files(void *ctx, const rr_topic_def_t *def,
+                                 rr_segment_t *const *segments);
+
+/* True on the leader while a TOPIC_DROP of this topic is proposed and not yet applied. */
+bool rr_server_topic_dropping(const struct rr_server *srv, uint32_t topic_id);
+
+/* The size of a file in bytes, 0 when it cannot be read. */
+uint64_t rr_server_file_bytes(const char *path);
 
 /*
  * Every retention_check_interval, on the leader: find the files of each topic that are older than

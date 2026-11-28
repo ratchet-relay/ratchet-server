@@ -144,6 +144,22 @@ rr_status_t rr_lease_table_load(rr_lease_table_t *t, const rr_lease_t *rows, siz
 	return RR_OK;
 }
 
+size_t rr_lease_table_drop_topic(rr_lease_table_t *t, uint32_t topic_id)
+{
+	size_t kept = 0;
+
+	for (size_t i = 0; i < t->count; i++) {
+		if (t->rows[i].topic_id != topic_id) {
+			t->rows[kept++] = t->rows[i];
+		}
+	}
+
+	size_t removed = t->count - kept;
+
+	t->count = kept;
+	return removed;
+}
+
 rr_status_t rr_lease_table_assign(rr_lease_table_t *t, uint32_t topic_id, const char *name,
                                   uint32_t owner_node, uint64_t owner_session)
 {

@@ -40,6 +40,7 @@ rr_status_t rr_server_recover(struct rr_server *srv)
 	rr_apply_topic_ops_t topic_ops = {.open_topic = rr_server_open_topic,
 	                                  .roll = rr_server_roll_segment,
 	                                  .detach = rr_server_detach_files,
+	                                  .drop = rr_server_drop_files,
 	                                  .ctx = srv};
 	rr_replay_config_t rcfg = {0};
 
