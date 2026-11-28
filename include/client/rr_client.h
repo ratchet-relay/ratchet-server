@@ -101,6 +101,35 @@ typedef struct rrc_topic_created {
 	uint64_t log_index;
 } rrc_topic_created_t;
 
+#define RRC_ACL_PUBLISH 1u
+#define RRC_ACL_CONSUME 2u
+#define RRC_ACL_ADMIN 4u
+#define RRC_ACL_PATTERN_MAX 256u
+#define RRC_ACL_BATCH_MAX 64u
+
+/* Operations of a row in a batch of rule changes. */
+#define RRC_ACL_ADD 1u              /* add the actions to the rule, make it when new */
+#define RRC_ACL_REMOVE 2u           /* take the actions away, delete a rule that has none left */
+#define RRC_ACL_REMOVE_PRINCIPAL 3u /* delete every rule of the principal pattern (exact match) */
+
+/* A principal and a topic are a value or a prefix that ends in '*'. */
+typedef struct rrc_acl_rule {
+	char principal[RRC_ACL_PATTERN_MAX + 1];
+	char topic[RRC_ACL_PATTERN_MAX + 1];
+	uint8_t actions; /* RRC_ACL_* bits */
+} rrc_acl_rule_t;
+
+/* A REMOVE_PRINCIPAL row uses only rule.principal: topic empty and actions 0. */
+typedef struct rrc_acl_row {
+	uint8_t op; /* RRC_ACL_ADD, RRC_ACL_REMOVE or RRC_ACL_REMOVE_PRINCIPAL */
+	rrc_acl_rule_t rule;
+} rrc_acl_row_t;
+
+typedef struct rrc_acl_changed {
+	uint64_t version;   /* the version of the table after the change */
+	uint64_t log_index; /* 0 when the batch changed nothing and no entry was written */
+} rrc_acl_changed_t;
+
 /* Open a TLS 1.3 connection and do the hello. On success *out is the connection. */
 rrc_status_t rrc_connect(const rrc_options_t *opts, rrc_conn_t **out);
 
@@ -126,6 +155,28 @@ const char *rrc_server_strerror(int code);
  */
 rrc_status_t rrc_topic_create(rrc_conn_t *conn, const char *name, const rrc_topic_options_t *opts,
                               rrc_topic_created_t *out);
+
+/*
+ * Read the ACL rules. Needs admin on "*". principal is NULL for every rule, else only the rules
+ * whose principal pattern equals it. On success *rules is an array of *count rules (NULL when
+ * *count is 0) that rrc_acl_free releases, and *version is the version of the table that the whole
+ * list comes from. A table that changes during the read is read again: RRC_ERR_SERVER with
+ * RRC_SRV_ACL_VERSION when it keeps changing.
+ */
+rrc_status_t rrc_acl_list(rrc_conn_t *conn, const char *principal, rrc_acl_rule_t **rules,
+                          size_t *count, uint64_t *version);
+
+/* Safe with NULL. */
+void rrc_acl_free(rrc_acl_rule_t *rules);
+
+/*
+ * Change the ACL rules with a batch of 1 to RRC_ACL_BATCH_MAX rows. The rows apply in order and all
+ * or none take effect. expected_version is the version from rrc_acl_list: the server refuses with
+ * RRC_SRV_ACL_VERSION when the table has changed since. A missing rule in a REMOVE row fails the
+ * batch with RRC_SRV_NOT_FOUND. Needs admin on "*". out may be NULL.
+ */
+rrc_status_t rrc_acl_change(rrc_conn_t *conn, uint64_t expected_version, const rrc_acl_row_t *rows,
+                            size_t count, rrc_acl_changed_t *out);
 
 #ifdef __cplusplus
 }

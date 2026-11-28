@@ -2,7 +2,7 @@
 #include <string.h>
 
 #include "cli_common.h"
-#include "rr_topics.h"
+#include "rr_topic.h"
 
 enum {
 	OPT_PARTITIONS = CLI_OPT_FIRST_FREE,
@@ -14,7 +14,7 @@ enum {
 
 static void usage(FILE *to)
 {
-	fputs("Usage: rr_topics create-topic [options] NAME\n\n"
+	fputs("Usage: rr_topic create-topic [options] NAME\n\n"
 	      "Create a topic. Needs admin on the topic name.\n\n"
 	      "Topic options (a value that is left out comes from [topic_defaults] of the server):\n"
 	      "  --partitions N          number of partitions; it cannot be changed later\n"
@@ -38,11 +38,11 @@ static void usage(FILE *to)
 
 static int bad_value(const char *option, const char *value)
 {
-	fprintf(stderr, "rr_topics: bad value for --%s: %s\n", option, value);
+	fprintf(stderr, "rr_topic: bad value for --%s: %s\n", option, value);
 	return CLI_EXIT_USAGE;
 }
 
-int topics_create(int argc, char **argv)
+int topic_create(int argc, char **argv)
 {
 	static const struct option longopts[] = {
 	    {"partitions", required_argument, NULL, OPT_PARTITIONS},
@@ -126,7 +126,7 @@ int topics_create(int argc, char **argv)
 		fputs("warning: encryption stays off for the life of the topic\n", stderr);
 	}
 
-	int rc = cli_connect("rr_topics", &conn, &c);
+	int rc = cli_connect("rr_topic", &conn, &c);
 
 	if (rc != CLI_EXIT_OK) {
 		return rc;
@@ -135,7 +135,7 @@ int topics_create(int argc, char **argv)
 	rrc_status_t st = rrc_topic_create(c, argv[optind], &topic, &made);
 
 	if (st != RRC_OK) {
-		rc = cli_report("rr_topics", c, st);
+		rc = cli_report("rr_topic", c, st);
 	} else {
 		printf("created topic %s (id %u, log index %llu)\n", argv[optind], (unsigned) made.topic_id,
 		       (unsigned long long) made.log_index);

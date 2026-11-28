@@ -16,9 +16,9 @@
 		}                                                                                          \
 	} while (0)
 
-#define ROOT "testdata/rr_topics"
+#define ROOT "testdata/rr_topic"
 
-/* Run rr_topics with the arguments and return its exit code, or -1 when it did not exit. */
+/* Run rr_topic with the arguments and return its exit code, or -1 when it did not exit. */
 static int run(const char *who, uint16_t port, const char *args)
 {
 	char cert[160];
@@ -33,7 +33,7 @@ static int run(const char *who, uint16_t port, const char *args)
 	snprintf(cmd, sizeof(cmd),
 	         "%s %s --host 127.0.0.1 --port %u --cert %s --key %s --ca %s "
 	         "--timeout 20 >/dev/null 2>&1",
-	         RR_TOPICS_PATH, args, (unsigned) port, cert, key, ca);
+	         RR_TOPIC_PATH, args, (unsigned) port, cert, key, ca);
 	st = system(cmd);
 	return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
 }
@@ -44,7 +44,7 @@ static int run_plain(const char *args)
 	char cmd[512];
 	int st;
 
-	snprintf(cmd, sizeof(cmd), "%s %s >/dev/null 2>&1", RR_TOPICS_PATH, args);
+	snprintf(cmd, sizeof(cmd), "%s %s >/dev/null 2>&1", RR_TOPIC_PATH, args);
 	st = system(cmd);
 	return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
 }
@@ -163,6 +163,6 @@ int main(void)
 	}
 
 	tc_stop();
-	printf(rc == 0 ? "rr_topics: all tests passed\n" : "rr_topics: FAILED\n");
+	printf(rc == 0 ? "rr_topic: all tests passed\n" : "rr_topic: FAILED\n");
 	return rc;
 }

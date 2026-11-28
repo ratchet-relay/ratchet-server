@@ -1,8 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "cli_common.h"
-#include "rr_topics.h"
+#include "rr_acl.h"
 
 typedef struct subcommand {
 	const char *name;
@@ -11,18 +10,20 @@ typedef struct subcommand {
 } subcommand_t;
 
 static const subcommand_t commands[] = {
-    {"create-topic", topics_create, "create a topic"},
+    {"create-principal", acl_create, "give a principal access to topics"},
+    {"alter-principal", acl_alter, "add and take away rules of a principal"},
+    {"drop-principal", acl_drop, "remove every rule of a principal"},
 };
 
 static void usage(FILE *to)
 {
-	fputs("Usage: rr_topics COMMAND [options] [arguments]\n\nCommands:\n", to);
+	fputs("Usage: rr_acl COMMAND [options] [arguments]\n\nCommands:\n", to);
 
 	for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
-		fprintf(to, "  %-14s %s\n", commands[i].name, commands[i].summary);
+		fprintf(to, "  %-17s %s\n", commands[i].name, commands[i].summary);
 	}
 
-	fputs("\nRun 'rr_topics COMMAND --help' for the options of a command.\n", to);
+	fputs("\nRun 'rr_acl COMMAND --help' for the options of a command.\n", to);
 }
 
 int main(int argc, char **argv)
@@ -43,7 +44,7 @@ int main(int argc, char **argv)
 		}
 	}
 
-	fprintf(stderr, "rr_topics: unknown command: %s\n", argv[1]);
+	fprintf(stderr, "rr_acl: unknown command: %s\n", argv[1]);
 	usage(stderr);
 	return CLI_EXIT_USAGE;
 }
