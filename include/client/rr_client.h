@@ -1,0 +1,134 @@
+#ifndef RRC_CLIENT_H
+#define RRC_CLIENT_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/*
+ * The Ratchet client library (librr_client). A connection is blocking and one thread uses it at a
+ * time. The library does not ignore SIGPIPE: a program that writes to a closed connection must do
+ * that itself. The API is unstable until the wire format is frozen.
+ */
+
+#define RRC_VERSION_MAJOR 0
+#define RRC_VERSION_MINOR 1
+
+typedef enum rrc_status {
+	RRC_OK = 0,
+	RRC_ERR_ARG = -1,       /* a bad argument: nothing was sent */
+	RRC_ERR_NOMEM = -2,     /* an allocation failed */
+	RRC_ERR_IO = -3,        /* connect, read or write failed, or the peer closed */
+	RRC_ERR_TIMEOUT = -4,   /* connect, read or write took longer than timeout_ms */
+	RRC_ERR_TLS = -5,       /* the TLS files or the TLS handshake failed */
+	RRC_ERR_PROTOCOL = -6,  /* the server sent a frame that the library does not accept */
+	RRC_ERR_SERVER = -7,    /* the server refused: see rrc_last_server_error */
+	RRC_ERR_REDIRECTS = -8, /* more than max_redirects redirects or leader retries */
+	RRC_ERR_IDENTITY = -9   /* the server certificate does not carry the expected server_id */
+} rrc_status_t;
+
+/* The codes of an ERROR frame. A code that is not listed here is passed through as a number. */
+typedef enum rrc_server_error {
+	RRC_SRV_NONE = 0,
+	RRC_SRV_BAD_REQUEST = 1,
+	RRC_SRV_DENIED = 2,
+	RRC_SRV_TOPIC_EXISTS = 3,
+	RRC_SRV_NO_LEADER = 4,
+	RRC_SRV_TOO_MANY_CONNECTIONS = 5,
+	RRC_SRV_BUSY = 6,
+	RRC_SRV_INTERNAL = 7,
+	RRC_SRV_ACL_VERSION = 8,
+	RRC_SRV_NOT_FOUND = 9,
+	RRC_SRV_LIMIT = 10,
+	RRC_SRV_UNKNOWN_TOPIC = 11,
+	RRC_SRV_MESSAGE_TOO_LARGE = 12,
+	RRC_SRV_TXN_TOO_LARGE = 13,
+	RRC_SRV_TXN_ABORTED = 14,
+	RRC_SRV_TXN_UNKNOWN = 15,
+	RRC_SRV_TXN_COMMITTED = 16,
+	RRC_SRV_UNKNOWN_SUBSCRIPTION = 17,
+	RRC_SRV_CURSOR_BEHIND_RETENTION = 18
+} rrc_server_error_t;
+
+typedef struct rrc_conn rrc_conn_t;
+
+typedef struct rrc_options {
+	const char *host; /* a name or an address */
+	uint16_t port;
+	const char *cert_file; /* the client certificate (PEM), its SPIFFE ID is the principal */
+	const char *key_file;
+	const char *ca_file; /* the CA that signed the server certificates */
+	/*
+	 * The SPIFFE ID every node must present, or a prefix that ends in '*', or NULL to check only
+	 * the chain. A redirect reaches other nodes, so use a prefix when more than one node can
+	 * answer.
+	 */
+	const char *server_id;
+	uint32_t timeout_ms;    /* connect, read and write, 0 means 10,000 */
+	uint32_t max_redirects; /* redirects and leader retries per request, 0 means 5 */
+} rrc_options_t;
+
+typedef struct rrc_server_info {
+	uint64_t session_id;
+	uint32_t max_message_bytes;
+	uint32_t max_frame_bytes;
+	uint32_t txn_max_bytes;
+	uint32_t txn_max_messages;
+	uint32_t txn_timeout_ms;
+} rrc_server_info_t;
+
+#define RRC_ENC_DEFAULT 0u
+#define RRC_ENC_ON 1u
+#define RRC_ENC_OFF 2u
+
+#define RRC_RETENTION_DEFAULT 0u
+#define RRC_RETENTION_FOREVER UINT64_MAX
+
+/* A zero field takes the default of the server ([topic_defaults]). */
+typedef struct rrc_topic_options {
+	uint32_t partitions;
+	uint64_t max_message_bytes;
+	uint64_t segment_bytes;
+	uint64_t retention_ms; /* RRC_RETENTION_FOREVER keeps for ever */
+	uint8_t encryption;    /* RRC_ENC_* */
+} rrc_topic_options_t;
+
+typedef struct rrc_topic_created {
+	uint32_t topic_id;
+	uint64_t log_index;
+} rrc_topic_created_t;
+
+/* Open a TLS 1.3 connection and do the hello. On success *out is the connection. */
+rrc_status_t rrc_connect(const rrc_options_t *opts, rrc_conn_t **out);
+
+/* Safe with NULL. */
+void rrc_close(rrc_conn_t *conn);
+
+const rrc_server_info_t *rrc_server_info(const rrc_conn_t *conn);
+
+/* The code of the last RRC_ERR_SERVER on this connection, else RRC_SRV_NONE. */
+int rrc_last_server_error(const rrc_conn_t *conn);
+
+/* The node that the connection is on now. It changes when a request follows a redirect. */
+const char *rrc_peer_host(const rrc_conn_t *conn);
+uint16_t rrc_peer_port(const rrc_conn_t *conn);
+
+/* Fixed text for a status or a server error code. Never NULL. */
+const char *rrc_strerror(rrc_status_t status);
+const char *rrc_server_strerror(int code);
+
+/*
+ * Create a topic. Needs admin on the name. opts may be NULL. The request follows a redirect to the
+ * leader. Out may be NULL.
+ */
+rrc_status_t rrc_topic_create(rrc_conn_t *conn, const char *name, const rrc_topic_options_t *opts,
+                              rrc_topic_created_t *out);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

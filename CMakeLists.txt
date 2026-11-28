@@ -13,6 +13,7 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 include(CheckCSourceCompiles)
 
@@ -72,6 +73,7 @@ add_subdirectory(src/txn)
 add_subdirectory(src/net)
 add_subdirectory(src/abi)
 add_subdirectory(src/server)
+add_subdirectory(src/client)
 
 add_library(rrcore INTERFACE)
 target_link_libraries(rrcore INTERFACE
@@ -82,6 +84,7 @@ add_executable(rrd src/server/main.c src/server/extinfo.c)
 target_link_libraries(rrd PRIVATE rrcore)
 
 include(cmake/install.cmake)
+add_subdirectory(src/cli)
 add_subdirectory(tools)
 
 if(RR_BUILD_TESTS)

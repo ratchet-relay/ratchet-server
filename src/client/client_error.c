@@ -1,0 +1,75 @@
+#include "client/rr_client.h"
+
+const char *rrc_strerror(rrc_status_t status)
+{
+	switch (status) {
+		case RRC_OK:
+			return "ok";
+		case RRC_ERR_ARG:
+			return "bad argument";
+		case RRC_ERR_NOMEM:
+			return "out of memory";
+		case RRC_ERR_IO:
+			return "connection failed or closed";
+		case RRC_ERR_TIMEOUT:
+			return "timed out";
+		case RRC_ERR_TLS:
+			return "TLS failed (certificate, key, CA or handshake)";
+		case RRC_ERR_PROTOCOL:
+			return "unexpected reply from the server";
+		case RRC_ERR_SERVER:
+			return "the server refused the request";
+		case RRC_ERR_REDIRECTS:
+			return "too many redirects or leader retries";
+		case RRC_ERR_IDENTITY:
+			return "the server certificate has another identity than expected";
+	}
+
+	return "unknown status";
+}
+
+const char *rrc_server_strerror(int code)
+{
+	switch (code) {
+		case RRC_SRV_NONE:
+			return "no error";
+		case RRC_SRV_BAD_REQUEST:
+			return "bad request";
+		case RRC_SRV_DENIED:
+			return "denied";
+		case RRC_SRV_TOPIC_EXISTS:
+			return "the topic exists";
+		case RRC_SRV_NO_LEADER:
+			return "no leader";
+		case RRC_SRV_TOO_MANY_CONNECTIONS:
+			return "too many connections";
+		case RRC_SRV_BUSY:
+			return "the node is busy";
+		case RRC_SRV_INTERNAL:
+			return "internal error, the outcome may be unknown";
+		case RRC_SRV_ACL_VERSION:
+			return "the ACL table changed";
+		case RRC_SRV_NOT_FOUND:
+			return "not found";
+		case RRC_SRV_LIMIT:
+			return "a fixed capacity is full";
+		case RRC_SRV_UNKNOWN_TOPIC:
+			return "unknown topic";
+		case RRC_SRV_MESSAGE_TOO_LARGE:
+			return "message too large";
+		case RRC_SRV_TXN_TOO_LARGE:
+			return "transaction too large";
+		case RRC_SRV_TXN_ABORTED:
+			return "transaction aborted";
+		case RRC_SRV_TXN_UNKNOWN:
+			return "unknown transaction";
+		case RRC_SRV_TXN_COMMITTED:
+			return "transaction already committed";
+		case RRC_SRV_UNKNOWN_SUBSCRIPTION:
+			return "unknown subscription";
+		case RRC_SRV_CURSOR_BEHIND_RETENTION:
+			return "the cursor is behind retention";
+		default:
+			return "unknown server error";
+	}
+}

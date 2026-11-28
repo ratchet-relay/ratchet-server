@@ -250,6 +250,7 @@ const char *rr_mem_tag_name(rr_mem_tag_t tag)
 {
 	static const char *const names[RR_MEM_TAG_COUNT] = {"misc",      "config", "net",      "txlog",
 	                                                    "segment",   "index",  "delivery", "crypto",
-	                                                    "consensus", "txn",    "ext"};
+	                                                    "consensus", "txn",    "ext",
+	                                                    "client"};
 	return (unsigned) tag < RR_MEM_TAG_COUNT ? names[tag] : "unknown";
 }

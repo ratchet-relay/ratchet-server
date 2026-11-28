@@ -1,0 +1,6 @@
+RR_CLIENT_0 {
+	global:
+		rrc_*;
+	local:
+		*;
+};

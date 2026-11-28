@@ -1,0 +1,210 @@
+#include "testcluster.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "platform/dir.h"
+#include "platform/file.h"
+#include "platform/socket.h"
+#include "platform/thread.h"
+
+uint16_t tc_ports[TC_NODES];
+rr_server_t *tc_srv[TC_NODES];
+
+static rr_config_t cfgs[TC_NODES];
+static rr_thread_t threads[TC_NODES];
+static char root[128];
+
+uint16_t tc_free_port(void)
+{
+	rr_socket_t s;
+	uint16_t port = 0;
+
+	if (rr_socket_listen("127.0.0.1", 0, &s) == RR_OK) {
+		rr_socket_port(&s, &port);
+		rr_socket_close(&s);
+	}
+
+	return port;
+}
+
+static void rm_tree(const char *path);
+
+static rr_status_t rm_visit(const char *name, void *ctx)
+{
+	char path[256];
+
+	snprintf(path, sizeof(path), "%s/%s", (const char *) ctx, name);
+
+	if (rr_file_unlink(path) != RR_OK) {
+		rm_tree(path);
+	}
+
+	return RR_OK;
+}
+
+static void rm_tree(const char *path)
+{
+	char base[256];
+
+	snprintf(base, sizeof(base), "%s", path);
+
+	if (rr_dir_list(path, rm_visit, base) == RR_OK) {
+		rr_dir_remove(path);
+	}
+}
+
+void tc_cert_path(const char *who, char *out, size_t cap)
+{
+	snprintf(out, cap, "%s/%s.crt", root, who);
+}
+
+void tc_key_path(const char *who, char *out, size_t cap)
+{
+	snprintf(out, cap, "%s/%s.key", root, who);
+}
+
+void tc_ca_path(char *out, size_t cap)
+{
+	snprintf(out, cap, "%s/ca.crt", root);
+}
+
+static int make_pki(void)
+{
+	rrt_ca_t ca;
+	char cert[160];
+	char key[160];
+	char uri[128];
+	int rc = 0;
+
+	if (rr_dir_create_all(root) != RR_OK || rrt_ca_create(&ca, "rr cluster test ca") != 0) {
+		return 1;
+	}
+
+	tc_ca_path(cert, sizeof(cert));
+	rc |= rrt_ca_write(&ca, cert);
+
+	for (int i = 1; i <= TC_NODES; i++) {
+		char name[16];
+
+		snprintf(name, sizeof(name), "node%d", i);
+		tc_cert_path(name, cert, sizeof(cert));
+		tc_key_path(name, key, sizeof(key));
+		snprintf(uri, sizeof(uri), TC_NODE_PREFIX "%d", i);
+		rc |= rrt_issue(&ca, uri, cert, key);
+	}
+
+	tc_cert_path("admin", cert, sizeof(cert));
+	tc_key_path("admin", key, sizeof(key));
+	rc |= rrt_issue(&ca, TC_ADMIN, cert, key);
+	tc_cert_path("user", cert, sizeof(cert));
+	tc_key_path("user", key, sizeof(key));
+	rc |= rrt_issue(&ca, TC_USER, cert, key);
+	rrt_ca_free(&ca);
+	return rc;
+}
+
+int tc_setup(const char *dir)
+{
+	snprintf(root, sizeof(root), "%s", dir);
+	rm_tree(root);
+	return make_pki();
+}
+
+static void make_config(int i)
+{
+	rr_config_t *c = &cfgs[i];
+	rr_global_config_t *g;
+	uint32_t k = 0;
+
+	rr_config_defaults(c);
+	g = &c->global;
+	g->node_id = (uint32_t) i + 1;
+	g->encryption_enabled = false;
+	c->topic_defaults.encryption_enabled = false;
+	g->txlog_file_bytes = 1u << 20;
+	g->checkpoint_interval_ms = 50;
+	g->txlog_retain_bytes = 0;
+	g->client_listener = true;
+	g->max_connections = 16;
+	snprintf(g->admin_principal, sizeof(g->admin_principal), "%s", TC_ADMIN);
+	snprintf(g->listen_addr, sizeof(g->listen_addr), "127.0.0.1");
+	g->listen_port = tc_ports[i];
+	snprintf(g->tls_cert_path, sizeof(g->tls_cert_path), "%s/node%d.crt", root, i + 1);
+	snprintf(g->tls_key_path, sizeof(g->tls_key_path), "%s/node%d.key", root, i + 1);
+	snprintf(g->tls_ca_path, sizeof(g->tls_ca_path), "%s/ca.crt", root);
+	snprintf(g->peer_id_prefix, sizeof(g->peer_id_prefix), "%s", TC_NODE_PREFIX);
+	snprintf(g->txlog_dir, sizeof(g->txlog_dir), "%s/n%d/txlog", root, i + 1);
+	snprintf(g->data_dir, sizeof(g->data_dir), "%s/n%d/topics", root, i + 1);
+
+	for (int j = 0; j < TC_NODES; j++) {
+		if (j != i) {
+			g->peers[k].id = j + 1;
+			snprintf(g->peers[k].host, sizeof(g->peers[k].host), "127.0.0.1");
+			g->peers[k].port = tc_ports[j];
+			k++;
+		}
+	}
+
+	g->peer_count = k;
+}
+
+static void *run_main(void *arg)
+{
+	rr_status_t st = rr_server_run(arg);
+
+	return (void *) (long) st;
+}
+
+int tc_start(void)
+{
+	for (int i = 0; i < TC_NODES; i++) {
+		tc_ports[i] = tc_free_port();
+	}
+
+	for (int i = 0; i < TC_NODES; i++) {
+		make_config(i);
+
+		if (rr_dir_create_all(cfgs[i].global.txlog_dir) != RR_OK ||
+		    rr_dir_create_all(cfgs[i].global.data_dir) != RR_OK ||
+		    rr_server_create(&cfgs[i], &tc_srv[i]) != RR_OK) {
+			return 1;
+		}
+	}
+
+	for (int i = 0; i < TC_NODES; i++) {
+		if (rr_thread_create(&threads[i], run_main, tc_srv[i]) != RR_OK) {
+			return 1;
+		}
+	}
+
+	return 0;
+}
+
+void tc_stop(void)
+{
+	for (int i = 0; i < TC_NODES; i++) {
+		if (tc_srv[i] != NULL) {
+			rr_server_stop(tc_srv[i]);
+		}
+	}
+
+	for (int i = 0; i < TC_NODES; i++) {
+		if (tc_srv[i] != NULL) {
+			rr_thread_join(&threads[i], NULL);
+			rr_server_destroy(tc_srv[i]);
+			tc_srv[i] = NULL;
+		}
+	}
+}
+
+int tc_leader(void)
+{
+	for (int i = 0; i < TC_NODES; i++) {
+		if (tc_srv[i] != NULL && rr_server_is_leader(tc_srv[i])) {
+			return i;
+		}
+	}
+
+	return -1;
+}

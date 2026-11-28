@@ -1,0 +1,25 @@
+# The frame codecs of the server are compiled in, so the library links nothing else of it.
+add_library(rr_client SHARED
+	client_connect.c
+	client_error.c
+	client_link.c
+	client_request.c
+	client_topic.c
+	../net/client_consume_frame.c
+	../net/client_frame.c
+	../net/client_txn_frame.c
+	../net/frame.c)
+
+target_link_libraries(rr_client PRIVATE rr_core rr_platform rr_crypto rr_format
+	OpenSSL::SSL OpenSSL::Crypto)
+
+set_target_properties(rr_client PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION 0)
+
+# Only the rrc_ functions leave the library. The static modules inside it stay private.
+if(APPLE)
+	target_link_options(rr_client PRIVATE
+		-Wl,-exported_symbols_list,${CMAKE_CURRENT_SOURCE_DIR}/rr_client.exp)
+else()
+	target_link_options(rr_client PRIVATE
+		-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/rr_client.map)
+endif()

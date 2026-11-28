@@ -1,0 +1,16 @@
+foreach(_name BINDIR SYSCONFDIR)
+	set(_value "${RR_CERTGEN_${_name}}")
+
+	if(NOT IS_ABSOLUTE "${_value}")
+		set(_value "${CMAKE_INSTALL_PREFIX}/${_value}")
+	endif()
+
+	set(RR_CERTGEN_${_name}_ABS "${_value}")
+endforeach()
+
+set(RR_SYSCONF_DIR "${RR_CERTGEN_SYSCONFDIR_ABS}")
+set(RR_VERSION "${RR_CERTGEN_VERSION}")
+
+configure_file("${RR_CERTGEN_SOURCE}" "$ENV{DESTDIR}${RR_CERTGEN_BINDIR_ABS}/rr_certgen" @ONLY
+	FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE
+		WORLD_READ WORLD_EXECUTE)

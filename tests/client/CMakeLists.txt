@@ -1,0 +1,15 @@
+add_library(rr_testcluster STATIC testcluster.c ../net/testpki.c)
+target_include_directories(rr_testcluster PUBLIC ../net ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(rr_testcluster PUBLIC rr_server)
+
+add_executable(test_client test_client.c)
+target_link_libraries(test_client PRIVATE rr_testcluster rr_client)
+add_test(NAME client COMMAND test_client)
+set_tests_properties(client PROPERTIES TIMEOUT 120)
+
+add_executable(test_rr_topics test_rr_topics.c)
+target_compile_definitions(test_rr_topics PRIVATE RR_TOPICS_PATH="$<TARGET_FILE:rr_topics>")
+target_link_libraries(test_rr_topics PRIVATE rr_testcluster)
+add_dependencies(test_rr_topics rr_topics)
+add_test(NAME rr_topics COMMAND test_rr_topics)
+set_tests_properties(rr_topics PROPERTIES TIMEOUT 180)
