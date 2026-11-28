@@ -249,7 +249,7 @@ typedef struct rr_net_subscribe {
 typedef struct rr_net_subscribe_ok {
 	uint32_t request_id;
 	uint32_t subscription_id;
-	/* Changes on a SEEK or a takeover, see ~/projects/claude-files/ratchet-server/DESIGN.md */
+	/* Changes on a SEEK or a takeover */
 	uint32_t generation;
 	uint64_t cursor;
 	uint32_t batch_max_messages;
