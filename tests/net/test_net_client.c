@@ -567,12 +567,8 @@ static int wait_count(const rr_dl_t *dl, int which, int want)
 static int load_ext(const char *path, rr_ext_manager_t **m)
 {
 	rr_ext_spec_t spec;
-	rr_file_t f;
 
 	spec.path = path;
-	CHECK(rr_file_open(path, RR_FILE_READ, &f) == RR_OK);
-	CHECK(rr_crypto_sha256_file(&f, spec.sha256) == RR_OK);
-	rr_file_close(&f);
 	CHECK(rr_ext_load(&spec, 1, NULL, m) == RR_OK);
 	return 0;
 }

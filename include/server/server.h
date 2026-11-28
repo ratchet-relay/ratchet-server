@@ -132,16 +132,18 @@ uint64_t rr_server_acl_version(const rr_server_t *srv);
 
 /*
  * True when the principal may do the action on the topic. Deny by default. The bootstrap
- * admin_principal may do the admin action while no rule gives full admin (see docs/DESIGN.md).
+ * admin_principal may do the admin action while no rule gives full admin (see
+ * ~/projects/claude-files/ratchet-server/DESIGN.md).
  */
 int rr_server_authorize(const rr_server_t *srv, const char *principal, const char *topic,
                         uint8_t action);
 
 /*
- * Consumer cursors (see "Consume path and cursors" in docs/DESIGN.md). On the Raft thread, on any
- * node. A node keeps the latest cursor of its consumers locally. Every ack_flush_interval it sends
- * the ones that are ahead of the replicated cursor to the leader, which writes them to the log in
- * one CURSOR entry. The caller has checked that the principal may consume the topic.
+ * Consumer cursors (see "Consume path and cursors" in
+ * ~/projects/claude-files/ratchet-server/DESIGN.md). On the Raft thread, on any node. A node keeps
+ * the latest cursor of its consumers locally. Every ack_flush_interval it sends the ones that are
+ * ahead of the replicated cursor to the leader, which writes them to the log in one CURSOR entry.
+ * The caller has checked that the principal may consume the topic.
  *
  * rr_server_cursor_ack records that the subscription (topic id and name) has processed every
  * message up to the topic sequence value in the given generation. RR_ERR_NOT_FOUND for an unknown
@@ -170,12 +172,13 @@ void rr_server_cursor_get(const rr_server_t *srv, uint32_t topic_id, const char 
                           int replicated_only, uint32_t *generation, uint64_t *value);
 
 /*
- * The active role of a subscription (see "Phase 3" in docs/DESIGN.md). On the Raft thread, on any
- * node. rr_server_lease_request says that the connection with this session (not 0) of this node
- * wants the active role of the subscription. The leader keeps the requests in order of arrival and
- * gives the role to the oldest one when it is free, with a LEASE entry that also bumps the
- * generation. The node tells the leader again at each refresh, so a lost frame or a leader change
- * heals. rr_server_lease_release gives the role up, or leaves the queue: the cursor flush of the
+ * The active role of a subscription (see "Phase 3" in
+ * ~/projects/claude-files/ratchet-server/DESIGN.md). On the Raft thread, on any node.
+ * rr_server_lease_request says that the connection with this session (not 0) of this node wants the
+ * active role of the subscription. The leader keeps the requests in order of arrival and gives the
+ * role to the oldest one when it is free, with a LEASE entry that also bumps the generation. The
+ * node tells the leader again at each refresh, so a lost frame or a leader change heals.
+ * rr_server_lease_release gives the role up, or leaves the queue: the cursor flush of the
  * subscription goes first and the next owner starts after the last ack. RR_ERR_NOT_FOUND for an
  * unknown topic, or a release of a request that is not there, RR_ERR_INVALID for a bad name or a
  * session of 0, RR_ERR_LIMIT when a list is full.

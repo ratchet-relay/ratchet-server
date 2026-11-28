@@ -1,0 +1,76 @@
+@RR_EXT_PREFIX_LINE@
+
+if(NOT TARGET RatchetExt::abi)
+	add_library(RatchetExt::abi INTERFACE IMPORTED)
+	set_target_properties(RatchetExt::abi PROPERTIES
+		INTERFACE_INCLUDE_DIRECTORIES "@RR_EXT_INCLUDE_EXPR@")
+endif()
+
+set(RR_EXTENSION_DIR_DEFAULT "@RR_EXT_DIR_EXPR@")
+set(RR_EXTENSION_DIR "${RR_EXTENSION_DIR_DEFAULT}" CACHE PATH "Folder where an extension is installed")
+set(RR_RATCHETIZE "@RR_EXT_BIN_EXPR@/ratchetize")
+
+# rr_add_extension(<name> SOURCES <file>...)
+function(rr_add_extension name)
+	cmake_parse_arguments(ARG "" "" "SOURCES" ${ARGN})
+
+	add_library(${name} MODULE ${ARG_SOURCES})
+	target_link_libraries(${name} PRIVATE RatchetExt::abi)
+	set_target_properties(${name} PROPERTIES
+		PREFIX ""
+		C_STANDARD 11
+		C_STANDARD_REQUIRED ON
+		C_EXTENSIONS OFF
+		C_VISIBILITY_PRESET hidden)
+
+	if("${RR_EXTENSION_DIR}" STREQUAL "${RR_EXTENSION_DIR_DEFAULT}")
+		set(_rr_by_name TRUE)
+	else()
+		set(_rr_by_name FALSE)
+	endif()
+
+	set(_rr_tool "${RR_RATCHETIZE}")
+
+	# In the standard folder, rr.conf follows the extension. The check runs before the copy, so a
+	# setting that does not fit stops the install with nothing written.
+	install(CODE "
+		if(${_rr_by_name} AND EXISTS \"${_rr_tool}\" AND \"\$ENV{DESTDIR}\" STREQUAL \"\")
+			execute_process(COMMAND \"${_rr_tool}\" --register --check \"$<TARGET_FILE:${name}>\"
+				RESULT_VARIABLE _rr_rc)
+
+			if(NOT _rr_rc EQUAL 0 AND NOT _rr_rc EQUAL 10)
+				message(FATAL_ERROR \"rr.conf does not fit ${name}: nothing was installed.\")
+			endif()
+		endif()
+	")
+
+	install(TARGETS ${name} LIBRARY DESTINATION "${RR_EXTENSION_DIR}")
+
+	install(CODE "
+		set(_rr_name \"$<TARGET_FILE_NAME:${name}>\")
+		set(_rr_done FALSE)
+
+		if(${_rr_by_name} AND EXISTS \"${_rr_tool}\" AND \"\$ENV{DESTDIR}\" STREQUAL \"\")
+			execute_process(COMMAND \"${_rr_tool}\" --register \"${RR_EXTENSION_DIR}/\${_rr_name}\"
+				RESULT_VARIABLE _rr_rc)
+
+			if(_rr_rc EQUAL 0)
+				set(_rr_done TRUE)
+			elseif(NOT _rr_rc EQUAL 10)
+				message(WARNING \"rr.conf was not changed: add the lines by hand.\")
+			endif()
+		endif()
+
+		if(NOT _rr_done)
+			if(${_rr_by_name})
+				set(_rr_entry \"\${_rr_name}\")
+			else()
+				set(_rr_entry \"${RR_EXTENSION_DIR}/\${_rr_name}\")
+			endif()
+
+			message(STATUS \"Add this line to [extensions] in rr.conf:\")
+			message(STATUS \"  extension = \${_rr_entry}\")
+			message(STATUS \"Settings go in [ext.${name}].\")
+		endif()
+	")
+endfunction()

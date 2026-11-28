@@ -75,8 +75,8 @@
  *                    length (1), batch max messages (4, 0 for the server default), batch max bytes
  *                    (4, 0 for the server default), flags (2), extension length (2), subscription
  *                    name, topic name, extension bytes. Flags and the extension are reserved for
- *                    a join of topics (docs/joins.md): both must be zero until then, and a decoder
- *                    rejects anything else.
+ *                    a join of topics (see joins.md in ~/projects/claude-files/ratchet-server/):
+ *                    both must be zero until then, and a decoder rejects anything else.
  *   SUBSCRIBE_OK:    request id (4), subscription id (4), generation (4), cursor (8), batch max
  *                    messages (4), batch max bytes (4), flags (2), reserved (2). The flags tell
  *                    the shape the server opened: zero until a join exists. The first message sent

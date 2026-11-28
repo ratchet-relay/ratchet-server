@@ -1,0 +1,49 @@
+include(CMakePackageConfigHelpers)
+
+set(RR_EXT_PKG_DIR ${RR_INSTALL_LIBDIR}/cmake/RatchetExt)
+
+# Paths in the package file follow the package file, so a moved install still works.
+if(IS_ABSOLUTE "${RR_INSTALL_LIBDIR}")
+	set(RR_EXT_PREFIX_LINE "set(_rr_prefix \"${CMAKE_INSTALL_PREFIX}\")")
+else()
+	string(REPLACE "/" ";" _rr_segments "${RR_INSTALL_LIBDIR}")
+	list(LENGTH _rr_segments _rr_depth)
+	math(EXPR _rr_depth "${_rr_depth} + 2")
+	string(REPEAT "../" ${_rr_depth} _rr_up)
+	set(RR_EXT_PREFIX_LINE
+		"get_filename_component(_rr_prefix \"\${CMAKE_CURRENT_LIST_DIR}/${_rr_up}\" ABSOLUTE)")
+endif()
+
+function(rr_dir_expr out dir)
+	if(IS_ABSOLUTE "${dir}")
+		set(${out} "${dir}" PARENT_SCOPE)
+	else()
+		set(${out} "\${_rr_prefix}/${dir}" PARENT_SCOPE)
+	endif()
+endfunction()
+
+rr_dir_expr(RR_EXT_INCLUDE_EXPR "${RR_INSTALL_INCLUDEDIR}")
+rr_dir_expr(RR_EXT_DIR_EXPR "${RR_INSTALL_EXTDIR}")
+rr_dir_expr(RR_EXT_BIN_EXPR "${RR_INSTALL_BINDIR}")
+
+configure_file(${CMAKE_CURRENT_SOURCE_DIR}/RatchetExtConfig.cmake.in
+	${CMAKE_CURRENT_BINARY_DIR}/RatchetExtConfig.cmake @ONLY)
+
+write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/RatchetExtConfigVersion.cmake
+	VERSION ${PROJECT_VERSION} COMPATIBILITY SameMinorVersion)
+
+install(FILES
+	${CMAKE_CURRENT_BINARY_DIR}/RatchetExtConfig.cmake
+	${CMAKE_CURRENT_BINARY_DIR}/RatchetExtConfigVersion.cmake
+	DESTINATION ${RR_EXT_PKG_DIR} COMPONENT devel)
+
+# The script takes the install prefix, so it is made at install time, as rr.conf.example is.
+install(CODE "
+	set(RR_TOOLS_BINDIR \"${RR_INSTALL_BINDIR}\")
+	set(RR_TOOLS_PKGDIR \"${RR_EXT_PKG_DIR}\")
+	set(RR_TOOLS_EXTDIR \"${RR_INSTALL_EXTDIR}\")
+	set(RR_TOOLS_SYSCONFDIR \"${RR_INSTALL_SYSCONFDIR}\")
+	set(RR_TOOLS_VERSION \"${PROJECT_VERSION}\")
+	set(RR_TOOLS_SOURCE \"${CMAKE_CURRENT_SOURCE_DIR}/ratchetize.in\")
+" COMPONENT devel)
+install(SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/install_ratchetize.cmake COMPONENT devel)

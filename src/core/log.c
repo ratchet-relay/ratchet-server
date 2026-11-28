@@ -146,7 +146,10 @@ static const char *base_name(const char *path)
 	return slash != NULL ? slash + 1 : path;
 }
 
-void rr_log_write(rr_log_level_t level, const char *file, int line, const char *fmt, ...)
+static void log_va(rr_log_level_t level, const char *name, int line, const char *fmt, va_list ap)
+    RR_PRINTF_LIKE(4, 0);
+
+static void log_va(rr_log_level_t level, const char *name, int line, const char *fmt, va_list ap)
 {
 	char buf[RR_LOG_LINE_MAX];
 	char now[RR_LOG_TIME_BYTES];
@@ -154,14 +157,8 @@ void rr_log_write(rr_log_level_t level, const char *file, int line, const char *
 	now_string(now);
 
 	if (rr_log_get_format() == RR_LOG_FORMAT_JSON) {
-		va_list jap;
-
-		va_start(jap, fmt);
-
-		size_t jlen = rr_log_json_build(buf, sizeof(buf), now, rr_log_level_name(level),
-		                                base_name(file), line, fmt, jap);
-
-		va_end(jap);
+		size_t jlen =
+		    rr_log_json_build(buf, sizeof(buf), now, rr_log_level_name(level), name, line, fmt, ap);
 
 		if (jlen > 0) {
 			rr_log_sink_fn jsink = g_sink != NULL ? g_sink : rr_log_stderr_sink;
@@ -173,7 +170,7 @@ void rr_log_write(rr_log_level_t level, const char *file, int line, const char *
 	}
 
 	const char *tag = (unsigned) level <= (unsigned) RR_LOG_ERROR ? level_tags[level] : "?";
-	int head = snprintf(buf, sizeof(buf), "[%s][%-5s][%s:%d] - ", now, tag, base_name(file), line);
+	int head = snprintf(buf, sizeof(buf), "[%s][%-5s][%s:%d] - ", now, tag, name, line);
 
 	if (head < 0 || (size_t) head + MIN_ROOM >= sizeof(buf)) {
 		return;
@@ -181,13 +178,7 @@ void rr_log_write(rr_log_level_t level, const char *file, int line, const char *
 
 	size_t start = (size_t) head;
 	size_t room = sizeof(buf) - start - 1; /* the last byte is the newline */
-	va_list ap;
-
-	va_start(ap, fmt);
-
 	int n = vsnprintf(buf + start, room + 1, fmt, ap);
-
-	va_end(ap);
 
 	size_t len;
 
@@ -213,4 +204,22 @@ void rr_log_write(rr_log_level_t level, const char *file, int line, const char *
 	rr_log_sink_fn sink = g_sink != NULL ? g_sink : rr_log_stderr_sink;
 
 	sink(g_sink_ctx, level, buf, start + len + 1);
+}
+
+void rr_log_write(rr_log_level_t level, const char *file, int line, const char *fmt, ...)
+{
+	va_list ap;
+
+	va_start(ap, fmt);
+	log_va(level, base_name(file), line, fmt, ap);
+	va_end(ap);
+}
+
+void rr_log_write_tagged(rr_log_level_t level, const char *tag, int line, const char *fmt, ...)
+{
+	va_list ap;
+
+	va_start(ap, fmt);
+	log_va(level, tag, line, fmt, ap);
+	va_end(ap);
 }

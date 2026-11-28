@@ -16,11 +16,11 @@
 rr_status_t rr_config_parse_peers(const char *value, rr_peer_config_t *out, uint32_t *count);
 
 /*
- * "<64 hex digits> <absolute path>, ...". The digits are lower case. An empty value gives no
- * extensions. A bad item, a repeated path or more than RR_EXTENSIONS_MAX items is an error.
+ * Add one extension: an absolute path, or a file name of letters, digits, ".", "_" and "-" that
+ * does not start with "." and has no "..". A bad value, a repeat or more than RR_EXTENSIONS_MAX is
+ * an error. out has room for RR_EXTENSIONS_MAX items.
  */
-rr_status_t rr_config_parse_extensions(const char *value, rr_extension_config_t *out,
-                                       uint32_t *count);
+rr_status_t rr_config_add_extension(const char *value, rr_extension_config_t *out, uint32_t *count);
 
 typedef enum rr_config_kind {
 	RR_CFG_STR,
@@ -34,8 +34,8 @@ typedef enum rr_config_kind {
 	RR_CFG_FSYNC,
 	RR_CFG_LOGLEVEL,
 	RR_CFG_LOGFORMAT,
-	RR_CFG_PEERS,     /* fills peers and peer_count of the global settings */
-	RR_CFG_EXTENSIONS /* fills extensions and extension_count */
+	RR_CFG_PEERS,    /* fills peers and peer_count of the global settings */
+	RR_CFG_EXTENSION /* adds one item to extensions and extension_count */
 } rr_config_kind_t;
 
 typedef enum rr_config_target {

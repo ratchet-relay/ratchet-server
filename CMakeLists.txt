@@ -78,10 +78,11 @@ target_link_libraries(rrcore INTERFACE
 	rr_core rr_platform rr_crypto rr_format rr_config rr_storage rr_consensus rr_txn rr_net rr_abi rr_server
 	OpenSSL::Crypto OpenSSL::SSL)
 
-add_executable(rrd src/server/main.c)
+add_executable(rrd src/server/main.c src/server/extinfo.c)
 target_link_libraries(rrd PRIVATE rrcore)
 
 include(cmake/install.cmake)
+add_subdirectory(tools)
 
 if(RR_BUILD_TESTS)
 	enable_testing()

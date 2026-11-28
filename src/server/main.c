@@ -14,8 +14,11 @@
 #include "platform/signal.h"
 #include "server/server.h"
 #include "server/shutdown.h"
+#include "server_extinfo_internal.h"
 
-#define USAGE "usage: rrd -D <datadir> | rrd --config <file> [-D <datadir>]\n"
+#define USAGE                                                                                      \
+	"usage: rrd -D <datadir> | rrd --config <file> [-D <datadir>]\n"                               \
+	"       rrd --extension-info <module> | rrd --extension-check <module> <key> <value>\n"
 
 /* While a shutdown runs, the current step is logged again at this interval. */
 #define SHUTDOWN_WATCH_MS 5000u
@@ -118,7 +121,6 @@ static rr_status_t load_extensions(const rr_config_t *cfg, rr_ext_manager_t **ou
 
 	for (uint32_t i = 0; i < g->extension_count; i++) {
 		specs[i].path = g->extensions[i].path;
-		memcpy(specs[i].sha256, g->extensions[i].sha256, sizeof(specs[i].sha256));
 	}
 
 	for (uint32_t i = 0; i < cfg->ext_section_count; i++) {
@@ -161,6 +163,14 @@ int main(int argc, char **argv)
 {
 	const char *datadir = getenv("RRDATA");
 	const char *path = NULL;
+
+	if (argc == 3 && strcmp(argv[1], "--extension-info") == 0) {
+		return rr_extinfo_describe(argv[2]);
+	}
+
+	if (argc == 5 && strcmp(argv[1], "--extension-check") == 0) {
+		return rr_extinfo_check(argv[2], argv[3], argv[4]);
+	}
 
 	for (int i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "-D") == 0 && i + 1 < argc) {

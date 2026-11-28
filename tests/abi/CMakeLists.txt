@@ -10,7 +10,8 @@ set(ext_variants
 	REJECT
 	VETO
 	SETTINGS
-	SETTINGS_REQ)
+	SETTINGS_REQ
+	SETTINGS_TABLE)
 
 foreach(variant IN LISTS ext_variants)
 	string(TOLOWER ${variant} lower)
@@ -36,9 +37,10 @@ target_compile_definitions(test_ext PRIVATE
 	EXT_NO_NAME="$<TARGET_FILE:ext_test_no_name>"
 	EXT_REJECT="$<TARGET_FILE:ext_test_reject>"
 	EXT_SETTINGS="$<TARGET_FILE:ext_test_settings>"
-	EXT_SETTINGS_REQ="$<TARGET_FILE:ext_test_settings_req>")
+	EXT_SETTINGS_REQ="$<TARGET_FILE:ext_test_settings_req>"
+	EXT_SETTINGS_TABLE="$<TARGET_FILE:ext_test_settings_table>")
 add_dependencies(test_ext
 	ext_test_good ext_test_bad_abi ext_test_no_init ext_test_init_fails ext_test_sink_logs
 	ext_test_other ext_test_bad_name ext_test_no_name ext_test_reject ext_test_veto
-	ext_test_settings ext_test_settings_req)
+	ext_test_settings ext_test_settings_req ext_test_settings_table)
 add_test(NAME abi COMMAND test_ext)

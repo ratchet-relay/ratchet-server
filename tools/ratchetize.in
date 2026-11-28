@@ -1,0 +1,846 @@
+#!/usr/bin/env bash
+# ratchetize: make the files of a new Ratchet Relay extension.
+
+set -eu
+export LC_ALL=C
+
+cmakedir="${RATCHET_CMAKE_DIR:-@RR_EXT_CMAKE_DIR@}"
+extdir='@RR_EXT_DIR@'
+version='@RR_VERSION@'
+sysconfdir='@RR_SYSCONF_DIR@'
+bindir='@RR_BIN_DIR@'
+
+# category, hook, kind (before: may reject, after: result and end time, on: event only), event
+HOOK_TABLE="connection before_accept before accept
+connection after_accept after accept
+connection on_disconnect on disconnect
+publish before_publish before publish
+publish after_publish after publish
+commit before_commit before commit
+commit after_commit after commit
+txn on_txn_begin on txn
+txn on_txn_abort on txn
+storage after_flush after flush
+storage after_apply after apply
+storage after_checkpoint after checkpoint
+storage after_compact after compact
+storage after_roll after roll
+storage after_detach after detach"
+
+usage()
+{
+	echo "Usage: ratchetize [--hooks=<list>] <name> [path]"
+	echo "       ratchetize --clean [path]"
+	echo "       ratchetize --register [--check] <module>"
+	echo "       ratchetize --list-hooks | --help | --version"
+	echo
+	echo "Makes an extension skeleton in path (default: the current directory)."
+	echo "name: lower case letters, digits and _, starts with a letter, at most 63 characters."
+	echo "Names that start with rr_ are reserved."
+	echo
+	echo "--hooks takes categories or hook names, separated by commas, or all, or none (default)."
+	echo "Run --list-hooks to see them."
+	echo
+	echo "--clean removes the cmake build files in path (default: the current directory) and points"
+	echo "the find_package line of CMakeLists.txt at this install. It keeps your sources, the rest of"
+	echo "CMakeLists.txt and the installed module."
+	echo
+	echo "--register is run by the install of an extension. It adds the extension and its settings"
+	echo "to rr.conf (rr.conf.example when there is no rr.conf) when the module is in the extension"
+	echo "folder. --check only looks, and stops on a setting that does not fit."
+}
+
+list_hooks()
+{
+	printf '%-10s  %-16s  %-6s  %s\n' CATEGORY HOOK TYPE EVENT
+	printf '%-10s  %-16s  %-6s  %s\n' ---------- ---------------- ------ ----------
+
+	while read -r category hook kind event; do
+		printf '%-10s  %-16s  %-6s  %s\n' "$category" "$hook" "$kind" "$event"
+	done <<EOF
+$HOOK_TABLE
+EOF
+
+	echo
+	echo "before: runs first and may reject. after: sees the result and the end time."
+	echo "on: sees the event only."
+	echo "Use --hooks=<category or hook>[,...], all, or none."
+}
+
+fail()
+{
+	echo "ratchetize: $1" >&2
+	exit 1
+}
+
+valid_name()
+{
+	case "$1" in
+	"" | [!a-z]* | *[!a-z0-9_]*) return 1 ;;
+	esac
+
+	[ "${#1}" -le 63 ]
+}
+
+selected=" "
+
+resolve_hooks()
+{
+	local item found
+
+	for item in $(printf '%s' "$1" | tr ',' ' '); do
+		case "$item" in
+		none) continue ;;
+		esac
+
+		found=0
+
+		while read -r category hook kind event; do
+			if [ "$item" = all ] || [ "$item" = "$category" ] || [ "$item" = "$hook" ]; then
+				found=1
+
+				case "$selected" in
+				*" $hook "*) ;;
+				*) selected="$selected$hook " ;;
+				esac
+			fi
+		done <<EOF
+$HOOK_TABLE
+EOF
+
+		if [ "$found" = 0 ]; then
+			echo "ratchetize: unknown hook or category '$item'. Valid:" >&2
+			list_hooks >&2
+			exit 1
+		fi
+	done
+}
+
+is_selected()
+{
+	case "$selected" in
+	*" $1 "*) return 0 ;;
+	esac
+
+	return 1
+}
+
+write_cmake()
+{
+	cat <<'EOF'
+cmake_minimum_required(VERSION 3.20)
+project(__NAME__ VERSION 0.1.0 LANGUAGES C)
+
+EOF
+	printf 'find_package(RatchetExt REQUIRED HINTS "%s")\n' "$cmakedir"
+	cat <<'EOF'
+
+rr_add_extension(__NAME__ SOURCES __NAME__.c)
+EOF
+}
+
+write_header()
+{
+	cat <<'EOF'
+#ifndef __GUARD___H
+#define __GUARD___H
+
+#include <stdint.h>
+
+#include "abi/rr_ext.h"
+
+typedef struct __NAME___ctx {
+	const rr_ext_host_t *host;
+} __NAME___ctx_t;
+
+#endif
+EOF
+}
+
+write_stubs()
+{
+	while read -r category hook kind event; do
+		is_selected "$hook" || continue
+
+		case "$kind" in
+		before)
+			printf 'static int hook_%s(void *ext_ctx, rr_ext_%s_event_t *ev)\n{\n' "$hook" "$event"
+			printf '\t(void) ext_ctx;\n\t(void) ev;\n\n\treturn RR_EXT_CONTINUE;\n}\n\n'
+			;;
+		after)
+			printf 'static void hook_%s(void *ext_ctx, const rr_ext_%s_event_t *ev, int result,\n' \
+				"$hook" "$event"
+			printf '\t\tuint64_t end_us)\n{\n'
+			printf '\t(void) ext_ctx;\n\t(void) ev;\n\t(void) result;\n\t(void) end_us;\n}\n\n'
+			;;
+		on)
+			printf 'static void hook_%s(void *ext_ctx, const rr_ext_%s_event_t *ev)\n{\n' \
+				"$hook" "$event"
+			printf '\t(void) ext_ctx;\n\t(void) ev;\n}\n\n'
+			;;
+		esac
+	done <<EOF
+$HOOK_TABLE
+EOF
+}
+
+write_hook_registration()
+{
+	local any=0
+
+	while read -r category hook kind event; do
+		is_selected "$hook" && any=1
+	done <<EOF
+$HOOK_TABLE
+EOF
+
+	[ "$any" = 1 ] || return 0
+
+	printf '\n\trr_ext_hooks_t hooks = {\n\t\t.size = (uint32_t) sizeof(hooks),\n\t\t.ctx = self,\n'
+
+	while read -r category hook kind event; do
+		is_selected "$hook" && printf '\t\t.%s = hook_%s,\n' "$hook" "$hook"
+	done <<EOF
+$HOOK_TABLE
+EOF
+
+	cat <<'EOF'
+	};
+
+	if (host->register_hooks(host->host_ctx, &hooks) != 0) {
+		host->release(host->host_ctx, self);
+		return -1;
+	}
+EOF
+}
+
+write_source()
+{
+	cat <<'EOF'
+#include "__NAME__.h"
+
+/* Settings: enable this table and the matching code in rr_ext_init, or delete both. */
+/* A NULL default makes a setting required. Values go in [ext.__NAME__] of rr.conf. */
+/* The install reads the table through the export and adds the settings to rr.conf. */
+/*
+static const rr_ext_setting_def_t settings[] = {
+	RR_EXT_BOOL("enabled", "true"),
+	RR_EXT_U64("interval_ms", "1000", 1, 3600000),
+	RR_EXT_STRING("label", NULL, 63),
+};
+
+RR_EXT_SETTINGS_EXPORT(settings)
+*/
+
+EOF
+	write_stubs
+	cat <<'EOF'
+RR_EXT_EXPORT const char *rr_ext_name(void)
+{
+	return "__NAME__";
+}
+
+RR_EXT_EXPORT uint32_t rr_ext_abi_version(void)
+{
+	return RR_EXT_ABI_VERSION;
+}
+
+RR_EXT_EXPORT int rr_ext_init(const rr_ext_host_t *host, void **ctx)
+{
+	__NAME___ctx_t *self = host->alloc(host->host_ctx, sizeof(*self));
+
+	if (self == NULL) {
+		return -1;
+	}
+
+	self->host = host;
+
+/*
+	uint64_t interval_ms = 0;
+
+	if (!RR_EXT_HOST_HAS(host, register_settings) ||
+	    host->register_settings(host->host_ctx, settings,
+	                            sizeof(settings) / sizeof(settings[0])) != 0 ||
+	    host->get_u64(host->host_ctx, "interval_ms", &interval_ms) != 0) {
+		host->release(host->host_ctx, self);
+		return -1;
+	}
+*/
+EOF
+	write_hook_registration
+	cat <<'EOF'
+
+	RR_EXT_INFO(self->host, "__NAME__ successfully loaded");
+
+	*ctx = self;
+	return 0;
+}
+
+RR_EXT_EXPORT void rr_ext_shutdown(void *ctx)
+{
+	__NAME___ctx_t *self = ctx;
+
+	RR_EXT_INFO(self->host, "__NAME__ successfully unloaded");
+	self->host->release(self->host->host_ctx, self);
+}
+EOF
+}
+
+write_readme()
+{
+	cat <<'EOF'
+# __NAME__
+
+A Ratchet Relay extension.
+
+## Build and install
+
+    cmake -B build
+    cmake --build build
+    cmake --install build
+
+The install copies `__NAME__.so` to the extension folder of the server and prints the line to
+add to the `[extensions]` section of `rr.conf`: `extension = __NAME__.so`. Edit `rr.conf` by hand,
+then restart the server.
+
+## Settings
+
+Settings go in a section named `[ext.__NAME__]`. `__NAME__.c` has a commented-out settings table
+and the matching call in `rr_ext_init`: remove the comment marks to use them.
+
+When the module is installed into the standard extension folder, `cmake --install` also updates
+`rr.conf` (or `rr.conf.example` when there is no `rr.conf`): it adds `extension = __NAME__.so`, adds
+the section `[ext.__NAME__]` and the settings of the table, and removes entries that the table no
+longer declares. A setting with a default is added with that value. A setting with no default is
+added as a comment. A value that is already there must fit the type of the setting, or the install
+stops before it copies anything. When it removes a line, it keeps the old file as `rr.conf.bak`.
+
+## Hooks
+
+Run `ratchetize --list-hooks` to see the hooks. Add one by writing a function with the signature
+in `abi/rr_ext_hooks.h` and setting its field in the `rr_ext_hooks_t` table that `rr_ext_init`
+passes to `register_hooks`.
+
+## Logging
+
+Log with `RR_EXT_TRACE`, `RR_EXT_DEBUG`, `RR_EXT_INFO`, `RR_EXT_WARN` and `RR_EXT_ERROR`, for
+example `RR_EXT_INFO(self->host, "started, %u settings", n)`. Do not write to stdout, stderr or
+syslog: the macros keep every line in the server log, with the name of the extension, the file and
+the line. A message is at most 512 bytes, the end mark included, and a longer one is cut. Never log
+payloads, keys or personal data.
+
+To install elsewhere, pass `-DRR_EXTENSION_DIR=<folder>` to the first `cmake` command.
+To remove the build files, run `ratchetize --clean` in this folder.
+The server runs the module with its own rights. It writes a WARN line when the module or its
+folder can be written by group or others.
+
+The extension API is in `abi/rr_ext.h` and `abi/rr_ext_hooks.h` under the include folder of the
+server install. It is unstable until 1.0.
+EOF
+}
+
+write_gitignore()
+{
+	echo "build/"
+}
+
+# On macOS the newest Command Line Tools SDK may not link. Sets sdk_broken and sdk_path.
+sdk_broken=0
+sdk_path=""
+
+sdk_probe()
+{
+	[ "$(uname -s)" = Darwin ] || return 0
+	[ -z "${SDKROOT:-}" ] || return 0
+
+	local cc="${CC:-cc}" tmp sdk
+
+	tmp="$(mktemp -d)" || return 0
+	printf 'int main(void)\n{\n\treturn 0;\n}\n' >"$tmp/p.c"
+
+	if ! "$cc" "$tmp/p.c" -o "$tmp/p" >/dev/null 2>&1; then
+		sdk_broken=1
+
+		for sdk in /Library/Developer/CommandLineTools/SDKs/MacOSX[0-9]*.sdk; do
+			[ -d "$sdk" ] || continue
+
+			if "$cc" -isysroot "$sdk" "$tmp/p.c" -o "$tmp/p" >/dev/null 2>&1; then
+				sdk_path="$sdk"
+			fi
+		done
+	fi
+
+	rm -f "$tmp/p.c" "$tmp/p"
+	rmdir "$tmp"
+}
+
+# Remove the cmake files of a project. A folder is removed only when it holds a CMakeCache.txt.
+clean_project()
+{
+	local dir="$1" d item found=0
+	local files="CMakeCache.txt CMakeFiles cmake_install.cmake CTestTestfile.cmake"
+
+	files="$files install_manifest.txt compile_commands.json"
+
+	[ -d "$dir" ] || fail "$dir is not a folder"
+	[ -f "$dir/CMakeLists.txt" ] || fail "no CMakeLists.txt in $dir: nothing to clean"
+
+	for d in "$dir"/build "$dir"/build-* "$dir"/cmake-build-*; do
+		if [ -d "$d" ] && [ ! -L "$d" ] && [ -f "$d/CMakeCache.txt" ]; then
+			rm -rf "$d"
+			echo "removed $d"
+			found=1
+		fi
+	done
+
+	for item in $files; do
+		if [ -e "$dir/$item" ] && [ ! -L "$dir/$item" ]; then
+			rm -rf "$dir/$item"
+			echo "removed $dir/$item"
+			found=1
+		fi
+	done
+
+	[ "$found" = 1 ] || echo "nothing to remove in $dir"
+
+	refresh_cmake "$dir"
+}
+
+# Point the find_package line that ratchetize wrote at this install. The rest of the file is kept.
+refresh_cmake()
+{
+	local file="$1/CMakeLists.txt" tmp="$1/CMakeLists.txt.tmp" line seen=0 changed=0
+	local want="find_package(RatchetExt REQUIRED HINTS \"$cmakedir\")"
+
+	if [ ! -f "$cmakedir/RatchetExtConfig.cmake" ]; then
+		echo "CMakeLists.txt left alone: no Ratchet Relay development files in $cmakedir"
+		return 0
+	fi
+
+	while IFS= read -r line || [ -n "$line" ]; do
+		case "$line" in
+		"find_package(RatchetExt "*)
+			seen=1
+			[ "$line" = "$want" ] || changed=1
+			printf '%s\n' "$want"
+			;;
+		*) printf '%s\n' "$line" ;;
+		esac
+	done <"$file" >"$tmp"
+
+	if [ "$seen" = 0 ]; then
+		rm -f "$tmp"
+		echo "CMakeLists.txt left alone: it has no find_package(RatchetExt ...) line"
+	elif [ "$changed" = 1 ]; then
+		mv "$tmp" "$file"
+		echo "updated $file: find_package(RatchetExt) now uses $cmakedir"
+	else
+		rm -f "$tmp"
+		echo "$file is current"
+	fi
+}
+
+# The awk programs of --register. The first lists the active settings of [ext.<name>] as key, value
+# and line number, separated by the control character 037.
+awk_list()
+{
+	cat <<'AWK'
+function trim(s) { sub(/^[ \t\r]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
+/^[ \t]*\[/ { insec = (trim($0) == "[ext." name "]"); next }
+insec {
+	l = trim($0)
+	if (l == "" || substr(l, 1, 1) == "#" || substr(l, 1, 1) == ";") { next }
+	eq = index(l, "=")
+	if (eq == 0) { next }
+	printf "%s\037%s\037%d\n", trim(substr(l, 1, eq - 1)), trim(substr(l, eq + 1)), NR
+}
+AWK
+}
+
+# The second writes the new config to stdout and what it did to the file "report". Exit code 3
+# means the [extensions] section is full.
+awk_edit()
+{
+	cat <<'AWK'
+function trim(s) { sub(/^[ \t\r]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
+function keyof(l,   eq) {
+	l = trim(l)
+	if (l == "" || substr(l, 1, 1) == "#" || substr(l, 1, 1) == ";") { return "" }
+	eq = index(l, "=")
+	if (eq == 0) { return "" }
+	return trim(substr(l, 1, eq - 1))
+}
+function valof(l,   eq) { l = trim(l); eq = index(l, "="); return trim(substr(l, eq + 1)) }
+function commented_key(l,   eq) {
+	l = trim(l)
+	if (substr(l, 1, 1) != "#" && substr(l, 1, 1) != ";") { return "" }
+	sub(/^[#;][ \t]*/, "", l)
+	eq = index(l, "=")
+	if (eq == 0) { return "" }
+	return trim(substr(l, 1, eq - 1))
+}
+function describe(i,   t, s) {
+	t = stype[i]
+	s = t
+	if (t == "bool") { s = "bool, true or false" }
+	else if (t == "enum") { s = "enum, one of: " schoices[i] }
+	else if (t == "string" || t == "path") {
+		if (smax[i] != "0") { s = t ", at most " smax[i] " characters" }
+	} else if (smax[i] != "0") { s = t ", " smin[i] " to " smax[i] }
+	else if (smin[i] != "0") { s = t ", at least " smin[i] }
+	if (shas[i] == "0") { s = s ", required" }
+	return s
+}
+function block(i,   out) {
+	out = "# " describe(i) "\n"
+	if (shas[i] == "1") { out = out skey[i] " = " sdef[i] } else { out = out "# " skey[i] " =" }
+	return out
+}
+BEGIN {
+	while ((getline line < info) > 0) {
+		if (split(line, f, "\t") >= 7 && f[1] == "setting") {
+			ns++
+			skey[ns] = f[2]; stype[ns] = f[3]; smin[ns] = f[5]; smax[ns] = f[6]
+			shas[ns] = f[7]; sdef[ns] = f[8]; schoices[ns] = f[9]
+			declared[f[2]] = ns
+		}
+	}
+	close(info)
+	secname = "[ext." name "]"
+}
+{ L[NR] = $0 }
+END {
+	n = NR
+	cur = ""
+	for (i = 1; i <= n; i++) {
+		t = trim(L[i])
+		if (substr(t, 1, 1) == "[") {
+			cur = t
+			if (cur == "[extensions]") { ex_hdr = i }
+			else if (cur == secname) { es_hdr = i; es_last = i }
+			continue
+		}
+		if (t == "") { continue }
+		k = keyof(t)
+		ck = commented_key(t)
+		if (cur == "[extensions]") {
+			if (k == "extension") {
+				ex_count++; ex_lastext = i
+				v = valof(t)
+				if (v == modfile || v == extdir "/" modfile) { ex_present = 1 }
+			} else if (k == "extension_path") { ex_path = i }
+			else if (ck == "extension") { ex_lastsample = i }
+		} else if (cur == secname) {
+			es_last = i
+			if (k != "") {
+				if (k in declared) { present[k] = 1 }
+				else { del[i] = 1; print "removed from " secname ": " L[i] > report }
+			} else if (ck != "" && (ck in declared)) { present[ck] = 1 }
+		}
+	}
+
+	if (!ex_present) {
+		if (ex_count >= maxext) {
+			print "the [extensions] section already has " ex_count " extension lines, the most there can be" > report
+			exit 3
+		}
+		if (ex_hdr == 0) { need_ex = 1 }
+		else {
+			ex_at = ex_lastext ? ex_lastext : (ex_lastsample ? ex_lastsample : (ex_path ? ex_path : ex_hdr))
+			print "added extension = " modfile > report
+		}
+	}
+
+	addtext = ""
+	for (j = 1; j <= ns; j++) {
+		k = skey[j]
+		if (!(k in present)) {
+			addtext = addtext (addtext == "" ? "" : "\n") block(j)
+			print "added setting " k " to " secname > report
+		}
+	}
+	if (ns > 0 && es_hdr == 0) { need_es = 1 }
+	else if (addtext != "") { es_at = es_last }
+
+	for (i = 1; i <= n; i++) {
+		if (!del[i]) { print L[i] }
+		if (ex_at && i == ex_at) { print "extension = " modfile }
+		if (es_at && i == es_at) { print addtext }
+	}
+	if (need_ex) {
+		print ""; print "[extensions]"; print "extension = " modfile
+		print "added section [extensions] with extension = " modfile > report
+	}
+	if (need_es) {
+		print ""; print secname; print addtext
+		print "added section " secname > report
+	}
+}
+AWK
+}
+
+# ratchetize --register [--check] <module>: put the extension in rr.conf. --check only looks.
+# Exit code 10 means that nothing was looked at or changed (no rrd, no rr.conf, another folder).
+register_extension()
+{
+	local check_only="$1" module="$2"
+	local rrd="${RATCHET_RRD:-$bindir/rrd}" conf="" tmp modfile name moddir stdir key value lineno
+	local rc errors=0 sep removed=0
+
+	if [ ! -x "$rrd" ]; then
+		echo "ratchetize: $rrd not found: rr.conf is not checked or changed"
+		return 10
+	fi
+
+	[ -f "$module" ] || fail "no such file: $module"
+
+	if [ "$check_only" = 0 ]; then
+		moddir="$(cd "$(dirname "$module")" && pwd -P)"
+		stdir="$(cd "$extdir" 2>/dev/null && pwd -P)" || stdir=""
+
+		if [ "$moddir" != "$stdir" ]; then
+			echo "ratchetize: $module is not in $extdir: rr.conf is not changed"
+			return 10
+		fi
+	fi
+
+	if [ -f "$sysconfdir/rr.conf" ]; then
+		conf="$sysconfdir/rr.conf"
+	elif [ -f "$sysconfdir/rr.conf.example" ]; then
+		conf="$sysconfdir/rr.conf.example"
+	else
+		echo "ratchetize: no rr.conf or rr.conf.example in $sysconfdir: nothing to change"
+		return 10
+	fi
+
+	tmp="$(mktemp -d)"
+	modfile="$(basename "$module")"
+
+	if ! "$rrd" --extension-info "$module" >"$tmp/info" 2>"$tmp/err"; then
+		cat "$tmp/err" >&2
+		drop_tmp "$tmp"
+		fail "cannot read the extension $module"
+	fi
+
+	name="$(awk -F'\t' '$1 == "name" { print $2 }' "$tmp/info")"
+	[ -n "$name" ] || { drop_tmp "$tmp"; fail "the extension $module reports no name"; }
+
+	sep="$(printf '\037')"
+	awk -v name="$name" "$(awk_list)" "$conf" >"$tmp/existing"
+
+	while IFS="$sep" read -r key value lineno; do
+		[ -n "$key" ] || continue
+		rc=0
+		"$rrd" --extension-check "$module" "$key" "$value" 2>"$tmp/err" || rc=$?
+
+		if [ "$rc" = 1 ]; then
+			echo "ratchetize: $conf line $lineno: $(cat "$tmp/err")" >&2
+			errors=1
+		fi
+	done <"$tmp/existing"
+
+	if [ "$errors" = 1 ]; then
+		drop_tmp "$tmp"
+		fail "a setting in [ext.$name] of $conf does not fit the extension: nothing was installed"
+	fi
+
+	rc=0
+	awk -v name="$name" -v modfile="$modfile" -v extdir="$extdir" -v info="$tmp/info" \
+		-v report="$tmp/report" -v maxext=8 "$(awk_edit)" "$conf" >"$tmp/new" || rc=$?
+
+	if [ "$rc" != 0 ]; then
+		[ ! -f "$tmp/report" ] || sed 's/^/ratchetize: /' "$tmp/report" >&2
+		drop_tmp "$tmp"
+		fail "cannot add the extension to $conf: nothing was installed"
+	fi
+
+	if cmp -s "$tmp/new" "$conf"; then
+		[ "$check_only" = 1 ] || echo "ratchetize: $conf is up to date for $name"
+	elif [ "$check_only" = 0 ]; then
+		if [ -f "$tmp/report" ] && grep -q '^removed ' "$tmp/report"; then
+			removed=1
+		fi
+
+		if [ ! -w "$conf" ]; then
+			echo "ratchetize: cannot write $conf. Make these changes by hand:"
+			diff "$conf" "$tmp/new" || true
+		else
+			if [ "$removed" = 1 ] && cp -p "$conf" "$conf.bak"; then
+				echo "ratchetize: kept a copy of the old file in $conf.bak"
+			fi
+
+			if [ -w "$(dirname "$conf")" ]; then
+				cp -p "$conf" "$conf.new.$$"
+				cat "$tmp/new" >"$conf.new.$$"
+				mv "$conf.new.$$" "$conf"
+			else
+				cat "$tmp/new" >"$conf"
+			fi
+
+			sed 's/^/ratchetize: /' "$tmp/report"
+			echo "ratchetize: updated $conf"
+		fi
+	fi
+
+	drop_tmp "$tmp"
+}
+
+drop_tmp()
+{
+	rm -f "$1/info" "$1/err" "$1/existing" "$1/new" "$1/report"
+	rmdir "$1" 2>/dev/null || true
+}
+
+hooks=none
+clean=0
+register=0
+check=0
+
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+	--help | -h)
+		usage
+		exit 0
+		;;
+	--version | -v)
+		echo "ratchetize (Ratchet Relay $version)"
+		exit 0
+		;;
+	--list-hooks)
+		list_hooks
+		exit 0
+		;;
+	--clean)
+		clean=1
+		shift
+		;;
+	--register)
+		register=1
+		shift
+		;;
+	--check)
+		check=1
+		shift
+		;;
+	--hooks=*)
+		hooks="${1#--hooks=}"
+		shift
+		;;
+	--hooks)
+		[ "$#" -ge 2 ] || fail "--hooks needs a list"
+		hooks="$2"
+		shift 2
+		;;
+	-*)
+		usage >&2
+		exit 2
+		;;
+	*)
+		break
+		;;
+	esac
+done
+
+if [ "$check" = 1 ] && [ "$register" = 0 ]; then
+	usage >&2
+	exit 2
+fi
+
+if [ "$register" = 1 ]; then
+	[ "$hooks" = none ] && [ "$clean" = 0 ] || fail "--register takes no other option"
+	[ "$#" -eq 1 ] || {
+		usage >&2
+		exit 2
+	}
+
+	register_rc=0
+	register_extension "$check" "$1" || register_rc=$?
+	exit "$register_rc"
+fi
+
+if [ "$clean" = 1 ]; then
+	[ "$hooks" = none ] || fail "--clean takes no other option"
+	[ "$#" -le 1 ] || {
+		usage >&2
+		exit 2
+	}
+
+	clean_project "${1:-.}"
+	exit 0
+fi
+
+[ "$#" -ge 1 ] && [ "$#" -le 2 ] || {
+	usage >&2
+	exit 2
+}
+
+name="$1"
+target="${2:-.}"
+
+valid_name "$name" || fail "bad name '$name': use a-z, 0-9 and _, start with a letter, at most 63 characters"
+
+case "$name" in
+rr_*) fail "names that start with rr_ are reserved for the extensions of the Ratchet Relay repository" ;;
+esac
+
+resolve_hooks "$hooks"
+
+[ -f "$cmakedir/RatchetExtConfig.cmake" ] ||
+	fail "Ratchet Relay development files not found in $cmakedir (install them, or set RATCHET_CMAKE_DIR)"
+
+if [ -e "$target" ] && [ ! -d "$target" ]; then
+	fail "$target is not a folder"
+fi
+
+files="CMakeLists.txt $name.h $name.c README.md .gitignore"
+
+for f in $files; do
+	[ ! -e "$target/$f" ] || fail "$target/$f exists; nothing was written"
+done
+
+mkdir -p "$target"
+
+guard="$(printf '%s' "$name" | tr 'a-z' 'A-Z')"
+
+emit()
+{
+	"$1" | sed -e "s/__NAME__/$name/g" -e "s/__GUARD__/$guard/g" >"$target/$2"
+}
+
+emit write_cmake CMakeLists.txt
+emit write_header "$name.h"
+emit write_source "$name.c"
+emit write_readme README.md
+emit write_gitignore .gitignore
+
+echo "Made extension '$name' in $target:"
+
+for f in $files; do
+	echo "  $f"
+done
+
+sdk_probe
+
+configure="cmake -B build"
+
+if [ -n "$sdk_path" ]; then
+	configure="$configure -DCMAKE_OSX_SYSROOT=$sdk_path"
+fi
+
+echo
+echo "Next:"
+
+[ "$target" = . ] || echo "  cd $target"
+
+echo "  $configure"
+echo "  cmake --build build"
+echo "  cmake --install build"
+echo
+echo "The install copies the module to $extdir and prints the line for rr.conf."
+
+if [ "$sdk_broken" = 1 ] && [ -n "$sdk_path" ]; then
+	echo "The default macOS SDK cannot link, so the first command names one that does."
+elif [ "$sdk_broken" = 1 ]; then
+	echo "The default macOS SDK cannot link and no other SDK was found."
+	echo "Reinstall the Xcode Command Line Tools, then run the commands above."
+fi

@@ -77,10 +77,8 @@ static bool parse_number(const rr_ext_setting_def_t *d, const char *text, uint64
 	return st == RR_OK && *out >= d->min && *out <= max;
 }
 
-static bool parse_path(const ext_slot_t *s, const char *text, char *out)
+static bool parse_path(const char *base, const char *text, char *out)
 {
-	const char *base = s->owner->config != NULL ? s->owner->config->base_dir : NULL;
-
 	if (text[0] == '/') {
 		return snprintf(out, RR_EXT_TEXT_BYTES, "%s", text) < (int) RR_EXT_TEXT_BYTES;
 	}
@@ -90,7 +88,7 @@ static bool parse_path(const ext_slot_t *s, const char *text, char *out)
 }
 
 /* Parse text into the setting. False when it is not valid for the definition. */
-static bool parse_value(const ext_slot_t *s, const rr_ext_setting_def_t *d, const char *text,
+static bool parse_value(const char *base, const rr_ext_setting_def_t *d, const char *text,
                         ext_setting_t *out)
 {
 	bool b = false;
@@ -112,7 +110,7 @@ static bool parse_value(const ext_slot_t *s, const rr_ext_setting_def_t *d, cons
 		case RR_EXT_SETTING_STRING:
 			return strlen(text) <= max && snprintf(out->text, sizeof(out->text), "%s", text) > 0;
 		case RR_EXT_SETTING_PATH:
-			return strlen(text) <= max && text[0] != '\0' && parse_path(s, text, out->text);
+			return strlen(text) <= max && text[0] != '\0' && parse_path(base, text, out->text);
 		case RR_EXT_SETTING_ENUM: {
 			int idx = enum_index(d->choices, text);
 
@@ -122,6 +120,11 @@ static bool parse_value(const ext_slot_t *s, const rr_ext_setting_def_t *d, cons
 		default:
 			return false;
 	}
+}
+
+static const char *base_dir_of(const ext_slot_t *s)
+{
+	return s->owner->config != NULL ? s->owner->config->base_dir : NULL;
 }
 
 static const rr_ext_item_t *find_item(const ext_slot_t *s, const char *key, size_t *index)
@@ -141,6 +144,15 @@ static bool def_valid(const rr_ext_setting_def_t *d)
 	return d != NULL && d->size >= sizeof(*d) && key_valid(d->key) &&
 	       d->type >= RR_EXT_SETTING_U32 && d->type <= RR_EXT_SETTING_PATH &&
 	       (d->type != RR_EXT_SETTING_ENUM || (d->choices != NULL && d->choices[0] != '\0'));
+}
+
+bool rr_ext_setting_check(const rr_ext_setting_def_t *def, const char *value, const char *base_dir)
+{
+	ext_setting_t scratch;
+
+	memset(&scratch, 0, sizeof(scratch));
+
+	return def_valid(def) && value != NULL && parse_value(base_dir, def, value, &scratch);
 }
 
 int rr_ext_setting_register(void *host_ctx, const rr_ext_setting_def_t *def)
@@ -168,7 +180,7 @@ int rr_ext_setting_register(void *host_ctx, const rr_ext_setting_def_t *def)
 		return -1;
 	}
 
-	if (!parse_value(s, def, text, out)) {
+	if (!parse_value(base_dir_of(s), def, text, out)) {
 		s->settings_failed = true;
 		RR_LOG_ERROR("extension %s: invalid value (line %u, [ext.%s] %s = %s)", s->name,
 		             item != NULL ? item->line : 0u, s->name, def->key, secret ? "<hidden>" : text);
@@ -182,6 +194,25 @@ int rr_ext_setting_register(void *host_ctx, const rr_ext_setting_def_t *def)
 
 	if (item != NULL) {
 		s->item_used[at] = true;
+	}
+
+	return 0;
+}
+
+int rr_ext_setting_register_table(void *host_ctx, const rr_ext_setting_def_t *defs, size_t count)
+{
+	ext_slot_t *s = host_ctx;
+
+	if (defs == NULL || count == 0) {
+		s->settings_failed = true;
+		RR_LOG_ERROR("extension %s passes an empty settings table", s->name);
+		return -1;
+	}
+
+	for (size_t i = 0; i < count; i++) {
+		if (rr_ext_setting_register(host_ctx, &defs[i]) != 0) {
+			return -1;
+		}
 	}
 
 	return 0;

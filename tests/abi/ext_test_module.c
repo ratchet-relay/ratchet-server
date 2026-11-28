@@ -257,6 +257,34 @@ int rr_test_ext_late_hooks(void)
 	return g_host->register_hooks(g_host->host_ctx, &g_hooks);
 }
 
+RR_EXT_EXPORT int rr_test_ext_log_macros(int which);
+
+int rr_test_ext_log_macros(int which)
+{
+	static char big[700];
+
+	switch (which) {
+		case 0:
+			RR_EXT_INFO(g_host, "macro %d ok", 7);
+			break;
+		case 1:
+			RR_EXT_TRACE(g_host, "hidden");
+			break;
+		case 2:
+			RR_EXT_WARN(g_host, "two\nlines\r");
+			break;
+		case 3:
+			memset(big, 'x', sizeof(big) - 1);
+			big[sizeof(big) - 1] = '\0';
+			RR_EXT_ERROR(g_host, "%s", big);
+			break;
+		default:
+			return -1;
+	}
+
+	return 0;
+}
+
 /*
  * 0 accept before, 1 accept after, 2 disconnect, 3 last accept result, 4 last connections, 5 last
  * established, 6 to 11 counts of publish before and after, commit before and after, txn begin and
@@ -323,7 +351,7 @@ int rr_test_ext_second_register(void)
 	return g_second_register;
 }
 
-#if defined(VARIANT_SETTINGS) || defined(VARIANT_SETTINGS_REQ)
+#if defined(VARIANT_SETTINGS) || defined(VARIANT_SETTINGS_REQ) || defined(VARIANT_SETTINGS_TABLE)
 #define HAS_SETTINGS 1
 #endif
 
@@ -336,6 +364,7 @@ RR_EXT_EXPORT uint64_t rr_test_ext_num(int idx);
 RR_EXT_EXPORT const char *rr_test_ext_text(int idx);
 RR_EXT_EXPORT int rr_test_ext_wrong_type(void);
 RR_EXT_EXPORT int rr_test_ext_late_setting(void);
+RR_EXT_EXPORT int rr_test_ext_late_table(void);
 
 uint64_t rr_test_ext_num(int idx)
 {
@@ -359,6 +388,13 @@ int rr_test_ext_late_setting(void)
 	return g_host->register_setting(g_host->host_ctx, &d);
 }
 
+int rr_test_ext_late_table(void)
+{
+	static const rr_ext_setting_def_t late[] = {RR_EXT_U32("late", "1", 0, 0)};
+
+	return g_host->register_settings(g_host->host_ctx, late, 1);
+}
+
 static void copy_text(int idx, const char *p)
 {
 	snprintf(g_text[idx], sizeof(g_text[idx]), "%s", p);
@@ -367,6 +403,17 @@ static void copy_text(int idx, const char *p)
 static int declare(const rr_ext_host_t *h)
 {
 	void *c = h->host_ctx;
+#ifdef VARIANT_SETTINGS_TABLE
+	static const rr_ext_setting_def_t table[] = {
+	    RR_EXT_U32("count", "5", 1, 100),
+	    RR_EXT_SIZE("cache", "1MB", 1024, 1ull << 30),
+	    RR_EXT_DURATION("every", "10s", 1000, 3600000),
+	    RR_EXT_BOOL("on", "false"),
+	    RR_EXT_ENUM("mode", "fast", "off,fast,full"),
+	    RR_EXT_PATH("file", "stats/x.dat", 100),
+	    RR_EXT_SECRET("token", "default-token", 0),
+	};
+#else
 	rr_ext_setting_def_t count = {sizeof(count), RR_EXT_SETTING_U32, 0, "count", "5", 1, 100, NULL};
 	rr_ext_setting_def_t cache = {sizeof(cache), RR_EXT_SETTING_SIZE, 0,   "cache", "1MB",
 	                              1024,          1ull << 30,          NULL};
@@ -380,15 +427,23 @@ static int declare(const rr_ext_host_t *h)
 	rr_ext_setting_def_t token = {
 	    sizeof(token), RR_EXT_SETTING_STRING, RR_EXT_SETTING_SECRET, "token", "default-token", 0, 0,
 	    NULL};
+#endif
 	const char *p = NULL;
 	uint64_t scratch = 0;
 
+#ifdef VARIANT_SETTINGS_TABLE
+	if (!RR_EXT_HOST_HAS(h, register_settings) ||
+	    h->register_settings(c, table, sizeof(table) / sizeof(table[0])) != 0) {
+		return 1;
+	}
+#else
 	if (h->register_setting(c, &count) != 0 || h->register_setting(c, &cache) != 0 ||
 	    h->register_setting(c, &every) != 0 || h->register_setting(c, &on) != 0 ||
 	    h->register_setting(c, &mode) != 0 || h->register_setting(c, &file) != 0 ||
 	    h->register_setting(c, &token) != 0) {
 		return 1;
 	}
+#endif
 
 #ifdef VARIANT_SETTINGS_REQ
 	rr_ext_setting_def_t must = {sizeof(must), RR_EXT_SETTING_STRING, 0, "must", NULL, 0, 0, NULL};

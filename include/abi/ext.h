@@ -1,11 +1,12 @@
 #ifndef RR_EXT_H
 #define RR_EXT_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
+#include "abi/rr_ext.h"
 #include "core/status.h"
-#include "crypto/crypto.h"
 
 /* The host side of the extension API. The API of an extension is in abi/rr_ext.h. */
 
@@ -13,7 +14,6 @@
 
 typedef struct rr_ext_spec {
 	const char *path; /* absolute */
-	uint8_t sha256[RR_SHA256_BYTES];
 } rr_ext_spec_t;
 
 /* The text of the settings of one extension: the lines of [ext.<name>] in rr.conf. */
@@ -54,5 +54,11 @@ rr_status_t rr_ext_load(const rr_ext_spec_t *specs, size_t count, const rr_ext_s
 
 /* Restore the stderr sink, call rr_ext_shutdown of each extension in reverse order, then unload. */
 void rr_ext_unload(rr_ext_manager_t *m);
+
+/*
+ * Check one value of a setting as rr_ext_load reads it: the type, the range and the choices.
+ * base_dir is where a relative path starts. False when the definition or the value is not valid.
+ */
+bool rr_ext_setting_check(const rr_ext_setting_def_t *def, const char *value, const char *base_dir);
 
 #endif

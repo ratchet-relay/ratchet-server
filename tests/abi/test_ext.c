@@ -4,8 +4,10 @@
 
 #include "abi/ext.h"
 #include "abi/hooks.h"
+#include "abi/rr_ext.h"
 #include "core/log.h"
 #include "crypto/crypto.h"
+#include "platform/dir.h"
 #include "platform/dl.h"
 #include "platform/file.h"
 
@@ -21,29 +23,12 @@ typedef int (*int_fn)(void);
 typedef int (*int1_fn)(int);
 typedef const char *(*str_fn)(void);
 
-static rr_status_t digest_of(const char *path, uint8_t out[RR_SHA256_BYTES])
-{
-	rr_file_t f;
-	rr_status_t st = rr_file_open(path, RR_FILE_READ, &f);
-
-	if (st != RR_OK) {
-		return st;
-	}
-
-	st = rr_crypto_sha256_file(&f, out);
-	rr_file_close(&f);
-	return st;
-}
-
 static rr_status_t load_path(const char *path, rr_ext_manager_t **out)
 {
 	rr_ext_spec_t spec;
 
 	spec.path = path;
-
-	rr_status_t st = digest_of(path, spec.sha256);
-
-	return st == RR_OK ? rr_ext_load(&spec, 1, NULL, out) : st;
+	return rr_ext_load(&spec, 1, NULL, out);
 }
 
 static int call_int(const rr_dl_t *dl, const char *name)
@@ -117,7 +102,6 @@ static int test_sink_that_logs(void)
 static int test_refusals(void)
 {
 	rr_ext_manager_t *m = NULL;
-	rr_ext_spec_t spec;
 
 	CHECK(load_path(EXT_BAD_ABI, &m) == RR_ERR_INVALID && m == NULL);
 	CHECK(load_path(EXT_NO_INIT, &m) == RR_ERR_INVALID && m == NULL);
@@ -125,11 +109,6 @@ static int test_refusals(void)
 	CHECK(load_path(EXT_BAD_NAME, &m) == RR_ERR_INVALID && m == NULL);
 	CHECK(load_path(EXT_NO_NAME, &m) == RR_ERR_INVALID && m == NULL);
 	CHECK(load_path("/nonexistent/rr/ext.so", &m) == RR_ERR_NOT_FOUND && m == NULL);
-
-	spec.path = EXT_GOOD;
-	CHECK(digest_of(EXT_GOOD, spec.sha256) == RR_OK);
-	spec.sha256[5] ^= 1;
-	CHECK(rr_ext_load(&spec, 1, NULL, &m) == RR_ERR_CORRUPT && m == NULL);
 
 	CHECK(rr_ext_load(NULL, 0, NULL, &m) == RR_OK && m == NULL);
 	return 0;
@@ -153,19 +132,183 @@ static int copy_file(const char *from, const char *to, unsigned mode)
 	return 0;
 }
 
-static int test_file_mode(void)
+static unsigned g_writable_warns;
+
+static bool contains(const char *line, size_t len, const char *needle)
+{
+	size_t n = strlen(needle);
+
+	for (size_t i = 0; i + n <= len; i++) {
+		if (memcmp(line + i, needle, n) == 0) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+static void count_warn(void *ctx, rr_log_level_t level, const char *line, size_t len)
+{
+	(void) ctx;
+
+	if (level == RR_LOG_WARN && contains(line, len, "can be written by group or others")) {
+		g_writable_warns++;
+	}
+}
+
+/* Any mode loads. A file or folder that group or others can write gets one WARN line. */
+static int load_counting(const char *path, unsigned want_warns)
 {
 	rr_ext_manager_t *m = NULL;
-	const char *copy = "test_ext_copy.so";
 
-	CHECK(copy_file(EXT_GOOD, copy, 0666) == 0);
-	CHECK(load_path(copy, &m) == RR_ERR_DENIED && m == NULL);
-	CHECK(chmod(copy, 0620) == 0);
-	CHECK(load_path(copy, &m) == RR_ERR_DENIED && m == NULL);
-	CHECK(chmod(copy, 0755) == 0);
-	CHECK(load_path(copy, &m) == RR_OK && m != NULL);
+	g_writable_warns = 0;
+	rr_log_set_sink(count_warn, NULL);
+	CHECK(load_path(path, &m) == RR_OK && m != NULL);
 	rr_ext_unload(m);
+	rr_log_set_sink(NULL, NULL);
+	CHECK(g_writable_warns == want_warns);
+	return 0;
+}
+
+static int test_file_mode(void)
+{
+	const char *copy = "test_ext_copy.so";
+	const char *dir = "test_ext_dir";
+	const char *in_dir = "test_ext_dir/x.so";
+
+	CHECK(copy_file(EXT_GOOD, copy, 0755) == 0);
+	CHECK(load_counting(copy, 0) == 0);
+	CHECK(chmod(copy, 0666) == 0);
+	CHECK(load_counting(copy, 1) == 0);
+	CHECK(chmod(copy, 0620) == 0);
+	CHECK(load_counting(copy, 1) == 0);
 	rr_file_unlink(copy);
+
+	rr_dir_remove(dir);
+	CHECK(rr_dir_create(dir) == RR_OK);
+	CHECK(chmod(dir, 0777) == 0);
+	CHECK(copy_file(EXT_GOOD, in_dir, 0755) == 0);
+	CHECK(load_counting(in_dir, 1) == 0);
+	CHECK(chmod(in_dir, 0666) == 0);
+	CHECK(load_counting(in_dir, 2) == 0);
+	CHECK(chmod(dir, 0755) == 0);
+	CHECK(chmod(in_dir, 0755) == 0);
+	CHECK(load_counting(in_dir, 0) == 0);
+	rr_file_unlink(in_dir);
+	rr_dir_remove(dir);
+	return 0;
+}
+
+static char g_cap[8][1100];
+static unsigned g_cap_n;
+
+static void cap_sink(void *ctx, rr_log_level_t level, const char *line, size_t len)
+{
+	(void) ctx;
+	(void) level;
+
+	if (g_cap_n < 8 && len < sizeof(g_cap[0])) {
+		memcpy(g_cap[g_cap_n], line, len);
+		g_cap[g_cap_n][len] = '\0';
+		g_cap_n++;
+	}
+}
+
+static size_t count_char(const char *s, char c)
+{
+	size_t n = 0;
+
+	for (; *s != '\0'; s++) {
+		n += *s == c ? 1u : 0u;
+	}
+
+	return n;
+}
+
+static size_t longest_run(const char *s, char c)
+{
+	size_t best = 0;
+	size_t run = 0;
+
+	for (; *s != '\0'; s++) {
+		run = *s == c ? run + 1 : 0;
+		best = run > best ? run : best;
+	}
+
+	return best;
+}
+
+/* The macros reach the server log with the extension name, the file and the line. */
+static int test_log_macros(void)
+{
+	rr_ext_manager_t *m = NULL;
+	rr_dl_t dl;
+
+	rr_log_set_level(RR_LOG_INFO);
+	CHECK(rr_dl_open(EXT_GOOD, &dl) == RR_OK);
+	CHECK(load_path(EXT_GOOD, &m) == RR_OK && m != NULL);
+	rr_log_set_sink(cap_sink, NULL);
+
+	g_cap_n = 0;
+	CHECK(call_int1(&dl, "rr_test_ext_log_macros", 0) == 0);
+	CHECK(g_cap_n == 1 && strstr(g_cap[0], "macro 7 ok") != NULL);
+	CHECK(strstr(g_cap[0], "[test_good/ext_test_module.c:") != NULL);
+	CHECK(strstr(g_cap[0], "INFO") != NULL);
+
+	/* A level that is off writes nothing. */
+	g_cap_n = 0;
+	CHECK(call_int1(&dl, "rr_test_ext_log_macros", 1) == 0 && g_cap_n == 0);
+
+	/* A newline or a carriage return cannot make a second line. */
+	g_cap_n = 0;
+	CHECK(call_int1(&dl, "rr_test_ext_log_macros", 2) == 0);
+	CHECK(g_cap_n == 1 && strstr(g_cap[0], "two lines") != NULL);
+	CHECK(count_char(g_cap[0], '\n') == 1 && count_char(g_cap[0], '\r') == 0);
+
+	/* A message is cut at 511 characters (512 bytes with the end mark). */
+	g_cap_n = 0;
+	CHECK(call_int1(&dl, "rr_test_ext_log_macros", 3) == 0);
+	CHECK(g_cap_n == 1 && longest_run(g_cap[0], 'x') == RR_EXT_LOG_MAX - 1u);
+
+	rr_log_set_sink(NULL, NULL);
+	rr_ext_unload(m);
+	rr_dl_close(&dl);
+	return 0;
+}
+
+/* rr_ext_setting_check reads a value as the server does. */
+static int test_setting_check(void)
+{
+	static const rr_ext_setting_def_t defs[] = {
+	    RR_EXT_U32("count", "5", 1, 100),
+	    RR_EXT_SIZE("cache", "1MB", 1024, 1ull << 30),
+	    RR_EXT_DURATION("every", "10s", 1000, 3600000),
+	    RR_EXT_BOOL("on", "false"),
+	    RR_EXT_ENUM("mode", "fast", "off,fast,full"),
+	    RR_EXT_STRING("name", "x", 4),
+	    RR_EXT_PATH("file", "a.dat", 100),
+	};
+
+	CHECK(rr_ext_setting_check(&defs[0], "5", "/d") && rr_ext_setting_check(&defs[0], "100", "/d"));
+	CHECK(!rr_ext_setting_check(&defs[0], "0", "/d") &&
+	      !rr_ext_setting_check(&defs[0], "101", "/d"));
+	CHECK(!rr_ext_setting_check(&defs[0], "abc", "/d") &&
+	      !rr_ext_setting_check(&defs[0], "", "/d"));
+	CHECK(rr_ext_setting_check(&defs[1], "2MB", "/d") &&
+	      !rr_ext_setting_check(&defs[1], "512", "/d"));
+	CHECK(rr_ext_setting_check(&defs[2], "30s", "/d") &&
+	      !rr_ext_setting_check(&defs[2], "30", "/d"));
+	CHECK(rr_ext_setting_check(&defs[3], "true", "/d") &&
+	      !rr_ext_setting_check(&defs[3], "yes", "/d"));
+	CHECK(rr_ext_setting_check(&defs[4], "full", "/d") &&
+	      !rr_ext_setting_check(&defs[4], "turbo", "/d"));
+	CHECK(rr_ext_setting_check(&defs[5], "abcd", "/d") &&
+	      !rr_ext_setting_check(&defs[5], "abcde", "/d"));
+	CHECK(rr_ext_setting_check(&defs[6], "/abs/f", "/d") &&
+	      rr_ext_setting_check(&defs[6], "rel/f", "/d"));
+	CHECK(!rr_ext_setting_check(&defs[6], "rel/f", NULL) &&
+	      !rr_ext_setting_check(&defs[6], "", "/d"));
+	CHECK(!rr_ext_setting_check(NULL, "1", "/d") && !rr_ext_setting_check(&defs[0], NULL, "/d"));
 	return 0;
 }
 
@@ -261,8 +404,6 @@ static int test_hook_chain(void)
 
 	specs[0].path = EXT_REJECT;
 	specs[1].path = EXT_GOOD;
-	CHECK(digest_of(EXT_REJECT, specs[0].sha256) == RR_OK);
-	CHECK(digest_of(EXT_GOOD, specs[1].sha256) == RR_OK);
 	CHECK(rr_dl_open(EXT_REJECT, &reject) == RR_OK);
 	CHECK(rr_dl_open(EXT_GOOD, &good) == RR_OK);
 	CHECK(rr_ext_load(specs, 2, NULL, &m) == RR_OK && m != NULL);
@@ -293,8 +434,6 @@ static int test_name_repeated(void)
 	CHECK(copy_file(EXT_GOOD, copy, 0755) == 0);
 	specs[0].path = EXT_GOOD;
 	specs[1].path = copy;
-	CHECK(digest_of(EXT_GOOD, specs[0].sha256) == RR_OK);
-	CHECK(digest_of(copy, specs[1].sha256) == RR_OK);
 	CHECK(rr_ext_load(specs, 2, NULL, &m) == RR_ERR_INVALID && m == NULL);
 	CHECK(!rr_hooks_active());
 	rr_file_unlink(copy);
@@ -306,10 +445,7 @@ static rr_status_t load_with(const char *path, const rr_ext_settings_t *st, rr_e
 	rr_ext_spec_t spec;
 
 	spec.path = path;
-
-	rr_status_t rc = digest_of(path, spec.sha256);
-
-	return rc == RR_OK ? rr_ext_load(&spec, 1, st, out) : rc;
+	return rr_ext_load(&spec, 1, st, out);
 }
 
 /* One section [ext.<name>] with the given items, loaded with base_dir /data. */
@@ -344,7 +480,7 @@ static const char *call_text(const rr_dl_t *dl, int idx)
 	return ((const char *(*) (int) ) fn)(idx);
 }
 
-static int test_settings_values(void)
+static int settings_values(const char *path)
 {
 	rr_ext_manager_t *m = NULL;
 	rr_ext_settings_t none = {"/data", NULL, 0};
@@ -353,10 +489,10 @@ static int test_settings_values(void)
 	                         {"on", "true", 6},  {"mode", "full", 7}, {"file", "/abs/y.dat", 8},
 	                         {"token", "abc", 9}};
 
-	CHECK(rr_dl_open(EXT_SETTINGS, &dl) == RR_OK);
+	CHECK(rr_dl_open(path, &dl) == RR_OK);
 
 	/* No section: every setting takes its default, and a relative path starts at base_dir. */
-	CHECK(load_with(EXT_SETTINGS, &none, &m) == RR_OK && m != NULL);
+	CHECK(load_with(path, &none, &m) == RR_OK && m != NULL);
 	CHECK(call_num(&dl, "rr_test_ext_num", 0) == 5 &&
 	      call_num(&dl, "rr_test_ext_num", 1) == 1048576);
 	CHECK(call_num(&dl, "rr_test_ext_num", 2) == 10000 && call_num(&dl, "rr_test_ext_num", 3) == 0);
@@ -365,10 +501,11 @@ static int test_settings_values(void)
 	CHECK(strcmp(call_text(&dl, 2), "default-token") == 0);
 	CHECK(call_int(&dl, "rr_test_ext_wrong_type") == 3);
 	CHECK(call_int(&dl, "rr_test_ext_late_setting") == -1);
+	CHECK(call_int(&dl, "rr_test_ext_late_table") == -1);
 	rr_ext_unload(m);
 
 	/* Values from the file, with units. */
-	CHECK(load_items(EXT_SETTINGS, "test_settings", items, 7, &m) == RR_OK && m != NULL);
+	CHECK(load_items(path, "test_settings", items, 7, &m) == RR_OK && m != NULL);
 	CHECK(call_num(&dl, "rr_test_ext_num", 0) == 7 &&
 	      call_num(&dl, "rr_test_ext_num", 1) == 2097152);
 	CHECK(call_num(&dl, "rr_test_ext_num", 2) == 30000 && call_num(&dl, "rr_test_ext_num", 3) == 1);
@@ -377,6 +514,11 @@ static int test_settings_values(void)
 	rr_ext_unload(m);
 	rr_dl_close(&dl);
 	return 0;
+}
+
+static int test_settings_values(void)
+{
+	return settings_values(EXT_SETTINGS) != 0 || settings_values(EXT_SETTINGS_TABLE) != 0;
 }
 
 static int bad_item(const char *key, const char *value)
@@ -444,7 +586,8 @@ int main(void)
 {
 	if (test_good() != 0 || test_sink_that_logs() != 0 || test_refusals() != 0 ||
 	    test_file_mode() != 0 || test_hooks() != 0 || test_hook_chain() != 0 ||
-	    test_name_repeated() != 0 || test_settings_values() != 0 || test_settings_refused() != 0 ||
+	    test_name_repeated() != 0 || test_log_macros() != 0 || test_setting_check() != 0 ||
+	    test_settings_values() != 0 || test_settings_refused() != 0 ||
 	    test_settings_required() != 0) {
 		return 1;
 	}

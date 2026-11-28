@@ -7,7 +7,7 @@
 #include "platform/file.h"
 
 #define GROUP_OTHER_WRITE 022u
-#define ROOT_UID 0u
+#define RR_EXT_PATH_MAX 1024u
 
 typedef uint32_t (*abi_fn)(void);
 typedef const char *(*name_fn)(void);
@@ -21,52 +21,48 @@ static const char *base_name(const char *path)
 	return slash != NULL ? slash + 1 : path;
 }
 
-/* A file that others could rewrite is not code the server may run. */
-static rr_status_t check_file(const rr_ext_spec_t *spec)
+static void warn_if_writable(const char *path, const char *what)
 {
 	rr_file_t f;
 	rr_file_info_t info;
-	uint8_t digest[RR_SHA256_BYTES];
-	rr_status_t st = rr_file_open(spec->path, RR_FILE_READ, &f);
 
-	if (st != RR_OK) {
-		RR_LOG_ERROR("cannot open the extension, status %d (extensions load = %s)", (int) st,
-		             spec->path);
+	if (rr_file_open(path, RR_FILE_READ, &f) != RR_OK) {
+		return;
+	}
+
+	if (rr_file_info(&f, &info) == RR_OK && (info.mode & GROUP_OTHER_WRITE) != 0) {
+		RR_LOG_WARN(
+		    "%s of the extension can be written by group or others, so it could be replaced "
+		    "(extension = %s)",
+		    what, path);
+	}
+
+	rr_file_close(&f);
+}
+
+/* The server runs the file, so a file or folder that others can write gets a WARN line. */
+static rr_status_t check_file(const rr_ext_spec_t *spec)
+{
+	rr_file_t f;
+	char dir[RR_EXT_PATH_MAX];
+	const char *slash = strrchr(spec->path, '/');
+
+	if (rr_file_open(spec->path, RR_FILE_READ, &f) != RR_OK) {
+		RR_LOG_ERROR("cannot open the extension (extension = %s)", spec->path);
 
 		return RR_ERR_NOT_FOUND;
 	}
 
-	st = rr_file_info(&f, &info);
+	rr_file_close(&f);
+	warn_if_writable(spec->path, "the file");
 
-	if (st != RR_OK || !info.regular) {
-		RR_LOG_ERROR("the extension is not a regular file (extensions load = %s)", spec->path);
-		st = RR_ERR_INVALID;
-	} else if ((info.mode & GROUP_OTHER_WRITE) != 0) {
-		RR_LOG_ERROR("the extension must not be writable by group or others (extensions load = %s)",
-		             spec->path);
-		st = RR_ERR_DENIED;
-	} else if (info.uid != ROOT_UID && info.uid != rr_process_euid()) {
-		RR_LOG_ERROR(
-		    "the extension must be owned by root or the server user (extensions load = %s)",
-		    spec->path);
-		st = RR_ERR_DENIED;
-	} else {
-		st = rr_crypto_sha256_file(&f, digest);
-
-		if (st == RR_OK && memcmp(digest, spec->sha256, sizeof(digest)) != 0) {
-			RR_LOG_ERROR("the SHA-256 of the extension differs from the pinned digest "
-			             "(extensions load = %s)",
-			             spec->path);
-			st = RR_ERR_CORRUPT;
-		} else if (st != RR_OK) {
-			RR_LOG_ERROR("cannot hash the extension, status %d (extensions load = %s)", (int) st,
-			             spec->path);
-		}
+	if (slash != NULL && slash != spec->path && (size_t) (slash - spec->path) < sizeof(dir)) {
+		memcpy(dir, spec->path, (size_t) (slash - spec->path));
+		dir[slash - spec->path] = '\0';
+		warn_if_writable(dir, "the folder");
 	}
 
-	rr_file_close(&f);
-
-	return st;
+	return RR_OK;
 }
 
 static rr_status_t resolve(ext_slot_t *s, const char *path, abi_fn *abi, name_fn *name,
@@ -82,7 +78,7 @@ static rr_status_t resolve(ext_slot_t *s, const char *path, abi_fn *abi, name_fn
 	    rr_dl_sym(&s->dl, "rr_ext_init", &finit) != RR_OK ||
 	    rr_dl_sym(&s->dl, "rr_ext_shutdown", &fshut) != RR_OK) {
 		RR_LOG_ERROR("the extension lacks rr_ext_abi_version, rr_ext_name, rr_ext_init or "
-		             "rr_ext_shutdown (extensions load = %s)",
+		             "rr_ext_shutdown (extension = %s)",
 		             path);
 
 		return RR_ERR_INVALID;
@@ -124,7 +120,7 @@ static rr_status_t take_name(struct rr_ext_manager *m, ext_slot_t *s, name_fn na
 
 	if (!name_valid(name)) {
 		RR_LOG_ERROR("the extension name must be 1 to %u characters of a-z, 0-9 and _ "
-		             "(extensions load = %s)",
+		             "(extension = %s)",
 		             (unsigned) (RR_EXT_NAME_MAX - 1), path);
 
 		return RR_ERR_INVALID;
@@ -132,7 +128,7 @@ static rr_status_t take_name(struct rr_ext_manager *m, ext_slot_t *s, name_fn na
 
 	for (size_t i = 0; i < m->count; i++) {
 		if (strcmp(m->slots[i].name, name) == 0) {
-			RR_LOG_ERROR("two extensions have the name %s (extensions load = %s)", name, path);
+			RR_LOG_ERROR("two extensions have the name %s (extension = %s)", name, path);
 
 			return RR_ERR_INVALID;
 		}
@@ -204,7 +200,7 @@ static rr_status_t load_one(struct rr_ext_manager *m, const rr_ext_spec_t *spec)
 	rr_ext_host_fill(s);
 
 	if (rr_dl_open(spec->path, &s->dl) != RR_OK) {
-		RR_LOG_ERROR("cannot load the extension (extensions load = %s)", spec->path);
+		RR_LOG_ERROR("cannot load the extension (extension = %s)", spec->path);
 
 		return RR_ERR_INVALID;
 	}
@@ -212,7 +208,7 @@ static rr_status_t load_one(struct rr_ext_manager *m, const rr_ext_spec_t *spec)
 	st = resolve(s, spec->path, &abi, &name_of, &init);
 
 	if (st == RR_OK && abi() != RR_EXT_ABI_VERSION) {
-		RR_LOG_ERROR("the extension has ABI version %u, the server has %u (extensions load = %s)",
+		RR_LOG_ERROR("the extension has ABI version %u, the server has %u (extension = %s)",
 		             (unsigned) abi(), (unsigned) RR_EXT_ABI_VERSION, spec->path);
 		st = RR_ERR_INVALID;
 	}
@@ -233,7 +229,7 @@ static rr_status_t load_one(struct rr_ext_manager *m, const rr_ext_spec_t *spec)
 		m->registering = false;
 
 		if (rc != 0) {
-			RR_LOG_ERROR("the extension failed to start with code %d (extensions load = %s)", rc,
+			RR_LOG_ERROR("the extension failed to start with code %d (extension = %s)", rc,
 			             spec->path);
 			st = RR_ERR_INVALID;
 		} else {
@@ -252,7 +248,7 @@ static rr_status_t load_one(struct rr_ext_manager *m, const rr_ext_spec_t *spec)
 	}
 
 	m->count++;
-	RR_LOG_INFO("extension %s loaded (extensions load = %s)", s->name, spec->path);
+	RR_LOG_INFO("extension %s loaded (extension = %s)", s->name, spec->path);
 
 	return RR_OK;
 }

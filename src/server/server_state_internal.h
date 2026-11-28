@@ -221,8 +221,9 @@ rr_status_t rr_server_save_checkpoint(struct rr_server *srv);
 
 /*
  * Every checkpoint_interval: save the checkpoint, then ask the flusher to delete the log files that
- * no node needs (see "Checkpoint and log compaction" in docs/DESIGN.md). Raft thread. Never fails
- * the tick: a failed save only delays the compaction.
+ * no node needs (see "Checkpoint and log compaction" in
+ * ~/projects/claude-files/ratchet-server/DESIGN.md). Raft thread. Never fails the tick: a failed
+ * save only delays the compaction.
  */
 rr_status_t rr_server_checkpoint_tick(struct rr_server *srv);
 
