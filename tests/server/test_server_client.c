@@ -149,6 +149,7 @@ static uint32_t limit_window;      /* [consume] window_messages */
 static uint32_t limit_batch;       /* [consume] batch_messages and batch_max_messages */
 static uint32_t limit_batch_bytes; /* [consume] batch_bytes and batch_max_bytes */
 static uint64_t limit_flush_ms;    /* [consume] ack_flush_interval */
+static uint64_t limit_owner_ms;    /* [consume] owner_timeout */
 
 /* nodes is 1 for a single node, or NODES for a group. */
 static void make_config(int i, int nodes, const char *admin)
@@ -217,6 +218,10 @@ static void make_config(int i, int nodes, const char *admin)
 
 	if (limit_flush_ms != 0) {
 		g->ack_flush_interval_ms = limit_flush_ms;
+	}
+
+	if (limit_owner_ms != 0) {
+		g->owner_timeout_ms = limit_owner_ms;
 	}
 
 	if (limit_batch_bytes != 0) {
@@ -2402,6 +2407,139 @@ static int test_consumer_moves(void)
 }
 
 /*
+ * The node of the active consumer stops with no release. The leader drops it after owner_timeout and
+ * the standby on the other follower takes over. It starts after the replicated ack, in the next
+ * generation, and an ack in that generation moves the cursor.
+ */
+static int test_owner_node_stop(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	rrt_client_t a;
+	rrt_client_t b;
+	reply_t r;
+	delivered_t d;
+	rr_net_subscribe_ok_t ok;
+	rr_net_subscribe_ok_t ok_b;
+	uint16_t leader_port = 0;
+	uint16_t ports_f[2] = {0, 0};
+	int idx_f[2] = {-1, -1};
+	uint32_t id = 0;
+	uint64_t now = 0;
+	uint64_t end = 0;
+	int found = 0;
+	size_t nf = 0;
+
+	clean_nodes();
+	limit_flush_ms = 50;
+	limit_owner_ms = 1000;
+	CHECK(start_nodes(NODES, ADMIN) == 0);
+	rr_clock_monotonic_us(&now);
+	end = now / 1000 + 30000;
+
+	while (!found && now / 1000 < end) {
+		for (int i = 0; i < NODES; i++) {
+			uint16_t to = 0;
+
+			if (try_create(ports[i], "events", 100u + (uint32_t) i, &to, &id) == OUT_OK) {
+				leader_port = ports[i];
+				found = 1;
+			}
+		}
+
+		sleep_ms(50);
+		rr_clock_monotonic_us(&now);
+	}
+
+	CHECK(found);
+
+	for (int i = 0; i < NODES; i++) {
+		if (ports[i] != leader_port) {
+			idx_f[nf] = i;
+			ports_f[nf++] = ports[i];
+		}
+	}
+
+	CHECK(connect_as(&admin, leader_port, "admin") == 0);
+	CHECK(connect_as(&user, leader_port, "user") == 0);
+	CHECK(acl_change(&admin, RR_NET_FRAME_ACL_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME,
+	                 USER, "events*", &r) == 0);
+	CHECK(is_acl_ok(&r, 2, 1));
+
+	for (uint8_t i = 1; i <= 6; i++) {
+		CHECK(publish(&user, 10u + i, RR_NET_PUBLISH_ALONE, "events", i, 10, &r) == 0);
+		CHECK(is_publish_ok(&r, 10u + i, 1, RR_NET_MSG_OK, 0));
+	}
+
+	/* The first consumer becomes active, reads six messages and acks four. */
+	CHECK(connect_as(&a, ports_f[0], "user") == 0);
+
+	for (int i = 0; i < 100; i++) {
+		CHECK(subscribe(&a, 20, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 0, "app", "events", &r) ==
+		      0);
+
+		if (r.type == RR_NET_FRAME_SUBSCRIBE_OK) {
+			break;
+		}
+
+		sleep_ms(50);
+	}
+
+	CHECK(r.type == RR_NET_FRAME_SUBSCRIBE_OK);
+	CHECK(rr_net_subscribe_ok_decode(r.body, r.len, &ok) == RR_OK);
+
+	int flagged = 0;
+
+	CHECK(read_until(&a, 1, 6, &flagged) == 0);
+	CHECK(send_ack(&a, ok.subscription_id, ok.generation, 4) == 0);
+
+	/* A second consumer on the other follower waits as a standby. */
+	CHECK(connect_as(&b, ports_f[1], "user") == 0);
+
+	for (int i = 0; i < 100; i++) {
+		CHECK(subscribe(&b, 21, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 0, "app", "events", &r) ==
+		      0);
+
+		if (r.type == RR_NET_FRAME_SUBSCRIBE_OK) {
+			break;
+		}
+
+		sleep_ms(50);
+	}
+
+	CHECK(r.type == RR_NET_FRAME_SUBSCRIBE_OK);
+	CHECK(rr_net_subscribe_ok_decode(r.body, r.len, &ok_b) == RR_OK);
+
+	/* The ack reaches the log, then the node of the first consumer stops with no release. */
+	sleep_ms(500);
+	stop_node(idx_f[0]);
+	rrt_client_close(&a);
+
+	/* After owner_timeout the standby gets the role: it starts at 5, in the next generation. */
+	CHECK(recv_delivered(&b, &d) == 0);
+	CHECK(d.count >= 1);
+	CHECK(d.seq[0] == 5);
+	CHECK(d.generation == ok.generation + 1u);
+	CHECK(send_ack(&b, ok_b.subscription_id, d.generation, 6) == 0);
+
+	/* An ack of the dead owner's generation is dropped: the cursor stays at 6. */
+	CHECK(send_ack(&b, ok_b.subscription_id, ok.generation, 2) == 0);
+	rrt_client_close(&b);
+	sleep_ms(500);
+	CHECK(connect_as(&b, ports_f[1], "user") == 0);
+	CHECK(subscribe_ok(&b, 22, RR_NET_SUB_BATCH, "app", &ok_b) == 0);
+	CHECK(ok_b.cursor == 6 && ok_b.generation == ok.generation + 1u);
+
+	limit_flush_ms = 0;
+	limit_owner_ms = 0;
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	rrt_client_close(&b);
+	stop_nodes(NODES);
+	return 0;
+}
+
+/*
  * One consumer per subscription in the whole group. The second consumer of a name, on another node,
  * receives nothing while the first one is open. When the first acks and closes, the second one
  * starts after that ack and flags nothing.
@@ -2581,6 +2719,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_one_consumer();
+	}
+
+	if (rc == 0) {
+		rc = test_owner_node_stop();
 	}
 
 	if (rc == 0) {

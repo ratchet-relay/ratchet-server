@@ -1007,6 +1007,58 @@ static int test_lease_owner_death(void)
 	return 0;
 }
 
+/*
+ * The owner is the leader and it dies. A new leader is elected and starts with no memory of the
+ * consumers. It learns the standby from its node, waits out the grace, then hands the role over
+ * with the fence flag: the generation goes up and a late ack of the old generation is dropped.
+ */
+static int test_lease_leader_owner_death(void)
+{
+	int leader = -1;
+	uint64_t last = 0;
+	uint32_t g = 0;
+	uint64_t v = 0;
+
+	limit_owner_ms = 300;
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(create_topic(leader, "orders", &last) == 0);
+
+	for (uint8_t k = 1; k <= 5; k++) {
+		CHECK(commit_msg(leader, 1, k, k, &last) == 0);
+	}
+
+	CHECK(wait_applied(last, 15000) == 0);
+
+	int f1 = (leader + 1) % NODES;
+	uint32_t n1 = (uint32_t) f1 + 1u;
+	uint32_t nl_old = (uint32_t) leader + 1u;
+
+	CHECK(rr_server_lease_request(srv[leader], 1, "g", 101) == RR_OK);
+	CHECK(wait_owner(1, "g", nl_old, 101, 15000) == 0);
+	CHECK(rr_server_lease_request(srv[f1], 1, "g", 102) == RR_OK);
+	CHECK(wait_standbys(2, 15000) == 0);
+	CHECK(rr_server_cursor_ack(srv[leader], 1, "g", 0, 3) == RR_OK);
+	CHECK(wait_cursor(1, "g", 0, 3, 15000) == 0);
+
+	rr_server_destroy(srv[leader]);
+	srv[leader] = NULL;
+
+	int nl = -1;
+
+	CHECK(wait_leader(&nl) == 0 && nl != leader);
+	CHECK(wait_owner(1, "g", n1, 102, 15000) == 0);
+	CHECK(wait_cursor(1, "g", 1, 3, 15000) == 0);
+
+	/* A late ack of the dead owner carries the old generation and is dropped. */
+	rr_server_cursor_ack(srv[f1], 1, "g", 0, 5);
+	tick_for(300);
+	rr_server_cursor_get(srv[nl], 1, "g", 1, &g, &v);
+	CHECK(g == 1 && v == 3);
+	limit_owner_ms = 0;
+	return 0;
+}
+
 #define RACE_STREAMS 5
 
 /* Both nodes hold the same replicated cursor. Poll for it, then fill g and v. */
@@ -1274,6 +1326,16 @@ int main(void)
 
 			clean_nodes();
 			rc = test_lease_seek_race();
+		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_lease_leader_owner_death();
 		}
 
 		rrt_ca_free(&ca);
