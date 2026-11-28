@@ -66,6 +66,7 @@ struct rr_apply {
 	rr_cursor_table_t *cursors;
 	uint64_t cursor_result_index; /* log index of the last CURSOR SET applied, 0 for none */
 	rr_status_t cursor_result;
+	rr_lease_table_t *leases;
 	rr_apply_log_ops_t log_ops;
 	apply_prepared_t *prepared; /* sorted by index */
 	size_t prepared_count;
@@ -93,6 +94,9 @@ rr_status_t rr_apply_acl_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
 
 /* Apply a CURSOR entry. See rr_apply_entry. */
 rr_status_t rr_apply_cursor_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
+
+/* Apply a LEASE entry. See rr_apply_entry. */
+rr_status_t rr_apply_lease_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
 
 /*
  * Write the messages of a payload that the reader r has just opened. The commit time of every

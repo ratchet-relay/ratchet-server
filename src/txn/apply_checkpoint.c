@@ -114,6 +114,35 @@ static rr_status_t record_cursors(const rr_apply_t *a, rr_meta_t *m)
 	return st;
 }
 
+static rr_status_t record_leases(const rr_apply_t *a, rr_meta_t *m)
+{
+	size_t count = rr_lease_table_count(a->leases);
+	rr_meta_lease_t *rows = NULL;
+
+	if (count > 0) {
+		rows = rr_alloc(RR_MEM_TXN, count * sizeof(*rows));
+
+		if (rows == NULL) {
+			return RR_ERR_NOMEM;
+		}
+	}
+
+	for (size_t i = 0; i < count; i++) {
+		const rr_lease_t *l = rr_lease_table_row(a->leases, i);
+
+		memset(&rows[i], 0, sizeof(rows[i]));
+		rows[i].topic_id = l->topic_id;
+		rows[i].owner_node = l->owner_node;
+		rows[i].owner_session = l->owner_session;
+		memcpy(rows[i].name, l->name, sizeof(rows[i].name));
+	}
+
+	rr_status_t st = rr_meta_set_leases(m, rows, count);
+
+	rr_free(rows);
+	return st;
+}
+
 rr_status_t rr_apply_checkpoint(rr_apply_t *a, rr_meta_t *m)
 {
 	uint64_t synced = 0;
@@ -140,6 +169,12 @@ rr_status_t rr_apply_checkpoint(rr_apply_t *a, rr_meta_t *m)
 	}
 
 	st = record_cursors(a, m);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	st = record_leases(a, m);
 
 	if (st != RR_OK) {
 		return st;

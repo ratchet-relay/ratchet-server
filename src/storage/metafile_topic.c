@@ -21,6 +21,7 @@ void rr_meta_free(rr_meta_t *m)
 	rr_free(m->decided);
 	rr_free(m->cursors);
 	rr_free(m->local_cursors);
+	rr_free(m->leases);
 	rr_meta_init(m, m->group_id);
 }
 
@@ -90,6 +91,47 @@ rr_status_t rr_meta_set_local_cursors(rr_meta_t *m, const rr_meta_cursor_t *rows
 	rr_free(m->local_cursors);
 	m->local_cursors = copy;
 	m->local_cursor_count = count;
+	return RR_OK;
+}
+
+static int lease_cmp(const rr_meta_lease_t *a, const rr_meta_lease_t *b)
+{
+	if (a->topic_id != b->topic_id) {
+		return a->topic_id < b->topic_id ? -1 : 1;
+	}
+
+	return strcmp(a->name, b->name);
+}
+
+rr_status_t rr_meta_set_leases(rr_meta_t *m, const rr_meta_lease_t *rows, size_t count)
+{
+	if (count > RR_META_LEASES_MAX || (count > 0 && rows == NULL)) {
+		return RR_ERR_INVALID;
+	}
+
+	for (size_t i = 0; i < count; i++) {
+		if (rows[i].topic_id == 0 || !rr_topic_name_valid(rows[i].name) ||
+		    rows[i].owner_node == 0 || rows[i].owner_session == 0 ||
+		    (i > 0 && lease_cmp(&rows[i], &rows[i - 1]) <= 0)) {
+			return RR_ERR_INVALID;
+		}
+	}
+
+	rr_meta_lease_t *copy = NULL;
+
+	if (count > 0) {
+		copy = rr_alloc(RR_MEM_TXLOG, count * sizeof(*copy));
+
+		if (copy == NULL) {
+			return RR_ERR_NOMEM;
+		}
+
+		memcpy(copy, rows, count * sizeof(*copy));
+	}
+
+	rr_free(m->leases);
+	m->leases = copy;
+	m->lease_count = count;
 	return RR_OK;
 }
 

@@ -111,7 +111,8 @@ typedef rr_status_t (*rr_net_recv_fn)(void *ctx, int32_t from, const rr_consensu
 rr_status_t rr_net_peers_drain(rr_net_peers_t *p, size_t max, rr_net_recv_fn fn, void *ctx);
 
 /*
- * Auxiliary frames (see RR_NET_FRAME_CURSOR_UPDATE in net/protocol.h). Queue one for a peer. It
+ * Auxiliary frames (see CURSOR_UPDATE, LEASE_REQUEST and LEASE_RELEASE in net/protocol.h). Queue
+ * one for a peer. It
  * never blocks and the bytes are copied. RR_ERR_INVALID for an unknown peer, an unknown type or a
  * body above RR_NET_AUX_BODY_MAX. A peer that is down, or a full queue, drops the frame and returns
  * RR_OK: the sender sends the state again.

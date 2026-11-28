@@ -19,8 +19,14 @@ rr_status_t rr_apply_create(uint64_t applied_index, rr_apply_t **out)
 		st = rr_cursor_table_create(&a->cursors);
 	}
 
+	if (st == RR_OK) {
+		st = rr_lease_table_create(&a->leases);
+	}
+
 	if (st != RR_OK) {
 		rr_acl_table_destroy(a->acl);
+		rr_cursor_table_destroy(a->cursors);
+		rr_lease_table_destroy(a->leases);
 		rr_free(a);
 		return st;
 	}
@@ -44,6 +50,7 @@ void rr_apply_destroy(rr_apply_t *a)
 	rr_apply_prepared_free(a);
 	rr_acl_table_destroy(a->acl);
 	rr_cursor_table_destroy(a->cursors);
+	rr_lease_table_destroy(a->leases);
 	rr_free(a->topics);
 	rr_free(a->slots);
 	rr_free(a->views);

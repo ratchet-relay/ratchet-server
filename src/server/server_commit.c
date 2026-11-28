@@ -221,6 +221,7 @@ rr_status_t rr_server_tick(rr_server_t *srv)
 		rr_server_clients_pump(srv);
 		rr_srvsub_wake(srv);
 		rr_srvcur_tick(srv);
+		rr_srvlease_tick(srv);
 		st = rr_server_checkpoint_tick(srv);
 	}
 

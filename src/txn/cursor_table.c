@@ -217,3 +217,22 @@ rr_status_t rr_cursor_table_set(rr_cursor_table_t *t, uint32_t topic_id, const c
 	t->rows[at].value = value;
 	return RR_OK;
 }
+
+rr_status_t rr_cursor_table_bump(rr_cursor_table_t *t, uint32_t topic_id, const char *name,
+                                 uint32_t expected)
+{
+	bool found = false;
+	size_t at = search(t, topic_id, name, &found);
+	uint32_t have = found ? t->rows[at].generation : 0;
+
+	if (have != expected || expected == UINT32_MAX) {
+		return RR_ERR_CONFLICT;
+	}
+
+	if (!found) {
+		return insert(t, at, topic_id, name, expected + 1u, 0);
+	}
+
+	t->rows[at].generation = expected + 1u;
+	return RR_OK;
+}

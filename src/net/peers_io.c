@@ -267,7 +267,7 @@ static bool finish_frame(io_t *io)
 		return false;
 	}
 
-	bool aux = io->fh.type == RR_NET_FRAME_CURSOR_UPDATE;
+	bool aux = rr_net_frame_is_aux(io->fh.type);
 
 	if (io->assembled != NULL || rr_net_frame_check(io->hdr, in->body, in->body_len) != RR_OK ||
 	    (!aux && (io->fh.type != RR_NET_FRAME_CONSENSUS ||

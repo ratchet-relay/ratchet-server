@@ -19,6 +19,7 @@
 #include "txn/cursor.h"
 #include "txn/flusher.h"
 #include "txn/replay.h"
+#include "txn/standby.h"
 #include "txn/stamp.h"
 
 /* v1 runs one consensus group. Every file header and log record carries this id. */
@@ -44,6 +45,15 @@ typedef struct rr_sub {
 	rr_delivery_t *delivery; /* shared with the client thread. One of its references is ours */
 } rr_sub_t;
 
+/* A release that a follower has told the leader about, and tells it again until sends_left is 0. */
+typedef struct rr_lease_rel {
+	uint32_t topic_id;
+	uint64_t session;
+	uint32_t sends_left;
+	bool fresh; /* not sent yet */
+	char name[RR_TOPIC_NAME_MAX];
+} rr_lease_rel_t;
+
 struct rr_server {
 	rr_config_t cfg;
 	uint8_t kek[RR_KEY_BYTES];
@@ -66,6 +76,18 @@ struct rr_server {
 	uint64_t cursor_index;     /* log index of the last CURSOR entry proposed here, 0 for none */
 	int32_t cur_target;        /* the node that the batch being built goes to */
 	bool cur_dirty;            /* an ack changed cur_local since the last checkpoint save */
+
+	/* Leases (server_lease.c). The Raft thread owns all of these. */
+	rr_standby_list_t *lease_local;    /* the consumers of this node that want the active role */
+	rr_standby_list_t *lease_registry; /* leader: the consumers of every node, in arrival order */
+	uint8_t *lease_buf;                /* RR_NET_AUX_BODY_MAX bytes to build one frame or entry */
+	rr_lease_rel_t *lease_rel;         /* follower: releases that are sent again */
+	size_t lease_rel_count;
+	size_t lease_rel_cap;
+	uint64_t lease_flush_us;  /* monotonic time of the last refresh, 0 until the first */
+	uint64_t lease_index;     /* log index of the last LEASE entry proposed here, 0 for none */
+	uint64_t lease_leader_us; /* monotonic time this node became leader, 0 when it is not */
+	bool lease_dirty;         /* the leader should look at the leases at the next tick */
 	rr_flusher_t *flusher;
 	rr_consensus_t *consensus;
 	rr_net_peers_t *net; /* NULL for a single voting node. Started after consensus */
@@ -234,6 +256,26 @@ void rr_srvcur_tick(struct rr_server *srv);
 
 /* Raft thread: the next rr_srvcur_tick flushes without waiting for the interval. */
 void rr_srvcur_expedite(struct rr_server *srv);
+
+/* True when no cursor of the subscription waits to reach the log: not at the leader's pending table
+ * and not ahead of the applied table in the local one. A lease moves only then. */
+bool rr_srvcur_stream_quiet(const struct rr_server *srv, uint32_t topic_id, const char *name);
+
+/* Make the lease lists and the buffer. Call before the network starts. */
+rr_status_t rr_srvlease_init(struct rr_server *srv);
+
+/* Free them. Call after the network has stopped. Safe after a failed init. */
+void rr_srvlease_destroy(struct rr_server *srv);
+
+/*
+ * Raft thread, every tick: a leader proposes LEASE entries for the subscriptions whose active role
+ * is free, and a follower sends its consumers and its releases to the leader.
+ */
+void rr_srvlease_tick(struct rr_server *srv);
+
+/* The handler for LEASE_REQUEST and LEASE_RELEASE: they go to the registry of a leader. */
+rr_status_t rr_srvlease_on_frame(void *ctx, int32_t from, uint8_t type, const uint8_t *body,
+                                 size_t len);
 
 /*
  * Raft thread: ask for a SET entry that moves a cursor (a SEEK). The leader proposes it. Another

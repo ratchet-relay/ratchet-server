@@ -62,4 +62,12 @@ rr_status_t rr_cursor_table_update(rr_cursor_table_t *t, uint32_t topic_id, cons
 rr_status_t rr_cursor_table_set(rr_cursor_table_t *t, uint32_t topic_id, const char *name,
                                 uint32_t expected, uint64_t value);
 
+/*
+ * Bump the generation for a takeover: the row must have generation expected (0 when it has no
+ * row), and it gets expected + 1 and keeps its value (0 for a new row). RR_ERR_CONFLICT when the
+ * generation differs, RR_ERR_LIMIT for a new row in a full table.
+ */
+rr_status_t rr_cursor_table_bump(rr_cursor_table_t *t, uint32_t topic_id, const char *name,
+                                 uint32_t expected);
+
 #endif

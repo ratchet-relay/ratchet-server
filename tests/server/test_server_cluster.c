@@ -803,6 +803,144 @@ static int test_cursor_frame_dropped(void)
 	return 0;
 }
 
+/* Tick until every running node has this owner for the subscription (node 0: no owner). */
+static int wait_owner(uint32_t topic, const char *name, uint32_t node, uint64_t session, long ms)
+{
+	uint64_t end = now_ms() + (uint64_t) ms;
+
+	while (now_ms() < end) {
+		int all = 1;
+
+		CHECK(tick_all() == 0);
+
+		for (int i = 0; i < SLOTS; i++) {
+			uint32_t n = 0;
+			uint64_t s = 0;
+
+			if (srv[i] == NULL) {
+				continue;
+			}
+
+			int has = rr_server_lease_owner(srv[i], topic, name, &n, &s);
+
+			if (node == 0 ? has != 0 : (!has || n != node || s != session)) {
+				all = 0;
+			}
+		}
+
+		if (all) {
+			return 0;
+		}
+
+		sleep_ms(1);
+	}
+
+	return 1;
+}
+
+/* Tick until the leader holds this many consumers in memory. */
+static int wait_standbys(size_t want, long ms)
+{
+	uint64_t end = now_ms() + (uint64_t) ms;
+	int leader = -1;
+
+	while (now_ms() < end) {
+		CHECK(tick_all() == 0);
+
+		if (leader_count(&leader) == 1 && rr_server_lease_standbys(srv[leader]) == want) {
+			return 0;
+		}
+
+		sleep_ms(1);
+	}
+
+	return 1;
+}
+
+static void tick_for(long ms)
+{
+	uint64_t end = now_ms() + (uint64_t) ms;
+
+	while (now_ms() < end && tick_all() == 0) {
+		sleep_ms(1);
+	}
+}
+
+/*
+ * One active consumer for a subscription in the whole group. The oldest request gets the role. A
+ * later one waits. When the owner leaves, its last ack reaches the log first, then the role moves
+ * to the next one with a higher generation and the same cursor. A new leader learns the consumers
+ * again from the nodes.
+ */
+static int test_lease_handoff(void)
+{
+	int leader = -1;
+	uint64_t last = 0;
+
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(create_topic(leader, "orders", &last) == 0);
+
+	for (uint8_t k = 1; k <= 5; k++) {
+		CHECK(commit_msg(leader, 1, k, k, &last) == 0);
+	}
+
+	CHECK(wait_applied(last, 15000) == 0);
+
+	int f1 = (leader + 1) % NODES;
+	int f2 = (leader + 2) % NODES;
+	uint32_t n1 = (uint32_t) f1 + 1u;
+	uint32_t n2 = (uint32_t) f2 + 1u;
+
+	/* A bad request is refused on the node. */
+	CHECK(rr_server_lease_request(srv[f1], 9, "g", 101) == RR_ERR_NOT_FOUND);
+	CHECK(rr_server_lease_request(srv[f1], 1, "bad name", 101) == RR_ERR_INVALID);
+	CHECK(rr_server_lease_request(srv[f1], 1, "g", 0) == RR_ERR_INVALID);
+	CHECK(rr_server_lease_release(srv[f1], 1, "g", 101) == RR_ERR_NOT_FOUND);
+
+	/* The first request gets the role, on every node, and the generation is 1. */
+	CHECK(rr_server_lease_request(srv[f1], 1, "g", 101) == RR_OK);
+	CHECK(wait_owner(1, "g", n1, 101, 15000) == 0);
+	CHECK(wait_cursor(1, "g", 1, 0, 15000) == 0);
+
+	/* A second request waits: the owner stays. */
+	CHECK(rr_server_lease_request(srv[f2], 1, "g", 102) == RR_OK);
+	CHECK(wait_standbys(2, 15000) == 0);
+	tick_for(300);
+	CHECK(wait_owner(1, "g", n1, 101, 1000) == 0);
+
+	/* The owner acks 3 and leaves. The ack reaches the log, then the role moves with the cursor. */
+	CHECK(rr_server_cursor_ack(srv[f1], 1, "g", 1, 3) == RR_OK);
+	CHECK(rr_server_lease_release(srv[f1], 1, "g", 101) == RR_OK);
+	CHECK(wait_owner(1, "g", n2, 102, 15000) == 0);
+	CHECK(wait_cursor(1, "g", 2, 3, 15000) == 0);
+
+	/* A request that comes while the role is taken waits behind it. */
+	CHECK(rr_server_lease_request(srv[f1], 1, "g", 103) == RR_OK);
+	CHECK(wait_standbys(2, 15000) == 0);
+
+	/* The leader dies. The new leader learns the consumers from the nodes, and the owner stays. */
+	rr_server_destroy(srv[leader]);
+	srv[leader] = NULL;
+
+	int nl = -1;
+
+	CHECK(wait_leader(&nl) == 0 && nl != leader);
+	CHECK(wait_standbys(2, 15000) == 0);
+	CHECK(wait_owner(1, "g", n2, 102, 1000) == 0);
+
+	/* The owner leaves: the waiting consumer gets the role, with the next generation. */
+	CHECK(rr_server_lease_release(srv[f2], 1, "g", 102) == RR_OK);
+	CHECK(wait_owner(1, "g", n1, 103, 15000) == 0);
+	CHECK(wait_cursor(1, "g", 3, 3, 15000) == 0);
+
+	/* The last consumer leaves: the role is free. */
+	CHECK(rr_server_lease_release(srv[f1], 1, "g", 103) == RR_OK);
+	CHECK(wait_owner(1, "g", 0, 0, 15000) == 0);
+	CHECK(wait_standbys(0, 15000) == 0);
+	return 0;
+}
+
 int main(void)
 {
 	rrt_ca_t ca;
@@ -873,6 +1011,16 @@ int main(void)
 
 			clean_nodes();
 			rc = test_cursor_frame_dropped();
+		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_lease_handoff();
 		}
 
 		rrt_ca_free(&ca);

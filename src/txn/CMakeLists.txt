@@ -5,6 +5,7 @@ add_library(rr_txn STATIC
 	apply_create.c
 	apply_cursor.c
 	apply_entry.c
+	apply_lease.c
 	apply_prepared.c
 	apply_sync.c
 	apply_topic.c
@@ -14,7 +15,9 @@ add_library(rr_txn STATIC
 	flusher_start.c
 	flusher_submit.c
 	flusher_sync.c
+	lease_table.c
 	replay_run.c
+	standby_list.c
 	stamp.c)
 
 target_link_libraries(rr_txn PUBLIC rr_core rr_platform rr_format rr_storage)

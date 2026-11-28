@@ -108,7 +108,7 @@ rr_status_t rr_net_peers_send_aux(rr_net_peers_t *p, int32_t to, uint8_t type, c
 {
 	rr_net_link_t *l = rr_net_find_link(p, to);
 
-	if (l == NULL || type != RR_NET_FRAME_CURSOR_UPDATE || len == 0 || len > RR_NET_AUX_BODY_MAX) {
+	if (l == NULL || !rr_net_frame_is_aux(type) || len == 0 || len > RR_NET_AUX_BODY_MAX) {
 		return RR_ERR_INVALID;
 	}
 
