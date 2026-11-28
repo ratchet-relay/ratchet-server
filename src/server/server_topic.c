@@ -40,8 +40,8 @@ rr_status_t rr_server_topic_dir(const struct rr_server *srv, const char *topic, 
 	return n < 0 || (size_t) n >= cap ? RR_ERR_INVALID : RR_OK;
 }
 
-static rr_status_t make_segment(const char *path, uint32_t part, uint64_t base, const uint8_t *kek,
-                                rr_segment_t **out)
+static rr_status_t make_segment(const char *path, uint32_t topic_id, uint32_t part, uint64_t base,
+                                const uint8_t *kek, rr_segment_t **out)
 {
 	rr_segment_config_t cfg = {0};
 
@@ -50,6 +50,7 @@ static rr_status_t make_segment(const char *path, uint32_t part, uint64_t base, 
 	cfg.segment_id = part;
 	cfg.base_offset = base;
 	cfg.partition_map_version = 1;
+	cfg.topic_id = topic_id;
 	cfg.kek = kek;
 	return rr_segment_create(&cfg, out);
 }
@@ -85,8 +86,18 @@ static rr_status_t open_partition(struct rr_server *srv, const rr_topic_def_t *d
 	}
 
 	if (st == RR_ERR_NOT_FOUND) {
-		st = make_segment(path, part, base, kek, &seg);
+		st = make_segment(path, def->topic_id, part, base, kek, &seg);
 		*created = *created || st == RR_OK;
+	}
+
+	if (st == RR_OK && rr_segment_topic_id(seg) != def->topic_id) {
+		RR_LOG_ERROR("the folder of the topic holds files of another topic, remove it "
+		             "(topic_id = %u, partition = %u, file topic id = %u, data_dir = %s)",
+		             (unsigned) def->topic_id, (unsigned) part, (unsigned) rr_segment_topic_id(seg),
+		             srv->cfg.global.data_dir);
+		rr_segment_close(seg);
+		st = RR_ERR_EXISTS;
+		seg = NULL;
 	}
 
 	if (st != RR_OK) {
@@ -161,7 +172,7 @@ static rr_status_t roll_segment(struct rr_server *srv, const rr_topic_def_t *def
 	}
 
 	if (st == RR_OK) {
-		st = make_segment(path, part, base, def->encrypted ? srv->kek : NULL, &seg);
+		st = make_segment(path, def->topic_id, part, base, def->encrypted ? srv->kek : NULL, &seg);
 	}
 
 	if (st == RR_OK) {

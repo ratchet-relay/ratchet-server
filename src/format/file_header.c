@@ -13,6 +13,7 @@
 #define OFF_FILE_ID 12
 #define OFF_BASE_OFFSET 16
 #define OFF_PMV 24
+#define OFF_TOPIC 28
 #define OFF_DEK 32
 #define OFF_CRC 124
 
@@ -33,6 +34,7 @@ void rr_file_header_encode(const rr_file_header_t *h, uint8_t out[RR_FILE_HEADER
 	rr_put_le32(out + OFF_FILE_ID, h->file_id);
 	rr_put_le64(out + OFF_BASE_OFFSET, h->base_offset);
 	rr_put_le32(out + OFF_PMV, h->partition_map_version);
+	rr_put_le32(out + OFF_TOPIC, h->topic_id);
 	memcpy(out + OFF_DEK, h->wrapped_dek, RR_WRAPPED_KEY_BYTES);
 	rr_put_le32(out + OFF_CRC, rr_crc32c(out, OFF_CRC));
 }
@@ -68,6 +70,7 @@ rr_status_t rr_file_header_decode(const uint8_t in[RR_FILE_HEADER_BYTES], rr_fil
 	h->file_id = rr_get_le32(in + OFF_FILE_ID);
 	h->base_offset = rr_get_le64(in + OFF_BASE_OFFSET);
 	h->partition_map_version = rr_get_le32(in + OFF_PMV);
+	h->topic_id = rr_get_le32(in + OFF_TOPIC);
 	memcpy(h->wrapped_dek, in + OFF_DEK, RR_WRAPPED_KEY_BYTES);
 	return RR_OK;
 }

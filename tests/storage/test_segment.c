@@ -154,6 +154,7 @@ static int make_segment(const uint8_t *kek, uint32_t block_bytes, rr_segment_t *
 	cfg.segment_id = 77;
 	cfg.base_offset = BASE;
 	cfg.partition_map_version = 1;
+	cfg.topic_id = 9;
 	cfg.block_bytes = block_bytes;
 	cfg.kek = kek;
 	CHECK(rr_segment_create(&cfg, out) == RR_OK);
@@ -167,6 +168,7 @@ static int test_roundtrip(const uint8_t *kek)
 
 	CHECK(make_segment(kek, SMALL_BLOCK, &seg) == 0);
 	CHECK(rr_segment_next_offset(seg) == BASE && rr_segment_size_bytes(seg) == 128);
+	CHECK(rr_segment_topic_id(seg) == 9);
 	CHECK(append_range(seg, 0, 10) == 0);
 	CHECK(append_range(seg, 10, 20) == 0);
 	CHECK(append_range(seg, 30, 2) == 0);
@@ -176,7 +178,7 @@ static int test_roundtrip(const uint8_t *kek)
 	CHECK(verify(PATH, kek, 32, &blocks) == 0 && blocks >= 3);
 
 	CHECK(rr_segment_open(PATH, SMALL_BLOCK, kek, &seg) == RR_OK);
-	CHECK(rr_segment_next_offset(seg) == BASE + 32);
+	CHECK(rr_segment_next_offset(seg) == BASE + 32 && rr_segment_topic_id(seg) == 9);
 	CHECK(append_range(seg, 32, 10) == 0);
 	CHECK(rr_segment_sync(seg) == RR_OK);
 	rr_segment_close(seg);

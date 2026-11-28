@@ -121,6 +121,18 @@ static void clean_nodes(void)
 		rm_tree(path);
 		snprintf(path, sizeof(path), ROOT "/n%d/topics/audit", i);
 		rm_tree(path);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/audit1", i);
+		rm_tree(path);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/other", i);
+		rm_tree(path);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/again", i);
+		rm_tree(path);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/keep", i);
+		rm_tree(path);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/pd", i);
+		rm_tree(path);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/pe", i);
+		rm_tree(path);
 		snprintf(path, sizeof(path), ROOT "/n%d/topics", i);
 		rm_tree(path);
 		snprintf(path, sizeof(path), ROOT "/n%d/txlog/1", i);
@@ -2382,6 +2394,61 @@ static int test_topic_drop(void)
 	return 0;
 }
 
+/*
+ * A prepared transaction that names the dropped topic is aborted whole, through the frames: the
+ * report counts it, a later COMMIT gets TXN_ABORTED and the message for the other topic is not
+ * written. A prepared transaction of the other topic only is not touched.
+ */
+static int test_topic_drop_prepared(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint32_t id = 0;
+	uint8_t both[RR_NET_TXN_ID_BYTES];
+	uint8_t only[RR_NET_TXN_ID_BYTES];
+
+	clean_nodes();
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "pd", 1, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 1, &id) && id == 1);
+	CHECK(create(&admin, 2, "pe", 1, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 2, &id) && id == 2);
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 3, 0, RR_NET_ACL_PUBLISH, USER, "p*", &r) == 0);
+	CHECK(is_acl_ok(&r, 3, 1));
+
+	/* Two messages, one for each topic, prepared together. */
+	CHECK(simple(&user, RR_NET_FRAME_BEGIN, 10, &r) == 0 && r.type == RR_NET_FRAME_BEGIN_OK);
+	CHECK(publish(&user, 11, RR_NET_PUBLISH_IN_TXN, "pd", 1, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 11, 1, RR_NET_MSG_OK, 0));
+	CHECK(publish(&user, 12, RR_NET_PUBLISH_IN_TXN, "pe", 2, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 12, 1, RR_NET_MSG_OK, 0));
+	CHECK(prepare(&user, 13, &r) == 0 && is_prepare_ok(&r, 13, both));
+
+	/* One message for pe only. */
+	CHECK(simple(&user, RR_NET_FRAME_BEGIN, 20, &r) == 0 && r.type == RR_NET_FRAME_BEGIN_OK);
+	CHECK(publish(&user, 21, RR_NET_PUBLISH_IN_TXN, "pe", 3, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 21, 1, RR_NET_MSG_OK, 0));
+	CHECK(prepare(&user, 22, &r) == 0 && is_prepare_ok(&r, 22, only));
+
+	CHECK(drop_for(&admin, 30, "pd", RR_NET_DROP_DRY_RUN, &r) == 0);
+	CHECK(is_drop_ok(&r, 30, RR_NET_DROP_DRY_RUN, 1, 0, 0, 0, 0, 1));
+	CHECK(drop_for(&admin, 31, "pd", 0, &r) == 0);
+	CHECK(is_drop_ok(&r, 31, 0, 1, 0, 0, 0, 0, 1));
+
+	/* The whole transaction is aborted. The other one commits and is the only message of pe. */
+	CHECK(decide(&user, RR_NET_FRAME_COMMIT, 40, both, &r) == 0);
+	CHECK(is_error(&r, 40, RR_NET_ERR_TXN_ABORTED));
+	CHECK(decide(&user, RR_NET_FRAME_COMMIT, 41, only, &r) == 0 && is_commit_ok(&r, 41));
+	CHECK(topic_list_for(&admin, 42, 0, "pe", &r) == 0);
+	CHECK(is_topic(&r, 42, 1, 0, 2, "pe", 1, 1));
+
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	return 0;
+}
+
 static int send_token(rrt_client_t *c, uint8_t type, uint64_t token)
 {
 	uint8_t body[RR_NET_PING_BYTES];
@@ -3467,6 +3534,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_topic_drop();
+	}
+
+	if (rc == 0) {
+		rc = test_topic_drop_prepared();
 	}
 
 	if (rc == 0) {
