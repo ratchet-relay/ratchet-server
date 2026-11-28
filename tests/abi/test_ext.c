@@ -210,6 +210,8 @@ static int test_hooks(void)
 		rr_ext_apply_event_t ap = {0};
 		rr_ext_checkpoint_event_t cp = {0};
 		rr_ext_compact_event_t co = {0};
+		rr_ext_roll_event_t ro = {0};
+		rr_ext_detach_event_t de = {0};
 
 		fl.appended = 3;
 		fl.synced_index = 9;
@@ -222,6 +224,11 @@ static int test_hooks(void)
 		rr_hooks_after_apply(&ap, 0);
 		rr_hooks_after_checkpoint(&cp, 0);
 		rr_hooks_after_compact(&co, 1);
+		ro.base_offset = 77;
+		de.files = 3;
+		rr_hooks_after_roll(&ro, 0);
+		rr_hooks_after_detach(&de, 0);
+		rr_hooks_after_detach(&de, 1);
 		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 18) == 1);
 		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 22) == 1);
 		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 19) == 1);
@@ -230,6 +237,10 @@ static int test_hooks(void)
 		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 20) == 1);
 		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 21) == 1);
 		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 25) == 42);
+		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 26) == 1);
+		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 28) == 77);
+		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 27) == 2);
+		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 29) == 6);
 	}
 
 	rr_ext_unload(m);

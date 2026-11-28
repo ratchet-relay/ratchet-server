@@ -45,6 +45,7 @@ void rr_apply_destroy(rr_apply_t *a)
 	for (size_t i = 0; i < a->topic_count; i++) {
 		rr_free(a->topics[i].parts);
 		rr_free(a->topics[i].visible);
+		rr_free(a->topics[i].first_seq);
 	}
 
 	rr_apply_prepared_free(a);
@@ -94,10 +95,12 @@ rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t)
 
 	apply_part_t *parts = rr_zalloc(RR_MEM_TXN, t->partition_count, sizeof(*parts));
 	_Atomic uint64_t *visible = rr_zalloc(RR_MEM_TXN, 1, sizeof(*visible));
+	_Atomic uint64_t *first = rr_zalloc(RR_MEM_TXN, 1, sizeof(*first));
 
-	if (parts == NULL || visible == NULL) {
+	if (parts == NULL || visible == NULL || first == NULL) {
 		rr_free(parts);
 		rr_free(visible);
+		rr_free(first);
 		return RR_ERR_NOMEM;
 	}
 
@@ -107,6 +110,7 @@ rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t)
 	if (topics == NULL) {
 		rr_free(parts);
 		rr_free(visible);
+		rr_free(first);
 		return RR_ERR_NOMEM;
 	}
 
@@ -127,6 +131,8 @@ rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t)
 	topics[at].next_seq = t->next_seq;
 	atomic_store_explicit(visible, t->next_seq, memory_order_release);
 	topics[at].visible = visible;
+	atomic_store_explicit(first, t->first_seq == 0 ? 1u : t->first_seq, memory_order_release);
+	topics[at].first_seq = first;
 	topics[at].parts = parts;
 	topics[at].has_def = t->def != NULL;
 
@@ -166,6 +172,23 @@ const _Atomic uint64_t *rr_apply_topic_visible(const rr_apply_t *a, uint32_t top
 	size_t i = rr_apply_find_topic(a, topic_id);
 
 	return i == SIZE_MAX ? NULL : a->topics[i].visible;
+}
+
+const _Atomic uint64_t *rr_apply_topic_first(const rr_apply_t *a, uint32_t topic_id)
+{
+	size_t i = rr_apply_find_topic(a, topic_id);
+
+	return i == SIZE_MAX ? NULL : a->topics[i].first_seq;
+}
+
+size_t rr_apply_topic_count(const rr_apply_t *a)
+{
+	return a->topic_count;
+}
+
+uint32_t rr_apply_topic_id_at(const rr_apply_t *a, size_t index)
+{
+	return index < a->topic_count ? a->topics[index].id : 0;
 }
 
 rr_status_t rr_apply_topic_def(const rr_apply_t *a, uint32_t topic_id, rr_topic_def_t *out)

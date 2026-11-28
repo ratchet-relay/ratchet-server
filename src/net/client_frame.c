@@ -127,9 +127,10 @@ rr_status_t rr_net_topic_create_encode(const rr_net_topic_create_t *m, uint8_t *
 	rr_put_le32(out + 4, m->partition_count);
 	rr_put_le64(out + 8, m->segment_bytes);
 	rr_put_le64(out + 16, m->max_message_bytes);
-	out[24] = m->encryption;
-	out[25] = (uint8_t) name_len;
-	rr_put_le16(out + 26, 0);
+	rr_put_le64(out + 24, m->retention_ms);
+	out[32] = m->encryption;
+	out[33] = (uint8_t) name_len;
+	rr_put_le16(out + 34, 0);
 	memcpy(out + RR_NET_TOPIC_CREATE_FIXED, m->name, name_len);
 	*len = RR_NET_TOPIC_CREATE_FIXED + name_len;
 	return RR_OK;
@@ -137,11 +138,11 @@ rr_status_t rr_net_topic_create_encode(const rr_net_topic_create_t *m, uint8_t *
 
 rr_status_t rr_net_topic_create_decode(const uint8_t *body, size_t len, rr_net_topic_create_t *out)
 {
-	if (len < RR_NET_TOPIC_CREATE_FIXED || rr_get_le16(body + 26) != 0) {
+	if (len < RR_NET_TOPIC_CREATE_FIXED || rr_get_le16(body + 34) != 0) {
 		return RR_ERR_CORRUPT;
 	}
 
-	size_t name_len = body[25];
+	size_t name_len = body[33];
 
 	if (name_len > RR_NET_TOPIC_NAME_BYTES || len != RR_NET_TOPIC_CREATE_FIXED + name_len) {
 		return RR_ERR_CORRUPT;
@@ -151,7 +152,8 @@ rr_status_t rr_net_topic_create_decode(const uint8_t *body, size_t len, rr_net_t
 	out->partition_count = rr_get_le32(body + 4);
 	out->segment_bytes = rr_get_le64(body + 8);
 	out->max_message_bytes = rr_get_le64(body + 16);
-	out->encryption = body[24];
+	out->retention_ms = rr_get_le64(body + 24);
+	out->encryption = body[32];
 	memcpy(out->name, body + RR_NET_TOPIC_CREATE_FIXED, name_len);
 	out->name[name_len] = '\0';
 	return RR_OK;

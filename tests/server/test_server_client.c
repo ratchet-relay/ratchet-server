@@ -155,11 +155,13 @@ static uint32_t limit_timeout_ms;
 static uint32_t limit_keepalive_ms;
 static uint32_t limit_prepared;
 static uint64_t limit_prepared_age_ms;
-static uint32_t limit_window;         /* [consume] window_messages */
-static uint32_t limit_batch;          /* [consume] batch_messages and batch_max_messages */
-static uint32_t limit_batch_bytes;    /* [consume] batch_bytes and batch_max_bytes */
-static uint64_t limit_flush_ms;       /* [consume] ack_flush_interval */
-static uint64_t limit_owner_ms;       /* [consume] owner_timeout */
+static uint32_t limit_window;             /* [consume] window_messages */
+static uint32_t limit_batch;              /* [consume] batch_messages and batch_max_messages */
+static uint32_t limit_batch_bytes;        /* [consume] batch_bytes and batch_max_bytes */
+static uint64_t limit_flush_ms;           /* [consume] ack_flush_interval */
+static uint64_t limit_retention_check_ms; /* [storage] retention_check_interval */
+static uint64_t limit_owner_ms;           /* [consume] owner_timeout */
+static uint64_t create_retention_ms;  /* retention_ms that create() asks for. Zero: the default */
 static uint64_t create_segment_bytes; /* segment_bytes that create() asks for. Zero: the default */
 
 /* nodes is 1 for a single node, or NODES for a group. */
@@ -233,6 +235,10 @@ static void make_config(int i, int nodes, const char *admin)
 
 	if (limit_owner_ms != 0) {
 		g->owner_timeout_ms = limit_owner_ms;
+	}
+
+	if (limit_retention_check_ms != 0) {
+		g->retention_check_interval_ms = limit_retention_check_ms;
 	}
 
 	if (limit_batch_bytes != 0) {
@@ -318,6 +324,7 @@ static int create(rrt_client_t *c, uint32_t rid, const char *name, uint32_t part
 	m.partition_count = parts;
 	m.encryption = enc;
 	m.segment_bytes = create_segment_bytes;
+	m.retention_ms = create_retention_ms;
 	snprintf(m.name, sizeof(m.name), "%s", name);
 	CHECK(rr_net_topic_create_encode(&m, body, &len) == RR_OK);
 	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_TOPIC_CREATE, body, len) == 0);
@@ -1848,7 +1855,146 @@ static int test_consume_across_rolls(void)
 	rrt_client_close(&c);
 	rrt_client_close(&admin);
 	rrt_client_close(&user);
+	stop_nodes(1);
 	create_segment_bytes = 0;
+	limit_window = 0;
+	limit_batch = 0;
+	return 0;
+}
+
+#define RET_MESSAGES 24u
+
+/* Wait until retention has deleted the oldest file of both partitions. */
+static int wait_cut(void)
+{
+	for (int i = 0; i < 100; i++) {
+		int cut = 1;
+
+		for (uint32_t p = 0; p < 2; p++) {
+			uint64_t *bases = NULL;
+			size_t n = 0;
+
+			CHECK(rr_segment_list(ROOT "/n1/topics/events", p, &bases, &n) == RR_OK);
+			cut = cut && n > 0 && bases[0] > 0;
+			rr_free(bases);
+		}
+
+		if (cut) {
+			return 0;
+		}
+
+		sleep_ms(100);
+	}
+
+	CHECK(0);
+}
+
+/* Read frames until the ERROR frame that closes a subscription. 0 when its code matches. */
+static int read_closing_error(rrt_client_t *c, uint16_t code)
+{
+	for (int i = 0; i < 10; i++) {
+		uint8_t type = 0;
+		size_t len = 0;
+		rr_net_error_t e;
+
+		CHECK(rrt_client_recv_frame(c, &type, dbuf, sizeof(dbuf), &len) == 0);
+
+		if (type == RR_NET_FRAME_ERROR) {
+			CHECK(rr_net_error_decode(dbuf, len, &e) == RR_OK);
+			CHECK(e.code == code);
+			return 0;
+		}
+	}
+
+	CHECK(0);
+}
+
+/* Retention cuts the old end of a topic. A consumer that has not taken the cut messages starts at
+ * the first one left, a cursor behind the cut fails closed, and an open subscription is closed. */
+static int test_retention(void)
+{
+	rr_net_subscribe_ok_t ok;
+	rr_net_subscribe_ok_t fresh;
+	rrt_client_t admin;
+	rrt_client_t user;
+	rrt_client_t app;
+	rrt_client_t slow;
+	rrt_client_t c;
+	reply_t r;
+	delivered_t d;
+	uint32_t id = 0;
+	uint64_t acked = 0;
+
+	clean_nodes();
+	create_segment_bytes = 256;
+	create_retention_ms = 1000;
+	limit_retention_check_ms = 1000;
+	limit_window = 16;
+	limit_batch = 8;
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "events", 2, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_ok(&r, 1, &id));
+	CHECK(acl_change(&admin, RR_NET_FRAME_ACL_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME,
+	                 USER, "events*", &r) == 0);
+	CHECK(is_acl_ok(&r, 2, 1));
+
+	for (uint32_t i = 1; i <= RET_MESSAGES; i++) {
+		CHECK(publish(&user, 10u + i, RR_NET_PUBLISH_ALONE, "events", (uint8_t) i, 10, &r) == 0);
+		CHECK(is_publish_ok(&r, 10u + i, 1, RR_NET_MSG_OK, 0));
+	}
+
+	/* One consumer takes 3 messages and leaves. Another subscribes and reads nothing. */
+	CHECK(connect_as(&app, ports[0], "user") == 0);
+	CHECK(subscribe_ok(&app, 30, RR_NET_SUB_BATCH, "app", &ok) == 0);
+	CHECK(ok.cursor == 0);
+	CHECK(consume_to(&app, &ok, 3, &acked) == 0);
+	sleep_ms(600);
+	rrt_client_close(&app);
+	CHECK(connect_as(&slow, ports[0], "user") == 0);
+	CHECK(subscribe_ok(&slow, 31, RR_NET_SUB_BATCH, "slow", &ok) == 0);
+
+	/* The commit time moves on, so the old files are past retention. */
+	sleep_ms(2100);
+	CHECK(publish(&user, 100, RR_NET_PUBLISH_ALONE, "events", 100, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 100, 1, RR_NET_MSG_OK, 0));
+	CHECK(wait_cut() == 0);
+
+	/* The open subscription is behind the cut: its next message is gone. */
+	CHECK(read_closing_error(&slow, RR_NET_ERR_CURSOR_BEHIND_RETENTION) == 0);
+	rrt_client_close(&slow);
+
+	/* A cursor behind the cut fails closed at SUBSCRIBE. */
+	CHECK(connect_as(&c, ports[0], "user") == 0);
+	CHECK(subscribe(&c, 40, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 0, "app", "events", &r) == 0);
+	CHECK(is_error(&r, 40, RR_NET_ERR_CURSOR_BEHIND_RETENTION));
+
+	/* A new subscription starts at the first message that is left, and reads to the end. */
+	CHECK(subscribe_ok(&c, 41, RR_NET_SUB_BATCH, "fresh", &fresh) == 0);
+	CHECK(fresh.cursor > 3 && fresh.cursor < RET_MESSAGES);
+	ok = fresh;
+	CHECK(consume_to(&c, &ok, RET_MESSAGES + 1u, &acked) == 0);
+	CHECK(acked == RET_MESSAGES + 1u);
+
+	/* A SEEK before the cut is refused. EARLIEST and a time before the cut start at the first left.
+	 */
+	CHECK(seek(&c, 42, fresh.subscription_id, RR_NET_SEEK_SEQUENCE, 1, &r) == 0);
+	CHECK(is_error(&r, 42, RR_NET_ERR_CURSOR_BEHIND_RETENTION));
+	CHECK(seek(&c, 43, fresh.subscription_id, RR_NET_SEEK_EARLIEST, 0, &r) == 0);
+	CHECK(is_seek_ok(&r, 43, fresh.generation + 1u, fresh.cursor));
+	CHECK(recv_delivered(&c, &d) == 0);
+	CHECK(d.seq[0] == fresh.cursor + 1u);
+	CHECK(seek(&c, 44, fresh.subscription_id, RR_NET_SEEK_TIME, 1, &r) == 0);
+	CHECK(is_seek_ok(&r, 44, fresh.generation + 2u, fresh.cursor));
+
+	rrt_client_close(&c);
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	create_segment_bytes = 0;
+	create_retention_ms = 0;
+	limit_retention_check_ms = 0;
 	limit_window = 0;
 	limit_batch = 0;
 	return 0;
@@ -2112,7 +2258,8 @@ static int test_seek(void)
 	rrt_client_close(&c);
 	CHECK(connect_as(&c, ports[0], "user") == 0);
 	CHECK(subscribe_ok(&c, 28, RR_NET_SUB_BATCH, "s", &ok) == 0);
-	CHECK(ok.generation == 4 && ok.cursor == 6);
+	CHECK(ok.generation == 4);
+	CHECK(ok.cursor == 6);
 
 	rrt_client_close(&admin);
 	rrt_client_close(&user);
@@ -2922,6 +3069,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_consume_across_rolls();
+	}
+
+	if (rc == 0) {
+		rc = test_retention();
 	}
 
 	if (rc == 0) {

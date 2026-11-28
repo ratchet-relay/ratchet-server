@@ -156,7 +156,7 @@ static rr_txlog_entry_t entry(uint32_t index)
 
 static rr_status_t apply_new(rr_apply_t **a, uint64_t applied)
 {
-	rr_apply_topic_t t = {TOPIC, 1, &seg, 1, NULL, NULL};
+	rr_apply_topic_t t = {TOPIC, 1, &seg, 1, NULL, NULL, 0};
 	rr_apply_log_ops_t ops = {read_prepare, NULL};
 	rr_status_t st = rr_apply_create(applied, a);
 
@@ -343,7 +343,7 @@ static int test_seed_tables(void)
 	 */
 	rr_apply_destroy(b);
 	{
-		rr_apply_topic_t t = {TOPIC, 1, &seg, 2, (const uint64_t[]) {1}, NULL};
+		rr_apply_topic_t t = {TOPIC, 1, &seg, 2, (const uint64_t[]) {1}, NULL, 0};
 		rr_apply_log_ops_t ops = {read_prepare, NULL};
 
 		CHECK(rr_apply_create(3, &b) == RR_OK);
@@ -404,7 +404,7 @@ static int test_bad_entries(void)
 	/* Without log ops a commit decision is unimplemented, an abort needs none. */
 	CHECK(rr_apply_create(0, &a) == RR_OK);
 	{
-		rr_apply_topic_t t = {TOPIC, 1, &seg, 1, NULL, NULL};
+		rr_apply_topic_t t = {TOPIC, 1, &seg, 1, NULL, NULL, 0};
 
 		CHECK(rr_apply_add_topic(a, &t) == RR_OK);
 	}

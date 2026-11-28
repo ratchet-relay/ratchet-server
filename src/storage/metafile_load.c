@@ -384,6 +384,32 @@ static rr_status_t decode_topic_def(const uint8_t *buf, size_t body, size_t *pos
 	return RR_OK;
 }
 
+/* Version 10: the first sequence and the retention of each topic. */
+static rr_status_t decode_retention(const uint8_t *buf, size_t body, size_t pos, rr_meta_t *out,
+                                    size_t *end)
+{
+	if ((uint64_t) (body - pos) / RR_META_TOPIC_RETENTION_BYTES < out->topic_count) {
+		return RR_ERR_CORRUPT;
+	}
+
+	for (size_t i = 0; i < out->topic_count; i++) {
+		rr_meta_topic_t *t = &out->topics[i];
+		uint64_t first_seq = rr_get_le64(buf + pos);
+		uint64_t retention = rr_get_le64(buf + pos + 8);
+
+		if (first_seq == 0 || first_seq > t->next_seq || (t->name[0] == '\0' && retention != 0)) {
+			return RR_ERR_CORRUPT;
+		}
+
+		t->first_seq = first_seq;
+		t->retention_ms = retention;
+		pos += RR_META_TOPIC_RETENTION_BYTES;
+	}
+
+	*end = pos;
+	return RR_OK;
+}
+
 static rr_status_t decode(const uint8_t *buf, size_t size, uint32_t group_id, rr_meta_t *out)
 {
 	if (size < RR_META_FIXED_BYTES + RR_META_CRC_BYTES) {
@@ -485,6 +511,10 @@ static rr_status_t decode(const uint8_t *buf, size_t size, uint32_t group_id, rr
 
 	if (st == RR_OK && version >= 8u) {
 		st = decode_leases(buf, body, pos, out, &pos);
+	}
+
+	if (st == RR_OK && version >= 10u) {
+		st = decode_retention(buf, body, pos, out, &pos);
 	}
 
 	if (st == RR_OK && pos != body) {

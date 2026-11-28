@@ -51,6 +51,7 @@ typedef struct rr_apply_topic {
 	const uint64_t *next_offsets;
 	/* The TOPIC_CREATE config, copied, or NULL for a topic made by the caller. */
 	const rr_topic_def_t *def;
+	uint64_t first_seq; /* messages below it are gone. 0 means 1 */
 } rr_apply_topic_t;
 
 /*
@@ -69,6 +70,13 @@ typedef struct rr_apply_topic_ops {
 	 */
 	rr_status_t (*roll)(void *ctx, const rr_topic_def_t *def, uint32_t part, rr_segment_t *old,
 	                    rr_segment_t **fresh);
+	/*
+	 * Delete the files of a partition that end at or below floor_offset, never the newest. A file
+	 * that is already gone is not an error. A failure is logged and the apply goes on: the files
+	 * stay until a later DETACH. NULL means the topic never deletes.
+	 */
+	rr_status_t (*detach)(void *ctx, const rr_topic_def_t *def, uint32_t part,
+	                      uint64_t floor_offset);
 	void *ctx;
 } rr_apply_topic_ops_t;
 
@@ -288,5 +296,22 @@ rr_status_t rr_apply_topic_def(const rr_apply_t *a, uint32_t topic_id, rr_topic_
 
 /* The largest key plus value of a message of the topic. RR_ERR_NOT_FOUND for an unknown topic. */
 rr_status_t rr_apply_topic_max_message(const rr_apply_t *a, uint32_t topic_id, uint32_t *max);
+
+/*
+ * DETACH entries cut the old end of a topic (format/detach_payload.h). The apply step raises the
+ * first sequence of the topic, then asks the detach op to delete the files of each partition below
+ * its floor. A DETACH for an unknown topic, a wrong partition count or a first sequence above the
+ * next sequence is a no-op with a warning, the same on every node. The first sequence never goes
+ * down. A bad payload returns RR_ERR_CORRUPT.
+ *
+ * rr_apply_topic_first is the first sequence that can still be delivered, at least 1. The apply
+ * step stores it with release order. Another thread loads it with acquire order. The pointer stays
+ * valid until the apply step is destroyed. NULL for an unknown topic.
+ */
+const _Atomic uint64_t *rr_apply_topic_first(const rr_apply_t *a, uint32_t topic_id);
+
+/* The topics in id order, for a task that visits all of them. Apply thread only. */
+size_t rr_apply_topic_count(const rr_apply_t *a);
+uint32_t rr_apply_topic_id_at(const rr_apply_t *a, size_t index);
 
 #endif

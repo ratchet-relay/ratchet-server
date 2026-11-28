@@ -561,7 +561,7 @@ static int test_leases(void)
 	CHECK(rr_meta_set_leases(&m, NULL, 0) == RR_OK);
 	CHECK(rr_meta_save(DIR, &m) == RR_OK);
 	CHECK(read_all(FILE_PATH, buf, sizeof(buf), &len) == 0);
-	len -= 4u;
+	len -= 4u + 16u * (size_t) m.topic_count;
 	rr_put_le32(buf + 4, 7);
 	rr_put_le32(buf + len - RR_META_CRC_BYTES_TEST, rr_crc32c(buf, len - RR_META_CRC_BYTES_TEST));
 	CHECK(write_all(FILE_PATH, buf, len) == 0);
@@ -585,12 +585,90 @@ static int test_leases(void)
 	return 0;
 }
 
+/* Version 10 adds the first sequence and the retention of each topic. Version 9 loads. */
+static int test_retention(void)
+{
+	rr_meta_t m;
+	rr_meta_t in;
+	uint8_t buf[2048];
+	size_t len = 0;
+
+	clean();
+	CHECK(rr_dir_create(DIR) == RR_OK);
+	rr_meta_init(&m, GROUP);
+	CHECK(fill(&m) == 0);
+	CHECK(m.topic_count >= 2);
+
+	/* A new topic starts with the first sequence 1 and no retention. */
+	CHECK(m.topics[0].first_seq == 1 && m.topics[0].retention_ms == 0);
+	CHECK(rr_meta_set_topic_first_seq(&m, m.topics[1].topic_id, 0) == RR_ERR_INVALID);
+	CHECK(rr_meta_set_topic_first_seq(&m, 999, 5) == RR_ERR_NOT_FOUND);
+	CHECK(rr_meta_set_topic_first_seq(&m, m.topics[1].topic_id, 3) == RR_OK);
+
+	rr_topic_def_t def = {0};
+
+	def.topic_id = m.topics[1].topic_id;
+	def.partition_count = m.topics[1].partition_count;
+	def.max_message_bytes = 1024;
+	def.segment_bytes = 4096;
+	def.retention_ms = 86400000ull;
+	snprintf(def.name, sizeof(def.name), "audit");
+	CHECK(rr_meta_set_topic_def(&m, &def) == RR_OK);
+	CHECK(rr_meta_save(DIR, &m) == RR_OK);
+
+	CHECK(rr_meta_load(DIR, GROUP, &in) == RR_OK);
+	CHECK(in.topics[0].first_seq == 1 && in.topics[0].retention_ms == 0);
+	CHECK(in.topics[1].first_seq == 3 && in.topics[1].retention_ms == 86400000ull);
+	CHECK(same(&m, &in) == 0);
+	rr_meta_free(&in);
+
+	/* Every cut and every flipped byte fails the load. */
+	CHECK(read_all(FILE_PATH, buf, sizeof(buf), &len) == 0);
+
+	for (size_t cut = 0; cut < len; cut++) {
+		CHECK(write_all(FILE_PATH, buf, cut) == 0);
+		CHECK(rr_meta_load(DIR, GROUP, &in) == RR_ERR_CORRUPT);
+	}
+
+	for (size_t i = 0; i < len; i++) {
+		buf[i] ^= 0x10u;
+		CHECK(write_all(FILE_PATH, buf, len) == 0);
+		CHECK(rr_meta_load(DIR, GROUP, &in) == RR_ERR_CORRUPT);
+		buf[i] ^= 0x10u;
+	}
+
+	/* A first sequence past the next sequence is damage, even with a good CRC. */
+	CHECK(write_all(FILE_PATH, buf, len) == 0);
+	rr_put_le64(buf + len - RR_META_CRC_BYTES_TEST - 16u * (size_t) m.topic_count, 1ull << 60);
+	rr_put_le32(buf + len - RR_META_CRC_BYTES_TEST, rr_crc32c(buf, len - RR_META_CRC_BYTES_TEST));
+	CHECK(write_all(FILE_PATH, buf, len) == 0);
+	CHECK(rr_meta_load(DIR, GROUP, &in) == RR_ERR_CORRUPT);
+
+	/* A version 9 file has no retention table. Its topics load with first sequence 1. */
+	m.topics[1].retention_ms = 0;
+	CHECK(rr_meta_set_topic_first_seq(&m, m.topics[1].topic_id, 1) == RR_OK);
+	CHECK(rr_meta_save(DIR, &m) == RR_OK);
+	CHECK(read_all(FILE_PATH, buf, sizeof(buf), &len) == 0);
+	len -= 16u * (size_t) m.topic_count;
+	rr_put_le32(buf + 4, 9);
+	rr_put_le32(buf + len - RR_META_CRC_BYTES_TEST, rr_crc32c(buf, len - RR_META_CRC_BYTES_TEST));
+	CHECK(write_all(FILE_PATH, buf, len) == 0);
+	CHECK(rr_meta_load(DIR, GROUP, &in) == RR_OK);
+	CHECK(in.topics[0].first_seq == 1 && in.topics[1].first_seq == 1);
+	CHECK(same(&m, &in) == 0);
+	rr_meta_free(&in);
+
+	rr_meta_free(&m);
+	clean();
+	return 0;
+}
+
 int main(void)
 {
 	if (test_roundtrip() != 0 || test_invalid() != 0 || test_stale_tmp() != 0 ||
 	    test_damage() != 0 || test_old_versions() != 0 || test_topic_def() != 0 ||
 	    test_member_limits() != 0 || test_prepared() != 0 || test_local_cursors() != 0 ||
-	    test_leases() != 0) {
+	    test_leases() != 0 || test_retention() != 0) {
 		clean();
 		return 1;
 	}

@@ -117,12 +117,12 @@ static rr_status_t encoded_size(const rr_meta_t *m, size_t *out)
 		size_t name_len = strnlen(t->name, RR_TOPIC_NAME_MAX);
 
 		if (t->partition_count == 0 || t->next_seq == 0 || t->next_offsets == NULL ||
-		    name_len >= RR_TOPIC_NAME_MAX) {
+		    t->first_seq == 0 || name_len >= RR_TOPIC_NAME_MAX) {
 			return RR_ERR_INVALID;
 		}
 
 		total += RR_META_TOPIC_BYTES + RR_META_TOPIC_DEF_BYTES + name_len +
-		         8u * (uint64_t) t->partition_count;
+		         RR_META_TOPIC_RETENTION_BYTES + 8u * (uint64_t) t->partition_count;
 
 		if (total > RR_META_MAX_BYTES) {
 			return RR_ERR_INVALID;
@@ -284,6 +284,12 @@ static void encode(const rr_meta_t *m, uint8_t *buf, size_t size)
 	p = encode_cursors(m->cursors, m->cursor_count, p);
 	p = encode_cursors(m->local_cursors, m->local_cursor_count, p);
 	p = encode_leases(m, p);
+
+	for (size_t i = 0; i < m->topic_count; i++) {
+		rr_put_le64(p, m->topics[i].first_seq);
+		rr_put_le64(p + 8, m->topics[i].retention_ms);
+		p += RR_META_TOPIC_RETENTION_BYTES;
+	}
 
 	rr_put_le32(p, rr_crc32c(buf, size - RR_META_CRC_BYTES));
 }

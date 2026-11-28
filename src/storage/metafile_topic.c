@@ -252,6 +252,7 @@ bool rr_meta_topic_def(const rr_meta_topic_t *t, rr_topic_def_t *out)
 	out->encrypted = t->encrypted;
 	out->max_message_bytes = t->max_message_bytes;
 	out->segment_bytes = t->segment_bytes;
+	out->retention_ms = t->retention_ms;
 	memcpy(out->name, t->name, sizeof(out->name));
 	return true;
 }
@@ -315,6 +316,7 @@ rr_status_t rr_meta_set_topic(rr_meta_t *m, uint32_t topic_id, uint64_t next_seq
 		t = &m->topics[m->topic_count++];
 		memset(t, 0, sizeof(*t));
 		t->topic_id = topic_id;
+		t->first_seq = 1;
 	}
 
 	t->partition_count = partition_count;
@@ -338,6 +340,23 @@ rr_status_t rr_meta_set_topic_def(rr_meta_t *m, const rr_topic_def_t *def)
 	t->encrypted = def->encrypted;
 	t->max_message_bytes = def->max_message_bytes;
 	t->segment_bytes = def->segment_bytes;
+	t->retention_ms = def->retention_ms;
 	memcpy(t->name, def->name, sizeof(t->name));
+	return RR_OK;
+}
+
+rr_status_t rr_meta_set_topic_first_seq(rr_meta_t *m, uint32_t topic_id, uint64_t first_seq)
+{
+	rr_meta_topic_t *t = find_mut(m, topic_id);
+
+	if (t == NULL) {
+		return RR_ERR_NOT_FOUND;
+	}
+
+	if (first_seq == 0) {
+		return RR_ERR_INVALID;
+	}
+
+	t->first_seq = first_seq;
 	return RR_OK;
 }

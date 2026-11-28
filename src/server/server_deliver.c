@@ -39,6 +39,7 @@ struct rr_delivery {
 	uint8_t kek[RR_KEY_BYTES];
 	bool encrypted;
 	const _Atomic uint64_t *visible;
+	const _Atomic uint64_t *first; /* messages below it are gone */
 
 	/* The client thread only. */
 	uint32_t my_epoch;
@@ -54,8 +55,8 @@ struct rr_delivery {
 rr_status_t rr_delivery_create(const rr_delivery_cfg_t *cfg, rr_delivery_t **out)
 {
 	if (cfg == NULL || out == NULL || cfg->part_count == 0 || cfg->dir == NULL ||
-	    cfg->visible == NULL || cfg->window_messages == 0 || cfg->batch_max_messages == 0 ||
-	    cfg->batch_max_bytes == 0) {
+	    cfg->visible == NULL || cfg->first == NULL || cfg->window_messages == 0 ||
+	    cfg->batch_max_messages == 0 || cfg->batch_max_bytes == 0) {
 		return RR_ERR_INVALID;
 	}
 
@@ -84,6 +85,7 @@ rr_status_t rr_delivery_create(const rr_delivery_cfg_t *cfg, rr_delivery_t **out
 	d->window = cfg->window_messages;
 	d->part_count = cfg->part_count;
 	d->visible = cfg->visible;
+	d->first = cfg->first;
 	d->encrypted = cfg->kek != NULL;
 
 	if (cfg->kek != NULL) {
@@ -131,6 +133,13 @@ static void unlock(rr_delivery_t *d)
 void rr_delivery_activate(rr_delivery_t *d, uint32_t generation, uint64_t cursor,
                           uint64_t redeliver_below)
 {
+	/* A cursor of 0 has taken nothing: it starts at the first message that is left. */
+	uint64_t first = atomic_load_explicit(d->first, memory_order_acquire);
+
+	if (cursor == 0 && first > 1u) {
+		cursor = first - 1u;
+	}
+
 	if (!lock(d)) {
 		return;
 	}
@@ -153,6 +162,11 @@ void rr_delivery_deactivate(rr_delivery_t *d)
 
 	d->ctl.active = false;
 	unlock(d);
+}
+
+uint64_t rr_delivery_first(const rr_delivery_t *d)
+{
+	return atomic_load_explicit(d->first, memory_order_acquire);
 }
 
 bool rr_delivery_is_active(rr_delivery_t *d)
@@ -240,11 +254,14 @@ static rr_status_t open_reader(rr_delivery_t *d, uint64_t visible)
 		return st;
 	}
 
-	st = rr_topic_reader_next(d->reader, visible, &m, &got);
+	/* The message before the position can be gone (retention): look first, step over it only if so.
+	 */
+	st = rr_topic_reader_peek(d->reader, visible, &m, &got);
 
 	if (st == RR_OK && got && m.topic_seq == d->position) {
 		d->prev_ts = m.commit_ts_us;
 		d->has_prev = true;
+		st = rr_topic_reader_next(d->reader, visible, &m, &got);
 	}
 
 	return st;
@@ -265,10 +282,10 @@ static void seal(rr_delivery_t *d, uint8_t type, size_t body_len)
 	                           (uint32_t) body_len);
 }
 
-/* A read failed. The client gets one ERROR frame and the delivery stops. */
-static bool fail_frame(rr_delivery_t *d, const uint8_t **frame, size_t *len)
+/* A read failed or the cursor is behind retention. One ERROR frame, then the delivery stops. */
+static bool fail_frame(rr_delivery_t *d, uint16_t code, const uint8_t **frame, size_t *len)
 {
-	rr_net_error_t e = {0, RR_NET_ERR_INTERNAL};
+	rr_net_error_t e = {0, code};
 
 	d->dead = true;
 
@@ -392,7 +409,7 @@ static bool build(rr_delivery_t *d, const delivery_ctl_t *c, uint64_t visible,
 		size_t rsize = 0;
 
 		if (rr_topic_reader_peek(d->reader, visible, &cur, &got) != RR_OK) {
-			return fail_frame(d, frame, len);
+			return fail_frame(d, RR_NET_ERR_INTERNAL, frame, len);
 		}
 
 		if (!settled) {
@@ -405,7 +422,7 @@ static bool build(rr_delivery_t *d, const delivery_ctl_t *c, uint64_t visible,
 		}
 
 		if (record_size(&cur, &rsize) != RR_OK) {
-			return fail_frame(d, frame, len);
+			return fail_frame(d, RR_NET_ERR_INTERNAL, frame, len);
 		}
 
 		/* A message above the byte limit goes alone. */
@@ -426,13 +443,13 @@ static bool build(rr_delivery_t *d, const delivery_ctl_t *c, uint64_t visible,
 		put_head(d, c->generation, &e, d->buf + pos);
 
 		if (put_record(&cur, d->buf + pos + head, d->cap - pos - head, &used) != RR_OK) {
-			return fail_frame(d, frame, len);
+			return fail_frame(d, RR_NET_ERR_INTERNAL, frame, len);
 		}
 
 		bool consumed = false;
 
 		if (rr_topic_reader_next(d->reader, visible, &cur, &consumed) != RR_OK || !consumed) {
-			return fail_frame(d, frame, len);
+			return fail_frame(d, RR_NET_ERR_INTERNAL, frame, len);
 		}
 
 		first = count == 0 ? e : first;
@@ -453,7 +470,7 @@ static bool build(rr_delivery_t *d, const delivery_ctl_t *c, uint64_t visible,
 		bool got_next = false;
 
 		if (rr_topic_reader_peek(d->reader, visible, &next, &got_next) != RR_OK) {
-			return fail_frame(d, frame, len);
+			return fail_frame(d, RR_NET_ERR_INTERNAL, frame, len);
 		}
 
 		settle_last(d, c->generation, &last, &next, got_next);
@@ -528,6 +545,12 @@ bool rr_delivery_next(rr_delivery_t *d, const uint8_t **frame, size_t *len)
 		start_epoch(d, &c);
 	}
 
+	if (d->position + 1u < rr_delivery_first(d)) {
+		RR_LOG_WARN("a subscription is behind retention and is closed (subscription = %u)",
+		            (unsigned) d->subscription_id);
+		return fail_frame(d, RR_NET_ERR_CURSOR_BEHIND_RETENTION, frame, len);
+	}
+
 	uint64_t visible = atomic_load_explicit(d->visible, memory_order_acquire);
 
 	if (d->position - c.acked >= d->window || d->position + 1u >= visible) {
@@ -537,7 +560,7 @@ bool rr_delivery_next(rr_delivery_t *d, const uint8_t **frame, size_t *len)
 	if (d->reader == NULL && open_reader(d, visible) != RR_OK) {
 		RR_LOG_ERROR("cannot open a topic for delivery (subscription = %u)",
 		             (unsigned) d->subscription_id);
-		return fail_frame(d, frame, len);
+		return fail_frame(d, RR_NET_ERR_INTERNAL, frame, len);
 	}
 
 	return build(d, &c, visible, frame, len);

@@ -58,7 +58,8 @@ typedef struct rr_net_topic_create {
 	uint32_t partition_count;
 	uint64_t segment_bytes;
 	uint64_t max_message_bytes;
-	uint8_t encryption; /* RR_NET_ENC_* */
+	uint64_t retention_ms; /* 0 takes the default, UINT64_MAX keeps for ever */
+	uint8_t encryption;    /* RR_NET_ENC_* */
 	char name[RR_NET_TOPIC_NAME_BYTES + 1];
 } rr_net_topic_create_t;
 

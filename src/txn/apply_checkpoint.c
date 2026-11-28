@@ -1,3 +1,4 @@
+#include <stdatomic.h>
 #include <string.h>
 
 #include "core/mem.h"
@@ -31,6 +32,11 @@ static rr_status_t record_topic(const apply_topic_t *t, rr_meta_t *m)
 
 	if (st == RR_OK && t->has_def) {
 		st = rr_meta_set_topic_def(m, &t->def);
+	}
+
+	if (st == RR_OK) {
+		st = rr_meta_set_topic_first_seq(m, t->id,
+		                                 atomic_load_explicit(t->first_seq, memory_order_acquire));
 	}
 
 	return st;

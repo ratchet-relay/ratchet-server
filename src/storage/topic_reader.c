@@ -229,8 +229,8 @@ static void part_advance(part_t *p)
 	p->has_head = false;
 }
 
-/* Open the oldest file of the partition. */
-static rr_status_t open_first(rr_topic_reader_t *r, uint32_t i)
+/* Open the oldest file of the partition once. RR_ERR_NOT_FOUND when it was deleted meanwhile. */
+static rr_status_t open_oldest(rr_topic_reader_t *r, uint32_t i)
 {
 	uint64_t *bases = NULL;
 	size_t n = 0;
@@ -250,6 +250,21 @@ static rr_status_t open_first(rr_topic_reader_t *r, uint32_t i)
 	if (st == RR_OK) {
 		r->parts[i].part_no = i;
 		st = part_open(&r->parts[i], path, r->encrypted ? r->kek : NULL);
+	}
+
+	return st;
+}
+
+/* Retention deletes the oldest file while a reader opens: look again, it is a new oldest file. */
+static rr_status_t open_first(rr_topic_reader_t *r, uint32_t i)
+{
+	rr_status_t st = RR_ERR_NOT_FOUND;
+
+	for (int attempt = 0; attempt < 3 && st == RR_ERR_NOT_FOUND; attempt++) {
+		part_close(&r->parts[i]);
+		memset(&r->parts[i], 0, sizeof(r->parts[i]));
+		r->parts[i].file.fd = -1;
+		st = open_oldest(r, i);
 	}
 
 	return st;

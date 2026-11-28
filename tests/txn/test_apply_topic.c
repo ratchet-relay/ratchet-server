@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "format/detach_payload.h"
 #include "format/topic_payload.h"
 #include "format/txn_payload.h"
 #include "platform/dir.h"
@@ -133,6 +134,30 @@ static rr_status_t fake_roll(void *ctx, const rr_topic_def_t *def, uint32_t part
 	rr_segment_close(old);
 	*fresh = seg;
 	return RR_OK;
+}
+
+#define DETACH_CALLS_MAX 8u
+
+typedef struct detach_call {
+	uint32_t topic_id;
+	uint32_t part;
+	uint64_t floor;
+} detach_call_t;
+
+static detach_call_t detach_calls[DETACH_CALLS_MAX];
+static unsigned detach_count;
+static int fail_detach; /* 1: detach returns RR_ERR_IO */
+
+static rr_status_t fake_detach(void *ctx, const rr_topic_def_t *def, uint32_t part, uint64_t floor)
+{
+	(void) ctx;
+
+	if (detach_count < DETACH_CALLS_MAX) {
+		detach_calls[detach_count] = (detach_call_t) {def->topic_id, part, floor};
+	}
+
+	detach_count++;
+	return fail_detach ? RR_ERR_IO : RR_OK;
 }
 
 static rr_topic_def_t make_def(uint32_t id, uint32_t parts, const char *name)
@@ -401,6 +426,139 @@ static int test_failures(void)
 	return 0;
 }
 
+static uint8_t detach_buf[RR_DETACH_PAYLOAD_MAX_BYTES];
+
+static rr_txlog_entry_t detach_entry(uint64_t index, const rr_detach_t *d)
+{
+	size_t len = 0;
+	rr_txlog_entry_t e = {0};
+
+	if (rr_detach_encode(d, detach_buf, &len) != RR_OK) {
+		len = 0;
+	}
+
+	e.index = index;
+	e.term = 1;
+	e.kind = RR_TXLOG_DETACH;
+	e.group_id = GROUP;
+	e.payload = detach_buf;
+	e.payload_len = (uint32_t) len;
+	return e;
+}
+
+static uint64_t first_of(const rr_apply_t *a, uint32_t topic_id)
+{
+	const _Atomic uint64_t *f = rr_apply_topic_first(a, topic_id);
+
+	return f == NULL ? 0 : atomic_load(f);
+}
+
+/* DETACH raises the first sequence and calls the detach op for the partitions with a floor. */
+static int test_detach(void)
+{
+	rr_apply_t *a;
+	rr_apply_topic_ops_t ops = {.open_topic = fake_open, .detach = fake_detach, .ctx = NULL};
+	rr_topic_def_t d = make_def(1, 2, "orders");
+	rr_txlog_entry_t e = topic_entry(1, &d);
+
+	CHECK(new_apply(&a, 0) == 0);
+	rr_apply_set_topic_ops(a, &ops);
+	detach_count = 0;
+	fail_detach = 0;
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(first_of(a, 1) == 1 && rr_apply_topic_first(a, 9) == NULL);
+	CHECK(rr_apply_topic_count(a) == 1 && rr_apply_topic_id_at(a, 0) == 1);
+	CHECK(rr_apply_topic_id_at(a, 1) == 0);
+
+	for (uint64_t i = 2; i <= 5; i++) {
+		rr_txlog_entry_t c = commit_entry(i, 1);
+
+		CHECK(rr_apply_entry(a, &c) == RR_OK);
+	}
+
+	/* Messages 1 to 4 exist: cut below 3, partition 0 to offset 2, partition 1 nothing. */
+	rr_detach_t cut = {.topic_id = 1, .first_seq = 3, .part_count = 2, .floors = {2, 0}};
+
+	e = detach_entry(6, &cut);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_applied_index(a) == 6);
+	CHECK(first_of(a, 1) == 3 && detach_count == 1);
+	CHECK(detach_calls[0].topic_id == 1 && detach_calls[0].part == 0 && detach_calls[0].floor == 2);
+
+	/* The first sequence never goes down. The floors still reach the op. */
+	cut.first_seq = 2;
+	cut.floors[1] = 5;
+	e = detach_entry(7, &cut);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && first_of(a, 1) == 3 && detach_count == 3);
+	CHECK(detach_calls[2].part == 1 && detach_calls[2].floor == 5);
+
+	/* Entries that cannot apply are no-ops, the same on every node. */
+	cut = (rr_detach_t) {.topic_id = 9, .first_seq = 4, .part_count = 2};
+	e = detach_entry(8, &cut);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_applied_index(a) == 8);
+	cut = (rr_detach_t) {.topic_id = 1, .first_seq = 4, .part_count = 3, .floors = {9, 9, 9}};
+	e = detach_entry(9, &cut);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && first_of(a, 1) == 3);
+	cut = (rr_detach_t) {.topic_id = 1, .first_seq = 6, .part_count = 2, .floors = {9, 9}};
+	e = detach_entry(10, &cut);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && first_of(a, 1) == 3 && detach_count == 3);
+
+	/* A failed delete is logged and the apply goes on. */
+	fail_detach = 1;
+	cut = (rr_detach_t) {.topic_id = 1, .first_seq = 4, .part_count = 2, .floors = {3, 3}};
+	e = detach_entry(11, &cut);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && first_of(a, 1) == 4 && detach_count == 5);
+	fail_detach = 0;
+
+	/* A bad payload is corrupt and stops the apply. */
+	e = detach_entry(12, &cut);
+	e.payload_len--;
+	CHECK(rr_apply_entry(a, &e) == RR_ERR_CORRUPT);
+
+	/* The checkpoint holds the first sequence and the retention, and a restart gets them back. */
+	rr_apply_destroy(a);
+	CHECK(new_apply(&a, 0) == 0);
+	rr_apply_set_topic_ops(a, &ops);
+	d.retention_ms = 5000;
+	e = topic_entry(1, &d);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+
+	for (uint64_t i = 2; i <= 3; i++) {
+		rr_txlog_entry_t c = commit_entry(i, 1);
+
+		CHECK(rr_apply_entry(a, &c) == RR_OK);
+	}
+
+	cut = (rr_detach_t) {.topic_id = 1, .first_seq = 2, .part_count = 2, .floors = {0, 0}};
+	e = detach_entry(4, &cut);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+
+	rr_meta_t m;
+	rr_topic_def_t got;
+
+	rr_meta_init(&m, GROUP);
+	CHECK(rr_apply_checkpoint(a, &m) == RR_OK);
+	CHECK(m.topics[0].first_seq == 2 && m.topics[0].retention_ms == 5000);
+	CHECK(rr_meta_topic_def(&m.topics[0], &got) && got.retention_ms == 5000);
+
+	rr_apply_t *b;
+	rr_segment_t *segs[2] = {open_segs[0], open_segs[1]};
+	rr_apply_topic_t t = {.topic_id = 1,
+	                      .partition_count = 2,
+	                      .segments = segs,
+	                      .next_seq = m.topics[0].next_seq,
+	                      .next_offsets = m.topics[0].next_offsets,
+	                      .def = &got,
+	                      .first_seq = m.topics[0].first_seq};
+
+	CHECK(rr_apply_create(4, &b) == RR_OK);
+	CHECK(rr_apply_add_topic(b, &t) == RR_OK && first_of(b, 1) == 2);
+	rr_apply_destroy(b);
+	rr_meta_free(&m);
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
 static int new_rolling_apply(rr_apply_t **a, rr_topic_def_t *d)
 {
 	rr_apply_topic_ops_t ops = {.open_topic = fake_open, .roll = fake_roll, .ctx = NULL};
@@ -499,7 +657,8 @@ int main(void)
 {
 	if (test_create_and_commit() != 0 || test_duplicates() != 0 ||
 	    test_checkpoint_keeps_config() != 0 || test_apply_again_after_crash() != 0 ||
-	    test_failures() != 0 || test_roll() != 0 || test_roll_failure() != 0) {
+	    test_failures() != 0 || test_roll() != 0 || test_roll_failure() != 0 ||
+	    test_detach() != 0) {
 		clean();
 		return 1;
 	}

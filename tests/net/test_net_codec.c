@@ -501,7 +501,7 @@ static int test_client_frames(void)
 	r.host[RR_NET_REDIRECT_HOST_MAX] = 'h';
 	CHECK(rr_net_redirect_encode(&r, b, &len) == RR_ERR_INVALID);
 
-	rr_net_topic_create_t t = {3, 4, 1u << 30, 1u << 20, RR_NET_ENC_OFF, "orders"};
+	rr_net_topic_create_t t = {3, 4, 1u << 30, 1u << 20, 86400000u, RR_NET_ENC_OFF, "orders"};
 	rr_net_topic_create_t t2;
 
 	CHECK(rr_net_topic_create_encode(&t, b, &len) == RR_OK);
@@ -509,14 +509,15 @@ static int test_client_frames(void)
 	CHECK(rr_net_topic_create_decode(b, len, &t2) == RR_OK);
 	CHECK(t2.request_id == 3 && t2.partition_count == 4 && t2.segment_bytes == (1u << 30));
 	CHECK(t2.max_message_bytes == (1u << 20) && t2.encryption == RR_NET_ENC_OFF);
+	CHECK(t2.retention_ms == 86400000u);
 	CHECK(strcmp(t2.name, "orders") == 0);
 	CHECK(rr_net_topic_create_decode(b, len - 1, &t2) == RR_ERR_CORRUPT);
 	CHECK(rr_net_topic_create_decode(b, len + 1, &t2) == RR_ERR_CORRUPT);
 	CHECK(rr_net_topic_create_decode(b, RR_NET_TOPIC_CREATE_FIXED - 1, &t2) == RR_ERR_CORRUPT);
-	b[26] = 1;
+	b[34] = 1;
 	CHECK(rr_net_topic_create_decode(b, len, &t2) == RR_ERR_CORRUPT);
-	b[26] = 0;
-	b[25] = 128;
+	b[34] = 0;
+	b[33] = 128;
 	CHECK(rr_net_topic_create_decode(b, RR_NET_TOPIC_CREATE_FIXED + 128u, &t2) == RR_ERR_CORRUPT);
 	memset(t.name, 'n', sizeof(t.name) - 1);
 	t.name[sizeof(t.name) - 1] = '\0';

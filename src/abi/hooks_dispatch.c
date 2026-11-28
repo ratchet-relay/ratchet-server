@@ -141,6 +141,8 @@ RR_DEFINE_AFTER(rr_hooks_after_flush, rr_ext_flush_event_t, after_flush)
 RR_DEFINE_AFTER(rr_hooks_after_apply, rr_ext_apply_event_t, after_apply)
 RR_DEFINE_AFTER(rr_hooks_after_checkpoint, rr_ext_checkpoint_event_t, after_checkpoint)
 RR_DEFINE_AFTER(rr_hooks_after_compact, rr_ext_compact_event_t, after_compact)
+RR_DEFINE_AFTER(rr_hooks_after_roll, rr_ext_roll_event_t, after_roll)
+RR_DEFINE_AFTER(rr_hooks_after_detach, rr_ext_detach_event_t, after_detach)
 
 uint64_t rr_hooks_now_us(void)
 {

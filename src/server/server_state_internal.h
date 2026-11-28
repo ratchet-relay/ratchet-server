@@ -71,6 +71,8 @@ struct rr_server {
 	size_t seg_count;
 	size_t seg_cap;
 	uint64_t topic_create_index; /* log index of the last topic create proposed here, 0 for none */
+	uint64_t detach_index;       /* log index of the last DETACH proposed here, 0 for none */
+	uint64_t retention_last_us;  /* monotonic time of the last retention check, 0 for none */
 	uint64_t acl_change_index;   /* log index of the last ACL change proposed here, 0 for none */
 
 	/* Cursors (server_cursor.c). The Raft thread owns all of these. */
@@ -329,6 +331,21 @@ rr_status_t rr_server_topic_dir(const struct rr_server *srv, const char *topic, 
  */
 rr_status_t rr_server_roll_segment(void *ctx, const rr_topic_def_t *def, uint32_t part,
                                    rr_segment_t *old, rr_segment_t **fresh);
+
+/*
+ * The apply step's way to delete the old files of a partition (rr_apply_topic_ops_t). Deletes the
+ * files that end at or below floor_offset, oldest first, never the newest, and syncs the folder.
+ * It stops at the first file that it cannot delete. ctx is the server.
+ */
+rr_status_t rr_server_detach_files(void *ctx, const rr_topic_def_t *def, uint32_t part,
+                                   uint64_t floor_offset);
+
+/*
+ * Every retention_check_interval, on the leader: find the files of each topic that are older than
+ * its retention and propose one DETACH. Time is the commit time of the newest message, never the
+ * wall clock. Raft thread. Waits while an earlier DETACH is not applied.
+ */
+void rr_srvret_tick(struct rr_server *srv);
 
 /* Wake the Raft loop. Safe from any thread. */
 void rr_server_wake(struct rr_server *srv);

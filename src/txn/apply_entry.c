@@ -13,7 +13,7 @@ _Static_assert(RR_EXT_ENTRY_NOOP == RR_TXLOG_NOOP && RR_EXT_ENTRY_CONFIG == RR_T
                    RR_EXT_ENTRY_COMMIT == RR_TXLOG_COMMIT && RR_EXT_ENTRY_ABORT == RR_TXLOG_ABORT &&
                    RR_EXT_ENTRY_TOPIC_CREATE == RR_TXLOG_TOPIC_CREATE &&
                    RR_EXT_ENTRY_ACL == RR_TXLOG_ACL && RR_EXT_ENTRY_CURSOR == RR_TXLOG_CURSOR &&
-                   RR_EXT_ENTRY_LEASE == RR_TXLOG_LEASE,
+                   RR_EXT_ENTRY_LEASE == RR_TXLOG_LEASE && RR_EXT_ENTRY_DETACH == RR_TXLOG_DETACH,
                "the extension entry kinds match the log format");
 
 static int slot_cmp(const void *pa, const void *pb)
@@ -247,7 +247,7 @@ rr_status_t rr_apply_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 
 	if (e->kind == RR_TXLOG_COMMIT || e->kind == RR_TXLOG_TOPIC_CREATE || e->kind == RR_TXLOG_ACL ||
 	    e->kind == RR_TXLOG_PREPARE || e->kind == RR_TXLOG_ABORT || e->kind == RR_TXLOG_CURSOR ||
-	    e->kind == RR_TXLOG_LEASE) {
+	    e->kind == RR_TXLOG_LEASE || e->kind == RR_TXLOG_DETACH) {
 		rr_status_t st = RR_OK;
 		uint32_t messages = 0;
 		uint64_t start_us = rr_hooks_active() ? rr_hooks_now_us() : 0;
@@ -264,6 +264,8 @@ rr_status_t rr_apply_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 			st = rr_apply_cursor_entry(a, e);
 		} else if (e->kind == RR_TXLOG_LEASE) {
 			st = rr_apply_lease_entry(a, e);
+		} else if (e->kind == RR_TXLOG_DETACH) {
+			st = rr_apply_detach_entry(a, e);
 		} else {
 			st = rr_apply_acl_entry(a, e);
 		}

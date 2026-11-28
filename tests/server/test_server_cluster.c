@@ -4,6 +4,7 @@
 #include <time.h>
 
 #include "core/log.h"
+#include "core/mem.h"
 #include "platform/clock.h"
 #include "platform/dir.h"
 #include "platform/file.h"
@@ -11,6 +12,7 @@
 #include "server/server.h"
 #include "storage/metafile.h"
 #include "storage/segment.h"
+#include "storage/segment_files.h"
 #include "testpki.h"
 #include "txn/apply.h"
 
@@ -28,8 +30,9 @@
 #define SLOTS 4 /* room for one node that joins */
 
 static rr_config_t cfgs[SLOTS];
-static uint32_t pool_entries;   /* 0 keeps the default flusher queue */
-static uint64_t limit_owner_ms; /* [consume] owner_timeout, 0 keeps the default */
+static uint32_t pool_entries;       /* 0 keeps the default flusher queue */
+static uint64_t limit_owner_ms;     /* [consume] owner_timeout, 0 keeps the default */
+static uint64_t retention_check_ms; /* [storage] retention_check_interval, 0 keeps the default */
 static rr_server_t *srv[SLOTS];
 static uint16_t ports[SLOTS];
 
@@ -154,6 +157,10 @@ static void make_config(int i)
 
 	if (pool_entries != 0) {
 		g->flusher_queue_entries = pool_entries;
+	}
+
+	if (retention_check_ms != 0) {
+		g->retention_check_interval_ms = retention_check_ms;
 	}
 
 	snprintf(g->listen_addr, sizeof(g->listen_addr), "127.0.0.1");
@@ -1299,6 +1306,88 @@ static int node_records(int i, uint64_t *records)
  * one, abort one), the old leader returns and applies both decisions from the log. Every node ends
  * with the same tables and the same one message.
  */
+/* True when retention has deleted the oldest file of both partitions on this node. */
+static int node_cut(int i)
+{
+	char dir[64];
+
+	snprintf(dir, sizeof(dir), ROOT "/n%d/topics/orders", i + 1);
+
+	for (uint32_t p = 0; p < 2; p++) {
+		uint64_t *bases = NULL;
+		size_t n = 0;
+
+		if (rr_segment_list(dir, p, &bases, &n) != RR_OK) {
+			return 0;
+		}
+
+		int cut = n > 0 && bases[0] > 0;
+
+		rr_free(bases);
+
+		if (!cut) {
+			return 0;
+		}
+	}
+
+	return 1;
+}
+
+/* The leader proposes one DETACH. Every node applies it and deletes its own old files. */
+static int test_retention(void)
+{
+	rr_server_topic_spec_t spec = {
+	    .name = "orders", .partition_count = 2, .segment_bytes = 256, .retention_ms = 1000};
+	uint32_t id = 0;
+	uint64_t last = 0;
+	int leader = -1;
+
+	retention_check_ms = 1000;
+
+	for (int i = 0; i < NODES; i++) {
+		ports[i] = free_port();
+		CHECK(ports[i] != 0);
+	}
+
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(rr_server_topic_create(srv[leader], &spec, &id, &last) == RR_OK);
+	CHECK(wait_applied(last, 15000) == 0);
+
+	for (uint8_t k = 0; k < 24; k++) {
+		CHECK(commit_msg(leader, id, k, 100u + k, &last) == 0);
+	}
+
+	CHECK(wait_applied(last, 15000) == 0);
+
+	for (int i = 0; i < NODES; i++) {
+		CHECK(!node_cut(i));
+	}
+
+	/* The commit time moves on, so the old files are past retention. */
+	tick_for(2100);
+	CHECK(commit_msg(leader, id, 99, 500, &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+
+	for (int round = 0; round < 150; round++) {
+		int all = 1;
+
+		tick_for(100);
+
+		for (int i = 0; i < NODES; i++) {
+			all = all && node_cut(i);
+		}
+
+		if (all) {
+			retention_check_ms = 0;
+			return 0;
+		}
+	}
+
+	retention_check_ms = 0;
+	CHECK(0);
+}
+
 static int test_prepare_failover(void)
 {
 	int leader = -1;
@@ -1487,6 +1576,16 @@ int main(void)
 
 			clean_nodes();
 			rc = test_prepare_failover();
+		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_retention();
 		}
 
 		rrt_ca_free(&ca);

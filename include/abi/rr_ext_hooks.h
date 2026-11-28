@@ -131,6 +131,7 @@ typedef struct rr_ext_txn_event {
 #define RR_EXT_ENTRY_ACL 7
 #define RR_EXT_ENTRY_CURSOR 8
 #define RR_EXT_ENTRY_LEASE 9
+#define RR_EXT_ENTRY_DETACH 10
 
 /* A batch of the flusher that made entries durable: one fsync for all of them. */
 typedef struct rr_ext_flush_event {
@@ -172,6 +173,28 @@ typedef struct rr_ext_compact_event {
 	uint64_t start_us;  /* when the compaction was queued */
 } rr_ext_compact_event_t;
 
+/* A partition started a new segment file. The old file is complete and synced. */
+typedef struct rr_ext_roll_event {
+	uint32_t size;
+	uint32_t topic_id;
+	uint32_t partition;
+	uint32_t reserved;
+	uint64_t base_offset;  /* the first offset of the new file */
+	uint64_t closed_bytes; /* the size of the file that was closed */
+	uint64_t start_us;
+} rr_ext_roll_event_t;
+
+/* Retention deleted old segment files of a partition, or failed to. Runs on every node. */
+typedef struct rr_ext_detach_event {
+	uint32_t size;
+	uint32_t topic_id;
+	uint32_t partition;
+	uint32_t files; /* files deleted */
+	uint64_t floor_offset;
+	uint64_t bytes; /* the size of the files deleted */
+	uint64_t start_us;
+} rr_ext_detach_event_t;
+
 typedef int (*rr_ext_before_accept_fn)(void *ext_ctx, rr_ext_accept_event_t *ev);
 typedef void (*rr_ext_after_accept_fn)(void *ext_ctx, const rr_ext_accept_event_t *ev, int result,
                                        uint64_t end_us);
@@ -192,6 +215,10 @@ typedef void (*rr_ext_after_checkpoint_fn)(void *ext_ctx, const rr_ext_checkpoin
                                            int result, uint64_t end_us);
 typedef void (*rr_ext_after_compact_fn)(void *ext_ctx, const rr_ext_compact_event_t *ev, int result,
                                         uint64_t end_us);
+typedef void (*rr_ext_after_roll_fn)(void *ext_ctx, const rr_ext_roll_event_t *ev, int result,
+                                     uint64_t end_us);
+typedef void (*rr_ext_after_detach_fn)(void *ext_ctx, const rr_ext_detach_event_t *ev, int result,
+                                       uint64_t end_us);
 
 /*
  * The hooks of one extension. Set size to sizeof of this struct as the extension was built: a
@@ -215,6 +242,8 @@ typedef struct rr_ext_hooks {
 	rr_ext_after_apply_fn after_apply;
 	rr_ext_after_checkpoint_fn after_checkpoint;
 	rr_ext_after_compact_fn after_compact;
+	rr_ext_after_roll_fn after_roll;
+	rr_ext_after_detach_fn after_detach;
 } rr_ext_hooks_t;
 
 #endif

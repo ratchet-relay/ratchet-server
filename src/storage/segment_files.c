@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "core/mem.h"
+#include "format/block.h"
 #include "format/file_header.h"
 #include "platform/dir.h"
 #include "platform/file.h"
@@ -178,5 +179,45 @@ rr_status_t rr_segment_drop_torn(const char *path, bool *dropped)
 
 	st = rr_file_unlink(path);
 	*dropped = st == RR_OK;
+	return st;
+}
+
+rr_status_t rr_segment_first_block(const char *path, uint64_t *base_seq, uint64_t *base_ts_us,
+                                   bool *has)
+{
+	if (path == NULL || base_seq == NULL || base_ts_us == NULL || has == NULL) {
+		return RR_ERR_INVALID;
+	}
+
+	rr_file_t f;
+	uint8_t raw[RR_BLOCK_HEADER_BYTES];
+	rr_block_header_t h;
+	uint64_t size = 0;
+	size_t n = 0;
+
+	*has = false;
+	f.fd = -1;
+
+	rr_status_t st = rr_file_open(path, RR_FILE_READ, &f);
+
+	if (st == RR_OK) {
+		st = rr_file_size(&f, &size);
+	}
+
+	if (st == RR_OK && size >= RR_FILE_HEADER_BYTES + RR_BLOCK_HEADER_BYTES) {
+		st = rr_file_pread(&f, raw, sizeof(raw), RR_FILE_HEADER_BYTES, &n);
+
+		if (st == RR_OK && (n != sizeof(raw) || rr_block_header_decode(raw, &h) != RR_OK)) {
+			st = RR_ERR_CORRUPT;
+		}
+
+		if (st == RR_OK) {
+			*base_seq = h.base_seq;
+			*base_ts_us = h.base_ts_us;
+			*has = true;
+		}
+	}
+
+	rr_file_close(&f);
 	return st;
 }

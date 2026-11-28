@@ -19,7 +19,8 @@ typedef struct apply_topic {
 	uint32_t id;
 	uint32_t part_count;
 	uint64_t next_seq;
-	_Atomic uint64_t *visible; /* next_seq as of the last finished entry. Other threads read it */
+	_Atomic uint64_t *visible;   /* next_seq as of the last finished entry. Other threads read it */
+	_Atomic uint64_t *first_seq; /* messages below it are gone. The apply thread writes it */
 	apply_part_t *parts;
 	bool has_def;
 	rr_topic_def_t def; /* valid when has_def */
@@ -91,6 +92,9 @@ rr_status_t rr_apply_scratch_reserve(rr_apply_t *a, size_t count);
 
 /* Apply a TOPIC_CREATE entry. See rr_apply_entry. */
 rr_status_t rr_apply_topic_create(rr_apply_t *a, const rr_txlog_entry_t *e);
+
+/* Apply a DETACH entry. See rr_apply_entry. */
+rr_status_t rr_apply_detach_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
 
 /* Apply an ACL entry. See rr_apply_entry. */
 rr_status_t rr_apply_acl_entry(rr_apply_t *a, const rr_txlog_entry_t *e);

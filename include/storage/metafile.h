@@ -38,6 +38,9 @@ typedef struct rr_meta_topic {
 	uint8_t encrypted;
 	uint32_t max_message_bytes;
 	uint64_t segment_bytes;
+	uint64_t retention_ms; /* 0 keeps for ever (version 10) */
+	/* Messages below this sequence are gone for every consumer. At least 1 (version 10). */
+	uint64_t first_seq;
 } rr_meta_topic_t;
 
 #define RR_META_MEMBERS_MAX 16u
@@ -177,6 +180,9 @@ rr_status_t rr_meta_set_local_cursors(rr_meta_t *m, const rr_meta_cursor_t *rows
  * bad name.
  */
 rr_status_t rr_meta_set_leases(rr_meta_t *m, const rr_meta_lease_t *rows, size_t count);
+
+/* RR_ERR_NOT_FOUND for an unknown topic, RR_ERR_INVALID for a first sequence of 0. */
+rr_status_t rr_meta_set_topic_first_seq(rr_meta_t *m, uint32_t topic_id, uint64_t first_seq);
 
 /* Fills *out and returns true when the topic has a saved config. */
 bool rr_meta_topic_def(const rr_meta_topic_t *t, rr_topic_def_t *out);

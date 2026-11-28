@@ -34,4 +34,12 @@ rr_status_t rr_segment_list(const char *dir, uint32_t part, uint64_t **bases, si
  */
 rr_status_t rr_segment_drop_torn(const char *path, bool *dropped);
 
+/*
+ * The topic sequence and the commit time of the first message of a file, read from the header of
+ * its first block (a block header is never encrypted). *has is false when the file has no block
+ * yet. RR_ERR_CORRUPT for a bad block header. The first message of a block has a delta of 0.
+ */
+rr_status_t rr_segment_first_block(const char *path, uint64_t *base_seq, uint64_t *base_ts_us,
+                                   bool *has);
+
 #endif
