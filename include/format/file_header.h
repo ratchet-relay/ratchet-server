@@ -19,6 +19,7 @@ typedef struct rr_file_header {
 	uint32_t file_id;
 	uint64_t base_offset;
 	uint32_t partition_map_version;
+	uint32_t topic_id; /* 0 for a file that belongs to no topic */
 	uint8_t wrapped_dek[RR_WRAPPED_KEY_BYTES];
 } rr_file_header_t;
 

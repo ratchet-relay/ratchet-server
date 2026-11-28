@@ -38,6 +38,7 @@ typedef struct rr_segment_config {
 	uint32_t segment_id;
 	rr_offset_t base_offset;
 	uint32_t partition_map_version;
+	uint32_t topic_id;    /* stored in the file header, 0 for none */
 	uint32_t block_bytes; /* largest block body (records and CRC). 0 means the default */
 	const uint8_t *kek;   /* RR_KEY_BYTES long. NULL means no encryption */
 } rr_segment_config_t;
@@ -66,6 +67,7 @@ rr_status_t rr_segment_append_batch(rr_segment_t *seg, const rr_message_view_t *
 rr_status_t rr_segment_sync(rr_segment_t *seg);
 
 rr_offset_t rr_segment_base_offset(const rr_segment_t *seg);
+uint32_t rr_segment_topic_id(const rr_segment_t *seg);
 rr_offset_t rr_segment_next_offset(const rr_segment_t *seg);
 uint64_t rr_segment_size_bytes(const rr_segment_t *seg);
 void rr_segment_close(rr_segment_t *seg);

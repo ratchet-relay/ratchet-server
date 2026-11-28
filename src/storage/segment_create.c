@@ -22,6 +22,7 @@ rr_status_t rr_segment_create(const rr_segment_config_t *cfg, rr_segment_t **out
 	seg->hdr.file_id = cfg->segment_id;
 	seg->hdr.base_offset = cfg->base_offset;
 	seg->hdr.partition_map_version = cfg->partition_map_version;
+	seg->hdr.topic_id = cfg->topic_id;
 
 	if (cfg->kek != NULL) {
 		seg->hdr.flags = RR_FILE_FLAG_ENCRYPTED;

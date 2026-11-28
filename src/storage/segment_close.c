@@ -48,6 +48,11 @@ rr_offset_t rr_segment_base_offset(const rr_segment_t *seg)
 	return seg->hdr.base_offset;
 }
 
+uint32_t rr_segment_topic_id(const rr_segment_t *seg)
+{
+	return seg->hdr.topic_id;
+}
+
 rr_offset_t rr_segment_next_offset(const rr_segment_t *seg)
 {
 	return seg->next_offset;

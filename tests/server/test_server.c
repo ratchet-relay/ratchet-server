@@ -410,6 +410,89 @@ static int test_topic_settings_frozen(void)
 	return 0;
 }
 
+static int put_back_files(void)
+{
+	CHECK(rr_dir_create_all(TOPICS "/orders") == RR_OK);
+	CHECK(copy_file(ROOT "/seg.pre", TOPICS "/orders" SEG_FILE) == 1);
+	return 0;
+}
+
+/*
+ * Crashes after the TOPIC_DROP entry is durable. Before the checkpoint is saved the old checkpoint
+ * still names the topic and its files are there: the log drops it again at start. After the
+ * checkpoint the files may be left behind: the node starts without the topic.
+ */
+static int test_topic_drop_crash(void)
+{
+	static rr_config_t cfg;
+	rr_server_t *srv = NULL;
+	uint32_t id = 0;
+	uint64_t index = 0;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(&cfg, false);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(create_topic(srv, "orders", 1, &id) == 0 && id == 1);
+	CHECK(commit_to_topic(srv, 1, 1, 1) == 0);
+	rr_server_destroy(srv);
+	CHECK(copy_file(META, ROOT "/meta.pre") == 1);
+	CHECK(copy_file(TOPICS "/orders" SEG_FILE, ROOT "/seg.pre") == 1);
+
+	srv = NULL;
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(rr_server_topic_drop(srv, "orders", &index) == RR_OK);
+	CHECK(run_to(srv, index) == 0);
+	CHECK(rr_server_topic_find(srv, "orders", &id) == RR_ERR_NOT_FOUND);
+	CHECK(!file_exists(TOPICS "/orders" SEG_FILE));
+	rr_server_destroy(srv);
+
+	/* The old checkpoint and the files are back: the entry in the log removes the topic again. */
+	CHECK(copy_file(ROOT "/meta.pre", META) == 1);
+	CHECK(put_back_files() == 0);
+	srv = NULL;
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(rr_server_topic_find(srv, "orders", &id) == RR_ERR_NOT_FOUND);
+	CHECK(!file_exists(TOPICS "/orders" SEG_FILE));
+	rr_server_destroy(srv);
+
+	/* The checkpoint without the topic is saved and the files are still on disk. */
+	CHECK(put_back_files() == 0);
+	srv = NULL;
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(rr_server_topic_find(srv, "orders", &id) == RR_ERR_NOT_FOUND);
+
+	/* A new topic of the same name does not take over the files of the dropped one. */
+	rr_server_topic_spec_t spec = {.name = "orders", .partition_count = 1};
+	rr_status_t st = rr_server_topic_create(srv, &spec, &id, &index);
+
+	CHECK(st == RR_OK);
+
+	/* The apply step cannot open the topic: it stops, and the tick reports it. */
+	uint64_t start = 0;
+	uint64_t now = 0;
+	rr_status_t tick = RR_OK;
+
+	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
+
+	while (tick == RR_OK && rr_server_applied_index(srv) < index) {
+		tick = rr_server_tick(srv);
+		CHECK(rr_clock_monotonic_us(&now) == RR_OK && now - start < 5000000u);
+	}
+
+	CHECK(tick != RR_OK && rr_server_topic_find(srv, "orders", &id) == RR_ERR_NOT_FOUND);
+	rr_server_destroy(srv);
+
+	/* The operator clears the folder: the entry in the log then makes the topic with a new id. */
+	rm_dir(TOPICS "/orders");
+	srv = NULL;
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(rr_server_topic_find(srv, "orders", &id) == RR_OK && id == 2);
+	rr_server_destroy(srv);
+	rm_dir(TOPICS "/orders");
+	return 0;
+}
+
 /* A topic file that the checkpoint says held messages is lost data: the node refuses to start. */
 static int test_topic_file_lost(void)
 {
@@ -563,7 +646,7 @@ int main(void)
 	if (test_start_twice(false) != 0 || test_start_twice(true) != 0 ||
 	    test_refuse_to_start() != 0 || test_commit_and_restart() != 0 || test_topics(false) != 0 ||
 	    test_topics(true) != 0 || test_topic_settings_frozen() != 0 ||
-	    test_topic_file_lost() != 0 || test_compaction(0, 1) != 0 ||
+	    test_topic_file_lost() != 0 || test_topic_drop_crash() != 0 || test_compaction(0, 1) != 0 ||
 	    test_compaction(1u << 20, 0) != 0 || test_run_and_stop() != 0) {
 		clean();
 		return 1;

@@ -43,6 +43,7 @@ static int test_file_header(void)
 	h.file_id = 0xDEADBEEFu;
 	h.base_offset = 0x1122334455667788ull;
 	h.partition_map_version = 3;
+	h.topic_id = 0x01020304u;
 
 	for (size_t i = 0; i < sizeof(h.wrapped_dek); i++) {
 		h.wrapped_dek[i] = (uint8_t) (i + 1);
@@ -52,7 +53,7 @@ static int test_file_header(void)
 	CHECK(rr_file_header_decode(raw, &back) == RR_OK);
 	CHECK(back.type == h.type && back.flags == h.flags && back.group_id == 7);
 	CHECK(back.file_id == h.file_id && back.base_offset == h.base_offset);
-	CHECK(back.partition_map_version == 3);
+	CHECK(back.partition_map_version == 3 && back.topic_id == 0x01020304u);
 	CHECK(memcmp(back.wrapped_dek, h.wrapped_dek, sizeof(h.wrapped_dek)) == 0);
 
 	for (size_t i = 0; i < sizeof(raw); i++) {
