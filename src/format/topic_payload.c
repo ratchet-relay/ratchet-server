@@ -41,15 +41,9 @@ rr_status_t rr_topic_payload_encode(const rr_topic_def_t *d, uint8_t *out, size_
 
 rr_status_t rr_topic_payload_decode(const uint8_t *in, size_t len, rr_topic_def_t *out)
 {
-	if (len < RR_TOPIC_PAYLOAD_V1_FIXED_BYTES ||
-	    (in[0] != 1u && in[0] != RR_TOPIC_PAYLOAD_VERSION)) {
-		return RR_ERR_CORRUPT;
-	}
-
-	size_t fixed = in[0] == 1u ? RR_TOPIC_PAYLOAD_V1_FIXED_BYTES : RR_TOPIC_PAYLOAD_FIXED_BYTES;
-
-	if (len < fixed || (in[1] & ~RR_TOPIC_FLAG_ENCRYPTED) != 0 || in[3] != 0 ||
-	    len != fixed + (size_t) in[2] || in[2] >= RR_TOPIC_NAME_MAX) {
+	if (len < RR_TOPIC_PAYLOAD_FIXED_BYTES || in[0] != RR_TOPIC_PAYLOAD_VERSION ||
+	    (in[1] & ~RR_TOPIC_FLAG_ENCRYPTED) != 0 || in[3] != 0 ||
+	    len != RR_TOPIC_PAYLOAD_FIXED_BYTES + (size_t) in[2] || in[2] >= RR_TOPIC_NAME_MAX) {
 		return RR_ERR_CORRUPT;
 	}
 
@@ -61,8 +55,8 @@ rr_status_t rr_topic_payload_decode(const uint8_t *in, size_t len, rr_topic_def_
 	d.partition_count = rr_get_le32(in + 8);
 	d.max_message_bytes = rr_get_le32(in + 12);
 	d.segment_bytes = rr_get_le64(in + 16);
-	d.retention_ms = in[0] == 1u ? 0 : rr_get_le64(in + 24);
-	memcpy(d.name, in + fixed, in[2]);
+	d.retention_ms = rr_get_le64(in + 24);
+	memcpy(d.name, in + RR_TOPIC_PAYLOAD_FIXED_BYTES, in[2]);
 
 	if (rr_topic_def_check(&d) != RR_OK) {
 		return RR_ERR_CORRUPT;

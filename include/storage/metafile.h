@@ -38,8 +38,8 @@ typedef struct rr_meta_topic {
 	uint8_t encrypted;
 	uint32_t max_message_bytes;
 	uint64_t segment_bytes;
-	uint64_t retention_ms; /* 0 keeps for ever (version 10) */
-	/* Messages below this sequence are gone for every consumer. At least 1 (version 10). */
+	uint64_t retention_ms; /* 0 keeps for ever */
+	/* Messages below this sequence are gone for every consumer. At least 1. */
 	uint64_t first_seq;
 } rr_meta_topic_t;
 
@@ -56,7 +56,7 @@ typedef struct rr_meta_member {
 
 #define RR_META_PRINCIPAL_MAX 256u
 
-/* A prepared transaction as of applied_index (version 5). The PREPARE payload stays in the log. */
+/* A prepared transaction as of applied_index. The PREPARE payload stays in the log. */
 typedef struct rr_meta_prepared {
 	uint64_t index; /* the transaction id: log index of the PREPARE entry */
 	uint64_t producer_id;
@@ -69,8 +69,8 @@ typedef struct rr_meta_prepared {
 } rr_meta_prepared_t;
 
 /*
- * A decided transaction still inside the retention window (version 5). outcome: 1 or 2. owner is
- * the principal hash of the preparing client (version 9), all zero when the file is older.
+ * A decided transaction still inside the retention window. outcome: 1 or 2. owner is
+ * the principal hash of the preparing client.
  */
 typedef struct rr_meta_decided {
 	uint64_t index;
@@ -81,7 +81,7 @@ typedef struct rr_meta_decided {
 
 #define RR_META_CURSORS_MAX 65536u
 
-/* A replicated subscription cursor as of applied_index (version 6). */
+/* A replicated subscription cursor as of applied_index. */
 typedef struct rr_meta_cursor {
 	uint32_t topic_id;
 	uint32_t generation;
@@ -91,7 +91,7 @@ typedef struct rr_meta_cursor {
 
 #define RR_META_LEASES_MAX 65536u
 
-/* The active role of a subscription as of applied_index (version 8). */
+/* The active role of a subscription as of applied_index. */
 typedef struct rr_meta_lease {
 	uint32_t topic_id;
 	uint32_t owner_node;
@@ -111,23 +111,23 @@ typedef struct rr_meta {
 	/* The group members as of applied_index. Empty for a node that never saved any. */
 	rr_meta_member_t members[RR_META_MEMBERS_MAX];
 	size_t member_count;
-	/* The ACL table as of applied_index (version 4). Version 0 and no rules for a new node. */
+	/* The ACL table as of applied_index. Version 0 and no rules for a new node. */
 	uint64_t acl_version;
 	rr_acl_rule_t *acl_rules;
 	size_t acl_count;
-	/* Both tables are sorted by index. Empty for a node with no prepared transaction (version 5).
+	/* Both tables are sorted by index. Empty for a node with no prepared transaction.
 	 */
 	rr_meta_prepared_t *prepared;
 	size_t prepared_count;
 	rr_meta_decided_t *decided;
 	size_t decided_count;
-	/* Sorted by topic id, then name. Empty for a node with no cursor (version 6). */
+	/* Sorted by topic id, then name. Empty for a node with no cursor. */
 	rr_meta_cursor_t *cursors;
 	size_t cursor_count;
-	/* Cursors acked at this node and not yet replicated, same order (version 7). Local state. */
+	/* Cursors acked at this node and not yet replicated, same order. Local state. */
 	rr_meta_cursor_t *local_cursors;
 	size_t local_cursor_count;
-	/* Sorted by topic id, then name. Empty for a node with no lease (version 8). */
+	/* Sorted by topic id, then name. Empty for a node with no lease. */
 	rr_meta_lease_t *leases;
 	size_t lease_count;
 } rr_meta_t;
