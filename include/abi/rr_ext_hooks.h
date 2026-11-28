@@ -114,6 +114,64 @@ typedef struct rr_ext_txn_event {
 	uint64_t end_us;   /* 0 at begin */
 } rr_ext_txn_event_t;
 
+/*
+ * Storage events. They are read-only and come after the work: they run on the thread that did it
+ * (the flusher thread, the Raft thread, or the flusher thread for a compaction), so they must be
+ * quick. result is 0, or 1 when the work failed. A replicated path has no before hook, because a
+ * node must write the same bytes as every other node.
+ */
+
+/* The kinds of a log entry, as seen by after_apply. They match the log format. */
+#define RR_EXT_ENTRY_NOOP 1
+#define RR_EXT_ENTRY_CONFIG 2
+#define RR_EXT_ENTRY_PREPARE 3
+#define RR_EXT_ENTRY_COMMIT 4
+#define RR_EXT_ENTRY_ABORT 5
+#define RR_EXT_ENTRY_TOPIC_CREATE 6
+#define RR_EXT_ENTRY_ACL 7
+#define RR_EXT_ENTRY_CURSOR 8
+#define RR_EXT_ENTRY_LEASE 9
+
+/* A batch of the flusher that made entries durable: one fsync for all of them. */
+typedef struct rr_ext_flush_event {
+	uint32_t size;
+	uint32_t requests;       /* requests in the batch, reads and truncations included */
+	uint32_t appended;       /* entries written, or truncations done, before the fsync */
+	uint32_t reads;          /* log reads in the batch */
+	uint64_t appended_bytes; /* payload bytes of the appended entries */
+	uint64_t synced_index;   /* the last durable log index after the fsync */
+	uint64_t sync_us;        /* how long the fsync took */
+	uint64_t start_us;       /* when the batch was taken */
+} rr_ext_flush_event_t;
+
+/* One log entry that the apply step applied. A replay after a restart applies entries too. */
+typedef struct rr_ext_apply_event {
+	uint32_t size;
+	uint32_t kind;          /* RR_EXT_ENTRY_* */
+	uint32_t messages;      /* messages written by a COMMIT of a transaction, else 0 */
+	uint32_t payload_bytes; /* bytes of the entry payload */
+	uint64_t index;         /* log index */
+	uint64_t term;
+	uint64_t start_us;
+} rr_ext_apply_event_t;
+
+/* The checkpoint (meta.rrm) was saved, or the save failed. */
+typedef struct rr_ext_checkpoint_event {
+	uint32_t size;
+	uint32_t reserved;
+	uint64_t applied_index; /* the log index that the checkpoint covers */
+	uint64_t start_us;
+} rr_ext_checkpoint_event_t;
+
+/* The old log files were deleted, or the compaction failed. */
+typedef struct rr_ext_compact_event {
+	uint32_t size;
+	uint32_t pinned; /* 1 when a slow node held the floor back */
+	uint64_t floor_index;
+	uint64_t log_bytes; /* bytes of the log on disk after the compaction */
+	uint64_t start_us;  /* when the compaction was queued */
+} rr_ext_compact_event_t;
+
 typedef int (*rr_ext_before_accept_fn)(void *ext_ctx, rr_ext_accept_event_t *ev);
 typedef void (*rr_ext_after_accept_fn)(void *ext_ctx, const rr_ext_accept_event_t *ev, int result,
                                        uint64_t end_us);
@@ -126,6 +184,14 @@ typedef int (*rr_ext_before_commit_fn)(void *ext_ctx, rr_ext_commit_event_t *ev)
 typedef void (*rr_ext_after_commit_fn)(void *ext_ctx, const rr_ext_commit_event_t *ev, int result,
                                        uint64_t end_us);
 typedef void (*rr_ext_on_txn_fn)(void *ext_ctx, const rr_ext_txn_event_t *ev);
+typedef void (*rr_ext_after_flush_fn)(void *ext_ctx, const rr_ext_flush_event_t *ev, int result,
+                                      uint64_t end_us);
+typedef void (*rr_ext_after_apply_fn)(void *ext_ctx, const rr_ext_apply_event_t *ev, int result,
+                                      uint64_t end_us);
+typedef void (*rr_ext_after_checkpoint_fn)(void *ext_ctx, const rr_ext_checkpoint_event_t *ev,
+                                           int result, uint64_t end_us);
+typedef void (*rr_ext_after_compact_fn)(void *ext_ctx, const rr_ext_compact_event_t *ev, int result,
+                                        uint64_t end_us);
 
 /*
  * The hooks of one extension. Set size to sizeof of this struct as the extension was built: a
@@ -145,6 +211,10 @@ typedef struct rr_ext_hooks {
 	rr_ext_after_commit_fn after_commit;
 	rr_ext_on_txn_fn on_txn_begin;
 	rr_ext_on_txn_fn on_txn_abort;
+	rr_ext_after_flush_fn after_flush;
+	rr_ext_after_apply_fn after_apply;
+	rr_ext_after_checkpoint_fn after_checkpoint;
+	rr_ext_after_compact_fn after_compact;
 } rr_ext_hooks_t;
 
 #endif

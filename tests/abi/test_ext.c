@@ -204,6 +204,34 @@ static int test_hooks(void)
 	CHECK(call_int1(&dl, "rr_test_ext_hook_count", 4) == 7);
 	CHECK(call_int1(&dl, "rr_test_ext_hook_count", 5) == 1);
 
+	/* The storage hooks: each reaches the extension with its event. */
+	{
+		rr_ext_flush_event_t fl = {0};
+		rr_ext_apply_event_t ap = {0};
+		rr_ext_checkpoint_event_t cp = {0};
+		rr_ext_compact_event_t co = {0};
+
+		fl.appended = 3;
+		fl.synced_index = 9;
+		fl.start_us = rr_hooks_now_us();
+		ap.kind = RR_EXT_ENTRY_TOPIC_CREATE;
+		ap.messages = 4;
+		ap.start_us = rr_hooks_now_us();
+		co.floor_index = 42;
+		rr_hooks_after_flush(&fl, 0);
+		rr_hooks_after_apply(&ap, 0);
+		rr_hooks_after_checkpoint(&cp, 0);
+		rr_hooks_after_compact(&co, 1);
+		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 18) == 1);
+		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 22) == 1);
+		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 19) == 1);
+		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 23) == RR_EXT_ENTRY_TOPIC_CREATE);
+		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 24) == 4);
+		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 20) == 1);
+		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 21) == 1);
+		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 25) == 42);
+	}
+
 	rr_ext_unload(m);
 	CHECK(!rr_hooks_active());
 	CHECK(rr_hooks_before_accept(&ev) == RR_EXT_CONTINUE);

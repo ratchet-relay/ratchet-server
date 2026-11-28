@@ -818,6 +818,11 @@ static int test_ext_hooks(void)
 	CHECK(hook_count(&dl, 14) == RR_EXT_COMMIT_ALONE && hook_count(&dl, 16) == 1);
 	CHECK(hook_count(&dl, 17) == 1);
 
+	/* The flusher made the entry durable, and the apply step applied a COMMIT of one message. */
+	CHECK(hook_count(&dl, 18) >= 1 && hook_count(&dl, 22) == 1);
+	CHECK(hook_count(&dl, 19) >= 1 && hook_count(&dl, 23) == RR_EXT_ENTRY_COMMIT);
+	CHECK(hook_count(&dl, 24) == 1);
+
 	/* The extension rejects the topic "vetoed" before any other check: DENIED, no commit. */
 	CHECK(publish(&user, 5, RR_NET_PUBLISH_ALONE, "vetoed", 2, 10, &r) == 0);
 	CHECK(is_error(&r, 5, RR_NET_ERR_DENIED));
@@ -831,6 +836,7 @@ static int test_ext_hooks(void)
 	CHECK(simple(&user, RR_NET_FRAME_COMMIT, 8, &r) == 0 && is_commit_ok(&r, 8));
 	CHECK(hooks_are(&dl, 4, 4, 2, 2, 1, 0));
 	CHECK(hook_count(&dl, 14) == RR_EXT_COMMIT_TXN && hook_count(&dl, 16) == 1);
+	CHECK(hook_count(&dl, 24) == 2);
 
 	/* A repeated message id is a soft conflict that the after hook reports. */
 	CHECK(simple(&user, RR_NET_FRAME_BEGIN, 9, &r) == 0);
@@ -869,6 +875,9 @@ static int test_ext_hooks(void)
 
 	rrt_client_close(&admin);
 	stop_nodes(1);
+
+	/* The checkpoint timer (50 ms in this test) and the one at shutdown saved meta.rrm. */
+	CHECK(hook_count(&dl, 20) >= 1);
 	rr_ext_unload(m);
 	rr_dl_close(&dl);
 	return 0;

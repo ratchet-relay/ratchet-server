@@ -23,6 +23,11 @@ static int g_last_kind;
 static int g_last_reason;
 static int g_last_index;
 static int g_last_timing;
+static int g_store[4]; /* flush, apply, checkpoint and compact calls */
+static int g_flush_synced;
+static int g_apply_kind;
+static int g_apply_messages;
+static int g_compact_floor;
 
 RR_EXT_EXPORT int rr_test_ext_lines(void);
 RR_EXT_EXPORT int rr_test_ext_shutdown_called(void);
@@ -162,6 +167,46 @@ static void on_txn_abort(void *ext_ctx, const rr_ext_txn_event_t *ev)
 	g_last_reason = (int) ev->reason;
 }
 
+static void after_flush(void *ext_ctx, const rr_ext_flush_event_t *ev, int result, uint64_t end_us)
+{
+	(void) ext_ctx;
+
+	g_store[0]++;
+	g_flush_synced =
+	    result == 0 && ev->appended > 0 && ev->synced_index > 0 && end_us >= ev->start_us;
+}
+
+static void after_apply(void *ext_ctx, const rr_ext_apply_event_t *ev, int result, uint64_t end_us)
+{
+	(void) ext_ctx;
+
+	g_store[1]++;
+	g_apply_kind = result == 0 && end_us >= ev->start_us ? (int) ev->kind : -1;
+	g_apply_messages = (int) ev->messages;
+}
+
+static void after_checkpoint(void *ext_ctx, const rr_ext_checkpoint_event_t *ev, int result,
+                             uint64_t end_us)
+{
+	(void) ext_ctx;
+	(void) result;
+	(void) ev;
+	(void) end_us;
+
+	g_store[2]++;
+}
+
+static void after_compact(void *ext_ctx, const rr_ext_compact_event_t *ev, int result,
+                          uint64_t end_us)
+{
+	(void) ext_ctx;
+	(void) result;
+	(void) end_us;
+
+	g_store[3]++;
+	g_compact_floor = (int) ev->floor_index;
+}
+
 static const rr_ext_hooks_t g_hooks = {.size = sizeof(rr_ext_hooks_t),
                                        .before_accept = before_accept,
                                        .after_accept = after_accept,
@@ -171,7 +216,11 @@ static const rr_ext_hooks_t g_hooks = {.size = sizeof(rr_ext_hooks_t),
                                        .before_commit = before_commit,
                                        .after_commit = after_commit,
                                        .on_txn_begin = on_txn_begin,
-                                       .on_txn_abort = on_txn_abort};
+                                       .on_txn_abort = on_txn_abort,
+                                       .after_flush = after_flush,
+                                       .after_apply = after_apply,
+                                       .after_checkpoint = after_checkpoint,
+                                       .after_compact = after_compact};
 
 int rr_test_ext_late_hooks(void)
 {
@@ -182,7 +231,9 @@ int rr_test_ext_late_hooks(void)
  * 0 accept before, 1 accept after, 2 disconnect, 3 last accept result, 4 last connections, 5 last
  * established, 6 to 11 counts of publish before and after, commit before and after, txn begin and
  * abort, 12 last publish result, 13 last commit result, 14 last commit kind, 15 last abort reason,
- * 16 last commit index set, 17 last event timing sane
+ * 16 last commit index set, 17 last event timing sane, 18 to 21 counts of flush, apply, checkpoint
+ * and compact, 22 last flush sane, 23 last apply kind, 24 last apply messages, 25 last compact
+ * floor
  */
 int rr_test_ext_hook_count(int which)
 {
@@ -211,6 +262,19 @@ int rr_test_ext_hook_count(int which)
 			return g_last_index;
 		case 17:
 			return g_last_timing;
+		case 18:
+		case 19:
+		case 20:
+		case 21:
+			return g_store[which - 18];
+		case 22:
+			return g_flush_synced;
+		case 23:
+			return g_apply_kind;
+		case 24:
+			return g_apply_messages;
+		case 25:
+			return g_compact_floor;
 		default:
 			return which >= 6 && which <= 11 ? g_n[which - 6] : -1;
 	}

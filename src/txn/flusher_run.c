@@ -1,6 +1,7 @@
 #include <stdbool.h>
 #include <string.h>
 
+#include "abi/hooks.h"
 #include "core/log.h"
 #include "core/macros.h"
 #include "txn_flusher_internal.h"
@@ -71,6 +72,10 @@ static void flush_batch(rr_flusher_t *f, rr_flush_req_t *batch)
 {
 	size_t appended = 0;
 	size_t total = 0;
+	size_t reads = 0;
+	uint64_t appended_bytes = 0;
+	uint64_t start_us = rr_hooks_active() ? rr_hooks_now_us() : 0;
+	uint64_t sync_us = 0;
 	bool failed = atomic_load(&f->failed);
 
 	for (rr_flush_req_t *r = batch; r != NULL; r = r->next) {
@@ -90,8 +95,11 @@ static void flush_batch(rr_flusher_t *f, rr_flush_req_t *batch)
 
 		bool is_read = r->op == RR_FLUSH_READ || r->op == RR_FLUSH_READ_RANGE;
 
+		reads += is_read ? 1u : 0u;
+
 		if (r->status == RR_OK && !is_read && r->op != RR_FLUSH_COMPACT) {
 			appended++;
+			appended_bytes += r->op == RR_FLUSH_APPEND ? r->payload_len : 0u;
 		} else if (r->status == RR_ERR_INVALID || r->status == RR_ERR_NOT_FOUND) {
 			RR_LOG_WARN("flush request rejected, status %d", (int) r->status);
 		} else if (r->status != RR_OK && is_read) {
@@ -105,7 +113,10 @@ static void flush_batch(rr_flusher_t *f, rr_flush_req_t *batch)
 	rr_status_t sync_st = RR_OK;
 
 	if (appended > 0) {
+		uint64_t sync_start = start_us != 0 ? rr_hooks_now_us() : 0;
+
 		sync_st = rr_txlog_sync(f->log);
+		sync_us = start_us != 0 ? rr_hooks_now_us() - sync_start : 0;
 
 		if (sync_st != RR_OK) {
 			RR_LOG_ERROR("log sync failed, status %d, %zu entries not durable", (int) sync_st,
@@ -119,6 +130,20 @@ static void flush_batch(rr_flusher_t *f, rr_flush_req_t *batch)
 	RR_LOG_TRACE("flushed batch: %zu requests, %zu appended, synced index %llu", total, appended,
 	             (unsigned long long) synced);
 	rr_flusher_publish(f, synced, failed);
+
+	if (start_us != 0 && appended > 0) {
+		rr_ext_flush_event_t ev = {0};
+
+		ev.size = (uint32_t) sizeof(ev);
+		ev.requests = (uint32_t) total;
+		ev.appended = (uint32_t) appended;
+		ev.reads = (uint32_t) reads;
+		ev.appended_bytes = appended_bytes;
+		ev.synced_index = synced;
+		ev.sync_us = sync_us;
+		ev.start_us = start_us;
+		rr_hooks_after_flush(&ev, sync_st == RR_OK && !failed ? 0 : 1);
+	}
 
 	rr_flush_req_t *r = batch;
 

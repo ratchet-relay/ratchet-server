@@ -153,7 +153,8 @@ struct rr_server {
 	uint64_t last_compact_floor;
 	rr_flush_req_t compact_req;
 	_Atomic bool compact_busy;
-	bool compact_pinned; /* a peer holds the delete floor below the checkpoint */
+	bool compact_pinned;       /* a peer holds the delete floor below the checkpoint */
+	uint64_t compact_start_us; /* when the compaction was queued, 0 with no extension hooks */
 	int32_t compact_slowest;
 	uint64_t compact_lag; /* entries between that peer and the checkpoint */
 
