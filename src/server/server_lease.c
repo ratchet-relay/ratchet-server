@@ -19,6 +19,9 @@
 /* A release is sent this many times, once at once and then at each refresh. */
 #define LEASE_RELEASE_SENDS 3u
 
+/* The refresh interval is the flush interval, but never longer than this. */
+#define LEASE_REFRESH_MAX_MS 1000u
+
 /* The most releases that wait to be sent. */
 #define LEASE_RELEASE_MAX 4096u
 
@@ -62,7 +65,9 @@ static uint32_t self_id(const struct rr_server *srv)
 
 static uint64_t interval_us(const struct rr_server *srv)
 {
-	return srv->cfg.global.ack_flush_interval_ms * 1000ull;
+	uint64_t ms = srv->cfg.global.ack_flush_interval_ms;
+
+	return (ms > LEASE_REFRESH_MAX_MS ? LEASE_REFRESH_MAX_MS : ms) * 1000ull;
 }
 
 /* The leader that a follower sends to, or 0 when there is none or no network. */

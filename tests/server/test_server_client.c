@@ -2362,8 +2362,9 @@ static int test_consumer_moves(void)
 	CHECK(rr_net_subscribe_ok_decode(r.body, r.len, &ok) == RR_OK);
 	CHECK(read_until(&a, 1, 6, &flagged) == 0 && !flagged);
 
-	/* It acks four of the six, and the ack travels through the leader to the other follower. */
+	/* It acks four of the six and leaves: the ack travels through the leader, then the lease moves. */
 	CHECK(send_ack(&a, ok.subscription_id, ok.generation, 4) == 0);
+	rrt_client_close(&a);
 	sleep_ms(1500);
 
 	/* The other follower resumes after 4 and does not flag 5 and 6: it never sent them. */
@@ -2395,7 +2396,119 @@ static int test_consumer_moves(void)
 
 	rrt_client_close(&admin);
 	rrt_client_close(&user);
+	rrt_client_close(&b);
+	stop_nodes(NODES);
+	return 0;
+}
+
+/*
+ * One consumer per subscription in the whole group. The second consumer of a name, on another node,
+ * receives nothing while the first one is open. When the first acks and closes, the second one
+ * starts after that ack and flags nothing.
+ */
+static int test_one_consumer(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	rrt_client_t a;
+	rrt_client_t b;
+	reply_t r;
+	rr_net_subscribe_ok_t ok;
+	uint8_t type = 0;
+	size_t len = 0;
+	uint32_t a_sub = 0;
+	uint16_t leader_port = 0;
+	uint16_t ports_f[2] = {0, 0};
+	uint32_t id = 0;
+	uint64_t now = 0;
+	uint64_t end = 0;
+	int found = 0;
+	int flagged = 0;
+	size_t nf = 0;
+
+	clean_nodes();
+	CHECK(start_nodes(NODES, ADMIN) == 0);
+	rr_clock_monotonic_us(&now);
+	end = now / 1000 + 30000;
+
+	while (!found && now / 1000 < end) {
+		for (int i = 0; i < NODES; i++) {
+			uint16_t to = 0;
+
+			if (try_create(ports[i], "events", 100u + (uint32_t) i, &to, &id) == OUT_OK) {
+				leader_port = ports[i];
+				found = 1;
+			}
+		}
+
+		sleep_ms(50);
+		rr_clock_monotonic_us(&now);
+	}
+
+	CHECK(found);
+
+	for (int i = 0; i < NODES; i++) {
+		if (ports[i] != leader_port) {
+			ports_f[nf++] = ports[i];
+		}
+	}
+
+	CHECK(connect_as(&admin, leader_port, "admin") == 0);
+	CHECK(connect_as(&user, leader_port, "user") == 0);
+	CHECK(acl_change(&admin, RR_NET_FRAME_ACL_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME,
+	                 USER, "events*", &r) == 0);
+	CHECK(is_acl_ok(&r, 2, 1));
+
+	for (uint8_t i = 1; i <= 6; i++) {
+		CHECK(publish(&user, 10u + i, RR_NET_PUBLISH_ALONE, "events", i, 10, &r) == 0);
+		CHECK(is_publish_ok(&r, 10u + i, 1, RR_NET_MSG_OK, 0));
+	}
+
+	CHECK(connect_as(&a, ports_f[0], "user") == 0);
+
+	for (int i = 0; i < 100; i++) {
+		CHECK(subscribe(&a, 20, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 0, "app", "events", &r) ==
+		      0);
+
+		if (r.type == RR_NET_FRAME_SUBSCRIBE_OK) {
+			break;
+		}
+
+		sleep_ms(50);
+	}
+
+	CHECK(r.type == RR_NET_FRAME_SUBSCRIBE_OK);
+	CHECK(rr_net_subscribe_ok_decode(r.body, r.len, &ok) == RR_OK);
+	CHECK(read_until(&a, 1, 6, &flagged) == 0 && !flagged);
+	a_sub = ok.subscription_id;
+
+	/* The second consumer is accepted, and then waits: nothing arrives in two seconds. */
+	CHECK(connect_as(&b, ports_f[1], "user") == 0);
+
+	for (int i = 0; i < 100; i++) {
+		CHECK(subscribe(&b, 21, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 0, "app", "events", &r) ==
+		      0);
+
+		if (r.type == RR_NET_FRAME_SUBSCRIBE_OK) {
+			break;
+		}
+
+		sleep_ms(50);
+	}
+
+	CHECK(r.type == RR_NET_FRAME_SUBSCRIBE_OK);
+	CHECK(rr_net_subscribe_ok_decode(r.body, r.len, &ok) == RR_OK);
+	CHECK(rrt_client_set_timeout(&b, 2) == 0);
+	CHECK(rrt_client_recv_frame(&b, &type, dbuf, sizeof(dbuf), &len) != 0);
+	CHECK(rrt_client_set_timeout(&b, 15) == 0);
+
+	/* The owner acks 4 and leaves. The other consumer starts after 4 and flags nothing. */
+	CHECK(send_ack(&a, a_sub, 0, 4) == 0);
 	rrt_client_close(&a);
+	CHECK(read_until(&b, 5, 6, &flagged) == 0 && !flagged);
+
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
 	rrt_client_close(&b);
 	stop_nodes(NODES);
 	return 0;
@@ -2464,6 +2577,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_consumer_moves();
+	}
+
+	if (rc == 0) {
+		rc = test_one_consumer();
 	}
 
 	if (rc == 0) {

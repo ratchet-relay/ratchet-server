@@ -113,6 +113,8 @@ struct rr_server {
 	uint32_t sub_next_id;
 	uint64_t feed_epoch; /* visible epoch at the last wake of the client threads */
 	bool feed_wake;      /* a window opened or a subscription started since the last wake */
+	uint64_t sub_lease_epoch; /* lease epoch at the last reconcile of the subscriptions */
+	bool sub_reconcile;       /* a subscription was added since the last reconcile */
 
 	/* Open client transactions, keyed by session. The Raft thread owns them (server_txn.c). */
 	struct txn_session *txn_sessions[RR_SERVER_TXN_BUCKETS];
@@ -232,6 +234,9 @@ void rr_srvsub_destroy(struct rr_server *srv);
  * has published new messages, an ack has opened a window, or a subscription has started.
  */
 void rr_srvsub_wake(struct rr_server *srv);
+
+/* Raft thread, each tick: start the subscriptions that the lease names, stop the others. */
+void rr_srvsub_reconcile(struct rr_server *srv);
 
 /* Make the cursor tables and the buffer. Call before the network starts. */
 rr_status_t rr_srvcur_init(struct rr_server *srv);

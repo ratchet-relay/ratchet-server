@@ -116,16 +116,50 @@ static void activate(struct rr_server *srv, const rr_sub_t *s)
 	rr_delivery_activate(s->delivery, gen, cursor, sent_before(srv, s->topic_id, s->name, gen));
 }
 
-/* The oldest standby of the stream takes over. Raft thread. */
-static void promote_standby(struct rr_server *srv, uint32_t topic_id, const char *name)
+/* Remember what this node sent, so a later owner here flags the messages as redelivered. */
+static void remember_sent(struct rr_server *srv, const rr_sub_t *s)
 {
-	for (const rr_sub_t *s = srv->subs; s != NULL; s = s->next) {
-		if (same_stream(s, topic_id, name)) {
-			if (!rr_delivery_is_active(s->delivery)) {
-				activate(srv, s);
-			}
+	uint32_t gen = 0;
+	uint64_t sent = rr_delivery_sent(s->delivery, &gen);
 
-			return;
+	if (sent > 0) {
+		rr_status_t st = rr_cursor_table_update(srv->sub_hw, s->topic_id, s->name, gen, sent);
+
+		RR_UNUSED(st);
+	}
+}
+
+/* True when the applied lease names this subscription as the owner of its stream. */
+static bool owns_lease(const struct rr_server *srv, const rr_sub_t *s)
+{
+	uint32_t node = 0;
+	uint64_t session = 0;
+
+	return rr_server_lease_owner(srv, s->topic_id, s->name, &node, &session) != 0 &&
+	       node == srv->cfg.global.node_id && session == s->session_id;
+}
+
+void rr_srvsub_reconcile(struct rr_server *srv)
+{
+	uint64_t epoch = rr_apply_lease_epoch(srv->replay.apply);
+
+	if (!srv->sub_reconcile && epoch == srv->sub_lease_epoch) {
+		return;
+	}
+
+	srv->sub_reconcile = false;
+	srv->sub_lease_epoch = epoch;
+
+	for (const rr_sub_t *s = srv->subs; s != NULL; s = s->next) {
+		bool active = rr_delivery_is_active(s->delivery);
+		bool owner = owns_lease(srv, s);
+
+		if (owner && !active) {
+			activate(srv, s);
+		} else if (!owner && active) {
+			remember_sent(srv, s);
+			rr_delivery_deactivate(s->delivery);
+			srv->feed_wake = true;
 		}
 	}
 }
@@ -133,18 +167,17 @@ static void promote_standby(struct rr_server *srv, uint32_t topic_id, const char
 static void unlink_sub(struct rr_server *srv, rr_sub_t **link)
 {
 	rr_sub_t *s = *link;
-	bool was_active = rr_delivery_is_active(s->delivery);
-	uint32_t topic_id = s->topic_id;
-	uint32_t gen = 0;
-	uint64_t sent = rr_delivery_sent(s->delivery, &gen);
-	char name[RR_TOPIC_NAME_MAX];
 
-	memcpy(name, s->name, sizeof(name));
+	if (rr_delivery_is_active(s->delivery)) {
+		remember_sent(srv, s);
+	}
 
-	if (was_active && sent > 0) {
-		rr_status_t st = rr_cursor_table_update(srv->sub_hw, topic_id, name, gen, sent);
+	/* The release flushes the cursor first, so the next owner starts at this ack. */
+	rr_status_t st = rr_server_lease_release(srv, s->topic_id, s->name, s->session_id);
 
-		RR_UNUSED(st);
+	if (st != RR_OK) {
+		RR_LOG_WARN("cannot release a lease, status %d (topic_id = %u)", (int) st,
+		            (unsigned) s->topic_id);
 	}
 
 	list_lock(srv);
@@ -153,11 +186,6 @@ static void unlink_sub(struct rr_server *srv, rr_sub_t **link)
 	list_unlock(srv);
 	rr_delivery_release(s->delivery);
 	rr_free(s);
-
-	if (was_active) {
-		rr_srvcur_expedite(srv);
-		promote_standby(srv, topic_id, name);
-	}
 }
 
 void rr_srvsub_close_session(struct rr_server *srv, uint64_t session_id)
@@ -299,16 +327,10 @@ void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	bool taken = false;
-
 	for (const rr_sub_t *s = srv->subs; s != NULL; s = s->next) {
-		if (same_stream(s, topic_id, m.name)) {
-			if (s->session_id == req->session_id) {
-				fail(srv, req, rid, RR_NET_ERR_BAD_REQUEST);
-				return;
-			}
-
-			taken = true;
+		if (same_stream(s, topic_id, m.name) && s->session_id == req->session_id) {
+			fail(srv, req, rid, RR_NET_ERR_BAD_REQUEST);
+			return;
 		}
 	}
 
@@ -349,10 +371,19 @@ void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req)
 	memcpy(s->name, m.name, strlen(m.name) + 1u);
 	memcpy(s->topic, m.topic, strlen(m.topic) + 1u);
 
-	/* A second connection for the same name waits as a standby: one connection delivers. */
-	if (!taken) {
-		activate(srv, s);
+	/* The subscription waits as a standby until an applied lease names it: one consumer delivers. */
+	st = rr_server_lease_request(srv, topic_id, m.name, req->session_id);
+
+	if (st != RR_OK) {
+		RR_LOG_ERROR("cannot ask for a lease, status %d (topic_id = %u)", (int) st,
+		             (unsigned) topic_id);
+		rr_delivery_release(s->delivery);
+		rr_free(s);
+		fail(srv, req, rid, st == RR_ERR_NOMEM ? RR_NET_ERR_BUSY : RR_NET_ERR_INTERNAL);
+		return;
 	}
+
+	srv->sub_reconcile = true;
 
 	rr_sub_t **tail = &srv->subs;
 

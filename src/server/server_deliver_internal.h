@@ -47,6 +47,9 @@ void rr_delivery_release(rr_delivery_t *d);
 void rr_delivery_activate(rr_delivery_t *d, uint32_t generation, uint64_t cursor,
                           uint64_t redeliver_below);
 
+/* Raft thread. Stop delivery and keep the connection. A later activate starts again. */
+void rr_delivery_deactivate(rr_delivery_t *d);
+
 bool rr_delivery_is_active(rr_delivery_t *d);
 
 /*

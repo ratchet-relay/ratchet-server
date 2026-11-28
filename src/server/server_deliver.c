@@ -161,6 +161,16 @@ void rr_delivery_activate(rr_delivery_t *d, uint32_t generation, uint64_t cursor
 	unlock(d);
 }
 
+void rr_delivery_deactivate(rr_delivery_t *d)
+{
+	if (!lock(d)) {
+		return;
+	}
+
+	d->ctl.active = false;
+	unlock(d);
+}
+
 bool rr_delivery_is_active(rr_delivery_t *d)
 {
 	bool active = false;
