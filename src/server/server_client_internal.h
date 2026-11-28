@@ -8,6 +8,7 @@
 #include "abi/rr_ext_hooks.h"
 #include "core/topic_name.h"
 #include "net/client.h"
+#include "server/server.h"
 #include "server_state_internal.h"
 
 /*
@@ -30,13 +31,14 @@ typedef struct client_req {
 	uint64_t index;
 	uint64_t deadline_us;
 	char name[RR_TOPIC_NAME_MAX];
-	struct client_req *wait_next; /* the list of commits that wait, in log order */
-	uint8_t wait_kind;            /* RR_SRVCL_WAIT_* */
-	uint64_t txn_index;           /* the PREPARE index, for a PREPARE or a decision */
-	uint64_t pending_bytes;       /* payload bytes of a PREPARE that is not applied yet */
-	uint32_t seek_sub;            /* a SEEK that waits: the subscription id, */
-	uint32_t seek_gen;            /* the generation that its SET will make, */
-	uint64_t seek_value;          /* and the cursor value that it sets */
+	rr_server_drop_impact_t impact; /* a TOPIC_DROP that waits: the counts before the drop */
+	struct client_req *wait_next;   /* the list of commits that wait, in log order */
+	uint8_t wait_kind;              /* RR_SRVCL_WAIT_* */
+	uint64_t txn_index;             /* the PREPARE index, for a PREPARE or a decision */
+	uint64_t pending_bytes;         /* payload bytes of a PREPARE that is not applied yet */
+	uint32_t seek_sub;              /* a SEEK that waits: the subscription id, */
+	uint32_t seek_gen;              /* the generation that its SET will make, */
+	uint64_t seek_value;            /* and the cursor value that it sets */
 
 	/* A commit that an extension watches: set by rr_srvhook_commit_before, cleared by _after. */
 	uint32_t hook_kind; /* RR_EXT_COMMIT_*, 0 when no after_commit is owed */
@@ -154,6 +156,9 @@ void rr_srvsub_close_all(struct rr_server *srv);
  * TOPIC_DELETED. Returns how many subscriptions ended.
  */
 size_t rr_srvsub_drop_topic(struct rr_server *srv, uint32_t topic_id);
+
+/* Raft thread: how many open transactions have a staged message for the topic. */
+size_t rr_srvtxn_count_topic(const struct rr_server *srv, uint32_t topic_id);
 
 /*
  * Raft thread: roll back every open transaction that has a staged message for the topic. The next

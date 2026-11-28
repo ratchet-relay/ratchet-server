@@ -43,6 +43,9 @@ const rr_lease_t *rr_lease_table_rows(const rr_lease_table_t *t);
 const rr_lease_t *rr_lease_table_find(const rr_lease_table_t *t, uint32_t topic_id,
                                       const char *name);
 
+/* How many rows the topic has. */
+size_t rr_lease_table_count_topic(const rr_lease_table_t *t, uint32_t topic_id);
+
 /* Remove every row of the topic. Returns how many rows went. */
 size_t rr_lease_table_drop_topic(rr_lease_table_t *t, uint32_t topic_id);
 

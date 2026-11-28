@@ -185,6 +185,35 @@ rrc_status_t rrc_topic_list(rrc_conn_t *conn, const char *pattern, rrc_topic_inf
 void rrc_topic_free(rrc_topic_info_t *topics);
 
 /*
+ * What a drop of a topic removes, or removed. The counts are a snapshot taken just before the drop.
+ * consumers counts the active consumers of the whole group. staged_txns counts the open
+ * transactions on the leader with a message for the topic: a drop rolls them back. prepared_txns
+ * counts the prepared transactions with a message for the topic: a drop aborts them. acl_rules
+ * counts the rules whose topic pattern is exactly the name: a drop removes them.
+ */
+typedef struct rrc_topic_drop_info {
+	uint32_t topic_id;
+	uint32_t partitions;
+	uint64_t messages;
+	uint64_t bytes; /* the size of the segment files on the leader */
+	uint32_t acl_rules;
+	uint32_t consumers;
+	uint32_t cursors;
+	uint32_t staged_txns;
+	uint32_t prepared_txns;
+	uint64_t log_index; /* the entry of a drop, 0 for a dry run */
+} rrc_topic_drop_info_t;
+
+/*
+ * Drop a topic and all its data, or with dry_run not 0 only read what a drop would remove. Needs
+ * admin on the name. The request follows a redirect to the leader. A drop returns after the leader
+ * has applied it: open subscriptions of the topic end with the error TOPIC_DELETED. A drop cannot
+ * be undone. Out may be NULL.
+ */
+rrc_status_t rrc_topic_drop(rrc_conn_t *conn, const char *name, int dry_run,
+                            rrc_topic_drop_info_t *out);
+
+/*
  * Read the ACL rules. Needs admin on "*". principal is NULL for every rule, else only the rules
  * whose principal pattern equals it. On success *rules is an array of *count rules (NULL when
  * *count is 0) that rrc_acl_free releases, and *version is the version of the table that the whole

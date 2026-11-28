@@ -115,6 +115,37 @@ rr_status_t rr_server_topic_create(rr_server_t *srv, const rr_server_topic_spec_
                                    uint32_t *topic_id, uint64_t *index);
 
 /*
+ * What a drop of the topic would remove, as of now. Nothing changes. Counts are a snapshot: a
+ * client or a node can change them before the drop is proposed, so the apply step checks again.
+ *
+ * messages is the number of messages that are left. bytes is the size of the segment files on this
+ * node. acl_rules counts the rules whose topic pattern is exactly the name (a prefix rule stays).
+ * subscriptions counts the active roles of the whole group (replicated leases), cursors the saved
+ * subscription cursors. staged_txns is the number of open transactions on this node with a staged
+ * message for the topic: a drop rolls them back. prepared_txns is the number of prepared
+ * transactions with a message for the topic: a drop aborts them.
+ */
+typedef struct rr_server_drop_impact {
+	uint32_t topic_id;
+	uint32_t partitions;
+	uint64_t messages;
+	uint64_t bytes;
+	uint32_t acl_rules;
+	uint32_t subscriptions;
+	uint32_t cursors;
+	uint32_t staged_txns;
+	uint32_t prepared_txns;
+} rr_server_drop_impact_t;
+
+/*
+ * Raft thread, on the leader. RR_ERR_DENIED on a node that is not the leader, RR_ERR_INVALID for a
+ * bad name, RR_ERR_NOT_FOUND for an unknown topic, RR_ERR_TIMEOUT while a drop of this topic is
+ * proposed and not applied. The caller checks the right to drop before it calls this.
+ */
+rr_status_t rr_server_topic_drop_impact(rr_server_t *srv, const char *name,
+                                        rr_server_drop_impact_t *out);
+
+/*
  * Delete a topic with its data, on the Raft thread, on the leader. Proposes a TOPIC_DROP entry.
  * RR_ERR_DENIED on a node that is not the leader, RR_ERR_INVALID for a bad name, RR_ERR_NOT_FOUND
  * for an unknown topic, RR_ERR_TIMEOUT while an earlier drop of this node is not applied, and

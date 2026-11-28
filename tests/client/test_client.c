@@ -137,6 +137,54 @@ static int test_create_and_redirect(void)
 	return 0;
 }
 
+/* A dry run reads, a drop deletes. Both follow a redirect from a follower to the leader. */
+static int test_drop(void)
+{
+	rrc_options_t o = options(tc_ports[(tc_leader() + 1) % TC_NODES], "admin");
+	rrc_conn_t *f = NULL;
+	rrc_conn_t *u = NULL;
+	rrc_topic_drop_info_t dry = {0};
+	rrc_topic_drop_info_t done = {0};
+	rrc_topic_created_t made = {0};
+	rrc_topic_info_t *list = NULL;
+	size_t count = 0;
+
+	CHECK(rrc_connect(&o, &f) == RRC_OK);
+	CHECK(rrc_topic_drop(f, "payments", 1, &dry) == RRC_OK);
+	CHECK(dry.topic_id == 2 && dry.partitions > 0 && dry.messages == 0 && dry.bytes > 0);
+	CHECK(dry.log_index == 0 && dry.consumers == 0 && dry.staged_txns == 0);
+	CHECK(rrc_peer_port(f) == tc_ports[tc_leader()]);
+
+	/* The dry run left the topic in place. */
+	CHECK(rrc_topic_list(f, "payments", &list, &count) == RRC_OK && count == 1);
+	rrc_topic_free(list);
+
+	CHECK(rrc_topic_drop(f, "nothing", 1, NULL) == RRC_ERR_SERVER);
+	CHECK(rrc_last_server_error(f) == RRC_SRV_UNKNOWN_TOPIC);
+	CHECK(rrc_topic_drop(f, "", 0, NULL) == RRC_ERR_ARG);
+	CHECK(rrc_topic_drop(f, "__cursors", 0, NULL) == RRC_ERR_ARG);
+	CHECK(rrc_topic_drop(NULL, "payments", 0, NULL) == RRC_ERR_ARG);
+	CHECK(rrc_topic_drop(f, NULL, 0, NULL) == RRC_ERR_ARG);
+
+	o = options(tc_ports[0], "user");
+	CHECK(rrc_connect(&o, &u) == RRC_OK);
+	CHECK(rrc_topic_drop(u, "payments", 0, NULL) == RRC_ERR_SERVER);
+	CHECK(rrc_last_server_error(u) == RRC_SRV_DENIED);
+	rrc_close(u);
+
+	CHECK(rrc_topic_drop(f, "payments", 0, &done) == RRC_OK);
+	CHECK(done.topic_id == 2 && done.log_index > 0);
+	CHECK(rrc_topic_list(f, "payments", &list, &count) == RRC_OK && count == 0);
+	rrc_topic_free(list);
+	CHECK(rrc_topic_drop(f, "payments", 0, NULL) == RRC_ERR_SERVER);
+	CHECK(rrc_last_server_error(f) == RRC_SRV_UNKNOWN_TOPIC);
+
+	/* The id is not used again. */
+	CHECK(create_until_ok(f, "payments", NULL, &made) == 0 && made.topic_id == 3);
+	rrc_close(f);
+	return 0;
+}
+
 static int test_denied_and_identity(void)
 {
 	rrc_options_t o = options(tc_ports[0], "user");
@@ -178,6 +226,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_create_and_redirect();
+	}
+
+	if (rc == 0) {
+		rc = test_drop();
 	}
 
 	if (rc == 0) {

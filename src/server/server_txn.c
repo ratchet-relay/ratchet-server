@@ -802,6 +802,19 @@ static bool stages_topic(const txn_session_t *s, uint32_t topic_id)
 	return false;
 }
 
+size_t rr_srvtxn_count_topic(const struct rr_server *srv, uint32_t topic_id)
+{
+	size_t n = 0;
+
+	for (size_t b = 0; b < RR_SERVER_TXN_BUCKETS; b++) {
+		for (const txn_session_t *s = srv->txn_sessions[b]; s != NULL; s = s->next) {
+			n += !s->aborted && stages_topic(s, topic_id) ? 1u : 0u;
+		}
+	}
+
+	return n;
+}
+
 size_t rr_srvtxn_abort_topic(struct rr_server *srv, uint32_t topic_id)
 {
 	size_t n = 0;

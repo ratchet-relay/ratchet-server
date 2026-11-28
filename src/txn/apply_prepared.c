@@ -396,6 +396,28 @@ static rr_status_t payload_names_topic(const uint8_t *payload, size_t len, uint3
 	return rr_txn_reader_finish(&r);
 }
 
+rr_status_t rr_apply_prepared_topic_count(rr_apply_t *a, uint32_t topic_id, size_t *count)
+{
+	*count = 0;
+
+	for (size_t i = 0; i < a->prepared_count; i++) {
+		bool names = false;
+		rr_status_t st = read_prepare(a, &a->prepared[i]);
+
+		if (st == RR_OK) {
+			st = payload_names_topic(a->prepare_buf, a->prepared[i].payload_len, topic_id, &names);
+		}
+
+		if (st != RR_OK) {
+			return st;
+		}
+
+		*count += names ? 1u : 0u;
+	}
+
+	return RR_OK;
+}
+
 rr_status_t rr_apply_prepared_abort_topic(rr_apply_t *a, uint32_t topic_id, uint64_t ts_us,
                                           size_t *aborted)
 {

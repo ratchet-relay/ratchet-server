@@ -273,6 +273,17 @@ rr_status_t rr_acl_table_change(rr_acl_table_t *t, const rr_acl_change_t *c)
 	return RR_OK;
 }
 
+size_t rr_acl_table_count_topic(const rr_acl_table_t *t, const char *topic)
+{
+	size_t n = 0;
+
+	for (size_t i = 0; i < t->count; i++) {
+		n += strcmp(t->rules[i].topic, topic) == 0 ? 1u : 0u;
+	}
+
+	return n;
+}
+
 size_t rr_acl_table_drop_topic(rr_acl_table_t *t, const char *topic)
 {
 	size_t kept = 0;

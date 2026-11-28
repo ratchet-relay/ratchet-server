@@ -144,6 +144,17 @@ rr_status_t rr_lease_table_load(rr_lease_table_t *t, const rr_lease_t *rows, siz
 	return RR_OK;
 }
 
+size_t rr_lease_table_count_topic(const rr_lease_table_t *t, uint32_t topic_id)
+{
+	size_t n = 0;
+
+	for (size_t i = 0; i < t->count; i++) {
+		n += t->rows[i].topic_id == topic_id ? 1u : 0u;
+	}
+
+	return n;
+}
+
 size_t rr_lease_table_drop_topic(rr_lease_table_t *t, uint32_t topic_id)
 {
 	size_t kept = 0;

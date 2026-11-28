@@ -523,6 +523,14 @@ static int test_drop_aborts_prepared(void)
 	rr_apply_set_log_ops(a, &ops);
 	CHECK(rr_apply_add_topic(a, &t1) == RR_OK && rr_apply_add_topic(a, &t2) == RR_OK);
 	CHECK(apply_to(a, 1, 3) == 0 && rr_apply_prepared_count(a) == 3);
+
+	size_t named = 0;
+
+	CHECK(rr_apply_prepared_topic_count(a, TOPIC, &named) == RR_OK && named == 2);
+	CHECK(rr_apply_prepared_topic_count(a, TOPIC + 1, &named) == RR_OK && named == 2);
+	CHECK(rr_apply_prepared_topic_count(a, 99, &named) == RR_OK && named == 0);
+	fail_reads = 1;
+	CHECK(rr_apply_prepared_topic_count(a, TOPIC, &named) == RR_ERR_IO);
 	CHECK(apply_to(a, 4, 4) == 0);
 
 	/* Prepared 1 and 2 name the dropped topic (2 also names the live one). Prepared 3 stays. */
