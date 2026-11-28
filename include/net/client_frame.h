@@ -16,8 +16,8 @@
  */
 
 /* The longest ACL_CHANGE body. */
-#define RR_NET_ACL_CHANGE_MAX \
-	(RR_NET_ACL_CHANGE_FIXED +  \
+#define RR_NET_ACL_CHANGE_MAX                                                                      \
+	(RR_NET_ACL_CHANGE_FIXED +                                                                     \
 	 RR_NET_ACL_BATCH_MAX * (RR_NET_ACL_ROW_FIXED + 2u * RR_NET_ACL_PATTERN_MAX))
 
 /* The longest reply body: an ACL rule with the longest patterns. */
@@ -68,6 +68,26 @@ typedef struct rr_net_topic_create {
 	uint8_t encryption;    /* RR_NET_ENC_* */
 	char name[RR_NET_TOPIC_NAME_BYTES + 1];
 } rr_net_topic_create_t;
+
+typedef struct rr_net_topic_list {
+	uint32_t request_id;
+	uint32_t index;
+	char pattern[RR_NET_ACL_PATTERN_MAX + 1]; /* empty lists every topic the principal may see */
+} rr_net_topic_list_t;
+
+typedef struct rr_net_topic_info {
+	uint32_t request_id;
+	uint32_t total;
+	uint32_t index;
+	uint32_t topic_id; /* 0 when index is past the end */
+	uint32_t partition_count;
+	uint32_t max_message_bytes;
+	uint64_t segment_bytes;
+	uint64_t retention_ms;
+	uint64_t messages;
+	uint8_t encrypted;
+	char name[RR_NET_TOPIC_NAME_BYTES + 1];
+} rr_net_topic_info_t;
 
 typedef struct rr_net_topic_create_ok {
 	uint32_t request_id;
@@ -183,6 +203,18 @@ rr_status_t rr_net_acl_list_decode(const uint8_t *body, size_t len, rr_net_acl_l
  */
 rr_status_t rr_net_acl_rule_encode(const rr_net_acl_rule_t *m, uint8_t *out, size_t *len);
 rr_status_t rr_net_acl_rule_decode(const uint8_t *body, size_t len, rr_net_acl_rule_t *out);
+
+/* out has RR_NET_TOPIC_LIST_FIXED + RR_NET_ACL_PATTERN_MAX bytes. RR_ERR_INVALID for a bad pattern.
+ */
+rr_status_t rr_net_topic_list_encode(const rr_net_topic_list_t *m, uint8_t *out, size_t *len);
+
+/* RR_ERR_CORRUPT for a wrong length, a reserved field that is not zero or a bad pattern. */
+rr_status_t rr_net_topic_list_decode(const uint8_t *body, size_t len, rr_net_topic_list_t *out);
+
+/* out has RR_NET_TOPIC_INFO_FIXED + RR_NET_TOPIC_NAME_BYTES bytes. RR_ERR_INVALID for a long name.
+ */
+rr_status_t rr_net_topic_info_encode(const rr_net_topic_info_t *m, uint8_t *out, size_t *len);
+rr_status_t rr_net_topic_info_decode(const uint8_t *body, size_t len, rr_net_topic_info_t *out);
 
 void rr_net_begin_encode(uint32_t request_id, uint8_t *out);
 rr_status_t rr_net_begin_decode(const uint8_t *body, size_t len, uint32_t *request_id);

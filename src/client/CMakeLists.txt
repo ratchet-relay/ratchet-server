@@ -8,6 +8,7 @@ add_library(rr_client SHARED
 	client_topic.c
 	../net/client_consume_frame.c
 	../net/client_frame.c
+	../net/client_list_frame.c
 	../net/client_txn_frame.c
 	../net/frame.c)
 

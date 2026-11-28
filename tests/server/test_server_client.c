@@ -115,6 +115,12 @@ static void clean_nodes(void)
 		rm_tree(path);
 		snprintf(path, sizeof(path), ROOT "/n%d/topics/vetoed", i);
 		rm_tree(path);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/orders.a", i);
+		rm_tree(path);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/orders.b", i);
+		rm_tree(path);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/audit", i);
+		rm_tree(path);
 		snprintf(path, sizeof(path), ROOT "/n%d/topics", i);
 		rm_tree(path);
 		snprintf(path, sizeof(path), ROOT "/n%d/txlog/1", i);
@@ -426,8 +432,8 @@ static int acl_send_batch(rrt_client_t *c, const rr_net_acl_change_t *m, reply_t
 }
 
 /* A batch of one row. A row the codec refuses is sent as a body that the server decodes badly. */
-static int acl_change(rrt_client_t *c, uint8_t op, uint32_t rid, uint64_t version,
-                      uint8_t actions, const char *principal, const char *topic, reply_t *r)
+static int acl_change(rrt_client_t *c, uint8_t op, uint32_t rid, uint64_t version, uint8_t actions,
+                      const char *principal, const char *topic, reply_t *r)
 {
 	static rr_net_acl_change_t m;
 	static uint8_t body[RR_NET_ACL_CHANGE_MAX];
@@ -642,8 +648,8 @@ static int test_acl_admin(void)
 	CHECK(is_error(&r, 7, RR_NET_ERR_BAD_REQUEST));
 	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 8, 1, 8, USER, "x", &r) == 0);
 	CHECK(is_error(&r, 8, RR_NET_ERR_BAD_REQUEST));
-	CHECK(acl_change(&admin, RR_NET_ACL_OP_REMOVE, 9, 1, RR_NET_ACL_PUBLISH, USER, "missing",
-	                 &r) == 0);
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_REMOVE, 9, 1, RR_NET_ACL_PUBLISH, USER, "missing", &r) ==
+	      0);
 	CHECK(is_error(&r, 9, RR_NET_ERR_NOT_FOUND));
 
 	CHECK(acl_list(&admin, 10, 0, &r) == 0);
@@ -656,8 +662,7 @@ static int test_acl_admin(void)
 	CHECK(is_error(&r, 12, RR_NET_ERR_DENIED));
 
 	/* Admin on a topic pattern allows a create for matching names only. */
-	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 13, 1, RR_NET_ACL_ADMIN, USER, "audit*", &r) ==
-	      0);
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 13, 1, RR_NET_ACL_ADMIN, USER, "audit*", &r) == 0);
 	CHECK(is_acl_ok(&r, 13, 2));
 	CHECK(create(&user, 14, "audit1", 1, RR_NET_ENC_OFF, &r) == 0);
 	CHECK(is_ok(&r, 14, &id));
@@ -956,6 +961,112 @@ static int hooks_are(const rr_dl_t *dl, int pb, int pa, int cb, int ca, int tb, 
 	}
 
 	return 1;
+}
+
+static int topic_list_for(rrt_client_t *c, uint32_t rid, uint32_t index, const char *pattern,
+                          reply_t *r)
+{
+	rr_net_topic_list_t m = {rid, index, ""};
+	uint8_t body[RR_NET_TOPIC_LIST_FIXED + RR_NET_ACL_PATTERN_MAX];
+	size_t len = 0;
+
+	snprintf(m.pattern, sizeof(m.pattern), "%s", pattern);
+	CHECK(rr_net_topic_list_encode(&m, body, &len) == RR_OK);
+	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_TOPIC_LIST, body, len) == 0);
+	return recv_reply(c, r);
+}
+
+/* id 0 and an empty name mean that the index is past the end. */
+static int is_topic(const reply_t *r, uint32_t rid, uint32_t total, uint32_t index, uint32_t id,
+                    const char *name, uint32_t parts, uint64_t messages)
+{
+	rr_net_topic_info_t m;
+
+	return r->type == RR_NET_FRAME_TOPIC_INFO &&
+	       rr_net_topic_info_decode(r->body, r->len, &m) == RR_OK && m.request_id == rid &&
+	       m.total == total && m.index == index && m.topic_id == id && strcmp(m.name, name) == 0 &&
+	       m.partition_count == parts && m.messages == messages;
+}
+
+static int test_topic_list(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint32_t id = 0;
+	uint8_t bad[RR_NET_TOPIC_LIST_FIXED + 3] = {0};
+
+	clean_nodes();
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+
+	CHECK(create(&admin, 1, "orders.a", 2, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_ok(&r, 1, &id) && id == 1);
+	CHECK(create(&admin, 2, "orders.b", 1, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_ok(&r, 2, &id) && id == 2);
+	CHECK(create(&admin, 3, "audit", 1, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_ok(&r, 3, &id) && id == 3);
+
+	/* A principal with no rule sees nothing: not even that topics exist. */
+	CHECK(topic_list_for(&user, 10, 0, "", &r) == 0);
+	CHECK(is_topic(&r, 10, 0, 0, 0, "", 0, 0));
+	CHECK(topic_list_for(&user, 11, 0, "orders.a", &r) == 0);
+	CHECK(is_topic(&r, 11, 0, 0, 0, "", 0, 0));
+
+	/* Any one of the three actions shows a topic. */
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 12, 0, RR_NET_ACL_CONSUME, USER, "orders.*", &r) ==
+	      0);
+	CHECK(is_acl_ok(&r, 12, 1));
+	CHECK(topic_list_for(&user, 13, 0, "", &r) == 0);
+	CHECK(is_topic(&r, 13, 2, 0, 1, "orders.a", 2, 0));
+	CHECK(topic_list_for(&user, 14, 1, "", &r) == 0);
+	CHECK(is_topic(&r, 14, 2, 1, 2, "orders.b", 1, 0));
+	CHECK(topic_list_for(&user, 15, 2, "", &r) == 0);
+	CHECK(is_topic(&r, 15, 2, 2, 0, "", 0, 0));
+
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 16, 1, RR_NET_ACL_PUBLISH, USER, "audit", &r) == 0);
+	CHECK(is_acl_ok(&r, 16, 2));
+	CHECK(topic_list_for(&user, 17, 2, "*", &r) == 0);
+	CHECK(is_topic(&r, 17, 3, 2, 3, "audit", 1, 0));
+
+	/* A pattern filters inside what the principal may see: an exact name, a prefix, or all. */
+	CHECK(topic_list_for(&user, 18, 0, "orders.b", &r) == 0);
+	CHECK(is_topic(&r, 18, 1, 0, 2, "orders.b", 1, 0));
+	CHECK(topic_list_for(&user, 19, 1, "orders.*", &r) == 0);
+	CHECK(is_topic(&r, 19, 2, 1, 2, "orders.b", 1, 0));
+	CHECK(topic_list_for(&user, 20, 0, "audit*", &r) == 0);
+	CHECK(is_topic(&r, 20, 1, 0, 3, "audit", 1, 0));
+	CHECK(topic_list_for(&user, 21, 0, "nothing", &r) == 0);
+	CHECK(is_topic(&r, 21, 0, 0, 0, "", 0, 0));
+
+	/* The count is a snapshot of what the topic holds. */
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 22, 2, RR_NET_ACL_PUBLISH, USER, "orders.a", &r) ==
+	      0);
+	CHECK(is_acl_ok(&r, 22, 3));
+	CHECK(publish(&user, 23, RR_NET_PUBLISH_ALONE, "orders.a", 1, 8, &r) == 0);
+	CHECK(is_publish_ok(&r, 23, 1, RR_NET_MSG_OK, 0));
+	CHECK(publish(&user, 24, RR_NET_PUBLISH_ALONE, "orders.a", 2, 8, &r) == 0);
+	CHECK(is_publish_ok(&r, 24, 1, RR_NET_MSG_OK, 0));
+	CHECK(topic_list_for(&user, 25, 0, "orders.a", &r) == 0);
+	CHECK(is_topic(&r, 25, 1, 0, 1, "orders.a", 2, 2));
+
+	/* The bootstrap admin sees every topic while no rule gives full admin. */
+	CHECK(topic_list_for(&admin, 26, 0, "", &r) == 0);
+	CHECK(is_topic(&r, 26, 3, 0, 1, "orders.a", 2, 2));
+
+	/* A bad pattern is refused. */
+	rr_put_le32(bad, 27);
+	rr_put_le16(bad + 8, 3);
+	memcpy(bad + RR_NET_TOPIC_LIST_FIXED, "a*b", 3);
+	CHECK(rrt_client_send_frame(&user, RR_NET_FRAME_TOPIC_LIST, bad, sizeof(bad)) == 0);
+	CHECK(recv_reply(&user, &r) == 0);
+	CHECK(is_error(&r, 27, RR_NET_ERR_BAD_REQUEST));
+
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	return 0;
 }
 
 static int test_ext_hooks(void)
@@ -1630,8 +1741,8 @@ static int test_consume(void)
 	CHECK(connect_as(&user, ports[0], "user") == 0);
 	CHECK(create(&admin, 1, "events", 2, RR_NET_ENC_OFF, &r) == 0);
 	CHECK(is_ok(&r, 1, &id));
-	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME,
-	                 USER, "events*", &r) == 0);
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
+	                 "events*", &r) == 0);
 	CHECK(is_acl_ok(&r, 2, 1));
 
 	/* Three single-message transactions (sequences 1 to 3), then one of two messages (4 and 5). */
@@ -1771,8 +1882,8 @@ static int test_read_error(void)
 	CHECK(connect_as(&user, ports[0], "user") == 0);
 	CHECK(create(&admin, 1, "events", 1, RR_NET_ENC_OFF, &r) == 0);
 	CHECK(is_ok(&r, 1, &id));
-	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME,
-	                 USER, "events*", &r) == 0);
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
+	                 "events*", &r) == 0);
 	CHECK(is_acl_ok(&r, 2, 1));
 
 	for (uint8_t i = 1; i <= 3; i++) {
@@ -1976,8 +2087,8 @@ static int test_consume_across_rolls(void)
 	CHECK(connect_as(&user, ports[0], "user") == 0);
 	CHECK(create(&admin, 1, "events", 2, RR_NET_ENC_OFF, &r) == 0);
 	CHECK(is_ok(&r, 1, &id));
-	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME,
-	                 USER, "events*", &r) == 0);
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
+	                 "events*", &r) == 0);
 	CHECK(is_acl_ok(&r, 2, 1));
 
 	for (uint32_t i = 1; i <= ROLL_MESSAGES; i++) {
@@ -2094,8 +2205,8 @@ static int test_retention(void)
 	CHECK(connect_as(&user, ports[0], "user") == 0);
 	CHECK(create(&admin, 1, "events", 2, RR_NET_ENC_OFF, &r) == 0);
 	CHECK(is_ok(&r, 1, &id));
-	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME,
-	                 USER, "events*", &r) == 0);
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
+	                 "events*", &r) == 0);
 	CHECK(is_acl_ok(&r, 2, 1));
 
 	for (uint32_t i = 1; i <= RET_MESSAGES; i++) {
@@ -2270,8 +2381,8 @@ static int test_window_and_batch(void)
 	CHECK(connect_as(&user, ports[0], "user") == 0);
 	CHECK(create(&admin, 1, "events", 2, RR_NET_ENC_OFF, &r) == 0);
 	CHECK(is_ok(&r, 1, &id));
-	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME,
-	                 USER, "events*", &r) == 0);
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
+	                 "events*", &r) == 0);
 	CHECK(is_acl_ok(&r, 2, 1));
 
 	for (uint8_t i = 1; i <= 5; i++) {
@@ -2358,8 +2469,8 @@ static int test_seek(void)
 	CHECK(connect_as(&user, ports[0], "user") == 0);
 	CHECK(create(&admin, 1, "events", 2, RR_NET_ENC_OFF, &r) == 0);
 	CHECK(is_ok(&r, 1, &id));
-	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME,
-	                 USER, "events*", &r) == 0);
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
+	                 "events*", &r) == 0);
 	CHECK(is_acl_ok(&r, 2, 1));
 
 	for (uint8_t i = 1; i <= 5; i++) {
@@ -2470,8 +2581,8 @@ static int test_seek_follower(void)
 
 	CHECK(connect_as(&admin, leader_port, "admin") == 0);
 	CHECK(connect_as(&user, leader_port, "user") == 0);
-	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME,
-	                 USER, "events*", &r) == 0);
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
+	                 "events*", &r) == 0);
 	CHECK(is_acl_ok(&r, 2, 1));
 
 	for (uint8_t i = 1; i <= 3; i++) {
@@ -2610,8 +2721,8 @@ static int test_flush_on_disconnect(void)
 
 	CHECK(connect_as(&admin, leader_port, "admin") == 0);
 	CHECK(connect_as(&user, leader_port, "user") == 0);
-	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME,
-	                 USER, "events*", &r) == 0);
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
+	                 "events*", &r) == 0);
 	CHECK(is_acl_ok(&r, 2, 1));
 
 	for (uint8_t i = 1; i <= 3; i++) {
@@ -2721,8 +2832,8 @@ static int test_seek_leader_change(void)
 
 	CHECK(connect_as(&admin, leader_port, "admin") == 0);
 	CHECK(connect_as(&user, leader_port, "user") == 0);
-	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME,
-	                 USER, "events*", &r) == 0);
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
+	                 "events*", &r) == 0);
 	CHECK(is_acl_ok(&r, 2, 1));
 
 	for (uint8_t i = 1; i <= 3; i++) {
@@ -2871,8 +2982,8 @@ static int test_consumer_moves(void)
 
 	CHECK(connect_as(&admin, leader_port, "admin") == 0);
 	CHECK(connect_as(&user, leader_port, "user") == 0);
-	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME,
-	                 USER, "events*", &r) == 0);
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
+	                 "events*", &r) == 0);
 	CHECK(is_acl_ok(&r, 2, 1));
 
 	for (uint8_t i = 1; i <= 6; i++) {
@@ -2994,8 +3105,8 @@ static int test_owner_node_stop(void)
 
 	CHECK(connect_as(&admin, leader_port, "admin") == 0);
 	CHECK(connect_as(&user, leader_port, "user") == 0);
-	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME,
-	                 USER, "events*", &r) == 0);
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
+	                 "events*", &r) == 0);
 	CHECK(is_acl_ok(&r, 2, 1));
 
 	for (uint8_t i = 1; i <= 6; i++) {
@@ -3125,8 +3236,8 @@ static int test_one_consumer(void)
 
 	CHECK(connect_as(&admin, leader_port, "admin") == 0);
 	CHECK(connect_as(&user, leader_port, "user") == 0);
-	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME,
-	                 USER, "events*", &r) == 0);
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
+	                 "events*", &r) == 0);
 	CHECK(is_acl_ok(&r, 2, 1));
 
 	for (uint8_t i = 1; i <= 6; i++) {
@@ -3203,6 +3314,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_acl_batch();
+	}
+
+	if (rc == 0) {
+		rc = test_topic_list();
 	}
 
 	if (rc == 0) {

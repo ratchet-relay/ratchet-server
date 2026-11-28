@@ -96,6 +96,16 @@
  *   SEEK_OK:         request id (4), generation (4), cursor (8)
  *   PING:            token (8). Either side sends it at any time, also between the frames of a
  *                    subscription. The receiver answers PONG at once with the same token.
+ *   TOPIC_LIST:      request id (4), topic index (4), pattern length (2), reserved (2), pattern.
+ *                    A pattern length of 0 lists every topic the principal may see, else the topics
+ *                    whose name matches the pattern (an exact name, or a prefix that ends in '*').
+ *                    A topic is seen with any one of publish, consume or admin on it. The index
+ *                    counts inside the filtered list, in topic id order.
+ *   TOPIC_INFO:      request id (4), filtered topic count (4), topic index (4), topic id (4),
+ *                    partitions (4), max message bytes (4), segment bytes (8), retention ms (8, 0
+ *                    keeps for ever), messages (8), encrypted (1), reserved (1), name length (2),
+ *                    name. Messages is a snapshot of the messages held now. A topic index past the
+ *                    end has topic id 0 and no name.
  *   PONG:            token (8). A node that sends no PING counts any frame as a sign of life. With
  *                    [server] client_keepalive_ms above 0 the node sends a PING to a connection
  *                    that was silent for that long, and closes it after three times that long.
@@ -128,6 +138,8 @@
 #define RR_NET_ACL_OK_BYTES 20u
 #define RR_NET_ACL_LIST_FIXED 12u
 #define RR_NET_ACL_RULE_FIXED 28u
+#define RR_NET_TOPIC_LIST_FIXED 12u
+#define RR_NET_TOPIC_INFO_FIXED 52u
 
 /* Most messages in one PUBLISH frame, so that its reply fits in a reply body. */
 #define RR_NET_PUBLISH_COUNT_MAX 512u
@@ -242,7 +254,9 @@ typedef enum rr_net_frame_type {
 	RR_NET_FRAME_SEEK = 42,            /* move the cursor */
 	RR_NET_FRAME_SEEK_OK = 43,         /* the cursor moved */
 	RR_NET_FRAME_PING = 44,            /* either side: are you there? The token comes back */
-	RR_NET_FRAME_PONG = 45             /* the answer to a PING */
+	RR_NET_FRAME_PONG = 45,            /* the answer to a PING */
+	RR_NET_FRAME_TOPIC_LIST = 46,      /* request: read one topic the principal may see */
+	RR_NET_FRAME_TOPIC_INFO = 47       /* the reply to TOPIC_LIST */
 } rr_net_frame_type_t;
 
 /* Codes of an ERROR frame. Codes marked retry may succeed when the client tries again. */

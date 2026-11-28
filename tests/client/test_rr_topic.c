@@ -38,6 +38,39 @@ static int run(const char *who, uint16_t port, const char *args)
 	return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
 }
 
+#define OUT_FILE ROOT "/out.txt"
+
+/* Like run, with the output of the tool in out. */
+static int run_out(const char *who, uint16_t port, const char *args, char *out, size_t cap)
+{
+	char cert[160];
+	char key[160];
+	char ca[160];
+	char cmd[1024];
+	int st;
+
+	tc_cert_path(who, cert, sizeof(cert));
+	tc_key_path(who, key, sizeof(key));
+	tc_ca_path(ca, sizeof(ca));
+	snprintf(cmd, sizeof(cmd),
+	         "%s %s --host 127.0.0.1 --port %u --cert %s --key %s --ca %s "
+	         "--timeout 20 >" OUT_FILE " 2>/dev/null",
+	         RR_TOPIC_PATH, args, (unsigned) port, cert, key, ca);
+	st = system(cmd);
+	out[0] = '\0';
+
+	FILE *f = fopen(OUT_FILE, "r");
+
+	if (f != NULL) {
+		size_t n = fread(out, 1, cap - 1, f);
+
+		out[n] = '\0';
+		fclose(f);
+	}
+
+	return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
 /* No connection: only the arguments are checked. */
 static int run_plain(const char *args)
 {
@@ -143,6 +176,71 @@ static int test_create(void)
 	return 0;
 }
 
+static int test_list(void)
+{
+	char out[4096];
+	int leader = tc_leader();
+	uint16_t port = tc_ports[leader];
+
+	/* The bootstrap admin sees every topic, sorted by name. */
+	CHECK(run_out("admin", port, "list-topics", out, sizeof(out)) == 0);
+	CHECK(strstr(out, "NAME") != NULL && strstr(out, "MESSAGES") != NULL);
+	CHECK(strstr(out, "a1") != NULL && strstr(out, "orders") != NULL &&
+	      strstr(out, "payments") != NULL);
+	CHECK(strstr(out, "a1") < strstr(out, "orders") &&
+	      strstr(out, "orders") < strstr(out, "payments"));
+	CHECK(strstr(out, "forever") != NULL && strstr(out, "7d") != NULL);
+
+	/* A pattern, and any node answers. */
+	CHECK(run_out("admin", port, "list-topics 'o*'", out, sizeof(out)) == 0);
+	CHECK(strstr(out, "orders") != NULL && strstr(out, "a1") == NULL &&
+	      strstr(out, "payments") == NULL);
+
+	/* A follower applies the entries a little later than the leader. */
+	for (int i = 0; i < 100; i++) {
+		CHECK(run_out("admin", tc_ports[(leader + 1) % TC_NODES],
+		              "list-topics --server-id '" TC_NODE_PREFIX "*' '*'", out, sizeof(out)) == 0);
+
+		if (strstr(out, "payments") != NULL) {
+			break;
+		}
+
+		rr_clock_sleep_ms(50);
+	}
+
+	CHECK(strstr(out, "payments") != NULL);
+
+	/* A principal with no rule sees no topic. */
+	CHECK(run_out("user", port, "list-topics", out, sizeof(out)) == 0);
+	CHECK(strstr(out, "orders") == NULL && strstr(out, "NAME") == NULL);
+
+	/* One topic with all its settings. */
+	CHECK(run_out("admin", port, "list-topic orders", out, sizeof(out)) == 0);
+	CHECK(strstr(out, "name:              orders") != NULL);
+	CHECK(strstr(out, "partitions:        2") != NULL);
+	CHECK(strstr(out, "max message bytes: 2MB") != NULL);
+	CHECK(strstr(out, "segment bytes:     64MB") != NULL);
+	CHECK(strstr(out, "retention:         7d") != NULL);
+	CHECK(strstr(out, "encrypted:         no") != NULL);
+	CHECK(strstr(out, "messages:          0") != NULL);
+	CHECK(run("admin", port, "list-topic nosuch") == 1);
+	CHECK(run("user", port, "list-topic orders") == 1);
+	CHECK(run("admin", port, "list-topic 'o*'") == 2);
+	return 0;
+}
+
+static int test_list_usage(void)
+{
+	CHECK(run_plain("list-topics --help") == 0);
+	CHECK(run_plain("list-topic --help") == 0);
+	CHECK(run_plain("list-topics a b") == 2);
+	CHECK(run_plain("list-topic") == 2);
+	CHECK(run_plain("list-topic a b") == 2);
+	CHECK(run_plain("list-topics --bogus") == 2);
+	CHECK(run_plain("list-topics --port 0") == 2);
+	return 0;
+}
+
 int main(void)
 {
 	int rc;
@@ -155,11 +253,19 @@ int main(void)
 	}
 
 	if (rc == 0) {
+		rc = test_list_usage();
+	}
+
+	if (rc == 0) {
 		rc = tc_start();
 	}
 
 	if (rc == 0) {
 		rc = test_create();
+	}
+
+	if (rc == 0) {
+		rc = test_list();
 	}
 
 	tc_stop();

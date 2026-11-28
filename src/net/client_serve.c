@@ -135,6 +135,7 @@ static bool is_request(uint8_t type)
 		case RR_NET_FRAME_TOPIC_CREATE:
 		case RR_NET_FRAME_ACL_CHANGE:
 		case RR_NET_FRAME_ACL_LIST:
+		case RR_NET_FRAME_TOPIC_LIST:
 		case RR_NET_FRAME_BEGIN:
 		case RR_NET_FRAME_PUBLISH:
 		case RR_NET_FRAME_COMMIT:
