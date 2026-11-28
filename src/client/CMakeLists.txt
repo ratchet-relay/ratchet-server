@@ -1,5 +1,6 @@
 # The frame codecs of the server are compiled in, so the library links nothing else of it.
 add_library(rr_client SHARED
+	client_acl.c
 	client_connect.c
 	client_error.c
 	client_link.c

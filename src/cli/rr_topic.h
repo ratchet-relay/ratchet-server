@@ -1,0 +1,7 @@
+#ifndef RR_CLI_TOPIC_H
+#define RR_CLI_TOPIC_H
+
+/* argv[0] is the name of the subcommand. Each returns a CLI_EXIT_* code. */
+int topic_create(int argc, char **argv);
+
+#endif
