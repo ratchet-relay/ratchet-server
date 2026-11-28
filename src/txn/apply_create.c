@@ -142,6 +142,11 @@ rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t)
 
 	a->topics = topics;
 	a->topic_count++;
+
+	if (t->topic_id > a->topic_id_hwm) {
+		a->topic_id_hwm = t->topic_id;
+	}
+
 	return RR_OK;
 }
 

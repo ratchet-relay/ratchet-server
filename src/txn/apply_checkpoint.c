@@ -162,6 +162,10 @@ rr_status_t rr_apply_checkpoint(rr_apply_t *a, rr_meta_t *m)
 	m->applied_index = synced;
 	m->last_commit_time = a->last_commit_ts_us;
 
+	if (a->topic_id_hwm > m->topic_id_hwm) {
+		m->topic_id_hwm = a->topic_id_hwm;
+	}
+
 	st = rr_meta_set_acl(m, rr_acl_table_version(a->acl), rr_acl_table_rules(a->acl),
 	                     rr_acl_table_count(a->acl));
 

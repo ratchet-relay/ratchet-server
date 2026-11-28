@@ -313,6 +313,46 @@ static int test_duplicates(void)
 	return 0;
 }
 
+/* An id at or below the mark is never used again, also when no topic holds it. */
+static int test_id_mark(void)
+{
+	rr_apply_t *a;
+
+	CHECK(new_apply(&a, 1) == 0);
+	rr_apply_set_topic_id_hwm(a, 5);
+	CHECK(rr_apply_topic_id_hwm(a) == 5 && rr_apply_next_topic_id(a) == 6);
+	rr_apply_set_topic_id_hwm(a, 2);
+	CHECK(rr_apply_topic_id_hwm(a) == 5);
+
+	rr_topic_def_t old = make_def(3, 1, "old");
+	rr_txlog_entry_t e = topic_entry(1, &old);
+
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_applied_index(a) == 1);
+
+	uint32_t id = 0;
+
+	CHECK(open_calls == 0 && rr_apply_find_topic_name(a, "old", &id) == RR_ERR_NOT_FOUND);
+
+	rr_topic_def_t next = make_def(6, 1, "next");
+
+	e = topic_entry(2, &next);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && open_calls == 1);
+	CHECK(rr_apply_next_topic_id(a) == 7);
+
+	rr_meta_t m;
+
+	rr_meta_init(&m, GROUP);
+	CHECK(rr_apply_checkpoint(a, &m) == RR_OK && m.topic_id_hwm == 6);
+	rr_meta_free(&m);
+
+	rr_apply_set_topic_id_hwm(a, UINT32_MAX);
+	CHECK(rr_apply_next_topic_id(a) == 0);
+
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
 static int test_checkpoint_keeps_config(void)
 {
 	rr_apply_t *a;
@@ -655,7 +695,7 @@ static int test_roll_failure(void)
 
 int main(void)
 {
-	if (test_create_and_commit() != 0 || test_duplicates() != 0 ||
+	if (test_create_and_commit() != 0 || test_duplicates() != 0 || test_id_mark() != 0 ||
 	    test_checkpoint_keeps_config() != 0 || test_apply_again_after_crash() != 0 ||
 	    test_failures() != 0 || test_roll() != 0 || test_roll_failure() != 0 ||
 	    test_detach() != 0) {

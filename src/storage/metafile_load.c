@@ -432,6 +432,7 @@ static rr_status_t decode(const uint8_t *buf, size_t size, uint32_t group_id, rr
 	out->last_commit_time = rr_get_le64(buf + 36);
 
 	uint32_t topics = rr_get_le32(buf + 44);
+	uint32_t hwm = rr_get_le32(buf + 48);
 	size_t pos = RR_META_FIXED_BYTES;
 	uint64_t *offsets = NULL;
 	rr_status_t st = RR_OK;
@@ -484,7 +485,13 @@ static rr_status_t decode(const uint8_t *buf, size_t size, uint32_t group_id, rr
 		}
 	}
 
+	/* set_topic raised the mark to the largest id: the saved mark may not be lower. */
+	if (st == RR_OK && out->topic_id_hwm > hwm) {
+		st = RR_ERR_CORRUPT;
+	}
+
 	if (st == RR_OK) {
+		out->topic_id_hwm = hwm;
 		st = decode_members(buf, body, pos, out, &pos);
 	}
 

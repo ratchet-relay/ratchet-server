@@ -152,8 +152,6 @@ Rules at startup:
 
 - The KEK file must be a regular file of exactly 32 bytes with mode 0600 or tighter. If not, `rrd`
   logs the reason and exits with status 1.
-- Extensions listed in `[extensions] load` are checked by SHA-256 pin, owner and mode before the
-  server starts.
 - A config error prints `rrd: config error: ...` and exits with status 1. A bad command line exits
   with status 2.
 
