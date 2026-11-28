@@ -14,6 +14,17 @@ rr_status_t rr_clock_realtime_us(uint64_t *out)
 	return RR_OK;
 }
 
+void rr_clock_sleep_ms(uint32_t ms)
+{
+	struct timespec ts;
+
+	ts.tv_sec = (time_t) (ms / 1000u);
+	ts.tv_nsec = (long) (ms % 1000u) * 1000000L;
+
+	while (nanosleep(&ts, &ts) != 0) {
+	}
+}
+
 rr_status_t rr_clock_monotonic_us(uint64_t *out)
 {
 	struct timespec ts;

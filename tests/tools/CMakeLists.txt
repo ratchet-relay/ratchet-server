@@ -13,3 +13,12 @@ add_test(NAME ratchetize
 		-DCONF_EXAMPLE=${PROJECT_BINARY_DIR}/conf/rr.conf.example
 		-P ${CMAKE_CURRENT_SOURCE_DIR}/test_ratchetize.cmake)
 add_dependencies(test_ratchetize_load rrd)
+
+find_program(RR_TEST_BASH bash)
+find_program(RR_TEST_OPENSSL openssl)
+
+if(RR_TEST_BASH AND RR_TEST_OPENSSL)
+	add_test(NAME rr_certgen
+		COMMAND ${RR_TEST_BASH} ${PROJECT_SOURCE_DIR}/tools/test_rr_certgen.sh
+			${PROJECT_BINARY_DIR}/tools/rr_certgen ${CMAKE_CURRENT_BINARY_DIR}/testdata/certgen)
+endif()

@@ -1,0 +1,283 @@
+#!/usr/bin/env bash
+# Sign a client certificate with the client CA of this install. Local only: it calls no node.
+set -eu
+umask 077
+
+PROG=rr_certgen
+SYSCONF_DIR='@RR_SYSCONF_DIR@'
+VERSION='@RR_VERSION@'
+
+ID=
+NAME=
+CSR=
+GENERATE=0
+OUT_DIR=.
+DAYS=30
+CONFIG=
+PREFIX=
+CA_CERT="$SYSCONF_DIR/tls/clients-ca.pem"
+CA_KEY="$SYSCONF_DIR/tls/ca/clients-ca.key"
+SERVER_CA="$SYSCONF_DIR/tls/nodes-ca.pem"
+FORCE=0
+TMP=
+
+usage() {
+	cat <<EOF
+Usage: $PROG --spiffe-id ID [options]
+
+Make a client certificate for a service, signed by the client CA of this install.
+The certificate holds only the identity: the SPIFFE ID is its URI name. Access is set with ACL rules.
+
+With no --csr and no --generate-key the tool prints the command that the service runs to make its
+own key and CSR, and does nothing else. The key then never leaves the service. Pass the CSR back
+with --csr to get the certificate.
+
+Options:
+  --spiffe-id ID        identity of the service, spiffe://trust-domain/path (required)
+  --csr FILE            sign this certificate request
+  --generate-key        make the key here too (the key is then on this host: copy it safely)
+  --name NAME           base name of the files (default: the last part of the ID)
+  --out-dir DIR         where the files go (default: the current folder)
+  --days N              validity in days, 1 to 3650 (default 30)
+  --ca-cert FILE        client CA certificate (default $SYSCONF_DIR/tls/clients-ca.pem)
+  --ca-key FILE         client CA key (default $SYSCONF_DIR/tls/ca/clients-ca.key)
+  --server-ca FILE      CA of the server certificates, copied for the service
+                        (default $SYSCONF_DIR/tls/nodes-ca.pem)
+  --config FILE         rr.conf to read peer_id_prefix and peer_tls_ca from
+                        (default: rr.conf, then rr.conf.example, in $SYSCONF_DIR)
+  --peer-id-prefix P    use this prefix and do not read the config
+  --force               replace files that exist
+  -h, --help            show this text
+  --version             show the version
+EOF
+}
+
+die() {
+	echo "$PROG: $*" >&2
+	exit 1
+}
+
+cleanup() {
+	if [ -n "$TMP" ]; then
+		rm -rf "$TMP"
+	fi
+}
+
+trap cleanup EXIT
+
+need_value() {
+	if [ "$2" -lt 2 ]; then
+		die "option $1 needs a value"
+	fi
+}
+
+while [ $# -gt 0 ]; do
+	opt=$1
+	val=
+	case $opt in
+	--*=*)
+		val=${opt#*=}
+		opt=${opt%%=*}
+		set -- "$opt" "$val" "${@:2}"
+		;;
+	esac
+	case $opt in
+	-h | --help)
+		usage
+		exit 0
+		;;
+	--version)
+		echo "$PROG $VERSION"
+		exit 0
+		;;
+	--generate-key)
+		GENERATE=1
+		shift
+		continue
+		;;
+	--force)
+		FORCE=1
+		shift
+		continue
+		;;
+	--spiffe-id | --csr | --name | --out-dir | --days | --ca-cert | --ca-key | --server-ca | \
+		--config | --peer-id-prefix)
+		need_value "$opt" $#
+		;;
+	*)
+		usage >&2
+		die "unknown option: $opt"
+		;;
+	esac
+	case $opt in
+	--spiffe-id) ID=$2 ;;
+	--csr) CSR=$2 ;;
+	--name) NAME=$2 ;;
+	--out-dir) OUT_DIR=$2 ;;
+	--days) DAYS=$2 ;;
+	--ca-cert) CA_CERT=$2 ;;
+	--ca-key) CA_KEY=$2 ;;
+	--server-ca) SERVER_CA=$2 ;;
+	--config) CONFIG=$2 ;;
+	--peer-id-prefix) PREFIX=$2 ;;
+	esac
+	shift 2
+done
+
+[ -n "$ID" ] || { usage >&2; die "--spiffe-id is required"; }
+
+# A SPIFFE ID: spiffe://trust-domain/path, with the characters that the SPIFFE standard allows.
+if ! printf '%s' "$ID" | grep -Eq '^spiffe://[a-z0-9._-]+(/[A-Za-z0-9._~-]+)+$'; then
+	die "not a SPIFFE ID with a path: $ID"
+fi
+
+case $ID in
+*/. | */.. | */./* | */../*) die "a path part of the ID may not be . or .." ;;
+esac
+
+case $DAYS in
+'' | *[!0-9]*) die "--days must be a number" ;;
+esac
+
+if [ "$DAYS" -lt 1 ] || [ "$DAYS" -gt 3650 ]; then
+	die "--days must be between 1 and 3650"
+fi
+
+if [ -n "$CSR" ] && [ "$GENERATE" -eq 1 ]; then
+	die "use --csr or --generate-key, not both"
+fi
+
+if [ -z "$NAME" ]; then
+	NAME=${ID##*/}
+fi
+
+if ! printf '%s' "$NAME" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]*$'; then
+	die "the file name is not usable: $NAME (set --name)"
+fi
+
+# Read the value of an active key in the rr.conf style file. Empty when the key is absent or empty.
+conf_value() {
+	awk -v key="$2" '
+		/^[ \t]*[#;]/ { next }
+		{
+			k = $0
+			sub(/=.*/, "", k)
+			gsub(/[ \t]/, "", k)
+			if (k == key) {
+				v = $0
+				sub(/^[^=]*=/, "", v)
+				gsub(/^[ \t]+|[ \t]+$/, "", v)
+				print v
+				exit
+			}
+		}' "$1"
+}
+
+if [ -z "$CONFIG" ]; then
+	for f in "$SYSCONF_DIR/rr.conf" "$SYSCONF_DIR/rr.conf.example"; do
+		if [ -f "$f" ]; then
+			CONFIG=$f
+			break
+		fi
+	done
+fi
+
+PEER_TLS_CA=x
+if [ -z "$PREFIX" ]; then
+	[ -n "$CONFIG" ] && [ -f "$CONFIG" ] || die "no rr.conf found: pass --config or --peer-id-prefix"
+	PREFIX=$(conf_value "$CONFIG" peer_id_prefix)
+	PEER_TLS_CA=$(conf_value "$CONFIG" peer_tls_ca)
+	[ -n "$PREFIX" ] || die "peer_id_prefix is not set in $CONFIG: pass --peer-id-prefix"
+fi
+
+case $ID in
+"$PREFIX"*) die "the ID is under peer_id_prefix ($PREFIX): that name space is for nodes" ;;
+esac
+
+if [ -z "$PEER_TLS_CA" ]; then
+	echo "$PROG: warning: peer_tls_ca is empty, so node and client certificates share one CA" >&2
+fi
+
+if [ -z "$CSR" ] && [ "$GENERATE" -eq 0 ]; then
+	cat <<EOF
+The service makes its own key and request with this command (the key stays on the service):
+
+  umask 077 && openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \\
+    -keyout $NAME.key -out $NAME.csr -subj "/CN=$NAME"
+
+Then run: $PROG --spiffe-id $ID --csr $NAME.csr
+EOF
+	exit 0
+fi
+
+command -v openssl > /dev/null 2>&1 || die "the openssl program is needed"
+[ -f "$CA_CERT" ] || die "client CA certificate not found: $CA_CERT"
+[ -f "$CA_KEY" ] || die "client CA key not found: $CA_KEY"
+
+mode=$(stat -c %a "$CA_KEY" 2> /dev/null || stat -f %Lp "$CA_KEY")
+if [ $((8#$mode & 8#077)) -ne 0 ]; then
+	die "the CA key $CA_KEY must not be readable by group or others (mode $mode)"
+fi
+
+mkdir -p "$OUT_DIR"
+CERT_OUT="$OUT_DIR/$NAME.crt"
+KEY_OUT="$OUT_DIR/$NAME.key"
+CA_OUT="$OUT_DIR/server-ca.crt"
+
+for f in "$CERT_OUT" "$CA_OUT"; do
+	if [ -e "$f" ] && [ "$FORCE" -eq 0 ]; then
+		die "$f exists (use --force to replace it)"
+	fi
+done
+
+if [ "$GENERATE" -eq 1 ] && [ -e "$KEY_OUT" ] && [ "$FORCE" -eq 0 ]; then
+	die "$KEY_OUT exists (use --force to replace it)"
+fi
+
+TMP=$(mktemp -d)
+
+if [ "$GENERATE" -eq 1 ]; then
+	CSR=$TMP/request.csr
+	openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$KEY_OUT" \
+		-out "$CSR" -subj "/CN=$NAME" 2> /dev/null || die "could not make the key and request"
+	chmod 600 "$KEY_OUT"
+fi
+
+[ -f "$CSR" ] || die "request not found: $CSR"
+openssl req -in "$CSR" -noout -verify > /dev/null 2>&1 || die "the signature of the request is not valid"
+
+# The name comes from --spiffe-id, never from the request.
+cat > "$TMP/ext.cnf" <<EOF
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature
+extendedKeyUsage=clientAuth
+subjectAltName=URI:$ID
+EOF
+
+SERIAL=$(openssl rand -hex 15)
+openssl x509 -req -in "$CSR" -CA "$CA_CERT" -CAkey "$CA_KEY" -out "$CERT_OUT" -days "$DAYS" \
+	-extfile "$TMP/ext.cnf" -set_serial "0x$SERIAL" > /dev/null 2>&1 || die "signing failed"
+chmod 644 "$CERT_OUT"
+
+if [ -f "$SERVER_CA" ]; then
+	cp "$SERVER_CA" "$CA_OUT"
+	chmod 644 "$CA_OUT"
+else
+	echo "$PROG: warning: $SERVER_CA not found: give the service the CA of the server certificates" >&2
+	CA_OUT=
+fi
+
+echo "certificate: $CERT_OUT"
+echo "identity:    $ID"
+echo "expires:     $(openssl x509 -in "$CERT_OUT" -noout -enddate | sed 's/^notAfter=//')"
+
+if [ -n "$CA_OUT" ]; then
+	echo "server CA:   $CA_OUT"
+fi
+
+if [ "$GENERATE" -eq 1 ]; then
+	echo "key:         $KEY_OUT"
+	echo "$PROG: warning: the key of the service is now on this host: move it to the service and delete it here" >&2
+fi
+
+echo "Grant the identity access with an ACL rule: the certificate gives none."

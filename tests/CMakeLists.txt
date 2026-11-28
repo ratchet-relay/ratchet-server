@@ -9,6 +9,7 @@ add_subdirectory(txn)
 add_subdirectory(net)
 add_subdirectory(abi)
 add_subdirectory(server)
+add_subdirectory(client)
 add_subdirectory(tools)
 
 foreach(check no_raw_alloc layering private_headers raft_include)

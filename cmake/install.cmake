@@ -8,6 +8,10 @@ set(RR_INSTALL_STATEDIR var CACHE STRING "Runtime state (logs, PIDs), relative t
 
 install(TARGETS rrd RUNTIME DESTINATION ${RR_INSTALL_BINDIR})
 
+install(TARGETS rr_client LIBRARY DESTINATION ${RR_INSTALL_LIBDIR})
+install(FILES ${PROJECT_SOURCE_DIR}/include/client/rr_client.h
+	DESTINATION ${RR_INSTALL_INCLUDEDIR}/rr_client COMPONENT devel)
+
 install(TARGETS rr_core rr_platform rr_crypto rr_format rr_config rr_storage rr_consensus
 	rr_server raft_vendored
 	ARCHIVE DESTINATION ${RR_INSTALL_LIBDIR})
@@ -16,7 +20,7 @@ set(RR_INSTALL_EXTDIR lib/extensions CACHE STRING
 	"Folder of installed extensions, relative to the install prefix")
 
 install(DIRECTORY ${PROJECT_SOURCE_DIR}/include/ DESTINATION ${RR_INSTALL_INCLUDEDIR}
-	COMPONENT devel FILES_MATCHING PATTERN "*.h")
+	COMPONENT devel FILES_MATCHING PATTERN "*.h" PATTERN "client" EXCLUDE)
 
 install(DIRECTORY DESTINATION ${RR_INSTALL_EXTDIR})
 
