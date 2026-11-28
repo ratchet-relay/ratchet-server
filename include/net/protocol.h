@@ -51,7 +51,7 @@
  *   ERROR:           request id (4), code (2), reserved (2)
  *   REDIRECT:        request id (4), term (8), port (2), host length (1), host
  *   TOPIC_CREATE:    request id (4), partitions (4), segment bytes (8), max message bytes (8),
- *                    encryption (1), name length (1), reserved (2), name
+ *                    retention ms (8), encryption (1), name length (1), reserved (2), name
  *   TOPIC_CREATE_OK: request id (4), topic id (4), log index (8)
  *   ACL_ADD, ACL_REMOVE: request id (4), expected ACL version (8), actions (1), reserved (1),
  *                    principal length (2), topic length (2), reserved (2), principal, topic
@@ -114,7 +114,7 @@
 #define RR_NET_ERROR_BYTES 8u
 #define RR_NET_REDIRECT_FIXED 15u
 #define RR_NET_REDIRECT_HOST_MAX 64u
-#define RR_NET_TOPIC_CREATE_FIXED 28u
+#define RR_NET_TOPIC_CREATE_FIXED 36u
 #define RR_NET_TOPIC_CREATE_OK_BYTES 16u
 
 #define RR_NET_ACL_PATTERN_MAX 256u
@@ -236,23 +236,24 @@ typedef enum rr_net_frame_type {
 
 /* Codes of an ERROR frame. Codes marked retry may succeed when the client tries again. */
 typedef enum rr_net_error_code {
-	RR_NET_ERR_BAD_REQUEST = 1,          /* malformed or unsupported request */
-	RR_NET_ERR_DENIED = 2,               /* the principal may not do this */
-	RR_NET_ERR_TOPIC_EXISTS = 3,         /* the name or id is taken */
-	RR_NET_ERR_NO_LEADER = 4,            /* retry: no leader is known */
-	RR_NET_ERR_TOO_MANY_CONNECTIONS = 5, /* the node is at max_connections */
-	RR_NET_ERR_BUSY = 6,                 /* retry: the node cannot take the request now */
-	RR_NET_ERR_INTERNAL = 7,             /* the node failed: the outcome may be unknown */
-	RR_NET_ERR_ACL_VERSION = 8,          /* the ACL table changed: read it and try again */
-	RR_NET_ERR_NOT_FOUND = 9,            /* the rule does not exist */
-	RR_NET_ERR_LIMIT = 10,               /* a fixed capacity is full */
-	RR_NET_ERR_UNKNOWN_TOPIC = 11,       /* the topic does not exist */
-	RR_NET_ERR_MESSAGE_TOO_LARGE = 12,   /* key plus value is above the topic limit */
-	RR_NET_ERR_TXN_TOO_LARGE = 13,       /* the transaction passes a size or count limit */
-	RR_NET_ERR_TXN_ABORTED = 14,         /* the transaction is gone: timeout or leader change */
-	RR_NET_ERR_TXN_UNKNOWN = 15,         /* no open transaction, or an id the node does not know */
-	RR_NET_ERR_TXN_COMMITTED = 16,       /* ROLLBACK of a transaction that is already committed */
-	RR_NET_ERR_UNKNOWN_SUBSCRIPTION = 17 /* the subscription id is not open on this connection */
+	RR_NET_ERR_BAD_REQUEST = 1,           /* malformed or unsupported request */
+	RR_NET_ERR_DENIED = 2,                /* the principal may not do this */
+	RR_NET_ERR_TOPIC_EXISTS = 3,          /* the name or id is taken */
+	RR_NET_ERR_NO_LEADER = 4,             /* retry: no leader is known */
+	RR_NET_ERR_TOO_MANY_CONNECTIONS = 5,  /* the node is at max_connections */
+	RR_NET_ERR_BUSY = 6,                  /* retry: the node cannot take the request now */
+	RR_NET_ERR_INTERNAL = 7,              /* the node failed: the outcome may be unknown */
+	RR_NET_ERR_ACL_VERSION = 8,           /* the ACL table changed: read it and try again */
+	RR_NET_ERR_NOT_FOUND = 9,             /* the rule does not exist */
+	RR_NET_ERR_LIMIT = 10,                /* a fixed capacity is full */
+	RR_NET_ERR_UNKNOWN_TOPIC = 11,        /* the topic does not exist */
+	RR_NET_ERR_MESSAGE_TOO_LARGE = 12,    /* key plus value is above the topic limit */
+	RR_NET_ERR_TXN_TOO_LARGE = 13,        /* the transaction passes a size or count limit */
+	RR_NET_ERR_TXN_ABORTED = 14,          /* the transaction is gone: timeout or leader change */
+	RR_NET_ERR_TXN_UNKNOWN = 15,          /* no open transaction, or an id the node does not know */
+	RR_NET_ERR_TXN_COMMITTED = 16,        /* ROLLBACK of a transaction that is already committed */
+	RR_NET_ERR_UNKNOWN_SUBSCRIPTION = 17, /* the subscription id is not open on this connection */
+	RR_NET_ERR_CURSOR_BEHIND_RETENTION = 18 /* the next message was deleted by retention */
 } rr_net_error_code_t;
 
 #endif

@@ -138,7 +138,7 @@ static rr_segment_t *seg;
 static int new_apply(uint64_t applied, rr_apply_t **a)
 {
 	rr_segment_t *const segs[1] = {seg};
-	rr_apply_topic_t t = {TOPIC, 1, segs, 11, NULL, NULL};
+	rr_apply_topic_t t = {TOPIC, 1, segs, 11, NULL, NULL, 0};
 
 	CHECK(rr_apply_create(applied, a) == RR_OK);
 	CHECK(rr_apply_add_topic(*a, &t) == RR_OK);

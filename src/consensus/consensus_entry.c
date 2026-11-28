@@ -23,7 +23,7 @@ bool rr_cons_entry_view(const raft_entry_t *e, uint64_t index, rr_consensus_entr
 
 	if (kind != RR_TXLOG_PREPARE && kind != RR_TXLOG_COMMIT && kind != RR_TXLOG_ABORT &&
 	    kind != RR_TXLOG_TOPIC_CREATE && kind != RR_TXLOG_ACL && kind != RR_TXLOG_CURSOR &&
-	    kind != RR_TXLOG_LEASE) {
+	    kind != RR_TXLOG_LEASE && kind != RR_TXLOG_DETACH) {
 		return false;
 	}
 
@@ -36,7 +36,7 @@ int rr_cons_type_for_kind(uint8_t kind)
 {
 	if (kind != RR_TXLOG_PREPARE && kind != RR_TXLOG_COMMIT && kind != RR_TXLOG_ABORT &&
 	    kind != RR_TXLOG_TOPIC_CREATE && kind != RR_TXLOG_ACL && kind != RR_TXLOG_CURSOR &&
-	    kind != RR_TXLOG_LEASE) {
+	    kind != RR_TXLOG_LEASE && kind != RR_TXLOG_DETACH) {
 		return -1;
 	}
 

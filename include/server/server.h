@@ -86,12 +86,16 @@ size_t rr_server_members(const rr_server_t *srv, rr_consensus_member_t *out, siz
 #define RR_SERVER_TOPIC_ENC_ON 1
 #define RR_SERVER_TOPIC_ENC_OFF 2
 
+#define RR_SERVER_RETENTION_FOREVER UINT64_MAX
+
 typedef struct rr_server_topic_spec {
 	const char *name; /* rr_topic_name_valid */
 	/* Zero takes the value from [topic_defaults]. */
 	uint32_t partition_count;
 	uint64_t segment_bytes;
 	uint64_t max_message_bytes;
+	/* Zero takes [topic_defaults] retention. RR_SERVER_RETENTION_FOREVER keeps for ever. */
+	uint64_t retention_ms;
 	uint8_t encryption; /* RR_SERVER_TOPIC_ENC_* */
 } rr_server_topic_spec_t;
 

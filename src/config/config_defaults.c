@@ -44,6 +44,7 @@ void rr_config_defaults(rr_config_t *cfg)
 	g->flusher_queue_entries = 4096;
 	g->txlog_file_bytes = 256ull << 20;
 	g->checkpoint_interval_ms = 30ull * 1000;
+	g->retention_check_interval_ms = 60ull * 1000;
 	g->txlog_retain_bytes = 1ull << 30;
 	g->fsync_policy = RR_FSYNC_GROUP;
 	g->log_level = RR_LOG_INFO;

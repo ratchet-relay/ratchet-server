@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "abi/hooks.h"
 #include "core/log.h"
 #include "core/mem.h"
 #include "core/topic_name.h"
@@ -141,10 +142,9 @@ rr_status_t rr_server_open_topic(void *ctx, const rr_topic_def_t *def, rr_segmen
 	return st;
 }
 
-rr_status_t rr_server_roll_segment(void *ctx, const rr_topic_def_t *def, uint32_t part,
-                                   rr_segment_t *old, rr_segment_t **fresh)
+static rr_status_t roll_segment(struct rr_server *srv, const rr_topic_def_t *def, uint32_t part,
+                                rr_segment_t *old, rr_segment_t **fresh)
 {
-	struct rr_server *srv = ctx;
 	char dir[TOPIC_PATH_MAX];
 	char path[TOPIC_PATH_MAX];
 	uint64_t base = rr_segment_next_offset(old);
@@ -170,8 +170,9 @@ rr_status_t rr_server_roll_segment(void *ctx, const rr_topic_def_t *def, uint32_
 
 	if (st != RR_OK) {
 		RR_LOG_ERROR("cannot start a new topic segment, status %d (topic_id = %u, partition = %u, "
-		             "data_dir = %s)",
-		             (int) st, (unsigned) def->topic_id, (unsigned) part, srv->cfg.global.data_dir);
+		             "data_dir = %s, file = %s)",
+		             (int) st, (unsigned) def->topic_id, (unsigned) part, srv->cfg.global.data_dir,
+		             path);
 		rr_segment_close(seg);
 		return st;
 	}
@@ -187,6 +188,27 @@ rr_status_t rr_server_roll_segment(void *ctx, const rr_topic_def_t *def, uint32_
 
 	*fresh = seg;
 	return keep_segment(srv, seg);
+}
+
+rr_status_t rr_server_roll_segment(void *ctx, const rr_topic_def_t *def, uint32_t part,
+                                   rr_segment_t *old, rr_segment_t **fresh)
+{
+	rr_ext_roll_event_t ev = {0};
+
+	ev.size = (uint32_t) sizeof(ev);
+	ev.topic_id = def->topic_id;
+	ev.partition = part;
+	ev.base_offset = rr_segment_next_offset(old);
+	ev.closed_bytes = rr_segment_size_bytes(old);
+	ev.start_us = rr_hooks_active() ? rr_hooks_now_us() : 0;
+
+	rr_status_t st = roll_segment(ctx, def, part, old, fresh);
+
+	if (ev.start_us != 0) {
+		rr_hooks_after_roll(&ev, st == RR_OK ? 0 : 1);
+	}
+
+	return st;
 }
 
 void rr_server_close_segments(struct rr_server *srv)
@@ -217,6 +239,9 @@ static rr_status_t resolve(const struct rr_server *srv, const rr_server_topic_sp
 	def->partition_count = spec->partition_count != 0 ? spec->partition_count : d->partitions;
 	def->segment_bytes = spec->segment_bytes != 0 ? spec->segment_bytes : d->segment_bytes;
 	def->max_message_bytes = (uint32_t) max_message;
+	def->retention_ms = spec->retention_ms == RR_SERVER_RETENTION_FOREVER ? 0
+	                    : spec->retention_ms != 0                         ? spec->retention_ms
+	                                                                      : d->retention_ms;
 	memcpy(def->name, spec->name, strlen(spec->name));
 
 	switch (spec->encryption) {

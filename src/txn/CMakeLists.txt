@@ -4,6 +4,7 @@ add_library(rr_txn STATIC
 	apply_checkpoint.c
 	apply_create.c
 	apply_cursor.c
+	apply_detach.c
 	apply_entry.c
 	apply_lease.c
 	apply_prepared.c

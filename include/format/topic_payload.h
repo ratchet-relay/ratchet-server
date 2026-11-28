@@ -11,11 +11,13 @@
 /*
  * The payload of a TOPIC_CREATE log entry, little endian: version (1), flags (1), name length (1),
  * reserved (1, zero), topic id (4), partition count (4), max message bytes (4), segment bytes (8),
- * name bytes. Flag bit 0 is encryption. The leader picks the topic id.
+ * retention in milliseconds (8, version 2), name bytes. Version 1 has no retention field and
+ * decodes as retention 0. Flag bit 0 is encryption. The leader picks the topic id.
  */
 
-#define RR_TOPIC_PAYLOAD_VERSION 1u
-#define RR_TOPIC_PAYLOAD_FIXED_BYTES 24u
+#define RR_TOPIC_PAYLOAD_VERSION 2u
+#define RR_TOPIC_PAYLOAD_V1_FIXED_BYTES 24u
+#define RR_TOPIC_PAYLOAD_FIXED_BYTES 32u
 #define RR_TOPIC_PAYLOAD_MAX_BYTES (RR_TOPIC_PAYLOAD_FIXED_BYTES + RR_TOPIC_NAME_MAX - 1u)
 #define RR_TOPIC_FLAG_ENCRYPTED 1u
 
@@ -25,6 +27,7 @@ typedef struct rr_topic_def {
 	uint8_t encrypted; /* 0 or 1 */
 	uint32_t max_message_bytes;
 	uint64_t segment_bytes; /* above 0 */
+	uint64_t retention_ms;  /* 0 keeps for ever */
 	char name[RR_TOPIC_NAME_MAX];
 } rr_topic_def_t;
 

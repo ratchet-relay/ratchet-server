@@ -9,8 +9,8 @@
 #define RR_META_MAGIC 0x4D4D5252u /* "RRMM" in file order */
 /* 2 adds the members, 3 the config of each topic, 4 the ACL table, 5 the prepared and decided
  * tables, 6 the cursor table, 7 the local cursors, 8 the lease table, 9 the owner hash of a decided
- * row. Older files still load */
-#define RR_META_VERSION 9u
+ * row, 10 the first sequence and the retention of each topic. Older files still load */
+#define RR_META_VERSION 10u
 #define RR_META_NAME "meta.rrm"
 #define RR_META_TMP_NAME "meta.rrm.tmp"
 
@@ -41,6 +41,12 @@
  * Version 8, after the local cursors: lease count (4), then each row: topic id (4), owner node (4),
  * owner session (8), name length (1), reserved (3), then the name bytes.
  */
+/*
+ * Version 10, after the lease table: one row for each topic, in topic order (the count is the topic
+ * count): first sequence (8), retention in milliseconds (8). A file of an older version has first
+ * sequence 1 and retention 0 for every topic.
+ */
+#define RR_META_TOPIC_RETENTION_BYTES 16u
 #define RR_META_LEASE_BYTES 20u
 #define RR_META_CURSOR_BYTES 20u
 #define RR_META_PREPARED_BYTES 44u

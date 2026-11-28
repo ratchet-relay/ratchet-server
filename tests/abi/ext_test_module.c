@@ -209,6 +209,32 @@ static void after_compact(void *ext_ctx, const rr_ext_compact_event_t *ev, int r
 	g_compact_floor = (int) ev->floor_index;
 }
 
+static _Atomic int g_roll_count;
+static _Atomic int g_roll_base;
+static _Atomic int g_detach_count;
+static _Atomic int g_detach_files;
+
+static void after_roll(void *ext_ctx, const rr_ext_roll_event_t *ev, int result, uint64_t end_us)
+{
+	(void) ext_ctx;
+	(void) result;
+	(void) end_us;
+
+	g_roll_base = (int) ev->base_offset;
+	g_roll_count++;
+}
+
+static void after_detach(void *ext_ctx, const rr_ext_detach_event_t *ev, int result,
+                         uint64_t end_us)
+{
+	(void) ext_ctx;
+	(void) result;
+	(void) end_us;
+
+	g_detach_files += (int) ev->files;
+	g_detach_count++;
+}
+
 static const rr_ext_hooks_t g_hooks = {.size = sizeof(rr_ext_hooks_t),
                                        .before_accept = before_accept,
                                        .after_accept = after_accept,
@@ -222,7 +248,9 @@ static const rr_ext_hooks_t g_hooks = {.size = sizeof(rr_ext_hooks_t),
                                        .after_flush = after_flush,
                                        .after_apply = after_apply,
                                        .after_checkpoint = after_checkpoint,
-                                       .after_compact = after_compact};
+                                       .after_compact = after_compact,
+                                       .after_roll = after_roll,
+                                       .after_detach = after_detach};
 
 int rr_test_ext_late_hooks(void)
 {
@@ -235,7 +263,7 @@ int rr_test_ext_late_hooks(void)
  * abort, 12 last publish result, 13 last commit result, 14 last commit kind, 15 last abort reason,
  * 16 last commit index set, 17 last event timing sane, 18 to 21 counts of flush, apply, checkpoint
  * and compact, 22 last flush sane, 23 last apply kind, 24 last apply messages, 25 last compact
- * floor
+ * floor, 26 and 27 counts of roll and detach, 28 base offset of the last roll, 29 files deleted
  */
 int rr_test_ext_hook_count(int which)
 {
@@ -277,6 +305,14 @@ int rr_test_ext_hook_count(int which)
 			return g_apply_messages;
 		case 25:
 			return g_compact_floor;
+		case 26:
+			return g_roll_count;
+		case 27:
+			return g_detach_count;
+		case 28:
+			return g_roll_base;
+		case 29:
+			return g_detach_files;
 		default:
 			return which >= 6 && which <= 11 ? g_n[which - 6] : -1;
 	}

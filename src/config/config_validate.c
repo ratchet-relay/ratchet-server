@@ -159,6 +159,14 @@ static rr_status_t validate_global(const rr_global_config_t *g, char *err, size_
 		            (unsigned long long) g->checkpoint_interval_ms);
 	}
 
+	if (g->retention_check_interval_ms < 1000 || g->retention_check_interval_ms > 3600ull * 1000) {
+		return fail(
+		    err, err_len,
+		    "retention_check_interval must be between 1s and 1h (retention_check_interval = "
+		    "%llu ms)",
+		    (unsigned long long) g->retention_check_interval_ms);
+	}
+
 	if (g->txlog_retain_bytes > (1ull << 40)) {
 		return fail(err, err_len,
 		            "txlog_retain_bytes must be at most 1 TB (txlog_retain_bytes = %llu)",

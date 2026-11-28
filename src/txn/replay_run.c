@@ -82,7 +82,8 @@ static rr_status_t add_saved_topic(const rr_replay_config_t *cfg, const rr_meta_
 		                       .segments = segs,
 		                       .next_seq = mt->next_seq,
 		                       .next_offsets = mt->next_offsets,
-		                       .def = &def};
+		                       .def = &def,
+		                       .first_seq = mt->first_seq};
 
 		st = rr_apply_add_topic(a, &at);
 	}
@@ -116,7 +117,9 @@ static rr_status_t add_topics(const rr_replay_config_t *cfg, const rr_meta_t *me
 		                       .partition_count = t->partition_count,
 		                       .segments = t->segments,
 		                       .next_seq = mt != NULL ? mt->next_seq : 1,
-		                       .next_offsets = mt != NULL ? mt->next_offsets : NULL};
+		                       .next_offsets = mt != NULL ? mt->next_offsets : NULL,
+		                       .def = NULL,
+		                       .first_seq = mt != NULL ? mt->first_seq : 0};
 
 		st = rr_apply_add_topic(a, &at);
 

@@ -123,6 +123,7 @@ static int test_example_file(void)
 	CHECK(cfg.global.txlog_file_bytes == (256ull << 20));
 	CHECK(cfg.global.checkpoint_interval_ms == 30000 &&
 	      cfg.global.txlog_retain_bytes == (1ull << 30));
+	CHECK(cfg.global.retention_check_interval_ms == 60000);
 	CHECK(cfg.global.node_id == 1 && cfg.global.peer_count == 0);
 	CHECK(strcmp(cfg.global.peer_id_prefix, "spiffe://example.org/rr/node/") == 0);
 	CHECK(cfg.global.peer_queue_bytes == (64ull << 20));
@@ -277,6 +278,15 @@ static int test_error_values(void)
 	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
 	CHECK(strstr(err, "checkpoint_interval") != NULL);
 
+	snprintf(text, sizeof(text), "%s[storage]\nretention_check_interval = 999ms\n", base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+	CHECK(strstr(err, "retention_check_interval") != NULL);
+
+	snprintf(text, sizeof(text), "%s[storage]\nretention_check_interval = 1h\n", base);
+	CHECK(load(text, "/d") == RR_OK && cfg.global.retention_check_interval_ms == 3600000);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+
 	snprintf(text, sizeof(text), "%s[storage]\ncheckpoint_interval = 1h\ntxlog_retain_bytes = 0\n",
 	         base);
 	CHECK(load(text, "/d") == RR_OK && cfg.global.checkpoint_interval_ms == 3600000);
@@ -390,6 +400,8 @@ static int test_validate_topic_defaults(void)
 	                     "[storage]\ntxlog_file_bytes = 1025MB\n",
 	                     "[storage]\ncheckpoint_interval = 999ms\n",
 	                     "[storage]\ncheckpoint_interval = 2h\n",
+	                     "[storage]\nretention_check_interval = 999ms\n",
+	                     "[storage]\nretention_check_interval = 2h\n",
 	                     "[storage]\ntxlog_retain_bytes = 2TB\n",
 	                     "[transactions]\ntxn_timeout_ms = 0\n",
 	                     "[transactions]\ntxn_max_bytes = 0\n",

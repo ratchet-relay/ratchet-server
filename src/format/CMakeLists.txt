@@ -5,6 +5,7 @@ add_library(rr_format STATIC
 	block_seal.c
 	config_payload.c
 	crc32c.c
+	detach_payload.c
 	cursor_payload.c
 	file_header.c
 	hdrblock.c

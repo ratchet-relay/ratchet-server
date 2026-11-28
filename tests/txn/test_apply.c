@@ -152,8 +152,8 @@ static rr_status_t apply_new(rr_apply_t **a, uint64_t applied)
 		return st;
 	}
 
-	rr_apply_topic_t ta = {TOPIC_A, PARTS_A, segs_a, 1, NULL, NULL};
-	rr_apply_topic_t tb = {TOPIC_B, PARTS_B, segs_b, 1, NULL, NULL};
+	rr_apply_topic_t ta = {TOPIC_A, PARTS_A, segs_a, 1, NULL, NULL, 0};
+	rr_apply_topic_t tb = {TOPIC_B, PARTS_B, segs_b, 1, NULL, NULL, 0};
 
 	st = rr_apply_add_topic(*a, &tb);
 
@@ -335,7 +335,7 @@ static int test_unknown_topic_breaks(void)
 {
 	rr_apply_t *a = NULL;
 	rr_apply_t *only_b = NULL;
-	rr_apply_topic_t tb = {TOPIC_B, PARTS_B, segs_b, 1, NULL, NULL};
+	rr_apply_topic_t tb = {TOPIC_B, PARTS_B, segs_b, 1, NULL, NULL, 0};
 	uint64_t synced;
 
 	CHECK(open_segments() == 0 && build_entries() == 0);
@@ -363,9 +363,9 @@ static int test_unknown_topic_breaks(void)
 static int test_add_topic_rules(void)
 {
 	rr_apply_t *a = NULL;
-	rr_apply_topic_t t = {TOPIC_A, PARTS_A, segs_a, 1, NULL, NULL};
-	rr_apply_topic_t zero_parts = {5, 0, segs_a, 1, NULL, NULL};
-	rr_apply_topic_t zero_seq = {6, PARTS_A, segs_a, 0, NULL, NULL};
+	rr_apply_topic_t t = {TOPIC_A, PARTS_A, segs_a, 1, NULL, NULL, 0};
+	rr_apply_topic_t zero_parts = {5, 0, segs_a, 1, NULL, NULL, 0};
+	rr_apply_topic_t zero_seq = {6, PARTS_A, segs_a, 0, NULL, NULL, 0};
 
 	CHECK(open_segments() == 0);
 	CHECK(rr_apply_create(0, &a) == RR_OK);

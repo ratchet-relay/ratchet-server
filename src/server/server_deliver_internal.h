@@ -33,11 +33,15 @@ typedef struct rr_delivery_cfg {
 	const char *dir;    /* the topic folder. Copied */
 	const uint8_t *kek; /* NULL for an unencrypted topic. Copied */
 	const _Atomic uint64_t *visible;
+	const _Atomic uint64_t *first; /* the first sequence that is left, at least 1 */
 } rr_delivery_cfg_t;
 
 /* The caller holds the first reference. The delivery is not active until rr_delivery_activate. */
 rr_status_t rr_delivery_create(const rr_delivery_cfg_t *cfg, rr_delivery_t **out);
 void rr_delivery_retain(rr_delivery_t *d);
+
+/* The first sequence that is left in the topic: messages below it are gone. Any thread. */
+uint64_t rr_delivery_first(const rr_delivery_t *d);
 void rr_delivery_release(rr_delivery_t *d);
 
 /*

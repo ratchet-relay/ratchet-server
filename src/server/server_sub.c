@@ -215,19 +215,34 @@ void rr_srvsub_close_all(struct rr_server *srv)
 	}
 }
 
-/* RR_OK when the start can be served with the cursor as it is. A start that needs a SEEK is not. */
-static rr_status_t check_start(const struct rr_server *srv, const rr_net_subscribe_t *m,
-                               uint32_t topic_id)
+/* The first sequence that is left in the topic. */
+static uint64_t first_left(const struct rr_server *srv, uint32_t topic_id)
+{
+	const _Atomic uint64_t *first = rr_apply_topic_first(srv->replay.apply, topic_id);
+
+	return first == NULL ? 1u : atomic_load_explicit(first, memory_order_acquire);
+}
+
+/*
+ * 0 when the start can be served with the cursor as it is. A start that needs a SEEK is not, and a
+ * cursor whose next message was deleted by retention fails closed. A cursor of 0 has taken nothing:
+ * it is never behind.
+ */
+static uint16_t check_start(const struct rr_server *srv, const rr_net_subscribe_t *m,
+                            uint32_t topic_id)
 {
 	uint32_t gen = 0;
 	uint64_t value = 0;
 
+	rr_server_cursor_get(srv, topic_id, m->name, 0, &gen, &value);
+
 	if (m->start == RR_NET_START_RESUME) {
-		return RR_OK;
+		return value != 0 && value + 1u < first_left(srv, topic_id)
+		           ? RR_NET_ERR_CURSOR_BEHIND_RETENTION
+		           : 0;
 	}
 
-	rr_server_cursor_get(srv, topic_id, m->name, 0, &gen, &value);
-	return m->start == RR_NET_START_EARLIEST && value == 0 ? RR_OK : RR_ERR_UNIMPL;
+	return m->start == RR_NET_START_EARLIEST && value == 0 ? 0 : RR_NET_ERR_BAD_REQUEST;
 }
 
 static void fail(struct rr_server *srv, client_req_t *req, uint32_t rid, uint16_t code)
@@ -266,6 +281,7 @@ static rr_status_t make_delivery(struct rr_server *srv, uint32_t topic_id, const
 	cfg.dir = dir;
 	cfg.kek = def.encrypted ? srv->kek : NULL;
 	cfg.visible = visible;
+	cfg.first = rr_apply_topic_first(srv->replay.apply, topic_id);
 	return rr_delivery_create(&cfg, out);
 }
 
@@ -305,8 +321,10 @@ void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	if (check_start(srv, &m, topic_id) != RR_OK) {
-		fail(srv, req, rid, RR_NET_ERR_BAD_REQUEST);
+	uint16_t start_error = check_start(srv, &m, topic_id);
+
+	if (start_error != 0) {
+		fail(srv, req, rid, start_error);
 		return;
 	}
 
@@ -383,6 +401,11 @@ void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req)
 	rr_net_subscribe_ok_t ok = {0};
 
 	rr_server_cursor_get(srv, topic_id, m.name, 0, &ok.generation, &ok.cursor);
+
+	if (ok.cursor == 0) {
+		ok.cursor = first_left(srv, topic_id) - 1u;
+	}
+
 	ok.request_id = m.request_id;
 	ok.subscription_id = s->id;
 	ok.batch_max_messages = max_msgs;
@@ -432,29 +455,35 @@ void rr_srvsub_ack(struct rr_server *srv, client_req_t *req)
 	rr_srvcl_complete(srv, req);
 }
 
-/* The cursor that a SEEK sets, or an error code for a request that cannot be served. */
-static bool seek_cursor(const struct rr_server *srv, const rr_sub_t *s, const rr_net_seek_t *m,
-                        uint64_t *cursor)
+/* The cursor that a SEEK sets. 0, or the error code for a request that cannot be served. */
+static uint16_t seek_cursor(const struct rr_server *srv, const rr_sub_t *s, const rr_net_seek_t *m,
+                            uint64_t *cursor)
 {
 	uint64_t next_seq = 0;
+	uint64_t first = first_left(srv, s->topic_id);
 
 	if (rr_apply_topic_next_seq(srv->replay.apply, s->topic_id, &next_seq) != RR_OK) {
-		return false;
+		return RR_NET_ERR_BAD_REQUEST;
 	}
 
 	switch (m->kind) {
 		case RR_NET_SEEK_SEQUENCE:
 			/* The next message sent has this sequence. The tail itself is allowed. */
 			*cursor = m->value - 1u;
-			return m->value >= 1u && m->value <= next_seq;
+
+			if (m->value >= 1u && m->value < first) {
+				return RR_NET_ERR_CURSOR_BEHIND_RETENTION;
+			}
+
+			return m->value >= 1u && m->value <= next_seq ? 0 : RR_NET_ERR_BAD_REQUEST;
 		case RR_NET_SEEK_EARLIEST:
-			*cursor = 0;
-			return true;
+			*cursor = first - 1u;
+			return 0;
 		case RR_NET_SEEK_LATEST:
 			*cursor = next_seq - 1u;
-			return true;
+			return 0;
 		default:
-			return false;
+			return RR_NET_ERR_BAD_REQUEST;
 	}
 }
 
@@ -487,8 +516,11 @@ void rr_srvsub_seek(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	if (!rr_delivery_is_active(s->delivery) || !seek_cursor(srv, s, &m, &cursor)) {
-		fail(srv, req, rid, RR_NET_ERR_BAD_REQUEST);
+	uint16_t seek_error = rr_delivery_is_active(s->delivery) ? seek_cursor(srv, s, &m, &cursor)
+	                                                         : RR_NET_ERR_BAD_REQUEST;
+
+	if (seek_error != 0) {
+		fail(srv, req, rid, seek_error);
 		return;
 	}
 

@@ -160,6 +160,7 @@ static void handle_topic_create(struct rr_server *srv, client_req_t *req)
 	spec.partition_count = m.partition_count;
 	spec.segment_bytes = m.segment_bytes;
 	spec.max_message_bytes = m.max_message_bytes;
+	spec.retention_ms = m.retention_ms;
 	spec.encryption = encryption_of(m.encryption);
 
 	rr_status_t st = rr_server_topic_create(srv, &spec, &req->topic_id, &req->index);
@@ -476,8 +477,12 @@ static bool resolve_seek_time(struct rr_server *srv, uint64_t session_id, const 
 	}
 
 	rr_status_t st = rr_delivery_find_time(d, m.value, &seq);
+	uint64_t first = rr_delivery_first(d);
 
 	rr_delivery_release(d);
+
+	/* The oldest file can still hold messages that retention has cut: start at the first left. */
+	seq = seq != 0 && seq < first ? first : seq;
 
 	if (st != RR_OK) {
 		rr_srvcl_set_error(reply, m.request_id, RR_NET_ERR_INTERNAL);

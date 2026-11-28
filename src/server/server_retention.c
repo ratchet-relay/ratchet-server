@@ -1,0 +1,267 @@
+#include <stdlib.h>
+#include <string.h>
+
+#include "abi/hooks.h"
+#include "core/log.h"
+#include "core/mem.h"
+#include "format/detach_payload.h"
+#include "format/txlog_entry.h"
+#include "platform/clock.h"
+#include "platform/dir.h"
+#include "platform/file.h"
+#include "server/server.h"
+#include "server_state_internal.h"
+#include "storage/segment_files.h"
+
+#define TOPIC_PATH_MAX (RR_PATH_MAX + RR_TOPIC_NAME_MAX + 48)
+
+static uint64_t file_bytes(const char *path)
+{
+	rr_file_t f;
+	uint64_t size = 0;
+
+	f.fd = -1;
+
+	if (rr_file_open(path, RR_FILE_READ, &f) != RR_OK) {
+		return 0;
+	}
+
+	if (rr_file_size(&f, &size) != RR_OK) {
+		size = 0;
+	}
+
+	rr_file_close(&f);
+	return size;
+}
+
+static rr_status_t detach_files(struct rr_server *srv, const rr_topic_def_t *def, uint32_t part,
+                                uint64_t floor_offset, rr_ext_detach_event_t *ev)
+{
+	char dir[TOPIC_PATH_MAX];
+	char path[TOPIC_PATH_MAX];
+	uint64_t *bases = NULL;
+	size_t count = 0;
+	bool removed = false;
+	rr_status_t st = rr_server_topic_dir(srv, def->name, dir, sizeof(dir));
+
+	if (st == RR_OK) {
+		st = rr_segment_list(dir, part, &bases, &count);
+	}
+
+	/* A file ends where the next one starts. The newest file has no successor and stays. */
+	for (size_t i = 0; st == RR_OK && i + 1 < count && bases[i + 1] <= floor_offset; i++) {
+		st = rr_segment_file_path(dir, part, bases[i], path, sizeof(path));
+
+		uint64_t bytes = st == RR_OK && ev->start_us != 0 ? file_bytes(path) : 0;
+
+		if (st == RR_OK) {
+			st = rr_file_unlink(path);
+		}
+
+		if (st == RR_OK) {
+			removed = true;
+			ev->files++;
+			ev->bytes += bytes;
+		} else if (st == RR_ERR_NOT_FOUND) {
+			st = RR_OK;
+		}
+	}
+
+	rr_free(bases);
+
+	if (removed) {
+		rr_status_t dst = rr_dir_sync(dir);
+
+		st = st == RR_OK ? dst : st;
+	}
+
+	return st;
+}
+
+rr_status_t rr_server_detach_files(void *ctx, const rr_topic_def_t *def, uint32_t part,
+                                   uint64_t floor_offset)
+{
+	rr_ext_detach_event_t ev = {0};
+
+	ev.size = (uint32_t) sizeof(ev);
+	ev.topic_id = def->topic_id;
+	ev.partition = part;
+	ev.floor_offset = floor_offset;
+	ev.start_us = rr_hooks_active() ? rr_hooks_now_us() : 0;
+
+	rr_status_t st = detach_files(ctx, def, part, floor_offset, &ev);
+
+	if (ev.start_us != 0 && (ev.files > 0 || st != RR_OK)) {
+		rr_hooks_after_detach(&ev, st == RR_OK ? 0 : 1);
+	}
+
+	return st;
+}
+
+typedef struct part_plan {
+	uint64_t floor;     /* the base offset of the oldest file that stays, 0 when none goes */
+	uint64_t first_seq; /* the first sequence in that file, 0 when the partition has no message */
+	bool cut;
+} part_plan_t;
+
+static rr_status_t plan_partition(const struct rr_server *srv, const rr_topic_def_t *def,
+                                  uint32_t part, uint64_t cutoff_us, part_plan_t *out)
+{
+	char dir[TOPIC_PATH_MAX];
+	char path[TOPIC_PATH_MAX];
+	uint64_t *bases = NULL;
+	size_t count = 0;
+	size_t keep = 0;
+	rr_status_t st = rr_server_topic_dir(srv, def->name, dir, sizeof(dir));
+
+	memset(out, 0, sizeof(*out));
+
+	if (st == RR_OK) {
+		st = rr_segment_list(dir, part, &bases, &count);
+	}
+
+	if (st == RR_OK && count == 0) {
+		st = RR_ERR_NOT_FOUND;
+	}
+
+	/* A file goes when the first message of the next file is older than the cutoff. */
+	for (size_t i = 1; st == RR_OK && i < count; i++) {
+		uint64_t seq = 0;
+		uint64_t ts = 0;
+		bool has = false;
+
+		st = rr_segment_file_path(dir, part, bases[i], path, sizeof(path));
+
+		if (st == RR_OK) {
+			st = rr_segment_first_block(path, &seq, &ts, &has);
+		}
+
+		if (st != RR_OK || !has || ts >= cutoff_us) {
+			break;
+		}
+
+		keep = i;
+	}
+
+	if (st == RR_OK) {
+		uint64_t ts = 0;
+		bool has = false;
+
+		st = rr_segment_file_path(dir, part, bases[keep], path, sizeof(path));
+
+		if (st == RR_OK) {
+			st = rr_segment_first_block(path, &out->first_seq, &ts, &has);
+		}
+
+		out->first_seq = has ? out->first_seq : 0;
+		out->floor = keep > 0 ? bases[keep] : 0;
+		out->cut = keep > 0;
+	}
+
+	rr_free(bases);
+	return st;
+}
+
+/* Every sequence from first_seq up must be whole in every partition: take the highest start. */
+static rr_status_t plan_topic(const struct rr_server *srv, const rr_topic_def_t *def,
+                              uint64_t cutoff_us, rr_detach_t *d, bool *cut)
+{
+	*cut = false;
+	memset(d, 0, sizeof(*d));
+	d->topic_id = def->topic_id;
+	d->part_count = def->partition_count;
+	d->first_seq = 1;
+
+	for (uint32_t p = 0; p < def->partition_count; p++) {
+		part_plan_t pp;
+		rr_status_t st = plan_partition(srv, def, p, cutoff_us, &pp);
+
+		if (st != RR_OK) {
+			return st;
+		}
+
+		d->floors[p] = pp.floor;
+		d->first_seq = pp.first_seq > d->first_seq ? pp.first_seq : d->first_seq;
+		*cut = *cut || pp.cut;
+	}
+
+	return RR_OK;
+}
+
+static rr_status_t fill_detach(void *ctx, uint8_t *out, size_t len)
+{
+	size_t written = 0;
+	rr_status_t st = rr_detach_encode(ctx, out, &written);
+
+	return st == RR_OK && written != len ? RR_ERR_INVALID : st;
+}
+
+static void propose_topic(struct rr_server *srv, uint32_t topic_id)
+{
+	rr_topic_def_t def;
+	rr_detach_t d;
+	bool cut = false;
+	uint64_t last = rr_apply_last_commit_ts(srv->replay.apply);
+
+	if (rr_apply_topic_def(srv->replay.apply, topic_id, &def) != RR_OK || def.retention_ms == 0 ||
+	    def.retention_ms > UINT64_MAX / 1000u || last <= def.retention_ms * 1000u) {
+		return;
+	}
+
+	rr_status_t st = plan_topic(srv, &def, last - def.retention_ms * 1000u, &d, &cut);
+
+	if (st != RR_OK) {
+		RR_LOG_WARN("cannot plan the retention of a topic, status %d (topic_id = %u)", (int) st,
+		            (unsigned) topic_id);
+		return;
+	}
+
+	uint8_t probe[RR_DETACH_PAYLOAD_MAX_BYTES];
+	size_t size = 0;
+
+	if (!cut || rr_server_queue_room(srv) == 0 || rr_detach_encode(&d, probe, &size) != RR_OK) {
+		return;
+	}
+
+	uint64_t index = 0;
+
+	st = rr_consensus_propose(srv->consensus, RR_TXLOG_DETACH, size, fill_detach, &d, &index);
+
+	if (st == RR_OK) {
+		srv->detach_index = index;
+	} else {
+		RR_LOG_WARN("cannot propose a retention cut, status %d (topic_id = %u)", (int) st,
+		            (unsigned) topic_id);
+	}
+}
+
+void rr_srvret_tick(struct rr_server *srv)
+{
+	uint64_t now = 0;
+
+	if (!rr_consensus_is_leader(srv->consensus) || rr_clock_monotonic_us(&now) != RR_OK) {
+		return;
+	}
+
+	if (srv->retention_last_us != 0 &&
+	    now - srv->retention_last_us < srv->cfg.global.retention_check_interval_ms * 1000u) {
+		return;
+	}
+
+	srv->retention_last_us = now;
+
+	if (srv->detach_index > rr_consensus_applied_index(srv->consensus)) {
+		return;
+	}
+
+	size_t topics = rr_apply_topic_count(srv->replay.apply);
+
+	for (size_t i = 0; i < topics; i++) {
+		propose_topic(srv, rr_apply_topic_id_at(srv->replay.apply, i));
+
+		/* One cut at a time: the next one is planned after this one is applied. */
+		if (srv->detach_index > rr_consensus_applied_index(srv->consensus)) {
+			return;
+		}
+	}
+}
