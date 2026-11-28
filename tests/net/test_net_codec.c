@@ -572,38 +572,78 @@ static int test_client_frames(void)
 	hdr[1] = RR_NET_FRAME_PONG + 1;
 	CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_ERR_CORRUPT);
 
-	rr_net_acl_change_t ac = {6, 77, RR_NET_ACL_PUBLISH | RR_NET_ACL_ADMIN, "spiffe://org/a/*",
-	                          "t.*"};
-	rr_net_acl_change_t ac2;
+	static uint8_t big[RR_NET_ACL_CHANGE_MAX];
+	static rr_net_acl_change_t ac;
+	static rr_net_acl_change_t ac2;
 
-	CHECK(rr_net_acl_change_encode(&ac, b, &len) == RR_OK);
-	CHECK(len == RR_NET_ACL_CHANGE_FIXED + strlen(ac.principal) + strlen(ac.topic));
-	CHECK(rr_net_acl_change_decode(b, len, &ac2) == RR_OK);
-	CHECK(ac2.request_id == 6 && ac2.expected_version == 77 && ac2.actions == 5);
-	CHECK(strcmp(ac2.principal, "spiffe://org/a/*") == 0 && strcmp(ac2.topic, "t.*") == 0);
+	memset(&ac, 0, sizeof(ac));
+	ac.request_id = 6;
+	ac.change.expected_version = 77;
+	ac.change.count = 3;
+	ac.change.rows[0].op = RR_ACL_OP_ADD;
+	ac.change.rows[0].rule.actions = RR_NET_ACL_PUBLISH | RR_NET_ACL_ADMIN;
+	snprintf(ac.change.rows[0].rule.principal, sizeof(ac.change.rows[0].rule.principal),
+	         "spiffe://org/a/*");
+	snprintf(ac.change.rows[0].rule.topic, sizeof(ac.change.rows[0].rule.topic), "t.*");
+	ac.change.rows[1].op = RR_ACL_OP_REMOVE_PRINCIPAL;
+	snprintf(ac.change.rows[1].rule.principal, sizeof(ac.change.rows[1].rule.principal), "p2");
+	ac.change.rows[2].op = RR_ACL_OP_REMOVE;
+	ac.change.rows[2].rule.actions = RR_NET_ACL_CONSUME;
+	snprintf(ac.change.rows[2].rule.principal, sizeof(ac.change.rows[2].rule.principal), "p3");
+	snprintf(ac.change.rows[2].rule.topic, sizeof(ac.change.rows[2].rule.topic), "t3");
+
+	CHECK(rr_net_acl_change_encode(&ac, big, &len) == RR_OK);
+	CHECK(len == RR_NET_ACL_CHANGE_FIXED + 3u * RR_NET_ACL_ROW_FIXED + strlen("spiffe://org/a/*") +
+	                 strlen("t.*") + 2u + 2u + 2u);
+	CHECK(rr_net_acl_change_decode(big, len, &ac2) == RR_OK);
+	CHECK(ac2.request_id == 6 && ac2.change.expected_version == 77 && ac2.change.count == 3);
+	CHECK(ac2.change.rows[0].op == RR_ACL_OP_ADD && ac2.change.rows[0].rule.actions == 5);
+	CHECK(strcmp(ac2.change.rows[0].rule.principal, "spiffe://org/a/*") == 0);
+	CHECK(strcmp(ac2.change.rows[0].rule.topic, "t.*") == 0);
+	CHECK(ac2.change.rows[1].op == RR_ACL_OP_REMOVE_PRINCIPAL && ac2.change.rows[1].rule.actions == 0);
+	CHECK(strcmp(ac2.change.rows[1].rule.principal, "p2") == 0);
+	CHECK(ac2.change.rows[1].rule.topic[0] == '\0');
+	CHECK(ac2.change.rows[2].op == RR_ACL_OP_REMOVE && strcmp(ac2.change.rows[2].rule.topic, "t3") == 0);
 
 	for (size_t n = 0; n < len; n++) {
-		CHECK(rr_net_acl_change_decode(b, n, &ac2) == RR_ERR_CORRUPT);
+		CHECK(rr_net_acl_change_decode(big, n, &ac2) == RR_ERR_CORRUPT);
 	}
 
-	CHECK(rr_net_acl_change_decode(b, len + 1, &ac2) == RR_ERR_CORRUPT);
-	b[13] = 1;
-	CHECK(rr_net_acl_change_decode(b, len, &ac2) == RR_ERR_CORRUPT);
-	b[13] = 0;
-	b[19] = 1;
-	CHECK(rr_net_acl_change_decode(b, len, &ac2) == RR_ERR_CORRUPT);
-	b[19] = 0;
-	rr_put_le16(b + 14, RR_NET_ACL_PATTERN_MAX + 1u);
-	CHECK(rr_net_acl_change_decode(b, len, &ac2) == RR_ERR_CORRUPT);
+	CHECK(rr_net_acl_change_decode(big, len + 1, &ac2) == RR_ERR_CORRUPT);
+	big[14] = 1;
+	CHECK(rr_net_acl_change_decode(big, len, &ac2) == RR_ERR_CORRUPT);
+	big[14] = 0;
+	rr_put_le16(big + 12, 0);
+	CHECK(rr_net_acl_change_decode(big, len, &ac2) == RR_ERR_CORRUPT);
+	rr_put_le16(big + 12, RR_NET_ACL_BATCH_MAX + 1u);
+	CHECK(rr_net_acl_change_decode(big, len, &ac2) == RR_ERR_CORRUPT);
+	rr_put_le16(big + 12, 2);
+	CHECK(rr_net_acl_change_decode(big, len, &ac2) == RR_ERR_CORRUPT);
+	rr_put_le16(big + 12, 3);
+	big[RR_NET_ACL_CHANGE_FIXED] = 0;
+	CHECK(rr_net_acl_change_decode(big, len, &ac2) == RR_ERR_CORRUPT);
+	big[RR_NET_ACL_CHANGE_FIXED] = RR_NET_ACL_OP_ADD;
+	rr_put_le16(big + RR_NET_ACL_CHANGE_FIXED + 2, RR_NET_ACL_PATTERN_MAX + 1u);
+	CHECK(rr_net_acl_change_decode(big, len, &ac2) == RR_ERR_CORRUPT);
 
-	memset(ac.principal, 'p', RR_NET_ACL_PATTERN_MAX);
-	ac.principal[RR_NET_ACL_PATTERN_MAX] = '\0';
-	memset(ac.topic, 't', RR_NET_ACL_PATTERN_MAX);
-	ac.topic[RR_NET_ACL_PATTERN_MAX] = '\0';
-	CHECK(rr_net_acl_change_encode(&ac, b, &len) == RR_OK && len == RR_NET_CLIENT_REPLY_MAX - 8u);
-	CHECK(rr_net_acl_change_decode(b, len, &ac2) == RR_OK);
-	ac.principal[RR_NET_ACL_PATTERN_MAX] = 'p';
-	CHECK(rr_net_acl_change_encode(&ac, b, &len) == RR_ERR_INVALID);
+	for (uint32_t i = 0; i < RR_NET_ACL_BATCH_MAX; i++) {
+		ac.change.rows[i] = ac.change.rows[0];
+		memset(ac.change.rows[i].rule.principal, 'p', RR_NET_ACL_PATTERN_MAX);
+		ac.change.rows[i].rule.principal[RR_NET_ACL_PATTERN_MAX] = '\0';
+		memset(ac.change.rows[i].rule.topic, 't', RR_NET_ACL_PATTERN_MAX);
+		ac.change.rows[i].rule.topic[RR_NET_ACL_PATTERN_MAX] = '\0';
+	}
+
+	ac.change.count = RR_NET_ACL_BATCH_MAX;
+	CHECK(rr_net_acl_change_encode(&ac, big, &len) == RR_OK && len == RR_NET_ACL_CHANGE_MAX);
+	CHECK(rr_net_acl_change_decode(big, len, &ac2) == RR_OK && ac2.change.count == 64);
+	ac.change.rows[63].rule.principal[RR_NET_ACL_PATTERN_MAX] = 'p';
+	CHECK(rr_net_acl_change_encode(&ac, big, &len) == RR_ERR_INVALID);
+	ac.change.rows[63].rule.principal[RR_NET_ACL_PATTERN_MAX] = '\0';
+	ac.change.count = 0;
+	CHECK(rr_net_acl_change_encode(&ac, big, &len) == RR_ERR_INVALID);
+	ac.change.count = RR_NET_ACL_BATCH_MAX + 1u;
+	CHECK(rr_net_acl_change_encode(&ac, big, &len) == RR_ERR_INVALID);
 
 	rr_net_acl_ok_t ao = {4, 12, 99};
 	rr_net_acl_ok_t ao2;
@@ -613,13 +653,32 @@ static int test_client_frames(void)
 	CHECK(ao2.request_id == 4 && ao2.version == 12 && ao2.index == 99);
 	CHECK(rr_net_acl_ok_decode(b, RR_NET_ACL_OK_BYTES - 1, &ao2) == RR_ERR_CORRUPT);
 
-	rr_net_acl_list_t al = {5, 3};
+	rr_net_acl_list_t al = {5, 3, ""};
 	rr_net_acl_list_t al2;
 
-	rr_net_acl_list_encode(&al, b);
-	CHECK(rr_net_acl_list_decode(b, RR_NET_ACL_LIST_BYTES, &al2) == RR_OK);
-	CHECK(al2.request_id == 5 && al2.index == 3);
-	CHECK(rr_net_acl_list_decode(b, RR_NET_ACL_LIST_BYTES + 1, &al2) == RR_ERR_CORRUPT);
+	CHECK(rr_net_acl_list_encode(&al, b, &len) == RR_OK && len == RR_NET_ACL_LIST_FIXED);
+	CHECK(rr_net_acl_list_decode(b, len, &al2) == RR_OK);
+	CHECK(al2.request_id == 5 && al2.index == 3 && al2.principal[0] == '\0');
+	CHECK(rr_net_acl_list_decode(b, len + 1, &al2) == RR_ERR_CORRUPT);
+	CHECK(rr_net_acl_list_decode(b, len - 1, &al2) == RR_ERR_CORRUPT);
+
+	snprintf(al.principal, sizeof(al.principal), "spiffe://org/a/*");
+	CHECK(rr_net_acl_list_encode(&al, b, &len) == RR_OK);
+	CHECK(len == RR_NET_ACL_LIST_FIXED + strlen("spiffe://org/a/*"));
+	CHECK(rr_net_acl_list_decode(b, len, &al2) == RR_OK);
+	CHECK(strcmp(al2.principal, "spiffe://org/a/*") == 0);
+
+	for (size_t n = 0; n < len; n++) {
+		CHECK(rr_net_acl_list_decode(b, n, &al2) == RR_ERR_CORRUPT);
+	}
+
+	b[10] = 1;
+	CHECK(rr_net_acl_list_decode(b, len, &al2) == RR_ERR_CORRUPT);
+	b[10] = 0;
+	b[RR_NET_ACL_LIST_FIXED] = ' ';
+	CHECK(rr_net_acl_list_decode(b, len, &al2) == RR_ERR_CORRUPT);
+	snprintf(al.principal, sizeof(al.principal), "a b");
+	CHECK(rr_net_acl_list_encode(&al, b, &len) == RR_ERR_INVALID);
 
 	rr_net_acl_rule_t ar = {7, 8, 9, 2, RR_NET_ACL_CONSUME, "p", "t"};
 	rr_net_acl_rule_t ar2;

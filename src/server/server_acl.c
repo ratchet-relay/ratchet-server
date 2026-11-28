@@ -29,10 +29,16 @@ rr_status_t rr_server_acl_change(rr_server_t *srv, const rr_acl_change_t *c, uin
 		return RR_ERR_TIMEOUT;
 	}
 
-	rr_status_t st = rr_acl_table_check(table(srv), c);
+	bool changed = false;
+	rr_status_t st = rr_acl_table_check(table(srv), c, &changed);
 
 	if (st != RR_OK) {
 		return st;
+	}
+
+	if (!changed) {
+		*index = 0;
+		return RR_OK;
 	}
 
 	if (rr_server_queue_room(srv) == 0) {

@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "core/status.h"
+#include "format/acl.h"
 #include "format/record.h"
 #include "net/protocol.h"
 
@@ -13,6 +14,11 @@
  * body length. Decoders check every length against the bytes given and need an exact length. A
  * whole frame is a header (net/frame.h) and a body: rr_net_client_frame_build joins them.
  */
+
+/* The longest ACL_CHANGE body. */
+#define RR_NET_ACL_CHANGE_MAX \
+	(RR_NET_ACL_CHANGE_FIXED +  \
+	 RR_NET_ACL_BATCH_MAX * (RR_NET_ACL_ROW_FIXED + 2u * RR_NET_ACL_PATTERN_MAX))
 
 /* The longest reply body: an ACL rule with the longest patterns. */
 #define RR_NET_CLIENT_REPLY_MAX (RR_NET_ACL_RULE_FIXED + 2u * RR_NET_ACL_PATTERN_MAX)
@@ -69,13 +75,9 @@ typedef struct rr_net_topic_create_ok {
 	uint64_t index;
 } rr_net_topic_create_ok_t;
 
-/* ACL_ADD and ACL_REMOVE carry the same body. */
 typedef struct rr_net_acl_change {
 	uint32_t request_id;
-	uint64_t expected_version;
-	uint8_t actions; /* RR_NET_ACL_* bits */
-	char principal[RR_NET_ACL_PATTERN_MAX + 1];
-	char topic[RR_NET_ACL_PATTERN_MAX + 1];
+	rr_acl_change_t change;
 } rr_net_acl_change_t;
 
 typedef struct rr_net_acl_ok {
@@ -87,6 +89,7 @@ typedef struct rr_net_acl_ok {
 typedef struct rr_net_acl_list {
 	uint32_t request_id;
 	uint32_t index;
+	char principal[RR_NET_ACL_PATTERN_MAX + 1]; /* empty lists every rule */
 } rr_net_acl_list_t;
 
 typedef struct rr_net_acl_rule {
@@ -160,18 +163,20 @@ void rr_net_topic_create_ok_encode(const rr_net_topic_create_ok_t *m, uint8_t *o
 rr_status_t rr_net_topic_create_ok_decode(const uint8_t *body, size_t len,
                                           rr_net_topic_create_ok_t *out);
 
-/* out has FIXED + 2 * RR_NET_ACL_PATTERN_MAX bytes. RR_ERR_INVALID for a pattern that is too long.
- */
+/* out has RR_NET_ACL_CHANGE_MAX bytes. RR_ERR_INVALID for a bad count, operation or row. */
 rr_status_t rr_net_acl_change_encode(const rr_net_acl_change_t *m, uint8_t *out, size_t *len);
 
-/* RR_ERR_CORRUPT for a wrong length or a reserved field that is not zero. Patterns are unchecked.
+/* RR_ERR_CORRUPT for a wrong length, a reserved field that is not zero or a row that is not valid.
  */
 rr_status_t rr_net_acl_change_decode(const uint8_t *body, size_t len, rr_net_acl_change_t *out);
 
 void rr_net_acl_ok_encode(const rr_net_acl_ok_t *m, uint8_t *out);
 rr_status_t rr_net_acl_ok_decode(const uint8_t *body, size_t len, rr_net_acl_ok_t *out);
 
-void rr_net_acl_list_encode(const rr_net_acl_list_t *m, uint8_t *out);
+/* out has RR_NET_ACL_LIST_FIXED + RR_NET_ACL_PATTERN_MAX bytes. RR_ERR_INVALID for a bad filter. */
+rr_status_t rr_net_acl_list_encode(const rr_net_acl_list_t *m, uint8_t *out, size_t *len);
+
+/* RR_ERR_CORRUPT for a wrong length, a reserved field that is not zero or a bad filter. */
 rr_status_t rr_net_acl_list_decode(const uint8_t *body, size_t len, rr_net_acl_list_t *out);
 
 /* out has FIXED + 2 * RR_NET_ACL_PATTERN_MAX bytes. RR_ERR_INVALID for a pattern that is too long.

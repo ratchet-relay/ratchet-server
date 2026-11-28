@@ -165,45 +165,112 @@ static rr_status_t remove_actions(rr_acl_table_t *t, const rr_acl_rule_t *r)
 	return RR_OK;
 }
 
-rr_status_t rr_acl_table_check(const rr_acl_table_t *t, const rr_acl_change_t *c)
+static rr_status_t remove_principal(rr_acl_table_t *t, const char *principal)
 {
-	if ((c->op != RR_ACL_OP_ADD && c->op != RR_ACL_OP_REMOVE) ||
-	    rr_acl_rule_check(&c->rule) != RR_OK) {
+	size_t kept = 0;
+
+	for (size_t i = 0; i < t->count; i++) {
+		if (strcmp(t->rules[i].principal, principal) != 0) {
+			t->rules[kept++] = t->rules[i];
+		}
+	}
+
+	if (kept == t->count) {
+		return RR_ERR_NOT_FOUND;
+	}
+
+	t->count = kept;
+	return RR_OK;
+}
+
+static bool same_rules(const rr_acl_table_t *a, const rr_acl_table_t *b)
+{
+	if (a->count != b->count) {
+		return false;
+	}
+
+	for (size_t i = 0; i < a->count; i++) {
+		if (a->rules[i].actions != b->rules[i].actions ||
+		    strcmp(a->rules[i].principal, b->rules[i].principal) != 0 ||
+		    strcmp(a->rules[i].topic, b->rules[i].topic) != 0) {
+			return false;
+		}
+	}
+
+	return true;
+}
+
+/* Run every row on a copy, so a failed row leaves the table as it was. The caller frees work. */
+static rr_status_t trial(const rr_acl_table_t *t, const rr_acl_change_t *c, rr_acl_table_t *work,
+                         bool *changed)
+{
+	if (c->count == 0 || c->count > RR_ACL_BATCH_MAX) {
 		return RR_ERR_INVALID;
+	}
+
+	for (uint32_t i = 0; i < c->count; i++) {
+		if (rr_acl_row_check(&c->rows[i]) != RR_OK) {
+			return RR_ERR_INVALID;
+		}
 	}
 
 	if (c->expected_version != t->version) {
 		return RR_ERR_CONFLICT;
 	}
 
-	bool known = find(t, &c->rule) != SIZE_MAX;
+	rr_status_t st = rr_acl_table_load(work, t->version, t->rules, t->count);
 
-	if (c->op == RR_ACL_OP_REMOVE && !known) {
-		return RR_ERR_NOT_FOUND;
+	for (uint32_t i = 0; st == RR_OK && i < c->count; i++) {
+		const rr_acl_row_t *row = &c->rows[i];
+
+		if (row->op == RR_ACL_OP_ADD) {
+			st = add(work, &row->rule);
+		} else if (row->op == RR_ACL_OP_REMOVE) {
+			st = remove_actions(work, &row->rule);
+		} else {
+			st = remove_principal(work, row->rule.principal);
+		}
 	}
 
-	if (c->op == RR_ACL_OP_ADD && !known && t->count >= RR_ACL_RULES_MAX) {
-		return RR_ERR_LIMIT;
+	if (st == RR_OK) {
+		*changed = !same_rules(t, work);
 	}
 
-	return RR_OK;
+	return st;
+}
+
+rr_status_t rr_acl_table_check(const rr_acl_table_t *t, const rr_acl_change_t *c, bool *changed)
+{
+	rr_acl_table_t work = {0};
+	bool diff = false;
+	rr_status_t st = trial(t, c, &work, &diff);
+
+	rr_free(work.rules);
+
+	if (st == RR_OK && changed != NULL) {
+		*changed = diff;
+	}
+
+	return st;
 }
 
 rr_status_t rr_acl_table_change(rr_acl_table_t *t, const rr_acl_change_t *c)
 {
-	rr_status_t st = rr_acl_table_check(t, c);
+	rr_acl_table_t work = {0};
+	bool changed = false;
+	rr_status_t st = trial(t, c, &work, &changed);
 
-	if (st != RR_OK) {
+	if (st != RR_OK || !changed) {
+		rr_free(work.rules);
 		return st;
 	}
 
-	st = c->op == RR_ACL_OP_ADD ? add(t, &c->rule) : remove_actions(t, &c->rule);
-
-	if (st == RR_OK) {
-		t->version++;
-	}
-
-	return st;
+	rr_free(t->rules);
+	t->rules = work.rules;
+	t->count = work.count;
+	t->cap = work.cap;
+	t->version++;
+	return RR_OK;
 }
 
 bool rr_acl_table_allows(const rr_acl_table_t *t, const char *principal, const char *topic,

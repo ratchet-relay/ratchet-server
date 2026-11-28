@@ -25,12 +25,25 @@ static rr_acl_change_t change(uint8_t op, uint64_t version, const char *principa
 	rr_acl_change_t c;
 
 	memset(&c, 0, sizeof(c));
-	c.op = op;
+	c.count = 1;
 	c.expected_version = version;
-	c.rule.actions = actions;
-	snprintf(c.rule.principal, sizeof(c.rule.principal), "%s", principal);
-	snprintf(c.rule.topic, sizeof(c.rule.topic), "%s", topic);
+	c.rows[0].op = op;
+	c.rows[0].rule.actions = actions;
+	snprintf(c.rows[0].rule.principal, sizeof(c.rows[0].rule.principal), "%s", principal);
+	snprintf(c.rows[0].rule.topic, sizeof(c.rows[0].rule.topic), "%s", topic);
 	return c;
+}
+
+static void push(rr_acl_change_t *c, uint8_t op, const char *principal, const char *topic,
+                 uint8_t actions)
+{
+	rr_acl_row_t *r = &c->rows[c->count++];
+
+	memset(r, 0, sizeof(*r));
+	r->op = op;
+	r->rule.actions = actions;
+	snprintf(r->rule.principal, sizeof(r->rule.principal), "%s", principal);
+	snprintf(r->rule.topic, sizeof(r->rule.topic), "%s", topic);
 }
 
 static int test_table_changes(void)
@@ -73,7 +86,7 @@ static int test_table_changes(void)
 	CHECK(rr_acl_table_change(t, &rm) == RR_OK);
 	CHECK(rr_acl_table_count(t) == 1 && strcmp(rr_acl_table_rule(t, 0)->topic, "billing") == 0);
 
-	rm.rule.actions = 0;
+	rm.rows[0].rule.actions = 0;
 	CHECK(rr_acl_table_change(t, &rm) == RR_ERR_INVALID);
 	rm = change(9, 5, "a", "b", 1);
 	CHECK(rr_acl_table_change(t, &rm) == RR_ERR_INVALID);
@@ -122,29 +135,121 @@ static int test_table_allows(void)
 	return 0;
 }
 
+static int fill(rr_acl_table_t *t, uint32_t total)
+{
+	for (uint32_t i = 0; i < total; i += RR_ACL_BATCH_MAX) {
+		rr_acl_change_t c = change(RR_ACL_OP_ADD, i / RR_ACL_BATCH_MAX, "p", "x", RR_ACL_PUBLISH);
+
+		c.count = 0;
+
+		for (uint32_t j = 0; j < RR_ACL_BATCH_MAX && i + j < total; j++) {
+			char topic[32];
+
+			snprintf(topic, sizeof(topic), "t%u", (unsigned) (i + j));
+			push(&c, RR_ACL_OP_ADD, "p", topic, RR_ACL_PUBLISH);
+		}
+
+		CHECK(rr_acl_table_change(t, &c) == RR_OK);
+	}
+
+	return 0;
+}
+
 static int test_table_limit(void)
 {
 	rr_acl_table_t *t = NULL;
 
 	CHECK(rr_acl_table_create(&t) == RR_OK);
+	CHECK(fill(t, RR_ACL_RULES_MAX) == 0);
+	CHECK(rr_acl_table_count(t) == RR_ACL_RULES_MAX);
 
-	for (uint32_t i = 0; i < RR_ACL_RULES_MAX; i++) {
-		char topic[32];
-
-		snprintf(topic, sizeof(topic), "t%u", (unsigned) i);
-
-		rr_acl_change_t c = change(RR_ACL_OP_ADD, i, "p", topic, RR_ACL_PUBLISH);
-
-		CHECK(rr_acl_table_change(t, &c) == RR_OK);
-	}
-
-	rr_acl_change_t extra = change(RR_ACL_OP_ADD, RR_ACL_RULES_MAX, "p", "extra", RR_ACL_PUBLISH);
+	uint64_t v = rr_acl_table_version(t);
+	rr_acl_change_t extra = change(RR_ACL_OP_ADD, v, "p", "extra", RR_ACL_PUBLISH);
 
 	CHECK(rr_acl_table_change(t, &extra) == RR_ERR_LIMIT);
-	CHECK(rr_acl_table_version(t) == RR_ACL_RULES_MAX);
+	CHECK(rr_acl_table_version(t) == v);
 
-	extra = change(RR_ACL_OP_ADD, RR_ACL_RULES_MAX, "p", "t0", RR_ACL_CONSUME);
+	extra = change(RR_ACL_OP_ADD, v, "p", "t0", RR_ACL_CONSUME);
 	CHECK(rr_acl_table_change(t, &extra) == RR_OK);
+
+	rr_acl_table_destroy(t);
+	return 0;
+}
+
+static int test_batch(void)
+{
+	rr_acl_table_t *t = NULL;
+	bool changed = false;
+
+	CHECK(rr_acl_table_create(&t) == RR_OK);
+
+	rr_acl_change_t c = change(RR_ACL_OP_ADD, 0, "spiffe://org/a", "t1", RR_ACL_PUBLISH);
+
+	push(&c, RR_ACL_OP_ADD, "spiffe://org/a", "t2", RR_ACL_CONSUME);
+	push(&c, RR_ACL_OP_ADD, "spiffe://org/b", "t1", RR_ACL_PUBLISH);
+	CHECK(rr_acl_table_check(t, &c, &changed) == RR_OK && changed);
+	CHECK(rr_acl_table_version(t) == 0 && rr_acl_table_count(t) == 0);
+	CHECK(rr_acl_table_change(t, &c) == RR_OK);
+	CHECK(rr_acl_table_version(t) == 1 && rr_acl_table_count(t) == 3);
+
+	c = change(RR_ACL_OP_ADD, 1, "spiffe://org/a", "t1", RR_ACL_PUBLISH);
+	push(&c, RR_ACL_OP_ADD, "spiffe://org/a", "t2", RR_ACL_CONSUME);
+	CHECK(rr_acl_table_check(t, &c, &changed) == RR_OK && !changed);
+	CHECK(rr_acl_table_change(t, &c) == RR_OK && rr_acl_table_version(t) == 1);
+
+	c = change(RR_ACL_OP_ADD, 1, "spiffe://org/c", "t1", RR_ACL_PUBLISH);
+	push(&c, RR_ACL_OP_REMOVE, "spiffe://org/c", "t1", RR_ACL_PUBLISH);
+	CHECK(rr_acl_table_check(t, &c, &changed) == RR_OK && !changed);
+	CHECK(rr_acl_table_change(t, &c) == RR_OK);
+	CHECK(rr_acl_table_version(t) == 1 && rr_acl_table_count(t) == 3);
+
+	c = change(RR_ACL_OP_ADD, 1, "spiffe://org/d", "t1", RR_ACL_PUBLISH);
+	push(&c, RR_ACL_OP_REMOVE, "spiffe://org/nobody", "t1", RR_ACL_PUBLISH);
+	CHECK(rr_acl_table_check(t, &c, NULL) == RR_ERR_NOT_FOUND);
+	CHECK(rr_acl_table_change(t, &c) == RR_ERR_NOT_FOUND);
+	CHECK(rr_acl_table_version(t) == 1 && rr_acl_table_count(t) == 3);
+	CHECK(!rr_acl_table_allows(t, "spiffe://org/d", "t1", RR_ACL_PUBLISH));
+
+	c.expected_version = 0;
+	CHECK(rr_acl_table_change(t, &c) == RR_ERR_CONFLICT);
+
+	c = change(RR_ACL_OP_REMOVE_PRINCIPAL, 1, "spiffe://org/a", "", 0);
+	CHECK(rr_acl_table_change(t, &c) == RR_OK);
+	CHECK(rr_acl_table_version(t) == 2 && rr_acl_table_count(t) == 1);
+	CHECK(!rr_acl_table_allows(t, "spiffe://org/a", "t1", RR_ACL_PUBLISH));
+	CHECK(rr_acl_table_allows(t, "spiffe://org/b", "t1", RR_ACL_PUBLISH));
+
+	CHECK(rr_acl_table_change(t, &c) == RR_ERR_CONFLICT);
+	c.expected_version = 2;
+	CHECK(rr_acl_table_change(t, &c) == RR_ERR_NOT_FOUND);
+
+	c = change(RR_ACL_OP_REMOVE_PRINCIPAL, 2, "spiffe://org/*", "", 0);
+	CHECK(rr_acl_table_change(t, &c) == RR_ERR_NOT_FOUND);
+	CHECK(rr_acl_table_count(t) == 1);
+
+	rr_acl_table_destroy(t);
+	return 0;
+}
+
+static int test_batch_limit(void)
+{
+	rr_acl_table_t *t = NULL;
+
+	CHECK(rr_acl_table_create(&t) == RR_OK);
+	CHECK(fill(t, RR_ACL_RULES_MAX - 1u) == 0);
+	CHECK(rr_acl_table_count(t) == RR_ACL_RULES_MAX - 1u);
+
+	uint64_t v = rr_acl_table_version(t);
+	rr_acl_change_t c = change(RR_ACL_OP_ADD, v, "q", "a", RR_ACL_PUBLISH);
+
+	push(&c, RR_ACL_OP_ADD, "q", "b", RR_ACL_PUBLISH);
+	CHECK(rr_acl_table_change(t, &c) == RR_ERR_LIMIT);
+	CHECK(rr_acl_table_count(t) == RR_ACL_RULES_MAX - 1u && rr_acl_table_version(t) == v);
+
+	c = change(RR_ACL_OP_ADD, v, "q", "a", RR_ACL_PUBLISH);
+	push(&c, RR_ACL_OP_REMOVE, "q", "a", RR_ACL_PUBLISH);
+	push(&c, RR_ACL_OP_ADD, "q", "b", RR_ACL_PUBLISH);
+	CHECK(rr_acl_table_change(t, &c) == RR_OK && rr_acl_table_count(t) == RR_ACL_RULES_MAX);
 
 	rr_acl_table_destroy(t);
 	return 0;
@@ -234,6 +339,36 @@ static int test_apply(void)
 	buf[0] = 9;
 	CHECK(rr_apply_entry(a, &e) == RR_ERR_CORRUPT);
 	CHECK(rr_apply_entry(a, &e) == RR_ERR_IO);
+
+	rr_apply_destroy(a);
+	return 0;
+}
+
+static int test_apply_noop(void)
+{
+	rr_apply_t *a = NULL;
+	uint8_t buf[RR_ACL_PAYLOAD_MAX_BYTES];
+	rr_status_t st = RR_ERR_INVALID;
+
+	CHECK(rr_apply_create(0, &a) == RR_OK);
+
+	rr_acl_change_t c = change(RR_ACL_OP_ADD, 0, "spiffe://org/root", "*", RR_ACL_ADMIN);
+	rr_txlog_entry_t e = acl_entry(1, &c, buf);
+
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	c.expected_version = 1;
+	e = acl_entry(2, &c, buf);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_acl_result(a, &st) == 2 && st == RR_OK);
+	CHECK(rr_acl_table_version(rr_apply_acl(a)) == 1);
+
+	c = change(RR_ACL_OP_ADD, 1, "spiffe://org/a", "t", RR_ACL_PUBLISH);
+	push(&c, RR_ACL_OP_ADD, "spiffe://org/b", "t", RR_ACL_PUBLISH);
+	push(&c, RR_ACL_OP_REMOVE, "spiffe://org/nobody", "t", RR_ACL_PUBLISH);
+	e = acl_entry(3, &c, buf);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_acl_result(a, &st) == 3 && st == RR_ERR_NOT_FOUND);
+	CHECK(rr_acl_table_version(rr_apply_acl(a)) == 1 && rr_acl_table_count(rr_apply_acl(a)) == 1);
 
 	rr_apply_destroy(a);
 	return 0;
@@ -330,6 +465,6 @@ static int test_checkpoint_empty(void)
 
 int main(void)
 {
-	return test_table_changes() || test_table_allows() || test_table_limit() || test_table_load() ||
-	       test_apply() || test_checkpoint() || test_checkpoint_empty();
+	return test_table_changes() || test_table_allows() || test_table_limit() || test_batch() ||
+	       test_batch_limit() || test_table_load() || test_apply() || test_apply_noop() || test_checkpoint() || test_checkpoint_empty();
 }

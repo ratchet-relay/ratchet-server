@@ -3,54 +3,104 @@
 #include "core/endian.h"
 #include "format/acl.h"
 
+rr_status_t rr_acl_row_check(const rr_acl_row_t *row)
+{
+	if (row->op == RR_ACL_OP_ADD || row->op == RR_ACL_OP_REMOVE) {
+		return rr_acl_rule_check(&row->rule);
+	}
+
+	if (row->op == RR_ACL_OP_REMOVE_PRINCIPAL && row->rule.actions == 0 &&
+	    row->rule.topic[0] == '\0' && rr_acl_pattern_valid(row->rule.principal)) {
+		return RR_OK;
+	}
+
+	return RR_ERR_INVALID;
+}
+
 rr_status_t rr_acl_payload_encode(const rr_acl_change_t *c, uint8_t *out, size_t *len)
 {
-	if ((c->op != RR_ACL_OP_ADD && c->op != RR_ACL_OP_REMOVE) ||
-	    rr_acl_rule_check(&c->rule) != RR_OK) {
+	if (c->count == 0 || c->count > RR_ACL_BATCH_MAX) {
 		return RR_ERR_INVALID;
 	}
 
-	size_t plen = strlen(c->rule.principal);
-	size_t tlen = strlen(c->rule.topic);
+	for (uint32_t i = 0; i < c->count; i++) {
+		if (rr_acl_row_check(&c->rows[i]) != RR_OK) {
+			return RR_ERR_INVALID;
+		}
+	}
 
 	out[0] = RR_ACL_PAYLOAD_VERSION;
-	out[1] = c->op;
-	out[2] = c->rule.actions;
-	out[3] = 0;
-	rr_put_le16(out + 4, (uint16_t) plen);
-	rr_put_le16(out + 6, (uint16_t) tlen);
-	rr_put_le64(out + 8, c->expected_version);
-	memcpy(out + RR_ACL_PAYLOAD_FIXED_BYTES, c->rule.principal, plen);
-	memcpy(out + RR_ACL_PAYLOAD_FIXED_BYTES + plen, c->rule.topic, tlen);
-	*len = RR_ACL_PAYLOAD_FIXED_BYTES + plen + tlen;
+	out[1] = 0;
+	rr_put_le16(out + 2, (uint16_t) c->count);
+	rr_put_le64(out + 4, c->expected_version);
+
+	size_t at = RR_ACL_PAYLOAD_FIXED_BYTES;
+
+	for (uint32_t i = 0; i < c->count; i++) {
+		const rr_acl_row_t *r = &c->rows[i];
+		size_t plen = strlen(r->rule.principal);
+		size_t tlen = strlen(r->rule.topic);
+
+		out[at] = r->op;
+		out[at + 1u] = r->rule.actions;
+		rr_put_le16(out + at + 2u, (uint16_t) plen);
+		rr_put_le16(out + at + 4u, (uint16_t) tlen);
+		memcpy(out + at + RR_ACL_ROW_FIXED_BYTES, r->rule.principal, plen);
+		memcpy(out + at + RR_ACL_ROW_FIXED_BYTES + plen, r->rule.topic, tlen);
+		at += RR_ACL_ROW_FIXED_BYTES + plen + tlen;
+	}
+
+	*len = at;
 	return RR_OK;
 }
 
 rr_status_t rr_acl_payload_decode(const uint8_t *in, size_t len, rr_acl_change_t *out)
 {
-	if (len < RR_ACL_PAYLOAD_FIXED_BYTES || in[0] != RR_ACL_PAYLOAD_VERSION || in[3] != 0 ||
-	    (in[1] != RR_ACL_OP_ADD && in[1] != RR_ACL_OP_REMOVE)) {
+	if (len < RR_ACL_PAYLOAD_FIXED_BYTES || in[0] != RR_ACL_PAYLOAD_VERSION || in[1] != 0) {
 		return RR_ERR_CORRUPT;
 	}
 
-	size_t plen = rr_get_le16(in + 4);
-	size_t tlen = rr_get_le16(in + 6);
+	size_t count = rr_get_le16(in + 2);
 
-	if (plen > RR_ACL_PATTERN_MAX || tlen > RR_ACL_PATTERN_MAX ||
-	    len != RR_ACL_PAYLOAD_FIXED_BYTES + plen + tlen) {
+	if (count == 0 || count > RR_ACL_BATCH_MAX) {
 		return RR_ERR_CORRUPT;
 	}
 
 	rr_acl_change_t c;
 
 	memset(&c, 0, sizeof(c));
-	c.op = in[1];
-	c.rule.actions = in[2];
-	c.expected_version = rr_get_le64(in + 8);
-	memcpy(c.rule.principal, in + RR_ACL_PAYLOAD_FIXED_BYTES, plen);
-	memcpy(c.rule.topic, in + RR_ACL_PAYLOAD_FIXED_BYTES + plen, tlen);
+	c.count = (uint32_t) count;
+	c.expected_version = rr_get_le64(in + 4);
 
-	if (rr_acl_rule_check(&c.rule) != RR_OK) {
+	size_t at = RR_ACL_PAYLOAD_FIXED_BYTES;
+
+	for (size_t i = 0; i < count; i++) {
+		if (len - at < RR_ACL_ROW_FIXED_BYTES) {
+			return RR_ERR_CORRUPT;
+		}
+
+		rr_acl_row_t *r = &c.rows[i];
+		size_t plen = rr_get_le16(in + at + 2u);
+		size_t tlen = rr_get_le16(in + at + 4u);
+
+		if (plen > RR_ACL_PATTERN_MAX || tlen > RR_ACL_PATTERN_MAX ||
+		    len - at - RR_ACL_ROW_FIXED_BYTES < plen + tlen) {
+			return RR_ERR_CORRUPT;
+		}
+
+		r->op = in[at];
+		r->rule.actions = in[at + 1u];
+		memcpy(r->rule.principal, in + at + RR_ACL_ROW_FIXED_BYTES, plen);
+		memcpy(r->rule.topic, in + at + RR_ACL_ROW_FIXED_BYTES + plen, tlen);
+
+		if (rr_acl_row_check(r) != RR_OK) {
+			return RR_ERR_CORRUPT;
+		}
+
+		at += RR_ACL_ROW_FIXED_BYTES + plen + tlen;
+	}
+
+	if (at != len) {
 		return RR_ERR_CORRUPT;
 	}
 

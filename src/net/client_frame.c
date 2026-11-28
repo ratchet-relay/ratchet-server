@@ -8,6 +8,10 @@
 
 _Static_assert(RR_NET_TOPIC_NAME_BYTES < 128u, "the name length is one byte");
 _Static_assert(RR_NET_ACL_PATTERN_MAX == RR_ACL_PATTERN_MAX, "one pattern size on both sides");
+_Static_assert(RR_NET_ACL_BATCH_MAX == RR_ACL_BATCH_MAX, "one batch size on both sides");
+_Static_assert(RR_NET_ACL_OP_ADD == RR_ACL_OP_ADD && RR_NET_ACL_OP_REMOVE == RR_ACL_OP_REMOVE &&
+                   RR_NET_ACL_OP_REMOVE_PRINCIPAL == RR_ACL_OP_REMOVE_PRINCIPAL,
+               "one set of operations on both sides");
 _Static_assert(RR_NET_ACL_PUBLISH == RR_ACL_PUBLISH && RR_NET_ACL_CONSUME == RR_ACL_CONSUME &&
                    RR_NET_ACL_ADMIN == RR_ACL_ADMIN,
                "one action value on both sides");
@@ -181,47 +185,94 @@ rr_status_t rr_net_topic_create_ok_decode(const uint8_t *body, size_t len,
 
 rr_status_t rr_net_acl_change_encode(const rr_net_acl_change_t *m, uint8_t *out, size_t *len)
 {
-	size_t plen = strnlen(m->principal, RR_NET_ACL_PATTERN_MAX + 1u);
-	size_t tlen = strnlen(m->topic, RR_NET_ACL_PATTERN_MAX + 1u);
+	const rr_acl_change_t *c = &m->change;
 
-	if (plen > RR_NET_ACL_PATTERN_MAX || tlen > RR_NET_ACL_PATTERN_MAX) {
+	if (c->count == 0 || c->count > RR_NET_ACL_BATCH_MAX) {
 		return RR_ERR_INVALID;
 	}
 
 	rr_put_le32(out, m->request_id);
-	rr_put_le64(out + 4, m->expected_version);
-	out[12] = m->actions;
-	out[13] = 0;
-	rr_put_le16(out + 14, (uint16_t) plen);
-	rr_put_le16(out + 16, (uint16_t) tlen);
-	rr_put_le16(out + 18, 0);
-	memcpy(out + RR_NET_ACL_CHANGE_FIXED, m->principal, plen);
-	memcpy(out + RR_NET_ACL_CHANGE_FIXED + plen, m->topic, tlen);
-	*len = RR_NET_ACL_CHANGE_FIXED + plen + tlen;
+	rr_put_le64(out + 4, c->expected_version);
+	rr_put_le16(out + 12, (uint16_t) c->count);
+	rr_put_le16(out + 14, 0);
+
+	size_t at = RR_NET_ACL_CHANGE_FIXED;
+
+	for (uint32_t i = 0; i < c->count; i++) {
+		const rr_acl_row_t *r = &c->rows[i];
+
+		if (rr_acl_row_check(r) != RR_OK) {
+			return RR_ERR_INVALID;
+		}
+
+		size_t plen = strlen(r->rule.principal);
+		size_t tlen = strlen(r->rule.topic);
+
+		out[at] = r->op;
+		out[at + 1u] = r->rule.actions;
+		rr_put_le16(out + at + 2u, (uint16_t) plen);
+		rr_put_le16(out + at + 4u, (uint16_t) tlen);
+		memcpy(out + at + RR_NET_ACL_ROW_FIXED, r->rule.principal, plen);
+		memcpy(out + at + RR_NET_ACL_ROW_FIXED + plen, r->rule.topic, tlen);
+		at += RR_NET_ACL_ROW_FIXED + plen + tlen;
+	}
+
+	*len = at;
 	return RR_OK;
 }
 
 rr_status_t rr_net_acl_change_decode(const uint8_t *body, size_t len, rr_net_acl_change_t *out)
 {
-	if (len < RR_NET_ACL_CHANGE_FIXED || body[13] != 0 || rr_get_le16(body + 18) != 0) {
+	if (len < RR_NET_ACL_CHANGE_FIXED || rr_get_le16(body + 14) != 0) {
 		return RR_ERR_CORRUPT;
 	}
 
-	size_t plen = rr_get_le16(body + 14);
-	size_t tlen = rr_get_le16(body + 16);
+	size_t count = rr_get_le16(body + 12);
 
-	if (plen > RR_NET_ACL_PATTERN_MAX || tlen > RR_NET_ACL_PATTERN_MAX ||
-	    len != RR_NET_ACL_CHANGE_FIXED + plen + tlen) {
+	if (count == 0 || count > RR_NET_ACL_BATCH_MAX) {
 		return RR_ERR_CORRUPT;
 	}
 
-	out->request_id = rr_get_le32(body);
-	out->expected_version = rr_get_le64(body + 4);
-	out->actions = body[12];
-	memcpy(out->principal, body + RR_NET_ACL_CHANGE_FIXED, plen);
-	out->principal[plen] = '\0';
-	memcpy(out->topic, body + RR_NET_ACL_CHANGE_FIXED + plen, tlen);
-	out->topic[tlen] = '\0';
+	rr_net_acl_change_t m;
+
+	memset(&m, 0, sizeof(m));
+	m.request_id = rr_get_le32(body);
+	m.change.expected_version = rr_get_le64(body + 4);
+	m.change.count = (uint32_t) count;
+
+	size_t at = RR_NET_ACL_CHANGE_FIXED;
+
+	for (size_t i = 0; i < count; i++) {
+		if (len - at < RR_NET_ACL_ROW_FIXED) {
+			return RR_ERR_CORRUPT;
+		}
+
+		rr_acl_row_t *r = &m.change.rows[i];
+		size_t plen = rr_get_le16(body + at + 2u);
+		size_t tlen = rr_get_le16(body + at + 4u);
+
+		if (plen > RR_NET_ACL_PATTERN_MAX || tlen > RR_NET_ACL_PATTERN_MAX ||
+		    len - at - RR_NET_ACL_ROW_FIXED < plen + tlen) {
+			return RR_ERR_CORRUPT;
+		}
+
+		r->op = body[at];
+		r->rule.actions = body[at + 1u];
+		memcpy(r->rule.principal, body + at + RR_NET_ACL_ROW_FIXED, plen);
+		memcpy(r->rule.topic, body + at + RR_NET_ACL_ROW_FIXED + plen, tlen);
+
+		if (rr_acl_row_check(r) != RR_OK) {
+			return RR_ERR_CORRUPT;
+		}
+
+		at += RR_NET_ACL_ROW_FIXED + plen + tlen;
+	}
+
+	if (at != len) {
+		return RR_ERR_CORRUPT;
+	}
+
+	*out = m;
 	return RR_OK;
 }
 
@@ -244,20 +295,47 @@ rr_status_t rr_net_acl_ok_decode(const uint8_t *body, size_t len, rr_net_acl_ok_
 	return RR_OK;
 }
 
-void rr_net_acl_list_encode(const rr_net_acl_list_t *m, uint8_t *out)
+rr_status_t rr_net_acl_list_encode(const rr_net_acl_list_t *m, uint8_t *out, size_t *len)
 {
+	size_t plen = strnlen(m->principal, RR_NET_ACL_PATTERN_MAX + 1u);
+
+	if (plen > RR_NET_ACL_PATTERN_MAX || (plen > 0 && !rr_acl_pattern_valid(m->principal))) {
+		return RR_ERR_INVALID;
+	}
+
 	rr_put_le32(out, m->request_id);
 	rr_put_le32(out + 4, m->index);
+	rr_put_le16(out + 8, (uint16_t) plen);
+	rr_put_le16(out + 10, 0);
+	memcpy(out + RR_NET_ACL_LIST_FIXED, m->principal, plen);
+	*len = RR_NET_ACL_LIST_FIXED + plen;
+	return RR_OK;
 }
 
 rr_status_t rr_net_acl_list_decode(const uint8_t *body, size_t len, rr_net_acl_list_t *out)
 {
-	if (len != RR_NET_ACL_LIST_BYTES) {
+	if (len < RR_NET_ACL_LIST_FIXED || rr_get_le16(body + 10) != 0) {
 		return RR_ERR_CORRUPT;
 	}
 
-	out->request_id = rr_get_le32(body);
-	out->index = rr_get_le32(body + 4);
+	size_t plen = rr_get_le16(body + 8);
+
+	if (plen > RR_NET_ACL_PATTERN_MAX || len != RR_NET_ACL_LIST_FIXED + plen) {
+		return RR_ERR_CORRUPT;
+	}
+
+	rr_net_acl_list_t m;
+
+	memset(&m, 0, sizeof(m));
+	m.request_id = rr_get_le32(body);
+	m.index = rr_get_le32(body + 4);
+	memcpy(m.principal, body + RR_NET_ACL_LIST_FIXED, plen);
+
+	if (plen > 0 && !rr_acl_pattern_valid(m.principal)) {
+		return RR_ERR_CORRUPT;
+	}
+
+	*out = m;
 	return RR_OK;
 }
 
