@@ -1,5 +1,6 @@
 #include <string.h>
 
+#include "abi/hooks.h"
 #include "core/endian.h"
 #include "core/limits.h"
 #include "core/log.h"
@@ -25,6 +26,8 @@ typedef struct txn_session {
 	size_t cap;
 	uint32_t count;
 	txn_ids_t ids;
+	uint64_t begin_us;       /* set only while an extension has hooks */
+	uint64_t principal_hash; /* the same */
 } txn_session_t;
 
 static size_t bucket_of(uint64_t session_id)
@@ -68,6 +71,25 @@ static void drop_session(struct rr_server *srv, txn_session_t *s)
 
 	*link = s->next;
 	rr_free(s);
+}
+
+/* An open transaction ends with no commit. Call it before the staged messages are freed. */
+static void hook_txn_abort(const txn_session_t *s, uint32_t reason)
+{
+	rr_ext_txn_event_t ev;
+
+	if (!rr_hooks_active() || s->aborted) {
+		return;
+	}
+
+	memset(&ev, 0, sizeof(ev));
+	ev.reason = reason;
+	ev.messages = s->count;
+	ev.bytes = (uint32_t) s->len;
+	ev.session_id = s->session_id;
+	ev.principal_hash = s->principal_hash;
+	ev.start_us = s->begin_us;
+	rr_hooks_on_txn_abort(&ev);
 }
 
 static void reply_error(struct rr_server *srv, client_req_t *req, uint32_t rid, uint16_t code)
@@ -204,6 +226,17 @@ static void handle_begin(struct rr_server *srv, client_req_t *req)
 	s->aborted = false;
 	s->deadline_us = now_us() + (uint64_t) srv->cfg.global.txn_timeout_ms * 1000ull;
 
+	if (rr_hooks_active()) {
+		rr_ext_txn_event_t ev;
+
+		memset(&ev, 0, sizeof(ev));
+		ev.session_id = req->session_id;
+		ev.principal_hash = rr_hooks_principal_hash(req->principal);
+		rr_hooks_on_txn_begin(&ev);
+		s->begin_us = ev.start_us;
+		s->principal_hash = ev.principal_hash;
+	}
+
 	rr_net_begin_ok_t ok = {rid, srv->cfg.global.txn_timeout_ms};
 
 	rr_net_begin_ok_encode(&ok, req->reply->body);
@@ -285,11 +318,22 @@ static void handle_commit(struct rr_server *srv, client_req_t *req)
 	}
 
 	uint64_t index = 0;
+	uint16_t veto = rr_srvhook_commit_before(req, RR_EXT_COMMIT_TXN, s->count, s->len);
+
+	if (veto != 0) {
+		hook_txn_abort(s, RR_EXT_ABORT_ERROR);
+		drop_session(srv, s);
+		rr_srvhook_commit_after(req, veto);
+		reply_error(srv, req, ref.request_id, veto);
+		return;
+	}
+
 	rr_status_t st = rr_server_commit_encoded(srv, req->session_id, ++srv->txn_seq, s->count,
 	                                          s->buf, s->len, &index);
 
 	if (st == RR_ERR_NOMEM) {
 		srv->txn_seq--;
+		rr_srvhook_commit_after(req, RR_NET_ERR_BUSY);
 		reply_error(srv, req, ref.request_id, RR_NET_ERR_BUSY);
 		return;
 	}
@@ -297,11 +341,13 @@ static void handle_commit(struct rr_server *srv, client_req_t *req)
 	drop_session(srv, s);
 
 	if (st == RR_ERR_DENIED) {
+		rr_srvhook_commit_after(req, RR_NET_ERR_TXN_ABORTED);
 		reply_error(srv, req, ref.request_id, RR_NET_ERR_TXN_ABORTED);
 		return;
 	}
 
 	if (st != RR_OK) {
+		rr_srvhook_commit_after(req, RR_NET_ERR_INTERNAL);
 		rr_srvcl_reply_status(srv, st, ref.request_id, req->reply);
 		rr_srvcl_complete(srv, req);
 		return;
@@ -327,6 +373,7 @@ static void handle_rollback(struct rr_server *srv, client_req_t *req)
 	txn_session_t *s = find(srv, req->session_id);
 
 	if (s != NULL) {
+		hook_txn_abort(s, RR_EXT_ABORT_ROLLBACK);
 		drop_session(srv, s);
 	}
 
@@ -379,11 +426,22 @@ static void handle_prepare(struct rr_server *srv, client_req_t *req)
 	}
 
 	uint64_t index = 0;
+	uint16_t veto = rr_srvhook_commit_before(req, RR_EXT_COMMIT_PREPARE, s->count, s->len);
+
+	if (veto != 0) {
+		hook_txn_abort(s, RR_EXT_ABORT_ERROR);
+		drop_session(srv, s);
+		rr_srvhook_commit_after(req, veto);
+		reply_error(srv, req, rid, veto);
+		return;
+	}
+
 	rr_status_t st = rr_server_prepare_encoded(srv, req->principal, req->session_id, ++srv->txn_seq,
 	                                           s->count, s->buf, s->len, &index);
 
 	if (st == RR_ERR_NOMEM) {
 		srv->txn_seq--;
+		rr_srvhook_commit_after(req, RR_NET_ERR_BUSY);
 		reply_error(srv, req, rid, RR_NET_ERR_BUSY);
 		return;
 	}
@@ -391,11 +449,13 @@ static void handle_prepare(struct rr_server *srv, client_req_t *req)
 	drop_session(srv, s);
 
 	if (st == RR_ERR_DENIED) {
+		rr_srvhook_commit_after(req, RR_NET_ERR_TXN_ABORTED);
 		reply_error(srv, req, rid, RR_NET_ERR_TXN_ABORTED);
 		return;
 	}
 
 	if (st != RR_OK) {
+		rr_srvhook_commit_after(req, RR_NET_ERR_INTERNAL);
 		rr_srvcl_reply_status(srv, st, rid, req->reply);
 		rr_srvcl_complete(srv, req);
 		return;
@@ -458,6 +518,7 @@ static void publish_in_txn(struct rr_server *srv, client_req_t *req, const rr_ne
 
 	for (uint16_t i = 0; i < head->count && code == 0; i++) {
 		rr_net_publish_msg_t m;
+		rr_ext_publish_event_t pev = {0};
 		uint32_t topic_id = 0;
 
 		if (rr_net_publish_next(it, &m) != RR_OK) {
@@ -465,11 +526,23 @@ static void publish_in_txn(struct rr_server *srv, client_req_t *req, const rr_ne
 			break;
 		}
 
-		code = check_message(srv, req->principal, &m, &topic_id);
+		code = rr_srvhook_publish_before(req, &m, true, &pev);
+
+		if (code == 0) {
+			code = check_message(srv, req->principal, &m, &topic_id);
+		}
 
 		if (code == 0) {
 			code = stage_message(srv, s, &m, topic_id, &statuses[i]);
 		}
+
+		int result = code != 0 ? (int) code : 0;
+
+		if (code == 0 && statuses[i] == RR_NET_MSG_CONFLICT) {
+			result = RR_EXT_RESULT_CONFLICT;
+		}
+
+		rr_srvhook_publish_after(&pev, topic_id, result);
 	}
 
 	if (code == 0 && rr_net_publish_finish(it) != RR_OK) {
@@ -477,6 +550,7 @@ static void publish_in_txn(struct rr_server *srv, client_req_t *req, const rr_ne
 	}
 
 	if (code != 0) {
+		hook_txn_abort(s, RR_EXT_ABORT_ERROR);
 		abort_session(srv, s);
 		reply_error(srv, req, head->request_id, code);
 		return;
@@ -499,8 +573,14 @@ static void publish_alone(struct rr_server *srv, client_req_t *req, const rr_net
 	bool reply = head->ack == RR_NET_ACK_COMMIT;
 	uint16_t code = head->count != 1 ? RR_NET_ERR_BAD_REQUEST : 0;
 
+	rr_ext_publish_event_t pev = {0};
+
 	if (code == 0 && (rr_net_publish_next(it, &m) != RR_OK || rr_net_publish_finish(it) != RR_OK)) {
 		code = RR_NET_ERR_BAD_REQUEST;
+	}
+
+	if (code == 0) {
+		code = rr_srvhook_publish_before(req, &m, false, &pev);
 	}
 
 	if (code == 0) {
@@ -521,7 +601,11 @@ static void publish_alone(struct rr_server *srv, client_req_t *req, const rr_net
 	if (code == 0) {
 		rr_put_le32(buf, topic_id);
 		memcpy(buf + RR_TXN_MSG_PREFIX_BYTES, m.record_bytes, m.record_len);
+		code = rr_srvhook_commit_before(req, RR_EXT_COMMIT_ALONE, 1,
+		                                RR_TXN_MSG_PREFIX_BYTES + m.record_len);
+	}
 
+	if (code == 0 && buf != NULL) {
 		rr_status_t st = rr_server_commit_encoded(srv, req->session_id, ++srv->txn_seq, 1, buf,
 		                                          RR_TXN_MSG_PREFIX_BYTES + m.record_len, &index);
 
@@ -529,6 +613,8 @@ static void publish_alone(struct rr_server *srv, client_req_t *req, const rr_net
 			code = 0;
 		} else if (st == RR_ERR_DENIED) {
 			srv->txn_seq--;
+			rr_srvhook_commit_after(req, RR_NET_ERR_NO_LEADER);
+			rr_srvhook_publish_after(&pev, topic_id, RR_NET_ERR_NO_LEADER);
 			rr_srvcl_redirect(srv, head->request_id, req->reply);
 			rr_srvcl_complete(srv, req);
 			rr_free(buf);
@@ -542,6 +628,9 @@ static void publish_alone(struct rr_server *srv, client_req_t *req, const rr_net
 	rr_free(buf);
 
 	if (code != 0) {
+		rr_srvhook_commit_after(req, code);
+		rr_srvhook_publish_after(&pev, topic_id, code);
+
 		if (reply) {
 			reply_error(srv, req, head->request_id, code);
 		} else {
@@ -552,9 +641,13 @@ static void publish_alone(struct rr_server *srv, client_req_t *req, const rr_net
 		return;
 	}
 
+	rr_srvhook_publish_after(&pev, topic_id, 0);
+
 	if (reply) {
 		wait_for_apply(srv, req, head->request_id, index);
 	} else {
+		req->index = index;
+		rr_srvhook_commit_after(req, 0);
 		rr_srvcl_complete(srv, req);
 	}
 }
@@ -591,6 +684,7 @@ void rr_srvtxn_handle(struct rr_server *srv, client_req_t *req)
 		s = find(srv, req->session_id);
 
 		if (s != NULL) {
+			hook_txn_abort(s, RR_EXT_ABORT_DISCONNECT);
 			drop_session(srv, s);
 		}
 
@@ -617,6 +711,8 @@ void rr_srvtxn_handle(struct rr_server *srv, client_req_t *req)
 /* The commit entry is applied: tell the client. */
 static void answer_commit(struct rr_server *srv, client_req_t *req)
 {
+	rr_srvhook_commit_after(req, 0);
+
 	if (req->wait_kind == RR_SRVCL_WAIT_PREPARE) {
 		rr_net_txn_ref_t ref = {.request_id = req->request_id};
 
@@ -665,6 +761,7 @@ static void answer_waits(struct rr_server *srv)
 			answer_commit(srv, req);
 		} else if (now > req->deadline_us) {
 			srv->cl_wait_head = req->wait_next;
+			rr_srvhook_commit_after(req, RR_NET_ERR_BUSY);
 			reply_error(srv, req, req->request_id, RR_NET_ERR_BUSY);
 		} else {
 			break;
@@ -687,6 +784,7 @@ void rr_srvtxn_tick(struct rr_server *srv)
 	for (size_t b = 0; b < RR_SERVER_TXN_BUCKETS; b++) {
 		for (txn_session_t *s = srv->txn_sessions[b]; s != NULL; s = s->next) {
 			if (!s->aborted && (!leader || now > s->deadline_us)) {
+				hook_txn_abort(s, leader ? RR_EXT_ABORT_TIMEOUT : RR_EXT_ABORT_LEADER);
 				abort_session(srv, s);
 			}
 		}
@@ -700,6 +798,7 @@ void rr_srvtxn_close(struct rr_server *srv)
 
 		srv->cl_wait_head = req->wait_next;
 		rr_srvprepared_release(srv, req);
+		rr_srvhook_commit_after(req, RR_NET_ERR_BUSY);
 		reply_error(srv, req, req->request_id, RR_NET_ERR_BUSY);
 	}
 

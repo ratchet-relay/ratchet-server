@@ -2,11 +2,9 @@
 #include <string.h>
 
 #include "abi/hooks.h"
-#include "core/endian.h"
 #include "core/log.h"
 #include "core/macros.h"
 #include "core/mem.h"
-#include "format/principal_hash.h"
 #include "net_client_internal.h"
 #include "platform/clock.h"
 
@@ -101,17 +99,6 @@ static void refuse(rr_net_clients_t *cl, rr_net_conn_t *conn)
 	}
 }
 
-static uint64_t hash_of(const char *principal)
-{
-	uint8_t h[RR_PRINCIPAL_HASH_BYTES] = {0};
-
-	if (rr_principal_hash((const uint8_t *) principal, strlen(principal), h) != RR_OK) {
-		return 0;
-	}
-
-	return rr_get_le64(h);
-}
-
 static uint32_t connections_in_use(const rr_net_clients_t *cl)
 {
 	uint32_t n = 0;
@@ -138,7 +125,7 @@ void rr_net_clients_adopt(rr_net_clients_t *cl, rr_net_accepted_t *a)
 		ev.connections = connections_in_use(cl);
 		ev.max_connections = (uint32_t) cl->cap;
 		ev.principal = a->principal;
-		ev.principal_hash = hash_of(a->principal);
+		ev.principal_hash = rr_hooks_principal_hash(a->principal);
 
 		if (rr_hooks_before_accept(&ev) == RR_EXT_REJECT) {
 			send_refusal(a->conn, RR_NET_ERR_DENIED);

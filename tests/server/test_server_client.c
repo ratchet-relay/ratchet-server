@@ -6,13 +6,17 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "abi/ext.h"
+#include "abi/rr_ext_hooks.h"
 #include "core/endian.h"
 #include "core/log.h"
+#include "crypto/crypto.h"
 #include "format/block.h"
 #include "format/file_header.h"
 #include "net/client_frame.h"
 #include "platform/clock.h"
 #include "platform/dir.h"
+#include "platform/dl.h"
 #include "platform/file.h"
 #include "platform/socket.h"
 #include "platform/thread.h"
@@ -104,6 +108,10 @@ static void clean_nodes(void)
 		snprintf(path, sizeof(path), ROOT "/n%d/topics/pt", i);
 		rm_tree(path);
 		snprintf(path, sizeof(path), ROOT "/n%d/topics/events", i);
+		rm_tree(path);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/hk", i);
+		rm_tree(path);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/vetoed", i);
 		rm_tree(path);
 		snprintf(path, sizeof(path), ROOT "/n%d/topics", i);
 		rm_tree(path);
@@ -737,6 +745,132 @@ static int test_publish(void)
 	/* Committed: 1 alone, 1 with no reply, 1 carrier, and 3 from the transaction. */
 	CHECK(count_messages("orders", 2, &total) == 0);
 	CHECK(total == 6);
+	return 0;
+}
+
+static int prepare(rrt_client_t *c, uint32_t rid, reply_t *r);
+static int is_prepare_ok(const reply_t *r, uint32_t rid, uint8_t id[RR_NET_TXN_ID_BYTES]);
+
+typedef int (*int1_fn)(int);
+
+static int hook_count(const rr_dl_t *dl, int which)
+{
+	rr_dl_fn_t fn = NULL;
+
+	return rr_dl_sym(dl, "rr_test_ext_hook_count", &fn) == RR_OK ? ((int1_fn) fn)(which) : -1000;
+}
+
+static int load_veto(rr_ext_manager_t **m)
+{
+	rr_ext_spec_t spec;
+	rr_file_t f;
+
+	spec.path = EXT_VETO;
+	CHECK(rr_file_open(EXT_VETO, RR_FILE_READ, &f) == RR_OK);
+	CHECK(rr_crypto_sha256_file(&f, spec.sha256) == RR_OK);
+	rr_file_close(&f);
+	CHECK(rr_ext_load(&spec, 1, m) == RR_OK);
+	return 0;
+}
+
+/* Counts of publish before and after, commit before and after, txn begin and abort (6 to 11). */
+static int hooks_are(const rr_dl_t *dl, int pb, int pa, int cb, int ca, int tb, int ta)
+{
+	int want[6] = {pb, pa, cb, ca, tb, ta};
+
+	for (int i = 0; i < 6; i++) {
+		if (hook_count(dl, 6 + i) != want[i]) {
+			fprintf(stderr, "hook count %d is %d, want %d\n", 6 + i, hook_count(dl, 6 + i),
+			        want[i]);
+			return 0;
+		}
+	}
+
+	return 1;
+}
+
+static int test_ext_hooks(void)
+{
+	rr_ext_manager_t *m = NULL;
+	rr_dl_t dl;
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint32_t topic = 0;
+	uint8_t id[RR_NET_TXN_ID_BYTES];
+
+	clean_nodes();
+	CHECK(rr_dl_open(EXT_VETO, &dl) == RR_OK);
+	CHECK(load_veto(&m) == 0);
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "hk", 1, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 1, &topic));
+	CHECK(create(&admin, 2, "vetoed", 1, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 2, &topic));
+	CHECK(acl_change(&admin, RR_NET_FRAME_ACL_ADD, 3, 0, RR_NET_ACL_PUBLISH, USER, "*", &r) == 0);
+	CHECK(is_acl_ok(&r, 3, 1));
+
+	/* A publish with no transaction is a publish and a commit of one message. */
+	CHECK(publish(&user, 4, RR_NET_PUBLISH_ALONE, "hk", 1, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 4, 1, RR_NET_MSG_OK, 0));
+	CHECK(hooks_are(&dl, 1, 1, 1, 1, 0, 0));
+	CHECK(hook_count(&dl, 12) == 0 && hook_count(&dl, 13) == 0);
+	CHECK(hook_count(&dl, 14) == RR_EXT_COMMIT_ALONE && hook_count(&dl, 16) == 1);
+	CHECK(hook_count(&dl, 17) == 1);
+
+	/* The extension rejects the topic "vetoed" before any other check: DENIED, no commit. */
+	CHECK(publish(&user, 5, RR_NET_PUBLISH_ALONE, "vetoed", 2, 10, &r) == 0);
+	CHECK(is_error(&r, 5, RR_NET_ERR_DENIED));
+	CHECK(hooks_are(&dl, 2, 2, 1, 1, 0, 0));
+	CHECK(hook_count(&dl, 12) == RR_NET_ERR_DENIED);
+
+	/* A transaction of two messages commits. */
+	CHECK(simple(&user, RR_NET_FRAME_BEGIN, 6, &r) == 0 && r.type == RR_NET_FRAME_BEGIN_OK);
+	CHECK(publish_two(&user, 7, "hk", 20, 21, &r) == 0);
+	CHECK(is_publish_ok(&r, 7, 2, RR_NET_MSG_OK, RR_NET_MSG_OK));
+	CHECK(simple(&user, RR_NET_FRAME_COMMIT, 8, &r) == 0 && is_commit_ok(&r, 8));
+	CHECK(hooks_are(&dl, 4, 4, 2, 2, 1, 0));
+	CHECK(hook_count(&dl, 14) == RR_EXT_COMMIT_TXN && hook_count(&dl, 16) == 1);
+
+	/* A repeated message id is a soft conflict that the after hook reports. */
+	CHECK(simple(&user, RR_NET_FRAME_BEGIN, 9, &r) == 0);
+	CHECK(publish_two(&user, 10, "hk", 30, 30, &r) == 0);
+	CHECK(is_publish_ok(&r, 10, 2, RR_NET_MSG_OK, RR_NET_MSG_CONFLICT));
+	CHECK(hook_count(&dl, 12) == RR_EXT_RESULT_CONFLICT);
+
+	/* A rollback is an abort with its own reason. */
+	CHECK(simple(&user, RR_NET_FRAME_ROLLBACK, 11, &r) == 0);
+	CHECK(is_simple_ok(&r, RR_NET_FRAME_ROLLBACK_OK, 11));
+	CHECK(hook_count(&dl, 11) == 1 && hook_count(&dl, 15) == RR_EXT_ABORT_ROLLBACK);
+
+	/* The extension rejects a commit of three messages: DENIED, and the transaction ends. */
+	CHECK(simple(&user, RR_NET_FRAME_BEGIN, 12, &r) == 0);
+	CHECK(publish_two(&user, 13, "hk", 40, 41, &r) == 0);
+	CHECK(publish(&user, 14, RR_NET_PUBLISH_IN_TXN, "hk", 42, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 14, 1, RR_NET_MSG_OK, 0));
+	CHECK(simple(&user, RR_NET_FRAME_COMMIT, 15, &r) == 0);
+	CHECK(is_error(&r, 15, RR_NET_ERR_DENIED));
+	CHECK(hook_count(&dl, 13) == RR_NET_ERR_DENIED && hook_count(&dl, 16) == 0);
+	CHECK(hook_count(&dl, 11) == 2 && hook_count(&dl, 15) == RR_EXT_ABORT_ERROR);
+	CHECK(simple(&user, RR_NET_FRAME_COMMIT, 16, &r) == 0);
+	CHECK(is_error(&r, 16, RR_NET_ERR_TXN_UNKNOWN));
+
+	/* PREPARE is a commit of its own kind. */
+	CHECK(simple(&user, RR_NET_FRAME_BEGIN, 17, &r) == 0);
+	CHECK(publish(&user, 18, RR_NET_PUBLISH_IN_TXN, "hk", 50, 10, &r) == 0);
+	CHECK(prepare(&user, 19, &r) == 0 && is_prepare_ok(&r, 19, id));
+	CHECK(hook_count(&dl, 14) == RR_EXT_COMMIT_PREPARE && hook_count(&dl, 13) == 0);
+
+	/* A client that leaves with an open transaction is an abort. */
+	CHECK(simple(&user, RR_NET_FRAME_BEGIN, 20, &r) == 0);
+	rrt_client_close(&user);
+	sleep_ms(500);
+	CHECK(hook_count(&dl, 15) == RR_EXT_ABORT_DISCONNECT);
+
+	rrt_client_close(&admin);
+	stop_nodes(1);
+	rr_ext_unload(m);
+	rr_dl_close(&dl);
 	return 0;
 }
 
@@ -2379,7 +2513,8 @@ static int test_consumer_moves(void)
 	CHECK(rr_net_subscribe_ok_decode(r.body, r.len, &ok) == RR_OK);
 	CHECK(read_until(&a, 1, 6, &flagged) == 0 && !flagged);
 
-	/* It acks four of the six and leaves: the ack travels through the leader, then the lease moves. */
+	/* It acks four of the six and leaves: the ack travels through the leader, then the lease moves.
+	 */
 	CHECK(send_ack(&a, ok.subscription_id, ok.generation, 4) == 0);
 	rrt_client_close(&a);
 	sleep_ms(1500);
@@ -2419,8 +2554,8 @@ static int test_consumer_moves(void)
 }
 
 /*
- * The node of the active consumer stops with no release. The leader drops it after owner_timeout and
- * the standby on the other follower takes over. It starts after the replicated ack, in the next
+ * The node of the active consumer stops with no release. The leader drops it after owner_timeout
+ * and the standby on the other follower takes over. It starts after the replicated ack, in the next
  * generation, and an ack in that generation moves the cursor.
  */
 static int test_owner_node_stop(void)
@@ -2683,6 +2818,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_publish();
+	}
+
+	if (rc == 0) {
+		rc = test_ext_hooks();
 	}
 
 	if (rc == 0) {

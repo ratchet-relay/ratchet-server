@@ -51,10 +51,81 @@ typedef struct rr_ext_disconnect_event {
 	uint64_t end_us;   /* when it ended */
 } rr_ext_disconnect_event_t;
 
+/* The result that an after hook sees: 0 for success, or the error code sent to the client. */
+#define RR_EXT_RESULT_CONFLICT (-1) /* a publish whose message id was repeated: a soft failure */
+
+/* The kinds of a commit entry. */
+#define RR_EXT_COMMIT_TXN 1     /* COMMIT of an open transaction */
+#define RR_EXT_COMMIT_ALONE 2   /* a publish with no transaction: one message */
+#define RR_EXT_COMMIT_PREPARE 3 /* PREPARE of an open transaction */
+
+/* Why an open transaction ended with no commit. */
+#define RR_EXT_ABORT_ROLLBACK 1   /* the client sent ROLLBACK */
+#define RR_EXT_ABORT_ERROR 2      /* a request in the transaction failed */
+#define RR_EXT_ABORT_TIMEOUT 3    /* the transaction timeout passed */
+#define RR_EXT_ABORT_LEADER 4     /* this node is not the leader any more */
+#define RR_EXT_ABORT_DISCONNECT 5 /* the client went away */
+
+/*
+ * One message of a PUBLISH, on the leader. before_publish runs before any check, so topic_id is 0
+ * there. No field changes the server: a reject answers DENIED and ends an open transaction.
+ * after_publish sees the topic id and the result (RR_EXT_RESULT_CONFLICT is a soft failure).
+ */
+typedef struct rr_ext_publish_event {
+	uint32_t size;
+	uint32_t in_txn;   /* 1 in an open transaction, 0 for a publish with no transaction */
+	uint32_t topic_id; /* 0 until the topic is known */
+	uint32_t key_bytes;
+	uint32_t value_bytes;
+	uint32_t reserved;
+	uint64_t session_id;
+	uint64_t principal_hash;
+	const char *principal;
+	const char *topic; /* the topic name as sent */
+	uint64_t start_us; /* monotonic, set by the server before before_publish */
+} rr_ext_publish_event_t;
+
+/*
+ * A commit entry, on the leader, just before it is proposed. A reject answers DENIED and drops the
+ * open transaction. after_commit runs when the entry is applied (the client gets its answer), or
+ * when the commit fails. Its log_index is 0 when the entry was never proposed.
+ */
+typedef struct rr_ext_commit_event {
+	uint32_t size;
+	uint32_t kind;     /* RR_EXT_COMMIT_* */
+	uint32_t messages; /* messages in the entry */
+	uint32_t bytes;    /* bytes of the encoded messages */
+	uint64_t session_id;
+	uint64_t principal_hash;
+	const char *principal;
+	uint64_t start_us;
+	uint64_t log_index;
+} rr_ext_commit_event_t;
+
+/* An open transaction began (on_txn_begin) or ended with no commit (on_txn_abort). */
+typedef struct rr_ext_txn_event {
+	uint32_t size;
+	uint32_t reason;   /* RR_EXT_ABORT_*, 0 at begin */
+	uint32_t messages; /* staged when it ended, 0 at begin */
+	uint32_t bytes;
+	uint64_t session_id;
+	uint64_t principal_hash;
+	uint64_t start_us; /* when it began */
+	uint64_t end_us;   /* 0 at begin */
+} rr_ext_txn_event_t;
+
 typedef int (*rr_ext_before_accept_fn)(void *ext_ctx, rr_ext_accept_event_t *ev);
 typedef void (*rr_ext_after_accept_fn)(void *ext_ctx, const rr_ext_accept_event_t *ev, int result,
                                        uint64_t end_us);
 typedef void (*rr_ext_on_disconnect_fn)(void *ext_ctx, const rr_ext_disconnect_event_t *ev);
+
+typedef int (*rr_ext_before_publish_fn)(void *ext_ctx, rr_ext_publish_event_t *ev);
+typedef void (*rr_ext_after_publish_fn)(void *ext_ctx, const rr_ext_publish_event_t *ev, int result,
+                                        uint64_t end_us);
+typedef int (*rr_ext_before_commit_fn)(void *ext_ctx, rr_ext_commit_event_t *ev);
+typedef void (*rr_ext_after_commit_fn)(void *ext_ctx, const rr_ext_commit_event_t *ev, int result,
+                                       uint64_t end_us);
+typedef void (*rr_ext_on_txn_fn)(void *ext_ctx, const rr_ext_txn_event_t *ev);
 
 /*
  * The hooks of one extension. Set size to sizeof of this struct as the extension was built: a
@@ -68,6 +139,12 @@ typedef struct rr_ext_hooks {
 	rr_ext_before_accept_fn before_accept;
 	rr_ext_after_accept_fn after_accept;
 	rr_ext_on_disconnect_fn on_disconnect;
+	rr_ext_before_publish_fn before_publish;
+	rr_ext_after_publish_fn after_publish;
+	rr_ext_before_commit_fn before_commit;
+	rr_ext_after_commit_fn after_commit;
+	rr_ext_on_txn_fn on_txn_begin;
+	rr_ext_on_txn_fn on_txn_abort;
 } rr_ext_hooks_t;
 
 #endif

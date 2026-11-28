@@ -15,6 +15,13 @@ static int g_last_result = -1;
 static uint32_t g_last_connections;
 static uint32_t g_last_established;
 static int g_second_register = 1;
+static int g_n[8]; /* publish before and after, commit before and after, txn begin and abort */
+static int g_last_publish;
+static int g_last_commit;
+static int g_last_kind;
+static int g_last_reason;
+static int g_last_index;
+static int g_last_timing;
 
 RR_EXT_EXPORT int rr_test_ext_lines(void);
 RR_EXT_EXPORT int rr_test_ext_shutdown_called(void);
@@ -90,15 +97,92 @@ static void on_disconnect(void *ext_ctx, const rr_ext_disconnect_event_t *ev)
 	g_last_established = ev->end_us >= ev->start_us ? ev->established : 99u;
 }
 
-static const rr_ext_hooks_t g_hooks = {sizeof(rr_ext_hooks_t), NULL, before_accept, after_accept,
-                                       on_disconnect};
+static int before_publish(void *ext_ctx, rr_ext_publish_event_t *ev)
+{
+	(void) ext_ctx;
+
+	g_n[0]++;
+#ifdef VARIANT_VETO
+	return strcmp(ev->topic, "vetoed") == 0 ? RR_EXT_REJECT : RR_EXT_CONTINUE;
+#else
+	(void) ev;
+	return RR_EXT_CONTINUE;
+#endif
+}
+
+static void after_publish(void *ext_ctx, const rr_ext_publish_event_t *ev, int result,
+                          uint64_t end_us)
+{
+	(void) ext_ctx;
+
+	g_n[1]++;
+	g_last_publish = result;
+	g_last_timing = ev->start_us != 0 && end_us >= ev->start_us ? 1 : 0;
+}
+
+static int before_commit(void *ext_ctx, rr_ext_commit_event_t *ev)
+{
+	(void) ext_ctx;
+
+	g_n[2]++;
+#ifdef VARIANT_VETO
+	return ev->messages == 3 ? RR_EXT_REJECT : RR_EXT_CONTINUE;
+#else
+	(void) ev;
+	return RR_EXT_CONTINUE;
+#endif
+}
+
+static void after_commit(void *ext_ctx, const rr_ext_commit_event_t *ev, int result,
+                         uint64_t end_us)
+{
+	(void) ext_ctx;
+
+	g_n[3]++;
+	g_last_commit = result;
+	g_last_kind = (int) ev->kind;
+	g_last_index = ev->log_index != 0 ? 1 : 0;
+	g_last_timing = ev->start_us != 0 && end_us >= ev->start_us ? 1 : 0;
+}
+
+static void on_txn_begin(void *ext_ctx, const rr_ext_txn_event_t *ev)
+{
+	(void) ext_ctx;
+	(void) ev;
+
+	g_n[4]++;
+}
+
+static void on_txn_abort(void *ext_ctx, const rr_ext_txn_event_t *ev)
+{
+	(void) ext_ctx;
+
+	g_n[5]++;
+	g_last_reason = (int) ev->reason;
+}
+
+static const rr_ext_hooks_t g_hooks = {.size = sizeof(rr_ext_hooks_t),
+                                       .before_accept = before_accept,
+                                       .after_accept = after_accept,
+                                       .on_disconnect = on_disconnect,
+                                       .before_publish = before_publish,
+                                       .after_publish = after_publish,
+                                       .before_commit = before_commit,
+                                       .after_commit = after_commit,
+                                       .on_txn_begin = on_txn_begin,
+                                       .on_txn_abort = on_txn_abort};
 
 int rr_test_ext_late_hooks(void)
 {
 	return g_host->register_hooks(g_host->host_ctx, &g_hooks);
 }
 
-/* 0 before, 1 after, 2 disconnect, 3 last result, 4 last connections, 5 last established */
+/*
+ * 0 accept before, 1 accept after, 2 disconnect, 3 last accept result, 4 last connections, 5 last
+ * established, 6 to 11 counts of publish before and after, commit before and after, txn begin and
+ * abort, 12 last publish result, 13 last commit result, 14 last commit kind, 15 last abort reason,
+ * 16 last commit index set, 17 last event timing sane
+ */
 int rr_test_ext_hook_count(int which)
 {
 	switch (which) {
@@ -112,8 +196,22 @@ int rr_test_ext_hook_count(int which)
 		return g_last_result;
 	case 4:
 		return (int) g_last_connections;
-	default:
+	case 5:
 		return (int) g_last_established;
+	case 12:
+		return g_last_publish;
+	case 13:
+		return g_last_commit;
+	case 14:
+		return g_last_kind;
+	case 15:
+		return g_last_reason;
+	case 16:
+		return g_last_index;
+	case 17:
+		return g_last_timing;
+	default:
+		return which >= 6 && which <= 11 ? g_n[which - 6] : -1;
 	}
 }
 
@@ -136,6 +234,11 @@ const char *rr_ext_name(void)
 const char *rr_ext_name(void)
 {
 	return "test_reject";
+}
+#elif defined(VARIANT_VETO)
+const char *rr_ext_name(void)
+{
+	return "test_veto";
 }
 #elif !defined(VARIANT_NO_NAME)
 const char *rr_ext_name(void)
