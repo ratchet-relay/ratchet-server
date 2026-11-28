@@ -360,6 +360,127 @@ if(NOT before_other STREQUAL after_other)
 	message(FATAL_ERROR "an extension in another folder changed rr.conf")
 endif()
 
+# A new skeleton ignores the backups of the update mode.
+file(READ "${WORK_DIR}/here/.gitignore" new_ignore)
+
+if(NOT new_ignore MATCHES "[*][.]bak\n" OR NOT new_ignore MATCHES "[*][.]bak[.][*]\n")
+	message(FATAL_ERROR ".gitignore does not ignore the backups:\n${new_ignore}")
+endif()
+
+# --hooks on an existing extension adds the hooks to the source, never removes a line, keeps a
+# backup and writes CMakeLists.txt again.
+set(upd "${WORK_DIR}/upd")
+run(0 "${WORK_DIR}" ${tool} upd_ext "${upd}")
+file(READ "${upd}/upd_ext.c" upd_src)
+string(REPLACE "*ctx = self;" "*ctx = self; /* custom line */" upd_src "${upd_src}")
+file(WRITE "${upd}/upd_ext.c" "${upd_src}")
+file(READ "${upd}/upd_ext.c" upd_before)
+file(APPEND "${upd}/CMakeLists.txt" "# my own line\n")
+
+run(0 "${WORK_DIR}" ${tool} --hooks=commit upd_ext "${upd}")
+
+if(NOT RUN_OUT MATCHES "upd_ext.c.bak")
+	message(FATAL_ERROR "the update did not name its backup:\n${RUN_OUT}")
+endif()
+
+file(READ "${upd}/upd_ext.c" upd_after)
+
+foreach(h before_commit after_commit)
+	if(NOT upd_after MATCHES "static [a-z]+ hook_${h}\\(" OR NOT upd_after MATCHES "\\.${h} = hook_${h},")
+		message(FATAL_ERROR "the update did not add ${h}")
+	endif()
+endforeach()
+
+string(FIND "${upd_after}" "/* custom line */" at)
+
+if(at EQUAL -1)
+	message(FATAL_ERROR "the update lost a line of the developer")
+endif()
+
+file(READ "${upd}/upd_ext.c.bak" upd_bak)
+
+if(NOT upd_bak STREQUAL upd_before)
+	message(FATAL_ERROR "the backup is not the old source")
+endif()
+
+run(1 "${WORK_DIR}" diff "${upd}/upd_ext.c.bak" "${upd}/upd_ext.c")
+
+if(RUN_OUT MATCHES "(^|\n)<")
+	message(FATAL_ERROR "the update removed or changed a line:\n${RUN_OUT}")
+endif()
+
+file(READ "${upd}/CMakeLists.txt" upd_cml)
+
+if(upd_cml MATCHES "my own line")
+	message(FATAL_ERROR "the update did not write CMakeLists.txt again")
+endif()
+
+run(0 "${upd}" ${C_COMPILER} ${syntax_args} upd_ext.c)
+
+# A second update adds to the table that exists, and the backup gets a number.
+run(0 "${WORK_DIR}" ${tool} --hooks=after_flush upd_ext "${upd}")
+
+if(NOT EXISTS "${upd}/upd_ext.c.bak.1")
+	message(FATAL_ERROR "the second backup has no number")
+endif()
+
+file(READ "${upd}/upd_ext.c.bak" upd_bak_again)
+
+if(NOT upd_bak_again STREQUAL upd_before)
+	message(FATAL_ERROR "the first backup was overwritten")
+endif()
+
+file(READ "${upd}/upd_ext.c" upd_second)
+string(REGEX MATCHALL "rr_ext_hooks_t hooks = [{]" tables "${upd_second}")
+string(REGEX MATCHALL "host->register_hooks[(]" registers "${upd_second}")
+list(LENGTH tables table_count)
+list(LENGTH registers register_count)
+
+if(NOT table_count EQUAL 1 OR NOT register_count EQUAL 1)
+	message(FATAL_ERROR "the second update made ${table_count} tables and ${register_count} calls")
+endif()
+
+if(NOT upd_second MATCHES "\\.after_flush = hook_after_flush,"
+	OR NOT upd_second MATCHES "\\.before_commit = hook_before_commit,")
+	message(FATAL_ERROR "the second update lost or missed a table entry")
+endif()
+
+run(0 "${upd}" ${C_COMPILER} ${syntax_args} upd_ext.c)
+
+# A hook that the source has stops the update. Nothing changes, even for the hooks that are new.
+file(APPEND "${upd}/CMakeLists.txt" "# stay\n")
+run(1 "${WORK_DIR}" ${tool} --hooks=before_commit,on_disconnect upd_ext "${upd}")
+
+if(NOT RUN_OUT MATCHES "already has: before_commit")
+	message(FATAL_ERROR "the duplicate was not named:\n${RUN_OUT}")
+endif()
+
+file(READ "${upd}/upd_ext.c" upd_third)
+file(READ "${upd}/CMakeLists.txt" upd_cml_third)
+
+if(NOT upd_third STREQUAL upd_second OR NOT upd_cml_third MATCHES "# stay" OR EXISTS "${upd}/upd_ext.c.bak.2")
+	message(FATAL_ERROR "a refused update wrote something")
+endif()
+
+# A source with none of the expected places is not changed, and the hooks are printed.
+file(WRITE "${WORK_DIR}/odd/odd_ext.c" "int not_a_skeleton;\n")
+run(1 "${WORK_DIR}" ${tool} --hooks=after_flush odd_ext "${WORK_DIR}/odd")
+
+if(NOT RUN_OUT MATCHES "by hand" OR NOT RUN_OUT MATCHES "hook_after_flush")
+	message(FATAL_ERROR "no instructions for a source that does not fit:\n${RUN_OUT}")
+endif()
+
+file(READ "${WORK_DIR}/odd/odd_ext.c" odd_src)
+file(GLOB odd_files "${WORK_DIR}/odd/*")
+
+if(NOT odd_src STREQUAL "int not_a_skeleton;\n")
+	message(FATAL_ERROR "a source that does not fit was changed")
+endif()
+
+if(NOT odd_files STREQUAL "${WORK_DIR}/odd/odd_ext.c")
+	message(FATAL_ERROR "a refused update left files: ${odd_files}")
+endif()
+
 # A compiler that cannot link makes ratchetize print the SDK note, and still succeed.
 if(CMAKE_HOST_APPLE)
 	run(0 "${WORK_DIR}" ${CMAKE_COMMAND} -E env --unset=SDKROOT CC=false ${tool} sdk_ext

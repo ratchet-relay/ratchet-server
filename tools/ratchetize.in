@@ -41,6 +41,11 @@ usage()
 	echo "--hooks takes categories or hook names, separated by commas, or all, or none (default)."
 	echo "Run --list-hooks to see them."
 	echo
+	echo "When <name>.c already exists in path, --hooks adds the missing hook functions and table"
+	echo "entries to it and writes CMakeLists.txt again from the template. It stops with an error and"
+	echo "writes nothing when the source has one of the hooks. The old source is kept as <name>.c.bak"
+	echo "(or .bak.<number>)."
+	echo
 	echo "--clean removes the cmake build files in path (default: the current directory) and writes"
 	echo "CMakeLists.txt again from the template, so edits to that file are lost. It keeps your"
 	echo "sources and the installed module."
@@ -319,7 +324,10 @@ stops before it copies anything. When it removes a line, it keeps the old file a
 
 Run `ratchetize --list-hooks` to see the hooks. Add one by writing a function with the signature
 in `abi/rr_ext_hooks.h` and setting its field in the `rr_ext_hooks_t` table that `rr_ext_init`
-passes to `register_hooks`.
+passes to `register_hooks`. Or run `ratchetize --hooks=<list> __NAME__` in this folder: it adds the
+missing functions and table entries to `__NAME__.c`, keeps the old file as `__NAME__.c.bak` and
+writes `CMakeLists.txt` again from the template. It stops without a change when a hook is already
+in the source.
 
 ## Logging
 
@@ -342,6 +350,8 @@ EOF
 write_gitignore()
 {
 	echo "build/"
+	echo "*.bak"
+	echo "*.bak.*"
 }
 
 # On macOS the newest Command Line Tools SDK may not link. Sets sdk_broken and sdk_path.
@@ -695,6 +705,133 @@ drop_tmp()
 	rmdir "$1" 2>/dev/null || true
 }
 
+# Add a line to .gitignore when the file exists and does not have it.
+ensure_ignore()
+{
+	[ -f "$1/.gitignore" ] || return 0
+	grep -qxF "$2" "$1/.gitignore" && return 0
+
+	printf '%s\n' "$2" >>"$1/.gitignore"
+	echo "added $2 to $1/.gitignore"
+}
+
+# Add the selected hooks to an existing <name>.c and write CMakeLists.txt again from the template.
+# The old source is kept as <name>.c.bak, or .bak.<number>. Nothing changes unless every step works.
+update_extension()
+{
+	local dir="$1" ext="$2" src="$1/$2.c" present="" hasblock tmp bak n added=""
+	local category hook kind event
+
+	[ "$selected" != " " ] ||
+		fail "$src exists. Use --hooks to add hooks to it, or --clean to reset CMakeLists.txt"
+
+	while read -r category hook kind event; do
+		is_selected "$hook" || continue
+
+		if grep -Eq "(^|[^a-z0-9_])hook_${hook}([^a-z0-9_]|\$)|[.]${hook}[[:space:]]*=" "$src"; then
+			present="$present $hook"
+		fi
+	done <<EOF
+$HOOK_TABLE
+EOF
+
+	[ -z "$present" ] || fail "$src already has:$present. Nothing was written."
+
+	tmp="$(mktemp -d)" || fail "cannot make a temporary folder"
+
+	write_stubs >"$tmp/stubs"
+
+	while read -r category hook kind event; do
+		is_selected "$hook" || continue
+		printf '\t\t.%s = hook_%s,\n' "$hook" "$hook" >>"$tmp/regs"
+		added="$added $hook"
+	done <<EOF
+$HOOK_TABLE
+EOF
+
+	write_hook_registration | sed 1d >"$tmp/block"
+	echo >>"$tmp/block"
+
+	if grep -Fq 'rr_ext_hooks_t hooks = {' "$src"; then
+		hasblock=1
+	else
+		hasblock=0
+	fi
+
+	if ! awk -v stubs="$tmp/stubs" -v regs="$tmp/regs" -v block="$tmp/block" -v hasblock="$hasblock" \
+		-v info="\\tRR_EXT_INFO(self->host, \"$ext successfully loaded\");" '
+		function dump(f, l)
+		{
+			while ((getline l < f) > 0) {
+				print l
+			}
+
+			close(f)
+		}
+
+		/^RR_EXT_EXPORT const char [*]rr_ext_name[(]void[)]/ && !s {
+			dump(stubs)
+			s = 1
+		}
+
+		hasblock == 1 && /^\trr_ext_hooks_t hooks = [{]/ {
+			inblock = 1
+		}
+
+		hasblock == 1 && inblock && /^\t[}];$/ {
+			dump(regs)
+			inblock = 0
+			r = 1
+		}
+
+		hasblock == 0 && !r && $0 == info {
+			dump(block)
+			r = 1
+		}
+
+		{
+			print
+		}
+
+		END {
+			exit (s && r) ? 0 : 1
+		}' "$src" >"$tmp/new"; then
+		{
+			echo "ratchetize: cannot find where to add the hooks in $src. Nothing was written."
+			echo "Add this by hand. The functions go above rr_ext_name. The table lines go in the"
+			echo "rr_ext_hooks_t table of rr_ext_init, which must call register_hooks."
+			echo
+			cat "$tmp/stubs"
+			cat "$tmp/regs"
+		} >&2
+
+		rm -rf "$tmp"
+		exit 1
+	fi
+
+	write_cmake | sed -e "s/__NAME__/$ext/g" >"$tmp/cmake"
+
+	bak="$src.bak"
+	n=0
+
+	while [ -e "$bak" ]; do
+		n=$((n + 1))
+		bak="$src.bak.$n"
+	done
+
+	cp -p "$src" "$bak"
+	cat "$tmp/new" >"$src"
+	cat "$tmp/cmake" >"$dir/CMakeLists.txt"
+	rm -rf "$tmp"
+
+	echo "Added hooks to $src:$added"
+	echo "The old source is in $bak"
+	echo "wrote $dir/CMakeLists.txt again from the template"
+
+	ensure_ignore "$dir" '*.bak'
+	ensure_ignore "$dir" '*.bak.*'
+}
+
 hooks=none
 clean=0
 register=0
@@ -794,6 +931,11 @@ resolve_hooks "$hooks"
 
 if [ -e "$target" ] && [ ! -d "$target" ]; then
 	fail "$target is not a folder"
+fi
+
+if [ -f "$target/$name.c" ]; then
+	update_extension "$target" "$name"
+	exit 0
 fi
 
 files="CMakeLists.txt $name.h $name.c README.md .gitignore"
