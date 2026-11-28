@@ -76,6 +76,23 @@ static int test_remove(void)
 	return 0;
 }
 
+static int test_touch(void)
+{
+	rr_standby_list_t *l = NULL;
+
+	CHECK(rr_standby_create(&l) == RR_OK);
+	CHECK(rr_standby_add(l, 5, "b", 2, 7) == RR_OK);
+	CHECK(rr_standby_first(l, 5, "b")->seen_us == 0);
+	CHECK(rr_standby_touch(l, 5, "b", 2, 7, 1234) == RR_OK);
+	CHECK(rr_standby_first(l, 5, "b")->seen_us == 1234);
+	CHECK(rr_standby_touch(l, 5, "b", 2, 8, 99) == RR_ERR_NOT_FOUND);
+	CHECK(rr_standby_add(l, 5, "b", 2, 7) == RR_OK);
+	CHECK(rr_standby_first(l, 5, "b")->seen_us == 1234);
+
+	rr_standby_destroy(l);
+	return 0;
+}
+
 static int test_limit(void)
 {
 	rr_standby_list_t *l = NULL;
@@ -100,7 +117,8 @@ static int test_limit(void)
 
 int main(void)
 {
-	if (test_order() != 0 || test_remove() != 0 || test_limit() != 0) {
+	if (test_order() != 0 || test_remove() != 0 || test_touch() != 0 ||
+	    test_limit() != 0) {
 		return 1;
 	}
 

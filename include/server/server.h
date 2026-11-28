@@ -179,6 +179,9 @@ int rr_server_lease_owner(const rr_server_t *srv, uint32_t topic_id, const char 
 /* On a leader, the number of consumers that it holds in memory, owners included. 0 elsewhere. */
 size_t rr_server_lease_standbys(const rr_server_t *srv);
 
+/* 1 while this node delivers for no subscription because of owner_timeout, else 0. */
+int rr_server_lease_fenced(const rr_server_t *srv);
+
 int rr_server_is_leader(const rr_server_t *srv);
 uint64_t rr_server_term(const rr_server_t *srv);
 uint64_t rr_server_applied_index(const rr_server_t *srv);

@@ -26,6 +26,7 @@
 
 static rr_config_t cfgs[SLOTS];
 static uint32_t pool_entries; /* 0 keeps the default flusher queue */
+static uint64_t limit_owner_ms; /* [consume] owner_timeout, 0 keeps the default */
 static rr_server_t *srv[SLOTS];
 static uint16_t ports[SLOTS];
 
@@ -143,6 +144,10 @@ static void make_config(int i)
 	g->checkpoint_interval_ms = 50;
 	g->txlog_retain_bytes = 0;
 	g->ack_flush_interval_ms = 20;
+
+	if (limit_owner_ms != 0) {
+		g->owner_timeout_ms = limit_owner_ms;
+	}
 
 	if (pool_entries != 0) {
 		g->flusher_queue_entries = pool_entries;
@@ -949,6 +954,95 @@ static int test_lease_handoff(void)
 	return 0;
 }
 
+/*
+ * An owner node dies. The leader drops its consumers after owner_timeout, then gives the role to the
+ * next one with the fence flag: the generation goes up, so a late ack of the dead owner is dropped.
+ */
+static int test_lease_owner_death(void)
+{
+	int leader = -1;
+	uint64_t last = 0;
+	uint32_t g = 0;
+	uint64_t v = 0;
+
+	limit_owner_ms = 300;
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(create_topic(leader, "orders", &last) == 0);
+
+	for (uint8_t k = 1; k <= 5; k++) {
+		CHECK(commit_msg(leader, 1, k, k, &last) == 0);
+	}
+
+	CHECK(wait_applied(last, 15000) == 0);
+
+	int f1 = (leader + 1) % NODES;
+	int f2 = (leader + 2) % NODES;
+	uint32_t n1 = (uint32_t) f1 + 1u;
+	uint32_t n2 = (uint32_t) f2 + 1u;
+
+	CHECK(rr_server_lease_request(srv[f1], 1, "g", 101) == RR_OK);
+	CHECK(wait_owner(1, "g", n1, 101, 15000) == 0);
+	CHECK(rr_server_lease_request(srv[f2], 1, "g", 102) == RR_OK);
+	CHECK(wait_standbys(2, 15000) == 0);
+	CHECK(rr_server_cursor_ack(srv[f1], 1, "g", 0, 3) == RR_OK);
+	CHECK(wait_cursor(1, "g", 0, 3, 15000) == 0);
+
+	/* The owner node dies: no release, no last flush. */
+	rr_server_destroy(srv[f1]);
+	srv[f1] = NULL;
+	CHECK(wait_owner(1, "g", n2, 102, 15000) == 0);
+
+	/* The forced hand-off bumped the generation and kept the cursor. */
+	CHECK(wait_cursor(1, "g", 1, 3, 15000) == 0);
+
+	/* A late ack of the dead owner carries the old generation and is dropped. */
+	rr_server_cursor_ack(srv[f2], 1, "g", 0, 5);
+	tick_for(300);
+	rr_server_cursor_get(srv[leader], 1, "g", 1, &g, &v);
+	CHECK(g == 1 && v == 3);
+	rr_server_cursor_get(srv[f2], 1, "g", 0, &g, &v);
+	CHECK(g == 1 && v == 3);
+	limit_owner_ms = 0;
+	return 0;
+}
+
+/* An owner node that hears nothing from the leader for owner_timeout fences itself. */
+static int test_lease_self_fence(void)
+{
+	int leader = -1;
+	uint64_t last = 0;
+
+	limit_owner_ms = 300;
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(create_topic(leader, "orders", &last) == 0);
+	CHECK(commit_msg(leader, 1, 1, 1, &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+
+	int f1 = (leader + 1) % NODES;
+
+	CHECK(rr_server_lease_request(srv[f1], 1, "g", 101) == RR_OK);
+	CHECK(wait_owner(1, "g", (uint32_t) f1 + 1u, 101, 15000) == 0);
+	CHECK(rr_server_lease_fenced(srv[f1]) == 0);
+
+	/* Only this node runs: the leader and the other follower say nothing. */
+	CHECK(tick_one(f1, 600) == 0);
+	CHECK(rr_server_lease_fenced(srv[f1]) == 1);
+
+	/* The group runs again and the node hears the leader: it is free to deliver. */
+	uint64_t end = now_ms() + 15000u;
+
+	while (now_ms() < end && rr_server_lease_fenced(srv[f1]) != 0) {
+		CHECK(tick_all() == 0);
+		sleep_ms(1);
+	}
+
+	CHECK(rr_server_lease_fenced(srv[f1]) == 0);
+	limit_owner_ms = 0;
+	return 0;
+}
+
 int main(void)
 {
 	rrt_ca_t ca;
@@ -1029,6 +1123,26 @@ int main(void)
 
 			clean_nodes();
 			rc = test_lease_handoff();
+		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_lease_owner_death();
+		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_lease_self_fence();
 		}
 
 		rrt_ca_free(&ca);

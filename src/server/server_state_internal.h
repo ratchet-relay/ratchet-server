@@ -54,6 +54,12 @@ typedef struct rr_lease_rel {
 	char name[RR_TOPIC_NAME_MAX];
 } rr_lease_rel_t;
 
+/* The monotonic time of the last message from a peer. */
+typedef struct rr_heard {
+	int32_t id;
+	uint64_t us;
+} rr_heard_t;
+
 struct rr_server {
 	rr_config_t cfg;
 	uint8_t kek[RR_KEY_BYTES];
@@ -88,6 +94,11 @@ struct rr_server {
 	uint64_t lease_index;     /* log index of the last LEASE entry proposed here, 0 for none */
 	uint64_t lease_leader_us; /* monotonic time this node became leader, 0 when it is not */
 	bool lease_dirty;         /* the leader should look at the leases at the next tick */
+	rr_standby_list_t *lease_released; /* leader: owners that sent a release, until the lease moves */
+	bool lease_fenced;        /* owner timeout: this node delivers for no subscription */
+	rr_heard_t heard[RR_CONSENSUS_MEMBERS_MAX]; /* last message from each peer */
+	size_t heard_count;
+	uint64_t leader_heard_us; /* last message from the leader, 0 until the first tick */
 	rr_flusher_t *flusher;
 	rr_consensus_t *consensus;
 	rr_net_peers_t *net; /* NULL for a single voting node. Started after consensus */
@@ -265,6 +276,16 @@ void rr_srvcur_expedite(struct rr_server *srv);
 /* True when no cursor of the subscription waits to reach the log: not at the leader's pending table
  * and not ahead of the applied table in the local one. A lease moves only then. */
 bool rr_srvcur_stream_quiet(const struct rr_server *srv, uint32_t topic_id, const char *name);
+
+/* Raft thread: note a message from a peer. Each message counts as a sign of life. */
+void rr_srvheard_note(struct rr_server *srv, int32_t from);
+
+/*
+ * Raft thread, each tick before the reconcile: sets lease_fenced. A follower is fenced when the
+ * leader was silent for owner_timeout. A leader is fenced when no majority of voters was heard in
+ * that time. A fenced node delivers nothing and stops refreshing its consumers.
+ */
+void rr_srvlease_fence_check(struct rr_server *srv);
 
 /* Make the lease lists and the buffer. Call before the network starts. */
 rr_status_t rr_srvlease_init(struct rr_server *srv);

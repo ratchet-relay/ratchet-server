@@ -24,6 +24,7 @@ typedef struct rr_standby {
 	uint32_t node;
 	uint64_t session;
 	char name[RR_TOPIC_NAME_MAX];
+	uint64_t seen_us; /* monotonic time of the last rr_standby_touch, 0 for none */
 } rr_standby_t;
 
 rr_status_t rr_standby_create(rr_standby_list_t **out);
@@ -44,6 +45,10 @@ rr_status_t rr_standby_add(rr_standby_list_t *l, uint32_t topic_id, const char *
 /* RR_ERR_NOT_FOUND when the entry is not there. */
 rr_status_t rr_standby_remove(rr_standby_list_t *l, uint32_t topic_id, const char *name,
                               uint32_t node, uint64_t session);
+
+/* Set seen_us of the entry. RR_ERR_NOT_FOUND when the entry is not there. */
+rr_status_t rr_standby_touch(rr_standby_list_t *l, uint32_t topic_id, const char *name,
+                             uint32_t node, uint64_t session, uint64_t now_us);
 
 bool rr_standby_contains(const rr_standby_list_t *l, uint32_t topic_id, const char *name,
                          uint32_t node, uint64_t session);

@@ -13,6 +13,7 @@ static rr_status_t net_recv(void *ctx, int32_t from, const rr_consensus_msg_t *m
 {
 	struct rr_server *srv = ctx;
 
+	rr_srvheard_note(srv, from);
 	return rr_consensus_recv(srv->consensus, from, msg);
 }
 

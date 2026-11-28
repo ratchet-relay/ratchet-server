@@ -159,6 +159,19 @@ rr_status_t rr_standby_remove(rr_standby_list_t *l, uint32_t topic_id, const cha
 	return RR_OK;
 }
 
+rr_status_t rr_standby_touch(rr_standby_list_t *l, uint32_t topic_id, const char *name,
+                             uint32_t node, uint64_t session, uint64_t now_us)
+{
+	size_t at = find(l, topic_id, name, node, session);
+
+	if (at == SIZE_MAX) {
+		return RR_ERR_NOT_FOUND;
+	}
+
+	l->rows[at].seen_us = now_us;
+	return RR_OK;
+}
+
 bool rr_standby_contains(const rr_standby_list_t *l, uint32_t topic_id, const char *name,
                          uint32_t node, uint64_t session)
 {

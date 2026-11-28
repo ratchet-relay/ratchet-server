@@ -152,7 +152,7 @@ void rr_srvsub_reconcile(struct rr_server *srv)
 
 	for (const rr_sub_t *s = srv->subs; s != NULL; s = s->next) {
 		bool active = rr_delivery_is_active(s->delivery);
-		bool owner = owns_lease(srv, s);
+		bool owner = !srv->lease_fenced && owns_lease(srv, s);
 
 		if (owner && !active) {
 			activate(srv, s);

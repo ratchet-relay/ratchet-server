@@ -116,6 +116,7 @@ static int test_example_file(void)
 	CHECK(cfg.global.prepared_txn_max_count == 10000 &&
 	      cfg.global.prepared_txn_max_bytes == (1ull << 30));
 	CHECK(cfg.global.ack_flush_interval_ms == 200);
+	CHECK(cfg.global.owner_timeout_ms == 5000);
 	CHECK(cfg.global.window_messages == 1000 && cfg.global.batch_messages == 100 &&
 	      cfg.global.batch_max_messages == 4096);
 	CHECK(cfg.global.batch_bytes == (1u << 20) && cfg.global.batch_max_bytes == (8u << 20));
@@ -408,6 +409,8 @@ static int test_validate_topic_defaults(void)
 	                     "[transactions]\nprepared_txn_max_bytes = 2TB\n",
 	                     "[consume]\nack_flush_interval = 9ms\n",
 	                     "[consume]\nack_flush_interval = 61s\n",
+	                     "[consume]\nowner_timeout = 999ms\n",
+	                     "[consume]\nowner_timeout = 2h\n",
 	                     "[consume]\nwindow_messages = 0\n",
 	                     "[consume]\nwindow_messages = 1000001\n",
 	                     "[consume]\nbatch_messages = 0\n",
@@ -457,6 +460,10 @@ static int test_validate_topic_defaults(void)
 	CHECK(load(text, "/d") == RR_OK &&
 	      rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
 	CHECK(strstr(err, "ack_flush_interval = 5 ms") != NULL);
+
+	snprintf(text, sizeof(text), "%s[consume]\nowner_timeout = 30s\n", base);
+	CHECK(load(text, "/d") == RR_OK && rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+	CHECK(cfg.global.owner_timeout_ms == 30000);
 
 	snprintf(text, sizeof(text),
 	         "%s[consume]\nwindow_messages = 5\nbatch_messages = 2\nbatch_max_messages = 8\n"

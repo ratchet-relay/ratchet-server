@@ -3,6 +3,7 @@ add_library(rr_server STATIC
 	server_acl.c
 	server_cursor.c
 	server_deliver.c
+	server_heard.c
 	server_lease.c
 	server_checkpoint.c
 	server_client.c

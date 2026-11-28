@@ -229,6 +229,12 @@ static rr_status_t validate_global(const rr_global_config_t *g, char *err, size_
 		            (unsigned long long) g->ack_flush_interval_ms);
 	}
 
+	if (g->owner_timeout_ms < 1000 || g->owner_timeout_ms > 3600ull * 1000ull) {
+		return fail(err, err_len,
+		            "owner_timeout must be between 1 s and 1 h (owner_timeout = %llu ms)",
+		            (unsigned long long) g->owner_timeout_ms);
+	}
+
 	if (g->window_messages < 1 || g->window_messages > 1000000u) {
 		return fail(err, err_len,
 		            "window_messages must be between 1 and 1000000 (window_messages = %u)",
