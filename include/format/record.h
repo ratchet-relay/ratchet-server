@@ -11,8 +11,8 @@
 
 /*
  * A record, little endian: offset delta, topic sequence delta, commit time delta (4 bytes each),
- * schema id (4), idempotency key (16), header block, key length (4), value length (4), key, value.
- * Deltas are relative to the block header. The decoded pointers point into the input buffer.
+ * payload tag (4), idempotency key (16), header block, key length (4), value length (4), key,
+ * value. Deltas are relative to the block header. The decoded pointers point into the input buffer.
  */
 #define RR_RECORD_FIXED_BYTES 32u
 
@@ -20,7 +20,7 @@ typedef struct rr_record {
 	uint32_t offset_delta;
 	uint32_t seq_delta;
 	uint32_t ts_delta_us;
-	uint32_t schema_id;
+	uint32_t payload_tag; /* opaque to the core, 0 means no tag */
 	uint8_t idem_key[RR_IDEM_KEY_BYTES];
 	const uint8_t *hdr_block; /* encoded header block, or NULL for none */
 	uint32_t hdr_block_len;

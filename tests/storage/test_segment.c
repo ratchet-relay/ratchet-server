@@ -39,7 +39,7 @@ static void fill(fixture_t *f, int slot, int g)
 	memset(m, 0, sizeof(*m));
 	m->topic_seq = 100u + (uint64_t) g * 2u;
 	m->commit_ts_us = 5000000u + (uint64_t) g * 10u;
-	m->schema_id = (uint32_t) (g % 5);
+	m->payload_tag = (uint32_t) (g % 5);
 	memset(m->idem_key, (g % 250) + 1, RR_IDEM_KEY_BYTES);
 	snprintf(f->key[slot], sizeof(f->key[slot]), "k%05d", g);
 	m->key = f->key[slot];
@@ -116,7 +116,7 @@ static int verify(const char *path, const uint8_t *kek, int expect_n, int *block
 			CHECK(bv.hdr.base_offset + rec.offset_delta == BASE + (uint64_t) g);
 			CHECK(bv.hdr.base_seq + rec.seq_delta == e->topic_seq);
 			CHECK(bv.hdr.base_ts_us + rec.ts_delta_us == e->commit_ts_us);
-			CHECK(rec.schema_id == e->schema_id);
+			CHECK(rec.payload_tag == e->payload_tag);
 			CHECK(memcmp(rec.idem_key, e->idem_key, RR_IDEM_KEY_BYTES) == 0);
 			CHECK(rec.key_len == e->key_len && memcmp(rec.key, e->key, e->key_len) == 0);
 			CHECK(rec.value_len == e->value_len && memcmp(rec.value, e->value, e->value_len) == 0);

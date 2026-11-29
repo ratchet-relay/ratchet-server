@@ -252,7 +252,7 @@ static int test_propose_and_commit(void)
 	rr_txn_stamp_init(&stamp, 0);
 	memset(&p, 0, sizeof(p));
 	p.msg.topic_id = 1;
-	p.msg.rec.schema_id = 5;
+	p.msg.rec.payload_tag = 5;
 	memset(p.msg.rec.idem_key, 0x11, RR_IDEM_KEY_BYTES);
 	p.msg.rec.value = (const uint8_t *) "payload";
 	p.msg.rec.value_len = 7;

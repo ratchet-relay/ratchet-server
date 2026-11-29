@@ -98,7 +98,7 @@ static int job_init(job_t *j, tracker_t *tr, uint64_t producer, uint64_t seq, ui
 	memset(j, 0, sizeof(*j));
 	memset(&msg, 0, sizeof(msg));
 	msg.topic_id = 1;
-	msg.rec.schema_id = 5;
+	msg.rec.payload_tag = 5;
 	memset(msg.rec.idem_key, (int) (seq & 0xFFu) | 1, RR_IDEM_KEY_BYTES);
 	msg.rec.value = (const uint8_t *) "payload";
 	msg.rec.value_len = 7;

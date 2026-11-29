@@ -112,7 +112,7 @@ static int build_entries(void)
 			values[i][0] = defs[i].id;
 			memset(m, 0, sizeof(*m));
 			m->topic_id = defs[i].topic;
-			m->rec.schema_id = 7;
+			m->rec.payload_tag = 7;
 			memset(m->rec.idem_key, defs[i].id, RR_IDEM_KEY_BYTES);
 			m->rec.value = values[i];
 			m->rec.value_len = 1;
@@ -226,7 +226,7 @@ static int verify_segment(uint32_t seg_no, uint32_t topic, uint32_t part, uint32
 			uint64_t seq = bv.hdr.base_seq + rec.seq_delta;
 
 			CHECK(d != NULL && d->topic == topic);
-			CHECK(rec.idem_key[0] == d->id && rec.schema_id == 7);
+			CHECK(rec.idem_key[0] == d->id && rec.payload_tag == 7);
 			CHECK(rr_partition_for(rec.idem_key, part_count) == part);
 			CHECK(bv.hdr.base_offset + rec.offset_delta == count);
 			CHECK(seq == expected_seq(d) && seq > prev_seq);

@@ -132,7 +132,7 @@ static void fill_record(rr_record_t *r, uint32_t i, const uint8_t *hdr, uint32_t
 	r->offset_delta = i;
 	r->seq_delta = i * 3;
 	r->ts_delta_us = i * 7;
-	r->schema_id = 42 + i;
+	r->payload_tag = 42 + i;
 	memset(r->idem_key, (int) (i + 1), RR_IDEM_KEY_BYTES);
 	r->hdr_block = hdr;
 	r->hdr_block_len = hdr_len;
@@ -165,7 +165,7 @@ static int test_record(void)
 	CHECK(rr_record_encode(&r, buf, sizeof(buf), &len) == RR_OK && len == size);
 	CHECK(rr_record_decode(buf, len, &back, &used) == RR_OK && used == len);
 	CHECK(back.offset_delta == 5 && back.seq_delta == 15 && back.ts_delta_us == 35);
-	CHECK(back.schema_id == 47 && memcmp(back.idem_key, r.idem_key, RR_IDEM_KEY_BYTES) == 0);
+	CHECK(back.payload_tag == 47 && memcmp(back.idem_key, r.idem_key, RR_IDEM_KEY_BYTES) == 0);
 	CHECK(back.hdr_block_len == hdr_len && memcmp(back.hdr_block, hdr, hdr_len) == 0);
 	CHECK(back.key_len == 7 && memcmp(back.key, key, 7) == 0);
 	CHECK(back.value_len == 16 && memcmp(back.value, val, 16) == 0);

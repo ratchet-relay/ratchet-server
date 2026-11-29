@@ -87,7 +87,7 @@ static int make_msgs(uint8_t first_id, uint32_t n, uint8_t *values, rr_txn_msg_t
 		values[i] = (uint8_t) (first_id + i);
 		memset(&msgs[i], 0, sizeof(msgs[i]));
 		msgs[i].topic_id = TOPIC;
-		msgs[i].rec.schema_id = 7;
+		msgs[i].rec.payload_tag = 7;
 		memset(msgs[i].rec.idem_key, values[i], RR_IDEM_KEY_BYTES);
 		msgs[i].rec.value = &values[i];
 		msgs[i].rec.value_len = 1;

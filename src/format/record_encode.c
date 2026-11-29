@@ -61,7 +61,7 @@ rr_status_t rr_record_encode(const rr_record_t *r, uint8_t *out, size_t cap, siz
 	rr_put_le32(out, r->offset_delta);
 	rr_put_le32(out + 4, r->seq_delta);
 	rr_put_le32(out + 8, r->ts_delta_us);
-	rr_put_le32(out + 12, r->schema_id);
+	rr_put_le32(out + 12, r->payload_tag);
 	memcpy(out + 16, r->idem_key, RR_IDEM_KEY_BYTES);
 
 	size_t pos = RR_RECORD_FIXED_BYTES;

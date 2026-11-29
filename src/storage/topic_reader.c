@@ -386,7 +386,7 @@ rr_status_t rr_topic_reader_peek(rr_topic_reader_t *r, uint64_t limit_seq, rr_to
 	out->offset = best->bh.base_offset + h->offset_delta;
 	out->topic_seq = best_seq;
 	out->commit_ts_us = best->bh.base_ts_us + h->ts_delta_us;
-	out->schema_id = h->schema_id;
+	out->payload_tag = h->payload_tag;
 	memcpy(out->idem_key, h->idem_key, RR_IDEM_KEY_BYTES);
 	out->hdr_block = h->hdr_block;
 	out->hdr_block_len = h->hdr_block_len;

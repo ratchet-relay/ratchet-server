@@ -40,7 +40,7 @@ rr_status_t rr_record_decode(const uint8_t *in, size_t avail, rr_record_t *r, si
 	r->offset_delta = rr_get_le32(in);
 	r->seq_delta = rr_get_le32(in + 4);
 	r->ts_delta_us = rr_get_le32(in + 8);
-	r->schema_id = rr_get_le32(in + 12);
+	r->payload_tag = rr_get_le32(in + 12);
 	memcpy(r->idem_key, in + 16, RR_IDEM_KEY_BYTES);
 	r->hdr_block = in + RR_RECORD_FIXED_BYTES;
 	r->hdr_block_len = (uint32_t) hlen;

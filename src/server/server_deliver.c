@@ -354,7 +354,7 @@ static void fill_record(const rr_topic_msg_t *m, rr_record_t *rec)
 {
 	memset(rec, 0, sizeof(*rec));
 	memcpy(rec->idem_key, m->idem_key, RR_IDEM_KEY_BYTES);
-	rec->schema_id = m->schema_id;
+	rec->payload_tag = m->payload_tag;
 	rec->hdr_block = m->hdr_block;
 	rec->hdr_block_len = m->hdr_block_len;
 	rec->key = m->key;

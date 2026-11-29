@@ -58,7 +58,7 @@ static rr_status_t append_one(rr_segment_t *seg, const rr_message_view_t *m, blo
 	size_t size;
 
 	memset(&r, 0, sizeof(r));
-	r.schema_id = m->schema_id;
+	r.payload_tag = m->payload_tag;
 	memcpy(r.idem_key, m->idem_key, RR_IDEM_KEY_BYTES);
 	r.hdr_block = m->hdr_block;
 	r.hdr_block_len = m->hdr_block_len;
