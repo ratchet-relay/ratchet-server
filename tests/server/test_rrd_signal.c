@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -25,6 +26,7 @@
 #define ROOT "test_rrd_signal.d"
 #define LOG ROOT "/rrd.log"
 #define LOG2 ROOT "/rrd2.log"
+#define FILE_LOG ROOT "/logs/rrd.log"
 #define PIDFILE ROOT "/run/rrd.pid"
 #define GROUP_DIR ROOT "/data/txlog/1"
 
@@ -97,15 +99,31 @@ static int make_setup(void)
 	CHECK(rrt_issue(&ca, "spiffe://rr.test/node/1", cert, key) == 0);
 	rrt_ca_free(&ca);
 
-	f = fopen(ROOT "/etc/rr.conf", "w");
-	CHECK(f != NULL);
-	fprintf(f,
-	        "[cluster]\nnode_id = 1\n\n[server]\nlisten_addr = 127.0.0.1\nlisten_port = %u\n"
-	        "tls_cert = %s\ntls_key = %s\ntls_ca = %s\npid_file = %s/" PIDFILE
-	        "\n\n[security]\nencryption = false\n\n"
-	        "[topic_defaults]\nencryption = false\n\n[logging]\nlevel = info\n",
-	        (unsigned) port, cert, key, ca_path, cwd);
-	fclose(f);
+	/* The first file logs to stderr, which the tests redirect to LOG. The second logs to a file. */
+	const char *confs[3] = {ROOT "/etc/rr.conf", ROOT "/etc/rr-file.conf", ROOT "/etc/rr-bad.conf"};
+
+	for (int i = 0; i < 3; i++) {
+		char log_setting[600];
+
+		if (i == 0) {
+			snprintf(log_setting, sizeof(log_setting), "stderr");
+		} else if (i == 1) {
+			snprintf(log_setting, sizeof(log_setting), "%s/" FILE_LOG, cwd);
+		} else {
+			snprintf(log_setting, sizeof(log_setting), "%s/" ROOT "/etc/rr.conf/rrd.log", cwd);
+		}
+
+		f = fopen(confs[i], "w");
+		CHECK(f != NULL);
+		fprintf(f,
+		        "[cluster]\nnode_id = 1\n\n[server]\nlisten_addr = 127.0.0.1\nlisten_port = %u\n"
+		        "tls_cert = %s\ntls_key = %s\ntls_ca = %s\npid_file = %s/" PIDFILE
+		        "\n\n[security]\nencryption = false\n\n"
+		        "[topic_defaults]\nencryption = false\n\n[logging]\nlevel = info\nfile = %s\n",
+		        (unsigned) port, cert, key, ca_path, cwd, log_setting);
+		fclose(f);
+	}
+
 	return 0;
 }
 
@@ -304,6 +322,75 @@ static int test_check_only(void)
 	return 0;
 }
 
+static int text_has(const char *path, const char *text)
+{
+	static char buf[1 << 16];
+	FILE *f = fopen(path, "r");
+
+	if (f == NULL) {
+		return 0;
+	}
+
+	size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+
+	fclose(f);
+	buf[n] = '\0';
+	return strstr(buf, text) != NULL;
+}
+
+static int wait_text(const char *path, const char *text, long ms)
+{
+	for (long waited = 0; waited < ms; waited += 20) {
+		if (text_has(path, text)) {
+			return 1;
+		}
+
+		sleep_ms(20);
+	}
+
+	return 0;
+}
+
+/* Lines go to the file (made with its folder, mode 0640 less umask), and SIGHUP opens it again. */
+static int test_log_file(void)
+{
+	struct stat sb;
+	pid_t pid = spawn(LOG2, ROOT "/etc/rr-file.conf", ROOT "/data", NULL);
+
+	CHECK(pid > 0);
+	CHECK(wait_text(FILE_LOG, "rrd) ready", 20000));
+	CHECK(stat(FILE_LOG, &sb) == 0 && (sb.st_mode & 0027) == 0);
+	CHECK(!text_has(LOG2, "rrd) ready"));
+
+	/* Rotation: move the file, send SIGHUP, and the new lines go to a new file at the same path. */
+	CHECK(rename(FILE_LOG, FILE_LOG ".1") == 0);
+	CHECK(kill(pid, SIGHUP) == 0);
+	CHECK(wait_text(FILE_LOG, "log file opened again", 5000));
+	CHECK(!text_has(FILE_LOG, "rrd) ready"));
+	CHECK(text_has(FILE_LOG ".1", "rrd) ready"));
+
+	/* A path that cannot be opened again keeps the old file and logs an ERROR into it. */
+	CHECK(rename(FILE_LOG, FILE_LOG ".2") == 0);
+	CHECK(rr_dir_create(FILE_LOG) == RR_OK);
+	CHECK(kill(pid, SIGHUP) == 0);
+	CHECK(wait_text(FILE_LOG ".2", "cannot open the log file again", 5000));
+	CHECK(wait_exit(pid, 300) == -1);
+	CHECK(kill(pid, SIGTERM) == 0);
+	CHECK(wait_exit(pid, 30000) == 0);
+	return 0;
+}
+
+/* A log file that cannot be opened stops startup. */
+static int test_log_file_refused(void)
+{
+	pid_t pid = spawn(LOG2, ROOT "/etc/rr-bad.conf", ROOT "/data", NULL);
+
+	CHECK(pid > 0);
+	CHECK(wait_exit(pid, 20000) == 1);
+	CHECK(text_has(LOG2, "cannot open the log file"));
+	return 0;
+}
+
 int main(void)
 {
 	CHECK(make_setup() == 0);
@@ -315,6 +402,8 @@ int main(void)
 	CHECK(test_repeated_signal() == 0);
 	CHECK(test_second_instance() == 0);
 	CHECK(test_check_only() == 0);
+	CHECK(test_log_file() == 0);
+	CHECK(test_log_file_refused() == 0);
 	rm_tree(ROOT);
 	puts("rrd_signal ok");
 	return 0;

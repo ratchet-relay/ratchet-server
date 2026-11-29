@@ -35,9 +35,14 @@ rr_status_t rr_config_resolve_paths(rr_config_t *cfg, const char *base, char *er
 	             {"index_dir", g->index_dir},
 	             {"kek_path", g->kek_path},
 	             {"pid_file", g->pid_file},
+	             {"file", g->log_file},
 	             {"extension_path", g->extension_path}};
 
 	for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
+		if (paths[i].path == g->log_file && strcmp(g->log_file, RR_LOG_FILE_STDERR) == 0) {
+			continue;
+		}
+
 		if (resolve_one(paths[i].path, base) != RR_OK) {
 			snprintf(err, err_len,
 			         "%s is too long once resolved against the data directory (%s = %s, data "

@@ -10,6 +10,7 @@
 #include "core/macros.h"
 #include "crypto/crypto.h"
 #include "platform/dir.h"
+#include "platform/logfile.h"
 #include "platform/mutex.h"
 #include "platform/signal.h"
 #include "server/pidfile.h"
@@ -48,12 +49,33 @@ static void stop_server(run_state_t *rs)
 	RR_UNUSED(st);
 }
 
+/* A failed reopen keeps the old file and logs an ERROR into it. */
+static void reopen_log_file(const char *signal_name)
+{
+	const char *path = rr_logfile_path();
+
+	if (path == NULL) {
+		return;
+	}
+
+	rr_status_t st = rr_logfile_reopen();
+
+	if (st == RR_OK) {
+		RR_LOG_INFO("received %s: log file opened again (file = %s)", signal_name, path);
+	} else {
+		RR_LOG_ERROR("received %s: cannot open the log file again, the old file stays in use, "
+		             "status %d (file = %s)",
+		             signal_name, (int) st, path);
+	}
+}
+
 static void on_signal(rr_signal_kind_t kind, int signo, void *ctx)
 {
 	run_state_t *rs = ctx;
 	const char *name = rr_signal_name(signo);
 
 	if (kind == RR_SIGNAL_RELOAD) {
+		reopen_log_file(name);
 		RR_LOG_INFO("received %s: reload is not supported, ignored", name);
 		return;
 	}
@@ -202,6 +224,16 @@ int main(int argc, char **argv)
 	if (check_only) {
 		printf("rrd: config ok (%s)\n", path != NULL ? path : rr_config_default_path());
 		return 0;
+	}
+
+	if (strcmp(cfg.global.log_file, RR_LOG_FILE_STDERR) != 0) {
+		rr_status_t fst = rr_logfile_open(cfg.global.log_file);
+
+		if (fst != RR_OK) {
+			fprintf(stderr, "rrd: cannot open the log file, status %d (file = %s)\n", (int) fst,
+			        cfg.global.log_file);
+			return 1;
+		}
 	}
 
 	rr_log_set_level(cfg.global.log_level);

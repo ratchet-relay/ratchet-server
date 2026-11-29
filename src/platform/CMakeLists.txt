@@ -9,6 +9,7 @@ add_library(rr_platform STATIC
 	file_prealloc.c
 	file_rename.c
 	file_sync.c
+	logfile.c
 	mutex.c
 	socket_connect.c
 	socket_ctl.c

@@ -51,6 +51,7 @@ void rr_config_defaults(rr_config_t *cfg)
 	g->fsync_policy = RR_FSYNC_GROUP;
 	g->log_level = RR_LOG_INFO;
 	g->log_format = RR_LOG_FORMAT_TEXT;
+	snprintf(g->log_file, sizeof(g->log_file), "%s", RR_DEFAULT_LOG_FILE);
 
 	rr_topic_defaults_t *t = &cfg->topic_defaults;
 

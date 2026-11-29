@@ -9,6 +9,7 @@
 #include "core/status.h"
 
 #define RR_PATH_MAX 512
+#define RR_LOG_FILE_STDERR "stderr"
 #define RR_NAME_MAX 128
 
 /* Longest principal (a SPIFFE ID) with its terminating zero. */
@@ -109,6 +110,7 @@ typedef struct rr_global_config {
 
 	rr_log_level_t log_level; /* lines below this level are dropped */
 	rr_log_format_t log_format;
+	char log_file[RR_PATH_MAX]; /* a path, or RR_LOG_FILE_STDERR for standard error */
 } rr_global_config_t;
 
 /*
