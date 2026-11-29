@@ -75,6 +75,8 @@ const char *rrc_server_strerror(int code)
 			return "the topic settings changed: read them and try again";
 		case RRC_SRV_CONFIRM_REQUIRED:
 			return "the change reduces something and needs confirmation";
+		case RRC_SRV_CONFLICT:
+			return "a message id is already taken";
 		default:
 			return "unknown server error";
 	}

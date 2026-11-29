@@ -37,7 +37,11 @@
  *
  * The apply does not sync or close segments. The caller owns the writers. It opens the segments of
  * a new topic only through the topic ops (see rr_apply_set_topic_ops).
- * Not built yet: duplicate producer transactions and duplicate message ids.
+ * Duplicate message ids: a topic keeps the ids of its messages from its first sequence on (the
+ * window is the retention). A message whose id is in the window is dropped: it gets no sequence
+ * and no offset, and the first message stays. A PREPARE reserves the ids of its messages, so the
+ * transaction promises that its COMMIT cannot conflict. A PREPARE with an id in the window is
+ * rejected as a whole and leaves no row. See rr_apply_take_result.
  */
 typedef struct rr_apply rr_apply_t;
 
@@ -83,11 +87,35 @@ typedef struct rr_apply_topic_ops {
 	 * is done.
 	 */
 	rr_status_t (*drop)(void *ctx, const rr_topic_def_t *def, rr_segment_t *const *segments);
+	/*
+	 * Call visit for the message id of every stored message of the topic with a sequence in
+	 * [first_seq, end_seq), in sequence order. The apply uses it to fill the duplicate window when
+	 * it restores a topic from a checkpoint. A failure stops the start. NULL means the window
+	 * starts empty.
+	 */
+	rr_status_t (*scan_ids)(void *ctx, const rr_topic_def_t *def, uint64_t first_seq,
+	                        uint64_t end_seq,
+	                        rr_status_t (*visit)(void *vctx, uint64_t seq, const uint8_t *id),
+	                        void *vctx);
 	void *ctx;
 } rr_apply_topic_ops_t;
 
 /* Without ops, a TOPIC_CREATE entry returns RR_ERR_UNIMPL. The apply copies the table. */
 void rr_apply_set_topic_ops(rr_apply_t *a, const rr_apply_topic_ops_t *ops);
+
+/*
+ * The outcome of the entry at index, when it needs a reply to the client: a COMMIT that dropped
+ * messages (*dropped is their count) or a PREPARE that was rejected (*rejected). Returns false
+ * when the entry has no such outcome. The outcome is removed. The apply keeps the latest 4,096.
+ */
+bool rr_apply_take_result(rr_apply_t *a, uint64_t index, uint32_t *dropped, bool *rejected);
+
+/*
+ * Reserve the ids of every prepared transaction in the table. Call once at start, after the
+ * topics and the prepared table are loaded and the log ops are set, before the first entry.
+ * RR_ERR_CORRUPT when two prepared transactions hold the same id.
+ */
+rr_status_t rr_apply_ids_restore(rr_apply_t *a);
 
 /* applied_index is the last log index already applied, 0 for a new log. */
 rr_status_t rr_apply_create(uint64_t applied_index, rr_apply_t **out);

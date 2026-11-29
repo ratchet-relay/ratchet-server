@@ -431,6 +431,14 @@ static int test_bad_entries(void)
 	return 0;
 }
 
+/* Every PREPARE entry reads back as the same bytes: ctx is the payload. */
+static rr_status_t read_same(void *ctx, uint64_t index, uint8_t *out, size_t len)
+{
+	(void) index;
+	memcpy(out, ctx, len);
+	return RR_OK;
+}
+
 static int test_retention(void)
 {
 	rr_apply_t *a = NULL;
@@ -442,6 +450,10 @@ static int test_retention(void)
 
 	CHECK(open_segment() == 0);
 	CHECK(apply_new(&a, 0) == RR_OK);
+
+	rr_apply_log_ops_t same = {read_same, prep};
+
+	rr_apply_set_log_ops(a, &same);
 	rr_apply_set_decided_retention(a, 1000);
 
 	/* 1,024 decisions at time 1,000, the last at time 1,000,000: the first 1,023 are dropped. */
@@ -560,6 +572,112 @@ static int test_drop_aborts_prepared(void)
 	return 0;
 }
 
+/* A PREPARE reserves the ids of its messages: the transaction promises a COMMIT that cannot clash. */
+static int test_prepare_reserves_ids(void)
+{
+	rr_apply_t *a = NULL;
+	uint32_t dropped = 0;
+	bool rejected = false;
+	uint64_t index;
+
+	CHECK(open_segment() == 0);
+	memset(kinds, 0, sizeof(kinds));
+	CHECK(build_prepare(1, 1, 2, 1000) == 0);  /* ids 1 and 2 */
+	CHECK(build_prepare(2, 2, 2, 2000) == 0);  /* ids 2 and 3: 2 is reserved */
+	CHECK(build_direct(3, 1, 3000) == 0);      /* id 1 is reserved */
+	CHECK(build_direct(4, 8, 4000) == 0);      /* id 8 is free */
+	CHECK(build_decision(5, RR_TXLOG_ABORT, 1, 5000) == 0);
+	CHECK(build_direct(6, 1, 6000) == 0);      /* id 1 is free again */
+	CHECK(build_prepare(7, 3, 1, 7000) == 0);  /* id 3: the rejected prepare left nothing */
+	CHECK(build_decision(8, RR_TXLOG_COMMIT, 7, 8000) == 0);
+	CHECK(build_prepare(9, 3, 1, 9000) == 0);  /* id 3 is committed now */
+	CHECK(apply_new(&a, 0) == RR_OK);
+
+	CHECK(apply_to(a, 1, 1) == 0);
+	CHECK(rr_apply_prepared_count(a) == 1);
+
+	/* A second prepare with a taken id is rejected as a whole and leaves no row. */
+	CHECK(apply_to(a, 2, 2) == 0);
+	CHECK(rr_apply_prepared_count(a) == 1);
+	CHECK(rr_apply_take_result(a, 2, &dropped, &rejected) && rejected && dropped == 0);
+
+	/* A direct commit of a reserved id is dropped, one of a free id is written. */
+	CHECK(apply_to(a, 3, 3) == 0);
+	CHECK(rr_apply_take_result(a, 3, &dropped, &rejected) && dropped == 1 && !rejected);
+	CHECK(rr_segment_next_offset(seg) == 0);
+	CHECK(apply_to(a, 4, 4) == 0);
+	CHECK(rr_segment_next_offset(seg) == 1);
+
+	/* An abort gives the ids back. */
+	CHECK(apply_to(a, 5, 6) == 0);
+	CHECK(rr_apply_prepared_count(a) == 0);
+	CHECK(!rr_apply_take_result(a, 6, &dropped, &rejected));
+	CHECK(rr_segment_next_offset(seg) == 2);
+
+	/* A commit decision turns the reservation into the message: nothing is dropped. */
+	CHECK(apply_to(a, 7, 8) == 0);
+	CHECK(rr_apply_prepared_count(a) == 0);
+	CHECK(rr_segment_next_offset(seg) == 3);
+	CHECK(rr_apply_topic_next_seq(a, TOPIC, &index) == RR_OK && index == 4);
+
+	/* The id is committed, so a new prepare of it is rejected. */
+	CHECK(apply_to(a, 9, 9) == 0);
+	CHECK(rr_apply_prepared_count(a) == 0);
+	CHECK(rr_apply_take_result(a, 9, &dropped, &rejected) && rejected);
+
+	rr_apply_destroy(a);
+	rr_segment_close(seg);
+	clean();
+	return 0;
+}
+
+/* A restart rebuilds the reservations from the prepared table: a taken id stays taken. */
+static int test_reservations_survive_restore(void)
+{
+	rr_apply_t *a = NULL;
+	rr_prepared_row_t rows[1];
+	rr_prepared_info_t info;
+	uint32_t dropped = 0;
+	bool rejected = false;
+
+	CHECK(open_segment() == 0);
+	memset(kinds, 0, sizeof(kinds));
+	CHECK(build_prepare(1, 1, 2, 1000) == 0);
+	CHECK(build_direct(2, 2, 2000) == 0);
+	CHECK(build_decision(3, RR_TXLOG_COMMIT, 1, 3000) == 0);
+	CHECK(apply_new(&a, 0) == RR_OK);
+	CHECK(apply_to(a, 1, 1) == 0);
+	CHECK(rr_apply_prepared_find(a, 1, &info) == RR_OK);
+	rr_apply_destroy(a);
+
+	/* A new apply with the row from the checkpoint and no reservation yet. */
+	rows[0] = (rr_prepared_row_t) {.index = 1,
+	                               .producer_id = 1,
+	                               .txn_seq = 1,
+	                               .prepare_ts_us = 1000,
+	                               .payload_len = lens[1],
+	                               .msg_count = 2,
+	                               .principal = (const uint8_t *) principal,
+	                               .principal_len = sizeof(principal) - 1};
+	CHECK(apply_new(&a, 1) == RR_OK);
+	CHECK(rr_apply_prepared_load(a, rows, 1) == RR_OK);
+	CHECK(rr_apply_ids_restore(a) == RR_OK);
+
+	/* Id 2 is reserved by the prepared transaction again. */
+	CHECK(apply_to(a, 2, 2) == 0);
+	CHECK(rr_apply_take_result(a, 2, &dropped, &rejected) && dropped == 1);
+	CHECK(rr_segment_next_offset(seg) == 0);
+
+	/* And its commit writes both messages. */
+	CHECK(apply_to(a, 3, 3) == 0);
+	CHECK(rr_segment_next_offset(seg) == 2);
+
+	rr_apply_destroy(a);
+	rr_segment_close(seg);
+	clean();
+	return 0;
+}
+
 int main(void)
 {
 	CHECK(test_drop_aborts_prepared() == 0);
@@ -567,6 +685,8 @@ int main(void)
 	CHECK(test_seed_tables() == 0);
 	CHECK(test_bad_entries() == 0);
 	CHECK(test_retention() == 0);
+	CHECK(test_prepare_reserves_ids() == 0);
+	CHECK(test_reservations_survive_restore() == 0);
 	printf("apply_prepare ok\n");
 	return 0;
 }

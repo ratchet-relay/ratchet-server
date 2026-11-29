@@ -2,19 +2,30 @@ set(RR_INSTALL_BINDIR bin CACHE STRING "Executables, relative to the install pre
 set(RR_INSTALL_SBINDIR sbin CACHE STRING "Admin binaries, relative to the install prefix")
 # An explicit prefix other than "/" gets a flat layout (etc, var, var/data). The default prefix and
 # "/" get the system layout (etc/ratchet, var/lib/ratchet, var/log/ratchet, var/run/ratchet).
-set(_rr_prefix "${CMAKE_INSTALL_PREFIX}")
-cmake_path(NORMAL_PATH _rr_prefix)
+# The choice is made on the first configure and kept: CMake reports "default prefix" only then.
+if(NOT DEFINED RR_LAYOUT_FLAT)
+	set(_rr_prefix "${CMAKE_INSTALL_PREFIX}")
+	cmake_path(NORMAL_PATH _rr_prefix)
 
-if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT OR _rr_prefix STREQUAL "/")
-	set(_rr_etc etc/ratchet)
-	set(_rr_data var/lib/ratchet)
-	set(_rr_log var/log/ratchet)
-	set(_rr_run var/run/ratchet)
-else()
+	if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT OR _rr_prefix STREQUAL "/")
+		set(_rr_flat OFF)
+	else()
+		set(_rr_flat ON)
+	endif()
+
+	set(RR_LAYOUT_FLAT ${_rr_flat} CACHE INTERNAL "Flat install layout, chosen at first configure")
+endif()
+
+if(RR_LAYOUT_FLAT)
 	set(_rr_etc etc)
 	set(_rr_data var/data)
 	set(_rr_log var)
 	set(_rr_run var)
+else()
+	set(_rr_etc etc/ratchet)
+	set(_rr_data var/lib/ratchet)
+	set(_rr_log var/log/ratchet)
+	set(_rr_run var/run/ratchet)
 endif()
 
 set(RR_INSTALL_SYSCONFDIR ${_rr_etc} CACHE STRING "Configuration, relative to the install prefix")

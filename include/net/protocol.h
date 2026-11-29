@@ -328,7 +328,8 @@ typedef enum rr_net_error_code {
 	RR_NET_ERR_CURSOR_BEHIND_RETENTION = 18, /* the next message was deleted by retention */
 	RR_NET_ERR_TOPIC_DELETED = 19,           /* the topic of the subscription was dropped */
 	RR_NET_ERR_TOPIC_VERSION = 20,           /* the topic settings changed: read them and try again */
-	RR_NET_ERR_CONFIRM_REQUIRED = 21         /* the change reduces something and was not confirmed */
+	RR_NET_ERR_CONFIRM_REQUIRED = 21,        /* the change reduces something and was not confirmed */
+	RR_NET_ERR_CONFLICT = 22                 /* a PREPARE holds a message id that is already taken */
 } rr_net_error_code_t;
 
 #endif

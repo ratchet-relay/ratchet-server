@@ -72,6 +72,7 @@ rr_status_t rr_apply_drop_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 	}
 
 	rr_free(gone.parts);
+	rr_idset_destroy(gone.ids);
 
 	RR_LOG_INFO("topic dropped at log index %llu (topic_id = %u, prepared aborted = %zu, cursors = "
 	            "%zu, leases = %zu, acl rules = %zu)",

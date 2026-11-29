@@ -48,13 +48,14 @@ static rr_status_t read_prepare(void *ctx, uint64_t index, uint8_t *out, size_t 
 	return st;
 }
 
-void rr_server_prepared_setup(struct rr_server *srv)
+rr_status_t rr_server_prepared_setup(struct rr_server *srv)
 {
 	rr_apply_log_ops_t ops = {.read_prepare = read_prepare, .ctx = srv};
 
 	rr_apply_set_log_ops(srv->replay.apply, &ops);
 	rr_apply_set_decided_retention(srv->replay.apply,
 	                               srv->cfg.global.decided_txn_retention_ms * 1000ull);
+	return rr_apply_ids_restore(srv->replay.apply);
 }
 
 uint64_t rr_server_prepared_floor(const struct rr_server *srv)

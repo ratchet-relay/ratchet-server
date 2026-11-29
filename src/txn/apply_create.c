@@ -44,6 +44,7 @@ void rr_apply_destroy(rr_apply_t *a)
 
 	for (size_t i = 0; i < a->topic_count; i++) {
 		rr_free(a->topics[i].parts);
+		rr_idset_destroy(a->topics[i].ids);
 		rr_free(a->topics[i].visible);
 		rr_free(a->topics[i].first_seq);
 	}
@@ -53,6 +54,7 @@ void rr_apply_destroy(rr_apply_t *a)
 	}
 
 	rr_free(a->retired);
+	rr_free(a->results);
 	rr_apply_prepared_free(a);
 	rr_acl_table_destroy(a->acl);
 	rr_cursor_table_destroy(a->cursors);
@@ -85,6 +87,27 @@ size_t rr_apply_find_topic(const rr_apply_t *a, uint32_t topic_id)
 	return SIZE_MAX;
 }
 
+static rr_status_t window_visit(void *vctx, uint64_t seq, const uint8_t *id)
+{
+	rr_status_t st = rr_idset_add(vctx, id, seq, 0);
+
+	return st == RR_ERR_EXISTS ? RR_OK : st;
+}
+
+/* The ids of the stored messages are the duplicate window: read them back from the segments. */
+static rr_status_t fill_window(const rr_apply_t *a, const rr_apply_topic_t *t, rr_idset_t *ids)
+{
+	uint64_t first = t->first_seq == 0 ? 1u : t->first_seq;
+
+	rr_idset_set_floor(ids, first);
+
+	if (t->def == NULL || a->topic_ops.scan_ids == NULL || t->next_seq <= first) {
+		return RR_OK;
+	}
+
+	return a->topic_ops.scan_ids(a->topic_ops.ctx, t->def, first, t->next_seq, window_visit, ids);
+}
+
 rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t)
 {
 	if (t->partition_count == 0 || t->segments == NULL || t->next_seq == 0 ||
@@ -109,14 +132,23 @@ rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t)
 		return RR_ERR_NOMEM;
 	}
 
+	rr_idset_t *ids = NULL;
+	rr_status_t st = rr_idset_create(&ids);
+
+	if (st == RR_OK) {
+		st = fill_window(a, t, ids);
+	}
+
 	apply_topic_t *topics =
-	    rr_realloc(RR_MEM_TXN, a->topics, (a->topic_count + 1) * sizeof(*topics));
+	    st == RR_OK ? rr_realloc(RR_MEM_TXN, a->topics, (a->topic_count + 1) * sizeof(*topics))
+	                : NULL;
 
 	if (topics == NULL) {
+		rr_idset_destroy(ids);
 		rr_free(parts);
 		rr_free(visible);
 		rr_free(first);
-		return RR_ERR_NOMEM;
+		return st != RR_OK ? st : RR_ERR_NOMEM;
 	}
 
 	for (uint32_t p = 0; p < t->partition_count; p++) {
@@ -139,6 +171,7 @@ rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t)
 	atomic_store_explicit(first, t->first_seq == 0 ? 1u : t->first_seq, memory_order_release);
 	topics[at].first_seq = first;
 	topics[at].parts = parts;
+	topics[at].ids = ids;
 	topics[at].has_def = t->def != NULL;
 
 	if (t->def != NULL) {

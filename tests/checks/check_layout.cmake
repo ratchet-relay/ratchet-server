@@ -8,6 +8,8 @@ function(expect name actual wanted)
 endfunction()
 
 macro(reset_layout)
+	unset(RR_LAYOUT_FLAT CACHE)
+	unset(RR_LAYOUT_FLAT)
 	foreach(_v SYSCONFDIR DATADIR LOGDIR RUNDIR)
 		unset(RR_INSTALL_${_v} CACHE)
 		unset(RR_INSTALL_${_v})
@@ -30,6 +32,17 @@ set(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT TRUE)
 include(${SRC_DIR}/cmake/layout.cmake)
 expect("default sysconfdir" "${RR_SYSCONFDIR}" "/usr/local/etc/ratchet")
 expect("default datadir" "${RR_DATADIR}" "/usr/local/var/lib/ratchet")
+
+# A later configure of the same build folder keeps the choice, though the prefix no longer looks
+# like the default.
+foreach(_v SYSCONFDIR DATADIR LOGDIR RUNDIR)
+	unset(RR_INSTALL_${_v} CACHE)
+	unset(RR_INSTALL_${_v})
+endforeach()
+
+set(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT FALSE)
+include(${SRC_DIR}/cmake/layout.cmake)
+expect("kept sysconfdir" "${RR_SYSCONFDIR}" "/usr/local/etc/ratchet")
 
 # An explicit prefix gets the flat layout.
 reset_layout()

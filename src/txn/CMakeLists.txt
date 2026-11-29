@@ -8,6 +8,7 @@ add_library(rr_txn STATIC
 	apply_detach.c
 	apply_drop.c
 	apply_entry.c
+	apply_ids.c
 	apply_lease.c
 	apply_prepared.c
 	apply_sync.c
@@ -18,6 +19,7 @@ add_library(rr_txn STATIC
 	flusher_start.c
 	flusher_submit.c
 	flusher_sync.c
+	idset.c
 	lease_table.c
 	replay_run.c
 	standby_list.c
