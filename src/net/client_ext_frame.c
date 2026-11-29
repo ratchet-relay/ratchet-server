@@ -1,6 +1,7 @@
 #include <stdbool.h>
 #include <string.h>
 
+#include "abi/rr_ext.h"
 #include "core/endian.h"
 #include "core/topic_name.h"
 #include "format/ext_payload.h"
@@ -231,5 +232,156 @@ rr_status_t rr_net_topic_ext_ok_decode(const uint8_t *body, size_t len, rr_net_t
 	out->added = rr_get_le32(body + 24);
 	out->removed = rr_get_le32(body + 28);
 	out->enabled = rr_get_le32(body + 32);
+	return RR_OK;
+}
+
+_Static_assert(RR_NET_EXT_COMMAND_BODY_MAX == RR_EXT_CMD_BODY_MAX,
+               "the wire limit is the API limit");
+_Static_assert(RR_NET_EXT_OP_BYTES == RR_EXT_CMD_OP_MAX, "the wire op is the API op");
+_Static_assert(RR_NET_EXT_TEXT_BYTES == RR_EXT_VERDICT_TEXT_MAX, "the wire text is the API text");
+
+static bool op_valid(const char *op, size_t n)
+{
+	if (n == 0 || n > RR_NET_EXT_OP_BYTES) {
+		return false;
+	}
+
+	for (size_t i = 0; i < n; i++) {
+		bool ok = (op[i] >= 'a' && op[i] <= 'z') || (op[i] >= '0' && op[i] <= '9') || op[i] == '_';
+
+		if (!ok) {
+			return false;
+		}
+	}
+
+	return true;
+}
+
+rr_status_t rr_net_ext_command_encode(const rr_net_ext_command_t *m, uint8_t *out, size_t cap,
+                                      size_t *len)
+{
+	size_t en = strnlen(m->ext, RR_NET_EXT_NAME_BYTES + 1u);
+	size_t on = strnlen(m->op, RR_NET_EXT_OP_BYTES + 1u);
+	size_t tn = strnlen(m->topic, RR_NET_TOPIC_NAME_BYTES + 1u);
+
+	if (en > RR_NET_EXT_NAME_BYTES || !rr_ext_name_valid(m->ext) || !op_valid(m->op, on) ||
+	    tn > RR_NET_TOPIC_NAME_BYTES || (tn != 0 && !rr_topic_name_valid(m->topic)) ||
+	    m->body_len > RR_NET_EXT_COMMAND_BODY_MAX || (m->body_len != 0 && m->body == NULL) ||
+	    cap < RR_NET_EXT_COMMAND_FIXED + en + on + tn + m->body_len) {
+		return RR_ERR_INVALID;
+	}
+
+	size_t p = RR_NET_EXT_COMMAND_FIXED;
+
+	rr_put_le32(out, m->request_id);
+	out[4] = (uint8_t) en;
+	out[5] = (uint8_t) on;
+	rr_put_le16(out + 6, (uint16_t) tn);
+	rr_put_le32(out + 8, (uint32_t) m->body_len);
+	memcpy(out + p, m->ext, en);
+	p += en;
+	memcpy(out + p, m->op, on);
+	p += on;
+	memcpy(out + p, m->topic, tn);
+	p += tn;
+
+	if (m->body_len != 0) {
+		memcpy(out + p, m->body, m->body_len);
+	}
+
+	*len = p + m->body_len;
+	return RR_OK;
+}
+
+rr_status_t rr_net_ext_command_decode(const uint8_t *body, size_t len, rr_net_ext_command_t *out)
+{
+	if (len < RR_NET_EXT_COMMAND_FIXED) {
+		return RR_ERR_CORRUPT;
+	}
+
+	size_t en = body[4];
+	size_t on = body[5];
+	size_t tn = rr_get_le16(body + 6);
+	size_t bn = rr_get_le32(body + 8);
+
+	if (en == 0 || en > RR_NET_EXT_NAME_BYTES || on > RR_NET_EXT_OP_BYTES ||
+	    tn > RR_NET_TOPIC_NAME_BYTES || bn > RR_NET_EXT_COMMAND_BODY_MAX ||
+	    len != RR_NET_EXT_COMMAND_FIXED + en + on + tn + bn) {
+		return RR_ERR_CORRUPT;
+	}
+
+	rr_net_ext_command_t m;
+	size_t p = RR_NET_EXT_COMMAND_FIXED;
+
+	memset(&m, 0, sizeof(m));
+	m.request_id = rr_get_le32(body);
+	memcpy(m.ext, body + p, en);
+	p += en;
+	memcpy(m.op, body + p, on);
+	p += on;
+	memcpy(m.topic, body + p, tn);
+	p += tn;
+	m.body = bn != 0 ? body + p : NULL;
+	m.body_len = bn;
+
+	if (!rr_ext_name_valid(m.ext) || !op_valid(m.op, on) ||
+	    (tn != 0 && !rr_topic_name_valid(m.topic))) {
+		return RR_ERR_CORRUPT;
+	}
+
+	*out = m;
+	return RR_OK;
+}
+
+rr_status_t rr_net_ext_command_ok_encode(const rr_net_ext_command_ok_t *m, uint8_t *out, size_t cap,
+                                         size_t *len)
+{
+	size_t tn = strnlen(m->text, RR_NET_EXT_TEXT_BYTES);
+
+	if (tn >= RR_NET_EXT_TEXT_BYTES || m->reply_len > RR_NET_EXT_COMMAND_BODY_MAX ||
+	    (m->reply_len != 0 && m->reply == NULL) || (m->code == 0 && tn != 0) ||
+	    (m->code != 0 && m->reply_len != 0) ||
+	    cap < RR_NET_EXT_COMMAND_OK_FIXED + tn + m->reply_len) {
+		return RR_ERR_INVALID;
+	}
+
+	rr_put_le32(out, m->request_id);
+	rr_put_le32(out + 4, m->code);
+	rr_put_le16(out + 8, (uint16_t) tn);
+	rr_put_le16(out + 10, 0);
+	rr_put_le32(out + 12, (uint32_t) m->reply_len);
+	memcpy(out + RR_NET_EXT_COMMAND_OK_FIXED, m->text, tn);
+
+	if (m->reply_len != 0) {
+		memcpy(out + RR_NET_EXT_COMMAND_OK_FIXED + tn, m->reply, m->reply_len);
+	}
+
+	*len = RR_NET_EXT_COMMAND_OK_FIXED + tn + m->reply_len;
+	return RR_OK;
+}
+
+rr_status_t rr_net_ext_command_ok_decode(const uint8_t *body, size_t len,
+                                         rr_net_ext_command_ok_t *out)
+{
+	if (len < RR_NET_EXT_COMMAND_OK_FIXED || rr_get_le16(body + 10) != 0) {
+		return RR_ERR_CORRUPT;
+	}
+
+	uint32_t code = rr_get_le32(body + 4);
+	size_t tn = rr_get_le16(body + 8);
+	size_t rn = rr_get_le32(body + 12);
+
+	if (tn >= RR_NET_EXT_TEXT_BYTES || rn > RR_NET_EXT_COMMAND_BODY_MAX ||
+	    len != RR_NET_EXT_COMMAND_OK_FIXED + tn + rn || (code == 0 && tn != 0) ||
+	    (code != 0 && rn != 0)) {
+		return RR_ERR_CORRUPT;
+	}
+
+	memset(out, 0, sizeof(*out));
+	out->request_id = rr_get_le32(body);
+	out->code = code;
+	memcpy(out->text, body + RR_NET_EXT_COMMAND_OK_FIXED, tn);
+	out->reply = rn != 0 ? body + RR_NET_EXT_COMMAND_OK_FIXED + tn : NULL;
+	out->reply_len = rn;
 	return RR_OK;
 }
