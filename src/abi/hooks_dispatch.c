@@ -23,19 +23,21 @@ static uint64_t now_us(void)
 void rr_hooks_set_manager(const struct rr_ext_manager *m)
 {
 	bool any = false;
+	bool cmds = false;
 	bool scoped = false;
 
 	for (size_t i = 0; m != NULL && i < m->count; i++) {
 		any = any || m->slots[i].has_hooks;
+		cmds = cmds || m->slots[i].command_count > 0;
 		scoped = scoped || (m->slots[i].has_hooks &&
 		                    (m->slots[i].hooks.flags & RR_EXT_HOOKS_TOPIC_SCOPED) != 0);
 	}
 
 	atomic_store_explicit(&g_scoped, scoped, memory_order_release);
 
-	if (any) {
+	if (any || cmds) {
 		atomic_store_explicit(&g_manager, m, memory_order_release);
-		atomic_store_explicit(&g_active, true, memory_order_release);
+		atomic_store_explicit(&g_active, any, memory_order_release);
 	} else {
 		atomic_store_explicit(&g_active, false, memory_order_release);
 		atomic_store_explicit(&g_manager, NULL, memory_order_release);
@@ -110,6 +112,11 @@ size_t rr_hooks_ext_names(const char **names, size_t max)
 	}
 
 	return n;
+}
+
+const struct rr_ext_manager *rr_hooks_manager(void)
+{
+	return atomic_load_explicit(&g_manager, memory_order_acquire);
 }
 
 /* A leader hook runs only while this node leads. */
@@ -298,9 +305,11 @@ RR_DEFINE_AFTER(rr_hooks_after_checkpoint, rr_ext_checkpoint_event_t, after_chec
 RR_DEFINE_AFTER(rr_hooks_after_compact, rr_ext_compact_event_t, after_compact,
                 RR_EXT_HOOK_AFTER_COMPACT)
 RR_DEFINE_TOPIC_AFTER(rr_hooks_after_roll, rr_ext_roll_event_t, after_roll, RR_EXT_HOOK_AFTER_ROLL)
-RR_DEFINE_TOPIC_AFTER(rr_hooks_after_detach, rr_ext_detach_event_t, after_detach, RR_EXT_HOOK_AFTER_DETACH)
+RR_DEFINE_TOPIC_AFTER(rr_hooks_after_detach, rr_ext_detach_event_t, after_detach,
+                      RR_EXT_HOOK_AFTER_DETACH)
 RR_DEFINE_TOPIC_AFTER(rr_hooks_after_drop, rr_ext_drop_event_t, after_drop, RR_EXT_HOOK_AFTER_DROP)
-RR_DEFINE_TOPIC_AFTER(rr_hooks_after_alter, rr_ext_alter_event_t, after_alter, RR_EXT_HOOK_AFTER_ALTER)
+RR_DEFINE_TOPIC_AFTER(rr_hooks_after_alter, rr_ext_alter_event_t, after_alter,
+                      RR_EXT_HOOK_AFTER_ALTER)
 
 uint64_t rr_hooks_now_us(void)
 {

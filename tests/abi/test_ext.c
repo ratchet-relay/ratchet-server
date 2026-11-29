@@ -841,6 +841,71 @@ static int test_local_files(void)
 	return 0;
 }
 
+static int test_commands(void)
+{
+	rr_ext_manager_t *m = NULL;
+	rr_ext_command_info_t info;
+	rr_ext_command_result_t res;
+	rr_dl_t dl;
+	uint8_t reply[16];
+
+	CHECK(rr_dl_open(EXT_COMMANDS, &dl) == RR_OK);
+	CHECK(rr_hooks_command_find("test_cmds", "echo", &info) == RR_ERR_NOT_FOUND);
+
+	/* An extension with commands and no hooks is still found. */
+	CHECK(load_path(EXT_COMMANDS, &m) == RR_OK && m != NULL);
+	CHECK(call_int(&dl, "rr_test_ext_bad_regs") == 7 &&
+	      call_int(&dl, "rr_test_ext_late_command") == -1);
+	CHECK(!rr_hooks_active());
+	CHECK(rr_hooks_command_find("test_cmds", "echo", &info) == RR_OK);
+	CHECK(info.scope == RR_EXT_CMD_TOPIC && info.action == RR_EXT_ACTION_CONSUME);
+	CHECK(rr_hooks_command_find("test_cmds", "fail", &info) == RR_OK);
+	CHECK(info.scope == RR_EXT_CMD_GLOBAL && info.action == RR_EXT_ACTION_ADMIN);
+	CHECK(rr_hooks_command_find("test_cmds", "late", &info) == RR_ERR_NOT_FOUND);
+	CHECK(rr_hooks_command_find("test_cmds", "x1", &info) == RR_ERR_NOT_FOUND);
+	CHECK(rr_hooks_command_find("nobody", "echo", &info) == RR_ERR_NOT_FOUND);
+	CHECK(rr_hooks_command_find("test_cmds", NULL, &info) == RR_ERR_NOT_FOUND);
+
+	/* A call: the handler gets the body, the reply comes back. */
+	CHECK(rr_hooks_command_call("test_cmds", "echo", "orders", "alice", (const uint8_t *) "hello",
+	                            5, reply, sizeof(reply), &res) == RR_OK);
+	CHECK(res.code == 0 && res.reply_len == 5 && memcmp(reply, "hello", 5) == 0);
+	CHECK(rr_hooks_command_call("test_cmds", "echo", "orders", "alice", NULL, 0, reply,
+	                            sizeof(reply), &res) == RR_OK &&
+	      res.code == 0 && res.reply_len == 0);
+
+	/* The handler's own error code, and a text with the line break blanked. */
+	CHECK(rr_hooks_command_call("test_cmds", "fail", "", "bob", NULL, 0, reply, sizeof(reply),
+	                            &res) == RR_OK);
+	CHECK(res.code == 7 && res.reply_len == 0 && strcmp(res.text, "bad thing bob") == 0);
+
+	/* The scope: a topic op needs a topic, a global op needs none. */
+	CHECK(rr_hooks_command_call("test_cmds", "echo", "", "alice", NULL, 0, reply, sizeof(reply),
+	                            &res) == RR_ERR_INVALID);
+	CHECK(rr_hooks_command_call("test_cmds", "fail", "orders", "bob", NULL, 0, reply, sizeof(reply),
+	                            &res) == RR_ERR_INVALID);
+
+	/* A reply past the room, a negative code, an unknown op and an oversize body. */
+	CHECK(rr_hooks_command_call("test_cmds", "over", "", "bob", NULL, 0, reply, sizeof(reply),
+	                            &res) == RR_ERR_INVALID);
+	CHECK(rr_hooks_command_call("test_cmds", "neg", "", "bob", NULL, 0, reply, sizeof(reply),
+	                            &res) == RR_ERR_INVALID);
+	CHECK(rr_hooks_command_call("test_cmds", "nope", "", "bob", NULL, 0, reply, sizeof(reply),
+	                            &res) == RR_ERR_NOT_FOUND);
+	CHECK(rr_hooks_command_call("test_cmds", "echo", "orders", "alice", reply,
+	                            RR_EXT_CMD_BODY_MAX + 1u, reply, sizeof(reply),
+	                            &res) == RR_ERR_INVALID);
+	CHECK(rr_hooks_command_call("test_cmds", "echo", "orders", "alice",
+	                            (const uint8_t *) "0123456789abcdefg", 17, reply, sizeof(reply),
+	                            &res) == RR_OK &&
+	      res.code == 1);
+
+	rr_ext_unload(m);
+	CHECK(rr_hooks_command_find("test_cmds", "echo", &info) == RR_ERR_NOT_FOUND);
+	rr_dl_close(&dl);
+	return 0;
+}
+
 static int test_scope(void)
 {
 	rr_ext_manager_t *m = NULL;
@@ -890,7 +955,8 @@ int main(void)
 	    test_name_repeated() != 0 || test_log_macros() != 0 || test_setting_check() != 0 ||
 	    test_settings_values() != 0 || test_settings_refused() != 0 ||
 	    test_settings_required() != 0 || test_leader_role() != 0 || test_add_late() != 0 ||
-	    test_add_during_dispatch() != 0 || test_scope() != 0 || test_local_files() != 0) {
+	    test_add_during_dispatch() != 0 || test_scope() != 0 || test_local_files() != 0 ||
+	    test_commands() != 0) {
 		return 1;
 	}
 

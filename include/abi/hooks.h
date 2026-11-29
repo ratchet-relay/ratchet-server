@@ -5,7 +5,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "abi/rr_ext.h"
 #include "abi/rr_ext_hooks.h"
+#include "core/status.h"
 
 /*
  * The server side of the hooks: any module calls these where the event happens. Each one returns at
@@ -63,6 +65,32 @@ bool rr_hooks_ext_loaded(const char *name, bool *apply_hooks);
  * valid while the process runs: a slot never moves and an extension is never removed.
  */
 size_t rr_hooks_ext_names(const char **names, size_t max);
+
+typedef struct rr_ext_command_info {
+	uint32_t scope;  /* RR_EXT_CMD_TOPIC or RR_EXT_CMD_GLOBAL */
+	uint32_t action; /* RR_EXT_ACTION_* */
+} rr_ext_command_info_t;
+
+/* RR_ERR_NOT_FOUND when no loaded extension of this name has the op. */
+rr_status_t rr_hooks_command_find(const char *ext, const char *op, rr_ext_command_info_t *info);
+
+typedef struct rr_ext_command_result {
+	int code; /* 0 for success, else the code of the handler */
+	size_t reply_len;
+	char text[RR_EXT_VERDICT_TEXT_MAX]; /* a verdict text with control characters blanked */
+} rr_ext_command_result_t;
+
+/*
+ * Call an op. reply has room for reply_cap bytes. The caller has checked the right of the
+ * principal. RR_ERR_NOT_FOUND for an unknown extension or op, RR_ERR_INVALID for a body above
+ * RR_EXT_CMD_BODY_MAX, a topic that does not fit the scope of the op (TOPIC needs one, GLOBAL needs
+ * an empty one), or a handler that sets a reply longer than reply_cap. Else RR_OK, and the outcome
+ * of the handler is in result.
+ */
+rr_status_t rr_hooks_command_call(const char *ext, const char *op, const char *topic,
+                                  const char *principal, const uint8_t *body, size_t body_len,
+                                  uint8_t *reply, size_t reply_cap,
+                                  rr_ext_command_result_t *result);
 
 /* Sets ev->start_us. Returns RR_EXT_REJECT when a hook rejected. */
 int rr_hooks_before_publish(rr_ext_publish_event_t *ev, uint32_t topic_mask);

@@ -299,6 +299,7 @@ static void make_record(rr_record_t *r, uint8_t id, const char *value)
 {
 	memset(r, 0, sizeof(*r));
 	memset(r->idem_key, id, RR_IDEM_KEY_BYTES);
+	r->payload_tag = 0x100u + id;
 	r->value = (const uint8_t *) value;
 	r->value_len = (uint32_t) strlen(value);
 }
@@ -837,6 +838,7 @@ static int test_consume_frames(void)
 	CHECK(m2.delivery_count == 3);
 	CHECK(m2.sequence == 42 && m2.commit_time_us == 1700000000ull);
 	CHECK(m2.rec.value_len == 7 && memcmp(m2.rec.value, "payload", 7) == 0 && m2.record_len == rl);
+	CHECK(m2.rec.payload_tag == 0x107u);
 
 	for (size_t n = 0; n < len; n++) {
 		CHECK(rr_net_message_decode(b, n, &m2) == RR_ERR_CORRUPT);
@@ -885,8 +887,10 @@ static int test_consume_frames(void)
 	CHECK(bh2.flags == RR_NET_DELIVER_REDELIVERED);
 	CHECK(bh2.delivery_count == 2 && bh2.first_sequence == 10 && bh2.count == 2);
 	CHECK(rr_net_batch_next(&it, &g) == RR_OK && g.sequence == 10 && g.rec.value_len == 3);
+	CHECK(g.rec.payload_tag == 0x101u);
 	CHECK(g.flags == RR_NET_DELIVER_TXN_FIRST && rr_net_batch_finish(&it) == RR_ERR_CORRUPT);
 	CHECK(rr_net_batch_next(&it, &g) == RR_OK && g.sequence == 11 && g.rec.value_len == 4);
+	CHECK(g.rec.payload_tag == 0x102u);
 	CHECK(g.flags == RR_NET_DELIVER_TXN_LAST && rr_net_batch_finish(&it) == RR_OK);
 	CHECK(rr_net_batch_next(&it, &g) == RR_ERR_CORRUPT);
 

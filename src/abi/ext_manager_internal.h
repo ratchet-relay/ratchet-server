@@ -49,6 +49,14 @@ typedef struct ext_slot {
 	char files_dir[RR_EXT_PATH_MAX]; /* empty when the server has no data directory */
 	rr_mutex_t files_mu;             /* one writer at a time, so the quota count is exact */
 	bool files_mu_ready;
+
+	struct ext_command {
+		char op[RR_EXT_CMD_OP_MAX + 1u];
+		uint32_t scope;
+		uint32_t action;
+		rr_ext_command_fn fn;
+	} commands[RR_EXT_COMMANDS_MAX];
+	size_t command_count;
 } ext_slot_t;
 
 typedef struct ext_sink {
@@ -81,6 +89,12 @@ int rr_ext_setting_get_string(void *host_ctx, const char *key, const char **out)
 
 /* Log every key of the section that the extension did not declare. False when there was one. */
 bool rr_ext_settings_all_used(const ext_slot_t *slot);
+
+/* The manager that the hooks read, or NULL. Slots below its published count are whole. */
+const struct rr_ext_manager *rr_hooks_manager(void);
+
+/* register_command of the host table (ext_command.c). */
+int rr_ext_command_register(void *host_ctx, const rr_ext_command_def_t *def);
 
 /* Local files (ext_files.c). init needs the name of the slot. destroy may follow a failed init. */
 void rr_ext_files_init(ext_slot_t *slot, const char *base_dir);

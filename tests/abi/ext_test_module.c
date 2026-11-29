@@ -599,7 +599,106 @@ int rr_test_ext_flist(const char *must_have, int stop_after)
 }
 #endif
 
-#ifdef VARIANT_FILES
+#ifdef VARIANT_COMMANDS
+static int g_bad_regs;
+
+RR_EXT_EXPORT int rr_test_ext_bad_regs(void);
+RR_EXT_EXPORT int rr_test_ext_late_command(void);
+
+int rr_test_ext_bad_regs(void)
+{
+	return g_bad_regs;
+}
+
+static int h_echo(void *ctx, const rr_ext_command_t *in, rr_ext_reply_t *out)
+{
+	(void) ctx;
+
+	if (in->body_len > out->cap) {
+		return 1;
+	}
+
+	if (in->body_len != 0) {
+		memcpy(out->data, in->body, in->body_len);
+	}
+
+	out->len = in->body_len;
+	return 0;
+}
+
+static int h_fail(void *ctx, const rr_ext_command_t *in, rr_ext_reply_t *out)
+{
+	(void) ctx;
+	(void) in;
+	snprintf(out->text, sizeof(out->text), "bad\nthing %s", in->principal);
+	return 7;
+}
+
+static int h_over(void *ctx, const rr_ext_command_t *in, rr_ext_reply_t *out)
+{
+	(void) ctx;
+	(void) in;
+	out->len = out->cap + 1u;
+	return 0;
+}
+
+static int h_negative(void *ctx, const rr_ext_command_t *in, rr_ext_reply_t *out)
+{
+	(void) ctx;
+	(void) in;
+	(void) out;
+	return -5;
+}
+
+int rr_test_ext_late_command(void)
+{
+	rr_ext_command_def_t d = {sizeof(d), "late", RR_EXT_CMD_GLOBAL, RR_EXT_ACTION_ADMIN, h_echo};
+
+	return g_host->register_command(g_host->host_ctx, &d);
+}
+
+static int declare_commands(const rr_ext_host_t *h)
+{
+	void *c = h->host_ctx;
+	rr_ext_command_def_t echo = {sizeof(echo), "echo", RR_EXT_CMD_TOPIC, RR_EXT_ACTION_CONSUME,
+	                             h_echo};
+	rr_ext_command_def_t fail = {sizeof(fail), "fail", RR_EXT_CMD_GLOBAL, RR_EXT_ACTION_ADMIN,
+	                             h_fail};
+	rr_ext_command_def_t over = {sizeof(over), "over", RR_EXT_CMD_GLOBAL, RR_EXT_ACTION_ADMIN,
+	                             h_over};
+	rr_ext_command_def_t neg = {sizeof(neg), "neg", RR_EXT_CMD_GLOBAL, RR_EXT_ACTION_ADMIN,
+	                            h_negative};
+	rr_ext_command_def_t bad_op = {sizeof(bad_op), "Bad-Op", RR_EXT_CMD_GLOBAL, RR_EXT_ACTION_ADMIN,
+	                               h_echo};
+	rr_ext_command_def_t bad_scope = {sizeof(bad_scope), "x1", 0, RR_EXT_ACTION_ADMIN, h_echo};
+	rr_ext_command_def_t bad_action = {sizeof(bad_action), "x2", RR_EXT_CMD_GLOBAL, 1u, h_echo};
+	rr_ext_command_def_t no_fn = {sizeof(no_fn), "x3", RR_EXT_CMD_GLOBAL, RR_EXT_ACTION_ADMIN,
+	                              NULL};
+	rr_ext_command_def_t again = {sizeof(again), "echo", RR_EXT_CMD_GLOBAL, RR_EXT_ACTION_ADMIN,
+	                              h_echo};
+	rr_ext_command_def_t too_long = {sizeof(too_long), "abcdefghijklmnopqrstuvwxyz0123456",
+	                                 RR_EXT_CMD_GLOBAL, RR_EXT_ACTION_ADMIN, h_echo};
+
+	if (h->register_command(c, &echo) != 0 || h->register_command(c, &fail) != 0 ||
+	    h->register_command(c, &over) != 0 || h->register_command(c, &neg) != 0) {
+		return 1;
+	}
+
+	g_bad_regs = (h->register_command(c, &bad_op) == -1) +
+	             (h->register_command(c, &bad_scope) == -1) +
+	             (h->register_command(c, &bad_action) == -1) +
+	             (h->register_command(c, &no_fn) == -1) + (h->register_command(c, &again) == -1) +
+	             (h->register_command(c, &too_long) == -1) + (h->register_command(c, NULL) == -1);
+	return 0;
+}
+#endif
+
+#ifdef VARIANT_COMMANDS
+const char *rr_ext_name(void)
+{
+	return "test_cmds";
+}
+#elif defined(VARIANT_FILES)
 const char *rr_ext_name(void)
 {
 	return "test_files";
@@ -687,6 +786,13 @@ int rr_ext_init(const rr_ext_host_t *host, void **ctx)
 	*ctx = &g_lines;
 	host->log(host->host_ctx, RR_EXT_LOG_INFO, "test extension started");
 
+#ifdef VARIANT_COMMANDS
+	if (declare_commands(host) != 0) {
+		return 6;
+	}
+
+	return 0;
+#else
 	if (host->register_hooks(host->host_ctx, &g_hooks) != 0) {
 		return 2;
 	}
@@ -715,6 +821,7 @@ int rr_ext_init(const rr_ext_host_t *host, void **ctx)
 	return 0;
 #else
 	return host->register_log_sink(host->host_ctx, sink, NULL);
+#endif
 #endif
 #endif
 }

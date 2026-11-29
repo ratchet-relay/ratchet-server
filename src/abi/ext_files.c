@@ -2,7 +2,6 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "core/macros.h"
 #include "core/mem.h"
 #include "ext_manager_internal.h"
 #include "platform/dir.h"
