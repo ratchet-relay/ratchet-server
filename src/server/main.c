@@ -12,12 +12,13 @@
 #include "platform/dir.h"
 #include "platform/mutex.h"
 #include "platform/signal.h"
+#include "server/pidfile.h"
 #include "server/server.h"
 #include "server/shutdown.h"
 #include "server_extinfo_internal.h"
 
 #define USAGE                                                                                      \
-	"usage: rrd [--config <file>] [-D <datadir>]\n"                                                \
+	"usage: rrd [--config <file>] [-D <datadir>] [--check]\n"                                      \
 	"       rrd --extension-info <module> | rrd --extension-check <module> <key> <value>\n"
 
 /* While a shutdown runs, the current step is logged again at this interval. */
@@ -164,6 +165,7 @@ int main(int argc, char **argv)
 {
 	const char *datadir = getenv("RRDATA");
 	const char *path = NULL;
+	bool check_only = false;
 
 	if (argc == 3 && strcmp(argv[1], "--extension-info") == 0) {
 		return rr_extinfo_describe(argv[2]);
@@ -178,6 +180,8 @@ int main(int argc, char **argv)
 			datadir = argv[++i];
 		} else if (strcmp(argv[i], "--config") == 0 && i + 1 < argc) {
 			path = argv[++i];
+		} else if (strcmp(argv[i], "--check") == 0) {
+			check_only = true;
 		} else {
 			fputs(USAGE, stderr);
 			return 2;
@@ -195,12 +199,30 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
+	if (check_only) {
+		printf("rrd: config ok (%s)\n", path != NULL ? path : rr_config_default_path());
+		return 0;
+	}
+
 	rr_log_set_level(cfg.global.log_level);
 	rr_log_set_format(cfg.global.log_format);
 	RR_LOG_INFO("rrd starting, log level %s, log format %s",
 	            rr_log_level_name(cfg.global.log_level), rr_log_format_name(cfg.global.log_format));
 
 	if (!make_dirs(&cfg.global)) {
+		return 1;
+	}
+
+	rr_file_t lock;
+	rr_status_t lst = rr_datadir_lock(cfg.global.datadir, &lock);
+
+	if (lst != RR_OK) {
+		RR_LOG_ERROR(lst == RR_ERR_EXISTS
+		                 ? "another rrd already uses this data directory, status %d "
+		                   "(data directory = %s)"
+		                 : "cannot lock the data directory, status %d (data "
+		                   "directory = %s)",
+		             (int) lst, cfg.global.datadir);
 		return 1;
 	}
 
@@ -242,6 +264,17 @@ int main(int argc, char **argv)
 	st = rr_server_create(&cfg, &srv);
 
 	if (st == RR_OK) {
+		lst = rr_pidfile_write(cfg.global.pid_file);
+
+		if (lst != RR_OK) {
+			RR_LOG_ERROR("cannot write the pid file, status %d (pid_file = %s)", (int) lst,
+			             cfg.global.pid_file);
+			rr_server_destroy(srv);
+			rr_ext_unload(ext);
+			rr_signal_stop(&sig);
+			return 1;
+		}
+
 		if (cfg.global.peer_count > 0) {
 			RR_LOG_INFO("rrd ready, node links on %s:%u (TLS 1.3, mTLS)", cfg.global.listen_addr,
 			            (unsigned) cfg.global.listen_port);
@@ -274,6 +307,7 @@ int main(int argc, char **argv)
 		}
 
 		rr_server_destroy(srv);
+		rr_pidfile_remove(cfg.global.pid_file);
 	}
 
 	rr_shutdown_step("unloading the extensions");
@@ -286,6 +320,7 @@ int main(int argc, char **argv)
 	rr_shutdown_watch_stop();
 	rr_signal_stop(&sig);
 	rr_mutex_destroy(&g_run.mu);
+	rr_datadir_unlock(&lock);
 
 	if (st != RR_OK) {
 		RR_LOG_ERROR("server failed with status %d", (int) st);
