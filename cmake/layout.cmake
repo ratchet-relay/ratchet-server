@@ -1,11 +1,28 @@
 set(RR_INSTALL_BINDIR bin CACHE STRING "Executables, relative to the install prefix")
 set(RR_INSTALL_SBINDIR sbin CACHE STRING "Admin binaries, relative to the install prefix")
-set(RR_INSTALL_SYSCONFDIR etc/ratchet CACHE STRING "Configuration, relative to the install prefix")
+# An explicit prefix other than "/" gets a flat layout (etc, var, var/data). The default prefix and
+# "/" get the system layout (etc/ratchet, var/lib/ratchet, var/log/ratchet, var/run/ratchet).
+set(_rr_prefix "${CMAKE_INSTALL_PREFIX}")
+cmake_path(NORMAL_PATH _rr_prefix)
+
+if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT OR _rr_prefix STREQUAL "/")
+	set(_rr_etc etc/ratchet)
+	set(_rr_data var/lib/ratchet)
+	set(_rr_log var/log/ratchet)
+	set(_rr_run var/run/ratchet)
+else()
+	set(_rr_etc etc)
+	set(_rr_data var/data)
+	set(_rr_log var)
+	set(_rr_run var)
+endif()
+
+set(RR_INSTALL_SYSCONFDIR ${_rr_etc} CACHE STRING "Configuration, relative to the install prefix")
 set(RR_INSTALL_LIBDIR lib CACHE STRING "Libraries, relative to the install prefix")
 set(RR_INSTALL_INCLUDEDIR include CACHE STRING "Headers, relative to the install prefix")
-set(RR_INSTALL_DATADIR var/lib/ratchet CACHE STRING "Data directory, relative to the install prefix")
-set(RR_INSTALL_LOGDIR var/log/ratchet CACHE STRING "Log files, relative to the install prefix")
-set(RR_INSTALL_RUNDIR var/run/ratchet CACHE STRING "Pid file, relative to the install prefix")
+set(RR_INSTALL_DATADIR ${_rr_data} CACHE STRING "Data directory, relative to the install prefix")
+set(RR_INSTALL_LOGDIR ${_rr_log} CACHE STRING "Log files, relative to the install prefix")
+set(RR_INSTALL_RUNDIR ${_rr_run} CACHE STRING "Pid file, relative to the install prefix")
 set(RR_INSTALL_EXTDIR lib/extensions CACHE STRING
 	"Folder of installed extensions, relative to the install prefix")
 
