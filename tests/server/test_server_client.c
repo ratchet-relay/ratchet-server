@@ -1475,6 +1475,85 @@ static int test_prepare(void)
 	return 0;
 }
 
+/* A message id that is already in the topic is a conflict, also across publishes and restarts. */
+static int test_duplicate_ids(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint32_t topic = 0;
+	uint8_t held[RR_NET_TXN_ID_BYTES];
+	uint8_t freed[RR_NET_TXN_ID_BYTES];
+	uint8_t done[RR_NET_TXN_ID_BYTES];
+	uint64_t total = 0;
+
+	clean_nodes();
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "pt", 1, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 1, &topic));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH, USER, "pt", &r) == 0);
+	CHECK(is_acl_ok(&r, 2, 1));
+
+	/* Alone: the repeat of id 1 is a conflict and nothing is stored for it. */
+	CHECK(publish(&user, 3, RR_NET_PUBLISH_ALONE, "pt", 1, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 3, 1, RR_NET_MSG_OK, 0));
+	CHECK(publish(&user, 4, RR_NET_PUBLISH_ALONE, "pt", 1, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 4, 1, RR_NET_MSG_CONFLICT, 0));
+	CHECK(publish(&user, 5, RR_NET_PUBLISH_ALONE, "pt", 2, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 5, 1, RR_NET_MSG_OK, 0));
+
+	/* A prepared transaction holds its id: alone and prepare of that id both conflict. */
+	CHECK(begin_publish_prepare(&user, 10, 3, &r, held) == 0);
+	CHECK(publish(&user, 14, RR_NET_PUBLISH_ALONE, "pt", 3, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 14, 1, RR_NET_MSG_CONFLICT, 0));
+	CHECK(simple(&user, RR_NET_FRAME_BEGIN, 15, &r) == 0 && r.type == RR_NET_FRAME_BEGIN_OK);
+	CHECK(publish(&user, 16, RR_NET_PUBLISH_IN_TXN, "pt", 3, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 16, 1, RR_NET_MSG_OK, 0));
+	CHECK(prepare(&user, 17, &r) == 0 && is_error(&r, 17, RR_NET_ERR_CONFLICT));
+	CHECK(simple(&user, RR_NET_FRAME_ROLLBACK, 18, &r) == 0);
+
+	/* A rollback gives the id back. */
+	CHECK(begin_publish_prepare(&user, 20, 4, &r, freed) == 0);
+	CHECK(publish(&user, 24, RR_NET_PUBLISH_ALONE, "pt", 4, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 24, 1, RR_NET_MSG_CONFLICT, 0));
+	CHECK(decide(&user, RR_NET_FRAME_ROLLBACK, 25, freed, &r) == 0);
+	CHECK(is_simple_ok(&r, RR_NET_FRAME_ROLLBACK_OK, 25));
+	CHECK(publish(&user, 26, RR_NET_PUBLISH_ALONE, "pt", 4, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 26, 1, RR_NET_MSG_OK, 0));
+
+	/* A commit keeps the id taken. */
+	CHECK(begin_publish_prepare(&user, 30, 5, &r, done) == 0);
+	CHECK(decide(&user, RR_NET_FRAME_COMMIT, 34, done, &r) == 0 && is_commit_ok(&r, 34));
+	CHECK(publish(&user, 35, RR_NET_PUBLISH_ALONE, "pt", 5, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 35, 1, RR_NET_MSG_CONFLICT, 0));
+
+	/* A restart rebuilds the window from the segments and the held ids from the prepared table.
+	 * Id 3 is still prepared. */
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(publish(&user, 40, RR_NET_PUBLISH_ALONE, "pt", 1, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 40, 1, RR_NET_MSG_CONFLICT, 0));
+	CHECK(publish(&user, 41, RR_NET_PUBLISH_ALONE, "pt", 5, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 41, 1, RR_NET_MSG_CONFLICT, 0));
+	CHECK(publish(&user, 42, RR_NET_PUBLISH_ALONE, "pt", 3, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 42, 1, RR_NET_MSG_CONFLICT, 0));
+	CHECK(publish(&user, 43, RR_NET_PUBLISH_ALONE, "pt", 6, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 43, 1, RR_NET_MSG_OK, 0));
+	CHECK(decide(&user, RR_NET_FRAME_COMMIT, 44, held, &r) == 0 && is_commit_ok(&r, 44));
+
+	rrt_client_close(&user);
+	stop_nodes(1);
+
+	/* Ids 1, 2, 4, 5, 6 and the committed id 3. */
+	CHECK(count_messages("pt", 1, &total) == 0);
+	CHECK(total == 6);
+	return 0;
+}
+
 /* The age limit aborts a prepared transaction that nobody decides. */
 static int test_prepared_age(void)
 {
@@ -3730,6 +3809,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_prepare();
+	}
+
+	if (rc == 0) {
+		rc = test_duplicate_ids();
 	}
 
 	if (rc == 0) {

@@ -4,6 +4,7 @@ add_library(rr_client SHARED
 	client_connect.c
 	client_error.c
 	client_link.c
+	client_publish.c
 	client_request.c
 	client_topic.c
 	../net/client_alter_frame.c

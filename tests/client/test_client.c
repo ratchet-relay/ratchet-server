@@ -278,6 +278,72 @@ static int test_alter(void)
 	return 0;
 }
 
+/* One message, committed. The checks come from the server. */
+static int test_publish(void)
+{
+	rrc_options_t o = options(tc_ports[0], "admin");
+	rrc_conn_t *a = NULL;
+	rrc_conn_t *u = NULL;
+	rrc_topic_options_t small = {.max_message_bytes = 16, .encryption = RRC_ENC_OFF};
+	rrc_acl_rule_t *rules = NULL;
+	size_t count = 0;
+	uint64_t version = 0;
+	rrc_acl_row_t row = {.op = RRC_ACL_ADD};
+	uint8_t id[RRC_ID_BYTES] = {1, 2, 3};
+	uint8_t other[RRC_ID_BYTES] = {9, 9, 9};
+	uint8_t third[RRC_ID_BYTES] = {7, 7, 7};
+	uint8_t zero[RRC_ID_BYTES] = {0};
+	int result = -1;
+
+	CHECK(rrc_connect(&o, &a) == RRC_OK);
+	CHECK(create_until_ok(a, "pt_orders", NULL, NULL) == 0);
+	CHECK(create_until_ok(a, "pt_tiny", &small, NULL) == 0);
+
+	CHECK(rrc_acl_list(a, NULL, &rules, &count, &version) == RRC_OK);
+	rrc_acl_free(rules);
+	snprintf(row.rule.principal, sizeof(row.rule.principal), "%s", TC_USER);
+	snprintf(row.rule.topic, sizeof(row.rule.topic), "pt_*");
+	row.rule.actions = RRC_ACL_PUBLISH;
+	CHECK(rrc_acl_change(a, version, &row, 1, NULL) == RRC_OK);
+
+	/* Through a follower: the library follows the redirect to the leader. */
+	o = options(tc_ports[(tc_leader() + 1) % TC_NODES], "user");
+	CHECK(rrc_connect(&o, &u) == RRC_OK);
+	CHECK(rrc_publish(u, "pt_orders", id, "k", 1, "hello", 5, &result) == RRC_OK);
+	CHECK(result == RRC_PUBLISH_OK);
+
+	CHECK(rrc_publish(u, "pt_orders", third, NULL, 0, NULL, 0, NULL) == RRC_OK);
+
+	/* The same id again is a conflict, not an error: the first message stays. */
+	CHECK(rrc_publish(u, "pt_orders", id, "k", 1, "other", 5, &result) == RRC_OK);
+	CHECK(result == RRC_PUBLISH_CONFLICT);
+	CHECK(rrc_publish(u, "pt_orders", third, NULL, 0, NULL, 0, &result) == RRC_OK);
+	CHECK(result == RRC_PUBLISH_CONFLICT);
+
+	/* The server refuses: no topic, a message above the topic limit. */
+	CHECK(rrc_publish(u, "pt_missing", other, NULL, 0, "x", 1, &result) == RRC_ERR_SERVER);
+	CHECK(rrc_last_server_error(u) == RRC_SRV_UNKNOWN_TOPIC);
+	CHECK(rrc_publish(u, "pt_tiny", other, "k", 1, "0123456789abcdefghij", 20, &result) ==
+	      RRC_ERR_SERVER);
+	CHECK(rrc_last_server_error(u) == RRC_SRV_MESSAGE_TOO_LARGE);
+
+	/* The admin has no publish right: the bootstrap admin is not a publisher. */
+	CHECK(rrc_publish(a, "pt_orders", other, NULL, 0, "x", 1, &result) == RRC_ERR_SERVER);
+	CHECK(rrc_last_server_error(a) == RRC_SRV_DENIED);
+
+	/* Bad arguments never reach the wire. */
+	CHECK(rrc_publish(u, "pt_orders", zero, NULL, 0, "x", 1, &result) == RRC_ERR_ARG);
+	CHECK(rrc_publish(u, "pt_orders", NULL, NULL, 0, "x", 1, &result) == RRC_ERR_ARG);
+	CHECK(rrc_publish(u, "", other, NULL, 0, "x", 1, &result) == RRC_ERR_ARG);
+	CHECK(rrc_publish(u, "pt_orders", other, NULL, 3, "x", 1, &result) == RRC_ERR_ARG);
+	CHECK(rrc_publish(u, "pt_orders", other, NULL, 0, NULL, 4, &result) == RRC_ERR_ARG);
+	CHECK(rrc_publish(NULL, "pt_orders", other, NULL, 0, "x", 1, &result) == RRC_ERR_ARG);
+
+	rrc_close(u);
+	rrc_close(a);
+	return 0;
+}
+
 static int test_denied_and_identity(void)
 {
 	rrc_options_t o = options(tc_ports[0], "user");
@@ -327,6 +393,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_alter();
+	}
+
+	if (rc == 0) {
+		rc = test_publish();
 	}
 
 	if (rc == 0) {

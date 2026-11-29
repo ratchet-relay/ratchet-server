@@ -358,7 +358,12 @@ rr_status_t rr_replay_run(const rr_replay_config_t *cfg, rr_replay_result_t *out
 	rr_apply_log_ops_t ops = {.read_prepare = replay_read_prepare, .ctx = &reader};
 
 	rr_apply_set_log_ops(out->apply, &ops);
-	st = apply_log(cfg->log, out->apply, &out->entries_applied);
+	st = rr_apply_ids_restore(out->apply);
+
+	if (st == RR_OK) {
+		st = apply_log(cfg->log, out->apply, &out->entries_applied);
+	}
+
 	rr_txlog_buf_free(&reader.buf);
 	memset(&ops, 0, sizeof(ops));
 	rr_apply_set_log_ops(out->apply, &ops);

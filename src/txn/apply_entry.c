@@ -38,46 +38,79 @@ static int slot_cmp(const void *pa, const void *pb)
 	return 0;
 }
 
-static void unassign(rr_apply_t *a, uint32_t count)
+/* Check every message of the payload names a live topic. Nothing changes. */
+static rr_status_t check_topics(const rr_apply_t *a, rr_txn_reader_t r)
 {
-	for (uint32_t j = 0; j < count; j++) {
-		a->topics[a->slots[j].topic_idx].next_seq--;
-	}
-}
-
-/*
- * Give every message its topic sequence and partition, in log order. RR_ERR_NOT_FOUND when a
- * message names a topic that was dropped: the sequences are given back and nothing is assigned.
- */
-static rr_status_t assign(rr_apply_t *a, rr_txn_reader_t *r)
-{
-	for (uint32_t i = 0; i < r->msg_count; i++) {
+	for (uint32_t i = 0; i < r.msg_count; i++) {
 		rr_txn_msg_t m;
-		size_t pos = r->pos;
-		rr_status_t st = rr_txn_reader_next(r, &m);
+		rr_status_t st = rr_txn_reader_next(&r, &m);
 
 		if (st != RR_OK) {
-			unassign(a, i);
 			return st;
 		}
 
-		size_t ti = rr_apply_find_topic(a, m.topic_id);
-
-		if (ti == SIZE_MAX) {
-			unassign(a, i);
+		if (rr_apply_find_topic(a, m.topic_id) == SIZE_MAX) {
 			return m.topic_id != 0 && m.topic_id <= a->topic_id_hwm ? RR_ERR_NOT_FOUND
 			                                                        : RR_ERR_CORRUPT;
 		}
-
-		apply_topic_t *t = &a->topics[ti];
-
-		a->slots[i].topic_idx = (uint32_t) ti;
-		a->slots[i].part = rr_partition_for(m.rec.idem_key, t->part_count);
-		a->slots[i].seq = t->next_seq++;
-		a->slots[i].pos = pos;
 	}
 
-	return rr_txn_reader_finish(r);
+	return rr_txn_reader_finish(&r);
+}
+
+/*
+ * Give every new message its topic sequence and partition, in log order. A message whose id is in
+ * the window of its topic is dropped and counted: it gets no slot and no sequence. A reservation
+ * of owner (a PREPARE) turns into the message. RR_ERR_NOT_FOUND when a message names a topic that
+ * was dropped: nothing is assigned.
+ */
+static rr_status_t assign(rr_apply_t *a, rr_txn_reader_t r, uint64_t owner, uint32_t *kept,
+                          uint32_t *dropped)
+{
+	rr_status_t st = check_topics(a, r);
+
+	*kept = 0;
+	*dropped = 0;
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	for (uint32_t i = 0; i < r.msg_count; i++) {
+		rr_txn_msg_t m;
+		size_t pos = r.pos;
+
+		st = rr_txn_reader_next(&r, &m);
+
+		if (st != RR_OK) {
+			return RR_ERR_CORRUPT;
+		}
+
+		apply_topic_t *t = &a->topics[rr_apply_find_topic(a, m.topic_id)];
+		uint64_t seq = t->next_seq;
+		uint64_t holder = 0;
+
+		if (rr_idset_find(t->ids, m.rec.idem_key, &holder) == 0) {
+			st = rr_idset_add(t->ids, m.rec.idem_key, seq, 0);
+		} else if (owner != 0 && holder == owner) {
+			st = rr_idset_settle(t->ids, m.rec.idem_key, owner, seq);
+		} else {
+			(*dropped)++;
+			continue;
+		}
+
+		if (st != RR_OK) {
+			return st;
+		}
+
+		a->slots[*kept].topic_idx = (uint32_t) (t - a->topics);
+		a->slots[*kept].part = rr_partition_for(m.rec.idem_key, t->part_count);
+		a->slots[*kept].seq = t->next_seq++;
+		a->slots[*kept].pos = pos;
+		(*kept)++;
+	}
+
+	return RR_OK;
 }
 
 static rr_status_t fill_view(const uint8_t *payload, size_t len, uint64_t commit_ts_us,
@@ -173,8 +206,12 @@ static rr_status_t write_run(rr_apply_t *a, const uint8_t *payload, size_t paylo
 }
 
 rr_status_t rr_apply_messages(rr_apply_t *a, const uint8_t *payload, size_t len, rr_txn_reader_t *r,
-                              uint64_t commit_ts_us)
+                              uint64_t commit_ts_us, uint64_t owner, uint32_t *dropped)
 {
+	uint32_t kept = 0;
+
+	*dropped = 0;
+
 	if (commit_ts_us > a->last_commit_ts_us) {
 		a->last_commit_ts_us = commit_ts_us;
 	}
@@ -189,7 +226,7 @@ rr_status_t rr_apply_messages(rr_apply_t *a, const uint8_t *payload, size_t len,
 		return st;
 	}
 
-	st = assign(a, r);
+	st = assign(a, *r, owner, &kept, dropped);
 
 	if (st == RR_ERR_NOT_FOUND) {
 		RR_LOG_WARN("a transaction names a dropped topic and is ignored (commit time = %llu)",
@@ -201,14 +238,18 @@ rr_status_t rr_apply_messages(rr_apply_t *a, const uint8_t *payload, size_t len,
 		return RR_ERR_CORRUPT;
 	}
 
-	qsort(a->slots, r->msg_count, sizeof(a->slots[0]), slot_cmp);
+	if (kept == 0) {
+		return RR_OK;
+	}
+
+	qsort(a->slots, kept, sizeof(a->slots[0]), slot_cmp);
 
 	size_t first = 0;
 
-	while (first < r->msg_count) {
+	while (first < kept) {
 		size_t end = first + 1;
 
-		while (end < r->msg_count && a->slots[end].topic_idx == a->slots[first].topic_idx &&
+		while (end < kept && a->slots[end].topic_idx == a->slots[first].topic_idx &&
 		       a->slots[end].part == a->slots[first].part) {
 			end++;
 		}
@@ -223,8 +264,8 @@ rr_status_t rr_apply_messages(rr_apply_t *a, const uint8_t *payload, size_t len,
 	}
 
 	/* The slots are sorted by topic: publish each topic once, after all its writes. */
-	for (size_t i = 0; i < r->msg_count; i++) {
-		if (i + 1 == r->msg_count || a->slots[i + 1].topic_idx != a->slots[i].topic_idx) {
+	for (size_t i = 0; i < kept; i++) {
+		if (i + 1 == kept || a->slots[i + 1].topic_idx != a->slots[i].topic_idx) {
 			apply_topic_t *t = &a->topics[a->slots[i].topic_idx];
 
 			atomic_store_explicit(t->visible, t->next_seq, memory_order_release);
@@ -243,8 +284,16 @@ static rr_status_t apply_commit(rr_apply_t *a, const rr_txlog_entry_t *e, uint32
 		return RR_ERR_CORRUPT;
 	}
 
-	*messages = (uint32_t) r.msg_count;
-	return rr_apply_messages(a, e->payload, e->payload_len, &r, r.commit_ts_us);
+	uint32_t dropped = 0;
+	rr_status_t st = rr_apply_messages(a, e->payload, e->payload_len, &r, r.commit_ts_us, 0, &dropped);
+
+	*messages = (uint32_t) r.msg_count - dropped;
+
+	if (st == RR_OK) {
+		st = rr_apply_result_add(a, e->index, dropped, false);
+	}
+
+	return st;
 }
 
 static bool is_decision(const rr_txlog_entry_t *e)

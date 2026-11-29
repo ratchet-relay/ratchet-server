@@ -197,7 +197,7 @@ static rr_txlog_entry_t topic_entry(uint64_t index, const rr_topic_def_t *d)
 
 static uint8_t commit_buf[256];
 
-static rr_txlog_entry_t commit_entry(uint64_t index, uint32_t topic_id)
+static rr_txlog_entry_t commit_entry_key(uint64_t index, uint32_t topic_id, uint8_t key)
 {
 	static const uint8_t value[1] = {9};
 	rr_txn_msg_t m;
@@ -207,10 +207,50 @@ static rr_txlog_entry_t commit_entry(uint64_t index, uint32_t topic_id)
 	memset(&m, 0, sizeof(m));
 	m.topic_id = topic_id;
 	memset(m.rec.idem_key, 5, RR_IDEM_KEY_BYTES);
+	m.rec.idem_key[0] = key;
 	m.rec.value = value;
 	m.rec.value_len = 1;
 
 	rr_txn_payload_t p = {1, 1, 1000u * index, &m, 1};
+
+	if (rr_txn_payload_encode(&p, commit_buf, sizeof(commit_buf), &len) != RR_OK) {
+		len = 0;
+	}
+
+	e.index = index;
+	e.term = 1;
+	e.kind = RR_TXLOG_COMMIT;
+	e.group_id = GROUP;
+	e.payload = commit_buf;
+	e.payload_len = (uint32_t) len;
+	return e;
+}
+
+/* Every entry has its own message id, so no commit is a duplicate of an earlier one. */
+static rr_txlog_entry_t commit_entry(uint64_t index, uint32_t topic_id)
+{
+	return commit_entry_key(index, topic_id, (uint8_t) index);
+}
+
+/* One commit with two messages that carry the same id. */
+static rr_txlog_entry_t commit_pair(uint64_t index, uint32_t topic_id, uint8_t key)
+{
+	static const uint8_t value[1] = {9};
+	rr_txn_msg_t m[2];
+	size_t len = 0;
+	rr_txlog_entry_t e = {0};
+
+	memset(m, 0, sizeof(m));
+
+	for (int i = 0; i < 2; i++) {
+		m[i].topic_id = topic_id;
+		memset(m[i].rec.idem_key, 5, RR_IDEM_KEY_BYTES);
+		m[i].rec.idem_key[0] = key;
+		m[i].rec.value = value;
+		m[i].rec.value_len = 1;
+	}
+
+	rr_txn_payload_t p = {1, 1, 1000u * index, m, 2};
 
 	if (rr_txn_payload_encode(&p, commit_buf, sizeof(commit_buf), &len) != RR_OK) {
 		len = 0;
@@ -496,6 +536,103 @@ static uint64_t first_of(const rr_apply_t *a, uint32_t topic_id)
 }
 
 /* DETACH raises the first sequence and calls the detach op for the partitions with a floor. */
+/* A message whose id is in the window of its topic is dropped: no sequence, no offset. */
+static int test_duplicate_ids(void)
+{
+	rr_apply_t *a;
+	uint32_t dropped = 0;
+	bool rejected = false;
+	uint64_t seq = 0;
+	rr_topic_def_t d = make_def(1, 2, "orders");
+	rr_topic_def_t d2 = make_def(2, 1, "other");
+	rr_txlog_entry_t e = topic_entry(1, &d);
+
+	CHECK(new_apply(&a, 1) == 0);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+
+	e = commit_entry_key(2, 1, 1);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_topic_next_seq(a, 1, &seq) == RR_OK && seq == 2);
+	CHECK(!rr_apply_take_result(a, 2, &dropped, &rejected));
+
+	/* The same id again: the first message stays and the apply says so. */
+	e = commit_entry_key(3, 1, 1);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_topic_next_seq(a, 1, &seq) == RR_OK && seq == 2);
+	CHECK(rr_apply_take_result(a, 3, &dropped, &rejected) && dropped == 1 && !rejected);
+	CHECK(!rr_apply_take_result(a, 3, &dropped, &rejected));
+
+	e = commit_entry_key(4, 1, 2);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_topic_next_seq(a, 1, &seq) == RR_OK && seq == 3);
+
+	/* The window is per topic. */
+	e = topic_entry(5, &d2);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	e = commit_entry_key(6, 2, 1);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_topic_next_seq(a, 2, &seq) == RR_OK && seq == 2);
+
+	/* Two messages with one id in one entry: the first stays. */
+	e = commit_pair(7, 1, 3);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_topic_next_seq(a, 1, &seq) == RR_OK && seq == 4);
+	CHECK(rr_apply_take_result(a, 7, &dropped, &rejected) && dropped == 1);
+
+	/* A commit that drops every message still advances the applied index. */
+	e = commit_entry_key(8, 1, 3);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_applied_index(a) == 8);
+	CHECK(rr_apply_topic_next_seq(a, 1, &seq) == RR_OK && seq == 4);
+	CHECK(rr_apply_take_result(a, 8, &dropped, &rejected) && dropped == 1);
+
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
+/* The window moves with the first sequence: an id below it can be published again. */
+static int test_window_follows_detach(void)
+{
+	rr_apply_t *a;
+	rr_apply_topic_ops_t ops = {.open_topic = fake_open, .detach = fake_detach, .ctx = NULL};
+	rr_topic_def_t d = make_def(1, 2, "orders");
+	rr_txlog_entry_t e = topic_entry(1, &d);
+	uint32_t dropped = 0;
+	bool rejected = false;
+	uint64_t seq = 0;
+
+	CHECK(new_apply(&a, 0) == 0);
+	rr_apply_set_topic_ops(a, &ops);
+	detach_count = 0;
+	fail_detach = 0;
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+
+	/* Keys 2 to 5 are sequences 1 to 4. */
+	for (uint64_t i = 2; i <= 5; i++) {
+		e = commit_entry(i, 1);
+		CHECK(rr_apply_entry(a, &e) == RR_OK);
+	}
+
+	rr_detach_t cut = {.topic_id = 1, .first_seq = 3, .part_count = 2, .floors = {0, 0}};
+
+	e = detach_entry(6, &cut);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+
+	e = commit_entry_key(7, 1, 2);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(!rr_apply_take_result(a, 7, &dropped, &rejected));
+	CHECK(rr_apply_topic_next_seq(a, 1, &seq) == RR_OK && seq == 6);
+
+	e = commit_entry_key(8, 1, 4);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_take_result(a, 8, &dropped, &rejected) && dropped == 1);
+	CHECK(rr_apply_topic_next_seq(a, 1, &seq) == RR_OK && seq == 6);
+
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
 static int test_detach(void)
 {
 	rr_apply_t *a;
@@ -746,6 +883,7 @@ static rr_txlog_entry_t commit_two(uint64_t index, uint32_t topic_a, uint32_t to
 
 	for (uint8_t i = 0; i < 2; i++) {
 		memset(m[i].rec.idem_key, 6 + i, RR_IDEM_KEY_BYTES);
+		m[i].rec.idem_key[1] = (uint8_t) index;
 		m[i].rec.value = value;
 		m[i].rec.value_len = 1;
 	}
@@ -1143,7 +1281,8 @@ static int test_alter_segment_bytes(void)
 int main(void)
 {
 	if (test_alter() != 0 || test_alter_bad_payload() != 0 || test_alter_segment_bytes() != 0 ||
-	    test_create_and_commit() != 0 || test_duplicates() != 0 || test_id_mark() != 0 ||
+	    test_create_and_commit() != 0 || test_duplicates() != 0 || test_duplicate_ids() != 0 ||
+	    test_window_follows_detach() != 0 || test_id_mark() != 0 ||
 	    test_checkpoint_keeps_config() != 0 || test_apply_again_after_crash() != 0 ||
 	    test_failures() != 0 || test_roll() != 0 || test_roll_failure() != 0 ||
 	    test_detach() != 0 || test_drop() != 0 || test_drop_then_commit() != 0 ||

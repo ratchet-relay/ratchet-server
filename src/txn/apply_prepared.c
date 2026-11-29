@@ -325,6 +325,24 @@ rr_status_t rr_apply_prepare_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 		return RR_OK;
 	}
 
+	bool conflict = false;
+	rr_status_t rs = rr_apply_ids_reserve(a, e->payload, e->payload_len, e->index, &conflict);
+
+	if (rs != RR_OK) {
+		return rs;
+	}
+
+	if (conflict) {
+		RR_LOG_WARN("prepare at log index %llu is rejected: a message id is already taken",
+		            (unsigned long long) e->index);
+
+		if (r.commit_ts_us > a->last_commit_ts_us) {
+			a->last_commit_ts_us = r.commit_ts_us;
+		}
+
+		return rr_apply_result_add(a, e->index, 0, true);
+	}
+
 	rr_prepared_row_t row = {.index = e->index,
 	                         .producer_id = r.producer_id,
 	                         .txn_seq = r.txn_seq,
@@ -341,7 +359,7 @@ rr_status_t rr_apply_prepare_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 	return rr_apply_prepared_add(a, &row);
 }
 
-static rr_status_t read_prepare(rr_apply_t *a, const apply_prepared_t *p)
+rr_status_t rr_apply_read_prepare(rr_apply_t *a, const apply_prepared_t *p)
 {
 	if (a->log_ops.read_prepare == NULL) {
 		return RR_ERR_UNIMPL;
@@ -402,7 +420,7 @@ rr_status_t rr_apply_prepared_topic_count(rr_apply_t *a, uint32_t topic_id, size
 
 	for (size_t i = 0; i < a->prepared_count; i++) {
 		bool names = false;
-		rr_status_t st = read_prepare(a, &a->prepared[i]);
+		rr_status_t st = rr_apply_read_prepare(a, &a->prepared[i]);
 
 		if (st == RR_OK) {
 			st = payload_names_topic(a->prepare_buf, a->prepared[i].payload_len, topic_id, &names);
@@ -428,7 +446,7 @@ rr_status_t rr_apply_prepared_abort_topic(rr_apply_t *a, uint32_t topic_id, uint
 		uint8_t owner[RR_PRINCIPAL_HASH_BYTES];
 		uint64_t index = p->index;
 		bool names = false;
-		rr_status_t st = read_prepare(a, p);
+		rr_status_t st = rr_apply_read_prepare(a, p);
 
 		if (st == RR_OK) {
 			st = payload_names_topic(a->prepare_buf, p->payload_len, topic_id, &names);
@@ -443,6 +461,12 @@ rr_status_t rr_apply_prepared_abort_topic(rr_apply_t *a, uint32_t topic_id, uint
 		}
 
 		st = rr_principal_hash(p->principal, p->principal_len, owner);
+
+		if (st != RR_OK) {
+			return st;
+		}
+
+		st = rr_apply_ids_release(a, a->prepare_buf, p->payload_len, index);
 
 		if (st != RR_OK) {
 			return st;
@@ -489,7 +513,7 @@ rr_status_t rr_apply_decision_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 	if (commit) {
 		rr_txn_reader_t r;
 		const apply_prepared_t *p = &a->prepared[at];
-		rr_status_t st = read_prepare(a, p);
+		rr_status_t st = rr_apply_read_prepare(a, p);
 
 		if (st != RR_OK) {
 			return st;
@@ -500,13 +524,29 @@ rr_status_t rr_apply_decision_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 			return RR_ERR_CORRUPT;
 		}
 
-		st = rr_apply_messages(a, a->prepare_buf, p->payload_len, &r, d.commit_ts_us);
+		uint32_t dropped = 0;
+
+		st = rr_apply_messages(a, a->prepare_buf, p->payload_len, &r, d.commit_ts_us, p->index,
+		                       &dropped);
 
 		if (st != RR_OK) {
 			return st;
 		}
-	} else if (d.commit_ts_us > a->last_commit_ts_us) {
-		a->last_commit_ts_us = d.commit_ts_us;
+	} else {
+		const apply_prepared_t *p = &a->prepared[at];
+		rr_status_t st = rr_apply_read_prepare(a, p);
+
+		if (st == RR_OK) {
+			st = rr_apply_ids_release(a, a->prepare_buf, p->payload_len, p->index);
+		}
+
+		if (st != RR_OK) {
+			return st;
+		}
+
+		if (d.commit_ts_us > a->last_commit_ts_us) {
+			a->last_commit_ts_us = d.commit_ts_us;
+		}
 	}
 
 	uint8_t owner[RR_PRINCIPAL_HASH_BYTES];

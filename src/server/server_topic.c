@@ -10,6 +10,7 @@
 #include "server/server.h"
 #include "server_state_internal.h"
 #include "storage/segment_files.h"
+#include "storage/topic_reader.h"
 
 #define TOPIC_PATH_MAX (RR_PATH_MAX + RR_TOPIC_NAME_MAX + 48)
 
@@ -339,4 +340,41 @@ rr_status_t rr_server_topic_create(rr_server_t *srv, const rr_server_topic_spec_
 rr_status_t rr_server_topic_find(const rr_server_t *srv, const char *name, uint32_t *topic_id)
 {
 	return rr_apply_find_topic_name(srv->replay.apply, name, topic_id);
+}
+
+rr_status_t rr_server_scan_ids(void *ctx, const rr_topic_def_t *def, uint64_t first_seq,
+                               uint64_t end_seq,
+                               rr_status_t (*visit)(void *vctx, uint64_t seq, const uint8_t *id),
+                               void *vctx)
+{
+	struct rr_server *srv = ctx;
+	char dir[TOPIC_PATH_MAX];
+	rr_topic_reader_t *r = NULL;
+	rr_status_t st = rr_server_topic_dir(srv, def->name, dir, sizeof(dir));
+
+	if (st == RR_OK) {
+		st = rr_topic_reader_open(dir, def->partition_count, def->encrypted ? srv->kek : NULL,
+		                          first_seq, &r);
+	}
+
+	while (st == RR_OK) {
+		rr_topic_msg_t m;
+		bool got = false;
+
+		st = rr_topic_reader_next(r, end_seq, &m, &got);
+
+		if (st != RR_OK || !got) {
+			break;
+		}
+
+		st = visit(vctx, m.topic_seq, m.idem_key);
+	}
+
+	if (st != RR_OK) {
+		RR_LOG_ERROR("cannot read the message ids of a topic, status %d (topic = %s)", (int) st,
+		             def->name);
+	}
+
+	rr_topic_reader_close(r);
+	return st;
 }

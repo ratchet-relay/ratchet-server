@@ -717,7 +717,16 @@ static void answer_commit(struct rr_server *srv, client_req_t *req)
 	if (req->wait_kind == RR_SRVCL_WAIT_PREPARE) {
 		rr_net_txn_ref_t ref = {.request_id = req->request_id};
 
+		uint32_t dropped = 0;
+		bool rejected = false;
+
 		rr_srvprepared_release(srv, req);
+
+		if (rr_apply_take_result(srv->replay.apply, req->index, &dropped, &rejected) && rejected) {
+			reply_error(srv, req, req->request_id, RR_NET_ERR_CONFLICT);
+			return;
+		}
+
 		rr_net_txn_id_make(RR_SERVER_GROUP_ID, req->index, ref.id);
 		rr_net_prepare_ok_encode(&ref, req->reply->body);
 		req->reply->type = RR_NET_FRAME_PREPARE_OK;
@@ -731,6 +740,11 @@ static void answer_commit(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
+	uint32_t dropped = 0;
+	bool rejected = false;
+
+	rr_apply_take_result(srv->replay.apply, req->index, &dropped, &rejected);
+
 	if (req->type == RR_NET_FRAME_COMMIT) {
 		rr_net_commit_ok_t ok = {req->request_id, req->index};
 
@@ -738,7 +752,7 @@ static void answer_commit(struct rr_server *srv, client_req_t *req)
 		req->reply->type = RR_NET_FRAME_COMMIT_OK;
 		req->reply->len = RR_NET_COMMIT_OK_BYTES;
 	} else {
-		uint8_t status = RR_NET_MSG_OK;
+		uint8_t status = dropped > 0 ? RR_NET_MSG_CONFLICT : RR_NET_MSG_OK;
 		size_t len = 0;
 
 		rr_net_publish_ok_encode(req->request_id, &status, 1, req->reply->body, &len);

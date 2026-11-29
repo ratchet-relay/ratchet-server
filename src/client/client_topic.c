@@ -13,7 +13,8 @@ _Static_assert((int) RRC_SRV_CURSOR_BEHIND_RETENTION == (int) RR_NET_ERR_CURSOR_
                    (int) RRC_SRV_TOPIC_DELETED == (int) RR_NET_ERR_TOPIC_DELETED &&
                    (int) RRC_SRV_TOPIC_EXISTS == (int) RR_NET_ERR_TOPIC_EXISTS &&
                    (int) RRC_SRV_TOPIC_VERSION == (int) RR_NET_ERR_TOPIC_VERSION &&
-                   (int) RRC_SRV_CONFIRM_REQUIRED == (int) RR_NET_ERR_CONFIRM_REQUIRED,
+                   (int) RRC_SRV_CONFIRM_REQUIRED == (int) RR_NET_ERR_CONFIRM_REQUIRED &&
+                   (int) RRC_SRV_CONFLICT == (int) RR_NET_ERR_CONFLICT,
                "the public error codes are the wire codes");
 
 _Static_assert(RRC_ALTER_RETENTION == RR_NET_ALTER_RETENTION &&

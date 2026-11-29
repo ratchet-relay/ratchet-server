@@ -250,8 +250,20 @@ rr_status_t rr_server_checkpoint_tick(struct rr_server *srv);
 /* Log a WARN when the bootstrap admin_principal is set and no full-admin ACL rule exists. */
 void rr_server_acl_warn_bootstrap(const struct rr_server *srv);
 
-/* Give the apply step its way to read PREPARE entries. Call after the replay state is open. */
-void rr_server_prepared_setup(struct rr_server *srv);
+/*
+ * Give the apply step its way to read PREPARE entries, and reserve the message ids of the prepared
+ * transactions. Call after the replay state is open.
+ */
+rr_status_t rr_server_prepared_setup(struct rr_server *srv);
+
+/*
+ * The apply step's way to read back the message ids of a topic (rr_apply_topic_ops_t scan_ids).
+ * ctx is the server.
+ */
+rr_status_t rr_server_scan_ids(void *ctx, const rr_topic_def_t *def, uint64_t first_seq,
+                               uint64_t end_seq,
+                               rr_status_t (*visit)(void *vctx, uint64_t seq, const uint8_t *id),
+                               void *vctx);
 
 /*
  * The lowest log index that the saved checkpoint still needs for a prepared transaction, or

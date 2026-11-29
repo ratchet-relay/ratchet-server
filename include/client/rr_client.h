@@ -53,7 +53,8 @@ typedef enum rrc_server_error {
 	RRC_SRV_CURSOR_BEHIND_RETENTION = 18,
 	RRC_SRV_TOPIC_DELETED = 19,
 	RRC_SRV_TOPIC_VERSION = 20,   /* the topic settings changed: read them and try again */
-	RRC_SRV_CONFIRM_REQUIRED = 21 /* the change reduces something and was not confirmed */
+	RRC_SRV_CONFIRM_REQUIRED = 21, /* the change reduces something and was not confirmed */
+	RRC_SRV_CONFLICT = 22          /* a prepare holds a message id that is already taken */
 } rrc_server_error_t;
 
 typedef struct rrc_conn rrc_conn_t;
@@ -215,6 +216,23 @@ typedef struct rrc_topic_drop_info {
  */
 rrc_status_t rrc_topic_drop(rrc_conn_t *conn, const char *name, int dry_run,
                             rrc_topic_drop_info_t *out);
+
+#define RRC_ID_BYTES 16u
+
+/* Results of rrc_publish for a message that the server accepted. */
+#define RRC_PUBLISH_OK 0
+#define RRC_PUBLISH_CONFLICT 1 /* the id was published before: the first message stays */
+
+/*
+ * Publish one message to a topic outside a transaction and wait until it is committed. Needs
+ * publish on the topic. id is the 16-byte message id (idempotency key) that the publisher
+ * supplies. It must not be all zero. A repeat of an id is not an error: *result is
+ * RRC_PUBLISH_CONFLICT. key and value may be empty (NULL with length 0). A message above the
+ * server limits is RRC_ERR_ARG when it cannot fit in a frame, else RRC_ERR_SERVER with
+ * RRC_SRV_MESSAGE_TOO_LARGE. The request follows a redirect to the leader. result may be NULL.
+ */
+rrc_status_t rrc_publish(rrc_conn_t *conn, const char *topic, const uint8_t *id, const void *key,
+                         size_t key_len, const void *value, size_t value_len, int *result);
 
 #define RRC_ALTER_RETENTION 1u
 #define RRC_ALTER_MAX_MESSAGE 2u

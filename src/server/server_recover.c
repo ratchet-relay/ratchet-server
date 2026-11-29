@@ -41,6 +41,7 @@ rr_status_t rr_server_recover(struct rr_server *srv)
 	                                  .roll = rr_server_roll_segment,
 	                                  .detach = rr_server_detach_files,
 	                                  .drop = rr_server_drop_files,
+	                                  .scan_ids = rr_server_scan_ids,
 	                                  .ctx = srv};
 	rr_replay_config_t rcfg = {0};
 
@@ -54,8 +55,15 @@ rr_status_t rr_server_recover(struct rr_server *srv)
 		RR_LOG_ERROR("cannot open the saved state, status %d (txlog_dir = %s)", (int) st,
 		             srv->cfg.global.txlog_dir);
 	} else {
-		rr_server_prepared_setup(srv);
-		rr_srvcur_load(srv);
+		st = rr_server_prepared_setup(srv);
+
+		if (st != RR_OK) {
+			RR_LOG_ERROR("cannot reserve the message ids of the prepared transactions, status %d",
+			             (int) st);
+			rr_replay_result_free(&srv->replay);
+		} else {
+			rr_srvcur_load(srv);
+		}
 	}
 
 	return st;

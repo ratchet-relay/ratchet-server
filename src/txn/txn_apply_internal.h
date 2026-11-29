@@ -9,6 +9,7 @@
 #include "format/principal_hash.h"
 #include "format/txn_payload.h"
 #include "txn/apply.h"
+#include "txn/idset.h"
 
 typedef struct apply_part {
 	rr_segment_t *seg;
@@ -22,6 +23,7 @@ typedef struct apply_topic {
 	_Atomic uint64_t *visible;   /* next_seq as of the last finished entry. Other threads read it */
 	_Atomic uint64_t *first_seq; /* messages below it are gone. The apply thread writes it */
 	apply_part_t *parts;
+	rr_idset_t *ids; /* the ids of the messages in the window */
 	bool has_def;
 	rr_topic_def_t def; /* valid when has_def */
 } apply_topic_t;
@@ -44,6 +46,15 @@ typedef struct apply_prepared {
 	uint8_t *principal; /* owned */
 	size_t principal_len;
 } apply_prepared_t;
+
+/* The outcome of one entry that the client must hear about. */
+typedef struct apply_result {
+	uint64_t index;
+	uint32_t dropped;
+	bool rejected;
+} apply_result_t;
+
+#define APPLY_RESULTS_MAX 4096u
 
 typedef struct apply_decided {
 	uint64_t index; /* the PREPARE index */
@@ -86,6 +97,9 @@ struct rr_apply {
 	uint32_t decided_since_prune;
 	uint64_t decision_result_index;
 	rr_status_t decision_result;
+	apply_result_t *results; /* by log index */
+	size_t result_count;
+	size_t result_cap;
 	uint8_t *prepare_buf; /* reused to read a PREPARE payload */
 	size_t prepare_buf_cap;
 };
@@ -126,7 +140,24 @@ rr_status_t rr_apply_lease_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
  * message is commit_ts_us. payload is the buffer r reads.
  */
 rr_status_t rr_apply_messages(rr_apply_t *a, const uint8_t *payload, size_t len, rr_txn_reader_t *r,
-                              uint64_t commit_ts_us);
+                              uint64_t commit_ts_us, uint64_t owner, uint32_t *dropped);
+
+/*
+ * Reserve the id of every message of a PREPARE payload for owner (the PREPARE log index), all or
+ * none. *conflict is set when an id is already in a window: nothing stays reserved then.
+ */
+rr_status_t rr_apply_ids_reserve(rr_apply_t *a, const uint8_t *payload, size_t len,
+                                 uint64_t owner, bool *conflict);
+
+/* Give back the ids that owner reserved with this payload. */
+rr_status_t rr_apply_ids_release(rr_apply_t *a, const uint8_t *payload, size_t len,
+                                 uint64_t owner);
+
+/* Note an outcome for the client. Nothing is kept for a clean entry. */
+rr_status_t rr_apply_result_add(rr_apply_t *a, uint64_t index, uint32_t dropped, bool rejected);
+
+/* Read the PREPARE payload of a row into a->prepare_buf. */
+rr_status_t rr_apply_read_prepare(rr_apply_t *a, const apply_prepared_t *p);
 
 /* Apply a PREPARE, a COMMIT with the DECISION flag, or an ABORT entry. See rr_apply_entry. */
 rr_status_t rr_apply_prepare_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
