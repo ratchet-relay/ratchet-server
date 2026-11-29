@@ -977,9 +977,58 @@ static int test_run_and_stop(void)
 	return 0;
 }
 
+/* Fake reports: node 1 has "a" and "b", node 2 has "a" only, node 3 is not known. */
+static int fake_state(void *ctx, int32_t node, const char *name)
+{
+	(void) ctx;
+
+	if (node == 1) {
+		return 1;
+	}
+
+	if (node == 2) {
+		return strcmp(name, "a") == 0 ? 1 : 0;
+	}
+
+	return -1;
+}
+
+/* The pre-check refuses when a member lacks a name or is not known, and force bypasses it. */
+static int test_ext_precheck(void)
+{
+	const int32_t one[] = {1};
+	const int32_t two[] = {1, 2};
+	const int32_t three[] = {1, 2, 3};
+	const char *a[] = {"a"};
+	const char *ab[] = {"a", "b"};
+	rr_server_ext_gap_t gap;
+
+	CHECK(rr_server_ext_precheck(one, 1, ab, 2, false, fake_state, NULL, NULL) == RR_OK);
+	CHECK(rr_server_ext_precheck(two, 2, a, 1, false, fake_state, NULL, NULL) == RR_OK);
+
+	memset(&gap, 0, sizeof(gap));
+	CHECK(rr_server_ext_precheck(two, 2, ab, 2, false, fake_state, NULL, &gap) ==
+	      RR_ERR_EXT_MISSING);
+	CHECK(gap.node == 2 && strcmp(gap.name, "b") == 0 && gap.state == 0);
+
+	memset(&gap, 0, sizeof(gap));
+	CHECK(rr_server_ext_precheck(three, 3, a, 1, false, fake_state, NULL, &gap) ==
+	      RR_ERR_EXT_MISSING);
+	CHECK(gap.node == 3 && strcmp(gap.name, "a") == 0 && gap.state == -1);
+
+	memset(&gap, 0, sizeof(gap));
+	CHECK(rr_server_ext_precheck(three, 3, ab, 2, true, fake_state, NULL, &gap) == RR_OK);
+	CHECK(gap.node == 2 && gap.state == 0);
+
+	CHECK(rr_server_ext_precheck(three, 3, NULL, 0, false, fake_state, NULL, NULL) == RR_OK);
+	CHECK(rr_server_ext_precheck(NULL, 0, ab, 2, false, fake_state, NULL, NULL) == RR_OK);
+	CHECK(rr_server_ext_precheck(three, 3, ab, 2, false, NULL, NULL, NULL) == RR_ERR_INVALID);
+	return 0;
+}
+
 int main(void)
 {
-	if (test_start_twice(false) != 0 || test_start_twice(true) != 0 ||
+	if (test_ext_precheck() != 0 || test_start_twice(false) != 0 || test_start_twice(true) != 0 ||
 	    test_refuse_to_start() != 0 || test_commit_and_restart() != 0 || test_topics(false) != 0 ||
 	    test_topics(true) != 0 || test_topic_settings_frozen() != 0 ||
 	    test_topic_file_lost() != 0 || test_topic_drop_crash() != 0 || test_compaction(0, 1) != 0 ||

@@ -396,6 +396,13 @@ rr_status_t rr_srvextl_on_frame(void *ctx, int32_t from, uint8_t type, const uin
  */
 rr_extl_state_t rr_srvextl_state(struct rr_server *srv, int32_t node, const char *name);
 
+/*
+ * Leader: every name must be loaded on every member of the group. RR_ERR_EXT_MISSING when a member
+ * lacks one or is not known, unless force. Logs one warning for the first miss.
+ */
+rr_status_t rr_srvextl_precheck(struct rr_server *srv, const char *const *names, size_t count,
+                                bool force);
+
 /* The handler for LEASE_REQUEST and LEASE_RELEASE: they go to the registry of a leader. */
 rr_status_t rr_srvlease_on_frame(void *ctx, int32_t from, uint8_t type, const uint8_t *body,
                                  size_t len);

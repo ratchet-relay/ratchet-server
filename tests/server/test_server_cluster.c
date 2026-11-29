@@ -1847,7 +1847,9 @@ static int test_topic_ext(void)
 	es.disable_count = 0;
 	es.enable[0] = "test_leader";
 	es.enable_count = 1;
+	es.force = true;
 	CHECK(rr_server_topic_ext(srv[leader], &es, &idx) == RR_OK && idx > 0);
+	es.force = false;
 	CHECK(wait_applied(idx, 15000) == 0);
 	CHECK(blob_on_running(id, 1) == 0);
 	CHECK(blob_exists(down, id) == 0);
@@ -1934,6 +1936,94 @@ static int test_ext_loaded(void)
 	tick_for(3500);
 	CHECK(rr_server_ext_node_state(srv[leader], down + 1, "test_leader") == -1);
 	CHECK(rr_server_ext_node_state(srv[leader], other + 1, "test_leader") == 1);
+
+	for (int i = 0; i < NODES; i++) {
+		rr_server_destroy(srv[i]);
+		srv[i] = NULL;
+	}
+
+	rr_ext_unload(ext);
+	return 0;
+}
+
+/* A member that is not known blocks an enable and a create with an extension, unless forced. */
+static int test_ext_precheck(void)
+{
+	rr_server_topic_spec_t spec = {.name = "orders", .partition_count = 2};
+	rr_server_ext_spec_t es = {.name = "orders", .expected_version = 1};
+	rr_server_ext_impact_t im;
+	rr_ext_manager_t *ext = NULL;
+	rr_ext_spec_t xs;
+	uint32_t id = 0;
+	uint64_t idx = 0;
+	int leader = -1;
+	int down;
+
+	xs.path = EXT_LEADER;
+	CHECK(rr_ext_load(&xs, 1, NULL, &ext) == RR_OK);
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+
+	for (int t = 0; t < 200; t++) {
+		int known = 0;
+
+		for (int i = 0; i < NODES; i++) {
+			known += rr_server_ext_node_state(srv[leader], i + 1, "test_leader") == 1;
+		}
+
+		if (known == NODES) {
+			break;
+		}
+
+		tick_for(50);
+	}
+
+	/* Every member reports the extension: the enable is allowed. */
+	CHECK(rr_server_topic_create(srv[leader], &spec, &id, &idx) == RR_OK);
+	CHECK(wait_applied(idx, 15000) == 0);
+	es.enable[0] = "test_leader";
+	es.enable_count = 1;
+	CHECK(rr_server_topic_ext(srv[leader], &es, &idx) == RR_OK && idx > 0);
+	CHECK(wait_applied(idx, 15000) == 0);
+
+	/* One member is silent for 3 s and becomes unknown. */
+	down = (leader + 1) % NODES;
+	rr_server_destroy(srv[down]);
+	srv[down] = NULL;
+	tick_for(3500);
+
+	/* A name that is already enabled needs no check. */
+	es.expected_version = 2;
+	CHECK(rr_server_topic_ext(srv[leader], &es, &idx) == RR_OK && idx == 0);
+
+	spec.name = "bills";
+	spec.extensions[0] = "test_leader";
+	spec.extension_count = 1;
+	CHECK(rr_server_topic_create(srv[leader], &spec, &id, &idx) == RR_ERR_EXT_MISSING);
+	CHECK(rr_server_topic_find(srv[leader], "bills", &id) == RR_ERR_NOT_FOUND);
+	spec.force = true;
+	CHECK(rr_server_topic_create(srv[leader], &spec, &id, &idx) == RR_OK);
+	CHECK(wait_applied(idx, 15000) == 0);
+
+	/* Disable needs no check. Enable again is refused, and forced it goes through. */
+	es.enable_count = 0;
+	es.disable[0] = "test_leader";
+	es.disable_count = 1;
+	CHECK(rr_server_topic_ext(srv[leader], &es, &idx) == RR_OK && idx > 0);
+	CHECK(wait_applied(idx, 15000) == 0);
+	es.expected_version = 3;
+	es.disable_count = 0;
+	es.enable[0] = "test_leader";
+	es.enable_count = 1;
+	CHECK(rr_server_topic_ext_impact(srv[leader], &es, &im) == RR_ERR_EXT_MISSING);
+	CHECK(rr_server_topic_ext(srv[leader], &es, &idx) == RR_ERR_EXT_MISSING && idx == 0);
+	es.force = true;
+	CHECK(rr_server_topic_ext(srv[leader], &es, &idx) == RR_OK && idx > 0);
+	CHECK(wait_applied(idx, 15000) == 0);
+
+	/* The member that was silent catches up from the log. */
+	CHECK(rr_server_create(&cfgs[down], &srv[down]) == RR_OK);
+	CHECK(wait_applied(idx, 20000) == 0);
 
 	for (int i = 0; i < NODES; i++) {
 		rr_server_destroy(srv[i]);
@@ -2124,6 +2214,16 @@ int main(void)
 
 			clean_nodes();
 			rc = test_ext_loaded();
+		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_ext_precheck();
 		}
 
 		rrt_ca_free(&ca);

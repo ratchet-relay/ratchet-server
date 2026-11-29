@@ -324,7 +324,7 @@ void rr_server_close_segments(struct rr_server *srv)
 	srv->seg_cap = 0;
 }
 
-static rr_status_t resolve(const struct rr_server *srv, const rr_server_topic_spec_t *spec,
+static rr_status_t resolve(struct rr_server *srv, const rr_server_topic_spec_t *spec,
                            rr_topic_def_t *def)
 {
 	const rr_topic_defaults_t *d = &srv->cfg.topic_defaults;
@@ -363,6 +363,15 @@ static rr_status_t resolve(const struct rr_server *srv, const rr_server_topic_sp
 		}
 
 		def->ext_count++;
+	}
+
+	if (spec->extension_count != 0) {
+		rr_status_t st =
+		    rr_srvextl_precheck(srv, spec->extensions, spec->extension_count, spec->force);
+
+		if (st != RR_OK) {
+			return st;
+		}
 	}
 
 	switch (spec->encryption) {

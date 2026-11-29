@@ -178,6 +178,68 @@ rr_extl_state_t rr_srvextl_state(struct rr_server *srv, int32_t node, const char
 	return state;
 }
 
+rr_status_t rr_server_ext_precheck(const int32_t *nodes, size_t node_count,
+                                   const char *const *names, size_t name_count, bool force,
+                                   rr_server_ext_state_fn state, void *ctx,
+                                   rr_server_ext_gap_t *gap)
+{
+	if (state == NULL || (node_count != 0 && nodes == NULL) || (name_count != 0 && names == NULL)) {
+		return RR_ERR_INVALID;
+	}
+
+	for (size_t n = 0; n < node_count; n++) {
+		for (size_t i = 0; i < name_count; i++) {
+			int s = state(ctx, nodes[n], names[i]);
+
+			if (s == 1) {
+				continue;
+			}
+
+			if (gap != NULL) {
+				gap->node = nodes[n];
+				gap->name = names[i];
+				gap->state = s == 0 ? 0 : -1;
+			}
+
+			return force ? RR_OK : RR_ERR_EXT_MISSING;
+		}
+	}
+
+	return RR_OK;
+}
+
+static int state_of(void *ctx, int32_t node, const char *name)
+{
+	return rr_server_ext_node_state(ctx, node, name);
+}
+
+rr_status_t rr_srvextl_precheck(struct rr_server *srv, const char *const *names, size_t count,
+                                bool force)
+{
+	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
+	int32_t nodes[RR_CONSENSUS_MEMBERS_MAX];
+	size_t total = rr_server_members(srv, members, RR_CONSENSUS_MEMBERS_MAX);
+	rr_server_ext_gap_t gap = {0};
+
+	if (total > RR_CONSENSUS_MEMBERS_MAX) {
+		return RR_ERR_INVALID;
+	}
+
+	for (size_t i = 0; i < total; i++) {
+		nodes[i] = members[i].id;
+	}
+
+	rr_status_t st = rr_server_ext_precheck(nodes, total, names, count, force, state_of, srv, &gap);
+
+	if (gap.name != NULL) {
+		RR_LOG_WARN("extension %s: node %d %s%s", gap.name, (int) gap.node,
+		            gap.state == 0 ? "does not have it loaded" : "is not known",
+		            force ? " (forced)" : "");
+	}
+
+	return st;
+}
+
 int rr_server_ext_node_state(rr_server_t *srv, int32_t node, const char *name)
 {
 	switch (rr_srvextl_state(srv, node, name)) {
