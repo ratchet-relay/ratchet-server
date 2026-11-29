@@ -179,18 +179,16 @@ int topic_list(int argc, char **argv)
 		fputs("no topics\n", stderr);
 	} else {
 		qsort(topics, count, sizeof(*topics), by_name);
-		printf("%-40s %10s %14s %9s %12s %s\n", "NAME", "PARTITIONS", "RETENTION", "ENCRYPTED",
-		       "MESSAGES", "EXTENSIONS");
+		printf("%-40s %10s %14s %9s %12s\n", "NAME", "PARTITIONS", "RETENTION", "ENCRYPTED",
+		       "MESSAGES");
 
 		for (size_t i = 0; i < count; i++) {
 			char ret[32];
-			char exts[RRC_EXTS_MAX * (RRC_EXT_NAME_MAX + 1u)];
 
 			format_duration(topics[i].retention_ms, ret, sizeof(ret));
-			join_exts(&topics[i], exts, sizeof(exts));
-			printf("%-40s %10u %14s %9s %12llu %s\n", topics[i].name,
+			printf("%-40s %10u %14s %9s %12llu\n", topics[i].name,
 			       (unsigned) topics[i].partitions, ret, topics[i].encrypted ? "yes" : "no",
-			       (unsigned long long) topics[i].messages, exts);
+			       (unsigned long long) topics[i].messages);
 		}
 	}
 
