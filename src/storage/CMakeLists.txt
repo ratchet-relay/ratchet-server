@@ -1,6 +1,7 @@
 add_library(rr_storage STATIC
 	block_header_load.c
 	block_scan.c
+	idindex.c
 	index.c
 	metafile_load.c
 	metafile_path.c

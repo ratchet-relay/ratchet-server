@@ -13,3 +13,7 @@ add_test(NAME topic_reader COMMAND test_topic_reader)
 add_executable(test_txlog test_txlog.c)
 target_link_libraries(test_txlog PRIVATE rr_storage)
 add_test(NAME txlog COMMAND test_txlog)
+
+add_executable(test_idindex test_idindex.c)
+target_link_libraries(test_idindex PRIVATE rr_storage)
+add_test(NAME idindex COMMAND test_idindex)
