@@ -25,14 +25,19 @@
 #define META GROUP_DIR "/meta.mta"
 #define KEK ROOT "/kek.bin"
 #define TOPICS ROOT "/topics"
-#define SEG_FILE "/p00000-00000000000000000000.prt"
+#define SEG_FILE "/00000/00000000000000000000.prt"
 
 static rr_status_t rm_visit(const char *name, void *ctx)
 {
 	char path[256];
 
 	snprintf(path, sizeof(path), "%s/%s", (const char *) ctx, name);
-	rr_file_unlink(path);
+
+	if (rr_file_unlink(path) != RR_OK) {
+		rr_dir_list(path, rm_visit, path);
+		rr_dir_remove(path);
+	}
+
 	return RR_OK;
 }
 
@@ -396,8 +401,8 @@ static int test_topic_settings_frozen(void)
 	CHECK(commit_to_topic(srv, 1, 2, 2) == 0);
 	rr_server_destroy(srv);
 	CHECK(check_partitions(1, 2) == 0 && check_partitions(2, 8) == 0);
-	CHECK(file_exists(TOPICS "/orders/p00001-00000000000000000000.prt"));
-	CHECK(!file_exists(TOPICS "/orders/p00002-00000000000000000000.prt"));
+	CHECK(file_exists(TOPICS "/orders/00001/00000000000000000000.prt"));
+	CHECK(!file_exists(TOPICS "/orders/00002/00000000000000000000.prt"));
 
 	/* The default shrinks to 1, and a replay from the old checkpoint still uses the log. */
 	cfg.topic_defaults.partitions = 1;
@@ -407,13 +412,13 @@ static int test_topic_settings_frozen(void)
 	CHECK(rr_server_topic_find(srv, "payments", &id) == RR_OK && id == 2);
 	rr_server_destroy(srv);
 	CHECK(check_partitions(1, 2) == 0 && check_partitions(2, 8) == 0);
-	CHECK(!file_exists(TOPICS "/payments/p00008-00000000000000000000.prt"));
+	CHECK(!file_exists(TOPICS "/payments/00008/00000000000000000000.prt"));
 	return 0;
 }
 
 static int put_back_files(void)
 {
-	CHECK(rr_dir_create_all(TOPICS "/orders") == RR_OK);
+	CHECK(rr_dir_create_all(TOPICS "/orders/00000") == RR_OK);
 	CHECK(copy_file(ROOT "/seg.pre", TOPICS "/orders" SEG_FILE) == 1);
 	return 0;
 }

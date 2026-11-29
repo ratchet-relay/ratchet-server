@@ -52,7 +52,12 @@ static rr_status_t rm_visit(const char *name, void *ctx)
 	char path[256];
 
 	snprintf(path, sizeof(path), "%s/%s", (const char *) ctx, name);
-	rr_file_unlink(path);
+
+	if (rr_file_unlink(path) != RR_OK) {
+		rr_dir_list(path, rm_visit, path);
+		rr_dir_remove(path);
+	}
+
 	return RR_OK;
 }
 
@@ -238,6 +243,16 @@ typedef struct count_ctx {
 	int bad;
 } count_ctx_t;
 
+static char cur_part_dir[256];
+
+static rr_status_t count_segment(const char *name, void *ctx);
+
+static rr_status_t count_parts(const char *name, void *ctx)
+{
+	snprintf(cur_part_dir, sizeof(cur_part_dir), "%s/%s", TOPIC_DIR, name);
+	return rr_dir_list(cur_part_dir, count_segment, ctx);
+}
+
 static rr_status_t count_segment(const char *name, void *ctx)
 {
 	count_ctx_t *c = ctx;
@@ -251,7 +266,7 @@ static rr_status_t count_segment(const char *name, void *ctx)
 		return RR_OK;
 	}
 
-	snprintf(path, sizeof(path), "%s/%s", TOPIC_DIR, name);
+	snprintf(path, sizeof(path), "%s/%s", cur_part_dir, name);
 
 	if (rr_segment_reader_open(path, NULL, &r) != RR_OK) {
 		c->bad = 1;
@@ -277,7 +292,7 @@ static int count_records(uint64_t *records)
 {
 	count_ctx_t c = {0};
 
-	CHECK(rr_dir_list(TOPIC_DIR, count_segment, &c) == RR_OK);
+	CHECK(rr_dir_list(TOPIC_DIR, count_parts, &c) == RR_OK);
 	CHECK(c.bad == 0);
 	*records = c.records;
 	return 0;

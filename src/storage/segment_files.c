@@ -14,16 +14,21 @@
 #define OFFSET_DIGITS 20u
 
 typedef struct list_ctx {
-	uint32_t part;
 	uint64_t *bases;
 	size_t count;
 	size_t cap;
 } list_ctx_t;
 
-rr_status_t rr_segment_file_name(uint32_t part, uint64_t base_offset, char *out, size_t cap)
+rr_status_t rr_segment_part_dir(const char *dir, uint32_t part, char *out, size_t cap)
 {
-	int n =
-	    snprintf(out, cap, "p%05u-%020llu.prt", (unsigned) part, (unsigned long long) base_offset);
+	int n = snprintf(out, cap, "%s/%05u", dir, (unsigned) part);
+
+	return n > 0 && (size_t) n < cap ? RR_OK : RR_ERR_INVALID;
+}
+
+rr_status_t rr_segment_file_name(uint64_t base_offset, char *out, size_t cap)
+{
+	int n = snprintf(out, cap, "%020llu.prt", (unsigned long long) base_offset);
 
 	return n > 0 && (size_t) n < cap ? RR_OK : RR_ERR_INVALID;
 }
@@ -31,7 +36,7 @@ rr_status_t rr_segment_file_name(uint32_t part, uint64_t base_offset, char *out,
 rr_status_t rr_segment_file_path(const char *dir, uint32_t part, uint64_t base_offset, char *out,
                                  size_t cap)
 {
-	int n = snprintf(out, cap, "%s/p%05u-%020llu.prt", dir, (unsigned) part,
+	int n = snprintf(out, cap, "%s/%05u/%020llu.prt", dir, (unsigned) part,
 	                 (unsigned long long) base_offset);
 
 	return n > 0 && (size_t) n < cap ? RR_OK : RR_ERR_INVALID;
@@ -60,28 +65,29 @@ static bool digits(const char *s, size_t n, uint64_t *value)
 }
 
 /* Strict: the name must be exactly what rr_segment_file_name makes. */
-static bool parse_name(const char *name, uint32_t *part, uint64_t *base)
+static bool parse_name(const char *name, uint64_t *base)
 {
-	const size_t len = 1u + PART_DIGITS + 1u + OFFSET_DIGITS + 4u;
+	const size_t len = OFFSET_DIGITS + 4u;
+
+	return strlen(name) == len && strcmp(name + OFFSET_DIGITS, ".prt") == 0 &&
+	       digits(name, OFFSET_DIGITS, base);
+}
+
+bool rr_segment_file_parse(const char *name, uint64_t *base_offset)
+{
+	return name != NULL && parse_name(name, base_offset);
+}
+
+bool rr_segment_part_parse(const char *name, uint32_t *part)
+{
 	uint64_t p = 0;
 
-	if (strlen(name) != len || name[0] != 'p' || name[1 + PART_DIGITS] != '-' ||
-	    strcmp(name + len - 4u, ".prt") != 0) {
-		return false;
-	}
-
-	if (!digits(name + 1, PART_DIGITS, &p) ||
-	    !digits(name + 2u + PART_DIGITS, OFFSET_DIGITS, base)) {
+	if (name == NULL || strlen(name) != PART_DIGITS || !digits(name, PART_DIGITS, &p)) {
 		return false;
 	}
 
 	*part = (uint32_t) p;
 	return true;
-}
-
-bool rr_segment_file_parse(const char *name, uint32_t *part, uint64_t *base_offset)
-{
-	return name != NULL && parse_name(name, part, base_offset);
 }
 
 rr_status_t rr_segment_peek_topic_id(const char *path, uint32_t *topic_id)
@@ -134,10 +140,9 @@ rr_status_t rr_segment_peek_topic_id(const char *path, uint32_t *topic_id)
 static rr_status_t visit(const char *name, void *ctx)
 {
 	list_ctx_t *c = ctx;
-	uint32_t part = 0;
 	uint64_t base = 0;
 
-	if (!parse_name(name, &part, &base) || part != c->part) {
+	if (!parse_name(name, &base)) {
 		return RR_OK;
 	}
 
@@ -171,8 +176,17 @@ rr_status_t rr_segment_list(const char *dir, uint32_t part, uint64_t **bases, si
 		return RR_ERR_INVALID;
 	}
 
-	list_ctx_t c = {.part = part};
-	rr_status_t st = rr_dir_list(dir, visit, &c);
+	char pdir[RR_SEGMENT_DIR_BYTES];
+	list_ctx_t c = {0};
+	rr_status_t st = rr_segment_part_dir(dir, part, pdir, sizeof(pdir));
+
+	if (st == RR_OK) {
+		st = rr_dir_list(pdir, visit, &c);
+	}
+
+	if (st == RR_ERR_NOT_FOUND) {
+		st = RR_OK;
+	}
 
 	if (st != RR_OK) {
 		rr_free(c.bases);
@@ -271,5 +285,56 @@ rr_status_t rr_segment_first_block(const char *path, uint64_t *base_seq, uint64_
 	}
 
 	rr_file_close(&f);
+	return st;
+}
+
+rr_status_t rr_segment_find(const char *dir, uint32_t part, uint64_t seq, uint64_t *base)
+{
+	if (dir == NULL || base == NULL) {
+		return RR_ERR_INVALID;
+	}
+
+	uint64_t *bases = NULL;
+	size_t count = 0;
+	rr_status_t st = rr_segment_list(dir, part, &bases, &count);
+
+	if (st == RR_OK && count == 0) {
+		st = RR_ERR_NOT_FOUND;
+	}
+
+	/* The files before lo start at or below seq, the files from hi on start above it or are empty.
+	 */
+	size_t lo = 0;
+	size_t hi = count;
+
+	while (st == RR_OK && lo + 1 < hi) {
+		size_t mid = lo + (hi - lo) / 2u;
+		char path[RR_SEGMENT_DIR_BYTES + RR_SEGMENT_NAME_BYTES];
+		uint64_t first = 0;
+		uint64_t ts = 0;
+		bool has = false;
+
+		st = rr_segment_file_path(dir, part, bases[mid], path, sizeof(path));
+
+		if (st == RR_OK) {
+			st = rr_segment_first_block(path, &first, &ts, &has);
+		}
+
+		if (st != RR_OK) {
+			break;
+		}
+
+		if (has && first <= seq) {
+			lo = mid;
+		} else {
+			hi = mid;
+		}
+	}
+
+	if (st == RR_OK) {
+		*base = bases[lo];
+	}
+
+	rr_free(bases);
 	return st;
 }

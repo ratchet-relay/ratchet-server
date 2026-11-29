@@ -229,23 +229,17 @@ static void part_advance(part_t *p)
 	p->has_head = false;
 }
 
-/* Open the oldest file of the partition once. RR_ERR_NOT_FOUND when it was deleted meanwhile. */
-static rr_status_t open_oldest(rr_topic_reader_t *r, uint32_t i)
+/* Open the file that can hold from_seq once. RR_ERR_NOT_FOUND when retention deleted it meanwhile.
+ */
+static rr_status_t open_at(rr_topic_reader_t *r, uint32_t i)
 {
-	uint64_t *bases = NULL;
-	size_t n = 0;
+	uint64_t base = 0;
 	char path[PATH_BYTES];
-	rr_status_t st = rr_segment_list(r->dir, i, &bases, &n);
-
-	if (st == RR_OK && n == 0) {
-		st = RR_ERR_NOT_FOUND;
-	}
+	rr_status_t st = rr_segment_find(r->dir, i, r->from_seq, &base);
 
 	if (st == RR_OK) {
-		st = rr_segment_file_path(r->dir, i, bases[0], path, sizeof(path));
+		st = rr_segment_file_path(r->dir, i, base, path, sizeof(path));
 	}
-
-	rr_free(bases);
 
 	if (st == RR_OK) {
 		r->parts[i].part_no = i;
@@ -255,7 +249,7 @@ static rr_status_t open_oldest(rr_topic_reader_t *r, uint32_t i)
 	return st;
 }
 
-/* Retention deletes the oldest file while a reader opens: look again, it is a new oldest file. */
+/* Retention deletes a file while a reader opens: look again, the list has changed. */
 static rr_status_t open_first(rr_topic_reader_t *r, uint32_t i)
 {
 	rr_status_t st = RR_ERR_NOT_FOUND;
@@ -264,7 +258,7 @@ static rr_status_t open_first(rr_topic_reader_t *r, uint32_t i)
 		part_close(&r->parts[i]);
 		memset(&r->parts[i], 0, sizeof(r->parts[i]));
 		r->parts[i].file.fd = -1;
-		st = open_oldest(r, i);
+		st = open_at(r, i);
 	}
 
 	return st;

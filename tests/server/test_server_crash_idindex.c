@@ -42,7 +42,12 @@ static rr_status_t rm_visit(const char *name, void *ctx)
 	char path[256];
 
 	snprintf(path, sizeof(path), "%s/%s", (const char *) ctx, name);
-	rr_file_unlink(path);
+
+	if (rr_file_unlink(path) != RR_OK) {
+		rr_dir_list(path, rm_visit, path);
+		rr_dir_remove(path);
+	}
+
 	return RR_OK;
 }
 
@@ -166,6 +171,8 @@ static void child_main(int fd, uint32_t round)
 	}
 }
 
+#define PART_DIR TOPIC_DIR "/00000"
+
 typedef struct list_ctx {
 	uint64_t records;
 	uint64_t newest_base;
@@ -180,18 +187,17 @@ typedef struct list_ctx {
 static rr_status_t list_files(const char *name, void *ctx)
 {
 	list_ctx_t *c = ctx;
-	uint32_t part = 0;
 	uint64_t base = 0;
 	char path[256];
 	rr_segment_reader_t *r = NULL;
 	rr_block_view_t v;
 	bool got = true;
 
-	if (!rr_segment_file_parse(name, &part, &base)) {
+	if (!rr_segment_file_parse(name, &base)) {
 		return RR_OK;
 	}
 
-	snprintf(path, sizeof(path), "%s/%s", TOPIC_DIR, name);
+	snprintf(path, sizeof(path), "%s/%s", PART_DIR, name);
 
 	if (rr_segment_reader_open(path, NULL, &r) != RR_OK) {
 		c->bad = 1;
@@ -287,7 +293,7 @@ static int verify(const uint32_t *acked, uint32_t rounds, uint64_t acked_total)
 	CHECK(rr_server_is_leader(srv));
 	CHECK(rr_server_topic_find(srv, TOPIC_NAME, &topic_id) == RR_OK);
 
-	CHECK(rr_dir_list(TOPIC_DIR, list_files, &start) == RR_OK);
+	CHECK(rr_dir_list(PART_DIR, list_files, &start) == RR_OK);
 	CHECK(start.bad == 0 && check_indexes(&start) == 0);
 
 	/* A new id waits behind every entry that the killed child had proposed, so they are applied. */
@@ -295,7 +301,7 @@ static int verify(const uint32_t *acked, uint32_t rounds, uint64_t acked_total)
 	memset(value_bytes, 0x55, sizeof(value_bytes));
 	CHECK(commit_ids(srv, topic_id, &barrier_id, 1, barrier_id, &index) == RR_OK);
 	CHECK(run_to(srv, index) == 0);
-	CHECK(rr_dir_list(TOPIC_DIR, list_files, &before) == RR_OK);
+	CHECK(rr_dir_list(PART_DIR, list_files, &before) == RR_OK);
 	CHECK(before.bad == 0 && before.records > acked_total);
 
 	for (uint32_t r = 0; r < rounds; r++) {
@@ -308,7 +314,7 @@ static int verify(const uint32_t *acked, uint32_t rounds, uint64_t acked_total)
 	memset(value_bytes, 0x77, sizeof(value_bytes));
 	CHECK(commit_ids(srv, topic_id, ids, count, 999999u, &index) == RR_OK);
 	CHECK(run_to(srv, index) == 0);
-	CHECK(rr_dir_list(TOPIC_DIR, list_files, &after) == RR_OK);
+	CHECK(rr_dir_list(PART_DIR, list_files, &after) == RR_OK);
 	if (after.bad != 0 || after.records != before.records) {
 		fprintf(stderr, "bad %d before %llu after %llu newest %llu recommitted %zu\n", after.bad,
 		        (unsigned long long) before.records, (unsigned long long) after.records,

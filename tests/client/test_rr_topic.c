@@ -121,7 +121,7 @@ static int run_plain(const char *args)
 
 static rr_status_t count_visit(const char *name, void *ctx)
 {
-	if (name[0] == 'p') {
+	if (name[0] >= '0' && name[0] <= '9') {
 		(*(int *) ctx)++;
 	}
 

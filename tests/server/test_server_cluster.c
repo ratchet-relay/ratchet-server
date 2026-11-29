@@ -70,8 +70,9 @@ static rr_status_t rm_visit(const char *name, void *ctx)
 
 	snprintf(path, sizeof(path), "%s/%s", (const char *) ctx, name);
 
-	if (rr_dir_remove(path) != RR_OK) {
-		rr_file_unlink(path);
+	if (rr_file_unlink(path) != RR_OK) {
+		rr_dir_list(path, rm_visit, path);
+		rr_dir_remove(path);
 	}
 
 	return RR_OK;
@@ -1290,6 +1291,22 @@ static rr_status_t count_visit(const char *name, void *ctx)
 	return RR_OK;
 }
 
+/* The records in the segment files of every partition folder of a topic folder. */
+static rr_status_t count_part_visit(const char *name, void *ctx)
+{
+	count_ctx_t *c = ctx;
+	char pdir[256];
+
+	snprintf(pdir, sizeof(pdir), "%s/%s", c->dir, name);
+
+	count_ctx_t sub = {.dir = pdir};
+	rr_status_t st = rr_dir_list(pdir, count_visit, &sub);
+
+	c->records += sub.records;
+	c->bad |= sub.bad;
+	return st;
+}
+
 /* The records in the segment files of the topic "orders" on node i. */
 static int node_records(int i, uint64_t *records)
 {
@@ -1297,7 +1314,7 @@ static int node_records(int i, uint64_t *records)
 	count_ctx_t c = {.dir = dir};
 
 	snprintf(dir, sizeof(dir), ROOT "/n%d/topics/orders", i + 1);
-	CHECK(rr_dir_list(dir, count_visit, &c) == RR_OK);
+	CHECK(rr_dir_list(dir, count_part_visit, &c) == RR_OK);
 	CHECK(c.bad == 0);
 	*records = c.records;
 	return 0;
@@ -1435,7 +1452,7 @@ static int topic_records(int i, const char *name, uint64_t *records)
 	count_ctx_t c = {.dir = dir};
 
 	snprintf(dir, sizeof(dir), ROOT "/n%d/topics/%s", i + 1, name);
-	CHECK(rr_dir_list(dir, count_visit, &c) == RR_OK);
+	CHECK(rr_dir_list(dir, count_part_visit, &c) == RR_OK);
 	CHECK(c.bad == 0);
 	*records = c.records;
 	return 0;
