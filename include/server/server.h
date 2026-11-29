@@ -118,9 +118,10 @@ typedef struct rr_server_topic_spec {
 	/* Zero takes [topic_defaults] retention. RR_SERVER_RETENTION_FOREVER keeps for ever. */
 	uint64_t retention_ms;
 	uint8_t encryption; /* RR_SERVER_TOPIC_ENC_* */
-	/* Extensions the topic starts with. The create fails if one is not loaded on the leader. */
+	/* Extensions the topic starts with. The create fails if one is not loaded on a member. */
 	const char *extensions[RR_SERVER_TOPIC_EXTS_MAX];
 	size_t extension_count;
+	bool force; /* skip the refusal when a member lacks an extension or is not known */
 } rr_server_topic_spec_t;
 
 /*
@@ -266,6 +267,7 @@ typedef struct rr_server_ext_spec {
 	size_t enable_count;
 	const char *disable[RR_SERVER_TOPIC_EXTS_MAX];
 	size_t disable_count;
+	bool force; /* skip the refusal when a member lacks an extension or is not known */
 } rr_server_ext_spec_t;
 
 /* What the change would do, as of now. count is the size of the set after the change. */
@@ -283,12 +285,32 @@ typedef struct rr_server_ext_impact {
  */
 int rr_server_ext_node_state(rr_server_t *srv, int32_t node, const char *name);
 
+/* Answers like rr_server_ext_node_state: 1 loaded, 0 not loaded, -1 not known. */
+typedef int (*rr_server_ext_state_fn)(void *ctx, int32_t node, const char *name);
+
+/* The first node and name that are not loaded. state is 0 or -1. */
+typedef struct rr_server_ext_gap {
+	int32_t node;
+	const char *name;
+	int state;
+} rr_server_ext_gap_t;
+
+/*
+ * Decide an enable: every name must be loaded on every node. Returns RR_ERR_EXT_MISSING when one is
+ * not, unless force is set. gap is filled with the first miss, forced or not, and may be NULL.
+ */
+rr_status_t rr_server_ext_precheck(const int32_t *nodes, size_t node_count,
+                                   const char *const *names, size_t name_count, bool force,
+                                   rr_server_ext_state_fn state, void *ctx,
+                                   rr_server_ext_gap_t *gap);
+
 /*
  * Raft thread, on the leader. RR_ERR_DENIED on a node that is not the leader, RR_ERR_INVALID for a
  * bad name or a name in both lists, RR_ERR_NOT_FOUND for an unknown topic or a disable of an
  * extension that is not enabled, RR_ERR_CONFLICT when the topic has another extension version,
  * RR_ERR_LIMIT when the set would pass RR_SERVER_TOPIC_EXTS_MAX, RR_ERR_EXT_MISSING when an enable
- * names an extension that is not loaded on this node, RR_ERR_TIMEOUT while a drop or an extension
+ * names an extension that is not loaded on this node, or on a member that lacks it or is not known
+ * (unless spec->force), RR_ERR_TIMEOUT while a drop or an extension
  * change of this topic is proposed and not applied. The caller checks the right to alter first.
  */
 rr_status_t rr_server_topic_ext_impact(rr_server_t *srv, const rr_server_ext_spec_t *spec,

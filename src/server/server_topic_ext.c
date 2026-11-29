@@ -119,6 +119,8 @@ static rr_status_t check(rr_server_t *srv, const rr_server_ext_spec_t *spec, rr_
 		r->ext.flags |= RR_TOPIC_EXT_KEEP_BLOB;
 	}
 
+	const char *added[RR_SERVER_TOPIC_EXTS_MAX];
+
 	for (size_t i = 0; i < spec->enable_count; i++) {
 		if (find_name(&def, spec->enable[i]) >= 0) {
 			continue;
@@ -135,8 +137,17 @@ static rr_status_t check(rr_server_t *srv, const rr_server_ext_spec_t *spec, rr_
 			return st;
 		}
 
+		added[out->added] = spec->enable[i];
 		change->count++;
 		out->added++;
+	}
+
+	if (out->added != 0) {
+		rr_status_t st = rr_srvextl_precheck(srv, added, out->added, spec->force);
+
+		if (st != RR_OK) {
+			return st;
+		}
 	}
 
 	out->count = (uint32_t) change->count;
