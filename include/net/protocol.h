@@ -191,8 +191,9 @@
 #define RR_NET_TOPIC_EXT_FIXED 16u
 #define RR_NET_TOPIC_EXT_OK_BYTES 40u
 
-/* Flag bit of TOPIC_EXT, and of TOPIC_EXT_OK. */
+/* Flag bits of TOPIC_EXT. FORCE is also byte 35 of TOPIC_CREATE. TOPIC_EXT_OK has only DRY_RUN. */
 #define RR_NET_EXT_DRY_RUN 1u
+#define RR_NET_EXT_FORCE 2u
 
 /* Flag bits of TOPIC_DROP and TOPIC_DROP_OK. */
 #define RR_NET_DROP_DRY_RUN 1u

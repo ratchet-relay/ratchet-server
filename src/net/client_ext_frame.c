@@ -133,8 +133,8 @@ rr_status_t rr_net_ext_loaded_decode(const uint8_t *body, size_t len, rr_net_ext
 
 static bool ext_fields_ok(const rr_net_topic_ext_t *m)
 {
-	return (m->flags & ~RR_NET_EXT_DRY_RUN) == 0 && m->enable.count + m->disable.count != 0 &&
-	       !in_both(&m->enable, &m->disable);
+	return (m->flags & ~(RR_NET_EXT_DRY_RUN | RR_NET_EXT_FORCE)) == 0 &&
+	       m->enable.count + m->disable.count != 0 && !in_both(&m->enable, &m->disable);
 }
 
 rr_status_t rr_net_topic_ext_encode(const rr_net_topic_ext_t *m, uint8_t *out, size_t *len)

@@ -108,6 +108,7 @@ typedef struct rrc_topic_options {
 	uint8_t encryption;    /* RRC_ENC_* */
 	const char *const *extensions;
 	size_t extension_count; /* at most RRC_EXTS_MAX */
+	int force;              /* not 0: skip the check that every node has the extensions */
 } rrc_topic_options_t;
 
 typedef struct rrc_topic_created {
@@ -311,6 +312,7 @@ typedef struct rrc_topic_ext_change {
 	size_t enable_count;
 	const char *const *disable;
 	size_t disable_count;
+	int force; /* not 0: skip the check that every node has the extensions */
 } rrc_topic_ext_change_t;
 
 typedef struct rrc_topic_ext_info {

@@ -84,6 +84,7 @@ typedef struct rr_net_topic_create {
 	uint8_t encryption;    /* RR_NET_ENC_* */
 	char name[RR_NET_TOPIC_NAME_BYTES + 1];
 	rr_net_ext_names_t exts; /* extensions to enable at create */
+	bool force;              /* skip the check that every member has them */
 } rr_net_topic_create_t;
 
 typedef struct rr_net_topic_ext {
