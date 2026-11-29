@@ -11,6 +11,7 @@
 #define RR_FILE_TYPE_SEGMENT 1u
 #define RR_FILE_TYPE_TXLOG 2u
 #define RR_FILE_TYPE_IDINDEX 3u
+#define RR_FILE_TYPE_SEQINDEX 4u
 #define RR_FILE_FLAG_ENCRYPTED 0x01u
 
 typedef struct rr_file_header {

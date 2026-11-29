@@ -229,6 +229,22 @@ static void part_advance(part_t *p)
 	p->has_head = false;
 }
 
+/* Start the scan at the block that the sequence index names for from_seq, when the file has one. */
+static rr_status_t seek_in_file(const rr_topic_reader_t *r, part_t *p, uint64_t base)
+{
+	rr_seqindex_entry_t e;
+	bool found = false;
+	rr_status_t st =
+	    rr_segment_seek_entry(r->dir, p->part_no, base, p->scan.file_size, r->from_seq, &e, &found);
+
+	if (st == RR_OK && found) {
+		p->scan.pos = e.pos;
+		p->scan.next_offset = e.base_offset;
+	}
+
+	return st;
+}
+
 /* Open the file that can hold from_seq once. RR_ERR_NOT_FOUND when retention deleted it meanwhile.
  */
 static rr_status_t open_at(rr_topic_reader_t *r, uint32_t i)
@@ -244,6 +260,10 @@ static rr_status_t open_at(rr_topic_reader_t *r, uint32_t i)
 	if (st == RR_OK) {
 		r->parts[i].part_no = i;
 		st = part_open(&r->parts[i], path, r->encrypted ? r->kek : NULL);
+	}
+
+	if (st == RR_OK) {
+		st = seek_in_file(r, &r->parts[i], base);
 	}
 
 	return st;

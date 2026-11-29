@@ -126,7 +126,8 @@ rr_status_t rr_segment_peek_topic_id(const char *path, uint32_t *topic_id)
 
 	st = rr_file_header_decode(raw, &h);
 
-	if (st == RR_OK && h.type != RR_FILE_TYPE_SEGMENT && h.type != RR_FILE_TYPE_IDINDEX) {
+	if (st == RR_OK && h.type != RR_FILE_TYPE_SEGMENT && h.type != RR_FILE_TYPE_IDINDEX &&
+	    h.type != RR_FILE_TYPE_SEQINDEX) {
 		st = RR_ERR_CORRUPT;
 	}
 
@@ -337,4 +338,165 @@ rr_status_t rr_segment_find(const char *dir, uint32_t part, uint64_t seq, uint64
 
 	rr_free(bases);
 	return st;
+}
+
+static rr_status_t file_size_of(const char *path, uint64_t *size)
+{
+	rr_file_t f;
+
+	f.fd = -1;
+
+	rr_status_t st = rr_file_open(path, RR_FILE_READ, &f);
+
+	if (st == RR_OK) {
+		st = rr_file_size(&f, size);
+	}
+
+	rr_file_close(&f);
+	return st;
+}
+
+/* Open the index of a file. Any failure but a lack of memory means: no usable index. */
+static rr_status_t load_index(const char *dir, uint32_t part, uint64_t base, uint64_t seg_size,
+                              rr_seqindex_t **ix)
+{
+	char path[RR_SEGMENT_DIR_BYTES + RR_SEGMENT_NAME_BYTES];
+	rr_status_t st = rr_seqindex_path(dir, part, base, path, sizeof(path));
+
+	*ix = NULL;
+
+	if (st == RR_OK) {
+		st = rr_seqindex_open(path, part, base, seg_size, ix);
+	}
+
+	return st == RR_ERR_NOMEM ? st : RR_OK;
+}
+
+rr_status_t rr_segment_seek_entry(const char *dir, uint32_t part, uint64_t base, uint64_t seg_size,
+                                  uint64_t seq, rr_seqindex_entry_t *entry, bool *found)
+{
+	rr_seqindex_t *ix = NULL;
+	rr_status_t st = load_index(dir, part, base, seg_size, &ix);
+
+	*found = st == RR_OK && ix != NULL && rr_seqindex_find_seq(ix, seq, entry);
+	rr_seqindex_close(ix);
+	return st;
+}
+
+rr_status_t rr_segment_time_hint(const char *dir, uint32_t part, uint64_t ts_us, uint64_t *seq,
+                                 bool *has)
+{
+	if (dir == NULL || seq == NULL || has == NULL) {
+		return RR_ERR_INVALID;
+	}
+
+	uint64_t *bases = NULL;
+	size_t count = 0;
+	rr_status_t st = rr_segment_list(dir, part, &bases, &count);
+
+	*has = false;
+
+	/* The files before lo start below ts_us, the files from hi on start at or above it or are empty. */
+	size_t lo = 0;
+	size_t hi = count;
+
+	while (st == RR_OK && lo + 1 < hi) {
+		size_t mid = lo + (hi - lo) / 2u;
+		char path[RR_SEGMENT_DIR_BYTES + RR_SEGMENT_NAME_BYTES];
+		uint64_t first = 0;
+		uint64_t ts = 0;
+		bool got = false;
+
+		st = rr_segment_file_path(dir, part, bases[mid], path, sizeof(path));
+
+		if (st == RR_OK) {
+			st = rr_segment_first_block(path, &first, &ts, &got);
+		}
+
+		if (st != RR_OK) {
+			break;
+		}
+
+		if (got && ts < ts_us) {
+			lo = mid;
+		} else {
+			hi = mid;
+		}
+	}
+
+	if (st == RR_OK && count > 0) {
+		char path[RR_SEGMENT_DIR_BYTES + RR_SEGMENT_NAME_BYTES];
+		uint64_t ts = 0;
+
+		st = rr_segment_file_path(dir, part, bases[lo], path, sizeof(path));
+
+		if (st == RR_OK) {
+			st = rr_segment_first_block(path, seq, &ts, has);
+		}
+
+		if (st == RR_OK && *has && ts < ts_us) {
+			uint64_t size = 0;
+			rr_seqindex_t *ix = NULL;
+			rr_seqindex_entry_t e;
+
+			st = file_size_of(path, &size);
+
+			if (st == RR_OK) {
+				st = load_index(dir, part, bases[lo], size, &ix);
+			}
+
+			if (st == RR_OK && ix != NULL && rr_seqindex_find_time(ix, ts_us, &e)) {
+				*seq = e.base_seq;
+			}
+
+			rr_seqindex_close(ix);
+		}
+	}
+
+	rr_free(bases);
+	return st;
+}
+
+rr_status_t rr_segment_seal_indexes(const char *dir, uint32_t part, uint32_t *built)
+{
+	if (dir == NULL || built == NULL) {
+		return RR_ERR_INVALID;
+	}
+
+	uint64_t *bases = NULL;
+	size_t count = 0;
+	rr_status_t result = rr_segment_list(dir, part, &bases, &count);
+
+	*built = 0;
+
+	for (size_t i = 0; result == RR_OK && i + 1 < count; i++) {
+		char seg[RR_SEGMENT_DIR_BYTES + RR_SEGMENT_NAME_BYTES];
+		char idx[RR_SEGMENT_DIR_BYTES + RR_SEGMENT_NAME_BYTES];
+		rr_seqindex_t *ix = NULL;
+		uint64_t size = 0;
+		rr_status_t st = rr_segment_file_path(dir, part, bases[i], seg, sizeof(seg));
+
+		if (st == RR_OK) {
+			st = rr_seqindex_path(dir, part, bases[i], idx, sizeof(idx));
+		}
+
+		if (st == RR_OK) {
+			st = file_size_of(seg, &size);
+		}
+
+		if (st == RR_OK) {
+			st = load_index(dir, part, bases[i], size, &ix);
+		}
+
+		if (st == RR_OK && ix == NULL) {
+			st = rr_seqindex_build(seg, idx);
+			*built += st == RR_OK ? 1u : 0u;
+		}
+
+		rr_seqindex_close(ix);
+		result = st == RR_ERR_NOT_FOUND ? RR_OK : st;
+	}
+
+	rr_free(bases);
+	return result;
 }

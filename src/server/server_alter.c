@@ -55,7 +55,9 @@ static rr_status_t check(rr_server_t *srv, const rr_server_alter_spec_t *spec, r
 		return RR_ERR_NOT_FOUND;
 	}
 
-	if (rr_alter_check(alter) != RR_OK) {
+	if (rr_alter_check(alter) != RR_OK ||
+	    ((spec->mask & RR_SERVER_ALTER_SEGMENT) != 0 &&
+	     spec->segment_bytes < srv->cfg.global.segment_bytes_min)) {
 		return RR_ERR_INVALID;
 	}
 

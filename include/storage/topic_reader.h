@@ -24,7 +24,9 @@
  * file and goes on to the file that starts where the last one ended, once that file exists. A
  * rolled file is final before the next one is made.
  *
- * There is no index: opening at a sequence scans each partition from its first block.
+ * Opening at a sequence picks the file that can hold it (rr_segment_find). In a sealed file with a
+ * sequence index (storage/seqindex.h) the scan starts at the block that the index names. The newest
+ * file has no index and is scanned from its first block.
  */
 typedef struct rr_topic_reader rr_topic_reader_t;
 

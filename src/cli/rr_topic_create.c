@@ -19,7 +19,7 @@ static void usage(FILE *to)
 	      "Topic options (a value that is left out comes from [topic_defaults] of the server):\n"
 	      "  --partitions N          number of partitions; it cannot be changed later\n"
 	      "  --max-message-bytes S   largest message (key and value), for example 1MB\n"
-	      "  --segment-bytes S       size at which a segment file rolls, for example 1GB\n"
+	      "  --segment-bytes S       segment file roll size, at least 16MB, e.g. 1GB\n"
 	      "  --retention D|forever   how long messages stay, for example 7d, 12h; 0 uses the "
 	      "default\n"
 	      "  --no-encryption         store the topic in plain text; it cannot be turned on later\n"

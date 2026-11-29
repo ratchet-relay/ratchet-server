@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include "config/config.h"
+#include "core/limits.h"
 
 void rr_config_defaults(rr_config_t *cfg)
 {
@@ -26,6 +27,7 @@ void rr_config_defaults(rr_config_t *cfg)
 	g->indexer_threads = 1;
 	g->encryption_enabled = true;
 	g->txn_timeout_ms = 30000;
+	g->segment_bytes_min = RR_SEGMENT_BYTES_MIN;
 	g->txn_max_bytes = 16ull << 20;
 	g->txn_max_messages = 1000;
 	g->txn_staging_bytes = 256ull << 20;

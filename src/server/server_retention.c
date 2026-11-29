@@ -12,6 +12,7 @@
 #include "server/server.h"
 #include "server_state_internal.h"
 #include "storage/idindex.h"
+#include "storage/seqindex.h"
 #include "storage/segment_files.h"
 
 #define TOPIC_PATH_MAX (RR_PATH_MAX + RR_TOPIC_NAME_MAX + 48)
@@ -60,6 +61,10 @@ static rr_status_t detach_files(struct rr_server *srv, const rr_topic_def_t *def
 		}
 
 		if (st == RR_OK && rr_idindex_path(dir, part, bases[i], path, sizeof(path)) == RR_OK) {
+			(void) rr_file_unlink(path);
+		}
+
+		if (st == RR_OK && rr_seqindex_path(dir, part, bases[i], path, sizeof(path)) == RR_OK) {
 			(void) rr_file_unlink(path);
 		}
 
