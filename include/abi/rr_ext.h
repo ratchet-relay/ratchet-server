@@ -59,6 +59,13 @@ typedef void (*rr_ext_log_sink_fn)(void *sink_ctx, int level, const char *line, 
 /* The server never writes the value of this setting to a log line. */
 #define RR_EXT_SETTING_SECRET 1u
 
+/*
+ * Role of a SIZE setting: its value counts toward the quota of the local files of the extension
+ * (the file_* calls of the host). The quota is the sum of these settings. With none, the extension
+ * cannot write local files.
+ */
+#define RR_EXT_SETTING_DISK 2u
+
 #define RR_EXT_SETTINGS_MAX 32u
 
 typedef struct rr_ext_setting_def {
@@ -91,6 +98,8 @@ typedef struct rr_ext_setting_def {
 	RR_EXT_SETTING_ENTRY(RR_EXT_SETTING_U32, 0, key, def, min, max, NULL)
 #define RR_EXT_U64(key, def, min, max)                                                             \
 	RR_EXT_SETTING_ENTRY(RR_EXT_SETTING_U64, 0, key, def, min, max, NULL)
+#define RR_EXT_DISK_SIZE(key, def, min, max)                                                       \
+	RR_EXT_SETTING_ENTRY(RR_EXT_SETTING_SIZE, RR_EXT_SETTING_DISK, key, def, min, max, NULL)
 #define RR_EXT_BOOL(key, def) RR_EXT_SETTING_ENTRY(RR_EXT_SETTING_BOOL, 0, key, def, 0, 0, NULL)
 #define RR_EXT_SIZE(key, def, min, max)                                                            \
 	RR_EXT_SETTING_ENTRY(RR_EXT_SETTING_SIZE, 0, key, def, min, max, NULL)
@@ -154,7 +163,31 @@ typedef struct rr_ext_host {
 	 */
 	int (*log_enabled)(void *host_ctx, int level);
 	void (*log_write)(void *host_ctx, int level, const char *file, int line, const char *message);
+
+	/*
+	 * Local files: node-only data, not replicated and not in a snapshot. They live in a folder of
+	 * the extension. A name is flat: 1 to RR_EXT_FILE_NAME_MAX bytes of a-z, 0-9, _, - and ., with
+	 * no dot at the start. The extension defines the format of its files. All calls return 0 or a
+	 * RR_EXT_FILE_* code, and are safe to call from any thread.
+	 *
+	 * file_load reads a whole file. *data comes from alloc: free it with release. It is NULL when
+	 * *len is 0. file_write replaces a file atomically: a reader sees the old or the new file,
+	 * never a part, and the data is on disk when the call returns 0. The files of the extension
+	 * together may not pass its quota (RR_EXT_SETTING_DISK). file_remove returns 0 when the file
+	 * is not there. file_list calls visit for each file, in no order, and stops when visit returns
+	 * not 0. visit must not call a file_* function.
+	 */
+	int (*file_load)(void *host_ctx, const char *name, void **data, size_t *len);
+	int (*file_write)(void *host_ctx, const char *name, const void *data, size_t len);
+	int (*file_remove)(void *host_ctx, const char *name);
+	int (*file_list)(void *host_ctx, int (*visit)(void *user, const char *name), void *user);
 } rr_ext_host_t;
+
+#define RR_EXT_FILE_NAME_MAX 64u
+#define RR_EXT_FILE_NOT_FOUND (-1)
+#define RR_EXT_FILE_INVALID (-2) /* a bad name or argument, or a file that is not a plain file */
+#define RR_EXT_FILE_QUOTA (-3)   /* no disk setting, or the write would pass the quota */
+#define RR_EXT_FILE_IO (-4)      /* includes a file that is too big to load (64 MB) */
 
 /* True when the server that made host knows the field. A newer extension may meet an older server.
  */

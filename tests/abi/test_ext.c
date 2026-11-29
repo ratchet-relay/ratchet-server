@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "abi/ext.h"
 #include "abi/hooks.h"
@@ -721,6 +722,125 @@ static int test_add_during_dispatch(void)
 }
 
 /* A topic-scoped extension runs the hooks of a topic only when its bit is in the mask. */
+typedef int (*fwrite_fn)(const char *, size_t);
+typedef int (*fread_fn)(const char *, size_t *);
+typedef int (*fname_fn)(const char *);
+typedef int (*flist_fn)(const char *, int);
+
+static int f_write(const rr_dl_t *dl, const char *name, size_t len)
+{
+	rr_dl_fn_t fn = NULL;
+
+	return rr_dl_sym(dl, "rr_test_ext_fwrite", &fn) == RR_OK ? ((fwrite_fn) fn)(name, len) : -1000;
+}
+
+static int f_read(const rr_dl_t *dl, const char *name, size_t *len)
+{
+	rr_dl_fn_t fn = NULL;
+
+	*len = 0;
+	return rr_dl_sym(dl, "rr_test_ext_fread", &fn) == RR_OK ? ((fread_fn) fn)(name, len) : -1000;
+}
+
+static int f_remove(const rr_dl_t *dl, const char *name)
+{
+	rr_dl_fn_t fn = NULL;
+
+	return rr_dl_sym(dl, "rr_test_ext_fremove", &fn) == RR_OK ? ((fname_fn) fn)(name) : -1000;
+}
+
+static int f_list(const rr_dl_t *dl, const char *must, int stop_after)
+{
+	rr_dl_fn_t fn = NULL;
+
+	return rr_dl_sym(dl, "rr_test_ext_flist", &fn) == RR_OK ? ((flist_fn) fn)(must, stop_after)
+	                                                        : -1000;
+}
+
+static int load_files(const char *base, const char *quota, rr_ext_manager_t **m)
+{
+	rr_ext_item_t item = {"quota", quota, 2};
+	rr_ext_section_t sec = {"test_files", 1, &item, 1};
+	rr_ext_settings_t st = {base, &sec, 1};
+
+	return load_with(EXT_FILES, &st, m) == RR_OK ? 0 : 1;
+}
+
+static int test_local_files(void)
+{
+	char base[64];
+	char dir[200];
+	char path[260];
+	rr_ext_manager_t *m = NULL;
+	rr_path_kind_t kind;
+	rr_dl_t dl;
+	size_t len = 0;
+	char long_name[80];
+
+	snprintf(base, sizeof(base), "files_base_%ld", (long) getpid());
+	snprintf(dir, sizeof(dir), "%s/extensions/test_files/local", base);
+	memset(long_name, 'a', sizeof(long_name));
+	long_name[65] = '\0';
+
+	CHECK(rr_dl_open(EXT_FILES, &dl) == RR_OK);
+	CHECK(load_files(base, "1KB", &m) == 0 && m != NULL);
+
+	/* Write, read back, replace; the quota counts the other files and skips the one replaced. */
+	CHECK(f_write(&dl, "a", 600) == 0 && f_read(&dl, "a", &len) == 0 && len == 600);
+	snprintf(path, sizeof(path), "%s/a", dir);
+	CHECK(rr_path_kind(path, &kind) == RR_OK && kind == RR_PATH_FILE);
+	CHECK(f_write(&dl, "b", 600) == RR_EXT_FILE_QUOTA);
+	CHECK(f_read(&dl, "b", &len) == RR_EXT_FILE_NOT_FOUND);
+	CHECK(f_write(&dl, "a", 900) == 0 && f_read(&dl, "a", &len) == 0 && len == 900);
+	CHECK(f_write(&dl, "b", 124) == 0 && f_write(&dl, "b", 125) == RR_EXT_FILE_QUOTA);
+	CHECK(f_write(&dl, "b", 100) == 0);
+	CHECK(f_write(&dl, "z.dat", 0) == 0 && f_read(&dl, "z.dat", &len) == 0 && len == 0);
+
+	/* list: every file once, no temporary file, and a stop is not an error. */
+	CHECK(f_list(&dl, "b", 0) == 3 && f_list(&dl, "nope", 0) == -1);
+	CHECK(f_list(&dl, NULL, 1) == 1);
+
+	/* A bad name, a link and a missing file. */
+	CHECK(f_write(&dl, "../x", 1) == RR_EXT_FILE_INVALID && f_write(&dl, "/x", 1) == -2);
+	CHECK(f_write(&dl, ".hid", 1) == -2 && f_write(&dl, "UP", 1) == -2 &&
+	      f_write(&dl, "", 1) == -2);
+	CHECK(f_write(&dl, "a/b", 1) == -2 && f_write(&dl, long_name, 1) == -2);
+	CHECK(f_read(&dl, "../a", &len) == -2 && f_remove(&dl, "..") == -2);
+	CHECK(f_remove(&dl, "nope") == 0);
+	snprintf(path, sizeof(path), "%s/link", dir);
+	CHECK(symlink("a", path) == 0);
+	CHECK(f_read(&dl, "link", &len) == RR_EXT_FILE_INVALID);
+	CHECK(f_write(&dl, "link", 1) == RR_EXT_FILE_INVALID);
+	CHECK(f_remove(&dl, "link") == 0 && rr_path_kind(path, &kind) == RR_ERR_NOT_FOUND);
+
+	/* The files are still there after a restart. */
+	rr_ext_unload(m);
+	m = NULL;
+	CHECK(load_files(base, "1KB", &m) == 0 && f_read(&dl, "a", &len) == 0 && len == 900);
+	rr_ext_unload(m);
+	m = NULL;
+
+	/* A quota of 0 refuses every write but not a read or a remove. */
+	CHECK(load_files(base, "0", &m) == 0);
+	CHECK(f_write(&dl, "c", 1) == RR_EXT_FILE_QUOTA && f_read(&dl, "a", &len) == 0);
+	CHECK(f_remove(&dl, "a") == 0 && f_remove(&dl, "b") == 0 && f_remove(&dl, "z.dat") == 0);
+	CHECK(f_list(&dl, NULL, 0) == 0);
+	rr_ext_unload(m);
+	m = NULL;
+	CHECK(rr_dir_remove(dir) == RR_OK);
+	snprintf(path, sizeof(path), "%s/extensions/test_files", base);
+	CHECK(rr_dir_remove(path) == RR_OK);
+	snprintf(path, sizeof(path), "%s/extensions", base);
+	CHECK(rr_dir_remove(path) == RR_OK && rr_dir_remove(base) == RR_OK);
+
+	/* No data directory: no local files. */
+	CHECK(load_with(EXT_FILES, NULL, &m) == RR_OK);
+	CHECK(f_write(&dl, "a", 1) == RR_EXT_FILE_INVALID && f_list(&dl, NULL, 0) == -2);
+	rr_ext_unload(m);
+	rr_dl_close(&dl);
+	return 0;
+}
+
 static int test_scope(void)
 {
 	rr_ext_manager_t *m = NULL;
@@ -763,7 +883,6 @@ static int test_scope(void)
 	return 0;
 }
 
-
 int main(void)
 {
 	if (test_good() != 0 || test_sink_that_logs() != 0 || test_refusals() != 0 ||
@@ -771,7 +890,7 @@ int main(void)
 	    test_name_repeated() != 0 || test_log_macros() != 0 || test_setting_check() != 0 ||
 	    test_settings_values() != 0 || test_settings_refused() != 0 ||
 	    test_settings_required() != 0 || test_leader_role() != 0 || test_add_late() != 0 ||
-	    test_add_during_dispatch() != 0 || test_scope() != 0) {
+	    test_add_during_dispatch() != 0 || test_scope() != 0 || test_local_files() != 0) {
 		return 1;
 	}
 

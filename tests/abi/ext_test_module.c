@@ -283,7 +283,7 @@ static const rr_ext_hooks_t g_hooks = {.size = sizeof(rr_ext_hooks_t),
                                        .leader_only = RR_EXT_HOOK_BIT(RR_EXT_HOOK_AFTER_ROLL)
 #endif
 #ifdef VARIANT_SCOPED
-                                       .flags = RR_EXT_HOOKS_TOPIC_SCOPED
+                                                          .flags = RR_EXT_HOOKS_TOPIC_SCOPED
 #endif
 };
 
@@ -525,7 +525,86 @@ static int declare(const rr_ext_host_t *h)
 }
 #endif
 
-#ifdef VARIANT_OTHER
+#ifdef VARIANT_FILES
+RR_EXT_EXPORT int rr_test_ext_fwrite(const char *name, size_t len);
+RR_EXT_EXPORT int rr_test_ext_fread(const char *name, size_t *len);
+RR_EXT_EXPORT int rr_test_ext_fremove(const char *name);
+RR_EXT_EXPORT int rr_test_ext_flist(const char *must_have, int stop_after);
+
+/* Writes len bytes of 'x'. */
+int rr_test_ext_fwrite(const char *name, size_t len)
+{
+	char *buf = g_host->alloc(g_host->host_ctx, len + 1u);
+	int rc = 0;
+
+	if (buf == NULL) {
+		return -100;
+	}
+
+	memset(buf, 'x', len);
+	rc = g_host->file_write(g_host->host_ctx, name, buf, len);
+	g_host->release(g_host->host_ctx, buf);
+	return rc;
+}
+
+/* Returns 0 when every byte is 'x', and the length in *len. */
+int rr_test_ext_fread(const char *name, size_t *len)
+{
+	void *data = NULL;
+	int rc = g_host->file_load(g_host->host_ctx, name, &data, len);
+
+	if (rc == 0) {
+		for (size_t i = 0; i < *len; i++) {
+			rc = ((const char *) data)[i] == 'x' ? rc : -100;
+		}
+
+		g_host->release(g_host->host_ctx, data);
+	}
+
+	return rc;
+}
+
+int rr_test_ext_fremove(const char *name)
+{
+	return g_host->file_remove(g_host->host_ctx, name);
+}
+
+typedef struct walk {
+	const char *want;
+	int n;
+	int found;
+	int stop_after;
+} walk_t;
+
+static int walk_name(void *user, const char *name)
+{
+	walk_t *w = user;
+
+	w->n++;
+	w->found |= w->want != NULL && strcmp(name, w->want) == 0;
+	return w->stop_after > 0 && w->n >= w->stop_after ? 1 : 0;
+}
+
+/* Returns the number of files visited, or -1 when must_have was not listed. stop_after 0: no stop.
+ */
+int rr_test_ext_flist(const char *must_have, int stop_after)
+{
+	walk_t w = {must_have, 0, 0, stop_after};
+
+	if (g_host->file_list(g_host->host_ctx, walk_name, &w) != 0) {
+		return -2;
+	}
+
+	return must_have != NULL && !w.found ? -1 : w.n;
+}
+#endif
+
+#ifdef VARIANT_FILES
+const char *rr_ext_name(void)
+{
+	return "test_files";
+}
+#elif defined(VARIANT_OTHER)
 const char *rr_ext_name(void)
 {
 	return "test_other";
@@ -620,7 +699,19 @@ int rr_ext_init(const rr_ext_host_t *host, void **ctx)
 	}
 #endif
 
-#if defined(VARIANT_LATE_A) || defined(VARIANT_LATE_B) || defined(VARIANT_LEADER)
+#ifdef VARIANT_FILES
+	{
+		static const rr_ext_setting_def_t quota[] = {
+		    RR_EXT_DISK_SIZE("quota", "1KB", 0, 1ull << 20)};
+
+		if (host->register_settings(host->host_ctx, quota, 1) != 0) {
+			return 5;
+		}
+	}
+#endif
+
+#if defined(VARIANT_LATE_A) || defined(VARIANT_LATE_B) || defined(VARIANT_LEADER) ||               \
+    defined(VARIANT_FILES)
 	return 0;
 #else
 	return host->register_log_sink(host->host_ctx, sink, NULL);

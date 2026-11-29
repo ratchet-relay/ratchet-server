@@ -15,7 +15,8 @@ set(ext_variants
 	LATE_B
 	SETTINGS
 	SETTINGS_REQ
-	SETTINGS_TABLE)
+	SETTINGS_TABLE
+	FILES)
 
 foreach(variant IN LISTS ext_variants)
 	string(TOLOWER ${variant} lower)
@@ -46,10 +47,11 @@ target_compile_definitions(test_ext PRIVATE
 	EXT_LATE_B="$<TARGET_FILE:ext_test_late_b>"
 	EXT_SETTINGS="$<TARGET_FILE:ext_test_settings>"
 	EXT_SETTINGS_REQ="$<TARGET_FILE:ext_test_settings_req>"
-	EXT_SETTINGS_TABLE="$<TARGET_FILE:ext_test_settings_table>")
+	EXT_SETTINGS_TABLE="$<TARGET_FILE:ext_test_settings_table>"
+	EXT_FILES="$<TARGET_FILE:ext_test_files>")
 add_dependencies(test_ext
 	ext_test_good ext_test_bad_abi ext_test_no_init ext_test_init_fails ext_test_sink_logs
 	ext_test_other ext_test_bad_name ext_test_no_name ext_test_reject ext_test_veto ext_test_leader
 	ext_test_late_a ext_test_late_b ext_test_scoped
-	ext_test_settings ext_test_settings_req ext_test_settings_table)
+	ext_test_settings ext_test_settings_req ext_test_settings_table ext_test_files)
 add_test(NAME abi COMMAND test_ext)

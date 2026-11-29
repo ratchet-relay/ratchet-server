@@ -128,4 +128,5 @@ void rr_ext_host_fill(ext_slot_t *slot)
 	slot->host.register_settings = rr_ext_setting_register_table;
 	slot->host.log_enabled = host_log_enabled;
 	slot->host.log_write = host_log_write;
+	rr_ext_files_fill(&slot->host);
 }

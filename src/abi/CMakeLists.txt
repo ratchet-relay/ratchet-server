@@ -1,4 +1,5 @@
 add_library(rr_abi STATIC
+	ext_files.c
 	ext_host.c
 	ext_load.c
 	ext_sink.c
