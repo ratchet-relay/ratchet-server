@@ -100,7 +100,7 @@ static int build_payloads(void)
 			values[n] = id;
 			memset(&msgs[n], 0, sizeof(msgs[n]));
 			msgs[n].topic_id = TOPIC;
-			msgs[n].rec.schema_id = 1;
+			msgs[n].rec.payload_tag = 1;
 			memcpy(msgs[n].rec.idem_key, key, sizeof(key));
 			msgs[n].rec.value = &values[n];
 			msgs[n].rec.value_len = 1;

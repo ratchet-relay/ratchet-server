@@ -136,7 +136,7 @@ static rr_status_t fill_view(const uint8_t *payload, size_t len, uint64_t commit
 
 	v->topic_seq = s->seq;
 	v->commit_ts_us = commit_ts_us;
-	v->schema_id = rec.schema_id;
+	v->payload_tag = rec.payload_tag;
 	memcpy(v->idem_key, rec.idem_key, RR_IDEM_KEY_BYTES);
 	v->hdr_block = rec.hdr_block;
 	v->hdr_block_len = rec.hdr_block_len;

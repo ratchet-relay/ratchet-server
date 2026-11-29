@@ -16,7 +16,7 @@ static void make_msg(rr_txn_msg_t *m, uint32_t topic, uint8_t id, const char *ke
 {
 	memset(m, 0, sizeof(*m));
 	m->topic_id = topic;
-	m->rec.schema_id = 9;
+	m->rec.payload_tag = 9;
 	memset(m->rec.idem_key, id, RR_IDEM_KEY_BYTES);
 	m->rec.key = (const uint8_t *) key;
 	m->rec.key_len = (uint32_t) strlen(key);
@@ -49,7 +49,7 @@ static int test_roundtrip(void)
 	CHECK(r.producer_id == p.producer_id && r.txn_seq == 42 && r.msg_count == 2);
 	CHECK(r.commit_ts_us == p.commit_ts_us);
 	CHECK(rr_txn_reader_next(&r, &out) == RR_OK);
-	CHECK(out.topic_id == 3 && out.rec.schema_id == 9 && out.rec.key_len == 2);
+	CHECK(out.topic_id == 3 && out.rec.payload_tag == 9 && out.rec.key_len == 2);
 	CHECK(out.rec.value_len == 9 && memcmp(out.rec.value, "value one", 9) == 0);
 	CHECK(out.rec.idem_key[0] == 1 && out.rec.idem_key[15] == 1);
 	CHECK(rr_txn_reader_next(&r, &out) == RR_OK);

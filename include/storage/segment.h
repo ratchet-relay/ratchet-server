@@ -22,7 +22,7 @@ typedef struct rr_segment rr_segment_t;
 typedef struct rr_message_view {
 	uint64_t topic_seq;
 	rr_timestamp_us_t commit_ts_us;
-	uint32_t schema_id;
+	uint32_t payload_tag;
 	uint8_t idem_key[RR_IDEM_KEY_BYTES];
 	const uint8_t *hdr_block; /* encoded header block, or NULL for none */
 	uint32_t hdr_block_len;

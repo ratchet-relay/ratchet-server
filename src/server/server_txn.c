@@ -144,7 +144,7 @@ static uint16_t check_message(struct rr_server *srv, const char *principal,
 		return RR_NET_ERR_UNKNOWN_TOPIC;
 	}
 
-	if (r->offset_delta != 0 || r->seq_delta != 0 || r->ts_delta_us != 0 || r->schema_id != 0 ||
+	if (r->offset_delta != 0 || r->seq_delta != 0 || r->ts_delta_us != 0 || r->payload_tag != 0 ||
 	    memcmp(r->idem_key, zero, RR_IDEM_KEY_BYTES) == 0) {
 		return RR_NET_ERR_BAD_REQUEST;
 	}
