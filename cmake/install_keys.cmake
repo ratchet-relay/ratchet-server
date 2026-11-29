@@ -3,11 +3,10 @@
 # Input: RR_KEYS_ETC (relative to the prefix), RR_KEYS_NODE_ID, RR_KEYS_ID_PREFIX, RR_KEYS_DAYS,
 # RR_KEYS_OPENSSL.
 
-if(IS_ABSOLUTE "${RR_KEYS_ETC}")
-	set(_etc "$ENV{DESTDIR}${RR_KEYS_ETC}")
-else()
-	set(_etc "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/${RR_KEYS_ETC}")
-endif()
+set(_etc "${CMAKE_INSTALL_PREFIX}")
+cmake_path(APPEND _etc "${RR_KEYS_ETC}")
+cmake_path(NORMAL_PATH _etc)
+set(_etc "$ENV{DESTDIR}${_etc}")
 set(_keys "${_etc}/keys")
 set(_tls "${_etc}/tls")
 set(_ca "${_tls}/ca")

@@ -242,9 +242,9 @@ endif()
 file(COPY "${RRD}" DESTINATION "${PREFIX}/bin"
 	FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE
 		WORLD_READ WORLD_EXECUTE)
-file(MAKE_DIRECTORY "${PREFIX}/etc")
-configure_file("${CONF_EXAMPLE}" "${PREFIX}/etc/rr.conf.example" COPYONLY)
-set(conf "${PREFIX}/etc/rr.conf.example")
+file(MAKE_DIRECTORY "${PREFIX}/etc/ratchet")
+configure_file("${CONF_EXAMPLE}" "${PREFIX}/etc/ratchet/rr.conf.example" COPYONLY)
+set(conf "${PREFIX}/etc/ratchet/rr.conf.example")
 
 set(confext "${WORK_DIR}/confext")
 run(0 "${WORK_DIR}" ${tool} confext "${confext}")
@@ -269,7 +269,7 @@ if(text1 MATCHES "\nlabel =")
 	message(FATAL_ERROR "a setting with no default must be a comment")
 endif()
 
-if(EXISTS "${PREFIX}/etc/rr.conf.bak" OR EXISTS "${conf}.bak")
+if(EXISTS "${PREFIX}/etc/ratchet/rr.conf.bak" OR EXISTS "${conf}.bak")
 	message(FATAL_ERROR "a copy was made when no line was removed")
 endif()
 
@@ -340,11 +340,11 @@ endif()
 
 # rr.conf is used when it exists, and the example is left alone.
 file(READ "${conf}" example_now)
-file(WRITE "${PREFIX}/etc/rr.conf" "${text3}")
+file(WRITE "${PREFIX}/etc/ratchet/rr.conf" "${text3}")
 string(REPLACE "[ext.confext]\n" "[ext.confext]\nold_key = 1\n" with_stale "${text3}")
-file(WRITE "${PREFIX}/etc/rr.conf" "${with_stale}")
+file(WRITE "${PREFIX}/etc/ratchet/rr.conf" "${with_stale}")
 run(0 "${confext}" ${CMAKE_COMMAND} --install build)
-file(READ "${PREFIX}/etc/rr.conf" rr_conf_now)
+file(READ "${PREFIX}/etc/ratchet/rr.conf" rr_conf_now)
 file(READ "${conf}" example_after)
 
 if(rr_conf_now MATCHES "old_key" OR NOT example_after STREQUAL example_now)
@@ -352,9 +352,9 @@ if(rr_conf_now MATCHES "old_key" OR NOT example_after STREQUAL example_now)
 endif()
 
 # An extension in another folder leaves rr.conf alone.
-file(READ "${PREFIX}/etc/rr.conf" before_other)
+file(READ "${PREFIX}/etc/ratchet/rr.conf" before_other)
 run(0 "${WORK_DIR}/elsewhere/deep" ${CMAKE_COMMAND} --install build)
-file(READ "${PREFIX}/etc/rr.conf" after_other)
+file(READ "${PREFIX}/etc/ratchet/rr.conf" after_other)
 
 if(NOT before_other STREQUAL after_other)
 	message(FATAL_ERROR "an extension in another folder changed rr.conf")

@@ -225,18 +225,22 @@ static int test_unset_defaults_follow_global(void)
 
 static int test_directory_of_file(void)
 {
-	CHECK(load("[security]\nkek_path = k.bin\n", NULL) == RR_OK);
-	CHECK(strcmp(cfg.global.kek_path, "../data/k.bin") == 0);
-	CHECK(strcmp(cfg.global.datadir, "../data") == 0);
-	CHECK(strcmp(cfg.global.txlog_dir, "../data/txlog") == 0);
+	char want[RR_PATH_MAX];
+	const char *def = rr_config_default_datadir();
 
-	/* A config in etc/ gives the data directory next to it, not inside it. */
+	/* No -D: the compiled-in data directory, wherever the config file is. */
+	CHECK(def[0] == '/');
+	CHECK(rr_config_default_path()[0] == '/');
+	CHECK(load("[security]\nkek_path = k.bin\n", NULL) == RR_OK);
+	CHECK(strcmp(cfg.global.datadir, def) == 0);
+	snprintf(want, sizeof(want), "%s/k.bin", def);
+	CHECK(strcmp(cfg.global.kek_path, want) == 0);
+	snprintf(want, sizeof(want), "%s/txlog", def);
+	CHECK(strcmp(cfg.global.txlog_dir, want) == 0);
+
 	rr_config_defaults(&cfg);
 	CHECK(rr_config_load(&cfg, NULL, RR_EXAMPLE_CONF, err, sizeof(err)) == RR_OK);
-	CHECK(strstr(cfg.global.datadir, "..") == NULL);
-	CHECK(strstr(cfg.global.datadir, "/build/data") != NULL ||
-	      strstr(cfg.global.datadir, "/data") != NULL);
-	CHECK(strstr(cfg.global.txlog_dir, "/data/txlog") != NULL);
+	CHECK(strcmp(cfg.global.datadir, def) == 0);
 
 	/* -D wins. */
 	CHECK(load("", "/srv/rr") == RR_OK);
@@ -373,7 +377,6 @@ static int test_errors(void)
 	CHECK(strstr(err, "NUL") != NULL);
 
 	CHECK(rr_config_load(&cfg, "/d", "does-not-exist.conf", err, sizeof(err)) == RR_ERR_NOT_FOUND);
-	CHECK(rr_config_load(&cfg, NULL, NULL, err, sizeof(err)) == RR_ERR_INVALID);
 	CHECK(rr_config_load(&cfg, "/d", ".", err, sizeof(err)) == RR_ERR_INVALID);
 
 	char deep[RR_PATH_MAX];

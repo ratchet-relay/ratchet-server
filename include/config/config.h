@@ -156,15 +156,18 @@ typedef struct rr_config {
 
 void rr_config_defaults(rr_config_t *cfg);
 
+/* Absolute paths fixed when the build was configured, from the install prefix and layout. */
+const char *rr_config_default_datadir(void);
+const char *rr_config_default_path(void);
+
 /*
- * Read an INI file. path NULL means <datadir>/rr.conf. Relative paths in the file resolve against
- * datadir. When datadir is NULL the data directory is "data" next to the folder of path, so
- * etc/rr.conf gives data (the install layout). It is stored in global.datadir. Unset topic
- * defaults take the
- * built-in values. Partitions default to writer_threads and encryption to the global setting.
- * Unknown sections and settings are errors. Comments are whole lines that start with # or ;.
- * Sizes take KB, MB, GB or TB. Durations take ms, s, m, h or d. On an error cfg is unspecified.
- * Call rr_config_defaults first, and rr_config_validate after.
+ * Read an INI file. With path NULL and a datadir, the file is <datadir>/rr.conf. With both NULL it
+ * is rr_config_default_path(). Relative paths in the file resolve against datadir. When datadir
+ * is NULL or empty it is rr_config_default_datadir(). It is stored in global.datadir. Unset topic
+ * defaults take the built-in values. Partitions default to writer_threads and encryption to the
+ * global setting. Unknown sections and settings are errors. Comments are whole lines that start
+ * with # or ;. Sizes take KB, MB, GB or TB. Durations take ms, s, m, h or d. On an error cfg is
+ * unspecified. Call rr_config_defaults first, and rr_config_validate after.
  */
 rr_status_t rr_config_load(rr_config_t *cfg, const char *datadir, const char *path, char *err,
                            size_t err_len);

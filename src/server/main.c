@@ -17,7 +17,7 @@
 #include "server_extinfo_internal.h"
 
 #define USAGE                                                                                      \
-	"usage: rrd -D <datadir> | rrd --config <file> [-D <datadir>]\n"                               \
+	"usage: rrd [--config <file>] [-D <datadir>]\n"                                                \
 	"       rrd --extension-info <module> | rrd --extension-check <module> <key> <value>\n"
 
 /* While a shutdown runs, the current step is logged again at this interval. */
@@ -143,7 +143,8 @@ static rr_status_t load_extensions(const rr_config_t *cfg, rr_ext_manager_t **ou
 
 static void log_startup(const rr_global_config_t *g, const char *config_path)
 {
-	RR_LOG_INFO("config file %s", config_path != NULL ? config_path : "<datadir>/rr.conf");
+	RR_LOG_INFO("config file %s",
+	            config_path != NULL ? config_path : "<datadir>/rr.conf or the default");
 	RR_LOG_INFO("data directory %s", g->datadir);
 	RR_LOG_INFO("storage (txlog_dir = %s, index_dir = %s, data_dir = %s)", g->txlog_dir,
 	            g->index_dir, g->data_dir);
@@ -181,11 +182,6 @@ int main(int argc, char **argv)
 			fputs(USAGE, stderr);
 			return 2;
 		}
-	}
-
-	if (path == NULL && (datadir == NULL || datadir[0] == '\0')) {
-		fputs(USAGE, stderr);
-		return 2;
 	}
 
 	static rr_config_t cfg;

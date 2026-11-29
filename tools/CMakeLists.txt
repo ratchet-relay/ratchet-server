@@ -49,11 +49,7 @@ install(CODE "
 install(SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/install_ratchetize.cmake COMPONENT devel)
 
 # rr_certgen bakes the config folder of the install. The build copy uses the configure-time prefix.
-if(IS_ABSOLUTE "${RR_INSTALL_SYSCONFDIR}")
-	set(RR_SYSCONF_DIR "${RR_INSTALL_SYSCONFDIR}")
-else()
-	set(RR_SYSCONF_DIR "${CMAKE_INSTALL_PREFIX}/${RR_INSTALL_SYSCONFDIR}")
-endif()
+set(RR_SYSCONF_DIR "${RR_SYSCONFDIR}")
 
 set(RR_VERSION "${PROJECT_VERSION}")
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/rr_certgen.in ${CMAKE_CURRENT_BINARY_DIR}/rr_certgen @ONLY

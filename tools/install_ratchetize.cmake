@@ -1,9 +1,10 @@
 foreach(_name BINDIR PKGDIR EXTDIR SYSCONFDIR)
 	set(_value "${RR_TOOLS_${_name}}")
 
-	if(NOT IS_ABSOLUTE "${_value}")
-		set(_value "${CMAKE_INSTALL_PREFIX}/${_value}")
-	endif()
+	set(_base "${CMAKE_INSTALL_PREFIX}")
+	cmake_path(APPEND _base "${_value}")
+	cmake_path(NORMAL_PATH _base)
+	set(_value "${_base}")
 
 	set(RR_TOOLS_${_name}_ABS "${_value}")
 endforeach()

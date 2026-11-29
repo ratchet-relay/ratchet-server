@@ -1,3 +1,4 @@
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -54,61 +55,14 @@ static rr_status_t read_file(const char *path, char **out, char *err, size_t err
 	return RR_OK;
 }
 
-/* The directory part of a path. A path with no slash gives ".". */
-static rr_status_t dir_of(const char *path, char *out, size_t cap)
+const char *rr_config_default_datadir(void)
 {
-	const char *slash = strrchr(path, '/');
-	size_t len = slash == NULL ? 1 : (slash == path ? 1 : (size_t) (slash - path));
-
-	if (len >= cap) {
-		return RR_ERR_INVALID;
-	}
-
-	if (slash == NULL) {
-		memcpy(out, ".", 2);
-	} else {
-		memcpy(out, path, len);
-		out[len] = '\0';
-	}
-
-	return RR_OK;
+	return RR_DEFAULT_DATADIR;
 }
 
-/* Writes the "data" folder next to the folder `dir`, without "..": "etc" gives "data". */
-static rr_status_t sibling_data(const char *dir, char *out, size_t cap)
+const char *rr_config_default_path(void)
 {
-	char parent[RR_PATH_MAX];
-	size_t len = strlen(dir);
-
-	if (len >= sizeof(parent)) {
-		return RR_ERR_INVALID;
-	}
-
-	memcpy(parent, dir, len + 1);
-
-	while (len > 1 && parent[len - 1] == '/') {
-		parent[--len] = '\0';
-	}
-
-	const char *last = strrchr(parent, '/');
-	const char *name = last == NULL ? parent : last + 1;
-	int n;
-
-	if (strcmp(parent, "/") == 0) {
-		n = snprintf(out, cap, "/data");
-	} else if (strcmp(name, ".") == 0) {
-		n = snprintf(out, cap, "%.*s../data", (int) (name - parent), parent);
-	} else if (strcmp(name, "..") == 0) {
-		n = snprintf(out, cap, "%s/../data", parent);
-	} else if (last == NULL) {
-		n = snprintf(out, cap, "data");
-	} else if (last == parent) {
-		n = snprintf(out, cap, "/data");
-	} else {
-		n = snprintf(out, cap, "%.*s/data", (int) (last - parent), parent);
-	}
-
-	return n < 0 || (size_t) n >= cap ? RR_ERR_INVALID : RR_OK;
+	return RR_DEFAULT_CONFIG;
 }
 
 rr_status_t rr_config_load(rr_config_t *cfg, const char *datadir, const char *path, char *err,
@@ -117,13 +71,11 @@ rr_status_t rr_config_load(rr_config_t *cfg, const char *datadir, const char *pa
 	char conf_path[RR_PATH_MAX];
 	char base[RR_PATH_MAX];
 	char *text = NULL;
+	const bool explicit_dir = datadir != NULL && datadir[0] != '\0';
 
-	if (path == NULL && (datadir == NULL || datadir[0] == '\0')) {
-		snprintf(err, err_len, "give a data directory or a config file");
-		return RR_ERR_INVALID;
-	}
-
-	if (path == NULL) {
+	if (path == NULL && !explicit_dir) {
+		path = RR_DEFAULT_CONFIG;
+	} else if (path == NULL) {
 		int n = snprintf(conf_path, sizeof(conf_path), "%s/rr.conf", datadir);
 
 		if (n < 0 || (size_t) n >= sizeof(conf_path)) {
@@ -135,29 +87,14 @@ rr_status_t rr_config_load(rr_config_t *cfg, const char *datadir, const char *pa
 		path = conf_path;
 	}
 
-	rr_status_t st = RR_OK;
-
-	if (datadir != NULL && datadir[0] != '\0') {
-		if (snprintf(base, sizeof(base), "%s", datadir) >= (int) sizeof(base)) {
-			st = RR_ERR_INVALID;
-		}
-	} else {
-		char dir[RR_PATH_MAX];
-
-		st = dir_of(path, dir, sizeof(dir));
-
-		if (st == RR_OK) {
-			st = sibling_data(dir, base, sizeof(base));
-		}
-	}
-
-	if (st != RR_OK) {
+	if (snprintf(base, sizeof(base), "%s", explicit_dir ? datadir : RR_DEFAULT_DATADIR) >=
+	    (int) sizeof(base)) {
 		snprintf(err, err_len, "the data directory path is too long (data directory = %s)",
-		         datadir != NULL ? datadir : path);
-		return st;
+		         explicit_dir ? datadir : RR_DEFAULT_DATADIR);
+		return RR_ERR_INVALID;
 	}
 
-	st = read_file(path, &text, err, err_len);
+	rr_status_t st = read_file(path, &text, err, err_len);
 
 	if (st != RR_OK) {
 		return st;

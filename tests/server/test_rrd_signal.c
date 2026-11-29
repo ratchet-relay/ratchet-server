@@ -150,7 +150,7 @@ static pid_t start_rrd(void)
 			_exit(90);
 		}
 
-		execl(RRD_PATH, "rrd", "--config", ROOT "/etc/rr.conf", (char *) NULL);
+		execl(RRD_PATH, "rrd", "--config", ROOT "/etc/rr.conf", "-D", ROOT "/data", (char *) NULL);
 		_exit(91);
 	}
 
