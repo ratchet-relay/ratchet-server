@@ -178,6 +178,7 @@ static void slot_unload(ext_slot_t *s)
 	}
 
 	rr_dl_close(&s->dl);
+	rr_ext_files_destroy(s);
 }
 
 static rr_status_t load_one(struct rr_ext_manager *m, const rr_ext_spec_t *spec)
@@ -219,6 +220,7 @@ static rr_status_t load_one(struct rr_ext_manager *m, const rr_ext_spec_t *spec)
 
 	if (st == RR_OK) {
 		s->section = find_section(m->config, s->name);
+		rr_ext_files_init(s, m->config != NULL ? m->config->base_dir : NULL);
 	}
 
 	if (st == RR_OK) {

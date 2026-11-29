@@ -8,6 +8,7 @@
 #include "abi/ext.h"
 #include "abi/rr_ext.h"
 #include "platform/dl.h"
+#include "platform/mutex.h"
 
 #define RR_EXT_NAME_MAX 64
 #define RR_EXT_SINKS_MAX 4u
@@ -44,6 +45,10 @@ typedef struct ext_slot {
 	bool settings_failed;
 	size_t setting_count;
 	ext_setting_t settings[RR_EXT_SETTINGS_MAX];
+
+	char files_dir[RR_EXT_PATH_MAX]; /* empty when the server has no data directory */
+	rr_mutex_t files_mu;             /* one writer at a time, so the quota count is exact */
+	bool files_mu_ready;
 } ext_slot_t;
 
 typedef struct ext_sink {
@@ -76,6 +81,11 @@ int rr_ext_setting_get_string(void *host_ctx, const char *key, const char **out)
 
 /* Log every key of the section that the extension did not declare. False when there was one. */
 bool rr_ext_settings_all_used(const ext_slot_t *slot);
+
+/* Local files (ext_files.c). init needs the name of the slot. destroy may follow a failed init. */
+void rr_ext_files_init(ext_slot_t *slot, const char *base_dir);
+void rr_ext_files_destroy(ext_slot_t *slot);
+void rr_ext_files_fill(rr_ext_host_t *host);
 
 /* Fill the host table of a slot. */
 void rr_ext_host_fill(ext_slot_t *slot);
