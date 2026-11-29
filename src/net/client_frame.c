@@ -123,7 +123,11 @@ rr_status_t rr_net_topic_create_encode(const rr_net_topic_create_t *m, uint8_t *
 {
 	size_t name_len = strnlen(m->name, RR_NET_TOPIC_NAME_BYTES + 1u);
 
-	if (name_len > RR_NET_TOPIC_NAME_BYTES) {
+	size_t ext_len = 0;
+
+	if (name_len > RR_NET_TOPIC_NAME_BYTES ||
+	    rr_net_ext_names_encode(&m->exts, out + RR_NET_TOPIC_CREATE_FIXED + name_len, &ext_len) !=
+	        RR_OK) {
 		return RR_ERR_INVALID;
 	}
 
@@ -134,21 +138,28 @@ rr_status_t rr_net_topic_create_encode(const rr_net_topic_create_t *m, uint8_t *
 	rr_put_le64(out + 24, m->retention_ms);
 	out[32] = m->encryption;
 	out[33] = (uint8_t) name_len;
-	rr_put_le16(out + 34, 0);
+	out[34] = m->exts.count;
+	out[35] = 0;
 	memcpy(out + RR_NET_TOPIC_CREATE_FIXED, m->name, name_len);
-	*len = RR_NET_TOPIC_CREATE_FIXED + name_len;
+	*len = RR_NET_TOPIC_CREATE_FIXED + name_len + ext_len;
 	return RR_OK;
 }
 
 rr_status_t rr_net_topic_create_decode(const uint8_t *body, size_t len, rr_net_topic_create_t *out)
 {
-	if (len < RR_NET_TOPIC_CREATE_FIXED || rr_get_le16(body + 34) != 0) {
+	if (len < RR_NET_TOPIC_CREATE_FIXED || body[35] != 0) {
 		return RR_ERR_CORRUPT;
 	}
 
 	size_t name_len = body[33];
+	size_t used = 0;
+	rr_net_ext_names_t exts;
 
-	if (name_len > RR_NET_TOPIC_NAME_BYTES || len != RR_NET_TOPIC_CREATE_FIXED + name_len) {
+	if (name_len > RR_NET_TOPIC_NAME_BYTES || len < RR_NET_TOPIC_CREATE_FIXED + name_len ||
+	    rr_net_ext_names_decode(body + RR_NET_TOPIC_CREATE_FIXED + name_len,
+	                            len - RR_NET_TOPIC_CREATE_FIXED - name_len, body[34], &exts,
+	                            &used) != RR_OK ||
+	    len != RR_NET_TOPIC_CREATE_FIXED + name_len + used) {
 		return RR_ERR_CORRUPT;
 	}
 
@@ -160,6 +171,7 @@ rr_status_t rr_net_topic_create_decode(const uint8_t *body, size_t len, rr_net_t
 	out->encryption = body[32];
 	memcpy(out->name, body + RR_NET_TOPIC_CREATE_FIXED, name_len);
 	out->name[name_len] = '\0';
+	out->exts = exts;
 	return RR_OK;
 }
 

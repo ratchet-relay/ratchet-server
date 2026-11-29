@@ -59,6 +59,19 @@ typedef struct rr_net_redirect {
 	char host[RR_NET_REDIRECT_HOST_MAX + 1];
 } rr_net_redirect_t;
 
+/* A list of extension names, at most RR_NET_EXTS_MAX, each a valid extension name and unique. */
+typedef struct rr_net_ext_names {
+	uint8_t count;
+	char name[RR_NET_EXTS_MAX][RR_NET_EXT_NAME_BYTES + 1];
+} rr_net_ext_names_t;
+
+/* The longest TOPIC_CREATE and TOPIC_EXT bodies. */
+#define RR_NET_EXT_NAMES_MAX_BYTES (RR_NET_EXTS_MAX * (1u + RR_NET_EXT_NAME_BYTES))
+#define RR_NET_TOPIC_CREATE_MAX_BYTES                                                              \
+	(RR_NET_TOPIC_CREATE_FIXED + RR_NET_TOPIC_NAME_BYTES + RR_NET_EXT_NAMES_MAX_BYTES)
+#define RR_NET_TOPIC_EXT_MAX_BYTES                                                                 \
+	(RR_NET_TOPIC_EXT_FIXED + RR_NET_TOPIC_NAME_BYTES + 2u * RR_NET_EXT_NAMES_MAX_BYTES)
+
 typedef struct rr_net_topic_create {
 	uint32_t request_id;
 	uint32_t partition_count;
@@ -67,7 +80,28 @@ typedef struct rr_net_topic_create {
 	uint64_t retention_ms; /* 0 takes the default, UINT64_MAX keeps for ever */
 	uint8_t encryption;    /* RR_NET_ENC_* */
 	char name[RR_NET_TOPIC_NAME_BYTES + 1];
+	rr_net_ext_names_t exts; /* extensions to enable at create */
 } rr_net_topic_create_t;
+
+typedef struct rr_net_topic_ext {
+	uint32_t request_id;
+	uint16_t flags; /* RR_NET_EXT_* bits */
+	uint32_t expected_version;
+	char name[RR_NET_TOPIC_NAME_BYTES + 1];
+	rr_net_ext_names_t enable;
+	rr_net_ext_names_t disable;
+} rr_net_topic_ext_t;
+
+typedef struct rr_net_topic_ext_ok {
+	uint32_t request_id;
+	uint16_t flags;
+	uint64_t index; /* 0 for a dry run or a change that alters nothing */
+	uint32_t topic_id;
+	uint32_t ext_version;
+	uint32_t added;
+	uint32_t removed;
+	uint32_t enabled; /* extensions enabled after the change */
+} rr_net_topic_ext_ok_t;
 
 typedef struct rr_net_topic_list {
 	uint32_t request_id;
@@ -225,7 +259,20 @@ rr_status_t rr_net_error_decode(const uint8_t *body, size_t len, rr_net_error_t 
 rr_status_t rr_net_redirect_encode(const rr_net_redirect_t *m, uint8_t *out, size_t *len);
 rr_status_t rr_net_redirect_decode(const uint8_t *body, size_t len, rr_net_redirect_t *out);
 
-/* out has FIXED + RR_NET_TOPIC_NAME_BYTES bytes. RR_ERR_INVALID for a long name. */
+/*
+ * Each name as length (1) and bytes. out has RR_NET_EXT_NAMES_MAX_BYTES bytes. RR_ERR_INVALID for a
+ * bad or repeated name or a count above RR_NET_EXTS_MAX.
+ */
+rr_status_t rr_net_ext_names_encode(const rr_net_ext_names_t *n, uint8_t *out, size_t *len);
+
+/*
+ * Read count names from in (avail bytes) and set used to the bytes read. RR_ERR_CORRUPT for a bad
+ * or repeated name, a count above RR_NET_EXTS_MAX or too few bytes.
+ */
+rr_status_t rr_net_ext_names_decode(const uint8_t *in, size_t avail, uint8_t count,
+                                    rr_net_ext_names_t *out, size_t *used);
+
+/* out has RR_NET_TOPIC_CREATE_MAX_BYTES bytes. RR_ERR_INVALID for a long name or a bad extension. */
 rr_status_t rr_net_topic_create_encode(const rr_net_topic_create_t *m, uint8_t *out, size_t *len);
 
 /* RR_ERR_CORRUPT for a wrong length or a reserved field that is not zero. The name is unchecked. */
@@ -290,6 +337,21 @@ rr_status_t rr_net_topic_alter_encode(const rr_net_topic_alter_t *m, uint8_t *ou
 
 /* RR_ERR_CORRUPT for any of the above or a wrong length. */
 rr_status_t rr_net_topic_alter_decode(const uint8_t *body, size_t len, rr_net_topic_alter_t *out);
+
+/*
+ * out has RR_NET_TOPIC_EXT_MAX_BYTES bytes. RR_ERR_INVALID for a bad topic or extension name, a
+ * flag that is not defined, no name at all or a name in both lists.
+ */
+rr_status_t rr_net_topic_ext_encode(const rr_net_topic_ext_t *m, uint8_t *out, size_t *len);
+
+/* RR_ERR_CORRUPT for a wrong length, a reserved field that is not zero or any rule above. */
+rr_status_t rr_net_topic_ext_decode(const uint8_t *body, size_t len, rr_net_topic_ext_t *out);
+
+/* out has RR_NET_TOPIC_EXT_OK_BYTES bytes. */
+void rr_net_topic_ext_ok_encode(const rr_net_topic_ext_ok_t *m, uint8_t *out);
+
+/* RR_ERR_CORRUPT for a wrong length or a reserved field that is not zero. */
+rr_status_t rr_net_topic_ext_ok_decode(const uint8_t *body, size_t len, rr_net_topic_ext_ok_t *out);
 
 /* out has RR_NET_TOPIC_ALTER_OK_BYTES bytes. */
 void rr_net_topic_alter_ok_encode(const rr_net_topic_alter_ok_t *m, uint8_t *out);
