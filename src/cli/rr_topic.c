@@ -13,6 +13,8 @@ typedef struct subcommand {
 static const subcommand_t commands[] = {
     {"create-topic", topic_create, "create a topic"},
     {"alter-topic", topic_alter, "change the settings of a topic"},
+    {"enable-extension", topic_enable_ext, "enable extensions on a topic"},
+    {"disable-extension", topic_disable_ext, "disable extensions on a topic"},
     {"drop-topic", topic_drop, "drop a topic and all its data"},
     {"list-topics", topic_list, "list the topics you may see"},
     {"list-topic", topic_show, "show the settings of one topic"},
@@ -23,7 +25,7 @@ static void usage(FILE *to)
 	fputs("Usage: rr_topic COMMAND [options] [arguments]\n\nCommands:\n", to);
 
 	for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
-		fprintf(to, "  %-14s %s\n", commands[i].name, commands[i].summary);
+		fprintf(to, "  %-18s %s\n", commands[i].name, commands[i].summary);
 	}
 
 	fputs("\nRun 'rr_topic COMMAND --help' for the options of a command.\n", to);

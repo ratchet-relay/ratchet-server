@@ -183,6 +183,7 @@ static rrc_status_t list_pass(rrc_conn_t *c, const char *pattern, rrc_topic_info
 		list[i].messages = r.messages;
 		list[i].encrypted = r.encrypted;
 		list[i].settings_version = r.settings_version;
+		list[i].ext_version = r.ext_version;
 	}
 
 	*stale = 0;

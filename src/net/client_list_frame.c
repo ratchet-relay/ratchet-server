@@ -68,6 +68,7 @@ rr_status_t rr_net_topic_info_encode(const rr_net_topic_info_t *m, uint8_t *out,
 	out[49] = 0;
 	rr_put_le16(out + 50, (uint16_t) nlen);
 	rr_put_le32(out + 52, m->settings_version);
+	rr_put_le32(out + 56, m->ext_version);
 	memcpy(out + RR_NET_TOPIC_INFO_FIXED, m->name, nlen);
 	*len = RR_NET_TOPIC_INFO_FIXED + nlen;
 	return RR_OK;
@@ -99,6 +100,7 @@ rr_status_t rr_net_topic_info_decode(const uint8_t *body, size_t len, rr_net_top
 	m.messages = rr_get_le64(body + 40);
 	m.encrypted = body[48];
 	m.settings_version = rr_get_le32(body + 52);
+	m.ext_version = rr_get_le32(body + 56);
 	memcpy(m.name, body + RR_NET_TOPIC_INFO_FIXED, nlen);
 	*out = m;
 	return RR_OK;

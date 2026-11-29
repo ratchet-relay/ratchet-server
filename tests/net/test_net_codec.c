@@ -501,7 +501,8 @@ static int test_client_frames(void)
 	r.host[RR_NET_REDIRECT_HOST_MAX] = 'h';
 	CHECK(rr_net_redirect_encode(&r, b, &len) == RR_ERR_INVALID);
 
-	rr_net_topic_create_t t = {3, 4, 1u << 30, 1u << 20, 86400000u, RR_NET_ENC_OFF, "orders", {0, {{0}}}};
+	rr_net_topic_create_t t = {3,        4,         1u << 30, 1u << 20, 86400000u, RR_NET_ENC_OFF,
+	                           "orders", {0, {{0}}}};
 	rr_net_topic_create_t t2;
 
 	CHECK(rr_net_topic_create_encode(&t, b, &len) == RR_OK);
@@ -963,6 +964,7 @@ static int test_topic_list_frames(void)
 	t.messages = 123456789012ull;
 	t.encrypted = 1;
 	t.settings_version = 6;
+	t.ext_version = 3;
 	snprintf(t.name, sizeof(t.name), "%s", "orders.eu");
 	CHECK(rr_net_topic_info_encode(&t, b, &len) == RR_OK);
 	CHECK(len == RR_NET_TOPIC_INFO_FIXED + strlen("orders.eu"));
@@ -971,7 +973,7 @@ static int test_topic_list_frames(void)
 	CHECK(t2.partition_count == 8 && t2.max_message_bytes == (1u << 20));
 	CHECK(t2.segment_bytes == (1ull << 30) && t2.retention_ms == 86400000ull);
 	CHECK(t2.messages == 123456789012ull && t2.encrypted == 1 && strcmp(t2.name, "orders.eu") == 0);
-	CHECK(t2.settings_version == 6);
+	CHECK(t2.settings_version == 6 && t2.ext_version == 3);
 
 	for (size_t n = 0; n < len; n++) {
 		CHECK(rr_net_topic_info_decode(b, n, &t2) == RR_ERR_CORRUPT);
@@ -1187,8 +1189,8 @@ static int test_ext_frames(void)
 	const char *one[] = {"old_ext"};
 	rr_net_topic_create_t c = {.request_id = 3, .partition_count = 2, .name = "orders"};
 	rr_net_topic_create_t c2;
-	rr_net_topic_ext_t e = {.request_id = 9, .flags = RR_NET_EXT_DRY_RUN, .expected_version = 4,
-	                        .name = "orders"};
+	rr_net_topic_ext_t e = {
+	    .request_id = 9, .flags = RR_NET_EXT_DRY_RUN, .expected_version = 4, .name = "orders"};
 	rr_net_topic_ext_t e2;
 	rr_net_topic_ext_ok_t ok = {9, RR_NET_EXT_DRY_RUN, 77, 5, 6, 2, 1, 3};
 	rr_net_topic_ext_ok_t ok2;
@@ -1284,11 +1286,11 @@ static int test_ext_frames(void)
 int main(void)
 {
 	if (test_topic_list_frames() != 0 || test_topic_drop_frames() != 0 ||
-	    test_topic_alter_frames() != 0 || test_ext_frames() != 0 || test_client_frames() != 0 || test_publish_frames() != 0 ||
-	    test_consume_frames() != 0 || test_vote() != 0 || test_append() != 0 ||
-	    test_truncation() != 0 || test_malformed() != 0 || test_entry_length_lies() != 0 ||
-	    test_encode_rejects() != 0 || test_frame() != 0 || test_fragment_frame() != 0 ||
-	    test_hello() != 0) {
+	    test_topic_alter_frames() != 0 || test_ext_frames() != 0 || test_client_frames() != 0 ||
+	    test_publish_frames() != 0 || test_consume_frames() != 0 || test_vote() != 0 ||
+	    test_append() != 0 || test_truncation() != 0 || test_malformed() != 0 ||
+	    test_entry_length_lies() != 0 || test_encode_rejects() != 0 || test_frame() != 0 ||
+	    test_fragment_frame() != 0 || test_hello() != 0) {
 		return 1;
 	}
 

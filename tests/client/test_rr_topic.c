@@ -646,6 +646,44 @@ static int test_alter(void)
 	return 0;
 }
 
+static int test_ext_usage(void)
+{
+	CHECK(run_plain("enable-extension --help") == 0);
+	CHECK(run_plain("disable-extension --help") == 0);
+	CHECK(run_plain("enable-extension a") == 2);
+	CHECK(run_plain("enable-extension") == 2);
+	CHECK(run_plain("disable-extension --bogus a e") == 2);
+	CHECK(run_plain("enable-extension 'a*' e") == 2);
+	CHECK(run_plain("enable-extension --port 0 a e") == 2);
+	CHECK(run_plain("enable-extension a e1 e2 e3 e4 e5 e6 e7 e8 e9") == 2);
+	CHECK(run_plain("create-topic --extension") == 2);
+	return 0;
+}
+
+/* No node has the extension, so every change is refused and a create leaves no topic. */
+static int test_ext(void)
+{
+	char out[4096];
+	uint16_t port = tc_ports[tc_leader()];
+	rrc_topic_info_t t;
+
+	CHECK(run("admin", port, "create-topic --partitions 1 ext") == 0);
+	CHECK(topic_info(port, "ext", &t) == 0 && t.ext_version == 1);
+
+	CHECK(run_err("admin", port, "enable-extension --dry-run ext nothere", out, sizeof(out)) == 1);
+	CHECK(strstr(out, "has not loaded the extension") != NULL);
+	CHECK(run("admin", port, "enable-extension ext nothere") == 1);
+	CHECK(run("admin", port, "disable-extension ext nothere") == 1);
+	CHECK(run("admin", port, "enable-extension nosuch nothere") == 1);
+	CHECK(run("user", port, "enable-extension ext nothere") == 1);
+	CHECK(topic_info(port, "ext", &t) == 0 && t.ext_version == 1);
+
+	CHECK(run("admin", port, "create-topic --extension nothere extmade") == 1);
+	CHECK(run("admin", port, "create-topic --extension Bad_Name extmade") == 1);
+	CHECK(run("admin", port, "list-topic extmade") == 1);
+	return 0;
+}
+
 int main(void)
 {
 	int rc;
@@ -670,6 +708,10 @@ int main(void)
 	}
 
 	if (rc == 0) {
+		rc = test_ext_usage();
+	}
+
+	if (rc == 0) {
 		rc = tc_start();
 	}
 
@@ -687,6 +729,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_alter();
+	}
+
+	if (rc == 0) {
+		rc = test_ext();
 	}
 
 	if (rc == 0) {

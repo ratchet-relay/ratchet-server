@@ -128,6 +128,7 @@ typedef struct rrc_topic_info {
 	uint64_t messages;         /* held now: a snapshot, not exact */
 	uint8_t encrypted;         /* 0 or 1 */
 	uint32_t settings_version; /* starts at 1, goes up with each change of the settings */
+	uint32_t ext_version;      /* starts at 1, goes up with each change of the extensions */
 } rrc_topic_info_t;
 
 #define RRC_ACL_PUBLISH 1u

@@ -105,9 +105,11 @@
  *   TOPIC_INFO:      request id (4), filtered topic count (4), topic index (4), topic id (4),
  *                    partitions (4), max message bytes (4), segment bytes (8), retention ms (8, 0
  *                    keeps for ever), messages (8), encrypted (1), reserved (1), name length (2),
- *                    settings version (4), name. Messages is a snapshot of the messages held now.
+ *                    settings version (4), extension version (4), name. Messages is a snapshot of
+ *                    the messages held now.
  *                    The settings version starts at 1 and goes up with each change of the settings.
- *                    A topic index past the end has topic id 0, version 0 and no name.
+ *                    The extension version does the same for the enabled extensions.
+ *                    A topic index past the end has topic id 0, versions 0 and no name.
  *   TOPIC_DROP:      request id (4), flags (2), name length (2), name. Flags: bit 0 is DRY_RUN, the
  *                    others must be zero. A dry run changes nothing and reports what a drop would
  *                    remove. A drop needs admin on the name and goes to the leader.
@@ -176,7 +178,7 @@
 #define RR_NET_ACL_LIST_FIXED 12u
 #define RR_NET_ACL_RULE_FIXED 28u
 #define RR_NET_TOPIC_LIST_FIXED 12u
-#define RR_NET_TOPIC_INFO_FIXED 56u
+#define RR_NET_TOPIC_INFO_FIXED 60u
 #define RR_NET_TOPIC_DROP_FIXED 8u
 #define RR_NET_TOPIC_DROP_OK_BYTES 60u
 #define RR_NET_TOPIC_ALTER_FIXED 36u

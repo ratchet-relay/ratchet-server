@@ -121,6 +121,7 @@ typedef struct rr_net_topic_info {
 	uint64_t messages;
 	uint8_t encrypted;
 	uint32_t settings_version; /* 0 when index is past the end */
+	uint32_t ext_version;      /* 0 when index is past the end */
 	char name[RR_NET_TOPIC_NAME_BYTES + 1];
 } rr_net_topic_info_t;
 
@@ -272,7 +273,8 @@ rr_status_t rr_net_ext_names_encode(const rr_net_ext_names_t *n, uint8_t *out, s
 rr_status_t rr_net_ext_names_decode(const uint8_t *in, size_t avail, uint8_t count,
                                     rr_net_ext_names_t *out, size_t *used);
 
-/* out has RR_NET_TOPIC_CREATE_MAX_BYTES bytes. RR_ERR_INVALID for a long name or a bad extension. */
+/* out has RR_NET_TOPIC_CREATE_MAX_BYTES bytes. RR_ERR_INVALID for a long name or a bad extension.
+ */
 rr_status_t rr_net_topic_create_encode(const rr_net_topic_create_t *m, uint8_t *out, size_t *len);
 
 /* RR_ERR_CORRUPT for a wrong length or a reserved field that is not zero. The name is unchecked. */
