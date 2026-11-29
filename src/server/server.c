@@ -83,6 +83,7 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 	}
 
 	if (st == RR_OK) {
+		rr_server_sweep_dead_topics(srv);
 		st = rr_server_start_consensus(srv);
 	}
 

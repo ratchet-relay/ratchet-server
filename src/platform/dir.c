@@ -120,3 +120,22 @@ rr_status_t rr_dir_list(const char *path, rr_dir_visit_fn fn, void *ctx)
 	closedir(d);
 	return st;
 }
+
+rr_status_t rr_path_kind(const char *path, rr_path_kind_t *kind)
+{
+	struct stat sb;
+
+	if (lstat(path, &sb) != 0) {
+		return errno == ENOENT ? RR_ERR_NOT_FOUND : RR_ERR_IO;
+	}
+
+	if (S_ISREG(sb.st_mode)) {
+		*kind = RR_PATH_FILE;
+	} else if (S_ISDIR(sb.st_mode)) {
+		*kind = RR_PATH_DIR;
+	} else {
+		*kind = RR_PATH_OTHER;
+	}
+
+	return RR_OK;
+}

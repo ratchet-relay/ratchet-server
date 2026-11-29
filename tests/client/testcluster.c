@@ -1,10 +1,13 @@
 #include "testcluster.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
+#include "platform/clock.h"
 #include "platform/dir.h"
 #include "platform/file.h"
+#include "platform/mutex.h"
 #include "platform/socket.h"
 #include "platform/thread.h"
 
@@ -14,6 +17,8 @@ rr_server_t *tc_srv[TC_NODES];
 static rr_config_t cfgs[TC_NODES];
 static rr_thread_t threads[TC_NODES];
 static char root[128];
+static rr_mutex_t state_mu;
+static atomic_bool stopping;
 
 uint16_t tc_free_port(void)
 {
@@ -151,13 +156,26 @@ static void make_config(int i)
 
 static void *run_main(void *arg)
 {
-	rr_status_t st = rr_server_run(arg);
+	rr_status_t st = RR_OK;
+
+	while (st == RR_OK && !atomic_load(&stopping)) {
+		rr_mutex_lock(&state_mu);
+		st = rr_server_tick(arg);
+		rr_mutex_unlock(&state_mu);
+		rr_clock_sleep_ms(1);
+	}
 
 	return (void *) (long) st;
 }
 
 int tc_start(void)
 {
+	atomic_store(&stopping, false);
+
+	if (rr_mutex_init(&state_mu) != RR_OK) {
+		return 1;
+	}
+
 	for (int i = 0; i < TC_NODES; i++) {
 		tc_ports[i] = tc_free_port();
 	}
@@ -183,6 +201,8 @@ int tc_start(void)
 
 void tc_stop(void)
 {
+	atomic_store(&stopping, true);
+
 	for (int i = 0; i < TC_NODES; i++) {
 		if (tc_srv[i] != NULL) {
 			rr_server_stop(tc_srv[i]);
@@ -196,15 +216,52 @@ void tc_stop(void)
 			tc_srv[i] = NULL;
 		}
 	}
+
+	rr_mutex_destroy(&state_mu);
 }
 
 int tc_leader(void)
 {
-	for (int i = 0; i < TC_NODES; i++) {
+	int found = -1;
+
+	rr_mutex_lock(&state_mu);
+
+	for (int i = 0; i < TC_NODES && found < 0; i++) {
 		if (tc_srv[i] != NULL && rr_server_is_leader(tc_srv[i])) {
-			return i;
+			found = i;
 		}
 	}
 
-	return -1;
+	rr_mutex_unlock(&state_mu);
+	return found;
+}
+
+rr_status_t tc_topic_find(int node, const char *name, uint32_t *topic_id)
+{
+	rr_status_t st;
+
+	rr_mutex_lock(&state_mu);
+	st = rr_server_topic_find(tc_srv[node], name, topic_id);
+	rr_mutex_unlock(&state_mu);
+	return st;
+}
+
+uint64_t tc_acl_version(int node)
+{
+	uint64_t v;
+
+	rr_mutex_lock(&state_mu);
+	v = rr_server_acl_version(tc_srv[node]);
+	rr_mutex_unlock(&state_mu);
+	return v;
+}
+
+int tc_authorize(int node, const char *principal, const char *topic, uint8_t action)
+{
+	int ok;
+
+	rr_mutex_lock(&state_mu);
+	ok = rr_server_authorize(tc_srv[node], principal, topic, action);
+	rr_mutex_unlock(&state_mu);
+	return ok;
 }

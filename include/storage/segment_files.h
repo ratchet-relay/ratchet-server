@@ -21,6 +21,16 @@ rr_status_t rr_segment_file_name(uint32_t part, uint64_t base_offset, char *out,
 rr_status_t rr_segment_file_path(const char *dir, uint32_t part, uint64_t base_offset, char *out,
                                  size_t cap);
 
+/* True when name is exactly what rr_segment_file_name makes. Fills the partition and the offset. */
+bool rr_segment_file_parse(const char *name, uint32_t *part, uint64_t *base_offset);
+
+/*
+ * The topic id in the file header of a segment file, read without the key (the id is never
+ * encrypted). A symbolic link or another kind of entry is RR_ERR_INVALID. A short file or a bad
+ * header is RR_ERR_CORRUPT. RR_ERR_NOT_FOUND when the file is absent.
+ */
+rr_status_t rr_segment_peek_topic_id(const char *path, uint32_t *topic_id);
+
 /*
  * The base offsets of the segment files of a partition, lowest first. *bases is NULL when there
  * are none. The caller frees it with rr_free. Names that are not segment files are ignored.
