@@ -7,6 +7,8 @@ add_test(NAME server COMMAND test_server)
 add_executable(test_server_cluster test_server_cluster.c ../net/testpki.c)
 target_include_directories(test_server_cluster PRIVATE ../net)
 target_link_libraries(test_server_cluster PRIVATE rr_server)
+target_compile_definitions(test_server_cluster PRIVATE EXT_LEADER="$<TARGET_FILE:ext_test_leader>")
+add_dependencies(test_server_cluster ext_test_leader)
 add_test(NAME server_cluster COMMAND test_server_cluster)
 
 add_executable(test_server_crash test_server_crash.c)
