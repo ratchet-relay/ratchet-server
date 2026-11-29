@@ -27,6 +27,8 @@ typedef struct rr_topic_def {
 	uint32_t max_message_bytes;
 	uint64_t segment_bytes; /* above 0 */
 	uint64_t retention_ms;  /* 0 keeps for ever */
+	/* Not in the payload. The apply step sets 1 at create and adds 1 for each TOPIC_ALTER. */
+	uint32_t settings_version;
 	char name[RR_TOPIC_NAME_MAX];
 } rr_topic_def_t;
 

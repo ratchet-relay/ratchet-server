@@ -393,13 +393,16 @@ static rr_status_t decode_retention(const uint8_t *buf, size_t body, size_t pos,
 		rr_meta_topic_t *t = &out->topics[i];
 		uint64_t first_seq = rr_get_le64(buf + pos);
 		uint64_t retention = rr_get_le64(buf + pos + 8);
+		uint32_t version = rr_get_le32(buf + pos + 16);
 
-		if (first_seq == 0 || first_seq > t->next_seq || (t->name[0] == '\0' && retention != 0)) {
+		if (first_seq == 0 || first_seq > t->next_seq || (t->name[0] == '\0' && retention != 0) ||
+		    (t->name[0] == '\0' && version != 0) || rr_get_le32(buf + pos + 20) != 0) {
 			return RR_ERR_CORRUPT;
 		}
 
 		t->first_seq = first_seq;
 		t->retention_ms = retention;
+		t->settings_version = version;
 		pos += RR_META_TOPIC_RETENTION_BYTES;
 	}
 

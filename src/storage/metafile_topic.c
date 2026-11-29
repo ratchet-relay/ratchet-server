@@ -253,6 +253,7 @@ bool rr_meta_topic_def(const rr_meta_topic_t *t, rr_topic_def_t *out)
 	out->max_message_bytes = t->max_message_bytes;
 	out->segment_bytes = t->segment_bytes;
 	out->retention_ms = t->retention_ms;
+	out->settings_version = t->settings_version;
 	memcpy(out->name, t->name, sizeof(out->name));
 	return true;
 }
@@ -361,6 +362,7 @@ rr_status_t rr_meta_set_topic_def(rr_meta_t *m, const rr_topic_def_t *def)
 	t->max_message_bytes = def->max_message_bytes;
 	t->segment_bytes = def->segment_bytes;
 	t->retention_ms = def->retention_ms;
+	t->settings_version = def->settings_version;
 	memcpy(t->name, def->name, sizeof(t->name));
 	return RR_OK;
 }

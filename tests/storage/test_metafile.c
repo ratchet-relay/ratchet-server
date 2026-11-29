@@ -559,6 +559,7 @@ static int test_retention(void)
 	def.max_message_bytes = 1024;
 	def.segment_bytes = 4096;
 	def.retention_ms = 86400000ull;
+	def.settings_version = 4;
 	snprintf(def.name, sizeof(def.name), "audit");
 	CHECK(rr_meta_set_topic_def(&m, &def) == RR_OK);
 	CHECK(rr_meta_save(DIR, &m) == RR_OK);
@@ -566,6 +567,7 @@ static int test_retention(void)
 	CHECK(rr_meta_load(DIR, GROUP, &in) == RR_OK);
 	CHECK(in.topics[0].first_seq == 1 && in.topics[0].retention_ms == 0);
 	CHECK(in.topics[1].first_seq == 3 && in.topics[1].retention_ms == 86400000ull);
+	CHECK(in.topics[1].settings_version == 4 && in.topics[0].settings_version == 0);
 	CHECK(same(&m, &in) == 0);
 	rr_meta_free(&in);
 
@@ -586,7 +588,7 @@ static int test_retention(void)
 
 	/* A first sequence past the next sequence is damage, even with a good CRC. */
 	CHECK(write_all(FILE_PATH, buf, len) == 0);
-	rr_put_le64(buf + len - RR_META_CRC_BYTES_TEST - 16u * (size_t) m.topic_count, 1ull << 60);
+	rr_put_le64(buf + len - RR_META_CRC_BYTES_TEST - 24u * (size_t) m.topic_count, 1ull << 60);
 	rr_put_le32(buf + len - RR_META_CRC_BYTES_TEST, rr_crc32c(buf, len - RR_META_CRC_BYTES_TEST));
 	CHECK(write_all(FILE_PATH, buf, len) == 0);
 	CHECK(rr_meta_load(DIR, GROUP, &in) == RR_ERR_CORRUPT);

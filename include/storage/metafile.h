@@ -39,6 +39,7 @@ typedef struct rr_meta_topic {
 	uint32_t max_message_bytes;
 	uint64_t segment_bytes;
 	uint64_t retention_ms; /* 0 keeps for ever */
+	uint32_t settings_version;
 	/* Messages below this sequence are gone for every consumer. At least 1. */
 	uint64_t first_seq;
 } rr_meta_topic_t;

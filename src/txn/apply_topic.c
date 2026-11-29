@@ -48,6 +48,8 @@ rr_status_t rr_apply_topic_create(rr_apply_t *a, const rr_txlog_entry_t *e)
 
 	uint32_t other = 0;
 
+	def.settings_version = 1;
+
 	if (def.topic_id <= a->topic_id_hwm || rr_apply_find_topic_name(a, def.name, &other) == RR_OK) {
 		RR_LOG_WARN("topic create at log index %llu ignored: id used before or name in use "
 		            "(topic_id = %u)",

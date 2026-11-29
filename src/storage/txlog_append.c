@@ -73,7 +73,7 @@ static rr_status_t validate(const rr_txlog_t *log, const rr_txlog_entry_t *entri
 	for (size_t i = 0; i < count; i++) {
 		const rr_txlog_entry_t *e = &entries[i];
 
-		if (e->kind < RR_TXLOG_NOOP || e->kind > RR_TXLOG_TOPIC_DROP ||
+		if (e->kind < RR_TXLOG_NOOP || e->kind > RR_TXLOG_TOPIC_ALTER ||
 		    e->payload_len > RR_TXLOG_ENTRY_MAX_BYTES ||
 		    (e->payload == NULL && e->payload_len > 0) || e->term == 0 || e->term < term) {
 			return RR_ERR_INVALID;

@@ -289,6 +289,8 @@ static void encode(const rr_meta_t *m, uint8_t *buf, size_t size)
 	for (size_t i = 0; i < m->topic_count; i++) {
 		rr_put_le64(p, m->topics[i].first_seq);
 		rr_put_le64(p + 8, m->topics[i].retention_ms);
+		rr_put_le32(p + 16, m->topics[i].settings_version);
+		rr_put_le32(p + 20, 0);
 		p += RR_META_TOPIC_RETENTION_BYTES;
 	}
 
