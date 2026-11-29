@@ -1,11 +1,14 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "abi/ext.h"
+#include "abi/hooks.h"
 #include "config/config_diff.h"
 #include "core/mem.h"
 #include "crypto/crypto.h"
 #include "platform/clock.h"
 #include "platform/dir.h"
+#include "platform/dl.h"
 #include "platform/file.h"
 #include "platform/thread.h"
 #include "server/server.h"
@@ -691,6 +694,105 @@ static int test_reload(void)
 	return 0;
 }
 
+/* Counts of the log lines that a reload of the extension list writes. */
+#define EXT_NEEDLES 4
+
+static const char *const g_ext_needles[EXT_NEEDLES] = {
+    "extension test_leader loaded", "[extensions] extension changed", "is no longer listed",
+    "cannot load the extension"};
+static int g_ext_seen[EXT_NEEDLES];
+
+static void ext_needle_sink(void *ctx, rr_log_level_t level, const char *line, size_t len)
+{
+	char buf[RR_LOG_LINE_MAX + 1];
+
+	(void) ctx;
+	(void) level;
+	memcpy(buf, line, len);
+	buf[len] = '\0';
+
+	for (int i = 0; i < EXT_NEEDLES; i++) {
+		if (strstr(buf, g_ext_needles[i]) != NULL) {
+			g_ext_seen[i]++;
+		}
+	}
+}
+
+static int hook_count(const rr_dl_t *dl, int which)
+{
+	rr_dl_fn_t fn = NULL;
+
+	if (rr_dl_sym(dl, "rr_test_ext_hook_count", &fn) != RR_OK) {
+		return -1000;
+	}
+
+	return ((int (*)(int)) fn)(which);
+}
+
+/* A reload loads a listed extension, keeps one that is no longer listed, and refuses a bad file. */
+static int test_reload_extensions(void)
+{
+	static rr_config_t cfg;
+	char err[256];
+	char text[1024];
+	rr_server_t *srv = NULL;
+	rr_ext_manager_t *ext = NULL;
+	rr_ext_roll_event_t ro = {0};
+	rr_dl_t dl;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	snprintf(text, sizeof(text), "%s2\n[logging]\nlevel = info\n", CONF_HEAD);
+	CHECK(write_conf(text) == 0);
+	rr_config_defaults(&cfg);
+	CHECK(rr_config_load(&cfg, ROOT, CONF, err, sizeof(err)) == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+	cfg.global.txlog_file_bytes = 4ull << 20;
+	rr_log_set_level(RR_LOG_INFO);
+	rr_log_set_sink(ext_needle_sink, NULL);
+	CHECK(rr_dl_open(EXT_LEADER, &dl) == RR_OK);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	rr_server_set_extensions(srv, &ext);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(!rr_hooks_active());
+
+	/* Reload 1: the new extension loads, and its leader hook runs because this node leads. */
+	snprintf(text, sizeof(text), "%s2\n[logging]\nlevel = info\n[extensions]\nextension = %s\n",
+	         CONF_HEAD, EXT_LEADER);
+	CHECK(write_conf(text) == 0);
+	rr_server_request_reload(srv);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(g_ext_seen[0] == 1 && g_ext_seen[1] == 1);
+	CHECK(rr_hooks_active() && rr_ext_count(ext) == 1 && rr_ext_has_path(ext, EXT_LEADER));
+	rr_hooks_after_roll(&ro, 0);
+	CHECK(hook_count(&dl, 26) == 1);
+
+	/* Reload 2: the line is gone. The extension stays loaded and the reload only warns. */
+	snprintf(text, sizeof(text), "%s2\n[logging]\nlevel = info\n", CONF_HEAD);
+	CHECK(write_conf(text) == 0);
+	rr_server_request_reload(srv);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(g_ext_seen[2] >= 1 && rr_ext_count(ext) == 1);
+
+	/* Reload 3: a file that cannot load is an error, and the loaded set stays as it was. */
+	snprintf(text, sizeof(text),
+	         "%s2\n[logging]\nlevel = info\n[extensions]\nextension = %s\nextension = "
+	         "/nonexistent/none.so\n",
+	         CONF_HEAD, EXT_LEADER);
+	CHECK(write_conf(text) == 0);
+	rr_server_request_reload(srv);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(g_ext_seen[3] == 1 && rr_ext_count(ext) == 1 &&
+	      !rr_ext_has_path(ext, "/nonexistent/none.so"));
+
+	rr_server_destroy(srv);
+	rr_ext_unload(ext);
+	rr_dl_close(&dl);
+	rr_log_set_sink(NULL, NULL);
+	rr_log_set_level(RR_LOG_ERROR);
+	return 0;
+}
+
 /* Every setting that the file reloads has code that applies it. */
 static int test_reload_table(void)
 {
@@ -710,7 +812,7 @@ static int test_reload_table(void)
 		}
 	}
 
-	CHECK(live == 37);
+	CHECK(live == 38);
 	return 0;
 }
 
@@ -748,7 +850,7 @@ int main(void)
 	    test_topics(true) != 0 || test_topic_settings_frozen() != 0 ||
 	    test_topic_file_lost() != 0 || test_topic_drop_crash() != 0 || test_compaction(0, 1) != 0 ||
 	    test_compaction(1u << 20, 0) != 0 || test_reload() != 0 || test_reload_table() != 0 ||
-	    test_run_and_stop() != 0) {
+	    test_reload_extensions() != 0 || test_run_and_stop() != 0) {
 		clean();
 		return 1;
 	}

@@ -43,6 +43,7 @@ static const struct {
     {"consume", "batch_bytes"},
     {"consume", "batch_max_bytes"},
     {"bootstrap", "admin_principal"},
+    {"extensions", "extension"},
     {"topic_defaults", "partitions"},
     {"topic_defaults", "segment_bytes"},
     {"topic_defaults", "retention"},

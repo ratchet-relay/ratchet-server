@@ -1,3 +1,4 @@
+#include <stdatomic.h>
 #include <string.h>
 
 #include "abi/hooks.h"
@@ -6,9 +7,10 @@
 #include "ext_manager_internal.h"
 #include "platform/clock.h"
 
-/* Set at startup before other threads run and cleared after they stop, so no lock is needed. */
-static const struct rr_ext_manager *g_manager;
-static bool g_active;
+/* Set before other threads run or published with release stores, and read with acquire loads. */
+static _Atomic(const struct rr_ext_manager *) g_manager;
+static atomic_bool g_active;
+static atomic_bool g_leader;
 
 static uint64_t now_us(void)
 {
@@ -25,28 +27,59 @@ void rr_hooks_set_manager(const struct rr_ext_manager *m)
 		any = any || m->slots[i].has_hooks;
 	}
 
-	g_manager = any ? m : NULL;
-	g_active = any;
+	if (any) {
+		atomic_store_explicit(&g_manager, m, memory_order_release);
+		atomic_store_explicit(&g_active, true, memory_order_release);
+	} else {
+		atomic_store_explicit(&g_active, false, memory_order_release);
+		atomic_store_explicit(&g_manager, NULL, memory_order_release);
+	}
+}
+
+void rr_hooks_set_leader(bool leader)
+{
+	atomic_store_explicit(&g_leader, leader, memory_order_release);
 }
 
 bool rr_hooks_active(void)
 {
-	return g_active;
+	return atomic_load_explicit(&g_active, memory_order_acquire);
+}
+
+/* The slots that a reader may see: a late add publishes a slot after it is whole. */
+static size_t slot_count(const struct rr_ext_manager *m)
+{
+	return atomic_load_explicit(&m->published, memory_order_acquire);
+}
+
+/* A leader hook runs only while this node leads. */
+static bool runs(const ext_slot_t *s, rr_ext_hook_t hook)
+{
+	return s->has_hooks && ((s->hooks.leader_only & RR_EXT_HOOK_BIT(hook)) == 0 ||
+	                        atomic_load_explicit(&g_leader, memory_order_acquire));
+}
+
+/* The manager that a call reads. Call it only after the active flag was seen. */
+static const struct rr_ext_manager *manager(void)
+{
+	return atomic_load_explicit(&g_manager, memory_order_acquire);
 }
 
 int rr_hooks_before_accept(rr_ext_accept_event_t *ev)
 {
-	if (!g_active) {
+	if (!rr_hooks_active()) {
 		return RR_EXT_CONTINUE;
 	}
+
+	const struct rr_ext_manager *m = manager();
 
 	ev->size = (uint32_t) sizeof(*ev);
 	ev->start_us = now_us();
 
-	for (size_t i = 0; i < g_manager->count; i++) {
-		const ext_slot_t *s = &g_manager->slots[i];
+	for (size_t i = 0; i < slot_count(m); i++) {
+		const ext_slot_t *s = &m->slots[i];
 
-		if (s->has_hooks && s->hooks.before_accept != NULL &&
+		if (runs(s, RR_EXT_HOOK_BEFORE_ACCEPT) && s->hooks.before_accept != NULL &&
 		    s->hooks.before_accept(s->hooks.ctx, ev) == RR_EXT_REJECT) {
 			return RR_EXT_REJECT;
 		}
@@ -57,16 +90,17 @@ int rr_hooks_before_accept(rr_ext_accept_event_t *ev)
 
 void rr_hooks_after_accept(const rr_ext_accept_event_t *ev, int result)
 {
-	if (!g_active) {
+	if (!rr_hooks_active()) {
 		return;
 	}
 
+	const struct rr_ext_manager *m = manager();
 	uint64_t end_us = now_us();
 
-	for (size_t i = 0; i < g_manager->count; i++) {
-		const ext_slot_t *s = &g_manager->slots[i];
+	for (size_t i = 0; i < slot_count(m); i++) {
+		const ext_slot_t *s = &m->slots[i];
 
-		if (s->has_hooks && s->hooks.after_accept != NULL) {
+		if (runs(s, RR_EXT_HOOK_AFTER_ACCEPT) && s->hooks.after_accept != NULL) {
 			s->hooks.after_accept(s->hooks.ctx, ev, result, end_us);
 		}
 	}
@@ -74,37 +108,41 @@ void rr_hooks_after_accept(const rr_ext_accept_event_t *ev, int result)
 
 void rr_hooks_on_disconnect(rr_ext_disconnect_event_t *ev)
 {
-	if (!g_active) {
+	if (!rr_hooks_active()) {
 		return;
 	}
+
+	const struct rr_ext_manager *m = manager();
 
 	ev->size = (uint32_t) sizeof(*ev);
 	ev->end_us = now_us();
 
-	for (size_t i = 0; i < g_manager->count; i++) {
-		const ext_slot_t *s = &g_manager->slots[i];
+	for (size_t i = 0; i < slot_count(m); i++) {
+		const ext_slot_t *s = &m->slots[i];
 
-		if (s->has_hooks && s->hooks.on_disconnect != NULL) {
+		if (runs(s, RR_EXT_HOOK_ON_DISCONNECT) && s->hooks.on_disconnect != NULL) {
 			s->hooks.on_disconnect(s->hooks.ctx, ev);
 		}
 	}
 }
 
 /* A before hook that decides: the first reject stops the chain. */
-#define RR_DEFINE_BEFORE(fn_name, type, field)                                                     \
+#define RR_DEFINE_BEFORE(fn_name, type, field, hook)                                               \
 	int fn_name(type *ev)                                                                          \
 	{                                                                                              \
-		if (!g_active) {                                                                           \
+		if (!rr_hooks_active()) {                                                                  \
 			return RR_EXT_CONTINUE;                                                                \
 		}                                                                                          \
+                                                                                                   \
+		const struct rr_ext_manager *m = manager();                                                \
                                                                                                    \
 		ev->size = (uint32_t) sizeof(*ev);                                                         \
 		ev->start_us = now_us();                                                                   \
                                                                                                    \
-		for (size_t i = 0; i < g_manager->count; i++) {                                            \
-			const ext_slot_t *s = &g_manager->slots[i];                                            \
+		for (size_t i = 0; i < slot_count(m); i++) {                                               \
+			const ext_slot_t *s = &m->slots[i];                                                    \
                                                                                                    \
-			if (s->has_hooks && s->hooks.field != NULL &&                                          \
+			if (runs(s, hook) && s->hooks.field != NULL &&                                         \
 			    s->hooks.field(s->hooks.ctx, ev) == RR_EXT_REJECT) {                               \
 				return RR_EXT_REJECT;                                                              \
 			}                                                                                      \
@@ -114,37 +152,45 @@ void rr_hooks_on_disconnect(rr_ext_disconnect_event_t *ev)
 	}
 
 /* An after hook: every extension sees it. */
-#define RR_DEFINE_AFTER(fn_name, type, field)                                                      \
+#define RR_DEFINE_AFTER(fn_name, type, field, hook)                                                \
 	void fn_name(const type *ev, int result)                                                       \
 	{                                                                                              \
-		if (!g_active) {                                                                           \
+		if (!rr_hooks_active()) {                                                                  \
 			return;                                                                                \
 		}                                                                                          \
                                                                                                    \
+		const struct rr_ext_manager *m = manager();                                                \
 		uint64_t end_us = now_us();                                                                \
                                                                                                    \
-		for (size_t i = 0; i < g_manager->count; i++) {                                            \
-			const ext_slot_t *s = &g_manager->slots[i];                                            \
+		for (size_t i = 0; i < slot_count(m); i++) {                                               \
+			const ext_slot_t *s = &m->slots[i];                                                    \
                                                                                                    \
-			if (s->has_hooks && s->hooks.field != NULL) {                                          \
+			if (runs(s, hook) && s->hooks.field != NULL) {                                         \
 				s->hooks.field(s->hooks.ctx, ev, result, end_us);                                  \
 			}                                                                                      \
 		}                                                                                          \
 	}
 
-RR_DEFINE_BEFORE(rr_hooks_before_publish, rr_ext_publish_event_t, before_publish)
-RR_DEFINE_AFTER(rr_hooks_after_publish, rr_ext_publish_event_t, after_publish)
-RR_DEFINE_BEFORE(rr_hooks_before_commit, rr_ext_commit_event_t, before_commit)
-RR_DEFINE_AFTER(rr_hooks_after_commit, rr_ext_commit_event_t, after_commit)
+RR_DEFINE_BEFORE(rr_hooks_before_publish, rr_ext_publish_event_t, before_publish,
+                 RR_EXT_HOOK_BEFORE_PUBLISH)
+RR_DEFINE_AFTER(rr_hooks_after_publish, rr_ext_publish_event_t, after_publish,
+                RR_EXT_HOOK_AFTER_PUBLISH)
+RR_DEFINE_BEFORE(rr_hooks_before_commit, rr_ext_commit_event_t, before_commit,
+                 RR_EXT_HOOK_BEFORE_COMMIT)
+RR_DEFINE_AFTER(rr_hooks_after_commit, rr_ext_commit_event_t, after_commit,
+                RR_EXT_HOOK_AFTER_COMMIT)
 
-RR_DEFINE_AFTER(rr_hooks_after_flush, rr_ext_flush_event_t, after_flush)
-RR_DEFINE_AFTER(rr_hooks_after_apply, rr_ext_apply_event_t, after_apply)
-RR_DEFINE_AFTER(rr_hooks_after_checkpoint, rr_ext_checkpoint_event_t, after_checkpoint)
-RR_DEFINE_AFTER(rr_hooks_after_compact, rr_ext_compact_event_t, after_compact)
-RR_DEFINE_AFTER(rr_hooks_after_roll, rr_ext_roll_event_t, after_roll)
-RR_DEFINE_AFTER(rr_hooks_after_detach, rr_ext_detach_event_t, after_detach)
-RR_DEFINE_AFTER(rr_hooks_after_drop, rr_ext_drop_event_t, after_drop)
-RR_DEFINE_AFTER(rr_hooks_after_alter, rr_ext_alter_event_t, after_alter)
+RR_DEFINE_AFTER(rr_hooks_after_flush, rr_ext_flush_event_t, after_flush, RR_EXT_HOOK_AFTER_FLUSH)
+RR_DEFINE_AFTER(rr_hooks_after_apply, rr_ext_apply_event_t, after_apply, RR_EXT_HOOK_AFTER_APPLY)
+RR_DEFINE_AFTER(rr_hooks_after_checkpoint, rr_ext_checkpoint_event_t, after_checkpoint,
+                RR_EXT_HOOK_AFTER_CHECKPOINT)
+RR_DEFINE_AFTER(rr_hooks_after_compact, rr_ext_compact_event_t, after_compact,
+                RR_EXT_HOOK_AFTER_COMPACT)
+RR_DEFINE_AFTER(rr_hooks_after_roll, rr_ext_roll_event_t, after_roll, RR_EXT_HOOK_AFTER_ROLL)
+RR_DEFINE_AFTER(rr_hooks_after_detach, rr_ext_detach_event_t, after_detach,
+                RR_EXT_HOOK_AFTER_DETACH)
+RR_DEFINE_AFTER(rr_hooks_after_drop, rr_ext_drop_event_t, after_drop, RR_EXT_HOOK_AFTER_DROP)
+RR_DEFINE_AFTER(rr_hooks_after_alter, rr_ext_alter_event_t, after_alter, RR_EXT_HOOK_AFTER_ALTER)
 
 uint64_t rr_hooks_now_us(void)
 {
@@ -153,17 +199,19 @@ uint64_t rr_hooks_now_us(void)
 
 void rr_hooks_on_txn_begin(rr_ext_txn_event_t *ev)
 {
-	if (!g_active) {
+	if (!rr_hooks_active()) {
 		return;
 	}
+
+	const struct rr_ext_manager *m = manager();
 
 	ev->size = (uint32_t) sizeof(*ev);
 	ev->start_us = now_us();
 
-	for (size_t i = 0; i < g_manager->count; i++) {
-		const ext_slot_t *s = &g_manager->slots[i];
+	for (size_t i = 0; i < slot_count(m); i++) {
+		const ext_slot_t *s = &m->slots[i];
 
-		if (s->has_hooks && s->hooks.on_txn_begin != NULL) {
+		if (runs(s, RR_EXT_HOOK_ON_TXN_BEGIN) && s->hooks.on_txn_begin != NULL) {
 			s->hooks.on_txn_begin(s->hooks.ctx, ev);
 		}
 	}
@@ -171,17 +219,19 @@ void rr_hooks_on_txn_begin(rr_ext_txn_event_t *ev)
 
 void rr_hooks_on_txn_abort(rr_ext_txn_event_t *ev)
 {
-	if (!g_active) {
+	if (!rr_hooks_active()) {
 		return;
 	}
+
+	const struct rr_ext_manager *m = manager();
 
 	ev->size = (uint32_t) sizeof(*ev);
 	ev->end_us = now_us();
 
-	for (size_t i = 0; i < g_manager->count; i++) {
-		const ext_slot_t *s = &g_manager->slots[i];
+	for (size_t i = 0; i < slot_count(m); i++) {
+		const ext_slot_t *s = &m->slots[i];
 
-		if (s->has_hooks && s->hooks.on_txn_abort != NULL) {
+		if (runs(s, RR_EXT_HOOK_ON_TXN_ABORT) && s->hooks.on_txn_abort != NULL) {
 			s->hooks.on_txn_abort(s->hooks.ctx, ev);
 		}
 	}

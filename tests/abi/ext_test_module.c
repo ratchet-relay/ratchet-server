@@ -278,7 +278,11 @@ static const rr_ext_hooks_t g_hooks = {.size = sizeof(rr_ext_hooks_t),
                                        .after_roll = after_roll,
                                        .after_detach = after_detach,
                                        .after_drop = after_drop,
-                                       .after_alter = after_alter};
+                                       .after_alter = after_alter,
+#ifdef VARIANT_LEADER
+                                       .leader_only = RR_EXT_HOOK_BIT(RR_EXT_HOOK_AFTER_ROLL)
+#endif
+};
 
 int rr_test_ext_late_hooks(void)
 {
@@ -538,6 +542,21 @@ const char *rr_ext_name(void)
 {
 	return "test_veto";
 }
+#elif defined(VARIANT_LATE_A)
+const char *rr_ext_name(void)
+{
+	return "test_late_a";
+}
+#elif defined(VARIANT_LATE_B)
+const char *rr_ext_name(void)
+{
+	return "test_late_b";
+}
+#elif defined(VARIANT_LEADER)
+const char *rr_ext_name(void)
+{
+	return "test_leader";
+}
 #elif defined(HAS_SETTINGS)
 const char *rr_ext_name(void)
 {
@@ -593,7 +612,11 @@ int rr_ext_init(const rr_ext_host_t *host, void **ctx)
 	}
 #endif
 
+#if defined(VARIANT_LATE_A) || defined(VARIANT_LATE_B) || defined(VARIANT_LEADER)
+	return 0;
+#else
 	return host->register_log_sink(host->host_ctx, sink, NULL);
+#endif
 #endif
 }
 #endif

@@ -1,0 +1,112 @@
+#include <string.h>
+
+#include "abi/hooks.h"
+#include "core/log.h"
+#include "server/server.h"
+#include "server_extload_internal.h"
+#include "server_state_internal.h"
+
+void rr_extload_build(rr_extload_t *x, const rr_config_t *cfg)
+{
+	for (uint32_t i = 0; i < cfg->ext_section_count; i++) {
+		const rr_ext_section_config_t *c = &cfg->ext_sections[i];
+
+		for (uint32_t j = 0; j < c->count; j++) {
+			x->items[i][j].key = c->items[j].key;
+			x->items[i][j].value = c->items[j].value;
+			x->items[i][j].line = c->items[j].line;
+		}
+
+		x->sections[i].name = c->name;
+		x->sections[i].line = c->line;
+		x->sections[i].items = x->items[i];
+		x->sections[i].count = c->count;
+	}
+
+	x->settings.base_dir = cfg->global.datadir;
+	x->settings.sections = x->sections;
+	x->settings.section_count = cfg->ext_section_count;
+}
+
+static bool listed(const rr_global_config_t *g, const char *path)
+{
+	for (uint32_t i = 0; i < g->extension_count; i++) {
+		if (strcmp(g->extensions[i].path, path) == 0) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+int rr_srvext_reload(struct rr_server *srv, const rr_config_t *cand)
+{
+	rr_global_config_t *run = &srv->cfg.global;
+	rr_extload_t x;
+
+	if (srv->ext == NULL) {
+		RR_LOG_WARN("reload: this server has no extension manager, the extension list needs a "
+		            "restart");
+
+		return RR_SRVEXT_RESTART;
+	}
+
+	unsigned added = 0;
+	unsigned failed = 0;
+	unsigned kept = 0;
+
+	rr_extload_build(&x, cand);
+
+	for (size_t i = 0; i < rr_ext_count(*srv->ext); i++) {
+		if (!listed(&cand->global, rr_ext_path(*srv->ext, i))) {
+			RR_LOG_WARN("reload: the extension is no longer listed: needs a restart, it stays "
+			            "loaded (extension = %s)",
+			            rr_ext_path(*srv->ext, i));
+			kept++;
+		}
+	}
+
+	for (uint32_t i = 0; i < cand->global.extension_count; i++) {
+		const char *path = cand->global.extensions[i].path;
+		rr_ext_spec_t spec = {path};
+
+		if (rr_ext_has_path(*srv->ext, path)) {
+			continue;
+		}
+
+		rr_status_t st = rr_ext_add(srv->ext, &spec, &x.settings);
+
+		if (st != RR_OK) {
+			RR_LOG_ERROR("reload: cannot load the extension, status %d (extension = %s)", (int) st,
+			             path);
+			failed++;
+			continue;
+		}
+
+		memcpy(&run->extensions[run->extension_count], &cand->global.extensions[i],
+		       sizeof(run->extensions[0]));
+		run->extension_count++;
+		added++;
+	}
+
+	if (failed > 0) {
+		return RR_SRVEXT_FAILED;
+	}
+
+	return added == 0 && kept > 0 ? RR_SRVEXT_RESTART : RR_SRVEXT_APPLIED;
+}
+
+void rr_srvext_role_tick(struct rr_server *srv)
+{
+	bool lead = rr_consensus_is_leader(srv->consensus) != 0;
+
+	if (lead != srv->hooks_leader) {
+		srv->hooks_leader = lead;
+		rr_hooks_set_leader(lead);
+	}
+}
+
+void rr_server_set_extensions(rr_server_t *srv, rr_ext_manager_t **ext)
+{
+	srv->ext = ext;
+}

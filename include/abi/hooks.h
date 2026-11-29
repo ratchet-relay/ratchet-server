@@ -9,12 +9,20 @@
 /*
  * The server side of the hooks: any module calls these where the event happens. Each one returns at
  * once when no extension registered the hook. The hook list is fixed while the server runs:
- * rr_ext_load sets it before other threads start and rr_ext_unload clears it after they stop. Any
- * thread may call.
+ * rr_ext_load sets it before other threads start and rr_ext_unload clears it after they stop.
+ * rr_ext_add may append an extension while threads run: a slot is published only when it is whole,
+ * and no slot is ever removed or moved. Any thread may call.
  */
 
 /* True when at least one extension registered hooks. A caller may skip building an event. */
 bool rr_hooks_active(void);
+
+/*
+ * The role of this node. The Raft thread calls it when the role changes. A hook that an extension
+ * registered as a leader hook runs only while this is true. Any thread may read it. It starts
+ * false.
+ */
+void rr_hooks_set_leader(bool leader);
 
 /* Sets ev->start_us. Returns RR_EXT_REJECT when a hook rejected. */
 int rr_hooks_before_accept(rr_ext_accept_event_t *ev);

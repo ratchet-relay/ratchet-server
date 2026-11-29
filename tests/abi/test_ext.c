@@ -1,3 +1,4 @@
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -7,9 +8,11 @@
 #include "abi/rr_ext.h"
 #include "core/log.h"
 #include "crypto/crypto.h"
+#include "platform/clock.h"
 #include "platform/dir.h"
 #include "platform/dl.h"
 #include "platform/file.h"
+#include "platform/thread.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \
@@ -596,13 +599,135 @@ static int test_settings_required(void)
 	return 0;
 }
 
+static int test_leader_role(void)
+{
+	rr_ext_manager_t *m = NULL;
+	rr_ext_roll_event_t ro = {0};
+	rr_ext_apply_event_t ap = {0};
+	rr_dl_t dl;
+
+	CHECK(rr_dl_open(EXT_LEADER, &dl) == RR_OK);
+	CHECK(load_path(EXT_LEADER, &m) == RR_OK && m != NULL);
+
+	/* after_roll is a leader hook, after_apply runs on every node. */
+	rr_hooks_set_leader(false);
+	rr_hooks_after_roll(&ro, 0);
+	rr_hooks_after_apply(&ap, 0);
+	CHECK(call_int1(&dl, "rr_test_ext_hook_count", 26) == 0);
+	CHECK(call_int1(&dl, "rr_test_ext_hook_count", 19) == 1);
+
+	rr_hooks_set_leader(true);
+	rr_hooks_after_roll(&ro, 0);
+	rr_hooks_after_apply(&ap, 0);
+	CHECK(call_int1(&dl, "rr_test_ext_hook_count", 26) == 1);
+	CHECK(call_int1(&dl, "rr_test_ext_hook_count", 19) == 2);
+
+	rr_hooks_set_leader(false);
+	rr_hooks_after_roll(&ro, 0);
+	CHECK(call_int1(&dl, "rr_test_ext_hook_count", 26) == 1);
+
+	rr_ext_unload(m);
+	rr_dl_close(&dl);
+	return 0;
+}
+
+static int test_add_late(void)
+{
+	rr_ext_manager_t *m = NULL;
+	rr_ext_spec_t good = {EXT_LATE_A};
+	rr_ext_spec_t other = {EXT_LATE_B};
+	rr_ext_spec_t bad_init = {EXT_INIT_FAILS};
+	rr_ext_spec_t sink = {EXT_SINK_LOGS};
+	rr_ext_accept_event_t ev;
+	rr_dl_t dgood;
+	rr_dl_t dother;
+
+	memset(&ev, 0, sizeof(ev));
+	CHECK(rr_dl_open(EXT_LATE_A, &dgood) == RR_OK);
+	CHECK(rr_dl_open(EXT_LATE_B, &dother) == RR_OK);
+
+	/* A module that asks for a log sink cannot load after startup, and leaves no manager. */
+	CHECK(rr_ext_add(&m, &sink, NULL) == RR_ERR_INVALID && m == NULL && !rr_hooks_active());
+
+	/* The first add makes the manager. */
+	CHECK(rr_ext_add(&m, &good, NULL) == RR_OK && m != NULL);
+	CHECK(rr_hooks_active() && rr_ext_count(m) == 1 && rr_ext_has_path(m, EXT_LATE_A));
+	CHECK(rr_hooks_before_accept(&ev) == RR_EXT_CONTINUE);
+	CHECK(call_int1(&dgood, "rr_test_ext_hook_count", 0) == 1);
+
+	CHECK(rr_ext_add(&m, &other, NULL) == RR_OK && rr_ext_count(m) == 2);
+	CHECK(strcmp(rr_ext_path(m, 1), EXT_LATE_B) == 0 && rr_ext_path(m, 2) == NULL);
+	CHECK(rr_hooks_before_accept(&ev) == RR_EXT_CONTINUE);
+	CHECK(call_int1(&dgood, "rr_test_ext_hook_count", 0) == 2);
+	CHECK(call_int1(&dother, "rr_test_ext_hook_count", 0) == 1);
+
+	/* A repeat of a name, a failed init and a missing file change nothing. */
+	CHECK(rr_ext_add(&m, &other, NULL) == RR_ERR_INVALID && rr_ext_count(m) == 2);
+	CHECK(rr_ext_add(&m, &bad_init, NULL) == RR_ERR_INVALID && rr_ext_count(m) == 2);
+
+	rr_ext_spec_t missing = {"/nonexistent/none.so"};
+
+	CHECK(rr_ext_add(&m, &missing, NULL) == RR_ERR_NOT_FOUND && rr_ext_count(m) == 2);
+	CHECK(rr_hooks_before_accept(&ev) == RR_EXT_CONTINUE);
+	CHECK(call_int1(&dgood, "rr_test_ext_hook_count", 0) == 3);
+	CHECK(call_int1(&dother, "rr_test_ext_hook_count", 0) == 2);
+
+	rr_ext_unload(m);
+	CHECK(!rr_hooks_active());
+	rr_dl_close(&dgood);
+	rr_dl_close(&dother);
+	return 0;
+}
+
+/* A reader calls the hooks while the main thread adds an extension. TSan checks the publish. */
+static void *reader_main(void *arg)
+{
+	atomic_bool *stop = arg;
+	rr_ext_accept_event_t ev;
+
+	memset(&ev, 0, sizeof(ev));
+
+	while (!atomic_load(stop)) {
+		if (rr_hooks_before_accept(&ev) != RR_EXT_CONTINUE) {
+			return (void *) 1;
+		}
+
+		rr_hooks_after_accept(&ev, RR_EXT_ACCEPT_OK);
+	}
+
+	return NULL;
+}
+
+static int test_add_during_dispatch(void)
+{
+	rr_ext_manager_t *m = NULL;
+	rr_ext_spec_t good = {EXT_LATE_A};
+	rr_ext_spec_t other = {EXT_LATE_B};
+	atomic_bool stop;
+	rr_thread_t reader;
+	void *result = NULL;
+
+	atomic_init(&stop, false);
+	CHECK(rr_ext_add(&m, &good, NULL) == RR_OK);
+	CHECK(rr_thread_create(&reader, reader_main, &stop) == RR_OK);
+	rr_clock_sleep_ms(20);
+	CHECK(rr_ext_add(&m, &other, NULL) == RR_OK);
+	rr_clock_sleep_ms(20);
+	atomic_store(&stop, true);
+	CHECK(rr_thread_join(&reader, &result) == RR_OK && result == NULL);
+	CHECK(rr_ext_count(m) == 2);
+	rr_ext_unload(m);
+	return 0;
+}
+
 int main(void)
 {
 	if (test_good() != 0 || test_sink_that_logs() != 0 || test_refusals() != 0 ||
 	    test_file_mode() != 0 || test_hooks() != 0 || test_hook_chain() != 0 ||
 	    test_name_repeated() != 0 || test_log_macros() != 0 || test_setting_check() != 0 ||
 	    test_settings_values() != 0 || test_settings_refused() != 0 ||
-	    test_settings_required() != 0) {
+	    test_settings_required() != 0 || test_leader_role() != 0 || test_add_late() != 0 ||
+	    test_add_during_dispatch() != 0) {
 		return 1;
 	}
 
