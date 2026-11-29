@@ -144,7 +144,7 @@ static void handle_topic_create(struct rr_server *srv, client_req_t *req)
 	}
 
 	if (rr_net_topic_create_decode(req->body, req->len, &m) != RR_OK ||
-	    m.encryption > RR_NET_ENC_OFF) {
+	    m.encryption > RR_NET_ENC_OFF || m.exts.count != 0) {
 		rr_srvcl_set_error(req->reply, rr_srvcl_request_id(req->body, req->len),
 		                   RR_NET_ERR_BAD_REQUEST);
 		rr_srvcl_complete(srv, req);

@@ -29,7 +29,7 @@ rrc_status_t rrc_topic_create(rrc_conn_t *c, const char *name, const rrc_topic_o
                               rrc_topic_created_t *out)
 {
 	rr_net_topic_create_t m = {0};
-	uint8_t body[RR_NET_TOPIC_CREATE_FIXED + RR_NET_TOPIC_NAME_BYTES];
+	uint8_t body[RR_NET_TOPIC_CREATE_MAX_BYTES];
 	uint8_t reply[RRC_REPLY_MAX];
 	size_t len = 0;
 	size_t rlen = 0;

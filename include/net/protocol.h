@@ -51,7 +51,8 @@
  *   ERROR:           request id (4), code (2), reserved (2)
  *   REDIRECT:        request id (4), term (8), port (2), host length (1), host
  *   TOPIC_CREATE:    request id (4), partitions (4), segment bytes (8), max message bytes (8),
- *                    retention ms (8), encryption (1), name length (1), reserved (2), name
+ *                    retention ms (8), encryption (1), name length (1), extension count (1, at
+ *                    most 8), reserved (1), name, then each extension name as length (1) and bytes
  *   TOPIC_CREATE_OK: request id (4), topic id (4), log index (8)
  *   ACL_CHANGE:      request id (4), expected ACL version (8), row count (2, 1 to 64), reserved
  *                    (2), then each row: operation (1: 1 add, 2 remove, 3 remove principal),
@@ -133,6 +134,15 @@
  *                    (4), reserved (4), their bytes (8), their messages (8). The last three are 0
  *                    unless the retention is cut. The reply of a change comes after the serving node
  *                    has applied the entry.
+ *   TOPIC_EXT:       request id (4), flags (2, bit 0 is DRY_RUN, the others must be zero), name length
+ *                    (2), expected extension version (4), enable count (1), disable count (1),
+ *                    reserved (2), topic name, then the names to enable and the names to disable,
+ *                    each as length (1) and bytes. At most 8 in each list, at least one in all, and
+ *                    no name in both. It needs admin on the topic and goes to the leader.
+ *   TOPIC_EXT_OK:    request id (4), flags (2, bit 0 set for a dry run), reserved (2), log index (8, 0
+ *                    for a dry run or a change that alters nothing), topic id (4), extension version
+ *                    (4, after the change), added (4), removed (4), enabled count (4, after the
+ *                    change), reserved (4)
  *   PONG:            token (8). A node that sends no PING counts any frame as a sign of life. With
  *                    [server] client_keepalive_ms above 0 the node sends a PING to a connection
  *                    that was silent for that long, and closes it after three times that long.
@@ -171,6 +181,13 @@
 #define RR_NET_TOPIC_DROP_OK_BYTES 60u
 #define RR_NET_TOPIC_ALTER_FIXED 36u
 #define RR_NET_TOPIC_ALTER_OK_BYTES 96u
+#define RR_NET_EXT_NAME_BYTES 63u
+#define RR_NET_EXTS_MAX 8u
+#define RR_NET_TOPIC_EXT_FIXED 16u
+#define RR_NET_TOPIC_EXT_OK_BYTES 40u
+
+/* Flag bit of TOPIC_EXT, and of TOPIC_EXT_OK. */
+#define RR_NET_EXT_DRY_RUN 1u
 
 /* Flag bits of TOPIC_DROP and TOPIC_DROP_OK. */
 #define RR_NET_DROP_DRY_RUN 1u
@@ -303,7 +320,9 @@ typedef enum rr_net_frame_type {
 	RR_NET_FRAME_TOPIC_DROP = 48,      /* request: drop a topic, or ask what a drop would remove */
 	RR_NET_FRAME_TOPIC_DROP_OK = 49,   /* the reply to TOPIC_DROP */
 	RR_NET_FRAME_TOPIC_ALTER = 50,     /* request: change topic settings, or ask what it would do */
-	RR_NET_FRAME_TOPIC_ALTER_OK = 51   /* the reply to TOPIC_ALTER */
+	RR_NET_FRAME_TOPIC_ALTER_OK = 51,  /* the reply to TOPIC_ALTER */
+	RR_NET_FRAME_TOPIC_EXT = 52,       /* request: enable or disable extensions on a topic */
+	RR_NET_FRAME_TOPIC_EXT_OK = 53     /* the reply to TOPIC_EXT */
 } rr_net_frame_type_t;
 
 /* Codes of an ERROR frame. Codes marked retry may succeed when the client tries again. */
@@ -329,7 +348,8 @@ typedef enum rr_net_error_code {
 	RR_NET_ERR_TOPIC_DELETED = 19,           /* the topic of the subscription was dropped */
 	RR_NET_ERR_TOPIC_VERSION = 20,           /* the topic settings changed: read them and try again */
 	RR_NET_ERR_CONFIRM_REQUIRED = 21,        /* the change reduces something and was not confirmed */
-	RR_NET_ERR_CONFLICT = 22                 /* a PREPARE holds a message id that is already taken */
+	RR_NET_ERR_CONFLICT = 22,                /* a PREPARE holds a message id that is already taken */
+	RR_NET_ERR_EXT_MISSING = 23              /* an extension is not loaded on a node */
 } rr_net_error_code_t;
 
 #endif

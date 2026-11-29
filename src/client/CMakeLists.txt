@@ -12,6 +12,7 @@ add_library(rr_client SHARED
 	../net/client_frame.c
 	../net/client_list_frame.c
 	../net/client_drop_frame.c
+	../net/client_ext_frame.c
 	../net/client_txn_frame.c
 	../net/frame.c)
 
