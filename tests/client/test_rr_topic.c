@@ -260,6 +260,9 @@ static int test_list(void)
 	CHECK(strstr(out, "retention:         7d") != NULL);
 	CHECK(strstr(out, "encrypted:         no") != NULL);
 	CHECK(strstr(out, "messages:          0") != NULL);
+	CHECK(strstr(out, "extensions:        -") != NULL);
+	CHECK(run_out("admin", port, "list-topics orders", out, sizeof(out)) == 0);
+	CHECK(strstr(out, "EXTENSIONS") != NULL);
 	CHECK(run("admin", port, "list-topic nosuch") == 1);
 	CHECK(run("user", port, "list-topic orders") == 1);
 	CHECK(run("admin", port, "list-topic 'o*'") == 2);
@@ -668,7 +671,7 @@ static int test_ext(void)
 	rrc_topic_info_t t;
 
 	CHECK(run("admin", port, "create-topic --partitions 1 ext") == 0);
-	CHECK(topic_info(port, "ext", &t) == 0 && t.ext_version == 1);
+	CHECK(topic_info(port, "ext", &t) == 0 && t.ext_version == 1 && t.extension_count == 0);
 
 	CHECK(run_err("admin", port, "enable-extension --dry-run ext nothere", out, sizeof(out)) == 1);
 	CHECK(strstr(out, "has not loaded the extension") != NULL);

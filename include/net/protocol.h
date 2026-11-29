@@ -104,12 +104,13 @@
  *                    counts inside the filtered list, in topic id order.
  *   TOPIC_INFO:      request id (4), filtered topic count (4), topic index (4), topic id (4),
  *                    partitions (4), max message bytes (4), segment bytes (8), retention ms (8, 0
- *                    keeps for ever), messages (8), encrypted (1), reserved (1), name length (2),
- *                    settings version (4), extension version (4), name. Messages is a snapshot of
- *                    the messages held now.
+ *                    keeps for ever), messages (8), encrypted (1), extension count (1), name length (2),
+ *                    settings version (4), extension version (4), name, then the enabled
+ *                    extension names as length (1) and bytes. Messages is a snapshot of the
+ *                    messages held now.
  *                    The settings version starts at 1 and goes up with each change of the settings.
  *                    The extension version does the same for the enabled extensions.
- *                    A topic index past the end has topic id 0, versions 0 and no name.
+ *                    A topic index past the end has topic id 0, versions 0, no name and no extensions.
  *   TOPIC_DROP:      request id (4), flags (2), name length (2), name. Flags: bit 0 is DRY_RUN, the
  *                    others must be zero. A dry run changes nothing and reports what a drop would
  *                    remove. A drop needs admin on the name and goes to the leader.

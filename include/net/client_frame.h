@@ -69,6 +69,8 @@ typedef struct rr_net_ext_names {
 #define RR_NET_EXT_NAMES_MAX_BYTES (RR_NET_EXTS_MAX * (1u + RR_NET_EXT_NAME_BYTES))
 #define RR_NET_TOPIC_CREATE_MAX_BYTES                                                              \
 	(RR_NET_TOPIC_CREATE_FIXED + RR_NET_TOPIC_NAME_BYTES + RR_NET_EXT_NAMES_MAX_BYTES)
+#define RR_NET_TOPIC_INFO_MAX_BYTES                                                                \
+	(RR_NET_TOPIC_INFO_FIXED + RR_NET_TOPIC_NAME_BYTES + RR_NET_EXT_NAMES_MAX_BYTES)
 #define RR_NET_TOPIC_EXT_MAX_BYTES                                                                 \
 	(RR_NET_TOPIC_EXT_FIXED + RR_NET_TOPIC_NAME_BYTES + 2u * RR_NET_EXT_NAMES_MAX_BYTES)
 
@@ -123,6 +125,7 @@ typedef struct rr_net_topic_info {
 	uint32_t settings_version; /* 0 when index is past the end */
 	uint32_t ext_version;      /* 0 when index is past the end */
 	char name[RR_NET_TOPIC_NAME_BYTES + 1];
+	rr_net_ext_names_t exts; /* the enabled extensions */
 } rr_net_topic_info_t;
 
 typedef struct rr_net_topic_drop {
@@ -312,8 +315,7 @@ rr_status_t rr_net_topic_list_encode(const rr_net_topic_list_t *m, uint8_t *out,
 /* RR_ERR_CORRUPT for a wrong length, a reserved field that is not zero or a bad pattern. */
 rr_status_t rr_net_topic_list_decode(const uint8_t *body, size_t len, rr_net_topic_list_t *out);
 
-/* out has RR_NET_TOPIC_INFO_FIXED + RR_NET_TOPIC_NAME_BYTES bytes. RR_ERR_INVALID for a long name.
- */
+/* out has RR_NET_TOPIC_INFO_MAX_BYTES bytes. RR_ERR_INVALID for a long name or a bad extension. */
 rr_status_t rr_net_topic_info_encode(const rr_net_topic_info_t *m, uint8_t *out, size_t *len);
 rr_status_t rr_net_topic_info_decode(const uint8_t *body, size_t len, rr_net_topic_info_t *out);
 
