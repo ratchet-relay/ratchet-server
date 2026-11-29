@@ -26,3 +26,12 @@ expect("trailing slash logdir" "${RR_LOGDIR}" "/opt/rr/var/log/ratchet")
 
 rr_join_prefix(abs "/opt/rr" "/srv/rr-data")
 expect("absolute folder wins" "${abs}" "/srv/rr-data")
+
+# A folder that starts with "~" is refused with a clear message.
+execute_process(COMMAND ${CMAKE_COMMAND} -DSRC_DIR=${SRC_DIR} -DRR_INSTALL_DATADIR=~/rr/data
+	-DCMAKE_INSTALL_PREFIX=/usr/local -P ${SRC_DIR}/tests/checks/check_layout_tilde.cmake
+	RESULT_VARIABLE _rc ERROR_VARIABLE _err)
+
+if(_rc EQUAL 0 OR NOT _err MATCHES "does not expand")
+	message(FATAL_ERROR "a '~' folder must be refused (exit ${_rc}): ${_err}")
+endif()

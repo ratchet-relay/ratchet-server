@@ -702,7 +702,7 @@ static int test_reload_table(void)
 		}
 	}
 
-	CHECK(live == 25);
+	CHECK(live == 37);
 	return 0;
 }
 

@@ -120,10 +120,14 @@ static bool send_hello(const client_t *k, const rr_net_client_slot_t *s)
 {
 	uint8_t body[RR_NET_SERVER_HELLO_BYTES];
 	const rr_net_client_hooks_t *hk = &k->cl->hooks;
-	rr_net_server_hello_t h = {RR_NET_CLIENT_VERSION,  0,
-	                           s->session_id,          hk->max_message_bytes,
-	                           RR_NET_CLIENT_BODY_MAX, hk->txn_max_bytes,
-	                           hk->txn_max_messages,   hk->txn_timeout_ms};
+	rr_net_server_hello_t h = {RR_NET_CLIENT_VERSION,
+	                           0,
+	                           s->session_id,
+	                           hk->max_message_bytes,
+	                           RR_NET_CLIENT_BODY_MAX,
+	                           atomic_load(&k->cl->txn_max_bytes),
+	                           atomic_load(&k->cl->txn_max_messages),
+	                           atomic_load(&k->cl->txn_timeout_ms)};
 
 	rr_net_server_hello_encode(&h, body);
 	return send_frame(k, RR_NET_FRAME_SERVER_HELLO, body, sizeof(body));
@@ -345,7 +349,8 @@ static bool push_feeds(const client_t *k, conn_state_t *st, bool *progress)
  */
 static bool keepalive(const client_t *k, conn_state_t *st, uint64_t now)
 {
-	uint64_t span = (uint64_t) k->cl->hooks.keepalive_ms * 1000ull;
+	uint32_t keepalive_ms = atomic_load(&k->cl->keepalive_ms);
+	uint64_t span = (uint64_t) keepalive_ms * 1000ull;
 	uint64_t quiet_since = st->last_rx_us > st->last_ping_us ? st->last_rx_us : st->last_ping_us;
 
 	if (span == 0) {
@@ -354,7 +359,7 @@ static bool keepalive(const client_t *k, conn_state_t *st, uint64_t now)
 
 	if (now - st->last_rx_us > 3ull * span) {
 		RR_LOG_DEBUG("closing a client connection: no sign of life (client_keepalive_ms = %u)",
-		             (unsigned) k->cl->hooks.keepalive_ms);
+		             (unsigned) keepalive_ms);
 		return false;
 	}
 

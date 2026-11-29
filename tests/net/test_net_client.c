@@ -264,6 +264,49 @@ static int test_refusals(uint16_t port)
 	return 0;
 }
 
+static int test_live_limits(void)
+{
+	rr_net_client_hooks_t hooks = {.handle = handle,
+	                               .max_connections = 3,
+	                               .max_message_bytes = 1u << 20,
+	                               .txn_max_messages = 100};
+	rr_net_peers_t *p = NULL;
+	uint16_t port = 0;
+	rrt_client_t a;
+	rrt_client_t b;
+	rrt_client_t c;
+	rrt_client_t d;
+	rr_net_server_hello_t h;
+	rr_net_client_limits_t lim = {0, 1, 0, 7, 0};
+
+	CHECK(start(&hooks, &p, &port) == 0);
+	CHECK(open_client(&a, port, "client") == 0 && send_hello(&a, RR_NET_CLIENT_VERSION) == 0);
+	CHECK(expect_hello(&a, &h) == 0 && h.txn_max_messages == 100);
+
+	/* A lower limit refuses the next connection. The open one stays. */
+	rr_net_peers_set_client_limits(p, &lim);
+	CHECK(open_client(&b, port, "client") == 0 && send_hello(&b, RR_NET_CLIENT_VERSION) == 0);
+	CHECK(expect_error(&b, RR_NET_ERR_TOO_MANY_CONNECTIONS) == 0);
+	rrt_client_close(&b);
+
+	/* A limit above the start value is held at the start value. New hellos show the new values. */
+	lim.max_connections = 9;
+	rr_net_peers_set_client_limits(p, &lim);
+	CHECK(open_client(&b, port, "client") == 0 && send_hello(&b, RR_NET_CLIENT_VERSION) == 0);
+	CHECK(expect_hello(&b, &h) == 0 && h.txn_max_messages == 7);
+	CHECK(open_client(&c, port, "client") == 0 && send_hello(&c, RR_NET_CLIENT_VERSION) == 0);
+	CHECK(expect_hello(&c, &h) == 0);
+	CHECK(open_client(&d, port, "client") == 0 && send_hello(&d, RR_NET_CLIENT_VERSION) == 0);
+	CHECK(expect_error(&d, RR_NET_ERR_TOO_MANY_CONNECTIONS) == 0);
+
+	rrt_client_close(&d);
+	rrt_client_close(&c);
+	rrt_client_close(&b);
+	rrt_client_close(&a);
+	rr_net_peers_stop(p);
+	return 0;
+}
+
 static int test_connection_limit(void)
 {
 	rr_net_client_hooks_t hooks = {
@@ -652,7 +695,7 @@ int main(void)
 
 	rr_net_peers_stop(p);
 
-	if (rc != 0 || test_connection_limit() != 0 || test_node_only_listener() != 0 ||
+	if (rc != 0 || test_connection_limit() != 0 || test_live_limits() != 0 || test_node_only_listener() != 0 ||
 	    test_stop_with_clients() != 0 || test_separate_cas() != 0 ||
 	    test_separate_cas_dial() != 0 || test_accept_hooks() != 0 || test_accept_reject() != 0) {
 		return 1;

@@ -9,6 +9,16 @@ set(RR_INSTALL_RUNDIR var/run/ratchet CACHE STRING "Pid file, relative to the in
 set(RR_INSTALL_EXTDIR lib/extensions CACHE STRING
 	"Folder of installed extensions, relative to the install prefix")
 
+# CMake does not expand "~", and it treats a path that starts with "~" as absolute. A folder given as
+# -DRR_INSTALL_DATADIR=~/x would then fail at install with a message about a missing folder.
+foreach(_var RR_INSTALL_BINDIR RR_INSTALL_SBINDIR RR_INSTALL_SYSCONFDIR RR_INSTALL_LIBDIR
+	RR_INSTALL_INCLUDEDIR RR_INSTALL_DATADIR RR_INSTALL_LOGDIR RR_INSTALL_RUNDIR RR_INSTALL_EXTDIR)
+	if("${${_var}}" MATCHES "^~")
+		message(FATAL_ERROR "${_var} is '${${_var}}': CMake does not expand '~'. Give a full "
+			"path (for example -D${_var}=$HOME/rr/data) or a path relative to the prefix.")
+	endif()
+endforeach()
+
 # Joins a prefix and a folder. An absolute folder wins. The prefix "/" gives "/etc", not "//etc".
 function(rr_join_prefix out prefix dir)
 	set(_path "${prefix}")

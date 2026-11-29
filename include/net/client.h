@@ -58,4 +58,13 @@ typedef struct rr_net_client_hooks {
 	void *ctx;
 } rr_net_client_hooks_t;
 
+/* The hook settings that change while the node runs. max_connections never exceeds the start value. */
+typedef struct rr_net_client_limits {
+	uint32_t keepalive_ms;
+	uint32_t max_connections;
+	uint32_t txn_max_bytes;
+	uint32_t txn_max_messages;
+	uint32_t txn_timeout_ms;
+} rr_net_client_limits_t;
+
 #endif

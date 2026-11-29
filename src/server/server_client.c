@@ -742,7 +742,7 @@ static void submit(struct rr_server *srv, client_req_t *req, uint32_t rid)
 		return;
 	}
 
-	if (srv->cl_closing || srv->cl_queued >= srv->cfg.global.max_connections) {
+	if (srv->cl_closing || srv->cl_queued >= atomic_load(&srv->cl_max)) {
 		rr_srvcl_set_error(req->reply, rid, RR_NET_ERR_BUSY);
 
 		rr_status_t st = rr_mutex_unlock(&srv->cl_mu);
@@ -888,6 +888,8 @@ rr_status_t rr_server_clients_init(struct rr_server *srv)
 		return st;
 	}
 
+	srv->cl_cap = srv->cfg.global.max_connections;
+	atomic_store(&srv->cl_max, srv->cl_cap);
 	srv->cl_ready = true;
 	return RR_OK;
 }

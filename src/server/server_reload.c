@@ -169,6 +169,76 @@ static reload_result_t apply_topic_defaults(struct rr_server *srv, const rr_conf
 	return RELOAD_APPLIED;
 }
 
+/* Push the client-thread settings of srv->cfg to the network layer. */
+static void push_client_limits(struct rr_server *srv)
+{
+	const rr_global_config_t *g = &srv->cfg.global;
+	rr_net_client_limits_t lim = {g->client_keepalive_ms, g->max_connections,
+	                              (uint32_t) g->txn_max_bytes, g->txn_max_messages,
+	                              g->txn_timeout_ms};
+
+	atomic_store(&srv->cl_max, g->max_connections);
+	rr_net_peers_set_client_limits(srv->net, &lim);
+}
+
+/* The slot table has the size that max_connections had at start: a larger value needs a restart. */
+static reload_result_t apply_max_connections(struct rr_server *srv, const rr_config_t *cand)
+{
+	if (cand->global.max_connections > srv->cl_cap) {
+		RR_LOG_WARN("reload: [server] max_connections = %u is above the %u of the start: needs a "
+		            "restart, the running value stays",
+		            (unsigned) cand->global.max_connections, (unsigned) srv->cl_cap);
+		return RELOAD_RESTART;
+	}
+
+	srv->cfg.global.max_connections = cand->global.max_connections;
+	push_client_limits(srv);
+	return RELOAD_APPLIED;
+}
+
+static reload_result_t apply_keepalive(struct rr_server *srv, const rr_config_t *cand)
+{
+	srv->cfg.global.client_keepalive_ms = cand->global.client_keepalive_ms;
+	push_client_limits(srv);
+	return RELOAD_APPLIED;
+}
+
+static reload_result_t apply_txn_max_bytes(struct rr_server *srv, const rr_config_t *cand)
+{
+	srv->cfg.global.txn_max_bytes = cand->global.txn_max_bytes;
+	push_client_limits(srv);
+	return RELOAD_APPLIED;
+}
+
+static reload_result_t apply_txn_max_messages(struct rr_server *srv, const rr_config_t *cand)
+{
+	srv->cfg.global.txn_max_messages = cand->global.txn_max_messages;
+	push_client_limits(srv);
+	return RELOAD_APPLIED;
+}
+
+static reload_result_t apply_txn_timeout(struct rr_server *srv, const rr_config_t *cand)
+{
+	srv->cfg.global.txn_timeout_ms = cand->global.txn_timeout_ms;
+	push_client_limits(srv);
+	return RELOAD_APPLIED;
+}
+
+#define CONSUME_APPLY(fn, field)                                                                   \
+	static reload_result_t fn(struct rr_server *srv, const rr_config_t *cand)                      \
+	{                                                                                              \
+		srv->cfg.global.field = cand->global.field;                                                \
+		return RELOAD_APPLIED;                                                                     \
+	}
+
+CONSUME_APPLY(apply_ack_flush, ack_flush_interval_ms)
+CONSUME_APPLY(apply_owner_timeout, owner_timeout_ms)
+CONSUME_APPLY(apply_window, window_messages)
+CONSUME_APPLY(apply_batch_messages, batch_messages)
+CONSUME_APPLY(apply_batch_max_messages, batch_max_messages)
+CONSUME_APPLY(apply_batch_bytes, batch_bytes)
+CONSUME_APPLY(apply_batch_max_bytes, batch_max_bytes)
+
 static const struct {
 	const char *section;
 	const char *name;
@@ -186,6 +256,18 @@ static const struct {
     {"transactions", "prepared_txn_max_count", apply_prepared_count},
     {"transactions", "prepared_txn_max_bytes", apply_prepared_bytes},
     {"cluster", "max_inflight_appends", apply_max_inflight},
+    {"server", "max_connections", apply_max_connections},
+    {"server", "client_keepalive_ms", apply_keepalive},
+    {"transactions", "txn_max_bytes", apply_txn_max_bytes},
+    {"transactions", "txn_max_messages", apply_txn_max_messages},
+    {"transactions", "txn_timeout_ms", apply_txn_timeout},
+    {"consume", "ack_flush_interval", apply_ack_flush},
+    {"consume", "owner_timeout", apply_owner_timeout},
+    {"consume", "window_messages", apply_window},
+    {"consume", "batch_messages", apply_batch_messages},
+    {"consume", "batch_max_messages", apply_batch_max_messages},
+    {"consume", "batch_bytes", apply_batch_bytes},
+    {"consume", "batch_max_bytes", apply_batch_max_bytes},
     {"bootstrap", "admin_principal", apply_admin_principal},
     {"server", "tls_cert", apply_tls},
     {"server", "tls_key", apply_tls},

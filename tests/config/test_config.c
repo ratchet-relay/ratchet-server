@@ -850,6 +850,18 @@ static int test_reload_classes(void)
 	    {"topic_defaults", "index_interval_bytes"},
 	    {"topic_defaults", "time_index_interval_ms"},
 	    {"topic_defaults", "encryption"},
+	    {"server", "max_connections"},
+	    {"server", "client_keepalive_ms"},
+	    {"transactions", "txn_max_bytes"},
+	    {"transactions", "txn_max_messages"},
+	    {"transactions", "txn_timeout_ms"},
+	    {"consume", "ack_flush_interval"},
+	    {"consume", "owner_timeout"},
+	    {"consume", "window_messages"},
+	    {"consume", "batch_messages"},
+	    {"consume", "batch_max_messages"},
+	    {"consume", "batch_bytes"},
+	    {"consume", "batch_max_bytes"},
 	};
 	size_t live_in_table = 0;
 

@@ -35,6 +35,11 @@ rr_net_clients_t *rr_net_clients_create(const rr_net_client_hooks_t *hooks,
 
 	cl->hooks = *hooks;
 	cl->cap = hooks->max_connections;
+
+	rr_net_client_limits_t lim = {hooks->keepalive_ms, hooks->max_connections, hooks->txn_max_bytes,
+	                              hooks->txn_max_messages, hooks->txn_timeout_ms};
+
+	rr_net_clients_set_limits(cl, &lim);
 	cl->stopping = stopping;
 	cl->next_session = base | 1u;
 	cl->slots = rr_zalloc(RR_MEM_NET, cl->cap, sizeof(*cl->slots));
@@ -48,6 +53,21 @@ rr_net_clients_t *rr_net_clients_create(const rr_net_client_hooks_t *hooks,
 	}
 
 	return cl;
+}
+
+void rr_net_clients_set_limits(rr_net_clients_t *cl, const rr_net_client_limits_t *lim)
+{
+	uint32_t max = lim->max_connections;
+
+	if (max == 0 || max > cl->cap) {
+		max = (uint32_t) cl->cap;
+	}
+
+	atomic_store(&cl->keepalive_ms, lim->keepalive_ms);
+	atomic_store(&cl->limit, max);
+	atomic_store(&cl->txn_max_bytes, lim->txn_max_bytes);
+	atomic_store(&cl->txn_max_messages, lim->txn_max_messages);
+	atomic_store(&cl->txn_timeout_ms, lim->txn_timeout_ms);
 }
 
 static void reap(rr_net_clients_t *cl)
@@ -93,7 +113,7 @@ static void refuse(rr_net_clients_t *cl, rr_net_conn_t *conn)
 
 	if (rr_clock_monotonic_us(&now) == RR_OK && now - cl->last_warn_us >= WARN_INTERVAL_US) {
 		RR_LOG_WARN("refused %llu client connections: at the limit (max_connections = %u)",
-		            (unsigned long long) cl->refused, (unsigned) cl->cap);
+		            (unsigned long long) cl->refused, (unsigned) atomic_load(&cl->limit));
 		cl->refused = 0;
 		cl->last_warn_us = now;
 	}
@@ -123,7 +143,7 @@ void rr_net_clients_adopt(rr_net_clients_t *cl, rr_net_accepted_t *a)
 	if (hooked) {
 		memset(&ev, 0, sizeof(ev));
 		ev.connections = connections_in_use(cl);
-		ev.max_connections = (uint32_t) cl->cap;
+		ev.max_connections = atomic_load(&cl->limit);
 		ev.principal = a->principal;
 		ev.principal_hash = rr_hooks_principal_hash(a->principal);
 
@@ -135,7 +155,9 @@ void rr_net_clients_adopt(rr_net_clients_t *cl, rr_net_accepted_t *a)
 		}
 	}
 
-	for (size_t i = 0; i < cl->cap && slot == NULL; i++) {
+	bool room = connections_in_use(cl) < atomic_load(&cl->limit);
+
+	for (size_t i = 0; i < cl->cap && slot == NULL && room; i++) {
 		if (!cl->slots[i].in_use) {
 			slot = &cl->slots[i];
 		}

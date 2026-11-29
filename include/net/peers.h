@@ -150,4 +150,7 @@ void rr_net_peers_set_aux(rr_net_peers_t *p, rr_net_aux_fn fn, void *ctx);
  */
 void rr_net_peers_wake_clients(rr_net_peers_t *p);
 
+/* Change the client settings that may change at run time. No effect without client hooks. Any thread. */
+void rr_net_peers_set_client_limits(rr_net_peers_t *p, const rr_net_client_limits_t *lim);
+
 #endif
