@@ -34,6 +34,8 @@
  * sends the consumers of its subscriptions to the leader, which keeps them in memory in order of
  * arrival and writes the lease entries. Like CURSOR_UPDATE they have no reply, and the sender sends
  * them again.
+ * EXT_LOADED: the body is a count (1) and that many names, each length (1) and bytes. A node sends
+ * the full list of its loaded extensions to the leader and sends it again. It has no reply.
  */
 #define RR_NET_AUX_BODY_MAX (64u * 1024u)
 
@@ -287,6 +289,7 @@ typedef enum rr_net_frame_type {
 	RR_NET_FRAME_CURSOR_UPDATE = 4, /* a follower's latest cursors for the leader */
 	RR_NET_FRAME_LEASE_REQUEST = 5, /* a node's consumers that want the active role */
 	RR_NET_FRAME_LEASE_RELEASE = 6, /* a consumer of a node that gives the active role up */
+	RR_NET_FRAME_EXT_LOADED = 7,    /* a node's loaded extension names for the leader */
 
 	RR_NET_FRAME_CLIENT_HELLO = 16,    /* the first frame of a client connection */
 	RR_NET_FRAME_SERVER_HELLO = 17,    /* the reply to CLIENT_HELLO */

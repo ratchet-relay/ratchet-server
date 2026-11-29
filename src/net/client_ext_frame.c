@@ -105,6 +105,32 @@ rr_status_t rr_net_ext_names_decode(const uint8_t *in, size_t avail, uint8_t cou
 	return RR_OK;
 }
 
+rr_status_t rr_net_ext_loaded_encode(const rr_net_ext_names_t *n, uint8_t *out, size_t *len)
+{
+	size_t used = 0;
+	rr_status_t st = rr_net_ext_names_encode(n, out + 1, &used);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	out[0] = n->count;
+	*len = 1u + used;
+	return RR_OK;
+}
+
+rr_status_t rr_net_ext_loaded_decode(const uint8_t *body, size_t len, rr_net_ext_names_t *out)
+{
+	size_t used = 0;
+
+	if (len < 1u || rr_net_ext_names_decode(body + 1, len - 1u, body[0], out, &used) != RR_OK ||
+	    used != len - 1u) {
+		return RR_ERR_CORRUPT;
+	}
+
+	return RR_OK;
+}
+
 static bool ext_fields_ok(const rr_net_topic_ext_t *m)
 {
 	return (m->flags & ~RR_NET_EXT_DRY_RUN) == 0 && m->enable.count + m->disable.count != 0 &&
