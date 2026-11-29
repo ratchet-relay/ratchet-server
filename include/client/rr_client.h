@@ -52,9 +52,10 @@ typedef enum rrc_server_error {
 	RRC_SRV_UNKNOWN_SUBSCRIPTION = 17,
 	RRC_SRV_CURSOR_BEHIND_RETENTION = 18,
 	RRC_SRV_TOPIC_DELETED = 19,
-	RRC_SRV_TOPIC_VERSION = 20,   /* the topic settings changed: read them and try again */
+	RRC_SRV_TOPIC_VERSION = 20,    /* the topic settings changed: read them and try again */
 	RRC_SRV_CONFIRM_REQUIRED = 21, /* the change reduces something and was not confirmed */
-	RRC_SRV_CONFLICT = 22          /* a prepare holds a message id that is already taken */
+	RRC_SRV_CONFLICT = 22,         /* a prepare holds a message id that is already taken */
+	RRC_SRV_EXT_MISSING = 23       /* an extension is not loaded on a node */
 } rrc_server_error_t;
 
 typedef struct rrc_conn rrc_conn_t;
@@ -91,13 +92,22 @@ typedef struct rrc_server_info {
 #define RRC_RETENTION_DEFAULT 0u
 #define RRC_RETENTION_FOREVER UINT64_MAX
 
-/* A zero field takes the default of the server ([topic_defaults]). */
+#define RRC_EXT_NAME_MAX 63u
+#define RRC_EXTS_MAX 8u
+
+/*
+ * A zero field takes the default of the server ([topic_defaults]). extensions lists the names of
+ * extensions to enable with the topic, in one entry with the create: it is all or nothing. It may
+ * be NULL when extension_count is 0.
+ */
 typedef struct rrc_topic_options {
 	uint32_t partitions;
 	uint64_t max_message_bytes;
 	uint64_t segment_bytes;
 	uint64_t retention_ms; /* RRC_RETENTION_FOREVER keeps for ever */
 	uint8_t encryption;    /* RRC_ENC_* */
+	const char *const *extensions;
+	size_t extension_count; /* at most RRC_EXTS_MAX */
 } rrc_topic_options_t;
 
 typedef struct rrc_topic_created {
@@ -286,6 +296,37 @@ typedef struct rrc_topic_alter_info {
  */
 rrc_status_t rrc_topic_alter(rrc_conn_t *conn, const char *name, const rrc_topic_change_t *change,
                              int dry_run, int confirm_reduction, rrc_topic_alter_info_t *out);
+
+/*
+ * A change of the enabled extensions of a topic. expected_version is the extension version of the
+ * topic (1 when it was created, up by 1 with each change). At least one name in all, no name in
+ * both lists, at most RRC_EXTS_MAX in each list. A list may be NULL when its count is 0.
+ */
+typedef struct rrc_topic_ext_change {
+	uint32_t expected_version;
+	const char *const *enable;
+	size_t enable_count;
+	const char *const *disable;
+	size_t disable_count;
+} rrc_topic_ext_change_t;
+
+typedef struct rrc_topic_ext_info {
+	uint32_t topic_id;
+	uint32_t ext_version; /* after the change, or the current one for a dry run */
+	uint32_t added;
+	uint32_t removed;
+	uint32_t enabled;   /* extensions enabled after the change */
+	uint64_t log_index; /* 0 for a dry run or a change that alters nothing */
+} rrc_topic_ext_info_t;
+
+/*
+ * Enable or disable extensions on a topic, or with dry_run not 0 only check the change. Needs admin
+ * on the name. The request follows a redirect to the leader. An extension that a node has not
+ * loaded fails with RRC_SRV_EXT_MISSING. A stale version fails with RRC_SRV_TOPIC_VERSION. A change
+ * returns after the leader has applied it. Out may be NULL.
+ */
+rrc_status_t rrc_topic_ext(rrc_conn_t *conn, const char *name, const rrc_topic_ext_change_t *change,
+                           int dry_run, rrc_topic_ext_info_t *out);
 
 /*
  * Read the ACL rules. Needs admin on "*". principal is NULL for every rule, else only the rules

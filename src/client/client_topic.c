@@ -22,8 +22,30 @@ _Static_assert(RRC_ALTER_RETENTION == RR_NET_ALTER_RETENTION &&
                    RRC_ALTER_SEGMENT == RR_NET_ALTER_SEGMENT,
                "the public alter mask bits are the wire bits");
 
+_Static_assert((int) RRC_SRV_EXT_MISSING == (int) RR_NET_ERR_EXT_MISSING &&
+                   RRC_EXT_NAME_MAX == RR_NET_EXT_NAME_BYTES && RRC_EXTS_MAX == RR_NET_EXTS_MAX,
+               "the public extension values are the wire values");
+
 _Static_assert(RRC_TOPIC_NAME_MAX == RR_NET_TOPIC_NAME_BYTES,
                "the public name limit is the wire limit");
+
+static int fill_names(rr_net_ext_names_t *out, const char *const *in, size_t count)
+{
+	if (count > RR_NET_EXTS_MAX || (count > 0 && in == NULL)) {
+		return 0;
+	}
+
+	for (size_t i = 0; i < count; i++) {
+		if (in[i] == NULL || strlen(in[i]) > RR_NET_EXT_NAME_BYTES) {
+			return 0;
+		}
+
+		snprintf(out->name[i], sizeof(out->name[i]), "%s", in[i]);
+	}
+
+	out->count = (uint8_t) count;
+	return 1;
+}
 
 rrc_status_t rrc_topic_create(rrc_conn_t *c, const char *name, const rrc_topic_options_t *opts,
                               rrc_topic_created_t *out)
@@ -48,6 +70,10 @@ rrc_status_t rrc_topic_create(rrc_conn_t *c, const char *name, const rrc_topic_o
 		m.max_message_bytes = opts->max_message_bytes;
 		m.retention_ms = opts->retention_ms;
 		m.encryption = opts->encryption;
+
+		if (!fill_names(&m.exts, opts->extensions, opts->extension_count)) {
+			return RRC_ERR_ARG;
+		}
 	}
 
 	if (rr_net_topic_create_encode(&m, body, &len) != RR_OK) {
@@ -307,6 +333,56 @@ rrc_status_t rrc_topic_alter(rrc_conn_t *c, const char *name, const rrc_topic_ch
 		out->detach_files = ok.detach_files;
 		out->detach_bytes = ok.detach_bytes;
 		out->detach_messages = ok.detach_messages;
+		out->log_index = ok.index;
+	}
+
+	return RRC_OK;
+}
+
+rrc_status_t rrc_topic_ext(rrc_conn_t *c, const char *name, const rrc_topic_ext_change_t *change,
+                           int dry_run, rrc_topic_ext_info_t *out)
+{
+	rr_net_topic_ext_t m = {0};
+	uint8_t body[RR_NET_TOPIC_EXT_MAX_BYTES];
+	uint8_t reply[RRC_REPLY_MAX];
+	size_t len = 0;
+	size_t rlen = 0;
+
+	if (c == NULL || name == NULL || change == NULL || !rr_topic_name_valid(name) ||
+	    !fill_names(&m.enable, change->enable, change->enable_count) ||
+	    !fill_names(&m.disable, change->disable, change->disable_count)) {
+		return RRC_ERR_ARG;
+	}
+
+	m.request_id = c->next_id++;
+	m.flags = dry_run ? RR_NET_EXT_DRY_RUN : 0u;
+	m.expected_version = change->expected_version;
+	snprintf(m.name, sizeof(m.name), "%s", name);
+
+	if (rr_net_topic_ext_encode(&m, body, &len) != RR_OK) {
+		return RRC_ERR_ARG;
+	}
+
+	rrc_status_t rc = rrci_request(c, RR_NET_FRAME_TOPIC_EXT, body, len, RR_NET_FRAME_TOPIC_EXT_OK,
+	                               reply, sizeof(reply), &rlen);
+
+	if (rc != RRC_OK) {
+		return rc;
+	}
+
+	rr_net_topic_ext_ok_t ok;
+
+	if (rr_net_topic_ext_ok_decode(reply, rlen, &ok) != RR_OK ||
+	    (ok.flags & RR_NET_EXT_DRY_RUN) != (m.flags & RR_NET_EXT_DRY_RUN)) {
+		return RRC_ERR_PROTOCOL;
+	}
+
+	if (out != NULL) {
+		out->topic_id = ok.topic_id;
+		out->ext_version = ok.ext_version;
+		out->added = ok.added;
+		out->removed = ok.removed;
+		out->enabled = ok.enabled;
 		out->log_index = ok.index;
 	}
 

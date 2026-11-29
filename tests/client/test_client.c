@@ -278,6 +278,75 @@ static int test_alter(void)
 	return 0;
 }
 
+/* No node has the extension, so a change is refused and a create leaves no topic. */
+static int test_ext(void)
+{
+	rrc_options_t o = options(tc_ports[(tc_leader() + 1) % TC_NODES], "admin");
+	rrc_conn_t *f = NULL;
+	rrc_conn_t *u = NULL;
+	rrc_topic_info_t *list = NULL;
+	size_t count = 0;
+	const char *one[] = {"nothere"};
+	const char *dup[] = {"nothere", "other"};
+	const char *many[9] = {"a", "b", "c", "d", "e", "f", "g", "h", "i"};
+	rrc_topic_ext_change_t ch = {.expected_version = 1, .enable = one, .enable_count = 1};
+	rrc_topic_options_t opts = {.extensions = one, .extension_count = 1};
+
+	CHECK(rrc_connect(&o, &f) == RRC_OK);
+
+	CHECK(rrc_topic_ext(f, "orders", &ch, 1, NULL) == RRC_ERR_SERVER);
+	CHECK(rrc_last_server_error(f) == RRC_SRV_EXT_MISSING);
+	CHECK(rrc_topic_ext(f, "orders", &ch, 0, NULL) == RRC_ERR_SERVER);
+	CHECK(rrc_last_server_error(f) == RRC_SRV_EXT_MISSING);
+	CHECK(rrc_peer_port(f) == tc_ports[tc_leader()]);
+
+	CHECK(rrc_topic_ext(f, "nothing", &ch, 1, NULL) == RRC_ERR_SERVER);
+	CHECK(rrc_last_server_error(f) == RRC_SRV_UNKNOWN_TOPIC);
+
+	CHECK(rrc_topic_create(f, "withext", &opts, NULL) == RRC_ERR_SERVER);
+	CHECK(rrc_last_server_error(f) == RRC_SRV_EXT_MISSING);
+	CHECK(rrc_topic_list(f, "withext", &list, &count) == RRC_OK && count == 0);
+	rrc_topic_free(list);
+
+	CHECK(rrc_topic_ext(f, "orders", NULL, 0, NULL) == RRC_ERR_ARG);
+	CHECK(rrc_topic_ext(NULL, "orders", &ch, 0, NULL) == RRC_ERR_ARG);
+	CHECK(rrc_topic_ext(f, "__cursors", &ch, 0, NULL) == RRC_ERR_ARG);
+	ch.enable_count = 0;
+	CHECK(rrc_topic_ext(f, "orders", &ch, 0, NULL) == RRC_ERR_ARG);
+	ch.enable = many;
+	ch.enable_count = 9;
+	CHECK(rrc_topic_ext(f, "orders", &ch, 0, NULL) == RRC_ERR_ARG);
+	ch.enable = dup;
+	ch.enable_count = 2;
+	ch.disable = one;
+	ch.disable_count = 1;
+	CHECK(rrc_topic_ext(f, "orders", &ch, 0, NULL) == RRC_ERR_ARG);
+	ch.enable = NULL;
+	CHECK(rrc_topic_ext(f, "orders", &ch, 0, NULL) == RRC_ERR_ARG);
+	one[0] = "Bad Name";
+	ch.enable = one;
+	ch.enable_count = 1;
+	ch.disable = NULL;
+	ch.disable_count = 0;
+	CHECK(rrc_topic_ext(f, "orders", &ch, 0, NULL) == RRC_ERR_ARG);
+	CHECK(rrc_topic_create(f, "withext", &opts, NULL) == RRC_ERR_ARG);
+	opts.extensions = NULL;
+	CHECK(rrc_topic_create(f, "withext", &opts, NULL) == RRC_ERR_ARG);
+
+	o = options(tc_ports[0], "user");
+	CHECK(rrc_connect(&o, &u) == RRC_OK);
+	one[0] = "nothere";
+	ch.enable = one;
+	ch.enable_count = 1;
+	CHECK(rrc_topic_ext(u, "orders", &ch, 0, NULL) == RRC_ERR_SERVER);
+	CHECK(rrc_last_server_error(u) == RRC_SRV_DENIED);
+	CHECK(rrc_topic_ext(u, "nothing", &ch, 1, NULL) == RRC_ERR_SERVER);
+	CHECK(rrc_last_server_error(u) == RRC_SRV_DENIED);
+	rrc_close(u);
+	rrc_close(f);
+	return 0;
+}
+
 /* One message, committed. The checks come from the server. */
 static int test_publish(void)
 {
@@ -393,6 +462,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_alter();
+	}
+
+	if (rc == 0) {
+		rc = test_ext();
 	}
 
 	if (rc == 0) {
