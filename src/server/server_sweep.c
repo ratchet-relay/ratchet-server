@@ -5,6 +5,7 @@
 #include "core/topic_name.h"
 #include "platform/dir.h"
 #include "platform/file.h"
+#include "server/server.h"
 #include "server_state_internal.h"
 #include "storage/segment_files.h"
 
@@ -126,6 +127,35 @@ typedef struct sweep_all {
 	uint32_t removed;
 } sweep_all_t;
 
+static rr_status_t count_entry(const char *name, void *ctx)
+{
+	RR_UNUSED(name);
+	(*(uint32_t *) ctx)++;
+	return RR_OK;
+}
+
+/* A kill between the last file delete and the folder remove leaves an empty folder of no topic. */
+static void remove_if_empty(struct rr_server *srv, const char *topic, const char *path)
+{
+	rr_path_kind_t kind = RR_PATH_OTHER;
+	uint32_t entries = 0;
+	uint32_t id = 0;
+
+	if (rr_path_kind(path, &kind) != RR_OK || kind != RR_PATH_DIR ||
+	    rr_server_topic_find(srv, topic, &id) != RR_ERR_NOT_FOUND ||
+	    rr_dir_list(path, count_entry, &entries) != RR_OK || entries != 0) {
+		return;
+	}
+
+	if (rr_dir_remove(path) == RR_OK) {
+		rr_status_t sync = rr_dir_sync(srv->cfg.global.data_dir);
+
+		RR_UNUSED(sync);
+		RR_LOG_INFO("removed the empty folder of a topic that does not exist (data_dir = %s)",
+		            srv->cfg.global.data_dir);
+	}
+}
+
 static rr_status_t visit_folder(const char *name, void *ctx)
 {
 	sweep_all_t *a = ctx;
@@ -147,6 +177,7 @@ static rr_status_t visit_folder(const char *name, void *ctx)
 
 	RR_UNUSED(st);
 	a->removed += n;
+	remove_if_empty(a->srv, name, path);
 	return RR_OK;
 }
 

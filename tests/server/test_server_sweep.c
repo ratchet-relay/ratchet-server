@@ -23,6 +23,7 @@
 #define GROUP_DIR TXLOG "/1"
 #define TOPICS ROOT "/topics"
 #define TARGET ROOT "/target"
+#define TARGET2 ROOT "/target2"
 #define SEG0 "/p00000-00000000000000000000.prt"
 
 static rr_status_t rm_visit(const char *name, void *ctx)
@@ -52,6 +53,9 @@ static void rm_dir(const char *path)
 static void clean(void)
 {
 	rr_file_unlink(TOPICS "/link");
+	rr_file_unlink(TOPICS "/link2");
+	rm_dir(TOPICS "/hollow");
+	rm_dir(TARGET2);
 	rm_dir(TOPICS "/orphan");
 	rm_dir(TOPICS "/future");
 	rm_dir(TOPICS "/mixed");
@@ -166,8 +170,13 @@ static int test_sweep(void)
 	CHECK(plant_bytes(TOPICS "/bad" SEG0, 0x5a, 200) == 0);
 	CHECK(plant(TARGET, a) == 0);
 	CHECK(symlink("../target", TOPICS "/link") == 0);
+	CHECK(rr_dir_create_all(TOPICS "/hollow") == RR_OK);
+	CHECK(rr_dir_create_all(TARGET2) == RR_OK);
+	CHECK(symlink("../target2", TOPICS "/link2") == 0);
 
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(!exists(TOPICS "/hollow"));
+	CHECK(exists(TARGET2) && exists(TOPICS "/link2"));
 	CHECK(!exists(TOPICS "/orphan"));
 	CHECK(exists(TOPICS "/future" SEG0));
 	CHECK(!exists(TOPICS "/mixed" SEG0) && exists(TOPICS "/mixed/notes.txt"));
