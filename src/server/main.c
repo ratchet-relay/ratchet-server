@@ -20,6 +20,7 @@
 
 #define USAGE                                                                                      \
 	"usage: rrd [--config <file>] [-D <datadir>] [--check]\n"                                      \
+	"       rrd [--config <file>] [-D <datadir>] --print-pid-file | --print-log-file\n"            \
 	"       rrd --extension-info <module> | rrd --extension-check <module> <key> <value>\n"
 
 /* While a shutdown runs, the current step is logged again at this interval. */
@@ -188,6 +189,8 @@ int main(int argc, char **argv)
 	const char *datadir = getenv("RRDATA");
 	const char *path = NULL;
 	bool check_only = false;
+	bool print_pid = false;
+	bool print_log = false;
 
 	if (argc == 3 && strcmp(argv[1], "--extension-info") == 0) {
 		return rr_extinfo_describe(argv[2]);
@@ -204,6 +207,10 @@ int main(int argc, char **argv)
 			path = argv[++i];
 		} else if (strcmp(argv[i], "--check") == 0) {
 			check_only = true;
+		} else if (strcmp(argv[i], "--print-pid-file") == 0) {
+			print_pid = true;
+		} else if (strcmp(argv[i], "--print-log-file") == 0) {
+			print_log = true;
 		} else {
 			fputs(USAGE, stderr);
 			return 2;
@@ -219,6 +226,11 @@ int main(int argc, char **argv)
 	    rr_config_validate(&cfg, err, sizeof(err)) != RR_OK) {
 		fprintf(stderr, "rrd: config error: %s\n", err);
 		return 1;
+	}
+
+	if (print_pid || print_log) {
+		puts(print_pid ? cfg.global.pid_file : cfg.global.log_file);
+		return 0;
 	}
 
 	if (check_only) {

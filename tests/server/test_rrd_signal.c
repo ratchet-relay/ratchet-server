@@ -298,6 +298,8 @@ static int test_second_instance(void)
 	return 0;
 }
 
+static int text_has(const char *path, const char *text);
+
 /* --check reads and validates the file and starts nothing: no folder, no lock, no pid file. */
 static int test_check_only(void)
 {
@@ -313,6 +315,20 @@ static int test_check_only(void)
 	CHECK(wait_exit(ok, 20000) == 0);
 	CHECK(access(ROOT "/data-check", F_OK) != 0);
 	CHECK(access(PIDFILE, F_OK) != 0);
+
+	/* rr_ctl reads the paths from rrd, so the options must print them and start nothing. */
+	pid_t pp = spawn(LOG2, ROOT "/etc/rr.conf", ROOT "/data-check", "--print-pid-file");
+
+	CHECK(pp > 0);
+	CHECK(wait_exit(pp, 20000) == 0);
+	CHECK(text_has(LOG2, PIDFILE));
+
+	pid_t pl = spawn(LOG2, ROOT "/etc/rr-file.conf", ROOT "/data-check", "--print-log-file");
+
+	CHECK(pl > 0);
+	CHECK(wait_exit(pl, 20000) == 0);
+	CHECK(text_has(LOG2, FILE_LOG));
+	CHECK(access(ROOT "/data-check", F_OK) != 0);
 
 	pid_t bad = spawn(LOG2, ROOT "/bad.conf", ROOT "/data-check", "--check");
 

@@ -63,3 +63,18 @@ install(CODE "
 	set(RR_CERTGEN_SOURCE \"${CMAKE_CURRENT_SOURCE_DIR}/rr_certgen.in\")
 ")
 install(SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/install_rr_certgen.cmake)
+
+# rr_ctl bakes the config folder and the program folder of the install. The build copy uses the
+# configure-time prefix.
+set(RR_BIN_DIR "${RR_BINDIR}")
+configure_file(${CMAKE_CURRENT_SOURCE_DIR}/rr_ctl.in ${CMAKE_CURRENT_BINARY_DIR}/rr_ctl @ONLY
+	FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE
+		WORLD_READ WORLD_EXECUTE)
+
+install(CODE "
+	set(RR_CTL_BINDIR \"${RR_INSTALL_BINDIR}\")
+	set(RR_CTL_SYSCONFDIR \"${RR_INSTALL_SYSCONFDIR}\")
+	set(RR_CTL_VERSION \"${PROJECT_VERSION}\")
+	set(RR_CTL_SOURCE \"${CMAKE_CURRENT_SOURCE_DIR}/rr_ctl.in\")
+")
+install(SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/install_rr_ctl.cmake)

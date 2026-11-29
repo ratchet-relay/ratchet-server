@@ -1,0 +1,313 @@
+#!/usr/bin/env bash
+# Start, stop, restart, reload and check a Ratchet server (rrd) on this host. Local only.
+set -u
+
+PROG=rr_ctl
+SYSCONF_DIR='@RR_SYSCONF_DIR@'
+BIN_DIR='@RR_BIN_DIR@'
+VERSION='@RR_VERSION@'
+
+# RR_CTL_RRD replaces the rrd program (tests use it).
+RRD=${RR_CTL_RRD:-$BIN_DIR/rrd}
+CONFIG="$SYSCONF_DIR/rr.conf"
+DATADIR=
+TIMEOUT=60
+START_WAIT=10
+FORCE=0
+ALLOW_ROOT=0
+COMMAND=
+CAPTURE=
+RRD_ARGS=()
+
+usage() {
+	cat <<EOF
+Usage: $PROG [options] COMMAND
+
+Commands:
+  start         start rrd in the background and wait until it runs
+  stop          stop rrd with SIGTERM and wait for the shutdown to finish
+  restart       stop, then start
+  reload        check the config file, then send SIGHUP (the log file opens again)
+  status        print the state. Exit 0 when rrd runs, 3 when it does not
+  check-config  read and check the config file, and start nothing
+
+Options:
+  --config FILE   config file (default $SYSCONF_DIR/rr.conf)
+  -D DIR          data directory (default: from rrd)
+  --timeout SECS  how long stop waits for the shutdown (default 60)
+  --force         with stop: send SIGKILL when the timeout passes. The next start recovers
+                  from the log, but a checkpoint is lost
+  --allow-root    allow start and restart as root. A server should run as its own user
+  -h, --help      show this text
+  --version       show the version
+
+The pid file and the log file come from the config file, so each node needs its own pid_file
+when several nodes run on one host.
+EOF
+}
+
+die() {
+	echo "$PROG: $*" >&2
+	exit 1
+}
+
+usage_error() {
+	echo "$PROG: $*" >&2
+	echo "Try '$PROG --help'." >&2
+	exit 2
+}
+
+cleanup() {
+	if [ -n "$CAPTURE" ]; then
+		rm -f -- "$CAPTURE"
+	fi
+}
+trap cleanup EXIT
+
+while [ $# -gt 0 ]; do
+	case $1 in
+		--config)
+			[ $# -ge 2 ] || usage_error "--config needs a file"
+			CONFIG=$2
+			shift 2
+			;;
+		-D)
+			[ $# -ge 2 ] || usage_error "-D needs a folder"
+			DATADIR=$2
+			shift 2
+			;;
+		--timeout)
+			[ $# -ge 2 ] || usage_error "--timeout needs a number of seconds"
+			TIMEOUT=$2
+			shift 2
+			;;
+		--force)
+			FORCE=1
+			shift
+			;;
+		--allow-root)
+			ALLOW_ROOT=1
+			shift
+			;;
+		-h | --help)
+			usage
+			exit 0
+			;;
+		--version)
+			echo "$PROG $VERSION"
+			exit 0
+			;;
+		-*)
+			usage_error "unknown option: $1"
+			;;
+		*)
+			[ -z "$COMMAND" ] || usage_error "give one command only"
+			COMMAND=$1
+			shift
+			;;
+	esac
+done
+
+[ -n "$COMMAND" ] || usage_error "give a command"
+
+case $TIMEOUT in
+	'' | *[!0-9]*) usage_error "--timeout must be a whole number of seconds" ;;
+esac
+
+RRD_ARGS=(--config "$CONFIG")
+if [ -n "$DATADIR" ]; then
+	RRD_ARGS+=(-D "$DATADIR")
+fi
+
+[ -x "$RRD" ] || die "cannot run $RRD"
+
+PID_FILE=
+LOG_FILE=
+
+# Ask rrd for the paths, so this script never reads the config file itself.
+load_paths() {
+	PID_FILE=$("$RRD" "${RRD_ARGS[@]}" --print-pid-file 2>&1) || die "$PID_FILE"
+	LOG_FILE=$("$RRD" "${RRD_ARGS[@]}" --print-log-file 2>&1) || die "$LOG_FILE"
+	[ -n "$PID_FILE" ] || die "pid_file is empty in $CONFIG: $PROG needs a pid file"
+}
+
+# True when the process is alive and is an rrd. A reused pid must not be signalled. When the
+# system gives no way to read the name (no /proc and no usable ps), a live pid counts as rrd.
+is_rrd() {
+	local name rc
+	kill -0 "$1" 2> /dev/null || return 1
+
+	if [ -r "/proc/$1/comm" ]; then
+		name=$(cat "/proc/$1/comm" 2> /dev/null) || return 1
+		[ "$name" = rrd ]
+		return
+	fi
+
+	name=$(ps -p "$1" -o comm= 2> /dev/null)
+	rc=$?
+	if [ "$rc" -ge 126 ]; then
+		return 0
+	fi
+	[ "$rc" -eq 0 ] || return 1
+	[ "${name##*/}" = rrd ]
+}
+
+# Print the pid in the pid file when it names a running rrd. Return 1 otherwise.
+running_pid() {
+	local pid
+	[ -f "$PID_FILE" ] || return 1
+	pid=$(head -n 1 -- "$PID_FILE" 2> /dev/null) || return 1
+	case $pid in
+		'' | *[!0-9]*) return 1 ;;
+	esac
+	is_rrd "$pid" || return 1
+	echo "$pid"
+}
+
+# Wait up to $1 seconds for the process $2 to end. Return 0 when it ended.
+wait_gone() {
+	local ticks=$(($1 * 5)) i=0
+	while [ "$i" -lt "$ticks" ]; do
+		is_rrd "$2" || return 0
+		sleep 0.2
+		i=$((i + 1))
+	done
+	is_rrd "$2" && return 1
+	return 0
+}
+
+refuse_root() {
+	if [ "$(id -u)" -eq 0 ] && [ "$ALLOW_ROOT" -ne 1 ]; then
+		die "refusing to run rrd as root; use the user that owns the data directory, or pass --allow-root"
+	fi
+}
+
+show_failure() {
+	echo "$PROG: rrd did not start" >&2
+	if [ -s "$CAPTURE" ]; then
+		echo "--- output of rrd ---" >&2
+		tail -n 20 -- "$CAPTURE" >&2
+	fi
+	if [ "$LOG_FILE" != stderr ] && [ -f "$LOG_FILE" ]; then
+		echo "--- last lines of $LOG_FILE ---" >&2
+		tail -n 20 -- "$LOG_FILE" >&2
+	fi
+}
+
+cmd_check_config() {
+	"$RRD" "${RRD_ARGS[@]}" --check
+}
+
+cmd_status() {
+	local pid
+	if pid=$(running_pid); then
+		echo "rrd is running (pid $pid)"
+		return 0
+	fi
+	if [ -f "$PID_FILE" ]; then
+		echo "rrd is not running (stale pid file $PID_FILE)"
+	else
+		echo "rrd is not running"
+	fi
+	return 3
+}
+
+cmd_start() {
+	local pid child i
+	refuse_root
+	cmd_check_config > /dev/null || { cmd_check_config; return 1; }
+
+	if pid=$(running_pid); then
+		echo "rrd is already running (pid $pid)"
+		return 0
+	fi
+
+	rm -f -- "$PID_FILE"
+	CAPTURE=$(mktemp "${TMPDIR:-/tmp}/rr_ctl.XXXXXX") || die "cannot make a temporary file"
+
+	if command -v setsid > /dev/null 2>&1; then
+		setsid "$RRD" "${RRD_ARGS[@]}" > "$CAPTURE" 2>&1 < /dev/null &
+	else
+		"$RRD" "${RRD_ARGS[@]}" > "$CAPTURE" 2>&1 < /dev/null &
+	fi
+	child=$!
+
+	i=0
+	while [ "$i" -lt $((START_WAIT * 5)) ]; do
+		if pid=$(running_pid); then
+			break
+		fi
+		if ! kill -0 "$child" 2> /dev/null; then
+			# The pid file may have been written just before the exit.
+			sleep 0.2
+			pid=$(running_pid) || { show_failure; return 1; }
+			break
+		fi
+		sleep 0.2
+		i=$((i + 1))
+	done
+
+	[ -n "${pid:-}" ] || { show_failure; return 1; }
+
+	# A server that dies in the first second has a start-up fault.
+	sleep 1
+	pid=$(running_pid) || { show_failure; return 1; }
+	echo "rrd started (pid $pid)"
+}
+
+cmd_stop() {
+	local pid
+	if ! pid=$(running_pid); then
+		rm -f -- "$PID_FILE"
+		echo "rrd is not running"
+		return 0
+	fi
+
+	kill -TERM "$pid" || die "cannot signal rrd (pid $pid)"
+	echo "rrd (pid $pid): stopping, the shutdown saves a checkpoint"
+
+	if wait_gone "$TIMEOUT" "$pid"; then
+		rm -f -- "$PID_FILE"
+		echo "rrd stopped"
+		return 0
+	fi
+
+	if [ "$FORCE" -ne 1 ]; then
+		die "rrd (pid $pid) is still running after $TIMEOUT s; it may still save its checkpoint. Wait longer with --timeout, or send SIGKILL with --force (the next start recovers from the log)"
+	fi
+
+	kill -KILL "$pid" 2> /dev/null
+	wait_gone 5 "$pid" || die "rrd (pid $pid) did not end after SIGKILL"
+	rm -f -- "$PID_FILE"
+	echo "rrd killed (SIGKILL)"
+}
+
+cmd_reload() {
+	local pid
+	pid=$(running_pid) || die "rrd is not running"
+	cmd_check_config || die "the config file is not valid, nothing was reloaded"
+	kill -HUP "$pid" || die "cannot signal rrd (pid $pid)"
+	echo "rrd (pid $pid): reload requested"
+}
+
+case $COMMAND in
+	check-config)
+		cmd_check_config
+		;;
+	status | start | stop | restart | reload)
+		load_paths
+		case $COMMAND in
+			status) cmd_status ;;
+			start) cmd_start ;;
+			stop) cmd_stop ;;
+			reload) cmd_reload ;;
+			restart)
+				refuse_root
+				cmd_stop && cmd_start
+				;;
+		esac
+		;;
+	*)
+		usage_error "unknown command: $COMMAND"
+		;;
+esac
