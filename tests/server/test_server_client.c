@@ -223,6 +223,7 @@ static void make_config(int i, int nodes, const char *admin)
 	}
 
 	g->peer_count = k;
+	snprintf(g->datadir, sizeof(g->datadir), ROOT "/n%d", i + 1);
 
 	if (reload_conf != NULL) {
 		snprintf(g->datadir, sizeof(g->datadir), ROOT);
@@ -344,7 +345,7 @@ static int create(rrt_client_t *c, uint32_t rid, const char *name, uint32_t part
                   reply_t *r)
 {
 	rr_net_topic_create_t m = {0};
-	uint8_t body[RR_NET_TOPIC_CREATE_FIXED + RR_NET_TOPIC_NAME_BYTES];
+	uint8_t body[RR_NET_TOPIC_CREATE_MAX_BYTES];
 	size_t len = 0;
 
 	m.request_id = rid;
@@ -1320,6 +1321,116 @@ static int test_ext_hooks(void)
 	CHECK(hook_count(&dl, 20) >= 1);
 	rr_ext_unload(m);
 	rr_dl_close(&dl);
+	return 0;
+}
+
+static int ext_change(rrt_client_t *c, uint32_t rid, const char *topic, uint32_t version,
+                      uint16_t flags, const char *enable, const char *disable, reply_t *r)
+{
+	rr_net_topic_ext_t m = {0};
+	uint8_t body[RR_NET_TOPIC_EXT_MAX_BYTES];
+	size_t len = 0;
+
+	m.request_id = rid;
+	m.flags = flags;
+	m.expected_version = version;
+	snprintf(m.name, sizeof(m.name), "%s", topic);
+
+	if (enable != NULL) {
+		snprintf(m.enable.name[0], sizeof(m.enable.name[0]), "%s", enable);
+		m.enable.count = 1;
+	}
+
+	if (disable != NULL) {
+		snprintf(m.disable.name[0], sizeof(m.disable.name[0]), "%s", disable);
+		m.disable.count = 1;
+	}
+
+	CHECK(rr_net_topic_ext_encode(&m, body, &len) == RR_OK);
+	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_TOPIC_EXT, body, len) == 0);
+	return recv_reply(c, r);
+}
+
+static int create_ext(rrt_client_t *c, uint32_t rid, const char *name, const char *ext, reply_t *r)
+{
+	rr_net_topic_create_t m = {0};
+	uint8_t body[RR_NET_TOPIC_CREATE_MAX_BYTES];
+	size_t len = 0;
+
+	m.request_id = rid;
+	m.partition_count = 1;
+	m.encryption = RR_NET_ENC_OFF;
+	snprintf(m.name, sizeof(m.name), "%s", name);
+	snprintf(m.exts.name[0], sizeof(m.exts.name[0]), "%s", ext);
+	m.exts.count = 1;
+	CHECK(rr_net_topic_create_encode(&m, body, &len) == RR_OK);
+	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_TOPIC_CREATE, body, len) == 0);
+	return recv_reply(c, r);
+}
+
+/* A TOPIC_EXT_OK that shows the given version, index state, counts and flags. */
+static int is_ext_ok(const reply_t *r, uint32_t rid, uint16_t flags, int has_index,
+                     uint32_t version, uint32_t added, uint32_t removed, uint32_t enabled)
+{
+	rr_net_topic_ext_ok_t ok;
+
+	return r->type == RR_NET_FRAME_TOPIC_EXT_OK &&
+	       rr_net_topic_ext_ok_decode(r->body, r->len, &ok) == RR_OK && ok.request_id == rid &&
+	       ok.flags == flags && (ok.index != 0) == (has_index != 0) && ok.ext_version == version &&
+	       ok.added == added && ok.removed == removed && ok.enabled == enabled;
+}
+
+static int test_topic_ext(void)
+{
+	rr_ext_manager_t *m = NULL;
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint32_t id = 0;
+
+	clean_nodes();
+	CHECK(load_veto(&m) == 0);
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "orders", 1, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 1, &id));
+
+	/* The right is checked before the lookup: a topic that does not exist looks the same. */
+	CHECK(ext_change(&user, 2, "orders", 1, 0, "test_veto", NULL, &r) == 0);
+	CHECK(is_error(&r, 2, RR_NET_ERR_DENIED));
+	CHECK(ext_change(&user, 3, "nothing", 1, 0, "test_veto", NULL, &r) == 0);
+	CHECK(is_error(&r, 3, RR_NET_ERR_DENIED));
+	CHECK(ext_change(&admin, 4, "nothing", 1, 0, "test_veto", NULL, &r) == 0);
+	CHECK(is_error(&r, 4, RR_NET_ERR_UNKNOWN_TOPIC));
+
+	/* A dry run changes nothing. */
+	CHECK(ext_change(&admin, 5, "orders", 1, RR_NET_EXT_DRY_RUN, "test_veto", NULL, &r) == 0);
+	CHECK(is_ext_ok(&r, 5, RR_NET_EXT_DRY_RUN, 0, 1, 1, 0, 1));
+	CHECK(ext_change(&admin, 6, "orders", 1, 0, "not_loaded", NULL, &r) == 0);
+	CHECK(is_error(&r, 6, RR_NET_ERR_EXT_MISSING));
+
+	/* An enable bumps the version, a stale version is refused, a repeat alters nothing. */
+	CHECK(ext_change(&admin, 7, "orders", 1, 0, "test_veto", NULL, &r) == 0);
+	CHECK(is_ext_ok(&r, 7, 0, 1, 2, 1, 0, 1));
+	CHECK(ext_change(&admin, 8, "orders", 1, 0, "test_veto", NULL, &r) == 0);
+	CHECK(is_error(&r, 8, RR_NET_ERR_TOPIC_VERSION));
+	CHECK(ext_change(&admin, 9, "orders", 2, 0, "test_veto", NULL, &r) == 0);
+	CHECK(is_ext_ok(&r, 9, 0, 0, 2, 0, 0, 1));
+	CHECK(ext_change(&admin, 10, "orders", 2, 0, NULL, "test_veto", &r) == 0);
+	CHECK(is_ext_ok(&r, 10, 0, 1, 3, 0, 1, 0));
+
+	/* A create with an extension is atomic: a missing one leaves no topic behind. */
+	CHECK(create_ext(&admin, 11, "audit", "not_loaded", &r) == 0);
+	CHECK(is_error(&r, 11, RR_NET_ERR_EXT_MISSING));
+	CHECK(create(&admin, 12, "audit", 1, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 12, &id));
+	CHECK(create_ext(&admin, 13, "billing", "test_veto", &r) == 0 && is_ok(&r, 13, &id));
+	CHECK(ext_change(&admin, 14, "billing", 1, 0, NULL, "test_veto", &r) == 0);
+	CHECK(is_ext_ok(&r, 14, 0, 1, 2, 0, 1, 0));
+
+	rrt_client_close(&user);
+	rrt_client_close(&admin);
+	stop_nodes(1);
+	rr_ext_unload(m);
 	return 0;
 }
 
@@ -3974,6 +4085,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_ext_hooks();
+	}
+
+	if (rc == 0) {
+		rc = test_topic_ext();
 	}
 
 	if (rc == 0) {

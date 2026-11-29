@@ -95,6 +95,9 @@ void rr_srvcl_reply_status(struct rr_server *srv, rr_status_t st, uint32_t reque
 		case RR_ERR_LIMIT:
 			rr_srvcl_set_error(reply, request_id, RR_NET_ERR_LIMIT);
 			break;
+		case RR_ERR_EXT_MISSING:
+			rr_srvcl_set_error(reply, request_id, RR_NET_ERR_EXT_MISSING);
+			break;
 		case RR_ERR_DENIED:
 			rr_srvcl_redirect(srv, request_id, reply);
 			break;
@@ -144,7 +147,7 @@ static void handle_topic_create(struct rr_server *srv, client_req_t *req)
 	}
 
 	if (rr_net_topic_create_decode(req->body, req->len, &m) != RR_OK ||
-	    m.encryption > RR_NET_ENC_OFF || m.exts.count != 0) {
+	    m.encryption > RR_NET_ENC_OFF) {
 		rr_srvcl_set_error(req->reply, rr_srvcl_request_id(req->body, req->len),
 		                   RR_NET_ERR_BAD_REQUEST);
 		rr_srvcl_complete(srv, req);
@@ -164,6 +167,11 @@ static void handle_topic_create(struct rr_server *srv, client_req_t *req)
 	spec.max_message_bytes = m.max_message_bytes;
 	spec.retention_ms = m.retention_ms;
 	spec.encryption = encryption_of(m.encryption);
+	spec.extension_count = m.exts.count;
+
+	for (size_t i = 0; i < m.exts.count; i++) {
+		spec.extensions[i] = m.exts.name[i];
+	}
 
 	rr_status_t st = rr_server_topic_create(srv, &spec, &req->topic_id, &req->index);
 
@@ -218,6 +226,7 @@ static void answer_topic(struct rr_server *srv, client_req_t *req)
 
 static void answer_drop(struct rr_server *srv, client_req_t *req);
 static void answer_alter(struct rr_server *srv, client_req_t *req);
+static void answer_ext(struct rr_server *srv, client_req_t *req);
 
 /* Raft thread. Answer the pending request once its entry is applied, or when it times out. */
 static void check_pending(struct rr_server *srv)
@@ -240,6 +249,8 @@ static void check_pending(struct rr_server *srv)
 			answer_drop(srv, req);
 		} else if (req->type == RR_NET_FRAME_TOPIC_ALTER) {
 			answer_alter(srv, req);
+		} else if (req->type == RR_NET_FRAME_TOPIC_EXT) {
+			answer_ext(srv, req);
 		} else {
 			answer_acl(srv, req);
 		}
@@ -531,6 +542,109 @@ static void answer_alter(struct rr_server *srv, client_req_t *req)
 	}
 }
 
+static void ext_reply(rr_net_client_reply_t *reply, uint32_t request_id, uint16_t flags,
+                      uint64_t index, uint32_t version, const rr_server_ext_impact_t *im)
+{
+	rr_net_topic_ext_ok_t ok = {.request_id = request_id,
+	                            .flags = flags,
+	                            .index = index,
+	                            .topic_id = im->topic_id,
+	                            .ext_version = version,
+	                            .added = im->added,
+	                            .removed = im->removed,
+	                            .enabled = im->count};
+
+	rr_net_topic_ext_ok_encode(&ok, reply->body);
+	reply->type = RR_NET_FRAME_TOPIC_EXT_OK;
+	reply->len = RR_NET_TOPIC_EXT_OK_BYTES;
+}
+
+/* Raft thread. Same flow as handle_topic_alter, with the extension version. */
+static void handle_topic_ext(struct rr_server *srv, client_req_t *req)
+{
+	rr_net_topic_ext_t m;
+	rr_server_ext_spec_t spec = {0};
+	uint64_t now = 0;
+
+	if (rr_net_topic_ext_decode(req->body, req->len, &m) != RR_OK) {
+		rr_srvcl_set_error(req->reply, rr_srvcl_request_id(req->body, req->len),
+		                   RR_NET_ERR_BAD_REQUEST);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
+	bool dry = (m.flags & RR_NET_EXT_DRY_RUN) != 0;
+
+	if (!dry && rr_srvcl_pending_busy(srv, req)) {
+		return;
+	}
+
+	/* Check the right first, so a client cannot find out which topics exist. */
+	if (!rr_server_authorize(srv, req->principal, m.name, RR_ACL_ADMIN)) {
+		RR_LOG_WARN("a client was denied an extension change: no ACL rule gives it admin");
+		rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_DENIED);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
+	spec.name = m.name;
+	spec.expected_version = m.expected_version;
+	spec.enable_count = m.enable.count;
+	spec.disable_count = m.disable.count;
+
+	for (size_t i = 0; i < m.enable.count; i++) {
+		spec.enable[i] = m.enable.name[i];
+	}
+
+	for (size_t i = 0; i < m.disable.count; i++) {
+		spec.disable[i] = m.disable.name[i];
+	}
+
+	rr_status_t st = rr_server_topic_ext_impact(srv, &spec, &req->ext_impact);
+
+	if (st == RR_OK && dry) {
+		ext_reply(req->reply, m.request_id, RR_NET_EXT_DRY_RUN, 0, req->ext_impact.ext_version,
+		          &req->ext_impact);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
+	if (st == RR_OK) {
+		st = rr_server_topic_ext(srv, &spec, &req->index);
+	}
+
+	if (st == RR_OK && req->index == 0) {
+		ext_reply(req->reply, m.request_id, 0, 0, req->ext_impact.ext_version, &req->ext_impact);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
+	if (st != RR_OK || rr_clock_monotonic_us(&now) != RR_OK) {
+		alter_status(srv, st != RR_OK ? st : RR_ERR_IO, m.request_id, req->reply);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
+	req->request_id = m.request_id;
+	req->topic_id = req->ext_impact.topic_id;
+	req->deadline_us = now + CLIENT_PENDING_US;
+	srv->cl_pending = req;
+}
+
+/* Raft thread. The change is applied: tell the client whether the extension version moved. */
+static void answer_ext(struct rr_server *srv, client_req_t *req)
+{
+	rr_topic_def_t def;
+
+	if (rr_apply_topic_def(srv->replay.apply, req->topic_id, &def) != RR_OK) {
+		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_UNKNOWN_TOPIC);
+	} else if (def.ext_version > req->ext_impact.ext_version) {
+		ext_reply(req->reply, req->request_id, 0, req->index, def.ext_version, &req->ext_impact);
+	} else {
+		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_TOPIC_VERSION);
+	}
+}
+
 /* Raft thread. Read one rule of the applied table, filtered by principal when one is given. */
 static void handle_acl_list(struct rr_server *srv, client_req_t *req)
 {
@@ -673,6 +787,9 @@ static void dispatch(struct rr_server *srv, client_req_t *req)
 			break;
 		case RR_NET_FRAME_TOPIC_ALTER:
 			handle_topic_alter(srv, req);
+			break;
+		case RR_NET_FRAME_TOPIC_EXT:
+			handle_topic_ext(srv, req);
 			break;
 		case RR_NET_FRAME_SUBSCRIBE:
 			rr_srvsub_subscribe(srv, req);

@@ -141,7 +141,7 @@ static int expect_closed(rrt_client_t *c)
 static int send_topic_create(rrt_client_t *c, uint32_t request_id)
 {
 	rr_net_topic_create_t m = {0};
-	uint8_t body[RR_NET_TOPIC_CREATE_FIXED + RR_NET_TOPIC_NAME_BYTES];
+	uint8_t body[RR_NET_TOPIC_CREATE_MAX_BYTES];
 	size_t len = 0;
 
 	m.request_id = request_id;

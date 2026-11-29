@@ -31,15 +31,16 @@ typedef struct client_req {
 	uint64_t index;
 	uint64_t deadline_us;
 	char name[RR_TOPIC_NAME_MAX];
-	rr_server_drop_impact_t impact; /* a TOPIC_DROP that waits: the counts before the drop */
+	rr_server_drop_impact_t impact;        /* a TOPIC_DROP that waits: the counts before the drop */
 	rr_server_alter_impact_t alter_impact; /* a TOPIC_ALTER that waits: the change and its impact */
-	struct client_req *wait_next;   /* the list of commits that wait, in log order */
-	uint8_t wait_kind;              /* RR_SRVCL_WAIT_* */
-	uint64_t txn_index;             /* the PREPARE index, for a PREPARE or a decision */
-	uint64_t pending_bytes;         /* payload bytes of a PREPARE that is not applied yet */
-	uint32_t seek_sub;              /* a SEEK that waits: the subscription id, */
-	uint32_t seek_gen;              /* the generation that its SET will make, */
-	uint64_t seek_value;            /* and the cursor value that it sets */
+	rr_server_ext_impact_t ext_impact;     /* a TOPIC_EXT that waits: the change and its impact */
+	struct client_req *wait_next;          /* the list of commits that wait, in log order */
+	uint8_t wait_kind;                     /* RR_SRVCL_WAIT_* */
+	uint64_t txn_index;                    /* the PREPARE index, for a PREPARE or a decision */
+	uint64_t pending_bytes;                /* payload bytes of a PREPARE that is not applied yet */
+	uint32_t seek_sub;                     /* a SEEK that waits: the subscription id, */
+	uint32_t seek_gen;                     /* the generation that its SET will make, */
+	uint64_t seek_value;                   /* and the cursor value that it sets */
 
 	/* A commit that an extension watches: set by rr_srvhook_commit_before, cleared by _after. */
 	uint32_t hook_kind; /* RR_EXT_COMMIT_*, 0 when no after_commit is owed */
@@ -57,8 +58,9 @@ typedef struct client_req {
  * Extension hooks of the publish and commit path. Raft thread. Each does nothing when no extension
  * has hooks. A before function returns the error code of a reject by an extension, or 0.
  */
-uint16_t rr_srvhook_publish_before(struct rr_server *srv, const client_req_t *req, const rr_net_publish_msg_t *m,
-                                   bool in_txn, rr_ext_publish_event_t *ev);
+uint16_t rr_srvhook_publish_before(struct rr_server *srv, const client_req_t *req,
+                                   const rr_net_publish_msg_t *m, bool in_txn,
+                                   rr_ext_publish_event_t *ev);
 void rr_srvhook_publish_after(struct rr_server *srv, rr_ext_publish_event_t *ev, uint32_t topic_id,
                               int result);
 
