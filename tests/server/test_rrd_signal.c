@@ -23,7 +23,7 @@
 		}                                                                                          \
 	} while (0)
 
-#define ROOT "test_rrd_signal.d"
+#define ROOT "testdata/rrd_signal.d"
 #define LOG ROOT "/rrd.log"
 #define LOG2 ROOT "/rrd2.log"
 #define FILE_LOG ROOT "/logs/rrd.log"
@@ -90,6 +90,7 @@ static int make_setup(void)
 	CHECK(port != 0);
 	rm_tree(ROOT);
 	CHECK(getcwd(cwd, sizeof(cwd)) != NULL);
+	CHECK(rr_dir_create("testdata") == RR_OK);
 	CHECK(rr_dir_create(ROOT) == RR_OK && rr_dir_create(ROOT "/etc") == RR_OK);
 	snprintf(cert, sizeof(cert), "%s/" ROOT "/etc/node.crt", cwd);
 	snprintf(key, sizeof(key), "%s/" ROOT "/etc/node.key", cwd);
@@ -97,6 +98,8 @@ static int make_setup(void)
 	CHECK(rrt_ca_create(&ca, "rrd signal test ca") == 0);
 	CHECK(rrt_ca_write(&ca, ca_path) == 0);
 	CHECK(rrt_issue(&ca, "spiffe://rr.test/node/1", cert, key) == 0);
+	CHECK(rrt_issue(&ca, "spiffe://rr.test/node/1", ROOT "/etc/node2.crt", ROOT "/etc/node2.key") ==
+	      0);
 	rrt_ca_free(&ca);
 
 	/* The first file logs to stderr, which the tests redirect to LOG. The second logs to a file. */
@@ -116,7 +119,8 @@ static int make_setup(void)
 		f = fopen(confs[i], "w");
 		CHECK(f != NULL);
 		fprintf(f,
-		        "[cluster]\nnode_id = 1\n\n[server]\nlisten_addr = 127.0.0.1\nlisten_port = %u\n"
+		        "[cluster]\nnode_id = 1\npeer_id_prefix = spiffe://rr.test/node/\n\n[server]\n"
+		        "client_listener = true\nlisten_addr = 127.0.0.1\nlisten_port = %u\n"
 		        "tls_cert = %s\ntls_key = %s\ntls_ca = %s\npid_file = %s/" PIDFILE
 		        "\n\n[security]\nencryption = false\n\n"
 		        "[topic_defaults]\nencryption = false\n\n[logging]\nlevel = info\nfile = %s\n",
@@ -290,6 +294,21 @@ static int test_reload(void)
 	CHECK(log_has("[logging] level changed from 'info' to 'debug'"));
 	CHECK(log_has("[storage] checkpoint_interval changed from '30000 ms' to '7000 ms'"));
 	CHECK(log_has("[resources] network_threads changed from '2' to '3': needs a restart"));
+
+	/* Other TLS files that load are used for new connections. */
+	CHECK(conf_edit(ROOT "/etc/rr.conf", "etc/node.crt", "etc/node2.crt", "") == 0);
+	CHECK(conf_edit(ROOT "/etc/rr.conf", "etc/node.key", "etc/node2.key", "") == 0);
+	CHECK(kill(pid, SIGHUP) == 0);
+	CHECK(wait_log("the new TLS files are in use", 10000) == 0);
+	CHECK(log_has("[server] tls_cert changed from"));
+	CHECK(log_has("[server] tls_key changed from"));
+
+	/* A key that does not load keeps the old files, and the next reload tries again. */
+	CHECK(conf_edit(ROOT "/etc/rr.conf", "etc/node2.key", "etc/missing.key", "") == 0);
+	CHECK(kill(pid, SIGHUP) == 0);
+	CHECK(wait_log("cannot load the new TLS files", 10000) == 0);
+	CHECK(wait_log("0 setting(s) applied, 1 need a restart, 1 failed", 10000) == 0);
+	CHECK(conf_edit(ROOT "/etc/rr.conf", "etc/missing.key", "etc/node2.key", "") == 0);
 
 	/* A file that does not parse changes nothing, and the server runs on. */
 	CHECK(conf_edit(ROOT "/etc/rr.conf", "[cluster]", "[nope]\nx = 1\n[cluster]", "") == 0);

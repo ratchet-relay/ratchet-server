@@ -31,8 +31,17 @@ static void hand_over(rr_net_link_t *l, rr_net_conn_t *c)
 static void accept_one(rr_net_peers_t *p, rr_socket_t sock)
 {
 	rr_net_accepted_t a;
-	rr_status_t st =
-	    rr_net_conn_accept(&p->tls, sock, p->group_id, p->clients != NULL, RR_NET_HANDSHAKE_MS, &a);
+	rr_net_tls_ref_t *tls = rr_net_peers_tls_acquire(p);
+
+	if (tls == NULL) {
+		rr_socket_close(&sock);
+		return;
+	}
+
+	rr_status_t st = rr_net_conn_accept(&tls->tls, sock, p->group_id, p->clients != NULL,
+	                                    RR_NET_HANDSHAKE_MS, &a);
+
+	rr_net_tls_ref_release(tls);
 
 	if (st != RR_OK) {
 		RR_LOG_DEBUG("a connection was refused, status %d", (int) st);

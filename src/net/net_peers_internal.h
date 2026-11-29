@@ -80,13 +80,23 @@ typedef struct rr_net_link {
 	_Atomic uint64_t frag_seen; /* FRAGMENT frames received on this link */
 } rr_net_link_t;
 
+/* The current TLS objects, with a reference that the caller gives back with _release. */
+rr_net_tls_ref_t *rr_net_peers_tls_acquire(rr_net_peers_t *p);
+void rr_net_tls_ref_release(rr_net_tls_ref_t *r);
+
+/* Build the first TLS object. */
+rr_status_t rr_net_peers_tls_init(rr_net_peers_t *p, const rr_net_peers_config_t *cfg);
+void rr_net_peers_tls_free(rr_net_peers_t *p);
+
 struct rr_net_peers {
 	int32_t node_id;
 	uint32_t group_id;
 	uint64_t queue_bytes;
-	uint32_t frame_bytes; /* the largest chunk of a fragment this node sends */
-	rr_net_tls_t tls;
-	bool tls_ready;
+	uint32_t frame_bytes;  /* the largest chunk of a fragment this node sends */
+	rr_net_tls_ref_t *tls; /* replaced by rr_net_peers_reload_tls. Take it with _acquire. */
+	rr_mutex_t tls_mu;
+	bool tls_mu_ready;
+	_Atomic uint64_t tls_loads; /* TLS contexts built: 1 at start, one more for each reload */
 
 	rr_net_link_t *links; /* RR_NET_LINKS_MAX slots */
 	size_t link_count;    /* slots in use or used before */

@@ -375,6 +375,44 @@ static int test_restart(node_t *n)
 	return 0;
 }
 
+/* New connections use the reloaded files. An open connection keeps its own, and a bad set of
+ * files changes nothing. */
+static int test_tls_reload(node_t *n)
+{
+	int32_t pid[2] = {1, 3};
+	uint16_t pport[2] = {n[0].port, n[2].port};
+	uint16_t port = n[1].port;
+
+	CHECK(rr_net_peers_tls_loads(n[0].p) == 1);
+
+	/* A set of files that does not load is refused, and the old set stays. */
+	CHECK(rr_net_peers_reload_tls(n[0].p, DIR_NAME "/missing.crt", DIR_NAME "/node1.key",
+	                              DIR_NAME "/ca.crt", "") == RR_ERR_CRYPTO);
+	CHECK(rr_net_peers_reload_tls(n[0].p, DIR_NAME "/node1.crt", DIR_NAME "/node2.key",
+	                              DIR_NAME "/ca.crt", "") == RR_ERR_CRYPTO);
+	CHECK(rr_net_peers_tls_loads(n[0].p) == 1);
+	CHECK(deliver(n, NODES, &n[0], &n[1], vote(30), 15000) == 0);
+
+	/* Node 1 takes a certificate that names node 9. Its open link to node 2 is not touched. */
+	CHECK(rr_net_peers_reload_tls(n[0].p, DIR_NAME "/rogue-name.crt", DIR_NAME "/rogue-name.key",
+	                              DIR_NAME "/ca.crt", "") == RR_OK);
+	CHECK(rr_net_peers_tls_loads(n[0].p) == 2);
+	CHECK(deliver(n, NODES, &n[0], &n[1], vote(31), 15000) == 0);
+
+	/* Node 2 restarts, so node 1 must connect again, now with the new certificate: refused. */
+	rr_net_peers_stop(n[1].p);
+	n[1].p = NULL;
+	CHECK(start_node(&n[1], 2, port, pid, pport, 2, "node2", DIR_NAME "/ca.crt") == 0);
+	CHECK(deliver(n, NODES, &n[0], &n[1], vote(32), 3000) != 0);
+
+	/* The right certificate again: the next attempt connects. */
+	CHECK(rr_net_peers_reload_tls(n[0].p, DIR_NAME "/node1.crt", DIR_NAME "/node1.key",
+	                              DIR_NAME "/ca.crt", "") == RR_OK);
+	CHECK(rr_net_peers_tls_loads(n[0].p) == 3);
+	CHECK(deliver(n, NODES, &n[0], &n[1], vote(33), 15000) == 0);
+	return 0;
+}
+
 #define AUX_FRAMES 300u
 #define AUX_BYTES RR_NET_AUX_BODY_MAX
 
@@ -593,7 +631,7 @@ int main(void)
 	     test_order_and_size(nodes) != 0 || test_remove_and_add(nodes) != 0 ||
 	     test_unknown_peer_and_bad_message(nodes) != 0 ||
 	     test_refused_message_closes_link(nodes) != 0 || test_restart(nodes) != 0 ||
-	     test_aux_queue_full(nodes) != 0 || test_impostors() != 0;
+	     test_tls_reload(nodes) != 0 || test_aux_queue_full(nodes) != 0 || test_impostors() != 0;
 
 	for (int i = 0; i < NODES; i++) {
 		rr_net_peers_stop(nodes[i].p);

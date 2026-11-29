@@ -13,24 +13,30 @@
 /* The most changes one reload lists: every key of the file plus every [ext.<name>] item. */
 #define CHANGES_MAX 512u
 
-typedef bool (*apply_fn)(struct rr_server *srv, const rr_config_t *cand);
+typedef enum reload_result {
+	RELOAD_APPLIED,
+	RELOAD_RESTART, /* cannot change at run time: the running value stays */
+	RELOAD_FAILED   /* could not be applied now: the running value stays */
+} reload_result_t;
 
-static bool apply_log_level(struct rr_server *srv, const rr_config_t *cand)
+typedef reload_result_t (*apply_fn)(struct rr_server *srv, const rr_config_t *cand);
+
+static reload_result_t apply_log_level(struct rr_server *srv, const rr_config_t *cand)
 {
 	srv->cfg.global.log_level = cand->global.log_level;
 	rr_log_set_level(cand->global.log_level);
-	return true;
+	return RELOAD_APPLIED;
 }
 
-static bool apply_log_format(struct rr_server *srv, const rr_config_t *cand)
+static reload_result_t apply_log_format(struct rr_server *srv, const rr_config_t *cand)
 {
 	srv->cfg.global.log_format = cand->global.log_format;
 	rr_log_set_format(cand->global.log_format);
-	return true;
+	return RELOAD_APPLIED;
 }
 
 /* A switch to or from standard error cannot be done: that descriptor is the log. */
-static bool apply_log_file(struct rr_server *srv, const rr_config_t *cand)
+static reload_result_t apply_log_file(struct rr_server *srv, const rr_config_t *cand)
 {
 	const char *next = cand->global.log_file;
 
@@ -38,7 +44,7 @@ static bool apply_log_file(struct rr_server *srv, const rr_config_t *cand)
 		RR_LOG_WARN("reload: the log file changes between a file and standard error: needs a "
 		            "restart, the running value stays (file = %s)",
 		            srv->cfg.global.log_file);
-		return false;
+		return RELOAD_RESTART;
 	}
 
 	rr_status_t st = rr_logfile_open(next);
@@ -47,82 +53,120 @@ static bool apply_log_file(struct rr_server *srv, const rr_config_t *cand)
 		RR_LOG_ERROR("reload: cannot open the new log file, the old file stays in use, status %d "
 		             "(file = %s)",
 		             (int) st, next);
-		return false;
+		return RELOAD_FAILED;
 	}
 
 	snprintf(srv->cfg.global.log_file, sizeof(srv->cfg.global.log_file), "%s", next);
-	return true;
+	return RELOAD_APPLIED;
 }
 
-static bool apply_checkpoint_interval(struct rr_server *srv, const rr_config_t *cand)
+static reload_result_t apply_checkpoint_interval(struct rr_server *srv, const rr_config_t *cand)
 {
 	srv->cfg.global.checkpoint_interval_ms = cand->global.checkpoint_interval_ms;
-	return true;
+	return RELOAD_APPLIED;
 }
 
-static bool apply_retention_check(struct rr_server *srv, const rr_config_t *cand)
+static reload_result_t apply_retention_check(struct rr_server *srv, const rr_config_t *cand)
 {
 	srv->cfg.global.retention_check_interval_ms = cand->global.retention_check_interval_ms;
-	return true;
+	return RELOAD_APPLIED;
 }
 
-static bool apply_retain_bytes(struct rr_server *srv, const rr_config_t *cand)
+static reload_result_t apply_retain_bytes(struct rr_server *srv, const rr_config_t *cand)
 {
 	srv->cfg.global.txlog_retain_bytes = cand->global.txlog_retain_bytes;
-	return true;
+	return RELOAD_APPLIED;
 }
 
-static bool apply_staging_bytes(struct rr_server *srv, const rr_config_t *cand)
+static reload_result_t apply_staging_bytes(struct rr_server *srv, const rr_config_t *cand)
 {
 	srv->cfg.global.txn_staging_bytes = cand->global.txn_staging_bytes;
-	return true;
+	return RELOAD_APPLIED;
 }
 
-static bool apply_prepared_age(struct rr_server *srv, const rr_config_t *cand)
+static reload_result_t apply_prepared_age(struct rr_server *srv, const rr_config_t *cand)
 {
 	srv->cfg.global.prepared_txn_max_age_ms = cand->global.prepared_txn_max_age_ms;
-	return true;
+	return RELOAD_APPLIED;
 }
 
-static bool apply_decided_retention(struct rr_server *srv, const rr_config_t *cand)
+static reload_result_t apply_decided_retention(struct rr_server *srv, const rr_config_t *cand)
 {
 	srv->cfg.global.decided_txn_retention_ms = cand->global.decided_txn_retention_ms;
 	rr_apply_set_decided_retention(srv->replay.apply,
 	                               cand->global.decided_txn_retention_ms * 1000ull);
-	return true;
+	return RELOAD_APPLIED;
 }
 
-static bool apply_prepared_count(struct rr_server *srv, const rr_config_t *cand)
+static reload_result_t apply_prepared_count(struct rr_server *srv, const rr_config_t *cand)
 {
 	srv->cfg.global.prepared_txn_max_count = cand->global.prepared_txn_max_count;
-	return true;
+	return RELOAD_APPLIED;
 }
 
-static bool apply_prepared_bytes(struct rr_server *srv, const rr_config_t *cand)
+static reload_result_t apply_prepared_bytes(struct rr_server *srv, const rr_config_t *cand)
 {
 	srv->cfg.global.prepared_txn_max_bytes = cand->global.prepared_txn_max_bytes;
-	return true;
+	return RELOAD_APPLIED;
 }
 
-static bool apply_max_inflight(struct rr_server *srv, const rr_config_t *cand)
+static reload_result_t apply_max_inflight(struct rr_server *srv, const rr_config_t *cand)
 {
 	srv->cfg.global.max_inflight_appends = cand->global.max_inflight_appends;
 	rr_consensus_set_max_inflight(srv->consensus, cand->global.max_inflight_appends);
-	return true;
+	return RELOAD_APPLIED;
 }
 
-static bool apply_admin_principal(struct rr_server *srv, const rr_config_t *cand)
+static reload_result_t apply_admin_principal(struct rr_server *srv, const rr_config_t *cand)
 {
 	snprintf(srv->cfg.global.admin_principal, sizeof(srv->cfg.global.admin_principal), "%s",
 	         cand->global.admin_principal);
-	return true;
+	return RELOAD_APPLIED;
+}
+
+/*
+ * One call loads all four files, so the first key that changed does the work and the others see
+ * the result. A set of files that does not load leaves the old set in use and the old paths in the
+ * settings, so the next reload tries again.
+ */
+static reload_result_t apply_tls(struct rr_server *srv, const rr_config_t *cand)
+{
+	const rr_global_config_t *n = &cand->global;
+	rr_global_config_t *g = &srv->cfg.global;
+
+	if (srv->reload_tls != 0) {
+		return srv->reload_tls == 1 ? RELOAD_APPLIED : RELOAD_FAILED;
+	}
+
+	if (srv->net != NULL) {
+		rr_status_t st = rr_net_peers_reload_tls(srv->net, n->tls_cert_path, n->tls_key_path,
+		                                         n->tls_ca_path, n->peer_tls_ca_path);
+
+		if (st != RR_OK) {
+			RR_LOG_ERROR("reload: cannot load the new TLS files, the old files stay in use, "
+			             "status %d (tls_cert = %s, tls_key = %s, tls_ca = %s, peer_tls_ca = %s)",
+			             (int) st, n->tls_cert_path, n->tls_key_path, n->tls_ca_path,
+			             n->peer_tls_ca_path);
+			srv->reload_tls = 2;
+			return RELOAD_FAILED;
+		}
+	}
+
+	snprintf(g->tls_cert_path, sizeof(g->tls_cert_path), "%s", n->tls_cert_path);
+	snprintf(g->tls_key_path, sizeof(g->tls_key_path), "%s", n->tls_key_path);
+	snprintf(g->tls_ca_path, sizeof(g->tls_ca_path), "%s", n->tls_ca_path);
+	snprintf(g->peer_tls_ca_path, sizeof(g->peer_tls_ca_path), "%s", n->peer_tls_ca_path);
+	srv->reload_tls = 1;
+	RR_LOG_INFO("reload: the new TLS files are in use for new connections, open connections keep "
+	            "theirs");
+	return RELOAD_APPLIED;
 }
 
 /* The defaults of a topic made later. A topic that exists keeps the values of its own entry. */
-static bool apply_topic_defaults(struct rr_server *srv, const rr_config_t *cand)
+static reload_result_t apply_topic_defaults(struct rr_server *srv, const rr_config_t *cand)
 {
 	srv->cfg.topic_defaults = cand->topic_defaults;
-	return true;
+	return RELOAD_APPLIED;
 }
 
 static const struct {
@@ -143,6 +187,10 @@ static const struct {
     {"transactions", "prepared_txn_max_bytes", apply_prepared_bytes},
     {"cluster", "max_inflight_appends", apply_max_inflight},
     {"bootstrap", "admin_principal", apply_admin_principal},
+    {"server", "tls_cert", apply_tls},
+    {"server", "tls_key", apply_tls},
+    {"server", "tls_ca", apply_tls},
+    {"server", "peer_tls_ca", apply_tls},
     {"topic_defaults", "partitions", apply_topic_defaults},
     {"topic_defaults", "segment_bytes", apply_topic_defaults},
     {"topic_defaults", "retention", apply_topic_defaults},
@@ -210,33 +258,41 @@ static void apply_changes(struct rr_server *srv, const rr_config_t *cand,
                           const rr_config_change_t *chg, size_t n)
 {
 	size_t applied = 0;
-	size_t pending_restart = 0;
+	size_t restart = 0;
+	size_t failed = 0;
+
+	srv->reload_tls = 0;
 
 	for (size_t i = 0; i < n; i++) {
 		apply_fn fn =
 		    chg[i].cls == RR_RELOAD_LIVE ? find_handler(chg[i].section, chg[i].name) : NULL;
+		reload_result_t res = RELOAD_RESTART;
 
 		if (chg[i].cls == RR_RELOAD_LIVE && fn == NULL) {
 			RR_LOG_ERROR("reload: no code applies [%s] %s, the running value stays "
 			             "(old = %s, new = %s)",
 			             chg[i].section, chg[i].name, chg[i].old_value, chg[i].new_value);
-			pending_restart++;
+			res = RELOAD_FAILED;
 		} else if (chg[i].cls == RR_RELOAD_RESTART) {
 			RR_LOG_WARN("reload: [%s] %s changed from '%s' to '%s': needs a restart, the running "
 			            "value stays",
 			            chg[i].section, chg[i].name, chg[i].old_value, chg[i].new_value);
-			pending_restart++;
-		} else if (fn(srv, cand)) {
-			RR_LOG_INFO("reload: [%s] %s changed from '%s' to '%s'", chg[i].section, chg[i].name,
-			            chg[i].old_value, chg[i].new_value);
-			applied++;
 		} else {
-			pending_restart++;
+			res = fn(srv, cand);
+
+			if (res == RELOAD_APPLIED) {
+				RR_LOG_INFO("reload: [%s] %s changed from '%s' to '%s'", chg[i].section,
+				            chg[i].name, chg[i].old_value, chg[i].new_value);
+			}
 		}
+
+		applied += res == RELOAD_APPLIED;
+		restart += res == RELOAD_RESTART;
+		failed += res == RELOAD_FAILED;
 	}
 
-	RR_LOG_INFO("reload done: %u setting(s) applied, %u need a restart", (unsigned) applied,
-	            (unsigned) pending_restart);
+	RR_LOG_INFO("reload done: %u setting(s) applied, %u need a restart, %u failed",
+	            (unsigned) applied, (unsigned) restart, (unsigned) failed);
 }
 
 static void reload_now(struct rr_server *srv)

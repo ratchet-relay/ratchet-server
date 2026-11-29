@@ -19,6 +19,7 @@ add_library(rr_net STATIC
 	peers_members.c
 	peers_queue.c
 	peers_start.c
+	peers_tls.c
 	tls_ctx.c)
 
 target_link_libraries(rr_net PUBLIC rr_core rr_platform rr_format rr_consensus rr_abi
