@@ -175,6 +175,7 @@ typedef struct rr_ext_host {
 		if (RR_EXT_HOST_HAS((host), log_write) &&                                                  \
 		    (host)->log_enabled((host)->host_ctx, (level))) {                                      \
 			char rr_ext_msg[RR_EXT_LOG_MAX];                                                       \
+			rr_ext_msg[0] = '\0';                                                                  \
 			snprintf(rr_ext_msg, sizeof(rr_ext_msg), __VA_ARGS__);                                 \
 			(host)->log_write((host)->host_ctx, (level), __FILE__, __LINE__, rr_ext_msg);          \
 		}                                                                                          \

@@ -517,7 +517,7 @@ static int test_client_frames(void)
 	b[34] = 1;
 	CHECK(rr_net_topic_create_decode(b, len, &t2) == RR_ERR_CORRUPT);
 	b[34] = 0;
-	b[33] = 128;
+	b[33] = 255;
 	CHECK(rr_net_topic_create_decode(b, RR_NET_TOPIC_CREATE_FIXED + 128u, &t2) == RR_ERR_CORRUPT);
 	memset(t.name, 'n', sizeof(t.name) - 1);
 	t.name[sizeof(t.name) - 1] = '\0';

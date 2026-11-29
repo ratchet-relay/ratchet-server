@@ -6,6 +6,7 @@
 #include "client/rr_client.h"
 #include "core/endian.h"
 #include "core/log.h"
+#include "core/topic_name.h"
 #include "format/record.h"
 #include "net/client_frame.h"
 #include "platform/clock.h"
@@ -129,7 +130,7 @@ static rr_status_t count_visit(const char *name, void *ctx)
 
 static int segment_files(int node, const char *topic)
 {
-	char dir[160];
+	char dir[160 + RR_TOPIC_NAME_MAX];
 	int n = 0;
 
 	snprintf(dir, sizeof(dir), ROOT "/n%d/topics/%s", node + 1, topic);
@@ -303,17 +304,41 @@ static int run_typed(uint16_t port, const char *line, const char *args)
 #define PTY_PREFIX                                                                                 \
 	"script -qec \"%s %s --host 127.0.0.1 --port %u --cert %s --key %s --ca %s --timeout 20\" "    \
 	"/dev/null"
-	snprintf(cmd, sizeof(cmd), "printf '%%s\\n' '%s' | " PTY_PREFIX " >/dev/null 2>&1", line,
+	snprintf(cmd, sizeof(cmd),
+	         "(sleep 1; printf '%%s\\n' '%s') | " PTY_PREFIX " >" OUT_FILE " 2>&1", line,
 	         RR_TOPIC_PATH, args, (unsigned) port, cert, key, ca);
 #else
-	snprintf(
-	    cmd, sizeof(cmd),
-	    "printf '%%s\\n' '%s' | script -q /dev/null %s %s --host 127.0.0.1 --port %u --cert %s "
-	    "--key %s --ca %s --timeout 20 >/dev/null 2>&1",
-	    line, RR_TOPIC_PATH, args, (unsigned) port, cert, key, ca);
+	snprintf(cmd, sizeof(cmd),
+	         "(sleep 1; printf '%%s\\n' '%s') | script -q /dev/null %s %s --host 127.0.0.1 --port "
+	         "%u --cert %s "
+	         "--key %s --ca %s --timeout 20 >" OUT_FILE " 2>&1",
+	         line, RR_TOPIC_PATH, args, (unsigned) port, cert, key, ca);
 #endif
 	st = system(cmd);
 	return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
+/* Run typed and check the exit code and that the output has needle. Prints the output when not. */
+static int typed_is(uint16_t port, const char *line, const char *args, int code, const char *needle)
+{
+	char out[4096] = "";
+	int rc = run_typed(port, line, args);
+	FILE *f = fopen(OUT_FILE, "r");
+
+	if (f != NULL) {
+		size_t n = fread(out, 1, sizeof(out) - 1, f);
+
+		out[n] = '\0';
+		fclose(f);
+	}
+
+	if (rc != code || strstr(out, needle) == NULL) {
+		fprintf(stderr, "rr_topic: typed run of '%s' exited %d, wanted %d with '%s'. Output:\n%s\n",
+		        args, rc, code, needle, out);
+		return 0;
+	}
+
+	return 1;
 }
 
 /* A sandbox may refuse a pseudo terminal. */
@@ -459,9 +484,9 @@ static int test_drop(void)
 
 	/* A wrong name at the question drops nothing, the right name drops. */
 	if (pty_works()) {
-		CHECK(run_typed(port, "nope", "drop-topic payments") == 1);
+		CHECK(typed_is(port, "nope", "drop-topic payments", 1, "did not match"));
 		CHECK(topic_exists(leader, "payments"));
-		CHECK(run_typed(port, "payments", "drop-topic payments") == 0);
+		CHECK(typed_is(port, "payments", "drop-topic payments", 0, "dropped topic"));
 	} else {
 		fputs("rr_topic: no pseudo terminal here, the typed confirmation is not tested\n", stderr);
 		CHECK(run("admin", port, "drop-topic --force payments") == 0);
@@ -474,6 +499,34 @@ static int test_drop(void)
 	          "drop-topic --force --server-id '" TC_NODE_PREFIX "*' orders") == 0);
 	CHECK(!topic_exists(leader, "orders"));
 	CHECK(run("admin", port, "drop-topic --force orders") == 1);
+	return 0;
+}
+
+static int test_long_name(void)
+{
+	char name[RR_TOPIC_NAME_MAX + 1];
+	char args[RR_TOPIC_NAME_MAX + 64];
+	int leader = tc_leader();
+	uint16_t port = tc_ports[leader];
+
+	memset(name, 'n', RR_TOPIC_NAME_MAX);
+	name[RR_TOPIC_NAME_MAX] = '\0';
+
+	/* One byte too long is refused before anything is made. */
+	snprintf(args, sizeof(args), "create-topic --partitions 1 %s", name);
+	CHECK(run("admin", port, args) != 0);
+	CHECK(!topic_exists(leader, name));
+
+	/* The longest name works, with its folder and files. */
+	name[RR_TOPIC_NAME_MAX - 1] = '\0';
+	snprintf(args, sizeof(args), "create-topic --partitions 1 %s", name);
+	CHECK(run("admin", port, args) == 0);
+	CHECK(topic_exists(leader, name));
+	CHECK(segment_files(leader, name) == 1);
+	snprintf(args, sizeof(args), "drop-topic --force %s", name);
+	CHECK(run("admin", port, args) == 0);
+	CHECK(!topic_exists(leader, name));
+	CHECK(segment_files(leader, name) == -1);
 	return 0;
 }
 
@@ -581,9 +634,9 @@ static int test_alter(void)
 
 	/* A wrong name at the question changes nothing, the right name applies. */
 	if (pty_works()) {
-		CHECK(run_typed(port, "nope", "alter-topic --retention 1d alt") == 1);
+		CHECK(typed_is(port, "nope", "alter-topic --retention 1d alt", 1, "did not match"));
 		CHECK(topic_info(port, "alt", &t) == 0 && t.retention_ms == 3 * DAY_MS);
-		CHECK(run_typed(port, "alt", "alter-topic --retention 1d alt") == 0);
+		CHECK(typed_is(port, "alt", "alter-topic --retention 1d alt", 0, "changed topic"));
 	} else {
 		fputs("rr_topic: no pseudo terminal here, the typed confirmation is not tested\n", stderr);
 		CHECK(run("admin", port, "alter-topic --force --retention 1d alt") == 0);
@@ -634,6 +687,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_alter();
+	}
+
+	if (rc == 0) {
+		rc = test_long_name();
 	}
 
 	tc_stop();

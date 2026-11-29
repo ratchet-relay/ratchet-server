@@ -138,7 +138,7 @@ static int test_decode_rejects(void)
 	CHECK(rr_topic_payload_decode(bad, len, &out) == RR_ERR_CORRUPT);
 
 	memcpy(bad, buf, len);
-	bad[2] = (uint8_t) RR_TOPIC_NAME_MAX;
+	bad[2] = (uint8_t) (RR_TOPIC_NAME_MAX - 1);
 	CHECK(rr_topic_payload_decode(bad, len, &out) == RR_ERR_CORRUPT);
 	return 0;
 }

@@ -265,21 +265,32 @@ int topic_alter(int argc, char **argv)
 		return rc;
 	}
 
-	rrc_status_t st = rrc_topic_list(c, name, &topics, &count);
+	rrc_status_t st = RRC_OK;
 
-	if (st != RRC_OK) {
-		rc = cli_report("rr_topic", c, st);
-		goto out;
+	/* A follower may answer the list with an old version: read once more from the leader. */
+	for (int attempt = 0; attempt < 2; attempt++) {
+		rrc_topic_free(topics);
+		topics = NULL;
+		st = rrc_topic_list(c, name, &topics, &count);
+
+		if (st != RRC_OK) {
+			rc = cli_report("rr_topic", c, st);
+			goto out;
+		}
+
+		if (count != 1 || strcmp(topics[0].name, name) != 0) {
+			fprintf(stderr, "rr_topic: no topic named %s that you may see\n", name);
+			rc = CLI_EXIT_FAIL;
+			goto out;
+		}
+
+		change.expected_version = topics[0].settings_version;
+		st = rrc_topic_alter(c, name, &change, 1, 0, &plan);
+
+		if (st != RRC_ERR_SERVER || rrc_last_server_error(c) != RRC_SRV_TOPIC_VERSION) {
+			break;
+		}
 	}
-
-	if (count != 1 || strcmp(topics[0].name, name) != 0) {
-		fprintf(stderr, "rr_topic: no topic named %s that you may see\n", name);
-		rc = CLI_EXIT_FAIL;
-		goto out;
-	}
-
-	change.expected_version = topics[0].settings_version;
-	st = rrc_topic_alter(c, name, &change, 1, 0, &plan);
 
 	if (st != RRC_OK) {
 		rc = report_alter(c, st);
