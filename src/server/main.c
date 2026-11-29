@@ -70,14 +70,32 @@ static void reopen_log_file(const char *signal_name)
 	}
 }
 
+/* Before the server runs there is no config to reload: only the log file opens again. */
+static void reload_server(run_state_t *rs, const char *signal_name)
+{
+	if (rr_mutex_lock(&rs->mu) != RR_OK) {
+		return;
+	}
+
+	if (rs->srv != NULL && !atomic_load(&rs->stopping)) {
+		RR_LOG_INFO("received %s: reloading the configuration", signal_name);
+		rr_server_request_reload(rs->srv);
+	} else if (rs->srv == NULL) {
+		reopen_log_file(signal_name);
+	}
+
+	rr_status_t st = rr_mutex_unlock(&rs->mu);
+
+	RR_UNUSED(st);
+}
+
 static void on_signal(rr_signal_kind_t kind, int signo, void *ctx)
 {
 	run_state_t *rs = ctx;
 	const char *name = rr_signal_name(signo);
 
 	if (kind == RR_SIGNAL_RELOAD) {
-		reopen_log_file(name);
-		RR_LOG_INFO("received %s: reload is not supported, ignored", name);
+		reload_server(rs, name);
 		return;
 	}
 

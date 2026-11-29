@@ -18,6 +18,7 @@ add_library(rr_server STATIC
 	server_pidfile.c
 	server_prepared.c
 	server_recover.c
+	server_reload.c
 	server_shutdown.c
 	server_sub.c
 	server_sweep.c

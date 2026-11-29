@@ -67,6 +67,9 @@ typedef rr_status_t (*rr_consensus_read_fn)(void *ctx, const rr_consensus_entry_
 
 #define RR_CONSENSUS_MEMBERS_MAX 16u
 #define RR_CONSENSUS_PEERS_MAX (RR_CONSENSUS_MEMBERS_MAX - 1u)
+
+/* The most unanswered AppendEntries per peer that max_inflight can ask for. */
+#define RR_CONSENSUS_INFLIGHT_MAX 1024u
 #define RR_CONSENSUS_HOST_MAX 64u
 
 /* A node of the group. This node has no address (port 0): it is not dialed by itself. */
@@ -159,6 +162,13 @@ typedef struct rr_consensus_config {
  * and resets the election timer when peer is the current leader. Call from the Raft thread.
  */
 void rr_consensus_leader_alive(rr_consensus_t *c, int32_t peer);
+
+/*
+ * Change the most unanswered AppendEntries per follower, 1 to RR_CONSENSUS_INFLIGHT_MAX (other
+ * values are cut to that range). Messages already in flight stay: a lower limit only stops new ones
+ * until the count falls below it. Call it on the thread that owns c.
+ */
+void rr_consensus_set_max_inflight(rr_consensus_t *c, uint32_t limit);
 
 /* Routes the library's allocations through rr_alloc. Call once, before any create. */
 void rr_consensus_init(void);

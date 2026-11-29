@@ -169,6 +169,7 @@ struct rr_server {
 	rr_cond_t wake_cv;
 	_Atomic bool sleeping;
 	_Atomic bool stopping;
+	_Atomic bool reload_requested;
 	bool wake_ready;
 };
 
@@ -378,6 +379,9 @@ uint64_t rr_server_file_bytes(const char *path);
  * wall clock. Raft thread. Waits while an earlier DETACH is not applied.
  */
 void rr_srvret_tick(struct rr_server *srv);
+
+/* Raft thread. Reads the config file again when rr_server_request_reload asked for it. */
+void rr_srvreload_tick(struct rr_server *srv);
 
 /* What the retention pass would remove from the topic with this retention. Changes nothing. */
 typedef struct rr_srvret_preview {

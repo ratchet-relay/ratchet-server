@@ -47,6 +47,7 @@ typedef struct rr_extension_config {
 
 typedef struct rr_global_config {
 	char datadir[RR_PATH_MAX]; /* base of the relative paths below. Set by rr_config_load */
+	char config_path[RR_PATH_MAX]; /* the file that rr_config_load read */
 	uint32_t node_id;          /* 1 to INT32_MAX */
 	rr_peer_config_t peers[RR_PEERS_MAX];
 	uint32_t peer_count;              /* 0 means a single voting node */

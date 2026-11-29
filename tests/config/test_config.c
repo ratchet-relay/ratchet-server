@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include "config/config.h"
+#include "config/config_diff.h"
 #include "platform/file.h"
 
 #define CHECK(c)                                                                                   \
@@ -808,13 +809,125 @@ static int test_log_file(void)
 	return 0;
 }
 
+static const rr_config_change_t *find_change(const rr_config_change_t *c, size_t n,
+                                             const char *section, const char *name)
+{
+	for (size_t i = 0; i < n && i < 64; i++) {
+		if (strcmp(c[i].section, section) == 0 && strcmp(c[i].name, name) == 0) {
+			return &c[i];
+		}
+	}
+
+	return NULL;
+}
+
+/* The settings that a reload applies at run time. Every other setting needs a restart. */
+static int test_reload_classes(void)
+{
+	static const char *const live[][2] = {
+	    {"logging", "level"},
+	    {"logging", "format"},
+	    {"logging", "file"},
+	    {"storage", "checkpoint_interval"},
+	    {"storage", "retention_check_interval"},
+	    {"storage", "txlog_retain_bytes"},
+	    {"transactions", "txn_staging_bytes"},
+	    {"transactions", "prepared_txn_max_age"},
+	    {"transactions", "decided_txn_retention"},
+	    {"transactions", "prepared_txn_max_count"},
+	    {"transactions", "prepared_txn_max_bytes"},
+	    {"cluster", "max_inflight_appends"},
+	    {"bootstrap", "admin_principal"},
+	    {"topic_defaults", "partitions"},
+	    {"topic_defaults", "segment_bytes"},
+	    {"topic_defaults", "retention"},
+	    {"topic_defaults", "retention_bytes"},
+	    {"topic_defaults", "max_message_bytes"},
+	    {"topic_defaults", "index_interval_bytes"},
+	    {"topic_defaults", "time_index_interval_ms"},
+	    {"topic_defaults", "encryption"},
+	};
+	size_t live_in_table = 0;
+
+	for (size_t i = 0; i < sizeof(live) / sizeof(live[0]); i++) {
+		CHECK(rr_config_reload_class(live[i][0], live[i][1]) == RR_RELOAD_LIVE);
+	}
+
+	/* A name in the list that the file does not have would make the two counts differ. */
+	for (size_t i = 0; i < rr_config_key_count(); i++) {
+		const char *section;
+		const char *name;
+
+		CHECK(rr_config_key_name(i, &section, &name));
+
+		if (rr_config_reload_class(section, name) == RR_RELOAD_LIVE) {
+			live_in_table++;
+		}
+	}
+
+	CHECK(live_in_table == sizeof(live) / sizeof(live[0]));
+	CHECK(rr_config_reload_class("cluster", "node_id") == RR_RELOAD_RESTART);
+	CHECK(rr_config_reload_class("server", "listen_port") == RR_RELOAD_RESTART);
+	CHECK(rr_config_reload_class("security", "kek_path") == RR_RELOAD_RESTART);
+	CHECK(rr_config_reload_class("nope", "nope") == RR_RELOAD_RESTART);
+	return 0;
+}
+
+static int test_diff(void)
+{
+	static rr_config_t other;
+	rr_config_change_t chg[64];
+	const rr_config_change_t *c;
+	size_t n;
+
+	CHECK(load("[storage]\ncheckpoint_interval = 30s\n[logging]\nlevel = info\n"
+	           "[resources]\nnetwork_threads = 2\n[topic_defaults]\npartitions = 2\n"
+	           "[ext.x]\na = 1\nb = 2\n",
+	           "/d") == RR_OK);
+	other = cfg;
+	CHECK(rr_config_diff(&cfg, &other, chg, 64) == 0);
+
+	CHECK(load("[storage]\ncheckpoint_interval = 7s\n[logging]\nlevel = warn\n"
+	           "[resources]\nnetwork_threads = 3\n[topic_defaults]\npartitions = 3\n"
+	           "[ext.x]\na = 1\nb = 3\nc = 4\n",
+	           "/d") == RR_OK);
+	n = rr_config_diff(&other, &cfg, chg, 64);
+	CHECK(n == 6);
+
+	c = find_change(chg, n, "storage", "checkpoint_interval");
+	CHECK(c != NULL && c->cls == RR_RELOAD_LIVE);
+	CHECK(strcmp(c->old_value, "30000 ms") == 0 && strcmp(c->new_value, "7000 ms") == 0);
+	c = find_change(chg, n, "logging", "level");
+	CHECK(c != NULL && c->cls == RR_RELOAD_LIVE);
+	CHECK(strcmp(c->old_value, "info") == 0 && strcmp(c->new_value, "warn") == 0);
+	c = find_change(chg, n, "topic_defaults", "partitions");
+	CHECK(c != NULL && c->cls == RR_RELOAD_LIVE);
+	CHECK(strcmp(c->old_value, "2") == 0 && strcmp(c->new_value, "3") == 0);
+	c = find_change(chg, n, "resources", "network_threads");
+	CHECK(c != NULL && c->cls == RR_RELOAD_RESTART);
+	CHECK(strcmp(c->old_value, "2") == 0 && strcmp(c->new_value, "3") == 0);
+
+	/* An [ext.<name>] item that changed or appeared needs a restart. */
+	c = find_change(chg, n, "ext.x", "b");
+	CHECK(c != NULL && c->cls == RR_RELOAD_RESTART);
+	CHECK(strcmp(c->old_value, "2") == 0 && strcmp(c->new_value, "3") == 0);
+	c = find_change(chg, n, "ext.x", "c");
+	CHECK(c != NULL && c->cls == RR_RELOAD_RESTART);
+	CHECK(c->old_value[0] == '\0' && strcmp(c->new_value, "4") == 0);
+
+	/* The count can pass the room: the extra changes are counted, not written. */
+	CHECK(rr_config_diff(&other, &cfg, chg, 2) == 6);
+	return 0;
+}
+
 int main(void)
 {
 	if (test_defaults_and_validate() != 0 || test_example_file() != 0 || test_values() != 0 ||
 	    test_unset_defaults_follow_global() != 0 || test_directory_of_file() != 0 ||
 	    test_errors() != 0 || test_error_values() != 0 || test_validate_topic_defaults() != 0 ||
 	    test_cluster() != 0 || test_extensions() != 0 || test_client_settings() != 0 ||
-	    test_ext_sections() != 0 || test_pid_file() != 0 || test_log_file() != 0) {
+	    test_ext_sections() != 0 || test_pid_file() != 0 || test_log_file() != 0 ||
+	    test_reload_classes() != 0 || test_diff() != 0) {
 		return 1;
 	}
 

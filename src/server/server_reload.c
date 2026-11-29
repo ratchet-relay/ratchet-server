@@ -1,0 +1,288 @@
+#include <stdatomic.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "config/config_diff.h"
+#include "core/log.h"
+#include "core/macros.h"
+#include "core/mem.h"
+#include "platform/logfile.h"
+#include "server/server.h"
+#include "server_state_internal.h"
+
+/* The most changes one reload lists: every key of the file plus every [ext.<name>] item. */
+#define CHANGES_MAX 512u
+
+typedef bool (*apply_fn)(struct rr_server *srv, const rr_config_t *cand);
+
+static bool apply_log_level(struct rr_server *srv, const rr_config_t *cand)
+{
+	srv->cfg.global.log_level = cand->global.log_level;
+	rr_log_set_level(cand->global.log_level);
+	return true;
+}
+
+static bool apply_log_format(struct rr_server *srv, const rr_config_t *cand)
+{
+	srv->cfg.global.log_format = cand->global.log_format;
+	rr_log_set_format(cand->global.log_format);
+	return true;
+}
+
+/* A switch to or from standard error cannot be done: that descriptor is the log. */
+static bool apply_log_file(struct rr_server *srv, const rr_config_t *cand)
+{
+	const char *next = cand->global.log_file;
+
+	if (rr_logfile_path() == NULL || strcmp(next, RR_LOG_FILE_STDERR) == 0) {
+		RR_LOG_WARN("reload: the log file changes between a file and standard error: needs a "
+		            "restart, the running value stays (file = %s)",
+		            srv->cfg.global.log_file);
+		return false;
+	}
+
+	rr_status_t st = rr_logfile_open(next);
+
+	if (st != RR_OK) {
+		RR_LOG_ERROR("reload: cannot open the new log file, the old file stays in use, status %d "
+		             "(file = %s)",
+		             (int) st, next);
+		return false;
+	}
+
+	snprintf(srv->cfg.global.log_file, sizeof(srv->cfg.global.log_file), "%s", next);
+	return true;
+}
+
+static bool apply_checkpoint_interval(struct rr_server *srv, const rr_config_t *cand)
+{
+	srv->cfg.global.checkpoint_interval_ms = cand->global.checkpoint_interval_ms;
+	return true;
+}
+
+static bool apply_retention_check(struct rr_server *srv, const rr_config_t *cand)
+{
+	srv->cfg.global.retention_check_interval_ms = cand->global.retention_check_interval_ms;
+	return true;
+}
+
+static bool apply_retain_bytes(struct rr_server *srv, const rr_config_t *cand)
+{
+	srv->cfg.global.txlog_retain_bytes = cand->global.txlog_retain_bytes;
+	return true;
+}
+
+static bool apply_staging_bytes(struct rr_server *srv, const rr_config_t *cand)
+{
+	srv->cfg.global.txn_staging_bytes = cand->global.txn_staging_bytes;
+	return true;
+}
+
+static bool apply_prepared_age(struct rr_server *srv, const rr_config_t *cand)
+{
+	srv->cfg.global.prepared_txn_max_age_ms = cand->global.prepared_txn_max_age_ms;
+	return true;
+}
+
+static bool apply_decided_retention(struct rr_server *srv, const rr_config_t *cand)
+{
+	srv->cfg.global.decided_txn_retention_ms = cand->global.decided_txn_retention_ms;
+	rr_apply_set_decided_retention(srv->replay.apply,
+	                               cand->global.decided_txn_retention_ms * 1000ull);
+	return true;
+}
+
+static bool apply_prepared_count(struct rr_server *srv, const rr_config_t *cand)
+{
+	srv->cfg.global.prepared_txn_max_count = cand->global.prepared_txn_max_count;
+	return true;
+}
+
+static bool apply_prepared_bytes(struct rr_server *srv, const rr_config_t *cand)
+{
+	srv->cfg.global.prepared_txn_max_bytes = cand->global.prepared_txn_max_bytes;
+	return true;
+}
+
+static bool apply_max_inflight(struct rr_server *srv, const rr_config_t *cand)
+{
+	srv->cfg.global.max_inflight_appends = cand->global.max_inflight_appends;
+	rr_consensus_set_max_inflight(srv->consensus, cand->global.max_inflight_appends);
+	return true;
+}
+
+static bool apply_admin_principal(struct rr_server *srv, const rr_config_t *cand)
+{
+	snprintf(srv->cfg.global.admin_principal, sizeof(srv->cfg.global.admin_principal), "%s",
+	         cand->global.admin_principal);
+	return true;
+}
+
+/* The defaults of a topic made later. A topic that exists keeps the values of its own entry. */
+static bool apply_topic_defaults(struct rr_server *srv, const rr_config_t *cand)
+{
+	srv->cfg.topic_defaults = cand->topic_defaults;
+	return true;
+}
+
+static const struct {
+	const char *section;
+	const char *name;
+	apply_fn fn;
+} handlers[] = {
+    {"logging", "level", apply_log_level},
+    {"logging", "format", apply_log_format},
+    {"logging", "file", apply_log_file},
+    {"storage", "checkpoint_interval", apply_checkpoint_interval},
+    {"storage", "retention_check_interval", apply_retention_check},
+    {"storage", "txlog_retain_bytes", apply_retain_bytes},
+    {"transactions", "txn_staging_bytes", apply_staging_bytes},
+    {"transactions", "prepared_txn_max_age", apply_prepared_age},
+    {"transactions", "decided_txn_retention", apply_decided_retention},
+    {"transactions", "prepared_txn_max_count", apply_prepared_count},
+    {"transactions", "prepared_txn_max_bytes", apply_prepared_bytes},
+    {"cluster", "max_inflight_appends", apply_max_inflight},
+    {"bootstrap", "admin_principal", apply_admin_principal},
+    {"topic_defaults", "partitions", apply_topic_defaults},
+    {"topic_defaults", "segment_bytes", apply_topic_defaults},
+    {"topic_defaults", "retention", apply_topic_defaults},
+    {"topic_defaults", "retention_bytes", apply_topic_defaults},
+    {"topic_defaults", "max_message_bytes", apply_topic_defaults},
+    {"topic_defaults", "index_interval_bytes", apply_topic_defaults},
+    {"topic_defaults", "time_index_interval_ms", apply_topic_defaults},
+    {"topic_defaults", "encryption", apply_topic_defaults},
+};
+
+static apply_fn find_handler(const char *section, const char *name)
+{
+	for (size_t i = 0; i < sizeof(handlers) / sizeof(handlers[0]); i++) {
+		if (strcmp(handlers[i].section, section) == 0 && strcmp(handlers[i].name, name) == 0) {
+			return handlers[i].fn;
+		}
+	}
+
+	return NULL;
+}
+
+int rr_server_reload_handles(const char *section, const char *name)
+{
+	return find_handler(section, name) != NULL;
+}
+
+void rr_server_request_reload(rr_server_t *srv)
+{
+	atomic_store(&srv->reload_requested, true);
+
+	if (rr_mutex_lock(&srv->wake_mu) != RR_OK) {
+		return;
+	}
+
+	srv->wake_ready = true;
+
+	rr_status_t st = rr_cond_signal(&srv->wake_cv);
+
+	RR_UNUSED(st);
+	st = rr_mutex_unlock(&srv->wake_mu);
+	RR_UNUSED(st);
+}
+
+static void reopen_log_file(void)
+{
+	const char *path = rr_logfile_path();
+
+	if (path == NULL) {
+		return;
+	}
+
+	rr_status_t st = rr_logfile_reopen();
+
+	if (st == RR_OK) {
+		RR_LOG_INFO("reload: log file opened again (file = %s)", path);
+	} else {
+		RR_LOG_ERROR("reload: cannot open the log file again, the old file stays in use, status "
+		             "%d (file = %s)",
+		             (int) st, path);
+	}
+}
+
+/* Apply the changes of cand that can change at run time, and report the others. */
+static void apply_changes(struct rr_server *srv, const rr_config_t *cand,
+                          const rr_config_change_t *chg, size_t n)
+{
+	size_t applied = 0;
+	size_t pending_restart = 0;
+
+	for (size_t i = 0; i < n; i++) {
+		apply_fn fn =
+		    chg[i].cls == RR_RELOAD_LIVE ? find_handler(chg[i].section, chg[i].name) : NULL;
+
+		if (chg[i].cls == RR_RELOAD_LIVE && fn == NULL) {
+			RR_LOG_ERROR("reload: no code applies [%s] %s, the running value stays "
+			             "(old = %s, new = %s)",
+			             chg[i].section, chg[i].name, chg[i].old_value, chg[i].new_value);
+			pending_restart++;
+		} else if (chg[i].cls == RR_RELOAD_RESTART) {
+			RR_LOG_WARN("reload: [%s] %s changed from '%s' to '%s': needs a restart, the running "
+			            "value stays",
+			            chg[i].section, chg[i].name, chg[i].old_value, chg[i].new_value);
+			pending_restart++;
+		} else if (fn(srv, cand)) {
+			RR_LOG_INFO("reload: [%s] %s changed from '%s' to '%s'", chg[i].section, chg[i].name,
+			            chg[i].old_value, chg[i].new_value);
+			applied++;
+		} else {
+			pending_restart++;
+		}
+	}
+
+	RR_LOG_INFO("reload done: %u setting(s) applied, %u need a restart", (unsigned) applied,
+	            (unsigned) pending_restart);
+}
+
+static void reload_now(struct rr_server *srv)
+{
+	char err[256];
+	rr_config_t *cand = RR_NEW(RR_MEM_CONFIG, rr_config_t);
+	rr_config_change_t *chg = rr_alloc(RR_MEM_CONFIG, CHANGES_MAX * sizeof(*chg));
+
+	if (cand == NULL || chg == NULL) {
+		RR_LOG_ERROR("reload: out of memory, the running settings are unchanged");
+		rr_free(cand);
+		rr_free(chg);
+		return;
+	}
+
+	reopen_log_file();
+	rr_config_defaults(cand);
+
+	rr_status_t st = rr_config_load(cand, srv->cfg.global.datadir, srv->cfg.global.config_path, err,
+	                                sizeof(err));
+
+	if (st == RR_OK) {
+		st = rr_config_validate(cand, err, sizeof(err));
+	}
+
+	if (st != RR_OK) {
+		RR_LOG_ERROR("reload failed, the running settings are unchanged: %s (config file = %s)",
+		             err, srv->cfg.global.config_path);
+	} else {
+		size_t n = rr_config_diff(&srv->cfg, cand, chg, CHANGES_MAX);
+
+		if (n == 0) {
+			RR_LOG_INFO("reload: the config file has no changes (config file = %s)",
+			            srv->cfg.global.config_path);
+		} else {
+			apply_changes(srv, cand, chg, n > CHANGES_MAX ? CHANGES_MAX : n);
+		}
+	}
+
+	rr_free(cand);
+	rr_free(chg);
+}
+
+void rr_srvreload_tick(struct rr_server *srv)
+{
+	if (atomic_exchange(&srv->reload_requested, false)) {
+		reload_now(srv);
+	}
+}
