@@ -24,7 +24,7 @@
 #define TOPICS ROOT "/topics"
 #define TARGET ROOT "/target"
 #define TARGET2 ROOT "/target2"
-#define SEG0 "/p00000-00000000000000000000.prt"
+#define SEG0 "/00000/00000000000000000000.prt"
 
 static rr_status_t rm_visit(const char *name, void *ctx)
 {
@@ -33,6 +33,7 @@ static rr_status_t rm_visit(const char *name, void *ctx)
 	snprintf(path, sizeof(path), "%s/%s", (const char *) ctx, name);
 
 	if (rr_file_unlink(path) != RR_OK) {
+		rr_dir_list(path, rm_visit, path);
 		rr_dir_remove(path);
 	}
 
@@ -55,6 +56,7 @@ static void clean(void)
 	rr_file_unlink(TOPICS "/link");
 	rr_file_unlink(TOPICS "/link2");
 	rm_dir(TOPICS "/hollow");
+	rm_dir(TOPICS "/hollow2");
 	rm_dir(TARGET2);
 	rm_dir(TOPICS "/orphan");
 	rm_dir(TOPICS "/future");
@@ -111,7 +113,8 @@ static int plant(const char *dir, uint32_t topic_id)
 	rr_segment_config_t cfg = {0};
 	rr_segment_t *seg = NULL;
 
-	CHECK(rr_dir_create_all(dir) == RR_OK);
+	snprintf(path, sizeof(path), "%s/00000", dir);
+	CHECK(rr_dir_create_all(path) == RR_OK);
 	snprintf(path, sizeof(path), "%s" SEG0, dir);
 	cfg.path = path;
 	cfg.group_id = 1;
@@ -166,16 +169,18 @@ static int test_sweep(void)
 	CHECK(plant(TOPICS "/future", 9) == 0);
 	CHECK(plant(TOPICS "/mixed", a) == 0);
 	CHECK(plant_bytes(TOPICS "/mixed/notes.txt", 'x', 10) == 0);
-	CHECK(rr_dir_create_all(TOPICS "/bad") == RR_OK);
+	CHECK(rr_dir_create_all(TOPICS "/bad/00000") == RR_OK);
 	CHECK(plant_bytes(TOPICS "/bad" SEG0, 0x5a, 200) == 0);
 	CHECK(plant(TARGET, a) == 0);
 	CHECK(symlink("../target", TOPICS "/link") == 0);
 	CHECK(rr_dir_create_all(TOPICS "/hollow") == RR_OK);
+	CHECK(rr_dir_create_all(TOPICS "/hollow2/00000") == RR_OK);
+	CHECK(rr_dir_create_all(TOPICS "/hollow2/00001") == RR_OK);
 	CHECK(rr_dir_create_all(TARGET2) == RR_OK);
 	CHECK(symlink("../target2", TOPICS "/link2") == 0);
 
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
-	CHECK(!exists(TOPICS "/hollow"));
+	CHECK(!exists(TOPICS "/hollow") && !exists(TOPICS "/hollow2"));
 	CHECK(exists(TARGET2) && exists(TOPICS "/link2"));
 	CHECK(!exists(TOPICS "/orphan"));
 	CHECK(exists(TOPICS "/future" SEG0));

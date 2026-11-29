@@ -27,16 +27,58 @@ typedef struct purge {
 	bool count_bytes;
 } purge_t;
 
-static rr_status_t purge_visit(const char *name, void *ctx)
+/* Visit every file under a topic folder: the files of the partition folders and any stray file. */
+typedef rr_status_t (*tree_fn)(purge_t *p, const char *path);
+
+typedef struct tree {
+	purge_t *p;
+	tree_fn fn;
+	const char *dir;
+	bool remove_dirs;
+} tree_t;
+
+static rr_status_t tree_visit(const char *name, void *ctx)
 {
-	purge_t *p = ctx;
+	tree_t *t = ctx;
 	char path[TOPIC_PATH_MAX];
-	int n = snprintf(path, sizeof(path), "%s/%s", p->dir, name);
+	rr_path_kind_t kind = RR_PATH_OTHER;
+	int n = snprintf(path, sizeof(path), "%s/%s", t->dir, name);
 
 	if (n < 0 || (size_t) n >= sizeof(path)) {
 		return RR_ERR_INVALID;
 	}
 
+	rr_status_t st = rr_path_kind(path, &kind);
+
+	if (st != RR_OK) {
+		return st == RR_ERR_NOT_FOUND ? RR_OK : st;
+	}
+
+	if (kind != RR_PATH_DIR) {
+		return t->fn(t->p, path);
+	}
+
+	tree_t sub = *t;
+
+	sub.dir = path;
+	st = rr_dir_list(path, tree_visit, &sub);
+
+	if (st == RR_OK && t->remove_dirs) {
+		st = rr_dir_remove(path);
+	}
+
+	return st == RR_ERR_NOT_FOUND ? RR_OK : st;
+}
+
+static rr_status_t walk_tree(purge_t *p, const char *dir, tree_fn fn, bool remove_dirs)
+{
+	tree_t t = {.p = p, .fn = fn, .dir = dir, .remove_dirs = remove_dirs};
+
+	return rr_dir_list(dir, tree_visit, &t);
+}
+
+static rr_status_t purge_file(purge_t *p, const char *path)
+{
 	uint64_t bytes = p->count_bytes ? rr_server_file_bytes(path) : 0;
 	rr_status_t st = rr_file_unlink(path);
 
@@ -75,7 +117,7 @@ static rr_status_t remove_folder(struct rr_server *srv, const rr_topic_def_t *de
 	}
 
 	p->dir = dir;
-	st = rr_dir_list(dir, purge_visit, p);
+	st = walk_tree(p, dir, purge_file, true);
 
 	if (st == RR_OK) {
 		st = rr_dir_remove(dir);
@@ -141,16 +183,8 @@ rr_status_t rr_server_drop_files(void *ctx, const rr_topic_def_t *def,
 	return st;
 }
 
-static rr_status_t size_visit(const char *name, void *ctx)
+static rr_status_t size_file(purge_t *p, const char *path)
 {
-	purge_t *p = ctx;
-	char path[TOPIC_PATH_MAX];
-	int n = snprintf(path, sizeof(path), "%s/%s", p->dir, name);
-
-	if (n < 0 || (size_t) n >= sizeof(path)) {
-		return RR_ERR_INVALID;
-	}
-
 	p->bytes += rr_server_file_bytes(path);
 	return RR_OK;
 }
@@ -184,7 +218,7 @@ rr_status_t rr_server_topic_drop_impact(rr_server_t *srv, const char *name,
 	rr_status_t st = rr_server_topic_dir(srv, name, dir, sizeof(dir));
 
 	if (st == RR_OK) {
-		st = rr_dir_list(dir, size_visit, &sizes);
+		st = walk_tree(&sizes, dir, size_file, false);
 	}
 
 	size_t prepared = 0;

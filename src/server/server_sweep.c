@@ -14,6 +14,7 @@
 typedef struct sweep {
 	struct rr_server *srv;
 	const char *dir;
+	const char *part_dir;
 	uint32_t keep_id;
 	uint32_t hwm;
 	uint32_t removed;
@@ -33,7 +34,6 @@ static rr_status_t visit_file(const char *name, void *ctx)
 {
 	sweep_t *s = ctx;
 	char path[SWEEP_PATH_MAX];
-	uint32_t part = 0;
 	uint64_t base = 0;
 	uint32_t id = 0;
 	int n;
@@ -41,19 +41,19 @@ static rr_status_t visit_file(const char *name, void *ctx)
 	char seg_name[RR_SEGMENT_NAME_BYTES];
 	size_t len = strlen(name);
 
-	/* An index file is p<part>-<base>.idx: it is as dead as the segment with the same name. */
+	/* An index file is <base>.idx: it is as dead as the segment with the same name. */
 	if (len >= 4u && len < sizeof(seg_name) && strcmp(name + len - 4u, ".idx") == 0) {
 		memcpy(seg_name, name, len + 1u);
 		memcpy(seg_name + len - 3u, "prt", 3u);
 
-		if (!rr_segment_file_parse(seg_name, &part, &base)) {
+		if (!rr_segment_file_parse(seg_name, &base)) {
 			return RR_OK;
 		}
-	} else if (!rr_segment_file_parse(name, &part, &base)) {
+	} else if (!rr_segment_file_parse(name, &base)) {
 		return RR_OK;
 	}
 
-	n = snprintf(path, sizeof(path), "%s/%s", s->dir, name);
+	n = snprintf(path, sizeof(path), "%s/%s", s->part_dir, name);
 
 	if (n < 0 || (size_t) n >= sizeof(path)) {
 		return RR_OK;
@@ -83,6 +83,42 @@ static rr_status_t visit_file(const char *name, void *ctx)
 	return RR_OK;
 }
 
+/* A partition folder of the topic folder: sweep its files, then drop it when nothing is left. */
+static rr_status_t visit_part(const char *name, void *ctx)
+{
+	sweep_t *s = ctx;
+	char path[SWEEP_PATH_MAX];
+	rr_path_kind_t kind = RR_PATH_OTHER;
+	uint32_t part = 0;
+	uint32_t before = s->removed;
+
+	if (!rr_segment_part_parse(name, &part)) {
+		return RR_OK;
+	}
+
+	int n = snprintf(path, sizeof(path), "%s/%s", s->dir, name);
+
+	if (n < 0 || (size_t) n >= sizeof(path) || rr_path_kind(path, &kind) != RR_OK ||
+	    kind != RR_PATH_DIR) {
+		return RR_OK;
+	}
+
+	s->part_dir = path;
+
+	rr_status_t st = rr_dir_list(path, visit_file, s);
+
+	RR_UNUSED(st);
+
+	if (s->removed > before) {
+		st = rr_dir_sync(path);
+		RR_UNUSED(st);
+		st = rr_dir_remove(path);
+		RR_UNUSED(st);
+	}
+
+	return RR_OK;
+}
+
 rr_status_t rr_server_sweep_folder(struct rr_server *srv, const char *dir, uint32_t keep_id,
                                    uint32_t *removed)
 {
@@ -100,7 +136,7 @@ rr_status_t rr_server_sweep_folder(struct rr_server *srv, const char *dir, uint3
 		return RR_OK;
 	}
 
-	st = rr_dir_list(dir, visit_file, &s);
+	st = rr_dir_list(dir, visit_part, &s);
 	RR_UNUSED(st);
 
 	if (s.removed > 0) {
@@ -127,10 +163,26 @@ typedef struct sweep_all {
 	uint32_t removed;
 } sweep_all_t;
 
+typedef struct leftovers {
+	const char *path;
+	uint32_t entries;
+} leftovers_t;
+
 static rr_status_t count_entry(const char *name, void *ctx)
 {
-	RR_UNUSED(name);
-	(*(uint32_t *) ctx)++;
+	leftovers_t *l = ctx;
+	char path[SWEEP_PATH_MAX];
+	rr_path_kind_t kind = RR_PATH_OTHER;
+	uint32_t part = 0;
+	int n = snprintf(path, sizeof(path), "%s/%s", l->path, name);
+
+	/* An empty partition folder is what a kill during the delete leaves: remove it. */
+	if (n > 0 && (size_t) n < sizeof(path) && rr_segment_part_parse(name, &part) &&
+	    rr_path_kind(path, &kind) == RR_OK && kind == RR_PATH_DIR && rr_dir_remove(path) == RR_OK) {
+		return RR_OK;
+	}
+
+	l->entries++;
 	return RR_OK;
 }
 
@@ -138,12 +190,12 @@ static rr_status_t count_entry(const char *name, void *ctx)
 static void remove_if_empty(struct rr_server *srv, const char *topic, const char *path)
 {
 	rr_path_kind_t kind = RR_PATH_OTHER;
-	uint32_t entries = 0;
+	leftovers_t l = {.path = path};
 	uint32_t id = 0;
 
 	if (rr_path_kind(path, &kind) != RR_OK || kind != RR_PATH_DIR ||
 	    rr_server_topic_find(srv, topic, &id) != RR_ERR_NOT_FOUND ||
-	    rr_dir_list(path, count_entry, &entries) != RR_OK || entries != 0) {
+	    rr_dir_list(path, count_entry, &l) != RR_OK || l.entries != 0) {
 		return;
 	}
 

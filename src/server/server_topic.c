@@ -61,12 +61,21 @@ static rr_status_t open_partition(struct rr_server *srv, const rr_topic_def_t *d
                                   bool *created)
 {
 	char path[TOPIC_PATH_MAX];
+	char pdir[TOPIC_PATH_MAX];
 	uint64_t *bases = NULL;
 	size_t count = 0;
 	rr_status_t st = rr_segment_list(dir, part, &bases, &count);
 	uint64_t base = st == RR_OK && count > 0 ? bases[count - 1] : 0;
 
 	rr_free(bases);
+
+	if (st == RR_OK) {
+		st = rr_segment_part_dir(dir, part, pdir, sizeof(pdir));
+	}
+
+	if (st == RR_OK) {
+		st = rr_dir_create(pdir);
+	}
 
 	if (st == RR_OK) {
 		st = rr_segment_file_path(dir, part, base, path, sizeof(path));
@@ -147,6 +156,16 @@ rr_status_t rr_server_open_topic(void *ctx, const rr_topic_def_t *def, rr_segmen
 	}
 
 	/* A new file must survive a crash, because the checkpoint can already name the topic. */
+	for (uint32_t p = 0; p < def->partition_count && st == RR_OK && created; p++) {
+		char pdir[TOPIC_PATH_MAX];
+
+		st = rr_segment_part_dir(dir, p, pdir, sizeof(pdir));
+
+		if (st == RR_OK) {
+			st = rr_dir_sync(pdir);
+		}
+	}
+
 	if (st == RR_OK && created) {
 		st = rr_dir_sync(dir);
 	}
@@ -165,7 +184,12 @@ static rr_status_t roll_segment(struct rr_server *srv, const rr_topic_def_t *def
 	char path[TOPIC_PATH_MAX];
 	uint64_t base = rr_segment_next_offset(old);
 	rr_segment_t *seg = NULL;
+	char pdir[TOPIC_PATH_MAX];
 	rr_status_t st = rr_server_topic_dir(srv, def->name, dir, sizeof(dir));
+
+	if (st == RR_OK) {
+		st = rr_segment_part_dir(dir, part, pdir, sizeof(pdir));
+	}
 
 	if (st == RR_OK) {
 		st = rr_segment_file_path(dir, part, base, path, sizeof(path));
@@ -181,7 +205,7 @@ static rr_status_t roll_segment(struct rr_server *srv, const rr_topic_def_t *def
 	}
 
 	if (st == RR_OK) {
-		st = rr_dir_sync(dir);
+		st = rr_dir_sync(pdir);
 	}
 
 	if (st != RR_OK) {

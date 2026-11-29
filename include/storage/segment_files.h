@@ -8,21 +8,31 @@
 #include "core/status.h"
 
 /*
- * Segment files of a topic folder. A file is p<partition>-<base offset>.prt. A partition has one
- * file at a time that grows, and a new one starts at the offset where the old one ended.
+ * Segment files of a topic folder. A partition has its own folder, <topic folder>/<partition>, and
+ * a file in it is <base offset>.prt. A partition has one file at a time that grows, and a new one
+ * starts at the offset where the old one ended.
  */
 
 /* Bytes of a segment file name, with the end mark. */
 #define RR_SEGMENT_NAME_BYTES 32u
 
-rr_status_t rr_segment_file_name(uint32_t part, uint64_t base_offset, char *out, size_t cap);
+/* Bytes of a path that this module builds, with the end mark. */
+#define RR_SEGMENT_DIR_BYTES 1100u
 
-/* dir and name joined. RR_ERR_INVALID when the path does not fit. */
+/* The folder of a partition: dir and the partition number in 5 digits, joined. */
+rr_status_t rr_segment_part_dir(const char *dir, uint32_t part, char *out, size_t cap);
+
+rr_status_t rr_segment_file_name(uint64_t base_offset, char *out, size_t cap);
+
+/* The path of a segment file in the topic folder dir. RR_ERR_INVALID when it does not fit. */
 rr_status_t rr_segment_file_path(const char *dir, uint32_t part, uint64_t base_offset, char *out,
                                  size_t cap);
 
-/* True when name is exactly what rr_segment_file_name makes. Fills the partition and the offset. */
-bool rr_segment_file_parse(const char *name, uint32_t *part, uint64_t *base_offset);
+/* True when name is exactly what rr_segment_file_name makes. Fills the offset. */
+bool rr_segment_file_parse(const char *name, uint64_t *base_offset);
+
+/* True when name is the 5 digit name of a partition folder. Fills the partition. */
+bool rr_segment_part_parse(const char *name, uint32_t *part);
 
 /*
  * The topic id in the file header of a segment file, read without the key (the id is never
@@ -33,7 +43,8 @@ rr_status_t rr_segment_peek_topic_id(const char *path, uint32_t *topic_id);
 
 /*
  * The base offsets of the segment files of a partition, lowest first. *bases is NULL when there
- * are none. The caller frees it with rr_free. Names that are not segment files are ignored.
+ * are none, also when the partition folder does not exist. The caller frees it with rr_free. Names
+ * that are not segment files are ignored.
  */
 rr_status_t rr_segment_list(const char *dir, uint32_t part, uint64_t **bases, size_t *count);
 
@@ -51,5 +62,13 @@ rr_status_t rr_segment_drop_torn(const char *path, bool *dropped);
  */
 rr_status_t rr_segment_first_block(const char *path, uint64_t *base_seq, uint64_t *base_ts_us,
                                    bool *has);
+
+/*
+ * The file of a partition that can hold the message with topic sequence seq, or the next one after
+ * it: the last file whose first message is at or below seq, else the oldest file. It reads the
+ * header of the first block of about log2(files) files. RR_ERR_NOT_FOUND when the partition has no
+ * file, or when retention deletes one while it looks (the caller looks again).
+ */
+rr_status_t rr_segment_find(const char *dir, uint32_t part, uint64_t seq, uint64_t *base);
 
 #endif

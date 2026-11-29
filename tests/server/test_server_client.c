@@ -79,8 +79,9 @@ static rr_status_t rm_visit(const char *name, void *ctx)
 
 	snprintf(path, sizeof(path), "%s/%s", (const char *) ctx, name);
 
-	if (rr_dir_remove(path) != RR_OK) {
-		rr_file_unlink(path);
+	if (rr_file_unlink(path) != RR_OK) {
+		rr_dir_list(path, rm_visit, path);
+		rr_dir_remove(path);
 	}
 
 	return RR_OK;
@@ -177,7 +178,7 @@ static uint32_t limit_window;             /* [consume] window_messages */
 static uint32_t limit_batch;              /* [consume] batch_messages and batch_max_messages */
 static uint32_t limit_batch_bytes;        /* [consume] batch_bytes and batch_max_bytes */
 static uint64_t limit_flush_ms;           /* [consume] ack_flush_interval */
-static const char *reload_conf; /* when set, the nodes can reload this file */
+static const char *reload_conf;           /* when set, the nodes can reload this file */
 static uint64_t limit_retention_check_ms; /* [storage] retention_check_interval */
 static uint64_t limit_owner_ms;           /* [consume] owner_timeout */
 static uint64_t create_retention_ms;  /* retention_ms that create() asks for. Zero: the default */
@@ -828,7 +829,7 @@ static int count_messages(const char *topic, uint32_t parts, uint64_t *total)
 		char path[256];
 		rr_segment_t *seg = NULL;
 
-		snprintf(path, sizeof(path), ROOT "/n1/topics/%s/p%05u-%020llu.prt", topic, (unsigned) p,
+		snprintf(path, sizeof(path), ROOT "/n1/topics/%s/%05u/%020llu.prt", topic, (unsigned) p,
 		         0ull);
 		CHECK(rr_segment_open(path, 0, NULL, &seg) == RR_OK);
 		*total += rr_segment_next_offset(seg);
@@ -979,7 +980,8 @@ static int write_reload_conf(uint32_t txn_messages)
 	        "[cluster]\nnode_id = 1\npeer_id_prefix = %s\n\n[server]\nclient_listener = true\n"
 	        "listen_addr = 127.0.0.1\nlisten_port = %u\nmax_connections = 8\n"
 	        "tls_cert = %s/node1.crt\ntls_key = %s/node1.key\ntls_ca = %s/ca.crt\n\n"
-	        "[bootstrap]\nadmin_principal = %s\n\n[security]\nencryption = false\n\n[transactions]\ntxn_timeout_ms = 400\n"
+	        "[bootstrap]\nadmin_principal = %s\n\n[security]\nencryption = "
+	        "false\n\n[transactions]\ntxn_timeout_ms = 400\n"
 	        "txn_max_messages = %u\n",
 	        PREFIX, (unsigned) ports[0], ROOT, ROOT, ROOT, ADMIN, (unsigned) txn_messages);
 	fclose(f);
@@ -1560,6 +1562,7 @@ static int test_duplicate_ids(void)
 typedef struct index_names {
 	char name[8][64];
 	int count;
+	char prefix[16];
 } index_names_t;
 
 static rr_status_t index_visit(const char *name, void *ctx)
@@ -1568,8 +1571,8 @@ static rr_status_t index_visit(const char *name, void *ctx)
 	size_t len = strlen(name);
 
 	if (len > 4 && strcmp(name + len - 4, ".idx") == 0) {
-		if (n->count < 8 && len < sizeof(n->name[0])) {
-			memcpy(n->name[n->count], name, len + 1);
+		if (n->count < 8) {
+			snprintf(n->name[n->count], sizeof(n->name[0]), "%s%s", n->prefix, name);
 		}
 
 		n->count++;
@@ -1578,11 +1581,28 @@ static rr_status_t index_visit(const char *name, void *ctx)
 	return RR_OK;
 }
 
-/* The id index files in a topic folder. The first eight names are kept. */
+typedef struct index_part {
+	index_names_t *names;
+	const char *dir;
+} index_part_t;
+
+static rr_status_t index_part_visit(const char *name, void *ctx)
+{
+	index_part_t *ip = ctx;
+	char path[256];
+
+	snprintf(path, sizeof(path), "%s/%s", ip->dir, name);
+	snprintf(ip->names->prefix, sizeof(ip->names->prefix), "%s/", name);
+	return rr_dir_list(path, index_visit, ip->names);
+}
+
+/* The id index files in the partition folders of a topic. The first eight names are kept. */
 static int list_indexes(const char *dir, index_names_t *n)
 {
+	index_part_t ip = {.names = n, .dir = dir};
+
 	n->count = 0;
-	CHECK(rr_dir_list(dir, index_visit, n) == RR_OK);
+	CHECK(rr_dir_list(dir, index_part_visit, &ip) == RR_OK);
 	return 0;
 }
 
@@ -1632,7 +1652,8 @@ static int test_duplicate_ids_across_rolls(void)
 	CHECK(connect_as(&user, ports[0], "user") == 0);
 	CHECK(create(&admin, 1, "events", 2, RR_NET_ENC_OFF, &r) == 0);
 	CHECK(is_ok(&r, 1, &id));
-	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH, USER, "events*", &r) == 0);
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH, USER, "events*", &r) ==
+	      0);
 	CHECK(is_acl_ok(&r, 2, 1));
 
 	for (uint32_t i = 1; i <= ROLL_MESSAGES; i++) {
@@ -2224,6 +2245,14 @@ static rr_status_t flip_visit(const char *name, void *ctx)
 	return RR_OK;
 }
 
+static rr_status_t flip_part_visit(const char *name, void *ctx)
+{
+	char path[256];
+
+	snprintf(path, sizeof(path), "%s/%s", (const char *) ctx, name);
+	return rr_dir_list(path, flip_visit, path);
+}
+
 /* A segment that fails its checksum gives the client one ERROR frame, and delivery stops. */
 static int test_read_error(void)
 {
@@ -2252,8 +2281,8 @@ static int test_read_error(void)
 	}
 
 	/* The apply step wrote the messages before COMMIT_OK, so the files are complete. */
-	CHECK(rr_dir_list(ROOT "/n1/topics/events", flip_visit, (void *) ROOT "/n1/topics/events") ==
-	      RR_OK);
+	CHECK(rr_dir_list(ROOT "/n1/topics/events", flip_part_visit,
+	                  (void *) ROOT "/n1/topics/events") == RR_OK);
 
 	CHECK(connect_as(&c, ports[0], "user") == 0);
 	CHECK(subscribe(&c, 30, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 0, "app", "events", &r) == 0);
@@ -2422,7 +2451,6 @@ static int test_kill_during_consume(void)
 	limit_batch = 0;
 	return 0;
 }
-
 
 /* A tiny segment_bytes rolls each partition many times. A consumer still gets every message in
  * order, from the start and at the tail while the files roll. */

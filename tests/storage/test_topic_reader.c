@@ -26,9 +26,10 @@ static uint8_t kek[RR_KEY_BYTES];
 
 static void cleanup(void)
 {
-	for (uint32_t p = 0; p < PARTS; p++) {
+	for (uint32_t p = 0; p < PARTS + 2u; p++) {
 		uint64_t *bases = NULL;
 		size_t n = 0;
+		char pdir[256];
 
 		if (rr_segment_list(DIR, p, &bases, &n) != RR_OK) {
 			continue;
@@ -43,9 +44,22 @@ static void cleanup(void)
 		}
 
 		rr_free(bases);
+
+		if (rr_segment_part_dir(DIR, p, pdir, sizeof(pdir)) == RR_OK) {
+			rr_dir_remove(pdir);
+		}
 	}
 
 	rr_dir_remove(DIR);
+}
+
+static int part_dir(uint32_t p)
+{
+	char pdir[256];
+
+	CHECK(rr_segment_part_dir(DIR, p, pdir, sizeof(pdir)) == RR_OK);
+	CHECK(rr_dir_create_all(pdir) == RR_OK);
+	return 0;
 }
 
 static int make_segment(uint32_t p, uint64_t base, const uint8_t *k, rr_segment_t **out)
@@ -53,6 +67,7 @@ static int make_segment(uint32_t p, uint64_t base, const uint8_t *k, rr_segment_
 	char path[256];
 	rr_segment_config_t cfg = {0};
 
+	CHECK(part_dir(p) == 0);
 	CHECK(rr_segment_file_path(DIR, p, base, path, sizeof(path)) == RR_OK);
 	cfg.path = path;
 	cfg.group_id = 1;
@@ -378,6 +393,7 @@ static int test_file_list_and_torn(void)
 
 	cleanup();
 	CHECK(rr_dir_create_all(DIR) == RR_OK);
+	CHECK(part_dir(1) == 0 && part_dir(2) == 0);
 
 	const uint64_t made[] = {500, 0, 70};
 
@@ -390,9 +406,9 @@ static int test_file_list_and_torn(void)
 	CHECK(rr_segment_file_path(DIR, 1, 9, path, sizeof(path)) == RR_OK);
 	f = fopen(path, "wb");
 	CHECK(f != NULL && fclose(f) == 0);
-	f = fopen(DIR "/p00002-7.prt", "wb");
+	f = fopen(DIR "/00002/7.prt", "wb");
 	CHECK(f != NULL && fclose(f) == 0);
-	f = fopen(DIR "/notes.txt", "wb");
+	f = fopen(DIR "/00002/notes.txt", "wb");
 	CHECK(f != NULL && fclose(f) == 0);
 
 	CHECK(rr_segment_list(DIR, 2, &bases, &n) == RR_OK);
@@ -424,10 +440,68 @@ static int test_file_list_and_torn(void)
 	CHECK(make_segment(2, 0, NULL, &seg) == 0);
 	rr_segment_close(seg);
 	CHECK(rr_segment_drop_torn(path, &dropped) == RR_OK && !dropped);
-	CHECK(rr_segment_drop_torn(DIR "/p00002-99.prt", &dropped) == RR_ERR_NOT_FOUND && !dropped);
+	CHECK(rr_segment_drop_torn(DIR "/00002/00000000000000000099.prt", &dropped) ==
+	          RR_ERR_NOT_FOUND &&
+	      !dropped);
 
-	rr_file_unlink(DIR "/p00002-7.prt");
-	rr_file_unlink(DIR "/notes.txt");
+	rr_file_unlink(DIR "/00002/7.prt");
+	rr_file_unlink(DIR "/00002/notes.txt");
+	cleanup();
+	return 0;
+}
+
+#define FIND_ROUNDS 10u
+#define FIND_PER_ROUND 30u
+
+/* Ten rolls of every partition. Partition p of round k holds 10 messages and starts at offset 10k.
+ */
+static int test_find_many_files(const uint8_t *k)
+{
+	rr_segment_t *segs[PARTS];
+	rr_topic_reader_t *r;
+	uint64_t base = 0;
+	const uint64_t total = FIND_ROUNDS * FIND_PER_ROUND;
+
+	cleanup();
+	CHECK(create_all(k, segs) == 0);
+
+	for (uint32_t round = 0; round < FIND_ROUNDS; round++) {
+		CHECK(append_range(segs, round * FIND_PER_ROUND + 1u, (round + 1u) * FIND_PER_ROUND) == 0);
+
+		for (uint32_t p = 0; p < PARTS; p++) {
+			CHECK(roll(segs, p, k) == 0);
+		}
+	}
+
+	/* The newest file of each partition is empty: it counts as after every sequence. */
+	CHECK(rr_segment_find(DIR, 1, 0, &base) == RR_OK && base == 0);
+	CHECK(rr_segment_find(DIR, 1, 1, &base) == RR_OK && base == 0);
+	CHECK(rr_segment_find(DIR, 1, 30, &base) == RR_OK && base == 0);
+	CHECK(rr_segment_find(DIR, 1, 31, &base) == RR_OK && base == 10);
+	CHECK(rr_segment_find(DIR, 1, 95, &base) == RR_OK && base == 30);
+	CHECK(rr_segment_find(DIR, 2, 92, &base) == RR_OK && base == 30);
+	CHECK(rr_segment_find(DIR, 2, 91, &base) == RR_OK && base == 20);
+	CHECK(rr_segment_find(DIR, 0, 3, &base) == RR_OK && base == 0);
+	CHECK(rr_segment_find(DIR, 0, 100000, &base) == RR_OK && base == 90);
+	CHECK(rr_segment_find(DIR, 7, 1, &base) == RR_ERR_NOT_FOUND);
+
+	const uint64_t from[] = {1, 2, 31, 95, 150, 299, 300};
+
+	for (size_t i = 0; i < sizeof(from) / sizeof(from[0]); i++) {
+		CHECK(rr_topic_reader_open(DIR, PARTS, k, from[i], &r) == RR_OK);
+		CHECK(expect_range(r, total + 1u, from[i], total) == 0);
+		CHECK(expect_none(r, total + 1u) == 0);
+		rr_topic_reader_close(r);
+	}
+
+	CHECK(rr_topic_reader_open(DIR, PARTS, k, total + 1u, &r) == RR_OK);
+	CHECK(expect_none(r, total + 100u) == 0);
+	rr_topic_reader_close(r);
+
+	for (uint32_t p = 0; p < PARTS; p++) {
+		rr_segment_close(segs[p]);
+	}
+
 	cleanup();
 	return 0;
 }
@@ -448,5 +522,7 @@ int main(void)
 	CHECK(test_rolled_files(kek) == 0);
 	CHECK(test_new_file_without_header() == 0);
 	CHECK(test_file_list_and_torn() == 0);
+	CHECK(test_find_many_files(NULL) == 0);
+	CHECK(test_find_many_files(kek) == 0);
 	return 0;
 }

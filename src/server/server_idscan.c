@@ -20,7 +20,12 @@ rr_status_t rr_server_write_id_index(void *ctx, const rr_topic_def_t *def, uint3
 	const uint8_t *kek = def->encrypted ? srv->kek : NULL;
 	char dir[TOPIC_PATH_MAX];
 	char path[TOPIC_PATH_MAX];
+	char pdir[TOPIC_PATH_MAX];
 	rr_status_t st = rr_server_topic_dir(srv, def->name, dir, sizeof(dir));
+
+	if (st == RR_OK) {
+		st = rr_segment_part_dir(dir, part, pdir, sizeof(pdir));
+	}
 
 	if (st == RR_OK) {
 		st = rr_idindex_path(dir, part, base_offset, path, sizeof(path));
@@ -38,7 +43,7 @@ rr_status_t rr_server_write_id_index(void *ctx, const rr_topic_def_t *def, uint3
 	}
 
 	if (st == RR_OK) {
-		st = rr_dir_sync(dir);
+		st = rr_dir_sync(pdir);
 	}
 
 	if (st == RR_OK) {
