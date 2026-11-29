@@ -477,6 +477,122 @@ static int test_drop(void)
 	return 0;
 }
 
+static int test_alter_usage(void)
+{
+	CHECK(run_plain("alter-topic --help") == 0);
+	CHECK(run_plain("alter-topic --retention 1d") == 2);
+	CHECK(run_plain("alter-topic a") == 2);
+	CHECK(run_plain("alter-topic --retention 1d a b") == 2);
+	CHECK(run_plain("alter-topic --retention 5x a") == 2);
+	CHECK(run_plain("alter-topic --retention 0 a") == 2);
+	CHECK(run_plain("alter-topic --max-message-bytes 0 a") == 2);
+	CHECK(run_plain("alter-topic --max-message-bytes 8GB a") == 2);
+	CHECK(run_plain("alter-topic --segment-bytes 0 a") == 2);
+	CHECK(run_plain("alter-topic --retention 1d 'a*'") == 2);
+	CHECK(run_plain("alter-topic --bogus a") == 2);
+	CHECK(run_plain("alter-topic --port 0 --retention 1d a") == 2);
+	return 0;
+}
+
+static int topic_info(uint16_t port, const char *name, rrc_topic_info_t *out)
+{
+	rrc_options_t o = conn_options(port, "admin");
+	rrc_conn_t *c = NULL;
+	rrc_topic_info_t *topics = NULL;
+	size_t count = 0;
+
+	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_topic_list(c, name, &topics, &count) == RRC_OK);
+	CHECK(count == 1);
+	*out = topics[0];
+	rrc_topic_free(topics);
+	rrc_close(c);
+	return 0;
+}
+
+#define DAY_MS 86400000ull
+
+static int test_alter(void)
+{
+	char out[4096];
+	int leader = tc_leader();
+	uint16_t port = tc_ports[leader];
+	rrc_topic_info_t t;
+
+	CHECK(run("admin", port,
+	          "create-topic --partitions 1 --retention 7d --segment-bytes 64MB "
+	          "--max-message-bytes 2MB alt") == 0);
+	CHECK(topic_info(port, "alt", &t) == 0);
+	CHECK(t.settings_version == 1 && t.retention_ms == 7 * DAY_MS);
+
+	/* A dry run of a reduction prints it and changes nothing. */
+	CHECK(run_out("admin", port, "alter-topic --dry-run --retention 1d alt </dev/null", out,
+	              sizeof(out)) == 0);
+	CHECK(strstr(out, "(reduction)") != NULL && strstr(out, "dry run") != NULL);
+	CHECK(topic_info(port, "alt", &t) == 0);
+	CHECK(t.settings_version == 1 && t.retention_ms == 7 * DAY_MS);
+
+	/* A raise applies at once, with no terminal and no --force. */
+	CHECK(run("admin", port, "alter-topic --retention 14d --segment-bytes 128MB alt </dev/null") ==
+	      0);
+	CHECK(topic_info(port, "alt", &t) == 0);
+	CHECK(t.settings_version == 2 && t.retention_ms == 14 * DAY_MS &&
+	      t.segment_bytes == 128ull * 1024 * 1024);
+
+	/* The same values again change nothing. */
+	CHECK(run_out("admin", port, "alter-topic --retention 14d alt </dev/null", out, sizeof(out)) ==
+	      0);
+	CHECK(strstr(out, "nothing to change") != NULL);
+	CHECK(topic_info(port, "alt", &t) == 0 && t.settings_version == 2);
+
+	/* A reduction with no terminal and no --force refuses and changes nothing. */
+	CHECK(run_err("admin", port, "alter-topic --retention 1d alt </dev/null", out, sizeof(out)) ==
+	      1);
+	CHECK(strstr(out, "use --force to change without the question") != NULL);
+	CHECK(run("admin", port, "alter-topic --max-message-bytes 1MB alt </dev/null") == 1);
+	CHECK(run("admin", port, "alter-topic --segment-bytes 1MB alt </dev/null") == 1);
+	CHECK(topic_info(port, "alt", &t) == 0);
+	CHECK(t.settings_version == 2 && t.retention_ms == 14 * DAY_MS &&
+	      t.max_message_bytes == 2u * 1024 * 1024);
+
+	/* --force applies every reduction in one change. */
+	CHECK(run("admin", port,
+	          "alter-topic --force --retention 1d --max-message-bytes 1MB --segment-bytes 32MB "
+	          "alt") == 0);
+	CHECK(topic_info(port, "alt", &t) == 0);
+	CHECK(t.settings_version == 3 && t.retention_ms == DAY_MS &&
+	      t.max_message_bytes == 1024u * 1024 && t.segment_bytes == 32ull * 1024 * 1024);
+
+	/* For ever is a raise. A finite value after it is a reduction. */
+	CHECK(run("admin", port, "alter-topic --retention forever alt </dev/null") == 0);
+	CHECK(topic_info(port, "alt", &t) == 0 && t.retention_ms == 0 && t.settings_version == 4);
+	CHECK(run("admin", port, "alter-topic --retention 2d alt </dev/null") == 1);
+	CHECK(topic_info(port, "alt", &t) == 0 && t.retention_ms == 0);
+
+	/* An unknown topic and a principal with no admin right. */
+	CHECK(run("admin", port, "alter-topic --force --retention 1d nosuch") == 1);
+	CHECK(run("user", port, "alter-topic --force --retention 1d alt") == 1);
+	CHECK(topic_info(port, "alt", &t) == 0 && t.retention_ms == 0);
+
+	/* Through a follower the tool follows the redirect. */
+	CHECK(run("admin", tc_ports[(leader + 1) % TC_NODES],
+	          "alter-topic --force --server-id '" TC_NODE_PREFIX "*' --retention 3d alt") == 0);
+	CHECK(topic_info(port, "alt", &t) == 0 && t.retention_ms == 3 * DAY_MS);
+
+	/* A wrong name at the question changes nothing, the right name applies. */
+	if (pty_works()) {
+		CHECK(run_typed(port, "nope", "alter-topic --retention 1d alt") == 1);
+		CHECK(topic_info(port, "alt", &t) == 0 && t.retention_ms == 3 * DAY_MS);
+		CHECK(run_typed(port, "alt", "alter-topic --retention 1d alt") == 0);
+	} else {
+		fputs("rr_topic: no pseudo terminal here, the typed confirmation is not tested\n", stderr);
+		CHECK(run("admin", port, "alter-topic --force --retention 1d alt") == 0);
+	}
+
+	CHECK(topic_info(port, "alt", &t) == 0 && t.retention_ms == DAY_MS);
+	return 0;
+}
+
 int main(void)
 {
 	int rc;
@@ -497,6 +613,10 @@ int main(void)
 	}
 
 	if (rc == 0) {
+		rc = test_alter_usage();
+	}
+
+	if (rc == 0) {
 		rc = tc_start();
 	}
 
@@ -510,6 +630,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_drop();
+	}
+
+	if (rc == 0) {
+		rc = test_alter();
 	}
 
 	tc_stop();

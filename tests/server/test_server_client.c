@@ -938,6 +938,79 @@ static int test_publish(void)
 	return 0;
 }
 
+/* Change the largest message of a topic and check that the reply is the OK frame. */
+static int alter_max(rrt_client_t *c, uint32_t rid, const char *name, uint32_t version,
+                     uint32_t max, uint16_t flags)
+{
+	rr_net_topic_alter_t m = {0};
+	rr_net_topic_alter_ok_t ok;
+	uint8_t body[RR_NET_TOPIC_ALTER_FIXED + RR_NET_TOPIC_NAME_BYTES];
+	reply_t r;
+	size_t len = 0;
+
+	m.request_id = rid;
+	m.flags = flags;
+	m.mask = RR_NET_ALTER_MAX_MESSAGE;
+	m.expected_version = version;
+	m.max_message_bytes = max;
+	snprintf(m.name, sizeof(m.name), "%s", name);
+	CHECK(rr_net_topic_alter_encode(&m, body, &len) == RR_OK);
+	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_TOPIC_ALTER, body, len) == 0);
+	CHECK(recv_reply(c, &r) == 0);
+	CHECK(r.type == RR_NET_FRAME_TOPIC_ALTER_OK);
+	CHECK(rr_net_topic_alter_ok_decode(r.body, r.len, &ok) == RR_OK);
+	CHECK(ok.request_id == rid && ok.settings_version == version + 1);
+	return 0;
+}
+
+static int test_publish_limit(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint32_t id = 0;
+
+	clean_nodes();
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "orders", 1, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_ok(&r, 1, &id));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH, USER, "orders", &r) == 0);
+	CHECK(is_acl_ok(&r, 2, 1));
+	CHECK(publish(&user, 3, RR_NET_PUBLISH_ALONE, "orders", 1, 4096, &r) == 0);
+	CHECK(is_publish_ok(&r, 3, 1, RR_NET_MSG_OK, 0));
+
+	/* A lower limit takes effect for the next publish: at the limit passes, above it is refused. */
+	CHECK(alter_max(&admin, 4, "orders", 1, 2048, RR_NET_ALTER_CONFIRM_REDUCTION) == 0);
+	CHECK(publish(&user, 5, RR_NET_PUBLISH_ALONE, "orders", 2, 2048, &r) == 0);
+	CHECK(is_publish_ok(&r, 5, 1, RR_NET_MSG_OK, 0));
+	CHECK(publish(&user, 6, RR_NET_PUBLISH_ALONE, "orders", 3, 2049, &r) == 0);
+	CHECK(is_error(&r, 6, RR_NET_ERR_MESSAGE_TOO_LARGE));
+	CHECK(publish(&user, 7, RR_NET_PUBLISH_ALONE, "orders", 4, 4096, &r) == 0);
+	CHECK(is_error(&r, 7, RR_NET_ERR_MESSAGE_TOO_LARGE));
+
+	/* A message over the limit aborts the open transaction. */
+	CHECK(simple(&user, RR_NET_FRAME_BEGIN, 8, &r) == 0);
+	CHECK(r.type == RR_NET_FRAME_BEGIN_OK);
+	CHECK(publish(&user, 9, RR_NET_PUBLISH_IN_TXN, "orders", 5, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 9, 1, RR_NET_MSG_OK, 0));
+	CHECK(publish(&user, 10, RR_NET_PUBLISH_IN_TXN, "orders", 6, 4096, &r) == 0);
+	CHECK(is_error(&r, 10, RR_NET_ERR_MESSAGE_TOO_LARGE));
+	CHECK(simple(&user, RR_NET_FRAME_COMMIT, 11, &r) == 0);
+	CHECK(is_error(&r, 11, RR_NET_ERR_TXN_ABORTED));
+
+	/* A raise takes effect too. */
+	CHECK(alter_max(&admin, 12, "orders", 2, 8192, 0) == 0);
+	CHECK(publish(&user, 13, RR_NET_PUBLISH_ALONE, "orders", 7, 4096, &r) == 0);
+	CHECK(is_publish_ok(&r, 13, 1, RR_NET_MSG_OK, 0));
+
+	rrt_client_close(&user);
+	rrt_client_close(&admin);
+	stop_nodes(1);
+	return 0;
+}
+
 static int prepare(rrt_client_t *c, uint32_t rid, reply_t *r);
 static int is_prepare_ok(const reply_t *r, uint32_t rid, uint8_t id[RR_NET_TXN_ID_BYTES]);
 
@@ -3502,6 +3575,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_publish();
+	}
+
+	if (rc == 0) {
+		rc = test_publish_limit();
 	}
 
 	if (rc == 0) {
