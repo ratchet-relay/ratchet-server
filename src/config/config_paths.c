@@ -34,6 +34,7 @@ rr_status_t rr_config_resolve_paths(rr_config_t *cfg, const char *base, char *er
 	             {"txlog_dir", g->txlog_dir},
 	             {"index_dir", g->index_dir},
 	             {"kek_path", g->kek_path},
+	             {"pid_file", g->pid_file},
 	             {"extension_path", g->extension_path}};
 
 	for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {

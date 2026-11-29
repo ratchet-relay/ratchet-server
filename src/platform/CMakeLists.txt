@@ -4,6 +4,7 @@ add_library(rr_platform STATIC
 	dir.c
 	dl.c
 	file_io.c
+	file_lock.c
 	file_open.c
 	file_prealloc.c
 	file_rename.c

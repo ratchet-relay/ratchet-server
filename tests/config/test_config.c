@@ -759,13 +759,34 @@ static int test_ext_sections(void)
 	return 0;
 }
 
+static int test_pid_file(void)
+{
+	size_t n;
+
+	/* The default is the compiled-in run folder. */
+	CHECK(load("", "/srv/rr") == RR_OK);
+	n = strlen(cfg.global.pid_file);
+	CHECK(cfg.global.pid_file[0] == '/' && n > 8 &&
+	      strcmp(cfg.global.pid_file + n - 8, "/rrd.pid") == 0);
+
+	CHECK(load("[server]\npid_file = /run/x/rrd.pid\n", "/srv/rr") == RR_OK);
+	CHECK(strcmp(cfg.global.pid_file, "/run/x/rrd.pid") == 0);
+
+	/* A relative path starts at the data directory, and empty means no pid file. */
+	CHECK(load("[server]\npid_file = run/rrd.pid\n", "/srv/rr") == RR_OK);
+	CHECK(strcmp(cfg.global.pid_file, "/srv/rr/run/rrd.pid") == 0);
+	CHECK(load("[server]\npid_file =\n", "/srv/rr") == RR_OK);
+	CHECK(cfg.global.pid_file[0] == '\0');
+	return 0;
+}
+
 int main(void)
 {
 	if (test_defaults_and_validate() != 0 || test_example_file() != 0 || test_values() != 0 ||
 	    test_unset_defaults_follow_global() != 0 || test_directory_of_file() != 0 ||
 	    test_errors() != 0 || test_error_values() != 0 || test_validate_topic_defaults() != 0 ||
 	    test_cluster() != 0 || test_extensions() != 0 || test_client_settings() != 0 ||
-	    test_ext_sections() != 0) {
+	    test_ext_sections() != 0 || test_pid_file() != 0) {
 		return 1;
 	}
 

@@ -123,10 +123,29 @@ static int test_dir_create_all(void)
 	return 0;
 }
 
+static int test_lock(void)
+{
+	rr_file_t a;
+	rr_file_t b;
+
+	rr_file_unlink("test_lock.tmp");
+	CHECK(rr_file_open("test_lock.tmp", RR_FILE_READ | RR_FILE_WRITE | RR_FILE_CREATE, &a) ==
+	      RR_OK);
+	CHECK(rr_file_open("test_lock.tmp", RR_FILE_READ | RR_FILE_WRITE, &b) == RR_OK);
+	CHECK(rr_file_lock_try(&a) == RR_OK);
+	CHECK(rr_file_lock_try(&b) == RR_ERR_EXISTS);
+	rr_file_close(&a);
+	CHECK(rr_file_lock_try(&b) == RR_OK);
+	rr_file_close(&b);
+	CHECK(rr_file_unlink("test_lock.tmp") == RR_OK);
+	CHECK(rr_process_id() != 0);
+	return 0;
+}
+
 int main(void)
 {
 	if (test_io() != 0 || test_prealloc() != 0 || test_open_errors() != 0 ||
-	    test_dir_create_all() != 0) {
+	    test_dir_create_all() != 0 || test_lock() != 0) {
 		return 1;
 	}
 

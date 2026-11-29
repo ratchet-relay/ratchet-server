@@ -52,6 +52,16 @@ rr_status_t rr_file_truncate(const rr_file_t *f, uint64_t len);
 rr_status_t rr_file_prealloc(const rr_file_t *f, uint64_t len);
 rr_status_t rr_file_unlink(const char *path);
 
+/*
+ * Take an exclusive lock on the open file without waiting. RR_ERR_EXISTS when another open file
+ * description holds it, in this process or in another. The lock lasts until the file is closed or
+ * the process ends. The file must be opened for reading or writing.
+ */
+rr_status_t rr_file_lock_try(const rr_file_t *f);
+
+/* The id of this process. */
+uint32_t rr_process_id(void);
+
 /* Replace to with from in one atomic step. Sync the folder to make the rename durable. */
 rr_status_t rr_file_rename(const char *from, const char *to);
 

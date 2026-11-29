@@ -24,6 +24,8 @@
 
 #define ROOT "test_rrd_signal.d"
 #define LOG ROOT "/rrd.log"
+#define LOG2 ROOT "/rrd2.log"
+#define PIDFILE ROOT "/run/rrd.pid"
 #define GROUP_DIR ROOT "/data/txlog/1"
 
 static void sleep_ms(long ms)
@@ -99,9 +101,10 @@ static int make_setup(void)
 	CHECK(f != NULL);
 	fprintf(f,
 	        "[cluster]\nnode_id = 1\n\n[server]\nlisten_addr = 127.0.0.1\nlisten_port = %u\n"
-	        "tls_cert = %s\ntls_key = %s\ntls_ca = %s\n\n[security]\nencryption = false\n\n"
+	        "tls_cert = %s\ntls_key = %s\ntls_ca = %s\npid_file = %s/" PIDFILE
+	        "\n\n[security]\nencryption = false\n\n"
 	        "[topic_defaults]\nencryption = false\n\n[logging]\nlevel = info\n",
-	        (unsigned) port, cert, key, ca_path);
+	        (unsigned) port, cert, key, ca_path, cwd);
 	fclose(f);
 	return 0;
 }
@@ -136,25 +139,49 @@ static int wait_log(const char *text, long ms)
 	return 1;
 }
 
-static pid_t start_rrd(void)
+/* Runs rrd with its output in log. A NULL check flag means a normal start. */
+static pid_t spawn(const char *log, const char *conf, const char *datadir, const char *check)
 {
 	/* The log of the last run must not satisfy wait_log before the new child truncates it. */
-	unlink(LOG);
+	unlink(log);
 
 	pid_t pid = fork();
 
 	if (pid == 0) {
-		int fd = open(LOG, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+		int fd = open(log, O_WRONLY | O_CREAT | O_TRUNC, 0600);
 
 		if (fd < 0 || dup2(fd, 1) < 0 || dup2(fd, 2) < 0) {
 			_exit(90);
 		}
 
-		execl(RRD_PATH, "rrd", "--config", ROOT "/etc/rr.conf", "-D", ROOT "/data", (char *) NULL);
+		execl(RRD_PATH, "rrd", "--config", conf, "-D", datadir, check, (char *) NULL);
 		_exit(91);
 	}
 
 	return pid;
+}
+
+static pid_t start_rrd(void)
+{
+	return spawn(LOG, ROOT "/etc/rr.conf", ROOT "/data", NULL);
+}
+
+static int pidfile_is(pid_t pid)
+{
+	char text[32] = {0};
+	char want[32];
+	FILE *f = fopen(PIDFILE, "r");
+
+	if (f == NULL) {
+		return 0;
+	}
+
+	size_t n = fread(text, 1, sizeof(text) - 1, f);
+
+	fclose(f);
+	text[n] = '\0';
+	snprintf(want, sizeof(want), "%d\n", (int) pid);
+	return strcmp(text, want) == 0;
 }
 
 /* The exit status of the child within ms, or -1 when it still runs. */
@@ -183,8 +210,10 @@ static int run_and_stop(int sig, const char *name)
 
 	CHECK(pid > 0);
 	CHECK(wait_log("rrd) ready", 20000) == 0);
+	CHECK(pidfile_is(pid));
 	CHECK(kill(pid, sig) == 0);
 	CHECK(wait_exit(pid, 30000) == 0);
+	CHECK(access(PIDFILE, F_OK) != 0);
 
 	snprintf(want, sizeof(want), "received %s: shutting down gracefully", name);
 	CHECK(log_has(want));
@@ -231,6 +260,50 @@ static int test_repeated_signal(void)
 	return 0;
 }
 
+/* A second rrd on a locked data directory stops at once and leaves the first one alone. */
+static int test_second_instance(void)
+{
+	pid_t first = start_rrd();
+
+	CHECK(first > 0);
+	CHECK(wait_log("rrd) ready", 20000) == 0);
+
+	pid_t second = spawn(LOG2, ROOT "/etc/rr.conf", ROOT "/data", NULL);
+
+	CHECK(second > 0);
+	CHECK(wait_exit(second, 20000) == 1);
+	CHECK(pidfile_is(first));
+	CHECK(wait_exit(first, 300) == -1);
+	CHECK(kill(first, SIGTERM) == 0);
+	CHECK(wait_exit(first, 30000) == 0);
+	CHECK(access(PIDFILE, F_OK) != 0);
+	return 0;
+}
+
+/* --check reads and validates the file and starts nothing: no folder, no lock, no pid file. */
+static int test_check_only(void)
+{
+	FILE *f = fopen(ROOT "/bad.conf", "w");
+
+	CHECK(f != NULL);
+	fputs("[server]\nlisten_port = 70000\n", f);
+	fclose(f);
+
+	pid_t ok = spawn(LOG2, ROOT "/etc/rr.conf", ROOT "/data-check", "--check");
+
+	CHECK(ok > 0);
+	CHECK(wait_exit(ok, 20000) == 0);
+	CHECK(access(ROOT "/data-check", F_OK) != 0);
+	CHECK(access(PIDFILE, F_OK) != 0);
+
+	pid_t bad = spawn(LOG2, ROOT "/bad.conf", ROOT "/data-check", "--check");
+
+	CHECK(bad > 0);
+	CHECK(wait_exit(bad, 20000) == 1);
+	CHECK(access(ROOT "/data-check", F_OK) != 0);
+	return 0;
+}
+
 int main(void)
 {
 	CHECK(make_setup() == 0);
@@ -240,6 +313,8 @@ int main(void)
 	CHECK(run_and_stop(SIGINT, "SIGINT") == 0);
 	CHECK(test_hup_ignored() == 0);
 	CHECK(test_repeated_signal() == 0);
+	CHECK(test_second_instance() == 0);
+	CHECK(test_check_only() == 0);
 	rm_tree(ROOT);
 	puts("rrd_signal ok");
 	return 0;
