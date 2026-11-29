@@ -10,6 +10,7 @@ add_test(NAME ratchetize
 		-DOSX_SYSROOT=${CMAKE_OSX_SYSROOT}
 		-DLOADER=$<TARGET_FILE:test_ratchetize_load>
 		-DRRD=$<TARGET_FILE:rrd>
+		-DSYSCONFDIR=${RR_INSTALL_SYSCONFDIR}
 		-DCONF_EXAMPLE=${PROJECT_BINARY_DIR}/conf/rr.conf.example
 		-P ${CMAKE_CURRENT_SOURCE_DIR}/test_ratchetize.cmake)
 add_dependencies(test_ratchetize_load rrd)
