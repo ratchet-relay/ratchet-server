@@ -67,6 +67,7 @@ typedef struct rr_net_ext_names {
 
 /* The longest TOPIC_CREATE and TOPIC_EXT bodies. */
 #define RR_NET_EXT_NAMES_MAX_BYTES (RR_NET_EXTS_MAX * (1u + RR_NET_EXT_NAME_BYTES))
+#define RR_NET_EXT_LOADED_MAX_BYTES (1u + RR_NET_EXT_NAMES_MAX_BYTES)
 #define RR_NET_TOPIC_CREATE_MAX_BYTES                                                              \
 	(RR_NET_TOPIC_CREATE_FIXED + RR_NET_TOPIC_NAME_BYTES + RR_NET_EXT_NAMES_MAX_BYTES)
 #define RR_NET_TOPIC_INFO_MAX_BYTES                                                                \
@@ -275,6 +276,11 @@ rr_status_t rr_net_ext_names_encode(const rr_net_ext_names_t *n, uint8_t *out, s
  */
 rr_status_t rr_net_ext_names_decode(const uint8_t *in, size_t avail, uint8_t count,
                                     rr_net_ext_names_t *out, size_t *used);
+
+/* The body of an EXT_LOADED frame. out has RR_NET_EXT_LOADED_MAX_BYTES bytes. RR_ERR_INVALID as
+ * rr_net_ext_names_encode. The decode returns RR_ERR_CORRUPT for any bad or trailing byte. */
+rr_status_t rr_net_ext_loaded_encode(const rr_net_ext_names_t *n, uint8_t *out, size_t *len);
+rr_status_t rr_net_ext_loaded_decode(const uint8_t *body, size_t len, rr_net_ext_names_t *out);
 
 /* out has RR_NET_TOPIC_CREATE_MAX_BYTES bytes. RR_ERR_INVALID for a long name or a bad extension.
  */
