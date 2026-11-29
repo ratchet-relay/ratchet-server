@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "config/config_diff.h"
 #include "core/mem.h"
 #include "crypto/crypto.h"
 #include "platform/clock.h"
@@ -592,6 +593,119 @@ static void *run_main(void *arg)
 }
 
 /* rr_server_run ticks on its own thread until another thread stops it. */
+#define CONF ROOT "/rr.conf"
+#define NEEDLES 6
+
+static const char *const g_needles[NEEDLES] = {
+    "[logging] level changed from 'warn' to 'info'",
+    "[topic_defaults] partitions changed from '2' to '3'",
+    "needs a restart",
+    "reload done: 2 setting(s) applied, 1 need a restart",
+    "reload failed, the running settings are unchanged",
+    "[nope]"};
+static int g_seen[NEEDLES];
+
+static void needle_sink(void *ctx, rr_log_level_t level, const char *line, size_t len)
+{
+	char buf[RR_LOG_LINE_MAX + 1];
+
+	(void) ctx;
+	(void) level;
+	memcpy(buf, line, len);
+	buf[len] = '\0';
+
+	for (int i = 0; i < NEEDLES; i++) {
+		if (strstr(buf, g_needles[i]) != NULL) {
+			g_seen[i]++;
+		}
+	}
+}
+
+static int write_conf(const char *text)
+{
+	rr_file_t f;
+
+	rr_file_unlink(CONF);
+	CHECK(rr_file_open(CONF, RR_FILE_WRITE | RR_FILE_CREATE | RR_FILE_EXCL, &f) == RR_OK);
+	CHECK(rr_file_pwrite(&f, text, strlen(text), 0) == RR_OK);
+	rr_file_close(&f);
+	return 0;
+}
+
+static const char *const CONF_HEAD =
+    "[server]\ntls_cert = c\ntls_key = k\ntls_ca = a\n[security]\nkek_path = kek.bin\n"
+    "encryption = false\n[topic_defaults]\nencryption = false\npartitions = ";
+
+/* SIGHUP in the server: live settings change, a restart-only one is reported, a bad file is not. */
+static int test_reload(void)
+{
+	static rr_config_t cfg;
+	char err[256];
+	char text[512];
+	rr_server_t *srv = NULL;
+	uint32_t id = 0;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	snprintf(text, sizeof(text), "%s2\n[logging]\nlevel = warn\n", CONF_HEAD);
+	CHECK(write_conf(text) == 0);
+	rr_config_defaults(&cfg);
+	CHECK(rr_config_load(&cfg, ROOT, CONF, err, sizeof(err)) == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+	cfg.global.txlog_file_bytes = 4ull << 20;
+	rr_log_set_level(RR_LOG_WARN);
+	rr_log_set_sink(needle_sink, NULL);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(create_topic(srv, "orders", 0, &id) == 0 && id == 1);
+
+	/* Reload 1: the level and the partition default change, the file size needs a restart. */
+	snprintf(text, sizeof(text), "%s3\n[logging]\nlevel = info\n", CONF_HEAD);
+	CHECK(write_conf(text) == 0);
+	rr_server_request_reload(srv);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(rr_log_get_level() == RR_LOG_INFO);
+	CHECK(g_seen[0] == 1 && g_seen[1] == 1 && g_seen[2] >= 1 && g_seen[3] == 1);
+	CHECK(create_topic(srv, "payments", 0, &id) == 0 && id == 2);
+
+	/* Reload 2: a bad file changes nothing. */
+	CHECK(write_conf("[nope]\nx = 1\n") == 0);
+	rr_server_request_reload(srv);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(g_seen[4] == 1);
+	CHECK(rr_log_get_level() == RR_LOG_INFO);
+	CHECK(create_topic(srv, "audit", 0, &id) == 0 && id == 3);
+
+	rr_server_destroy(srv);
+	rr_log_set_sink(NULL, NULL);
+	rr_log_set_level(RR_LOG_ERROR);
+	CHECK(check_partitions(1, 2) == 0 && check_partitions(2, 3) == 0 &&
+	      check_partitions(3, 3) == 0);
+	return 0;
+}
+
+/* Every setting that the file reloads has code that applies it. */
+static int test_reload_table(void)
+{
+	size_t live = 0;
+
+	for (size_t i = 0; i < rr_config_key_count(); i++) {
+		const char *section;
+		const char *name;
+
+		CHECK(rr_config_key_name(i, &section, &name));
+
+		if (rr_config_reload_class(section, name) == RR_RELOAD_LIVE) {
+			live++;
+			CHECK(rr_server_reload_handles(section, name));
+		} else {
+			CHECK(!rr_server_reload_handles(section, name));
+		}
+	}
+
+	CHECK(live == 21);
+	return 0;
+}
+
 static int test_run_and_stop(void)
 {
 	static rr_config_t cfg;
@@ -625,7 +739,8 @@ int main(void)
 	    test_refuse_to_start() != 0 || test_commit_and_restart() != 0 || test_topics(false) != 0 ||
 	    test_topics(true) != 0 || test_topic_settings_frozen() != 0 ||
 	    test_topic_file_lost() != 0 || test_topic_drop_crash() != 0 || test_compaction(0, 1) != 0 ||
-	    test_compaction(1u << 20, 0) != 0 || test_run_and_stop() != 0) {
+	    test_compaction(1u << 20, 0) != 0 || test_reload() != 0 || test_reload_table() != 0 ||
+	    test_run_and_stop() != 0) {
 		clean();
 		return 1;
 	}

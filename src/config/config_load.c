@@ -108,6 +108,7 @@ rr_status_t rr_config_load(rr_config_t *cfg, const char *datadir, const char *pa
 	}
 
 	snprintf(cfg->global.datadir, sizeof(cfg->global.datadir), "%s", base);
+	snprintf(cfg->global.config_path, sizeof(cfg->global.config_path), "%s", path);
 
 	return rr_config_resolve_paths(cfg, base, err, err_len);
 }

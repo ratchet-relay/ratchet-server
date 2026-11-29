@@ -27,6 +27,16 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out);
 rr_status_t rr_server_run(rr_server_t *srv);
 void rr_server_stop(rr_server_t *srv);
 
+/*
+ * Ask the Raft thread to read the config file again, apply the settings that can change at run
+ * time and open the log file again. Safe from any thread. The work runs on the next tick, so the
+ * result is only in the log. A file that does not read or validate changes nothing.
+ */
+void rr_server_request_reload(rr_server_t *srv);
+
+/* True when a reload applies the setting at run time. For tests of the tables. */
+int rr_server_reload_handles(const char *section, const char *name);
+
 /* Saves a checkpoint, so the next start replays less. */
 void rr_server_destroy(rr_server_t *srv);
 

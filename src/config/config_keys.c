@@ -89,6 +89,22 @@ static const rr_config_key_t keys[] = {
 
 #define KEY_COUNT (sizeof(keys) / sizeof(keys[0]))
 
+size_t rr_config_key_count(void)
+{
+	return KEY_COUNT;
+}
+
+bool rr_config_key_name(size_t index, const char **section, const char **name)
+{
+	if (index >= KEY_COUNT) {
+		return false;
+	}
+
+	*section = keys[index].section;
+	*name = keys[index].name;
+	return true;
+}
+
 bool rr_config_is_section(const char *name)
 {
 	for (size_t i = 0; i < KEY_COUNT; i++) {

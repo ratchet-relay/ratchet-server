@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "config/config.h"
+#include "config/config_diff.h"
 #include "config/config_value.h"
 
 /*

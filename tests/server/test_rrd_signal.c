@@ -248,16 +248,56 @@ static int run_and_stop(int sig, const char *name)
 	return 0;
 }
 
-/* SIGHUP changes nothing: the server runs on and a later SIGTERM still stops it. */
-static int test_hup_ignored(void)
+/* Replace the first from with to in a file, then append more. */
+static int conf_edit(const char *path, const char *from, const char *to, const char *more)
+{
+	static char buf[1 << 14];
+	FILE *f = fopen(path, "r");
+	char *at;
+	size_t n;
+
+	CHECK(f != NULL);
+	n = fread(buf, 1, sizeof(buf) - 1, f);
+	fclose(f);
+	buf[n] = '\0';
+	at = strstr(buf, from);
+	CHECK(at != NULL);
+
+	f = fopen(path, "w");
+	CHECK(f != NULL);
+	fwrite(buf, 1, (size_t) (at - buf), f);
+	fputs(to, f);
+	fputs(at + strlen(from), f);
+	fputs(more, f);
+	fclose(f);
+	return 0;
+}
+
+/* SIGHUP reads the config again: live settings change, others are reported, a bad file is not. */
+static int test_reload(void)
 {
 	pid_t pid = start_rrd();
 
 	CHECK(pid > 0);
 	CHECK(wait_log("rrd) ready", 20000) == 0);
+
+	/* A restart-only change (network_threads) and two live ones. */
+	CHECK(conf_edit(
+	          ROOT "/etc/rr.conf", "level = info", "level = debug",
+	          "\n[storage]\ncheckpoint_interval = 7s\n\n[resources]\nnetwork_threads = 3\n") == 0);
 	CHECK(kill(pid, SIGHUP) == 0);
-	CHECK(wait_log("reload is not supported", 5000) == 0);
+	CHECK(wait_log("reload done: 2 setting(s) applied, 1 need a restart", 10000) == 0);
+	CHECK(log_has("[logging] level changed from 'info' to 'debug'"));
+	CHECK(log_has("[storage] checkpoint_interval changed from '30000 ms' to '7000 ms'"));
+	CHECK(log_has("[resources] network_threads changed from '2' to '3': needs a restart"));
+
+	/* A file that does not parse changes nothing, and the server runs on. */
+	CHECK(conf_edit(ROOT "/etc/rr.conf", "[cluster]", "[nope]\nx = 1\n[cluster]", "") == 0);
+	CHECK(kill(pid, SIGHUP) == 0);
+	CHECK(wait_log("reload failed, the running settings are unchanged", 10000) == 0);
 	CHECK(wait_exit(pid, 300) == -1);
+	CHECK(conf_edit(ROOT "/etc/rr.conf", "[nope]\nx = 1\n", "", "") == 0);
+
 	CHECK(kill(pid, SIGTERM) == 0);
 	CHECK(wait_exit(pid, 30000) == 0);
 	return 0;
@@ -414,7 +454,7 @@ int main(void)
 
 	/* The second start recovers from the first stop, and SIGINT behaves the same. */
 	CHECK(run_and_stop(SIGINT, "SIGINT") == 0);
-	CHECK(test_hup_ignored() == 0);
+	CHECK(test_reload() == 0);
 	CHECK(test_repeated_signal() == 0);
 	CHECK(test_second_instance() == 0);
 	CHECK(test_check_only() == 0);

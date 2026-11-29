@@ -14,19 +14,29 @@ static rr_cons_inflight_t *slot(rr_consensus_t *c, int32_t peer)
 
 rr_status_t rr_cons_inflight_init(rr_consensus_t *c, uint32_t cap)
 {
-	c->inflight_cap = cap;
+	c->inflight_cap = cap > RR_CONSENSUS_INFLIGHT_MAX ? RR_CONSENSUS_INFLIGHT_MAX : cap;
 	c->inflight = rr_zalloc(RR_MEM_CONSENSUS, RR_CONSENSUS_PEERS_MAX, sizeof(*c->inflight));
-	c->inflight_ids = rr_zalloc(RR_MEM_CONSENSUS, RR_CONSENSUS_PEERS_MAX * cap, sizeof(uint64_t));
+	c->inflight_ids = rr_zalloc(
+	    RR_MEM_CONSENSUS, RR_CONSENSUS_PEERS_MAX * RR_CONSENSUS_INFLIGHT_MAX, sizeof(uint64_t));
 
 	if (c->inflight == NULL || c->inflight_ids == NULL) {
 		return RR_ERR_NOMEM;
 	}
 
 	for (size_t i = 0; i < RR_CONSENSUS_PEERS_MAX; i++) {
-		c->inflight[i].ids = &c->inflight_ids[i * cap];
+		c->inflight[i].ids = &c->inflight_ids[i * RR_CONSENSUS_INFLIGHT_MAX];
 	}
 
 	return RR_OK;
+}
+
+void rr_consensus_set_max_inflight(rr_consensus_t *c, uint32_t limit)
+{
+	if (limit == 0) {
+		limit = 1;
+	}
+
+	c->inflight_cap = limit > RR_CONSENSUS_INFLIGHT_MAX ? RR_CONSENSUS_INFLIGHT_MAX : limit;
 }
 
 void rr_cons_inflight_free(rr_consensus_t *c)
@@ -56,7 +66,7 @@ void rr_cons_inflight_push(rr_consensus_t *c, int32_t peer, uint64_t msg_id, uin
 		f->since_us = now_us;
 	}
 
-	f->ids[(f->head + f->count) % c->inflight_cap] = msg_id;
+	f->ids[(f->head + f->count) % RR_CONSENSUS_INFLIGHT_MAX] = msg_id;
 	f->count++;
 }
 
@@ -66,7 +76,7 @@ void rr_cons_inflight_ack(rr_consensus_t *c, int32_t peer, uint64_t msg_id, uint
 	rr_cons_inflight_t *f = slot(c, peer);
 
 	while (f != NULL && f->count > 0 && f->ids[f->head] <= msg_id) {
-		f->head = (f->head + 1) % c->inflight_cap;
+		f->head = (f->head + 1) % RR_CONSENSUS_INFLIGHT_MAX;
 		f->count--;
 		f->since_us = now_us;
 	}

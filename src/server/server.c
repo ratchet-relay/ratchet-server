@@ -10,6 +10,7 @@ static rr_status_t init_wake(struct rr_server *srv)
 {
 	atomic_init(&srv->sleeping, false);
 	atomic_init(&srv->stopping, false);
+	atomic_init(&srv->reload_requested, false);
 	srv->wake_ready = false;
 
 	rr_status_t st = rr_mutex_init(&srv->wake_mu);

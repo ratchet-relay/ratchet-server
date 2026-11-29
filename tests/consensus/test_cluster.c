@@ -738,6 +738,48 @@ static int test_inflight_limit(void)
 	return mem_clean();
 }
 
+/* The limit changes at run time: a cut follower gets no more than the current limit. */
+static int test_inflight_limit_changes(void)
+{
+	sim_t *s = &g_sim;
+	const uint32_t limits[] = {9, 2, 6};
+
+	memset(s, 0, sizeof(*s));
+
+	for (int32_t id = 1; id <= NODES; id++) {
+		CHECK(node_start(s, id, 0, 0) == 0);
+	}
+
+	CHECK(sim_run(s, 10000) == 0);
+
+	node_t *l = leader_of(s);
+
+	CHECK(l != NULL);
+
+	node_t *lag = &s->nodes[l->id % NODES];
+
+	for (size_t round = 0; round < sizeof(limits) / sizeof(limits[0]); round++) {
+		rr_consensus_set_max_inflight(l->c, limits[round]);
+		s->cut[l->id][lag->id] = 1;
+		s->append_tries[lag->id] = 0;
+
+		for (uint8_t t = 1; t <= 30; t++) {
+			CHECK(propose_tag(l, (uint8_t) (round * 30 + t)) == 0);
+			CHECK(sim_run(s, 5) == 0);
+		}
+
+		CHECK(s->append_tries[lag->id] <= limits[round]);
+		CHECK(s->append_tries[lag->id] + 1 >= limits[round]);
+		s->cut[l->id][lag->id] = 0;
+		CHECK(sim_run(s, 6000) == 0);
+		CHECK(same_applied(s, l, lag) == 0);
+	}
+
+	sim_free(s);
+
+	return mem_clean();
+}
+
 /* Followers that hear the leader in pieces do not start an election. */
 static int leader_silent_for(sim_t *s, node_t *l, int alive)
 {
@@ -973,8 +1015,8 @@ int main(void)
 
 	int rc = test_election_and_replication() | test_failover_truncates_stale_tail() |
 	         test_lagging_follower_reads_the_log() | test_inflight_limit() |
-	         test_leader_alive_holds_off_election() | test_follower_replies_after_sync() |
-	         test_membership();
+	         test_inflight_limit_changes() | test_leader_alive_holds_off_election() |
+	         test_follower_replies_after_sync() | test_membership();
 
 	if (rc == 0) {
 		puts("cluster ok");

@@ -1,5 +1,6 @@
 add_library(rr_config STATIC
 	config_defaults.c
+	config_diff.c
 	config_extensions.c
 	config_keys.c
 	config_load.c
