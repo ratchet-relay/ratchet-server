@@ -2,6 +2,10 @@ add_executable(test_acl_payload test_acl_payload.c)
 target_link_libraries(test_acl_payload PRIVATE rr_format)
 add_test(NAME acl_payload COMMAND test_acl_payload)
 
+add_executable(test_alter_payload test_alter_payload.c)
+target_link_libraries(test_alter_payload PRIVATE rr_format)
+add_test(NAME alter_payload COMMAND test_alter_payload)
+
 add_executable(test_crc32c test_crc32c.c)
 target_link_libraries(test_crc32c PRIVATE rr_format)
 add_test(NAME crc32c COMMAND test_crc32c)

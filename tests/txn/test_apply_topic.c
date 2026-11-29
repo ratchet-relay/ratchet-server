@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "format/alter_payload.h"
 #include "format/detach_payload.h"
 #include "format/drop_payload.h"
 #include "format/topic_payload.h"
@@ -941,9 +942,208 @@ static int test_drop_delete_fails(void)
 	return 0;
 }
 
+static uint8_t alter_buf[RR_ALTER_PAYLOAD_MAX_BYTES];
+
+static rr_txlog_entry_t alter_entry(uint64_t index, const rr_alter_t *alter)
+{
+	size_t len = 0;
+	rr_txlog_entry_t e = {0};
+
+	if (rr_alter_encode(alter, alter_buf, &len) != RR_OK) {
+		len = 0;
+	}
+
+	e.index = index;
+	e.term = 1;
+	e.kind = RR_TXLOG_TOPIC_ALTER;
+	e.group_id = GROUP;
+	e.payload = alter_buf;
+	e.payload_len = (uint32_t) len;
+	return e;
+}
+
+static rr_alter_t make_alter(uint32_t id, const char *name, uint32_t version, uint32_t mask)
+{
+	rr_alter_t al;
+
+	memset(&al, 0, sizeof(al));
+	al.topic_id = id;
+	al.expected_version = version;
+	al.mask = mask;
+
+	if ((mask & RR_ALTER_RETENTION) != 0) {
+		al.retention_ms = 60000;
+	}
+
+	if ((mask & RR_ALTER_MAX_MESSAGE) != 0) {
+		al.max_message_bytes = 2048;
+	}
+
+	if ((mask & RR_ALTER_SEGMENT) != 0) {
+		al.segment_bytes = 1ull << 20;
+	}
+
+	snprintf(al.name, sizeof(al.name), "%s", name);
+	return al;
+}
+
+static int test_alter(void)
+{
+	rr_apply_t *a;
+	rr_topic_def_t def;
+
+	CHECK(new_apply(&a, 1) == 0);
+
+	rr_topic_def_t d = make_def(1, 2, "orders");
+	rr_txlog_entry_t e = topic_entry(1, &d);
+
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_topic_def(a, 1, &def) == RR_OK && def.settings_version == 1);
+
+	/* One field changes, the others stay, the version goes up once. */
+	rr_alter_t al = make_alter(1, "orders", 1, RR_ALTER_RETENTION);
+
+	e = alter_entry(2, &al);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_topic_def(a, 1, &def) == RR_OK && def.settings_version == 2);
+	CHECK(def.retention_ms == 60000 && def.max_message_bytes == (1u << 20));
+	CHECK(def.segment_bytes == (1ull << 30) && def.partition_count == 2 && def.encrypted == 0);
+
+	/* A stale version, a wrong name and an unknown id change nothing. */
+	al.retention_ms = 1;
+	e = alter_entry(3, &al);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_applied_index(a) == 3);
+	CHECK(rr_apply_topic_def(a, 1, &def) == RR_OK && def.settings_version == 2);
+	CHECK(def.retention_ms == 60000);
+
+	al = make_alter(1, "other", 2, RR_ALTER_RETENTION);
+	al.retention_ms = 99999;
+	e = alter_entry(4, &al);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_topic_def(a, 1, &def) == RR_OK && def.settings_version == 2);
+	CHECK(def.retention_ms == 60000);
+
+	al = make_alter(9, "orders", 2, RR_ALTER_RETENTION);
+	al.retention_ms = 99999;
+	e = alter_entry(5, &al);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_applied_index(a) == 5);
+	CHECK(rr_apply_topic_def(a, 1, &def) == RR_OK && def.retention_ms == 60000);
+
+	/* The same values again change nothing, so the version stays. */
+	al = make_alter(1, "orders", 2, RR_ALTER_RETENTION);
+	e = alter_entry(6, &al);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_topic_def(a, 1, &def) == RR_OK && def.settings_version == 2);
+
+	/* All three fields in one entry raise the version once. For ever is retention 0. */
+	al = make_alter(1, "orders", 2, RR_ALTER_MASK_ALL);
+	al.retention_ms = 0;
+	e = alter_entry(7, &al);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_topic_def(a, 1, &def) == RR_OK && def.settings_version == 3);
+	CHECK(def.retention_ms == 0 && def.max_message_bytes == 2048 &&
+	      def.segment_bytes == (1u << 20));
+
+	/* The checkpoint keeps the version, and a node that starts from it accepts the next alter. */
+	rr_meta_t m;
+	rr_topic_def_t saved;
+
+	rr_meta_init(&m, GROUP);
+	CHECK(rr_apply_checkpoint(a, &m) == RR_OK);
+	CHECK(m.topics[0].settings_version == 3);
+	CHECK(rr_meta_topic_def(&m.topics[0], &saved) && saved.settings_version == 3);
+	CHECK(saved.max_message_bytes == 2048 && saved.retention_ms == 0);
+
+	rr_apply_t *b;
+	rr_segment_t *segs[2] = {open_segs[0], open_segs[1]};
+	rr_apply_topic_t t = {
+	    .topic_id = 1, .partition_count = 2, .segments = segs, .next_seq = 1, .def = &saved};
+
+	CHECK(rr_apply_create(7, &b) == RR_OK);
+	CHECK(rr_apply_add_topic(b, &t) == RR_OK);
+	al = make_alter(1, "orders", 3, RR_ALTER_MAX_MESSAGE);
+	al.max_message_bytes = 8192;
+	e = alter_entry(8, &al);
+	CHECK(rr_apply_entry(b, &e) == RR_OK);
+	CHECK(rr_apply_topic_def(b, 1, &def) == RR_OK && def.settings_version == 4);
+	CHECK(def.max_message_bytes == 8192);
+
+	al.max_message_bytes = 512;
+	e = alter_entry(9, &al);
+	CHECK(rr_apply_entry(b, &e) == RR_OK);
+	CHECK(rr_apply_topic_def(b, 1, &def) == RR_OK && def.settings_version == 4);
+
+	rr_apply_destroy(b);
+	rr_meta_free(&m);
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
+/* A bad payload stops the apply, like any other bad entry. */
+static int test_alter_bad_payload(void)
+{
+	rr_apply_t *a;
+
+	CHECK(new_apply(&a, 1) == 0);
+
+	rr_topic_def_t d = make_def(1, 1, "orders");
+	rr_txlog_entry_t e = topic_entry(1, &d);
+
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+
+	rr_alter_t al = make_alter(1, "orders", 1, RR_ALTER_RETENTION);
+
+	e = alter_entry(2, &al);
+	e.payload_len -= 1;
+	CHECK(rr_apply_entry(a, &e) == RR_ERR_CORRUPT);
+	CHECK(rr_apply_entry(a, &e) == RR_ERR_IO);
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
+/* The roll reads the segment size of the topic as it is now. */
+static int test_alter_segment_bytes(void)
+{
+	rr_apply_t *a;
+	rr_topic_def_t d;
+
+	CHECK(new_rolling_apply(&a, &d) == 0);
+
+	rr_txlog_entry_t e = topic_entry(1, &d);
+
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+
+	for (uint64_t i = 2; i <= 4; i++) {
+		rr_txlog_entry_t c = commit_entry(i, 1);
+
+		CHECK(rr_apply_entry(a, &c) == RR_OK);
+	}
+
+	CHECK(roll_calls == 2);
+
+	rr_alter_t al = make_alter(1, "orders", 1, RR_ALTER_SEGMENT);
+
+	e = alter_entry(5, &al);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+
+	for (uint64_t i = 6; i <= 9; i++) {
+		rr_txlog_entry_t c = commit_entry(i, 1);
+
+		CHECK(rr_apply_entry(a, &c) == RR_OK);
+	}
+
+	CHECK(roll_calls == 2);
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
 int main(void)
 {
-	if (test_create_and_commit() != 0 || test_duplicates() != 0 || test_id_mark() != 0 ||
+	if (test_alter() != 0 || test_alter_bad_payload() != 0 || test_alter_segment_bytes() != 0 ||
+	    test_create_and_commit() != 0 || test_duplicates() != 0 || test_id_mark() != 0 ||
 	    test_checkpoint_keeps_config() != 0 || test_apply_again_after_crash() != 0 ||
 	    test_failures() != 0 || test_roll() != 0 || test_roll_failure() != 0 ||
 	    test_detach() != 0 || test_drop() != 0 || test_drop_then_commit() != 0 ||

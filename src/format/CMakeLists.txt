@@ -1,6 +1,7 @@
 add_library(rr_format STATIC
 	acl_pattern.c
 	acl_payload.c
+	alter_payload.c
 	block_header.c
 	block_seal.c
 	config_payload.c

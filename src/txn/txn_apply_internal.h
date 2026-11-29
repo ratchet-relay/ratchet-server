@@ -102,6 +102,9 @@ rr_status_t rr_apply_detach_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
 /* Apply a TOPIC_DROP entry. See rr_apply_entry. */
 rr_status_t rr_apply_drop_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
 
+/* Apply a TOPIC_ALTER entry. See rr_apply_entry. */
+rr_status_t rr_apply_alter_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
+
 /*
  * Abort every prepared transaction that has a message for the topic, with the decision time ts_us.
  * *aborted gets the count. RR_ERR_UNIMPL when a row exists and there are no log ops.

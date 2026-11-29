@@ -40,9 +40,9 @@
  */
 /*
  * After the lease table: one row for each topic, in topic order (the count is the topic
- * count): first sequence (8), retention in milliseconds (8).
+ * count): first sequence (8), retention in milliseconds (8), settings version (4), reserved (4).
  */
-#define RR_META_TOPIC_RETENTION_BYTES 16u
+#define RR_META_TOPIC_RETENTION_BYTES 24u
 #define RR_META_LEASE_BYTES 20u
 #define RR_META_CURSOR_BYTES 20u
 #define RR_META_PREPARED_BYTES 44u
