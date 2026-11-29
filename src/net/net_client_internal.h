@@ -34,6 +34,12 @@ typedef struct rr_net_clients {
 	rr_net_client_hooks_t hooks;
 	rr_net_client_slot_t *slots; /* hooks.max_connections slots */
 	size_t cap;
+	/* The live settings. The accept thread, client threads and the Raft thread share them. */
+	_Atomic uint32_t keepalive_ms;
+	_Atomic uint32_t limit; /* connections allowed, at most cap */
+	_Atomic uint32_t txn_max_bytes;
+	_Atomic uint32_t txn_max_messages;
+	_Atomic uint32_t txn_timeout_ms;
 	const _Atomic bool *stopping; /* the owner of the listener is stopping */
 	uint64_t next_session;        /* accept thread */
 	uint64_t refused;             /* accept thread: connections refused since the last warning */
@@ -48,6 +54,9 @@ typedef struct rr_net_clients {
 /* NULL on bad hooks or no memory. stopping outlives the result. */
 rr_net_clients_t *rr_net_clients_create(const rr_net_client_hooks_t *hooks,
                                         const _Atomic bool *stopping);
+
+/* Use new settings for connections adopted and frames served from now on. Any thread. */
+void rr_net_clients_set_limits(rr_net_clients_t *cl, const rr_net_client_limits_t *lim);
 
 /*
  * Serve an accepted client on a new thread, and take over a.conn. At max_connections the client

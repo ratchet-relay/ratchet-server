@@ -61,3 +61,10 @@ void rr_net_peers_wake_clients(rr_net_peers_t *p)
 		rr_net_clients_wake(p->clients);
 	}
 }
+
+void rr_net_peers_set_client_limits(rr_net_peers_t *p, const rr_net_client_limits_t *lim)
+{
+	if (p != NULL && p->clients != NULL) {
+		rr_net_clients_set_limits(p->clients, lim);
+	}
+}

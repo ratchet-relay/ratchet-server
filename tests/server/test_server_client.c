@@ -177,6 +177,7 @@ static uint32_t limit_window;             /* [consume] window_messages */
 static uint32_t limit_batch;              /* [consume] batch_messages and batch_max_messages */
 static uint32_t limit_batch_bytes;        /* [consume] batch_bytes and batch_max_bytes */
 static uint64_t limit_flush_ms;           /* [consume] ack_flush_interval */
+static const char *reload_conf; /* when set, the nodes can reload this file */
 static uint64_t limit_retention_check_ms; /* [storage] retention_check_interval */
 static uint64_t limit_owner_ms;           /* [consume] owner_timeout */
 static uint64_t create_retention_ms;  /* retention_ms that create() asks for. Zero: the default */
@@ -219,6 +220,11 @@ static void make_config(int i, int nodes, const char *admin)
 	}
 
 	g->peer_count = k;
+
+	if (reload_conf != NULL) {
+		snprintf(g->datadir, sizeof(g->datadir), ROOT);
+		snprintf(g->config_path, sizeof(g->config_path), "%s", reload_conf);
+	}
 
 	if (limit_messages != 0) {
 		g->txn_max_messages = limit_messages;
@@ -960,6 +966,71 @@ static int alter_max(rrt_client_t *c, uint32_t rid, const char *name, uint32_t v
 	CHECK(r.type == RR_NET_FRAME_TOPIC_ALTER_OK);
 	CHECK(rr_net_topic_alter_ok_decode(r.body, r.len, &ok) == RR_OK);
 	CHECK(ok.request_id == rid && ok.settings_version == version + 1);
+	return 0;
+}
+
+/* Write a config that matches the running node except for the transaction message limit. */
+static int write_reload_conf(uint32_t txn_messages)
+{
+	FILE *f = fopen(ROOT "/reload.conf", "w");
+
+	CHECK(f != NULL);
+	fprintf(f,
+	        "[cluster]\nnode_id = 1\npeer_id_prefix = %s\n\n[server]\nclient_listener = true\n"
+	        "listen_addr = 127.0.0.1\nlisten_port = %u\nmax_connections = 8\n"
+	        "tls_cert = %s/node1.crt\ntls_key = %s/node1.key\ntls_ca = %s/ca.crt\n\n"
+	        "[bootstrap]\nadmin_principal = %s\n\n[security]\nencryption = false\n\n[transactions]\ntxn_timeout_ms = 400\n"
+	        "txn_max_messages = %u\n",
+	        PREFIX, (unsigned) ports[0], ROOT, ROOT, ROOT, ADMIN, (unsigned) txn_messages);
+	fclose(f);
+	return 0;
+}
+
+/* A reload changes what the node enforces for transactions, with no restart. */
+static int test_reload_limits(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint32_t id = 0;
+
+	clean_nodes();
+	reload_conf = ROOT "/reload.conf";
+	limit_messages = 3;
+	limit_timeout_ms = 400;
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(write_reload_conf(3) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "orders", 2, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 1, &id));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH, USER, "orders*", &r) ==
+	      0);
+
+	/* Four messages pass the limit of three. */
+	CHECK(simple(&user, RR_NET_FRAME_BEGIN, 3, &r) == 0);
+	CHECK(publish_two(&user, 4, "orders", 40, 41, &r) == 0);
+	CHECK(publish_two(&user, 5, "orders", 42, 43, &r) == 0);
+	CHECK(is_error(&r, 5, RR_NET_ERR_TXN_TOO_LARGE));
+	CHECK(simple(&user, RR_NET_FRAME_COMMIT, 6, &r) == 0);
+	CHECK(is_error(&r, 6, RR_NET_ERR_TXN_ABORTED));
+
+	CHECK(write_reload_conf(6) == 0);
+	rr_server_request_reload(srv[0]);
+	sleep_ms(300);
+
+	CHECK(simple(&user, RR_NET_FRAME_BEGIN, 7, &r) == 0);
+	CHECK(publish_two(&user, 8, "orders", 50, 51, &r) == 0);
+	CHECK(publish_two(&user, 9, "orders", 52, 53, &r) == 0);
+	CHECK(is_publish_ok(&r, 9, 2, RR_NET_MSG_OK, RR_NET_MSG_OK));
+	CHECK(simple(&user, RR_NET_FRAME_COMMIT, 10, &r) == 0);
+	CHECK(is_commit_ok(&r, 10));
+
+	rrt_client_close(&user);
+	rrt_client_close(&admin);
+	stop_nodes(1);
+	reload_conf = NULL;
+	limit_messages = 0;
+	limit_timeout_ms = 0;
 	return 0;
 }
 
@@ -3579,6 +3650,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_publish_limit();
+	}
+
+	if (rc == 0) {
+		rc = test_reload_limits();
 	}
 
 	if (rc == 0) {

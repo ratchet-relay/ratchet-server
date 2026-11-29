@@ -295,6 +295,23 @@ static int test_reload(void)
 	CHECK(log_has("[storage] checkpoint_interval changed from '30000 ms' to '7000 ms'"));
 	CHECK(log_has("[resources] network_threads changed from '2' to '3': needs a restart"));
 
+	/* Settings that client threads read are live too. */
+	CHECK(conf_edit(ROOT "/etc/rr.conf", "client_listener = true",
+	                "client_listener = true\nmax_connections = 100\nclient_keepalive_ms = 5000",
+	                "\n[consume]\nwindow_messages = 50\n\n[transactions]\ntxn_max_messages = 77\n") ==
+	      0);
+	CHECK(kill(pid, SIGHUP) == 0);
+	CHECK(wait_log("reload done: 4 setting(s) applied, 1 need a restart", 10000) == 0);
+	CHECK(log_has("[server] max_connections changed from '256' to '100'"));
+	CHECK(log_has("[transactions] txn_max_messages changed from '1000' to '77'"));
+
+	/* More connections than the slot table of this run has needs a restart. */
+	CHECK(conf_edit(ROOT "/etc/rr.conf", "max_connections = 100", "max_connections = 512", "") == 0);
+	CHECK(kill(pid, SIGHUP) == 0);
+	CHECK(wait_log("max_connections = 512 is above the 256 of the start: needs a restart", 10000) ==
+	      0);
+	CHECK(conf_edit(ROOT "/etc/rr.conf", "max_connections = 512", "max_connections = 100", "") == 0);
+
 	/* Other TLS files that load are used for new connections. */
 	CHECK(conf_edit(ROOT "/etc/rr.conf", "etc/node.crt", "etc/node2.crt", "") == 0);
 	CHECK(conf_edit(ROOT "/etc/rr.conf", "etc/node.key", "etc/node2.key", "") == 0);
