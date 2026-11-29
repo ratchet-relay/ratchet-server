@@ -77,7 +77,7 @@ rr_status_t rr_apply_alter_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 		ev.old_segment_bytes = def->segment_bytes;
 		ev.new_segment_bytes = next.segment_bytes;
 		ev.start_us = rr_hooks_now_us();
-		rr_hooks_after_alter(&ev, 0);
+		rr_hooks_after_alter(&ev, 0, rr_apply_ext_mask(def));
 	}
 
 	*def = next;

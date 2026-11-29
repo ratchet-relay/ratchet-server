@@ -57,6 +57,10 @@ static void rm_dir(const char *path)
 
 static void clean(void)
 {
+	rm_dir(ROOT "/extensions/test_leader/topics/1");
+	rm_dir(ROOT "/extensions/test_leader/topics");
+	rm_dir(ROOT "/extensions/test_leader");
+	rm_dir(ROOT "/extensions");
 	rm_dir(TOPICS "/orders");
 	rm_dir(TOPICS "/payments");
 	rm_dir(TOPICS "/audit");
@@ -764,7 +768,7 @@ static int test_reload_extensions(void)
 	CHECK(tick_for(srv, 100) == 0);
 	CHECK(g_ext_seen[0] == 1 && g_ext_seen[1] == 1);
 	CHECK(rr_hooks_active() && rr_ext_count(ext) == 1 && rr_ext_has_path(ext, EXT_LEADER));
-	rr_hooks_after_roll(&ro, 0);
+	rr_hooks_after_roll(&ro, 0, RR_EXT_MASK_ALL);
 	CHECK(hook_count(&dl, 26) == 1);
 
 	/* Reload 2: the line is gone. The extension stays loaded and the reload only warns. */
@@ -790,6 +794,136 @@ static int test_reload_extensions(void)
 	rr_dl_close(&dl);
 	rr_log_set_sink(NULL, NULL);
 	rr_log_set_level(RR_LOG_ERROR);
+	return 0;
+}
+
+static int ext_state(rr_server_t *srv, const char *topic, uint32_t *version, uint32_t *count)
+{
+	rr_server_ext_spec_t spec = {0};
+	rr_server_ext_impact_t im;
+
+	spec.name = topic;
+	spec.expected_version = *version;
+	CHECK(rr_server_topic_ext_impact(srv, &spec, &im) == RR_OK);
+	*version = im.ext_version;
+	*count = im.count;
+	return 0;
+}
+
+/* Create with an extension is atomic, enable and disable change the set and the blob file. */
+static int test_topic_ext(void)
+{
+	static rr_config_t cfg;
+	char err[256];
+	char text[1024];
+	rr_server_t *srv = NULL;
+	rr_ext_manager_t *ext = NULL;
+	rr_server_topic_spec_t ts = {0};
+	rr_server_ext_spec_t es = {0};
+	rr_server_ext_impact_t im;
+	uint32_t id = 0;
+	uint32_t other = 0;
+	uint64_t other_index = 0;
+	uint32_t version = 0;
+	uint32_t count = 0;
+	uint64_t index = 0;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	snprintf(text, sizeof(text), "%s2\n[logging]\nlevel = error\n", CONF_HEAD);
+	CHECK(write_conf(text) == 0);
+	rr_config_defaults(&cfg);
+	CHECK(rr_config_load(&cfg, ROOT, CONF, err, sizeof(err)) == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+	cfg.global.txlog_file_bytes = 4ull << 20;
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	rr_server_set_extensions(srv, &ext);
+	snprintf(text, sizeof(text), "%s2\n[logging]\nlevel = error\n[extensions]\nextension = %s\n",
+	         CONF_HEAD, EXT_LEADER);
+	CHECK(write_conf(text) == 0);
+	rr_server_request_reload(srv);
+	CHECK(tick_for(srv, 100) == 0 && rr_ext_count(ext) == 1);
+
+	/* An extension that is not loaded stops the create: the topic does not exist. */
+	ts.name = "orders";
+	ts.extensions[0] = "nope";
+	ts.extension_count = 1;
+	CHECK(rr_server_topic_create(srv, &ts, &id, &index) == RR_ERR_EXT_MISSING);
+	ts.extensions[0] = "Bad Name";
+	CHECK(rr_server_topic_create(srv, &ts, &id, &index) == RR_ERR_INVALID);
+	CHECK(rr_server_topic_find(srv, "orders", &other) == RR_ERR_NOT_FOUND);
+
+	ts.extensions[0] = "test_leader";
+	CHECK(rr_server_topic_create(srv, &ts, &id, &index) == RR_OK);
+	CHECK(run_to(srv, index) == 0);
+	version = 1;
+	CHECK(ext_state(srv, "orders", &version, &count) == 0 && version == 1 && count == 1);
+
+	/* Guards: another version, a missing extension, a name in both lists, an unknown topic. */
+	es.name = "orders";
+	es.expected_version = 7;
+	es.disable[0] = "test_leader";
+	es.disable_count = 1;
+	CHECK(rr_server_topic_ext(srv, &es, &index) == RR_ERR_CONFLICT);
+	es.expected_version = 1;
+	es.disable[0] = "other";
+	CHECK(rr_server_topic_ext(srv, &es, &index) == RR_ERR_NOT_FOUND);
+	es.disable_count = 0;
+	es.enable[0] = "nope";
+	es.enable_count = 1;
+	CHECK(rr_server_topic_ext(srv, &es, &index) == RR_ERR_EXT_MISSING);
+	es.enable[0] = "test_leader";
+	es.disable[0] = "test_leader";
+	es.disable_count = 1;
+	CHECK(rr_server_topic_ext(srv, &es, &index) == RR_ERR_INVALID);
+	es.disable_count = 0;
+	es.name = "unknown";
+	CHECK(rr_server_topic_ext(srv, &es, &index) == RR_ERR_NOT_FOUND);
+	es.name = "orders";
+
+	/* Enabling what is already enabled changes nothing. */
+	CHECK(rr_server_topic_ext(srv, &es, &index) == RR_OK && index == 0);
+
+	/* Disable: one change in flight blocks the next until it is applied. */
+	es.enable_count = 0;
+	es.disable[0] = "test_leader";
+	es.disable_count = 1;
+	CHECK(rr_server_topic_ext_impact(srv, &es, &im) == RR_OK && im.removed == 1 && im.count == 0);
+	CHECK(rr_server_topic_ext(srv, &es, &index) == RR_OK && index != 0);
+	CHECK(rr_server_topic_ext(srv, &es, &other_index) == RR_ERR_TIMEOUT);
+	CHECK(run_to(srv, index) == 0);
+	version = 2;
+	CHECK(ext_state(srv, "orders", &version, &count) == 0 && version == 2 && count == 0);
+	CHECK(!file_exists(ROOT "/extensions/test_leader/topics/1/state.ext"));
+
+	/* Enable again: version 3, the blob file is written. */
+	es.disable_count = 0;
+	es.enable[0] = "test_leader";
+	es.enable_count = 1;
+	es.expected_version = 2;
+	CHECK(rr_server_topic_ext(srv, &es, &index) == RR_OK && index != 0);
+	CHECK(run_to(srv, index) == 0);
+	version = 3;
+	CHECK(ext_state(srv, "orders", &version, &count) == 0 && version == 3 && count == 1);
+	CHECK(file_exists(ROOT "/extensions/test_leader/topics/1/state.ext"));
+
+	/* Disabling deletes the blob file. */
+	es.enable_count = 0;
+	es.disable[0] = "test_leader";
+	es.disable_count = 1;
+	es.expected_version = 3;
+	CHECK(rr_server_topic_ext(srv, &es, &index) == RR_OK && index != 0);
+	CHECK(run_to(srv, index) == 0);
+	CHECK(!file_exists(ROOT "/extensions/test_leader/topics/1/state.ext"));
+
+	/* The set and the version survive a restart. */
+	rr_server_destroy(srv);
+	srv = NULL;
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	version = 4;
+	CHECK(ext_state(srv, "orders", &version, &count) == 0 && version == 4 && count == 0);
+	rr_server_destroy(srv);
+	rr_ext_unload(ext);
 	return 0;
 }
 
@@ -850,7 +984,7 @@ int main(void)
 	    test_topics(true) != 0 || test_topic_settings_frozen() != 0 ||
 	    test_topic_file_lost() != 0 || test_topic_drop_crash() != 0 || test_compaction(0, 1) != 0 ||
 	    test_compaction(1u << 20, 0) != 0 || test_reload() != 0 || test_reload_table() != 0 ||
-	    test_reload_extensions() != 0 || test_run_and_stop() != 0) {
+	    test_reload_extensions() != 0 || test_topic_ext() != 0 || test_run_and_stop() != 0) {
 		clean();
 		return 1;
 	}

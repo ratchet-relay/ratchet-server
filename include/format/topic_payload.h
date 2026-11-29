@@ -7,17 +7,21 @@
 #include "core/limits.h"
 #include "core/status.h"
 #include "core/topic_name.h"
+#include "format/ext_payload.h"
 
 /*
  * The payload of a TOPIC_CREATE log entry, little endian: version (1), flags (1), name length (1),
- * reserved (1, zero), topic id (4), partition count (4), max message bytes (4), segment bytes (8),
- * retention in milliseconds (8), name bytes. Flag bit 0 is encryption. The leader picks the
+ * extension count (1, at most RR_TOPIC_EXTS_MAX), topic id (4), partition count (4), max message
+ * bytes (4), segment bytes (8), retention in milliseconds (8), name bytes, then each enabled
+ * extension: flags (1), name length (1), name bytes. Flag bit 0 is encryption. The leader picks the
  * topic id.
  */
 
 #define RR_TOPIC_PAYLOAD_VERSION 1u
 #define RR_TOPIC_PAYLOAD_FIXED_BYTES 32u
-#define RR_TOPIC_PAYLOAD_MAX_BYTES (RR_TOPIC_PAYLOAD_FIXED_BYTES + RR_TOPIC_NAME_MAX - 1u)
+#define RR_TOPIC_PAYLOAD_MAX_BYTES                                                                 \
+	(RR_TOPIC_PAYLOAD_FIXED_BYTES + RR_TOPIC_NAME_MAX - 1u +                                        \
+	 RR_TOPIC_EXTS_MAX * (2u + RR_EXT_NAME_BYTES - 1u))
 #define RR_TOPIC_FLAG_ENCRYPTED 1u
 
 typedef struct rr_topic_def {
@@ -29,6 +33,13 @@ typedef struct rr_topic_def {
 	uint64_t retention_ms;  /* 0 keeps for ever */
 	/* Not in the payload. The apply step sets 1 at create and adds 1 for each TOPIC_ALTER. */
 	uint32_t settings_version;
+	/*
+	 * The enabled extensions. The create payload holds the names. The apply step sets ext_version
+	 * to 1 at create and adds 1 for each TOPIC_EXT entry that changes the set or a blob.
+	 */
+	uint32_t ext_version;
+	uint32_t ext_count;
+	rr_topic_ext_t exts[RR_TOPIC_EXTS_MAX];
 	char name[RR_TOPIC_NAME_MAX];
 } rr_topic_def_t;
 

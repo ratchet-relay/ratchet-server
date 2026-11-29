@@ -43,6 +43,8 @@ rr_status_t rr_server_recover(struct rr_server *srv)
 	                                  .drop = rr_server_drop_files,
 	                                  .scan_ids = rr_server_scan_ids,
 	                                  .write_id_index = rr_server_write_id_index,
+	                                  .ext_blob_write = rr_server_ext_blob_write,
+	                                  .ext_blob_remove = rr_server_ext_blob_remove,
 	                                  .ctx = srv};
 	rr_replay_config_t rcfg = {0};
 

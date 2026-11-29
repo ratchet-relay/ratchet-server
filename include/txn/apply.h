@@ -113,6 +113,15 @@ typedef struct rr_apply_topic_ops {
 	rr_status_t (*write_id_index)(void *ctx, const rr_topic_def_t *def, uint32_t part,
 	                              uint64_t base_offset, rr_idindex_entry_t *entries, size_t n,
 	                              rr_idindex_t **out);
+	/*
+	 * Store the blob of an extension on a topic, durable before the call returns, and replace the
+	 * one that is there. A blob of length 0 is stored as an empty blob. A failure stops the apply.
+	 * NULL means no blob is stored.
+	 */
+	rr_status_t (*ext_blob_write)(void *ctx, uint32_t topic_id, const char *ext_name,
+	                              const uint8_t *blob, size_t len);
+	/* Delete the blob of an extension on a topic. A blob that is not there is not an error. */
+	rr_status_t (*ext_blob_remove)(void *ctx, uint32_t topic_id, const char *ext_name);
 	void *ctx;
 } rr_apply_topic_ops_t;
 
@@ -174,6 +183,13 @@ uint64_t rr_apply_last_commit_ts(const rr_apply_t *a);
 rr_status_t rr_apply_checkpoint(rr_apply_t *a, rr_meta_t *m);
 
 uint64_t rr_apply_applied_index(const rr_apply_t *a);
+
+/*
+ * The topic mask for the extension hooks of one topic: the OR of rr_hooks_ext_bit for each
+ * extension enabled on it. RR_EXT_MASK_ALL (no scope check) when no loaded extension is
+ * topic-scoped. Call from the Raft thread.
+ */
+uint32_t rr_apply_ext_mask(const rr_topic_def_t *def);
 
 /* RR_OK and *id for a topic made by TOPIC_CREATE with this name, else RR_ERR_NOT_FOUND. */
 rr_status_t rr_apply_find_topic_name(const rr_apply_t *a, const char *name, uint32_t *id);

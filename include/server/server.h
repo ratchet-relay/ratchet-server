@@ -106,6 +106,9 @@ size_t rr_server_members(const rr_server_t *srv, rr_consensus_member_t *out, siz
 
 #define RR_SERVER_RETENTION_FOREVER UINT64_MAX
 
+/* The most extensions a topic can have. */
+#define RR_SERVER_TOPIC_EXTS_MAX 8
+
 typedef struct rr_server_topic_spec {
 	const char *name; /* rr_topic_name_valid */
 	/* Zero takes the value from [topic_defaults]. */
@@ -115,6 +118,9 @@ typedef struct rr_server_topic_spec {
 	/* Zero takes [topic_defaults] retention. RR_SERVER_RETENTION_FOREVER keeps for ever. */
 	uint64_t retention_ms;
 	uint8_t encryption; /* RR_SERVER_TOPIC_ENC_* */
+	/* Extensions the topic starts with. The create fails if one is not loaded on the leader. */
+	const char *extensions[RR_SERVER_TOPIC_EXTS_MAX];
+	size_t extension_count;
 } rr_server_topic_spec_t;
 
 /*
@@ -122,6 +128,7 @@ typedef struct rr_server_topic_spec {
  * proposes a TOPIC_CREATE entry. Every node opens the topic when it applies the entry, and the
  * checkpoint keeps it. RR_ERR_DENIED on a node that is not the leader. RR_ERR_INVALID for a bad
  * name or setting, or encryption on a server with no key. RR_ERR_EXISTS when the name is in use.
+ * RR_ERR_EXT_MISSING when an extension of the spec is not loaded on this node: nothing is created.
  * RR_ERR_TIMEOUT while an earlier create of this node is not applied: try again. RR_ERR_NOMEM when
  * the flusher queue is full.
  *
@@ -246,6 +253,49 @@ rr_status_t rr_server_topic_alter_impact(rr_server_t *srv, const rr_server_alter
  */
 rr_status_t rr_server_topic_alter(rr_server_t *srv, const rr_server_alter_spec_t *spec,
                                   uint64_t *index);
+
+/*
+ * Change the extensions of a topic: add the names of enable, remove the names of disable. Names
+ * already in the set stay with their data. Same rules as rr_server_topic_alter, with the extension
+ * version in place of the settings version.
+ */
+typedef struct rr_server_ext_spec {
+	const char *name; /* the topic */
+	uint32_t expected_version;
+	const char *enable[RR_SERVER_TOPIC_EXTS_MAX];
+	size_t enable_count;
+	const char *disable[RR_SERVER_TOPIC_EXTS_MAX];
+	size_t disable_count;
+} rr_server_ext_spec_t;
+
+/* What the change would do, as of now. count is the size of the set after the change. */
+typedef struct rr_server_ext_impact {
+	uint32_t topic_id;
+	uint32_t ext_version;
+	uint32_t added;
+	uint32_t removed;
+	uint32_t count;
+} rr_server_ext_impact_t;
+
+/*
+ * Raft thread, on the leader. RR_ERR_DENIED on a node that is not the leader, RR_ERR_INVALID for a
+ * bad name or a name in both lists, RR_ERR_NOT_FOUND for an unknown topic or a disable of an
+ * extension that is not enabled, RR_ERR_CONFLICT when the topic has another extension version,
+ * RR_ERR_LIMIT when the set would pass RR_SERVER_TOPIC_EXTS_MAX, RR_ERR_EXT_MISSING when an enable
+ * names an extension that is not loaded on this node, RR_ERR_TIMEOUT while a drop or an extension
+ * change of this topic is proposed and not applied. The caller checks the right to alter first.
+ */
+rr_status_t rr_server_topic_ext_impact(rr_server_t *srv, const rr_server_ext_spec_t *spec,
+                                       rr_server_ext_impact_t *out);
+
+/*
+ * Change the extensions of a topic, on the Raft thread, on the leader. Proposes a TOPIC_EXT entry.
+ * The errors of rr_server_topic_ext_impact apply, plus RR_ERR_NOMEM when the flusher queue is full.
+ * A change that alters nothing proposes nothing and returns RR_OK with *index 0. The entry is
+ * ignored on every node with a warning if the extension version moved before it was applied.
+ */
+rr_status_t rr_server_topic_ext(rr_server_t *srv, const rr_server_ext_spec_t *spec,
+                                uint64_t *index);
 
 /* RR_OK and *topic_id when the applied state has a topic with this name, else RR_ERR_NOT_FOUND. */
 rr_status_t rr_server_topic_find(const rr_server_t *srv, const char *name, uint32_t *topic_id);

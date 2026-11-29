@@ -102,7 +102,7 @@ rr_status_t rr_server_detach_files(void *ctx, const rr_topic_def_t *def, uint32_
 	rr_status_t st = detach_files(ctx, def, part, floor_offset, &ev);
 
 	if (ev.start_us != 0 && (ev.files > 0 || st != RR_OK)) {
-		rr_hooks_after_detach(&ev, st == RR_OK ? 0 : 1);
+		rr_hooks_after_detach(&ev, st == RR_OK ? 0 : 1, rr_apply_ext_mask(def));
 	}
 
 	return st;

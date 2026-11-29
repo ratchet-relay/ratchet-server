@@ -4,6 +4,7 @@
 #include "format/alter_payload.h"
 #include "format/detach_payload.h"
 #include "format/drop_payload.h"
+#include "format/ext_payload.h"
 #include "format/topic_payload.h"
 #include "format/txn_payload.h"
 #include "platform/dir.h"
@@ -1278,9 +1279,226 @@ static int test_alter_segment_bytes(void)
 	return 0;
 }
 
+static int blob_writes;
+static int blob_removes;
+static char blob_last_name[RR_EXT_NAME_BYTES];
+static uint8_t blob_last[16];
+static size_t blob_last_len;
+static int fail_blob_write;
+
+static rr_status_t fake_blob_write(void *ctx, uint32_t topic_id, const char *ext_name,
+                                   const uint8_t *blob, size_t len)
+{
+	(void) ctx;
+	(void) topic_id;
+
+	if (fail_blob_write) {
+		return RR_ERR_IO;
+	}
+
+	blob_writes++;
+	snprintf(blob_last_name, sizeof(blob_last_name), "%s", ext_name);
+	blob_last_len = len < sizeof(blob_last) ? len : sizeof(blob_last);
+
+	if (blob_last_len != 0) {
+		memcpy(blob_last, blob, blob_last_len);
+	}
+
+	return RR_OK;
+}
+
+static rr_status_t fake_blob_remove(void *ctx, uint32_t topic_id, const char *ext_name)
+{
+	(void) ctx;
+	(void) topic_id;
+	(void) ext_name;
+	blob_removes++;
+	return RR_OK;
+}
+
+static uint8_t ext_buf[RR_EXT_HEAD_BYTES + RR_TOPIC_NAME_MAX + 1024];
+
+static rr_ext_change_t make_change(uint32_t id, const char *name, uint32_t version)
+{
+	rr_ext_change_t c;
+
+	memset(&c, 0, sizeof(c));
+	c.topic_id = id;
+	c.expected_version = version;
+	snprintf(c.topic_name, sizeof(c.topic_name), "%s", name);
+	return c;
+}
+
+static void add_row(rr_ext_change_t *c, const char *name, uint8_t flags, const uint8_t *blob,
+                    uint32_t len)
+{
+	rr_ext_row_t *r = &c->rows[c->count++];
+
+	snprintf(r->ext.name, sizeof(r->ext.name), "%s", name);
+	r->ext.flags = flags;
+	r->blob = blob;
+	r->blob_len = len;
+}
+
+static rr_txlog_entry_t ext_entry(uint64_t index, const rr_ext_change_t *c)
+{
+	size_t len = 0;
+	rr_txlog_entry_t e = {0};
+
+	if (rr_ext_change_size(c) > sizeof(ext_buf) || rr_ext_change_encode(c, ext_buf, &len) != RR_OK) {
+		len = 0;
+	}
+
+	e.index = index;
+	e.term = 1;
+	e.kind = RR_TXLOG_TOPIC_EXT;
+	e.group_id = GROUP;
+	e.payload = ext_buf;
+	e.payload_len = (uint32_t) len;
+	return e;
+}
+
+static int new_ext_apply(rr_apply_t **a)
+{
+	rr_apply_topic_ops_t ops = {.open_topic = fake_open,
+	                            .ext_blob_write = fake_blob_write,
+	                            .ext_blob_remove = fake_blob_remove,
+	                            .ctx = NULL};
+
+	CHECK(new_apply(a, 1) == 0);
+	rr_apply_set_topic_ops(*a, &ops);
+	blob_writes = 0;
+	blob_removes = 0;
+	fail_blob_write = 0;
+	return 0;
+}
+
+/* The enabled set of a topic: a create with extensions, a change, the guards and the checkpoint. */
+static int test_ext(void)
+{
+	static const uint8_t blob[3] = {1, 2, 3};
+	rr_apply_t *a;
+	rr_topic_def_t def;
+
+	CHECK(new_ext_apply(&a) == 0);
+
+	/* A create with one extension starts at version 1 with the set in place. */
+	rr_topic_def_t d = make_def(1, 1, "orders");
+
+	d.ext_count = 1;
+	snprintf(d.exts[0].name, sizeof(d.exts[0].name), "rr_protobuf");
+	d.exts[0].flags = RR_TOPIC_EXT_APPLY_HOOKS;
+
+	rr_txlog_entry_t e = topic_entry(1, &d);
+
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_topic_def(a, 1, &def) == RR_OK && def.ext_version == 1 && def.ext_count == 1);
+	CHECK(strcmp(def.exts[0].name, "rr_protobuf") == 0 && def.exts[0].flags == 1);
+
+	/* Add a second extension and keep the first one's blob: one version bump, one blob write. */
+	rr_ext_change_t c = make_change(1, "orders", 1);
+
+	add_row(&c, "rr_protobuf", RR_TOPIC_EXT_APPLY_HOOKS | RR_TOPIC_EXT_KEEP_BLOB, NULL, 0);
+	add_row(&c, "other", 0, blob, sizeof(blob));
+	e = ext_entry(2, &c);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_topic_def(a, 1, &def) == RR_OK && def.ext_version == 2 && def.ext_count == 2);
+	CHECK(strcmp(def.exts[1].name, "other") == 0 && def.exts[1].flags == 0);
+	CHECK(blob_writes == 1 && blob_removes == 0 && strcmp(blob_last_name, "other") == 0);
+	CHECK(blob_last_len == 3 && memcmp(blob_last, blob, 3) == 0);
+
+	/* A stale version, a wrong name and an unknown id change nothing. */
+	c = make_change(1, "orders", 1);
+	e = ext_entry(3, &c);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_applied_index(a) == 3);
+	CHECK(rr_apply_topic_def(a, 1, &def) == RR_OK && def.ext_version == 2 && def.ext_count == 2);
+
+	c = make_change(1, "wrong", 2);
+	e = ext_entry(4, &c);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_topic_def(a, 1, &def) == RR_OK && def.ext_version == 2 && def.ext_count == 2);
+
+	c = make_change(9, "orders", 2);
+	e = ext_entry(5, &c);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_applied_index(a) == 5);
+	CHECK(blob_writes == 1 && blob_removes == 0);
+
+	/* The same set with every blob kept changes nothing, so the version stays. */
+	c = make_change(1, "orders", 2);
+	add_row(&c, "rr_protobuf", RR_TOPIC_EXT_APPLY_HOOKS | RR_TOPIC_EXT_KEEP_BLOB, NULL, 0);
+	add_row(&c, "other", RR_TOPIC_EXT_KEEP_BLOB, NULL, 0);
+	e = ext_entry(6, &c);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_topic_def(a, 1, &def) == RR_OK && def.ext_version == 2);
+	CHECK(blob_writes == 1);
+
+	/* The checkpoint keeps the set and the version. */
+	rr_meta_t m;
+	rr_topic_def_t saved;
+
+	rr_meta_init(&m, GROUP);
+	CHECK(rr_apply_checkpoint(a, &m) == RR_OK);
+	CHECK(m.topics[0].ext_version == 2 && m.topics[0].ext_count == 2);
+	CHECK(rr_meta_topic_def(&m.topics[0], &saved) && saved.ext_version == 2);
+	CHECK(saved.ext_count == 2 && strcmp(saved.exts[1].name, "other") == 0);
+
+	/* Disable one: it leaves the set and its blob is deleted. A bump of one. */
+	c = make_change(1, "orders", 2);
+	add_row(&c, "rr_protobuf", RR_TOPIC_EXT_APPLY_HOOKS | RR_TOPIC_EXT_KEEP_BLOB, NULL, 0);
+	e = ext_entry(7, &c);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_topic_def(a, 1, &def) == RR_OK && def.ext_version == 3 && def.ext_count == 1);
+	CHECK(blob_removes == 1 && blob_writes == 1);
+
+	/* A new blob for an enabled extension is a change even when the set is the same. */
+	c = make_change(1, "orders", 3);
+	add_row(&c, "rr_protobuf", RR_TOPIC_EXT_APPLY_HOOKS, blob, sizeof(blob));
+	e = ext_entry(8, &c);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_topic_def(a, 1, &def) == RR_OK && def.ext_version == 4 && blob_writes == 2);
+
+	/* A failed blob write stops the apply, and the set does not change. */
+	fail_blob_write = 1;
+	c = make_change(1, "orders", 4);
+	add_row(&c, "rr_protobuf", RR_TOPIC_EXT_APPLY_HOOKS, blob, sizeof(blob));
+	e = ext_entry(9, &c);
+	CHECK(rr_apply_entry(a, &e) == RR_ERR_IO);
+	CHECK(rr_apply_topic_def(a, 1, &def) == RR_OK && def.ext_version == 4);
+
+	rr_meta_free(&m);
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
+/* A bad TOPIC_EXT payload stops the apply, like any other bad entry. */
+static int test_ext_bad_payload(void)
+{
+	rr_apply_t *a;
+	rr_txlog_entry_t e = {0};
+	static const uint8_t bad[4] = {9, 0, 0, 0};
+
+	CHECK(new_ext_apply(&a) == 0);
+
+	rr_topic_def_t d = make_def(1, 1, "orders");
+	rr_txlog_entry_t ce = topic_entry(1, &d);
+
+	CHECK(rr_apply_entry(a, &ce) == RR_OK);
+	e.index = 2;
+	e.term = 1;
+	e.kind = RR_TXLOG_TOPIC_EXT;
+	e.group_id = GROUP;
+	e.payload = bad;
+	e.payload_len = sizeof(bad);
+	CHECK(rr_apply_entry(a, &e) == RR_ERR_CORRUPT);
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
 int main(void)
 {
-	if (test_alter() != 0 || test_alter_bad_payload() != 0 || test_alter_segment_bytes() != 0 ||
+	if (test_ext() != 0 || test_ext_bad_payload() != 0 || test_alter() != 0 || test_alter_bad_payload() != 0 || test_alter_segment_bytes() != 0 ||
 	    test_create_and_commit() != 0 || test_duplicates() != 0 || test_duplicate_ids() != 0 ||
 	    test_window_follows_detach() != 0 || test_id_mark() != 0 ||
 	    test_checkpoint_keeps_config() != 0 || test_apply_again_after_crash() != 0 ||

@@ -57,7 +57,8 @@ static int test_longest_name(void)
 
 	memset(in.name, 'a', RR_TOPIC_NAME_MAX - 1);
 	in.name[RR_TOPIC_NAME_MAX - 1] = '\0';
-	CHECK(rr_topic_payload_encode(&in, buf, &len) == RR_OK && len == RR_TOPIC_PAYLOAD_MAX_BYTES);
+	CHECK(rr_topic_payload_encode(&in, buf, &len) == RR_OK);
+	CHECK(len == RR_TOPIC_PAYLOAD_FIXED_BYTES + RR_TOPIC_NAME_MAX - 1u);
 	CHECK(rr_topic_payload_decode(buf, len, &out) == RR_OK);
 	CHECK(strlen(out.name) == RR_TOPIC_NAME_MAX - 1);
 	return 0;

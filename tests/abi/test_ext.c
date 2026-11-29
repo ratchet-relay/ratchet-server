@@ -372,19 +372,19 @@ static int test_hooks(void)
 		rr_hooks_after_compact(&co, 1);
 		ro.base_offset = 77;
 		de.files = 3;
-		rr_hooks_after_roll(&ro, 0);
-		rr_hooks_after_detach(&de, 0);
-		rr_hooks_after_detach(&de, 1);
+		rr_hooks_after_roll(&ro, 0, RR_EXT_MASK_ALL);
+		rr_hooks_after_detach(&de, 0, RR_EXT_MASK_ALL);
+		rr_hooks_after_detach(&de, 1, RR_EXT_MASK_ALL);
 
 		rr_ext_drop_event_t dr = {0};
 
 		dr.files = 5;
-		rr_hooks_after_drop(&dr, 0);
+		rr_hooks_after_drop(&dr, 0, RR_EXT_MASK_ALL);
 
 		rr_ext_alter_event_t al = {0};
 
 		al.settings_version = 4;
-		rr_hooks_after_alter(&al, 0);
+		rr_hooks_after_alter(&al, 0, RR_EXT_MASK_ALL);
 		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 32) == 1);
 		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 33) == 4);
 		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 30) == 1);
@@ -611,19 +611,19 @@ static int test_leader_role(void)
 
 	/* after_roll is a leader hook, after_apply runs on every node. */
 	rr_hooks_set_leader(false);
-	rr_hooks_after_roll(&ro, 0);
+	rr_hooks_after_roll(&ro, 0, RR_EXT_MASK_ALL);
 	rr_hooks_after_apply(&ap, 0);
 	CHECK(call_int1(&dl, "rr_test_ext_hook_count", 26) == 0);
 	CHECK(call_int1(&dl, "rr_test_ext_hook_count", 19) == 1);
 
 	rr_hooks_set_leader(true);
-	rr_hooks_after_roll(&ro, 0);
+	rr_hooks_after_roll(&ro, 0, RR_EXT_MASK_ALL);
 	rr_hooks_after_apply(&ap, 0);
 	CHECK(call_int1(&dl, "rr_test_ext_hook_count", 26) == 1);
 	CHECK(call_int1(&dl, "rr_test_ext_hook_count", 19) == 2);
 
 	rr_hooks_set_leader(false);
-	rr_hooks_after_roll(&ro, 0);
+	rr_hooks_after_roll(&ro, 0, RR_EXT_MASK_ALL);
 	CHECK(call_int1(&dl, "rr_test_ext_hook_count", 26) == 1);
 
 	rr_ext_unload(m);
@@ -720,6 +720,50 @@ static int test_add_during_dispatch(void)
 	return 0;
 }
 
+/* A topic-scoped extension runs the hooks of a topic only when its bit is in the mask. */
+static int test_scope(void)
+{
+	rr_ext_manager_t *m = NULL;
+	rr_ext_spec_t specs[2] = {{EXT_SCOPED}, {EXT_LATE_A}};
+	rr_ext_roll_event_t ro = {0};
+	rr_ext_apply_event_t ap = {0};
+	rr_dl_t scoped;
+	rr_dl_t node;
+
+	CHECK(rr_dl_open(EXT_SCOPED, &scoped) == RR_OK);
+	CHECK(rr_dl_open(EXT_LATE_A, &node) == RR_OK);
+	CHECK(rr_ext_load(specs, 2, NULL, &m) == RR_OK && m != NULL);
+	CHECK(rr_hooks_has_scoped());
+	CHECK(rr_hooks_ext_bit("test_scoped") == 1u && rr_hooks_ext_bit("test_late_a") == 2u);
+	CHECK(rr_hooks_ext_bit("nobody") == 0);
+
+	/* No bit: the scoped extension skips the topic hook, the node extension runs it. */
+	rr_hooks_after_roll(&ro, 0, 0);
+	CHECK(call_int1(&scoped, "rr_test_ext_hook_count", 26) == 0);
+	CHECK(call_int1(&node, "rr_test_ext_hook_count", 26) == 1);
+
+	/* Its bit, or no filter: both run it. */
+	rr_hooks_after_roll(&ro, 0, rr_hooks_ext_bit("test_scoped"));
+	CHECK(call_int1(&scoped, "rr_test_ext_hook_count", 26) == 1);
+	rr_hooks_after_roll(&ro, 0, RR_EXT_MASK_ALL);
+	CHECK(call_int1(&scoped, "rr_test_ext_hook_count", 26) == 2);
+
+	/* The other extension's bit does not help it. */
+	rr_hooks_after_roll(&ro, 0, rr_hooks_ext_bit("test_late_a"));
+	CHECK(call_int1(&scoped, "rr_test_ext_hook_count", 26) == 2);
+
+	/* A hook with no topic always runs. */
+	rr_hooks_after_apply(&ap, 0);
+	CHECK(call_int1(&scoped, "rr_test_ext_hook_count", 19) == 1);
+
+	rr_ext_unload(m);
+	CHECK(!rr_hooks_has_scoped() && rr_hooks_ext_bit("test_scoped") == 0);
+	rr_dl_close(&scoped);
+	rr_dl_close(&node);
+	return 0;
+}
+
+
 int main(void)
 {
 	if (test_good() != 0 || test_sink_that_logs() != 0 || test_refusals() != 0 ||
@@ -727,7 +771,7 @@ int main(void)
 	    test_name_repeated() != 0 || test_log_macros() != 0 || test_setting_check() != 0 ||
 	    test_settings_values() != 0 || test_settings_refused() != 0 ||
 	    test_settings_required() != 0 || test_leader_role() != 0 || test_add_late() != 0 ||
-	    test_add_during_dispatch() != 0) {
+	    test_add_during_dispatch() != 0 || test_scope() != 0) {
 		return 1;
 	}
 

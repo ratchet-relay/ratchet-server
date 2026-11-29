@@ -10,6 +10,7 @@
 #include "platform/file.h"
 #include "server/server.h"
 #include "server_client_internal.h"
+#include "storage/extblob.h"
 #include "server_state_internal.h"
 
 #define TOPIC_PATH_MAX (RR_PATH_MAX + RR_TOPIC_NAME_MAX + 48)
@@ -169,6 +170,13 @@ rr_status_t rr_server_drop_files(void *ctx, const rr_topic_def_t *def,
 		st = remove_folder(srv, def, &purge);
 	}
 
+	rr_status_t est = rr_extblob_remove_topic(srv->cfg.global.datadir, def->topic_id);
+
+	if (est != RR_OK) {
+		RR_LOG_WARN("cannot delete the extension blobs of a dropped topic, status %d (topic_id = %u)",
+		            (int) est, (unsigned) def->topic_id);
+	}
+
 	RR_LOG_INFO(
 	    "topic files removed (topic_id = %u, subscriptions ended = %zu, transactions rolled "
 	    "back = %zu, files = %u)",
@@ -177,7 +185,7 @@ rr_status_t rr_server_drop_files(void *ctx, const rr_topic_def_t *def,
 	if (ev.start_us != 0) {
 		ev.files = purge.files;
 		ev.bytes = purge.bytes;
-		rr_hooks_after_drop(&ev, st == RR_OK ? 0 : 1);
+		rr_hooks_after_drop(&ev, st == RR_OK ? 0 : 1, rr_apply_ext_mask(def));
 	}
 
 	return st;

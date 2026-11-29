@@ -363,14 +363,31 @@ static rr_status_t decode_topic_def(const uint8_t *buf, size_t body, size_t *pos
 	def->segment_bytes = rr_get_le64(buf + p + 8);
 	p += RR_META_TOPIC_DEF_BYTES;
 
-	if (rr_get_le16(buf + p - RR_META_TOPIC_DEF_BYTES + 2) != 0 || name_len >= RR_TOPIC_NAME_MAX ||
-	    body - p < name_len) {
+	size_t ext_count = buf[p - RR_META_TOPIC_DEF_BYTES + 2];
+
+	if (buf[p - RR_META_TOPIC_DEF_BYTES + 3] != 0 || ext_count > RR_TOPIC_EXTS_MAX ||
+	    name_len >= RR_TOPIC_NAME_MAX || body - p < name_len) {
 		return RR_ERR_CORRUPT;
 	}
 
 	memcpy(def->name, buf + p, name_len);
 	p += name_len;
 	*has = name_len > 0;
+	def->ext_count = (uint32_t) ext_count;
+
+	for (size_t j = 0; j < ext_count; j++) {
+		if (body - p < 2 || body - p - 2 < buf[p + 1] || buf[p + 1] >= RR_EXT_NAME_BYTES) {
+			return RR_ERR_CORRUPT;
+		}
+
+		def->exts[j].flags = buf[p];
+		memcpy(def->exts[j].name, buf + p + 2, buf[p + 1]);
+		p += 2u + buf[p + 1];
+	}
+
+	if (!*has && ext_count != 0) {
+		return RR_ERR_CORRUPT;
+	}
 
 	if (*has ? rr_topic_def_check(def) != RR_OK
 	         : (def->encrypted != 0 || def->max_message_bytes != 0 || def->segment_bytes != 0)) {
@@ -396,11 +413,13 @@ static rr_status_t decode_retention(const uint8_t *buf, size_t body, size_t pos,
 		uint32_t version = rr_get_le32(buf + pos + 16);
 
 		if (first_seq == 0 || first_seq > t->next_seq || (t->name[0] == '\0' && retention != 0) ||
-		    (t->name[0] == '\0' && version != 0) || rr_get_le32(buf + pos + 20) != 0) {
+		    (t->name[0] == '\0' && version != 0) ||
+		    (t->name[0] == '\0' && rr_get_le32(buf + pos + 20) != 0)) {
 			return RR_ERR_CORRUPT;
 		}
 
 		t->first_seq = first_seq;
+		t->ext_version = rr_get_le32(buf + pos + 20);
 		t->retention_ms = retention;
 		t->settings_version = version;
 		pos += RR_META_TOPIC_RETENTION_BYTES;

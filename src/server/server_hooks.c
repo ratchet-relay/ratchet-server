@@ -3,7 +3,26 @@
 #include "abi/hooks.h"
 #include "server_client_internal.h"
 
-uint16_t rr_srvhook_publish_before(const client_req_t *req, const rr_net_publish_msg_t *m,
+/* The scope mask of a topic for a hook of one topic. A lookup costs a copy of the definition. */
+static uint32_t topic_mask(struct rr_server *srv, uint32_t topic_id, const char *name)
+{
+	rr_topic_def_t def;
+	uint32_t id = topic_id;
+
+	if (!rr_hooks_has_scoped()) {
+		return RR_EXT_MASK_ALL;
+	}
+
+	if (id == 0 && rr_apply_find_topic_name(srv->replay.apply, name, &id) != RR_OK) {
+		return RR_EXT_MASK_ALL;
+	}
+
+	return rr_apply_topic_def(srv->replay.apply, id, &def) == RR_OK ? rr_apply_ext_mask(&def)
+	                                                                 : RR_EXT_MASK_ALL;
+}
+
+uint16_t rr_srvhook_publish_before(struct rr_server *srv, const client_req_t *req,
+                                   const rr_net_publish_msg_t *m,
                                    bool in_txn, rr_ext_publish_event_t *ev)
 {
 	memset(ev, 0, sizeof(*ev));
@@ -20,17 +39,18 @@ uint16_t rr_srvhook_publish_before(const client_req_t *req, const rr_net_publish
 	ev->principal = req->principal;
 	ev->topic = m->topic;
 
-	return rr_hooks_before_publish(ev) == RR_EXT_REJECT ? (uint16_t) RR_NET_ERR_DENIED : 0u;
+	return rr_hooks_before_publish(ev, topic_mask(srv, 0, m->topic)) == RR_EXT_REJECT ? (uint16_t) RR_NET_ERR_DENIED : 0u;
 }
 
-void rr_srvhook_publish_after(rr_ext_publish_event_t *ev, uint32_t topic_id, int result)
+void rr_srvhook_publish_after(struct rr_server *srv, rr_ext_publish_event_t *ev, uint32_t topic_id,
+                              int result)
 {
 	if (ev->size == 0) {
 		return;
 	}
 
 	ev->topic_id = topic_id;
-	rr_hooks_after_publish(ev, result);
+	rr_hooks_after_publish(ev, result, topic_mask(srv, topic_id, ev->topic));
 }
 
 uint16_t rr_srvhook_commit_before(client_req_t *req, uint32_t kind, uint32_t messages, size_t bytes)

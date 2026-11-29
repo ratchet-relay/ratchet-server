@@ -306,7 +306,7 @@ rr_status_t rr_server_roll_segment(void *ctx, const rr_topic_def_t *def, uint32_
 	}
 
 	if (ev.start_us != 0) {
-		rr_hooks_after_roll(&ev, st == RR_OK ? 0 : 1);
+		rr_hooks_after_roll(&ev, st == RR_OK ? 0 : 1, rr_apply_ext_mask(def));
 	}
 
 	return st;
@@ -351,6 +351,20 @@ static rr_status_t resolve(const struct rr_server *srv, const rr_server_topic_sp
 	                                                                      : d->retention_ms;
 	memcpy(def->name, spec->name, strlen(spec->name));
 
+	if (spec->extension_count > RR_TOPIC_EXTS_MAX) {
+		return RR_ERR_INVALID;
+	}
+
+	for (size_t i = 0; i < spec->extension_count; i++) {
+		rr_status_t st = rr_server_ext_row(spec->extensions[i], &def->exts[i]);
+
+		if (st != RR_OK) {
+			return st;
+		}
+
+		def->ext_count++;
+	}
+
 	switch (spec->encryption) {
 		case RR_SERVER_TOPIC_ENC_DEFAULT:
 			def->encrypted = d->encryption_enabled ? 1 : 0;
@@ -383,6 +397,10 @@ rr_status_t rr_server_topic_create(rr_server_t *srv, const rr_server_topic_spec_
 
 	rr_topic_def_t def;
 	rr_status_t st = resolve(srv, spec, &def);
+
+	if (st == RR_ERR_EXT_MISSING) {
+		return st;
+	}
 
 	if (st != RR_OK || !rr_topic_name_valid(def.name)) {
 		return RR_ERR_INVALID;
