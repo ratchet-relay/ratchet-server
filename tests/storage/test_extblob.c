@@ -1,0 +1,189 @@
+#include <stdio.h>
+#include <string.h>
+
+#include "core/mem.h"
+#include "format/ext_payload.h"
+#include "platform/dir.h"
+#include "platform/file.h"
+#include "storage/extblob.h"
+
+#define CHECK(c)                                                                                   \
+	do {                                                                                           \
+		if (!(c)) {                                                                                \
+			fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c);                            \
+			return 1;                                                                              \
+		}                                                                                          \
+	} while (0)
+
+#define BASE "test_extblob.d"
+#define FILE_A BASE "/extensions/alpha/topics/7/state.ext"
+
+static rr_status_t rm_visit(const char *name, void *ctx)
+{
+	char path[512];
+
+	snprintf(path, sizeof(path), "%s/%s", (const char *) ctx, name);
+
+	if (rr_file_unlink(path) != RR_OK) {
+		rr_dir_list(path, rm_visit, path);
+		rr_dir_remove(path);
+	}
+
+	return RR_OK;
+}
+
+static void clean(void)
+{
+	if (rr_dir_list(BASE, rm_visit, BASE) == RR_OK) {
+		rr_dir_remove(BASE);
+	}
+}
+
+static int exists(const char *path)
+{
+	rr_file_t f;
+
+	if (rr_file_open(path, RR_FILE_READ, &f) != RR_OK) {
+		return 0;
+	}
+
+	rr_file_close(&f);
+	return 1;
+}
+
+static int test_write_read(void)
+{
+	static const uint8_t blob[6] = {9, 8, 7, 6, 5, 4};
+	uint8_t *got = NULL;
+	size_t len = 99;
+
+	clean();
+	CHECK(rr_dir_create(BASE) == RR_OK);
+	CHECK(rr_extblob_read(BASE, 7, "alpha", &got, &len) == RR_ERR_NOT_FOUND);
+	CHECK(rr_extblob_write(BASE, 7, "alpha", blob, sizeof(blob)) == RR_OK);
+	CHECK(exists(FILE_A));
+	CHECK(rr_extblob_read(BASE, 7, "alpha", &got, &len) == RR_OK);
+	CHECK(len == sizeof(blob) && memcmp(got, blob, len) == 0);
+	rr_free(got);
+
+	/* A second write replaces the first, an empty blob is stored and read back as empty. */
+	CHECK(rr_extblob_write(BASE, 7, "alpha", blob, 2) == RR_OK);
+	CHECK(rr_extblob_read(BASE, 7, "alpha", &got, &len) == RR_OK && len == 2 && got[1] == 8);
+	rr_free(got);
+	CHECK(rr_extblob_write(BASE, 7, "alpha", NULL, 0) == RR_OK);
+	CHECK(rr_extblob_read(BASE, 7, "alpha", &got, &len) == RR_OK && len == 0 && got == NULL);
+
+	/* The two keys are independent: another topic, another extension. */
+	CHECK(rr_extblob_write(BASE, 8, "alpha", blob, 3) == RR_OK);
+	CHECK(rr_extblob_write(BASE, 7, "beta", blob, 4) == RR_OK);
+	CHECK(rr_extblob_read(BASE, 8, "alpha", &got, &len) == RR_OK && len == 3);
+	rr_free(got);
+	CHECK(rr_extblob_read(BASE, 7, "beta", &got, &len) == RR_OK && len == 4);
+	rr_free(got);
+	return 0;
+}
+
+static int test_refusals(void)
+{
+	static const uint8_t blob[1] = {1};
+	static uint8_t big[RR_EXT_BLOB_MAX_BYTES + 1u];
+	uint8_t *got = NULL;
+	size_t len = 0;
+
+	CHECK(rr_extblob_write(BASE, 0, "alpha", blob, 1) == RR_ERR_INVALID);
+	CHECK(rr_extblob_write(BASE, 7, "Alpha", blob, 1) == RR_ERR_INVALID);
+	CHECK(rr_extblob_write(BASE, 7, "../x", blob, 1) == RR_ERR_INVALID);
+	CHECK(rr_extblob_write(BASE, 7, "alpha", NULL, 1) == RR_ERR_INVALID);
+	CHECK(rr_extblob_write(BASE, 7, "alpha", big, sizeof(big)) == RR_ERR_INVALID);
+	CHECK(rr_extblob_read(BASE, 7, "a/b", &got, &len) == RR_ERR_INVALID);
+	CHECK(rr_extblob_remove(BASE, 7, "a b") == RR_ERR_INVALID);
+	return 0;
+}
+
+/* A flipped byte, a cut and a file of another topic are refused. */
+static int test_damage(void)
+{
+	static const uint8_t blob[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+	uint8_t *got = NULL;
+	size_t len = 0;
+	rr_file_t f;
+	uint64_t size = 0;
+
+	CHECK(rr_extblob_write(BASE, 7, "alpha", blob, sizeof(blob)) == RR_OK);
+	CHECK(rr_file_open(FILE_A, RR_FILE_READ | RR_FILE_WRITE, &f) == RR_OK);
+	CHECK(rr_file_size(&f, &size) == RR_OK);
+
+	for (uint64_t off = 0; off < size; off++) {
+		uint8_t b = 0;
+		size_t n = 0;
+
+		CHECK(rr_file_pread(&f, &b, 1, off, &n) == RR_OK && n == 1);
+		b ^= 0x40;
+		CHECK(rr_file_pwrite(&f, &b, 1, off) == RR_OK);
+		CHECK(rr_extblob_read(BASE, 7, "alpha", &got, &len) == RR_ERR_CORRUPT);
+		b ^= 0x40;
+		CHECK(rr_file_pwrite(&f, &b, 1, off) == RR_OK);
+	}
+
+	CHECK(rr_extblob_read(BASE, 7, "alpha", &got, &len) == RR_OK);
+	rr_free(got);
+
+	CHECK(rr_file_truncate(&f, size - 1) == RR_OK);
+	CHECK(rr_extblob_read(BASE, 7, "alpha", &got, &len) == RR_ERR_CORRUPT);
+	rr_file_close(&f);
+	return 0;
+}
+
+static int test_remove(void)
+{
+	static const uint8_t blob[1] = {1};
+	uint8_t *got = NULL;
+	size_t len = 0;
+
+	clean();
+	CHECK(rr_dir_create(BASE) == RR_OK);
+	CHECK(rr_extblob_write(BASE, 7, "alpha", blob, 1) == RR_OK);
+	CHECK(rr_extblob_write(BASE, 7, "beta", blob, 1) == RR_OK);
+	CHECK(rr_extblob_write(BASE, 8, "alpha", blob, 1) == RR_OK);
+
+	/* A file that is not there is not an error, and the empty folder goes. */
+	CHECK(rr_extblob_remove(BASE, 7, "alpha") == RR_OK);
+	CHECK(rr_extblob_remove(BASE, 7, "alpha") == RR_OK);
+	CHECK(!exists(FILE_A));
+	CHECK(rr_extblob_read(BASE, 8, "alpha", &got, &len) == RR_OK);
+	rr_free(got);
+
+	/* remove_topic goes through every extension. */
+	CHECK(rr_extblob_remove_topic(BASE, 7) == RR_OK);
+	CHECK(rr_extblob_read(BASE, 7, "beta", &got, &len) == RR_ERR_NOT_FOUND);
+	CHECK(rr_extblob_read(BASE, 8, "alpha", &got, &len) == RR_OK);
+	rr_free(got);
+	CHECK(rr_extblob_remove_topic(BASE, 8) == RR_OK);
+	CHECK(rr_extblob_remove_topic(BASE, 8) == RR_OK);
+	CHECK(rr_extblob_read(BASE, 8, "alpha", &got, &len) == RR_ERR_NOT_FOUND);
+	CHECK(rr_extblob_remove_topic("test_extblob_none.d", 1) == RR_OK);
+	return 0;
+}
+
+int main(void)
+{
+	if (test_write_read() != 0 || test_refusals() != 0 || test_damage() != 0 ||
+	    test_remove() != 0) {
+		clean();
+		return 1;
+	}
+
+	clean();
+
+	rr_mem_stats_t s;
+
+	rr_mem_get_total_stats(&s);
+
+	if (s.used_bytes != 0) {
+		fprintf(stderr, "FAIL leak %llu bytes\n", (unsigned long long) s.used_bytes);
+		return 1;
+	}
+
+	puts("extblob: ok");
+	return 0;
+}

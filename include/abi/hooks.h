@@ -35,11 +35,33 @@ void rr_hooks_on_disconnect(rr_ext_disconnect_event_t *ev);
 
 /* The hooks of the transaction path run on the Raft thread of the leader. */
 
+/*
+ * The hooks that belong to one topic take topic_mask: the OR of rr_hooks_ext_bit for each extension
+ * enabled on the topic, or RR_EXT_MASK_ALL to skip the scope check. A topic-scoped extension runs
+ * only when its bit is in the mask.
+ */
+#define RR_EXT_MASK_ALL UINT32_MAX
+
+/*
+ * The bit of the loaded extension with this name, 0 when none is loaded. It is node-local: the
+ * order of the extensions in the load list sets it. Call from the Raft thread.
+ */
+uint32_t rr_hooks_ext_bit(const char *name);
+
+/* True when a loaded extension is topic-scoped, so a caller must build a topic mask. */
+bool rr_hooks_has_scoped(void);
+
+/*
+ * True when an extension of this name is loaded. *apply_hooks is set when it has a hook that runs
+ * on a topic change (after_apply, roll, detach, drop or alter).
+ */
+bool rr_hooks_ext_loaded(const char *name, bool *apply_hooks);
+
 /* Sets ev->start_us. Returns RR_EXT_REJECT when a hook rejected. */
-int rr_hooks_before_publish(rr_ext_publish_event_t *ev);
+int rr_hooks_before_publish(rr_ext_publish_event_t *ev, uint32_t topic_mask);
 
 /* The end time is taken here. result is 0, RR_EXT_RESULT_CONFLICT or an error code. */
-void rr_hooks_after_publish(const rr_ext_publish_event_t *ev, int result);
+void rr_hooks_after_publish(const rr_ext_publish_event_t *ev, int result, uint32_t topic_mask);
 
 /* Sets ev->start_us. Returns RR_EXT_REJECT when a hook rejected. */
 int rr_hooks_before_commit(rr_ext_commit_event_t *ev);
@@ -61,10 +83,10 @@ void rr_hooks_after_flush(const rr_ext_flush_event_t *ev, int result);
 void rr_hooks_after_apply(const rr_ext_apply_event_t *ev, int result);
 void rr_hooks_after_checkpoint(const rr_ext_checkpoint_event_t *ev, int result);
 void rr_hooks_after_compact(const rr_ext_compact_event_t *ev, int result);
-void rr_hooks_after_roll(const rr_ext_roll_event_t *ev, int result);
-void rr_hooks_after_detach(const rr_ext_detach_event_t *ev, int result);
-void rr_hooks_after_drop(const rr_ext_drop_event_t *ev, int result);
-void rr_hooks_after_alter(const rr_ext_alter_event_t *ev, int result);
+void rr_hooks_after_roll(const rr_ext_roll_event_t *ev, int result, uint32_t topic_mask);
+void rr_hooks_after_detach(const rr_ext_detach_event_t *ev, int result, uint32_t topic_mask);
+void rr_hooks_after_drop(const rr_ext_drop_event_t *ev, int result, uint32_t topic_mask);
+void rr_hooks_after_alter(const rr_ext_alter_event_t *ev, int result, uint32_t topic_mask);
 
 /* The first 8 bytes of SHA-256 over the principal, little-endian. 0 when it cannot be made. */
 uint64_t rr_hooks_principal_hash(const char *principal);

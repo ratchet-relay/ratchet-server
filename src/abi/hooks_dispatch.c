@@ -11,6 +11,7 @@
 static _Atomic(const struct rr_ext_manager *) g_manager;
 static atomic_bool g_active;
 static atomic_bool g_leader;
+static atomic_bool g_scoped; /* a loaded extension is topic-scoped */
 
 static uint64_t now_us(void)
 {
@@ -22,10 +23,15 @@ static uint64_t now_us(void)
 void rr_hooks_set_manager(const struct rr_ext_manager *m)
 {
 	bool any = false;
+	bool scoped = false;
 
 	for (size_t i = 0; m != NULL && i < m->count; i++) {
 		any = any || m->slots[i].has_hooks;
+		scoped = scoped || (m->slots[i].has_hooks &&
+		                    (m->slots[i].hooks.flags & RR_EXT_HOOKS_TOPIC_SCOPED) != 0);
 	}
+
+	atomic_store_explicit(&g_scoped, scoped, memory_order_release);
 
 	if (any) {
 		atomic_store_explicit(&g_manager, m, memory_order_release);
@@ -52,6 +58,48 @@ static size_t slot_count(const struct rr_ext_manager *m)
 	return atomic_load_explicit(&m->published, memory_order_acquire);
 }
 
+bool rr_hooks_has_scoped(void)
+{
+	return atomic_load_explicit(&g_scoped, memory_order_acquire);
+}
+
+uint32_t rr_hooks_ext_bit(const char *name)
+{
+	if (!rr_hooks_active()) {
+		return 0;
+	}
+
+	const struct rr_ext_manager *m = atomic_load_explicit(&g_manager, memory_order_acquire);
+
+	for (size_t i = 0; m != NULL && i < slot_count(m); i++) {
+		if (strcmp(m->slots[i].name, name) == 0) {
+			return 1u << i;
+		}
+	}
+
+	return 0;
+}
+
+bool rr_hooks_ext_loaded(const char *name, bool *apply_hooks)
+{
+	const struct rr_ext_manager *m = atomic_load_explicit(&g_manager, memory_order_acquire);
+
+	for (size_t i = 0; m != NULL && i < slot_count(m); i++) {
+		const ext_slot_t *s = &m->slots[i];
+
+		if (strcmp(s->name, name) == 0) {
+			const rr_ext_hooks_t *h = &s->hooks;
+
+			*apply_hooks = s->has_hooks && (h->after_apply != NULL || h->after_roll != NULL ||
+			                                h->after_detach != NULL || h->after_drop != NULL ||
+			                                h->after_alter != NULL);
+			return true;
+		}
+	}
+
+	return false;
+}
+
 /* A leader hook runs only while this node leads. */
 static bool runs(const ext_slot_t *s, rr_ext_hook_t hook)
 {
@@ -63,6 +111,13 @@ static bool runs(const ext_slot_t *s, rr_ext_hook_t hook)
 static const struct rr_ext_manager *manager(void)
 {
 	return atomic_load_explicit(&g_manager, memory_order_acquire);
+}
+
+/* A topic-scoped extension runs a hook of one topic only when the topic enabled it. */
+static bool runs_topic(const ext_slot_t *s, size_t i, rr_ext_hook_t hook, uint32_t topic_mask)
+{
+	return runs(s, hook) && ((s->hooks.flags & RR_EXT_HOOKS_TOPIC_SCOPED) == 0 ||
+	                         topic_mask == RR_EXT_MASK_ALL || (topic_mask & (1u << i)) != 0);
 }
 
 int rr_hooks_before_accept(rr_ext_accept_event_t *ev)
@@ -171,10 +226,54 @@ void rr_hooks_on_disconnect(rr_ext_disconnect_event_t *ev)
 		}                                                                                          \
 	}
 
-RR_DEFINE_BEFORE(rr_hooks_before_publish, rr_ext_publish_event_t, before_publish,
-                 RR_EXT_HOOK_BEFORE_PUBLISH)
-RR_DEFINE_AFTER(rr_hooks_after_publish, rr_ext_publish_event_t, after_publish,
-                RR_EXT_HOOK_AFTER_PUBLISH)
+/* The same for a hook of one topic: topic_mask limits a topic-scoped extension. */
+#define RR_DEFINE_TOPIC_BEFORE(fn_name, type, field, hook)                                         \
+	int fn_name(type *ev, uint32_t topic_mask)                                                     \
+	{                                                                                              \
+		if (!rr_hooks_active()) {                                                                  \
+			return RR_EXT_CONTINUE;                                                                \
+		}                                                                                          \
+                                                                                                   \
+		const struct rr_ext_manager *m = manager();                                                \
+                                                                                                   \
+		ev->size = (uint32_t) sizeof(*ev);                                                         \
+		ev->start_us = now_us();                                                                   \
+                                                                                                   \
+		for (size_t i = 0; i < slot_count(m); i++) {                                               \
+			const ext_slot_t *s = &m->slots[i];                                                    \
+                                                                                                   \
+			if (runs_topic(s, i, hook, topic_mask) && s->hooks.field != NULL &&                    \
+			    s->hooks.field(s->hooks.ctx, ev) == RR_EXT_REJECT) {                               \
+				return RR_EXT_REJECT;                                                              \
+			}                                                                                      \
+		}                                                                                          \
+                                                                                                   \
+		return RR_EXT_CONTINUE;                                                                    \
+	}
+
+#define RR_DEFINE_TOPIC_AFTER(fn_name, type, field, hook)                                          \
+	void fn_name(const type *ev, int result, uint32_t topic_mask)                                  \
+	{                                                                                              \
+		if (!rr_hooks_active()) {                                                                  \
+			return;                                                                                \
+		}                                                                                          \
+                                                                                                   \
+		const struct rr_ext_manager *m = manager();                                                \
+		uint64_t end_us = now_us();                                                                \
+                                                                                                   \
+		for (size_t i = 0; i < slot_count(m); i++) {                                               \
+			const ext_slot_t *s = &m->slots[i];                                                    \
+                                                                                                   \
+			if (runs_topic(s, i, hook, topic_mask) && s->hooks.field != NULL) {                    \
+				s->hooks.field(s->hooks.ctx, ev, result, end_us);                                  \
+			}                                                                                      \
+		}                                                                                          \
+	}
+
+RR_DEFINE_TOPIC_BEFORE(rr_hooks_before_publish, rr_ext_publish_event_t, before_publish,
+                       RR_EXT_HOOK_BEFORE_PUBLISH)
+RR_DEFINE_TOPIC_AFTER(rr_hooks_after_publish, rr_ext_publish_event_t, after_publish,
+                      RR_EXT_HOOK_AFTER_PUBLISH)
 RR_DEFINE_BEFORE(rr_hooks_before_commit, rr_ext_commit_event_t, before_commit,
                  RR_EXT_HOOK_BEFORE_COMMIT)
 RR_DEFINE_AFTER(rr_hooks_after_commit, rr_ext_commit_event_t, after_commit,
@@ -186,11 +285,10 @@ RR_DEFINE_AFTER(rr_hooks_after_checkpoint, rr_ext_checkpoint_event_t, after_chec
                 RR_EXT_HOOK_AFTER_CHECKPOINT)
 RR_DEFINE_AFTER(rr_hooks_after_compact, rr_ext_compact_event_t, after_compact,
                 RR_EXT_HOOK_AFTER_COMPACT)
-RR_DEFINE_AFTER(rr_hooks_after_roll, rr_ext_roll_event_t, after_roll, RR_EXT_HOOK_AFTER_ROLL)
-RR_DEFINE_AFTER(rr_hooks_after_detach, rr_ext_detach_event_t, after_detach,
-                RR_EXT_HOOK_AFTER_DETACH)
-RR_DEFINE_AFTER(rr_hooks_after_drop, rr_ext_drop_event_t, after_drop, RR_EXT_HOOK_AFTER_DROP)
-RR_DEFINE_AFTER(rr_hooks_after_alter, rr_ext_alter_event_t, after_alter, RR_EXT_HOOK_AFTER_ALTER)
+RR_DEFINE_TOPIC_AFTER(rr_hooks_after_roll, rr_ext_roll_event_t, after_roll, RR_EXT_HOOK_AFTER_ROLL)
+RR_DEFINE_TOPIC_AFTER(rr_hooks_after_detach, rr_ext_detach_event_t, after_detach, RR_EXT_HOOK_AFTER_DETACH)
+RR_DEFINE_TOPIC_AFTER(rr_hooks_after_drop, rr_ext_drop_event_t, after_drop, RR_EXT_HOOK_AFTER_DROP)
+RR_DEFINE_TOPIC_AFTER(rr_hooks_after_alter, rr_ext_alter_event_t, after_alter, RR_EXT_HOOK_AFTER_ALTER)
 
 uint64_t rr_hooks_now_us(void)
 {

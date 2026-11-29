@@ -27,7 +27,7 @@ rr_status_t rr_txlog_entry_decode(const uint8_t *body, size_t len, rr_txlog_entr
 		return RR_ERR_CORRUPT;
 	}
 
-	if (body[0] < RR_TXLOG_NOOP || body[0] > RR_TXLOG_TOPIC_ALTER || body[1] != 0 ||
+	if (body[0] < RR_TXLOG_NOOP || body[0] > RR_TXLOG_TOPIC_EXT || body[1] != 0 ||
 	    rr_get_le16(body + 2) != 0) {
 		return RR_ERR_CORRUPT;
 	}

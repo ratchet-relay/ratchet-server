@@ -57,9 +57,10 @@ typedef struct client_req {
  * Extension hooks of the publish and commit path. Raft thread. Each does nothing when no extension
  * has hooks. A before function returns the error code of a reject by an extension, or 0.
  */
-uint16_t rr_srvhook_publish_before(const client_req_t *req, const rr_net_publish_msg_t *m,
+uint16_t rr_srvhook_publish_before(struct rr_server *srv, const client_req_t *req, const rr_net_publish_msg_t *m,
                                    bool in_txn, rr_ext_publish_event_t *ev);
-void rr_srvhook_publish_after(rr_ext_publish_event_t *ev, uint32_t topic_id, int result);
+void rr_srvhook_publish_after(struct rr_server *srv, rr_ext_publish_event_t *ev, uint32_t topic_id,
+                              int result);
 
 /* Remember the commit in req, then run before_commit. Pair it with one rr_srvhook_commit_after. */
 uint16_t rr_srvhook_commit_before(client_req_t *req, uint32_t kind, uint32_t messages,

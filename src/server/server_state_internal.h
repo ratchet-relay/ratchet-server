@@ -77,6 +77,8 @@ struct rr_server {
 	uint32_t drop_topic_id;      /* the topic of that drop */
 	uint64_t alter_index;        /* log index of the last TOPIC_ALTER proposed here, 0 for none */
 	uint32_t alter_topic_id;     /* the topic of that alter */
+	uint64_t ext_index;          /* log index of the last TOPIC_EXT proposed here, 0 for none */
+	uint32_t ext_topic_id;       /* the topic of that change */
 	uint64_t retention_last_us;  /* monotonic time of the last retention check, 0 for none */
 	uint64_t acl_change_index;   /* log index of the last ACL change proposed here, 0 for none */
 
@@ -389,6 +391,17 @@ rr_status_t rr_server_detach_files(void *ctx, const rr_topic_def_t *def, uint32_
  * deletes the files and the folder. When the checkpoint cannot be saved the files stay. ctx is the
  * server.
  */
+/* The blob ops of the topic ops: the files of storage/extblob.h under the data directory. */
+/*
+ * One enabled-extension row for a name: RR_ERR_INVALID for a bad name, RR_ERR_EXT_MISSING when no
+ * loaded extension has it. The apply-hooks flag comes from the loaded copy.
+ */
+rr_status_t rr_server_ext_row(const char *name, rr_topic_ext_t *out);
+
+rr_status_t rr_server_ext_blob_write(void *ctx, uint32_t topic_id, const char *ext_name,
+                                     const uint8_t *blob, size_t len);
+rr_status_t rr_server_ext_blob_remove(void *ctx, uint32_t topic_id, const char *ext_name);
+
 rr_status_t rr_server_drop_files(void *ctx, const rr_topic_def_t *def,
                                  rr_segment_t *const *segments);
 

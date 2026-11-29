@@ -282,6 +282,9 @@ static const rr_ext_hooks_t g_hooks = {.size = sizeof(rr_ext_hooks_t),
 #ifdef VARIANT_LEADER
                                        .leader_only = RR_EXT_HOOK_BIT(RR_EXT_HOOK_AFTER_ROLL)
 #endif
+#ifdef VARIANT_SCOPED
+                                       .flags = RR_EXT_HOOKS_TOPIC_SCOPED
+#endif
 };
 
 int rr_test_ext_late_hooks(void)
@@ -556,6 +559,11 @@ const char *rr_ext_name(void)
 const char *rr_ext_name(void)
 {
 	return "test_leader";
+}
+#elif defined(VARIANT_SCOPED)
+const char *rr_ext_name(void)
+{
+	return "test_scoped";
 }
 #elif defined(HAS_SETTINGS)
 const char *rr_ext_name(void)

@@ -16,7 +16,8 @@ typedef enum rr_status {
 	RR_ERR_EXISTS = -11,
 	RR_ERR_CONFLICT = -12, /* a version check failed */
 	RR_ERR_LIMIT = -13,    /* a fixed capacity is full */
-	RR_ERR_CONFIRM = -14   /* a change that reduces something was not confirmed */
+	RR_ERR_CONFIRM = -14,  /* a change that reduces something was not confirmed */
+	RR_ERR_EXT_MISSING = -15 /* an extension is not loaded on this node */
 } rr_status_t;
 
 #endif

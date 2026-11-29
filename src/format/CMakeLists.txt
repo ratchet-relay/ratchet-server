@@ -8,6 +8,7 @@ add_library(rr_format STATIC
 	crc32c.c
 	detach_payload.c
 	drop_payload.c
+	ext_payload.c
 	cursor_payload.c
 	file_header.c
 	hdrblock.c

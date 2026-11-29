@@ -121,8 +121,17 @@ static rr_status_t encoded_size(const rr_meta_t *m, size_t *out)
 			return RR_ERR_INVALID;
 		}
 
+		if (rr_topic_exts_check(t->exts, t->ext_count) != RR_OK ||
+		    (t->name[0] == '\0' && (t->ext_count != 0 || t->ext_version != 0))) {
+			return RR_ERR_INVALID;
+		}
+
 		total += RR_META_TOPIC_BYTES + RR_META_TOPIC_DEF_BYTES + name_len +
 		         RR_META_TOPIC_RETENTION_BYTES + 8u * (uint64_t) t->partition_count;
+
+		for (size_t j = 0; j < t->ext_count; j++) {
+			total += 2u + strlen(t->exts[j].name);
+		}
 
 		if (total > RR_META_MAX_BYTES) {
 			return RR_ERR_INVALID;
@@ -207,11 +216,21 @@ static void encode(const rr_meta_t *m, uint8_t *buf, size_t size)
 
 		p[0] = (uint8_t) name_len;
 		p[1] = t->encrypted;
-		rr_put_le16(p + 2, 0);
+		p[2] = (uint8_t) t->ext_count;
+		p[3] = 0;
 		rr_put_le32(p + 4, t->max_message_bytes);
 		rr_put_le64(p + 8, t->segment_bytes);
 		memcpy(p + RR_META_TOPIC_DEF_BYTES, t->name, name_len);
 		p += RR_META_TOPIC_DEF_BYTES + name_len;
+
+		for (size_t j = 0; j < t->ext_count; j++) {
+			size_t n = strlen(t->exts[j].name);
+
+			p[0] = t->exts[j].flags;
+			p[1] = (uint8_t) n;
+			memcpy(p + 2, t->exts[j].name, n);
+			p += 2 + n;
+		}
 
 		for (uint32_t j = 0; j < t->partition_count; j++) {
 			rr_put_le64(p, t->next_offsets[j]);
@@ -290,7 +309,7 @@ static void encode(const rr_meta_t *m, uint8_t *buf, size_t size)
 		rr_put_le64(p, m->topics[i].first_seq);
 		rr_put_le64(p + 8, m->topics[i].retention_ms);
 		rr_put_le32(p + 16, m->topics[i].settings_version);
-		rr_put_le32(p + 20, 0);
+		rr_put_le32(p + 20, m->topics[i].ext_version);
 		p += RR_META_TOPIC_RETENTION_BYTES;
 	}
 

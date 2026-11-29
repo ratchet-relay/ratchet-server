@@ -527,7 +527,7 @@ static void publish_in_txn(struct rr_server *srv, client_req_t *req, const rr_ne
 			break;
 		}
 
-		code = rr_srvhook_publish_before(req, &m, true, &pev);
+		code = rr_srvhook_publish_before(srv, req, &m, true, &pev);
 
 		if (code == 0) {
 			code = check_message(srv, req->principal, &m, &topic_id);
@@ -543,7 +543,7 @@ static void publish_in_txn(struct rr_server *srv, client_req_t *req, const rr_ne
 			result = RR_EXT_RESULT_CONFLICT;
 		}
 
-		rr_srvhook_publish_after(&pev, topic_id, result);
+		rr_srvhook_publish_after(srv, &pev, topic_id, result);
 	}
 
 	if (code == 0 && rr_net_publish_finish(it) != RR_OK) {
@@ -581,7 +581,7 @@ static void publish_alone(struct rr_server *srv, client_req_t *req, const rr_net
 	}
 
 	if (code == 0) {
-		code = rr_srvhook_publish_before(req, &m, false, &pev);
+		code = rr_srvhook_publish_before(srv, req, &m, false, &pev);
 	}
 
 	if (code == 0) {
@@ -615,7 +615,7 @@ static void publish_alone(struct rr_server *srv, client_req_t *req, const rr_net
 		} else if (st == RR_ERR_DENIED) {
 			srv->txn_seq--;
 			rr_srvhook_commit_after(req, RR_NET_ERR_NO_LEADER);
-			rr_srvhook_publish_after(&pev, topic_id, RR_NET_ERR_NO_LEADER);
+			rr_srvhook_publish_after(srv, &pev, topic_id, RR_NET_ERR_NO_LEADER);
 			rr_srvcl_redirect(srv, head->request_id, req->reply);
 			rr_srvcl_complete(srv, req);
 			rr_free(buf);
@@ -630,7 +630,7 @@ static void publish_alone(struct rr_server *srv, client_req_t *req, const rr_net
 
 	if (code != 0) {
 		rr_srvhook_commit_after(req, code);
-		rr_srvhook_publish_after(&pev, topic_id, code);
+		rr_srvhook_publish_after(srv, &pev, topic_id, code);
 
 		if (reply) {
 			reply_error(srv, req, head->request_id, code);
@@ -642,7 +642,7 @@ static void publish_alone(struct rr_server *srv, client_req_t *req, const rr_net
 		return;
 	}
 
-	rr_srvhook_publish_after(&pev, topic_id, 0);
+	rr_srvhook_publish_after(srv, &pev, topic_id, 0);
 
 	if (reply) {
 		wait_for_apply(srv, req, head->request_id, index);

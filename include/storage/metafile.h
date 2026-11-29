@@ -40,6 +40,9 @@ typedef struct rr_meta_topic {
 	uint64_t segment_bytes;
 	uint64_t retention_ms; /* 0 keeps for ever */
 	uint32_t settings_version;
+	uint32_t ext_version; /* 0 when no config was saved */
+	uint32_t ext_count;   /* the extensions enabled on the topic */
+	rr_topic_ext_t exts[RR_TOPIC_EXTS_MAX];
 	/* Messages below this sequence are gone for every consumer. At least 1. */
 	uint64_t first_seq;
 } rr_meta_topic_t;

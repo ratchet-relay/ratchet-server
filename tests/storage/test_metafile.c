@@ -598,12 +598,75 @@ static int test_retention(void)
 	return 0;
 }
 
+/* The enabled extensions and their version survive a save and a load. */
+static int test_topic_exts(void)
+{
+	rr_meta_t m;
+	rr_meta_t back;
+	rr_topic_def_t def;
+	rr_topic_def_t got;
+	const uint64_t a[1] = {0};
+
+	CHECK(rr_dir_create(DIR) == RR_OK);
+	rr_meta_init(&m, GROUP);
+	CHECK(rr_meta_set_topic(&m, 1, 1, 1, a) == RR_OK);
+	CHECK(rr_meta_set_topic(&m, 2, 1, 1, a) == RR_OK);
+
+	memset(&def, 0, sizeof(def));
+	def.topic_id = 1;
+	def.partition_count = 1;
+	def.max_message_bytes = 1024;
+	def.segment_bytes = 4096;
+	def.settings_version = 1;
+	def.ext_version = 5;
+	def.ext_count = 2;
+	snprintf(def.exts[0].name, sizeof(def.exts[0].name), "rr_protobuf");
+	def.exts[0].flags = RR_TOPIC_EXT_APPLY_HOOKS;
+	snprintf(def.exts[1].name, sizeof(def.exts[1].name), "stats");
+	snprintf(def.name, sizeof(def.name), "orders");
+	CHECK(rr_meta_set_topic_def(&m, &def) == RR_OK);
+
+	/* Topic 2 has no extension. */
+	def.topic_id = 2;
+	def.ext_count = 0;
+	def.ext_version = 1;
+	memset(def.exts, 0, sizeof(def.exts));
+	snprintf(def.name, sizeof(def.name), "audit");
+	CHECK(rr_meta_set_topic_def(&m, &def) == RR_OK);
+	m.topic_id_hwm = 2;
+
+	CHECK(rr_meta_save(DIR, &m) == RR_OK);
+	CHECK(rr_meta_load(DIR, GROUP, &back) == RR_OK);
+	CHECK(rr_meta_topic_def(rr_meta_find_topic(&back, 1), &got));
+	CHECK(got.ext_version == 5 && got.ext_count == 2);
+	CHECK(strcmp(got.exts[0].name, "rr_protobuf") == 0 && got.exts[0].flags == 1);
+	CHECK(strcmp(got.exts[1].name, "stats") == 0 && got.exts[1].flags == 0);
+	CHECK(rr_meta_topic_def(rr_meta_find_topic(&back, 2), &got));
+	CHECK(got.ext_version == 1 && got.ext_count == 0);
+	rr_meta_free(&back);
+
+	/* A repeated name, a bad name and too many names cannot be saved. */
+	snprintf(m.topics[0].exts[1].name, sizeof(m.topics[0].exts[1].name), "rr_protobuf");
+	CHECK(rr_meta_save(DIR, &m) == RR_ERR_INVALID);
+	snprintf(m.topics[0].exts[1].name, sizeof(m.topics[0].exts[1].name), "Bad-Name");
+	CHECK(rr_meta_save(DIR, &m) == RR_ERR_INVALID);
+	snprintf(m.topics[0].exts[1].name, sizeof(m.topics[0].exts[1].name), "stats");
+	m.topics[0].ext_count = RR_TOPIC_EXTS_MAX + 1u;
+	CHECK(rr_meta_save(DIR, &m) == RR_ERR_INVALID);
+	m.topics[0].ext_count = 2;
+	CHECK(rr_meta_save(DIR, &m) == RR_OK);
+
+	rr_meta_free(&m);
+	clean();
+	return 0;
+}
+
 int main(void)
 {
 	if (test_roundtrip() != 0 || test_invalid() != 0 || test_stale_tmp() != 0 ||
 	    test_damage() != 0 || test_topic_id_mark() != 0 || test_topic_def() != 0 ||
 	    test_member_limits() != 0 || test_prepared() != 0 || test_local_cursors() != 0 ||
-	    test_leases() != 0 || test_retention() != 0) {
+	    test_leases() != 0 || test_retention() != 0 || test_topic_exts() != 0) {
 		clean();
 		return 1;
 	}

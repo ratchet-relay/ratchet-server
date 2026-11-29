@@ -4,7 +4,9 @@ add_library(rr_server STATIC
 	server_cursor.c
 	server_deliver.c
 	server_alter.c
+	server_topic_ext.c
 	server_drop.c
+	server_extblob.c
 	server_extload.c
 	server_idscan.c
 	server_heard.c

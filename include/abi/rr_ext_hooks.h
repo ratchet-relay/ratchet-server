@@ -134,6 +134,7 @@ typedef struct rr_ext_txn_event {
 #define RR_EXT_ENTRY_DETACH 10
 #define RR_EXT_ENTRY_TOPIC_DROP 11
 #define RR_EXT_ENTRY_TOPIC_ALTER 12
+#define RR_EXT_ENTRY_TOPIC_EXT 13
 
 /* A batch of the flusher that made entries durable: one fsync for all of them. */
 typedef struct rr_ext_flush_event {
@@ -255,6 +256,14 @@ typedef void (*rr_ext_after_drop_fn)(void *ext_ctx, const rr_ext_drop_event_t *e
 typedef void (*rr_ext_after_alter_fn)(void *ext_ctx, const rr_ext_alter_event_t *ev, int result,
                                       uint64_t end_us);
 
+/*
+ * Flags of rr_ext_hooks_t. TOPIC_SCOPED: the extension has the scope "topic". Its hooks that belong
+ * to one topic (publish, roll, detach, drop, alter) run only for the topics that enabled it. A hook
+ * with no topic (connection, transaction, flush, apply, checkpoint, compact) always runs. Without
+ * the flag the scope is "node" and every hook runs for every topic.
+ */
+#define RR_EXT_HOOKS_TOPIC_SCOPED 1u
+
 /* The number of each hook, for the bit in rr_ext_hooks_t.leader_only. */
 typedef enum rr_ext_hook {
 	RR_EXT_HOOK_BEFORE_ACCEPT = 0,
@@ -311,6 +320,7 @@ typedef struct rr_ext_hooks {
 	rr_ext_after_drop_fn after_drop;
 	rr_ext_after_alter_fn after_alter;
 	uint32_t leader_only;
+	uint32_t flags; /* RR_EXT_HOOKS_* */
 } rr_ext_hooks_t;
 
 #endif
