@@ -19,7 +19,7 @@
 	} while (0)
 
 #define DIR_NAME "test_apply_prepare.d"
-#define SEG_PATH DIR_NAME "/seg.rrs"
+#define SEG_PATH DIR_NAME "/seg.prt"
 #define GROUP 3u
 #define TOPIC 10u
 #define ENTRY_MAX 16u
@@ -485,7 +485,7 @@ static int test_retention(void)
 	return 0;
 }
 
-#define SEG2_PATH DIR_NAME "/seg2.rrs"
+#define SEG2_PATH DIR_NAME "/seg2.prt"
 
 static int build_drop(uint32_t index, uint32_t topic_id, const char *name)
 {

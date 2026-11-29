@@ -22,10 +22,10 @@
 #define ROOT "test_server.d"
 #define TXLOG ROOT "/txlog"
 #define GROUP_DIR TXLOG "/1"
-#define META GROUP_DIR "/meta.rrm"
+#define META GROUP_DIR "/meta.mta"
 #define KEK ROOT "/kek.bin"
 #define TOPICS ROOT "/topics"
-#define SEG_FILE "/p00000-00000000000000000000.rrs"
+#define SEG_FILE "/p00000-00000000000000000000.prt"
 
 static rr_status_t rm_visit(const char *name, void *ctx)
 {
@@ -396,8 +396,8 @@ static int test_topic_settings_frozen(void)
 	CHECK(commit_to_topic(srv, 1, 2, 2) == 0);
 	rr_server_destroy(srv);
 	CHECK(check_partitions(1, 2) == 0 && check_partitions(2, 8) == 0);
-	CHECK(file_exists(TOPICS "/orders/p00001-00000000000000000000.rrs"));
-	CHECK(!file_exists(TOPICS "/orders/p00002-00000000000000000000.rrs"));
+	CHECK(file_exists(TOPICS "/orders/p00001-00000000000000000000.prt"));
+	CHECK(!file_exists(TOPICS "/orders/p00002-00000000000000000000.prt"));
 
 	/* The default shrinks to 1, and a replay from the old checkpoint still uses the log. */
 	cfg.topic_defaults.partitions = 1;
@@ -407,7 +407,7 @@ static int test_topic_settings_frozen(void)
 	CHECK(rr_server_topic_find(srv, "payments", &id) == RR_OK && id == 2);
 	rr_server_destroy(srv);
 	CHECK(check_partitions(1, 2) == 0 && check_partitions(2, 8) == 0);
-	CHECK(!file_exists(TOPICS "/payments/p00008-00000000000000000000.rrs"));
+	CHECK(!file_exists(TOPICS "/payments/p00008-00000000000000000000.prt"));
 	return 0;
 }
 

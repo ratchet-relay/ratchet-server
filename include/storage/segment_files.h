@@ -8,7 +8,7 @@
 #include "core/status.h"
 
 /*
- * Segment files of a topic folder. A file is p<partition>-<base offset>.rrs. A partition has one
+ * Segment files of a topic folder. A file is p<partition>-<base offset>.prt. A partition has one
  * file at a time that grows, and a new one starts at the offset where the old one ended.
  */
 

@@ -20,7 +20,6 @@ void rr_config_defaults(rr_config_t *cfg)
 	snprintf(g->pid_file, sizeof(g->pid_file), "%s", RR_DEFAULT_PID_FILE);
 	snprintf(g->data_dir, sizeof(g->data_dir), "topics");
 	snprintf(g->txlog_dir, sizeof(g->txlog_dir), "txlog");
-	snprintf(g->index_dir, sizeof(g->index_dir), "index");
 	snprintf(g->extension_path, sizeof(g->extension_path), "lib/extensions");
 	g->network_threads = 2;
 	g->writer_threads = 2;

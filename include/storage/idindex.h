@@ -63,7 +63,7 @@ rr_status_t rr_idindex_find(rr_idindex_t *ix, const uint8_t *id, uint64_t *seq, 
 /* Read and check every page. RR_ERR_CORRUPT or RR_ERR_CRYPTO for a damaged page. */
 rr_status_t rr_idindex_verify(rr_idindex_t *ix);
 
-/* The index file of a segment: the segment file name with the extension .rri. */
+/* The index file of a segment: the segment file name with the extension .idx. */
 rr_status_t rr_idindex_path(const char *dir, uint32_t part, uint64_t base_offset, char *out,
                             size_t cap);
 

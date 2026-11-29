@@ -828,7 +828,7 @@ static int count_messages(const char *topic, uint32_t parts, uint64_t *total)
 		char path[256];
 		rr_segment_t *seg = NULL;
 
-		snprintf(path, sizeof(path), ROOT "/n1/topics/%s/p%05u-%020llu.rrs", topic, (unsigned) p,
+		snprintf(path, sizeof(path), ROOT "/n1/topics/%s/p%05u-%020llu.prt", topic, (unsigned) p,
 		         0ull);
 		CHECK(rr_segment_open(path, 0, NULL, &seg) == RR_OK);
 		*total += rr_segment_next_offset(seg);
@@ -1312,7 +1312,7 @@ static int test_ext_hooks(void)
 	rrt_client_close(&admin);
 	stop_nodes(1);
 
-	/* The checkpoint timer (50 ms in this test) and the one at shutdown saved meta.rrm. */
+	/* The checkpoint timer (50 ms in this test) and the one at shutdown saved meta.mta. */
 	CHECK(hook_count(&dl, 20) >= 1);
 	rr_ext_unload(m);
 	rr_dl_close(&dl);
@@ -1567,7 +1567,7 @@ static rr_status_t index_visit(const char *name, void *ctx)
 	index_names_t *n = ctx;
 	size_t len = strlen(name);
 
-	if (len > 4 && strcmp(name + len - 4, ".rri") == 0) {
+	if (len > 4 && strcmp(name + len - 4, ".idx") == 0) {
 		if (n->count < 8 && len < sizeof(n->name[0])) {
 			memcpy(n->name[n->count], name, len + 1);
 		}
@@ -2205,7 +2205,7 @@ static rr_status_t flip_visit(const char *name, void *ctx)
 	size_t got = 0;
 	uint64_t off = RR_FILE_HEADER_BYTES + RR_BLOCK_HEADER_BYTES + 2u;
 
-	if (n < 5 || strcmp(name + n - 4, ".rrs") != 0) {
+	if (n < 5 || strcmp(name + n - 4, ".prt") != 0) {
 		return RR_OK;
 	}
 

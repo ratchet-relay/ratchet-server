@@ -6,7 +6,7 @@
 #include "storage_txlog_internal.h"
 
 #define NAME_PREFIX "log-"
-#define NAME_SUFFIX ".rrl"
+#define NAME_SUFFIX ".bin"
 #define NAME_DIGITS 20u
 
 typedef struct names {
@@ -15,7 +15,7 @@ typedef struct names {
 	size_t cap;
 } names_t;
 
-/* A log file is "log-" and 20 digits and ".rrl". Anything else in the folder is not ours. */
+/* A log file is "log-" and 20 digits and ".bin". Anything else in the folder is not ours. */
 static bool parse_name(const char *name, uint64_t *first)
 {
 	size_t prefix = strlen(NAME_PREFIX);

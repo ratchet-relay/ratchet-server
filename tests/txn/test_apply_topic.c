@@ -70,7 +70,7 @@ static rr_status_t fake_open(void *ctx, const rr_topic_def_t *def, rr_segment_t 
 		char path[128];
 		rr_segment_t *seg = NULL;
 
-		snprintf(path, sizeof(path), "%s/t%u-p%u.rrs", DIR_NAME, (unsigned) def->topic_id,
+		snprintf(path, sizeof(path), "%s/t%u-p%u.prt", DIR_NAME, (unsigned) def->topic_id,
 		         (unsigned) p);
 
 		rr_status_t st = rr_segment_open(path, 0, NULL, &seg);
@@ -115,7 +115,7 @@ static rr_status_t fake_roll(void *ctx, const rr_topic_def_t *def, uint32_t part
 	rr_segment_config_t cfg = {0};
 	uint64_t base = rr_segment_next_offset(old);
 
-	snprintf(path, sizeof(path), "%s/t%u-p%u-%llu.rrs", DIR_NAME, (unsigned) def->topic_id,
+	snprintf(path, sizeof(path), "%s/t%u-p%u-%llu.prt", DIR_NAME, (unsigned) def->topic_id,
 	         (unsigned) part, (unsigned long long) base);
 	cfg.path = path;
 	cfg.group_id = GROUP;

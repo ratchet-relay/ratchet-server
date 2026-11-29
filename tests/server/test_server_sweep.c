@@ -23,7 +23,7 @@
 #define GROUP_DIR TXLOG "/1"
 #define TOPICS ROOT "/topics"
 #define TARGET ROOT "/target"
-#define SEG0 "/p00000-00000000000000000000.rrs"
+#define SEG0 "/p00000-00000000000000000000.prt"
 
 static rr_status_t rm_visit(const char *name, void *ctx)
 {

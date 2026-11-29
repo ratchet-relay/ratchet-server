@@ -17,7 +17,7 @@
 	} while (0)
 
 #define DIR_NAME "testdata/idindex"
-#define PATH DIR_NAME "/a.rri"
+#define PATH DIR_NAME "/a.idx"
 
 static const uint8_t kek[RR_KEY_BYTES] = {1, 2, 3, 4, 5, 6, 7, 8};
 static const uint8_t other_kek[RR_KEY_BYTES] = {9, 9, 9};

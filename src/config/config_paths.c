@@ -32,7 +32,6 @@ rr_status_t rr_config_resolve_paths(rr_config_t *cfg, const char *base, char *er
 	             {"peer_tls_ca", g->peer_tls_ca_path},
 	             {"data_dir", g->data_dir},
 	             {"txlog_dir", g->txlog_dir},
-	             {"index_dir", g->index_dir},
 	             {"kek_path", g->kek_path},
 	             {"pid_file", g->pid_file},
 	             {"file", g->log_file},

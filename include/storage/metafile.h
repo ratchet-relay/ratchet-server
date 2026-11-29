@@ -12,13 +12,13 @@
 #include "format/topic_payload.h"
 
 /*
- * The local metadata file of one consensus group: <dir>/meta.rrm, next to the transaction log. It
+ * The local metadata file of one consensus group: <dir>/meta.mta, next to the transaction log. It
  * holds the Raft term and vote, and the checkpoint of the apply step: the applied index, the last
  * commit time, the next sequence of each topic and the next offset of each partition, all as of the
  * last rr_apply_sync. It is local state, never replicated, and not encrypted (no message content).
  *
  * Format: magic, version, fields, topics, CRC32C over everything before it. All integers are
- * little-endian. A save writes meta.rrm.tmp, syncs it, renames it over meta.rrm and syncs the
+ * little-endian. A save writes meta.mta.tmp, syncs it, renames it over meta.mta and syncs the
  * folder, so a crash leaves the old file or the new file. Write order for compaction: sync the
  * segments, save the checkpoint, then call rr_txlog_drop_before.
  *
@@ -206,7 +206,7 @@ rr_status_t rr_meta_save(const char *dir, const rr_meta_t *m);
 /*
  * *out is a new state for group_id in every case, and is filled on RR_OK. RR_ERR_NOT_FOUND means
  * no file: a new node. RR_ERR_CORRUPT for a bad magic, version, length or CRC, or a file of
- * another group. A stale meta.rrm.tmp from a crash is ignored. Free *out with rr_meta_free.
+ * another group. A stale meta.mta.tmp from a crash is ignored. Free *out with rr_meta_free.
  */
 rr_status_t rr_meta_load(const char *dir, uint32_t group_id, rr_meta_t *out);
 

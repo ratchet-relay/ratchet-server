@@ -665,10 +665,10 @@ rr_status_t rr_idindex_path(const char *dir, uint32_t part, uint64_t base_offset
 	rr_status_t st = rr_segment_file_path(dir, part, base_offset, out, cap);
 	size_t n = st == RR_OK ? strlen(out) : 0;
 
-	if (st != RR_OK || n < 4u || strcmp(out + n - 4u, ".rrs") != 0) {
+	if (st != RR_OK || n < 4u || strcmp(out + n - 4u, ".prt") != 0) {
 		return st != RR_OK ? st : RR_ERR_INVALID;
 	}
 
-	out[n - 1u] = 'i';
+	memcpy(out + n - 3u, "idx", 3u);
 	return RR_OK;
 }

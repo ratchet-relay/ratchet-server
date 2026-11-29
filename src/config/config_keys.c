@@ -48,7 +48,6 @@ static const rr_config_key_t keys[] = {
     G("resources", "pin_threads", RR_CFG_BOOL, pin_threads),
     G("storage", "data_dir", RR_CFG_STR, data_dir),
     G("storage", "txlog_dir", RR_CFG_STR, txlog_dir),
-    G("storage", "index_dir", RR_CFG_STR, index_dir),
     G("storage", "fsync_policy", RR_CFG_FSYNC, fsync_policy),
     G("storage", "group_commit_max_delay_us", RR_CFG_U32, group_commit_max_delay_us),
     G("storage", "flusher_idle_poll_ms", RR_CFG_U32, flusher_idle_poll_ms),

@@ -186,7 +186,7 @@ static rr_status_t count_segment(const char *name, void *ctx)
 	rr_block_view_t v;
 	bool got = true;
 
-	if (len < 4 || strcmp(name + len - 4, ".rrs") != 0) {
+	if (len < 4 || strcmp(name + len - 4, ".prt") != 0) {
 		return RR_OK;
 	}
 

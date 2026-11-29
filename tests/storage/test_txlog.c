@@ -112,7 +112,7 @@ static void list_firsts(firsts_t *f)
 
 static void file_path(char *out, size_t cap, uint64_t first)
 {
-	snprintf(out, cap, "%s/log-%020llu.rrl", DIR_NAME, (unsigned long long) first);
+	snprintf(out, cap, "%s/log-%020llu.bin", DIR_NAME, (unsigned long long) first);
 }
 
 static int open_log(const uint8_t *kek, uint64_t file_bytes, rr_txlog_t **out)

@@ -23,7 +23,7 @@ typedef struct list_ctx {
 rr_status_t rr_segment_file_name(uint32_t part, uint64_t base_offset, char *out, size_t cap)
 {
 	int n =
-	    snprintf(out, cap, "p%05u-%020llu.rrs", (unsigned) part, (unsigned long long) base_offset);
+	    snprintf(out, cap, "p%05u-%020llu.prt", (unsigned) part, (unsigned long long) base_offset);
 
 	return n > 0 && (size_t) n < cap ? RR_OK : RR_ERR_INVALID;
 }
@@ -31,7 +31,7 @@ rr_status_t rr_segment_file_name(uint32_t part, uint64_t base_offset, char *out,
 rr_status_t rr_segment_file_path(const char *dir, uint32_t part, uint64_t base_offset, char *out,
                                  size_t cap)
 {
-	int n = snprintf(out, cap, "%s/p%05u-%020llu.rrs", dir, (unsigned) part,
+	int n = snprintf(out, cap, "%s/p%05u-%020llu.prt", dir, (unsigned) part,
 	                 (unsigned long long) base_offset);
 
 	return n > 0 && (size_t) n < cap ? RR_OK : RR_ERR_INVALID;
@@ -66,7 +66,7 @@ static bool parse_name(const char *name, uint32_t *part, uint64_t *base)
 	uint64_t p = 0;
 
 	if (strlen(name) != len || name[0] != 'p' || name[1 + PART_DIGITS] != '-' ||
-	    strcmp(name + len - 4u, ".rrs") != 0) {
+	    strcmp(name + len - 4u, ".prt") != 0) {
 		return false;
 	}
 

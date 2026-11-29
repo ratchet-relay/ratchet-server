@@ -6,7 +6,7 @@
 
 rr_status_t rr_txlog_file_path(const rr_txlog_t *log, uint64_t first_index, char *out, size_t cap)
 {
-	int n = snprintf(out, cap, "%s/log-%020llu.rrl", log->dir, (unsigned long long) first_index);
+	int n = snprintf(out, cap, "%s/log-%020llu.bin", log->dir, (unsigned long long) first_index);
 
 	return n > 0 && (size_t) n < cap ? RR_OK : RR_ERR_INVALID;
 }

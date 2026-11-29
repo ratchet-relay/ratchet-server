@@ -147,8 +147,7 @@ static bool make_dir(const char *setting, const char *path)
 /* Relative paths are already resolved against the data directory. */
 static bool make_dirs(const rr_global_config_t *g)
 {
-	return make_dir("data directory", g->datadir) && make_dir("txlog_dir", g->txlog_dir) &&
-	       make_dir("index_dir", g->index_dir);
+	return make_dir("data directory", g->datadir) && make_dir("txlog_dir", g->txlog_dir);
 }
 
 _Static_assert(RR_EXTENSIONS_MAX == RR_EXT_MAX, "the config and the loader agree on the limit");
@@ -188,8 +187,7 @@ static void log_startup(const rr_global_config_t *g, const char *config_path)
 	RR_LOG_INFO("config file %s",
 	            config_path != NULL ? config_path : "<datadir>/rr.conf or the default");
 	RR_LOG_INFO("data directory %s", g->datadir);
-	RR_LOG_INFO("storage (txlog_dir = %s, index_dir = %s, data_dir = %s)", g->txlog_dir,
-	            g->index_dir, g->data_dir);
+	RR_LOG_INFO("storage (txlog_dir = %s, data_dir = %s)", g->txlog_dir, g->data_dir);
 	RR_LOG_INFO("%u extension(s)", (unsigned) g->extension_count);
 	RR_LOG_INFO("node %u, %u peer(s), encryption %s", (unsigned) g->node_id,
 	            (unsigned) g->peer_count, g->encryption_enabled ? "on" : "off");

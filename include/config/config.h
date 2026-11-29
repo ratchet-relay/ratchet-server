@@ -75,7 +75,6 @@ typedef struct rr_global_config {
 
 	char data_dir[RR_PATH_MAX];
 	char txlog_dir[RR_PATH_MAX];
-	char index_dir[RR_PATH_MAX];
 
 	uint32_t network_threads;
 	uint32_t writer_threads;

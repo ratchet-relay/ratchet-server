@@ -360,7 +360,7 @@ int main(void)
 	rr_segment_config_t cfg = {0};
 	char path[128];
 
-	snprintf(path, sizeof(path), "%s/seg-0.rrs", DIR_NAME);
+	snprintf(path, sizeof(path), "%s/seg-0.prt", DIR_NAME);
 	cfg.path = path;
 	cfg.group_id = GROUP;
 	cfg.segment_id = 0;

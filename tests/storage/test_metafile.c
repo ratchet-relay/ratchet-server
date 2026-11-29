@@ -17,8 +17,8 @@
 	} while (0)
 
 #define DIR "test_metafile.tmp"
-#define FILE_PATH DIR "/meta.rrm"
-#define TMP_PATH DIR "/meta.rrm.tmp"
+#define FILE_PATH DIR "/meta.mta"
+#define TMP_PATH DIR "/meta.mta.tmp"
 #define GROUP 7u
 #define RR_META_CRC_BYTES_TEST 4u /* the CRC32C at the end of the file */
 
