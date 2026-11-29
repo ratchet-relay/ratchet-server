@@ -64,6 +64,10 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 		st = rr_srvlease_init(srv);
 	}
 
+	if (st == RR_OK) {
+		st = rr_srvextl_init(srv);
+	}
+
 	if (st != RR_OK) {
 		rr_server_destroy(srv);
 		return st;
@@ -186,6 +190,7 @@ void rr_server_destroy(rr_server_t *srv)
 	rr_shutdown_step("releasing client requests, leases, cursors and subscriptions");
 	rr_server_clients_destroy(srv);
 	rr_srvlease_destroy(srv);
+	rr_srvextl_destroy(srv);
 	rr_srvcur_destroy(srv);
 	rr_srvsub_destroy(srv);
 

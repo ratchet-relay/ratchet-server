@@ -2,6 +2,7 @@
 #define RR_HOOKS_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "abi/rr_ext_hooks.h"
@@ -56,6 +57,12 @@ bool rr_hooks_has_scoped(void);
  * on a topic change (after_apply, roll, detach, drop or alter).
  */
 bool rr_hooks_ext_loaded(const char *name, bool *apply_hooks);
+
+/*
+ * Fill names with the loaded extension names, at most max, and return the count. The pointers stay
+ * valid while the process runs: a slot never moves and an extension is never removed.
+ */
+size_t rr_hooks_ext_names(const char **names, size_t max);
 
 /* Sets ev->start_us. Returns RR_EXT_REJECT when a hook rejected. */
 int rr_hooks_before_publish(rr_ext_publish_event_t *ev, uint32_t topic_mask);

@@ -11,6 +11,7 @@
 #include "core/pool.h"
 #include "core/topic_name.h"
 #include "crypto/crypto.h"
+#include "net/client_frame.h"
 #include "net/peers.h"
 #include "platform/cond.h"
 #include "platform/mutex.h"
@@ -61,6 +62,13 @@ typedef struct rr_heard {
 	uint64_t us;
 } rr_heard_t;
 
+/* The extension names that a node last reported to the leader, and when. */
+typedef struct rr_extl_peer {
+	int32_t id;
+	uint64_t us;
+	rr_net_ext_names_t names;
+} rr_extl_peer_t;
+
 struct rr_server {
 	rr_config_t cfg;
 	uint8_t kek[RR_KEY_BYTES];
@@ -106,6 +114,13 @@ struct rr_server {
 	rr_standby_list_t
 	    *lease_released; /* leader: owners that sent a release, until the lease moves */
 	bool lease_fenced;   /* owner timeout: this node delivers for no subscription */
+	rr_extl_peer_t extl[RR_CONSENSUS_MEMBERS_MAX]; /* leader: loaded extensions of each peer */
+	size_t extl_count;
+	rr_mutex_t extl_mu; /* guards extl and extl_count: a client thread may read them */
+	bool extl_mu_ready;
+	uint64_t extl_sent_us; /* follower: monotonic time of the last EXT_LOADED, 0 for none */
+	int32_t extl_sent_to;  /* the leader that frame went to */
+	uint8_t extl_sent_n;   /* the number of names in it */
 	rr_heard_t heard[RR_CONSENSUS_MEMBERS_MAX]; /* last message from each peer */
 	size_t heard_count;
 	uint64_t leader_heard_us; /* last message from the leader, 0 until the first tick */
@@ -347,6 +362,39 @@ void rr_srvlease_destroy(struct rr_server *srv);
  * is free, and a follower sends its consumers and its releases to the leader.
  */
 void rr_srvlease_tick(struct rr_server *srv);
+
+/* What the leader knows about one extension on one node. */
+typedef enum rr_extl_state {
+	RR_EXTL_HAS,
+	RR_EXTL_LACKS,
+	RR_EXTL_UNKNOWN /* no report, or one older than RR_SRVEXTL_STALE_US */
+} rr_extl_state_t;
+
+/* A follower repeats its report at this interval. A report older than STALE counts as none. */
+#define RR_SRVEXTL_SEND_US 1000000ull
+#define RR_SRVEXTL_STALE_US 3000000ull
+
+/* Make the mutex of the reports. Call before the network starts. Safe to destroy after a failure.
+ */
+rr_status_t rr_srvextl_init(struct rr_server *srv);
+void rr_srvextl_destroy(struct rr_server *srv);
+
+/*
+ * Raft thread, every tick: a follower sends the names of its loaded extensions to the leader once a
+ * second, and at once when the leader or the number of names changes. A node that is not leader
+ * forgets the reports it holds.
+ */
+void rr_srvextl_tick(struct rr_server *srv);
+
+/* The handler for EXT_LOADED: a leader keeps the list, another node drops the frame. */
+rr_status_t rr_srvextl_on_frame(void *ctx, int32_t from, uint8_t type, const uint8_t *body,
+                                size_t len);
+
+/*
+ * Leader: does node have the extension? This node answers from its own table. For a peer the answer
+ * is RR_EXTL_UNKNOWN until its report comes in, and on a node that is not the leader. Any thread.
+ */
+rr_extl_state_t rr_srvextl_state(struct rr_server *srv, int32_t node, const char *name);
 
 /* The handler for LEASE_REQUEST and LEASE_RELEASE: they go to the registry of a leader. */
 rr_status_t rr_srvlease_on_frame(void *ctx, int32_t from, uint8_t type, const uint8_t *body,

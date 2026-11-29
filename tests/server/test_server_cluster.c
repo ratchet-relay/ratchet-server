@@ -1891,6 +1891,59 @@ static int test_topic_ext(void)
 	return 0;
 }
 
+/* Followers report their loaded extensions to the leader. A silent node ages out. */
+static int test_ext_loaded(void)
+{
+	rr_ext_manager_t *ext = NULL;
+	rr_ext_spec_t xs;
+	int leader = -1;
+	int other;
+	int down;
+
+	xs.path = EXT_LEADER;
+	CHECK(rr_ext_load(&xs, 1, NULL, &ext) == RR_OK);
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+
+	for (int t = 0; t < 200; t++) {
+		int known = 0;
+
+		for (int i = 0; i < NODES; i++) {
+			known += rr_server_ext_node_state(srv[leader], i + 1, "test_leader") == 1;
+		}
+
+		if (known == NODES) {
+			break;
+		}
+
+		tick_for(50);
+	}
+
+	for (int i = 0; i < NODES; i++) {
+		CHECK(rr_server_ext_node_state(srv[leader], i + 1, "test_leader") == 1);
+		CHECK(rr_server_ext_node_state(srv[leader], i + 1, "nosuch") == 0);
+	}
+
+	/* A node that is not the leader holds no report of another node. */
+	down = (leader + 1) % NODES;
+	other = (leader + 2) % NODES;
+	CHECK(rr_server_ext_node_state(srv[down], other + 1, "test_leader") == -1);
+
+	rr_server_destroy(srv[down]);
+	srv[down] = NULL;
+	tick_for(3500);
+	CHECK(rr_server_ext_node_state(srv[leader], down + 1, "test_leader") == -1);
+	CHECK(rr_server_ext_node_state(srv[leader], other + 1, "test_leader") == 1);
+
+	for (int i = 0; i < NODES; i++) {
+		rr_server_destroy(srv[i]);
+		srv[i] = NULL;
+	}
+
+	rr_ext_unload(ext);
+	return 0;
+}
+
 int main(void)
 {
 	rrt_ca_t ca;
@@ -2061,6 +2114,16 @@ int main(void)
 
 			clean_nodes();
 			rc = test_topic_ext();
+		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_ext_loaded();
 		}
 
 		rrt_ca_free(&ca);
