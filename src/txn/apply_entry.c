@@ -90,7 +90,15 @@ static rr_status_t assign(rr_apply_t *a, rr_txn_reader_t r, uint64_t owner, uint
 		uint64_t seq = t->next_seq;
 		uint64_t holder = 0;
 
-		if (rr_idset_find(t->ids, m.rec.idem_key, &holder) == 0) {
+		bool taken = false;
+
+		st = rr_apply_id_probe(t, m.rec.idem_key, &taken, &holder);
+
+		if (st != RR_OK) {
+			return st;
+		}
+
+		if (!taken) {
 			st = rr_idset_add(t->ids, m.rec.idem_key, seq, 0);
 		} else if (owner != 0 && holder == owner) {
 			st = rr_idset_settle(t->ids, m.rec.idem_key, owner, seq);
@@ -162,7 +170,7 @@ static rr_status_t roll_if_full(rr_apply_t *a, const apply_topic_t *t, uint32_t 
 static rr_status_t write_run(rr_apply_t *a, const uint8_t *payload, size_t payload_len,
                              uint64_t commit_ts_us, size_t first, size_t end)
 {
-	const apply_topic_t *topic = &a->topics[a->slots[first].topic_idx];
+	apply_topic_t *topic = &a->topics[a->slots[first].topic_idx];
 	apply_part_t *part = &topic->parts[a->slots[first].part];
 	size_t len = end - first;
 
@@ -186,7 +194,13 @@ static rr_status_t write_run(rr_apply_t *a, const uint8_t *payload, size_t paylo
 
 	if (skip < len) {
 		rr_offset_t last;
+		rr_segment_t *before = part->seg;
+		uint64_t before_base = rr_segment_base_offset(before);
 		rr_status_t st = roll_if_full(a, topic, a->slots[first].part, part);
+
+		if (st == RR_OK && part->seg != before) {
+			rr_apply_seal_ids(a, topic, a->slots[first].part, before_base, a->slots[first].seq);
+		}
 
 		if (st == RR_OK) {
 			st = rr_segment_append_batch(part->seg, a->views + skip, len - skip, &last);

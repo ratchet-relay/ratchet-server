@@ -234,3 +234,54 @@ size_t rr_idset_count(const rr_idset_t *s)
 {
 	return s->used;
 }
+
+rr_status_t rr_idset_collect(const rr_idset_t *s,
+                             int (*pick)(const uint8_t *id, uint64_t seq, void *ctx), void *ctx,
+                             rr_idindex_entry_t **out, size_t *n)
+{
+	size_t count = 0;
+
+	*out = NULL;
+	*n = 0;
+
+	for (size_t i = 0; i < s->cap; i++) {
+		const entry_t *e = &s->tab[i];
+
+		count += e->seq != 0 && e->owner == 0 && live(s, e) && pick(e->id, e->seq, ctx) ? 1u : 0u;
+	}
+
+	if (count == 0) {
+		return RR_OK;
+	}
+
+	rr_idindex_entry_t *list = rr_alloc(RR_MEM_INDEX, count * sizeof(*list));
+
+	if (list == NULL) {
+		return RR_ERR_NOMEM;
+	}
+
+	size_t at = 0;
+
+	for (size_t i = 0; i < s->cap && at < count; i++) {
+		const entry_t *e = &s->tab[i];
+
+		if (e->seq != 0 && e->owner == 0 && live(s, e) && pick(e->id, e->seq, ctx)) {
+			memcpy(list[at].id, e->id, RR_IDEM_KEY_BYTES);
+			list[at].seq = e->seq;
+			at++;
+		}
+	}
+
+	*out = list;
+	*n = at;
+	return RR_OK;
+}
+
+void rr_idset_forget(rr_idset_t *s, const uint8_t *id)
+{
+	entry_t *e = probe(s, id);
+
+	if (e->seq != 0 && e->owner == 0) {
+		erase(s, e);
+	}
+}

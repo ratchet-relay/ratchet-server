@@ -22,8 +22,9 @@
  * zero and the tag holds the CRC32C of the data. The fence blob holds the first id of each page and
  * the Bloom blob a Bloom filter of all ids. Both are read into memory at open.
  *
- * A find costs a Bloom test, a search of the fences in memory and one page read. Owner: one thread
- * per handle.
+ * A find costs a Bloom test, a search of the fences in memory and, when the Bloom filter says maybe,
+ * one page read. A handle holds no file descriptor: a page read opens the file and closes it.
+ * Owner: one thread per handle.
  */
 #define RR_IDINDEX_PAGE_ENTRIES 128u
 
@@ -58,6 +59,13 @@ rr_status_t rr_idindex_open(const char *path, const uint8_t *kek, rr_idindex_t *
 
 /* *found tells whether the id is in the index, and *seq is the sequence of its message then. */
 rr_status_t rr_idindex_find(rr_idindex_t *ix, const uint8_t *id, uint64_t *seq, bool *found);
+
+/* Read and check every page. RR_ERR_CORRUPT or RR_ERR_CRYPTO for a damaged page. */
+rr_status_t rr_idindex_verify(rr_idindex_t *ix);
+
+/* The index file of a segment: the segment file name with the extension .rri. */
+rr_status_t rr_idindex_path(const char *dir, uint32_t part, uint64_t base_offset, char *out,
+                            size_t cap);
 
 uint64_t rr_idindex_count(const rr_idindex_t *ix);
 uint64_t rr_idindex_min_seq(const rr_idindex_t *ix);

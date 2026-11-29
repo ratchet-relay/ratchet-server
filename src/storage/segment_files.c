@@ -120,7 +120,7 @@ rr_status_t rr_segment_peek_topic_id(const char *path, uint32_t *topic_id)
 
 	st = rr_file_header_decode(raw, &h);
 
-	if (st == RR_OK && h.type != RR_FILE_TYPE_SEGMENT) {
+	if (st == RR_OK && h.type != RR_FILE_TYPE_SEGMENT && h.type != RR_FILE_TYPE_IDINDEX) {
 		st = RR_ERR_CORRUPT;
 	}
 

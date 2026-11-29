@@ -1554,6 +1554,131 @@ static int test_duplicate_ids(void)
 	return 0;
 }
 
+#define ROLL_MESSAGES 40u
+#define ROLL_TAIL 10u
+
+typedef struct index_names {
+	char name[8][64];
+	int count;
+} index_names_t;
+
+static rr_status_t index_visit(const char *name, void *ctx)
+{
+	index_names_t *n = ctx;
+	size_t len = strlen(name);
+
+	if (len > 4 && strcmp(name + len - 4, ".rri") == 0) {
+		if (n->count < 8 && len < sizeof(n->name[0])) {
+			memcpy(n->name[n->count], name, len + 1);
+		}
+
+		n->count++;
+	}
+
+	return RR_OK;
+}
+
+/* The id index files in a topic folder. The first eight names are kept. */
+static int list_indexes(const char *dir, index_names_t *n)
+{
+	n->count = 0;
+	CHECK(rr_dir_list(dir, index_visit, n) == RR_OK);
+	return 0;
+}
+
+static int flip_byte(const char *path, uint64_t off)
+{
+	rr_file_t f;
+	uint8_t b = 0;
+	size_t got = 0;
+
+	CHECK(rr_file_open(path, RR_FILE_READ | RR_FILE_WRITE, &f) == RR_OK);
+	CHECK(rr_file_pread(&f, &b, 1, off, &got) == RR_OK && got == 1);
+	b ^= 0x40u;
+	CHECK(rr_file_pwrite(&f, &b, 1, off) == RR_OK);
+	rr_file_close(&f);
+	return 0;
+}
+
+/* ids 1 to count: every one is a conflict. */
+static int all_conflict(rrt_client_t *c, uint32_t rid, uint32_t count)
+{
+	reply_t r;
+
+	for (uint32_t i = 1; i <= count; i++) {
+		CHECK(publish(c, rid + i, RR_NET_PUBLISH_ALONE, "events", (uint8_t) i, 10, &r) == 0);
+		CHECK(is_publish_ok(&r, rid + i, 1, RR_NET_MSG_CONFLICT, 0));
+	}
+
+	return 0;
+}
+
+/* A sealed segment keeps its ids in an index file: a repeat is found there, also after a restart
+ * and after the index file was lost or damaged. */
+static int test_duplicate_ids_across_rolls(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint32_t id = 0;
+	index_names_t names;
+	char path[256];
+	int before;
+
+	clean_nodes();
+	create_segment_bytes = 256;
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "events", 2, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_ok(&r, 1, &id));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH, USER, "events*", &r) == 0);
+	CHECK(is_acl_ok(&r, 2, 1));
+
+	for (uint32_t i = 1; i <= ROLL_MESSAGES; i++) {
+		CHECK(publish(&user, 10u + i, RR_NET_PUBLISH_ALONE, "events", (uint8_t) i, 10, &r) == 0);
+		CHECK(is_publish_ok(&r, 10u + i, 1, RR_NET_MSG_OK, 0));
+	}
+
+	/* The rolls sealed files and each sealed file has an index. */
+	CHECK(list_indexes(ROOT "/n1/topics/events", &names) == 0);
+	CHECK(names.count >= 2);
+	before = names.count;
+
+	/* Every id is a conflict, the oldest ones are only in the index files by now. */
+	CHECK(all_conflict(&user, 100, ROLL_MESSAGES) == 0);
+	CHECK(publish(&user, 200, RR_NET_PUBLISH_ALONE, "events", 200, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 200, 1, RR_NET_MSG_OK, 0));
+
+	/* A restart: the sealed indexes open, the open files are read. */
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(all_conflict(&user, 300, ROLL_MESSAGES) == 0);
+	CHECK(publish(&user, 400, RR_NET_PUBLISH_ALONE, "events", 200, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 400, 1, RR_NET_MSG_CONFLICT, 0));
+
+	/* One index file is lost and one is damaged: both are made again from the segments. */
+	rrt_client_close(&user);
+	stop_nodes(1);
+	CHECK(list_indexes(ROOT "/n1/topics/events", &names) == 0 && names.count >= 2);
+	snprintf(path, sizeof(path), ROOT "/n1/topics/events/%s", names.name[0]);
+	CHECK(rr_file_unlink(path) == RR_OK);
+	snprintf(path, sizeof(path), ROOT "/n1/topics/events/%s", names.name[1]);
+	CHECK(flip_byte(path, 192 + 100) == 0);
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(all_conflict(&user, 500, ROLL_MESSAGES) == 0);
+	CHECK(list_indexes(ROOT "/n1/topics/events", &names) == 0 && names.count >= before);
+
+	rrt_client_close(&user);
+	stop_nodes(1);
+	create_segment_bytes = 0;
+	return 0;
+}
+
 /* The age limit aborts a prepared transaction that nobody decides. */
 static int test_prepared_age(void)
 {
@@ -2298,8 +2423,6 @@ static int test_kill_during_consume(void)
 	return 0;
 }
 
-#define ROLL_MESSAGES 40u
-#define ROLL_TAIL 10u
 
 /* A tiny segment_bytes rolls each partition many times. A consumer still gets every message in
  * order, from the start and at the tail while the files roll. */
@@ -3813,6 +3936,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_duplicate_ids();
+	}
+
+	if (rc == 0) {
+		rc = test_duplicate_ids_across_rolls();
 	}
 
 	if (rc == 0) {

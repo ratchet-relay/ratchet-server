@@ -45,6 +45,7 @@ void rr_apply_destroy(rr_apply_t *a)
 	for (size_t i = 0; i < a->topic_count; i++) {
 		rr_free(a->topics[i].parts);
 		rr_idset_destroy(a->topics[i].ids);
+		rr_apply_topic_free_sealed(&a->topics[i]);
 		rr_free(a->topics[i].visible);
 		rr_free(a->topics[i].first_seq);
 	}
@@ -87,25 +88,42 @@ size_t rr_apply_find_topic(const rr_apply_t *a, uint32_t topic_id)
 	return SIZE_MAX;
 }
 
-static rr_status_t window_visit(void *vctx, uint64_t seq, const uint8_t *id)
+static rr_status_t window_message(void *ctx, uint64_t seq, const uint8_t *id)
 {
-	rr_status_t st = rr_idset_add(vctx, id, seq, 0);
+	apply_topic_t *w = ctx;
+	rr_status_t st = rr_idset_add(w->ids, id, seq, 0);
 
 	return st == RR_ERR_EXISTS ? RR_OK : st;
 }
 
-/* The ids of the stored messages are the duplicate window: read them back from the segments. */
-static rr_status_t fill_window(const rr_apply_t *a, const rr_apply_topic_t *t, rr_idset_t *ids)
+static rr_status_t window_sealed(void *ctx, rr_idindex_t *index)
+{
+	rr_status_t st = rr_apply_topic_add_sealed(ctx, index);
+
+	if (st != RR_OK) {
+		rr_idindex_close(index);
+	}
+
+	return st;
+}
+
+/*
+ * Fill the duplicate window from the files: the ids of the open files go to the memory set, the
+ * sealed files are opened as indexes. w holds the result until the topic is in the table.
+ */
+static rr_status_t fill_window(const rr_apply_t *a, const rr_apply_topic_t *t, apply_topic_t *w)
 {
 	uint64_t first = t->first_seq == 0 ? 1u : t->first_seq;
 
-	rr_idset_set_floor(ids, first);
+	rr_idset_set_floor(w->ids, first);
 
 	if (t->def == NULL || a->topic_ops.scan_ids == NULL || t->next_seq <= first) {
 		return RR_OK;
 	}
 
-	return a->topic_ops.scan_ids(a->topic_ops.ctx, t->def, first, t->next_seq, window_visit, ids);
+	rr_apply_id_sink_t sink = {window_message, window_sealed, w};
+
+	return a->topic_ops.scan_ids(a->topic_ops.ctx, t->def, first, t->next_seq, &sink);
 }
 
 rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t)
@@ -132,11 +150,11 @@ rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t)
 		return RR_ERR_NOMEM;
 	}
 
-	rr_idset_t *ids = NULL;
-	rr_status_t st = rr_idset_create(&ids);
+	apply_topic_t window = {0};
+	rr_status_t st = rr_idset_create(&window.ids);
 
 	if (st == RR_OK) {
-		st = fill_window(a, t, ids);
+		st = fill_window(a, t, &window);
 	}
 
 	apply_topic_t *topics =
@@ -144,7 +162,8 @@ rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t)
 	                : NULL;
 
 	if (topics == NULL) {
-		rr_idset_destroy(ids);
+		rr_idset_destroy(window.ids);
+		rr_apply_topic_free_sealed(&window);
 		rr_free(parts);
 		rr_free(visible);
 		rr_free(first);
@@ -171,7 +190,10 @@ rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t)
 	atomic_store_explicit(first, t->first_seq == 0 ? 1u : t->first_seq, memory_order_release);
 	topics[at].first_seq = first;
 	topics[at].parts = parts;
-	topics[at].ids = ids;
+	topics[at].ids = window.ids;
+	topics[at].sealed = window.sealed;
+	topics[at].sealed_count = window.sealed_count;
+	topics[at].sealed_cap = window.sealed_cap;
 	topics[at].has_def = t->def != NULL;
 
 	if (t->def != NULL) {

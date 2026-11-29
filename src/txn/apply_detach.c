@@ -29,6 +29,8 @@ rr_status_t rr_apply_detach_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 		atomic_store_explicit(t->first_seq, d.first_seq, memory_order_release);
 		rr_idset_set_floor(t->ids, d.first_seq);
 
+		rr_apply_topic_trim_sealed(t, d.first_seq);
+
 		if (rr_idset_prune(t->ids) != RR_OK) {
 			RR_LOG_WARN("cannot shrink the id window (topic_id = %u)", (unsigned) d.topic_id);
 		}

@@ -5,6 +5,7 @@ add_library(rr_server STATIC
 	server_deliver.c
 	server_alter.c
 	server_drop.c
+	server_idscan.c
 	server_heard.c
 	server_hooks.c
 	server_lease.c

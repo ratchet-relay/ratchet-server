@@ -11,6 +11,7 @@
 #include "format/principal_hash.h"
 #include "format/topic_payload.h"
 #include "format/txlog_entry.h"
+#include "storage/idindex.h"
 #include "storage/metafile.h"
 #include "storage/segment.h"
 #include "txn/acl.h"
@@ -64,6 +65,13 @@ typedef struct rr_apply_topic {
  * exists (replay applies an entry again after a crash) and create it otherwise. The caller keeps
  * the writers and closes them.
  */
+/* Where scan_ids puts what it finds. */
+typedef struct rr_apply_id_sink {
+	rr_status_t (*message)(void *ctx, uint64_t seq, const uint8_t *id);
+	rr_status_t (*sealed)(void *ctx, rr_idindex_t *index);
+	void *ctx;
+} rr_apply_id_sink_t;
+
 typedef struct rr_apply_topic_ops {
 	rr_status_t (*open_topic)(void *ctx, const rr_topic_def_t *def, rr_segment_t **segments);
 	/*
@@ -88,15 +96,23 @@ typedef struct rr_apply_topic_ops {
 	 */
 	rr_status_t (*drop)(void *ctx, const rr_topic_def_t *def, rr_segment_t *const *segments);
 	/*
-	 * Call visit for the message id of every stored message of the topic with a sequence in
-	 * [first_seq, end_seq), in sequence order. The apply uses it to fill the duplicate window when
-	 * it restores a topic from a checkpoint. A failure stops the start. NULL means the window
+	 * Fill the duplicate window of a topic that is restored from a checkpoint. The op goes through
+	 * the files of every partition and, for the messages with a sequence in [first_seq, end_seq):
+	 * gives the id of each message of the open file to sink->message, and hands each sealed file
+	 * to sink->sealed as an opened id index (the op rebuilds a missing or damaged index first).
+	 * sink->sealed takes ownership of the handle. A failure stops the start. NULL means the window
 	 * starts empty.
 	 */
 	rr_status_t (*scan_ids)(void *ctx, const rr_topic_def_t *def, uint64_t first_seq,
-	                        uint64_t end_seq,
-	                        rr_status_t (*visit)(void *vctx, uint64_t seq, const uint8_t *id),
-	                        void *vctx);
+	                        uint64_t end_seq, const rr_apply_id_sink_t *sink);
+	/*
+	 * Write the id index of a partition file that the apply has just sealed, make it durable and
+	 * open it. base_offset names the file. entries is sorted by the call. A failure is logged and
+	 * the ids stay in memory. NULL means no index file is made.
+	 */
+	rr_status_t (*write_id_index)(void *ctx, const rr_topic_def_t *def, uint32_t part,
+	                              uint64_t base_offset, rr_idindex_entry_t *entries, size_t n,
+	                              rr_idindex_t **out);
 	void *ctx;
 } rr_apply_topic_ops_t;
 
