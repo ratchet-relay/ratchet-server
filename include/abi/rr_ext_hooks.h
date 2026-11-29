@@ -207,6 +207,25 @@ typedef struct rr_ext_drop_event {
 	uint64_t start_us;
 } rr_ext_drop_event_t;
 
+/*
+ * The settings of a topic changed. Runs on every node when it applies the entry. changed has bit 0
+ * for retention, bit 1 for the largest message and bit 2 for the segment size. A retention of 0
+ * keeps for ever.
+ */
+typedef struct rr_ext_alter_event {
+	uint32_t size;
+	uint32_t topic_id;
+	uint32_t settings_version; /* the version after the change */
+	uint32_t changed;
+	uint64_t old_retention_ms;
+	uint64_t new_retention_ms;
+	uint32_t old_max_message_bytes;
+	uint32_t new_max_message_bytes;
+	uint64_t old_segment_bytes;
+	uint64_t new_segment_bytes;
+	uint64_t start_us;
+} rr_ext_alter_event_t;
+
 typedef int (*rr_ext_before_accept_fn)(void *ext_ctx, rr_ext_accept_event_t *ev);
 typedef void (*rr_ext_after_accept_fn)(void *ext_ctx, const rr_ext_accept_event_t *ev, int result,
                                        uint64_t end_us);
@@ -233,6 +252,8 @@ typedef void (*rr_ext_after_detach_fn)(void *ext_ctx, const rr_ext_detach_event_
                                        uint64_t end_us);
 typedef void (*rr_ext_after_drop_fn)(void *ext_ctx, const rr_ext_drop_event_t *ev, int result,
                                      uint64_t end_us);
+typedef void (*rr_ext_after_alter_fn)(void *ext_ctx, const rr_ext_alter_event_t *ev, int result,
+                                      uint64_t end_us);
 
 /*
  * The hooks of one extension. Set size to sizeof of this struct as the extension was built: a
@@ -259,6 +280,7 @@ typedef struct rr_ext_hooks {
 	rr_ext_after_roll_fn after_roll;
 	rr_ext_after_detach_fn after_detach;
 	rr_ext_after_drop_fn after_drop;
+	rr_ext_after_alter_fn after_alter;
 } rr_ext_hooks_t;
 
 #endif

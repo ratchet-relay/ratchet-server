@@ -564,12 +564,12 @@ static int test_client_frames(void)
 	CHECK(!rr_net_frame_is_aux(RR_NET_FRAME_FRAGMENT) && !rr_net_frame_is_aux(7));
 	rr_put_le32(hdr + 4, 0);
 
-	for (uint8_t type = RR_NET_FRAME_CLIENT_HELLO; type <= RR_NET_FRAME_TOPIC_DROP_OK; type++) {
+	for (uint8_t type = RR_NET_FRAME_CLIENT_HELLO; type <= RR_NET_FRAME_TOPIC_ALTER_OK; type++) {
 		hdr[1] = type;
 		CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_OK && fh.type == type);
 	}
 
-	hdr[1] = RR_NET_FRAME_TOPIC_DROP_OK + 1;
+	hdr[1] = RR_NET_FRAME_TOPIC_ALTER_OK + 1;
 	CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_ERR_CORRUPT);
 
 	static uint8_t big[RR_NET_ACL_CHANGE_MAX];
@@ -959,6 +959,7 @@ static int test_topic_list_frames(void)
 	t.retention_ms = 86400000ull;
 	t.messages = 123456789012ull;
 	t.encrypted = 1;
+	t.settings_version = 6;
 	snprintf(t.name, sizeof(t.name), "%s", "orders.eu");
 	CHECK(rr_net_topic_info_encode(&t, b, &len) == RR_OK);
 	CHECK(len == RR_NET_TOPIC_INFO_FIXED + strlen("orders.eu"));
@@ -967,6 +968,7 @@ static int test_topic_list_frames(void)
 	CHECK(t2.partition_count == 8 && t2.max_message_bytes == (1u << 20));
 	CHECK(t2.segment_bytes == (1ull << 30) && t2.retention_ms == 86400000ull);
 	CHECK(t2.messages == 123456789012ull && t2.encrypted == 1 && strcmp(t2.name, "orders.eu") == 0);
+	CHECK(t2.settings_version == 6);
 
 	for (size_t n = 0; n < len; n++) {
 		CHECK(rr_net_topic_info_decode(b, n, &t2) == RR_ERR_CORRUPT);
@@ -1063,13 +1065,115 @@ static int test_topic_drop_frames(void)
 	return 0;
 }
 
+static int test_topic_alter_frames(void)
+{
+	uint8_t b[RR_NET_TOPIC_ALTER_OK_BYTES + 8];
+	size_t len = 0;
+	rr_net_topic_alter_t a = {.request_id = 7,
+	                          .flags = RR_NET_ALTER_DRY_RUN | RR_NET_ALTER_CONFIRM_REDUCTION,
+	                          .mask = RR_NET_ALTER_RETENTION | RR_NET_ALTER_SEGMENT,
+	                          .expected_version = 3,
+	                          .segment_bytes = 1ull << 30,
+	                          .retention_ms = 86400000ull,
+	                          .name = "orders.eu"};
+	rr_net_topic_alter_t a2;
+	rr_net_topic_alter_ok_t ok = {.request_id = 8,
+	                              .flags = RR_NET_ALTER_DRY_RUN,
+	                              .index = 99,
+	                              .topic_id = 3,
+	                              .settings_version = 4,
+	                              .changed = RR_NET_ALTER_RETENTION | RR_NET_ALTER_MAX_MESSAGE,
+	                              .reductions = RR_NET_ALTER_RETENTION,
+	                              .old_retention_ms = 0,
+	                              .new_retention_ms = 86400000ull,
+	                              .old_max_message_bytes = 4096,
+	                              .new_max_message_bytes = 8192,
+	                              .old_segment_bytes = 1ull << 20,
+	                              .new_segment_bytes = 1ull << 21,
+	                              .detach_files = 5,
+	                              .detach_bytes = 1ull << 40,
+	                              .detach_messages = 123456789012ull};
+	rr_net_topic_alter_ok_t ok2;
+
+	CHECK(rr_net_topic_alter_encode(&a, b, &len) == RR_OK);
+	CHECK(len == RR_NET_TOPIC_ALTER_FIXED + strlen("orders.eu"));
+	CHECK(rr_net_topic_alter_decode(b, len, &a2) == RR_OK);
+	CHECK(a2.request_id == 7 && a2.flags == a.flags && a2.mask == a.mask);
+	CHECK(a2.expected_version == 3 && a2.max_message_bytes == 0);
+	CHECK(a2.segment_bytes == (1ull << 30) && a2.retention_ms == 86400000ull);
+	CHECK(strcmp(a2.name, "orders.eu") == 0);
+
+	for (size_t n = 0; n < len; n++) {
+		CHECK(rr_net_topic_alter_decode(b, n, &a2) == RR_ERR_CORRUPT);
+	}
+
+	CHECK(rr_net_topic_alter_decode(b, len + 1, &a2) == RR_ERR_CORRUPT);
+	rr_put_le16(b + 4, 4);
+	CHECK(rr_net_topic_alter_decode(b, len, &a2) == RR_ERR_CORRUPT);
+	rr_put_le16(b + 4, 1);
+	rr_put_le32(b + 8, 0);
+	CHECK(rr_net_topic_alter_decode(b, len, &a2) == RR_ERR_CORRUPT);
+	rr_put_le32(b + 8, 8);
+	CHECK(rr_net_topic_alter_decode(b, len, &a2) == RR_ERR_CORRUPT);
+	rr_put_le32(b + 8, RR_NET_ALTER_RETENTION | RR_NET_ALTER_SEGMENT);
+	rr_put_le32(b + 16, 5);
+	CHECK(rr_net_topic_alter_decode(b, len, &a2) == RR_ERR_CORRUPT);
+	rr_put_le32(b + 16, 0);
+	b[RR_NET_TOPIC_ALTER_FIXED] = '/';
+	CHECK(rr_net_topic_alter_decode(b, len, &a2) == RR_ERR_CORRUPT);
+
+	a.flags = 4;
+	CHECK(rr_net_topic_alter_encode(&a, b, &len) == RR_ERR_INVALID);
+	a.flags = 0;
+	a.mask = 0;
+	CHECK(rr_net_topic_alter_encode(&a, b, &len) == RR_ERR_INVALID);
+	a.mask = 8;
+	CHECK(rr_net_topic_alter_encode(&a, b, &len) == RR_ERR_INVALID);
+	a.mask = RR_NET_ALTER_SEGMENT;
+	CHECK(rr_net_topic_alter_encode(&a, b, &len) == RR_ERR_INVALID);
+	a.mask = RR_NET_ALTER_RETENTION | RR_NET_ALTER_SEGMENT;
+	snprintf(a.name, sizeof(a.name), "%s", "__cursors");
+	CHECK(rr_net_topic_alter_encode(&a, b, &len) == RR_ERR_INVALID);
+	memset(a.name, 'x', sizeof(a.name));
+	CHECK(rr_net_topic_alter_encode(&a, b, &len) == RR_ERR_INVALID);
+
+	rr_net_topic_alter_ok_encode(&ok, b);
+	CHECK(rr_net_topic_alter_ok_decode(b, RR_NET_TOPIC_ALTER_OK_BYTES, &ok2) == RR_OK);
+	CHECK(ok2.request_id == 8 && ok2.flags == RR_NET_ALTER_DRY_RUN && ok2.index == 99);
+	CHECK(ok2.topic_id == 3 && ok2.settings_version == 4 && ok2.changed == ok.changed);
+	CHECK(ok2.reductions == RR_NET_ALTER_RETENTION && ok2.old_retention_ms == 0);
+	CHECK(ok2.new_retention_ms == 86400000ull && ok2.old_max_message_bytes == 4096);
+	CHECK(ok2.new_max_message_bytes == 8192 && ok2.old_segment_bytes == (1ull << 20));
+	CHECK(ok2.new_segment_bytes == (1ull << 21) && ok2.detach_files == 5);
+	CHECK(ok2.detach_bytes == (1ull << 40) && ok2.detach_messages == 123456789012ull);
+
+	for (size_t n = 0; n < RR_NET_TOPIC_ALTER_OK_BYTES; n++) {
+		CHECK(rr_net_topic_alter_ok_decode(b, n, &ok2) == RR_ERR_CORRUPT);
+	}
+
+	CHECK(rr_net_topic_alter_ok_decode(b, RR_NET_TOPIC_ALTER_OK_BYTES + 1, &ok2) == RR_ERR_CORRUPT);
+	b[6] = 1;
+	CHECK(rr_net_topic_alter_ok_decode(b, RR_NET_TOPIC_ALTER_OK_BYTES, &ok2) == RR_ERR_CORRUPT);
+	b[6] = 0;
+	b[76] = 1;
+	CHECK(rr_net_topic_alter_ok_decode(b, RR_NET_TOPIC_ALTER_OK_BYTES, &ok2) == RR_ERR_CORRUPT);
+	b[76] = 0;
+	b[4] = 2;
+	CHECK(rr_net_topic_alter_ok_decode(b, RR_NET_TOPIC_ALTER_OK_BYTES, &ok2) == RR_ERR_CORRUPT);
+	b[4] = 1;
+	b[24] = 8;
+	CHECK(rr_net_topic_alter_ok_decode(b, RR_NET_TOPIC_ALTER_OK_BYTES, &ok2) == RR_ERR_CORRUPT);
+	return 0;
+}
+
 int main(void)
 {
 	if (test_topic_list_frames() != 0 || test_topic_drop_frames() != 0 ||
-	    test_client_frames() != 0 || test_publish_frames() != 0 || test_consume_frames() != 0 ||
-	    test_vote() != 0 || test_append() != 0 || test_truncation() != 0 || test_malformed() != 0 ||
-	    test_entry_length_lies() != 0 || test_encode_rejects() != 0 || test_frame() != 0 ||
-	    test_fragment_frame() != 0 || test_hello() != 0) {
+	    test_topic_alter_frames() != 0 || test_client_frames() != 0 || test_publish_frames() != 0 ||
+	    test_consume_frames() != 0 || test_vote() != 0 || test_append() != 0 ||
+	    test_truncation() != 0 || test_malformed() != 0 || test_entry_length_lies() != 0 ||
+	    test_encode_rejects() != 0 || test_frame() != 0 || test_fragment_frame() != 0 ||
+	    test_hello() != 0) {
 		return 1;
 	}
 

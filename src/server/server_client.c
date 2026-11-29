@@ -217,6 +217,7 @@ static void answer_topic(struct rr_server *srv, client_req_t *req)
 }
 
 static void answer_drop(struct rr_server *srv, client_req_t *req);
+static void answer_alter(struct rr_server *srv, client_req_t *req);
 
 /* Raft thread. Answer the pending request once its entry is applied, or when it times out. */
 static void check_pending(struct rr_server *srv)
@@ -237,6 +238,8 @@ static void check_pending(struct rr_server *srv)
 			answer_topic(srv, req);
 		} else if (req->type == RR_NET_FRAME_TOPIC_DROP) {
 			answer_drop(srv, req);
+		} else if (req->type == RR_NET_FRAME_TOPIC_ALTER) {
+			answer_alter(srv, req);
 		} else {
 			answer_acl(srv, req);
 		}
@@ -398,6 +401,136 @@ static void answer_drop(struct rr_server *srv, client_req_t *req)
 	}
 }
 
+_Static_assert(RR_NET_ALTER_RETENTION == RR_SERVER_ALTER_RETENTION &&
+                   RR_NET_ALTER_MAX_MESSAGE == RR_SERVER_ALTER_MAX_MESSAGE &&
+                   RR_NET_ALTER_SEGMENT == RR_SERVER_ALTER_SEGMENT,
+               "the wire mask bits are the server mask bits");
+
+static void alter_reply(rr_net_client_reply_t *reply, uint32_t request_id, uint16_t flags,
+                        uint64_t index, uint32_t version, const rr_server_alter_impact_t *im)
+{
+	rr_net_topic_alter_ok_t ok = {.request_id = request_id,
+	                              .flags = flags,
+	                              .index = index,
+	                              .topic_id = im->topic_id,
+	                              .settings_version = version,
+	                              .changed = im->changed,
+	                              .reductions = im->reductions,
+	                              .old_retention_ms = im->old_retention_ms,
+	                              .new_retention_ms = im->new_retention_ms,
+	                              .old_max_message_bytes = im->old_max_message_bytes,
+	                              .new_max_message_bytes = im->new_max_message_bytes,
+	                              .old_segment_bytes = im->old_segment_bytes,
+	                              .new_segment_bytes = im->new_segment_bytes,
+	                              .detach_files = im->detach_files,
+	                              .detach_bytes = im->detach_bytes,
+	                              .detach_messages = im->detach_messages};
+
+	rr_net_topic_alter_ok_encode(&ok, reply->body);
+	reply->type = RR_NET_FRAME_TOPIC_ALTER_OK;
+	reply->len = RR_NET_TOPIC_ALTER_OK_BYTES;
+}
+
+static void alter_status(struct rr_server *srv, rr_status_t st, uint32_t request_id,
+                         rr_net_client_reply_t *reply)
+{
+	if (st == RR_ERR_NOT_FOUND) {
+		rr_srvcl_set_error(reply, request_id, RR_NET_ERR_UNKNOWN_TOPIC);
+	} else if (st == RR_ERR_CONFLICT) {
+		rr_srvcl_set_error(reply, request_id, RR_NET_ERR_TOPIC_VERSION);
+	} else if (st == RR_ERR_CONFIRM) {
+		rr_srvcl_set_error(reply, request_id, RR_NET_ERR_CONFIRM_REQUIRED);
+	} else {
+		rr_srvcl_reply_status(srv, st, request_id, reply);
+	}
+}
+
+/*
+ * Raft thread. A dry run, and a change that alters nothing, answer at once. A change waits in
+ * cl_pending like a create.
+ */
+static void handle_topic_alter(struct rr_server *srv, client_req_t *req)
+{
+	rr_net_topic_alter_t m;
+	rr_server_alter_spec_t spec = {0};
+	uint64_t now = 0;
+
+	if (rr_net_topic_alter_decode(req->body, req->len, &m) != RR_OK) {
+		rr_srvcl_set_error(req->reply, rr_srvcl_request_id(req->body, req->len),
+		                   RR_NET_ERR_BAD_REQUEST);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
+	bool dry = (m.flags & RR_NET_ALTER_DRY_RUN) != 0;
+
+	if (!dry && rr_srvcl_pending_busy(srv, req)) {
+		return;
+	}
+
+	/* Check the right first, so a client cannot find out which topics exist. */
+	if (!rr_server_authorize(srv, req->principal, m.name, RR_ACL_ADMIN)) {
+		RR_LOG_WARN("a client was denied a topic alter: no ACL rule gives it admin on the topic");
+		rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_DENIED);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
+	spec.name = m.name;
+	spec.mask = m.mask;
+	spec.expected_version = m.expected_version;
+	spec.retention_ms = m.retention_ms;
+	spec.max_message_bytes = m.max_message_bytes;
+	spec.segment_bytes = m.segment_bytes;
+	spec.confirm_reduction = (m.flags & RR_NET_ALTER_CONFIRM_REDUCTION) != 0;
+
+	rr_status_t st = rr_server_topic_alter_impact(srv, &spec, &req->alter_impact);
+
+	if (st == RR_OK && dry) {
+		alter_reply(req->reply, m.request_id, RR_NET_ALTER_DRY_RUN, 0,
+		            req->alter_impact.settings_version, &req->alter_impact);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
+	if (st == RR_OK) {
+		st = rr_server_topic_alter(srv, &spec, &req->index);
+	}
+
+	if (st == RR_OK && req->index == 0) {
+		alter_reply(req->reply, m.request_id, 0, 0, req->alter_impact.settings_version,
+		            &req->alter_impact);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
+	if (st != RR_OK || rr_clock_monotonic_us(&now) != RR_OK) {
+		alter_status(srv, st != RR_OK ? st : RR_ERR_IO, m.request_id, req->reply);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
+	req->request_id = m.request_id;
+	req->topic_id = req->alter_impact.topic_id;
+	req->deadline_us = now + CLIENT_PENDING_US;
+	srv->cl_pending = req;
+}
+
+/* Raft thread. The alter is applied: tell the client whether the settings changed. */
+static void answer_alter(struct rr_server *srv, client_req_t *req)
+{
+	rr_topic_def_t def;
+
+	if (rr_apply_topic_def(srv->replay.apply, req->topic_id, &def) != RR_OK) {
+		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_UNKNOWN_TOPIC);
+	} else if (def.settings_version > req->alter_impact.settings_version) {
+		alter_reply(req->reply, req->request_id, 0, req->index, def.settings_version,
+		            &req->alter_impact);
+	} else {
+		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_TOPIC_VERSION);
+	}
+}
+
 /* Raft thread. Read one rule of the applied table, filtered by principal when one is given. */
 static void handle_acl_list(struct rr_server *srv, client_req_t *req)
 {
@@ -506,6 +639,7 @@ static void handle_topic_list(struct rr_server *srv, client_req_t *req)
 		r.retention_ms = found.retention_ms;
 		r.messages = n > f ? n - f : 0;
 		r.encrypted = found.encrypted;
+		r.settings_version = found.settings_version;
 		snprintf(r.name, sizeof(r.name), "%s", found.name);
 	}
 
@@ -536,6 +670,9 @@ static void dispatch(struct rr_server *srv, client_req_t *req)
 			break;
 		case RR_NET_FRAME_TOPIC_DROP:
 			handle_topic_drop(srv, req);
+			break;
+		case RR_NET_FRAME_TOPIC_ALTER:
+			handle_topic_alter(srv, req);
 			break;
 		case RR_NET_FRAME_SUBSCRIBE:
 			rr_srvsub_subscribe(srv, req);

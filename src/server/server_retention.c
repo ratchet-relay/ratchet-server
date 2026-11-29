@@ -188,6 +188,62 @@ static rr_status_t plan_topic(const struct rr_server *srv, const rr_topic_def_t 
 	return RR_OK;
 }
 
+/* The files of a partition that end at or below the floor, as detach_files would delete them. */
+static rr_status_t count_cut(const struct rr_server *srv, const rr_topic_def_t *def, uint32_t part,
+                             uint64_t floor_offset, rr_srvret_preview_t *out)
+{
+	char dir[TOPIC_PATH_MAX];
+	char path[TOPIC_PATH_MAX];
+	uint64_t *bases = NULL;
+	size_t count = 0;
+	rr_status_t st = rr_server_topic_dir(srv, def->name, dir, sizeof(dir));
+
+	if (st == RR_OK) {
+		st = rr_segment_list(dir, part, &bases, &count);
+	}
+
+	for (size_t i = 0; st == RR_OK && i + 1 < count && bases[i + 1] <= floor_offset; i++) {
+		st = rr_segment_file_path(dir, part, bases[i], path, sizeof(path));
+
+		if (st == RR_OK) {
+			out->files++;
+			out->bytes += rr_server_file_bytes(path);
+		}
+	}
+
+	rr_free(bases);
+	return st;
+}
+
+rr_status_t rr_srvret_preview(const struct rr_server *srv, const rr_topic_def_t *def,
+                              uint64_t retention_ms, rr_srvret_preview_t *out)
+{
+	rr_detach_t d;
+	bool cut = false;
+	uint64_t last = rr_apply_last_commit_ts(srv->replay.apply);
+
+	memset(out, 0, sizeof(*out));
+
+	if (retention_ms == 0 || retention_ms > UINT64_MAX / 1000u || last <= retention_ms * 1000u) {
+		return RR_OK;
+	}
+
+	rr_status_t st = plan_topic(srv, def, last - retention_ms * 1000u, &d, &cut);
+
+	if (st != RR_OK || !cut) {
+		return st;
+	}
+
+	for (uint32_t p = 0; st == RR_OK && p < def->partition_count; p++) {
+		if (d.floors[p] != 0) {
+			st = count_cut(srv, def, p, d.floors[p], out);
+		}
+	}
+
+	out->first_seq = d.first_seq;
+	return st;
+}
+
 static rr_status_t fill_detach(void *ctx, uint8_t *out, size_t len)
 {
 	size_t written = 0;

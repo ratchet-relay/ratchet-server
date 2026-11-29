@@ -185,6 +185,99 @@ static int test_drop(void)
 	return 0;
 }
 
+static int read_topic(rrc_conn_t *c, const char *name, rrc_topic_info_t *out)
+{
+	rrc_topic_info_t *list = NULL;
+	size_t count = 0;
+
+	CHECK(rrc_topic_list(c, name, &list, &count) == RRC_OK && count == 1);
+	*out = list[0];
+	rrc_topic_free(list);
+	return 0;
+}
+
+/* A change needs the version it read, and a reduction needs the confirmation. */
+static int test_alter(void)
+{
+	rrc_options_t o = options(tc_ports[(tc_leader() + 1) % TC_NODES], "admin");
+	rrc_conn_t *f = NULL;
+	rrc_conn_t *u = NULL;
+	rrc_topic_info_t t;
+	rrc_topic_alter_info_t info = {0};
+	rrc_topic_change_t ch = {
+	    .mask = RRC_ALTER_RETENTION, .expected_version = 1, .retention_ms = 3600000};
+
+	CHECK(rrc_connect(&o, &f) == RRC_OK);
+	CHECK(read_topic(f, "orders", &t) == 0 && t.settings_version == 1 && t.retention_ms == 0);
+
+	/* A dry run reports the change and keeps the topic as it is. */
+	CHECK(rrc_topic_alter(f, "orders", &ch, 1, 0, &info) == RRC_OK);
+	CHECK(info.topic_id == t.topic_id && info.settings_version == 1 && info.log_index == 0);
+	CHECK(info.changed == RRC_ALTER_RETENTION && info.reductions == RRC_ALTER_RETENTION);
+	CHECK(info.old_retention_ms == 0 && info.new_retention_ms == 3600000);
+	CHECK(info.old_segment_bytes == t.segment_bytes && info.new_segment_bytes == t.segment_bytes);
+	CHECK(rrc_peer_port(f) == tc_ports[tc_leader()]);
+	CHECK(read_topic(f, "orders", &t) == 0 && t.settings_version == 1 && t.retention_ms == 0);
+
+	/* A reduction without the confirmation is refused, with it the change is made. */
+	CHECK(rrc_topic_alter(f, "orders", &ch, 0, 0, NULL) == RRC_ERR_SERVER);
+	CHECK(rrc_last_server_error(f) == RRC_SRV_CONFIRM_REQUIRED);
+	CHECK(read_topic(f, "orders", &t) == 0 && t.settings_version == 1);
+	CHECK(rrc_topic_alter(f, "orders", &ch, 0, 1, &info) == RRC_OK);
+	CHECK(info.log_index > 0 && info.settings_version == 2);
+	CHECK(read_topic(f, "orders", &t) == 0 && t.settings_version == 2 && t.retention_ms == 3600000);
+
+	/* The old version is stale now. */
+	CHECK(rrc_topic_alter(f, "orders", &ch, 0, 1, NULL) == RRC_ERR_SERVER);
+	CHECK(rrc_last_server_error(f) == RRC_SRV_TOPIC_VERSION);
+
+	/* Raising a value needs no confirmation. The same values again change nothing. */
+	ch.mask = RRC_ALTER_SEGMENT;
+	ch.expected_version = 2;
+	ch.segment_bytes = t.segment_bytes * 2u;
+	CHECK(rrc_topic_alter(f, "orders", &ch, 0, 0, &info) == RRC_OK);
+	CHECK(info.log_index > 0 && info.settings_version == 3 && info.reductions == 0);
+	CHECK(read_topic(f, "orders", &t) == 0 && t.segment_bytes == ch.segment_bytes);
+	ch.expected_version = 3;
+	CHECK(rrc_topic_alter(f, "orders", &ch, 0, 0, &info) == RRC_OK);
+	CHECK(info.log_index == 0 && info.changed == 0 && info.settings_version == 3);
+
+	/* For ever is not a reduction. */
+	ch.mask = RRC_ALTER_RETENTION;
+	ch.retention_ms = 0;
+	CHECK(rrc_topic_alter(f, "orders", &ch, 0, 0, &info) == RRC_OK && info.settings_version == 4);
+	CHECK(read_topic(f, "orders", &t) == 0 && t.retention_ms == 0 && t.settings_version == 4);
+
+	CHECK(rrc_topic_alter(f, "nothing", &ch, 1, 0, NULL) == RRC_ERR_SERVER);
+	CHECK(rrc_last_server_error(f) == RRC_SRV_UNKNOWN_TOPIC);
+
+	ch.mask = 0;
+	CHECK(rrc_topic_alter(f, "orders", &ch, 0, 0, NULL) == RRC_ERR_ARG);
+	CHECK(rrc_topic_alter(f, "orders", NULL, 0, 0, NULL) == RRC_ERR_ARG);
+	CHECK(rrc_topic_alter(f, "__cursors", &ch, 0, 0, NULL) == RRC_ERR_ARG);
+	CHECK(rrc_topic_alter(NULL, "orders", &ch, 0, 0, NULL) == RRC_ERR_ARG);
+
+	/* Out of range values reach the server and are refused there. */
+	ch.mask = RRC_ALTER_SEGMENT;
+	ch.segment_bytes = 0;
+	ch.expected_version = 4;
+	CHECK(rrc_topic_alter(f, "orders", &ch, 0, 0, NULL) == RRC_ERR_SERVER);
+	CHECK(rrc_last_server_error(f) == RRC_SRV_BAD_REQUEST);
+
+	o = options(tc_ports[0], "user");
+	CHECK(rrc_connect(&o, &u) == RRC_OK);
+	ch.mask = RRC_ALTER_RETENTION;
+	ch.retention_ms = 1000;
+	ch.expected_version = 4;
+	CHECK(rrc_topic_alter(u, "orders", &ch, 0, 1, NULL) == RRC_ERR_SERVER);
+	CHECK(rrc_last_server_error(u) == RRC_SRV_DENIED);
+	CHECK(rrc_topic_alter(u, "nothing", &ch, 1, 0, NULL) == RRC_ERR_SERVER);
+	CHECK(rrc_last_server_error(u) == RRC_SRV_DENIED);
+	rrc_close(u);
+	rrc_close(f);
+	return 0;
+}
+
 static int test_denied_and_identity(void)
 {
 	rrc_options_t o = options(tc_ports[0], "user");
@@ -230,6 +323,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_drop();
+	}
+
+	if (rc == 0) {
+		rc = test_alter();
 	}
 
 	if (rc == 0) {

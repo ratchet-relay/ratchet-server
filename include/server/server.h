@@ -159,6 +159,76 @@ rr_status_t rr_server_topic_drop_impact(rr_server_t *srv, const char *name,
  */
 rr_status_t rr_server_topic_drop(rr_server_t *srv, const char *name, uint64_t *index);
 
+/* Bits of the field mask of an alter. The same values as RR_ALTER_* in format/alter_payload.h. */
+#define RR_SERVER_ALTER_RETENTION 1u
+#define RR_SERVER_ALTER_MAX_MESSAGE 2u
+#define RR_SERVER_ALTER_SEGMENT 4u
+
+/*
+ * A change of topic settings. Only the fields with their mask bit are read. A retention of 0 with
+ * its bit keeps for ever. expected_version is the settings version that the caller read (at least
+ * 1): the change fails if the topic has another one. confirm_reduction says that the caller has
+ * accepted the reductions that the change makes (see rr_server_alter_impact_t).
+ */
+typedef struct rr_server_alter_spec {
+	const char *name;
+	uint32_t mask;
+	uint32_t expected_version;
+	uint64_t retention_ms;
+	uint32_t max_message_bytes;
+	uint64_t segment_bytes;
+	bool confirm_reduction;
+} rr_server_alter_spec_t;
+
+/*
+ * What an alter would do, as of now. Nothing changes. changed has the fields whose value differs.
+ * reductions has the changed fields that take something away: a shorter retention (a finite value
+ * after for ever counts), a lower largest message, a smaller segment size.
+ *
+ * When the retention is cut, detach_files, detach_bytes and detach_messages are what the next
+ * retention pass would remove with the new value, as seen by this node now. The numbers are a
+ * snapshot. A subscription behind the new cut will fail with CURSOR_BEHIND_RETENTION: that is not
+ * counted here.
+ */
+typedef struct rr_server_alter_impact {
+	uint32_t topic_id;
+	uint32_t settings_version;
+	uint32_t changed;
+	uint32_t reductions;
+	uint64_t old_retention_ms;
+	uint64_t new_retention_ms;
+	uint32_t old_max_message_bytes;
+	uint32_t new_max_message_bytes;
+	uint64_t old_segment_bytes;
+	uint64_t new_segment_bytes;
+	uint32_t detach_files;
+	uint64_t detach_bytes;
+	uint64_t detach_messages;
+} rr_server_alter_impact_t;
+
+/*
+ * Raft thread, on the leader. RR_ERR_DENIED on a node that is not the leader, RR_ERR_INVALID for a
+ * bad name, mask or value, RR_ERR_NOT_FOUND for an unknown topic, RR_ERR_CONFLICT when the topic has
+ * another settings version, RR_ERR_TIMEOUT while a drop or an alter of this topic is proposed and
+ * not applied. The caller checks the right to alter before it calls this.
+ */
+rr_status_t rr_server_topic_alter_impact(rr_server_t *srv, const rr_server_alter_spec_t *spec,
+                                         rr_server_alter_impact_t *out);
+
+/*
+ * Change the settings of a topic, on the Raft thread, on the leader. Proposes a TOPIC_ALTER entry.
+ * The errors of rr_server_topic_alter_impact apply, plus RR_ERR_CONFIRM when the change reduces
+ * something and spec->confirm_reduction is false, and RR_ERR_NOMEM when the flusher queue is full.
+ * A change that alters nothing proposes nothing and returns RR_OK with *index 0. On RR_OK with a
+ * change, *index is the log index of the entry. Every node applies it at its own time. The entry is
+ * ignored on every node with a warning if the settings version moved before it was applied.
+ *
+ * Retention is read by the next retention pass, a new segment size at the next roll of each
+ * partition. Stored messages and files are never rewritten.
+ */
+rr_status_t rr_server_topic_alter(rr_server_t *srv, const rr_server_alter_spec_t *spec,
+                                  uint64_t *index);
+
 /* RR_OK and *topic_id when the applied state has a topic with this name, else RR_ERR_NOT_FOUND. */
 rr_status_t rr_server_topic_find(const rr_server_t *srv, const char *name, uint32_t *topic_id);
 

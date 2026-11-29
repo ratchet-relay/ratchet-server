@@ -26,7 +26,8 @@ storage after_checkpoint after checkpoint
 storage after_compact after compact
 storage after_roll after roll
 storage after_detach after detach
-storage after_drop after drop"
+storage after_drop after drop
+storage after_alter after alter"
 
 usage()
 {

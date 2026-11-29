@@ -248,6 +248,19 @@ static void after_drop(void *ext_ctx, const rr_ext_drop_event_t *ev, int result,
 	g_drop_count++;
 }
 
+static _Atomic int g_alter_count;
+static _Atomic int g_alter_version;
+
+static void after_alter(void *ext_ctx, const rr_ext_alter_event_t *ev, int result, uint64_t end_us)
+{
+	(void) ext_ctx;
+	(void) result;
+	(void) end_us;
+
+	g_alter_version = (int) ev->settings_version;
+	g_alter_count++;
+}
+
 static const rr_ext_hooks_t g_hooks = {.size = sizeof(rr_ext_hooks_t),
                                        .before_accept = before_accept,
                                        .after_accept = after_accept,
@@ -264,7 +277,8 @@ static const rr_ext_hooks_t g_hooks = {.size = sizeof(rr_ext_hooks_t),
                                        .after_compact = after_compact,
                                        .after_roll = after_roll,
                                        .after_detach = after_detach,
-                                       .after_drop = after_drop};
+                                       .after_drop = after_drop,
+                                       .after_alter = after_alter};
 
 int rr_test_ext_late_hooks(void)
 {
@@ -306,7 +320,7 @@ int rr_test_ext_log_macros(int which)
  * 16 last commit index set, 17 last event timing sane, 18 to 21 counts of flush, apply, checkpoint
  * and compact, 22 last flush sane, 23 last apply kind, 24 last apply messages, 25 last compact
  * floor, 26 and 27 counts of roll and detach, 28 base offset of the last roll, 29 files deleted, 30
- * count of drop, 31 files deleted by drop
+ * count of drop, 31 files deleted by drop, 32 count of alter, 33 settings version of the last alter
  */
 int rr_test_ext_hook_count(int which)
 {
@@ -360,6 +374,10 @@ int rr_test_ext_hook_count(int which)
 			return g_drop_count;
 		case 31:
 			return g_drop_files;
+		case 32:
+			return g_alter_count;
+		case 33:
+			return g_alter_version;
 		default:
 			return which >= 6 && which <= 11 ? g_n[which - 6] : -1;
 	}

@@ -104,8 +104,9 @@
  *   TOPIC_INFO:      request id (4), filtered topic count (4), topic index (4), topic id (4),
  *                    partitions (4), max message bytes (4), segment bytes (8), retention ms (8, 0
  *                    keeps for ever), messages (8), encrypted (1), reserved (1), name length (2),
- *                    name. Messages is a snapshot of the messages held now. A topic index past the
- *                    end has topic id 0 and no name.
+ *                    settings version (4), name. Messages is a snapshot of the messages held now.
+ *                    The settings version starts at 1 and goes up with each change of the settings.
+ *                    A topic index past the end has topic id 0, version 0 and no name.
  *   TOPIC_DROP:      request id (4), flags (2), name length (2), name. Flags: bit 0 is DRY_RUN, the
  *                    others must be zero. A dry run changes nothing and reports what a drop would
  *                    remove. A drop needs admin on the name and goes to the leader.
@@ -114,6 +115,24 @@
  *                    (4), active consumers (4), cursors (4), staged transactions (4), prepared
  *                    transactions (4). The counts are measured just before the drop is proposed. The
  *                    reply of a drop comes after the serving node has applied the entry.
+ *   TOPIC_ALTER:     request id (4), flags (2), name length (2), field mask (4), expected settings
+ *                    version (4), max message bytes (4), segment bytes (8), retention ms (8, 0 keeps
+ *                    for ever), name. Flags: bit 0 is DRY_RUN, bit 1 is CONFIRM_REDUCTION, the others
+ *                    must be zero. Mask bits: 1 retention, 2 max message bytes, 4 segment bytes, at
+ *                    least one. A value without its mask bit must be zero. A dry run changes nothing
+ *                    and reports the change. A change that reduces something (a finite retention
+ *                    after for ever or a shorter one, a lower max message, a smaller segment) is
+ *                    refused with CONFIRM_REQUIRED unless CONFIRM_REDUCTION is set. A version that
+ *                    is not the current one is refused with TOPIC_VERSION. It needs admin on the
+ *                    name and goes to the leader.
+ *   TOPIC_ALTER_OK:  request id (4), flags (2, bit 0 set for a dry run), reserved (2), log index (8,
+ *                    0 for a dry run or a change that alters nothing), topic id (4), settings
+ *                    version (4, after the change), changed mask (4), reduction mask (4), old
+ *                    retention (8), new retention (8), old max message (4), new max message (4), old
+ *                    segment bytes (8), new segment bytes (8), files a retention pass would remove
+ *                    (4), reserved (4), their bytes (8), their messages (8). The last three are 0
+ *                    unless the retention is cut. The reply of a change comes after the serving node
+ *                    has applied the entry.
  *   PONG:            token (8). A node that sends no PING counts any frame as a sign of life. With
  *                    [server] client_keepalive_ms above 0 the node sends a PING to a connection
  *                    that was silent for that long, and closes it after three times that long.
@@ -147,12 +166,23 @@
 #define RR_NET_ACL_LIST_FIXED 12u
 #define RR_NET_ACL_RULE_FIXED 28u
 #define RR_NET_TOPIC_LIST_FIXED 12u
-#define RR_NET_TOPIC_INFO_FIXED 52u
+#define RR_NET_TOPIC_INFO_FIXED 56u
 #define RR_NET_TOPIC_DROP_FIXED 8u
 #define RR_NET_TOPIC_DROP_OK_BYTES 60u
+#define RR_NET_TOPIC_ALTER_FIXED 36u
+#define RR_NET_TOPIC_ALTER_OK_BYTES 96u
 
 /* Flag bits of TOPIC_DROP and TOPIC_DROP_OK. */
 #define RR_NET_DROP_DRY_RUN 1u
+
+/* Flag bits of TOPIC_ALTER, and of TOPIC_ALTER_OK for the first. */
+#define RR_NET_ALTER_DRY_RUN 1u
+#define RR_NET_ALTER_CONFIRM_REDUCTION 2u
+
+/* Mask bits of TOPIC_ALTER and TOPIC_ALTER_OK. */
+#define RR_NET_ALTER_RETENTION 1u
+#define RR_NET_ALTER_MAX_MESSAGE 2u
+#define RR_NET_ALTER_SEGMENT 4u
 
 /* Most messages in one PUBLISH frame, so that its reply fits in a reply body. */
 #define RR_NET_PUBLISH_COUNT_MAX 512u
@@ -271,7 +301,9 @@ typedef enum rr_net_frame_type {
 	RR_NET_FRAME_TOPIC_LIST = 46,      /* request: read one topic the principal may see */
 	RR_NET_FRAME_TOPIC_INFO = 47,      /* the reply to TOPIC_LIST */
 	RR_NET_FRAME_TOPIC_DROP = 48,      /* request: drop a topic, or ask what a drop would remove */
-	RR_NET_FRAME_TOPIC_DROP_OK = 49    /* the reply to TOPIC_DROP */
+	RR_NET_FRAME_TOPIC_DROP_OK = 49,   /* the reply to TOPIC_DROP */
+	RR_NET_FRAME_TOPIC_ALTER = 50,     /* request: change topic settings, or ask what it would do */
+	RR_NET_FRAME_TOPIC_ALTER_OK = 51   /* the reply to TOPIC_ALTER */
 } rr_net_frame_type_t;
 
 /* Codes of an ERROR frame. Codes marked retry may succeed when the client tries again. */
@@ -294,7 +326,9 @@ typedef enum rr_net_error_code {
 	RR_NET_ERR_TXN_COMMITTED = 16,        /* ROLLBACK of a transaction that is already committed */
 	RR_NET_ERR_UNKNOWN_SUBSCRIPTION = 17, /* the subscription id is not open on this connection */
 	RR_NET_ERR_CURSOR_BEHIND_RETENTION = 18, /* the next message was deleted by retention */
-	RR_NET_ERR_TOPIC_DELETED = 19            /* the topic of the subscription was dropped */
+	RR_NET_ERR_TOPIC_DELETED = 19,           /* the topic of the subscription was dropped */
+	RR_NET_ERR_TOPIC_VERSION = 20,           /* the topic settings changed: read them and try again */
+	RR_NET_ERR_CONFIRM_REQUIRED = 21         /* the change reduces something and was not confirmed */
 } rr_net_error_code_t;
 
 #endif

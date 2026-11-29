@@ -71,6 +71,10 @@ const char *rrc_server_strerror(int code)
 			return "the cursor is behind retention";
 		case RRC_SRV_TOPIC_DELETED:
 			return "the topic was deleted";
+		case RRC_SRV_TOPIC_VERSION:
+			return "the topic settings changed: read them and try again";
+		case RRC_SRV_CONFIRM_REQUIRED:
+			return "the change reduces something and needs confirmation";
 		default:
 			return "unknown server error";
 	}

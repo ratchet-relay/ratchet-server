@@ -86,6 +86,7 @@ typedef struct rr_net_topic_info {
 	uint64_t retention_ms;
 	uint64_t messages;
 	uint8_t encrypted;
+	uint32_t settings_version; /* 0 when index is past the end */
 	char name[RR_NET_TOPIC_NAME_BYTES + 1];
 } rr_net_topic_info_t;
 
@@ -109,6 +110,36 @@ typedef struct rr_net_topic_drop_ok {
 	uint32_t staged_txns;
 	uint32_t prepared_txns;
 } rr_net_topic_drop_ok_t;
+
+typedef struct rr_net_topic_alter {
+	uint32_t request_id;
+	uint16_t flags; /* RR_NET_ALTER_* flag bits */
+	uint32_t mask;  /* RR_NET_ALTER_* mask bits */
+	uint32_t expected_version;
+	uint32_t max_message_bytes;
+	uint64_t segment_bytes;
+	uint64_t retention_ms; /* 0 keeps for ever */
+	char name[RR_NET_TOPIC_NAME_BYTES + 1];
+} rr_net_topic_alter_t;
+
+typedef struct rr_net_topic_alter_ok {
+	uint32_t request_id;
+	uint16_t flags;
+	uint64_t index; /* 0 for a dry run or a change that alters nothing */
+	uint32_t topic_id;
+	uint32_t settings_version;
+	uint32_t changed;
+	uint32_t reductions;
+	uint64_t old_retention_ms;
+	uint64_t new_retention_ms;
+	uint32_t old_max_message_bytes;
+	uint32_t new_max_message_bytes;
+	uint64_t old_segment_bytes;
+	uint64_t new_segment_bytes;
+	uint32_t detach_files;
+	uint64_t detach_bytes;
+	uint64_t detach_messages;
+} rr_net_topic_alter_ok_t;
 
 typedef struct rr_net_topic_create_ok {
 	uint32_t request_id;
@@ -250,6 +281,22 @@ void rr_net_topic_drop_ok_encode(const rr_net_topic_drop_ok_t *m, uint8_t *out);
 /* RR_ERR_CORRUPT for a wrong length, a reserved field that is not zero or an unknown flag bit. */
 rr_status_t rr_net_topic_drop_ok_decode(const uint8_t *body, size_t len,
                                         rr_net_topic_drop_ok_t *out);
+
+/*
+ * out has RR_NET_TOPIC_ALTER_FIXED + RR_NET_TOPIC_NAME_BYTES bytes. RR_ERR_INVALID for a bad name,
+ * an unknown flag or mask bit, an empty mask, or a value that is set without its mask bit.
+ */
+rr_status_t rr_net_topic_alter_encode(const rr_net_topic_alter_t *m, uint8_t *out, size_t *len);
+
+/* RR_ERR_CORRUPT for any of the above or a wrong length. */
+rr_status_t rr_net_topic_alter_decode(const uint8_t *body, size_t len, rr_net_topic_alter_t *out);
+
+/* out has RR_NET_TOPIC_ALTER_OK_BYTES bytes. */
+void rr_net_topic_alter_ok_encode(const rr_net_topic_alter_ok_t *m, uint8_t *out);
+
+/* RR_ERR_CORRUPT for a wrong length, a reserved field that is not zero or an unknown bit. */
+rr_status_t rr_net_topic_alter_ok_decode(const uint8_t *body, size_t len,
+                                         rr_net_topic_alter_ok_t *out);
 
 void rr_net_begin_encode(uint32_t request_id, uint8_t *out);
 rr_status_t rr_net_begin_decode(const uint8_t *body, size_t len, uint32_t *request_id);

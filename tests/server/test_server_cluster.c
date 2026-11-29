@@ -1560,6 +1560,134 @@ static int test_topic_drop(void)
 	return 0;
 }
 
+static int test_topic_alter(void)
+{
+	rr_server_topic_spec_t spec = {.name = "orders",
+	                               .partition_count = 2,
+	                               .segment_bytes = 256,
+	                               .max_message_bytes = 4096,
+	                               .retention_ms = RR_SERVER_RETENTION_FOREVER};
+	rr_server_alter_spec_t al = {.name = "orders", .expected_version = 1};
+	rr_server_alter_impact_t im;
+	uint32_t id = 0;
+	uint64_t last = 0;
+	uint64_t idx = 0;
+	uint64_t again = 0;
+	int leader = -1;
+
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(rr_server_topic_create(srv[leader], &spec, &id, &last) == RR_OK);
+	CHECK(wait_applied(last, 15000) == 0);
+
+	for (uint8_t k = 0; k < 24; k++) {
+		CHECK(commit_msg(leader, id, k, 100u + k, &last) == 0);
+	}
+
+	CHECK(wait_applied(last, 15000) == 0);
+	tick_for(2100);
+	CHECK(commit_msg(leader, id, 99, 500, &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+
+	/* Bad requests. */
+	al.mask = RR_SERVER_ALTER_RETENTION;
+	al.retention_ms = 1000;
+	CHECK(rr_server_topic_alter_impact(srv[(leader + 1) % NODES], &al, &im) == RR_ERR_DENIED);
+	CHECK(rr_server_topic_alter(srv[(leader + 1) % NODES], &al, &idx) == RR_ERR_DENIED);
+	al.name = "nothing";
+	CHECK(rr_server_topic_alter_impact(srv[leader], &al, &im) == RR_ERR_NOT_FOUND);
+	al.name = "bad/name";
+	CHECK(rr_server_topic_alter_impact(srv[leader], &al, &im) == RR_ERR_INVALID);
+	al.name = "orders";
+	al.mask = 0;
+	CHECK(rr_server_topic_alter_impact(srv[leader], &al, &im) == RR_ERR_INVALID);
+	al.mask = RR_SERVER_ALTER_RETENTION;
+	al.expected_version = 2;
+	CHECK(rr_server_topic_alter_impact(srv[leader], &al, &im) == RR_ERR_CONFLICT);
+	CHECK(rr_server_topic_alter(srv[leader], &al, &idx) == RR_ERR_CONFLICT && idx == 0);
+	al.expected_version = 1;
+
+	/* A retention cut shows what the next pass would remove. Nothing changes. */
+	CHECK(rr_server_topic_alter_impact(srv[leader], &al, &im) == RR_OK);
+	CHECK(im.topic_id == id && im.settings_version == 1);
+	CHECK(im.changed == RR_SERVER_ALTER_RETENTION && im.reductions == RR_SERVER_ALTER_RETENTION);
+	CHECK(im.old_retention_ms == 0 && im.new_retention_ms == 1000);
+	CHECK(im.detach_files > 0 && im.detach_bytes > 0 && im.detach_messages > 0);
+
+	al.retention_ms = 1000000000ull;
+	CHECK(rr_server_topic_alter_impact(srv[leader], &al, &im) == RR_OK);
+	CHECK(im.reductions == RR_SERVER_ALTER_RETENTION && im.detach_files == 0);
+	CHECK(im.detach_bytes == 0 && im.detach_messages == 0);
+
+	/* A reduction needs the confirmation. */
+	CHECK(rr_server_topic_alter(srv[leader], &al, &idx) == RR_ERR_CONFIRM && idx == 0);
+
+	/* Raising values needs none. One entry, one version. */
+	al.mask = RR_SERVER_ALTER_MAX_MESSAGE | RR_SERVER_ALTER_SEGMENT;
+	al.max_message_bytes = 8192;
+	al.segment_bytes = 1u << 20;
+	CHECK(rr_server_topic_alter_impact(srv[leader], &al, &im) == RR_OK && im.reductions == 0);
+	CHECK(im.changed == (RR_SERVER_ALTER_MAX_MESSAGE | RR_SERVER_ALTER_SEGMENT));
+	CHECK(rr_server_topic_alter(srv[leader], &al, &idx) == RR_OK && idx > 0);
+	CHECK(rr_server_topic_alter(srv[leader], &al, &again) == RR_ERR_TIMEOUT);
+	CHECK(wait_applied(idx, 15000) == 0);
+
+	/* The same values again change nothing and propose nothing. */
+	al.expected_version = 2;
+	CHECK(rr_server_topic_alter(srv[leader], &al, &again) == RR_OK && again == 0);
+	CHECK(rr_server_topic_alter_impact(srv[leader], &al, &im) == RR_OK && im.changed == 0);
+	CHECK(im.settings_version == 2 && im.old_max_message_bytes == 8192);
+
+	/* A node that is down gets the confirmed reductions from the log. */
+	int down = (leader + 1) % NODES;
+
+	rr_server_destroy(srv[down]);
+	srv[down] = NULL;
+
+	al.mask = RR_SERVER_ALTER_RETENTION | RR_SERVER_ALTER_MAX_MESSAGE;
+	al.retention_ms = 600000;
+	al.max_message_bytes = 2048;
+	al.confirm_reduction = true;
+	CHECK(rr_server_topic_alter_impact(srv[leader], &al, &im) == RR_OK);
+	CHECK(im.reductions == (RR_SERVER_ALTER_RETENTION | RR_SERVER_ALTER_MAX_MESSAGE));
+	CHECK(rr_server_topic_alter(srv[leader], &al, &idx) == RR_OK && idx > 0);
+	CHECK(wait_applied(idx, 15000) == 0);
+	CHECK(rr_server_topic_alter(srv[leader], &al, &again) == RR_ERR_CONFLICT);
+
+	CHECK(rr_server_create(&cfgs[down], &srv[down]) == RR_OK);
+	CHECK(wait_applied(idx, 20000) == 0);
+
+	for (int i = 0; i < NODES; i++) {
+		rr_server_destroy(srv[i]);
+		srv[i] = NULL;
+	}
+
+	for (int i = 0; i < NODES; i++) {
+		char dir[96];
+		rr_meta_t m;
+		rr_topic_def_t def;
+
+		snprintf(dir, sizeof(dir), ROOT "/n%d/txlog/1", i + 1);
+		CHECK(rr_meta_load(dir, 1, &m) == RR_OK && m.topic_count == 1);
+		CHECK(rr_meta_topic_def(&m.topics[0], &def));
+		CHECK(def.settings_version == 3 && def.retention_ms == 600000);
+		CHECK(def.max_message_bytes == 2048 && def.segment_bytes == (1u << 20));
+		CHECK(def.partition_count == 2);
+		rr_meta_free(&m);
+	}
+
+	/* A restart keeps the settings. */
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	al.mask = RR_SERVER_ALTER_SEGMENT;
+	al.segment_bytes = 1u << 21;
+	al.expected_version = 3;
+	al.confirm_reduction = false;
+	CHECK(rr_server_topic_alter_impact(srv[leader], &al, &im) == RR_OK);
+	CHECK(im.old_retention_ms == 600000 && im.old_max_message_bytes == 2048);
+	return 0;
+}
+
 static int test_prepare_failover(void)
 {
 	int leader = -1;
@@ -1768,6 +1896,16 @@ int main(void)
 
 			clean_nodes();
 			rc = test_topic_drop();
+		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_topic_alter();
 		}
 
 		rrt_ca_free(&ca);

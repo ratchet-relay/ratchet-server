@@ -32,6 +32,7 @@ typedef struct client_req {
 	uint64_t deadline_us;
 	char name[RR_TOPIC_NAME_MAX];
 	rr_server_drop_impact_t impact; /* a TOPIC_DROP that waits: the counts before the drop */
+	rr_server_alter_impact_t alter_impact; /* a TOPIC_ALTER that waits: the change and its impact */
 	struct client_req *wait_next;   /* the list of commits that wait, in log order */
 	uint8_t wait_kind;              /* RR_SRVCL_WAIT_* */
 	uint64_t txn_index;             /* the PREPARE index, for a PREPARE or a decision */
