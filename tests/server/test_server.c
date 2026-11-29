@@ -284,6 +284,9 @@ static int topic_rules(rr_server_t *srv, bool encrypted)
 	bad.name = NULL;
 	CHECK(rr_server_topic_create(srv, &bad, &id, &index) == RR_ERR_INVALID);
 	bad.name = "audit";
+	bad.segment_bytes = 15ull << 20;
+	CHECK(rr_server_topic_create(srv, &bad, &id, &index) == RR_ERR_INVALID);
+	bad.segment_bytes = 0;
 	bad.encryption = 9;
 	CHECK(rr_server_topic_create(srv, &bad, &id, &index) == RR_ERR_INVALID);
 	bad.encryption = encrypted ? RR_SERVER_TOPIC_ENC_DEFAULT : RR_SERVER_TOPIC_ENC_ON;

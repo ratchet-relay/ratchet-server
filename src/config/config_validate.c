@@ -306,6 +306,12 @@ static rr_status_t validate_topic_defaults(const rr_global_config_t *g,
 		            (unsigned long long) g->txn_max_bytes);
 	}
 
+	if (t->segment_bytes < g->segment_bytes_min) {
+		return fail(err, err_len,
+		            "topic_defaults: segment_bytes must be at least 16 MB (segment_bytes = %llu)",
+		            (unsigned long long) t->segment_bytes);
+	}
+
 	if (t->segment_bytes == 0 || t->index_interval_bytes == 0 || t->time_index_interval_ms == 0) {
 		return fail(
 		    err, err_len,

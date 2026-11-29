@@ -16,7 +16,7 @@ static void usage(FILE *to)
 	      "Settings:\n"
 	      "  --retention D|forever   how long messages stay, for example 7d, 12h\n"
 	      "  --max-message-bytes S   largest message (key and value), for example 1MB\n"
-	      "  --segment-bytes S       size at which a segment file rolls, for example 1GB\n\n"
+	      "  --segment-bytes S       segment file roll size, at least 16MB, e.g. 1GB\n\n"
 	      "A change that raises a value applies at once. A change that reduces a value (a shorter\n"
 	      "retention, a lower largest message, a smaller segment) first prints what it does. Then "
 	      "you\n"

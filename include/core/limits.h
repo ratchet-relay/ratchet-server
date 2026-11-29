@@ -13,4 +13,8 @@
 /* Hard maximum of partitions in one topic. A guess until a benchmark. */
 #define RR_TOPIC_PARTITIONS_MAX 64u
 
+/* Smallest segment size of a topic. A segment holds many blocks, so a read that starts inside it
+ * needs the sequence index, and a smaller segment only makes more files. */
+#define RR_SEGMENT_BYTES_MIN (16ull * 1024ull * 1024ull)
+
 #endif

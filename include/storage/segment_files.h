@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "core/status.h"
+#include "storage/seqindex.h"
 
 /*
  * Segment files of a topic folder. A partition has its own folder, <topic folder>/<partition>, and
@@ -70,5 +71,29 @@ rr_status_t rr_segment_first_block(const char *path, uint64_t *base_seq, uint64_
  * file, or when retention deletes one while it looks (the caller looks again).
  */
 rr_status_t rr_segment_find(const char *dir, uint32_t part, uint64_t seq, uint64_t *base);
+
+/*
+ * The block of a segment file where a read for sequence seq starts, from the sequence index of the
+ * file (storage/seqindex.h). seg_size is the size of the file now. *found is false when the file
+ * has no usable index (absent, damaged, or made for a file of another size): the caller reads from
+ * the first block then. Only RR_ERR_NOMEM is an error.
+ */
+rr_status_t rr_segment_seek_entry(const char *dir, uint32_t part, uint64_t base, uint64_t seg_size,
+                                  uint64_t seq, rr_seqindex_entry_t *entry, bool *found);
+
+/*
+ * A sequence from which a read finds every message of the partition with a commit time at or above
+ * ts_us: no such message has a lower sequence. It uses the first block of each file and the sequence
+ * index of the chosen file. *has is false when the partition has no message.
+ */
+rr_status_t rr_segment_time_hint(const char *dir, uint32_t part, uint64_t ts_us, uint64_t *seq,
+                                 bool *has);
+
+/*
+ * Make the sequence index of every sealed file of the partition that has none (the newest file is
+ * not sealed), or whose index does not fit its file. A failure is logged by the caller: the index is
+ * only a speed-up.
+ */
+rr_status_t rr_segment_seal_indexes(const char *dir, uint32_t part, uint32_t *built);
 
 #endif

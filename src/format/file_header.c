@@ -54,7 +54,7 @@ rr_status_t rr_file_header_decode(const uint8_t in[RR_FILE_HEADER_BYTES], rr_fil
 	}
 
 	if ((in[OFF_TYPE] != RR_FILE_TYPE_SEGMENT && in[OFF_TYPE] != RR_FILE_TYPE_TXLOG &&
-	     in[OFF_TYPE] != RR_FILE_TYPE_IDINDEX) ||
+	     in[OFF_TYPE] != RR_FILE_TYPE_IDINDEX && in[OFF_TYPE] != RR_FILE_TYPE_SEQINDEX) ||
 	    (in[OFF_FLAGS] & ~RR_FILE_FLAG_ENCRYPTED) != 0) {
 		return RR_ERR_CORRUPT;
 	}

@@ -7,6 +7,7 @@
 #include "net/frame.h"
 #include "platform/mutex.h"
 #include "server_deliver_internal.h"
+#include "storage/segment_files.h"
 #include "storage/topic_reader.h"
 
 /* Room kept free in the frame buffer for the head of one more entry. */
@@ -509,14 +510,48 @@ static bool build(rr_delivery_t *d, const delivery_ctl_t *c, uint64_t visible,
 	return true;
 }
 
+/* The sequence to open a reader at so that it meets every message at or above ts_us. 0: none. */
+static rr_status_t time_start(const rr_delivery_t *d, uint64_t ts_us, uint64_t *from)
+{
+	rr_status_t st = RR_OK;
+
+	*from = 0;
+
+	for (uint32_t part = 0; st == RR_OK && part < d->part_count; part++) {
+		uint64_t seq = 0;
+		bool has = false;
+
+		st = rr_segment_time_hint(d->dir, part, ts_us, &seq, &has);
+
+		if (st == RR_OK && has && (*from == 0 || seq < *from)) {
+			*from = seq;
+		}
+	}
+
+	return st;
+}
+
 rr_status_t rr_delivery_find_time(rr_delivery_t *d, uint64_t ts_us, uint64_t *seq)
 {
 	rr_topic_reader_t *r = NULL;
 	uint64_t limit = atomic_load_explicit(d->visible, memory_order_acquire);
-	rr_status_t st =
-	    rr_topic_reader_open(d->dir, d->part_count, d->encrypted ? d->kek : NULL, 1u, &r);
+	uint64_t from = 0;
+	rr_status_t st = RR_ERR_NOT_FOUND;
 
 	*seq = 0;
+
+	/* Retention can delete a file while the hint reads it: look again. */
+	for (int attempt = 0; attempt < 3 && st == RR_ERR_NOT_FOUND; attempt++) {
+		st = time_start(d, ts_us, &from);
+	}
+
+	if (st == RR_OK && from == 0) {
+		return RR_OK;
+	}
+
+	if (st == RR_OK) {
+		st = rr_topic_reader_open(d->dir, d->part_count, d->encrypted ? d->kek : NULL, from, &r);
+	}
 
 	while (st == RR_OK) {
 		rr_topic_msg_t m;

@@ -145,6 +145,7 @@ static void make_config(int i)
 	uint32_t k = 0;
 
 	rr_config_defaults(c);
+	c->global.segment_bytes_min = 256;
 	g = &c->global;
 	g->node_id = (uint32_t) i + 1;
 	g->encryption_enabled = false;
@@ -1618,6 +1619,10 @@ static int test_topic_alter(void)
 	al.name = "orders";
 	al.mask = 0;
 	CHECK(rr_server_topic_alter_impact(srv[leader], &al, &im) == RR_ERR_INVALID);
+	al.mask = RR_SERVER_ALTER_SEGMENT;
+	al.segment_bytes = 255;
+	CHECK(rr_server_topic_alter_impact(srv[leader], &al, &im) == RR_ERR_INVALID);
+	CHECK(rr_server_topic_alter(srv[leader], &al, &idx) == RR_ERR_INVALID && idx == 0);
 	al.mask = RR_SERVER_ALTER_RETENTION;
 	al.expected_version = 2;
 	CHECK(rr_server_topic_alter_impact(srv[leader], &al, &im) == RR_ERR_CONFLICT);

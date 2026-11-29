@@ -3,11 +3,13 @@
 
 #include "core/mem.h"
 #include "crypto/crypto.h"
+#include "format/block.h"
 #include "format/file_header.h"
 #include "platform/dir.h"
 #include "platform/file.h"
 #include "storage/segment.h"
 #include "storage/segment_files.h"
+#include "storage/seqindex.h"
 #include "storage/topic_reader.h"
 
 #define CHECK(c)                                                                                   \
@@ -39,6 +41,10 @@ static void cleanup(void)
 			char path[256];
 
 			if (rr_segment_file_path(DIR, p, bases[i], path, sizeof(path)) == RR_OK) {
+				rr_file_unlink(path);
+			}
+
+			if (rr_seqindex_path(DIR, p, bases[i], path, sizeof(path)) == RR_OK) {
 				rr_file_unlink(path);
 			}
 		}
@@ -506,6 +512,168 @@ static int test_find_many_files(const uint8_t *k)
 	return 0;
 }
 
+#define INDEX_MESSAGES 4500u
+#define INDEX_NEWER 30u
+
+static int flip_byte(const char *path, uint64_t off)
+{
+	rr_file_t f = {.fd = -1};
+	uint8_t b = 0;
+	size_t n = 0;
+
+	CHECK(rr_file_open(path, RR_FILE_READ | RR_FILE_WRITE, &f) == RR_OK);
+	CHECK(rr_file_pread(&f, &b, 1, off, &n) == RR_OK && n == 1);
+	b ^= 0x40u;
+	CHECK(rr_file_pwrite(&f, &b, 1, off) == RR_OK);
+	rr_file_close(&f);
+	return 0;
+}
+
+/* Many small blocks per file, every file sealed with an index, then a newer file with none. */
+static int make_indexed(const uint8_t *k, rr_segment_t **segs)
+{
+	CHECK(create_all(k, segs) == 0);
+	CHECK(append_range(segs, 1, INDEX_MESSAGES) == 0);
+
+	for (uint32_t p = 0; p < PARTS; p++) {
+		char seg[256];
+		char idx[256];
+		rr_seqindex_t *ix = NULL;
+		uint64_t size = 0;
+		rr_file_t f = {.fd = -1};
+
+		CHECK(roll(segs, p, k) == 0);
+		CHECK(rr_segment_file_path(DIR, p, 0, seg, sizeof(seg)) == RR_OK);
+		CHECK(rr_seqindex_path(DIR, p, 0, idx, sizeof(idx)) == RR_OK);
+		CHECK(rr_seqindex_build(seg, idx) == RR_OK);
+		CHECK(rr_file_open(seg, RR_FILE_READ, &f) == RR_OK && rr_file_size(&f, &size) == RR_OK);
+		rr_file_close(&f);
+		CHECK(rr_seqindex_open(idx, p, 0, size, &ix) == RR_OK);
+		CHECK(rr_seqindex_count(ix) >= 3);
+		rr_seqindex_close(ix);
+	}
+
+	CHECK(append_range(segs, INDEX_MESSAGES + 1u, INDEX_MESSAGES + INDEX_NEWER) == 0);
+	return 0;
+}
+
+/* A read that starts late does not touch the blocks before the index entry: a bad block there is
+ * not met. A read from the start, or a file without a usable index, meets it. */
+static int test_index_seek(const uint8_t *k)
+{
+	rr_segment_t *segs[PARTS];
+	rr_topic_reader_t *r;
+	rr_topic_msg_t m;
+	bool got = false;
+	char seg[256];
+	char idx[256];
+	const uint64_t total = INDEX_MESSAGES + INDEX_NEWER;
+
+	cleanup();
+	CHECK(make_indexed(k, segs) == 0);
+
+	CHECK(rr_topic_reader_open(DIR, PARTS, k, 1, &r) == RR_OK);
+	CHECK(expect_range(r, total + 1u, 1, total) == 0);
+	rr_topic_reader_close(r);
+
+	CHECK(rr_topic_reader_open(DIR, PARTS, k, 4000, &r) == RR_OK);
+	CHECK(expect_range(r, total + 1u, 4000, total) == 0);
+	rr_topic_reader_close(r);
+
+	/* A damaged index is not used and does no harm. */
+	CHECK(rr_seqindex_path(DIR, 2, 0, idx, sizeof(idx)) == RR_OK);
+	CHECK(flip_byte(idx, 200) == 0);
+	CHECK(rr_topic_reader_open(DIR, PARTS, k, 4000, &r) == RR_OK);
+	CHECK(expect_range(r, total + 1u, 4000, total) == 0);
+	rr_topic_reader_close(r);
+
+	/* Damage the first block of partition 1. */
+	CHECK(rr_segment_file_path(DIR, 1, 0, seg, sizeof(seg)) == RR_OK);
+	CHECK(flip_byte(seg, RR_FILE_HEADER_BYTES + RR_BLOCK_HEADER_BYTES + 3u) == 0);
+
+	CHECK(rr_topic_reader_open(DIR, PARTS, k, 1, &r) == RR_OK);
+	CHECK(rr_topic_reader_next(r, total + 1u, &m, &got) != RR_OK);
+	rr_topic_reader_close(r);
+
+	CHECK(rr_topic_reader_open(DIR, PARTS, k, 4000, &r) == RR_OK);
+	CHECK(rr_topic_reader_next(r, total + 1u, &m, &got) == RR_OK && got && m.topic_seq == 4000);
+	rr_topic_reader_close(r);
+
+	/* Without its index the same read scans from the start and meets the damage. */
+	CHECK(rr_seqindex_path(DIR, 1, 0, idx, sizeof(idx)) == RR_OK);
+	CHECK(rr_file_unlink(idx) == RR_OK);
+	CHECK(rr_topic_reader_open(DIR, PARTS, k, 4000, &r) == RR_OK);
+	CHECK(rr_topic_reader_next(r, total + 1u, &m, &got) != RR_OK);
+	rr_topic_reader_close(r);
+
+	for (uint32_t p = 0; p < PARTS; p++) {
+		rr_segment_close(segs[p]);
+	}
+
+	cleanup();
+	return 0;
+}
+
+static uint64_t first_match(uint32_t part, uint64_t ts)
+{
+	uint64_t s = ts > 1000u ? ts - 1000u : 1u;
+
+	while (s % PARTS != part) {
+		s++;
+	}
+
+	return s;
+}
+
+static int test_time_hint(const uint8_t *k)
+{
+	rr_segment_t *segs[PARTS];
+	const uint64_t last = INDEX_MESSAGES + INDEX_NEWER;
+	const uint64_t times[] = {1, 1001, 3000, 5400, 5500, 5530, 5531, 100000};
+
+	cleanup();
+	CHECK(make_indexed(k, segs) == 0);
+
+	for (uint32_t p = 0; p < PARTS; p++) {
+		uint64_t seq = 0;
+		bool has = false;
+
+		for (size_t i = 0; i < sizeof(times) / sizeof(times[0]); i++) {
+			uint64_t want = first_match(p, times[i]);
+
+			CHECK(rr_segment_time_hint(DIR, p, times[i], &seq, &has) == RR_OK && has);
+
+			/* Never past the first message of the partition that matches. */
+			CHECK(want > last ? seq <= last : seq <= want);
+			CHECK(seq % PARTS == p);
+		}
+
+		/* A late time skips the early blocks. */
+		CHECK(rr_segment_time_hint(DIR, p, 1000u + 4400u, &seq, &has) == RR_OK && has);
+		CHECK(seq > 2000);
+
+		/* Before everything: the first message of the partition. */
+		CHECK(rr_segment_time_hint(DIR, p, 1, &seq, &has) == RR_OK && has);
+		CHECK(seq == (p == 0 ? PARTS : p));
+	}
+
+	/* Inside the newest file, which has no index: its first message. */
+	uint64_t seq = 0;
+	bool has = false;
+
+	CHECK(rr_segment_time_hint(DIR, 0, 1000u + last, &seq, &has) == RR_OK && has);
+	CHECK(seq > INDEX_MESSAGES);
+
+	CHECK(rr_segment_time_hint(DIR, 7, 5, &seq, &has) == RR_OK && !has);
+
+	for (uint32_t p = 0; p < PARTS; p++) {
+		rr_segment_close(segs[p]);
+	}
+
+	cleanup();
+	return 0;
+}
+
 int main(void)
 {
 	memset(kek, 0x5A, sizeof(kek));
@@ -524,5 +692,9 @@ int main(void)
 	CHECK(test_file_list_and_torn() == 0);
 	CHECK(test_find_many_files(NULL) == 0);
 	CHECK(test_find_many_files(kek) == 0);
+	CHECK(test_index_seek(NULL) == 0);
+	CHECK(test_index_seek(kek) == 0);
+	CHECK(test_time_hint(NULL) == 0);
+	CHECK(test_time_hint(kek) == 0);
 	return 0;
 }

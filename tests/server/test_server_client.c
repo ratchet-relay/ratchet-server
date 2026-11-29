@@ -24,6 +24,7 @@
 #include "server/server.h"
 #include "storage/segment.h"
 #include "storage/segment_files.h"
+#include "storage/seqindex.h"
 #include "testclient.h"
 #include "testpki.h"
 
@@ -192,6 +193,7 @@ static void make_config(int i, int nodes, const char *admin)
 	uint32_t k = 0;
 
 	rr_config_defaults(c);
+	c->global.segment_bytes_min = 1;
 	g = &c->global;
 	g->node_id = (uint32_t) i + 1;
 	g->encryption_enabled = false;
@@ -1556,6 +1558,70 @@ static int test_duplicate_ids(void)
 	return 0;
 }
 
+typedef struct ext_count {
+	const char *ext;
+	int count;
+} ext_count_t;
+
+static rr_status_t ext_visit(const char *name, void *ctx)
+{
+	ext_count_t *e = ctx;
+	size_t len = strlen(name);
+	size_t elen = strlen(e->ext);
+
+	if (len > elen && strcmp(name + len - elen, e->ext) == 0) {
+		e->count++;
+	}
+
+	return RR_OK;
+}
+
+/* Files with the extension ext in one partition folder of a topic folder. */
+static int count_part_files(const char *dir, uint32_t part, const char *ext, int *count)
+{
+	char pdir[256];
+	ext_count_t e = {.ext = ext, .count = 0};
+
+	CHECK(rr_segment_part_dir(dir, part, pdir, sizeof(pdir)) == RR_OK);
+	CHECK(rr_dir_list(pdir, ext_visit, &e) == RR_OK);
+	*count = e.count;
+	return 0;
+}
+
+/* Every sealed segment file has a sequence index and the newest file has none. */
+static int check_seq_indexes(const char *dir, uint32_t parts)
+{
+	for (uint32_t p = 0; p < parts; p++) {
+		int segs = 0;
+		int idxs = 0;
+
+		CHECK(count_part_files(dir, p, ".prt", &segs) == 0);
+		CHECK(count_part_files(dir, p, ".sqx", &idxs) == 0);
+		CHECK(segs >= 1 && idxs == segs - 1);
+	}
+
+	return 0;
+}
+
+/* The sequence index of a segment file opens and fits the file. */
+static int seq_index_valid(const char *dir, uint32_t part, uint64_t base)
+{
+	char seg[256];
+	char idx[256];
+	rr_file_t f;
+	uint64_t size = 0;
+	rr_seqindex_t *ix = NULL;
+
+	CHECK(rr_segment_file_path(dir, part, base, seg, sizeof(seg)) == RR_OK);
+	CHECK(rr_seqindex_path(dir, part, base, idx, sizeof(idx)) == RR_OK);
+	CHECK(rr_file_open(seg, RR_FILE_READ, &f) == RR_OK && rr_file_size(&f, &size) == RR_OK);
+	rr_file_close(&f);
+	CHECK(rr_seqindex_open(idx, part, base, size, &ix) == RR_OK);
+	CHECK(rr_seqindex_count(ix) >= 1);
+	rr_seqindex_close(ix);
+	return 0;
+}
+
 #define ROLL_MESSAGES 40u
 #define ROLL_TAIL 10u
 
@@ -1689,10 +1755,25 @@ static int test_duplicate_ids_across_rolls(void)
 	CHECK(rr_file_unlink(path) == RR_OK);
 	snprintf(path, sizeof(path), ROOT "/n1/topics/events/%s", names.name[1]);
 	CHECK(flip_byte(path, 192 + 100) == 0);
+
+	/* The same for the sequence indexes of the first two files of a partition. */
+	uint64_t *bases = NULL;
+	size_t nbases = 0;
+
+	CHECK(rr_segment_list(ROOT "/n1/topics/events", 0, &bases, &nbases) == RR_OK && nbases >= 3);
+	CHECK(rr_seqindex_path(ROOT "/n1/topics/events", 0, bases[0], path, sizeof(path)) == RR_OK);
+	CHECK(rr_file_unlink(path) == RR_OK);
+	CHECK(rr_seqindex_path(ROOT "/n1/topics/events", 0, bases[1], path, sizeof(path)) == RR_OK);
+	CHECK(flip_byte(path, 165) == 0);
+
 	CHECK(start_nodes(1, ADMIN) == 0);
 	CHECK(connect_as(&user, ports[0], "user") == 0);
 	CHECK(all_conflict(&user, 500, ROLL_MESSAGES) == 0);
 	CHECK(list_indexes(ROOT "/n1/topics/events", &names) == 0 && names.count >= before);
+	CHECK(check_seq_indexes(ROOT "/n1/topics/events", 2) == 0);
+	CHECK(seq_index_valid(ROOT "/n1/topics/events", 0, bases[0]) == 0);
+	CHECK(seq_index_valid(ROOT "/n1/topics/events", 0, bases[1]) == 0);
+	rr_free(bases);
 
 	rrt_client_close(&user);
 	stop_nodes(1);
@@ -2491,6 +2572,8 @@ static int test_consume_across_rolls(void)
 		rr_free(bases);
 	}
 
+	CHECK(check_seq_indexes(ROOT "/n1/topics/events", 2) == 0);
+
 	CHECK(connect_as(&c, ports[0], "user") == 0);
 	CHECK(subscribe_ok(&c, 30, RR_NET_SUB_BATCH, "app", &ok) == 0);
 	CHECK(ok.cursor == 0);
@@ -2615,6 +2698,9 @@ static int test_retention(void)
 	CHECK(publish(&user, 100, RR_NET_PUBLISH_ALONE, "events", 100, 10, &r) == 0);
 	CHECK(is_publish_ok(&r, 100, 1, RR_NET_MSG_OK, 0));
 	CHECK(wait_cut() == 0);
+
+	/* A file that retention deleted took its sequence index with it. */
+	CHECK(check_seq_indexes(ROOT "/n1/topics/events", 2) == 0);
 
 	/* The open subscription is behind the cut: its next message is gone. */
 	CHECK(read_closing_error(&slow, RR_NET_ERR_CURSOR_BEHIND_RETENTION) == 0);

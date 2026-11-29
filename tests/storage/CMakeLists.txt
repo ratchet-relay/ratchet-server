@@ -17,3 +17,7 @@ add_test(NAME txlog COMMAND test_txlog)
 add_executable(test_idindex test_idindex.c)
 target_link_libraries(test_idindex PRIVATE rr_storage)
 add_test(NAME idindex COMMAND test_idindex)
+
+add_executable(test_seqindex test_seqindex.c)
+target_link_libraries(test_seqindex PRIVATE rr_storage)
+add_test(NAME seqindex COMMAND test_seqindex)

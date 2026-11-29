@@ -402,6 +402,7 @@ static int test_validate_topic_defaults(void)
 	                     "[topic_defaults]\npartitions = 65\n",
 	                     "[resources]\nwriter_threads = 65\n",
 	                     "[topic_defaults]\nsegment_bytes = 0\n",
+	                     "[topic_defaults]\nsegment_bytes = 15MB\n",
 	                     "[topic_defaults]\nindex_interval_bytes = 0\n",
 	                     "[topic_defaults]\ntime_index_interval_ms = 0\n",
 	                     "[topic_defaults]\nmax_message_bytes = 9MB\n",
