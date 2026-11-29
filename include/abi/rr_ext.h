@@ -114,6 +114,57 @@ typedef struct rr_ext_setting_def {
 #define RR_EXT_ENUM(key, def, choices)                                                             \
 	RR_EXT_SETTING_ENTRY(RR_EXT_SETTING_ENUM, 0, key, def, 0, 0, choices)
 
+/*
+ * Commands. An extension registers ops in rr_ext_init with register_command. A client calls one op
+ * with the frame EXT_COMMAND. The server checks the right of the principal first: the action that
+ * the op declares, on the topic name for a TOPIC op, or on "*" for a GLOBAL op. A TOPIC op gets a
+ * topic that has enabled the extension. A GLOBAL op gets an empty topic. The handler runs on the
+ * leader, on the thread of the client connection, and may block for a short time. It must not log
+ * the body, which can hold payload data.
+ */
+#define RR_EXT_CMD_TOPIC 1u
+#define RR_EXT_CMD_GLOBAL 2u
+
+/* The actions an op can need. The values are those of the ACL actions of the server. */
+#define RR_EXT_ACTION_CONSUME 2u
+#define RR_EXT_ACTION_ADMIN 4u
+
+#define RR_EXT_CMD_OP_MAX 31u
+#define RR_EXT_COMMANDS_MAX 16u
+#define RR_EXT_CMD_BODY_MAX (1024u * 1024u) /* the request and the reply, each */
+#define RR_EXT_VERDICT_TEXT_MAX 256u        /* with the end mark */
+
+typedef struct rr_ext_command {
+	uint32_t size;
+	const char *topic;     /* "" for a GLOBAL op */
+	const char *principal; /* the caller, read only */
+	const uint8_t *body;   /* the request, body_len bytes, may be NULL when body_len is 0 */
+	size_t body_len;
+} rr_ext_command_t;
+
+/*
+ * The handler fills data (room for cap bytes) and sets len, and returns 0. For an error it returns
+ * a code above 0 (its own meaning) and may write a text of at most RR_EXT_VERDICT_TEXT_MAX - 1
+ * bytes into text. The text must never hold payload values: the server sends it to the client.
+ */
+typedef struct rr_ext_reply {
+	uint32_t size;
+	uint8_t *data;
+	size_t cap;
+	size_t len;
+	char text[RR_EXT_VERDICT_TEXT_MAX];
+} rr_ext_reply_t;
+
+typedef int (*rr_ext_command_fn)(void *ctx, const rr_ext_command_t *in, rr_ext_reply_t *out);
+
+typedef struct rr_ext_command_def {
+	uint32_t size;
+	const char *op;  /* 1 to RR_EXT_CMD_OP_MAX bytes of a-z, 0-9 and _ */
+	uint32_t scope;  /* RR_EXT_CMD_TOPIC or RR_EXT_CMD_GLOBAL */
+	uint32_t action; /* RR_EXT_ACTION_CONSUME or RR_EXT_ACTION_ADMIN */
+	rr_ext_command_fn fn;
+} rr_ext_command_def_t;
+
 /* The server passes this table to rr_ext_init. It stays valid until rr_ext_shutdown returns. */
 typedef struct rr_ext_host {
 	uint32_t size;        /* bytes in this struct. A larger size means newer fields at the end */
@@ -181,6 +232,13 @@ typedef struct rr_ext_host {
 	int (*file_write)(void *host_ctx, const char *name, const void *data, size_t len);
 	int (*file_remove)(void *host_ctx, const char *name);
 	int (*file_list)(void *host_ctx, int (*visit)(void *user, const char *name), void *user);
+
+	/*
+	 * Only inside rr_ext_init, or in the init of an extension that is added at run time. Declares
+	 * one op. Returns 0, or -1 for a bad definition, a repeated op or a full table
+	 * (RR_EXT_COMMANDS_MAX). The ctx of the handler is the one that rr_ext_init returned.
+	 */
+	int (*register_command)(void *host_ctx, const rr_ext_command_def_t *def);
 } rr_ext_host_t;
 
 #define RR_EXT_FILE_NAME_MAX 64u
