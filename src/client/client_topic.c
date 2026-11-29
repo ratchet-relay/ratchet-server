@@ -184,6 +184,11 @@ static rrc_status_t list_pass(rrc_conn_t *c, const char *pattern, rrc_topic_info
 		list[i].encrypted = r.encrypted;
 		list[i].settings_version = r.settings_version;
 		list[i].ext_version = r.ext_version;
+		list[i].extension_count = r.exts.count;
+
+		for (size_t k = 0; k < r.exts.count; k++) {
+			snprintf(list[i].extensions[k], sizeof(list[i].extensions[k]), "%s", r.exts.name[k]);
+		}
 	}
 
 	*stale = 0;

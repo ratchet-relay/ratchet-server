@@ -1380,6 +1380,20 @@ static int is_ext_ok(const reply_t *r, uint32_t rid, uint16_t flags, int has_ind
 	       ok.added == added && ok.removed == removed && ok.enabled == enabled;
 }
 
+/* The reply of TOPIC_LIST for the topic lists its enabled extension, or none when name is NULL. */
+static int lists_ext(rrt_client_t *c, uint32_t rid, const char *topic, const char *name)
+{
+	reply_t r;
+	rr_net_topic_info_t m;
+
+	CHECK(topic_list_for(c, rid, 0, topic, &r) == 0);
+	CHECK(r.type == RR_NET_FRAME_TOPIC_INFO);
+	CHECK(rr_net_topic_info_decode(r.body, r.len, &m) == RR_OK);
+	CHECK(m.exts.count == (name != NULL ? 1 : 0));
+	CHECK(name == NULL || strcmp(m.exts.name[0], name) == 0);
+	return 0;
+}
+
 static int test_topic_ext(void)
 {
 	rr_ext_manager_t *m = NULL;
@@ -1412,12 +1426,15 @@ static int test_topic_ext(void)
 	/* An enable bumps the version, a stale version is refused, a repeat alters nothing. */
 	CHECK(ext_change(&admin, 7, "orders", 1, 0, "test_veto", NULL, &r) == 0);
 	CHECK(is_ext_ok(&r, 7, 0, 1, 2, 1, 0, 1));
+	CHECK(lists_ext(&admin, 70, "orders", "test_veto") == 0);
+	CHECK(lists_ext(&admin, 71, "nothing", NULL) == 0);
 	CHECK(ext_change(&admin, 8, "orders", 1, 0, "test_veto", NULL, &r) == 0);
 	CHECK(is_error(&r, 8, RR_NET_ERR_TOPIC_VERSION));
 	CHECK(ext_change(&admin, 9, "orders", 2, 0, "test_veto", NULL, &r) == 0);
 	CHECK(is_ext_ok(&r, 9, 0, 0, 2, 0, 0, 1));
 	CHECK(ext_change(&admin, 10, "orders", 2, 0, NULL, "test_veto", &r) == 0);
 	CHECK(is_ext_ok(&r, 10, 0, 1, 3, 0, 1, 0));
+	CHECK(lists_ext(&admin, 100, "orders", NULL) == 0);
 
 	/* A create with an extension is atomic: a missing one leaves no topic behind. */
 	CHECK(create_ext(&admin, 11, "audit", "not_loaded", &r) == 0);

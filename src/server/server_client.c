@@ -756,6 +756,11 @@ static void handle_topic_list(struct rr_server *srv, client_req_t *req)
 		r.settings_version = found.settings_version;
 		r.ext_version = found.ext_version;
 		snprintf(r.name, sizeof(r.name), "%s", found.name);
+		r.exts.count = (uint8_t) found.ext_count;
+
+		for (uint32_t i = 0; i < found.ext_count; i++) {
+			snprintf(r.exts.name[i], sizeof(r.exts.name[i]), "%s", found.exts[i].name);
+		}
 	}
 
 	if (rr_net_topic_info_encode(&r, req->reply->body, &len) == RR_OK) {

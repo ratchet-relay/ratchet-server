@@ -130,6 +130,28 @@ static int parse(int argc, char **argv, void (*usage)(FILE *), cli_conn_opts_t *
 	return -1;
 }
 
+/* The enabled extension names, joined by commas, or "-" for none. */
+static void join_exts(const rrc_topic_info_t *t, char *out, size_t cap)
+{
+	size_t used = 0;
+
+	out[0] = '\0';
+
+	for (size_t i = 0; i < t->extension_count && used < cap; i++) {
+		int n = snprintf(out + used, cap - used, "%s%s", i > 0 ? "," : "", t->extensions[i]);
+
+		if (n < 0) {
+			break;
+		}
+
+		used += (size_t) n;
+	}
+
+	if (t->extension_count == 0) {
+		snprintf(out, cap, "-");
+	}
+}
+
 int topic_list(int argc, char **argv)
 {
 	cli_conn_opts_t conn;
@@ -157,16 +179,18 @@ int topic_list(int argc, char **argv)
 		fputs("no topics\n", stderr);
 	} else {
 		qsort(topics, count, sizeof(*topics), by_name);
-		printf("%-40s %10s %14s %9s %12s\n", "NAME", "PARTITIONS", "RETENTION", "ENCRYPTED",
-		       "MESSAGES");
+		printf("%-40s %10s %14s %9s %12s %s\n", "NAME", "PARTITIONS", "RETENTION", "ENCRYPTED",
+		       "MESSAGES", "EXTENSIONS");
 
 		for (size_t i = 0; i < count; i++) {
 			char ret[32];
+			char exts[RRC_EXTS_MAX * (RRC_EXT_NAME_MAX + 1u)];
 
 			format_duration(topics[i].retention_ms, ret, sizeof(ret));
-			printf("%-40s %10u %14s %9s %12llu\n", topics[i].name, (unsigned) topics[i].partitions,
-			       ret, topics[i].encrypted ? "yes" : "no",
-			       (unsigned long long) topics[i].messages);
+			join_exts(&topics[i], exts, sizeof(exts));
+			printf("%-40s %10u %14s %9s %12llu %s\n", topics[i].name,
+			       (unsigned) topics[i].partitions, ret, topics[i].encrypted ? "yes" : "no",
+			       (unsigned long long) topics[i].messages, exts);
 		}
 	}
 
@@ -209,6 +233,7 @@ int topic_show(int argc, char **argv)
 	} else {
 		const rrc_topic_info_t *t = &topics[0];
 		char text[32];
+		char exts[RRC_EXTS_MAX * (RRC_EXT_NAME_MAX + 1u)];
 
 		printf("name:              %s\n", t->name);
 		printf("id:                %u\n", (unsigned) t->topic_id);
@@ -221,6 +246,8 @@ int topic_show(int argc, char **argv)
 		printf("retention:         %s\n", text);
 		printf("encrypted:         %s\n", t->encrypted ? "yes" : "no");
 		printf("messages:          %llu\n", (unsigned long long) t->messages);
+		join_exts(t, exts, sizeof(exts));
+		printf("extensions:        %s\n", exts);
 	}
 
 	rrc_topic_free(topics);
