@@ -4,7 +4,7 @@
 #include "cli_common.h"
 #include "rr_topic.h"
 
-enum { OPT_DRY_RUN = CLI_OPT_FIRST_FREE };
+enum { OPT_DRY_RUN = CLI_OPT_FIRST_FREE, OPT_FORCE };
 
 static void usage(FILE *to, int enable)
 {
@@ -23,9 +23,15 @@ static void usage(FILE *to, int enable)
 	}
 
 	fputs("Options:\n"
-	      "  --dry-run    check the change and change nothing\n"
-	      "  -h, --help   show this text\n\n",
+	      "  --dry-run    check the change and change nothing\n",
 	      to);
+
+	if (enable) {
+		fputs("  --force      enable it even when a node lacks the extension or is not known\n",
+		      to);
+	}
+
+	fputs("  -h, --help   show this text\n\n", to);
 
 	if (to == stderr) {
 		cli_conn_opts_usage();
@@ -48,7 +54,8 @@ static int report_ext(const rrc_conn_t *c, rrc_status_t st)
 
 	if (st == RRC_ERR_SERVER && rrc_last_server_error(c) == RRC_SRV_EXT_MISSING) {
 		fputs("rr_topic: a node has not loaded the extension: nothing was changed\n"
-		      "rr_topic: load it on every node ([extensions] in rr.conf, then rr_ctl reload)\n",
+		      "rr_topic: load it on every node ([extensions] in rr.conf, then rr_ctl reload), or "
+		      "use --force\n",
 		      stderr);
 		return CLI_EXIT_FAIL;
 	}
@@ -59,6 +66,7 @@ static int report_ext(const rrc_conn_t *c, rrc_status_t st)
 static int topic_ext(int argc, char **argv, int enable)
 {
 	static const struct option longopts[] = {{"dry-run", no_argument, NULL, OPT_DRY_RUN},
+	                                         {"force", no_argument, NULL, OPT_FORCE},
 	                                         {"help", no_argument, NULL, 'h'},
 	                                         CLI_COMMON_LONG_OPTIONS,
 	                                         {NULL, 0, NULL, 0}};
@@ -90,6 +98,14 @@ static int topic_ext(int argc, char **argv, int enable)
 		switch (code) {
 			case OPT_DRY_RUN:
 				dry_run = 1;
+				break;
+			case OPT_FORCE:
+				if (!enable) {
+					usage(stderr, enable);
+					return CLI_EXIT_USAGE;
+				}
+
+				change.force = 1;
 				break;
 			case 'h':
 				usage(stdout, enable);

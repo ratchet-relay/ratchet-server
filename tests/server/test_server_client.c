@@ -1351,7 +1351,8 @@ static int ext_change(rrt_client_t *c, uint32_t rid, const char *topic, uint32_t
 	return recv_reply(c, r);
 }
 
-static int create_ext(rrt_client_t *c, uint32_t rid, const char *name, const char *ext, reply_t *r)
+static int create_ext(rrt_client_t *c, uint32_t rid, const char *name, const char *ext, int force,
+                      reply_t *r)
 {
 	rr_net_topic_create_t m = {0};
 	uint8_t body[RR_NET_TOPIC_CREATE_MAX_BYTES];
@@ -1363,6 +1364,7 @@ static int create_ext(rrt_client_t *c, uint32_t rid, const char *name, const cha
 	snprintf(m.name, sizeof(m.name), "%s", name);
 	snprintf(m.exts.name[0], sizeof(m.exts.name[0]), "%s", ext);
 	m.exts.count = 1;
+	m.force = force != 0;
 	CHECK(rr_net_topic_create_encode(&m, body, &len) == RR_OK);
 	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_TOPIC_CREATE, body, len) == 0);
 	return recv_reply(c, r);
@@ -1437,10 +1439,10 @@ static int test_topic_ext(void)
 	CHECK(lists_ext(&admin, 100, "orders", NULL) == 0);
 
 	/* A create with an extension is atomic: a missing one leaves no topic behind. */
-	CHECK(create_ext(&admin, 11, "audit", "not_loaded", &r) == 0);
+	CHECK(create_ext(&admin, 11, "audit", "not_loaded", 0, &r) == 0);
 	CHECK(is_error(&r, 11, RR_NET_ERR_EXT_MISSING));
 	CHECK(create(&admin, 12, "audit", 1, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 12, &id));
-	CHECK(create_ext(&admin, 13, "billing", "test_veto", &r) == 0 && is_ok(&r, 13, &id));
+	CHECK(create_ext(&admin, 13, "billing", "test_veto", 0, &r) == 0 && is_ok(&r, 13, &id));
 	CHECK(ext_change(&admin, 14, "billing", 1, 0, NULL, "test_veto", &r) == 0);
 	CHECK(is_ext_ok(&r, 14, 0, 1, 2, 0, 1, 0));
 
@@ -3306,6 +3308,73 @@ static int test_seek(void)
 }
 
 /* A consumer on a follower: its SEEK goes to the leader as a SET and comes back through the log. */
+/* One of three nodes is down for longer than the report age: the leader cannot know it has it. */
+static int test_topic_ext_force(void)
+{
+	rr_ext_manager_t *m = NULL;
+	rrt_client_t admin;
+	reply_t r;
+	uint16_t leader_port = 0;
+	uint32_t id = 0;
+	uint64_t now = 0;
+	uint64_t end = 0;
+	int found = 0;
+	int down = -1;
+
+	clean_nodes();
+	CHECK(load_veto(&m) == 0);
+	CHECK(start_nodes(NODES, ADMIN) == 0);
+	rr_clock_monotonic_us(&now);
+	end = now / 1000 + 30000;
+
+	while (!found && now / 1000 < end) {
+		for (int i = 0; i < NODES; i++) {
+			uint16_t to = 0;
+
+			if (try_create(ports[i], "events", 100u + (uint32_t) i, &to, &id) == OUT_OK) {
+				leader_port = ports[i];
+				found = 1;
+			}
+		}
+
+		sleep_ms(50);
+		rr_clock_monotonic_us(&now);
+	}
+
+	CHECK(found);
+
+	for (int i = 0; i < NODES; i++) {
+		down = down < 0 && ports[i] != leader_port ? i : down;
+	}
+
+	rr_server_stop(srv[down]);
+	rr_thread_join(&threads[down], NULL);
+	rr_server_destroy(srv[down]);
+	srv[down] = NULL;
+	sleep_ms(3600);
+
+	CHECK(connect_as(&admin, leader_port, "admin") == 0);
+	CHECK(ext_change(&admin, 2, "events", 1, 0, "test_veto", NULL, &r) == 0);
+	CHECK(is_error(&r, 2, RR_NET_ERR_EXT_MISSING));
+	CHECK(ext_change(&admin, 3, "events", 1, RR_NET_EXT_DRY_RUN, "test_veto", NULL, &r) == 0);
+	CHECK(is_error(&r, 3, RR_NET_ERR_EXT_MISSING));
+	CHECK(create_ext(&admin, 4, "audit", "test_veto", 0, &r) == 0);
+	CHECK(is_error(&r, 4, RR_NET_ERR_EXT_MISSING));
+
+	CHECK(ext_change(&admin, 5, "events", 1, RR_NET_EXT_FORCE, "test_veto", NULL, &r) == 0);
+	CHECK(is_ext_ok(&r, 5, 0, 1, 2, 1, 0, 1));
+	CHECK(create_ext(&admin, 6, "audit", "test_veto", 1, &r) == 0 && is_ok(&r, 6, &id));
+
+	/* A disable needs no check. */
+	CHECK(ext_change(&admin, 7, "events", 2, 0, NULL, "test_veto", &r) == 0);
+	CHECK(is_ext_ok(&r, 7, 0, 1, 3, 0, 1, 0));
+
+	rrt_client_close(&admin);
+	stop_nodes(NODES);
+	rr_ext_unload(m);
+	return 0;
+}
+
 static int test_seek_follower(void)
 {
 	rrt_client_t admin;
@@ -4106,6 +4175,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_topic_ext();
+	}
+
+	if (rc == 0) {
+		rc = test_topic_ext_force();
 	}
 
 	if (rc == 0) {

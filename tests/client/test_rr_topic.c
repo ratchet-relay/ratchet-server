@@ -660,6 +660,8 @@ static int test_ext_usage(void)
 	CHECK(run_plain("enable-extension --port 0 a e") == 2);
 	CHECK(run_plain("enable-extension a e1 e2 e3 e4 e5 e6 e7 e8 e9") == 2);
 	CHECK(run_plain("create-topic --extension") == 2);
+	CHECK(run_plain("disable-extension --force a e") == 2);
+	CHECK(run_plain("enable-extension --force --help") == 0);
 	return 0;
 }
 
@@ -676,6 +678,9 @@ static int test_ext(void)
 	CHECK(run_err("admin", port, "enable-extension --dry-run ext nothere", out, sizeof(out)) == 1);
 	CHECK(strstr(out, "has not loaded the extension") != NULL);
 	CHECK(run("admin", port, "enable-extension ext nothere") == 1);
+	/* --force skips only the member check: this node still has to have the extension. */
+	CHECK(run("admin", port, "enable-extension --force ext nothere") == 1);
+	CHECK(run("admin", port, "create-topic --force --extension nothere extmade") == 1);
 	CHECK(run("admin", port, "disable-extension ext nothere") == 1);
 	CHECK(run("admin", port, "enable-extension nosuch nothere") == 1);
 	CHECK(run("user", port, "enable-extension ext nothere") == 1);

@@ -10,7 +10,8 @@ enum {
 	OPT_SEGMENT,
 	OPT_RETENTION,
 	OPT_NO_ENC,
-	OPT_EXTENSION
+	OPT_EXTENSION,
+	OPT_FORCE
 };
 
 static void usage(FILE *to)
@@ -25,6 +26,7 @@ static void usage(FILE *to)
 	      "default\n"
 	      "  --no-encryption         store the topic in plain text; it cannot be turned on later\n"
 	      "  --extension NAME        enable an extension with the topic; repeat for more\n"
+	      "  --force                 with --extension: create it even when a node lacks it\n"
 	      "  -h, --help              show this text\n\n",
 	      to);
 
@@ -53,6 +55,7 @@ int topic_create(int argc, char **argv)
 	    {"retention", required_argument, NULL, OPT_RETENTION},
 	    {"no-encryption", no_argument, NULL, OPT_NO_ENC},
 	    {"extension", required_argument, NULL, OPT_EXTENSION},
+	    {"force", no_argument, NULL, OPT_FORCE},
 	    {"help", no_argument, NULL, 'h'},
 	    CLI_COMMON_LONG_OPTIONS,
 	    {NULL, 0, NULL, 0}};
@@ -118,6 +121,9 @@ int topic_create(int argc, char **argv)
 				exts[topic.extension_count++] = optarg;
 				topic.extensions = exts;
 				break;
+			case OPT_FORCE:
+				topic.force = 1;
+				break;
 			case 'h':
 				usage(stdout);
 				return CLI_EXIT_OK;
@@ -146,7 +152,13 @@ int topic_create(int argc, char **argv)
 
 	rrc_status_t st = rrc_topic_create(c, argv[optind], &topic, &made);
 
-	if (st != RRC_OK) {
+	if (st == RRC_ERR_SERVER && rrc_last_server_error(c) == RRC_SRV_EXT_MISSING) {
+		fputs("rr_topic: a node has not loaded the extension: no topic was created\n"
+		      "rr_topic: load it on every node ([extensions] in rr.conf, then rr_ctl reload), or "
+		      "use --force\n",
+		      stderr);
+		rc = CLI_EXIT_FAIL;
+	} else if (st != RRC_OK) {
 		rc = cli_report("rr_topic", c, st);
 	} else {
 		printf("created topic %s (id %u, log index %llu)\n", argv[optind], (unsigned) made.topic_id,

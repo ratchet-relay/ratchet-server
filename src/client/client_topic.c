@@ -70,6 +70,7 @@ rrc_status_t rrc_topic_create(rrc_conn_t *c, const char *name, const rrc_topic_o
 		m.max_message_bytes = opts->max_message_bytes;
 		m.retention_ms = opts->retention_ms;
 		m.encryption = opts->encryption;
+		m.force = opts->force != 0;
 
 		if (!fill_names(&m.exts, opts->extensions, opts->extension_count)) {
 			return RRC_ERR_ARG;
@@ -361,7 +362,7 @@ rrc_status_t rrc_topic_ext(rrc_conn_t *c, const char *name, const rrc_topic_ext_
 	}
 
 	m.request_id = c->next_id++;
-	m.flags = dry_run ? RR_NET_EXT_DRY_RUN : 0u;
+	m.flags = (dry_run ? RR_NET_EXT_DRY_RUN : 0u) | (change->force ? RR_NET_EXT_FORCE : 0u);
 	m.expected_version = change->expected_version;
 	snprintf(m.name, sizeof(m.name), "%s", name);
 

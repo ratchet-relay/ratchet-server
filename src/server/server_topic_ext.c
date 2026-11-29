@@ -56,8 +56,8 @@ static int find_name(const rr_topic_def_t *def, const char *name)
 }
 
 /* Build the new set into change and fill the impact. Nothing is proposed. */
-static rr_status_t check(rr_server_t *srv, const rr_server_ext_spec_t *spec, rr_ext_change_t *change,
-                         rr_server_ext_impact_t *out)
+static rr_status_t check(rr_server_t *srv, const rr_server_ext_spec_t *spec,
+                         rr_ext_change_t *change, rr_server_ext_impact_t *out)
 {
 	if (!rr_consensus_is_leader(srv->consensus)) {
 		return RR_ERR_DENIED;
@@ -196,7 +196,8 @@ rr_status_t rr_server_topic_ext(rr_server_t *srv, const rr_server_ext_spec_t *sp
 		return RR_ERR_INVALID;
 	}
 
-	st = rr_consensus_propose(srv->consensus, RR_TXLOG_TOPIC_EXT, size, fill_payload, &change, index);
+	st = rr_consensus_propose(srv->consensus, RR_TXLOG_TOPIC_EXT, size, fill_payload, &change,
+	                          index);
 
 	if (st != RR_OK) {
 		*index = 0;

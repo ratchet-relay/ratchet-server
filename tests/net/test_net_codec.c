@@ -501,8 +501,8 @@ static int test_client_frames(void)
 	r.host[RR_NET_REDIRECT_HOST_MAX] = 'h';
 	CHECK(rr_net_redirect_encode(&r, b, &len) == RR_ERR_INVALID);
 
-	rr_net_topic_create_t t = {3,        4,         1u << 30, 1u << 20, 86400000u, RR_NET_ENC_OFF,
-	                           "orders", {0, {{0}}}};
+	rr_net_topic_create_t t = {3,        4,          1u << 30, 1u << 20, 86400000u, RR_NET_ENC_OFF,
+	                           "orders", {0, {{0}}}, false};
 	rr_net_topic_create_t t2;
 
 	CHECK(rr_net_topic_create_encode(&t, b, &len) == RR_OK);
@@ -1220,6 +1220,16 @@ static int test_ext_frames(void)
 	}
 
 	CHECK(rr_net_topic_create_decode(b, len + 1, &c2) == RR_ERR_CORRUPT);
+	CHECK(!c2.force);
+	c.force = true;
+	CHECK(rr_net_topic_create_encode(&c, b, &len) == RR_OK && b[35] == RR_NET_EXT_FORCE);
+	CHECK(rr_net_topic_create_decode(b, len, &c2) == RR_OK && c2.force);
+	b[35] = RR_NET_EXT_DRY_RUN;
+	CHECK(rr_net_topic_create_decode(b, len, &c2) == RR_ERR_CORRUPT);
+	b[35] = 4;
+	CHECK(rr_net_topic_create_decode(b, len, &c2) == RR_ERR_CORRUPT);
+	c.force = false;
+	CHECK(rr_net_topic_create_encode(&c, b, &len) == RR_OK);
 	b[34] = 9;
 	CHECK(rr_net_topic_create_decode(b, len, &c2) == RR_ERR_CORRUPT);
 	b[34] = 1;
@@ -1248,8 +1258,10 @@ static int test_ext_frames(void)
 	b[15] = 1;
 	CHECK(rr_net_topic_ext_decode(b, len, &e2) == RR_ERR_CORRUPT);
 	b[15] = 0;
-	b[4] = 2;
+	b[4] = 4;
 	CHECK(rr_net_topic_ext_decode(b, len, &e2) == RR_ERR_CORRUPT);
+	b[4] = RR_NET_EXT_DRY_RUN | RR_NET_EXT_FORCE;
+	CHECK(rr_net_topic_ext_decode(b, len, &e2) == RR_OK && e2.flags == 3u);
 	b[4] = 1;
 	b[12] = 0;
 	b[13] = 0;
@@ -1262,7 +1274,7 @@ static int test_ext_frames(void)
 	set_names(&e.disable, one, 1);
 	CHECK(rr_net_topic_ext_encode(&e, b, &len) == RR_ERR_INVALID);
 	set_names(&e.disable, two, 1);
-	e.flags = 2;
+	e.flags = 4;
 	CHECK(rr_net_topic_ext_encode(&e, b, &len) == RR_ERR_INVALID);
 	e.flags = 0;
 	strcpy(e.name, "Bad Topic");

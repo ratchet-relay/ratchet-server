@@ -168,6 +168,7 @@ static void handle_topic_create(struct rr_server *srv, client_req_t *req)
 	spec.retention_ms = m.retention_ms;
 	spec.encryption = encryption_of(m.encryption);
 	spec.extension_count = m.exts.count;
+	spec.force = m.force;
 
 	for (size_t i = 0; i < m.exts.count; i++) {
 		spec.extensions[i] = m.exts.name[i];
@@ -589,6 +590,7 @@ static void handle_topic_ext(struct rr_server *srv, client_req_t *req)
 
 	spec.name = m.name;
 	spec.expected_version = m.expected_version;
+	spec.force = (m.flags & RR_NET_EXT_FORCE) != 0;
 	spec.enable_count = m.enable.count;
 	spec.disable_count = m.disable.count;
 
