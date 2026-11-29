@@ -62,6 +62,19 @@ rr_status_t rr_net_peers_start(const rr_net_peers_config_t *cfg, rr_net_peers_t 
 /* Stop and join every thread, close every link and free the queues. */
 void rr_net_peers_stop(rr_net_peers_t *p);
 
+/*
+ * Load the TLS files again and use them for every connection made after this call. A connection
+ * that is open keeps the context it was made with. All four files are read and checked first: on
+ * an error nothing changes and the status says why (RR_ERR_CRYPTO for a file that does not load or
+ * a key that does not match). peer_ca may be empty, as at start. The peer id prefix stays.
+ * Call it on the thread that owns the peers (the Raft thread).
+ */
+rr_status_t rr_net_peers_reload_tls(rr_net_peers_t *p, const char *cert, const char *key,
+                                    const char *ca, const char *peer_ca);
+
+/* How many TLS contexts were built: 1 at start, one more for each reload. For tests. */
+uint64_t rr_net_peers_tls_loads(const rr_net_peers_t *p);
+
 /* The port the listener is bound to. */
 uint16_t rr_net_peers_port(const rr_net_peers_t *p);
 

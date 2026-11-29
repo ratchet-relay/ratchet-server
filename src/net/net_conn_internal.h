@@ -2,6 +2,7 @@
 #define RR_NET_CONN_INTERNAL_H
 
 #include <openssl/ssl.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -21,6 +22,12 @@ typedef struct rr_net_tls {
 	bool separate_node_ca;
 	char id_prefix[RR_NET_PREFIX_MAX];
 } rr_net_tls_t;
+
+/* A counted tls object. A reload swaps it: a dial or an accept holds a reference to its own. */
+typedef struct rr_net_tls_ref {
+	rr_net_tls_t tls;
+	_Atomic uint32_t refs;
+} rr_net_tls_ref_t;
 
 /* The CA that must have signed the certificate of a peer. */
 typedef enum rr_net_ca { RR_NET_CA_NODE = 1, RR_NET_CA_CLIENT = 2 } rr_net_ca_t;

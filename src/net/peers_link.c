@@ -41,8 +41,17 @@ static rr_net_conn_t *dial_once(rr_net_link_t *l)
 {
 	rr_net_peers_t *p = l->owner;
 	rr_net_conn_t *c = NULL;
-	rr_status_t st = rr_net_conn_dial(&p->tls, l->host, l->port, l->id, (uint32_t) p->node_id,
+	rr_net_tls_ref_t *tls = rr_net_peers_tls_acquire(p);
+
+	if (tls == NULL) {
+		rest(l, RR_NET_RETRY_MS);
+		return NULL;
+	}
+
+	rr_status_t st = rr_net_conn_dial(&tls->tls, l->host, l->port, l->id, (uint32_t) p->node_id,
 	                                  p->group_id, RR_NET_CONNECT_MS, &c);
+
+	rr_net_tls_ref_release(tls);
 
 	if (st == RR_OK) {
 		return c;

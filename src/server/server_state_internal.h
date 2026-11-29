@@ -170,6 +170,7 @@ struct rr_server {
 	_Atomic bool sleeping;
 	_Atomic bool stopping;
 	_Atomic bool reload_requested;
+	int reload_tls; /* in one reload: 0 not tried, 1 loaded, 2 failed */
 	bool wake_ready;
 };
 

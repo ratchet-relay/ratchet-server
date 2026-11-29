@@ -164,9 +164,7 @@ void rr_net_peers_stop(rr_net_peers_t *p)
 
 	rr_socket_close(&p->listener);
 
-	if (p->tls_ready) {
-		rr_net_tls_destroy(&p->tls);
-	}
+	rr_net_peers_tls_free(p);
 
 	if (p->in_mu_ready) {
 		rr_mutex_destroy(&p->in_mu);
@@ -213,14 +211,12 @@ static rr_status_t start_threads(rr_net_peers_t *p)
 
 static rr_status_t build(rr_net_peers_t *p, const rr_net_peers_config_t *cfg)
 {
-	rr_status_t st = rr_net_tls_create(cfg->cert_path, cfg->key_path, cfg->ca_path,
-	                                   cfg->peer_ca_path, cfg->id_prefix, &p->tls);
+	rr_status_t st = rr_net_peers_tls_init(p, cfg);
 
 	if (st != RR_OK) {
 		return st;
 	}
 
-	p->tls_ready = true;
 	st = rr_mutex_init(&p->in_mu);
 
 	if (st != RR_OK) {
