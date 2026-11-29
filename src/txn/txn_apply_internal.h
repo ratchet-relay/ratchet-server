@@ -23,7 +23,10 @@ typedef struct apply_topic {
 	_Atomic uint64_t *visible;   /* next_seq as of the last finished entry. Other threads read it */
 	_Atomic uint64_t *first_seq; /* messages below it are gone. The apply thread writes it */
 	apply_part_t *parts;
-	rr_idset_t *ids; /* the ids of the messages in the window */
+	rr_idset_t *ids; /* the ids of the messages of the open files, and the reservations */
+	rr_idindex_t **sealed; /* the index of each sealed file in the window, oldest first */
+	size_t sealed_count;
+	size_t sealed_cap;
 	bool has_def;
 	rr_topic_def_t def; /* valid when has_def */
 } apply_topic_t;
@@ -148,6 +151,29 @@ rr_status_t rr_apply_messages(rr_apply_t *a, const uint8_t *payload, size_t len,
  */
 rr_status_t rr_apply_ids_reserve(rr_apply_t *a, const uint8_t *payload, size_t len,
                                  uint64_t owner, bool *conflict);
+
+/*
+ * Is the id taken in this topic: in the memory set, or in the index of a sealed file with a message
+ * in the window that is not newer than the apply. *owner is the reserving PREPARE, 0 for a message.
+ * An index that cannot be read is an error: the answer is unknown and the apply must stop.
+ */
+rr_status_t rr_apply_id_probe(const apply_topic_t *t, const uint8_t *id, bool *taken,
+                              uint64_t *owner);
+
+/* Take over an opened index of a sealed file. It is closed with the topic. */
+rr_status_t rr_apply_topic_add_sealed(apply_topic_t *t, rr_idindex_t *index);
+
+/* Close the indexes of the sealed files that hold nothing at or above the first sequence. */
+void rr_apply_topic_trim_sealed(apply_topic_t *t, uint64_t first_seq);
+
+void rr_apply_topic_free_sealed(apply_topic_t *t);
+
+/*
+ * The partition file of the topic has just been sealed and the next batch starts at next_seq: move
+ * the ids of the file out of the memory set into an index file.
+ */
+void rr_apply_seal_ids(rr_apply_t *a, apply_topic_t *t, uint32_t part, uint64_t base_offset,
+                       uint64_t next_seq);
 
 /* Give back the ids that owner reserved with this payload. */
 rr_status_t rr_apply_ids_release(rr_apply_t *a, const uint8_t *payload, size_t len,

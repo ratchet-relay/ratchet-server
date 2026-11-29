@@ -257,13 +257,20 @@ void rr_server_acl_warn_bootstrap(const struct rr_server *srv);
 rr_status_t rr_server_prepared_setup(struct rr_server *srv);
 
 /*
- * The apply step's way to read back the message ids of a topic (rr_apply_topic_ops_t scan_ids).
- * ctx is the server.
+ * The apply step's way to fill the duplicate window of a restored topic (rr_apply_topic_ops_t
+ * scan_ids): the ids of the open files, and the id indexes of the sealed files, which it makes
+ * again when one is missing or damaged. ctx is the server.
  */
 rr_status_t rr_server_scan_ids(void *ctx, const rr_topic_def_t *def, uint64_t first_seq,
-                               uint64_t end_seq,
-                               rr_status_t (*visit)(void *vctx, uint64_t seq, const uint8_t *id),
-                               void *vctx);
+                               uint64_t end_seq, const rr_apply_id_sink_t *sink);
+
+/*
+ * The apply step's way to write the id index of a sealed file and open it (rr_apply_topic_ops_t
+ * write_id_index). ctx is the server.
+ */
+rr_status_t rr_server_write_id_index(void *ctx, const rr_topic_def_t *def, uint32_t part,
+                                     uint64_t base_offset, rr_idindex_entry_t *entries, size_t n,
+                                     rr_idindex_t **out);
 
 /*
  * The lowest log index that the saved checkpoint still needs for a prepared transaction, or

@@ -8,6 +8,7 @@
 #include "format/crc32c.h"
 #include "format/file_header.h"
 #include "platform/file.h"
+#include "storage/segment_files.h"
 #include "storage/idindex.h"
 
 #define ENTRY_BYTES 24u
@@ -34,7 +35,7 @@
 #define M_CRC 40
 
 struct rr_idindex {
-	rr_file_t file;
+	char *path; /* the file is opened for each page read, so a handle holds no descriptor */
 	rr_aead_t *aead;
 	uint64_t count;
 	uint64_t min_seq;
@@ -373,10 +374,7 @@ rr_status_t rr_idindex_write(const rr_idindex_config_t *cfg, rr_idindex_entry_t 
 
 static void free_index(rr_idindex_t *ix)
 {
-	if (ix->file.fd >= 0) {
-		rr_file_close(&ix->file);
-	}
-
+	rr_free(ix->path);
 	rr_aead_destroy(ix->aead);
 	rr_free(ix->fences);
 	rr_free(ix->bloom);
@@ -386,11 +384,12 @@ static void free_index(rr_idindex_t *ix)
 }
 
 /* Read and open one blob that starts at off. */
-static rr_status_t read_blob(rr_idindex_t *ix, char kind, uint64_t off, size_t len, uint8_t *out)
+static rr_status_t read_blob(rr_idindex_t *ix, const rr_file_t *f, char kind, uint64_t off,
+                             size_t len, uint8_t *out)
 {
 	uint8_t *buf = rr_alloc(RR_MEM_INDEX, len + UNIT_OVER);
 	size_t got = 0;
-	rr_status_t st = buf == NULL ? RR_ERR_NOMEM : rr_file_pread(&ix->file, buf, len + UNIT_OVER, off, &got);
+	rr_status_t st = buf == NULL ? RR_ERR_NOMEM : rr_file_pread(f, buf, len + UNIT_OVER, off, &got);
 
 	if (st == RR_OK && got != len + UNIT_OVER) {
 		st = RR_ERR_CORRUPT;
@@ -439,22 +438,27 @@ rr_status_t rr_idindex_open(const char *path, const uint8_t *kek, rr_idindex_t *
 	rr_file_header_t h;
 	uint64_t size = 0;
 	size_t got = 0;
+	rr_file_t file = {.fd = -1};
 	rr_idindex_t *ix = RR_NEW(RR_MEM_INDEX, rr_idindex_t);
 
 	if (ix == NULL) {
 		return RR_ERR_NOMEM;
 	}
 
-	ix->file.fd = -1;
-
-	rr_status_t st = rr_file_open(path, RR_FILE_READ, &ix->file);
+	rr_status_t st = rr_file_open(path, RR_FILE_READ, &file);
 
 	if (st == RR_OK) {
-		st = rr_file_size(&ix->file, &size);
+		ix->path = rr_alloc(RR_MEM_INDEX, strlen(path) + 1u);
+		st = ix->path == NULL ? RR_ERR_NOMEM : RR_OK;
 	}
 
 	if (st == RR_OK) {
-		st = rr_file_pread(&ix->file, head, sizeof(head), 0, &got);
+		memcpy(ix->path, path, strlen(path) + 1u);
+		st = rr_file_size(&file, &size);
+	}
+
+	if (st == RR_OK) {
+		st = rr_file_pread(&file, head, sizeof(head), 0, &got);
 	}
 
 	if (st == RR_OK && got != sizeof(head)) {
@@ -501,12 +505,16 @@ rr_status_t rr_idindex_open(const char *path, const uint8_t *kek, rr_idindex_t *
 	uint64_t fence_len = (uint64_t) ix->pages * RR_IDEM_KEY_BYTES;
 
 	if (st == RR_OK && ix->pages > 0) {
-		st = read_blob(ix, KIND_FENCE, fence_off, (size_t) fence_len, ix->fences);
+		st = read_blob(ix, &file, KIND_FENCE, fence_off, (size_t) fence_len, ix->fences);
 	}
 
 	if (st == RR_OK) {
-		st = read_blob(ix, KIND_BLOOM, fence_off + (ix->pages > 0 ? fence_len + UNIT_OVER : 0),
+		st = read_blob(ix, &file, KIND_BLOOM, fence_off + (ix->pages > 0 ? fence_len + UNIT_OVER : 0),
 		               ix->bloom_bytes, ix->bloom);
+	}
+
+	if (file.fd >= 0) {
+		rr_file_close(&file);
 	}
 
 	if (st != RR_OK) {
@@ -545,8 +553,14 @@ rr_status_t rr_idindex_find(rr_idindex_t *ix, const uint8_t *id, uint64_t *seq, 
 	}
 
 	size_t got = 0;
-	rr_status_t st = rr_file_pread(&ix->file, ix->page, PAGE_STORED,
-	                               PAYLOAD_OFF + (uint64_t) lo * PAGE_STORED, &got);
+	rr_file_t file = {.fd = -1};
+	rr_status_t st = rr_file_open(ix->path, RR_FILE_READ, &file);
+
+	if (st == RR_OK) {
+		st = rr_file_pread(&file, ix->page, PAGE_STORED, PAYLOAD_OFF + (uint64_t) lo * PAGE_STORED,
+		                   &got);
+		rr_file_close(&file);
+	}
 
 	if (st == RR_OK && got != PAGE_STORED) {
 		st = RR_ERR_CORRUPT;
@@ -586,6 +600,33 @@ rr_status_t rr_idindex_find(rr_idindex_t *ix, const uint8_t *id, uint64_t *seq, 
 	return RR_OK;
 }
 
+rr_status_t rr_idindex_verify(rr_idindex_t *ix)
+{
+	rr_file_t file = {.fd = -1};
+	rr_status_t st = rr_file_open(ix->path, RR_FILE_READ, &file);
+
+	for (uint32_t p = 0; st == RR_OK && p < ix->pages; p++) {
+		size_t got = 0;
+
+		st = rr_file_pread(&file, ix->page, PAGE_STORED, PAYLOAD_OFF + (uint64_t) p * PAGE_STORED,
+		                   &got);
+
+		if (st == RR_OK && got != PAGE_STORED) {
+			st = RR_ERR_CORRUPT;
+		}
+
+		if (st == RR_OK) {
+			st = open_unit(ix->aead, KIND_PAGE, p, ix->page, PAGE_DATA, ix->plain);
+		}
+	}
+
+	if (file.fd >= 0) {
+		rr_file_close(&file);
+	}
+
+	return st;
+}
+
 uint64_t rr_idindex_count(const rr_idindex_t *ix)
 {
 	return ix->count;
@@ -616,4 +657,18 @@ void rr_idindex_close(rr_idindex_t *ix)
 	if (ix != NULL) {
 		free_index(ix);
 	}
+}
+
+rr_status_t rr_idindex_path(const char *dir, uint32_t part, uint64_t base_offset, char *out,
+                            size_t cap)
+{
+	rr_status_t st = rr_segment_file_path(dir, part, base_offset, out, cap);
+	size_t n = st == RR_OK ? strlen(out) : 0;
+
+	if (st != RR_OK || n < 4u || strcmp(out + n - 4u, ".rrs") != 0) {
+		return st != RR_OK ? st : RR_ERR_INVALID;
+	}
+
+	out[n - 1u] = 'i';
+	return RR_OK;
 }

@@ -6,6 +6,7 @@
 
 #include "core/status.h"
 #include "format/record.h"
+#include "storage/idindex.h"
 
 /*
  * The message ids of one topic that are in the duplicate window, held in memory. Each entry has the
@@ -40,6 +41,17 @@ rr_status_t rr_idset_settle(rr_idset_t *s, const uint8_t *id, uint64_t owner, ui
 
 /* Remove the id when it is reserved by owner. Returns 1 when removed. */
 int rr_idset_release(rr_idset_t *s, const uint8_t *id, uint64_t owner);
+
+/*
+ * Copy the committed entries (owner 0, in the window) that pick accepts into a new array, for
+ * writing an index file. *out is NULL when none. The caller frees it with rr_free.
+ */
+rr_status_t rr_idset_collect(const rr_idset_t *s,
+                             int (*pick)(const uint8_t *id, uint64_t seq, void *ctx), void *ctx,
+                             rr_idindex_entry_t **out, size_t *n);
+
+/* Remove the committed entry of the id, if there is one. */
+void rr_idset_forget(rr_idset_t *s, const uint8_t *id);
 
 /* Drop the entries below the floor to give the memory back. */
 rr_status_t rr_idset_prune(rr_idset_t *s);
