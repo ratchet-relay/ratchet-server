@@ -76,6 +76,7 @@ static const rr_config_key_t keys[] = {
     G("consume", "batch_max_bytes", RR_CFG_SIZE_U32, batch_max_bytes),
     G("logging", "level", RR_CFG_LOGLEVEL, log_level),
     G("logging", "format", RR_CFG_LOGFORMAT, log_format),
+    G("logging", "file", RR_CFG_STR, log_file),
     T("partitions", RR_CFG_U32, partitions),
     T("segment_bytes", RR_CFG_SIZE, segment_bytes),
     T("retention", RR_CFG_DURATION_MS, retention_ms),

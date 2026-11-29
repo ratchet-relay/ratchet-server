@@ -126,6 +126,11 @@ static rr_status_t validate_global(const rr_global_config_t *g, char *err, size_
 		            (unsigned) g->max_inflight_appends);
 	}
 
+	if (g->log_file[0] == '\0') {
+		return fail(err, err_len, "log file must not be empty, use %s for standard error (file = )",
+		            RR_LOG_FILE_STDERR);
+	}
+
 	if ((unsigned) g->log_level > (unsigned) RR_LOG_ERROR) {
 		return fail(err, err_len, "unknown logging level (level = %u)", (unsigned) g->log_level);
 	}

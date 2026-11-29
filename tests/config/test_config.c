@@ -780,13 +780,41 @@ static int test_pid_file(void)
 	return 0;
 }
 
+static int test_log_file(void)
+{
+	size_t n;
+
+	/* The default is the compiled-in log folder. */
+	CHECK(load("", "/srv/rr") == RR_OK);
+	n = strlen(cfg.global.log_file);
+	CHECK(cfg.global.log_file[0] == '/' && n > 8 &&
+	      strcmp(cfg.global.log_file + n - 8, "/rrd.log") == 0);
+
+	CHECK(load("[logging]\nfile = /var/log/x.log\n", "/srv/rr") == RR_OK);
+	CHECK(strcmp(cfg.global.log_file, "/var/log/x.log") == 0);
+
+	/* stderr stays as it is, and any other relative path starts at the data directory. */
+	CHECK(load("[logging]\nfile = stderr\n", "/srv/rr") == RR_OK);
+	CHECK(strcmp(cfg.global.log_file, "stderr") == 0);
+	CHECK(load("[logging]\nfile = logs/rrd.log\n", "/srv/rr") == RR_OK);
+	CHECK(strcmp(cfg.global.log_file, "/srv/rr/logs/rrd.log") == 0);
+
+	/* An empty value is refused: stderr is a word, not a blank. */
+	CHECK(load("[server]\ntls_cert = c\ntls_key = k\ntls_ca = a\n[security]\nkek_path = kek\n"
+	           "[logging]\nfile =\n",
+	           "/srv/rr") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+	CHECK(strstr(err, "stderr") != NULL);
+	return 0;
+}
+
 int main(void)
 {
 	if (test_defaults_and_validate() != 0 || test_example_file() != 0 || test_values() != 0 ||
 	    test_unset_defaults_follow_global() != 0 || test_directory_of_file() != 0 ||
 	    test_errors() != 0 || test_error_values() != 0 || test_validate_topic_defaults() != 0 ||
 	    test_cluster() != 0 || test_extensions() != 0 || test_client_settings() != 0 ||
-	    test_ext_sections() != 0 || test_pid_file() != 0) {
+	    test_ext_sections() != 0 || test_pid_file() != 0 || test_log_file() != 0) {
 		return 1;
 	}
 
