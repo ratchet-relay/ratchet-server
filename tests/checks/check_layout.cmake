@@ -7,6 +7,15 @@ function(expect name actual wanted)
 	endif()
 endfunction()
 
+macro(reset_layout)
+	foreach(_v SYSCONFDIR DATADIR LOGDIR RUNDIR)
+		unset(RR_INSTALL_${_v} CACHE)
+		unset(RR_INSTALL_${_v})
+	endforeach()
+endmacro()
+
+# The prefix "/" and the default prefix keep the system layout.
+reset_layout()
 set(CMAKE_INSTALL_PREFIX "/")
 include(${SRC_DIR}/cmake/layout.cmake)
 expect("root sysconfdir" "${RR_SYSCONFDIR}" "/etc/ratchet")
@@ -15,14 +24,28 @@ expect("root logdir" "${RR_LOGDIR}" "/var/log/ratchet")
 expect("root rundir" "${RR_RUNDIR}" "/var/run/ratchet")
 expect("root extdir" "${RR_EXTDIR}" "/lib/extensions")
 
+reset_layout()
+set(CMAKE_INSTALL_PREFIX "/usr/local")
+set(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT TRUE)
+include(${SRC_DIR}/cmake/layout.cmake)
+expect("default sysconfdir" "${RR_SYSCONFDIR}" "/usr/local/etc/ratchet")
+expect("default datadir" "${RR_DATADIR}" "/usr/local/var/lib/ratchet")
+
+# An explicit prefix gets the flat layout.
+reset_layout()
+set(CMAKE_INSTALL_PREFIX "/opt/rr/")
+set(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT FALSE)
+include(${SRC_DIR}/cmake/layout.cmake)
+expect("flat sysconfdir" "${RR_SYSCONFDIR}" "/opt/rr/etc")
+expect("flat datadir" "${RR_DATADIR}" "/opt/rr/var/data")
+expect("flat logdir" "${RR_LOGDIR}" "/opt/rr/var")
+expect("flat rundir" "${RR_RUNDIR}" "/opt/rr/var")
+
+# An explicit /usr/local is a prefix too.
+reset_layout()
 set(CMAKE_INSTALL_PREFIX "/usr/local")
 include(${SRC_DIR}/cmake/layout.cmake)
-expect("usr/local sysconfdir" "${RR_SYSCONFDIR}" "/usr/local/etc/ratchet")
-expect("usr/local datadir" "${RR_DATADIR}" "/usr/local/var/lib/ratchet")
-
-set(CMAKE_INSTALL_PREFIX "/opt/rr/")
-include(${SRC_DIR}/cmake/layout.cmake)
-expect("trailing slash logdir" "${RR_LOGDIR}" "/opt/rr/var/log/ratchet")
+expect("explicit usr/local sysconfdir" "${RR_SYSCONFDIR}" "/usr/local/etc")
 
 rr_join_prefix(abs "/opt/rr" "/srv/rr-data")
 expect("absolute folder wins" "${abs}" "/srv/rr-data")
