@@ -262,7 +262,7 @@ static int test_list(void)
 	CHECK(strstr(out, "messages:          0") != NULL);
 	CHECK(strstr(out, "extensions:        -") != NULL);
 	CHECK(run_out("admin", port, "list-topics orders", out, sizeof(out)) == 0);
-	CHECK(strstr(out, "EXTENSIONS") != NULL);
+	CHECK(strstr(out, "EXTENSIONS") == NULL);
 	CHECK(run("admin", port, "list-topic nosuch") == 1);
 	CHECK(run("user", port, "list-topic orders") == 1);
 	CHECK(run("admin", port, "list-topic 'o*'") == 2);
