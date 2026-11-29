@@ -74,6 +74,8 @@ struct rr_server {
 	uint64_t detach_index;       /* log index of the last DETACH proposed here, 0 for none */
 	uint64_t drop_index;         /* log index of the last TOPIC_DROP proposed here, 0 for none */
 	uint32_t drop_topic_id;      /* the topic of that drop */
+	uint64_t alter_index;        /* log index of the last TOPIC_ALTER proposed here, 0 for none */
+	uint32_t alter_topic_id;     /* the topic of that alter */
 	uint64_t retention_last_us;  /* monotonic time of the last retention check, 0 for none */
 	uint64_t acl_change_index;   /* log index of the last ACL change proposed here, 0 for none */
 
@@ -376,6 +378,16 @@ uint64_t rr_server_file_bytes(const char *path);
  * wall clock. Raft thread. Waits while an earlier DETACH is not applied.
  */
 void rr_srvret_tick(struct rr_server *srv);
+
+/* What the retention pass would remove from the topic with this retention. Changes nothing. */
+typedef struct rr_srvret_preview {
+	uint32_t files;
+	uint64_t bytes;
+	uint64_t first_seq; /* the first sequence that stays, 0 when nothing goes */
+} rr_srvret_preview_t;
+
+rr_status_t rr_srvret_preview(const struct rr_server *srv, const rr_topic_def_t *def,
+                              uint64_t retention_ms, rr_srvret_preview_t *out);
 
 /* Wake the Raft loop. Safe from any thread. */
 void rr_server_wake(struct rr_server *srv);

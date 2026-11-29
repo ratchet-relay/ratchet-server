@@ -51,7 +51,9 @@ typedef enum rrc_server_error {
 	RRC_SRV_TXN_COMMITTED = 16,
 	RRC_SRV_UNKNOWN_SUBSCRIPTION = 17,
 	RRC_SRV_CURSOR_BEHIND_RETENTION = 18,
-	RRC_SRV_TOPIC_DELETED = 19
+	RRC_SRV_TOPIC_DELETED = 19,
+	RRC_SRV_TOPIC_VERSION = 20,   /* the topic settings changed: read them and try again */
+	RRC_SRV_CONFIRM_REQUIRED = 21 /* the change reduces something and was not confirmed */
 } rrc_server_error_t;
 
 typedef struct rrc_conn rrc_conn_t;
@@ -111,9 +113,10 @@ typedef struct rrc_topic_info {
 	uint32_t partitions;
 	uint32_t max_message_bytes;
 	uint64_t segment_bytes;
-	uint64_t retention_ms; /* 0 keeps for ever */
-	uint64_t messages;     /* held now: a snapshot, not exact */
-	uint8_t encrypted;     /* 0 or 1 */
+	uint64_t retention_ms;     /* 0 keeps for ever */
+	uint64_t messages;         /* held now: a snapshot, not exact */
+	uint8_t encrypted;         /* 0 or 1 */
+	uint32_t settings_version; /* starts at 1, goes up with each change of the settings */
 } rrc_topic_info_t;
 
 #define RRC_ACL_PUBLISH 1u
@@ -212,6 +215,59 @@ typedef struct rrc_topic_drop_info {
  */
 rrc_status_t rrc_topic_drop(rrc_conn_t *conn, const char *name, int dry_run,
                             rrc_topic_drop_info_t *out);
+
+#define RRC_ALTER_RETENTION 1u
+#define RRC_ALTER_MAX_MESSAGE 2u
+#define RRC_ALTER_SEGMENT 4u
+
+/*
+ * A change of topic settings. Only the fields with their mask bit are read. retention_ms 0 with its
+ * bit keeps for ever. expected_version is the settings version that the caller read with
+ * rrc_topic_list (at least 1).
+ */
+typedef struct rrc_topic_change {
+	uint32_t mask; /* RRC_ALTER_* bits, at least one */
+	uint32_t expected_version;
+	uint64_t retention_ms;
+	uint32_t max_message_bytes;
+	uint64_t segment_bytes;
+} rrc_topic_change_t;
+
+/*
+ * What a change does, or did. changed has the fields whose value differs and reductions the changed
+ * fields that take something away: a finite retention after for ever or a shorter one, a lower
+ * largest message, a smaller segment size. When the retention is cut, detach_files, detach_bytes
+ * and detach_messages are what the next retention pass removes, as seen by the leader now (a
+ * snapshot). log_index is the entry of a change, 0 for a dry run or a change that alters nothing.
+ */
+typedef struct rrc_topic_alter_info {
+	uint32_t topic_id;
+	uint32_t settings_version; /* after the change, or the current one for a dry run */
+	uint32_t changed;
+	uint32_t reductions;
+	uint64_t old_retention_ms;
+	uint64_t new_retention_ms;
+	uint32_t old_max_message_bytes;
+	uint32_t new_max_message_bytes;
+	uint64_t old_segment_bytes;
+	uint64_t new_segment_bytes;
+	uint32_t detach_files;
+	uint64_t detach_bytes;
+	uint64_t detach_messages;
+	uint64_t log_index;
+} rrc_topic_alter_info_t;
+
+/*
+ * Change the settings of a topic, or with dry_run not 0 only read what the change would do. Needs
+ * admin on the name. The request follows a redirect to the leader. A change that reduces something
+ * fails with the server error CONFIRM_REQUIRED unless confirm_reduction is not 0. A settings
+ * version that is not the current one fails with TOPIC_VERSION: read the topic again. A change
+ * returns after the leader has applied it. Stored messages and files are never rewritten: a new
+ * retention is read by the next retention pass and a new segment size at the next roll. Out may be
+ * NULL.
+ */
+rrc_status_t rrc_topic_alter(rrc_conn_t *conn, const char *name, const rrc_topic_change_t *change,
+                             int dry_run, int confirm_reduction, rrc_topic_alter_info_t *out);
 
 /*
  * Read the ACL rules. Needs admin on "*". principal is NULL for every rule, else only the rules

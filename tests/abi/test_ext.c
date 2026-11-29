@@ -377,6 +377,13 @@ static int test_hooks(void)
 
 		dr.files = 5;
 		rr_hooks_after_drop(&dr, 0);
+
+		rr_ext_alter_event_t al = {0};
+
+		al.settings_version = 4;
+		rr_hooks_after_alter(&al, 0);
+		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 32) == 1);
+		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 33) == 4);
 		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 30) == 1);
 		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 31) == 5);
 		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 18) == 1);

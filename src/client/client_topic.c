@@ -11,8 +11,15 @@ _Static_assert(RRC_ENC_DEFAULT == RR_NET_ENC_DEFAULT && RRC_ENC_ON == RR_NET_ENC
                "the public encryption values are the wire values");
 _Static_assert((int) RRC_SRV_CURSOR_BEHIND_RETENTION == (int) RR_NET_ERR_CURSOR_BEHIND_RETENTION &&
                    (int) RRC_SRV_TOPIC_DELETED == (int) RR_NET_ERR_TOPIC_DELETED &&
-                   (int) RRC_SRV_TOPIC_EXISTS == (int) RR_NET_ERR_TOPIC_EXISTS,
+                   (int) RRC_SRV_TOPIC_EXISTS == (int) RR_NET_ERR_TOPIC_EXISTS &&
+                   (int) RRC_SRV_TOPIC_VERSION == (int) RR_NET_ERR_TOPIC_VERSION &&
+                   (int) RRC_SRV_CONFIRM_REQUIRED == (int) RR_NET_ERR_CONFIRM_REQUIRED,
                "the public error codes are the wire codes");
+
+_Static_assert(RRC_ALTER_RETENTION == RR_NET_ALTER_RETENTION &&
+                   RRC_ALTER_MAX_MESSAGE == RR_NET_ALTER_MAX_MESSAGE &&
+                   RRC_ALTER_SEGMENT == RR_NET_ALTER_SEGMENT,
+               "the public alter mask bits are the wire bits");
 
 _Static_assert(RRC_TOPIC_NAME_MAX == RR_NET_TOPIC_NAME_BYTES,
                "the public name limit is the wire limit");
@@ -148,6 +155,7 @@ static rrc_status_t list_pass(rrc_conn_t *c, const char *pattern, rrc_topic_info
 		list[i].retention_ms = r.retention_ms;
 		list[i].messages = r.messages;
 		list[i].encrypted = r.encrypted;
+		list[i].settings_version = r.settings_version;
 	}
 
 	*stale = 0;
@@ -227,6 +235,77 @@ rrc_status_t rrc_topic_drop(rrc_conn_t *c, const char *name, int dry_run,
 		out->cursors = ok.cursors;
 		out->staged_txns = ok.staged_txns;
 		out->prepared_txns = ok.prepared_txns;
+		out->log_index = ok.index;
+	}
+
+	return RRC_OK;
+}
+
+rrc_status_t rrc_topic_alter(rrc_conn_t *c, const char *name, const rrc_topic_change_t *change,
+                             int dry_run, int confirm_reduction, rrc_topic_alter_info_t *out)
+{
+	rr_net_topic_alter_t m = {0};
+	uint8_t body[RR_NET_TOPIC_ALTER_FIXED + RR_NET_TOPIC_NAME_BYTES];
+	uint8_t reply[RRC_REPLY_MAX];
+	size_t len = 0;
+	size_t rlen = 0;
+
+	if (c == NULL || name == NULL || change == NULL || !rr_topic_name_valid(name)) {
+		return RRC_ERR_ARG;
+	}
+
+	m.request_id = c->next_id++;
+	m.flags = (uint16_t) ((dry_run ? RR_NET_ALTER_DRY_RUN : 0u) |
+	                      (confirm_reduction ? RR_NET_ALTER_CONFIRM_REDUCTION : 0u));
+	m.mask = change->mask;
+	m.expected_version = change->expected_version;
+
+	if ((change->mask & RRC_ALTER_MAX_MESSAGE) != 0) {
+		m.max_message_bytes = change->max_message_bytes;
+	}
+
+	if ((change->mask & RRC_ALTER_SEGMENT) != 0) {
+		m.segment_bytes = change->segment_bytes;
+	}
+
+	if ((change->mask & RRC_ALTER_RETENTION) != 0) {
+		m.retention_ms = change->retention_ms;
+	}
+
+	snprintf(m.name, sizeof(m.name), "%s", name);
+
+	if (rr_net_topic_alter_encode(&m, body, &len) != RR_OK) {
+		return RRC_ERR_ARG;
+	}
+
+	rrc_status_t rc = rrci_request(c, RR_NET_FRAME_TOPIC_ALTER, body, len,
+	                               RR_NET_FRAME_TOPIC_ALTER_OK, reply, sizeof(reply), &rlen);
+
+	if (rc != RRC_OK) {
+		return rc;
+	}
+
+	rr_net_topic_alter_ok_t ok;
+
+	if (rr_net_topic_alter_ok_decode(reply, rlen, &ok) != RR_OK ||
+	    (ok.flags & RR_NET_ALTER_DRY_RUN) != (m.flags & RR_NET_ALTER_DRY_RUN)) {
+		return RRC_ERR_PROTOCOL;
+	}
+
+	if (out != NULL) {
+		out->topic_id = ok.topic_id;
+		out->settings_version = ok.settings_version;
+		out->changed = ok.changed;
+		out->reductions = ok.reductions;
+		out->old_retention_ms = ok.old_retention_ms;
+		out->new_retention_ms = ok.new_retention_ms;
+		out->old_max_message_bytes = ok.old_max_message_bytes;
+		out->new_max_message_bytes = ok.new_max_message_bytes;
+		out->old_segment_bytes = ok.old_segment_bytes;
+		out->new_segment_bytes = ok.new_segment_bytes;
+		out->detach_files = ok.detach_files;
+		out->detach_bytes = ok.detach_bytes;
+		out->detach_messages = ok.detach_messages;
 		out->log_index = ok.index;
 	}
 

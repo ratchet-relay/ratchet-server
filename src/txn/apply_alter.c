@@ -1,5 +1,6 @@
 #include <string.h>
 
+#include "abi/hooks.h"
 #include "core/log.h"
 #include "format/alter_payload.h"
 #include "txn_apply_internal.h"
@@ -58,6 +59,25 @@ rr_status_t rr_apply_alter_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 
 	if (rr_topic_def_check(&next) != RR_OK || next.settings_version == 0) {
 		return RR_ERR_CORRUPT;
+	}
+
+	if (rr_hooks_active()) {
+		rr_ext_alter_event_t ev = {0};
+
+		ev.size = (uint32_t) sizeof(ev);
+		ev.topic_id = alter.topic_id;
+		ev.settings_version = next.settings_version;
+		ev.changed = (next.retention_ms != def->retention_ms ? 1u : 0u) |
+		             (next.max_message_bytes != def->max_message_bytes ? 2u : 0u) |
+		             (next.segment_bytes != def->segment_bytes ? 4u : 0u);
+		ev.old_retention_ms = def->retention_ms;
+		ev.new_retention_ms = next.retention_ms;
+		ev.old_max_message_bytes = def->max_message_bytes;
+		ev.new_max_message_bytes = next.max_message_bytes;
+		ev.old_segment_bytes = def->segment_bytes;
+		ev.new_segment_bytes = next.segment_bytes;
+		ev.start_us = rr_hooks_now_us();
+		rr_hooks_after_alter(&ev, 0);
 	}
 
 	*def = next;

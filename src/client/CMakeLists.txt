@@ -6,6 +6,7 @@ add_library(rr_client SHARED
 	client_link.c
 	client_request.c
 	client_topic.c
+	../net/client_alter_frame.c
 	../net/client_consume_frame.c
 	../net/client_frame.c
 	../net/client_list_frame.c

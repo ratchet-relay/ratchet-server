@@ -46,7 +46,7 @@ rr_status_t rr_net_frame_header_decode(const uint8_t *hdr, rr_net_frame_header_t
 		return RR_ERR_CORRUPT;
 	}
 
-	bool client = hdr[1] >= RR_NET_FRAME_CLIENT_HELLO && hdr[1] <= RR_NET_FRAME_TOPIC_DROP_OK;
+	bool client = hdr[1] >= RR_NET_FRAME_CLIENT_HELLO && hdr[1] <= RR_NET_FRAME_TOPIC_ALTER_OK;
 
 	if (!client && hdr[1] != RR_NET_FRAME_HELLO && hdr[1] != RR_NET_FRAME_CONSENSUS &&
 	    hdr[1] != RR_NET_FRAME_FRAGMENT && !rr_net_frame_is_aux(hdr[1])) {
