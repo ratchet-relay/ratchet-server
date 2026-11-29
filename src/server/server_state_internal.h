@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "abi/ext.h"
 #include "config/config.h"
 #include "consensus/consensus.h"
 #include "core/pool.h"
@@ -172,7 +173,9 @@ struct rr_server {
 	_Atomic bool sleeping;
 	_Atomic bool stopping;
 	_Atomic bool reload_requested;
-	int reload_tls; /* in one reload: 0 not tried, 1 loaded, 2 failed */
+	int reload_tls;         /* in one reload: 0 not tried, 1 loaded, 2 failed */
+	rr_ext_manager_t **ext; /* owned by the caller. NULL means a reload cannot load extensions */
+	bool hooks_leader;      /* the role last given to the hook dispatch */
 	bool wake_ready;
 };
 
@@ -404,6 +407,9 @@ void rr_srvret_tick(struct rr_server *srv);
 
 /* Raft thread. Reads the config file again when rr_server_request_reload asked for it. */
 void rr_srvreload_tick(struct rr_server *srv);
+
+/* The role for the extension hooks and the reload of the extension list: server_extload.c. */
+void rr_srvext_role_tick(struct rr_server *srv);
 
 /* What the retention pass would remove from the topic with this retention. Changes nothing. */
 typedef struct rr_srvret_preview {

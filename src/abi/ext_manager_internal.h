@@ -1,6 +1,7 @@
 #ifndef RR_EXT_MANAGER_INTERNAL_H
 #define RR_EXT_MANAGER_INTERNAL_H
 
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 
@@ -24,8 +25,11 @@ typedef struct ext_setting {
 	char text[RR_EXT_TEXT_BYTES];
 } ext_setting_t;
 
+#define RR_EXT_PATH_MAX 1024u
+
 typedef struct ext_slot {
 	struct rr_ext_manager *owner;
+	char path[RR_EXT_PATH_MAX]; /* the setting that loaded it */
 	char name[RR_EXT_NAME_MAX]; /* rr_ext_name, or the file name until it is read */
 	rr_dl_t dl;
 	rr_ext_host_t host;
@@ -49,7 +53,9 @@ typedef struct ext_sink {
 
 struct rr_ext_manager {
 	ext_slot_t slots[RR_EXT_MAX];
-	size_t count;
+	size_t count;            /* written by the loading thread only */
+	atomic_size_t published; /* the slots that hook readers may see: count, after a slot is whole */
+	bool late;               /* true after startup: a log sink can no longer be registered */
 	ext_sink_t sinks[RR_EXT_SINKS_MAX];
 	size_t sink_count;
 	bool registering;                /* true only while rr_ext_init runs */

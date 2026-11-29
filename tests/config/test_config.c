@@ -863,6 +863,7 @@ static int test_reload_classes(void)
 	    {"consume", "batch_max_messages"},
 	    {"consume", "batch_bytes"},
 	    {"consume", "batch_max_bytes"},
+	    {"extensions", "extension"},
 	};
 	size_t live_in_table = 0;
 

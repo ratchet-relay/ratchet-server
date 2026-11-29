@@ -17,6 +17,7 @@
 #include "server/server.h"
 #include "server/shutdown.h"
 #include "server_extinfo_internal.h"
+#include "server_extload_internal.h"
 
 #define USAGE                                                                                      \
 	"usage: rrd [--config <file>] [-D <datadir>] [--check]\n"                                      \
@@ -156,30 +157,15 @@ static rr_status_t load_extensions(const rr_config_t *cfg, rr_ext_manager_t **ou
 {
 	const rr_global_config_t *g = &cfg->global;
 	rr_ext_spec_t specs[RR_EXT_MAX];
-	rr_ext_section_t sections[RR_EXTENSIONS_MAX];
-	rr_ext_item_t items[RR_EXTENSIONS_MAX][RR_EXT_ITEMS_MAX];
-	rr_ext_settings_t settings = {g->datadir, sections, cfg->ext_section_count};
+	rr_extload_t x;
 
 	for (uint32_t i = 0; i < g->extension_count; i++) {
 		specs[i].path = g->extensions[i].path;
 	}
 
-	for (uint32_t i = 0; i < cfg->ext_section_count; i++) {
-		const rr_ext_section_config_t *c = &cfg->ext_sections[i];
+	rr_extload_build(&x, cfg);
 
-		for (uint32_t j = 0; j < c->count; j++) {
-			items[i][j].key = c->items[j].key;
-			items[i][j].value = c->items[j].value;
-			items[i][j].line = c->items[j].line;
-		}
-
-		sections[i].name = c->name;
-		sections[i].line = c->line;
-		sections[i].items = items[i];
-		sections[i].count = c->count;
-	}
-
-	return rr_ext_load(specs, g->extension_count, &settings, out);
+	return rr_ext_load(specs, g->extension_count, &x.settings, out);
 }
 
 static void log_startup(const rr_global_config_t *g, const char *config_path)
@@ -324,6 +310,7 @@ int main(int argc, char **argv)
 	st = rr_server_create(&cfg, &srv);
 
 	if (st == RR_OK) {
+		rr_server_set_extensions(srv, &ext);
 		lst = rr_pidfile_write(cfg.global.pid_file);
 
 		if (lst != RR_OK) {

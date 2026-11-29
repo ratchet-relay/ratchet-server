@@ -69,7 +69,7 @@ static int host_register_log_sink(void *host_ctx, rr_ext_log_sink_fn fn, void *s
 	ext_slot_t *s = host_ctx;
 	struct rr_ext_manager *m = s->owner;
 
-	if (!m->registering || fn == NULL || m->sink_count == RR_EXT_SINKS_MAX) {
+	if (!m->registering || m->late || fn == NULL || m->sink_count == RR_EXT_SINKS_MAX) {
 		return -1;
 	}
 

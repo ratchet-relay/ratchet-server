@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "abi/ext.h"
 #include "config/config.h"
 #include "consensus/consensus.h"
 #include "core/status.h"
@@ -33,6 +34,13 @@ void rr_server_stop(rr_server_t *srv);
  * result is only in the log. A file that does not read or validate changes nothing.
  */
 void rr_server_request_reload(rr_server_t *srv);
+
+/*
+ * Give the server the place where the caller keeps its extension manager, so a reload can load the
+ * extensions that the file lists but that are not loaded. *ext may be NULL: the first load makes
+ * the manager. The caller unloads it after rr_server_destroy. Call it once, before rr_server_run.
+ */
+void rr_server_set_extensions(rr_server_t *srv, rr_ext_manager_t **ext);
 
 /* True when a reload applies the setting at run time. For tests of the tables. */
 int rr_server_reload_handles(const char *section, const char *name);
@@ -218,9 +226,9 @@ typedef struct rr_server_alter_impact {
 
 /*
  * Raft thread, on the leader. RR_ERR_DENIED on a node that is not the leader, RR_ERR_INVALID for a
- * bad name, mask or value, RR_ERR_NOT_FOUND for an unknown topic, RR_ERR_CONFLICT when the topic has
- * another settings version, RR_ERR_TIMEOUT while a drop or an alter of this topic is proposed and
- * not applied. The caller checks the right to alter before it calls this.
+ * bad name, mask or value, RR_ERR_NOT_FOUND for an unknown topic, RR_ERR_CONFLICT when the topic
+ * has another settings version, RR_ERR_TIMEOUT while a drop or an alter of this topic is proposed
+ * and not applied. The caller checks the right to alter before it calls this.
  */
 rr_status_t rr_server_topic_alter_impact(rr_server_t *srv, const rr_server_alter_spec_t *spec,
                                          rr_server_alter_impact_t *out);

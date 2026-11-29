@@ -7,7 +7,6 @@
 #include "platform/file.h"
 
 #define GROUP_OTHER_WRITE 022u
-#define RR_EXT_PATH_MAX 1024u
 
 typedef uint32_t (*abi_fn)(void);
 typedef const char *(*name_fn)(void);
@@ -196,6 +195,7 @@ static rr_status_t load_one(struct rr_ext_manager *m, const rr_ext_spec_t *spec)
 
 	memset(s, 0, sizeof(*s));
 	s->owner = m;
+	snprintf(s->path, sizeof(s->path), "%s", spec->path);
 	snprintf(s->name, sizeof(s->name), "%s", base_name(spec->path));
 	rr_ext_host_fill(s);
 
@@ -248,6 +248,7 @@ static rr_status_t load_one(struct rr_ext_manager *m, const rr_ext_spec_t *spec)
 	}
 
 	m->count++;
+	atomic_store_explicit(&m->published, m->count, memory_order_release);
 	RR_LOG_INFO("extension %s loaded (extension = %s)", s->name, spec->path);
 
 	return RR_OK;
@@ -296,6 +297,7 @@ rr_status_t rr_ext_load(const rr_ext_spec_t *specs, size_t count, const rr_ext_s
 		rr_ext_sink_install(m);
 	}
 
+	m->late = true;
 	rr_hooks_set_manager(m);
 	*out = m;
 
@@ -319,4 +321,66 @@ void rr_ext_unload(rr_ext_manager_t *m)
 	}
 
 	rr_free(m);
+}
+
+rr_status_t rr_ext_add(rr_ext_manager_t **mp, const rr_ext_spec_t *spec,
+                       const rr_ext_settings_t *settings)
+{
+	struct rr_ext_manager *m = *mp;
+
+	if (m == NULL) {
+		m = RR_NEW(RR_MEM_EXT, struct rr_ext_manager);
+
+		if (m == NULL) {
+			return RR_ERR_NOMEM;
+		}
+
+		m->late = true;
+	}
+
+	rr_status_t st = RR_OK;
+
+	if (m->count == RR_EXT_MAX) {
+		RR_LOG_ERROR("cannot load more than %u extensions (extension = %s)", (unsigned) RR_EXT_MAX,
+		             spec->path);
+		st = RR_ERR_LIMIT;
+	} else {
+		m->config = settings;
+		st = load_one(m, spec);
+		m->config = NULL;
+	}
+
+	if (st != RR_OK) {
+		if (*mp == NULL) {
+			rr_free(m);
+		}
+
+		return st;
+	}
+
+	*mp = m;
+	rr_hooks_set_manager(m);
+
+	return RR_OK;
+}
+
+bool rr_ext_has_path(const rr_ext_manager_t *m, const char *path)
+{
+	for (size_t i = 0; m != NULL && i < m->count; i++) {
+		if (strcmp(m->slots[i].path, path) == 0) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+size_t rr_ext_count(const rr_ext_manager_t *m)
+{
+	return m != NULL ? m->count : 0;
+}
+
+const char *rr_ext_path(const rr_ext_manager_t *m, size_t index)
+{
+	return m != NULL && index < m->count ? m->slots[index].path : NULL;
 }

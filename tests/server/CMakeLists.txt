@@ -1,5 +1,7 @@
 add_executable(test_server test_server.c)
 target_link_libraries(test_server PRIVATE rr_server)
+target_compile_definitions(test_server PRIVATE EXT_LEADER="$<TARGET_FILE:ext_test_leader>")
+add_dependencies(test_server ext_test_leader)
 add_test(NAME server COMMAND test_server)
 
 add_executable(test_server_cluster test_server_cluster.c ../net/testpki.c)

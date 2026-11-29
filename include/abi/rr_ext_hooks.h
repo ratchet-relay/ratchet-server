@@ -255,10 +255,39 @@ typedef void (*rr_ext_after_drop_fn)(void *ext_ctx, const rr_ext_drop_event_t *e
 typedef void (*rr_ext_after_alter_fn)(void *ext_ctx, const rr_ext_alter_event_t *ev, int result,
                                       uint64_t end_us);
 
+/* The number of each hook, for the bit in rr_ext_hooks_t.leader_only. */
+typedef enum rr_ext_hook {
+	RR_EXT_HOOK_BEFORE_ACCEPT = 0,
+	RR_EXT_HOOK_AFTER_ACCEPT,
+	RR_EXT_HOOK_ON_DISCONNECT,
+	RR_EXT_HOOK_BEFORE_PUBLISH,
+	RR_EXT_HOOK_AFTER_PUBLISH,
+	RR_EXT_HOOK_BEFORE_COMMIT,
+	RR_EXT_HOOK_AFTER_COMMIT,
+	RR_EXT_HOOK_ON_TXN_BEGIN,
+	RR_EXT_HOOK_ON_TXN_ABORT,
+	RR_EXT_HOOK_AFTER_FLUSH,
+	RR_EXT_HOOK_AFTER_APPLY,
+	RR_EXT_HOOK_AFTER_CHECKPOINT,
+	RR_EXT_HOOK_AFTER_COMPACT,
+	RR_EXT_HOOK_AFTER_ROLL,
+	RR_EXT_HOOK_AFTER_DETACH,
+	RR_EXT_HOOK_AFTER_DROP,
+	RR_EXT_HOOK_AFTER_ALTER,
+	RR_EXT_HOOK_COUNT
+} rr_ext_hook_t;
+
+#define RR_EXT_HOOK_BIT(h) (1u << (unsigned) (h))
+
 /*
  * The hooks of one extension. Set size to sizeof of this struct as the extension was built: a
  * server that knows fewer fields ignores the rest, and one that knows more sees NULL. A NULL entry
  * means the extension does not use that hook. New fields go at the end.
+ *
+ * leader_only has one bit per hook (RR_EXT_HOOK_BIT). A set bit makes the hook a leader hook: the
+ * server calls it only while this node is the leader. A clear bit (the default) means the hook runs
+ * on every node. The server reads the role at each call, so a node that wins an election starts
+ * calling its leader hooks at once.
  */
 typedef struct rr_ext_hooks {
 	uint32_t size;
@@ -281,6 +310,7 @@ typedef struct rr_ext_hooks {
 	rr_ext_after_detach_fn after_detach;
 	rr_ext_after_drop_fn after_drop;
 	rr_ext_after_alter_fn after_alter;
+	uint32_t leader_only;
 } rr_ext_hooks_t;
 
 #endif

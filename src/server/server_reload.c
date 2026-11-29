@@ -8,6 +8,7 @@
 #include "core/mem.h"
 #include "platform/logfile.h"
 #include "server/server.h"
+#include "server_extload_internal.h"
 #include "server_state_internal.h"
 
 /* The most changes one reload lists: every key of the file plus every [ext.<name>] item. */
@@ -162,6 +163,18 @@ static reload_result_t apply_tls(struct rr_server *srv, const rr_config_t *cand)
 	return RELOAD_APPLIED;
 }
 
+static reload_result_t apply_extensions(struct rr_server *srv, const rr_config_t *cand)
+{
+	switch (rr_srvext_reload(srv, cand)) {
+		case RR_SRVEXT_APPLIED:
+			return RELOAD_APPLIED;
+		case RR_SRVEXT_RESTART:
+			return RELOAD_RESTART;
+		default:
+			return RELOAD_FAILED;
+	}
+}
+
 /* The defaults of a topic made later. A topic that exists keeps the values of its own entry. */
 static reload_result_t apply_topic_defaults(struct rr_server *srv, const rr_config_t *cand)
 {
@@ -269,6 +282,7 @@ static const struct {
     {"consume", "batch_bytes", apply_batch_bytes},
     {"consume", "batch_max_bytes", apply_batch_max_bytes},
     {"bootstrap", "admin_principal", apply_admin_principal},
+    {"extensions", "extension", apply_extensions},
     {"server", "tls_cert", apply_tls},
     {"server", "tls_key", apply_tls},
     {"server", "tls_ca", apply_tls},

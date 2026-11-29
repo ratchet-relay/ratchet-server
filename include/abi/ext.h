@@ -52,6 +52,24 @@ typedef struct rr_ext_manager rr_ext_manager_t;
 rr_status_t rr_ext_load(const rr_ext_spec_t *specs, size_t count, const rr_ext_settings_t *settings,
                         rr_ext_manager_t **out);
 
+/*
+ * Load one more extension while the server runs. Call it from one thread. *m may be NULL: the call
+ * then makes the manager, and a failure leaves it NULL. The new extension takes hooks and settings
+ * like one from rr_ext_load, but it cannot register a log sink. A failure logs the reason, leaves
+ * the loaded extensions as they are and returns the status of rr_ext_load, or RR_ERR_LIMIT when
+ * RR_EXT_MAX extensions are loaded. An extension is never removed while the server runs: a
+ * running thread may still be in its code.
+ */
+rr_status_t rr_ext_add(rr_ext_manager_t **m, const rr_ext_spec_t *spec,
+                       const rr_ext_settings_t *settings);
+
+/* True when an extension was loaded from this path (the text of the setting). m may be NULL. */
+bool rr_ext_has_path(const rr_ext_manager_t *m, const char *path);
+
+/* How many extensions are loaded, and the path of one. NULL past the end. m may be NULL. */
+size_t rr_ext_count(const rr_ext_manager_t *m);
+const char *rr_ext_path(const rr_ext_manager_t *m, size_t index);
+
 /* Restore the stderr sink, call rr_ext_shutdown of each extension in reverse order, then unload. */
 void rr_ext_unload(rr_ext_manager_t *m);
 
