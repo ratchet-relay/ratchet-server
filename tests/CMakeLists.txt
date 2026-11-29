@@ -12,7 +12,7 @@ add_subdirectory(server)
 add_subdirectory(client)
 add_subdirectory(tools)
 
-foreach(check no_raw_alloc layering private_headers raft_include)
+foreach(check no_raw_alloc layering private_headers raft_include layout)
   add_test(NAME ${check}
     COMMAND ${CMAKE_COMMAND} -DSRC_DIR=${PROJECT_SOURCE_DIR}
       -P ${CMAKE_CURRENT_SOURCE_DIR}/checks/check_${check}.cmake)

@@ -62,6 +62,8 @@ target_compile_definitions(rr_flags INTERFACE _POSIX_C_SOURCE=200809L)
 target_compile_options(rr_flags INTERFACE ${RR_WARNINGS} ${RR_SANITIZE_FLAGS})
 target_link_options(rr_flags INTERFACE ${RR_SANITIZE_FLAGS})
 
+include(cmake/layout.cmake)
+
 add_subdirectory(src/core)
 add_subdirectory(src/platform)
 add_subdirectory(src/crypto)
