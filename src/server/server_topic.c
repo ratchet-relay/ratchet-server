@@ -126,7 +126,12 @@ rr_status_t rr_server_open_topic(void *ctx, const rr_topic_def_t *def, rr_segmen
 		return RR_ERR_INVALID;
 	}
 
-	rr_status_t st = rr_dir_create_all(dir);
+	uint32_t swept = 0;
+	rr_status_t st = rr_server_sweep_folder(srv, dir, def->topic_id, &swept);
+
+	if (st == RR_OK) {
+		st = rr_dir_create_all(dir);
+	}
 
 	if (st != RR_OK) {
 		RR_LOG_ERROR("cannot create the topic folder, status %d (data_dir = %s)", (int) st,

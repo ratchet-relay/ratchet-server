@@ -79,6 +79,58 @@ static bool parse_name(const char *name, uint32_t *part, uint64_t *base)
 	return true;
 }
 
+bool rr_segment_file_parse(const char *name, uint32_t *part, uint64_t *base_offset)
+{
+	return name != NULL && parse_name(name, part, base_offset);
+}
+
+rr_status_t rr_segment_peek_topic_id(const char *path, uint32_t *topic_id)
+{
+	rr_path_kind_t kind = RR_PATH_OTHER;
+	rr_file_t f;
+	uint8_t raw[RR_FILE_HEADER_BYTES];
+	rr_file_header_t h;
+	size_t n = 0;
+	rr_status_t st = rr_path_kind(path, &kind);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	if (kind != RR_PATH_FILE) {
+		return RR_ERR_INVALID;
+	}
+
+	st = rr_file_open(path, RR_FILE_READ, &f);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	st = rr_file_pread(&f, raw, sizeof(raw), 0, &n);
+	rr_file_close(&f);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	if (n != sizeof(raw)) {
+		return RR_ERR_CORRUPT;
+	}
+
+	st = rr_file_header_decode(raw, &h);
+
+	if (st == RR_OK && h.type != RR_FILE_TYPE_SEGMENT) {
+		st = RR_ERR_CORRUPT;
+	}
+
+	if (st == RR_OK) {
+		*topic_id = h.topic_id;
+	}
+
+	return st;
+}
+
 static rr_status_t visit(const char *name, void *ctx)
 {
 	list_ctx_t *c = ctx;

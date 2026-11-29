@@ -185,6 +185,19 @@ rr_status_t rr_server_recover(struct rr_server *srv);
  */
 rr_status_t rr_server_open_topic(void *ctx, const rr_topic_def_t *def, rr_segment_t **segments);
 
+/*
+ * Remove the segment files of dead topics from one topic folder. A file is dead when its header
+ * topic id is at or below the id high-water mark, belongs to no live topic and is not keep_id (0
+ * for none). A file with any other id, an unreadable header or a name that is not a segment name is
+ * left alone. The folder goes too when it ends up empty. *removed counts the files. Failures only
+ * log. Raft thread, or before the server runs.
+ */
+rr_status_t rr_server_sweep_folder(struct rr_server *srv, const char *dir, uint32_t keep_id,
+                                   uint32_t *removed);
+
+/* rr_server_sweep_folder for every folder of data_dir. Returns the number of files removed. */
+uint32_t rr_server_sweep_dead_topics(struct rr_server *srv);
+
 /* Close every segment in srv->segs. Call after the apply step is destroyed. */
 void rr_server_close_segments(struct rr_server *srv);
 

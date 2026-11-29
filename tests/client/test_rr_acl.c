@@ -87,7 +87,7 @@ static int wait_leader(void)
 
 static int allowed(int leader, const char *principal, const char *topic, uint8_t action)
 {
-	return rr_server_authorize(tc_srv[leader], principal, topic, action);
+	return tc_authorize(leader, principal, topic, action);
 }
 
 static int test_usage(void)
@@ -129,30 +129,32 @@ static int test_create(void)
 	leader = tc_leader();
 
 	CHECK(run("admin", tc_ports[leader],
-	          "create-principal --grant 'orders*:publish,consume' --grant billing:admin '" SVC "'") ==
-	      0);
+	          "create-principal --grant 'orders*:publish,consume' --grant billing:admin '" SVC
+	          "'") == 0);
 	CHECK(output_has("granted 2 rule(s)"));
-	CHECK(rr_server_acl_version(tc_srv[leader]) == 1);
+	CHECK(tc_acl_version(leader) == 1);
 	CHECK(allowed(leader, SVC_A, "orders1", PUB) && allowed(leader, SVC_A, "orders1", CON));
 	CHECK(allowed(leader, SVC_A, "billing", ADM));
 	CHECK(!allowed(leader, SVC_A, "billing", PUB) && !allowed(leader, SVC_A, "orders1", ADM));
 
 	/* Run again: no new entry and no new version. */
 	CHECK(run("admin", tc_ports[leader],
-	          "create-principal --grant 'orders*:publish,consume' --grant billing:admin '" SVC "'") ==
-	      0);
+	          "create-principal --grant 'orders*:publish,consume' --grant billing:admin '" SVC
+	          "'") == 0);
 	CHECK(output_has("no change"));
-	CHECK(rr_server_acl_version(tc_srv[leader]) == 1);
+	CHECK(tc_acl_version(leader) == 1);
 
 	/* Through a follower: the tool follows the redirect. */
 	CHECK(run("admin", tc_ports[(leader + 1) % TC_NODES],
-	          "create-principal --server-id '" TC_NODE_PREFIX "*' --grant audit:all '" OPS "'") == 0);
-	CHECK(rr_server_acl_version(tc_srv[leader]) == 2);
+	          "create-principal --server-id '" TC_NODE_PREFIX "*' --grant audit:all '" OPS
+	          "'") == 0);
+	CHECK(tc_acl_version(leader) == 2);
 	CHECK(allowed(leader, OPS, "audit", PUB | CON | ADM));
 
 	/* A principal without full admin is refused. */
-	CHECK(run("user", tc_ports[leader], "create-principal --grant x:publish 'spiffe://other'") == 1);
-	CHECK(rr_server_acl_version(tc_srv[leader]) == 2);
+	CHECK(run("user", tc_ports[leader], "create-principal --grant x:publish 'spiffe://other'") ==
+	      1);
+	CHECK(tc_acl_version(leader) == 2);
 	return 0;
 }
 
@@ -166,20 +168,21 @@ static int test_alter(void)
 	CHECK(run("admin", tc_ports[leader],
 	          "alter-principal --grant payments:consume --revoke orders*:publish '" SVC "'") == 0);
 	CHECK(output_has("before:") && output_has("after") && output_has("payments"));
-	CHECK(rr_server_acl_version(tc_srv[leader]) == 3);
+	CHECK(tc_acl_version(leader) == 3);
 	CHECK(allowed(leader, SVC_A, "payments", CON));
 	CHECK(!allowed(leader, SVC_A, "orders1", PUB) && allowed(leader, SVC_A, "orders1", CON));
 
 	/* A revoke of a rule that does not exist fails the whole change, grants included. */
 	CHECK(run("admin", tc_ports[leader],
 	          "alter-principal --grant shipping:publish --revoke missing:publish '" SVC "'") == 1);
-	CHECK(rr_server_acl_version(tc_srv[leader]) == 3);
+	CHECK(tc_acl_version(leader) == 3);
 	CHECK(!allowed(leader, SVC_A, "shipping", PUB));
 
 	/* A change that changes nothing says so. */
-	CHECK(run("admin", tc_ports[leader], "alter-principal --grant payments:consume '" SVC "'") == 0);
+	CHECK(run("admin", tc_ports[leader], "alter-principal --grant payments:consume '" SVC "'") ==
+	      0);
 	CHECK(output_has("no change"));
-	CHECK(rr_server_acl_version(tc_srv[leader]) == 3);
+	CHECK(tc_acl_version(leader) == 3);
 	return 0;
 }
 
@@ -191,19 +194,19 @@ static int test_drop(void)
 
 	/* A principal that has no rules. */
 	CHECK(run("admin", tc_ports[leader], "drop-principal spiffe://nobody") == 1);
-	CHECK(rr_server_acl_version(tc_srv[leader]) == 3);
+	CHECK(tc_acl_version(leader) == 3);
 
 	CHECK(run("admin", tc_ports[leader], "drop-principal '" SVC "'") == 0);
 	CHECK(output_has("removed the rules"));
-	CHECK(rr_server_acl_version(tc_srv[leader]) == 4);
+	CHECK(tc_acl_version(leader) == 4);
 	CHECK(!allowed(leader, SVC_A, "payments", CON) && !allowed(leader, SVC_A, "billing", ADM));
 	CHECK(allowed(leader, OPS, "audit", PUB));
 
 	/* The user becomes the only full admin, so the bootstrap admin is off. */
 	CHECK(run("admin", tc_ports[leader], "create-principal --grant '*:admin' '" TC_USER "'") == 0);
-	CHECK(rr_server_acl_version(tc_srv[leader]) == 5);
+	CHECK(tc_acl_version(leader) == 5);
 	CHECK(run("admin", tc_ports[leader], "drop-principal '" OPS "'") == 1);
-	CHECK(rr_server_acl_version(tc_srv[leader]) == 5);
+	CHECK(tc_acl_version(leader) == 5);
 
 	/* Neither drop nor alter removes the last full-admin rule without --force. */
 	CHECK(run("user", tc_ports[leader], "drop-principal '" TC_USER "'") == 1);
@@ -212,44 +215,44 @@ static int test_drop(void)
 	CHECK(output_has("--force"));
 	CHECK(run("user", tc_ports[leader],
 	          "alter-principal --grant x:publish --revoke '*:admin' '" TC_USER "'") == 1);
-	CHECK(rr_server_acl_version(tc_srv[leader]) == 5);
+	CHECK(tc_acl_version(leader) == 5);
 	CHECK(allowed(leader, TC_USER, "*", ADM) && !allowed(leader, TC_USER, "x", PUB));
 
 	/* With another full admin, a revoke of one of them goes through. */
 	CHECK(run("user", tc_ports[leader], "create-principal --grant '*:admin' '" OPS "'") == 0);
 	CHECK(run("user", tc_ports[leader], "alter-principal --revoke '*:admin' '" OPS "'") == 0);
-	CHECK(rr_server_acl_version(tc_srv[leader]) == 7);
+	CHECK(tc_acl_version(leader) == 7);
 	CHECK(!allowed(leader, OPS, "*", ADM));
 	CHECK(run("user", tc_ports[leader], "alter-principal --revoke '*:admin' '" TC_USER "'") == 1);
-	CHECK(rr_server_acl_version(tc_srv[leader]) == 7);
+	CHECK(tc_acl_version(leader) == 7);
 
 	/* Taking admin away and giving it back in one change keeps a full admin. */
 	CHECK(run("user", tc_ports[leader],
 	          "alter-principal --revoke '*:admin' --grant '*:admin,publish' '" TC_USER "'") == 0);
-	CHECK(rr_server_acl_version(tc_srv[leader]) == 8);
+	CHECK(tc_acl_version(leader) == 8);
 
 	/* With --force the last rule goes, and the bootstrap admin works again. */
 	CHECK(run("user", tc_ports[leader],
 	          "alter-principal --force --revoke '*:admin,publish' '" TC_USER "'") == 0);
-	CHECK(rr_server_acl_version(tc_srv[leader]) == 9);
+	CHECK(tc_acl_version(leader) == 9);
 	CHECK(!allowed(leader, TC_USER, "*", ADM) && allowed(leader, TC_ADMIN, "*", ADM));
 
 	CHECK(run("admin", tc_ports[leader], "create-principal --grant '*:admin' '" TC_USER "'") == 0);
 	CHECK(run("user", tc_ports[leader], "drop-principal --force '" TC_USER "'") == 0);
 	CHECK(output_has("last rule that gives full admin"));
-	CHECK(rr_server_acl_version(tc_srv[leader]) == 11);
+	CHECK(tc_acl_version(leader) == 11);
 	CHECK(allowed(leader, TC_ADMIN, "*", ADM));
 
 	/* With another full admin, drop needs no --force. */
 	CHECK(run("admin", tc_ports[leader], "create-principal --grant '*:admin' '" TC_USER "'") == 0);
 	CHECK(run("user", tc_ports[leader], "create-principal --grant '*:admin' '" OPS "'") == 0);
-	CHECK(rr_server_acl_version(tc_srv[leader]) == 13);
+	CHECK(tc_acl_version(leader) == 13);
 	CHECK(run("user", tc_ports[leader], "drop-principal '" TC_USER "'") == 0);
-	CHECK(rr_server_acl_version(tc_srv[leader]) == 14);
+	CHECK(tc_acl_version(leader) == 14);
 
 	/* The user has no rule now, so it cannot change rules. */
 	CHECK(run("user", tc_ports[leader], "drop-principal '" OPS "'") == 1);
-	CHECK(rr_server_acl_version(tc_srv[leader]) == 14);
+	CHECK(tc_acl_version(leader) == 14);
 	return 0;
 }
 

@@ -98,6 +98,8 @@ static void clean_nodes(void)
 		rm_tree(path);
 		snprintf(path, sizeof(path), ROOT "/n%d/topics/audit", i);
 		rm_tree(path);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/keep", i);
+		rm_tree(path);
 		snprintf(path, sizeof(path), ROOT "/n%d/topics", i);
 		rm_tree(path);
 		snprintf(path, sizeof(path), ROOT "/n%d/txlog/1", i);

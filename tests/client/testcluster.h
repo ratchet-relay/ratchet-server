@@ -30,6 +30,11 @@ void tc_stop(void);
 /* The index of the leader, or -1. */
 int tc_leader(void);
 
+/* Reads of server state from the test thread, serialized with the node ticks. */
+rr_status_t tc_topic_find(int node, const char *name, uint32_t *topic_id);
+uint64_t tc_acl_version(int node);
+int tc_authorize(int node, const char *principal, const char *topic, uint8_t action);
+
 uint16_t tc_free_port(void);
 
 /* A certificate path of root for a principal name: admin or user. */

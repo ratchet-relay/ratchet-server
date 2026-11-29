@@ -186,25 +186,25 @@ static int test_create(void)
 	          "create-topic --partitions 2 --retention 7d --segment-bytes 64MB "
 	          "--max-message-bytes 2MB --no-encryption orders") == 0);
 
-	for (int i = 0; i < 100 && rr_server_topic_find(tc_srv[leader], "orders", &id) != RR_OK; i++) {
+	for (int i = 0; i < 100 && tc_topic_find(leader, "orders", &id) != RR_OK; i++) {
 		rr_clock_sleep_ms(50);
 	}
 
-	CHECK(rr_server_topic_find(tc_srv[leader], "orders", &id) == RR_OK && id == 1);
+	CHECK(tc_topic_find(leader, "orders", &id) == RR_OK && id == 1);
 	CHECK(segment_files(leader, "orders") == 2);
 
 	/* Through a follower: the tool follows the redirect. Forever and 0 are retention values. */
 	CHECK(run("admin", tc_ports[(leader + 1) % TC_NODES],
 	          "create-topic --retention forever --server-id '" TC_NODE_PREFIX "*' a1") == 0);
-	CHECK(rr_server_topic_find(tc_srv[leader], "a1", &id) == RR_OK);
+	CHECK(tc_topic_find(leader, "a1", &id) == RR_OK);
 	CHECK(run("admin", tc_ports[(leader + 1) % TC_NODES],
 	          "create-topic --retention 0 --no-encryption payments") == 0);
-	CHECK(rr_server_topic_find(tc_srv[leader], "payments", &id) == RR_OK);
+	CHECK(tc_topic_find(leader, "payments", &id) == RR_OK);
 
 	/* A taken name and a principal with no admin right are refused by the server. */
 	CHECK(run("admin", tc_ports[leader], "create-topic orders") == 1);
 	CHECK(run("user", tc_ports[leader], "create-topic audit") == 1);
-	CHECK(rr_server_topic_find(tc_srv[leader], "audit", &id) == RR_ERR_NOT_FOUND);
+	CHECK(tc_topic_find(leader, "audit", &id) == RR_ERR_NOT_FOUND);
 
 	/* A wrong server id is refused before any request. */
 	CHECK(run("admin", tc_ports[leader], "create-topic --server-id " TC_NODE_PREFIX "9 other") ==
@@ -397,7 +397,7 @@ static int topic_exists(int node, const char *name)
 {
 	uint32_t id = 0;
 
-	return rr_server_topic_find(tc_srv[node], name, &id) == RR_OK;
+	return tc_topic_find(node, name, &id) == RR_OK;
 }
 
 static int test_drop(void)
