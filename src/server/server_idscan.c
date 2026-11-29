@@ -121,10 +121,10 @@ static rr_status_t scan_file(const char *path, const uint8_t *kek, uint64_t firs
 	return st;
 }
 
-/* Open the index of a sealed file. A missing or damaged index is rebuilt from the segment. */
+/* Open the index of a sealed file. A missing or damaged index is rebuilt from the whole segment:
+ * the probe hides entries that replay has not reached, and a cut here would stay on disk. */
 static rr_status_t sealed_index(struct rr_server *srv, const rr_topic_def_t *def, const char *dir,
-                                uint32_t part, uint64_t base, uint64_t first, uint64_t end,
-                                rr_idindex_t **out)
+                                uint32_t part, uint64_t base, uint64_t first, rr_idindex_t **out)
 {
 	const uint8_t *kek = def->encrypted ? srv->kek : NULL;
 	char seg_path[TOPIC_PATH_MAX];
@@ -144,7 +144,8 @@ static rr_status_t sealed_index(struct rr_server *srv, const rr_topic_def_t *def
 		}
 	}
 
-	if (st == RR_OK && (rr_idindex_partition(*out) != part || rr_idindex_base_offset(*out) != base)) {
+	if (st == RR_OK &&
+	    (rr_idindex_partition(*out) != part || rr_idindex_base_offset(*out) != base)) {
 		rr_idindex_close(*out);
 		*out = NULL;
 		st = RR_ERR_CORRUPT;
@@ -157,8 +158,7 @@ static rr_status_t sealed_index(struct rr_server *srv, const rr_topic_def_t *def
 	if (st != RR_ERR_NOT_FOUND) {
 		RR_LOG_WARN("an id index is damaged and is made again, status %d (topic_id = %u, "
 		            "partition = %u, base offset = %llu)",
-		            (int) st, (unsigned) def->topic_id, (unsigned) part,
-		            (unsigned long long) base);
+		            (int) st, (unsigned) def->topic_id, (unsigned) part, (unsigned long long) base);
 	}
 
 	collected_t c = {0};
@@ -166,7 +166,7 @@ static rr_status_t sealed_index(struct rr_server *srv, const rr_topic_def_t *def
 	st = rr_segment_file_path(dir, part, base, seg_path, sizeof(seg_path));
 
 	if (st == RR_OK) {
-		st = scan_file(seg_path, kek, first, end, collect_one, &c);
+		st = scan_file(seg_path, kek, first, UINT64_MAX, collect_one, &c);
 	}
 
 	if (st == RR_OK) {
@@ -197,9 +197,10 @@ rr_status_t rr_server_scan_ids(void *ctx, const rr_topic_def_t *def, uint64_t fi
 			if (i + 1 < count) {
 				rr_idindex_t *ix = NULL;
 
-				st = sealed_index(srv, def, dir, part, bases[i], first_seq, end_seq, &ix);
+				st = sealed_index(srv, def, dir, part, bases[i], first_seq, &ix);
 
-				if (st == RR_OK && rr_idindex_count(ix) > 0 && rr_idindex_max_seq(ix) >= first_seq) {
+				if (st == RR_OK && rr_idindex_count(ix) > 0 &&
+				    rr_idindex_max_seq(ix) >= first_seq) {
 					st = sink->sealed(sink->ctx, ix);
 				} else if (st == RR_OK) {
 					rr_idindex_close(ix);

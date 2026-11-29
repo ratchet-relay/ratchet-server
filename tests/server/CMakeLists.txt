@@ -22,6 +22,11 @@ target_link_libraries(test_server_crash_drop PRIVATE rr_server)
 add_test(NAME server_crash_drop COMMAND test_server_crash_drop)
 set_tests_properties(server_crash_drop PROPERTIES TIMEOUT 300)
 
+add_executable(test_server_crash_idindex test_server_crash_idindex.c)
+target_link_libraries(test_server_crash_idindex PRIVATE rr_server)
+add_test(NAME server_crash_idindex COMMAND test_server_crash_idindex)
+set_tests_properties(server_crash_idindex PROPERTIES TIMEOUT 300)
+
 add_executable(test_rrd_signal test_rrd_signal.c ../net/testpki.c)
 target_include_directories(test_rrd_signal PRIVATE ../net)
 target_compile_definitions(test_rrd_signal PRIVATE RRD_PATH="$<TARGET_FILE:rrd>")
