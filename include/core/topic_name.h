@@ -3,7 +3,7 @@
 
 #include <stdbool.h>
 
-#define RR_TOPIC_NAME_MAX 128
+#define RR_TOPIC_NAME_MAX 256
 
 /*
  * For a topic that a client creates. Letters, digits, '.', '_' and '-', 1 to RR_TOPIC_NAME_MAX - 1

@@ -6,7 +6,7 @@
 #include "format/acl.h"
 #include "net/frame.h"
 
-_Static_assert(RR_NET_TOPIC_NAME_BYTES < 128u, "the name length is one byte");
+_Static_assert(RR_NET_TOPIC_NAME_BYTES < 256u, "the name length is one byte");
 _Static_assert(RR_NET_ACL_PATTERN_MAX == RR_ACL_PATTERN_MAX, "one pattern size on both sides");
 _Static_assert(RR_NET_ACL_BATCH_MAX == RR_ACL_BATCH_MAX, "one batch size on both sides");
 _Static_assert(RR_NET_ACL_OP_ADD == RR_ACL_OP_ADD && RR_NET_ACL_OP_REMOVE == RR_ACL_OP_REMOVE &&

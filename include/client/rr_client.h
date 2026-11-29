@@ -104,7 +104,7 @@ typedef struct rrc_topic_created {
 	uint64_t log_index;
 } rrc_topic_created_t;
 
-#define RRC_TOPIC_NAME_MAX 127u
+#define RRC_TOPIC_NAME_MAX 255u
 
 /* The settings of a topic and a snapshot of its size. */
 typedef struct rrc_topic_info {

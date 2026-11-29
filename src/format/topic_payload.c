@@ -43,7 +43,7 @@ rr_status_t rr_topic_payload_decode(const uint8_t *in, size_t len, rr_topic_def_
 {
 	if (len < RR_TOPIC_PAYLOAD_FIXED_BYTES || in[0] != RR_TOPIC_PAYLOAD_VERSION ||
 	    (in[1] & ~RR_TOPIC_FLAG_ENCRYPTED) != 0 || in[3] != 0 ||
-	    len != RR_TOPIC_PAYLOAD_FIXED_BYTES + (size_t) in[2] || in[2] >= RR_TOPIC_NAME_MAX) {
+	    len != RR_TOPIC_PAYLOAD_FIXED_BYTES + (size_t) in[2]) {
 		return RR_ERR_CORRUPT;
 	}
 

@@ -29,7 +29,7 @@ _Static_assert(RR_NET_CLIENT_REPLY_MAX >= RR_NET_PUBLISH_OK_FIXED + RR_NET_PUBLI
                "a publish reply fits in a reply");
 
 /* A topic name has at most 127 bytes, as in core/topic_name.h. */
-#define RR_NET_TOPIC_NAME_BYTES 127u
+#define RR_NET_TOPIC_NAME_BYTES 255u
 
 typedef struct rr_net_client_hello {
 	uint16_t version;

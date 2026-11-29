@@ -182,7 +182,7 @@ static int test_malformed(void)
 	CHECK(rr_cursor_reader_open(copy, len, &r) == RR_OK);
 	CHECK(rr_cursor_reader_next(&r, &out) == RR_ERR_CORRUPT);
 	memcpy(copy, buf, len);
-	copy[row0 + 20] = RR_TOPIC_NAME_MAX;
+	copy[row0 + 20] = (uint8_t) (RR_TOPIC_NAME_MAX - 1);
 	CHECK(rr_cursor_reader_open(copy, len, &r) == RR_OK);
 	CHECK(rr_cursor_reader_next(&r, &out) == RR_ERR_CORRUPT);
 	memcpy(copy, buf, len);
