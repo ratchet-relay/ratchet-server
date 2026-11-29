@@ -3,6 +3,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "abi/ext.h"
 #include "core/log.h"
 #include "core/mem.h"
 #include "platform/clock.h"
@@ -148,6 +149,7 @@ static void make_config(int i)
 	c->global.segment_bytes_min = 256;
 	g = &c->global;
 	g->node_id = (uint32_t) i + 1;
+	snprintf(g->datadir, sizeof(g->datadir), ROOT "/n%d", i + 1);
 	g->encryption_enabled = false;
 	c->topic_defaults.encryption_enabled = false;
 	g->txlog_file_bytes = 4096;
@@ -1768,6 +1770,127 @@ static int test_prepare_failover(void)
 	return 0;
 }
 
+static int blob_exists(int node, uint32_t topic_id)
+{
+	char path[160];
+	rr_file_t f;
+
+	snprintf(path, sizeof(path), ROOT "/n%d/extensions/test_leader/topics/%u/state.ext", node + 1,
+	         (unsigned) topic_id);
+
+	if (rr_file_open(path, RR_FILE_READ, &f) != RR_OK) {
+		return 0;
+	}
+
+	rr_file_close(&f);
+	return 1;
+}
+
+/* Every running node has, or lacks, the blob file of the topic. */
+static int blob_on_running(uint32_t topic_id, int want)
+{
+	for (int i = 0; i < SLOTS; i++) {
+		if (srv[i] != NULL) {
+			CHECK(blob_exists(i, topic_id) == want);
+		}
+	}
+
+	return 0;
+}
+
+/* An extension change goes through the log: every node agrees, also one that was down. */
+static int test_topic_ext(void)
+{
+	rr_server_topic_spec_t spec = {.name = "orders", .partition_count = 2};
+	rr_server_ext_spec_t es = {.name = "orders", .expected_version = 1};
+	rr_server_ext_impact_t im;
+	rr_ext_manager_t *ext = NULL;
+	rr_ext_spec_t xs;
+	uint32_t id = 0;
+	uint64_t last = 0;
+	uint64_t idx = 0;
+	int leader = -1;
+	int down;
+
+	xs.path = EXT_LEADER;
+	CHECK(rr_ext_load(&xs, 1, NULL, &ext) == RR_OK);
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+
+	/* Create with the extension is one entry. It writes no blob file: only TOPIC_EXT does. */
+	spec.extensions[0] = "test_leader";
+	spec.extension_count = 1;
+	CHECK(rr_server_topic_create(srv[leader], &spec, &id, &last) == RR_OK);
+	CHECK(wait_applied(last, 15000) == 0);
+	CHECK(blob_on_running(id, 0) == 0);
+
+	/* Only the leader proposes. */
+	es.disable[0] = "test_leader";
+	es.disable_count = 1;
+	CHECK(rr_server_topic_ext(srv[(leader + 1) % NODES], &es, &idx) == RR_ERR_DENIED);
+
+	/* Disable (version 2) while a node is down: it gets the entry from the log. */
+	down = (leader + 1) % NODES;
+	rr_server_destroy(srv[down]);
+	srv[down] = NULL;
+	CHECK(rr_server_topic_ext_impact(srv[leader], &es, &im) == RR_OK && im.removed == 1);
+	CHECK(rr_server_topic_ext(srv[leader], &es, &idx) == RR_OK && idx > 0);
+	CHECK(wait_applied(idx, 15000) == 0);
+	CHECK(rr_server_create(&cfgs[down], &srv[down]) == RR_OK);
+	CHECK(wait_applied(idx, 20000) == 0);
+	CHECK(blob_on_running(id, 0) == 0);
+
+	/* Enable (version 3) while the node is down: the node writes its blob file when it returns. */
+	rr_server_destroy(srv[down]);
+	srv[down] = NULL;
+	es.expected_version = 2;
+	es.disable_count = 0;
+	es.enable[0] = "test_leader";
+	es.enable_count = 1;
+	CHECK(rr_server_topic_ext(srv[leader], &es, &idx) == RR_OK && idx > 0);
+	CHECK(wait_applied(idx, 15000) == 0);
+	CHECK(blob_on_running(id, 1) == 0);
+	CHECK(blob_exists(down, id) == 0);
+	CHECK(rr_server_create(&cfgs[down], &srv[down]) == RR_OK);
+	CHECK(wait_applied(idx, 20000) == 0);
+	CHECK(blob_on_running(id, 1) == 0);
+
+	/* Disable (version 4) while the node is down: its blob file goes when it returns. */
+	rr_server_destroy(srv[down]);
+	srv[down] = NULL;
+	es.expected_version = 3;
+	es.enable_count = 0;
+	es.disable[0] = "test_leader";
+	es.disable_count = 1;
+	CHECK(rr_server_topic_ext(srv[leader], &es, &idx) == RR_OK && idx > 0);
+	CHECK(wait_applied(idx, 15000) == 0);
+	CHECK(blob_on_running(id, 0) == 0);
+	CHECK(blob_exists(down, id) == 1);
+	CHECK(rr_server_create(&cfgs[down], &srv[down]) == RR_OK);
+	CHECK(wait_applied(idx, 20000) == 0);
+	CHECK(blob_on_running(id, 0) == 0);
+
+	for (int i = 0; i < NODES; i++) {
+		rr_server_destroy(srv[i]);
+		srv[i] = NULL;
+	}
+
+	for (int i = 0; i < NODES; i++) {
+		char dir[96];
+		rr_meta_t m;
+		rr_topic_def_t def;
+
+		snprintf(dir, sizeof(dir), ROOT "/n%d/txlog/1", i + 1);
+		CHECK(rr_meta_load(dir, 1, &m) == RR_OK && m.topic_count == 1);
+		CHECK(rr_meta_topic_def(&m.topics[0], &def));
+		CHECK(def.ext_version == 4 && def.ext_count == 0);
+		rr_meta_free(&m);
+	}
+
+	rr_ext_unload(ext);
+	return 0;
+}
+
 int main(void)
 {
 	rrt_ca_t ca;
@@ -1928,6 +2051,16 @@ int main(void)
 
 			clean_nodes();
 			rc = test_topic_alter();
+		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_topic_ext();
 		}
 
 		rrt_ca_free(&ca);
