@@ -22,3 +22,15 @@ if(RR_TEST_BASH AND RR_TEST_OPENSSL)
 		COMMAND ${RR_TEST_BASH} ${PROJECT_SOURCE_DIR}/tools/test_rr_certgen.sh
 			${PROJECT_BINARY_DIR}/tools/rr_certgen ${CMAKE_CURRENT_BINARY_DIR}/testdata/certgen)
 endif()
+
+add_executable(fake_rrd fake_rrd.c)
+set_target_properties(fake_rrd PROPERTIES OUTPUT_NAME rrd
+	RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/fake)
+
+if(RR_TEST_BASH)
+	add_test(NAME rr_ctl
+		COMMAND ${RR_TEST_BASH} ${PROJECT_SOURCE_DIR}/tools/test_rr_ctl.sh
+			${PROJECT_BINARY_DIR}/tools/rr_ctl $<TARGET_FILE:fake_rrd>
+			${CMAKE_CURRENT_BINARY_DIR}/testdata/ctl)
+	set_tests_properties(rr_ctl PROPERTIES TIMEOUT 120)
+endif()

@@ -19,6 +19,7 @@ endfunction()
 
 # The build copy of rr.conf and the compiled-in defaults of rrd use the configure-time prefix.
 rr_join_prefix(RR_SYSCONFDIR "${CMAKE_INSTALL_PREFIX}" "${RR_INSTALL_SYSCONFDIR}")
+rr_join_prefix(RR_BINDIR "${CMAKE_INSTALL_PREFIX}" "${RR_INSTALL_BINDIR}")
 rr_join_prefix(RR_DATADIR "${CMAKE_INSTALL_PREFIX}" "${RR_INSTALL_DATADIR}")
 rr_join_prefix(RR_LOGDIR "${CMAKE_INSTALL_PREFIX}" "${RR_INSTALL_LOGDIR}")
 rr_join_prefix(RR_RUNDIR "${CMAKE_INSTALL_PREFIX}" "${RR_INSTALL_RUNDIR}")
