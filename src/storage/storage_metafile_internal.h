@@ -8,8 +8,8 @@
 
 #define RR_META_MAGIC 0x4D4D5252u /* "RRMM" in file order */
 #define RR_META_VERSION 1u
-#define RR_META_NAME "meta.rrm"
-#define RR_META_TMP_NAME "meta.rrm.tmp"
+#define RR_META_NAME "meta.mta"
+#define RR_META_TMP_NAME "meta.mta.tmp"
 
 /* magic, version, group, term, vote, applied index, commit time, topic count, topic id mark */
 #define RR_META_FIXED_BYTES 52u

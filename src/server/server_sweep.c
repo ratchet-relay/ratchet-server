@@ -40,10 +40,10 @@ static rr_status_t visit_file(const char *name, void *ctx)
 	char seg_name[RR_SEGMENT_NAME_BYTES];
 	size_t len = strlen(name);
 
-	/* An index file is p<part>-<base>.rri: it is as dead as the segment with the same name. */
-	if (len >= 4u && len < sizeof(seg_name) && strcmp(name + len - 4u, ".rri") == 0) {
+	/* An index file is p<part>-<base>.idx: it is as dead as the segment with the same name. */
+	if (len >= 4u && len < sizeof(seg_name) && strcmp(name + len - 4u, ".idx") == 0) {
 		memcpy(seg_name, name, len + 1u);
-		seg_name[len - 1u] = 's';
+		memcpy(seg_name + len - 3u, "prt", 3u);
 
 		if (!rr_segment_file_parse(seg_name, &part, &base)) {
 			return RR_OK;

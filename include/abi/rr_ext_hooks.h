@@ -158,7 +158,7 @@ typedef struct rr_ext_apply_event {
 	uint64_t start_us;
 } rr_ext_apply_event_t;
 
-/* The checkpoint (meta.rrm) was saved, or the save failed. */
+/* The checkpoint (meta.mta) was saved, or the save failed. */
 typedef struct rr_ext_checkpoint_event {
 	uint32_t size;
 	uint32_t reserved;

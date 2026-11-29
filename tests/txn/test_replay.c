@@ -24,9 +24,9 @@
 #define LOG_DIR ROOT "/log"
 #define LOG2_DIR ROOT "/log2"
 #define META_DIR ROOT "/meta"
-#define META_FILE META_DIR "/meta.rrm"
-#define SEG0 ROOT "/seg-0.rrs"
-#define SEG1 ROOT "/seg-1.rrs"
+#define META_FILE META_DIR "/meta.mta"
+#define SEG0 ROOT "/seg-0.prt"
+#define SEG1 ROOT "/seg-1.prt"
 #define GROUP 3u
 #define TOPIC 5u
 #define PARTS 2u

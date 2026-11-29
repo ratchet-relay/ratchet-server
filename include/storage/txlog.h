@@ -11,7 +11,7 @@
  * The transaction log of one consensus group. It is the replicated log: every entry has an index
  * (from 1, no gaps), a term (never decreasing) and a kind. One thread owns a log.
  *
- * Files: <dir>/log-<first index, 20 digits>.rrl. Each file is a 128-byte file header, then one
+ * Files: <dir>/log-<first index, 20 digits>.bin. Each file is a 128-byte file header, then one
  * block per entry (see format/txlog_entry.h). A file has its own data key, wrapped by the KEK.
  * A file reserves file_bytes when it is made, and bytes after the last entry are zero. An append
  * rolls to a new file when the entry would not fit. A full disk returns RR_ERR_NOSPACE.

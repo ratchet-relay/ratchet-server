@@ -390,7 +390,7 @@ static int test_file_list_and_torn(void)
 	CHECK(rr_segment_file_path(DIR, 1, 9, path, sizeof(path)) == RR_OK);
 	f = fopen(path, "wb");
 	CHECK(f != NULL && fclose(f) == 0);
-	f = fopen(DIR "/p00002-7.rrs", "wb");
+	f = fopen(DIR "/p00002-7.prt", "wb");
 	CHECK(f != NULL && fclose(f) == 0);
 	f = fopen(DIR "/notes.txt", "wb");
 	CHECK(f != NULL && fclose(f) == 0);
@@ -424,9 +424,9 @@ static int test_file_list_and_torn(void)
 	CHECK(make_segment(2, 0, NULL, &seg) == 0);
 	rr_segment_close(seg);
 	CHECK(rr_segment_drop_torn(path, &dropped) == RR_OK && !dropped);
-	CHECK(rr_segment_drop_torn(DIR "/p00002-99.rrs", &dropped) == RR_ERR_NOT_FOUND && !dropped);
+	CHECK(rr_segment_drop_torn(DIR "/p00002-99.prt", &dropped) == RR_ERR_NOT_FOUND && !dropped);
 
-	rr_file_unlink(DIR "/p00002-7.rrs");
+	rr_file_unlink(DIR "/p00002-7.prt");
 	rr_file_unlink(DIR "/notes.txt");
 	cleanup();
 	return 0;

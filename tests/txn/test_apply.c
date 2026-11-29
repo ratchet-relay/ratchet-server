@@ -70,7 +70,7 @@ static int open_segments(void)
 		rr_segment_config_t cfg = {0};
 		rr_segment_t **dst = p < PARTS_A ? &segs_a[p] : &segs_b[p - PARTS_A];
 
-		snprintf(path, sizeof(path), "%s/seg-%u.rrs", DIR_NAME, p);
+		snprintf(path, sizeof(path), "%s/seg-%u.prt", DIR_NAME, p);
 		cfg.path = path;
 		cfg.group_id = GROUP;
 		cfg.segment_id = p;
@@ -203,7 +203,7 @@ static int verify_segment(uint32_t seg_no, uint32_t topic, uint32_t part, uint32
 	uint64_t count = 0;
 	uint64_t prev_seq = 0;
 
-	snprintf(path, sizeof(path), "%s/seg-%u.rrs", DIR_NAME, seg_no);
+	snprintf(path, sizeof(path), "%s/seg-%u.prt", DIR_NAME, seg_no);
 	CHECK(rr_segment_reader_open(path, NULL, &r) == RR_OK);
 
 	for (;;) {

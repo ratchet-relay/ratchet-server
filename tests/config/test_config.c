@@ -246,7 +246,7 @@ static int test_directory_of_file(void)
 	/* -D wins. */
 	CHECK(load("", "/srv/rr") == RR_OK);
 	CHECK(strcmp(cfg.global.datadir, "/srv/rr") == 0);
-	CHECK(strcmp(cfg.global.index_dir, "/srv/rr/index") == 0);
+	CHECK(strcmp(cfg.global.txlog_dir, "/srv/rr/txlog") == 0);
 	return 0;
 }
 

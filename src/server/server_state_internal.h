@@ -64,7 +64,7 @@ struct rr_server {
 	rr_config_t cfg;
 	uint8_t kek[RR_KEY_BYTES];
 	bool has_kek;
-	char group_dir[RR_PATH_MAX + 16]; /* <txlog_dir>/<group id>: the log and meta.rrm */
+	char group_dir[RR_PATH_MAX + 16]; /* <txlog_dir>/<group id>: the log and meta.mta */
 	rr_txlog_t *log;
 	rr_replay_result_t replay; /* the apply step and the saved state. Owned by the Raft thread */
 	rr_segment_t **segs;       /* every open topic segment. Raft thread. Closed at destroy */
@@ -228,14 +228,14 @@ rr_status_t rr_server_net_pump(struct rr_server *srv);
 /* True when received messages wait. Safe from any thread. */
 int rr_server_net_pending(struct rr_server *srv);
 
-/* The consensus ops over the flusher, the apply step and meta.rrm. ctx is the server. */
+/* The consensus ops over the flusher, the apply step and meta.mta. ctx is the server. */
 void rr_server_make_ops(struct rr_server *srv, rr_consensus_ops_t *ops);
 
 /* How many more commits the flusher queue takes before it rejects them. */
 uint64_t rr_server_queue_room(const struct rr_server *srv);
 
 /*
- * Sync the segments and save the checkpoint (meta.rrm). Raft thread. Logs a failure and returns it:
+ * Sync the segments and save the checkpoint (meta.mta). Raft thread. Logs a failure and returns it:
  * the node keeps running, and the next start replays more of the log.
  */
 rr_status_t rr_server_save_checkpoint(struct rr_server *srv);
