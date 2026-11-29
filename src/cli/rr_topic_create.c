@@ -9,7 +9,8 @@ enum {
 	OPT_MAX_MESSAGE,
 	OPT_SEGMENT,
 	OPT_RETENTION,
-	OPT_NO_ENC
+	OPT_NO_ENC,
+	OPT_EXTENSION
 };
 
 static void usage(FILE *to)
@@ -23,6 +24,7 @@ static void usage(FILE *to)
 	      "  --retention D|forever   how long messages stay, for example 7d, 12h; 0 uses the "
 	      "default\n"
 	      "  --no-encryption         store the topic in plain text; it cannot be turned on later\n"
+	      "  --extension NAME        enable an extension with the topic; repeat for more\n"
 	      "  -h, --help              show this text\n\n",
 	      to);
 
@@ -50,6 +52,7 @@ int topic_create(int argc, char **argv)
 	    {"segment-bytes", required_argument, NULL, OPT_SEGMENT},
 	    {"retention", required_argument, NULL, OPT_RETENTION},
 	    {"no-encryption", no_argument, NULL, OPT_NO_ENC},
+	    {"extension", required_argument, NULL, OPT_EXTENSION},
 	    {"help", no_argument, NULL, 'h'},
 	    CLI_COMMON_LONG_OPTIONS,
 	    {NULL, 0, NULL, 0}};
@@ -57,6 +60,7 @@ int topic_create(int argc, char **argv)
 	rrc_topic_options_t topic = {0};
 	rrc_topic_created_t made = {0};
 	rrc_conn_t *c = NULL;
+	const char *exts[RRC_EXTS_MAX];
 	uint64_t v = 0;
 	int code;
 
@@ -105,6 +109,14 @@ int topic_create(int argc, char **argv)
 				break;
 			case OPT_NO_ENC:
 				topic.encryption = RRC_ENC_OFF;
+				break;
+			case OPT_EXTENSION:
+				if (topic.extension_count == RRC_EXTS_MAX) {
+					return bad_value("extension", optarg);
+				}
+
+				exts[topic.extension_count++] = optarg;
+				topic.extensions = exts;
 				break;
 			case 'h':
 				usage(stdout);

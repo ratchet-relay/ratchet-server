@@ -754,6 +754,7 @@ static void handle_topic_list(struct rr_server *srv, client_req_t *req)
 		r.messages = n > f ? n - f : 0;
 		r.encrypted = found.encrypted;
 		r.settings_version = found.settings_version;
+		r.ext_version = found.ext_version;
 		snprintf(r.name, sizeof(r.name), "%s", found.name);
 	}
 

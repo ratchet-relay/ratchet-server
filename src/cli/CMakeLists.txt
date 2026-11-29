@@ -1,7 +1,7 @@
 add_library(rr_cli_common STATIC cli_common.c cli_parse.c)
 target_link_libraries(rr_cli_common PUBLIC rr_client rr_flags)
 
-add_executable(rr_topic rr_topic.c rr_topic_create.c rr_topic_list.c rr_topic_drop.c rr_topic_alter.c)
+add_executable(rr_topic rr_topic.c rr_topic_create.c rr_topic_list.c rr_topic_drop.c rr_topic_alter.c rr_topic_ext.c)
 target_link_libraries(rr_topic PRIVATE rr_cli_common)
 
 add_executable(rr_publish rr_publish.c)

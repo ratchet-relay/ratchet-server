@@ -7,5 +7,7 @@ int topic_list(int argc, char **argv);
 int topic_show(int argc, char **argv);
 int topic_drop(int argc, char **argv);
 int topic_alter(int argc, char **argv);
+int topic_enable_ext(int argc, char **argv);
+int topic_disable_ext(int argc, char **argv);
 
 #endif
