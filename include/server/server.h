@@ -278,6 +278,12 @@ typedef struct rr_server_ext_impact {
 } rr_server_ext_impact_t;
 
 /*
+ * What the leader knows about an extension on a node (a node id): 1 loaded, 0 not loaded, -1 not
+ * known (no report in the last 3 seconds, or this node is not the leader). Any thread.
+ */
+int rr_server_ext_node_state(rr_server_t *srv, int32_t node, const char *name);
+
+/*
  * Raft thread, on the leader. RR_ERR_DENIED on a node that is not the leader, RR_ERR_INVALID for a
  * bad name or a name in both lists, RR_ERR_NOT_FOUND for an unknown topic or a disable of an
  * extension that is not enabled, RR_ERR_CONFLICT when the topic has another extension version,

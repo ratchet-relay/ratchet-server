@@ -100,6 +100,18 @@ bool rr_hooks_ext_loaded(const char *name, bool *apply_hooks)
 	return false;
 }
 
+size_t rr_hooks_ext_names(const char **names, size_t max)
+{
+	const struct rr_ext_manager *m = atomic_load_explicit(&g_manager, memory_order_acquire);
+	size_t n = 0;
+
+	for (size_t i = 0; m != NULL && i < slot_count(m) && n < max; i++) {
+		names[n++] = m->slots[i].name;
+	}
+
+	return n;
+}
+
 /* A leader hook runs only while this node leads. */
 static bool runs(const ext_slot_t *s, rr_ext_hook_t hook)
 {
