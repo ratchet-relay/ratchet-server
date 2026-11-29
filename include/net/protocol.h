@@ -148,6 +148,14 @@
  *                    for a dry run or a change that alters nothing), topic id (4), extension version
  *                    (4, after the change), added (4), removed (4), enabled count (4, after the
  *                    change), reserved (4)
+ *   EXT_COMMAND:     request id (4), extension name length (1), op length (1), topic length (2),
+ *                    body length (4), then the extension name, the op, the topic and the body.
+ *                    The topic is empty for a GLOBAL op. The body is at most 1 MB. It goes to the
+ *                    leader. The right is checked on the topic name, or on "*" for an empty topic.
+ *   EXT_COMMAND_OK:  request id (4), code (4, 0 for success, else the code of the handler), text
+ *                    length (2), reserved (2), reply length (4), then the text and the reply. The
+ *                    text is for an error only (at most 255 bytes, no payload values), the reply
+ *                    for success only (at most 1 MB).
  *   PONG:            token (8). A node that sends no PING counts any frame as a sign of life. With
  *                    [server] client_keepalive_ms above 0 the node sends a PING to a connection
  *                    that was silent for that long, and closes it after three times that long.
@@ -190,6 +198,11 @@
 #define RR_NET_EXTS_MAX 8u
 #define RR_NET_TOPIC_EXT_FIXED 16u
 #define RR_NET_TOPIC_EXT_OK_BYTES 40u
+#define RR_NET_EXT_OP_BYTES 31u
+#define RR_NET_EXT_COMMAND_FIXED 12u
+#define RR_NET_EXT_COMMAND_OK_FIXED 16u
+#define RR_NET_EXT_COMMAND_BODY_MAX (1024u * 1024u)
+#define RR_NET_EXT_TEXT_BYTES 256u /* a verdict text with its end mark */
 
 /* Flag bits of TOPIC_EXT. FORCE is also byte 35 of TOPIC_CREATE. TOPIC_EXT_OK has only DRY_RUN. */
 #define RR_NET_EXT_DRY_RUN 1u
@@ -329,7 +342,9 @@ typedef enum rr_net_frame_type {
 	RR_NET_FRAME_TOPIC_ALTER = 50,     /* request: change topic settings, or ask what it would do */
 	RR_NET_FRAME_TOPIC_ALTER_OK = 51,  /* the reply to TOPIC_ALTER */
 	RR_NET_FRAME_TOPIC_EXT = 52,       /* request: enable or disable extensions on a topic */
-	RR_NET_FRAME_TOPIC_EXT_OK = 53     /* the reply to TOPIC_EXT */
+	RR_NET_FRAME_TOPIC_EXT_OK = 53,    /* the reply to TOPIC_EXT */
+	RR_NET_FRAME_EXT_COMMAND = 54,     /* request: call an op of an extension */
+	RR_NET_FRAME_EXT_COMMAND_OK = 55   /* the reply to EXT_COMMAND */
 } rr_net_frame_type_t;
 
 /* Codes of an ERROR frame. Codes marked retry may succeed when the client tries again. */
@@ -356,7 +371,8 @@ typedef enum rr_net_error_code {
 	RR_NET_ERR_TOPIC_VERSION = 20,           /* the topic settings changed: read them and try again */
 	RR_NET_ERR_CONFIRM_REQUIRED = 21,        /* the change reduces something and was not confirmed */
 	RR_NET_ERR_CONFLICT = 22,                /* a PREPARE holds a message id that is already taken */
-	RR_NET_ERR_EXT_MISSING = 23              /* an extension is not loaded on a node */
+	RR_NET_ERR_EXT_MISSING = 23,             /* an extension is not loaded on a node */
+	RR_NET_ERR_EXT_UNKNOWN_OP = 24           /* no such extension, op, or the scope does not fit */
 } rr_net_error_code_t;
 
 #endif

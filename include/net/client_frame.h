@@ -96,6 +96,23 @@ typedef struct rr_net_topic_ext {
 	rr_net_ext_names_t disable;
 } rr_net_topic_ext_t;
 
+typedef struct rr_net_ext_command {
+	uint32_t request_id;
+	char ext[RR_NET_EXT_NAME_BYTES + 1];
+	char op[RR_NET_EXT_OP_BYTES + 1];
+	char topic[RR_NET_TOPIC_NAME_BYTES + 1]; /* empty for a GLOBAL op */
+	const uint8_t *body;                     /* decoded: points into the frame body */
+	size_t body_len;
+} rr_net_ext_command_t;
+
+typedef struct rr_net_ext_command_ok {
+	uint32_t request_id;
+	uint32_t code;
+	char text[RR_NET_EXT_TEXT_BYTES]; /* an error only */
+	const uint8_t *reply;             /* decoded: points into the frame body */
+	size_t reply_len;
+} rr_net_ext_command_ok_t;
+
 typedef struct rr_net_topic_ext_ok {
 	uint32_t request_id;
 	uint16_t flags;
@@ -357,6 +374,25 @@ rr_status_t rr_net_topic_ext_encode(const rr_net_topic_ext_t *m, uint8_t *out, s
 
 /* RR_ERR_CORRUPT for a wrong length, a reserved field that is not zero or any rule above. */
 rr_status_t rr_net_topic_ext_decode(const uint8_t *body, size_t len, rr_net_topic_ext_t *out);
+
+/*
+ * EXT_COMMAND. cap is the room in out: RR_NET_EXT_COMMAND_FIXED, the three names and the body.
+ * RR_ERR_INVALID for a bad name or op, a body that is too long or too little room.
+ */
+rr_status_t rr_net_ext_command_encode(const rr_net_ext_command_t *m, uint8_t *out, size_t cap,
+                                      size_t *len);
+
+/* RR_ERR_CORRUPT for a wrong length, a bad name, op or topic, or a body above the limit. */
+rr_status_t rr_net_ext_command_decode(const uint8_t *body, size_t len, rr_net_ext_command_t *out);
+
+/*
+ * EXT_COMMAND_OK. RR_ERR_INVALID when the code is 0 and there is a text, when it is above 0 and
+ * there is a reply, for a text of 256 bytes or more, a reply above the limit or too little room.
+ */
+rr_status_t rr_net_ext_command_ok_encode(const rr_net_ext_command_ok_t *m, uint8_t *out, size_t cap,
+                                         size_t *len);
+rr_status_t rr_net_ext_command_ok_decode(const uint8_t *body, size_t len,
+                                         rr_net_ext_command_ok_t *out);
 
 /* out has RR_NET_TOPIC_EXT_OK_BYTES bytes. */
 void rr_net_topic_ext_ok_encode(const rr_net_topic_ext_ok_t *m, uint8_t *out);

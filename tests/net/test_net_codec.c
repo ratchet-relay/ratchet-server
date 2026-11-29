@@ -569,12 +569,12 @@ static int test_client_frames(void)
 	CHECK(!rr_net_frame_is_aux(RR_NET_FRAME_FRAGMENT) && !rr_net_frame_is_aux(8));
 	rr_put_le32(hdr + 4, 0);
 
-	for (uint8_t type = RR_NET_FRAME_CLIENT_HELLO; type <= RR_NET_FRAME_TOPIC_EXT_OK; type++) {
+	for (uint8_t type = RR_NET_FRAME_CLIENT_HELLO; type <= RR_NET_FRAME_EXT_COMMAND_OK; type++) {
 		hdr[1] = type;
 		CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_OK && fh.type == type);
 	}
 
-	hdr[1] = RR_NET_FRAME_TOPIC_EXT_OK + 1;
+	hdr[1] = RR_NET_FRAME_EXT_COMMAND_OK + 1;
 	CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_ERR_CORRUPT);
 
 	static uint8_t big[RR_NET_ACL_CHANGE_MAX];
@@ -1312,6 +1312,121 @@ static int test_ext_frames(void)
 	return 0;
 }
 
+static int test_ext_command(void)
+{
+	uint8_t b[RR_NET_EXT_COMMAND_FIXED + 63 + 31 + 128 + 64];
+	size_t len = 0;
+	rr_net_ext_command_t c = {.request_id = 7, .ext = "rr_protobuf", .op = "register_schema"};
+	rr_net_ext_command_t c2;
+	rr_net_ext_command_ok_t ok = {.request_id = 7, .code = 0};
+	rr_net_ext_command_ok_t ok2;
+	uint8_t reply[RR_NET_EXT_COMMAND_OK_FIXED + RR_NET_EXT_TEXT_BYTES + 8];
+	const uint8_t data[] = {1, 2, 3, 4, 5};
+
+	/* A global op: empty topic, with a body. */
+	c.body = data;
+	c.body_len = sizeof(data);
+	CHECK(rr_net_ext_command_encode(&c, b, sizeof(b), &len) == RR_OK);
+	CHECK(len == RR_NET_EXT_COMMAND_FIXED + 11u + 15u + 5u && b[4] == 11 && b[5] == 15);
+	CHECK(rr_net_ext_command_decode(b, len, &c2) == RR_OK);
+	CHECK(c2.request_id == 7 && strcmp(c2.ext, "rr_protobuf") == 0);
+	CHECK(strcmp(c2.op, "register_schema") == 0 && c2.topic[0] == '\0');
+	CHECK(c2.body_len == 5 && memcmp(c2.body, data, 5) == 0);
+
+	/* A topic op with no body. */
+	strcpy(c.topic, "orders");
+	c.body = NULL;
+	c.body_len = 0;
+	CHECK(rr_net_ext_command_encode(&c, b, sizeof(b), &len) == RR_OK);
+	CHECK(rr_net_ext_command_decode(b, len, &c2) == RR_OK);
+	CHECK(strcmp(c2.topic, "orders") == 0 && c2.body == NULL && c2.body_len == 0);
+
+	for (size_t n = 0; n < len; n++) {
+		CHECK(rr_net_ext_command_decode(b, n, &c2) == RR_ERR_CORRUPT);
+	}
+
+	CHECK(rr_net_ext_command_decode(b, len + 1, &c2) == RR_ERR_CORRUPT);
+	b[5] = 0;
+	CHECK(rr_net_ext_command_decode(b, len, &c2) == RR_ERR_CORRUPT);
+	b[5] = 15;
+	b[12 + 11] = 'R';
+	CHECK(rr_net_ext_command_decode(b, len, &c2) == RR_ERR_CORRUPT);
+	CHECK(rr_net_ext_command_encode(&c, b, 10, &len) == RR_ERR_INVALID);
+	strcpy(c.op, "Bad-Op");
+	CHECK(rr_net_ext_command_encode(&c, b, sizeof(b), &len) == RR_ERR_INVALID);
+	memset(c.op, 'a', sizeof(c.op));
+	CHECK(rr_net_ext_command_encode(&c, b, sizeof(b), &len) == RR_ERR_INVALID);
+	strcpy(c.op, "ok");
+	strcpy(c.ext, "Bad");
+	CHECK(rr_net_ext_command_encode(&c, b, sizeof(b), &len) == RR_ERR_INVALID);
+	strcpy(c.ext, "rr_protobuf");
+	strcpy(c.topic, "Bad Topic");
+	CHECK(rr_net_ext_command_encode(&c, b, sizeof(b), &len) == RR_ERR_INVALID);
+	strcpy(c.topic, "orders");
+	c.body = data;
+	c.body_len = RR_NET_EXT_COMMAND_BODY_MAX + 1u;
+	CHECK(rr_net_ext_command_encode(&c, b, sizeof(b), &len) == RR_ERR_INVALID);
+
+	/* Success: a reply and no text. */
+	ok.reply = data;
+	ok.reply_len = 5;
+	CHECK(rr_net_ext_command_ok_encode(&ok, reply, sizeof(reply), &len) == RR_OK);
+	CHECK(len == RR_NET_EXT_COMMAND_OK_FIXED + 5u);
+	CHECK(rr_net_ext_command_ok_decode(reply, len, &ok2) == RR_OK);
+	CHECK(ok2.request_id == 7 && ok2.code == 0 && ok2.text[0] == '\0');
+	CHECK(ok2.reply_len == 5 && memcmp(ok2.reply, data, 5) == 0);
+
+	for (size_t n = 0; n < len; n++) {
+		CHECK(rr_net_ext_command_ok_decode(reply, n, &ok2) == RR_ERR_CORRUPT);
+	}
+
+	CHECK(rr_net_ext_command_ok_decode(reply, len + 1, &ok2) == RR_ERR_CORRUPT);
+	reply[10] = 1;
+	CHECK(rr_net_ext_command_ok_decode(reply, len, &ok2) == RR_ERR_CORRUPT);
+	reply[10] = 0;
+	rr_put_le32(reply + 4, 7);
+	CHECK(rr_net_ext_command_ok_decode(reply, len, &ok2) == RR_ERR_CORRUPT);
+	rr_put_le32(reply + 4, 0);
+
+	/* An error: a code and a text, no reply. */
+	memset(&ok, 0, sizeof(ok));
+	ok.request_id = 8;
+	ok.code = 7;
+	strcpy(ok.text, "no such schema");
+	CHECK(rr_net_ext_command_ok_encode(&ok, reply, sizeof(reply), &len) == RR_OK);
+	CHECK(len == RR_NET_EXT_COMMAND_OK_FIXED + 14u);
+	CHECK(rr_net_ext_command_ok_decode(reply, len, &ok2) == RR_OK);
+	CHECK(ok2.code == 7 && strcmp(ok2.text, "no such schema") == 0 && ok2.reply_len == 0);
+
+	/* The rules between code, text and reply. */
+	ok.reply = data;
+	ok.reply_len = 5;
+	CHECK(rr_net_ext_command_ok_encode(&ok, reply, sizeof(reply), &len) == RR_ERR_INVALID);
+	ok.reply = NULL;
+	ok.reply_len = 0;
+	ok.code = 0;
+	CHECK(rr_net_ext_command_ok_encode(&ok, reply, sizeof(reply), &len) == RR_ERR_INVALID);
+	ok.code = 7;
+	memset(ok.text, 'x', sizeof(ok.text));
+	CHECK(rr_net_ext_command_ok_encode(&ok, reply, sizeof(reply), &len) == RR_ERR_INVALID);
+	ok.text[255] = '\0';
+	CHECK(rr_net_ext_command_ok_encode(&ok, reply, sizeof(reply), &len) == RR_OK);
+	CHECK(rr_net_ext_command_ok_decode(reply, len, &ok2) == RR_OK && strlen(ok2.text) == 255);
+	CHECK(rr_net_ext_command_ok_encode(&ok, reply, 20, &len) == RR_ERR_INVALID);
+	rr_put_le32(reply + 4, 0);
+	CHECK(rr_net_ext_command_ok_decode(reply, len, &ok2) == RR_ERR_CORRUPT);
+
+	/* Both frame types are client frames, and a header with them decodes. */
+	uint8_t hdr[RR_NET_FRAME_HEADER_BYTES];
+	rr_net_frame_header_t h;
+
+	rr_net_frame_header_encode(hdr, RR_NET_FRAME_EXT_COMMAND, data, sizeof(data));
+	CHECK(rr_net_frame_header_decode(hdr, &h) == RR_OK && h.type == RR_NET_FRAME_EXT_COMMAND);
+	rr_net_frame_header_encode(hdr, RR_NET_FRAME_EXT_COMMAND_OK, data, sizeof(data));
+	CHECK(rr_net_frame_header_decode(hdr, &h) == RR_OK && h.type == RR_NET_FRAME_EXT_COMMAND_OK);
+	return 0;
+}
+
 static int test_ext_loaded(void)
 {
 	uint8_t b[RR_NET_EXT_LOADED_MAX_BYTES + 1];
@@ -1353,11 +1468,12 @@ static int test_ext_loaded(void)
 int main(void)
 {
 	if (test_topic_list_frames() != 0 || test_topic_drop_frames() != 0 ||
-	    test_topic_alter_frames() != 0 || test_ext_frames() != 0 || test_ext_loaded() != 0 ||
-	    test_client_frames() != 0 || test_publish_frames() != 0 || test_consume_frames() != 0 ||
-	    test_vote() != 0 || test_append() != 0 || test_truncation() != 0 || test_malformed() != 0 ||
-	    test_entry_length_lies() != 0 || test_encode_rejects() != 0 || test_frame() != 0 ||
-	    test_fragment_frame() != 0 || test_hello() != 0) {
+	    test_topic_alter_frames() != 0 || test_ext_frames() != 0 || test_ext_command() != 0 ||
+	    test_ext_loaded() != 0 || test_client_frames() != 0 || test_publish_frames() != 0 ||
+	    test_consume_frames() != 0 || test_vote() != 0 || test_append() != 0 ||
+	    test_truncation() != 0 || test_malformed() != 0 || test_entry_length_lies() != 0 ||
+	    test_encode_rejects() != 0 || test_frame() != 0 || test_fragment_frame() != 0 ||
+	    test_hello() != 0) {
 		return 1;
 	}
 
