@@ -45,6 +45,10 @@ typedef struct rr_extension_config {
 	char path[RR_PATH_MAX]; /* a file name until rr_config_load makes it absolute */
 } rr_extension_config_t;
 
+/* Least total_allocated_memory, and the least extension pool that auto picks. */
+#define RR_TOTAL_MEMORY_MIN (256ull << 20)
+#define RR_EXT_POOL_FLOOR (32ull << 20)
+
 typedef struct rr_global_config {
 	char datadir[RR_PATH_MAX]; /* base of the relative paths below. Set by rr_config_load */
 	char config_path[RR_PATH_MAX]; /* the file that rr_config_load read */
@@ -72,6 +76,8 @@ typedef struct rr_global_config {
 	uint32_t client_keepalive_ms;           /* 0, or 1 s to 1 h: ping a silent client connection */
 	char admin_principal[RR_PRINCIPAL_MAX]; /* empty or a SPIFFE ID with admin rights */
 	char pid_file[RR_PATH_MAX];             /* empty means no pid file */
+	uint64_t total_allocated_memory; /* 0 is auto (75% of the machine), else 256 MB or more */
+	uint64_t total_extension_memory; /* 0 is auto (10% of the total, 32 MB or more), below total */
 
 	char data_dir[RR_PATH_MAX];
 	char txlog_dir[RR_PATH_MAX];

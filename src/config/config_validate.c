@@ -64,6 +64,22 @@ static rr_status_t validate_global(const rr_global_config_t *g, char *err, size_
 		            (unsigned) RR_CONNECTIONS_MAX, (unsigned) g->max_connections);
 	}
 
+	if (g->total_allocated_memory != 0 && g->total_allocated_memory < RR_TOTAL_MEMORY_MIN) {
+		return fail(err, err_len,
+		            "total_allocated_memory must be auto or at least 256 MB "
+		            "(total_allocated_memory = %llu)",
+		            (unsigned long long) g->total_allocated_memory);
+	}
+
+	if (g->total_allocated_memory != 0 && g->total_extension_memory >= g->total_allocated_memory &&
+	    g->total_extension_memory != 0) {
+		return fail(err, err_len,
+		            "total_extension_memory must be smaller than total_allocated_memory "
+		            "(total_extension_memory = %llu, total_allocated_memory = %llu)",
+		            (unsigned long long) g->total_extension_memory,
+		            (unsigned long long) g->total_allocated_memory);
+	}
+
 	if (g->admin_principal[0] != '\0' && !principal_valid(g->admin_principal)) {
 		return fail(err, err_len,
 		            "admin_principal must be a SPIFFE ID of printable characters, at most 255 "

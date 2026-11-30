@@ -3,6 +3,7 @@
 
 #include "config/config.h"
 #include "config/config_diff.h"
+#include "config/config_memory.h"
 #include "platform/file.h"
 
 #define CHECK(c)                                                                                   \
@@ -704,6 +705,129 @@ static int test_client_settings(void)
 	return 0;
 }
 
+static int test_memory_settings(void)
+{
+	static const char base[] =
+	    "[server]\ntls_cert = c\ntls_key = k\ntls_ca = a\n[security]\nkek_path = kek\n";
+	char text[512];
+
+	rr_config_defaults(&cfg);
+	CHECK(cfg.global.total_allocated_memory == 0 && cfg.global.total_extension_memory == 0);
+
+	snprintf(text, sizeof(text),
+	         "%s[server]\ntotal_allocated_memory = 2GB\n"
+	         "total_extension_memory = 100MB\n",
+	         base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+	CHECK(cfg.global.total_allocated_memory == (2ull << 30));
+	CHECK(cfg.global.total_extension_memory == (100ull << 20));
+
+	snprintf(text, sizeof(text),
+	         "%s[server]\ntotal_allocated_memory = auto\n"
+	         "total_extension_memory = auto\n",
+	         base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+	CHECK(cfg.global.total_allocated_memory == 0 && cfg.global.total_extension_memory == 0);
+
+	/* An explicit 0 and a bad word are read errors. */
+	snprintf(text, sizeof(text), "%s[server]\ntotal_allocated_memory = 0\n", base);
+	CHECK(load(text, "/d") == RR_ERR_INVALID && strstr(err, "total_allocated_memory") != NULL);
+	snprintf(text, sizeof(text), "%s[server]\ntotal_extension_memory = 0\n", base);
+	CHECK(load(text, "/d") == RR_ERR_INVALID && strstr(err, "total_extension_memory") != NULL);
+	snprintf(text, sizeof(text), "%s[server]\ntotal_extension_memory = AUTO\n", base);
+	CHECK(load(text, "/d") == RR_ERR_INVALID);
+
+	const char *bad[] = {"[server]\ntotal_allocated_memory = 255MB\n",
+	                     "[server]\ntotal_allocated_memory = 1GB\ntotal_extension_memory = 1GB\n",
+	                     "[server]\ntotal_allocated_memory = 1GB\ntotal_extension_memory = 2GB\n"};
+	const char *named[] = {"total_allocated_memory", "total_extension_memory",
+	                       "total_extension_memory"};
+
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		snprintf(text, sizeof(text), "%s%s", base, bad[i]);
+		CHECK(load(text, "/d") == RR_OK);
+		CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+		CHECK(strstr(err, named[i]) != NULL);
+	}
+
+	/* Both need a restart, and a change shows as old and new text. */
+	CHECK(rr_config_reload_class("server", "total_allocated_memory") == RR_RELOAD_RESTART);
+	CHECK(rr_config_reload_class("server", "total_extension_memory") == RR_RELOAD_RESTART);
+
+	static rr_config_t other;
+	rr_config_change_t chg[8];
+
+	snprintf(text, sizeof(text), "%s[server]\ntotal_allocated_memory = 1GB\n", base);
+	CHECK(load(text, "/d") == RR_OK);
+	other = cfg;
+	snprintf(text, sizeof(text), "%s[server]\ntotal_allocated_memory = auto\n", base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_diff(&other, &cfg, chg, 8) == 1);
+	CHECK(strcmp(chg[0].name, "total_allocated_memory") == 0 && chg[0].cls == RR_RELOAD_RESTART);
+	CHECK(strcmp(chg[0].old_value, "1073741824 bytes") == 0 &&
+	      strcmp(chg[0].new_value, "auto") == 0);
+	return 0;
+}
+
+static int test_memory_plan(void)
+{
+	const uint64_t gb = 1ull << 30;
+	const uint64_t mb = 1ull << 20;
+	rr_global_config_t g;
+	rr_memory_plan_t p;
+
+	rr_config_defaults(&cfg);
+	g = cfg.global;
+
+	/* Auto: 75% of the machine, and a tenth of that for extensions. */
+	CHECK(rr_config_memory_plan(&g, 16 * gb, 16 * gb, &p, err, sizeof(err)) == RR_OK);
+	CHECK(p.total == 12 * gb && p.pool == 12 * gb / 10 && !p.over_available);
+
+	/* The pool floor is 32 MB. */
+	CHECK(rr_config_memory_plan(&g, 512 * mb, 512 * mb, &p, err, sizeof(err)) == RR_OK);
+	CHECK(p.total == 384 * mb && p.pool == 384 * mb / 10);
+	CHECK(rr_config_memory_plan(&g, 400 * mb, 400 * mb, &p, err, sizeof(err)) == RR_OK);
+	CHECK(p.total == 300 * mb && p.pool == 32 * mb);
+
+	/* Auto on a machine that is too small. */
+	CHECK(rr_config_memory_plan(&g, 300 * mb, 300 * mb, &p, err, sizeof(err)) == RR_ERR_INVALID);
+	CHECK(strstr(err, "total_allocated_memory") != NULL);
+
+	/* An explicit total above the machine is refused, below it is kept. */
+	g.total_allocated_memory = 8 * gb;
+	CHECK(rr_config_memory_plan(&g, 4 * gb, 4 * gb, &p, err, sizeof(err)) == RR_ERR_INVALID);
+	CHECK(strstr(err, "total_allocated_memory") != NULL && strstr(err, "larger") != NULL);
+	CHECK(rr_config_memory_plan(&g, 8 * gb, 8 * gb, &p, err, sizeof(err)) == RR_OK);
+	CHECK(p.total == 8 * gb);
+
+	/* Larger than the memory free now is a warning flag, not an error. */
+	CHECK(rr_config_memory_plan(&g, 16 * gb, 6 * gb, &p, err, sizeof(err)) == RR_OK);
+	CHECK(p.over_available);
+
+	/* The pool must stay below the total, whether explicit or from auto. */
+	g.total_extension_memory = 8 * gb;
+	CHECK(rr_config_memory_plan(&g, 16 * gb, 16 * gb, &p, err, sizeof(err)) == RR_ERR_INVALID);
+	CHECK(strstr(err, "total_extension_memory") != NULL);
+	g.total_extension_memory = 0;
+	g.total_allocated_memory = 256 * mb;
+	CHECK(rr_config_memory_plan(&g, 16 * gb, 16 * gb, &p, err, sizeof(err)) == RR_OK);
+	CHECK(p.pool == 32 * mb);
+	g.total_allocated_memory = 0;
+	g.total_extension_memory = 12 * gb;
+	CHECK(rr_config_memory_plan(&g, 16 * gb, 16 * gb, &p, err, sizeof(err)) == RR_ERR_INVALID);
+
+	/* Unknown machine memory: auto fails, explicit values skip the machine checks. */
+	g.total_extension_memory = 0;
+	CHECK(rr_config_memory_plan(&g, 0, 0, &p, err, sizeof(err)) == RR_ERR_INVALID);
+	g.total_allocated_memory = 2 * gb;
+	g.total_extension_memory = 100 * mb;
+	CHECK(rr_config_memory_plan(&g, 0, 0, &p, err, sizeof(err)) == RR_OK);
+	CHECK(p.total == 2 * gb && p.pool == 100 * mb && !p.over_available);
+	return 0;
+}
+
 /* [ext.<name>] sections keep their lines as text for the extension loader. */
 static int test_ext_sections(void)
 {
@@ -944,8 +1068,9 @@ int main(void)
 	    test_unset_defaults_follow_global() != 0 || test_directory_of_file() != 0 ||
 	    test_errors() != 0 || test_error_values() != 0 || test_validate_topic_defaults() != 0 ||
 	    test_cluster() != 0 || test_extensions() != 0 || test_client_settings() != 0 ||
-	    test_ext_sections() != 0 || test_pid_file() != 0 || test_log_file() != 0 ||
-	    test_reload_classes() != 0 || test_diff() != 0) {
+	    test_memory_settings() != 0 || test_memory_plan() != 0 || test_ext_sections() != 0 ||
+	    test_pid_file() != 0 || test_log_file() != 0 || test_reload_classes() != 0 ||
+	    test_diff() != 0) {
 		return 1;
 	}
 
