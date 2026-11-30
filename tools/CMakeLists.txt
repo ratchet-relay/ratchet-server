@@ -35,6 +35,7 @@ write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/RatchetExtConfigVer
 install(FILES
 	${CMAKE_CURRENT_BINARY_DIR}/RatchetExtConfig.cmake
 	${CMAKE_CURRENT_BINARY_DIR}/RatchetExtConfigVersion.cmake
+	${CMAKE_CURRENT_SOURCE_DIR}/rr_ext_symcheck.cmake
 	DESTINATION ${RR_EXT_PKG_DIR} COMPONENT devel)
 
 # The script takes the install prefix, so it is made at install time, as rr.conf.example is.
