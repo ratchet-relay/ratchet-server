@@ -28,7 +28,8 @@ typedef enum {
 	RR_PB_PERR_IMPORT,     /* compile: an import that is missing, circular or not visible */
 	RR_PB_PERR_UNRESOLVED, /* compile: a type name that no type has */
 	RR_PB_PERR_DUPLICATE,  /* compile: a name or number used twice, or one that is reserved */
-	RR_PB_PERR_SCHEMA      /* compile: another rule of the schema language */
+	RR_PB_PERR_SCHEMA,     /* compile: another rule of the schema language */
+	RR_PB_PERR_COMPAT      /* merge: a version breaks a compatibility rule */
 } rr_pb_perr_t;
 
 typedef struct {
