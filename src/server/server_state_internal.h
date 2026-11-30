@@ -193,6 +193,10 @@ struct rr_server {
 	int reload_tls;         /* in one reload: 0 not tried, 1 loaded, 2 failed */
 	rr_ext_manager_t **ext; /* owned by the caller. NULL means a reload cannot load extensions */
 	bool hooks_leader;      /* the role last given to the hook dispatch */
+	_Atomic int ext_health; /* rr_apply_ext_state_t of the last check */
+	char ext_bad[65];       /* the first missing extension, for the log */
+	uint32_t ext_bad_topic;
+	uint64_t ext_warn_us; /* when the unhealthy WARN was last logged */
 	bool wake_ready;
 };
 
@@ -488,6 +492,16 @@ void rr_srvreload_tick(struct rr_server *srv);
 
 /* The role for the extension hooks and the reload of the extension list: server_extload.c. */
 void rr_srvext_role_tick(struct rr_server *srv);
+
+/*
+ * Extension state of this node (server_extstate.c). The cb is the ext_state op of the apply step.
+ * sync gives the consensus module the electable flag that matches the state: call it after the
+ * consensus module is created. tick repeats the WARN once a second while the node is unhealthy.
+ */
+void rr_server_ext_state_cb(void *ctx, rr_apply_ext_state_t state, const char *ext,
+                            uint32_t topic_id);
+void rr_server_ext_sync(struct rr_server *srv);
+void rr_srvext_state_tick(struct rr_server *srv);
 
 /* What the retention pass would remove from the topic with this retention. Changes nothing. */
 typedef struct rr_srvret_preview {

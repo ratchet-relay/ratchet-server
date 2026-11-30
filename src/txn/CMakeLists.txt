@@ -3,6 +3,7 @@ add_library(rr_txn STATIC
 	apply_acl.c
 	apply_alter.c
 	apply_ext.c
+	apply_extcheck.c
 	apply_checkpoint.c
 	apply_create.c
 	apply_cursor.c

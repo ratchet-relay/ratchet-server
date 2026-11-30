@@ -42,6 +42,16 @@ void rr_server_request_reload(rr_server_t *srv);
  */
 void rr_server_set_extensions(rr_server_t *srv, rr_ext_manager_t **ext);
 
+/*
+ * The extension state of this node: RR_SERVER_EXT_OK when every extension that a topic enables is
+ * loaded, RR_SERVER_EXT_NOT_ELECTABLE when one without apply-path hooks is missing (the node cannot
+ * become leader), RR_SERVER_EXT_STOPPED when one with apply-path hooks is missing. Any thread.
+ */
+#define RR_SERVER_EXT_OK 0
+#define RR_SERVER_EXT_NOT_ELECTABLE 1
+#define RR_SERVER_EXT_STOPPED 2
+int rr_server_ext_health(const rr_server_t *srv);
+
 /* True when a reload applies the setting at run time. For tests of the tables. */
 int rr_server_reload_handles(const char *section, const char *name);
 

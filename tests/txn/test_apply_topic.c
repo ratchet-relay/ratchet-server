@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include "abi/ext.h"
+#include "core/macros.h"
 #include "format/alter_payload.h"
 #include "format/detach_payload.h"
 #include "format/drop_payload.h"
@@ -1473,6 +1474,82 @@ static int test_ext(void)
 	return 0;
 }
 
+static int state_calls;
+static rr_apply_ext_state_t state_last;
+static char state_name[64];
+static uint32_t state_topic;
+
+static void fake_ext_state(void *ctx, rr_apply_ext_state_t state, const char *ext,
+                           uint32_t topic_id)
+{
+	RR_UNUSED(ctx);
+	state_calls++;
+	state_last = state;
+	snprintf(state_name, sizeof(state_name), "%s", ext);
+	state_topic = topic_id;
+}
+
+/* No extension is loaded in this test: the flag of each enabled row picks the state. */
+static int test_ext_check(void)
+{
+	rr_apply_t *a;
+	rr_apply_topic_ops_t ops = {.open_topic = fake_open,
+	                            .ext_blob_write = fake_blob_write,
+	                            .ext_blob_remove = fake_blob_remove,
+	                            .ext_state = fake_ext_state};
+
+	CHECK(new_apply(&a, 1) == 0);
+	rr_apply_set_topic_ops(a, &ops);
+	state_calls = 0;
+	CHECK(rr_apply_ext_state(a) == RR_APPLY_EXT_OK);
+
+	/* A create with a missing extension without apply hooks: not electable. */
+	rr_topic_def_t d = make_def(1, 1, "orders");
+
+	d.ext_count = 1;
+	snprintf(d.exts[0].name, sizeof(d.exts[0].name), "plain");
+	d.exts[0].flags = 0;
+
+	rr_txlog_entry_t e = topic_entry(1, &d);
+
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_ext_state(a) == RR_APPLY_EXT_NOT_ELECTABLE && state_calls == 1);
+	CHECK(state_last == RR_APPLY_EXT_NOT_ELECTABLE && strcmp(state_name, "plain") == 0);
+	CHECK(state_topic == 1);
+
+	/* A second missing extension with apply hooks: stopped, and it is the one that is named. */
+	rr_ext_change_t c = make_change(1, "orders", 1);
+
+	add_row(&c, "plain", RR_TOPIC_EXT_KEEP_BLOB, NULL, 0);
+	add_row(&c, "hooked", RR_TOPIC_EXT_APPLY_HOOKS, NULL, 0);
+	e = ext_entry(2, &c);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_ext_state(a) == RR_APPLY_EXT_STOPPED && state_calls == 2);
+	CHECK(strcmp(state_name, "hooked") == 0);
+
+	/* The same state again tells nobody. */
+	CHECK(rr_apply_ext_check(a) == RR_APPLY_EXT_STOPPED && state_calls == 2);
+
+	/* Disable the hooked one: back to not electable. */
+	c = make_change(1, "orders", 2);
+	add_row(&c, "plain", RR_TOPIC_EXT_KEEP_BLOB, NULL, 0);
+	e = ext_entry(3, &c);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_ext_state(a) == RR_APPLY_EXT_NOT_ELECTABLE && state_calls == 3);
+	CHECK(strcmp(state_name, "plain") == 0);
+
+	/* Disable every extension: healthy, with an empty name. */
+	c = make_change(1, "orders", 3);
+	e = ext_entry(4, &c);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_ext_state(a) == RR_APPLY_EXT_OK && state_calls == 4);
+	CHECK(state_last == RR_APPLY_EXT_OK && state_name[0] == '\0' && state_topic == 0);
+
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
 /* A bad TOPIC_EXT payload stops the apply, like any other bad entry. */
 static int test_ext_bad_payload(void)
 {
@@ -1580,13 +1657,14 @@ static int test_ext_hook(void)
 
 int main(void)
 {
-	if (test_ext_hook() != 0 || test_ext() != 0 || test_ext_bad_payload() != 0 || test_alter() != 0 || test_alter_bad_payload() != 0 || test_alter_segment_bytes() != 0 ||
-	    test_create_and_commit() != 0 || test_duplicates() != 0 || test_duplicate_ids() != 0 ||
-	    test_window_follows_detach() != 0 || test_id_mark() != 0 ||
-	    test_checkpoint_keeps_config() != 0 || test_apply_again_after_crash() != 0 ||
-	    test_failures() != 0 || test_roll() != 0 || test_roll_failure() != 0 ||
-	    test_detach() != 0 || test_drop() != 0 || test_drop_then_commit() != 0 ||
-	    test_drop_delete_fails() != 0) {
+	if (test_ext_hook() != 0 || test_ext() != 0 || test_ext_bad_payload() != 0 ||
+	    test_ext_check() != 0 || test_alter() != 0 || test_alter_bad_payload() != 0 ||
+	    test_alter_segment_bytes() != 0 || test_create_and_commit() != 0 ||
+	    test_duplicates() != 0 || test_duplicate_ids() != 0 || test_window_follows_detach() != 0 ||
+	    test_id_mark() != 0 || test_checkpoint_keeps_config() != 0 ||
+	    test_apply_again_after_crash() != 0 || test_failures() != 0 || test_roll() != 0 ||
+	    test_roll_failure() != 0 || test_detach() != 0 || test_drop() != 0 ||
+	    test_drop_then_commit() != 0 || test_drop_delete_fails() != 0) {
 		clean();
 		return 1;
 	}

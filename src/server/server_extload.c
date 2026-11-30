@@ -5,6 +5,7 @@
 #include "server/server.h"
 #include "server_extload_internal.h"
 #include "server_state_internal.h"
+#include "txn/apply.h"
 
 void rr_extload_build(rr_extload_t *x, const rr_config_t *cfg)
 {
@@ -91,6 +92,10 @@ int rr_srvext_reload(struct rr_server *srv, const rr_config_t *cand)
 		added++;
 	}
 
+	if (added > 0) {
+		rr_apply_ext_check(srv->replay.apply);
+	}
+
 	if (failed > 0) {
 		return RR_SRVEXT_FAILED;
 	}
@@ -106,6 +111,8 @@ void rr_srvext_role_tick(struct rr_server *srv)
 		srv->hooks_leader = lead;
 		rr_hooks_set_leader(lead);
 	}
+
+	rr_srvext_state_tick(srv);
 }
 
 void rr_server_set_extensions(rr_server_t *srv, rr_ext_manager_t **ext)
