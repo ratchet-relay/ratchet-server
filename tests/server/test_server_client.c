@@ -26,6 +26,7 @@
 #include "storage/segment.h"
 #include "storage/segment_files.h"
 #include "storage/seqindex.h"
+#include "storage/topic_reader.h"
 #include "testclient.h"
 #include "testpki.h"
 
@@ -1636,6 +1637,159 @@ static int test_ext_command(void)
 		      rr_net_ext_command_ok_decode(cmd_in, got, &ok) == RR_OK);
 		CHECK(ok.code == -RR_EXT_PROPOSE_INVALID);
 	}
+
+	rrt_client_close(&user);
+	rrt_client_close(&admin);
+	stop_nodes(1);
+	rr_ext_unload(m);
+	return 0;
+}
+
+/* Send one PUBLISH frame with one message whose value is the text. */
+static int send_publish_text(rrt_client_t *c, uint32_t rid, uint8_t mode, uint8_t ack,
+                             const char *topic, uint8_t id, const char *text)
+{
+	rr_record_t rec = {0};
+	rr_net_publish_t head = {rid, mode, ack, 1};
+	size_t n = 0;
+
+	memset(rec.idem_key, id, RR_IDEM_KEY_BYTES);
+	rec.value = (const uint8_t *) text;
+	rec.value_len = (uint32_t) strlen(text);
+	rr_net_publish_head_encode(&head, frame_buf);
+	CHECK(rr_net_publish_msg_encode(topic, &rec, frame_buf + RR_NET_PUBLISH_FIXED,
+	                                sizeof(frame_buf) - RR_NET_PUBLISH_FIXED, &n) == RR_OK);
+	return rrt_client_send_frame(c, RR_NET_FRAME_PUBLISH, frame_buf, RR_NET_PUBLISH_FIXED + n);
+}
+
+static int publish_text(rrt_client_t *c, uint32_t rid, uint8_t mode, const char *topic, uint8_t id,
+                        const char *text, reply_t *r)
+{
+	CHECK(send_publish_text(c, rid, mode, RR_NET_ACK_COMMIT, topic, id, text) == 0);
+	return recv_reply(c, r);
+}
+
+static int is_rejected(const reply_t *r, uint32_t rid, uint32_t code, const char *ext,
+                       const char *text_start)
+{
+	rr_net_ext_rejected_t m;
+
+	return r->type == RR_NET_FRAME_EXT_REJECTED &&
+	       rr_net_ext_rejected_decode(r->body, r->len, &m) == RR_OK && m.request_id == rid &&
+	       m.code == code && strcmp(m.ext, ext) == 0 &&
+	       strncmp(m.text, text_start, strlen(text_start)) == 0 && strchr(m.text, '\n') == NULL;
+}
+
+/* The stored messages of a topic: the tag and the first four value bytes of each. */
+typedef struct stored {
+	uint32_t tag;
+	char text[5];
+} stored_t;
+
+static int read_stored(const char *dir, stored_t *out, size_t max, size_t *n)
+{
+	rr_topic_reader_t *rd = NULL;
+	rr_topic_msg_t msg;
+	bool got = false;
+
+	*n = 0;
+	CHECK(rr_topic_reader_open(dir, 1, NULL, 1, &rd) == RR_OK);
+
+	while (rr_topic_reader_next(rd, UINT64_MAX, &msg, &got) == RR_OK && got) {
+		uint32_t len = msg.value_len < 4u ? msg.value_len : 4u;
+
+		CHECK(*n < max);
+		out[*n].tag = msg.payload_tag;
+		memcpy(out[*n].text, msg.value, len);
+		out[*n].text[len] = '\0';
+		(*n)++;
+	}
+
+	rr_topic_reader_close(rd);
+	return 0;
+}
+
+static int test_validate(void)
+{
+	rr_ext_manager_t *m = NULL;
+	rr_ext_spec_t specs[2] = {{.path = EXT_VALIDATE}, {.path = EXT_VALIDATE_B}};
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	stored_t st[8];
+	size_t n = 0;
+	uint32_t id = 0;
+
+	clean_nodes();
+	CHECK(rr_ext_load(specs, 2, NULL, &m) == RR_OK);
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "orders", 1, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 1, &id));
+	CHECK(create(&admin, 2, "payments", 1, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 2, &id));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 3, 0, RR_NET_ACL_PUBLISH, ADMIN, "*", &r) == 0);
+	CHECK(is_acl_ok(&r, 3, 1));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 4, 1, RR_NET_ACL_PUBLISH, USER, "orders", &r) == 0);
+	CHECK(is_acl_ok(&r, 4, 2));
+
+	/* The scoped extension does not run on a topic that has not enabled it. */
+	CHECK(publish_text(&admin, 10, RR_NET_PUBLISH_ALONE, "orders", 1, "bad!", &r) == 0);
+	CHECK(is_publish_ok(&r, 10, 1, RR_NET_MSG_OK, 0));
+	CHECK(ext_change(&admin, 11, "orders", 1, 0, "test_valid", NULL, &r) == 0);
+	CHECK(is_ext_ok(&r, 11, 0, 1, 2, 1, 0, 1));
+
+	/* A reject names the extension, the code and a clean text. */
+	CHECK(publish_text(&admin, 12, RR_NET_PUBLISH_ALONE, "orders", 2, "bad", &r) == 0);
+	CHECK(is_rejected(&r, 12, 5, "test_valid", "no way orders"));
+
+	/* An accepted message gets the tag of the hook. */
+	CHECK(publish_text(&admin, 13, RR_NET_PUBLISH_ALONE, "orders", 3, "tag7", &r) == 0);
+	CHECK(is_publish_ok(&r, 13, 1, RR_NET_MSG_OK, 0));
+
+	/* Ack mode NONE: a reject has no reply, and the next request is answered. */
+	CHECK(send_publish_text(&admin, 14, RR_NET_PUBLISH_ALONE, RR_NET_ACK_NONE, "orders", 4,
+	                        "bad") == 0);
+	CHECK(publish_text(&admin, 15, RR_NET_PUBLISH_ALONE, "orders", 5, "tag7", &r) == 0);
+	CHECK(is_publish_ok(&r, 15, 1, RR_NET_MSG_OK, 0));
+
+	/* A reject in a transaction aborts it: nothing of it is stored. */
+	CHECK(simple(&admin, RR_NET_FRAME_BEGIN, 16, &r) == 0 && r.type == RR_NET_FRAME_BEGIN_OK);
+	CHECK(publish_text(&admin, 17, RR_NET_PUBLISH_IN_TXN, "orders", 6, "tag7", &r) == 0);
+	CHECK(is_publish_ok(&r, 17, 1, RR_NET_MSG_OK, 0));
+	CHECK(publish_text(&admin, 18, RR_NET_PUBLISH_IN_TXN, "orders", 7, "bad", &r) == 0);
+	CHECK(is_rejected(&r, 18, 5, "test_valid", "no way orders"));
+	CHECK(simple(&admin, RR_NET_FRAME_COMMIT, 19, &r) == 0);
+	CHECK(is_error(&r, 19, RR_NET_ERR_TXN_ABORTED));
+
+	/* An accepted message in a transaction is tagged too. */
+	CHECK(simple(&admin, RR_NET_FRAME_BEGIN, 20, &r) == 0 && r.type == RR_NET_FRAME_BEGIN_OK);
+	CHECK(publish_text(&admin, 21, RR_NET_PUBLISH_IN_TXN, "orders", 8, "tag7", &r) == 0);
+	CHECK(is_publish_ok(&r, 21, 1, RR_NET_MSG_OK, 0));
+	CHECK(simple(&admin, RR_NET_FRAME_COMMIT, 22, &r) == 0 && is_commit_ok(&r, 22));
+
+	/* The right is checked before the hook runs. */
+	CHECK(publish_text(&user, 23, RR_NET_PUBLISH_ALONE, "payments", 9, "bad", &r) == 0);
+	CHECK(is_error(&r, 23, RR_NET_ERR_DENIED));
+
+	/* The unscoped extension runs on every topic. The scoped one does not run on payments. */
+	CHECK(publish_text(&admin, 24, RR_NET_PUBLISH_ALONE, "payments", 10, "bad", &r) == 0);
+	CHECK(is_publish_ok(&r, 24, 1, RR_NET_MSG_OK, 0));
+	CHECK(publish_text(&admin, 25, RR_NET_PUBLISH_ALONE, "payments", 11, "zero", &r) == 0);
+	CHECK(is_rejected(&r, 25, 1, "test_valid_b", "late"));
+	CHECK(publish_text(&admin, 26, RR_NET_PUBLISH_ALONE, "payments", 12, "tag9", &r) == 0);
+	CHECK(is_publish_ok(&r, 26, 1, RR_NET_MSG_OK, 0));
+
+	/* The stored records: the tag is on disk, the rejected messages are not. */
+	CHECK(read_stored(ROOT "/n1/topics/orders", st, 8, &n) == 0);
+	CHECK(n == 4);
+	CHECK(st[0].tag == 0 && strcmp(st[0].text, "bad!") == 0);
+	CHECK(st[1].tag == 7 && strcmp(st[1].text, "tag7") == 0);
+	CHECK(st[2].tag == 7 && strcmp(st[2].text, "tag7") == 0);
+	CHECK(st[3].tag == 7 && strcmp(st[3].text, "tag7") == 0);
+	CHECK(read_stored(ROOT "/n1/topics/payments", st, 8, &n) == 0);
+	CHECK(n == 2);
+	CHECK(st[0].tag == 0 && strcmp(st[0].text, "bad") == 0);
+	CHECK(st[1].tag == 9 && strcmp(st[1].text, "tag9") == 0);
 
 	rrt_client_close(&user);
 	rrt_client_close(&admin);
@@ -4374,6 +4528,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_ext_command();
+	}
+
+	if (rc == 0) {
+		rc = test_validate();
 	}
 
 	if (rc == 0) {

@@ -162,7 +162,7 @@ static uint16_t check_message(struct rr_server *srv, const char *principal,
 
 /* Add topic id and record to the staged bytes. */
 static rr_status_t append_staged(txn_session_t *s, uint32_t topic_id, const uint8_t *rec,
-                                 size_t len)
+                                 size_t len, uint32_t tag)
 {
 	size_t need = s->len + RR_TXN_MSG_PREFIX_BYTES + len;
 
@@ -185,6 +185,11 @@ static rr_status_t append_staged(txn_session_t *s, uint32_t topic_id, const uint
 
 	rr_put_le32(s->buf + s->len, topic_id);
 	memcpy(s->buf + s->len + RR_TXN_MSG_PREFIX_BYTES, rec, len);
+
+	if (tag != 0) {
+		rr_put_le32(s->buf + s->len + RR_TXN_MSG_PREFIX_BYTES + RR_RECORD_TAG_OFFSET, tag);
+	}
+
 	s->len = need;
 	return RR_OK;
 }
@@ -471,7 +476,8 @@ static void handle_prepare(struct rr_server *srv, client_req_t *req)
 
 /* A message in a transaction. Returns an error code, or 0 with *status set. */
 static uint16_t stage_message(struct rr_server *srv, txn_session_t *s,
-                              const rr_net_publish_msg_t *m, uint32_t topic_id, uint8_t *status)
+                              const rr_net_publish_msg_t *m, uint32_t topic_id, uint32_t tag,
+                              uint8_t *status)
 {
 	const rr_global_config_t *g = &srv->cfg.global;
 	size_t add = RR_TXN_MSG_PREFIX_BYTES + m->record_len;
@@ -491,7 +497,7 @@ static uint16_t stage_message(struct rr_server *srv, txn_session_t *s,
 		return RR_NET_ERR_BUSY;
 	}
 
-	if (append_staged(s, topic_id, m->record_bytes, m->record_len) != RR_OK) {
+	if (append_staged(s, topic_id, m->record_bytes, m->record_len, tag) != RR_OK) {
 		return RR_NET_ERR_BUSY;
 	}
 
@@ -506,6 +512,8 @@ static void publish_in_txn(struct rr_server *srv, client_req_t *req, const rr_ne
 	txn_session_t *s = find(srv, req->session_id);
 	uint8_t statuses[RR_NET_PUBLISH_COUNT_MAX];
 	uint16_t code = 0;
+	rr_ext_verdict_t verdict;
+	bool rejected = false;
 
 	if (s == NULL) {
 		reply_error(srv, req, head->request_id, RR_NET_ERR_TXN_UNKNOWN);
@@ -534,7 +542,14 @@ static void publish_in_txn(struct rr_server *srv, client_req_t *req, const rr_ne
 		}
 
 		if (code == 0) {
-			code = stage_message(srv, s, &m, topic_id, &statuses[i]);
+			uint32_t tag = 0;
+
+			if (rr_srvhook_validate(srv, req, &m, true, topic_id, &verdict, &tag)) {
+				rejected = true;
+				code = RR_NET_ERR_DENIED;
+			} else {
+				code = stage_message(srv, s, &m, topic_id, tag, &statuses[i]);
+			}
 		}
 
 		int result = code != 0 ? (int) code : 0;
@@ -553,7 +568,14 @@ static void publish_in_txn(struct rr_server *srv, client_req_t *req, const rr_ne
 	if (code != 0) {
 		hook_txn_abort(s, RR_EXT_ABORT_ERROR);
 		abort_session(srv, s);
-		reply_error(srv, req, head->request_id, code);
+
+		if (rejected) {
+			rr_srvhook_reject_reply(req, head->request_id, &verdict);
+			rr_srvcl_complete(srv, req);
+		} else {
+			reply_error(srv, req, head->request_id, code);
+		}
+
 		return;
 	}
 
@@ -575,6 +597,9 @@ static void publish_alone(struct rr_server *srv, client_req_t *req, const rr_net
 	uint16_t code = head->count != 1 ? RR_NET_ERR_BAD_REQUEST : 0;
 
 	rr_ext_publish_event_t pev = {0};
+	rr_ext_verdict_t verdict;
+	uint32_t tag = 0;
+	bool rejected = false;
 
 	if (code == 0 && (rr_net_publish_next(it, &m) != RR_OK || rr_net_publish_finish(it) != RR_OK)) {
 		code = RR_NET_ERR_BAD_REQUEST;
@@ -586,6 +611,11 @@ static void publish_alone(struct rr_server *srv, client_req_t *req, const rr_net
 
 	if (code == 0) {
 		code = check_message(srv, req->principal, &m, &topic_id);
+	}
+
+	if (code == 0 && rr_srvhook_validate(srv, req, &m, false, topic_id, &verdict, &tag)) {
+		rejected = true;
+		code = RR_NET_ERR_DENIED;
 	}
 
 	uint8_t *buf = NULL;
@@ -602,6 +632,11 @@ static void publish_alone(struct rr_server *srv, client_req_t *req, const rr_net
 	if (code == 0) {
 		rr_put_le32(buf, topic_id);
 		memcpy(buf + RR_TXN_MSG_PREFIX_BYTES, m.record_bytes, m.record_len);
+
+		if (tag != 0) {
+			rr_put_le32(buf + RR_TXN_MSG_PREFIX_BYTES + RR_RECORD_TAG_OFFSET, tag);
+		}
+
 		code = rr_srvhook_commit_before(req, RR_EXT_COMMIT_ALONE, 1,
 		                                RR_TXN_MSG_PREFIX_BYTES + m.record_len);
 	}
@@ -632,7 +667,10 @@ static void publish_alone(struct rr_server *srv, client_req_t *req, const rr_net
 		rr_srvhook_commit_after(req, code);
 		rr_srvhook_publish_after(srv, &pev, topic_id, code);
 
-		if (reply) {
+		if (reply && rejected) {
+			rr_srvhook_reject_reply(req, head->request_id, &verdict);
+			rr_srvcl_complete(srv, req);
+		} else if (reply) {
 			reply_error(srv, req, head->request_id, code);
 		} else {
 			none_reject(srv, code);

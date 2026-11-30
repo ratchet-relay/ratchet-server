@@ -79,6 +79,17 @@ uint16_t rr_srvhook_publish_before(struct rr_server *srv, const client_req_t *re
 void rr_srvhook_publish_after(struct rr_server *srv, rr_ext_publish_event_t *ev, uint32_t topic_id,
                               int result);
 
+/*
+ * Run the validate hooks for one message that passed check_message. Returns true on a reject, with
+ * *verdict set and one rate-limited WARN logged. On accept *tag is the tag to stamp (0: none).
+ */
+bool rr_srvhook_validate(struct rr_server *srv, const client_req_t *req,
+                         const rr_net_publish_msg_t *m, bool in_txn, uint32_t topic_id,
+                         rr_ext_verdict_t *verdict, uint32_t *tag);
+
+/* Fill req->reply with the EXT_REJECTED frame of a verdict. */
+void rr_srvhook_reject_reply(client_req_t *req, uint32_t request_id, const rr_ext_verdict_t *v);
+
 /* Remember the commit in req, then run before_commit. Pair it with one rr_srvhook_commit_after. */
 uint16_t rr_srvhook_commit_before(client_req_t *req, uint32_t kind, uint32_t messages,
                                   size_t bytes);

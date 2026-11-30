@@ -43,8 +43,11 @@ add_executable(test_server_client test_server_client.c ../net/testpki.c ../net/t
 target_include_directories(test_server_client PRIVATE ../net)
 target_link_libraries(test_server_client PRIVATE rr_server)
 target_compile_definitions(test_server_client PRIVATE EXT_VETO="$<TARGET_FILE:ext_test_veto>"
-	EXT_COMMANDS="$<TARGET_FILE:ext_test_commands>")
-add_dependencies(test_server_client ext_test_veto ext_test_commands)
+	EXT_COMMANDS="$<TARGET_FILE:ext_test_commands>"
+	EXT_VALIDATE="$<TARGET_FILE:ext_test_validate>"
+	EXT_VALIDATE_B="$<TARGET_FILE:ext_test_validate_b>")
+add_dependencies(test_server_client ext_test_veto ext_test_commands ext_test_validate
+	ext_test_validate_b)
 add_test(NAME server_client COMMAND test_server_client)
 set_tests_properties(server_client PROPERTIES TIMEOUT 300)
 
