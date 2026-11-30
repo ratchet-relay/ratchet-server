@@ -1,3 +1,5 @@
+#include <string.h>
+
 #include "rr_protobuf_parse_internal.h"
 
 bool rr_pb_p_eq(const char *text, size_t len, const char *literal)
@@ -51,8 +53,10 @@ void *rr_pb_p_new(rr_pb_parser_t *p, size_t size)
 
 	if (node == NULL) {
 		rr_pb_p_fail(p, RR_PB_PERR_NOMEM, "out of memory");
+		return NULL;
 	}
 
+	memset(node, 0, size);
 	return node;
 }
 
@@ -193,6 +197,7 @@ static rr_pb_perr_t parse_import(rr_pb_parser_t *p, rr_pb_file_t *f)
 	}
 
 	imp->line = p->tok.line;
+	imp->col = p->tok.col;
 	RR_PB_TRY(rr_pb_p_advance(p));
 
 	if (rr_pb_p_is_word(p, "weak")) {
@@ -282,6 +287,9 @@ rr_pb_perr_t rr_pb_parse(const rr_pb_alloc_t *alloc, const char *src, size_t len
 	err->line = 0;
 	err->col = 0;
 	err->text = "ok";
+	err->file = 0;
+	err->subject.text = NULL;
+	err->subject.len = 0;
 	*out = NULL;
 
 	p.alloc = alloc;

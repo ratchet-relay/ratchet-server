@@ -11,7 +11,7 @@
  * valid as long as the tree is used. One owner thread.
  */
 
-/* alloc returns zeroed memory aligned to 16 bytes, or NULL when full. */
+/* alloc returns memory aligned to 16 bytes, or NULL when full. The parser clears what it gets. */
 typedef struct {
 	void *ctx;
 	void *(*alloc)(void *ctx, size_t size);
@@ -24,20 +24,26 @@ typedef enum {
 	RR_PB_PERR_UNSUPPORTED, /* a proto feature that this schema language leaves out */
 	RR_PB_PERR_LIMIT,       /* a limit of the schema language */
 	RR_PB_PERR_NUMBER,      /* a number out of its range */
-	RR_PB_PERR_NOMEM
+	RR_PB_PERR_NOMEM,
+	RR_PB_PERR_IMPORT,     /* compile: an import that is missing, circular or not visible */
+	RR_PB_PERR_UNRESOLVED, /* compile: a type name that no type has */
+	RR_PB_PERR_DUPLICATE,  /* compile: a name or number used twice, or one that is reserved */
+	RR_PB_PERR_SCHEMA      /* compile: another rule of the schema language */
 } rr_pb_perr_t;
-
-typedef struct {
-	rr_pb_perr_t code;
-	uint32_t line;
-	uint32_t col;
-	const char *text; /* a fixed text, never a part of the source */
-} rr_pb_error_t;
 
 typedef struct {
 	const char *text;
 	size_t len;
 } rr_pb_str_t;
+
+typedef struct {
+	rr_pb_perr_t code;
+	uint32_t line;
+	uint32_t col;
+	const char *text;    /* a fixed text, never a part of the source */
+	uint32_t file;       /* the index of the file in a bundle; 0 for one file */
+	rr_pb_str_t subject; /* the name or text the error is about, in the source; may be empty */
+} rr_pb_error_t;
 
 typedef enum {
 	RR_PB_T_DOUBLE,
@@ -160,6 +166,7 @@ typedef struct rr_pb_import {
 	rr_pb_str_t path;
 	bool is_public;
 	uint32_t line;
+	uint32_t col;
 	struct rr_pb_import *next;
 } rr_pb_import_t;
 

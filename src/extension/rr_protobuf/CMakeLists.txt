@@ -1,9 +1,14 @@
 add_library(rr_protobuf_lib STATIC
+	rr_protobuf_compile.c
+	rr_protobuf_compile_build.c
+	rr_protobuf_compile_check.c
+	rr_protobuf_compile_symbols.c
 	rr_protobuf_lex.c
 	rr_protobuf_parse.c
 	rr_protobuf_parse_enum.c
 	rr_protobuf_parse_msg.c
-	rr_protobuf_parse_opt.c)
+	rr_protobuf_parse_opt.c
+	rr_protobuf_wellknown.c)
 target_link_libraries(rr_protobuf_lib PRIVATE rr_flags)
 target_include_directories(rr_protobuf_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 set_target_properties(rr_protobuf_lib PROPERTIES

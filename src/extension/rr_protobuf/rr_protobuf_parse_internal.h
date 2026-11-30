@@ -35,7 +35,7 @@ typedef struct {
 rr_pb_perr_t rr_pb_p_fail(rr_pb_parser_t *p, rr_pb_perr_t code, const char *text);
 rr_pb_perr_t rr_pb_p_advance(rr_pb_parser_t *p);
 
-/* A zeroed node, or NULL after it records RR_PB_PERR_NOMEM. */
+/* A cleared node, or NULL after it records RR_PB_PERR_NOMEM. */
 void *rr_pb_p_new(rr_pb_parser_t *p, size_t size);
 
 bool rr_pb_p_eq(const char *text, size_t len, const char *literal);
