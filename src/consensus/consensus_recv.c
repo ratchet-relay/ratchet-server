@@ -1,10 +1,10 @@
 #include <string.h>
 
-#include "consensus/consensus.h"
 #include "consensus_internal.h"
-#include "core/macros.h"
-#include "core/mem.h"
 #include "raft_private.h"
+#include "ratchet/consensus/consensus.h"
+#include "ratchet/core/macros.h"
+#include "ratchet/core/mem.h"
 
 static rr_status_t send_to(rr_consensus_t *c, int32_t to, const rr_consensus_msg_t *msg)
 {

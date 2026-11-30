@@ -1,8 +1,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "config/config.h"
-#include "core/limits.h"
+#include "ratchet/config/config.h"
+#include "ratchet/core/limits.h"
 
 void rr_config_defaults(rr_config_t *cfg)
 {

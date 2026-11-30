@@ -1,7 +1,7 @@
 #include <string.h>
 
-#include "core/endian.h"
-#include "format/hdrblock.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/format/hdrblock.h"
 
 static int name_char_ok(uint8_t c)
 {

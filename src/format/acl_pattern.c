@@ -1,6 +1,6 @@
 #include <string.h>
 
-#include "format/acl.h"
+#include "ratchet/format/acl.h"
 
 bool rr_acl_pattern_valid(const char *pattern)
 {

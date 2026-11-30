@@ -1,7 +1,7 @@
 #include <string.h>
 
-#include "core/log.h"
-#include "core/mem.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/mem.h"
 #include "txn_apply_internal.h"
 
 /* Prune the decided table once per this many decisions. */

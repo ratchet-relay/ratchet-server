@@ -2,10 +2,10 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "core/log.h"
-#include "core/mem.h"
 #include "ext_manager_internal.h"
-#include "platform/clock.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/platform/clock.h"
 
 #define WARN_GAP_US 1000000u
 #define POOL_WARN_PERCENT 80u

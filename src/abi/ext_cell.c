@@ -2,8 +2,8 @@
 #include <stdbool.h>
 #include <string.h>
 
-#include "core/log.h"
 #include "ext_manager_internal.h"
+#include "ratchet/core/log.h"
 
 #define CELL_MAGIC 0x52524345u
 #define VERSION_MAGIC 0x52525645u

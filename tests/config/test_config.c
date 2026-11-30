@@ -1,10 +1,10 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "config/config.h"
-#include "config/config_diff.h"
-#include "config/config_memory.h"
-#include "platform/file.h"
+#include "ratchet/config/config.h"
+#include "ratchet/config/config_diff.h"
+#include "ratchet/config/config_memory.h"
+#include "ratchet/platform/file.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \

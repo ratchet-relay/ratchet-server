@@ -1,12 +1,12 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "core/endian.h"
-#include "core/mem.h"
-#include "crypto/crypto.h"
-#include "platform/dir.h"
-#include "platform/file.h"
-#include "storage/idindex.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/crypto/crypto.h"
+#include "ratchet/platform/dir.h"
+#include "ratchet/platform/file.h"
+#include "ratchet/storage/idindex.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \

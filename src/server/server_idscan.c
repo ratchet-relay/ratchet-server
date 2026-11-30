@@ -1,14 +1,14 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "core/log.h"
-#include "core/mem.h"
-#include "core/topic_name.h"
-#include "platform/dir.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/core/topic_name.h"
+#include "ratchet/platform/dir.h"
+#include "ratchet/storage/idindex.h"
+#include "ratchet/storage/segment.h"
+#include "ratchet/storage/segment_files.h"
 #include "server_state_internal.h"
-#include "storage/idindex.h"
-#include "storage/segment.h"
-#include "storage/segment_files.h"
 
 #define TOPIC_PATH_MAX (RR_PATH_MAX + RR_TOPIC_NAME_MAX + 48)
 

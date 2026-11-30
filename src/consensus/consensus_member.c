@@ -2,9 +2,9 @@
 #include <string.h>
 
 #include "consensus_internal.h"
-#include "core/log.h"
-#include "core/mem.h"
 #include "raft_private.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/mem.h"
 
 static int peer_index(const rr_consensus_t *c, int32_t id)
 {

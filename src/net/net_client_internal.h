@@ -6,11 +6,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "net/client.h"
 #include "net_conn_internal.h"
-#include "platform/mutex.h"
-#include "platform/thread.h"
-#include "platform/wakeup.h"
+#include "ratchet/net/client.h"
+#include "ratchet/platform/mutex.h"
+#include "ratchet/platform/thread.h"
+#include "ratchet/platform/wakeup.h"
 
 /*
  * Client connections of one node. The accept thread adopts and reaps connections. A client thread

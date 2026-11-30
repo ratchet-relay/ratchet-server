@@ -1,9 +1,9 @@
 #include <string.h>
 
-#include "core/endian.h"
-#include "net/frame.h"
-#include "net/msg.h"
 #include "net_msg_internal.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/net/frame.h"
+#include "ratchet/net/msg.h"
 
 size_t rr_net_msg_fixed_bytes(uint8_t type)
 {

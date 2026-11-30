@@ -1,4 +1,4 @@
-#include "core/stats.h"
+#include "ratchet/core/stats.h"
 #include <stdio.h>
 
 #define CHECK(c)                                                                                   \

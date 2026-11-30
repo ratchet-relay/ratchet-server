@@ -1,7 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "core/topic_name.h"
+#include "ratchet/core/topic_name.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \

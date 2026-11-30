@@ -1,8 +1,8 @@
 #include <stdbool.h>
 #include <string.h>
 
-#include "core/mem.h"
-#include "txn/lease.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/txn/lease.h"
 
 struct rr_lease_table {
 	rr_lease_t *rows;

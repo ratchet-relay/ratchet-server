@@ -1,7 +1,7 @@
 #include <stdatomic.h>
 #include <string.h>
 
-#include "core/mem.h"
+#include "ratchet/core/mem.h"
 #include "txn_apply_internal.h"
 
 void rr_apply_set_last_commit_ts(rr_apply_t *a, uint64_t ts_us)

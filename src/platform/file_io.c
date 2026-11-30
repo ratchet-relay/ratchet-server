@@ -3,7 +3,7 @@
 #include <sys/types.h>
 #include <unistd.h>
 
-#include "platform/file.h"
+#include "ratchet/platform/file.h"
 
 static rr_status_t check_range(uint64_t off, size_t len)
 {

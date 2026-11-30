@@ -1,5 +1,5 @@
-#include "server/server.h"
-#include "storage/extblob.h"
+#include "ratchet/server/server.h"
+#include "ratchet/storage/extblob.h"
 #include "server_state_internal.h"
 
 rr_status_t rr_server_ext_blob_write(void *ctx, uint32_t topic_id, const char *ext_name,

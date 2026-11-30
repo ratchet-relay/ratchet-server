@@ -1,12 +1,12 @@
 #include <openssl/rand.h>
 #include <string.h>
 
-#include "abi/hooks.h"
-#include "core/log.h"
-#include "core/macros.h"
-#include "core/mem.h"
 #include "net_client_internal.h"
-#include "platform/clock.h"
+#include "ratchet/abi/hooks.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/macros.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/platform/clock.h"
 
 /* A flood of refused connections logs one line per this many microseconds. */
 #define WARN_INTERVAL_US 1000000u

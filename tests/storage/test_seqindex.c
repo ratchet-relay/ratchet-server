@@ -1,13 +1,13 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "core/mem.h"
-#include "crypto/crypto.h"
-#include "platform/dir.h"
-#include "platform/file.h"
-#include "storage/segment.h"
-#include "storage/segment_files.h"
-#include "storage/seqindex.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/crypto/crypto.h"
+#include "ratchet/platform/dir.h"
+#include "ratchet/platform/file.h"
+#include "ratchet/storage/segment.h"
+#include "ratchet/storage/segment_files.h"
+#include "ratchet/storage/seqindex.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \

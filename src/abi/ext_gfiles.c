@@ -3,9 +3,9 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "abi/hooks.h"
-#include "core/log.h"
 #include "ext_manager_internal.h"
+#include "ratchet/abi/hooks.h"
+#include "ratchet/core/log.h"
 
 static _Atomic(const rr_hooks_file_ops_t *) g_ops;
 

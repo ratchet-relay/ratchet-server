@@ -1,11 +1,11 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "crypto/crypto.h"
-#include "format/file_header.h"
-#include "platform/dir.h"
-#include "platform/file.h"
-#include "storage/txlog.h"
+#include "ratchet/crypto/crypto.h"
+#include "ratchet/format/file_header.h"
+#include "ratchet/platform/dir.h"
+#include "ratchet/platform/file.h"
+#include "ratchet/storage/txlog.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \

@@ -6,9 +6,9 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include "core/macros.h"
-#include "platform/socket.h"
 #include "platform_socket_internal.h"
+#include "ratchet/core/macros.h"
+#include "ratchet/platform/socket.h"
 
 static void close_fd(int fd)
 {

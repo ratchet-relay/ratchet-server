@@ -1,6 +1,6 @@
 #include <string.h>
 
-#include "core/topic_name.h"
+#include "ratchet/core/topic_name.h"
 
 static bool name_char_ok(char c)
 {

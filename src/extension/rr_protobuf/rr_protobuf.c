@@ -1,6 +1,6 @@
 #include <stdint.h>
 
-#include "abi/rr_ext.h"
+#include "ratchet/abi/rr_ext.h"
 
 typedef struct {
 	const rr_ext_host_t *host;

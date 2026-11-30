@@ -1,7 +1,7 @@
-#include "core/macros.h"
-#include "net/peers.h"
 #include "net_client_internal.h"
 #include "net_peers_internal.h"
+#include "ratchet/core/macros.h"
+#include "ratchet/net/peers.h"
 
 rr_status_t rr_net_clients_wake_add(rr_net_clients_t *cl, const rr_wakeup_t *w)
 {

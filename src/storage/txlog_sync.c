@@ -1,4 +1,4 @@
-#include "platform/dir.h"
+#include "ratchet/platform/dir.h"
 #include "storage_txlog_internal.h"
 
 rr_status_t rr_txlog_sync(rr_txlog_t *log)

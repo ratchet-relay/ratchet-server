@@ -2,10 +2,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "abi/hooks.h"
-#include "core/log.h"
-#include "format/partition.h"
-#include "format/txn_payload.h"
+#include "ratchet/abi/hooks.h"
+#include "ratchet/core/log.h"
+#include "ratchet/format/partition.h"
+#include "ratchet/format/txn_payload.h"
 #include "txn_apply_internal.h"
 
 _Static_assert(RR_EXT_ENTRY_NOOP == RR_TXLOG_NOOP && RR_EXT_ENTRY_CONFIG == RR_TXLOG_CONFIG &&

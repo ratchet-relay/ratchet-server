@@ -1,8 +1,8 @@
 #ifndef RR_SERVER_EXTLOAD_INTERNAL_H
 #define RR_SERVER_EXTLOAD_INTERNAL_H
 
-#include "abi/ext.h"
-#include "config/config.h"
+#include "ratchet/abi/ext.h"
+#include "ratchet/config/config.h"
 
 struct rr_server;
 

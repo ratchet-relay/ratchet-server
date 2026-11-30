@@ -3,14 +3,14 @@
 #include <string.h>
 #include <sys/wait.h>
 
-#include "client/rr_client.h"
-#include "core/endian.h"
-#include "core/log.h"
-#include "core/topic_name.h"
-#include "format/record.h"
-#include "net/client_frame.h"
-#include "platform/clock.h"
-#include "platform/dir.h"
+#include "ratchet/client/rr_client.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/topic_name.h"
+#include "ratchet/format/record.h"
+#include "ratchet/net/client_frame.h"
+#include "ratchet/platform/clock.h"
+#include "ratchet/platform/dir.h"
 #include "testclient.h"
 #include "testcluster.h"
 

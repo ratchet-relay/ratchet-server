@@ -1,7 +1,7 @@
 #include <string.h>
 
-#include "core/endian.h"
-#include "net/client_frame.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/net/client_frame.h"
 
 rr_status_t rr_net_subscribe_encode(const rr_net_subscribe_t *m, uint8_t *out, size_t *len)
 {

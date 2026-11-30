@@ -2,13 +2,13 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "abi/ext.h"
-#include "config/config_diff.h"
-#include "core/log.h"
-#include "core/macros.h"
-#include "core/mem.h"
-#include "platform/logfile.h"
-#include "server/server.h"
+#include "ratchet/abi/ext.h"
+#include "ratchet/config/config_diff.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/macros.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/platform/logfile.h"
+#include "ratchet/server/server.h"
 #include "server_extload_internal.h"
 #include "server_state_internal.h"
 

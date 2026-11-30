@@ -2,14 +2,14 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "core/endian.h"
-#include "core/limits.h"
-#include "core/log.h"
-#include "core/macros.h"
-#include "core/topic_name.h"
-#include "net/client.h"
-#include "platform/clock.h"
-#include "server/server.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/core/limits.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/macros.h"
+#include "ratchet/core/topic_name.h"
+#include "ratchet/net/client.h"
+#include "ratchet/platform/clock.h"
+#include "ratchet/server/server.h"
 #include "server_client_internal.h"
 
 _Static_assert(RR_NET_PRINCIPAL_MAX == RR_PRINCIPAL_MAX, "one principal size on both sides");

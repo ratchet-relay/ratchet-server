@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "storage/txlog.h"
+#include "ratchet/storage/txlog.h"
 #include "storage_scan_internal.h"
 
 #define TXLOG_PATH_MAX 512u

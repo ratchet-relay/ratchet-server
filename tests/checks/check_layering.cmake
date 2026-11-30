@@ -31,13 +31,13 @@ foreach(mod IN LISTS modules)
   file(GLOB_RECURSE files
     "${SRC_DIR}/src/${mod}/*.c"
     "${SRC_DIR}/src/${mod}/*.h"
-    "${SRC_DIR}/include/${mod}/*.h")
+    "${SRC_DIR}/include/ratchet/${mod}/*.h")
 
   foreach(f IN LISTS files)
-    file(STRINGS "${f}" lines REGEX "^#include \"[a-z_]+/")
+    file(STRINGS "${f}" lines REGEX "^#include \"ratchet/[a-z_]+/")
 
     foreach(line IN LISTS lines)
-      string(REGEX REPLACE "^#include \"([a-z_]+)/.*$" "\\1" dep "${line}")
+      string(REGEX REPLACE "^#include \"ratchet/([a-z_]+)/.*$" "\\1" dep "${line}")
 
       if(NOT dep IN_LIST allow_${mod})
         list(APPEND bad "${f}: module ${mod} may not include module ${dep}")

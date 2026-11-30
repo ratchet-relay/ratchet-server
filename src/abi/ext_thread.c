@@ -1,12 +1,12 @@
 #include <stdbool.h>
 #include <string.h>
 
-#include "core/log.h"
-#include "core/mem.h"
 #include "ext_manager_internal.h"
-#include "platform/cond.h"
-#include "platform/mutex.h"
-#include "platform/thread.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/platform/cond.h"
+#include "ratchet/platform/mutex.h"
+#include "ratchet/platform/thread.h"
 
 #define THREAD_MAGIC 0x52525448u
 #define MUTEX_MAGIC 0x5252584du

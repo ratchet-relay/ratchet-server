@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "core/status.h"
+#include "ratchet/core/status.h"
 
 #define RR_META_MAGIC 0x4D4D5252u /* "RRMM" in file order */
 #define RR_META_VERSION 1u

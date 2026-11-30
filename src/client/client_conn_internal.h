@@ -5,9 +5,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "client/rr_client.h"
-#include "net/protocol.h"
-#include "platform/socket.h"
+#include "ratchet/client/rr_client.h"
+#include "ratchet/net/protocol.h"
+#include "ratchet/platform/socket.h"
 
 #define RRC_TIMEOUT_MS_DEFAULT 10000u
 #define RRC_REDIRECTS_DEFAULT 5u

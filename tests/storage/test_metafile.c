@@ -1,12 +1,12 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "core/endian.h"
-#include "core/mem.h"
-#include "format/crc32c.h"
-#include "platform/dir.h"
-#include "platform/file.h"
-#include "storage/metafile.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/format/crc32c.h"
+#include "ratchet/platform/dir.h"
+#include "ratchet/platform/file.h"
+#include "ratchet/storage/metafile.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \

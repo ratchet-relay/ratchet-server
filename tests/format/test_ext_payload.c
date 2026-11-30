@@ -1,8 +1,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "format/ext_payload.h"
-#include "format/topic_payload.h"
+#include "ratchet/format/ext_payload.h"
+#include "ratchet/format/topic_payload.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \

@@ -3,8 +3,8 @@
 #include <string.h>
 #include <sys/wait.h>
 
-#include "core/log.h"
-#include "platform/clock.h"
+#include "ratchet/core/log.h"
+#include "ratchet/platform/clock.h"
 #include "testcluster.h"
 
 #define CHECK(c)                                                                                   \

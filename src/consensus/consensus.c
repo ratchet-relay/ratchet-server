@@ -1,11 +1,11 @@
 #include <string.h>
 
-#include "consensus/consensus.h"
 #include "consensus_internal.h"
-#include "core/log.h"
-#include "core/mem.h"
-#include "format/txlog_entry.h"
 #include "raft_private.h"
+#include "ratchet/consensus/consensus.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/format/txlog_entry.h"
 
 rr_status_t rr_cons_map_error(int e)
 {

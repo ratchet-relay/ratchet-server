@@ -1,12 +1,12 @@
 #include <string.h>
 
-#include "core/endian.h"
-#include "core/log.h"
-#include "core/macros.h"
-#include "core/mem.h"
-#include "net/frame.h"
 #include "net_peers_internal.h"
-#include "platform/clock.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/macros.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/net/frame.h"
+#include "ratchet/platform/clock.h"
 
 /* Frames or messages one pass handles before it polls again, so a busy link cannot starve itself.
  */

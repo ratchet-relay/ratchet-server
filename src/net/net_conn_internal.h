@@ -7,10 +7,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "core/status.h"
-#include "net/client.h"
-#include "net/client_frame.h"
-#include "platform/socket.h"
+#include "ratchet/core/status.h"
+#include "ratchet/net/client.h"
+#include "ratchet/net/client_frame.h"
+#include "ratchet/platform/socket.h"
 
 #define RR_NET_PREFIX_MAX 128
 

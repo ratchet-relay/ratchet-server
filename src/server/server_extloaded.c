@@ -1,11 +1,11 @@
 #include <stdbool.h>
 #include <string.h>
 
-#include "abi/hooks.h"
-#include "core/log.h"
-#include "net/protocol.h"
-#include "platform/clock.h"
-#include "server/server.h"
+#include "ratchet/abi/hooks.h"
+#include "ratchet/core/log.h"
+#include "ratchet/net/protocol.h"
+#include "ratchet/platform/clock.h"
+#include "ratchet/server/server.h"
 #include "server_state_internal.h"
 
 static bool has_name(const rr_net_ext_names_t *n, const char *name)

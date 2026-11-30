@@ -1,13 +1,13 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "core/log.h"
-#include "core/topic_name.h"
-#include "platform/dir.h"
-#include "platform/file.h"
-#include "server/server.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/topic_name.h"
+#include "ratchet/platform/dir.h"
+#include "ratchet/platform/file.h"
+#include "ratchet/server/server.h"
+#include "ratchet/storage/segment_files.h"
 #include "server_state_internal.h"
-#include "storage/segment_files.h"
 
 #define SWEEP_PATH_MAX (RR_PATH_MAX + RR_TOPIC_NAME_MAX + 48)
 

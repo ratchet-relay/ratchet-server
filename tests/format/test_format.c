@@ -1,12 +1,12 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "core/endian.h"
-#include "crypto/crypto.h"
-#include "format/block.h"
-#include "format/file_header.h"
-#include "format/hdrblock.h"
-#include "format/record.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/crypto/crypto.h"
+#include "ratchet/format/block.h"
+#include "ratchet/format/file_header.h"
+#include "ratchet/format/hdrblock.h"
+#include "ratchet/format/record.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \

@@ -1,7 +1,7 @@
 #include <string.h>
 
-#include "core/endian.h"
-#include "net/client_frame.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/net/client_frame.h"
 
 void rr_net_begin_encode(uint32_t request_id, uint8_t *out)
 {

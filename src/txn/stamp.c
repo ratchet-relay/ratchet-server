@@ -1,5 +1,5 @@
-#include "txn/stamp.h"
-#include "platform/clock.h"
+#include "ratchet/txn/stamp.h"
+#include "ratchet/platform/clock.h"
 
 void rr_txn_stamp_init(rr_txn_stamp_t *s, uint64_t last_commit_ts_us)
 {

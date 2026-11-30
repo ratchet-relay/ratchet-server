@@ -1,9 +1,9 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "abi/ext.h"
-#include "abi/rr_ext.h"
-#include "platform/dl.h"
+#include "ratchet/abi/ext.h"
+#include "ratchet/abi/rr_ext.h"
+#include "ratchet/platform/dl.h"
 #include "server_extinfo_internal.h"
 
 /* A relative path value is only checked for its form, so any base will do. */

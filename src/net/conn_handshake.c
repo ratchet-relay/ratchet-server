@@ -3,11 +3,11 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "core/log.h"
-#include "core/mem.h"
-#include "net/frame.h"
 #include "net_conn_internal.h"
-#include "platform/wakeup.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/net/frame.h"
+#include "ratchet/platform/wakeup.h"
 
 /* Takes the socket. On a failure the socket is closed and NULL comes back. */
 static rr_net_conn_t *conn_new(const rr_net_tls_t *t, rr_socket_t sock)

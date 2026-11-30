@@ -1,10 +1,10 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "core/log.h"
-#include "core/mem.h"
 #include "ext_manager_internal.h"
-#include "platform/file.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/platform/file.h"
 
 #define GROUP_OTHER_WRITE 022u
 

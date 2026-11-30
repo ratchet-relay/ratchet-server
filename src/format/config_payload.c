@@ -1,7 +1,7 @@
 #include <string.h>
 
-#include "core/endian.h"
-#include "format/config_payload.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/format/config_payload.h"
 
 static int host_char_ok(char ch)
 {

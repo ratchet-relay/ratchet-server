@@ -9,10 +9,10 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "platform/dir.h"
-#include "platform/file.h"
-#include "platform/socket.h"
-#include "storage/metafile.h"
+#include "ratchet/platform/dir.h"
+#include "ratchet/platform/file.h"
+#include "ratchet/platform/socket.h"
+#include "ratchet/storage/metafile.h"
 #include "testpki.h"
 
 #define CHECK(c)                                                                                   \

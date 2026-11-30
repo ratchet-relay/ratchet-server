@@ -2,8 +2,8 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "platform/dir.h"
-#include "platform/logfile.h"
+#include "ratchet/platform/dir.h"
+#include "ratchet/platform/logfile.h"
 
 static char g_path[RR_LOGFILE_PATH_MAX];
 static int g_open;

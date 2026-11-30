@@ -6,15 +6,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "net/msg.h"
-#include "net/peers.h"
 #include "net_client_internal.h"
 #include "net_conn_internal.h"
-#include "platform/cond.h"
-#include "platform/mutex.h"
-#include "platform/socket.h"
-#include "platform/thread.h"
-#include "platform/wakeup.h"
+#include "ratchet/net/msg.h"
+#include "ratchet/net/peers.h"
+#include "ratchet/platform/cond.h"
+#include "ratchet/platform/mutex.h"
+#include "ratchet/platform/socket.h"
+#include "ratchet/platform/thread.h"
+#include "ratchet/platform/wakeup.h"
 
 #define RR_NET_QUEUE_BYTES_DEFAULT (64ull * 1024 * 1024)
 #define RR_NET_FRAME_BYTES_DEFAULT (256u * 1024u)

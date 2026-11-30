@@ -1,18 +1,18 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "consensus/consensus.h"
-#include "core/macros.h"
-#include "core/mem.h"
-#include "format/txn_payload.h"
-#include "platform/clock.h"
-#include "platform/cond.h"
-#include "platform/dir.h"
-#include "platform/file.h"
-#include "platform/mutex.h"
-#include "storage/txlog.h"
-#include "txn/flusher.h"
-#include "txn/stamp.h"
+#include "ratchet/consensus/consensus.h"
+#include "ratchet/core/macros.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/format/txn_payload.h"
+#include "ratchet/platform/clock.h"
+#include "ratchet/platform/cond.h"
+#include "ratchet/platform/dir.h"
+#include "ratchet/platform/file.h"
+#include "ratchet/platform/mutex.h"
+#include "ratchet/storage/txlog.h"
+#include "ratchet/txn/flusher.h"
+#include "ratchet/txn/stamp.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \

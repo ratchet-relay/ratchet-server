@@ -1,13 +1,13 @@
 #include <stdatomic.h>
 #include <stdbool.h>
 
-#include "core/log.h"
-#include "core/macros.h"
-#include "platform/clock.h"
-#include "platform/cond.h"
-#include "platform/mutex.h"
-#include "platform/thread.h"
-#include "server/shutdown.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/macros.h"
+#include "ratchet/platform/clock.h"
+#include "ratchet/platform/cond.h"
+#include "ratchet/platform/mutex.h"
+#include "ratchet/platform/thread.h"
+#include "ratchet/server/shutdown.h"
 
 static _Atomic(const char *) g_step;
 static _Atomic uint64_t g_step_us;

@@ -1,7 +1,7 @@
 #include <stdio.h>
 
-#include "platform/clock.h"
-#include "txn/stamp.h"
+#include "ratchet/platform/clock.h"
+#include "ratchet/txn/stamp.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \

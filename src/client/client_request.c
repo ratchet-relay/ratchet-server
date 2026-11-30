@@ -2,10 +2,10 @@
 #include <string.h>
 
 #include "client_conn_internal.h"
-#include "core/endian.h"
-#include "core/mem.h"
-#include "net/client_frame.h"
-#include "platform/clock.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/net/client_frame.h"
+#include "ratchet/platform/clock.h"
 
 /* Close the link and open it again on the node that a REDIRECT names. */
 static rrc_status_t follow(rrc_conn_t *c, const uint8_t *body, size_t len)

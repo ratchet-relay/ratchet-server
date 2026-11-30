@@ -4,11 +4,22 @@ This document provides guidance for generating and reviewing code in the Ratchet
 
 ---
 
+## Working Rules
+
+- Never run `git commit` or `git push`. The owner commits. Give ONE commit message per batch of work, not one per slice.
+- Never run the full `ctest`. Run single tests with `ctest -R <name>`. The owner runs the full suite.
+- Cut work into small slices that fit one short session.
+- For a new API, wire frame, format or design, state the plan and get a yes before you build it. Take the first or recommended option for anything already decided.
+- When a safety check, limit or guard is disabled for a mutation test, say so before and after.
+- Run these gates on every change: `clang-format` on the changed files, `clang-tidy -p build`, a `build-san` run (ASan and UBSan), a `build-tsan` run for threaded code, and a mutation check on each rule that guards something.
+
+---
+
 ## General Best Practices
 
 ### Code Quality and Maintainability
 
-**Clarity and Readability:** Write clear, self-documenting code. Use meaningful variable names, add comments for complex logic, and structure code to minimize cognitive load. Avoid clever tricks that sacrifice readability for marginal performance gains unless absolutely necessary.
+**Clarity and Readability:** Write clear, self-documenting code. Use meaningful variable names and structure code to minimize cognitive load. Comment only a constraint the code cannot show, in one line. Never write about the change itself. Avoid clever tricks that sacrifice readability for marginal performance gains unless absolutely necessary.
 
 **Consistent Style:** Follow existing code style conventions. Ratchet Relay uses `.clang-format` for formatting, specific naming conventions, and structural patterns. Deviations from these patterns are frequently flagged in reviews.
 
@@ -16,25 +27,23 @@ This document provides guidance for generating and reviewing code in the Ratchet
 
 ### Testing Philosophy
 
-**Comprehensive Coverage:** Every change should include appropriate test coverage. This includes unit tests for isolated functionality, integration tests for component interactions, and stress tests for concurrency and performance validation.
+**Comprehensive Coverage:** Every change should include appropriate test coverage. This includes unit tests for isolated functionality, integration tests for component interactions, and crash-recovery, fault-injection, fuzz and sanitizer runs for the paths that need them.
 
-**Edge Cases and Failure Modes:** Tests should explicitly cover edge cases, boundary conditions, and potential failure scenarios. This is especially important for changes affecting core operations, compaction, or recovery logic. 
+**Edge Cases and Failure Modes:** Tests should explicitly cover edge cases, boundary conditions, and potential failure scenarios. This is especially important for changes affecting the log, the apply step, checkpoint and recovery, segment roll and retention, and log compaction.
 
 **Platform-Specific Testing:** Ratchet Relay supports Linux and macOS and compilers (GCC, Clang). Changes should be tested across relevant platforms, particularly when touching platform-specific code or using compiler-specific features.
 
 ### Performance Considerations
 
-**⚠️ PERFORMANCE IS CRITICAL:** Ratchet Relay is a high-performance broker where every CPU cycle and memory access matters. When writing code, always evaluate from a performance perspective. This is not optional—performance-aware coding is a fundamental requirement for all contributions.
+**Measure, then decide:** Ratchet Relay is a high-performance broker, so evaluate every data-path change from a performance perspective. A tip in this section yields to a measurement: compare candidate designs with benchmark tools or with exact counts (bytes per entry, allocations, I/Os), and revert an optimization that shows no measurable gain. Label estimates as estimates; never state them as measured.
 
-**Memory Allocation:** Minimize dynamic memory allocations, especially in hot paths. Prefer stack allocation over heap allocation. Reuse buffers when possible. Consider using arena allocators or memory pools for frequent small allocations. Every `malloc` or container resize has a cost.
+**Memory Allocation:** Minimize dynamic memory allocations, especially in hot paths. Allocate only with the `rr_*` memory functions (`rr_alloc`, `rr_zalloc`, `rr_realloc`, `RR_NEW`, `rr_free`). Prefer stack allocation over heap allocation. Reuse buffers when possible. Use `rr_pool_t` or `rr_arena_t` for frequent small allocations. Every `rr_alloc` or `rr_realloc` has a cost.
 
-**CPU Cache Efficiency:** Design data structures and access patterns to be cache-friendly. Keep frequently accessed data together (data locality). Prefer sequential memory access over random access. Be mindful of cache line sizes (CACHE_LINE_SIZE, typically 64 bytes) and avoid false sharing in concurrent code (see CacheAlignedWrapper). Especially when adding new data members, be mindful of ordering within structs and classes to reduce unnecessary padding (special care with bool members) and avoid larger-than-necessary types.
+**CPU Cache Efficiency:** Design data structures and access patterns to be cache-friendly. Keep frequently accessed data together (data locality). Prefer sequential memory access over random access. Pad shared per-thread data to `RR_CACHELINE` (64 bytes) to avoid false sharing. When you add a member to a struct, mind the order to reduce padding (special care with `bool` members) and avoid larger-than-necessary types.
 
-**Loop Optimization:** Look for opportunities to collapse nested loops, reduce loop overhead, and minimize branch mispredictions. Hoist invariant computations out of loops. Consider loop unrolling for tight inner loops. Batch operations when possible to amortize per-operation overhead.
+**Loop Optimization:** When a profile shows a hot loop, look for opportunities to collapse nested loops, hoist invariant computations, reduce loop overhead and batch operations to amortize per-operation cost.
 
-**Branch Prediction:** Minimize unpredictable branches in hot paths. Consider branchless alternatives for simple conditionals. Order switch cases and if-else chains by frequency.
-
-**Memory and Resource Management:** Be mindful of memory allocations, especially in hot paths. Use the `rr_*` memory functions.
+**Branch Prediction:** In hot paths, minimize unpredictable branches. Consider branchless alternatives for simple conditionals. Order switch cases and if-else chains by frequency.
 
 ### Design Priorities
 
@@ -53,22 +62,14 @@ this order.
   CPU, memory, I/O and write amplification must stay as low as possible.
   Prefer slower-but-cheaper over fast-but-costly.
 
-**Measure before choosing, and let numbers decide:** Compare candidate designs
-with benchmark tools (warm and cold, direct I/O for cold reads) or
-with exact counts (bytes per entry, allocations, I/Os). Drop a design the
-numbers reject, even if it is already written; revert an optimization that
-shows no measurable gain. Label estimates as estimates; never state them as
-measured.
-
 **Bounded, accounted memory:** Every new in-memory structure needs a stated
 size per entry and a bound at realistic scale. Large or data-dependent buffers
-should be charged to the block cache (or another existing memory budget), not
-left uncharged.
+should be charged to the memory budget of their subsystem (`total_allocated_memory`,
+`total_extension_memory` or a per-tag limit), not left uncharged.
 
 **Feature-off cost is zero:** Users who do not enable a feature or extension must not pay
 for it. Gate new bookkeeping on the feature (or on its
-persisted format marker), and list anything that remains under "Changes
-visible to existing users" in the diff summary.
+persisted format marker).
 
 **Fail loudly, never skip silently:** A rare path may be slow if it is correct
 and reports errors. Never silently ignore a message, a reference or an
@@ -77,31 +78,215 @@ input, transient I/O) from permanent ones (unresolvable metadata, missing
 file): permanent conditions return an error (for background jobs, a background
 error) instead of retrying forever.
 
-**Data-loss contracts are explicit:** Recovery modes have contracts users rely
-on (for example, best-efforts recovery yields a consistent point-in-time
-state). Do not add silent data loss to an existing mode. Accepting data loss
-(for example, dropping references to a lost blob file) must be an explicit
-user action through a dedicated API or option, and must never be triggered
-automatically by an error that could be transient.
+**Data-loss contracts are explicit:** Recovery modes (log replay, checkpoint
+restore, segment recovery) have contracts users rely on (for example, replay
+yields the last committed state). Do not add silent data loss to an existing
+mode. Accepting data loss (for example, dropping a corrupt segment or a lost log
+tail) must be an explicit admin action through a dedicated tool or option, and
+must never be triggered automatically by an error that could be transient.
 
 **Prefer supporting over rejecting:** When two features interact, prefer making
 the combination work if the change is moderate; reject the combination only
-when support is very large or unsafe, and document why.
+when support is very large or unsafe, and document why. This applies to
+interacting features only. Input validation, schema checks and extension
+failures fail closed.
 
 ### API Design, Protocol and Compatibility
 
-**Backwards Compatibility:** Ratchet Relay maintains strong backwards compatibility guarantees. Breaking changes are rare and require extensive justification. When deprecating features, follow the project's deprecation policy (typically spanning multiple releases).
+**Backwards Compatibility:** From 0.1, Ratchet Relay maintains strong backwards compatibility guarantees. Breaking changes are rare and require extensive justification. When deprecating features, follow the project's deprecation policy (typically spanning multiple releases).
 
-**Behavioral Compatibility:** Behavior changes are human judgment calls that must be intentional, well-documented (including release notes), and well researched for potential downstream production impact. Agents and reviewers must call out potential gaps, ambiguity, or adverse impacts in intentionality, documentation, and production impact. For an existing accepted input—including an undocumented, discouraged, or historically ignored value—the analysis should compare old and new observable behavior, including performance and resource impact, identify known direct callers and stored configurations, and add or update regression coverage as appropriate.
+**Behavioral Compatibility:** Behavior changes are human judgment calls that must be intentional, well-documented (in the commit message), and well researched for potential downstream production impact. Agents and reviewers must call out potential gaps, ambiguity, or adverse impacts in intentionality, documentation, and production impact. For an existing accepted input—including an undocumented, discouraged, or historically ignored value—the analysis should compare old and new observable behavior, including performance and resource impact, identify known direct callers and stored configurations, and add or update regression coverage as appropriate.
 
-**File Format and Protocol Changes:** For formats with a version number, show a new
-feature with a version bump, not with an extra field or flag bit. 
+**File Format and Protocol Changes:** Until 0.1 all formats stay at version 1: no bumps and no old-layout decoders.
 
 **API Consistency:** New APIs should be consistent with existing patterns. Use similar naming conventions, parameter ordering, and return types.
 
 ---
 
+## Code Conventions
+
+### Environment and build
+
+- Build out of source: `cmake -B build && cmake --build build && ctest --test-dir build`. Never build in the source tree.
+- On macOS, if the default SDK fails to link, configure with `-DCMAKE_OSX_SYSROOT=<an older SDK>`.
+- OpenSSL 3.5 or newer is required. Use no API that exists only in 4.x or only before 3.5.
+- Sanitizer build: `cmake -B build-san -DRR_SANITIZE=ON`, then build and run the tests. TSan: `cmake -B build-tsan -DCMAKE_C_FLAGS="-fsanitize=thread -g" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread"`, then run the threaded tests. Run `cmake -B <dir>` again when a test target is new.
+- After an edit, check that the build finished with no errors before you trust `ctest`: a failed build leaves the old test binary, which still passes. A restored file can keep an old timestamp and skip its rebuild: `touch` it.
+- Tests that use `testdata/` run in their build folder (`ctest` does this). A test that makes throwaway certificates writes them to `testdata/` as `.crt` and `.key`. `RR_TEST_KEEP=1` keeps their files.
+- A cluster test ticks its servers by hand: wait with `tick_for(ms)`, never a plain sleep. Its nodes share one process, so the extension hook table (a global) is the same on every node.
+- Do not run `clang-format` on `include/net/protocol.h`: it breaks the frame comment block.
+
+### Layout
+
+- One folder per module. Public headers are in `include/<module>/`. Sources and private headers are in `src/<module>/`. Tests are in `tests/<module>/`. Each module has its own `CMakeLists.txt` and one static library, `rr_<module>`, with an explicit file list (no globbing).
+- Bash scripts live in `tools/`. New code folders go under `src/` and install to `bin/`.
+- A shipped extension lives in `src/extension/<name>/` and its tests in `tests/ext_<name>/`.
+- Include a public header as `<module>/name.h`. Include only the headers you use. There is no catch-all header.
+- Keep each `.c` file on one concern. All its public functions share one prefix, as in `rr_segment_append_*` in `segment_append.c`. Prefer more small files to a large one. There is no size limit.
+- A private header is `src/<module>/<module>_<name>_internal.h`. Only files in the same folder include it.
+- Modules, lowest layer first: `core`, `platform`, `crypto`, `format`, `storage`, `schema`, `consensus`, `txn`, `meta`, `delivery`, `net`, `abi`, `server`. A module includes and links only the modules in its rule in `tests/checks/check_layering.cmake`. A new module needs a rule there.
+- Checks that run in `ctest`: `no_raw_alloc`, `layering`, `private_headers` and `raft_include` (only `src/consensus/` includes `raft.h`).
+- `third_party/` is vendored code. It does not follow our style rules and builds without `-Werror`.
+- Admin tools have singular names: `rr_topic`, `rr_acl`, `rr_certgen`. File extensions: `.prt` partitions, `.idx` id index, `.bin` txlog, `.mta` meta.
+
+### Language level
+
+- The code is ISO C11. CMake sets `C_STANDARD 11` and `C_EXTENSIONS OFF`, so the flag is `-std=c11`.
+- Do not use GNU extensions without a fallback. Allowed: `__builtin_*` behind `#if defined(__GNUC__)` with a portable `#else`. See `rr_log2_u64`.
+- Do not use C23 features. Do not use VLAs (`-Wvla`).
+- Use these C11 features: `_Atomic`, `<stdatomic.h>`, `_Alignas`, `_Static_assert`, `<stdint.h>`, `<stdbool.h>`.
+- The build fails if `__STDC_NO_ATOMICS__` is defined.
+
+### What C11 does not cover
+
+C11 has no files with `fsync`, no sockets, no event loops, and no portable threads.
+`<threads.h>` is optional and macOS does not provide it.
+The server uses POSIX.1-2008 for these. The build defines `_POSIX_C_SOURCE=200809L`.
+
+| Need | Interface | Where |
+|------|-----------|-------|
+| Threads, mutexes, condition variables | pthreads | `src/platform/` wrappers |
+| Files, `fsync`, `fallocate`, `pwrite` | POSIX | `src/platform/` wrappers |
+| Event loop | epoll or io_uring (Linux), kqueue (macOS) | `src/platform/` wrappers |
+| TLS, AES-GCM | OpenSSL 3.5 LTS or newer | `src/crypto/`, `src/net/` only |
+
+- Call platform interfaces only from `src/platform/`. Other modules use the `rr_` wrappers.
+- Call OpenSSL only from the crypto and net modules.
+- Put every Linux-only call (`epoll`, `io_uring`, `fallocate`) behind `#ifdef __linux__` in `src/platform/`.
+
+### Naming
+
+- Public names start with `rr_`. Types end with `_t`. Macros are `RR_UPPER_CASE`.
+- Functions: `rr_<module>_<verb>`. Example: `rr_segment_append_batch`.
+- Static functions have no prefix.
+- Header guards: `RR_<NAME>_H`.
+
+### Style
+
+- Format with `clang-format` (`.clang-format`). 100-column limit.
+- Brace style is K&R. The opening brace of a control statement (`if`, `else`, `for`, `while`, `switch`, `do`) goes on the same line. The opening brace of a function definition goes on a new line. `else` follows the closing brace on the same line.
+- Indent with tabs. A tab displays as 4 spaces. Do not indent with spaces. Align continuation lines with tabs for the indent and spaces for the remainder.
+- Start every preprocessor directive (`#if`, `#ifdef`, `#ifndef`, `#else`, `#endif`, `#define`, `#include`) at column one. Do not indent directives.
+- Put a blank line before and after every logical statement (`if`, `else`, `for`, `while`, `do`, `switch`) unless the statement is the first or last line of its block. `clang-format` cannot enforce this rule, so check it in review.
+- Indent a `case` label one level inside its `switch`, and the statements of a case one more level. `.clang-format` enforces it (`IndentCaseLabels`).
+- Always use braces on `if`, `else`, `for`, `while`.
+- Put a space after a cast: `(char *) name`, not `(char *)name`. `.clang-format` enforces it (`SpaceAfterCStyleCast`).
+- Declare variables at first use. Declare loop counters in the `for` statement.
+- Use fixed-width integer types for on-disk and wire data. Use `size_t` for sizes and counts in memory.
+- Mark internal functions and file-scope data `static`.
+- Mark pointer parameters `const` when the function does not write through them.
+- Mark an unused parameter with `RR_UNUSED(x);`. Do not write `(void)x;`.
+
+### Errors and resources
+
+- A function that can fail returns `rr_status_t`. Return results through out-parameters.
+- Do not ignore a return value. Handle it or pass it up.
+- Check every allocation, system call, and OpenSSL call.
+- The function that allocates a resource has a matching `_close` or `_destroy` function.
+- Use one `goto cleanup` exit per function when it owns more than one resource.
+- Do not call `exit` or `abort` in library code. Use `RR_ASSERT` only for broken invariants.
+- Error messages for clients are generic. Do not send paths, stack data, or key material.
+
+### Memory
+
+- Allocate heap memory only with `rr_alloc`, `rr_zalloc`, `rr_realloc`, and `RR_NEW` from `core/mem.h`. Release it with `rr_free`.
+- Do not call `malloc`, `calloc`, `realloc`, `free`, or `strdup` outside `src/core/mem.c`. The `no_raw_alloc` test fails the build if you do.
+- Pick the `rr_mem_tag_t` of the owning subsystem for every allocation. Add a new tag when a new subsystem needs one.
+- Every allocation can fail on the limit. Check for `NULL` and return `RR_ERR_NOMEM`.
+- Two memory settings exist, in `[server]`: `total_allocated_memory` and `total_extension_memory`. `rrd` sets `rr_mem_set_limit(total - pool)` and `rr_mem_set_tag_limit(RR_MEM_EXT, pool)`: the `RR_MEM_EXT` tag is not in the global counter. Other subsystems may add their own tag limits later. The library default is 0, unlimited, so tests are not limited.
+- On the hot path, do not call `rr_alloc` per object. Use `rr_pool_t` for fixed-size objects and `rr_arena_t` for data with one lifetime.
+- A pool or arena has one owner thread. Other threads return pool slots with `rr_pool_put_remote`.
+- Give every pool and arena a maximum size. A full pool returns `NULL`. The caller returns `RR_ERR_NOMEM`.
+- Memory returned by OpenSSL is not tracked. Free it with `OPENSSL_free`. Budget for it in the memory settings of the subsystem that owns it.
+- Allocate on the write path at startup, not per message. Use pools and ring buffers.
+- Every pool limit is a setting of the subsystem that owns the pool.
+- Zero key material with `OPENSSL_cleanse` before freeing it.
+
+### Concurrency
+
+- Each piece of mutable data has one owner thread. Document the owner in the header.
+- Share data between threads with SPSC ring buffers or atomics. Avoid locks on the write path.
+- Use `memory_order_relaxed` only for statistics. Use release and acquire for published state.
+- Pad shared per-thread data to `RR_CACHELINE`.
+
+### On-disk and wire formats
+
+- All integers are little-endian. Encode and decode with explicit byte shifts. Do not cast structs to bytes.
+- Every file and frame has a version and a CRC32C.
+- Add `_Static_assert` for any size or layout that a format depends on.
+- Every raw network protocol constant goes in `include/net/protocol.h`: versions, sizes, markers, frame types, error codes and later client frame types and limits. The file has no includes and no derived values. A value that combines constants lives in `net/frame.h`. Never define a wire constant in another file.
+
+### Security
+
+- No hardcoded secrets. Keys come from files or a secret manager.
+- Reject MD5, SHA-1, DES, and 3DES. Use AES-256-GCM. Use TLS 1.3. Allow TLS 1.2 only by explicit exception.
+- Validate all input from the network and from disk. Check lengths before you read or allocate.
+- Do not put payloads, keys, or personal data in logs.
+
+### Logging
+
+- Use `RR_LOG_TRACE`, `RR_LOG_DEBUG`, `RR_LOG_INFO`, `RR_LOG_WARN` and `RR_LOG_ERROR` from `core/log.h`. Each line is `[UTC time][LEVEL][file:line] - message`, with the level padded to 5 characters.
+- The level comes from `[logging] level` in `rr.conf` (`trace`, `debug`, `info`, `warn`, `error`). The macros skip their arguments when the level is off, so trace calls on a hot path are cheap.
+- `[logging] format` is `text` (default) or `json` (one object per line: `timestamp`, `status`, `logger`, `message`). Set it with `rr_log_set_format`.
+- Never log payloads, keys, personal data or header values. Log status codes and ids.
+- A failure that a setting can cause names the setting and shows its value, as `(txlog_dir = /var/rr/txlog)`. This holds for log lines and for config errors. Never show a key, a secret or a payload this way: a path is fine, key bytes are not.
+- Use `error` for a failure that stops work or loses durability, `warn` for a rejected request or a degraded state, `info` for lifecycle events, `debug` for detail an operator may want, and `trace` for per-batch and per-message detail.
+
+### Configuration settings
+
+- A new setting needs five things: a field in `config/config.h`, a default in `config_defaults.c`, a key in `config_keys.c`, a range check in `config_validate.c`, and a test in `tests/config/test_config.c`.
+- Add it to `conf/rr.conf` with a comment above it. Keep every example line at 100 columns or less. Put one blank line between a `key = value` line and the next comment, and two blank lines before each new section.
+- Units in settings are `KB`, `MB`, `GB` and `TB`, each step 1,024 bytes.
+
+### Comments
+
+- Use one comment style in each file: block comments (`/* ... */`) or C99 `//` comments. Do not mix them in one file.
+- Comment only a constraint the code cannot show, in one line of 100 characters or fewer.
+- Never write about the change itself: no history, no dates, no ticket IDs. Put that in the commit message.
+- Never comment a line you did not change.
+
+### Build and checks
+
+- Warnings: `-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wcast-qual -Wformat=2`. `RR_WERROR` is on by default.
+- CI runs three builds: normal, `RR_SANITIZE=ON` (ASan and UBSan), and a ThreadSanitizer build.
+- Every module has unit tests under `tests/`. Format code and crash-recovery code also get fuzz or fault-injection tests.
+- Run `clang-format` and `clang-tidy` before you hand over a change.
+
+### Dependencies
+
+- Add a dependency only with the owner's approval. Record the reason in the commit message.
+- Use the latest stable release of each dependency. Exception: OpenSSL, where the minimum is the 3.5 LTS release.
+
+---
+
 ## Component-Specific Guidance
+
+### Log, storage and apply
+
+- There is one log per consensus group, never per topic. The flusher is the only log writer.
+- `COMMIT_OK` waits for the log `fsync` only. Segments are not synced before it.
+- Each block has its own random 96-bit nonce. Each file and frame carries a version and a CRC32C. Recovery treats a zero tail as the end of the log.
+- The apply step assigns the dense per-topic sequence in commit order. Only the broker makes indexes.
+
+### Consensus
+
+- The Raft library in `third_party/raft` is vendored and owned by us. Only `src/consensus/` includes `raft.h`.
+- Cluster tests tick servers by hand. A plain sleep ticks nothing and freezes the timers.
+- A node that cannot apply an entry must stop apply and stay out of elections. Never skip an entry.
+
+### ABI and extension host
+
+- `abi` must not include `storage` or `format`. Pass what it needs through the host table.
+- The hook table `rr_ext_hooks_t` only grows at the end. A change to a hook signature needs an ABI version bump.
+- The ACL and topic tables are safe to read only on the Raft thread. Client-thread handlers run after the Raft thread passed the checks.
+- Extension memory is disjoint from the global counter (`RR_MEM_EXT`). An extension allocates only through the host group allocator and never calls `malloc` or `free`. The build-time symbol scan enforces it.
+
+### Extensions
+
+- A hook that can deny a publish runs inline on the Raft thread, so keep it short and measure it on 1 KB, 1 MB and 8 MB messages.
+- A failing extension fails closed on that node: publishes to the topic are refused and consume stays open.
+- The host never changes data that an extension can see. It builds a new immutable version, pins it for each hook call, swaps it with one atomic store and frees it when the pin count reaches zero.
+- A topic that does not enable an extension pays nothing for it.
 
 ---
 
@@ -109,8 +294,7 @@ feature with a version bump, not with an extra field or flag bit.
 
 When reviewing Ratchet Relay code (or preparing code for review), use this checklist:
 
-- [ ] Is each behavior owned by the right layer? High-level policy should live at 
-- the caller/policy layer, while lower layers should expose generic mechanisms.
+- [ ] Is each behavior owned by the right layer? High-level policy lives at the caller or policy layer, and lower layers expose generic mechanisms.
 - [ ] Do comments and names describe local contracts rather than leaking a
   specific caller's rationale into reusable APIs? Generic code should not need to
   know about one current use case unless the API itself is intentionally
@@ -133,7 +317,7 @@ When reviewing Ratchet Relay code (or preparing code for review), use this check
 - [ ] Does the change include appropriate test coverage?
 - [ ] Are edge cases and failure modes tested?
 - [ ] Have the tests been run on all supported platforms?
-- [ ] Are stress tests passing?
+- [ ] Do the ASan/UBSan and TSan builds pass?
 
 ### Performance
 - [ ] Are there benchmark results for performance-sensitive changes?
@@ -141,7 +325,7 @@ When reviewing Ratchet Relay code (or preparing code for review), use this check
 - [ ] Are hot paths optimized appropriately?
 
 ### API and Compatibility
-- [ ] Is the change backwards compatible?
+- [ ] Is the change backwards compatible (from 0.1)?
 - [ ] Are new APIs consistent with existing patterns?
 - [ ] Is the public API documented?
 - [ ] Are deprecated features handled according to policy?
@@ -149,35 +333,5 @@ When reviewing Ratchet Relay code (or preparing code for review), use this check
 ### Code Quality
 - [ ] Does the code follow Ratchet Relay's style conventions?
 - [ ] Is the code clear and maintainable?
-- [ ] Are comments and documentation sufficient?
+- [ ] Are comments limited to constraints the code cannot show?
 - [ ] Are there any code smells or anti-patterns?
-
----
-
-## Common Review Feedback Patterns
-
-The following patterns emerged as frequent sources of review feedback:
-
-1. **Test Coverage:** Reviewers frequently request additional tests for edge cases, platform-specific behavior, and failure modes. Complex changes require comprehensive test coverage including unit tests, integration tests, and stress tests.
-
-2. **Error Handling:** Avoid silent failures and provide clear error messages that include context about what failed and why.
-
-3. **API Design:** New APIs should be consistent with existing patterns. Use descriptive names that follow established conventions. Avoid breaking changes without strong justification and a clear deprecation plan.
-
-4. **Documentation:** Public APIs must be documented with usage examples and notes on thread safety, performance characteristics, and compatibility considerations. Complex internal logic should also be well-commented.
-
-5. **Performance:** Performance-sensitive changes require benchmark results to validate improvements. Avoid premature optimization that adds complexity without measurable benefit.
-
-6. **Concurrency:** Thread safety is critical. Document synchronization assumptions clearly. Use appropriate memory ordering semantics. Consider potential race conditions and deadlocks.
-
-7. **Code Style:** Follow existing conventions for naming, formatting, and structure. Use `.clang-format` for consistent formatting.
-
-8. **Backwards Compatibility:** Ratchet Relay maintains strong compatibility guarantees. Breaking changes require extensive justification. When deprecating features, provide migration guidance and maintain support across multiple releases.
-
-9. **Platform Compatibility:** Ensure changes work correctly on Linux and macOS and with all supported compilers (GCC, Clang).
-
-
-
-
-
-

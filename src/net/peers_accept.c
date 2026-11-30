@@ -1,6 +1,6 @@
-#include "core/log.h"
-#include "core/macros.h"
 #include "net_peers_internal.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/macros.h"
 
 /* Give an accepted link to the thread of its peer. A live link of that peer is closed. */
 static void hand_over(rr_net_link_t *l, rr_net_conn_t *c)

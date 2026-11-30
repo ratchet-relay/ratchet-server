@@ -1,7 +1,7 @@
 #include <errno.h>
 #include <time.h>
 
-#include "platform/cond.h"
+#include "ratchet/platform/cond.h"
 
 #define NS_PER_SEC 1000000000L
 

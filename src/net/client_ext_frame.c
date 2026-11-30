@@ -1,11 +1,11 @@
 #include <stdbool.h>
 #include <string.h>
 
-#include "abi/rr_ext.h"
-#include "core/endian.h"
-#include "core/topic_name.h"
-#include "format/ext_payload.h"
-#include "net/client_frame.h"
+#include "ratchet/abi/rr_ext.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/core/topic_name.h"
+#include "ratchet/format/ext_payload.h"
+#include "ratchet/net/client_frame.h"
 
 _Static_assert(RR_NET_EXTS_MAX == RR_TOPIC_EXTS_MAX, "the wire limit is the entry limit");
 _Static_assert(RR_NET_EXT_NAME_BYTES + 1u == RR_EXT_NAME_BYTES, "the wire name is the entry name");

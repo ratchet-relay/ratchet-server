@@ -1,7 +1,7 @@
 #include <string.h>
 
-#include "core/log.h"
-#include "core/mem.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/mem.h"
 #include "txn_apply_internal.h"
 
 void rr_apply_set_topic_ops(rr_apply_t *a, const rr_apply_topic_ops_t *ops)

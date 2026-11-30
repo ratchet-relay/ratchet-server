@@ -1,8 +1,8 @@
 #include <string.h>
 
-#include "core/endian.h"
-#include "format/block.h"
-#include "format/crc32c.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/format/block.h"
+#include "ratchet/format/crc32c.h"
 
 static uint32_t body_crc(const uint8_t *hdr, const uint8_t *records, size_t len)
 {

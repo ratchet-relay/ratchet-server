@@ -5,8 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "core/status.h"
-#include "format/record.h"
+#include "ratchet/core/status.h"
+#include "ratchet/format/record.h"
 
 /*
  * The message ids of one open transaction, in an open-addressing table of 16-byte keys. A zero key

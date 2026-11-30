@@ -1,6 +1,6 @@
 #include <openssl/evp.h>
 
-#include "crypto/crypto.h"
+#include "ratchet/crypto/crypto.h"
 
 static rr_status_t wrap_run(const uint8_t kek[RR_KEY_BYTES], int enc, const uint8_t *in,
                             size_t in_len, uint8_t *out, size_t out_len)

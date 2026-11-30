@@ -1,10 +1,10 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "core/log.h"
-#include "core/macros.h"
-#include "core/mem.h"
 #include "ext_manager_internal.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/macros.h"
+#include "ratchet/core/mem.h"
 
 /* Control characters become blanks, so a message cannot forge a second log line. */
 static void clean_message(char *dst, size_t cap, const char *msg)

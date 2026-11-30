@@ -1,11 +1,11 @@
 #include <string.h>
 
-#include "core/limits.h"
-#include "core/log.h"
-#include "core/macros.h"
-#include "core/mem.h"
-#include "platform/clock.h"
-#include "server/server.h"
+#include "ratchet/core/limits.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/macros.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/platform/clock.h"
+#include "ratchet/server/server.h"
 #include "server_client_internal.h"
 
 _Static_assert(RR_CONFIG_BATCH_MESSAGES_MAX == RR_NET_BATCH_COUNT_MAX,

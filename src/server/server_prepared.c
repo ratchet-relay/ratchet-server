@@ -1,7 +1,7 @@
 #include <string.h>
 
-#include "core/log.h"
-#include "format/txlog_entry.h"
+#include "ratchet/core/log.h"
+#include "ratchet/format/txlog_entry.h"
 #include "server_state_internal.h"
 
 /* The apply step reads a PREPARE entry. Raft thread. */

@@ -4,12 +4,12 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "platform/clock.h"
-#include "platform/dir.h"
-#include "platform/file.h"
-#include "platform/mutex.h"
-#include "platform/socket.h"
-#include "platform/thread.h"
+#include "ratchet/platform/clock.h"
+#include "ratchet/platform/dir.h"
+#include "ratchet/platform/file.h"
+#include "ratchet/platform/mutex.h"
+#include "ratchet/platform/socket.h"
+#include "ratchet/platform/thread.h"
 
 uint16_t tc_ports[TC_NODES];
 rr_server_t *tc_srv[TC_NODES];

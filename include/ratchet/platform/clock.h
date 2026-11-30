@@ -1,0 +1,17 @@
+#ifndef RR_CLOCK_H
+#define RR_CLOCK_H
+
+#include <stdint.h>
+
+#include "ratchet/core/status.h"
+
+/* Wall clock in microseconds since the Unix epoch. It can step back, so callers clamp it. */
+rr_status_t rr_clock_realtime_us(uint64_t *out);
+
+/* Monotonic clock in microseconds from an unspecified start. It never steps back. */
+rr_status_t rr_clock_monotonic_us(uint64_t *out);
+
+/* Block the calling thread for about ms milliseconds. */
+void rr_clock_sleep_ms(uint32_t ms);
+
+#endif

@@ -1,7 +1,7 @@
 #include <string.h>
 
-#include "core/endian.h"
-#include "format/detach_payload.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/format/detach_payload.h"
 
 rr_status_t rr_detach_check(const rr_detach_t *d)
 {

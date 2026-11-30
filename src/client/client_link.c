@@ -5,9 +5,9 @@
 #include <string.h>
 
 #include "client_conn_internal.h"
-#include "core/mem.h"
-#include "net/client_frame.h"
-#include "net/frame.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/net/client_frame.h"
+#include "ratchet/net/frame.h"
 
 /* Map the failure of an SSL call to a status. A read or write timeout leaves EAGAIN in errno. */
 static rrc_status_t ssl_fail(const SSL *ssl, int ret, rrc_status_t other)

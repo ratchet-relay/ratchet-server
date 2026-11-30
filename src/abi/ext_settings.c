@@ -1,9 +1,9 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "config/config_value.h"
-#include "core/log.h"
 #include "ext_manager_internal.h"
+#include "ratchet/config/config_value.h"
+#include "ratchet/core/log.h"
 
 #define TEXT_LIMIT 255u
 

@@ -2,10 +2,10 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "core/mem.h"
 #include "ext_manager_internal.h"
-#include "platform/dir.h"
-#include "platform/file.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/platform/dir.h"
+#include "ratchet/platform/file.h"
 
 #define LOAD_MAX (64u * 1024u * 1024u)
 #define FILE_PATH_MAX (RR_EXT_PATH_MAX + RR_EXT_FILE_NAME_MAX + 8u)

@@ -3,7 +3,7 @@
 #include <openssl/crypto.h>
 #include <openssl/rand.h>
 
-#include "crypto/crypto.h"
+#include "ratchet/crypto/crypto.h"
 
 rr_status_t rr_crypto_random(void *buf, size_t len)
 {

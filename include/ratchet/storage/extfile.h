@@ -1,0 +1,52 @@
+#ifndef RR_EXTFILE_H
+#define RR_EXTFILE_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "ratchet/core/status.h"
+
+/*
+ * A replicated file of an extension (scope global): opaque bytes that the core stores and never
+ * reads, with a file version that the apply step moves. One file for each extension and name,
+ * <base>/extensions/<extension>/global/<name>. The file has a magic, a format version, the file
+ * version, the extension and file names, the data and a CRC32C, and is replaced atomically: a
+ * temporary file, fsync, rename, then fsync of the folder. The file is not encrypted. The caller
+ * serializes the writes and removals of one extension. The extension name must pass
+ * rr_ext_name_valid and the file name rr_extfile_name_valid.
+ */
+
+#define RR_EXTFILE_PATH_MAX 480u /* the longest base, in bytes */
+
+/* RR_ERR_INVALID for a bad name, a version of 0, a base that is too long, or too much data. */
+rr_status_t rr_extfile_write(const char *base, const char *ext, const char *name, uint32_t version,
+                             const uint8_t *data, size_t len);
+
+/*
+ * *data is a new buffer that the caller frees with rr_free (NULL when *len is 0). RR_ERR_NOT_FOUND
+ * when there is no file, RR_ERR_CORRUPT for a bad file.
+ */
+rr_status_t rr_extfile_read(const char *base, const char *ext, const char *name, uint32_t *version,
+                            uint8_t **data, size_t *len);
+
+/*
+ * The file version, read from the head of the file only: *version is 0 when there is no file.
+ * RR_ERR_CORRUPT for a bad head.
+ */
+rr_status_t rr_extfile_version(const char *base, const char *ext, const char *name,
+                               uint32_t *version);
+
+/* A file that is not there is not an error. */
+rr_status_t rr_extfile_remove(const char *base, const char *ext, const char *name);
+
+/* Call fn for the name of each file, in no order. A missing folder is not an error. */
+rr_status_t rr_extfile_list(const char *base, const char *ext,
+                            rr_status_t (*fn)(const char *name, void *ctx), void *ctx);
+
+/*
+ * The bytes that the files of an extension take on disk (the head, the names, the data and the
+ * CRC), without the file called skip (NULL for none). A folder that is not there counts as 0.
+ */
+rr_status_t rr_extfile_used(const char *base, const char *ext, const char *skip, uint64_t *bytes);
+
+#endif

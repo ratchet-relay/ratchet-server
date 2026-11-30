@@ -1,9 +1,9 @@
-#include "server/server.h"
+#include "ratchet/server/server.h"
 
-#include "core/log.h"
-#include "core/macros.h"
-#include "core/mem.h"
-#include "server/shutdown.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/macros.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/server/shutdown.h"
 #include "server_state_internal.h"
 
 static rr_status_t init_wake(struct rr_server *srv)

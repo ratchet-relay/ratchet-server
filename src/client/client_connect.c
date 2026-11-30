@@ -1,7 +1,7 @@
 #include <string.h>
 
 #include "client_conn_internal.h"
-#include "core/mem.h"
+#include "ratchet/core/mem.h"
 
 char *rrci_str_copy(const char *s)
 {

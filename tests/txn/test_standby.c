@@ -1,8 +1,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "core/mem.h"
-#include "txn/standby.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/txn/standby.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \

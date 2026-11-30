@@ -1,7 +1,7 @@
 #include <string.h>
 
-#include "core/endian.h"
-#include "format/ext_payload.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/format/ext_payload.h"
 
 bool rr_ext_name_valid(const char *name)
 {

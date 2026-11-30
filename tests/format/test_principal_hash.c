@@ -1,7 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "format/principal_hash.h"
+#include "ratchet/format/principal_hash.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \

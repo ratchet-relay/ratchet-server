@@ -3,9 +3,9 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "config/config.h"
-#include "core/limits.h"
-#include "core/macros.h"
+#include "ratchet/config/config.h"
+#include "ratchet/core/limits.h"
+#include "ratchet/core/macros.h"
 
 RR_PRINTF_LIKE(3, 4)
 static rr_status_t fail(char *err, size_t err_len, const char *fmt, ...)

@@ -1,11 +1,11 @@
 #include <string.h>
 
 #include "consensus_internal.h"
-#include "core/log.h"
-#include "core/macros.h"
-#include "core/mem.h"
-#include "format/txlog_entry.h"
 #include "raft_private.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/macros.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/format/txlog_entry.h"
 
 static int cb_applylog(raft_server_t *raft, void *udata, raft_entry_t *ety, raft_index_t idx)
 {

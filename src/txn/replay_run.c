@@ -1,8 +1,8 @@
 #include <string.h>
 
-#include "core/log.h"
-#include "core/mem.h"
-#include "txn/replay.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/txn/replay.h"
 
 void rr_replay_result_free(rr_replay_result_t *r)
 {

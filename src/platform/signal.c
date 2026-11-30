@@ -2,8 +2,8 @@
 #include <signal.h>
 #include <string.h>
 
-#include "core/macros.h"
-#include "platform/signal.h"
+#include "ratchet/core/macros.h"
+#include "ratchet/platform/signal.h"
 
 /* SIGUSR2 only wakes the signal thread so that rr_signal_stop can join it. */
 #define WAKE_SIGNAL SIGUSR2

@@ -1,4 +1,4 @@
-#include "core/mem.h"
+#include "ratchet/core/mem.h"
 #include "storage_txlog_internal.h"
 
 void rr_txlog_close(rr_txlog_t *log)

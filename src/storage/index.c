@@ -1,6 +1,6 @@
-#include "storage/index.h"
+#include "ratchet/storage/index.h"
 
-#include "core/macros.h"
+#include "ratchet/core/macros.h"
 
 rr_status_t rr_index_open(const char *dir, uint32_t interval_bytes, rr_index_t **out)
 {

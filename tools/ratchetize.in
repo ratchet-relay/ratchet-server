@@ -161,7 +161,7 @@ write_header()
 
 #include <stdint.h>
 
-#include "abi/rr_ext.h"
+#include "ratchet/abi/rr_ext.h"
 
 typedef struct __NAME___ctx {
 	const rr_ext_host_t *host;
@@ -343,7 +343,7 @@ stops before it copies anything. When it removes a line, it keeps the old file a
 ## Hooks
 
 Run `ratchetize --list-hooks` to see the hooks. Add one by writing a function with the signature
-in `abi/rr_ext_hooks.h` and setting its field in the `rr_ext_hooks_t` table that `rr_ext_init`
+in `ratchet/abi/rr_ext_hooks.h` and setting its field in the `rr_ext_hooks_t` table that `rr_ext_init`
 passes to `register_hooks`. Or run `ratchetize --hooks=<list> __NAME__` in this folder: it adds the
 missing functions and table entries to `__NAME__.c`, keeps the old file as `__NAME__.c.bak` and
 writes `CMakeLists.txt` again from the template. It stops without a change when a hook is already
@@ -362,8 +362,8 @@ To remove the build files, run `ratchetize --clean` in this folder.
 The server runs the module with its own rights. It writes a WARN line when the module or its
 folder can be written by group or others.
 
-The extension API is in `abi/rr_ext.h` and `abi/rr_ext_hooks.h` under the include folder of the
-server install. It is unstable until 1.0.
+The extension API is in `ratchet/abi/rr_ext.h` and `ratchet/abi/rr_ext_hooks.h` under the
+include folder of the server install. It is unstable until 1.0.
 EOF
 }
 

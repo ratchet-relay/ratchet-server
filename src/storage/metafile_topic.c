@@ -1,7 +1,7 @@
 #include <string.h>
 
-#include "core/mem.h"
-#include "storage/metafile.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/storage/metafile.h"
 
 void rr_meta_init(rr_meta_t *m, uint32_t group_id)
 {

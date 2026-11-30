@@ -2,8 +2,8 @@
 #include <string.h>
 
 #include "client_conn_internal.h"
-#include "core/mem.h"
-#include "net/client_frame.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/net/client_frame.h"
 
 _Static_assert(RRC_ACL_PUBLISH == RR_NET_ACL_PUBLISH && RRC_ACL_CONSUME == RR_NET_ACL_CONSUME &&
                    RRC_ACL_ADMIN == RR_NET_ACL_ADMIN && RRC_ACL_MONITOR == RR_NET_ACL_MONITOR,

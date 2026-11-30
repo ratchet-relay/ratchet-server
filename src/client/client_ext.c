@@ -2,8 +2,8 @@
 #include <string.h>
 
 #include "client_conn_internal.h"
-#include "core/mem.h"
-#include "net/client_frame.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/net/client_frame.h"
 
 _Static_assert(RRC_EXT_OP_MAX == RR_NET_EXT_OP_BYTES && RRC_EXT_TEXT_MAX == RR_NET_EXT_TEXT_BYTES &&
                    RRC_EXT_BODY_MAX == RR_NET_EXT_COMMAND_BODY_MAX,

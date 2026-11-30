@@ -3,8 +3,8 @@
 #include <poll.h>
 #include <unistd.h>
 
-#include "core/macros.h"
-#include "platform/wakeup.h"
+#include "ratchet/core/macros.h"
+#include "ratchet/platform/wakeup.h"
 
 static rr_status_t set_nonblocking_fd(int fd, bool on)
 {

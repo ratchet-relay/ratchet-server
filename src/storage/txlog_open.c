@@ -1,8 +1,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "core/mem.h"
-#include "platform/dir.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/platform/dir.h"
 #include "storage_txlog_internal.h"
 
 #define NAME_PREFIX "log-"

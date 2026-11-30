@@ -1,9 +1,9 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "core/log.h"
-#include "core/macros.h"
 #include "net_peers_internal.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/macros.h"
 
 static rr_status_t lock_links(rr_net_peers_t *p)
 {

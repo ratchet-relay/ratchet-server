@@ -1,13 +1,13 @@
 #include <string.h>
 
-#include "abi/hooks.h"
-#include "core/log.h"
-#include "core/macros.h"
-#include "core/mem.h"
-#include "net/frame.h"
 #include "net_client_internal.h"
-#include "platform/clock.h"
-#include "platform/wakeup.h"
+#include "ratchet/abi/hooks.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/macros.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/net/frame.h"
+#include "ratchet/platform/clock.h"
+#include "ratchet/platform/wakeup.h"
 
 /* How often a waiting client thread looks at the stop flag. */
 #define POLL_MS 100u

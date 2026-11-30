@@ -1,9 +1,9 @@
 #include <stdbool.h>
 
-#include "consensus/consensus.h"
 #include "consensus_internal.h"
-#include "core/mem.h"
 #include "raft.h"
+#include "ratchet/consensus/consensus.h"
+#include "ratchet/core/mem.h"
 
 static bool g_initialized;
 

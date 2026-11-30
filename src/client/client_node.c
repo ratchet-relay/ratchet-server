@@ -1,8 +1,8 @@
 #include <string.h>
 
 #include "client_conn_internal.h"
-#include "core/mem.h"
-#include "net/client_frame.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/net/client_frame.h"
 
 _Static_assert(RRC_HEALTH_UNKNOWN == (int) RR_NET_NODE_STATE_UNKNOWN &&
                    RRC_NODE_HOST_MAX == RR_NET_NODE_HOST_MAX &&

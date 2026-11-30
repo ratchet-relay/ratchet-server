@@ -2,15 +2,15 @@
 
 #include <stdio.h>
 
-#include "core/log.h"
-#include "core/mem.h"
-#include "net/client_frame.h"
-#include "net/protocol.h"
-#include "platform/clock.h"
-#include "server/server.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/net/client_frame.h"
+#include "ratchet/net/protocol.h"
+#include "ratchet/platform/clock.h"
+#include "ratchet/server/server.h"
+#include "ratchet/txn/apply.h"
 #include "server_client_internal.h"
 #include "server_state_internal.h"
-#include "txn/apply.h"
 
 /* A Raft thread that has not ticked for this long is stuck. */
 #define TICK_STALE_US (5ull * 1000000ull)

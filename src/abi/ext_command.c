@@ -2,9 +2,9 @@
 #include <stdbool.h>
 #include <string.h>
 
-#include "abi/hooks.h"
-#include "core/log.h"
 #include "ext_manager_internal.h"
+#include "ratchet/abi/hooks.h"
+#include "ratchet/core/log.h"
 
 static bool op_valid(const char *op)
 {

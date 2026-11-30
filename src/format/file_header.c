@@ -1,8 +1,8 @@
 #include <string.h>
 
-#include "core/endian.h"
-#include "format/crc32c.h"
-#include "format/file_header.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/format/crc32c.h"
+#include "ratchet/format/file_header.h"
 
 /* Little-endian layout. Bytes 72 to 123 are reserved and zero. */
 #define OFF_MAGIC 0
