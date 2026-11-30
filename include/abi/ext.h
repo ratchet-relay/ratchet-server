@@ -34,9 +34,21 @@ typedef struct rr_ext_settings {
 	const char *base_dir; /* a relative path setting starts here: the data directory */
 	const rr_ext_section_t *sections;
 	size_t section_count;
+	uint64_t memory_pool_bytes; /* size of the memory region of each extension. 0 means 64 MB */
 } rr_ext_settings_t;
 
 typedef struct rr_ext_manager rr_ext_manager_t;
+
+/* What one extension holds of the extension memory pool. */
+typedef struct rr_ext_mem_stats {
+	uint64_t used_bytes;
+	uint64_t peak_bytes;
+	uint64_t alloc_calls;
+	uint64_t denied_calls;
+} rr_ext_mem_stats_t;
+
+/* The counters of the extension at index. False when there is none. m may be NULL. */
+bool rr_ext_mem_stats(const rr_ext_manager_t *m, size_t index, rr_ext_mem_stats_t *out);
 
 /*
  * Load every extension in order, call its rr_ext_init, and install the log sinks they register.

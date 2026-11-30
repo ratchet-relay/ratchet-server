@@ -489,6 +489,7 @@ static struct {
 	int group;
 } g_ptr[PTRS_MAX];
 static int g_ptr_count;
+static void *g_legacy;
 
 RR_EXT_EXPORT int rr_test_group(int op, int g, size_t n);
 
@@ -556,7 +557,8 @@ static int group_verify(void)
 /*
  * 0 create group g (1 when made), 1 alloc n and 2 zalloc n in group g (0 NULL, 1 not aligned, 2 ok,
  * 3 not zero), 3 destroy group g, 4 verify the listed pointers, 5 pass a pointer that is not a
- * group to the three group calls (1 when all are refused).
+ * group to the three group calls (1 when all are refused), 6 host alloc of n bytes (1 when it
+ * worked), 7 release that block.
  */
 int rr_test_group(int op, int g, size_t n)
 {
@@ -581,6 +583,13 @@ int rr_test_group(int op, int g, size_t n)
 			h->group_destroy(h->host_ctx, (rr_ext_group_t *) &local);
 			return h->group_alloc(h->host_ctx, (rr_ext_group_t *) &local, 8) == NULL &&
 			       h->group_zalloc(h->host_ctx, NULL, 8) == NULL;
+		case 6:
+			g_legacy = h->alloc(h->host_ctx, n);
+			return g_legacy != NULL;
+		case 7:
+			h->release(h->host_ctx, g_legacy);
+			g_legacy = NULL;
+			return 0;
 		default:
 			return -1;
 	}

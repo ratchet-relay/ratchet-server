@@ -472,7 +472,7 @@ static rr_status_t load_items(const char *path, const char *name, const rr_ext_i
                               size_t count, rr_ext_manager_t **out)
 {
 	rr_ext_section_t sec = {name, 1, items, count};
-	rr_ext_settings_t st = {"/data", &sec, 1};
+	rr_ext_settings_t st = {"/data", &sec, 1, 0};
 
 	return load_with(path, &st, out);
 }
@@ -502,7 +502,7 @@ static const char *call_text(const rr_dl_t *dl, int idx)
 static int settings_values(const char *path)
 {
 	rr_ext_manager_t *m = NULL;
-	rr_ext_settings_t none = {"/data", NULL, 0};
+	rr_ext_settings_t none = {"/data", NULL, 0, 0};
 	rr_dl_t dl;
 	rr_ext_item_t items[] = {{"count", "7", 3},  {"cache", "2MB", 4}, {"every", "30s", 5},
 	                         {"on", "true", 6},  {"mode", "full", 7}, {"file", "/abs/y.dat", 8},
@@ -554,8 +554,8 @@ static int test_settings_refused(void)
 	rr_ext_manager_t *m = NULL;
 	rr_ext_item_t ok = {"count", "9", 3};
 	rr_ext_section_t other = {"nobody", 4, &ok, 1};
-	rr_ext_settings_t no_base = {NULL, NULL, 0};
-	rr_ext_settings_t stray = {"/data", &other, 1};
+	rr_ext_settings_t no_base = {NULL, NULL, 0, 0};
+	rr_ext_settings_t stray = {"/data", &other, 1, 0};
 
 	/* Out of range, not a number, a missing unit, a bad bool, a bad enum word, a long string. */
 	CHECK(bad_item("count", "0") == 0 && bad_item("count", "101") == 0);
@@ -584,7 +584,7 @@ static int test_settings_required(void)
 	rr_dl_t dl;
 	rr_ext_item_t stray[] = {{"must", "hi", 3}, {"nokey", "1", 4}};
 	rr_ext_item_t must = {"must", "hi", 3};
-	rr_ext_settings_t none = {"/data", NULL, 0};
+	rr_ext_settings_t none = {"/data", NULL, 0, 0};
 
 	CHECK(rr_dl_open(EXT_SETTINGS_REQ, &dl) == RR_OK);
 
@@ -762,7 +762,7 @@ static int load_files(const char *base, const char *quota, rr_ext_manager_t **m)
 {
 	rr_ext_item_t item = {"quota", quota, 2};
 	rr_ext_section_t sec = {"test_files", 1, &item, 1};
-	rr_ext_settings_t st = {base, &sec, 1};
+	rr_ext_settings_t st = {base, &sec, 1, 0};
 
 	return load_with(EXT_FILES, &st, m) == RR_OK ? 0 : 1;
 }
@@ -1083,15 +1083,17 @@ static void count_leak_line(void *ctx, rr_log_level_t level, const char *line, s
 	g_leak_lines += strstr(line, "allocation groups undestroyed") != NULL ? 1 : 0;
 }
 
-/* The region has a cap of 1 MB (16 chunks of 64 KB). Groups bump, destroy gives chunks back. */
+/* The pool is 1 MB: 16 chunks of 64 KB. Groups bump, destroy gives chunks back. */
 static int test_groups(void)
 {
 	const size_t big = 600u * 1024u; /* a run of 10 chunks */
 	rr_ext_manager_t *m = NULL;
 	rr_dl_t dl;
 
+	rr_ext_settings_t pool = {NULL, NULL, 0, 1024u * 1024u};
+
 	CHECK(rr_dl_open(EXT_GROUPS, &dl) == RR_OK);
-	CHECK(load_path(EXT_GROUPS, &m) == RR_OK && m != NULL);
+	CHECK(load_with(EXT_GROUPS, &pool, &m) == RR_OK && m != NULL);
 	CHECK(group_call(&dl, 0, 0, 0) == 1 && group_call(&dl, 0, 1, 0) == 1);
 
 	/* Small allocations are aligned, filled, and do not overlap. A zalloc is clear. */
@@ -1133,6 +1135,113 @@ static int test_groups(void)
 	rr_ext_unload(m);
 	rr_log_set_sink(rr_log_stderr_sink, NULL);
 	CHECK(g_leak_lines == 1);
+	rr_dl_close(&dl);
+	return 0;
+}
+
+static unsigned g_debug_plus;
+static unsigned g_denied_warns;
+static unsigned g_high_warns;
+static unsigned g_trace_calls;
+
+static void count_memory_lines(void *ctx, rr_log_level_t level, const char *line, size_t len)
+{
+	(void) ctx;
+
+	g_debug_plus += level == RR_LOG_DEBUG && contains(line, len, "test_groups memory +") ? 1 : 0;
+	g_trace_calls += level == RR_LOG_TRACE && contains(line, len, "test_groups group_") ? 1 : 0;
+	g_denied_warns += level == RR_LOG_WARN && contains(line, len, "memory request of") ? 1 : 0;
+	g_high_warns += level == RR_LOG_WARN && contains(line, len, "the extension pool is") &&
+	                        contains(line, len, "test_groups")
+	                    ? 1
+	                    : 0;
+}
+
+static uint64_t ext_used(void)
+{
+	rr_mem_stats_t e;
+
+	rr_mem_get_stats(RR_MEM_EXT, &e);
+	return e.used_bytes;
+}
+
+/* The pool limit is the tag limit. A commit is charged, a refusal changes nothing. */
+static int test_ext_memory(void)
+{
+	const size_t chunk = 64u * 1024u;
+	rr_ext_settings_t pool = {NULL, NULL, 0, 1024u * 1024u};
+	rr_ext_mem_stats_t x;
+	rr_ext_manager_t *m = NULL;
+	rr_dl_t dl;
+
+	CHECK(rr_dl_open(EXT_GROUPS, &dl) == RR_OK);
+	CHECK(load_with(EXT_GROUPS, &pool, &m) == RR_OK && m != NULL);
+	/* The init of the module did one alloc and one release. */
+	CHECK(rr_ext_mem_stats(m, 0, &x) && x.used_bytes == 0 && x.alloc_calls == 1);
+	CHECK(!rr_ext_mem_stats(m, 1, &x) && !rr_ext_mem_stats(NULL, 0, &x));
+
+	/* The region is made at the first group_create: one chunk is charged. */
+	uint64_t before = ext_used();
+
+	CHECK(group_call(&dl, 0, 0, 0) == 1);
+	CHECK(rr_ext_mem_stats(m, 0, &x) && x.used_bytes == chunk);
+	CHECK(ext_used() >= before + chunk);
+
+	uint64_t base = ext_used();
+
+	/* Room for two more chunks. A group_alloc inside the chunk is counted, not charged. */
+	rr_mem_set_tag_limit(RR_MEM_EXT, base + 2u * chunk);
+	CHECK(group_call(&dl, 1, 0, 100) == 2);
+	CHECK(rr_ext_mem_stats(m, 0, &x) && x.used_bytes == chunk && x.alloc_calls == 2);
+
+	rr_log_set_level(RR_LOG_TRACE);
+	rr_clock_sleep_ms(1100);
+	g_debug_plus = g_denied_warns = g_high_warns = g_trace_calls = 0;
+	rr_log_set_sink(count_memory_lines, NULL);
+
+	/* 100 KB takes a run of 2 chunks, which fills the pool. The next one is refused. */
+	CHECK(group_call(&dl, 1, 0, 100u * 1024u) == 2);
+	CHECK(ext_used() == base + 2u * chunk);
+	CHECK(group_call(&dl, 1, 0, 100u * 1024u) == 0);
+	CHECK(group_call(&dl, 1, 0, 100u * 1024u) == 0);
+	CHECK(ext_used() == base + 2u * chunk);
+	CHECK(rr_ext_mem_stats(m, 0, &x) && x.used_bytes == 3u * chunk && x.peak_bytes == 3u * chunk);
+	CHECK(x.denied_calls == 2 && x.alloc_calls == 3);
+
+	rr_log_set_sink(rr_log_stderr_sink, NULL);
+	rr_log_set_level(RR_LOG_INFO);
+	CHECK(g_debug_plus == 1);
+	CHECK(g_trace_calls >= 1);
+	CHECK(g_denied_warns == 1 && g_high_warns == 1);
+
+	/* A destroyed group gives its charge back. */
+	CHECK(group_call(&dl, 3, 0, 0) == 0);
+	CHECK(ext_used() == base - chunk);
+	CHECK(rr_ext_mem_stats(m, 0, &x) && x.used_bytes == 0 && x.peak_bytes == 3u * chunk);
+
+	/* The host alloc and release count size plus header, and obey the same limit. */
+	rr_mem_set_tag_limit(RR_MEM_EXT, 0);
+	uint64_t held = ext_used();
+
+	CHECK(group_call(&dl, 6, 0, 1000) == 1);
+	CHECK(rr_ext_mem_stats(m, 0, &x) && x.used_bytes == 1000u + RR_MEM_HEADER_BYTES);
+	CHECK(ext_used() == held + 1000u + RR_MEM_HEADER_BYTES);
+	CHECK(group_call(&dl, 7, 0, 0) == 0);
+	CHECK(rr_ext_mem_stats(m, 0, &x) && x.used_bytes == 0 && x.denied_calls == 2);
+	rr_mem_set_tag_limit(RR_MEM_EXT, held + 100u);
+	CHECK(group_call(&dl, 6, 0, 1000) == 0);
+	CHECK(rr_ext_mem_stats(m, 0, &x) && x.used_bytes == 0 && x.denied_calls == 3);
+	rr_mem_set_tag_limit(RR_MEM_EXT, 0);
+
+	rr_ext_unload(m);
+	rr_dl_close(&dl);
+
+	/* No pool in the settings gives 64 MB: a 2 MB allocation fits. */
+	CHECK(rr_dl_open(EXT_GROUPS, &dl) == RR_OK);
+	CHECK(load_path(EXT_GROUPS, &m) == RR_OK && m != NULL);
+	CHECK(group_call(&dl, 0, 0, 0) == 1 && group_call(&dl, 1, 0, 2u * 1024u * 1024u) == 2);
+	CHECK(group_call(&dl, 3, 0, 0) == 0);
+	rr_ext_unload(m);
 	rr_dl_close(&dl);
 	return 0;
 }
@@ -1268,7 +1377,7 @@ int main(void)
 	    test_settings_required() != 0 || test_leader_role() != 0 || test_add_late() != 0 ||
 	    test_add_during_dispatch() != 0 || test_scope() != 0 || test_local_files() != 0 ||
 	    test_commands() != 0 || test_validate() != 0 || test_topic_ext_changed() != 0 ||
-	    test_groups() != 0) {
+	    test_groups() != 0 || test_ext_memory() != 0) {
 		return 1;
 	}
 

@@ -26,6 +26,7 @@ void rr_extload_build(rr_extload_t *x, const rr_config_t *cfg)
 	x->settings.base_dir = cfg->global.datadir;
 	x->settings.sections = x->sections;
 	x->settings.section_count = cfg->ext_section_count;
+	x->settings.memory_pool_bytes = cfg->global.extension_pool_bytes;
 }
 
 static bool listed(const rr_global_config_t *g, const char *path)
@@ -56,6 +57,7 @@ int rr_srvext_reload(struct rr_server *srv, const rr_config_t *cand)
 	unsigned kept = 0;
 
 	rr_extload_build(&x, cand);
+	x.settings.memory_pool_bytes = run->extension_pool_bytes;
 
 	for (size_t i = 0; i < rr_ext_count(*srv->ext); i++) {
 		if (!listed(&cand->global, rr_ext_path(*srv->ext, i))) {
