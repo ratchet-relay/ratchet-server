@@ -1,7 +1,10 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "ratchet/core/endian.h"
 #include "ratchet/core/mem.h"
+#include "ratchet/crypto/crypto.h"
+#include "ratchet/format/crc32c.h"
 #include "ratchet/format/ext_payload.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/file.h"
@@ -59,26 +62,26 @@ static int test_write_read(void)
 
 	clean();
 	CHECK(rr_dir_create(BASE) == RR_OK);
-	CHECK(rr_extblob_read(BASE, 7, "alpha", &got, &len) == RR_ERR_NOT_FOUND);
-	CHECK(rr_extblob_write(BASE, 7, "alpha", blob, sizeof(blob)) == RR_OK);
+	CHECK(rr_extblob_read(BASE, 7, "alpha", NULL, &got, &len) == RR_ERR_NOT_FOUND);
+	CHECK(rr_extblob_write(BASE, 7, "alpha", NULL, blob, sizeof(blob)) == RR_OK);
 	CHECK(exists(FILE_A));
-	CHECK(rr_extblob_read(BASE, 7, "alpha", &got, &len) == RR_OK);
+	CHECK(rr_extblob_read(BASE, 7, "alpha", NULL, &got, &len) == RR_OK);
 	CHECK(len == sizeof(blob) && memcmp(got, blob, len) == 0);
 	rr_free(got);
 
 	/* A second write replaces the first, an empty blob is stored and read back as empty. */
-	CHECK(rr_extblob_write(BASE, 7, "alpha", blob, 2) == RR_OK);
-	CHECK(rr_extblob_read(BASE, 7, "alpha", &got, &len) == RR_OK && len == 2 && got[1] == 8);
+	CHECK(rr_extblob_write(BASE, 7, "alpha", NULL, blob, 2) == RR_OK);
+	CHECK(rr_extblob_read(BASE, 7, "alpha", NULL, &got, &len) == RR_OK && len == 2 && got[1] == 8);
 	rr_free(got);
-	CHECK(rr_extblob_write(BASE, 7, "alpha", NULL, 0) == RR_OK);
-	CHECK(rr_extblob_read(BASE, 7, "alpha", &got, &len) == RR_OK && len == 0 && got == NULL);
+	CHECK(rr_extblob_write(BASE, 7, "alpha", NULL, NULL, 0) == RR_OK);
+	CHECK(rr_extblob_read(BASE, 7, "alpha", NULL, &got, &len) == RR_OK && len == 0 && got == NULL);
 
 	/* The two keys are independent: another topic, another extension. */
-	CHECK(rr_extblob_write(BASE, 8, "alpha", blob, 3) == RR_OK);
-	CHECK(rr_extblob_write(BASE, 7, "beta", blob, 4) == RR_OK);
-	CHECK(rr_extblob_read(BASE, 8, "alpha", &got, &len) == RR_OK && len == 3);
+	CHECK(rr_extblob_write(BASE, 8, "alpha", NULL, blob, 3) == RR_OK);
+	CHECK(rr_extblob_write(BASE, 7, "beta", NULL, blob, 4) == RR_OK);
+	CHECK(rr_extblob_read(BASE, 8, "alpha", NULL, &got, &len) == RR_OK && len == 3);
 	rr_free(got);
-	CHECK(rr_extblob_read(BASE, 7, "beta", &got, &len) == RR_OK && len == 4);
+	CHECK(rr_extblob_read(BASE, 7, "beta", NULL, &got, &len) == RR_OK && len == 4);
 	rr_free(got);
 	return 0;
 }
@@ -90,12 +93,12 @@ static int test_refusals(void)
 	uint8_t *got = NULL;
 	size_t len = 0;
 
-	CHECK(rr_extblob_write(BASE, 0, "alpha", blob, 1) == RR_ERR_INVALID);
-	CHECK(rr_extblob_write(BASE, 7, "Alpha", blob, 1) == RR_ERR_INVALID);
-	CHECK(rr_extblob_write(BASE, 7, "../x", blob, 1) == RR_ERR_INVALID);
-	CHECK(rr_extblob_write(BASE, 7, "alpha", NULL, 1) == RR_ERR_INVALID);
-	CHECK(rr_extblob_write(BASE, 7, "alpha", big, sizeof(big)) == RR_ERR_INVALID);
-	CHECK(rr_extblob_read(BASE, 7, "a/b", &got, &len) == RR_ERR_INVALID);
+	CHECK(rr_extblob_write(BASE, 0, "alpha", NULL, blob, 1) == RR_ERR_INVALID);
+	CHECK(rr_extblob_write(BASE, 7, "Alpha", NULL, blob, 1) == RR_ERR_INVALID);
+	CHECK(rr_extblob_write(BASE, 7, "../x", NULL, blob, 1) == RR_ERR_INVALID);
+	CHECK(rr_extblob_write(BASE, 7, "alpha", NULL, NULL, 1) == RR_ERR_INVALID);
+	CHECK(rr_extblob_write(BASE, 7, "alpha", NULL, big, sizeof(big)) == RR_ERR_INVALID);
+	CHECK(rr_extblob_read(BASE, 7, "a/b", NULL, &got, &len) == RR_ERR_INVALID);
 	CHECK(rr_extblob_remove(BASE, 7, "a b") == RR_ERR_INVALID);
 	return 0;
 }
@@ -109,7 +112,7 @@ static int test_damage(void)
 	rr_file_t f;
 	uint64_t size = 0;
 
-	CHECK(rr_extblob_write(BASE, 7, "alpha", blob, sizeof(blob)) == RR_OK);
+	CHECK(rr_extblob_write(BASE, 7, "alpha", NULL, blob, sizeof(blob)) == RR_OK);
 	CHECK(rr_file_open(FILE_A, RR_FILE_READ | RR_FILE_WRITE, &f) == RR_OK);
 	CHECK(rr_file_size(&f, &size) == RR_OK);
 
@@ -120,16 +123,16 @@ static int test_damage(void)
 		CHECK(rr_file_pread(&f, &b, 1, off, &n) == RR_OK && n == 1);
 		b ^= 0x40;
 		CHECK(rr_file_pwrite(&f, &b, 1, off) == RR_OK);
-		CHECK(rr_extblob_read(BASE, 7, "alpha", &got, &len) == RR_ERR_CORRUPT);
+		CHECK(rr_extblob_read(BASE, 7, "alpha", NULL, &got, &len) == RR_ERR_CORRUPT);
 		b ^= 0x40;
 		CHECK(rr_file_pwrite(&f, &b, 1, off) == RR_OK);
 	}
 
-	CHECK(rr_extblob_read(BASE, 7, "alpha", &got, &len) == RR_OK);
+	CHECK(rr_extblob_read(BASE, 7, "alpha", NULL, &got, &len) == RR_OK);
 	rr_free(got);
 
 	CHECK(rr_file_truncate(&f, size - 1) == RR_OK);
-	CHECK(rr_extblob_read(BASE, 7, "alpha", &got, &len) == RR_ERR_CORRUPT);
+	CHECK(rr_extblob_read(BASE, 7, "alpha", NULL, &got, &len) == RR_ERR_CORRUPT);
 	rr_file_close(&f);
 	return 0;
 }
@@ -142,33 +145,121 @@ static int test_remove(void)
 
 	clean();
 	CHECK(rr_dir_create(BASE) == RR_OK);
-	CHECK(rr_extblob_write(BASE, 7, "alpha", blob, 1) == RR_OK);
-	CHECK(rr_extblob_write(BASE, 7, "beta", blob, 1) == RR_OK);
-	CHECK(rr_extblob_write(BASE, 8, "alpha", blob, 1) == RR_OK);
+	CHECK(rr_extblob_write(BASE, 7, "alpha", NULL, blob, 1) == RR_OK);
+	CHECK(rr_extblob_write(BASE, 7, "beta", NULL, blob, 1) == RR_OK);
+	CHECK(rr_extblob_write(BASE, 8, "alpha", NULL, blob, 1) == RR_OK);
 
 	/* A file that is not there is not an error, and the empty folder goes. */
 	CHECK(rr_extblob_remove(BASE, 7, "alpha") == RR_OK);
 	CHECK(rr_extblob_remove(BASE, 7, "alpha") == RR_OK);
 	CHECK(!exists(FILE_A));
-	CHECK(rr_extblob_read(BASE, 8, "alpha", &got, &len) == RR_OK);
+	CHECK(rr_extblob_read(BASE, 8, "alpha", NULL, &got, &len) == RR_OK);
 	rr_free(got);
 
 	/* remove_topic goes through every extension. */
 	CHECK(rr_extblob_remove_topic(BASE, 7) == RR_OK);
-	CHECK(rr_extblob_read(BASE, 7, "beta", &got, &len) == RR_ERR_NOT_FOUND);
-	CHECK(rr_extblob_read(BASE, 8, "alpha", &got, &len) == RR_OK);
+	CHECK(rr_extblob_read(BASE, 7, "beta", NULL, &got, &len) == RR_ERR_NOT_FOUND);
+	CHECK(rr_extblob_read(BASE, 8, "alpha", NULL, &got, &len) == RR_OK);
 	rr_free(got);
 	CHECK(rr_extblob_remove_topic(BASE, 8) == RR_OK);
 	CHECK(rr_extblob_remove_topic(BASE, 8) == RR_OK);
-	CHECK(rr_extblob_read(BASE, 8, "alpha", &got, &len) == RR_ERR_NOT_FOUND);
+	CHECK(rr_extblob_read(BASE, 8, "alpha", NULL, &got, &len) == RR_ERR_NOT_FOUND);
 	CHECK(rr_extblob_remove_topic("test_extblob_none.d", 1) == RR_OK);
+	return 0;
+}
+
+/* Flip one byte of the file and make the CRC match again, so that only the seal can refuse it. */
+static int patch(const char *path, size_t off)
+{
+	static uint8_t buf[8192];
+	rr_file_t f;
+	uint64_t size = 0;
+	size_t n = 0;
+
+	CHECK(rr_file_open(path, RR_FILE_READ | RR_FILE_WRITE, &f) == RR_OK);
+	CHECK(rr_file_size(&f, &size) == RR_OK && size <= sizeof(buf) && off < size - 4u);
+	CHECK(rr_file_pread(&f, buf, (size_t) size, 0, &n) == RR_OK && n == size);
+	buf[off] ^= 0x01;
+	rr_put_le32(buf + size - 4u, rr_crc32c(buf, (size_t) size - 4u));
+	CHECK(rr_file_pwrite(&f, buf, (size_t) size, 0) == RR_OK);
+	rr_file_close(&f);
+	return 0;
+}
+
+static int has_pattern(const char *path, const uint8_t *pat, size_t pat_len)
+{
+	static uint8_t buf[8192];
+	rr_file_t f;
+	uint64_t size = 0;
+	size_t n = 0;
+	int found = 0;
+
+	if (rr_file_open(path, RR_FILE_READ, &f) != RR_OK) {
+		return -1;
+	}
+
+	if (rr_file_size(&f, &size) == RR_OK && size <= sizeof(buf) &&
+	    rr_file_pread(&f, buf, (size_t) size, 0, &n) == RR_OK) {
+		for (size_t i = 0; i + pat_len <= n; i++) {
+			found = found || memcmp(buf + i, pat, pat_len) == 0;
+		}
+	}
+
+	rr_file_close(&f);
+	return found;
+}
+
+static int test_sealed(void)
+{
+	static const uint8_t secret[24] = "secret-secret-secret-0K";
+	uint8_t kek[RR_KEY_BYTES];
+	uint8_t other[RR_KEY_BYTES];
+	uint8_t *got = NULL;
+	size_t len = 0;
+	uint64_t size = 0;
+	rr_file_t f;
+
+	CHECK(rr_crypto_random(kek, sizeof(kek)) == RR_OK);
+	CHECK(rr_crypto_random(other, sizeof(other)) == RR_OK);
+
+	CHECK(rr_extblob_write(BASE, 7, "alpha", kek, secret, sizeof(secret)) == RR_OK);
+	CHECK(has_pattern(FILE_A, secret, 16) == 0);
+	CHECK(rr_extblob_read(BASE, 7, "alpha", kek, &got, &len) == RR_OK && len == sizeof(secret) &&
+	      memcmp(got, secret, len) == 0);
+	rr_free(got);
+	CHECK(rr_extblob_read(BASE, 7, "alpha", other, &got, &len) == RR_ERR_CRYPTO);
+	CHECK(rr_extblob_read(BASE, 7, "alpha", NULL, &got, &len) == RR_ERR_INVALID);
+
+	CHECK(rr_file_open(FILE_A, RR_FILE_READ, &f) == RR_OK);
+	CHECK(rr_file_size(&f, &size) == RR_OK);
+	rr_file_close(&f);
+
+	/* With the CRC made right again, each byte before the CRC is refused: a head field or the seal.
+	 */
+	for (size_t off = 0; off < size - 4u; off++) {
+		CHECK(patch(FILE_A, off) == 0);
+		CHECK(rr_extblob_read(BASE, 7, "alpha", kek, &got, &len) != RR_OK);
+		CHECK(patch(FILE_A, off) == 0);
+	}
+
+	CHECK(rr_extblob_read(BASE, 7, "alpha", kek, &got, &len) == RR_OK);
+	rr_free(got);
+
+	CHECK(rr_extblob_write(BASE, 7, "alpha", kek, NULL, 0) == RR_OK);
+	CHECK(rr_extblob_read(BASE, 7, "alpha", kek, &got, &len) == RR_OK && len == 0 && got == NULL);
+	CHECK(rr_extblob_read(BASE, 7, "alpha", other, &got, &len) == RR_ERR_CRYPTO);
+	CHECK(rr_extblob_write(BASE, 7, "alpha", NULL, secret, sizeof(secret)) == RR_OK);
+	CHECK(rr_extblob_read(BASE, 7, "alpha", kek, &got, &len) == RR_ERR_INVALID);
+	CHECK(rr_extblob_read(BASE, 7, "alpha", NULL, &got, &len) == RR_OK && len == sizeof(secret));
+	rr_free(got);
+	CHECK(has_pattern(FILE_A, secret, 16) == 1);
 	return 0;
 }
 
 int main(void)
 {
 	if (test_write_read() != 0 || test_refusals() != 0 || test_damage() != 0 ||
-	    test_remove() != 0) {
+	    test_remove() != 0 || test_sealed() != 0) {
 		clean();
 		return 1;
 	}

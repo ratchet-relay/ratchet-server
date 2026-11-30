@@ -1290,11 +1290,12 @@ static uint8_t blob_last[16];
 static size_t blob_last_len;
 static int fail_blob_write;
 
-static rr_status_t fake_blob_write(void *ctx, uint32_t topic_id, const char *ext_name,
-                                   const uint8_t *blob, size_t len)
+static rr_status_t fake_blob_write(void *ctx, uint32_t topic_id, bool encrypted,
+                                   const char *ext_name, const uint8_t *blob, size_t len)
 {
 	(void) ctx;
 	(void) topic_id;
+	(void) encrypted;
 
 	if (fail_blob_write) {
 		return RR_ERR_IO;

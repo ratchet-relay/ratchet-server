@@ -216,8 +216,8 @@ rr_status_t rr_apply_ext_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 		const rr_ext_row_t *r = &c.rows[i];
 
 		if ((r->ext.flags & RR_TOPIC_EXT_KEEP_BLOB) == 0 && ops->ext_blob_write != NULL) {
-			rr_status_t st = ops->ext_blob_write(ops->ctx, c.topic_id, r->ext.name, r->blob,
-			                                     r->blob_len);
+			rr_status_t st = ops->ext_blob_write(ops->ctx, c.topic_id, def->encrypted, r->ext.name,
+			                                     r->blob, r->blob_len);
 
 			if (st != RR_OK) {
 				return st;

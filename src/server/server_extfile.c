@@ -7,6 +7,11 @@
 #include "ratchet/storage/extfile.h"
 #include "server_state_internal.h"
 
+const uint8_t *rr_server_files_kek(const struct rr_server *srv)
+{
+	return srv->has_kek ? srv->kek : NULL;
+}
+
 rr_status_t rr_server_ext_file_version(void *ctx, const char *ext, const char *name,
                                        uint32_t *version)
 {
@@ -20,7 +25,8 @@ rr_status_t rr_server_ext_file_write(void *ctx, const char *ext, const char *nam
 {
 	struct rr_server *srv = ctx;
 
-	return rr_extfile_write(srv->cfg.global.datadir, ext, name, version, data, len);
+	return rr_extfile_write(srv->cfg.global.datadir, ext, name, version, rr_server_files_kek(srv),
+	                        data, len);
 }
 
 rr_status_t rr_server_ext_file_remove(void *ctx, const char *ext, const char *name)
@@ -37,7 +43,8 @@ rr_status_t rr_server_ext_file_get(const rr_server_t *srv, const char *ext, cons
 		return RR_ERR_INVALID;
 	}
 
-	return rr_extfile_read(srv->cfg.global.datadir, ext, name, version, data, len);
+	return rr_extfile_read(srv->cfg.global.datadir, ext, name, version, rr_server_files_kek(srv),
+	                       data, len);
 }
 
 /*

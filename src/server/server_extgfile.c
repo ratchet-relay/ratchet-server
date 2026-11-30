@@ -108,7 +108,8 @@ void rr_srvextfile_answer(struct rr_server *srv, client_req_t *req)
 		uint8_t *data = NULL;
 		size_t len = 0;
 
-		st = rr_extfile_read(srv->cfg.global.datadir, p->ext, p->file, &v, &data, &len);
+		st = rr_extfile_read(srv->cfg.global.datadir, p->ext, p->file, &v, rr_server_files_kek(srv),
+		                     &data, &len);
 		present = st == RR_OK;
 		st = st == RR_ERR_NOT_FOUND ? RR_OK : st;
 		rr_free(data);
