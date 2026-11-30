@@ -141,6 +141,7 @@ static void make_config(int i)
 	snprintf(g->peer_id_prefix, sizeof(g->peer_id_prefix), "%s", TC_NODE_PREFIX);
 	snprintf(g->txlog_dir, sizeof(g->txlog_dir), "%s/n%d/txlog", root, i + 1);
 	snprintf(g->data_dir, sizeof(g->data_dir), "%s/n%d/topics", root, i + 1);
+	snprintf(g->datadir, sizeof(g->datadir), "%s/n%d", root, i + 1);
 
 	for (int j = 0; j < TC_NODES; j++) {
 		if (j != i) {

@@ -55,7 +55,8 @@ typedef enum rrc_server_error {
 	RRC_SRV_TOPIC_VERSION = 20,    /* the topic settings changed: read them and try again */
 	RRC_SRV_CONFIRM_REQUIRED = 21, /* the change reduces something and was not confirmed */
 	RRC_SRV_CONFLICT = 22,         /* a prepare holds a message id that is already taken */
-	RRC_SRV_EXT_MISSING = 23       /* an extension is not loaded on a node */
+	RRC_SRV_EXT_MISSING = 23,      /* an extension is not loaded on a node */
+	RRC_SRV_EXT_UNKNOWN_OP = 24    /* no such extension or op, or not enabled on the topic */
 } rrc_server_error_t;
 
 typedef struct rrc_conn rrc_conn_t;
@@ -332,6 +333,32 @@ typedef struct rrc_topic_ext_info {
  */
 rrc_status_t rrc_topic_ext(rrc_conn_t *conn, const char *name, const rrc_topic_ext_change_t *change,
                            int dry_run, rrc_topic_ext_info_t *out);
+
+#define RRC_EXT_OP_MAX 31u
+#define RRC_EXT_TEXT_MAX 256u
+#define RRC_EXT_BODY_MAX (1024u * 1024u)
+
+/* The answer of the handler. code is 0 for success, else the code of the handler. */
+typedef struct rrc_ext_result {
+	uint32_t code;
+	char text[RRC_EXT_TEXT_MAX]; /* set only when code is not 0 */
+} rrc_ext_result_t;
+
+/*
+ * Call an op of an extension. topic is NULL or "" for a global op, else the topic name. The right
+ * that the op needs is checked on the topic, or on "*" for a global op. The request follows a
+ * redirect to the leader. A handler that fails gives RRC_OK with result->code not 0: only the
+ * server refusing the call (no such extension or op, not enabled on the topic, denied) gives
+ * RRC_ERR_SERVER. body may be NULL when len is 0, and len is at most RRC_EXT_BODY_MAX. reply and
+ * result may be NULL. On success *reply is the reply of the handler that rrc_ext_free releases
+ * (NULL when *reply_len is 0).
+ */
+rrc_status_t rrc_ext_call(rrc_conn_t *conn, const char *ext, const char *op, const char *topic,
+                          const void *body, size_t len, uint8_t **reply, size_t *reply_len,
+                          rrc_ext_result_t *result);
+
+/* Safe with NULL. */
+void rrc_ext_free(uint8_t *reply);
 
 /*
  * Read the ACL rules. Needs admin on "*". principal is NULL for every rule, else only the rules
