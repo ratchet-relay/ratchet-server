@@ -261,7 +261,22 @@ static void after_alter(void *ext_ctx, const rr_ext_alter_event_t *ev, int resul
 	g_alter_count++;
 }
 
+static _Atomic int g_tce[5]; /* count, flags, blob bytes, versions, topic id */
+
+static void on_topic_ext_changed(void *ext_ctx, const rr_ext_topic_change_event_t *ev)
+{
+	(void) ext_ctx;
+
+	g_tce[1] = (int) (ev->was_enabled | ev->now_enabled << 1 | ev->blob_changed << 2 |
+	                  (ev->blob != NULL ? 8u : 0u));
+	g_tce[2] = (int) ev->blob_bytes;
+	g_tce[3] = (int) (ev->old_version * 100u + ev->new_version);
+	g_tce[4] = (int) ev->topic_id;
+	g_tce[0]++;
+}
+
 static const rr_ext_hooks_t g_hooks = {.size = sizeof(rr_ext_hooks_t),
+                                       .on_topic_ext_changed = on_topic_ext_changed,
                                        .before_accept = before_accept,
                                        .after_accept = after_accept,
                                        .on_disconnect = on_disconnect,
@@ -444,6 +459,12 @@ int rr_test_ext_hook_count(int which)
 			return g_alter_count;
 		case 33:
 			return g_alter_version;
+		case 34:
+		case 35:
+		case 36:
+		case 37:
+		case 38:
+			return g_tce[which - 34];
 		default:
 			return which >= 6 && which <= 11 ? g_n[which - 6] : -1;
 	}

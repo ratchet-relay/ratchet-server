@@ -20,6 +20,8 @@ add_test(NAME stamp COMMAND test_stamp)
 
 add_executable(test_apply_topic test_apply_topic.c)
 target_link_libraries(test_apply_topic PRIVATE rr_txn)
+target_compile_definitions(test_apply_topic PRIVATE EXT_LEADER="$<TARGET_FILE:ext_test_leader>")
+add_dependencies(test_apply_topic ext_test_leader)
 add_test(NAME apply_topic COMMAND test_apply_topic)
 
 add_executable(test_apply_prepare test_apply_prepare.c)

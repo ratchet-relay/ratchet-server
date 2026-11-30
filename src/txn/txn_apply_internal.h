@@ -125,6 +125,10 @@ rr_status_t rr_apply_alter_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
 /* Apply a TOPIC_EXT entry. See rr_apply_entry. */
 rr_status_t rr_apply_ext_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
 
+/* Tell the extension ext of a topic that its state changed. def is the topic after the change. */
+void rr_apply_ext_notify(const rr_topic_def_t *def, uint32_t old_version, const char *ext, bool was,
+                         bool now, bool blob_changed, const uint8_t *blob, size_t blob_len);
+
 /*
  * Abort every prepared transaction that has a message for the topic, with the decision time ts_us.
  * *aborted gets the count. RR_ERR_UNIMPL when a row exists and there are no log ops.

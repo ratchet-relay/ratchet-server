@@ -1059,6 +1059,66 @@ static int test_scope(void)
 	return 0;
 }
 
+static int test_topic_ext_changed(void)
+{
+	rr_ext_manager_t *m = NULL;
+	rr_ext_spec_t specs[2] = {{EXT_SCOPED}, {EXT_LATE_A}};
+	static const uint8_t blob[3] = {'a', 'b', 'c'};
+	rr_ext_topic_change_event_t ev = {0};
+	rr_dl_t scoped;
+	rr_dl_t node;
+
+	CHECK(rr_dl_open(EXT_SCOPED, &scoped) == RR_OK);
+	CHECK(rr_dl_open(EXT_LATE_A, &node) == RR_OK);
+	CHECK(rr_ext_load(specs, 2, NULL, &m) == RR_OK && m != NULL);
+
+	/* Enable with a blob: only the named extension is told, though its topic mask is empty. */
+	ev.topic_id = 7;
+	ev.old_version = 1;
+	ev.new_version = 2;
+	ev.now_enabled = 1;
+	ev.blob_changed = 1;
+	ev.blob_bytes = 3;
+	ev.blob = blob;
+	ev.topic = "orders";
+	ev.ext = "test_scoped";
+	rr_hooks_on_topic_ext_changed(&ev);
+	CHECK(ev.size == sizeof(ev) && ev.start_us != 0);
+	CHECK(call_int1(&scoped, "rr_test_ext_hook_count", 34) == 1);
+	CHECK(call_int1(&scoped, "rr_test_ext_hook_count", 35) == 14);
+	CHECK(call_int1(&scoped, "rr_test_ext_hook_count", 36) == 3);
+	CHECK(call_int1(&scoped, "rr_test_ext_hook_count", 37) == 102);
+	CHECK(call_int1(&scoped, "rr_test_ext_hook_count", 38) == 7);
+	CHECK(call_int1(&node, "rr_test_ext_hook_count", 34) == 0);
+
+	/* Disable: the extension is told that it left. */
+	ev.old_version = 2;
+	ev.new_version = 3;
+	ev.was_enabled = 1;
+	ev.now_enabled = 0;
+	ev.blob_changed = 0;
+	ev.blob_bytes = 0;
+	ev.blob = NULL;
+	rr_hooks_on_topic_ext_changed(&ev);
+	CHECK(call_int1(&scoped, "rr_test_ext_hook_count", 34) == 2);
+	CHECK(call_int1(&scoped, "rr_test_ext_hook_count", 35) == 1);
+	CHECK(call_int1(&scoped, "rr_test_ext_hook_count", 37) == 203);
+
+	/* A name that is not loaded reaches nobody. */
+	ev.ext = "nobody";
+	rr_hooks_on_topic_ext_changed(&ev);
+	CHECK(call_int1(&scoped, "rr_test_ext_hook_count", 34) == 2);
+	CHECK(call_int1(&node, "rr_test_ext_hook_count", 34) == 0);
+
+	rr_ext_unload(m);
+	ev.ext = "test_scoped";
+	rr_hooks_on_topic_ext_changed(&ev);
+	CHECK(call_int1(&scoped, "rr_test_ext_hook_count", 34) == 2);
+	rr_dl_close(&scoped);
+	rr_dl_close(&node);
+	return 0;
+}
+
 static int test_validate(void)
 {
 	rr_ext_manager_t *m = NULL;
@@ -1129,7 +1189,7 @@ int main(void)
 	    test_settings_values() != 0 || test_settings_refused() != 0 ||
 	    test_settings_required() != 0 || test_leader_role() != 0 || test_add_late() != 0 ||
 	    test_add_during_dispatch() != 0 || test_scope() != 0 || test_local_files() != 0 ||
-	    test_commands() != 0 || test_validate() != 0) {
+	    test_commands() != 0 || test_validate() != 0 || test_topic_ext_changed() != 0) {
 		return 1;
 	}
 

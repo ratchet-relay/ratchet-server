@@ -8,6 +8,7 @@
 #include "core/mem.h"
 #include "platform/clock.h"
 #include "platform/dir.h"
+#include "platform/dl.h"
 #include "platform/file.h"
 #include "platform/socket.h"
 #include "server/server.h"
@@ -1798,6 +1799,20 @@ static int blob_on_running(uint32_t topic_id, int want)
 	return 0;
 }
 
+typedef int (*count_fn)(int);
+
+/* Counters of the test extension: 34 calls of on_topic_ext_changed, 35 flags, 37 versions. */
+static int ext_counter(const rr_dl_t *dl, int which)
+{
+	rr_dl_fn_t fn = NULL;
+
+	if (rr_dl_sym(dl, "rr_test_ext_hook_count", &fn) != RR_OK) {
+		return -1000;
+	}
+
+	return ((count_fn) fn)(which);
+}
+
 /* An extension change goes through the log: every node agrees, also one that was down. */
 static int test_topic_ext(void)
 {
@@ -1812,10 +1827,15 @@ static int test_topic_ext(void)
 	int leader = -1;
 	int down;
 
+	rr_dl_t dl;
+
 	xs.path = EXT_LEADER;
 	CHECK(rr_ext_load(&xs, 1, NULL, &ext) == RR_OK);
+	CHECK(rr_dl_open(EXT_LEADER, &dl) == RR_OK);
 	CHECK(start_all() == 0);
 	CHECK(wait_leader(&leader) == 0);
+
+	const int calls = ext_counter(&dl, 34);
 
 	/* Create with the extension is one entry. It writes no blob file: only TOPIC_EXT does. */
 	spec.extensions[0] = "test_leader";
@@ -1823,6 +1843,10 @@ static int test_topic_ext(void)
 	CHECK(rr_server_topic_create(srv[leader], &spec, &id, &last) == RR_OK);
 	CHECK(wait_applied(last, 15000) == 0);
 	CHECK(blob_on_running(id, 0) == 0);
+
+	/* Every node tells the extension once: enabled, no blob, versions 0 to 1. */
+	CHECK(ext_counter(&dl, 34) == calls + NODES);
+	CHECK(ext_counter(&dl, 35) == 2 && ext_counter(&dl, 37) == 1);
 
 	/* Only the leader proposes. */
 	es.disable[0] = "test_leader";
@@ -1836,6 +1860,10 @@ static int test_topic_ext(void)
 	CHECK(rr_server_topic_ext_impact(srv[leader], &es, &im) == RR_OK && im.removed == 1);
 	CHECK(rr_server_topic_ext(srv[leader], &es, &idx) == RR_OK && idx > 0);
 	CHECK(wait_applied(idx, 15000) == 0);
+
+	/* The two nodes that run tell the extension that it left: was enabled, versions 1 to 2. */
+	CHECK(ext_counter(&dl, 34) == calls + NODES + (NODES - 1));
+	CHECK(ext_counter(&dl, 35) == 1 && ext_counter(&dl, 37) == 102);
 	CHECK(rr_server_create(&cfgs[down], &srv[down]) == RR_OK);
 	CHECK(wait_applied(idx, 20000) == 0);
 	CHECK(blob_on_running(id, 0) == 0);
@@ -1890,6 +1918,7 @@ static int test_topic_ext(void)
 	}
 
 	rr_ext_unload(ext);
+	rr_dl_close(&dl);
 	return 0;
 }
 
