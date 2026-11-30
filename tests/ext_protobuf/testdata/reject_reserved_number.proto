@@ -1,0 +1,2 @@
+syntax = "proto3";
+message M { reserved 1; int32 a = 1; }

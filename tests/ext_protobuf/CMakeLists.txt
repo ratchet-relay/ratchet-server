@@ -20,3 +20,9 @@ add_test(NAME ext_protobuf_compile COMMAND test_ext_protobuf_compile)
 add_executable(test_ext_protobuf_validate test_validate.c)
 target_link_libraries(test_ext_protobuf_validate PRIVATE rr_protobuf_lib rr_flags)
 add_test(NAME ext_protobuf_validate COMMAND test_ext_protobuf_validate)
+
+add_executable(test_ext_protobuf_golden test_golden.c)
+target_link_libraries(test_ext_protobuf_golden PRIVATE rr_protobuf_lib rr_flags)
+target_compile_definitions(test_ext_protobuf_golden PRIVATE
+	EXT_PB_TESTDATA="${CMAKE_CURRENT_SOURCE_DIR}/testdata")
+add_test(NAME ext_protobuf_golden COMMAND test_ext_protobuf_golden)
