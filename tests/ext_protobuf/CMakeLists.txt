@@ -16,3 +16,7 @@ add_test(NAME ext_protobuf_parse COMMAND test_ext_protobuf_parse)
 add_executable(test_ext_protobuf_compile test_compile.c)
 target_link_libraries(test_ext_protobuf_compile PRIVATE rr_protobuf_lib rr_flags)
 add_test(NAME ext_protobuf_compile COMMAND test_ext_protobuf_compile)
+
+add_executable(test_ext_protobuf_validate test_validate.c)
+target_link_libraries(test_ext_protobuf_validate PRIVATE rr_protobuf_lib rr_flags)
+add_test(NAME ext_protobuf_validate COMMAND test_ext_protobuf_validate)
