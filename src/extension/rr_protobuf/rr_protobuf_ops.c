@@ -246,6 +246,39 @@ static int change_state(op_t *op, const uint8_t *body, size_t len, uint8_t to)
 	return store(op, &op->blob);
 }
 
+static int do_purge(op_t *op, const uint8_t *body, size_t len)
+{
+	if (len != 4) {
+		return fail(op, RR_PB_OP_BAD_REQUEST, "the request is one version number");
+	}
+
+	int rc = load(op);
+
+	if (rc != RR_PB_OP_OK) {
+		return rc;
+	}
+
+	rr_pb_ver_t *v = find_version(op, get32(body));
+
+	if (v == NULL) {
+		return fail(op, RR_PB_OP_NO_VERSION, "no such version");
+	}
+
+	if (v->state != RR_PB_VS_RETIRED) {
+		return fail(op, RR_PB_OP_REFUSED, "only a retired version can be purged");
+	}
+
+	if (rr_pb_ver_purged(v)) {
+		return RR_PB_OP_OK;
+	}
+
+	v->root.text = NULL;
+	v->root.len = 0;
+	v->files = NULL;
+	v->file_count = 0;
+	return store(op, &op->blob);
+}
+
 static int do_show(op_t *op, const uint8_t *body, size_t len)
 {
 	if (len != 4) {
@@ -267,7 +300,7 @@ static int do_show(op_t *op, const uint8_t *body, size_t len)
 		}
 	}
 
-	if (v == NULL) {
+	if (v == NULL || rr_pb_ver_purged(v)) {
 		return fail(op, RR_PB_OP_NO_VERSION, "no such version");
 	}
 
@@ -379,6 +412,19 @@ int rr_pb_op_retire(const rr_pb_backend_t *be, const rr_pb_alloc_t *scratch, con
 	begin(&op, be, scratch, reply);
 
 	int rc = change_state(&op, body, len, RR_PB_VS_RETIRED);
+
+	finish(&op);
+	return rc;
+}
+
+int rr_pb_op_purge(const rr_pb_backend_t *be, const rr_pb_alloc_t *scratch, const uint8_t *body,
+                   size_t len, rr_pb_reply_t *reply)
+{
+	op_t op;
+
+	begin(&op, be, scratch, reply);
+
+	int rc = do_purge(&op, body, len);
 
 	finish(&op);
 	return rc;

@@ -156,6 +156,11 @@ static int cmd_retire(void *ctx, const rr_ext_command_t *in, rr_ext_reply_t *out
 	return run_op(ctx, in, out, rr_pb_op_retire);
 }
 
+static int cmd_purge(void *ctx, const rr_ext_command_t *in, rr_ext_reply_t *out)
+{
+	return run_op(ctx, in, out, rr_pb_op_purge);
+}
+
 static int cmd_show(void *ctx, const rr_ext_command_t *in, rr_ext_reply_t *out)
 {
 	return run_op(ctx, in, out, rr_pb_op_show);
@@ -175,6 +180,7 @@ static int register_commands(const rr_ext_host_t *host)
 	} ops[] = {{"register", RR_EXT_ACTION_ADMIN, cmd_register},
 	           {"deprecate", RR_EXT_ACTION_ADMIN, cmd_deprecate},
 	           {"retire", RR_EXT_ACTION_ADMIN, cmd_retire},
+	           {"purge", RR_EXT_ACTION_ADMIN, cmd_purge},
 	           {"show", RR_EXT_ACTION_CONSUME, cmd_show},
 	           {"list", RR_EXT_ACTION_CONSUME, cmd_list}};
 

@@ -322,10 +322,50 @@ static int test_limits(void)
 	return 0;
 }
 
+/* A purged version is a retired one with an empty bundle; no other state may be empty. */
+static int test_purged(void)
+{
+	rr_pb_blob_t b = make_blob();
+	rr_pb_blob_t d;
+	rr_pb_ver_t v;
+	size_t full = rr_pb_blob_size(&b);
+
+	b.versions[1].state = RR_PB_VS_RETIRED;
+	b.versions[1].root.text = NULL;
+	b.versions[1].root.len = 0;
+	b.versions[1].files = NULL;
+	b.versions[1].file_count = 0;
+
+	size_t size = rr_pb_blob_size(&b);
+
+	CHECK(size != 0 && size < full);
+	CHECK(rr_pb_blob_encode(&b, g_buf, size) == size);
+	reset(0);
+	CHECK(rr_pb_blob_decode(&g_alloc, g_buf, size, &d) == RR_PB_BLOB_OK);
+	CHECK(d.count == b.count && rr_pb_ver_purged(&d.versions[1]) && d.versions[1].state == 2);
+	CHECK(!rr_pb_ver_purged(&d.versions[0]));
+
+	/* An empty bundle is not a purge in any other state, and not a request. */
+	b.versions[1].state = RR_PB_VS_ACTIVE;
+	CHECK(rr_pb_blob_size(&b) == 0);
+	b.versions[1].state = RR_PB_VS_RETIRED;
+	CHECK(rr_pb_blob_encode(&b, g_buf, size) == size);
+	g_buf[12u + 8u + rr_pb_bundle_size(&g_vers[0]) + 4u] = RR_PB_VS_ACTIVE;
+	memset(&v, 0, sizeof(v));
+	reset(0);
+	CHECK(rr_pb_blob_decode(&g_alloc, g_buf, size, &d) == RR_PB_BLOB_CORRUPT);
+
+	uint8_t empty[4] = {0, 0, 0, 0};
+
+	reset(0);
+	CHECK(rr_pb_bundle_decode(&g_alloc, empty, 4, &v) == RR_PB_BLOB_CORRUPT);
+	return 0;
+}
+
 int main(void)
 {
-	if (test_round_trip() != 0 || test_corrupt() != 0 || test_out_of_memory() != 0 ||
-	    test_limits() != 0) {
+	if (test_purged() != 0 || test_round_trip() != 0 || test_corrupt() != 0 ||
+	    test_out_of_memory() != 0 || test_limits() != 0) {
 		return 1;
 	}
 

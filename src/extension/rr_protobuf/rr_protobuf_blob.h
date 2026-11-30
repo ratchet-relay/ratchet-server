@@ -1,6 +1,7 @@
 #ifndef RR_PROTOBUF_BLOB_H
 #define RR_PROTOBUF_BLOB_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -35,6 +36,12 @@ typedef struct {
 	rr_pb_source_t *files;
 	uint16_t file_count;
 } rr_pb_ver_t;
+
+/* A purged version keeps its number and the state RETIRED; its text is gone. */
+static inline bool rr_pb_ver_purged(const rr_pb_ver_t *v)
+{
+	return v->root.len == 0 && v->file_count == 0;
+}
 
 typedef struct {
 	uint32_t next_version;
