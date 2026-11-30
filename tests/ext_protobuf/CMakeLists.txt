@@ -12,3 +12,7 @@ add_test(NAME ext_protobuf_lex COMMAND test_ext_protobuf_lex)
 add_executable(test_ext_protobuf_parse test_parse.c)
 target_link_libraries(test_ext_protobuf_parse PRIVATE rr_protobuf_lib rr_flags)
 add_test(NAME ext_protobuf_parse COMMAND test_ext_protobuf_parse)
+
+add_executable(test_ext_protobuf_compile test_compile.c)
+target_link_libraries(test_ext_protobuf_compile PRIVATE rr_protobuf_lib rr_flags)
+add_test(NAME ext_protobuf_compile COMMAND test_ext_protobuf_compile)
