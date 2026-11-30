@@ -897,6 +897,31 @@ static int fake_blob_get(void *ctx, const char *ext, const char *topic, uint8_t 
 	return 0;
 }
 
+typedef struct fake_file {
+	int calls;
+	char ext[64];
+	char name[64];
+	size_t len;
+} fake_file_t;
+
+static fake_file_t g_fake_file;
+
+static int fake_file_write(void *ctx, const char *ext, const char *name, uint32_t expected_version,
+                           const uint8_t *data, size_t len, bool remove, uint32_t *new_version)
+{
+	fake_file_t *f = ctx;
+
+	(void) expected_version;
+	(void) data;
+	(void) remove;
+	f->calls++;
+	snprintf(f->ext, sizeof(f->ext), "%s", ext);
+	snprintf(f->name, sizeof(f->name), "%s", name);
+	f->len = len;
+	*new_version = 7;
+	return 0;
+}
+
 static int test_commands(void)
 {
 	rr_ext_manager_t *m = NULL;
@@ -963,6 +988,19 @@ static int test_commands(void)
 		uint8_t body[8] = {2, 0, 0, 0, 'a', 'b', 'c', 'd'};
 
 		CHECK(call_int(&dl, "rr_test_ext_propose_outside") == RR_EXT_PROPOSE_INVALID);
+		CHECK(call_int(&dl, "rr_test_ext_gfile_outside") == RR_EXT_FILE_CONTEXT);
+
+		/* A host thread may write, once the server has given the calls: it reaches the ops. */
+		CHECK(call_int(&dl, "rr_test_ext_gfile_worker") == RR_EXT_FILE_INVALID);
+
+		rr_hooks_file_ops_t ops = {.write = fake_file_write, .load = NULL, .ctx = &g_fake_file};
+
+		g_fake_file = (fake_file_t) {0};
+		rr_hooks_set_file_ops(&ops);
+		CHECK(call_int(&dl, "rr_test_ext_gfile_worker") == 0);
+		CHECK(g_fake_file.calls == 1 && strcmp(g_fake_file.ext, "test_cmds") == 0 &&
+		      strcmp(g_fake_file.name, "g1") == 0 && g_fake_file.len == 1);
+		rr_hooks_set_file_ops(NULL);
 		CHECK(rr_hooks_command_call("test_cmds", "put", "orders", "alice", body, sizeof(body),
 		                            reply, sizeof(reply), &res) == RR_OK);
 		CHECK(res.code == -RR_EXT_PROPOSE_INVALID && f.calls == 0);

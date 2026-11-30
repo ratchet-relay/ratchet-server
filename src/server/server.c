@@ -112,6 +112,7 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 
 	rr_server_acl_warn_bootstrap(srv);
 
+	rr_srvextfile_ops_set(srv);
 	RR_LOG_INFO("server started, term %llu, applied index %llu, leader %d",
 	            (unsigned long long) rr_consensus_term(srv->consensus),
 	            (unsigned long long) rr_consensus_applied_index(srv->consensus),
@@ -187,6 +188,7 @@ void rr_server_destroy(rr_server_t *srv)
 	rr_srvcur_capture(srv);
 	rr_shutdown_step("closing client connections");
 	rr_server_clients_close(srv);
+	rr_srvextfile_ops_clear(srv);
 	rr_shutdown_step("stopping the node links");
 	rr_net_peers_stop(srv->net);
 	rr_shutdown_step("releasing client requests, leases, cursors and subscriptions");

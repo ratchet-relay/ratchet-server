@@ -111,6 +111,11 @@ struct running {
 /* The command that this thread runs, so propose_blob finds its topic. One at a time per thread. */
 static _Thread_local const struct running *g_running;
 
+bool rr_ext_in_handler(const ext_slot_t *slot)
+{
+	return g_running != NULL && g_running->slot == slot;
+}
+
 int rr_ext_propose_blob(void *host_ctx, uint32_t expected_version, const void *blob, size_t len,
                         uint32_t *new_version)
 {

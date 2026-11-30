@@ -155,4 +155,5 @@ void rr_ext_host_fill(ext_slot_t *slot)
 	rr_ext_group_fill(&slot->host);
 	rr_ext_thread_fill(&slot->host);
 	rr_ext_cell_fill(&slot->host);
+	rr_ext_gfiles_fill(&slot->host);
 }

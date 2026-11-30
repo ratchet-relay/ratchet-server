@@ -1076,6 +1076,8 @@ RR_EXT_EXPORT int rr_test_ext_bad_regs(void);
 RR_EXT_EXPORT int rr_test_ext_late_command(void);
 RR_EXT_EXPORT int rr_test_ext_propose_outside(void);
 RR_EXT_EXPORT int rr_test_ext_blob_get_outside(void);
+RR_EXT_EXPORT int rr_test_ext_gfile_outside(void);
+RR_EXT_EXPORT int rr_test_ext_gfile_worker(void);
 
 int rr_test_ext_bad_regs(void)
 {
@@ -1218,6 +1220,133 @@ int rr_test_ext_blob_get_outside(void)
 	return g_host->blob_get(g_host->host_ctx, &blob, &len, &version);
 }
 
+int rr_test_ext_gfile_outside(void)
+{
+	uint32_t now = 0;
+
+	return g_host->file_write_global(g_host->host_ctx, "g1", 0, "x", 1, &now);
+}
+
+static void *gfile_worker(void *arg)
+{
+	uint32_t now = 0;
+
+	(void) arg;
+	return (void *) (intptr_t) g_host->file_write_global(g_host->host_ctx, "g1", 0, "x", 1, &now);
+}
+
+/* The write from a thread that thread_start made: its result, or a code of the thread calls. */
+int rr_test_ext_gfile_worker(void)
+{
+	rr_ext_thread_t *t = NULL;
+	void *res = NULL;
+
+	if (g_host->thread_start(g_host->host_ctx, gfile_worker, NULL, &t) != 0 ||
+	    g_host->thread_join(g_host->host_ctx, t, &res) != 0) {
+		return 1000;
+	}
+
+	return (int) (intptr_t) res;
+}
+
+static uint32_t read_u32(const uint8_t *p)
+{
+	return (uint32_t) p[0] | ((uint32_t) p[1] << 8) | ((uint32_t) p[2] << 16) |
+	       ((uint32_t) p[3] << 24);
+}
+
+static void write_u32(uint8_t *p, uint32_t v)
+{
+	for (int i = 0; i < 4; i++) {
+		p[i] = (uint8_t) (v >> (8 * i));
+	}
+}
+
+/* Body: the expected version (4), a file name of 2 bytes, the data. Replies the new version. */
+static int h_gput(void *ctx, const rr_ext_command_t *in, rr_ext_reply_t *out)
+{
+	(void) ctx;
+	char name[3] = {0};
+	uint32_t now = 0;
+
+	if (in->body_len < 6u || out->cap < 4u) {
+		return 100;
+	}
+
+	memcpy(name, in->body + 4, 2);
+
+	int rc = g_host->file_write_global(g_host->host_ctx, name, read_u32(in->body), in->body + 6u,
+	                                   in->body_len - 6u, &now);
+
+	if (rc != 0) {
+		return -rc;
+	}
+
+	write_u32(out->data, now);
+	out->len = 4;
+	return 0;
+}
+
+/* Body: the expected version (4) and a file name of 2 bytes. Replies the new version. */
+static int h_grm(void *ctx, const rr_ext_command_t *in, rr_ext_reply_t *out)
+{
+	(void) ctx;
+	char name[3] = {0};
+	uint32_t now = 0;
+
+	if (in->body_len != 6u || out->cap < 4u) {
+		return 100;
+	}
+
+	memcpy(name, in->body + 4, 2);
+
+	int rc = g_host->file_remove_global(g_host->host_ctx, name, read_u32(in->body), &now);
+
+	if (rc != 0) {
+		return -rc;
+	}
+
+	write_u32(out->data, now);
+	out->len = 4;
+	return 0;
+}
+
+/* Body: a file name of 2 bytes. Replies the version (4), the length (4) and the start of the data.
+ */
+static int h_gget(void *ctx, const rr_ext_command_t *in, rr_ext_reply_t *out)
+{
+	(void) ctx;
+	char name[3] = {0};
+	void *data = NULL;
+	size_t len = 0;
+	uint32_t version = 0;
+
+	if (in->body_len != 2u || out->cap < 8u) {
+		return 100;
+	}
+
+	memcpy(name, in->body, 2);
+
+	int rc = g_host->file_load_global(g_host->host_ctx, name, &data, &len, &version);
+
+	if (rc != 0) {
+		return -rc;
+	}
+
+	size_t copy = len < out->cap - 8u ? len : out->cap - 8u;
+
+	write_u32(out->data, version);
+	write_u32(out->data + 4, (uint32_t) len);
+
+	if (copy != 0) {
+		memcpy(out->data + 8, data, copy);
+	}
+
+	g_host->release(g_host->host_ctx, data);
+	out->len = 8u + copy;
+	return 0;
+}
+
 int rr_test_ext_late_command(void)
 {
 	rr_ext_command_def_t d = {sizeof(d), "late", RR_EXT_CMD_GLOBAL, RR_EXT_ACTION_ADMIN, h_echo};
@@ -1243,6 +1372,12 @@ static int declare_commands(const rr_ext_host_t *h)
 	rr_ext_command_def_t get = {sizeof(get), "get", RR_EXT_CMD_TOPIC, RR_EXT_ACTION_ADMIN, h_get};
 	rr_ext_command_def_t getg = {sizeof(getg), "getg", RR_EXT_CMD_GLOBAL, RR_EXT_ACTION_ADMIN,
 	                             h_get};
+	rr_ext_command_def_t gput = {sizeof(gput), "gput", RR_EXT_CMD_GLOBAL, RR_EXT_ACTION_ADMIN,
+	                             h_gput};
+	rr_ext_command_def_t grm = {sizeof(grm), "grm", RR_EXT_CMD_GLOBAL, RR_EXT_ACTION_ADMIN, h_grm};
+	rr_ext_command_def_t gget = {sizeof(gget), "gget", RR_EXT_CMD_GLOBAL, RR_EXT_ACTION_ADMIN,
+	                             h_gget};
+	rr_ext_setting_def_t gquota[] = {RR_EXT_DISK_GLOBAL_SIZE("gquota", "1KB", 0, 1ull << 20)};
 	rr_ext_command_def_t bad_op = {sizeof(bad_op), "Bad-Op", RR_EXT_CMD_GLOBAL, RR_EXT_ACTION_ADMIN,
 	                               h_echo};
 	rr_ext_command_def_t bad_scope = {sizeof(bad_scope), "x1", 0, RR_EXT_ACTION_ADMIN, h_echo};
@@ -1253,6 +1388,11 @@ static int declare_commands(const rr_ext_host_t *h)
 	                              h_echo};
 	rr_ext_command_def_t too_long = {sizeof(too_long), "abcdefghijklmnopqrstuvwxyz0123456",
 	                                 RR_EXT_CMD_GLOBAL, RR_EXT_ACTION_ADMIN, h_echo};
+
+	if (h->register_settings(c, gquota, 1) != 0 || h->register_command(c, &gput) != 0 ||
+	    h->register_command(c, &grm) != 0 || h->register_command(c, &gget) != 0) {
+		return 1;
+	}
 
 	if (h->register_command(c, &put) != 0 || h->register_command(c, &putg) != 0 ||
 	    h->register_command(c, &big) != 0 || h->register_command(c, &get) != 0 ||

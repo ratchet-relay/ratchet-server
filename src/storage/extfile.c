@@ -292,3 +292,49 @@ rr_status_t rr_extfile_list(const char *base, const char *ext,
 	st = rr_dir_list(p.dir, visit_name, &v);
 	return st == RR_ERR_NOT_FOUND ? RR_OK : st;
 }
+
+typedef struct used {
+	const char *dir;
+	const char *skip;
+	uint64_t bytes;
+} used_t;
+
+static rr_status_t add_used(const char *name, void *ctx)
+{
+	used_t *u = ctx;
+	char path[PATH_BYTES];
+	rr_file_t f = {.fd = -1};
+	uint64_t size = 0;
+
+	if (u->skip != NULL && strcmp(name, u->skip) == 0) {
+		return RR_OK;
+	}
+
+	snprintf(path, sizeof(path), "%s/%s", u->dir, name);
+
+	rr_status_t st = rr_file_open(path, RR_FILE_READ, &f);
+
+	if (st == RR_OK) {
+		st = rr_file_size(&f, &size);
+		rr_file_close(&f);
+	}
+
+	u->bytes += size;
+	return st == RR_ERR_NOT_FOUND ? RR_OK : st;
+}
+
+rr_status_t rr_extfile_used(const char *base, const char *ext, const char *skip, uint64_t *bytes)
+{
+	paths_t p;
+	rr_status_t st = make_paths(&p, base, ext, NULL);
+
+	if (st != RR_OK || bytes == NULL) {
+		return RR_ERR_INVALID;
+	}
+
+	used_t u = {p.dir, skip, 0};
+
+	st = rr_extfile_list(base, ext, add_used, &u);
+	*bytes = st == RR_OK ? u.bytes : 0;
+	return st;
+}

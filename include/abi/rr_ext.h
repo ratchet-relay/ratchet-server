@@ -66,6 +66,14 @@ typedef void (*rr_ext_log_sink_fn)(void *sink_ctx, int level, const char *line, 
  */
 #define RR_EXT_SETTING_DISK 2u
 
+/*
+ * Role of a SIZE setting: its value counts toward the quota of the replicated (global) files of the
+ * extension (the file_*_global calls of the host). The quota is the sum of these settings. With
+ * none, the extension cannot write global files. A node with a smaller quota than the leader does
+ * not diverge: only the leader checks the quota, before it proposes a write.
+ */
+#define RR_EXT_SETTING_DISK_GLOBAL 4u
+
 #define RR_EXT_SETTINGS_MAX 32u
 
 typedef struct rr_ext_setting_def {
@@ -100,6 +108,8 @@ typedef struct rr_ext_setting_def {
 	RR_EXT_SETTING_ENTRY(RR_EXT_SETTING_U64, 0, key, def, min, max, NULL)
 #define RR_EXT_DISK_SIZE(key, def, min, max)                                                       \
 	RR_EXT_SETTING_ENTRY(RR_EXT_SETTING_SIZE, RR_EXT_SETTING_DISK, key, def, min, max, NULL)
+#define RR_EXT_DISK_GLOBAL_SIZE(key, def, min, max)                                                \
+	RR_EXT_SETTING_ENTRY(RR_EXT_SETTING_SIZE, RR_EXT_SETTING_DISK_GLOBAL, key, def, min, max, NULL)
 #define RR_EXT_BOOL(key, def) RR_EXT_SETTING_ENTRY(RR_EXT_SETTING_BOOL, 0, key, def, 0, 0, NULL)
 #define RR_EXT_SIZE(key, def, min, max)                                                            \
 	RR_EXT_SETTING_ENTRY(RR_EXT_SETTING_SIZE, 0, key, def, min, max, NULL)
@@ -335,6 +345,25 @@ typedef struct rr_ext_host {
 	 * that are still held stay valid until they are dropped. A cell, a version or a group that
 	 * the host frees at unload gives one WARN. The host fills freed data with 0xDD.
 	 */
+	/*
+	 * Replicated (global) files, the same on every node. Only inside a command handler, or on a
+	 * thread that thread_start made: any other thread (a hook on the Raft thread) gets
+	 * RR_EXT_FILE_CONTEXT. file_write_global and file_remove_global need the leader and wait for
+	 * the commit: they return 0 and set *new_version (after a remove, the version that the next
+	 * write must pass as expected_version), or a RR_EXT_FILE_* code (NOT_LEADER, CONFLICT when
+	 * expected_version is not the current version, QUOTA, TOO_BIG, BUSY, INVALID). A new file has
+	 * version 0, so pass expected_version 0 to create it. The name rules are those of the local
+	 * files. file_load_global reads the copy of this node: *data comes from alloc (free it with
+	 * release), is NULL when *len is 0, and *version is what to pass as expected_version.
+	 * RR_EXT_FILE_NOT_FOUND when there is no file.
+	 */
+	int (*file_write_global)(void *host_ctx, const char *name, uint32_t expected_version,
+	                         const void *data, size_t len, uint32_t *new_version);
+	int (*file_remove_global)(void *host_ctx, const char *name, uint32_t expected_version,
+	                          uint32_t *new_version);
+	int (*file_load_global)(void *host_ctx, const char *name, void **data, size_t *len,
+	                        uint32_t *version);
+
 	rr_ext_cell_t *(*cell_create)(void *host_ctx);
 	int (*cell_publish)(void *host_ctx, rr_ext_cell_t *cell, rr_ext_group_t *g, void *data,
 	                    size_t len);
@@ -357,6 +386,12 @@ typedef struct rr_ext_host {
 #define RR_EXT_FILE_INVALID (-2) /* a bad name or argument, or a file that is not a plain file */
 #define RR_EXT_FILE_QUOTA (-3)   /* no disk setting, or the write would pass the quota */
 #define RR_EXT_FILE_IO (-4)      /* includes a file that is too big to load (64 MB) */
+#define RR_EXT_FILE_NOT_LEADER (-5) /* a global write on a node that does not lead */
+#define RR_EXT_FILE_CONFLICT (-6)   /* the version of the file is not the expected one */
+#define RR_EXT_FILE_CONTEXT (-7)    /* a global call outside a command handler or a host thread */
+#define RR_EXT_FILE_BUSY (-8)       /* another change of this file waits, or the commit was late */
+#define RR_EXT_FILE_TOO_BIG (-9)    /* a global file is at most RR_EXT_FILE_GLOBAL_MAX bytes */
+#define RR_EXT_FILE_GLOBAL_MAX (4u * 1024u * 1024u)
 
 /* True when the server that made host knows the field. A newer extension may meet an older server.
  */

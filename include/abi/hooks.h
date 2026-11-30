@@ -158,6 +158,30 @@ void rr_hooks_after_alter(const rr_ext_alter_event_t *ev, int result, uint32_t t
  */
 int rr_hooks_on_topic_ext_changed(rr_ext_topic_change_event_t *ev);
 
+/*
+ * What the host calls file_write_global, file_remove_global and file_load_global reach in the
+ * server. write proposes the change on the leader and waits for the commit: remove is true for a
+ * remove (data is NULL). It returns 0 or a RR_EXT_FILE_* code, and sets *new_version. load reads
+ * the local copy: *data is a buffer for rr_free. Both run on the thread of the caller and may
+ * block. ctx is passed back. Set once by the server, NULL clears it: then every call returns
+ * RR_EXT_FILE_INVALID.
+ */
+typedef struct rr_hooks_file_ops {
+	int (*write)(void *ctx, const char *ext, const char *name, uint32_t expected_version,
+	             const uint8_t *data, size_t len, bool remove, uint32_t *new_version);
+	int (*load)(void *ctx, const char *ext, const char *name, uint8_t **data, size_t *len,
+	            uint32_t *version);
+	void *ctx;
+} rr_hooks_file_ops_t;
+
+void rr_hooks_set_file_ops(const rr_hooks_file_ops_t *ops);
+
+/*
+ * The global file quota of an extension: the sum of its settings with RR_EXT_SETTING_DISK_GLOBAL.
+ * Returns false when the extension is not loaded. *bytes is 0 when it has none.
+ */
+bool rr_hooks_ext_global_quota(const char *name, uint64_t *bytes);
+
 /* The first 8 bytes of SHA-256 over the principal, little-endian. 0 when it cannot be made. */
 uint64_t rr_hooks_principal_hash(const char *principal);
 
