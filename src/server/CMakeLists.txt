@@ -24,6 +24,7 @@ add_library(rr_server STATIC
 	server_commit.c
 	server_consensus.c
 	server_member.c
+	server_member_frame.c
 	server_net.c
 	server_ops.c
 	server_pidfile.c
