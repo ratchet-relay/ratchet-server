@@ -11,7 +11,7 @@ sysconfdir='@RR_SYSCONF_DIR@'
 bindir='@RR_BIN_DIR@'
 
 # category, hook, kind (before: may reject, after: result and end time, on: event only,
-# validate: may reject with a verdict), event
+# validate: may reject with a verdict, status: event only and returns 0 or an error code), event
 HOOK_TABLE="connection before_accept before accept
 connection after_accept after accept
 connection on_disconnect on disconnect
@@ -30,7 +30,7 @@ storage after_roll after roll
 storage after_detach after detach
 storage after_drop after drop
 storage after_alter after alter
-topic on_topic_ext_changed on topic_change"
+topic on_topic_ext_changed status topic_change"
 
 usage()
 {
@@ -73,7 +73,7 @@ EOF
 
 	echo
 	echo "before: runs first and may reject. after: sees the result and the end time."
-	echo "on: sees the event only."
+	echo "on: sees the event only. status: sees the event only and returns 0 or an error code."
 	echo "Use --hooks=<category or hook>[,...], all, or none."
 }
 
@@ -187,6 +187,11 @@ write_stubs()
 			printf 'static void hook_%s(void *ext_ctx, const rr_ext_%s_event_t *ev)\n{\n' \
 				"$hook" "$event"
 			printf '\t(void) ext_ctx;\n\t(void) ev;\n}\n\n'
+			;;
+		status)
+			printf 'static int hook_%s(void *ext_ctx, const rr_ext_%s_event_t *ev)\n{\n' \
+				"$hook" "$event"
+			printf '\t(void) ext_ctx;\n\t(void) ev;\n\n\treturn 0;\n}\n\n'
 			;;
 		validate)
 			printf 'static int hook_%s(void *ext_ctx, const rr_ext_%s_event_t *ev,\n' "$hook" "$event"

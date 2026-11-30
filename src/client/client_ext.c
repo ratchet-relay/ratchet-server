@@ -9,7 +9,8 @@ _Static_assert(RRC_EXT_OP_MAX == RR_NET_EXT_OP_BYTES && RRC_EXT_TEXT_MAX == RR_N
                    RRC_EXT_BODY_MAX == RR_NET_EXT_COMMAND_BODY_MAX,
                "the public extension call limits are the wire limits");
 
-_Static_assert((int) RRC_SRV_EXT_UNKNOWN_OP == (int) RR_NET_ERR_EXT_UNKNOWN_OP,
+_Static_assert((int) RRC_SRV_EXT_UNKNOWN_OP == (int) RR_NET_ERR_EXT_UNKNOWN_OP &&
+                   (int) RRC_SRV_EXT_FAILED == (int) RR_NET_ERR_EXT_FAILED,
                "the public error code is the wire code");
 
 #define REQUEST_NAMES (RR_NET_EXT_NAME_BYTES + RR_NET_EXT_OP_BYTES + RR_NET_TOPIC_NAME_BYTES)

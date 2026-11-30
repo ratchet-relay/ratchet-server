@@ -1864,17 +1864,108 @@ static int test_ext_hook(void)
 	return 0;
 }
 
+typedef void (*result_fn)(int);
+
+/* The result that the test extension returns from on_topic_ext_changed from now on. */
+static int set_tce_result(const rr_dl_t *dl, int result)
+{
+	rr_dl_fn_t fn = NULL;
+
+	CHECK(rr_dl_sym(dl, "rr_test_ext_tce_result", &fn) == RR_OK);
+	((result_fn) fn)(result);
+	return 0;
+}
+
+/* A failed on_topic_ext_changed closes the topic on this node. The apply itself never fails. */
+static int test_ext_failed(void)
+{
+	static const uint8_t blob[3] = {1, 2, 3};
+	rr_ext_manager_t *m = NULL;
+	rr_ext_spec_t spec = {EXT_LEADER};
+	rr_apply_t *a;
+	rr_topic_def_t def;
+	rr_dl_t dl;
+
+	CHECK(rr_ext_load(&spec, 1, NULL, &m) == RR_OK && m != NULL);
+	CHECK(rr_dl_open(EXT_LEADER, &dl) == RR_OK);
+	CHECK(new_ext_apply(&a) == 0);
+	CHECK(!rr_apply_topic_closed(a, 1) && !rr_apply_topic_closed(a, 99));
+
+	/* A create whose call fails: the topic exists and is closed, and the apply went on. */
+	CHECK(set_tce_result(&dl, 5) == 0);
+
+	rr_topic_def_t d = make_def(1, 1, "orders");
+
+	d.ext_count = 2;
+	snprintf(d.exts[0].name, sizeof(d.exts[0].name), "test_leader");
+	snprintf(d.exts[1].name, sizeof(d.exts[1].name), "other");
+
+	rr_txlog_entry_t e = topic_entry(1, &d);
+
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_applied_index(a) == 1);
+	CHECK(rr_apply_topic_def(a, 1, &def) == RR_OK && def.ext_version == 1);
+	CHECK(rr_apply_topic_closed(a, 1));
+
+	/* A change that does not tell the failed extension keeps the topic closed, also after the
+	 * rows moved. A kept row is not told, so the extension that works now changes nothing. */
+	CHECK(set_tce_result(&dl, 0) == 0);
+
+	rr_ext_change_t c = make_change(1, "orders", 1);
+
+	add_row(&c, "other", 0, blob, sizeof(blob));
+	add_row(&c, "test_leader", RR_TOPIC_EXT_KEEP_BLOB, NULL, 0);
+	e = ext_entry(2, &c);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_topic_def(a, 1, &def) == RR_OK && def.ext_version == 2);
+	CHECK(strcmp(def.exts[1].name, "test_leader") == 0);
+	CHECK(rr_apply_topic_closed(a, 1));
+
+	/* A call that succeeds opens the topic. */
+	c = make_change(1, "orders", 2);
+	add_row(&c, "other", RR_TOPIC_EXT_KEEP_BLOB, NULL, 0);
+	add_row(&c, "test_leader", 0, blob, sizeof(blob));
+	e = ext_entry(3, &c);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && !rr_apply_topic_closed(a, 1));
+
+	/* It fails again on a new blob. The version still moves: the state is the log's. */
+	CHECK(set_tce_result(&dl, 7) == 0);
+	c = make_change(1, "orders", 3);
+	add_row(&c, "other", RR_TOPIC_EXT_KEEP_BLOB, NULL, 0);
+	add_row(&c, "test_leader", 0, blob, 2);
+	e = ext_entry(4, &c);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_topic_def(a, 1, &def) == RR_OK && def.ext_version == 4);
+	CHECK(rr_apply_topic_closed(a, 1));
+
+	/* A failure while it is told that it was disabled does not close the topic, and the topic
+	 * opens, because the failed extension is no longer enabled on it. */
+	c = make_change(1, "orders", 4);
+	add_row(&c, "other", RR_TOPIC_EXT_KEEP_BLOB, NULL, 0);
+	e = ext_entry(5, &c);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && !rr_apply_topic_closed(a, 1));
+
+	/* A stale entry changes nothing, and the flag of another topic is its own. */
+	CHECK(set_tce_result(&dl, 0) == 0);
+	CHECK(!rr_apply_topic_closed(a, 2));
+
+	rr_apply_destroy(a);
+	rr_ext_unload(m);
+	rr_dl_close(&dl);
+	clean();
+	return 0;
+}
+
 int main(void)
 {
-	if (test_ext_hook() != 0 || test_ext() != 0 || test_ext_bad_payload() != 0 ||
-	    test_ext_check() != 0 || test_ext_file() != 0 || test_ext_file_edges() != 0 ||
-	    test_alter() != 0 || test_alter_bad_payload() != 0 || test_alter_segment_bytes() != 0 ||
-	    test_create_and_commit() != 0 || test_duplicates() != 0 || test_duplicate_ids() != 0 ||
-	    test_window_follows_detach() != 0 || test_id_mark() != 0 ||
-	    test_checkpoint_keeps_config() != 0 || test_apply_again_after_crash() != 0 ||
-	    test_failures() != 0 || test_roll() != 0 || test_roll_failure() != 0 ||
-	    test_detach() != 0 || test_drop() != 0 || test_drop_then_commit() != 0 ||
-	    test_drop_delete_fails() != 0) {
+	if (test_ext_hook() != 0 || test_ext_failed() != 0 || test_ext() != 0 ||
+	    test_ext_bad_payload() != 0 || test_ext_check() != 0 || test_ext_file() != 0 ||
+	    test_ext_file_edges() != 0 || test_alter() != 0 || test_alter_bad_payload() != 0 ||
+	    test_alter_segment_bytes() != 0 || test_create_and_commit() != 0 ||
+	    test_duplicates() != 0 || test_duplicate_ids() != 0 || test_window_follows_detach() != 0 ||
+	    test_id_mark() != 0 || test_checkpoint_keeps_config() != 0 ||
+	    test_apply_again_after_crash() != 0 || test_failures() != 0 || test_roll() != 0 ||
+	    test_roll_failure() != 0 || test_detach() != 0 || test_drop() != 0 ||
+	    test_drop_then_commit() != 0 || test_drop_delete_fails() != 0) {
 		clean();
 		return 1;
 	}

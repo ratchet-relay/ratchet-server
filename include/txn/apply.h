@@ -160,6 +160,15 @@ void rr_apply_set_topic_ops(rr_apply_t *a, const rr_apply_topic_ops_t *ops);
  */
 rr_apply_ext_state_t rr_apply_ext_check(rr_apply_t *a);
 
+/*
+ * True when an extension that the topic has enabled failed to build its state (its hook
+ * on_topic_ext_changed returned a non-zero code) on this node. The server must refuse publishes to
+ * the topic. Consume stays open. It is local to this node, it is not replicated and not saved in
+ * the checkpoint. It clears when the next call of each failed extension succeeds or the extension
+ * is disabled on the topic. The apply itself never fails because of the extension.
+ */
+bool rr_apply_topic_closed(const rr_apply_t *a, uint32_t topic_id);
+
 /* The state of the last check. Safe from any thread. */
 rr_apply_ext_state_t rr_apply_ext_state(const rr_apply_t *a);
 

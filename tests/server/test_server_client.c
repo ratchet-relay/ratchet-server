@@ -4477,6 +4477,66 @@ static int test_one_consumer(void)
 	return 0;
 }
 
+typedef void (*result_fn)(int);
+
+static int set_tce_result(const rr_dl_t *dl, int result)
+{
+	rr_dl_fn_t fn = NULL;
+
+	CHECK(rr_dl_sym(dl, "rr_test_ext_tce_result", &fn) == RR_OK);
+	((result_fn) fn)(result);
+	return 0;
+}
+
+/* A failed on_topic_ext_changed closes the topic: publishes get EXT_FAILED until it works again. */
+static int test_ext_failed(void)
+{
+	rr_ext_manager_t *m = NULL;
+	rr_dl_t dl;
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint32_t topic = 0;
+
+	clean_nodes();
+	CHECK(rr_dl_open(EXT_VETO, &dl) == RR_OK);
+	CHECK(load_veto(&m) == 0);
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 1, 0, RR_NET_ACL_PUBLISH, USER, "*", &r) == 0);
+	CHECK(is_acl_ok(&r, 1, 1));
+
+	/* The hook fails at the create: the topic exists, the publish is refused on this node. */
+	CHECK(set_tce_result(&dl, 5) == 0);
+	CHECK(create_ext(&admin, 2, "orders", "test_veto", 0, &r) == 0 && is_ok(&r, 2, &topic));
+	CHECK(publish(&user, 3, RR_NET_PUBLISH_ALONE, "orders", 1, 10, &r) == 0);
+	CHECK(is_error(&r, 3, RR_NET_ERR_EXT_FAILED));
+	CHECK(simple(&user, RR_NET_FRAME_BEGIN, 4, &r) == 0 && r.type == RR_NET_FRAME_BEGIN_OK);
+	CHECK(publish(&user, 9, RR_NET_PUBLISH_IN_TXN, "orders", 2, 10, &r) == 0);
+	CHECK(is_error(&r, 9, RR_NET_ERR_EXT_FAILED));
+
+	/* Disabling the extension opens the topic. */
+	CHECK(ext_change(&admin, 5, "orders", 1, 0, NULL, "test_veto", &r) == 0);
+	CHECK(is_ext_ok(&r, 5, 0, 1, 2, 0, 1, 0));
+	CHECK(publish(&user, 6, RR_NET_PUBLISH_ALONE, "orders", 3, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 6, 1, RR_NET_MSG_OK, 0));
+
+	/* Enabling it again with a hook that works leaves the topic open. */
+	CHECK(set_tce_result(&dl, 0) == 0);
+	CHECK(ext_change(&admin, 7, "orders", 2, 0, "test_veto", NULL, &r) == 0);
+	CHECK(is_ext_ok(&r, 7, 0, 1, 3, 1, 0, 1));
+	CHECK(publish(&user, 8, RR_NET_PUBLISH_ALONE, "orders", 4, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 8, 1, RR_NET_MSG_OK, 0));
+
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	rr_ext_unload(m);
+	rr_dl_close(&dl);
+	return 0;
+}
+
 int main(void)
 {
 	rrt_ca_t ca;
@@ -4524,6 +4584,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_topic_ext_force();
+	}
+
+	if (rc == 0) {
+		rc = test_ext_failed();
 	}
 
 	if (rc == 0) {

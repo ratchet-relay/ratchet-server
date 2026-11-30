@@ -263,7 +263,16 @@ static void after_alter(void *ext_ctx, const rr_ext_alter_event_t *ev, int resul
 
 static _Atomic int g_tce[5]; /* count, flags, blob bytes, versions, topic id */
 
-static void on_topic_ext_changed(void *ext_ctx, const rr_ext_topic_change_event_t *ev)
+static _Atomic int g_tce_result;
+
+RR_EXT_EXPORT void rr_test_ext_tce_result(int result);
+
+void rr_test_ext_tce_result(int result)
+{
+	g_tce_result = result;
+}
+
+static int on_topic_ext_changed(void *ext_ctx, const rr_ext_topic_change_event_t *ev)
 {
 	(void) ext_ctx;
 
@@ -273,6 +282,7 @@ static void on_topic_ext_changed(void *ext_ctx, const rr_ext_topic_change_event_
 	g_tce[3] = (int) (ev->old_version * 100u + ev->new_version);
 	g_tce[4] = (int) ev->topic_id;
 	g_tce[0]++;
+	return g_tce_result;
 }
 
 static const rr_ext_hooks_t g_hooks = {.size = sizeof(rr_ext_hooks_t),

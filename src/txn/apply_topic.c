@@ -82,9 +82,15 @@ rr_status_t rr_apply_topic_create(rr_apply_t *a, const rr_txlog_entry_t *e)
 	}
 
 	if (st == RR_OK) {
+		uint8_t failed = 0;
+
 		for (uint32_t i = 0; i < def.ext_count; i++) {
-			rr_apply_ext_notify(&def, 0, def.exts[i].name, false, true, false, NULL, 0);
+			if (rr_apply_ext_notify(&def, 0, def.exts[i].name, false, true, false, NULL, 0) != 0) {
+				failed |= (uint8_t) (1u << i);
+			}
 		}
+
+		rr_apply_ext_failed_store(a, def.topic_id, failed);
 	}
 
 	rr_free(segs);

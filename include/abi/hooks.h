@@ -154,9 +154,9 @@ void rr_hooks_after_alter(const rr_ext_alter_event_t *ev, int result, uint32_t t
 /*
  * Call on_topic_ext_changed of the one extension named ev->ext, if it is loaded and runs on this
  * node. The topic scope is not checked: a disabled extension is still told. Sets ev->size and
- * ev->start_us.
+ * ev->start_us. Returns the code of the hook, 0 when it succeeded or when no hook ran.
  */
-void rr_hooks_on_topic_ext_changed(rr_ext_topic_change_event_t *ev);
+int rr_hooks_on_topic_ext_changed(rr_ext_topic_change_event_t *ev);
 
 /* The first 8 bytes of SHA-256 over the principal, little-endian. 0 when it cannot be made. */
 uint64_t rr_hooks_principal_hash(const char *principal);
