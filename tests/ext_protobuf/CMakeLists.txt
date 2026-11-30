@@ -1,0 +1,6 @@
+add_executable(test_ext_protobuf_load test_load.c)
+target_link_libraries(test_ext_protobuf_load PRIVATE rr_abi)
+target_compile_definitions(test_ext_protobuf_load PRIVATE
+	EXT_PROTOBUF="$<TARGET_FILE:rr_protobuf>")
+add_dependencies(test_ext_protobuf_load rr_protobuf)
+add_test(NAME ext_protobuf_load COMMAND test_ext_protobuf_load)

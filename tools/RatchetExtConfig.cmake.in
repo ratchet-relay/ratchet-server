@@ -1,5 +1,9 @@
 @RR_EXT_PREFIX_LINE@
 
+if(RR_EXT_PREFIX_OVERRIDE)
+	set(_rr_prefix "${RR_EXT_PREFIX_OVERRIDE}")
+endif()
+
 if(NOT TARGET RatchetExt::abi)
 	add_library(RatchetExt::abi INTERFACE IMPORTED)
 	set_target_properties(RatchetExt::abi PROPERTIES
