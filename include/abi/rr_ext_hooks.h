@@ -229,6 +229,27 @@ typedef struct rr_ext_alter_event {
 } rr_ext_alter_event_t;
 
 /*
+ * One extension of one topic changed: it was enabled, disabled, or got a new blob or flags. Runs on
+ * every node when it applies the entry, after the topic state changed, and only for the extension
+ * named in ext. A topic that is created with extensions gives one event each, with old_version 0.
+ * blob is set only when blob_changed is 1 and the new state is enabled; it is valid during the call.
+ */
+typedef struct rr_ext_topic_change_event {
+	uint32_t size;
+	uint32_t topic_id;
+	uint32_t old_version; /* ext_version before the change, 0 for a new topic */
+	uint32_t new_version;
+	uint32_t was_enabled;
+	uint32_t now_enabled;
+	uint32_t blob_changed;
+	uint32_t blob_bytes;
+	const uint8_t *blob; /* NULL when blob_bytes is 0 */
+	const char *topic;
+	const char *ext;
+	uint64_t start_us;
+} rr_ext_topic_change_event_t;
+
+/*
  * One message of a PUBLISH for validation, on the leader. This is the one event that holds payload
  * bytes: key and value are const and valid only during the call. The hook runs on client threads,
  * concurrently, so it must be thread safe. The text of a verdict must never hold payload values.
@@ -294,6 +315,9 @@ typedef void (*rr_ext_after_drop_fn)(void *ext_ctx, const rr_ext_drop_event_t *e
 typedef void (*rr_ext_after_alter_fn)(void *ext_ctx, const rr_ext_alter_event_t *ev, int result,
                                       uint64_t end_us);
 
+typedef void (*rr_ext_on_topic_ext_changed_fn)(void *ext_ctx,
+                                               const rr_ext_topic_change_event_t *ev);
+
 /*
  * Flags of rr_ext_hooks_t. TOPIC_SCOPED: the extension has the scope "topic". Its hooks that belong
  * to one topic (publish, roll, detach, drop, alter) run only for the topics that enabled it. A hook
@@ -322,6 +346,7 @@ typedef enum rr_ext_hook {
 	RR_EXT_HOOK_AFTER_DROP,
 	RR_EXT_HOOK_AFTER_ALTER,
 	RR_EXT_HOOK_VALIDATE_PUBLISH,
+	RR_EXT_HOOK_ON_TOPIC_EXT_CHANGED,
 	RR_EXT_HOOK_COUNT
 } rr_ext_hook_t;
 
@@ -361,6 +386,7 @@ typedef struct rr_ext_hooks {
 	uint32_t leader_only;
 	uint32_t flags; /* RR_EXT_HOOKS_* */
 	rr_ext_validate_publish_fn validate_publish;
+	rr_ext_on_topic_ext_changed_fn on_topic_ext_changed;
 } rr_ext_hooks_t;
 
 #endif

@@ -93,9 +93,10 @@ bool rr_hooks_ext_loaded(const char *name, bool *apply_hooks)
 		if (strcmp(s->name, name) == 0) {
 			const rr_ext_hooks_t *h = &s->hooks;
 
-			*apply_hooks = s->has_hooks && (h->after_apply != NULL || h->after_roll != NULL ||
-			                                h->after_detach != NULL || h->after_drop != NULL ||
-			                                h->after_alter != NULL);
+			*apply_hooks =
+			    s->has_hooks && (h->after_apply != NULL || h->after_roll != NULL ||
+			                     h->after_detach != NULL || h->after_drop != NULL ||
+			                     h->after_alter != NULL || h->on_topic_ext_changed != NULL);
 			return true;
 		}
 	}
@@ -353,6 +354,31 @@ RR_DEFINE_TOPIC_AFTER(rr_hooks_after_detach, rr_ext_detach_event_t, after_detach
 RR_DEFINE_TOPIC_AFTER(rr_hooks_after_drop, rr_ext_drop_event_t, after_drop, RR_EXT_HOOK_AFTER_DROP)
 RR_DEFINE_TOPIC_AFTER(rr_hooks_after_alter, rr_ext_alter_event_t, after_alter,
                       RR_EXT_HOOK_AFTER_ALTER)
+
+void rr_hooks_on_topic_ext_changed(rr_ext_topic_change_event_t *ev)
+{
+	if (!rr_hooks_active()) {
+		return;
+	}
+
+	const struct rr_ext_manager *m = manager();
+
+	ev->size = (uint32_t) sizeof(*ev);
+	ev->start_us = now_us();
+
+	for (size_t i = 0; i < slot_count(m); i++) {
+		const ext_slot_t *s = &m->slots[i];
+
+		if (strcmp(s->name, ev->ext) == 0) {
+			if (runs(s, RR_EXT_HOOK_ON_TOPIC_EXT_CHANGED) &&
+			    s->hooks.on_topic_ext_changed != NULL) {
+				s->hooks.on_topic_ext_changed(s->hooks.ctx, ev);
+			}
+
+			return;
+		}
+	}
+}
 
 uint64_t rr_hooks_now_us(void)
 {

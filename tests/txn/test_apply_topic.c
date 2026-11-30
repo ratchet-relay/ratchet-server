@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "abi/ext.h"
 #include "format/alter_payload.h"
 #include "format/detach_payload.h"
 #include "format/drop_payload.h"
@@ -8,6 +9,7 @@
 #include "format/topic_payload.h"
 #include "format/txn_payload.h"
 #include "platform/dir.h"
+#include "platform/dl.h"
 #include "platform/file.h"
 #include "storage/metafile.h"
 #include "storage/segment.h"
@@ -1496,9 +1498,89 @@ static int test_ext_bad_payload(void)
 	return 0;
 }
 
+typedef int (*count_fn)(int);
+
+static int ext_counter(const rr_dl_t *dl, int which)
+{
+	rr_dl_fn_t fn = NULL;
+
+	if (rr_dl_sym(dl, "rr_test_ext_hook_count", &fn) != RR_OK) {
+		return -1000;
+	}
+
+	return ((count_fn) fn)(which);
+}
+
+/* A loaded extension is told about its own changes only: create, new blob, disable, not a keep. */
+static int test_ext_hook(void)
+{
+	static const uint8_t blob[3] = {1, 2, 3};
+	rr_ext_manager_t *m = NULL;
+	rr_ext_spec_t spec = {EXT_LEADER};
+	rr_apply_t *a;
+	rr_dl_t dl;
+
+	CHECK(rr_ext_load(&spec, 1, NULL, &m) == RR_OK && m != NULL);
+	CHECK(rr_dl_open(EXT_LEADER, &dl) == RR_OK);
+	CHECK(new_ext_apply(&a) == 0);
+
+	const int base = ext_counter(&dl, 34);
+
+	/* Create: one call, enabled now, versions 0 to 1. The other extension is not loaded. */
+	rr_topic_def_t d = make_def(1, 1, "orders");
+
+	d.ext_count = 2;
+	snprintf(d.exts[0].name, sizeof(d.exts[0].name), "test_leader");
+	snprintf(d.exts[1].name, sizeof(d.exts[1].name), "other");
+
+	rr_txlog_entry_t e = topic_entry(1, &d);
+
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(ext_counter(&dl, 34) == base + 1 && ext_counter(&dl, 35) == 2);
+	CHECK(ext_counter(&dl, 37) == 1 && ext_counter(&dl, 38) == 1);
+
+	/* Keep the loaded one as it is and add a blob to the other: the loaded one hears nothing. */
+	rr_ext_change_t c = make_change(1, "orders", 1);
+
+	add_row(&c, "test_leader", RR_TOPIC_EXT_KEEP_BLOB, NULL, 0);
+	add_row(&c, "other", 0, blob, sizeof(blob));
+	e = ext_entry(2, &c);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(ext_counter(&dl, 34) == base + 1);
+
+	/* A stale version is ignored and tells nobody. */
+	c = make_change(1, "orders", 1);
+	add_row(&c, "test_leader", 0, blob, sizeof(blob));
+	e = ext_entry(3, &c);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && ext_counter(&dl, 34) == base + 1);
+
+	/* A new blob: was and is enabled, the blob is there, versions 2 to 3. */
+	c = make_change(1, "orders", 2);
+	add_row(&c, "test_leader", 0, blob, sizeof(blob));
+	add_row(&c, "other", RR_TOPIC_EXT_KEEP_BLOB, NULL, 0);
+	e = ext_entry(4, &c);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(ext_counter(&dl, 34) == base + 2 && ext_counter(&dl, 35) == 15);
+	CHECK(ext_counter(&dl, 36) == 3 && ext_counter(&dl, 37) == 203);
+
+	/* Disable: was enabled, now not, versions 3 to 4. */
+	c = make_change(1, "orders", 3);
+	add_row(&c, "other", RR_TOPIC_EXT_KEEP_BLOB, NULL, 0);
+	e = ext_entry(5, &c);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(ext_counter(&dl, 34) == base + 3 && ext_counter(&dl, 35) == 1);
+	CHECK(ext_counter(&dl, 37) == 304);
+
+	rr_apply_destroy(a);
+	rr_ext_unload(m);
+	rr_dl_close(&dl);
+	clean();
+	return 0;
+}
+
 int main(void)
 {
-	if (test_ext() != 0 || test_ext_bad_payload() != 0 || test_alter() != 0 || test_alter_bad_payload() != 0 || test_alter_segment_bytes() != 0 ||
+	if (test_ext_hook() != 0 || test_ext() != 0 || test_ext_bad_payload() != 0 || test_alter() != 0 || test_alter_bad_payload() != 0 || test_alter_segment_bytes() != 0 ||
 	    test_create_and_commit() != 0 || test_duplicates() != 0 || test_duplicate_ids() != 0 ||
 	    test_window_follows_detach() != 0 || test_id_mark() != 0 ||
 	    test_checkpoint_keeps_config() != 0 || test_apply_again_after_crash() != 0 ||
