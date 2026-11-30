@@ -1,0 +1,20 @@
+syntax = "proto3";
+package t;
+
+enum Status { UNKNOWN = 0; OK = 2; DONE = 1; }
+message Order {
+  string id = 1;
+  repeated Item items = 3;
+  optional Status status = 4;
+  map<string, int64> counts = 8;
+  map<int32, Item> by_id = 9;
+  Inner inner = 13;
+  oneof pay { string card = 10; int32 voucher = 11; }
+}
+message Inner {
+  bytes b = 1;
+}
+message Item {
+  bytes sku = 1;
+  double price = 2;
+}
