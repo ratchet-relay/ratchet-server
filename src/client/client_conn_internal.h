@@ -30,6 +30,7 @@ struct rrc_conn {
 	uint32_t max_redirects;
 	uint32_t next_id;
 	int server_error;
+	rrc_rejection_t rejection;
 	rrc_server_info_t info;
 };
 

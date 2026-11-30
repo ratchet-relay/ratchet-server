@@ -93,6 +93,11 @@ int rrc_last_server_error(const rrc_conn_t *c)
 	return c->server_error;
 }
 
+const rrc_rejection_t *rrc_last_rejection(const rrc_conn_t *c)
+{
+	return &c->rejection;
+}
+
 const char *rrc_peer_host(const rrc_conn_t *c)
 {
 	return c->host;

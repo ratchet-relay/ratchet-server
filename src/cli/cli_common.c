@@ -109,6 +109,11 @@ int cli_report(const char *prog, const rrc_conn_t *c, rrc_status_t st)
 	if (st == RRC_ERR_SERVER) {
 		fprintf(stderr, "%s: the server refused the request: %s\n", prog,
 		        rrc_server_strerror(rrc_last_server_error(c)));
+	} else if (st == RRC_ERR_REJECTED) {
+		const rrc_rejection_t *j = rrc_last_rejection(c);
+
+		fprintf(stderr, "%s: extension %s rejected the message, code %u%s%s\n", prog, j->ext,
+		        (unsigned) j->code, j->text[0] != '\0' ? ": " : "", j->text);
 	} else {
 		fprintf(stderr, "%s: %s\n", prog, rrc_strerror(st));
 	}

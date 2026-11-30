@@ -23,6 +23,8 @@ const char *rrc_strerror(rrc_status_t status)
 			return "too many redirects or leader retries";
 		case RRC_ERR_IDENTITY:
 			return "the server certificate has another identity than expected";
+		case RRC_ERR_REJECTED:
+			return "an extension rejected the message";
 	}
 
 	return "unknown status";

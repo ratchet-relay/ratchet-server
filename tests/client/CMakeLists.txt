@@ -3,9 +3,10 @@ target_include_directories(rr_testcluster PUBLIC ../net ${CMAKE_CURRENT_SOURCE_D
 target_link_libraries(rr_testcluster PUBLIC rr_server)
 
 add_executable(test_client test_client.c)
-target_compile_definitions(test_client PRIVATE EXT_COMMANDS="$<TARGET_FILE:ext_test_commands>")
+target_compile_definitions(test_client PRIVATE EXT_COMMANDS="$<TARGET_FILE:ext_test_commands>"
+	EXT_VALIDATE="$<TARGET_FILE:ext_test_validate>")
 target_link_libraries(test_client PRIVATE rr_testcluster rr_client)
-add_dependencies(test_client ext_test_commands)
+add_dependencies(test_client ext_test_commands ext_test_validate)
 add_test(NAME client COMMAND test_client)
 set_tests_properties(client PROPERTIES TIMEOUT 120)
 

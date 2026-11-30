@@ -1,3 +1,4 @@
+#include <stdio.h>
 #include <string.h>
 
 #include "client_conn_internal.h"
@@ -34,6 +35,7 @@ rrc_status_t rrci_request(rrc_conn_t *c, uint8_t type, const uint8_t *body, size
 	uint32_t id = len >= 4 ? rr_get_le32(body) : 0;
 
 	c->server_error = RRC_SRV_NONE;
+	memset(&c->rejection, 0, sizeof(c->rejection));
 
 	for (uint32_t attempt = 0; attempt <= c->max_redirects; attempt++) {
 		uint8_t rtype = 0;
@@ -72,6 +74,19 @@ rrc_status_t rrci_request(rrc_conn_t *c, uint8_t type, const uint8_t *body, size
 
 			c->server_error = e.code;
 			return RRC_ERR_SERVER;
+		}
+
+		if (rtype == RR_NET_FRAME_EXT_REJECTED) {
+			rr_net_ext_rejected_t j;
+
+			if (rr_net_ext_rejected_decode(reply, rlen, &j) != RR_OK || j.request_id != id) {
+				return RRC_ERR_PROTOCOL;
+			}
+
+			c->rejection.code = j.code;
+			snprintf(c->rejection.ext, sizeof(c->rejection.ext), "%s", j.ext);
+			snprintf(c->rejection.text, sizeof(c->rejection.text), "%s", j.text);
+			return RRC_ERR_REJECTED;
 		}
 
 		if (rtype != reply_type || rlen < 4 || rr_get_le32(reply) != id) {
