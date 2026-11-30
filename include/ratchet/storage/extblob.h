@@ -10,8 +10,11 @@
  * The blob that an extension keeps for a topic: opaque bytes that the core stores and never reads.
  * One file for each extension and topic, <base>/extensions/<extension>/topics/<topic id>/state.ext.
  * The file has a magic, a version, the topic id, the extension name, the blob and a CRC32C, and is
- * replaced atomically: a temporary file, fsync, rename, then fsync of the folder. The file is not
- * encrypted. The caller serializes calls for one topic. The extension name must pass
+ * replaced atomically: a temporary file, fsync, rename, then fsync of the folder. With a kek the
+ * blob is sealed (rr_crypto_seal, the head and the name are the AAD) and the head says so. The kek
+ * is RR_KEY_BYTES long, or NULL for a plain blob: the kek must be given exactly when the file is
+ * sealed, else RR_ERR_INVALID. A wrong kek or a changed file gives RR_ERR_CRYPTO. The caller
+ * serializes calls for one topic. The extension name must pass
  * rr_ext_name_valid.
  */
 
@@ -19,14 +22,14 @@
 
 /* RR_ERR_INVALID for a bad name, a base that is too long, or a blob above RR_EXT_BLOB_MAX_BYTES. */
 rr_status_t rr_extblob_write(const char *base, uint32_t topic_id, const char *ext_name,
-                             const uint8_t *blob, size_t len);
+                             const uint8_t *kek, const uint8_t *blob, size_t len);
 
 /*
  * *blob is a new buffer that the caller frees with rr_free (NULL when *len is 0). RR_ERR_NOT_FOUND
  * when there is no file, RR_ERR_CORRUPT for a bad file.
  */
 rr_status_t rr_extblob_read(const char *base, uint32_t topic_id, const char *ext_name,
-                            uint8_t **blob, size_t *len);
+                            const uint8_t *kek, uint8_t **blob, size_t *len);
 
 /* A file that is not there is not an error. Removes the folder of the topic when it is empty. */
 rr_status_t rr_extblob_remove(const char *base, uint32_t topic_id, const char *ext_name);

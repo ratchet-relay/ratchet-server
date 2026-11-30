@@ -4,6 +4,7 @@
 
 #include "ratchet/core/endian.h"
 #include "ratchet/core/mem.h"
+#include "ratchet/crypto/crypto.h"
 #include "ratchet/format/crc32c.h"
 #include "ratchet/format/ext_payload.h"
 #include "ratchet/platform/dir.h"
@@ -12,7 +13,8 @@
 
 #define MAGIC 0x58455252u /* "RREX" */
 #define VERSION 1u
-#define HEAD_BYTES 16u /* magic, version, topic id, name length */
+#define HEAD_BYTES 20u /* magic, version, topic id, flags, name length */
+#define FLAG_ENCRYPTED 1u
 #define PATH_BYTES 1024u
 
 typedef struct paths {
@@ -36,7 +38,7 @@ static rr_status_t make_paths(paths_t *p, const char *base, uint32_t topic_id, c
 }
 
 rr_status_t rr_extblob_write(const char *base, uint32_t topic_id, const char *ext_name,
-                             const uint8_t *blob, size_t len)
+                             const uint8_t *kek, const uint8_t *blob, size_t len)
 {
 	paths_t p;
 	rr_status_t st = make_paths(&p, base, topic_id, ext_name);
@@ -46,7 +48,8 @@ rr_status_t rr_extblob_write(const char *base, uint32_t topic_id, const char *ex
 	}
 
 	size_t name_len = strlen(ext_name);
-	size_t size = HEAD_BYTES + name_len + 4u + len + 4u;
+	size_t stored = len + (kek != NULL ? RR_SEALED_OVERHEAD : 0);
+	size_t size = HEAD_BYTES + name_len + 4u + stored + 4u;
 	uint8_t *buf = rr_alloc(RR_MEM_TXLOG, size);
 
 	if (buf == NULL) {
@@ -56,11 +59,22 @@ rr_status_t rr_extblob_write(const char *base, uint32_t topic_id, const char *ex
 	rr_put_le32(buf, MAGIC);
 	rr_put_le32(buf + 4, VERSION);
 	rr_put_le32(buf + 8, topic_id);
-	rr_put_le32(buf + 12, (uint32_t) name_len);
+	rr_put_le32(buf + 12, kek != NULL ? FLAG_ENCRYPTED : 0);
+	rr_put_le32(buf + 16, (uint32_t) name_len);
 	memcpy(buf + HEAD_BYTES, ext_name, name_len);
-	rr_put_le32(buf + HEAD_BYTES + name_len, (uint32_t) len);
+	rr_put_le32(buf + HEAD_BYTES + name_len, (uint32_t) stored);
 
-	if (len != 0) {
+	if (kek != NULL) {
+		/* The head and the name are the AAD: a file moved to another topic or name fails to open.
+		 */
+		st = rr_crypto_seal(kek, buf, HEAD_BYTES + name_len, blob, len,
+		                    buf + HEAD_BYTES + name_len + 4u);
+
+		if (st != RR_OK) {
+			rr_free(buf);
+			return st;
+		}
+	} else if (len != 0) {
 		memcpy(buf + HEAD_BYTES + name_len + 4u, blob, len);
 	}
 
@@ -115,7 +129,7 @@ rr_status_t rr_extblob_write(const char *base, uint32_t topic_id, const char *ex
 }
 
 rr_status_t rr_extblob_read(const char *base, uint32_t topic_id, const char *ext_name,
-                            uint8_t **blob, size_t *len)
+                            const uint8_t *kek, uint8_t **blob, size_t *len)
 {
 	paths_t p;
 	rr_status_t st = make_paths(&p, base, topic_id, ext_name);
@@ -138,8 +152,9 @@ rr_status_t rr_extblob_read(const char *base, uint32_t topic_id, const char *ext
 
 	size_t name_len = strlen(ext_name);
 
-	if (st == RR_OK && (size < HEAD_BYTES + name_len + 8u ||
-	                    size > HEAD_BYTES + name_len + 8u + RR_EXT_BLOB_MAX_BYTES)) {
+	if (st == RR_OK &&
+	    (size < HEAD_BYTES + name_len + 8u ||
+	     size > HEAD_BYTES + name_len + 8u + RR_EXT_BLOB_MAX_BYTES + RR_SEALED_OVERHEAD)) {
 		st = RR_ERR_CORRUPT;
 	}
 
@@ -160,24 +175,39 @@ rr_status_t rr_extblob_read(const char *base, uint32_t topic_id, const char *ext
 	if (st == RR_OK) {
 		size_t n = (size_t) size;
 		uint32_t blob_len = rr_get_le32(buf + HEAD_BYTES + name_len);
+		uint32_t flags = rr_get_le32(buf + 12);
+		bool sealed = (flags & FLAG_ENCRYPTED) != 0;
+		size_t plain = sealed ? (size_t) blob_len - RR_SEALED_OVERHEAD : blob_len;
 
 		if (got != n || rr_get_le32(buf) != MAGIC || rr_get_le32(buf + 4) != VERSION ||
-		    rr_get_le32(buf + 8) != topic_id || rr_get_le32(buf + 12) != name_len ||
+		    rr_get_le32(buf + 8) != topic_id || (flags & ~FLAG_ENCRYPTED) != 0 ||
+		    rr_get_le32(buf + 16) != name_len ||
 		    memcmp(buf + HEAD_BYTES, ext_name, name_len) != 0 ||
 		    n != HEAD_BYTES + name_len + 8u + (size_t) blob_len ||
+		    (sealed && blob_len < RR_SEALED_OVERHEAD) || plain > RR_EXT_BLOB_MAX_BYTES ||
 		    rr_get_le32(buf + n - 4u) != rr_crc32c(buf, n - 4u)) {
 			st = RR_ERR_CORRUPT;
-		} else if (blob_len == 0) {
-			*blob = NULL;
-			*len = 0;
+		} else if (sealed != (kek != NULL)) {
+			st = RR_ERR_INVALID;
 		} else {
-			*blob = rr_alloc(RR_MEM_TXLOG, blob_len);
+			uint8_t empty = 0;
+			uint8_t *out = plain != 0 ? rr_alloc(RR_MEM_TXLOG, plain) : NULL;
 
-			if (*blob == NULL) {
+			if (plain != 0 && out == NULL) {
 				st = RR_ERR_NOMEM;
+			} else if (sealed) {
+				st = rr_crypto_unseal(kek, buf, HEAD_BYTES + name_len,
+				                      buf + HEAD_BYTES + name_len + 4u, blob_len,
+				                      out != NULL ? out : &empty);
+			} else if (plain != 0) {
+				memcpy(out, buf + HEAD_BYTES + name_len + 4u, plain);
+			}
+
+			if (st == RR_OK) {
+				*blob = out;
+				*len = plain;
 			} else {
-				memcpy(*blob, buf + HEAD_BYTES + name_len + 4u, blob_len);
-				*len = blob_len;
+				rr_free(out);
 			}
 		}
 	}

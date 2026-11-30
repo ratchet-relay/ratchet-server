@@ -163,8 +163,13 @@ void rr_srvextcmd_blob(struct rr_server *srv, client_req_t *req)
 				continue;
 			}
 
-			rr_status_t st =
-			    rr_extblob_read(srv->cfg.global.datadir, id, p->ext, &p->out, &p->out_len);
+			const uint8_t *kek = NULL;
+			rr_status_t st = rr_server_topic_kek(srv, def.encrypted, &kek);
+
+			if (st == RR_OK) {
+				st =
+				    rr_extblob_read(srv->cfg.global.datadir, id, p->ext, kek, &p->out, &p->out_len);
+			}
 
 			if (st == RR_ERR_NOT_FOUND) {
 				st = RR_OK;

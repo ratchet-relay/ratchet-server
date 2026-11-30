@@ -122,11 +122,12 @@ typedef struct rr_apply_topic_ops {
 	                              rr_idindex_t **out);
 	/*
 	 * Store the blob of an extension on a topic, durable before the call returns, and replace the
-	 * one that is there. A blob of length 0 is stored as an empty blob. A failure stops the apply.
-	 * NULL means no blob is stored.
+	 * one that is there. A blob of length 0 is stored as an empty blob. encrypted is the flag of
+	 * the topic: the blob is sealed on disk when it is set. A failure stops the apply. NULL means
+	 * no blob is stored.
 	 */
-	rr_status_t (*ext_blob_write)(void *ctx, uint32_t topic_id, const char *ext_name,
-	                              const uint8_t *blob, size_t len);
+	rr_status_t (*ext_blob_write)(void *ctx, uint32_t topic_id, bool encrypted,
+	                              const char *ext_name, const uint8_t *blob, size_t len);
 	/* Delete the blob of an extension on a topic. A blob that is not there is not an error. */
 	rr_status_t (*ext_blob_remove)(void *ctx, uint32_t topic_id, const char *ext_name);
 	/*

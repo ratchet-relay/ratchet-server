@@ -5,6 +5,7 @@
 #include "ratchet/core/endian.h"
 #include "ratchet/core/macros.h"
 #include "ratchet/core/mem.h"
+#include "ratchet/crypto/crypto.h"
 #include "ratchet/format/crc32c.h"
 #include "ratchet/format/ext_payload.h"
 #include "ratchet/format/extfile_payload.h"
@@ -14,7 +15,9 @@
 
 #define MAGIC 0x46585252u /* "RRXF" */
 #define FORMAT 1u
-#define HEAD_BYTES 20u /* magic, format, file version, two name lengths (2 each), data length */
+#define HEAD_BYTES                                                                                 \
+	24u /* magic, format, file version, two name lengths (2 each), flags, data length */
+#define FLAG_ENCRYPTED 1u
 #define PATH_BYTES 1024u
 #define TMP_NAME ".write.tmp"
 
@@ -43,12 +46,13 @@ static rr_status_t make_paths(paths_t *p, const char *base, const char *ext, con
 
 /* Write the file or its marker: the temporary file, fsync, rename, then fsync of the folder. */
 static rr_status_t write_at(const paths_t *p, const char *target, const char *ext, const char *name,
-                            uint32_t version, const uint8_t *data, size_t len)
+                            uint32_t version, const uint8_t *kek, const uint8_t *data, size_t len)
 {
 	rr_status_t st = RR_OK;
 	size_t ext_len = strlen(ext);
 	size_t name_len = strlen(name);
-	size_t size = HEAD_BYTES + ext_len + name_len + len + 4u;
+	size_t stored = len + (kek != NULL ? RR_SEALED_OVERHEAD : 0);
+	size_t size = HEAD_BYTES + ext_len + name_len + stored + 4u;
 	uint8_t *buf = rr_alloc(RR_MEM_TXLOG, size);
 
 	if (buf == NULL) {
@@ -60,11 +64,21 @@ static rr_status_t write_at(const paths_t *p, const char *target, const char *ex
 	rr_put_le32(buf + 8, version);
 	rr_put_le16(buf + 12, (uint16_t) ext_len);
 	rr_put_le16(buf + 14, (uint16_t) name_len);
-	rr_put_le32(buf + 16, (uint32_t) len);
+	rr_put_le32(buf + 16, kek != NULL ? FLAG_ENCRYPTED : 0);
+	rr_put_le32(buf + 20, (uint32_t) stored);
 	memcpy(buf + HEAD_BYTES, ext, ext_len);
 	memcpy(buf + HEAD_BYTES + ext_len, name, name_len);
 
-	if (len != 0) {
+	if (kek != NULL) {
+		/* The head and the names are the AAD: a file moved to another name or version fails. */
+		st = rr_crypto_seal(kek, buf, HEAD_BYTES + ext_len + name_len, data, len,
+		                    buf + HEAD_BYTES + ext_len + name_len);
+
+		if (st != RR_OK) {
+			rr_free(buf);
+			return st;
+		}
+	} else if (len != 0) {
 		memcpy(buf + HEAD_BYTES + ext_len + name_len, data, len);
 	}
 
@@ -112,7 +126,7 @@ static rr_status_t write_at(const paths_t *p, const char *target, const char *ex
 }
 
 rr_status_t rr_extfile_write(const char *base, const char *ext, const char *name, uint32_t version,
-                             const uint8_t *data, size_t len)
+                             const uint8_t *kek, const uint8_t *data, size_t len)
 {
 	paths_t p;
 	rr_status_t st = make_paths(&p, base, ext, name);
@@ -122,7 +136,7 @@ rr_status_t rr_extfile_write(const char *base, const char *ext, const char *name
 		return RR_ERR_INVALID;
 	}
 
-	st = write_at(&p, p.file, ext, name, version, data, len);
+	st = write_at(&p, p.file, ext, name, version, kek, data, len);
 
 	/* The file has the higher version now, so a marker that stays behind does no harm. */
 	if (st == RR_OK) {
@@ -136,7 +150,7 @@ rr_status_t rr_extfile_write(const char *base, const char *ext, const char *name
 
 /* The head and the two names, checked against the names that the caller asked for. */
 static bool head_ok(const uint8_t *buf, size_t got, const char *ext, const char *name,
-                    uint32_t *version, uint32_t *data_len)
+                    uint32_t *version, uint32_t *flags, uint32_t *data_len)
 {
 	size_t ext_len = strlen(ext);
 	size_t name_len = strlen(name);
@@ -144,14 +158,16 @@ static bool head_ok(const uint8_t *buf, size_t got, const char *ext, const char 
 	if (got < HEAD_BYTES + ext_len + name_len || rr_get_le32(buf) != MAGIC ||
 	    rr_get_le32(buf + 4) != FORMAT || rr_get_le32(buf + 8) == 0 ||
 	    rr_get_le16(buf + 12) != ext_len || rr_get_le16(buf + 14) != name_len ||
-	    rr_get_le32(buf + 16) > RR_EXTFILE_MAX_BYTES ||
+	    (rr_get_le32(buf + 16) & ~FLAG_ENCRYPTED) != 0 ||
+	    rr_get_le32(buf + 20) > RR_EXTFILE_MAX_BYTES + RR_SEALED_OVERHEAD ||
 	    memcmp(buf + HEAD_BYTES, ext, ext_len) != 0 ||
 	    memcmp(buf + HEAD_BYTES + ext_len, name, name_len) != 0) {
 		return false;
 	}
 
 	*version = rr_get_le32(buf + 8);
-	*data_len = rr_get_le32(buf + 16);
+	*flags = rr_get_le32(buf + 16);
+	*data_len = rr_get_le32(buf + 20);
 	return true;
 }
 
@@ -175,6 +191,7 @@ static rr_status_t head_version(const char *path, const char *ext, const char *n
 	uint8_t buf[HEAD_BYTES + RR_EXT_NAME_BYTES + RR_EXTFILE_NAME_MAX];
 	size_t got = 0;
 	uint32_t v = 0;
+	uint32_t flags = 0;
 	uint32_t data_len = 0;
 
 	st = rr_file_pread(&f, buf, sizeof(buf), 0, &got);
@@ -184,7 +201,7 @@ static rr_status_t head_version(const char *path, const char *ext, const char *n
 		return st;
 	}
 
-	if (!head_ok(buf, got, ext, name, &v, &data_len)) {
+	if (!head_ok(buf, got, ext, name, &v, &flags, &data_len)) {
 		return RR_ERR_CORRUPT;
 	}
 
@@ -217,7 +234,7 @@ rr_status_t rr_extfile_version(const char *base, const char *ext, const char *na
 }
 
 rr_status_t rr_extfile_read(const char *base, const char *ext, const char *name, uint32_t *version,
-                            uint8_t **data, size_t *len)
+                            const uint8_t *kek, uint8_t **data, size_t *len)
 {
 	paths_t p;
 	rr_status_t st = make_paths(&p, base, ext, name);
@@ -240,7 +257,7 @@ rr_status_t rr_extfile_read(const char *base, const char *ext, const char *name,
 
 	size_t fixed = HEAD_BYTES + strlen(ext) + strlen(name) + 4u;
 
-	if (st == RR_OK && (size < fixed || size > fixed + RR_EXTFILE_MAX_BYTES)) {
+	if (st == RR_OK && (size < fixed || size > fixed + RR_EXTFILE_MAX_BYTES + RR_SEALED_OVERHEAD)) {
 		st = RR_ERR_CORRUPT;
 	}
 
@@ -261,24 +278,35 @@ rr_status_t rr_extfile_read(const char *base, const char *ext, const char *name,
 	if (st == RR_OK) {
 		size_t n = (size_t) size;
 		uint32_t v = 0;
+		uint32_t flags = 0;
 		uint32_t data_len = 0;
 
-		if (got != n || !head_ok(buf, got, ext, name, &v, &data_len) ||
-		    n != fixed + (size_t) data_len || rr_get_le32(buf + n - 4u) != rr_crc32c(buf, n - 4u)) {
+		if (got != n || !head_ok(buf, got, ext, name, &v, &flags, &data_len) ||
+		    n != fixed + (size_t) data_len || rr_get_le32(buf + n - 4u) != rr_crc32c(buf, n - 4u) ||
+		    ((flags & FLAG_ENCRYPTED) != 0 && data_len < RR_SEALED_OVERHEAD)) {
 			st = RR_ERR_CORRUPT;
-		} else if (data_len == 0) {
-			*data = NULL;
-			*len = 0;
-			*version = v;
+		} else if (((flags & FLAG_ENCRYPTED) != 0) != (kek != NULL)) {
+			st = RR_ERR_INVALID;
 		} else {
-			*data = rr_alloc(RR_MEM_TXLOG, data_len);
+			size_t plain = kek != NULL ? (size_t) data_len - RR_SEALED_OVERHEAD : data_len;
+			uint8_t empty = 0;
+			uint8_t *out = plain != 0 ? rr_alloc(RR_MEM_TXLOG, plain) : NULL;
 
-			if (*data == NULL) {
+			if (plain != 0 && out == NULL) {
 				st = RR_ERR_NOMEM;
-			} else {
-				memcpy(*data, buf + fixed - 4u, data_len);
-				*len = data_len;
+			} else if (kek != NULL) {
+				st = rr_crypto_unseal(kek, buf, fixed - 4u, buf + fixed - 4u, data_len,
+				                      out != NULL ? out : &empty);
+			} else if (plain != 0) {
+				memcpy(out, buf + fixed - 4u, plain);
+			}
+
+			if (st == RR_OK) {
+				*data = out;
+				*len = plain;
 				*version = v;
+			} else {
+				rr_free(out);
 			}
 		}
 	}
@@ -310,7 +338,7 @@ rr_status_t rr_extfile_remove(const char *base, const char *ext, const char *nam
 	}
 
 	/* The marker first: a crash after it leaves both, and the file wins until the replay. */
-	st = write_at(&p, p.tomb, ext, name, version + 1u, NULL, 0);
+	st = write_at(&p, p.tomb, ext, name, version + 1u, NULL, NULL, 0);
 
 	if (st == RR_OK) {
 		st = rr_file_unlink(p.file);

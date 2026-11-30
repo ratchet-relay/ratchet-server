@@ -505,8 +505,18 @@ rr_status_t rr_server_ext_file_write(void *ctx, const char *ext, const char *nam
                                      const uint8_t *data, size_t len);
 rr_status_t rr_server_ext_file_remove(void *ctx, const char *ext, const char *name);
 
-rr_status_t rr_server_ext_blob_write(void *ctx, uint32_t topic_id, const char *ext_name,
-                                     const uint8_t *blob, size_t len);
+rr_status_t rr_server_ext_blob_write(void *ctx, uint32_t topic_id, bool encrypted,
+                                     const char *ext_name, const uint8_t *blob, size_t len);
+
+/*
+ * The key for a file of an extension that no topic owns: the KEK when [security]
+ * file_encryption_enabled is set, else NULL. For a topic blob use rr_server_topic_kek.
+ */
+const uint8_t *rr_server_files_kek(const struct rr_server *srv);
+
+/* The KEK for a topic: NULL when the topic is not encrypted. RR_ERR_INVALID when it is and there is
+ * no key. */
+rr_status_t rr_server_topic_kek(const struct rr_server *srv, bool encrypted, const uint8_t **kek);
 rr_status_t rr_server_ext_blob_remove(void *ctx, uint32_t topic_id, const char *ext_name);
 
 rr_status_t rr_server_drop_files(void *ctx, const rr_topic_def_t *def,

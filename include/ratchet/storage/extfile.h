@@ -11,23 +11,26 @@
  * reads, with a file version that the apply step moves. One file for each extension and name,
  * <base>/extensions/<extension>/global/<name>. The file has a magic, a format version, the file
  * version, the extension and file names, the data and a CRC32C, and is replaced atomically: a
- * temporary file, fsync, rename, then fsync of the folder. The file is not encrypted. The caller
- * serializes the writes and removals of one extension. The extension name must pass
- * rr_ext_name_valid and the file name rr_extfile_name_valid.
+ * temporary file, fsync, rename, then fsync of the folder. With a kek the data is sealed
+ * (rr_crypto_seal, the head and the names are the AAD) and the head says so. The kek is
+ * RR_KEY_BYTES long, or NULL for plain data: it must be given exactly when the file is sealed, else
+ * RR_ERR_INVALID. A wrong kek or a changed file gives RR_ERR_CRYPTO. The caller serializes the
+ * writes and removals of one extension. The extension name must pass rr_ext_name_valid and the file
+ * name rr_extfile_name_valid.
  */
 
 #define RR_EXTFILE_PATH_MAX 480u /* the longest base, in bytes */
 
 /* RR_ERR_INVALID for a bad name, a version of 0, a base that is too long, or too much data. */
 rr_status_t rr_extfile_write(const char *base, const char *ext, const char *name, uint32_t version,
-                             const uint8_t *data, size_t len);
+                             const uint8_t *kek, const uint8_t *data, size_t len);
 
 /*
  * *data is a new buffer that the caller frees with rr_free (NULL when *len is 0). RR_ERR_NOT_FOUND
  * when there is no file, RR_ERR_CORRUPT for a bad file.
  */
 rr_status_t rr_extfile_read(const char *base, const char *ext, const char *name, uint32_t *version,
-                            uint8_t **data, size_t *len);
+                            const uint8_t *kek, uint8_t **data, size_t *len);
 
 /*
  * The file version, read from the head of the file only: *version is 0 when there is no file.

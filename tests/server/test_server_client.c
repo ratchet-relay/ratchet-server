@@ -1786,7 +1786,7 @@ static int test_ext_command(void)
 		CHECK(type == RR_NET_FRAME_EXT_COMMAND_OK &&
 		      rr_net_ext_command_ok_decode(cmd_in, got, &ok) == RR_OK);
 		CHECK(ok.code == 0 && ok.reply_len == 4 && ok.reply[0] == 3);
-		CHECK(rr_extblob_read(ROOT "/n1", id, "test_cmds", &blob, &blob_len) == RR_OK);
+		CHECK(rr_extblob_read(ROOT "/n1", id, "test_cmds", NULL, &blob, &blob_len) == RR_OK);
 		CHECK(blob_len == 3 && memcmp(blob, "abc", 3) == 0);
 		rr_free(blob);
 
@@ -1815,7 +1815,7 @@ static int test_ext_command(void)
 		CHECK(type == RR_NET_FRAME_EXT_COMMAND_OK &&
 		      rr_net_ext_command_ok_decode(cmd_in, got, &ok) == RR_OK);
 		CHECK(ok.code == 0 && ok.reply[0] == 4);
-		CHECK(rr_extblob_read(ROOT "/n1", id, "test_cmds", &blob, &blob_len) == RR_OK);
+		CHECK(rr_extblob_read(ROOT "/n1", id, "test_cmds", NULL, &blob, &blob_len) == RR_OK);
 		CHECK(blob_len == 3 && memcmp(blob, "zbc", 3) == 0);
 		rr_free(blob);
 
@@ -1839,7 +1839,8 @@ static int test_ext_command(void)
 
 		CHECK(gfile_call(&admin, 40, "gput", 0, "g1", 5, &ok) == 0);
 		CHECK(ok.code == 0 && ok.reply_len == 4 && ok.reply[0] == 1);
-		CHECK(rr_extfile_read(ROOT "/n1", "test_cmds", "g1", &version, &data, &data_len) == RR_OK);
+		CHECK(rr_extfile_read(ROOT "/n1", "test_cmds", "g1", &version, NULL, &data, &data_len) ==
+		      RR_OK);
 		CHECK(version == 1 && data_len == 5 && memcmp(data, "qqqqq", 5) == 0);
 		rr_free(data);
 
@@ -1911,6 +1912,71 @@ static int test_ext_command(void)
 	rrt_client_close(&admin);
 	stop_nodes(1);
 	rr_ext_unload(m);
+	return 0;
+}
+
+/* With a key, the blob of an encrypted topic and the replicated files are sealed on disk. */
+static int test_ext_sealed(void)
+{
+	rr_ext_manager_t *m = NULL;
+	rr_ext_spec_t spec = {.path = EXT_COMMANDS};
+	rrt_client_t admin;
+	reply_t r;
+	rr_net_ext_command_ok_t ok;
+	uint8_t type = 0;
+	size_t got = 0;
+	uint32_t id = 0;
+	uint8_t kek[RR_KEY_BYTES];
+	uint8_t put[4 + 3] = {2, 0, 0, 0, 'a', 'b', 'c'};
+	uint8_t *data = NULL;
+	size_t data_len = 0;
+	uint32_t version = 0;
+
+	clean_nodes();
+	rm_tree(ROOT "/n1/topics/sealed");
+	remove(KEK);
+	CHECK(rr_crypto_create_kek(KEK) == RR_OK);
+	CHECK(rr_crypto_load_kek(KEK, kek) == RR_OK);
+	use_kek = true;
+	CHECK(rr_ext_load(&spec, 1, NULL, &m) == RR_OK);
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(create(&admin, 1, "sealed", 1, RR_NET_ENC_ON, &r) == 0 && is_ok(&r, 1, &id));
+	CHECK(ext_change(&admin, 2, "sealed", 1, 0, "test_cmds", NULL, &r) == 0);
+	CHECK(is_ext_ok(&r, 2, 0, 1, 2, 1, 0, 1));
+
+	CHECK(ext_cmd_body(&admin, 3, "test_cmds", "put", "sealed", put, sizeof(put), &type, &got) ==
+	      0);
+	CHECK(type == RR_NET_FRAME_EXT_COMMAND_OK &&
+	      rr_net_ext_command_ok_decode(cmd_in, got, &ok) == RR_OK);
+	CHECK(ok.code == 0 && ok.reply_len == 4 && ok.reply[0] == 3);
+	CHECK(gfile_call(&admin, 4, "gput", 0, "g1", 5, &ok) == 0 && ok.code == 0);
+
+	/* The handler reads the blob and the file back through the server. */
+	CHECK(ext_cmd(&admin, 5, "test_cmds", "get", "sealed", 0, &type, &got) == 0);
+	CHECK(type == RR_NET_FRAME_EXT_COMMAND_OK &&
+	      rr_net_ext_command_ok_decode(cmd_in, got, &ok) == RR_OK);
+	CHECK(ok.code == 0 && ok.reply_len == 11 && memcmp(ok.reply + 8, "abc", 3) == 0);
+	CHECK(gfile_call(&admin, 6, "gget", 0, "g1", 0, &ok) == 0);
+	CHECK(ok.code == 0 && ok.reply_len == 13 && memcmp(ok.reply + 8, "qqqqq", 5) == 0);
+
+	/* On disk both are sealed: the key opens them and no key is refused. */
+	CHECK(rr_extblob_read(ROOT "/n1", id, "test_cmds", kek, &data, &data_len) == RR_OK);
+	CHECK(data_len == 3 && memcmp(data, "abc", 3) == 0);
+	rr_free(data);
+	CHECK(rr_extblob_read(ROOT "/n1", id, "test_cmds", NULL, &data, &data_len) == RR_ERR_INVALID);
+	CHECK(rr_extfile_read(ROOT "/n1", "test_cmds", "g1", &version, kek, &data, &data_len) == RR_OK);
+	CHECK(data_len == 5 && memcmp(data, "qqqqq", 5) == 0);
+	rr_free(data);
+	CHECK(rr_extfile_read(ROOT "/n1", "test_cmds", "g1", &version, NULL, &data, &data_len) ==
+	      RR_ERR_INVALID);
+
+	rrt_client_close(&admin);
+	stop_nodes(1);
+	rr_ext_unload(m);
+	use_kek = false;
+	remove(KEK);
+	rm_tree(ROOT "/n1/topics/sealed");
 	return 0;
 }
 
@@ -5026,6 +5092,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_ext_command();
+	}
+
+	if (rc == 0) {
+		rc = test_ext_sealed();
 	}
 
 	if (rc == 0) {
