@@ -314,6 +314,19 @@ static int test_setting_check(void)
 	CHECK(!rr_ext_setting_check(&defs[6], "rel/f", NULL) &&
 	      !rr_ext_setting_check(&defs[6], "", "/d"));
 	CHECK(!rr_ext_setting_check(NULL, "1", "/d") && !rr_ext_setting_check(&defs[0], NULL, "/d"));
+
+	static const rr_ext_setting_def_t live[] = {
+	    RR_EXT_SETTING_ENTRY(RR_EXT_SETTING_U32, RR_EXT_SETTING_LIVE, "n", "5", 1, 100, NULL),
+	    RR_EXT_SETTING_ENTRY(RR_EXT_SETTING_SIZE, RR_EXT_SETTING_LIVE, "s", "1MB", 0, 0, NULL),
+	    RR_EXT_SETTING_ENTRY(RR_EXT_SETTING_SIZE, RR_EXT_SETTING_LIVE | RR_EXT_SETTING_DISK, "d",
+	                         "1MB", 0, 0, NULL),
+	    RR_EXT_SETTING_ENTRY(RR_EXT_SETTING_SIZE, RR_EXT_SETTING_LIVE | RR_EXT_SETTING_DISK_GLOBAL,
+	                         "g", "1MB", 0, 0, NULL),
+	};
+
+	CHECK(rr_ext_setting_check(&live[0], "5", "/d") && rr_ext_setting_check(&live[1], "2MB", "/d"));
+	CHECK(!rr_ext_setting_check(&live[2], "2MB", "/d") &&
+	      !rr_ext_setting_check(&live[3], "2MB", "/d"));
 	return 0;
 }
 
@@ -488,6 +501,15 @@ static uint64_t call_num(const rr_dl_t *dl, const char *name, int idx)
 	return ((uint64_t (*)(int)) fn)(idx);
 }
 
+static void call_set(const rr_dl_t *dl, const char *name, int value)
+{
+	rr_dl_fn_t fn = NULL;
+
+	if (rr_dl_sym(dl, name, &fn) == RR_OK) {
+		((void (*)(int)) fn)(value);
+	}
+}
+
 static const char *call_text(const rr_dl_t *dl, int idx)
 {
 	rr_dl_fn_t fn = NULL;
@@ -530,6 +552,49 @@ static int settings_values(const char *path)
 	CHECK(call_num(&dl, "rr_test_ext_num", 2) == 30000 && call_num(&dl, "rr_test_ext_num", 3) == 1);
 	CHECK(call_num(&dl, "rr_test_ext_num", 4) == 2 && strcmp(call_text(&dl, 0), "full") == 0);
 	CHECK(strcmp(call_text(&dl, 1), "/abs/y.dat") == 0 && strcmp(call_text(&dl, 2), "abc") == 0);
+
+	/* A reload sorts a new value by the declared flag, type, range and choices. */
+	CHECK(rr_ext_setting_change(m, "test_settings", "lcount", "50", "/d") ==
+	      RR_EXT_SETTING_CHANGE_LIVE);
+	CHECK(rr_ext_setting_change(m, "test_settings", "lcount", "101", "/d") ==
+	      RR_EXT_SETTING_CHANGE_INVALID);
+	CHECK(rr_ext_setting_change(m, "test_settings", "lcount", "x", "/d") ==
+	      RR_EXT_SETTING_CHANGE_INVALID);
+	CHECK(rr_ext_setting_change(m, "test_settings", "lmode", "full", "/d") ==
+	      RR_EXT_SETTING_CHANGE_LIVE);
+	CHECK(rr_ext_setting_change(m, "test_settings", "lmode", "turbo", "/d") ==
+	      RR_EXT_SETTING_CHANGE_INVALID);
+	CHECK(rr_ext_setting_change(m, "test_settings", "count", "7", "/d") ==
+	      RR_EXT_SETTING_CHANGE_RESTART);
+	CHECK(rr_ext_setting_change(m, "test_settings", "nope", "1", "/d") ==
+	      RR_EXT_SETTING_CHANGE_UNKNOWN);
+	CHECK(rr_ext_setting_change(m, "other", "lcount", "1", "/d") == RR_EXT_SETTING_CHANGE_NO_EXT);
+	CHECK(rr_ext_setting_change(NULL, "test_settings", "lcount", "1", "/d") ==
+	      RR_EXT_SETTING_CHANGE_NO_EXT);
+
+	/* Apply: all or nothing, the hook sees the new values, a refusal puts the old ones back. */
+	rr_ext_setting_change_item_t one[] = {{"lcount", "5", "50"}};
+	rr_ext_setting_change_item_t two[] = {{"lcount", "50", "60"}, {"lmode", "fast", "full"}};
+	rr_ext_setting_change_item_t bad[] = {{"lcount", "50", "70"}, {"lmode", "fast", "turbo"}};
+	rr_ext_setting_change_item_t slow[] = {{"count", "7", "8"}};
+
+	CHECK(rr_ext_settings_apply(m, "test_settings", one, 1, "/d") == RR_OK);
+	CHECK(call_num(&dl, "rr_test_ext_live_read", 0) == 50);
+	CHECK(call_num(&dl, "rr_test_ext_sc", 0) == 1 && call_num(&dl, "rr_test_ext_sc", 1) == 50);
+	CHECK(rr_ext_settings_apply(m, "test_settings", two, 2, "/d") == RR_OK);
+	CHECK(call_num(&dl, "rr_test_ext_live_read", 0) == 60 &&
+	      call_num(&dl, "rr_test_ext_live_read", 1) == 'f');
+	CHECK(call_num(&dl, "rr_test_ext_sc", 2) == 2 && call_num(&dl, "rr_test_ext_sc", 3) == 'f');
+	CHECK(rr_ext_settings_apply(m, "test_settings", bad, 2, "/d") == RR_ERR_INVALID);
+	CHECK(rr_ext_settings_apply(m, "test_settings", slow, 1, "/d") == RR_ERR_INVALID);
+	CHECK(call_num(&dl, "rr_test_ext_live_read", 0) == 60 &&
+	      call_num(&dl, "rr_test_ext_sc", 0) == 2);
+	call_set(&dl, "rr_test_ext_sc_result", 9);
+	CHECK(rr_ext_settings_apply(m, "test_settings", one, 1, "/d") == RR_ERR_DENIED);
+	CHECK(call_num(&dl, "rr_test_ext_live_read", 0) == 60 &&
+	      call_num(&dl, "rr_test_ext_sc", 0) == 3);
+	call_set(&dl, "rr_test_ext_sc_result", 0);
+	CHECK(rr_ext_settings_apply(m, "nope", one, 1, "/d") == RR_ERR_NOT_FOUND);
 	rr_ext_unload(m);
 	rr_dl_close(&dl);
 	return 0;

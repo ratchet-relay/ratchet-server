@@ -285,7 +285,50 @@ static int on_topic_ext_changed(void *ext_ctx, const rr_ext_topic_change_event_t
 	return g_tce_result;
 }
 
+static _Atomic int g_sc[4]; /* calls, lcount seen in the hook, item count, lmode letter */
+
+static _Atomic int g_sc_result;
+
+RR_EXT_EXPORT void rr_test_ext_sc_result(int result);
+RR_EXT_EXPORT uint64_t rr_test_ext_sc(int idx);
+RR_EXT_EXPORT uint64_t rr_test_ext_live_read(int idx);
+
+void rr_test_ext_sc_result(int result)
+{
+	g_sc_result = result;
+}
+
+uint64_t rr_test_ext_sc(int idx)
+{
+	return (uint64_t) g_sc[idx];
+}
+
+/* The live values now: idx 0 is lcount, idx 1 is the first letter of lmode. */
+uint64_t rr_test_ext_live_read(int idx)
+{
+	uint64_t n = 0;
+	const char *t = "?";
+
+	if (idx == 0) {
+		return g_host->get_u64(g_host->host_ctx, "lcount", &n) == 0 ? n : 0;
+	}
+
+	return g_host->get_string(g_host->host_ctx, "lmode", &t) == 0 ? (uint64_t) t[0] : 0;
+}
+
+static int on_settings_changed(void *ext_ctx, const rr_ext_settings_change_event_t *ev)
+{
+	(void) ext_ctx;
+
+	g_sc[1] = (int) rr_test_ext_live_read(0);
+	g_sc[2] = (int) ev->count;
+	g_sc[3] = (int) rr_test_ext_live_read(1);
+	g_sc[0]++;
+	return g_sc_result;
+}
+
 static const rr_ext_hooks_t g_hooks = {.size = sizeof(rr_ext_hooks_t),
+                                       .on_settings_changed = on_settings_changed,
                                        .on_topic_ext_changed = on_topic_ext_changed,
                                        .before_accept = before_accept,
                                        .after_accept = after_accept,
@@ -926,6 +969,9 @@ static int declare(const rr_ext_host_t *h)
 	    RR_EXT_ENUM("mode", "fast", "off,fast,full"),
 	    RR_EXT_PATH("file", "stats/x.dat", 100),
 	    RR_EXT_SECRET("token", "default-token", 0),
+	    RR_EXT_SETTING_ENTRY(RR_EXT_SETTING_U32, RR_EXT_SETTING_LIVE, "lcount", "5", 1, 100, NULL),
+	    RR_EXT_SETTING_ENTRY(RR_EXT_SETTING_ENUM, RR_EXT_SETTING_LIVE, "lmode", "fast", 0, 0,
+	                         "off,fast,full"),
 	};
 #else
 	rr_ext_setting_def_t count = {sizeof(count), RR_EXT_SETTING_U32, 0, "count", "5", 1, 100, NULL};
@@ -941,6 +987,11 @@ static int declare(const rr_ext_host_t *h)
 	rr_ext_setting_def_t token = {
 	    sizeof(token), RR_EXT_SETTING_STRING, RR_EXT_SETTING_SECRET, "token", "default-token", 0, 0,
 	    NULL};
+	rr_ext_setting_def_t lcount = {
+	    sizeof(lcount), RR_EXT_SETTING_U32, RR_EXT_SETTING_LIVE, "lcount", "5", 1, 100, NULL};
+	rr_ext_setting_def_t lmode = {
+	    sizeof(lmode),  RR_EXT_SETTING_ENUM, RR_EXT_SETTING_LIVE, "lmode", "fast", 0, 0,
+	    "off,fast,full"};
 #endif
 	const char *p = NULL;
 	uint64_t scratch = 0;
@@ -954,7 +1005,8 @@ static int declare(const rr_ext_host_t *h)
 	if (h->register_setting(c, &count) != 0 || h->register_setting(c, &cache) != 0 ||
 	    h->register_setting(c, &every) != 0 || h->register_setting(c, &on) != 0 ||
 	    h->register_setting(c, &mode) != 0 || h->register_setting(c, &file) != 0 ||
-	    h->register_setting(c, &token) != 0) {
+	    h->register_setting(c, &token) != 0 || h->register_setting(c, &lcount) != 0 ||
+	    h->register_setting(c, &lmode) != 0) {
 		return 1;
 	}
 #endif

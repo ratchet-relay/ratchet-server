@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "abi/ext.h"
 #include "config/config_diff.h"
 #include "core/log.h"
 #include "core/macros.h"
@@ -349,6 +350,82 @@ static void reopen_log_file(void)
 	}
 }
 
+#define RES_NONE (-1)
+
+/*
+ * The live items of [ext.<name>] are applied per extension, all or nothing. res[i] stays RES_NONE
+ * for every other change. A removed item (new value empty) cannot go back to its default here.
+ */
+static void apply_ext_settings(struct rr_server *srv, const rr_config_change_t *chg, size_t n,
+                               int *res)
+{
+	bool visited[CHANGES_MAX] = {false};
+
+	for (size_t i = 0; i < n; i++) {
+		res[i] = RES_NONE;
+	}
+
+	for (size_t i = 0; srv->ext != NULL && i < n; i++) {
+		if (visited[i] || strncmp(chg[i].section, "ext.", 4) != 0) {
+			continue;
+		}
+
+		const char *ext = chg[i].section + 4;
+		rr_ext_setting_change_item_t items[RR_EXT_SETTINGS_MAX];
+		size_t at[RR_EXT_SETTINGS_MAX];
+		size_t count = 0;
+		bool bad = false;
+
+		for (size_t j = i; j < n; j++) {
+			if (visited[j] || strcmp(chg[j].section, chg[i].section) != 0) {
+				continue;
+			}
+
+			visited[j] = true;
+
+			rr_ext_setting_change_t cls =
+			    chg[j].new_value[0] == '\0'
+			        ? RR_EXT_SETTING_CHANGE_RESTART
+			        : rr_ext_setting_change(*srv->ext, ext, chg[j].name, chg[j].new_value,
+			                                srv->cfg.global.datadir);
+
+			if (cls == RR_EXT_SETTING_CHANGE_INVALID) {
+				RR_LOG_ERROR("reload: invalid value, the settings of the extension stay "
+				             "([%s] %s)",
+				             chg[j].section, chg[j].name);
+				res[j] = RELOAD_FAILED;
+				bad = true;
+			} else if (cls == RR_EXT_SETTING_CHANGE_LIVE && count < RR_EXT_SETTINGS_MAX) {
+				items[count].key = chg[j].name;
+				items[count].old_value = chg[j].old_value;
+				items[count].new_value = chg[j].new_value;
+				at[count++] = j;
+			}
+		}
+
+		rr_status_t st = RR_ERR_INVALID;
+
+		if (!bad && count > 0) {
+			st = rr_ext_settings_apply(*srv->ext, ext, items, count, srv->cfg.global.datadir);
+		}
+
+		for (size_t k = 0; count > 0 && k < count; k++) {
+			res[at[k]] = st == RR_OK ? RELOAD_APPLIED : RELOAD_FAILED;
+
+			if (st == RR_OK) {
+				RR_LOG_INFO("reload: [%s] %s changed", chg[at[k]].section, chg[at[k]].name);
+			} else if (bad) {
+				RR_LOG_WARN("reload: [%s] %s not applied: another value of the extension is "
+				            "invalid",
+				            chg[at[k]].section, chg[at[k]].name);
+			} else {
+				RR_LOG_ERROR("reload: [%s] %s not applied, the old value stays (status = %d)",
+				             chg[at[k]].section, chg[at[k]].name, (int) st);
+			}
+		}
+	}
+}
+
 /* Apply the changes of cand that can change at run time, and report the others. */
 static void apply_changes(struct rr_server *srv, const rr_config_t *cand,
                           const rr_config_change_t *chg, size_t n)
@@ -357,14 +434,19 @@ static void apply_changes(struct rr_server *srv, const rr_config_t *cand,
 	size_t restart = 0;
 	size_t failed = 0;
 
+	int ext_res[CHANGES_MAX];
+
 	srv->reload_tls = 0;
+	apply_ext_settings(srv, chg, n, ext_res);
 
 	for (size_t i = 0; i < n; i++) {
 		apply_fn fn =
 		    chg[i].cls == RR_RELOAD_LIVE ? find_handler(chg[i].section, chg[i].name) : NULL;
 		reload_result_t res = RELOAD_RESTART;
 
-		if (chg[i].cls == RR_RELOAD_LIVE && fn == NULL) {
+		if (ext_res[i] != RES_NONE) {
+			res = (reload_result_t) ext_res[i];
+		} else if (chg[i].cls == RR_RELOAD_LIVE && fn == NULL) {
 			RR_LOG_ERROR("reload: no code applies [%s] %s, the running value stays "
 			             "(old = %s, new = %s)",
 			             chg[i].section, chg[i].name, chg[i].old_value, chg[i].new_value);
@@ -373,7 +455,7 @@ static void apply_changes(struct rr_server *srv, const rr_config_t *cand,
 			RR_LOG_WARN("reload: [%s] %s changed from '%s' to '%s': needs a restart, the running "
 			            "value stays",
 			            chg[i].section, chg[i].name, chg[i].old_value, chg[i].new_value);
-		} else {
+		} else if (fn != NULL) {
 			res = fn(srv, cand);
 
 			if (res == RELOAD_APPLIED) {

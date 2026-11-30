@@ -797,6 +797,82 @@ static int test_reload_extensions(void)
 	return 0;
 }
 
+static uint64_t ext_num(const rr_dl_t *dl, const char *name, int idx)
+{
+	rr_dl_fn_t fn = NULL;
+
+	if (rr_dl_sym(dl, name, &fn) != RR_OK) {
+		return 999999;
+	}
+
+	return ((uint64_t (*)(int)) fn)(idx);
+}
+
+static int write_ext_conf(const char *ext_lines)
+{
+	char text[1024];
+
+	snprintf(text, sizeof(text), "%s2\n[logging]\nlevel = info\n[extensions]\nextension = %s\n%s",
+	         CONF_HEAD, EXT_SETTINGS, ext_lines);
+	return write_conf(text);
+}
+
+/* A reload applies live [ext.<name>] items per extension, all or nothing. */
+static int test_reload_ext_settings(void)
+{
+	static rr_config_t cfg;
+	char err[256];
+	rr_server_t *srv = NULL;
+	rr_ext_manager_t *ext = NULL;
+	rr_dl_t dl;
+	rr_ext_spec_t spec = {EXT_SETTINGS};
+	rr_ext_settings_t none = {ROOT, NULL, 0, 0};
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	CHECK(write_ext_conf("") == 0);
+	rr_config_defaults(&cfg);
+	CHECK(rr_config_load(&cfg, ROOT, CONF, err, sizeof(err)) == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+	cfg.global.txlog_file_bytes = 4ull << 20;
+	rr_log_set_level(RR_LOG_INFO);
+	CHECK(rr_dl_open(EXT_SETTINGS, &dl) == RR_OK);
+	CHECK(rr_ext_load(&spec, 1, &none, &ext) == RR_OK && ext != NULL);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	rr_server_set_extensions(srv, &ext);
+	CHECK(tick_for(srv, 100) == 0);
+
+	CHECK(rr_ext_count(ext) == 1 && ext_num(&dl, "rr_test_ext_live_read", 0) == 5);
+
+	CHECK(write_ext_conf("[ext.test_settings]\nlcount = 50\nlmode = full\n") == 0);
+	rr_server_request_reload(srv);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(ext_num(&dl, "rr_test_ext_live_read", 0) == 50 &&
+	      ext_num(&dl, "rr_test_ext_live_read", 1) == 'f');
+	CHECK(ext_num(&dl, "rr_test_ext_sc", 0) == 1 && ext_num(&dl, "rr_test_ext_sc", 2) == 2);
+
+	/* One bad value rejects every live value of that extension. */
+	CHECK(write_ext_conf("[ext.test_settings]\nlcount = 500\nlmode = off\n") == 0);
+	rr_server_request_reload(srv);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(ext_num(&dl, "rr_test_ext_live_read", 0) == 50 &&
+	      ext_num(&dl, "rr_test_ext_live_read", 1) == 'f' &&
+	      ext_num(&dl, "rr_test_ext_sc", 0) == 1);
+
+	/* A restart-only item next to a live one: the live one applies, the other keeps its value. */
+	CHECK(write_ext_conf("[ext.test_settings]\nlcount = 60\nlmode = full\ncount = 9\n") == 0);
+	rr_server_request_reload(srv);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(ext_num(&dl, "rr_test_ext_live_read", 0) == 60 &&
+	      ext_num(&dl, "rr_test_ext_num", 0) == 5 && ext_num(&dl, "rr_test_ext_sc", 0) == 2);
+
+	rr_server_destroy(srv);
+	rr_ext_unload(ext);
+	rr_dl_close(&dl);
+	rr_log_set_level(RR_LOG_ERROR);
+	return 0;
+}
+
 static int ext_state(rr_server_t *srv, const char *topic, uint32_t *version, uint32_t *count)
 {
 	rr_server_ext_spec_t spec = {0};
@@ -1226,8 +1302,8 @@ int main(void)
 	    test_topics(true) != 0 || test_topic_settings_frozen() != 0 ||
 	    test_topic_file_lost() != 0 || test_topic_drop_crash() != 0 || test_compaction(0, 1) != 0 ||
 	    test_compaction(1u << 20, 0) != 0 || test_reload() != 0 || test_reload_table() != 0 ||
-	    test_reload_extensions() != 0 || test_topic_ext() != 0 || test_ext_missing() != 0 ||
-	    test_ext_file() != 0 || test_run_and_stop() != 0) {
+	    test_reload_extensions() != 0 || test_reload_ext_settings() != 0 || test_topic_ext() != 0 ||
+	    test_ext_missing() != 0 || test_ext_file() != 0 || test_run_and_stop() != 0) {
 		clean();
 		return 1;
 	}

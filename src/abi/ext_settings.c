@@ -89,7 +89,7 @@ static bool parse_path(const char *base, const char *text, char *out)
 
 /* Parse text into the setting. False when it is not valid for the definition. */
 static bool parse_value(const char *base, const rr_ext_setting_def_t *d, const char *text,
-                        ext_setting_t *out)
+                        ext_value_t *out)
 {
 	bool b = false;
 	size_t max = d->max != 0 && d->max < TEXT_LIMIT ? (size_t) d->max : TEXT_LIMIT;
@@ -145,12 +145,15 @@ static bool def_valid(const rr_ext_setting_def_t *d)
 	       d->type >= RR_EXT_SETTING_U32 && d->type <= RR_EXT_SETTING_PATH &&
 	       ((d->flags & (RR_EXT_SETTING_DISK | RR_EXT_SETTING_DISK_GLOBAL)) == 0 ||
 	        d->type == RR_EXT_SETTING_SIZE) &&
-	       (d->type != RR_EXT_SETTING_ENUM || (d->choices != NULL && d->choices[0] != '\0'));
+	       ((d->flags & RR_EXT_SETTING_LIVE) == 0 ||
+	        (d->flags & (RR_EXT_SETTING_DISK | RR_EXT_SETTING_DISK_GLOBAL)) == 0) &&
+	       (d->type != RR_EXT_SETTING_ENUM || (d->choices != NULL && d->choices[0] != '\0')) &&
+	       (d->choices == NULL || strlen(d->choices) < RR_EXT_CHOICES_BYTES);
 }
 
 bool rr_ext_setting_check(const rr_ext_setting_def_t *def, const char *value, const char *base_dir)
 {
-	ext_setting_t scratch;
+	ext_value_t scratch;
 
 	memset(&scratch, 0, sizeof(scratch));
 
@@ -182,7 +185,11 @@ int rr_ext_setting_register(void *host_ctx, const rr_ext_setting_def_t *def)
 		return -1;
 	}
 
-	if (!parse_value(base_dir_of(s), def, text, out)) {
+	ext_value_t v;
+
+	memset(&v, 0, sizeof(v));
+
+	if (!parse_value(base_dir_of(s), def, text, &v)) {
 		s->settings_failed = true;
 		RR_LOG_ERROR("extension %s: invalid value (line %u, [ext.%s] %s = %s)", s->name,
 		             item != NULL ? item->line : 0u, s->name, def->key, secret ? "<hidden>" : text);
@@ -190,8 +197,13 @@ int rr_ext_setting_register(void *host_ctx, const rr_ext_setting_def_t *def)
 	}
 
 	snprintf(out->key, sizeof(out->key), "%s", def->key);
+	atomic_store(&out->num, v.num);
+	memcpy(out->text[0], v.text, sizeof(v.text));
+	snprintf(out->choices, sizeof(out->choices), "%s", def->choices != NULL ? def->choices : "");
 	out->type = def->type;
 	out->flags = def->flags;
+	out->min = def->min;
+	out->max = def->max;
 	s->setting_count++;
 
 	if (item != NULL) {
@@ -243,8 +255,125 @@ int rr_ext_setting_get_string(void *host_ctx, const char *key, const char **out)
 		return -1;
 	}
 
-	*out = t->text;
+	*out = t->text[atomic_load_explicit(&t->cur, memory_order_acquire)];
 	return 0;
+}
+
+rr_ext_setting_change_t rr_ext_setting_change(const rr_ext_manager_t *m, const char *ext,
+                                              const char *key, const char *value,
+                                              const char *base_dir)
+{
+	for (size_t i = 0; m != NULL && ext != NULL && key != NULL && value != NULL && i < m->count;
+	     i++) {
+		const ext_slot_t *s = &m->slots[i];
+
+		if (strcmp(s->name, ext) != 0) {
+			continue;
+		}
+
+		for (size_t j = 0; j < s->setting_count; j++) {
+			const ext_setting_t *t = &s->settings[j];
+			ext_value_t scratch;
+
+			if (strcmp(t->key, key) != 0) {
+				continue;
+			}
+
+			if ((t->flags & RR_EXT_SETTING_LIVE) == 0) {
+				return RR_EXT_SETTING_CHANGE_RESTART;
+			}
+
+			rr_ext_setting_def_t d = {sizeof(d), t->type, t->flags, t->key,
+			                          NULL,      t->min,  t->max,   t->choices};
+
+			memset(&scratch, 0, sizeof(scratch));
+
+			return parse_value(base_dir, &d, value, &scratch) ? RR_EXT_SETTING_CHANGE_LIVE
+			                                                  : RR_EXT_SETTING_CHANGE_INVALID;
+		}
+
+		return RR_EXT_SETTING_CHANGE_UNKNOWN;
+	}
+
+	return RR_EXT_SETTING_CHANGE_NO_EXT;
+}
+
+static ext_setting_t *find_live(ext_slot_t *s, const char *key)
+{
+	ext_setting_t *t = find(s, key);
+
+	return t != NULL && (t->flags & RR_EXT_SETTING_LIVE) != 0 ? t : NULL;
+}
+
+rr_status_t rr_ext_settings_apply(rr_ext_manager_t *m, const char *ext,
+                                  const rr_ext_setting_change_item_t *items, size_t count,
+                                  const char *base_dir)
+{
+	ext_slot_t *s = NULL;
+	ext_setting_t *t[RR_EXT_SETTINGS_MAX];
+	ext_value_t v[RR_EXT_SETTINGS_MAX];
+	uint64_t old_num[RR_EXT_SETTINGS_MAX];
+	unsigned old_cur[RR_EXT_SETTINGS_MAX];
+
+	for (size_t i = 0; m != NULL && ext != NULL && i < m->count; i++) {
+		if (strcmp(m->slots[i].name, ext) == 0) {
+			s = &m->slots[i];
+		}
+	}
+
+	if (s == NULL) {
+		return RR_ERR_NOT_FOUND;
+	}
+
+	if (items == NULL || count == 0 || count > RR_EXT_SETTINGS_MAX) {
+		return RR_ERR_INVALID;
+	}
+
+	for (size_t i = 0; i < count; i++) {
+		t[i] = items[i].key != NULL ? find_live(s, items[i].key) : NULL;
+
+		if (t[i] == NULL || items[i].new_value == NULL) {
+			return RR_ERR_INVALID;
+		}
+
+		rr_ext_setting_def_t d = {sizeof(d), t[i]->type, t[i]->flags, t[i]->key,
+		                          NULL,      t[i]->min,  t[i]->max,   t[i]->choices};
+
+		memset(&v[i], 0, sizeof(v[i]));
+
+		if (!parse_value(base_dir, &d, items[i].new_value, &v[i])) {
+			return RR_ERR_INVALID;
+		}
+	}
+
+	for (size_t i = 0; i < count; i++) {
+		old_num[i] = atomic_load(&t[i]->num);
+		old_cur[i] = atomic_load(&t[i]->cur);
+		memcpy(t[i]->text[old_cur[i] ^ 1u], v[i].text, sizeof(v[i].text));
+		atomic_store(&t[i]->num, v[i].num);
+		atomic_store_explicit(&t[i]->cur, old_cur[i] ^ 1u, memory_order_release);
+	}
+
+	if (!s->has_hooks || s->hooks.on_settings_changed == NULL) {
+		return RR_OK;
+	}
+
+	rr_ext_settings_change_event_t ev = {(uint32_t) sizeof(ev), (uint32_t) count, items, s->name,
+	                                     rr_hooks_now_us()};
+	int code = s->hooks.on_settings_changed(s->hooks.ctx, &ev);
+
+	if (code == 0) {
+		return RR_OK;
+	}
+
+	for (size_t i = 0; i < count; i++) {
+		atomic_store(&t[i]->num, old_num[i]);
+		atomic_store_explicit(&t[i]->cur, old_cur[i], memory_order_release);
+	}
+
+	RR_LOG_ERROR("extension %s refused new settings, the old values are back (code = %d)", s->name,
+	             code);
+	return RR_ERR_DENIED;
 }
 
 bool rr_ext_settings_all_used(const ext_slot_t *s)
