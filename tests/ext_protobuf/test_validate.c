@@ -5,6 +5,7 @@
 
 #include "rr_protobuf_utf8.h"
 #include "rr_protobuf_validate.h"
+#include "rr_protobuf_verdict.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \
@@ -861,6 +862,47 @@ static int test_hostile(void)
 	return 0;
 }
 
+/* The text of a rejection holds the reason and numbers, and is cut to fit. */
+static int test_verdict_text(void)
+{
+	rr_pb_verdict_t v;
+	char text[200];
+
+	memset(&v, 0, sizeof(v));
+	v.code = RR_PB_V_WIRE_TYPE;
+	v.field = 14;
+	v.offset = 120;
+	CHECK(rr_pb_verdict_text(&v, text, sizeof(text)) == strlen(text));
+	CHECK(strcmp(text, "wrong wire type for field 14, offset 120") == 0);
+
+	v.depth = 3;
+	v.path[0] = 3;
+	v.path[1] = 17;
+	v.path[2] = 2047;
+	rr_pb_verdict_text(&v, text, sizeof(text));
+	CHECK(strcmp(text, "wrong wire type for field 14 at path 3.17.2047, offset 120") == 0);
+
+	v.code = RR_PB_V_NO_VERSION;
+	v.field = 0;
+	v.depth = 0;
+	rr_pb_verdict_text(&v, text, sizeof(text));
+	CHECK(strcmp(text, "no accepted version fits the message, offset 120") == 0);
+
+	/* A small buffer: cut, and always ended with a zero byte. */
+	for (size_t cap = 1; cap < 30; cap++) {
+		char small[32];
+
+		memset(small, 'x', sizeof(small));
+
+		size_t n = rr_pb_verdict_text(&v, small, cap);
+
+		CHECK(n == strlen(small) && n < cap && small[cap] == 'x');
+	}
+
+	CHECK(rr_pb_verdict_text(&v, text, 0) == 0);
+	return 0;
+}
+
 int main(void)
 {
 	static unsigned char scratch_mem[ARENA_BYTES];
@@ -896,6 +938,7 @@ int main(void)
 	CHECK(test_vtable_nomem() == 0);
 	CHECK(test_hostile() == 0);
 	CHECK(test_versions() == 0);
+	CHECK(test_verdict_text() == 0);
 
 	printf("ext_protobuf_validate ok\n");
 	return 0;
