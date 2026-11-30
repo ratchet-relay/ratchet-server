@@ -4669,6 +4669,15 @@ static int is_health(const reply_t *r, uint32_t rid, uint8_t state, uint32_t rea
 	       ok.state == state && ok.reasons == reasons;
 }
 
+static int node_list_for(rrt_client_t *c, uint32_t rid, reply_t *r)
+{
+	uint8_t body[RR_NET_NODE_LIST_BYTES];
+
+	rr_net_node_list_encode(rid, body);
+	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_NODE_LIST, body, sizeof(body)) == 0);
+	return recv_reply(c, r);
+}
+
 static int test_health(void)
 {
 	rrt_client_t admin;
@@ -4686,6 +4695,8 @@ static int test_health(void)
 	CHECK(is_acl_ok(&r, 1, 1));
 	CHECK(health_for(&user, 2, &r) == 0);
 	CHECK(is_error(&r, 2, RR_NET_ERR_DENIED));
+	CHECK(node_list_for(&user, 20, &r) == 0);
+	CHECK(is_error(&r, 20, RR_NET_ERR_DENIED));
 
 	/* Monitor on "*" shows it, and admin does too. */
 	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 3, 1, RR_NET_ACL_MONITOR, USER, "*", &r) == 0);
@@ -4694,6 +4705,16 @@ static int test_health(void)
 	CHECK(is_health(&r, 4, RR_NET_HEALTH_STATE_OK, 0));
 	CHECK(health_for(&admin, 5, &r) == 0);
 	CHECK(is_health(&r, 5, RR_NET_HEALTH_STATE_OK, 0));
+
+	/* The node list holds this node as voting leader, ok, with a live report. */
+	rr_net_node_list_ok_t nl;
+
+	CHECK(node_list_for(&user, 6, &r) == 0);
+	CHECK(r.type == RR_NET_FRAME_NODE_LIST_OK);
+	CHECK(rr_net_node_list_ok_decode(r.body, r.len, &nl) == RR_OK);
+	CHECK(nl.request_id == 6 && nl.count == 1);
+	CHECK(nl.rows[0].flags == (RR_NET_NODE_VOTING | RR_NET_NODE_LEADER | RR_NET_NODE_SELF));
+	CHECK(nl.rows[0].state == RR_NET_HEALTH_STATE_OK && nl.rows[0].age_ms == 0);
 
 	/* A body of the wrong size is refused. */
 	CHECK(rrt_client_send_frame(&user, RR_NET_FRAME_HEALTH, bad, sizeof(bad)) == 0);

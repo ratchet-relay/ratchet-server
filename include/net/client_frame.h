@@ -428,6 +428,37 @@ rr_status_t rr_net_health_ok_encode(const rr_net_health_ok_t *m, uint8_t out[RR_
 /* RR_ERR_CORRUPT for a wrong length, a state above unhealthy or a reserved byte that is not zero. */
 rr_status_t rr_net_health_ok_decode(const uint8_t *body, size_t len, rr_net_health_ok_t *out);
 
+typedef struct rr_net_node_row {
+	int32_t id;
+	uint8_t flags; /* RR_NET_NODE_VOTING, _LEADER, _SELF */
+	uint8_t state; /* RR_NET_HEALTH_STATE_* or RR_NET_NODE_STATE_UNKNOWN */
+	uint16_t port;
+	uint32_t reasons;
+	uint32_t age_ms; /* RR_NET_NODE_AGE_NONE for no report */
+	char host[RR_NET_NODE_HOST_MAX + 1];
+} rr_net_node_row_t;
+
+typedef struct rr_net_node_list_ok {
+	uint32_t request_id;
+	uint32_t count; /* at most RR_NET_NODES_MAX */
+	rr_net_node_row_t rows[RR_NET_NODES_MAX];
+} rr_net_node_list_ok_t;
+
+/* NODE_LIST. out has RR_NET_NODE_LIST_BYTES bytes. */
+void rr_net_node_list_encode(uint32_t request_id, uint8_t out[RR_NET_NODE_LIST_BYTES]);
+
+/* RR_ERR_CORRUPT for a wrong length. */
+rr_status_t rr_net_node_list_decode(const uint8_t *body, size_t len, uint32_t *request_id);
+
+/*
+ * NODE_LIST_OK. out has RR_NET_NODE_LIST_OK_MAX bytes. RR_ERR_INVALID for too many rows, a state
+ * that is not known, a host above 63 bytes or a row with unknown flag bits.
+ */
+rr_status_t rr_net_node_list_ok_encode(const rr_net_node_list_ok_t *m, uint8_t *out, size_t *len);
+
+/* RR_ERR_CORRUPT for a wrong length or any rule above. */
+rr_status_t rr_net_node_list_ok_decode(const uint8_t *body, size_t len, rr_net_node_list_ok_t *out);
+
 /* NODE_HEALTH. out has RR_NET_NODE_HEALTH_BYTES bytes. RR_ERR_INVALID for a state above unhealthy. */
 rr_status_t rr_net_node_health_encode(uint8_t state, uint32_t reasons,
                                       uint8_t out[RR_NET_NODE_HEALTH_BYTES]);

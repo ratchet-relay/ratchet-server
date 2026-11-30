@@ -53,9 +53,9 @@ void rr_server_set_extensions(rr_server_t *srv, rr_ext_manager_t **ext);
 int rr_server_ext_health(const rr_server_t *srv);
 
 /*
- * The health of a node as the leader knows it: 1 and the state and reasons (RR_NET_HEALTH_STATE_*
+ * The health of a node as this node knows it: 1 and the state and reasons (RR_NET_HEALTH_STATE_*
  * and the reason bits of net/protocol.h) for this node and for a peer with a recent report, else 0.
- * A peer's report counts for 15 s. Only a leader holds peer reports. Safe from any thread.
+ * A peer's report counts for 15 s. Safe from any thread.
  */
 int rr_server_node_health(rr_server_t *srv, int32_t node, uint8_t *state, uint32_t *reasons);
 

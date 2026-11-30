@@ -1976,7 +1976,7 @@ static int test_ext_loaded(void)
 	return 0;
 }
 
-/* Followers report their health to the leader. A silent node ages out. */
+/* Every node reports its health to every peer. A silent node ages out. */
 static int test_node_health(void)
 {
 	int leader = -1;
@@ -1991,32 +1991,38 @@ static int test_node_health(void)
 	for (int t = 0; t < 400; t++) {
 		int known = 0;
 
-		for (int i = 0; i < NODES; i++) {
-			known += rr_server_node_health(srv[leader], i + 1, &state, &reasons) == 1;
+		for (int n = 0; n < NODES; n++) {
+			for (int i = 0; i < NODES; i++) {
+				known += rr_server_node_health(srv[n], i + 1, &state, &reasons) == 1;
+			}
 		}
 
-		if (known == NODES) {
+		if (known == NODES * NODES) {
 			break;
 		}
 
 		tick_for(50);
 	}
 
-	for (int i = 0; i < NODES; i++) {
-		state = 9;
-		reasons = 9;
-		CHECK(rr_server_node_health(srv[leader], i + 1, &state, &reasons) == 1);
-		CHECK(state == RR_NET_HEALTH_STATE_OK && reasons == 0);
+	for (int n = 0; n < NODES; n++) {
+		for (int i = 0; i < NODES; i++) {
+			state = 9;
+			reasons = 9;
+			CHECK(rr_server_node_health(srv[n], i + 1, &state, &reasons) == 1);
+			CHECK(state == RR_NET_HEALTH_STATE_OK && reasons == 0);
+		}
 	}
 
 	down = (leader + 1) % NODES;
 	other = (leader + 2) % NODES;
-	CHECK(rr_server_node_health(srv[down], other + 1, &state, &reasons) == 0);
-
 	rr_server_destroy(srv[down]);
 	srv[down] = NULL;
 	tick_for(15500);
+
+	/* The leader and the other follower both lose the report of the stopped node. */
 	CHECK(rr_server_node_health(srv[leader], down + 1, &state, &reasons) == 0);
+	CHECK(rr_server_node_health(srv[other], down + 1, &state, &reasons) == 0);
+	CHECK(rr_server_node_health(srv[other], leader + 1, &state, &reasons) == 1);
 	CHECK(rr_server_node_health(srv[leader], other + 1, &state, &reasons) == 1);
 
 	for (int i = 0; i < NODES; i++) {

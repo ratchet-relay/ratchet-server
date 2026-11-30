@@ -353,6 +353,34 @@ rrc_status_t rrc_topic_ext(rrc_conn_t *conn, const char *name, const rrc_topic_e
  */
 rrc_status_t rrc_health(rrc_conn_t *conn, int *state, uint32_t *reasons);
 
+/* The state of a node that the answering node holds no recent report of. */
+#define RRC_HEALTH_UNKNOWN 255
+
+#define RRC_NODE_HOST_MAX 63u
+#define RRC_NODE_REPORT_NONE 0xFFFFFFFFu
+
+typedef struct rrc_node {
+	int32_t id;
+	int voting;
+	int leader;
+	int self; /* the node of this connection */
+	int state; /* RRC_HEALTH_OK, _DEGRADED, _UNHEALTHY or RRC_HEALTH_UNKNOWN */
+	uint32_t reasons;
+	uint32_t report_age_ms; /* RRC_NODE_REPORT_NONE when the node never reported */
+	uint16_t port;
+	char host[RRC_NODE_HOST_MAX + 1];
+} rrc_node_t;
+
+/*
+ * The members of the group and their health, as the node of this connection knows them. Any node
+ * answers: the request is not redirected. Needs monitor or admin on "*". On success *nodes is an
+ * array of *count entries in the order of the node that answered, released by rrc_node_free.
+ */
+rrc_status_t rrc_node_list(rrc_conn_t *conn, rrc_node_t **nodes, size_t *count);
+
+/* Safe with NULL. */
+void rrc_node_free(rrc_node_t *nodes);
+
 #define RRC_EXT_OP_MAX 31u
 #define RRC_EXT_TEXT_MAX 256u
 #define RRC_EXT_BODY_MAX (1024u * 1024u)

@@ -37,7 +37,7 @@
  * EXT_LOADED: the body is a count (1) and that many names, each length (1) and bytes. A node sends
  * the full list of its loaded extensions to the leader and sends it again. It has no reply.
  * NODE_HEALTH: the body is state (1), reserved (3, zero) and reasons (4), as in HEALTH_OK. A node
- * sends it to the leader when it changes and every few seconds. It has no reply.
+ * sends it to every peer when it changes and every few seconds. It has no reply.
  */
 #define RR_NET_AUX_BODY_MAX (64u * 1024u)
 
@@ -167,6 +167,13 @@
  *   HEALTH_OK:       request id (4), state (1: 0 ok, 1 degraded, 2 unhealthy), reserved (3, zero),
  *                    reasons (4, a mask of the HEALTH_* bits, zero for ok). A node whose Raft thread
  *                    has not ticked for a while answers ERROR with BUSY: no answer means unhealthy.
+ *   NODE_LIST:       request id (4). It needs monitor or admin on "*". Any node answers from its
+ *                    own view, so it is never redirected.
+ *   NODE_LIST_OK:    request id (4), node count (4), then one row per member: node id (4), flags (1:
+ *                    bit 0 voting, bit 1 leader, bit 2 the node that answered), state (1: the HEALTH_OK
+ *                    states, or 255 when this node has no recent report), port (2), reasons (4),
+ *                    report age in ms (4, 0xFFFFFFFF when there is no report), host length (1), host
+ *                    (at most 63 bytes). The row of the answering node is its live state with age 0.
  *   PONG:            token (8). A node that sends no PING counts any frame as a sign of life. With
  *                    [server] client_keepalive_ms above 0 the node sends a PING to a connection
  *                    that was silent for that long, and closes it after three times that long.
@@ -218,6 +225,20 @@
 #define RR_NET_HEALTH_BYTES 4u
 #define RR_NET_HEALTH_OK_BYTES 12u
 #define RR_NET_NODE_HEALTH_BYTES 8u
+#define RR_NET_NODE_LIST_BYTES 4u
+#define RR_NET_NODE_LIST_OK_FIXED 8u
+#define RR_NET_NODE_ROW_FIXED 17u
+#define RR_NET_NODE_HOST_MAX 63u
+#define RR_NET_NODES_MAX 16u
+#define RR_NET_NODE_LIST_OK_MAX \
+	(RR_NET_NODE_LIST_OK_FIXED + RR_NET_NODES_MAX * (RR_NET_NODE_ROW_FIXED + RR_NET_NODE_HOST_MAX))
+
+/* Flag bits of a NODE_LIST_OK row, its state for no report, and its age for no report. */
+#define RR_NET_NODE_VOTING 1u
+#define RR_NET_NODE_LEADER 2u
+#define RR_NET_NODE_SELF 4u
+#define RR_NET_NODE_STATE_UNKNOWN 255u
+#define RR_NET_NODE_AGE_NONE 0xFFFFFFFFu
 
 /* States of HEALTH_OK. */
 #define RR_NET_HEALTH_STATE_OK 0u
@@ -329,7 +350,7 @@ typedef enum rr_net_frame_type {
 	RR_NET_FRAME_LEASE_REQUEST = 5, /* a node's consumers that want the active role */
 	RR_NET_FRAME_LEASE_RELEASE = 6, /* a consumer of a node that gives the active role up */
 	RR_NET_FRAME_EXT_LOADED = 7,    /* a node's loaded extension names for the leader */
-	RR_NET_FRAME_NODE_HEALTH = 8,   /* a node's health state for the leader */
+	RR_NET_FRAME_NODE_HEALTH = 8,   /* a node's health state for its peers */
 
 	RR_NET_FRAME_CLIENT_HELLO = 16,    /* the first frame of a client connection */
 	RR_NET_FRAME_SERVER_HELLO = 17,    /* the reply to CLIENT_HELLO */
@@ -373,7 +394,9 @@ typedef enum rr_net_frame_type {
 	RR_NET_FRAME_EXT_COMMAND_OK = 55,  /* the reply to EXT_COMMAND */
 	RR_NET_FRAME_EXT_REJECTED = 56,    /* the reply to a PUBLISH that a validate hook rejected */
 	RR_NET_FRAME_HEALTH = 57,          /* request: the health of this node */
-	RR_NET_FRAME_HEALTH_OK = 58        /* the reply to HEALTH */
+	RR_NET_FRAME_HEALTH_OK = 58,       /* the reply to HEALTH */
+	RR_NET_FRAME_NODE_LIST = 59,       /* request: the members and their health */
+	RR_NET_FRAME_NODE_LIST_OK = 60     /* the reply to NODE_LIST */
 } rr_net_frame_type_t;
 
 /* Codes of an ERROR frame. Codes marked retry may succeed when the client tries again. */

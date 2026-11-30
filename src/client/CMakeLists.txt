@@ -5,6 +5,7 @@ add_library(rr_client SHARED
 	client_error.c
 	client_ext.c
 	client_health.c
+	client_node.c
 	client_link.c
 	client_publish.c
 	client_request.c
