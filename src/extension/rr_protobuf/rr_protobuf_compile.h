@@ -44,17 +44,26 @@ typedef struct {
 } rr_pb_cfield_t;
 
 typedef struct {
+	uint16_t lo;
+	uint16_t hi; /* inclusive */
+} rr_pb_crange_t;
+
+typedef struct {
 	rr_pb_str_t name; /* the full name */
 	uint16_t field_count;
 	uint16_t oneof_count;
 	uint16_t max_number;
-	rr_pb_cfield_t *fields; /* sorted by number */
+	uint16_t reserved_count;
+	rr_pb_cfield_t *fields;   /* sorted by number */
+	rr_pb_crange_t *reserved; /* the reserved numbers, in source order */
 } rr_pb_cmsg_t;
 
 typedef struct {
 	rr_pb_str_t name;
 	uint16_t count;
-	uint16_t *numbers; /* sorted, no repeat */
+	uint16_t reserved_count;
+	uint16_t *numbers;        /* sorted, no repeat */
+	rr_pb_crange_t *reserved; /* the reserved numbers, in source order */
 } rr_pb_cenum_t;
 
 /* Everything in a schema is in the out allocator and does not point into the source. */
