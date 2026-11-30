@@ -9,3 +9,7 @@ add_test(NAME thread COMMAND test_thread)
 add_executable(test_region test_region.c)
 target_link_libraries(test_region PRIVATE rr_platform)
 add_test(NAME region COMMAND test_region)
+
+add_executable(test_memory test_memory.c)
+target_link_libraries(test_memory PRIVATE rr_platform)
+add_test(NAME memory COMMAND test_memory)

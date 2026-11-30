@@ -12,6 +12,70 @@
 		}                                                                                          \
 	} while (0)
 
+static int test_ext(void)
+{
+	rr_mem_stats_t s;
+	rr_mem_stats_t g;
+	int64_t gauge0 = rr_gauge_get(&rr_stats_global()->memory_used_bytes);
+
+	/* The EXT tag is not in the global counter, and the two limits are independent. */
+	rr_mem_set_limit(1000);
+	rr_mem_set_tag_limit(RR_MEM_EXT, 5000);
+
+	void *e = rr_alloc(RR_MEM_EXT, 3000);
+	CHECK(e != NULL);
+	CHECK(rr_mem_size(e) == 3000);
+	rr_mem_get_total_stats(&g);
+	rr_mem_get_stats(RR_MEM_EXT, &s);
+	CHECK(g.used_bytes == 0);
+	CHECK(s.used_bytes == 3000 + RR_MEM_HEADER_BYTES);
+	CHECK(rr_gauge_get(&rr_stats_global()->memory_used_bytes) - gauge0 == (int64_t) s.used_bytes);
+
+	void *m = rr_alloc(RR_MEM_MISC, 900);
+	CHECK(m != NULL);
+	CHECK(rr_alloc(RR_MEM_MISC, 200) == NULL);
+	CHECK(rr_alloc(RR_MEM_EXT, 2000) == NULL);
+	rr_mem_get_stats(RR_MEM_EXT, &s);
+	CHECK(s.denied_calls == 1);
+	rr_mem_get_total_stats(&g);
+	CHECK(g.used_bytes == 900 + RR_MEM_HEADER_BYTES);
+
+	/* A realloc of an EXT block follows the same rules. */
+	e = rr_realloc(RR_MEM_EXT, e, 4000);
+	CHECK(e != NULL && rr_mem_size(e) == 4000);
+	CHECK(rr_realloc(RR_MEM_EXT, e, 6000) == NULL && rr_mem_size(e) == 4000);
+	rr_mem_get_stats(RR_MEM_EXT, &s);
+	CHECK(s.used_bytes == 4000 + RR_MEM_HEADER_BYTES);
+	rr_mem_get_total_stats(&g);
+	CHECK(g.used_bytes == 900 + RR_MEM_HEADER_BYTES);
+	rr_free(e);
+	rr_free(m);
+
+	/* A charge counts bytes with no allocation. A refused charge is rolled back. */
+	rr_mem_set_tag_limit(RR_MEM_EXT, 1000);
+	CHECK(rr_mem_charge(RR_MEM_EXT, 600));
+	CHECK(!rr_mem_charge(RR_MEM_EXT, 401));
+	rr_mem_get_stats(RR_MEM_EXT, &s);
+	CHECK(s.used_bytes == 600);
+	CHECK(rr_mem_charge(RR_MEM_EXT, 400));
+	rr_mem_uncharge(RR_MEM_EXT, 1000);
+	rr_mem_get_stats(RR_MEM_EXT, &s);
+	CHECK(s.used_bytes == 0);
+	rr_mem_get_total_stats(&g);
+	CHECK(g.used_bytes == 0);
+
+	/* A charge on a tag that is in the global counter obeys the global limit and rolls back. */
+	CHECK(!rr_mem_charge(RR_MEM_MISC, 1001));
+	rr_mem_get_total_stats(&g);
+	CHECK(g.used_bytes == 0);
+	CHECK(rr_mem_size(NULL) == 0);
+	CHECK(rr_gauge_get(&rr_stats_global()->memory_used_bytes) == gauge0);
+
+	rr_mem_set_limit(0);
+	rr_mem_set_tag_limit(RR_MEM_EXT, 0);
+	return 0;
+}
+
 int main(void)
 {
 	rr_mem_stats_t s;
@@ -62,5 +126,6 @@ int main(void)
 	rr_mem_get_total_stats(&s);
 	CHECK(s.used_bytes == 0);
 	rr_free(NULL);
-	return 0;
+	rr_mem_set_limit(0);
+	return test_ext();
 }

@@ -1,6 +1,7 @@
 #ifndef RR_MEM_H
 #define RR_MEM_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -36,8 +37,16 @@ typedef struct rr_mem_stats {
 #define RR_MEM_HEADER_BYTES 16u
 
 /* Limits count header bytes. A limit of 0 means unlimited. Callable at any time. */
+/* The global limit and the total statistics cover every tag except RR_MEM_EXT. */
 void rr_mem_set_limit(uint64_t bytes);
 void rr_mem_set_tag_limit(rr_mem_tag_t tag, uint64_t bytes);
+
+/* Count bytes that are not a heap allocation, against the tag limit. False when over the limit. */
+bool rr_mem_charge(rr_mem_tag_t tag, uint64_t bytes);
+void rr_mem_uncharge(rr_mem_tag_t tag, uint64_t bytes);
+
+/* Requested size of a live allocation, without the header. NULL gives 0. */
+size_t rr_mem_size(const void *ptr);
 
 /* Return NULL when the size is 0, the limit is hit, or the system is out of memory. */
 void *rr_alloc(rr_mem_tag_t tag, size_t size);

@@ -10,6 +10,7 @@ add_library(rr_platform STATIC
 	file_rename.c
 	file_sync.c
 	logfile.c
+	memory.c
 	mutex.c
 	region.c
 	socket_connect.c
