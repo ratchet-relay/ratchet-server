@@ -194,6 +194,10 @@ static uint32_t conn_max;
 static uint32_t conn_monitor;
 static uint32_t conn_admin;
 
+#define KEK ROOT "/kek.bin"
+
+static bool use_kek;
+
 static void make_config(int i, int nodes, const char *admin)
 {
 	rr_config_t *c = &cfgs[i];
@@ -204,7 +208,7 @@ static void make_config(int i, int nodes, const char *admin)
 	c->global.segment_bytes_min = 1;
 	g = &c->global;
 	g->node_id = (uint32_t) i + 1;
-	g->encryption_enabled = false;
+	g->encryption_enabled = use_kek;
 	c->topic_defaults.encryption_enabled = false;
 	g->txlog_file_bytes = 1u << 20;
 	g->checkpoint_interval_ms = 50;
@@ -216,6 +220,10 @@ static void make_config(int i, int nodes, const char *admin)
 		g->max_connections = conn_max;
 		g->reserved_monitor_connections = conn_monitor;
 		g->reserved_admin_connections = conn_admin;
+	}
+
+	if (use_kek) {
+		snprintf(g->kek_path, sizeof(g->kek_path), "%s", KEK);
 	}
 
 	snprintf(g->admin_principal, sizeof(g->admin_principal), "%s", admin);
@@ -4845,6 +4853,101 @@ static int test_health(void)
 	return 0;
 }
 
+static int sample_for(rrt_client_t *c, uint32_t rid, const char *topic, uint32_t budget,
+                      reply_t *r)
+{
+	rr_net_sample_t m = {.request_id = rid, .budget = budget};
+	uint8_t body[RR_NET_SAMPLE_FIXED + RR_NET_TOPIC_NAME_BYTES];
+	size_t len = 0;
+
+	snprintf(m.name, sizeof(m.name), "%s", topic);
+	CHECK(rr_net_sample_encode(&m, body, &len) == RR_OK);
+	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_SAMPLE, body, len) == 0);
+	return recv_reply(c, r);
+}
+
+static int is_sample(const reply_t *r, uint32_t rid, uint8_t count, uint8_t flags, uint64_t seq,
+                     uint32_t value_size, const char *value)
+{
+	rr_net_sample_ok_t ok;
+
+	if (r->type != RR_NET_FRAME_SAMPLE_OK || rr_net_sample_ok_decode(r->body, r->len, &ok) != RR_OK) {
+		return 0;
+	}
+
+	if (ok.request_id != rid || ok.count != count || ok.flags != flags) {
+		return 0;
+	}
+
+	return count == 0 || (ok.sequence == seq && ok.value_size == value_size &&
+	                      ok.rec.value_len == (flags != 0 ? 0u : value_size) &&
+	                      (flags != 0 || memcmp(ok.rec.value, value, value_size) == 0));
+}
+
+static int test_sample(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint32_t id = 0;
+
+	clean_nodes();
+	rm_tree(ROOT "/n1/topics/samp");
+	rm_tree(ROOT "/n1/topics/sampenc");
+	remove(KEK);
+	CHECK(rr_crypto_create_kek(KEK) == RR_OK);
+	use_kek = true;
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "samp", 2, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 1, &id));
+	CHECK(create(&admin, 2, "sampenc", 2, RR_NET_ENC_ON, &r) == 0 && is_ok(&r, 2, &id));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 1, 0, RR_NET_ACL_PUBLISH, USER, "samp*", &r) == 0);
+	CHECK(is_acl_ok(&r, 1, 1));
+
+	/* Publish alone is not enough, and neither is admin: the reply holds content. */
+	CHECK(sample_for(&user, 10, "samp", 0, &r) == 0 && is_error(&r, 10, RR_NET_ERR_DENIED));
+	CHECK(sample_for(&admin, 11, "samp", 0, &r) == 0 && is_error(&r, 11, RR_NET_ERR_DENIED));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 3, 1, RR_NET_ACL_CONSUME, USER, "samp*", &r) == 0);
+	CHECK(is_acl_ok(&r, 3, 2));
+
+	/* An unknown topic is an error. A topic with no message has a reply with no message. */
+	CHECK(sample_for(&user, 12, "sampnone", 0, &r) == 0);
+	CHECK(is_error(&r, 12, RR_NET_ERR_UNKNOWN_TOPIC));
+	CHECK(sample_for(&user, 13, "samp", 0, &r) == 0 && is_sample(&r, 13, 0, 0, 0, 0, NULL));
+	CHECK(sample_for(&user, 14, "sampenc", 0, &r) == 0 && is_sample(&r, 14, 0, 0, 0, 0, NULL));
+
+	/* A message comes back, the same on every call: it changes no state. */
+	for (uint8_t i = 1; i <= 3; i++) {
+		CHECK(publish_text(&user, 20u + i, RR_NET_PUBLISH_ALONE, "samp", i, "hello", &r) == 0);
+		CHECK(is_publish_ok(&r, 20u + i, 1, RR_NET_MSG_OK, 0));
+	}
+
+	CHECK(publish_text(&user, 30, RR_NET_PUBLISH_ALONE, "sampenc", 9, "secret", &r) == 0);
+	CHECK(is_publish_ok(&r, 30, 1, RR_NET_MSG_OK, 0));
+	CHECK(sample_for(&user, 31, "samp", 0, &r) == 0 && is_sample(&r, 31, 1, 0, 1, 5, "hello"));
+	CHECK(sample_for(&user, 32, "samp", 0, &r) == 0 && is_sample(&r, 32, 1, 0, 1, 5, "hello"));
+	CHECK(sample_for(&user, 33, "sampenc", 0, &r) == 0 && is_sample(&r, 33, 1, 0, 1, 6, "secret"));
+
+	/* A message above the budget has its value left out and its real size in the reply. */
+	CHECK(sample_for(&user, 34, "samp", 4, &r) == 0);
+	CHECK(is_sample(&r, 34, 1, RR_NET_SAMPLE_VALUE_OMITTED, 1, 5, NULL));
+	CHECK(sample_for(&user, 35, "samp", 64, &r) == 0 && is_sample(&r, 35, 1, 0, 1, 5, "hello"));
+
+	/* A bad body is refused. */
+	CHECK(rrt_client_send_frame(&user, RR_NET_FRAME_SAMPLE, (const uint8_t *) "\1\0\0\0", 4) == 0);
+	CHECK(recv_reply(&user, &r) == 0 && r.type == RR_NET_FRAME_ERROR);
+
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	use_kek = false;
+	remove(KEK);
+	rm_tree(ROOT "/n1/topics/samp");
+	rm_tree(ROOT "/n1/topics/sampenc");
+	return 0;
+}
+
 int main(void)
 {
 	rrt_ca_t ca;
@@ -4900,6 +5003,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_health();
+	}
+
+	if (rc == 0) {
+		rc = test_sample();
 	}
 
 	if (rc == 0) {

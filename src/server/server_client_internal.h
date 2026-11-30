@@ -30,6 +30,18 @@ typedef struct rr_srvext_propose {
 	size_t out_len;
 } rr_srvext_propose_t;
 
+/* What the Raft thread hands to the client thread for a SAMPLE that passed the checks. */
+typedef struct rr_srvsample {
+	uint32_t request_id;
+	uint32_t budget; /* bytes of key, headers and value that the reply may hold */
+	uint32_t partitions;
+	bool encrypted;
+	uint64_t first;   /* the first sequence left when the Raft thread looked */
+	uint64_t visible; /* the sequences below it are complete in their files */
+	char topic[RR_TOPIC_NAME_MAX];
+	char dir[RR_PATH_MAX + RR_TOPIC_NAME_MAX + 48];
+} rr_srvsample_t;
+
 typedef struct client_req {
 	struct client_req *next;
 	const char *principal;
@@ -40,6 +52,8 @@ typedef struct client_req {
 	rr_net_client_reply_t *reply;
 	bool done;    /* guarded by cl_mu */
 	bool ext_run; /* an EXT_COMMAND that passed the checks: the client thread runs it */
+	bool sample_run; /* a SAMPLE that passed the checks: the client thread reads the message */
+	rr_srvsample_t sample;
 	bool admitted; /* RR_SRVCL_ADMIT: set by the Raft thread when the principal may stay */
 	int cls;       /* RR_SRVCL_ADMIT: the RR_NET_CLASS_* of the principal, set with admitted */
 	rr_srvext_propose_t *propose; /* the call of a request of type RR_SRVCL_EXT_PROPOSE */
@@ -137,6 +151,14 @@ void rr_srvcl_complete(struct rr_server *srv, client_req_t *req);
  * client thread, after the request is complete, and fills the reply.
  */
 void rr_srvextcmd_check(struct rr_server *srv, client_req_t *req);
+
+/*
+ * SAMPLE (server_sample.c). check runs on the Raft thread and completes the request: it sets
+ * sample_run when the client thread should read the message, else it fills an error. run is for the
+ * client thread, after the request is complete, and fills the reply.
+ */
+void rr_srvsample_check(struct rr_server *srv, client_req_t *req);
+void rr_srvsample_run(struct rr_server *srv, client_req_t *req);
 
 /* HEALTH (server_health.c). Raft thread. Completes the request. */
 void rr_srvhealth_handle(struct rr_server *srv, client_req_t *req);
