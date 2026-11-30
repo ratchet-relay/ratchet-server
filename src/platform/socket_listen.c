@@ -5,9 +5,9 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include "core/macros.h"
-#include "platform/socket.h"
 #include "platform_socket_internal.h"
+#include "ratchet/core/macros.h"
+#include "ratchet/platform/socket.h"
 
 #define LISTEN_BACKLOG 64
 

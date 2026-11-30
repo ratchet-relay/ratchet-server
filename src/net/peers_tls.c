@@ -1,6 +1,6 @@
-#include "core/log.h"
-#include "core/mem.h"
 #include "net_peers_internal.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/mem.h"
 
 static rr_net_tls_ref_t *ref_new(const char *cert, const char *key, const char *ca,
                                  const char *node_ca, const char *id_prefix, rr_status_t *st)

@@ -2,15 +2,15 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "format/txn_payload.h"
-#include "platform/clock.h"
-#include "platform/cond.h"
-#include "platform/dir.h"
-#include "platform/file.h"
-#include "platform/mutex.h"
-#include "platform/thread.h"
-#include "storage/txlog.h"
-#include "txn/flusher.h"
+#include "ratchet/format/txn_payload.h"
+#include "ratchet/platform/clock.h"
+#include "ratchet/platform/cond.h"
+#include "ratchet/platform/dir.h"
+#include "ratchet/platform/file.h"
+#include "ratchet/platform/mutex.h"
+#include "ratchet/platform/thread.h"
+#include "ratchet/storage/txlog.h"
+#include "ratchet/txn/flusher.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \

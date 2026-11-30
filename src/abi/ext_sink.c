@@ -1,5 +1,5 @@
-#include "core/log.h"
 #include "ext_manager_internal.h"
+#include "ratchet/core/log.h"
 
 /* A sink that logs would call itself. The guard drops those lines on the same thread. */
 static _Thread_local bool in_sink;

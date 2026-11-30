@@ -1,4 +1,4 @@
-#include "core/mem.h"
+#include "ratchet/core/mem.h"
 #include "storage_segment_internal.h"
 
 struct rr_segment_reader {

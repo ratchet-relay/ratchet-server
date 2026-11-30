@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-#include "server/server.h"
+#include "ratchet/server/server.h"
 #include "testpki.h"
 
 /*

@@ -1,7 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "core/mem.h"
+#include "ratchet/core/mem.h"
 #include "storage_txlog_internal.h"
 
 rr_status_t rr_txlog_file_path(const rr_txlog_t *log, uint64_t first_index, char *out, size_t cap)

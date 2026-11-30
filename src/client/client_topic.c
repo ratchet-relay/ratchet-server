@@ -2,9 +2,9 @@
 #include <string.h>
 
 #include "client_conn_internal.h"
-#include "core/mem.h"
-#include "core/topic_name.h"
-#include "net/client_frame.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/core/topic_name.h"
+#include "ratchet/net/client_frame.h"
 
 _Static_assert(RRC_ENC_DEFAULT == RR_NET_ENC_DEFAULT && RRC_ENC_ON == RR_NET_ENC_ON &&
                    RRC_ENC_OFF == RR_NET_ENC_OFF,

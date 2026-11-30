@@ -1,5 +1,5 @@
 #include "client_conn_internal.h"
-#include "net/client_frame.h"
+#include "ratchet/net/client_frame.h"
 
 _Static_assert(RRC_HEALTH_OK == (int) RR_NET_HEALTH_STATE_OK &&
                    RRC_HEALTH_DEGRADED == (int) RR_NET_HEALTH_STATE_DEGRADED &&

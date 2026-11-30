@@ -6,9 +6,9 @@
 #include <sys/time.h>
 #include <unistd.h>
 
-#include "core/macros.h"
-#include "platform/socket.h"
 #include "platform_socket_internal.h"
+#include "ratchet/core/macros.h"
+#include "ratchet/platform/socket.h"
 
 void rr_socket_init(void)
 {

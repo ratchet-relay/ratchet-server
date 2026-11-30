@@ -1,12 +1,12 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "format/acl.h"
-#include "platform/dir.h"
-#include "platform/file.h"
-#include "storage/metafile.h"
-#include "txn/acl.h"
-#include "txn/apply.h"
+#include "ratchet/format/acl.h"
+#include "ratchet/platform/dir.h"
+#include "ratchet/platform/file.h"
+#include "ratchet/storage/metafile.h"
+#include "ratchet/txn/acl.h"
+#include "ratchet/txn/apply.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \

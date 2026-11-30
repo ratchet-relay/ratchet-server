@@ -1,11 +1,11 @@
 #include <stdatomic.h>
 #include <string.h>
 
-#include "core/log.h"
-#include "platform/clock.h"
-#include "server/server.h"
+#include "ratchet/core/log.h"
+#include "ratchet/platform/clock.h"
+#include "ratchet/server/server.h"
+#include "ratchet/txn/apply.h"
 #include "server_state_internal.h"
-#include "txn/apply.h"
 
 #define WARN_EVERY_US 1000000u
 

@@ -1,9 +1,9 @@
 #include <stdbool.h>
 #include <string.h>
 
-#include "core/endian.h"
-#include "core/limits.h"
-#include "format/alter_payload.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/core/limits.h"
+#include "ratchet/format/alter_payload.h"
 
 rr_status_t rr_alter_check(const rr_alter_t *a)
 {

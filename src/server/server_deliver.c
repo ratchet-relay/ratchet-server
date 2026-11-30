@@ -1,14 +1,14 @@
 #include <string.h>
 
-#include "core/log.h"
-#include "core/mem.h"
-#include "crypto/crypto.h"
-#include "net/client_frame.h"
-#include "net/frame.h"
-#include "platform/mutex.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/crypto/crypto.h"
+#include "ratchet/net/client_frame.h"
+#include "ratchet/net/frame.h"
+#include "ratchet/platform/mutex.h"
+#include "ratchet/storage/segment_files.h"
+#include "ratchet/storage/topic_reader.h"
 #include "server_deliver_internal.h"
-#include "storage/segment_files.h"
-#include "storage/topic_reader.h"
 
 /* Room kept free in the frame buffer for the head of one more entry. */
 #define BUF_MIN_BYTES 4096u

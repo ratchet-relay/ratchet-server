@@ -1,9 +1,9 @@
-#include "config/config_memory.h"
+#include "ratchet/config/config_memory.h"
 
 #include <stdarg.h>
 #include <stdio.h>
 
-#include "core/macros.h"
+#include "ratchet/core/macros.h"
 
 RR_PRINTF_LIKE(3, 4)
 static rr_status_t fail(char *err, size_t err_len, const char *fmt, ...)

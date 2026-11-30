@@ -1,7 +1,7 @@
 #include <stdbool.h>
 
-#include "core/log.h"
-#include "platform/clock.h"
+#include "ratchet/core/log.h"
+#include "ratchet/platform/clock.h"
 #include "server_state_internal.h"
 
 void rr_srvheard_note(struct rr_server *srv, int32_t from)

@@ -1,6 +1,6 @@
 #include "consensus_internal.h"
-#include "core/log.h"
-#include "core/mem.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/mem.h"
 
 rr_status_t rr_cons_replies_init(rr_consensus_t *c)
 {

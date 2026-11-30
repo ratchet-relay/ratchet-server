@@ -1,14 +1,14 @@
 #include <stdbool.h>
 #include <string.h>
 
-#include "core/log.h"
-#include "core/macros.h"
-#include "core/mem.h"
-#include "format/lease.h"
-#include "format/txlog_entry.h"
-#include "net/protocol.h"
-#include "platform/clock.h"
-#include "server/server.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/macros.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/format/lease.h"
+#include "ratchet/format/txlog_entry.h"
+#include "ratchet/net/protocol.h"
+#include "ratchet/platform/clock.h"
+#include "ratchet/server/server.h"
 #include "server_state_internal.h"
 
 #define LEASE_BUF_BYTES RR_NET_AUX_BODY_MAX

@@ -5,9 +5,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "config/config.h"
-#include "config/config_diff.h"
-#include "config/config_value.h"
+#include "ratchet/config/config.h"
+#include "ratchet/config/config_diff.h"
+#include "ratchet/config/config_value.h"
 
 /*
  * "id=host:port, id=host:port". An empty value gives no peers. A bad item, a repeated id, an id

@@ -3,9 +3,9 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "core/log.h"
-#include "core/mem.h"
 #include "ext_manager_internal.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/mem.h"
 
 #define ALIGN 16u
 #define GROUP_MAGIC 0x52524758u

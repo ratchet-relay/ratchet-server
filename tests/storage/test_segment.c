@@ -1,10 +1,10 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "crypto/crypto.h"
-#include "format/hdrblock.h"
-#include "platform/file.h"
-#include "storage/segment.h"
+#include "ratchet/crypto/crypto.h"
+#include "ratchet/format/hdrblock.h"
+#include "ratchet/platform/file.h"
+#include "ratchet/storage/segment.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \

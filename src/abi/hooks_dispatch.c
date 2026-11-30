@@ -2,11 +2,11 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "abi/hooks.h"
-#include "core/endian.h"
-#include "crypto/crypto.h"
 #include "ext_manager_internal.h"
-#include "platform/clock.h"
+#include "ratchet/abi/hooks.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/crypto/crypto.h"
+#include "ratchet/platform/clock.h"
 
 /* Set before other threads run or published with release stores, and read with acquire loads. */
 static _Atomic(const struct rr_ext_manager *) g_manager;

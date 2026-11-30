@@ -2,9 +2,9 @@
 #include <string.h>
 
 #include "client_conn_internal.h"
-#include "core/limits.h"
-#include "core/mem.h"
-#include "net/client_frame.h"
+#include "ratchet/core/limits.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/net/client_frame.h"
 
 /* The largest reply: a message at the hard maximum with its fixed parts and a header block. */
 #define REPLY_MAX (RR_MESSAGE_HARD_MAX_BYTES + RR_NET_CLIENT_BODY_SLACK)

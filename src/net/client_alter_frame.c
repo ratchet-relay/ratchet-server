@@ -1,9 +1,9 @@
 #include <stdbool.h>
 #include <string.h>
 
-#include "core/endian.h"
-#include "core/topic_name.h"
-#include "net/client_frame.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/core/topic_name.h"
+#include "ratchet/net/client_frame.h"
 
 #define ALTER_FLAGS_ALL (RR_NET_ALTER_DRY_RUN | RR_NET_ALTER_CONFIRM_REDUCTION)
 #define ALTER_MASK_ALL (RR_NET_ALTER_RETENTION | RR_NET_ALTER_MAX_MESSAGE | RR_NET_ALTER_SEGMENT)

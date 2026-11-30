@@ -1,6 +1,6 @@
-#include "core/macros.h"
-#include "crypto/crypto.h"
-#include "platform/file.h"
+#include "ratchet/core/macros.h"
+#include "ratchet/crypto/crypto.h"
+#include "ratchet/platform/file.h"
 
 #define GROUP_OTHER_BITS 077u
 

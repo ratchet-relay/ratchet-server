@@ -1,7 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "format/config_payload.h"
+#include "ratchet/format/config_payload.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \

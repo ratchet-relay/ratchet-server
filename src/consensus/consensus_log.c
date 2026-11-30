@@ -1,7 +1,7 @@
 #include <string.h>
 
 #include "consensus_internal.h"
-#include "core/macros.h"
+#include "ratchet/core/macros.h"
 
 /* The library's log store. The window holds entries. The writer thread owns the file. */
 

@@ -1,10 +1,10 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "consensus/consensus.h"
-#include "core/macros.h"
-#include "core/mem.h"
-#include "format/txlog_entry.h"
+#include "ratchet/consensus/consensus.h"
+#include "ratchet/core/macros.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/format/txlog_entry.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \

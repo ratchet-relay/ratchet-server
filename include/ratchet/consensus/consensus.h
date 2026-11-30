@@ -1,0 +1,267 @@
+#ifndef RR_CONSENSUS_H
+#define RR_CONSENSUS_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "ratchet/core/status.h"
+
+/*
+ * Wrapper over the vendored consensus library. Only this module includes raft.h.
+ *
+ * One owner thread calls every function below except those marked safe. The library is not thread
+ * safe. The owner thread is the Raft thread. It never writes the log: the writer thread does
+ * (txn/flusher.h), and the owner learns how far the writer got through the ops.
+ *
+ * v1 stage 1: one voting node. There is no network and no membership change yet.
+ */
+typedef struct rr_consensus rr_consensus_t;
+
+/* One log entry. kind is an rr_txlog_kind_t (format/txlog_entry.h). NOOP has an empty payload. */
+typedef struct rr_consensus_entry {
+	uint64_t index;
+	uint64_t term;
+	uint8_t kind;
+	const uint8_t *payload;
+	uint32_t payload_len;
+} rr_consensus_entry_t;
+
+typedef enum rr_consensus_msg_type {
+	RR_CONSENSUS_VOTE_REQ = 1,
+	RR_CONSENSUS_VOTE_RESP = 2,
+	RR_CONSENSUS_APPEND_REQ = 3,
+	RR_CONSENSUS_APPEND_RESP = 4
+} rr_consensus_msg_type_t;
+
+/*
+ * A message between two nodes. Which fields count depends on the type:
+ *   VOTE_REQ:    term, prevote, candidate_id, last_log_idx, last_log_term
+ *   VOTE_RESP:   term, prevote, request_term, vote_granted
+ *   APPEND_REQ:  term, leader_id, msg_id, prev_log_idx, prev_log_term, leader_commit, entries
+ *   APPEND_RESP: term, msg_id, success, current_idx
+ * The network layer encodes these fields. It is not defined here.
+ */
+typedef struct rr_consensus_msg {
+	uint8_t type;
+	uint64_t term;
+	uint8_t prevote;
+	int32_t candidate_id;
+	int32_t leader_id;
+	uint64_t last_log_idx;
+	uint64_t last_log_term;
+	uint64_t request_term;
+	uint8_t vote_granted;
+	uint64_t msg_id;
+	uint64_t prev_log_idx;
+	uint64_t prev_log_term;
+	uint64_t leader_commit;
+	/* Entry i has index prev_log_idx + 1 + i. The index field of an entry is not used. */
+	const rr_consensus_entry_t *entries;
+	uint32_t entry_count;
+	uint8_t success;
+	uint64_t current_idx;
+} rr_consensus_msg_t;
+
+/* Receives one entry that was read from the log. */
+typedef rr_status_t (*rr_consensus_read_fn)(void *ctx, const rr_consensus_entry_t *e);
+
+#define RR_CONSENSUS_MEMBERS_MAX 16u
+#define RR_CONSENSUS_PEERS_MAX (RR_CONSENSUS_MEMBERS_MAX - 1u)
+
+/* The most unanswered AppendEntries per peer that max_inflight can ask for. */
+#define RR_CONSENSUS_INFLIGHT_MAX 1024u
+#define RR_CONSENSUS_HOST_MAX 64u
+
+/* A node of the group. This node has no address (port 0): it is not dialed by itself. */
+typedef struct rr_consensus_member {
+	int32_t id;
+	uint8_t voting; /* 0 for a non-voting member */
+	uint16_t port;
+	char host[RR_CONSENSUS_HOST_MAX];
+} rr_consensus_member_t;
+
+typedef struct rr_consensus_ops {
+	/*
+	 * Queue the entry for the log writer. Must not block. The bytes stay valid until synced_index
+	 * has passed e->index. Entries arrive in index order with no gap. A failure stops the node.
+	 */
+	rr_status_t (*write)(void *ctx, const rr_consensus_entry_t *e);
+	/* Block until every entry up to index is durable. Used when a node becomes leader. */
+	rr_status_t (*wait_synced)(void *ctx, uint64_t index);
+	/* The last durable index. May be called often. */
+	uint64_t (*synced_index)(void *ctx);
+	/* Apply a committed entry. Entries arrive in index order. A failure stops the node. */
+	rr_status_t (*apply)(void *ctx, const rr_consensus_entry_t *e);
+	/* Make the term and the vote durable before it returns. vote is a node id, or -1 for none. */
+	rr_status_t (*persist)(void *ctx, uint64_t term, int32_t vote);
+	/* A monotonic clock in microseconds. */
+	uint64_t (*monotonic_us)(void *ctx);
+
+	/* The three below are needed only when the node has peers. */
+	/*
+	 * Remove every entry from from_index on from the log and return when that is durable. It
+	 * blocks. A follower calls it when the leader's log differs from its own.
+	 */
+	rr_status_t (*truncate)(void *ctx, uint64_t from_index);
+	/*
+	 * Read entries that are no longer in memory, from first on, in index order. Call visit once
+	 * for each entry, on the calling thread, before the call returns. An entry is valid only
+	 * inside visit. Stop at the end of the log, after max_entries entries, or before the entry
+	 * that would take the payload bytes past max_bytes. The first entry is always read. A visit
+	 * that fails stops the read and its status is returned. It may block. A leader calls it for
+	 * a follower that fell behind. RR_ERR_NOT_FOUND when first is outside the log.
+	 */
+	rr_status_t (*read)(void *ctx, uint64_t first, uint32_t max_entries, uint32_t max_bytes,
+	                    rr_consensus_read_fn visit, void *visit_ctx);
+	/*
+	 * Send a message to a peer. Everything the message points to is valid only during the call.
+	 * A peer that is down is not an error: return RR_OK and drop the message. An error stops the
+	 * node.
+	 */
+	rr_status_t (*send)(void *ctx, int32_t to, const rr_consensus_msg_t *msg);
+	/*
+	 * Optional. A node was added to the group (added is 1) or removed from it (added is 0). It is
+	 * called on the Raft thread from inside the library, when the entry is appended, applied or cut
+	 * off, so it must not call back into this module. An added node has its address. It may be
+	 * called again for a node that is already known.
+	 */
+	void (*member_event)(void *ctx, int added, const rr_consensus_member_t *m);
+	void *ctx;
+} rr_consensus_ops_t;
+
+typedef struct rr_consensus_config {
+	int32_t node_id; /* at least 0 */
+	/* State from the last start. All zero for a new node. */
+	uint64_t applied_index; /* the last entry the apply step has made durable */
+	uint64_t applied_term;  /* the term of that entry */
+	uint64_t term;
+	int32_t vote; /* -1 for none */
+	/* The other voting nodes. Empty means a single voting node, which leads at once. */
+	const int32_t *peers;
+	size_t peer_count;
+	/*
+	 * Instead of peers: every node of the group as of applied_index, this node included, with its
+	 * voting state. member_count 0 means use peers. Changes after that come from CONFIG entries.
+	 */
+	const rr_consensus_member_t *members;
+	size_t member_count;
+	/* Entries kept in memory after they are synced and applied. 0 means 64 MB. */
+	uint64_t window_bytes;
+	/* Most payload bytes in one AppendEntries message. At least one entry. 0 means 1 MB. */
+	uint32_t append_bytes;
+	/* Most AppendEntries with entries that one follower may leave unanswered. 0 means 4. */
+	uint32_t max_inflight;
+	/* 0 means the library default (1000 ms and 200 ms). */
+	uint32_t election_timeout_ms;
+	uint32_t request_timeout_ms;
+	rr_consensus_ops_t ops;
+} rr_consensus_config_t;
+
+/*
+ * A follower hears that bytes of a large message from peer arrive. This counts as a sign of life
+ * and resets the election timer when peer is the current leader. Call from the Raft thread.
+ */
+void rr_consensus_leader_alive(rr_consensus_t *c, int32_t peer);
+
+/*
+ * Change the most unanswered AppendEntries per follower, 1 to RR_CONSENSUS_INFLIGHT_MAX (other
+ * values are cut to that range). Messages already in flight stay: a lower limit only stops new ones
+ * until the count falls below it. Call it on the thread that owns c.
+ */
+void rr_consensus_set_max_inflight(rr_consensus_t *c, uint32_t limit);
+
+/* Routes the library's allocations through rr_alloc. Call once, before any create. */
+void rr_consensus_init(void);
+
+rr_status_t rr_consensus_create(const rr_consensus_config_t *cfg, rr_consensus_t **out);
+void rr_consensus_destroy(rr_consensus_t *c);
+
+/*
+ * Before start: add an entry that is already in the log. Entries go in index order, from
+ * applied_index + 1. The bytes are copied. RR_ERR_INVALID for a gap or a bad kind.
+ */
+rr_status_t rr_consensus_load(rr_consensus_t *c, const rr_consensus_entry_t *e);
+
+/* Call once after the last load. */
+rr_status_t rr_consensus_start(rr_consensus_t *c);
+
+/* Fills the payload bytes in place. len is the size given to rr_consensus_propose. */
+typedef rr_status_t (*rr_consensus_fill_fn)(void *ctx, uint8_t *out, size_t len);
+
+/*
+ * Propose a PREPARE, COMMIT, ABORT, TOPIC_CREATE or ACL entry of len bytes. fill writes the payload
+ * straight into the entry, so the time stamp is part of the replicated bytes. RR_ERR_DENIED when
+ * this node is not the leader. On RR_OK the entry has *index and is queued, not yet committed.
+ */
+rr_status_t rr_consensus_propose(rr_consensus_t *c, uint8_t kind, size_t len,
+                                 rr_consensus_fill_fn fill, void *ctx, uint64_t *index);
+
+/*
+ * Handle a message from a peer. Call tick afterwards. RR_ERR_INVALID for a message from a node
+ * that is not in the group, or for an entry kind that cannot be replicated. A follower waits for
+ * the log writer inside this call, because it must not answer before its entries are durable.
+ */
+rr_status_t rr_consensus_recv(rr_consensus_t *c, int32_t from, const rr_consensus_msg_t *msg);
+
+/*
+ * Run timers, take the synced index from the ops, commit, and apply. Call it often, and after the
+ * writer reports progress. A failure stops the node: every later call returns RR_ERR_IO.
+ */
+rr_status_t rr_consensus_tick(rr_consensus_t *c);
+
+/* True when a tick stopped early to leave time for other work. Call tick again soon. */
+int rr_consensus_pending(const rr_consensus_t *c);
+
+/*
+ * The lowest match index over the peers: every entry from that index on may still be needed by a
+ * peer. A peer whose match is not known counts as 0, which is the case right after this node became
+ * leader. UINT64_MAX when this node is not the leader or has no peers. *slowest is the node id of
+ * the peer with the lowest match (unchanged when the result is UINT64_MAX).
+ */
+uint64_t rr_consensus_peer_floor(const rr_consensus_t *c, int32_t *slowest);
+
+/*
+ * Membership changes. Only the leader may propose one: RR_ERR_DENIED otherwise. One change takes
+ * effect when its entry is appended and is final when it is applied. RR_ERR_INVALID for an id that
+ * is already a member (add), is not a member (promote, remove), a node that is already voting or
+ * has not caught up (promote), or a group that is full. This node cannot be removed: RR_ERR_DENIED.
+ * RR_ERR_TIMEOUT when another voting change is in progress: try again. The node is added without
+ * a vote. Promote it after the log shows it caught up.
+ */
+rr_status_t rr_consensus_member_add(rr_consensus_t *c, int32_t id, const char *host, uint16_t port);
+rr_status_t rr_consensus_member_promote(rr_consensus_t *c, int32_t id);
+rr_status_t rr_consensus_member_remove(rr_consensus_t *c, int32_t id);
+
+/*
+ * The nodes of the group as of the applied index, this node included. Save it in the checkpoint.
+ * Returns the count, at most max are copied.
+ */
+size_t rr_consensus_members(const rr_consensus_t *c, rr_consensus_member_t *out, size_t max);
+
+/* True when the node with this id has the log it needs for a promotion. Leader only. */
+int rr_consensus_member_caught_up(const rr_consensus_t *c, int32_t id);
+
+/*
+ * Allow or forbid this node to start an election. A node that is not electable still votes and
+ * follows a leader. Call it from the thread that ticks. RR_ERR_INVALID when c is NULL.
+ */
+rr_status_t rr_consensus_set_electable(rr_consensus_t *c, bool electable);
+
+/*
+ * Stop or resume the apply of committed entries. While it is off the node still takes entries,
+ * votes and commits, but applies nothing: the applied index stays where it is. Safe inside the
+ * apply callback. Takes effect at the next entry. RR_ERR_INVALID when c is NULL.
+ */
+rr_status_t rr_consensus_set_apply_enabled(rr_consensus_t *c, bool enabled);
+bool rr_consensus_apply_enabled(const rr_consensus_t *c);
+
+int rr_consensus_is_leader(const rr_consensus_t *c);
+
+/* The id of the node that this node believes leads the group, or -1 when it knows none. */
+int32_t rr_consensus_leader_id(const rr_consensus_t *c);
+uint64_t rr_consensus_term(const rr_consensus_t *c);
+uint64_t rr_consensus_commit_index(const rr_consensus_t *c);
+uint64_t rr_consensus_applied_index(const rr_consensus_t *c);
+
+#endif

@@ -4,7 +4,7 @@
 #include <getopt.h>
 #include <stdint.h>
 
-#include "client/rr_client.h"
+#include "ratchet/client/rr_client.h"
 
 #define CLI_EXIT_OK 0
 #define CLI_EXIT_FAIL 1

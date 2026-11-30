@@ -1,13 +1,13 @@
 #include <string.h>
 
-#include "abi/hooks.h"
-#include "core/log.h"
-#include "core/mem.h"
-#include "format/acl.h"
-#include "format/ext_payload.h"
-#include "platform/clock.h"
+#include "ratchet/abi/hooks.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/format/acl.h"
+#include "ratchet/format/ext_payload.h"
+#include "ratchet/platform/clock.h"
+#include "ratchet/storage/extblob.h"
 #include "server_client_internal.h"
-#include "storage/extblob.h"
 
 _Static_assert(RR_EXT_ACTION_CONSUME == RR_ACL_CONSUME, "the API action is the ACL action");
 _Static_assert(RR_EXT_ACTION_ADMIN == RR_ACL_ADMIN, "the API action is the ACL action");

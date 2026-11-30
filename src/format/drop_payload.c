@@ -1,7 +1,7 @@
 #include <string.h>
 
-#include "core/endian.h"
-#include "format/drop_payload.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/format/drop_payload.h"
 
 rr_status_t rr_drop_check(const rr_drop_t *d)
 {

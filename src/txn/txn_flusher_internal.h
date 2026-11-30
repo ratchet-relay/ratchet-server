@@ -6,10 +6,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "platform/cond.h"
-#include "platform/mutex.h"
-#include "platform/thread.h"
-#include "txn/flusher.h"
+#include "ratchet/platform/cond.h"
+#include "ratchet/platform/mutex.h"
+#include "ratchet/platform/thread.h"
+#include "ratchet/txn/flusher.h"
 
 /* Producers push on head. The flusher thread owns every other field except those marked. */
 struct rr_flusher {

@@ -1,18 +1,18 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "abi/ext.h"
-#include "abi/hooks.h"
-#include "config/config_diff.h"
-#include "core/mem.h"
-#include "crypto/crypto.h"
-#include "platform/clock.h"
-#include "platform/dir.h"
-#include "platform/dl.h"
-#include "platform/file.h"
-#include "platform/thread.h"
-#include "server/server.h"
-#include "storage/metafile.h"
+#include "ratchet/abi/ext.h"
+#include "ratchet/abi/hooks.h"
+#include "ratchet/config/config_diff.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/crypto/crypto.h"
+#include "ratchet/platform/clock.h"
+#include "ratchet/platform/dir.h"
+#include "ratchet/platform/dl.h"
+#include "ratchet/platform/file.h"
+#include "ratchet/platform/thread.h"
+#include "ratchet/server/server.h"
+#include "ratchet/storage/metafile.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \

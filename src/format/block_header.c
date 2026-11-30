@@ -1,7 +1,7 @@
 #include <string.h>
 
-#include "core/endian.h"
-#include "format/block.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/format/block.h"
 
 #define OFF_STORED_LEN 0
 #define OFF_COUNT 4

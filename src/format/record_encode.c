@@ -1,8 +1,8 @@
 #include <string.h>
 
-#include "core/endian.h"
-#include "format/hdrblock.h"
-#include "format/record.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/format/hdrblock.h"
+#include "ratchet/format/record.h"
 
 static rr_status_t hdr_len(const rr_record_t *r, size_t *len)
 {

@@ -3,7 +3,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include "platform/file.h"
+#include "ratchet/platform/file.h"
 
 rr_status_t rr_file_open(const char *path, unsigned flags, rr_file_t *out)
 {

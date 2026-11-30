@@ -1,8 +1,8 @@
 #include <string.h>
 
-#include "core/mem.h"
-#include "storage/segment_files.h"
-#include "storage/topic_reader.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/storage/segment_files.h"
+#include "ratchet/storage/topic_reader.h"
 #include "storage_segment_internal.h"
 
 #define PATH_BYTES 1100u

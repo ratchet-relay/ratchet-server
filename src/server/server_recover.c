@@ -1,7 +1,7 @@
 #include <stdio.h>
 
-#include "core/log.h"
-#include "platform/dir.h"
+#include "ratchet/core/log.h"
+#include "ratchet/platform/dir.h"
 #include "server_state_internal.h"
 
 rr_status_t rr_server_recover(struct rr_server *srv)

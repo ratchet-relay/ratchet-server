@@ -6,15 +6,15 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "core/log.h"
-#include "format/record.h"
-#include "platform/clock.h"
-#include "platform/dir.h"
-#include "platform/file.h"
-#include "server/server.h"
-#include "storage/idindex.h"
-#include "storage/segment.h"
-#include "storage/segment_files.h"
+#include "ratchet/core/log.h"
+#include "ratchet/format/record.h"
+#include "ratchet/platform/clock.h"
+#include "ratchet/platform/dir.h"
+#include "ratchet/platform/file.h"
+#include "ratchet/server/server.h"
+#include "ratchet/storage/idindex.h"
+#include "ratchet/storage/segment.h"
+#include "ratchet/storage/segment_files.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \

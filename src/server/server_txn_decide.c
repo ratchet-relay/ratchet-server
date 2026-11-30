@@ -1,8 +1,8 @@
 #include <string.h>
 
-#include "core/log.h"
-#include "platform/clock.h"
-#include "server/server.h"
+#include "ratchet/core/log.h"
+#include "ratchet/platform/clock.h"
+#include "ratchet/server/server.h"
 #include "server_client_internal.h"
 
 /* The age scan and the warning run at most once per this many microseconds. */

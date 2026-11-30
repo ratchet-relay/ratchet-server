@@ -1,8 +1,8 @@
 #include <string.h>
 
-#include "core/endian.h"
-#include "format/ext_payload.h"
-#include "format/extfile_payload.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/format/ext_payload.h"
+#include "ratchet/format/extfile_payload.h"
 
 bool rr_extfile_name_valid(const char *name)
 {

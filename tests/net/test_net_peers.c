@@ -3,15 +3,15 @@
 #include <string.h>
 #include <time.h>
 
-#include "core/endian.h"
-#include "core/log.h"
-#include "core/mem.h"
-#include "net/peers.h"
-#include "net/protocol.h"
-#include "platform/clock.h"
-#include "platform/dir.h"
-#include "platform/file.h"
-#include "platform/socket.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/net/peers.h"
+#include "ratchet/net/protocol.h"
+#include "ratchet/platform/clock.h"
+#include "ratchet/platform/dir.h"
+#include "ratchet/platform/file.h"
+#include "ratchet/platform/socket.h"
 #include "testpki.h"
 
 #define RR_PEERS_MAX_TEST 16u

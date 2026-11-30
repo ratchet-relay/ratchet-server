@@ -1,10 +1,10 @@
-#include "config/config_diff.h"
+#include "ratchet/config/config_diff.h"
 
 #include <stdio.h>
 #include <string.h>
 
 #include "config_parse_internal.h"
-#include "core/log.h"
+#include "ratchet/core/log.h"
 
 /*
  * The settings that change at run time. Every other setting needs a restart. A setting that is

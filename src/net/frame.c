@@ -1,9 +1,9 @@
-#include "net/frame.h"
+#include "ratchet/net/frame.h"
 
 #include <stdbool.h>
 
-#include "core/endian.h"
-#include "format/crc32c.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/format/crc32c.h"
 
 _Static_assert(RR_NET_FRAME_HEADER_BYTES == 12u, "the frame header layout");
 

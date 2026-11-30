@@ -1,9 +1,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "abi/hooks.h"
-#include "core/log.h"
-#include "format/extfile_payload.h"
+#include "ratchet/abi/hooks.h"
+#include "ratchet/core/log.h"
+#include "ratchet/format/extfile_payload.h"
 #include "txn_apply_internal.h"
 
 /* The file changes only when its stored version is the expected one. A write adds 1 to it. */

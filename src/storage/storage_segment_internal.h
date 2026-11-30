@@ -5,11 +5,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "crypto/crypto.h"
-#include "format/block.h"
-#include "format/file_header.h"
-#include "platform/file.h"
-#include "storage/segment.h"
+#include "ratchet/crypto/crypto.h"
+#include "ratchet/format/block.h"
+#include "ratchet/format/file_header.h"
+#include "ratchet/platform/file.h"
+#include "ratchet/storage/segment.h"
 #include "storage_scan_internal.h"
 
 /* Owner: the writer thread. */

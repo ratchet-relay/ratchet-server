@@ -1,7 +1,7 @@
 #include <string.h>
 
-#include "core/endian.h"
-#include "format/txlog_entry.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/format/txlog_entry.h"
 
 size_t rr_txlog_entry_body_len(const rr_txlog_entry_t *e)
 {

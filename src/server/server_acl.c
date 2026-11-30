@@ -1,9 +1,9 @@
 #include <string.h>
 
-#include "core/log.h"
-#include "format/acl.h"
-#include "format/txlog_entry.h"
-#include "server/server.h"
+#include "ratchet/core/log.h"
+#include "ratchet/format/acl.h"
+#include "ratchet/format/txlog_entry.h"
+#include "ratchet/server/server.h"
 #include "server_state_internal.h"
 
 static const rr_acl_table_t *table(const struct rr_server *srv)

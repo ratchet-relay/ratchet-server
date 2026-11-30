@@ -3,8 +3,8 @@
 
 #include <openssl/evp.h>
 
-#include "core/mem.h"
-#include "crypto/crypto.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/crypto/crypto.h"
 
 struct rr_aead {
 	EVP_CIPHER_CTX *enc;

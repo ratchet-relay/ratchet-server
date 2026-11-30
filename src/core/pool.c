@@ -1,9 +1,9 @@
-#include "core/pool.h"
+#include "ratchet/core/pool.h"
 
 #include <stdatomic.h>
 #include <stdbool.h>
 
-#include "core/macros.h"
+#include "ratchet/core/macros.h"
 
 #define SLOT_ALIGN 16u
 

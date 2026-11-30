@@ -1,4 +1,4 @@
-#include "core/macros.h"
+#include "ratchet/core/macros.h"
 #include "storage_segment_internal.h"
 
 rr_status_t rr_segment_create(const rr_segment_config_t *cfg, rr_segment_t **out)

@@ -1,0 +1,37 @@
+#ifndef RR_EXTBLOB_H
+#define RR_EXTBLOB_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "ratchet/core/status.h"
+
+/*
+ * The blob that an extension keeps for a topic: opaque bytes that the core stores and never reads.
+ * One file for each extension and topic, <base>/extensions/<extension>/topics/<topic id>/state.ext.
+ * The file has a magic, a version, the topic id, the extension name, the blob and a CRC32C, and is
+ * replaced atomically: a temporary file, fsync, rename, then fsync of the folder. The file is not
+ * encrypted. The caller serializes calls for one topic. The extension name must pass
+ * rr_ext_name_valid.
+ */
+
+#define RR_EXTBLOB_PATH_MAX 480u /* the longest base, in bytes */
+
+/* RR_ERR_INVALID for a bad name, a base that is too long, or a blob above RR_EXT_BLOB_MAX_BYTES. */
+rr_status_t rr_extblob_write(const char *base, uint32_t topic_id, const char *ext_name,
+                             const uint8_t *blob, size_t len);
+
+/*
+ * *blob is a new buffer that the caller frees with rr_free (NULL when *len is 0). RR_ERR_NOT_FOUND
+ * when there is no file, RR_ERR_CORRUPT for a bad file.
+ */
+rr_status_t rr_extblob_read(const char *base, uint32_t topic_id, const char *ext_name,
+                            uint8_t **blob, size_t *len);
+
+/* A file that is not there is not an error. Removes the folder of the topic when it is empty. */
+rr_status_t rr_extblob_remove(const char *base, uint32_t topic_id, const char *ext_name);
+
+/* Delete the files of every extension for the topic. Missing files are not an error. */
+rr_status_t rr_extblob_remove_topic(const char *base, uint32_t topic_id);
+
+#endif

@@ -5,11 +5,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "core/mem.h"
-#include "crypto/crypto.h"
-#include "format/block.h"
-#include "format/file_header.h"
-#include "platform/file.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/crypto/crypto.h"
+#include "ratchet/format/block.h"
+#include "ratchet/format/file_header.h"
+#include "ratchet/platform/file.h"
 
 typedef enum rr_scan_result { RR_SCAN_BLOCK, RR_SCAN_END, RR_SCAN_TORN } rr_scan_result_t;
 

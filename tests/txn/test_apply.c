@@ -1,12 +1,12 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "format/partition.h"
-#include "format/txn_payload.h"
-#include "platform/dir.h"
-#include "platform/file.h"
-#include "storage/segment.h"
-#include "txn/apply.h"
+#include "ratchet/format/partition.h"
+#include "ratchet/format/txn_payload.h"
+#include "ratchet/platform/dir.h"
+#include "ratchet/platform/file.h"
+#include "ratchet/storage/segment.h"
+#include "ratchet/txn/apply.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \

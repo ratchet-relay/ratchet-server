@@ -1,7 +1,7 @@
 #include <string.h>
 
-#include "core/mem.h"
-#include "txn/acl.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/txn/acl.h"
 
 struct rr_acl_table {
 	uint64_t version;

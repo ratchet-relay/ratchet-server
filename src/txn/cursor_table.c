@@ -1,8 +1,8 @@
 #include <stdbool.h>
 #include <string.h>
 
-#include "core/mem.h"
-#include "txn/cursor.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/txn/cursor.h"
 
 struct rr_cursor_table {
 	rr_cursor_t *rows;

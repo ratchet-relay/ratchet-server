@@ -5,9 +5,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "consensus/consensus.h"
-#include "format/config_payload.h"
 #include "raft.h"
+#include "ratchet/consensus/consensus.h"
+#include "ratchet/format/config_payload.h"
 
 #define RR_CONSENSUS_WINDOW_BYTES_DEFAULT (64ull * 1024 * 1024)
 #define RR_CONSENSUS_APPEND_BYTES_DEFAULT (1024u * 1024u)

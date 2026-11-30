@@ -1,8 +1,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "core/log.h"
 #include "core_log_internal.h"
+#include "ratchet/core/log.h"
 
 /* Room kept for the "..." of a cut message and the closing quote, brace and newline. */
 #define TAIL_ROOM 6u

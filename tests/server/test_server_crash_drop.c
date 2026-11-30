@@ -6,13 +6,13 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "core/log.h"
-#include "core/macros.h"
-#include "platform/clock.h"
-#include "platform/dir.h"
-#include "platform/file.h"
-#include "server/server.h"
-#include "storage/segment.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/macros.h"
+#include "ratchet/platform/clock.h"
+#include "ratchet/platform/dir.h"
+#include "ratchet/platform/file.h"
+#include "ratchet/server/server.h"
+#include "ratchet/storage/segment.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \

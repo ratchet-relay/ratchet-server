@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "platform/dl.h"
+#include "ratchet/platform/dl.h"
 
 rr_status_t rr_dl_open(const char *path, rr_dl_t *out)
 {

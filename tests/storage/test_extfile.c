@@ -1,12 +1,12 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "core/macros.h"
-#include "core/mem.h"
-#include "format/extfile_payload.h"
-#include "platform/dir.h"
-#include "platform/file.h"
-#include "storage/extfile.h"
+#include "ratchet/core/macros.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/format/extfile_payload.h"
+#include "ratchet/platform/dir.h"
+#include "ratchet/platform/file.h"
+#include "ratchet/storage/extfile.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \

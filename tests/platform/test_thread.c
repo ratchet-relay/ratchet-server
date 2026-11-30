@@ -1,8 +1,8 @@
 #include <stdio.h>
 
-#include "platform/cond.h"
-#include "platform/mutex.h"
-#include "platform/thread.h"
+#include "ratchet/platform/cond.h"
+#include "ratchet/platform/mutex.h"
+#include "ratchet/platform/thread.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \

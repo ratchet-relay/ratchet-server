@@ -8,9 +8,9 @@
 #include <sys/time.h>
 #include <unistd.h>
 
-#include "core/mem.h"
-#include "net/client_frame.h"
-#include "net/frame.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/net/client_frame.h"
+#include "ratchet/net/frame.h"
 
 static int read_all(rrt_client_t *c, uint8_t *buf, size_t len)
 {

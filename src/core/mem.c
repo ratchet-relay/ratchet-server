@@ -1,13 +1,13 @@
-#include "core/mem.h"
+#include "ratchet/core/mem.h"
 
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "core/assert.h"
-#include "core/macros.h"
-#include "core/stats.h"
+#include "ratchet/core/assert.h"
+#include "ratchet/core/macros.h"
+#include "ratchet/core/stats.h"
 
 #define MAGIC_LIVE 0x4c514d45u
 #define MAGIC_FREED 0xdeadf4eeu

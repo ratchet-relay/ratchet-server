@@ -2,13 +2,13 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "core/endian.h"
-#include "core/mem.h"
-#include "format/crc32c.h"
-#include "format/ext_payload.h"
-#include "platform/dir.h"
-#include "platform/file.h"
-#include "storage/extblob.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/format/crc32c.h"
+#include "ratchet/format/ext_payload.h"
+#include "ratchet/platform/dir.h"
+#include "ratchet/platform/file.h"
+#include "ratchet/storage/extblob.h"
 
 #define MAGIC 0x58455252u /* "RREX" */
 #define VERSION 1u

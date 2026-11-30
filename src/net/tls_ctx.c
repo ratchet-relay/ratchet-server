@@ -4,8 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "core/log.h"
 #include "net_conn_internal.h"
+#include "ratchet/core/log.h"
 
 #define VERIFY_DEPTH 4
 

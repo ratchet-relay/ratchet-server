@@ -1,7 +1,7 @@
 #include <stdatomic.h>
 
-#include "core/log.h"
-#include "format/detach_payload.h"
+#include "ratchet/core/log.h"
+#include "ratchet/format/detach_payload.h"
 #include "txn_apply_internal.h"
 
 rr_status_t rr_apply_detach_entry(rr_apply_t *a, const rr_txlog_entry_t *e)

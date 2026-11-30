@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "core/status.h"
+#include "ratchet/core/status.h"
 
 /*
  * The delivery of one subscription: it reads the topic and builds the MESSAGE and BATCH frames

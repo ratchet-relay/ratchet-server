@@ -2,10 +2,10 @@
 #include <string.h>
 
 #include "client_conn_internal.h"
-#include "core/mem.h"
-#include "core/topic_name.h"
-#include "format/record.h"
-#include "net/client_frame.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/core/topic_name.h"
+#include "ratchet/format/record.h"
+#include "ratchet/net/client_frame.h"
 
 _Static_assert(RRC_ID_BYTES == RR_IDEM_KEY_BYTES, "the public id size is the record id size");
 _Static_assert(RRC_PUBLISH_OK == RR_NET_MSG_OK && RRC_PUBLISH_CONFLICT == RR_NET_MSG_CONFLICT,

@@ -2,14 +2,14 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "core/endian.h"
-#include "core/mem.h"
-#include "crypto/crypto.h"
-#include "format/crc32c.h"
-#include "format/file_header.h"
-#include "platform/file.h"
-#include "storage/segment_files.h"
-#include "storage/idindex.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/crypto/crypto.h"
+#include "ratchet/format/crc32c.h"
+#include "ratchet/format/file_header.h"
+#include "ratchet/platform/file.h"
+#include "ratchet/storage/idindex.h"
+#include "ratchet/storage/segment_files.h"
 
 #define ENTRY_BYTES 24u
 #define PAGE_DATA (RR_IDINDEX_PAGE_ENTRIES * ENTRY_BYTES)

@@ -1,11 +1,11 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "core/endian.h"
-#include "core/mem.h"
-#include "net/client_frame.h"
-#include "net/frame.h"
-#include "net/msg.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/net/client_frame.h"
+#include "ratchet/net/frame.h"
+#include "ratchet/net/msg.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \

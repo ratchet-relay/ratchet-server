@@ -5,10 +5,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "abi/rr_ext_hooks.h"
-#include "core/topic_name.h"
-#include "net/client.h"
-#include "server/server.h"
+#include "ratchet/abi/rr_ext_hooks.h"
+#include "ratchet/core/topic_name.h"
+#include "ratchet/net/client.h"
+#include "ratchet/server/server.h"
 #include "server_state_internal.h"
 
 /*

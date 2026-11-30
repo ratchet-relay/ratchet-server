@@ -1,6 +1,6 @@
 #include <string.h>
 
-#include "core/mem.h"
+#include "ratchet/core/mem.h"
 #include "storage_txlog_internal.h"
 
 static rr_status_t ensure_wbuf(rr_txlog_t *log, size_t need)

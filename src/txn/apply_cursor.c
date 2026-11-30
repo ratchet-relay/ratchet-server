@@ -1,5 +1,5 @@
-#include "core/log.h"
-#include "format/cursor.h"
+#include "ratchet/core/log.h"
+#include "ratchet/format/cursor.h"
 #include "txn_apply_internal.h"
 
 const rr_cursor_table_t *rr_apply_cursors(const rr_apply_t *a)

@@ -1,10 +1,10 @@
 #include <string.h>
 
-#include "core/log.h"
-#include "core/macros.h"
-#include "core/mem.h"
-#include "net/frame.h"
 #include "net_peers_internal.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/macros.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/net/frame.h"
 
 void rr_net_in_free(rr_net_in_t *item)
 {

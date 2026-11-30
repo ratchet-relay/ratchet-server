@@ -1,8 +1,8 @@
 #include <string.h>
 
-#include "core/endian.h"
-#include "core/limits.h"
-#include "format/topic_payload.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/core/limits.h"
+#include "ratchet/format/topic_payload.h"
 
 rr_status_t rr_topic_def_check(const rr_topic_def_t *d)
 {

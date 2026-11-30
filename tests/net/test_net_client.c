@@ -2,17 +2,17 @@
 #include <string.h>
 #include <time.h>
 
-#include "abi/ext.h"
-#include "abi/rr_ext_hooks.h"
-#include "core/endian.h"
-#include "core/log.h"
-#include "crypto/crypto.h"
-#include "net/client_frame.h"
-#include "net/frame.h"
-#include "net/peers.h"
-#include "platform/dir.h"
-#include "platform/dl.h"
-#include "platform/file.h"
+#include "ratchet/abi/ext.h"
+#include "ratchet/abi/rr_ext_hooks.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/core/log.h"
+#include "ratchet/crypto/crypto.h"
+#include "ratchet/net/client_frame.h"
+#include "ratchet/net/frame.h"
+#include "ratchet/net/peers.h"
+#include "ratchet/platform/dir.h"
+#include "ratchet/platform/dl.h"
+#include "ratchet/platform/file.h"
 #include "testclient.h"
 #include "testpki.h"
 

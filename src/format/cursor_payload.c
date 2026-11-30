@@ -1,7 +1,7 @@
 #include <string.h>
 
-#include "core/endian.h"
-#include "format/cursor.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/format/cursor.h"
 
 static int row_ok(uint8_t op, const rr_cursor_row_t *r)
 {

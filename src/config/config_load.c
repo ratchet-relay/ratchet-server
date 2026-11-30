@@ -2,10 +2,10 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "config/config.h"
 #include "config_parse_internal.h"
-#include "core/mem.h"
-#include "platform/file.h"
+#include "ratchet/config/config.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/platform/file.h"
 
 #define CONFIG_FILE_MAX_BYTES (1024u * 1024u)
 

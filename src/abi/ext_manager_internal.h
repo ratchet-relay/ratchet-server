@@ -5,13 +5,13 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#include "abi/ext.h"
-#include "abi/hooks.h"
-#include "abi/rr_ext.h"
-#include "abi/rr_ext_hooks.h"
-#include "platform/dl.h"
-#include "platform/mutex.h"
-#include "platform/region.h"
+#include "ratchet/abi/ext.h"
+#include "ratchet/abi/hooks.h"
+#include "ratchet/abi/rr_ext.h"
+#include "ratchet/abi/rr_ext_hooks.h"
+#include "ratchet/platform/dl.h"
+#include "ratchet/platform/mutex.h"
+#include "ratchet/platform/region.h"
 
 #define RR_EXT_NAME_MAX 64
 #define RR_EXT_SINKS_MAX 4u

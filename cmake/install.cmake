@@ -1,8 +1,8 @@
 install(TARGETS rrd RUNTIME DESTINATION ${RR_INSTALL_BINDIR})
 
 install(TARGETS rr_client LIBRARY DESTINATION ${RR_INSTALL_LIBDIR})
-install(FILES ${PROJECT_SOURCE_DIR}/include/client/rr_client.h
-	DESTINATION ${RR_INSTALL_INCLUDEDIR}/rr_client COMPONENT devel)
+install(FILES ${PROJECT_SOURCE_DIR}/include/ratchet/client/rr_client.h
+	DESTINATION ${RR_INSTALL_INCLUDEDIR}/ratchet/client COMPONENT devel)
 
 install(TARGETS rr_core rr_platform rr_crypto rr_format rr_config rr_storage rr_consensus
 	rr_server raft_vendored

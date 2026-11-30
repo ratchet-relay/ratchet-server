@@ -1,10 +1,10 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "abi/ext.h"
-#include "client/rr_client.h"
-#include "core/log.h"
-#include "platform/clock.h"
+#include "ratchet/abi/ext.h"
+#include "ratchet/client/rr_client.h"
+#include "ratchet/core/log.h"
+#include "ratchet/platform/clock.h"
 #include "testcluster.h"
 
 #define CHECK(c)                                                                                   \

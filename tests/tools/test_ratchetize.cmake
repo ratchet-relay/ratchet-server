@@ -122,7 +122,7 @@ endif()
 # Every hook of the API is in the table of ratchetize.
 run(0 "${WORK_DIR}" ${tool} --list-hooks)
 set(listing "${RUN_OUT}")
-file(READ "${SRC_DIR}/include/abi/rr_ext_hooks.h" hooks_h)
+file(READ "${SRC_DIR}/include/ratchet/abi/rr_ext_hooks.h" hooks_h)
 string(REGEX MATCHALL "rr_ext_[a-z_]+_fn [a-z_]+" fields "${hooks_h}")
 list(LENGTH fields field_count)
 

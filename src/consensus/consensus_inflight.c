@@ -1,5 +1,5 @@
 #include "consensus_internal.h"
-#include "core/mem.h"
+#include "ratchet/core/mem.h"
 
 static rr_cons_inflight_t *slot(rr_consensus_t *c, int32_t peer)
 {

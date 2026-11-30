@@ -1,10 +1,10 @@
 #include <string.h>
 
-#include "abi/hooks.h"
-#include "core/topic_name.h"
-#include "format/ext_payload.h"
-#include "format/txlog_entry.h"
-#include "server/server.h"
+#include "ratchet/abi/hooks.h"
+#include "ratchet/core/topic_name.h"
+#include "ratchet/format/ext_payload.h"
+#include "ratchet/format/txlog_entry.h"
+#include "ratchet/server/server.h"
 #include "server_state_internal.h"
 
 _Static_assert(RR_SERVER_TOPIC_EXTS_MAX == RR_TOPIC_EXTS_MAX, "the server limit matches the entry");

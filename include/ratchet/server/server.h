@@ -1,0 +1,473 @@
+#ifndef RR_SERVER_H
+#define RR_SERVER_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "ratchet/abi/ext.h"
+#include "ratchet/config/config.h"
+#include "ratchet/consensus/consensus.h"
+#include "ratchet/core/status.h"
+#include "ratchet/format/acl.h"
+#include "ratchet/format/txn_payload.h"
+
+/*
+ * One node of one consensus group. The Raft thread owns the server: it calls rr_server_commit,
+ * rr_server_tick and rr_server_run, and reads the state below. rr_server_stop is safe from any
+ * thread. The flusher thread writes the transaction log (txn/flusher.h).
+ */
+typedef struct rr_server rr_server_t;
+
+/*
+ * Recover, then take part in the group. A single voting node is the leader when this returns. It
+ * refuses to start with RR_ERR_CORRUPT when data is lost.
+ */
+rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out);
+
+/* Ticks until rr_server_stop is called or a fatal error occurs. */
+rr_status_t rr_server_run(rr_server_t *srv);
+void rr_server_stop(rr_server_t *srv);
+
+/*
+ * Ask the Raft thread to read the config file again, apply the settings that can change at run
+ * time and open the log file again. Safe from any thread. The work runs on the next tick, so the
+ * result is only in the log. A file that does not read or validate changes nothing.
+ */
+void rr_server_request_reload(rr_server_t *srv);
+
+/*
+ * Give the server the place where the caller keeps its extension manager, so a reload can load the
+ * extensions that the file lists but that are not loaded. *ext may be NULL: the first load makes
+ * the manager. The caller unloads it after rr_server_destroy. Call it once, before rr_server_run.
+ */
+void rr_server_set_extensions(rr_server_t *srv, rr_ext_manager_t **ext);
+
+/*
+ * The extension state of this node: RR_SERVER_EXT_OK when every extension that a topic enables is
+ * loaded, RR_SERVER_EXT_NOT_ELECTABLE when one without apply-path hooks is missing (the node cannot
+ * become leader), RR_SERVER_EXT_STOPPED when one with apply-path hooks is missing. Any thread.
+ */
+#define RR_SERVER_EXT_OK 0
+#define RR_SERVER_EXT_NOT_ELECTABLE 1
+#define RR_SERVER_EXT_STOPPED 2
+int rr_server_ext_health(const rr_server_t *srv);
+
+/*
+ * The health of a node as this node knows it: 1 and the state and reasons (RR_NET_HEALTH_STATE_*
+ * and the reason bits of net/protocol.h) for this node and for a peer with a recent report, else 0.
+ * A peer's report counts for 15 s. Safe from any thread.
+ */
+int rr_server_node_health(rr_server_t *srv, int32_t node, uint8_t *state, uint32_t *reasons);
+
+/* True when a reload applies the setting at run time. For tests of the tables. */
+int rr_server_reload_handles(const char *section, const char *name);
+
+/* Saves a checkpoint, so the next start replays less. */
+void rr_server_destroy(rr_server_t *srv);
+
+/*
+ * Stamp the commit time, encode the payload and propose it as a COMMIT entry. On RR_OK the entry
+ * has *index and is queued. It is applied after it is durable and committed (see rr_server_tick).
+ * RR_ERR_DENIED when this node is not the leader. RR_ERR_NOMEM when the flusher queue is full.
+ * payload->commit_ts_us is ignored.
+ */
+rr_status_t rr_server_commit(rr_server_t *srv, const rr_txn_payload_t *payload, uint64_t *index);
+
+/*
+ * Like rr_server_commit, for messages that are already encoded: msgs is msg_count messages, each a
+ * topic id (4) and one record, as in the payload of a COMMIT entry (format/txn_payload.h). The
+ * caller has checked them. RR_ERR_INVALID when the entry would pass the entry maximum.
+ */
+rr_status_t rr_server_commit_encoded(rr_server_t *srv, uint64_t producer_id, uint64_t txn_seq,
+                                     uint32_t msg_count, const uint8_t *msgs, size_t msgs_len,
+                                     uint64_t *index);
+
+/*
+ * Propose a PREPARE entry for messages that are already encoded, as for rr_server_commit_encoded.
+ * The principal (1 to RR_TXN_PRINCIPAL_MAX bytes) is stored with the entry: only that principal or
+ * an admin may decide the transaction. The transaction id is the log index in *index. The messages
+ * are written when a decision entry commits the transaction.
+ */
+rr_status_t rr_server_prepare_encoded(rr_server_t *srv, const char *principal, uint64_t producer_id,
+                                      uint64_t txn_seq, uint32_t msg_count, const uint8_t *msgs,
+                                      size_t msgs_len, uint64_t *index);
+
+/*
+ * Propose a COMMIT (commit true) or ABORT decision for the prepared transaction whose PREPARE entry
+ * is at prepare_index. The caller has checked that it is prepared and who may decide it. A decision
+ * for a transaction that is no longer prepared is a no-op when it applies.
+ */
+rr_status_t rr_server_decide(rr_server_t *srv, bool commit, uint64_t prepare_index,
+                             uint64_t producer_id, uint64_t txn_seq, uint64_t *index);
+
+/* Run timers, commit and apply. After an error the node must stop. */
+rr_status_t rr_server_tick(rr_server_t *srv);
+
+/*
+ * Membership changes, on the Raft thread, on the leader (RR_ERR_DENIED elsewhere). A node is added
+ * without a vote, and promoted when rr_server_member_caught_up says it has the log. Removing this
+ * node is refused. The change is replicated as a CONFIG entry. See consensus.h for the errors.
+ */
+rr_status_t rr_server_member_add(rr_server_t *srv, int32_t id, const char *host, uint16_t port);
+rr_status_t rr_server_member_promote(rr_server_t *srv, int32_t id);
+rr_status_t rr_server_member_remove(rr_server_t *srv, int32_t id);
+int rr_server_member_caught_up(const rr_server_t *srv, int32_t id);
+
+/* The members of the group as of the applied index. Returns the count, at most max are copied. */
+size_t rr_server_members(const rr_server_t *srv, rr_consensus_member_t *out, size_t max);
+
+/* Encryption of a new topic. The default is [topic_defaults] encryption. */
+#define RR_SERVER_TOPIC_ENC_DEFAULT 0
+#define RR_SERVER_TOPIC_ENC_ON 1
+#define RR_SERVER_TOPIC_ENC_OFF 2
+
+#define RR_SERVER_RETENTION_FOREVER UINT64_MAX
+
+/* The most extensions a topic can have. */
+#define RR_SERVER_TOPIC_EXTS_MAX 8
+
+typedef struct rr_server_topic_spec {
+	const char *name; /* rr_topic_name_valid */
+	/* Zero takes the value from [topic_defaults]. */
+	uint32_t partition_count;
+	uint64_t segment_bytes;
+	uint64_t max_message_bytes;
+	/* Zero takes [topic_defaults] retention. RR_SERVER_RETENTION_FOREVER keeps for ever. */
+	uint64_t retention_ms;
+	uint8_t encryption; /* RR_SERVER_TOPIC_ENC_* */
+	/* Extensions the topic starts with. The create fails if one is not loaded on a member. */
+	const char *extensions[RR_SERVER_TOPIC_EXTS_MAX];
+	size_t extension_count;
+	bool force; /* skip the refusal when a member lacks an extension or is not known */
+} rr_server_topic_spec_t;
+
+/*
+ * Create a topic, on the Raft thread, on the leader. The leader picks the next topic id and
+ * proposes a TOPIC_CREATE entry. Every node opens the topic when it applies the entry, and the
+ * checkpoint keeps it. RR_ERR_DENIED on a node that is not the leader. RR_ERR_INVALID for a bad
+ * name or setting, or encryption on a server with no key. RR_ERR_EXISTS when the name is in use.
+ * RR_ERR_EXT_MISSING when an extension of the spec is not loaded on this node: nothing is created.
+ * RR_ERR_TIMEOUT while an earlier create of this node is not applied: try again. RR_ERR_NOMEM when
+ * the flusher queue is full.
+ *
+ * On RR_OK, *topic_id is the id and *index the log index of the entry. The topic exists on a node
+ * once that index is applied. If a create from another leader took the id or name first, the entry
+ * is ignored on every node with a warning: look for the name with rr_server_topic_find.
+ */
+rr_status_t rr_server_topic_create(rr_server_t *srv, const rr_server_topic_spec_t *spec,
+                                   uint32_t *topic_id, uint64_t *index);
+
+/*
+ * What a drop of the topic would remove, as of now. Nothing changes. Counts are a snapshot: a
+ * client or a node can change them before the drop is proposed, so the apply step checks again.
+ *
+ * messages is the number of messages that are left. bytes is the size of the segment files on this
+ * node. acl_rules counts the rules whose topic pattern is exactly the name (a prefix rule stays).
+ * subscriptions counts the active roles of the whole group (replicated leases), cursors the saved
+ * subscription cursors. staged_txns is the number of open transactions on this node with a staged
+ * message for the topic: a drop rolls them back. prepared_txns is the number of prepared
+ * transactions with a message for the topic: a drop aborts them.
+ */
+typedef struct rr_server_drop_impact {
+	uint32_t topic_id;
+	uint32_t partitions;
+	uint64_t messages;
+	uint64_t bytes;
+	uint32_t acl_rules;
+	uint32_t subscriptions;
+	uint32_t cursors;
+	uint32_t staged_txns;
+	uint32_t prepared_txns;
+} rr_server_drop_impact_t;
+
+/*
+ * Raft thread, on the leader. RR_ERR_DENIED on a node that is not the leader, RR_ERR_INVALID for a
+ * bad name, RR_ERR_NOT_FOUND for an unknown topic, RR_ERR_TIMEOUT while a drop of this topic is
+ * proposed and not applied. The caller checks the right to drop before it calls this.
+ */
+rr_status_t rr_server_topic_drop_impact(rr_server_t *srv, const char *name,
+                                        rr_server_drop_impact_t *out);
+
+/*
+ * Delete a topic with its data, on the Raft thread, on the leader. Proposes a TOPIC_DROP entry.
+ * RR_ERR_DENIED on a node that is not the leader, RR_ERR_INVALID for a bad name, RR_ERR_NOT_FOUND
+ * for an unknown topic, RR_ERR_TIMEOUT while an earlier drop of this node is not applied, and
+ * RR_ERR_NOMEM when the flusher queue is full. On RR_OK, *index is the log index of the entry.
+ *
+ * The open transactions of the topic on this node are rolled back at once, and the topic takes no
+ * new message. When a node applies the entry it ends the subscriptions of the topic with a
+ * TOPIC_DELETED error, aborts the prepared transactions that name the topic, removes its cursor,
+ * lease and exact-name ACL rows, saves the checkpoint and deletes the files. The id is never used
+ * again. The caller checks the right to drop, and what the drop will cost, before it calls this.
+ */
+rr_status_t rr_server_topic_drop(rr_server_t *srv, const char *name, uint64_t *index);
+
+/* Bits of the field mask of an alter. The same values as RR_ALTER_* in format/alter_payload.h. */
+#define RR_SERVER_ALTER_RETENTION 1u
+#define RR_SERVER_ALTER_MAX_MESSAGE 2u
+#define RR_SERVER_ALTER_SEGMENT 4u
+
+/*
+ * A change of topic settings. Only the fields with their mask bit are read. A retention of 0 with
+ * its bit keeps for ever. expected_version is the settings version that the caller read (at least
+ * 1): the change fails if the topic has another one. confirm_reduction says that the caller has
+ * accepted the reductions that the change makes (see rr_server_alter_impact_t).
+ */
+typedef struct rr_server_alter_spec {
+	const char *name;
+	uint32_t mask;
+	uint32_t expected_version;
+	uint64_t retention_ms;
+	uint32_t max_message_bytes;
+	uint64_t segment_bytes;
+	bool confirm_reduction;
+} rr_server_alter_spec_t;
+
+/*
+ * What an alter would do, as of now. Nothing changes. changed has the fields whose value differs.
+ * reductions has the changed fields that take something away: a shorter retention (a finite value
+ * after for ever counts), a lower largest message, a smaller segment size.
+ *
+ * When the retention is cut, detach_files, detach_bytes and detach_messages are what the next
+ * retention pass would remove with the new value, as seen by this node now. The numbers are a
+ * snapshot. A subscription behind the new cut will fail with CURSOR_BEHIND_RETENTION: that is not
+ * counted here.
+ */
+typedef struct rr_server_alter_impact {
+	uint32_t topic_id;
+	uint32_t settings_version;
+	uint32_t changed;
+	uint32_t reductions;
+	uint64_t old_retention_ms;
+	uint64_t new_retention_ms;
+	uint32_t old_max_message_bytes;
+	uint32_t new_max_message_bytes;
+	uint64_t old_segment_bytes;
+	uint64_t new_segment_bytes;
+	uint32_t detach_files;
+	uint64_t detach_bytes;
+	uint64_t detach_messages;
+} rr_server_alter_impact_t;
+
+/*
+ * Raft thread, on the leader. RR_ERR_DENIED on a node that is not the leader, RR_ERR_INVALID for a
+ * bad name, mask or value, RR_ERR_NOT_FOUND for an unknown topic, RR_ERR_CONFLICT when the topic
+ * has another settings version, RR_ERR_TIMEOUT while a drop or an alter of this topic is proposed
+ * and not applied. The caller checks the right to alter before it calls this.
+ */
+rr_status_t rr_server_topic_alter_impact(rr_server_t *srv, const rr_server_alter_spec_t *spec,
+                                         rr_server_alter_impact_t *out);
+
+/*
+ * Change the settings of a topic, on the Raft thread, on the leader. Proposes a TOPIC_ALTER entry.
+ * The errors of rr_server_topic_alter_impact apply, plus RR_ERR_CONFIRM when the change reduces
+ * something and spec->confirm_reduction is false, and RR_ERR_NOMEM when the flusher queue is full.
+ * A change that alters nothing proposes nothing and returns RR_OK with *index 0. On RR_OK with a
+ * change, *index is the log index of the entry. Every node applies it at its own time. The entry is
+ * ignored on every node with a warning if the settings version moved before it was applied.
+ *
+ * Retention is read by the next retention pass, a new segment size at the next roll of each
+ * partition. Stored messages and files are never rewritten.
+ */
+rr_status_t rr_server_topic_alter(rr_server_t *srv, const rr_server_alter_spec_t *spec,
+                                  uint64_t *index);
+
+/*
+ * Change the extensions of a topic: add the names of enable, remove the names of disable. Names
+ * already in the set stay with their data. Same rules as rr_server_topic_alter, with the extension
+ * version in place of the settings version.
+ */
+typedef struct rr_server_ext_spec {
+	const char *name; /* the topic */
+	uint32_t expected_version;
+	const char *enable[RR_SERVER_TOPIC_EXTS_MAX];
+	size_t enable_count;
+	const char *disable[RR_SERVER_TOPIC_EXTS_MAX];
+	size_t disable_count;
+	bool force; /* skip the refusal when a member lacks an extension or is not known */
+} rr_server_ext_spec_t;
+
+/* What the change would do, as of now. count is the size of the set after the change. */
+typedef struct rr_server_ext_impact {
+	uint32_t topic_id;
+	uint32_t ext_version;
+	uint32_t added;
+	uint32_t removed;
+	uint32_t count;
+} rr_server_ext_impact_t;
+
+/*
+ * What the leader knows about an extension on a node (a node id): 1 loaded, 0 not loaded, -1 not
+ * known (no report in the last 3 seconds, or this node is not the leader). Any thread.
+ */
+int rr_server_ext_node_state(rr_server_t *srv, int32_t node, const char *name);
+
+/* Answers like rr_server_ext_node_state: 1 loaded, 0 not loaded, -1 not known. */
+typedef int (*rr_server_ext_state_fn)(void *ctx, int32_t node, const char *name);
+
+/* The first node and name that are not loaded. state is 0 or -1. */
+typedef struct rr_server_ext_gap {
+	int32_t node;
+	const char *name;
+	int state;
+} rr_server_ext_gap_t;
+
+/*
+ * Decide an enable: every name must be loaded on every node. Returns RR_ERR_EXT_MISSING when one is
+ * not, unless force is set. gap is filled with the first miss, forced or not, and may be NULL.
+ */
+rr_status_t rr_server_ext_precheck(const int32_t *nodes, size_t node_count,
+                                   const char *const *names, size_t name_count, bool force,
+                                   rr_server_ext_state_fn state, void *ctx,
+                                   rr_server_ext_gap_t *gap);
+
+/*
+ * Raft thread, on the leader. RR_ERR_DENIED on a node that is not the leader, RR_ERR_INVALID for a
+ * bad name or a name in both lists, RR_ERR_NOT_FOUND for an unknown topic or a disable of an
+ * extension that is not enabled, RR_ERR_CONFLICT when the topic has another extension version,
+ * RR_ERR_LIMIT when the set would pass RR_SERVER_TOPIC_EXTS_MAX, RR_ERR_EXT_MISSING when an enable
+ * names an extension that is not loaded on this node, or on a member that lacks it or is not known
+ * (unless spec->force), RR_ERR_TIMEOUT while a drop or an extension
+ * change of this topic is proposed and not applied. The caller checks the right to alter first.
+ */
+rr_status_t rr_server_topic_ext_impact(rr_server_t *srv, const rr_server_ext_spec_t *spec,
+                                       rr_server_ext_impact_t *out);
+
+/*
+ * Change the extensions of a topic, on the Raft thread, on the leader. Proposes a TOPIC_EXT entry.
+ * The errors of rr_server_topic_ext_impact apply, plus RR_ERR_NOMEM when the flusher queue is full.
+ * A change that alters nothing proposes nothing and returns RR_OK with *index 0. The entry is
+ * ignored on every node with a warning if the extension version moved before it was applied.
+ */
+rr_status_t rr_server_topic_ext(rr_server_t *srv, const rr_server_ext_spec_t *spec,
+                                uint64_t *index);
+
+/*
+ * A replicated file of an extension (scope global). write replaces the whole file, remove deletes
+ * it. expected_version is the version that the caller read: 0 for a file that must not exist.
+ */
+typedef struct rr_server_extfile_spec {
+	const char *ext;  /* the extension name, a-z, 0-9 and _ */
+	const char *name; /* the file name, 1 to 64 characters of a-z, 0-9, _, - and . */
+	uint32_t expected_version;
+	const uint8_t *data; /* NULL when len is 0 */
+	size_t len;          /* at most 4 MB, 0 for a remove */
+	bool remove;
+} rr_server_extfile_spec_t;
+
+/*
+ * Change one replicated file, on the Raft thread, on the leader. Proposes an EXT_FILE entry. On
+ * RR_OK the entry is *index: wait until it is applied, then read the file. RR_ERR_DENIED on a node
+ * that is not the leader, RR_ERR_INVALID for a bad name, RR_ERR_LIMIT above 4 MB, RR_ERR_CONFLICT
+ * when the file version on this node is not expected_version, RR_ERR_TIMEOUT while an earlier file
+ * change of this node is not applied, RR_ERR_NOMEM for a full queue. Every node applies the entry
+ * in log order and ignores it with a warning when its file has another version. A new file has
+ * version 1, each write adds 1, and a remove leaves a marker with the next version, so the
+ * version of a name only goes up.
+ */
+rr_status_t rr_server_ext_file_propose(rr_server_t *srv, const rr_server_extfile_spec_t *spec,
+                                       uint64_t *index);
+
+/*
+ * Read the copy of a replicated file that this node has applied. *data is a new buffer that the
+ * caller frees with rr_free (NULL when *len is 0). RR_ERR_NOT_FOUND when there is no such file.
+ */
+rr_status_t rr_server_ext_file_get(const rr_server_t *srv, const char *ext, const char *name,
+                                   uint32_t *version, uint8_t **data, size_t *len);
+
+/* RR_OK and *topic_id when the applied state has a topic with this name, else RR_ERR_NOT_FOUND. */
+rr_status_t rr_server_topic_find(const rr_server_t *srv, const char *name, uint32_t *topic_id);
+
+/*
+ * Change the ACL table with a batch of rows, all or nothing, on the Raft thread, on the leader.
+ * Proposes an ACL entry. The change takes effect on a node when that node applies the entry.
+ * RR_ERR_DENIED on a node that is not the leader. RR_ERR_CONFLICT when expected_version is not the
+ * version of the applied table, RR_ERR_NOT_FOUND for a REMOVE or REMOVE_PRINCIPAL that finds
+ * nothing, RR_ERR_LIMIT for a full table, RR_ERR_INVALID for a bad batch. RR_ERR_TIMEOUT while an
+ * earlier change of this node is not applied: try again. RR_ERR_NOMEM when the flusher queue is
+ * full. On RR_OK, *index is the log index of the entry, or 0 when the batch changes nothing and no
+ * entry was proposed.
+ */
+rr_status_t rr_server_acl_change(rr_server_t *srv, const rr_acl_change_t *c, uint64_t *index);
+
+/* The version of the applied ACL table. */
+uint64_t rr_server_acl_version(const rr_server_t *srv);
+
+/*
+ * True when the principal may do the action on the topic. Deny by default. The bootstrap
+ * admin_principal may do the admin action while no rule gives full admin.
+ */
+int rr_server_authorize(const rr_server_t *srv, const char *principal, const char *topic,
+                        uint8_t action);
+
+/*
+ * True when the principal holds at least one of publish, consume or admin on the topic. Same rules
+ * as rr_server_authorize, and it does not log when the bootstrap admin_principal is used.
+ */
+int rr_server_topic_visible(const rr_server_t *srv, const char *principal, const char *topic);
+
+/*
+ * Consumer cursors. On the Raft thread, on any node. A node keeps
+ * the latest cursor of its consumers locally. Every ack_flush_interval it sends the ones that are
+ * ahead of the replicated cursor to the leader, which writes them to the log in one CURSOR entry.
+ * The caller has checked that the principal may consume the topic.
+ *
+ * rr_server_cursor_ack records that the subscription (topic id and name) has processed every
+ * message up to the topic sequence value in the given generation. RR_ERR_NOT_FOUND for an unknown
+ * topic, RR_ERR_INVALID for a bad name or a value that was never assigned, RR_ERR_CONFLICT when the
+ * generation is older than the one the node holds (a stale ack: nothing changes), RR_ERR_LIMIT when
+ * the node holds the most cursors it may.
+ */
+rr_status_t rr_server_cursor_ack(rr_server_t *srv, uint32_t topic_id, const char *name,
+                                 uint32_t generation, uint64_t value);
+
+/*
+ * Move the cursor to value with a SET entry for generation expected_generation + 1. The leader
+ * proposes it, a follower sends it to the leader. The apply step drops it when the replicated
+ * generation is no longer expected_generation, and nothing tells the caller. RR_ERR_INVALID for a
+ * bad name, RR_ERR_DENIED for a follower with no leader.
+ */
+rr_status_t rr_server_cursor_seek(rr_server_t *srv, uint32_t topic_id, const char *name,
+                                  uint32_t expected_generation, uint64_t value);
+
+/*
+ * Read a cursor. With replicated_only the answer is the applied table, otherwise it is the more
+ * advanced of the local and the replicated cursor, which is where delivery starts. A subscription
+ * with no cursor has generation 0 and value 0.
+ */
+void rr_server_cursor_get(const rr_server_t *srv, uint32_t topic_id, const char *name,
+                          int replicated_only, uint32_t *generation, uint64_t *value);
+
+/*
+ * The active role of a subscription. On the Raft thread, on any node.
+ * rr_server_lease_request says that the connection with this session (not 0) of this node wants the
+ * active role of the subscription. The leader keeps the requests in order of arrival and gives the
+ * role to the oldest one when it is free, with a LEASE entry that also bumps the generation. The
+ * node tells the leader again at each refresh, so a lost frame or a leader change heals.
+ * rr_server_lease_release gives the role up, or leaves the queue: the cursor flush of the
+ * subscription goes first and the next owner starts after the last ack. RR_ERR_NOT_FOUND for an
+ * unknown topic, or a release of a request that is not there, RR_ERR_INVALID for a bad name or a
+ * session of 0, RR_ERR_LIMIT when a list is full.
+ */
+rr_status_t rr_server_lease_request(rr_server_t *srv, uint32_t topic_id, const char *name,
+                                    uint64_t session);
+rr_status_t rr_server_lease_release(rr_server_t *srv, uint32_t topic_id, const char *name,
+                                    uint64_t session);
+
+/* The owner in the applied table: returns 1 and fills node and session, or 0 for no owner. */
+int rr_server_lease_owner(const rr_server_t *srv, uint32_t topic_id, const char *name,
+                          uint32_t *node, uint64_t *session);
+
+/* On a leader, the number of consumers that it holds in memory, owners included. 0 elsewhere. */
+size_t rr_server_lease_standbys(const rr_server_t *srv);
+
+/* 1 while this node delivers for no subscription because of owner_timeout, else 0. */
+int rr_server_lease_fenced(const rr_server_t *srv);
+
+int rr_server_is_leader(const rr_server_t *srv);
+uint64_t rr_server_term(const rr_server_t *srv);
+uint64_t rr_server_applied_index(const rr_server_t *srv);
+/* The applied index of the last saved checkpoint. Old log files below it may be deleted. */
+uint64_t rr_server_checkpoint_index(const rr_server_t *srv);
+
+#endif

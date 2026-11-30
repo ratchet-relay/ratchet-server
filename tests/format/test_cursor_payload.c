@@ -1,8 +1,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "core/endian.h"
-#include "format/cursor.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/format/cursor.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \

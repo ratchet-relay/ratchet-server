@@ -3,12 +3,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "core/mem.h"
-#include "format/block.h"
-#include "format/file_header.h"
-#include "platform/dir.h"
-#include "platform/file.h"
-#include "storage/segment_files.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/format/block.h"
+#include "ratchet/format/file_header.h"
+#include "ratchet/platform/dir.h"
+#include "ratchet/platform/file.h"
+#include "ratchet/storage/segment_files.h"
 
 #define PART_DIGITS 5u
 #define OFFSET_DIGITS 20u

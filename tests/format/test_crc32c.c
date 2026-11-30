@@ -1,7 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "format/crc32c.h"
+#include "ratchet/format/crc32c.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \

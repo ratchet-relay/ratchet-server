@@ -1,12 +1,12 @@
 #include <string.h>
 
-#include "abi/hooks.h"
-#include "core/endian.h"
-#include "core/limits.h"
-#include "core/log.h"
-#include "core/mem.h"
-#include "platform/clock.h"
-#include "server/server.h"
+#include "ratchet/abi/hooks.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/core/limits.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/platform/clock.h"
+#include "ratchet/server/server.h"
 #include "server_client_internal.h"
 #include "server_txn_internal.h"
 

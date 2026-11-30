@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "abi/rr_ext.h"
+#include "ratchet/abi/rr_ext.h"
 
 static _Atomic int g_lines;
 static _Atomic int g_shutdown_called;

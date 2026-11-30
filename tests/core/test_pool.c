@@ -2,7 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "core/pool.h"
+#include "ratchet/core/pool.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \

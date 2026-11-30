@@ -1,4 +1,4 @@
-#include "platform/mutex.h"
+#include "ratchet/platform/mutex.h"
 
 rr_status_t rr_mutex_init(rr_mutex_t *m)
 {

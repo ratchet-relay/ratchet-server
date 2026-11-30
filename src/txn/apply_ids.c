@@ -1,8 +1,8 @@
 #include <string.h>
 
-#include "core/log.h"
-#include "core/mem.h"
-#include "format/partition.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/format/partition.h"
 #include "txn_apply_internal.h"
 
 static apply_topic_t *topic_of(const rr_apply_t *a, uint32_t topic_id)

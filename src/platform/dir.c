@@ -5,7 +5,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include "platform/dir.h"
+#include "ratchet/platform/dir.h"
 
 rr_status_t rr_dir_create(const char *path)
 {

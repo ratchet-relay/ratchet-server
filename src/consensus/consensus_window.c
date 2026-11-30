@@ -1,5 +1,5 @@
 #include "consensus_internal.h"
-#include "core/mem.h"
+#include "ratchet/core/mem.h"
 
 #define WINDOW_MIN_CAP 64u
 

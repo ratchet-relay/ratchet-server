@@ -1,11 +1,11 @@
 #include <string.h>
 
-#include "format/ext_payload.h"
-#include "format/extfile_payload.h"
-#include "format/txlog_entry.h"
-#include "server/server.h"
+#include "ratchet/format/ext_payload.h"
+#include "ratchet/format/extfile_payload.h"
+#include "ratchet/format/txlog_entry.h"
+#include "ratchet/server/server.h"
+#include "ratchet/storage/extfile.h"
 #include "server_state_internal.h"
-#include "storage/extfile.h"
 
 rr_status_t rr_server_ext_file_version(void *ctx, const char *ext, const char *name,
                                        uint32_t *version)

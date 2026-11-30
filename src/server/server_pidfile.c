@@ -2,11 +2,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "config/config.h"
-#include "core/macros.h"
-#include "platform/dir.h"
-#include "platform/file.h"
-#include "server/pidfile.h"
+#include "ratchet/config/config.h"
+#include "ratchet/core/macros.h"
+#include "ratchet/platform/dir.h"
+#include "ratchet/platform/file.h"
+#include "ratchet/server/pidfile.h"
 
 rr_status_t rr_datadir_lock(const char *datadir, rr_file_t *out)
 {

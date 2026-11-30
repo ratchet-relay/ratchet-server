@@ -1,5 +1,5 @@
 #include "consensus_internal.h"
-#include "format/txlog_entry.h"
+#include "ratchet/format/txlog_entry.h"
 
 bool rr_cons_entry_view(const raft_entry_t *e, uint64_t index, rr_consensus_entry_t *out)
 {

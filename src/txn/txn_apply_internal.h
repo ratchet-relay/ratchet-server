@@ -6,10 +6,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "format/principal_hash.h"
-#include "format/txn_payload.h"
-#include "txn/apply.h"
-#include "txn/idset.h"
+#include "ratchet/format/principal_hash.h"
+#include "ratchet/format/txn_payload.h"
+#include "ratchet/txn/apply.h"
+#include "ratchet/txn/idset.h"
 
 typedef struct apply_part {
 	rr_segment_t *seg;

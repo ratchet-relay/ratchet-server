@@ -1,7 +1,7 @@
 #include <string.h>
 
-#include "crypto/crypto.h"
-#include "format/principal_hash.h"
+#include "ratchet/crypto/crypto.h"
+#include "ratchet/format/principal_hash.h"
 
 rr_status_t rr_principal_hash(const uint8_t *principal, size_t len,
                               uint8_t out[RR_PRINCIPAL_HASH_BYTES])

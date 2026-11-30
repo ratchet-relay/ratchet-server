@@ -1,7 +1,7 @@
 #include <string.h>
 
-#include "core/endian.h"
-#include "format/lease.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/format/lease.h"
 
 static int row_ok(uint8_t op, const rr_lease_row_t *r)
 {

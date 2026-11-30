@@ -1,8 +1,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "platform/dir.h"
-#include "platform/file.h"
+#include "ratchet/platform/dir.h"
+#include "ratchet/platform/file.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \

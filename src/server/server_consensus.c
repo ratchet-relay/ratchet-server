@@ -1,8 +1,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "core/log.h"
-#include "format/txn_payload.h"
+#include "ratchet/core/log.h"
+#include "ratchet/format/txn_payload.h"
 #include "server_state_internal.h"
 
 #define REQS_PER_SLAB 256u

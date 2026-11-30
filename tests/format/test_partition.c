@@ -1,7 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "format/partition.h"
+#include "ratchet/format/partition.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \

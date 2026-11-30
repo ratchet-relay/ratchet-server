@@ -2,8 +2,8 @@
 #include <string.h>
 #include <sys/stat.h>
 
-#include "crypto/crypto.h"
-#include "platform/file.h"
+#include "ratchet/crypto/crypto.h"
+#include "ratchet/platform/file.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \

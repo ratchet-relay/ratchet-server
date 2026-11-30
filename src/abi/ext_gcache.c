@@ -1,10 +1,10 @@
 #include <stdbool.h>
 #include <string.h>
 
-#include "abi/hooks.h"
-#include "core/log.h"
-#include "core/mem.h"
 #include "ext_manager_internal.h"
+#include "ratchet/abi/hooks.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/mem.h"
 
 static struct gc_entry *find_entry(ext_slot_t *s, const char *name)
 {

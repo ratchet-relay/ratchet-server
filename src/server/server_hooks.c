@@ -1,9 +1,9 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "abi/hooks.h"
-#include "core/log.h"
-#include "platform/clock.h"
+#include "ratchet/abi/hooks.h"
+#include "ratchet/core/log.h"
+#include "ratchet/platform/clock.h"
 #include "server_client_internal.h"
 
 /* The scope mask of a topic for a hook of one topic. A lookup costs a copy of the definition. */

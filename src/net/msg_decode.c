@@ -1,11 +1,11 @@
 #include <stdbool.h>
 #include <string.h>
 
-#include "core/endian.h"
-#include "core/limits.h"
-#include "core/mem.h"
-#include "net/msg.h"
 #include "net_msg_internal.h"
+#include "ratchet/core/endian.h"
+#include "ratchet/core/limits.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/net/msg.h"
 
 typedef struct reader {
 	const uint8_t *p;

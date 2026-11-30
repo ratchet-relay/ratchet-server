@@ -1,6 +1,6 @@
-#include "core/log.h"
-#include "core/macros.h"
 #include "net_peers_internal.h"
+#include "ratchet/core/log.h"
+#include "ratchet/core/macros.h"
 
 /* Wait on the link condition. Returns when signalled, on a timeout or when the node stops. */
 static void rest(rr_net_link_t *l, uint32_t ms)
