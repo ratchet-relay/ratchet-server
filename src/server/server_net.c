@@ -52,6 +52,10 @@ static rr_status_t aux_frame(void *ctx, int32_t from, uint8_t type, const uint8_
 		return rr_srvextl_on_frame(ctx, from, type, body, len);
 	}
 
+	if (type == RR_NET_FRAME_NODE_HEALTH) {
+		return rr_srvhealth_on_frame(ctx, from, type, body, len);
+	}
+
 	return rr_srvlease_on_frame(ctx, from, type, body, len);
 }
 

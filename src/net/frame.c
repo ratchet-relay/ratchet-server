@@ -37,7 +37,8 @@ void rr_net_frame_header_encode(uint8_t *out, uint8_t type, const uint8_t *body,
 bool rr_net_frame_is_aux(uint8_t type)
 {
 	return type == RR_NET_FRAME_CURSOR_UPDATE || type == RR_NET_FRAME_LEASE_REQUEST ||
-	       type == RR_NET_FRAME_LEASE_RELEASE || type == RR_NET_FRAME_EXT_LOADED;
+	       type == RR_NET_FRAME_LEASE_RELEASE || type == RR_NET_FRAME_EXT_LOADED ||
+	       type == RR_NET_FRAME_NODE_HEALTH;
 }
 
 rr_status_t rr_net_frame_header_decode(const uint8_t *hdr, rr_net_frame_header_t *out)
