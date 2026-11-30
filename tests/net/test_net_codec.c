@@ -570,12 +570,12 @@ static int test_client_frames(void)
 	      !rr_net_frame_is_aux(RR_NET_FRAME_NODE_HEALTH + 1));
 	rr_put_le32(hdr + 4, 0);
 
-	for (uint8_t type = RR_NET_FRAME_CLIENT_HELLO; type <= RR_NET_FRAME_NODE_LIST_OK; type++) {
+	for (uint8_t type = RR_NET_FRAME_CLIENT_HELLO; type <= RR_NET_FRAME_SAMPLE_OK; type++) {
 		hdr[1] = type;
 		CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_OK && fh.type == type);
 	}
 
-	hdr[1] = RR_NET_FRAME_NODE_LIST_OK + 1;
+	hdr[1] = RR_NET_FRAME_SAMPLE_OK + 1;
 	CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_ERR_CORRUPT);
 
 	static uint8_t big[RR_NET_ACL_CHANGE_MAX];
@@ -1608,9 +1608,85 @@ static int test_health_frames(void)
 	return 0;
 }
 
+static int test_sample_frames(void)
+{
+	uint8_t b[512];
+	size_t len = 0;
+	rr_net_sample_t q = {.request_id = 5, .budget = 4096, .name = "orders"};
+	rr_net_sample_t q2;
+
+	CHECK(rr_net_sample_encode(&q, b, &len) == RR_OK && len == RR_NET_SAMPLE_FIXED + 6u);
+	CHECK(rr_net_sample_decode(b, len, &q2) == RR_OK);
+	CHECK(q2.request_id == 5 && q2.budget == 4096 && strcmp(q2.name, "orders") == 0);
+	CHECK(rr_net_sample_decode(b, len - 1, &q2) == RR_ERR_CORRUPT);
+	CHECK(rr_net_sample_decode(b, len + 1, &q2) == RR_ERR_CORRUPT);
+	CHECK(rr_net_sample_decode(b, RR_NET_SAMPLE_FIXED - 1, &q2) == RR_ERR_CORRUPT);
+	b[4] = 1;
+	CHECK(rr_net_sample_decode(b, len, &q2) == RR_ERR_CORRUPT);
+	b[4] = 0;
+	b[6] = 0;
+	CHECK(rr_net_sample_decode(b, len, &q2) == RR_ERR_CORRUPT);
+	q.name[0] = '\0';
+	CHECK(rr_net_sample_encode(&q, b, &len) == RR_ERR_INVALID);
+
+	static const uint8_t value[3] = {1, 2, 3};
+	rr_net_sample_ok_t m;
+	rr_net_sample_ok_t m2;
+
+	memset(&m, 0, sizeof(m));
+	m.request_id = 9;
+	m.count = 1;
+	m.sequence = 77;
+	m.commit_time_us = 1234;
+	m.value_size = 3;
+	m.rec.payload_tag = 4;
+	m.rec.value = value;
+	m.rec.value_len = 3;
+	CHECK(rr_net_sample_ok_encode(&m, b, sizeof(b), &len) == RR_OK);
+	CHECK(rr_net_sample_ok_decode(b, len, &m2) == RR_OK);
+	CHECK(m2.request_id == 9 && m2.count == 1 && m2.flags == 0 && m2.sequence == 77);
+	CHECK(m2.commit_time_us == 1234 && m2.value_size == 3 && m2.rec.payload_tag == 4);
+	CHECK(m2.rec.value_len == 3 && memcmp(m2.rec.value, value, 3) == 0);
+	CHECK(rr_net_sample_ok_decode(b, len - 1, &m2) == RR_ERR_CORRUPT);
+	CHECK(rr_net_sample_ok_decode(b, len + 1, &m2) == RR_ERR_CORRUPT);
+	CHECK(rr_net_sample_ok_encode(&m, b, len - 1, &len) == RR_ERR_NOMEM);
+
+	m.value_size = 4;
+	CHECK(rr_net_sample_ok_encode(&m, b, sizeof(b), &len) == RR_ERR_INVALID);
+
+	m.flags = RR_NET_SAMPLE_VALUE_OMITTED;
+	CHECK(rr_net_sample_ok_encode(&m, b, sizeof(b), &len) == RR_ERR_INVALID);
+	m.rec.value = NULL;
+	m.rec.value_len = 0;
+	m.value_size = 9000;
+	CHECK(rr_net_sample_ok_encode(&m, b, sizeof(b), &len) == RR_OK);
+	CHECK(rr_net_sample_ok_decode(b, len, &m2) == RR_OK);
+	CHECK(m2.flags == RR_NET_SAMPLE_VALUE_OMITTED && m2.value_size == 9000 && m2.rec.value_len == 0);
+
+	m.rec.seq_delta = 1;
+	CHECK(rr_net_sample_ok_encode(&m, b, sizeof(b), &len) == RR_ERR_INVALID);
+	m.rec.seq_delta = 0;
+	m.flags = 2;
+	CHECK(rr_net_sample_ok_encode(&m, b, sizeof(b), &len) == RR_ERR_INVALID);
+
+	memset(&m, 0, sizeof(m));
+	m.request_id = 3;
+	CHECK(rr_net_sample_ok_encode(&m, b, sizeof(b), &len) == RR_OK && len == RR_NET_SAMPLE_OK_FIXED);
+	CHECK(rr_net_sample_ok_decode(b, len, &m2) == RR_OK && m2.count == 0 && m2.request_id == 3);
+	CHECK(rr_net_sample_ok_decode(b, len + 1, &m2) == RR_ERR_CORRUPT);
+	b[5] = 1;
+	CHECK(rr_net_sample_ok_decode(b, len, &m2) == RR_ERR_CORRUPT);
+	b[5] = 0;
+	b[4] = 2;
+	CHECK(rr_net_sample_ok_decode(b, len, &m2) == RR_ERR_CORRUPT);
+	m.count = 2;
+	CHECK(rr_net_sample_ok_encode(&m, b, sizeof(b), &len) == RR_ERR_INVALID);
+	return 0;
+}
+
 int main(void)
 {
-	if (test_topic_list_frames() != 0 || test_topic_drop_frames() != 0 ||
+	if (test_sample_frames() != 0 || test_topic_list_frames() != 0 || test_topic_drop_frames() != 0 ||
 	    test_topic_alter_frames() != 0 || test_ext_frames() != 0 || test_ext_command() != 0 ||
 	    test_ext_rejected() != 0 || test_health_frames() != 0 || test_node_list_frames() != 0 ||
 	    test_ext_loaded() != 0 || test_client_frames() != 0 || test_publish_frames() != 0 ||

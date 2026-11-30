@@ -467,6 +467,42 @@ rr_status_t rr_net_node_health_encode(uint8_t state, uint32_t reasons,
 rr_status_t rr_net_node_health_decode(const uint8_t *body, size_t len, uint8_t *state,
                                       uint32_t *reasons);
 
+typedef struct rr_net_sample {
+	uint32_t request_id;
+	uint32_t budget; /* bytes, 0 for the server default */
+	char name[RR_NET_TOPIC_NAME_BYTES + 1];
+} rr_net_sample_t;
+
+/* count 0 has no entry. The record pointers point into the caller's or the input buffer. */
+typedef struct rr_net_sample_ok {
+	uint32_t request_id;
+	uint8_t count; /* 0 or 1 */
+	uint8_t flags; /* RR_NET_SAMPLE_VALUE_OMITTED */
+	uint64_t sequence;
+	uint64_t commit_time_us;
+	uint32_t value_size; /* the real size of the value, also when it is omitted */
+	rr_record_t rec;
+	const uint8_t *record_bytes; /* set by the decoder */
+	size_t record_len;           /* set by the decoder */
+} rr_net_sample_ok_t;
+
+/* out has RR_NET_SAMPLE_FIXED + RR_NET_TOPIC_NAME_BYTES bytes. RR_ERR_INVALID for a bad name. */
+rr_status_t rr_net_sample_encode(const rr_net_sample_t *m, uint8_t *out, size_t *len);
+
+/* RR_ERR_CORRUPT for a wrong length, non-zero flags, an empty or invalid name. */
+rr_status_t rr_net_sample_decode(const uint8_t *body, size_t len, rr_net_sample_t *out);
+
+/*
+ * SAMPLE_OK. RR_ERR_INVALID for a count above 1, an unknown flag, flags or fields set with a count
+ * of 0, an omitted value that is not empty, a value size that differs from the value, or a record
+ * with a delta. RR_ERR_NOMEM for a cap that is too small.
+ */
+rr_status_t rr_net_sample_ok_encode(const rr_net_sample_ok_t *m, uint8_t *out, size_t cap,
+                                    size_t *len);
+
+/* RR_ERR_CORRUPT for a wrong length or any rule above. */
+rr_status_t rr_net_sample_ok_decode(const uint8_t *body, size_t len, rr_net_sample_ok_t *out);
+
 /* Only the fixed part of EXT_COMMAND_OK, for a caller that writes the reply in place. */
 void rr_net_ext_command_ok_head_encode(uint32_t request_id, uint32_t code, size_t text_len,
                                        size_t reply_len, uint8_t out[RR_NET_EXT_COMMAND_OK_FIXED]);
