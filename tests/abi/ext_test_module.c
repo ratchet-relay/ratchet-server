@@ -596,6 +596,101 @@ int rr_test_group(int op, int g, size_t n)
 }
 #endif
 
+#ifdef VARIANT_THREADS
+#include <stdint.h>
+
+#define THREADS_MAX 20
+
+static rr_ext_mutex_t *g_mu;
+static rr_ext_cond_t *g_cv;
+static int g_value;
+static int g_stop;
+static rr_ext_thread_t *g_th[THREADS_MAX];
+
+RR_EXT_EXPORT int rr_test_thr(int op, int a);
+
+static void *worker(void *arg)
+{
+	const rr_ext_host_t *h = g_host;
+
+	h->mutex_lock(h->host_ctx, g_mu);
+
+	while (g_value == 0 && g_stop == 0) {
+		h->cond_timedwait(h->host_ctx, g_cv, g_mu, 50);
+	}
+
+	h->mutex_unlock(h->host_ctx, g_mu);
+	return (void *) (intptr_t) (100 + (int) (intptr_t) arg);
+}
+
+/*
+ * 0 create the mutex and condition (1 when made), 1 start worker a (the status, 0 when started),
+ * 2 set the value to a and wake every worker, 3 join worker a (100 + a, or the status), 4 wait
+ * 20 ms on the condition (1 for a timeout), 5 bad calls are refused (1 when all are), 6 destroy
+ * the mutex and condition.
+ */
+int rr_test_thr(int op, int a)
+{
+	const rr_ext_host_t *h = g_host;
+	void *res = NULL;
+	int rc = 0;
+
+	switch (op) {
+		case 0:
+			g_mu = h->mutex_create(h->host_ctx);
+			g_cv = h->cond_create(h->host_ctx);
+			return g_mu != NULL && g_cv != NULL;
+		case 1:
+			return h->thread_start(h->host_ctx, worker, (void *) (intptr_t) a, &g_th[a]);
+		case 2:
+			h->mutex_lock(h->host_ctx, g_mu);
+			g_value = a;
+			h->mutex_unlock(h->host_ctx, g_mu);
+			return h->cond_broadcast(h->host_ctx, g_cv);
+		case 3:
+			rc = h->thread_join(h->host_ctx, g_th[a], &res);
+			return rc == 0 ? (int) (intptr_t) res : rc;
+		case 4:
+			h->mutex_lock(h->host_ctx, g_mu);
+			rc = h->cond_timedwait(h->host_ctx, g_cv, g_mu, 20);
+			h->mutex_unlock(h->host_ctx, g_mu);
+			return rc;
+		case 5:
+			return h->mutex_lock(h->host_ctx, NULL) == -1 &&
+			       h->mutex_unlock(h->host_ctx, NULL) == -1 &&
+			       h->cond_signal(h->host_ctx, NULL) == -1 &&
+			       h->cond_wait(h->host_ctx, g_cv, NULL) == -1 &&
+			       h->thread_join(h->host_ctx, NULL, NULL) == RR_EXT_THREAD_INVALID &&
+			       h->thread_join(h->host_ctx, g_th[a], NULL) == RR_EXT_THREAD_INVALID &&
+			       h->thread_start(h->host_ctx, NULL, NULL, &g_th[a]) == RR_EXT_THREAD_INVALID;
+		case 6:
+			h->mutex_destroy(h->host_ctx, g_mu);
+			h->cond_destroy(h->host_ctx, g_cv);
+			g_mu = NULL;
+			g_cv = NULL;
+			return 0;
+		default:
+			return -1;
+	}
+}
+
+/* A worker that is left must end when the host shuts the extension down. */
+static void threads_shutdown(void)
+{
+	const rr_ext_host_t *h = g_host;
+
+	if (g_mu == NULL) {
+		g_stop = 1;
+		return;
+	}
+
+	h->mutex_lock(h->host_ctx, g_mu);
+	g_stop = 1;
+	h->mutex_unlock(h->host_ctx, g_mu);
+	h->cond_broadcast(h->host_ctx, g_cv);
+}
+#endif
+
 #if defined(VARIANT_SETTINGS) || defined(VARIANT_SETTINGS_REQ) || defined(VARIANT_SETTINGS_TABLE)
 #define HAS_SETTINGS 1
 #endif
@@ -1030,6 +1125,11 @@ const char *rr_ext_name(void)
 {
 	return "test_groups";
 }
+#elif defined(VARIANT_THREADS)
+const char *rr_ext_name(void)
+{
+	return "test_threads";
+}
 #elif defined(VARIANT_OTHER)
 const char *rr_ext_name(void)
 {
@@ -1146,7 +1246,7 @@ int rr_ext_init(const rr_ext_host_t *host, void **ctx)
 #endif
 
 #if defined(VARIANT_LATE_A) || defined(VARIANT_LATE_B) || defined(VARIANT_LEADER) ||               \
-    defined(VARIANT_FILES) || defined(VARIANT_GROUPS)
+    defined(VARIANT_FILES) || defined(VARIANT_GROUPS) || defined(VARIANT_THREADS)
 	return 0;
 #else
 	return host->register_log_sink(host->host_ctx, sink, NULL);
@@ -1160,4 +1260,7 @@ void rr_ext_shutdown(void *ctx)
 {
 	(void) ctx;
 	g_shutdown_called = 1;
+#ifdef VARIANT_THREADS
+	threads_shutdown();
+#endif
 }
