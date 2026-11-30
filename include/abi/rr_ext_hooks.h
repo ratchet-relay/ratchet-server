@@ -15,6 +15,7 @@
  * and on hooks run for every extension. Each table is copied at registration.
  */
 
+#include <stddef.h>
 #include <stdint.h>
 
 #define RR_EXT_CONTINUE 0
@@ -292,6 +293,21 @@ typedef struct rr_ext_settings_change_event {
 } rr_ext_settings_change_event_t;
 
 /*
+ * The load check of one extension. The host calls the hook once, after every extension of the
+ * load has run rr_ext_init and the settings are checked. reason has room for reason_cap bytes: the
+ * extension writes a short text there when it returns a code other than 0. The text goes to the
+ * log and never to a client, so it must not hold payload data or keys.
+ */
+#define RR_EXT_LOAD_REASON_MAX 256u
+
+typedef struct rr_ext_load_check_event {
+	uint32_t size;
+	char *reason;
+	size_t reason_cap;
+	const char *ext;
+} rr_ext_load_check_event_t;
+
+/*
  * One message of a PUBLISH for validation, on the leader. This is the one event that holds payload
  * bytes: key and value are const and valid only during the call. The hook runs on client threads,
  * concurrently, so it must be thread safe. The text of a verdict must never hold payload values.
@@ -379,6 +395,13 @@ typedef int (*rr_ext_on_settings_changed_fn)(void *ext_ctx,
                                              const rr_ext_settings_change_event_t *ev);
 
 /*
+ * Returns 0 when the extension can run with the extensions and settings that are loaded, or a
+ * non-zero code with a reason text. The host logs the code and the text and unloads the extension.
+ * At startup a failure stops the server. The hook may call ext_loaded and read its settings.
+ */
+typedef int (*rr_ext_on_load_check_fn)(void *ext_ctx, const rr_ext_load_check_event_t *ev);
+
+/*
  * Flags of rr_ext_hooks_t. TOPIC_SCOPED: the extension has the scope "topic". Its hooks that belong
  * to one topic (publish, roll, detach, drop, alter) run only for the topics that enabled it. A hook
  * with no topic (connection, transaction, flush, apply, checkpoint, compact) always runs. Without
@@ -409,6 +432,7 @@ typedef enum rr_ext_hook {
 	RR_EXT_HOOK_ON_TOPIC_EXT_CHANGED,
 	RR_EXT_HOOK_ON_FILE_CHANGED,
 	RR_EXT_HOOK_ON_SETTINGS_CHANGED,
+	RR_EXT_HOOK_ON_LOAD_CHECK,
 	RR_EXT_HOOK_COUNT
 } rr_ext_hook_t;
 
@@ -451,6 +475,7 @@ typedef struct rr_ext_hooks {
 	rr_ext_on_topic_ext_changed_fn on_topic_ext_changed;
 	rr_ext_on_file_changed_fn on_file_changed;
 	rr_ext_on_settings_changed_fn on_settings_changed;
+	rr_ext_on_load_check_fn on_load_check;
 } rr_ext_hooks_t;
 
 #endif

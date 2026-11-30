@@ -132,6 +132,20 @@ static void host_release(void *host_ctx, void *p)
 	rr_ext_mem_sub(s, bytes, bytes >= RR_EXT_CHUNK_BYTES);
 }
 
+static int host_ext_loaded(void *host_ctx, const char *name)
+{
+	const ext_slot_t *s = host_ctx;
+	const struct rr_ext_manager *m = s->owner;
+
+	for (size_t i = 0; name != NULL && i < m->count; i++) {
+		if (!m->slots[i].check_failed && strcmp(m->slots[i].name, name) == 0) {
+			return 1;
+		}
+	}
+
+	return 0;
+}
+
 void rr_ext_host_fill(ext_slot_t *slot)
 {
 	slot->host.size = (uint32_t) sizeof(slot->host);
@@ -157,4 +171,5 @@ void rr_ext_host_fill(ext_slot_t *slot)
 	rr_ext_cell_fill(&slot->host);
 	rr_ext_gfiles_fill(&slot->host);
 	rr_ext_gcache_fill(&slot->host);
+	slot->host.ext_loaded = host_ext_loaded;
 }

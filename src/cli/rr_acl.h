@@ -23,7 +23,7 @@ typedef struct acl_grant {
 } acl_grant_t;
 
 /*
- * Parse "TOPIC:ACTIONS". ACTIONS is a comma separated list of publish, consume, admin, or all.
+ * Parse "TOPIC:ACTIONS". ACTIONS is a comma separated list of publish, consume, admin, monitor, or all (all has no monitor).
  * Returns 0 on success, -1 on a bad value.
  */
 int acl_parse_grant(const char *spec, uint8_t op, acl_grant_t *out);
@@ -31,7 +31,7 @@ int acl_parse_grant(const char *spec, uint8_t op, acl_grant_t *out);
 /* A principal pattern or topic pattern: printable ASCII, no spaces, '*' only as the last byte. */
 int acl_pattern_ok(const char *pattern);
 
-/* "publish,consume" for a set of action bits. out has at least 24 bytes. */
+/* "publish,consume" for a set of action bits. out has at least 32 bytes. */
 const char *acl_actions_text(uint8_t actions, char *out);
 
 void acl_print_rules(FILE *to, const rrc_acl_rule_t *rules, size_t count);

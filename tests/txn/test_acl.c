@@ -131,6 +131,17 @@ static int test_table_allows(void)
 	CHECK(rr_acl_table_change(t, &c) == RR_OK);
 	CHECK(!rr_acl_table_has_full_admin(t));
 
+	/* Monitor grants only itself, and admin does not grant monitor. */
+	c = change(RR_ACL_OP_ADD, 4, "spiffe://org/mon", "*", RR_ACL_MONITOR);
+	CHECK(rr_acl_table_change(t, &c) == RR_OK);
+	CHECK(rr_acl_table_allows(t, "spiffe://org/mon", "*", RR_ACL_MONITOR));
+	CHECK(!rr_acl_table_allows(t, "spiffe://org/mon", "*", RR_ACL_ADMIN));
+	CHECK(!rr_acl_table_allows(t, "spiffe://org/mon", "*", RR_ACL_CONSUME));
+	CHECK(!rr_acl_table_has_full_admin(t));
+	c = change(RR_ACL_OP_ADD, 5, "spiffe://org/ops", "*", RR_ACL_ADMIN);
+	CHECK(rr_acl_table_change(t, &c) == RR_OK);
+	CHECK(!rr_acl_table_allows(t, "spiffe://org/ops", "*", RR_ACL_MONITOR));
+
 	rr_acl_table_destroy(t);
 	return 0;
 }

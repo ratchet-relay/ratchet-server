@@ -6,7 +6,7 @@
 #include "net/client_frame.h"
 
 _Static_assert(RRC_ACL_PUBLISH == RR_NET_ACL_PUBLISH && RRC_ACL_CONSUME == RR_NET_ACL_CONSUME &&
-                   RRC_ACL_ADMIN == RR_NET_ACL_ADMIN,
+                   RRC_ACL_ADMIN == RR_NET_ACL_ADMIN && RRC_ACL_MONITOR == RR_NET_ACL_MONITOR,
                "the public action bits are the wire bits");
 _Static_assert(RRC_ACL_PATTERN_MAX == RR_NET_ACL_PATTERN_MAX &&
                    RRC_ACL_BATCH_MAX == RR_NET_ACL_BATCH_MAX,

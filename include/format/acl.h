@@ -18,7 +18,9 @@
 #define RR_ACL_PUBLISH 1u
 #define RR_ACL_CONSUME 2u
 #define RR_ACL_ADMIN 4u
-#define RR_ACL_ACTIONS_ALL 7u
+#define RR_ACL_MONITOR 8u
+#define RR_ACL_ACTIONS_ALL 7u   /* the content actions: monitor is never part of "all" */
+#define RR_ACL_ACTIONS_VALID 15u /* every bit that a rule may carry */
 
 #define RR_ACL_PATTERN_MAX 256u
 #define RR_ACL_PATTERN_BYTES (RR_ACL_PATTERN_MAX + 1u)

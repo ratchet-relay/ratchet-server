@@ -42,6 +42,8 @@ static int parse_actions(const char *text, uint8_t *out)
 			bits |= RRC_ACL_CONSUME;
 		} else if (strcmp(tok, "admin") == 0) {
 			bits |= RRC_ACL_ADMIN;
+		} else if (strcmp(tok, "monitor") == 0) {
+			bits |= RRC_ACL_MONITOR;
 		} else if (strcmp(tok, "all") == 0) {
 			bits |= RRC_ACL_PUBLISH | RRC_ACL_CONSUME | RRC_ACL_ADMIN;
 		} else {
@@ -92,6 +94,10 @@ const char *acl_actions_text(uint8_t actions, char *out)
 		strcat(out, out[0] != '\0' ? ",admin" : "admin");
 	}
 
+	if ((actions & RRC_ACL_MONITOR) != 0) {
+		strcat(out, out[0] != '\0' ? ",monitor" : "monitor");
+	}
+
 	return out;
 }
 
@@ -103,7 +109,7 @@ void acl_print_rules(FILE *to, const rrc_acl_rule_t *rules, size_t count)
 	}
 
 	for (size_t i = 0; i < count; i++) {
-		char text[24];
+		char text[32];
 
 		fprintf(to, "  %s  %s  %s\n", rules[i].principal, rules[i].topic,
 		        acl_actions_text(rules[i].actions, text));

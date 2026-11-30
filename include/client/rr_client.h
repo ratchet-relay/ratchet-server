@@ -140,6 +140,7 @@ typedef struct rrc_topic_info {
 #define RRC_ACL_PUBLISH 1u
 #define RRC_ACL_CONSUME 2u
 #define RRC_ACL_ADMIN 4u
+#define RRC_ACL_MONITOR 8u
 #define RRC_ACL_PATTERN_MAX 256u
 #define RRC_ACL_BATCH_MAX 64u
 

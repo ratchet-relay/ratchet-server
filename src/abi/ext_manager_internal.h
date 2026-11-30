@@ -89,6 +89,7 @@ typedef struct ext_slot {
 	void (*shutdown)(void *ctx);
 	bool initialized;
 	bool has_hooks;
+	bool check_failed; /* the load check refused it: ext_loaded answers 0 */
 	rr_ext_hooks_t hooks; /* a copy, with the fields the extension did not set zeroed */
 
 	const rr_ext_section_t *section; /* [ext.<name>] of the file, or NULL */
