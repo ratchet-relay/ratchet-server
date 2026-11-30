@@ -70,6 +70,16 @@ typedef struct rr_extl_peer {
 	rr_net_ext_names_t names;
 } rr_extl_peer_t;
 
+/* The most changes of different replicated files that one node proposes and waits for at once. */
+#define RR_SERVER_EXTFILE_PENDING_MAX 16u
+
+/* A change of one replicated file that waits for its entry. index 0 means the slot is free. */
+typedef struct rr_srv_extfile_slot {
+	char ext[64];
+	char name[65];
+	uint64_t index;
+} rr_srv_extfile_slot_t;
+
 struct rr_server {
 	rr_config_t cfg;
 	uint8_t kek[RR_KEY_BYTES];
@@ -88,7 +98,7 @@ struct rr_server {
 	uint32_t alter_topic_id;     /* the topic of that alter */
 	uint64_t ext_index;          /* log index of the last TOPIC_EXT proposed here, 0 for none */
 	uint32_t ext_topic_id;       /* the topic of that change */
-	uint64_t extfile_index;      /* log index of the last EXT_FILE proposed here, 0 for none */
+	rr_srv_extfile_slot_t extfile_pending[RR_SERVER_EXTFILE_PENDING_MAX];
 	uint64_t retention_last_us;  /* monotonic time of the last retention check, 0 for none */
 	uint64_t acl_change_index;   /* log index of the last ACL change proposed here, 0 for none */
 

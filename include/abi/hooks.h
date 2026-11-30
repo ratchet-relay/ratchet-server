@@ -159,6 +159,14 @@ void rr_hooks_after_alter(const rr_ext_alter_event_t *ev, int result, uint32_t t
 int rr_hooks_on_topic_ext_changed(rr_ext_topic_change_event_t *ev);
 
 /*
+ * A replicated file changed on this node. First the host keeps its copy of the file for the
+ * extension (see file_pin_global), then it calls on_file_changed of the one extension named
+ * ev->ext, if it is loaded and runs on this node. Sets ev->size and ev->start_us. Returns the code
+ * of the hook, 0 when it succeeded or when no hook ran.
+ */
+int rr_hooks_on_file_changed(rr_ext_file_change_event_t *ev);
+
+/*
  * What the host calls file_write_global, file_remove_global and file_load_global reach in the
  * server. write proposes the change on the leader and waits for the commit: remove is true for a
  * remove (data is NULL). It returns 0 or a RR_EXT_FILE_* code, and sets *new_version. load reads

@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "core/endian.h"
+#include "core/macros.h"
 #include "core/mem.h"
 #include "format/crc32c.h"
 #include "format/ext_payload.h"
@@ -17,9 +18,12 @@
 #define PATH_BYTES 1024u
 #define TMP_NAME ".write.tmp"
 
+#define TOMB_PREFIX ".tomb-"
+
 typedef struct paths {
 	char dir[PATH_BYTES];
 	char file[PATH_BYTES];
+	char tomb[PATH_BYTES]; /* the marker that a remove leaves: it keeps the version going up */
 	char tmp[PATH_BYTES];
 } paths_t;
 
@@ -32,21 +36,16 @@ static rr_status_t make_paths(paths_t *p, const char *base, const char *ext, con
 
 	snprintf(p->dir, sizeof(p->dir), "%s/extensions/%s/global", base, ext);
 	snprintf(p->file, sizeof(p->file), "%s/%s", p->dir, name != NULL ? name : "");
+	snprintf(p->tomb, sizeof(p->tomb), "%s/" TOMB_PREFIX "%s", p->dir, name != NULL ? name : "");
 	snprintf(p->tmp, sizeof(p->tmp), "%s/%s", p->dir, TMP_NAME);
 	return RR_OK;
 }
 
-rr_status_t rr_extfile_write(const char *base, const char *ext, const char *name, uint32_t version,
-                             const uint8_t *data, size_t len)
+/* Write the file or its marker: the temporary file, fsync, rename, then fsync of the folder. */
+static rr_status_t write_at(const paths_t *p, const char *target, const char *ext, const char *name,
+                            uint32_t version, const uint8_t *data, size_t len)
 {
-	paths_t p;
-	rr_status_t st = make_paths(&p, base, ext, name);
-
-	if (st != RR_OK || name == NULL || version == 0 || len > RR_EXTFILE_MAX_BYTES ||
-	    (len != 0 && data == NULL)) {
-		return RR_ERR_INVALID;
-	}
-
+	rr_status_t st = RR_OK;
 	size_t ext_len = strlen(ext);
 	size_t name_len = strlen(name);
 	size_t size = HEAD_BYTES + ext_len + name_len + len + 4u;
@@ -74,16 +73,16 @@ rr_status_t rr_extfile_write(const char *base, const char *ext, const char *name
 	rr_file_t f = {.fd = -1};
 	bool made_dir = false;
 
-	st = rr_dir_create_all(p.dir);
+	st = rr_dir_create_all(p->dir);
 	made_dir = st == RR_OK;
 
 	if (st == RR_OK) {
-		st = rr_file_unlink(p.tmp);
+		st = rr_file_unlink(p->tmp);
 		st = (st == RR_OK || st == RR_ERR_NOT_FOUND) ? RR_OK : st;
 	}
 
 	if (st == RR_OK) {
-		st = rr_file_open(p.tmp, RR_FILE_WRITE | RR_FILE_CREATE | RR_FILE_EXCL, &f);
+		st = rr_file_open(p->tmp, RR_FILE_WRITE | RR_FILE_CREATE | RR_FILE_EXCL, &f);
 	}
 
 	if (st == RR_OK) {
@@ -97,18 +96,41 @@ rr_status_t rr_extfile_write(const char *base, const char *ext, const char *name
 	}
 
 	if (st == RR_OK) {
-		st = rr_file_rename(p.tmp, p.file);
+		st = rr_file_rename(p->tmp, target);
 	}
 
 	if (st == RR_OK) {
-		st = rr_dir_sync(p.dir);
+		st = rr_dir_sync(p->dir);
 	}
 
 	if (st != RR_OK && made_dir) {
-		rr_file_unlink(p.tmp);
+		rr_file_unlink(p->tmp);
 	}
 
 	rr_free(buf);
+	return st;
+}
+
+rr_status_t rr_extfile_write(const char *base, const char *ext, const char *name, uint32_t version,
+                             const uint8_t *data, size_t len)
+{
+	paths_t p;
+	rr_status_t st = make_paths(&p, base, ext, name);
+
+	if (st != RR_OK || name == NULL || version == 0 || len > RR_EXTFILE_MAX_BYTES ||
+	    (len != 0 && data == NULL)) {
+		return RR_ERR_INVALID;
+	}
+
+	st = write_at(&p, p.file, ext, name, version, data, len);
+
+	/* The file has the higher version now, so a marker that stays behind does no harm. */
+	if (st == RR_OK) {
+		rr_status_t gone = rr_file_unlink(p.tomb);
+
+		RR_UNUSED(gone);
+	}
+
 	return st;
 }
 
@@ -133,21 +155,14 @@ static bool head_ok(const uint8_t *buf, size_t got, const char *ext, const char 
 	return true;
 }
 
-rr_status_t rr_extfile_version(const char *base, const char *ext, const char *name,
-                               uint32_t *version)
+/* The version in the head of a file or marker. *found is false when it is not there. */
+static rr_status_t head_version(const char *path, const char *ext, const char *name,
+                                uint32_t *version, bool *found)
 {
-	paths_t p;
-	rr_status_t st = make_paths(&p, base, ext, name);
-
-	*version = 0;
-
-	if (st != RR_OK || name == NULL) {
-		return RR_ERR_INVALID;
-	}
-
 	rr_file_t f = {.fd = -1};
+	rr_status_t st = rr_file_open(path, RR_FILE_READ, &f);
 
-	st = rr_file_open(p.file, RR_FILE_READ, &f);
+	*found = false;
 
 	if (st == RR_ERR_NOT_FOUND) {
 		return RR_OK;
@@ -174,7 +189,31 @@ rr_status_t rr_extfile_version(const char *base, const char *ext, const char *na
 	}
 
 	*version = v;
+	*found = true;
 	return RR_OK;
+}
+
+rr_status_t rr_extfile_version(const char *base, const char *ext, const char *name,
+                               uint32_t *version)
+{
+	paths_t p;
+	rr_status_t st = make_paths(&p, base, ext, name);
+	bool found = false;
+
+	*version = 0;
+
+	if (st != RR_OK || name == NULL) {
+		return RR_ERR_INVALID;
+	}
+
+	st = head_version(p.file, ext, name, version, &found);
+
+	/* A file wins over a marker: both exist for a moment in a remove, or after a crash in it. */
+	if (st == RR_OK && !found) {
+		st = head_version(p.tomb, ext, name, version, &found);
+	}
+
+	return st;
 }
 
 rr_status_t rr_extfile_read(const char *base, const char *ext, const char *name, uint32_t *version,
@@ -257,10 +296,24 @@ rr_status_t rr_extfile_remove(const char *base, const char *ext, const char *nam
 		return RR_ERR_INVALID;
 	}
 
-	st = rr_file_unlink(p.file);
+	uint32_t version = 0;
+	bool found = false;
 
-	if (st == RR_ERR_NOT_FOUND) {
-		return RR_OK;
+	st = head_version(p.file, ext, name, &version, &found);
+
+	if (st != RR_OK || !found) {
+		return st;
+	}
+
+	if (version == UINT32_MAX) {
+		return RR_ERR_INVALID;
+	}
+
+	/* The marker first: a crash after it leaves both, and the file wins until the replay. */
+	st = write_at(&p, p.tomb, ext, name, version + 1u, NULL, 0);
+
+	if (st == RR_OK) {
+		st = rr_file_unlink(p.file);
 	}
 
 	return st == RR_OK ? rr_dir_sync(p.dir) : st;

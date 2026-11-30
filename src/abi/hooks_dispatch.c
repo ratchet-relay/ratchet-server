@@ -94,9 +94,10 @@ bool rr_hooks_ext_loaded(const char *name, bool *apply_hooks)
 			const rr_ext_hooks_t *h = &s->hooks;
 
 			*apply_hooks =
-			    s->has_hooks && (h->after_apply != NULL || h->after_roll != NULL ||
-			                     h->after_detach != NULL || h->after_drop != NULL ||
-			                     h->after_alter != NULL || h->on_topic_ext_changed != NULL);
+			    s->has_hooks &&
+			    (h->after_apply != NULL || h->after_roll != NULL || h->after_detach != NULL ||
+				 h->after_drop != NULL || h->after_alter != NULL ||
+				 h->on_topic_ext_changed != NULL || h->on_file_changed != NULL);
 			return true;
 		}
 	}
@@ -373,6 +374,34 @@ int rr_hooks_on_topic_ext_changed(rr_ext_topic_change_event_t *ev)
 			if (runs(s, RR_EXT_HOOK_ON_TOPIC_EXT_CHANGED) &&
 			    s->hooks.on_topic_ext_changed != NULL) {
 				return s->hooks.on_topic_ext_changed(s->hooks.ctx, ev);
+			}
+
+			return 0;
+		}
+	}
+
+	return 0;
+}
+
+int rr_hooks_on_file_changed(rr_ext_file_change_event_t *ev)
+{
+	const struct rr_ext_manager *m = rr_hooks_manager();
+
+	if (m == NULL) {
+		return 0;
+	}
+
+	ev->size = (uint32_t) sizeof(*ev);
+	ev->start_us = now_us();
+
+	for (size_t i = 0; i < slot_count(m); i++) {
+		const ext_slot_t *s = &m->slots[i];
+
+		if (strcmp(s->name, ev->ext) == 0) {
+			rr_ext_gcache_refresh((ext_slot_t *) (uintptr_t) s, ev);
+
+			if (runs(s, RR_EXT_HOOK_ON_FILE_CHANGED) && s->hooks.on_file_changed != NULL) {
+				return s->hooks.on_file_changed(s->hooks.ctx, ev);
 			}
 
 			return 0;

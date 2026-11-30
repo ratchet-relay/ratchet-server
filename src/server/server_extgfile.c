@@ -101,10 +101,23 @@ void rr_srvextfile_answer(struct rr_server *srv, client_req_t *req)
 	uint32_t version = 0;
 
 	rr_status_t st = rr_extfile_version(srv->cfg.global.datadir, p->ext, p->file, &version);
+	bool present = false;
+
+	if (st == RR_OK && p->remove) {
+		uint32_t v = 0;
+		uint8_t *data = NULL;
+		size_t len = 0;
+
+		st = rr_extfile_read(srv->cfg.global.datadir, p->ext, p->file, &v, &data, &len);
+		present = st == RR_OK;
+		st = st == RR_ERR_NOT_FOUND ? RR_OK : st;
+		rr_free(data);
+	}
 
 	if (st != RR_OK) {
 		p->status = RR_EXT_FILE_IO;
-	} else if (p->remove ? version == 0 : version == p->expected_version + 1u) {
+	} else if (p->remove ? !present && version >= p->expected_version
+	                     : version == p->expected_version + 1u) {
 		p->new_version = version;
 		p->status = 0;
 	} else {
@@ -150,6 +163,14 @@ static int client_load(void *ctx, const char *ext, const char *name, uint8_t **d
                        uint32_t *version)
 {
 	rr_status_t st = rr_server_ext_file_get(ctx, ext, name, version, data, len);
+
+	/* No file: the version is what a create must pass, 0 or the marker that a remove left. */
+	if (st == RR_ERR_NOT_FOUND) {
+		rr_status_t vst =
+		    rr_extfile_version(((struct rr_server *) ctx)->cfg.global.datadir, ext, name, version);
+
+		return vst == RR_OK ? RR_EXT_FILE_NOT_FOUND : file_code(vst);
+	}
 
 	return st == RR_OK ? 0 : file_code(st);
 }

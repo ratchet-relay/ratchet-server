@@ -251,6 +251,27 @@ typedef struct rr_ext_topic_change_event {
 } rr_ext_topic_change_event_t;
 
 /*
+ * A replicated (global) file of this extension changed, on every node, after the apply step stored
+ * it: also during the replay at a restart, for each entry that really changed a file. version is
+ * the file version after the change: a write makes it the version of the data, a remove makes it
+ * the version that the next write must pass as expected_version. removed is 1 for a remove. data
+ * is the new content of a write and is valid only during the call: NULL when data_bytes is 0.
+ * Only the extension named in ext is told. The hook runs on the Raft thread: it must be quick and
+ * must not wait. A long rebuild goes to a thread of the host. To keep the content after the call,
+ * use file_pin_global, which gives an immutable version that stays valid until it is unpinned.
+ */
+typedef struct rr_ext_file_change_event {
+	uint32_t size;
+	uint32_t version;
+	uint32_t removed;
+	uint32_t data_bytes;
+	const uint8_t *data;
+	const char *ext;
+	const char *name;
+	uint64_t start_us;
+} rr_ext_file_change_event_t;
+
+/*
  * One message of a PUBLISH for validation, on the leader. This is the one event that holds payload
  * bytes: key and value are const and valid only during the call. The hook runs on client threads,
  * concurrently, so it must be thread safe. The text of a verdict must never hold payload values.
@@ -325,6 +346,12 @@ typedef void (*rr_ext_after_alter_fn)(void *ext_ctx, const rr_ext_alter_event_t 
 typedef int (*rr_ext_on_topic_ext_changed_fn)(void *ext_ctx, const rr_ext_topic_change_event_t *ev);
 
 /*
+ * Returns 0 when the extension took the change, or a non-zero code. The host logs a code and goes
+ * on: the file stays as it is, the apply never fails because of the result.
+ */
+typedef int (*rr_ext_on_file_changed_fn)(void *ext_ctx, const rr_ext_file_change_event_t *ev);
+
+/*
  * Flags of rr_ext_hooks_t. TOPIC_SCOPED: the extension has the scope "topic". Its hooks that belong
  * to one topic (publish, roll, detach, drop, alter) run only for the topics that enabled it. A hook
  * with no topic (connection, transaction, flush, apply, checkpoint, compact) always runs. Without
@@ -353,6 +380,7 @@ typedef enum rr_ext_hook {
 	RR_EXT_HOOK_AFTER_ALTER,
 	RR_EXT_HOOK_VALIDATE_PUBLISH,
 	RR_EXT_HOOK_ON_TOPIC_EXT_CHANGED,
+	RR_EXT_HOOK_ON_FILE_CHANGED,
 	RR_EXT_HOOK_COUNT
 } rr_ext_hook_t;
 
@@ -393,6 +421,7 @@ typedef struct rr_ext_hooks {
 	uint32_t flags; /* RR_EXT_HOOKS_* */
 	rr_ext_validate_publish_fn validate_publish;
 	rr_ext_on_topic_ext_changed_fn on_topic_ext_changed;
+	rr_ext_on_file_changed_fn on_file_changed;
 } rr_ext_hooks_t;
 
 #endif

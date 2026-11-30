@@ -355,7 +355,8 @@ typedef struct rr_ext_host {
 	 * version 0, so pass expected_version 0 to create it. The name rules are those of the local
 	 * files. file_load_global reads the copy of this node: *data comes from alloc (free it with
 	 * release), is NULL when *len is 0, and *version is what to pass as expected_version.
-	 * RR_EXT_FILE_NOT_FOUND when there is no file.
+	 * RR_EXT_FILE_NOT_FOUND when there is no file: *version is then what a create must pass (0, or
+	 * the version that a remove left).
 	 */
 	int (*file_write_global)(void *host_ctx, const char *name, uint32_t expected_version,
 	                         const void *data, size_t len, uint32_t *new_version);
@@ -363,6 +364,19 @@ typedef struct rr_ext_host {
 	                          uint32_t *new_version);
 	int (*file_load_global)(void *host_ctx, const char *name, void **data, size_t *len,
 	                        uint32_t *version);
+
+	/*
+	 * Pin the content of a replicated file as an immutable version in a cell that the host keeps
+	 * for the file: it holds a copy in the pool of the extension, made at the first pin and
+	 * renewed by the host when the file changes (before on_file_changed runs). On 0, *data and
+	 * *len are the content, *version is the file version and *pin must be given to cell_unpin when
+	 * the content is no longer used: the content stays unchanged until then, whatever the file
+	 * does. RR_EXT_FILE_NOT_FOUND when there is no file: *pin is NULL and *version is what a create
+	 * must pass. Any thread, also a hook. At most RR_EXT_GFILE_PINS_MAX different files at a time
+	 * (RR_EXT_FILE_LIMIT); RR_EXT_FILE_NOMEM when the pool is full.
+	 */
+	int (*file_pin_global)(void *host_ctx, const char *name, const void **data, size_t *len,
+	                       uint32_t *version, rr_ext_version_t **pin);
 
 	rr_ext_cell_t *(*cell_create)(void *host_ctx);
 	int (*cell_publish)(void *host_ctx, rr_ext_cell_t *cell, rr_ext_group_t *g, void *data,
@@ -391,7 +405,10 @@ typedef struct rr_ext_host {
 #define RR_EXT_FILE_CONTEXT (-7)    /* a global call outside a command handler or a host thread */
 #define RR_EXT_FILE_BUSY (-8)       /* another change of this file waits, or the commit was late */
 #define RR_EXT_FILE_TOO_BIG (-9)    /* a global file is at most RR_EXT_FILE_GLOBAL_MAX bytes */
+#define RR_EXT_FILE_NOMEM (-10)     /* the extension pool has no room for a copy of the file */
+#define RR_EXT_FILE_LIMIT (-11)     /* the extension pins RR_EXT_GFILE_PINS_MAX files already */
 #define RR_EXT_FILE_GLOBAL_MAX (4u * 1024u * 1024u)
+#define RR_EXT_GFILE_PINS_MAX 32u
 
 /* True when the server that made host knows the field. A newer extension may meet an older server.
  */
