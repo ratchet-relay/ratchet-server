@@ -119,7 +119,8 @@ static int make_setup(void)
 		f = fopen(confs[i], "w");
 		CHECK(f != NULL);
 		fprintf(f,
-		        "[cluster]\nnode_id = 1\npeer_id_prefix = spiffe://rr.test/node/\n\n[server]\n"
+		        "[cluster]\nnode_id = 1\nbootstrap = true\n"
+		        "peer_id_prefix = spiffe://rr.test/node/\n\n[server]\n"
 		        "listen_addr = 127.0.0.1\nlisten_port = %u\n"
 		        "tls_cert = %s\ntls_key = %s\ntls_ca = %s\npid_file = %s/" PIDFILE
 		        "\n\n[security]\nfile_encryption_enabled = false\n\n"

@@ -73,6 +73,7 @@ static void clean(void)
 static void make_config(rr_config_t *cfg, bool encrypted)
 {
 	rr_config_defaults(cfg);
+	cfg->global.bootstrap = true;
 	snprintf(cfg->global.txlog_dir, sizeof(cfg->global.txlog_dir), "%s", TXLOG);
 	snprintf(cfg->global.kek_path, sizeof(cfg->global.kek_path), "%s", KEK);
 	snprintf(cfg->global.data_dir, sizeof(cfg->global.data_dir), "%s", TOPICS);
@@ -130,10 +131,21 @@ static int test_refuse_to_start(void)
 	make_config(&cfg, true);
 	CHECK(rr_server_create(&cfg, &srv) == RR_ERR_NOT_FOUND && srv == NULL);
 
+	/* A new node with no bootstrap and no peers has no role and does not start. */
+	make_config(&cfg, false);
+	cfg.global.bootstrap = false;
+	CHECK(rr_server_create(&cfg, &srv) == RR_ERR_INVALID && srv == NULL);
+
 	/* A damaged metadata file stops the start. */
 	make_config(&cfg, false);
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
 	rr_server_destroy(srv);
+
+	/* The saved member list wins: a restart does not need bootstrap. */
+	cfg.global.bootstrap = false;
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	rr_server_destroy(srv);
+	cfg.global.bootstrap = true;
 
 	rr_file_t f;
 
@@ -648,7 +660,8 @@ static int write_conf(const char *text)
 }
 
 static const char *const CONF_HEAD =
-    "[server]\ntls_cert = c\ntls_key = k\ntls_ca = a\n[security]\nkek_path = kek.bin\n"
+    "[cluster]\nbootstrap = true\n[server]\ntls_cert = c\ntls_key = k\ntls_ca = a\n[security]\n"
+    "kek_path = kek.bin\n"
     "file_encryption_enabled = false\n[topic_defaults]\nencryption = false\npartitions = ";
 
 /* SIGHUP in the server: live settings change, a restart-only one is reported, a bad file is not. */

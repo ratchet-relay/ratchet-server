@@ -27,7 +27,7 @@ static void usage(FILE *to)
 	      "  -h, --help              show this text\n\n"
 	      "The options apply in the order given. It refuses a change that removes the last rule\n"
 	      "that gives full admin (admin on '*') unless --force is given. Then only the\n"
-	      "[bootstrap] admin_principal of the servers can administer.\n\n",
+	      "[security] admin_principal of the servers can administer.\n\n",
 	      to);
 
 	if (to == stderr) {

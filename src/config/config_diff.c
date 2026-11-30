@@ -45,7 +45,7 @@ static const struct {
     {"consume", "batch_max_messages"},
     {"consume", "batch_bytes"},
     {"consume", "batch_max_bytes"},
-    {"bootstrap", "admin_principal"},
+    {"security", "admin_principal"},
     {"extensions", "extension"},
     {"topic_defaults", "partitions"},
     {"topic_defaults", "segment_bytes"},

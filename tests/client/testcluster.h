@@ -8,7 +8,7 @@
 
 /*
  * Three servers on loopback with real disks and mTLS, for tests of the client library and the
- * tools. Certificates in root: ca.crt, admin.crt, user.crt and their keys. The admin is [bootstrap]
+ * tools. Certificates in root: ca.crt, admin.crt, user.crt and their keys. The admin is [security]
  * admin_principal.
  */
 #define TC_NODES 3

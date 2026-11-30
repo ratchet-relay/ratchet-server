@@ -89,7 +89,8 @@ static rr_status_t create_pool(struct rr_server *srv)
 
 /*
  * The group as this node starts. The saved list wins over rr.conf: after the first start, members
- * come from CONFIG entries. A new node takes itself and its peers from rr.conf.
+ * come from CONFIG entries. A new node with bootstrap founds the group from rr.conf. A new node
+ * with peers only is a non-voting joiner. A new node with neither cannot start.
  */
 static rr_status_t build_members(struct rr_server *srv, rr_consensus_member_t *out, size_t *count)
 {
@@ -126,7 +127,7 @@ static rr_status_t build_members(struct rr_server *srv, rr_consensus_member_t *o
 			}
 
 			if (!known) {
-				RR_LOG_WARN("rr.conf lists node %d, which is not a member of the group: the saved "
+				RR_LOG_INFO("rr.conf lists node %d, which is not a member of the group: the saved "
 				            "member list is used (peers = %d)",
 				            (int) g->peers[i].id, (int) g->peers[i].id);
 			}
@@ -135,8 +136,15 @@ static rr_status_t build_members(struct rr_server *srv, rr_consensus_member_t *o
 		return RR_OK;
 	}
 
+	if (!g->bootstrap && g->peer_count == 0) {
+		RR_LOG_ERROR("no saved member list: set bootstrap = true to found a new cluster, or set "
+		             "peers to join one (bootstrap = false, peers = '')");
+
+		return RR_ERR_INVALID;
+	}
+
 	out[0].id = (int32_t) g->node_id;
-	out[0].voting = (uint8_t) !g->non_voting;
+	out[0].voting = (uint8_t) g->bootstrap;
 	*count = 1;
 
 	for (uint32_t i = 0; i < g->peer_count && *count < RR_CONSENSUS_MEMBERS_MAX; i++) {
@@ -145,6 +153,29 @@ static rr_status_t build_members(struct rr_server *srv, rr_consensus_member_t *o
 		out[*count].port = g->peers[i].port;
 		snprintf(out[*count].host, sizeof(out[*count].host), "%s", g->peers[i].host);
 		(*count)++;
+	}
+
+	if (g->bootstrap) {
+		char list[128] = {0};
+		size_t used = 0;
+
+		for (size_t i = 0; i < *count && used + 1 < sizeof(list); i++) {
+			int n = snprintf(list + used, sizeof(list) - used, "%s%d", i > 0 ? "," : "",
+			                 (int) out[i].id);
+
+			if (n < 0 || (size_t) n >= sizeof(list) - used) {
+				break;
+			}
+
+			used += (size_t) n;
+		}
+
+		RR_LOG_WARN("founding a new cluster: every listed node is a voter (bootstrap = true, "
+		            "members = %s); set it on the first start only",
+		            list);
+	} else {
+		RR_LOG_INFO("joining a cluster as a non-voting node, waiting to be added (peers = %u)",
+		            (unsigned) g->peer_count);
 	}
 
 	return RR_OK;
