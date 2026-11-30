@@ -11,6 +11,7 @@ add_library(rr_platform STATIC
 	file_sync.c
 	logfile.c
 	mutex.c
+	region.c
 	socket_connect.c
 	socket_ctl.c
 	signal.c
@@ -22,4 +23,6 @@ target_link_libraries(rr_platform PUBLIC rr_core Threads::Threads ${CMAKE_DL_LIB
 
 if(APPLE)
 	target_compile_definitions(rr_platform PRIVATE _DARWIN_C_SOURCE)
+else()
+	set_source_files_properties(region.c PROPERTIES COMPILE_DEFINITIONS _DEFAULT_SOURCE)
 endif()

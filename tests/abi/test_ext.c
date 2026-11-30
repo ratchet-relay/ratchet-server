@@ -1059,6 +1059,84 @@ static int test_scope(void)
 	return 0;
 }
 
+typedef int (*group_fn)(int, int, size_t);
+
+static int group_call(const rr_dl_t *dl, int op, int g, size_t n)
+{
+	rr_dl_fn_t fn = NULL;
+
+	if (rr_dl_sym(dl, "rr_test_group", &fn) != RR_OK) {
+		return -1000;
+	}
+
+	return ((group_fn) fn)(op, g, n);
+}
+
+static int g_leak_lines;
+
+static void count_leak_line(void *ctx, rr_log_level_t level, const char *line, size_t len)
+{
+	(void) ctx;
+	(void) level;
+	(void) len;
+
+	g_leak_lines += strstr(line, "allocation groups undestroyed") != NULL ? 1 : 0;
+}
+
+/* The region has a cap of 1 MB (16 chunks of 64 KB). Groups bump, destroy gives chunks back. */
+static int test_groups(void)
+{
+	const size_t big = 600u * 1024u; /* a run of 10 chunks */
+	rr_ext_manager_t *m = NULL;
+	rr_dl_t dl;
+
+	CHECK(rr_dl_open(EXT_GROUPS, &dl) == RR_OK);
+	CHECK(load_path(EXT_GROUPS, &m) == RR_OK && m != NULL);
+	CHECK(group_call(&dl, 0, 0, 0) == 1 && group_call(&dl, 0, 1, 0) == 1);
+
+	/* Small allocations are aligned, filled, and do not overlap. A zalloc is clear. */
+	CHECK(group_call(&dl, 1, 0, 1) == 2 && group_call(&dl, 1, 0, 1) == 2);
+	CHECK(group_call(&dl, 1, 0, 17) == 2 && group_call(&dl, 2, 0, 100) == 2);
+	CHECK(group_call(&dl, 4, 0, 0) == 4);
+
+	/* Many allocations spill over into more chunks. */
+	for (int i = 0; i < 5; i++) {
+		CHECK(group_call(&dl, 1, 0, 30000) == 2);
+	}
+
+	CHECK(group_call(&dl, 4, 0, 0) == 9);
+
+	/* A size of 0, a size over the cap and a size that wraps are refused. */
+	CHECK(group_call(&dl, 1, 0, 0) == 0);
+	CHECK(group_call(&dl, 1, 0, 2u * 1024u * 1024u) == 0);
+	CHECK(group_call(&dl, 1, 0, SIZE_MAX) == 0 && group_call(&dl, 1, 0, SIZE_MAX - 8u) == 0);
+
+	/* Group 0 holds 3 chunks. A run of 10 more fits, a second one in group 1 does not. */
+	CHECK(group_call(&dl, 1, 0, big) == 2);
+	CHECK(group_call(&dl, 1, 1, big) == 0);
+	CHECK(group_call(&dl, 1, 1, 100) == 2);
+	CHECK(group_call(&dl, 4, 0, 0) == 11);
+
+	/* Destroying group 0 gives its chunks back, so group 1 can take the run now. */
+	CHECK(group_call(&dl, 3, 0, 0) == 0);
+	CHECK(group_call(&dl, 4, 0, 0) == 1);
+	CHECK(group_call(&dl, 1, 1, big) == 2);
+	CHECK(group_call(&dl, 4, 0, 0) == 2);
+
+	/* A pointer that is not a group is refused by all three calls, and a dead group too. */
+	CHECK(group_call(&dl, 5, 0, 0) == 1);
+	CHECK(group_call(&dl, 1, 0, 8) == 0);
+
+	/* Group 1 stays alive: the unload reports it. */
+	g_leak_lines = 0;
+	rr_log_set_sink(count_leak_line, NULL);
+	rr_ext_unload(m);
+	rr_log_set_sink(rr_log_stderr_sink, NULL);
+	CHECK(g_leak_lines == 1);
+	rr_dl_close(&dl);
+	return 0;
+}
+
 static int test_topic_ext_changed(void)
 {
 	rr_ext_manager_t *m = NULL;
@@ -1189,7 +1267,8 @@ int main(void)
 	    test_settings_values() != 0 || test_settings_refused() != 0 ||
 	    test_settings_required() != 0 || test_leader_role() != 0 || test_add_late() != 0 ||
 	    test_add_during_dispatch() != 0 || test_scope() != 0 || test_local_files() != 0 ||
-	    test_commands() != 0 || test_validate() != 0 || test_topic_ext_changed() != 0) {
+	    test_commands() != 0 || test_validate() != 0 || test_topic_ext_changed() != 0 ||
+	    test_groups() != 0) {
 		return 1;
 	}
 
