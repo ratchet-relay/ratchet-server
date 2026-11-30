@@ -1,6 +1,9 @@
+#include <stdio.h>
 #include <string.h>
 
 #include "abi/hooks.h"
+#include "core/log.h"
+#include "platform/clock.h"
 #include "server_client_internal.h"
 
 /* The scope mask of a topic for a hook of one topic. A lookup costs a copy of the definition. */
@@ -51,6 +54,81 @@ void rr_srvhook_publish_after(struct rr_server *srv, rr_ext_publish_event_t *ev,
 
 	ev->topic_id = topic_id;
 	rr_hooks_after_publish(ev, result, topic_mask(srv, topic_id, ev->topic));
+}
+
+/* Raft thread only. A flood of rejects logs one line per second. */
+#define REJECT_WARN_US 1000000ull
+
+static uint64_t g_reject_count;
+static uint64_t g_reject_warn_us;
+
+static void warn_reject(const rr_ext_verdict_t *v)
+{
+	uint64_t now = 0;
+
+	g_reject_count++;
+
+	if (rr_clock_monotonic_us(&now) != RR_OK || now - g_reject_warn_us < REJECT_WARN_US) {
+		return;
+	}
+
+	RR_LOG_WARN("extension %s rejected %llu publishes, last code %u: %s", v->ext,
+	            (unsigned long long) g_reject_count, (unsigned) v->code, v->text);
+	g_reject_count = 0;
+	g_reject_warn_us = now;
+}
+
+bool rr_srvhook_validate(struct rr_server *srv, const client_req_t *req,
+                         const rr_net_publish_msg_t *m, bool in_txn, uint32_t topic_id,
+                         rr_ext_verdict_t *verdict, uint32_t *tag)
+{
+	rr_ext_validate_event_t ev;
+
+	memset(verdict, 0, sizeof(*verdict));
+	*tag = 0;
+
+	if (!rr_hooks_active()) {
+		return false;
+	}
+
+	memset(&ev, 0, sizeof(ev));
+	ev.size = (uint32_t) sizeof(ev);
+	ev.in_txn = in_txn ? 1u : 0u;
+	ev.topic_id = topic_id;
+	ev.key_bytes = m->rec.key_len;
+	ev.value_bytes = m->rec.value_len;
+	ev.key = m->rec.key_len != 0 ? m->rec.key : NULL;
+	ev.value = m->rec.value_len != 0 ? m->rec.value : NULL;
+	ev.session_id = req->session_id;
+	ev.principal_hash = rr_hooks_principal_hash(req->principal);
+	ev.principal = req->principal;
+	ev.topic = m->topic;
+
+	if (rr_hooks_validate_publish(&ev, topic_mask(srv, topic_id, m->topic), verdict) ==
+	    RR_EXT_REJECT) {
+		warn_reject(verdict);
+		return true;
+	}
+
+	*tag = verdict->payload_tag;
+	return false;
+}
+
+void rr_srvhook_reject_reply(client_req_t *req, uint32_t request_id, const rr_ext_verdict_t *v)
+{
+	rr_net_ext_rejected_t m = {.request_id = request_id, .code = v->code};
+	size_t len = 0;
+
+	snprintf(m.ext, sizeof(m.ext), "%s", v->ext);
+	snprintf(m.text, sizeof(m.text), "%s", v->text);
+
+	if (rr_net_ext_rejected_encode(&m, req->reply->body, &len) != RR_OK) {
+		rr_srvcl_set_error(req->reply, request_id, RR_NET_ERR_INTERNAL);
+		return;
+	}
+
+	req->reply->type = RR_NET_FRAME_EXT_REJECTED;
+	req->reply->len = len;
 }
 
 uint16_t rr_srvhook_commit_before(client_req_t *req, uint32_t kind, uint32_t messages, size_t bytes)

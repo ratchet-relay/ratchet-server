@@ -15,6 +15,7 @@
  * value. Deltas are relative to the block header. The decoded pointers point into the input buffer.
  */
 #define RR_RECORD_FIXED_BYTES 32u
+#define RR_RECORD_TAG_OFFSET 12u
 
 typedef struct rr_record {
 	uint32_t offset_delta;
