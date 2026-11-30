@@ -809,6 +809,9 @@ static void dispatch(struct rr_server *srv, client_req_t *req)
 		case RR_NET_FRAME_HEALTH:
 			rr_srvhealth_handle(srv, req);
 			break;
+		case RR_NET_FRAME_SAMPLE:
+			rr_srvsample_check(srv, req);
+			break;
 		case RR_SRVCL_ADMIT:
 			if (rr_server_authorize(srv, req->principal, "*", RR_ACL_ADMIN)) {
 				req->cls = RR_NET_CLASS_ADMIN;
@@ -1018,6 +1021,11 @@ static void client_handle(void *ctx, uint64_t session_id, const char *principal,
 	 */
 	if (req.ext_run) {
 		rr_srvextcmd_run(ctx, &req);
+	}
+
+	/* A SAMPLE reads a segment file: it runs here, on the client thread. */
+	if (req.sample_run) {
+		rr_srvsample_run(ctx, &req);
 	}
 }
 

@@ -159,6 +159,7 @@ static bool is_request(uint8_t type)
 		case RR_NET_FRAME_EXT_COMMAND:
 		case RR_NET_FRAME_HEALTH:
 		case RR_NET_FRAME_NODE_LIST:
+		case RR_NET_FRAME_SAMPLE:
 		case RR_NET_FRAME_BEGIN:
 		case RR_NET_FRAME_PUBLISH:
 		case RR_NET_FRAME_COMMIT:
