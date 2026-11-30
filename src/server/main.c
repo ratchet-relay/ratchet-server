@@ -6,11 +6,14 @@
 
 #include "abi/ext.h"
 #include "config/config.h"
+#include "config/config_memory.h"
 #include "core/log.h"
 #include "core/macros.h"
+#include "core/mem.h"
 #include "crypto/crypto.h"
 #include "platform/dir.h"
 #include "platform/logfile.h"
+#include "platform/memory.h"
 #include "platform/mutex.h"
 #include "platform/signal.h"
 #include "server/pidfile.h"
@@ -168,6 +171,45 @@ static rr_status_t load_extensions(const rr_config_t *cfg, rr_ext_manager_t **ou
 	return rr_ext_load(specs, g->extension_count, &x.settings, out);
 }
 
+#define MB_BYTES (1ull << 20)
+
+/* Resolve and check the memory settings, then set the limits before any extension loads. */
+static bool apply_memory_limits(const rr_global_config_t *g, rr_memory_plan_t *plan)
+{
+	uint64_t detected = 0;
+	uint64_t available = 0;
+	char err[256];
+
+	rr_status_t st = rr_memory_detect(&detected, &available);
+
+	if (st != RR_OK) {
+		detected = 0;
+		available = 0;
+		RR_LOG_WARN("cannot detect the memory of this machine, status %d", (int) st);
+	}
+
+	if (rr_config_memory_plan(g, detected, available, plan, err, sizeof(err)) != RR_OK) {
+		RR_LOG_ERROR("%s", err);
+		return false;
+	}
+
+	if (plan->over_available) {
+		RR_LOG_WARN("total_allocated_memory is larger than the memory available now "
+		            "(total_allocated_memory = %llu MB, available = %llu MB)",
+		            (unsigned long long) (plan->total / MB_BYTES),
+		            (unsigned long long) (available / MB_BYTES));
+	}
+
+	rr_mem_set_limit(plan->total - plan->pool);
+	rr_mem_set_tag_limit(RR_MEM_EXT, plan->pool);
+	RR_LOG_INFO(
+	    "memory (total_allocated_memory = %llu MB, total_extension_memory = %llu MB, "
+	    "machine = %llu MB, available = %llu MB)",
+	    (unsigned long long) (plan->total / MB_BYTES), (unsigned long long) (plan->pool / MB_BYTES),
+	    (unsigned long long) (detected / MB_BYTES), (unsigned long long) (available / MB_BYTES));
+	return true;
+}
+
 static void log_startup(const rr_global_config_t *g, const char *config_path)
 {
 	RR_LOG_INFO("config file %s",
@@ -254,6 +296,12 @@ int main(int argc, char **argv)
 	rr_log_set_format(cfg.global.log_format);
 	RR_LOG_INFO("rrd starting, log level %s, log format %s",
 	            rr_log_level_name(cfg.global.log_level), rr_log_format_name(cfg.global.log_format));
+
+	rr_memory_plan_t mem_plan;
+
+	if (!apply_memory_limits(&cfg.global, &mem_plan)) {
+		return 1;
+	}
 
 	if (!make_dirs(&cfg.global)) {
 		return 1;

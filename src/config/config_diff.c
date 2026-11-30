@@ -150,6 +150,16 @@ static void format_value(const rr_config_key_t *key, const rr_config_t *cfg, cha
 			memcpy(&u64, src, sizeof(u64));
 			snprintf(out, cap, "%llu bytes", (unsigned long long) u64);
 			break;
+		case RR_CFG_SIZE_AUTO:
+			memcpy(&u64, src, sizeof(u64));
+
+			if (u64 == 0) {
+				snprintf(out, cap, "auto");
+			} else {
+				snprintf(out, cap, "%llu bytes", (unsigned long long) u64);
+			}
+
+			break;
 		case RR_CFG_DURATION_MS:
 			memcpy(&u64, src, sizeof(u64));
 			snprintf(out, cap, "%llu ms", (unsigned long long) u64);

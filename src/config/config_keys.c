@@ -41,6 +41,8 @@ static const rr_config_key_t keys[] = {
     G("server", "max_connections", RR_CFG_U32, max_connections),
     G("server", "client_keepalive_ms", RR_CFG_U32, client_keepalive_ms),
     G("server", "pid_file", RR_CFG_STR, pid_file),
+    G("server", "total_allocated_memory", RR_CFG_SIZE_AUTO, total_allocated_memory),
+    G("server", "total_extension_memory", RR_CFG_SIZE_AUTO, total_extension_memory),
     G("bootstrap", "admin_principal", RR_CFG_STR, admin_principal),
     G("resources", "network_threads", RR_CFG_U32, network_threads),
     G("resources", "writer_threads", RR_CFG_U32, writer_threads),
@@ -250,7 +252,18 @@ rr_status_t rr_config_set_value(const rr_config_key_t *key, rr_config_t *cfg, co
 		return st;
 	}
 
-	if (key->kind == RR_CFG_SIZE || key->kind == RR_CFG_SIZE_U32) {
+	if (key->kind == RR_CFG_SIZE_AUTO) {
+		if (strcmp(value, "auto") == 0) {
+			v = 0;
+			st = RR_OK;
+		} else {
+			st = rr_config_parse_size(value, &v);
+
+			if (st == RR_OK && v == 0) {
+				st = RR_ERR_INVALID;
+			}
+		}
+	} else if (key->kind == RR_CFG_SIZE || key->kind == RR_CFG_SIZE_U32) {
 		st = rr_config_parse_size(value, &v);
 	} else if (key->kind == RR_CFG_DURATION_MS) {
 		st = rr_config_parse_duration_ms(value, &v);

@@ -4,6 +4,7 @@ add_library(rr_config STATIC
 	config_extensions.c
 	config_keys.c
 	config_load.c
+	config_memory.c
 	config_parse.c
 	config_paths.c
 	config_peers.c
