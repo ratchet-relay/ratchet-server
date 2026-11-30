@@ -872,6 +872,11 @@ static void dispatch(struct rr_server *srv, client_req_t *req)
 		case RR_NET_FRAME_NODE_LIST:
 			rr_srvhealth_node_list(srv, req);
 			break;
+		case RR_NET_FRAME_MEMBER_ADD:
+		case RR_NET_FRAME_MEMBER_PROMOTE:
+		case RR_NET_FRAME_MEMBER_REMOVE:
+			rr_srvmember_handle(srv, req);
+			break;
 		case RR_SRVCL_EXT_PROPOSE:
 			rr_srvextcmd_propose(srv, req);
 			break;

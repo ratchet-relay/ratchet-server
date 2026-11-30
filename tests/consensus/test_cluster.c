@@ -975,11 +975,11 @@ static int test_membership(void)
 	CHECK(!rr_consensus_is_leader(j->c) && rr_consensus_term(j->c) == 0 && j->log_n == 0);
 
 	CHECK(rr_consensus_member_add(f->c, 4, "n4.example", 7443, false) == RR_ERR_DENIED);
-	CHECK(rr_consensus_member_promote(l->c, 4) == RR_ERR_INVALID);
-	CHECK(rr_consensus_member_add(l->c, 1, "x", 1, false) == RR_ERR_INVALID);
+	CHECK(rr_consensus_member_promote(l->c, 4) == RR_ERR_NOT_FOUND);
+	CHECK(rr_consensus_member_add(l->c, 1, "x", 1, false) == RR_ERR_EXISTS);
 	CHECK(rr_consensus_member_add(l->c, 4, "bad host", 7443, false) == RR_ERR_INVALID);
 	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443, true) == RR_OK);
-	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443, false) == RR_ERR_INVALID);
+	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443, false) == RR_ERR_EXISTS);
 	CHECK(rr_consensus_member_promote(l->c, 4) == RR_ERR_INVALID);
 
 	/* The node catches up from the start of the log. */
@@ -1012,7 +1012,7 @@ static int test_membership(void)
 
 	CHECK(gone->id != l->id && gone->id != 4);
 	CHECK(rr_consensus_member_remove(l->c, l->id) == RR_ERR_DENIED);
-	CHECK(rr_consensus_member_remove(l->c, 9) == RR_ERR_INVALID);
+	CHECK(rr_consensus_member_remove(l->c, 9) == RR_ERR_NOT_FOUND);
 	CHECK(rr_consensus_member_remove(l->c, gone->id) == RR_OK);
 	CHECK(sim_run(s, 2000) == 0);
 	CHECK(voting_in_table(l, gone->id, &n_members) == -1 && n_members == 3);

@@ -165,6 +165,9 @@ void rr_srvsample_run(struct rr_server *srv, client_req_t *req);
 /* HEALTH (server_health.c). Raft thread. Completes the request. */
 void rr_srvhealth_handle(struct rr_server *srv, client_req_t *req);
 void rr_srvhealth_node_list(struct rr_server *srv, client_req_t *req);
+
+/* MEMBER_ADD, MEMBER_PROMOTE and MEMBER_REMOVE (server_member_frame.c). Raft thread. Completes. */
+void rr_srvmember_handle(struct rr_server *srv, client_req_t *req);
 void rr_srvextcmd_run(struct rr_server *srv, client_req_t *req);
 
 /*

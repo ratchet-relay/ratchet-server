@@ -199,7 +199,11 @@ static rr_status_t precheck(const rr_consensus_t *c, int32_t id, int want_member
 
 	int is_member = raft_get_node(c->raft, (raft_node_id_t) id) != NULL;
 
-	return is_member == want_member ? RR_OK : RR_ERR_INVALID;
+	if (is_member == want_member) {
+		return RR_OK;
+	}
+
+	return want_member ? RR_ERR_NOT_FOUND : RR_ERR_EXISTS;
 }
 
 rr_status_t rr_consensus_member_add(rr_consensus_t *c, int32_t id, const char *host, uint16_t port,
@@ -244,8 +248,12 @@ rr_status_t rr_consensus_member_promote(rr_consensus_t *c, int32_t id)
 
 	raft_node_t *n = raft_get_node(c->raft, (raft_node_id_t) id);
 
-	if (raft_node_is_voting(n) || raft_node_has_sufficient_logs(n) == 0) {
-		RR_LOG_WARN("node %d cannot be promoted: it is voting or has not caught up", (int) id);
+	if (raft_node_is_voting(n)) {
+		return RR_ERR_EXISTS;
+	}
+
+	if (raft_node_has_sufficient_logs(n) == 0) {
+		RR_LOG_WARN("node %d cannot be promoted: it has not caught up", (int) id);
 
 		return RR_ERR_INVALID;
 	}

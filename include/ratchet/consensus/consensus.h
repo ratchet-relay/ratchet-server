@@ -224,9 +224,10 @@ uint64_t rr_consensus_peer_floor(const rr_consensus_t *c, int32_t *slowest);
 
 /*
  * Membership changes. Only the leader may propose one: RR_ERR_DENIED otherwise. One change takes
- * effect when its entry is appended and is final when it is applied. RR_ERR_INVALID for an id that
- * is already a member (add), is not a member (promote, remove), a node that is already voting or
- * has not caught up (promote), or a group that is full. This node cannot be removed: RR_ERR_DENIED.
+ * effect when its entry is appended and is final when it is applied. RR_ERR_EXISTS for an id that
+ * is already a member (add) or a node that already votes (promote). RR_ERR_NOT_FOUND for an id that
+ * is not a member (promote, remove). RR_ERR_INVALID for a node that has not caught up (promote), a
+ * bad address or a group that is full. This node cannot be removed: RR_ERR_DENIED.
  * RR_ERR_TIMEOUT when another voting change is in progress: try again. The node is added without
  * a vote. Promote it after the log shows it caught up.
  */
