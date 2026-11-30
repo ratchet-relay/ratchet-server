@@ -87,6 +87,7 @@ struct rr_server {
 	uint32_t alter_topic_id;     /* the topic of that alter */
 	uint64_t ext_index;          /* log index of the last TOPIC_EXT proposed here, 0 for none */
 	uint32_t ext_topic_id;       /* the topic of that change */
+	uint64_t extfile_index;      /* log index of the last EXT_FILE proposed here, 0 for none */
 	uint64_t retention_last_us;  /* monotonic time of the last retention check, 0 for none */
 	uint64_t acl_change_index;   /* log index of the last ACL change proposed here, 0 for none */
 
@@ -467,6 +468,13 @@ rr_status_t rr_server_topic_ext_blob(struct rr_server *srv, const char *ext, con
                                      uint32_t expected_version, const uint8_t *blob, size_t len,
                                      uint64_t *index, uint32_t *topic_id);
 
+/* The apply ops for the replicated files of the extensions (server_extfile.c). */
+rr_status_t rr_server_ext_file_version(void *ctx, const char *ext, const char *name,
+                                       uint32_t *version);
+rr_status_t rr_server_ext_file_write(void *ctx, const char *ext, const char *name, uint32_t version,
+                                     const uint8_t *data, size_t len);
+rr_status_t rr_server_ext_file_remove(void *ctx, const char *ext, const char *name);
+
 rr_status_t rr_server_ext_blob_write(void *ctx, uint32_t topic_id, const char *ext_name,
                                      const uint8_t *blob, size_t len);
 rr_status_t rr_server_ext_blob_remove(void *ctx, uint32_t topic_id, const char *ext_name);
@@ -495,8 +503,8 @@ void rr_srvext_role_tick(struct rr_server *srv);
 
 /*
  * Extension state of this node (server_extstate.c). The cb is the ext_state op of the apply step.
- * sync gives the consensus module the electable and apply flags that match the state: call it after the
- * consensus module is created. tick repeats the WARN once a second while the node is unhealthy.
+ * sync gives the consensus module the electable and apply flags that match the state: call it after
+ * the consensus module is created. tick repeats the WARN once a second while the node is unhealthy.
  */
 void rr_server_ext_state_cb(void *ctx, rr_apply_ext_state_t state, const char *ext,
                             uint32_t topic_id);

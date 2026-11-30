@@ -7,6 +7,7 @@
 #include "format/detach_payload.h"
 #include "format/drop_payload.h"
 #include "format/ext_payload.h"
+#include "format/extfile_payload.h"
 #include "format/topic_payload.h"
 #include "format/txn_payload.h"
 #include "platform/dir.h"
@@ -1474,6 +1475,214 @@ static int test_ext(void)
 	return 0;
 }
 
+#define FAKE_FILES 4
+
+typedef struct fake_file {
+	char ext[64];
+	char name[65];
+	uint32_t version; /* 0 for no file */
+	uint8_t data[16];
+	size_t len;
+} fake_file_t;
+
+static fake_file_t fake_files[FAKE_FILES];
+static int file_writes;
+static int file_removes;
+static int fail_file_write;
+static int fail_file_version;
+
+static fake_file_t *fake_find(const char *ext, const char *name, int make)
+{
+	for (int i = 0; i < FAKE_FILES; i++) {
+		fake_file_t *f = &fake_files[i];
+
+		if (strcmp(f->ext, ext) == 0 && strcmp(f->name, name) == 0) {
+			return f;
+		}
+	}
+
+	for (int i = 0; make && i < FAKE_FILES; i++) {
+		fake_file_t *f = &fake_files[i];
+
+		if (f->ext[0] == '\0') {
+			snprintf(f->ext, sizeof(f->ext), "%s", ext);
+			snprintf(f->name, sizeof(f->name), "%s", name);
+			return f;
+		}
+	}
+
+	return NULL;
+}
+
+static rr_status_t fake_file_version(void *ctx, const char *ext, const char *name,
+                                     uint32_t *version)
+{
+	RR_UNUSED(ctx);
+
+	fake_file_t *f = fake_find(ext, name, 0);
+
+	*version = f != NULL ? f->version : 0;
+	return fail_file_version ? RR_ERR_IO : RR_OK;
+}
+
+static rr_status_t fake_file_write(void *ctx, const char *ext, const char *name, uint32_t version,
+                                   const uint8_t *data, size_t len)
+{
+	RR_UNUSED(ctx);
+
+	fake_file_t *f = fake_find(ext, name, 1);
+
+	if (fail_file_write || f == NULL || len > sizeof(f->data)) {
+		return RR_ERR_IO;
+	}
+
+	f->version = version;
+	f->len = len;
+
+	if (len != 0) {
+		memcpy(f->data, data, len);
+	}
+
+	file_writes++;
+	return RR_OK;
+}
+
+static rr_status_t fake_file_remove(void *ctx, const char *ext, const char *name)
+{
+	RR_UNUSED(ctx);
+
+	fake_file_t *f = fake_find(ext, name, 0);
+
+	if (f != NULL) {
+		f->version = 0;
+		f->len = 0;
+	}
+
+	file_removes++;
+	return RR_OK;
+}
+
+static uint8_t file_buf[256];
+
+static rr_txlog_entry_t file_entry(uint64_t index, uint8_t op, const char *ext, const char *name,
+                                   uint32_t expected, const uint8_t *data, uint32_t len)
+{
+	rr_extfile_change_t c = {0};
+	rr_txlog_entry_t e = {0};
+	size_t n = 0;
+
+	c.op = op;
+	c.expected_version = expected;
+	snprintf(c.ext, sizeof(c.ext), "%s", ext);
+	snprintf(c.name, sizeof(c.name), "%s", name);
+	c.data = data;
+	c.len = len;
+
+	if (rr_extfile_change_encode(&c, file_buf, &n) != RR_OK) {
+		n = 0;
+	}
+
+	e.index = index;
+	e.term = 1;
+	e.kind = RR_TXLOG_EXT_FILE;
+	e.group_id = GROUP;
+	e.payload = file_buf;
+	e.payload_len = (uint32_t) n;
+	return e;
+}
+
+/* An EXT_FILE entry changes a file only when its stored version is the expected one. */
+static int test_ext_file(void)
+{
+	static const uint8_t one[3] = {1, 2, 3};
+	static const uint8_t two[2] = {9, 8};
+	rr_apply_t *a;
+	rr_apply_topic_ops_t ops = {.open_topic = fake_open,
+	                            .file_version = fake_file_version,
+	                            .file_write = fake_file_write,
+	                            .file_remove = fake_file_remove};
+
+	CHECK(new_apply(&a, 0) == 0);
+	rr_apply_set_topic_ops(a, &ops);
+	memset(fake_files, 0, sizeof(fake_files));
+	file_writes = file_removes = fail_file_write = fail_file_version = 0;
+
+	/* A new file is version 1, and each write adds 1. */
+	rr_txlog_entry_t e = file_entry(1, RR_EXTFILE_OP_WRITE, "alpha", "schemas", 0, one, 3);
+
+	CHECK(rr_apply_entry(a, &e) == RR_OK && file_writes == 1);
+	CHECK(fake_find("alpha", "schemas", 0)->version == 1 &&
+	      fake_find("alpha", "schemas", 0)->len == 3);
+	e = file_entry(2, RR_EXTFILE_OP_WRITE, "alpha", "schemas", 1, two, 2);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && file_writes == 2);
+	CHECK(fake_find("alpha", "schemas", 0)->version == 2 &&
+	      fake_find("alpha", "schemas", 0)->data[0] == 9);
+
+	/* A stale version, or a create of a file that exists, changes nothing. */
+	e = file_entry(3, RR_EXTFILE_OP_WRITE, "alpha", "schemas", 1, one, 3);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_applied_index(a) == 3 && file_writes == 2);
+	e = file_entry(4, RR_EXTFILE_OP_WRITE, "alpha", "schemas", 0, one, 3);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && file_writes == 2);
+	CHECK(fake_find("alpha", "schemas", 0)->version == 2);
+
+	/* Another name and another extension are other files. */
+	e = file_entry(5, RR_EXTFILE_OP_WRITE, "alpha", "other", 0, one, 3);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && file_writes == 3);
+	e = file_entry(6, RR_EXTFILE_OP_WRITE, "beta", "schemas", 0, one, 3);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && file_writes == 4);
+	CHECK(fake_find("beta", "schemas", 0)->version == 1 &&
+	      fake_find("alpha", "other", 0)->version == 1);
+
+	/* A remove needs the version too, and a file that is not there is left alone. */
+	e = file_entry(7, RR_EXTFILE_OP_REMOVE, "alpha", "schemas", 1, NULL, 0);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && file_removes == 0);
+	e = file_entry(8, RR_EXTFILE_OP_REMOVE, "alpha", "schemas", 2, NULL, 0);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && file_removes == 1);
+	CHECK(fake_find("alpha", "schemas", 0)->version == 0);
+	e = file_entry(9, RR_EXTFILE_OP_REMOVE, "alpha", "schemas", 0, NULL, 0);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && file_removes == 1);
+
+	/* After a remove the file is new again. */
+	e = file_entry(10, RR_EXTFILE_OP_WRITE, "alpha", "schemas", 0, two, 2);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && fake_find("alpha", "schemas", 0)->version == 1);
+
+	/* A failed read of the version or write stops the apply, and the file does not change. */
+	fail_file_write = 1;
+	e = file_entry(11, RR_EXTFILE_OP_WRITE, "alpha", "schemas", 1, one, 3);
+	CHECK(rr_apply_entry(a, &e) == RR_ERR_IO && fake_find("alpha", "schemas", 0)->version == 1);
+	rr_apply_destroy(a);
+
+	CHECK(new_apply(&a, 0) == 0);
+	rr_apply_set_topic_ops(a, &ops);
+	fail_file_write = 0;
+	fail_file_version = 1;
+	e = file_entry(1, RR_EXTFILE_OP_WRITE, "alpha", "x", 0, one, 3);
+	CHECK(rr_apply_entry(a, &e) == RR_ERR_IO);
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
+/* Without file ops the entry is ignored, and a bad payload stops the apply. */
+static int test_ext_file_edges(void)
+{
+	static const uint8_t one[3] = {1, 2, 3};
+	rr_apply_t *a;
+
+	CHECK(new_apply(&a, 1) == 0);
+
+	rr_txlog_entry_t e = file_entry(1, RR_EXTFILE_OP_WRITE, "alpha", "x", 0, one, 3);
+
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_applied_index(a) == 1);
+
+	e = file_entry(2, RR_EXTFILE_OP_WRITE, "alpha", "x", 0, one, 3);
+	file_buf[0] = 9;
+	CHECK(rr_apply_entry(a, &e) == RR_ERR_CORRUPT && rr_apply_applied_index(a) == 1);
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
 static int state_calls;
 static rr_apply_ext_state_t state_last;
 static char state_name[64];
@@ -1658,13 +1867,14 @@ static int test_ext_hook(void)
 int main(void)
 {
 	if (test_ext_hook() != 0 || test_ext() != 0 || test_ext_bad_payload() != 0 ||
-	    test_ext_check() != 0 || test_alter() != 0 || test_alter_bad_payload() != 0 ||
-	    test_alter_segment_bytes() != 0 || test_create_and_commit() != 0 ||
-	    test_duplicates() != 0 || test_duplicate_ids() != 0 || test_window_follows_detach() != 0 ||
-	    test_id_mark() != 0 || test_checkpoint_keeps_config() != 0 ||
-	    test_apply_again_after_crash() != 0 || test_failures() != 0 || test_roll() != 0 ||
-	    test_roll_failure() != 0 || test_detach() != 0 || test_drop() != 0 ||
-	    test_drop_then_commit() != 0 || test_drop_delete_fails() != 0) {
+	    test_ext_check() != 0 || test_ext_file() != 0 || test_ext_file_edges() != 0 ||
+	    test_alter() != 0 || test_alter_bad_payload() != 0 || test_alter_segment_bytes() != 0 ||
+	    test_create_and_commit() != 0 || test_duplicates() != 0 || test_duplicate_ids() != 0 ||
+	    test_window_follows_detach() != 0 || test_id_mark() != 0 ||
+	    test_checkpoint_keeps_config() != 0 || test_apply_again_after_crash() != 0 ||
+	    test_failures() != 0 || test_roll() != 0 || test_roll_failure() != 0 ||
+	    test_detach() != 0 || test_drop() != 0 || test_drop_then_commit() != 0 ||
+	    test_drop_delete_fails() != 0) {
 		clean();
 		return 1;
 	}

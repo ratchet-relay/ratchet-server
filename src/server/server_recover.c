@@ -46,6 +46,9 @@ rr_status_t rr_server_recover(struct rr_server *srv)
 	                                  .ext_blob_write = rr_server_ext_blob_write,
 	                                  .ext_blob_remove = rr_server_ext_blob_remove,
 	                                  .ext_state = rr_server_ext_state_cb,
+	                                  .file_version = rr_server_ext_file_version,
+	                                  .file_write = rr_server_ext_file_write,
+	                                  .file_remove = rr_server_ext_file_remove,
 	                                  .ctx = srv};
 	rr_replay_config_t rcfg = {0};
 

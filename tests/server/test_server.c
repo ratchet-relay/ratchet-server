@@ -992,6 +992,110 @@ static int test_ext_missing(void)
 	return 0;
 }
 
+/* A replicated file: the leader proposes, the entry applies, a stale version is refused. */
+static int test_ext_file(void)
+{
+	static const uint8_t one[4] = {1, 2, 3, 4};
+	static const uint8_t two[2] = {7, 8};
+	static uint8_t big[4u * 1024u * 1024u + 1u];
+	static rr_config_t cfg;
+	char err[256];
+	char text[1024];
+	rr_server_t *srv = NULL;
+	rr_server_extfile_spec_t sp = {0};
+	uint8_t *got = NULL;
+	size_t len = 0;
+	uint32_t version = 0;
+	uint64_t index = 0;
+	uint64_t second = 0;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	snprintf(text, sizeof(text), "%s2\n[logging]\nlevel = error\n", CONF_HEAD);
+	CHECK(write_conf(text) == 0);
+	rr_config_defaults(&cfg);
+	CHECK(rr_config_load(&cfg, ROOT, CONF, err, sizeof(err)) == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+	cfg.global.txlog_file_bytes = 4ull << 20;
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(rr_server_ext_file_get(srv, "alpha", "schemas", &version, &got, &len) ==
+	      RR_ERR_NOT_FOUND);
+
+	/* A new file: the version is 1 once the entry is applied. */
+	sp.ext = "alpha";
+	sp.name = "schemas";
+	sp.data = one;
+	sp.len = sizeof(one);
+	CHECK(rr_server_ext_file_propose(srv, &sp, &index) == RR_OK && index != 0);
+
+	/* One change at a time: the next waits for the first. */
+	sp.expected_version = 1;
+	CHECK(rr_server_ext_file_propose(srv, &sp, &second) == RR_ERR_TIMEOUT && second == 0);
+	CHECK(run_to(srv, index) == 0);
+	CHECK(rr_server_ext_file_get(srv, "alpha", "schemas", &version, &got, &len) == RR_OK);
+	CHECK(version == 1 && len == sizeof(one) && memcmp(got, one, len) == 0);
+	rr_free(got);
+
+	/* The version that the caller read must match: 0 for the existing file is a conflict. */
+	sp.expected_version = 0;
+	CHECK(rr_server_ext_file_propose(srv, &sp, &second) == RR_ERR_CONFLICT && second == 0);
+	sp.expected_version = 1;
+	sp.data = two;
+	sp.len = sizeof(two);
+	CHECK(rr_server_ext_file_propose(srv, &sp, &index) == RR_OK);
+	CHECK(run_to(srv, index) == 0);
+	CHECK(rr_server_ext_file_get(srv, "alpha", "schemas", &version, &got, &len) == RR_OK);
+	CHECK(version == 2 && len == sizeof(two) && memcmp(got, two, len) == 0);
+	rr_free(got);
+
+	/* Bad names and sizes are refused before anything is proposed. */
+	sp.ext = "Bad Name";
+	CHECK(rr_server_ext_file_propose(srv, &sp, &second) == RR_ERR_INVALID);
+	sp.ext = "alpha";
+	sp.name = ".hidden";
+	CHECK(rr_server_ext_file_propose(srv, &sp, &second) == RR_ERR_INVALID);
+	sp.name = "schemas";
+	sp.data = big;
+	sp.len = sizeof(big);
+	CHECK(rr_server_ext_file_propose(srv, &sp, &second) == RR_ERR_LIMIT);
+	sp.data = NULL;
+	sp.len = 3;
+	CHECK(rr_server_ext_file_propose(srv, &sp, &second) == RR_ERR_INVALID);
+
+	/* The file and its version survive a restart. */
+	rr_server_destroy(srv);
+	srv = NULL;
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(rr_server_ext_file_get(srv, "alpha", "schemas", &version, &got, &len) == RR_OK);
+	CHECK(version == 2 && len == sizeof(two));
+	rr_free(got);
+
+	/* A remove needs the version, and the next write is a new file. */
+	memset(&sp, 0, sizeof(sp));
+	sp.ext = "alpha";
+	sp.name = "schemas";
+	sp.remove = true;
+	sp.expected_version = 1;
+	CHECK(rr_server_ext_file_propose(srv, &sp, &second) == RR_ERR_CONFLICT);
+	sp.expected_version = 2;
+	CHECK(rr_server_ext_file_propose(srv, &sp, &index) == RR_OK);
+	CHECK(run_to(srv, index) == 0);
+	CHECK(rr_server_ext_file_get(srv, "alpha", "schemas", &version, &got, &len) ==
+	      RR_ERR_NOT_FOUND);
+	sp.remove = false;
+	sp.expected_version = 0;
+	sp.data = one;
+	sp.len = sizeof(one);
+	CHECK(rr_server_ext_file_propose(srv, &sp, &index) == RR_OK && run_to(srv, index) == 0);
+	CHECK(rr_server_ext_file_get(srv, "alpha", "schemas", &version, &got, &len) == RR_OK);
+	CHECK(version == 1);
+	rr_free(got);
+	rr_server_destroy(srv);
+	return 0;
+}
+
 /* Every setting that the file reloads has code that applies it. */
 static int test_reload_table(void)
 {
@@ -1099,7 +1203,7 @@ int main(void)
 	    test_topic_file_lost() != 0 || test_topic_drop_crash() != 0 || test_compaction(0, 1) != 0 ||
 	    test_compaction(1u << 20, 0) != 0 || test_reload() != 0 || test_reload_table() != 0 ||
 	    test_reload_extensions() != 0 || test_topic_ext() != 0 || test_ext_missing() != 0 ||
-	    test_run_and_stop() != 0) {
+	    test_ext_file() != 0 || test_run_and_stop() != 0) {
 		clean();
 		return 1;
 	}

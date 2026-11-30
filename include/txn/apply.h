@@ -135,6 +135,17 @@ typedef struct rr_apply_topic_ops {
 	 * means nobody is told.
 	 */
 	void (*ext_state)(void *ctx, rr_apply_ext_state_t state, const char *ext, uint32_t topic_id);
+	/*
+	 * The replicated files of an extension (EXT_FILE entries). file_version stores 0 in *version
+	 * for a file that is not there. file_write replaces the file with this version, durable before
+	 * the call returns. file_remove deletes the file, and a file that is not there is not an error.
+	 * A failure of the three stops the apply. NULL file_version, file_write or file_remove means
+	 * the entry is ignored.
+	 */
+	rr_status_t (*file_version)(void *ctx, const char *ext, const char *name, uint32_t *version);
+	rr_status_t (*file_write)(void *ctx, const char *ext, const char *name, uint32_t version,
+	                          const uint8_t *data, size_t len);
+	rr_status_t (*file_remove)(void *ctx, const char *ext, const char *name);
 	void *ctx;
 } rr_apply_topic_ops_t;
 
