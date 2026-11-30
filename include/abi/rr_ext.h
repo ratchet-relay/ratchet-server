@@ -168,6 +168,19 @@ typedef struct rr_ext_command_def {
 /* An allocation group of the region of one extension. Opaque. */
 typedef struct rr_ext_group rr_ext_group_t;
 
+/* Threads, mutexes and condition variables that the host owns. Opaque. */
+typedef struct rr_ext_thread rr_ext_thread_t;
+typedef struct rr_ext_mutex rr_ext_mutex_t;
+typedef struct rr_ext_cond rr_ext_cond_t;
+
+/* The thread function of thread_start. Its result goes to thread_join. */
+typedef void *(*rr_ext_thread_fn)(void *arg);
+
+#define RR_EXT_THREADS_MAX 16u
+#define RR_EXT_THREAD_INVALID (-1) /* a bad argument, or a thread that is not live */
+#define RR_EXT_THREAD_LIMIT (-2)   /* RR_EXT_THREADS_MAX threads are live */
+#define RR_EXT_THREAD_FAILED (-3)  /* the system could not start the thread */
+
 /* The server passes this table to rr_ext_init. It stays valid until rr_ext_shutdown returns. */
 typedef struct rr_ext_host {
 	uint32_t size;        /* bytes in this struct. A larger size means newer fields at the end */
@@ -274,6 +287,35 @@ typedef struct rr_ext_host {
 	void *(*group_alloc)(void *host_ctx, rr_ext_group_t *g, size_t size);
 	void *(*group_zalloc)(void *host_ctx, rr_ext_group_t *g, size_t size);
 	void (*group_destroy)(void *host_ctx, rr_ext_group_t *g);
+
+	/*
+	 * Threads. thread_start runs fn(arg) on a new thread and returns 0 with *t set, or a
+	 * RR_EXT_THREAD_* code. At most RR_EXT_THREADS_MAX threads are live for one extension. Call
+	 * thread_join once for each thread: it waits for fn, stores its result in *result (may be NULL)
+	 * and frees the handle. A thread that is still live when the extension unloads is joined by the
+	 * host after rr_ext_shutdown returns, and the host logs a WARN. A thread must stop when
+	 * rr_ext_shutdown asks it to, or the unload waits for it.
+	 */
+	int (*thread_start)(void *host_ctx, rr_ext_thread_fn fn, void *arg, rr_ext_thread_t **t);
+	int (*thread_join)(void *host_ctx, rr_ext_thread_t *t, void **result);
+
+	/*
+	 * Mutexes (not recursive) and condition variables. A create returns NULL when memory is short.
+	 * Destroy an unlocked mutex, and a condition that nobody waits on. The host frees what is left
+	 * at unload and logs a WARN. lock, unlock and the waits return 0, or -1 for a bad handle or a
+	 * system error. cond_timedwait returns 1 when the time passed, 0 when woken or by chance: check
+	 * the predicate again after every wait. The mutex must be locked by the caller.
+	 */
+	rr_ext_mutex_t *(*mutex_create)(void *host_ctx);
+	void (*mutex_destroy)(void *host_ctx, rr_ext_mutex_t *m);
+	int (*mutex_lock)(void *host_ctx, rr_ext_mutex_t *m);
+	int (*mutex_unlock)(void *host_ctx, rr_ext_mutex_t *m);
+	rr_ext_cond_t *(*cond_create)(void *host_ctx);
+	void (*cond_destroy)(void *host_ctx, rr_ext_cond_t *c);
+	int (*cond_wait)(void *host_ctx, rr_ext_cond_t *c, rr_ext_mutex_t *m);
+	int (*cond_timedwait)(void *host_ctx, rr_ext_cond_t *c, rr_ext_mutex_t *m, uint64_t ms);
+	int (*cond_signal)(void *host_ctx, rr_ext_cond_t *c);
+	int (*cond_broadcast)(void *host_ctx, rr_ext_cond_t *c);
 } rr_ext_host_t;
 
 #define RR_EXT_PROPOSE_INVALID (-1)     /* a bad argument, or not called inside a TOPIC handler */

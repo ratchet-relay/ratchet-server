@@ -1246,6 +1246,85 @@ static int test_ext_memory(void)
 	return 0;
 }
 
+typedef int (*thr_fn)(int, int);
+
+static int thr_call(const rr_dl_t *dl, int op, int a)
+{
+	rr_dl_fn_t fn = NULL;
+
+	if (rr_dl_sym(dl, "rr_test_thr", &fn) != RR_OK) {
+		return -1000;
+	}
+
+	return ((thr_fn) fn)(op, a);
+}
+
+static unsigned g_left_threads;
+static unsigned g_left_mutexes;
+static unsigned g_left_conds;
+
+static void count_left(void *ctx, rr_log_level_t level, const char *line, size_t len)
+{
+	(void) ctx;
+
+	g_left_threads += level == RR_LOG_WARN && contains(line, len, "left 1 threads running") ? 1 : 0;
+	g_left_mutexes += level == RR_LOG_WARN && contains(line, len, "left 1 mutexes") ? 1 : 0;
+	g_left_conds +=
+	    level == RR_LOG_WARN && contains(line, len, "left 1 condition variables") ? 1 : 0;
+}
+
+/* The host owns the handles: a limit of 16 threads, a join for each, and a clean-up at unload. */
+static int test_threads(void)
+{
+	rr_ext_manager_t *m = NULL;
+	rr_ext_mem_stats_t x;
+	rr_dl_t dl;
+
+	CHECK(rr_dl_open(EXT_THREADS, &dl) == RR_OK);
+	CHECK(load_path(EXT_THREADS, &m) == RR_OK && m != NULL);
+	CHECK(thr_call(&dl, 0, 0) == 1);
+	CHECK(thr_call(&dl, 4, 0) == 1);
+	CHECK(thr_call(&dl, 5, 0) == 1);
+
+	for (int i = 0; i < 16; i++) {
+		CHECK(thr_call(&dl, 1, i) == 0);
+	}
+
+	CHECK(thr_call(&dl, 1, 16) == RR_EXT_THREAD_LIMIT);
+	CHECK(thr_call(&dl, 2, 1) == 0);
+
+	for (int i = 0; i < 16; i++) {
+		CHECK(thr_call(&dl, 3, i) == 100 + i);
+	}
+
+	/* A joined handle is gone, and its place is free again. */
+	CHECK(thr_call(&dl, 5, 3) == 1);
+	CHECK(thr_call(&dl, 1, 0) == 0 && thr_call(&dl, 3, 0) == 100);
+
+	CHECK(thr_call(&dl, 6, 0) == 0);
+	CHECK(rr_ext_mem_stats(m, 0, &x) && x.used_bytes == 0);
+	g_left_threads = g_left_mutexes = g_left_conds = 0;
+	rr_log_set_sink(count_left, NULL);
+	rr_ext_unload(m);
+	rr_log_set_sink(rr_log_stderr_sink, NULL);
+	CHECK(g_left_threads == 0 && g_left_mutexes == 0 && g_left_conds == 0);
+	rr_dl_close(&dl);
+
+	/* A live thread, a mutex and a condition at unload: the host joins and frees them. */
+	m = NULL;
+	CHECK(rr_dl_open(EXT_THREADS, &dl) == RR_OK);
+	CHECK(load_path(EXT_THREADS, &m) == RR_OK && m != NULL);
+	CHECK(thr_call(&dl, 0, 0) == 1 && thr_call(&dl, 2, 0) == 0);
+	CHECK(thr_call(&dl, 1, 1) == 0);
+	g_left_threads = g_left_mutexes = g_left_conds = 0;
+	rr_log_set_sink(count_left, NULL);
+	rr_ext_unload(m);
+	rr_log_set_sink(rr_log_stderr_sink, NULL);
+	CHECK(g_left_threads == 1 && g_left_mutexes == 1 && g_left_conds == 1);
+	rr_dl_close(&dl);
+	return 0;
+}
+
 static int test_topic_ext_changed(void)
 {
 	rr_ext_manager_t *m = NULL;
@@ -1377,7 +1456,7 @@ int main(void)
 	    test_settings_required() != 0 || test_leader_role() != 0 || test_add_late() != 0 ||
 	    test_add_during_dispatch() != 0 || test_scope() != 0 || test_local_files() != 0 ||
 	    test_commands() != 0 || test_validate() != 0 || test_topic_ext_changed() != 0 ||
-	    test_groups() != 0 || test_ext_memory() != 0) {
+	    test_groups() != 0 || test_ext_memory() != 0 || test_threads() != 0) {
 		return 1;
 	}
 

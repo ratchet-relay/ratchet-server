@@ -83,6 +83,15 @@ typedef struct ext_slot {
 	ext_region_t region;
 	ext_mem_t mem;
 
+	rr_mutex_t thr_mu; /* guards the lists below */
+	bool thr_mu_ready;
+	struct rr_ext_thread *threads[RR_EXT_THREADS_MAX];
+	size_t thread_count;
+	struct rr_ext_mutex *mutexes; /* live handles, for the leak report */
+	struct rr_ext_cond *conds;
+	size_t mutex_count;
+	size_t cond_count;
+
 	struct ext_command {
 		char op[RR_EXT_CMD_OP_MAX + 1u];
 		uint32_t scope;
@@ -164,6 +173,15 @@ void rr_ext_mem_call(const ext_slot_t *s, const char *call, uint64_t size);
 void rr_ext_region_init(ext_slot_t *slot);
 void rr_ext_region_destroy(ext_slot_t *slot);
 void rr_ext_group_fill(rr_ext_host_t *host);
+
+/*
+ * Thread, mutex and condition handles (ext_thread.c). destroy joins the threads that are left,
+ * frees the other handles and logs a WARN for each kind. Call it after rr_ext_shutdown, before the
+ * module closes. It is safe after a failed init.
+ */
+void rr_ext_thread_init(ext_slot_t *slot);
+void rr_ext_thread_destroy(ext_slot_t *slot);
+void rr_ext_thread_fill(rr_ext_host_t *host);
 
 /* Fill the host table of a slot. */
 void rr_ext_host_fill(ext_slot_t *slot);
