@@ -3,6 +3,8 @@
 #include "ratchet/abi/rr_ext.h"
 #include "ratchet/abi/rr_ext_hooks.h"
 #include "rr_protobuf_topics.h"
+#include "rr_protobuf_validate.h"
+#include "rr_protobuf_verdict.h"
 
 typedef struct {
 	const rr_ext_host_t *host;
@@ -24,6 +26,51 @@ static int topic_ext_changed(void *ext_ctx, const rr_ext_topic_change_event_t *e
 	rr_protobuf_ctx_t *self = ext_ctx;
 
 	return rr_pb_topics_changed(self->topics, ev);
+}
+
+static int reject(rr_ext_verdict_t *verdict, rr_pb_vcode_t code, const char *text)
+{
+	size_t n = 0;
+
+	verdict->code = (uint32_t) code;
+
+	for (; text[n] != '\0' && n + 1u < sizeof(verdict->text); n++) {
+		verdict->text[n] = text[n];
+	}
+
+	verdict->text[n] = '\0';
+	return RR_EXT_REJECT;
+}
+
+static int validate_publish(void *ext_ctx, const rr_ext_validate_event_t *ev,
+                            rr_ext_verdict_t *verdict)
+{
+	rr_protobuf_ctx_t *self = ext_ctx;
+	rr_ext_version_t *pin = NULL;
+	const rr_pb_state_t *state = rr_pb_topics_pin(self->topics, ev->topic, &pin);
+	int result = RR_EXT_CONTINUE;
+
+	if (state == NULL) {
+		result = reject(verdict, RR_PB_V_NO_VERSION, "the schema of the topic is not loaded");
+	} else if (state->set.table == NULL) {
+		result = reject(verdict, RR_PB_V_NO_VERSION, "no schema version is registered");
+	} else {
+		static const uint8_t none[1] = {0};
+		rr_pb_verdict_t v;
+		rr_pb_vcode_t code = rr_pb_validate(state->set.table, ev->value != NULL ? ev->value : none,
+		                                    ev->value_bytes, &v);
+
+		if (code == RR_PB_V_OK) {
+			verdict->payload_tag = state->set.versions[v.version];
+		} else {
+			verdict->code = (uint32_t) code;
+			rr_pb_verdict_text(&v, verdict->text, sizeof(verdict->text));
+			result = RR_EXT_REJECT;
+		}
+	}
+
+	rr_pb_topics_unpin(self->topics, pin);
+	return result;
 }
 
 static void topic_dropped(void *ext_ctx, const rr_ext_drop_event_t *ev, int result, uint64_t end_us)
@@ -57,6 +104,7 @@ RR_EXT_EXPORT int rr_ext_init(const rr_ext_host_t *host, void **ctx)
 	hooks.ctx = self;
 	hooks.flags = RR_EXT_HOOKS_TOPIC_SCOPED;
 	hooks.on_topic_ext_changed = topic_ext_changed;
+	hooks.validate_publish = validate_publish;
 	hooks.after_drop = topic_dropped;
 
 	if (host->register_hooks(host->host_ctx, &hooks) != 0) {
