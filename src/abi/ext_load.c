@@ -182,6 +182,18 @@ static void slot_unload(ext_slot_t *s)
 	rr_ext_region_destroy(s);
 }
 
+/* The first load fixes the size of every region of this manager. */
+static void take_pool(struct rr_ext_manager *m, const rr_ext_settings_t *settings)
+{
+	if (m->pool_bytes != 0) {
+		return;
+	}
+
+	m->pool_bytes = settings != NULL && settings->memory_pool_bytes != 0
+	                    ? settings->memory_pool_bytes
+	                    : RR_EXT_POOL_DEFAULT;
+}
+
 static rr_status_t load_one(struct rr_ext_manager *m, const rr_ext_spec_t *spec)
 {
 	rr_status_t st = check_file(spec);
@@ -280,6 +292,7 @@ rr_status_t rr_ext_load(const rr_ext_spec_t *specs, size_t count, const rr_ext_s
 	rr_status_t st = RR_OK;
 
 	m->config = settings;
+	take_pool(m, settings);
 
 	for (size_t i = 0; st == RR_OK && i < count; i++) {
 		st = load_one(m, &specs[i]);
@@ -350,6 +363,7 @@ rr_status_t rr_ext_add(rr_ext_manager_t **mp, const rr_ext_spec_t *spec,
 		st = RR_ERR_LIMIT;
 	} else {
 		m->config = settings;
+		take_pool(m, settings);
 		st = load_one(m, spec);
 		m->config = NULL;
 	}

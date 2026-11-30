@@ -1,4 +1,6 @@
+#include <stdatomic.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <string.h>
 
 #include "core/log.h"
@@ -40,11 +42,72 @@ static size_t round_up(size_t n)
 #define ALLOC_HEAD round_up(sizeof(alloc_head_t))
 #define GROUP_BYTES round_up(sizeof(struct rr_ext_group))
 
+/* The region of the slot when it exists. It is made at the first group_create only. */
 static ext_region_t *region_of(void *host_ctx)
 {
 	ext_region_t *r = &((ext_slot_t *) host_ctx)->region;
 
-	return r->ready ? r : NULL;
+	return atomic_load_explicit(&r->ready, memory_order_acquire) ? r : NULL;
+}
+
+/* Reserve the address space, the size of the pool, and halve it while the system refuses. */
+static bool region_build(ext_region_t *r)
+{
+	if (RR_EXT_CHUNK_BYTES % rr_region_page_bytes() != 0) {
+		return false;
+	}
+
+	uint64_t want = r->pool_bytes / RR_EXT_CHUNK_BYTES * RR_EXT_CHUNK_BYTES;
+
+	want = want < RR_EXT_REGION_MIN ? RR_EXT_REGION_MIN : want;
+	want = want > SIZE_MAX / 2u ? SIZE_MAX / 2u / RR_EXT_CHUNK_BYTES * RR_EXT_CHUNK_BYTES : want;
+
+	while (rr_region_reserve(&r->mem, (size_t) want) != RR_OK) {
+		uint64_t next = want / 2u / RR_EXT_CHUNK_BYTES * RR_EXT_CHUNK_BYTES;
+
+		if (next < RR_EXT_REGION_MIN) {
+			return false;
+		}
+
+		RR_LOG_WARN("cannot reserve %llu KB of address space, trying %llu KB (extension = %s)",
+		            (unsigned long long) (want / 1024u), (unsigned long long) (next / 1024u),
+		            r->slot->name);
+		want = next;
+	}
+
+	r->chunks = r->mem.bytes / RR_EXT_CHUNK_BYTES;
+	r->used = rr_zalloc(RR_MEM_EXT, r->chunks, 1u);
+
+	if (r->used == NULL) {
+		rr_region_release(&r->mem);
+		return false;
+	}
+
+	return true;
+}
+
+static ext_region_t *region_make(void *host_ctx)
+{
+	ext_region_t *r = &((ext_slot_t *) host_ctx)->region;
+
+	if (!r->mu_ready || rr_mutex_lock(&r->mu) != RR_OK) {
+		return NULL;
+	}
+
+	if (!atomic_load_explicit(&r->ready, memory_order_relaxed) && !r->failed) {
+		if (region_build(r)) {
+			atomic_store_explicit(&r->ready, true, memory_order_release);
+		} else {
+			r->failed = true;
+			RR_LOG_WARN("cannot reserve the memory region, status %d (extension = %s)",
+			            (int) RR_ERR_NOMEM, r->slot->name);
+		}
+	}
+
+	bool ok = atomic_load_explicit(&r->ready, memory_order_relaxed);
+
+	rr_mutex_unlock(&r->mu);
+	return ok ? r : NULL;
 }
 
 static bool in_region(const ext_region_t *r, const void *p)
@@ -58,8 +121,10 @@ static bool in_region(const ext_region_t *r, const void *p)
 static run_head_t *take_run(ext_region_t *r, size_t n)
 {
 	run_head_t *run = NULL;
+	uint64_t bytes = (uint64_t) n * RR_EXT_CHUNK_BYTES;
 
 	if (n == 0 || n > r->chunks || rr_mutex_lock(&r->mu) != RR_OK) {
+		rr_ext_mem_denied(r->slot, bytes);
 		return NULL;
 	}
 
@@ -75,44 +140,68 @@ static run_head_t *take_run(ext_region_t *r, size_t n)
 		if (len == n) {
 			size_t off = start * RR_EXT_CHUNK_BYTES;
 
-			if (rr_region_commit(&r->mem, off, n * RR_EXT_CHUNK_BYTES) == RR_OK) {
-				memset(r->used + start, 1, n);
-				r->live_chunks += n;
-				run = (run_head_t *) (r->mem.base + off);
-				run->next = NULL;
-				run->chunks = n;
+			if (!rr_mem_charge(RR_MEM_EXT, bytes)) {
+				break;
 			}
 
+			if (rr_region_commit(&r->mem, off, bytes) != RR_OK) {
+				rr_mem_uncharge(RR_MEM_EXT, bytes);
+				break;
+			}
+
+			memset(r->used + start, 1, n);
+			r->live_chunks += n;
+			run = (run_head_t *) (r->mem.base + off);
+			run->next = NULL;
+			run->chunks = n;
 			break;
 		}
 	}
 
 	rr_mutex_unlock(&r->mu);
+
+	if (run != NULL) {
+		rr_ext_mem_add(r->slot, bytes, 0, true);
+	} else {
+		rr_ext_mem_denied(r->slot, bytes);
+	}
+
 	return run;
 }
 
 static void return_run(ext_region_t *r, size_t first, size_t n)
 {
+	uint64_t bytes = (uint64_t) n * RR_EXT_CHUNK_BYTES;
+	bool done = false;
+
 	if (rr_mutex_lock(&r->mu) != RR_OK) {
 		return;
 	}
 
-	if (rr_region_decommit(&r->mem, first * RR_EXT_CHUNK_BYTES, n * RR_EXT_CHUNK_BYTES) == RR_OK) {
+	if (rr_region_decommit(&r->mem, first * RR_EXT_CHUNK_BYTES, bytes) == RR_OK) {
 		memset(r->used + first, 0, n);
 		r->live_chunks -= n;
+		rr_mem_uncharge(RR_MEM_EXT, bytes);
+		done = true;
 	}
 
 	rr_mutex_unlock(&r->mu);
+
+	if (done) {
+		rr_ext_mem_sub(r->slot, bytes, true);
+	}
 }
 
 static rr_ext_group_t *group_create(void *host_ctx)
 {
-	ext_region_t *r = region_of(host_ctx);
+	ext_region_t *r = region_make(host_ctx);
 	run_head_t *run = r != NULL ? take_run(r, 1) : NULL;
 
 	if (run == NULL) {
 		return NULL;
 	}
+
+	rr_ext_mem_call(r->slot, "group_create", 0);
 
 	struct rr_ext_group *g = (struct rr_ext_group *) run;
 
@@ -140,6 +229,7 @@ static bool group_ok(const ext_region_t *r, const struct rr_ext_group *g)
 static void *group_take(ext_region_t *r, struct rr_ext_group *g, size_t size)
 {
 	if (size > r->chunks * RR_EXT_CHUNK_BYTES) {
+		rr_ext_mem_denied(r->slot, size);
 		return NULL;
 	}
 
@@ -187,6 +277,11 @@ static void *alloc_in(void *host_ctx, rr_ext_group_t *group, size_t size, bool z
 
 	void *p = group_take(r, g, size);
 
+	if (p != NULL) {
+		rr_ext_mem_add(r->slot, 0, 1, false);
+		rr_ext_mem_call(r->slot, zero ? "group_zalloc" : "group_alloc", size);
+	}
+
 	if (p != NULL && zero) {
 		memset(p, 0, size);
 	}
@@ -215,6 +310,7 @@ static void group_destroy(void *host_ctx, rr_ext_group_t *group)
 
 	run_head_t *run = &g->head;
 
+	rr_ext_mem_call(r->slot, "group_destroy", 0);
 	g->magic = 0;
 
 	if (rr_mutex_lock(&r->mu) == RR_OK) {
@@ -234,45 +330,36 @@ static void group_destroy(void *host_ctx, rr_ext_group_t *group)
 void rr_ext_region_init(ext_slot_t *slot)
 {
 	ext_region_t *r = &slot->region;
-	bool mu = rr_mutex_init(&r->mu) == RR_OK;
 
-	if (mu && RR_EXT_CHUNK_BYTES % rr_region_page_bytes() == 0 &&
-	    rr_region_reserve(&r->mem, RR_EXT_REGION_FLOOR) == RR_OK) {
-		r->chunks = r->mem.bytes / RR_EXT_CHUNK_BYTES;
-		r->used = rr_zalloc(RR_MEM_EXT, r->chunks, 1u);
-		r->ready = r->used != NULL;
-	}
-
-	if (!r->ready) {
-		rr_region_release(&r->mem);
-		rr_free(r->used);
-		r->used = NULL;
-
-		if (mu) {
-			rr_mutex_destroy(&r->mu);
-		}
-
-		RR_LOG_WARN("cannot reserve the memory region (extension = %s)", slot->name);
-	}
+	r->slot = slot;
+	r->pool_bytes = slot->owner->pool_bytes;
+	r->mu_ready = rr_mutex_init(&r->mu) == RR_OK;
+	atomic_store_explicit(&r->ready, false, memory_order_relaxed);
 }
 
 void rr_ext_region_destroy(ext_slot_t *slot)
 {
 	ext_region_t *r = &slot->region;
 
-	if (!r->ready) {
+	if (!r->mu_ready) {
 		return;
 	}
 
-	if (r->live_groups != 0) {
-		RR_LOG_WARN("the extension left %llu allocation groups undestroyed, %llu bytes "
-		            "(extension = %s)",
-		            (unsigned long long) r->live_groups,
-		            (unsigned long long) (r->live_chunks * RR_EXT_CHUNK_BYTES), slot->name);
+	if (atomic_load_explicit(&r->ready, memory_order_acquire)) {
+		uint64_t held = (uint64_t) r->live_chunks * RR_EXT_CHUNK_BYTES;
+
+		if (r->live_groups != 0) {
+			RR_LOG_WARN("the extension left %llu allocation groups undestroyed, %llu bytes "
+			            "(extension = %s)",
+			            (unsigned long long) r->live_groups, (unsigned long long) held, slot->name);
+		}
+
+		rr_mem_uncharge(RR_MEM_EXT, held);
+		rr_ext_mem_sub(slot, held, true);
+		rr_region_release(&r->mem);
+		rr_free(r->used);
 	}
 
-	rr_region_release(&r->mem);
-	rr_free(r->used);
 	rr_mutex_destroy(&r->mu);
 	memset(r, 0, sizeof(*r));
 }

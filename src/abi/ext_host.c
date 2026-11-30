@@ -101,15 +101,35 @@ static int host_register_hooks(void *host_ctx, const rr_ext_hooks_t *hooks)
 
 static void *host_alloc(void *host_ctx, size_t size)
 {
-	RR_UNUSED(host_ctx);
+	ext_slot_t *s = host_ctx;
+	void *p = rr_alloc(RR_MEM_EXT, size);
 
-	return rr_alloc(RR_MEM_EXT, size);
+	if (p == NULL) {
+		if (size != 0) {
+			rr_ext_mem_denied(s, size);
+		}
+
+		return NULL;
+	}
+
+	uint64_t bytes = (uint64_t) size + RR_MEM_HEADER_BYTES;
+
+	rr_ext_mem_add(s, bytes, 1, bytes >= RR_EXT_CHUNK_BYTES);
+	return p;
 }
 
 static void host_release(void *host_ctx, void *p)
 {
-	RR_UNUSED(host_ctx);
+	ext_slot_t *s = host_ctx;
+
+	if (p == NULL) {
+		return;
+	}
+
+	uint64_t bytes = (uint64_t) rr_mem_size(p) + RR_MEM_HEADER_BYTES;
+
 	rr_free(p);
+	rr_ext_mem_sub(s, bytes, bytes >= RR_EXT_CHUNK_BYTES);
 }
 
 void rr_ext_host_fill(ext_slot_t *slot)

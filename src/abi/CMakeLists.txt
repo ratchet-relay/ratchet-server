@@ -4,6 +4,7 @@ add_library(rr_abi STATIC
 	ext_group.c
 	ext_host.c
 	ext_load.c
+	ext_memory.c
 	ext_sink.c
 	hooks_dispatch.c
 	ext_settings.c)

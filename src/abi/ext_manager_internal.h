@@ -30,18 +30,33 @@ typedef struct ext_setting {
 #define RR_EXT_PATH_MAX 1024u
 
 #define RR_EXT_CHUNK_BYTES (64u * 1024u)
-#define RR_EXT_REGION_FLOOR (1024u * 1024u)
+#define RR_EXT_REGION_MIN (1024u * 1024u)
+#define RR_EXT_POOL_DEFAULT (64ull << 20)
 
-/* The region of one extension. mu guards used and the counters. */
+struct ext_slot;
+
+/* The region of one extension, made at its first group_create. mu guards all but ready. */
 typedef struct ext_region {
+	struct ext_slot *slot;
 	rr_region_t mem;
 	uint8_t *used; /* one byte per chunk: 1 when a group holds it */
 	size_t chunks;
 	size_t live_groups;
 	size_t live_chunks;
+	uint64_t pool_bytes; /* the size to reserve: the extension pool */
 	rr_mutex_t mu;
-	bool ready;
+	bool mu_ready;
+	bool failed; /* the reservation failed: do not try again */
+	atomic_bool ready;
 } ext_region_t;
+
+/* What one extension holds of the pool. Groups count whole chunks, alloc counts size and header. */
+typedef struct ext_mem {
+	_Atomic uint64_t used;
+	_Atomic uint64_t peak;
+	_Atomic uint64_t allocs;
+	_Atomic uint64_t denied;
+} ext_mem_t;
 
 typedef struct ext_slot {
 	struct rr_ext_manager *owner;
@@ -66,6 +81,7 @@ typedef struct ext_slot {
 	bool files_mu_ready;
 
 	ext_region_t region;
+	ext_mem_t mem;
 
 	struct ext_command {
 		char op[RR_EXT_CMD_OP_MAX + 1u];
@@ -86,6 +102,7 @@ struct rr_ext_manager {
 	size_t count;            /* written by the loading thread only */
 	atomic_size_t published; /* the slots that hook readers may see: count, after a slot is whole */
 	bool late;               /* true after startup: a log sink can no longer be registered */
+	uint64_t pool_bytes;     /* size of the region of each extension. 0 until the first load */
 	ext_sink_t sinks[RR_EXT_SINKS_MAX];
 	size_t sink_count;
 	bool registering;                /* true only while rr_ext_init runs */
@@ -128,8 +145,22 @@ void rr_ext_files_init(ext_slot_t *slot, const char *base_dir);
 void rr_ext_files_destroy(ext_slot_t *slot);
 void rr_ext_files_fill(rr_ext_host_t *host);
 
-/* Allocation groups (ext_group.c). destroy logs the groups that are left, and may follow a failed
- * init. A slot whose init failed has no region: group_create returns NULL. */
+/*
+ * Per-extension memory counters and their log lines (ext_memory.c). add and sub change the bytes
+ * in use: debug picks DEBUG instead of TRACE for the line. add also counts allocs calls and warns
+ * when the pool is nearly full. denied counts a refused request and warns, at most once a second.
+ * call writes one TRACE line for a call that changes no total.
+ */
+void rr_ext_mem_add(ext_slot_t *s, uint64_t bytes, uint64_t allocs, bool debug);
+void rr_ext_mem_sub(ext_slot_t *s, uint64_t bytes, bool debug);
+void rr_ext_mem_denied(ext_slot_t *s, uint64_t size);
+void rr_ext_mem_call(const ext_slot_t *s, const char *call, uint64_t size);
+
+/*
+ * Allocation groups (ext_group.c). The region is reserved at the first group_create, with the size
+ * of the pool. Each commit of chunks is charged to RR_MEM_EXT, and a refused charge fails the
+ * allocation. destroy logs the groups that are left, and may follow a failed init.
+ */
 void rr_ext_region_init(ext_slot_t *slot);
 void rr_ext_region_destroy(ext_slot_t *slot);
 void rr_ext_group_fill(rr_ext_host_t *host);

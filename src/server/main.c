@@ -174,7 +174,7 @@ static rr_status_t load_extensions(const rr_config_t *cfg, rr_ext_manager_t **ou
 #define MB_BYTES (1ull << 20)
 
 /* Resolve and check the memory settings, then set the limits before any extension loads. */
-static bool apply_memory_limits(const rr_global_config_t *g, rr_memory_plan_t *plan)
+static bool apply_memory_limits(rr_global_config_t *g, rr_memory_plan_t *plan)
 {
 	uint64_t detected = 0;
 	uint64_t available = 0;
@@ -201,6 +201,7 @@ static bool apply_memory_limits(const rr_global_config_t *g, rr_memory_plan_t *p
 	}
 
 	rr_mem_set_limit(plan->total - plan->pool);
+	g->extension_pool_bytes = plan->pool;
 	rr_mem_set_tag_limit(RR_MEM_EXT, plan->pool);
 	RR_LOG_INFO(
 	    "memory (total_allocated_memory = %llu MB, total_extension_memory = %llu MB, "

@@ -78,6 +78,7 @@ typedef struct rr_global_config {
 	char pid_file[RR_PATH_MAX];             /* empty means no pid file */
 	uint64_t total_allocated_memory; /* 0 is auto (75% of the machine), else 256 MB or more */
 	uint64_t total_extension_memory; /* 0 is auto (10% of the total, 32 MB or more), below total */
+	uint64_t extension_pool_bytes;   /* not a setting: rrd sets the resolved pool. 0 means 64 MB */
 
 	char data_dir[RR_PATH_MAX];
 	char txlog_dir[RR_PATH_MAX];
