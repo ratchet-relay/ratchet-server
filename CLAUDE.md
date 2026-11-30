@@ -1,4 +1,6 @@
-# Ratchet Relay Server Code Generation and Review Guidance (Stolen from RocksDB)
+# Ratchet Relay Server Code Generation and Review Guidance 
+
+First, this document is influenced by RocksDB's CLAUDE.md
 
 This document provides guidance for generating and reviewing code in the Ratchet Relay Server project. Use this as a reference when writing code with AI assistants or conducting code reviews.
 
