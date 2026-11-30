@@ -13,7 +13,7 @@ _Static_assert(RR_NET_ACL_OP_ADD == RR_ACL_OP_ADD && RR_NET_ACL_OP_REMOVE == RR_
                    RR_NET_ACL_OP_REMOVE_PRINCIPAL == RR_ACL_OP_REMOVE_PRINCIPAL,
                "one set of operations on both sides");
 _Static_assert(RR_NET_ACL_PUBLISH == RR_ACL_PUBLISH && RR_NET_ACL_CONSUME == RR_ACL_CONSUME &&
-                   RR_NET_ACL_ADMIN == RR_ACL_ADMIN,
+                   RR_NET_ACL_ADMIN == RR_ACL_ADMIN && RR_NET_ACL_MONITOR == RR_ACL_MONITOR,
                "one action value on both sides");
 
 void rr_net_client_hello_encode(const rr_net_client_hello_t *m, uint8_t *out)

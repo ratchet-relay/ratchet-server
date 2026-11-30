@@ -35,7 +35,7 @@ bool rr_acl_pattern_match(const char *pattern, const char *value)
 rr_status_t rr_acl_rule_check(const rr_acl_rule_t *rule)
 {
 	if (!rr_acl_pattern_valid(rule->principal) || !rr_acl_pattern_valid(rule->topic) ||
-	    rule->actions == 0 || (rule->actions & ~RR_ACL_ACTIONS_ALL) != 0) {
+	    rule->actions == 0 || (rule->actions & ~RR_ACL_ACTIONS_VALID) != 0) {
 		return RR_ERR_INVALID;
 	}
 

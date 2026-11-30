@@ -1637,6 +1637,46 @@ static int test_validate(void)
 	return 0;
 }
 
+/* The load check runs after the batch: a missing dependency refuses the load, with no manager. */
+static int test_load_check(void)
+{
+	rr_ext_manager_t *m = NULL;
+	rr_ext_spec_t both[2] = {{EXT_CHECK}, {EXT_GOOD}};
+	rr_ext_spec_t alone = {EXT_CHECK};
+	rr_ext_spec_t late_a = {EXT_LATE_A};
+	rr_ext_spec_t check = {EXT_CHECK};
+	rr_ext_accept_event_t ev;
+	rr_dl_t dcheck;
+
+	memset(&ev, 0, sizeof(ev));
+	CHECK(rr_dl_open(EXT_CHECK, &dcheck) == RR_OK);
+
+	CHECK(rr_ext_load(&alone, 1, NULL, &m) == RR_ERR_INVALID && m == NULL && !rr_hooks_active());
+	CHECK(call_int1(&dcheck, "rr_test_ext_check_calls", 0) == 1);
+
+	/* The order of the specs does not matter: the check runs after every init. */
+	CHECK(rr_ext_load(both, 2, NULL, &m) == RR_OK && m != NULL && rr_ext_count(m) == 2);
+	CHECK(call_int1(&dcheck, "rr_test_ext_check_calls", 0) == 2);
+
+	/* A late add is checked too, and it passes when its dependency is loaded. */
+	rr_ext_unload(m);
+	m = NULL;
+	CHECK(rr_ext_load(&(rr_ext_spec_t) {EXT_GOOD}, 1, NULL, &m) == RR_OK);
+	CHECK(rr_ext_add(&m, &check, NULL) == RR_OK && rr_ext_count(m) == 2);
+	CHECK(call_int1(&dcheck, "rr_test_ext_check_calls", 0) == 3);
+	rr_ext_unload(m);
+
+	/* A refused add leaves the manager as it was, and its hooks keep running. */
+	m = NULL;
+	CHECK(rr_ext_add(&m, &late_a, NULL) == RR_OK && rr_ext_count(m) == 1);
+	CHECK(rr_ext_add(&m, &check, NULL) == RR_ERR_INVALID && rr_ext_count(m) == 1);
+	CHECK(rr_ext_path(m, 1) == NULL && rr_hooks_before_accept(&ev) == RR_EXT_CONTINUE);
+	CHECK(call_int1(&dcheck, "rr_test_ext_check_calls", 0) == 4);
+	rr_ext_unload(m);
+	rr_dl_close(&dcheck);
+	return 0;
+}
+
 int main(void)
 {
 	if (test_good() != 0 || test_sink_that_logs() != 0 || test_refusals() != 0 ||
@@ -1646,7 +1686,8 @@ int main(void)
 	    test_settings_required() != 0 || test_leader_role() != 0 || test_add_late() != 0 ||
 	    test_add_during_dispatch() != 0 || test_scope() != 0 || test_local_files() != 0 ||
 	    test_commands() != 0 || test_validate() != 0 || test_topic_ext_changed() != 0 ||
-	    test_groups() != 0 || test_ext_memory() != 0 || test_threads() != 0 || test_cells() != 0) {
+	    test_groups() != 0 || test_ext_memory() != 0 || test_threads() != 0 || test_cells() != 0 ||
+	    test_load_check() != 0) {
 		return 1;
 	}
 

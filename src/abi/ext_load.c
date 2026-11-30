@@ -270,10 +270,66 @@ static rr_status_t load_one(struct rr_ext_manager *m, const rr_ext_spec_t *spec)
 	}
 
 	m->count++;
-	atomic_store_explicit(&m->published, m->count, memory_order_release);
-	RR_LOG_INFO("extension %s loaded (extension = %s)", s->name, spec->path);
 
 	return RR_OK;
+}
+
+/* Asks one extension. True when it refused. */
+static bool check_refused(ext_slot_t *s)
+{
+	char reason[RR_EXT_LOAD_REASON_MAX] = {0};
+	rr_ext_load_check_event_t ev = {.size = (uint32_t) sizeof(ev),
+	                                .reason = reason,
+	                                .reason_cap = sizeof(reason),
+	                                .ext = s->name};
+
+	if (!s->has_hooks || s->hooks.on_load_check == NULL) {
+		return false;
+	}
+
+	int rc = s->hooks.on_load_check(s->hooks.ctx, &ev);
+
+	if (rc == 0) {
+		return false;
+	}
+
+	rr_ext_text_clean(reason, sizeof(reason));
+	RR_LOG_ERROR("the extension refused to load with code %d: %s (extension = %s)", rc,
+	             reason[0] != '\0' ? reason : "no reason given", s->path);
+	s->check_failed = true;
+
+	return true;
+}
+
+/* Runs the load check for the slots from first on, again after each failure. Counts failures. */
+static size_t check_pass(struct rr_ext_manager *m, size_t first)
+{
+	size_t failed = 0;
+	size_t round;
+
+	do {
+		round = 0;
+
+		for (size_t i = first; i < m->count; i++) {
+			if (!m->slots[i].check_failed && check_refused(&m->slots[i])) {
+				round++;
+			}
+		}
+
+		failed += round;
+	} while (round > 0);
+
+	return failed;
+}
+
+/* Makes the slots from first on visible to the hook readers. */
+static void publish(struct rr_ext_manager *m, size_t first)
+{
+	atomic_store_explicit(&m->published, m->count, memory_order_release);
+
+	for (size_t i = first; i < m->count; i++) {
+		RR_LOG_INFO("extension %s loaded (extension = %s)", m->slots[i].name, m->slots[i].path);
+	}
 }
 
 rr_status_t rr_ext_load(const rr_ext_spec_t *specs, size_t count, const rr_ext_settings_t *settings,
@@ -308,6 +364,10 @@ rr_status_t rr_ext_load(const rr_ext_spec_t *specs, size_t count, const rr_ext_s
 		st = check_sections(m, settings);
 	}
 
+	if (st == RR_OK && check_pass(m, 0) > 0) {
+		st = RR_ERR_INVALID;
+	}
+
 	m->config = NULL;
 
 	if (st != RR_OK) {
@@ -315,6 +375,8 @@ rr_status_t rr_ext_load(const rr_ext_spec_t *specs, size_t count, const rr_ext_s
 
 		return st;
 	}
+
+	publish(m, 0);
 
 	if (m->sink_count > 0) {
 		rr_ext_sink_install(m);
@@ -368,10 +430,26 @@ rr_status_t rr_ext_add(rr_ext_manager_t **mp, const rr_ext_spec_t *spec,
 		             spec->path);
 		st = RR_ERR_LIMIT;
 	} else {
+		size_t first = m->count;
+
 		m->config = settings;
 		take_pool(m, settings);
 		st = load_one(m, spec);
+
+		if (st == RR_OK && check_pass(m, first) > 0) {
+			for (size_t i = m->count; i > first; i--) {
+				slot_unload(&m->slots[i - 1]);
+			}
+
+			m->count = first;
+			st = RR_ERR_INVALID;
+		}
+
 		m->config = NULL;
+
+		if (st == RR_OK) {
+			publish(m, first);
+		}
 	}
 
 	if (st != RR_OK) {

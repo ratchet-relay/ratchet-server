@@ -391,6 +391,12 @@ typedef struct rr_ext_host {
 	                              size_t *len);
 	void (*cell_unpin)(void *host_ctx, rr_ext_version_t *v);
 	void (*cell_destroy)(void *host_ctx, rr_ext_cell_t *cell);
+
+	/*
+	 * Returns 1 when an extension with this name is loaded and has not failed its load check, or 0.
+	 * Use it in on_load_check.
+	 */
+	int (*ext_loaded)(void *host_ctx, const char *name);
 } rr_ext_host_t;
 
 #define RR_EXT_PROPOSE_INVALID (-1)     /* a bad argument, or not called inside a TOPIC handler */

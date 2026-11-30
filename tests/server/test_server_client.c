@@ -671,7 +671,7 @@ static int test_acl_admin(void)
 	CHECK(is_error(&r, 6, RR_NET_ERR_BAD_REQUEST));
 	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 7, 1, 0, USER, "x", &r) == 0);
 	CHECK(is_error(&r, 7, RR_NET_ERR_BAD_REQUEST));
-	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 8, 1, 8, USER, "x", &r) == 0);
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 8, 1, 16, USER, "x", &r) == 0);
 	CHECK(is_error(&r, 8, RR_NET_ERR_BAD_REQUEST));
 	CHECK(acl_change(&admin, RR_NET_ACL_OP_REMOVE, 9, 1, RR_NET_ACL_PUBLISH, USER, "missing", &r) ==
 	      0);

@@ -81,9 +81,11 @@ static int test_rule_check(void)
 	CHECK(rr_acl_rule_check(r) == RR_OK);
 	r->actions = 0;
 	CHECK(rr_acl_rule_check(r) == RR_ERR_INVALID);
-	r->actions = 8;
+	r->actions = 16;
 	CHECK(rr_acl_rule_check(r) == RR_ERR_INVALID);
 	r->actions = RR_ACL_ACTIONS_ALL;
+	CHECK(rr_acl_rule_check(r) == RR_OK);
+	r->actions = RR_ACL_MONITOR;
 	CHECK(rr_acl_rule_check(r) == RR_OK);
 	r->topic[0] = '\0';
 	CHECK(rr_acl_rule_check(r) == RR_ERR_INVALID);

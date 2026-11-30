@@ -327,8 +327,37 @@ static int on_settings_changed(void *ext_ctx, const rr_ext_settings_change_event
 	return g_sc_result;
 }
 
+#ifdef VARIANT_CHECK
+RR_EXT_EXPORT int rr_test_ext_check_calls(int unused);
+
+static _Atomic int g_check_calls;
+
+int rr_test_ext_check_calls(int unused)
+{
+	(void) unused;
+	return g_check_calls;
+}
+
+static int on_load_check(void *ext_ctx, const rr_ext_load_check_event_t *ev)
+{
+	(void) ext_ctx;
+
+	g_check_calls++;
+
+	if (g_host->ext_loaded(g_host->host_ctx, "test_good") == 0) {
+		snprintf(ev->reason, ev->reason_cap, "needs test_good\nand more");
+		return 7;
+	}
+
+	return 0;
+}
+#endif
+
 static const rr_ext_hooks_t g_hooks = {.size = sizeof(rr_ext_hooks_t),
                                        .on_settings_changed = on_settings_changed,
+#ifdef VARIANT_CHECK
+                                       .on_load_check = on_load_check,
+#endif
                                        .on_topic_ext_changed = on_topic_ext_changed,
                                        .before_accept = before_accept,
                                        .after_accept = after_accept,
@@ -1605,6 +1634,11 @@ const char *rr_ext_name(void)
 {
 	return "test_cells";
 }
+#elif defined(VARIANT_CHECK)
+const char *rr_ext_name(void)
+{
+	return "test_check";
+}
 #elif defined(VARIANT_OTHER)
 const char *rr_ext_name(void)
 {
@@ -1722,7 +1756,7 @@ int rr_ext_init(const rr_ext_host_t *host, void **ctx)
 
 #if defined(VARIANT_LATE_A) || defined(VARIANT_LATE_B) || defined(VARIANT_LEADER) ||               \
     defined(VARIANT_FILES) || defined(VARIANT_GROUPS) || defined(VARIANT_THREADS) ||               \
-    defined(VARIANT_CELLS)
+    defined(VARIANT_CELLS) || defined(VARIANT_CHECK)
 	return 0;
 #else
 	return host->register_log_sink(host->host_ctx, sink, NULL);

@@ -295,6 +295,7 @@
 #define RR_NET_ACL_PUBLISH 1u
 #define RR_NET_ACL_CONSUME 2u
 #define RR_NET_ACL_ADMIN 4u
+#define RR_NET_ACL_MONITOR 8u
 
 /* Values of the encryption byte of TOPIC_CREATE. */
 #define RR_NET_ENC_DEFAULT 0u
