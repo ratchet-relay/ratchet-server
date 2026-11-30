@@ -428,6 +428,14 @@ rr_status_t rr_net_health_ok_encode(const rr_net_health_ok_t *m, uint8_t out[RR_
 /* RR_ERR_CORRUPT for a wrong length, a state above unhealthy or a reserved byte that is not zero. */
 rr_status_t rr_net_health_ok_decode(const uint8_t *body, size_t len, rr_net_health_ok_t *out);
 
+/* NODE_HEALTH. out has RR_NET_NODE_HEALTH_BYTES bytes. RR_ERR_INVALID for a state above unhealthy. */
+rr_status_t rr_net_node_health_encode(uint8_t state, uint32_t reasons,
+                                      uint8_t out[RR_NET_NODE_HEALTH_BYTES]);
+
+/* RR_ERR_CORRUPT for a wrong length, a state above unhealthy or a reserved byte that is not zero. */
+rr_status_t rr_net_node_health_decode(const uint8_t *body, size_t len, uint8_t *state,
+                                      uint32_t *reasons);
+
 /* Only the fixed part of EXT_COMMAND_OK, for a caller that writes the reply in place. */
 void rr_net_ext_command_ok_head_encode(uint32_t request_id, uint32_t code, size_t text_len,
                                        size_t reply_len, uint8_t out[RR_NET_EXT_COMMAND_OK_FIXED]);

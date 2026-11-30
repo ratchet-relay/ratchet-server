@@ -10,8 +10,11 @@ target_link_libraries(rr_publish PRIVATE rr_cli_common)
 add_executable(rr_acl rr_acl.c rr_acl_common.c rr_acl_create.c rr_acl_alter.c rr_acl_drop.c)
 target_link_libraries(rr_acl PRIVATE rr_cli_common)
 
+add_executable(rr_health rr_health.c)
+target_link_libraries(rr_health PRIVATE rr_cli_common)
+
 # An installed tool finds librr_client in the lib folder next to bin.
-foreach(tool rr_topic rr_acl rr_publish)
+foreach(tool rr_topic rr_acl rr_publish rr_health)
 	if(APPLE)
 		set_target_properties(${tool} PROPERTIES INSTALL_RPATH "@loader_path/../${RR_INSTALL_LIBDIR}")
 	else()
@@ -19,4 +22,4 @@ foreach(tool rr_topic rr_acl rr_publish)
 	endif()
 endforeach()
 
-install(TARGETS rr_topic rr_acl rr_publish RUNTIME DESTINATION ${RR_INSTALL_BINDIR})
+install(TARGETS rr_topic rr_acl rr_publish rr_health RUNTIME DESTINATION ${RR_INSTALL_BINDIR})

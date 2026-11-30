@@ -550,13 +550,13 @@ static int test_client_frames(void)
 	CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_ERR_CORRUPT);
 	rr_put_le32(hdr + 4, 0);
 
-	for (uint8_t type = RR_NET_FRAME_EXT_LOADED + 1; type < 16; type++) {
+	for (uint8_t type = RR_NET_FRAME_NODE_HEALTH + 1; type < 16; type++) {
 		hdr[1] = type;
 		CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_ERR_CORRUPT);
 	}
 
 	/* The auxiliary frames take a body up to RR_NET_AUX_BODY_MAX and no more. */
-	for (uint8_t type = RR_NET_FRAME_CURSOR_UPDATE; type <= RR_NET_FRAME_EXT_LOADED; type++) {
+	for (uint8_t type = RR_NET_FRAME_CURSOR_UPDATE; type <= RR_NET_FRAME_NODE_HEALTH; type++) {
 		hdr[1] = type;
 		rr_put_le32(hdr + 4, RR_NET_AUX_BODY_MAX);
 		CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_OK && fh.type == type);
@@ -566,7 +566,8 @@ static int test_client_frames(void)
 	}
 
 	CHECK(!rr_net_frame_is_aux(RR_NET_FRAME_CONSENSUS) && !rr_net_frame_is_aux(RR_NET_FRAME_HELLO));
-	CHECK(!rr_net_frame_is_aux(RR_NET_FRAME_FRAGMENT) && !rr_net_frame_is_aux(8));
+	CHECK(!rr_net_frame_is_aux(RR_NET_FRAME_FRAGMENT) &&
+	      !rr_net_frame_is_aux(RR_NET_FRAME_NODE_HEALTH + 1));
 	rr_put_le32(hdr + 4, 0);
 
 	for (uint8_t type = RR_NET_FRAME_CLIENT_HELLO; type <= RR_NET_FRAME_HEALTH_OK; type++) {
@@ -1533,6 +1534,17 @@ static int test_health_frames(void)
 	CHECK(rr_net_health_ok_decode(b, sizeof(b), &m2) == RR_ERR_CORRUPT);
 	m.state = 3;
 	CHECK(rr_net_health_ok_encode(&m, b) == RR_ERR_INVALID);
+
+	uint8_t nb[RR_NET_NODE_HEALTH_BYTES];
+	uint8_t st = 9;
+	uint32_t why = 9;
+
+	CHECK(rr_net_node_health_encode(1, 2, nb) == RR_OK);
+	CHECK(rr_net_node_health_decode(nb, sizeof(nb), &st, &why) == RR_OK && st == 1 && why == 2);
+	CHECK(rr_net_node_health_decode(nb, sizeof(nb) - 1, &st, &why) == RR_ERR_CORRUPT);
+	nb[2] = 1;
+	CHECK(rr_net_node_health_decode(nb, sizeof(nb), &st, &why) == RR_ERR_CORRUPT);
+	CHECK(rr_net_node_health_encode(3, 0, nb) == RR_ERR_INVALID);
 	return 0;
 }
 

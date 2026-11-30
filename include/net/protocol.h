@@ -36,6 +36,8 @@
  * them again.
  * EXT_LOADED: the body is a count (1) and that many names, each length (1) and bytes. A node sends
  * the full list of its loaded extensions to the leader and sends it again. It has no reply.
+ * NODE_HEALTH: the body is state (1), reserved (3, zero) and reasons (4), as in HEALTH_OK. A node
+ * sends it to the leader when it changes and every few seconds. It has no reply.
  */
 #define RR_NET_AUX_BODY_MAX (64u * 1024u)
 
@@ -215,6 +217,7 @@
 #define RR_NET_EXT_REJECTED_FIXED 12u
 #define RR_NET_HEALTH_BYTES 4u
 #define RR_NET_HEALTH_OK_BYTES 12u
+#define RR_NET_NODE_HEALTH_BYTES 8u
 
 /* States of HEALTH_OK. */
 #define RR_NET_HEALTH_STATE_OK 0u
@@ -326,6 +329,7 @@ typedef enum rr_net_frame_type {
 	RR_NET_FRAME_LEASE_REQUEST = 5, /* a node's consumers that want the active role */
 	RR_NET_FRAME_LEASE_RELEASE = 6, /* a consumer of a node that gives the active role up */
 	RR_NET_FRAME_EXT_LOADED = 7,    /* a node's loaded extension names for the leader */
+	RR_NET_FRAME_NODE_HEALTH = 8,   /* a node's health state for the leader */
 
 	RR_NET_FRAME_CLIENT_HELLO = 16,    /* the first frame of a client connection */
 	RR_NET_FRAME_SERVER_HELLO = 17,    /* the reply to CLIENT_HELLO */

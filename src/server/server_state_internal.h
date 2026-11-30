@@ -63,6 +63,14 @@ typedef struct rr_heard {
 	uint64_t us;
 } rr_heard_t;
 
+/* The health state that a node last reported to the leader, and when. */
+typedef struct rr_health_peer {
+	int32_t id;
+	uint64_t us;
+	uint8_t state;
+	uint32_t reasons;
+} rr_health_peer_t;
+
 /* The extension names that a node last reported to the leader, and when. */
 typedef struct rr_extl_peer {
 	int32_t id;
@@ -130,6 +138,12 @@ struct rr_server {
 	size_t extl_count;
 	rr_mutex_t extl_mu; /* guards extl and extl_count: a client thread may read them */
 	bool extl_mu_ready;
+	rr_health_peer_t hnodes[RR_CONSENSUS_MEMBERS_MAX]; /* leader: health of each peer, extl_mu */
+	size_t hnode_count;
+	uint64_t hsent_us;      /* follower: monotonic time of the last NODE_HEALTH, 0 for none */
+	int32_t hsent_to;       /* the leader that frame went to */
+	uint8_t hsent_state;    /* the state in it */
+	uint32_t hsent_reasons; /* the reasons in it */
 	uint64_t extl_sent_us; /* follower: monotonic time of the last EXT_LOADED, 0 for none */
 	int32_t extl_sent_to;  /* the leader that frame went to */
 	uint8_t extl_sent_n;   /* the number of names in it */
@@ -391,6 +405,8 @@ typedef enum rr_extl_state {
 /* A follower repeats its report at this interval. A report older than STALE counts as none. */
 #define RR_SRVEXTL_SEND_US 1000000ull
 #define RR_SRVEXTL_STALE_US 3000000ull
+#define RR_SRVHEALTH_SEND_US 5000000ull
+#define RR_SRVHEALTH_STALE_US 15000000ull
 
 /* Make the mutex of the reports. Call before the network starts. Safe to destroy after a failure.
  */
@@ -534,6 +550,14 @@ void rr_srvext_state_tick(struct rr_server *srv);
 /* server_health.c. tick is for the Raft thread, stale for any thread. */
 void rr_srvhealth_tick(struct rr_server *srv);
 bool rr_srvhealth_stale(const struct rr_server *srv);
+
+/* The health of this node: a RR_NET_HEALTH_STATE_* value, and the reason bits when not ok. */
+uint8_t rr_srvhealth_local(const struct rr_server *srv, uint32_t *reasons);
+
+/* Raft thread. A follower reports to the leader. The leader drops the reports on a role change. */
+void rr_srvhealth_report_tick(struct rr_server *srv);
+rr_status_t rr_srvhealth_on_frame(void *ctx, int32_t from, uint8_t type, const uint8_t *body,
+                                  size_t len);
 
 /* What the retention pass would remove from the topic with this retention. Changes nothing. */
 typedef struct rr_srvret_preview {

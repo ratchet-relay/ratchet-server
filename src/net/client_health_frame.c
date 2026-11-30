@@ -44,3 +44,29 @@ rr_status_t rr_net_health_ok_decode(const uint8_t *body, size_t len, rr_net_heal
 	out->reasons = rr_get_le32(body + 8);
 	return RR_OK;
 }
+
+rr_status_t rr_net_node_health_encode(uint8_t state, uint32_t reasons,
+                                      uint8_t out[RR_NET_NODE_HEALTH_BYTES])
+{
+	if (state > RR_NET_HEALTH_STATE_UNHEALTHY) {
+		return RR_ERR_INVALID;
+	}
+
+	out[0] = state;
+	memset(out + 1, 0, 3);
+	rr_put_le32(out + 4, reasons);
+	return RR_OK;
+}
+
+rr_status_t rr_net_node_health_decode(const uint8_t *body, size_t len, uint8_t *state,
+                                      uint32_t *reasons)
+{
+	if (len != RR_NET_NODE_HEALTH_BYTES || body[0] > RR_NET_HEALTH_STATE_UNHEALTHY ||
+	    body[1] != 0 || body[2] != 0 || body[3] != 0) {
+		return RR_ERR_CORRUPT;
+	}
+
+	*state = body[0];
+	*reasons = rr_get_le32(body + 4);
+	return RR_OK;
+}

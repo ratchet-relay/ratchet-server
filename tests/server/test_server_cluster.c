@@ -6,6 +6,7 @@
 #include "abi/ext.h"
 #include "core/log.h"
 #include "core/mem.h"
+#include "net/protocol.h"
 #include "platform/clock.h"
 #include "platform/dir.h"
 #include "platform/dl.h"
@@ -1975,6 +1976,57 @@ static int test_ext_loaded(void)
 	return 0;
 }
 
+/* Followers report their health to the leader. A silent node ages out. */
+static int test_node_health(void)
+{
+	int leader = -1;
+	int other;
+	int down;
+	uint8_t state = 9;
+	uint32_t reasons = 9;
+
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+
+	for (int t = 0; t < 400; t++) {
+		int known = 0;
+
+		for (int i = 0; i < NODES; i++) {
+			known += rr_server_node_health(srv[leader], i + 1, &state, &reasons) == 1;
+		}
+
+		if (known == NODES) {
+			break;
+		}
+
+		tick_for(50);
+	}
+
+	for (int i = 0; i < NODES; i++) {
+		state = 9;
+		reasons = 9;
+		CHECK(rr_server_node_health(srv[leader], i + 1, &state, &reasons) == 1);
+		CHECK(state == RR_NET_HEALTH_STATE_OK && reasons == 0);
+	}
+
+	down = (leader + 1) % NODES;
+	other = (leader + 2) % NODES;
+	CHECK(rr_server_node_health(srv[down], other + 1, &state, &reasons) == 0);
+
+	rr_server_destroy(srv[down]);
+	srv[down] = NULL;
+	tick_for(15500);
+	CHECK(rr_server_node_health(srv[leader], down + 1, &state, &reasons) == 0);
+	CHECK(rr_server_node_health(srv[leader], other + 1, &state, &reasons) == 1);
+
+	for (int i = 0; i < NODES; i++) {
+		rr_server_destroy(srv[i]);
+		srv[i] = NULL;
+	}
+
+	return 0;
+}
+
 /* A member that is not known blocks an enable and a create with an extension, unless forced. */
 static int test_ext_precheck(void)
 {
@@ -2243,6 +2295,16 @@ int main(void)
 
 			clean_nodes();
 			rc = test_ext_loaded();
+		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_node_health();
 		}
 
 		if (rc == 0) {
