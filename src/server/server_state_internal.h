@@ -210,6 +210,7 @@ struct rr_server {
 	char ext_bad[65];             /* the first missing extension, for the log */
 	uint32_t ext_bad_topic;
 	uint64_t ext_warn_us; /* when the unhealthy WARN was last logged */
+	_Atomic uint64_t tick_us; /* when the Raft thread last ticked, 0 before the first tick */
 	bool wake_ready;
 };
 
@@ -529,6 +530,10 @@ void rr_server_ext_state_cb(void *ctx, rr_apply_ext_state_t state, const char *e
                             uint32_t topic_id);
 void rr_server_ext_sync(struct rr_server *srv);
 void rr_srvext_state_tick(struct rr_server *srv);
+
+/* server_health.c. tick is for the Raft thread, stale for any thread. */
+void rr_srvhealth_tick(struct rr_server *srv);
+bool rr_srvhealth_stale(const struct rr_server *srv);
 
 /* What the retention pass would remove from the topic with this retention. Changes nothing. */
 typedef struct rr_srvret_preview {

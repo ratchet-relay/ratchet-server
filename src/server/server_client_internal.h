@@ -132,6 +132,9 @@ void rr_srvcl_complete(struct rr_server *srv, client_req_t *req);
  * client thread, after the request is complete, and fills the reply.
  */
 void rr_srvextcmd_check(struct rr_server *srv, client_req_t *req);
+
+/* HEALTH (server_health.c). Raft thread. Completes the request. */
+void rr_srvhealth_handle(struct rr_server *srv, client_req_t *req);
 void rr_srvextcmd_run(struct rr_server *srv, client_req_t *req);
 
 /*

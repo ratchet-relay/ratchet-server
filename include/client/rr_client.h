@@ -337,6 +337,22 @@ typedef struct rrc_topic_ext_info {
 rrc_status_t rrc_topic_ext(rrc_conn_t *conn, const char *name, const rrc_topic_ext_change_t *change,
                            int dry_run, rrc_topic_ext_info_t *out);
 
+/* States of rrc_health. */
+#define RRC_HEALTH_OK 0
+#define RRC_HEALTH_DEGRADED 1
+#define RRC_HEALTH_UNHEALTHY 2
+
+/* Reason bits of rrc_health. */
+#define RRC_HEALTH_EXT_MISSING 1u   /* an enabled extension is not loaded */
+#define RRC_HEALTH_APPLY_STOPPED 2u /* the apply is stopped for that extension */
+
+/*
+ * The health of the node of this connection, leader or not: it is not redirected. Needs monitor
+ * or admin on "*". A node whose Raft thread is stuck answers RRC_ERR_SERVER with RRC_SRV_BUSY:
+ * treat that, and a failed request, as unhealthy. Either out pointer may be NULL.
+ */
+rrc_status_t rrc_health(rrc_conn_t *conn, int *state, uint32_t *reasons);
+
 #define RRC_EXT_OP_MAX 31u
 #define RRC_EXT_TEXT_MAX 256u
 #define RRC_EXT_BODY_MAX (1024u * 1024u)

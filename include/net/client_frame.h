@@ -120,6 +120,12 @@ typedef struct rr_net_ext_rejected {
 	char text[RR_NET_EXT_TEXT_BYTES];
 } rr_net_ext_rejected_t;
 
+typedef struct rr_net_health_ok {
+	uint32_t request_id;
+	uint8_t state; /* RR_NET_HEALTH_STATE_* */
+	uint32_t reasons;
+} rr_net_health_ok_t;
+
 typedef struct rr_net_topic_ext_ok {
 	uint32_t request_id;
 	uint16_t flags;
@@ -409,6 +415,18 @@ rr_status_t rr_net_ext_rejected_encode(const rr_net_ext_rejected_t *m, uint8_t *
 
 /* RR_ERR_CORRUPT for a wrong length, a reserved byte that is not zero or any rule above. */
 rr_status_t rr_net_ext_rejected_decode(const uint8_t *body, size_t len, rr_net_ext_rejected_t *out);
+
+/* HEALTH. out has RR_NET_HEALTH_BYTES bytes. */
+void rr_net_health_encode(uint32_t request_id, uint8_t out[RR_NET_HEALTH_BYTES]);
+
+/* RR_ERR_CORRUPT for a wrong length. */
+rr_status_t rr_net_health_decode(const uint8_t *body, size_t len, uint32_t *request_id);
+
+/* HEALTH_OK. out has RR_NET_HEALTH_OK_BYTES bytes. RR_ERR_INVALID for a state above unhealthy. */
+rr_status_t rr_net_health_ok_encode(const rr_net_health_ok_t *m, uint8_t out[RR_NET_HEALTH_OK_BYTES]);
+
+/* RR_ERR_CORRUPT for a wrong length, a state above unhealthy or a reserved byte that is not zero. */
+rr_status_t rr_net_health_ok_decode(const uint8_t *body, size_t len, rr_net_health_ok_t *out);
 
 /* Only the fixed part of EXT_COMMAND_OK, for a caller that writes the reply in place. */
 void rr_net_ext_command_ok_head_encode(uint32_t request_id, uint32_t code, size_t text_len,

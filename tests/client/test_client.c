@@ -580,6 +580,28 @@ static int test_denied_and_identity(void)
 	return 0;
 }
 
+static int test_health(void)
+{
+	rrc_options_t o = options(tc_ports[0], "admin");
+	rrc_conn_t *c = NULL;
+	int state = -1;
+	uint32_t reasons = 1;
+
+	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_health(c, &state, &reasons) == RRC_OK);
+	CHECK(state == RRC_HEALTH_OK && reasons == 0);
+	CHECK(rrc_health(c, NULL, NULL) == RRC_OK);
+	CHECK(rrc_health(NULL, &state, &reasons) == RRC_ERR_ARG);
+	rrc_close(c);
+
+	o = options(tc_ports[0], "user");
+	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_health(c, &state, &reasons) == RRC_ERR_SERVER);
+	CHECK(rrc_last_server_error(c) == RRC_SRV_DENIED);
+	rrc_close(c);
+	return 0;
+}
+
 int main(void)
 {
 	int rc;
@@ -633,6 +655,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_denied_and_identity();
+	}
+
+	if (rc == 0) {
+		rc = test_health();
 	}
 
 	tc_stop();
