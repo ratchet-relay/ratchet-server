@@ -72,6 +72,13 @@ typedef struct rr_apply_id_sink {
 	void *ctx;
 } rr_apply_id_sink_t;
 
+/* What this node can do with the extensions that its topics enable. See rr_apply_ext_check. */
+typedef enum {
+	RR_APPLY_EXT_OK = 0,            /* every enabled extension is loaded */
+	RR_APPLY_EXT_NOT_ELECTABLE = 1, /* one is missing and has no apply-path hooks */
+	RR_APPLY_EXT_STOPPED = 2        /* one is missing and has apply-path hooks */
+} rr_apply_ext_state_t;
+
 typedef struct rr_apply_topic_ops {
 	rr_status_t (*open_topic)(void *ctx, const rr_topic_def_t *def, rr_segment_t **segments);
 	/*
@@ -122,11 +129,28 @@ typedef struct rr_apply_topic_ops {
 	                              const uint8_t *blob, size_t len);
 	/* Delete the blob of an extension on a topic. A blob that is not there is not an error. */
 	rr_status_t (*ext_blob_remove)(void *ctx, uint32_t topic_id, const char *ext_name);
+	/*
+	 * Called when the extension state of this node changes (see rr_apply_ext_check). ext and
+	 * topic_id name the first extension that is missing, or "" and 0 for RR_APPLY_EXT_OK. NULL
+	 * means nobody is told.
+	 */
+	void (*ext_state)(void *ctx, rr_apply_ext_state_t state, const char *ext, uint32_t topic_id);
 	void *ctx;
 } rr_apply_topic_ops_t;
 
 /* Without ops, a TOPIC_CREATE entry returns RR_ERR_UNIMPL. The apply copies the table. */
 void rr_apply_set_topic_ops(rr_apply_t *a, const rr_apply_topic_ops_t *ops);
+
+/*
+ * Look at every extension that a topic has enabled and ask whether this node has loaded it. The
+ * apply calls it after TOPIC_CREATE, TOPIC_DROP and TOPIC_EXT. The server also calls it after a
+ * checkpoint restore and after a reload that loaded an extension. Apply thread only. Returns the
+ * state and tells ext_state of the topic ops when it changed.
+ */
+rr_apply_ext_state_t rr_apply_ext_check(rr_apply_t *a);
+
+/* The state of the last check. Safe from any thread. */
+rr_apply_ext_state_t rr_apply_ext_state(const rr_apply_t *a);
 
 /*
  * The outcome of the entry at index, when it needs a reply to the client: a COMMIT that dropped

@@ -8,6 +8,7 @@ add_library(rr_server STATIC
 	server_drop.c
 	server_extblob.c
 	server_extload.c
+	server_extstate.c
 	server_extcmd.c
 	server_extloaded.c
 	server_idscan.c

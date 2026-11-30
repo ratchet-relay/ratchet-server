@@ -72,6 +72,7 @@ struct rr_apply {
 	uint64_t last_commit_ts_us;
 	bool broken;
 	rr_apply_topic_ops_t topic_ops;
+	_Atomic int ext_state; /* rr_apply_ext_state_t. The apply thread writes it */
 	apply_topic_t *topics; /* sorted by id */
 	size_t topic_count;
 	_Atomic uint64_t **retired; /* atomics of dropped topics, freed at destroy */

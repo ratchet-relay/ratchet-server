@@ -375,6 +375,11 @@ rr_status_t rr_apply_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 			rr_hooks_after_apply(&ev, st == RR_OK ? 0 : 1);
 		}
 
+		if (st == RR_OK && (e->kind == RR_TXLOG_TOPIC_CREATE || e->kind == RR_TXLOG_TOPIC_DROP ||
+		                    e->kind == RR_TXLOG_TOPIC_EXT)) {
+			rr_apply_ext_check(a);
+		}
+
 		if (st != RR_OK) {
 			RR_LOG_ERROR("apply of log index %llu failed, status %d, apply stopped",
 			             (unsigned long long) e->index, (int) st);

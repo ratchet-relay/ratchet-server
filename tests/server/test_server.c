@@ -927,6 +927,65 @@ static int test_topic_ext(void)
 	return 0;
 }
 
+/* A node that restarts without an enabled extension is unhealthy until the extension loads. */
+static int test_ext_missing(void)
+{
+	static rr_config_t cfg;
+	char err[256];
+	char text[1024];
+	rr_server_t *srv = NULL;
+	rr_ext_manager_t *ext = NULL;
+	rr_server_topic_spec_t ts = {0};
+	uint32_t id = 0;
+	uint64_t index = 0;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	snprintf(text, sizeof(text), "%s2\n[logging]\nlevel = error\n", CONF_HEAD);
+	CHECK(write_conf(text) == 0);
+	rr_config_defaults(&cfg);
+	CHECK(rr_config_load(&cfg, ROOT, CONF, err, sizeof(err)) == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+	cfg.global.txlog_file_bytes = 4ull << 20;
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	rr_server_set_extensions(srv, &ext);
+	snprintf(text, sizeof(text), "%s2\n[logging]\nlevel = error\n[extensions]\nextension = %s\n",
+	         CONF_HEAD, EXT_LEADER);
+	CHECK(write_conf(text) == 0);
+	rr_server_request_reload(srv);
+	CHECK(tick_for(srv, 100) == 0 && rr_ext_count(ext) == 1);
+	CHECK(rr_server_ext_health(srv) == RR_SERVER_EXT_OK);
+
+	ts.name = "orders";
+	ts.extensions[0] = "test_leader";
+	ts.extension_count = 1;
+	CHECK(rr_server_topic_create(srv, &ts, &id, &index) == RR_OK);
+	CHECK(run_to(srv, index) == 0);
+	CHECK(rr_server_ext_health(srv) == RR_SERVER_EXT_OK);
+	rr_server_destroy(srv);
+	rr_ext_unload(ext);
+	ext = NULL;
+
+	/* The restart replays the create with no extension loaded. */
+	snprintf(text, sizeof(text), "%s2\n[logging]\nlevel = error\n", CONF_HEAD);
+	CHECK(write_conf(text) == 0);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	rr_server_set_extensions(srv, &ext);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(rr_server_ext_health(srv) != RR_SERVER_EXT_OK);
+
+	/* A reload that loads the extension makes the node healthy again. */
+	snprintf(text, sizeof(text), "%s2\n[logging]\nlevel = error\n[extensions]\nextension = %s\n",
+	         CONF_HEAD, EXT_LEADER);
+	CHECK(write_conf(text) == 0);
+	rr_server_request_reload(srv);
+	CHECK(tick_for(srv, 100) == 0 && rr_ext_count(ext) == 1);
+	CHECK(rr_server_ext_health(srv) == RR_SERVER_EXT_OK);
+	rr_server_destroy(srv);
+	rr_ext_unload(ext);
+	return 0;
+}
+
 /* Every setting that the file reloads has code that applies it. */
 static int test_reload_table(void)
 {
@@ -1033,7 +1092,8 @@ int main(void)
 	    test_topics(true) != 0 || test_topic_settings_frozen() != 0 ||
 	    test_topic_file_lost() != 0 || test_topic_drop_crash() != 0 || test_compaction(0, 1) != 0 ||
 	    test_compaction(1u << 20, 0) != 0 || test_reload() != 0 || test_reload_table() != 0 ||
-	    test_reload_extensions() != 0 || test_topic_ext() != 0 || test_run_and_stop() != 0) {
+	    test_reload_extensions() != 0 || test_topic_ext() != 0 || test_ext_missing() != 0 ||
+	    test_run_and_stop() != 0) {
 		clean();
 		return 1;
 	}
