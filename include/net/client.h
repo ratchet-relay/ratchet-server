@@ -54,6 +54,13 @@ typedef struct rr_net_client_hooks {
 	 */
 	bool (*feed_next)(void *ctx, void *feed, const uint8_t **frame, size_t *len);
 	void (*feed_release)(void *ctx, void *feed);
+	/*
+	 * Optional. Called on a client thread, once before the hello while restricted is set, and again
+	 * when restricted turns true. True lets the principal stay. It may block. Without it no client
+	 * is allowed while restricted is set.
+	 */
+	bool (*admit)(void *ctx, const char *principal);
+	bool restricted;            /* true: only a principal that admit allows may connect or stay */
 	uint32_t keepalive_ms;      /* 0 turns pings off. See PING in protocol.h */
 	uint32_t max_connections;   /* at least 1. More connections get TOO_MANY_CONNECTIONS */
 	uint32_t max_message_bytes; /* announced in SERVER_HELLO, as are the next three */
@@ -71,6 +78,7 @@ typedef struct rr_net_client_limits {
 	uint32_t txn_max_bytes;
 	uint32_t txn_max_messages;
 	uint32_t txn_timeout_ms;
+	bool restricted;
 } rr_net_client_limits_t;
 
 #endif

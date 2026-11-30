@@ -187,9 +187,9 @@ static reload_result_t apply_topic_defaults(struct rr_server *srv, const rr_conf
 static void push_client_limits(struct rr_server *srv)
 {
 	const rr_global_config_t *g = &srv->cfg.global;
-	rr_net_client_limits_t lim = {g->client_keepalive_ms, g->max_connections,
+	rr_net_client_limits_t lim = {g->client_keepalive_ms,      g->max_connections,
 	                              (uint32_t) g->txn_max_bytes, g->txn_max_messages,
-	                              g->txn_timeout_ms};
+	                              g->txn_timeout_ms,           !g->accept_clients};
 
 	atomic_store(&srv->cl_max, g->max_connections);
 	rr_net_peers_set_client_limits(srv->net, &lim);
@@ -214,6 +214,22 @@ static reload_result_t apply_keepalive(struct rr_server *srv, const rr_config_t 
 {
 	srv->cfg.global.client_keepalive_ms = cand->global.client_keepalive_ms;
 	push_client_limits(srv);
+	return RELOAD_APPLIED;
+}
+
+static reload_result_t apply_accept_clients(struct rr_server *srv, const rr_config_t *cand)
+{
+	bool was = srv->cfg.global.accept_clients;
+
+	srv->cfg.global.accept_clients = cand->global.accept_clients;
+	push_client_limits(srv);
+
+	if (was && !cand->global.accept_clients) {
+		RR_LOG_WARN(
+		    "reload: [server] accept_clients = false: open client connections without admin "
+		    "or monitor are closed, new ones are refused");
+	}
+
 	return RELOAD_APPLIED;
 }
 
@@ -272,6 +288,7 @@ static const struct {
     {"cluster", "max_inflight_appends", apply_max_inflight},
     {"server", "max_connections", apply_max_connections},
     {"server", "client_keepalive_ms", apply_keepalive},
+    {"server", "accept_clients", apply_accept_clients},
     {"transactions", "txn_max_bytes", apply_txn_max_bytes},
     {"transactions", "txn_max_messages", apply_txn_max_messages},
     {"transactions", "txn_timeout_ms", apply_txn_timeout},

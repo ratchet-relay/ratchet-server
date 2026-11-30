@@ -79,6 +79,8 @@ const char *rrc_server_strerror(int code)
 			return "the change reduces something and needs confirmation";
 		case RRC_SRV_CONFLICT:
 			return "a message id is already taken";
+		case RRC_SRV_NOT_ACCEPTING:
+			return "the node does not accept clients now";
 		default:
 			return "unknown server error";
 	}

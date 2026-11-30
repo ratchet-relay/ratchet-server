@@ -130,7 +130,7 @@ static void make_config(int i)
 	g->txlog_file_bytes = 1u << 20;
 	g->checkpoint_interval_ms = 50;
 	g->txlog_retain_bytes = 0;
-	g->client_listener = true;
+	g->listener = true;
 	g->max_connections = 16;
 	snprintf(g->admin_principal, sizeof(g->admin_principal), "%s", TC_ADMIN);
 	snprintf(g->listen_addr, sizeof(g->listen_addr), "127.0.0.1");

@@ -120,7 +120,7 @@ static int make_setup(void)
 		CHECK(f != NULL);
 		fprintf(f,
 		        "[cluster]\nnode_id = 1\npeer_id_prefix = spiffe://rr.test/node/\n\n[server]\n"
-		        "client_listener = true\nlisten_addr = 127.0.0.1\nlisten_port = %u\n"
+		        "listen_addr = 127.0.0.1\nlisten_port = %u\n"
 		        "tls_cert = %s\ntls_key = %s\ntls_ca = %s\npid_file = %s/" PIDFILE
 		        "\n\n[security]\nencryption = false\n\n"
 		        "[topic_defaults]\nencryption = false\n\n[logging]\nlevel = info\nfile = %s\n",
@@ -296,8 +296,8 @@ static int test_reload(void)
 	CHECK(log_has("[resources] network_threads changed from '2' to '3': needs a restart"));
 
 	/* Settings that client threads read are live too. */
-	CHECK(conf_edit(ROOT "/etc/rr.conf", "client_listener = true",
-	                "client_listener = true\nmax_connections = 100\nclient_keepalive_ms = 5000",
+	CHECK(conf_edit(ROOT "/etc/rr.conf", "listen_addr = 127.0.0.1",
+	                "listen_addr = 127.0.0.1\nmax_connections = 100\nclient_keepalive_ms = 5000",
 	                "\n[consume]\nwindow_messages = 50\n\n[transactions]\ntxn_max_messages = 77\n") ==
 	      0);
 	CHECK(kill(pid, SIGHUP) == 0);

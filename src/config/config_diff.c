@@ -31,6 +31,7 @@ static const struct {
     {"server", "peer_tls_ca"},
     {"cluster", "max_inflight_appends"},
     {"server", "max_connections"},
+    {"server", "accept_clients"},
     {"server", "client_keepalive_ms"},
     {"transactions", "txn_max_bytes"},
     {"transactions", "txn_max_messages"},

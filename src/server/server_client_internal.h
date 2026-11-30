@@ -40,6 +40,7 @@ typedef struct client_req {
 	rr_net_client_reply_t *reply;
 	bool done;    /* guarded by cl_mu */
 	bool ext_run; /* an EXT_COMMAND that passed the checks: the client thread runs it */
+	bool admitted; /* RR_SRVCL_ADMIT: set by the Raft thread when the principal may stay */
 	rr_srvext_propose_t *propose; /* the call of a request of type RR_SRVCL_EXT_PROPOSE */
 
 	/* A request that waits for its log entry to be applied. Raft thread. */
@@ -102,6 +103,9 @@ void rr_srvhook_commit_after(client_req_t *req, int result);
 
 /* The type of the request that tells the server a session has ended. It has no reply. */
 #define RR_SRVCL_CLOSE 0u
+
+/* The type of the request that asks whether a principal may connect with accept_clients false. */
+#define RR_SRVCL_ADMIT 249u
 
 /* The type of the request that an extension handler queues to propose a blob. No frame has it. */
 #define RR_SRVCL_EXT_PROPOSE 250u
