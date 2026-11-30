@@ -570,12 +570,12 @@ static int test_client_frames(void)
 	      !rr_net_frame_is_aux(RR_NET_FRAME_NODE_HEALTH + 1));
 	rr_put_le32(hdr + 4, 0);
 
-	for (uint8_t type = RR_NET_FRAME_CLIENT_HELLO; type <= RR_NET_FRAME_SAMPLE_OK; type++) {
+	for (uint8_t type = RR_NET_FRAME_CLIENT_HELLO; type <= RR_NET_FRAME_MEMBER_OK; type++) {
 		hdr[1] = type;
 		CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_OK && fh.type == type);
 	}
 
-	hdr[1] = RR_NET_FRAME_SAMPLE_OK + 1;
+	hdr[1] = RR_NET_FRAME_MEMBER_OK + 1;
 	CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_ERR_CORRUPT);
 
 	static uint8_t big[RR_NET_ACL_CHANGE_MAX];
@@ -1686,16 +1686,109 @@ static int test_sample_frames(void)
 	return 0;
 }
 
+static int test_member_frames(void)
+{
+	uint8_t b[RR_NET_MEMBER_ADD_FIXED + RR_NET_MEMBER_HOST_MAX + 1];
+	rr_net_member_add_t m = {.request_id = 7,
+	                         .node_id = 4,
+	                         .port = 7443,
+	                         .flags = RR_NET_MEMBER_READ_ONLY,
+	                         .host = "node4.example.org"};
+	rr_net_member_add_t m2;
+	size_t len = 0;
+
+	CHECK(rr_net_member_add_encode(&m, b, &len) == RR_OK);
+	CHECK(len == RR_NET_MEMBER_ADD_FIXED + strlen(m.host));
+	CHECK(rr_net_member_add_decode(b, len, &m2) == RR_OK);
+	CHECK(m2.request_id == 7 && m2.node_id == 4 && m2.port == 7443 &&
+	      m2.flags == RR_NET_MEMBER_READ_ONLY && strcmp(m2.host, m.host) == 0);
+
+	for (size_t n = 0; n < len; n++) {
+		CHECK(rr_net_member_add_decode(b, n, &m2) == RR_ERR_CORRUPT);
+	}
+
+	b[len] = 0;
+	CHECK(rr_net_member_add_decode(b, len + 1, &m2) == RR_ERR_CORRUPT);
+
+	/* A bad flag bit, port 0, node id 0 or above INT32_MAX, an empty host, a bad character. */
+	uint8_t c[sizeof(b)];
+
+	memcpy(c, b, len);
+	c[10] = 2;
+	CHECK(rr_net_member_add_decode(c, len, &m2) == RR_ERR_CORRUPT);
+	memcpy(c, b, len);
+	rr_put_le16(c + 8, 0);
+	CHECK(rr_net_member_add_decode(c, len, &m2) == RR_ERR_CORRUPT);
+	memcpy(c, b, len);
+	rr_put_le32(c + 4, 0);
+	CHECK(rr_net_member_add_decode(c, len, &m2) == RR_ERR_CORRUPT);
+	rr_put_le32(c + 4, 0x80000000u);
+	CHECK(rr_net_member_add_decode(c, len, &m2) == RR_ERR_CORRUPT);
+	memcpy(c, b, len);
+	c[RR_NET_MEMBER_ADD_FIXED] = ' ';
+	CHECK(rr_net_member_add_decode(c, len, &m2) == RR_ERR_CORRUPT);
+	c[11] = 0;
+	CHECK(rr_net_member_add_decode(c, RR_NET_MEMBER_ADD_FIXED, &m2) == RR_ERR_CORRUPT);
+	memset(c, 0, sizeof(c));
+	memcpy(c, b, RR_NET_MEMBER_ADD_FIXED);
+	c[11] = RR_NET_MEMBER_HOST_MAX + 1u;
+	memset(c + RR_NET_MEMBER_ADD_FIXED, 'h', RR_NET_MEMBER_HOST_MAX + 1u);
+	CHECK(rr_net_member_add_decode(c, RR_NET_MEMBER_ADD_FIXED + RR_NET_MEMBER_HOST_MAX + 1u, &m2) ==
+	      RR_ERR_CORRUPT);
+
+	m.flags = 2;
+	CHECK(rr_net_member_add_encode(&m, b, &len) == RR_ERR_INVALID);
+	m.flags = 0;
+	m.port = 0;
+	CHECK(rr_net_member_add_encode(&m, b, &len) == RR_ERR_INVALID);
+	m.port = 1;
+	m.node_id = 0;
+	CHECK(rr_net_member_add_encode(&m, b, &len) == RR_ERR_INVALID);
+	m.node_id = 4;
+	m.host[0] = '\0';
+	CHECK(rr_net_member_add_encode(&m, b, &len) == RR_ERR_INVALID);
+	snprintf(m.host, sizeof(m.host), "bad host");
+	CHECK(rr_net_member_add_encode(&m, b, &len) == RR_ERR_INVALID);
+	memset(m.host, 'a', RR_NET_MEMBER_HOST_MAX);
+	m.host[RR_NET_MEMBER_HOST_MAX] = '\0';
+	CHECK(rr_net_member_add_encode(&m, b, &len) == RR_OK &&
+	      len == RR_NET_MEMBER_ADD_FIXED + RR_NET_MEMBER_HOST_MAX);
+
+	uint8_t d[RR_NET_MEMBER_CHANGE_BYTES];
+	rr_net_member_change_t ch = {.request_id = 9, .node_id = 5};
+	rr_net_member_change_t ch2;
+
+	CHECK(rr_net_member_change_encode(&ch, d) == RR_OK);
+	CHECK(rr_net_member_change_decode(d, sizeof(d), &ch2) == RR_OK && ch2.request_id == 9 &&
+	      ch2.node_id == 5);
+	CHECK(rr_net_member_change_decode(d, sizeof(d) - 1, &ch2) == RR_ERR_CORRUPT);
+	CHECK(rr_net_member_change_decode(d, sizeof(d) + 1, &ch2) == RR_ERR_CORRUPT);
+	rr_put_le32(d + 4, 0);
+	CHECK(rr_net_member_change_decode(d, sizeof(d), &ch2) == RR_ERR_CORRUPT);
+	rr_put_le32(d + 4, 0x80000000u);
+	CHECK(rr_net_member_change_decode(d, sizeof(d), &ch2) == RR_ERR_CORRUPT);
+	ch.node_id = 0;
+	CHECK(rr_net_member_change_encode(&ch, d) == RR_ERR_INVALID);
+
+	uint8_t o[RR_NET_MEMBER_OK_BYTES];
+	uint32_t rid = 0;
+
+	rr_net_member_ok_encode(11, o);
+	CHECK(rr_net_member_ok_decode(o, sizeof(o), &rid) == RR_OK && rid == 11);
+	CHECK(rr_net_member_ok_decode(o, sizeof(o) + 1, &rid) == RR_ERR_CORRUPT);
+	return 0;
+}
+
 int main(void)
 {
-	if (test_sample_frames() != 0 || test_topic_list_frames() != 0 || test_topic_drop_frames() != 0 ||
-	    test_topic_alter_frames() != 0 || test_ext_frames() != 0 || test_ext_command() != 0 ||
-	    test_ext_rejected() != 0 || test_health_frames() != 0 || test_node_list_frames() != 0 ||
-	    test_ext_loaded() != 0 || test_client_frames() != 0 || test_publish_frames() != 0 ||
-	    test_consume_frames() != 0 || test_vote() != 0 || test_append() != 0 ||
-	    test_truncation() != 0 || test_malformed() != 0 || test_entry_length_lies() != 0 ||
-	    test_encode_rejects() != 0 || test_frame() != 0 || test_fragment_frame() != 0 ||
-	    test_hello() != 0) {
+	if (test_member_frames() != 0 || test_sample_frames() != 0 || test_topic_list_frames() != 0 ||
+	    test_topic_drop_frames() != 0 || test_topic_alter_frames() != 0 || test_ext_frames() != 0 ||
+	    test_ext_command() != 0 || test_ext_rejected() != 0 || test_health_frames() != 0 ||
+	    test_node_list_frames() != 0 || test_ext_loaded() != 0 || test_client_frames() != 0 ||
+	    test_publish_frames() != 0 || test_consume_frames() != 0 || test_vote() != 0 ||
+	    test_append() != 0 || test_truncation() != 0 || test_malformed() != 0 ||
+	    test_entry_length_lies() != 0 || test_encode_rejects() != 0 || test_frame() != 0 ||
+	    test_fragment_frame() != 0 || test_hello() != 0) {
 		return 1;
 	}
 

@@ -503,6 +503,43 @@ rr_status_t rr_net_sample_ok_encode(const rr_net_sample_ok_t *m, uint8_t *out, s
 /* RR_ERR_CORRUPT for a wrong length or any rule above. */
 rr_status_t rr_net_sample_ok_decode(const uint8_t *body, size_t len, rr_net_sample_ok_t *out);
 
+typedef struct rr_net_member_add {
+	uint32_t request_id;
+	int32_t node_id; /* 1 to INT32_MAX */
+	uint16_t port;   /* not 0 */
+	uint8_t flags;   /* RR_NET_MEMBER_READ_ONLY */
+	char host[RR_NET_MEMBER_HOST_MAX + 1];
+} rr_net_member_add_t;
+
+/* MEMBER_PROMOTE and MEMBER_REMOVE share this body. */
+typedef struct rr_net_member_change {
+	uint32_t request_id;
+	int32_t node_id; /* 1 to INT32_MAX */
+} rr_net_member_change_t;
+
+/*
+ * MEMBER_ADD. out has RR_NET_MEMBER_ADD_FIXED + RR_NET_MEMBER_HOST_MAX bytes. RR_ERR_INVALID for a
+ * node id below 1, port 0, an unknown flag, or an empty, long or badly spelled host.
+ */
+rr_status_t rr_net_member_add_encode(const rr_net_member_add_t *m, uint8_t *out, size_t *len);
+
+/* RR_ERR_CORRUPT for a wrong length or any rule above. */
+rr_status_t rr_net_member_add_decode(const uint8_t *body, size_t len, rr_net_member_add_t *out);
+
+/* out has RR_NET_MEMBER_CHANGE_BYTES bytes. RR_ERR_INVALID for a node id below 1. */
+rr_status_t rr_net_member_change_encode(const rr_net_member_change_t *m,
+                                        uint8_t out[RR_NET_MEMBER_CHANGE_BYTES]);
+
+/* RR_ERR_CORRUPT for a wrong length or a node id below 1. */
+rr_status_t rr_net_member_change_decode(const uint8_t *body, size_t len,
+                                        rr_net_member_change_t *out);
+
+/* MEMBER_OK. out has RR_NET_MEMBER_OK_BYTES bytes. */
+void rr_net_member_ok_encode(uint32_t request_id, uint8_t out[RR_NET_MEMBER_OK_BYTES]);
+
+/* RR_ERR_CORRUPT for a wrong length. */
+rr_status_t rr_net_member_ok_decode(const uint8_t *body, size_t len, uint32_t *request_id);
+
 /* Only the fixed part of EXT_COMMAND_OK, for a caller that writes the reply in place. */
 void rr_net_ext_command_ok_head_encode(uint32_t request_id, uint32_t code, size_t text_len,
                                        size_t reply_len, uint8_t out[RR_NET_EXT_COMMAND_OK_FIXED]);
