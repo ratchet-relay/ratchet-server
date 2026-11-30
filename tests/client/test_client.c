@@ -438,6 +438,59 @@ static int test_ext_call(void)
 	return 0;
 }
 
+/* A validate hook rejects: the status, the extension, the code and the text come back. */
+static int test_reject(void)
+{
+	rrc_options_t o = options(tc_ports[(tc_leader() + 1) % TC_NODES], "user");
+	rrc_conn_t *a = NULL;
+	rrc_conn_t *u = NULL;
+	rrc_acl_row_t row = {.op = RRC_ACL_ADD};
+	rrc_topic_ext_change_t ch = {.expected_version = 1, .force = 1};
+	const char *names[] = {"test_valid"};
+	const rrc_rejection_t *j = NULL;
+	rrc_acl_rule_t *rules = NULL;
+	size_t count = 0;
+	uint64_t version = 0;
+	uint8_t id1[RRC_ID_BYTES] = {5, 1};
+	uint8_t id2[RRC_ID_BYTES] = {5, 2};
+	uint8_t id3[RRC_ID_BYTES] = {5, 3};
+	int result = -1;
+
+	rrc_options_t ao = options(tc_ports[0], "admin");
+
+	CHECK(rrc_connect(&ao, &a) == RRC_OK);
+	CHECK(create_until_ok(a, "vr_orders", NULL, NULL) == 0);
+	CHECK(rrc_acl_list(a, NULL, &rules, &count, &version) == RRC_OK);
+	rrc_acl_free(rules);
+	snprintf(row.rule.principal, sizeof(row.rule.principal), "%s", TC_USER);
+	snprintf(row.rule.topic, sizeof(row.rule.topic), "vr_*");
+	row.rule.actions = RRC_ACL_PUBLISH;
+	CHECK(rrc_acl_change(a, version, &row, 1, NULL) == RRC_OK);
+	ch.enable = names;
+	ch.enable_count = 1;
+	CHECK(rrc_topic_ext(a, "vr_orders", &ch, 0, NULL) == RRC_OK);
+
+	CHECK(rrc_connect(&o, &u) == RRC_OK);
+	CHECK(rrc_last_rejection(u)->code == 0);
+	CHECK(rrc_publish(u, "vr_orders", id1, NULL, 0, "bad", 3, &result) == RRC_ERR_REJECTED);
+	j = rrc_last_rejection(u);
+	CHECK(j->code == 5 && strcmp(j->ext, "test_valid") == 0);
+	CHECK(strcmp(j->text, "no way vr_orders") == 0);
+	CHECK(rrc_last_server_error(u) == RRC_SRV_NONE);
+	CHECK(strcmp(rrc_strerror(RRC_ERR_REJECTED), "an extension rejected the message") == 0);
+
+	/* The connection stays usable, and the next request clears the rejection. */
+	CHECK(rrc_publish(u, "vr_orders", id2, NULL, 0, "tag7", 4, &result) == RRC_OK);
+	CHECK(result == RRC_PUBLISH_OK && rrc_last_rejection(u)->code == 0);
+	CHECK(rrc_publish(u, "vr_orders", id3, NULL, 0, "bad", 3, &result) == RRC_ERR_REJECTED);
+	CHECK(rrc_publish(u, "vr_missing", id3, NULL, 0, "bad", 3, &result) == RRC_ERR_SERVER);
+	CHECK(rrc_last_rejection(u)->code == 0);
+
+	rrc_close(u);
+	rrc_close(a);
+	return 0;
+}
+
 static int test_publish(void)
 {
 	rrc_options_t o = options(tc_ports[0], "admin");
@@ -531,11 +584,11 @@ int main(void)
 {
 	int rc;
 	rr_ext_manager_t *ext = NULL;
-	rr_ext_spec_t spec = {.path = EXT_COMMANDS};
+	rr_ext_spec_t specs[2] = {{.path = EXT_COMMANDS}, {.path = EXT_VALIDATE}};
 
 	rr_log_set_level(RR_LOG_ERROR);
 
-	if (rr_ext_load(&spec, 1, NULL, &ext) != RR_OK) {
+	if (rr_ext_load(specs, 2, NULL, &ext) != RR_OK) {
 		fprintf(stderr, "FAIL load of the test extension\n");
 		return 1;
 	}
@@ -568,6 +621,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_ext_call();
+	}
+
+	if (rc == 0) {
+		rc = test_reject();
 	}
 
 	if (rc == 0) {

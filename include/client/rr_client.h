@@ -27,7 +27,8 @@ typedef enum rrc_status {
 	RRC_ERR_PROTOCOL = -6,  /* the server sent a frame that the library does not accept */
 	RRC_ERR_SERVER = -7,    /* the server refused: see rrc_last_server_error */
 	RRC_ERR_REDIRECTS = -8, /* more than max_redirects redirects or leader retries */
-	RRC_ERR_IDENTITY = -9   /* the server certificate does not carry the expected server_id */
+	RRC_ERR_IDENTITY = -9,  /* the server certificate does not carry the expected server_id */
+	RRC_ERR_REJECTED = -10  /* a validate hook of an extension rejected a publish */
 } rrc_status_t;
 
 /* The codes of an ERROR frame. A code that is not listed here is passed through as a number. */
@@ -359,6 +360,16 @@ rrc_status_t rrc_ext_call(rrc_conn_t *conn, const char *ext, const char *op, con
 
 /* Safe with NULL. */
 void rrc_ext_free(uint8_t *reply);
+
+/* The verdict of the last RRC_ERR_REJECTED on a connection. */
+typedef struct rrc_rejection {
+	uint32_t code; /* the code of the extension, at least 1; 0 when there is no rejection */
+	char ext[RRC_EXT_NAME_MAX + 1];
+	char text[RRC_EXT_TEXT_MAX];
+} rrc_rejection_t;
+
+/* The last rejection on this connection. code is 0 unless the last request was rejected. */
+const rrc_rejection_t *rrc_last_rejection(const rrc_conn_t *conn);
 
 /*
  * Read the ACL rules. Needs admin on "*". principal is NULL for every rule, else only the rules
