@@ -2133,6 +2133,171 @@ static int test_validate(void)
 	return 0;
 }
 
+static const char *const PB_A = "syntax = \"proto3\";\nmessage R { int32 a = 1; }\n";
+static const char *const PB_AB = "syntax = \"proto3\";\nmessage R { int32 a = 1; string b = 2; }\n";
+static const char *const PB_STR = "syntax = \"proto3\";\nmessage R { string a = 1; }\n";
+static const char *const PB_BAD = "syntax = \"proto3\";\nmessage R { int32 a = ; }\n";
+
+static bool has_bytes(const uint8_t *buf, size_t len, const char *needle)
+{
+	size_t n = strlen(needle);
+
+	for (size_t i = 0; i + n <= len; i++) {
+		if (memcmp(buf + i, needle, n) == 0) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/* A bundle of one file "r.proto" with the root message R. */
+static size_t pb_bundle(uint8_t *out, const char *text)
+{
+	size_t tl = strlen(text);
+	uint8_t head[] = {1, 0, 'R', 1, 0, 7, 0, (uint8_t) tl, (uint8_t) (tl >> 8), 0, 0};
+
+	memcpy(out, head, sizeof(head));
+	memcpy(out + sizeof(head), "r.proto", 7);
+	memcpy(out + sizeof(head) + 7, text, tl);
+	return sizeof(head) + 7 + tl;
+}
+
+static int pb_call(rrt_client_t *c, uint32_t rid, const char *op, const uint8_t *body, size_t len,
+                   rr_net_ext_command_ok_t *ok)
+{
+	uint8_t type = 0;
+	size_t got = 0;
+
+	CHECK(ext_cmd_body(c, rid, "rr_protobuf", op, "orders", body, len, &type, &got) == 0);
+	CHECK(type == RR_NET_FRAME_EXT_COMMAND_OK &&
+	      rr_net_ext_command_ok_decode(cmd_in, got, ok) == RR_OK);
+	return 0;
+}
+
+static int pb_register(rrt_client_t *c, uint32_t rid, const char *text, rr_net_ext_command_ok_t *ok)
+{
+	static uint8_t body[1024];
+
+	return pb_call(c, rid, "register", body, pb_bundle(body, text), ok);
+}
+
+static int pb_by_number(rrt_client_t *c, uint32_t rid, const char *op, uint32_t number,
+                        rr_net_ext_command_ok_t *ok)
+{
+	uint8_t body[4] = {(uint8_t) number, 0, 0, 0};
+
+	return pb_call(c, rid, op, body, sizeof(body), ok);
+}
+
+/* The schema extension end to end: ops, validation, the stamp on disk, and a restart. */
+static int test_protobuf(void)
+{
+	rr_ext_manager_t *m = NULL;
+	rr_ext_spec_t spec = {.path = EXT_PROTOBUF};
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	rr_net_ext_command_ok_t ok;
+	stored_t st[8];
+	size_t n = 0;
+	uint32_t id = 0;
+	uint8_t type = 0;
+	size_t got = 0;
+
+	clean_nodes();
+	CHECK(rr_ext_load(&spec, 1, NULL, &m) == RR_OK);
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "orders", 1, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 1, &id));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 3, 0, RR_NET_ACL_PUBLISH, ADMIN, "*", &r) == 0);
+	CHECK(is_acl_ok(&r, 3, 1));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 4, 1, RR_NET_ACL_CONSUME, USER, "orders", &r) == 0);
+	CHECK(is_acl_ok(&r, 4, 2));
+	CHECK(ext_change(&admin, 5, "orders", 1, 0, "rr_protobuf", NULL, &r) == 0);
+	CHECK(is_ext_ok(&r, 5, 0, 1, 2, 1, 0, 1));
+
+	/* No version yet: every publish is refused. */
+	CHECK(publish_text(&admin, 10, RR_NET_PUBLISH_ALONE, "orders", 1, "\x08\x01", &r) == 0);
+	CHECK(is_rejected(&r, 10, 10, "rr_protobuf", "no schema version"));
+
+	/* The first version, then a message that fits and one that does not. */
+	CHECK(pb_register(&admin, 11, PB_A, &ok) == 0);
+	CHECK(ok.code == 0 && ok.reply_len == 4 && ok.reply[0] == 1);
+	CHECK(publish_text(&admin, 12, RR_NET_PUBLISH_ALONE, "orders", 2, "\x08\x01", &r) == 0);
+	CHECK(is_publish_ok(&r, 12, 1, RR_NET_MSG_OK, 0));
+	CHECK(publish_text(&admin, 13, RR_NET_PUBLISH_ALONE, "orders", 3, "\x48\x01", &r) == 0);
+	CHECK(is_rejected(&r, 13, 2, "rr_protobuf", "unknown field 9, offset 1"));
+
+	/* A version that breaks a rule, and one that does not compile: refused with a reason. */
+	CHECK(pb_register(&admin, 14, PB_STR, &ok) == 0);
+	CHECK(ok.code == 3 && strstr(ok.text, "not compatible") != NULL);
+	CHECK(pb_register(&admin, 15, PB_BAD, &ok) == 0);
+	CHECK(ok.code == 3 && strstr(ok.text, "the schema is refused") != NULL);
+
+	/* A compatible second version: its fields are accepted, and the stamp is its number. */
+	CHECK(pb_register(&admin, 16, PB_AB, &ok) == 0);
+	CHECK(ok.code == 0 && ok.reply[0] == 2);
+	CHECK(publish_text(&admin, 17, RR_NET_PUBLISH_ALONE, "orders", 4, "\x08\x01\x12\x01x", &r) ==
+	      0);
+	CHECK(is_publish_ok(&r, 17, 1, RR_NET_MSG_OK, 0));
+
+	/* list and show. */
+	CHECK(pb_call(&user, 18, "list", NULL, 0, &ok) == 0);
+	CHECK(ok.code == 0 && ok.reply_len == 20 && ok.reply[0] == 2 && ok.reply[4] == 1 &&
+	      ok.reply[8] == 0 && ok.reply[12] == 2 && ok.reply[16] == 0);
+	CHECK(pb_by_number(&admin, 19, "deprecate", 1, &ok) == 0 && ok.code == 0);
+	CHECK(pb_by_number(&user, 20, "show", 1, &ok) == 0);
+	CHECK(ok.code == 0 && ok.reply[0] == 1 && ok.reply[4] == 1 &&
+	      has_bytes(ok.reply, ok.reply_len, "int32 a = 1"));
+	CHECK(pb_by_number(&user, 21, "show", 9, &ok) == 0 && ok.code == 2);
+
+	/* A user with consume may read the schema and may not change it. */
+	CHECK(ext_cmd_body(&user, 22, "rr_protobuf", "retire", "orders", (const uint8_t *) "\x01\0\0\0",
+	                   4, &type, &got) == 0);
+	CHECK(cmd_is_error(type, got, 22, RR_NET_ERR_DENIED));
+
+	/* Retire the second version: its fields are unknown again, and the first one stamps. */
+	CHECK(pb_by_number(&admin, 23, "retire", 2, &ok) == 0 && ok.code == 0);
+	CHECK(publish_text(&admin, 24, RR_NET_PUBLISH_ALONE, "orders", 5, "\x08\x01\x12\x01x", &r) ==
+	      0);
+	CHECK(is_rejected(&r, 24, 2, "rr_protobuf", "unknown field 2"));
+	CHECK(publish_text(&admin, 25, RR_NET_PUBLISH_ALONE, "orders", 6, "\x08\x01", &r) == 0);
+	CHECK(is_publish_ok(&r, 25, 1, RR_NET_MSG_OK, 0));
+
+	/* The stamps are on disk: version 1, version 2, version 1. */
+	CHECK(read_stored(ROOT "/n1/topics/orders", st, 8, &n) == 0);
+	CHECK(n == 3 && st[0].tag == 1 && st[1].tag == 2 && st[2].tag == 1);
+
+	/* A restart rebuilds the table from the saved blob. */
+	rrt_client_close(&user);
+	rrt_client_close(&admin);
+	stop_nodes(1);
+	rr_ext_unload(m);
+	m = NULL;
+	CHECK(rr_ext_load(&spec, 1, NULL, &m) == RR_OK);
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(publish_text(&admin, 30, RR_NET_PUBLISH_ALONE, "orders", 7, "\x08\x01", &r) == 0);
+	CHECK(is_publish_ok(&r, 30, 1, RR_NET_MSG_OK, 0));
+	CHECK(publish_text(&admin, 31, RR_NET_PUBLISH_ALONE, "orders", 8, "\x08\x01\x12\x01x", &r) ==
+	      0);
+	CHECK(is_rejected(&r, 31, 2, "rr_protobuf", "unknown field 2"));
+	CHECK(pb_call(&user, 32, "list", NULL, 0, &ok) == 0);
+	CHECK(ok.code == 0 && ok.reply[0] == 2 && ok.reply[4] == 1 && ok.reply[8] == 1 &&
+	      ok.reply[12] == 2 && ok.reply[16] == 2);
+	CHECK(read_stored(ROOT "/n1/topics/orders", st, 8, &n) == 0);
+	CHECK(n == 4 && st[3].tag == 1);
+
+	rrt_client_close(&user);
+	rrt_client_close(&admin);
+	stop_nodes(1);
+	rr_ext_unload(m);
+	return 0;
+}
+
 static int prepare(rrt_client_t *c, uint32_t rid, reply_t *r)
 {
 	uint8_t body[RR_NET_PREPARE_BYTES];
@@ -5100,6 +5265,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_validate();
+	}
+
+	if (rc == 0) {
+		rc = test_protobuf();
 	}
 
 	if (rc == 0) {

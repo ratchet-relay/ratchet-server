@@ -42,6 +42,10 @@ target_compile_definitions(test_ext_protobuf_topics PRIVATE
 add_dependencies(test_ext_protobuf_topics rr_protobuf)
 add_test(NAME ext_protobuf_topics COMMAND test_ext_protobuf_topics)
 
+add_executable(test_ext_protobuf_ops test_ops.c)
+target_link_libraries(test_ext_protobuf_ops PRIVATE rr_protobuf_lib rr_flags)
+add_test(NAME ext_protobuf_ops COMMAND test_ext_protobuf_ops)
+
 add_executable(test_ext_protobuf_golden test_golden.c)
 target_link_libraries(test_ext_protobuf_golden PRIVATE rr_protobuf_lib rr_flags)
 target_compile_definitions(test_ext_protobuf_golden PRIVATE

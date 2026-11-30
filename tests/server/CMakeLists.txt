@@ -46,9 +46,10 @@ target_link_libraries(test_server_client PRIVATE rr_server)
 target_compile_definitions(test_server_client PRIVATE EXT_VETO="$<TARGET_FILE:ext_test_veto>"
 	EXT_COMMANDS="$<TARGET_FILE:ext_test_commands>"
 	EXT_VALIDATE="$<TARGET_FILE:ext_test_validate>"
-	EXT_VALIDATE_B="$<TARGET_FILE:ext_test_validate_b>")
+	EXT_VALIDATE_B="$<TARGET_FILE:ext_test_validate_b>"
+	EXT_PROTOBUF="$<TARGET_FILE:rr_protobuf>")
 add_dependencies(test_server_client ext_test_veto ext_test_commands ext_test_validate
-	ext_test_validate_b)
+	ext_test_validate_b rr_protobuf)
 add_test(NAME server_client COMMAND test_server_client)
 set_tests_properties(server_client PROPERTIES TIMEOUT 300)
 

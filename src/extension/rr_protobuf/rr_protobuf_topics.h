@@ -25,6 +25,14 @@ typedef struct rr_pb_state {
 
 typedef struct rr_pb_topics rr_pb_topics_t;
 
+/* An allocator of the library that takes its memory from one host group. */
+typedef struct {
+	const rr_ext_host_t *host;
+	rr_ext_group_t *group;
+} rr_pb_group_alloc_t;
+
+void *rr_pb_group_alloc(void *ctx, size_t size);
+
 rr_pb_topics_t *rr_pb_topics_new(const rr_ext_host_t *host);
 
 /* Retires every cell. No reader may run. */

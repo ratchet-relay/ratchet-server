@@ -18,14 +18,9 @@ struct rr_pb_topics {
 	entry_t *buckets[BUCKETS];
 };
 
-typedef struct {
-	const rr_ext_host_t *host;
-	rr_ext_group_t *group;
-} group_alloc_t;
-
-static void *group_alloc_fn(void *ctx, size_t size)
+void *rr_pb_group_alloc(void *ctx, size_t size)
 {
-	const group_alloc_t *a = ctx;
+	const rr_pb_group_alloc_t *a = ctx;
 
 	return a->host->group_alloc(a->host->host_ctx, a->group, size);
 }
@@ -200,14 +195,14 @@ int rr_pb_topics_changed(rr_pb_topics_t *t, const rr_ext_topic_change_event_t *e
 	int rc = RR_PB_EXT_NOMEM;
 
 	if (out != NULL && scratch != NULL) {
-		group_alloc_t go = {host, out};
-		group_alloc_t gs = {host, scratch};
-		rr_pb_alloc_t out_alloc = {&go, group_alloc_fn};
-		rr_pb_alloc_t scratch_alloc = {&gs, group_alloc_fn};
+		rr_pb_group_alloc_t go = {host, out};
+		rr_pb_group_alloc_t gs = {host, scratch};
+		rr_pb_alloc_t out_alloc = {&go, rr_pb_group_alloc};
+		rr_pb_alloc_t scratch_alloc = {&gs, rr_pb_group_alloc};
 		rr_pb_viol_t items[4];
 		rr_pb_diag_t diag = {{RR_PB_PERR_OK, 0, 0, NULL, 0, {NULL, 0}}, 0, {items, 4, 0, 0}};
 		rr_pb_blob_t blob;
-		rr_pb_state_t *state = group_alloc_fn(&go, sizeof(*state));
+		rr_pb_state_t *state = rr_pb_group_alloc(&go, sizeof(*state));
 		rr_pb_blob_err_t be = rr_pb_blob_decode(&scratch_alloc, ev->blob, ev->blob_bytes, &blob);
 
 		if (be != RR_PB_BLOB_OK) {
