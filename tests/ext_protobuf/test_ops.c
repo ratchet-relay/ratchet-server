@@ -360,10 +360,38 @@ static int test_limits_and_memory(void)
 	return 0;
 }
 
+static int test_purge(void)
+{
+	reset_store();
+	CHECK(reg(V_A) == RR_PB_OP_OK && reg(V_AB) == RR_PB_OP_OK);
+
+	/* Only a retired version can be purged. */
+	CHECK(by_number(rr_pb_op_purge, 1) == RR_PB_OP_REFUSED && strstr(g_text, "retired") != NULL);
+	CHECK(by_number(rr_pb_op_purge, 99) == RR_PB_OP_NO_VERSION);
+	CHECK(rr_pb_op_purge(&g_be, &g_scratch, g_req, 3, &g_reply) == RR_PB_OP_BAD_REQUEST);
+
+	size_t before = g_store.len;
+	int proposes = g_store.proposes;
+
+	CHECK(by_number(rr_pb_op_retire, 1) == RR_PB_OP_OK);
+	CHECK(by_number(rr_pb_op_purge, 1) == RR_PB_OP_OK && g_store.proposes == proposes + 2);
+	CHECK(g_store.len < before);
+
+	/* A second purge does nothing. The number stays used, listed as retired, and has no text. */
+	CHECK(by_number(rr_pb_op_purge, 1) == RR_PB_OP_OK && g_store.proposes == proposes + 2);
+	CHECK(by_number(rr_pb_op_show, 1) == RR_PB_OP_NO_VERSION);
+	g_arena.used = 0;
+	CHECK(rr_pb_op_list(&g_be, &g_scratch, NULL, 0, &g_reply) == RR_PB_OP_OK && g_reply.len == 20);
+	CHECK(le32(g_data) == 2 && g_data[8] == RR_PB_VS_RETIRED);
+	CHECK(by_number(rr_pb_op_deprecate, 1) == RR_PB_OP_REFUSED);
+	CHECK(reg(V_AB) == RR_PB_OP_OK && le32(g_data) == 3);
+	return 0;
+}
+
 int main(void)
 {
-	int rc = test_register() != 0 || test_states() != 0 || test_show_list() != 0 ||
-	         test_limits_and_memory() != 0;
+	int rc = test_purge() != 0 || test_register() != 0 || test_states() != 0 ||
+	         test_show_list() != 0 || test_limits_and_memory() != 0;
 
 	reset_store();
 

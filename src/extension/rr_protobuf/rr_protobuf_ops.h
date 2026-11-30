@@ -15,6 +15,8 @@
  *   register   request: a bundle (see rr_protobuf_blob.h). reply: u32 version number.
  *   deprecate  request: u32 version number. reply: empty.
  *   retire     request: u32 version number. reply: empty.
+ *   purge      request: u32 version number of a retired version. reply: empty. The text of the
+ *              version is deleted; the number stays retired.
  *   show       request: u32 version number, 0 for the newest accepted. reply: u32 number, u8 state,
  *              3 zero bytes, bundle.
  *   list       request: empty. reply: u32 count, then per version u32 number, u8 state, 3 zero.
@@ -66,6 +68,8 @@ int rr_pb_op_deprecate(const rr_pb_backend_t *be, const rr_pb_alloc_t *scratch, 
                        size_t len, rr_pb_reply_t *reply);
 int rr_pb_op_retire(const rr_pb_backend_t *be, const rr_pb_alloc_t *scratch, const uint8_t *body,
                     size_t len, rr_pb_reply_t *reply);
+int rr_pb_op_purge(const rr_pb_backend_t *be, const rr_pb_alloc_t *scratch, const uint8_t *body,
+                   size_t len, rr_pb_reply_t *reply);
 int rr_pb_op_show(const rr_pb_backend_t *be, const rr_pb_alloc_t *scratch, const uint8_t *body,
                   size_t len, rr_pb_reply_t *reply);
 int rr_pb_op_list(const rr_pb_backend_t *be, const rr_pb_alloc_t *scratch, const uint8_t *body,

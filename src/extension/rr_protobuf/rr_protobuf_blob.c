@@ -77,16 +77,26 @@ static void *alloc_zeroed(const rr_pb_alloc_t *a, size_t n, size_t each)
 	return p;
 }
 
-static rr_pb_blob_err_t read_bundle(const rr_pb_alloc_t *alloc, reader_t *r, rr_pb_ver_t *out)
+static rr_pb_blob_err_t read_bundle(const rr_pb_alloc_t *alloc, reader_t *r, rr_pb_ver_t *out,
+                                    bool allow_purged)
 {
 	uint32_t root_len;
 	uint32_t files;
 	const uint8_t *b;
 	size_t text_total = 0;
 
-	if (!get16(r, &root_len) || root_len == 0 || root_len > RR_PB_MAX_NAME_BYTES ||
-	    !take(r, root_len, &b)) {
+	if (!get16(r, &root_len) || root_len > RR_PB_MAX_NAME_BYTES || !take(r, root_len, &b)) {
 		return RR_PB_BLOB_CORRUPT;
+	}
+
+	if (root_len == 0) {
+		uint32_t none;
+
+		if (!allow_purged || !get16(r, &none) || none != 0) {
+			return RR_PB_BLOB_CORRUPT;
+		}
+
+		return RR_PB_BLOB_OK;
 	}
 
 	out->root.text = (const char *) b;
@@ -145,7 +155,7 @@ rr_pb_blob_err_t rr_pb_bundle_decode(const rr_pb_alloc_t *alloc, const uint8_t *
 
 	memset(out, 0, sizeof(*out));
 
-	rr_pb_blob_err_t rc = read_bundle(alloc, &r, out);
+	rr_pb_blob_err_t rc = read_bundle(alloc, &r, out, false);
 
 	return rc == RR_PB_BLOB_OK && r.left != 0 ? RR_PB_BLOB_CORRUPT : rc;
 }
@@ -154,6 +164,10 @@ size_t rr_pb_bundle_size(const rr_pb_ver_t *v)
 {
 	size_t total = 4u + v->root.len;
 	size_t text_total = 0;
+
+	if (rr_pb_ver_purged(v)) {
+		return 4;
+	}
 
 	if (v->root.len == 0 || v->root.len > RR_PB_MAX_NAME_BYTES || v->file_count == 0 ||
 	    v->file_count > RR_PB_MAX_BUNDLE_FILES) {
@@ -182,6 +196,11 @@ size_t rr_pb_bundle_encode(const rr_pb_ver_t *v, uint8_t *out, size_t cap)
 
 	if (size == 0 || size > cap) {
 		return 0;
+	}
+
+	if (rr_pb_ver_purged(v)) {
+		memset(o, 0, 4);
+		return 4;
 	}
 
 	put16(o, (uint32_t) v->root.len);
@@ -263,7 +282,7 @@ rr_pb_blob_err_t rr_pb_blob_decode(const rr_pb_alloc_t *alloc, const uint8_t *bu
 			return RR_PB_BLOB_LIMIT;
 		}
 
-		rr_pb_blob_err_t rc = read_bundle(alloc, &r, v);
+		rr_pb_blob_err_t rc = read_bundle(alloc, &r, v, head[4] == RR_PB_VS_RETIRED);
 
 		if (rc != RR_PB_BLOB_OK) {
 			return rc;
@@ -291,7 +310,8 @@ size_t rr_pb_blob_size(const rr_pb_blob_t *b)
 		const rr_pb_ver_t *v = &b->versions[i];
 		size_t bundle = rr_pb_bundle_size(v);
 
-		if (bundle == 0 || v->state > RR_PB_VS_RETIRED || v->number == 0 ||
+		if (bundle == 0 || v->state > RR_PB_VS_RETIRED ||
+		    (rr_pb_ver_purged(v) && v->state != RR_PB_VS_RETIRED) || v->number == 0 ||
 		    v->number >= b->next_version || (i > 0 && v->number <= b->versions[i - 1].number)) {
 			return 0;
 		}
