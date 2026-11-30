@@ -104,7 +104,8 @@ static rr_status_t encoded_size(const rr_meta_t *m, size_t *out)
 	for (size_t i = 0; i < m->member_count; i++) {
 		size_t host_len = strnlen(m->members[i].host, RR_META_HOST_MAX);
 
-		if (host_len >= RR_META_HOST_MAX || m->members[i].id == 0) {
+		if (host_len >= RR_META_HOST_MAX || m->members[i].id == 0 ||
+		    (m->members[i].voting && m->members[i].read_only)) {
 			return RR_ERR_INVALID;
 		}
 
@@ -246,7 +247,8 @@ static void encode(const rr_meta_t *m, uint8_t *buf, size_t size)
 		size_t host_len = strlen(mb->host);
 
 		rr_put_le32(p, mb->id);
-		p[4] = mb->voting;
+		p[4] = (uint8_t) ((mb->voting ? RR_META_MEMBER_VOTING : 0u) |
+		                  (mb->read_only ? RR_META_MEMBER_READ_ONLY : 0u));
 		p[5] = (uint8_t) host_len;
 		rr_put_le16(p + 6, mb->port);
 		memcpy(p + RR_META_MEMBER_BYTES, mb->host, host_len);

@@ -1521,12 +1521,13 @@ static int test_node_list_frames(void)
 	memset(&m, 0, sizeof(m));
 	m.request_id = 5;
 	m.count = 2;
-	m.rows[0] = (rr_net_node_row_t) {.id = 1,
-	                                 .flags = RR_NET_NODE_VOTING | RR_NET_NODE_SELF,
-	                                 .state = RR_NET_HEALTH_STATE_OK,
-	                                 .port = 7000,
-	                                 .age_ms = 0,
-	                                 .host = "node-a"};
+	m.rows[0] =
+	    (rr_net_node_row_t) {.id = 1,
+		                     .flags = RR_NET_NODE_VOTING | RR_NET_NODE_SELF | RR_NET_NODE_READ_ONLY,
+		                     .state = RR_NET_HEALTH_STATE_OK,
+		                     .port = 7000,
+		                     .age_ms = 0,
+		                     .host = "node-a"};
 	m.rows[1] = (rr_net_node_row_t) {.id = 2,
 	                                 .flags = RR_NET_NODE_LEADER,
 	                                 .state = RR_NET_NODE_STATE_UNKNOWN,
@@ -1540,6 +1541,7 @@ static int test_node_list_frames(void)
 	CHECK(rr_net_node_list_ok_decode(b, len, &m2) == RR_OK);
 	CHECK(m2.request_id == 5 && m2.count == 2 && m2.rows[0].id == 1 && m2.rows[0].port == 7000);
 	CHECK(strcmp(m2.rows[0].host, "node-a") == 0 && m2.rows[1].host[0] == '\0');
+	CHECK(m2.rows[0].flags == (RR_NET_NODE_VOTING | RR_NET_NODE_SELF | RR_NET_NODE_READ_ONLY));
 	CHECK(m2.rows[1].state == RR_NET_NODE_STATE_UNKNOWN &&
 	      m2.rows[1].age_ms == RR_NET_NODE_AGE_NONE);
 
@@ -1560,7 +1562,7 @@ static int test_node_list_frames(void)
 	m.rows[0].state = 3;
 	CHECK(rr_net_node_list_ok_encode(&m, b, &len) == RR_ERR_INVALID);
 	m.rows[0].state = RR_NET_HEALTH_STATE_OK;
-	m.rows[0].flags = 8;
+	m.rows[0].flags = 16;
 	CHECK(rr_net_node_list_ok_encode(&m, b, &len) == RR_ERR_INVALID);
 	m.rows[0].flags = 0;
 	memset(m.rows[0].host, 'h', RR_NET_NODE_HOST_MAX + 1u);

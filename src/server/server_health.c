@@ -232,7 +232,8 @@ static void fill_row(struct rr_server *srv, const rr_consensus_member_t *m, int3
 	r->state = RR_NET_NODE_STATE_UNKNOWN;
 	snprintf(r->host, sizeof(r->host), "%s", m->host);
 	r->flags = (uint8_t) ((m->voting ? RR_NET_NODE_VOTING : 0u) |
-	                      (m->id == leader ? RR_NET_NODE_LEADER : 0u));
+	                      (m->id == leader ? RR_NET_NODE_LEADER : 0u) |
+	                      (m->read_only ? RR_NET_NODE_READ_ONLY : 0u));
 
 	if (m->id == (int32_t) srv->cfg.global.node_id) {
 		r->flags |= RR_NET_NODE_SELF;

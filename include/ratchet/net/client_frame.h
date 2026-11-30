@@ -430,7 +430,7 @@ rr_status_t rr_net_health_ok_decode(const uint8_t *body, size_t len, rr_net_heal
 
 typedef struct rr_net_node_row {
 	int32_t id;
-	uint8_t flags; /* RR_NET_NODE_VOTING, _LEADER, _SELF */
+	uint8_t flags; /* RR_NET_NODE_VOTING, _LEADER, _SELF, _READ_ONLY */
 	uint8_t state; /* RR_NET_HEALTH_STATE_* or RR_NET_NODE_STATE_UNKNOWN */
 	uint16_t port;
 	uint32_t reasons;

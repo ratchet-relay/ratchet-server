@@ -17,8 +17,13 @@
 #define RR_META_TOPIC_BYTES 16u
 /* After the topic fields: name length, encrypted, reserved (2), max message, segment. */
 #define RR_META_TOPIC_DEF_BYTES 16u
-/* member id, voting, host length, port, then the host bytes. A count (4) comes first. */
+/* member id, flags, host length, port, then the host bytes. A count (4) comes first. */
 #define RR_META_MEMBER_BYTES 8u
+/* Bits of the flags byte of a member. Both together are corrupt. */
+#define RR_META_MEMBER_VOTING 1u
+#define RR_META_MEMBER_READ_ONLY 2u
+#define RR_META_MEMBER_FLAGS (RR_META_MEMBER_VOTING | RR_META_MEMBER_READ_ONLY)
+
 /* After the members: table version (8), rule count (4), then each rule. */
 #define RR_META_ACL_HEAD_BYTES 12u
 /* actions, reserved, principal length (2), topic length (2), reserved (2), then both patterns. */

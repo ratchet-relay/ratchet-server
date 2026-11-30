@@ -20,7 +20,8 @@
 #define FILE_PATH DIR "/meta.mta"
 #define TMP_PATH DIR "/meta.mta.tmp"
 #define GROUP 7u
-#define RR_META_CRC_BYTES_TEST 4u /* the CRC32C at the end of the file */
+#define RR_META_FIXED_BYTES_TEST 52u /* up to the member count when there is no topic */
+#define RR_META_CRC_BYTES_TEST 4u    /* the CRC32C at the end of the file */
 
 static void clean(void)
 {
@@ -59,6 +60,7 @@ static int fill(rr_meta_t *m)
 	m->members[1].port = 7443;
 	snprintf(m->members[1].host, sizeof(m->members[1].host), "node2.example.org");
 	m->members[2].id = 5;
+	m->members[2].read_only = 1;
 	m->members[2].port = 9;
 	snprintf(m->members[2].host, sizeof(m->members[2].host), "10.0.0.5");
 	return 0;
@@ -72,6 +74,7 @@ static int same(const rr_meta_t *x, const rr_meta_t *y)
 
 	for (size_t i = 0; i < x->member_count; i++) {
 		CHECK(x->members[i].id == y->members[i].id && x->members[i].voting == y->members[i].voting);
+		CHECK(x->members[i].read_only == y->members[i].read_only);
 		CHECK(x->members[i].port == y->members[i].port);
 		CHECK(strcmp(x->members[i].host, y->members[i].host) == 0);
 	}
@@ -323,6 +326,40 @@ static int test_member_limits(void)
 	CHECK(rr_meta_save(DIR, &m) == RR_ERR_INVALID);
 	m.member_count = RR_META_MEMBERS_MAX + 1;
 	CHECK(rr_meta_save(DIR, &m) == RR_ERR_INVALID);
+
+	/* A member cannot vote and be read-only at once. */
+	m.member_count = 1;
+	memset(m.members[0].host, 0, sizeof(m.members[0].host));
+	m.members[0].voting = 1;
+	m.members[0].read_only = 1;
+	CHECK(rr_meta_save(DIR, &m) == RR_ERR_INVALID);
+	m.members[0].voting = 0;
+	CHECK(rr_meta_save(DIR, &m) == RR_OK);
+
+	/* The flags byte of the first member, with a good CRC: both bits, or an unknown bit, is damage. */
+	rr_meta_t in;
+	uint8_t buf[256];
+	size_t len = 0;
+	const size_t flags_at = RR_META_FIXED_BYTES_TEST + 4u + 4u;
+
+	CHECK(read_all(FILE_PATH, buf, sizeof(buf), &len) == 0 && buf[flags_at] == 2);
+
+	const uint8_t bad[] = {3, 4, 6};
+
+	for (size_t i = 0; i < sizeof(bad); i++) {
+		buf[flags_at] = bad[i];
+		rr_put_le32(buf + len - RR_META_CRC_BYTES_TEST,
+		            rr_crc32c(buf, len - RR_META_CRC_BYTES_TEST));
+		CHECK(write_all(FILE_PATH, buf, len) == 0);
+		CHECK(rr_meta_load(DIR, GROUP, &in) == RR_ERR_CORRUPT);
+	}
+
+	buf[flags_at] = 1;
+	rr_put_le32(buf + len - RR_META_CRC_BYTES_TEST, rr_crc32c(buf, len - RR_META_CRC_BYTES_TEST));
+	CHECK(write_all(FILE_PATH, buf, len) == 0);
+	CHECK(rr_meta_load(DIR, GROUP, &in) == RR_OK && in.members[0].voting == 1 &&
+	      in.members[0].read_only == 0);
+	rr_meta_free(&in);
 	rr_meta_free(&m);
 	clean();
 	return 0;

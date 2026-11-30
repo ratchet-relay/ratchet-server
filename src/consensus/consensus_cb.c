@@ -83,6 +83,7 @@ static void cb_membership(raft_server_t *raft, void *udata, raft_node_t *node, r
 		}
 
 		m.voting = (uint8_t) (ch.op != RR_CONFIG_ADD_NONVOTING);
+		m.read_only = ch.read_only ? 1u : 0u;
 		m.port = ch.port;
 		memcpy(m.host, ch.host,
 		       sizeof(ch.host) < sizeof(m.host) ? sizeof(ch.host) : sizeof(m.host));

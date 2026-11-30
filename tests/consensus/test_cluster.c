@@ -927,7 +927,22 @@ static int voting_in_table(const node_t *n, int32_t id, size_t *count)
 	return -1;
 }
 
-/* A node joins without a vote, catches up, is promoted, and a founder is removed. */
+/* The read-only flag of a member in the table of a node, or -1 when it is not a member. */
+static int read_only_in_table(const node_t *n, int32_t id)
+{
+	rr_consensus_member_t tab[RR_CONSENSUS_MEMBERS_MAX];
+	size_t total = rr_consensus_members(n->c, tab, RR_CONSENSUS_MEMBERS_MAX);
+
+	for (size_t i = 0; i < total; i++) {
+		if (tab[i].id == id) {
+			return tab[i].read_only;
+		}
+	}
+
+	return -1;
+}
+
+/* A node joins read-only, catches up, is promoted (which clears the flag), and a founder goes. */
 static int test_membership(void)
 {
 	sim_t *s = &g_sim;
@@ -959,12 +974,12 @@ static int test_membership(void)
 	CHECK(sim_run(s, 3000) == 0);
 	CHECK(!rr_consensus_is_leader(j->c) && rr_consensus_term(j->c) == 0 && j->log_n == 0);
 
-	CHECK(rr_consensus_member_add(f->c, 4, "n4.example", 7443) == RR_ERR_DENIED);
+	CHECK(rr_consensus_member_add(f->c, 4, "n4.example", 7443, false) == RR_ERR_DENIED);
 	CHECK(rr_consensus_member_promote(l->c, 4) == RR_ERR_INVALID);
-	CHECK(rr_consensus_member_add(l->c, 1, "x", 1) == RR_ERR_INVALID);
-	CHECK(rr_consensus_member_add(l->c, 4, "bad host", 7443) == RR_ERR_INVALID);
-	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443) == RR_OK);
-	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443) == RR_ERR_INVALID);
+	CHECK(rr_consensus_member_add(l->c, 1, "x", 1, false) == RR_ERR_INVALID);
+	CHECK(rr_consensus_member_add(l->c, 4, "bad host", 7443, false) == RR_ERR_INVALID);
+	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443, true) == RR_OK);
+	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443, false) == RR_ERR_INVALID);
 	CHECK(rr_consensus_member_promote(l->c, 4) == RR_ERR_INVALID);
 
 	/* The node catches up from the start of the log. */
@@ -974,11 +989,15 @@ static int test_membership(void)
 	CHECK(has_event(l, 1, 4, 7443, "n4.example") && has_event(f, 1, 4, 7443, "n4.example"));
 	CHECK(voting_in_table(l, 4, &n_members) == 0 && n_members == 4);
 	CHECK(voting_in_table(j, 4, &n_members) == 0);
+	CHECK(read_only_in_table(l, 4) == 1 && read_only_in_table(f, 4) == 1 &&
+	      read_only_in_table(j, 4) == 1);
 
-	/* Promotion makes it a voter in every table. */
+	/* Promotion makes it a voter in every table and clears the flag. */
 	CHECK(rr_consensus_member_promote(l->c, 4) == RR_OK);
 	CHECK(sim_run(s, 2000) == 0);
 	CHECK(voting_in_table(l, 4, &n_members) == 1 && voting_in_table(j, 4, &n_members) == 1);
+	CHECK(read_only_in_table(l, 4) == 0 && read_only_in_table(f, 4) == 0 &&
+	      read_only_in_table(j, 4) == 0);
 
 	for (uint8_t t = 10; t <= 12; t++) {
 		CHECK(propose_tag(l, t) == 0);

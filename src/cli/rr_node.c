@@ -135,7 +135,7 @@ int main(int argc, char **argv)
 	}
 
 	qsort(nodes, count, sizeof(*nodes), by_id);
-	printf("%-6s %-9s %-7s %-24s %-10s %s\n", "ID", "ROLE", "VOTING", "ADDRESS", "HEALTH",
+	printf("%-6s %-9s %-9s %-24s %-10s %s\n", "ID", "ROLE", "VOTING", "ADDRESS", "HEALTH",
 	       "REASONS");
 
 	for (size_t i = 0; i < count; i++) {
@@ -149,8 +149,9 @@ int main(int argc, char **argv)
 		}
 
 		reasons_text(nodes[i].reasons, why, sizeof(why));
-		printf("%-6d %-9s %-7s %-24s %-10s %s\n", (int) nodes[i].id,
-		       nodes[i].leader ? "leader" : "follower", nodes[i].voting ? "yes" : "no", addr,
+		printf("%-6d %-9s %-9s %-24s %-10s %s\n", (int) nodes[i].id,
+		       nodes[i].leader ? "leader" : "follower",
+		       nodes[i].voting ? "yes" : (nodes[i].read_only ? "read-only" : "no"), addr,
 		       state_name(nodes[i].state), why);
 
 		if (nodes[i].state == RRC_HEALTH_UNHEALTHY) {

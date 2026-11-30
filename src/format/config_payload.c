@@ -19,7 +19,7 @@ static int valid(const rr_config_change_t *c)
 	}
 
 	if (c->op != RR_CONFIG_ADD_NONVOTING) {
-		return c->port == 0 && host_len == 0;
+		return c->port == 0 && host_len == 0 && !c->read_only;
 	}
 
 	if (c->port == 0 || host_len == 0) {
@@ -45,7 +45,8 @@ rr_status_t rr_config_payload_encode(const rr_config_change_t *c, uint8_t *out, 
 
 	out[0] = (uint8_t) RR_CONFIG_PAYLOAD_VERSION;
 	out[1] = (uint8_t) c->op;
-	rr_put_le16(out + 2, 0);
+	out[2] = c->read_only ? (uint8_t) RR_CONFIG_FLAG_READ_ONLY : 0u;
+	out[3] = 0;
 	rr_put_le32(out + 4, (uint32_t) c->node_id);
 	rr_put_le16(out + 8, c->port);
 	out[10] = (uint8_t) host_len;
@@ -58,7 +59,7 @@ rr_status_t rr_config_payload_encode(const rr_config_change_t *c, uint8_t *out, 
 rr_status_t rr_config_payload_decode(const uint8_t *in, size_t len, rr_config_change_t *out)
 {
 	if (len < RR_CONFIG_PAYLOAD_FIXED_BYTES || in[0] != RR_CONFIG_PAYLOAD_VERSION ||
-	    rr_get_le16(in + 2) != 0) {
+	    (in[2] & ~RR_CONFIG_FLAG_READ_ONLY) != 0 || in[3] != 0) {
 		return RR_ERR_CORRUPT;
 	}
 
@@ -72,6 +73,7 @@ rr_status_t rr_config_payload_decode(const uint8_t *in, size_t len, rr_config_ch
 
 	memset(out, 0, sizeof(*out));
 	out->op = (rr_config_op_t) in[1];
+	out->read_only = (in[2] & RR_CONFIG_FLAG_READ_ONLY) != 0;
 	out->node_id = (int32_t) id;
 	out->port = rr_get_le16(in + 8);
 	memcpy(out->host, in + RR_CONFIG_PAYLOAD_FIXED_BYTES, host_len);

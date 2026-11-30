@@ -30,14 +30,16 @@ static rr_status_t decode_members(const uint8_t *buf, size_t body, size_t pos, r
 
 		rr_meta_member_t *mb = &out->members[i];
 		size_t host_len = buf[pos + 5];
+		uint8_t flags = buf[pos + 4];
 
 		mb->id = rr_get_le32(buf + pos);
-		mb->voting = buf[pos + 4];
+		mb->voting = (flags & RR_META_MEMBER_VOTING) != 0;
+		mb->read_only = (flags & RR_META_MEMBER_READ_ONLY) != 0;
 		mb->port = rr_get_le16(buf + pos + 6);
 		pos += RR_META_MEMBER_BYTES;
 
-		if (mb->id == 0 || mb->voting > 1 || host_len >= RR_META_HOST_MAX ||
-		    body - pos < host_len) {
+		if (mb->id == 0 || (flags & ~RR_META_MEMBER_FLAGS) != 0 || (mb->voting && mb->read_only) ||
+		    host_len >= RR_META_HOST_MAX || body - pos < host_len) {
 			return RR_ERR_CORRUPT;
 		}
 

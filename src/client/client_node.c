@@ -53,6 +53,7 @@ rrc_status_t rrc_node_list(rrc_conn_t *c, rrc_node_t **nodes, size_t *count)
 		out[i].voting = (r->flags & RR_NET_NODE_VOTING) != 0;
 		out[i].leader = (r->flags & RR_NET_NODE_LEADER) != 0;
 		out[i].self = (r->flags & RR_NET_NODE_SELF) != 0;
+		out[i].read_only = (r->flags & RR_NET_NODE_READ_ONLY) != 0;
 		out[i].state = r->state;
 		out[i].reasons = r->reasons;
 		out[i].report_age_ms = r->age_ms;

@@ -1,6 +1,7 @@
 #ifndef RR_CONFIG_PAYLOAD_H
 #define RR_CONFIG_PAYLOAD_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -8,14 +9,18 @@
 
 /*
  * The payload of a CONFIG log entry (a membership change), little endian: version (1), operation
- * (1), reserved (2, zero), node id (4), port (2), host length (1), host bytes. A node is added as
- * a non-voting member, promoted to voting once it has caught up, and removed. One node per entry.
- * Add carries the address of the node. Promote and remove carry the id only: port 0, no host.
+ * (1), flags (1), reserved (1, zero), node id (4), port (2), host length (1), host bytes. A node is
+ * added as a non-voting member, promoted to voting once it has caught up, and removed. One node per
+ * entry. Add carries the address of the node and the flags. Promote and remove carry the id only:
+ * flags 0, port 0, no host.
  */
 
 #define RR_CONFIG_PAYLOAD_VERSION 1u
 #define RR_CONFIG_PAYLOAD_FIXED_BYTES 11u
 #define RR_CONFIG_HOST_MAX 63u
+
+/* A read-only node stays non-voting until a promote. Add only. */
+#define RR_CONFIG_FLAG_READ_ONLY 1u
 #define RR_CONFIG_PAYLOAD_MAX_BYTES (RR_CONFIG_PAYLOAD_FIXED_BYTES + RR_CONFIG_HOST_MAX)
 
 typedef enum rr_config_op {
@@ -29,6 +34,7 @@ typedef struct rr_config_change {
 	int32_t node_id;                   /* 1 to INT32_MAX */
 	uint16_t port;                     /* add only */
 	char host[RR_CONFIG_HOST_MAX + 1]; /* add only: letters, digits and . - : [ ] _ */
+	bool read_only;                    /* add only: RR_CONFIG_FLAG_READ_ONLY */
 } rr_config_change_t;
 
 /* RR_ERR_INVALID for a bad operation, id, port or host. out has RR_CONFIG_PAYLOAD_MAX_BYTES. */

@@ -76,7 +76,8 @@ typedef rr_status_t (*rr_consensus_read_fn)(void *ctx, const rr_consensus_entry_
 /* A node of the group. This node has no address (port 0): it is not dialed by itself. */
 typedef struct rr_consensus_member {
 	int32_t id;
-	uint8_t voting; /* 0 for a non-voting member */
+	uint8_t voting;    /* 0 for a non-voting member */
+	uint8_t read_only; /* 1: stays non-voting until a promote. Never set with voting */
 	uint16_t port;
 	char host[RR_CONSENSUS_HOST_MAX];
 } rr_consensus_member_t;
@@ -229,7 +230,8 @@ uint64_t rr_consensus_peer_floor(const rr_consensus_t *c, int32_t *slowest);
  * RR_ERR_TIMEOUT when another voting change is in progress: try again. The node is added without
  * a vote. Promote it after the log shows it caught up.
  */
-rr_status_t rr_consensus_member_add(rr_consensus_t *c, int32_t id, const char *host, uint16_t port);
+rr_status_t rr_consensus_member_add(rr_consensus_t *c, int32_t id, const char *host, uint16_t port,
+                                    bool read_only);
 rr_status_t rr_consensus_member_promote(rr_consensus_t *c, int32_t id);
 rr_status_t rr_consensus_member_remove(rr_consensus_t *c, int32_t id);
 

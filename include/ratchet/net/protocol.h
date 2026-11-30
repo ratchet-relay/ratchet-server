@@ -170,7 +170,7 @@
  *   NODE_LIST:       request id (4). It needs monitor or admin on "*". Any node answers from its
  *                    own view, so it is never redirected.
  *   NODE_LIST_OK:    request id (4), node count (4), then one row per member: node id (4), flags (1:
- *                    bit 0 voting, bit 1 leader, bit 2 the node that answered), state (1: the HEALTH_OK
+ *                    bit 0 voting, bit 1 leader, bit 2 the node that answered, bit 3 read-only), state (1: the HEALTH_OK
  *                    states, or 255 when this node has no recent report), port (2), reasons (4),
  *                    report age in ms (4, 0xFFFFFFFF when there is no report), host length (1), host
  *                    (at most 63 bytes). The row of the answering node is its live state with age 0.
@@ -250,6 +250,7 @@
 #define RR_NET_NODE_VOTING 1u
 #define RR_NET_NODE_LEADER 2u
 #define RR_NET_NODE_SELF 4u
+#define RR_NET_NODE_READ_ONLY 8u
 #define RR_NET_NODE_STATE_UNKNOWN 255u
 #define RR_NET_NODE_AGE_NONE 0xFFFFFFFFu
 
