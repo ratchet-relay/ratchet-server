@@ -44,3 +44,11 @@ target_link_libraries(test_rr_node PRIVATE rr_testcluster)
 add_dependencies(test_rr_node rr_node)
 add_test(NAME rr_node COMMAND test_rr_node)
 set_tests_properties(rr_node PROPERTIES TIMEOUT 180)
+
+add_executable(test_rr_protobuf test_rr_protobuf.c)
+target_compile_definitions(test_rr_protobuf PRIVATE
+	RR_PROTOBUF_TOOL_PATH="$<TARGET_FILE:rr_protobuf_tool>" EXT_PROTOBUF="$<TARGET_FILE:rr_protobuf>")
+target_link_libraries(test_rr_protobuf PRIVATE rr_testcluster rr_client)
+add_dependencies(test_rr_protobuf rr_protobuf_tool rr_protobuf)
+add_test(NAME rr_protobuf_tool COMMAND test_rr_protobuf)
+set_tests_properties(rr_protobuf_tool PROPERTIES TIMEOUT 180)
