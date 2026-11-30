@@ -94,6 +94,19 @@ static bool write_all(const client_t *k, const uint8_t *buf, size_t len)
 	return true;
 }
 
+/* A body above the reply array: the header and the body go out as two writes. */
+static bool send_big_frame(const client_t *k, uint8_t type, const uint8_t *body, size_t len)
+{
+	uint8_t hdr[RR_NET_FRAME_HEADER_BYTES];
+
+	if (len > RR_NET_CLIENT_BODY_MAX) {
+		return false;
+	}
+
+	rr_net_frame_header_encode(hdr, type, body, (uint32_t) len);
+	return write_all(k, hdr, sizeof(hdr)) && write_all(k, body, len);
+}
+
 static bool send_frame(const client_t *k, uint8_t type, const uint8_t *body, size_t len)
 {
 	uint8_t frame[RR_NET_FRAME_HEADER_BYTES + RR_NET_CLIENT_REPLY_MAX];
@@ -284,7 +297,12 @@ static bool serve_request(const client_t *k, const rr_net_client_slot_t *s, conn
 		}
 	}
 
-	return reply.type == 0 || send_frame(k, reply.type, reply.body, reply.len);
+	bool sent =
+	    reply.type == 0 || (reply.big != NULL ? send_big_frame(k, reply.type, reply.big, reply.len)
+	                                          : send_frame(k, reply.type, reply.body, reply.len));
+
+	rr_free(reply.big);
+	return sent;
 }
 
 /* Read what the client has sent. Handles one whole request when its header is complete. */

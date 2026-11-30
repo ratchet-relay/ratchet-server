@@ -333,6 +333,16 @@ rr_status_t rr_net_ext_command_decode(const uint8_t *body, size_t len, rr_net_ex
 	return RR_OK;
 }
 
+void rr_net_ext_command_ok_head_encode(uint32_t request_id, uint32_t code, size_t text_len,
+                                       size_t reply_len, uint8_t out[RR_NET_EXT_COMMAND_OK_FIXED])
+{
+	rr_put_le32(out, request_id);
+	rr_put_le32(out + 4, code);
+	rr_put_le16(out + 8, (uint16_t) text_len);
+	rr_put_le16(out + 10, 0);
+	rr_put_le32(out + 12, (uint32_t) reply_len);
+}
+
 rr_status_t rr_net_ext_command_ok_encode(const rr_net_ext_command_ok_t *m, uint8_t *out, size_t cap,
                                          size_t *len)
 {
@@ -345,11 +355,7 @@ rr_status_t rr_net_ext_command_ok_encode(const rr_net_ext_command_ok_t *m, uint8
 		return RR_ERR_INVALID;
 	}
 
-	rr_put_le32(out, m->request_id);
-	rr_put_le32(out + 4, m->code);
-	rr_put_le16(out + 8, (uint16_t) tn);
-	rr_put_le16(out + 10, 0);
-	rr_put_le32(out + 12, (uint32_t) m->reply_len);
+	rr_net_ext_command_ok_head_encode(m->request_id, m->code, tn, m->reply_len, out);
 	memcpy(out + RR_NET_EXT_COMMAND_OK_FIXED, m->text, tn);
 
 	if (m->reply_len != 0) {

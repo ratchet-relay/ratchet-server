@@ -23,7 +23,8 @@ typedef struct client_req {
 	const uint8_t *body;
 	size_t len;
 	rr_net_client_reply_t *reply;
-	bool done; /* guarded by cl_mu */
+	bool done;    /* guarded by cl_mu */
+	bool ext_run; /* an EXT_COMMAND that passed the checks: the client thread runs it */
 
 	/* A request that waits for its log entry to be applied. Raft thread. */
 	uint32_t request_id;
@@ -88,6 +89,14 @@ void rr_srvcl_set_error(rr_net_client_reply_t *r, uint32_t request_id, uint16_t 
 
 /* The reply is complete: wake the client thread. It owns the request again after this. */
 void rr_srvcl_complete(struct rr_server *srv, client_req_t *req);
+
+/*
+ * EXT_COMMAND (server_extcmd.c). check runs on the Raft thread and completes the request: it sets
+ * ext_run when the client thread should call the handler, else it fills an error. run is for the
+ * client thread, after the request is complete, and fills the reply.
+ */
+void rr_srvextcmd_check(struct rr_server *srv, client_req_t *req);
+void rr_srvextcmd_run(client_req_t *req);
 
 /* Point the client at the leader, or tell it that no leader is known. */
 void rr_srvcl_redirect(struct rr_server *srv, uint32_t request_id, rr_net_client_reply_t *reply);
