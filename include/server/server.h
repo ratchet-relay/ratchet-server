@@ -355,7 +355,8 @@ typedef struct rr_server_extfile_spec {
  * when the file version on this node is not expected_version, RR_ERR_TIMEOUT while an earlier file
  * change of this node is not applied, RR_ERR_NOMEM for a full queue. Every node applies the entry
  * in log order and ignores it with a warning when its file has another version. A new file has
- * version 1, each write adds 1, a remove starts again at 0.
+ * version 1, each write adds 1, and a remove leaves a marker with the next version, so the
+ * version of a name only goes up.
  */
 rr_status_t rr_server_ext_file_propose(rr_server_t *srv, const rr_server_extfile_spec_t *spec,
                                        uint64_t *index);

@@ -40,9 +40,30 @@ rr_status_t rr_server_ext_file_get(const rr_server_t *srv, const char *ext, cons
 	return rr_extfile_read(srv->cfg.global.datadir, ext, name, version, data, len);
 }
 
-static bool file_pending(const struct rr_server *srv)
+/*
+ * The slot for a change of this file: the slot of an earlier change that is applied now, or a free
+ * one. NULL when this file has a change that waits (the expected-version guard needs it applied
+ * first), or when every slot waits for another file.
+ */
+static rr_srv_extfile_slot_t *file_slot(struct rr_server *srv, const char *ext, const char *name)
 {
-	return srv->extfile_index > rr_consensus_applied_index(srv->consensus);
+	uint64_t applied = rr_consensus_applied_index(srv->consensus);
+	size_t free_slot = RR_SERVER_EXTFILE_PENDING_MAX;
+
+	for (size_t i = 0; i < RR_SERVER_EXTFILE_PENDING_MAX; i++) {
+		bool waits = srv->extfile_pending[i].index > applied;
+
+		if (waits && strcmp(srv->extfile_pending[i].ext, ext) == 0 &&
+		    strcmp(srv->extfile_pending[i].name, name) == 0) {
+			return NULL;
+		}
+
+		if (!waits && free_slot == RR_SERVER_EXTFILE_PENDING_MAX) {
+			free_slot = i;
+		}
+	}
+
+	return free_slot == RR_SERVER_EXTFILE_PENDING_MAX ? NULL : &srv->extfile_pending[free_slot];
 }
 
 static rr_status_t fill_payload(void *ctx, uint8_t *out, size_t len)
@@ -88,7 +109,9 @@ rr_status_t rr_server_ext_file_propose(rr_server_t *srv, const rr_server_extfile
 		return RR_ERR_INVALID;
 	}
 
-	if (file_pending(srv)) {
+	rr_srv_extfile_slot_t *slot = file_slot(srv, spec->ext, spec->name);
+
+	if (slot == NULL) {
 		return RR_ERR_TIMEOUT;
 	}
 
@@ -114,6 +137,9 @@ rr_status_t rr_server_ext_file_propose(rr_server_t *srv, const rr_server_extfile
 		return st;
 	}
 
-	srv->extfile_index = *index;
+	memset(slot, 0, sizeof(*slot));
+	memcpy(slot->ext, spec->ext, strlen(spec->ext));
+	memcpy(slot->name, spec->name, strlen(spec->name));
+	slot->index = *index;
 	return RR_OK;
 }

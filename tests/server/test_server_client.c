@@ -1507,14 +1507,19 @@ static int gfile_call(rrt_client_t *c, uint32_t rid, const char *op, uint32_t ve
 	uint8_t type = 0;
 	size_t got = 0;
 
-	if (strcmp(op, "gget") != 0) {
+	bool named = strcmp(op, "gdrop") != 0 && strcmp(op, "gheld") != 0;
+	bool versioned = strcmp(op, "gput") == 0 || strcmp(op, "grm") == 0;
+
+	if (versioned) {
 		for (int i = 0; i < 4; i++) {
 			body[n++] = (uint8_t) (version >> (8 * i));
 		}
 	}
 
-	memcpy(body + n, name, 2);
-	n += 2;
+	if (named) {
+		memcpy(body + n, name, 2);
+		n += 2;
+	}
 
 	if (strcmp(op, "gput") == 0) {
 		memset(body + n, 'q', len);
@@ -1714,6 +1719,37 @@ static int test_ext_command(void)
 		CHECK(gfile_call(&admin, 50, "grm", 1, "g2", 0, &ok) == 0 && ok.code == 0);
 		CHECK(gfile_call(&admin, 51, "gget", 0, "g2", 0, &ok) == 0);
 		CHECK(ok.code == -RR_EXT_FILE_NOT_FOUND);
+
+		/* The remove left a marker with version 2: a create goes on from it, not from 0. */
+		CHECK(gfile_call(&admin, 52, "gput", 0, "g2", 10, &ok) == 0);
+		CHECK(ok.code == -RR_EXT_FILE_CONFLICT);
+		CHECK(gfile_call(&admin, 53, "gput", 2, "g2", 10, &ok) == 0);
+		CHECK(ok.code == 0 && ok.reply[0] == 3);
+
+		/* A pin gives the file and its version, and a file that is not there is NOT_FOUND. */
+		CHECK(gfile_call(&admin, 54, "gpin", 0, "g2", 0, &ok) == 0);
+		CHECK(ok.code == 0 && ok.reply[0] == 3 && ok.reply[4] == 10 && ok.reply[8] == 'q');
+		CHECK(gfile_call(&admin, 55, "gpin", 0, "g3", 0, &ok) == 0);
+		CHECK(ok.code == -RR_EXT_FILE_NOT_FOUND);
+
+		/* A held pin keeps its content when the file changes, a new pin sees the change. */
+		CHECK(gfile_call(&admin, 56, "ghold", 0, "g2", 0, &ok) == 0);
+		CHECK(ok.code == 0 && ok.reply[0] == 3 && ok.reply[4] == 10);
+		CHECK(gfile_call(&admin, 57, "gput", 3, "g2", 4, &ok) == 0);
+		CHECK(ok.code == 0 && ok.reply[0] == 4);
+		CHECK(gfile_call(&admin, 58, "gpin", 0, "g2", 0, &ok) == 0);
+		CHECK(ok.code == 0 && ok.reply[0] == 4 && ok.reply[4] == 4);
+		CHECK(gfile_call(&admin, 59, "gheld", 0, "", 0, &ok) == 0);
+		CHECK(ok.code == 0 && ok.reply[0] == 3 && ok.reply[4] == 10 && ok.reply[8] == 'q');
+		CHECK(gfile_call(&admin, 60, "gdrop", 0, "", 0, &ok) == 0 && ok.code == 0);
+
+		/* A remove makes the pin NOT_FOUND and a create after it shows again. */
+		CHECK(gfile_call(&admin, 61, "grm", 4, "g2", 0, &ok) == 0 && ok.code == 0);
+		CHECK(gfile_call(&admin, 62, "gpin", 0, "g2", 0, &ok) == 0);
+		CHECK(ok.code == -RR_EXT_FILE_NOT_FOUND);
+		CHECK(gfile_call(&admin, 63, "gput", 5, "g2", 7, &ok) == 0 && ok.code == 0);
+		CHECK(gfile_call(&admin, 64, "gpin", 0, "g2", 0, &ok) == 0);
+		CHECK(ok.code == 0 && ok.reply[0] == 6 && ok.reply[4] == 7);
 	}
 
 	rrt_client_close(&user);

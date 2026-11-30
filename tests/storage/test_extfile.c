@@ -163,6 +163,29 @@ static int test_remove_and_list(void)
 	CHECK(rr_extfile_remove(BASE, "gamma", "a") == RR_OK);
 	g_seen = 0;
 	CHECK(rr_extfile_list(BASE, "alpha", count_name, NULL) == RR_OK && g_seen == 10);
+
+	/* A remove leaves a marker: the version goes on, the file is not listed or counted. */
+	uint8_t *got = NULL;
+	size_t len = 0;
+	uint32_t version = 0;
+	uint64_t used = 0;
+
+	CHECK(exists(DIR_A "/.tomb-a"));
+	CHECK(rr_extfile_version(BASE, "alpha", "a", &version) == RR_OK && version == 2);
+	CHECK(rr_extfile_read(BASE, "alpha", "a", &version, &got, &len) == RR_ERR_NOT_FOUND);
+	CHECK(rr_extfile_used(BASE, "alpha", "b", &used) == RR_OK && used == 0);
+
+	/* A second remove changes nothing. */
+	CHECK(rr_extfile_remove(BASE, "alpha", "a") == RR_OK);
+	CHECK(rr_extfile_version(BASE, "alpha", "a", &version) == RR_OK && version == 2);
+
+	/* A write after the remove goes on from the marker, and the marker goes away. */
+	CHECK(rr_extfile_write(BASE, "alpha", "a", 3, data, 1) == RR_OK);
+	CHECK(!exists(DIR_A "/.tomb-a"));
+	CHECK(rr_extfile_read(BASE, "alpha", "a", &version, &got, &len) == RR_OK && version == 3);
+	rr_free(got);
+	CHECK(rr_extfile_remove(BASE, "alpha", "a") == RR_OK);
+	CHECK(rr_extfile_version(BASE, "alpha", "a", &version) == RR_OK && version == 4);
 	clean();
 	return 0;
 }

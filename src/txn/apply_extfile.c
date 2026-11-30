@@ -1,5 +1,7 @@
+#include <stdbool.h>
 #include <stdint.h>
 
+#include "abi/hooks.h"
 #include "core/log.h"
 #include "format/extfile_payload.h"
 #include "txn_apply_internal.h"
@@ -52,12 +54,31 @@ rr_status_t rr_apply_extfile_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 		st = ops->file_write(ops->ctx, c.ext, c.name, version + 1u, c.data, c.len);
 	}
 
-	if (st == RR_OK) {
-		RR_LOG_INFO("extension file changed at log index %llu (extension = %s, file = %s, "
-		            "version = %u)",
-		            (unsigned long long) e->index, c.ext, c.name,
-		            (unsigned) (c.op == RR_EXTFILE_OP_REMOVE ? 0u : version + 1u));
+	if (st != RR_OK) {
+		return st;
 	}
 
-	return st;
+	bool removed = c.op == RR_EXTFILE_OP_REMOVE;
+	uint32_t now = version + 1u;
+
+	RR_LOG_INFO("extension file %s at log index %llu (extension = %s, file = %s, version = %u)",
+	            removed ? "removed" : "changed", (unsigned long long) e->index, c.ext, c.name,
+	            (unsigned) now);
+
+	rr_ext_file_change_event_t ev = {
+	    .version = now,
+	    .removed = removed ? 1u : 0u,
+	    .data_bytes = removed ? 0u : (uint32_t) c.len,
+	    .data = removed || c.len == 0 ? NULL : c.data,
+	    .ext = c.ext,
+	    .name = c.name,
+	};
+	int code = rr_hooks_on_file_changed(&ev);
+
+	if (code != 0) {
+		RR_LOG_WARN("extension file hook failed with code %d (extension = %s, file = %s)", code,
+		            c.ext, c.name);
+	}
+
+	return RR_OK;
 }

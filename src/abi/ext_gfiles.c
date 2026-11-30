@@ -14,6 +14,11 @@ void rr_hooks_set_file_ops(const rr_hooks_file_ops_t *ops)
 	atomic_store_explicit(&g_ops, ops, memory_order_release);
 }
 
+const rr_hooks_file_ops_t *rr_ext_gfile_ops(void)
+{
+	return atomic_load_explicit(&g_ops, memory_order_acquire);
+}
+
 static uint64_t quota_of(const ext_slot_t *s)
 {
 	uint64_t sum = 0;
@@ -136,6 +141,9 @@ static int file_load_global(void *host_ctx, const char *name, void **data, size_
 	if (rc == 0) {
 		*data = buf;
 		*len = n;
+	}
+
+	if (rc == 0 || rc == RR_EXT_FILE_NOT_FOUND) {
 		*version = v;
 	}
 

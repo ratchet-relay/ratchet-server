@@ -30,7 +30,8 @@ storage after_roll after roll
 storage after_detach after detach
 storage after_drop after drop
 storage after_alter after alter
-topic on_topic_ext_changed status topic_change"
+topic on_topic_ext_changed status topic_change
+storage on_file_changed status file_change"
 
 usage()
 {

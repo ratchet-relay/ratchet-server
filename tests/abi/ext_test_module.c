@@ -1347,6 +1347,100 @@ static int h_gget(void *ctx, const rr_ext_command_t *in, rr_ext_reply_t *out)
 	return 0;
 }
 
+/* Reply the version (4), the length (4) and the start of a pinned file. */
+static int reply_pin(rr_ext_reply_t *out, uint32_t version, const void *data, size_t len)
+{
+	size_t copy = len < out->cap - 8u ? len : out->cap - 8u;
+
+	write_u32(out->data, version);
+	write_u32(out->data + 4, (uint32_t) len);
+
+	if (copy != 0) {
+		memcpy(out->data + 8, data, copy);
+	}
+
+	out->len = 8u + copy;
+	return 0;
+}
+
+/* Body: a file name of 2 bytes. Pins the file, replies it and releases the pin. */
+static int h_gpin(void *ctx, const rr_ext_command_t *in, rr_ext_reply_t *out)
+{
+	(void) ctx;
+	char name[3] = {0};
+	const void *data = NULL;
+	size_t len = 0;
+	uint32_t version = 0;
+	rr_ext_version_t *pin = NULL;
+
+	if (in->body_len != 2u || out->cap < 8u) {
+		return 100;
+	}
+
+	memcpy(name, in->body, 2);
+
+	int rc = g_host->file_pin_global(g_host->host_ctx, name, &data, &len, &version, &pin);
+
+	if (rc != 0) {
+		return -rc;
+	}
+
+	reply_pin(out, version, data, len);
+	g_host->cell_unpin(g_host->host_ctx, pin);
+	return 0;
+}
+
+static rr_ext_version_t *g_held;
+static const void *g_held_data;
+static size_t g_held_len;
+static uint32_t g_held_version;
+
+/* Body: a file name of 2 bytes. Pins the file and keeps the pin until gdrop. */
+static int h_ghold(void *ctx, const rr_ext_command_t *in, rr_ext_reply_t *out)
+{
+	(void) ctx;
+	char name[3] = {0};
+
+	if (in->body_len != 2u || out->cap < 8u || g_held != NULL) {
+		return 100;
+	}
+
+	memcpy(name, in->body, 2);
+
+	int rc = g_host->file_pin_global(g_host->host_ctx, name, &g_held_data, &g_held_len,
+	                                 &g_held_version, &g_held);
+
+	return rc != 0 ? -rc : reply_pin(out, g_held_version, g_held_data, g_held_len);
+}
+
+/* Replies the file that gdrop's pin holds, as it was when pinned. */
+static int h_gheld(void *ctx, const rr_ext_command_t *in, rr_ext_reply_t *out)
+{
+	(void) ctx;
+	(void) in;
+
+	if (g_held == NULL || out->cap < 8u) {
+		return 100;
+	}
+
+	return reply_pin(out, g_held_version, g_held_data, g_held_len);
+}
+
+static int h_gdrop(void *ctx, const rr_ext_command_t *in, rr_ext_reply_t *out)
+{
+	(void) ctx;
+	(void) in;
+	(void) out;
+
+	if (g_held == NULL) {
+		return 100;
+	}
+
+	g_host->cell_unpin(g_host->host_ctx, g_held);
+	g_held = NULL;
+	return 0;
+}
+
 int rr_test_ext_late_command(void)
 {
 	rr_ext_command_def_t d = {sizeof(d), "late", RR_EXT_CMD_GLOBAL, RR_EXT_ACTION_ADMIN, h_echo};
@@ -1377,6 +1471,14 @@ static int declare_commands(const rr_ext_host_t *h)
 	rr_ext_command_def_t grm = {sizeof(grm), "grm", RR_EXT_CMD_GLOBAL, RR_EXT_ACTION_ADMIN, h_grm};
 	rr_ext_command_def_t gget = {sizeof(gget), "gget", RR_EXT_CMD_GLOBAL, RR_EXT_ACTION_ADMIN,
 	                             h_gget};
+	rr_ext_command_def_t gpin = {sizeof(gpin), "gpin", RR_EXT_CMD_GLOBAL, RR_EXT_ACTION_ADMIN,
+	                             h_gpin};
+	rr_ext_command_def_t ghold = {sizeof(ghold), "ghold", RR_EXT_CMD_GLOBAL, RR_EXT_ACTION_ADMIN,
+	                              h_ghold};
+	rr_ext_command_def_t gheld = {sizeof(gheld), "gheld", RR_EXT_CMD_GLOBAL, RR_EXT_ACTION_ADMIN,
+	                              h_gheld};
+	rr_ext_command_def_t gdrop = {sizeof(gdrop), "gdrop", RR_EXT_CMD_GLOBAL, RR_EXT_ACTION_ADMIN,
+	                              h_gdrop};
 	rr_ext_setting_def_t gquota[] = {RR_EXT_DISK_GLOBAL_SIZE("gquota", "1KB", 0, 1ull << 20)};
 	rr_ext_command_def_t bad_op = {sizeof(bad_op), "Bad-Op", RR_EXT_CMD_GLOBAL, RR_EXT_ACTION_ADMIN,
 	                               h_echo};
@@ -1390,7 +1492,9 @@ static int declare_commands(const rr_ext_host_t *h)
 	                                 RR_EXT_CMD_GLOBAL, RR_EXT_ACTION_ADMIN, h_echo};
 
 	if (h->register_settings(c, gquota, 1) != 0 || h->register_command(c, &gput) != 0 ||
-	    h->register_command(c, &grm) != 0 || h->register_command(c, &gget) != 0) {
+	    h->register_command(c, &grm) != 0 || h->register_command(c, &gget) != 0 ||
+	    h->register_command(c, &gpin) != 0 || h->register_command(c, &ghold) != 0 ||
+	    h->register_command(c, &gheld) != 0 || h->register_command(c, &gdrop) != 0) {
 		return 1;
 	}
 

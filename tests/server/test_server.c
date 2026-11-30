@@ -1029,9 +1029,27 @@ static int test_ext_file(void)
 	sp.len = sizeof(one);
 	CHECK(rr_server_ext_file_propose(srv, &sp, &index) == RR_OK && index != 0);
 
-	/* One change at a time: the next waits for the first. */
+	/* One change of a file at a time: the next change of the same file waits for the first. */
 	sp.expected_version = 1;
 	CHECK(rr_server_ext_file_propose(srv, &sp, &second) == RR_ERR_TIMEOUT && second == 0);
+
+	/* A change of another file, of this extension or of another one, does not wait. */
+	{
+		rr_server_extfile_spec_t other = sp;
+		uint64_t third = 0;
+
+		other.expected_version = 0;
+		other.name = "other";
+		CHECK(rr_server_ext_file_propose(srv, &other, &second) == RR_OK && second > index);
+		other.ext = "beta";
+		other.name = "schemas";
+		CHECK(rr_server_ext_file_propose(srv, &other, &third) == RR_OK && third > second);
+		other.ext = "alpha";
+		other.name = "other";
+		CHECK(rr_server_ext_file_propose(srv, &other, &second) == RR_ERR_TIMEOUT);
+		CHECK(run_to(srv, third) == 0);
+	}
+
 	CHECK(run_to(srv, index) == 0);
 	CHECK(rr_server_ext_file_get(srv, "alpha", "schemas", &version, &got, &len) == RR_OK);
 	CHECK(version == 1 && len == sizeof(one) && memcmp(got, one, len) == 0);
@@ -1085,12 +1103,18 @@ static int test_ext_file(void)
 	CHECK(rr_server_ext_file_get(srv, "alpha", "schemas", &version, &got, &len) ==
 	      RR_ERR_NOT_FOUND);
 	sp.remove = false;
-	sp.expected_version = 0;
 	sp.data = one;
 	sp.len = sizeof(one);
+
+	/* The marker keeps the version going up: a writer that still holds an old version is stale. */
+	sp.expected_version = 0;
+	CHECK(rr_server_ext_file_propose(srv, &sp, &second) == RR_ERR_CONFLICT);
+	sp.expected_version = 2;
+	CHECK(rr_server_ext_file_propose(srv, &sp, &second) == RR_ERR_CONFLICT);
+	sp.expected_version = 3;
 	CHECK(rr_server_ext_file_propose(srv, &sp, &index) == RR_OK && run_to(srv, index) == 0);
 	CHECK(rr_server_ext_file_get(srv, "alpha", "schemas", &version, &got, &len) == RR_OK);
-	CHECK(version == 1);
+	CHECK(version == 4);
 	rr_free(got);
 	rr_server_destroy(srv);
 	return 0;

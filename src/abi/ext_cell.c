@@ -16,7 +16,9 @@ struct rr_ext_version {
 	rr_ext_group_t *group;
 	void *data;
 	size_t len;
-	atomic_size_t pins; /* the pins, plus one while the cell holds this version as current */
+	uint32_t file_version; /* the version of the replicated file that this data is, 0 for none */
+	bool absent;           /* the file is not there: data is empty */
+	atomic_size_t pins;    /* the pins, plus one while the cell holds this version as current */
 	bool current;       /* guarded by the mutex of the cell */
 	uint32_t magic;
 };
@@ -114,10 +116,10 @@ static rr_ext_cell_t *cell_create(void *host_ctx)
 	return c;
 }
 
-static int cell_publish(void *host_ctx, rr_ext_cell_t *cell, rr_ext_group_t *g, void *data,
-                        size_t len)
+/* adopt_len is the bytes to check in the region: a version of 0 bytes still sits in a group. */
+static int publish_version(ext_slot_t *s, rr_ext_cell_t *cell, rr_ext_group_t *g, void *data,
+                           size_t len, size_t adopt_len, uint32_t file_version, bool absent)
 {
-	ext_slot_t *s = host_ctx;
 	struct rr_ext_cell *c = cell;
 
 	if (c == NULL || c->magic != CELL_MAGIC || c->slot != s) {
@@ -130,7 +132,7 @@ static int cell_publish(void *host_ctx, rr_ext_cell_t *cell, rr_ext_group_t *g, 
 		return RR_EXT_CELL_NOMEM;
 	}
 
-	if (!rr_ext_group_adopt(s, g, data, len)) {
+	if (!rr_ext_group_adopt(s, g, data, adopt_len)) {
 		rr_ext_handle_give(s, v);
 		return RR_EXT_CELL_INVALID;
 	}
@@ -139,6 +141,8 @@ static int cell_publish(void *host_ctx, rr_ext_cell_t *cell, rr_ext_group_t *g, 
 	v->group = g;
 	v->data = data;
 	v->len = len;
+	v->file_version = file_version;
+	v->absent = absent;
 	v->current = true;
 	v->magic = VERSION_MAGIC;
 	atomic_store_explicit(&v->pins, 1, memory_order_relaxed);
@@ -179,8 +183,15 @@ static int cell_publish(void *host_ctx, rr_ext_cell_t *cell, rr_ext_group_t *g, 
 	return 0;
 }
 
-static rr_ext_version_t *cell_pin(void *host_ctx, rr_ext_cell_t *cell, const void **data,
-                                  size_t *len)
+static int cell_publish(void *host_ctx, rr_ext_cell_t *cell, rr_ext_group_t *g, void *data,
+                        size_t len)
+{
+	return publish_version(host_ctx, cell, g, data, len, len, 0, false);
+}
+
+/* Pin the current version. *file_version and *absent may be NULL. NULL for an empty cell. */
+static rr_ext_version_t *pin_version(void *host_ctx, rr_ext_cell_t *cell, const void **data,
+                                     size_t *len, uint32_t *file_version, bool *absent)
 {
 	struct rr_ext_cell *c = cell;
 	struct rr_ext_version *v = NULL;
@@ -196,10 +207,72 @@ static rr_ext_version_t *cell_pin(void *host_ctx, rr_ext_cell_t *cell, const voi
 		atomic_fetch_add_explicit(&v->pins, 1, memory_order_relaxed);
 		*data = v->data;
 		*len = v->len;
+
+		if (file_version != NULL) {
+			*file_version = v->file_version;
+		}
+
+		if (absent != NULL) {
+			*absent = v->absent;
+		}
 	}
 
 	rr_mutex_unlock(&c->mu);
 	return v;
+}
+
+static rr_ext_version_t *cell_pin(void *host_ctx, rr_ext_cell_t *cell, const void **data,
+                                  size_t *len)
+{
+	return pin_version(host_ctx, cell, data, len, NULL, NULL);
+}
+
+static void cell_destroy(void *host_ctx, rr_ext_cell_t *cell);
+static void cell_unpin(void *host_ctx, rr_ext_version_t *version);
+
+rr_ext_cell_t *rr_ext_cell_open(ext_slot_t *s)
+{
+	return cell_create(s);
+}
+
+void rr_ext_cell_close(ext_slot_t *s, rr_ext_cell_t *c)
+{
+	cell_destroy(s, c);
+}
+
+int rr_ext_cell_set(ext_slot_t *s, rr_ext_cell_t *c, const void *data, size_t len,
+                    uint32_t file_version, bool absent)
+{
+	rr_ext_group_t *g = s->host.group_create(s);
+	void *p = g != NULL ? s->host.group_alloc(s, g, len != 0 ? len : 1u) : NULL;
+
+	if (p == NULL) {
+		s->host.group_destroy(s, g);
+		return RR_EXT_CELL_NOMEM;
+	}
+
+	if (len != 0) {
+		memcpy(p, data, len);
+	}
+
+	int rc = publish_version(s, c, g, p, len, len != 0 ? len : 1u, file_version, absent);
+
+	if (rc != 0) {
+		s->host.group_destroy(s, g);
+	}
+
+	return rc;
+}
+
+rr_ext_version_t *rr_ext_cell_get(ext_slot_t *s, rr_ext_cell_t *c, const void **data, size_t *len,
+                                  uint32_t *file_version, bool *absent)
+{
+	return pin_version(s, c, data, len, file_version, absent);
+}
+
+void rr_ext_cell_unpin(ext_slot_t *s, rr_ext_version_t *v)
+{
+	cell_unpin(s, v);
 }
 
 static void cell_unpin(void *host_ctx, rr_ext_version_t *version)

@@ -6,7 +6,9 @@
 #include <stddef.h>
 
 #include "abi/ext.h"
+#include "abi/hooks.h"
 #include "abi/rr_ext.h"
+#include "abi/rr_ext_hooks.h"
 #include "platform/dl.h"
 #include "platform/mutex.h"
 #include "platform/region.h"
@@ -28,6 +30,9 @@ typedef struct ext_setting {
 } ext_setting_t;
 
 #define RR_EXT_PATH_MAX 1024u
+
+/* The most replicated files that one extension pins at the same time. */
+#define RR_EXT_GCACHE_MAX RR_EXT_GFILE_PINS_MAX
 
 #define RR_EXT_CHUNK_BYTES (64u * 1024u)
 #define RR_EXT_REGION_MIN (1024u * 1024u)
@@ -91,6 +96,14 @@ typedef struct ext_slot {
 	struct rr_ext_cond *conds;
 	size_t mutex_count;
 	size_t cond_count;
+
+	rr_mutex_t gc_mu; /* guards the cache of replicated files below */
+	bool gc_mu_ready;
+	struct gc_entry {
+		char name[RR_EXT_FILE_NAME_MAX + 1u];
+		rr_ext_cell_t *cell;
+	} gcache[RR_EXT_GCACHE_MAX];
+	size_t gcache_count;
 
 	rr_mutex_t cell_mu; /* guards the two lists below and the links of their members */
 	bool cell_mu_ready;
@@ -224,6 +237,33 @@ bool rr_ext_in_worker(const ext_slot_t *slot);
 
 /* Replicated files (ext_gfiles.c). */
 void rr_ext_gfiles_fill(rr_ext_host_t *host);
+
+/*
+ * Cells that the host fills (ext_cell.c), for the copy of a replicated file. set copies the bytes
+ * into a new group of the extension and makes them the current version, with the file version and
+ * the flag "the file is not there". get pins the current version (NULL for an empty cell). The
+ * group count of the extension pays for the copy.
+ */
+rr_ext_cell_t *rr_ext_cell_open(ext_slot_t *s);
+void rr_ext_cell_close(ext_slot_t *s, rr_ext_cell_t *c);
+int rr_ext_cell_set(ext_slot_t *s, rr_ext_cell_t *c, const void *data, size_t len,
+                    uint32_t file_version, bool absent);
+rr_ext_version_t *rr_ext_cell_get(ext_slot_t *s, rr_ext_cell_t *c, const void **data, size_t *len,
+                                  uint32_t *file_version, bool *absent);
+void rr_ext_cell_unpin(ext_slot_t *s, rr_ext_version_t *v);
+
+/*
+ * The copy of the replicated files that an extension pinned (ext_gcache.c). refresh runs when a
+ * file changed on this node: it updates the cached copy of that file, if there is one. destroy
+ * frees the cells of the cache: call it before rr_ext_cell_destroy.
+ */
+void rr_ext_gcache_refresh(ext_slot_t *s, const rr_ext_file_change_event_t *ev);
+void rr_ext_gcache_init(ext_slot_t *s);
+void rr_ext_gcache_destroy(ext_slot_t *s);
+void rr_ext_gcache_fill(rr_ext_host_t *host);
+
+/* The calls that the server gave for replicated files, or NULL (ext_gfiles.c). */
+const rr_hooks_file_ops_t *rr_ext_gfile_ops(void);
 
 /* Fill the host table of a slot. */
 void rr_ext_host_fill(ext_slot_t *slot);
