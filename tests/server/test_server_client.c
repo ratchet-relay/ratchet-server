@@ -23,6 +23,7 @@
 #include "platform/thread.h"
 #include "server/server.h"
 #include "storage/extblob.h"
+#include "storage/extfile.h"
 #include "storage/segment.h"
 #include "storage/segment_files.h"
 #include "storage/seqindex.h"
@@ -1494,6 +1495,38 @@ static int cmd_is_error(uint8_t type, size_t len, uint32_t rid, uint16_t code)
 	return is_error(&r, rid, code);
 }
 
+/*
+ * One call of a replicated-file op of test_cmds. gput: the expected version (4), a file name of 2
+ * bytes, the data. grm: the version and the name. gget: the name only.
+ */
+static int gfile_call(rrt_client_t *c, uint32_t rid, const char *op, uint32_t version,
+                      const char *name, size_t len, rr_net_ext_command_ok_t *ok)
+{
+	static uint8_t body[6 + 1500];
+	size_t n = 0;
+	uint8_t type = 0;
+	size_t got = 0;
+
+	if (strcmp(op, "gget") != 0) {
+		for (int i = 0; i < 4; i++) {
+			body[n++] = (uint8_t) (version >> (8 * i));
+		}
+	}
+
+	memcpy(body + n, name, 2);
+	n += 2;
+
+	if (strcmp(op, "gput") == 0) {
+		memset(body + n, 'q', len);
+		n += len;
+	}
+
+	CHECK(ext_cmd_body(c, rid, "test_cmds", op, "", body, n, &type, &got) == 0);
+	CHECK(type == RR_NET_FRAME_EXT_COMMAND_OK &&
+	      rr_net_ext_command_ok_decode(cmd_in, got, ok) == RR_OK);
+	return 0;
+}
+
 static int test_ext_command(void)
 {
 	rr_ext_manager_t *m = NULL;
@@ -1636,6 +1669,51 @@ static int test_ext_command(void)
 		CHECK(type == RR_NET_FRAME_EXT_COMMAND_OK &&
 		      rr_net_ext_command_ok_decode(cmd_in, got, &ok) == RR_OK);
 		CHECK(ok.code == -RR_EXT_PROPOSE_INVALID);
+	}
+
+	/* Replicated files: a handler writes, reads and removes. The quota is 1 KB for all files. */
+	{
+		uint8_t *data = NULL;
+		size_t data_len = 0;
+		uint32_t version = 0;
+
+		CHECK(gfile_call(&admin, 40, "gput", 0, "g1", 5, &ok) == 0);
+		CHECK(ok.code == 0 && ok.reply_len == 4 && ok.reply[0] == 1);
+		CHECK(rr_extfile_read(ROOT "/n1", "test_cmds", "g1", &version, &data, &data_len) == RR_OK);
+		CHECK(version == 1 && data_len == 5 && memcmp(data, "qqqqq", 5) == 0);
+		rr_free(data);
+
+		/* The same expected version again is a conflict, the right one moves the version. */
+		CHECK(gfile_call(&admin, 41, "gput", 0, "g1", 5, &ok) == 0);
+		CHECK(ok.code == -RR_EXT_FILE_CONFLICT);
+		CHECK(gfile_call(&admin, 42, "gput", 1, "g1", 6, &ok) == 0);
+		CHECK(ok.code == 0 && ok.reply[0] == 2);
+
+		/* The read gives the version, the length and the data. A file that is not there: none. */
+		CHECK(gfile_call(&admin, 43, "gget", 0, "g1", 0, &ok) == 0);
+		CHECK(ok.code == 0 && ok.reply_len == 14 && ok.reply[0] == 2 && ok.reply[4] == 6 &&
+		      memcmp(ok.reply + 8, "qqqqqq", 6) == 0);
+		CHECK(gfile_call(&admin, 44, "gget", 0, "g2", 0, &ok) == 0);
+		CHECK(ok.code == -RR_EXT_FILE_NOT_FOUND);
+
+		/* The quota: one file above it never fits, and the files that are there count. */
+		CHECK(gfile_call(&admin, 45, "gput", 0, "g2", 1500, &ok) == 0);
+		CHECK(ok.code == -RR_EXT_FILE_QUOTA);
+		CHECK(gfile_call(&admin, 46, "gput", 0, "g2", 1000, &ok) == 0);
+		CHECK(ok.code == -RR_EXT_FILE_QUOTA);
+		CHECK(gfile_call(&admin, 47, "gput", 0, "g2", 300, &ok) == 0);
+		CHECK(ok.code == 0 && ok.reply[0] == 1);
+
+		/* The file that is replaced is not counted twice. */
+		CHECK(gfile_call(&admin, 48, "gput", 2, "g1", 670, &ok) == 0);
+		CHECK(ok.code == 0 && ok.reply[0] == 3);
+
+		/* A remove needs the version too. Then the read finds nothing. */
+		CHECK(gfile_call(&admin, 49, "grm", 0, "g2", 0, &ok) == 0);
+		CHECK(ok.code == -RR_EXT_FILE_CONFLICT);
+		CHECK(gfile_call(&admin, 50, "grm", 1, "g2", 0, &ok) == 0 && ok.code == 0);
+		CHECK(gfile_call(&admin, 51, "gget", 0, "g2", 0, &ok) == 0);
+		CHECK(ok.code == -RR_EXT_FILE_NOT_FOUND);
 	}
 
 	rrt_client_close(&user);

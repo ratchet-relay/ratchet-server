@@ -16,6 +16,7 @@ struct rr_ext_thread {
 	rr_thread_t t;
 	rr_ext_thread_fn fn;
 	void *arg;
+	const ext_slot_t *slot;
 	uint32_t magic;
 };
 
@@ -71,9 +72,19 @@ static void unlock_slot(ext_slot_t *s)
 	RR_UNUSED(st);
 }
 
+/* The slot that started this thread, for a thread of rr_ext_thread. NULL on every other thread. */
+static _Thread_local const ext_slot_t *g_worker_slot;
+
+bool rr_ext_in_worker(const ext_slot_t *slot)
+{
+	return g_worker_slot == slot;
+}
+
 static void *thread_main(void *arg)
 {
 	struct rr_ext_thread *th = arg;
+
+	g_worker_slot = th->slot;
 
 	return th->fn(th->arg);
 }
@@ -94,6 +105,7 @@ static int thread_start(void *host_ctx, rr_ext_thread_fn fn, void *arg, rr_ext_t
 
 	th->fn = fn;
 	th->arg = arg;
+	th->slot = s;
 	th->magic = THREAD_MAGIC;
 
 	if (!lock_slot(s)) {

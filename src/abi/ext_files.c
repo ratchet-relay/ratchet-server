@@ -11,7 +11,7 @@
 #define FILE_PATH_MAX (RR_EXT_PATH_MAX + RR_EXT_FILE_NAME_MAX + 8u)
 #define TMP_NAME ".write.tmp"
 
-static bool name_valid(const char *name)
+bool rr_ext_file_name_valid(const char *name)
 {
 	size_t n = name != NULL ? strnlen(name, RR_EXT_FILE_NAME_MAX + 1u) : 0;
 
@@ -70,7 +70,8 @@ static int file_load(void *host_ctx, const char *name, void **data, size_t *len)
 	ext_slot_t *s = host_ctx;
 	char path[FILE_PATH_MAX];
 
-	if (!name_valid(name) || data == NULL || len == NULL || !path_of(s, name, path, sizeof(path))) {
+	if (!rr_ext_file_name_valid(name) || data == NULL || len == NULL ||
+	    !path_of(s, name, path, sizeof(path))) {
 		return RR_EXT_FILE_INVALID;
 	}
 
@@ -195,7 +196,8 @@ static int file_write(void *host_ctx, const char *name, const void *data, size_t
 	ext_slot_t *s = host_ctx;
 	char path[FILE_PATH_MAX];
 
-	if (!name_valid(name) || (len != 0 && data == NULL) || !path_of(s, name, path, sizeof(path))) {
+	if (!rr_ext_file_name_valid(name) || (len != 0 && data == NULL) ||
+	    !path_of(s, name, path, sizeof(path))) {
 		return RR_EXT_FILE_INVALID;
 	}
 
@@ -240,7 +242,7 @@ static int file_remove(void *host_ctx, const char *name)
 	ext_slot_t *s = host_ctx;
 	char path[FILE_PATH_MAX];
 
-	if (!name_valid(name) || !path_of(s, name, path, sizeof(path))) {
+	if (!rr_ext_file_name_valid(name) || !path_of(s, name, path, sizeof(path))) {
 		return RR_EXT_FILE_INVALID;
 	}
 
@@ -271,7 +273,7 @@ static rr_status_t visit_name(const char *name, void *ctx)
 {
 	visit_t *v = ctx;
 
-	if (!name_valid(name)) {
+	if (!rr_ext_file_name_valid(name)) {
 		return RR_OK;
 	}
 

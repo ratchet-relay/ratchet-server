@@ -19,6 +19,8 @@
 typedef struct rr_srvext_propose {
 	const char *ext;
 	const char *topic;
+	const char *file; /* RR_SRVCL_EXT_FILE: the file name */
+	bool remove;      /* RR_SRVCL_EXT_FILE: remove the file */
 	uint32_t expected_version;
 	const uint8_t *blob;
 	size_t len;
@@ -107,6 +109,9 @@ void rr_srvhook_commit_after(client_req_t *req, int result);
 /* The type of the request that an extension handler queues to read a blob. No frame has it. */
 #define RR_SRVCL_EXT_BLOB 251u
 
+/* The type of the request that an extension queues to change a replicated file. No frame has it. */
+#define RR_SRVCL_EXT_FILE 252u
+
 /* A request that waits for its log entry is answered BUSY when it is not done by then. */
 #define CLIENT_PENDING_US (10ull * 1000000ull)
 
@@ -136,6 +141,13 @@ void rr_srvextcmd_run(struct rr_server *srv, client_req_t *req);
  */
 void rr_srvextcmd_propose(struct rr_server *srv, client_req_t *req);
 void rr_srvextcmd_propose_answer(struct rr_server *srv, client_req_t *req);
+
+/*
+ * Replicated files of an extension (server_extgfile.c). Raft thread: propose checks the quota on
+ * the leader, proposes the entry and waits in cl_pending, answer runs when it is applied.
+ */
+void rr_srvextfile_propose(struct rr_server *srv, client_req_t *req);
+void rr_srvextfile_answer(struct rr_server *srv, client_req_t *req);
 
 /* Raft thread. blob_get of an extension handler: reads the blob and completes the request. */
 void rr_srvextcmd_blob(struct rr_server *srv, client_req_t *req);

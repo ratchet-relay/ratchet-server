@@ -143,7 +143,8 @@ static bool def_valid(const rr_ext_setting_def_t *d)
 {
 	return d != NULL && d->size >= sizeof(*d) && key_valid(d->key) &&
 	       d->type >= RR_EXT_SETTING_U32 && d->type <= RR_EXT_SETTING_PATH &&
-	       ((d->flags & RR_EXT_SETTING_DISK) == 0 || d->type == RR_EXT_SETTING_SIZE) &&
+	       ((d->flags & (RR_EXT_SETTING_DISK | RR_EXT_SETTING_DISK_GLOBAL)) == 0 ||
+	        d->type == RR_EXT_SETTING_SIZE) &&
 	       (d->type != RR_EXT_SETTING_ENUM || (d->choices != NULL && d->choices[0] != '\0'));
 }
 

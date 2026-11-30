@@ -254,6 +254,8 @@ static void check_pending(struct rr_server *srv)
 			answer_ext(srv, req);
 		} else if (req->type == RR_SRVCL_EXT_PROPOSE) {
 			rr_srvextcmd_propose_answer(srv, req);
+		} else if (req->type == RR_SRVCL_EXT_FILE) {
+			rr_srvextfile_answer(srv, req);
 		} else {
 			answer_acl(srv, req);
 		}
@@ -809,6 +811,9 @@ static void dispatch(struct rr_server *srv, client_req_t *req)
 			break;
 		case RR_SRVCL_EXT_BLOB:
 			rr_srvextcmd_blob(srv, req);
+			break;
+		case RR_SRVCL_EXT_FILE:
+			rr_srvextfile_propose(srv, req);
 			break;
 		case RR_NET_FRAME_SUBSCRIBE:
 			rr_srvsub_subscribe(srv, req);

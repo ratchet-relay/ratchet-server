@@ -43,4 +43,10 @@ rr_status_t rr_extfile_remove(const char *base, const char *ext, const char *nam
 rr_status_t rr_extfile_list(const char *base, const char *ext,
                             rr_status_t (*fn)(const char *name, void *ctx), void *ctx);
 
+/*
+ * The bytes that the files of an extension take on disk (the head, the names, the data and the
+ * CRC), without the file called skip (NULL for none). A folder that is not there counts as 0.
+ */
+rr_status_t rr_extfile_used(const char *base, const char *ext, const char *skip, uint64_t *bytes);
+
 #endif

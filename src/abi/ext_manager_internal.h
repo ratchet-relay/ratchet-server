@@ -213,6 +213,18 @@ void rr_ext_cell_init(ext_slot_t *slot);
 void rr_ext_cell_destroy(ext_slot_t *slot);
 void rr_ext_cell_fill(rr_ext_host_t *host);
 
+/* The name rule of a local or global file (ext_files.c). */
+bool rr_ext_file_name_valid(const char *name);
+
+/* True on the thread that runs a command handler of this slot (ext_command.c). */
+bool rr_ext_in_handler(const ext_slot_t *slot);
+
+/* True on a thread that this slot made with thread_start (ext_thread.c). */
+bool rr_ext_in_worker(const ext_slot_t *slot);
+
+/* Replicated files (ext_gfiles.c). */
+void rr_ext_gfiles_fill(rr_ext_host_t *host);
+
 /* Fill the host table of a slot. */
 void rr_ext_host_fill(ext_slot_t *slot);
 
