@@ -10,12 +10,14 @@ version='@RR_VERSION@'
 sysconfdir='@RR_SYSCONF_DIR@'
 bindir='@RR_BIN_DIR@'
 
-# category, hook, kind (before: may reject, after: result and end time, on: event only), event
+# category, hook, kind (before: may reject, after: result and end time, on: event only,
+# validate: may reject with a verdict), event
 HOOK_TABLE="connection before_accept before accept
 connection after_accept after accept
 connection on_disconnect on disconnect
 publish before_publish before publish
 publish after_publish after publish
+publish validate_publish validate validate
 commit before_commit before commit
 commit after_commit after commit
 txn on_txn_begin on txn
@@ -27,7 +29,8 @@ storage after_compact after compact
 storage after_roll after roll
 storage after_detach after detach
 storage after_drop after drop
-storage after_alter after alter"
+storage after_alter after alter
+topic on_topic_ext_changed on topic_change"
 
 usage()
 {
@@ -184,6 +187,12 @@ write_stubs()
 			printf 'static void hook_%s(void *ext_ctx, const rr_ext_%s_event_t *ev)\n{\n' \
 				"$hook" "$event"
 			printf '\t(void) ext_ctx;\n\t(void) ev;\n}\n\n'
+			;;
+		validate)
+			printf 'static int hook_%s(void *ext_ctx, const rr_ext_%s_event_t *ev,\n' "$hook" "$event"
+			printf '\t\trr_ext_verdict_t *verdict)\n{\n'
+			printf '\t(void) ext_ctx;\n\t(void) ev;\n\t(void) verdict;\n\n'
+			printf '\treturn RR_EXT_CONTINUE;\n}\n\n'
 			;;
 		esac
 	done <<EOF
