@@ -173,6 +173,13 @@ typedef struct rr_ext_thread rr_ext_thread_t;
 typedef struct rr_ext_mutex rr_ext_mutex_t;
 typedef struct rr_ext_cond rr_ext_cond_t;
 
+/* A cell holds the current version of one piece of data. A version is pinned while it is read. */
+typedef struct rr_ext_cell rr_ext_cell_t;
+typedef struct rr_ext_version rr_ext_version_t;
+
+#define RR_EXT_CELL_INVALID (-1) /* a bad cell, or a group or data that the host cannot take */
+#define RR_EXT_CELL_NOMEM (-2)   /* no memory for the version: the group stays with the caller */
+
 /* The thread function of thread_start. Its result goes to thread_join. */
 typedef void *(*rr_ext_thread_fn)(void *arg);
 
@@ -316,6 +323,25 @@ typedef struct rr_ext_host {
 	int (*cond_timedwait)(void *host_ctx, rr_ext_cond_t *c, rr_ext_mutex_t *m, uint64_t ms);
 	int (*cond_signal)(void *host_ctx, rr_ext_cond_t *c);
 	int (*cond_broadcast)(void *host_ctx, rr_ext_cond_t *c);
+
+	/*
+	 * Cells: data that the host swaps and never changes in place. The extension builds the data in
+	 * a new group and calls cell_publish with the group and a pointer inside it. On success the
+	 * host owns the group: do not allocate in it or destroy it any more. The new version is
+	 * current at once, and the old version is freed when its last pin is gone. On a failure the
+	 * group stays with the caller. cell_pin returns the current version and sets *data and *len,
+	 * or returns NULL when the cell is empty or bad. The data stays unchanged until cell_unpin.
+	 * Keep no pointer into it after cell_unpin. cell_destroy retires the current version. Pins
+	 * that are still held stay valid until they are dropped. A cell, a version or a group that
+	 * the host frees at unload gives one WARN. The host fills freed data with 0xDD.
+	 */
+	rr_ext_cell_t *(*cell_create)(void *host_ctx);
+	int (*cell_publish)(void *host_ctx, rr_ext_cell_t *cell, rr_ext_group_t *g, void *data,
+	                    size_t len);
+	rr_ext_version_t *(*cell_pin)(void *host_ctx, rr_ext_cell_t *cell, const void **data,
+	                              size_t *len);
+	void (*cell_unpin)(void *host_ctx, rr_ext_version_t *v);
+	void (*cell_destroy)(void *host_ctx, rr_ext_cell_t *cell);
 } rr_ext_host_t;
 
 #define RR_EXT_PROPOSE_INVALID (-1)     /* a bad argument, or not called inside a TOPIC handler */

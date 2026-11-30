@@ -154,4 +154,5 @@ void rr_ext_host_fill(ext_slot_t *slot)
 	slot->host.blob_get = rr_ext_blob_get;
 	rr_ext_group_fill(&slot->host);
 	rr_ext_thread_fill(&slot->host);
+	rr_ext_cell_fill(&slot->host);
 }

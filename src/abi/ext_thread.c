@@ -38,7 +38,7 @@ static ext_slot_t *slot_of(void *host_ctx)
 	return host_ctx;
 }
 
-static void *take(ext_slot_t *s, size_t n)
+void *rr_ext_handle_take(ext_slot_t *s, size_t n)
 {
 	void *p = rr_zalloc(RR_MEM_EXT, 1, n);
 
@@ -51,7 +51,7 @@ static void *take(ext_slot_t *s, size_t n)
 	return p;
 }
 
-static void give(ext_slot_t *s, void *p)
+void rr_ext_handle_give(ext_slot_t *s, void *p)
 {
 	uint64_t bytes = (uint64_t) rr_mem_size(p) + RR_MEM_HEADER_BYTES;
 
@@ -86,7 +86,7 @@ static int thread_start(void *host_ctx, rr_ext_thread_fn fn, void *arg, rr_ext_t
 		return RR_EXT_THREAD_INVALID;
 	}
 
-	struct rr_ext_thread *th = take(s, sizeof(*th));
+	struct rr_ext_thread *th = rr_ext_handle_take(s, sizeof(*th));
 
 	if (th == NULL) {
 		return RR_EXT_THREAD_FAILED;
@@ -97,7 +97,7 @@ static int thread_start(void *host_ctx, rr_ext_thread_fn fn, void *arg, rr_ext_t
 	th->magic = THREAD_MAGIC;
 
 	if (!lock_slot(s)) {
-		give(s, th);
+		rr_ext_handle_give(s, th);
 		return RR_EXT_THREAD_FAILED;
 	}
 
@@ -122,7 +122,7 @@ static int thread_start(void *host_ctx, rr_ext_thread_fn fn, void *arg, rr_ext_t
 	unlock_slot(s);
 
 	if (rc != 0) {
-		give(s, th);
+		rr_ext_handle_give(s, th);
 	}
 
 	return rc;
@@ -154,7 +154,7 @@ static int join_and_free(ext_slot_t *s, struct rr_ext_thread *th, void **result)
 	int rc = rr_thread_join(&th->t, result) == RR_OK ? 0 : RR_EXT_THREAD_INVALID;
 
 	th->magic = 0;
-	give(s, th);
+	rr_ext_handle_give(s, th);
 	return rc;
 }
 
@@ -172,14 +172,14 @@ static int thread_join(void *host_ctx, rr_ext_thread_t *t, void **result)
 static rr_ext_mutex_t *mutex_create(void *host_ctx)
 {
 	ext_slot_t *s = slot_of(host_ctx);
-	struct rr_ext_mutex *m = s->thr_mu_ready ? take(s, sizeof(*m)) : NULL;
+	struct rr_ext_mutex *m = s->thr_mu_ready ? rr_ext_handle_take(s, sizeof(*m)) : NULL;
 
 	if (m == NULL) {
 		return NULL;
 	}
 
 	if (rr_mutex_init(&m->m) != RR_OK || !lock_slot(s)) {
-		give(s, m);
+		rr_ext_handle_give(s, m);
 		return NULL;
 	}
 
@@ -215,7 +215,7 @@ static void mutex_free(ext_slot_t *s, struct rr_ext_mutex *m)
 {
 	m->magic = 0;
 	rr_mutex_destroy(&m->m);
-	give(s, m);
+	rr_ext_handle_give(s, m);
 }
 
 static void mutex_destroy(void *host_ctx, rr_ext_mutex_t *m)
@@ -248,14 +248,14 @@ static int mutex_unlock(void *host_ctx, rr_ext_mutex_t *m)
 static rr_ext_cond_t *cond_create(void *host_ctx)
 {
 	ext_slot_t *s = slot_of(host_ctx);
-	struct rr_ext_cond *c = s->thr_mu_ready ? take(s, sizeof(*c)) : NULL;
+	struct rr_ext_cond *c = s->thr_mu_ready ? rr_ext_handle_take(s, sizeof(*c)) : NULL;
 
 	if (c == NULL) {
 		return NULL;
 	}
 
 	if (rr_cond_init(&c->c) != RR_OK || !lock_slot(s)) {
-		give(s, c);
+		rr_ext_handle_give(s, c);
 		return NULL;
 	}
 
@@ -291,7 +291,7 @@ static void cond_free(ext_slot_t *s, struct rr_ext_cond *c)
 {
 	c->magic = 0;
 	rr_cond_destroy(&c->c);
-	give(s, c);
+	rr_ext_handle_give(s, c);
 }
 
 static void cond_destroy(void *host_ctx, rr_ext_cond_t *c)

@@ -1325,6 +1325,93 @@ static int test_threads(void)
 	return 0;
 }
 
+typedef int (*cell_fn)(int, int, int);
+
+static int cell_call(const rr_dl_t *dl, int op, int a, int b)
+{
+	rr_dl_fn_t fn = NULL;
+
+	if (rr_dl_sym(dl, "rr_test_cell", &fn) != RR_OK) {
+		return -1000;
+	}
+
+	return ((cell_fn) fn)(op, a, b);
+}
+
+static unsigned g_left_cells;
+static unsigned g_left_versions;
+
+static void count_cells(void *ctx, rr_log_level_t level, const char *line, size_t len)
+{
+	(void) ctx;
+
+	g_left_cells += level == RR_LOG_WARN && contains(line, len, "left 1 cells") ? 1 : 0;
+	g_left_versions +=
+	    level == RR_LOG_WARN && contains(line, len, "left 1 versions pinned") ? 1 : 0;
+}
+
+#define CHUNK (64u * 1024u)
+
+/* A published version never changes. An old version is freed with its last pin. */
+static int test_cells(void)
+{
+	rr_ext_manager_t *m = NULL;
+	rr_ext_mem_stats_t x;
+	rr_ext_mem_stats_t y;
+	rr_dl_t dl;
+
+	CHECK(rr_dl_open(EXT_CELLS, &dl) == RR_OK);
+	CHECK(load_path(EXT_CELLS, &m) == RR_OK && m != NULL);
+	CHECK(cell_call(&dl, 0, 0, 0) == 1);
+	CHECK(cell_call(&dl, 2, 0, 0) == -1);
+	CHECK(cell_call(&dl, 6, 0, 0) == 1);
+	CHECK(rr_ext_mem_stats(m, 0, &x));
+	CHECK(cell_call(&dl, 1, 0, 11) == 0);
+	CHECK(cell_call(&dl, 2, 0, 0) == 11);
+
+	/* The pinned version stays whole after a newer one is published. */
+	CHECK(cell_call(&dl, 1, 0, 22) == 0);
+	CHECK(rr_ext_mem_stats(m, 0, &y) && y.used_bytes >= x.used_bytes + 2u * CHUNK);
+	CHECK(cell_call(&dl, 3, 0, 0) == 11);
+	CHECK(cell_call(&dl, 2, 0, 1) == 22);
+	CHECK(cell_call(&dl, 4, 1, 0) == 0);
+
+	/* The last pin frees the old version, and its group goes back to the pool. */
+	CHECK(cell_call(&dl, 4, 0, 0) == 0);
+	CHECK(rr_ext_mem_stats(m, 0, &y) && y.used_bytes < x.used_bytes + 2u * CHUNK);
+	CHECK(y.used_bytes >= x.used_bytes + CHUNK);
+
+	/* A destroyed cell frees its current version. */
+	CHECK(cell_call(&dl, 5, 0, 0) == 0);
+	CHECK(rr_ext_mem_stats(m, 0, &y) && y.used_bytes <= x.used_bytes);
+
+	/* Readers pin and check every byte while the writer publishes new versions. */
+	CHECK(cell_call(&dl, 0, 0, 0) == 1 && cell_call(&dl, 1, 0, 1) == 0);
+	CHECK(cell_call(&dl, 7, 0, 0) == 0 && cell_call(&dl, 7, 1, 0) == 0);
+
+	for (int i = 2; i < 300; i++) {
+		CHECK(cell_call(&dl, 1, 0, i % 250 + 1) == 0);
+	}
+
+	CHECK(cell_call(&dl, 8, 0, 0) == (1 << 16));
+	rr_ext_unload(m);
+	rr_dl_close(&dl);
+
+	/* A cell and a pinned version at unload: the host frees both and logs a WARN. */
+	m = NULL;
+	CHECK(rr_dl_open(EXT_CELLS, &dl) == RR_OK);
+	CHECK(load_path(EXT_CELLS, &m) == RR_OK && m != NULL);
+	CHECK(cell_call(&dl, 0, 0, 0) == 1 && cell_call(&dl, 1, 0, 5) == 0);
+	CHECK(cell_call(&dl, 2, 0, 0) == 5);
+	g_left_cells = g_left_versions = 0;
+	rr_log_set_sink(count_cells, NULL);
+	rr_ext_unload(m);
+	rr_log_set_sink(rr_log_stderr_sink, NULL);
+	CHECK(g_left_cells == 1 && g_left_versions == 1);
+	rr_dl_close(&dl);
+	return 0;
+}
+
 static int test_topic_ext_changed(void)
 {
 	rr_ext_manager_t *m = NULL;
@@ -1456,7 +1543,7 @@ int main(void)
 	    test_settings_required() != 0 || test_leader_role() != 0 || test_add_late() != 0 ||
 	    test_add_during_dispatch() != 0 || test_scope() != 0 || test_local_files() != 0 ||
 	    test_commands() != 0 || test_validate() != 0 || test_topic_ext_changed() != 0 ||
-	    test_groups() != 0 || test_ext_memory() != 0 || test_threads() != 0) {
+	    test_groups() != 0 || test_ext_memory() != 0 || test_threads() != 0 || test_cells() != 0) {
 		return 1;
 	}
 

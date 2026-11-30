@@ -29,6 +29,7 @@ struct rr_ext_group {
 	size_t left;  /* bytes left in the current chunk */
 	run_head_t *tail;
 	uint32_t magic;
+	bool adopted; /* a cell owns the group: no allocation, no destroy by the extension */
 };
 
 _Static_assert(RR_EXT_CHUNK_BYTES % ALIGN == 0, "chunks keep the alignment");
@@ -271,7 +272,7 @@ static void *alloc_in(void *host_ctx, rr_ext_group_t *group, size_t size, bool z
 	ext_region_t *r = region_of(host_ctx);
 	struct rr_ext_group *g = group;
 
-	if (size == 0 || !group_ok(r, g)) {
+	if (size == 0 || !group_ok(r, g) || g->adopted) {
 		return NULL;
 	}
 
@@ -299,15 +300,8 @@ static void *group_zalloc(void *host_ctx, rr_ext_group_t *g, size_t size)
 	return alloc_in(host_ctx, g, size, true);
 }
 
-static void group_destroy(void *host_ctx, rr_ext_group_t *group)
+static void destroy_group(ext_region_t *r, struct rr_ext_group *g)
 {
-	ext_region_t *r = region_of(host_ctx);
-	struct rr_ext_group *g = group;
-
-	if (!group_ok(r, g)) {
-		return;
-	}
-
 	run_head_t *run = &g->head;
 
 	rr_ext_mem_call(r->slot, "group_destroy", 0);
@@ -324,6 +318,48 @@ static void group_destroy(void *host_ctx, rr_ext_group_t *group)
 
 		return_run(r, first, run->chunks);
 		run = next;
+	}
+}
+
+static void group_destroy(void *host_ctx, rr_ext_group_t *group)
+{
+	ext_region_t *r = region_of(host_ctx);
+	struct rr_ext_group *g = group;
+
+	if (group_ok(r, g) && !g->adopted) {
+		destroy_group(r, g);
+	}
+}
+
+bool rr_ext_group_adopt(ext_slot_t *s, rr_ext_group_t *group, void *data, size_t len)
+{
+	ext_region_t *r = region_of(s);
+	struct rr_ext_group *g = group;
+	const uint8_t *d = data;
+
+	if (!group_ok(r, g) || g->adopted || d == NULL || len == 0 || !in_region(r, d) ||
+	    !in_region(r, d + len - 1u)) {
+		return false;
+	}
+
+	g->adopted = true;
+	return true;
+}
+
+void rr_ext_group_unadopt(rr_ext_group_t *group)
+{
+	struct rr_ext_group *g = group;
+
+	g->adopted = false;
+}
+
+void rr_ext_group_free(ext_slot_t *s, rr_ext_group_t *group)
+{
+	ext_region_t *r = region_of(s);
+	struct rr_ext_group *g = group;
+
+	if (group_ok(r, g)) {
+		destroy_group(r, g);
 	}
 }
 
