@@ -7,6 +7,7 @@
 #include "format/ext_payload.h"
 #include "platform/clock.h"
 #include "server_client_internal.h"
+#include "storage/extblob.h"
 
 _Static_assert(RR_EXT_ACTION_CONSUME == RR_ACL_CONSUME, "the API action is the ACL action");
 _Static_assert(RR_EXT_ACTION_ADMIN == RR_ACL_ADMIN, "the API action is the ACL action");
@@ -140,6 +141,74 @@ void rr_srvextcmd_propose_answer(struct rr_server *srv, client_req_t *req)
 	}
 }
 
+/*
+ * Raft thread. Read the blob of the topic for this extension and its extension version. A blob
+ * that has no file yet reads as empty.
+ */
+void rr_srvextcmd_blob(struct rr_server *srv, client_req_t *req)
+{
+	rr_srvext_propose_t *p = req->propose;
+	rr_apply_t *a = srv->replay.apply;
+	rr_topic_def_t def;
+	uint32_t id = 0;
+
+	p->status = RR_EXT_PROPOSE_NOT_ENABLED;
+
+	if (!rr_consensus_is_leader(srv->consensus)) {
+		p->status = RR_EXT_PROPOSE_NOT_LEADER;
+	} else if (rr_apply_find_topic_name(a, p->topic, &id) == RR_OK &&
+	           rr_apply_topic_def(a, id, &def) == RR_OK) {
+		for (uint32_t i = 0; i < def.ext_count; i++) {
+			if (strcmp(def.exts[i].name, p->ext) != 0) {
+				continue;
+			}
+
+			rr_status_t st =
+			    rr_extblob_read(srv->cfg.global.datadir, id, p->ext, &p->out, &p->out_len);
+
+			if (st == RR_ERR_NOT_FOUND) {
+				st = RR_OK;
+			}
+
+			p->new_version = def.ext_version;
+			p->status = st == RR_OK ? 0 : RR_EXT_PROPOSE_INVALID;
+			break;
+		}
+	}
+
+	rr_srvcl_complete(srv, req);
+}
+
+/* Client thread, inside a handler: read a blob through the Raft thread. */
+static int client_blob(void *ctx, const char *ext, const char *topic, uint8_t **blob, size_t *len,
+                       uint32_t *version)
+{
+	rr_srvext_propose_t p = {.ext = ext, .topic = topic, .status = RR_EXT_PROPOSE_BUSY};
+	rr_net_client_reply_t *reply = rr_alloc(RR_MEM_EXT, sizeof(*reply));
+	client_req_t req = {0};
+
+	if (reply == NULL) {
+		return RR_EXT_PROPOSE_BUSY;
+	}
+
+	memset(reply, 0, sizeof(*reply));
+	req.type = RR_SRVCL_EXT_BLOB;
+	req.reply = reply;
+	req.propose = &p;
+	rr_srvcl_submit(ctx, &req, 0);
+	rr_free(reply);
+
+	if (p.status == 0) {
+		*blob = p.out;
+		*len = p.out_len;
+		*version = p.new_version;
+	} else {
+		rr_free(p.out);
+	}
+
+	return p.status;
+}
+
 /* Client thread, inside a handler: hand the call to the Raft thread and wait for it. */
 static int client_propose(void *ctx, const char *ext, const char *topic, uint32_t expected_version,
                           const uint8_t *blob, size_t len, uint32_t *new_version)
@@ -191,7 +260,7 @@ void rr_srvextcmd_run(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	rr_hooks_call_t call = {.propose = client_propose, .ctx = srv};
+	rr_hooks_call_t call = {.propose = client_propose, .blob_get = client_blob, .ctx = srv};
 	rr_status_t st = rr_hooks_command_run(m.ext, m.op, m.topic, req->principal, m.body, m.body_len,
 	                                      buf + RR_NET_EXT_COMMAND_OK_FIXED,
 	                                      RR_NET_EXT_COMMAND_BODY_MAX, &call, &res);

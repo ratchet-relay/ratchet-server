@@ -131,4 +131,5 @@ void rr_ext_host_fill(ext_slot_t *slot)
 	rr_ext_files_fill(&slot->host);
 	slot->host.register_command = rr_ext_command_register;
 	slot->host.propose_blob = rr_ext_propose_blob;
+	slot->host.blob_get = rr_ext_blob_get;
 }

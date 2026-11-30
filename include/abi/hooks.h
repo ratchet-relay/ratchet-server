@@ -94,12 +94,14 @@ rr_status_t rr_hooks_command_call(const char *ext, const char *op, const char *t
 
 /*
  * What a handler may call back into the server. propose runs the host side of propose_blob for
- * the topic of the command: it returns 0 or a RR_EXT_PROPOSE_* code. It is called on the thread of
- * the handler and may block.
+ * the topic of the command: it returns 0 or a RR_EXT_PROPOSE_* code. blob_get runs blob_get: *blob
+ * is a buffer for rr_free. Both are called on the thread of the handler and may block.
  */
 typedef struct rr_hooks_call {
 	int (*propose)(void *ctx, const char *ext, const char *topic, uint32_t expected_version,
 	               const uint8_t *blob, size_t len, uint32_t *new_version);
+	int (*blob_get)(void *ctx, const char *ext, const char *topic, uint8_t **blob, size_t *len,
+	                uint32_t *version);
 	void *ctx;
 } rr_hooks_call_t;
 
