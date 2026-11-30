@@ -519,6 +519,8 @@ const uint8_t *rr_server_files_kek(const struct rr_server *srv);
  * no key. */
 rr_status_t rr_server_topic_kek(const struct rr_server *srv, bool encrypted, const uint8_t **kek);
 rr_status_t rr_server_ext_blob_remove(void *ctx, uint32_t topic_id, const char *ext_name);
+rr_status_t rr_server_ext_blob_read(void *ctx, uint32_t topic_id, bool encrypted,
+                                    const char *ext_name, uint8_t **blob, size_t *len);
 
 rr_status_t rr_server_drop_files(void *ctx, const rr_topic_def_t *def,
                                  rr_segment_t *const *segments);

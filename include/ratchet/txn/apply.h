@@ -131,6 +131,14 @@ typedef struct rr_apply_topic_ops {
 	/* Delete the blob of an extension on a topic. A blob that is not there is not an error. */
 	rr_status_t (*ext_blob_remove)(void *ctx, uint32_t topic_id, const char *ext_name);
 	/*
+	 * Read the blob of an extension on a topic, as ext_blob_write stored it. *blob is a new buffer
+	 * that the caller frees with rr_free, NULL when *len is 0. RR_ERR_NOT_FOUND when there is no
+	 * file: a topic created with the extension has none, and the restore gives an empty blob.
+	 * NULL means rr_apply_ext_restore does nothing.
+	 */
+	rr_status_t (*ext_blob_read)(void *ctx, uint32_t topic_id, bool encrypted, const char *ext_name,
+	                             uint8_t **blob, size_t *len);
+	/*
 	 * Called when the extension state of this node changes (see rr_apply_ext_check). ext and
 	 * topic_id name the first extension that is missing, or "" and 0 for RR_APPLY_EXT_OK. NULL
 	 * means nobody is told.
@@ -160,6 +168,15 @@ void rr_apply_set_topic_ops(rr_apply_t *a, const rr_apply_topic_ops_t *ops);
  * state and tells ext_state of the topic ops when it changed.
  */
 rr_apply_ext_state_t rr_apply_ext_check(rr_apply_t *a);
+
+/*
+ * Tell every loaded extension that a topic has enabled its blob, with on_topic_ext_changed (old
+ * version 0, blob_changed 1), as if the topic were just created with it. The checkpoint restore
+ * calls no hook, so the server calls this after the restore and the replay, and after a reload
+ * that loaded an extension. A blob that cannot be read, or a call that fails, closes the topic on
+ * this node, as in the apply. Apply thread only.
+ */
+void rr_apply_ext_restore(rr_apply_t *a);
 
 /*
  * True when an extension that the topic has enabled failed to build its state (its hook

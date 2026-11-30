@@ -26,3 +26,15 @@ rr_status_t rr_server_ext_blob_remove(void *ctx, uint32_t topic_id, const char *
 
 	return rr_extblob_remove(srv->cfg.global.datadir, topic_id, ext_name);
 }
+
+rr_status_t rr_server_ext_blob_read(void *ctx, uint32_t topic_id, bool encrypted,
+                                    const char *ext_name, uint8_t **blob, size_t *len)
+{
+	struct rr_server *srv = ctx;
+	const uint8_t *kek = NULL;
+	rr_status_t st = rr_server_topic_kek(srv, encrypted, &kek);
+
+	return st != RR_OK
+	           ? st
+			   : rr_extblob_read(srv->cfg.global.datadir, topic_id, ext_name, kek, blob, len);
+}
