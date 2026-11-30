@@ -508,6 +508,13 @@ static bool serve(rr_net_clients_t *cl, rr_net_client_slot_t *s)
 		bool sent = send_error(&k, RR_NET_ERR_NOT_ACCEPTING);
 
 		RR_UNUSED(sent);
+	} else if (!rr_net_clients_claim(cl, s)) {
+		RR_LOG_DEBUG("refused client session %llu: no free connection for its class",
+		             (unsigned long long) s->session_id);
+
+		bool sent = send_error(&k, RR_NET_ERR_TOO_MANY_CONNECTIONS);
+
+		RR_UNUSED(sent);
 	} else if (send_hello(&k, s)) {
 		established = true;
 		RR_LOG_DEBUG("client session %llu is up", (unsigned long long) s->session_id);
@@ -540,6 +547,7 @@ void *rr_net_client_main(void *arg)
 		rr_hooks_on_disconnect(&ev);
 	}
 
+	rr_net_clients_release(s->owner, s);
 	rr_net_conn_free(s->conn);
 	s->conn = NULL;
 	atomic_store(&s->done, true);

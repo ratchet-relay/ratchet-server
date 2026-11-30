@@ -27,6 +27,8 @@
 #define DIR_NAME "testdata/client"
 #define PREFIX "spiffe://rr.test/node/"
 #define PRINCIPAL "spiffe://rr.test/client/a"
+#define PRINCIPAL_MON "spiffe://rr.test/client/mon"
+#define PRINCIPAL_ADM "spiffe://rr.test/client/adm"
 
 static rrt_ca_t ca;
 static rrt_ca_t other_ca;
@@ -58,6 +60,8 @@ static int make_pki(void)
 	CHECK(rrt_ca_write(&ca, DIR_NAME "/ca.crt") == 0);
 	CHECK(rrt_issue(&ca, PREFIX "1", DIR_NAME "/server.crt", DIR_NAME "/server.key") == 0);
 	CHECK(rrt_issue(&ca, PRINCIPAL, DIR_NAME "/client.crt", DIR_NAME "/client.key") == 0);
+	CHECK(rrt_issue(&ca, PRINCIPAL_MON, DIR_NAME "/mon.crt", DIR_NAME "/mon.key") == 0);
+	CHECK(rrt_issue(&ca, PRINCIPAL_ADM, DIR_NAME "/adm.crt", DIR_NAME "/adm.key") == 0);
 	CHECK(rrt_issue(&ca, PREFIX "2", DIR_NAME "/node2.crt", DIR_NAME "/node2.key") == 0);
 	CHECK(rrt_issue(&ca, "https://example.org/x", DIR_NAME "/web.crt", DIR_NAME "/web.key") == 0);
 	CHECK(rrt_issue(&other_ca, PRINCIPAL, DIR_NAME "/rogue.crt", DIR_NAME "/rogue.key") == 0);
@@ -277,7 +281,7 @@ static int test_live_limits(void)
 	rrt_client_t c;
 	rrt_client_t d;
 	rr_net_server_hello_t h;
-	rr_net_client_limits_t lim = {0, 1, 0, 7, 0, false};
+	rr_net_client_limits_t lim = {0, 1, 0, 7, 0, false, 0, 0};
 
 	CHECK(start(&hooks, &p, &port) == 0);
 	CHECK(open_client(&a, port, "client") == 0 && send_hello(&a, RR_NET_CLIENT_VERSION) == 0);
@@ -346,6 +350,84 @@ static int test_connection_limit(void)
 	CHECK(open_client(&over, port, "client") == 0 && send_hello(&over, RR_NET_CLIENT_VERSION) == 0);
 	CHECK(expect_hello(&over, &h) == 0);
 	rrt_client_close(&over);
+	rrt_client_close(&a);
+	rr_net_peers_stop(p);
+	return 0;
+}
+
+static unsigned classified;
+
+static int classify(void *ctx, const char *principal)
+{
+	(void) ctx;
+	classified++;
+
+	if (strcmp(principal, PRINCIPAL_ADM) == 0) {
+		return RR_NET_CLASS_ADMIN;
+	}
+
+	return strcmp(principal, PRINCIPAL_MON) == 0 ? RR_NET_CLASS_MONITOR : RR_NET_CLASS_NORMAL;
+}
+
+static int hello_ok(rrt_client_t *c, uint16_t port, const char *name)
+{
+	rr_net_server_hello_t h;
+
+	CHECK(open_client(c, port, name) == 0 && send_hello(c, RR_NET_CLIENT_VERSION) == 0);
+	CHECK(expect_hello(c, &h) == 0);
+	return 0;
+}
+
+/* One connection each for the normal, monitor and admin places. A class uses only its own. */
+static int test_reserved_slots(void)
+{
+	rr_net_client_hooks_t hooks = {.handle = handle,
+	                               .classify = classify,
+	                               .max_connections = 1,
+	                               .reserved_monitor = 1,
+	                               .reserved_admin = 1,
+	                               .max_message_bytes = 1u << 20};
+	rr_net_peers_t *p = NULL;
+	uint16_t port = 0;
+	rrt_client_t a;
+	rrt_client_t b;
+	rrt_client_t m;
+	rrt_client_t m2;
+	rrt_client_t d;
+
+	/* A normal client does not get a reserved place. A monitor client gets the monitor place. */
+	CHECK(start(&hooks, &p, &port) == 0);
+	CHECK(hello_ok(&a, port, "client") == 0);
+	CHECK(classified == 0);
+	CHECK(open_client(&b, port, "client") == 0 && send_hello(&b, RR_NET_CLIENT_VERSION) == 0);
+	CHECK(expect_error(&b, RR_NET_ERR_TOO_MANY_CONNECTIONS) == 0);
+	rrt_client_close(&b);
+	CHECK(classified == 1);
+	rrt_client_close(&a);
+	rr_net_peers_stop(p);
+
+	/* A monitor client cannot use the admin place. */
+	classified = 0;
+	CHECK(start(&hooks, &p, &port) == 0);
+	CHECK(hello_ok(&a, port, "client") == 0);
+	CHECK(hello_ok(&m, port, "mon") == 0);
+	CHECK(open_client(&m2, port, "mon") == 0 && send_hello(&m2, RR_NET_CLIENT_VERSION) == 0);
+	CHECK(expect_error(&m2, RR_NET_ERR_TOO_MANY_CONNECTIONS) == 0);
+	rrt_client_close(&m2);
+	rrt_client_close(&m);
+	rrt_client_close(&a);
+	rr_net_peers_stop(p);
+
+	/* An admin client uses the admin place first and then the monitor place. */
+	CHECK(start(&hooks, &p, &port) == 0);
+	CHECK(hello_ok(&a, port, "client") == 0);
+	CHECK(hello_ok(&m, port, "adm") == 0);
+	CHECK(hello_ok(&m2, port, "adm") == 0);
+	CHECK(open_client(&d, port, "mon") == 0 && send_hello(&d, RR_NET_CLIENT_VERSION) == 0);
+	CHECK(expect_error(&d, RR_NET_ERR_TOO_MANY_CONNECTIONS) == 0);
+	rrt_client_close(&d);
+	rrt_client_close(&m2);
+	rrt_client_close(&m);
 	rrt_client_close(&a);
 	rr_net_peers_stop(p);
 	return 0;
@@ -695,7 +777,7 @@ int main(void)
 
 	rr_net_peers_stop(p);
 
-	if (rc != 0 || test_connection_limit() != 0 || test_live_limits() != 0 || test_node_only_listener() != 0 ||
+	if (rc != 0 || test_connection_limit() != 0 || test_live_limits() != 0 || test_reserved_slots() != 0 || test_node_only_listener() != 0 ||
 	    test_stop_with_clients() != 0 || test_separate_cas() != 0 ||
 	    test_separate_cas_dial() != 0 || test_accept_hooks() != 0 || test_accept_reject() != 0) {
 		return 1;

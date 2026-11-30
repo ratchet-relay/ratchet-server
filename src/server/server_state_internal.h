@@ -164,8 +164,10 @@ struct rr_server {
 	struct client_req *cl_head;
 	struct client_req *cl_tail;
 	size_t cl_queued;
-	_Atomic uint32_t cl_max; /* queued requests allowed: max_connections, which can change */
-	uint32_t cl_cap;         /* max_connections at start: the most cl_max can take */
+	_Atomic uint32_t cl_max; /* queued requests allowed: all connection counts, which can change */
+	uint32_t cl_cap;         /* max_connections at start */
+	uint32_t cl_cap_monitor; /* reserved_monitor_connections at start */
+	uint32_t cl_cap_admin;   /* reserved_admin_connections at start */
 	struct client_req *cl_pending;
 
 	rr_sub_t *subs; /* open subscriptions. The Raft thread changes the list under sub_mu */

@@ -663,6 +663,8 @@ static int test_client_settings(void)
 
 	rr_config_defaults(&cfg);
 	CHECK(cfg.global.accept_clients && cfg.global.max_connections == 256);
+	CHECK(cfg.global.reserved_monitor_connections == 1 &&
+	      cfg.global.reserved_admin_connections == 4);
 	CHECK(cfg.global.admin_principal[0] == '\0' && cfg.global.peer_tls_ca_path[0] == '\0');
 
 	snprintf(text, sizeof(text), "%s[server]\npeer_tls_ca = nodes.pem\n", base);
@@ -671,12 +673,12 @@ static int test_client_settings(void)
 	CHECK(strcmp(cfg.global.peer_tls_ca_path, "/d/nodes.pem") == 0);
 
 	snprintf(text, sizeof(text),
-	         "%s[server]\naccept_clients = false\nmax_connections = 4096\n"
+	         "%s[server]\naccept_clients = false\nmax_connections = 4091\n"
 	         "[bootstrap]\nadmin_principal = spiffe://example.org/rr/admin\n",
 	         base);
 	CHECK(load(text, "/d") == RR_OK);
 	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
-	CHECK(!cfg.global.accept_clients && cfg.global.max_connections == 4096);
+	CHECK(!cfg.global.accept_clients && cfg.global.max_connections == 4091);
 	CHECK(rr_config_reload_class("server", "accept_clients") == RR_RELOAD_LIVE);
 	CHECK(strcmp(cfg.global.admin_principal, "spiffe://example.org/rr/admin") == 0);
 
@@ -687,13 +689,23 @@ static int test_client_settings(void)
 
 	const char *bad[] = {"[server]\nmax_connections = 0\n",
 	                     "[server]\nmax_connections = 4097\n",
+	                     "[server]\nmax_connections = 4096\n",
+	                     "[server]\nreserved_admin_connections = 4097\n",
+	                     "[server]\nmax_connections = 4000\nreserved_monitor_connections = 97\n",
 	                     "[server]\nclient_keepalive_ms = 999\n",
 	                     "[server]\nclient_keepalive_ms = 3600001\n",
 	                     "[bootstrap]\nadmin_principal = admin\n",
 	                     "[bootstrap]\nadmin_principal = spiffe://\n",
 	                     "[bootstrap]\nadmin_principal = spiffe://a b\n"};
-	const char *named[] = {"max_connections = ",     "max_connections = ", "client_keepalive_ms = ",
-	                       "client_keepalive_ms = ", "admin_principal = ", "admin_principal = ",
+	const char *named[] = {"max_connections = ",
+	                       "max_connections = ",
+	                       "max_connections = ",
+	                       "reserved_admin_connections = ",
+	                       "reserved_monitor_connections = ",
+	                       "client_keepalive_ms = ",
+	                       "client_keepalive_ms = ",
+	                       "admin_principal = ",
+	                       "admin_principal = ",
 	                       "admin_principal = "};
 
 	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
@@ -977,6 +989,8 @@ static int test_reload_classes(void)
 	    {"topic_defaults", "time_index_interval_ms"},
 	    {"topic_defaults", "encryption"},
 	    {"server", "max_connections"},
+	    {"server", "reserved_monitor_connections"},
+	    {"server", "reserved_admin_connections"},
 	    {"server", "accept_clients"},
 	    {"server", "client_keepalive_ms"},
 	    {"transactions", "txn_max_bytes"},

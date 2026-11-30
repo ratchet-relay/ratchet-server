@@ -73,6 +73,8 @@ typedef struct rr_global_config {
 	char tls_ca_path[RR_PATH_MAX];
 	char peer_tls_ca_path[RR_PATH_MAX];     /* CA of node certificates. Empty means tls_ca */
 	uint32_t max_connections;               /* 1 to 4096: client connections */
+	uint32_t reserved_monitor_connections;  /* 0 to 4096: slots above max for monitor or admin */
+	uint32_t reserved_admin_connections;    /* 0 to 4096: slots above that for admin only */
 	uint32_t client_keepalive_ms;           /* 0, or 1 s to 1 h: ping a silent client connection */
 	char admin_principal[RR_PRINCIPAL_MAX]; /* empty or a SPIFFE ID with admin rights */
 	char pid_file[RR_PATH_MAX];             /* empty means no pid file */

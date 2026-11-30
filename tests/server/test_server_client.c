@@ -189,6 +189,11 @@ static uint64_t create_retention_ms;  /* retention_ms that create() asks for. Ze
 static uint64_t create_segment_bytes; /* segment_bytes that create() asks for. Zero: the default */
 
 /* nodes is 1 for a single node, or NODES for a group. */
+/* Nonzero: the nodes of the test use these connection counts. */
+static uint32_t conn_max;
+static uint32_t conn_monitor;
+static uint32_t conn_admin;
+
 static void make_config(int i, int nodes, const char *admin)
 {
 	rr_config_t *c = &cfgs[i];
@@ -206,6 +211,13 @@ static void make_config(int i, int nodes, const char *admin)
 	g->txlog_retain_bytes = 0;
 	g->listener = true;
 	g->max_connections = 8;
+
+	if (conn_max != 0) {
+		g->max_connections = conn_max;
+		g->reserved_monitor_connections = conn_monitor;
+		g->reserved_admin_connections = conn_admin;
+	}
+
 	snprintf(g->admin_principal, sizeof(g->admin_principal), "%s", admin);
 	snprintf(g->listen_addr, sizeof(g->listen_addr), "127.0.0.1");
 	g->listen_port = ports[i];
@@ -1063,8 +1075,8 @@ static int test_reload_limits(void)
 	return 0;
 }
 
-/* A new connection of this principal gets NOT_ACCEPTING in place of the hello. */
-static int refused_as(const char *who)
+/* A new connection of this principal gets this error in place of the hello. */
+static int refused_with(const char *who, uint16_t code)
 {
 	rrt_client_t c;
 	char cert[128];
@@ -1079,8 +1091,48 @@ static int refused_as(const char *who)
 	rr_net_client_hello_encode(&h, body);
 	CHECK(rrt_client_send_frame(&c, RR_NET_FRAME_CLIENT_HELLO, body, sizeof(body)) == 0);
 	CHECK(recv_reply(&c, &r) == 0);
-	CHECK(is_error(&r, 0, RR_NET_ERR_NOT_ACCEPTING));
+	CHECK(is_error(&r, 0, code));
 	rrt_client_close(&c);
+	return 0;
+}
+
+static int refused_as(const char *who)
+{
+	return refused_with(who, RR_NET_ERR_NOT_ACCEPTING);
+}
+
+/* A full node still takes admin and monitor principals, in their own places. */
+static int test_reserved_connections(void)
+{
+	rrt_client_t first;
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+
+	clean_nodes();
+	conn_max = 1;
+	conn_monitor = 1;
+	conn_admin = 1;
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&first, ports[0], "user") == 0);
+
+	/* The user has no monitor right: the reserved places are not for it. */
+	CHECK(refused_with("user", RR_NET_ERR_TOO_MANY_CONNECTIONS) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(health_for(&admin, 1, &r) == 0 && is_health(&r, 1, RR_NET_HEALTH_STATE_OK, 0));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_MONITOR, USER, "*", &r) == 0);
+	CHECK(is_acl_ok(&r, 2, 1));
+	sleep_ms(300);
+
+	/* With the monitor right the user takes the monitor place. */
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(health_for(&user, 3, &r) == 0 && is_health(&r, 3, RR_NET_HEALTH_STATE_OK, 0));
+
+	rrt_client_close(&user);
+	rrt_client_close(&admin);
+	rrt_client_close(&first);
+	stop_nodes(1);
+	conn_max = 0;
 	return 0;
 }
 
@@ -4851,7 +4903,7 @@ int main(void)
 	}
 
 	if (rc == 0) {
-		rc = test_accept_clients();
+		rc = test_accept_clients() || test_reserved_connections();
 	}
 
 	if (rc == 0) {

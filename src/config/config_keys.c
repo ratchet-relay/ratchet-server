@@ -39,6 +39,8 @@ static const rr_config_key_t keys[] = {
     G("server", "tls_ca", RR_CFG_STR, tls_ca_path),
     G("server", "peer_tls_ca", RR_CFG_STR, peer_tls_ca_path),
     G("server", "max_connections", RR_CFG_U32, max_connections),
+    G("server", "reserved_monitor_connections", RR_CFG_U32, reserved_monitor_connections),
+    G("server", "reserved_admin_connections", RR_CFG_U32, reserved_admin_connections),
     G("server", "client_keepalive_ms", RR_CFG_U32, client_keepalive_ms),
     G("server", "pid_file", RR_CFG_STR, pid_file),
     G("server", "total_allocated_memory", RR_CFG_SIZE_AUTO, total_allocated_memory),
