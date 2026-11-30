@@ -604,6 +604,7 @@ static int g_bad_regs;
 
 RR_EXT_EXPORT int rr_test_ext_bad_regs(void);
 RR_EXT_EXPORT int rr_test_ext_late_command(void);
+RR_EXT_EXPORT int rr_test_ext_propose_outside(void);
 
 int rr_test_ext_bad_regs(void)
 {
@@ -650,6 +651,57 @@ static int h_negative(void *ctx, const rr_ext_command_t *in, rr_ext_reply_t *out
 	return -5;
 }
 
+static uint8_t g_big[RR_EXT_BLOB_PROPOSE_MAX + 1u];
+
+/* Body: the expected version (4 bytes, little endian), then the blob. Replies the new version. */
+static int h_put(void *ctx, const rr_ext_command_t *in, rr_ext_reply_t *out)
+{
+	(void) ctx;
+	uint32_t version = 0;
+	uint32_t now = 0;
+
+	if (in->body_len < 4u || out->cap < 4u) {
+		return 100;
+	}
+
+	for (int i = 3; i >= 0; i--) {
+		version = (version << 8) | in->body[i];
+	}
+
+	int rc =
+	    g_host->propose_blob(g_host->host_ctx, version, in->body + 4u, in->body_len - 4u, &now);
+
+	if (rc != 0) {
+		return -rc;
+	}
+
+	for (int i = 0; i < 4; i++) {
+		out->data[i] = (uint8_t) (now >> (8 * i));
+	}
+
+	out->len = 4;
+	return 0;
+}
+
+static int h_big(void *ctx, const rr_ext_command_t *in, rr_ext_reply_t *out)
+{
+	(void) ctx;
+	(void) in;
+	(void) out;
+
+	uint32_t now = 0;
+	int rc = g_host->propose_blob(g_host->host_ctx, 1, g_big, sizeof(g_big), &now);
+
+	return rc == 0 ? 100 : -rc;
+}
+
+int rr_test_ext_propose_outside(void)
+{
+	uint32_t now = 0;
+
+	return g_host->propose_blob(g_host->host_ctx, 1, "x", 1, &now);
+}
+
 int rr_test_ext_late_command(void)
 {
 	rr_ext_command_def_t d = {sizeof(d), "late", RR_EXT_CMD_GLOBAL, RR_EXT_ACTION_ADMIN, h_echo};
@@ -668,6 +720,10 @@ static int declare_commands(const rr_ext_host_t *h)
 	                             h_over};
 	rr_ext_command_def_t neg = {sizeof(neg), "neg", RR_EXT_CMD_GLOBAL, RR_EXT_ACTION_ADMIN,
 	                            h_negative};
+	rr_ext_command_def_t put = {sizeof(put), "put", RR_EXT_CMD_TOPIC, RR_EXT_ACTION_ADMIN, h_put};
+	rr_ext_command_def_t putg = {sizeof(putg), "putg", RR_EXT_CMD_GLOBAL, RR_EXT_ACTION_ADMIN,
+	                             h_put};
+	rr_ext_command_def_t big = {sizeof(big), "big", RR_EXT_CMD_TOPIC, RR_EXT_ACTION_ADMIN, h_big};
 	rr_ext_command_def_t bad_op = {sizeof(bad_op), "Bad-Op", RR_EXT_CMD_GLOBAL, RR_EXT_ACTION_ADMIN,
 	                               h_echo};
 	rr_ext_command_def_t bad_scope = {sizeof(bad_scope), "x1", 0, RR_EXT_ACTION_ADMIN, h_echo};
@@ -678,6 +734,11 @@ static int declare_commands(const rr_ext_host_t *h)
 	                              h_echo};
 	rr_ext_command_def_t too_long = {sizeof(too_long), "abcdefghijklmnopqrstuvwxyz0123456",
 	                                 RR_EXT_CMD_GLOBAL, RR_EXT_ACTION_ADMIN, h_echo};
+
+	if (h->register_command(c, &put) != 0 || h->register_command(c, &putg) != 0 ||
+	    h->register_command(c, &big) != 0) {
+		return 1;
+	}
 
 	if (h->register_command(c, &echo) != 0 || h->register_command(c, &fail) != 0 ||
 	    h->register_command(c, &over) != 0 || h->register_command(c, &neg) != 0) {

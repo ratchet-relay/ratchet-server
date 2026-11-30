@@ -453,6 +453,16 @@ rr_status_t rr_server_detach_files(void *ctx, const rr_topic_def_t *def, uint32_
  */
 rr_status_t rr_server_ext_row(const char *name, rr_topic_ext_t *out);
 
+/*
+ * Raft thread. Propose a TOPIC_EXT that replaces the blob of one enabled extension and keeps the
+ * rest. RR_ERR_DENIED when not leader, NOT_FOUND for an unknown topic, EXT_MISSING when the topic
+ * has not enabled ext, CONFLICT for a stale version, TIMEOUT when a change of the topic is in
+ * flight, NOMEM for a full queue, LIMIT above 4 MB. On RR_OK the entry is *index.
+ */
+rr_status_t rr_server_topic_ext_blob(struct rr_server *srv, const char *ext, const char *topic,
+                                     uint32_t expected_version, const uint8_t *blob, size_t len,
+                                     uint64_t *index, uint32_t *topic_id);
+
 rr_status_t rr_server_ext_blob_write(void *ctx, uint32_t topic_id, const char *ext_name,
                                      const uint8_t *blob, size_t len);
 rr_status_t rr_server_ext_blob_remove(void *ctx, uint32_t topic_id, const char *ext_name);

@@ -208,3 +208,88 @@ rr_status_t rr_server_topic_ext(rr_server_t *srv, const rr_server_ext_spec_t *sp
 	srv->ext_topic_id = impact.topic_id;
 	return RR_OK;
 }
+
+_Static_assert(RR_EXT_BLOB_PROPOSE_MAX == RR_EXT_BLOB_MAX_BYTES, "the host cap matches the entry");
+
+rr_status_t rr_server_topic_ext_blob(struct rr_server *srv, const char *ext, const char *topic,
+                                     uint32_t expected_version, const uint8_t *blob, size_t len,
+                                     uint64_t *index, uint32_t *topic_id)
+{
+	rr_ext_change_t change;
+	rr_topic_def_t def;
+	uint32_t id = 0;
+
+	*index = 0;
+
+	if (!rr_consensus_is_leader(srv->consensus)) {
+		return RR_ERR_DENIED;
+	}
+
+	if (ext == NULL || topic == NULL || !rr_topic_name_valid(topic) || (len != 0 && blob == NULL)) {
+		return RR_ERR_INVALID;
+	}
+
+	if (len > RR_EXT_BLOB_MAX_BYTES) {
+		return RR_ERR_LIMIT;
+	}
+
+	if (rr_apply_find_topic_name(srv->replay.apply, topic, &id) != RR_OK ||
+	    rr_apply_topic_def(srv->replay.apply, id, &def) != RR_OK) {
+		return RR_ERR_NOT_FOUND;
+	}
+
+	if (rr_server_topic_dropping(srv, id) || ext_pending(srv, id)) {
+		return RR_ERR_TIMEOUT;
+	}
+
+	int at = find_name(&def, ext);
+
+	if (at < 0) {
+		return RR_ERR_EXT_MISSING;
+	}
+
+	if (def.ext_version != expected_version) {
+		return RR_ERR_CONFLICT;
+	}
+
+	memset(&change, 0, sizeof(change));
+	change.topic_id = id;
+	change.expected_version = def.ext_version;
+	memcpy(change.topic_name, def.name, strlen(def.name));
+
+	for (uint32_t i = 0; i < def.ext_count; i++) {
+		rr_ext_row_t *r = &change.rows[change.count++];
+
+		r->ext = def.exts[i];
+
+		if ((int) i == at) {
+			r->blob = blob;
+			r->blob_len = (uint32_t) len;
+		} else {
+			r->ext.flags |= RR_TOPIC_EXT_KEEP_BLOB;
+		}
+	}
+
+	if (rr_server_queue_room(srv) == 0) {
+		return RR_ERR_NOMEM;
+	}
+
+	size_t size = rr_ext_change_size(&change);
+
+	if (size == 0) {
+		return RR_ERR_INVALID;
+	}
+
+	rr_status_t st = rr_consensus_propose(srv->consensus, RR_TXLOG_TOPIC_EXT, size, fill_payload,
+	                                      &change, index);
+
+	if (st != RR_OK) {
+		*index = 0;
+		return st;
+	}
+
+	srv->ext_index = *index;
+	srv->ext_topic_id = id;
+	*topic_id = id;
+	return RR_OK;
+}

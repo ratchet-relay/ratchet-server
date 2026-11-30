@@ -239,7 +239,25 @@ typedef struct rr_ext_host {
 	 * (RR_EXT_COMMANDS_MAX). The ctx of the handler is the one that rr_ext_init returned.
 	 */
 	int (*register_command)(void *host_ctx, const rr_ext_command_def_t *def);
+
+	/*
+	 * Only inside a command handler of a TOPIC op, on the leader. Replaces the blob that the topic
+	 * stores for this extension, on every node, and waits until the change is applied. The change
+	 * is refused with RR_EXT_PROPOSE_CONFLICT unless expected_version is the current extension
+	 * version of the topic. *new_version is the version after the change. A blob has at most 4 MB.
+	 * Returns 0 or a RR_EXT_PROPOSE_* code.
+	 */
+	int (*propose_blob)(void *host_ctx, uint32_t expected_version, const void *blob, size_t len,
+	                    uint32_t *new_version);
 } rr_ext_host_t;
+
+#define RR_EXT_PROPOSE_INVALID (-1)     /* a bad argument, or not called inside a TOPIC handler */
+#define RR_EXT_PROPOSE_TOO_BIG (-2)     /* more than 4 MB */
+#define RR_EXT_PROPOSE_CONFLICT (-3)    /* the version of the topic moved, read it again */
+#define RR_EXT_PROPOSE_NOT_LEADER (-4)  /* this node lost the lead */
+#define RR_EXT_PROPOSE_NOT_ENABLED (-5) /* the topic does not have the extension enabled */
+#define RR_EXT_PROPOSE_BUSY (-6)        /* another change waits, or the commit was late: retry */
+#define RR_EXT_BLOB_PROPOSE_MAX (4u * 1024u * 1024u)
 
 #define RR_EXT_FILE_NAME_MAX 64u
 #define RR_EXT_FILE_NOT_FOUND (-1)

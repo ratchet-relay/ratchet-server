@@ -841,6 +841,29 @@ static int test_local_files(void)
 	return 0;
 }
 
+struct fake_propose {
+	int rc;
+	int calls;
+	char ext[64];
+	char topic[64];
+	uint32_t version;
+	size_t len;
+};
+
+static int fake_propose(void *ctx, const char *ext, const char *topic, uint32_t expected_version,
+                        const uint8_t *blob, size_t len, uint32_t *new_version)
+{
+	struct fake_propose *f = ctx;
+
+	f->calls++;
+	snprintf(f->ext, sizeof(f->ext), "%s", ext);
+	snprintf(f->topic, sizeof(f->topic), "%s", topic);
+	f->version = expected_version;
+	f->len = len;
+	*new_version = expected_version + 1u;
+	return f->rc + (blob == NULL ? 1000 : 0);
+}
+
 static int test_commands(void)
 {
 	rr_ext_manager_t *m = NULL;
@@ -899,6 +922,37 @@ static int test_commands(void)
 	                            (const uint8_t *) "0123456789abcdefg", 17, reply, sizeof(reply),
 	                            &res) == RR_OK &&
 	      res.code == 1);
+
+	/* propose_blob: only inside a TOPIC handler that the server called with a propose function. */
+	{
+		struct fake_propose f = {0};
+		rr_hooks_call_t call = {.propose = fake_propose, .ctx = &f};
+		uint8_t body[8] = {2, 0, 0, 0, 'a', 'b', 'c', 'd'};
+
+		CHECK(call_int(&dl, "rr_test_ext_propose_outside") == RR_EXT_PROPOSE_INVALID);
+		CHECK(rr_hooks_command_call("test_cmds", "put", "orders", "alice", body, sizeof(body),
+		                            reply, sizeof(reply), &res) == RR_OK);
+		CHECK(res.code == -RR_EXT_PROPOSE_INVALID && f.calls == 0);
+		CHECK(rr_hooks_command_run("test_cmds", "put", "orders", "alice", body, sizeof(body), reply,
+		                           sizeof(reply), &call, &res) == RR_OK);
+		CHECK(res.code == 0 && res.reply_len == 4 && reply[0] == 3 && f.calls == 1);
+		CHECK(strcmp(f.ext, "test_cmds") == 0 && strcmp(f.topic, "orders") == 0 && f.version == 2 &&
+		      f.len == 4);
+		f.rc = RR_EXT_PROPOSE_CONFLICT;
+		CHECK(rr_hooks_command_run("test_cmds", "put", "orders", "alice", body, sizeof(body), reply,
+		                           sizeof(reply), &call, &res) == RR_OK);
+		CHECK(res.code == -RR_EXT_PROPOSE_CONFLICT && f.calls == 2);
+		CHECK(rr_hooks_command_run("test_cmds", "put", "orders", "alice", body, 2, reply,
+		                           sizeof(reply), &call, &res) == RR_OK &&
+		      res.code == 100 && f.calls == 2);
+		f.rc = 0;
+		CHECK(rr_hooks_command_run("test_cmds", "putg", "", "alice", body, sizeof(body), reply,
+		                           sizeof(reply), &call, &res) == RR_OK);
+		CHECK(res.code == -RR_EXT_PROPOSE_INVALID && f.calls == 2);
+		CHECK(rr_hooks_command_run("test_cmds", "big", "orders", "alice", NULL, 0, reply,
+		                           sizeof(reply), &call, &res) == RR_OK);
+		CHECK(res.code == -RR_EXT_PROPOSE_TOO_BIG && f.calls == 2);
+	}
 
 	rr_ext_unload(m);
 	CHECK(rr_hooks_command_find("test_cmds", "echo", &info) == RR_ERR_NOT_FOUND);
