@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "rr_protobuf_limits.h"
+#include "rr_protobuf_union.h"
 #include "rr_protobuf_validate.h"
 
 /* Reads the files that gen_ratchet_proto_verdicts.py wrote. It runs nothing else. */
@@ -159,12 +160,20 @@ static char g_text[1u << 16];
 static unsigned char g_scratch_mem[ARENA_BYTES];
 static unsigned char g_out_mem[ARENA_BYTES];
 
-static rr_pb_perr_t compile_file(const char *file, const char *root, rr_pb_schema_t **s)
+#define MULTI_MAX 4u
+#define VERSION_TEXT_BYTES 4096u
+#define VERSION_OUT_BYTES (256u * 1024)
+
+static char g_vtext[MULTI_MAX][VERSION_TEXT_BYTES];
+static unsigned char g_vout[MULTI_MAX][VERSION_OUT_BYTES];
+
+static rr_pb_perr_t compile_file(const char *file, const char *root, char *textbuf, size_t textcap,
+                                 unsigned char *outmem, size_t outcap, rr_pb_schema_t **s)
 {
 	size_t len = 0;
-	char *text = read_file(file, g_text, sizeof(g_text), &len);
+	char *text = read_file(file, textbuf, textcap, &len);
 	arena_t sc = {g_scratch_mem, ARENA_BYTES, 0};
-	arena_t out = {g_out_mem, ARENA_BYTES, 0};
+	arena_t out = {outmem, outcap, 0};
 	rr_pb_alloc_t scratch = {&sc, arena_alloc};
 	rr_pb_alloc_t outa = {&out, arena_alloc};
 	rr_pb_source_t src;
@@ -196,6 +205,10 @@ static int test_golden(void)
 	size_t schemas = 0;
 	size_t rejects = 0;
 	size_t bad = 0;
+	size_t mcases = 0;
+	size_t nver = 0;
+	const rr_pb_schema_t *vers[MULTI_MAX];
+	rr_pb_vtable_t *mvt = NULL;
 	static uint8_t data[LINE_BYTES];
 
 	CHECK(all != NULL);
@@ -208,6 +221,58 @@ static int test_golden(void)
 			continue;
 		}
 
+		if (strcmp(kind, "multi") == 0) {
+			nver = 0;
+			mvt = NULL;
+			continue;
+		}
+
+		if (strcmp(kind, "version") == 0) {
+			char *file = next_tok(&p);
+			char *root = next_tok(&p);
+			rr_pb_schema_t *s = NULL;
+
+			CHECK(file != NULL && root != NULL && nver < MULTI_MAX && mvt == NULL);
+			CHECK(compile_file(file, root, g_vtext[nver], VERSION_TEXT_BYTES, g_vout[nver],
+			                   VERSION_OUT_BYTES, &s) == RR_PB_PERR_OK);
+			vers[nver++] = s;
+			continue;
+		}
+
+		if (strcmp(kind, "mcase") == 0) {
+			char *label = next_tok(&p);
+			char *res = next_tok(&p);
+			char *hex = next_tok(&p);
+			size_t n;
+
+			CHECK(label != NULL && res != NULL && hex != NULL && nver > 0);
+
+			if (mvt == NULL) {
+				arena_t mo = {g_out_mem, ARENA_BYTES, 0};
+				rr_pb_alloc_t ma = {&mo, arena_alloc};
+				arena_t ms = {g_scratch_mem, ARENA_BYTES, 0};
+				rr_pb_alloc_t msa = {&ms, arena_alloc};
+
+				CHECK(rr_pb_vtable_merge(&ma, &msa, vers, nver, &mvt, NULL) == RR_PB_PERR_OK);
+			}
+
+			CHECK(decode_hex(hex, data, sizeof(data), &n) == 0);
+
+			rr_pb_verdict_t v;
+			rr_pb_vcode_t got = rr_pb_validate(mvt, data, n, &v);
+			int accepted = res[0] != '-';
+
+			if ((got == RR_PB_V_OK) != accepted ||
+			    (accepted && v.version != (uint8_t) strtoul(res, NULL, 10))) {
+				fprintf(stderr, "FAIL mcase %s: got %s version %u, want %s\n", label,
+				        code_names[got], (unsigned) v.version, res);
+				return 1;
+			}
+
+			mcases++;
+			continue;
+		}
+
 		if (strcmp(kind, "schema") == 0 || strcmp(kind, "reject") == 0) {
 			char *file = next_tok(&p);
 			char *root = next_tok(&p);
@@ -215,7 +280,8 @@ static int test_golden(void)
 
 			CHECK(file != NULL && root != NULL);
 
-			rr_pb_perr_t rc = compile_file(file, root, &s);
+			rr_pb_perr_t rc =
+			    compile_file(file, root, g_text, sizeof(g_text), g_out_mem, ARENA_BYTES, &s);
 
 			if (kind[0] == 's') {
 				CHECK(rc == RR_PB_PERR_OK);
@@ -278,8 +344,9 @@ static int test_golden(void)
 	}
 
 	CHECK(bad == 0);
-	CHECK(schemas == 4 && rejects >= 10 && cases > 1000);
-	printf("golden: %zu schemas, %zu cases, %zu rejects\n", schemas, cases, rejects);
+	CHECK(schemas == 4 && rejects >= 10 && cases > 1000 && mcases > 200);
+	printf("golden: %zu schemas, %zu cases, %zu multi cases, %zu rejects\n", schemas, cases, mcases,
+	       rejects);
 	return 0;
 }
 
@@ -301,6 +368,7 @@ static int test_limits(void)
 	    {"MAX_BUNDLE_BYTES", RR_PB_MAX_BUNDLE_BYTES},
 	    {"MAX_NAME_BYTES", RR_PB_MAX_NAME_BYTES},
 	    {"MAX_NAME_PARTS", RR_PB_MAX_NAME_PARTS},
+	    {"MAX_VERSIONS", RR_PB_MAX_VERSIONS},
 	};
 	size_t len;
 	char *all = read_file("limits", g_all, sizeof(g_all), &len);

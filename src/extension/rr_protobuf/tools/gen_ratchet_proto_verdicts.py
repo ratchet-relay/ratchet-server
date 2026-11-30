@@ -37,6 +37,7 @@ LIMITS = [
     ("MAX_BUNDLE_BYTES", 256 * 1024),
     ("MAX_NAME_BYTES", 255),
     ("MAX_NAME_PARTS", 16),
+    ("MAX_VERSIONS", 16),
 ]
 
 MAX_NEST = 16
@@ -100,6 +101,47 @@ SCHEMAS = [
 ]
 
 
+def evolve(version):
+    """One of the three versions of a schema that grows: reserved numbers, a new enum value, a
+    renamed nested type, a renamed root."""
+    root = "Rec" if version == 3 else "Root"
+    part = "Part" if version == 3 else "Sub"
+    kind = [("ZERO", 0), ("A", 1)] + ([("B", 2)] if version >= 2 else []) + (
+        [("C", 3)] if version == 3 else [])
+    root_fields = [F("id", 1, "string")]
+
+    if version == 1:
+        root_fields.append(F("name", 2, "string"))
+
+    root_fields += [F("kind", 3, "enum:Kind"), F("sub", 4, "msg:" + part),
+                    F("tags", 5, "int32", rep=True)]
+
+    if version == 2:
+        root_fields.append(F("note", 6, "string"))
+
+    if version == 3:
+        root_fields.append(F("extra", 7, "int64"))
+
+    part_fields = [F("x", 1, "int32")]
+
+    if version >= 2:
+        part_fields.append(F("y", 2, "string"))
+
+    if version == 3:
+        part_fields.append(F("z", 3, "bool"))
+
+    sc = schema("evolve_v%d" % version, "t", root, {"Kind": kind},
+                [(root, root_fields), (part, part_fields)])
+
+    if version >= 2:
+        sc["reserved"] = {root: "2, 6" if version == 3 else "2"}
+
+    return sc
+
+
+EVOLVE = [evolve(1), evolve(2), evolve(3)]
+
+
 def type_text(t):
     if isinstance(t, tuple):
         return "map<%s, %s>" % (type_text(t[1]), type_text(t[2]))
@@ -115,6 +157,9 @@ def proto_text(sc):
     for name, fields in sc["msgs"]:
         out.append("message %s {" % name)
         groups = {}
+
+        if name in sc.get("reserved", {}):
+            out.append("  reserved %s;" % sc["reserved"][name])
 
         for f in fields:
             if f.oneof is not None:
@@ -474,6 +519,34 @@ def cases_wide():
     return out
 
 
+def cases_evolve():
+    sub = lambda *fs: f_ln(4, b"".join(fs))
+    full1 = f_ln(1, b"a") + f_ln(2, b"n") + f_vi(3, 1) + sub(f_vi(1, 5)) + f_ln(5, varint(1) +
+                                                                                 varint(2))
+    full3 = (f_ln(1, b"a") + f_vi(3, 3) + sub(f_vi(1, 5), f_ln(2, b"s"), f_vi(3, 1)) +
+             f_vi(5, 7) + f_vi(7, 9))
+    cases = [
+        ("empty", b""), ("id", f_ln(1, b"a")), ("name", f_ln(2, b"n")), ("note", f_ln(6, b"n")),
+        ("extra", f_vi(7, 1)), ("extra_range", f_vi(7, M64)), ("kind0", f_vi(3, 0)),
+        ("kind1", f_vi(3, 1)), ("kind2", f_vi(3, 2)), ("kind3", f_vi(3, 3)),
+        ("kind4", f_vi(3, 4)), ("kind_wire", f_ln(3, b"a")), ("sub_empty", sub()),
+        ("sub_x", sub(f_vi(1, 1))), ("sub_y", sub(f_ln(2, b"s"))),
+        ("sub_y_utf8", sub(f_ln(2, b"\xff"))), ("sub_z", sub(f_vi(3, 1))),
+        ("sub_z_range", sub(f_vi(3, 2))), ("sub_x_y", sub(f_vi(1, 1), f_ln(2, b"s"))),
+        ("sub_x_z", sub(f_vi(1, 1), f_vi(3, 1))), ("name_note", f_ln(2, b"n") + f_ln(6, b"n")),
+        ("name_extra", f_ln(2, b"n") + f_vi(7, 1)), ("note_extra", f_ln(6, b"n") + f_vi(7, 1)),
+        ("id_name_kind1", f_ln(1, b"a") + f_ln(2, b"n") + f_vi(3, 1)),
+        ("tags_packed", f_ln(5, varint(1) + varint(2))), ("tags_single", f_vi(5, 1)),
+        ("tags_range", f_ln(5, varint(1 << 31))), ("dup_id", f_ln(1, b"a") * 2),
+        ("dup_name", f_ln(2, b"a") * 2), ("dup_sub", sub() * 2), ("unknown", f_vi(99, 1)),
+        ("reserved_2_varint", f_vi(2, 1)), ("reserved_6_varint", f_vi(6, 1)),
+        ("note_id", f_ln(1, b"a") + f_ln(6, b"n")),
+        ("note_kind2_sub_y", f_ln(6, b"n") + f_vi(3, 2) + sub(f_ln(2, b"s"))),
+        ("full1", full1), ("full3", full3),
+    ]
+    return cases, {"full1": full1, "full3": full3}
+
+
 REJECTS = [
     ("proto2", 'syntax = "proto2";\nmessage M { optional int32 a = 1; }\n', "UNSUPPORTED"),
     ("no_syntax", "message M { int32 a = 1; }\n", "SYNTAX"),
@@ -602,6 +675,36 @@ def main():
         lines.append("")
 
         if official:
+            failures += official_check(sc, outdir, rows)
+
+    walkers = [Walker(sc) for sc in EVOLVE]
+    cases, bases = cases_evolve()
+    rng2 = random.Random(20261201)
+
+    for label, data in list(bases.items()):
+        cases += mutations(label, data, rng2)
+
+    lines.append("multi evolve")
+
+    for sc in EVOLVE:
+        write(os.path.join(outdir, sc["name"] + ".proto"), proto_text(sc))
+        lines.append("version %s.proto %s.%s" % (sc["name"], sc["package"], sc["root"]))
+
+    per_version = [[] for _ in EVOLVE]
+
+    for label, data in cases:
+        results = [w.run(data)[0] for w in walkers]
+        accepted = [i for i, code in enumerate(results) if code == "OK"]
+        lines.append("mcase %s %s %s" % (label, accepted[-1] if accepted else "-",
+                                         data.hex() or "-"))
+
+        for i, code in enumerate(results):
+            per_version[i].append((label, data, code))
+
+    lines.append("")
+
+    if official:
+        for sc, rows in zip(EVOLVE, per_version):
             failures += official_check(sc, outdir, rows)
 
     for name, text, perr in REJECTS:
