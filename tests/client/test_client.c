@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "abi/ext.h"
 #include "client/rr_client.h"
 #include "core/log.h"
 #include "platform/clock.h"
@@ -348,6 +349,95 @@ static int test_ext(void)
 }
 
 /* One message, committed. The checks come from the server. */
+static int test_ext_call(void)
+{
+	rrc_options_t o = options(tc_ports[0], "admin");
+	rrc_conn_t *a = NULL;
+	rrc_conn_t *u = NULL;
+	rrc_acl_row_t row = {.op = RRC_ACL_ADD};
+	rrc_topic_ext_change_t ch = {.expected_version = 1};
+	const char *names[] = {"test_cmds"};
+	rrc_ext_result_t res;
+	uint8_t *reply = NULL;
+	size_t reply_len = 0;
+	uint64_t version = 0;
+	rrc_acl_rule_t *rules = NULL;
+	size_t count = 0;
+	static uint8_t big[RRC_EXT_BODY_MAX + 1u];
+
+	memset(big, 'z', sizeof(big));
+	CHECK(rrc_connect(&o, &a) == RRC_OK);
+	CHECK(create_until_ok(a, "ec_orders", NULL, NULL) == 0);
+	CHECK(rrc_acl_list(a, NULL, &rules, &count, &version) == RRC_OK);
+	rrc_acl_free(rules);
+	snprintf(row.rule.principal, sizeof(row.rule.principal), "%s", TC_USER);
+	snprintf(row.rule.topic, sizeof(row.rule.topic), "ec_*");
+	row.rule.actions = RRC_ACL_CONSUME;
+	CHECK(rrc_acl_change(a, version, &row, 1, NULL) == RRC_OK);
+	ch.enable = names;
+	ch.enable_count = 1;
+	ch.force = 1;
+	CHECK(rrc_topic_ext(a, "ec_orders", &ch, 0, NULL) == RRC_OK);
+
+	/* Through a follower: the library follows the redirect to the leader. */
+	o = options(tc_ports[(tc_leader() + 1) % TC_NODES], "user");
+	CHECK(rrc_connect(&o, &u) == RRC_OK);
+	CHECK(rrc_ext_call(u, "test_cmds", "echo", "ec_orders", "hello", 5, &reply, &reply_len, &res) ==
+	      RRC_OK);
+	CHECK(rrc_peer_port(u) == tc_ports[tc_leader()]);
+	CHECK(res.code == 0 && res.text[0] == '\0' && reply_len == 5 && memcmp(reply, "hello", 5) == 0);
+	rrc_ext_free(reply);
+
+	CHECK(rrc_ext_call(u, "test_cmds", "echo", "ec_orders", NULL, 0, &reply, &reply_len, NULL) ==
+	      RRC_OK);
+	CHECK(reply == NULL && reply_len == 0);
+	CHECK(rrc_ext_call(u, "test_cmds", "echo", "ec_orders", big, RRC_EXT_BODY_MAX, &reply,
+	                   &reply_len, &res) == RRC_OK);
+	CHECK(reply_len == RRC_EXT_BODY_MAX && reply[0] == 'z' && reply[reply_len - 1] == 'z');
+	rrc_ext_free(reply);
+	CHECK(rrc_ext_call(u, "test_cmds", "echo", "ec_orders", "x", 1, NULL, NULL, NULL) == RRC_OK);
+
+	/* A handler error is a result, not a failure of the call. */
+	CHECK(rrc_ext_call(a, "test_cmds", "fail", NULL, NULL, 0, &reply, &reply_len, &res) == RRC_OK);
+	CHECK(res.code == 7 && strncmp(res.text, "bad thing ", 10) == 0 && reply == NULL);
+
+	/* The server refuses: no right, no such op, not enabled, no such topic. */
+	CHECK(rrc_ext_call(u, "test_cmds", "fail", "", NULL, 0, NULL, NULL, NULL) == RRC_ERR_SERVER);
+	CHECK(rrc_last_server_error(u) == RRC_SRV_DENIED);
+	CHECK(rrc_ext_call(a, "test_cmds", "nope", NULL, NULL, 0, NULL, NULL, NULL) == RRC_ERR_SERVER);
+	CHECK(rrc_last_server_error(a) == RRC_SRV_EXT_UNKNOWN_OP);
+	CHECK(rrc_ext_call(u, "test_cmds", "echo", "orders", "x", 1, NULL, NULL, NULL) ==
+	      RRC_ERR_SERVER);
+	CHECK(rrc_last_server_error(u) == RRC_SRV_DENIED);
+	CHECK(rrc_ext_call(u, "test_cmds", "echo", "ec_ghost", "x", 1, NULL, NULL, NULL) ==
+	      RRC_ERR_SERVER);
+	CHECK(rrc_last_server_error(u) == RRC_SRV_UNKNOWN_TOPIC);
+
+	/* Bad arguments send nothing. */
+	CHECK(rrc_ext_call(NULL, "test_cmds", "echo", "ec_orders", NULL, 0, NULL, NULL, NULL) ==
+	      RRC_ERR_ARG);
+	CHECK(rrc_ext_call(u, NULL, "echo", "ec_orders", NULL, 0, NULL, NULL, NULL) == RRC_ERR_ARG);
+	CHECK(rrc_ext_call(u, "Bad Name", "echo", "ec_orders", NULL, 0, NULL, NULL, NULL) ==
+	      RRC_ERR_ARG);
+	CHECK(rrc_ext_call(u, "test_cmds", "Bad-Op", "ec_orders", NULL, 0, NULL, NULL, NULL) ==
+	      RRC_ERR_ARG);
+	CHECK(rrc_ext_call(u, "test_cmds", "echo", "__cursors", NULL, 0, NULL, NULL, NULL) ==
+	      RRC_ERR_ARG);
+	CHECK(rrc_ext_call(u, "test_cmds", "echo", "ec_orders", NULL, 1, NULL, NULL, NULL) ==
+	      RRC_ERR_ARG);
+	CHECK(rrc_ext_call(u, "test_cmds", "echo", "ec_orders", big, sizeof(big), NULL, NULL, NULL) ==
+	      RRC_ERR_ARG);
+	CHECK(rrc_ext_call(u, "test_cmds", "echo", "ec_orders", NULL, 0, &reply, NULL, NULL) ==
+	      RRC_ERR_ARG);
+	CHECK(rrc_ext_call(u, "test_cmds", "echo", "ec_orders", "ok", 2, &reply, &reply_len, NULL) ==
+	      RRC_OK);
+	rrc_ext_free(reply);
+
+	rrc_close(u);
+	rrc_close(a);
+	return 0;
+}
+
 static int test_publish(void)
 {
 	rrc_options_t o = options(tc_ports[0], "admin");
@@ -440,8 +530,16 @@ static int test_denied_and_identity(void)
 int main(void)
 {
 	int rc;
+	rr_ext_manager_t *ext = NULL;
+	rr_ext_spec_t spec = {.path = EXT_COMMANDS};
 
 	rr_log_set_level(RR_LOG_ERROR);
+
+	if (rr_ext_load(&spec, 1, NULL, &ext) != RR_OK) {
+		fprintf(stderr, "FAIL load of the test extension\n");
+		return 1;
+	}
+
 	rc = tc_setup(ROOT);
 
 	if (rc == 0) {
@@ -469,6 +567,10 @@ int main(void)
 	}
 
 	if (rc == 0) {
+		rc = test_ext_call();
+	}
+
+	if (rc == 0) {
 		rc = test_publish();
 	}
 
@@ -477,6 +579,7 @@ int main(void)
 	}
 
 	tc_stop();
+	rr_ext_unload(ext);
 	printf(rc == 0 ? "client: all tests passed\n" : "client: FAILED\n");
 	return rc;
 }
