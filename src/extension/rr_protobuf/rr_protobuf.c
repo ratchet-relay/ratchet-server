@@ -1,9 +1,12 @@
 #include <stdint.h>
 
 #include "ratchet/abi/rr_ext.h"
+#include "ratchet/abi/rr_ext_hooks.h"
+#include "rr_protobuf_topics.h"
 
 typedef struct {
 	const rr_ext_host_t *host;
+	rr_pb_topics_t *topics;
 } rr_protobuf_ctx_t;
 
 RR_EXT_EXPORT const char *rr_ext_name(void)
@@ -16,6 +19,22 @@ RR_EXT_EXPORT uint32_t rr_ext_abi_version(void)
 	return RR_EXT_ABI_VERSION;
 }
 
+static int topic_ext_changed(void *ext_ctx, const rr_ext_topic_change_event_t *ev)
+{
+	rr_protobuf_ctx_t *self = ext_ctx;
+
+	return rr_pb_topics_changed(self->topics, ev);
+}
+
+static void topic_dropped(void *ext_ctx, const rr_ext_drop_event_t *ev, int result, uint64_t end_us)
+{
+	rr_protobuf_ctx_t *self = ext_ctx;
+
+	(void) result;
+	(void) end_us;
+	rr_pb_topics_dropped(self->topics, ev->topic_id);
+}
+
 RR_EXT_EXPORT int rr_ext_init(const rr_ext_host_t *host, void **ctx)
 {
 	rr_protobuf_ctx_t *self = host->alloc(host->host_ctx, sizeof(*self));
@@ -25,6 +44,27 @@ RR_EXT_EXPORT int rr_ext_init(const rr_ext_host_t *host, void **ctx)
 	}
 
 	self->host = host;
+	self->topics = rr_pb_topics_new(host);
+
+	if (self->topics == NULL) {
+		host->release(host->host_ctx, self);
+		return -1;
+	}
+
+	rr_ext_hooks_t hooks = {0};
+
+	hooks.size = sizeof(hooks);
+	hooks.ctx = self;
+	hooks.flags = RR_EXT_HOOKS_TOPIC_SCOPED;
+	hooks.on_topic_ext_changed = topic_ext_changed;
+	hooks.after_drop = topic_dropped;
+
+	if (host->register_hooks(host->host_ctx, &hooks) != 0) {
+		rr_pb_topics_free(self->topics);
+		host->release(host->host_ctx, self);
+		return -1;
+	}
+
 	RR_EXT_INFO(self->host, "rr_protobuf successfully loaded");
 
 	*ctx = self;
@@ -36,5 +76,6 @@ RR_EXT_EXPORT void rr_ext_shutdown(void *ctx)
 	rr_protobuf_ctx_t *self = ctx;
 
 	RR_EXT_INFO(self->host, "rr_protobuf successfully unloaded");
+	rr_pb_topics_free(self->topics);
 	self->host->release(self->host->host_ctx, self);
 }

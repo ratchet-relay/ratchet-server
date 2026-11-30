@@ -25,6 +25,23 @@ add_executable(test_ext_protobuf_union test_union.c)
 target_link_libraries(test_ext_protobuf_union PRIVATE rr_protobuf_lib rr_flags)
 add_test(NAME ext_protobuf_union COMMAND test_ext_protobuf_union)
 
+add_executable(test_ext_protobuf_blob test_blob.c)
+target_link_libraries(test_ext_protobuf_blob PRIVATE rr_protobuf_lib rr_flags)
+add_test(NAME ext_protobuf_blob COMMAND test_ext_protobuf_blob)
+
+add_executable(test_ext_protobuf_set test_set.c)
+target_link_libraries(test_ext_protobuf_set PRIVATE rr_protobuf_lib rr_flags)
+add_test(NAME ext_protobuf_set COMMAND test_ext_protobuf_set)
+
+add_executable(test_ext_protobuf_topics test_topics.c)
+target_link_libraries(test_ext_protobuf_topics PRIVATE rr_abi rr_protobuf_lib rr_flags)
+target_include_directories(test_ext_protobuf_topics PRIVATE
+	${PROJECT_SOURCE_DIR}/src/extension/rr_protobuf)
+target_compile_definitions(test_ext_protobuf_topics PRIVATE
+	EXT_PROTOBUF="$<TARGET_FILE:rr_protobuf>")
+add_dependencies(test_ext_protobuf_topics rr_protobuf)
+add_test(NAME ext_protobuf_topics COMMAND test_ext_protobuf_topics)
+
 add_executable(test_ext_protobuf_golden test_golden.c)
 target_link_libraries(test_ext_protobuf_golden PRIVATE rr_protobuf_lib rr_flags)
 target_compile_definitions(test_ext_protobuf_golden PRIVATE
