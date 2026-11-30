@@ -131,8 +131,9 @@ rr_status_t rr_server_open_topic(void *ctx, const rr_topic_def_t *def, rr_segmen
 	}
 
 	if (def->encrypted && !srv->has_kek) {
-		RR_LOG_ERROR("topic %u is encrypted but the server has no key (encryption = false)",
-		             (unsigned) def->topic_id);
+		RR_LOG_ERROR(
+		    "topic %u is encrypted but the server has no key (file_encryption_enabled = false)",
+		    (unsigned) def->topic_id);
 		return RR_ERR_INVALID;
 	}
 

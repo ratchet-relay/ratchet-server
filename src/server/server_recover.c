@@ -30,7 +30,8 @@ rr_status_t rr_server_recover(struct rr_server *srv)
 	st = rr_txlog_open(&lcfg, &srv->log);
 
 	if (st != RR_OK) {
-		RR_LOG_ERROR("cannot open the transaction log, status %d (txlog_dir = %s, encryption = %s)",
+		RR_LOG_ERROR("cannot open the transaction log, status %d (txlog_dir = %s, "
+		             "file_encryption_enabled = %s)",
 		             (int) st, srv->cfg.global.txlog_dir,
 		             srv->cfg.global.encryption_enabled ? "true" : "false");
 		return st;
