@@ -799,6 +799,9 @@ static void dispatch(struct rr_server *srv, client_req_t *req)
 		case RR_NET_FRAME_TOPIC_EXT:
 			handle_topic_ext(srv, req);
 			break;
+		case RR_NET_FRAME_EXT_COMMAND:
+			rr_srvextcmd_check(srv, req);
+			break;
 		case RR_NET_FRAME_SUBSCRIBE:
 			rr_srvsub_subscribe(srv, req);
 			break;
@@ -970,6 +973,12 @@ static void client_handle(void *ctx, uint64_t session_id, const char *principal,
 	req.len = len;
 	req.reply = reply;
 	submit(ctx, &req, rr_srvcl_request_id(body, len));
+
+	/* An extension handler may block: it runs here, on the client thread, not on the Raft thread.
+	 */
+	if (req.ext_run) {
+		rr_srvextcmd_run(&req);
+	}
 }
 
 /* Client thread: the next frame of a subscription, or false when it has none now. */

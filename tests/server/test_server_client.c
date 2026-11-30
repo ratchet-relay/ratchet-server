@@ -1453,6 +1453,126 @@ static int test_topic_ext(void)
 	return 0;
 }
 
+static uint8_t cmd_out[RR_NET_EXT_COMMAND_FIXED + 63 + 31 + RR_NET_TOPIC_NAME_BYTES +
+                       RR_NET_EXT_COMMAND_BODY_MAX];
+static uint8_t cmd_in[RR_NET_EXT_COMMAND_OK_FIXED + RR_NET_EXT_COMMAND_BODY_MAX];
+
+/* Sends EXT_COMMAND with a body of len bytes 'x' and reads the reply into cmd_in. */
+static int ext_cmd(rrt_client_t *c, uint32_t rid, const char *ext, const char *op,
+                   const char *topic, size_t len, uint8_t *type, size_t *got)
+{
+	static uint8_t body[RR_NET_EXT_COMMAND_BODY_MAX];
+	rr_net_ext_command_t m = {.request_id = rid, .body = body, .body_len = len};
+	size_t n = 0;
+
+	memset(body, 'x', len);
+	snprintf(m.ext, sizeof(m.ext), "%s", ext);
+	snprintf(m.op, sizeof(m.op), "%s", op);
+	snprintf(m.topic, sizeof(m.topic), "%s", topic);
+	CHECK(rr_net_ext_command_encode(&m, cmd_out, sizeof(cmd_out), &n) == RR_OK);
+	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_EXT_COMMAND, cmd_out, n) == 0);
+	CHECK(rrt_client_recv_frame(c, type, cmd_in, sizeof(cmd_in), got) == 0);
+	return 0;
+}
+
+/* The reply is an ERROR frame with this code. */
+static int cmd_is_error(uint8_t type, size_t len, uint32_t rid, uint16_t code)
+{
+	reply_t r = {.type = type, .len = len};
+
+	memcpy(r.body, cmd_in, len < sizeof(r.body) ? len : sizeof(r.body));
+	return is_error(&r, rid, code);
+}
+
+static int test_ext_command(void)
+{
+	rr_ext_manager_t *m = NULL;
+	rr_ext_spec_t spec = {.path = EXT_COMMANDS};
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	rr_net_ext_command_ok_t ok;
+	uint8_t type = 0;
+	size_t got = 0;
+	uint32_t id = 0;
+
+	clean_nodes();
+	CHECK(rr_ext_load(&spec, 1, NULL, &m) == RR_OK);
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "orders", 1, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 1, &id));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_CONSUME, USER, "orders", &r) == 0);
+	CHECK(is_acl_ok(&r, 2, 1));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 3, 1, RR_NET_ACL_CONSUME, USER, "ghost", &r) == 0);
+	CHECK(is_acl_ok(&r, 3, 2));
+
+	/* An unknown extension or op, and a scope that does not fit the op. */
+	CHECK(ext_cmd(&admin, 10, "nobody", "echo", "orders", 0, &type, &got) == 0);
+	CHECK(cmd_is_error(type, got, 10, RR_NET_ERR_EXT_UNKNOWN_OP));
+	CHECK(ext_cmd(&admin, 11, "test_cmds", "nope", "", 0, &type, &got) == 0);
+	CHECK(cmd_is_error(type, got, 11, RR_NET_ERR_EXT_UNKNOWN_OP));
+	CHECK(ext_cmd(&admin, 12, "test_cmds", "echo", "", 0, &type, &got) == 0);
+	CHECK(cmd_is_error(type, got, 12, RR_NET_ERR_BAD_REQUEST));
+	CHECK(ext_cmd(&admin, 13, "test_cmds", "fail", "orders", 0, &type, &got) == 0);
+	CHECK(cmd_is_error(type, got, 13, RR_NET_ERR_BAD_REQUEST));
+
+	/* The right is checked on the topic, or on "*" for a global op, before the topic is looked up.
+	 */
+	CHECK(ext_cmd(&user, 14, "test_cmds", "fail", "", 0, &type, &got) == 0);
+	CHECK(cmd_is_error(type, got, 14, RR_NET_ERR_DENIED));
+	CHECK(ext_cmd(&admin, 15, "test_cmds", "echo", "orders", 0, &type, &got) == 0);
+	CHECK(cmd_is_error(type, got, 15, RR_NET_ERR_DENIED));
+	CHECK(ext_cmd(&user, 16, "test_cmds", "echo", "billing", 0, &type, &got) == 0);
+	CHECK(cmd_is_error(type, got, 16, RR_NET_ERR_DENIED));
+
+	/* A topic that does not exist, and a topic that has not enabled the extension. */
+	CHECK(ext_cmd(&user, 17, "test_cmds", "echo", "ghost", 0, &type, &got) == 0);
+	CHECK(cmd_is_error(type, got, 17, RR_NET_ERR_UNKNOWN_TOPIC));
+	CHECK(ext_cmd(&user, 18, "test_cmds", "echo", "orders", 0, &type, &got) == 0);
+	CHECK(cmd_is_error(type, got, 18, RR_NET_ERR_EXT_UNKNOWN_OP));
+	CHECK(ext_change(&admin, 19, "orders", 1, 0, "test_cmds", NULL, &r) == 0);
+	CHECK(is_ext_ok(&r, 19, 0, 1, 2, 1, 0, 1));
+
+	/* A call: the body comes back, also at the largest size. */
+	CHECK(ext_cmd(&user, 20, "test_cmds", "echo", "orders", 5, &type, &got) == 0);
+	CHECK(type == RR_NET_FRAME_EXT_COMMAND_OK &&
+	      rr_net_ext_command_ok_decode(cmd_in, got, &ok) == RR_OK);
+	CHECK(ok.request_id == 20 && ok.code == 0 && ok.reply_len == 5 &&
+	      memcmp(ok.reply, "xxxxx", 5) == 0);
+	CHECK(ext_cmd(&user, 21, "test_cmds", "echo", "orders", 0, &type, &got) == 0);
+	CHECK(type == RR_NET_FRAME_EXT_COMMAND_OK &&
+	      rr_net_ext_command_ok_decode(cmd_in, got, &ok) == RR_OK);
+	CHECK(ok.request_id == 21 && ok.code == 0 && ok.reply_len == 0);
+	CHECK(ext_cmd(&user, 22, "test_cmds", "echo", "orders", RR_NET_EXT_COMMAND_BODY_MAX, &type,
+	              &got) == 0);
+	CHECK(type == RR_NET_FRAME_EXT_COMMAND_OK &&
+	      rr_net_ext_command_ok_decode(cmd_in, got, &ok) == RR_OK);
+	CHECK(ok.code == 0 && ok.reply_len == RR_NET_EXT_COMMAND_BODY_MAX && ok.reply[0] == 'x' &&
+	      ok.reply[ok.reply_len - 1] == 'x');
+
+	/* A handler error carries its code and a text with the line break blanked. */
+	CHECK(ext_cmd(&admin, 23, "test_cmds", "fail", "", 0, &type, &got) == 0);
+	CHECK(type == RR_NET_FRAME_EXT_COMMAND_OK &&
+	      rr_net_ext_command_ok_decode(cmd_in, got, &ok) == RR_OK);
+	CHECK(ok.request_id == 23 && ok.code == 7 && ok.reply_len == 0);
+	CHECK(strncmp(ok.text, "bad thing ", 10) == 0 && strchr(ok.text, '\n') == NULL);
+
+	/* A handler that breaks the rules gives INTERNAL, and the connection stays usable. */
+	CHECK(ext_cmd(&admin, 24, "test_cmds", "over", "", 0, &type, &got) == 0);
+	CHECK(cmd_is_error(type, got, 24, RR_NET_ERR_INTERNAL));
+	CHECK(ext_cmd(&admin, 25, "test_cmds", "neg", "", 0, &type, &got) == 0);
+	CHECK(cmd_is_error(type, got, 25, RR_NET_ERR_INTERNAL));
+	CHECK(ext_cmd(&user, 26, "test_cmds", "echo", "orders", 3, &type, &got) == 0);
+	CHECK(type == RR_NET_FRAME_EXT_COMMAND_OK);
+
+	rrt_client_close(&user);
+	rrt_client_close(&admin);
+	stop_nodes(1);
+	rr_ext_unload(m);
+	return 0;
+}
+
 static int prepare(rrt_client_t *c, uint32_t rid, reply_t *r)
 {
 	uint8_t body[RR_NET_PREPARE_BYTES];
@@ -4179,6 +4299,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_topic_ext_force();
+	}
+
+	if (rc == 0) {
+		rc = test_ext_command();
 	}
 
 	if (rc == 0) {

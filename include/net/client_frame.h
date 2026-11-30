@@ -394,6 +394,10 @@ rr_status_t rr_net_ext_command_ok_encode(const rr_net_ext_command_ok_t *m, uint8
 rr_status_t rr_net_ext_command_ok_decode(const uint8_t *body, size_t len,
                                          rr_net_ext_command_ok_t *out);
 
+/* Only the fixed part of EXT_COMMAND_OK, for a caller that writes the reply in place. */
+void rr_net_ext_command_ok_head_encode(uint32_t request_id, uint32_t code, size_t text_len,
+                                       size_t reply_len, uint8_t out[RR_NET_EXT_COMMAND_OK_FIXED]);
+
 /* out has RR_NET_TOPIC_EXT_OK_BYTES bytes. */
 void rr_net_topic_ext_ok_encode(const rr_net_topic_ext_ok_t *m, uint8_t *out);
 

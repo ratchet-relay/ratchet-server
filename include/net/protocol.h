@@ -372,7 +372,7 @@ typedef enum rr_net_error_code {
 	RR_NET_ERR_CONFIRM_REQUIRED = 21,        /* the change reduces something and was not confirmed */
 	RR_NET_ERR_CONFLICT = 22,                /* a PREPARE holds a message id that is already taken */
 	RR_NET_ERR_EXT_MISSING = 23,             /* an extension is not loaded on a node */
-	RR_NET_ERR_EXT_UNKNOWN_OP = 24           /* no such extension, op, or the scope does not fit */
+	RR_NET_ERR_EXT_UNKNOWN_OP = 24           /* no such extension or op, or it is not enabled on the topic */
 } rr_net_error_code_t;
 
 #endif

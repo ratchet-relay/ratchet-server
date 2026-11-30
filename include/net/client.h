@@ -23,6 +23,11 @@ typedef struct rr_net_client_reply {
 	uint8_t body[RR_NET_CLIENT_REPLY_MAX];
 	size_t len;
 	void *feed;
+	/*
+	 * Optional. A body that does not fit the array: from rr_alloc, len bytes. The connection sends
+	 * it instead of body and frees it after the send. Zero when unused.
+	 */
+	uint8_t *big;
 } rr_net_client_reply_t;
 
 /*
@@ -58,7 +63,8 @@ typedef struct rr_net_client_hooks {
 	void *ctx;
 } rr_net_client_hooks_t;
 
-/* The hook settings that change while the node runs. max_connections never exceeds the start value. */
+/* The hook settings that change while the node runs. max_connections never exceeds the start value.
+ */
 typedef struct rr_net_client_limits {
 	uint32_t keepalive_ms;
 	uint32_t max_connections;
