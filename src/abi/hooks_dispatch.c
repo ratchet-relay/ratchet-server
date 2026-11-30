@@ -1,4 +1,5 @@
 #include <stdatomic.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "abi/hooks.h"
@@ -291,6 +292,48 @@ void rr_hooks_on_disconnect(rr_ext_disconnect_event_t *ev)
 
 RR_DEFINE_TOPIC_BEFORE(rr_hooks_before_publish, rr_ext_publish_event_t, before_publish,
                        RR_EXT_HOOK_BEFORE_PUBLISH)
+_Static_assert(RR_EXT_VERDICT_TEXT_BYTES == RR_EXT_VERDICT_TEXT_MAX,
+               "the verdict text limit is the command text limit");
+
+int rr_hooks_validate_publish(const rr_ext_validate_event_t *ev, uint32_t topic_mask,
+                              rr_ext_verdict_t *verdict)
+{
+	memset(verdict, 0, sizeof(*verdict));
+
+	if (!rr_hooks_active()) {
+		return RR_EXT_CONTINUE;
+	}
+
+	const struct rr_ext_manager *m = manager();
+
+	for (size_t i = 0; i < slot_count(m); i++) {
+		const ext_slot_t *s = &m->slots[i];
+		rr_ext_verdict_t v;
+
+		if (!runs_topic(s, i, RR_EXT_HOOK_VALIDATE_PUBLISH, topic_mask) ||
+		    s->hooks.validate_publish == NULL) {
+			continue;
+		}
+
+		memset(&v, 0, sizeof(v));
+
+		if (s->hooks.validate_publish(s->hooks.ctx, ev, &v) == RR_EXT_REJECT) {
+			memset(verdict, 0, sizeof(*verdict));
+			verdict->code = v.code != 0 ? v.code : 1u;
+			memcpy(verdict->text, v.text, sizeof(verdict->text));
+			rr_ext_text_clean(verdict->text, sizeof(verdict->text));
+			snprintf(verdict->ext, sizeof(verdict->ext), "%s", s->name);
+			return RR_EXT_REJECT;
+		}
+
+		if (v.payload_tag != 0) {
+			verdict->payload_tag = v.payload_tag;
+		}
+	}
+
+	return RR_EXT_CONTINUE;
+}
+
 RR_DEFINE_TOPIC_AFTER(rr_hooks_after_publish, rr_ext_publish_event_t, after_publish,
                       RR_EXT_HOOK_AFTER_PUBLISH)
 RR_DEFINE_BEFORE(rr_hooks_before_commit, rr_ext_commit_event_t, before_commit,

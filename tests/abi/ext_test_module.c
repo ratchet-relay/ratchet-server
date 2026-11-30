@@ -287,6 +287,65 @@ static const rr_ext_hooks_t g_hooks = {.size = sizeof(rr_ext_hooks_t),
 #endif
 };
 
+#if defined(VARIANT_VALIDATE) || defined(VARIANT_VALIDATE_B)
+static int value_is(const rr_ext_validate_event_t *ev, const char *text)
+{
+	return ev->value_bytes == strlen(text) && memcmp(ev->value, text, ev->value_bytes) == 0;
+}
+
+static int validate_publish(void *ext_ctx, const rr_ext_validate_event_t *ev,
+                            rr_ext_verdict_t *verdict)
+{
+	(void) ext_ctx;
+
+#ifdef VARIANT_VALIDATE
+	if (value_is(ev, "bad")) {
+		verdict->code = 5;
+		snprintf(verdict->text, sizeof(verdict->text), "no\nway %s", ev->topic);
+		return RR_EXT_REJECT;
+	}
+
+	if (value_is(ev, "full")) {
+		verdict->code = 2;
+		memset(verdict->text, 'x', sizeof(verdict->text));
+		return RR_EXT_REJECT;
+	}
+
+	if (value_is(ev, "tag7") || value_is(ev, "both")) {
+		verdict->payload_tag = 7;
+	}
+
+	if (value_is(ev, "none")) {
+		return ev->key == NULL && ev->key_bytes == 0 && ev->value_bytes == 4 ? RR_EXT_CONTINUE
+		                                                                     : RR_EXT_REJECT;
+	}
+#else
+	if (value_is(ev, "zero") || value_is(ev, "both")) {
+		snprintf(verdict->text, sizeof(verdict->text), "late");
+		return RR_EXT_REJECT;
+	}
+
+	if (value_is(ev, "tag9")) {
+		verdict->payload_tag = 9;
+	}
+
+	if (value_is(ev, "tag7")) {
+		verdict->payload_tag = 0;
+	}
+#endif
+
+	return RR_EXT_CONTINUE;
+}
+
+static const rr_ext_hooks_t g_validate_hooks = {.size = sizeof(rr_ext_hooks_t),
+                                                .validate_publish = validate_publish
+#ifdef VARIANT_VALIDATE
+                                                ,
+                                                .flags = RR_EXT_HOOKS_TOPIC_SCOPED
+#endif
+};
+#endif
+
 int rr_test_ext_late_hooks(void)
 {
 	return g_host->register_hooks(g_host->host_ctx, &g_hooks);
@@ -809,6 +868,16 @@ const char *rr_ext_name(void)
 {
 	return "test_cmds";
 }
+#elif defined(VARIANT_VALIDATE)
+const char *rr_ext_name(void)
+{
+	return "test_valid";
+}
+#elif defined(VARIANT_VALIDATE_B)
+const char *rr_ext_name(void)
+{
+	return "test_valid_b";
+}
 #elif defined(VARIANT_FILES)
 const char *rr_ext_name(void)
 {
@@ -903,6 +972,8 @@ int rr_ext_init(const rr_ext_host_t *host, void **ctx)
 	}
 
 	return 0;
+#elif defined(VARIANT_VALIDATE) || defined(VARIANT_VALIDATE_B)
+	return host->register_hooks(host->host_ctx, &g_validate_hooks) != 0 ? 2 : 0;
 #else
 	if (host->register_hooks(host->host_ctx, &g_hooks) != 0) {
 		return 2;

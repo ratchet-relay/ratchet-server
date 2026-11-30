@@ -9,7 +9,8 @@
  * before_<action> gets a mutable event and returns RR_EXT_CONTINUE or RR_EXT_REJECT. A field of an
  * event changes the server only where its comment says so. after_<action> gets a const event.
  * on_<event> reports a point in time with no start and end. A pointer in an event is valid only
- * during the call. No event holds payload bytes, key bytes or header values.
+ * during the call. No event holds payload
+ * bytes, key bytes or header values, except the validate event.
  * Several extensions: before hooks run in load order and the first reject stops the chain. After
  * and on hooks run for every extension. Each table is copied at registration.
  */
@@ -227,6 +228,41 @@ typedef struct rr_ext_alter_event {
 	uint64_t start_us;
 } rr_ext_alter_event_t;
 
+/*
+ * One message of a PUBLISH for validation, on the leader. This is the one event that holds payload
+ * bytes: key and value are const and valid only during the call. The hook runs on client threads,
+ * concurrently, so it must be thread safe. The text of a verdict must never hold payload values.
+ */
+typedef struct rr_ext_validate_event {
+	uint32_t size;
+	uint32_t in_txn;   /* 1 in an open transaction, 0 for a publish with no transaction */
+	uint32_t topic_id; /* 0 until the topic is known */
+	uint32_t key_bytes;
+	uint32_t value_bytes;
+	uint32_t reserved;
+	const uint8_t *key;   /* NULL when key_bytes is 0 */
+	const uint8_t *value; /* NULL when value_bytes is 0 */
+	uint64_t session_id;
+	uint64_t principal_hash;
+	const char *principal;
+	const char *topic;
+} rr_ext_validate_event_t;
+
+#define RR_EXT_VERDICT_NAME_MAX 64u
+#define RR_EXT_VERDICT_TEXT_BYTES 256u
+
+/*
+ * The answer of a validate hook. The hook sets payload_tag to accept a message with a tag (0 means
+ * no tag), or code above 0 and a text of at most 255 bytes to reject it. The host blanks control
+ * characters in the text and fills ext with the name of the rejecting extension.
+ */
+typedef struct rr_ext_verdict {
+	uint32_t code;
+	uint32_t payload_tag;
+	char ext[RR_EXT_VERDICT_NAME_MAX];
+	char text[RR_EXT_VERDICT_TEXT_BYTES];
+} rr_ext_verdict_t;
+
 typedef int (*rr_ext_before_accept_fn)(void *ext_ctx, rr_ext_accept_event_t *ev);
 typedef void (*rr_ext_after_accept_fn)(void *ext_ctx, const rr_ext_accept_event_t *ev, int result,
                                        uint64_t end_us);
@@ -235,6 +271,8 @@ typedef void (*rr_ext_on_disconnect_fn)(void *ext_ctx, const rr_ext_disconnect_e
 typedef int (*rr_ext_before_publish_fn)(void *ext_ctx, rr_ext_publish_event_t *ev);
 typedef void (*rr_ext_after_publish_fn)(void *ext_ctx, const rr_ext_publish_event_t *ev, int result,
                                         uint64_t end_us);
+typedef int (*rr_ext_validate_publish_fn)(void *ext_ctx, const rr_ext_validate_event_t *ev,
+                                          rr_ext_verdict_t *verdict);
 typedef int (*rr_ext_before_commit_fn)(void *ext_ctx, rr_ext_commit_event_t *ev);
 typedef void (*rr_ext_after_commit_fn)(void *ext_ctx, const rr_ext_commit_event_t *ev, int result,
                                        uint64_t end_us);
@@ -283,6 +321,7 @@ typedef enum rr_ext_hook {
 	RR_EXT_HOOK_AFTER_DETACH,
 	RR_EXT_HOOK_AFTER_DROP,
 	RR_EXT_HOOK_AFTER_ALTER,
+	RR_EXT_HOOK_VALIDATE_PUBLISH,
 	RR_EXT_HOOK_COUNT
 } rr_ext_hook_t;
 
@@ -321,6 +360,7 @@ typedef struct rr_ext_hooks {
 	rr_ext_after_alter_fn after_alter;
 	uint32_t leader_only;
 	uint32_t flags; /* RR_EXT_HOOKS_* */
+	rr_ext_validate_publish_fn validate_publish;
 } rr_ext_hooks_t;
 
 #endif
