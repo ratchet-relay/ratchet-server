@@ -1026,7 +1026,7 @@ static int write_reload_conf(uint32_t txn_messages)
 	        "[cluster]\nnode_id = 1\npeer_id_prefix = %s\n\n[server]\n"
 	        "listen_addr = 127.0.0.1\naccept_clients = %s\nlisten_port = %u\nmax_connections = 8\n"
 	        "tls_cert = %s/node1.crt\ntls_key = %s/node1.key\ntls_ca = %s/ca.crt\n\n"
-	        "[bootstrap]\nadmin_principal = %s\n\n[security]\nencryption = "
+	        "[bootstrap]\nadmin_principal = %s\n\n[security]\nfile_encryption_enabled = "
 	        "false\n\n[transactions]\ntxn_timeout_ms = 400\n"
 	        "txn_max_messages = %u\n",
 	        PREFIX, reload_accept ? "true" : "false", (unsigned) ports[0], ROOT, ROOT, ROOT, ADMIN,

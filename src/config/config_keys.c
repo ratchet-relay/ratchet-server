@@ -60,7 +60,7 @@ static const rr_config_key_t keys[] = {
     G("storage", "checkpoint_interval", RR_CFG_DURATION_MS, checkpoint_interval_ms),
     G("storage", "retention_check_interval", RR_CFG_DURATION_MS, retention_check_interval_ms),
     G("storage", "txlog_retain_bytes", RR_CFG_SIZE, txlog_retain_bytes),
-    G("security", "encryption", RR_CFG_BOOL, encryption_enabled),
+    G("security", "file_encryption_enabled", RR_CFG_BOOL, encryption_enabled),
     G("security", "kek_path", RR_CFG_STR, kek_path),
     G("transactions", "txn_timeout_ms", RR_CFG_U32, txn_timeout_ms),
     G("transactions", "txn_max_bytes", RR_CFG_SIZE, txn_max_bytes),

@@ -649,7 +649,7 @@ static int write_conf(const char *text)
 
 static const char *const CONF_HEAD =
     "[server]\ntls_cert = c\ntls_key = k\ntls_ca = a\n[security]\nkek_path = kek.bin\n"
-    "encryption = false\n[topic_defaults]\nencryption = false\npartitions = ";
+    "file_encryption_enabled = false\n[topic_defaults]\nencryption = false\npartitions = ";
 
 /* SIGHUP in the server: live settings change, a restart-only one is reported, a bad file is not. */
 static int test_reload(void)

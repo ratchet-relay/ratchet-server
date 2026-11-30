@@ -177,7 +177,7 @@ static int test_values(void)
 	                           "level = trace\n"
 	                           "format = json\n"
 	                           "[security]\n"
-	                           "encryption = false\n"
+	                           "file_encryption_enabled = false\n"
 	                           "[security]\n"
 	                           "kek_path = keys/kek.bin\n"
 	                           "[transactions]\n"
@@ -213,7 +213,8 @@ static int test_values(void)
 
 static int test_unset_defaults_follow_global(void)
 {
-	CHECK(load("[resources]\nwriter_threads = 7\n[security]\nencryption = false\n", "/d") == RR_OK);
+	CHECK(load("[resources]\nwriter_threads = 7\n[security]\nfile_encryption_enabled = false\n",
+	           "/d") == RR_OK);
 	CHECK(cfg.topic_defaults.partitions == 7 && !cfg.topic_defaults.encryption_enabled);
 	CHECK(cfg.topic_defaults.segment_bytes == (1ull << 30));
 
@@ -399,58 +400,59 @@ static int test_validate_topic_defaults(void)
 	snprintf(text, sizeof(text), "%s[topic_defaults]\npartitions = 3\n", base);
 	CHECK(load(text, "/d") == RR_OK && rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
 
-	const char *bad[] = {"[topic_defaults]\npartitions = 0\n",
-	                     "[topic_defaults]\npartitions = 65\n",
-	                     "[resources]\nwriter_threads = 65\n",
-	                     "[topic_defaults]\nsegment_bytes = 0\n",
-	                     "[topic_defaults]\nsegment_bytes = 15MB\n",
-	                     "[topic_defaults]\nindex_interval_bytes = 0\n",
-	                     "[topic_defaults]\ntime_index_interval_ms = 0\n",
-	                     "[topic_defaults]\nmax_message_bytes = 9MB\n",
-	                     "[topic_defaults]\nmax_message_bytes = 0\n",
-	                     "[security]\nencryption = false\n[topic_defaults]\nencryption = true\n",
-	                     "[server]\nlisten_port = 0\n",
-	                     "[storage]\nflusher_idle_poll_ms = 0\n",
-	                     "[storage]\nflusher_idle_poll_ms = 60001\n",
-	                     "[storage]\nflusher_queue_entries = 63\n",
-	                     "[storage]\nflusher_queue_entries = 1048577\n",
-	                     "[storage]\ntxlog_file_bytes = 127MB\n",
-	                     "[storage]\ntxlog_file_bytes = 1025MB\n",
-	                     "[storage]\ncheckpoint_interval = 999ms\n",
-	                     "[storage]\ncheckpoint_interval = 2h\n",
-	                     "[storage]\nretention_check_interval = 999ms\n",
-	                     "[storage]\nretention_check_interval = 2h\n",
-	                     "[storage]\ntxlog_retain_bytes = 2TB\n",
-	                     "[transactions]\ntxn_timeout_ms = 0\n",
-	                     "[transactions]\ntxn_max_bytes = 0\n",
-	                     "[transactions]\ntxn_max_bytes = 65MB\n",
-	                     "[transactions]\ntxn_max_bytes = 512KB\n",
-	                     "[transactions]\ntxn_max_messages = 0\n",
-	                     "[transactions]\ntxn_max_messages = 10001\n",
-	                     "[transactions]\ntxn_staging_bytes = 8MB\n",
-	                     "[transactions]\ntxn_staging_bytes = 2TB\n",
-	                     "[transactions]\nprepared_txn_max_age = 500ms\n",
-	                     "[transactions]\nprepared_txn_max_age = 4000d\n",
-	                     "[transactions]\ndecided_txn_retention = 59m\n",
-	                     "[transactions]\ndecided_txn_retention = 4000d\n",
-	                     "[transactions]\nprepared_txn_max_count = 0\n",
-	                     "[transactions]\nprepared_txn_max_count = 1000001\n",
-	                     "[transactions]\nprepared_txn_max_bytes = 8MB\n",
-	                     "[transactions]\nprepared_txn_max_bytes = 2TB\n",
-	                     "[consume]\nack_flush_interval = 9ms\n",
-	                     "[consume]\nack_flush_interval = 61s\n",
-	                     "[consume]\nowner_timeout = 999ms\n",
-	                     "[consume]\nowner_timeout = 2h\n",
-	                     "[consume]\nwindow_messages = 0\n",
-	                     "[consume]\nwindow_messages = 1000001\n",
-	                     "[consume]\nbatch_messages = 0\n",
-	                     "[consume]\nbatch_messages = 4097\n",
-	                     "[consume]\nbatch_max_messages = 0\n",
-	                     "[consume]\nbatch_max_messages = 4097\n",
-	                     "[consume]\nbatch_messages = 50\nbatch_max_messages = 49\n",
-	                     "[consume]\nbatch_bytes = 1KB\n",
-	                     "[consume]\nbatch_max_bytes = 9MB\n",
-	                     "[consume]\nbatch_bytes = 2MB\nbatch_max_bytes = 1MB\n"};
+	const char *bad[] = {
+	    "[topic_defaults]\npartitions = 0\n",
+	    "[topic_defaults]\npartitions = 65\n",
+	    "[resources]\nwriter_threads = 65\n",
+	    "[topic_defaults]\nsegment_bytes = 0\n",
+	    "[topic_defaults]\nsegment_bytes = 15MB\n",
+	    "[topic_defaults]\nindex_interval_bytes = 0\n",
+	    "[topic_defaults]\ntime_index_interval_ms = 0\n",
+	    "[topic_defaults]\nmax_message_bytes = 9MB\n",
+	    "[topic_defaults]\nmax_message_bytes = 0\n",
+	    "[security]\nfile_encryption_enabled = false\n[topic_defaults]\nencryption = true\n",
+	    "[server]\nlisten_port = 0\n",
+	    "[storage]\nflusher_idle_poll_ms = 0\n",
+	    "[storage]\nflusher_idle_poll_ms = 60001\n",
+	    "[storage]\nflusher_queue_entries = 63\n",
+	    "[storage]\nflusher_queue_entries = 1048577\n",
+	    "[storage]\ntxlog_file_bytes = 127MB\n",
+	    "[storage]\ntxlog_file_bytes = 1025MB\n",
+	    "[storage]\ncheckpoint_interval = 999ms\n",
+	    "[storage]\ncheckpoint_interval = 2h\n",
+	    "[storage]\nretention_check_interval = 999ms\n",
+	    "[storage]\nretention_check_interval = 2h\n",
+	    "[storage]\ntxlog_retain_bytes = 2TB\n",
+	    "[transactions]\ntxn_timeout_ms = 0\n",
+	    "[transactions]\ntxn_max_bytes = 0\n",
+	    "[transactions]\ntxn_max_bytes = 65MB\n",
+	    "[transactions]\ntxn_max_bytes = 512KB\n",
+	    "[transactions]\ntxn_max_messages = 0\n",
+	    "[transactions]\ntxn_max_messages = 10001\n",
+	    "[transactions]\ntxn_staging_bytes = 8MB\n",
+	    "[transactions]\ntxn_staging_bytes = 2TB\n",
+	    "[transactions]\nprepared_txn_max_age = 500ms\n",
+	    "[transactions]\nprepared_txn_max_age = 4000d\n",
+	    "[transactions]\ndecided_txn_retention = 59m\n",
+	    "[transactions]\ndecided_txn_retention = 4000d\n",
+	    "[transactions]\nprepared_txn_max_count = 0\n",
+	    "[transactions]\nprepared_txn_max_count = 1000001\n",
+	    "[transactions]\nprepared_txn_max_bytes = 8MB\n",
+	    "[transactions]\nprepared_txn_max_bytes = 2TB\n",
+	    "[consume]\nack_flush_interval = 9ms\n",
+	    "[consume]\nack_flush_interval = 61s\n",
+	    "[consume]\nowner_timeout = 999ms\n",
+	    "[consume]\nowner_timeout = 2h\n",
+	    "[consume]\nwindow_messages = 0\n",
+	    "[consume]\nwindow_messages = 1000001\n",
+	    "[consume]\nbatch_messages = 0\n",
+	    "[consume]\nbatch_messages = 4097\n",
+	    "[consume]\nbatch_max_messages = 0\n",
+	    "[consume]\nbatch_max_messages = 4097\n",
+	    "[consume]\nbatch_messages = 50\nbatch_max_messages = 49\n",
+	    "[consume]\nbatch_bytes = 1KB\n",
+	    "[consume]\nbatch_max_bytes = 9MB\n",
+	    "[consume]\nbatch_bytes = 2MB\nbatch_max_bytes = 1MB\n"};
 
 	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
 		snprintf(text, sizeof(text), "%s%s", base, bad[i]);

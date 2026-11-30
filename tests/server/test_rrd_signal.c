@@ -122,7 +122,7 @@ static int make_setup(void)
 		        "[cluster]\nnode_id = 1\npeer_id_prefix = spiffe://rr.test/node/\n\n[server]\n"
 		        "listen_addr = 127.0.0.1\nlisten_port = %u\n"
 		        "tls_cert = %s\ntls_key = %s\ntls_ca = %s\npid_file = %s/" PIDFILE
-		        "\n\n[security]\nencryption = false\n\n"
+		        "\n\n[security]\nfile_encryption_enabled = false\n\n"
 		        "[topic_defaults]\nencryption = false\n\n[logging]\nlevel = info\nfile = %s\n",
 		        (unsigned) port, cert, key, ca_path, cwd, log_setting);
 		fclose(f);

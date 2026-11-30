@@ -304,7 +304,8 @@ static rr_status_t validate_global(const rr_global_config_t *g, char *err, size_
 
 	if (g->encryption_enabled && g->kek_path[0] == '\0') {
 		return fail(err, err_len,
-		            "encryption requires kek_path (encryption = true, kek_path = '%s')",
+		            "file_encryption_enabled requires kek_path (file_encryption_enabled = true, "
+		            "kek_path = '%s')",
 		            g->kek_path);
 	}
 
@@ -360,10 +361,10 @@ static rr_status_t validate_topic_defaults(const rr_global_config_t *g,
 	}
 
 	if (t->encryption_enabled && !g->encryption_enabled) {
-		return fail(
-		    err, err_len,
-		    "topic_defaults: encryption requires global encryption (topic_defaults encryption = "
-		    "true, security encryption = false)");
+		return fail(err, err_len,
+		            "topic_defaults: encryption requires file_encryption_enabled (topic_defaults "
+		            "encryption = "
+		            "true, file_encryption_enabled = false)");
 	}
 
 	return RR_OK;

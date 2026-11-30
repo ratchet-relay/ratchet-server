@@ -123,7 +123,7 @@ Edit `rr.conf`. Every setting has a comment above it. The ones you will usually 
 | `[server]` | `listen_addr`, `listen_port` | Where the mTLS listener binds (default `0.0.0.0:7443`). |
 | `[server]` | `client_listener` | `true` serves clients on the listener. `false` carries node links only. |
 | `[logging]` | `level`, `format` | The sample sets `trace`. Use `info` or `json` . |
-| `[security]` | `encryption` | `true` needs `kek_path`. |
+| `[security]` | `file_encryption_enabled` | `true` needs `kek_path`. |
 
 A relative path in `rr.conf` resolves against the data directory, not the config folder.
 
