@@ -12,13 +12,28 @@
 static void usage(FILE *to)
 {
 	fputs(
-	    "Usage: rr_node list-nodes [options]\n\n"
-	    "List the members of the cluster and the health of each, as the node that you connect\n"
-	    "to knows it. Any node answers. You need monitor or admin on \"*\".\n"
+	    "Usage: rr_node list-nodes [options]\n"
+	    "       rr_node add-node [--read-only] [options] ID HOST PORT\n"
+	    "       rr_node promote-node [options] ID\n"
+	    "       rr_node drop-node [options] ID\n\n"
+	    "list-nodes lists the members of the cluster and the health of each, as the node that you\n"
+	    "connect to knows it. Any node answers. You need monitor or admin on \"*\".\n"
 	    "A node with no recent report shows as unknown. The exit code is 0 when every node is ok,\n"
 	    "1 when one is degraded or unknown, 2 when one is unhealthy or the node gives no answer,\n"
 	    "64 for a usage error.\n\n"
-	    "  -h, --help              show this text\n\n",
+	    "The other commands change the membership. You need admin on \"*\". The leader accepts\n"
+	    "the change and answers at once: run list-nodes to see the result. They exit 0 when the\n"
+	    "leader accepted the change, 2 when it refused or gave no answer, 64 for a usage error.\n"
+	    "add-node adds a node that listens at HOST:PORT. The leader makes it a voter by itself\n"
+	    "once it has caught up. With --read-only it stays non-voting until promote-node. Start\n"
+	    "the new node without bootstrap and with the peers of the cluster. An even number of\n"
+	    "voters is less fault tolerant than the odd number below it (4 voters need 3 up, as 3\n"
+	    "voters need 2).\n"
+	    "promote-node makes a caught-up member a voter and clears --read-only. It refuses a node\n"
+	    "that is behind: ask again later.\n"
+	    "drop-node removes a member. It refuses the leader and the last voter.\n\n"
+	    "  -h, --help              show this text\n"
+	    "  --read-only             add-node only: keep the node non-voting\n\n",
 	    to);
 
 	if (to == stderr) {
@@ -72,65 +87,43 @@ static void reasons_text(uint32_t reasons, char *out, size_t cap)
 	}
 }
 
-int main(int argc, char **argv)
+typedef enum { CMD_LIST, CMD_ADD, CMD_PROMOTE, CMD_DROP } command_t;
+
+static int node_id_arg(const char *s, int32_t *out)
 {
-	static const struct option longopts[] = {
-	    {"help", no_argument, NULL, 'h'}, CLI_COMMON_LONG_OPTIONS, {NULL, 0, NULL, 0}};
-	cli_conn_opts_t conn;
-	rrc_conn_t *c = NULL;
+	uint64_t v;
+
+	if (cli_parse_u64(s, &v) != 0 || v < 1 || v > INT32_MAX) {
+		fprintf(stderr, "rr_node: bad node id: %s\n", s);
+		return -1;
+	}
+
+	*out = (int32_t) v;
+	return 0;
+}
+
+static int port_arg(const char *s, uint16_t *out)
+{
+	uint64_t v;
+
+	if (cli_parse_u64(s, &v) != 0 || v < 1 || v > UINT16_MAX) {
+		fprintf(stderr, "rr_node: bad port: %s\n", s);
+		return -1;
+	}
+
+	*out = (uint16_t) v;
+	return 0;
+}
+
+static int list_nodes(rrc_conn_t *c)
+{
 	rrc_node_t *nodes = NULL;
 	size_t count = 0;
-	int code;
 	int exit_code = 0;
-
-	if (argc < 2 || strcmp(argv[1], "list-nodes") != 0) {
-		if (argc == 2 && (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0)) {
-			usage(stdout);
-			return CLI_EXIT_OK;
-		}
-
-		usage(stderr);
-		return NODE_EXIT_USAGE;
-	}
-
-	argc--;
-	argv++;
-	cli_conn_opts_init(&conn);
-
-	while ((code = getopt_long(argc, argv, "h", longopts, NULL)) != -1) {
-		int taken = cli_conn_opts_take(&conn, code, optarg);
-
-		if (taken < 0) {
-			fprintf(stderr, "rr_node: bad value for --%s: %s\n", cli_option_name(longopts, code),
-			        optarg);
-			return NODE_EXIT_USAGE;
-		}
-
-		if (taken == 0 && code == 'h') {
-			usage(stdout);
-			return CLI_EXIT_OK;
-		}
-
-		if (taken == 0) {
-			usage(stderr);
-			return NODE_EXIT_USAGE;
-		}
-	}
-
-	if (optind != argc) {
-		usage(stderr);
-		return NODE_EXIT_USAGE;
-	}
-
-	if (cli_connect("rr_node", &conn, &c) != CLI_EXIT_OK) {
-		return NODE_EXIT_UNHEALTHY;
-	}
-
 	rrc_status_t st = rrc_node_list(c, &nodes, &count);
 
 	if (st != RRC_OK) {
 		cli_report("rr_node", c, st);
-		rrc_close(c);
 		return NODE_EXIT_UNHEALTHY;
 	}
 
@@ -162,6 +155,121 @@ int main(int argc, char **argv)
 	}
 
 	rrc_node_free(nodes);
+	return exit_code;
+}
+
+int main(int argc, char **argv)
+{
+	enum { OPT_READ_ONLY = CLI_OPT_FIRST_FREE };
+	static const struct option longopts[] = {{"help", no_argument, NULL, 'h'},
+	                                         {"read-only", no_argument, NULL, OPT_READ_ONLY},
+	                                         CLI_COMMON_LONG_OPTIONS,
+	                                         {NULL, 0, NULL, 0}};
+	cli_conn_opts_t conn;
+	rrc_conn_t *c = NULL;
+	command_t cmd;
+	int32_t node_id = 0;
+	uint16_t port = 0;
+	int read_only = 0;
+	int need_args;
+	int code;
+	int exit_code;
+
+	if (argc == 2 && (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0)) {
+		usage(stdout);
+		return CLI_EXIT_OK;
+	}
+
+	if (argc < 2) {
+		usage(stderr);
+		return NODE_EXIT_USAGE;
+	}
+
+	if (strcmp(argv[1], "list-nodes") == 0) {
+		cmd = CMD_LIST;
+		need_args = 0;
+	} else if (strcmp(argv[1], "add-node") == 0) {
+		cmd = CMD_ADD;
+		need_args = 3;
+	} else if (strcmp(argv[1], "promote-node") == 0) {
+		cmd = CMD_PROMOTE;
+		need_args = 1;
+	} else if (strcmp(argv[1], "drop-node") == 0) {
+		cmd = CMD_DROP;
+		need_args = 1;
+	} else {
+		usage(stderr);
+		return NODE_EXIT_USAGE;
+	}
+
+	argc--;
+	argv++;
+	cli_conn_opts_init(&conn);
+
+	while ((code = getopt_long(argc, argv, "h", longopts, NULL)) != -1) {
+		int taken = cli_conn_opts_take(&conn, code, optarg);
+
+		if (taken < 0) {
+			fprintf(stderr, "rr_node: bad value for --%s: %s\n", cli_option_name(longopts, code),
+			        optarg);
+			return NODE_EXIT_USAGE;
+		}
+
+		if (taken == 0 && code == 'h') {
+			usage(stdout);
+			return CLI_EXIT_OK;
+		}
+
+		if (taken == 0 && code == OPT_READ_ONLY && cmd == CMD_ADD) {
+			read_only = 1;
+		} else if (taken == 0) {
+			usage(stderr);
+			return NODE_EXIT_USAGE;
+		}
+	}
+
+	if (argc - optind != need_args) {
+		usage(stderr);
+		return NODE_EXIT_USAGE;
+	}
+
+	if (cmd != CMD_LIST && node_id_arg(argv[optind], &node_id) != 0) {
+		return NODE_EXIT_USAGE;
+	}
+
+	if (cmd == CMD_ADD &&
+	    (argv[optind + 1][0] == '\0' || strlen(argv[optind + 1]) > RRC_NODE_HOST_MAX ||
+	     port_arg(argv[optind + 2], &port) != 0)) {
+		fprintf(stderr, "rr_node: bad host or port\n");
+		return NODE_EXIT_USAGE;
+	}
+
+	if (cli_connect("rr_node", &conn, &c) != CLI_EXIT_OK) {
+		return NODE_EXIT_UNHEALTHY;
+	}
+
+	if (cmd == CMD_LIST) {
+		exit_code = list_nodes(c);
+	} else {
+		rrc_status_t st;
+
+		if (cmd == CMD_ADD) {
+			st = rrc_node_add(c, node_id, argv[optind + 1], port, read_only);
+		} else if (cmd == CMD_PROMOTE) {
+			st = rrc_node_promote(c, node_id);
+		} else {
+			st = rrc_node_drop(c, node_id);
+		}
+
+		if (st == RRC_OK) {
+			printf("rr_node: the leader accepted the change; run list-nodes to see the result\n");
+			exit_code = 0;
+		} else {
+			cli_report("rr_node", c, st);
+			exit_code = NODE_EXIT_UNHEALTHY;
+		}
+	}
+
 	rrc_close(c);
 	return exit_code;
 }

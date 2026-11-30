@@ -81,6 +81,14 @@ const char *rrc_server_strerror(int code)
 			return "a message id is already taken";
 		case RRC_SRV_NOT_ACCEPTING:
 			return "the node does not accept clients now";
+		case RRC_SRV_MEMBER_EXISTS:
+			return "the node is already a member";
+		case RRC_SRV_NOT_MEMBER:
+			return "the node is not a member";
+		case RRC_SRV_NOT_CAUGHT_UP:
+			return "the node has not caught up with the log: try again later";
+		case RRC_SRV_MEMBER_IS_LEADER:
+			return "the leader cannot be removed: try again when another node leads";
 		default:
 			return "unknown server error";
 	}
