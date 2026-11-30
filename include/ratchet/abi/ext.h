@@ -30,11 +30,29 @@ typedef struct rr_ext_section {
 	size_t count;
 } rr_ext_section_t;
 
+#define RR_EXT_SEAL_OVERHEAD_MAX 1024u
+
+/*
+ * Seals and opens the local files of an extension. seal writes len + overhead bytes to out. open
+ * reads in_len bytes and writes in_len - overhead bytes to out. aad is authenticated, not stored.
+ * Both return 0 on success. open returns not 0 for a wrong key, a changed file or in_len below
+ * overhead. They may run on any thread. The struct is copied at load: ctx must stay valid until
+ * the extension is unloaded.
+ */
+typedef struct rr_ext_seal {
+	void *ctx;
+	size_t overhead; /* 1 to RR_EXT_SEAL_OVERHEAD_MAX */
+	int (*seal)(void *ctx, const void *aad, size_t aad_len, const void *in, size_t len, void *out);
+	int (*open)(void *ctx, const void *aad, size_t aad_len, const void *in, size_t in_len,
+	            void *out);
+} rr_ext_seal_t;
+
 typedef struct rr_ext_settings {
 	const char *base_dir; /* a relative path setting starts here: the data directory */
 	const rr_ext_section_t *sections;
 	size_t section_count;
 	uint64_t memory_pool_bytes; /* size of the memory region of each extension. 0 means 64 MB */
+	const rr_ext_seal_t *seal;  /* NULL: local files are plain. Else every local file is sealed */
 } rr_ext_settings_t;
 
 typedef struct rr_ext_manager rr_ext_manager_t;

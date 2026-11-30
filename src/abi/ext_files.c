@@ -65,6 +65,63 @@ static rr_status_t plain_file(const char *path)
 	return st == RR_OK && kind != RR_PATH_FILE ? RR_ERR_INVALID : st;
 }
 
+#define AAD_TAG "RRLF"
+#define AAD_MAX (sizeof(AAD_TAG) - 1u + RR_EXT_NAME_MAX + 1u + RR_EXT_FILE_NAME_MAX)
+
+/* The tag, the extension name, a zero byte and the file name: a moved file does not open. */
+static size_t aad_of(const ext_slot_t *s, const char *name, char *out)
+{
+	size_t tag = sizeof(AAD_TAG) - 1u;
+	size_t ext = strlen(s->name) + 1u;
+	size_t file = strlen(name);
+
+	memcpy(out, AAD_TAG, tag);
+	memcpy(out + tag, s->name, ext);
+	memcpy(out + tag + ext, name, file);
+
+	return tag + ext + file;
+}
+
+bool rr_ext_seal_valid(const rr_ext_seal_t *seal)
+{
+	return seal != NULL && seal->seal != NULL && seal->open != NULL && seal->overhead != 0 &&
+	       seal->overhead <= RR_EXT_SEAL_OVERHEAD_MAX;
+}
+
+/* Replace buf (size bytes read from disk) with the plain data. Frees buf. */
+static int open_sealed(const ext_slot_t *s, const char *name, uint8_t *buf, size_t size,
+                       void **data, size_t *len)
+{
+	char aad[AAD_MAX];
+	size_t plain = size >= s->seal.overhead ? size - s->seal.overhead : 0;
+	uint8_t *out = NULL;
+	int rc = size >= s->seal.overhead ? 0 : RR_EXT_FILE_IO;
+
+	if (rc == 0) {
+		out = rr_alloc(RR_MEM_EXT, plain > 0 ? plain : 1u);
+		rc = out != NULL ? 0 : RR_EXT_FILE_IO;
+	}
+
+	if (rc == 0 && s->seal.open(s->seal.ctx, aad, aad_of(s, name, aad), buf, size, out) != 0) {
+		rc = RR_EXT_FILE_IO;
+	}
+
+	rr_free(buf);
+
+	if (rc != 0 || plain == 0) {
+		rr_free(out);
+		out = NULL;
+	}
+
+	if (rc != 0) {
+		return rc;
+	}
+
+	*data = out;
+	*len = plain;
+	return 0;
+}
+
 static int file_load(void *host_ctx, const char *name, void **data, size_t *len)
 {
 	ext_slot_t *s = host_ctx;
@@ -113,6 +170,10 @@ static int file_load(void *host_ctx, const char *name, void **data, size_t *len)
 	if (st != RR_OK) {
 		rr_free(buf);
 		return code_of(st);
+	}
+
+	if (s->files_sealed) {
+		return open_sealed(s, name, buf, (size_t) size, data, len);
 	}
 
 	*data = buf;
@@ -201,11 +262,36 @@ static int file_write(void *host_ctx, const char *name, const void *data, size_t
 		return RR_EXT_FILE_INVALID;
 	}
 
-	if (len > quota_of(s)) {
+	size_t extra = s->files_sealed ? s->seal.overhead : 0;
+
+	if (len > quota_of(s) || extra > quota_of(s) - len) {
 		return RR_EXT_FILE_QUOTA;
 	}
 
+	uint8_t *sealed = NULL;
+
+	if (s->files_sealed) {
+		char aad[AAD_MAX];
+
+		sealed = rr_alloc(RR_MEM_EXT, len + extra);
+
+		if (sealed == NULL) {
+			return RR_EXT_FILE_IO;
+		}
+
+		const void *in = data != NULL ? data : "";
+
+		if (s->seal.seal(s->seal.ctx, aad, aad_of(s, name, aad), in, len, sealed) != 0) {
+			rr_free(sealed);
+			return RR_EXT_FILE_IO;
+		}
+
+		data = sealed;
+		len += extra;
+	}
+
 	if (rr_mutex_lock(&s->files_mu) != RR_OK) {
+		rr_free(sealed);
 		return RR_EXT_FILE_IO;
 	}
 
@@ -234,6 +320,7 @@ static int file_write(void *host_ctx, const char *name, const void *data, size_t
 	}
 
 	rr_mutex_unlock(&s->files_mu);
+	rr_free(sealed);
 	return rc;
 }
 
@@ -299,9 +386,14 @@ static int file_list(void *host_ctx, int (*visit)(void *user, const char *name),
 	return (st == RR_OK || st == RR_ERR_NOT_FOUND || v.stopped) ? 0 : RR_EXT_FILE_IO;
 }
 
-void rr_ext_files_init(ext_slot_t *slot, const char *base_dir)
+void rr_ext_files_init(ext_slot_t *slot, const char *base_dir, const rr_ext_seal_t *seal)
 {
 	slot->files_mu_ready = rr_mutex_init(&slot->files_mu) == RR_OK;
+
+	if (seal != NULL) {
+		slot->seal = *seal;
+		slot->files_sealed = true;
+	}
 
 	if (base_dir != NULL) {
 		int n = snprintf(slot->files_dir, sizeof(slot->files_dir), "%s/extensions/%s/local",

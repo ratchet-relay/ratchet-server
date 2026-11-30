@@ -7,7 +7,7 @@
 #include "server_extload_internal.h"
 #include "server_state_internal.h"
 
-void rr_extload_build(rr_extload_t *x, const rr_config_t *cfg)
+void rr_extload_build(rr_extload_t *x, const rr_config_t *cfg, const rr_ext_seal_t *seal)
 {
 	for (uint32_t i = 0; i < cfg->ext_section_count; i++) {
 		const rr_ext_section_config_t *c = &cfg->ext_sections[i];
@@ -28,6 +28,7 @@ void rr_extload_build(rr_extload_t *x, const rr_config_t *cfg)
 	x->settings.sections = x->sections;
 	x->settings.section_count = cfg->ext_section_count;
 	x->settings.memory_pool_bytes = cfg->global.extension_pool_bytes;
+	x->settings.seal = seal;
 }
 
 static bool listed(const rr_global_config_t *g, const char *path)
@@ -57,7 +58,7 @@ int rr_srvext_reload(struct rr_server *srv, const rr_config_t *cand)
 	unsigned failed = 0;
 	unsigned kept = 0;
 
-	rr_extload_build(&x, cand);
+	rr_extload_build(&x, cand, srv->ext_seal);
 	x.settings.memory_pool_bytes = run->extension_pool_bytes;
 
 	for (size_t i = 0; i < rr_ext_count(*srv->ext); i++) {
@@ -113,6 +114,11 @@ void rr_srvext_role_tick(struct rr_server *srv)
 	}
 
 	rr_srvext_state_tick(srv);
+}
+
+void rr_srvext_set_seal(struct rr_server *srv, const rr_ext_seal_t *seal)
+{
+	srv->ext_seal = seal;
 }
 
 void rr_server_set_extensions(rr_server_t *srv, rr_ext_manager_t **ext)

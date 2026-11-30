@@ -219,6 +219,7 @@ struct rr_server {
 	_Atomic bool reload_requested;
 	int reload_tls;         /* in one reload: 0 not tried, 1 loaded, 2 failed */
 	rr_ext_manager_t **ext; /* owned by the caller. NULL means a reload cannot load extensions */
+	const rr_ext_seal_t *ext_seal; /* owned by the caller. NULL: plain local files */
 	bool hooks_leader;      /* the role last given to the hook dispatch */
 	rr_hooks_file_ops_t file_ops; /* what file_*_global of the extensions reaches */
 	_Atomic int ext_health;       /* rr_apply_ext_state_t of the last check */

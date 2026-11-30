@@ -493,7 +493,7 @@ static rr_status_t load_items(const char *path, const char *name, const rr_ext_i
                               size_t count, rr_ext_manager_t **out)
 {
 	rr_ext_section_t sec = {name, 1, items, count};
-	rr_ext_settings_t st = {"/data", &sec, 1, 0};
+	rr_ext_settings_t st = {"/data", &sec, 1, 0, NULL};
 
 	return load_with(path, &st, out);
 }
@@ -532,7 +532,7 @@ static const char *call_text(const rr_dl_t *dl, int idx)
 static int settings_values(const char *path)
 {
 	rr_ext_manager_t *m = NULL;
-	rr_ext_settings_t none = {"/data", NULL, 0, 0};
+	rr_ext_settings_t none = {"/data", NULL, 0, 0, NULL};
 	rr_dl_t dl;
 	rr_ext_item_t items[] = {{"count", "7", 3},  {"cache", "2MB", 4}, {"every", "30s", 5},
 	                         {"on", "true", 6},  {"mode", "full", 7}, {"file", "/abs/y.dat", 8},
@@ -627,8 +627,8 @@ static int test_settings_refused(void)
 	rr_ext_manager_t *m = NULL;
 	rr_ext_item_t ok = {"count", "9", 3};
 	rr_ext_section_t other = {"nobody", 4, &ok, 1};
-	rr_ext_settings_t no_base = {NULL, NULL, 0, 0};
-	rr_ext_settings_t stray = {"/data", &other, 1, 0};
+	rr_ext_settings_t no_base = {NULL, NULL, 0, 0, NULL};
+	rr_ext_settings_t stray = {"/data", &other, 1, 0, NULL};
 
 	/* Out of range, not a number, a missing unit, a bad bool, a bad enum word, a long string. */
 	CHECK(bad_item("count", "0") == 0 && bad_item("count", "101") == 0);
@@ -657,7 +657,7 @@ static int test_settings_required(void)
 	rr_dl_t dl;
 	rr_ext_item_t stray[] = {{"must", "hi", 3}, {"nokey", "1", 4}};
 	rr_ext_item_t must = {"must", "hi", 3};
-	rr_ext_settings_t none = {"/data", NULL, 0, 0};
+	rr_ext_settings_t none = {"/data", NULL, 0, 0, NULL};
 
 	CHECK(rr_dl_open(EXT_SETTINGS_REQ, &dl) == RR_OK);
 
@@ -835,7 +835,7 @@ static int load_files(const char *base, const char *quota, rr_ext_manager_t **m)
 {
 	rr_ext_item_t item = {"quota", quota, 2};
 	rr_ext_section_t sec = {"test_files", 1, &item, 1};
-	rr_ext_settings_t st = {base, &sec, 1, 0};
+	rr_ext_settings_t st = {base, &sec, 1, 0, NULL};
 
 	return load_with(EXT_FILES, &st, m) == RR_OK ? 0 : 1;
 }
@@ -911,6 +911,239 @@ static int test_local_files(void)
 	CHECK(load_with(EXT_FILES, NULL, &m) == RR_OK);
 	CHECK(f_write(&dl, "a", 1) == RR_EXT_FILE_INVALID && f_list(&dl, NULL, 0) == -2);
 	rr_ext_unload(m);
+	rr_dl_close(&dl);
+	return 0;
+}
+
+typedef struct fake_seal {
+	char aad[160];
+	size_t aad_len;
+	int seals;
+	int opens;
+} fake_seal_t;
+
+#define FAKE_OVERHEAD 16u
+
+static uint64_t fake_tag(const void *aad, size_t n)
+{
+	uint64_t h = 1469598103934665603ull;
+
+	for (size_t i = 0; i < n; i++) {
+		h = (h ^ ((const uint8_t *) aad)[i]) * 1099511628211ull;
+	}
+
+	return h;
+}
+
+static void fake_note(fake_seal_t *f, const void *aad, size_t aad_len)
+{
+	f->aad_len = aad_len <= sizeof(f->aad) ? aad_len : 0;
+	memcpy(f->aad, aad, f->aad_len);
+}
+
+static int fake_seal_fn(void *ctx, const void *aad, size_t aad_len, const void *in, size_t len,
+                        void *out)
+{
+	fake_seal_t *f = ctx;
+	uint8_t *o = out;
+	uint64_t tag = fake_tag(aad, aad_len);
+
+	f->seals++;
+	fake_note(f, aad, aad_len);
+
+	for (size_t i = 0; i < 8; i++) {
+		o[i] = (uint8_t) (tag >> (8u * i));
+	}
+
+	memcpy(o + 8, "SEALFAKE", 8);
+
+	for (size_t i = 0; i < len; i++) {
+		o[FAKE_OVERHEAD + i] = (uint8_t) (((const uint8_t *) in)[i] ^ 0x5au);
+	}
+
+	return 0;
+}
+
+static int fake_open_fn(void *ctx, const void *aad, size_t aad_len, const void *in, size_t in_len,
+                        void *out)
+{
+	fake_seal_t *f = ctx;
+	const uint8_t *p = in;
+	uint64_t tag = fake_tag(aad, aad_len);
+
+	f->opens++;
+	fake_note(f, aad, aad_len);
+
+	if (in_len < FAKE_OVERHEAD || memcmp(p + 8, "SEALFAKE", 8) != 0) {
+		return -1;
+	}
+
+	for (size_t i = 0; i < 8; i++) {
+		if (p[i] != (uint8_t) (tag >> (8u * i))) {
+			return -1;
+		}
+	}
+
+	for (size_t i = 0; i + FAKE_OVERHEAD < in_len; i++) {
+		((uint8_t *) out)[i] = (uint8_t) (p[FAKE_OVERHEAD + i] ^ 0x5au);
+	}
+
+	return 0;
+}
+
+static int real_seal_fn(void *ctx, const void *aad, size_t aad_len, const void *in, size_t len,
+                        void *out)
+{
+	return rr_crypto_seal(ctx, aad, aad_len, in, len, out) == RR_OK ? 0 : 1;
+}
+
+static int real_open_fn(void *ctx, const void *aad, size_t aad_len, const void *in, size_t in_len,
+                        void *out)
+{
+	return rr_crypto_unseal(ctx, aad, aad_len, in, in_len, out) == RR_OK ? 0 : 1;
+}
+
+static int raw_read(const char *path, uint8_t *buf, size_t cap, size_t *n)
+{
+	rr_file_t f = {.fd = -1};
+	uint64_t size = 0;
+
+	*n = 0;
+
+	if (rr_file_open(path, RR_FILE_READ, &f) != RR_OK) {
+		return 1;
+	}
+
+	rr_status_t st = rr_file_size(&f, &size);
+
+	if (st == RR_OK && size <= cap) {
+		st = rr_file_pread(&f, buf, (size_t) size, 0, n);
+	}
+
+	rr_file_close(&f);
+	return st == RR_OK && *n == size ? 0 : 1;
+}
+
+static int raw_write(const char *path, const char *data, size_t len)
+{
+	rr_file_t f = {.fd = -1};
+
+	if (rr_file_open(path, RR_FILE_WRITE | RR_FILE_CREATE, &f) != RR_OK) {
+		return 1;
+	}
+
+	rr_status_t st = rr_file_pwrite(&f, data, len, 0);
+
+	rr_file_close(&f);
+	return st == RR_OK ? 0 : 1;
+}
+
+static rr_status_t load_sealed(const char *base, const rr_ext_seal_t *seal, rr_ext_manager_t **m)
+{
+	rr_ext_item_t item = {"quota", "1KB", 2};
+	rr_ext_section_t sec = {"test_files", 1, &item, 1};
+	rr_ext_settings_t st = {base, &sec, 1, 0, seal};
+
+	return load_with(EXT_FILES, &st, m);
+}
+
+static int test_sealed_files(void)
+{
+	static const char want_aad[] = "RRLFtest_files\0a";
+	char base[64];
+	char dir[200];
+	char path[260];
+	char other[260];
+	uint8_t raw[2048];
+	size_t n = 0;
+	size_t len = 0;
+	fake_seal_t fs;
+	rr_ext_seal_t seal = {&fs, FAKE_OVERHEAD, fake_seal_fn, fake_open_fn};
+	rr_ext_manager_t *m = NULL;
+	rr_dl_t dl;
+
+	memset(&fs, 0, sizeof(fs));
+	snprintf(base, sizeof(base), "seal_base_%ld", (long) getpid());
+	snprintf(dir, sizeof(dir), "%s/extensions/test_files/local", base);
+	CHECK(rr_dl_open(EXT_FILES, &dl) == RR_OK);
+	CHECK(load_sealed(base, &seal, &m) == RR_OK && m != NULL);
+
+	/* The file on disk is 16 bytes longer than the data and holds no plain byte. */
+	snprintf(path, sizeof(path), "%s/a", dir);
+	CHECK(f_write(&dl, "a", 600) == 0 && fs.seals == 1);
+	CHECK(raw_read(path, raw, sizeof(raw), &n) == 0 && n == 616);
+
+	for (size_t i = FAKE_OVERHEAD; i < n; i++) {
+		CHECK(raw[i] != 'x');
+	}
+
+	CHECK(f_read(&dl, "a", &len) == 0 && len == 600 && fs.opens == 1);
+	CHECK(fs.aad_len == sizeof(want_aad) - 1u && memcmp(fs.aad, want_aad, fs.aad_len) == 0);
+
+	/* The quota counts the stored bytes: 616 + 408 fits, 616 + 409 does not. */
+	CHECK(f_write(&dl, "b", 392) == 0 && f_write(&dl, "b", 393) == RR_EXT_FILE_QUOTA);
+
+	/* A file with no data is still sealed, and reads back as no data. */
+	CHECK(f_remove(&dl, "b") == 0 && f_write(&dl, "z.dat", 0) == 0);
+	snprintf(other, sizeof(other), "%s/z.dat", dir);
+	CHECK(raw_read(other, raw, sizeof(raw), &n) == 0 && n == FAKE_OVERHEAD);
+	CHECK(f_read(&dl, "z.dat", &len) == 0 && len == 0);
+
+	/* A file that moved on disk does not open: the file name is in the AAD. */
+	snprintf(other, sizeof(other), "%s/m", dir);
+	CHECK(rr_file_rename(path, other) == RR_OK);
+	CHECK(f_read(&dl, "m", &len) == RR_EXT_FILE_IO);
+
+	/* A file shorter than the overhead. */
+	snprintf(path, sizeof(path), "%s/short", dir);
+	CHECK(raw_write(path, "abc", 3) == 0 && f_read(&dl, "short", &len) == RR_EXT_FILE_IO);
+	CHECK(f_remove(&dl, "m") == 0 && f_remove(&dl, "short") == 0);
+
+	/* A sealed file read with no seal is not plain data: the extension sees the stored bytes. */
+	rr_ext_unload(m);
+	m = NULL;
+	CHECK(load_sealed(base, NULL, &m) == RR_OK);
+	CHECK(f_read(&dl, "z.dat", &len) == -100 && len == FAKE_OVERHEAD);
+	CHECK(f_write(&dl, "p", 600) == 0);
+	rr_ext_unload(m);
+	m = NULL;
+
+	/* A plain file read with a seal does not open. */
+	CHECK(load_sealed(base, &seal, &m) == RR_OK);
+	CHECK(f_read(&dl, "p", &len) == RR_EXT_FILE_IO);
+	CHECK(f_remove(&dl, "p") == 0 && f_remove(&dl, "z.dat") == 0);
+	rr_ext_unload(m);
+	m = NULL;
+
+	/* The real AEAD: 68 bytes of overhead, and one changed byte on disk does not open. */
+	uint8_t kek[RR_KEY_BYTES];
+	rr_ext_seal_t real = {kek, RR_SEALED_OVERHEAD, real_seal_fn, real_open_fn};
+
+	memset(kek, 0x42, sizeof(kek));
+	CHECK(load_sealed(base, &real, &m) == RR_OK);
+	snprintf(path, sizeof(path), "%s/r", dir);
+	CHECK(f_write(&dl, "r", 100) == 0);
+	CHECK(raw_read(path, raw, sizeof(raw), &n) == 0 && n == 100u + RR_SEALED_OVERHEAD);
+	CHECK(f_read(&dl, "r", &len) == 0 && len == 100);
+	raw[n - 1u] ^= 1u;
+	CHECK(raw_write(path, (const char *) raw, n) == 0);
+	CHECK(f_read(&dl, "r", &len) == RR_EXT_FILE_IO);
+	CHECK(f_remove(&dl, "r") == 0);
+	rr_ext_unload(m);
+	m = NULL;
+
+	/* A seal with no function or no overhead is refused at load. */
+	rr_ext_seal_t no_fn = {&fs, FAKE_OVERHEAD, NULL, fake_open_fn};
+	rr_ext_seal_t no_overhead = {&fs, 0, fake_seal_fn, fake_open_fn};
+
+	CHECK(load_sealed(base, &no_fn, &m) == RR_ERR_INVALID && m == NULL);
+	CHECK(load_sealed(base, &no_overhead, &m) == RR_ERR_INVALID && m == NULL);
+
+	CHECK(rr_dir_remove(dir) == RR_OK);
+	snprintf(path, sizeof(path), "%s/extensions/test_files", base);
+	CHECK(rr_dir_remove(path) == RR_OK);
+	snprintf(path, sizeof(path), "%s/extensions", base);
+	CHECK(rr_dir_remove(path) == RR_OK && rr_dir_remove(base) == RR_OK);
 	rr_dl_close(&dl);
 	return 0;
 }
@@ -1201,7 +1434,7 @@ static int test_groups(void)
 	rr_ext_manager_t *m = NULL;
 	rr_dl_t dl;
 
-	rr_ext_settings_t pool = {NULL, NULL, 0, 1024u * 1024u};
+	rr_ext_settings_t pool = {NULL, NULL, 0, 1024u * 1024u, NULL};
 
 	CHECK(rr_dl_open(EXT_GROUPS, &dl) == RR_OK);
 	CHECK(load_with(EXT_GROUPS, &pool, &m) == RR_OK && m != NULL);
@@ -1280,7 +1513,7 @@ static uint64_t ext_used(void)
 static int test_ext_memory(void)
 {
 	const size_t chunk = 64u * 1024u;
-	rr_ext_settings_t pool = {NULL, NULL, 0, 1024u * 1024u};
+	rr_ext_settings_t pool = {NULL, NULL, 0, 1024u * 1024u, NULL};
 	rr_ext_mem_stats_t x;
 	rr_ext_manager_t *m = NULL;
 	rr_dl_t dl;
@@ -1693,9 +1926,9 @@ int main(void)
 	    test_settings_values() != 0 || test_settings_refused() != 0 ||
 	    test_settings_required() != 0 || test_leader_role() != 0 || test_add_late() != 0 ||
 	    test_add_during_dispatch() != 0 || test_scope() != 0 || test_local_files() != 0 ||
-	    test_commands() != 0 || test_validate() != 0 || test_topic_ext_changed() != 0 ||
-	    test_groups() != 0 || test_ext_memory() != 0 || test_threads() != 0 || test_cells() != 0 ||
-	    test_load_check() != 0) {
+	    test_sealed_files() != 0 || test_commands() != 0 || test_validate() != 0 ||
+	    test_topic_ext_changed() != 0 || test_groups() != 0 || test_ext_memory() != 0 ||
+	    test_threads() != 0 || test_cells() != 0 || test_load_check() != 0) {
 		return 1;
 	}
 
