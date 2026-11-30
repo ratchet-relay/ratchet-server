@@ -1,4 +1,5 @@
 add_library(rr_abi STATIC
+	ext_cell.c
 	ext_command.c
 	ext_files.c
 	ext_group.c

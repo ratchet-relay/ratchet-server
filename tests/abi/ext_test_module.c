@@ -691,6 +691,170 @@ static void threads_shutdown(void)
 }
 #endif
 
+#ifdef VARIANT_CELLS
+#include <stdint.h>
+
+#define CELLS_MAX 4
+#define CELL_BYTES 64
+#define READERS_MAX 4
+
+static rr_ext_cell_t *g_cell[CELLS_MAX];
+static rr_ext_version_t *g_pin[CELLS_MAX];
+static const unsigned char *g_pin_data[CELLS_MAX];
+static rr_ext_thread_t *g_reader[READERS_MAX];
+static _Atomic int g_reader_stop;
+static _Atomic int g_reader_bad;
+static _Atomic int g_reader_reads;
+
+RR_EXT_EXPORT int rr_test_cell(int op, int a, int b);
+
+static int publish_value(int cell, int value)
+{
+	const rr_ext_host_t *h = g_host;
+	rr_ext_group_t *g = h->group_create(h->host_ctx);
+	unsigned char *p = g != NULL ? h->group_alloc(h->host_ctx, g, CELL_BYTES) : NULL;
+
+	if (p == NULL) {
+		h->group_destroy(h->host_ctx, g);
+		return -100;
+	}
+
+	memset(p, value, CELL_BYTES);
+
+	int rc = h->cell_publish(h->host_ctx, g_cell[cell], g, p, CELL_BYTES);
+
+	if (rc != 0) {
+		h->group_destroy(h->host_ctx, g);
+	}
+
+	return rc;
+}
+
+static void *cell_reader(void *arg)
+{
+	const rr_ext_host_t *h = g_host;
+
+	(void) arg;
+
+	while (atomic_load(&g_reader_stop) == 0) {
+		const void *d = NULL;
+		size_t n = 0;
+		rr_ext_version_t *v = h->cell_pin(h->host_ctx, g_cell[0], &d, &n);
+
+		if (v != NULL) {
+			const unsigned char *c = d;
+
+			for (size_t i = 1; i < n; i++) {
+				if (c[i] != c[0]) {
+					atomic_fetch_add(&g_reader_bad, 1);
+					break;
+				}
+			}
+
+			atomic_fetch_add(&g_reader_reads, 1);
+			h->cell_unpin(h->host_ctx, v);
+		}
+	}
+
+	return NULL;
+}
+
+static int cell_misuse(void)
+{
+	const rr_ext_host_t *h = g_host;
+	static unsigned char outside[CELL_BYTES];
+	const void *d = NULL;
+	size_t n = 0;
+	rr_ext_group_t *g = h->group_create(h->host_ctx);
+	unsigned char *p = h->group_alloc(h->host_ctx, g, CELL_BYTES);
+	rr_ext_cell_t *c = h->cell_create(h->host_ctx);
+	int ok = c != NULL && p != NULL;
+
+	memset(p, 7, CELL_BYTES);
+	ok = ok && h->cell_pin(h->host_ctx, c, &d, &n) == NULL;
+	ok = ok && h->cell_publish(h->host_ctx, NULL, g, p, CELL_BYTES) == RR_EXT_CELL_INVALID;
+	ok = ok && h->cell_publish(h->host_ctx, c, g, outside, CELL_BYTES) == RR_EXT_CELL_INVALID;
+	ok = ok && h->cell_publish(h->host_ctx, c, g, p, 0) == RR_EXT_CELL_INVALID;
+	ok = ok && h->cell_publish(h->host_ctx, c, g, p, CELL_BYTES) == 0;
+	ok = ok && h->cell_publish(h->host_ctx, c, g, p, CELL_BYTES) == RR_EXT_CELL_INVALID;
+	ok = ok && h->group_alloc(h->host_ctx, g, 8) == NULL;
+	h->group_destroy(h->host_ctx, g);
+
+	rr_ext_version_t *v = h->cell_pin(h->host_ctx, c, &d, &n);
+
+	ok = ok && v != NULL && n == CELL_BYTES && ((const unsigned char *) d)[0] == 7;
+	h->cell_unpin(h->host_ctx, v);
+	h->cell_destroy(h->host_ctx, c);
+	return ok;
+}
+
+static int cell_stop_readers(void)
+{
+	const rr_ext_host_t *h = g_host;
+	void *r = NULL;
+
+	atomic_store(&g_reader_stop, 1);
+
+	for (int i = 0; i < READERS_MAX; i++) {
+		if (g_reader[i] != NULL) {
+			h->thread_join(h->host_ctx, g_reader[i], &r);
+			g_reader[i] = NULL;
+		}
+	}
+
+	return (atomic_load(&g_reader_reads) > 0 ? 1 << 16 : 0) | atomic_load(&g_reader_bad);
+}
+
+/*
+ * 0 create cell a (1 when made), 1 publish 64 bytes of value b into cell a (the status), 2 pin
+ * cell a into pin slot b and return its first byte (-1 for an empty cell, -2 for a wrong length),
+ * 3 last byte of pin slot a, read again, 4 unpin slot a, 5 destroy cell a, 6 misuse is refused
+ * (1 when all of it is), 7 start reader a, 8 stop the readers: bit 16 is set when they read, the
+ * low bits count the torn reads.
+ */
+int rr_test_cell(int op, int a, int b)
+{
+	const rr_ext_host_t *h = g_host;
+	const void *d = NULL;
+	size_t n = 0;
+
+	switch (op) {
+		case 0:
+			g_cell[a] = h->cell_create(h->host_ctx);
+			return g_cell[a] != NULL;
+		case 1:
+			return publish_value(a, b);
+		case 2:
+			g_pin[b] = h->cell_pin(h->host_ctx, g_cell[a], &d, &n);
+			g_pin_data[b] = d;
+			return g_pin[b] == NULL ? -1 : (n != CELL_BYTES ? -2 : g_pin_data[b][0]);
+		case 3:
+			return g_pin_data[a][CELL_BYTES - 1];
+		case 4:
+			h->cell_unpin(h->host_ctx, g_pin[a]);
+			g_pin[a] = NULL;
+			return 0;
+		case 5:
+			h->cell_destroy(h->host_ctx, g_cell[a]);
+			g_cell[a] = NULL;
+			return 0;
+		case 6:
+			return cell_misuse();
+		case 7:
+			return h->thread_start(h->host_ctx, cell_reader, NULL, &g_reader[a]);
+		case 8:
+			return cell_stop_readers();
+		default:
+			return -1;
+	}
+}
+
+static void cells_shutdown(void)
+{
+	atomic_store(&g_reader_stop, 1);
+}
+#endif
+
 #if defined(VARIANT_SETTINGS) || defined(VARIANT_SETTINGS_REQ) || defined(VARIANT_SETTINGS_TABLE)
 #define HAS_SETTINGS 1
 #endif
@@ -1130,6 +1294,11 @@ const char *rr_ext_name(void)
 {
 	return "test_threads";
 }
+#elif defined(VARIANT_CELLS)
+const char *rr_ext_name(void)
+{
+	return "test_cells";
+}
 #elif defined(VARIANT_OTHER)
 const char *rr_ext_name(void)
 {
@@ -1246,7 +1415,8 @@ int rr_ext_init(const rr_ext_host_t *host, void **ctx)
 #endif
 
 #if defined(VARIANT_LATE_A) || defined(VARIANT_LATE_B) || defined(VARIANT_LEADER) ||               \
-    defined(VARIANT_FILES) || defined(VARIANT_GROUPS) || defined(VARIANT_THREADS)
+    defined(VARIANT_FILES) || defined(VARIANT_GROUPS) || defined(VARIANT_THREADS) ||               \
+    defined(VARIANT_CELLS)
 	return 0;
 #else
 	return host->register_log_sink(host->host_ctx, sink, NULL);
@@ -1262,5 +1432,8 @@ void rr_ext_shutdown(void *ctx)
 	g_shutdown_called = 1;
 #ifdef VARIANT_THREADS
 	threads_shutdown();
+#endif
+#ifdef VARIANT_CELLS
+	cells_shutdown();
 #endif
 }

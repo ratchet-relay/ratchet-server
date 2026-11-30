@@ -92,6 +92,13 @@ typedef struct ext_slot {
 	size_t mutex_count;
 	size_t cond_count;
 
+	rr_mutex_t cell_mu; /* guards the two lists below and the links of their members */
+	bool cell_mu_ready;
+	struct rr_ext_cell *cells;
+	struct rr_ext_version *versions; /* every live version, pinned or not, for unload */
+	size_t cell_count;
+	size_t version_count;
+
 	struct ext_command {
 		char op[RR_EXT_CMD_OP_MAX + 1u];
 		uint32_t scope;
@@ -182,6 +189,29 @@ void rr_ext_group_fill(rr_ext_host_t *host);
 void rr_ext_thread_init(ext_slot_t *slot);
 void rr_ext_thread_destroy(ext_slot_t *slot);
 void rr_ext_thread_fill(rr_ext_host_t *host);
+
+/* Handles that count in the pool counters (ext_thread.c). take zeroes the memory. */
+void *rr_ext_handle_take(ext_slot_t *s, size_t n);
+void rr_ext_handle_give(ext_slot_t *s, void *p);
+
+/*
+ * Group helpers for cells (ext_group.c). adopt checks that g is a live group of this slot that no
+ * cell owns and that [data, data + len) lies in the region, then marks it owned: the extension
+ * can no longer allocate in it or destroy it. release_adopted clears the mark. free destroys an
+ * owned group.
+ */
+bool rr_ext_group_adopt(ext_slot_t *s, rr_ext_group_t *g, void *data, size_t len);
+void rr_ext_group_unadopt(rr_ext_group_t *g);
+void rr_ext_group_free(ext_slot_t *s, rr_ext_group_t *g);
+
+/*
+ * Cells (ext_cell.c). destroy frees every cell and version that is left, pinned or not, and logs
+ * one WARN for the cells and one for the pinned versions. Call it after rr_ext_shutdown, before
+ * rr_ext_region_destroy. It is safe after a failed init.
+ */
+void rr_ext_cell_init(ext_slot_t *slot);
+void rr_ext_cell_destroy(ext_slot_t *slot);
+void rr_ext_cell_fill(rr_ext_host_t *host);
 
 /* Fill the host table of a slot. */
 void rr_ext_host_fill(ext_slot_t *slot);
