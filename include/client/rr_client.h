@@ -382,6 +382,37 @@ rrc_status_t rrc_node_list(rrc_conn_t *conn, rrc_node_t **nodes, size_t *count);
 /* Safe with NULL. */
 void rrc_node_free(rrc_node_t *nodes);
 
+/*
+ * One message of a topic. found is 0 when the topic holds no message: nothing else is set then.
+ * The key and the value belong to the struct until rrc_sample_free. Headers are not returned.
+ */
+typedef struct rrc_sample {
+	int found;
+	uint64_t sequence;
+	uint64_t commit_time_us;
+	uint32_t payload_tag; /* 0 for no tag */
+	uint8_t message_id[16];
+	const uint8_t *key; /* NULL when key_len is 0 */
+	size_t key_len;
+	const uint8_t *value; /* NULL when value_len is 0, and when the value is omitted */
+	size_t value_len;
+	size_t value_size;  /* the real size of the value, also when it is omitted */
+	int value_omitted;  /* not 0: the message is above the budget, so the value is not sent */
+	uint8_t *data_;     /* private */
+} rrc_sample_t;
+
+/*
+ * Read one committed message of a topic, to preview it. Which message is up to the server. It
+ * changes no state: it has no cursor and no ack. Needs consume on the topic (admin is not enough).
+ * budget is the most bytes of key, headers and value that the reply may hold, 0 for the server
+ * default: a message above it comes back with value_omitted. RRC_ERR_SERVER with RRC_SRV_LIMIT when
+ * the key and headers alone are above the budget. Release with rrc_sample_free.
+ */
+rrc_status_t rrc_sample(rrc_conn_t *conn, const char *topic, uint32_t budget, rrc_sample_t *out);
+
+/* Safe with NULL. */
+void rrc_sample_free(rrc_sample_t *sample);
+
 #define RRC_EXT_OP_MAX 31u
 #define RRC_EXT_TEXT_MAX 256u
 #define RRC_EXT_BODY_MAX (1024u * 1024u)

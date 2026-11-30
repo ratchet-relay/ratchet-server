@@ -505,6 +505,69 @@ static int test_drop(void)
 	return 0;
 }
 
+static int test_sample(void)
+{
+	char out[4096];
+	uint16_t port = tc_ports[tc_leader()];
+	rrc_options_t o = conn_options(port, "admin");
+	rrc_conn_t *c = NULL;
+	rrc_acl_row_t row;
+	rrc_acl_rule_t *rules = NULL;
+	size_t count = 0;
+	uint64_t version = 0;
+	uint8_t id[RRC_ID_BYTES] = {5, 5, 5};
+
+	memset(&row, 0, sizeof(row));
+	row.op = RRC_ACL_ADD;
+	snprintf(row.rule.principal, sizeof(row.rule.principal), "%s", TC_USER);
+	snprintf(row.rule.topic, sizeof(row.rule.topic), "smp*");
+	row.rule.actions = RRC_ACL_PUBLISH;
+	CHECK(run("admin", port, "create-topic --partitions 1 --no-encryption smp") == 0);
+	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_acl_list(c, NULL, &rules, &count, &version) == RRC_OK);
+	rrc_acl_free(rules);
+	CHECK(rrc_acl_change(c, version, &row, 1, NULL) == RRC_OK);
+	rrc_close(c);
+
+	/* Publish alone shows nothing, and neither does admin. */
+	CHECK(run("user", port, "sample-topic smp") == 1);
+	CHECK(run("admin", port, "sample-topic smp") == 1);
+
+	o = conn_options(port, "admin");
+	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_acl_list(c, NULL, &rules, &count, &version) == RRC_OK);
+	rrc_acl_free(rules);
+	row.rule.actions = RRC_ACL_CONSUME;
+	CHECK(rrc_acl_change(c, version, &row, 1, NULL) == RRC_OK);
+	rrc_close(c);
+
+	/* A topic with no message says so and exits with 0. */
+	CHECK(run_out("user", port, "sample-topic smp", out, sizeof(out)) == 0);
+	CHECK(strstr(out, "holds no message") != NULL);
+
+	o = conn_options(port, "user");
+	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_publish(c, "smp", id, "key1", 4, "hello\n\x01", 7, NULL) == RRC_OK);
+	rrc_close(c);
+
+	CHECK(run_out("user", port, "sample-topic smp", out, sizeof(out)) == 0);
+	CHECK(strstr(out, "sequence:     1") != NULL && strstr(out, "key:          key1") != NULL);
+	CHECK(strstr(out, "value size:   7 bytes") != NULL);
+	CHECK(strstr(out, "value:        hello\\n\\x01") != NULL);
+	CHECK(strstr(out, "message id:   05050500000000000000000000000000") != NULL);
+
+	CHECK(run_out("user", port, "sample-topic --raw smp", out, sizeof(out)) == 0);
+	CHECK(strcmp(out, "hello\n\x01") == 0);
+	CHECK(run_out("user", port, "sample-topic --budget 8 smp", out, sizeof(out)) == 0);
+	CHECK(strstr(out, "not sent") != NULL && strstr(out, "value size:   7 bytes") != NULL);
+	CHECK(run("user", port, "sample-topic --raw --budget 8 smp") == 1);
+
+	CHECK(run("user", port, "sample-topic nosuch") == 1);
+	CHECK(run_plain("sample-topic") == 2);
+	CHECK(run_plain("sample-topic --budget 0 smp") == 2);
+	return 0;
+}
+
 static int test_long_name(void)
 {
 	char name[RR_TOPIC_NAME_MAX + 1];
@@ -741,6 +804,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_ext();
+	}
+
+	if (rc == 0) {
+		rc = test_sample();
 	}
 
 	if (rc == 0) {

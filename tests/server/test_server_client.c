@@ -1377,6 +1377,11 @@ static int test_topic_list(void)
 	return 0;
 }
 
+static int sample_for(rrt_client_t *c, uint32_t rid, const char *topic, uint32_t budget,
+                      reply_t *r);
+static int is_sample(const reply_t *r, uint32_t rid, uint8_t count, uint8_t flags, uint64_t seq,
+                     uint32_t value_size, const char *value);
+
 static int test_ext_hooks(void)
 {
 	rr_ext_manager_t *m = NULL;
@@ -1410,6 +1415,12 @@ static int test_ext_hooks(void)
 	CHECK(hook_count(&dl, 18) >= 1 && hook_count(&dl, 22) == 1);
 	CHECK(hook_count(&dl, 19) >= 1 && hook_count(&dl, 23) == RR_EXT_ENTRY_COMMIT);
 	CHECK(hook_count(&dl, 24) == 1);
+
+	/* A sample reaches the after_sample hook: the sequence and the value size, no content. */
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 30, 1, RR_NET_ACL_CONSUME, USER, "*", &r) == 0);
+	CHECK(is_acl_ok(&r, 30, 2));
+	CHECK(sample_for(&user, 31, "hk", 0, &r) == 0 && is_sample(&r, 31, 1, 0, 1, 10, "vvvvvvvvvv"));
+	CHECK(hook_count(&dl, 39) == 1 && hook_count(&dl, 40) == 1 && hook_count(&dl, 41) == 10);
 
 	/* The extension rejects the topic "vetoed" before any other check: DENIED, no commit. */
 	CHECK(publish(&user, 5, RR_NET_PUBLISH_ALONE, "vetoed", 2, 10, &r) == 0);

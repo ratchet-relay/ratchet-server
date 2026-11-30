@@ -9,12 +9,14 @@ add_library(rr_client SHARED
 	client_link.c
 	client_publish.c
 	client_request.c
+	client_sample.c
 	client_topic.c
 	../net/client_alter_frame.c
 	../net/client_consume_frame.c
 	../net/client_frame.c
 	../net/client_health_frame.c
 	../net/client_list_frame.c
+	../net/client_sample_frame.c
 	../net/client_drop_frame.c
 	../net/client_ext_frame.c
 	../net/client_txn_frame.c

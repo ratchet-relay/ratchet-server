@@ -231,6 +231,22 @@ typedef struct rr_ext_alter_event {
 } rr_ext_alter_event_t;
 
 /*
+ * A client sampled a topic with SAMPLE. Runs on the node that served it, after the read. result is
+ * 0 when a message was read or the topic has none, else the status of the failed read. sequence is
+ * 0 when no message was read. principal is the caller and is valid during the call. It holds no
+ * key, header or value.
+ */
+typedef struct rr_ext_sample_event {
+	uint32_t size;
+	uint32_t topic_id;
+	uint64_t sequence;
+	uint32_t value_size;
+	uint32_t reserved;
+	const char *principal;
+	uint64_t start_us;
+} rr_ext_sample_event_t;
+
+/*
  * One extension of one topic changed: it was enabled, disabled, or got a new blob or flags. Runs on
  * every node when it applies the entry, after the topic state changed, and only for the extension
  * named in ext. A topic that is created with extensions gives one event each, with old_version 0.
@@ -372,6 +388,8 @@ typedef void (*rr_ext_after_drop_fn)(void *ext_ctx, const rr_ext_drop_event_t *e
                                      uint64_t end_us);
 typedef void (*rr_ext_after_alter_fn)(void *ext_ctx, const rr_ext_alter_event_t *ev, int result,
                                       uint64_t end_us);
+typedef void (*rr_ext_after_sample_fn)(void *ext_ctx, const rr_ext_sample_event_t *ev, int result,
+                                       uint64_t end_us);
 
 /*
  * Returns 0 when the extension has built its state for the change, or a non-zero code when it
@@ -433,6 +451,7 @@ typedef enum rr_ext_hook {
 	RR_EXT_HOOK_ON_FILE_CHANGED,
 	RR_EXT_HOOK_ON_SETTINGS_CHANGED,
 	RR_EXT_HOOK_ON_LOAD_CHECK,
+	RR_EXT_HOOK_AFTER_SAMPLE,
 	RR_EXT_HOOK_COUNT
 } rr_ext_hook_t;
 
@@ -476,6 +495,7 @@ typedef struct rr_ext_hooks {
 	rr_ext_on_file_changed_fn on_file_changed;
 	rr_ext_on_settings_changed_fn on_settings_changed;
 	rr_ext_on_load_check_fn on_load_check;
+	rr_ext_after_sample_fn after_sample;
 } rr_ext_hooks_t;
 
 #endif
