@@ -826,7 +826,7 @@ static int test_reload_ext_settings(void)
 	rr_ext_manager_t *ext = NULL;
 	rr_dl_t dl;
 	rr_ext_spec_t spec = {EXT_SETTINGS};
-	rr_ext_settings_t none = {ROOT, NULL, 0, 0};
+	rr_ext_settings_t none = {ROOT, NULL, 0, 0, NULL};
 
 	clean();
 	CHECK(rr_dir_create(ROOT) == RR_OK);

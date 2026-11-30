@@ -10,6 +10,7 @@ add_library(rr_server STATIC
 	server_extfile.c
 	server_extgfile.c
 	server_extload.c
+	server_extseal.c
 	server_extstate.c
 	server_extcmd.c
 	server_extloaded.c

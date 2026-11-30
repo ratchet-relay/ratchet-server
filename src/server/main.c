@@ -10,7 +10,6 @@
 #include "ratchet/core/log.h"
 #include "ratchet/core/macros.h"
 #include "ratchet/core/mem.h"
-#include "ratchet/crypto/crypto.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/logfile.h"
 #include "ratchet/platform/memory.h"
@@ -156,7 +155,8 @@ static bool make_dirs(const rr_global_config_t *g)
 
 _Static_assert(RR_EXTENSIONS_MAX == RR_EXT_MAX, "the config and the loader agree on the limit");
 
-static rr_status_t load_extensions(const rr_config_t *cfg, rr_ext_manager_t **out)
+static rr_status_t load_extensions(const rr_config_t *cfg, const rr_ext_seal_t *seal,
+                                   rr_ext_manager_t **out)
 {
 	const rr_global_config_t *g = &cfg->global;
 	rr_ext_spec_t specs[RR_EXT_MAX];
@@ -166,7 +166,7 @@ static rr_status_t load_extensions(const rr_config_t *cfg, rr_ext_manager_t **ou
 		specs[i].path = g->extensions[i].path;
 	}
 
-	rr_extload_build(&x, cfg);
+	rr_extload_build(&x, cfg, seal);
 
 	return rr_ext_load(specs, g->extension_count, &x.settings, out);
 }
@@ -325,16 +325,20 @@ int main(int argc, char **argv)
 
 	log_startup(&cfg.global, path);
 
-	if (cfg.global.encryption_enabled) {
-		uint8_t kek[RR_KEY_BYTES];
-		rr_status_t kst = rr_crypto_load_kek(cfg.global.kek_path, kek);
+	rr_extseal_t seal;
+	const rr_ext_seal_t *seal_ops = NULL;
 
-		rr_crypto_cleanse(kek, sizeof(kek));
+	memset(&seal, 0, sizeof(seal));
+
+	if (cfg.global.encryption_enabled) {
+		rr_status_t kst = rr_extseal_open(&seal, cfg.global.kek_path);
 
 		if (kst != RR_OK) {
 			RR_LOG_ERROR("%s (kek_path = %s)", kek_problem(kst), cfg.global.kek_path);
 			return 1;
 		}
+
+		seal_ops = &seal.ops;
 	}
 
 	/* First, before any thread exists, so every thread inherits the signal block. */
@@ -344,14 +348,16 @@ int main(int argc, char **argv)
 
 	if (rr_mutex_init(&g_run.mu) != RR_OK || rr_signal_start(&sig, on_signal, &g_run) != RR_OK) {
 		RR_LOG_ERROR("cannot start the signal handling");
+		rr_extseal_close(&seal);
 		return 1;
 	}
 
 	rr_ext_manager_t *ext = NULL;
-	rr_status_t st = load_extensions(&cfg, &ext);
+	rr_status_t st = load_extensions(&cfg, seal_ops, &ext);
 
 	if (st != RR_OK) {
 		RR_LOG_ERROR("cannot load the extensions, status %d", (int) st);
+		rr_extseal_close(&seal);
 		rr_signal_stop(&sig);
 		return 1;
 	}
@@ -362,6 +368,7 @@ int main(int argc, char **argv)
 
 	if (st == RR_OK) {
 		rr_server_set_extensions(srv, &ext);
+		rr_srvext_set_seal(srv, seal_ops);
 		lst = rr_pidfile_write(cfg.global.pid_file);
 
 		if (lst != RR_OK) {
@@ -369,6 +376,7 @@ int main(int argc, char **argv)
 			             cfg.global.pid_file);
 			rr_server_destroy(srv);
 			rr_ext_unload(ext);
+			rr_extseal_close(&seal);
 			rr_signal_stop(&sig);
 			return 1;
 		}
@@ -410,6 +418,7 @@ int main(int argc, char **argv)
 
 	rr_shutdown_step("unloading the extensions");
 	rr_ext_unload(ext);
+	rr_extseal_close(&seal);
 
 	if (atomic_load(&g_run.stopping)) {
 		RR_LOG_WARN("shutdown complete");

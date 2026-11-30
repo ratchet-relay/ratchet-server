@@ -234,9 +234,16 @@ static rr_status_t load_one(struct rr_ext_manager *m, const rr_ext_spec_t *spec)
 		st = take_name(m, s, name_of, spec->path);
 	}
 
+	if (st == RR_OK && m->config != NULL && m->config->seal != NULL &&
+	    !rr_ext_seal_valid(m->config->seal)) {
+		RR_LOG_ERROR("the seal of the local files is not valid (extension = %s)", spec->path);
+		st = RR_ERR_INVALID;
+	}
+
 	if (st == RR_OK) {
 		s->section = find_section(m->config, s->name);
-		rr_ext_files_init(s, m->config != NULL ? m->config->base_dir : NULL);
+		rr_ext_files_init(s, m->config != NULL ? m->config->base_dir : NULL,
+		                  m->config != NULL ? m->config->seal : NULL);
 		rr_ext_region_init(s);
 		rr_ext_thread_init(s);
 		rr_ext_cell_init(s);

@@ -3,6 +3,7 @@
 
 #include "ratchet/abi/ext.h"
 #include "ratchet/config/config.h"
+#include "ratchet/crypto/crypto.h"
 
 struct rr_server;
 
@@ -13,8 +14,26 @@ typedef struct rr_extload {
 	rr_ext_settings_t settings;
 } rr_extload_t;
 
-/* Point x->settings at the sections of cfg. x and cfg must outlive the use of x->settings. */
-void rr_extload_build(rr_extload_t *x, const rr_config_t *cfg);
+/*
+ * The KEK and the seal of the local files of extensions. The struct must not move after open: ops
+ * points into it. Zero it before open; close is safe on a zeroed struct.
+ */
+typedef struct rr_extseal {
+	uint8_t kek[RR_KEY_BYTES];
+	rr_ext_seal_t ops;
+} rr_extseal_t;
+
+rr_status_t rr_extseal_open(rr_extseal_t *s, const char *kek_path);
+void rr_extseal_close(rr_extseal_t *s);
+
+/*
+ * Point x->settings at the sections of cfg. x and cfg must outlive the use of x->settings. seal is
+ * NULL when the local files of extensions are plain.
+ */
+void rr_extload_build(rr_extload_t *x, const rr_config_t *cfg, const rr_ext_seal_t *seal);
+
+/* The seal that a reload gives to the extensions it loads. It must outlive the server. */
+void rr_srvext_set_seal(struct rr_server *srv, const rr_ext_seal_t *seal);
 
 /* The results of rr_srvext_reload. */
 #define RR_SRVEXT_APPLIED 0
