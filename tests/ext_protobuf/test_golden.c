@@ -222,8 +222,10 @@ static int test_golden(void)
 
 				arena_t vo = {g_out_mem + ARENA_BYTES / 2, ARENA_BYTES / 2, 0};
 				rr_pb_alloc_t va = {&vo, arena_alloc};
+				arena_t sv = {g_scratch_mem, ARENA_BYTES, 0};
+				rr_pb_alloc_t sva = {&sv, arena_alloc};
 
-				CHECK(rr_pb_vtable_build(&va, s, &vt) == RR_PB_PERR_OK);
+				CHECK(rr_pb_vtable_build(&va, &sva, s, &vt) == RR_PB_PERR_OK);
 				schemas++;
 			} else {
 				char *want = next_tok(&p);

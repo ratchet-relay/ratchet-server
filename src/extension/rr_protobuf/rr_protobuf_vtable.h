@@ -10,6 +10,7 @@
  */
 
 #define RR_PB_FIRST_VERSION_MASK 1u
+#define RR_PB_FIELD_MAP 8u /* a repeated entry message that stands for a map field */
 
 typedef struct {
 	uint16_t number;
@@ -43,8 +44,11 @@ typedef struct {
 	uint16_t live; /* the versions that a validation starts with */
 } rr_pb_vtable_t;
 
-/* Everything is in the alloc allocator and does not point into the schema. */
-rr_pb_perr_t rr_pb_vtable_build(const rr_pb_alloc_t *alloc, const rr_pb_schema_t *schema,
-                                rr_pb_vtable_t **out);
+/*
+ * One schema as one version: a merge of one. Everything is in the alloc allocator and does not
+ * point into the schema. scratch holds the working tables: free it all after the call.
+ */
+rr_pb_perr_t rr_pb_vtable_build(const rr_pb_alloc_t *alloc, const rr_pb_alloc_t *scratch,
+                                const rr_pb_schema_t *schema, rr_pb_vtable_t **out);
 
 #endif

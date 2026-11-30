@@ -98,7 +98,8 @@ static int build(int idx, const char *text, const char *root)
 	rr_pb_alloc_t outa = {out, arena_alloc};
 
 	CHECK(rr_pb_compile(&scratch, &outa, &b, &s, &err) == RR_PB_PERR_OK);
-	CHECK(rr_pb_vtable_build(&outa, s, &t) == RR_PB_PERR_OK);
+	g_scratch.used = 0;
+	CHECK(rr_pb_vtable_build(&outa, &scratch, s, &t) == RR_PB_PERR_OK);
 	g_tab[idx] = t;
 	return 0;
 }
@@ -780,7 +781,9 @@ static int test_vtable_nomem(void)
 	for (size_t cap = 0; cap < 4096; cap += 16) {
 		arena_t small = {out_mem + ARENA_BYTES / 2, cap, 0};
 		rr_pb_alloc_t sa = {&small, arena_alloc};
-		rr_pb_perr_t rc = rr_pb_vtable_build(&sa, s, &t);
+		sc.used = 0;
+
+		rr_pb_perr_t rc = rr_pb_vtable_build(&sa, &scratch, s, &t);
 
 		if (rc == RR_PB_PERR_OK) {
 			need = cap;
