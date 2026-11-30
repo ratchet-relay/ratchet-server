@@ -28,7 +28,8 @@ typedef struct apply_topic {
 	size_t sealed_count;
 	size_t sealed_cap;
 	bool has_def;
-	rr_topic_def_t def; /* valid when has_def */
+	rr_topic_def_t def;         /* valid when has_def */
+	_Atomic uint8_t ext_failed; /* bit i: the extension at def.exts[i] failed its last call */
 } apply_topic_t;
 
 /* One message of the entry being applied. Sorted so each partition's messages are contiguous. */
@@ -128,8 +129,11 @@ rr_status_t rr_apply_ext_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
 rr_status_t rr_apply_extfile_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
 
 /* Tell the extension ext of a topic that its state changed. def is the topic after the change. */
-void rr_apply_ext_notify(const rr_topic_def_t *def, uint32_t old_version, const char *ext, bool was,
-                         bool now, bool blob_changed, const uint8_t *blob, size_t blob_len);
+int rr_apply_ext_notify(const rr_topic_def_t *def, uint32_t old_version, const char *ext, bool was,
+                        bool now, bool blob_changed, const uint8_t *blob, size_t blob_len);
+
+/* Store the failure mask of a topic (apply_ext.c). A drop to 0 logs that publishes are open. */
+void rr_apply_ext_failed_store(rr_apply_t *a, uint32_t topic_id, uint8_t mask);
 
 /*
  * Abort every prepared transaction that has a message for the topic, with the decision time ts_us.

@@ -316,8 +316,13 @@ typedef void (*rr_ext_after_drop_fn)(void *ext_ctx, const rr_ext_drop_event_t *e
 typedef void (*rr_ext_after_alter_fn)(void *ext_ctx, const rr_ext_alter_event_t *ev, int result,
                                       uint64_t end_us);
 
-typedef void (*rr_ext_on_topic_ext_changed_fn)(void *ext_ctx,
-                                               const rr_ext_topic_change_event_t *ev);
+/*
+ * Returns 0 when the extension has built its state for the change, or a non-zero code when it
+ * could not. The host logs the code and the topic refuses publishes on this node until a later
+ * call for the same extension and topic returns 0 (or the extension is disabled on the topic). The
+ * apply itself never fails because of the result.
+ */
+typedef int (*rr_ext_on_topic_ext_changed_fn)(void *ext_ctx, const rr_ext_topic_change_event_t *ev);
 
 /*
  * Flags of rr_ext_hooks_t. TOPIC_SCOPED: the extension has the scope "topic". Its hooks that belong

@@ -355,10 +355,10 @@ RR_DEFINE_TOPIC_AFTER(rr_hooks_after_drop, rr_ext_drop_event_t, after_drop, RR_E
 RR_DEFINE_TOPIC_AFTER(rr_hooks_after_alter, rr_ext_alter_event_t, after_alter,
                       RR_EXT_HOOK_AFTER_ALTER)
 
-void rr_hooks_on_topic_ext_changed(rr_ext_topic_change_event_t *ev)
+int rr_hooks_on_topic_ext_changed(rr_ext_topic_change_event_t *ev)
 {
 	if (!rr_hooks_active()) {
-		return;
+		return 0;
 	}
 
 	const struct rr_ext_manager *m = manager();
@@ -372,12 +372,14 @@ void rr_hooks_on_topic_ext_changed(rr_ext_topic_change_event_t *ev)
 		if (strcmp(s->name, ev->ext) == 0) {
 			if (runs(s, RR_EXT_HOOK_ON_TOPIC_EXT_CHANGED) &&
 			    s->hooks.on_topic_ext_changed != NULL) {
-				s->hooks.on_topic_ext_changed(s->hooks.ctx, ev);
+				return s->hooks.on_topic_ext_changed(s->hooks.ctx, ev);
 			}
 
-			return;
+			return 0;
 		}
 	}
+
+	return 0;
 }
 
 uint64_t rr_hooks_now_us(void)

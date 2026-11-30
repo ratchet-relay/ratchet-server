@@ -36,11 +36,11 @@ static bool differs(const rr_topic_def_t *def, const rr_ext_change_t *c)
 	return false;
 }
 
-void rr_apply_ext_notify(const rr_topic_def_t *def, uint32_t old_version, const char *ext, bool was,
-                         bool now, bool blob_changed, const uint8_t *blob, size_t blob_len)
+int rr_apply_ext_notify(const rr_topic_def_t *def, uint32_t old_version, const char *ext, bool was,
+                        bool now, bool blob_changed, const uint8_t *blob, size_t blob_len)
 {
 	if (!rr_hooks_active()) {
-		return;
+		return 0;
 	}
 
 	rr_ext_topic_change_event_t ev = {0};
@@ -55,7 +55,62 @@ void rr_apply_ext_notify(const rr_topic_def_t *def, uint32_t old_version, const 
 	ev.blob = blob_len != 0 ? blob : NULL;
 	ev.topic = def->name;
 	ev.ext = ext;
-	rr_hooks_on_topic_ext_changed(&ev);
+
+	int code = rr_hooks_on_topic_ext_changed(&ev);
+
+	if (code != 0) {
+		RR_LOG_WARN(
+		    "an extension failed on a topic change, status %d (topic_id = %u, extension = %s)",
+		    code, (unsigned) def->topic_id, ext);
+	}
+
+	return code;
+}
+
+/* The old failures of the extensions that were not told, found by name: positions move. */
+static uint8_t carry_failures(const rr_topic_def_t *next, const rr_topic_ext_t *old_exts,
+                              size_t old_count, uint8_t old_mask, uint8_t told)
+{
+	uint8_t mask = 0;
+
+	for (size_t i = 0; i < next->ext_count; i++) {
+		if ((told & (1u << i)) != 0) {
+			continue;
+		}
+
+		for (size_t j = 0; j < old_count; j++) {
+			if (strcmp(old_exts[j].name, next->exts[i].name) == 0 && (old_mask & (1u << j)) != 0) {
+				mask |= (uint8_t) (1u << i);
+			}
+		}
+	}
+
+	return mask;
+}
+
+void rr_apply_ext_failed_store(rr_apply_t *a, uint32_t topic_id, uint8_t mask)
+{
+	size_t i = rr_apply_find_topic(a, topic_id);
+
+	if (i == SIZE_MAX) {
+		return;
+	}
+
+	uint8_t old = atomic_exchange_explicit(&a->topics[i].ext_failed, mask, memory_order_release);
+
+	if (old != 0 && mask == 0) {
+		RR_LOG_INFO("every extension of the topic works again: publishes are open on this node "
+		            "(topic_id = %u)",
+		            (unsigned) topic_id);
+	}
+}
+
+bool rr_apply_topic_closed(const rr_apply_t *a, uint32_t topic_id)
+{
+	size_t i = rr_apply_find_topic(a, topic_id);
+
+	return i != SIZE_MAX &&
+	       atomic_load_explicit(&a->topics[i].ext_failed, memory_order_acquire) != 0;
 }
 
 static const rr_topic_ext_t *find_ext(const rr_topic_ext_t *exts, size_t count, const char *name)
@@ -69,18 +124,31 @@ static const rr_topic_ext_t *find_ext(const rr_topic_ext_t *exts, size_t count, 
 	return NULL;
 }
 
-/* Every extension that was enabled, disabled, given a blob or got other flags gets one call. */
-static void notify_change(const rr_topic_def_t *def, const rr_topic_ext_t *old_exts,
-                          size_t old_count, uint32_t old_version, const rr_ext_change_t *c)
+/*
+ * Every extension that was enabled, disabled, given a blob or got other flags gets one call. The
+ * result is the mask of failures of the new set: a bit for each extension whose call failed, and
+ * the old bit of each extension that was not called.
+ */
+static uint8_t notify_change(const rr_topic_def_t *def, const rr_topic_ext_t *old_exts,
+                             size_t old_count, uint32_t old_version, uint8_t old_mask,
+                             const rr_ext_change_t *c)
 {
+	uint8_t told = 0;
+	uint8_t failed = 0;
+
 	for (size_t i = 0; i < c->count; i++) {
 		const rr_ext_row_t *r = &c->rows[i];
 		const rr_topic_ext_t *o = find_ext(old_exts, old_count, r->ext.name);
 		bool blob_changed = (r->ext.flags & RR_TOPIC_EXT_KEEP_BLOB) == 0;
 
 		if (o == NULL || blob_changed || o->flags != (r->ext.flags & RR_TOPIC_EXT_APPLY_HOOKS)) {
-			rr_apply_ext_notify(def, old_version, r->ext.name, o != NULL, true, blob_changed,
-			                    blob_changed ? r->blob : NULL, blob_changed ? r->blob_len : 0);
+			told |= (uint8_t) (1u << i);
+
+			if (rr_apply_ext_notify(def, old_version, r->ext.name, o != NULL, true, blob_changed,
+			                        blob_changed ? r->blob : NULL,
+			                        blob_changed ? r->blob_len : 0) != 0) {
+				failed |= (uint8_t) (1u << i);
+			}
 		}
 	}
 
@@ -89,6 +157,8 @@ static void notify_change(const rr_topic_def_t *def, const rr_topic_ext_t *old_e
 			rr_apply_ext_notify(def, old_version, old_exts[i].name, true, false, false, NULL, 0);
 		}
 	}
+
+	return (uint8_t) (failed | carry_failures(def, old_exts, old_count, old_mask, told));
 }
 
 rr_status_t rr_apply_ext_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
@@ -173,7 +243,12 @@ rr_status_t rr_apply_ext_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 
 	memcpy(old_exts, def->exts, sizeof(old_exts));
 	*def = next;
-	notify_change(def, old_exts, old_count, old_version, &c);
+
+	uint8_t mask =
+	    notify_change(def, old_exts, old_count, old_version,
+	                  atomic_load_explicit(&a->topics[ti].ext_failed, memory_order_relaxed), &c);
+
+	rr_apply_ext_failed_store(a, c.topic_id, mask);
 	RR_LOG_INFO("topic extensions changed at log index %llu (topic_id = %u, extension version = %u)",
 	            (unsigned long long) e->index, (unsigned) c.topic_id, (unsigned) next.ext_version);
 	return RR_OK;

@@ -195,6 +195,7 @@ rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t)
 	topics[at].sealed_count = window.sealed_count;
 	topics[at].sealed_cap = window.sealed_cap;
 	topics[at].has_def = t->def != NULL;
+	atomic_store_explicit(&topics[at].ext_failed, 0, memory_order_relaxed);
 
 	if (t->def != NULL) {
 		topics[at].def = *t->def;
