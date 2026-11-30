@@ -272,6 +272,26 @@ typedef struct rr_ext_file_change_event {
 } rr_ext_file_change_event_t;
 
 /*
+ * The live settings of one extension that a reload changed (RR_EXT_SETTING_LIVE). Values are the
+ * text of rr.conf. The host stores the new values before the call, so get_u64 and get_string
+ * already return them. An item with no old value shows an empty text. key and the values are valid
+ * only during the call. The hook runs on the thread of the reload and must be quick.
+ */
+typedef struct rr_ext_setting_change_item {
+	const char *key;
+	const char *old_value;
+	const char *new_value;
+} rr_ext_setting_change_item_t;
+
+typedef struct rr_ext_settings_change_event {
+	uint32_t size;
+	uint32_t count;
+	const rr_ext_setting_change_item_t *items;
+	const char *ext;
+	uint64_t start_us;
+} rr_ext_settings_change_event_t;
+
+/*
  * One message of a PUBLISH for validation, on the leader. This is the one event that holds payload
  * bytes: key and value are const and valid only during the call. The hook runs on client threads,
  * concurrently, so it must be thread safe. The text of a verdict must never hold payload values.
@@ -352,6 +372,13 @@ typedef int (*rr_ext_on_topic_ext_changed_fn)(void *ext_ctx, const rr_ext_topic_
 typedef int (*rr_ext_on_file_changed_fn)(void *ext_ctx, const rr_ext_file_change_event_t *ev);
 
 /*
+ * Returns 0 when the extension took the new values, or a non-zero code when it cannot honor them.
+ * The host then logs the code, puts the old values back and reports the change as not applied.
+ */
+typedef int (*rr_ext_on_settings_changed_fn)(void *ext_ctx,
+                                             const rr_ext_settings_change_event_t *ev);
+
+/*
  * Flags of rr_ext_hooks_t. TOPIC_SCOPED: the extension has the scope "topic". Its hooks that belong
  * to one topic (publish, roll, detach, drop, alter) run only for the topics that enabled it. A hook
  * with no topic (connection, transaction, flush, apply, checkpoint, compact) always runs. Without
@@ -381,6 +408,7 @@ typedef enum rr_ext_hook {
 	RR_EXT_HOOK_VALIDATE_PUBLISH,
 	RR_EXT_HOOK_ON_TOPIC_EXT_CHANGED,
 	RR_EXT_HOOK_ON_FILE_CHANGED,
+	RR_EXT_HOOK_ON_SETTINGS_CHANGED,
 	RR_EXT_HOOK_COUNT
 } rr_ext_hook_t;
 
@@ -422,6 +450,7 @@ typedef struct rr_ext_hooks {
 	rr_ext_validate_publish_fn validate_publish;
 	rr_ext_on_topic_ext_changed_fn on_topic_ext_changed;
 	rr_ext_on_file_changed_fn on_file_changed;
+	rr_ext_on_settings_changed_fn on_settings_changed;
 } rr_ext_hooks_t;
 
 #endif

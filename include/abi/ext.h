@@ -91,4 +91,31 @@ void rr_ext_unload(rr_ext_manager_t *m);
  */
 bool rr_ext_setting_check(const rr_ext_setting_def_t *def, const char *value, const char *base_dir);
 
+typedef enum rr_ext_setting_change {
+	RR_EXT_SETTING_CHANGE_NO_EXT,  /* no loaded extension has this name */
+	RR_EXT_SETTING_CHANGE_UNKNOWN, /* the extension declared no setting with this key */
+	RR_EXT_SETTING_CHANGE_RESTART, /* declared without RR_EXT_SETTING_LIVE */
+	RR_EXT_SETTING_CHANGE_INVALID, /* live, and the value fails its type, range or choices */
+	RR_EXT_SETTING_CHANGE_LIVE     /* live, and the value is valid */
+} rr_ext_setting_change_t;
+
+/*
+ * Classify a new value of [ext.<ext>] key for a reload. The manager is not changed. Call it from
+ * the thread that loads extensions. base_dir is where a relative path starts.
+ */
+rr_ext_setting_change_t rr_ext_setting_change(const rr_ext_manager_t *m, const char *ext,
+                                              const char *key, const char *value,
+                                              const char *base_dir);
+
+/*
+ * Apply new values of live settings of one extension, all or nothing. Call it from the thread that
+ * loads extensions. It checks every item (declared live, valid for its type, range and choices):
+ * RR_ERR_INVALID and no change when one fails. It stores the new values, then calls
+ * on_settings_changed. A non-zero code from the hook puts the old values back and returns
+ * RR_ERR_DENIED. RR_ERR_NOT_FOUND: no loaded extension has this name. old_value is for the hook.
+ */
+rr_status_t rr_ext_settings_apply(rr_ext_manager_t *m, const char *ext,
+                                  const rr_ext_setting_change_item_t *items, size_t count,
+                                  const char *base_dir);
+
 #endif

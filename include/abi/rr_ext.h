@@ -74,6 +74,12 @@ typedef void (*rr_ext_log_sink_fn)(void *sink_ctx, int level, const char *line, 
  */
 #define RR_EXT_SETTING_DISK_GLOBAL 4u
 
+/*
+ * The value may change on a reload (SIGHUP). Without this flag a change needs a restart. It cannot
+ * be set together with RR_EXT_SETTING_DISK or RR_EXT_SETTING_DISK_GLOBAL: a quota is fixed at load.
+ */
+#define RR_EXT_SETTING_LIVE 8u
+
 #define RR_EXT_SETTINGS_MAX 32u
 
 typedef struct rr_ext_setting_def {

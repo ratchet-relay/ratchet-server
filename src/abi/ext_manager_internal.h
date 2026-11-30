@@ -20,13 +20,29 @@ struct rr_ext_manager;
 
 #define RR_EXT_KEY_BYTES 48u   /* a setting key with its terminating zero */
 #define RR_EXT_TEXT_BYTES 512u /* a string, path or enum value with its terminating zero */
+#define RR_EXT_CHOICES_BYTES 128u
 
+/* A parsed value. */
+typedef struct ext_value {
+	uint64_t num;
+	char text[RR_EXT_TEXT_BYTES];
+} ext_value_t;
+
+/*
+ * The reload thread is the only writer after load. It writes the text into the buffer that cur does
+ * not name and then flips cur, so a reader sees a whole value. A pointer from get_string stays
+ * valid until the second change of that setting.
+ */
 typedef struct ext_setting {
 	char key[RR_EXT_KEY_BYTES];
 	uint32_t type;
 	uint32_t flags;
-	uint64_t num;
-	char text[RR_EXT_TEXT_BYTES];
+	_Atomic uint64_t num;
+	char text[2][RR_EXT_TEXT_BYTES];
+	atomic_uint cur;
+	uint64_t min;
+	uint64_t max;
+	char choices[RR_EXT_CHOICES_BYTES];
 } ext_setting_t;
 
 #define RR_EXT_PATH_MAX 1024u
