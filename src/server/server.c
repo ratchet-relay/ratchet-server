@@ -93,6 +93,7 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 	}
 
 	if (st == RR_OK) {
+		rr_apply_ext_restore(srv->replay.apply);
 		rr_apply_ext_check(srv->replay.apply);
 		rr_server_ext_sync(srv);
 		st = rr_consensus_tick(srv->consensus);

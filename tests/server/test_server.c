@@ -1003,6 +1003,58 @@ static int test_topic_ext(void)
 	return 0;
 }
 
+/* A restart from a checkpoint tells a loaded extension the blob of each topic that enables it. */
+static int test_ext_restore(void)
+{
+	static rr_config_t cfg;
+	char err[256];
+	char text[1024];
+	rr_server_t *srv = NULL;
+	rr_ext_manager_t *ext = NULL;
+	rr_ext_spec_t spec = {EXT_LEADER};
+	rr_ext_settings_t none = {ROOT, NULL, 0, 0, NULL};
+	rr_server_topic_spec_t ts = {0};
+	rr_dl_t dl;
+	uint32_t id = 0;
+	uint64_t index = 0;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	snprintf(text, sizeof(text), "%s2\n[logging]\nlevel = error\n[extensions]\nextension = %s\n",
+	         CONF_HEAD, EXT_LEADER);
+	CHECK(write_conf(text) == 0);
+	rr_config_defaults(&cfg);
+	CHECK(rr_config_load(&cfg, ROOT, CONF, err, sizeof(err)) == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+	cfg.global.txlog_file_bytes = 4ull << 20;
+	CHECK(rr_dl_open(EXT_LEADER, &dl) == RR_OK);
+	CHECK(rr_ext_load(&spec, 1, &none, &ext) == RR_OK && ext != NULL);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	rr_server_set_extensions(srv, &ext);
+
+	ts.name = "orders";
+	ts.extensions[0] = "test_leader";
+	ts.extension_count = 1;
+	CHECK(rr_server_topic_create(srv, &ts, &id, &index) == RR_OK);
+	CHECK(run_to(srv, index) == 0);
+	rr_server_destroy(srv);
+	rr_ext_unload(ext);
+	ext = NULL;
+
+	/* The clean stop saved a checkpoint: only the restore tells the extension. */
+	const int base = hook_count(&dl, 34);
+
+	CHECK(rr_ext_load(&spec, 1, &none, &ext) == RR_OK && ext != NULL);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	rr_server_set_extensions(srv, &ext);
+	CHECK(hook_count(&dl, 34) == base + 1);
+	CHECK(hook_count(&dl, 35) == 6 && hook_count(&dl, 37) == 1);
+	rr_server_destroy(srv);
+	rr_ext_unload(ext);
+	rr_dl_close(&dl);
+	return 0;
+}
+
 /* A node that restarts without an enabled extension is unhealthy until the extension loads. */
 static int test_ext_missing(void)
 {
@@ -1303,7 +1355,8 @@ int main(void)
 	    test_topic_file_lost() != 0 || test_topic_drop_crash() != 0 || test_compaction(0, 1) != 0 ||
 	    test_compaction(1u << 20, 0) != 0 || test_reload() != 0 || test_reload_table() != 0 ||
 	    test_reload_extensions() != 0 || test_reload_ext_settings() != 0 || test_topic_ext() != 0 ||
-	    test_ext_missing() != 0 || test_ext_file() != 0 || test_run_and_stop() != 0) {
+	    test_ext_restore() != 0 || test_ext_missing() != 0 || test_ext_file() != 0 ||
+	    test_run_and_stop() != 0) {
 		clean();
 		return 1;
 	}

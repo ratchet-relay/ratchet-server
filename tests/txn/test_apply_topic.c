@@ -3,6 +3,7 @@
 
 #include "ratchet/abi/ext.h"
 #include "ratchet/core/macros.h"
+#include "ratchet/core/mem.h"
 #include "ratchet/format/alter_payload.h"
 #include "ratchet/format/detach_payload.h"
 #include "ratchet/format/drop_payload.h"
@@ -1865,6 +1866,31 @@ static int test_ext_hook(void)
 	return 0;
 }
 
+static int blob_read_rc;
+static int blob_reads;
+
+static rr_status_t fake_blob_read(void *ctx, uint32_t topic_id, bool encrypted,
+                                  const char *ext_name, uint8_t **blob, size_t *len)
+{
+	static const uint8_t saved[4] = {7, 8, 9, 10};
+
+	blob_reads += ctx == NULL && topic_id != 0 && !encrypted && ext_name != NULL ? 1 : 100;
+
+	if (blob_read_rc != 0) {
+		return (rr_status_t) blob_read_rc;
+	}
+
+	*blob = rr_alloc(RR_MEM_TXN, sizeof(saved));
+
+	if (*blob == NULL) {
+		return RR_ERR_NOMEM;
+	}
+
+	memcpy(*blob, saved, sizeof(saved));
+	*len = sizeof(saved);
+	return RR_OK;
+}
+
 typedef void (*result_fn)(int);
 
 /* The result that the test extension returns from on_topic_ext_changed from now on. */
@@ -1956,17 +1982,97 @@ static int test_ext_failed(void)
 	return 0;
 }
 
+/* The restore tells each loaded extension its saved blob, and closes the topic when it cannot. */
+static int test_ext_restore(void)
+{
+	rr_apply_topic_ops_t ops = {.open_topic = fake_open,
+	                            .ext_blob_write = fake_blob_write,
+	                            .ext_blob_remove = fake_blob_remove,
+	                            .ext_blob_read = fake_blob_read,
+	                            .ctx = NULL};
+	rr_ext_manager_t *m = NULL;
+	rr_ext_spec_t spec = {EXT_LEADER};
+	rr_apply_t *a;
+	rr_dl_t dl;
+
+	CHECK(rr_ext_load(&spec, 1, NULL, &m) == RR_OK && m != NULL);
+	CHECK(rr_dl_open(EXT_LEADER, &dl) == RR_OK);
+	CHECK(new_apply(&a, 1) == 0);
+	rr_apply_set_topic_ops(a, &ops);
+	blob_read_rc = 0;
+	blob_reads = 0;
+
+	rr_topic_def_t d = make_def(1, 1, "orders");
+
+	d.ext_count = 2;
+	snprintf(d.exts[0].name, sizeof(d.exts[0].name), "test_leader");
+	snprintf(d.exts[1].name, sizeof(d.exts[1].name), "other");
+
+	rr_txlog_entry_t e = topic_entry(1, &d);
+
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+
+	/* One call for the loaded extension, with the saved blob. The other one is not read. */
+	const int base = ext_counter(&dl, 34);
+
+	rr_apply_ext_restore(a);
+	CHECK(ext_counter(&dl, 34) == base + 1 && ext_counter(&dl, 35) == 14);
+	CHECK(ext_counter(&dl, 36) == 4 && ext_counter(&dl, 37) == 1);
+	CHECK(blob_reads == 1 && !rr_apply_topic_closed(a, 1));
+
+	/* No file is an empty blob: the extension is told, with no blob. */
+	blob_read_rc = RR_ERR_NOT_FOUND;
+	rr_apply_ext_restore(a);
+	CHECK(ext_counter(&dl, 34) == base + 2 && ext_counter(&dl, 35) == 6);
+	CHECK(ext_counter(&dl, 36) == 0 && !rr_apply_topic_closed(a, 1));
+
+	/* A blob that cannot be read closes the topic and the extension is not told. */
+	blob_read_rc = RR_ERR_CORRUPT;
+	rr_apply_ext_restore(a);
+	CHECK(ext_counter(&dl, 34) == base + 2 && rr_apply_topic_closed(a, 1));
+
+	/* A failed call closes it too, and a later good restore opens it. */
+	blob_read_rc = 0;
+	CHECK(set_tce_result(&dl, 5) == 0);
+	rr_apply_ext_restore(a);
+	CHECK(ext_counter(&dl, 34) == base + 3 && rr_apply_topic_closed(a, 1));
+	CHECK(set_tce_result(&dl, 0) == 0);
+	rr_apply_ext_restore(a);
+	CHECK(!rr_apply_topic_closed(a, 1));
+
+	/* Without the read op nothing is called. */
+	rr_apply_t *b;
+
+	ops.ext_blob_read = NULL;
+	CHECK(new_apply(&b, 1) == 0);
+	rr_apply_set_topic_ops(b, &ops);
+	CHECK(rr_apply_entry(b, &e) == RR_OK);
+
+	const int before = ext_counter(&dl, 34);
+
+	rr_apply_ext_restore(b);
+	CHECK(ext_counter(&dl, 34) == before);
+
+	rr_apply_destroy(b);
+	rr_apply_destroy(a);
+	rr_ext_unload(m);
+	rr_dl_close(&dl);
+	clean();
+	return 0;
+}
+
 int main(void)
 {
-	if (test_ext_hook() != 0 || test_ext_failed() != 0 || test_ext() != 0 ||
-	    test_ext_bad_payload() != 0 || test_ext_check() != 0 || test_ext_file() != 0 ||
-	    test_ext_file_edges() != 0 || test_alter() != 0 || test_alter_bad_payload() != 0 ||
-	    test_alter_segment_bytes() != 0 || test_create_and_commit() != 0 ||
-	    test_duplicates() != 0 || test_duplicate_ids() != 0 || test_window_follows_detach() != 0 ||
-	    test_id_mark() != 0 || test_checkpoint_keeps_config() != 0 ||
-	    test_apply_again_after_crash() != 0 || test_failures() != 0 || test_roll() != 0 ||
-	    test_roll_failure() != 0 || test_detach() != 0 || test_drop() != 0 ||
-	    test_drop_then_commit() != 0 || test_drop_delete_fails() != 0) {
+	if (test_ext_hook() != 0 || test_ext_failed() != 0 || test_ext_restore() != 0 ||
+	    test_ext() != 0 || test_ext_bad_payload() != 0 || test_ext_check() != 0 ||
+	    test_ext_file() != 0 || test_ext_file_edges() != 0 || test_alter() != 0 ||
+	    test_alter_bad_payload() != 0 || test_alter_segment_bytes() != 0 ||
+	    test_create_and_commit() != 0 || test_duplicates() != 0 || test_duplicate_ids() != 0 ||
+	    test_window_follows_detach() != 0 || test_id_mark() != 0 ||
+	    test_checkpoint_keeps_config() != 0 || test_apply_again_after_crash() != 0 ||
+	    test_failures() != 0 || test_roll() != 0 || test_roll_failure() != 0 ||
+	    test_detach() != 0 || test_drop() != 0 || test_drop_then_commit() != 0 ||
+	    test_drop_delete_fails() != 0) {
 		clean();
 		return 1;
 	}

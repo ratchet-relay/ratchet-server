@@ -94,6 +94,7 @@ int rr_srvext_reload(struct rr_server *srv, const rr_config_t *cand)
 	}
 
 	if (added > 0) {
+		rr_apply_ext_restore(srv->replay.apply);
 		rr_apply_ext_check(srv->replay.apply);
 	}
 
