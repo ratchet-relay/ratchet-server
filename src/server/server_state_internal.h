@@ -138,10 +138,9 @@ struct rr_server {
 	size_t extl_count;
 	rr_mutex_t extl_mu; /* guards extl and extl_count: a client thread may read them */
 	bool extl_mu_ready;
-	rr_health_peer_t hnodes[RR_CONSENSUS_MEMBERS_MAX]; /* leader: health of each peer, extl_mu */
+	rr_health_peer_t hnodes[RR_CONSENSUS_MEMBERS_MAX]; /* health of each peer, guarded by extl_mu */
 	size_t hnode_count;
-	uint64_t hsent_us;      /* follower: monotonic time of the last NODE_HEALTH, 0 for none */
-	int32_t hsent_to;       /* the leader that frame went to */
+	uint64_t hsent_us;      /* monotonic time of the last NODE_HEALTH broadcast, 0 for none */
 	uint8_t hsent_state;    /* the state in it */
 	uint32_t hsent_reasons; /* the reasons in it */
 	uint64_t extl_sent_us; /* follower: monotonic time of the last EXT_LOADED, 0 for none */
@@ -554,7 +553,7 @@ bool rr_srvhealth_stale(const struct rr_server *srv);
 /* The health of this node: a RR_NET_HEALTH_STATE_* value, and the reason bits when not ok. */
 uint8_t rr_srvhealth_local(const struct rr_server *srv, uint32_t *reasons);
 
-/* Raft thread. A follower reports to the leader. The leader drops the reports on a role change. */
+/* Raft thread. Every node sends its state to every peer and keeps the last state of each peer. */
 void rr_srvhealth_report_tick(struct rr_server *srv);
 rr_status_t rr_srvhealth_on_frame(void *ctx, int32_t from, uint8_t type, const uint8_t *body,
                                   size_t len);

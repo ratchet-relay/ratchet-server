@@ -586,6 +586,8 @@ static int test_health(void)
 	rrc_conn_t *c = NULL;
 	int state = -1;
 	uint32_t reasons = 1;
+	rrc_node_t *nodes = NULL;
+	size_t count = 0;
 
 	CHECK(rrc_connect(&o, &c) == RRC_OK);
 	CHECK(rrc_health(c, &state, &reasons) == RRC_OK);
@@ -598,7 +600,51 @@ static int test_health(void)
 	CHECK(rrc_connect(&o, &c) == RRC_OK);
 	CHECK(rrc_health(c, &state, &reasons) == RRC_ERR_SERVER);
 	CHECK(rrc_last_server_error(c) == RRC_SRV_DENIED);
+	CHECK(rrc_node_list(c, &nodes, &count) == RRC_ERR_SERVER);
+	CHECK(rrc_last_server_error(c) == RRC_SRV_DENIED);
 	rrc_close(c);
+
+	/* Any node answers with every member. Peers show up once their reports arrive. */
+	for (int n = 0; n < TC_NODES; n++) {
+		o = options(tc_ports[n], "admin");
+		CHECK(rrc_connect(&o, &c) == RRC_OK);
+
+		for (int t = 0; t < 150; t++) {
+			int ok = 0;
+
+			CHECK(rrc_node_list(c, &nodes, &count) == RRC_OK);
+
+			for (size_t i = 0; i < count; i++) {
+				ok += nodes[i].state == RRC_HEALTH_OK;
+			}
+
+			if (ok == TC_NODES) {
+				break;
+			}
+
+			rrc_node_free(nodes);
+			nodes = NULL;
+			rr_clock_sleep_ms(100);
+		}
+
+		CHECK(nodes != NULL && count == TC_NODES);
+
+		int leaders = 0;
+		int selves = 0;
+
+		for (size_t i = 0; i < count; i++) {
+			leaders += nodes[i].leader;
+			selves += nodes[i].self;
+			CHECK(nodes[i].voting && nodes[i].state == RRC_HEALTH_OK && nodes[i].reasons == 0);
+		}
+
+		CHECK(leaders == 1 && selves == 1);
+		rrc_node_free(nodes);
+		nodes = NULL;
+		rrc_close(c);
+	}
+
+	CHECK(rrc_node_list(NULL, &nodes, &count) == RRC_ERR_ARG);
 	return 0;
 }
 

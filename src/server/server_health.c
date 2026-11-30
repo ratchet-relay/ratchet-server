@@ -1,6 +1,9 @@
 #include <stdatomic.h>
 
+#include <stdio.h>
+
 #include "core/log.h"
+#include "core/mem.h"
 #include "net/client_frame.h"
 #include "net/protocol.h"
 #include "platform/clock.h"
@@ -89,23 +92,9 @@ static size_t find(const struct rr_server *srv, int32_t id)
 
 void rr_srvhealth_report_tick(struct rr_server *srv)
 {
-	if (srv->net == NULL) {
-		return;
-	}
-
-	if (rr_consensus_is_leader(srv->consensus)) {
-		srv->hsent_to = 0;
-		return;
-	}
-
-	rr_mutex_lock(&srv->extl_mu);
-	srv->hnode_count = 0;
-	rr_mutex_unlock(&srv->extl_mu);
-
-	int32_t leader = rr_consensus_leader_id(srv->consensus);
 	uint64_t now = 0;
 
-	if (leader <= 0 || rr_clock_monotonic_us(&now) != RR_OK) {
+	if (srv->net == NULL || rr_clock_monotonic_us(&now) != RR_OK) {
 		return;
 	}
 
@@ -113,23 +102,32 @@ void rr_srvhealth_report_tick(struct rr_server *srv)
 	uint8_t state = rr_srvhealth_local(srv, &reasons);
 	uint8_t body[RR_NET_NODE_HEALTH_BYTES];
 
-	if (srv->hsent_us != 0 && leader == srv->hsent_to && state == srv->hsent_state &&
-	    reasons == srv->hsent_reasons && now - srv->hsent_us < RR_SRVHEALTH_SEND_US) {
+	if (srv->hsent_us != 0 && state == srv->hsent_state && reasons == srv->hsent_reasons &&
+	    now - srv->hsent_us < RR_SRVHEALTH_SEND_US) {
 		return;
 	}
 
-	rr_status_t st = rr_net_node_health_encode(state, reasons, body);
-
-	if (st == RR_OK) {
-		st = rr_net_peers_send_aux(srv->net, leader, RR_NET_FRAME_NODE_HEALTH, body, sizeof(body));
+	if (rr_net_node_health_encode(state, reasons, body) != RR_OK) {
+		return;
 	}
 
-	if (st != RR_OK) {
-		RR_LOG_DEBUG("cannot queue the health state for node %d, status %d", (int) leader,
-		             (int) st);
+	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
+	size_t total = rr_server_members(srv, members, RR_CONSENSUS_MEMBERS_MAX);
+
+	for (size_t i = 0; i < total && i < RR_CONSENSUS_MEMBERS_MAX; i++) {
+		if (members[i].id == (int32_t) srv->cfg.global.node_id) {
+			continue;
+		}
+
+		rr_status_t st = rr_net_peers_send_aux(srv->net, members[i].id, RR_NET_FRAME_NODE_HEALTH,
+		                                       body, sizeof(body));
+
+		if (st != RR_OK) {
+			RR_LOG_DEBUG("cannot queue the health state for node %d, status %d",
+			             (int) members[i].id, (int) st);
+		}
 	}
 
-	srv->hsent_to = leader;
 	srv->hsent_state = state;
 	srv->hsent_reasons = reasons;
 	srv->hsent_us = now;
@@ -149,7 +147,7 @@ rr_status_t rr_srvhealth_on_frame(void *ctx, int32_t from, uint8_t type, const u
 		return RR_ERR_INVALID;
 	}
 
-	if (!rr_consensus_is_leader(srv->consensus) || rr_clock_monotonic_us(&now) != RR_OK) {
+	if (rr_clock_monotonic_us(&now) != RR_OK) {
 		return RR_OK;
 	}
 
@@ -170,6 +168,28 @@ rr_status_t rr_srvhealth_on_frame(void *ctx, int32_t from, uint8_t type, const u
 
 	rr_mutex_unlock(&srv->extl_mu);
 	return RR_OK;
+}
+
+/* The report of a peer: 1 and the values when there is one, with its age in ms, else 0. */
+static int peer_report(struct rr_server *srv, int32_t node, uint8_t *state, uint32_t *reasons,
+                       uint64_t *age_us)
+{
+	uint64_t now = 0;
+	int found = 0;
+
+	rr_mutex_lock(&srv->extl_mu);
+
+	size_t i = find(srv, node);
+
+	if (i < srv->hnode_count && rr_clock_monotonic_us(&now) == RR_OK && now >= srv->hnodes[i].us) {
+		*state = srv->hnodes[i].state;
+		*reasons = srv->hnodes[i].reasons;
+		*age_us = now - srv->hnodes[i].us;
+		found = 1;
+	}
+
+	rr_mutex_unlock(&srv->extl_mu);
+	return found;
 }
 
 int rr_server_node_health(rr_server_t *srv, int32_t node, uint8_t *state, uint32_t *reasons)
@@ -195,4 +215,81 @@ int rr_server_node_health(rr_server_t *srv, int32_t node, uint8_t *state, uint32
 
 	rr_mutex_unlock(&srv->extl_mu);
 	return known;
+}
+
+_Static_assert(RR_NET_NODES_MAX == RR_CONSENSUS_MEMBERS_MAX, "the wire limit is the member limit");
+_Static_assert(RR_NET_NODE_HOST_MAX + 1u == RR_CONSENSUS_HOST_MAX,
+               "the wire host is the member host");
+
+static void fill_row(struct rr_server *srv, const rr_consensus_member_t *m, int32_t leader,
+                     rr_net_node_row_t *r)
+{
+	uint64_t age_us = 0;
+
+	r->id = m->id;
+	r->port = m->port;
+	r->age_ms = RR_NET_NODE_AGE_NONE;
+	r->state = RR_NET_NODE_STATE_UNKNOWN;
+	snprintf(r->host, sizeof(r->host), "%s", m->host);
+	r->flags = (uint8_t) ((m->voting ? RR_NET_NODE_VOTING : 0u) |
+	                      (m->id == leader ? RR_NET_NODE_LEADER : 0u));
+
+	if (m->id == (int32_t) srv->cfg.global.node_id) {
+		r->flags |= RR_NET_NODE_SELF;
+		r->state = rr_srvhealth_local(srv, &r->reasons);
+		r->age_ms = 0;
+	} else if (peer_report(srv, m->id, &r->state, &r->reasons, &age_us) != 0) {
+		r->age_ms = age_us / 1000u > 0xFFFFFFFEu ? 0xFFFFFFFEu : (uint32_t) (age_us / 1000u);
+
+		if (age_us > RR_SRVHEALTH_STALE_US) {
+			r->state = RR_NET_NODE_STATE_UNKNOWN;
+			r->reasons = 0;
+		}
+	}
+}
+
+/* Raft thread. Any node answers from its own table. Needs monitor or admin on "*". */
+void rr_srvhealth_node_list(struct rr_server *srv, client_req_t *req)
+{
+	uint32_t request_id = 0;
+	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
+	rr_net_node_list_ok_t *ok = NULL;
+	uint8_t *buf = NULL;
+
+	if (rr_net_node_list_decode(req->body, req->len, &request_id) != RR_OK) {
+		rr_srvcl_set_error(req->reply, rr_srvcl_request_id(req->body, req->len),
+		                   RR_NET_ERR_BAD_REQUEST);
+	} else if (!rr_server_authorize(srv, req->principal, "*", RR_ACL_MONITOR) &&
+	           !rr_server_authorize(srv, req->principal, "*", RR_ACL_ADMIN)) {
+		RR_LOG_WARN("a client was denied a node list: it needs monitor or admin");
+		rr_srvcl_set_error(req->reply, request_id, RR_NET_ERR_DENIED);
+	} else if ((ok = RR_NEW(RR_MEM_NET, rr_net_node_list_ok_t)) == NULL ||
+	           (buf = rr_alloc(RR_MEM_NET, RR_NET_NODE_LIST_OK_MAX)) == NULL) {
+		rr_srvcl_set_error(req->reply, request_id, RR_NET_ERR_BUSY);
+	} else {
+		size_t total = rr_server_members(srv, members, RR_CONSENSUS_MEMBERS_MAX);
+		int32_t leader = rr_consensus_leader_id(srv->consensus);
+		size_t len = 0;
+
+		ok->request_id = request_id;
+		ok->count =
+		    (uint32_t) (total < RR_CONSENSUS_MEMBERS_MAX ? total : RR_CONSENSUS_MEMBERS_MAX);
+
+		for (uint32_t i = 0; i < ok->count; i++) {
+			fill_row(srv, &members[i], leader, &ok->rows[i]);
+		}
+
+		if (rr_net_node_list_ok_encode(ok, buf, &len) == RR_OK) {
+			req->reply->type = RR_NET_FRAME_NODE_LIST_OK;
+			req->reply->len = len;
+			req->reply->big = buf;
+			buf = NULL;
+		} else {
+			rr_srvcl_set_error(req->reply, request_id, RR_NET_ERR_INTERNAL);
+		}
+	}
+
+	rr_free(buf);
+	rr_free(ok);
+	rr_srvcl_complete(srv, req);
 }
