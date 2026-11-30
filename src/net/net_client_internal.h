@@ -28,7 +28,14 @@ typedef struct rr_net_client_slot {
 	uint64_t session_id;
 	uint64_t principal_hash; /* set only while an extension has hooks */
 	uint64_t start_us;       /* when the connection was accepted */
+	int pool;                /* the RR_NET_POOL_* that the client thread claimed, or -1 */
 } rr_net_client_slot_t;
+
+/* The pools of connection counts: max_connections, then the two reserves. */
+#define RR_NET_POOL_NORMAL 0
+#define RR_NET_POOL_MONITOR 1
+#define RR_NET_POOL_ADMIN 2
+#define RR_NET_POOLS 3
 
 typedef struct rr_net_clients {
 	rr_net_client_hooks_t hooks;
@@ -36,7 +43,9 @@ typedef struct rr_net_clients {
 	size_t cap;
 	/* The live settings. The accept thread, client threads and the Raft thread share them. */
 	_Atomic uint32_t keepalive_ms;
-	_Atomic uint32_t limit; /* connections allowed, at most cap */
+	_Atomic uint32_t limits[RR_NET_POOLS]; /* connections allowed per pool, at most caps */
+	_Atomic uint32_t used[RR_NET_POOLS];   /* connections that hold a place in each pool */
+	uint32_t caps[RR_NET_POOLS];           /* the start values of limits */
 	_Atomic uint32_t txn_max_bytes;
 	_Atomic uint32_t txn_max_messages;
 	_Atomic uint32_t txn_timeout_ms;
@@ -64,6 +73,16 @@ void rr_net_clients_set_limits(rr_net_clients_t *cl, const rr_net_client_limits_
  * gets a TOO_MANY_CONNECTIONS error frame and the connection is closed. Accept thread only.
  */
 void rr_net_clients_adopt(rr_net_clients_t *cl, rr_net_accepted_t *a);
+
+/*
+ * Take a place in a pool for a connection, before its hello. A normal place when max_connections
+ * has room. Else the classify hook decides: monitor takes a monitor place, admin takes an admin
+ * place and then a monitor place. False when none is free. Client thread.
+ */
+bool rr_net_clients_claim(rr_net_clients_t *cl, rr_net_client_slot_t *s);
+
+/* Give the place of the slot back. Does nothing when the slot holds none. Client thread. */
+void rr_net_clients_release(rr_net_clients_t *cl, rr_net_client_slot_t *s);
 
 /* Join every client thread. The threads end by themselves once the stopping flag is set. */
 void rr_net_clients_destroy(rr_net_clients_t *cl);

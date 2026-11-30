@@ -41,6 +41,7 @@ typedef struct client_req {
 	bool done;    /* guarded by cl_mu */
 	bool ext_run; /* an EXT_COMMAND that passed the checks: the client thread runs it */
 	bool admitted; /* RR_SRVCL_ADMIT: set by the Raft thread when the principal may stay */
+	int cls;       /* RR_SRVCL_ADMIT: the RR_NET_CLASS_* of the principal, set with admitted */
 	rr_srvext_propose_t *propose; /* the call of a request of type RR_SRVCL_EXT_PROPOSE */
 
 	/* A request that waits for its log entry to be applied. Raft thread. */

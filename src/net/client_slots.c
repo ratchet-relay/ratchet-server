@@ -34,11 +34,15 @@ rr_net_clients_t *rr_net_clients_create(const rr_net_client_hooks_t *hooks,
 	}
 
 	cl->hooks = *hooks;
-	cl->cap = hooks->max_connections;
+	cl->caps[RR_NET_POOL_NORMAL] = hooks->max_connections;
+	cl->caps[RR_NET_POOL_MONITOR] = hooks->reserved_monitor;
+	cl->caps[RR_NET_POOL_ADMIN] = hooks->reserved_admin;
+	cl->cap = (size_t) hooks->max_connections + hooks->reserved_monitor + hooks->reserved_admin;
 
-	rr_net_client_limits_t lim = {hooks->keepalive_ms, hooks->max_connections, hooks->txn_max_bytes,
-	                              hooks->txn_max_messages, hooks->txn_timeout_ms,
-	                              hooks->restricted};
+	rr_net_client_limits_t lim = {hooks->keepalive_ms,     hooks->max_connections,
+	                              hooks->txn_max_bytes,    hooks->txn_max_messages,
+	                              hooks->txn_timeout_ms,   hooks->restricted,
+	                              hooks->reserved_monitor, hooks->reserved_admin};
 
 	rr_net_clients_set_limits(cl, &lim);
 	cl->stopping = stopping;
@@ -60,12 +64,19 @@ void rr_net_clients_set_limits(rr_net_clients_t *cl, const rr_net_client_limits_
 {
 	uint32_t max = lim->max_connections;
 
-	if (max == 0 || max > cl->cap) {
-		max = (uint32_t) cl->cap;
+	if (max == 0 || max > cl->caps[RR_NET_POOL_NORMAL]) {
+		max = cl->caps[RR_NET_POOL_NORMAL];
 	}
 
 	atomic_store(&cl->keepalive_ms, lim->keepalive_ms);
-	atomic_store(&cl->limit, max);
+	atomic_store(&cl->limits[RR_NET_POOL_NORMAL], max);
+	atomic_store(&cl->limits[RR_NET_POOL_MONITOR],
+	             lim->reserved_monitor > cl->caps[RR_NET_POOL_MONITOR]
+	                 ? cl->caps[RR_NET_POOL_MONITOR]
+	                 : lim->reserved_monitor);
+	atomic_store(&cl->limits[RR_NET_POOL_ADMIN], lim->reserved_admin > cl->caps[RR_NET_POOL_ADMIN]
+	                                                 ? cl->caps[RR_NET_POOL_ADMIN]
+	                                                 : lim->reserved_admin);
 	atomic_store(&cl->txn_max_bytes, lim->txn_max_bytes);
 	atomic_store(&cl->txn_max_messages, lim->txn_max_messages);
 	atomic_store(&cl->txn_timeout_ms, lim->txn_timeout_ms);
@@ -115,7 +126,8 @@ static void refuse(rr_net_clients_t *cl, rr_net_conn_t *conn)
 
 	if (rr_clock_monotonic_us(&now) == RR_OK && now - cl->last_warn_us >= WARN_INTERVAL_US) {
 		RR_LOG_WARN("refused %llu client connections: at the limit (max_connections = %u)",
-		            (unsigned long long) cl->refused, (unsigned) atomic_load(&cl->limit));
+		            (unsigned long long) cl->refused,
+		            (unsigned) atomic_load(&cl->limits[RR_NET_POOL_NORMAL]));
 		cl->refused = 0;
 		cl->last_warn_us = now;
 	}
@@ -145,7 +157,7 @@ void rr_net_clients_adopt(rr_net_clients_t *cl, rr_net_accepted_t *a)
 	if (hooked) {
 		memset(&ev, 0, sizeof(ev));
 		ev.connections = connections_in_use(cl);
-		ev.max_connections = atomic_load(&cl->limit);
+		ev.max_connections = atomic_load(&cl->limits[RR_NET_POOL_NORMAL]);
 		ev.principal = a->principal;
 		ev.principal_hash = rr_hooks_principal_hash(a->principal);
 
@@ -157,7 +169,10 @@ void rr_net_clients_adopt(rr_net_clients_t *cl, rr_net_accepted_t *a)
 		}
 	}
 
-	bool room = connections_in_use(cl) < atomic_load(&cl->limit);
+	uint32_t total = atomic_load(&cl->limits[RR_NET_POOL_NORMAL]) +
+	                 atomic_load(&cl->limits[RR_NET_POOL_MONITOR]) +
+	                 atomic_load(&cl->limits[RR_NET_POOL_ADMIN]);
+	bool room = connections_in_use(cl) < total;
 
 	for (size_t i = 0; i < cl->cap && slot == NULL && room; i++) {
 		if (!cl->slots[i].in_use) {
@@ -183,6 +198,7 @@ void rr_net_clients_adopt(rr_net_clients_t *cl, rr_net_accepted_t *a)
 	slot->session_id = cl->next_session++;
 	slot->principal_hash = hooked ? ev.principal_hash : 0;
 	slot->start_us = hooked ? ev.start_us : 0;
+	slot->pool = -1;
 	atomic_store(&slot->done, false);
 	a->conn = NULL;
 

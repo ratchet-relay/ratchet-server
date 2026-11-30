@@ -810,8 +810,13 @@ static void dispatch(struct rr_server *srv, client_req_t *req)
 			rr_srvhealth_handle(srv, req);
 			break;
 		case RR_SRVCL_ADMIT:
-			req->admitted = rr_server_authorize(srv, req->principal, "*", RR_ACL_MONITOR) ||
-			                rr_server_authorize(srv, req->principal, "*", RR_ACL_ADMIN);
+			if (rr_server_authorize(srv, req->principal, "*", RR_ACL_ADMIN)) {
+				req->cls = RR_NET_CLASS_ADMIN;
+			} else if (rr_server_authorize(srv, req->principal, "*", RR_ACL_MONITOR)) {
+				req->cls = RR_NET_CLASS_MONITOR;
+			}
+
+			req->admitted = req->cls != RR_NET_CLASS_NORMAL;
 			rr_srvcl_complete(srv, req);
 			break;
 		case RR_NET_FRAME_NODE_LIST:
@@ -1044,6 +1049,20 @@ static bool client_admit(void *ctx, const char *principal)
 	return req.done && req.admitted;
 }
 
+/* Client thread. The class decides which connection reserve the principal may use. */
+static int client_classify(void *ctx, const char *principal)
+{
+	client_req_t req = {0};
+	rr_net_client_reply_t reply;
+
+	memset(&reply, 0, sizeof(reply));
+	req.principal = principal;
+	req.type = RR_SRVCL_ADMIT;
+	req.reply = &reply;
+	submit(ctx, &req, 0);
+	return req.done ? req.cls : RR_NET_CLASS_NORMAL;
+}
+
 /* The session is over: the Raft thread drops its open transaction. */
 static void client_closed(void *ctx, uint64_t session_id)
 {
@@ -1073,7 +1092,9 @@ rr_status_t rr_server_clients_init(struct rr_server *srv)
 	}
 
 	srv->cl_cap = srv->cfg.global.max_connections;
-	atomic_store(&srv->cl_max, srv->cl_cap);
+	srv->cl_cap_monitor = srv->cfg.global.reserved_monitor_connections;
+	srv->cl_cap_admin = srv->cfg.global.reserved_admin_connections;
+	atomic_store(&srv->cl_max, srv->cl_cap + srv->cl_cap_monitor + srv->cl_cap_admin);
 	srv->cl_ready = true;
 	return RR_OK;
 }
@@ -1083,6 +1104,9 @@ void rr_server_clients_hooks(struct rr_server *srv, rr_net_client_hooks_t *out)
 	out->handle = client_handle;
 	out->closed = client_closed;
 	out->admit = client_admit;
+	out->classify = client_classify;
+	out->reserved_monitor = srv->cfg.global.reserved_monitor_connections;
+	out->reserved_admin = srv->cfg.global.reserved_admin_connections;
 	out->restricted = !srv->cfg.global.accept_clients;
 	out->feed_next = feed_next;
 	out->feed_release = feed_release;

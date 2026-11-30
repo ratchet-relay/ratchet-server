@@ -312,6 +312,15 @@ static int test_reload(void)
 	      0);
 	CHECK(conf_edit(ROOT "/etc/rr.conf", "max_connections = 512", "max_connections = 100", "") == 0);
 
+	/* The reserved counts follow the same rule. */
+	CHECK(conf_edit(ROOT "/etc/rr.conf", "max_connections = 100",
+	                "max_connections = 100\nreserved_admin_connections = 9", "") == 0);
+	CHECK(kill(pid, SIGHUP) == 0);
+	CHECK(wait_log("reserved_admin_connections = 9 is above the 4 of the start: needs a restart",
+	               10000) == 0);
+	CHECK(conf_edit(ROOT "/etc/rr.conf", "max_connections = 100\nreserved_admin_connections = 9",
+	                "max_connections = 100", "") == 0);
+
 	/* Other TLS files that load are used for new connections. */
 	CHECK(conf_edit(ROOT "/etc/rr.conf", "etc/node.crt", "etc/node2.crt", "") == 0);
 	CHECK(conf_edit(ROOT "/etc/rr.conf", "etc/node.key", "etc/node2.key", "") == 0);

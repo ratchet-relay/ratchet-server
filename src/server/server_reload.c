@@ -187,27 +187,53 @@ static reload_result_t apply_topic_defaults(struct rr_server *srv, const rr_conf
 static void push_client_limits(struct rr_server *srv)
 {
 	const rr_global_config_t *g = &srv->cfg.global;
-	rr_net_client_limits_t lim = {g->client_keepalive_ms,      g->max_connections,
-	                              (uint32_t) g->txn_max_bytes, g->txn_max_messages,
-	                              g->txn_timeout_ms,           !g->accept_clients};
+	rr_net_client_limits_t lim = {g->client_keepalive_ms,
+	                              g->max_connections,
+	                              (uint32_t) g->txn_max_bytes,
+	                              g->txn_max_messages,
+	                              g->txn_timeout_ms,
+	                              !g->accept_clients,
+	                              g->reserved_monitor_connections,
+	                              g->reserved_admin_connections};
 
-	atomic_store(&srv->cl_max, g->max_connections);
+	atomic_store(&srv->cl_max, g->max_connections + g->reserved_monitor_connections +
+	                               g->reserved_admin_connections);
 	rr_net_peers_set_client_limits(srv->net, &lim);
 }
 
-/* The slot table has the size that max_connections had at start: a larger value needs a restart. */
-static reload_result_t apply_max_connections(struct rr_server *srv, const rr_config_t *cand)
+/* The slot table has the size of the three start counts: a larger value needs a restart. */
+static reload_result_t apply_count(struct rr_server *srv, uint32_t cand, uint32_t start,
+                                   uint32_t *field, const char *name)
 {
-	if (cand->global.max_connections > srv->cl_cap) {
-		RR_LOG_WARN("reload: [server] max_connections = %u is above the %u of the start: needs a "
-		            "restart, the running value stays",
-		            (unsigned) cand->global.max_connections, (unsigned) srv->cl_cap);
+	if (cand > start) {
+		RR_LOG_WARN("reload: [server] %s = %u is above the %u of the start: needs a restart, the "
+		            "running value stays",
+		            name, (unsigned) cand, (unsigned) start);
 		return RELOAD_RESTART;
 	}
 
-	srv->cfg.global.max_connections = cand->global.max_connections;
+	*field = cand;
 	push_client_limits(srv);
 	return RELOAD_APPLIED;
+}
+
+static reload_result_t apply_max_connections(struct rr_server *srv, const rr_config_t *cand)
+{
+	return apply_count(srv, cand->global.max_connections, srv->cl_cap,
+	                   &srv->cfg.global.max_connections, "max_connections");
+}
+
+static reload_result_t apply_reserved_monitor(struct rr_server *srv, const rr_config_t *cand)
+{
+	return apply_count(srv, cand->global.reserved_monitor_connections, srv->cl_cap_monitor,
+	                   &srv->cfg.global.reserved_monitor_connections,
+	                   "reserved_monitor_connections");
+}
+
+static reload_result_t apply_reserved_admin(struct rr_server *srv, const rr_config_t *cand)
+{
+	return apply_count(srv, cand->global.reserved_admin_connections, srv->cl_cap_admin,
+	                   &srv->cfg.global.reserved_admin_connections, "reserved_admin_connections");
 }
 
 static reload_result_t apply_keepalive(struct rr_server *srv, const rr_config_t *cand)
@@ -287,6 +313,8 @@ static const struct {
     {"transactions", "prepared_txn_max_bytes", apply_prepared_bytes},
     {"cluster", "max_inflight_appends", apply_max_inflight},
     {"server", "max_connections", apply_max_connections},
+    {"server", "reserved_monitor_connections", apply_reserved_monitor},
+    {"server", "reserved_admin_connections", apply_reserved_admin},
     {"server", "client_keepalive_ms", apply_keepalive},
     {"server", "accept_clients", apply_accept_clients},
     {"transactions", "txn_max_bytes", apply_txn_max_bytes},

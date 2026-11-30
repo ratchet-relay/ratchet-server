@@ -18,6 +18,8 @@ void rr_config_defaults(rr_config_t *cfg)
 	g->listen_port = 7443;
 	g->accept_clients = true;
 	g->max_connections = 256;
+	g->reserved_monitor_connections = 1;
+	g->reserved_admin_connections = 4;
 	g->client_keepalive_ms = 30000;
 	snprintf(g->pid_file, sizeof(g->pid_file), "%s", RR_DEFAULT_PID_FILE);
 	snprintf(g->data_dir, sizeof(g->data_dir), "topics");

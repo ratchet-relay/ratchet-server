@@ -64,6 +64,20 @@ static rr_status_t validate_global(const rr_global_config_t *g, char *err, size_
 		            (unsigned) RR_CONNECTIONS_MAX, (unsigned) g->max_connections);
 	}
 
+	if (g->reserved_monitor_connections > RR_CONNECTIONS_MAX ||
+	    g->reserved_admin_connections > RR_CONNECTIONS_MAX ||
+	    (uint64_t) g->max_connections + g->reserved_monitor_connections +
+	            g->reserved_admin_connections >
+	        RR_CONNECTIONS_MAX) {
+		return fail(err, err_len,
+		            "max_connections plus the reserved connections must be at most %u "
+		            "(max_connections = %u, reserved_monitor_connections = %u, "
+		            "reserved_admin_connections = %u)",
+		            (unsigned) RR_CONNECTIONS_MAX, (unsigned) g->max_connections,
+		            (unsigned) g->reserved_monitor_connections,
+		            (unsigned) g->reserved_admin_connections);
+	}
+
 	if (g->total_allocated_memory != 0 && g->total_allocated_memory < RR_TOTAL_MEMORY_MIN) {
 		return fail(err, err_len,
 		            "total_allocated_memory must be auto or at least 256 MB "

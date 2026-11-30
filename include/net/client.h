@@ -30,6 +30,11 @@ typedef struct rr_net_client_reply {
 	uint8_t *big;
 } rr_net_client_reply_t;
 
+/* The class of a client connection, from the classify hook. */
+#define RR_NET_CLASS_NORMAL 0
+#define RR_NET_CLASS_MONITOR 1
+#define RR_NET_CLASS_ADMIN 2
+
 /*
  * What the server gives the network layer to serve clients on the listener. One thread serves each
  * client connection. The principal is the SPIFFE ID of the client certificate: the client never
@@ -60,9 +65,16 @@ typedef struct rr_net_client_hooks {
 	 * is allowed while restricted is set.
 	 */
 	bool (*admit)(void *ctx, const char *principal);
+	/*
+	 * Optional. Called on a client thread, once before the hello and only when max_connections
+	 * is full. Returns an RR_NET_CLASS_* value. It may block. Without it every client is normal.
+	 */
+	int (*classify)(void *ctx, const char *principal);
 	bool restricted;            /* true: only a principal that admit allows may connect or stay */
 	uint32_t keepalive_ms;      /* 0 turns pings off. See PING in protocol.h */
 	uint32_t max_connections;   /* at least 1. More connections get TOO_MANY_CONNECTIONS */
+	uint32_t reserved_monitor;  /* extra connections for monitor and admin clients */
+	uint32_t reserved_admin;    /* extra connections for admin clients, after the monitor ones */
 	uint32_t max_message_bytes; /* announced in SERVER_HELLO, as are the next three */
 	uint32_t txn_max_bytes;
 	uint32_t txn_max_messages;
@@ -70,7 +82,8 @@ typedef struct rr_net_client_hooks {
 	void *ctx;
 } rr_net_client_hooks_t;
 
-/* The hook settings that change while the node runs. max_connections never exceeds the start value.
+/* The hook settings that change while the node runs. The connection counts never exceed the start
+ * values.
  */
 typedef struct rr_net_client_limits {
 	uint32_t keepalive_ms;
@@ -79,6 +92,8 @@ typedef struct rr_net_client_limits {
 	uint32_t txn_max_messages;
 	uint32_t txn_timeout_ms;
 	bool restricted;
+	uint32_t reserved_monitor;
+	uint32_t reserved_admin;
 } rr_net_client_limits_t;
 
 #endif
