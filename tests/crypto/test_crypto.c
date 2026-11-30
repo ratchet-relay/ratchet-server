@@ -223,10 +223,63 @@ static int test_kek(void)
 	return 0;
 }
 
+static int test_seal(void)
+{
+	static const size_t sizes[] = {0, 1, 15, 16, 100, 70000};
+	uint8_t kek[RR_KEY_BYTES];
+	uint8_t other[RR_KEY_BYTES];
+	static uint8_t plain[70000];
+	static uint8_t sealed[70000 + RR_SEALED_OVERHEAD];
+	static uint8_t again[70000 + RR_SEALED_OVERHEAD];
+	static uint8_t back[70000];
+	const char aad[] = "ext/name";
+
+	CHECK(rr_crypto_random(kek, sizeof(kek)) == RR_OK);
+	CHECK(rr_crypto_random(other, sizeof(other)) == RR_OK);
+	CHECK(rr_crypto_random(plain, sizeof(plain)) == RR_OK);
+
+	for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+		size_t n = sizes[i];
+		size_t total = n + RR_SEALED_OVERHEAD;
+
+		CHECK(rr_crypto_seal(kek, aad, sizeof(aad), plain, n, sealed) == RR_OK);
+		CHECK(rr_crypto_seal(kek, aad, sizeof(aad), plain, n, again) == RR_OK);
+		CHECK(memcmp(sealed, again, total) != 0);
+
+		memset(back, 0xAA, sizeof(back));
+		CHECK(rr_crypto_unseal(kek, aad, sizeof(aad), sealed, total, back) == RR_OK);
+		CHECK(n == 0 || memcmp(back, plain, n) == 0);
+
+		CHECK(rr_crypto_unseal(other, aad, sizeof(aad), sealed, total, back) == RR_ERR_CRYPTO);
+		CHECK(rr_crypto_unseal(kek, "ext/nam", 8, sealed, total, back) == RR_ERR_CRYPTO);
+		CHECK(rr_crypto_unseal(kek, NULL, 0, sealed, total, back) == RR_ERR_CRYPTO);
+		CHECK(rr_crypto_unseal(kek, aad, sizeof(aad), sealed, total - 1, back) ==
+		      (n == 0 ? RR_ERR_CORRUPT : RR_ERR_CRYPTO));
+
+		size_t spots[] = {0, RR_WRAPPED_KEY_BYTES - 1, RR_WRAPPED_KEY_BYTES,
+		                  RR_WRAPPED_KEY_BYTES + RR_AEAD_NONCE_BYTES, total - 1};
+
+		for (size_t k = 0; k < sizeof(spots) / sizeof(spots[0]); k++) {
+			sealed[spots[k]] ^= 0x01;
+			memset(back, 0xAA, sizeof(back));
+			CHECK(rr_crypto_unseal(kek, aad, sizeof(aad), sealed, total, back) == RR_ERR_CRYPTO);
+			CHECK(n == 0 || back[0] == 0);
+			sealed[spots[k]] ^= 0x01;
+		}
+
+		CHECK(rr_crypto_unseal(kek, aad, sizeof(aad), sealed, total, back) == RR_OK);
+	}
+
+	CHECK(rr_crypto_unseal(kek, aad, sizeof(aad), sealed, RR_SEALED_OVERHEAD - 1, back) ==
+	      RR_ERR_CORRUPT);
+	CHECK(rr_crypto_unseal(kek, aad, sizeof(aad), sealed, 0, back) == RR_ERR_CORRUPT);
+	return 0;
+}
+
 int main(void)
 {
 	if (test_random() != 0 || test_wrap() != 0 || test_gcm_vector() != 0 || test_aead() != 0 ||
-	    test_kek() != 0) {
+	    test_kek() != 0 || test_seal() != 0) {
 		return 1;
 	}
 

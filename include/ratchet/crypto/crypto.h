@@ -58,4 +58,23 @@ rr_status_t rr_aead_open(rr_aead_t *aead, const uint8_t nonce[RR_AEAD_NONCE_BYTE
                          size_t aad_len, const void *in, size_t len,
                          const uint8_t tag[RR_AEAD_TAG_BYTES], void *out);
 
+/*
+ * A sealed buffer: the wrapped per-buffer key, a random nonce, the ciphertext and the tag, in that
+ * order, RR_SEALED_OVERHEAD bytes longer than the plain data. A fresh random key is made for every
+ * call, so a random nonce never repeats under one key. aad is authenticated and not stored: the
+ * caller gives the same bytes to unseal. out must hold len + RR_SEALED_OVERHEAD bytes and must not
+ * overlap in.
+ */
+#define RR_SEALED_OVERHEAD (RR_WRAPPED_KEY_BYTES + RR_AEAD_NONCE_BYTES + RR_AEAD_TAG_BYTES)
+
+rr_status_t rr_crypto_seal(const uint8_t kek[RR_KEY_BYTES], const void *aad, size_t aad_len,
+                           const void *in, size_t len, uint8_t *out);
+
+/*
+ * out must hold in_len - RR_SEALED_OVERHEAD bytes. RR_ERR_CORRUPT when in_len is below the
+ * overhead, RR_ERR_CRYPTO for a wrong KEK, a wrong aad or damaged data (out is zeroed then).
+ */
+rr_status_t rr_crypto_unseal(const uint8_t kek[RR_KEY_BYTES], const void *aad, size_t aad_len,
+                             const uint8_t *in, size_t in_len, void *out);
+
 #endif
