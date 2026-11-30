@@ -160,6 +160,11 @@
  *                    length (1), reserved (1), text length (2), then the name and the text (at most
  *                    255 bytes, no payload values). It answers a PUBLISH in place of PUBLISH_OK or
  *                    ERROR. In a transaction it aborts the transaction, as an ERROR does.
+ *   HEALTH:          request id (4). It needs monitor or admin on "*". It is answered by the node
+ *                    that holds the connection, leader or not.
+ *   HEALTH_OK:       request id (4), state (1: 0 ok, 1 degraded, 2 unhealthy), reserved (3, zero),
+ *                    reasons (4, a mask of the HEALTH_* bits, zero for ok). A node whose Raft thread
+ *                    has not ticked for a while answers ERROR with BUSY: no answer means unhealthy.
  *   PONG:            token (8). A node that sends no PING counts any frame as a sign of life. With
  *                    [server] client_keepalive_ms above 0 the node sends a PING to a connection
  *                    that was silent for that long, and closes it after three times that long.
@@ -208,6 +213,17 @@
 #define RR_NET_EXT_COMMAND_BODY_MAX (1024u * 1024u)
 #define RR_NET_EXT_TEXT_BYTES 256u /* a verdict text with its end mark */
 #define RR_NET_EXT_REJECTED_FIXED 12u
+#define RR_NET_HEALTH_BYTES 4u
+#define RR_NET_HEALTH_OK_BYTES 12u
+
+/* States of HEALTH_OK. */
+#define RR_NET_HEALTH_STATE_OK 0u
+#define RR_NET_HEALTH_STATE_DEGRADED 1u
+#define RR_NET_HEALTH_STATE_UNHEALTHY 2u
+
+/* Reason bits of HEALTH_OK. */
+#define RR_NET_HEALTH_EXT_MISSING 1u  /* an enabled extension is not loaded */
+#define RR_NET_HEALTH_APPLY_STOPPED 2u /* the apply is stopped for that extension */
 
 /* Flag bits of TOPIC_EXT. FORCE is also byte 35 of TOPIC_CREATE. TOPIC_EXT_OK has only DRY_RUN. */
 #define RR_NET_EXT_DRY_RUN 1u
@@ -351,7 +367,9 @@ typedef enum rr_net_frame_type {
 	RR_NET_FRAME_TOPIC_EXT_OK = 53,    /* the reply to TOPIC_EXT */
 	RR_NET_FRAME_EXT_COMMAND = 54,     /* request: call an op of an extension */
 	RR_NET_FRAME_EXT_COMMAND_OK = 55,  /* the reply to EXT_COMMAND */
-	RR_NET_FRAME_EXT_REJECTED = 56     /* the reply to a PUBLISH that a validate hook rejected */
+	RR_NET_FRAME_EXT_REJECTED = 56,    /* the reply to a PUBLISH that a validate hook rejected */
+	RR_NET_FRAME_HEALTH = 57,          /* request: the health of this node */
+	RR_NET_FRAME_HEALTH_OK = 58        /* the reply to HEALTH */
 } rr_net_frame_type_t;
 
 /* Codes of an ERROR frame. Codes marked retry may succeed when the client tries again. */

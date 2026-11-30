@@ -806,6 +806,9 @@ static void dispatch(struct rr_server *srv, client_req_t *req)
 		case RR_NET_FRAME_EXT_COMMAND:
 			rr_srvextcmd_check(srv, req);
 			break;
+		case RR_NET_FRAME_HEALTH:
+			rr_srvhealth_handle(srv, req);
+			break;
 		case RR_SRVCL_EXT_PROPOSE:
 			rr_srvextcmd_propose(srv, req);
 			break;
@@ -974,6 +977,12 @@ static void client_handle(void *ctx, uint64_t session_id, const char *principal,
 {
 	client_req_t req = {0};
 	uint8_t seek[RR_NET_SEEK_BYTES];
+
+	/* A stuck Raft thread cannot answer: do not queue behind it. */
+	if (type == RR_NET_FRAME_HEALTH && rr_srvhealth_stale(ctx)) {
+		rr_srvcl_set_error(reply, rr_srvcl_request_id(body, len), RR_NET_ERR_BUSY);
+		return;
+	}
 
 	/* A SEEK by time scans the topic: do it here, on the client thread, not on the Raft thread. */
 	if (type == RR_NET_FRAME_SEEK && resolve_seek_time(ctx, session_id, body, len, seek, reply)) {

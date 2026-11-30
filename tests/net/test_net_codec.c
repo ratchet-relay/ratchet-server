@@ -569,12 +569,12 @@ static int test_client_frames(void)
 	CHECK(!rr_net_frame_is_aux(RR_NET_FRAME_FRAGMENT) && !rr_net_frame_is_aux(8));
 	rr_put_le32(hdr + 4, 0);
 
-	for (uint8_t type = RR_NET_FRAME_CLIENT_HELLO; type <= RR_NET_FRAME_EXT_REJECTED; type++) {
+	for (uint8_t type = RR_NET_FRAME_CLIENT_HELLO; type <= RR_NET_FRAME_HEALTH_OK; type++) {
 		hdr[1] = type;
 		CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_OK && fh.type == type);
 	}
 
-	hdr[1] = RR_NET_FRAME_EXT_REJECTED + 1;
+	hdr[1] = RR_NET_FRAME_HEALTH_OK + 1;
 	CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_ERR_CORRUPT);
 
 	static uint8_t big[RR_NET_ACL_CHANGE_MAX];
@@ -1509,13 +1509,40 @@ static int test_ext_rejected(void)
 	return 0;
 }
 
+static int test_health_frames(void)
+{
+	uint8_t b[RR_NET_HEALTH_OK_BYTES];
+	uint32_t rid = 0;
+	rr_net_health_ok_t m = {.request_id = 7, .state = RR_NET_HEALTH_STATE_UNHEALTHY, .reasons = 3};
+	rr_net_health_ok_t m2;
+
+	rr_net_health_encode(11, b);
+	CHECK(rr_net_health_decode(b, RR_NET_HEALTH_BYTES, &rid) == RR_OK && rid == 11);
+	CHECK(rr_net_health_decode(b, RR_NET_HEALTH_BYTES + 1, &rid) == RR_ERR_CORRUPT);
+	CHECK(rr_net_health_decode(b, 0, &rid) == RR_ERR_CORRUPT);
+
+	CHECK(rr_net_health_ok_encode(&m, b) == RR_OK);
+	CHECK(rr_net_health_ok_decode(b, sizeof(b), &m2) == RR_OK);
+	CHECK(m2.request_id == 7 && m2.state == RR_NET_HEALTH_STATE_UNHEALTHY && m2.reasons == 3);
+	CHECK(rr_net_health_ok_decode(b, sizeof(b) - 1, &m2) == RR_ERR_CORRUPT);
+
+	b[5] = 1;
+	CHECK(rr_net_health_ok_decode(b, sizeof(b), &m2) == RR_ERR_CORRUPT);
+	b[5] = 0;
+	b[4] = 3;
+	CHECK(rr_net_health_ok_decode(b, sizeof(b), &m2) == RR_ERR_CORRUPT);
+	m.state = 3;
+	CHECK(rr_net_health_ok_encode(&m, b) == RR_ERR_INVALID);
+	return 0;
+}
+
 int main(void)
 {
 	if (test_topic_list_frames() != 0 || test_topic_drop_frames() != 0 ||
 	    test_topic_alter_frames() != 0 || test_ext_frames() != 0 || test_ext_command() != 0 ||
-	    test_ext_rejected() != 0 || test_ext_loaded() != 0 || test_client_frames() != 0 ||
-	    test_publish_frames() != 0 || test_consume_frames() != 0 || test_vote() != 0 ||
-	    test_append() != 0 || test_truncation() != 0 || test_malformed() != 0 ||
+	    test_ext_rejected() != 0 || test_health_frames() != 0 || test_ext_loaded() != 0 ||
+	    test_client_frames() != 0 || test_publish_frames() != 0 || test_consume_frames() != 0 ||
+	    test_vote() != 0 || test_append() != 0 || test_truncation() != 0 || test_malformed() != 0 ||
 	    test_entry_length_lies() != 0 || test_encode_rejects() != 0 || test_frame() != 0 ||
 	    test_fragment_frame() != 0 || test_hello() != 0) {
 		return 1;

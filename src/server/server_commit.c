@@ -211,6 +211,8 @@ rr_status_t rr_server_decide(rr_server_t *srv, bool commit, uint64_t prepare_ind
 
 rr_status_t rr_server_tick(rr_server_t *srv)
 {
+	rr_srvhealth_tick(srv);
+
 	rr_status_t st = rr_server_net_pump(srv);
 
 	if (st == RR_OK) {

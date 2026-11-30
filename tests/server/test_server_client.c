@@ -4651,6 +4651,61 @@ static int test_ext_failed(void)
 	return 0;
 }
 
+static int health_for(rrt_client_t *c, uint32_t rid, reply_t *r)
+{
+	uint8_t body[RR_NET_HEALTH_BYTES];
+
+	rr_net_health_encode(rid, body);
+	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_HEALTH, body, sizeof(body)) == 0);
+	return recv_reply(c, r);
+}
+
+static int is_health(const reply_t *r, uint32_t rid, uint8_t state, uint32_t reasons)
+{
+	rr_net_health_ok_t ok;
+
+	return r->type == RR_NET_FRAME_HEALTH_OK &&
+	       rr_net_health_ok_decode(r->body, r->len, &ok) == RR_OK && ok.request_id == rid &&
+	       ok.state == state && ok.reasons == reasons;
+}
+
+static int test_health(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint8_t bad[2] = {0};
+
+	clean_nodes();
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+
+	/* Publish rights do not show the health. */
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 1, 0, RR_NET_ACL_PUBLISH, USER, "*", &r) == 0);
+	CHECK(is_acl_ok(&r, 1, 1));
+	CHECK(health_for(&user, 2, &r) == 0);
+	CHECK(is_error(&r, 2, RR_NET_ERR_DENIED));
+
+	/* Monitor on "*" shows it, and admin does too. */
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 3, 1, RR_NET_ACL_MONITOR, USER, "*", &r) == 0);
+	CHECK(is_acl_ok(&r, 3, 2));
+	CHECK(health_for(&user, 4, &r) == 0);
+	CHECK(is_health(&r, 4, RR_NET_HEALTH_STATE_OK, 0));
+	CHECK(health_for(&admin, 5, &r) == 0);
+	CHECK(is_health(&r, 5, RR_NET_HEALTH_STATE_OK, 0));
+
+	/* A body of the wrong size is refused. */
+	CHECK(rrt_client_send_frame(&user, RR_NET_FRAME_HEALTH, bad, sizeof(bad)) == 0);
+	CHECK(recv_reply(&user, &r) == 0);
+	CHECK(r.type == RR_NET_FRAME_ERROR);
+
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	return 0;
+}
+
 int main(void)
 {
 	rrt_ca_t ca;
@@ -4702,6 +4757,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_ext_failed();
+	}
+
+	if (rc == 0) {
+		rc = test_health();
 	}
 
 	if (rc == 0) {

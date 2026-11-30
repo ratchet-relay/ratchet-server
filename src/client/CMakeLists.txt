@@ -4,6 +4,7 @@ add_library(rr_client SHARED
 	client_connect.c
 	client_error.c
 	client_ext.c
+	client_health.c
 	client_link.c
 	client_publish.c
 	client_request.c
@@ -11,6 +12,7 @@ add_library(rr_client SHARED
 	../net/client_alter_frame.c
 	../net/client_consume_frame.c
 	../net/client_frame.c
+	../net/client_health_frame.c
 	../net/client_list_frame.c
 	../net/client_drop_frame.c
 	../net/client_ext_frame.c
