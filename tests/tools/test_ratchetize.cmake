@@ -90,6 +90,28 @@ if(NOT RUN_OUT MATCHES "my_ext successfully loaded" OR NOT RUN_OUT MATCHES "my_e
 	message(FATAL_ERROR "the skeleton does not log its load and unload:\n${RUN_OUT}")
 endif()
 
+# The build refuses a module that calls raw system functions, unless that is allowed.
+run(0 "${WORK_DIR}" ${tool} --hooks=none rawcalls "${WORK_DIR}/raw")
+file(APPEND "${WORK_DIR}/raw/rawcalls.c"
+	"\n#include <stdlib.h>\n#include <stdio.h>\n"
+	"void *rawcalls_alloc(size_t n)\n{\n\tFILE *f = fopen(\"x\", \"r\");\n"
+	"\tvoid *p = malloc(n);\n\tfree(f);\n\treturn p;\n}\n")
+run(0 "${WORK_DIR}/raw" ${CMAKE_COMMAND} ${configure_args})
+run(1 "${WORK_DIR}/raw" ${CMAKE_COMMAND} --build build)
+
+foreach(sym malloc free fopen)
+	if(NOT RUN_OUT MATCHES "raw system functions:[^\n]*${sym}")
+		message(FATAL_ERROR "the symbol check did not name ${sym}:\n${RUN_OUT}")
+	endif()
+endforeach()
+
+if(RUN_OUT MATCHES "raw system functions:[^\n]*(printf|strlen|memcpy)")
+	message(FATAL_ERROR "the symbol check named an allowed function:\n${RUN_OUT}")
+endif()
+
+run(0 "${WORK_DIR}/raw" ${CMAKE_COMMAND} ${configure_args} -DRR_EXT_ALLOW_RAW_SYMBOLS=ON)
+run(0 "${WORK_DIR}/raw" ${CMAKE_COMMAND} --build build)
+
 # The bare skeleton has no hooks.
 file(READ "${WORK_DIR}/here/my_ext.c" bare)
 
