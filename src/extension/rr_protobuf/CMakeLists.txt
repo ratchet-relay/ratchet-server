@@ -9,7 +9,9 @@ add_library(rr_protobuf_lib STATIC
 	rr_protobuf_parse_enum.c
 	rr_protobuf_parse_msg.c
 	rr_protobuf_parse_opt.c
+	rr_protobuf_ops.c
 	rr_protobuf_set.c
+	rr_protobuf_text.c
 	rr_protobuf_union.c
 	rr_protobuf_union_enum.c
 	rr_protobuf_union_msg.c
