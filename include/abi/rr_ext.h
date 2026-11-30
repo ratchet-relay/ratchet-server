@@ -249,6 +249,14 @@ typedef struct rr_ext_host {
 	 */
 	int (*propose_blob)(void *host_ctx, uint32_t expected_version, const void *blob, size_t len,
 	                    uint32_t *new_version);
+
+	/*
+	 * Only inside a command handler of a TOPIC op, on the leader. Reads the blob that the topic
+	 * stores for this extension. *blob comes from alloc: free it with release. It is NULL when *len
+	 * is 0. *version is the extension version of the topic: pass it to propose_blob. Returns 0 or a
+	 * RR_EXT_PROPOSE_* code.
+	 */
+	int (*blob_get)(void *host_ctx, void **blob, size_t *len, uint32_t *version);
 } rr_ext_host_t;
 
 #define RR_EXT_PROPOSE_INVALID (-1)     /* a bad argument, or not called inside a TOPIC handler */

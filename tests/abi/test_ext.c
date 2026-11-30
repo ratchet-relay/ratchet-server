@@ -8,6 +8,7 @@
 #include "abi/hooks.h"
 #include "abi/rr_ext.h"
 #include "core/log.h"
+#include "core/mem.h"
 #include "crypto/crypto.h"
 #include "platform/clock.h"
 #include "platform/dir.h"
@@ -864,6 +865,38 @@ static int fake_propose(void *ctx, const char *ext, const char *topic, uint32_t 
 	return f->rc + (blob == NULL ? 1000 : 0);
 }
 
+struct fake_blob {
+	int rc;
+	int calls;
+	char ext[64];
+	char topic[64];
+};
+
+static int fake_blob_get(void *ctx, const char *ext, const char *topic, uint8_t **blob, size_t *len,
+                         uint32_t *version)
+{
+	struct fake_blob *f = ctx;
+
+	f->calls++;
+	snprintf(f->ext, sizeof(f->ext), "%s", ext);
+	snprintf(f->topic, sizeof(f->topic), "%s", topic);
+
+	if (f->rc != 0) {
+		return f->rc;
+	}
+
+	*blob = rr_alloc(RR_MEM_EXT, 12);
+
+	if (*blob == NULL) {
+		return RR_EXT_PROPOSE_BUSY;
+	}
+
+	memcpy(*blob, "0123456789ab", 12);
+	*len = 12;
+	*version = 9;
+	return 0;
+}
+
 static int test_commands(void)
 {
 	rr_ext_manager_t *m = NULL;
@@ -952,6 +985,30 @@ static int test_commands(void)
 		CHECK(rr_hooks_command_run("test_cmds", "big", "orders", "alice", NULL, 0, reply,
 		                           sizeof(reply), &call, &res) == RR_OK);
 		CHECK(res.code == -RR_EXT_PROPOSE_TOO_BIG && f.calls == 2);
+	}
+
+	/* blob_get: only inside a TOPIC handler, and the reply is version, length and the blob. */
+	{
+		struct fake_blob f = {0};
+		rr_hooks_call_t call = {.blob_get = fake_blob_get, .ctx = &f};
+
+		CHECK(call_int(&dl, "rr_test_ext_blob_get_outside") == RR_EXT_PROPOSE_INVALID);
+		CHECK(rr_hooks_command_call("test_cmds", "get", "orders", "alice", NULL, 0, reply,
+		                            sizeof(reply), &res) == RR_OK);
+		CHECK(res.code == -RR_EXT_PROPOSE_INVALID && f.calls == 0);
+		CHECK(rr_hooks_command_run("test_cmds", "get", "orders", "alice", NULL, 0, reply,
+		                           sizeof(reply), &call, &res) == RR_OK);
+		CHECK(res.code == 0 && res.reply_len == 16 && reply[0] == 9 && reply[4] == 12 &&
+		      memcmp(reply + 8, "01234567", 8) == 0 && f.calls == 1);
+		CHECK(strcmp(f.ext, "test_cmds") == 0 && strcmp(f.topic, "orders") == 0);
+		f.rc = RR_EXT_PROPOSE_NOT_ENABLED;
+		CHECK(rr_hooks_command_run("test_cmds", "get", "orders", "alice", NULL, 0, reply,
+		                           sizeof(reply), &call, &res) == RR_OK);
+		CHECK(res.code == -RR_EXT_PROPOSE_NOT_ENABLED && f.calls == 2);
+		f.rc = 0;
+		CHECK(rr_hooks_command_run("test_cmds", "getg", "", "alice", NULL, 0, reply, sizeof(reply),
+		                           &call, &res) == RR_OK);
+		CHECK(res.code == -RR_EXT_PROPOSE_INVALID && f.calls == 2);
 	}
 
 	rr_ext_unload(m);

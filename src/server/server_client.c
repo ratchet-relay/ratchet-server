@@ -807,6 +807,9 @@ static void dispatch(struct rr_server *srv, client_req_t *req)
 		case RR_SRVCL_EXT_PROPOSE:
 			rr_srvextcmd_propose(srv, req);
 			break;
+		case RR_SRVCL_EXT_BLOB:
+			rr_srvextcmd_blob(srv, req);
+			break;
 		case RR_NET_FRAME_SUBSCRIBE:
 			rr_srvsub_subscribe(srv, req);
 			break;

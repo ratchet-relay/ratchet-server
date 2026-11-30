@@ -137,6 +137,29 @@ int rr_ext_propose_blob(void *host_ctx, uint32_t expected_version, const void *b
 	return rc;
 }
 
+int rr_ext_blob_get(void *host_ctx, void **blob, size_t *len, uint32_t *version)
+{
+	const struct running *r = g_running;
+	uint8_t *data = NULL;
+	size_t n = 0;
+	uint32_t v = 0;
+
+	if (r == NULL || r->slot != host_ctx || r->call == NULL || r->call->blob_get == NULL ||
+	    r->topic[0] == '\0' || blob == NULL || len == NULL || version == NULL) {
+		return RR_EXT_PROPOSE_INVALID;
+	}
+
+	int rc = r->call->blob_get(r->call->ctx, r->slot->name, r->topic, &data, &n, &v);
+
+	if (rc == 0) {
+		*blob = data;
+		*len = n;
+		*version = v;
+	}
+
+	return rc;
+}
+
 rr_status_t rr_hooks_command_call(const char *ext, const char *op, const char *topic,
                                   const char *principal, const uint8_t *body, size_t body_len,
                                   uint8_t *reply, size_t reply_cap, rr_ext_command_result_t *result)

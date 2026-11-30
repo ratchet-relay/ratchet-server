@@ -1581,6 +1581,12 @@ static int test_ext_command(void)
 		uint8_t *blob = NULL;
 		size_t blob_len = 0;
 
+		/* A blob that nobody wrote reads as empty, with the version of the enable. */
+		CHECK(ext_cmd(&admin, 29, "test_cmds", "get", "orders", 0, &type, &got) == 0);
+		CHECK(type == RR_NET_FRAME_EXT_COMMAND_OK &&
+		      rr_net_ext_command_ok_decode(cmd_in, got, &ok) == RR_OK);
+		CHECK(ok.code == 0 && ok.reply_len == 8 && ok.reply[0] == 2 && ok.reply[4] == 0);
+
 		CHECK(ext_cmd_body(&admin, 30, "test_cmds", "put", "orders", put, sizeof(put), &type,
 		                   &got) == 0);
 		CHECK(type == RR_NET_FRAME_EXT_COMMAND_OK &&
@@ -1589,6 +1595,17 @@ static int test_ext_command(void)
 		CHECK(rr_extblob_read(ROOT "/n1", id, "test_cmds", &blob, &blob_len) == RR_OK);
 		CHECK(blob_len == 3 && memcmp(blob, "abc", 3) == 0);
 		rr_free(blob);
+
+		/* blob_get: the version and the blob that the put wrote. */
+		CHECK(ext_cmd(&admin, 35, "test_cmds", "get", "orders", 0, &type, &got) == 0);
+		CHECK(type == RR_NET_FRAME_EXT_COMMAND_OK &&
+		      rr_net_ext_command_ok_decode(cmd_in, got, &ok) == RR_OK);
+		CHECK(ok.code == 0 && ok.reply_len == 11 && ok.reply[0] == 3 && ok.reply[4] == 3 &&
+		      memcmp(ok.reply + 8, "abc", 3) == 0);
+		CHECK(ext_cmd(&admin, 36, "test_cmds", "getg", "", 0, &type, &got) == 0);
+		CHECK(type == RR_NET_FRAME_EXT_COMMAND_OK &&
+		      rr_net_ext_command_ok_decode(cmd_in, got, &ok) == RR_OK);
+		CHECK(ok.code == -RR_EXT_PROPOSE_INVALID);
 
 		/* The same version again is stale. */
 		CHECK(ext_cmd_body(&admin, 31, "test_cmds", "put", "orders", put, sizeof(put), &type,

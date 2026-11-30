@@ -23,7 +23,9 @@ typedef struct rr_srvext_propose {
 	const uint8_t *blob;
 	size_t len;
 	int status;           /* RR_EXT_PROPOSE_*, 0 on success: set by the Raft thread */
-	uint32_t new_version; /* after the change */
+	uint32_t new_version; /* after the change, or the version that blob_get read */
+	uint8_t *out;         /* blob_get: the blob, set by the Raft thread, freed by the caller */
+	size_t out_len;
 } rr_srvext_propose_t;
 
 typedef struct client_req {
@@ -91,6 +93,9 @@ void rr_srvhook_commit_after(client_req_t *req, int result);
 /* The type of the request that an extension handler queues to propose a blob. No frame has it. */
 #define RR_SRVCL_EXT_PROPOSE 250u
 
+/* The type of the request that an extension handler queues to read a blob. No frame has it. */
+#define RR_SRVCL_EXT_BLOB 251u
+
 /* A request that waits for its log entry is answered BUSY when it is not done by then. */
 #define CLIENT_PENDING_US (10ull * 1000000ull)
 
@@ -120,6 +125,9 @@ void rr_srvextcmd_run(struct rr_server *srv, client_req_t *req);
  */
 void rr_srvextcmd_propose(struct rr_server *srv, client_req_t *req);
 void rr_srvextcmd_propose_answer(struct rr_server *srv, client_req_t *req);
+
+/* Raft thread. blob_get of an extension handler: reads the blob and completes the request. */
+void rr_srvextcmd_blob(struct rr_server *srv, client_req_t *req);
 
 /* Client thread. Queue the request and block until the Raft thread has answered it. */
 void rr_srvcl_submit(struct rr_server *srv, client_req_t *req, uint32_t rid);

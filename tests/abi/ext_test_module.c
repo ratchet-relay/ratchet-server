@@ -605,6 +605,7 @@ static int g_bad_regs;
 RR_EXT_EXPORT int rr_test_ext_bad_regs(void);
 RR_EXT_EXPORT int rr_test_ext_late_command(void);
 RR_EXT_EXPORT int rr_test_ext_propose_outside(void);
+RR_EXT_EXPORT int rr_test_ext_blob_get_outside(void);
 
 int rr_test_ext_bad_regs(void)
 {
@@ -683,6 +684,42 @@ static int h_put(void *ctx, const rr_ext_command_t *in, rr_ext_reply_t *out)
 	return 0;
 }
 
+/* Replies the version (4 bytes), the blob length (4 bytes) and the start of the blob. */
+static int h_get(void *ctx, const rr_ext_command_t *in, rr_ext_reply_t *out)
+{
+	(void) ctx;
+	(void) in;
+
+	void *blob = NULL;
+	size_t len = 0;
+	uint32_t version = 0;
+
+	if (out->cap < 8u) {
+		return 100;
+	}
+
+	int rc = g_host->blob_get(g_host->host_ctx, &blob, &len, &version);
+
+	if (rc != 0) {
+		return -rc;
+	}
+
+	size_t copy = len < out->cap - 8u ? len : out->cap - 8u;
+
+	for (int i = 0; i < 4; i++) {
+		out->data[i] = (uint8_t) (version >> (8 * i));
+		out->data[4 + i] = (uint8_t) ((uint32_t) len >> (8 * i));
+	}
+
+	if (copy != 0) {
+		memcpy(out->data + 8, blob, copy);
+	}
+
+	g_host->release(g_host->host_ctx, blob);
+	out->len = 8u + copy;
+	return 0;
+}
+
 static int h_big(void *ctx, const rr_ext_command_t *in, rr_ext_reply_t *out)
 {
 	(void) ctx;
@@ -700,6 +737,15 @@ int rr_test_ext_propose_outside(void)
 	uint32_t now = 0;
 
 	return g_host->propose_blob(g_host->host_ctx, 1, "x", 1, &now);
+}
+
+int rr_test_ext_blob_get_outside(void)
+{
+	void *blob = NULL;
+	size_t len = 0;
+	uint32_t version = 0;
+
+	return g_host->blob_get(g_host->host_ctx, &blob, &len, &version);
 }
 
 int rr_test_ext_late_command(void)
@@ -724,6 +770,9 @@ static int declare_commands(const rr_ext_host_t *h)
 	rr_ext_command_def_t putg = {sizeof(putg), "putg", RR_EXT_CMD_GLOBAL, RR_EXT_ACTION_ADMIN,
 	                             h_put};
 	rr_ext_command_def_t big = {sizeof(big), "big", RR_EXT_CMD_TOPIC, RR_EXT_ACTION_ADMIN, h_big};
+	rr_ext_command_def_t get = {sizeof(get), "get", RR_EXT_CMD_TOPIC, RR_EXT_ACTION_ADMIN, h_get};
+	rr_ext_command_def_t getg = {sizeof(getg), "getg", RR_EXT_CMD_GLOBAL, RR_EXT_ACTION_ADMIN,
+	                             h_get};
 	rr_ext_command_def_t bad_op = {sizeof(bad_op), "Bad-Op", RR_EXT_CMD_GLOBAL, RR_EXT_ACTION_ADMIN,
 	                               h_echo};
 	rr_ext_command_def_t bad_scope = {sizeof(bad_scope), "x1", 0, RR_EXT_ACTION_ADMIN, h_echo};
@@ -736,7 +785,8 @@ static int declare_commands(const rr_ext_host_t *h)
 	                                 RR_EXT_CMD_GLOBAL, RR_EXT_ACTION_ADMIN, h_echo};
 
 	if (h->register_command(c, &put) != 0 || h->register_command(c, &putg) != 0 ||
-	    h->register_command(c, &big) != 0) {
+	    h->register_command(c, &big) != 0 || h->register_command(c, &get) != 0 ||
+	    h->register_command(c, &getg) != 0) {
 		return 1;
 	}
 

@@ -465,14 +465,14 @@ static bool serve(rr_net_clients_t *cl, rr_net_client_slot_t *s)
 		RR_UNUSED(sent);
 	} else if (send_hello(&k, s)) {
 		established = true;
-		RR_LOG_INFO("client session %llu is up", (unsigned long long) s->session_id);
+		RR_LOG_DEBUG("client session %llu is up", (unsigned long long) s->session_id);
 		serve_loop(&k, s);
 
 		if (cl->hooks.closed != NULL) {
 			cl->hooks.closed(cl->hooks.ctx, s->session_id);
 		}
 
-		RR_LOG_INFO("client session %llu is down", (unsigned long long) s->session_id);
+		RR_LOG_DEBUG("client session %llu is down", (unsigned long long) s->session_id);
 	}
 
 	return established;
