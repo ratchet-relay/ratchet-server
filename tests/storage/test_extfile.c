@@ -1,0 +1,179 @@
+#include <stdio.h>
+#include <string.h>
+
+#include "core/macros.h"
+#include "core/mem.h"
+#include "format/extfile_payload.h"
+#include "platform/dir.h"
+#include "platform/file.h"
+#include "storage/extfile.h"
+
+#define CHECK(c)                                                                                   \
+	do {                                                                                           \
+		if (!(c)) {                                                                                \
+			fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c);                            \
+			return 1;                                                                              \
+		}                                                                                          \
+	} while (0)
+
+#define BASE "test_extfile.d"
+#define DIR_A BASE "/extensions/alpha/global"
+
+static rr_status_t rm_visit(const char *name, void *ctx)
+{
+	char path[512];
+
+	snprintf(path, sizeof(path), "%s/%s", (const char *) ctx, name);
+
+	if (rr_file_unlink(path) != RR_OK) {
+		rr_dir_list(path, rm_visit, path);
+		rr_dir_remove(path);
+	}
+
+	return RR_OK;
+}
+
+static void clean(void)
+{
+	if (rr_dir_list(BASE, rm_visit, BASE) == RR_OK) {
+		rr_dir_remove(BASE);
+	}
+}
+
+static int exists(const char *path)
+{
+	rr_file_t f;
+
+	if (rr_file_open(path, RR_FILE_READ, &f) != RR_OK) {
+		return 0;
+	}
+
+	rr_file_close(&f);
+	return 1;
+}
+
+static int test_write_read(void)
+{
+	static const uint8_t data[6] = {9, 8, 7, 6, 5, 4};
+	uint8_t *got = NULL;
+	size_t len = 99;
+	uint32_t version = 0;
+
+	clean();
+	CHECK(rr_extfile_version(BASE, "alpha", "schemas", &version) == RR_OK && version == 0);
+	CHECK(rr_extfile_read(BASE, "alpha", "schemas", &version, &got, &len) == RR_ERR_NOT_FOUND);
+
+	CHECK(rr_extfile_write(BASE, "alpha", "schemas", 1, data, sizeof(data)) == RR_OK);
+	CHECK(exists(DIR_A "/schemas") && !exists(DIR_A "/.write.tmp"));
+	CHECK(rr_extfile_version(BASE, "alpha", "schemas", &version) == RR_OK && version == 1);
+	CHECK(rr_extfile_read(BASE, "alpha", "schemas", &version, &got, &len) == RR_OK);
+	CHECK(version == 1 && len == sizeof(data) && memcmp(got, data, len) == 0);
+	rr_free(got);
+
+	/* A second write replaces the first, and an empty file is a file. */
+	CHECK(rr_extfile_write(BASE, "alpha", "schemas", 2, NULL, 0) == RR_OK);
+	CHECK(rr_extfile_read(BASE, "alpha", "schemas", &version, &got, &len) == RR_OK);
+	CHECK(version == 2 && got == NULL && len == 0);
+	CHECK(rr_extfile_version(BASE, "alpha", "schemas", &version) == RR_OK && version == 2);
+
+	/* Another extension and another name are separate files. */
+	CHECK(rr_extfile_write(BASE, "alpha", "other", 5, data, sizeof(data)) == RR_OK);
+	CHECK(rr_extfile_write(BASE, "beta", "schemas", 9, data, sizeof(data)) == RR_OK);
+	CHECK(rr_extfile_version(BASE, "alpha", "other", &version) == RR_OK && version == 5);
+	CHECK(rr_extfile_version(BASE, "beta", "schemas", &version) == RR_OK && version == 9);
+	CHECK(rr_extfile_version(BASE, "alpha", "schemas", &version) == RR_OK && version == 2);
+	clean();
+	return 0;
+}
+
+static int test_refused(void)
+{
+	static const uint8_t data[1] = {1};
+	uint32_t version = 0;
+	uint8_t *got = NULL;
+	size_t len = 0;
+
+	clean();
+	CHECK(rr_extfile_write(BASE, "Bad", "x", 1, data, 1) == RR_ERR_INVALID);
+	CHECK(rr_extfile_write(BASE, "alpha", ".x", 1, data, 1) == RR_ERR_INVALID);
+	CHECK(rr_extfile_write(BASE, "alpha", "../x", 1, data, 1) == RR_ERR_INVALID);
+	CHECK(rr_extfile_write(BASE, "alpha", "x", 0, data, 1) == RR_ERR_INVALID);
+	CHECK(rr_extfile_write(BASE, "alpha", "x", 1, NULL, 1) == RR_ERR_INVALID);
+	CHECK(rr_extfile_write(BASE, "alpha", "x", 1, data, RR_EXTFILE_MAX_BYTES + 1u) ==
+	      RR_ERR_INVALID);
+	CHECK(rr_extfile_version(BASE, "alpha", "..", &version) == RR_ERR_INVALID);
+	CHECK(rr_extfile_read(BASE, "alpha", ".x", &version, &got, &len) == RR_ERR_INVALID);
+	CHECK(rr_extfile_remove(BASE, "alpha", "a/b") == RR_ERR_INVALID);
+	CHECK(!exists(BASE "/extensions"));
+	return 0;
+}
+
+static int test_damaged(void)
+{
+	static const uint8_t data[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+	uint8_t *got = NULL;
+	size_t len = 0;
+	uint32_t version = 0;
+	rr_file_t f = {.fd = -1};
+	uint8_t byte = 0;
+
+	clean();
+	CHECK(rr_extfile_write(BASE, "alpha", "x", 3, data, sizeof(data)) == RR_OK);
+
+	/* A flipped data byte fails the CRC, but the head still gives the version. */
+	CHECK(rr_file_open(DIR_A "/x", RR_FILE_READ | RR_FILE_WRITE, &f) == RR_OK);
+	CHECK(rr_file_pwrite(&f, &byte, 1, 20u + 5u + 1u + 2u) == RR_OK);
+	rr_file_close(&f);
+	CHECK(rr_extfile_read(BASE, "alpha", "x", &version, &got, &len) == RR_ERR_CORRUPT);
+	CHECK(rr_extfile_version(BASE, "alpha", "x", &version) == RR_OK && version == 3);
+
+	/* A damaged head fails both. */
+	CHECK(rr_file_open(DIR_A "/x", RR_FILE_READ | RR_FILE_WRITE, &f) == RR_OK);
+	CHECK(rr_file_pwrite(&f, &byte, 1, 0) == RR_OK);
+	rr_file_close(&f);
+	CHECK(rr_extfile_version(BASE, "alpha", "x", &version) == RR_ERR_CORRUPT);
+	CHECK(rr_extfile_read(BASE, "alpha", "x", &version, &got, &len) == RR_ERR_CORRUPT);
+	clean();
+	return 0;
+}
+
+static int g_seen;
+
+static rr_status_t count_name(const char *name, void *ctx)
+{
+	RR_UNUSED(ctx);
+	g_seen += (strcmp(name, "a") == 0) ? 1 : (strcmp(name, "b") == 0) ? 10 : 100;
+	return RR_OK;
+}
+
+static int test_remove_and_list(void)
+{
+	static const uint8_t data[1] = {1};
+
+	clean();
+	g_seen = 0;
+	CHECK(rr_extfile_list(BASE, "alpha", count_name, NULL) == RR_OK && g_seen == 0);
+	CHECK(rr_extfile_write(BASE, "alpha", "a", 1, data, 1) == RR_OK);
+	CHECK(rr_extfile_write(BASE, "alpha", "b", 1, data, 1) == RR_OK);
+	CHECK(rr_extfile_list(BASE, "alpha", count_name, NULL) == RR_OK && g_seen == 11);
+	CHECK(rr_extfile_list(BASE, "Bad", count_name, NULL) == RR_ERR_INVALID);
+
+	CHECK(rr_extfile_remove(BASE, "alpha", "a") == RR_OK && !exists(DIR_A "/a"));
+	CHECK(rr_extfile_remove(BASE, "alpha", "a") == RR_OK);
+	CHECK(rr_extfile_remove(BASE, "gamma", "a") == RR_OK);
+	g_seen = 0;
+	CHECK(rr_extfile_list(BASE, "alpha", count_name, NULL) == RR_OK && g_seen == 10);
+	clean();
+	return 0;
+}
+
+int main(void)
+{
+	if (test_write_read() != 0 || test_refused() != 0 || test_damaged() != 0 ||
+	    test_remove_and_list() != 0) {
+		return 1;
+	}
+
+	puts("extfile: ok");
+	return 0;
+}

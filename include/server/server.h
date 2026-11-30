@@ -335,6 +335,38 @@ rr_status_t rr_server_topic_ext_impact(rr_server_t *srv, const rr_server_ext_spe
 rr_status_t rr_server_topic_ext(rr_server_t *srv, const rr_server_ext_spec_t *spec,
                                 uint64_t *index);
 
+/*
+ * A replicated file of an extension (scope global). write replaces the whole file, remove deletes
+ * it. expected_version is the version that the caller read: 0 for a file that must not exist.
+ */
+typedef struct rr_server_extfile_spec {
+	const char *ext;  /* the extension name, a-z, 0-9 and _ */
+	const char *name; /* the file name, 1 to 64 characters of a-z, 0-9, _, - and . */
+	uint32_t expected_version;
+	const uint8_t *data; /* NULL when len is 0 */
+	size_t len;          /* at most 4 MB, 0 for a remove */
+	bool remove;
+} rr_server_extfile_spec_t;
+
+/*
+ * Change one replicated file, on the Raft thread, on the leader. Proposes an EXT_FILE entry. On
+ * RR_OK the entry is *index: wait until it is applied, then read the file. RR_ERR_DENIED on a node
+ * that is not the leader, RR_ERR_INVALID for a bad name, RR_ERR_LIMIT above 4 MB, RR_ERR_CONFLICT
+ * when the file version on this node is not expected_version, RR_ERR_TIMEOUT while an earlier file
+ * change of this node is not applied, RR_ERR_NOMEM for a full queue. Every node applies the entry
+ * in log order and ignores it with a warning when its file has another version. A new file has
+ * version 1, each write adds 1, a remove starts again at 0.
+ */
+rr_status_t rr_server_ext_file_propose(rr_server_t *srv, const rr_server_extfile_spec_t *spec,
+                                       uint64_t *index);
+
+/*
+ * Read the copy of a replicated file that this node has applied. *data is a new buffer that the
+ * caller frees with rr_free (NULL when *len is 0). RR_ERR_NOT_FOUND when there is no such file.
+ */
+rr_status_t rr_server_ext_file_get(const rr_server_t *srv, const char *ext, const char *name,
+                                   uint32_t *version, uint8_t **data, size_t *len);
+
 /* RR_OK and *topic_id when the applied state has a topic with this name, else RR_ERR_NOT_FOUND. */
 rr_status_t rr_server_topic_find(const rr_server_t *srv, const char *name, uint32_t *topic_id);
 

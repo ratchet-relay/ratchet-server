@@ -125,6 +125,7 @@ rr_status_t rr_apply_alter_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
 
 /* Apply a TOPIC_EXT entry. See rr_apply_entry. */
 rr_status_t rr_apply_ext_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
+rr_status_t rr_apply_extfile_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
 
 /* Tell the extension ext of a topic that its state changed. def is the topic after the change. */
 void rr_apply_ext_notify(const rr_topic_def_t *def, uint32_t old_version, const char *ext, bool was,

@@ -2,6 +2,7 @@ add_library(rr_storage STATIC
 	block_header_load.c
 	block_scan.c
 	extblob.c
+	extfile.c
 	idindex.c
 	seqindex.c
 	index.c

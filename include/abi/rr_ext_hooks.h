@@ -136,6 +136,7 @@ typedef struct rr_ext_txn_event {
 #define RR_EXT_ENTRY_TOPIC_DROP 11
 #define RR_EXT_ENTRY_TOPIC_ALTER 12
 #define RR_EXT_ENTRY_TOPIC_EXT 13
+#define RR_EXT_ENTRY_EXT_FILE 14
 
 /* A batch of the flusher that made entries durable: one fsync for all of them. */
 typedef struct rr_ext_flush_event {

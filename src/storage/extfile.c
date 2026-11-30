@@ -1,0 +1,294 @@
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "core/endian.h"
+#include "core/mem.h"
+#include "format/crc32c.h"
+#include "format/ext_payload.h"
+#include "format/extfile_payload.h"
+#include "platform/dir.h"
+#include "platform/file.h"
+#include "storage/extfile.h"
+
+#define MAGIC 0x46585252u /* "RRXF" */
+#define FORMAT 1u
+#define HEAD_BYTES 20u /* magic, format, file version, two name lengths (2 each), data length */
+#define PATH_BYTES 1024u
+#define TMP_NAME ".write.tmp"
+
+typedef struct paths {
+	char dir[PATH_BYTES];
+	char file[PATH_BYTES];
+	char tmp[PATH_BYTES];
+} paths_t;
+
+static rr_status_t make_paths(paths_t *p, const char *base, const char *ext, const char *name)
+{
+	if (strlen(base) > RR_EXTFILE_PATH_MAX || !rr_ext_name_valid(ext) ||
+	    (name != NULL && !rr_extfile_name_valid(name))) {
+		return RR_ERR_INVALID;
+	}
+
+	snprintf(p->dir, sizeof(p->dir), "%s/extensions/%s/global", base, ext);
+	snprintf(p->file, sizeof(p->file), "%s/%s", p->dir, name != NULL ? name : "");
+	snprintf(p->tmp, sizeof(p->tmp), "%s/%s", p->dir, TMP_NAME);
+	return RR_OK;
+}
+
+rr_status_t rr_extfile_write(const char *base, const char *ext, const char *name, uint32_t version,
+                             const uint8_t *data, size_t len)
+{
+	paths_t p;
+	rr_status_t st = make_paths(&p, base, ext, name);
+
+	if (st != RR_OK || name == NULL || version == 0 || len > RR_EXTFILE_MAX_BYTES ||
+	    (len != 0 && data == NULL)) {
+		return RR_ERR_INVALID;
+	}
+
+	size_t ext_len = strlen(ext);
+	size_t name_len = strlen(name);
+	size_t size = HEAD_BYTES + ext_len + name_len + len + 4u;
+	uint8_t *buf = rr_alloc(RR_MEM_TXLOG, size);
+
+	if (buf == NULL) {
+		return RR_ERR_NOMEM;
+	}
+
+	rr_put_le32(buf, MAGIC);
+	rr_put_le32(buf + 4, FORMAT);
+	rr_put_le32(buf + 8, version);
+	rr_put_le16(buf + 12, (uint16_t) ext_len);
+	rr_put_le16(buf + 14, (uint16_t) name_len);
+	rr_put_le32(buf + 16, (uint32_t) len);
+	memcpy(buf + HEAD_BYTES, ext, ext_len);
+	memcpy(buf + HEAD_BYTES + ext_len, name, name_len);
+
+	if (len != 0) {
+		memcpy(buf + HEAD_BYTES + ext_len + name_len, data, len);
+	}
+
+	rr_put_le32(buf + size - 4u, rr_crc32c(buf, size - 4u));
+
+	rr_file_t f = {.fd = -1};
+	bool made_dir = false;
+
+	st = rr_dir_create_all(p.dir);
+	made_dir = st == RR_OK;
+
+	if (st == RR_OK) {
+		st = rr_file_unlink(p.tmp);
+		st = (st == RR_OK || st == RR_ERR_NOT_FOUND) ? RR_OK : st;
+	}
+
+	if (st == RR_OK) {
+		st = rr_file_open(p.tmp, RR_FILE_WRITE | RR_FILE_CREATE | RR_FILE_EXCL, &f);
+	}
+
+	if (st == RR_OK) {
+		st = rr_file_pwrite(&f, buf, size, 0);
+
+		if (st == RR_OK) {
+			st = rr_file_sync(&f);
+		}
+
+		rr_file_close(&f);
+	}
+
+	if (st == RR_OK) {
+		st = rr_file_rename(p.tmp, p.file);
+	}
+
+	if (st == RR_OK) {
+		st = rr_dir_sync(p.dir);
+	}
+
+	if (st != RR_OK && made_dir) {
+		rr_file_unlink(p.tmp);
+	}
+
+	rr_free(buf);
+	return st;
+}
+
+/* The head and the two names, checked against the names that the caller asked for. */
+static bool head_ok(const uint8_t *buf, size_t got, const char *ext, const char *name,
+                    uint32_t *version, uint32_t *data_len)
+{
+	size_t ext_len = strlen(ext);
+	size_t name_len = strlen(name);
+
+	if (got < HEAD_BYTES + ext_len + name_len || rr_get_le32(buf) != MAGIC ||
+	    rr_get_le32(buf + 4) != FORMAT || rr_get_le32(buf + 8) == 0 ||
+	    rr_get_le16(buf + 12) != ext_len || rr_get_le16(buf + 14) != name_len ||
+	    rr_get_le32(buf + 16) > RR_EXTFILE_MAX_BYTES ||
+	    memcmp(buf + HEAD_BYTES, ext, ext_len) != 0 ||
+	    memcmp(buf + HEAD_BYTES + ext_len, name, name_len) != 0) {
+		return false;
+	}
+
+	*version = rr_get_le32(buf + 8);
+	*data_len = rr_get_le32(buf + 16);
+	return true;
+}
+
+rr_status_t rr_extfile_version(const char *base, const char *ext, const char *name,
+                               uint32_t *version)
+{
+	paths_t p;
+	rr_status_t st = make_paths(&p, base, ext, name);
+
+	*version = 0;
+
+	if (st != RR_OK || name == NULL) {
+		return RR_ERR_INVALID;
+	}
+
+	rr_file_t f = {.fd = -1};
+
+	st = rr_file_open(p.file, RR_FILE_READ, &f);
+
+	if (st == RR_ERR_NOT_FOUND) {
+		return RR_OK;
+	}
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	uint8_t buf[HEAD_BYTES + RR_EXT_NAME_BYTES + RR_EXTFILE_NAME_MAX];
+	size_t got = 0;
+	uint32_t v = 0;
+	uint32_t data_len = 0;
+
+	st = rr_file_pread(&f, buf, sizeof(buf), 0, &got);
+	rr_file_close(&f);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	if (!head_ok(buf, got, ext, name, &v, &data_len)) {
+		return RR_ERR_CORRUPT;
+	}
+
+	*version = v;
+	return RR_OK;
+}
+
+rr_status_t rr_extfile_read(const char *base, const char *ext, const char *name, uint32_t *version,
+                            uint8_t **data, size_t *len)
+{
+	paths_t p;
+	rr_status_t st = make_paths(&p, base, ext, name);
+
+	if (st != RR_OK || name == NULL) {
+		return RR_ERR_INVALID;
+	}
+
+	rr_file_t f = {.fd = -1};
+
+	st = rr_file_open(p.file, RR_FILE_READ, &f);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	uint64_t size = 0;
+
+	st = rr_file_size(&f, &size);
+
+	size_t fixed = HEAD_BYTES + strlen(ext) + strlen(name) + 4u;
+
+	if (st == RR_OK && (size < fixed || size > fixed + RR_EXTFILE_MAX_BYTES)) {
+		st = RR_ERR_CORRUPT;
+	}
+
+	uint8_t *buf = st == RR_OK ? rr_alloc(RR_MEM_TXLOG, (size_t) size) : NULL;
+
+	if (st == RR_OK && buf == NULL) {
+		st = RR_ERR_NOMEM;
+	}
+
+	size_t got = 0;
+
+	if (st == RR_OK) {
+		st = rr_file_pread(&f, buf, (size_t) size, 0, &got);
+	}
+
+	rr_file_close(&f);
+
+	if (st == RR_OK) {
+		size_t n = (size_t) size;
+		uint32_t v = 0;
+		uint32_t data_len = 0;
+
+		if (got != n || !head_ok(buf, got, ext, name, &v, &data_len) ||
+		    n != fixed + (size_t) data_len || rr_get_le32(buf + n - 4u) != rr_crc32c(buf, n - 4u)) {
+			st = RR_ERR_CORRUPT;
+		} else if (data_len == 0) {
+			*data = NULL;
+			*len = 0;
+			*version = v;
+		} else {
+			*data = rr_alloc(RR_MEM_TXLOG, data_len);
+
+			if (*data == NULL) {
+				st = RR_ERR_NOMEM;
+			} else {
+				memcpy(*data, buf + fixed - 4u, data_len);
+				*len = data_len;
+				*version = v;
+			}
+		}
+	}
+
+	rr_free(buf);
+	return st;
+}
+
+rr_status_t rr_extfile_remove(const char *base, const char *ext, const char *name)
+{
+	paths_t p;
+	rr_status_t st = make_paths(&p, base, ext, name);
+
+	if (st != RR_OK || name == NULL) {
+		return RR_ERR_INVALID;
+	}
+
+	st = rr_file_unlink(p.file);
+
+	if (st == RR_ERR_NOT_FOUND) {
+		return RR_OK;
+	}
+
+	return st == RR_OK ? rr_dir_sync(p.dir) : st;
+}
+
+typedef struct visit {
+	rr_status_t (*fn)(const char *name, void *ctx);
+	void *ctx;
+} visit_t;
+
+static rr_status_t visit_name(const char *name, void *ctx)
+{
+	const visit_t *v = ctx;
+
+	return rr_extfile_name_valid(name) ? v->fn(name, v->ctx) : RR_OK;
+}
+
+rr_status_t rr_extfile_list(const char *base, const char *ext,
+                            rr_status_t (*fn)(const char *name, void *ctx), void *ctx)
+{
+	paths_t p;
+	visit_t v = {fn, ctx};
+	rr_status_t st = make_paths(&p, base, ext, NULL);
+
+	if (st != RR_OK || fn == NULL) {
+		return RR_ERR_INVALID;
+	}
+
+	st = rr_dir_list(p.dir, visit_name, &v);
+	return st == RR_ERR_NOT_FOUND ? RR_OK : st;
+}
