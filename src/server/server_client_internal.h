@@ -191,6 +191,14 @@ void rr_srvcl_submit(struct rr_server *srv, client_req_t *req, uint32_t rid);
 /* Point the client at the leader, or tell it that no leader is known. */
 void rr_srvcl_redirect(struct rr_server *srv, uint32_t request_id, rr_net_client_reply_t *reply);
 
+/*
+ * Raft thread. A consumer frame on the leader: answer REDIRECT to another member and return true.
+ * False means serve it here: this node is not the leader, it is the only voting member, or no other
+ * member has an address and a recent health report that is not unhealthy.
+ */
+bool rr_srvcl_consumer_redirect(struct rr_server *srv, uint32_t request_id,
+                                rr_net_client_reply_t *reply);
+
 /* Map a status of the server to an error frame. RR_ERR_DENIED becomes a redirect. */
 void rr_srvcl_reply_status(struct rr_server *srv, rr_status_t st, uint32_t request_id,
                            rr_net_client_reply_t *reply);

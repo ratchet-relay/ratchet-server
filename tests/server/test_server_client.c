@@ -4302,15 +4302,61 @@ static int test_seek_follower(void)
 	CHECK(recv_delivered(&fol, &d) == 0);
 	CHECK(d.generation == 1 && d.count == 2 && d.seq[0] == 2 && d.redelivered);
 
-	/* The leader holds the new generation too: a consumer of the same name starts from it. */
-	CHECK(connect_as(&lead, leader_port, "user") == 0);
-	CHECK(subscribe_ok(&lead, 30, RR_NET_SUB_BATCH, "f", &ok) == 0);
-	CHECK(ok.generation == 1 && ok.cursor == 1);
+	/* The leader sends a consumer to another node. */
+	rr_net_redirect_t rd;
+
+	/* The leader names a peer after the first health report of that peer: ask again. */
+	for (int i = 0; i < 100; i++) {
+		CHECK(connect_as(&lead, leader_port, "user") == 0);
+		CHECK(subscribe(&lead, 30, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 0, "f", "events", &r) ==
+		      0);
+		rrt_client_close(&lead);
+
+		if (r.type == RR_NET_FRAME_REDIRECT) {
+			break;
+		}
+
+		sleep_ms(100);
+	}
+
+	CHECK(r.type == RR_NET_FRAME_REDIRECT && rr_net_redirect_decode(r.body, r.len, &rd) == RR_OK);
+	CHECK(rd.request_id == 30 && rd.port != leader_port);
+
+	/* The other follower learns the new generation too: a consumer of the same name starts
+	 * from it. */
+	uint16_t other_port = 0;
+
+	for (int i = 0; i < NODES; i++) {
+		other_port = ports[i] != leader_port && ports[i] != follower_port ? ports[i] : other_port;
+	}
+
+	CHECK(other_port != 0);
+
+	for (int i = 0; i < 100; i++) {
+		rrt_client_t other;
+
+		CHECK(connect_as(&other, other_port, "user") == 0);
+		CHECK(subscribe(&other, 31, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 0, "f", "events", &r) ==
+		      0);
+
+		if (r.type == RR_NET_FRAME_SUBSCRIBE_OK) {
+			CHECK(rr_net_subscribe_ok_decode(r.body, r.len, &ok) == RR_OK);
+		}
+
+		rrt_client_close(&other);
+
+		if (r.type == RR_NET_FRAME_SUBSCRIBE_OK && ok.generation == 1) {
+			break;
+		}
+
+		sleep_ms(50);
+	}
+
+	CHECK(r.type == RR_NET_FRAME_SUBSCRIBE_OK && ok.generation == 1 && ok.cursor == 1);
 
 	rrt_client_close(&admin);
 	rrt_client_close(&user);
 	rrt_client_close(&fol);
-	rrt_client_close(&lead);
 	stop_nodes(NODES);
 	return 0;
 }
@@ -4582,14 +4628,15 @@ static int test_seek_leader_change(void)
 
 		rrt_client_close(&other_c);
 
-		if (ok.generation == 1) {
+		if (ok.generation == 1 || r.type == RR_NET_FRAME_REDIRECT) {
 			break;
 		}
 
 		sleep_ms(100);
 	}
 
-	CHECK(ok.generation == 1 && ok.cursor == 1);
+	/* A node that became the leader sends a consumer away, so its state cannot be asked. */
+	CHECK(r.type == RR_NET_FRAME_REDIRECT || (ok.generation == 1 && ok.cursor == 1));
 	rrt_client_close(&fol);
 	stop_nodes(NODES);
 	return 0;

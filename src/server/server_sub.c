@@ -335,6 +335,12 @@ void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
+	if (rr_srvcl_consumer_redirect(srv, rid, req->reply)) {
+		RR_LOG_DEBUG("a subscription on the leader was redirected to another node");
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
 	if (rr_server_topic_find(srv, m.topic, &topic_id) != RR_OK ||
 	    rr_server_topic_dropping(srv, topic_id)) {
 		fail(srv, req, rid, RR_NET_ERR_UNKNOWN_TOPIC);

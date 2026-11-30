@@ -595,6 +595,29 @@ static int test_sample(void)
 		rr_clock_sleep_ms(100);
 	}
 
+	/* On the leader a sample is redirected to another node: the library follows it. */
+	{
+		rrc_options_t lo = options(tc_ports[tc_leader()], "user");
+		rrc_conn_t *l = NULL;
+
+		uint16_t served = 0;
+
+		/* The leader needs a health report of a peer before it names it: ask again. */
+		for (int t = 0; t < 100 && served == 0; t++) {
+			CHECK(rrc_connect(&lo, &l) == RRC_OK);
+			CHECK(rrc_sample(l, "pt_orders", 0, &s) == RRC_OK && s.found);
+			served = rrc_peer_port(l) != tc_ports[tc_leader()] ? rrc_peer_port(l) : 0;
+			rrc_sample_free(&s);
+			rrc_close(l);
+
+			if (served == 0) {
+				rr_clock_sleep_ms(100);
+			}
+		}
+
+		CHECK(served != 0);
+	}
+
 	for (int i = 0; i < 2; i++) {
 		CHECK(rrc_sample(u, "pt_orders", 0, &s) == RRC_OK);
 		CHECK(s.found && s.sequence == 1 && s.commit_time_us != 0 && s.payload_tag == 0);
