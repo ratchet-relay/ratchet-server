@@ -174,6 +174,13 @@
  *                    states, or 255 when this node has no recent report), port (2), reasons (4),
  *                    report age in ms (4, 0xFFFFFFFF when there is no report), host length (1), host
  *                    (at most 63 bytes). The row of the answering node is its live state with age 0.
+ *   SAMPLE:          request id (4), flags (2, zero), name length (2), byte budget (4, 0 for the
+ *                    server default), topic name. It needs consume on the topic. A follower serves
+ *                    it. It changes no state.
+ *   SAMPLE_OK:       request id (4), count (1: 0 for a topic with no message, else 1), flags (1: bit 0
+ *                    VALUE_OMITTED), reserved (2). With a count of 1 it goes on: topic sequence (8),
+ *                    commit time (8), value size (4), then one record (zero deltas). With
+ *                    VALUE_OMITTED the record has an empty value and value size is the real size.
  *   PONG:            token (8). A node that sends no PING counts any frame as a sign of life. With
  *                    [server] client_keepalive_ms above 0 the node sends a PING to a connection
  *                    that was silent for that long, and closes it after three times that long.
@@ -230,6 +237,12 @@
 #define RR_NET_NODE_ROW_FIXED 17u
 #define RR_NET_NODE_HOST_MAX 63u
 #define RR_NET_NODES_MAX 16u
+#define RR_NET_SAMPLE_FIXED 12u
+#define RR_NET_SAMPLE_OK_FIXED 8u
+#define RR_NET_SAMPLE_ENTRY_FIXED 20u
+
+/* Flag bits of SAMPLE_OK. */
+#define RR_NET_SAMPLE_VALUE_OMITTED 1u
 #define RR_NET_NODE_LIST_OK_MAX \
 	(RR_NET_NODE_LIST_OK_FIXED + RR_NET_NODES_MAX * (RR_NET_NODE_ROW_FIXED + RR_NET_NODE_HOST_MAX))
 
@@ -396,7 +409,9 @@ typedef enum rr_net_frame_type {
 	RR_NET_FRAME_HEALTH = 57,          /* request: the health of this node */
 	RR_NET_FRAME_HEALTH_OK = 58,       /* the reply to HEALTH */
 	RR_NET_FRAME_NODE_LIST = 59,       /* request: the members and their health */
-	RR_NET_FRAME_NODE_LIST_OK = 60     /* the reply to NODE_LIST */
+	RR_NET_FRAME_NODE_LIST_OK = 60,    /* the reply to NODE_LIST */
+	RR_NET_FRAME_SAMPLE = 61,          /* request: one committed message of a topic */
+	RR_NET_FRAME_SAMPLE_OK = 62        /* the reply to SAMPLE */
 } rr_net_frame_type_t;
 
 /* Codes of an ERROR frame. Codes marked retry may succeed when the client tries again. */
