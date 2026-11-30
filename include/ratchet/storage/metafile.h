@@ -54,6 +54,7 @@ typedef struct rr_meta_topic {
 typedef struct rr_meta_member {
 	uint32_t id;
 	uint8_t voting;
+	uint8_t read_only; /* never set with voting */
 	uint16_t port;
 	char host[RR_META_HOST_MAX];
 } rr_meta_member_t;

@@ -27,6 +27,10 @@ static int test_round_trip(void)
 	CHECK(len == RR_CONFIG_PAYLOAD_FIXED_BYTES + strlen(in.host));
 	CHECK(rr_config_payload_decode(buf, len, &out) == RR_OK);
 	CHECK(out.op == in.op && out.node_id == 4 && out.port == 7443);
+	CHECK(strcmp(out.host, in.host) == 0 && !out.read_only);
+	in.read_only = true;
+	CHECK(rr_config_payload_encode(&in, buf, &len) == RR_OK);
+	CHECK(rr_config_payload_decode(buf, len, &out) == RR_OK && out.read_only);
 	CHECK(strcmp(out.host, in.host) == 0);
 
 	memset(&in, 0, sizeof(in));
@@ -71,7 +75,7 @@ static int test_encode_rejects(void)
 	c.host[RR_CONFIG_HOST_MAX] = '\0';
 	CHECK(rr_config_payload_encode(&c, buf, &len) == RR_OK);
 
-	/* A promote or a remove has no address. */
+	/* A promote or a remove has no address and no flag. */
 	snprintf(c.host, sizeof(c.host), "h");
 	c.op = RR_CONFIG_PROMOTE;
 	CHECK(rr_config_payload_encode(&c, buf, &len) == RR_ERR_INVALID);
@@ -79,6 +83,9 @@ static int test_encode_rejects(void)
 	c.port = 5;
 	CHECK(rr_config_payload_encode(&c, buf, &len) == RR_ERR_INVALID);
 	c.port = 0;
+	c.read_only = true;
+	CHECK(rr_config_payload_encode(&c, buf, &len) == RR_ERR_INVALID);
+	c.read_only = false;
 	c.op = (rr_config_op_t) 9;
 	CHECK(rr_config_payload_encode(&c, buf, &len) == RR_ERR_INVALID);
 	return 0;
@@ -121,9 +128,26 @@ static int test_decode_rejects(void)
 	buf[0] = 2;
 	CHECK(rr_config_payload_decode(buf, len, &out) == RR_ERR_CORRUPT);
 	buf[0] = 1;
-	buf[2] = 1;
+	buf[2] = 2;
 	CHECK(rr_config_payload_decode(buf, len, &out) == RR_ERR_CORRUPT);
 	buf[2] = 0;
+	buf[3] = 1;
+	CHECK(rr_config_payload_decode(buf, len, &out) == RR_ERR_CORRUPT);
+	buf[3] = 0;
+
+	/* A read-only flag on a promote is refused. */
+	{
+		rr_config_change_t p;
+
+		memset(&p, 0, sizeof(p));
+		p.op = RR_CONFIG_PROMOTE;
+		p.node_id = 3;
+		CHECK(rr_config_payload_encode(&p, buf, &len) == RR_OK);
+		buf[2] = 1;
+		CHECK(rr_config_payload_decode(buf, len, &out) == RR_ERR_CORRUPT);
+	}
+
+	CHECK(rr_config_payload_encode(&c, buf, &len) == RR_OK);
 	buf[4] = buf[5] = buf[6] = buf[7] = 0;
 	CHECK(rr_config_payload_decode(buf, len, &out) == RR_ERR_CORRUPT);
 	return 0;

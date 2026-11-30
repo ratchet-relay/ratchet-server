@@ -126,9 +126,11 @@ rr_status_t rr_cons_members_apply(rr_consensus_t *c, const rr_config_change_t *c
 
 	if (ch->op == RR_CONFIG_ADD_NONVOTING) {
 		c->members[at].port = ch->port;
+		c->members[at].read_only = ch->read_only ? 1u : 0u;
 		snprintf(c->members[at].host, sizeof(c->members[at].host), "%s", ch->host);
 	} else {
 		c->members[at].voting = 1;
+		c->members[at].read_only = 0;
 	}
 
 	return RR_OK;
@@ -200,7 +202,8 @@ static rr_status_t precheck(const rr_consensus_t *c, int32_t id, int want_member
 	return is_member == want_member ? RR_OK : RR_ERR_INVALID;
 }
 
-rr_status_t rr_consensus_member_add(rr_consensus_t *c, int32_t id, const char *host, uint16_t port)
+rr_status_t rr_consensus_member_add(rr_consensus_t *c, int32_t id, const char *host, uint16_t port,
+                                    bool read_only)
 {
 	rr_config_change_t ch;
 
@@ -208,6 +211,7 @@ rr_status_t rr_consensus_member_add(rr_consensus_t *c, int32_t id, const char *h
 	ch.op = RR_CONFIG_ADD_NONVOTING;
 	ch.node_id = id;
 	ch.port = port;
+	ch.read_only = read_only;
 
 	if (host == NULL || strlen(host) > RR_CONFIG_HOST_MAX) {
 		return RR_ERR_INVALID;

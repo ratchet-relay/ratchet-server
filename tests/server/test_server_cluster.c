@@ -508,6 +508,21 @@ static int voting_of(int idx, int32_t id, size_t *count)
 	return -1;
 }
 
+/* The read-only flag of a member in the table of a node, or -1. */
+static int read_only_of(int idx, int32_t id)
+{
+	rr_consensus_member_t tab[RR_CONSENSUS_MEMBERS_MAX];
+	size_t count = rr_server_members(srv[idx], tab, RR_CONSENSUS_MEMBERS_MAX);
+
+	for (size_t i = 0; i < count; i++) {
+		if (tab[i].id == id) {
+			return tab[i].read_only;
+		}
+	}
+
+	return -1;
+}
+
 /* Tick until the leader's table has n members. */
 static int wait_member_count(int leader, size_t n, long timeout_ms)
 {
@@ -529,7 +544,7 @@ static int wait_member_count(int leader, size_t n, long timeout_ms)
 }
 
 /*
- * A node joins without a vote, catches up and is promoted. A founder is removed. A node that
+ * A node joins read-only, catches up and is promoted. A founder is removed. A node that
  * restarts takes the saved member list, not the stale peers of rr.conf.
  */
 static int test_membership(void)
@@ -553,8 +568,8 @@ static int test_membership(void)
 
 	int follower = (leader + 1) % NODES;
 
-	CHECK(rr_server_member_add(srv[follower], 4, "127.0.0.1", ports[3]) == RR_ERR_DENIED);
-	CHECK(rr_server_member_add(srv[leader], 4, "127.0.0.1", ports[3]) == RR_OK);
+	CHECK(rr_server_member_add(srv[follower], 4, "127.0.0.1", ports[3], false) == RR_ERR_DENIED);
+	CHECK(rr_server_member_add(srv[leader], 4, "127.0.0.1", ports[3], true) == RR_OK);
 
 	/* It gets the whole log, and the leader sees that it has caught up. */
 	CHECK(wait_applied(rr_server_applied_index(srv[leader]), 30000) == 0);
@@ -568,11 +583,13 @@ static int test_membership(void)
 
 	CHECK(rr_server_member_caught_up(srv[leader], 4));
 	CHECK(voting_of(leader, 4, &count) == 0 && count == 4);
+	CHECK(read_only_of(leader, 4) == 1 && read_only_of(3, 4) == 1);
 
 	CHECK(rr_server_member_promote(srv[leader], 4) == RR_OK);
 	CHECK(commit_n(leader, 100, 5, &last) == 0);
 	CHECK(wait_applied(last, 30000) == 0);
 	CHECK(voting_of(leader, 4, &count) == 1 && voting_of(3, 4, &count) == 1 && count == 4);
+	CHECK(read_only_of(leader, 4) == 0 && read_only_of(3, 4) == 0);
 
 	/* A founder goes. The leader cannot remove itself. */
 	int gone = follower;

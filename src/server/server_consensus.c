@@ -105,6 +105,7 @@ static rr_status_t build_members(struct rr_server *srv, rr_consensus_member_t *o
 		for (size_t i = 0; i < m->member_count; i++) {
 			out[i].id = (int32_t) m->members[i].id;
 			out[i].voting = m->members[i].voting;
+			out[i].read_only = m->members[i].read_only;
 			out[i].port = m->members[i].port;
 			memcpy(out[i].host, m->members[i].host, sizeof(out[i].host));
 			self_found = self_found || m->members[i].id == g->node_id;
@@ -201,6 +202,7 @@ void rr_server_capture_members(struct rr_server *srv)
 	for (size_t i = 0; i < n; i++) {
 		m->members[i].id = (uint32_t) members[i].id;
 		m->members[i].voting = members[i].voting;
+		m->members[i].read_only = members[i].read_only;
 		m->members[i].port = members[i].port;
 		memcpy(m->members[i].host, members[i].host, sizeof(m->members[i].host));
 	}

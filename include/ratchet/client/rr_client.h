@@ -364,8 +364,9 @@ typedef struct rrc_node {
 	int32_t id;
 	int voting;
 	int leader;
-	int self; /* the node of this connection */
-	int state; /* RRC_HEALTH_OK, _DEGRADED, _UNHEALTHY or RRC_HEALTH_UNKNOWN */
+	int self;      /* the node of this connection */
+	int read_only; /* stays non-voting until a promote */
+	int state;     /* RRC_HEALTH_OK, _DEGRADED, _UNHEALTHY or RRC_HEALTH_UNKNOWN */
 	uint32_t reasons;
 	uint32_t report_age_ms; /* RRC_NODE_REPORT_NONE when the node never reported */
 	uint16_t port;

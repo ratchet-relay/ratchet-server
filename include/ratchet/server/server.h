@@ -108,7 +108,8 @@ rr_status_t rr_server_tick(rr_server_t *srv);
  * without a vote, and promoted when rr_server_member_caught_up says it has the log. Removing this
  * node is refused. The change is replicated as a CONFIG entry. See consensus.h for the errors.
  */
-rr_status_t rr_server_member_add(rr_server_t *srv, int32_t id, const char *host, uint16_t port);
+rr_status_t rr_server_member_add(rr_server_t *srv, int32_t id, const char *host, uint16_t port,
+                                 bool read_only);
 rr_status_t rr_server_member_promote(rr_server_t *srv, int32_t id);
 rr_status_t rr_server_member_remove(rr_server_t *srv, int32_t id);
 int rr_server_member_caught_up(const rr_server_t *srv, int32_t id);
