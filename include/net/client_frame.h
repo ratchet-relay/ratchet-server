@@ -113,6 +113,13 @@ typedef struct rr_net_ext_command_ok {
 	size_t reply_len;
 } rr_net_ext_command_ok_t;
 
+typedef struct rr_net_ext_rejected {
+	uint32_t request_id;
+	uint32_t code; /* at least 1 */
+	char ext[RR_NET_EXT_NAME_BYTES + 1];
+	char text[RR_NET_EXT_TEXT_BYTES];
+} rr_net_ext_rejected_t;
+
 typedef struct rr_net_topic_ext_ok {
 	uint32_t request_id;
 	uint16_t flags;
@@ -393,6 +400,15 @@ rr_status_t rr_net_ext_command_ok_encode(const rr_net_ext_command_ok_t *m, uint8
                                          size_t *len);
 rr_status_t rr_net_ext_command_ok_decode(const uint8_t *body, size_t len,
                                          rr_net_ext_command_ok_t *out);
+
+/*
+ * EXT_REJECTED. out has RR_NET_EXT_REJECTED_FIXED + RR_NET_EXT_NAME_BYTES + RR_NET_EXT_TEXT_BYTES
+ * bytes. RR_ERR_INVALID for code 0, a bad extension name or a text of 256 bytes or more.
+ */
+rr_status_t rr_net_ext_rejected_encode(const rr_net_ext_rejected_t *m, uint8_t *out, size_t *len);
+
+/* RR_ERR_CORRUPT for a wrong length, a reserved byte that is not zero or any rule above. */
+rr_status_t rr_net_ext_rejected_decode(const uint8_t *body, size_t len, rr_net_ext_rejected_t *out);
 
 /* Only the fixed part of EXT_COMMAND_OK, for a caller that writes the reply in place. */
 void rr_net_ext_command_ok_head_encode(uint32_t request_id, uint32_t code, size_t text_len,

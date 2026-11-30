@@ -569,12 +569,12 @@ static int test_client_frames(void)
 	CHECK(!rr_net_frame_is_aux(RR_NET_FRAME_FRAGMENT) && !rr_net_frame_is_aux(8));
 	rr_put_le32(hdr + 4, 0);
 
-	for (uint8_t type = RR_NET_FRAME_CLIENT_HELLO; type <= RR_NET_FRAME_EXT_COMMAND_OK; type++) {
+	for (uint8_t type = RR_NET_FRAME_CLIENT_HELLO; type <= RR_NET_FRAME_EXT_REJECTED; type++) {
 		hdr[1] = type;
 		CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_OK && fh.type == type);
 	}
 
-	hdr[1] = RR_NET_FRAME_EXT_COMMAND_OK + 1;
+	hdr[1] = RR_NET_FRAME_EXT_REJECTED + 1;
 	CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_ERR_CORRUPT);
 
 	static uint8_t big[RR_NET_ACL_CHANGE_MAX];
@@ -1465,15 +1465,59 @@ static int test_ext_loaded(void)
 	return 0;
 }
 
+static int test_ext_rejected(void)
+{
+	uint8_t b[RR_NET_EXT_REJECTED_FIXED + RR_NET_EXT_NAME_BYTES + RR_NET_EXT_TEXT_BYTES];
+	size_t len = 0;
+	rr_net_ext_rejected_t m = {.request_id = 9, .code = 4, .ext = "rr_protobuf"};
+	rr_net_ext_rejected_t m2;
+
+	strcpy(m.text, "field 3 is not a string");
+	CHECK(rr_net_ext_rejected_encode(&m, b, &len) == RR_OK);
+	CHECK(len == RR_NET_EXT_REJECTED_FIXED + 11u + 23u && b[8] == 11);
+	CHECK(rr_net_ext_rejected_decode(b, len, &m2) == RR_OK);
+	CHECK(m2.request_id == 9 && m2.code == 4 && strcmp(m2.ext, "rr_protobuf") == 0);
+	CHECK(strcmp(m2.text, m.text) == 0);
+
+	m.text[0] = '\0';
+	CHECK(rr_net_ext_rejected_encode(&m, b, &len) == RR_OK &&
+	      len == RR_NET_EXT_REJECTED_FIXED + 11u);
+	CHECK(rr_net_ext_rejected_decode(b, len, &m2) == RR_OK && m2.text[0] == '\0');
+
+	for (size_t n = 0; n < len; n++) {
+		CHECK(rr_net_ext_rejected_decode(b, n, &m2) == RR_ERR_CORRUPT);
+	}
+
+	CHECK(rr_net_ext_rejected_decode(b, len + 1, &m2) == RR_ERR_CORRUPT);
+	b[9] = 1;
+	CHECK(rr_net_ext_rejected_decode(b, len, &m2) == RR_ERR_CORRUPT);
+	b[9] = 0;
+	b[4] = 0;
+	CHECK(rr_net_ext_rejected_decode(b, len, &m2) == RR_ERR_CORRUPT);
+	b[4] = 4;
+	b[RR_NET_EXT_REJECTED_FIXED] = 'R';
+	CHECK(rr_net_ext_rejected_decode(b, len, &m2) == RR_ERR_CORRUPT);
+
+	m.code = 0;
+	CHECK(rr_net_ext_rejected_encode(&m, b, &len) == RR_ERR_INVALID);
+	m.code = 1;
+	strcpy(m.ext, "Bad Name");
+	CHECK(rr_net_ext_rejected_encode(&m, b, &len) == RR_ERR_INVALID);
+	strcpy(m.ext, "ok");
+	memset(m.text, 'x', sizeof(m.text));
+	CHECK(rr_net_ext_rejected_encode(&m, b, &len) == RR_ERR_INVALID);
+	return 0;
+}
+
 int main(void)
 {
 	if (test_topic_list_frames() != 0 || test_topic_drop_frames() != 0 ||
 	    test_topic_alter_frames() != 0 || test_ext_frames() != 0 || test_ext_command() != 0 ||
-	    test_ext_loaded() != 0 || test_client_frames() != 0 || test_publish_frames() != 0 ||
-	    test_consume_frames() != 0 || test_vote() != 0 || test_append() != 0 ||
-	    test_truncation() != 0 || test_malformed() != 0 || test_entry_length_lies() != 0 ||
-	    test_encode_rejects() != 0 || test_frame() != 0 || test_fragment_frame() != 0 ||
-	    test_hello() != 0) {
+	    test_ext_rejected() != 0 || test_ext_loaded() != 0 || test_client_frames() != 0 ||
+	    test_publish_frames() != 0 || test_consume_frames() != 0 || test_vote() != 0 ||
+	    test_append() != 0 || test_truncation() != 0 || test_malformed() != 0 ||
+	    test_entry_length_lies() != 0 || test_encode_rejects() != 0 || test_frame() != 0 ||
+	    test_fragment_frame() != 0 || test_hello() != 0) {
 		return 1;
 	}
 

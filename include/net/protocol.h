@@ -156,6 +156,10 @@
  *                    length (2), reserved (2), reply length (4), then the text and the reply. The
  *                    text is for an error only (at most 255 bytes, no payload values), the reply
  *                    for success only (at most 1 MB).
+ *   EXT_REJECTED:    request id (4), code (4, at least 1, the code of the extension), extension name
+ *                    length (1), reserved (1), text length (2), then the name and the text (at most
+ *                    255 bytes, no payload values). It answers a PUBLISH in place of PUBLISH_OK or
+ *                    ERROR. In a transaction it aborts the transaction, as an ERROR does.
  *   PONG:            token (8). A node that sends no PING counts any frame as a sign of life. With
  *                    [server] client_keepalive_ms above 0 the node sends a PING to a connection
  *                    that was silent for that long, and closes it after three times that long.
@@ -203,6 +207,7 @@
 #define RR_NET_EXT_COMMAND_OK_FIXED 16u
 #define RR_NET_EXT_COMMAND_BODY_MAX (1024u * 1024u)
 #define RR_NET_EXT_TEXT_BYTES 256u /* a verdict text with its end mark */
+#define RR_NET_EXT_REJECTED_FIXED 12u
 
 /* Flag bits of TOPIC_EXT. FORCE is also byte 35 of TOPIC_CREATE. TOPIC_EXT_OK has only DRY_RUN. */
 #define RR_NET_EXT_DRY_RUN 1u
@@ -344,7 +349,8 @@ typedef enum rr_net_frame_type {
 	RR_NET_FRAME_TOPIC_EXT = 52,       /* request: enable or disable extensions on a topic */
 	RR_NET_FRAME_TOPIC_EXT_OK = 53,    /* the reply to TOPIC_EXT */
 	RR_NET_FRAME_EXT_COMMAND = 54,     /* request: call an op of an extension */
-	RR_NET_FRAME_EXT_COMMAND_OK = 55   /* the reply to EXT_COMMAND */
+	RR_NET_FRAME_EXT_COMMAND_OK = 55,  /* the reply to EXT_COMMAND */
+	RR_NET_FRAME_EXT_REJECTED = 56     /* the reply to a PUBLISH that a validate hook rejected */
 } rr_net_frame_type_t;
 
 /* Codes of an ERROR frame. Codes marked retry may succeed when the client tries again. */

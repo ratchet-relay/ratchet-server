@@ -391,3 +391,55 @@ rr_status_t rr_net_ext_command_ok_decode(const uint8_t *body, size_t len,
 	out->reply_len = rn;
 	return RR_OK;
 }
+
+rr_status_t rr_net_ext_rejected_encode(const rr_net_ext_rejected_t *m, uint8_t *out, size_t *len)
+{
+	size_t en = strnlen(m->ext, RR_NET_EXT_NAME_BYTES + 1u);
+	size_t tn = strnlen(m->text, RR_NET_EXT_TEXT_BYTES);
+
+	if (m->code == 0 || en > RR_NET_EXT_NAME_BYTES || !rr_ext_name_valid(m->ext) ||
+	    tn >= RR_NET_EXT_TEXT_BYTES) {
+		return RR_ERR_INVALID;
+	}
+
+	rr_put_le32(out, m->request_id);
+	rr_put_le32(out + 4, m->code);
+	out[8] = (uint8_t) en;
+	out[9] = 0;
+	rr_put_le16(out + 10, (uint16_t) tn);
+	memcpy(out + RR_NET_EXT_REJECTED_FIXED, m->ext, en);
+	memcpy(out + RR_NET_EXT_REJECTED_FIXED + en, m->text, tn);
+	*len = RR_NET_EXT_REJECTED_FIXED + en + tn;
+	return RR_OK;
+}
+
+rr_status_t rr_net_ext_rejected_decode(const uint8_t *body, size_t len, rr_net_ext_rejected_t *out)
+{
+	if (len < RR_NET_EXT_REJECTED_FIXED || body[9] != 0) {
+		return RR_ERR_CORRUPT;
+	}
+
+	size_t en = body[8];
+	size_t tn = rr_get_le16(body + 10);
+	uint32_t code = rr_get_le32(body + 4);
+
+	if (code == 0 || en == 0 || en > RR_NET_EXT_NAME_BYTES || tn >= RR_NET_EXT_TEXT_BYTES ||
+	    len != RR_NET_EXT_REJECTED_FIXED + en + tn) {
+		return RR_ERR_CORRUPT;
+	}
+
+	rr_net_ext_rejected_t m;
+
+	memset(&m, 0, sizeof(m));
+	m.request_id = rr_get_le32(body);
+	m.code = code;
+	memcpy(m.ext, body + RR_NET_EXT_REJECTED_FIXED, en);
+	memcpy(m.text, body + RR_NET_EXT_REJECTED_FIXED + en, tn);
+
+	if (!rr_ext_name_valid(m.ext)) {
+		return RR_ERR_CORRUPT;
+	}
+
+	*out = m;
+	return RR_OK;
+}
