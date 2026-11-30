@@ -16,7 +16,7 @@ static void usage(FILE *to)
 	      "Remove every rule of a principal in one change. PRINCIPAL is the exact pattern of the\n"
 	      "rules, as 'rr_acl' shows it. Needs admin on '*'.\n\n"
 	      "It refuses to remove the last rule that gives full admin (admin on '*'). Then only the\n"
-	      "[bootstrap] admin_principal of the servers can administer.\n\n"
+	      "[security] admin_principal of the servers can administer.\n\n"
 	      "Options:\n"
 	      "  --force      remove the last full-admin rule too\n"
 	      "  -h, --help   show this text\n\n",

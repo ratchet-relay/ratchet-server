@@ -625,15 +625,13 @@ static int test_cluster(void)
 		CHECK(strstr(err, "max_inflight_appends = ") != NULL);
 	}
 
+	snprintf(text, sizeof(text), "%s[cluster]\nbootstrap = true\n", base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK && cfg.global.bootstrap);
+	snprintf(text, sizeof(text), "%s[cluster]\nbootstrap = maybe\n", base);
+	CHECK(load(text, "/d") != RR_OK);
 	snprintf(text, sizeof(text), "%s[cluster]\nnon_voting = true\n", base);
-	CHECK(load(text, "/d") == RR_OK);
-	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
-	CHECK(strstr(err, "non_voting") != NULL);
-	snprintf(text, sizeof(text),
-	         "%s[cluster]\nnon_voting = true\npeers = 1=h:1\npeer_id_prefix = s/\nnode_id = 2\n",
-	         base);
-	CHECK(load(text, "/d") == RR_OK);
-	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK && cfg.global.non_voting);
+	CHECK(load(text, "/d") != RR_OK);
 
 	snprintf(text, sizeof(text), "%s[cluster]\nmax_frame_bytes = 1MB\n", base);
 	CHECK(load(text, "/d") == RR_OK);
@@ -650,7 +648,7 @@ static int test_cluster(void)
 	}
 
 	rr_config_defaults(&cfg);
-	CHECK(cfg.global.extension_count == 0 && !cfg.global.non_voting);
+	CHECK(cfg.global.extension_count == 0 && !cfg.global.bootstrap);
 	CHECK(cfg.global.max_frame_bytes == (256ull << 10));
 	CHECK(cfg.global.peer_queue_bytes == (64ull << 20) && cfg.global.peer_id_prefix[0] == '\0');
 	CHECK(cfg.global.max_inflight_appends == 4);
@@ -676,7 +674,7 @@ static int test_client_settings(void)
 
 	snprintf(text, sizeof(text),
 	         "%s[server]\naccept_clients = false\nmax_connections = 4091\n"
-	         "[bootstrap]\nadmin_principal = spiffe://example.org/rr/admin\n",
+	         "[security]\nadmin_principal = spiffe://example.org/rr/admin\n",
 	         base);
 	CHECK(load(text, "/d") == RR_OK);
 	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
@@ -696,9 +694,9 @@ static int test_client_settings(void)
 	                     "[server]\nmax_connections = 4000\nreserved_monitor_connections = 97\n",
 	                     "[server]\nclient_keepalive_ms = 999\n",
 	                     "[server]\nclient_keepalive_ms = 3600001\n",
-	                     "[bootstrap]\nadmin_principal = admin\n",
-	                     "[bootstrap]\nadmin_principal = spiffe://\n",
-	                     "[bootstrap]\nadmin_principal = spiffe://a b\n"};
+	                     "[security]\nadmin_principal = admin\n",
+	                     "[security]\nadmin_principal = spiffe://\n",
+	                     "[security]\nadmin_principal = spiffe://a b\n"};
 	const char *named[] = {"max_connections = ",
 	                       "max_connections = ",
 	                       "max_connections = ",
@@ -981,7 +979,7 @@ static int test_reload_classes(void)
 	    {"server", "tls_ca"},
 	    {"server", "peer_tls_ca"},
 	    {"cluster", "max_inflight_appends"},
-	    {"bootstrap", "admin_principal"},
+	    {"security", "admin_principal"},
 	    {"topic_defaults", "partitions"},
 	    {"topic_defaults", "segment_bytes"},
 	    {"topic_defaults", "retention"},

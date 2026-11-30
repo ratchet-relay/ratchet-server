@@ -123,6 +123,7 @@ static void make_config(int i)
 	uint32_t k = 0;
 
 	rr_config_defaults(c);
+	c->global.bootstrap = true;
 	g = &c->global;
 	g->node_id = (uint32_t) i + 1;
 	g->encryption_enabled = false;

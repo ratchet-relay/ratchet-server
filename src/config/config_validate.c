@@ -145,11 +145,6 @@ static rr_status_t validate_global(const rr_global_config_t *g, char *err, size_
 		            (unsigned long long) g->max_frame_bytes);
 	}
 
-	if (g->non_voting && g->peer_count == 0) {
-		return fail(err, err_len,
-		            "a non-voting node needs peers to join (non_voting = true, peers = '')");
-	}
-
 	if (g->max_inflight_appends < 1 || g->max_inflight_appends > 1024) {
 		return fail(err, err_len,
 		            "max_inflight_appends must be between 1 and 1024 (max_inflight_appends = %u)",

@@ -148,6 +148,7 @@ static void make_config(int i)
 	uint32_t k = 0;
 
 	rr_config_defaults(c);
+	c->global.bootstrap = true;
 	c->global.segment_bytes_min = 256;
 	g = &c->global;
 	g->node_id = (uint32_t) i + 1;
@@ -546,7 +547,7 @@ static int test_membership(void)
 	CHECK(ports[3] != 0);
 	CHECK(rr_dir_create(ROOT "/n4") == RR_OK);
 	make_config(3);
-	cfgs[3].global.non_voting = true;
+	cfgs[3].global.bootstrap = false;
 	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
 	CHECK(!rr_server_is_leader(srv[3]));
 

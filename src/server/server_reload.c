@@ -327,7 +327,7 @@ static const struct {
     {"consume", "batch_max_messages", apply_batch_max_messages},
     {"consume", "batch_bytes", apply_batch_bytes},
     {"consume", "batch_max_bytes", apply_batch_max_bytes},
-    {"bootstrap", "admin_principal", apply_admin_principal},
+    {"security", "admin_principal", apply_admin_principal},
     {"extensions", "extension", apply_extensions},
     {"server", "tls_cert", apply_tls},
     {"server", "tls_key", apply_tls},
