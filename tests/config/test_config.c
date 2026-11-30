@@ -141,7 +141,7 @@ static int test_example_file(void)
 	CHECK(cfg.global.node_id == 1 && cfg.global.peer_count == 0);
 	CHECK(strcmp(cfg.global.peer_id_prefix, "spiffe://example.org/rr/node/") == 0);
 	CHECK(cfg.global.peer_queue_bytes == (64ull << 20));
-	CHECK(cfg.global.client_listener && cfg.global.max_connections == 256);
+	CHECK(cfg.global.accept_clients && cfg.global.max_connections == 256);
 	CHECK(cfg.global.client_keepalive_ms == 30000);
 	CHECK(cfg.global.admin_principal[0] == '\0');
 	CHECK(strcmp(cfg.global.peer_tls_ca_path, RR_EXAMPLE_ETC "/tls/nodes-ca.pem") == 0);
@@ -662,7 +662,7 @@ static int test_client_settings(void)
 	char text[512];
 
 	rr_config_defaults(&cfg);
-	CHECK(!cfg.global.client_listener && cfg.global.max_connections == 256);
+	CHECK(cfg.global.accept_clients && cfg.global.max_connections == 256);
 	CHECK(cfg.global.admin_principal[0] == '\0' && cfg.global.peer_tls_ca_path[0] == '\0');
 
 	snprintf(text, sizeof(text), "%s[server]\npeer_tls_ca = nodes.pem\n", base);
@@ -671,12 +671,13 @@ static int test_client_settings(void)
 	CHECK(strcmp(cfg.global.peer_tls_ca_path, "/d/nodes.pem") == 0);
 
 	snprintf(text, sizeof(text),
-	         "%s[server]\nclient_listener = true\nmax_connections = 4096\n"
+	         "%s[server]\naccept_clients = false\nmax_connections = 4096\n"
 	         "[bootstrap]\nadmin_principal = spiffe://example.org/rr/admin\n",
 	         base);
 	CHECK(load(text, "/d") == RR_OK);
 	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
-	CHECK(cfg.global.client_listener && cfg.global.max_connections == 4096);
+	CHECK(!cfg.global.accept_clients && cfg.global.max_connections == 4096);
+	CHECK(rr_config_reload_class("server", "accept_clients") == RR_RELOAD_LIVE);
 	CHECK(strcmp(cfg.global.admin_principal, "spiffe://example.org/rr/admin") == 0);
 
 	snprintf(text, sizeof(text), "%s[server]\nclient_keepalive_ms = 0\n", base);
@@ -976,6 +977,7 @@ static int test_reload_classes(void)
 	    {"topic_defaults", "time_index_interval_ms"},
 	    {"topic_defaults", "encryption"},
 	    {"server", "max_connections"},
+	    {"server", "accept_clients"},
 	    {"server", "client_keepalive_ms"},
 	    {"transactions", "txn_max_bytes"},
 	    {"transactions", "txn_max_messages"},

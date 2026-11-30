@@ -84,10 +84,8 @@ rr_status_t rr_server_net_ensure(struct rr_server *srv)
 
 	rr_net_client_hooks_t hooks = {0};
 
-	if (g->client_listener) {
-		rr_server_clients_hooks(srv, &hooks);
-		ncfg.clients = &hooks;
-	}
+	rr_server_clients_hooks(srv, &hooks);
+	ncfg.clients = &hooks;
 
 	rr_status_t st = rr_net_peers_start(&ncfg, &srv->net);
 
@@ -110,7 +108,7 @@ rr_status_t rr_server_start_net(struct rr_server *srv)
 {
 	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
 	size_t count = rr_consensus_members(srv->consensus, members, RR_CONSENSUS_MEMBERS_MAX);
-	rr_status_t st = srv->cfg.global.client_listener ? rr_server_net_ensure(srv) : RR_OK;
+	rr_status_t st = srv->cfg.global.listener ? rr_server_net_ensure(srv) : RR_OK;
 
 	for (size_t i = 0; i < count && i < RR_CONSENSUS_MEMBERS_MAX && st == RR_OK; i++) {
 		if (members[i].id == (int32_t) srv->cfg.global.node_id || members[i].port == 0) {

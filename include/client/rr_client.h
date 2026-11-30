@@ -58,7 +58,8 @@ typedef enum rrc_server_error {
 	RRC_SRV_CONFLICT = 22,         /* a prepare holds a message id that is already taken */
 	RRC_SRV_EXT_MISSING = 23,      /* an extension is not loaded on a node */
 	RRC_SRV_EXT_UNKNOWN_OP = 24,   /* no such extension or op, or not enabled on the topic */
-	RRC_SRV_EXT_FAILED = 25 /* an extension of the topic failed on this node: publishes refused */
+	RRC_SRV_EXT_FAILED = 25, /* an extension of the topic failed on this node: publishes refused */
+	RRC_SRV_NOT_ACCEPTING = 26 /* this node takes no clients without admin or monitor: try another */
 } rrc_server_error_t;
 
 typedef struct rrc_conn rrc_conn_t;

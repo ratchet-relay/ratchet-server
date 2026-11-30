@@ -210,6 +210,7 @@ typedef struct conn_state {
 	size_t feed_next; /* where the next round of polling starts */
 	rr_wakeup_t wake; /* registered with the clients while wake_on is set */
 	bool wake_on;
+	bool off_checked; /* restricted is set and this connection was checked since */
 } conn_state_t;
 
 /* Register a wake-up when the first feed opens. Without one the loop polls the feeds. */
@@ -405,6 +406,43 @@ static void release_feeds(const client_t *k, conn_state_t *st)
 	st->feed_count = 0;
 }
 
+/* True when the connection may stay: no restriction, or the principal is let in by admit. */
+static bool admitted(const client_t *k, const rr_net_client_slot_t *s)
+{
+	if (!atomic_load(&k->cl->restricted)) {
+		return true;
+	}
+
+	return k->cl->hooks.admit != NULL && k->cl->hooks.admit(k->cl->hooks.ctx, s->principal);
+}
+
+/* Look at the restriction once per change to restricted. False when the connection must close. */
+static bool still_admitted(const client_t *k, const rr_net_client_slot_t *s, conn_state_t *st)
+{
+	if (!atomic_load(&k->cl->restricted)) {
+		st->off_checked = false;
+		return true;
+	}
+
+	if (st->off_checked) {
+		return true;
+	}
+
+	st->off_checked = true;
+
+	if (admitted(k, s)) {
+		return true;
+	}
+
+	RR_LOG_DEBUG("closing client session %llu: the node does not accept clients",
+	             (unsigned long long) s->session_id);
+
+	bool sent = send_error(k, RR_NET_ERR_NOT_ACCEPTING);
+
+	RR_UNUSED(sent);
+	return false;
+}
+
 /* One connection. Reads requests, answers them and pushes feed frames until it ends. */
 static void serve_loop(const client_t *k, const rr_net_client_slot_t *s)
 {
@@ -421,7 +459,8 @@ static void serve_loop(const client_t *k, const rr_net_client_slot_t *s)
 		bool progress = false;
 		rr_wait_result_t res;
 
-		if (!intake(k, s, &st, &progress) || !push_feeds(k, &st, &progress)) {
+		if (!still_admitted(k, s, &st) || !intake(k, s, &st, &progress) ||
+		    !push_feeds(k, &st, &progress)) {
 			break;
 		}
 
@@ -463,6 +502,10 @@ static bool serve(rr_net_clients_t *cl, rr_net_client_slot_t *s)
 		             (unsigned long long) s->session_id, (unsigned) s->hello.version,
 		             (unsigned) RR_NET_CLIENT_VERSION);
 		bool sent = send_error(&k, RR_NET_ERR_BAD_REQUEST);
+
+		RR_UNUSED(sent);
+	} else if (!admitted(&k, s)) {
+		bool sent = send_error(&k, RR_NET_ERR_NOT_ACCEPTING);
 
 		RR_UNUSED(sent);
 	} else if (send_hello(&k, s)) {

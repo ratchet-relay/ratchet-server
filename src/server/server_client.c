@@ -809,6 +809,11 @@ static void dispatch(struct rr_server *srv, client_req_t *req)
 		case RR_NET_FRAME_HEALTH:
 			rr_srvhealth_handle(srv, req);
 			break;
+		case RR_SRVCL_ADMIT:
+			req->admitted = rr_server_authorize(srv, req->principal, "*", RR_ACL_MONITOR) ||
+			                rr_server_authorize(srv, req->principal, "*", RR_ACL_ADMIN);
+			rr_srvcl_complete(srv, req);
+			break;
 		case RR_NET_FRAME_NODE_LIST:
 			rr_srvhealth_node_list(srv, req);
 			break;
@@ -1024,6 +1029,21 @@ static void feed_release(void *ctx, void *feed)
 	rr_delivery_release(feed);
 }
 
+/* Client thread. A principal with monitor or admin on "*" may use a node that accepts no clients.
+ */
+static bool client_admit(void *ctx, const char *principal)
+{
+	client_req_t req = {0};
+	rr_net_client_reply_t reply;
+
+	memset(&reply, 0, sizeof(reply));
+	req.principal = principal;
+	req.type = RR_SRVCL_ADMIT;
+	req.reply = &reply;
+	submit(ctx, &req, 0);
+	return req.done && req.admitted;
+}
+
 /* The session is over: the Raft thread drops its open transaction. */
 static void client_closed(void *ctx, uint64_t session_id)
 {
@@ -1062,6 +1082,8 @@ void rr_server_clients_hooks(struct rr_server *srv, rr_net_client_hooks_t *out)
 {
 	out->handle = client_handle;
 	out->closed = client_closed;
+	out->admit = client_admit;
+	out->restricted = !srv->cfg.global.accept_clients;
 	out->feed_next = feed_next;
 	out->feed_release = feed_release;
 	out->max_connections = srv->cfg.global.max_connections;

@@ -16,6 +16,7 @@ void rr_config_defaults(rr_config_t *cfg)
 	g->max_frame_bytes = 256ull << 10;
 	snprintf(g->listen_addr, sizeof(g->listen_addr), "0.0.0.0");
 	g->listen_port = 7443;
+	g->accept_clients = true;
 	g->max_connections = 256;
 	g->client_keepalive_ms = 30000;
 	snprintf(g->pid_file, sizeof(g->pid_file), "%s", RR_DEFAULT_PID_FILE);

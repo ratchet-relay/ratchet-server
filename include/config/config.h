@@ -67,11 +67,11 @@ typedef struct rr_global_config {
 
 	char listen_addr[64];
 	uint16_t listen_port;
+	bool accept_clients; /* false: only admin and monitor principals may connect as clients */
 	char tls_cert_path[RR_PATH_MAX];
 	char tls_key_path[RR_PATH_MAX];
 	char tls_ca_path[RR_PATH_MAX];
 	char peer_tls_ca_path[RR_PATH_MAX];     /* CA of node certificates. Empty means tls_ca */
-	bool client_listener;                   /* serve the client protocol on the listener */
 	uint32_t max_connections;               /* 1 to 4096: client connections */
 	uint32_t client_keepalive_ms;           /* 0, or 1 s to 1 h: ping a silent client connection */
 	char admin_principal[RR_PRINCIPAL_MAX]; /* empty or a SPIFFE ID with admin rights */
@@ -79,6 +79,7 @@ typedef struct rr_global_config {
 	uint64_t total_allocated_memory; /* 0 is auto (75% of the machine), else 256 MB or more */
 	uint64_t total_extension_memory; /* 0 is auto (10% of the total, 32 MB or more), below total */
 	uint64_t extension_pool_bytes;   /* not a setting: rrd sets the resolved pool. 0 means 64 MB */
+	bool listener; /* not a setting: rrd and tests that serve clients set it. Off: no listener */
 
 	char data_dir[RR_PATH_MAX];
 	char txlog_dir[RR_PATH_MAX];

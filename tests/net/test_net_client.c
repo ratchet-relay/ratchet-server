@@ -277,7 +277,7 @@ static int test_live_limits(void)
 	rrt_client_t c;
 	rrt_client_t d;
 	rr_net_server_hello_t h;
-	rr_net_client_limits_t lim = {0, 1, 0, 7, 0};
+	rr_net_client_limits_t lim = {0, 1, 0, 7, 0, false};
 
 	CHECK(start(&hooks, &p, &port) == 0);
 	CHECK(open_client(&a, port, "client") == 0 && send_hello(&a, RR_NET_CLIENT_VERSION) == 0);

@@ -37,7 +37,8 @@ rr_net_clients_t *rr_net_clients_create(const rr_net_client_hooks_t *hooks,
 	cl->cap = hooks->max_connections;
 
 	rr_net_client_limits_t lim = {hooks->keepalive_ms, hooks->max_connections, hooks->txn_max_bytes,
-	                              hooks->txn_max_messages, hooks->txn_timeout_ms};
+	                              hooks->txn_max_messages, hooks->txn_timeout_ms,
+	                              hooks->restricted};
 
 	rr_net_clients_set_limits(cl, &lim);
 	cl->stopping = stopping;
@@ -68,6 +69,7 @@ void rr_net_clients_set_limits(rr_net_clients_t *cl, const rr_net_client_limits_
 	atomic_store(&cl->txn_max_bytes, lim->txn_max_bytes);
 	atomic_store(&cl->txn_max_messages, lim->txn_max_messages);
 	atomic_store(&cl->txn_timeout_ms, lim->txn_timeout_ms);
+	atomic_store(&cl->restricted, lim->restricted);
 }
 
 static void reap(rr_net_clients_t *cl)

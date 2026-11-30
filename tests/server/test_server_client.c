@@ -204,7 +204,7 @@ static void make_config(int i, int nodes, const char *admin)
 	g->txlog_file_bytes = 1u << 20;
 	g->checkpoint_interval_ms = 50;
 	g->txlog_retain_bytes = 0;
-	g->client_listener = true;
+	g->listener = true;
 	g->max_connections = 8;
 	snprintf(g->admin_principal, sizeof(g->admin_principal), "%s", admin);
 	snprintf(g->listen_addr, sizeof(g->listen_addr), "127.0.0.1");
@@ -976,6 +976,26 @@ static int alter_max(rrt_client_t *c, uint32_t rid, const char *name, uint32_t v
 	return 0;
 }
 
+static int health_for(rrt_client_t *c, uint32_t rid, reply_t *r)
+{
+	uint8_t body[RR_NET_HEALTH_BYTES];
+
+	rr_net_health_encode(rid, body);
+	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_HEALTH, body, sizeof(body)) == 0);
+	return recv_reply(c, r);
+}
+
+static int is_health(const reply_t *r, uint32_t rid, uint8_t state, uint32_t reasons)
+{
+	rr_net_health_ok_t ok;
+
+	return r->type == RR_NET_FRAME_HEALTH_OK &&
+	       rr_net_health_ok_decode(r->body, r->len, &ok) == RR_OK && ok.request_id == rid &&
+	       ok.state == state && ok.reasons == reasons;
+}
+
+static int reload_accept = 1;
+
 /* Write a config that matches the running node except for the transaction message limit. */
 static int write_reload_conf(uint32_t txn_messages)
 {
@@ -983,13 +1003,14 @@ static int write_reload_conf(uint32_t txn_messages)
 
 	CHECK(f != NULL);
 	fprintf(f,
-	        "[cluster]\nnode_id = 1\npeer_id_prefix = %s\n\n[server]\nclient_listener = true\n"
-	        "listen_addr = 127.0.0.1\nlisten_port = %u\nmax_connections = 8\n"
+	        "[cluster]\nnode_id = 1\npeer_id_prefix = %s\n\n[server]\n"
+	        "listen_addr = 127.0.0.1\naccept_clients = %s\nlisten_port = %u\nmax_connections = 8\n"
 	        "tls_cert = %s/node1.crt\ntls_key = %s/node1.key\ntls_ca = %s/ca.crt\n\n"
 	        "[bootstrap]\nadmin_principal = %s\n\n[security]\nencryption = "
 	        "false\n\n[transactions]\ntxn_timeout_ms = 400\n"
 	        "txn_max_messages = %u\n",
-	        PREFIX, (unsigned) ports[0], ROOT, ROOT, ROOT, ADMIN, (unsigned) txn_messages);
+	        PREFIX, reload_accept ? "true" : "false", (unsigned) ports[0], ROOT, ROOT, ROOT, ADMIN,
+	        (unsigned) txn_messages);
 	fclose(f);
 	return 0;
 }
@@ -1039,6 +1060,69 @@ static int test_reload_limits(void)
 	reload_conf = NULL;
 	limit_messages = 0;
 	limit_timeout_ms = 0;
+	return 0;
+}
+
+/* A new connection of this principal gets NOT_ACCEPTING in place of the hello. */
+static int refused_as(const char *who)
+{
+	rrt_client_t c;
+	char cert[128];
+	char key[128];
+	uint8_t body[RR_NET_CLIENT_HELLO_BYTES];
+	rr_net_client_hello_t h = {RR_NET_CLIENT_VERSION, 0};
+	reply_t r;
+
+	snprintf(cert, sizeof(cert), ROOT "/%s.crt", who);
+	snprintf(key, sizeof(key), ROOT "/%s.key", who);
+	CHECK(rrt_client_open(&c, ports[0], cert, key, ROOT "/ca.crt") == 0);
+	rr_net_client_hello_encode(&h, body);
+	CHECK(rrt_client_send_frame(&c, RR_NET_FRAME_CLIENT_HELLO, body, sizeof(body)) == 0);
+	CHECK(recv_reply(&c, &r) == 0);
+	CHECK(is_error(&r, 0, RR_NET_ERR_NOT_ACCEPTING));
+	rrt_client_close(&c);
+	return 0;
+}
+
+/* accept_clients = false closes and refuses clients without admin or monitor, with no restart. */
+static int test_accept_clients(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+
+	clean_nodes();
+	reload_conf = ROOT "/reload.conf";
+	reload_accept = 1;
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(write_reload_conf(3) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(health_for(&admin, 1, &r) == 0 && is_health(&r, 1, RR_NET_HEALTH_STATE_OK, 0));
+
+	reload_accept = 0;
+	CHECK(write_reload_conf(3) == 0);
+	rr_server_request_reload(srv[0]);
+	sleep_ms(500);
+
+	/* The open connection of the user is told and closed. The admin keeps working. */
+	CHECK(recv_reply(&user, &r) == 0);
+	CHECK(is_error(&r, 0, RR_NET_ERR_NOT_ACCEPTING));
+	rrt_client_close(&user);
+	CHECK(health_for(&admin, 2, &r) == 0 && is_health(&r, 2, RR_NET_HEALTH_STATE_OK, 0));
+	CHECK(refused_as("user") == 0);
+
+	/* A monitor right lets the principal in. */
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 3, 0, RR_NET_ACL_MONITOR, USER, "*", &r) == 0);
+	CHECK(is_acl_ok(&r, 3, 1));
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(health_for(&user, 4, &r) == 0 && is_health(&r, 4, RR_NET_HEALTH_STATE_OK, 0));
+
+	rrt_client_close(&user);
+	rrt_client_close(&admin);
+	stop_nodes(1);
+	reload_conf = NULL;
+	reload_accept = 1;
 	return 0;
 }
 
@@ -4651,24 +4735,6 @@ static int test_ext_failed(void)
 	return 0;
 }
 
-static int health_for(rrt_client_t *c, uint32_t rid, reply_t *r)
-{
-	uint8_t body[RR_NET_HEALTH_BYTES];
-
-	rr_net_health_encode(rid, body);
-	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_HEALTH, body, sizeof(body)) == 0);
-	return recv_reply(c, r);
-}
-
-static int is_health(const reply_t *r, uint32_t rid, uint8_t state, uint32_t reasons)
-{
-	rr_net_health_ok_t ok;
-
-	return r->type == RR_NET_FRAME_HEALTH_OK &&
-	       rr_net_health_ok_decode(r->body, r->len, &ok) == RR_OK && ok.request_id == rid &&
-	       ok.state == state && ok.reasons == reasons;
-}
-
 static int node_list_for(rrt_client_t *c, uint32_t rid, reply_t *r)
 {
 	uint8_t body[RR_NET_NODE_LIST_BYTES];
@@ -4782,6 +4848,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_health();
+	}
+
+	if (rc == 0) {
+		rc = test_accept_clients();
 	}
 
 	if (rc == 0) {

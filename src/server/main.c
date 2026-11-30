@@ -278,6 +278,8 @@ int main(int argc, char **argv)
 		return 0;
 	}
 
+	cfg.global.listener = true;
+
 	if (check_only) {
 		printf("rrd: config ok (%s)\n", path != NULL ? path : rr_config_default_path());
 		return 0;
