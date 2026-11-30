@@ -22,6 +22,7 @@
 #include "platform/socket.h"
 #include "platform/thread.h"
 #include "server/server.h"
+#include "storage/extblob.h"
 #include "storage/segment.h"
 #include "storage/segment_files.h"
 #include "storage/seqindex.h"
@@ -1458,14 +1459,13 @@ static uint8_t cmd_out[RR_NET_EXT_COMMAND_FIXED + 63 + 31 + RR_NET_TOPIC_NAME_BY
 static uint8_t cmd_in[RR_NET_EXT_COMMAND_OK_FIXED + RR_NET_EXT_COMMAND_BODY_MAX];
 
 /* Sends EXT_COMMAND with a body of len bytes 'x' and reads the reply into cmd_in. */
-static int ext_cmd(rrt_client_t *c, uint32_t rid, const char *ext, const char *op,
-                   const char *topic, size_t len, uint8_t *type, size_t *got)
+static int ext_cmd_body(rrt_client_t *c, uint32_t rid, const char *ext, const char *op,
+                        const char *topic, const uint8_t *data, size_t len, uint8_t *type,
+                        size_t *got)
 {
-	static uint8_t body[RR_NET_EXT_COMMAND_BODY_MAX];
-	rr_net_ext_command_t m = {.request_id = rid, .body = body, .body_len = len};
+	rr_net_ext_command_t m = {.request_id = rid, .body = data, .body_len = len};
 	size_t n = 0;
 
-	memset(body, 'x', len);
 	snprintf(m.ext, sizeof(m.ext), "%s", ext);
 	snprintf(m.op, sizeof(m.op), "%s", op);
 	snprintf(m.topic, sizeof(m.topic), "%s", topic);
@@ -1473,6 +1473,15 @@ static int ext_cmd(rrt_client_t *c, uint32_t rid, const char *ext, const char *o
 	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_EXT_COMMAND, cmd_out, n) == 0);
 	CHECK(rrt_client_recv_frame(c, type, cmd_in, sizeof(cmd_in), got) == 0);
 	return 0;
+}
+
+static int ext_cmd(rrt_client_t *c, uint32_t rid, const char *ext, const char *op,
+                   const char *topic, size_t len, uint8_t *type, size_t *got)
+{
+	static uint8_t body[RR_NET_EXT_COMMAND_BODY_MAX];
+
+	memset(body, 'x', len);
+	return ext_cmd_body(c, rid, ext, op, topic, body, len, type, got);
 }
 
 /* The reply is an ERROR frame with this code. */
@@ -1565,6 +1574,51 @@ static int test_ext_command(void)
 	CHECK(cmd_is_error(type, got, 25, RR_NET_ERR_INTERNAL));
 	CHECK(ext_cmd(&user, 26, "test_cmds", "echo", "orders", 3, &type, &got) == 0);
 	CHECK(type == RR_NET_FRAME_EXT_COMMAND_OK);
+
+	/* propose_blob: the handler replaces the blob and the extension version moves. */
+	{
+		uint8_t put[4 + 3] = {2, 0, 0, 0, 'a', 'b', 'c'};
+		uint8_t *blob = NULL;
+		size_t blob_len = 0;
+
+		CHECK(ext_cmd_body(&admin, 30, "test_cmds", "put", "orders", put, sizeof(put), &type,
+		                   &got) == 0);
+		CHECK(type == RR_NET_FRAME_EXT_COMMAND_OK &&
+		      rr_net_ext_command_ok_decode(cmd_in, got, &ok) == RR_OK);
+		CHECK(ok.code == 0 && ok.reply_len == 4 && ok.reply[0] == 3);
+		CHECK(rr_extblob_read(ROOT "/n1", id, "test_cmds", &blob, &blob_len) == RR_OK);
+		CHECK(blob_len == 3 && memcmp(blob, "abc", 3) == 0);
+		rr_free(blob);
+
+		/* The same version again is stale. */
+		CHECK(ext_cmd_body(&admin, 31, "test_cmds", "put", "orders", put, sizeof(put), &type,
+		                   &got) == 0);
+		CHECK(type == RR_NET_FRAME_EXT_COMMAND_OK &&
+		      rr_net_ext_command_ok_decode(cmd_in, got, &ok) == RR_OK);
+		CHECK(ok.code == -RR_EXT_PROPOSE_CONFLICT);
+
+		put[0] = 3;
+		put[4] = 'z';
+		CHECK(ext_cmd_body(&admin, 32, "test_cmds", "put", "orders", put, sizeof(put), &type,
+		                   &got) == 0);
+		CHECK(type == RR_NET_FRAME_EXT_COMMAND_OK &&
+		      rr_net_ext_command_ok_decode(cmd_in, got, &ok) == RR_OK);
+		CHECK(ok.code == 0 && ok.reply[0] == 4);
+		CHECK(rr_extblob_read(ROOT "/n1", id, "test_cmds", &blob, &blob_len) == RR_OK);
+		CHECK(blob_len == 3 && memcmp(blob, "zbc", 3) == 0);
+		rr_free(blob);
+
+		/* More than 4 MB, and a global op that has no topic to write. */
+		CHECK(ext_cmd(&admin, 33, "test_cmds", "big", "orders", 0, &type, &got) == 0);
+		CHECK(type == RR_NET_FRAME_EXT_COMMAND_OK &&
+		      rr_net_ext_command_ok_decode(cmd_in, got, &ok) == RR_OK);
+		CHECK(ok.code == -RR_EXT_PROPOSE_TOO_BIG);
+		CHECK(ext_cmd_body(&admin, 34, "test_cmds", "putg", "", put, sizeof(put), &type, &got) ==
+		      0);
+		CHECK(type == RR_NET_FRAME_EXT_COMMAND_OK &&
+		      rr_net_ext_command_ok_decode(cmd_in, got, &ok) == RR_OK);
+		CHECK(ok.code == -RR_EXT_PROPOSE_INVALID);
+	}
 
 	rrt_client_close(&user);
 	rrt_client_close(&admin);

@@ -15,6 +15,17 @@
  * A client request lives on the stack of its client thread, which waits until done is set. The Raft
  * thread owns it from the queue until it calls rr_srvcl_complete.
  */
+/* A propose_blob call of an extension handler, queued as a request of type RR_SRVCL_EXT_PROPOSE. */
+typedef struct rr_srvext_propose {
+	const char *ext;
+	const char *topic;
+	uint32_t expected_version;
+	const uint8_t *blob;
+	size_t len;
+	int status;           /* RR_EXT_PROPOSE_*, 0 on success: set by the Raft thread */
+	uint32_t new_version; /* after the change */
+} rr_srvext_propose_t;
+
 typedef struct client_req {
 	struct client_req *next;
 	const char *principal;
@@ -25,6 +36,7 @@ typedef struct client_req {
 	rr_net_client_reply_t *reply;
 	bool done;    /* guarded by cl_mu */
 	bool ext_run; /* an EXT_COMMAND that passed the checks: the client thread runs it */
+	rr_srvext_propose_t *propose; /* the call of a request of type RR_SRVCL_EXT_PROPOSE */
 
 	/* A request that waits for its log entry to be applied. Raft thread. */
 	uint32_t request_id;
@@ -76,6 +88,9 @@ void rr_srvhook_commit_after(client_req_t *req, int result);
 /* The type of the request that tells the server a session has ended. It has no reply. */
 #define RR_SRVCL_CLOSE 0u
 
+/* The type of the request that an extension handler queues to propose a blob. No frame has it. */
+#define RR_SRVCL_EXT_PROPOSE 250u
+
 /* A request that waits for its log entry is answered BUSY when it is not done by then. */
 #define CLIENT_PENDING_US (10ull * 1000000ull)
 
@@ -96,7 +111,18 @@ void rr_srvcl_complete(struct rr_server *srv, client_req_t *req);
  * client thread, after the request is complete, and fills the reply.
  */
 void rr_srvextcmd_check(struct rr_server *srv, client_req_t *req);
-void rr_srvextcmd_run(client_req_t *req);
+void rr_srvextcmd_run(struct rr_server *srv, client_req_t *req);
+
+/*
+ * propose_blob of an extension handler (server_extcmd.c). The client thread queues a request and
+ * waits. The Raft thread proposes the entry (rr_srvextcmd_propose) and the pending check answers it
+ * when the entry is applied (rr_srvextcmd_propose_answer).
+ */
+void rr_srvextcmd_propose(struct rr_server *srv, client_req_t *req);
+void rr_srvextcmd_propose_answer(struct rr_server *srv, client_req_t *req);
+
+/* Client thread. Queue the request and block until the Raft thread has answered it. */
+void rr_srvcl_submit(struct rr_server *srv, client_req_t *req, uint32_t rid);
 
 /* Point the client at the leader, or tell it that no leader is known. */
 void rr_srvcl_redirect(struct rr_server *srv, uint32_t request_id, rr_net_client_reply_t *reply);

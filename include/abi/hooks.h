@@ -92,6 +92,23 @@ rr_status_t rr_hooks_command_call(const char *ext, const char *op, const char *t
                                   uint8_t *reply, size_t reply_cap,
                                   rr_ext_command_result_t *result);
 
+/*
+ * What a handler may call back into the server. propose runs the host side of propose_blob for
+ * the topic of the command: it returns 0 or a RR_EXT_PROPOSE_* code. It is called on the thread of
+ * the handler and may block.
+ */
+typedef struct rr_hooks_call {
+	int (*propose)(void *ctx, const char *ext, const char *topic, uint32_t expected_version,
+	               const uint8_t *blob, size_t len, uint32_t *new_version);
+	void *ctx;
+} rr_hooks_call_t;
+
+/* As rr_hooks_command_call. With call NULL, propose_blob returns RR_EXT_PROPOSE_INVALID. */
+rr_status_t rr_hooks_command_run(const char *ext, const char *op, const char *topic,
+                                 const char *principal, const uint8_t *body, size_t body_len,
+                                 uint8_t *reply, size_t reply_cap, const rr_hooks_call_t *call,
+                                 rr_ext_command_result_t *result);
+
 /* Sets ev->start_us. Returns RR_EXT_REJECT when a hook rejected. */
 int rr_hooks_before_publish(rr_ext_publish_event_t *ev, uint32_t topic_mask);
 

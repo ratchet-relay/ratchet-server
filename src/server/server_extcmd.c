@@ -5,6 +5,7 @@
 #include "core/mem.h"
 #include "format/acl.h"
 #include "format/ext_payload.h"
+#include "platform/clock.h"
 #include "server_client_internal.h"
 
 _Static_assert(RR_EXT_ACTION_CONSUME == RR_ACL_CONSUME, "the API action is the ACL action");
@@ -71,8 +72,107 @@ void rr_srvextcmd_check(struct rr_server *srv, client_req_t *req)
 	rr_srvcl_complete(srv, req);
 }
 
+static int propose_code(rr_status_t st)
+{
+	switch (st) {
+		case RR_OK:
+			return 0;
+		case RR_ERR_DENIED:
+			return RR_EXT_PROPOSE_NOT_LEADER;
+		case RR_ERR_EXT_MISSING:
+		case RR_ERR_NOT_FOUND:
+			return RR_EXT_PROPOSE_NOT_ENABLED;
+		case RR_ERR_CONFLICT:
+			return RR_EXT_PROPOSE_CONFLICT;
+		case RR_ERR_LIMIT:
+			return RR_EXT_PROPOSE_TOO_BIG;
+		case RR_ERR_TIMEOUT:
+		case RR_ERR_NOMEM:
+			return RR_EXT_PROPOSE_BUSY;
+		default:
+			return RR_EXT_PROPOSE_INVALID;
+	}
+}
+
+/*
+ * Raft thread. Propose the blob and wait in cl_pending, like a topic change. Any answer here other
+ * than a proposal that waits completes the request.
+ */
+void rr_srvextcmd_propose(struct rr_server *srv, client_req_t *req)
+{
+	rr_srvext_propose_t *p = req->propose;
+	uint64_t now = 0;
+
+	if (rr_srvcl_pending_busy(srv, req)) {
+		return;
+	}
+
+	rr_status_t st = rr_server_topic_ext_blob(srv, p->ext, p->topic, p->expected_version, p->blob,
+	                                          p->len, &req->index, &req->topic_id);
+
+	if (st == RR_OK && rr_clock_monotonic_us(&now) != RR_OK) {
+		st = RR_ERR_IO;
+	}
+
+	if (st != RR_OK) {
+		p->status = propose_code(st);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
+	req->deadline_us = now + CLIENT_PENDING_US;
+	srv->cl_pending = req;
+}
+
+/* Raft thread. The entry is applied: the call succeeded when the version of the topic moved. */
+void rr_srvextcmd_propose_answer(struct rr_server *srv, client_req_t *req)
+{
+	rr_srvext_propose_t *p = req->propose;
+	rr_topic_def_t def;
+
+	if (rr_apply_topic_def(srv->replay.apply, req->topic_id, &def) != RR_OK) {
+		p->status = RR_EXT_PROPOSE_NOT_ENABLED;
+	} else if (def.ext_version > p->expected_version) {
+		p->new_version = def.ext_version;
+		p->status = 0;
+	} else {
+		p->status = RR_EXT_PROPOSE_CONFLICT;
+	}
+}
+
+/* Client thread, inside a handler: hand the call to the Raft thread and wait for it. */
+static int client_propose(void *ctx, const char *ext, const char *topic, uint32_t expected_version,
+                          const uint8_t *blob, size_t len, uint32_t *new_version)
+{
+	rr_srvext_propose_t p = {.ext = ext,
+	                         .topic = topic,
+	                         .expected_version = expected_version,
+	                         .blob = blob,
+	                         .len = len,
+	                         .status = RR_EXT_PROPOSE_BUSY};
+	rr_net_client_reply_t *reply = rr_alloc(RR_MEM_EXT, sizeof(*reply));
+	client_req_t req = {0};
+
+	if (reply == NULL) {
+		return RR_EXT_PROPOSE_BUSY;
+	}
+
+	memset(reply, 0, sizeof(*reply));
+	req.type = RR_SRVCL_EXT_PROPOSE;
+	req.reply = reply;
+	req.propose = &p;
+	rr_srvcl_submit(ctx, &req, 0);
+	rr_free(reply);
+
+	if (p.status == 0) {
+		*new_version = p.new_version;
+	}
+
+	return p.status;
+}
+
 /* Client thread, after the Raft thread passed the request. Fills the reply. */
-void rr_srvextcmd_run(client_req_t *req)
+void rr_srvextcmd_run(struct rr_server *srv, client_req_t *req)
 {
 	rr_net_ext_command_t m;
 	rr_ext_command_result_t res;
@@ -91,9 +191,10 @@ void rr_srvextcmd_run(client_req_t *req)
 		return;
 	}
 
-	rr_status_t st =
-	    rr_hooks_command_call(m.ext, m.op, m.topic, req->principal, m.body, m.body_len,
-	                          buf + RR_NET_EXT_COMMAND_OK_FIXED, RR_NET_EXT_COMMAND_BODY_MAX, &res);
+	rr_hooks_call_t call = {.propose = client_propose, .ctx = srv};
+	rr_status_t st = rr_hooks_command_run(m.ext, m.op, m.topic, req->principal, m.body, m.body_len,
+	                                      buf + RR_NET_EXT_COMMAND_OK_FIXED,
+	                                      RR_NET_EXT_COMMAND_BODY_MAX, &call, &res);
 
 	if (st == RR_ERR_NOT_FOUND) {
 		rr_srvcl_set_error(reply, m.request_id, RR_NET_ERR_EXT_UNKNOWN_OP);

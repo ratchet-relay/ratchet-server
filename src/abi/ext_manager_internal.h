@@ -96,6 +96,10 @@ const struct rr_ext_manager *rr_hooks_manager(void);
 /* register_command of the host table (ext_command.c). */
 int rr_ext_command_register(void *host_ctx, const rr_ext_command_def_t *def);
 
+/* propose_blob of the host table (ext_command.c). */
+int rr_ext_propose_blob(void *host_ctx, uint32_t expected_version, const void *blob, size_t len,
+                        uint32_t *new_version);
+
 /* Local files (ext_files.c). init needs the name of the slot. destroy may follow a failed init. */
 void rr_ext_files_init(ext_slot_t *slot, const char *base_dir);
 void rr_ext_files_destroy(ext_slot_t *slot);

@@ -252,6 +252,8 @@ static void check_pending(struct rr_server *srv)
 			answer_alter(srv, req);
 		} else if (req->type == RR_NET_FRAME_TOPIC_EXT) {
 			answer_ext(srv, req);
+		} else if (req->type == RR_SRVCL_EXT_PROPOSE) {
+			rr_srvextcmd_propose_answer(srv, req);
 		} else {
 			answer_acl(srv, req);
 		}
@@ -802,6 +804,9 @@ static void dispatch(struct rr_server *srv, client_req_t *req)
 		case RR_NET_FRAME_EXT_COMMAND:
 			rr_srvextcmd_check(srv, req);
 			break;
+		case RR_SRVCL_EXT_PROPOSE:
+			rr_srvextcmd_propose(srv, req);
+			break;
 		case RR_NET_FRAME_SUBSCRIBE:
 			rr_srvsub_subscribe(srv, req);
 			break;
@@ -910,6 +915,11 @@ static void submit(struct rr_server *srv, client_req_t *req, uint32_t rid)
 	RR_UNUSED(st);
 }
 
+void rr_srvcl_submit(struct rr_server *srv, client_req_t *req, uint32_t rid)
+{
+	submit(srv, req, rid);
+}
+
 /*
  * Client thread. A SEEK with kind TIME becomes a SEEK with kind SEQUENCE (the first message at or
  * after the time) or LATEST (none yet), written to out. True when the body was a TIME seek. A scan
@@ -977,7 +987,7 @@ static void client_handle(void *ctx, uint64_t session_id, const char *principal,
 	/* An extension handler may block: it runs here, on the client thread, not on the Raft thread.
 	 */
 	if (req.ext_run) {
-		rr_srvextcmd_run(&req);
+		rr_srvextcmd_run(ctx, &req);
 	}
 }
 

@@ -102,9 +102,53 @@ static void clean_text(char *text)
 	memset(text + i, 0, RR_EXT_VERDICT_TEXT_MAX - i);
 }
 
+struct running {
+	const ext_slot_t *slot;
+	const char *topic;
+	const rr_hooks_call_t *call;
+};
+
+/* The command that this thread runs, so propose_blob finds its topic. One at a time per thread. */
+static _Thread_local const struct running *g_running;
+
+int rr_ext_propose_blob(void *host_ctx, uint32_t expected_version, const void *blob, size_t len,
+                        uint32_t *new_version)
+{
+	const struct running *r = g_running;
+	uint32_t version = 0;
+
+	if (r == NULL || r->slot != host_ctx || r->call == NULL || r->call->propose == NULL ||
+	    r->topic[0] == '\0' || (len != 0 && blob == NULL) || new_version == NULL ||
+	    expected_version == 0) {
+		return RR_EXT_PROPOSE_INVALID;
+	}
+
+	if (len > RR_EXT_BLOB_PROPOSE_MAX) {
+		return RR_EXT_PROPOSE_TOO_BIG;
+	}
+
+	int rc = r->call->propose(r->call->ctx, r->slot->name, r->topic, expected_version, blob, len,
+	                          &version);
+
+	if (rc == 0) {
+		*new_version = version;
+	}
+
+	return rc;
+}
+
 rr_status_t rr_hooks_command_call(const char *ext, const char *op, const char *topic,
                                   const char *principal, const uint8_t *body, size_t body_len,
                                   uint8_t *reply, size_t reply_cap, rr_ext_command_result_t *result)
+{
+	return rr_hooks_command_run(ext, op, topic, principal, body, body_len, reply, reply_cap, NULL,
+	                            result);
+}
+
+rr_status_t rr_hooks_command_run(const char *ext, const char *op, const char *topic,
+                                 const char *principal, const uint8_t *body, size_t body_len,
+                                 uint8_t *reply, size_t reply_cap, const rr_hooks_call_t *call,
+                                 rr_ext_command_result_t *result)
 {
 	const ext_slot_t *s = find_slot(ext);
 	const struct ext_command *c = s != NULL && op != NULL ? find_op(s, op) : NULL;
@@ -131,7 +175,13 @@ rr_status_t rr_hooks_command_call(const char *ext, const char *op, const char *t
 	out.data = reply;
 	out.cap = reply_cap;
 
+	const struct running run = {.slot = s, .topic = topic, .call = call};
+
+	g_running = &run;
+
 	int code = c->fn(s->ctx, &in, &out);
+
+	g_running = NULL;
 
 	memset(result, 0, sizeof(*result));
 
