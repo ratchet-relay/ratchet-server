@@ -12,8 +12,9 @@
 static void warn_state(const struct rr_server *srv, int state)
 {
 	if (state == RR_APPLY_EXT_STOPPED) {
-		RR_LOG_WARN("an enabled extension with apply-path hooks is not loaded: this node is "
-		            "unhealthy and cannot become leader (extension = %s, topic_id = %u)",
+		RR_LOG_WARN("an enabled extension with apply-path hooks is not loaded: apply is stopped, "
+		            "this node is unhealthy and cannot become leader (extension = %s, topic_id = "
+		            "%u)",
 		            srv->ext_bad, (unsigned) srv->ext_bad_topic);
 	} else {
 		RR_LOG_WARN("an enabled extension is not loaded: this node is unhealthy and cannot become "
@@ -49,6 +50,7 @@ void rr_server_ext_sync(struct rr_server *srv)
 		int state = atomic_load_explicit(&srv->ext_health, memory_order_acquire);
 
 		rr_consensus_set_electable(srv->consensus, state == RR_APPLY_EXT_OK);
+		rr_consensus_set_apply_enabled(srv->consensus, state != RR_APPLY_EXT_STOPPED);
 	}
 }
 

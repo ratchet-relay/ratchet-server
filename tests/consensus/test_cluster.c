@@ -67,6 +67,7 @@ typedef struct node {
 	size_t waits;  /* calls of wait_synced */
 	int hold_sync; /* the writer is slow: synced does not move */
 	int down;
+	uint8_t stop_tag; /* the apply switches itself off after this tag, 0 for never */
 } node_t;
 
 typedef struct net_msg {
@@ -148,6 +149,10 @@ static rr_status_t op_apply(void *ctx, const rr_consensus_entry_t *e)
 	a->term = e->term;
 	a->kind = e->kind;
 	a->tag = e->payload_len > 0 ? e->payload[0] : 0;
+
+	if (n->stop_tag != 0 && a->kind == RR_TXLOG_COMMIT && a->tag == n->stop_tag) {
+		rr_consensus_set_apply_enabled(n->c, false);
+	}
 
 	return RR_OK;
 }
@@ -1057,6 +1062,55 @@ static int test_not_electable(void)
 	return mem_clean();
 }
 
+/* A node with the apply off keeps taking entries with no failure, and catches up when it is on. */
+static int test_apply_disabled(void)
+{
+	sim_t *s = &g_sim;
+
+	memset(s, 0, sizeof(*s));
+
+	for (int32_t id = 1; id <= NODES; id++) {
+		CHECK(node_start(s, id, 0, 0) == 0);
+	}
+
+	CHECK(rr_consensus_set_apply_enabled(NULL, false) == RR_ERR_INVALID);
+	CHECK(sim_run(s, 10000) == 0);
+
+	node_t *l = leader_of(s);
+
+	CHECK(l != NULL);
+
+	node_t *f = &s->nodes[l->id == 1 ? 1 : 0];
+
+	CHECK(rr_consensus_apply_enabled(f->c));
+
+	/* The follower switches its apply off from inside the callback, after tag 5. */
+	f->stop_tag = 5;
+
+	for (uint8_t t = 1; t <= 10; t++) {
+		CHECK(propose_tag(l, t) == 0);
+	}
+
+	CHECK(sim_run(s, 3000) == 0);
+	CHECK(tag_applied(l, 10));
+	CHECK(tag_applied(f, 5) && !tag_applied(f, 6) && !rr_consensus_apply_enabled(f->c));
+
+	/* The log keeps growing on the follower, and it still follows the leader. */
+	CHECK(propose_tag(l, 11) == 0 && sim_run(s, 2000) == 0);
+	CHECK(!tag_applied(f, 6) && tag_applied(l, 11));
+	CHECK(rr_consensus_leader_id(f->c) == l->id);
+
+	/* Switched on again: it applies the rest, in order. */
+	f->stop_tag = 0;
+	CHECK(rr_consensus_set_apply_enabled(f->c, true) == RR_OK && rr_consensus_apply_enabled(f->c));
+	CHECK(sim_run(s, 2000) == 0);
+	CHECK(same_applied(s, l, f) == 0 && tag_applied(f, 11));
+
+	sim_free(s);
+
+	return mem_clean();
+}
+
 int main(void)
 {
 	rr_consensus_init();
@@ -1064,7 +1118,8 @@ int main(void)
 	int rc = test_election_and_replication() | test_failover_truncates_stale_tail() |
 	         test_lagging_follower_reads_the_log() | test_inflight_limit() |
 	         test_inflight_limit_changes() | test_leader_alive_holds_off_election() |
-	         test_follower_replies_after_sync() | test_membership() | test_not_electable();
+	         test_follower_replies_after_sync() | test_membership() | test_not_electable() |
+	         test_apply_disabled();
 
 	if (rc == 0) {
 		puts("cluster ok");

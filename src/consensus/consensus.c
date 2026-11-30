@@ -350,6 +350,25 @@ rr_status_t rr_consensus_set_electable(rr_consensus_t *c, bool electable)
 	           : RR_ERR_INVALID;
 }
 
+rr_status_t rr_consensus_set_apply_enabled(rr_consensus_t *c, bool enabled)
+{
+	if (c == NULL) {
+		return RR_ERR_INVALID;
+	}
+
+	return raft_config(c->raft, 1, RAFT_CONFIG_DISABLE_APPLY, enabled ? 0 : 1) == 0
+	           ? RR_OK
+	           : RR_ERR_INVALID;
+}
+
+bool rr_consensus_apply_enabled(const rr_consensus_t *c)
+{
+	int disabled = 0;
+
+	return c == NULL || raft_config(c->raft, 0, RAFT_CONFIG_DISABLE_APPLY, &disabled) != 0 ||
+	       disabled == 0;
+}
+
 rr_status_t rr_consensus_tick(rr_consensus_t *c)
 {
 	if (c->failed) {

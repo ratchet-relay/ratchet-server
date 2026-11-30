@@ -972,15 +972,21 @@ static int test_ext_missing(void)
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
 	rr_server_set_extensions(srv, &ext);
 	CHECK(tick_for(srv, 100) == 0);
-	CHECK(rr_server_ext_health(srv) != RR_SERVER_EXT_OK);
+	CHECK(rr_server_ext_health(srv) == RR_SERVER_EXT_STOPPED);
 
-	/* A reload that loads the extension makes the node healthy again. */
+	/* The apply is stopped: a new entry commits but is not applied. */
+	CHECK(commit_n(srv, 1, 1, &index) == 0);
+	CHECK(tick_for(srv, 300) == 0);
+	CHECK(rr_server_applied_index(srv) < index);
+
+	/* A reload that loads the extension makes the node healthy again, and the apply goes on. */
 	snprintf(text, sizeof(text), "%s2\n[logging]\nlevel = error\n[extensions]\nextension = %s\n",
 	         CONF_HEAD, EXT_LEADER);
 	CHECK(write_conf(text) == 0);
 	rr_server_request_reload(srv);
 	CHECK(tick_for(srv, 100) == 0 && rr_ext_count(ext) == 1);
 	CHECK(rr_server_ext_health(srv) == RR_SERVER_EXT_OK);
+	CHECK(run_to(srv, index) == 0);
 	rr_server_destroy(srv);
 	rr_ext_unload(ext);
 	return 0;

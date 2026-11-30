@@ -248,6 +248,14 @@ int rr_consensus_member_caught_up(const rr_consensus_t *c, int32_t id);
  */
 rr_status_t rr_consensus_set_electable(rr_consensus_t *c, bool electable);
 
+/*
+ * Stop or resume the apply of committed entries. While it is off the node still takes entries,
+ * votes and commits, but applies nothing: the applied index stays where it is. Safe inside the
+ * apply callback. Takes effect at the next entry. RR_ERR_INVALID when c is NULL.
+ */
+rr_status_t rr_consensus_set_apply_enabled(rr_consensus_t *c, bool enabled);
+bool rr_consensus_apply_enabled(const rr_consensus_t *c);
+
 int rr_consensus_is_leader(const rr_consensus_t *c);
 
 /* The id of the node that this node believes leads the group, or -1 when it knows none. */
