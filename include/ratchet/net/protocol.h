@@ -181,6 +181,17 @@
  *                    VALUE_OMITTED), reserved (2). With a count of 1 it goes on: topic sequence (8),
  *                    commit time (8), value size (4), then one record (zero deltas). With
  *                    VALUE_OMITTED the record has an empty value and value size is the real size.
+ *   MEMBER_ADD:      request id (4), node id (4), port (2), flags (1: bit 0 read-only), host length
+ *                    (1), host (1 to 63 bytes of letters, digits and . - : [ ] _). It needs admin on
+ *                    "*" and goes to the leader: another node answers REDIRECT. The node is added
+ *                    without a vote. The leader promotes it by itself once it has caught up, unless
+ *                    it is read-only.
+ *   MEMBER_PROMOTE:  request id (4), node id (4). Admin on "*", leader only. Makes a member that has
+ *                    caught up a voter and clears its read-only flag. A voter gets MEMBER_OK.
+ *   MEMBER_REMOVE:   request id (4), node id (4). Admin on "*", leader only. The leader cannot be
+ *                    removed.
+ *   MEMBER_OK:       request id (4). The reply to all three, sent when the leader has accepted the
+ *                    change, not when it is committed: NODE_LIST shows the result.
  *   PONG:            token (8). A node that sends no PING counts any frame as a sign of life. With
  *                    [server] client_keepalive_ms above 0 the node sends a PING to a connection
  *                    that was silent for that long, and closes it after three times that long.
@@ -240,6 +251,13 @@
 #define RR_NET_SAMPLE_FIXED 12u
 #define RR_NET_SAMPLE_OK_FIXED 8u
 #define RR_NET_SAMPLE_ENTRY_FIXED 20u
+#define RR_NET_MEMBER_ADD_FIXED 12u
+#define RR_NET_MEMBER_CHANGE_BYTES 8u
+#define RR_NET_MEMBER_OK_BYTES 4u
+#define RR_NET_MEMBER_HOST_MAX 63u
+
+/* Flag bits of MEMBER_ADD. */
+#define RR_NET_MEMBER_READ_ONLY 1u
 
 /* Flag bits of SAMPLE_OK. */
 #define RR_NET_SAMPLE_VALUE_OMITTED 1u
@@ -412,7 +430,11 @@ typedef enum rr_net_frame_type {
 	RR_NET_FRAME_NODE_LIST = 59,       /* request: the members and their health */
 	RR_NET_FRAME_NODE_LIST_OK = 60,    /* the reply to NODE_LIST */
 	RR_NET_FRAME_SAMPLE = 61,          /* request: one committed message of a topic */
-	RR_NET_FRAME_SAMPLE_OK = 62        /* the reply to SAMPLE */
+	RR_NET_FRAME_SAMPLE_OK = 62,       /* the reply to SAMPLE */
+	RR_NET_FRAME_MEMBER_ADD = 63,      /* request: add a node to the group */
+	RR_NET_FRAME_MEMBER_PROMOTE = 64,  /* request: make a caught-up member a voter */
+	RR_NET_FRAME_MEMBER_REMOVE = 65,   /* request: remove a node from the group */
+	RR_NET_FRAME_MEMBER_OK = 66        /* the reply to the three MEMBER requests */
 } rr_net_frame_type_t;
 
 /* Codes of an ERROR frame. Codes marked retry may succeed when the client tries again. */
@@ -442,7 +464,11 @@ typedef enum rr_net_error_code {
 	RR_NET_ERR_EXT_MISSING = 23,             /* an extension is not loaded on a node */
 	RR_NET_ERR_EXT_UNKNOWN_OP = 24,          /* no such extension or op, or it is not enabled on the topic */
 	RR_NET_ERR_EXT_FAILED = 25,    /* an extension of the topic failed on this node: publishes refused */
-	RR_NET_ERR_NOT_ACCEPTING = 26  /* retry elsewhere: this node takes no clients without admin or monitor */
+	RR_NET_ERR_NOT_ACCEPTING = 26, /* retry elsewhere: this node takes no clients without admin or monitor */
+	RR_NET_ERR_MEMBER_EXISTS = 27, /* the node is already a member */
+	RR_NET_ERR_NOT_MEMBER = 28,    /* the node is not a member */
+	RR_NET_ERR_NOT_CAUGHT_UP = 29, /* retry later: the node has not caught up with the log */
+	RR_NET_ERR_MEMBER_IS_LEADER = 30 /* the leader cannot be removed: retry after another leads */
 } rr_net_error_code_t;
 
 #endif
