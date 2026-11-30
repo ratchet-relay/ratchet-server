@@ -1,6 +1,7 @@
 #ifndef RR_CONSENSUS_H
 #define RR_CONSENSUS_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -240,6 +241,12 @@ size_t rr_consensus_members(const rr_consensus_t *c, rr_consensus_member_t *out,
 
 /* True when the node with this id has the log it needs for a promotion. Leader only. */
 int rr_consensus_member_caught_up(const rr_consensus_t *c, int32_t id);
+
+/*
+ * Allow or forbid this node to start an election. A node that is not electable still votes and
+ * follows a leader. Call it from the thread that ticks. RR_ERR_INVALID when c is NULL.
+ */
+rr_status_t rr_consensus_set_electable(rr_consensus_t *c, bool electable);
 
 int rr_consensus_is_leader(const rr_consensus_t *c);
 

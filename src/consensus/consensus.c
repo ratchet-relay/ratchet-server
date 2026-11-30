@@ -339,6 +339,17 @@ static void trim_window(rr_consensus_t *c)
 	}
 }
 
+rr_status_t rr_consensus_set_electable(rr_consensus_t *c, bool electable)
+{
+	if (c == NULL) {
+		return RR_ERR_INVALID;
+	}
+
+	return raft_config(c->raft, 1, RAFT_CONFIG_NOT_ELECTABLE, electable ? 0 : 1) == 0
+	           ? RR_OK
+	           : RR_ERR_INVALID;
+}
+
 rr_status_t rr_consensus_tick(rr_consensus_t *c)
 {
 	if (c->failed) {

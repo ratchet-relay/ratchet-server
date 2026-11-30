@@ -1009,6 +1009,54 @@ static int test_membership(void)
 	return mem_clean();
 }
 
+/* A node that is not electable never campaigns, but it still votes and follows a leader. */
+static int test_not_electable(void)
+{
+	sim_t *s = &g_sim;
+
+	memset(s, 0, sizeof(*s));
+
+	for (int32_t id = 1; id <= NODES; id++) {
+		CHECK(node_start(s, id, 0, 0) == 0);
+	}
+
+	CHECK(rr_consensus_set_electable(NULL, false) == RR_ERR_INVALID);
+	CHECK(rr_consensus_set_electable(s->nodes[0].c, false) == RR_OK);
+	CHECK(sim_run(s, 10000) == 0);
+
+	node_t *l = leader_of(s);
+
+	CHECK(l != NULL && l->id != 1);
+	CHECK(rr_consensus_term(s->nodes[0].c) == rr_consensus_term(l->c));
+	CHECK(propose_tag(l, 1) == 0 && sim_run(s, 2000) == 0);
+	CHECK(tag_applied(&s->nodes[0], 1));
+
+	/* The leader goes down: the other electable node wins with the vote of node 1. */
+	node_t *m = &s->nodes[l->id == 2 ? 2 : 1];
+	uint64_t term = rr_consensus_term(l->c);
+
+	l->down = 1;
+	CHECK(sim_run(s, 10000) == 0);
+	CHECK(leader_of(s) == m && rr_consensus_term(m->c) > term);
+	CHECK(!rr_consensus_is_leader(s->nodes[0].c));
+
+	/* The old leader returns and cannot campaign either: with the new leader down, none appears. */
+	l->down = 0;
+	CHECK(sim_run(s, 3000) == 0);
+	CHECK(rr_consensus_set_electable(l->c, false) == RR_OK);
+	m->down = 1;
+	CHECK(sim_run(s, 10000) == 0);
+	CHECK(leader_of(s) == NULL);
+
+	CHECK(rr_consensus_set_electable(l->c, true) == RR_OK);
+	CHECK(sim_run(s, 10000) == 0);
+	CHECK(leader_of(s) == l);
+
+	sim_free(s);
+
+	return mem_clean();
+}
+
 int main(void)
 {
 	rr_consensus_init();
@@ -1016,7 +1064,7 @@ int main(void)
 	int rc = test_election_and_replication() | test_failover_truncates_stale_tail() |
 	         test_lagging_follower_reads_the_log() | test_inflight_limit() |
 	         test_inflight_limit_changes() | test_leader_alive_holds_off_election() |
-	         test_follower_replies_after_sync() | test_membership();
+	         test_follower_replies_after_sync() | test_membership() | test_not_electable();
 
 	if (rc == 0) {
 		puts("cluster ok");

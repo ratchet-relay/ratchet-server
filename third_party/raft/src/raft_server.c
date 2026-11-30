@@ -442,6 +442,10 @@ int raft_election_start(raft_server_t *me, int skip_precandidate)
     me->timeout_elapsed = 0;
     raft_randomize_election_timeout(me);
 
+    if (me->not_electable) {
+        return 0;
+    }
+
     return skip_precandidate ? raft_become_candidate(me):
                                raft_become_precandidate(me);
 }
@@ -2352,6 +2356,13 @@ int raft_config(raft_server_t *me, int set, raft_config_e config, ...)
                 me->disable_apply = (va_arg(va, int)) ? 1 : 0;
             } else {
                 *(va_arg(va, int*)) = me->disable_apply;
+            }
+            break;
+        case RAFT_CONFIG_NOT_ELECTABLE:
+            if (set) {
+                me->not_electable = (va_arg(va, int)) ? 1 : 0;
+            } else {
+                *(va_arg(va, int*)) = me->not_electable;
             }
             break;
         default:
