@@ -149,6 +149,7 @@ struct rr_server {
 	rr_heard_t heard[RR_CONSENSUS_MEMBERS_MAX]; /* last message from each peer */
 	size_t heard_count;
 	uint64_t leader_heard_us; /* last message from the leader, 0 until the first tick */
+	int32_t promoting_id;     /* Raft thread: a node whose promotion is proposed, 0 for none */
 	rr_flusher_t *flusher;
 	rr_consensus_t *consensus;
 	rr_net_peers_t *net; /* NULL for a single voting node. Started after consensus */
@@ -572,6 +573,9 @@ uint8_t rr_srvhealth_local(const struct rr_server *srv, uint32_t *reasons);
 void rr_srvhealth_report_tick(struct rr_server *srv);
 rr_status_t rr_srvhealth_on_frame(void *ctx, int32_t from, uint8_t type, const uint8_t *body,
                                   size_t len);
+
+/* Raft thread. The leader promotes a caught-up non-voting member that is not read-only. */
+void rr_srvmember_tick(struct rr_server *srv);
 
 /* What the retention pass would remove from the topic with this retention. Changes nothing. */
 typedef struct rr_srvret_preview {

@@ -583,7 +583,27 @@ static int test_membership(void)
 
 	CHECK(rr_server_member_caught_up(srv[leader], 4));
 	CHECK(voting_of(leader, 4, &count) == 0 && count == 4);
-	CHECK(read_only_of(leader, 4) == 1 && read_only_of(3, 4) == 1);
+	CHECK(read_only_of(leader, 4) == 1);
+
+	/* The joiner applies the entry a little after the leader sees it caught up. */
+	end = now_ms() + 10000;
+
+	while (now_ms() < end && read_only_of(3, 4) != 1) {
+		CHECK(tick_all() == 0);
+		sleep_ms(1);
+	}
+
+	CHECK(read_only_of(3, 4) == 1);
+
+	/* The leader does not promote a read-only node by itself. */
+	end = now_ms() + 1000;
+
+	while (now_ms() < end) {
+		CHECK(tick_all() == 0);
+		sleep_ms(1);
+	}
+
+	CHECK(voting_of(leader, 4, &count) == 0 && read_only_of(leader, 4) == 1);
 
 	CHECK(rr_server_member_promote(srv[leader], 4) == RR_OK);
 	CHECK(commit_n(leader, 100, 5, &last) == 0);
@@ -609,6 +629,40 @@ static int test_membership(void)
 	CHECK(voting_of(3, 4, &count) == 1 && count == 3 && voting_of(3, gone + 1, &count) == -1);
 	CHECK(commit_n(leader, 300, 3, &last) == 0);
 	CHECK(wait_applied(last, 30000) == 0);
+	return 0;
+}
+
+/* The leader promotes a node that is not read-only as soon as it has caught up. */
+static int test_auto_promote(void)
+{
+	int leader = -1;
+	uint64_t last = 0;
+	size_t count = 0;
+
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(commit_n(leader, 1, 20, &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+
+	ports[3] = free_port();
+	CHECK(ports[3] != 0);
+	CHECK(rr_dir_create(ROOT "/n4") == RR_OK);
+	make_config(3);
+	cfgs[3].global.bootstrap = false;
+	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
+	CHECK(rr_server_member_add(srv[leader], 4, "127.0.0.1", ports[3], false) == RR_OK);
+
+	uint64_t end = now_ms() + 30000;
+
+	while (now_ms() < end && voting_of(leader, 4, &count) != 1) {
+		CHECK(tick_all() == 0);
+		sleep_ms(1);
+	}
+
+	CHECK(voting_of(leader, 4, &count) == 1 && read_only_of(leader, 4) == 0);
+	CHECK(commit_n(leader, 100, 5, &last) == 0);
+	CHECK(wait_applied(last, 30000) == 0);
+	CHECK(voting_of(3, 4, &count) == 1 && count == 4);
 	return 0;
 }
 
@@ -2179,6 +2233,16 @@ int main(void)
 
 			clean_nodes();
 			rc = test_membership();
+		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_auto_promote();
 		}
 
 		if (rc == 0) {

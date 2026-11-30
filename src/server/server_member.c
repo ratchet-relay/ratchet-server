@@ -1,3 +1,4 @@
+#include "ratchet/core/log.h"
 #include "ratchet/server/server.h"
 #include "server_state_internal.h"
 
@@ -25,4 +26,56 @@ int rr_server_member_caught_up(const rr_server_t *srv, int32_t id)
 size_t rr_server_members(const rr_server_t *srv, rr_consensus_member_t *out, size_t max)
 {
 	return rr_consensus_members(srv->consensus, out, max);
+}
+
+void rr_srvmember_tick(struct rr_server *srv)
+{
+	if (!rr_consensus_is_leader(srv->consensus)) {
+		srv->promoting_id = 0;
+		return;
+	}
+
+	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
+	size_t total = rr_consensus_members(srv->consensus, members, RR_CONSENSUS_MEMBERS_MAX);
+	bool pending = false;
+
+	if (total > RR_CONSENSUS_MEMBERS_MAX) {
+		total = RR_CONSENSUS_MEMBERS_MAX;
+	}
+
+	for (size_t i = 0; i < total; i++) {
+		const rr_consensus_member_t *m = &members[i];
+
+		if (m->voting || m->read_only) {
+			continue;
+		}
+
+		if (m->id == srv->promoting_id) {
+			pending = true;
+			continue;
+		}
+
+		if (!rr_consensus_member_caught_up(srv->consensus, m->id)) {
+			continue;
+		}
+
+		rr_status_t st = rr_consensus_member_promote(srv->consensus, m->id);
+
+		if (st == RR_OK) {
+			RR_LOG_INFO("promoting node %d to voting: it has caught up", (int) m->id);
+			srv->promoting_id = m->id;
+			pending = true;
+		} else if (st != RR_ERR_TIMEOUT) {
+			/* Not retried while this node leads: one WARN, not one per tick. */
+			RR_LOG_WARN("cannot promote node %d, status %d", (int) m->id, (int) st);
+			srv->promoting_id = m->id;
+			pending = true;
+		}
+
+		break;
+	}
+
+	if (!pending) {
+		srv->promoting_id = 0;
+	}
 }

@@ -228,6 +228,7 @@ rr_status_t rr_server_tick(rr_server_t *srv)
 		rr_srvlease_tick(srv);
 		rr_srvextl_tick(srv);
 		rr_srvhealth_report_tick(srv);
+		rr_srvmember_tick(srv);
 		rr_srvext_role_tick(srv);
 		rr_srvreload_tick(srv);
 		rr_srvret_tick(srv);
