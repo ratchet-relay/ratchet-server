@@ -1773,6 +1773,11 @@ int raft_apply_all(raft_server_t *me)
     }
 
     while (min(me->commit_idx, me->apply_limit) > me->last_applied_idx) {
+        /* A callback may switch the apply off: stop without an error, entries stay committed. */
+        if (!raft_is_apply_allowed(me)) {
+            return 0;
+        }
+
         if (raft_time_millis(me) > me->exec_deadline) {
             raft_set_pending(me);
             return 0;

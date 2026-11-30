@@ -495,7 +495,7 @@ void rr_srvext_role_tick(struct rr_server *srv);
 
 /*
  * Extension state of this node (server_extstate.c). The cb is the ext_state op of the apply step.
- * sync gives the consensus module the electable flag that matches the state: call it after the
+ * sync gives the consensus module the electable and apply flags that match the state: call it after the
  * consensus module is created. tick repeats the WARN once a second while the node is unhealthy.
  */
 void rr_server_ext_state_cb(void *ctx, rr_apply_ext_state_t state, const char *ext,
