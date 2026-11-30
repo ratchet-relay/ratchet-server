@@ -63,23 +63,35 @@ static void count_denied(mem_state_t *tag_state)
 	atomic_fetch_add_explicit(&g_total.denied, 1, memory_order_relaxed);
 }
 
+static bool in_global(rr_mem_tag_t tag)
+{
+	return tag != RR_MEM_EXT;
+}
+
 static bool reserve(rr_mem_tag_t tag, uint64_t n)
 {
 	mem_state_t *t = &g_tags[tag];
+	bool global = in_global(tag);
 
-	if (!try_reserve(&g_total.used, atomic_load_explicit(&g_total.limit, memory_order_relaxed),
-	                 n)) {
+	if (global && !try_reserve(&g_total.used,
+	                           atomic_load_explicit(&g_total.limit, memory_order_relaxed), n)) {
 		count_denied(t);
 		return false;
 	}
 
 	if (!try_reserve(&t->used, atomic_load_explicit(&t->limit, memory_order_relaxed), n)) {
-		atomic_fetch_sub_explicit(&g_total.used, n, memory_order_relaxed);
+		if (global) {
+			atomic_fetch_sub_explicit(&g_total.used, n, memory_order_relaxed);
+		}
+
 		count_denied(t);
 		return false;
 	}
 
-	raise_peak(&g_total);
+	if (global) {
+		raise_peak(&g_total);
+	}
+
 	raise_peak(t);
 	rr_gauge_add(&rr_stats_global()->memory_used_bytes, (int64_t) n);
 	return true;
@@ -88,7 +100,11 @@ static bool reserve(rr_mem_tag_t tag, uint64_t n)
 static void release(rr_mem_tag_t tag, uint64_t n)
 {
 	atomic_fetch_sub_explicit(&g_tags[tag].used, n, memory_order_relaxed);
-	atomic_fetch_sub_explicit(&g_total.used, n, memory_order_relaxed);
+
+	if (in_global(tag)) {
+		atomic_fetch_sub_explicit(&g_total.used, n, memory_order_relaxed);
+	}
+
 	rr_gauge_add(&rr_stats_global()->memory_used_bytes, -(int64_t) n);
 }
 
@@ -118,6 +134,33 @@ void rr_mem_set_tag_limit(rr_mem_tag_t tag, uint64_t bytes)
 	if ((unsigned) tag < RR_MEM_TAG_COUNT) {
 		atomic_store_explicit(&g_tags[tag].limit, bytes, memory_order_relaxed);
 	}
+}
+
+bool rr_mem_charge(rr_mem_tag_t tag, uint64_t bytes)
+{
+	if ((unsigned) tag >= RR_MEM_TAG_COUNT) {
+		return false;
+	}
+
+	return reserve(tag, bytes);
+}
+
+void rr_mem_uncharge(rr_mem_tag_t tag, uint64_t bytes)
+{
+	if ((unsigned) tag < RR_MEM_TAG_COUNT) {
+		release(tag, bytes);
+	}
+}
+
+size_t rr_mem_size(const void *ptr)
+{
+	if (ptr == NULL) {
+		return 0;
+	}
+
+	const mem_header_t *h = (const mem_header_t *) ptr - 1;
+	RR_ASSERT(h->magic == MAGIC_LIVE);
+	return (size_t) h->size;
 }
 
 void *rr_alloc(rr_mem_tag_t tag, size_t size)
