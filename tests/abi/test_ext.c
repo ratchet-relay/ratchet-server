@@ -400,6 +400,14 @@ static int test_hooks(void)
 
 		al.settings_version = 4;
 		rr_hooks_after_alter(&al, 0, RR_EXT_MASK_ALL);
+		rr_ext_sample_event_t sa = {0};
+
+		sa.sequence = 9;
+		sa.value_size = 123;
+		rr_hooks_after_sample(&sa, 0, RR_EXT_MASK_ALL);
+		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 39) == 1);
+		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 40) == 9);
+		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 41) == 123);
 		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 32) == 1);
 		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 33) == 4);
 		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 30) == 1);

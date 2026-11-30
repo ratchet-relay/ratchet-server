@@ -35,6 +35,8 @@ typedef struct rr_srvsample {
 	uint32_t request_id;
 	uint32_t budget; /* bytes of key, headers and value that the reply may hold */
 	uint32_t partitions;
+	uint32_t topic_id;
+	uint32_t ext_mask; /* the extensions enabled on the topic, for the after_sample hook */
 	bool encrypted;
 	uint64_t first;   /* the first sequence left when the Raft thread looked */
 	uint64_t visible; /* the sequences below it are complete in their files */

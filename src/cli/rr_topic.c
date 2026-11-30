@@ -18,6 +18,7 @@ static const subcommand_t commands[] = {
     {"drop-topic", topic_drop, "drop a topic and all its data"},
     {"list-topics", topic_list, "list the topics you may see"},
     {"list-topic", topic_show, "show the settings of one topic"},
+    {"sample-topic", topic_sample, "show one message of a topic"},
 };
 
 static void usage(FILE *to)

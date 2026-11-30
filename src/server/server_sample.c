@@ -1,5 +1,6 @@
 #include <string.h>
 
+#include "abi/hooks.h"
 #include "core/log.h"
 #include "core/mem.h"
 #include "format/acl.h"
@@ -48,6 +49,8 @@ void rr_srvsample_check(struct rr_server *srv, client_req_t *req)
 			s->request_id = m.request_id;
 			s->budget = budget > g->batch_max_bytes ? g->batch_max_bytes : budget;
 			s->partitions = def.partition_count;
+			s->topic_id = topic_id;
+			s->ext_mask = rr_apply_ext_mask(&def);
 			s->encrypted = def.encrypted;
 			s->first = atomic_load_explicit(first, memory_order_acquire);
 			s->visible = atomic_load_explicit(visible, memory_order_acquire);
@@ -122,7 +125,7 @@ static rr_status_t encode_message(const rr_srvsample_t *s, const rr_topic_msg_t 
 
 /* One try: the first message left in the topic. RR_ERR_NOT_FOUND asks for another try. */
 static rr_status_t read_one(const struct rr_server *srv, const rr_srvsample_t *s,
-                            rr_net_client_reply_t *reply, bool *got)
+                            rr_net_client_reply_t *reply, bool *got, rr_ext_sample_event_t *ev)
 {
 	rr_topic_reader_t *r = NULL;
 	rr_topic_msg_t msg;
@@ -136,6 +139,8 @@ static rr_status_t read_one(const struct rr_server *srv, const rr_srvsample_t *s
 	st = rr_topic_reader_peek(r, s->visible, &msg, got);
 
 	if (st == RR_OK && *got) {
+		ev->sequence = msg.topic_seq;
+		ev->value_size = msg.value_len;
 		st = encode_message(s, &msg, reply);
 	}
 
@@ -183,6 +188,10 @@ static void reply_failure(client_req_t *req, rr_status_t st)
 void rr_srvsample_run(struct rr_server *srv, client_req_t *req)
 {
 	const rr_srvsample_t *s = &req->sample;
+	rr_ext_sample_event_t ev = {.size = (uint32_t) sizeof(ev),
+	                            .topic_id = s->topic_id,
+	                            .principal = req->principal,
+	                            .start_us = rr_hooks_now_us()};
 	rr_status_t st = RR_OK;
 	bool got = false;
 
@@ -190,7 +199,7 @@ void rr_srvsample_run(struct rr_server *srv, client_req_t *req)
 		st = RR_ERR_NOT_FOUND;
 
 		for (int i = 0; i < SAMPLE_TRIES && st == RR_ERR_NOT_FOUND; i++) {
-			st = read_one(srv, s, req->reply, &got);
+			st = read_one(srv, s, req->reply, &got, &ev);
 		}
 	}
 
@@ -199,4 +208,6 @@ void rr_srvsample_run(struct rr_server *srv, client_req_t *req)
 	} else if (!got) {
 		reply_none(req);
 	}
+
+	rr_hooks_after_sample(&ev, (int) st, s->ext_mask);
 }

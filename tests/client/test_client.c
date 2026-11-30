@@ -556,6 +556,81 @@ static int test_publish(void)
 	return 0;
 }
 
+static int test_sample(void)
+{
+	rrc_options_t o = options(tc_ports[0], "admin");
+	rrc_conn_t *a = NULL;
+	rrc_conn_t *u = NULL;
+	rrc_acl_rule_t *rules = NULL;
+	size_t count = 0;
+	uint64_t version = 0;
+	rrc_acl_row_t row = {.op = RRC_ACL_ADD};
+	rrc_sample_t s;
+	uint8_t id[RRC_ID_BYTES] = {1, 2, 3};
+
+	CHECK(rrc_connect(&o, &a) == RRC_OK);
+	CHECK(create_until_ok(a, "pt_empty", &(rrc_topic_options_t) {.encryption = RRC_ENC_OFF}, NULL) ==
+	      0);
+	CHECK(rrc_acl_list(a, NULL, &rules, &count, &version) == RRC_OK);
+	rrc_acl_free(rules);
+	snprintf(row.rule.principal, sizeof(row.rule.principal), "%s", TC_USER);
+	snprintf(row.rule.topic, sizeof(row.rule.topic), "pt_*");
+	row.rule.actions = RRC_ACL_CONSUME;
+	CHECK(rrc_acl_change(a, version, &row, 1, NULL) == RRC_OK);
+
+	/* Through a follower, and the same message on every call. */
+	o = options(tc_ports[(tc_leader() + 1) % TC_NODES], "user");
+	CHECK(rrc_connect(&o, &u) == RRC_OK);
+
+	/* A follower applies the new rule a little after the leader. */
+	for (int t = 0; t < 50; t++) {
+		rrc_status_t rc = rrc_sample(u, "pt_orders", 0, &s);
+
+		if (rc != RRC_ERR_SERVER || rrc_last_server_error(u) != RRC_SRV_DENIED) {
+			CHECK(rc == RRC_OK);
+			rrc_sample_free(&s);
+			break;
+		}
+
+		rr_clock_sleep_ms(100);
+	}
+
+	for (int i = 0; i < 2; i++) {
+		CHECK(rrc_sample(u, "pt_orders", 0, &s) == RRC_OK);
+		CHECK(s.found && s.sequence == 1 && s.commit_time_us != 0 && s.payload_tag == 0);
+		CHECK(memcmp(s.message_id, id, sizeof(id)) == 0);
+		CHECK(s.key_len == 1 && memcmp(s.key, "k", 1) == 0);
+		CHECK(s.value_len == 5 && s.value_size == 5 && memcmp(s.value, "hello", 5) == 0);
+		CHECK(!s.value_omitted);
+		rrc_sample_free(&s);
+	}
+
+	/* A message above the budget has no value, and says how large it is. */
+	CHECK(rrc_sample(u, "pt_orders", 3, &s) == RRC_OK);
+	CHECK(s.found && s.value_omitted && s.value == NULL && s.value_len == 0 && s.value_size == 5);
+	CHECK(s.key_len == 1);
+	rrc_sample_free(&s);
+
+	/* No message is not an error. */
+	CHECK(rrc_sample(u, "pt_empty", 0, &s) == RRC_OK && !s.found);
+	rrc_sample_free(&s);
+
+	CHECK(rrc_sample(u, "pt_missing", 0, &s) == RRC_ERR_SERVER);
+	CHECK(rrc_last_server_error(u) == RRC_SRV_UNKNOWN_TOPIC);
+	CHECK(rrc_sample(a, "pt_orders", 0, &s) == RRC_ERR_SERVER);
+	CHECK(rrc_last_server_error(a) == RRC_SRV_DENIED);
+
+	CHECK(rrc_sample(u, "", 0, &s) == RRC_ERR_ARG);
+	CHECK(rrc_sample(u, NULL, 0, &s) == RRC_ERR_ARG);
+	CHECK(rrc_sample(u, "pt_orders", 0, NULL) == RRC_ERR_ARG);
+	CHECK(rrc_sample(NULL, "pt_orders", 0, &s) == RRC_ERR_ARG);
+	rrc_sample_free(NULL);
+
+	rrc_close(u);
+	rrc_close(a);
+	return 0;
+}
+
 static int test_denied_and_identity(void)
 {
 	rrc_options_t o = options(tc_ports[0], "user");
@@ -697,6 +772,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_publish();
+	}
+
+	if (rc == 0) {
+		rc = test_sample();
 	}
 
 	if (rc == 0) {
