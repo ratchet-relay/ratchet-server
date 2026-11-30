@@ -134,6 +134,7 @@ struct raft_server {
     int auto_flush;        /* Automatically call raft_flush() */
     int log_enabled;       /* Enable library logs */
     int disable_apply;     /* Do not apply entries, useful for testing */
+    int not_electable;     /* Never start an election: the node still votes */
 
     raft_server_stats_t stats;
 };

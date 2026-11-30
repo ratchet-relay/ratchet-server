@@ -54,6 +54,7 @@ typedef enum {
     RAFT_CONFIG_LOG_ENABLED,
     RAFT_CONFIG_NONBLOCKING_APPLY,
     RAFT_CONFIG_DISABLE_APPLY,
+    RAFT_CONFIG_NOT_ELECTABLE,
 } raft_config_e;
 
 #define RAFT_NODE_ID_NONE                   (-1)
@@ -1605,6 +1606,9 @@ raft_index_t raft_get_index_to_sync(raft_server_t *me);
  * non-blocking-apply : See raft_begin_snapshot().
  * disable-apply      : Skip applying entries. Useful for testing.
  *
+ * not-electable      : Never start an election or campaign, also not on a leader transfer.
+ *                      The node still votes and still follows a leader.
+ *
  *
  * | Enum                          | Type | Valid values     | Default value   |
  * | ----------------------------- | ---- | ---------------- | --------------- |
@@ -1614,6 +1618,7 @@ raft_index_t raft_get_index_to_sync(raft_server_t *me);
  * | RAFT_CONFIG_LOG_ENABLED       | int  | 0 or 1           | 0               |
  * | RAFT_CONFIG_NONBLOCKING_APPLY | int  | 0 or 1           | 0               |
  * | RAFT_CONFIG_DISABLE_APPLY     | int  | 0 or 1           | 0               |
+ * | RAFT_CONFIG_NOT_ELECTABLE     | int  | 0 or 1           | 0               |
  *
  * Example:
  *
