@@ -88,18 +88,18 @@ rr_status_t rr_hooks_command_find(const char *ext, const char *op, rr_ext_comman
 }
 
 /* Control characters become blanks, so a text cannot forge a log line or a frame. */
-static void clean_text(char *text)
+void rr_ext_text_clean(char *text, size_t cap)
 {
 	size_t i = 0;
 
-	for (; i + 1u < RR_EXT_VERDICT_TEXT_MAX && text[i] != '\0'; i++) {
+	for (; i + 1u < cap && text[i] != '\0'; i++) {
 		unsigned char c = (unsigned char) text[i];
 
 		text[i] = (char) ((c < 0x20u || c == 0x7Fu) ? 0x20u : c);
 	}
 
 	text[i] = '\0';
-	memset(text + i, 0, RR_EXT_VERDICT_TEXT_MAX - i);
+	memset(text + i, 0, cap - i);
 }
 
 struct running {
@@ -218,7 +218,7 @@ rr_status_t rr_hooks_command_run(const char *ext, const char *op, const char *to
 		result->reply_len = out.len;
 	} else {
 		memcpy(result->text, out.text, sizeof(result->text));
-		clean_text(result->text);
+		rr_ext_text_clean(result->text, RR_EXT_VERDICT_TEXT_MAX);
 	}
 
 	return RR_OK;

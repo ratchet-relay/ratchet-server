@@ -1059,6 +1059,68 @@ static int test_scope(void)
 	return 0;
 }
 
+static int test_validate(void)
+{
+	rr_ext_manager_t *m = NULL;
+	rr_ext_spec_t specs[2] = {{EXT_VALIDATE}, {EXT_VALIDATE_B}};
+	rr_ext_validate_event_t ev = {.size = sizeof(ev), .topic = "orders", .principal = "p"};
+	rr_ext_verdict_t v;
+	uint32_t a = 0;
+	uint32_t b = 0;
+	uint32_t both = 0;
+
+	CHECK(rr_ext_load(specs, 2, NULL, &m) == RR_OK && m != NULL);
+	a = rr_hooks_ext_bit("test_valid");
+	b = rr_hooks_ext_bit("test_valid_b");
+	both = a | b;
+	CHECK(a == 1u && b == 2u);
+
+	/* An accepted message: no tag, then the tag of the extension that set one. */
+	ev.value = (const uint8_t *) "ok";
+	ev.value_bytes = 2;
+	CHECK(rr_hooks_validate_publish(&ev, both, &v) == RR_EXT_CONTINUE && v.payload_tag == 0);
+	ev.value = (const uint8_t *) "tag7";
+	ev.value_bytes = 4;
+	CHECK(rr_hooks_validate_publish(&ev, both, &v) == RR_EXT_CONTINUE && v.payload_tag == 7);
+	ev.value = (const uint8_t *) "tag9";
+	CHECK(rr_hooks_validate_publish(&ev, both, &v) == RR_EXT_CONTINUE && v.payload_tag == 9);
+
+	/* The first reject wins: its code, name and a text with the line break blanked. */
+	ev.value = (const uint8_t *) "bad";
+	ev.value_bytes = 3;
+	CHECK(rr_hooks_validate_publish(&ev, both, &v) == RR_EXT_REJECT);
+	CHECK(v.code == 5 && strcmp(v.ext, "test_valid") == 0 && strcmp(v.text, "no way orders") == 0);
+
+	/* A reject with code 0 becomes code 1, and the tag of an earlier extension is dropped. */
+	ev.value = (const uint8_t *) "both";
+	ev.value_bytes = 4;
+	CHECK(rr_hooks_validate_publish(&ev, both, &v) == RR_EXT_REJECT);
+	CHECK(v.code == 1 && v.payload_tag == 0 && strcmp(v.ext, "test_valid_b") == 0);
+	CHECK(strcmp(v.text, "late") == 0);
+
+	/* A text with no end mark is cut to 255 bytes. */
+	ev.value = (const uint8_t *) "full";
+	CHECK(rr_hooks_validate_publish(&ev, both, &v) == RR_EXT_REJECT);
+	CHECK(v.code == 2 && strlen(v.text) == sizeof(v.text) - 1u);
+
+	/* The scoped extension runs only for a topic that enabled it. */
+	ev.value = (const uint8_t *) "bad";
+	ev.value_bytes = 3;
+	CHECK(rr_hooks_validate_publish(&ev, b, &v) == RR_EXT_CONTINUE && v.code == 0);
+	CHECK(rr_hooks_validate_publish(&ev, RR_EXT_MASK_ALL, &v) == RR_EXT_REJECT && v.code == 5);
+
+	/* An empty key is NULL with a length of 0. */
+	ev.key = NULL;
+	ev.key_bytes = 0;
+	ev.value = (const uint8_t *) "none";
+	ev.value_bytes = 4;
+	CHECK(rr_hooks_validate_publish(&ev, both, &v) == RR_EXT_CONTINUE);
+
+	rr_ext_unload(m);
+	CHECK(rr_hooks_validate_publish(&ev, both, &v) == RR_EXT_CONTINUE && v.payload_tag == 0);
+	return 0;
+}
+
 int main(void)
 {
 	if (test_good() != 0 || test_sink_that_logs() != 0 || test_refusals() != 0 ||
@@ -1067,7 +1129,7 @@ int main(void)
 	    test_settings_values() != 0 || test_settings_refused() != 0 ||
 	    test_settings_required() != 0 || test_leader_role() != 0 || test_add_late() != 0 ||
 	    test_add_during_dispatch() != 0 || test_scope() != 0 || test_local_files() != 0 ||
-	    test_commands() != 0) {
+	    test_commands() != 0 || test_validate() != 0) {
 		return 1;
 	}
 

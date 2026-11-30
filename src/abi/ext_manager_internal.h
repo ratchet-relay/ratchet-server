@@ -93,6 +93,9 @@ bool rr_ext_settings_all_used(const ext_slot_t *slot);
 /* The manager that the hooks read, or NULL. Slots below its published count are whole. */
 const struct rr_ext_manager *rr_hooks_manager(void);
 
+/* Blank the control characters of a verdict text and zero the rest of the buffer. */
+void rr_ext_text_clean(char *text, size_t cap);
+
 /* register_command of the host table (ext_command.c). */
 int rr_ext_command_register(void *host_ctx, const rr_ext_command_def_t *def);
 

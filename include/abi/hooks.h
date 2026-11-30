@@ -114,6 +114,15 @@ rr_status_t rr_hooks_command_run(const char *ext, const char *op, const char *to
 /* Sets ev->start_us. Returns RR_EXT_REJECT when a hook rejected. */
 int rr_hooks_before_publish(rr_ext_publish_event_t *ev, uint32_t topic_mask);
 
+/*
+ * Run the validate hooks of the extensions that apply to the topic, in load order. The first reject
+ * stops the chain: it returns RR_EXT_REJECT and *verdict holds its code (at least 1), the clean text
+ * and the extension name. Otherwise it returns RR_EXT_CONTINUE and verdict->payload_tag is the tag
+ * of the last extension that set one (0 for none). ev->size is set by the caller. Thread safe.
+ */
+int rr_hooks_validate_publish(const rr_ext_validate_event_t *ev, uint32_t topic_mask,
+                              rr_ext_verdict_t *verdict);
+
 /* The end time is taken here. result is 0, RR_EXT_RESULT_CONFLICT or an error code. */
 void rr_hooks_after_publish(const rr_ext_publish_event_t *ev, int result, uint32_t topic_mask);
 
