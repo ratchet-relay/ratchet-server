@@ -30,6 +30,8 @@ void rr_srvsample_check(struct rr_server *srv, client_req_t *req)
 	} else if (!rr_server_authorize(srv, req->principal, m.name, RR_ACL_CONSUME)) {
 		RR_LOG_WARN("a client was denied a sample: no ACL rule gives it consume on the topic");
 		fail(req, m.request_id, RR_NET_ERR_DENIED);
+	} else if (rr_srvcl_consumer_redirect(srv, m.request_id, req->reply)) {
+		RR_LOG_DEBUG("a sample on the leader was redirected to another node");
 	} else if (rr_server_topic_find(srv, m.name, &topic_id) != RR_OK ||
 	           rr_server_topic_dropping(srv, topic_id)) {
 		fail(req, m.request_id, RR_NET_ERR_UNKNOWN_TOPIC);

@@ -505,6 +505,21 @@ static int test_drop(void)
 	return 0;
 }
 
+/* A sample is served by a follower, which applies a little after the leader: ask again. */
+static int sample_until(const char *who, uint16_t port, const char *args, char *out, size_t cap,
+                        const char *needle)
+{
+	for (int t = 0; t < 100; t++) {
+		if (run_out(who, port, args, out, cap) == 0 && strstr(out, needle) != NULL) {
+			return 0;
+		}
+
+		rr_clock_sleep_ms(100);
+	}
+
+	return -1;
+}
+
 static int test_sample(void)
 {
 	char out[4096];
@@ -542,23 +557,24 @@ static int test_sample(void)
 	rrc_close(c);
 
 	/* A topic with no message says so and exits with 0. */
-	CHECK(run_out("user", port, "sample-topic smp", out, sizeof(out)) == 0);
-	CHECK(strstr(out, "holds no message") != NULL);
+	CHECK(sample_until("user", port, "sample-topic smp", out, sizeof(out), "holds no message") ==
+	      0);
 
 	o = conn_options(port, "user");
 	CHECK(rrc_connect(&o, &c) == RRC_OK);
 	CHECK(rrc_publish(c, "smp", id, "key1", 4, "hello\n\x01", 7, NULL) == RRC_OK);
 	rrc_close(c);
 
-	CHECK(run_out("user", port, "sample-topic smp", out, sizeof(out)) == 0);
+	CHECK(sample_until("user", port, "sample-topic smp", out, sizeof(out), "sequence:     1") == 0);
 	CHECK(strstr(out, "sequence:     1") != NULL && strstr(out, "key:          key1") != NULL);
 	CHECK(strstr(out, "value size:   7 bytes") != NULL);
 	CHECK(strstr(out, "value:        hello\\n\\x01") != NULL);
 	CHECK(strstr(out, "message id:   05050500000000000000000000000000") != NULL);
 
-	CHECK(run_out("user", port, "sample-topic --raw smp", out, sizeof(out)) == 0);
+	CHECK(sample_until("user", port, "sample-topic --raw smp", out, sizeof(out), "hello") == 0);
 	CHECK(strcmp(out, "hello\n\x01") == 0);
-	CHECK(run_out("user", port, "sample-topic --budget 8 smp", out, sizeof(out)) == 0);
+	CHECK(sample_until("user", port, "sample-topic --budget 8 smp", out, sizeof(out), "not sent") ==
+	      0);
 	CHECK(strstr(out, "not sent") != NULL && strstr(out, "value size:   7 bytes") != NULL);
 	CHECK(run("user", port, "sample-topic --raw --budget 8 smp") == 1);
 

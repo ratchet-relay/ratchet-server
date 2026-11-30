@@ -45,6 +45,31 @@ void rr_srvcl_complete(struct rr_server *srv, client_req_t *req)
 	RR_UNUSED(st);
 }
 
+/* Fill reply with a REDIRECT to the member. False when it has no usable address. */
+static bool redirect_frame(struct rr_server *srv, uint32_t request_id, rr_net_client_reply_t *reply,
+                           const rr_consensus_member_t *m)
+{
+	rr_net_redirect_t r = {0};
+	size_t len = 0;
+
+	if (m->port == 0 || strlen(m->host) > RR_NET_REDIRECT_HOST_MAX) {
+		return false;
+	}
+
+	r.request_id = request_id;
+	r.term = rr_consensus_term(srv->consensus);
+	r.port = m->port;
+	memcpy(r.host, m->host, strlen(m->host));
+
+	if (rr_net_redirect_encode(&r, reply->body, &len) != RR_OK) {
+		return false;
+	}
+
+	reply->type = RR_NET_FRAME_REDIRECT;
+	reply->len = len;
+	return true;
+}
+
 /* Point the client at the leader, or tell it that no leader is known. */
 void rr_srvcl_redirect(struct rr_server *srv, uint32_t request_id, rr_net_client_reply_t *reply)
 {
@@ -53,27 +78,49 @@ void rr_srvcl_redirect(struct rr_server *srv, uint32_t request_id, rr_net_client
 	size_t count = rr_consensus_members(srv->consensus, members, RR_CONSENSUS_MEMBERS_MAX);
 
 	for (size_t i = 0; leader >= 0 && i < count && i < RR_CONSENSUS_MEMBERS_MAX; i++) {
-		rr_net_redirect_t r = {0};
-		size_t len = 0;
-
-		if (members[i].id != leader || members[i].port == 0 ||
-		    strlen(members[i].host) > RR_NET_REDIRECT_HOST_MAX) {
-			continue;
-		}
-
-		r.request_id = request_id;
-		r.term = rr_consensus_term(srv->consensus);
-		r.port = members[i].port;
-		memcpy(r.host, members[i].host, strlen(members[i].host));
-
-		if (rr_net_redirect_encode(&r, reply->body, &len) == RR_OK) {
-			reply->type = RR_NET_FRAME_REDIRECT;
-			reply->len = len;
+		if (members[i].id == leader && redirect_frame(srv, request_id, reply, &members[i])) {
 			return;
 		}
 	}
 
 	rr_srvcl_set_error(reply, request_id, RR_NET_ERR_NO_LEADER);
+}
+
+bool rr_srvcl_consumer_redirect(struct rr_server *srv, uint32_t request_id,
+                                rr_net_client_reply_t *reply)
+{
+	static uint32_t next; /* Raft thread only */
+	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
+	size_t pick[RR_CONSENSUS_MEMBERS_MAX];
+	size_t voting = 0;
+	size_t found = 0;
+	int32_t leader = rr_consensus_leader_id(srv->consensus);
+
+	if (!rr_consensus_is_leader(srv->consensus)) {
+		return false;
+	}
+
+	size_t count = rr_consensus_members(srv->consensus, members, RR_CONSENSUS_MEMBERS_MAX);
+
+	for (size_t i = 0; i < count && i < RR_CONSENSUS_MEMBERS_MAX; i++) {
+		voting += members[i].voting != 0 ? 1u : 0u;
+
+		uint8_t state = 0;
+		uint32_t reasons = 0;
+
+		if (members[i].id != leader && members[i].port != 0 &&
+		    strlen(members[i].host) <= RR_NET_REDIRECT_HOST_MAX &&
+		    rr_server_node_health(srv, members[i].id, &state, &reasons) != 0 &&
+		    state != RR_NET_HEALTH_STATE_UNHEALTHY) {
+			pick[found++] = i;
+		}
+	}
+
+	if (voting <= 1 || found == 0) {
+		return false;
+	}
+
+	return redirect_frame(srv, request_id, reply, &members[pick[next++ % found]]);
 }
 
 void rr_srvcl_reply_status(struct rr_server *srv, rr_status_t st, uint32_t request_id,
