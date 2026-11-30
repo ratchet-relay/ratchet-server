@@ -158,6 +158,31 @@ static int test_sample(void)
 	CHECK(m->fields[8].kind == RR_PB_K_MESSAGE && m->fields[8].index == 3);
 	CHECK(s->msgs[2].field_count == 2 && s->msgs[2].fields[0].kind == RR_PB_T_INT64);
 	CHECK(s->msgs[3].fields[0].kind == RR_PB_K_MESSAGE && s->msgs[3].fields[0].index == 0);
+	CHECK(m->reserved_count == 1 && m->reserved[0].lo == 20 && m->reserved[0].hi == 30);
+	CHECK(s->msgs[1].reserved_count == 0 && s->msgs[1].reserved == NULL);
+	CHECK(s->enums[0].reserved_count == 0 && s->enums[0].reserved == NULL);
+	return 0;
+}
+
+static int test_reserved(void)
+{
+	rr_pb_schema_t *s;
+	rr_pb_error_t err;
+
+	CHECK(run1(HEAD "message R { int32 a = 1; reserved 5, 7 to 9, 100 to max; reserved \"x\"; }",
+	           "R", &s, &err) == RR_PB_PERR_OK);
+	CHECK(s->msgs[0].reserved_count == 3);
+	CHECK(s->msgs[0].reserved[0].lo == 5 && s->msgs[0].reserved[0].hi == 5);
+	CHECK(s->msgs[0].reserved[1].lo == 7 && s->msgs[0].reserved[1].hi == 9);
+	CHECK(s->msgs[0].reserved[2].lo == 100 && s->msgs[0].reserved[2].hi == 2047);
+
+	CHECK(run1(HEAD "message R { E e = 1; }\n"
+	                "enum E { Z = 0; reserved 3 to 4, 9; reserved 20 to max; }",
+	           "R", &s, &err) == RR_PB_PERR_OK);
+	CHECK(s->enum_count == 1 && s->enums[0].reserved_count == 3);
+	CHECK(s->enums[0].reserved[0].lo == 3 && s->enums[0].reserved[0].hi == 4);
+	CHECK(s->enums[0].reserved[1].lo == 9 && s->enums[0].reserved[1].hi == 9);
+	CHECK(s->enums[0].reserved[2].lo == 20 && s->enums[0].reserved[2].hi == 65535);
 	return 0;
 }
 
@@ -605,9 +630,9 @@ int main(void)
 		return 1;
 	}
 
-	int rc = test_sample() || test_independent_of_source() || test_imports() || test_wellknown() ||
-	         test_scopes() || test_rules() || test_bundle_limits() || test_depth_and_counts() ||
-	         test_names() || test_nomem() || test_mutations();
+	int rc = test_sample() || test_reserved() || test_independent_of_source() || test_imports() ||
+	         test_wellknown() || test_scopes() || test_rules() || test_bundle_limits() ||
+	         test_depth_and_counts() || test_names() || test_nomem() || test_mutations();
 
 	free(g_scratch.mem);
 	free(g_out.mem);

@@ -110,12 +110,49 @@ static void fill_field(const reach_t *r, const rr_pbc_sym_t *s, uint32_t idx,
 	out->index = index;
 }
 
+static rr_pb_perr_t copy_reserved(rr_pbc_t *c, const rr_pb_reserved_t *src, rr_pb_crange_t **dst,
+                                  uint16_t *count)
+{
+	size_t n = 0;
+
+	for (const rr_pb_range_t *g = src->ranges; g != NULL; g = g->next) {
+		n++;
+	}
+
+	if (n == 0) {
+		return RR_PB_PERR_OK;
+	}
+
+	if (n > UINT16_MAX) {
+		return RR_PB_PERR_LIMIT;
+	}
+
+	rr_pb_crange_t *out = rr_pbc_new(c, c->out, n, sizeof(*out));
+
+	if (out == NULL) {
+		return RR_PB_PERR_NOMEM;
+	}
+
+	size_t i = 0;
+
+	for (const rr_pb_range_t *g = src->ranges; g != NULL; g = g->next) {
+		out[i].lo = (uint16_t) g->lo;
+		out[i].hi = (uint16_t) g->hi;
+		i++;
+	}
+
+	*dst = out;
+	*count = (uint16_t) n;
+	return RR_PB_PERR_OK;
+}
+
 static rr_pb_perr_t build_msg(rr_pbc_t *c, const reach_t *r, uint32_t cmsg_idx, rr_pb_schema_t *out)
 {
 	const rr_pbc_sym_t *s = &c->syms[r->msg_syms[cmsg_idx]];
 	rr_pb_cmsg_t *m = &out->msgs[cmsg_idx];
 
 	RR_PBC_TRY(copy_name(c, s->qname, &m->name));
+	RR_PBC_TRY(copy_reserved(c, &s->msg->reserved, &m->reserved, &m->reserved_count));
 	m->field_count = (uint16_t) s->msg->field_count;
 	m->oneof_count = (uint16_t) s->msg->oneof_count;
 	m->fields = rr_pbc_new(c, c->out, s->msg->field_count, sizeof(*m->fields));
@@ -157,6 +194,7 @@ static rr_pb_perr_t build_enum(rr_pbc_t *c, const reach_t *r, uint32_t cenum_idx
 	rr_pb_cenum_t *e = &out->enums[cenum_idx];
 
 	RR_PBC_TRY(copy_name(c, s->qname, &e->name));
+	RR_PBC_TRY(copy_reserved(c, &s->enm->reserved, &e->reserved, &e->reserved_count));
 	e->count = (uint16_t) s->enm->value_count;
 	e->numbers = rr_pbc_new(c, c->out, s->enm->value_count, sizeof(*e->numbers));
 
