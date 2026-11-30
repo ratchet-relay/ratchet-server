@@ -88,6 +88,7 @@ target_link_libraries(rrd PRIVATE rrcore)
 include(cmake/install.cmake)
 add_subdirectory(src/cli)
 add_subdirectory(tools)
+add_subdirectory(src/extension)
 
 if(RR_BUILD_TESTS)
 	enable_testing()
