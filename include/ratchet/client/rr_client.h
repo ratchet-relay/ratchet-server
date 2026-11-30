@@ -59,7 +59,11 @@ typedef enum rrc_server_error {
 	RRC_SRV_EXT_MISSING = 23,      /* an extension is not loaded on a node */
 	RRC_SRV_EXT_UNKNOWN_OP = 24,   /* no such extension or op, or not enabled on the topic */
 	RRC_SRV_EXT_FAILED = 25, /* an extension of the topic failed on this node: publishes refused */
-	RRC_SRV_NOT_ACCEPTING = 26 /* this node takes no clients without admin or monitor: try another */
+	RRC_SRV_NOT_ACCEPTING = 26, /* this node takes no clients without admin or monitor: try another */
+	RRC_SRV_MEMBER_EXISTS = 27, /* the node is already a member */
+	RRC_SRV_NOT_MEMBER = 28,    /* the node is not a member */
+	RRC_SRV_NOT_CAUGHT_UP = 29, /* retry later: the node has not caught up with the log */
+	RRC_SRV_MEMBER_IS_LEADER = 30 /* the leader cannot be removed: retry after another leads */
 } rrc_server_error_t;
 
 typedef struct rrc_conn rrc_conn_t;
@@ -382,6 +386,22 @@ rrc_status_t rrc_node_list(rrc_conn_t *conn, rrc_node_t **nodes, size_t *count);
 
 /* Safe with NULL. */
 void rrc_node_free(rrc_node_t *nodes);
+
+/*
+ * Membership changes. Each needs admin on "*" and is redirected to the leader. RRC_OK means the
+ * leader accepted the change, not that it is applied: read rrc_node_list to see the result.
+ * Server errors: RRC_SRV_BUSY (a change is in progress: retry), RRC_SRV_MEMBER_EXISTS,
+ * RRC_SRV_NOT_MEMBER, RRC_SRV_NOT_CAUGHT_UP, RRC_SRV_MEMBER_IS_LEADER, RRC_SRV_LIMIT.
+ *
+ * rrc_node_add adds a node (host up to RRC_NODE_HOST_MAX bytes, port not 0). Without read_only the
+ * leader promotes it by itself when it has caught up; with read_only it stays non-voting.
+ * rrc_node_promote makes a caught-up member a voter and clears its read-only flag; a voter is a
+ * no-op. rrc_node_drop removes a member; it refuses the leader and a change that leaves no voter.
+ */
+rrc_status_t rrc_node_add(rrc_conn_t *conn, int32_t node_id, const char *host, uint16_t port,
+                          int read_only);
+rrc_status_t rrc_node_promote(rrc_conn_t *conn, int32_t node_id);
+rrc_status_t rrc_node_drop(rrc_conn_t *conn, int32_t node_id);
 
 /*
  * One message of a topic. found is 0 when the topic holds no message: nothing else is set then.

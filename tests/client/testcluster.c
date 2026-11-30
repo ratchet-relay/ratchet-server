@@ -11,11 +11,13 @@
 #include "ratchet/platform/socket.h"
 #include "ratchet/platform/thread.h"
 
-uint16_t tc_ports[TC_NODES];
-rr_server_t *tc_srv[TC_NODES];
+#define ALL_NODES (TC_NODES + 1)
 
-static rr_config_t cfgs[TC_NODES];
-static rr_thread_t threads[TC_NODES];
+uint16_t tc_ports[ALL_NODES];
+rr_server_t *tc_srv[ALL_NODES];
+
+static rr_config_t cfgs[ALL_NODES];
+static rr_thread_t threads[ALL_NODES];
 static char root[128];
 static rr_mutex_t state_mu;
 static atomic_bool stopping;
@@ -89,7 +91,7 @@ static int make_pki(void)
 	tc_ca_path(cert, sizeof(cert));
 	rc |= rrt_ca_write(&ca, cert);
 
-	for (int i = 1; i <= TC_NODES; i++) {
+	for (int i = 1; i <= ALL_NODES; i++) {
 		char name[16];
 
 		snprintf(name, sizeof(name), "node%d", i);
@@ -123,8 +125,8 @@ static void make_config(int i)
 	uint32_t k = 0;
 
 	rr_config_defaults(c);
-	c->global.bootstrap = true;
 	g = &c->global;
+	g->bootstrap = i < TC_NODES;
 	g->node_id = (uint32_t) i + 1;
 	g->encryption_enabled = false;
 	c->topic_defaults.encryption_enabled = false;
@@ -201,17 +203,34 @@ int tc_start(void)
 	return 0;
 }
 
+int tc_start_joiner(void)
+{
+	int i = TC_NODES;
+
+	tc_ports[i] = tc_free_port();
+	make_config(i);
+
+	if (rr_dir_create_all(cfgs[i].global.txlog_dir) != RR_OK ||
+	    rr_dir_create_all(cfgs[i].global.data_dir) != RR_OK ||
+	    rr_server_create(&cfgs[i], &tc_srv[i]) != RR_OK ||
+	    rr_thread_create(&threads[i], run_main, tc_srv[i]) != RR_OK) {
+		return 1;
+	}
+
+	return 0;
+}
+
 void tc_stop(void)
 {
 	atomic_store(&stopping, true);
 
-	for (int i = 0; i < TC_NODES; i++) {
+	for (int i = 0; i < ALL_NODES; i++) {
 		if (tc_srv[i] != NULL) {
 			rr_server_stop(tc_srv[i]);
 		}
 	}
 
-	for (int i = 0; i < TC_NODES; i++) {
+	for (int i = 0; i < ALL_NODES; i++) {
 		if (tc_srv[i] != NULL) {
 			rr_thread_join(&threads[i], NULL);
 			rr_server_destroy(tc_srv[i]);

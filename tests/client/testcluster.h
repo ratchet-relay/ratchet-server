@@ -16,14 +16,21 @@
 #define TC_ADMIN "spiffe://rr.test/admin"
 #define TC_USER "spiffe://rr.test/user"
 
-extern uint16_t tc_ports[TC_NODES];
-extern rr_server_t *tc_srv[TC_NODES];
+/* Slot TC_NODES is the joiner of tc_start_joiner. */
+extern uint16_t tc_ports[TC_NODES + 1];
+extern rr_server_t *tc_srv[TC_NODES + 1];
 
 /* Remove the old files under root and make the certificates. Returns 0 on success. */
 int tc_setup(const char *root);
 
 /* Start the servers on free ports. Returns 0 on success. */
 int tc_start(void);
+
+/*
+ * Start a fourth server, node 4, with no bootstrap and the three nodes as seeds. It waits to be
+ * added. tc_stop stops it. Returns 0 on success.
+ */
+int tc_start_joiner(void);
 
 void tc_stop(void);
 
