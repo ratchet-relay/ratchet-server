@@ -1,0 +1,16 @@
+syntax = "proto3";
+package t;
+
+enum Kind { ZERO = 0; A = 1; B = 2; }
+message Root {
+  reserved 2;
+  string id = 1;
+  Kind kind = 3;
+  Sub sub = 4;
+  repeated int32 tags = 5;
+  string note = 6;
+}
+message Sub {
+  int32 x = 1;
+  string y = 2;
+}
