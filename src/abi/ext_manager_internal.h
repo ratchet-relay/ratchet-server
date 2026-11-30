@@ -9,6 +9,7 @@
 #include "abi/rr_ext.h"
 #include "platform/dl.h"
 #include "platform/mutex.h"
+#include "platform/region.h"
 
 #define RR_EXT_NAME_MAX 64
 #define RR_EXT_SINKS_MAX 4u
@@ -27,6 +28,20 @@ typedef struct ext_setting {
 } ext_setting_t;
 
 #define RR_EXT_PATH_MAX 1024u
+
+#define RR_EXT_CHUNK_BYTES (64u * 1024u)
+#define RR_EXT_REGION_FLOOR (1024u * 1024u)
+
+/* The region of one extension. mu guards used and the counters. */
+typedef struct ext_region {
+	rr_region_t mem;
+	uint8_t *used; /* one byte per chunk: 1 when a group holds it */
+	size_t chunks;
+	size_t live_groups;
+	size_t live_chunks;
+	rr_mutex_t mu;
+	bool ready;
+} ext_region_t;
 
 typedef struct ext_slot {
 	struct rr_ext_manager *owner;
@@ -49,6 +64,8 @@ typedef struct ext_slot {
 	char files_dir[RR_EXT_PATH_MAX]; /* empty when the server has no data directory */
 	rr_mutex_t files_mu;             /* one writer at a time, so the quota count is exact */
 	bool files_mu_ready;
+
+	ext_region_t region;
 
 	struct ext_command {
 		char op[RR_EXT_CMD_OP_MAX + 1u];
@@ -110,6 +127,12 @@ int rr_ext_blob_get(void *host_ctx, void **blob, size_t *len, uint32_t *version)
 void rr_ext_files_init(ext_slot_t *slot, const char *base_dir);
 void rr_ext_files_destroy(ext_slot_t *slot);
 void rr_ext_files_fill(rr_ext_host_t *host);
+
+/* Allocation groups (ext_group.c). destroy logs the groups that are left, and may follow a failed
+ * init. A slot whose init failed has no region: group_create returns NULL. */
+void rr_ext_region_init(ext_slot_t *slot);
+void rr_ext_region_destroy(ext_slot_t *slot);
+void rr_ext_group_fill(rr_ext_host_t *host);
 
 /* Fill the host table of a slot. */
 void rr_ext_host_fill(ext_slot_t *slot);

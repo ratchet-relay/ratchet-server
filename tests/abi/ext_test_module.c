@@ -475,6 +475,118 @@ int rr_test_ext_second_register(void)
 	return g_second_register;
 }
 
+#ifdef VARIANT_GROUPS
+#include <stdint.h>
+
+#define GROUPS_MAX 4
+#define PTRS_MAX 64
+
+static rr_ext_group_t *g_grp[GROUPS_MAX];
+static struct {
+	unsigned char *p;
+	size_t n;
+	unsigned char fill;
+	int group;
+} g_ptr[PTRS_MAX];
+static int g_ptr_count;
+
+RR_EXT_EXPORT int rr_test_group(int op, int g, size_t n);
+
+/* Each pointer that an alloc returns is filled with its own byte, so op 4 can find an overlap. */
+static int group_alloc_check(int op, int g, size_t n)
+{
+	const rr_ext_host_t *h = g_host;
+	unsigned char *p = op == 1 ? h->group_alloc(h->host_ctx, g_grp[g], n)
+	                           : h->group_zalloc(h->host_ctx, g_grp[g], n);
+
+	if (p == NULL) {
+		return 0;
+	}
+
+	if (((uintptr_t) p & 15u) != 0) {
+		return 1;
+	}
+
+	for (size_t i = 0; op == 2 && i < n; i++) {
+		if (p[i] != 0) {
+			return 3;
+		}
+	}
+
+	if (g_ptr_count < PTRS_MAX) {
+		g_ptr[g_ptr_count].p = p;
+		g_ptr[g_ptr_count].n = n;
+		g_ptr[g_ptr_count].fill = (unsigned char) (0x10 + g_ptr_count);
+		g_ptr[g_ptr_count].group = g;
+		memset(p, g_ptr[g_ptr_count].fill, n);
+		g_ptr_count++;
+	}
+
+	return 2;
+}
+
+/* The pointers of a destroyed group are gone from the list. */
+static void forget_group(int g)
+{
+	int kept = 0;
+
+	for (int i = 0; i < g_ptr_count; i++) {
+		if (g_ptr[i].group != g) {
+			g_ptr[kept++] = g_ptr[i];
+		}
+	}
+
+	g_ptr_count = kept;
+}
+
+/* Returns the number of listed pointers whose bytes are intact, or -1 at the first damaged one. */
+static int group_verify(void)
+{
+	for (int i = 0; i < g_ptr_count; i++) {
+		for (size_t k = 0; k < g_ptr[i].n; k++) {
+			if (g_ptr[i].p[k] != g_ptr[i].fill) {
+				return -1;
+			}
+		}
+	}
+
+	return g_ptr_count;
+}
+
+/*
+ * 0 create group g (1 when made), 1 alloc n and 2 zalloc n in group g (0 NULL, 1 not aligned, 2 ok,
+ * 3 not zero), 3 destroy group g, 4 verify the listed pointers, 5 pass a pointer that is not a
+ * group to the three group calls (1 when all are refused).
+ */
+int rr_test_group(int op, int g, size_t n)
+{
+	const rr_ext_host_t *h = g_host;
+	int local = 0;
+
+	switch (op) {
+		case 0:
+			g_grp[g] = h->group_create(h->host_ctx);
+			return g_grp[g] != NULL;
+		case 1:
+		case 2:
+			return group_alloc_check(op, g, n);
+		case 3:
+			h->group_destroy(h->host_ctx, g_grp[g]);
+			g_grp[g] = NULL;
+			forget_group(g);
+			return 0;
+		case 4:
+			return group_verify();
+		case 5:
+			h->group_destroy(h->host_ctx, (rr_ext_group_t *) &local);
+			return h->group_alloc(h->host_ctx, (rr_ext_group_t *) &local, 8) == NULL &&
+			       h->group_zalloc(h->host_ctx, NULL, 8) == NULL;
+		default:
+			return -1;
+	}
+}
+#endif
+
 #if defined(VARIANT_SETTINGS) || defined(VARIANT_SETTINGS_REQ) || defined(VARIANT_SETTINGS_TABLE)
 #define HAS_SETTINGS 1
 #endif
@@ -904,6 +1016,11 @@ const char *rr_ext_name(void)
 {
 	return "test_files";
 }
+#elif defined(VARIANT_GROUPS)
+const char *rr_ext_name(void)
+{
+	return "test_groups";
+}
 #elif defined(VARIANT_OTHER)
 const char *rr_ext_name(void)
 {
@@ -1020,7 +1137,7 @@ int rr_ext_init(const rr_ext_host_t *host, void **ctx)
 #endif
 
 #if defined(VARIANT_LATE_A) || defined(VARIANT_LATE_B) || defined(VARIANT_LEADER) ||               \
-    defined(VARIANT_FILES)
+    defined(VARIANT_FILES) || defined(VARIANT_GROUPS)
 	return 0;
 #else
 	return host->register_log_sink(host->host_ctx, sink, NULL);

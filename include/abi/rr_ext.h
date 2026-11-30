@@ -165,6 +165,9 @@ typedef struct rr_ext_command_def {
 	rr_ext_command_fn fn;
 } rr_ext_command_def_t;
 
+/* An allocation group of the region of one extension. Opaque. */
+typedef struct rr_ext_group rr_ext_group_t;
+
 /* The server passes this table to rr_ext_init. It stays valid until rr_ext_shutdown returns. */
 typedef struct rr_ext_host {
 	uint32_t size;        /* bytes in this struct. A larger size means newer fields at the end */
@@ -257,6 +260,20 @@ typedef struct rr_ext_host {
 	 * RR_EXT_PROPOSE_* code.
 	 */
 	int (*blob_get)(void *host_ctx, void **blob, size_t *len, uint32_t *version);
+
+	/*
+	 * Allocation groups: memory from the region of this extension, which has a hard cap. A group
+	 * hands out memory in order and has no free for one pointer: group_destroy gives back the whole
+	 * group. A group has one owner thread while it grows. Share it only when it no longer changes.
+	 * Every call is safe from any thread, for different groups. group_create returns NULL when the
+	 * region is full. group_alloc and group_zalloc return NULL for a size of 0, a size over the
+	 * cap, a full region or a pointer that is not a live group. The memory is aligned to 16 bytes.
+	 * group_zalloc clears it. group_destroy ignores a pointer that is not a live group.
+	 */
+	rr_ext_group_t *(*group_create)(void *host_ctx);
+	void *(*group_alloc)(void *host_ctx, rr_ext_group_t *g, size_t size);
+	void *(*group_zalloc)(void *host_ctx, rr_ext_group_t *g, size_t size);
+	void (*group_destroy)(void *host_ctx, rr_ext_group_t *g);
 } rr_ext_host_t;
 
 #define RR_EXT_PROPOSE_INVALID (-1)     /* a bad argument, or not called inside a TOPIC handler */
