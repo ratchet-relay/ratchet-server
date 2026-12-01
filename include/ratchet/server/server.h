@@ -85,8 +85,8 @@ rr_status_t rr_server_commit_encoded(rr_server_t *srv, uint64_t producer_id, uin
 /*
  * Propose a PREPARE entry for messages that are already encoded, as for rr_server_commit_encoded.
  * The SHA-256 of the principal (RR_PRINCIPAL_HASH_BYTES) is stored with the entry: only that
- * principal or an admin may decide the transaction. The transaction id is the log index in *index. The messages
- * are written when a decision entry commits the transaction.
+ * principal or an admin may decide the transaction. The transaction id is the log index in *index.
+ * The messages are written when a decision entry commits the transaction.
  */
 rr_status_t rr_server_prepare_encoded(rr_server_t *srv, const char *principal, uint64_t producer_id,
                                       uint64_t txn_seq, uint32_t msg_count, const uint8_t *msgs,
@@ -477,5 +477,17 @@ uint64_t rr_server_checkpoint_index(const rr_server_t *srv);
  */
 uint64_t rr_server_log_floor(const rr_server_t *srv);
 uint64_t rr_server_snapshot_index(const rr_server_t *srv);
+
+/*
+ * Replace the state of this node by the verified staging folder of a snapshot at index and term
+ * (see snapshot_recv.h). Raft thread only, and only on a node that holds no state. It stops the
+ * flusher, closes the log, the segments and the apply step, installs the files (see
+ * snapshot_install.h), opens everything again at index, and restarts the flusher. members gets
+ * the group of the checkpoint (at most max, *count of them). After an error other than
+ * RR_ERR_INVALID the old state is gone and the node cannot run: stop it.
+ */
+rr_status_t rr_server_snapshot_install(rr_server_t *srv, const char *staging, uint64_t index,
+                                       uint64_t term, rr_consensus_member_t *members, size_t max,
+                                       size_t *count);
 
 #endif

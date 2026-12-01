@@ -2,6 +2,7 @@
 
 #include "ratchet/core/log.h"
 #include "ratchet/platform/dir.h"
+#include "server_snapshot_internal.h"
 #include "server_state_internal.h"
 
 rr_status_t rr_server_recover(struct rr_server *srv)
@@ -18,6 +19,23 @@ rr_status_t rr_server_recover(struct rr_server *srv)
 	if (st != RR_OK) {
 		RR_LOG_ERROR("cannot create the transaction log folder, status %d (txlog_dir = %s)",
 		             (int) st, srv->cfg.global.txlog_dir);
+		return st;
+	}
+
+	rr_snapshot_install_cfg_t icfg;
+	char staging[1024];
+	bool wiped = false;
+
+	st = rr_srvsnap_install_cfg(srv, &icfg, staging, sizeof(staging));
+
+	if (st == RR_OK) {
+		st = rr_snapshot_install_recover(&icfg, &wiped);
+	}
+
+	if (st != RR_OK) {
+		RR_LOG_ERROR("cannot clean up a cut-short snapshot install, status %d (data_dir = %s)",
+		             (int) st, srv->cfg.global.data_dir);
+
 		return st;
 	}
 

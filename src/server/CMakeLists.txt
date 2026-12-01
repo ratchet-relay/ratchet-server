@@ -34,9 +34,11 @@ add_library(rr_server STATIC
 	server_shutdown.c
 	server_sample.c
 	server_snapshot.c
+	server_snapshot_install.c
 	server_snapshot_read.c
 	server_snapshot_recv.c
 	server_snapshot_stage.c
+	server_snapshot_swap.c
 	server_snapshot_verify.c
 	server_sub.c
 	server_sweep.c

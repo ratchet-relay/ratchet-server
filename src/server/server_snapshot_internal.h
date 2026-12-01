@@ -7,7 +7,14 @@
 
 #include "ratchet/server/snapshot.h"
 
+#include "ratchet/server/snapshot_install.h"
+
 struct rr_server;
+
+/* The install paths of this server. staging is a buffer of cap bytes that holds
+ * <datadir>/snapshot-in. */
+rr_status_t rr_srvsnap_install_cfg(const struct rr_server *srv, rr_snapshot_install_cfg_t *out,
+                                   char *staging, size_t cap);
 
 /* The bytes of the record that comes before the data of file f in the stream. */
 static inline uint64_t rr_srvsnap_record_len(const rr_snapshot_file_t *f)

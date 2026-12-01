@@ -170,9 +170,9 @@ typedef struct rr_consensus_ops {
 	/*
 	 * The last chunk is stored. Verify the stream and make the state at index durable, with the
 	 * log starting at index + 1 and the synced index at index. Copy the nodes of the new state into
-	 * members (at most max, this node included when it is listed) and set *count. Any status but
-	 * RR_OK means nothing changed: the leader starts again at offset 0. RR_ERR_IO after a partial
-	 * change is not allowed: stop the process instead.
+	 * members (at most max, this node included when it is listed) and set *count. RR_ERR_IO means
+	 * the old state is already gone: the node stops. Any other status but RR_OK means nothing
+	 * changed: the leader starts again at offset 0.
 	 */
 	rr_status_t (*snapshot_load)(void *ctx, uint64_t index, uint64_t term,
 	                             rr_consensus_member_t *members, size_t max, size_t *count);

@@ -274,8 +274,19 @@ int rr_cons_load_snapshot(raft_server_t *raft, void *udata, raft_term_t term, ra
 		return RAFT_ERR_MISUSE;
 	}
 
-	if (c->ops.snapshot_load(c->ops.ctx, (uint64_t) index, (uint64_t) term, members,
-	                         RR_CONSENSUS_MEMBERS_MAX, &count) != RR_OK) {
+	rr_status_t st = c->ops.snapshot_load(c->ops.ctx, (uint64_t) index, (uint64_t) term, members,
+	                                      RR_CONSENSUS_MEMBERS_MAX, &count);
+
+	/* RR_ERR_IO: the op changed the node before it failed, so there is no way back. */
+	if (st == RR_ERR_IO) {
+		RR_LOG_ERROR("the snapshot at index %llu failed after the old state was gone",
+		             (unsigned long long) index);
+		c->failed = true;
+
+		return RAFT_ERR_SHUTDOWN;
+	}
+
+	if (st != RR_OK) {
 		return RAFT_ERR_MISUSE;
 	}
 

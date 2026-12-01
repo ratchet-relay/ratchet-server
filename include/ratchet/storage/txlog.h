@@ -50,6 +50,11 @@ rr_status_t rr_txlog_install(const rr_txlog_config_t *cfg, uint64_t index, uint6
 uint64_t rr_txlog_first_index(const rr_txlog_t *log);
 uint64_t rr_txlog_last_index(const rr_txlog_t *log);
 uint64_t rr_txlog_last_term(const rr_txlog_t *log); /* 0 when the log was never written */
+/*
+ * The term of the entry before the first one, when the first file records it (a log that
+ * rr_txlog_install started). 0 otherwise: then that entry is in the log or never existed.
+ */
+uint64_t rr_txlog_base_term(const rr_txlog_t *log);
 /* The last index that a successful sync made durable. */
 uint64_t rr_txlog_synced_index(const rr_txlog_t *log);
 /* Bytes in use in the newest file, file header included. The rest of the file is reserved. */
