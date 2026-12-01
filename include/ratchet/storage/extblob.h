@@ -1,10 +1,12 @@
 #ifndef RR_EXTBLOB_H
 #define RR_EXTBLOB_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
 #include "ratchet/core/status.h"
+#include "ratchet/crypto/crypto.h"
 
 /*
  * The blob that an extension keeps for a topic: opaque bytes that the core stores and never reads.
@@ -30,6 +32,14 @@ rr_status_t rr_extblob_write(const char *base, uint32_t topic_id, const char *ex
  */
 rr_status_t rr_extblob_read(const char *base, uint32_t topic_id, const char *ext_name,
                             const uint8_t *kek, uint8_t **blob, size_t *len);
+
+/*
+ * Read the head of the blob file at path. *sealed says whether it is sealed; when it is, wrapped
+ * gets the wrapped key at the start of the sealed data. The CRC is not checked.
+ * RR_ERR_NOT_FOUND when there is no file, RR_ERR_CORRUPT for a bad head.
+ */
+rr_status_t rr_extblob_wrapped_key(const char *path, uint8_t wrapped[RR_WRAPPED_KEY_BYTES],
+                                   bool *sealed);
 
 /* A file that is not there is not an error. Removes the folder of the topic when it is empty. */
 rr_status_t rr_extblob_remove(const char *base, uint32_t topic_id, const char *ext_name);

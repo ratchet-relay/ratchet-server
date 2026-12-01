@@ -1,9 +1,13 @@
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "ratchet/core/log.h"
+#include "ratchet/crypto/crypto.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/file.h"
+#include "ratchet/storage/extblob.h"
+#include "ratchet/storage/extfile.h"
 #include "server_snapshot_internal.h"
 #include "server_state_internal.h"
 
@@ -292,9 +296,41 @@ rr_status_t rr_srvsnap_stage(struct rr_server *srv, uint64_t index)
 }
 
 typedef struct add_ctx {
+	const struct rr_server *srv;
 	rr_snapshot_t *s;
 	char root[STAGE_PATH_MAX];
 } add_ctx_t;
+
+/* A sealed file is under the KEK of this node: send its unwrapped key so a joiner can re-wrap. */
+static rr_status_t add_staged(const add_ctx_t *a, const char *path, const char *rel, uint64_t size)
+{
+	static const char blob_name[] = "/state.ext";
+	size_t len = strlen(rel);
+	bool blob = len >= sizeof(blob_name) - 1u &&
+	            strcmp(rel + len - (sizeof(blob_name) - 1u), blob_name) == 0;
+	uint8_t wrapped[RR_WRAPPED_KEY_BYTES];
+	uint8_t dek[RR_KEY_BYTES];
+	bool sealed = false;
+	rr_status_t st = blob ? rr_extblob_wrapped_key(path, wrapped, &sealed)
+	                      : rr_extfile_wrapped_key(path, wrapped, &sealed);
+
+	if (st == RR_OK && sealed) {
+		st = a->srv->has_kek ? rr_crypto_unwrap_key(a->srv->kek, wrapped, dek) : RR_ERR_INVALID;
+	}
+
+	if (st != RR_OK) {
+		rr_crypto_cleanse(dek, sizeof(dek));
+		RR_LOG_ERROR("snapshot: cannot read the key of the staged file %s, status %d", path,
+		             (int) st);
+
+		return st == RR_ERR_NOT_FOUND ? RR_ERR_CORRUPT : st;
+	}
+
+	st = rr_srvsnap_add_file(a->s, rel, size, RR_SNAPSHOT_FILE_STAGED, sealed ? dek : NULL);
+	rr_crypto_cleanse(dek, sizeof(dek));
+
+	return st;
+}
 
 static rr_status_t add_one(const char *rel, void *ctx)
 {
@@ -320,7 +356,7 @@ static rr_status_t add_one(const char *rel, void *ctx)
 		return st == RR_ERR_NOT_FOUND ? RR_ERR_CORRUPT : st;
 	}
 
-	return rr_srvsnap_add_file(a->s, rel, size, RR_SNAPSHOT_FILE_STAGED, NULL);
+	return add_staged(a, path, rel, size);
 }
 
 rr_status_t rr_srvsnap_stage_add(const struct rr_server *srv, rr_snapshot_t *s)
@@ -335,6 +371,7 @@ rr_status_t rr_srvsnap_stage_add(const struct rr_server *srv, rr_snapshot_t *s)
 		return RR_ERR_CONFLICT;
 	}
 
+	a.srv = srv;
 	a.s = s;
 
 	if (rr_srvsnap_stage_path(srv, s->index, a.root, sizeof(a.root)) != RR_OK) {

@@ -1,3 +1,4 @@
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -285,10 +286,49 @@ static int test_sealed(void)
 	return 0;
 }
 
+/* The wrapped key at the start of the sealed data opens with the KEK that sealed the file. */
+static int test_wrapped_key(void)
+{
+	uint8_t kek[RR_KEY_BYTES];
+	uint8_t other[RR_KEY_BYTES];
+	uint8_t wrapped[RR_WRAPPED_KEY_BYTES];
+	uint8_t key[RR_KEY_BYTES];
+	bool sealed = true;
+	rr_file_t f;
+
+	CHECK(rr_crypto_random(kek, sizeof(kek)) == RR_OK);
+	CHECK(rr_crypto_random(other, sizeof(other)) == RR_OK);
+
+	CHECK(rr_extfile_wrapped_key(DIR_A "/w", wrapped, &sealed) == RR_ERR_NOT_FOUND);
+	CHECK(rr_extfile_write(BASE, "alpha", "w", 1, kek, (const uint8_t *) "abcdefgh", 8) == RR_OK);
+	CHECK(rr_extfile_wrapped_key(DIR_A "/w", wrapped, &sealed) == RR_OK && sealed);
+	CHECK(rr_crypto_unwrap_key(kek, wrapped, key) == RR_OK);
+	CHECK(rr_crypto_unwrap_key(other, wrapped, key) != RR_OK);
+
+	CHECK(rr_extfile_write(BASE, "alpha", "w", 2, NULL, (const uint8_t *) "abcdefgh", 8) == RR_OK);
+	CHECK(rr_extfile_wrapped_key(DIR_A "/w", wrapped, &sealed) == RR_OK && !sealed);
+
+	/* A marker has no data and is never sealed. */
+	CHECK(rr_extfile_remove(BASE, "alpha", "w") == RR_OK);
+	CHECK(rr_extfile_wrapped_key(DIR_A "/.tomb-w", wrapped, &sealed) == RR_OK && !sealed);
+
+	/* A file that is too short, and a head that is wrong. */
+	CHECK(rr_file_open(BASE "/short.ext", RR_FILE_WRITE | RR_FILE_CREATE, &f) == RR_OK);
+	CHECK(rr_file_pwrite(&f, "RRXF", 4, 0) == RR_OK);
+	rr_file_close(&f);
+	CHECK(rr_extfile_wrapped_key(BASE "/short.ext", wrapped, &sealed) == RR_ERR_CORRUPT);
+	CHECK(rr_extfile_write(BASE, "alpha", "w", 3, kek, (const uint8_t *) "abcdefgh", 8) == RR_OK);
+	CHECK(patch(DIR_A "/w", 0) == 0);
+	CHECK(rr_extfile_wrapped_key(DIR_A "/w", wrapped, &sealed) == RR_ERR_CORRUPT);
+	CHECK(patch(DIR_A "/w", 0) == 0);
+	CHECK(rr_extfile_wrapped_key(DIR_A "/w", wrapped, &sealed) == RR_OK && sealed);
+	return 0;
+}
+
 int main(void)
 {
 	if (test_write_read() != 0 || test_refused() != 0 || test_damaged() != 0 ||
-	    test_remove_and_list() != 0 || test_sealed() != 0) {
+	    test_remove_and_list() != 0 || test_sealed() != 0 || test_wrapped_key() != 0) {
 		return 1;
 	}
 

@@ -25,9 +25,11 @@
  *   the meta.mta bytes
  *   for each file: a record, then the file bytes (length of them):
  *     u16 path length, the path, u64 length, u8 flags, the 32-byte DEK when the encrypted flag is
- * set A staged file (extensions/<ext>/topics/<id>/state.ext, extensions/<ext>/global/<name>) is
- * sent as it is on disk, sealed or not: its path is relative to the staged folder, not to the data
- * directory.
+ *     set
+ * A staged file (extensions/<ext>/topics/<id>/state.ext, extensions/<ext>/global/<name>) is sent as
+ * it is on disk. A sealed one has both flags set and carries the unwrapped key of its wrapped key,
+ * so a joiner with another KEK can wrap it again. Its path is relative to the staged folder, not
+ * to the data directory.
  */
 
 #define RR_SNAPSHOT_FILES_MAX 65536u
