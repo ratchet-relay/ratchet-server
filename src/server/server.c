@@ -1,4 +1,5 @@
 #include "ratchet/server/server.h"
+#include "ratchet/server/snapshot.h"
 
 #include "ratchet/core/log.h"
 #include "ratchet/core/macros.h"
@@ -198,6 +199,7 @@ void rr_server_destroy(rr_server_t *srv)
 	rr_srvextl_destroy(srv);
 	rr_srvcur_destroy(srv);
 	rr_srvsub_destroy(srv);
+	rr_snapshot_release(srv);
 
 	if (srv->flusher != NULL) {
 		rr_shutdown_step("stopping the log flusher (queued writes reach the disk first)");

@@ -4,8 +4,10 @@
 #include "ratchet/abi/ext.h"
 #include "ratchet/abi/hooks.h"
 #include "ratchet/config/config_diff.h"
+#include "ratchet/core/endian.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/crypto/crypto.h"
+#include "ratchet/format/crc32c.h"
 #include "ratchet/format/file_header.h"
 #include "ratchet/platform/clock.h"
 #include "ratchet/platform/dir.h"
@@ -1644,10 +1646,217 @@ static int test_snapshot(bool encrypted)
 	return 0;
 }
 
+static uint8_t g_stream[1u << 20];
+static uint8_t g_chunk[1u << 20];
+
+static int read_stream(rr_server_t *srv, const rr_snapshot_t *s, size_t chunk)
+{
+	uint64_t off = 0;
+	bool last = false;
+
+	CHECK(s->stream_len <= sizeof(g_stream));
+
+	while (!last) {
+		size_t len = 0;
+
+		CHECK(rr_snapshot_read(srv, s, off, g_chunk, chunk, &len, &last) == RR_OK);
+		CHECK(len > 0 || last);
+		CHECK(len == chunk || last);
+		memcpy(g_stream + off, g_chunk, len);
+		off += len;
+	}
+
+	CHECK(off == s->stream_len);
+	return 0;
+}
+
+/* The stream holds the head, the meta bytes, and each record with the file bytes. */
+static int stream_verify(const rr_snapshot_t *s)
+{
+	const uint8_t *st = g_stream;
+
+	CHECK(rr_get_le32(st) == RR_SNAPSHOT_MAGIC && rr_get_le32(st + 4) == RR_SNAPSHOT_VERSION);
+	CHECK(rr_get_le64(st + 8) == s->index && rr_get_le64(st + 16) == s->term);
+	CHECK(rr_get_le64(st + 24) == s->meta_len && rr_get_le32(st + 32) == s->file_count);
+	CHECK(rr_get_le32(st + 36) == 0 && rr_get_le32(st + 40) == rr_crc32c(st, 40));
+	CHECK(memcmp(st + RR_SNAPSHOT_HEAD_BYTES, s->meta, s->meta_len) == 0);
+
+	uint64_t pos = RR_SNAPSHOT_HEAD_BYTES + s->meta_len;
+
+	for (size_t i = 0; i < s->file_count; i++) {
+		const rr_snapshot_file_t *f = &s->files[i];
+		char path[400];
+		size_t nl = (size_t) st[pos] | ((size_t) st[pos + 1] << 8);
+		uint64_t at = pos + 11 + nl;
+		size_t got = 0;
+		rr_file_t file;
+
+		CHECK(f->stream_off == pos);
+		CHECK(nl == f->name_len && memcmp(st + pos + 2, rr_snapshot_file_name(s, i), nl) == 0);
+		CHECK(rr_get_le64(st + pos + 2 + nl) == f->length && st[pos + 10 + nl] == f->encrypted);
+
+		if (f->encrypted) {
+			CHECK(memcmp(st + at, f->dek, RR_KEY_BYTES) == 0);
+			at += RR_KEY_BYTES;
+		}
+
+		snprintf(path, sizeof(path), "%s/%.*s", TOPICS, (int) nl, rr_snapshot_file_name(s, i));
+		CHECK(f->length <= sizeof(g_chunk));
+		CHECK(rr_file_open(path, RR_FILE_READ, &file) == RR_OK);
+		CHECK(rr_file_pread(&file, g_chunk, (size_t) f->length, 0, &got) == RR_OK);
+		rr_file_close(&file);
+		CHECK(got == f->length && memcmp(st + at, g_chunk, got) == 0);
+		pos = at + f->length;
+	}
+
+	CHECK(pos == s->stream_len);
+	return 0;
+}
+
+static int snap_server(rr_config_t *cfg, bool encrypted, rr_server_t **srv, uint32_t *id,
+                       uint64_t retention_ms)
+{
+	rr_server_topic_spec_t spec = {0};
+	uint64_t index = 0;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(cfg, encrypted);
+	cfg->global.checkpoint_interval_ms = 50;
+	cfg->global.segment_bytes_min = 1;
+
+	if (retention_ms != 0) {
+		cfg->global.retention_check_interval_ms = 1000;
+	}
+
+	if (encrypted) {
+		CHECK(rr_crypto_create_kek(KEK) == RR_OK);
+	}
+
+	CHECK(rr_server_create(cfg, srv) == RR_OK);
+	spec.name = SNAP_TOPIC;
+	spec.partition_count = 2;
+	spec.segment_bytes = 1024;
+	spec.retention_ms = retention_ms;
+	CHECK(rr_server_topic_create(*srv, &spec, id, &index) == RR_OK && run_to(*srv, index) == 0);
+
+	for (uint8_t k = 1; k <= 40; k++) {
+		CHECK(commit_to_topic(*srv, *id, k, k) == 0);
+	}
+
+	CHECK(tick_for(*srv, 300) == 0);
+	return 0;
+}
+
+static int test_snapshot_stream(bool encrypted)
+{
+	static rr_config_t cfg;
+	rr_server_t *srv = NULL;
+	const rr_snapshot_t *s = NULL;
+	const rr_snapshot_t *again = NULL;
+	uint32_t id = 0;
+	size_t len = 0;
+	bool last = false;
+
+	CHECK(snap_server(&cfg, encrypted, &srv, &id, 0) == 0);
+	CHECK(rr_snapshot_acquire(srv, &s) == RR_OK);
+	CHECK(rr_snapshot_acquire(srv, &again) == RR_OK && again == s);
+	CHECK(s->index == rr_server_snapshot_index(srv));
+
+	/* The same bytes at every chunk size, with the boundaries in the middle of parts. */
+	CHECK(read_stream(srv, s, 1u << 20) == 0 && stream_verify(s) == 0);
+	CHECK(read_stream(srv, s, 1000) == 0 && stream_verify(s) == 0);
+	CHECK(read_stream(srv, s, 7) == 0 && stream_verify(s) == 0);
+
+	/* The end of the stream. */
+	CHECK(rr_snapshot_read(srv, s, s->stream_len, g_chunk, 16, &len, &last) == RR_OK);
+	CHECK(len == 0 && last);
+	CHECK(rr_snapshot_read(srv, s, s->stream_len + 1, g_chunk, 16, &len, &last) == RR_ERR_INVALID);
+	CHECK(rr_snapshot_read(srv, s, s->stream_len - 1, g_chunk, 16, &len, &last) == RR_OK);
+	CHECK(len == 1 && last);
+
+	/* A newer checkpoint gives a new manifest. */
+	uint64_t old_index = s->index;
+
+	CHECK(commit_to_topic(srv, id, 100, 100) == 0 && tick_for(srv, 300) == 0);
+	CHECK(rr_snapshot_acquire(srv, &s) == RR_OK);
+	CHECK(s->index > old_index && s->index == rr_server_snapshot_index(srv));
+	CHECK(read_stream(srv, s, 1000) == 0 && stream_verify(s) == 0);
+
+	/* A listed file that is gone fails the read, loudly. */
+	char path[400];
+
+	snprintf(path, sizeof(path), "%s/%.*s", TOPICS, (int) s->files[0].name_len,
+	         rr_snapshot_file_name(s, 0));
+	CHECK(rr_file_unlink(path) == RR_OK);
+	CHECK(rr_snapshot_read(srv, s, s->files[0].stream_off + 100, g_chunk, 64, &len, &last) ==
+	      RR_ERR_CORRUPT);
+
+	rr_snapshot_release(srv);
+	rr_snapshot_release(srv);
+	rr_server_destroy(srv);
+	return 0;
+}
+
+/* 1 when both partitions have lost their oldest file, else 0. */
+static int segments_cut(void)
+{
+	for (uint32_t p = 0; p < 2; p++) {
+		uint64_t *bases = NULL;
+		size_t n = 0;
+
+		CHECK(rr_segment_list(SNAP_DIR, p, &bases, &n) == RR_OK && n > 0);
+
+		uint64_t first = bases[0];
+
+		rr_free(bases);
+
+		if (first == 0) {
+			return 0;
+		}
+	}
+
+	return 1;
+}
+
+/* Retention does not delete a listed file while the manifest is held, and deletes it after. */
+static int test_snapshot_pin(void)
+{
+	static rr_config_t cfg;
+	rr_server_t *srv = NULL;
+	const rr_snapshot_t *s = NULL;
+	uint32_t id = 0;
+
+	CHECK(snap_server(&cfg, false, &srv, &id, 1000) == 0);
+	CHECK(rr_snapshot_acquire(srv, &s) == RR_OK && s->file_count > 2);
+
+	/* The commit time moves on, so the old files are past retention. */
+	CHECK(tick_for(srv, 2100) == 0);
+	CHECK(commit_to_topic(srv, id, 100, 100) == 0);
+	CHECK(tick_for(srv, 3000) == 0);
+
+	for (size_t i = 0; i < s->file_count; i++) {
+		char path[400];
+
+		snprintf(path, sizeof(path), "%s/%.*s", TOPICS, (int) s->files[i].name_len,
+		         rr_snapshot_file_name(s, i));
+		CHECK(size_of_file(path) != UINT64_MAX);
+	}
+
+	CHECK(read_stream(srv, s, 1000) == 0 && stream_verify(s) == 0);
+	CHECK(!segments_cut());
+	rr_snapshot_release(srv);
+	CHECK(tick_for(srv, 3000) == 0);
+	CHECK(segments_cut());
+	rr_server_destroy(srv);
+	return 0;
+}
+
 int main(void)
 {
-	if (test_snapshot(false) != 0 || test_snapshot(true) != 0 || test_ext_precheck() != 0 ||
-	    test_start_twice(false) != 0 || test_start_twice(true) != 0 ||
+	if (test_snapshot_stream(false) != 0 || test_snapshot_stream(true) != 0 ||
+	    test_snapshot_pin() != 0 || test_snapshot(false) != 0 || test_snapshot(true) != 0 ||
+	    test_ext_precheck() != 0 || test_start_twice(false) != 0 || test_start_twice(true) != 0 ||
 	    test_refuse_to_start() != 0 || test_commit_and_restart() != 0 || test_topics(false) != 0 ||
 	    test_topics(true) != 0 || test_topic_settings_frozen() != 0 ||
 	    test_topic_file_lost() != 0 || test_topic_drop_crash() != 0 || test_compaction(0, 1) != 0 ||

@@ -13,6 +13,7 @@
 #include "ratchet/storage/idindex.h"
 #include "ratchet/storage/segment_files.h"
 #include "ratchet/storage/seqindex.h"
+#include "server_snapshot_internal.h"
 #include "server_state_internal.h"
 
 #define TOPIC_PATH_MAX (RR_PATH_MAX + RR_TOPIC_NAME_MAX + 48)
@@ -52,6 +53,10 @@ static rr_status_t detach_files(struct rr_server *srv, const rr_topic_def_t *def
 
 	/* A file ends where the next one starts. The newest file has no successor and stays. */
 	for (size_t i = 0; st == RR_OK && i + 1 < count && bases[i + 1] <= floor_offset; i++) {
+		if (rr_srvsnap_pinned(srv, def->name, part, bases[i])) {
+			continue;
+		}
+
 		st = rr_segment_file_path(dir, part, bases[i], path, sizeof(path));
 
 		uint64_t bytes = st == RR_OK && ev->start_us != 0 ? rr_server_file_bytes(path) : 0;
