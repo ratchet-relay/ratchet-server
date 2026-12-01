@@ -216,6 +216,58 @@ rr_status_t rr_extblob_read(const char *base, uint32_t topic_id, const char *ext
 	return st;
 }
 
+rr_status_t rr_extblob_wrapped_key(const char *path, uint8_t wrapped[RR_WRAPPED_KEY_BYTES],
+                                   bool *sealed)
+{
+	uint8_t buf[HEAD_BYTES + RR_EXT_NAME_BYTES + 4u + RR_WRAPPED_KEY_BYTES];
+	rr_file_t f = {.fd = -1};
+	uint64_t size = 0;
+	size_t got = 0;
+	rr_status_t st = rr_file_open(path, RR_FILE_READ, &f);
+
+	if (st == RR_OK) {
+		st = rr_file_size(&f, &size);
+	}
+
+	if (st == RR_OK) {
+		st = rr_file_pread(&f, buf, sizeof(buf), 0, &got);
+	}
+
+	rr_file_close(&f);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	uint32_t flags = got >= HEAD_BYTES ? rr_get_le32(buf + 12) : 0;
+	size_t name_len = got >= HEAD_BYTES ? rr_get_le32(buf + 16) : 0;
+
+	if (got < HEAD_BYTES || rr_get_le32(buf) != MAGIC || rr_get_le32(buf + 4) != VERSION ||
+	    (flags & ~FLAG_ENCRYPTED) != 0 || name_len == 0 || name_len >= RR_EXT_NAME_BYTES ||
+	    got < HEAD_BYTES + name_len + 4u) {
+		return RR_ERR_CORRUPT;
+	}
+
+	size_t stored = rr_get_le32(buf + HEAD_BYTES + name_len);
+
+	if (size != HEAD_BYTES + name_len + 8u + stored) {
+		return RR_ERR_CORRUPT;
+	}
+
+	*sealed = (flags & FLAG_ENCRYPTED) != 0;
+
+	if (!*sealed) {
+		return RR_OK;
+	}
+
+	if (stored < RR_SEALED_OVERHEAD) {
+		return RR_ERR_CORRUPT;
+	}
+
+	memcpy(wrapped, buf + HEAD_BYTES + name_len + 4u, RR_WRAPPED_KEY_BYTES);
+	return RR_OK;
+}
+
 static rr_status_t ignore_missing(rr_status_t st)
 {
 	return st == RR_ERR_NOT_FOUND ? RR_OK : st;

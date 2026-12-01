@@ -315,6 +315,57 @@ rr_status_t rr_extfile_read(const char *base, const char *ext, const char *name,
 	return st;
 }
 
+rr_status_t rr_extfile_wrapped_key(const char *path, uint8_t wrapped[RR_WRAPPED_KEY_BYTES],
+                                   bool *sealed)
+{
+	uint8_t buf[HEAD_BYTES + RR_EXT_NAME_BYTES + RR_EXTFILE_NAME_MAX + RR_WRAPPED_KEY_BYTES];
+	rr_file_t f = {.fd = -1};
+	uint64_t size = 0;
+	size_t got = 0;
+	rr_status_t st = rr_file_open(path, RR_FILE_READ, &f);
+
+	if (st == RR_OK) {
+		st = rr_file_size(&f, &size);
+	}
+
+	if (st == RR_OK) {
+		st = rr_file_pread(&f, buf, sizeof(buf), 0, &got);
+	}
+
+	rr_file_close(&f);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	if (got < HEAD_BYTES || rr_get_le32(buf) != MAGIC || rr_get_le32(buf + 4) != FORMAT ||
+	    (rr_get_le32(buf + 16) & ~FLAG_ENCRYPTED) != 0) {
+		return RR_ERR_CORRUPT;
+	}
+
+	size_t ext_len = rr_get_le16(buf + 12);
+	size_t name_len = rr_get_le16(buf + 14);
+	size_t stored = rr_get_le32(buf + 20);
+
+	if (ext_len == 0 || ext_len >= RR_EXT_NAME_BYTES || name_len == 0 ||
+	    name_len > RR_EXTFILE_NAME_MAX || size != HEAD_BYTES + ext_len + name_len + stored + 4u) {
+		return RR_ERR_CORRUPT;
+	}
+
+	*sealed = (rr_get_le32(buf + 16) & FLAG_ENCRYPTED) != 0;
+
+	if (!*sealed) {
+		return RR_OK;
+	}
+
+	if (stored < RR_SEALED_OVERHEAD) {
+		return RR_ERR_CORRUPT;
+	}
+
+	memcpy(wrapped, buf + HEAD_BYTES + ext_len + name_len, RR_WRAPPED_KEY_BYTES);
+	return RR_OK;
+}
+
 rr_status_t rr_extfile_remove(const char *base, const char *ext, const char *name)
 {
 	paths_t p;

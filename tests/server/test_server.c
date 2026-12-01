@@ -2009,15 +2009,86 @@ static int test_snapshot_stage(void)
 	return 0;
 }
 
+static const rr_snapshot_file_t *find_staged(const rr_snapshot_t *s, const char *name)
+{
+	for (size_t i = 0; i < s->file_count; i++) {
+		if ((s->files[i].flags & RR_SNAPSHOT_FILE_STAGED) != 0 &&
+		    s->files[i].name_len == strlen(name) &&
+		    memcmp(rr_snapshot_file_name(s, i), name, s->files[i].name_len) == 0) {
+			return &s->files[i];
+		}
+	}
+
+	return NULL;
+}
+
+/* A sealed staged file carries the key that opens it: a node with another KEK can wrap it again. */
+static int test_snapshot_stage_sealed(void)
+{
+	static rr_config_t cfg;
+	static uint8_t raw[512];
+	rr_server_t *srv = NULL;
+	const rr_snapshot_t *s = NULL;
+	const rr_snapshot_file_t *f = NULL;
+	uint8_t kek[RR_KEY_BYTES];
+	uint8_t plain[16];
+	uint32_t id = 0;
+	size_t n = 0;
+	char path[256];
+	char blob_name[128];
+
+	CHECK(snap_server(&cfg, true, &srv, &id, 0) == 0);
+	CHECK(rr_crypto_load_kek(KEK, kek) == RR_OK);
+	CHECK(rr_extblob_write(ROOT, id, STAGE_EXT, kek, (const uint8_t *) "one-blob", 8) == RR_OK);
+	CHECK(rr_extfile_write(ROOT, STAGE_EXT, "f1", 1, kek, (const uint8_t *) "alpha-file", 10) ==
+	      RR_OK);
+	CHECK(rr_extfile_write(ROOT, STAGE_EXT, "f2", 1, NULL, (const uint8_t *) "plain", 5) == RR_OK);
+	CHECK(commit_to_topic(srv, id, 100, 100) == 0 && tick_for(srv, 300) == 0);
+	CHECK(rr_snapshot_acquire(srv, &s) == RR_OK && staged_count(s) == 3);
+
+	/* A sealed file has both flags and the key; a plain file has the staged flag only. */
+	snprintf(blob_name, sizeof(blob_name), "extensions/" STAGE_EXT "/topics/%u/state.ext",
+	         (unsigned) id);
+	f = find_staged(s, blob_name);
+	CHECK(f != NULL && f->flags == (RR_SNAPSHOT_FILE_STAGED | RR_SNAPSHOT_FILE_ENCRYPTED));
+	f = find_staged(s, "extensions/" STAGE_EXT "/global/f1");
+	CHECK(f != NULL && f->flags == (RR_SNAPSHOT_FILE_STAGED | RR_SNAPSHOT_FILE_ENCRYPTED));
+	f = find_staged(s, "extensions/" STAGE_EXT "/global/f2");
+	CHECK(f != NULL && f->flags == RR_SNAPSHOT_FILE_STAGED);
+
+	/* The key opens the data: wrapped key, nonce, ciphertext, tag, after the head and the name. */
+	f = find_staged(s, blob_name);
+	snprintf(path, sizeof(path), "%s/%llu/%s", STAGE_ROOT, (unsigned long long) s->index,
+	         blob_name);
+	CHECK(slurp(path, raw, sizeof(raw), &n) == 0);
+
+	{
+		const size_t head = 20u + strlen(STAGE_EXT);
+		const uint8_t *nonce = raw + head + 4u + RR_WRAPPED_KEY_BYTES;
+		const uint8_t *cipher = nonce + RR_AEAD_NONCE_BYTES;
+		rr_aead_t *aead = NULL;
+
+		CHECK(n == head + 4u + RR_SEALED_OVERHEAD + 8u + 4u);
+		CHECK(rr_aead_create(f->dek, &aead) == RR_OK);
+		CHECK(rr_aead_open(aead, nonce, raw, head, cipher, 8, cipher + 8, plain) == RR_OK);
+		CHECK(memcmp(plain, "one-blob", 8) == 0);
+		rr_aead_destroy(aead);
+	}
+
+	rr_snapshot_release(srv);
+	rr_server_destroy(srv);
+	return 0;
+}
+
 int main(void)
 {
-	if (test_snapshot_stream(false) != 0 || test_snapshot_stream(true) != 0 ||
-	    test_snapshot_pin() != 0 || test_snapshot_stage() != 0 || test_snapshot(false) != 0 ||
-	    test_snapshot(true) != 0 || test_ext_precheck() != 0 || test_start_twice(false) != 0 ||
-	    test_start_twice(true) != 0 || test_refuse_to_start() != 0 ||
-	    test_commit_and_restart() != 0 || test_topics(false) != 0 || test_topics(true) != 0 ||
-	    test_topic_settings_frozen() != 0 || test_topic_file_lost() != 0 ||
-	    test_topic_drop_crash() != 0 || test_compaction(0, 1) != 0 ||
+	if (test_snapshot_stage_sealed() != 0 || test_snapshot_stream(false) != 0 ||
+	    test_snapshot_stream(true) != 0 || test_snapshot_pin() != 0 || test_snapshot_stage() != 0 ||
+	    test_snapshot(false) != 0 || test_snapshot(true) != 0 || test_ext_precheck() != 0 ||
+	    test_start_twice(false) != 0 || test_start_twice(true) != 0 ||
+	    test_refuse_to_start() != 0 || test_commit_and_restart() != 0 || test_topics(false) != 0 ||
+	    test_topics(true) != 0 || test_topic_settings_frozen() != 0 ||
+	    test_topic_file_lost() != 0 || test_topic_drop_crash() != 0 || test_compaction(0, 1) != 0 ||
 	    test_compaction(1u << 20, 0) != 0 || test_reload() != 0 || test_reload_table() != 0 ||
 	    test_reload_extensions() != 0 || test_reload_ext_settings() != 0 || test_topic_ext() != 0 ||
 	    test_ext_restore() != 0 || test_ext_missing() != 0 || test_ext_file() != 0 ||
