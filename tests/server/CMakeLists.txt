@@ -61,3 +61,7 @@ add_executable(test_server_sweep test_server_sweep.c)
 target_link_libraries(test_server_sweep PRIVATE rr_server)
 add_test(NAME server_sweep COMMAND test_server_sweep)
 set_tests_properties(server_sweep PROPERTIES TIMEOUT 120)
+
+add_executable(test_snapshot_install test_snapshot_install.c)
+target_link_libraries(test_snapshot_install PRIVATE rr_server)
+add_test(NAME snapshot_install COMMAND test_snapshot_install)

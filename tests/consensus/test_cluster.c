@@ -83,6 +83,7 @@ typedef struct node {
 	size_t jrx_bad;         /* chunks out of order or bytes that are wrong */
 	int store_fail;         /* store calls to refuse */
 	int load_fail;          /* load calls to refuse */
+	int load_stop;          /* a refusal is RR_ERR_IO: the old state is gone */
 	uint64_t loaded_index;
 } node_t;
 
@@ -365,7 +366,7 @@ static rr_status_t op_snapshot_load(void *ctx, uint64_t index, uint64_t term,
 	if (n->load_fail > 0) {
 		n->load_fail--;
 
-		return RR_ERR_IO;
+		return n->load_stop ? RR_ERR_IO : RR_ERR_TIMEOUT;
 	}
 
 	for (size_t i = 0; i < n->jrx_next; i++) {
@@ -1171,6 +1172,54 @@ static int test_snapshot_install(void)
 	return mem_clean();
 }
 
+/* A load that fails after it changed the node stops the node. */
+static int test_snapshot_load_stops(void)
+{
+	sim_t *s = &g_sim;
+
+	memset(s, 0, sizeof(*s));
+	s->joiner_rx = 1;
+
+	for (int32_t id = 1; id <= NODES; id++) {
+		CHECK(node_start(s, id, 0, 0) == 0);
+	}
+
+	CHECK(sim_run(s, 10000) == 0);
+
+	node_t *l = leader_of(s);
+
+	CHECK(l != NULL);
+
+	for (uint8_t t = 1; t <= 30; t++) {
+		CHECK(propose_tag(l, t) == 0);
+	}
+
+	CHECK(sim_run(s, 1000) == 0);
+	CHECK(rr_consensus_set_snapshot(l->c, l->applied[l->applied_n - 1].index,
+	                                rr_consensus_term(l->c)) == RR_OK);
+	rr_consensus_set_log_floor(l->c, 2);
+	l->snap_total = 5000;
+	l->snap_chunk = 1000;
+	CHECK(node_start_joiner(s, 4) == 0);
+
+	node_t *j = node_by_id(s, 4);
+
+	j->load_fail = 1;
+	j->load_stop = 1;
+	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443, false) == RR_OK);
+
+	for (int i = 0; i < 2000 && j->jrx_loads == 0; i++) {
+		CHECK(sim_step(s) == 0 || j->jrx_loads > 0);
+	}
+
+	CHECK(j->jrx_loads == 1);
+	CHECK(rr_consensus_tick(j->c) == RR_ERR_IO);
+
+	sim_free(s);
+
+	return mem_clean();
+}
+
 static int test_inflight_limit(void)
 {
 	sim_t *s = &g_sim;
@@ -1606,10 +1655,10 @@ int main(void)
 
 	int rc = test_election_and_replication() | test_failover_truncates_stale_tail() |
 	         test_lagging_follower_reads_the_log() | test_log_floor_needs_snapshot() |
-	         test_snapshot_transfer() | test_snapshot_install() | test_inflight_limit() |
-	         test_inflight_limit_changes() | test_leader_alive_holds_off_election() |
-	         test_follower_replies_after_sync() | test_membership() | test_not_electable() |
-	         test_apply_disabled();
+	         test_snapshot_transfer() | test_snapshot_install() | test_snapshot_load_stops() |
+	         test_inflight_limit() | test_inflight_limit_changes() |
+	         test_leader_alive_holds_off_election() | test_follower_replies_after_sync() |
+	         test_membership() | test_not_electable() | test_apply_disabled();
 
 	if (rc == 0) {
 		puts("cluster ok");

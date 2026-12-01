@@ -937,6 +937,7 @@ static int test_install(const uint8_t *kek)
 		CHECK(open_log(kek, 0, &log) == 0);
 		CHECK(rr_txlog_first_index(log) == 101 && rr_txlog_last_index(log) == 100);
 		CHECK(rr_txlog_last_term(log) == 5 && rr_txlog_synced_index(log) == 100);
+		CHECK(rr_txlog_base_term(log) == 5);
 		CHECK(rr_txlog_read(log, 100, &rbuf, &e) == RR_ERR_NOT_FOUND);
 		CHECK(rr_txlog_read(log, 101, &rbuf, &e) == RR_ERR_NOT_FOUND);
 		rr_txlog_close(log);
@@ -956,7 +957,7 @@ static int test_install(const uint8_t *kek)
 	rr_txlog_close(log);
 	CHECK(open_log(kek, 0, &log) == 0);
 	CHECK(rr_txlog_first_index(log) == 101 && rr_txlog_last_index(log) == 105);
-	CHECK(rr_txlog_last_term(log) == 6 && check_all(log) == 0);
+	CHECK(rr_txlog_last_term(log) == 6 && check_all(log) == 0 && rr_txlog_base_term(log) == 5);
 	rr_txlog_close(log);
 
 	/* A folder that holds a log refuses an install and keeps its files. */

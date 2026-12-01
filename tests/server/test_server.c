@@ -22,6 +22,7 @@
 #include "ratchet/storage/extfile.h"
 #include "ratchet/storage/metafile.h"
 #include "ratchet/storage/segment_files.h"
+#include "ratchet/storage/txlog.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \
@@ -2521,9 +2522,93 @@ static int test_snapshot_recv(bool encrypted)
 	return 0;
 }
 
+/* A node that holds nothing takes a snapshot from the stream, restarts, and goes on from index X.
+ */
+static int test_snapshot_swap(bool encrypted)
+{
+	static rr_config_t cfg;
+	static uint8_t stream[1u << 20];
+	rr_server_t *srv = NULL;
+	const rr_snapshot_t *s = NULL;
+	rr_snapshot_recv_t *r = NULL;
+	rr_status_t st = RR_OK;
+	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
+	uint8_t kek[RR_KEY_BYTES];
+	uint32_t id = 0;
+	size_t len = 0;
+	size_t count = 0;
+	uint64_t x = 0;
+	uint64_t term = 0;
+
+	CHECK(snap_server(&cfg, encrypted, &srv, &id, 0) == 0);
+	CHECK(rr_snapshot_acquire(srv, &s) == RR_OK && read_stream(srv, s, 1u << 20) == 0);
+	len = (size_t) s->stream_len;
+	memcpy(stream, g_stream, len);
+	x = s->index;
+	term = s->term;
+	rr_snapshot_release(srv);
+	rr_server_destroy(srv);
+
+	/* The joiner: a new node with its own key, empty. */
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(&cfg, encrypted);
+
+	if (encrypted) {
+		CHECK(rr_crypto_create_kek(KEK) == RR_OK && rr_crypto_load_kek(KEK, kek) == RR_OK);
+	}
+
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(rr_snapshot_recv_open(RECV, 1, encrypted ? kek : NULL, &r) == RR_OK);
+	feed_all(r, stream, len, 4096, &st);
+	CHECK(st == RR_OK && rr_snapshot_recv_done(r));
+	CHECK(rr_snapshot_verify(RECV, rr_snapshot_recv_meta(r), encrypted ? kek : NULL) == RR_OK);
+	rr_snapshot_recv_close(r);
+
+	CHECK(rr_server_snapshot_install(srv, RECV, x, term, members, RR_CONSENSUS_MEMBERS_MAX,
+	                                 &count) == RR_OK);
+	CHECK(rr_server_checkpoint_index(srv) == x && count >= 1);
+
+	rr_path_kind_t kind;
+
+	CHECK(rr_path_kind(RECV, &kind) == RR_ERR_NOT_FOUND);
+	CHECK(rr_path_kind(GROUP_DIR "/installing", &kind) == RR_ERR_NOT_FOUND);
+	rr_server_destroy(srv);
+
+	/* A restart finds the checkpoint at X and a log that starts at X + 1. */
+	rr_txlog_config_t lc = {.dir = GROUP_DIR, .group_id = 1, .kek = encrypted ? kek : NULL};
+	rr_txlog_t *log = NULL;
+
+	CHECK(rr_txlog_open(&lc, &log) == RR_OK);
+	CHECK(rr_txlog_first_index(log) == x + 1 && rr_txlog_base_term(log) == term);
+	rr_txlog_close(log);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(rr_server_checkpoint_index(srv) == x && rr_server_applied_index(srv) >= x);
+	CHECK(commit_to_topic(srv, id, 200, 200) == 0 && tick_for(srv, 300) == 0);
+	CHECK(rr_server_applied_index(srv) > x);
+	rr_server_destroy(srv);
+
+	/* A marker at start means a cut-short install: the node is wiped and starts empty. */
+	{
+		rr_file_t f;
+
+		CHECK(rr_file_open(GROUP_DIR "/installing", RR_FILE_WRITE | RR_FILE_CREATE, &f) == RR_OK);
+		rr_file_close(&f);
+	}
+
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(rr_path_kind(GROUP_DIR "/installing", &kind) == RR_ERR_NOT_FOUND);
+	CHECK(rr_path_kind(SNAP_DIR, &kind) == RR_ERR_NOT_FOUND);
+	CHECK(rr_server_checkpoint_index(srv) == 0);
+	rr_server_destroy(srv);
+
+	return 0;
+}
+
 int main(void)
 {
 	if (test_snapshot_recv(false) != 0 || test_snapshot_recv(true) != 0 ||
+	    test_snapshot_swap(false) != 0 || test_snapshot_swap(true) != 0 ||
 	    test_snapshot_stage_sealed() != 0 || test_snapshot_stream(false) != 0 ||
 	    test_snapshot_stream(true) != 0 || test_snapshot_pin() != 0 || test_snapshot_stage() != 0 ||
 	    test_snapshot(false) != 0 || test_snapshot(true) != 0 || test_ext_precheck() != 0 ||

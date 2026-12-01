@@ -19,6 +19,13 @@ static rr_status_t applied_term(struct rr_server *srv, uint64_t applied, uint64_
 		return RR_OK;
 	}
 
+	/* A log that a snapshot started has no entry at the applied index: its head has the term. */
+	if (applied + 1 == rr_txlog_first_index(srv->log) && rr_txlog_base_term(srv->log) != 0) {
+		*term = rr_txlog_base_term(srv->log);
+
+		return RR_OK;
+	}
+
 	rr_txlog_buf_t buf = {0};
 	rr_txlog_entry_t e;
 	rr_status_t st = rr_txlog_read(srv->log, applied, &buf, &e);

@@ -39,6 +39,11 @@ uint64_t rr_txlog_last_term(const rr_txlog_t *log)
 	return log->last_term;
 }
 
+uint64_t rr_txlog_base_term(const rr_txlog_t *log)
+{
+	return log->nfiles == 0 ? 0 : log->files[0].hdr.base_term;
+}
+
 uint64_t rr_txlog_synced_index(const rr_txlog_t *log)
 {
 	return log->synced_index;
