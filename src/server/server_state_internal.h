@@ -107,8 +107,8 @@ struct rr_server {
 	uint64_t ext_index;          /* log index of the last TOPIC_EXT proposed here, 0 for none */
 	uint32_t ext_topic_id;       /* the topic of that change */
 	rr_srv_extfile_slot_t extfile_pending[RR_SERVER_EXTFILE_PENDING_MAX];
-	uint64_t retention_last_us;  /* monotonic time of the last retention check, 0 for none */
-	uint64_t acl_change_index;   /* log index of the last ACL change proposed here, 0 for none */
+	uint64_t retention_last_us; /* monotonic time of the last retention check, 0 for none */
+	uint64_t acl_change_index;  /* log index of the last ACL change proposed here, 0 for none */
 
 	/* Cursors (server_cursor.c). The Raft thread owns all of these. */
 	rr_cursor_table_t *cur_local;   /* the latest cursor of the consumers of this node */
@@ -143,9 +143,9 @@ struct rr_server {
 	uint64_t hsent_us;      /* monotonic time of the last NODE_HEALTH broadcast, 0 for none */
 	uint8_t hsent_state;    /* the state in it */
 	uint32_t hsent_reasons; /* the reasons in it */
-	uint64_t extl_sent_us; /* follower: monotonic time of the last EXT_LOADED, 0 for none */
-	int32_t extl_sent_to;  /* the leader that frame went to */
-	uint8_t extl_sent_n;   /* the number of names in it */
+	uint64_t extl_sent_us;  /* follower: monotonic time of the last EXT_LOADED, 0 for none */
+	int32_t extl_sent_to;   /* the leader that frame went to */
+	uint8_t extl_sent_n;    /* the number of names in it */
 	rr_heard_t heard[RR_CONSENSUS_MEMBERS_MAX]; /* last message from each peer */
 	size_t heard_count;
 	uint64_t leader_heard_us; /* last message from the leader, 0 until the first tick */
@@ -209,12 +209,14 @@ struct rr_server {
 	_Atomic bool compact_busy;
 	/* The flusher stores the first index on disk after a delete. */
 	_Atomic uint64_t log_first_index;
-	uint64_t log_floor_set;    /* the floor last given to consensus */
-	struct rr_snapshot *snap;  /* the held snapshot manifest, NULL when none. Raft thread */
-	uint64_t stage_index;      /* the checkpoint index of the newest staged extension files */
-	uint64_t snap_retry_us;    /* no snapshot chunk is tried before this time, after a failure */
-	uint64_t snap_used_us;     /* when a chunk of the held manifest last went out */
-	bool compact_pinned;       /* a peer holds the delete floor below the checkpoint */
+	uint64_t log_floor_set;   /* the floor last given to consensus */
+	struct rr_snapshot *snap; /* the held snapshot manifest, NULL when none. Raft thread */
+	uint64_t stage_index;     /* the checkpoint index of the newest staged extension files */
+	uint64_t snap_retry_us;   /* no snapshot chunk is tried before this time, after a failure */
+	uint64_t snap_used_us;    /* when a chunk of the held manifest last went out */
+	struct rr_snapshot_recv *snap_recv; /* joiner: the stream being received. Raft thread */
+	uint64_t snap_refuse_us;            /* joiner: when a refusal was last logged */
+	bool compact_pinned;                /* a peer holds the delete floor below the checkpoint */
 	uint64_t compact_start_us; /* when the compaction was queued, 0 with no extension hooks */
 	int32_t compact_slowest;
 	uint64_t compact_lag; /* entries between that peer and the checkpoint */
@@ -228,12 +230,12 @@ struct rr_server {
 	int reload_tls;         /* in one reload: 0 not tried, 1 loaded, 2 failed */
 	rr_ext_manager_t **ext; /* owned by the caller. NULL means a reload cannot load extensions */
 	const rr_ext_seal_t *ext_seal; /* owned by the caller. NULL: plain local files */
-	bool hooks_leader;      /* the role last given to the hook dispatch */
-	rr_hooks_file_ops_t file_ops; /* what file_*_global of the extensions reaches */
-	_Atomic int ext_health;       /* rr_apply_ext_state_t of the last check */
-	char ext_bad[65];             /* the first missing extension, for the log */
+	bool hooks_leader;             /* the role last given to the hook dispatch */
+	rr_hooks_file_ops_t file_ops;  /* what file_*_global of the extensions reaches */
+	_Atomic int ext_health;        /* rr_apply_ext_state_t of the last check */
+	char ext_bad[65];              /* the first missing extension, for the log */
 	uint32_t ext_bad_topic;
-	uint64_t ext_warn_us; /* when the unhealthy WARN was last logged */
+	uint64_t ext_warn_us;     /* when the unhealthy WARN was last logged */
 	_Atomic uint64_t tick_us; /* when the Raft thread last ticked, 0 before the first tick */
 	bool wake_ready;
 };

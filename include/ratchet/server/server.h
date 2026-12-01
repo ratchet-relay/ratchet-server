@@ -490,4 +490,18 @@ rr_status_t rr_server_snapshot_install(rr_server_t *srv, const char *staging, ui
                                        uint64_t term, rr_consensus_member_t *members, size_t max,
                                        size_t *count);
 
+/*
+ * The consensus ops of a node that takes a snapshot (ctx is the server). Raft thread only.
+ * store: take one chunk of the stream. At offset 0 it opens the receiver, and refuses with
+ * RR_ERR_CONFLICT when the node holds data (log it once per 30 s: wipe the node and join again).
+ * Any error drops what was received. load: after the last chunk, check the stream against its
+ * checkpoint, install it with rr_server_snapshot_install and return RR_ERR_IO when the node
+ * changed and failed (it must stop); any other error changed nothing. clear: drop the receiver.
+ */
+rr_status_t rr_server_snapshot_store(void *ctx, uint64_t index, uint64_t offset,
+                                     const uint8_t *data, size_t len, bool last);
+void rr_server_snapshot_clear(void *ctx);
+rr_status_t rr_server_snapshot_load(void *ctx, uint64_t index, uint64_t term,
+                                    rr_consensus_member_t *members, size_t max, size_t *count);
+
 #endif

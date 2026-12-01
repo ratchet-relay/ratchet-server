@@ -11,6 +11,9 @@
 
 struct rr_server;
 
+/* Close the receiver and delete the staging folder. Safe when none is open. */
+void rr_srvsnap_recv_drop(struct rr_server *srv);
+
 /* The install paths of this server. staging is a buffer of cap bytes that holds
  * <datadir>/snapshot-in. */
 rr_status_t rr_srvsnap_install_cfg(const struct rr_server *srv, rr_snapshot_install_cfg_t *out,

@@ -6,6 +6,9 @@
 #include "ratchet/abi/ext.h"
 #include "ratchet/core/log.h"
 #include "ratchet/core/mem.h"
+#include "ratchet/crypto/crypto.h"
+#include "ratchet/format/block.h"
+#include "ratchet/format/file_header.h"
 #include "ratchet/net/protocol.h"
 #include "ratchet/platform/clock.h"
 #include "ratchet/platform/dir.h"
@@ -13,6 +16,7 @@
 #include "ratchet/platform/file.h"
 #include "ratchet/platform/socket.h"
 #include "ratchet/server/server.h"
+#include "ratchet/server/snapshot.h"
 #include "ratchet/storage/metafile.h"
 #include "ratchet/storage/segment.h"
 #include "ratchet/storage/segment_files.h"
@@ -726,6 +730,161 @@ static int wait_cursor(uint32_t topic, const char *name, uint32_t gen, uint64_t 
 	}
 
 	return 1;
+}
+
+#define JOIN_STAGING ROOT "/n4/snapshot-in"
+#define JOIN_STREAM_MAX (1u << 20)
+
+/* The whole stream of the leader's snapshot, in a buffer. */
+static int leader_stream(int leader, uint8_t *buf, size_t *len, uint64_t *index, uint64_t *term,
+                         size_t *first_seg)
+{
+	const rr_snapshot_t *s = NULL;
+	uint64_t off = 0;
+	bool last = false;
+
+	CHECK(rr_snapshot_acquire(srv[leader], &s) == RR_OK);
+	CHECK(s->stream_len <= JOIN_STREAM_MAX && (s->files[0].flags & RR_SNAPSHOT_FILE_STAGED) == 0);
+
+	while (!last) {
+		size_t n = 0;
+
+		CHECK(rr_snapshot_read(srv[leader], s, off, buf + off, 4096, &n, &last) == RR_OK);
+		off += n;
+	}
+
+	*len = (size_t) off;
+	*index = s->index;
+	*term = s->term;
+	*first_seg = (size_t) s->files[0].stream_off + 2u + s->files[0].name_len + 8u + 1u;
+	rr_snapshot_release(srv[leader]);
+	return 0;
+}
+
+/* Feed the stream to the ops of a node. The status of the first chunk that fails, else RR_OK. */
+static rr_status_t feed_ops(rr_server_t *node, const uint8_t *buf, size_t len)
+{
+	for (size_t off = 0; off < len; off += 4096) {
+		size_t n = len - off < 4096 ? len - off : 4096;
+		rr_status_t st = rr_server_snapshot_store(node, 0, off, buf + off, n, off + n == len);
+
+		if (st != RR_OK) {
+			return st;
+		}
+	}
+
+	return RR_OK;
+}
+
+static int staging_gone(void)
+{
+	rr_path_kind_t kind;
+
+	CHECK(rr_path_kind(JOIN_STAGING, &kind) == RR_ERR_NOT_FOUND);
+	return 0;
+}
+
+/* Bad streams and a node with data are refused and change nothing. */
+static int join_refusals(int leader, int joiner)
+{
+	static uint8_t good[JOIN_STREAM_MAX];
+	static uint8_t bad[JOIN_STREAM_MAX];
+	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
+	size_t len = 0;
+	size_t seg = 0;
+	size_t count = 0;
+	uint64_t index = 0;
+	uint64_t term = 0;
+
+	CHECK(leader_stream(leader, good, &len, &index, &term, &seg) == 0);
+
+	/* A node that holds data takes no snapshot. */
+	CHECK(rr_server_snapshot_store(srv[leader], index, 0, good, 100, false) == RR_ERR_CONFLICT);
+	CHECK(rr_server_snapshot_store(srv[joiner], index, 0, good, 100, false) == RR_OK);
+
+	/* A chunk at the wrong offset: refused, and what was received is dropped. */
+	CHECK(rr_server_snapshot_store(srv[joiner], index, 500, good + 500, 100, false) ==
+	      RR_ERR_CONFLICT);
+	CHECK(staging_gone() == 0);
+	CHECK(rr_server_snapshot_store(srv[joiner], index, 100, good + 100, 100, false) ==
+	      RR_ERR_CONFLICT);
+
+	/* A damaged head. */
+	memcpy(bad, good, len);
+	bad[3] ^= 0x01;
+	CHECK(feed_ops(srv[joiner], bad, len) != RR_OK && staging_gone() == 0);
+
+	/* A damaged block passes the receiver and fails the check of the whole snapshot. */
+	memcpy(bad, good, len);
+	bad[seg + RR_FILE_HEADER_BYTES + RR_BLOCK_HEADER_BYTES + 5] ^= 0x01;
+	CHECK(feed_ops(srv[joiner], bad, len) == RR_OK);
+	CHECK(rr_server_snapshot_load(srv[joiner], index, term, members, RR_CONSENSUS_MEMBERS_MAX,
+	                              &count) == RR_ERR_CORRUPT);
+	CHECK(staging_gone() == 0 && rr_server_checkpoint_index(srv[joiner]) == 0);
+
+	/* A load for another index than the stream. */
+	CHECK(feed_ops(srv[joiner], good, len) == RR_OK);
+	CHECK(rr_server_snapshot_load(srv[joiner], index + 1, term, members, RR_CONSENSUS_MEMBERS_MAX,
+	                              &count) == RR_ERR_CONFLICT);
+	CHECK(staging_gone() == 0 && rr_server_checkpoint_index(srv[joiner]) == 0);
+
+	/* clear drops a stream in progress. */
+	CHECK(rr_server_snapshot_store(srv[joiner], index, 0, good, 100, false) == RR_OK);
+	rr_server_snapshot_clear(srv[joiner]);
+	CHECK(staging_gone() == 0);
+	return 0;
+}
+
+/* The log is compacted, so a new node cannot get it: it takes a snapshot, then follows the log. */
+static int test_join_snapshot(void)
+{
+	int leader = -1;
+	uint64_t last = 0;
+	uint64_t index = 0;
+	uint32_t topic_id = 0;
+	size_t count = 0;
+
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(create_topic(leader, "orders", &index) == 0);
+	CHECK(wait_applied(index, 15000) == 0);
+	CHECK(rr_server_topic_find(srv[leader], "orders", &topic_id) == RR_OK);
+
+	for (uint8_t k = 1; k <= 60; k++) {
+		CHECK(commit_msg(leader, topic_id, k, k, &last) == 0);
+	}
+
+	CHECK(wait_applied(last, 15000) == 0);
+	CHECK(tick_ms(500) == 0);
+	CHECK(first_log_index(leader) > 1);
+
+	ports[3] = free_port();
+	CHECK(ports[3] != 0);
+	CHECK(rr_dir_create(ROOT "/n4") == RR_OK);
+	make_config(3);
+	cfgs[3].global.bootstrap = false;
+	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
+	CHECK(join_refusals(leader, 3) == 0);
+	CHECK(rr_server_member_add(srv[leader], 4, "127.0.0.1", ports[3], false) == RR_OK);
+
+	uint64_t end = now_ms() + 60000;
+
+	while (now_ms() < end && voting_of(leader, 4, &count) != 1) {
+		CHECK(tick_all() == 0);
+		sleep_ms(1);
+	}
+
+	CHECK(voting_of(leader, 4, &count) == 1);
+
+	/* The joiner has the topic with the same id, and it follows new entries. */
+	uint32_t id4 = 0;
+
+	CHECK(rr_server_topic_find(srv[3], "orders", &id4) == RR_OK && id4 == topic_id);
+	CHECK(first_log_index(3) > 1);
+	CHECK(commit_msg(leader, topic_id, 100, 100, &last) == 0);
+	CHECK(wait_applied(last, 30000) == 0);
+	CHECK(rr_server_applied_index(srv[3]) >= last);
+	return 0;
 }
 
 static int test_cursors(void)
@@ -2243,6 +2402,16 @@ int main(void)
 
 			clean_nodes();
 			rc = test_auto_promote();
+		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_join_snapshot();
 		}
 
 		if (rc == 0) {
