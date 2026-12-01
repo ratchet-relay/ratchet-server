@@ -5,6 +5,7 @@
 #include "ratchet/core/macros.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/server/shutdown.h"
+#include "server_snapshot_internal.h"
 #include "server_state_internal.h"
 
 static rr_status_t init_wake(struct rr_server *srv)
@@ -38,6 +39,7 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 	}
 
 	srv->cfg = *cfg;
+	rr_srvsnap_stage_wipe(srv);
 
 	rr_status_t st = init_wake(srv);
 

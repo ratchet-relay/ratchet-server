@@ -11,9 +11,10 @@
 
 /*
  * The manifest of a snapshot for a joiner: the state of the last checkpoint (index and term), a
- * copy of the bytes of meta.mta, and every segment file that the checkpoint needs, each with the
- * number of bytes to send. The index files, the transaction log and node-local files are not
- * listed.
+ * copy of the bytes of meta.mta, every segment file that the checkpoint needs, each with the
+ * number of bytes to send, and the replicated extension files as they were at the checkpoint
+ * (topic blobs and global files, staged by hard link). The index files, the transaction log and
+ * node-local files are not listed.
  *
  * It is immutable once built. The owner is the Raft thread, like the server. Memory is charged to
  * RR_MEM_SNAPSHOT: 56 bytes per file plus its path, and the meta copy.
@@ -23,7 +24,10 @@
  *     of the 40 bytes before it
  *   the meta.mta bytes
  *   for each file: a record, then the file bytes (length of them):
- *     u16 path length, the path, u64 length, u8 encrypted, the 32-byte DEK when encrypted is 1
+ *     u16 path length, the path, u64 length, u8 flags, the 32-byte DEK when the encrypted flag is
+ * set A staged file (extensions/<ext>/topics/<id>/state.ext, extensions/<ext>/global/<name>) is
+ * sent as it is on disk, sealed or not: its path is relative to the staged folder, not to the data
+ * directory.
  */
 
 #define RR_SNAPSHOT_FILES_MAX 65536u
@@ -31,12 +35,15 @@
 #define RR_SNAPSHOT_VERSION 1u
 #define RR_SNAPSHOT_HEAD_BYTES 44u
 
+#define RR_SNAPSHOT_FILE_ENCRYPTED 1u /* dek is set */
+#define RR_SNAPSHOT_FILE_STAGED 2u    /* an extension file from the staged folder */
+
 typedef struct rr_snapshot_file {
 	uint64_t length;     /* bytes to send, from offset 0 */
 	uint64_t stream_off; /* where the record of the file starts in the stream */
 	uint32_t name_off;   /* the path in the name block of the manifest */
 	uint16_t name_len;   /* without an end mark */
-	uint8_t encrypted;   /* 1 when dek is set */
+	uint8_t flags;       /* RR_SNAPSHOT_FILE_* */
 	uint8_t dek[RR_KEY_BYTES];
 } rr_snapshot_file_t;
 

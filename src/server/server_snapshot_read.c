@@ -30,9 +30,9 @@ static void put_record(const rr_snapshot_t *s, size_t i, uint8_t *out)
 	out[1] = (uint8_t) (f->name_len >> 8);
 	memcpy(out + 2, rr_snapshot_file_name(s, i), f->name_len);
 	rr_put_le64(out + 2 + f->name_len, f->length);
-	out[10 + f->name_len] = f->encrypted;
+	out[10 + f->name_len] = f->flags;
 
-	if (f->encrypted != 0) {
+	if ((f->flags & RR_SNAPSHOT_FILE_ENCRYPTED) != 0) {
 		memcpy(out + 11 + f->name_len, f->dek, RR_KEY_BYTES);
 	}
 }
@@ -59,11 +59,20 @@ static size_t find_file(const rr_snapshot_t *s, uint64_t pos)
 static rr_status_t read_data(const struct rr_server *srv, const rr_snapshot_t *s, size_t i,
                              uint64_t off, uint8_t *buf, size_t n)
 {
-	char path[RR_PATH_MAX + 512];
+	char path[RR_PATH_MAX + 640];
 	size_t got = 0;
 	rr_file_t f;
-	int w = snprintf(path, sizeof(path), "%s/%.*s", srv->cfg.global.data_dir,
-	                 (int) s->files[i].name_len, rr_snapshot_file_name(s, i));
+	char root[RR_PATH_MAX + 64];
+	bool staged = (s->files[i].flags & RR_SNAPSHOT_FILE_STAGED) != 0;
+
+	if (staged
+	        ? rr_srvsnap_stage_path(srv, s->index, root, sizeof(root)) != RR_OK
+			: snprintf(root, sizeof(root), "%s", srv->cfg.global.data_dir) >= (int) sizeof(root)) {
+		return RR_ERR_INVALID;
+	}
+
+	int w = snprintf(path, sizeof(path), "%s/%.*s", root, (int) s->files[i].name_len,
+	                 rr_snapshot_file_name(s, i));
 
 	if (w < 0 || (size_t) w >= sizeof(path)) {
 		return RR_ERR_INVALID;

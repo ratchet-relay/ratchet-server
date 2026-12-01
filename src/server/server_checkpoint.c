@@ -4,6 +4,7 @@
 #include "ratchet/core/log.h"
 #include "ratchet/platform/clock.h"
 #include "ratchet/server/server.h"
+#include "server_snapshot_internal.h"
 #include "server_state_internal.h"
 
 rr_status_t rr_server_save_checkpoint(struct rr_server *srv)
@@ -25,11 +26,15 @@ rr_status_t rr_server_save_checkpoint(struct rr_server *srv)
 	/* The checkpoint is the state that a snapshot carries. */
 	if (st == RR_OK && srv->consensus != NULL && srv->replay.meta.applied_index > 0 &&
 	    srv->replay.meta.applied_index == rr_consensus_applied_index(srv->consensus)) {
-		rr_status_t sn = rr_consensus_set_snapshot(srv->consensus, srv->replay.meta.applied_index,
-		                                           rr_consensus_applied_term(srv->consensus));
+		rr_status_t sn = rr_srvsnap_stage(srv, srv->replay.meta.applied_index);
+
+		if (sn == RR_OK) {
+			sn = rr_consensus_set_snapshot(srv->consensus, srv->replay.meta.applied_index,
+			                               rr_consensus_applied_term(srv->consensus));
+		}
 
 		if (sn != RR_OK) {
-			RR_LOG_WARN("cannot set the snapshot index %llu, status %d",
+			RR_LOG_WARN("cannot stage or set the snapshot index %llu, status %d",
 			            (unsigned long long) srv->replay.meta.applied_index, (int) sn);
 		}
 	}
