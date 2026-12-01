@@ -40,7 +40,6 @@
 	} while (0)
 
 #define ROOT "testdata/srvclient"
-#define PREFIX "spiffe://rr.test/node/"
 #define ADMIN "spiffe://rr.test/admin"
 #define USER "spiffe://rr.test/user"
 #define OTHER "spiffe://rr.test/other"
@@ -149,22 +148,25 @@ static void clean_nodes(void)
 	}
 }
 
-static int make_pki(rrt_ca_t *ca)
+static const rrt_ca_t *pki_ca;
+
+/* The certificate of node i + 1 names 127.0.0.1 and the port that the node listens on. */
+static int issue_node(int i)
 {
 	char cert[128];
 	char key[128];
-	char uri[128];
 
+	snprintf(cert, sizeof(cert), ROOT "/node%d.crt", i + 1);
+	snprintf(key, sizeof(key), ROOT "/node%d.key", i + 1);
+	return rrt_issue_node(pki_ca, "127.0.0.1", ports[i], cert, key);
+}
+
+static int make_pki(rrt_ca_t *ca)
+{
 	CHECK(rr_dir_create_all(ROOT) == RR_OK);
 	CHECK(rrt_ca_create(ca, "rr server client test ca") == 0);
 	CHECK(rrt_ca_write(ca, ROOT "/ca.crt") == 0);
-
-	for (int i = 1; i <= NODES; i++) {
-		snprintf(cert, sizeof(cert), ROOT "/node%d.crt", i);
-		snprintf(key, sizeof(key), ROOT "/node%d.key", i);
-		snprintf(uri, sizeof(uri), PREFIX "%d", i);
-		CHECK(rrt_issue(ca, uri, cert, key) == 0);
-	}
+	pki_ca = ca;
 
 	CHECK(rrt_issue(ca, ADMIN, ROOT "/admin.crt", ROOT "/admin.key") == 0);
 	CHECK(rrt_issue(ca, USER, ROOT "/user.crt", ROOT "/user.key") == 0);
@@ -233,7 +235,6 @@ static void make_config(int i, int nodes, const char *admin)
 	snprintf(g->tls_cert_path, sizeof(g->tls_cert_path), ROOT "/node%d.crt", i + 1);
 	snprintf(g->tls_key_path, sizeof(g->tls_key_path), ROOT "/node%d.key", i + 1);
 	snprintf(g->tls_ca_path, sizeof(g->tls_ca_path), ROOT "/ca.crt");
-	snprintf(g->peer_id_prefix, sizeof(g->peer_id_prefix), "%s", PREFIX);
 	snprintf(g->txlog_dir, sizeof(g->txlog_dir), ROOT "/n%d/txlog", i + 1);
 	snprintf(g->data_dir, sizeof(g->data_dir), ROOT "/n%d/topics", i + 1);
 
@@ -315,6 +316,7 @@ static int start_nodes(int nodes, const char *admin)
 	}
 
 	for (int i = 0; i < nodes; i++) {
+		CHECK(issue_node(i) == 0);
 		make_config(i, nodes, admin);
 		CHECK(rr_dir_create_all(cfgs[i].global.txlog_dir) == RR_OK);
 		CHECK(rr_dir_create_all(cfgs[i].global.data_dir) == RR_OK);
@@ -1024,13 +1026,13 @@ static int write_reload_conf(uint32_t txn_messages)
 
 	CHECK(f != NULL);
 	fprintf(f,
-	        "[cluster]\nnode_id = 1\npeer_id_prefix = %s\n\n[server]\n"
+	        "[cluster]\nnode_id = 1\n\n[server]\n"
 	        "listen_addr = 127.0.0.1\naccept_clients = %s\nlisten_port = %u\nmax_connections = 8\n"
 	        "tls_cert = %s/node1.crt\ntls_key = %s/node1.key\ntls_ca = %s/ca.crt\n\n"
 	        "[security]\nadmin_principal = %s\nfile_encryption_enabled = "
 	        "false\n\n[transactions]\ntxn_timeout_ms = 400\n"
 	        "txn_max_messages = %u\n",
-	        PREFIX, reload_accept ? "true" : "false", (unsigned) ports[0], ROOT, ROOT, ROOT, ADMIN,
+	        reload_accept ? "true" : "false", (unsigned) ports[0], ROOT, ROOT, ROOT, ADMIN,
 	        (unsigned) txn_messages);
 	fclose(f);
 	return 0;

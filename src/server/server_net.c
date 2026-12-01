@@ -76,7 +76,6 @@ rr_status_t rr_server_net_ensure(struct rr_server *srv)
 	ncfg.key_path = g->tls_key_path;
 	ncfg.ca_path = g->tls_ca_path;
 	ncfg.peer_ca_path = g->peer_tls_ca_path;
-	ncfg.id_prefix = g->peer_id_prefix;
 	ncfg.queue_bytes = g->peer_queue_bytes;
 	ncfg.frame_bytes = (uint32_t) g->max_frame_bytes;
 	ncfg.wake = net_wake;
@@ -96,9 +95,8 @@ rr_status_t rr_server_net_ensure(struct rr_server *srv)
 	if (st != RR_OK) {
 		RR_LOG_ERROR(
 		    "cannot start the peer network, status %d (listen_addr = %s, listen_port = %u, "
-		    "tls_cert = %s, peer_id_prefix = %s)",
-		    (int) st, g->listen_addr, (unsigned) g->listen_port, g->tls_cert_path,
-		    g->peer_id_prefix);
+		    "tls_cert = %s)",
+		    (int) st, g->listen_addr, (unsigned) g->listen_port, g->tls_cert_path);
 	}
 
 	return st;

@@ -1,3 +1,5 @@
+#include <string.h>
+
 #include "net_peers_internal.h"
 #include "ratchet/core/log.h"
 #include "ratchet/core/macros.h"
@@ -66,6 +68,11 @@ static void accept_one(rr_net_peers_t *p, rr_socket_t sock)
 	if (l == NULL || l->dial) {
 		RR_LOG_WARN("a link from node %d was refused: it is not a peer that dials this node",
 		            (int) c->peer_id);
+		rr_net_conn_free(c);
+	} else if (l->port != c->peer_port || strcmp(l->host, c->peer_host) != 0) {
+		RR_LOG_WARN("a link from node %d was refused: its certificate names %s:%u, not %s:%u",
+		            (int) c->peer_id, c->peer_host, (unsigned) c->peer_port, l->host,
+		            (unsigned) l->port);
 		rr_net_conn_free(c);
 	} else {
 		hand_over(l, c);

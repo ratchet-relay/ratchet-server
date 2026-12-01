@@ -126,12 +126,6 @@ static rr_status_t validate_global(const rr_global_config_t *g, char *err, size_
 		}
 	}
 
-	if (g->peer_count > 0 && g->peer_id_prefix[0] == '\0') {
-		return fail(err, err_len,
-		            "peer lines need peer_id_prefix, the certificate name that proves a node id "
-		            "(peer = %u, peer_id_prefix = '')",
-		            (unsigned) g->peer_count);
-	}
 
 	if (g->peer_queue_bytes < (1ull << 20) || g->peer_queue_bytes > (1ull << 30)) {
 		return fail(err, err_len,

@@ -79,7 +79,6 @@ static int start(const rr_net_client_hooks_t *hooks, rr_net_peers_t **p, uint16_
 	cfg.cert_path = DIR_NAME "/server.crt";
 	cfg.key_path = DIR_NAME "/server.key";
 	cfg.ca_path = DIR_NAME "/ca.crt";
-	cfg.id_prefix = PREFIX;
 	cfg.clients = hooks;
 	CHECK(rr_net_peers_start(&cfg, p) == RR_OK);
 	*port = rr_net_peers_port(*p);
@@ -456,9 +455,11 @@ static int make_split_pki(rrt_ca_t *node_ca, rrt_ca_t *client_ca)
 	CHECK(rrt_ca_write(node_ca, DIR_NAME "/nodeca.crt") == 0);
 	CHECK(rrt_ca_write(client_ca, DIR_NAME "/clientca.crt") == 0);
 	CHECK(rrt_issue(node_ca, PREFIX "5", DIR_NAME "/s5.crt", DIR_NAME "/s5.key") == 0);
-	CHECK(rrt_issue(node_ca, PREFIX "1", DIR_NAME "/n1.crt", DIR_NAME "/n1.key") == 0);
-	CHECK(rrt_issue(node_ca, PREFIX "2", DIR_NAME "/n2good.crt", DIR_NAME "/n2good.key") == 0);
-	CHECK(rrt_issue(client_ca, PREFIX "2", DIR_NAME "/n2bad.crt", DIR_NAME "/n2bad.key") == 0);
+	CHECK(rrt_issue_node(node_ca, "127.0.0.1", 1, DIR_NAME "/n1.crt", DIR_NAME "/n1.key") == 0);
+	CHECK(rrt_issue_node(node_ca, "127.0.0.1", 1, DIR_NAME "/n2good.crt", DIR_NAME "/n2good.key") ==
+	      0);
+	CHECK(rrt_issue_node(client_ca, "127.0.0.1", 1, DIR_NAME "/n2bad.crt", DIR_NAME "/n2bad.key") ==
+	      0);
 	CHECK(rrt_issue(client_ca, PRINCIPAL, DIR_NAME "/cgood.crt", DIR_NAME "/cgood.key") == 0);
 	CHECK(rrt_issue(node_ca, PRINCIPAL, DIR_NAME "/cbad.crt", DIR_NAME "/cbad.key") == 0);
 	CHECK(rrt_issue(client_ca, PREFIX "9", DIR_NAME "/cres.crt", DIR_NAME "/cres.key") == 0);
@@ -508,7 +509,6 @@ static int test_separate_cas(void)
 	cfg.key_path = DIR_NAME "/s5.key";
 	cfg.ca_path = DIR_NAME "/clientca.crt";
 	cfg.peer_ca_path = DIR_NAME "/nodeca.crt";
-	cfg.id_prefix = PREFIX;
 	cfg.clients = &hooks;
 	CHECK(rr_net_peers_start(&cfg, &p) == RR_OK);
 
@@ -571,8 +571,11 @@ static rr_status_t count_recv(void *ctx, int32_t from, const rr_consensus_msg_t 
 	return RR_OK;
 }
 
-/* Node 1 dials node 2 and sends for a while. Returns how many messages node 2 received. */
-static int dial_count(const char *server_cert, unsigned *received)
+/*
+ * Node 1 dials node 2 and sends for a while. The certificate of node 2 comes from issuer and names
+ * the port that node 1 dials. Returns how many messages node 2 received.
+ */
+static int dial_count(const rrt_ca_t *issuer, unsigned *received)
 {
 	rr_net_peers_config_t cfg;
 	rr_net_peers_t *n1 = NULL;
@@ -580,23 +583,23 @@ static int dial_count(const char *server_cert, unsigned *received)
 	rr_net_peer_t peer = {2, "127.0.0.1", 0};
 	rr_net_peer_t back = {1, "127.0.0.1", 1};
 	rr_consensus_msg_t m = {0};
-	char cert[128];
-	char key[128];
+	uint16_t port = rrt_free_port();
 
-	snprintf(cert, sizeof(cert), DIR_NAME "/%s.crt", server_cert);
-	snprintf(key, sizeof(key), DIR_NAME "/%s.key", server_cert);
+	CHECK(port != 0);
+	CHECK(rrt_issue_node(issuer, "127.0.0.1", port, DIR_NAME "/dial2.crt", DIR_NAME "/dial2.key") ==
+	      0);
+	peer.port = port;
 	memset(&cfg, 0, sizeof(cfg));
 	cfg.node_id = 2;
 	cfg.group_id = 1;
 	cfg.listen_addr = "127.0.0.1";
-	cfg.cert_path = cert;
-	cfg.key_path = key;
+	cfg.listen_port = port;
+	cfg.cert_path = DIR_NAME "/dial2.crt";
+	cfg.key_path = DIR_NAME "/dial2.key";
 	cfg.ca_path = DIR_NAME "/nodeca.crt";
-	cfg.id_prefix = PREFIX;
 	cfg.peers = &back;
 	cfg.peer_count = 1;
 	CHECK(rr_net_peers_start(&cfg, &n2) == RR_OK);
-	peer.port = rr_net_peers_port(n2);
 
 	memset(&cfg, 0, sizeof(cfg));
 	cfg.node_id = 1;
@@ -608,7 +611,6 @@ static int dial_count(const char *server_cert, unsigned *received)
 	cfg.key_path = DIR_NAME "/n1.key";
 	cfg.ca_path = DIR_NAME "/clientca.crt";
 	cfg.peer_ca_path = DIR_NAME "/nodeca.crt";
-	cfg.id_prefix = PREFIX;
 	CHECK(rr_net_peers_start(&cfg, &n1) == RR_OK);
 
 	m.type = RR_CONSENSUS_APPEND_RESP;
@@ -636,9 +638,9 @@ static int test_separate_cas_dial(void)
 	unsigned received = 0;
 
 	CHECK(make_split_pki(&node_ca, &client_ca) == 0);
-	CHECK(dial_count("n2good", &received) == 0);
+	CHECK(dial_count(&node_ca, &received) == 0);
 	CHECK(received > 0);
-	CHECK(dial_count("n2bad", &received) == 0);
+	CHECK(dial_count(&client_ca, &received) == 0);
 	CHECK(received == 0);
 	rrt_ca_free(&node_ca);
 	rrt_ca_free(&client_ca);

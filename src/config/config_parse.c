@@ -134,6 +134,10 @@ static rr_status_t apply_setting(parser_t *p, const char *name, const char *valu
 		return fail(p, "peers is now peer (one line per peer, or a comma list)", "");
 	}
 
+	if (key == NULL && strcmp(p->section, "cluster") == 0 && strcmp(name, "peer_id_prefix") == 0) {
+		return fail(p, "peer_id_prefix is removed: a node certificate names the node address", "");
+	}
+
 	if (key == NULL) {
 		return fail(p, "unknown setting", name);
 	}

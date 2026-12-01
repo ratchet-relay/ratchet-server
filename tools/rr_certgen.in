@@ -14,7 +14,6 @@ GENERATE=0
 OUT_DIR=.
 DAYS=30
 CONFIG=
-PREFIX=
 CA_CERT="$SYSCONF_DIR/tls/clients-ca.pem"
 CA_KEY="$SYSCONF_DIR/tls/ca/clients-ca.key"
 SERVER_CA="$SYSCONF_DIR/tls/nodes-ca.pem"
@@ -43,9 +42,8 @@ Options:
   --ca-key FILE         client CA key (default $SYSCONF_DIR/tls/ca/clients-ca.key)
   --server-ca FILE      CA of the server certificates, copied for the service
                         (default $SYSCONF_DIR/tls/nodes-ca.pem)
-  --config FILE         rr.conf to read peer_id_prefix and peer_tls_ca from
+  --config FILE         rr.conf to read peer_tls_ca from, for a warning
                         (default: rr.conf, then rr.conf.example, in $SYSCONF_DIR)
-  --peer-id-prefix P    use this prefix and do not read the config
   --force               replace files that exist
   -h, --help            show this text
   --version             show the version
@@ -101,7 +99,7 @@ while [ $# -gt 0 ]; do
 		continue
 		;;
 	--spiffe-id | --csr | --name | --out-dir | --days | --ca-cert | --ca-key | --server-ca | \
-		--config | --peer-id-prefix)
+		--config)
 		need_value "$opt" $#
 		;;
 	*)
@@ -119,7 +117,6 @@ while [ $# -gt 0 ]; do
 	--ca-key) CA_KEY=$2 ;;
 	--server-ca) SERVER_CA=$2 ;;
 	--config) CONFIG=$2 ;;
-	--peer-id-prefix) PREFIX=$2 ;;
 	esac
 	shift 2
 done
@@ -182,17 +179,16 @@ if [ -z "$CONFIG" ]; then
 	done
 fi
 
-PEER_TLS_CA=x
-if [ -z "$PREFIX" ]; then
-	[ -n "$CONFIG" ] && [ -f "$CONFIG" ] || die "no rr.conf found: pass --config or --peer-id-prefix"
-	PREFIX=$(conf_value "$CONFIG" peer_id_prefix)
-	PEER_TLS_CA=$(conf_value "$CONFIG" peer_tls_ca)
-	[ -n "$PREFIX" ] || die "peer_id_prefix is not set in $CONFIG: pass --peer-id-prefix"
-fi
-
-case $ID in
-"$PREFIX"*) die "the ID is under peer_id_prefix ($PREFIX): that name space is for nodes" ;;
+# The path /node/ under any trust domain is the name space of node certificates.
+ID_PATH=/${ID#spiffe://*/}
+case $ID_PATH in
+/node/*) die "the ID is under /node/: that name space is for nodes" ;;
 esac
+
+PEER_TLS_CA=x
+if [ -n "$CONFIG" ] && [ -f "$CONFIG" ]; then
+	PEER_TLS_CA=$(conf_value "$CONFIG" peer_tls_ca)
+fi
 
 if [ -z "$PEER_TLS_CA" ]; then
 	echo "$PROG: warning: peer_tls_ca is empty, so node and client certificates share one CA" >&2

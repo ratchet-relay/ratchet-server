@@ -32,7 +32,6 @@
 	} while (0)
 
 #define ROOT "testdata"
-#define PREFIX "spiffe://rr.test/node/"
 #define NODES 3 /* the nodes that start together */
 #define SLOTS 4 /* room for one node that joins */
 
@@ -127,23 +126,14 @@ static void clean(void)
 	rm_tree(ROOT);
 }
 
+static const rrt_ca_t *pki_ca;
+
 static int make_pki(rrt_ca_t *ca)
 {
-	char cert[128];
-	char key[128];
-	char uri[128];
-
 	CHECK(rr_dir_create(ROOT) == RR_OK);
 	CHECK(rrt_ca_create(ca, "rr cluster test ca") == 0);
 	CHECK(rrt_ca_write(ca, ROOT "/ca.crt") == 0);
-
-	for (int i = 1; i <= SLOTS; i++) {
-		snprintf(cert, sizeof(cert), ROOT "/node%d.crt", i);
-		snprintf(key, sizeof(key), ROOT "/node%d.key", i);
-		snprintf(uri, sizeof(uri), PREFIX "%d", i);
-		CHECK(rrt_issue(ca, uri, cert, key) == 0);
-	}
-
+	pki_ca = ca;
 	return 0;
 }
 
@@ -152,6 +142,17 @@ static void make_config(int i)
 	rr_config_t *c = &cfgs[i];
 	rr_global_config_t *g;
 	uint32_t k = 0;
+
+	char cert[128];
+	char key[128];
+
+	/* The certificate of a node names 127.0.0.1 and the port of that node, so it is made here. */
+	snprintf(cert, sizeof(cert), ROOT "/node%d.crt", i + 1);
+	snprintf(key, sizeof(key), ROOT "/node%d.key", i + 1);
+
+	if (rrt_issue_node(pki_ca, "127.0.0.1", ports[i], cert, key) != 0) {
+		fprintf(stderr, "cannot issue the certificate of node %d\n", i + 1);
+	}
 
 	rr_config_defaults(c);
 	c->global.bootstrap = true;
@@ -188,7 +189,6 @@ static void make_config(int i)
 	snprintf(g->tls_cert_path, sizeof(g->tls_cert_path), ROOT "/node%d.crt", i + 1);
 	snprintf(g->tls_key_path, sizeof(g->tls_key_path), ROOT "/node%d.key", i + 1);
 	snprintf(g->tls_ca_path, sizeof(g->tls_ca_path), ROOT "/ca.crt");
-	snprintf(g->peer_id_prefix, sizeof(g->peer_id_prefix), "%s", PREFIX);
 	snprintf(g->txlog_dir, sizeof(g->txlog_dir), ROOT "/n%d/txlog", i + 1);
 	snprintf(g->data_dir, sizeof(g->data_dir), ROOT "/n%d/topics", i + 1);
 

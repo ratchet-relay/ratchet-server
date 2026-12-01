@@ -4,6 +4,7 @@
 #include "ratchet/core/log.h"
 #include "ratchet/core/macros.h"
 #include "ratchet/core/mem.h"
+#include "ratchet/net/node_address.h"
 #include "ratchet/server/shutdown.h"
 #include "server_snapshot_internal.h"
 #include "server_state_internal.h"
@@ -25,6 +26,29 @@ static rr_status_t init_wake(struct rr_server *srv)
 
 	if (st != RR_OK) {
 		rr_mutex_destroy(&srv->wake_mu);
+	}
+
+	return st;
+}
+
+static rr_status_t read_self_address(struct rr_server *srv)
+{
+	const rr_global_config_t *g = &srv->cfg.global;
+	const char *cert = g->tls_cert_path;
+
+	/* A node that never opens the network needs no address. */
+	if (cert[0] == '\0' ||
+	    (!g->listener && g->peer_count == 0 && srv->replay.meta.member_count < 2)) {
+		return RR_OK;
+	}
+
+	rr_status_t st = rr_net_cert_node_address(cert, srv->self_host, &srv->self_port);
+
+	if (st != RR_OK) {
+		RR_LOG_ERROR(
+		    "the node certificate must carry one URI SAN spiffe://<domain>/node/<host>:<port>, "
+		    "status %d (tls_cert = %s)",
+		    (int) st, cert);
 	}
 
 	return st;
@@ -88,6 +112,10 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 
 	if (st == RR_OK) {
 		st = rr_server_recover(srv);
+	}
+
+	if (st == RR_OK) {
+		st = read_self_address(srv);
 	}
 
 	if (st == RR_OK) {

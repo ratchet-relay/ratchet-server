@@ -13,3 +13,7 @@ add_test(NAME net_client COMMAND test_net_client)
 add_executable(test_net_peers test_net_peers.c testpki.c)
 target_link_libraries(test_net_peers PRIVATE rr_net)
 add_test(NAME net_peers COMMAND test_net_peers)
+
+add_executable(test_node_address test_node_address.c testpki.c)
+target_link_libraries(test_node_address PRIVATE rr_net)
+add_test(NAME node_address COMMAND test_node_address)

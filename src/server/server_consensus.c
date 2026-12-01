@@ -120,6 +120,13 @@ static rr_status_t build_members(struct rr_server *srv, rr_consensus_member_t *o
 
 		*count = m->member_count;
 
+		for (size_t i = 0; i < *count && srv->self_port != 0; i++) {
+			if (out[i].id == (int32_t) g->node_id) {
+				out[i].port = srv->self_port;
+				memcpy(out[i].host, srv->self_host, sizeof(out[i].host));
+			}
+		}
+
 		if (!self_found) {
 			RR_LOG_ERROR("this node is not in the saved member list (node_id = %u)",
 			             (unsigned) g->node_id);
@@ -153,6 +160,8 @@ static rr_status_t build_members(struct rr_server *srv, rr_consensus_member_t *o
 
 	out[0].id = (int32_t) g->node_id;
 	out[0].voting = (uint8_t) g->bootstrap;
+	out[0].port = srv->self_port;
+	snprintf(out[0].host, sizeof(out[0].host), "%s", srv->self_host);
 	*count = 1;
 
 	for (uint32_t i = 0; i < g->peer_count && *count < RR_CONSENSUS_MEMBERS_MAX; i++) {

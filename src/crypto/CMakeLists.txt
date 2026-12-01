@@ -1,6 +1,7 @@
 add_library(rr_crypto STATIC
 	crypto_aead.c
 	crypto_kek.c
+	crypto_node_id.c
 	crypto_random.c
 	crypto_seal.c
 	crypto_sha256.c
