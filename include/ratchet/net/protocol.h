@@ -24,6 +24,13 @@
 #define RR_NET_FRAME_CHUNK_MAX (8u * 1024u * 1024u)
 
 /*
+ * The most snapshot bytes in one SNAPSHOT_REQ message (a CONSENSUS frame). Our own limit, not a
+ * standard's: it fits one frame (RR_NET_FRAME_BODY_SLACK) and bounds the buffer of a leader. A
+ * decoder rejects a larger chunk.
+ */
+#define RR_NET_SNAPSHOT_CHUNK_MAX (1024u * 1024u)
+
+/*
  * Auxiliary node frames carry no consensus message. CURSOR_UPDATE: the body is the payload of a
  * CURSOR log entry with the UPDATE operation (format/cursor.h). A follower sends the latest cursors
  * of its consumers to the leader. The leader merges them and writes one CURSOR entry. There is no

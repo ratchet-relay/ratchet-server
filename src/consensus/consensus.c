@@ -187,7 +187,7 @@ rr_status_t rr_consensus_create(const rr_consensus_config_t *cfg, rr_consensus_t
 	c->self_id = cfg->node_id;
 	c->inflight_timeout_us =
 	    (uint64_t) (cfg->election_timeout_ms != 0 ? cfg->election_timeout_ms
-	                                              : RR_CONSENSUS_ELECTION_MS_DEFAULT) *
+		                                          : RR_CONSENSUS_ELECTION_MS_DEFAULT) *
 	    1000u;
 	st = rr_cons_replies_init(c);
 
@@ -224,6 +224,7 @@ void rr_consensus_destroy(rr_consensus_t *c)
 	raft_destroy(c->raft);
 	rr_free(c->peers);
 	rr_cons_inflight_free(c);
+	rr_cons_snap_free(c);
 	rr_cons_replies_free(c);
 	rr_free(c->msg_entries);
 	rr_free(c->msg_raft_entries);
@@ -347,7 +348,7 @@ rr_status_t rr_consensus_set_electable(rr_consensus_t *c, bool electable)
 
 	return raft_config(c->raft, 1, RAFT_CONFIG_NOT_ELECTABLE, electable ? 0 : 1) == 0
 	           ? RR_OK
-	           : RR_ERR_INVALID;
+			   : RR_ERR_INVALID;
 }
 
 rr_status_t rr_consensus_set_apply_enabled(rr_consensus_t *c, bool enabled)
@@ -358,7 +359,7 @@ rr_status_t rr_consensus_set_apply_enabled(rr_consensus_t *c, bool enabled)
 
 	return raft_config(c->raft, 1, RAFT_CONFIG_DISABLE_APPLY, enabled ? 0 : 1) == 0
 	           ? RR_OK
-	           : RR_ERR_INVALID;
+			   : RR_ERR_INVALID;
 }
 
 bool rr_consensus_apply_enabled(const rr_consensus_t *c)

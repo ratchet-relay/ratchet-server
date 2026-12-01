@@ -37,6 +37,17 @@ typedef struct rr_cons_inflight {
 
 #define RR_CONSENSUS_PENDING_REPLIES 256u
 
+/* The snapshot chunk of a peer that has not been answered yet, and when the next may go out. */
+#define RR_CONSENSUS_SNAPSHOT_WAIT_US (5ull * 1000000ull)
+#define RR_CONSENSUS_SNAPSHOT_RETRY_US (1ull * 1000000ull)
+
+typedef struct rr_cons_snap_peer {
+	int32_t id;
+	bool used;
+	bool waiting;      /* a chunk is out and no answer came */
+	uint64_t until_us; /* no new chunk before this time while waiting */
+} rr_cons_snap_peer_t;
+
 /* An AppendEntries reply that waits until the entries it vouches for are durable. */
 typedef struct rr_cons_reply {
 	int32_t to;
@@ -69,7 +80,21 @@ struct rr_consensus {
 	size_t msg_entries_cap;
 	raft_entry_t **msg_raft_entries;
 	size_t msg_raft_entries_cap;
+	/* Made on the first snapshot chunk: nothing is allocated by a group that never sends one. */
+	rr_cons_snap_peer_t *snap_peers; /* RR_CONSENSUS_PEERS_MAX slots */
+	uint8_t *snap_buf;               /* RR_CONSENSUS_SNAPSHOT_CHUNK_MAX bytes */
 };
+
+/* Library callbacks and message handlers of the snapshot transfer (consensus_snapshot.c). */
+int rr_cons_get_snapshot_chunk(raft_server_t *raft, void *udata, raft_node_t *node,
+                               raft_size_t offset, raft_snapshot_chunk_t *chunk);
+int rr_cons_send_snapshot(raft_server_t *raft, void *udata, raft_node_t *node,
+                          raft_snapshot_req_t *req);
+rr_status_t rr_cons_recv_snapshot_req(rr_consensus_t *c, int32_t from, const rr_consensus_msg_t *m);
+rr_status_t rr_cons_recv_snapshot_resp(rr_consensus_t *c, raft_node_t *node,
+                                       const rr_consensus_msg_t *m);
+void rr_cons_snap_forget(rr_consensus_t *c, int32_t id);
+void rr_cons_snap_free(rr_consensus_t *c);
 
 rr_status_t rr_cons_replies_init(rr_consensus_t *c);
 void rr_cons_replies_free(rr_consensus_t *c);

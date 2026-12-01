@@ -6,6 +6,10 @@
 
 #include "ratchet/consensus/consensus.h"
 #include "ratchet/core/status.h"
+#include "ratchet/net/protocol.h"
+
+_Static_assert(RR_CONSENSUS_SNAPSHOT_CHUNK_MAX == RR_NET_SNAPSHOT_CHUNK_MAX,
+               "the leader and the decoder agree on the snapshot chunk size");
 
 /* Most entries in one AppendEntries message. A decoder rejects more. */
 #define RR_NET_MSG_MAX_ENTRIES 100000u
@@ -14,6 +18,9 @@
  * The body of a CONSENSUS frame: the type (1 byte), then the fields that the type uses (see
  * rr_consensus_msg_t). An AppendEntries entry is kind (1), term (8), payload length (4), payload.
  * The entry index is not sent: entry i has index prev_log_idx + 1 + i.
+ * SNAPSHOT_REQ is term (8), leader id (4), msg id (8), snapshot index (8), snapshot term (8), chunk
+ * offset (8), last chunk (1), chunk length (4), then the chunk. SNAPSHOT_RESP is term (8), msg id
+ * (8), snapshot index (8), chunk offset (8), success (1), last chunk (1).
  */
 
 /* RR_ERR_INVALID when the message is not valid or would not fit in one frame. */

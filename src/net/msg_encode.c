@@ -16,6 +16,10 @@ size_t rr_net_msg_fixed_bytes(uint8_t type)
 			return 49;
 		case RR_CONSENSUS_APPEND_RESP:
 			return 26;
+		case RR_CONSENSUS_SNAPSHOT_REQ:
+			return 50;
+		case RR_CONSENSUS_SNAPSHOT_RESP:
+			return 35;
 		default:
 			return 0;
 	}
@@ -48,6 +52,14 @@ rr_status_t rr_net_msg_size(const rr_consensus_msg_t *m, size_t *out)
 				return RR_ERR_INVALID;
 			}
 		}
+	}
+
+	if (m->type == RR_CONSENSUS_SNAPSHOT_REQ) {
+		if (m->chunk_len > RR_NET_SNAPSHOT_CHUNK_MAX || (m->chunk_len > 0 && m->chunk == NULL)) {
+			return RR_ERR_INVALID;
+		}
+
+		n += m->chunk_len;
 	}
 
 	*out = n;
@@ -128,6 +140,28 @@ rr_status_t rr_net_msg_encode(const rr_consensus_msg_t *m, uint8_t *out, size_t 
 			put64(&w, m->leader_commit);
 			put32(&w, m->entry_count);
 			put_entries(&w, m);
+			break;
+		case RR_CONSENSUS_SNAPSHOT_REQ:
+			put32(&w, (uint32_t) m->leader_id);
+			put64(&w, m->msg_id);
+			put64(&w, m->snapshot_index);
+			put64(&w, m->snapshot_term);
+			put64(&w, m->chunk_offset);
+			put8(&w, m->last_chunk != 0);
+			put32(&w, m->chunk_len);
+
+			if (m->chunk_len > 0) {
+				memcpy(w.p, m->chunk, m->chunk_len);
+				w.p += m->chunk_len;
+			}
+
+			break;
+		case RR_CONSENSUS_SNAPSHOT_RESP:
+			put64(&w, m->msg_id);
+			put64(&w, m->snapshot_index);
+			put64(&w, m->chunk_offset);
+			put8(&w, m->success != 0);
+			put8(&w, m->last_chunk != 0);
 			break;
 		default:
 			put64(&w, m->msg_id);

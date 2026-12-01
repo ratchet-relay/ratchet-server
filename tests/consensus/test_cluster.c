@@ -64,13 +64,36 @@ typedef struct node {
 		uint16_t port;
 		char host[RR_CONSENSUS_HOST_MAX];
 	} ev[8];
-	size_t snap_calls[MAXN + 1]; /* snapshot_needed calls, by target node */
+	size_t snap_calls[MAXN + 1]; /* snapshot_chunk calls, by target node */
 	uint64_t snap_index;         /* the snapshot index of the last call */
 	size_t waits;                /* calls of wait_synced */
 	int hold_sync;               /* the writer is slow: synced does not move */
 	int down;
-	uint8_t stop_tag; /* the apply switches itself off after this tag, 0 for never */
+	uint8_t stop_tag;  /* the apply switches itself off after this tag, 0 for never */
+	size_t snap_total; /* the size of the snapshot stream that this node serves, 0 for none */
+	size_t snap_chunk; /* the most bytes it gives per call */
+	int snap_fail;     /* the op fails */
 } node_t;
+
+#define SNAP_MAX 8192u
+
+/* The receiving side of a snapshot, played by the test: the leader's chunks are checked here. */
+typedef struct snap_rx {
+	uint8_t data[SNAP_MAX];
+	size_t next;       /* the offset that it expects */
+	size_t chunks;     /* chunks taken */
+	size_t complete;   /* streams that reached the last chunk */
+	size_t bad;        /* streams whose bytes are wrong */
+	size_t bad_offset; /* chunks refused because of their offset */
+	size_t overlap;    /* chunks that went out while the last one was not answered */
+	size_t skip;       /* chunks to take before the loss starts */
+	size_t drop;       /* chunks to lose, after skip */
+	size_t too_soon;   /* chunks that came right after a refusal */
+	int refused;       /* the last answer was a refusal */
+	uint64_t refused_us;
+	int pending; /* a chunk was taken and its answer has not reached the leader yet */
+	uint64_t pending_us;
+} snap_rx_t;
 
 typedef struct net_msg {
 	int used;
@@ -91,6 +114,7 @@ struct sim {
 	size_t max_append_bytes;
 	size_t append_msgs;
 	size_t append_tries[MAXN + 1]; /* AppendEntries with entries, by target, even if lost */
+	snap_rx_t rx;
 };
 
 static node_t *node_by_id(sim_t *s, int32_t id)
@@ -246,18 +270,119 @@ static rr_status_t op_read(void *ctx, uint64_t first, uint32_t max_entries, uint
 	return RR_OK;
 }
 
-static void op_snapshot_needed(void *ctx, int32_t to, uint64_t snapshot_index)
+static uint8_t snap_byte(size_t i)
+{
+	return (uint8_t) (i * 7u + 3u);
+}
+
+static rr_status_t op_snapshot_chunk(void *ctx, int32_t to, uint64_t snapshot_index,
+                                     uint64_t offset, uint8_t *buf, size_t cap, size_t *len,
+                                     bool *last)
 {
 	node_t *n = ctx;
 
 	n->snap_calls[to]++;
 	n->snap_index = snapshot_index;
+
+	if (n->snap_total == 0 || n->snap_fail || offset > n->snap_total) {
+		return RR_ERR_TIMEOUT;
+	}
+
+	size_t take = n->snap_total - (size_t) offset;
+
+	take = take < n->snap_chunk ? take : n->snap_chunk;
+	take = take < cap ? take : cap;
+
+	for (size_t i = 0; i < take; i++) {
+		buf[i] = snap_byte((size_t) offset + i);
+	}
+
+	*len = take;
+	*last = offset + take == n->snap_total;
+
+	return RR_OK;
+}
+
+static rr_status_t op_send(void *ctx, int32_t to, const rr_consensus_msg_t *m);
+
+/* The follower of the test: it takes the chunk in order and answers, or says where it is. */
+static rr_status_t snap_rx_req(node_t *n, int32_t to, const rr_consensus_msg_t *m)
+{
+	sim_t *s = n->sim;
+	snap_rx_t *rx = &s->rx;
+	rr_consensus_msg_t out;
+
+	if (s->cut[n->id][to] || node_by_id(s, to)->down) {
+		return RR_OK;
+	}
+
+	if (rx->pending && s->now_us - rx->pending_us < 5000000u) {
+		rx->overlap++;
+	}
+
+	if (rx->refused && s->now_us - rx->refused_us < 900000u) {
+		rx->too_soon++;
+	}
+
+	rx->refused = 0;
+
+	if (rx->skip > 0) {
+		rx->skip--;
+	} else if (rx->drop > 0) {
+		rx->drop--;
+		rx->pending = 1;
+		rx->pending_us = s->now_us;
+
+		return RR_OK;
+	}
+
+	memset(&out, 0, sizeof(out));
+	out.type = RR_CONSENSUS_SNAPSHOT_RESP;
+	out.term = m->term;
+	out.msg_id = m->msg_id;
+	out.snapshot_index = m->snapshot_index;
+	out.last_chunk = m->last_chunk;
+
+	if (m->chunk_offset != rx->next || rx->next + m->chunk_len > SNAP_MAX) {
+		rx->bad_offset++;
+		rx->refused = 1;
+		rx->refused_us = s->now_us;
+		out.chunk_offset = rx->next;
+	} else {
+		memcpy(rx->data + rx->next, m->chunk, m->chunk_len);
+		rx->next += m->chunk_len;
+		rx->chunks++;
+		out.success = 1;
+		out.chunk_offset = rx->next;
+
+		if (m->last_chunk) {
+			for (size_t i = 0; i < rx->next; i++) {
+				if (rx->data[i] != snap_byte(i)) {
+					rx->bad++;
+					break;
+				}
+			}
+
+			rx->complete++;
+			rx->next = 0;
+		}
+	}
+
+	rx->pending = 1;
+	rx->pending_us = s->now_us;
+
+	/* The answer travels back as the follower's own message. */
+	return op_send(node_by_id(s, to), n->id, &out);
 }
 
 static rr_status_t op_send(void *ctx, int32_t to, const rr_consensus_msg_t *m)
 {
 	node_t *n = ctx;
 	sim_t *s = n->sim;
+
+	if (m->type == RR_CONSENSUS_SNAPSHOT_REQ) {
+		return snap_rx_req(n, to, m);
+	}
 
 	if (m->type == RR_CONSENSUS_APPEND_REQ && m->entry_count > 0) {
 		s->append_tries[to]++;
@@ -362,7 +487,7 @@ static int node_start(sim_t *s, int32_t id, uint64_t window_bytes, uint32_t appe
 	cfg.ops.read = op_read;
 	cfg.ops.send = op_send;
 	cfg.ops.member_event = op_member_event;
-	cfg.ops.snapshot_needed = op_snapshot_needed;
+	cfg.ops.snapshot_chunk = op_snapshot_chunk;
 	cfg.ops.ctx = n;
 	CHECK(rr_consensus_create(&cfg, &n->c) == RR_OK);
 	CHECK(rr_consensus_start(n->c) == RR_OK);
@@ -440,6 +565,10 @@ static int sim_step(sim_t *s)
 
 			rr_consensus_msg_t m = q->m;
 			int32_t from = q->from;
+
+			if (m.type == RR_CONSENSUS_SNAPSHOT_RESP) {
+				s->rx.pending = 0;
+			}
 
 			rr_status_t rst = rr_consensus_recv(n->c, from, &m);
 
@@ -768,6 +897,66 @@ static int test_log_floor_needs_snapshot(void)
 	CHECK(sim_run(s, 6000) == 0);
 	CHECK(same_applied(s, l, lag) == 0);
 	CHECK(l->snap_calls[lag->id] == calls);
+
+	sim_free(s);
+
+	return mem_clean();
+}
+
+/* The leader sends the snapshot one chunk at a time, resumes at the follower's offset after a loss.
+ */
+static int test_snapshot_transfer(void)
+{
+	sim_t *s = &g_sim;
+
+	memset(s, 0, sizeof(*s));
+
+	for (int32_t id = 1; id <= NODES; id++) {
+		CHECK(node_start(s, id, 256, 200) == 0);
+	}
+
+	CHECK(sim_run(s, 10000) == 0);
+
+	node_t *l = leader_of(s);
+
+	CHECK(l != NULL);
+
+	node_t *lag = &s->nodes[l->id % NODES];
+
+	lag->down = 1;
+
+	for (uint8_t t = 1; t <= 40; t++) {
+		CHECK(propose_tag(l, t) == 0);
+	}
+
+	CHECK(sim_run(s, 1000) == 0);
+
+	uint64_t x = l->applied[l->applied_n - 1].index;
+
+	CHECK(rr_consensus_set_snapshot(l->c, x, rr_consensus_term(l->c)) == RR_OK);
+	rr_consensus_set_log_floor(l->c, 2);
+	l->snap_total = 5000;
+	l->snap_chunk = 1000;
+	l->snap_fail = 1;
+	lag->down = 0;
+
+	/* The source fails: calls come, nothing is sent. */
+	CHECK(sim_run(s, 2000) == 0);
+	CHECK(l->snap_calls[lag->id] > 0 && s->rx.chunks == 0);
+
+	/* The whole stream arrives, in order, one chunk at a time. */
+	l->snap_fail = 0;
+	CHECK(sim_run(s, 3000) == 0);
+	CHECK(s->rx.complete >= 1 && s->rx.bad == 0 && s->rx.chunks >= 5);
+	CHECK(s->rx.overlap == 0 && s->rx.bad_offset == 0);
+
+	/* A chunk is lost: the next one is out of order and the follower says where it is. */
+	memset(&s->rx, 0, sizeof(s->rx));
+	s->rx.skip = 2;
+	s->rx.drop = 1;
+	CHECK(sim_run(s, 15000) == 0);
+	CHECK(s->rx.bad_offset >= 1 && s->rx.complete >= 1 && s->rx.bad == 0);
+	CHECK(s->rx.overlap == 0 && s->rx.too_soon == 0);
 
 	sim_free(s);
 
@@ -1209,7 +1398,7 @@ int main(void)
 
 	int rc = test_election_and_replication() | test_failover_truncates_stale_tail() |
 	         test_lagging_follower_reads_the_log() | test_log_floor_needs_snapshot() |
-	         test_inflight_limit() | test_inflight_limit_changes() |
+	         test_snapshot_transfer() | test_inflight_limit() | test_inflight_limit_changes() |
 	         test_leader_alive_holds_off_election() | test_follower_replies_after_sync() |
 	         test_membership() | test_not_electable() | test_apply_disabled();
 

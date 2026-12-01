@@ -190,6 +190,12 @@ rr_status_t rr_consensus_recv(rr_consensus_t *c, int32_t from, const rr_consensu
 		case RR_CONSENSUS_APPEND_RESP:
 			st = recv_append_resp(c, node, msg);
 			break;
+		case RR_CONSENSUS_SNAPSHOT_REQ:
+			st = rr_cons_recv_snapshot_req(c, from, msg);
+			break;
+		case RR_CONSENSUS_SNAPSHOT_RESP:
+			st = rr_cons_recv_snapshot_resp(c, node, msg);
+			break;
 		default:
 			return RR_ERR_INVALID;
 	}

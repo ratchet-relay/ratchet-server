@@ -149,6 +149,31 @@ static void read_fields(reader_t *r, rr_net_decoded_t *d)
 			}
 
 			break;
+		case RR_CONSENSUS_SNAPSHOT_REQ:
+			m->leader_id = get_id(r);
+			m->msg_id = get64(r);
+			m->snapshot_index = get64(r);
+			m->snapshot_term = get64(r);
+			m->chunk_offset = get64(r);
+			m->last_chunk = get_bool(r);
+			m->chunk_len = get32(r);
+
+			if (r->bad || m->chunk_len > RR_NET_SNAPSHOT_CHUNK_MAX || !take(r, m->chunk_len)) {
+				r->bad = true;
+				return;
+			}
+
+			m->chunk = r->p;
+			r->p += m->chunk_len;
+			r->left -= m->chunk_len;
+			break;
+		case RR_CONSENSUS_SNAPSHOT_RESP:
+			m->msg_id = get64(r);
+			m->snapshot_index = get64(r);
+			m->chunk_offset = get64(r);
+			m->success = get_bool(r);
+			m->last_chunk = get_bool(r);
+			break;
 		default:
 			m->msg_id = get64(r);
 			m->success = get_bool(r);

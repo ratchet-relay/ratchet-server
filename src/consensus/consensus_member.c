@@ -43,6 +43,7 @@ void rr_cons_peer_remove(rr_consensus_t *c, int32_t id)
 	}
 
 	rr_cons_inflight_drop(c, (size_t) at);
+	rr_cons_snap_forget(c, id);
 	memmove(&c->peers[at], &c->peers[at + 1],
 	        (c->peer_count - (size_t) at - 1) * sizeof(*c->peers));
 	c->peer_count--;

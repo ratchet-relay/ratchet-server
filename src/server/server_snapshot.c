@@ -4,6 +4,7 @@
 #include "ratchet/core/log.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/format/file_header.h"
+#include "ratchet/platform/clock.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/file.h"
 #include "ratchet/server/snapshot.h"
@@ -376,6 +377,12 @@ const char *rr_snapshot_file_name(const rr_snapshot_t *s, size_t i)
 
 rr_status_t rr_snapshot_acquire(rr_server_t *srv, const rr_snapshot_t **out)
 {
+	uint64_t now = 0;
+
+	if (rr_clock_monotonic_us(&now) == RR_OK) {
+		srv->snap_used_us = now;
+	}
+
 	if (srv->snap != NULL && srv->snap->index != rr_consensus_snapshot_index(srv->consensus)) {
 		rr_snapshot_release(srv);
 	}

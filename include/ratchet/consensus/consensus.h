@@ -31,8 +31,14 @@ typedef enum rr_consensus_msg_type {
 	RR_CONSENSUS_VOTE_REQ = 1,
 	RR_CONSENSUS_VOTE_RESP = 2,
 	RR_CONSENSUS_APPEND_REQ = 3,
-	RR_CONSENSUS_APPEND_RESP = 4
+	RR_CONSENSUS_APPEND_RESP = 4,
+	RR_CONSENSUS_SNAPSHOT_REQ = 5,
+	RR_CONSENSUS_SNAPSHOT_RESP = 6
 } rr_consensus_msg_type_t;
+
+/* The most bytes of a snapshot in one SNAPSHOT_REQ. One buffer of this size is made on first use.
+ */
+#define RR_CONSENSUS_SNAPSHOT_CHUNK_MAX (1024u * 1024u)
 
 /*
  * A message between two nodes. Which fields count depends on the type:
@@ -40,6 +46,9 @@ typedef enum rr_consensus_msg_type {
  *   VOTE_RESP:   term, prevote, request_term, vote_granted
  *   APPEND_REQ:  term, leader_id, msg_id, prev_log_idx, prev_log_term, leader_commit, entries
  *   APPEND_RESP: term, msg_id, success, current_idx
+ *   SNAPSHOT_REQ:  term, leader_id, msg_id, snapshot_index, snapshot_term, chunk_offset, chunk,
+ *                  chunk_len, last_chunk
+ *   SNAPSHOT_RESP: term, msg_id, snapshot_index, chunk_offset, success, last_chunk
  * The network layer encodes these fields. It is not defined here.
  */
 typedef struct rr_consensus_msg {
@@ -61,6 +70,12 @@ typedef struct rr_consensus_msg {
 	uint32_t entry_count;
 	uint8_t success;
 	uint64_t current_idx;
+	uint64_t snapshot_index;
+	uint64_t snapshot_term;
+	uint64_t chunk_offset; /* SNAPSHOT_RESP: the offset that the follower expects next */
+	const uint8_t *chunk;  /* valid until the send op returns */
+	uint32_t chunk_len;
+	uint8_t last_chunk;
 } rr_consensus_msg_t;
 
 /* Receives one entry that was read from the log. */
@@ -130,11 +145,16 @@ typedef struct rr_consensus_ops {
 	void (*member_event)(void *ctx, int added, const rr_consensus_member_t *m);
 	/*
 	 * Optional. The leader needs to send a snapshot to a peer: the entries that it lacks are below
-	 * the log floor. Called on the Raft thread from inside the library, on every attempt (each
-	 * heartbeat), so it must be cheap and must not call back into this module. Nothing is sent
-	 * until the snapshot transfer exists.
+	 * the log floor. Copy the bytes of the snapshot stream at snapshot_index from offset into buf,
+	 * at most cap bytes (cap is RR_CONSENSUS_SNAPSHOT_CHUNK_MAX), and set *len and *last (the copy
+	 * reaches the end). Called on the Raft thread from inside the library, for one chunk at a
+	 * time: the next call comes after the peer answered, or after a wait. Any status but RR_OK
+	 * means "not now": nothing is sent and the call comes again at a later attempt, so the op must
+	 * rate-limit its own error log. It must not call back into this module. Without it nothing is
+	 * sent. A node that gets a SNAPSHOT_REQ refuses it until the receiving side exists.
 	 */
-	void (*snapshot_needed)(void *ctx, int32_t to, uint64_t snapshot_index);
+	rr_status_t (*snapshot_chunk)(void *ctx, int32_t to, uint64_t snapshot_index, uint64_t offset,
+	                              uint8_t *buf, size_t cap, size_t *len, bool *last);
 	void *ctx;
 } rr_consensus_ops_t;
 
@@ -239,7 +259,7 @@ rr_status_t rr_consensus_set_snapshot(rr_consensus_t *c, uint64_t index, uint64_
 /*
  * The first index that the log can still serve to a peer. Call it at start and after each
  * compaction. A leader needs to send a snapshot to a peer whose next index is at or below it (see
- * snapshot_needed). 0 or 1 means nothing is compacted.
+ * snapshot_chunk). 0 or 1 means nothing is compacted.
  */
 void rr_consensus_set_log_floor(rr_consensus_t *c, uint64_t first_index);
 
