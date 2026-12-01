@@ -89,8 +89,8 @@ static void format_peers(const rr_global_config_t *g, char *out, size_t cap)
 	out[0] = '\0';
 
 	for (uint32_t i = 0; i < g->peer_count && used + 1 < cap; i++) {
-		int n = snprintf(out + used, cap - used, "%s%d=%s:%u", i > 0 ? "," : "",
-		                 (int) g->peers[i].id, g->peers[i].host, (unsigned) g->peers[i].port);
+		int n = snprintf(out + used, cap - used, "%s%s:%u", i > 0 ? "," : "", g->peers[i].host,
+		                 (unsigned) g->peers[i].port);
 
 		if (n < 0 || (size_t) n >= cap - used) {
 			break;

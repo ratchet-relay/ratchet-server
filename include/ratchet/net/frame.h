@@ -59,8 +59,9 @@ bool rr_net_frame_is_aux(uint8_t type);
 rr_status_t rr_net_frame_check(const uint8_t *hdr, const uint8_t *body, size_t body_len);
 
 typedef struct rr_net_hello {
-	uint32_t node_id;
+	uint32_t node_id; /* 1 to INT32_MAX */
 	uint32_t group_id;
+	bool fresh; /* RR_NET_HELLO_FRESH */
 } rr_net_hello_t;
 
 void rr_net_hello_encode(const rr_net_hello_t *h, uint8_t *out);

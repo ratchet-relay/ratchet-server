@@ -138,7 +138,7 @@ static int test_example_file(void)
 	CHECK(cfg.global.checkpoint_interval_ms == 30000 &&
 	      cfg.global.txlog_retain_bytes == (1ull << 30));
 	CHECK(cfg.global.retention_check_interval_ms == 60000);
-	CHECK(cfg.global.node_id == 1 && cfg.global.peer_count == 0);
+	CHECK(cfg.global.peer_count == 0);
 	CHECK(cfg.global.peer_queue_bytes == (64ull << 20));
 	CHECK(cfg.global.accept_clients && cfg.global.max_connections == 256);
 	CHECK(cfg.global.client_keepalive_ms == 30000);
@@ -533,43 +533,39 @@ static int test_cluster(void)
 	char text[512];
 
 	rr_config_defaults(&cfg);
-	CHECK(cfg.global.node_id == 1 && cfg.global.peer_count == 0);
+	CHECK(cfg.global.peer_count == 0);
 
-	CHECK(load("[cluster]\nnode_id = 2\npeer = 1=10.0.0.1:7443, 3 = [::1]:9000 ,4=h:1\n", "/d") ==
-	      RR_OK);
-	CHECK(cfg.global.node_id == 2 && cfg.global.peer_count == 3);
-	CHECK(cfg.global.peers[0].id == 1 && strcmp(cfg.global.peers[0].host, "10.0.0.1") == 0);
-	CHECK(cfg.global.peers[0].port == 7443);
-	CHECK(cfg.global.peers[1].id == 3 && strcmp(cfg.global.peers[1].host, "::1") == 0);
-	CHECK(cfg.global.peers[1].port == 9000);
-	CHECK(cfg.global.peers[2].id == 4 && cfg.global.peers[2].port == 1);
+	CHECK(load("[cluster]\npeer = 10.0.0.1:7443, [::1]:9000 ,h:1\n", "/d") == RR_OK);
+	CHECK(cfg.global.peer_count == 3);
+	CHECK(strcmp(cfg.global.peers[0].host, "10.0.0.1") == 0 && cfg.global.peers[0].port == 7443);
+	CHECK(strcmp(cfg.global.peers[1].host, "::1") == 0 && cfg.global.peers[1].port == 9000);
+	CHECK(strcmp(cfg.global.peers[2].host, "h") == 0 && cfg.global.peers[2].port == 1);
 
 	CHECK(load("[cluster]\npeer =\n", "/d") == RR_OK && cfg.global.peer_count == 0);
 
-	CHECK(load("[cluster]\npeer = 1=a:1\npeer = 3=b:2, 4=c:3\npeer = 5=d:4\n", "/d") == RR_OK);
-	CHECK(cfg.global.peer_count == 4 && cfg.global.peers[0].id == 1);
-	CHECK(cfg.global.peers[1].id == 3 && cfg.global.peers[3].id == 5);
+	CHECK(load("[cluster]\npeer = a:1\npeer = b:2, c:3\npeer = d:4\n", "/d") == RR_OK);
+	CHECK(cfg.global.peer_count == 4);
+	CHECK(strcmp(cfg.global.peers[0].host, "a") == 0 && strcmp(cfg.global.peers[1].host, "b") == 0);
 	CHECK(strcmp(cfg.global.peers[3].host, "d") == 0 && cfg.global.peers[3].port == 4);
 
-	CHECK(load("[cluster]\npeer = 1=a:1\npeer = 2=a:1\n", "/d") == RR_ERR_INVALID);
-	CHECK(load("[cluster]\npeer = 1=a:1\npeer = 1=b:1\n", "/d") == RR_ERR_INVALID);
-	CHECK(load("[cluster]\npeers = 1=a:1\n", "/d") == RR_ERR_INVALID);
+	/* The same address twice is refused, a different port or host is another node. */
+	CHECK(load("[cluster]\npeer = a:1\npeer = a:1\n", "/d") == RR_ERR_INVALID);
+	CHECK(load("[cluster]\npeer = a:1\npeer = a:2\npeer = A:1\n", "/d") == RR_OK);
+	CHECK(load("[cluster]\npeers = a:1\n", "/d") == RR_ERR_INVALID);
 	CHECK(strstr(err, "peers is now peer") != NULL);
+	CHECK(load("[cluster]\nnode_id = 2\n", "/d") == RR_ERR_INVALID);
+	CHECK(strstr(err, "node_id is removed") != NULL);
 
-	const char *bad[] = {"peer = 2",
-	                     "peer = 2=h",
-	                     "peer = 2=h:0",
-	                     "peer = 2=h:65536",
-	                     "peer = 2=:80",
-	                     "peer = 0=h:80",
-	                     "peer = 2147483648=h:80",
-	                     "peer = x=h:80",
-	                     "peer = 2=h:80,2=g:80",
-	                     "peer = 2=h:80,",
-	                     "peer = 2=a:b:80",
-	                     "peer = 2=[::1:80",
-	                     "peer = 2=h h:80",
-	                     "node_id = -1"};
+	const char *bad[] = {"peer = h",
+	                     "peer = h:0",
+	                     "peer = h:65536",
+	                     "peer = :80",
+	                     "peer = 2=h:80",
+	                     "peer = h:80,h:80",
+	                     "peer = h:80,",
+	                     "peer = a:b:80",
+	                     "peer = [::1:80",
+	                     "peer = h h:80"};
 
 	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
 		snprintf(text, sizeof(text), "[cluster]\n%s\n", bad[i]);
@@ -582,27 +578,16 @@ static int test_cluster(void)
 	for (unsigned i = 1; i <= RR_PEERS_MAX + 1; i++) {
 		char item[24];
 
-		snprintf(item, sizeof(item), "%s%u=h:80", i > 1 ? "," : "", i + 1);
+		snprintf(item, sizeof(item), "%sh:%u", i > 1 ? "," : "", i + 1);
 		strcat(many, item);
 	}
 
 	CHECK(load(many, "/d") == RR_ERR_INVALID);
 
-	snprintf(text, sizeof(text), "%s[cluster]\nnode_id = 0\n", base);
-	CHECK(load(text, "/d") == RR_OK);
-	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
-	CHECK(strstr(err, "node_id = 0") != NULL);
-
-	snprintf(text, sizeof(text), "%s[cluster]\nnode_id = 2\npeer = 1=a:1,2=b:1\n", base);
-	CHECK(load(text, "/d") == RR_OK);
-	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
-	CHECK(strstr(err, "node_id = 2") != NULL);
-
 	CHECK(load("[cluster]\npeer_id_prefix = spiffe://x/n/\n", "/d") == RR_ERR_INVALID);
 	CHECK(strstr(err, "peer_id_prefix is removed") != NULL);
 
-	snprintf(text, sizeof(text),
-	         "%s[cluster]\nnode_id = 2\npeer = 1=a:1,3=b:1\npeer_queue_bytes = 8MB\n", base);
+	snprintf(text, sizeof(text), "%s[cluster]\npeer = a:1,b:1\npeer_queue_bytes = 8MB\n", base);
 	CHECK(load(text, "/d") == RR_OK);
 	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
 	CHECK(cfg.global.peer_queue_bytes == (8ull << 20));
@@ -1058,7 +1043,7 @@ static int test_reload_classes(void)
 	}
 
 	CHECK(live_in_table == sizeof(live) / sizeof(live[0]));
-	CHECK(rr_config_reload_class("cluster", "node_id") == RR_RELOAD_RESTART);
+	CHECK(rr_config_reload_class("cluster", "peer") == RR_RELOAD_RESTART);
 	CHECK(rr_config_reload_class("server", "listen_port") == RR_RELOAD_RESTART);
 	CHECK(rr_config_reload_class("security", "kek_path") == RR_RELOAD_RESTART);
 	CHECK(rr_config_reload_class("nope", "nope") == RR_RELOAD_RESTART);

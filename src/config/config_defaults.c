@@ -10,7 +10,6 @@ void rr_config_defaults(rr_config_t *cfg)
 
 	rr_global_config_t *g = &cfg->global;
 
-	g->node_id = 1;
 	g->peer_queue_bytes = 64ull << 20;
 	g->bootstrap = false;
 	g->max_inflight_appends = 4;

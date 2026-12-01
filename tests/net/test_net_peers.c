@@ -46,6 +46,7 @@ typedef struct node {
 
 static rrt_ca_t ca;
 static rrt_ca_t other_ca;
+static bool start_fresh; /* the nodes that start next say they are fresh in the HELLO */
 static uint64_t queue_override; /* queue_bytes of the nodes that start next, 0 for the default */
 
 static uint64_t now_ms(void)
@@ -151,6 +152,7 @@ static int start_node(node_t *n, int32_t id, uint16_t port, const int32_t *peer_
 	cfg.ca_path = ca_file;
 	cfg.frame_bytes = 64u * 1024u;
 	cfg.queue_bytes = queue_override;
+	cfg.fresh = start_fresh;
 	n->id = id;
 	n->port = port;
 	return rr_net_peers_start(&cfg, &n->p) == RR_OK ? 0 : 1;
@@ -556,6 +558,95 @@ static int test_impostors(void)
 	return 0;
 }
 
+/* Wait up to 15 s for take_fresh on a node to report the id. 0 when it did. */
+static int wait_fresh(node_t *all, size_t count, node_t *on, int32_t want)
+{
+	uint64_t end = now_ms() + 15000u;
+
+	while (now_ms() < end) {
+		int32_t ids[RR_PEERS_MAX_TEST];
+		size_t got = rr_net_peers_take_fresh(on->p, ids, RR_PEERS_MAX_TEST);
+
+		for (size_t i = 0; i < got; i++) {
+			if (ids[i] == want) {
+				return 0;
+			}
+		}
+
+		pump(all, count, 50);
+	}
+
+	return 1;
+}
+
+/* No fresh report in the next ms milliseconds. 0 when there is none. */
+static int no_fresh(node_t *all, size_t count, node_t *on, long ms)
+{
+	uint64_t end = now_ms() + (uint64_t) ms;
+
+	while (now_ms() < end) {
+		int32_t ids[RR_PEERS_MAX_TEST];
+
+		if (rr_net_peers_take_fresh(on->p, ids, RR_PEERS_MAX_TEST) != 0) {
+			return 1;
+		}
+
+		pump(all, count, 50);
+	}
+
+	return 0;
+}
+
+/*
+ * A node that says "fresh" in its HELLO is reported to its peer, whether it dials or accepts. The
+ * report comes again when the link comes up again, and not once the node says it is not fresh.
+ */
+static int test_fresh(void)
+{
+	node_t n[2];
+	int32_t pid1[1] = {2};
+	int32_t pid2[1] = {1};
+	uint16_t p1 = rrt_free_port();
+	uint16_t p2 = rrt_free_port();
+	uint16_t pport1[1] = {p2};
+	uint16_t pport2[1] = {p1};
+
+	CHECK(p1 != 0 && p2 != 0);
+	memset(n, 0, sizeof(n));
+
+	/* Node 2 is fresh and is dialed by node 1: node 1 learns it from the HELLO that node 2 answers. */
+	start_fresh = true;
+	CHECK(start_node(&n[1], 2, p2, pid2, pport2, 1, "node2", DIR_NAME "/ca.crt") == 0);
+	start_fresh = false;
+	CHECK(start_node(&n[0], 1, p1, pid1, pport1, 1, "node1", DIR_NAME "/ca.crt") == 0);
+	CHECK(wait_fresh(n, 2, &n[0], 2) == 0);
+	CHECK(no_fresh(n, 2, &n[0], 500) == 0);
+	CHECK(no_fresh(n, 2, &n[1], 200) == 0);
+
+	/* A link that comes up again is reported again. */
+	rr_net_peers_close_link(n[0].p, 2);
+	CHECK(wait_fresh(n, 2, &n[0], 2) == 0);
+
+	/* Once node 2 says it is not fresh, the next link is not reported. */
+	rr_net_peers_set_fresh(n[1].p, false);
+	rr_net_peers_close_link(n[0].p, 2);
+	CHECK(deliver(n, 2, &n[0], &n[1], vote(70), 15000) == 0);
+	CHECK(no_fresh(n, 2, &n[0], 500) == 0);
+	rr_net_peers_stop(n[0].p);
+	rr_net_peers_stop(n[1].p);
+
+	/* Node 1 is fresh and dials node 2: node 2 learns it from the HELLO that it accepts. */
+	memset(n, 0, sizeof(n));
+	start_fresh = true;
+	CHECK(start_node(&n[0], 1, p1, pid1, pport1, 1, "node1", DIR_NAME "/ca.crt") == 0);
+	start_fresh = false;
+	CHECK(start_node(&n[1], 2, p2, pid2, pport2, 1, "node2", DIR_NAME "/ca.crt") == 0);
+	CHECK(wait_fresh(n, 2, &n[1], 1) == 0);
+	rr_net_peers_stop(n[0].p);
+	rr_net_peers_stop(n[1].p);
+	return 0;
+}
+
 /* A node that dials takes the peer only when its certificate names the address that was dialed. */
 static int test_dial_address(void)
 {
@@ -637,7 +728,7 @@ int main(void)
 	rr_log_set_level(RR_LOG_ERROR);
 	clean();
 
-	rc = make_pki() != 0 || test_bad_config() != 0 || test_dial_address() != 0 || test_cluster(nodes) != 0 ||
+	rc = make_pki() != 0 || test_bad_config() != 0 || test_dial_address() != 0 || test_fresh() != 0 || test_cluster(nodes) != 0 ||
 	     test_order_and_size(nodes) != 0 || test_remove_and_add(nodes) != 0 ||
 	     test_unknown_peer_and_bad_message(nodes) != 0 ||
 	     test_refused_message_closes_link(nodes) != 0 || test_restart(nodes) != 0 ||

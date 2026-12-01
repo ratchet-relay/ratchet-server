@@ -35,7 +35,10 @@ typedef enum rr_fsync_policy {
 #define RR_PEERS_MAX 15u
 #define RR_PEER_HOST_MAX 64
 
-/* Another node of the group. Its id is above 0 and differs from every other id. */
+/*
+ * Another node of the group. The id is not a setting: rr_server_create fills it from the address
+ * (rr_crypto_node_id).
+ */
 typedef struct rr_peer_config {
 	int32_t id;
 	char host[RR_PEER_HOST_MAX];
@@ -56,7 +59,7 @@ typedef struct rr_extension_config {
 typedef struct rr_global_config {
 	char datadir[RR_PATH_MAX]; /* base of the relative paths below. Set by rr_config_load */
 	char config_path[RR_PATH_MAX]; /* the file that rr_config_load read */
-	uint32_t node_id;          /* 1 to INT32_MAX */
+	uint32_t node_id; /* not a setting: rr_server_create fills it from the address of this node */
 	rr_peer_config_t peers[RR_PEERS_MAX];
 	uint32_t peer_count;              /* 0 means a single voting node */
 	uint64_t peer_queue_bytes;        /* 1 MB to 1 GB: queued bytes per peer link */

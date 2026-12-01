@@ -285,13 +285,26 @@ static int test_fragment_frame(void)
 static int test_hello(void)
 {
 	uint8_t b[RR_NET_HELLO_BYTES];
-	rr_net_hello_t in = {5, 1};
+	rr_net_hello_t in = {5, 1, false};
 	rr_net_hello_t out;
 
 	rr_net_hello_encode(&in, b);
+	CHECK(rr_get_le32(b) == 5u);
 	CHECK(rr_net_hello_decode(b, sizeof(b), &out) == RR_OK);
-	CHECK(out.node_id == 5 && out.group_id == 1);
+	CHECK(out.node_id == 5 && out.group_id == 1 && !out.fresh);
 	CHECK(rr_net_hello_decode(b, sizeof(b) - 1, &out) == RR_ERR_CORRUPT);
+
+	/* The fresh bit is bit 31 of the node id word and leaves the id alone. */
+	in.fresh = true;
+	in.node_id = 0x7fffffffu;
+	rr_net_hello_encode(&in, b);
+	CHECK(rr_get_le32(b) == 0xffffffffu);
+	CHECK(rr_net_hello_decode(b, sizeof(b), &out) == RR_OK);
+	CHECK(out.node_id == 0x7fffffffu && out.group_id == 1 && out.fresh);
+	in.fresh = false;
+	rr_net_hello_encode(&in, b);
+	CHECK(rr_get_le32(b) == 0x7fffffffu);
+	CHECK(RR_NET_HELLO_FRESH == 0x80000000u);
 	return 0;
 }
 
@@ -1695,7 +1708,6 @@ static int test_member_frames(void)
 {
 	uint8_t b[RR_NET_MEMBER_ADD_FIXED + RR_NET_MEMBER_HOST_MAX + 1];
 	rr_net_member_add_t m = {.request_id = 7,
-	                         .node_id = 4,
 	                         .port = 7443,
 	                         .flags = RR_NET_MEMBER_READ_ONLY,
 	                         .host = "node4.example.org"};
@@ -1705,8 +1717,8 @@ static int test_member_frames(void)
 	CHECK(rr_net_member_add_encode(&m, b, &len) == RR_OK);
 	CHECK(len == RR_NET_MEMBER_ADD_FIXED + strlen(m.host));
 	CHECK(rr_net_member_add_decode(b, len, &m2) == RR_OK);
-	CHECK(m2.request_id == 7 && m2.node_id == 4 && m2.port == 7443 &&
-	      m2.flags == RR_NET_MEMBER_READ_ONLY && strcmp(m2.host, m.host) == 0);
+	CHECK(m2.request_id == 7 && m2.port == 7443 && m2.flags == RR_NET_MEMBER_READ_ONLY &&
+	      strcmp(m2.host, m.host) == 0);
 
 	for (size_t n = 0; n < len; n++) {
 		CHECK(rr_net_member_add_decode(b, n, &m2) == RR_ERR_CORRUPT);
@@ -1715,28 +1727,26 @@ static int test_member_frames(void)
 	b[len] = 0;
 	CHECK(rr_net_member_add_decode(b, len + 1, &m2) == RR_ERR_CORRUPT);
 
-	/* A bad flag bit, port 0, node id 0 or above INT32_MAX, an empty host, a bad character. */
+	/* A bad flag bit, port 0, an empty host, a bad character, a host that is too long. */
 	uint8_t c[sizeof(b)];
 
 	memcpy(c, b, len);
-	c[10] = 2;
+	c[6] = 2;
 	CHECK(rr_net_member_add_decode(c, len, &m2) == RR_ERR_CORRUPT);
 	memcpy(c, b, len);
-	rr_put_le16(c + 8, 0);
-	CHECK(rr_net_member_add_decode(c, len, &m2) == RR_ERR_CORRUPT);
-	memcpy(c, b, len);
-	rr_put_le32(c + 4, 0);
-	CHECK(rr_net_member_add_decode(c, len, &m2) == RR_ERR_CORRUPT);
-	rr_put_le32(c + 4, 0x80000000u);
+	rr_put_le16(c + 4, 0);
 	CHECK(rr_net_member_add_decode(c, len, &m2) == RR_ERR_CORRUPT);
 	memcpy(c, b, len);
 	c[RR_NET_MEMBER_ADD_FIXED] = ' ';
 	CHECK(rr_net_member_add_decode(c, len, &m2) == RR_ERR_CORRUPT);
-	c[11] = 0;
+	memcpy(c, b, len);
+	c[RR_NET_MEMBER_ADD_FIXED] = '[';
+	CHECK(rr_net_member_add_decode(c, len, &m2) == RR_ERR_CORRUPT);
+	c[7] = 0;
 	CHECK(rr_net_member_add_decode(c, RR_NET_MEMBER_ADD_FIXED, &m2) == RR_ERR_CORRUPT);
 	memset(c, 0, sizeof(c));
 	memcpy(c, b, RR_NET_MEMBER_ADD_FIXED);
-	c[11] = RR_NET_MEMBER_HOST_MAX + 1u;
+	c[7] = RR_NET_MEMBER_HOST_MAX + 1u;
 	memset(c + RR_NET_MEMBER_ADD_FIXED, 'h', RR_NET_MEMBER_HOST_MAX + 1u);
 	CHECK(rr_net_member_add_decode(c, RR_NET_MEMBER_ADD_FIXED + RR_NET_MEMBER_HOST_MAX + 1u, &m2) ==
 	      RR_ERR_CORRUPT);
@@ -1747,40 +1757,60 @@ static int test_member_frames(void)
 	m.port = 0;
 	CHECK(rr_net_member_add_encode(&m, b, &len) == RR_ERR_INVALID);
 	m.port = 1;
-	m.node_id = 0;
-	CHECK(rr_net_member_add_encode(&m, b, &len) == RR_ERR_INVALID);
-	m.node_id = 4;
 	m.host[0] = '\0';
 	CHECK(rr_net_member_add_encode(&m, b, &len) == RR_ERR_INVALID);
 	snprintf(m.host, sizeof(m.host), "bad host");
 	CHECK(rr_net_member_add_encode(&m, b, &len) == RR_ERR_INVALID);
+	snprintf(m.host, sizeof(m.host), "[::1]");
+	CHECK(rr_net_member_add_encode(&m, b, &len) == RR_ERR_INVALID);
+	snprintf(m.host, sizeof(m.host), "::1");
+	CHECK(rr_net_member_add_encode(&m, b, &len) == RR_OK);
 	memset(m.host, 'a', RR_NET_MEMBER_HOST_MAX);
 	m.host[RR_NET_MEMBER_HOST_MAX] = '\0';
 	CHECK(rr_net_member_add_encode(&m, b, &len) == RR_OK &&
 	      len == RR_NET_MEMBER_ADD_FIXED + RR_NET_MEMBER_HOST_MAX);
 
-	uint8_t d[RR_NET_MEMBER_CHANGE_BYTES];
-	rr_net_member_change_t ch = {.request_id = 9, .node_id = 5};
+	uint8_t d[RR_NET_MEMBER_CHANGE_FIXED + RR_NET_MEMBER_HOST_MAX + 1];
+	rr_net_member_change_t ch = {.request_id = 9, .port = 7444, .host = "node5.example.org"};
 	rr_net_member_change_t ch2;
+	size_t dlen = 0;
 
-	CHECK(rr_net_member_change_encode(&ch, d) == RR_OK);
-	CHECK(rr_net_member_change_decode(d, sizeof(d), &ch2) == RR_OK && ch2.request_id == 9 &&
-	      ch2.node_id == 5);
-	CHECK(rr_net_member_change_decode(d, sizeof(d) - 1, &ch2) == RR_ERR_CORRUPT);
-	CHECK(rr_net_member_change_decode(d, sizeof(d) + 1, &ch2) == RR_ERR_CORRUPT);
-	rr_put_le32(d + 4, 0);
-	CHECK(rr_net_member_change_decode(d, sizeof(d), &ch2) == RR_ERR_CORRUPT);
-	rr_put_le32(d + 4, 0x80000000u);
-	CHECK(rr_net_member_change_decode(d, sizeof(d), &ch2) == RR_ERR_CORRUPT);
-	ch.node_id = 0;
-	CHECK(rr_net_member_change_encode(&ch, d) == RR_ERR_INVALID);
+	CHECK(rr_net_member_change_encode(&ch, d, &dlen) == RR_OK);
+	CHECK(dlen == RR_NET_MEMBER_CHANGE_FIXED + strlen(ch.host));
+	CHECK(rr_net_member_change_decode(d, dlen, &ch2) == RR_OK && ch2.request_id == 9 &&
+	      ch2.port == 7444 && strcmp(ch2.host, ch.host) == 0);
+
+	for (size_t n = 0; n < dlen; n++) {
+		CHECK(rr_net_member_change_decode(d, n, &ch2) == RR_ERR_CORRUPT);
+	}
+
+	d[dlen] = 0;
+	CHECK(rr_net_member_change_decode(d, dlen + 1, &ch2) == RR_ERR_CORRUPT);
+	memcpy(c, d, dlen);
+	rr_put_le16(c + 4, 0);
+	CHECK(rr_net_member_change_decode(c, dlen, &ch2) == RR_ERR_CORRUPT);
+	memcpy(c, d, dlen);
+	c[RR_NET_MEMBER_CHANGE_FIXED] = '/';
+	CHECK(rr_net_member_change_decode(c, dlen, &ch2) == RR_ERR_CORRUPT);
+	ch.port = 0;
+	CHECK(rr_net_member_change_encode(&ch, d, &dlen) == RR_ERR_INVALID);
+	ch.port = 1;
+	ch.host[0] = '\0';
+	CHECK(rr_net_member_change_encode(&ch, d, &dlen) == RR_ERR_INVALID);
 
 	uint8_t o[RR_NET_MEMBER_OK_BYTES];
 	uint32_t rid = 0;
+	int32_t node = 0;
 
-	rr_net_member_ok_encode(11, o);
-	CHECK(rr_net_member_ok_decode(o, sizeof(o), &rid) == RR_OK && rid == 11);
-	CHECK(rr_net_member_ok_decode(o, sizeof(o) + 1, &rid) == RR_ERR_CORRUPT);
+	rr_net_member_ok_encode(11, 1819152922, o);
+	CHECK(rr_net_member_ok_decode(o, sizeof(o), &rid, &node) == RR_OK && rid == 11 &&
+	      node == 1819152922);
+	CHECK(rr_net_member_ok_decode(o, sizeof(o) + 1, &rid, &node) == RR_ERR_CORRUPT);
+	CHECK(rr_net_member_ok_decode(o, sizeof(o) - 1, &rid, &node) == RR_ERR_CORRUPT);
+	rr_put_le32(o + 4, 0);
+	CHECK(rr_net_member_ok_decode(o, sizeof(o), &rid, &node) == RR_ERR_CORRUPT);
+	rr_put_le32(o + 4, 0x80000000u);
+	CHECK(rr_net_member_ok_decode(o, sizeof(o), &rid, &node) == RR_ERR_CORRUPT);
 	return 0;
 }
 

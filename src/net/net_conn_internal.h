@@ -58,17 +58,19 @@ typedef struct rr_net_conn {
 	rr_socket_t sock;
 	SSL *ssl;
 	int32_t peer_id;
+	bool peer_fresh; /* the peer said in its HELLO that it has applied nothing */
 	char peer_host[RR_NODE_ADDRESS_HOST_MAX + 1]; /* the node address in the peer certificate */
 	uint16_t peer_port;
 } rr_net_conn_t;
 
 /*
  * Connect, run the TLS handshake with a timeout, check that the peer certificate carries the node
- * address host:port that was dialed (exact text), and send a HELLO. The link is non-blocking when
- * this returns.
+ * address host:port that was dialed (exact text), send a HELLO and read the HELLO of the peer: it
+ * must name expect_id and the group, and conn->peer_fresh is set from it. The link is non-blocking
+ * when this returns.
  */
 rr_status_t rr_net_conn_dial(const rr_net_tls_t *t, const char *host, uint16_t port,
-                             int32_t expect_id, uint32_t my_id, uint32_t group_id,
+                             int32_t expect_id, uint32_t my_id, bool my_fresh, uint32_t group_id,
                              uint32_t timeout_ms, rr_net_conn_t **out);
 
 typedef enum rr_net_accept_kind {
@@ -87,13 +89,14 @@ typedef struct rr_net_accepted {
 /*
  * Take over an accepted socket (closed on any failure), run the handshake and read the first
  * frame. A HELLO is a node: the certificate must carry one node address and the group must match,
- * and conn->peer_id, peer_host and peer_port are set. The caller checks the address against the
- * peer that has that id. A CLIENT_HELLO is a client, accepted only when allow_clients is set:
+ * and conn->peer_id, peer_fresh, peer_host and peer_port are set. This side answers with its own
+ * HELLO (my_id, my_fresh). The caller checks the address against the peer that has that id. A CLIENT_HELLO is a client, accepted only when allow_clients is set:
  * the certificate must carry a SPIFFE ID, which becomes the principal. Any other first frame, or a
  * body above RR_NET_CLIENT_PREAUTH_MAX, is refused. The link is non-blocking when this returns.
  */
 rr_status_t rr_net_conn_accept(const rr_net_tls_t *t, rr_socket_t sock, uint32_t group_id,
-                               bool allow_clients, uint32_t timeout_ms, rr_net_accepted_t *out);
+                               uint32_t my_id, bool my_fresh, bool allow_clients,
+                               uint32_t timeout_ms, rr_net_accepted_t *out);
 
 void rr_net_conn_free(rr_net_conn_t *c);
 

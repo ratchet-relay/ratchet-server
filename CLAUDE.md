@@ -9,6 +9,8 @@ This document provides guidance for generating and reviewing code in the Ratchet
 ## Working Rules
 
 - Never run `git commit` or `git push`. The owner commits. Give ONE commit message per batch of work, not one per slice.
+- A commit subject line is at most 50 characters. A blank line follows it, then the body.
+- A body line is at most 72 characters (wrap longer lines). The body has no limit on length.
 - Never run the full `ctest`. Run single tests with `ctest -R <name>`. The owner runs the full suite.
 - Cut work into small slices that fit one short session.
 - For a new API, wire frame, format or design, state the plan and get a yes before you build it. Take the first or recommended option for anything already decided.

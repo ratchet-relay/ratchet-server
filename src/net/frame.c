@@ -78,7 +78,7 @@ rr_status_t rr_net_frame_check(const uint8_t *hdr, const uint8_t *body, size_t b
 
 void rr_net_hello_encode(const rr_net_hello_t *h, uint8_t *out)
 {
-	rr_put_le32(out, h->node_id);
+	rr_put_le32(out, (h->node_id & ~RR_NET_HELLO_FRESH) | (h->fresh ? RR_NET_HELLO_FRESH : 0u));
 	rr_put_le32(out + 4, h->group_id);
 }
 
@@ -88,7 +88,10 @@ rr_status_t rr_net_hello_decode(const uint8_t *body, size_t len, rr_net_hello_t 
 		return RR_ERR_CORRUPT;
 	}
 
-	out->node_id = rr_get_le32(body);
+	uint32_t word = rr_get_le32(body);
+
+	out->node_id = word & ~RR_NET_HELLO_FRESH;
+	out->fresh = (word & RR_NET_HELLO_FRESH) != 0;
 	out->group_id = rr_get_le32(body + 4);
 
 	return RR_OK;

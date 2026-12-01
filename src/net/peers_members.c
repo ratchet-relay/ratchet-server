@@ -143,6 +143,36 @@ rr_status_t rr_net_peers_remove(rr_net_peers_t *p, int32_t id)
 	return RR_OK;
 }
 
+void rr_net_peers_set_fresh(rr_net_peers_t *p, bool fresh)
+{
+	atomic_store(&p->fresh, fresh);
+}
+
+size_t rr_net_peers_take_fresh(rr_net_peers_t *p, int32_t *ids, size_t max)
+{
+	size_t n = 0;
+
+	for (size_t i = 0; i < p->link_count && n < max; i++) {
+		rr_net_link_t *l = &p->links[i];
+
+		if (l->in_use && l->active && atomic_exchange(&l->fresh_unreported, false)) {
+			ids[n++] = l->id;
+		}
+	}
+
+	return n;
+}
+
+void rr_net_peers_close_link(rr_net_peers_t *p, int32_t id)
+{
+	rr_net_link_t *l = rr_net_find_link(p, id);
+
+	if (l != NULL) {
+		atomic_store(&l->kill, true);
+		rr_wakeup_signal(&l->wake);
+	}
+}
+
 size_t rr_net_peers_take_progress(rr_net_peers_t *p, int32_t *ids, size_t max)
 {
 	size_t n = 0;

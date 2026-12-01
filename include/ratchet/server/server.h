@@ -476,6 +476,9 @@ uint64_t rr_server_checkpoint_index(const rr_server_t *srv);
  * snapshot would carry. Raft thread only.
  */
 uint64_t rr_server_log_floor(const rr_server_t *srv);
+
+/* The id of this node: a hash of its address, or 1 for a node with no network. For tests. */
+int32_t rr_server_node_id(const rr_server_t *srv);
 uint64_t rr_server_snapshot_index(const rr_server_t *srv);
 
 /*

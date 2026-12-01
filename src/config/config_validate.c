@@ -109,23 +109,10 @@ static rr_status_t validate_global(const rr_global_config_t *g, char *err, size_
 		            (unsigned) g->indexer_threads);
 	}
 
-	if (g->node_id == 0 || g->node_id > INT32_MAX) {
-		return fail(err, err_len, "node_id must be between 1 and 2147483647 (node_id = %u)",
-		            (unsigned) g->node_id);
-	}
-
 	if (g->peer_count > RR_PEERS_MAX) {
 		return fail(err, err_len, "too many peers (peer = %u, at most %u)",
 		            (unsigned) g->peer_count, (unsigned) RR_PEERS_MAX);
 	}
-
-	for (uint32_t i = 0; i < g->peer_count; i++) {
-		if (g->peers[i].id == (int32_t) g->node_id) {
-			return fail(err, err_len, "a peer has the id of this node (node_id = %u, peer = %d)",
-			            (unsigned) g->node_id, (int) g->peers[i].id);
-		}
-	}
-
 
 	if (g->peer_queue_bytes < (1ull << 20) || g->peer_queue_bytes > (1ull << 30)) {
 		return fail(err, err_len,

@@ -128,8 +128,8 @@ static rr_status_t build_members(struct rr_server *srv, rr_consensus_member_t *o
 		}
 
 		if (!self_found) {
-			RR_LOG_ERROR("this node is not in the saved member list (node_id = %u)",
-			             (unsigned) g->node_id);
+			RR_LOG_ERROR("this node is not in the saved member list (this node = %s:%u, id = %u)",
+			             srv->self_host, (unsigned) srv->self_port, (unsigned) g->node_id);
 
 			return RR_ERR_CORRUPT;
 		}
@@ -191,6 +191,7 @@ static rr_status_t build_members(struct rr_server *srv, rr_consensus_member_t *o
 		            "members = %s); set it on the first start only",
 		            list);
 	} else {
+		srv->joiner_mode = true;
 		RR_LOG_INFO("joining a cluster as a non-voting node, waiting to be added (peer lines = %u)",
 		            (unsigned) g->peer_count);
 	}

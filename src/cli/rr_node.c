@@ -13,9 +13,9 @@ static void usage(FILE *to)
 {
 	fputs(
 	    "Usage: rr_node list-nodes [options]\n"
-	    "       rr_node add-node [--read-only] [options] ID HOST PORT\n"
-	    "       rr_node promote-node [options] ID\n"
-	    "       rr_node drop-node [options] ID\n\n"
+	    "       rr_node add-node [--read-only] [options] HOST PORT\n"
+	    "       rr_node promote-node [options] HOST PORT\n"
+	    "       rr_node drop-node [options] HOST PORT\n\n"
 	    "list-nodes lists the members of the cluster and the health of each, as the node that you\n"
 	    "connect to knows it. Any node answers. You need monitor or admin on \"*\".\n"
 	    "A node with no recent report shows as unknown. The exit code is 0 when every node is ok,\n"
@@ -24,6 +24,9 @@ static void usage(FILE *to)
 	    "The other commands change the membership. You need admin on \"*\". The leader accepts\n"
 	    "the change and answers at once: run list-nodes to see the result. They exit 0 when the\n"
 	    "leader accepted the change, 2 when it refused or gave no answer, 64 for a usage error.\n"
+	    "A node is named by its address HOST PORT, as written in its certificate and in the peer\n"
+	    "lines (an IPv6 address has no brackets). The node id is a hash of the address: the\n"
+	    "leader derives it and the command prints it.\n"
 	    "add-node adds a node that listens at HOST:PORT. The leader makes it a voter by itself\n"
 	    "once it has caught up. With --read-only it stays non-voting until promote-node. Start\n"
 	    "the new node without bootstrap and with the peers of the cluster. An even number of\n"
@@ -89,16 +92,16 @@ static void reasons_text(uint32_t reasons, char *out, size_t cap)
 
 typedef enum { CMD_LIST, CMD_ADD, CMD_PROMOTE, CMD_DROP } command_t;
 
-static int node_id_arg(const char *s, int32_t *out)
+/* A host as written in the certificate and the peer lines: an IPv6 address has no brackets. */
+static int host_arg(const char *s)
 {
-	uint64_t v;
+	size_t len = strlen(s);
 
-	if (cli_parse_u64(s, &v) != 0 || v < 1 || v > INT32_MAX) {
-		fprintf(stderr, "rr_node: bad node id: %s\n", s);
+	if (len == 0 || len > RRC_NODE_HOST_MAX || strpbrk(s, "[]/ ") != NULL) {
+		fprintf(stderr, "rr_node: bad host: %s\n", s);
 		return -1;
 	}
 
-	*out = (int32_t) v;
 	return 0;
 }
 
@@ -128,7 +131,7 @@ static int list_nodes(rrc_conn_t *c)
 	}
 
 	qsort(nodes, count, sizeof(*nodes), by_id);
-	printf("%-6s %-9s %-9s %-24s %-10s %s\n", "ID", "ROLE", "VOTING", "ADDRESS", "HEALTH",
+	printf("%-24s %-9s %-10s %-10s %-11s %s\n", "ADDRESS", "ROLE", "VOTING", "HEALTH", "ID",
 	       "REASONS");
 
 	for (size_t i = 0; i < count; i++) {
@@ -142,10 +145,9 @@ static int list_nodes(rrc_conn_t *c)
 		}
 
 		reasons_text(nodes[i].reasons, why, sizeof(why));
-		printf("%-6d %-9s %-9s %-24s %-10s %s\n", (int) nodes[i].id,
-		       nodes[i].leader ? "leader" : "follower",
-		       nodes[i].voting ? "yes" : (nodes[i].read_only ? "read-only" : "no"), addr,
-		       state_name(nodes[i].state), why);
+		printf("%-24s %-9s %-10s %-10s %-11d %s\n", addr, nodes[i].leader ? "leader" : "follower",
+		       nodes[i].voting ? "yes" : (nodes[i].read_only ? "read-only" : "no"),
+		       state_name(nodes[i].state), (int) nodes[i].id, why);
 
 		if (nodes[i].state == RRC_HEALTH_UNHEALTHY) {
 			exit_code = NODE_EXIT_UNHEALTHY;
@@ -170,6 +172,7 @@ int main(int argc, char **argv)
 	command_t cmd;
 	int32_t node_id = 0;
 	uint16_t port = 0;
+	const char *host = NULL;
 	int read_only = 0;
 	int need_args;
 	int code;
@@ -190,13 +193,13 @@ int main(int argc, char **argv)
 		need_args = 0;
 	} else if (strcmp(argv[1], "add-node") == 0) {
 		cmd = CMD_ADD;
-		need_args = 3;
+		need_args = 2;
 	} else if (strcmp(argv[1], "promote-node") == 0) {
 		cmd = CMD_PROMOTE;
-		need_args = 1;
+		need_args = 2;
 	} else if (strcmp(argv[1], "drop-node") == 0) {
 		cmd = CMD_DROP;
-		need_args = 1;
+		need_args = 2;
 	} else {
 		usage(stderr);
 		return NODE_EXIT_USAGE;
@@ -233,15 +236,12 @@ int main(int argc, char **argv)
 		return NODE_EXIT_USAGE;
 	}
 
-	if (cmd != CMD_LIST && node_id_arg(argv[optind], &node_id) != 0) {
-		return NODE_EXIT_USAGE;
-	}
+	if (cmd != CMD_LIST) {
+		host = argv[optind];
 
-	if (cmd == CMD_ADD &&
-	    (argv[optind + 1][0] == '\0' || strlen(argv[optind + 1]) > RRC_NODE_HOST_MAX ||
-	     port_arg(argv[optind + 2], &port) != 0)) {
-		fprintf(stderr, "rr_node: bad host or port\n");
-		return NODE_EXIT_USAGE;
+		if (host_arg(host) != 0 || port_arg(argv[optind + 1], &port) != 0) {
+			return NODE_EXIT_USAGE;
+		}
 	}
 
 	if (cli_connect("rr_node", &conn, &c) != CLI_EXIT_OK) {
@@ -254,15 +254,17 @@ int main(int argc, char **argv)
 		rrc_status_t st;
 
 		if (cmd == CMD_ADD) {
-			st = rrc_node_add(c, node_id, argv[optind + 1], port, read_only);
+			st = rrc_node_add(c, host, port, read_only, &node_id);
 		} else if (cmd == CMD_PROMOTE) {
-			st = rrc_node_promote(c, node_id);
+			st = rrc_node_promote(c, host, port, &node_id);
 		} else {
-			st = rrc_node_drop(c, node_id);
+			st = rrc_node_drop(c, host, port, &node_id);
 		}
 
 		if (st == RRC_OK) {
-			printf("rr_node: the leader accepted the change; run list-nodes to see the result\n");
+			printf("rr_node: the leader accepted the change for %s:%u (node id %d); run list-nodes "
+			       "to see the result\n",
+			       host, (unsigned) port, (int) node_id);
 			exit_code = 0;
 		} else {
 			cli_report("rr_node", c, st);

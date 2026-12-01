@@ -76,6 +76,8 @@ rr_status_t rr_server_net_ensure(struct rr_server *srv)
 	ncfg.key_path = g->tls_key_path;
 	ncfg.ca_path = g->tls_ca_path;
 	ncfg.peer_ca_path = g->peer_tls_ca_path;
+	ncfg.fresh = srv->joiner_mode && rr_consensus_applied_index(srv->consensus) == 0;
+	srv->fresh_sent = ncfg.fresh;
 	ncfg.queue_bytes = g->peer_queue_bytes;
 	ncfg.frame_bytes = (uint32_t) g->max_frame_bytes;
 	ncfg.wake = net_wake;

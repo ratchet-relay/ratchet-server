@@ -395,6 +395,8 @@ void rr_net_link_serve(rr_net_link_t *l, rr_net_conn_t *conn)
 	}
 
 	atomic_store(&l->kill, false);
+	atomic_store(&l->peer_fresh, conn->peer_fresh);
+	atomic_store(&l->fresh_unreported, conn->peer_fresh);
 	rr_wakeup_drain(&l->wake);
 	set_up(l, true);
 	RR_LOG_INFO("link to node %d is up", (int) l->id);

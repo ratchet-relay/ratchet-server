@@ -4,6 +4,7 @@
 #include "ratchet/core/log.h"
 #include "ratchet/core/macros.h"
 #include "ratchet/core/mem.h"
+#include "ratchet/crypto/node_id.h"
 #include "ratchet/net/node_address.h"
 #include "ratchet/server/shutdown.h"
 #include "server_snapshot_internal.h"
@@ -49,6 +50,50 @@ static rr_status_t read_self_address(struct rr_server *srv)
 		    "the node certificate must carry one URI SAN spiffe://<domain>/node/<host>:<port>, "
 		    "status %d (tls_cert = %s)",
 		    (int) st, cert);
+	}
+
+	return st;
+}
+
+/*
+ * The id of this node and of each peer is a hash of its address. A node with no network has no
+ * address and takes id 1. Two nodes with the same id refuse to start: change a host or a port.
+ */
+static rr_status_t derive_ids(struct rr_server *srv)
+{
+	rr_global_config_t *g = &srv->cfg.global;
+	int32_t self = 1;
+	rr_status_t st = RR_OK;
+
+	if (srv->self_port != 0) {
+		st = rr_crypto_node_id(srv->self_host, srv->self_port, &self);
+	}
+
+	g->node_id = (uint32_t) self;
+
+	for (uint32_t i = 0; i < g->peer_count && st == RR_OK; i++) {
+		st = rr_crypto_node_id(g->peers[i].host, g->peers[i].port, &g->peers[i].id);
+
+		if (st == RR_OK && g->peers[i].id == self && srv->self_port != 0) {
+			RR_LOG_ERROR("a peer line names this node (peer = %s:%u)", g->peers[i].host,
+			             (unsigned) g->peers[i].port);
+			return RR_ERR_INVALID;
+		}
+
+		for (uint32_t j = 0; j < i && st == RR_OK; j++) {
+			if (g->peers[j].id == g->peers[i].id) {
+				RR_LOG_ERROR("two peers have the same node id %d, change a host or a port "
+				             "(peer = %s:%u, peer = %s:%u)",
+				             (int) g->peers[i].id, g->peers[j].host, (unsigned) g->peers[j].port,
+				             g->peers[i].host, (unsigned) g->peers[i].port);
+				return RR_ERR_INVALID;
+			}
+		}
+	}
+
+	if (st == RR_OK && srv->self_port != 0) {
+		RR_LOG_INFO("this node is %s:%u (id %u)", srv->self_host, (unsigned) srv->self_port,
+		            (unsigned) g->node_id);
 	}
 
 	return st;
@@ -116,6 +161,10 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 
 	if (st == RR_OK) {
 		st = read_self_address(srv);
+	}
+
+	if (st == RR_OK) {
+		st = derive_ids(srv);
 	}
 
 	if (st == RR_OK) {
