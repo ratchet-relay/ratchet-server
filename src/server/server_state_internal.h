@@ -211,6 +211,7 @@ struct rr_server {
 	_Atomic uint64_t log_first_index;
 	uint64_t log_floor_set;    /* the floor last given to consensus */
 	struct rr_snapshot *snap;  /* the held snapshot manifest, NULL when none. Raft thread */
+	uint64_t stage_index;      /* the checkpoint index of the newest staged extension files */
 	uint64_t snap_warn_us;     /* when a peer last needed a snapshot and was reported */
 	bool compact_pinned;       /* a peer holds the delete floor below the checkpoint */
 	uint64_t compact_start_us; /* when the compaction was queued, 0 with no extension hooks */

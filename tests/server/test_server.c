@@ -16,6 +16,8 @@
 #include "ratchet/platform/thread.h"
 #include "ratchet/server/server.h"
 #include "ratchet/server/snapshot.h"
+#include "ratchet/storage/extblob.h"
+#include "ratchet/storage/extfile.h"
 #include "ratchet/storage/metafile.h"
 #include "ratchet/storage/segment_files.h"
 
@@ -82,6 +84,7 @@ static void make_config(rr_config_t *cfg, bool encrypted)
 	snprintf(cfg->global.txlog_dir, sizeof(cfg->global.txlog_dir), "%s", TXLOG);
 	snprintf(cfg->global.kek_path, sizeof(cfg->global.kek_path), "%s", KEK);
 	snprintf(cfg->global.data_dir, sizeof(cfg->global.data_dir), "%s", TOPICS);
+	snprintf(cfg->global.datadir, sizeof(cfg->global.datadir), "%s", ROOT);
 	cfg->global.encryption_enabled = encrypted;
 	cfg->topic_defaults.encryption_enabled = encrypted;
 	cfg->global.txlog_file_bytes = 4ull << 20;
@@ -1449,7 +1452,7 @@ static int snap_check(const rr_snapshot_t *s, bool encrypted, const rr_meta_t *m
 		uint64_t size = size_of_file(path);
 
 		CHECK(size != UINT64_MAX && f->length >= RR_FILE_HEADER_BYTES && f->length <= size);
-		CHECK(f->encrypted == (encrypted ? 1 : 0));
+		CHECK((f->flags & RR_SNAPSHOT_FILE_ENCRYPTED) == (encrypted ? 1u : 0u));
 		CHECK(read_header(path, raw) == 0 && rr_file_header_decode(raw, &h) == RR_OK);
 
 		if (encrypted) {
@@ -1693,14 +1696,20 @@ static int stream_verify(const rr_snapshot_t *s)
 
 		CHECK(f->stream_off == pos);
 		CHECK(nl == f->name_len && memcmp(st + pos + 2, rr_snapshot_file_name(s, i), nl) == 0);
-		CHECK(rr_get_le64(st + pos + 2 + nl) == f->length && st[pos + 10 + nl] == f->encrypted);
+		CHECK(rr_get_le64(st + pos + 2 + nl) == f->length && st[pos + 10 + nl] == f->flags);
 
-		if (f->encrypted) {
+		if ((f->flags & RR_SNAPSHOT_FILE_ENCRYPTED) != 0) {
 			CHECK(memcmp(st + at, f->dek, RR_KEY_BYTES) == 0);
 			at += RR_KEY_BYTES;
 		}
 
-		snprintf(path, sizeof(path), "%s/%.*s", TOPICS, (int) nl, rr_snapshot_file_name(s, i));
+		if ((f->flags & RR_SNAPSHOT_FILE_STAGED) != 0) {
+			snprintf(path, sizeof(path), "%s/snapshot-stage/%llu/%.*s", ROOT,
+			         (unsigned long long) s->index, (int) nl, rr_snapshot_file_name(s, i));
+		} else {
+			snprintf(path, sizeof(path), "%s/%.*s", TOPICS, (int) nl, rr_snapshot_file_name(s, i));
+		}
+
 		CHECK(f->length <= sizeof(g_chunk));
 		CHECK(rr_file_open(path, RR_FILE_READ, &file) == RR_OK);
 		CHECK(rr_file_pread(&file, g_chunk, (size_t) f->length, 0, &got) == RR_OK);
@@ -1852,14 +1861,163 @@ static int test_snapshot_pin(void)
 	return 0;
 }
 
+#define STAGE_EXT "stg"
+#define STAGE_ROOT ROOT "/snapshot-stage"
+
+static bool contains(const uint8_t *hay, size_t hay_len, const uint8_t *needle, size_t n)
+{
+	for (size_t i = 0; i + n <= hay_len; i++) {
+		if (memcmp(hay + i, needle, n) == 0) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+static int slurp(const char *path, uint8_t *buf, size_t cap, size_t *len)
+{
+	rr_file_t f;
+
+	CHECK(rr_file_open(path, RR_FILE_READ, &f) == RR_OK);
+	CHECK(rr_file_pread(&f, buf, cap, 0, len) == RR_OK && *len > 0);
+	rr_file_close(&f);
+	return 0;
+}
+
+static rr_status_t count_entry(const char *name, void *ctx)
+{
+	(void) name;
+	(*(size_t *) ctx)++;
+	return RR_OK;
+}
+
+static size_t stage_dirs(void)
+{
+	size_t n = 0;
+
+	return rr_dir_list(STAGE_ROOT, count_entry, &n) == RR_OK ? n : 0;
+}
+
+static size_t staged_count(const rr_snapshot_t *s)
+{
+	size_t n = 0;
+
+	for (size_t i = 0; i < s->file_count; i++) {
+		n += (s->files[i].flags & RR_SNAPSHOT_FILE_STAGED) != 0 ? 1u : 0u;
+	}
+
+	return n;
+}
+
+static bool has_staged(const rr_snapshot_t *s, const char *name)
+{
+	for (size_t i = 0; i < s->file_count; i++) {
+		if ((s->files[i].flags & RR_SNAPSHOT_FILE_STAGED) != 0 &&
+		    s->files[i].name_len == strlen(name) &&
+		    memcmp(rr_snapshot_file_name(s, i), name, s->files[i].name_len) == 0) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/* The snapshot carries the extension files as they were at the checkpoint, not as they are now. */
+static int test_snapshot_stage(void)
+{
+	static rr_config_t cfg;
+	static uint8_t old_blob[512];
+	static uint8_t old_glob[512];
+	rr_server_t *srv = NULL;
+	const rr_snapshot_t *s = NULL;
+	char blob_name[128];
+	char stage_path[256];
+	uint32_t id = 0;
+	uint64_t first = 0;
+	size_t old_blob_len = 0;
+	size_t old_glob_len = 0;
+	size_t n = 0;
+	bool last = false;
+	rr_path_kind_t kind;
+
+	CHECK(snap_server(&cfg, false, &srv, &id, 0) == 0);
+
+	/* No extension files: nothing is staged and the manifest lists none. */
+	first = rr_server_snapshot_index(srv);
+	snprintf(stage_path, sizeof(stage_path), "%s/%llu", STAGE_ROOT, (unsigned long long) first);
+	CHECK(rr_path_kind(stage_path, &kind) == RR_ERR_NOT_FOUND);
+	CHECK(rr_snapshot_acquire(srv, &s) == RR_OK && staged_count(s) == 0);
+	rr_snapshot_release(srv);
+
+	CHECK(rr_extblob_write(ROOT, id, STAGE_EXT, NULL, (const uint8_t *) "one-blob", 8) == RR_OK);
+	CHECK(rr_extfile_write(ROOT, STAGE_EXT, "f1", 1, NULL, (const uint8_t *) "alpha-file", 10) ==
+	      RR_OK);
+	CHECK(rr_dir_create_all(ROOT "/extensions/" STAGE_EXT "/local") == RR_OK);
+	CHECK(write_at(ROOT "/extensions/" STAGE_EXT "/local/x", "local-bytes", 11, 0) == 0);
+	CHECK(commit_to_topic(srv, id, 100, 100) == 0 && tick_for(srv, 300) == 0);
+	CHECK(rr_server_snapshot_index(srv) == rr_server_applied_index(srv));
+
+	snprintf(blob_name, sizeof(blob_name), "extensions/" STAGE_EXT "/topics/%u/state.ext",
+	         (unsigned) id);
+	CHECK(rr_snapshot_acquire(srv, &s) == RR_OK);
+	CHECK(staged_count(s) == 2 && has_staged(s, blob_name) &&
+	      has_staged(s, "extensions/" STAGE_EXT "/global/f1"));
+
+	snprintf(stage_path, sizeof(stage_path), "%s/%llu/%s", STAGE_ROOT,
+	         (unsigned long long) s->index, blob_name);
+	CHECK(slurp(stage_path, old_blob, sizeof(old_blob), &old_blob_len) == 0);
+	snprintf(stage_path, sizeof(stage_path), "%s/%llu/extensions/" STAGE_EXT "/global/f1",
+	         STAGE_ROOT, (unsigned long long) s->index);
+	CHECK(slurp(stage_path, old_glob, sizeof(old_glob), &old_glob_len) == 0);
+
+	/* The files change after the checkpoint: the stream still has the old bytes. */
+	CHECK(rr_extblob_write(ROOT, id, STAGE_EXT, NULL, (const uint8_t *) "two-blob-new", 12) ==
+	      RR_OK);
+	CHECK(rr_extfile_write(ROOT, STAGE_EXT, "f1", 2, NULL, (const uint8_t *) "beta-file-new", 13) ==
+	      RR_OK);
+	CHECK(read_stream(srv, s, 1000) == 0 && stream_verify(s) == 0);
+	CHECK(contains(g_stream, (size_t) s->stream_len, old_blob, old_blob_len));
+	CHECK(contains(g_stream, (size_t) s->stream_len, old_glob, old_glob_len));
+	CHECK(!contains(g_stream, (size_t) s->stream_len, (const uint8_t *) "two-blob-new", 12));
+	CHECK(!contains(g_stream, (size_t) s->stream_len, (const uint8_t *) "beta-file-new", 13));
+	CHECK(!contains(g_stream, (size_t) s->stream_len, (const uint8_t *) "local-bytes", 11));
+
+	/* A later checkpoint stages the new files, and the held manifest keeps its own stage. */
+	CHECK(commit_to_topic(srv, id, 101, 101) == 0 && tick_for(srv, 300) == 0);
+	CHECK(rr_server_snapshot_index(srv) > s->index);
+	CHECK(stage_dirs() == 2);
+	CHECK(read_stream(srv, s, 777) == 0 && stream_verify(s) == 0);
+	CHECK(contains(g_stream, (size_t) s->stream_len, old_blob, old_blob_len));
+
+	/* A manifest at the new index has the new bytes, and the old stage goes with the release. */
+	CHECK(rr_snapshot_acquire(srv, &s) == RR_OK && s->index == rr_server_snapshot_index(srv));
+	CHECK(stage_dirs() == 1);
+	CHECK(read_stream(srv, s, 4096) == 0 && stream_verify(s) == 0);
+	CHECK(!contains(g_stream, (size_t) s->stream_len, old_blob, old_blob_len));
+	CHECK(contains(g_stream, (size_t) s->stream_len, (const uint8_t *) "two-blob-new", 12));
+	CHECK(contains(g_stream, (size_t) s->stream_len, (const uint8_t *) "beta-file-new", 13));
+
+	/* A staged file that is gone fails the read, loudly. */
+	snprintf(stage_path, sizeof(stage_path), "%s/%llu/%s", STAGE_ROOT,
+	         (unsigned long long) s->index, blob_name);
+	CHECK(rr_file_unlink(stage_path) == RR_OK);
+	CHECK(rr_snapshot_read(srv, s, 0, g_stream, sizeof(g_stream), &n, &last) == RR_ERR_CORRUPT);
+
+	rr_snapshot_release(srv);
+	rr_server_destroy(srv);
+	return 0;
+}
+
 int main(void)
 {
 	if (test_snapshot_stream(false) != 0 || test_snapshot_stream(true) != 0 ||
-	    test_snapshot_pin() != 0 || test_snapshot(false) != 0 || test_snapshot(true) != 0 ||
-	    test_ext_precheck() != 0 || test_start_twice(false) != 0 || test_start_twice(true) != 0 ||
-	    test_refuse_to_start() != 0 || test_commit_and_restart() != 0 || test_topics(false) != 0 ||
-	    test_topics(true) != 0 || test_topic_settings_frozen() != 0 ||
-	    test_topic_file_lost() != 0 || test_topic_drop_crash() != 0 || test_compaction(0, 1) != 0 ||
+	    test_snapshot_pin() != 0 || test_snapshot_stage() != 0 || test_snapshot(false) != 0 ||
+	    test_snapshot(true) != 0 || test_ext_precheck() != 0 || test_start_twice(false) != 0 ||
+	    test_start_twice(true) != 0 || test_refuse_to_start() != 0 ||
+	    test_commit_and_restart() != 0 || test_topics(false) != 0 || test_topics(true) != 0 ||
+	    test_topic_settings_frozen() != 0 || test_topic_file_lost() != 0 ||
+	    test_topic_drop_crash() != 0 || test_compaction(0, 1) != 0 ||
 	    test_compaction(1u << 20, 0) != 0 || test_reload() != 0 || test_reload_table() != 0 ||
 	    test_reload_extensions() != 0 || test_reload_ext_settings() != 0 || test_topic_ext() != 0 ||
 	    test_ext_restore() != 0 || test_ext_missing() != 0 || test_ext_file() != 0 ||

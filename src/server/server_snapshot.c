@@ -40,7 +40,8 @@ static rr_status_t grow(void **buf, size_t *cap, size_t need, size_t unit, size_
 	return RR_OK;
 }
 
-static rr_status_t add_file(rr_snapshot_t *s, const char *rel, uint64_t length, const uint8_t *dek)
+rr_status_t rr_srvsnap_add_file(rr_snapshot_t *s, const char *rel, uint64_t length, uint8_t flags,
+                                const uint8_t *dek)
 {
 	size_t len = strlen(rel);
 	rr_status_t st = RR_OK;
@@ -69,8 +70,10 @@ static rr_status_t add_file(rr_snapshot_t *s, const char *rel, uint64_t length, 
 	memcpy(s->names + s->names_len, rel, len);
 	s->names_len += len;
 
+	f->flags = flags;
+
 	if (dek != NULL) {
-		f->encrypted = 1;
+		f->flags |= RR_SNAPSHOT_FILE_ENCRYPTED;
 		memcpy(f->dek, dek, RR_KEY_BYTES);
 	}
 
@@ -173,7 +176,8 @@ static rr_status_t add_segment(const struct rr_server *srv, rr_snapshot_t *s,
 	rr_file_close(&f);
 
 	if (st == RR_OK) {
-		st = add_file(s, rel, recorded != 0 ? recorded : size, encrypted ? dek : NULL);
+		st =
+		    rr_srvsnap_add_file(s, rel, recorded != 0 ? recorded : size, 0, encrypted ? dek : NULL);
 	}
 
 	rr_crypto_cleanse(dek, sizeof(dek));
@@ -340,6 +344,10 @@ rr_status_t rr_snapshot_build(rr_server_t *srv, rr_snapshot_t *out)
 		st = add_topic(srv, out, &m.topics[i]);
 	}
 
+	if (st == RR_OK) {
+		st = rr_srvsnap_stage_add(srv, out);
+	}
+
 	rr_meta_free(&m);
 
 	if (st != RR_OK) {
@@ -401,6 +409,7 @@ void rr_snapshot_release(rr_server_t *srv)
 		rr_snapshot_free(srv->snap);
 		rr_free(srv->snap);
 		srv->snap = NULL;
+		rr_srvsnap_stage_clean(srv);
 	}
 }
 
@@ -417,7 +426,8 @@ bool rr_srvsnap_pinned(const struct rr_server *srv, const char *topic, uint32_t 
 	for (size_t i = 0; i < srv->snap->file_count; i++) {
 		const rr_snapshot_file_t *f = &srv->snap->files[i];
 
-		if (f->name_len == len && memcmp(rr_snapshot_file_name(srv->snap, i), rel, len) == 0) {
+		if ((f->flags & RR_SNAPSHOT_FILE_STAGED) == 0 && f->name_len == len &&
+		    memcmp(rr_snapshot_file_name(srv->snap, i), rel, len) == 0) {
 			return true;
 		}
 	}

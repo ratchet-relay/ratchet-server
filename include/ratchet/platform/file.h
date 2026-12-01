@@ -65,4 +65,7 @@ uint32_t rr_process_id(void);
 /* Replace to with from in one atomic step. Sync the folder to make the rename durable. */
 rr_status_t rr_file_rename(const char *from, const char *to);
 
+/* Make link_path a second name of the file existing. RR_ERR_EXISTS when link_path is taken. */
+rr_status_t rr_file_link(const char *existing, const char *link_path);
+
 #endif
