@@ -291,5 +291,7 @@ uint64_t rr_consensus_applied_index(const rr_consensus_t *c);
 uint64_t rr_consensus_applied_term(const rr_consensus_t *c);
 /* The index given to rr_consensus_set_snapshot, or the applied index of the start. */
 uint64_t rr_consensus_snapshot_index(const rr_consensus_t *c);
+/* The term given to rr_consensus_set_snapshot, 0 when none was given. */
+uint64_t rr_consensus_snapshot_term(const rr_consensus_t *c);
 
 #endif
