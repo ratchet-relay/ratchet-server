@@ -12,6 +12,7 @@
 #include "ratchet/core/pool.h"
 #include "ratchet/core/topic_name.h"
 #include "ratchet/crypto/crypto.h"
+#include "ratchet/net/node_address.h"
 #include "ratchet/net/client_frame.h"
 #include "ratchet/net/peers.h"
 #include "ratchet/platform/cond.h"
@@ -149,6 +150,8 @@ struct rr_server {
 	rr_heard_t heard[RR_CONSENSUS_MEMBERS_MAX]; /* last message from each peer */
 	size_t heard_count;
 	uint64_t leader_heard_us; /* last message from the leader, 0 until the first tick */
+	char self_host[RR_NODE_ADDRESS_HOST_MAX + 1]; /* this node address from tls_cert, "" without a cert */
+	uint16_t self_port;                     /* 0 without a cert */
 	int32_t promoting_id;     /* Raft thread: a node whose promotion is proposed, 0 for none */
 	rr_flusher_t *flusher;
 	rr_consensus_t *consensus;

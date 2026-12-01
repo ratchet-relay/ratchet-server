@@ -3,6 +3,8 @@
 
 #include <openssl/evp.h>
 #include <openssl/x509.h>
+#include <stddef.h>
+#include <stdint.h>
 
 /* A throwaway certificate authority for tests. Certificates last one day. */
 typedef struct rrt_ca {
@@ -17,5 +19,15 @@ int rrt_ca_write(const rrt_ca_t *ca, const char *cert_path);
 
 /* A leaf certificate and key, with one URI SAN, written as PEM files. */
 int rrt_issue(const rrt_ca_t *ca, const char *uri, const char *cert_path, const char *key_path);
+
+/* A leaf certificate with the node address host:port: spiffe://rr.test/node/<host>:<port>. */
+int rrt_issue_node(const rrt_ca_t *ca, const char *host, uint16_t port, const char *cert_path,
+                   const char *key_path);
+
+/* The URI of that node name, for tests that build a certificate by hand. */
+void rrt_node_uri(char *out, size_t cap, const char *host, uint16_t port);
+
+/* A TCP port on 127.0.0.1 that was free a moment ago, or 0. */
+uint16_t rrt_free_port(void);
 
 #endif

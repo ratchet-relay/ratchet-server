@@ -12,9 +12,10 @@
  * Links between the nodes of one consensus group, over mTLS (TLS 1.3, certificates on both sides).
  * A node dials every peer with a higher id and accepts a link from every peer with a lower id, so
  * each pair has one link. A link is one TCP connection served by one thread, which sends and
- * receives with non-blocking I/O. A peer is trusted only when its certificate carries the URI SAN
- * id_prefix + node id (for example spiffe://org/rr/node/3): another certificate of the same CA is
- * refused.
+ * receives with non-blocking I/O. A peer is trusted only when its certificate carries one URI SAN
+ * spiffe://<domain>/node/<host>:<port> (see net/node_address.h) and that address is the host and
+ * port of the peer, as written (no normalisation): another certificate of the same CA is refused.
+ * The domain is not checked.
  *
  * Owner: the Raft thread calls send and drain. Network threads, owned by this module, move the
  * bytes. A message to a peer that is down, or whose queue is full, is dropped: Raft sends it again.
@@ -41,7 +42,6 @@ typedef struct rr_net_peers_config {
 	const char *key_path;
 	const char *ca_path;      /* verifies client certificates */
 	const char *peer_ca_path; /* verifies node certificates. NULL or empty means ca_path */
-	const char *id_prefix;
 	/*
 	 * Bytes held in the queue of each peer, and in the queue of received messages. A message that
 	 * is larger than this passes when its queue is empty. 0 means 64 MB.
@@ -66,7 +66,7 @@ void rr_net_peers_stop(rr_net_peers_t *p);
  * Load the TLS files again and use them for every connection made after this call. A connection
  * that is open keeps the context it was made with. All four files are read and checked first: on
  * an error nothing changes and the status says why (RR_ERR_CRYPTO for a file that does not load or
- * a key that does not match). peer_ca may be empty, as at start. The peer id prefix stays.
+ * a key that does not match). peer_ca may be empty, as at start.
  * Call it on the thread that owns the peers (the Raft thread).
  */
 rr_status_t rr_net_peers_reload_tls(rr_net_peers_t *p, const char *cert, const char *key,
@@ -93,8 +93,8 @@ uint64_t rr_net_peers_progress(rr_net_peers_t *p, int32_t id);
 
 /*
  * Add a link to a node at run time, or do nothing when the node is known. The Raft thread calls it.
- * The node needs a certificate with the URI SAN id_prefix + its id. RR_ERR_INVALID for a bad id
- * or address, RR_ERR_NOMEM when all 16 slots are taken.
+ * The node needs a certificate with the node address host:port of the peer. RR_ERR_INVALID for a
+ * bad id or address, RR_ERR_NOMEM when all 16 slots are taken.
  */
 rr_status_t rr_net_peers_add(rr_net_peers_t *p, const rr_net_peer_t *peer);
 

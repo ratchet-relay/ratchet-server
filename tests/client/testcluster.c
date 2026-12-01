@@ -21,6 +21,8 @@ static rr_thread_t threads[ALL_NODES];
 static char root[128];
 static rr_mutex_t state_mu;
 static atomic_bool stopping;
+static rrt_ca_t pki_ca;
+static bool pki_ready;
 
 uint16_t tc_free_port(void)
 {
@@ -78,37 +80,47 @@ void tc_ca_path(char *out, size_t cap)
 
 static int make_pki(void)
 {
-	rrt_ca_t ca;
 	char cert[160];
 	char key[160];
-	char uri[128];
 	int rc = 0;
 
-	if (rr_dir_create_all(root) != RR_OK || rrt_ca_create(&ca, "rr cluster test ca") != 0) {
+	if (pki_ready) {
+		rrt_ca_free(&pki_ca);
+		pki_ready = false;
+	}
+
+	if (rr_dir_create_all(root) != RR_OK || rrt_ca_create(&pki_ca, "rr cluster test ca") != 0) {
 		return 1;
 	}
 
+	pki_ready = true;
 	tc_ca_path(cert, sizeof(cert));
-	rc |= rrt_ca_write(&ca, cert);
-
-	for (int i = 1; i <= ALL_NODES; i++) {
-		char name[16];
-
-		snprintf(name, sizeof(name), "node%d", i);
-		tc_cert_path(name, cert, sizeof(cert));
-		tc_key_path(name, key, sizeof(key));
-		snprintf(uri, sizeof(uri), TC_NODE_PREFIX "%d", i);
-		rc |= rrt_issue(&ca, uri, cert, key);
-	}
-
+	rc |= rrt_ca_write(&pki_ca, cert);
 	tc_cert_path("admin", cert, sizeof(cert));
 	tc_key_path("admin", key, sizeof(key));
-	rc |= rrt_issue(&ca, TC_ADMIN, cert, key);
+	rc |= rrt_issue(&pki_ca, TC_ADMIN, cert, key);
 	tc_cert_path("user", cert, sizeof(cert));
 	tc_key_path("user", key, sizeof(key));
-	rc |= rrt_issue(&ca, TC_USER, cert, key);
-	rrt_ca_free(&ca);
+	rc |= rrt_issue(&pki_ca, TC_USER, cert, key);
 	return rc;
+}
+
+void tc_node_uri(int i, char *out, size_t cap)
+{
+	rrt_node_uri(out, cap, "127.0.0.1", tc_ports[i]);
+}
+
+/* The certificate of node i + 1 names 127.0.0.1 and the port that the node listens on. */
+static int issue_node(int i)
+{
+	char name[16];
+	char cert[160];
+	char key[160];
+
+	snprintf(name, sizeof(name), "node%d", i + 1);
+	tc_cert_path(name, cert, sizeof(cert));
+	tc_key_path(name, key, sizeof(key));
+	return rrt_issue_node(&pki_ca, "127.0.0.1", tc_ports[i], cert, key);
 }
 
 int tc_setup(const char *dir)
@@ -141,7 +153,6 @@ static void make_config(int i)
 	snprintf(g->tls_cert_path, sizeof(g->tls_cert_path), "%s/node%d.crt", root, i + 1);
 	snprintf(g->tls_key_path, sizeof(g->tls_key_path), "%s/node%d.key", root, i + 1);
 	snprintf(g->tls_ca_path, sizeof(g->tls_ca_path), "%s/ca.crt", root);
-	snprintf(g->peer_id_prefix, sizeof(g->peer_id_prefix), "%s", TC_NODE_PREFIX);
 	snprintf(g->txlog_dir, sizeof(g->txlog_dir), "%s/n%d/txlog", root, i + 1);
 	snprintf(g->data_dir, sizeof(g->data_dir), "%s/n%d/topics", root, i + 1);
 	snprintf(g->datadir, sizeof(g->datadir), "%s/n%d", root, i + 1);
@@ -182,6 +193,10 @@ int tc_start(void)
 
 	for (int i = 0; i < TC_NODES; i++) {
 		tc_ports[i] = tc_free_port();
+
+		if (issue_node(i) != 0) {
+			return 1;
+		}
 	}
 
 	for (int i = 0; i < TC_NODES; i++) {
@@ -208,6 +223,11 @@ int tc_start_joiner(void)
 	int i = TC_NODES;
 
 	tc_ports[i] = tc_free_port();
+
+	if (issue_node(i) != 0) {
+		return 1;
+	}
+
 	make_config(i);
 
 	if (rr_dir_create_all(cfgs[i].global.txlog_dir) != RR_OK ||

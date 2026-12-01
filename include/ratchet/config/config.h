@@ -59,7 +59,6 @@ typedef struct rr_global_config {
 	uint32_t node_id;          /* 1 to INT32_MAX */
 	rr_peer_config_t peers[RR_PEERS_MAX];
 	uint32_t peer_count;              /* 0 means a single voting node */
-	char peer_id_prefix[RR_NAME_MAX]; /* a peer certificate has the URI SAN prefix + node id */
 	uint64_t peer_queue_bytes;        /* 1 MB to 1 GB: queued bytes per peer link */
 	uint64_t max_frame_bytes;         /* 64 KB to 8 MB: largest chunk of a fragment */
 	bool bootstrap; /* first start of a new cluster: this node and its peers are the voters */

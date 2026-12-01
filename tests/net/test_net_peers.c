@@ -25,7 +25,6 @@
 	} while (0)
 
 #define DIR_NAME "testdata"
-#define PREFIX "spiffe://rr.test/node/"
 #define GROUP 1u
 #define NODES 3
 
@@ -62,19 +61,6 @@ static void sleep_ms(long ms)
 	struct timespec ts = {ms / 1000, (ms % 1000) * 1000000L};
 
 	nanosleep(&ts, NULL);
-}
-
-static uint16_t free_port(void)
-{
-	rr_socket_t s;
-	uint16_t port = 0;
-
-	if (rr_socket_listen("127.0.0.1", 0, &s) == RR_OK) {
-		rr_socket_port(&s, &port);
-		rr_socket_close(&s);
-	}
-
-	return port;
 }
 
 static rr_status_t on_recv(void *ctx, int32_t from, const rr_consensus_msg_t *m)
@@ -144,6 +130,15 @@ static int start_node(node_t *n, int32_t id, uint16_t port, const int32_t *peer_
 
 	snprintf(cert, sizeof(cert), DIR_NAME "/%s.crt", cert_name);
 	snprintf(key, sizeof(key), DIR_NAME "/%s.key", cert_name);
+
+	/* The certificate names this node address. A rogue one names another address or has another CA. */
+	const rrt_ca_t *issuer = strcmp(cert_name, "rogue-ca") == 0 ? &other_ca : &ca;
+	uint16_t cert_port = strcmp(cert_name, "rogue-name") == 0 ? 1 : port;
+
+	if (rrt_issue_node(issuer, "127.0.0.1", cert_port, cert, key) != 0) {
+		return 1;
+	}
+
 	memset(&cfg, 0, sizeof(cfg));
 	cfg.node_id = id;
 	cfg.group_id = GROUP;
@@ -154,7 +149,6 @@ static int start_node(node_t *n, int32_t id, uint16_t port, const int32_t *peer_
 	cfg.cert_path = cert;
 	cfg.key_path = key;
 	cfg.ca_path = ca_file;
-	cfg.id_prefix = PREFIX;
 	cfg.frame_bytes = 64u * 1024u;
 	cfg.queue_bytes = queue_override;
 	n->id = id;
@@ -164,27 +158,15 @@ static int start_node(node_t *n, int32_t id, uint16_t port, const int32_t *peer_
 
 static int make_pki(void)
 {
-	char cert[128];
-	char key[128];
-	char uri[128];
-
 	rr_dir_create(DIR_NAME);
 	CHECK(rrt_ca_create(&ca, "rr test ca") == 0);
 	CHECK(rrt_ca_create(&other_ca, "other ca") == 0);
 	CHECK(rrt_ca_write(&ca, DIR_NAME "/ca.crt") == 0);
 	CHECK(rrt_ca_write(&other_ca, DIR_NAME "/other-ca.crt") == 0);
 
-	for (int id = 1; id <= 3; id++) {
-		snprintf(cert, sizeof(cert), DIR_NAME "/node%d.crt", id);
-		snprintf(key, sizeof(key), DIR_NAME "/node%d.key", id);
-		snprintf(uri, sizeof(uri), PREFIX "%d", id);
-		CHECK(rrt_issue(&ca, uri, cert, key) == 0);
-	}
-
-	/* A certificate of the right CA that names node 9, and one named node 2 from another CA. */
-	CHECK(rrt_issue(&ca, PREFIX "9", DIR_NAME "/rogue-name.crt", DIR_NAME "/rogue-name.key") == 0);
-	CHECK(rrt_issue(&other_ca, PREFIX "2", DIR_NAME "/rogue-ca.crt", DIR_NAME "/rogue-ca.key") ==
-	      0);
+	/* A certificate of the right CA that names another address, kept for the reload test. */
+	CHECK(rrt_issue_node(&ca, "127.0.0.1", 1, DIR_NAME "/rogue-name.crt",
+	                     DIR_NAME "/rogue-name.key") == 0);
 	return 0;
 }
 
@@ -227,7 +209,7 @@ static int test_cluster(node_t *n)
 	uint16_t ports[NODES];
 
 	for (int i = 0; i < NODES; i++) {
-		ports[i] = free_port();
+		ports[i] = rrt_free_port();
 		CHECK(ports[i] != 0);
 	}
 
@@ -511,15 +493,15 @@ static int test_unknown_peer_and_bad_message(node_t *n)
 	return 0;
 }
 
-/* Node 3 accepts only a node 2 with the right certificate name from the right CA. */
+/* Node 3 accepts only a node 2 with the right certificate address from the right CA. */
 static int test_impostors(void)
 {
 	node_t real3;
 	node_t rogue;
 	int32_t pid3[1] = {2};
 	int32_t pid2[1] = {3};
-	uint16_t p3 = free_port();
-	uint16_t p2 = free_port();
+	uint16_t p3 = rrt_free_port();
+	uint16_t p2 = rrt_free_port();
 	uint16_t pport3[1];
 	uint16_t pport2[1];
 
@@ -574,6 +556,39 @@ static int test_impostors(void)
 	return 0;
 }
 
+/* A node that dials takes the peer only when its certificate names the address that was dialed. */
+static int test_dial_address(void)
+{
+	node_t n2;
+	node_t n3;
+	int32_t pid2[1] = {3};
+	int32_t pid3[1] = {2};
+	uint16_t p2 = rrt_free_port();
+	uint16_t p3 = rrt_free_port();
+	uint16_t pport2[1] = {p3};
+	uint16_t pport3[1] = {p2};
+
+	memset(&n2, 0, sizeof(n2));
+	memset(&n3, 0, sizeof(n3));
+	CHECK(p2 != 0 && p3 != 0);
+
+	/* Node 3 listens on p3 with a certificate that names another port. */
+	CHECK(start_node(&n3, 3, p3, pid3, pport3, 1, "rogue-name", DIR_NAME "/ca.crt") == 0);
+	CHECK(start_node(&n2, 2, p2, pid2, pport2, 1, "node2", DIR_NAME "/ca.crt") == 0);
+
+	for (int i = 0; i < 20; i++) {
+		rr_consensus_msg_t m = vote(60);
+
+		CHECK(rr_net_peers_send(n2.p, 3, &m) == RR_OK);
+		pump(&n3, 1, 75);
+	}
+
+	CHECK(n3.got == 0);
+	rr_net_peers_stop(n2.p);
+	rr_net_peers_stop(n3.p);
+	return 0;
+}
+
 static int test_bad_config(void)
 {
 	rr_net_peers_t *p = NULL;
@@ -587,16 +602,11 @@ static int test_bad_config(void)
 	cfg.cert_path = DIR_NAME "/node1.crt";
 	cfg.key_path = DIR_NAME "/node1.key";
 	cfg.ca_path = DIR_NAME "/ca.crt";
-	cfg.id_prefix = PREFIX;
 	cfg.peers = peers;
 	cfg.peer_count = 1; /* a peer with this node's id */
 	CHECK(rr_net_peers_start(&cfg, &p) == RR_ERR_INVALID);
 
 	cfg.peer_count = 0;
-	cfg.id_prefix = "";
-	CHECK(rr_net_peers_start(&cfg, &p) == RR_ERR_INVALID);
-
-	cfg.id_prefix = PREFIX;
 	cfg.cert_path = DIR_NAME "/missing.crt";
 	CHECK(rr_net_peers_start(&cfg, &p) == RR_ERR_CRYPTO);
 	return 0;
@@ -627,7 +637,7 @@ int main(void)
 	rr_log_set_level(RR_LOG_ERROR);
 	clean();
 
-	rc = make_pki() != 0 || test_bad_config() != 0 || test_cluster(nodes) != 0 ||
+	rc = make_pki() != 0 || test_bad_config() != 0 || test_dial_address() != 0 || test_cluster(nodes) != 0 ||
 	     test_order_and_size(nodes) != 0 || test_remove_and_add(nodes) != 0 ||
 	     test_unknown_peer_and_bad_message(nodes) != 0 ||
 	     test_refused_message_closes_link(nodes) != 0 || test_restart(nodes) != 0 ||

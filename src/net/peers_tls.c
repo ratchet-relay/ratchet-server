@@ -3,7 +3,7 @@
 #include "ratchet/core/mem.h"
 
 static rr_net_tls_ref_t *ref_new(const char *cert, const char *key, const char *ca,
-                                 const char *node_ca, const char *id_prefix, rr_status_t *st)
+                                 const char *node_ca, rr_status_t *st)
 {
 	rr_net_tls_ref_t *r = RR_NEW(RR_MEM_NET, rr_net_tls_ref_t);
 
@@ -12,7 +12,7 @@ static rr_net_tls_ref_t *ref_new(const char *cert, const char *key, const char *
 		return NULL;
 	}
 
-	*st = rr_net_tls_create(cert, key, ca, node_ca, id_prefix, &r->tls);
+	*st = rr_net_tls_create(cert, key, ca, node_ca, &r->tls);
 
 	if (*st != RR_OK) {
 		rr_free(r);
@@ -60,8 +60,7 @@ rr_status_t rr_net_peers_tls_init(rr_net_peers_t *p, const rr_net_peers_config_t
 	}
 
 	p->tls_mu_ready = true;
-	p->tls = ref_new(cfg->cert_path, cfg->key_path, cfg->ca_path, cfg->peer_ca_path, cfg->id_prefix,
-	                 &st);
+	p->tls = ref_new(cfg->cert_path, cfg->key_path, cfg->ca_path, cfg->peer_ca_path, &st);
 
 	if (p->tls != NULL) {
 		atomic_store(&p->tls_loads, 1);
@@ -91,7 +90,7 @@ rr_status_t rr_net_peers_reload_tls(rr_net_peers_t *p, const char *cert, const c
 	}
 
 	rr_status_t st = RR_OK;
-	rr_net_tls_ref_t *fresh = ref_new(cert, key, ca, peer_ca, cur->tls.id_prefix, &st);
+	rr_net_tls_ref_t *fresh = ref_new(cert, key, ca, peer_ca, &st);
 
 	rr_net_tls_ref_release(cur);
 

@@ -2,9 +2,11 @@
 #include <openssl/bio.h>
 #include <openssl/pem.h>
 #include <openssl/x509v3.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 
+#include "ratchet/platform/socket.h"
 #include "testpki.h"
 
 #define DAY_SECONDS (24 * 60 * 60)
@@ -120,4 +122,36 @@ int rrt_issue(const rrt_ca_t *ca, const char *uri, const char *cert_path, const 
 	X509_free(x);
 	EVP_PKEY_free(key);
 	return rc;
+}
+
+void rrt_node_uri(char *out, size_t cap, const char *host, uint16_t port)
+{
+	bool v6 = strchr(host, ':') != NULL;
+
+	snprintf(out, cap, "spiffe://rr.test/node/%s%s%s:%u", v6 ? "[" : "", host, v6 ? "]" : "",
+	         (unsigned) port);
+}
+
+int rrt_issue_node(const rrt_ca_t *ca, const char *host, uint16_t port, const char *cert_path,
+                   const char *key_path)
+{
+	char uri[160];
+
+	rrt_node_uri(uri, sizeof(uri), host, port);
+	return rrt_issue(ca, uri, cert_path, key_path);
+}
+
+uint16_t rrt_free_port(void)
+{
+	rr_socket_t s;
+	uint16_t port = 0;
+
+	rr_socket_init();
+
+	if (rr_socket_listen("127.0.0.1", 0, &s) == RR_OK) {
+		rr_socket_port(&s, &port);
+		rr_socket_close(&s);
+	}
+
+	return port;
 }

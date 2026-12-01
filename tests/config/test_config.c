@@ -139,7 +139,6 @@ static int test_example_file(void)
 	      cfg.global.txlog_retain_bytes == (1ull << 30));
 	CHECK(cfg.global.retention_check_interval_ms == 60000);
 	CHECK(cfg.global.node_id == 1 && cfg.global.peer_count == 0);
-	CHECK(strcmp(cfg.global.peer_id_prefix, "spiffe://example.org/rr/node/") == 0);
 	CHECK(cfg.global.peer_queue_bytes == (64ull << 20));
 	CHECK(cfg.global.accept_clients && cfg.global.max_connections == 256);
 	CHECK(cfg.global.client_keepalive_ms == 30000);
@@ -599,18 +598,13 @@ static int test_cluster(void)
 	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
 	CHECK(strstr(err, "node_id = 2") != NULL);
 
-	snprintf(text, sizeof(text), "%s[cluster]\nnode_id = 2\npeer = 1=a:1,3=b:1\n", base);
-	CHECK(load(text, "/d") == RR_OK);
-	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
-	CHECK(strstr(err, "peer_id_prefix") != NULL);
+	CHECK(load("[cluster]\npeer_id_prefix = spiffe://x/n/\n", "/d") == RR_ERR_INVALID);
+	CHECK(strstr(err, "peer_id_prefix is removed") != NULL);
 
 	snprintf(text, sizeof(text),
-	         "%s[cluster]\nnode_id = 2\npeer = 1=a:1,3=b:1\npeer_id_prefix = spiffe://x/n/\n"
-	         "peer_queue_bytes = 8MB\n",
-	         base);
+	         "%s[cluster]\nnode_id = 2\npeer = 1=a:1,3=b:1\npeer_queue_bytes = 8MB\n", base);
 	CHECK(load(text, "/d") == RR_OK);
 	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
-	CHECK(strcmp(cfg.global.peer_id_prefix, "spiffe://x/n/") == 0);
 	CHECK(cfg.global.peer_queue_bytes == (8ull << 20));
 
 	const char *bad_queue[] = {"peer_queue_bytes = 1023KB", "peer_queue_bytes = 2GB"};
@@ -661,7 +655,7 @@ static int test_cluster(void)
 	rr_config_defaults(&cfg);
 	CHECK(cfg.global.extension_count == 0 && !cfg.global.bootstrap);
 	CHECK(cfg.global.max_frame_bytes == (256ull << 10));
-	CHECK(cfg.global.peer_queue_bytes == (64ull << 20) && cfg.global.peer_id_prefix[0] == '\0');
+	CHECK(cfg.global.peer_queue_bytes == (64ull << 20));
 	CHECK(cfg.global.max_inflight_appends == 4);
 	return 0;
 }

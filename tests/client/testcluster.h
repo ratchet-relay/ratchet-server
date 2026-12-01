@@ -44,6 +44,9 @@ int tc_authorize(int node, const char *principal, const char *topic, uint8_t act
 
 uint16_t tc_free_port(void);
 
+/* The node name in the certificate of node i (0 based): the --server-id of a client that checks it. */
+void tc_node_uri(int i, char *out, size_t cap);
+
 /* A certificate path of root for a principal name: admin or user. */
 void tc_cert_path(const char *who, char *out, size_t cap);
 void tc_key_path(const char *who, char *out, size_t cap);

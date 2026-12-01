@@ -97,8 +97,8 @@ static int make_setup(void)
 	snprintf(ca_path, sizeof(ca_path), "%s/" ROOT "/etc/ca.crt", cwd);
 	CHECK(rrt_ca_create(&ca, "rrd signal test ca") == 0);
 	CHECK(rrt_ca_write(&ca, ca_path) == 0);
-	CHECK(rrt_issue(&ca, "spiffe://rr.test/node/1", cert, key) == 0);
-	CHECK(rrt_issue(&ca, "spiffe://rr.test/node/1", ROOT "/etc/node2.crt", ROOT "/etc/node2.key") ==
+	CHECK(rrt_issue_node(&ca, "127.0.0.1", port, cert, key) == 0);
+	CHECK(rrt_issue_node(&ca, "127.0.0.1", port, ROOT "/etc/node2.crt", ROOT "/etc/node2.key") ==
 	      0);
 	rrt_ca_free(&ca);
 
@@ -119,8 +119,7 @@ static int make_setup(void)
 		f = fopen(confs[i], "w");
 		CHECK(f != NULL);
 		fprintf(f,
-		        "[cluster]\nnode_id = 1\nbootstrap = true\n"
-		        "peer_id_prefix = spiffe://rr.test/node/\n\n[server]\n"
+		        "[cluster]\nnode_id = 1\nbootstrap = true\n\n[server]\n"
 		        "listen_addr = 127.0.0.1\nlisten_port = %u\n"
 		        "tls_cert = %s\ntls_key = %s\ntls_ca = %s\npid_file = %s/" PIDFILE
 		        "\n\n[security]\nfile_encryption_enabled = false\n\n"

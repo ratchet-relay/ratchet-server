@@ -665,7 +665,10 @@ static int test_denied_and_identity(void)
 	rrc_close(c);
 
 	o = options(tc_ports[0], "admin");
-	o.server_id = TC_NODE_PREFIX "1";
+	char node_uri[160];
+
+	tc_node_uri(0, node_uri, sizeof(node_uri));
+	o.server_id = node_uri;
 	CHECK(rrc_connect(&o, &c) == RRC_OK);
 	rrc_close(c);
 

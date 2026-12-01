@@ -3,6 +3,7 @@
 #include <sys/stat.h>
 
 #include "ratchet/crypto/crypto.h"
+#include "ratchet/crypto/node_id.h"
 #include "ratchet/platform/file.h"
 
 #define CHECK(c)                                                                                   \
@@ -276,10 +277,49 @@ static int test_seal(void)
 	return 0;
 }
 
+static int test_node_id(void)
+{
+	int32_t id = 0;
+
+	/* Vectors from an independent SHA-256 (python hashlib). */
+	CHECK(rr_crypto_node_id("localhost", 7443, &id) == RR_OK && id == 1819152922);
+	CHECK(rr_crypto_node_id("127.0.0.1", 7443, &id) == RR_OK && id == 1267502340);
+	CHECK(rr_crypto_node_id("::1", 9000, &id) == RR_OK && id == 731931482);
+	CHECK(rr_crypto_node_id("db2.internal", 7443, &id) == RR_OK && id == 353345321);
+	CHECK(rr_crypto_node_id("a", 1, &id) == RR_OK && id == 641739819);
+
+	/* The text is compared as written: no case folding, and the port is part of it. */
+	int32_t other = 0;
+
+	CHECK(rr_crypto_node_id("Localhost", 7443, &other) == RR_OK && other != 1819152922);
+	CHECK(rr_crypto_node_id("localhost", 7444, &other) == RR_OK && other != 1819152922);
+
+	char longest[64];
+
+	memset(longest, 'h', 63);
+	longest[63] = '\0';
+	CHECK(rr_crypto_node_id(longest, 80, &id) == RR_OK && id > 0);
+	CHECK(rr_crypto_node_id("", 80, &id) == RR_ERR_INVALID);
+	CHECK(rr_crypto_node_id(NULL, 80, &id) == RR_ERR_INVALID);
+	CHECK(rr_crypto_node_id("h", 0, &id) == RR_ERR_INVALID);
+	char too_long[65];
+
+	memset(too_long, 'h', 64);
+	too_long[64] = '\0';
+	CHECK(rr_crypto_node_id(too_long, 80, &id) == RR_ERR_INVALID);
+
+	/* Every id is in range, over a spread of addresses. */
+	for (unsigned p = 1; p < 3000; p++) {
+		CHECK(rr_crypto_node_id("node.example", (uint16_t) p, &id) == RR_OK && id >= 1);
+	}
+
+	return 0;
+}
+
 int main(void)
 {
 	if (test_random() != 0 || test_wrap() != 0 || test_gcm_vector() != 0 || test_aead() != 0 ||
-	    test_kek() != 0 || test_seal() != 0) {
+	    test_kek() != 0 || test_seal() != 0 || test_node_id() != 0) {
 		return 1;
 	}
 

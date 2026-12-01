@@ -7,6 +7,7 @@
 #include "ratchet/core/log.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/net/frame.h"
+#include "ratchet/net/node_address.h"
 #include "ratchet/platform/wakeup.h"
 
 /* Takes the socket. On a failure the socket is closed and NULL comes back. */
@@ -42,39 +43,16 @@ void rr_net_conn_free(rr_net_conn_t *c)
 	rr_free(c);
 }
 
-/* The peer certificate must carry the URI SAN prefix + decimal id. Other names are ignored. */
-static rr_status_t check_peer_name(const rr_net_tls_t *t, const SSL *ssl, uint32_t id)
+/* The peer certificate must carry exactly one node address. Other names are ignored. */
+static rr_status_t peer_address(rr_net_conn_t *c)
 {
-	char uri[RR_NET_PREFIX_MAX + 16];
-	int n = snprintf(uri, sizeof(uri), "%s%u", t->id_prefix, (unsigned) id);
+	X509 *cert = SSL_get1_peer_certificate(c->ssl);
 	rr_status_t st = RR_ERR_DENIED;
-	X509 *cert = SSL_get1_peer_certificate(ssl);
 
-	if (n < 0 || (size_t) n >= sizeof(uri) || cert == NULL) {
-		X509_free(cert);
-		return RR_ERR_DENIED;
+	if (cert != NULL && rr_net_x509_node_address(cert, c->peer_host, &c->peer_port) == RR_OK) {
+		st = RR_OK;
 	}
 
-	GENERAL_NAMES *names = X509_get_ext_d2i(cert, NID_subject_alt_name, NULL, NULL);
-
-	for (int i = 0; names != NULL && i < sk_GENERAL_NAME_num(names) && st != RR_OK; i++) {
-		const GENERAL_NAME *g = sk_GENERAL_NAME_value(names, i);
-
-		if (g->type != GEN_URI) {
-			continue;
-		}
-
-		unsigned char *utf8 = NULL;
-		int len = ASN1_STRING_to_UTF8(&utf8, g->d.uniformResourceIdentifier);
-
-		if (len == n && memcmp(utf8, uri, (size_t) n) == 0) {
-			st = RR_OK;
-		}
-
-		OPENSSL_free(utf8);
-	}
-
-	GENERAL_NAMES_free(names);
 	X509_free(cert);
 	return st;
 }
@@ -165,11 +143,10 @@ static rr_status_t read_first_frame(rr_net_conn_t *c, rr_net_frame_header_t *fh,
 
 /*
  * The principal is the first URI SAN that starts with spiffe:// and has only printable bytes. A
- * name under the node prefix is reserved for nodes and never makes a client principal.
+ * name under spiffe://<domain>/node/ is reserved for nodes and never makes a client principal.
  */
-static rr_status_t client_principal(const rr_net_tls_t *t, const SSL *ssl, char *out, size_t cap)
+static rr_status_t client_principal(const SSL *ssl, char *out, size_t cap)
 {
-	const size_t prefix_len = strlen(t->id_prefix);
 	static const char scheme[] = "spiffe://";
 	const size_t scheme_len = sizeof(scheme) - 1u;
 	rr_status_t st = RR_ERR_DENIED;
@@ -193,7 +170,7 @@ static rr_status_t client_principal(const rr_net_tls_t *t, const SSL *ssl, char 
 		bool ok =
 		    len > (int) scheme_len && (size_t) len < cap && memcmp(utf8, scheme, scheme_len) == 0;
 
-		if (ok && (size_t) len >= prefix_len && memcmp(utf8, t->id_prefix, prefix_len) == 0) {
+		if (ok && rr_net_node_space((const char *) utf8, (size_t) len)) {
 			ok = false;
 		}
 
@@ -257,8 +234,17 @@ rr_status_t rr_net_conn_dial(const rr_net_tls_t *t, const char *host, uint16_t p
 		st = RR_ERR_DENIED;
 	}
 
-	if (st == RR_OK && check_peer_name(t, c->ssl, (uint32_t) expect_id) != RR_OK) {
-		RR_LOG_WARN("the certificate of node %d does not carry the expected name", (int) expect_id);
+	if (st == RR_OK && peer_address(c) != RR_OK) {
+		RR_LOG_WARN("the certificate of node %d carries no single node address (host = %s, "
+		            "port = %u)",
+		            (int) expect_id, host, (unsigned) port);
+		st = RR_ERR_DENIED;
+	}
+
+	if (st == RR_OK && (c->peer_port != port || strcmp(c->peer_host, host) != 0)) {
+		RR_LOG_WARN("the certificate of node %d names %s:%u, not the address that was dialed "
+		            "(host = %s, port = %u)",
+		            (int) expect_id, c->peer_host, (unsigned) c->peer_port, host, (unsigned) port);
 		st = RR_ERR_DENIED;
 	}
 
@@ -297,8 +283,9 @@ static rr_status_t accept_node(const rr_net_tls_t *t, rr_net_conn_t *c, const ui
 		st = RR_ERR_DENIED;
 	}
 
-	if (st == RR_OK && check_peer_name(t, c->ssl, h.node_id) != RR_OK) {
-		RR_LOG_WARN("a link claims to be node %u but its certificate does not carry that name",
+	if (st == RR_OK && peer_address(c) != RR_OK) {
+		RR_LOG_WARN("a link claims to be node %u but its certificate carries no single node "
+		            "address",
 		            (unsigned) h.node_id);
 		st = RR_ERR_DENIED;
 	}
@@ -354,7 +341,7 @@ rr_status_t rr_net_conn_accept(const rr_net_tls_t *t, rr_socket_t sock, uint32_t
 		}
 
 		if (st == RR_OK) {
-			st = client_principal(t, c->ssl, out->principal, sizeof(out->principal));
+			st = client_principal(c->ssl, out->principal, sizeof(out->principal));
 		}
 	}
 

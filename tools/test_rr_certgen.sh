@@ -41,10 +41,6 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=
 chmod 600 "$ETC/tls/ca/clients-ca.key"
 
 cat > "$ETC/rr.conf" <<EOF
-[cluster]
-# peer_id_prefix = spiffe://commented.out/
-peer_id_prefix = spiffe://rr.test/rr/node/
-
 [server]
 peer_tls_ca = $ETC/tls/nodes-ca.crt
 EOF
@@ -64,8 +60,11 @@ expect_fail "missing value" "needs a value" run --spiffe-id
 expect_fail "not a spiffe id" "not a SPIFFE ID" run --spiffe-id https://example.org/a
 expect_fail "no path" "not a SPIFFE ID" run --spiffe-id spiffe://rr.test
 expect_fail "dot part" "may not be" run --spiffe-id spiffe://rr.test/a/../b
-expect_fail "node name space" "peer_id_prefix" run --spiffe-id spiffe://rr.test/rr/node/7 \
+expect_fail "node name space" "/node/" run --spiffe-id spiffe://rr.test/node/7 \
 	--out-dir "$WORK/out" --generate-key
+expect_fail "node address" "/node/" run --spiffe-id spiffe://rr.test/node/db2.internal:7443 \
+	--out-dir "$WORK/out" --generate-key
+expect_ok "node later in the path" run --spiffe-id spiffe://rr.test/rr/node/7 --out-dir "$WORK/out"
 expect_fail "bad days" "--days" run --spiffe-id "$ID" --days 0
 expect_fail "csr and generate" "not both" run --spiffe-id "$ID" --csr x --generate-key
 
@@ -130,9 +129,11 @@ expect_ok "shared ca" "$CERTGEN" --ca-cert "$ETC/tls/clients-ca.crt" \
 	--config "$ETC/shared.conf" --spiffe-id "$ID" --csr "$WORK/svc.csr" --out-dir "$WORK/out5"
 grep -q "share one CA" "$WORK/out.log" || fail "no warning for a shared CA"
 
-# No config and no prefix: refused, because the node name space cannot be checked.
-expect_fail "no config" "peer-id-prefix" "$CERTGEN" --config "$WORK/none.conf" \
-	--spiffe-id "$ID" --csr "$WORK/svc.csr"
+# No config: the certificate is made, and only the peer_tls_ca warning is skipped.
+expect_ok "no config" "$CERTGEN" --ca-cert "$ETC/tls/clients-ca.crt" \
+	--ca-key "$ETC/tls/ca/clients-ca.key" --server-ca "$ETC/tls/nodes-ca.crt" \
+	--config "$WORK/none.conf" --spiffe-id "$ID" --csr "$WORK/svc.csr" --out-dir "$WORK/out6"
+[ -f "$WORK/out6/api.crt" ] || fail "no certificate without a config"
 
 if [ "$FAILS" -ne 0 ]; then
 	echo "rr_certgen: $FAILS check(s) failed" >&2

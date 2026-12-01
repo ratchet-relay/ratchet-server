@@ -33,13 +33,9 @@ static void log_tls_failure(const char *cert, const char *key, const char *ca, c
 }
 
 rr_status_t rr_net_tls_create(const char *cert, const char *key, const char *ca,
-                              const char *node_ca, const char *id_prefix, rr_net_tls_t *out)
+                              const char *node_ca, rr_net_tls_t *out)
 {
 	memset(out, 0, sizeof(*out));
-
-	if (id_prefix == NULL || id_prefix[0] == '\0' || strlen(id_prefix) >= RR_NET_PREFIX_MAX) {
-		return RR_ERR_INVALID;
-	}
 
 	if (node_ca == NULL || node_ca[0] == '\0') {
 		node_ca = ca;
@@ -86,7 +82,6 @@ rr_status_t rr_net_tls_create(const char *cert, const char *key, const char *ca,
 
 	out->ctx = ctx;
 	out->separate_node_ca = out->node_store != NULL;
-	snprintf(out->id_prefix, sizeof(out->id_prefix), "%s", id_prefix);
 	return RR_OK;
 }
 
