@@ -1666,7 +1666,8 @@ static int test_sample_frames(void)
 	m.value_size = 9000;
 	CHECK(rr_net_sample_ok_encode(&m, b, sizeof(b), &len) == RR_OK);
 	CHECK(rr_net_sample_ok_decode(b, len, &m2) == RR_OK);
-	CHECK(m2.flags == RR_NET_SAMPLE_VALUE_OMITTED && m2.value_size == 9000 && m2.rec.value_len == 0);
+	CHECK(m2.flags == RR_NET_SAMPLE_VALUE_OMITTED && m2.value_size == 9000 &&
+	      m2.rec.value_len == 0);
 
 	m.rec.seq_delta = 1;
 	CHECK(rr_net_sample_ok_encode(&m, b, sizeof(b), &len) == RR_ERR_INVALID);
@@ -1676,7 +1677,8 @@ static int test_sample_frames(void)
 
 	memset(&m, 0, sizeof(m));
 	m.request_id = 3;
-	CHECK(rr_net_sample_ok_encode(&m, b, sizeof(b), &len) == RR_OK && len == RR_NET_SAMPLE_OK_FIXED);
+	CHECK(rr_net_sample_ok_encode(&m, b, sizeof(b), &len) == RR_OK &&
+	      len == RR_NET_SAMPLE_OK_FIXED);
 	CHECK(rr_net_sample_ok_decode(b, len, &m2) == RR_OK && m2.count == 0 && m2.request_id == 3);
 	CHECK(rr_net_sample_ok_decode(b, len + 1, &m2) == RR_ERR_CORRUPT);
 	b[5] = 1;
@@ -1782,6 +1784,132 @@ static int test_member_frames(void)
 	return 0;
 }
 
+static uint8_t big[RR_NET_SNAPSHOT_CHUNK_MAX + 256];
+
+static int test_snapshot_msgs(void)
+{
+	static uint8_t chunk[RR_NET_SNAPSHOT_CHUNK_MAX];
+	rr_consensus_msg_t m = {0};
+	rr_net_decoded_t d;
+	size_t size = 0;
+	size_t len = 0;
+
+	for (size_t i = 0; i < sizeof(chunk); i++) {
+		chunk[i] = (uint8_t) (i * 31u);
+	}
+
+	m.type = RR_CONSENSUS_SNAPSHOT_REQ;
+	m.term = 9;
+	m.leader_id = 2;
+	m.msg_id = 41;
+	m.snapshot_index = 1000;
+	m.snapshot_term = 8;
+	m.chunk_offset = 3u * RR_NET_SNAPSHOT_CHUNK_MAX;
+	m.chunk = chunk;
+	m.chunk_len = 100;
+	m.last_chunk = 1;
+	CHECK(round_trip(&m, &d) == 0);
+	CHECK(d.msg.type == m.type && d.msg.term == 9 && d.msg.leader_id == 2 && d.msg.msg_id == 41);
+	CHECK(d.msg.snapshot_index == 1000 && d.msg.snapshot_term == 8);
+	CHECK(d.msg.chunk_offset == m.chunk_offset && d.msg.last_chunk == 1);
+	CHECK(d.msg.chunk_len == 100 && memcmp(d.msg.chunk, chunk, 100) == 0);
+	rr_net_decoded_release(&d);
+
+	/* The largest chunk, and an empty one. */
+	m.chunk_len = RR_NET_SNAPSHOT_CHUNK_MAX;
+	m.last_chunk = 0;
+	CHECK(rr_net_msg_size(&m, &size) == RR_OK && size <= sizeof(big));
+	CHECK(rr_net_msg_encode(&m, big, size, &len) == RR_OK && len == size);
+	CHECK(rr_net_msg_decode(big, len, &d) == RR_OK && d.msg.chunk_len == RR_NET_SNAPSHOT_CHUNK_MAX);
+	CHECK(memcmp(d.msg.chunk, chunk, sizeof(chunk)) == 0 && d.msg.last_chunk == 0);
+	rr_net_decoded_release(&d);
+
+	/* One byte more than the limit, with the body to match, is refused. */
+	big[len] = 0;
+	rr_put_le32(big + 46, RR_NET_SNAPSHOT_CHUNK_MAX + 1u);
+	CHECK(rr_net_msg_decode(big, len + 1, &d) == RR_ERR_CORRUPT);
+
+	m.chunk_len = 0;
+	m.chunk = NULL;
+	CHECK(round_trip(&m, &d) == 0 && d.msg.chunk_len == 0);
+	rr_net_decoded_release(&d);
+
+	memset(&m, 0, sizeof(m));
+	m.type = RR_CONSENSUS_SNAPSHOT_RESP;
+	m.term = 9;
+	m.msg_id = 41;
+	m.snapshot_index = 1000;
+	m.chunk_offset = 5u * RR_NET_SNAPSHOT_CHUNK_MAX;
+	m.success = 1;
+	m.last_chunk = 1;
+	CHECK(round_trip(&m, &d) == 0);
+	CHECK(d.msg.term == 9 && d.msg.msg_id == 41 && d.msg.snapshot_index == 1000);
+	CHECK(d.msg.chunk_offset == m.chunk_offset && d.msg.success == 1 && d.msg.last_chunk == 1);
+	rr_net_decoded_release(&d);
+	return 0;
+}
+
+/* A chunk above the limit, a missing chunk, a lying length, a cut and a bad flag are all refused.
+ */
+static int test_snapshot_rejects(void)
+{
+	static uint8_t chunk[16] = {1, 2, 3};
+	rr_consensus_msg_t m = {0};
+	rr_net_decoded_t d;
+	size_t size = 0;
+	size_t len = 0;
+
+	m.type = RR_CONSENSUS_SNAPSHOT_REQ;
+	m.leader_id = 1;
+	m.chunk = chunk;
+	m.chunk_len = RR_NET_SNAPSHOT_CHUNK_MAX + 1u;
+	CHECK(rr_net_msg_size(&m, &size) == RR_ERR_INVALID);
+	m.chunk_len = 4;
+	m.chunk = NULL;
+	CHECK(rr_net_msg_size(&m, &size) == RR_ERR_INVALID);
+	m.chunk = chunk;
+	m.leader_id = -1;
+	CHECK(rr_net_msg_size(&m, &size) == RR_ERR_INVALID);
+	m.leader_id = 1;
+	m.chunk_len = 16;
+	CHECK(rr_net_msg_size(&m, &size) == RR_OK && size == 50u + 16u);
+	CHECK(rr_net_msg_encode(&m, buf, size, &len) == RR_OK && len == size);
+
+	/* The length field is at 46: it says more than the body holds, or more than the limit. */
+	rr_put_le32(buf + 46, 17);
+	CHECK(rr_net_msg_decode(buf, len, &d) == RR_ERR_CORRUPT);
+	rr_put_le32(buf + 46, RR_NET_SNAPSHOT_CHUNK_MAX + 1u);
+	CHECK(rr_net_msg_decode(buf, len, &d) == RR_ERR_CORRUPT);
+	rr_put_le32(buf + 46, 15);
+	CHECK(rr_net_msg_decode(buf, len, &d) == RR_ERR_CORRUPT);
+	rr_put_le32(buf + 46, 16);
+	CHECK(rr_net_msg_decode(buf, len, &d) == RR_OK);
+	rr_net_decoded_release(&d);
+
+	buf[45] = 2;
+	CHECK(rr_net_msg_decode(buf, len, &d) == RR_ERR_CORRUPT);
+	buf[45] = 1;
+
+	for (size_t cut = 0; cut < len; cut++) {
+		CHECK(rr_net_msg_decode(buf, cut, &d) == RR_ERR_CORRUPT);
+	}
+
+	m.type = RR_CONSENSUS_SNAPSHOT_RESP;
+	m.success = 1;
+	CHECK(rr_net_msg_size(&m, &size) == RR_OK && size == 35u);
+	CHECK(rr_net_msg_encode(&m, buf, size, &len) == RR_OK);
+
+	for (size_t cut = 0; cut < len; cut++) {
+		CHECK(rr_net_msg_decode(buf, cut, &d) == RR_ERR_CORRUPT);
+	}
+
+	buf[len] = 0;
+	CHECK(rr_net_msg_decode(buf, len + 1, &d) == RR_ERR_CORRUPT);
+	buf[33] = 2;
+	CHECK(rr_net_msg_decode(buf, len, &d) == RR_ERR_CORRUPT);
+	return 0;
+}
+
 int main(void)
 {
 	if (test_member_frames() != 0 || test_sample_frames() != 0 || test_topic_list_frames() != 0 ||
@@ -1789,9 +1917,10 @@ int main(void)
 	    test_ext_command() != 0 || test_ext_rejected() != 0 || test_health_frames() != 0 ||
 	    test_node_list_frames() != 0 || test_ext_loaded() != 0 || test_client_frames() != 0 ||
 	    test_publish_frames() != 0 || test_consume_frames() != 0 || test_vote() != 0 ||
-	    test_append() != 0 || test_truncation() != 0 || test_malformed() != 0 ||
-	    test_entry_length_lies() != 0 || test_encode_rejects() != 0 || test_frame() != 0 ||
-	    test_fragment_frame() != 0 || test_hello() != 0) {
+	    test_append() != 0 || test_snapshot_msgs() != 0 || test_snapshot_rejects() != 0 ||
+	    test_truncation() != 0 || test_malformed() != 0 || test_entry_length_lies() != 0 ||
+	    test_encode_rejects() != 0 || test_frame() != 0 || test_fragment_frame() != 0 ||
+	    test_hello() != 0) {
 		return 1;
 	}
 

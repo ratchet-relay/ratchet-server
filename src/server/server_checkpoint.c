@@ -7,6 +7,8 @@
 #include "server_snapshot_internal.h"
 #include "server_state_internal.h"
 
+#define SNAP_IDLE_US (60ull * 1000000ull)
+
 rr_status_t rr_server_save_checkpoint(struct rr_server *srv)
 {
 	uint64_t start_us = rr_hooks_active() ? rr_hooks_now_us() : 0;
@@ -152,6 +154,11 @@ rr_status_t rr_server_checkpoint_tick(struct rr_server *srv)
 
 	if (rr_clock_monotonic_us(&now) != RR_OK) {
 		return RR_OK;
+	}
+
+	/* A manifest that no peer reads any more stops pinning the segment files. */
+	if (srv->snap != NULL && now - srv->snap_used_us > SNAP_IDLE_US) {
+		rr_snapshot_release(srv);
 	}
 
 	if (srv->last_checkpoint_us == 0) {

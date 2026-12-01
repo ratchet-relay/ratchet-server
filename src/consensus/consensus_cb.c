@@ -243,34 +243,6 @@ static raft_index_t cb_get_entries_to_send(raft_server_t *raft, void *udata, raf
 	                                       entries);
 }
 
-/* Nothing is sent yet: tell the owner, and answer "not now" so that the library sends no chunk. */
-static int cb_get_snapshot_chunk(raft_server_t *raft, void *udata, raft_node_t *node,
-                                 raft_size_t offset, raft_snapshot_chunk_t *chunk)
-{
-	rr_consensus_t *c = udata;
-
-	RR_UNUSED(offset);
-	RR_UNUSED(chunk);
-
-	if (c->ops.snapshot_needed != NULL) {
-		c->ops.snapshot_needed(c->ops.ctx, (int32_t) raft_node_get_id(node),
-		                       (uint64_t) raft_get_snapshot_last_idx(raft));
-	}
-
-	return RAFT_ERR_DONE;
-}
-
-static int cb_send_snapshot(raft_server_t *raft, void *udata, raft_node_t *node,
-                            raft_snapshot_req_t *req)
-{
-	RR_UNUSED(raft);
-	RR_UNUSED(udata);
-	RR_UNUSED(node);
-	RR_UNUSED(req);
-
-	return RAFT_ERR_MISUSE;
-}
-
 void rr_cons_callbacks(raft_cbs_t *out, bool with_send)
 {
 	memset(out, 0, sizeof(*out));
@@ -286,7 +258,7 @@ void rr_cons_callbacks(raft_cbs_t *out, bool with_send)
 		out->send_appendentries = cb_send_appendentries;
 		out->get_entries_to_send = cb_get_entries_to_send;
 		out->backpressure = cb_backpressure;
-		out->get_snapshot_chunk = cb_get_snapshot_chunk;
-		out->send_snapshot = cb_send_snapshot;
+		out->get_snapshot_chunk = rr_cons_get_snapshot_chunk;
+		out->send_snapshot = rr_cons_send_snapshot;
 	}
 }

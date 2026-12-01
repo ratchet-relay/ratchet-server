@@ -5,7 +5,10 @@
 #include "ratchet/platform/clock.h"
 #include "ratchet/platform/cond.h"
 #include "ratchet/platform/mutex.h"
+#include "ratchet/server/snapshot.h"
 #include "server_state_internal.h"
+
+#define SNAP_RETRY_US (5u * 1000000u)
 
 #define READ_BUF_MIN 4096u
 #define READ_ENTRY_HDR 13u /* the packed header of an entry, see txn/flusher_range.c */
@@ -258,20 +261,51 @@ static rr_status_t ops_send(void *ctx, int32_t to, const rr_consensus_msg_t *msg
 	return st;
 }
 
-static void ops_snapshot_needed(void *ctx, int32_t to, uint64_t snapshot_index)
+/* One chunk of the snapshot stream. A failure waits before the next try: it comes every heartbeat.
+ */
+static rr_status_t ops_snapshot_chunk(void *ctx, int32_t to, uint64_t index, uint64_t offset,
+                                      uint8_t *buf, size_t cap, size_t *len, bool *last)
 {
 	struct rr_server *srv = ctx;
+	const rr_snapshot_t *s = NULL;
 	uint64_t now = 0;
+	rr_status_t st = rr_clock_monotonic_us(&now);
 
-	if (rr_clock_monotonic_us(&now) != RR_OK ||
-	    (srv->snap_warn_us != 0 && now - srv->snap_warn_us < 30u * 1000000u)) {
-		return;
+	if (st != RR_OK || (srv->snap_retry_us != 0 && now < srv->snap_retry_us)) {
+		return RR_ERR_TIMEOUT;
 	}
 
-	srv->snap_warn_us = now;
-	RR_LOG_WARN("node %d needs a snapshot at index %llu: the log it lacks is deleted, and the "
-	            "snapshot transfer is not built",
-	            (int) to, (unsigned long long) snapshot_index);
+	st = rr_snapshot_acquire(srv, &s);
+
+	if (st == RR_OK && s->index != index) {
+		st = RR_ERR_CONFLICT;
+	}
+
+	if (st == RR_OK) {
+		st = rr_snapshot_read(srv, s, offset, buf, cap, len, last);
+	}
+
+	if (st != RR_OK) {
+		srv->snap_retry_us = now + SNAP_RETRY_US;
+		RR_LOG_ERROR(
+		    "cannot send the snapshot at index %llu to node %d, status %d: the next try is "
+		    "in 5 s",
+		    (unsigned long long) index, (int) to, (int) st);
+
+		return st;
+	}
+
+	if (offset == 0) {
+		RR_LOG_INFO("sending the snapshot at index %llu (%llu bytes) to node %d",
+		            (unsigned long long) index, (unsigned long long) s->stream_len, (int) to);
+	}
+
+	if (*last) {
+		RR_LOG_INFO("the last chunk of the snapshot at index %llu went to node %d",
+		            (unsigned long long) index, (int) to);
+	}
+
+	return RR_OK;
 }
 
 static uint64_t ops_monotonic_us(void *ctx)
@@ -299,7 +333,7 @@ void rr_server_make_ops(struct rr_server *srv, rr_consensus_ops_t *ops)
 	ops->read = ops_read;
 	ops->send = ops_send;
 	ops->member_event = ops_member_event;
-	ops->snapshot_needed = ops_snapshot_needed;
+	ops->snapshot_chunk = ops_snapshot_chunk;
 	ops->ctx = srv;
 }
 
