@@ -218,7 +218,7 @@ static int test_refusals(uint16_t port)
 	CHECK(open_client(&c, port, "client") == 0);
 
 	uint8_t hello[RR_NET_HELLO_BYTES];
-	rr_net_hello_t nh = {2, 1};
+	rr_net_hello_t nh = {2, 1, false};
 
 	rr_net_hello_encode(&nh, hello);
 	CHECK(rrt_client_send_frame(&c, RR_NET_FRAME_HELLO, hello, sizeof(hello)) == 0);
@@ -479,7 +479,7 @@ static int open_with(rrt_client_t *c, uint16_t port, const char *name)
 static int send_node_hello(rrt_client_t *c)
 {
 	uint8_t body[RR_NET_HELLO_BYTES];
-	rr_net_hello_t h = {2, 1};
+	rr_net_hello_t h = {2, 1, false};
 
 	rr_net_hello_encode(&h, body);
 	return rrt_client_send_frame(c, RR_NET_FRAME_HELLO, body, sizeof(body));
@@ -542,6 +542,13 @@ static int test_separate_cas(void)
 	uint8_t type = 0;
 	uint8_t body[256];
 	size_t len = 0;
+
+	/* The server answers with its own HELLO: node 5, group 1, not fresh. */
+	rr_net_hello_t reply;
+
+	CHECK(rrt_client_recv_frame(&c, &type, body, sizeof(body), &len) == 0);
+	CHECK(type == RR_NET_FRAME_HELLO && rr_net_hello_decode(body, len, &reply) == RR_OK);
+	CHECK(reply.node_id == 5 && reply.group_id == 1 && !reply.fresh);
 
 	m.type = RR_CONSENSUS_APPEND_RESP;
 	m.term = 3;

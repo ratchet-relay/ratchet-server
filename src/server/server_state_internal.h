@@ -153,6 +153,12 @@ struct rr_server {
 	char self_host[RR_NODE_ADDRESS_HOST_MAX + 1]; /* this node address from tls_cert, "" without a cert */
 	uint16_t self_port;                     /* 0 without a cert */
 	int32_t promoting_id;     /* Raft thread: a node whose promotion is proposed, 0 for none */
+	bool joiner_mode;         /* started with no saved member list and bootstrap = false */
+	bool fresh_sent;          /* the HELLO of this node says it has applied nothing */
+	struct {
+		int32_t id;
+		uint64_t us;
+	} fresh_warn[RR_CONSENSUS_MEMBERS_MAX]; /* Raft thread: when each fresh voter was logged */
 	rr_flusher_t *flusher;
 	rr_consensus_t *consensus;
 	rr_net_peers_t *net; /* NULL for a single voting node. Started after consensus */
@@ -588,6 +594,12 @@ rr_status_t rr_srvhealth_on_frame(void *ctx, int32_t from, uint8_t type, const u
 
 /* Raft thread. The leader promotes a caught-up non-voting member that is not read-only. */
 void rr_srvmember_tick(struct rr_server *srv);
+
+/*
+ * Tell the peers whether this node is a joiner that has applied nothing (fresh), and refuse the
+ * link of a peer that says so while the member table holds it as a voter. Raft thread.
+ */
+void rr_srvfresh_tick(struct rr_server *srv);
 
 /* What the retention pass would remove from the topic with this retention. Changes nothing. */
 typedef struct rr_srvret_preview {

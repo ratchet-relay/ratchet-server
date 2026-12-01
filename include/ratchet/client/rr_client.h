@@ -63,7 +63,8 @@ typedef enum rrc_server_error {
 	RRC_SRV_MEMBER_EXISTS = 27, /* the node is already a member */
 	RRC_SRV_NOT_MEMBER = 28,    /* the node is not a member */
 	RRC_SRV_NOT_CAUGHT_UP = 29, /* retry later: the node has not caught up with the log */
-	RRC_SRV_MEMBER_IS_LEADER = 30 /* the leader cannot be removed: retry after another leads */
+	RRC_SRV_MEMBER_IS_LEADER = 30, /* the leader cannot be removed: retry after another leads */
+	RRC_SRV_MEMBER_ID_CONFLICT = 31 /* another member has the node id of this address */
 } rrc_server_error_t;
 
 typedef struct rrc_conn rrc_conn_t;
@@ -394,17 +395,23 @@ void rrc_node_free(rrc_node_t *nodes);
  * Membership changes. Each needs admin on "*" and is redirected to the leader. RRC_OK means the
  * leader accepted the change, not that it is applied: read rrc_node_list to see the result.
  * Server errors: RRC_SRV_BUSY (a change is in progress: retry), RRC_SRV_MEMBER_EXISTS,
- * RRC_SRV_NOT_MEMBER, RRC_SRV_NOT_CAUGHT_UP, RRC_SRV_MEMBER_IS_LEADER, RRC_SRV_LIMIT.
+ * RRC_SRV_NOT_MEMBER, RRC_SRV_NOT_CAUGHT_UP, RRC_SRV_MEMBER_IS_LEADER, RRC_SRV_LIMIT,
+ * RRC_SRV_MEMBER_ID_CONFLICT.
  *
- * rrc_node_add adds a node (host up to RRC_NODE_HOST_MAX bytes, port not 0). Without read_only the
- * leader promotes it by itself when it has caught up; with read_only it stays non-voting.
- * rrc_node_promote makes a caught-up member a voter and clears its read-only flag; a voter is a
- * no-op. rrc_node_drop removes a member; it refuses the leader and a change that leaves no voter.
+ * A node is named by its address, as written in its certificate and in the peer lines: the host
+ * (up to RRC_NODE_HOST_MAX bytes, an IPv6 address without brackets) and the port (not 0). The
+ * leader derives the node id from the address. Each call stores that id in *node_id when node_id is
+ * not NULL.
+ *
+ * rrc_node_add adds a node. Without read_only the leader promotes it by itself when it has caught
+ * up; with read_only it stays non-voting. rrc_node_promote makes a caught-up member a voter and
+ * clears its read-only flag; a voter is a no-op. rrc_node_drop removes a member; it refuses the
+ * leader and a change that leaves no voter.
  */
-rrc_status_t rrc_node_add(rrc_conn_t *conn, int32_t node_id, const char *host, uint16_t port,
-                          int read_only);
-rrc_status_t rrc_node_promote(rrc_conn_t *conn, int32_t node_id);
-rrc_status_t rrc_node_drop(rrc_conn_t *conn, int32_t node_id);
+rrc_status_t rrc_node_add(rrc_conn_t *conn, const char *host, uint16_t port, int read_only,
+                          int32_t *node_id);
+rrc_status_t rrc_node_promote(rrc_conn_t *conn, const char *host, uint16_t port, int32_t *node_id);
+rrc_status_t rrc_node_drop(rrc_conn_t *conn, const char *host, uint16_t port, int32_t *node_id);
 
 /*
  * One message of a topic. found is 0 when the topic holds no message: nothing else is set then.

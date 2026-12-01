@@ -76,7 +76,9 @@ typedef struct rr_net_link {
 	rr_net_out_t *out_tail;
 	uint64_t out_bytes;
 
-	_Atomic bool kill;          /* close the live link */
+	_Atomic bool peer_fresh;       /* the live link: the peer said it has applied nothing */
+	_Atomic bool fresh_unreported; /* peer_fresh is new since rr_net_peers_take_fresh */
+	_Atomic bool kill;             /* close the live link */
 	_Atomic uint64_t frag_seen; /* FRAGMENT frames received on this link */
 } rr_net_link_t;
 
@@ -109,6 +111,7 @@ struct rr_net_peers {
 	rr_net_clients_t *clients; /* NULL when the listener carries node links only */
 
 	_Atomic bool stopping;
+	_Atomic bool fresh; /* this node says in its HELLO that it has applied nothing */
 
 	rr_mutex_t in_mu;
 	bool in_mu_ready;

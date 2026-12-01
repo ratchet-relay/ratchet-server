@@ -64,11 +64,11 @@ static int output_has(const char *text)
 	return strstr(buf, text) != NULL;
 }
 
-/* 1 when the last output has a row for node id that contains text. */
-static int row_has(int id, const char *text)
+/* 1 when the last output has a row for the node at tc_ports[idx] that contains text. */
+static int row_has(int idx, const char *text)
 {
 	char buf[4096];
-	char prefix[16];
+	char prefix[32];
 	FILE *f = fopen(OUT, "r");
 	size_t n;
 
@@ -79,7 +79,7 @@ static int row_has(int id, const char *text)
 	n = fread(buf, 1, sizeof(buf) - 1, f);
 	buf[n] = '\0';
 	fclose(f);
-	snprintf(prefix, sizeof(prefix), "%d ", id);
+	snprintf(prefix, sizeof(prefix), "127.0.0.1:%u ", (unsigned) tc_ports[idx]);
 
 	for (char *line = strtok(buf, "\n"); line != NULL; line = strtok(NULL, "\n")) {
 		if (strncmp(line, prefix, strlen(prefix)) == 0 && strstr(line, text) != NULL) {
@@ -90,13 +90,13 @@ static int row_has(int id, const char *text)
 	return 0;
 }
 
-/* Poll list-nodes through a follower until the row of node id has text, up to 15 s. */
-static int wait_row(int id, const char *text)
+/* Poll list-nodes through a follower until the row of the node has text, up to 15 s. */
+static int wait_row(int idx, const char *text)
 {
 	for (int t = 0; t < 150; t++) {
 		(void) run("admin", tc_ports[1], "list-nodes");
 
-		if (row_has(id, text)) {
+		if (row_has(idx, text)) {
 			return 1;
 		}
 
@@ -114,24 +114,27 @@ static int run_admin(const char *args)
 static int membership(void)
 {
 	char args[128];
-	int leader_id = tc_leader() + 1;
+	int leader = tc_leader();
 
-	CHECK(leader_id >= 1);
-	CHECK(run("user", tc_ports[1], "drop-node 2") == 2 && output_has("denied"));
+	CHECK(leader >= 0);
+	snprintf(args, sizeof(args), "drop-node 127.0.0.1 %u", (unsigned) tc_ports[1]);
+	CHECK(run("user", tc_ports[1], args) == 2 && output_has("denied"));
 	CHECK(tc_start_joiner() == 0);
 
 	/* A read-only member stays non-voting, and promote-node makes it a voter. */
-	snprintf(args, sizeof(args), "add-node --read-only 4 127.0.0.1 %u", (unsigned) tc_ports[3]);
-	CHECK(run_admin(args) == 0 && output_has("accepted"));
-	CHECK(wait_row(4, "read-only"));
+	snprintf(args, sizeof(args), "add-node --read-only 127.0.0.1 %u", (unsigned) tc_ports[3]);
+	CHECK(run_admin(args) == 0 && output_has("accepted") && output_has("node id"));
+	CHECK(wait_row(3, "read-only"));
 	CHECK(run_admin(args) == 2 && output_has("already a member"));
 	rr_clock_sleep_ms(2000);
 	(void) run_admin("list-nodes");
-	CHECK(row_has(4, "read-only"));
-	CHECK(run_admin("promote-node 9") == 2 && output_has("not a member"));
+	CHECK(row_has(3, "read-only"));
+	CHECK(run_admin("promote-node 127.0.0.1 9") == 2 && output_has("not a member"));
+
+	snprintf(args, sizeof(args), "promote-node 127.0.0.1 %u", (unsigned) tc_ports[3]);
 
 	for (int t = 0; t < 150; t++) {
-		int rc = run_admin("promote-node 4");
+		int rc = run_admin(args);
 
 		if (rc == 0) {
 			break;
@@ -141,15 +144,19 @@ static int membership(void)
 		rr_clock_sleep_ms(100);
 	}
 
-	CHECK(wait_row(4, "yes"));
-	CHECK(run_admin("promote-node 4") == 0);
+	CHECK(wait_row(3, "yes"));
+	CHECK(run_admin(args) == 0);
 
 	/* The leader cannot be removed. Another member can. */
-	snprintf(args, sizeof(args), "drop-node %d", leader_id);
-	CHECK(run_admin(args) == 2 && output_has("leader cannot be removed"));
+	char leader_args[128];
+
+	snprintf(leader_args, sizeof(leader_args), "drop-node 127.0.0.1 %u",
+	         (unsigned) tc_ports[leader]);
+	CHECK(run_admin(leader_args) == 2 && output_has("leader cannot be removed"));
+	snprintf(args, sizeof(args), "drop-node 127.0.0.1 %u", (unsigned) tc_ports[3]);
 
 	for (int t = 0; t < 150; t++) {
-		int rc = run_admin("drop-node 4");
+		int rc = run_admin(args);
 
 		if (rc == 0) {
 			break;
@@ -162,7 +169,7 @@ static int membership(void)
 	for (int t = 0; t < 150; t++) {
 		(void) run_admin("list-nodes");
 
-		if (!row_has(4, "")) {
+		if (!row_has(3, "")) {
 			return 0;
 		}
 
@@ -201,15 +208,17 @@ int main(void)
 		CHECK(run_plain("list-nodes --bogus") == 64);
 		CHECK(run_plain("list-nodes extra") == 64);
 		CHECK(run_plain("add-node") == 64);
-		CHECK(run_plain("add-node 4 127.0.0.1") == 64);
-		CHECK(run_plain("add-node x 127.0.0.1 7") == 64);
-		CHECK(run_plain("add-node 0 127.0.0.1 7") == 64);
-		CHECK(run_plain("add-node 4 127.0.0.1 0") == 64);
-		CHECK(run_plain("add-node 4 127.0.0.1 70000") == 64);
+		CHECK(run_plain("add-node 127.0.0.1") == 64);
+		CHECK(run_plain("add-node 4 127.0.0.1 7") == 64);
+		CHECK(run_plain("add-node 127.0.0.1 x") == 64);
+		CHECK(run_plain("add-node 127.0.0.1 0") == 64);
+		CHECK(run_plain("add-node 127.0.0.1 70000") == 64);
+		CHECK(run_plain("add-node [::1] 7") == 64);
+		CHECK(run_plain("add-node 'a b' 7") == 64);
 		CHECK(run_plain("promote-node") == 64);
-		CHECK(run_plain("drop-node 1 2") == 64);
-		CHECK(run_plain("drop-node --read-only 4") == 64);
-		CHECK(run_plain("promote-node 4 --host 127.0.0.1") == 2);
+		CHECK(run_plain("drop-node 127.0.0.1 2 3") == 64);
+		CHECK(run_plain("drop-node --read-only 127.0.0.1 4") == 64);
+		CHECK(run_plain("promote-node 127.0.0.1 4 --host 127.0.0.1") == 2);
 		CHECK(run_plain("list-nodes --host 127.0.0.1") == 2);
 		rc = tc_start();
 	}

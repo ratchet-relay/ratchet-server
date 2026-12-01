@@ -188,6 +188,11 @@ uint64_t rr_server_checkpoint_index(const rr_server_t *srv)
 	return srv->replay.meta.applied_index;
 }
 
+int32_t rr_server_node_id(const rr_server_t *srv)
+{
+	return (int32_t) srv->cfg.global.node_id;
+}
+
 uint64_t rr_server_log_floor(const rr_server_t *srv)
 {
 	return srv->log_floor_set;

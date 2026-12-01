@@ -5,6 +5,7 @@
 
 #include "ratchet/abi/ext.h"
 #include "ratchet/core/log.h"
+#include "ratchet/crypto/node_id.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/crypto/crypto.h"
 #include "ratchet/format/block.h"
@@ -128,6 +129,14 @@ static void clean(void)
 
 static const rrt_ca_t *pki_ca;
 
+/* The node id of the node at ports[idx]: a hash of its address. */
+static int32_t node_id_of(int idx)
+{
+	int32_t id = 0;
+
+	return rr_crypto_node_id("127.0.0.1", ports[idx], &id) == RR_OK ? id : -1;
+}
+
 static int make_pki(rrt_ca_t *ca)
 {
 	CHECK(rr_dir_create(ROOT) == RR_OK);
@@ -158,7 +167,6 @@ static void make_config(int i)
 	c->global.bootstrap = true;
 	c->global.segment_bytes_min = 256;
 	g = &c->global;
-	g->node_id = (uint32_t) i + 1;
 	snprintf(g->datadir, sizeof(g->datadir), ROOT "/n%d", i + 1);
 	g->encryption_enabled = use_kek;
 	c->topic_defaults.encryption_enabled = use_kek;
@@ -194,7 +202,6 @@ static void make_config(int i)
 
 	for (int j = 0; j < NODES; j++) {
 		if (j != i) {
-			g->peers[k].id = j + 1;
 			snprintf(g->peers[k].host, sizeof(g->peers[k].host), "127.0.0.1");
 			g->peers[k].port = ports[j];
 			k++;
@@ -464,6 +471,88 @@ static int start_all(void)
 	return 0;
 }
 
+static int voting_of(int idx, int32_t id, size_t *count);
+
+static int fresh_errors;
+
+static void fresh_sink(void *ctx, rr_log_level_t level, const char *line, size_t len)
+{
+	char buf[RR_LOG_LINE_MAX + 1];
+
+	(void) ctx;
+	(void) level;
+	memcpy(buf, line, len);
+	buf[len] = '\0';
+
+	if (strstr(buf, "has no state but is a voting member") != NULL) {
+		fresh_errors++;
+	}
+}
+
+/*
+ * A voter that lost its state and starts as a joiner on the same address is refused: its peers
+ * log an error that says to drop it first. After a drop and an add of the same address it joins
+ * again, with the same node id, and catches up.
+ */
+static int test_wiped_voter(void)
+{
+	int leader = -1;
+	uint64_t last = 0;
+	size_t count = 0;
+	char dir[64];
+
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(create_topic(leader, "orders", &last) == 0);
+
+	for (uint8_t k = 1; k <= 5; k++) {
+		CHECK(commit_msg(leader, 1, k, k, &last) == 0);
+	}
+
+	CHECK(wait_applied(last, 15000) == 0);
+
+	int gone = (leader + 1) % NODES;
+	int32_t gone_id = node_id_of(gone);
+
+	rr_server_destroy(srv[gone]);
+	srv[gone] = NULL;
+	snprintf(dir, sizeof(dir), ROOT "/n%d", gone + 1);
+	rm_tree(dir);
+	CHECK(rr_dir_create(dir) == RR_OK);
+
+	/* It comes back with nothing, as a joiner, on its old address. */
+	make_config(gone);
+	cfgs[gone].global.bootstrap = false;
+	fresh_errors = 0;
+	rr_log_set_sink(fresh_sink, NULL);
+	CHECK(rr_server_create(&cfgs[gone], &srv[gone]) == RR_OK);
+	CHECK(tick_ms(4000) == 0);
+	rr_log_set_sink(NULL, NULL);
+	CHECK(fresh_errors > 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(voting_of(leader, gone_id, &count) == 1);
+
+	/* Drop it, then add the same address again: it catches up. */
+	CHECK(rr_server_member_remove(srv[leader], gone_id) == RR_OK);
+
+	for (int i = 0; i < 200 && voting_of(leader, gone_id, &count) != -1; i++) {
+		CHECK(tick_ms(50) == 0);
+	}
+
+	CHECK(voting_of(leader, gone_id, &count) == -1);
+	CHECK(rr_server_member_add(srv[leader], gone_id, "127.0.0.1", ports[gone], false) == RR_OK);
+
+	for (int i = 0; i < 600 && voting_of(leader, gone_id, &count) != 1; i++) {
+		CHECK(tick_ms(50) == 0);
+	}
+
+	CHECK(voting_of(leader, gone_id, &count) == 1);
+	CHECK(commit_msg(leader, 1, 9, 9, &last) == 0);
+	CHECK(wait_applied(last, 30000) == 0);
+	CHECK(rr_server_applied_index(srv[gone]) >= last);
+	return 0;
+}
+
 /* A peer that is down pins the leader's log. When it returns, it catches up from that log. */
 static int test_pinning(void)
 {
@@ -579,32 +668,32 @@ static int test_membership(void)
 
 	int follower = (leader + 1) % NODES;
 
-	CHECK(rr_server_member_add(srv[follower], 4, "127.0.0.1", ports[3], false) == RR_ERR_DENIED);
-	CHECK(rr_server_member_add(srv[leader], 4, "127.0.0.1", ports[3], true) == RR_OK);
+	CHECK(rr_server_member_add(srv[follower], node_id_of(3), "127.0.0.1", ports[3], false) == RR_ERR_DENIED);
+	CHECK(rr_server_member_add(srv[leader], node_id_of(3), "127.0.0.1", ports[3], true) == RR_OK);
 
 	/* It gets the whole log, and the leader sees that it has caught up. */
 	CHECK(wait_applied(rr_server_applied_index(srv[leader]), 30000) == 0);
 
 	uint64_t end = now_ms() + 30000;
 
-	while (now_ms() < end && !rr_server_member_caught_up(srv[leader], 4)) {
+	while (now_ms() < end && !rr_server_member_caught_up(srv[leader], node_id_of(3))) {
 		CHECK(tick_all() == 0);
 		sleep_ms(1);
 	}
 
-	CHECK(rr_server_member_caught_up(srv[leader], 4));
-	CHECK(voting_of(leader, 4, &count) == 0 && count == 4);
-	CHECK(read_only_of(leader, 4) == 1);
+	CHECK(rr_server_member_caught_up(srv[leader], node_id_of(3)));
+	CHECK(voting_of(leader, node_id_of(3), &count) == 0 && count == 4);
+	CHECK(read_only_of(leader, node_id_of(3)) == 1);
 
 	/* The joiner applies the entry a little after the leader sees it caught up. */
 	end = now_ms() + 10000;
 
-	while (now_ms() < end && read_only_of(3, 4) != 1) {
+	while (now_ms() < end && read_only_of(3, node_id_of(3)) != 1) {
 		CHECK(tick_all() == 0);
 		sleep_ms(1);
 	}
 
-	CHECK(read_only_of(3, 4) == 1);
+	CHECK(read_only_of(3, node_id_of(3)) == 1);
 
 	/* The leader does not promote a read-only node by itself. */
 	end = now_ms() + 1000;
@@ -614,19 +703,19 @@ static int test_membership(void)
 		sleep_ms(1);
 	}
 
-	CHECK(voting_of(leader, 4, &count) == 0 && read_only_of(leader, 4) == 1);
+	CHECK(voting_of(leader, node_id_of(3), &count) == 0 && read_only_of(leader, node_id_of(3)) == 1);
 
-	CHECK(rr_server_member_promote(srv[leader], 4) == RR_OK);
+	CHECK(rr_server_member_promote(srv[leader], node_id_of(3)) == RR_OK);
 	CHECK(commit_n(leader, 100, 5, &last) == 0);
 	CHECK(wait_applied(last, 30000) == 0);
-	CHECK(voting_of(leader, 4, &count) == 1 && voting_of(3, 4, &count) == 1 && count == 4);
-	CHECK(read_only_of(leader, 4) == 0 && read_only_of(3, 4) == 0);
+	CHECK(voting_of(leader, node_id_of(3), &count) == 1 && voting_of(3, node_id_of(3), &count) == 1 && count == 4);
+	CHECK(read_only_of(leader, node_id_of(3)) == 0 && read_only_of(3, node_id_of(3)) == 0);
 
 	/* A founder goes. The leader cannot remove itself. */
 	int gone = follower;
 
-	CHECK(rr_server_member_remove(srv[leader], leader + 1) == RR_ERR_DENIED);
-	CHECK(rr_server_member_remove(srv[leader], gone + 1) == RR_OK);
+	CHECK(rr_server_member_remove(srv[leader], node_id_of(leader)) == RR_ERR_DENIED);
+	CHECK(rr_server_member_remove(srv[leader], node_id_of(gone)) == RR_OK);
 	CHECK(wait_member_count(leader, 3, 30000) == 0);
 	rr_server_destroy(srv[gone]);
 	srv[gone] = NULL;
@@ -637,7 +726,7 @@ static int test_membership(void)
 	rr_server_destroy(srv[3]);
 	srv[3] = NULL;
 	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
-	CHECK(voting_of(3, 4, &count) == 1 && count == 3 && voting_of(3, gone + 1, &count) == -1);
+	CHECK(voting_of(3, node_id_of(3), &count) == 1 && count == 3 && voting_of(3, node_id_of(gone), &count) == -1);
 	CHECK(commit_n(leader, 300, 3, &last) == 0);
 	CHECK(wait_applied(last, 30000) == 0);
 	return 0;
@@ -661,19 +750,19 @@ static int test_auto_promote(void)
 	make_config(3);
 	cfgs[3].global.bootstrap = false;
 	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
-	CHECK(rr_server_member_add(srv[leader], 4, "127.0.0.1", ports[3], false) == RR_OK);
+	CHECK(rr_server_member_add(srv[leader], node_id_of(3), "127.0.0.1", ports[3], false) == RR_OK);
 
 	uint64_t end = now_ms() + 30000;
 
-	while (now_ms() < end && voting_of(leader, 4, &count) != 1) {
+	while (now_ms() < end && voting_of(leader, node_id_of(3), &count) != 1) {
 		CHECK(tick_all() == 0);
 		sleep_ms(1);
 	}
 
-	CHECK(voting_of(leader, 4, &count) == 1 && read_only_of(leader, 4) == 0);
+	CHECK(voting_of(leader, node_id_of(3), &count) == 1 && read_only_of(leader, node_id_of(3)) == 0);
 	CHECK(commit_n(leader, 100, 5, &last) == 0);
 	CHECK(wait_applied(last, 30000) == 0);
-	CHECK(voting_of(3, 4, &count) == 1 && count == 4);
+	CHECK(voting_of(3, node_id_of(3), &count) == 1 && count == 4);
 	return 0;
 }
 
@@ -872,16 +961,16 @@ static int test_join_snapshot(void)
 	cfgs[3].global.bootstrap = false;
 	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
 	CHECK(join_refusals(leader, 3) == 0);
-	CHECK(rr_server_member_add(srv[leader], 4, "127.0.0.1", ports[3], false) == RR_OK);
+	CHECK(rr_server_member_add(srv[leader], node_id_of(3), "127.0.0.1", ports[3], false) == RR_OK);
 
 	uint64_t end = now_ms() + 60000;
 
-	while (now_ms() < end && voting_of(leader, 4, &count) != 1) {
+	while (now_ms() < end && voting_of(leader, node_id_of(3), &count) != 1) {
 		CHECK(tick_all() == 0);
 		sleep_ms(1);
 	}
 
-	CHECK(voting_of(leader, 4, &count) == 1);
+	CHECK(voting_of(leader, node_id_of(3), &count) == 1);
 
 	/* The joiner has the topic with the same id, and it follows new entries. */
 	uint32_t id4 = 0;
@@ -1150,8 +1239,8 @@ static int test_lease_handoff(void)
 
 	int f1 = (leader + 1) % NODES;
 	int f2 = (leader + 2) % NODES;
-	uint32_t n1 = (uint32_t) f1 + 1u;
-	uint32_t n2 = (uint32_t) f2 + 1u;
+	uint32_t n1 = (uint32_t) node_id_of(f1);
+	uint32_t n2 = (uint32_t) node_id_of(f2);
 
 	/* A bad request is refused on the node. */
 	CHECK(rr_server_lease_request(srv[f1], 9, "g", 101) == RR_ERR_NOT_FOUND);
@@ -1235,8 +1324,8 @@ static int test_lease_owner_death(void)
 
 	int f1 = (leader + 1) % NODES;
 	int f2 = (leader + 2) % NODES;
-	uint32_t n1 = (uint32_t) f1 + 1u;
-	uint32_t n2 = (uint32_t) f2 + 1u;
+	uint32_t n1 = (uint32_t) node_id_of(f1);
+	uint32_t n2 = (uint32_t) node_id_of(f2);
 
 	CHECK(rr_server_lease_request(srv[f1], 1, "g", 101) == RR_OK);
 	CHECK(wait_owner(1, "g", n1, 101, 15000) == 0);
@@ -1288,8 +1377,8 @@ static int test_lease_leader_owner_death(void)
 	CHECK(wait_applied(last, 15000) == 0);
 
 	int f1 = (leader + 1) % NODES;
-	uint32_t n1 = (uint32_t) f1 + 1u;
-	uint32_t nl_old = (uint32_t) leader + 1u;
+	uint32_t n1 = (uint32_t) node_id_of(f1);
+	uint32_t nl_old = (uint32_t) node_id_of(leader);
 
 	CHECK(rr_server_lease_request(srv[leader], 1, "g", 101) == RR_OK);
 	CHECK(wait_owner(1, "g", nl_old, 101, 15000) == 0);
@@ -1373,8 +1462,8 @@ static int test_lease_seek_race(void)
 
 	int f1 = (leader + 1) % NODES;
 	int f2 = (leader + 2) % NODES;
-	uint32_t n1 = (uint32_t) f1 + 1u;
-	uint32_t n2 = (uint32_t) f2 + 1u;
+	uint32_t n1 = (uint32_t) node_id_of(f1);
+	uint32_t n2 = (uint32_t) node_id_of(f2);
 
 	for (int k = 0; k < RACE_STREAMS; k++) {
 		snprintf(names[k], sizeof(names[k]), "g%d", k);
@@ -1453,7 +1542,7 @@ static int test_lease_self_fence(void)
 	int f1 = (leader + 1) % NODES;
 
 	CHECK(rr_server_lease_request(srv[f1], 1, "g", 101) == RR_OK);
-	CHECK(wait_owner(1, "g", (uint32_t) f1 + 1u, 101, 15000) == 0);
+	CHECK(wait_owner(1, "g", (uint32_t) node_id_of(f1), 101, 15000) == 0);
 	CHECK(rr_server_lease_fenced(srv[f1]) == 0);
 
 	/* Only this node runs: the leader and the other follower say nothing. */
@@ -2179,7 +2268,7 @@ static int test_ext_loaded(void)
 		int known = 0;
 
 		for (int i = 0; i < NODES; i++) {
-			known += rr_server_ext_node_state(srv[leader], i + 1, "test_leader") == 1;
+			known += rr_server_ext_node_state(srv[leader], node_id_of(i), "test_leader") == 1;
 		}
 
 		if (known == NODES) {
@@ -2190,20 +2279,20 @@ static int test_ext_loaded(void)
 	}
 
 	for (int i = 0; i < NODES; i++) {
-		CHECK(rr_server_ext_node_state(srv[leader], i + 1, "test_leader") == 1);
-		CHECK(rr_server_ext_node_state(srv[leader], i + 1, "nosuch") == 0);
+		CHECK(rr_server_ext_node_state(srv[leader], node_id_of(i), "test_leader") == 1);
+		CHECK(rr_server_ext_node_state(srv[leader], node_id_of(i), "nosuch") == 0);
 	}
 
 	/* A node that is not the leader holds no report of another node. */
 	down = (leader + 1) % NODES;
 	other = (leader + 2) % NODES;
-	CHECK(rr_server_ext_node_state(srv[down], other + 1, "test_leader") == -1);
+	CHECK(rr_server_ext_node_state(srv[down], node_id_of(other), "test_leader") == -1);
 
 	rr_server_destroy(srv[down]);
 	srv[down] = NULL;
 	tick_for(3500);
-	CHECK(rr_server_ext_node_state(srv[leader], down + 1, "test_leader") == -1);
-	CHECK(rr_server_ext_node_state(srv[leader], other + 1, "test_leader") == 1);
+	CHECK(rr_server_ext_node_state(srv[leader], node_id_of(down), "test_leader") == -1);
+	CHECK(rr_server_ext_node_state(srv[leader], node_id_of(other), "test_leader") == 1);
 
 	for (int i = 0; i < NODES; i++) {
 		rr_server_destroy(srv[i]);
@@ -2231,7 +2320,7 @@ static int test_node_health(void)
 
 		for (int n = 0; n < NODES; n++) {
 			for (int i = 0; i < NODES; i++) {
-				known += rr_server_node_health(srv[n], i + 1, &state, &reasons) == 1;
+				known += rr_server_node_health(srv[n], node_id_of(i), &state, &reasons) == 1;
 			}
 		}
 
@@ -2246,7 +2335,7 @@ static int test_node_health(void)
 		for (int i = 0; i < NODES; i++) {
 			state = 9;
 			reasons = 9;
-			CHECK(rr_server_node_health(srv[n], i + 1, &state, &reasons) == 1);
+			CHECK(rr_server_node_health(srv[n], node_id_of(i), &state, &reasons) == 1);
 			CHECK(state == RR_NET_HEALTH_STATE_OK && reasons == 0);
 		}
 	}
@@ -2258,10 +2347,10 @@ static int test_node_health(void)
 	tick_for(15500);
 
 	/* The leader and the other follower both lose the report of the stopped node. */
-	CHECK(rr_server_node_health(srv[leader], down + 1, &state, &reasons) == 0);
-	CHECK(rr_server_node_health(srv[other], down + 1, &state, &reasons) == 0);
-	CHECK(rr_server_node_health(srv[other], leader + 1, &state, &reasons) == 1);
-	CHECK(rr_server_node_health(srv[leader], other + 1, &state, &reasons) == 1);
+	CHECK(rr_server_node_health(srv[leader], node_id_of(down), &state, &reasons) == 0);
+	CHECK(rr_server_node_health(srv[other], node_id_of(down), &state, &reasons) == 0);
+	CHECK(rr_server_node_health(srv[other], node_id_of(leader), &state, &reasons) == 1);
+	CHECK(rr_server_node_health(srv[leader], node_id_of(other), &state, &reasons) == 1);
 
 	for (int i = 0; i < NODES; i++) {
 		rr_server_destroy(srv[i]);
@@ -2293,7 +2382,7 @@ static int test_ext_precheck(void)
 		int known = 0;
 
 		for (int i = 0; i < NODES; i++) {
-			known += rr_server_ext_node_state(srv[leader], i + 1, "test_leader") == 1;
+			known += rr_server_ext_node_state(srv[leader], node_id_of(i), "test_leader") == 1;
 		}
 
 		if (known == NODES) {
@@ -2532,14 +2621,14 @@ static int join_and_promote(int leader)
 	size_t count = 0;
 	uint64_t end = now_ms() + 60000;
 
-	CHECK(rr_server_member_add(srv[leader], 4, "127.0.0.1", ports[3], false) == RR_OK);
+	CHECK(rr_server_member_add(srv[leader], node_id_of(3), "127.0.0.1", ports[3], false) == RR_OK);
 
-	while (now_ms() < end && voting_of(leader, 4, &count) != 1) {
+	while (now_ms() < end && voting_of(leader, node_id_of(3), &count) != 1) {
 		CHECK(tick_all() == 0);
 		sleep_ms(1);
 	}
 
-	CHECK(voting_of(leader, 4, &count) == 1);
+	CHECK(voting_of(leader, node_id_of(3), &count) == 1);
 	return 0;
 }
 
@@ -3016,6 +3105,16 @@ int main(void)
 
 			clean_nodes();
 			rc = test_membership();
+		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_wiped_voter();
 		}
 
 		if (rc == 0) {

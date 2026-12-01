@@ -87,6 +87,8 @@ const char *rrc_server_strerror(int code)
 			return "the node is not a member";
 		case RRC_SRV_NOT_CAUGHT_UP:
 			return "the node has not caught up with the log: try again later";
+		case RRC_SRV_MEMBER_ID_CONFLICT:
+			return "another member has the node id of this address: change a host or a port";
 		case RRC_SRV_MEMBER_IS_LEADER:
 			return "the leader cannot be removed: try again when another node leads";
 		default:

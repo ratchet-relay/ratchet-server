@@ -48,8 +48,13 @@
  */
 #define RR_NET_AUX_BODY_MAX (64u * 1024u)
 
-/* Body of a HELLO frame: node id (4), group id (4). */
+/*
+ * Body of a HELLO frame: node id (4), group id (4). Both sides of a node link send one. Bit 31 of
+ * the node id word is RR_NET_HELLO_FRESH: the sender is a joiner that has applied nothing yet. A
+ * node id has 31 bits, so the bit is free.
+ */
 #define RR_NET_HELLO_BYTES 8u
+#define RR_NET_HELLO_FRESH 0x80000000u
 
 /*
  * Client protocol (version 1). Node frame types are below 16 and client frame types start at 16,
@@ -188,17 +193,21 @@
  *                    VALUE_OMITTED), reserved (2). With a count of 1 it goes on: topic sequence (8),
  *                    commit time (8), value size (4), then one record (zero deltas). With
  *                    VALUE_OMITTED the record has an empty value and value size is the real size.
- *   MEMBER_ADD:      request id (4), node id (4), port (2), flags (1: bit 0 read-only), host length
- *                    (1), host (1 to 63 bytes of letters, digits and . - : [ ] _). It needs admin on
- *                    "*" and goes to the leader: another node answers REDIRECT. The node is added
- *                    without a vote. The leader promotes it by itself once it has caught up, unless
- *                    it is read-only.
- *   MEMBER_PROMOTE:  request id (4), node id (4). Admin on "*", leader only. Makes a member that has
- *                    caught up a voter and clears its read-only flag. A voter gets MEMBER_OK.
- *   MEMBER_REMOVE:   request id (4), node id (4). Admin on "*", leader only. The leader cannot be
- *                    removed.
- *   MEMBER_OK:       request id (4). The reply to all three, sent when the leader has accepted the
- *                    change, not when it is committed: NODE_LIST shows the result.
+ *   MEMBER_ADD:      request id (4), port (2), flags (1: bit 0 read-only), host length (1), host (1
+ *                    to 63 bytes of letters, digits and . - : _, an IPv6 address without brackets).
+ *                    The leader derives the node id from the address (rr_crypto_node_id). It needs
+ *                    admin on "*" and goes to the leader: another node answers REDIRECT. The node is
+ *                    added without a vote. The leader promotes it by itself once it has caught up,
+ *                    unless it is read-only. A member with the same id and another address gives
+ *                    MEMBER_ID_CONFLICT.
+ *   MEMBER_PROMOTE:  request id (4), port (2), host length (1), host. Admin on "*", leader only. Makes
+ *                    a member that has caught up a voter and clears its read-only flag. A voter gets
+ *                    MEMBER_OK.
+ *   MEMBER_REMOVE:   request id (4), port (2), host length (1), host. Admin on "*", leader only. The
+ *                    leader cannot be removed.
+ *   MEMBER_OK:       request id (4), node id (4). The reply to all three, sent when the leader has
+ *                    accepted the change, not when it is committed: NODE_LIST shows the result. The
+ *                    node id is the one that the leader derived from the address.
  *   PONG:            token (8). A node that sends no PING counts any frame as a sign of life. With
  *                    [server] client_keepalive_ms above 0 the node sends a PING to a connection
  *                    that was silent for that long, and closes it after three times that long.
@@ -263,9 +272,9 @@
 #define RR_NET_SAMPLE_FIXED 12u
 #define RR_NET_SAMPLE_OK_FIXED 8u
 #define RR_NET_SAMPLE_ENTRY_FIXED 20u
-#define RR_NET_MEMBER_ADD_FIXED 12u
-#define RR_NET_MEMBER_CHANGE_BYTES 8u
-#define RR_NET_MEMBER_OK_BYTES 4u
+#define RR_NET_MEMBER_ADD_FIXED 8u
+#define RR_NET_MEMBER_CHANGE_FIXED 7u
+#define RR_NET_MEMBER_OK_BYTES 8u
 #define RR_NET_MEMBER_HOST_MAX 63u
 
 /* Flag bits of MEMBER_ADD. */
@@ -480,7 +489,8 @@ typedef enum rr_net_error_code {
 	RR_NET_ERR_MEMBER_EXISTS = 27, /* the node is already a member */
 	RR_NET_ERR_NOT_MEMBER = 28,    /* the node is not a member */
 	RR_NET_ERR_NOT_CAUGHT_UP = 29, /* retry later: the node has not caught up with the log */
-	RR_NET_ERR_MEMBER_IS_LEADER = 30 /* the leader cannot be removed: retry after another leads */
+	RR_NET_ERR_MEMBER_IS_LEADER = 30, /* the leader cannot be removed: retry after another leads */
+	RR_NET_ERR_MEMBER_ID_CONFLICT = 31 /* another member has the id of this address */
 } rr_net_error_code_t;
 
 #endif

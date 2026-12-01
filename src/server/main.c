@@ -218,14 +218,13 @@ static void log_startup(const rr_global_config_t *g, const char *config_path)
 	RR_LOG_INFO("data directory %s", g->datadir);
 	RR_LOG_INFO("storage (txlog_dir = %s, data_dir = %s)", g->txlog_dir, g->data_dir);
 	RR_LOG_INFO("%u extension(s)", (unsigned) g->extension_count);
-	RR_LOG_INFO("node %u, %u peer(s), encryption %s", (unsigned) g->node_id,
-	            (unsigned) g->peer_count, g->encryption_enabled ? "on" : "off");
+	RR_LOG_INFO("%u peer(s), encryption %s", (unsigned) g->peer_count,
+	            g->encryption_enabled ? "on" : "off");
 	RR_LOG_INFO("threads (network = %u, writer = %u, indexer = %u)", (unsigned) g->network_threads,
 	            (unsigned) g->writer_threads, (unsigned) g->indexer_threads);
 
 	for (uint32_t i = 0; i < g->peer_count; i++) {
-		RR_LOG_INFO("peer %d at %s:%u", (int) g->peers[i].id, g->peers[i].host,
-		            (unsigned) g->peers[i].port);
+		RR_LOG_INFO("peer at %s:%u", g->peers[i].host, (unsigned) g->peers[i].port);
 	}
 }
 

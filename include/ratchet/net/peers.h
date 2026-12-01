@@ -42,6 +42,7 @@ typedef struct rr_net_peers_config {
 	const char *key_path;
 	const char *ca_path;      /* verifies client certificates */
 	const char *peer_ca_path; /* verifies node certificates. NULL or empty means ca_path */
+	bool fresh;               /* say in the HELLO that this node has applied nothing: a joiner */
 	/*
 	 * Bytes held in the queue of each peer, and in the queue of received messages. A message that
 	 * is larger than this passes when its queue is empty. 0 means 64 MB.
@@ -74,6 +75,21 @@ rr_status_t rr_net_peers_reload_tls(rr_net_peers_t *p, const char *cert, const c
 
 /* How many TLS contexts were built: 1 at start, one more for each reload. For tests. */
 uint64_t rr_net_peers_tls_loads(const rr_net_peers_t *p);
+
+/*
+ * Whether the HELLO of this node says that it has applied nothing. It takes effect for the links
+ * made after the call. Any thread.
+ */
+void rr_net_peers_set_fresh(rr_net_peers_t *p, bool fresh);
+
+/*
+ * Fill ids with the peers whose live link announced a fresh node since the last call, at most max.
+ * Returns the count. A link that comes up again is reported again. Only the Raft thread calls it.
+ */
+size_t rr_net_peers_take_fresh(rr_net_peers_t *p, int32_t *ids, size_t max);
+
+/* Close the live link to a node. The thread of the link dials or waits again. Raft thread. */
+void rr_net_peers_close_link(rr_net_peers_t *p, int32_t id);
 
 /* The port the listener is bound to. */
 uint16_t rr_net_peers_port(const rr_net_peers_t *p);
