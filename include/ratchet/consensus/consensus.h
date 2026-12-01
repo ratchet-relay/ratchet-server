@@ -151,10 +151,31 @@ typedef struct rr_consensus_ops {
 	 * time: the next call comes after the peer answered, or after a wait. Any status but RR_OK
 	 * means "not now": nothing is sent and the call comes again at a later attempt, so the op must
 	 * rate-limit its own error log. It must not call back into this module. Without it nothing is
-	 * sent. A node that gets a SNAPSHOT_REQ refuses it until the receiving side exists.
+	 * sent. The receiving side is snapshot_store, snapshot_clear and snapshot_load.
 	 */
 	rr_status_t (*snapshot_chunk)(void *ctx, int32_t to, uint64_t snapshot_index, uint64_t offset,
 	                              uint8_t *buf, size_t cap, size_t *len, bool *last);
+	/*
+	 * The three below are optional and come together: without snapshot_store this node refuses
+	 * every snapshot. They run on the Raft thread, inside the library, and must not call back into
+	 * this module.
+	 *
+	 * Store one chunk of the stream at snapshot_index. Chunks come in order from offset 0. Any
+	 * status but RR_OK refuses the chunk: the leader sends it again.
+	 */
+	rr_status_t (*snapshot_store)(void *ctx, uint64_t snapshot_index, uint64_t offset,
+	                              const uint8_t *data, size_t len);
+	/* Drop the chunks stored so far. */
+	void (*snapshot_clear)(void *ctx);
+	/*
+	 * The last chunk is stored. Verify the stream and make the state at index durable, with the
+	 * log starting at index + 1 and the synced index at index. Copy the nodes of the new state into
+	 * members (at most max, this node included when it is listed) and set *count. Any status but
+	 * RR_OK means nothing changed: the leader starts again at offset 0. RR_ERR_IO after a partial
+	 * change is not allowed: stop the process instead.
+	 */
+	rr_status_t (*snapshot_load)(void *ctx, uint64_t index, uint64_t term,
+	                             rr_consensus_member_t *members, size_t max, size_t *count);
 	void *ctx;
 } rr_consensus_ops_t;
 

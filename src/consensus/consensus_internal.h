@@ -90,6 +90,10 @@ int rr_cons_get_snapshot_chunk(raft_server_t *raft, void *udata, raft_node_t *no
                                raft_size_t offset, raft_snapshot_chunk_t *chunk);
 int rr_cons_send_snapshot(raft_server_t *raft, void *udata, raft_node_t *node,
                           raft_snapshot_req_t *req);
+int rr_cons_store_snapshot_chunk(raft_server_t *raft, void *udata, raft_index_t snapshot_index,
+                                 raft_size_t offset, raft_snapshot_chunk_t *chunk);
+int rr_cons_clear_snapshot(raft_server_t *raft, void *udata);
+int rr_cons_load_snapshot(raft_server_t *raft, void *udata, raft_term_t term, raft_index_t index);
 rr_status_t rr_cons_recv_snapshot_req(rr_consensus_t *c, int32_t from, const rr_consensus_msg_t *m);
 rr_status_t rr_cons_recv_snapshot_resp(rr_consensus_t *c, raft_node_t *node,
                                        const rr_consensus_msg_t *m);
@@ -127,6 +131,9 @@ void rr_cons_peer_remove(rr_consensus_t *c, int32_t id);
 
 /* The table of members as of the applied index. */
 rr_status_t rr_cons_members_init(rr_consensus_t *c, const rr_consensus_config_t *cfg);
+
+/* Add a node to the library and the peer list. A non-voting node counts as added. */
+rr_status_t rr_cons_add_node(rr_consensus_t *c, const rr_consensus_member_t *m, int self);
 
 /* Apply one decoded CONFIG entry to the table. RR_ERR_DENIED when it removes this node. */
 rr_status_t rr_cons_members_apply(rr_consensus_t *c, const rr_config_change_t *ch);

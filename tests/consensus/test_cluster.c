@@ -73,6 +73,17 @@ typedef struct node {
 	size_t snap_total; /* the size of the snapshot stream that this node serves, 0 for none */
 	size_t snap_chunk; /* the most bytes it gives per call */
 	int snap_fail;     /* the op fails */
+	/* The receiving ops of a joiner. */
+	int rx_real;
+	uint8_t jrx[8192];
+	size_t jrx_next;        /* the offset that the store expects */
+	size_t jrx_stores;      /* store calls */
+	size_t jrx_zero_stores; /* store calls at offset 0 */
+	size_t jrx_loads;       /* load calls */
+	size_t jrx_bad;         /* chunks out of order or bytes that are wrong */
+	int store_fail;         /* store calls to refuse */
+	int load_fail;          /* load calls to refuse */
+	uint64_t loaded_index;
 } node_t;
 
 #define SNAP_MAX 8192u
@@ -115,6 +126,7 @@ struct sim {
 	size_t append_msgs;
 	size_t append_tries[MAXN + 1]; /* AppendEntries with entries, by target, even if lost */
 	snap_rx_t rx;
+	int joiner_rx; /* a joiner starts with the receiving ops */
 };
 
 static node_t *node_by_id(sim_t *s, int32_t id)
@@ -303,6 +315,85 @@ static rr_status_t op_snapshot_chunk(void *ctx, int32_t to, uint64_t snapshot_in
 	return RR_OK;
 }
 
+static rr_status_t op_snapshot_store(void *ctx, uint64_t snapshot_index, uint64_t offset,
+                                     const uint8_t *data, size_t len)
+{
+	node_t *n = ctx;
+
+	RR_UNUSED(snapshot_index);
+	n->jrx_stores++;
+
+	if (offset == 0) {
+		n->jrx_zero_stores++;
+	}
+
+	if (n->store_fail > 0) {
+		n->store_fail--;
+
+		return RR_ERR_IO;
+	}
+
+	if (offset != n->jrx_next || offset + len > sizeof(n->jrx)) {
+		n->jrx_bad++;
+
+		return RR_ERR_INVALID;
+	}
+
+	memcpy(n->jrx + offset, data, len);
+	n->jrx_next += len;
+
+	return RR_OK;
+}
+
+static void op_snapshot_clear(void *ctx)
+{
+	node_t *n = ctx;
+
+	n->jrx_next = 0;
+}
+
+/* The new state: the log holds index entries, and the group is nodes 1 and 2 (not 3, not this one).
+ */
+static rr_status_t op_snapshot_load(void *ctx, uint64_t index, uint64_t term,
+                                    rr_consensus_member_t *members, size_t max, size_t *count)
+{
+	node_t *n = ctx;
+
+	RR_UNUSED(term);
+	n->jrx_loads++;
+
+	if (n->load_fail > 0) {
+		n->load_fail--;
+
+		return RR_ERR_IO;
+	}
+
+	for (size_t i = 0; i < n->jrx_next; i++) {
+		if (n->jrx[i] != snap_byte(i)) {
+			n->jrx_bad++;
+
+			return RR_ERR_INVALID;
+		}
+	}
+
+	if (index > MAX_LOG || max < 2) {
+		return RR_ERR_INVALID;
+	}
+
+	memset(n->log, 0, index * sizeof(n->log[0]));
+	n->log_n = index;
+	n->synced = index;
+	n->loaded_index = index;
+	memset(members, 0, 2 * sizeof(*members));
+	members[0].id = 1;
+	members[0].voting = 1;
+	members[1].id = 2;
+	members[1].voting = 1;
+	*count = 2;
+
+	return RR_OK;
+}
+
 static rr_status_t op_send(void *ctx, int32_t to, const rr_consensus_msg_t *m);
 
 /* The follower of the test: it takes the chunk in order and answers, or says where it is. */
@@ -380,7 +471,7 @@ static rr_status_t op_send(void *ctx, int32_t to, const rr_consensus_msg_t *m)
 	node_t *n = ctx;
 	sim_t *s = n->sim;
 
-	if (m->type == RR_CONSENSUS_SNAPSHOT_REQ) {
+	if (m->type == RR_CONSENSUS_SNAPSHOT_REQ && !node_by_id(s, to)->rx_real) {
 		return snap_rx_req(n, to, m);
 	}
 
@@ -439,6 +530,17 @@ static rr_status_t op_send(void *ctx, int32_t to, const rr_consensus_msg_t *m)
 			}
 
 			q->m.entries = q->entries;
+		}
+
+		if (m->type == RR_CONSENSUS_SNAPSHOT_REQ && m->chunk_len > 0) {
+			q->bytes = rr_alloc(RR_MEM_MISC, m->chunk_len);
+
+			if (q->bytes == NULL) {
+				return RR_ERR_NOMEM;
+			}
+
+			memcpy(q->bytes, m->chunk, m->chunk_len);
+			q->m.chunk = q->bytes;
 		}
 
 		return RR_OK;
@@ -533,6 +635,14 @@ static int node_start_joiner(sim_t *s, int32_t id)
 	cfg.ops.read = op_read;
 	cfg.ops.send = op_send;
 	cfg.ops.member_event = op_member_event;
+
+	if (s->joiner_rx) {
+		n->rx_real = 1;
+		cfg.ops.snapshot_store = op_snapshot_store;
+		cfg.ops.snapshot_clear = op_snapshot_clear;
+		cfg.ops.snapshot_load = op_snapshot_load;
+	}
+
 	cfg.ops.ctx = n;
 	CHECK(rr_consensus_create(&cfg, &n->c) == RR_OK);
 	CHECK(rr_consensus_start(n->c) == RR_OK);
@@ -957,6 +1067,104 @@ static int test_snapshot_transfer(void)
 	CHECK(sim_run(s, 15000) == 0);
 	CHECK(s->rx.bad_offset >= 1 && s->rx.complete >= 1 && s->rx.bad == 0);
 	CHECK(s->rx.overlap == 0 && s->rx.too_soon == 0);
+
+	sim_free(s);
+
+	return mem_clean();
+}
+
+static int has_event(const node_t *n, int added, int32_t id, uint16_t port, const char *host);
+static int voting_in_table(const node_t *n, int32_t id, size_t *count);
+
+/* Every entry that the joiner applied is the entry that the leader applied at that index. */
+static int tail_matches(const node_t *l, const node_t *j)
+{
+	for (size_t i = 0; i < j->applied_n; i++) {
+		const applied_entry_t *a = &j->applied[i];
+
+		CHECK(a->index >= 1 && a->index <= l->applied_n);
+		CHECK(l->applied[a->index - 1].index == a->index);
+		CHECK(l->applied[a->index - 1].term == a->term);
+		CHECK(l->applied[a->index - 1].tag == a->tag);
+	}
+
+	return 0;
+}
+
+/* A joiner takes the snapshot: chunks are stored, a failed load starts again at offset 0, the group
+ * state is replaced, and the leader's log goes on at the index after the snapshot. */
+static int test_snapshot_install(void)
+{
+	sim_t *s = &g_sim;
+	size_t members = 0;
+	uint8_t one = snap_byte(0);
+
+	memset(s, 0, sizeof(*s));
+	s->joiner_rx = 1;
+
+	for (int32_t id = 1; id <= NODES; id++) {
+		CHECK(node_start(s, id, 0, 0) == 0);
+	}
+
+	CHECK(sim_run(s, 10000) == 0);
+
+	node_t *l = leader_of(s);
+
+	CHECK(l != NULL);
+
+	for (uint8_t t = 1; t <= 30; t++) {
+		CHECK(propose_tag(l, t) == 0);
+	}
+
+	CHECK(sim_run(s, 1000) == 0);
+
+	uint64_t x = l->applied[l->applied_n - 1].index;
+
+	CHECK(rr_consensus_set_snapshot(l->c, x, rr_consensus_term(l->c)) == RR_OK);
+	rr_consensus_set_log_floor(l->c, 2);
+	l->snap_total = 5000;
+	l->snap_chunk = 1000;
+	CHECK(node_start_joiner(s, 4) == 0);
+
+	node_t *j = node_by_id(s, 4);
+
+	/* A snapshot with term 0 is refused before the load op runs. */
+	rr_consensus_msg_t bad = {.type = RR_CONSENSUS_SNAPSHOT_REQ,
+	                          .term = rr_consensus_term(l->c),
+	                          .leader_id = l->id,
+	                          .msg_id = 1,
+	                          .snapshot_index = x,
+	                          .snapshot_term = 0,
+	                          .chunk = &one,
+	                          .chunk_len = 1,
+	                          .last_chunk = 1};
+
+	CHECK(rr_consensus_recv(j->c, l->id, &bad) == RR_OK);
+	CHECK(j->jrx_loads == 0 && j->jrx_next == 0 && rr_consensus_applied_index(j->c) == 0);
+
+	/* The first store and the first load are refused. */
+	j->store_fail = 1;
+	j->load_fail = 1;
+	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443, false) == RR_OK);
+	CHECK(sim_run(s, 20000) == 0);
+	CHECK(j->jrx_bad == 0 && j->jrx_loads == 2 && j->jrx_zero_stores >= 4);
+	CHECK(j->loaded_index == x && rr_consensus_applied_index(j->c) >= x);
+
+	/* The group of the snapshot replaced the old one; this node stays, without a vote. */
+	CHECK(has_event(j, 0, 3, 0, "") && has_event(j, 1, 1, 0, "") && has_event(j, 1, 2, 0, ""));
+	CHECK(!has_event(j, 0, 1, 0, "") && !has_event(j, 0, 2, 0, ""));
+	CHECK(voting_in_table(j, 3, &members) == -1 && voting_in_table(j, 1, &members) == 1);
+	CHECK(voting_in_table(j, 4, &members) == 0);
+
+	/* The log goes on after the snapshot. */
+	for (uint8_t t = 40; t <= 45; t++) {
+		CHECK(propose_tag(l, t) == 0);
+	}
+
+	CHECK(sim_run(s, 2000) == 0);
+	CHECK(j->applied_n > 0 && j->applied[0].index == x + 1);
+	CHECK(j->log_n == l->log_n && tail_matches(l, j) == 0);
+	CHECK(tag_applied(j, 45));
 
 	sim_free(s);
 
@@ -1398,9 +1606,10 @@ int main(void)
 
 	int rc = test_election_and_replication() | test_failover_truncates_stale_tail() |
 	         test_lagging_follower_reads_the_log() | test_log_floor_needs_snapshot() |
-	         test_snapshot_transfer() | test_inflight_limit() | test_inflight_limit_changes() |
-	         test_leader_alive_holds_off_election() | test_follower_replies_after_sync() |
-	         test_membership() | test_not_electable() | test_apply_disabled();
+	         test_snapshot_transfer() | test_snapshot_install() | test_inflight_limit() |
+	         test_inflight_limit_changes() | test_leader_alive_holds_off_election() |
+	         test_follower_replies_after_sync() | test_membership() | test_not_electable() |
+	         test_apply_disabled();
 
 	if (rc == 0) {
 		puts("cluster ok");
