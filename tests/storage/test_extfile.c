@@ -293,6 +293,9 @@ static int test_wrapped_key(void)
 	uint8_t other[RR_KEY_BYTES];
 	uint8_t wrapped[RR_WRAPPED_KEY_BYTES];
 	uint8_t key[RR_KEY_BYTES];
+	uint8_t *got = NULL;
+	size_t len = 0;
+	uint32_t version = 0;
 	bool sealed = true;
 	rr_file_t f;
 
@@ -305,8 +308,21 @@ static int test_wrapped_key(void)
 	CHECK(rr_crypto_unwrap_key(kek, wrapped, key) == RR_OK);
 	CHECK(rr_crypto_unwrap_key(other, wrapped, key) != RR_OK);
 
+	/* The key wrapped again under another KEK: only that KEK opens the file, and the data is the
+	 * same. */
+	CHECK(rr_extfile_wrapped_key(DIR_A "/w", wrapped, &sealed) == RR_OK && sealed);
+	CHECK(rr_crypto_unwrap_key(kek, wrapped, key) == RR_OK);
+	CHECK(rr_crypto_wrap_key(other, key, wrapped) == RR_OK);
+	CHECK(rr_extfile_set_wrapped_key(DIR_A "/w", wrapped) == RR_OK);
+	CHECK(rr_extfile_read(BASE, "alpha", "w", &version, other, &got, &len) == RR_OK && len == 8 &&
+	      memcmp(got, "abcdefgh", 8) == 0);
+	rr_free(got);
+	CHECK(rr_extfile_read(BASE, "alpha", "w", &version, kek, &got, &len) == RR_ERR_CRYPTO);
+	CHECK(rr_extfile_set_wrapped_key(DIR_A "/none", wrapped) == RR_ERR_NOT_FOUND);
+
 	CHECK(rr_extfile_write(BASE, "alpha", "w", 2, NULL, (const uint8_t *) "abcdefgh", 8) == RR_OK);
 	CHECK(rr_extfile_wrapped_key(DIR_A "/w", wrapped, &sealed) == RR_OK && !sealed);
+	CHECK(rr_extfile_set_wrapped_key(DIR_A "/w", wrapped) == RR_ERR_INVALID);
 
 	/* A marker has no data and is never sealed. */
 	CHECK(rr_extfile_remove(BASE, "alpha", "w") == RR_OK);

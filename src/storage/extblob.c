@@ -216,17 +216,17 @@ rr_status_t rr_extblob_read(const char *base, uint32_t topic_id, const char *ext
 	return st;
 }
 
-rr_status_t rr_extblob_wrapped_key(const char *path, uint8_t wrapped[RR_WRAPPED_KEY_BYTES],
-                                   bool *sealed)
+/* Where the wrapped key is in the file at path: *off, and *size of the file. *sealed is false when
+ * the file is plain. Only the head is read. */
+static rr_status_t blob_locate(const char *path, uint64_t *size, size_t *off, bool *sealed)
 {
-	uint8_t buf[HEAD_BYTES + RR_EXT_NAME_BYTES + 4u + RR_WRAPPED_KEY_BYTES];
+	uint8_t buf[HEAD_BYTES + RR_EXT_NAME_BYTES + 4u];
 	rr_file_t f = {.fd = -1};
-	uint64_t size = 0;
 	size_t got = 0;
 	rr_status_t st = rr_file_open(path, RR_FILE_READ, &f);
 
 	if (st == RR_OK) {
-		st = rr_file_size(&f, &size);
+		st = rr_file_size(&f, size);
 	}
 
 	if (st == RR_OK) {
@@ -250,22 +250,88 @@ rr_status_t rr_extblob_wrapped_key(const char *path, uint8_t wrapped[RR_WRAPPED_
 
 	size_t stored = rr_get_le32(buf + HEAD_BYTES + name_len);
 
-	if (size != HEAD_BYTES + name_len + 8u + stored) {
+	if (*size != HEAD_BYTES + name_len + 8u + stored) {
 		return RR_ERR_CORRUPT;
 	}
 
 	*sealed = (flags & FLAG_ENCRYPTED) != 0;
+	*off = HEAD_BYTES + name_len + 4u;
 
-	if (!*sealed) {
-		return RR_OK;
+	return *sealed && stored < RR_SEALED_OVERHEAD ? RR_ERR_CORRUPT : RR_OK;
+}
+
+rr_status_t rr_extblob_wrapped_key(const char *path, uint8_t wrapped[RR_WRAPPED_KEY_BYTES],
+                                   bool *sealed)
+{
+	uint64_t size = 0;
+	size_t off = 0;
+	rr_file_t f = {.fd = -1};
+	rr_status_t st = blob_locate(path, &size, &off, sealed);
+
+	if (st != RR_OK || !*sealed) {
+		return st;
 	}
 
-	if (stored < RR_SEALED_OVERHEAD) {
-		return RR_ERR_CORRUPT;
+	size_t got = 0;
+
+	st = rr_file_open(path, RR_FILE_READ, &f);
+
+	if (st == RR_OK) {
+		st = rr_file_pread(&f, wrapped, RR_WRAPPED_KEY_BYTES, off, &got);
+		rr_file_close(&f);
 	}
 
-	memcpy(wrapped, buf + HEAD_BYTES + name_len + 4u, RR_WRAPPED_KEY_BYTES);
-	return RR_OK;
+	return st == RR_OK && got != RR_WRAPPED_KEY_BYTES ? RR_ERR_CORRUPT : st;
+}
+
+rr_status_t rr_extblob_set_wrapped_key(const char *path,
+                                       const uint8_t wrapped[RR_WRAPPED_KEY_BYTES])
+{
+	uint64_t size = 0;
+	size_t off = 0;
+	bool sealed = false;
+	rr_status_t st = blob_locate(path, &size, &off, &sealed);
+
+	if (st != RR_OK || !sealed) {
+		return st != RR_OK ? st : RR_ERR_INVALID;
+	}
+
+	uint8_t *buf = rr_alloc(RR_MEM_TXLOG, (size_t) size);
+	rr_file_t f = {.fd = -1};
+	size_t got = 0;
+
+	if (buf == NULL) {
+		return RR_ERR_NOMEM;
+	}
+
+	st = rr_file_open(path, RR_FILE_READ | RR_FILE_WRITE, &f);
+
+	if (st == RR_OK) {
+		st = rr_file_pread(&f, buf, (size_t) size, 0, &got);
+	}
+
+	if (st == RR_OK && (got != size || rr_get_le32(buf + size - 4u) != rr_crc32c(buf, got - 4u))) {
+		st = RR_ERR_CORRUPT;
+	}
+
+	if (st == RR_OK) {
+		memcpy(buf + off, wrapped, RR_WRAPPED_KEY_BYTES);
+		rr_put_le32(buf + size - 4u, rr_crc32c(buf, (size_t) size - 4u));
+		st = rr_file_pwrite(&f, buf + off, RR_WRAPPED_KEY_BYTES, off);
+	}
+
+	if (st == RR_OK) {
+		st = rr_file_pwrite(&f, buf + size - 4u, 4u, size - 4u);
+	}
+
+	if (st == RR_OK) {
+		st = rr_file_sync(&f);
+	}
+
+	rr_file_close(&f);
+	rr_free(buf);
+
+	return st;
 }
 
 static rr_status_t ignore_missing(rr_status_t st)

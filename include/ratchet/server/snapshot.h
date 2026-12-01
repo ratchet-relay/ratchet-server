@@ -20,8 +20,8 @@
  * RR_MEM_SNAPSHOT: 56 bytes per file plus its path, and the meta copy.
  *
  * The stream that a joiner reads is one run of bytes, all integers little-endian:
- *   head (RR_SNAPSHOT_HEAD_BYTES): magic, version, index, term, meta length, file count, 0, CRC32C
- *     of the 40 bytes before it
+ *   head (RR_SNAPSHOT_HEAD_BYTES): magic, version, index, term, meta length, file count, group id,
+ *     CRC32C of the 40 bytes before it
  *   the meta.mta bytes
  *   for each file: a record, then the file bytes (length of them):
  *     u16 path length, the path, u64 length, u8 flags, the 32-byte DEK when the encrypted flag is
@@ -50,6 +50,7 @@ typedef struct rr_snapshot_file {
 } rr_snapshot_file_t;
 
 typedef struct rr_snapshot {
+	uint32_t group_id; /* in the head, so a joiner of another group refuses the stream */
 	uint64_t index;
 	uint64_t term;
 	uint8_t *meta; /* the bytes of meta.mta at index */

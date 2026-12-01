@@ -337,6 +337,7 @@ rr_status_t rr_snapshot_build(rr_server_t *srv, rr_snapshot_t *out)
 	}
 
 	if (st == RR_OK) {
+		out->group_id = m.group_id;
 		st = read_meta_bytes(srv, out);
 		out->stream_len = RR_SNAPSHOT_HEAD_BYTES + out->meta_len;
 	}

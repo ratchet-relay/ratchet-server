@@ -41,6 +41,9 @@ rr_status_t rr_srvsnap_add_file(rr_snapshot_t *s, const char *rel, uint64_t leng
  * path: the folder of the stage of index.
  */
 rr_status_t rr_srvsnap_stage(struct rr_server *srv, uint64_t index);
+/* Delete a file, or a folder with everything in it. Missing is fine. */
+void rr_srvsnap_remove_tree(char *path);
+
 rr_status_t rr_srvsnap_stage_add(const struct rr_server *srv, rr_snapshot_t *s);
 void rr_srvsnap_stage_wipe(struct rr_server *srv);
 void rr_srvsnap_stage_clean(struct rr_server *srv);

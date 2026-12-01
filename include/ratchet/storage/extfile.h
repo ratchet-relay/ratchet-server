@@ -49,6 +49,15 @@ rr_status_t rr_extfile_version(const char *base, const char *ext, const char *na
 rr_status_t rr_extfile_wrapped_key(const char *path, uint8_t wrapped[RR_WRAPPED_KEY_BYTES],
                                    bool *sealed);
 
+/*
+ * Replace the wrapped key of the sealed file at path and make the CRC right again, so a node with
+ * another KEK can open it. The data is not touched, and the key is not in the AAD. RR_ERR_INVALID
+ * for a plain file, RR_ERR_CORRUPT for a bad head or CRC, RR_ERR_NOT_FOUND for no file. Not atomic:
+ * for a file that no reader has yet.
+ */
+rr_status_t rr_extfile_set_wrapped_key(const char *path,
+                                       const uint8_t wrapped[RR_WRAPPED_KEY_BYTES]);
+
 /* A file that is not there is not an error. */
 rr_status_t rr_extfile_remove(const char *base, const char *ext, const char *name);
 
