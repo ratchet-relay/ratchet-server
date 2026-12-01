@@ -264,6 +264,8 @@ static int test_wrapped_key(void)
 	uint8_t other[RR_KEY_BYTES];
 	uint8_t wrapped[RR_WRAPPED_KEY_BYTES];
 	uint8_t key[RR_KEY_BYTES];
+	uint8_t *got = NULL;
+	size_t len = 0;
 	bool sealed = true;
 	rr_file_t f;
 
@@ -277,8 +279,21 @@ static int test_wrapped_key(void)
 	CHECK(rr_crypto_unwrap_key(kek, wrapped, key) == RR_OK);
 	CHECK(rr_crypto_unwrap_key(other, wrapped, key) != RR_OK);
 
+	/* The key wrapped again under another KEK: only that KEK opens the file, and the data is the
+	 * same. */
+	CHECK(rr_extblob_wrapped_key(FILE_A, wrapped, &sealed) == RR_OK && sealed);
+	CHECK(rr_crypto_unwrap_key(kek, wrapped, key) == RR_OK);
+	CHECK(rr_crypto_wrap_key(other, key, wrapped) == RR_OK);
+	CHECK(rr_extblob_set_wrapped_key(FILE_A, wrapped) == RR_OK);
+	CHECK(rr_extblob_read(BASE, 7, "alpha", other, &got, &len) == RR_OK && len == 8 &&
+	      memcmp(got, "abcdefgh", 8) == 0);
+	rr_free(got);
+	CHECK(rr_extblob_read(BASE, 7, "alpha", kek, &got, &len) == RR_ERR_CRYPTO);
+	CHECK(rr_extblob_set_wrapped_key(BASE "/none.ext", wrapped) == RR_ERR_NOT_FOUND);
+
 	CHECK(rr_extblob_write(BASE, 7, "alpha", NULL, (const uint8_t *) "abcdefgh", 8) == RR_OK);
 	CHECK(rr_extblob_wrapped_key(FILE_A, wrapped, &sealed) == RR_OK && !sealed);
+	CHECK(rr_extblob_set_wrapped_key(FILE_A, wrapped) == RR_ERR_INVALID);
 
 	/* A file that is too short, and a head that is wrong. */
 	CHECK(rr_file_open(BASE "/short.ext", RR_FILE_WRITE | RR_FILE_CREATE, &f) == RR_OK);

@@ -172,7 +172,7 @@ static rr_status_t link_one(const char *rel, void *ctx)
 
 static rr_status_t remove_entry(const char *name, void *ctx);
 
-static void remove_tree(char *path)
+void rr_srvsnap_remove_tree(char *path)
 {
 	rr_path_kind_t kind = RR_PATH_OTHER;
 
@@ -195,7 +195,7 @@ static rr_status_t remove_entry(const char *name, void *ctx)
 	char child[STAGE_PATH_MAX];
 
 	if (snprintf(child, sizeof(child), "%s/%s", (const char *) ctx, name) < (int) sizeof(child)) {
-		remove_tree(child);
+		rr_srvsnap_remove_tree(child);
 	}
 
 	return RR_OK;
@@ -217,7 +217,7 @@ static rr_status_t clean_entry(const char *name, void *ctx)
 	}
 
 	if (snprintf(path, sizeof(path), "%s/%s", k->root, name) < (int) sizeof(path)) {
-		remove_tree(path);
+		rr_srvsnap_remove_tree(path);
 	}
 
 	return RR_OK;
@@ -243,7 +243,7 @@ void rr_srvsnap_stage_wipe(struct rr_server *srv)
 	char root[STAGE_PATH_MAX];
 
 	if (srv->cfg.global.datadir[0] != '\0' && stage_root(srv, root, sizeof(root)) == RR_OK) {
-		remove_tree(root);
+		rr_srvsnap_remove_tree(root);
 	}
 
 	srv->stage_index = 0;
@@ -271,7 +271,7 @@ rr_status_t rr_srvsnap_stage(struct rr_server *srv, uint64_t index)
 		return RR_ERR_INVALID;
 	}
 
-	remove_tree(c.dst_root);
+	rr_srvsnap_remove_tree(c.dst_root);
 
 	rr_status_t st = walk_dir(c.src_root, "extensions", 0, link_one, &c);
 
@@ -281,7 +281,7 @@ rr_status_t rr_srvsnap_stage(struct rr_server *srv, uint64_t index)
 	}
 
 	if (st != RR_OK) {
-		remove_tree(c.dst_root);
+		rr_srvsnap_remove_tree(c.dst_root);
 		RR_LOG_ERROR("snapshot: cannot stage the extension files for index %llu (datadir = %s), "
 		             "status %d",
 		             (unsigned long long) index, srv->cfg.global.datadir, (int) st);

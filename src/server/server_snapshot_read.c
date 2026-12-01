@@ -18,7 +18,7 @@ static void put_head(const rr_snapshot_t *s, uint8_t out[RR_SNAPSHOT_HEAD_BYTES]
 	rr_put_le64(out + 16, s->term);
 	rr_put_le64(out + 24, s->meta_len);
 	rr_put_le32(out + 32, (uint32_t) s->file_count);
-	rr_put_le32(out + 36, 0);
+	rr_put_le32(out + 36, s->group_id);
 	rr_put_le32(out + 40, rr_crc32c(out, 40));
 }
 

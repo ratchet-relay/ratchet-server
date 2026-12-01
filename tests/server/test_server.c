@@ -16,6 +16,7 @@
 #include "ratchet/platform/thread.h"
 #include "ratchet/server/server.h"
 #include "ratchet/server/snapshot.h"
+#include "ratchet/server/snapshot_recv.h"
 #include "ratchet/storage/extblob.h"
 #include "ratchet/storage/extfile.h"
 #include "ratchet/storage/metafile.h"
@@ -1681,7 +1682,8 @@ static int stream_verify(const rr_snapshot_t *s)
 	CHECK(rr_get_le32(st) == RR_SNAPSHOT_MAGIC && rr_get_le32(st + 4) == RR_SNAPSHOT_VERSION);
 	CHECK(rr_get_le64(st + 8) == s->index && rr_get_le64(st + 16) == s->term);
 	CHECK(rr_get_le64(st + 24) == s->meta_len && rr_get_le32(st + 32) == s->file_count);
-	CHECK(rr_get_le32(st + 36) == 0 && rr_get_le32(st + 40) == rr_crc32c(st, 40));
+	CHECK(s->group_id != 0 && rr_get_le32(st + 36) == s->group_id);
+	CHECK(rr_get_le32(st + 40) == rr_crc32c(st, 40));
 	CHECK(memcmp(st + RR_SNAPSHOT_HEAD_BYTES, s->meta, s->meta_len) == 0);
 
 	uint64_t pos = RR_SNAPSHOT_HEAD_BYTES + s->meta_len;
@@ -2080,9 +2082,330 @@ static int test_snapshot_stage_sealed(void)
 	return 0;
 }
 
+#define RECV ROOT "/snapshot-in"
+
+/* The bytes of the record that comes before the data of a file in the stream. */
+static uint64_t rec_len(const rr_snapshot_file_t *f)
+{
+	return 2u + f->name_len + 8u + 1u +
+	       ((f->flags & RR_SNAPSHOT_FILE_ENCRYPTED) != 0 ? RR_KEY_BYTES : 0u);
+}
+
+/* Feed the stream in chunks. *st is the status of the first feed that failed, else RR_OK. */
+static void feed_all(rr_snapshot_recv_t *r, const uint8_t *buf, size_t len, size_t chunk,
+                     rr_status_t *st)
+{
+	*st = RR_OK;
+
+	while (*st == RR_OK && rr_snapshot_recv_next_offset(r) < len) {
+		size_t off = (size_t) rr_snapshot_recv_next_offset(r);
+		size_t n = len - off < chunk ? len - off : chunk;
+
+		*st = rr_snapshot_recv_feed(r, off, buf + off, n, off + n == len);
+	}
+}
+
+/* The leader file and the staged copy: same bytes, except a header that has the new key. */
+static int same_file(const char *src, const char *dst, uint64_t len, const uint8_t *dek,
+                     const uint8_t *joiner_kek)
+{
+	static uint8_t a[1u << 16];
+	static uint8_t b[1u << 16];
+	size_t na = 0;
+	size_t nb = 0;
+	rr_file_t fa;
+	rr_file_t fb;
+
+	CHECK(len <= sizeof(a) - 1u);
+	CHECK(rr_file_open(src, RR_FILE_READ, &fa) == RR_OK &&
+	      rr_file_open(dst, RR_FILE_READ, &fb) == RR_OK);
+	CHECK(rr_file_pread(&fa, a, (size_t) len, 0, &na) == RR_OK && na == len);
+	CHECK(rr_file_pread(&fb, b, (size_t) len + 1u, 0, &nb) == RR_OK && nb == len);
+	rr_file_close(&fa);
+	rr_file_close(&fb);
+
+	if (dek == NULL) {
+		CHECK(memcmp(a, b, (size_t) len) == 0);
+		return 0;
+	}
+
+	rr_file_header_t ha;
+	rr_file_header_t hb;
+	uint8_t key[RR_KEY_BYTES];
+
+	CHECK(memcmp(a + RR_FILE_HEADER_BYTES, b + RR_FILE_HEADER_BYTES,
+	             (size_t) len - RR_FILE_HEADER_BYTES) == 0);
+	CHECK(rr_file_header_decode(a, &ha) == RR_OK && rr_file_header_decode(b, &hb) == RR_OK);
+	CHECK(ha.topic_id == hb.topic_id && ha.base_offset == hb.base_offset && ha.flags == hb.flags);
+	CHECK(memcmp(ha.wrapped_dek, hb.wrapped_dek, sizeof(ha.wrapped_dek)) != 0);
+	CHECK(rr_crypto_unwrap_key(joiner_kek, hb.wrapped_dek, key) == RR_OK &&
+	      memcmp(key, dek, RR_KEY_BYTES) == 0);
+	return 0;
+}
+
+static int check_received(const rr_snapshot_t *s, const uint8_t *joiner_kek)
+{
+	static uint8_t meta[1u << 16];
+	size_t n = 0;
+	rr_file_t f;
+	char src[400];
+	char dst[400];
+
+	CHECK(rr_file_open(RECV "/meta.mta", RR_FILE_READ, &f) == RR_OK);
+	CHECK(rr_file_pread(&f, meta, sizeof(meta), 0, &n) == RR_OK && n == s->meta_len);
+	rr_file_close(&f);
+	CHECK(memcmp(meta, s->meta, n) == 0);
+
+	for (size_t i = 0; i < s->file_count; i++) {
+		const rr_snapshot_file_t *sf = &s->files[i];
+		bool enc = (sf->flags & RR_SNAPSHOT_FILE_ENCRYPTED) != 0;
+
+		if ((sf->flags & RR_SNAPSHOT_FILE_STAGED) != 0) {
+			snprintf(src, sizeof(src), "%s/%llu/%.*s", STAGE_ROOT, (unsigned long long) s->index,
+			         (int) sf->name_len, rr_snapshot_file_name(s, i));
+			snprintf(dst, sizeof(dst), "%s/%.*s", RECV, (int) sf->name_len,
+			         rr_snapshot_file_name(s, i));
+
+			if (!enc) {
+				CHECK(same_file(src, dst, sf->length, NULL, NULL) == 0);
+			}
+
+			continue;
+		}
+
+		snprintf(src, sizeof(src), "%s/%.*s", TOPICS, (int) sf->name_len,
+		         rr_snapshot_file_name(s, i));
+		snprintf(dst, sizeof(dst), "%s/topics/%.*s", RECV, (int) sf->name_len,
+		         rr_snapshot_file_name(s, i));
+		CHECK(same_file(src, dst, sf->length, enc ? sf->dek : NULL, joiner_kek) == 0);
+	}
+
+	return 0;
+}
+
+/* Feed a changed copy of the stream: it must fail with want and stay failed. */
+static int refused(const uint8_t *bad, size_t len, const uint8_t *kek, rr_status_t want)
+{
+	rr_snapshot_recv_t *r = NULL;
+	rr_status_t st = RR_OK;
+
+	CHECK(rr_snapshot_recv_open(RECV, 1, kek, &r) == RR_OK);
+	feed_all(r, bad, len, 4096, &st);
+	CHECK(st == want && !rr_snapshot_recv_done(r));
+	CHECK(rr_snapshot_recv_feed(r, rr_snapshot_recv_next_offset(r), bad, 1, false) == want);
+	rr_snapshot_recv_close(r);
+	return 0;
+}
+
+static int test_snapshot_recv(bool encrypted)
+{
+	static rr_config_t cfg;
+	static uint8_t stream[1u << 20];
+	static uint8_t bad[1u << 20];
+	static const size_t chunks[] = {1u << 20, 1000, 7, 1};
+	rr_server_t *srv = NULL;
+	const rr_snapshot_t *s = NULL;
+	rr_snapshot_recv_t *r = NULL;
+	rr_status_t st = RR_OK;
+	uint8_t leader_kek[RR_KEY_BYTES];
+	uint8_t joiner_kek[RR_KEY_BYTES];
+	const uint8_t *jk = encrypted ? joiner_kek : NULL;
+	uint32_t id = 0;
+	size_t len = 0;
+	char blob_name[128];
+
+	CHECK(snap_server(&cfg, encrypted, &srv, &id, 0) == 0);
+	CHECK(rr_crypto_random(joiner_kek, sizeof(joiner_kek)) == RR_OK);
+
+	if (encrypted) {
+		CHECK(rr_crypto_load_kek(KEK, leader_kek) == RR_OK);
+	}
+
+	CHECK(rr_extblob_write(ROOT, id, STAGE_EXT, encrypted ? leader_kek : NULL,
+	                       (const uint8_t *) "one-blob", 8) == RR_OK);
+	CHECK(rr_extfile_write(ROOT, STAGE_EXT, "f1", 1, encrypted ? leader_kek : NULL,
+	                       (const uint8_t *) "alpha-file", 10) == RR_OK);
+	CHECK(rr_extfile_write(ROOT, STAGE_EXT, "f2", 1, NULL, (const uint8_t *) "plain", 5) == RR_OK);
+	CHECK(commit_to_topic(srv, id, 100, 100) == 0 && tick_for(srv, 300) == 0);
+	CHECK(rr_snapshot_acquire(srv, &s) == RR_OK && staged_count(s) == 3);
+	CHECK(read_stream(srv, s, 1u << 20) == 0 && stream_verify(s) == 0);
+	len = (size_t) s->stream_len;
+	CHECK(len < sizeof(stream));
+	memcpy(stream, g_stream, len);
+	snprintf(blob_name, sizeof(blob_name), "extensions/" STAGE_EXT "/topics/%u/state.ext",
+	         (unsigned) id);
+
+	/* The same result at every chunk size, with the keys wrapped under the key of the joiner. */
+	for (size_t c = 0; c < sizeof(chunks) / sizeof(chunks[0]); c++) {
+		uint8_t *got = NULL;
+		size_t got_len = 0;
+		uint32_t version = 0;
+
+		CHECK(rr_snapshot_recv_open(RECV, 1, jk, &r) == RR_OK);
+		feed_all(r, stream, len, chunks[c], &st);
+		CHECK(st == RR_OK && rr_snapshot_recv_done(r));
+		CHECK(rr_snapshot_recv_index(r) == s->index && rr_snapshot_recv_term(r) == s->term);
+		CHECK(rr_snapshot_recv_meta(r) != NULL &&
+		      rr_snapshot_recv_meta(r)->applied_index == s->index);
+		CHECK(check_received(s, jk) == 0);
+
+		if (encrypted) {
+			CHECK(rr_extblob_read(RECV, id, STAGE_EXT, joiner_kek, &got, &got_len) == RR_OK &&
+			      got_len == 8 && memcmp(got, "one-blob", 8) == 0);
+			rr_free(got);
+			CHECK(rr_extfile_read(RECV, STAGE_EXT, "f1", &version, joiner_kek, &got, &got_len) ==
+			          RR_OK &&
+			      got_len == 10 && memcmp(got, "alpha-file", 10) == 0);
+			rr_free(got);
+			CHECK(rr_extblob_read(RECV, id, STAGE_EXT, leader_kek, &got, &got_len) ==
+			      RR_ERR_CRYPTO);
+		}
+
+		CHECK(rr_extfile_read(RECV, STAGE_EXT, "f2", &version, NULL, &got, &got_len) == RR_OK &&
+		      got_len == 5);
+		rr_free(got);
+
+		/* A feed after the end. */
+		CHECK(rr_snapshot_recv_feed(r, len, stream, 1, true) == RR_ERR_CORRUPT);
+		rr_snapshot_recv_close(r);
+	}
+
+	/* A chunk at the wrong offset changes nothing: the next offset says where to go on. */
+	CHECK(rr_snapshot_recv_open(RECV, 1, jk, &r) == RR_OK);
+	CHECK(rr_snapshot_recv_feed(r, 0, stream, 100, false) == RR_OK);
+	CHECK(rr_snapshot_recv_feed(r, 90, stream + 90, 50, false) == RR_ERR_CONFLICT);
+	CHECK(rr_snapshot_recv_feed(r, 200, stream + 200, 50, false) == RR_ERR_CONFLICT);
+	CHECK(rr_snapshot_recv_next_offset(r) == 100);
+	feed_all(r, stream, len, 333, &st);
+	CHECK(st == RR_OK && rr_snapshot_recv_done(r) && check_received(s, jk) == 0);
+	rr_snapshot_recv_close(r);
+
+	/* A stream that is cut short is not done, and a last chunk before the end is refused. */
+	CHECK(rr_snapshot_recv_open(RECV, 1, jk, &r) == RR_OK);
+	CHECK(rr_snapshot_recv_feed(r, 0, stream, len - 1, false) == RR_OK &&
+	      !rr_snapshot_recv_done(r));
+	CHECK(rr_snapshot_recv_feed(r, len - 1, stream + len - 1, 1, true) == RR_OK &&
+	      rr_snapshot_recv_done(r));
+	rr_snapshot_recv_close(r);
+	CHECK(rr_snapshot_recv_open(RECV, 1, jk, &r) == RR_OK);
+	CHECK(rr_snapshot_recv_feed(r, 0, stream, len / 2, true) == RR_ERR_CORRUPT);
+	CHECK(rr_snapshot_recv_feed(r, len / 2, stream + len / 2, 1, false) == RR_ERR_CORRUPT);
+	rr_snapshot_recv_close(r);
+
+	/* Another group, and every byte of the head changed: each is refused and stays refused. */
+	CHECK(rr_snapshot_recv_open(RECV, 2, jk, &r) == RR_OK);
+	feed_all(r, stream, len, 4096, &st);
+	CHECK(st == RR_ERR_INVALID);
+	rr_snapshot_recv_close(r);
+
+	for (size_t at = 0; at < RR_SNAPSHOT_HEAD_BYTES; at++) {
+		memcpy(bad, stream, len);
+		bad[at] ^= 0x01;
+		CHECK(refused(bad, len, jk, RR_ERR_CORRUPT) == 0);
+	}
+
+	/* The first segment file: its path, a flag that does not exist, its header. */
+	{
+		const rr_snapshot_file_t *f0 = &s->files[0];
+
+		CHECK((f0->flags & RR_SNAPSHOT_FILE_STAGED) == 0);
+
+		memcpy(bad, stream, len);
+		bad[f0->stream_off + 2u] ^= 0x01;
+		CHECK(refused(bad, len, jk, RR_ERR_CORRUPT) == 0);
+
+		memcpy(bad, stream, len);
+		bad[f0->stream_off + 2u + f0->name_len - 6u] ^= 0x01;
+		CHECK(refused(bad, len, jk, RR_ERR_CORRUPT) == 0);
+
+		memcpy(bad, stream, len);
+		bad[f0->stream_off + 2u + f0->name_len + 8u] |= 0x80;
+		CHECK(refused(bad, len, jk, RR_ERR_CORRUPT) == 0);
+
+		memcpy(bad, stream, len);
+		bad[f0->stream_off + rec_len(f0) + 28u] ^= 0x01;
+		CHECK(refused(bad, len, jk, RR_ERR_CORRUPT) == 0);
+
+		/* A header with a good CRC that belongs to another topic, or to another base. */
+		for (int k = 0; k < 2; k++) {
+			uint8_t *hdr = bad + f0->stream_off + rec_len(f0);
+			rr_file_header_t h;
+
+			memcpy(bad, stream, len);
+			CHECK(rr_file_header_decode(hdr, &h) == RR_OK);
+			h.topic_id += k == 0 ? 1u : 0u;
+			h.base_offset += k == 1 ? 1u : 0u;
+			rr_file_header_encode(&h, hdr);
+			CHECK(refused(bad, len, jk, RR_ERR_CORRUPT) == 0);
+		}
+
+		/* A header that says encrypted when the record and the topic say plain, and back. */
+		memcpy(bad, stream, len);
+		{
+			uint8_t *hdr = bad + f0->stream_off + rec_len(f0);
+			rr_file_header_t h;
+
+			CHECK(rr_file_header_decode(hdr, &h) == RR_OK);
+			h.flags ^= RR_FILE_FLAG_ENCRYPTED;
+			rr_file_header_encode(&h, hdr);
+			CHECK(refused(bad, len, jk, RR_ERR_CORRUPT) == 0);
+		}
+	}
+
+	/* A path that is listed twice: file 1 gets the path of file 0. */
+	CHECK(s->files[1].name_len == s->files[0].name_len &&
+	      (s->files[1].flags & RR_SNAPSHOT_FILE_STAGED) == 0);
+	memcpy(bad, stream, len);
+	memcpy(bad + s->files[1].stream_off + 2u, bad + s->files[0].stream_off + 2u,
+	       s->files[0].name_len);
+	CHECK(refused(bad, len, jk, RR_ERR_CORRUPT) == 0);
+
+	if (encrypted) {
+		const rr_snapshot_file_t *bf = NULL;
+
+		for (size_t i = 0; i < s->file_count; i++) {
+			if ((s->files[i].flags & RR_SNAPSHOT_FILE_STAGED) != 0 &&
+			    s->files[i].name_len == strlen(blob_name) &&
+			    memcmp(rr_snapshot_file_name(s, i), blob_name, s->files[i].name_len) == 0) {
+				bf = &s->files[i];
+			}
+		}
+
+		CHECK(bf != NULL);
+
+		/* A damaged byte in a sealed staged file: the CRC refuses it. */
+		memcpy(bad, stream, len);
+		bad[bf->stream_off + rec_len(bf) + bf->length - 6u] ^= 0x01;
+		CHECK(refused(bad, len, jk, RR_ERR_CORRUPT) == 0);
+
+		/* An encrypted file and no KEK on this node. */
+		CHECK(refused(stream, len, NULL, RR_ERR_INVALID) == 0);
+	}
+
+	/* The staged path: a byte of "extensions". */
+	for (size_t i = 0; i < s->file_count; i++) {
+		if ((s->files[i].flags & RR_SNAPSHOT_FILE_STAGED) != 0) {
+			memcpy(bad, stream, len);
+			bad[s->files[i].stream_off + 2u] ^= 0x01;
+			CHECK(refused(bad, len, jk, RR_ERR_CORRUPT) == 0);
+			break;
+		}
+	}
+
+	rr_snapshot_recv_wipe(RECV);
+
+	rr_path_kind_t kind;
+
+	CHECK(rr_path_kind(RECV, &kind) == RR_ERR_NOT_FOUND);
+	rr_snapshot_release(srv);
+	rr_server_destroy(srv);
+	return 0;
+}
+
 int main(void)
 {
-	if (test_snapshot_stage_sealed() != 0 || test_snapshot_stream(false) != 0 ||
+	if (test_snapshot_recv(false) != 0 || test_snapshot_recv(true) != 0 ||
+	    test_snapshot_stage_sealed() != 0 || test_snapshot_stream(false) != 0 ||
 	    test_snapshot_stream(true) != 0 || test_snapshot_pin() != 0 || test_snapshot_stage() != 0 ||
 	    test_snapshot(false) != 0 || test_snapshot(true) != 0 || test_ext_precheck() != 0 ||
 	    test_start_twice(false) != 0 || test_start_twice(true) != 0 ||
