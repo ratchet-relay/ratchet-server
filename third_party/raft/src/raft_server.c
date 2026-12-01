@@ -388,7 +388,8 @@ void raft_handle_apply_cfg_change(raft_server_t* me, raft_entry_t* ety, raft_ind
             raft_node_set_addition_committed(node, 1);
             break;
         case RAFT_LOGTYPE_REMOVE_NODE:
-            if (node) {
+            /* The own node is never freed: the user stops on a real removal of this node. */
+            if (node && node != me->node) {
                 raft_remove_node(me, node);
             }
             break;

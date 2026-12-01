@@ -7,6 +7,30 @@
 #include "ratchet/core/mem.h"
 #include "ratchet/format/txlog_entry.h"
 
+/* A log that is replayed can hold the removal of this node and its later return: not a removal. */
+static bool later_readd(rr_consensus_t *c, uint64_t idx)
+{
+	uint64_t last = (uint64_t) raft_get_current_idx(c->raft);
+	bool found = false;
+
+	for (uint64_t i = idx + 1; i <= last && !found; i++) {
+		raft_entry_t *e = rr_cons_get(c, i);
+		rr_consensus_entry_t view;
+		rr_config_change_t ch;
+
+		if (e == NULL) {
+			break;
+		}
+
+		found = rr_cons_entry_view(e, i, &view) && view.kind == RR_TXLOG_CONFIG &&
+		        rr_config_payload_decode(view.payload, view.payload_len, &ch) == RR_OK &&
+		        ch.node_id == c->self_id && ch.op != RR_CONFIG_REMOVE;
+		raft_entry_release(e);
+	}
+
+	return found;
+}
+
 static int cb_applylog(raft_server_t *raft, void *udata, raft_entry_t *ety, raft_index_t idx)
 {
 	rr_consensus_t *c = udata;
@@ -25,7 +49,8 @@ static int cb_applylog(raft_server_t *raft, void *udata, raft_entry_t *ety, raft
 			return RAFT_ERR_SHUTDOWN;
 		}
 
-		if (rr_cons_members_apply(c, &ch) != RR_OK) {
+		if (rr_cons_members_apply(c, &ch) != RR_OK &&
+		    !(ch.op == RR_CONFIG_REMOVE && later_readd(c, (uint64_t) idx))) {
 			RR_LOG_ERROR("this node was removed from the group");
 			return RAFT_ERR_SHUTDOWN;
 		}
