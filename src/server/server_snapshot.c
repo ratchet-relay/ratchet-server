@@ -9,11 +9,12 @@
 #include "ratchet/server/snapshot.h"
 #include "ratchet/storage/metafile.h"
 #include "ratchet/storage/segment_files.h"
+#include "server_snapshot_internal.h"
 #include "server_state_internal.h"
 
 #define SNAP_PATH_MAX (RR_PATH_MAX + RR_TOPIC_NAME_MAX + 48)
 
-_Static_assert(sizeof(rr_snapshot_file_t) == 48, "a manifest entry is 48 bytes");
+_Static_assert(sizeof(rr_snapshot_file_t) == 56, "a manifest entry is 56 bytes");
 
 static rr_status_t grow(void **buf, size_t *cap, size_t need, size_t unit, size_t first)
 {
@@ -62,6 +63,7 @@ static rr_status_t add_file(rr_snapshot_t *s, const char *rel, uint64_t length, 
 
 	memset(f, 0, sizeof(*f));
 	f->length = length;
+	f->stream_off = s->stream_len;
 	f->name_off = (uint32_t) s->names_len;
 	f->name_len = (uint16_t) len;
 	memcpy(s->names + s->names_len, rel, len);
@@ -72,6 +74,7 @@ static rr_status_t add_file(rr_snapshot_t *s, const char *rel, uint64_t length, 
 		memcpy(f->dek, dek, RR_KEY_BYTES);
 	}
 
+	s->stream_len += rr_srvsnap_record_len(f) + length;
 	s->file_count++;
 
 	return RR_OK;
@@ -330,6 +333,7 @@ rr_status_t rr_snapshot_build(rr_server_t *srv, rr_snapshot_t *out)
 
 	if (st == RR_OK) {
 		st = read_meta_bytes(srv, out);
+		out->stream_len = RR_SNAPSHOT_HEAD_BYTES + out->meta_len;
 	}
 
 	for (size_t i = 0; i < m.topic_count && st == RR_OK; i++) {
@@ -360,4 +364,63 @@ void rr_snapshot_free(rr_snapshot_t *s)
 const char *rr_snapshot_file_name(const rr_snapshot_t *s, size_t i)
 {
 	return s->names + s->files[i].name_off;
+}
+
+rr_status_t rr_snapshot_acquire(rr_server_t *srv, const rr_snapshot_t **out)
+{
+	if (srv->snap != NULL && srv->snap->index != rr_consensus_snapshot_index(srv->consensus)) {
+		rr_snapshot_release(srv);
+	}
+
+	if (srv->snap == NULL) {
+		rr_snapshot_t *s = RR_NEW(RR_MEM_SNAPSHOT, rr_snapshot_t);
+
+		if (s == NULL) {
+			return RR_ERR_NOMEM;
+		}
+
+		rr_status_t st = rr_snapshot_build(srv, s);
+
+		if (st != RR_OK) {
+			rr_free(s);
+
+			return st;
+		}
+
+		srv->snap = s;
+	}
+
+	*out = srv->snap;
+
+	return RR_OK;
+}
+
+void rr_snapshot_release(rr_server_t *srv)
+{
+	if (srv->snap != NULL) {
+		rr_snapshot_free(srv->snap);
+		rr_free(srv->snap);
+		srv->snap = NULL;
+	}
+}
+
+bool rr_srvsnap_pinned(const struct rr_server *srv, const char *topic, uint32_t part, uint64_t base)
+{
+	char rel[SNAP_PATH_MAX];
+
+	if (srv->snap == NULL || rr_segment_file_path(topic, part, base, rel, sizeof(rel)) != RR_OK) {
+		return false;
+	}
+
+	size_t len = strlen(rel);
+
+	for (size_t i = 0; i < srv->snap->file_count; i++) {
+		const rr_snapshot_file_t *f = &srv->snap->files[i];
+
+		if (f->name_len == len && memcmp(rr_snapshot_file_name(srv->snap, i), rel, len) == 0) {
+			return true;
+		}
+	}
+
+	return false;
 }
