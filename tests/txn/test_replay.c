@@ -368,6 +368,38 @@ static int append_raw(rr_txlog_t *log, uint8_t kind, const uint8_t *payload, siz
 	return 0;
 }
 
+/* A log that a snapshot started: empty, first index 5, with the checkpoint at applied index 4. */
+static int test_log_from_snapshot(void)
+{
+	rr_replay_result_t res;
+	rr_txlog_t *log = NULL;
+	rr_txlog_config_t cfg = {0};
+
+	cfg.dir = LOG2_DIR;
+	cfg.group_id = GROUP;
+	cfg.file_bytes = 0;
+
+	CHECK(rr_txlog_install(&cfg, 4, 2) == RR_OK && open_log(LOG2_DIR, 0, &log) == 0);
+	CHECK(rr_txlog_first_index(log) == 5 && rr_txlog_last_index(log) == 4);
+	CHECK(run(log, 1, &res) == RR_OK);
+	CHECK(res.entries_applied == 0 && check_state(&res, 4) == 0);
+	rr_replay_result_free(&res);
+	rr_txlog_close(log);
+	rm_dir(LOG2_DIR);
+
+	/* A log that ends below the applied index, and one that starts after the next entry. */
+	CHECK(rr_txlog_install(&cfg, 3, 2) == RR_OK && open_log(LOG2_DIR, 0, &log) == 0);
+	CHECK(run(log, 1, &res) == RR_ERR_CORRUPT);
+	rr_txlog_close(log);
+	rm_dir(LOG2_DIR);
+	CHECK(rr_txlog_install(&cfg, 6, 2) == RR_OK && open_log(LOG2_DIR, 0, &log) == 0);
+	CHECK(append_raw(log, RR_TXLOG_COMMIT, payloads[1], payload_lens[1], 7) == 0);
+	CHECK(run(log, 1, &res) == RR_ERR_CORRUPT);
+	rr_txlog_close(log);
+	rm_dir(LOG2_DIR);
+	return 0;
+}
+
 static int test_prepared_across_restart(void)
 {
 	static uint8_t prep[4096];
@@ -440,7 +472,8 @@ static int test_prepared_across_restart(void)
 int main(void)
 {
 	if (build_payloads() != 0 || test_normal_and_crash_points() != 0 ||
-	    test_refuse_to_start() != 0 || test_prepared_across_restart() != 0) {
+	    test_log_from_snapshot() != 0 || test_refuse_to_start() != 0 ||
+	    test_prepared_across_restart() != 0) {
 		close_segments();
 		rr_txlog_close(log_main);
 		clean();

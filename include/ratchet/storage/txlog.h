@@ -39,6 +39,13 @@ typedef struct rr_txlog_config {
 rr_status_t rr_txlog_open(const rr_txlog_config_t *cfg, rr_txlog_t **out);
 void rr_txlog_close(rr_txlog_t *log);
 
+/*
+ * Start a log at a snapshot: the folder must hold no log file (else RR_ERR_CONFLICT). The result
+ * is an empty log with first index index + 1, last index index and last term term, which is the
+ * term of entry index. Index and term must not be 0. A later open finds the same state.
+ */
+rr_status_t rr_txlog_install(const rr_txlog_config_t *cfg, uint64_t index, uint64_t term);
+
 /* A new log has first index 1 and last index 0. The log is empty when first is above last. */
 uint64_t rr_txlog_first_index(const rr_txlog_t *log);
 uint64_t rr_txlog_last_index(const rr_txlog_t *log);

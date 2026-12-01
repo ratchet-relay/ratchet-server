@@ -904,6 +904,113 @@ static int test_largest_entry(const uint8_t *kek)
 	return 0;
 }
 
+static int install_at(const uint8_t *kek, uint64_t file_bytes, uint64_t index, uint64_t term)
+{
+	rr_txlog_config_t cfg;
+
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.dir = DIR_NAME;
+	cfg.group_id = GROUP;
+	cfg.file_bytes = file_bytes != 0 ? file_bytes : TEST_FILE;
+	cfg.kek = kek;
+	return (int) rr_txlog_install(&cfg, index, term);
+}
+
+/* A log that a snapshot started: empty, first index X + 1, the term of X before any entry. */
+static int test_install(const uint8_t *kek)
+{
+	rr_txlog_t *log;
+	rr_txlog_entry_t e;
+	firsts_t f;
+	char path[256];
+	size_t len;
+
+	clean();
+	CHECK(install_at(kek, 0, 0, 5) == RR_ERR_INVALID &&
+	      install_at(kek, 0, 100, 0) == RR_ERR_INVALID);
+	CHECK(install_at(kek, 0, 100, 5) == RR_OK);
+	list_firsts(&f);
+	CHECK(f.n == 1 && f.v[0] == 101);
+
+	/* The state is the same after an open, and before and after a restart. */
+	for (int round = 0; round < 2; round++) {
+		CHECK(open_log(kek, 0, &log) == 0);
+		CHECK(rr_txlog_first_index(log) == 101 && rr_txlog_last_index(log) == 100);
+		CHECK(rr_txlog_last_term(log) == 5 && rr_txlog_synced_index(log) == 100);
+		CHECK(rr_txlog_read(log, 100, &rbuf, &e) == RR_ERR_NOT_FOUND);
+		CHECK(rr_txlog_read(log, 101, &rbuf, &e) == RR_ERR_NOT_FOUND);
+		rr_txlog_close(log);
+	}
+
+	/* The term of X is a floor, and the entries continue at X + 1. */
+	CHECK(open_log(kek, 0, &log) == 0);
+	{
+		rr_txlog_entry_t low = {.term = 4, .kind = RR_TXLOG_NOOP};
+		uint64_t first = 0;
+
+		CHECK(rr_txlog_append(log, &low, 1, &first) == RR_ERR_INVALID);
+	}
+	CHECK(append_n(log, 3, 5) == 0 && append_n(log, 2, 6) == 0 && rr_txlog_sync(log) == RR_OK);
+	CHECK(rr_txlog_first_index(log) == 101 && rr_txlog_last_index(log) == 105);
+	CHECK(check_all(log) == 0);
+	rr_txlog_close(log);
+	CHECK(open_log(kek, 0, &log) == 0);
+	CHECK(rr_txlog_first_index(log) == 101 && rr_txlog_last_index(log) == 105);
+	CHECK(rr_txlog_last_term(log) == 6 && check_all(log) == 0);
+	rr_txlog_close(log);
+
+	/* A folder that holds a log refuses an install and keeps its files. */
+	CHECK(install_at(kek, 0, 200, 9) == RR_ERR_CONFLICT);
+	list_firsts(&f);
+	CHECK(f.n == 1 && f.v[0] == 101);
+
+	/* Several files: only the first has the base term, and a restart keeps the chain. */
+	clean();
+	CHECK(install_at(kek, SMALL_FILE, 40, 3) == RR_OK);
+	CHECK(open_log(kek, SMALL_FILE, &log) == 0);
+
+	for (int i = 0; i < 12; i++) {
+		CHECK(append_n(log, 4, 3) == 0);
+	}
+
+	CHECK(rr_txlog_sync(log) == RR_OK);
+	rr_txlog_close(log);
+	list_firsts(&f);
+	CHECK(f.n > 2 && f.v[0] == 41);
+	CHECK(open_log(kek, SMALL_FILE, &log) == 0);
+	CHECK(rr_txlog_first_index(log) == 41 && rr_txlog_last_index(log) == 88);
+	CHECK(rr_txlog_last_term(log) == 3 && check_all(log) == 0);
+	rr_txlog_close(log);
+
+	/* A crash while the file was made leaves a zero header: the file goes, the log is empty. */
+	clean();
+	CHECK(install_at(kek, 0, 100, 5) == RR_OK);
+	file_path(path, sizeof(path), 101);
+	memset(work, 0, RR_FILE_HEADER_BYTES);
+	CHECK(store_file(path, work, RR_FILE_HEADER_BYTES) == 0);
+	CHECK(open_log(kek, 0, &log) == 0);
+	CHECK(rr_txlog_first_index(log) == 1 && rr_txlog_last_index(log) == 0);
+	CHECK(rr_txlog_last_term(log) == 0 && file_count() == 0);
+	rr_txlog_close(log);
+
+	/* A damaged header is refused, and the term is covered by its CRC. */
+	clean();
+	CHECK(install_at(kek, 0, 100, 5) == RR_OK);
+	file_path(path, sizeof(path), 101);
+	CHECK(load_file(path, &len) == 0);
+	orig[96] ^= 0x01;
+	CHECK(store_file(path, orig, len) == 0);
+	{
+		rr_txlog_config_t cfg = {
+		    .dir = DIR_NAME, .group_id = GROUP, .file_bytes = TEST_FILE, .kek = kek};
+
+		CHECK(rr_txlog_open(&cfg, &log) == RR_ERR_CORRUPT);
+	}
+
+	clean();
+	return 0;
+}
+
 int main(void)
 {
 	CHECK(rr_crypto_random(kek_a, sizeof(kek_a)) == RR_OK);
@@ -917,7 +1024,7 @@ int main(void)
 		if (test_basic(k) != 0 || test_rolling_and_drop(k) != 0 || test_truncate(k) != 0 ||
 		    test_torn_tail(k) != 0 || test_prealloc(k) != 0 || test_oversize_entry(k) != 0 ||
 		    test_compact(k) != 0 || test_torn_new_file(k) != 0 || test_damage(k) != 0 ||
-		    test_no_plaintext_leak(k) != 0 || test_largest_entry(k) != 0) {
+		    test_no_plaintext_leak(k) != 0 || test_largest_entry(k) != 0 || test_install(k) != 0) {
 			return 1;
 		}
 	}
