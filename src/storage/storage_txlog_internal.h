@@ -56,8 +56,11 @@ struct rr_txlog {
 
 rr_status_t rr_txlog_file_path(const rr_txlog_t *log, uint64_t first_index, char *out, size_t cap);
 
-/* Make a new empty file that starts at first_index and add it as the active file. */
-rr_status_t rr_txlog_file_create(rr_txlog_t *log, uint64_t first_index);
+/*
+ * Make a new empty file that starts at first_index and add it as the active file. base_term is the
+ * term of entry first_index - 1 (0 for a file that follows an entry of the log).
+ */
+rr_status_t rr_txlog_file_create(rr_txlog_t *log, uint64_t first_index, uint64_t base_term);
 
 /*
  * Open an existing file, check it and add it. is_last allows a torn tail (cut off) and a torn

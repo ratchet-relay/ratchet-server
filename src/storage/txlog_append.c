@@ -45,7 +45,7 @@ static rr_status_t flush(rr_txlog_t *log, txlog_file_t *f, size_t used)
 static rr_status_t ensure_active(rr_txlog_t *log)
 {
 	if (log->nfiles == 0) {
-		return rr_txlog_file_create(log, log->last_index + 1);
+		return rr_txlog_file_create(log, log->last_index + 1, 0);
 	}
 
 	return RR_OK;
@@ -54,7 +54,7 @@ static rr_status_t ensure_active(rr_txlog_t *log)
 /* Make the next file first, so a full disk leaves the old file whole. Then give back its tail. */
 static rr_status_t roll(rr_txlog_t *log)
 {
-	rr_status_t st = rr_txlog_file_create(log, log->last_index + 1);
+	rr_status_t st = rr_txlog_file_create(log, log->last_index + 1, 0);
 
 	if (st != RR_OK) {
 		return st;

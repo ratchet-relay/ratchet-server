@@ -22,6 +22,7 @@ add_library(rr_storage STATIC
 	txlog_close.c
 	txlog_compact.c
 	txlog_files.c
+	txlog_install.c
 	txlog_open.c
 	txlog_read.c
 	txlog_sync.c

@@ -23,6 +23,8 @@ typedef struct rr_file_header {
 	uint32_t partition_map_version;
 	uint32_t topic_id; /* 0 for a file that belongs to no topic */
 	uint8_t wrapped_dek[RR_WRAPPED_KEY_BYTES];
+	/* A txlog file only: the term of entry base_offset - 1, set when a snapshot starts the log. */
+	uint64_t base_term;
 } rr_file_header_t;
 
 void rr_file_header_encode(const rr_file_header_t *h, uint8_t out[RR_FILE_HEADER_BYTES]);

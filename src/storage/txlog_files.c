@@ -70,7 +70,7 @@ static rr_status_t push_file(rr_txlog_t *log, const txlog_file_t *f)
 	return RR_OK;
 }
 
-rr_status_t rr_txlog_file_create(rr_txlog_t *log, uint64_t first_index)
+rr_status_t rr_txlog_file_create(rr_txlog_t *log, uint64_t first_index, uint64_t base_term)
 {
 	txlog_file_t f;
 	char path[TXLOG_PATH_MAX];
@@ -84,6 +84,7 @@ rr_status_t rr_txlog_file_create(rr_txlog_t *log, uint64_t first_index)
 	f.hdr.type = RR_FILE_TYPE_TXLOG;
 	f.hdr.group_id = log->group_id;
 	f.hdr.base_offset = first_index;
+	f.hdr.base_term = base_term;
 
 	rr_status_t st = rr_txlog_file_path(log, first_index, path, sizeof(path));
 
@@ -182,6 +183,13 @@ static rr_status_t scan_file(txlog_file_t *f, bool is_last, uint64_t *term, bool
 
 	if (st != RR_OK) {
 		return st;
+	}
+
+	/* The first file of a log that a snapshot started has no entry before it: its head has the
+	 * term. */
+	if (!*has_term && f->hdr.base_term != 0) {
+		*term = f->hdr.base_term;
+		*has_term = true;
 	}
 
 	scan.zero_tail = true;

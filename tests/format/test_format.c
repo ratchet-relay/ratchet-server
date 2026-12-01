@@ -64,6 +64,15 @@ static int test_file_header(void)
 		CHECK(rr_file_header_decode(bad, &back) != RR_OK);
 	}
 
+	/* Only a txlog file keeps a base term; any other type writes zero there. */
+	h.base_term = 0x0102030405060708ull;
+	rr_file_header_encode(&h, raw);
+	CHECK(rr_file_header_decode(raw, &back) == RR_OK && back.base_term == 0);
+	h.type = RR_FILE_TYPE_TXLOG;
+	rr_file_header_encode(&h, raw);
+	CHECK(rr_file_header_decode(raw, &back) == RR_OK && back.base_term == h.base_term);
+	CHECK(raw[96] == 0x08 && raw[103] == 0x01);
+
 	return 0;
 }
 
