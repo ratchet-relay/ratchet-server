@@ -515,7 +515,7 @@ static int acl_list_for(rrt_client_t *c, uint32_t rid, uint32_t index, const cha
                         reply_t *r)
 {
 	rr_net_acl_list_t m = {rid, index, ""};
-	uint8_t body[RR_NET_ACL_LIST_FIXED + RR_NET_ACL_PATTERN_MAX];
+	uint8_t body[RR_NET_ACL_LIST_FIXED + RR_NET_ACL_PRINCIPAL_MAX];
 	size_t len = 0;
 
 	snprintf(m.principal, sizeof(m.principal), "%s", principal);
@@ -1276,7 +1276,7 @@ static int topic_list_for(rrt_client_t *c, uint32_t rid, uint32_t index, const c
                           reply_t *r)
 {
 	rr_net_topic_list_t m = {rid, index, ""};
-	uint8_t body[RR_NET_TOPIC_LIST_FIXED + RR_NET_ACL_PATTERN_MAX];
+	uint8_t body[RR_NET_TOPIC_LIST_FIXED + RR_NET_ACL_TOPIC_MAX];
 	size_t len = 0;
 
 	snprintf(m.pattern, sizeof(m.pattern), "%s", pattern);

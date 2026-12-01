@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "ratchet/core/status.h"
+#include "ratchet/format/principal_hash.h"
 #include "ratchet/format/record.h"
 
 /*
@@ -18,13 +19,12 @@
 /*
  * Flags (bit set in the flags byte). DECISION: a COMMIT or ABORT entry for a prepared transaction.
  * It has no messages and 8 more bytes after the fixed part: the log index of the PREPARE entry,
- * which is the transaction id. PRINCIPAL: a PREPARE entry has a principal between the fixed part
- * and the messages: length (2) and the SPIFFE ID bytes. Both flags together are invalid.
+ * which is the transaction id. OWNER: a PREPARE entry has the owner between the fixed part
+ * and the messages: the 32-byte principal hash of the preparing client (rr_principal_hash). Both flags together are invalid.
  */
 #define RR_TXN_FLAG_DECISION 1u
-#define RR_TXN_FLAG_PRINCIPAL 2u
+#define RR_TXN_FLAG_OWNER 2u
 #define RR_TXN_DECISION_BYTES 40u
-#define RR_TXN_PRINCIPAL_MAX 256u
 
 #define RR_TXN_PAYLOAD_VERSION 1u
 #define RR_TXN_PAYLOAD_FIXED_BYTES 32u
@@ -54,12 +54,12 @@ void rr_txn_decision_encode(uint8_t *out, uint64_t producer_id, uint64_t txn_seq
                             uint64_t commit_ts_us, uint64_t prepare_index);
 
 /*
- * Writes the head of a PREPARE payload with a principal: the fixed part, then the principal. The
- * messages follow. Returns the head size, or 0 when the principal is empty or too long.
+ * Writes the head of a PREPARE payload: the fixed part, then the owner hash. The messages follow.
+ * Returns the head size, RR_TXN_PAYLOAD_FIXED_BYTES + RR_PRINCIPAL_HASH_BYTES.
  */
 size_t rr_txn_prepare_head_encode(uint8_t *out, uint32_t msg_count, uint64_t producer_id,
-                                  uint64_t txn_seq, uint64_t commit_ts_us, const uint8_t *principal,
-                                  size_t principal_len);
+                                  uint64_t txn_seq, uint64_t commit_ts_us,
+                                  const uint8_t owner[RR_PRINCIPAL_HASH_BYTES]);
 
 /* Encoded size. RR_ERR_INVALID for a bad message, a record delta or a size above the entry maximum.
  */
@@ -74,8 +74,7 @@ typedef struct rr_txn_reader {
 	uint32_t msg_count;
 	int decision;             /* nonzero for a decision payload */
 	uint64_t prepare_index;   /* the transaction id, set for a decision */
-	const uint8_t *principal; /* NULL when the payload has none */
-	size_t principal_len;
+	const uint8_t *owner; /* RR_PRINCIPAL_HASH_BYTES bytes, NULL when the payload has none */
 	const uint8_t *in;
 	size_t avail;
 	size_t pos;

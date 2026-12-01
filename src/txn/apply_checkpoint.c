@@ -70,8 +70,7 @@ static rr_status_t record_prepared(const rr_apply_t *a, rr_meta_t *m)
 		rows[i].prepare_ts_us = p->prepare_ts_us;
 		rows[i].payload_len = p->payload_len;
 		rows[i].msg_count = p->msg_count;
-		rows[i].principal_len = (uint16_t) p->principal_len;
-		memcpy(rows[i].principal, p->principal, p->principal_len);
+		memcpy(rows[i].owner, p->owner, RR_PRINCIPAL_HASH_BYTES);
 	}
 
 	if (st == RR_OK && a->decided_count > 0) {

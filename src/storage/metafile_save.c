@@ -172,12 +172,9 @@ static rr_status_t encoded_size(const rr_meta_t *m, size_t *out)
 	         (uint64_t) m->prepared_count * RR_META_PREPARED_BYTES;
 
 	for (size_t i = 0; i < m->prepared_count; i++) {
-		if (m->prepared[i].principal_len == 0 ||
-		    m->prepared[i].principal_len > RR_META_PRINCIPAL_MAX) {
+		if (rr_meta_owner_unknown(m->prepared[i].owner)) {
 			return RR_ERR_INVALID;
 		}
-
-		total += m->prepared[i].principal_len;
 	}
 
 	uint64_t cursor_bytes = 0;
@@ -299,10 +296,8 @@ static void encode(const rr_meta_t *m, uint8_t *buf, size_t size)
 		rr_put_le64(p + 24, r->prepare_ts_us);
 		rr_put_le32(p + 32, r->payload_len);
 		rr_put_le32(p + 36, r->msg_count);
-		rr_put_le16(p + 40, r->principal_len);
-		rr_put_le16(p + 42, 0);
-		memcpy(p + RR_META_PREPARED_BYTES, r->principal, r->principal_len);
-		p += RR_META_PREPARED_BYTES + r->principal_len;
+		memcpy(p + 40, r->owner, RR_PRINCIPAL_HASH_BYTES);
+		p += RR_META_PREPARED_BYTES;
 	}
 
 	rr_put_le32(p, (uint32_t) m->decided_count);

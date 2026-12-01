@@ -423,12 +423,12 @@ static void handle_prepare(struct rr_server *srv, client_req_t *req)
 
 	size_t plen = strlen(req->principal);
 
-	if (s->count == 0 || plen == 0 || plen > RR_TXN_PRINCIPAL_MAX) {
+	if (s->count == 0 || plen == 0) {
 		reply_error(srv, req, rid, RR_NET_ERR_BAD_REQUEST);
 		return;
 	}
 
-	uint64_t size = RR_TXN_PAYLOAD_FIXED_BYTES + 2u + plen + s->len;
+	uint64_t size = RR_TXN_PAYLOAD_FIXED_BYTES + RR_PRINCIPAL_HASH_BYTES + s->len;
 
 	if (!rr_srvprepared_room(srv, size)) {
 		reply_error(srv, req, rid, RR_NET_ERR_LIMIT);

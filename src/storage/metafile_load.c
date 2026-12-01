@@ -92,8 +92,8 @@ static rr_status_t decode_acl(const uint8_t *buf, size_t body, size_t pos, rr_me
 		size_t plen = rr_get_le16(buf + pos + 2);
 		size_t tlen = rr_get_le16(buf + pos + 4);
 
-		if (buf[pos + 1] != 0 || rr_get_le16(buf + pos + 6) != 0 || plen > RR_ACL_PATTERN_MAX ||
-		    tlen > RR_ACL_PATTERN_MAX || body - pos - RR_META_ACL_RULE_BYTES < plen + tlen) {
+		if (buf[pos + 1] != 0 || rr_get_le16(buf + pos + 6) != 0 || plen > RR_ACL_PRINCIPAL_MAX ||
+		    tlen > RR_ACL_TOPIC_MAX || body - pos - RR_META_ACL_RULE_BYTES < plen + tlen) {
 			st = RR_ERR_CORRUPT;
 			break;
 		}
@@ -128,7 +128,6 @@ static rr_status_t decode_prepared_rows(const uint8_t *buf, size_t body, size_t 
 		}
 
 		rr_meta_prepared_t *r = &prep[i];
-		size_t plen = rr_get_le16(buf + pos + 40);
 
 		r->index = rr_get_le64(buf + pos);
 		r->producer_id = rr_get_le64(buf + pos + 8);
@@ -136,15 +135,13 @@ static rr_status_t decode_prepared_rows(const uint8_t *buf, size_t body, size_t 
 		r->prepare_ts_us = rr_get_le64(buf + pos + 24);
 		r->payload_len = rr_get_le32(buf + pos + 32);
 		r->msg_count = rr_get_le32(buf + pos + 36);
-		r->principal_len = (uint16_t) plen;
+		memcpy(r->owner, buf + pos + 40, RR_PRINCIPAL_HASH_BYTES);
 
-		if (rr_get_le16(buf + pos + 42) != 0 || plen == 0 || plen > RR_META_PRINCIPAL_MAX ||
-		    body - pos - RR_META_PREPARED_BYTES < plen) {
+		if (rr_meta_owner_unknown(r->owner)) {
 			return RR_ERR_CORRUPT;
 		}
 
-		memcpy(r->principal, buf + pos + RR_META_PREPARED_BYTES, plen);
-		pos += RR_META_PREPARED_BYTES + plen;
+		pos += RR_META_PREPARED_BYTES;
 	}
 
 	*posp = pos;

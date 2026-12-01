@@ -361,18 +361,19 @@ static int test_errors(void)
 	                   "line 1: unknown section: topic orders") == 0);
 	CHECK(expect_error("[resources]\nmax_memory = 4GB\n", "unknown setting: max_memory") == 0);
 
-	char long_line[1100];
+	static char long_line[5000];
 
 	memset(long_line, 'a', sizeof(long_line) - 1);
 	long_line[sizeof(long_line) - 1] = '\0';
-	CHECK(expect_error(long_line, "line 1: line is too long") == 0);
+	CHECK(expect_error(long_line, "line 1: line is too long: at most 2304 bytes") == 0);
 
 	char long_value[600];
 
 	memcpy(long_value, "[server]\ntls_cert = ", 20);
 	memset(long_value + 20, 'p', sizeof(long_value) - 21);
 	long_value[sizeof(long_value) - 1] = '\0';
-	CHECK(expect_error(long_value, "invalid value for: tls_cert") == 0);
+	CHECK(expect_error(long_value,
+	                   "value is too long: tls_cert (length = 579, at most 511 bytes)") == 0);
 
 	CHECK(write_text("[server]\0\n", 10) == 0);
 	rr_config_defaults(&cfg);
@@ -715,6 +716,35 @@ static int test_client_settings(void)
 		CHECK(strstr(err, named[i]) != NULL);
 	}
 
+	return 0;
+}
+
+/* admin_principal takes the longest SPIFFE ID, and the error of a longer one names the limit. */
+static int test_admin_principal_limit(void)
+{
+	static const char base[] =
+	    "[server]\ntls_cert = c\ntls_key = k\ntls_ca = a\n[security]\nkek_path = kek\n";
+	static char text[4096];
+	static char who[RR_SPIFFE_ID_MAX + 2];
+	int w = snprintf(text, sizeof(text), "%s[security]\nadmin_principal = ", base);
+	size_t n = (size_t) w;
+
+	memset(who, 'x', sizeof(who) - 1u);
+	memcpy(who, "spiffe://", 9);
+	who[RR_SPIFFE_ID_MAX] = '\0';
+	snprintf(text + n, sizeof(text) - n, "%s\n", who);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+	CHECK(strlen(cfg.global.admin_principal) == RR_SPIFFE_ID_MAX);
+
+	who[RR_SPIFFE_ID_MAX] = 'x';
+	who[RR_SPIFFE_ID_MAX + 1u] = '\0';
+	snprintf(text + n, sizeof(text) - n, "%s\n", who);
+
+	/* One byte more is refused, and the error names the limit and the length. */
+	CHECK(load(text, "/d") == RR_ERR_INVALID);
+	CHECK(strstr(err, "admin_principal") != NULL && strstr(err, "at most 2048 bytes") != NULL);
+	CHECK(strstr(err, "length = 2049") != NULL);
 	return 0;
 }
 
@@ -1084,9 +1114,9 @@ int main(void)
 	    test_unset_defaults_follow_global() != 0 || test_directory_of_file() != 0 ||
 	    test_errors() != 0 || test_error_values() != 0 || test_validate_topic_defaults() != 0 ||
 	    test_cluster() != 0 || test_extensions() != 0 || test_client_settings() != 0 ||
-	    test_memory_settings() != 0 || test_memory_plan() != 0 || test_ext_sections() != 0 ||
-	    test_pid_file() != 0 || test_log_file() != 0 || test_reload_classes() != 0 ||
-	    test_diff() != 0) {
+	    test_admin_principal_limit() != 0 || test_memory_settings() != 0 ||
+	    test_memory_plan() != 0 || test_ext_sections() != 0 || test_pid_file() != 0 ||
+	    test_log_file() != 0 || test_reload_classes() != 0 || test_diff() != 0) {
 		return 1;
 	}
 

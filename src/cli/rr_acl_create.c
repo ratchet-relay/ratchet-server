@@ -70,7 +70,7 @@ int acl_create(int argc, char **argv)
 		}
 	}
 
-	if (argc - optind != 1 || n == 0 || !acl_pattern_ok(argv[optind])) {
+	if (argc - optind != 1 || n == 0 || !acl_pattern_ok(argv[optind], RRC_ACL_PRINCIPAL_MAX)) {
 		usage(stderr);
 		return CLI_EXIT_USAGE;
 	}

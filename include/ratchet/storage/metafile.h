@@ -64,8 +64,6 @@ typedef struct rr_meta_member {
 	char host[RR_META_HOST_MAX];
 } rr_meta_member_t;
 
-#define RR_META_PRINCIPAL_MAX 256u
-
 /* A prepared transaction as of applied_index. The PREPARE payload stays in the log. */
 typedef struct rr_meta_prepared {
 	uint64_t index; /* the transaction id: log index of the PREPARE entry */
@@ -74,8 +72,7 @@ typedef struct rr_meta_prepared {
 	uint64_t prepare_ts_us;
 	uint32_t payload_len;
 	uint32_t msg_count;
-	uint16_t principal_len; /* 1 to RR_META_PRINCIPAL_MAX */
-	uint8_t principal[RR_META_PRINCIPAL_MAX];
+	uint8_t owner[RR_PRINCIPAL_HASH_BYTES]; /* rr_principal_hash of the preparing client */
 } rr_meta_prepared_t;
 
 /*
@@ -184,7 +181,7 @@ rr_status_t rr_meta_set_acl(rr_meta_t *m, uint64_t version, const rr_acl_rule_t 
 
 /*
  * Replace the prepared table: copies the rows. RR_ERR_INVALID for rows that are not in ascending
- * index order, or a principal length of 0 or above RR_META_PRINCIPAL_MAX.
+ * index order, or an owner of all zero bytes.
  */
 rr_status_t rr_meta_set_prepared(rr_meta_t *m, const rr_meta_prepared_t *rows, size_t count);
 

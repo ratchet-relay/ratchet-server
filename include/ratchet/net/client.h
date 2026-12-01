@@ -7,8 +7,11 @@
 
 #include "ratchet/net/client_frame.h"
 
-/* Longest principal read from a client certificate, with the terminating zero. */
-#define RR_NET_PRINCIPAL_MAX 256u
+/*
+ * Longest principal read from a client certificate, with the terminating zero: the full SPIFFE
+ * length, RR_SPIFFE_ID_MAX, plus one.
+ */
+#define RR_NET_PRINCIPAL_MAX (RR_SPIFFE_ID_MAX + 1u)
 
 /* Most feeds (open subscriptions) that one connection can hold. */
 #define RR_NET_CLIENT_FEEDS_MAX 8u

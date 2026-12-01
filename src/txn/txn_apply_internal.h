@@ -47,8 +47,7 @@ typedef struct apply_prepared {
 	uint64_t prepare_ts_us;
 	uint32_t payload_len;
 	uint32_t msg_count;
-	uint8_t *principal; /* owned */
-	size_t principal_len;
+	uint8_t owner[RR_PRINCIPAL_HASH_BYTES];
 } apply_prepared_t;
 
 /* The outcome of one entry that the client must hear about. */

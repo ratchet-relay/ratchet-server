@@ -194,9 +194,9 @@ static rr_status_t seed_prepared(rr_apply_t *a, const rr_meta_t *meta)
 		                               .txn_seq = p->txn_seq,
 		                               .prepare_ts_us = p->prepare_ts_us,
 		                               .payload_len = p->payload_len,
-		                               .msg_count = p->msg_count,
-		                               .principal = p->principal,
-		                               .principal_len = p->principal_len};
+		                               .msg_count = p->msg_count};
+
+		memcpy(rows[i].owner, p->owner, RR_PRINCIPAL_HASH_BYTES);
 	}
 
 	st = rr_apply_prepared_load(a, rows, meta->prepared_count);

@@ -27,6 +27,18 @@
 
 static const char principal[] = "spiffe://org/app/one";
 
+/* The owner hash of the test principal. */
+static const uint8_t *owner_hash(void)
+{
+	static uint8_t owner[RR_PRINCIPAL_HASH_BYTES];
+
+	if (rr_principal_hash((const uint8_t *) principal, sizeof(principal) - 1, owner) != RR_OK) {
+		memset(owner, 0, sizeof(owner));
+	}
+
+	return owner;
+}
+
 static uint8_t bufs[ENTRY_MAX][BUF_MAX];
 static uint32_t lens[ENTRY_MAX];
 static uint8_t kinds[ENTRY_MAX];
@@ -111,8 +123,7 @@ static int build_prepare_on(uint32_t index, uint8_t first_id, uint32_t n, const 
 		msgs[i].topic_id = topics[i];
 	}
 
-	pos = rr_txn_prepare_head_encode(bufs[index], n, 1, index, ts, (const uint8_t *) principal,
-	                                 sizeof(principal) - 1);
+	pos = rr_txn_prepare_head_encode(bufs[index], n, 1, index, ts, owner_hash());
 	CHECK(pos > 0);
 
 	for (uint32_t i = 0; i < n; i++) {
@@ -263,8 +274,8 @@ static int test_prepare_commit_abort(void)
 	CHECK(rr_segment_next_offset(seg) == 0);
 	CHECK(rr_apply_topic_next_seq(a, TOPIC, &index) == RR_OK && index == 1);
 	CHECK(rr_apply_prepared_find(a, 1, &info) == RR_OK);
-	CHECK(info.msg_count == 2 && info.principal_len == sizeof(principal) - 1);
-	CHECK(memcmp(info.principal, principal, info.principal_len) == 0);
+	CHECK(info.msg_count == 2);
+	CHECK(memcmp(info.owner, owner_hash(), RR_PRINCIPAL_HASH_BYTES) == 0);
 	CHECK(info.prepare_ts_us == 1000);
 
 	/* A direct commit passes the prepared messages: sequence numbers follow the commit order. */
@@ -331,9 +342,13 @@ static int test_seed_tables(void)
 
 	for (size_t i = 0; i < 2; i++) {
 		CHECK(rr_apply_prepared_at(a, i, &info) == RR_OK);
-		rows[i] = (rr_prepared_row_t) {info.index,         info.producer_id,  info.txn_seq,
-		                               info.prepare_ts_us, info.payload_len,  info.msg_count,
-		                               info.principal,     info.principal_len};
+		rows[i] = (rr_prepared_row_t) {.index = info.index,
+		                               .producer_id = info.producer_id,
+		                               .txn_seq = info.txn_seq,
+		                               .prepare_ts_us = info.prepare_ts_us,
+		                               .payload_len = info.payload_len,
+		                               .msg_count = info.msg_count};
+		memcpy(rows[i].owner, info.owner, RR_PRINCIPAL_HASH_BYTES);
 	}
 
 	CHECK(rr_apply_prepared_at(a, 2, &info) == RR_ERR_NOT_FOUND);
@@ -387,7 +402,7 @@ static int test_bad_entries(void)
 	CHECK(open_segment() == 0);
 	CHECK(build_all() == 0);
 
-	/* A PREPARE with no principal is corrupt. */
+	/* A PREPARE with no owner is corrupt. */
 	CHECK(apply_new(&a, 0) == RR_OK);
 	memset(bad, 0, sizeof(bad));
 	rr_txn_payload_head_encode(bad, 0, 1, 1, 1000);
@@ -445,8 +460,7 @@ static int test_retention(void)
 	rr_txn_outcome_t outcome;
 	uint8_t prep[64];
 	uint8_t dec[RR_TXN_DECISION_BYTES];
-	size_t head = rr_txn_prepare_head_encode(prep, 0, 1, 1, 1000, (const uint8_t *) principal,
-	                                         sizeof(principal) - 1);
+	size_t head = rr_txn_prepare_head_encode(prep, 0, 1, 1, 1000, owner_hash());
 
 	CHECK(open_segment() == 0);
 	CHECK(apply_new(&a, 0) == RR_OK);
@@ -656,9 +670,8 @@ static int test_reservations_survive_restore(void)
 	                               .txn_seq = 1,
 	                               .prepare_ts_us = 1000,
 	                               .payload_len = lens[1],
-	                               .msg_count = 2,
-	                               .principal = (const uint8_t *) principal,
-	                               .principal_len = sizeof(principal) - 1};
+	                               .msg_count = 2};
+	memcpy(rows[0].owner, owner_hash(), RR_PRINCIPAL_HASH_BYTES);
 	CHECK(apply_new(&a, 1) == RR_OK);
 	CHECK(rr_apply_prepared_load(a, rows, 1) == RR_OK);
 	CHECK(rr_apply_ids_restore(a) == RR_OK);

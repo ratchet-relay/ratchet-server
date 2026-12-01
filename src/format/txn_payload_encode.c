@@ -69,18 +69,13 @@ void rr_txn_decision_encode(uint8_t *out, uint64_t producer_id, uint64_t txn_seq
 }
 
 size_t rr_txn_prepare_head_encode(uint8_t *out, uint32_t msg_count, uint64_t producer_id,
-                                  uint64_t txn_seq, uint64_t commit_ts_us, const uint8_t *principal,
-                                  size_t principal_len)
+                                  uint64_t txn_seq, uint64_t commit_ts_us,
+                                  const uint8_t owner[RR_PRINCIPAL_HASH_BYTES])
 {
-	if (principal == NULL || principal_len == 0 || principal_len > RR_TXN_PRINCIPAL_MAX) {
-		return 0;
-	}
-
 	rr_txn_payload_head_encode(out, msg_count, producer_id, txn_seq, commit_ts_us);
-	out[1] = RR_TXN_FLAG_PRINCIPAL;
-	rr_put_le16(out + RR_TXN_PAYLOAD_FIXED_BYTES, (uint16_t) principal_len);
-	memcpy(out + RR_TXN_PAYLOAD_FIXED_BYTES + 2, principal, principal_len);
-	return RR_TXN_PAYLOAD_FIXED_BYTES + 2 + principal_len;
+	out[1] = RR_TXN_FLAG_OWNER;
+	memcpy(out + RR_TXN_PAYLOAD_FIXED_BYTES, owner, RR_PRINCIPAL_HASH_BYTES);
+	return RR_TXN_PAYLOAD_FIXED_BYTES + RR_PRINCIPAL_HASH_BYTES;
 }
 
 rr_status_t rr_txn_payload_encode(const rr_txn_payload_t *p, uint8_t *out, size_t cap, size_t *len)

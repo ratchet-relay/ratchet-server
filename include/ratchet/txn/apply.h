@@ -324,11 +324,10 @@ typedef struct rr_prepared_info {
 	uint64_t prepare_ts_us;
 	uint32_t payload_len; /* size of the PREPARE payload in the log */
 	uint32_t msg_count;
-	const uint8_t *principal; /* valid until the next rr_apply_entry */
-	size_t principal_len;
+	uint8_t owner[RR_PRINCIPAL_HASH_BYTES]; /* rr_principal_hash of the preparing client */
 } rr_prepared_info_t;
 
-/* A prepared row as the checkpoint stores it. The principal is copied. */
+/* A prepared row as the checkpoint stores it. */
 typedef struct rr_prepared_row {
 	uint64_t index;
 	uint64_t producer_id;
@@ -336,8 +335,7 @@ typedef struct rr_prepared_row {
 	uint64_t prepare_ts_us;
 	uint32_t payload_len;
 	uint32_t msg_count;
-	const uint8_t *principal;
-	size_t principal_len;
+	uint8_t owner[RR_PRINCIPAL_HASH_BYTES];
 } rr_prepared_row_t;
 
 typedef struct rr_decided_row {
@@ -349,7 +347,7 @@ typedef struct rr_decided_row {
 
 /*
  * Seed the tables from the checkpoint, before the first rr_apply_entry. Rows are in ascending index
- * order. RR_ERR_INVALID for a row with no principal or an order that is not ascending.
+ * order. RR_ERR_INVALID for a row with an all-zero owner or an order that is not ascending.
  */
 rr_status_t rr_apply_prepared_load(rr_apply_t *a, const rr_prepared_row_t *rows, size_t count);
 rr_status_t rr_apply_decided_add(rr_apply_t *a, uint64_t index, uint64_t decided_ts_us,

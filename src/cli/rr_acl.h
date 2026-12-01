@@ -17,7 +17,7 @@ int acl_drop(int argc, char **argv);
 
 /* A topic pattern and the actions to add or take away, from "TOPIC:ACTIONS". */
 typedef struct acl_grant {
-	char topic[RRC_ACL_PATTERN_MAX + 1];
+	char topic[RRC_ACL_TOPIC_MAX + 1];
 	uint8_t actions;
 	uint8_t op; /* RRC_ACL_ADD or RRC_ACL_REMOVE */
 } acl_grant_t;
@@ -28,8 +28,8 @@ typedef struct acl_grant {
  */
 int acl_parse_grant(const char *spec, uint8_t op, acl_grant_t *out);
 
-/* A principal pattern or topic pattern: printable ASCII, no spaces, '*' only as the last byte. */
-int acl_pattern_ok(const char *pattern);
+/* 1 when pattern is 1 to max printable bytes with no space and "*" only last. */
+int acl_pattern_ok(const char *pattern, size_t max);
 
 /* "publish,consume" for a set of action bits. out has at least 32 bytes. */
 const char *acl_actions_text(uint8_t actions, char *out);

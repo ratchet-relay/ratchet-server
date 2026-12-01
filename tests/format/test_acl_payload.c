@@ -37,23 +37,31 @@ static void set_row(rr_acl_row_t *r, uint8_t op, const char *principal, const ch
 
 static int test_pattern_valid(void)
 {
-	char longest[RR_ACL_PATTERN_BYTES + 1];
+	static char longest[RR_ACL_PRINCIPAL_BYTES + 1];
 
-	CHECK(rr_acl_pattern_valid("*"));
-	CHECK(rr_acl_pattern_valid("orders"));
-	CHECK(rr_acl_pattern_valid("spiffe://org/a/*"));
-	CHECK(!rr_acl_pattern_valid(""));
-	CHECK(!rr_acl_pattern_valid("a*b"));
-	CHECK(!rr_acl_pattern_valid("**"));
-	CHECK(!rr_acl_pattern_valid("a b"));
-	CHECK(!rr_acl_pattern_valid("a\tb"));
-	CHECK(!rr_acl_pattern_valid("caf\xc3\xa9"));
+	CHECK(rr_acl_principal_valid("*") && rr_acl_topic_valid("*"));
+	CHECK(rr_acl_topic_valid("orders"));
+	CHECK(rr_acl_principal_valid("spiffe://org/a/*"));
+	CHECK(!rr_acl_principal_valid("") && !rr_acl_topic_valid(""));
+	CHECK(!rr_acl_principal_valid("a*b") && !rr_acl_topic_valid("a*b"));
+	CHECK(!rr_acl_principal_valid("**"));
+	CHECK(!rr_acl_principal_valid("a b"));
+	CHECK(!rr_acl_principal_valid("a\tb"));
+	CHECK(!rr_acl_principal_valid("caf\xc3\xa9"));
 
-	memset(longest, 'a', RR_ACL_PATTERN_MAX);
-	longest[RR_ACL_PATTERN_MAX] = '\0';
-	CHECK(rr_acl_pattern_valid(longest));
-	memset(longest, 'a', sizeof(longest));
-	CHECK(!rr_acl_pattern_valid(longest));
+	/* A principal pattern has the SPIFFE length, a topic pattern the topic name length. */
+	_Static_assert(RR_ACL_PRINCIPAL_MAX == 2048u, "the SPIFFE ID limit");
+	memset(longest, 'a', RR_ACL_PRINCIPAL_MAX);
+	longest[RR_ACL_PRINCIPAL_MAX] = '\0';
+	CHECK(rr_acl_principal_valid(longest) && !rr_acl_topic_valid(longest));
+	longest[RR_ACL_TOPIC_MAX] = '\0';
+	CHECK(rr_acl_topic_valid(longest) && rr_acl_principal_valid(longest));
+	longest[RR_ACL_TOPIC_MAX] = 'a';
+	longest[RR_ACL_TOPIC_MAX + 1u] = '\0';
+	CHECK(!rr_acl_topic_valid(longest));
+	memset(longest, 'a', sizeof(longest) - 1u);
+	longest[sizeof(longest) - 1u] = '\0';
+	CHECK(!rr_acl_principal_valid(longest));
 	return 0;
 }
 
@@ -172,15 +180,15 @@ static int test_longest(void)
 
 	for (size_t i = 0; i < RR_ACL_BATCH_MAX; i++) {
 		in.rows[i] = in.rows[0];
-		memset(in.rows[i].rule.principal, 'p', RR_ACL_PATTERN_MAX);
-		in.rows[i].rule.principal[RR_ACL_PATTERN_MAX] = '\0';
-		memset(in.rows[i].rule.topic, 't', RR_ACL_PATTERN_MAX);
-		in.rows[i].rule.topic[RR_ACL_PATTERN_MAX] = '\0';
+		memset(in.rows[i].rule.principal, 'p', RR_ACL_PRINCIPAL_MAX);
+		in.rows[i].rule.principal[RR_ACL_PRINCIPAL_MAX] = '\0';
+		memset(in.rows[i].rule.topic, 't', RR_ACL_TOPIC_MAX);
+		in.rows[i].rule.topic[RR_ACL_TOPIC_MAX] = '\0';
 	}
 
 	CHECK(rr_acl_payload_encode(&in, buf, &len) == RR_OK && len == RR_ACL_PAYLOAD_MAX_BYTES);
 	CHECK(rr_acl_payload_decode(buf, len, &out) == RR_OK && out.count == RR_ACL_BATCH_MAX);
-	CHECK(strlen(out.rows[RR_ACL_BATCH_MAX - 1u].rule.principal) == RR_ACL_PATTERN_MAX);
+	CHECK(strlen(out.rows[RR_ACL_BATCH_MAX - 1u].rule.principal) == RR_ACL_PRINCIPAL_MAX);
 	return 0;
 }
 

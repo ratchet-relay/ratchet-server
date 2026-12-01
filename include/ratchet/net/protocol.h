@@ -217,7 +217,12 @@
 #define RR_NET_TOPIC_CREATE_FIXED 36u
 #define RR_NET_TOPIC_CREATE_OK_BYTES 16u
 
-#define RR_NET_ACL_PATTERN_MAX 256u
+/*
+ * Pattern limits of the ACL frames. A principal pattern has the length of a SPIFFE ID (2048 bytes,
+ * the limit of the SPIFFE specification); a topic pattern has the length of a topic name.
+ */
+#define RR_NET_ACL_PRINCIPAL_MAX 2048u
+#define RR_NET_ACL_TOPIC_MAX 256u
 #define RR_NET_ACL_BATCH_MAX 64u
 #define RR_NET_ACL_CHANGE_FIXED 16u
 #define RR_NET_ACL_ROW_FIXED 6u

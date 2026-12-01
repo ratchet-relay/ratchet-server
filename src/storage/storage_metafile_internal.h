@@ -1,10 +1,12 @@
 #ifndef RR_STORAGE_METAFILE_INTERNAL_H
 #define RR_STORAGE_METAFILE_INTERNAL_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
 #include "ratchet/core/status.h"
+#include "ratchet/format/principal_hash.h"
 
 #define RR_META_MAGIC 0x4D4D5252u /* "RRMM" in file order */
 #define RR_META_VERSION 1u
@@ -30,9 +32,9 @@
 #define RR_META_ACL_RULE_BYTES 8u
 /*
  * After the ACL table: prepared count (4), then each row: index, producer id,
- * transaction sequence, prepare time (8 each), payload length (4), message count (4), principal
- * length (2), reserved (2), then the principal bytes. Then the decided count (4) and each row:
- * index (8), decided time (8), outcome (1), owner hash (8).
+ * transaction sequence, prepare time (8 each), payload length (4), message count (4), owner hash
+ * (32). Then the decided count (4) and each row: index (8), decided time (8), outcome (1), owner
+ * hash (32).
  */
 /*
  * After the decided table: cursor count (4), then each row: topic id (4), generation
@@ -50,10 +52,22 @@
 #define RR_META_TOPIC_RETENTION_BYTES 24u
 #define RR_META_LEASE_BYTES 20u
 #define RR_META_CURSOR_BYTES 20u
-#define RR_META_PREPARED_BYTES 44u
-#define RR_META_DECIDED_BYTES 25u
+#define RR_META_PREPARED_BYTES 72u
+#define RR_META_DECIDED_BYTES 49u
 #define RR_META_CRC_BYTES 4u
 #define RR_META_DIR_MAX 480u
+
+/* True when the owner is all zero bytes: "unknown", never stored for a prepared row. */
+static inline bool rr_meta_owner_unknown(const uint8_t *owner)
+{
+	uint8_t any = 0;
+
+	for (size_t k = 0; k < RR_PRINCIPAL_HASH_BYTES; k++) {
+		any |= owner[k];
+	}
+
+	return any == 0;
+}
 
 /* Build <dir>/<name>. RR_ERR_INVALID when dir is too long. */
 rr_status_t rr_meta_path(char *buf, size_t cap, const char *dir, const char *name);
