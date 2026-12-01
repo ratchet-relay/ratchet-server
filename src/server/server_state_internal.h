@@ -207,6 +207,10 @@ struct rr_server {
 	uint64_t last_compact_floor;
 	rr_flush_req_t compact_req;
 	_Atomic bool compact_busy;
+	/* The flusher stores the first index on disk after a delete. */
+	_Atomic uint64_t log_first_index;
+	uint64_t log_floor_set;    /* the floor last given to consensus */
+	uint64_t snap_warn_us;     /* when a peer last needed a snapshot and was reported */
 	bool compact_pinned;       /* a peer holds the delete floor below the checkpoint */
 	uint64_t compact_start_us; /* when the compaction was queued, 0 with no extension hooks */
 	int32_t compact_slowest;

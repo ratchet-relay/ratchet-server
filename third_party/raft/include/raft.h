@@ -1334,6 +1334,25 @@ int raft_restore_snapshot(raft_server_t *me,
                           raft_term_t last_included_term,
                           raft_index_t last_included_index);
 
+/** Tell the library the first index that the log can still serve.
+ *
+ * A leader sends a snapshot, and no entries, to a peer whose next index is at or below it. 0 and 1
+ * mean nothing is compacted: no snapshot is ever sent. Without a snapshot set by
+ * raft_set_snapshot_info() no snapshot is sent either. May lower or raise the floor at any time.
+ */
+void raft_set_log_floor(raft_server_t *me, raft_index_t first_idx);
+
+/** Set the last included index and term of the snapshot that the callbacks send.
+ *
+ * Unlike raft_end_snapshot() it compacts nothing and sends nothing: the caller owns the log.
+ * The index must be applied and may not go down.
+ *
+ * @return 0 on success, RAFT_ERR_MISUSE for an index that is not applied or goes down
+ */
+int raft_set_snapshot_info(raft_server_t *me,
+                           raft_term_t last_included_term,
+                           raft_index_t last_included_index);
+
 /** Start loading snapshot
  *
  * This is usually the result of a snapshot being loaded.

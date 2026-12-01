@@ -1391,6 +1391,12 @@ raft_entry_t **raft_get_entries_from_idx(raft_server_t *me,
     return e;
 }
 
+static int needs_snapshot(raft_server_t *me, raft_node_t *node)
+{
+    return me->log_floor > 1 && me->snapshot_last_idx > 0 &&
+           raft_node_get_next_idx(node) <= me->log_floor;
+}
+
 int raft_send_snapshot(raft_server_t *me, raft_node_t *node)
 {
     if (!me->cb.send_snapshot) {
@@ -1605,9 +1611,13 @@ raft_term_t raft_get_previous_log_term(raft_server_t *me, raft_index_t idx)
 {
     assert(idx > 0);
 
+    if (idx == 1) {
+        return 0;
+    }
+
     raft_entry_t *ety = raft_get_entry_from_idx(me, idx - 1);
     if (!ety) {
-        return me->snapshot_last_term;
+        return idx - 1 == me->snapshot_last_idx ? me->snapshot_last_term : 0;
     }
 
     raft_term_t term = ety->term;
@@ -1627,7 +1637,7 @@ int raft_send_appendentries(raft_server_t *me, raft_node_t *node)
         return 0;
     }
 
-    if (me->snapshot_last_idx >= raft_node_get_next_idx(node)) {
+    if (needs_snapshot(me, node)) {
         return raft_send_snapshot(me, node);
     }
 
@@ -1853,6 +1863,27 @@ int raft_restore_snapshot(raft_server_t *me,
     return 0;
 }
 
+void raft_set_log_floor(raft_server_t *me, raft_index_t first_idx)
+{
+    me->log_floor = first_idx;
+}
+
+int raft_set_snapshot_info(raft_server_t *me,
+                           raft_term_t last_included_term,
+                           raft_index_t last_included_index)
+{
+    if (last_included_term <= 0 || last_included_index <= 0 ||
+        last_included_index > me->last_applied_idx ||
+        last_included_index < me->snapshot_last_idx) {
+        return RAFT_ERR_MISUSE;
+    }
+
+    me->snapshot_last_idx = last_included_index;
+    me->snapshot_last_term = last_included_term;
+
+    return 0;
+}
+
 int raft_begin_snapshot(raft_server_t *me)
 {
     raft_index_t entry_count = raft_get_num_snapshottable_logs(me);
@@ -1923,7 +1954,7 @@ int raft_end_snapshot(raft_server_t *me)
         raft_index_t next_idx = raft_node_get_next_idx(node);
 
         /* figure out if the client needs a snapshot sent */
-        if (me->snapshot_last_idx > 0 && next_idx <= me->snapshot_last_idx)
+        if (needs_snapshot(me, node))
         {
             raft_send_snapshot(me, node);
         }

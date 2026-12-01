@@ -49,7 +49,11 @@ static rr_status_t read_one(rr_flusher_t *f, rr_flush_req_t *req)
 
 static rr_status_t compact_one(rr_flusher_t *f, rr_flush_req_t *req)
 {
-	return rr_txlog_compact(f->log, req->at_index, req->retain_bytes, &req->log_bytes);
+	rr_status_t st = rr_txlog_compact(f->log, req->at_index, req->retain_bytes, &req->log_bytes);
+
+	req->first_index = rr_txlog_first_index(f->log);
+
+	return st;
 }
 
 static rr_status_t append_one(rr_flusher_t *f, rr_flush_req_t *req)

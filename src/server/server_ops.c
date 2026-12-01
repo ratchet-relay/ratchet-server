@@ -258,6 +258,22 @@ static rr_status_t ops_send(void *ctx, int32_t to, const rr_consensus_msg_t *msg
 	return st;
 }
 
+static void ops_snapshot_needed(void *ctx, int32_t to, uint64_t snapshot_index)
+{
+	struct rr_server *srv = ctx;
+	uint64_t now = 0;
+
+	if (rr_clock_monotonic_us(&now) != RR_OK ||
+	    (srv->snap_warn_us != 0 && now - srv->snap_warn_us < 30u * 1000000u)) {
+		return;
+	}
+
+	srv->snap_warn_us = now;
+	RR_LOG_WARN("node %d needs a snapshot at index %llu: the log it lacks is deleted, and the "
+	            "snapshot transfer is not built",
+	            (int) to, (unsigned long long) snapshot_index);
+}
+
 static uint64_t ops_monotonic_us(void *ctx)
 {
 	uint64_t now = 0;
@@ -283,6 +299,7 @@ void rr_server_make_ops(struct rr_server *srv, rr_consensus_ops_t *ops)
 	ops->read = ops_read;
 	ops->send = ops_send;
 	ops->member_event = ops_member_event;
+	ops->snapshot_needed = ops_snapshot_needed;
 	ops->ctx = srv;
 }
 

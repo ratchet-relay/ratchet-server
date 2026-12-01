@@ -22,6 +22,18 @@ rr_status_t rr_server_save_checkpoint(struct rr_server *srv)
 		srv->cur_dirty = false;
 	}
 
+	/* The checkpoint is the state that a snapshot carries. */
+	if (st == RR_OK && srv->consensus != NULL && srv->replay.meta.applied_index > 0 &&
+	    srv->replay.meta.applied_index == rr_consensus_applied_index(srv->consensus)) {
+		rr_status_t sn = rr_consensus_set_snapshot(srv->consensus, srv->replay.meta.applied_index,
+		                                           rr_consensus_applied_term(srv->consensus));
+
+		if (sn != RR_OK) {
+			RR_LOG_WARN("cannot set the snapshot index %llu, status %d",
+			            (unsigned long long) srv->replay.meta.applied_index, (int) sn);
+		}
+	}
+
 	if (st != RR_OK) {
 		RR_LOG_ERROR("cannot save the checkpoint, status %d: the next start replays the log",
 		             (int) st);
@@ -66,6 +78,10 @@ static void on_compacted(rr_flush_req_t *req, rr_status_t st)
 		ev.log_bytes = req->log_bytes;
 		ev.start_us = srv->compact_start_us;
 		rr_hooks_after_compact(&ev, st == RR_OK ? 0 : 1);
+	}
+
+	if (st == RR_OK) {
+		atomic_store(&srv->log_first_index, req->first_index);
 	}
 
 	atomic_store(&srv->compact_busy, false);
@@ -122,6 +138,12 @@ static void submit_compaction(struct rr_server *srv)
 rr_status_t rr_server_checkpoint_tick(struct rr_server *srv)
 {
 	uint64_t now = 0;
+	uint64_t first = atomic_load(&srv->log_first_index);
+
+	if (first != srv->log_floor_set) {
+		rr_consensus_set_log_floor(srv->consensus, first);
+		srv->log_floor_set = first;
+	}
 
 	if (rr_clock_monotonic_us(&now) != RR_OK) {
 		return RR_OK;
@@ -152,4 +174,14 @@ rr_status_t rr_server_checkpoint_tick(struct rr_server *srv)
 uint64_t rr_server_checkpoint_index(const rr_server_t *srv)
 {
 	return srv->replay.meta.applied_index;
+}
+
+uint64_t rr_server_log_floor(const rr_server_t *srv)
+{
+	return srv->log_floor_set;
+}
+
+uint64_t rr_server_snapshot_index(const rr_server_t *srv)
+{
+	return rr_consensus_snapshot_index(srv->consensus);
 }

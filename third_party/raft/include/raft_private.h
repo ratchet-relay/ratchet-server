@@ -97,6 +97,10 @@ struct raft_server {
     raft_index_t snapshot_last_idx;
     raft_term_t snapshot_last_term;
 
+    /* First index the log can still serve, 0 when nothing is compacted. A peer whose next index is
+     * at or below it needs a snapshot, because the term before its next entry is gone. */
+    raft_index_t log_floor;
+
     /* Next index/term values stored during snapshot */
     raft_index_t next_snapshot_last_idx;
     raft_term_t next_snapshot_last_term;
