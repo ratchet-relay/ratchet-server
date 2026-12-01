@@ -40,6 +40,8 @@ static rr_config_t cfgs[SLOTS];
 static uint32_t pool_entries;       /* 0 keeps the default flusher queue */
 static uint64_t limit_owner_ms;     /* [consume] owner_timeout, 0 keeps the default */
 static uint64_t retention_check_ms; /* [storage] retention_check_interval, 0 keeps the default */
+static bool use_kek;                /* topics and files are encrypted; node 4 has its own KEK */
+static const uint8_t *count_kek;    /* the KEK that count_visit opens segment files with */
 static rr_server_t *srv[SLOTS];
 static uint16_t ports[SLOTS];
 
@@ -157,8 +159,13 @@ static void make_config(int i)
 	g = &c->global;
 	g->node_id = (uint32_t) i + 1;
 	snprintf(g->datadir, sizeof(g->datadir), ROOT "/n%d", i + 1);
-	g->encryption_enabled = false;
-	c->topic_defaults.encryption_enabled = false;
+	g->encryption_enabled = use_kek;
+	c->topic_defaults.encryption_enabled = use_kek;
+
+	if (use_kek) {
+		snprintf(g->kek_path, sizeof(g->kek_path), ROOT "/%s", i == NODES ? "kek4.bin" : "kek.bin");
+	}
+
 	g->txlog_file_bytes = 4096;
 	g->checkpoint_interval_ms = 50;
 	g->txlog_retain_bytes = 0;
@@ -1512,7 +1519,7 @@ static rr_status_t count_visit(const char *name, void *ctx)
 
 	snprintf(path, sizeof(path), "%s/%s", c->dir, name);
 
-	if (rr_segment_reader_open(path, NULL, &r) != RR_OK) {
+	if (rr_segment_reader_open(path, count_kek, &r) != RR_OK) {
 		c->bad = 1;
 		return RR_OK;
 	}
@@ -2352,6 +2359,623 @@ static int test_ext_precheck(void)
 	return 0;
 }
 
+/* ---- J5: failures and state checks of the joiner snapshot ---- */
+
+#define BIG_MAX (1u << 20)
+
+static int read_all(const char *path, uint8_t *buf, size_t cap, size_t *len)
+{
+	rr_file_t f;
+	uint64_t size = 0;
+	size_t got = 0;
+
+	CHECK(rr_file_open(path, RR_FILE_READ, &f) == RR_OK);
+	CHECK(rr_file_size(&f, &size) == RR_OK && size <= cap);
+	CHECK(size == 0 || rr_file_pread(&f, buf, (size_t) size, 0, &got) == RR_OK);
+	rr_file_close(&f);
+	CHECK(got == size);
+	*len = got;
+	return 0;
+}
+
+/* The two files hold the same bytes. */
+static int same_file(const char *a, const char *b)
+{
+	static uint8_t x[BIG_MAX];
+	static uint8_t y[BIG_MAX];
+	size_t lx = 0;
+	size_t ly = 0;
+
+	CHECK(read_all(a, x, sizeof(x), &lx) == 0);
+	CHECK(read_all(b, y, sizeof(y), &ly) == 0);
+	CHECK(lx == ly && memcmp(x, y, lx) == 0);
+	return 0;
+}
+
+typedef struct cmp_ctx {
+	const char *a;
+	const char *b;
+	int files;
+	int bad;
+} cmp_ctx_t;
+
+static rr_status_t cmp_visit(const char *name, void *ctx)
+{
+	cmp_ctx_t *c = ctx;
+	size_t len = strlen(name);
+	char pa[256];
+	char pb[256];
+
+	if (len < 4 || strcmp(name + len - 4, ".prt") != 0) {
+		return RR_OK;
+	}
+
+	snprintf(pa, sizeof(pa), "%s/%s", c->a, name);
+	snprintf(pb, sizeof(pb), "%s/%s", c->b, name);
+	c->files++;
+
+	if (same_file(pa, pb) != 0) {
+		c->bad = 1;
+	}
+
+	return RR_OK;
+}
+
+static rr_status_t file_count_visit(const char *name, void *ctx)
+{
+	size_t len = strlen(name);
+
+	if (len >= 4 && strcmp(name + len - 4, ".prt") == 0) {
+		(*(int *) ctx)++;
+	}
+
+	return RR_OK;
+}
+
+/* Every segment file of the topic is on both nodes with the same bytes, and nothing else is. */
+static int same_topic_files(int a, int b, const char *topic)
+{
+	int total = 0;
+
+	for (uint32_t p = 0; p < 2; p++) {
+		char da[128];
+		char db[128];
+		cmp_ctx_t c = {.a = da, .b = db};
+		int na = 0;
+		int nb = 0;
+
+		snprintf(da, sizeof(da), ROOT "/n%d/topics/%s/%05u", a + 1, topic, (unsigned) p);
+		snprintf(db, sizeof(db), ROOT "/n%d/topics/%s/%05u", b + 1, topic, (unsigned) p);
+		CHECK(rr_dir_list(da, cmp_visit, &c) == RR_OK && c.bad == 0);
+		CHECK(rr_dir_list(da, file_count_visit, &na) == RR_OK);
+		CHECK(rr_dir_list(db, file_count_visit, &nb) == RR_OK && na == nb);
+		total += c.files;
+	}
+
+	CHECK(total > 2);
+	return 0;
+}
+
+static int same_blob(int a, int b, uint32_t topic_id)
+{
+	char pa[160];
+	char pb[160];
+
+	snprintf(pa, sizeof(pa), ROOT "/n%d/extensions/test_leader/topics/%u/state.ext", a + 1,
+	         (unsigned) topic_id);
+	snprintf(pb, sizeof(pb), ROOT "/n%d/extensions/test_leader/topics/%u/state.ext", b + 1,
+	         (unsigned) topic_id);
+	return same_file(pa, pb);
+}
+
+/* Tick until the three founders have applied the index; a node that is not yet a member waits. */
+static int wait_founders(uint64_t index, long timeout_ms)
+{
+	uint64_t end = now_ms() + (uint64_t) timeout_ms;
+
+	while (now_ms() < end) {
+		int all = 1;
+
+		CHECK(tick_all() == 0);
+
+		for (int i = 0; i < NODES; i++) {
+			if (rr_server_applied_index(srv[i]) < index) {
+				all = 0;
+			}
+		}
+
+		if (all) {
+			return 0;
+		}
+
+		sleep_ms(1);
+	}
+
+	return 1;
+}
+
+static int new_ports(void)
+{
+	for (int i = 0; i < NODES; i++) {
+		ports[i] = free_port();
+		CHECK(ports[i] != 0);
+	}
+
+	return 0;
+}
+
+/* Small segments, so that a few messages make several files. */
+static int create_small_topic(int leader, const char *name, uint64_t *index)
+{
+	rr_server_topic_spec_t spec = {.name = name, .partition_count = 2, .segment_bytes = 256};
+	uint32_t id = 0;
+
+	CHECK(rr_server_topic_create(srv[leader], &spec, &id, index) == RR_OK);
+	return 0;
+}
+
+/* A new node 4 that is not a member yet. */
+static int make_joiner(void)
+{
+	ports[3] = free_port();
+	CHECK(ports[3] != 0);
+	CHECK(rr_dir_create(ROOT "/n4") == RR_OK);
+	make_config(3);
+	cfgs[3].global.bootstrap = false;
+	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
+	return 0;
+}
+
+/* Add node 4 and tick until the leader has promoted it. */
+static int join_and_promote(int leader)
+{
+	size_t count = 0;
+	uint64_t end = now_ms() + 60000;
+
+	CHECK(rr_server_member_add(srv[leader], 4, "127.0.0.1", ports[3], false) == RR_OK);
+
+	while (now_ms() < end && voting_of(leader, 4, &count) != 1) {
+		CHECK(tick_all() == 0);
+		sleep_ms(1);
+	}
+
+	CHECK(voting_of(leader, 4, &count) == 1);
+	return 0;
+}
+
+/* Three nodes with the topic "orders" and 60 messages, and a log that was compacted. */
+static int compacted_cluster(int *leader, uint32_t *topic_id)
+{
+	uint64_t last = 0;
+	uint64_t index = 0;
+
+	CHECK(new_ports() == 0);
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(leader) == 0);
+	CHECK(create_small_topic(*leader, "orders", &index) == 0);
+	CHECK(wait_applied(index, 15000) == 0);
+	CHECK(rr_server_topic_find(srv[*leader], "orders", topic_id) == RR_OK);
+
+	for (uint8_t k = 1; k <= 60; k++) {
+		CHECK(commit_msg(*leader, *topic_id, k, 100u + k, &last) == 0);
+	}
+
+	CHECK(wait_applied(last, 15000) == 0);
+	CHECK(tick_ms(500) == 0);
+	CHECK(first_log_index(*leader) > 1);
+	return 0;
+}
+
+static void stop_joiner(void)
+{
+	rr_server_destroy(srv[3]);
+	srv[3] = NULL;
+}
+
+/* The joiner holds nothing: no checkpoint, no topic. */
+static int joiner_empty(void)
+{
+	uint32_t id = 0;
+
+	CHECK(rr_server_checkpoint_index(srv[3]) == 0);
+	CHECK(rr_server_topic_find(srv[3], "orders", &id) == RR_ERR_NOT_FOUND);
+	return 0;
+}
+
+/*
+ * A node joins by snapshot and holds the same state as the leader: segment files byte for byte,
+ * the extension blob, the replicated files with their versions, and the decided table.
+ * After a restart with a compacted log, the joiner opens its state.
+ */
+static int test_join_state(void)
+{
+	rr_server_ext_spec_t es = {.name = "orders", .expected_version = 1};
+	rr_server_extfile_spec_t fs = {.ext = "alpha", .name = "schemas"};
+	static const uint8_t one[] = {1, 2, 3};
+	static const uint8_t two[] = {4, 5, 6, 7};
+	rr_ext_manager_t *ext = NULL;
+	rr_ext_spec_t xs;
+	uint64_t id_a = 0;
+	uint64_t id_b = 0;
+	uint64_t id_c = 0;
+	uint64_t last = 0;
+	uint64_t idx = 0;
+	uint32_t topic_id = 0;
+	uint32_t version = 0;
+	uint8_t *got = NULL;
+	size_t len = 0;
+	int leader = -1;
+
+	xs.path = EXT_LEADER;
+	CHECK(rr_ext_load(&xs, 1, NULL, &ext) == RR_OK);
+	CHECK(new_ports() == 0);
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(create_small_topic(leader, "orders", &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+	CHECK(rr_server_topic_find(srv[leader], "orders", &topic_id) == RR_OK);
+
+	/* Messages first, so that the log has files before the prepared transactions. */
+	for (uint8_t k = 1; k <= 60; k++) {
+		CHECK(commit_msg(leader, topic_id, k, 100u + k, &last) == 0);
+	}
+
+	/* Three prepared transactions, all decided before the snapshot. */
+	CHECK(prepare_msg(leader, topic_id, 201, 201, &id_a) == 0);
+	CHECK(prepare_msg(leader, topic_id, 202, 202, &id_b) == 0);
+	CHECK(prepare_msg(leader, topic_id, 203, 203, &id_c) == 0);
+	CHECK(rr_server_decide(srv[leader], true, id_a, 2, 3, &last) == RR_OK);
+	CHECK(rr_server_decide(srv[leader], false, id_b, 2, 4, &last) == RR_OK);
+	CHECK(rr_server_decide(srv[leader], true, id_c, 2, 5, &last) == RR_OK);
+
+	for (uint8_t k = 61; k <= 120; k++) {
+		CHECK(commit_msg(leader, topic_id, k, 200u + k, &last) == 0);
+	}
+
+	/* The extension blob of the topic and a replicated file at version 2. */
+	es.enable[0] = "test_leader";
+	es.enable_count = 1;
+	es.force = true;
+	CHECK(rr_server_topic_ext(srv[leader], &es, &idx) == RR_OK && idx > 0);
+	CHECK(wait_applied(idx, 15000) == 0);
+	fs.data = one;
+	fs.len = sizeof(one);
+	CHECK(rr_server_ext_file_propose(srv[leader], &fs, &idx) == RR_OK);
+	CHECK(wait_applied(idx, 15000) == 0);
+	fs.expected_version = 1;
+	fs.data = two;
+	fs.len = sizeof(two);
+	CHECK(rr_server_ext_file_propose(srv[leader], &fs, &idx) == RR_OK);
+	CHECK(wait_applied(idx, 15000) == 0);
+	CHECK(blob_exists(leader, topic_id));
+	CHECK(wait_applied(last, 15000) == 0);
+	CHECK(tick_ms(500) == 0);
+	CHECK(first_log_index(leader) > 1);
+
+	CHECK(make_joiner() == 0);
+	CHECK(join_and_promote(leader) == 0);
+
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(commit_msg(leader, topic_id, 140, 400, &last) == 0);
+	CHECK(wait_applied(last, 30000) == 0);
+	CHECK(first_log_index(3) > 1);
+
+	CHECK(same_topic_files(leader, 3, "orders") == 0);
+	CHECK(blob_exists(3, topic_id) && same_blob(leader, 3, topic_id) == 0);
+
+	CHECK(rr_server_ext_file_get(srv[3], "alpha", "schemas", &version, &got, &len) == RR_OK);
+	CHECK(version == 2 && len == sizeof(two) && memcmp(got, two, len) == 0);
+	rr_free(got);
+
+	/* Roll and compact the log of the joiner, then restart it: it opens what is left. */
+	uint64_t first = first_log_index(3);
+
+	for (uint64_t n = 0; n < 6 && first_log_index(3) == first; n++) {
+		CHECK(commit_n(leader, 10000u + n * 1000u, 300, &last) == 0);
+
+		CHECK(wait_applied(last, 30000) == 0);
+		CHECK(tick_ms(300) == 0);
+	}
+
+	CHECK(first_log_index(3) > first);
+	CHECK(same_topic_files(leader, 3, "orders") == 0);
+	uint64_t before = rr_server_applied_index(srv[3]);
+
+	stop_joiner();
+	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
+	CHECK(rr_server_applied_index(srv[3]) >= rr_server_checkpoint_index(srv[3]));
+	CHECK(rr_server_checkpoint_index(srv[3]) > 0 && rr_server_applied_index(srv[3]) <= before);
+	CHECK(same_topic_files(leader, 3, "orders") == 0);
+
+	for (int i = 0; i < SLOTS; i++) {
+		rr_server_destroy(srv[i]);
+		srv[i] = NULL;
+	}
+
+	/* The decided table and the prepared table are the same on the leader and the joiner. */
+	rr_meta_t ml;
+	rr_meta_t mj;
+	char dl[96];
+	char dj[96];
+
+	snprintf(dl, sizeof(dl), ROOT "/n%d/txlog/1", leader + 1);
+	snprintf(dj, sizeof(dj), ROOT "/n4/txlog/1");
+	CHECK(rr_meta_load(dl, 1, &ml) == RR_OK);
+	CHECK(rr_meta_load(dj, 1, &mj) == RR_OK);
+	CHECK(ml.prepared_count == 0 && mj.prepared_count == 0);
+	CHECK(ml.decided_count == 3 && mj.decided_count == 3);
+
+	for (size_t i = 0; i < 3; i++) {
+		CHECK(ml.decided[i].index == mj.decided[i].index);
+		CHECK(ml.decided[i].outcome == mj.decided[i].outcome);
+	}
+
+	CHECK(mj.decided[0].index == id_a && mj.decided[0].outcome == RR_TXN_OUTCOME_COMMITTED);
+	CHECK(mj.decided[1].index == id_b && mj.decided[1].outcome == RR_TXN_OUTCOME_ABORTED);
+	CHECK(mj.decided[2].index == id_c && mj.decided[2].outcome == RR_TXN_OUTCOME_COMMITTED);
+	rr_meta_free(&ml);
+	rr_meta_free(&mj);
+	rr_ext_unload(ext);
+	return 0;
+}
+
+/* Put a marker where a cut-short install leaves it. */
+static int plant_marker(void)
+{
+	rr_file_t f;
+
+	CHECK(rr_file_open(ROOT "/n4/txlog/1/installing", RR_FILE_WRITE | RR_FILE_CREATE, &f) == RR_OK);
+	CHECK(rr_file_pwrite(&f, "x", 1, 0) == RR_OK && rr_file_sync(&f) == RR_OK);
+	rr_file_close(&f);
+	return 0;
+}
+
+/*
+ * The transfer is cut or replaced and the joiner stays clean: a node stopped in the middle of a
+ * stream is empty after the restart; a newer snapshot replaces a stream in progress and the old
+ * stream is refused; a node that stopped after the install but before the marker was removed is
+ * wiped at the start and then joins in the normal way.
+ */
+static int test_join_interrupted(void)
+{
+	static uint8_t a[JOIN_STREAM_MAX];
+	static uint8_t b[JOIN_STREAM_MAX];
+	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
+	uint64_t index_a = 0;
+	uint64_t index_b = 0;
+	uint64_t term_a = 0;
+	uint64_t term_b = 0;
+	uint64_t last = 0;
+	uint64_t records = 0;
+	uint64_t expect = 0;
+	uint32_t topic_id = 0;
+	size_t len_a = 0;
+	size_t len_b = 0;
+	size_t seg = 0;
+	size_t count = 0;
+	rr_path_kind_t kind;
+	int leader = -1;
+
+	CHECK(compacted_cluster(&leader, &topic_id) == 0);
+	CHECK(make_joiner() == 0);
+	CHECK(leader_stream(leader, a, &len_a, &index_a, &term_a, &seg) == 0);
+	CHECK(len_a > 8192);
+
+	/* The joiner is stopped in the middle of a stream. */
+	CHECK(rr_server_snapshot_store(srv[3], index_a, 0, a, 4096, false) == RR_OK);
+	CHECK(rr_server_snapshot_store(srv[3], index_a, 4096, a + 4096, 4096, false) == RR_OK);
+	stop_joiner();
+	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
+	CHECK(joiner_empty() == 0);
+
+	/* A stream that goes on after the restart is refused. */
+	CHECK(rr_server_snapshot_store(srv[3], index_a, 8192, a + 8192, 4096, false) ==
+	      RR_ERR_CONFLICT);
+
+	/* A chunk that skips bytes is refused, and the refusal drops the stream. */
+	CHECK(rr_server_snapshot_store(srv[3], index_a, 0, a, 4096, false) == RR_OK);
+	CHECK(rr_server_snapshot_store(srv[3], index_a, 8192, a + 8192, 4096, false) ==
+	      RR_ERR_CONFLICT);
+	CHECK(rr_server_snapshot_store(srv[3], index_a, 4096, a + 4096, 4096, false) ==
+	      RR_ERR_CONFLICT);
+	CHECK(staging_gone() == 0);
+
+	/* Half of stream A arrives, then the leader checkpoints newer state: stream B replaces it. */
+	CHECK(rr_server_snapshot_store(srv[3], index_a, 0, a, 4096, false) == RR_OK);
+	CHECK(rr_server_snapshot_store(srv[3], index_a, 4096, a + 4096, 4096, false) == RR_OK);
+
+	for (uint8_t k = 1; k <= 20; k++) {
+		CHECK(commit_msg(leader, topic_id, 100u + k, 500u + k, &last) == 0);
+	}
+
+	CHECK(wait_founders(last, 15000) == 0);
+	CHECK(tick_ms(500) == 0);
+	CHECK(rr_server_snapshot_index(srv[leader]) >= last);
+	CHECK(leader_stream(leader, b, &len_b, &index_b, &term_b, &seg) == 0);
+	CHECK(index_b > index_a);
+
+	/* The joiner stops ticking here: from now on it is changed behind the back of consensus. */
+	CHECK(feed_ops(srv[3], b, len_b) == RR_OK);
+
+	/* The next chunk of stream A cannot be added to stream B, and the refusal drops B. */
+	CHECK(rr_server_snapshot_store(srv[3], index_a, 8192, a + 8192, 4096, false) != RR_OK);
+
+	/* A load that names another snapshot than the stream is refused. */
+	CHECK(feed_ops(srv[3], b, len_b) == RR_OK);
+	CHECK(rr_server_snapshot_load(srv[3], index_a, term_a, members, RR_CONSENSUS_MEMBERS_MAX,
+	                              &count) == RR_ERR_CONFLICT);
+	CHECK(staging_gone() == 0 && rr_server_checkpoint_index(srv[3]) == 0);
+
+	CHECK(feed_ops(srv[3], b, len_b) == RR_OK);
+	CHECK(rr_server_snapshot_load(srv[3], index_b, term_b, members, RR_CONSENSUS_MEMBERS_MAX,
+	                              &count) == RR_OK);
+	CHECK(count == NODES && rr_server_checkpoint_index(srv[3]) == index_b);
+	CHECK(node_records(3, &records) == 0 && node_records(leader, &expect) == 0);
+	CHECK(records == expect && records == 80);
+	CHECK(same_topic_files(leader, 3, "orders") == 0);
+
+	/* The node stopped after the install, before the marker was deleted: wiped at the start. */
+	stop_joiner();
+	CHECK(plant_marker() == 0);
+	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
+	CHECK(joiner_empty() == 0);
+	CHECK(rr_path_kind(ROOT "/n4/topics/orders", &kind) == RR_ERR_NOT_FOUND);
+
+	/* The wiped node joins in the normal way. */
+	CHECK(join_and_promote(leader) == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(commit_msg(leader, topic_id, 250, 900, &last) == 0);
+	CHECK(wait_applied(last, 30000) == 0);
+	CHECK(same_topic_files(leader, 3, "orders") == 0);
+	return 0;
+}
+
+/*
+ * Retention passes while a snapshot is held for a transfer. The followers cut their old files; the
+ * leader keeps the files of the snapshot, the whole stream can be read, and the leader cuts them
+ * after the transfer.
+ */
+static int test_join_retention(void)
+{
+	rr_server_topic_spec_t spec = {
+	    .name = "orders", .partition_count = 2, .segment_bytes = 256, .retention_ms = 1000};
+	static uint8_t buf[JOIN_STREAM_MAX];
+	const rr_snapshot_t *s = NULL;
+	uint64_t off = 0;
+	uint64_t last = 0;
+	uint32_t id = 0;
+	bool done = false;
+	int leader = -1;
+
+	retention_check_ms = 1000;
+	CHECK(new_ports() == 0);
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(rr_server_topic_create(srv[leader], &spec, &id, &last) == RR_OK);
+	CHECK(wait_applied(last, 15000) == 0);
+
+	for (uint8_t k = 0; k < 24; k++) {
+		CHECK(commit_msg(leader, id, k, 100u + k, &last) == 0);
+	}
+
+	CHECK(wait_applied(last, 15000) == 0);
+	CHECK(tick_ms(500) == 0);
+	CHECK(rr_server_snapshot_index(srv[leader]) >= last);
+	CHECK(rr_snapshot_acquire(srv[leader], &s) == RR_OK);
+	CHECK(s->stream_len <= JOIN_STREAM_MAX);
+
+	/* The commit time moves on, so the old files are past retention. */
+	tick_for(2100);
+	CHECK(commit_msg(leader, id, 99, 500, &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+
+	for (int round = 0; round < 150; round++) {
+		int followers = 1;
+
+		tick_for(100);
+
+		for (int i = 0; i < NODES; i++) {
+			if (i != leader) {
+				followers = followers && node_cut(i);
+			}
+		}
+
+		if (followers) {
+			break;
+		}
+	}
+
+	for (int i = 0; i < NODES; i++) {
+		if (i != leader) {
+			CHECK(node_cut(i));
+		}
+	}
+
+	/* Two more passes of retention on the leader: the held files stay. */
+	tick_for(2500);
+	CHECK(!node_cut(leader));
+
+	while (!done) {
+		size_t n = 0;
+
+		CHECK(rr_snapshot_read(srv[leader], s, off, buf + off, 4096, &n, &done) == RR_OK);
+		off += n;
+	}
+
+	CHECK(off == s->stream_len);
+	rr_snapshot_release(srv[leader]);
+
+	for (int round = 0; round < 150 && !node_cut(leader); round++) {
+		tick_for(100);
+	}
+
+	CHECK(node_cut(leader));
+	retention_check_ms = 0;
+	return 0;
+}
+
+static int make_keks(void)
+{
+	rr_file_unlink(ROOT "/kek.bin");
+	rr_file_unlink(ROOT "/kek4.bin");
+	CHECK(rr_crypto_create_kek(ROOT "/kek.bin") == RR_OK);
+	CHECK(rr_crypto_create_kek(ROOT "/kek4.bin") == RR_OK);
+	return 0;
+}
+
+/*
+ * The cluster encrypts with one KEK and the joiner has another: the snapshot carries the keys of
+ * the files, the joiner wraps them under its own KEK and reads the data. A joiner with no KEK
+ * refuses the stream of an encrypted topic and stays empty.
+ */
+static int test_join_keys(void)
+{
+	static uint8_t stream[JOIN_STREAM_MAX];
+	uint8_t kek4[RR_KEY_BYTES];
+	uint64_t index = 0;
+	uint64_t term = 0;
+	uint64_t last = 0;
+	uint64_t records = 0;
+	uint32_t topic_id = 0;
+	size_t len = 0;
+	size_t seg = 0;
+	rr_status_t st;
+	int leader = -1;
+
+	use_kek = true;
+	CHECK(make_keks() == 0);
+	CHECK(compacted_cluster(&leader, &topic_id) == 0);
+
+	/* A node with no KEK. */
+	CHECK(rr_dir_create(ROOT "/n4") == RR_OK);
+	ports[3] = free_port();
+	make_config(3);
+	cfgs[3].global.bootstrap = false;
+	cfgs[3].global.encryption_enabled = false;
+	cfgs[3].global.kek_path[0] = '\0';
+	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
+
+	CHECK(leader_stream(leader, stream, &len, &index, &term, &seg) == 0);
+	st = feed_ops(srv[3], stream, len);
+	CHECK(st != RR_OK);
+	CHECK(staging_gone() == 0 && joiner_empty() == 0);
+	stop_joiner();
+	rm_tree(ROOT "/n4");
+
+	/* A node with its own KEK joins and reads the data. */
+	CHECK(make_joiner() == 0);
+	CHECK(join_and_promote(leader) == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(commit_msg(leader, topic_id, 250, 900, &last) == 0);
+	CHECK(wait_applied(last, 30000) == 0);
+	CHECK(rr_crypto_load_kek(ROOT "/kek4.bin", kek4) == RR_OK);
+	count_kek = kek4;
+	CHECK(node_records(3, &records) == 0 && records == 61);
+	count_kek = NULL;
+	use_kek = false;
+	return 0;
+}
+
 int main(void)
 {
 	rrt_ca_t ca;
@@ -2572,6 +3196,46 @@ int main(void)
 
 			clean_nodes();
 			rc = test_ext_precheck();
+		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_join_state();
+		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_join_interrupted();
+		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_join_retention();
+		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_join_keys();
 		}
 
 		rrt_ca_free(&ca);
