@@ -20,6 +20,7 @@ typedef enum rr_mem_tag {
 	RR_MEM_TXN,
 	RR_MEM_EXT,
 	RR_MEM_CLIENT,
+	RR_MEM_SNAPSHOT,
 	RR_MEM_TAG_COUNT
 } rr_mem_tag_t;
 

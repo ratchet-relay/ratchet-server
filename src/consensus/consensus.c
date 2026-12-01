@@ -477,6 +477,11 @@ uint64_t rr_consensus_snapshot_index(const rr_consensus_t *c)
 	return (uint64_t) raft_get_snapshot_last_idx(c->raft);
 }
 
+uint64_t rr_consensus_snapshot_term(const rr_consensus_t *c)
+{
+	return (uint64_t) raft_get_snapshot_last_term(c->raft);
+}
+
 uint64_t rr_consensus_applied_term(const rr_consensus_t *c)
 {
 	return (uint64_t) raft_get_last_applied_term(c->raft);

@@ -6,13 +6,16 @@
 #include "ratchet/config/config_diff.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/crypto/crypto.h"
+#include "ratchet/format/file_header.h"
 #include "ratchet/platform/clock.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/dl.h"
 #include "ratchet/platform/file.h"
 #include "ratchet/platform/thread.h"
 #include "ratchet/server/server.h"
+#include "ratchet/server/snapshot.h"
 #include "ratchet/storage/metafile.h"
+#include "ratchet/storage/segment_files.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \
@@ -1365,9 +1368,286 @@ static int test_ext_precheck(void)
 	return 0;
 }
 
+#define SNAP_TOPIC "orders"
+#define SNAP_DIR TOPICS "/" SNAP_TOPIC
+
+static uint64_t size_of_file(const char *path)
+{
+	rr_file_t f;
+	uint64_t n = UINT64_MAX;
+
+	if (rr_file_open(path, RR_FILE_READ, &f) != RR_OK) {
+		return UINT64_MAX;
+	}
+
+	if (rr_file_size(&f, &n) != RR_OK) {
+		n = UINT64_MAX;
+	}
+
+	rr_file_close(&f);
+	return n;
+}
+
+static int read_header(const char *path, uint8_t raw[RR_FILE_HEADER_BYTES])
+{
+	rr_file_t f;
+	size_t n = 0;
+
+	CHECK(rr_file_open(path, RR_FILE_READ, &f) == RR_OK);
+	CHECK(rr_file_pread(&f, raw, RR_FILE_HEADER_BYTES, 0, &n) == RR_OK &&
+	      n == RR_FILE_HEADER_BYTES);
+	rr_file_close(&f);
+	return 0;
+}
+
+static int write_at(const char *path, const void *buf, size_t len, uint64_t off)
+{
+	rr_file_t f;
+
+	CHECK(rr_file_open(path, RR_FILE_READ | RR_FILE_WRITE | RR_FILE_CREATE, &f) == RR_OK);
+	CHECK(rr_file_pwrite(&f, buf, len, off) == RR_OK && rr_file_sync(&f) == RR_OK);
+	rr_file_close(&f);
+	return 0;
+}
+
+static int truncate_file(const char *path, uint64_t len)
+{
+	rr_file_t f;
+
+	CHECK(rr_file_open(path, RR_FILE_READ | RR_FILE_WRITE, &f) == RR_OK);
+	CHECK(rr_file_truncate(&f, len) == RR_OK);
+	rr_file_close(&f);
+	return 0;
+}
+
+/* Every listed file exists, is cut right and carries its own key. */
+static int snap_check(const rr_snapshot_t *s, bool encrypted, const rr_meta_t *m)
+{
+	uint8_t kek[RR_KEY_BYTES];
+	size_t last[2] = {SIZE_MAX, SIZE_MAX};
+
+	CHECK(!encrypted || rr_crypto_load_kek(KEK, kek) == RR_OK);
+
+	for (size_t i = 0; i < s->file_count; i++) {
+		const rr_snapshot_file_t *f = &s->files[i];
+		char rel[300];
+		char path[400];
+		uint8_t raw[RR_FILE_HEADER_BYTES];
+		uint8_t zero[RR_KEY_BYTES] = {0};
+		rr_file_header_t h;
+
+		CHECK(f->name_len < sizeof(rel));
+		memcpy(rel, rr_snapshot_file_name(s, i), f->name_len);
+		rel[f->name_len] = '\0';
+		CHECK(strncmp(rel, SNAP_TOPIC "/0000", 11) == 0 && rel[11] >= '0' && rel[11] <= '1');
+		last[rel[11] - '0'] = i;
+
+		snprintf(path, sizeof(path), "%s/%s", TOPICS, rel);
+
+		uint64_t size = size_of_file(path);
+
+		CHECK(size != UINT64_MAX && f->length >= RR_FILE_HEADER_BYTES && f->length <= size);
+		CHECK(f->encrypted == (encrypted ? 1 : 0));
+		CHECK(read_header(path, raw) == 0 && rr_file_header_decode(raw, &h) == RR_OK);
+
+		if (encrypted) {
+			uint8_t dek[RR_KEY_BYTES];
+
+			CHECK(rr_crypto_unwrap_key(kek, h.wrapped_dek, dek) == RR_OK);
+			CHECK(memcmp(dek, f->dek, RR_KEY_BYTES) == 0 && memcmp(dek, zero, sizeof(zero)) != 0);
+		} else {
+			CHECK(memcmp(f->dek, zero, sizeof(zero)) == 0);
+		}
+	}
+
+	for (uint32_t p = 0; p < 2; p++) {
+		CHECK(last[p] != SIZE_MAX);
+		CHECK(s->files[last[p]].length == m->topics[0].active_bytes[p]);
+	}
+
+	/* A finished file is sent whole. */
+	for (size_t i = 0; i < s->file_count; i++) {
+		if (i == last[0] || i == last[1]) {
+			continue;
+		}
+
+		char path[400];
+
+		snprintf(path, sizeof(path), "%s/%.*s", TOPICS, (int) s->files[i].name_len,
+		         rr_snapshot_file_name(s, i));
+		CHECK(size_of_file(path) == s->files[i].length);
+	}
+
+	return 0;
+}
+
+static int snap_same(const rr_snapshot_t *a, const rr_snapshot_t *b)
+{
+	CHECK(a->file_count == b->file_count && a->names_len == b->names_len);
+	CHECK(memcmp(a->files, b->files, a->file_count * sizeof(*a->files)) == 0);
+	CHECK(memcmp(a->names, b->names, a->names_len) == 0);
+	return 0;
+}
+
+static int snap_header_cases(rr_server_t *srv, bool encrypted, const char *apath)
+{
+	uint8_t raw[RR_FILE_HEADER_BYTES];
+	uint8_t bad[RR_FILE_HEADER_BYTES];
+	rr_file_header_t h;
+	rr_snapshot_t s;
+
+	CHECK(read_header(apath, raw) == 0 && rr_file_header_decode(raw, &h) == RR_OK);
+
+	/* The header of another topic. */
+	h.topic_id += 98;
+	rr_file_header_encode(&h, bad);
+	CHECK(write_at(apath, bad, sizeof(bad), 0) == 0);
+	CHECK(rr_snapshot_build(srv, &s) == RR_ERR_CORRUPT);
+	rr_snapshot_free(&s);
+	CHECK(write_at(apath, raw, sizeof(raw), 0) == 0);
+
+	if (encrypted) {
+		/* A key that another KEK wrapped: the right KEK cannot open it. */
+		uint8_t kek[RR_KEY_BYTES];
+		uint8_t other[RR_KEY_BYTES];
+		uint8_t dek[RR_KEY_BYTES];
+
+		CHECK(rr_file_header_decode(raw, &h) == RR_OK && rr_crypto_load_kek(KEK, kek) == RR_OK);
+		CHECK(rr_crypto_unwrap_key(kek, h.wrapped_dek, dek) == RR_OK);
+		CHECK(rr_crypto_random(other, sizeof(other)) == RR_OK);
+		CHECK(rr_crypto_wrap_key(other, dek, h.wrapped_dek) == RR_OK);
+		rr_file_header_encode(&h, bad);
+		CHECK(write_at(apath, bad, sizeof(bad), 0) == 0);
+		CHECK(rr_snapshot_build(srv, &s) == RR_ERR_CRYPTO);
+		rr_snapshot_free(&s);
+		CHECK(write_at(apath, raw, sizeof(raw), 0) == 0);
+	}
+
+	return 0;
+}
+
+static int test_snapshot(bool encrypted)
+{
+	static rr_config_t cfg;
+	static uint8_t before[65536];
+	rr_server_t *srv = NULL;
+	rr_server_topic_spec_t spec = {0};
+	rr_snapshot_t s;
+	rr_snapshot_t s2;
+	rr_meta_t m;
+	rr_meta_t z;
+	uint32_t id = 0;
+	uint64_t index = 0;
+	size_t meta_len = 0;
+	uint64_t *bases = NULL;
+	size_t count = 0;
+	char apath[400];
+	char jpath[400];
+	FILE *fp = NULL;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(&cfg, encrypted);
+	cfg.global.checkpoint_interval_ms = 50;
+	cfg.global.segment_bytes_min = 1;
+
+	if (encrypted) {
+		CHECK(rr_crypto_create_kek(KEK) == RR_OK);
+	}
+
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	spec.name = SNAP_TOPIC;
+	spec.partition_count = 2;
+	spec.segment_bytes = 1024;
+	CHECK(rr_server_topic_create(srv, &spec, &id, &index) == RR_OK && run_to(srv, index) == 0);
+
+	for (uint8_t k = 1; k <= 40; k++) {
+		CHECK(commit_to_topic(srv, id, k, k) == 0);
+	}
+
+	CHECK(tick_for(srv, 300) == 0);
+	CHECK(rr_server_snapshot_index(srv) == rr_server_applied_index(srv));
+	CHECK(rr_server_checkpoint_index(srv) == rr_server_applied_index(srv));
+
+	CHECK(rr_snapshot_build(srv, &s) == RR_OK);
+	CHECK(s.index == rr_server_snapshot_index(srv) && s.term > 0);
+	fp = fopen(META, "rb");
+	CHECK(fp != NULL);
+	meta_len = fread(before, 1, sizeof(before), fp);
+	fclose(fp);
+	CHECK(s.meta_len == meta_len && memcmp(s.meta, before, meta_len) == 0);
+	CHECK(rr_meta_load(GROUP_DIR, 1, &m) == RR_OK && m.topic_count == 1 &&
+	      m.applied_index == s.index);
+	CHECK(s.file_count > 2);
+	CHECK(snap_check(&s, encrypted, &m) == 0);
+
+	/* The open file grows and a later file starts: the manifest stays. */
+	CHECK(rr_segment_list(SNAP_DIR, 0, &bases, &count) == RR_OK && count > 1);
+	CHECK(rr_segment_file_path(SNAP_DIR, 0, bases[count - 1], apath, sizeof(apath)) == RR_OK);
+	CHECK(bases[count - 1] < m.topics[0].next_offsets[0]);
+
+	uint64_t grown = size_of_file(apath);
+	uint8_t junk[500];
+
+	memset(junk, 0x5a, sizeof(junk));
+	CHECK(write_at(apath, junk, sizeof(junk), grown) == 0);
+
+	for (uint64_t extra = 0; extra <= 100; extra += 100) {
+		CHECK(rr_segment_file_path(SNAP_DIR, 0, m.topics[0].next_offsets[0] + extra, jpath,
+		                           sizeof(jpath)) == RR_OK);
+		CHECK(write_at(jpath, junk, sizeof(junk), 0) == 0);
+	}
+
+	CHECK(rr_snapshot_build(srv, &s2) == RR_OK && snap_same(&s, &s2) == 0);
+	rr_snapshot_free(&s2);
+	CHECK(rr_file_unlink(jpath) == RR_OK);
+	CHECK(rr_segment_file_path(SNAP_DIR, 0, m.topics[0].next_offsets[0], jpath, sizeof(jpath)) ==
+	      RR_OK);
+	CHECK(rr_file_unlink(jpath) == RR_OK);
+	CHECK(truncate_file(apath, grown) == 0);
+
+	CHECK(snap_header_cases(srv, encrypted, apath) == 0);
+
+	/* A checkpoint with no recorded length, and one at another index. */
+	uint64_t zeros[2] = {0, 0};
+
+	CHECK(rr_meta_load(GROUP_DIR, 1, &z) == RR_OK);
+	CHECK(rr_meta_set_topic_active_bytes(&z, id, zeros, 2) == RR_OK);
+	CHECK(rr_meta_save(GROUP_DIR, &z) == RR_OK);
+	CHECK(rr_snapshot_build(srv, &s2) == RR_ERR_CORRUPT);
+	rr_snapshot_free(&s2);
+	CHECK(rr_meta_set_topic_active_bytes(&z, id, m.topics[0].active_bytes, 2) == RR_OK);
+	z.applied_index = m.applied_index - 1;
+	CHECK(rr_meta_save(GROUP_DIR, &z) == RR_OK);
+	CHECK(rr_snapshot_build(srv, &s2) == RR_ERR_CONFLICT);
+	rr_snapshot_free(&s2);
+	rr_meta_free(&z);
+	CHECK(rr_meta_save(GROUP_DIR, &m) == RR_OK);
+	CHECK(rr_snapshot_build(srv, &s2) == RR_OK && snap_same(&s, &s2) == 0);
+	rr_snapshot_free(&s2);
+
+	/* A listed topic without a folder. */
+	CHECK(rr_file_rename(SNAP_DIR, SNAP_DIR ".x") == RR_OK);
+	CHECK(rr_snapshot_build(srv, &s2) == RR_ERR_CORRUPT);
+	rr_snapshot_free(&s2);
+	CHECK(rr_file_rename(SNAP_DIR ".x", SNAP_DIR) == RR_OK);
+
+	/* The open file is shorter than the checkpoint recorded. */
+	CHECK(truncate_file(apath, RR_FILE_HEADER_BYTES + 1u) == 0);
+	CHECK(rr_snapshot_build(srv, &s2) == RR_ERR_CORRUPT);
+	rr_snapshot_free(&s2);
+
+	rr_free(bases);
+	rr_snapshot_free(&s);
+	rr_meta_free(&m);
+	rr_server_destroy(srv);
+	return 0;
+}
+
 int main(void)
 {
-	if (test_ext_precheck() != 0 || test_start_twice(false) != 0 || test_start_twice(true) != 0 ||
+	if (test_snapshot(false) != 0 || test_snapshot(true) != 0 || test_ext_precheck() != 0 ||
+	    test_start_twice(false) != 0 || test_start_twice(true) != 0 ||
 	    test_refuse_to_start() != 0 || test_commit_and_restart() != 0 || test_topics(false) != 0 ||
 	    test_topics(true) != 0 || test_topic_settings_frozen() != 0 ||
 	    test_topic_file_lost() != 0 || test_topic_drop_crash() != 0 || test_compaction(0, 1) != 0 ||
