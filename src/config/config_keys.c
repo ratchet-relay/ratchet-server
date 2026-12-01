@@ -23,7 +23,7 @@
 
 static const rr_config_key_t keys[] = {
     G("cluster", "node_id", RR_CFG_U32, node_id),
-    G("cluster", "peers", RR_CFG_PEERS, peers),
+    G("cluster", "peer", RR_CFG_PEERS, peers),
     G("cluster", "peer_id_prefix", RR_CFG_STR, peer_id_prefix),
     G("cluster", "peer_queue_bytes", RR_CFG_SIZE, peer_queue_bytes),
     G("cluster", "bootstrap", RR_CFG_BOOL, bootstrap),

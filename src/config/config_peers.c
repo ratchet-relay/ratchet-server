@@ -81,7 +81,7 @@ static rr_status_t parse_peer(char *item, rr_peer_config_t *peer)
 rr_status_t rr_config_parse_peers(const char *value, rr_peer_config_t *out, uint32_t *count)
 {
 	char buf[1100];
-	uint32_t n = 0;
+	uint32_t n = *count;
 
 	if (strlen(value) >= sizeof(buf)) {
 		return RR_ERR_INVALID;
@@ -90,7 +90,6 @@ rr_status_t rr_config_parse_peers(const char *value, rr_peer_config_t *out, uint
 	memcpy(buf, value, strlen(value) + 1);
 
 	if (trim_blanks(buf)[0] == '\0') {
-		*count = 0;
 		return RR_OK;
 	}
 
@@ -116,7 +115,8 @@ rr_status_t rr_config_parse_peers(const char *value, rr_peer_config_t *out, uint
 		}
 
 		for (uint32_t i = 0; i < n; i++) {
-			if (out[i].id == peer.id) {
+			if (out[i].id == peer.id ||
+			    (out[i].port == peer.port && strcmp(out[i].host, peer.host) == 0)) {
 				return RR_ERR_INVALID;
 			}
 		}

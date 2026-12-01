@@ -115,21 +115,21 @@ static rr_status_t validate_global(const rr_global_config_t *g, char *err, size_
 	}
 
 	if (g->peer_count > RR_PEERS_MAX) {
-		return fail(err, err_len, "too many peers (peers = %u, at most %u)",
+		return fail(err, err_len, "too many peers (peer = %u, at most %u)",
 		            (unsigned) g->peer_count, (unsigned) RR_PEERS_MAX);
 	}
 
 	for (uint32_t i = 0; i < g->peer_count; i++) {
 		if (g->peers[i].id == (int32_t) g->node_id) {
-			return fail(err, err_len, "a peer has the id of this node (node_id = %u, peers = %d)",
+			return fail(err, err_len, "a peer has the id of this node (node_id = %u, peer = %d)",
 			            (unsigned) g->node_id, (int) g->peers[i].id);
 		}
 	}
 
 	if (g->peer_count > 0 && g->peer_id_prefix[0] == '\0') {
 		return fail(err, err_len,
-		            "peers need peer_id_prefix, the certificate name that proves a node id "
-		            "(peers = %u, peer_id_prefix = '')",
+		            "peer lines need peer_id_prefix, the certificate name that proves a node id "
+		            "(peer = %u, peer_id_prefix = '')",
 		            (unsigned) g->peer_count);
 	}
 

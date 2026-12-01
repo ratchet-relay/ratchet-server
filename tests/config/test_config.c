@@ -536,7 +536,7 @@ static int test_cluster(void)
 	rr_config_defaults(&cfg);
 	CHECK(cfg.global.node_id == 1 && cfg.global.peer_count == 0);
 
-	CHECK(load("[cluster]\nnode_id = 2\npeers = 1=10.0.0.1:7443, 3 = [::1]:9000 ,4=h:1\n", "/d") ==
+	CHECK(load("[cluster]\nnode_id = 2\npeer = 1=10.0.0.1:7443, 3 = [::1]:9000 ,4=h:1\n", "/d") ==
 	      RR_OK);
 	CHECK(cfg.global.node_id == 2 && cfg.global.peer_count == 3);
 	CHECK(cfg.global.peers[0].id == 1 && strcmp(cfg.global.peers[0].host, "10.0.0.1") == 0);
@@ -545,21 +545,31 @@ static int test_cluster(void)
 	CHECK(cfg.global.peers[1].port == 9000);
 	CHECK(cfg.global.peers[2].id == 4 && cfg.global.peers[2].port == 1);
 
-	CHECK(load("[cluster]\npeers =\n", "/d") == RR_OK && cfg.global.peer_count == 0);
+	CHECK(load("[cluster]\npeer =\n", "/d") == RR_OK && cfg.global.peer_count == 0);
 
-	const char *bad[] = {"peers = 2",
-	                     "peers = 2=h",
-	                     "peers = 2=h:0",
-	                     "peers = 2=h:65536",
-	                     "peers = 2=:80",
-	                     "peers = 0=h:80",
-	                     "peers = 2147483648=h:80",
-	                     "peers = x=h:80",
-	                     "peers = 2=h:80,2=g:80",
-	                     "peers = 2=h:80,",
-	                     "peers = 2=a:b:80",
-	                     "peers = 2=[::1:80",
-	                     "peers = 2=h h:80",
+	CHECK(load("[cluster]\npeer = 1=a:1\npeer = 3=b:2, 4=c:3\npeer = 5=d:4\n", "/d") == RR_OK);
+	CHECK(cfg.global.peer_count == 4 && cfg.global.peers[0].id == 1);
+	CHECK(cfg.global.peers[1].id == 3 && cfg.global.peers[3].id == 5);
+	CHECK(strcmp(cfg.global.peers[3].host, "d") == 0 && cfg.global.peers[3].port == 4);
+
+	CHECK(load("[cluster]\npeer = 1=a:1\npeer = 2=a:1\n", "/d") == RR_ERR_INVALID);
+	CHECK(load("[cluster]\npeer = 1=a:1\npeer = 1=b:1\n", "/d") == RR_ERR_INVALID);
+	CHECK(load("[cluster]\npeers = 1=a:1\n", "/d") == RR_ERR_INVALID);
+	CHECK(strstr(err, "peers is now peer") != NULL);
+
+	const char *bad[] = {"peer = 2",
+	                     "peer = 2=h",
+	                     "peer = 2=h:0",
+	                     "peer = 2=h:65536",
+	                     "peer = 2=:80",
+	                     "peer = 0=h:80",
+	                     "peer = 2147483648=h:80",
+	                     "peer = x=h:80",
+	                     "peer = 2=h:80,2=g:80",
+	                     "peer = 2=h:80,",
+	                     "peer = 2=a:b:80",
+	                     "peer = 2=[::1:80",
+	                     "peer = 2=h h:80",
 	                     "node_id = -1"};
 
 	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
@@ -568,7 +578,7 @@ static int test_cluster(void)
 		CHECK(strstr(err, "invalid value for") != NULL);
 	}
 
-	char many[256] = "[cluster]\npeers = ";
+	char many[256] = "[cluster]\npeer = ";
 
 	for (unsigned i = 1; i <= RR_PEERS_MAX + 1; i++) {
 		char item[24];
@@ -584,18 +594,18 @@ static int test_cluster(void)
 	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
 	CHECK(strstr(err, "node_id = 0") != NULL);
 
-	snprintf(text, sizeof(text), "%s[cluster]\nnode_id = 2\npeers = 1=a:1,2=b:1\n", base);
+	snprintf(text, sizeof(text), "%s[cluster]\nnode_id = 2\npeer = 1=a:1,2=b:1\n", base);
 	CHECK(load(text, "/d") == RR_OK);
 	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
 	CHECK(strstr(err, "node_id = 2") != NULL);
 
-	snprintf(text, sizeof(text), "%s[cluster]\nnode_id = 2\npeers = 1=a:1,3=b:1\n", base);
+	snprintf(text, sizeof(text), "%s[cluster]\nnode_id = 2\npeer = 1=a:1,3=b:1\n", base);
 	CHECK(load(text, "/d") == RR_OK);
 	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
 	CHECK(strstr(err, "peer_id_prefix") != NULL);
 
 	snprintf(text, sizeof(text),
-	         "%s[cluster]\nnode_id = 2\npeers = 1=a:1,3=b:1\npeer_id_prefix = spiffe://x/n/\n"
+	         "%s[cluster]\nnode_id = 2\npeer = 1=a:1,3=b:1\npeer_id_prefix = spiffe://x/n/\n"
 	         "peer_queue_bytes = 8MB\n",
 	         base);
 	CHECK(load(text, "/d") == RR_OK);
