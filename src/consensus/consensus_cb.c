@@ -260,5 +260,8 @@ void rr_cons_callbacks(raft_cbs_t *out, bool with_send)
 		out->backpressure = cb_backpressure;
 		out->get_snapshot_chunk = rr_cons_get_snapshot_chunk;
 		out->send_snapshot = rr_cons_send_snapshot;
+		out->store_snapshot_chunk = rr_cons_store_snapshot_chunk;
+		out->clear_snapshot = rr_cons_clear_snapshot;
+		out->load_snapshot = rr_cons_load_snapshot;
 	}
 }

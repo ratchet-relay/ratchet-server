@@ -1521,6 +1521,9 @@ int raft_recv_snapshot(raft_server_t *me,
         e = me->cb.load_snapshot(me, me->udata, req->snapshot_term,
                                  req->snapshot_index);
         if (e != 0) {
+            /* A failed load leaves nothing usable: the leader must start at offset 0. */
+            raft_clear_incoming_snapshot(me, req->snapshot_index);
+            resp->offset = 0;
             goto out;
         }
     }

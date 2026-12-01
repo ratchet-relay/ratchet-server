@@ -91,7 +91,7 @@ static rr_status_t restore_state(rr_consensus_t *c, const rr_consensus_config_t 
 }
 
 /* A node of the starting state. A non-voting node counts as added: its entry is applied. */
-static rr_status_t add_node(rr_consensus_t *c, const rr_consensus_member_t *m, int self)
+rr_status_t rr_cons_add_node(rr_consensus_t *c, const rr_consensus_member_t *m, int self)
 {
 	raft_node_id_t id = (raft_node_id_t) m->id;
 	raft_node_t *n = m->voting ? raft_add_node(c->raft, NULL, id, self)
@@ -133,13 +133,13 @@ static rr_status_t setup_nodes(rr_consensus_t *c, const rr_consensus_config_t *c
 	/* This node first: the library keeps the node it was created for at that position. */
 	for (size_t i = 0; st == RR_OK && i < c->member_count; i++) {
 		if (c->members[i].id == cfg->node_id) {
-			st = add_node(c, &c->members[i], 1);
+			st = rr_cons_add_node(c, &c->members[i], 1);
 		}
 	}
 
 	for (size_t i = 0; st == RR_OK && i < c->member_count; i++) {
 		if (c->members[i].id != cfg->node_id) {
-			st = add_node(c, &c->members[i], 0);
+			st = rr_cons_add_node(c, &c->members[i], 0);
 		}
 	}
 
