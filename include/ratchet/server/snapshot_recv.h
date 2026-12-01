@@ -68,4 +68,13 @@ uint64_t rr_snapshot_recv_term(const rr_snapshot_recv_t *r);
 /* The loaded checkpoint, valid once the meta is complete (NULL before) and until close. */
 const rr_meta_t *rr_snapshot_recv_meta(const rr_snapshot_recv_t *r);
 
+/*
+ * Check a finished staging folder against its checkpoint: every partition of every topic has files
+ * that follow each other from the first base, every block passes its tag and CRC (read with kek for
+ * an encrypted topic), the offsets end at next_offsets, and the open file has the recorded length.
+ * RR_ERR_CORRUPT for a mismatch, RR_ERR_INVALID for an encrypted topic and no kek. Logged at ERROR
+ * with the topic and partition. Reads every byte of every segment file.
+ */
+rr_status_t rr_snapshot_verify(const char *dir, const rr_meta_t *meta, const uint8_t *kek);
+
 #endif

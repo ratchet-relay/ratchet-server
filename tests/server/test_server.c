@@ -7,6 +7,7 @@
 #include "ratchet/core/endian.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/crypto/crypto.h"
+#include "ratchet/format/block.h"
 #include "ratchet/format/crc32c.h"
 #include "ratchet/format/file_header.h"
 #include "ratchet/platform/clock.h"
@@ -2197,6 +2198,120 @@ static int refused(const uint8_t *bad, size_t len, const uint8_t *kek, rr_status
 	return 0;
 }
 
+static int flip_byte(const char *path, uint64_t off)
+{
+	rr_file_t f;
+	uint8_t b = 0;
+	size_t n = 0;
+
+	CHECK(rr_file_open(path, RR_FILE_READ | RR_FILE_WRITE, &f) == RR_OK);
+	CHECK(rr_file_pread(&f, &b, 1, off, &n) == RR_OK && n == 1);
+	b ^= 0x01;
+	CHECK(rr_file_pwrite(&f, &b, 1, off) == RR_OK);
+	rr_file_close(&f);
+	return 0;
+}
+
+static int put_file(const char *path, const uint8_t *buf, size_t len)
+{
+	rr_file_t f;
+
+	(void) rr_file_unlink(path);
+	CHECK(rr_file_open(path, RR_FILE_WRITE | RR_FILE_CREATE | RR_FILE_EXCL, &f) == RR_OK);
+	CHECK(rr_file_pwrite(&f, buf, len, 0) == RR_OK);
+	rr_file_close(&f);
+	return 0;
+}
+
+/* The finished folder passes; a damaged block, a missing file or the wrong key does not. */
+static int verify_cases(const rr_snapshot_t *s, const rr_meta_t *meta, const uint8_t *jk)
+{
+	char path[400];
+	uint8_t other[RR_KEY_BYTES];
+	const rr_snapshot_file_t *f0 = &s->files[0];
+
+	CHECK((f0->flags & RR_SNAPSHOT_FILE_STAGED) == 0);
+	CHECK(rr_snapshot_verify(RECV, meta, jk) == RR_OK);
+	snprintf(path, sizeof(path), "%s/topics/%.*s", RECV, (int) f0->name_len,
+	         rr_snapshot_file_name(s, 0));
+
+	if (jk != NULL) {
+		CHECK(rr_crypto_random(other, sizeof(other)) == RR_OK);
+		CHECK(rr_snapshot_verify(RECV, meta, NULL) == RR_ERR_INVALID);
+		CHECK(rr_snapshot_verify(RECV, meta, other) == RR_ERR_CRYPTO);
+	}
+
+	CHECK(flip_byte(path, RR_FILE_HEADER_BYTES + RR_BLOCK_HEADER_BYTES + 5) == 0);
+	CHECK(rr_snapshot_verify(RECV, meta, jk) == (jk != NULL ? RR_ERR_CRYPTO : RR_ERR_CORRUPT));
+	CHECK(flip_byte(path, RR_FILE_HEADER_BYTES + RR_BLOCK_HEADER_BYTES + 5) == 0);
+	CHECK(rr_snapshot_verify(RECV, meta, jk) == RR_OK);
+
+	/* The checkpoint says more offsets, or another length for the open file, than the files hold.
+	 */
+	{
+		rr_meta_topic_t *t = &meta->topics[0];
+
+		t->next_offsets[0]++;
+		CHECK(rr_snapshot_verify(RECV, meta, jk) == RR_ERR_CORRUPT);
+		t->next_offsets[0]--;
+		CHECK(t->active_bytes != NULL && t->active_bytes[1] != 0);
+		t->active_bytes[1]++;
+		CHECK(rr_snapshot_verify(RECV, meta, jk) == RR_ERR_CORRUPT);
+		t->active_bytes[1]--;
+		CHECK(rr_snapshot_verify(RECV, meta, jk) == RR_OK);
+	}
+
+	/* A file in the middle gone is a gap; a file that is a copy of another has the wrong offsets.
+	 */
+	{
+		static uint8_t one[2048];
+		static uint8_t two[2048];
+		char p1[400];
+		char p2[400];
+		size_t n1 = 0;
+		size_t n2 = 0;
+
+		CHECK(s->files[2].name_len == s->files[1].name_len);
+		snprintf(p1, sizeof(p1), "%s/topics/%.*s", RECV, (int) s->files[1].name_len,
+		         rr_snapshot_file_name(s, 1));
+		snprintf(p2, sizeof(p2), "%s/topics/%.*s", RECV, (int) s->files[2].name_len,
+		         rr_snapshot_file_name(s, 2));
+		CHECK(slurp(p1, one, sizeof(one), &n1) == 0 && slurp(p2, two, sizeof(two), &n2) == 0);
+
+		CHECK(rr_file_unlink(p1) == RR_OK);
+		CHECK(rr_snapshot_verify(RECV, meta, jk) == RR_ERR_CORRUPT);
+		CHECK(put_file(p1, one, n1) == 0 && rr_snapshot_verify(RECV, meta, jk) == RR_OK);
+
+		CHECK(put_file(p2, one, n1) == 0);
+		CHECK(rr_snapshot_verify(RECV, meta, jk) == RR_ERR_CORRUPT);
+		CHECK(put_file(p2, two, n2) == 0 && rr_snapshot_verify(RECV, meta, jk) == RR_OK);
+	}
+
+	/* The first file gone looks like retention and is fine; the newest file gone is not. */
+	CHECK(rr_file_unlink(path) == RR_OK);
+	CHECK(rr_snapshot_verify(RECV, meta, jk) == RR_OK);
+
+	for (size_t i = s->file_count; i-- > 0;) {
+		if ((s->files[i].flags & RR_SNAPSHOT_FILE_STAGED) == 0) {
+			snprintf(path, sizeof(path), "%s/topics/%.*s", RECV, (int) s->files[i].name_len,
+			         rr_snapshot_file_name(s, i));
+			break;
+		}
+	}
+
+	CHECK(rr_file_unlink(path) == RR_OK);
+	CHECK(rr_snapshot_verify(RECV, meta, jk) == RR_ERR_CORRUPT);
+
+	/* A partition with no file at all is refused, even when the checkpoint says it is empty. */
+	snprintf(path, sizeof(path), "%s/topics/%.*s", RECV, (int) s->files[4].name_len,
+	         rr_snapshot_file_name(s, 4));
+	CHECK(rr_file_unlink(path) == RR_OK);
+	meta->topics[0].next_offsets[1] = 0;
+	meta->topics[0].active_bytes[1] = 0;
+	CHECK(rr_snapshot_verify(RECV, meta, jk) == RR_ERR_CORRUPT);
+	return 0;
+}
+
 static int test_snapshot_recv(bool encrypted)
 {
 	static rr_config_t cfg;
@@ -2248,6 +2363,10 @@ static int test_snapshot_recv(bool encrypted)
 		CHECK(rr_snapshot_recv_meta(r) != NULL &&
 		      rr_snapshot_recv_meta(r)->applied_index == s->index);
 		CHECK(check_received(s, jk) == 0);
+
+		if (c == 0) {
+			CHECK(verify_cases(s, rr_snapshot_recv_meta(r), jk) == 0);
+		}
 
 		if (encrypted) {
 			CHECK(rr_extblob_read(RECV, id, STAGE_EXT, joiner_kek, &got, &got_len) == RR_OK &&

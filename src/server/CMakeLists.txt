@@ -37,6 +37,7 @@ add_library(rr_server STATIC
 	server_snapshot_read.c
 	server_snapshot_recv.c
 	server_snapshot_stage.c
+	server_snapshot_verify.c
 	server_sub.c
 	server_sweep.c
 	server_retention.c
