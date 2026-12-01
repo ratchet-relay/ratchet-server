@@ -3,6 +3,7 @@
 #include "ratchet/core/endian.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/format/crc32c.h"
+#include "ratchet/format/file_header.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/file.h"
 #include "ratchet/storage/metafile.h"
@@ -118,7 +119,8 @@ static rr_status_t encoded_size(const rr_meta_t *m, size_t *out)
 		size_t name_len = strnlen(t->name, RR_TOPIC_NAME_MAX);
 
 		if (t->partition_count == 0 || t->next_seq == 0 || t->next_offsets == NULL ||
-		    t->first_seq == 0 || name_len >= RR_TOPIC_NAME_MAX || t->topic_id > m->topic_id_hwm) {
+		    t->active_bytes == NULL || t->first_seq == 0 || name_len >= RR_TOPIC_NAME_MAX ||
+		    t->topic_id > m->topic_id_hwm) {
 			return RR_ERR_INVALID;
 		}
 
@@ -127,8 +129,14 @@ static rr_status_t encoded_size(const rr_meta_t *m, size_t *out)
 			return RR_ERR_INVALID;
 		}
 
+		for (uint32_t j = 0; j < t->partition_count; j++) {
+			if (t->active_bytes[j] != 0 && t->active_bytes[j] < RR_FILE_HEADER_BYTES) {
+				return RR_ERR_INVALID;
+			}
+		}
+
 		total += RR_META_TOPIC_BYTES + RR_META_TOPIC_DEF_BYTES + name_len +
-		         RR_META_TOPIC_RETENTION_BYTES + 8u * (uint64_t) t->partition_count;
+		         RR_META_TOPIC_RETENTION_BYTES + 16u * (uint64_t) t->partition_count;
 
 		for (size_t j = 0; j < t->ext_count; j++) {
 			total += 2u + strlen(t->exts[j].name);
@@ -235,6 +243,11 @@ static void encode(const rr_meta_t *m, uint8_t *buf, size_t size)
 
 		for (uint32_t j = 0; j < t->partition_count; j++) {
 			rr_put_le64(p, t->next_offsets[j]);
+			p += 8;
+		}
+
+		for (uint32_t j = 0; j < t->partition_count; j++) {
+			rr_put_le64(p, t->active_bytes[j]);
 			p += 8;
 		}
 	}

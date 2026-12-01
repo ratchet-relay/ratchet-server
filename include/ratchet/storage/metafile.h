@@ -33,6 +33,11 @@ typedef struct rr_meta_topic {
 	uint32_t partition_count;
 	uint64_t next_seq;      /* at least 1 */
 	uint64_t *next_offsets; /* partition_count values */
+	/*
+	 * partition_count values: the byte length of the open segment file of each partition at the
+	 * checkpoint. 0 means none was recorded. Otherwise at least RR_FILE_HEADER_BYTES.
+	 */
+	uint64_t *active_bytes;
 	/* The config from TOPIC_CREATE. An empty name means none was saved (a caller-made topic). */
 	char name[RR_TOPIC_NAME_MAX];
 	uint8_t encrypted;
@@ -155,6 +160,14 @@ rr_status_t rr_meta_set_topic(rr_meta_t *m, uint32_t topic_id, uint64_t next_seq
  * for an unknown topic.
  */
 rr_status_t rr_meta_remove_topic(rr_meta_t *m, uint32_t topic_id);
+
+/*
+ * Set the open segment file lengths of a topic, one per partition. RR_ERR_NOT_FOUND for an unknown
+ * topic. RR_ERR_INVALID for a count that is not the partition count, or a value between 1 and
+ * RR_FILE_HEADER_BYTES - 1. Rewriting the offsets with rr_meta_set_topic clears them to 0.
+ */
+rr_status_t rr_meta_set_topic_active_bytes(rr_meta_t *m, uint32_t topic_id, const uint64_t *bytes,
+                                           uint32_t count);
 
 /*
  * Store the TOPIC_CREATE config of a topic that rr_meta_set_topic already added, with the same

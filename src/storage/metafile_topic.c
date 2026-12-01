@@ -1,6 +1,7 @@
 #include <string.h>
 
 #include "ratchet/core/mem.h"
+#include "ratchet/format/file_header.h"
 #include "ratchet/storage/metafile.h"
 
 void rr_meta_init(rr_meta_t *m, uint32_t group_id)
@@ -13,6 +14,7 @@ void rr_meta_free(rr_meta_t *m)
 {
 	for (size_t i = 0; i < m->topic_count; i++) {
 		rr_free(m->topics[i].next_offsets);
+		rr_free(m->topics[i].active_bytes);
 	}
 
 	rr_free(m->topics);
@@ -298,8 +300,12 @@ rr_status_t rr_meta_set_topic(rr_meta_t *m, uint32_t topic_id, uint64_t next_seq
 	}
 
 	uint64_t *offsets = rr_alloc(RR_MEM_TXLOG, (size_t) partition_count * sizeof(uint64_t));
+	uint64_t *active = rr_zalloc(RR_MEM_TXLOG, partition_count, sizeof(uint64_t));
 
-	if (offsets == NULL) {
+	if (offsets == NULL || active == NULL) {
+		rr_free(offsets);
+		rr_free(active);
+
 		return RR_ERR_NOMEM;
 	}
 
@@ -309,11 +315,13 @@ rr_status_t rr_meta_set_topic(rr_meta_t *m, uint32_t topic_id, uint64_t next_seq
 
 	if (t != NULL) {
 		rr_free(t->next_offsets);
+		rr_free(t->active_bytes);
 	} else {
 		rr_status_t st = grow(m);
 
 		if (st != RR_OK) {
 			rr_free(offsets);
+			rr_free(active);
 			return st;
 		}
 
@@ -326,10 +334,35 @@ rr_status_t rr_meta_set_topic(rr_meta_t *m, uint32_t topic_id, uint64_t next_seq
 	t->partition_count = partition_count;
 	t->next_seq = next_seq;
 	t->next_offsets = offsets;
+	t->active_bytes = active;
 
 	if (topic_id > m->topic_id_hwm) {
 		m->topic_id_hwm = topic_id;
 	}
+
+	return RR_OK;
+}
+
+rr_status_t rr_meta_set_topic_active_bytes(rr_meta_t *m, uint32_t topic_id, const uint64_t *bytes,
+                                           uint32_t count)
+{
+	rr_meta_topic_t *t = find_mut(m, topic_id);
+
+	if (t == NULL) {
+		return RR_ERR_NOT_FOUND;
+	}
+
+	if (count != t->partition_count || bytes == NULL) {
+		return RR_ERR_INVALID;
+	}
+
+	for (uint32_t i = 0; i < count; i++) {
+		if (bytes[i] != 0 && bytes[i] < RR_FILE_HEADER_BYTES) {
+			return RR_ERR_INVALID;
+		}
+	}
+
+	memcpy(t->active_bytes, bytes, (size_t) count * sizeof(uint64_t));
 
 	return RR_OK;
 }
@@ -339,6 +372,7 @@ rr_status_t rr_meta_remove_topic(rr_meta_t *m, uint32_t topic_id)
 	for (size_t i = 0; i < m->topic_count; i++) {
 		if (m->topics[i].topic_id == topic_id) {
 			rr_free(m->topics[i].next_offsets);
+			rr_free(m->topics[i].active_bytes);
 			memmove(&m->topics[i], &m->topics[i + 1],
 			        (m->topic_count - i - 1) * sizeof(*m->topics));
 			m->topic_count--;

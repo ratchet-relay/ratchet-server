@@ -9,6 +9,7 @@
 #include "ratchet/format/drop_payload.h"
 #include "ratchet/format/ext_payload.h"
 #include "ratchet/format/extfile_payload.h"
+#include "ratchet/format/file_header.h"
 #include "ratchet/format/topic_payload.h"
 #include "ratchet/format/txn_payload.h"
 #include "ratchet/platform/dir.h"
@@ -812,6 +813,41 @@ static int test_roll(void)
 	CHECK(rr_segment_next_offset(last) == 5);
 
 	rr_apply_destroy(b);
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
+/* A checkpoint records the length of each open segment file, and keeps it when the file grows. */
+static int test_checkpoint_active_bytes(void)
+{
+	rr_apply_t *a;
+
+	CHECK(new_apply(&a, 1) == 0);
+
+	rr_topic_def_t d = make_def(1, 1, "orders");
+	rr_txlog_entry_t e = topic_entry(1, &d);
+	rr_txlog_entry_t c = commit_entry(2, 1);
+	rr_meta_t m;
+
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_entry(a, &c) == RR_OK);
+	rr_meta_init(&m, GROUP);
+	CHECK(rr_apply_checkpoint(a, &m) == RR_OK);
+
+	uint64_t first = m.topics[0].active_bytes[0];
+
+	CHECK(first >= RR_FILE_HEADER_BYTES && first == rr_segment_size_bytes(open_segs[0]));
+
+	rr_txlog_entry_t c2 = commit_entry(3, 1);
+
+	CHECK(rr_apply_entry(a, &c2) == RR_OK);
+	CHECK(rr_segment_size_bytes(open_segs[0]) > first);
+	CHECK(m.topics[0].active_bytes[0] == first);
+	CHECK(rr_apply_checkpoint(a, &m) == RR_OK);
+	CHECK(m.topics[0].active_bytes[0] == rr_segment_size_bytes(open_segs[0]));
+	CHECK(m.topics[0].active_bytes[0] > first);
+
+	rr_meta_free(&m);
 	rr_apply_destroy(a);
 	clean();
 	return 0;
@@ -2070,9 +2106,9 @@ int main(void)
 	    test_create_and_commit() != 0 || test_duplicates() != 0 || test_duplicate_ids() != 0 ||
 	    test_window_follows_detach() != 0 || test_id_mark() != 0 ||
 	    test_checkpoint_keeps_config() != 0 || test_apply_again_after_crash() != 0 ||
-	    test_failures() != 0 || test_roll() != 0 || test_roll_failure() != 0 ||
-	    test_detach() != 0 || test_drop() != 0 || test_drop_then_commit() != 0 ||
-	    test_drop_delete_fails() != 0) {
+	    test_failures() != 0 || test_roll() != 0 || test_checkpoint_active_bytes() != 0 ||
+	    test_roll_failure() != 0 || test_detach() != 0 || test_drop() != 0 ||
+	    test_drop_then_commit() != 0 || test_drop_delete_fails() != 0) {
 		clean();
 		return 1;
 	}

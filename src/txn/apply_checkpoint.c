@@ -16,17 +16,24 @@ uint64_t rr_apply_last_commit_ts(const rr_apply_t *a)
 
 static rr_status_t record_topic(const apply_topic_t *t, rr_meta_t *m)
 {
-	uint64_t *offsets = rr_alloc(RR_MEM_TXN, (size_t) t->part_count * sizeof(*offsets));
+	uint64_t *offsets = rr_alloc(RR_MEM_TXN, 2u * (size_t) t->part_count * sizeof(*offsets));
 
 	if (offsets == NULL) {
 		return RR_ERR_NOMEM;
 	}
 
+	uint64_t *bytes = offsets + t->part_count;
+
 	for (uint32_t p = 0; p < t->part_count; p++) {
 		offsets[p] = t->parts[p].next_offset;
+		bytes[p] = t->parts[p].seg != NULL ? rr_segment_size_bytes(t->parts[p].seg) : 0;
 	}
 
 	rr_status_t st = rr_meta_set_topic(m, t->id, t->next_seq, t->part_count, offsets);
+
+	if (st == RR_OK) {
+		st = rr_meta_set_topic_active_bytes(m, t->id, bytes, t->part_count);
+	}
 
 	rr_free(offsets);
 
