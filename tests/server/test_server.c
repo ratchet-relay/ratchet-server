@@ -591,9 +591,13 @@ static int test_compaction(uint64_t retain, int expect_delete)
 
 	if (expect_delete) {
 		CHECK(after.first > 1 && after.first <= rr_server_checkpoint_index(srv));
+		CHECK(rr_server_log_floor(srv) == after.first);
 	} else {
 		CHECK(after.count >= 5 && after.first == 1);
+		CHECK(rr_server_log_floor(srv) == 1);
 	}
+
+	CHECK(rr_server_snapshot_index(srv) == rr_server_checkpoint_index(srv));
 
 	rr_server_destroy(srv);
 
@@ -601,6 +605,7 @@ static int test_compaction(uint64_t retain, int expect_delete)
 	srv = NULL;
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
 	CHECK(rr_server_applied_index(srv) == index + 1);
+	CHECK(rr_server_log_floor(srv) == after.first);
 	CHECK(commit_n(srv, 1000, 3, &index) == 0 && run_to(srv, index) == 0);
 	rr_server_destroy(srv);
 	return 0;

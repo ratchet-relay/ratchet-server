@@ -64,8 +64,10 @@ typedef struct node {
 		uint16_t port;
 		char host[RR_CONSENSUS_HOST_MAX];
 	} ev[8];
-	size_t waits;  /* calls of wait_synced */
-	int hold_sync; /* the writer is slow: synced does not move */
+	size_t snap_calls[MAXN + 1]; /* snapshot_needed calls, by target node */
+	uint64_t snap_index;         /* the snapshot index of the last call */
+	size_t waits;                /* calls of wait_synced */
+	int hold_sync;               /* the writer is slow: synced does not move */
 	int down;
 	uint8_t stop_tag; /* the apply switches itself off after this tag, 0 for never */
 } node_t;
@@ -244,6 +246,14 @@ static rr_status_t op_read(void *ctx, uint64_t first, uint32_t max_entries, uint
 	return RR_OK;
 }
 
+static void op_snapshot_needed(void *ctx, int32_t to, uint64_t snapshot_index)
+{
+	node_t *n = ctx;
+
+	n->snap_calls[to]++;
+	n->snap_index = snapshot_index;
+}
+
 static rr_status_t op_send(void *ctx, int32_t to, const rr_consensus_msg_t *m)
 {
 	node_t *n = ctx;
@@ -352,6 +362,7 @@ static int node_start(sim_t *s, int32_t id, uint64_t window_bytes, uint32_t appe
 	cfg.ops.read = op_read;
 	cfg.ops.send = op_send;
 	cfg.ops.member_event = op_member_event;
+	cfg.ops.snapshot_needed = op_snapshot_needed;
 	cfg.ops.ctx = n;
 	CHECK(rr_consensus_create(&cfg, &n->c) == RR_OK);
 	CHECK(rr_consensus_start(n->c) == RR_OK);
@@ -705,6 +716,64 @@ static int test_lagging_follower_reads_the_log(void)
 	return mem_clean();
 }
 
+/* A peer below the log floor needs a snapshot; a peer above it still gets entries. */
+static int test_log_floor_needs_snapshot(void)
+{
+	sim_t *s = &g_sim;
+
+	memset(s, 0, sizeof(*s));
+
+	for (int32_t id = 1; id <= NODES; id++) {
+		CHECK(node_start(s, id, 256, 200) == 0);
+	}
+
+	CHECK(sim_run(s, 10000) == 0);
+
+	node_t *l = leader_of(s);
+
+	CHECK(l != NULL);
+
+	node_t *lag = &s->nodes[l->id % NODES];
+
+	lag->down = 1;
+
+	for (uint8_t t = 1; t <= 40; t++) {
+		CHECK(propose_tag(l, t) == 0);
+	}
+
+	CHECK(sim_run(s, 1000) == 0);
+	CHECK(l->applied_n == 41 && lag->applied_n == 1);
+
+	uint64_t x = l->applied[l->applied_n - 1].index;
+	uint64_t term = rr_consensus_term(l->c);
+
+	CHECK(rr_consensus_set_snapshot(l->c, 0, term) == RR_ERR_INVALID);
+	CHECK(rr_consensus_set_snapshot(l->c, x + 1, term) == RR_ERR_INVALID);
+	CHECK(rr_consensus_set_snapshot(l->c, x, 0) == RR_ERR_INVALID);
+	CHECK(rr_consensus_set_snapshot(l->c, x, term) == RR_OK);
+	CHECK(rr_consensus_set_snapshot(l->c, x - 1, term) == RR_ERR_INVALID);
+
+	/* The entry before the first one the lagging peer lacks is gone: it needs a snapshot. */
+	rr_consensus_set_log_floor(l->c, 2);
+	lag->down = 0;
+	CHECK(sim_run(s, 3000) == 0);
+	CHECK(l->snap_calls[lag->id] > 0 && l->snap_index == x);
+	CHECK(l->snap_calls[l->id] == 0);
+	CHECK(lag->applied_n == 1);
+
+	/* Floor 1 means nothing is compacted: the peer catches up from the log, no more calls. */
+	size_t calls = l->snap_calls[lag->id];
+
+	rr_consensus_set_log_floor(l->c, 1);
+	CHECK(sim_run(s, 6000) == 0);
+	CHECK(same_applied(s, l, lag) == 0);
+	CHECK(l->snap_calls[lag->id] == calls);
+
+	sim_free(s);
+
+	return mem_clean();
+}
+
 static int test_inflight_limit(void)
 {
 	sim_t *s = &g_sim;
@@ -965,6 +1034,10 @@ static int test_membership(void)
 	}
 
 	CHECK(sim_run(s, 500) == 0);
+
+	/* A snapshot index on the leader must not change what a joiner is sent from index 1. */
+	CHECK(rr_consensus_set_snapshot(l->c, l->applied[l->applied_n - 1].index,
+	                                rr_consensus_term(l->c)) == RR_OK);
 	CHECK(node_start_joiner(s, 4) == 0);
 
 	node_t *j = node_by_id(s, 4);
@@ -1135,10 +1208,10 @@ int main(void)
 	rr_consensus_init();
 
 	int rc = test_election_and_replication() | test_failover_truncates_stale_tail() |
-	         test_lagging_follower_reads_the_log() | test_inflight_limit() |
-	         test_inflight_limit_changes() | test_leader_alive_holds_off_election() |
-	         test_follower_replies_after_sync() | test_membership() | test_not_electable() |
-	         test_apply_disabled();
+	         test_lagging_follower_reads_the_log() | test_log_floor_needs_snapshot() |
+	         test_inflight_limit() | test_inflight_limit_changes() |
+	         test_leader_alive_holds_off_election() | test_follower_replies_after_sync() |
+	         test_membership() | test_not_electable() | test_apply_disabled();
 
 	if (rc == 0) {
 		puts("cluster ok");

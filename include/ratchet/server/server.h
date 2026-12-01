@@ -471,4 +471,11 @@ uint64_t rr_server_applied_index(const rr_server_t *srv);
 /* The applied index of the last saved checkpoint. Old log files below it may be deleted. */
 uint64_t rr_server_checkpoint_index(const rr_server_t *srv);
 
+/*
+ * The first log index still on disk as consensus knows it, and the index of the checkpoint that a
+ * snapshot would carry. Raft thread only.
+ */
+uint64_t rr_server_log_floor(const rr_server_t *srv);
+uint64_t rr_server_snapshot_index(const rr_server_t *srv);
+
 #endif

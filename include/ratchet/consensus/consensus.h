@@ -128,6 +128,13 @@ typedef struct rr_consensus_ops {
 	 * called again for a node that is already known.
 	 */
 	void (*member_event)(void *ctx, int added, const rr_consensus_member_t *m);
+	/*
+	 * Optional. The leader needs to send a snapshot to a peer: the entries that it lacks are below
+	 * the log floor. Called on the Raft thread from inside the library, on every attempt (each
+	 * heartbeat), so it must be cheap and must not call back into this module. Nothing is sent
+	 * until the snapshot transfer exists.
+	 */
+	void (*snapshot_needed)(void *ctx, int32_t to, uint64_t snapshot_index);
 	void *ctx;
 } rr_consensus_ops_t;
 
@@ -223,6 +230,20 @@ int rr_consensus_pending(const rr_consensus_t *c);
 uint64_t rr_consensus_peer_floor(const rr_consensus_t *c, int32_t *slowest);
 
 /*
+ * The state that a snapshot carries: the checkpoint that is durable at index, and the term of that
+ * entry. Call it after each checkpoint. RR_ERR_INVALID for an index that is not applied yet or goes
+ * down, or a term of 0. Sends nothing and compacts nothing.
+ */
+rr_status_t rr_consensus_set_snapshot(rr_consensus_t *c, uint64_t index, uint64_t term);
+
+/*
+ * The first index that the log can still serve to a peer. Call it at start and after each
+ * compaction. A leader needs to send a snapshot to a peer whose next index is at or below it (see
+ * snapshot_needed). 0 or 1 means nothing is compacted.
+ */
+void rr_consensus_set_log_floor(rr_consensus_t *c, uint64_t first_index);
+
+/*
  * Membership changes. Only the leader may propose one: RR_ERR_DENIED otherwise. One change takes
  * effect when its entry is appended and is final when it is applied. RR_ERR_EXISTS for an id that
  * is already a member (add) or a node that already votes (promote). RR_ERR_NOT_FOUND for an id that
@@ -266,5 +287,9 @@ int32_t rr_consensus_leader_id(const rr_consensus_t *c);
 uint64_t rr_consensus_term(const rr_consensus_t *c);
 uint64_t rr_consensus_commit_index(const rr_consensus_t *c);
 uint64_t rr_consensus_applied_index(const rr_consensus_t *c);
+/* 0 before the first entry */
+uint64_t rr_consensus_applied_term(const rr_consensus_t *c);
+/* The index given to rr_consensus_set_snapshot, or the applied index of the start. */
+uint64_t rr_consensus_snapshot_index(const rr_consensus_t *c);
 
 #endif

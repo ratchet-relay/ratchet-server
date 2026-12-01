@@ -257,6 +257,10 @@ rr_status_t rr_server_start_consensus(struct rr_server *srv)
 		return st;
 	}
 
+	srv->log_floor_set = rr_txlog_first_index(srv->log);
+	atomic_store(&srv->log_first_index, srv->log_floor_set);
+	rr_consensus_set_log_floor(srv->consensus, srv->log_floor_set);
+
 	rr_flusher_config_t fcfg = {0};
 
 	fcfg.log = srv->log;

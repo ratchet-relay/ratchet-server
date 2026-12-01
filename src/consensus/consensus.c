@@ -429,6 +429,22 @@ uint64_t rr_consensus_peer_floor(const rr_consensus_t *c, int32_t *slowest)
 	return floor;
 }
 
+rr_status_t rr_consensus_set_snapshot(rr_consensus_t *c, uint64_t index, uint64_t term)
+{
+	if (index == 0 || term == 0 || index > INT64_MAX || term > INT64_MAX) {
+		return RR_ERR_INVALID;
+	}
+
+	int e = raft_set_snapshot_info(c->raft, (raft_term_t) term, (raft_index_t) index);
+
+	return e == 0 ? RR_OK : rr_cons_map_error(e);
+}
+
+void rr_consensus_set_log_floor(rr_consensus_t *c, uint64_t first_index)
+{
+	raft_set_log_floor(c->raft, first_index > INT64_MAX ? 0 : (raft_index_t) first_index);
+}
+
 int rr_consensus_is_leader(const rr_consensus_t *c)
 {
 	return raft_is_leader(c->raft);
@@ -454,4 +470,14 @@ uint64_t rr_consensus_commit_index(const rr_consensus_t *c)
 uint64_t rr_consensus_applied_index(const rr_consensus_t *c)
 {
 	return (uint64_t) raft_get_last_applied_idx(c->raft);
+}
+
+uint64_t rr_consensus_snapshot_index(const rr_consensus_t *c)
+{
+	return (uint64_t) raft_get_snapshot_last_idx(c->raft);
+}
+
+uint64_t rr_consensus_applied_term(const rr_consensus_t *c)
+{
+	return (uint64_t) raft_get_last_applied_term(c->raft);
 }

@@ -51,6 +51,8 @@ struct rr_flush_req {
 	uint64_t retain_bytes;
 	/* COMPACT: set by the flusher before done. The size of the log files after the delete. */
 	uint64_t log_bytes;
+	/* COMPACT: set by the flusher before done. The first index that is still on disk. */
+	uint64_t first_index;
 	/* READ: the buffer. RR_ERR_INVALID when read_cap is too small, with payload_len set. */
 	uint8_t *read_buf;
 	uint32_t read_cap;
