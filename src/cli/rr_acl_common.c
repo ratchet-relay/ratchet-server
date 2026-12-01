@@ -4,11 +4,11 @@
 
 #define APPLY_ATTEMPTS 3
 
-int acl_pattern_ok(const char *pattern)
+int acl_pattern_ok(const char *pattern, size_t max)
 {
 	size_t len = strlen(pattern);
 
-	if (len == 0 || len > RRC_ACL_PATTERN_MAX) {
+	if (len == 0 || len > max) {
 		return 0;
 	}
 
@@ -63,14 +63,15 @@ int acl_parse_grant(const char *spec, uint8_t op, acl_grant_t *out)
 {
 	const char *colon = strrchr(spec, ':');
 
-	if (colon == NULL || colon == spec || (size_t) (colon - spec) > RRC_ACL_PATTERN_MAX) {
+	if (colon == NULL || colon == spec || (size_t) (colon - spec) > RRC_ACL_TOPIC_MAX) {
 		return -1;
 	}
 
 	memset(out, 0, sizeof(*out));
 	memcpy(out->topic, spec, (size_t) (colon - spec));
 
-	if (!acl_pattern_ok(out->topic) || parse_actions(colon + 1, &out->actions) != 0) {
+	if (!acl_pattern_ok(out->topic, RRC_ACL_TOPIC_MAX) ||
+	    parse_actions(colon + 1, &out->actions) != 0) {
 		return -1;
 	}
 

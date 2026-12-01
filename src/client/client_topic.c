@@ -108,7 +108,7 @@ static rrc_status_t read_topic(rrc_conn_t *c, const char *pattern, uint32_t inde
                                rr_net_topic_info_t *out)
 {
 	rr_net_topic_list_t m;
-	uint8_t body[RR_NET_TOPIC_LIST_FIXED + RR_NET_ACL_PATTERN_MAX];
+	uint8_t body[RR_NET_TOPIC_LIST_FIXED + RR_NET_ACL_TOPIC_MAX];
 	uint8_t reply[RRC_REPLY_MAX];
 	size_t len = 0;
 	size_t rlen = 0;
@@ -202,7 +202,7 @@ rrc_status_t rrc_topic_list(rrc_conn_t *c, const char *pattern, rrc_topic_info_t
                             size_t *count)
 {
 	if (c == NULL || topics == NULL || count == NULL ||
-	    (pattern != NULL && pattern[0] != '\0' && !rr_acl_pattern_valid(pattern))) {
+	    (pattern != NULL && pattern[0] != '\0' && !rr_acl_topic_valid(pattern))) {
 		return RRC_ERR_ARG;
 	}
 

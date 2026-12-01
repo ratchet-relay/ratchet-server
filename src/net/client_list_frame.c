@@ -5,9 +5,9 @@
 
 rr_status_t rr_net_topic_list_encode(const rr_net_topic_list_t *m, uint8_t *out, size_t *len)
 {
-	size_t plen = strnlen(m->pattern, RR_NET_ACL_PATTERN_MAX + 1u);
+	size_t plen = strnlen(m->pattern, RR_NET_ACL_TOPIC_MAX + 1u);
 
-	if (plen > RR_NET_ACL_PATTERN_MAX || (plen > 0 && !rr_acl_pattern_valid(m->pattern))) {
+	if (plen > RR_NET_ACL_TOPIC_MAX || (plen > 0 && !rr_acl_topic_valid(m->pattern))) {
 		return RR_ERR_INVALID;
 	}
 
@@ -28,7 +28,7 @@ rr_status_t rr_net_topic_list_decode(const uint8_t *body, size_t len, rr_net_top
 
 	size_t plen = rr_get_le16(body + 8);
 
-	if (plen > RR_NET_ACL_PATTERN_MAX || len != RR_NET_TOPIC_LIST_FIXED + plen) {
+	if (plen > RR_NET_ACL_TOPIC_MAX || len != RR_NET_TOPIC_LIST_FIXED + plen) {
 		return RR_ERR_CORRUPT;
 	}
 
@@ -39,7 +39,7 @@ rr_status_t rr_net_topic_list_decode(const uint8_t *body, size_t len, rr_net_top
 	m.index = rr_get_le32(body + 4);
 	memcpy(m.pattern, body + RR_NET_TOPIC_LIST_FIXED, plen);
 
-	if (plen > 0 && !rr_acl_pattern_valid(m.pattern)) {
+	if (plen > 0 && !rr_acl_topic_valid(m.pattern)) {
 		return RR_ERR_CORRUPT;
 	}
 

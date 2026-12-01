@@ -11,8 +11,8 @@ rr_status_t rr_txn_reader_open(const uint8_t *in, size_t avail, rr_txn_reader_t 
 	uint8_t flags = in[1];
 
 	if (in[0] != RR_TXN_PAYLOAD_VERSION || rr_get_le16(in + 2) != 0 ||
-	    (flags & ~(RR_TXN_FLAG_DECISION | RR_TXN_FLAG_PRINCIPAL)) != 0 ||
-	    flags == (RR_TXN_FLAG_DECISION | RR_TXN_FLAG_PRINCIPAL)) {
+	    (flags & ~(RR_TXN_FLAG_DECISION | RR_TXN_FLAG_OWNER)) != 0 ||
+	    flags == (RR_TXN_FLAG_DECISION | RR_TXN_FLAG_OWNER)) {
 		return RR_ERR_CORRUPT;
 	}
 
@@ -21,8 +21,7 @@ rr_status_t rr_txn_reader_open(const uint8_t *in, size_t avail, rr_txn_reader_t 
 
 	r->decision = 0;
 	r->prepare_index = 0;
-	r->principal = NULL;
-	r->principal_len = 0;
+	r->owner = NULL;
 
 	if (flags == RR_TXN_FLAG_DECISION) {
 		if (count != 0 || avail != RR_TXN_DECISION_BYTES) {
@@ -32,20 +31,13 @@ rr_status_t rr_txn_reader_open(const uint8_t *in, size_t avail, rr_txn_reader_t 
 		r->decision = 1;
 		r->prepare_index = rr_get_le64(in + RR_TXN_PAYLOAD_FIXED_BYTES);
 		pos = RR_TXN_DECISION_BYTES;
-	} else if (flags == RR_TXN_FLAG_PRINCIPAL) {
-		if (avail < pos + 2) {
+	} else if (flags == RR_TXN_FLAG_OWNER) {
+		if (avail - pos < RR_PRINCIPAL_HASH_BYTES) {
 			return RR_ERR_CORRUPT;
 		}
 
-		size_t plen = rr_get_le16(in + pos);
-
-		if (plen == 0 || plen > RR_TXN_PRINCIPAL_MAX || avail - pos - 2 < plen) {
-			return RR_ERR_CORRUPT;
-		}
-
-		r->principal = in + pos + 2;
-		r->principal_len = plen;
-		pos += 2 + plen;
+		r->owner = in + pos;
+		pos += RR_PRINCIPAL_HASH_BYTES;
 	}
 
 	if ((size_t) count > (avail - pos) / RR_TXN_MSG_MIN_BYTES) {

@@ -35,8 +35,8 @@ typedef struct rr_snapshot_file {
 	uint64_t length;     /* bytes to send, from offset 0 */
 	uint64_t stream_off; /* where the record of the file starts in the stream */
 	uint32_t name_off;   /* the path in the name block of the manifest */
-	uint16_t name_len; /* without an end mark */
-	uint8_t encrypted; /* 1 when dek is set */
+	uint16_t name_len;   /* without an end mark */
+	uint8_t encrypted;   /* 1 when dek is set */
 	uint8_t dek[RR_KEY_BYTES];
 } rr_snapshot_file_t;
 

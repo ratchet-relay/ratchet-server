@@ -146,13 +146,13 @@ static int test_flags(void)
 	uint8_t bad[RR_TXN_DECISION_BYTES + 8];
 	uint8_t head[64];
 	rr_txn_reader_t r;
-	const uint8_t who[] = "spiffe://org/a";
+	uint8_t who[RR_PRINCIPAL_HASH_BYTES];
 	size_t n;
 
 	rr_txn_decision_encode(buf, 7, 8, 9, 1234);
 	CHECK(rr_txn_reader_open(buf, sizeof(buf), &r) == RR_OK);
 	CHECK(r.decision == 1 && r.prepare_index == 1234 && r.msg_count == 0);
-	CHECK(r.producer_id == 7 && r.txn_seq == 8 && r.commit_ts_us == 9 && r.principal == NULL);
+	CHECK(r.producer_id == 7 && r.txn_seq == 8 && r.commit_ts_us == 9 && r.owner == NULL);
 	CHECK(rr_txn_reader_finish(&r) == RR_OK);
 
 	/* A decision is exactly 40 bytes with no messages. */
@@ -164,24 +164,20 @@ static int test_flags(void)
 	rr_put_le32(bad + 4, 1);
 	CHECK(rr_txn_reader_open(bad, sizeof(buf), &r) == RR_ERR_CORRUPT);
 	memcpy(bad, buf, sizeof(buf));
-	bad[1] = RR_TXN_FLAG_DECISION | RR_TXN_FLAG_PRINCIPAL;
+	bad[1] = RR_TXN_FLAG_DECISION | RR_TXN_FLAG_OWNER;
 	CHECK(rr_txn_reader_open(bad, sizeof(buf), &r) == RR_ERR_CORRUPT);
 	bad[1] = 4;
 	CHECK(rr_txn_reader_open(bad, sizeof(buf), &r) == RR_ERR_CORRUPT);
 
-	n = rr_txn_prepare_head_encode(head, 0, 1, 2, 3, who, sizeof(who) - 1);
-	CHECK(n == RR_TXN_PAYLOAD_FIXED_BYTES + 2 + sizeof(who) - 1);
+	CHECK(rr_principal_hash((const uint8_t *) "spiffe://org/a", 14, who) == RR_OK);
+	n = rr_txn_prepare_head_encode(head, 0, 1, 2, 3, who);
+	CHECK(n == RR_TXN_PAYLOAD_FIXED_BYTES + RR_PRINCIPAL_HASH_BYTES);
 	CHECK(rr_txn_reader_open(head, n, &r) == RR_OK);
-	CHECK(r.decision == 0 && r.principal_len == sizeof(who) - 1);
-	CHECK(memcmp(r.principal, who, r.principal_len) == 0);
+	CHECK(r.decision == 0 && r.owner != NULL && memcmp(r.owner, who, sizeof(who)) == 0);
 	CHECK(rr_txn_reader_finish(&r) == RR_OK);
 
-	/* The principal must fit in the payload, and it is not empty. */
+	/* The owner hash must fit in the payload. */
 	CHECK(rr_txn_reader_open(head, n - 1, &r) == RR_ERR_CORRUPT);
-	CHECK(rr_txn_prepare_head_encode(head, 0, 1, 2, 3, who, 0) == 0);
-	memcpy(bad, head, RR_TXN_PAYLOAD_FIXED_BYTES + 2);
-	rr_put_le16(bad + RR_TXN_PAYLOAD_FIXED_BYTES, 0);
-	CHECK(rr_txn_reader_open(bad, RR_TXN_PAYLOAD_FIXED_BYTES + 2, &r) == RR_ERR_CORRUPT);
 	return 0;
 }
 

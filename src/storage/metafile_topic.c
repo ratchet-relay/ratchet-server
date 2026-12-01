@@ -3,6 +3,7 @@
 #include "ratchet/core/mem.h"
 #include "ratchet/format/file_header.h"
 #include "ratchet/storage/metafile.h"
+#include "storage_metafile_internal.h"
 
 void rr_meta_init(rr_meta_t *m, uint32_t group_id)
 {
@@ -176,7 +177,7 @@ rr_status_t rr_meta_set_prepared(rr_meta_t *m, const rr_meta_prepared_t *rows, s
 	}
 
 	for (size_t i = 0; i < count; i++) {
-		if (rows[i].principal_len == 0 || rows[i].principal_len > RR_META_PRINCIPAL_MAX ||
+		if (rr_meta_owner_unknown(rows[i].owner) ||
 		    (i > 0 && rows[i].index <= rows[i - 1].index)) {
 			return RR_ERR_INVALID;
 		}

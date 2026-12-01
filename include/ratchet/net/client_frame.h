@@ -18,10 +18,12 @@
 /* The longest ACL_CHANGE body. */
 #define RR_NET_ACL_CHANGE_MAX                                                                      \
 	(RR_NET_ACL_CHANGE_FIXED +                                                                     \
-	 RR_NET_ACL_BATCH_MAX * (RR_NET_ACL_ROW_FIXED + 2u * RR_NET_ACL_PATTERN_MAX))
+	 RR_NET_ACL_BATCH_MAX *                                                                        \
+	     (RR_NET_ACL_ROW_FIXED + RR_NET_ACL_PRINCIPAL_MAX + RR_NET_ACL_TOPIC_MAX))
 
 /* The longest reply body: an ACL rule with the longest patterns. */
-#define RR_NET_CLIENT_REPLY_MAX (RR_NET_ACL_RULE_FIXED + 2u * RR_NET_ACL_PATTERN_MAX)
+#define RR_NET_CLIENT_REPLY_MAX                                                                    \
+	(RR_NET_ACL_RULE_FIXED + RR_NET_ACL_PRINCIPAL_MAX + RR_NET_ACL_TOPIC_MAX)
 
 _Static_assert(RR_NET_CLIENT_REPLY_MAX >= RR_NET_REDIRECT_FIXED + RR_NET_REDIRECT_HOST_MAX,
                "a redirect fits in a reply");
@@ -140,7 +142,7 @@ typedef struct rr_net_topic_ext_ok {
 typedef struct rr_net_topic_list {
 	uint32_t request_id;
 	uint32_t index;
-	char pattern[RR_NET_ACL_PATTERN_MAX + 1]; /* empty lists every topic the principal may see */
+	char pattern[RR_NET_ACL_TOPIC_MAX + 1]; /* empty lists every topic the principal may see */
 } rr_net_topic_list_t;
 
 typedef struct rr_net_topic_info {
@@ -231,7 +233,7 @@ typedef struct rr_net_acl_ok {
 typedef struct rr_net_acl_list {
 	uint32_t request_id;
 	uint32_t index;
-	char principal[RR_NET_ACL_PATTERN_MAX + 1]; /* empty lists every rule */
+	char principal[RR_NET_ACL_PRINCIPAL_MAX + 1]; /* empty lists every rule */
 } rr_net_acl_list_t;
 
 typedef struct rr_net_acl_rule {
@@ -240,8 +242,8 @@ typedef struct rr_net_acl_rule {
 	uint32_t total;
 	uint32_t index;
 	uint8_t actions; /* 0 when index is past the end */
-	char principal[RR_NET_ACL_PATTERN_MAX + 1];
-	char topic[RR_NET_ACL_PATTERN_MAX + 1];
+	char principal[RR_NET_ACL_PRINCIPAL_MAX + 1];
+	char topic[RR_NET_ACL_TOPIC_MAX + 1];
 } rr_net_acl_rule_t;
 
 typedef struct rr_net_begin_ok {
@@ -334,18 +336,20 @@ rr_status_t rr_net_acl_change_decode(const uint8_t *body, size_t len, rr_net_acl
 void rr_net_acl_ok_encode(const rr_net_acl_ok_t *m, uint8_t *out);
 rr_status_t rr_net_acl_ok_decode(const uint8_t *body, size_t len, rr_net_acl_ok_t *out);
 
-/* out has RR_NET_ACL_LIST_FIXED + RR_NET_ACL_PATTERN_MAX bytes. RR_ERR_INVALID for a bad filter. */
+/* out has RR_NET_ACL_LIST_FIXED + RR_NET_ACL_PRINCIPAL_MAX bytes. RR_ERR_INVALID for a bad filter.
+ */
 rr_status_t rr_net_acl_list_encode(const rr_net_acl_list_t *m, uint8_t *out, size_t *len);
 
 /* RR_ERR_CORRUPT for a wrong length, a reserved field that is not zero or a bad filter. */
 rr_status_t rr_net_acl_list_decode(const uint8_t *body, size_t len, rr_net_acl_list_t *out);
 
-/* out has FIXED + 2 * RR_NET_ACL_PATTERN_MAX bytes. RR_ERR_INVALID for a pattern that is too long.
+/* out has FIXED + RR_NET_ACL_PRINCIPAL_MAX + RR_NET_ACL_TOPIC_MAX bytes. RR_ERR_INVALID for a
+ * pattern that is too long.
  */
 rr_status_t rr_net_acl_rule_encode(const rr_net_acl_rule_t *m, uint8_t *out, size_t *len);
 rr_status_t rr_net_acl_rule_decode(const uint8_t *body, size_t len, rr_net_acl_rule_t *out);
 
-/* out has RR_NET_TOPIC_LIST_FIXED + RR_NET_ACL_PATTERN_MAX bytes. RR_ERR_INVALID for a bad pattern.
+/* out has RR_NET_TOPIC_LIST_FIXED + RR_NET_ACL_TOPIC_MAX bytes. RR_ERR_INVALID for a bad pattern.
  */
 rr_status_t rr_net_topic_list_encode(const rr_net_topic_list_t *m, uint8_t *out, size_t *len);
 

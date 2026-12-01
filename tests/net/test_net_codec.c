@@ -631,23 +631,26 @@ static int test_client_frames(void)
 	big[RR_NET_ACL_CHANGE_FIXED] = 0;
 	CHECK(rr_net_acl_change_decode(big, len, &ac2) == RR_ERR_CORRUPT);
 	big[RR_NET_ACL_CHANGE_FIXED] = RR_NET_ACL_OP_ADD;
-	rr_put_le16(big + RR_NET_ACL_CHANGE_FIXED + 2, RR_NET_ACL_PATTERN_MAX + 1u);
+	rr_put_le16(big + RR_NET_ACL_CHANGE_FIXED + 2, RR_NET_ACL_PRINCIPAL_MAX + 1u);
 	CHECK(rr_net_acl_change_decode(big, len, &ac2) == RR_ERR_CORRUPT);
 
 	for (uint32_t i = 0; i < RR_NET_ACL_BATCH_MAX; i++) {
 		ac.change.rows[i] = ac.change.rows[0];
-		memset(ac.change.rows[i].rule.principal, 'p', RR_NET_ACL_PATTERN_MAX);
-		ac.change.rows[i].rule.principal[RR_NET_ACL_PATTERN_MAX] = '\0';
-		memset(ac.change.rows[i].rule.topic, 't', RR_NET_ACL_PATTERN_MAX);
-		ac.change.rows[i].rule.topic[RR_NET_ACL_PATTERN_MAX] = '\0';
+		memset(ac.change.rows[i].rule.principal, 'p', RR_NET_ACL_PRINCIPAL_MAX);
+		ac.change.rows[i].rule.principal[RR_NET_ACL_PRINCIPAL_MAX] = '\0';
+		memset(ac.change.rows[i].rule.topic, 't', RR_NET_ACL_TOPIC_MAX);
+		ac.change.rows[i].rule.topic[RR_NET_ACL_TOPIC_MAX] = '\0';
 	}
 
 	ac.change.count = RR_NET_ACL_BATCH_MAX;
 	CHECK(rr_net_acl_change_encode(&ac, big, &len) == RR_OK && len == RR_NET_ACL_CHANGE_MAX);
 	CHECK(rr_net_acl_change_decode(big, len, &ac2) == RR_OK && ac2.change.count == 64);
-	ac.change.rows[63].rule.principal[RR_NET_ACL_PATTERN_MAX] = 'p';
+	ac.change.rows[63].rule.principal[RR_NET_ACL_PRINCIPAL_MAX] = 'p';
 	CHECK(rr_net_acl_change_encode(&ac, big, &len) == RR_ERR_INVALID);
-	ac.change.rows[63].rule.principal[RR_NET_ACL_PATTERN_MAX] = '\0';
+	ac.change.rows[63].rule.principal[RR_NET_ACL_PRINCIPAL_MAX] = '\0';
+	ac.change.rows[63].rule.topic[RR_NET_ACL_TOPIC_MAX] = 't';
+	CHECK(rr_net_acl_change_encode(&ac, big, &len) == RR_ERR_INVALID);
+	ac.change.rows[63].rule.topic[RR_NET_ACL_TOPIC_MAX] = '\0';
 	ac.change.count = 0;
 	CHECK(rr_net_acl_change_encode(&ac, big, &len) == RR_ERR_INVALID);
 	ac.change.count = RR_NET_ACL_BATCH_MAX + 1u;

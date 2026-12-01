@@ -454,20 +454,19 @@ static int test_prepared(void)
 	                                .txn_seq = 6,
 	                                .prepare_ts_us = 7,
 	                                .payload_len = 800,
-	                                .msg_count = 3,
-	                                .principal_len = 14};
-	memcpy(prep[0].principal, "spiffe://org/a", 14);
+	                                .msg_count = 3};
+	memset(prep[0].owner, 0xa5, sizeof(prep[0].owner));
+	prep[0].owner[31] = 0x01;
 	prep[1] = (rr_meta_prepared_t) {.index = 50,
 	                                .producer_id = 8,
 	                                .txn_seq = 9,
 	                                .prepare_ts_us = 10,
 	                                .payload_len = 1,
-	                                .msg_count = 1,
-	                                .principal_len = 1};
-	prep[1].principal[0] = 'x';
+	                                .msg_count = 1};
+	prep[1].owner[0] = 'x';
 	dec[0] = (rr_meta_decided_t) {.index = 10, .decided_ts_us = 100, .outcome = 1};
 	dec[1] = (rr_meta_decided_t) {
-	    .index = 20, .decided_ts_us = 200, .outcome = 2, .owner = {1, 2, 3, 4, 5, 6, 7, 8}};
+	    .index = 20, .decided_ts_us = 200, .outcome = 2, .owner = {1, 2, 3, 4, 5, 6, 7, 8, [31] = 9}};
 	dec[2] = (rr_meta_decided_t) {.index = 30, .decided_ts_us = 300, .outcome = 1};
 	CHECK(rr_meta_set_prepared(&m, prep, 2) == RR_OK);
 	CHECK(rr_meta_set_decided(&m, dec, 3) == RR_OK);
@@ -478,12 +477,11 @@ static int test_prepared(void)
 	CHECK(in.prepared[0].index == 40 && in.prepared[0].producer_id == 5 &&
 	      in.prepared[0].txn_seq == 6 && in.prepared[0].prepare_ts_us == 7);
 	CHECK(in.prepared[0].payload_len == 800 && in.prepared[0].msg_count == 3);
-	CHECK(in.prepared[0].principal_len == 14 &&
-	      memcmp(in.prepared[0].principal, "spiffe://org/a", 14) == 0);
-	CHECK(in.prepared[1].index == 50 && in.prepared[1].principal[0] == 'x');
+	CHECK(memcmp(in.prepared[0].owner, prep[0].owner, RR_PRINCIPAL_HASH_BYTES) == 0);
+	CHECK(in.prepared[1].index == 50 && in.prepared[1].owner[0] == 'x');
 	CHECK(in.decided[1].index == 20 && in.decided[1].decided_ts_us == 200 &&
 	      in.decided[1].outcome == 2);
-	CHECK(in.decided[1].owner[0] == 1 && in.decided[1].owner[7] == 8);
+	CHECK(in.decided[1].owner[0] == 1 && in.decided[1].owner[7] == 8 && in.decided[1].owner[31] == 9);
 	CHECK(in.decided[0].owner[0] == 0 && in.decided[2].owner[7] == 0);
 	rr_meta_free(&in);
 
@@ -499,7 +497,7 @@ static int test_prepared(void)
 	prep[1].index = 40;
 	CHECK(rr_meta_set_prepared(&m, prep, 2) == RR_ERR_INVALID);
 	prep[1].index = 50;
-	prep[1].principal_len = 0;
+	memset(prep[1].owner, 0, sizeof(prep[1].owner));
 	CHECK(rr_meta_set_prepared(&m, prep, 2) == RR_ERR_INVALID);
 	dec[1].outcome = 3;
 	CHECK(rr_meta_set_decided(&m, dec, 3) == RR_ERR_INVALID);

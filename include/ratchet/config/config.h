@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "ratchet/core/limits.h"
 #include "ratchet/core/log.h"
 #include "ratchet/core/status.h"
 
@@ -12,8 +13,11 @@
 #define RR_LOG_FILE_STDERR "stderr"
 #define RR_NAME_MAX 128
 
-/* Longest principal (a SPIFFE ID) with its terminating zero. */
-#define RR_PRINCIPAL_MAX 256
+/*
+ * Longest principal (a SPIFFE ID) with its terminating zero: the full SPIFFE length,
+ * RR_SPIFFE_ID_MAX, plus one.
+ */
+#define RR_PRINCIPAL_MAX (RR_SPIFFE_ID_MAX + 1u)
 
 /* Most client connections that max_connections allows. One thread serves each. */
 #define RR_CONNECTIONS_MAX 4096u

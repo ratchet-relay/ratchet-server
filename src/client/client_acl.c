@@ -8,7 +8,8 @@
 _Static_assert(RRC_ACL_PUBLISH == RR_NET_ACL_PUBLISH && RRC_ACL_CONSUME == RR_NET_ACL_CONSUME &&
                    RRC_ACL_ADMIN == RR_NET_ACL_ADMIN && RRC_ACL_MONITOR == RR_NET_ACL_MONITOR,
                "the public action bits are the wire bits");
-_Static_assert(RRC_ACL_PATTERN_MAX == RR_NET_ACL_PATTERN_MAX &&
+_Static_assert(RRC_ACL_PRINCIPAL_MAX == RR_NET_ACL_PRINCIPAL_MAX &&
+                   RRC_ACL_TOPIC_MAX == RR_NET_ACL_TOPIC_MAX &&
                    RRC_ACL_BATCH_MAX == RR_NET_ACL_BATCH_MAX,
                "the public limits are the wire limits");
 _Static_assert(RRC_ACL_ADD == RR_NET_ACL_OP_ADD && RRC_ACL_REMOVE == RR_NET_ACL_OP_REMOVE &&
@@ -23,7 +24,7 @@ static rrc_status_t read_rule(rrc_conn_t *c, const char *principal, uint32_t ind
                               rr_net_acl_rule_t *out)
 {
 	rr_net_acl_list_t m;
-	uint8_t body[RR_NET_ACL_LIST_FIXED + RR_NET_ACL_PATTERN_MAX];
+	uint8_t body[RR_NET_ACL_LIST_FIXED + RR_NET_ACL_PRINCIPAL_MAX];
 	uint8_t reply[RRC_REPLY_MAX];
 	size_t len = 0;
 	size_t rlen = 0;
@@ -107,7 +108,7 @@ rrc_status_t rrc_acl_list(rrc_conn_t *c, const char *principal, rrc_acl_rule_t *
                           size_t *count, uint64_t *version)
 {
 	if (c == NULL || rules == NULL || count == NULL || version == NULL ||
-	    (principal != NULL && principal[0] != '\0' && !rr_acl_pattern_valid(principal))) {
+	    (principal != NULL && principal[0] != '\0' && !rr_acl_principal_valid(principal))) {
 		return RRC_ERR_ARG;
 	}
 

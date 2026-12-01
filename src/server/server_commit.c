@@ -103,8 +103,7 @@ rr_status_t rr_server_commit_encoded(rr_server_t *srv, uint64_t producer_id, uin
 }
 
 typedef struct prepare_ctx {
-	const uint8_t *principal;
-	size_t principal_len;
+	uint8_t owner[RR_PRINCIPAL_HASH_BYTES];
 	uint64_t producer_id;
 	uint64_t txn_seq;
 	uint64_t commit_ts_us;
@@ -117,9 +116,9 @@ static rr_status_t fill_prepare(void *ctx, uint8_t *out, size_t len)
 {
 	const prepare_ctx_t *p = ctx;
 	size_t head = rr_txn_prepare_head_encode(out, p->msg_count, p->producer_id, p->txn_seq,
-	                                         p->commit_ts_us, p->principal, p->principal_len);
+	                                         p->commit_ts_us, p->owner);
 
-	if (head == 0 || len != head + p->msgs_len) {
+	if (len != head + p->msgs_len) {
 		return RR_ERR_INVALID;
 	}
 
@@ -136,8 +135,8 @@ rr_status_t rr_server_prepare_encoded(rr_server_t *srv, const char *principal, u
 {
 	size_t plen = principal == NULL ? 0 : strlen(principal);
 
-	if (plen == 0 || plen > RR_TXN_PRINCIPAL_MAX || msgs_len > RR_TXN_ENTRY_MAX_BYTES ||
-	    RR_TXN_PAYLOAD_FIXED_BYTES + 2 + plen + msgs_len > RR_TXN_ENTRY_MAX_BYTES) {
+	if (plen == 0 || msgs_len > RR_TXN_ENTRY_MAX_BYTES ||
+	    RR_TXN_PAYLOAD_FIXED_BYTES + RR_PRINCIPAL_HASH_BYTES + msgs_len > RR_TXN_ENTRY_MAX_BYTES) {
 		return RR_ERR_INVALID;
 	}
 
@@ -149,22 +148,24 @@ rr_status_t rr_server_prepare_encoded(rr_server_t *srv, const char *principal, u
 		return RR_ERR_NOMEM;
 	}
 
-	prepare_ctx_t p = {.principal = (const uint8_t *) principal,
-	                   .principal_len = plen,
-	                   .producer_id = producer_id,
+	prepare_ctx_t p = {.producer_id = producer_id,
 	                   .txn_seq = txn_seq,
 	                   .msg_count = msg_count,
 	                   .msgs = msgs,
 	                   .msgs_len = msgs_len};
-	rr_status_t st = rr_txn_stamp_next(&srv->stamp, &p.commit_ts_us);
+	rr_status_t st = rr_principal_hash((const uint8_t *) principal, plen, p.owner);
+
+	if (st == RR_OK) {
+		st = rr_txn_stamp_next(&srv->stamp, &p.commit_ts_us);
+	}
 
 	if (st != RR_OK) {
 		return st;
 	}
 
 	return rr_consensus_propose(srv->consensus, RR_TXLOG_PREPARE,
-	                            RR_TXN_PAYLOAD_FIXED_BYTES + 2 + plen + msgs_len, fill_prepare, &p,
-	                            index);
+	                            RR_TXN_PAYLOAD_FIXED_BYTES + RR_PRINCIPAL_HASH_BYTES + msgs_len,
+	                            fill_prepare, &p, index);
 }
 
 typedef struct decide_ctx {

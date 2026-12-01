@@ -2,11 +2,11 @@
 
 #include "ratchet/format/acl.h"
 
-bool rr_acl_pattern_valid(const char *pattern)
+static bool pattern_valid(const char *pattern, size_t max)
 {
-	size_t len = strnlen(pattern, RR_ACL_PATTERN_BYTES);
+	size_t len = strnlen(pattern, max + 1u);
 
-	if (len == 0 || len > RR_ACL_PATTERN_MAX) {
+	if (len == 0 || len > max) {
 		return false;
 	}
 
@@ -19,6 +19,16 @@ bool rr_acl_pattern_valid(const char *pattern)
 	}
 
 	return true;
+}
+
+bool rr_acl_principal_valid(const char *pattern)
+{
+	return pattern_valid(pattern, RR_ACL_PRINCIPAL_MAX);
+}
+
+bool rr_acl_topic_valid(const char *pattern)
+{
+	return pattern_valid(pattern, RR_ACL_TOPIC_MAX);
 }
 
 bool rr_acl_pattern_match(const char *pattern, const char *value)
@@ -34,7 +44,7 @@ bool rr_acl_pattern_match(const char *pattern, const char *value)
 
 rr_status_t rr_acl_rule_check(const rr_acl_rule_t *rule)
 {
-	if (!rr_acl_pattern_valid(rule->principal) || !rr_acl_pattern_valid(rule->topic) ||
+	if (!rr_acl_principal_valid(rule->principal) || !rr_acl_topic_valid(rule->topic) ||
 	    rule->actions == 0 || (rule->actions & ~RR_ACL_ACTIONS_VALID) != 0) {
 		return RR_ERR_INVALID;
 	}

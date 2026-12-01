@@ -17,4 +17,12 @@
  * needs the sequence index, and a smaller segment only makes more files. */
 #define RR_SEGMENT_BYTES_MIN (16ull * 1024ull * 1024ull)
 
+/*
+ * Longest SPIFFE ID in bytes. The SPIFFE specification allows a URI of 2048 bytes, and Ratchet
+ * Relay supports all of them. Every layer that carries a principal uses this one value: config,
+ * session, ACL rule, wire frame, log entry and checkpoint. A SPIFFE ID of this length is rare: the
+ * memory cost is in the fixed ACL rule table (see RR_ACL_RULES_MAX in format/acl.h).
+ */
+#define RR_SPIFFE_ID_MAX 2048u
+
 #endif

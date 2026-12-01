@@ -19,10 +19,6 @@ void rr_apply_set_decided_retention(rr_apply_t *a, uint64_t retention_us)
 
 void rr_apply_prepared_free(rr_apply_t *a)
 {
-	for (size_t i = 0; i < a->prepared_count; i++) {
-		rr_free(a->prepared[i].principal);
-	}
-
 	rr_free(a->prepared);
 	rr_free(a->decided);
 	rr_free(a->prepare_buf);
@@ -77,8 +73,7 @@ static void fill_info(const apply_prepared_t *p, rr_prepared_info_t *out)
 	out->prepare_ts_us = p->prepare_ts_us;
 	out->payload_len = p->payload_len;
 	out->msg_count = p->msg_count;
-	out->principal = p->principal;
-	out->principal_len = p->principal_len;
+	memcpy(out->owner, p->owner, RR_PRINCIPAL_HASH_BYTES);
 }
 
 size_t rr_apply_prepared_count(const rr_apply_t *a)
@@ -159,8 +154,10 @@ bool rr_apply_decided_owned_by(const rr_apply_t *a, uint64_t index, const uint8_
 
 rr_status_t rr_apply_prepared_load(rr_apply_t *a, const rr_prepared_row_t *rows, size_t count)
 {
+	static const uint8_t unknown[RR_PRINCIPAL_HASH_BYTES] = {0};
+
 	for (size_t i = 0; i < count; i++) {
-		if (rows[i].principal == NULL || rows[i].principal_len == 0 ||
+		if (memcmp(rows[i].owner, unknown, sizeof(unknown)) == 0 ||
 		    (i > 0 && rows[i].index <= rows[i - 1].index)) {
 			return RR_ERR_INVALID;
 		}
@@ -191,14 +188,6 @@ rr_status_t rr_apply_prepared_add(rr_apply_t *a, const rr_prepared_row_t *row)
 		a->prepared_cap = cap;
 	}
 
-	uint8_t *principal = rr_alloc(RR_MEM_TXN, row->principal_len);
-
-	if (principal == NULL) {
-		return RR_ERR_NOMEM;
-	}
-
-	memcpy(principal, row->principal, row->principal_len);
-
 	size_t at = prepared_lower(a, row->index);
 
 	memmove(&a->prepared[at + 1], &a->prepared[at],
@@ -208,9 +197,8 @@ rr_status_t rr_apply_prepared_add(rr_apply_t *a, const rr_prepared_row_t *row)
 	                                      .txn_seq = row->txn_seq,
 	                                      .prepare_ts_us = row->prepare_ts_us,
 	                                      .payload_len = row->payload_len,
-	                                      .msg_count = row->msg_count,
-	                                      .principal = principal,
-	                                      .principal_len = row->principal_len};
+	                                      .msg_count = row->msg_count};
+	memcpy(a->prepared[at].owner, row->owner, RR_PRINCIPAL_HASH_BYTES);
 	a->prepared_count++;
 	a->prepared_bytes += row->payload_len;
 	return RR_OK;
@@ -287,7 +275,7 @@ rr_status_t rr_apply_prepare_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 	rr_txn_reader_t r;
 
 	if (rr_txn_reader_open(e->payload, e->payload_len, &r) != RR_OK || r.decision ||
-	    r.principal == NULL) {
+	    r.owner == NULL) {
 		return RR_ERR_CORRUPT;
 	}
 
@@ -348,9 +336,9 @@ rr_status_t rr_apply_prepare_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 	                         .txn_seq = r.txn_seq,
 	                         .prepare_ts_us = r.commit_ts_us,
 	                         .payload_len = e->payload_len,
-	                         .msg_count = count,
-	                         .principal = r.principal,
-	                         .principal_len = r.principal_len};
+	                         .msg_count = count};
+
+	memcpy(row.owner, r.owner, RR_PRINCIPAL_HASH_BYTES);
 
 	if (r.commit_ts_us > a->last_commit_ts_us) {
 		a->last_commit_ts_us = r.commit_ts_us;
@@ -382,7 +370,6 @@ rr_status_t rr_apply_read_prepare(rr_apply_t *a, const apply_prepared_t *p)
 static void remove_prepared(rr_apply_t *a, size_t at)
 {
 	a->prepared_bytes -= a->prepared[at].payload_len;
-	rr_free(a->prepared[at].principal);
 	memmove(&a->prepared[at], &a->prepared[at + 1],
 	        (a->prepared_count - at - 1) * sizeof(*a->prepared));
 	a->prepared_count--;
@@ -443,7 +430,6 @@ rr_status_t rr_apply_prepared_abort_topic(rr_apply_t *a, uint32_t topic_id, uint
 
 	for (size_t i = a->prepared_count; i > 0; i--) {
 		const apply_prepared_t *p = &a->prepared[i - 1];
-		uint8_t owner[RR_PRINCIPAL_HASH_BYTES];
 		uint64_t index = p->index;
 		bool names = false;
 		rr_status_t st = rr_apply_read_prepare(a, p);
@@ -460,18 +446,15 @@ rr_status_t rr_apply_prepared_abort_topic(rr_apply_t *a, uint32_t topic_id, uint
 			continue;
 		}
 
-		st = rr_principal_hash(p->principal, p->principal_len, owner);
-
-		if (st != RR_OK) {
-			return st;
-		}
-
 		st = rr_apply_ids_release(a, a->prepare_buf, p->payload_len, index);
 
 		if (st != RR_OK) {
 			return st;
 		}
 
+		uint8_t owner[RR_PRINCIPAL_HASH_BYTES];
+
+		memcpy(owner, p->owner, sizeof(owner));
 		remove_prepared(a, i - 1);
 		st = rr_apply_decided_add(a, index, ts_us, RR_TXN_OUTCOME_ABORTED, owner);
 
@@ -520,7 +503,7 @@ rr_status_t rr_apply_decision_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 		}
 
 		if (rr_txn_reader_open(a->prepare_buf, p->payload_len, &r) != RR_OK || r.decision ||
-		    r.principal == NULL) {
+		    r.owner == NULL) {
 			return RR_ERR_CORRUPT;
 		}
 
@@ -550,15 +533,11 @@ rr_status_t rr_apply_decision_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 	}
 
 	uint8_t owner[RR_PRINCIPAL_HASH_BYTES];
-	rr_status_t st =
-	    rr_principal_hash(a->prepared[at].principal, a->prepared[at].principal_len, owner);
 
-	if (st != RR_OK) {
-		return st;
-	}
-
+	memcpy(owner, a->prepared[at].owner, sizeof(owner));
 	remove_prepared(a, at);
-	st = rr_apply_decided_add(a, d.prepare_index, d.commit_ts_us,
+
+	rr_status_t st = rr_apply_decided_add(a, d.prepare_index, d.commit_ts_us,
 	                          commit ? RR_TXN_OUTCOME_COMMITTED : RR_TXN_OUTCOME_ABORTED, owner);
 
 	if (st != RR_OK) {

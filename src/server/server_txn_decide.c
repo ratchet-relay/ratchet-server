@@ -34,9 +34,11 @@ void rr_srvprepared_release(struct rr_server *srv, const client_req_t *req)
 static bool may_decide(struct rr_server *srv, const client_req_t *req,
                        const rr_prepared_info_t *info)
 {
-	size_t plen = strlen(req->principal);
+	uint8_t owner[RR_PRINCIPAL_HASH_BYTES];
 
-	if (plen == info->principal_len && memcmp(req->principal, info->principal, plen) == 0) {
+	if (rr_principal_hash((const uint8_t *) req->principal, strlen(req->principal), owner) ==
+	        RR_OK &&
+	    memcmp(owner, info->owner, sizeof(owner)) == 0) {
 		return true;
 	}
 

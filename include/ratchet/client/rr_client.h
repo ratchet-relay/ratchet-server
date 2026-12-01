@@ -146,7 +146,10 @@ typedef struct rrc_topic_info {
 #define RRC_ACL_CONSUME 2u
 #define RRC_ACL_ADMIN 4u
 #define RRC_ACL_MONITOR 8u
-#define RRC_ACL_PATTERN_MAX 256u
+/* The principal pattern has the length of a SPIFFE ID (2048 bytes, the SPIFFE specification limit).
+ */
+#define RRC_ACL_PRINCIPAL_MAX 2048u
+#define RRC_ACL_TOPIC_MAX 256u
 #define RRC_ACL_BATCH_MAX 64u
 
 /* Operations of a row in a batch of rule changes. */
@@ -156,8 +159,8 @@ typedef struct rrc_topic_info {
 
 /* A principal and a topic are a value or a prefix that ends in '*'. */
 typedef struct rrc_acl_rule {
-	char principal[RRC_ACL_PATTERN_MAX + 1];
-	char topic[RRC_ACL_PATTERN_MAX + 1];
+	char principal[RRC_ACL_PRINCIPAL_MAX + 1];
+	char topic[RRC_ACL_TOPIC_MAX + 1];
 	uint8_t actions; /* RRC_ACL_* bits */
 } rrc_acl_rule_t;
 

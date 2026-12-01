@@ -96,9 +96,9 @@ static rr_status_t validate_global(const rr_global_config_t *g, char *err, size_
 
 	if (g->admin_principal[0] != '\0' && !principal_valid(g->admin_principal)) {
 		return fail(err, err_len,
-		            "admin_principal must be a SPIFFE ID of printable characters, at most 255 "
-		            "bytes (admin_principal = '%s')",
-		            g->admin_principal);
+		            "admin_principal must be a SPIFFE ID of printable characters, at most %u "
+		            "bytes (the SPIFFE limit) (admin_principal = '%s', length = %zu)",
+		            (unsigned) RR_SPIFFE_ID_MAX, g->admin_principal, strlen(g->admin_principal));
 	}
 
 	if (g->network_threads == 0 || g->writer_threads == 0 || g->indexer_threads == 0) {

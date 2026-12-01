@@ -474,8 +474,49 @@ static int test_checkpoint_empty(void)
 	return 0;
 }
 
+/* A principal of the longest SPIFFE ID length goes through the log entry and the checkpoint. */
+static int test_long_principal(void)
+{
+	static char who[RR_ACL_PRINCIPAL_BYTES];
+	static uint8_t buf[RR_ACL_PAYLOAD_MAX_BYTES];
+	rr_apply_t *a = NULL;
+	rr_meta_t m;
+	rr_meta_t loaded;
+
+	clean();
+	CHECK(rr_dir_create_all(DIR_NAME) == RR_OK);
+	memset(who, 'x', RR_ACL_PRINCIPAL_MAX);
+	memcpy(who, "spiffe://org/", 13);
+	who[RR_ACL_PRINCIPAL_MAX] = '\0';
+	CHECK(rr_apply_create(0, &a) == RR_OK);
+
+	rr_acl_change_t c = change(RR_ACL_OP_ADD, 0, who, "*", RR_ACL_ADMIN);
+	rr_txlog_entry_t e = acl_entry(1, &c, buf);
+
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_acl_table_has_full_admin(rr_apply_acl(a)));
+	CHECK(rr_acl_table_allows(rr_apply_acl(a), who, "orders", RR_ACL_ADMIN));
+	who[RR_ACL_PRINCIPAL_MAX - 1u] = 'y';
+	CHECK(!rr_acl_table_allows(rr_apply_acl(a), who, "orders", RR_ACL_ADMIN));
+	who[RR_ACL_PRINCIPAL_MAX - 1u] = 'x';
+
+	rr_meta_init(&m, GROUP);
+	CHECK(rr_apply_checkpoint(a, &m) == RR_OK);
+	CHECK(rr_meta_save(DIR_NAME, &m) == RR_OK);
+	CHECK(rr_meta_load(DIR_NAME, GROUP, &loaded) == RR_OK);
+	CHECK(loaded.acl_count == 1 && strlen(loaded.acl_rules[0].principal) == RR_ACL_PRINCIPAL_MAX);
+	CHECK(strcmp(loaded.acl_rules[0].principal, who) == 0);
+
+	rr_meta_free(&m);
+	rr_meta_free(&loaded);
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
 int main(void)
 {
-	return test_table_changes() || test_table_allows() || test_table_limit() || test_batch() ||
-	       test_batch_limit() || test_table_load() || test_apply() || test_apply_noop() || test_checkpoint() || test_checkpoint_empty();
+	return test_long_principal() || test_table_changes() || test_table_allows() ||
+	       test_table_limit() || test_batch() || test_batch_limit() || test_table_load() ||
+	       test_apply() || test_apply_noop() || test_checkpoint() || test_checkpoint_empty();
 }

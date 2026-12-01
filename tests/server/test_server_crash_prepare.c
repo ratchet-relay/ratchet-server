@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include "ratchet/core/log.h"
+#include "ratchet/format/principal_hash.h"
 #include "ratchet/platform/clock.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/file.h"
@@ -320,8 +321,11 @@ static int verify_prepared(uint64_t *prepared_total)
 		for (size_t j = 0; j < m.prepared_count; j++) {
 			if (m.prepared[j].index == acked[i]) {
 				found = 1;
-				CHECK(m.prepared[j].principal_len == strlen(PRINCIPAL));
-				CHECK(memcmp(m.prepared[j].principal, PRINCIPAL, strlen(PRINCIPAL)) == 0);
+				uint8_t want[RR_PRINCIPAL_HASH_BYTES];
+
+				CHECK(rr_principal_hash((const uint8_t *) PRINCIPAL, strlen(PRINCIPAL), want) ==
+				      RR_OK);
+				CHECK(memcmp(m.prepared[j].owner, want, sizeof(want)) == 0);
 			}
 		}
 

@@ -4,6 +4,7 @@
 #include "ratchet/core/endian.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/format/partition.h"
+#include "ratchet/format/principal_hash.h"
 #include "ratchet/format/txn_payload.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/file.h"
@@ -371,13 +372,15 @@ static int test_prepared_across_restart(void)
 {
 	static uint8_t prep[4096];
 	uint8_t dec[RR_TXN_DECISION_BYTES];
-	static const uint8_t who[] = "spiffe://org/app";
+	uint8_t who[RR_PRINCIPAL_HASH_BYTES];
 	rr_replay_result_t res;
 	rr_meta_t m;
 	rr_prepared_info_t info;
 	uint32_t count = rr_get_le32(payloads[1] + 4);
-	size_t head = rr_txn_prepare_head_encode(prep, count, 1, 1, entry_ts(1), who, sizeof(who) - 1);
+	size_t head;
 
+	CHECK(rr_principal_hash((const uint8_t *) "spiffe://org/app", 16, who) == RR_OK);
+	head = rr_txn_prepare_head_encode(prep, count, 1, 1, entry_ts(1), who);
 	CHECK(head > 0);
 	memcpy(prep + head, payloads[1] + RR_TXN_PAYLOAD_FIXED_BYTES,
 	       payload_lens[1] - RR_TXN_PAYLOAD_FIXED_BYTES);
@@ -399,7 +402,7 @@ static int test_prepared_across_restart(void)
 	rr_replay_result_free(&res);
 	CHECK(rr_meta_load(META_DIR, GROUP, &m) == RR_OK);
 	CHECK(m.applied_index == 1 && m.prepared_count == 1 && m.prepared[0].index == 1);
-	CHECK(m.prepared[0].principal_len == sizeof(who) - 1 && m.decided_count == 0);
+	CHECK(memcmp(m.prepared[0].owner, who, sizeof(who)) == 0 && m.decided_count == 0);
 	rr_meta_free(&m);
 
 	/* After a restart the decision reads the PREPARE entry from the log and writes the messages. */

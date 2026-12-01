@@ -10,7 +10,7 @@ rr_status_t rr_acl_row_check(const rr_acl_row_t *row)
 	}
 
 	if (row->op == RR_ACL_OP_REMOVE_PRINCIPAL && row->rule.actions == 0 &&
-	    row->rule.topic[0] == '\0' && rr_acl_pattern_valid(row->rule.principal)) {
+	    row->rule.topic[0] == '\0' && rr_acl_principal_valid(row->rule.principal)) {
 		return RR_OK;
 	}
 
@@ -54,7 +54,7 @@ rr_status_t rr_acl_payload_encode(const rr_acl_change_t *c, uint8_t *out, size_t
 	return RR_OK;
 }
 
-rr_status_t rr_acl_payload_decode(const uint8_t *in, size_t len, rr_acl_change_t *out)
+static rr_status_t decode_into(const uint8_t *in, size_t len, rr_acl_change_t *c)
 {
 	if (len < RR_ACL_PAYLOAD_FIXED_BYTES || in[0] != RR_ACL_PAYLOAD_VERSION || in[1] != 0) {
 		return RR_ERR_CORRUPT;
@@ -66,11 +66,9 @@ rr_status_t rr_acl_payload_decode(const uint8_t *in, size_t len, rr_acl_change_t
 		return RR_ERR_CORRUPT;
 	}
 
-	rr_acl_change_t c;
-
-	memset(&c, 0, sizeof(c));
-	c.count = (uint32_t) count;
-	c.expected_version = rr_get_le64(in + 4);
+	memset(c, 0, sizeof(*c));
+	c->count = (uint32_t) count;
+	c->expected_version = rr_get_le64(in + 4);
 
 	size_t at = RR_ACL_PAYLOAD_FIXED_BYTES;
 
@@ -79,11 +77,11 @@ rr_status_t rr_acl_payload_decode(const uint8_t *in, size_t len, rr_acl_change_t
 			return RR_ERR_CORRUPT;
 		}
 
-		rr_acl_row_t *r = &c.rows[i];
+		rr_acl_row_t *r = &c->rows[i];
 		size_t plen = rr_get_le16(in + at + 2u);
 		size_t tlen = rr_get_le16(in + at + 4u);
 
-		if (plen > RR_ACL_PATTERN_MAX || tlen > RR_ACL_PATTERN_MAX ||
+		if (plen > RR_ACL_PRINCIPAL_MAX || tlen > RR_ACL_TOPIC_MAX ||
 		    len - at - RR_ACL_ROW_FIXED_BYTES < plen + tlen) {
 			return RR_ERR_CORRUPT;
 		}
@@ -104,6 +102,16 @@ rr_status_t rr_acl_payload_decode(const uint8_t *in, size_t len, rr_acl_change_t
 		return RR_ERR_CORRUPT;
 	}
 
-	*out = c;
 	return RR_OK;
+}
+
+rr_status_t rr_acl_payload_decode(const uint8_t *in, size_t len, rr_acl_change_t *out)
+{
+	rr_status_t st = decode_into(in, len, out);
+
+	if (st != RR_OK) {
+		memset(out, 0, sizeof(*out));
+	}
+
+	return st;
 }

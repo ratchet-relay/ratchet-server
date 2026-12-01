@@ -84,8 +84,8 @@ rr_status_t rr_server_commit_encoded(rr_server_t *srv, uint64_t producer_id, uin
 
 /*
  * Propose a PREPARE entry for messages that are already encoded, as for rr_server_commit_encoded.
- * The principal (1 to RR_TXN_PRINCIPAL_MAX bytes) is stored with the entry: only that principal or
- * an admin may decide the transaction. The transaction id is the log index in *index. The messages
+ * The SHA-256 of the principal (RR_PRINCIPAL_HASH_BYTES) is stored with the entry: only that
+ * principal or an admin may decide the transaction. The transaction id is the log index in *index. The messages
  * are written when a decision entry commits the transaction.
  */
 rr_status_t rr_server_prepare_encoded(rr_server_t *srv, const char *principal, uint64_t producer_id,

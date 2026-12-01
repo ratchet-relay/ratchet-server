@@ -3,7 +3,8 @@
 
 #include "config_parse_internal.h"
 
-#define LINE_MAX_BYTES 1024u
+/* A line holds a name and a value. The longest value is a SPIFFE ID, RR_SPIFFE_ID_MAX bytes. */
+#define LINE_MAX_BYTES (RR_SPIFFE_ID_MAX + 256u)
 #define SECTION_MAX_BYTES 80u
 #define EXT_PREFIX "ext."
 #define EXT_PREFIX_LEN 4u
@@ -133,6 +134,14 @@ static rr_status_t apply_setting(parser_t *p, const char *name, const char *valu
 		return fail(p, "unknown setting", name);
 	}
 
+	if (key->kind == RR_CFG_STR && strlen(value) >= key->cap) {
+		char what[RR_NAME_MAX + 64];
+
+		snprintf(what, sizeof(what), "%s (length = %zu, at most %zu bytes)", name, strlen(value),
+		         key->cap - 1u);
+		return fail(p, "value is too long", what);
+	}
+
 	if (rr_config_set_value(key, p->cfg, value) != RR_OK) {
 		char what[RR_NAME_MAX + 64];
 
@@ -151,7 +160,10 @@ static rr_status_t apply_setting(parser_t *p, const char *name, const char *valu
 static rr_status_t parse_line(parser_t *p, char *raw)
 {
 	if (strlen(raw) > LINE_MAX_BYTES) {
-		return fail(p, "line is too long", "");
+		char what[64];
+
+		snprintf(what, sizeof(what), "at most %u bytes", (unsigned) LINE_MAX_BYTES);
+		return fail(p, "line is too long", what);
 	}
 
 	char *line = trim(raw);

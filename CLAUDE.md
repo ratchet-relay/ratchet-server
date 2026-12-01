@@ -101,6 +101,15 @@ failures fail closed.
 
 **File Format and Protocol Changes:** Until 0.1 all formats stay at version 1: no bumps and no old-layout decoders.
 
+**Standards and Their Limits:** When Ratchet Relay implements or accepts an external standard (SPIFFE, X.509, Protobuf, TLS, and so on), it supports the standard's limits, or it states loudly where it supports less. A size, depth or feature limit that is tighter than the standard is a deliberate choice, never a default that nobody checked. For every such limit:
+- Give the standard's own limit in the comment next to the constant, and say why ours is lower.
+- Name the limit in the user-facing text: `conf/rr.conf` comments, tool usage and the error message that rejects the input. The error shows the limit and the value.
+- List it in the design file of the subsystem, as a "Limits against the standard" entry.
+- Never pick a limit as a guess and leave it unmarked. A guess is labeled as a guess where it is defined.
+- A limit from a standard (for example a 2048-byte SPIFFE ID) is one constant, shared by every layer that carries the value: config, wire, log, checkpoint and ACL. Layers must not disagree.
+
+Example: `rr_protobuf` supports a strict subset of Protobuf. It accepts proto3 only, refuses `weak` imports, limits nesting depth to 16, limits a bundle to 32 files and 256 KB, and refuses enum aliases. Each of these is a restriction of the standard. Each is documented where the extension is described, and a schema that breaks one is refused with an error that names the rule.
+
 **API Consistency:** New APIs should be consistent with existing patterns. Use similar naming conventions, parameter ordering, and return types.
 
 ---
