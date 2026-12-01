@@ -88,6 +88,7 @@ static int same(const rr_meta_t *x, const rr_meta_t *y)
 		CHECK(strcmp(a->name, b->name) == 0 && a->encrypted == b->encrypted);
 		CHECK(a->max_message_bytes == b->max_message_bytes && a->segment_bytes == b->segment_bytes);
 		CHECK(memcmp(a->next_offsets, b->next_offsets, a->partition_count * sizeof(uint64_t)) == 0);
+		CHECK(memcmp(a->active_bytes, b->active_bytes, a->partition_count * sizeof(uint64_t)) == 0);
 	}
 
 	return 0;
@@ -229,6 +230,74 @@ static int test_damage(void)
 	CHECK(rr_meta_load(DIR, GROUP, &in) == RR_OK);
 	CHECK(same(&m, &in) == 0);
 	rr_meta_free(&in);
+	rr_meta_free(&m);
+	clean();
+	return 0;
+}
+
+/* The byte length of the open file of each partition is saved, and a bad one is damage. */
+static int test_active_bytes(void)
+{
+	clean();
+	CHECK(rr_dir_create(DIR) == RR_OK);
+
+	rr_meta_t m;
+	rr_meta_t in;
+	const uint64_t offsets[2] = {7, 8};
+	const uint64_t good[2] = {5000001u, 0};
+	const uint64_t small[2] = {5000001u, 100};
+	const uint64_t zeros[2] = {0, 0};
+	uint8_t buf[1024];
+	size_t len = 0;
+
+	rr_meta_init(&m, GROUP);
+	CHECK(rr_meta_set_topic(&m, 1, 10, 2, offsets) == RR_OK);
+	CHECK(memcmp(m.topics[0].active_bytes, zeros, sizeof(zeros)) == 0);
+	CHECK(rr_meta_set_topic_active_bytes(&m, 9, good, 2) == RR_ERR_NOT_FOUND);
+	CHECK(rr_meta_set_topic_active_bytes(&m, 1, good, 1) == RR_ERR_INVALID);
+	CHECK(rr_meta_set_topic_active_bytes(&m, 1, NULL, 2) == RR_ERR_INVALID);
+	CHECK(rr_meta_set_topic_active_bytes(&m, 1, small, 2) == RR_ERR_INVALID);
+	CHECK(memcmp(m.topics[0].active_bytes, zeros, sizeof(zeros)) == 0);
+	CHECK(rr_meta_set_topic_active_bytes(&m, 1, good, 2) == RR_OK);
+	CHECK(rr_meta_save(DIR, &m) == RR_OK);
+	CHECK(rr_meta_load(DIR, GROUP, &in) == RR_OK);
+	CHECK(in.topics[0].active_bytes[0] == 5000001u && in.topics[0].active_bytes[1] == 0);
+	CHECK(same(&m, &in) == 0);
+	rr_meta_free(&in);
+
+	/* A save refuses a value that a load would refuse. */
+	m.topics[0].active_bytes[1] = 100;
+	CHECK(rr_meta_save(DIR, &m) == RR_ERR_INVALID);
+	m.topics[0].active_bytes[1] = 128;
+	CHECK(rr_meta_save(DIR, &m) == RR_OK);
+	CHECK(read_all(FILE_PATH, buf, sizeof(buf), &len) == 0);
+
+	uint8_t key[8];
+	size_t at = 0;
+
+	rr_put_le64(key, 5000001u);
+
+	while (at + 8 <= len && memcmp(buf + at, key, 8) != 0) {
+		at++;
+	}
+
+	CHECK(at + 16 + RR_META_CRC_BYTES_TEST <= len);
+
+	/* The second value, with a good CRC: below the header size is damage, 0 and 128 are not. */
+	rr_put_le64(buf + at + 8, 100);
+	rr_put_le32(buf + len - RR_META_CRC_BYTES_TEST, rr_crc32c(buf, len - RR_META_CRC_BYTES_TEST));
+	CHECK(write_all(FILE_PATH, buf, len) == 0);
+	CHECK(rr_meta_load(DIR, GROUP, &in) == RR_ERR_CORRUPT && in.topic_count == 0);
+	rr_put_le64(buf + at + 8, 0);
+	rr_put_le32(buf + len - RR_META_CRC_BYTES_TEST, rr_crc32c(buf, len - RR_META_CRC_BYTES_TEST));
+	CHECK(write_all(FILE_PATH, buf, len) == 0);
+	CHECK(rr_meta_load(DIR, GROUP, &in) == RR_OK && in.topics[0].active_bytes[1] == 0);
+	rr_meta_free(&in);
+
+	/* Setting the offsets again clears the lengths: they belong to one checkpoint. */
+	CHECK(rr_meta_set_topic(&m, 1, 11, 2, offsets) == RR_OK);
+	CHECK(memcmp(m.topics[0].active_bytes, zeros, sizeof(zeros)) == 0);
+
 	rr_meta_free(&m);
 	clean();
 	return 0;
@@ -701,9 +770,10 @@ static int test_topic_exts(void)
 int main(void)
 {
 	if (test_roundtrip() != 0 || test_invalid() != 0 || test_stale_tmp() != 0 ||
-	    test_damage() != 0 || test_topic_id_mark() != 0 || test_topic_def() != 0 ||
-	    test_member_limits() != 0 || test_prepared() != 0 || test_local_cursors() != 0 ||
-	    test_leases() != 0 || test_retention() != 0 || test_topic_exts() != 0) {
+	    test_damage() != 0 || test_active_bytes() != 0 || test_topic_id_mark() != 0 ||
+	    test_topic_def() != 0 || test_member_limits() != 0 || test_prepared() != 0 ||
+	    test_local_cursors() != 0 || test_leases() != 0 || test_retention() != 0 ||
+	    test_topic_exts() != 0) {
 		clean();
 		return 1;
 	}

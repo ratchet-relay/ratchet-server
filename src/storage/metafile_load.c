@@ -482,7 +482,7 @@ static rr_status_t decode(const uint8_t *buf, size_t size, uint32_t group_id, rr
 			break;
 		}
 
-		if (parts == 0 || next_seq == 0 || (uint64_t) (body - pos) / 8u < parts ||
+		if (parts == 0 || next_seq == 0 || (uint64_t) (body - pos) / 16u < parts ||
 		    rr_meta_find_topic(out, topic_id) != NULL) {
 			st = RR_ERR_CORRUPT;
 			break;
@@ -501,6 +501,18 @@ static rr_status_t decode(const uint8_t *buf, size_t size, uint32_t group_id, rr
 		}
 
 		st = rr_meta_set_topic(out, topic_id, next_seq, parts, offsets);
+
+		/* The lengths are read into the same array: it is copied by the setter. */
+		for (uint32_t j = 0; j < parts; j++) {
+			offsets[j] = rr_get_le64(buf + pos);
+			pos += 8;
+		}
+
+		if (st == RR_OK) {
+			st = rr_meta_set_topic_active_bytes(out, topic_id, offsets, parts);
+			st = st == RR_ERR_INVALID ? RR_ERR_CORRUPT : st;
+		}
+
 		rr_free(offsets);
 		offsets = NULL;
 
