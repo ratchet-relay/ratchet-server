@@ -6,6 +6,7 @@
 #include "ratchet/platform/cond.h"
 #include "ratchet/platform/mutex.h"
 #include "ratchet/server/snapshot.h"
+#include "server_snapshot_internal.h"
 #include "server_state_internal.h"
 
 #define SNAP_RETRY_US (5u * 1000000u)
@@ -334,6 +335,9 @@ void rr_server_make_ops(struct rr_server *srv, rr_consensus_ops_t *ops)
 	ops->send = ops_send;
 	ops->member_event = ops_member_event;
 	ops->snapshot_chunk = ops_snapshot_chunk;
+	ops->snapshot_store = rr_server_snapshot_store;
+	ops->snapshot_clear = rr_server_snapshot_clear;
+	ops->snapshot_load = rr_server_snapshot_load;
 	ops->ctx = srv;
 }
 

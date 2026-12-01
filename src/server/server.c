@@ -202,6 +202,7 @@ void rr_server_destroy(rr_server_t *srv)
 	rr_srvcur_destroy(srv);
 	rr_srvsub_destroy(srv);
 	rr_snapshot_release(srv);
+	rr_srvsnap_recv_drop(srv);
 
 	if (srv->flusher != NULL) {
 		rr_shutdown_step("stopping the log flusher (queued writes reach the disk first)");

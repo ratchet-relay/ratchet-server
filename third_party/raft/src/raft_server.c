@@ -1514,6 +1514,9 @@ int raft_recv_snapshot(raft_server_t *me,
     e = me->cb.store_snapshot_chunk(me, me->udata, req->snapshot_index,
                                     req->chunk.offset, &req->chunk);
     if (e != 0) {
+        /* The receiver is in an unknown state: the leader must start at offset 0. */
+        raft_clear_incoming_snapshot(me, req->snapshot_index);
+        resp->offset = 0;
         goto out;
     }
 

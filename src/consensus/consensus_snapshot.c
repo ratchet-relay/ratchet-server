@@ -156,7 +156,7 @@ int rr_cons_store_snapshot_chunk(raft_server_t *raft, void *udata, raft_index_t 
 	}
 
 	return c->ops.snapshot_store(c->ops.ctx, (uint64_t) snapshot_index, (uint64_t) offset,
-	                             chunk->data, (size_t) chunk->len) == RR_OK
+	                             chunk->data, (size_t) chunk->len, chunk->last_chunk != 0) == RR_OK
 	           ? 0
 			   : RAFT_ERR_MISUSE;
 }

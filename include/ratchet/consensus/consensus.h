@@ -160,11 +160,12 @@ typedef struct rr_consensus_ops {
 	 * every snapshot. They run on the Raft thread, inside the library, and must not call back into
 	 * this module.
 	 *
-	 * Store one chunk of the stream at snapshot_index. Chunks come in order from offset 0. Any
-	 * status but RR_OK refuses the chunk: the leader sends it again.
+	 * Store one chunk of the stream at snapshot_index. Chunks come in order from offset 0. last is
+	 * set on the final chunk. Any status but RR_OK refuses the chunk and drops the snapshot: the
+	 * op gets a clear call, and the leader starts again at offset 0.
 	 */
 	rr_status_t (*snapshot_store)(void *ctx, uint64_t snapshot_index, uint64_t offset,
-	                              const uint8_t *data, size_t len);
+	                              const uint8_t *data, size_t len, bool last);
 	/* Drop the chunks stored so far. */
 	void (*snapshot_clear)(void *ctx);
 	/*

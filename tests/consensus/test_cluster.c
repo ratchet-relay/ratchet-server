@@ -317,11 +317,12 @@ static rr_status_t op_snapshot_chunk(void *ctx, int32_t to, uint64_t snapshot_in
 }
 
 static rr_status_t op_snapshot_store(void *ctx, uint64_t snapshot_index, uint64_t offset,
-                                     const uint8_t *data, size_t len)
+                                     const uint8_t *data, size_t len, bool last)
 {
 	node_t *n = ctx;
 
 	RR_UNUSED(snapshot_index);
+	RR_UNUSED(last);
 	n->jrx_stores++;
 
 	if (offset == 0) {
