@@ -136,7 +136,7 @@ static rr_status_t build_members(struct rr_server *srv, rr_consensus_member_t *o
 
 			if (!known) {
 				RR_LOG_INFO("rr.conf lists node %d, which is not a member of the group: the saved "
-				            "member list is used (peers = %d)",
+				            "member list is used (peer = %d)",
 				            (int) g->peers[i].id, (int) g->peers[i].id);
 			}
 		}
@@ -146,7 +146,7 @@ static rr_status_t build_members(struct rr_server *srv, rr_consensus_member_t *o
 
 	if (!g->bootstrap && g->peer_count == 0) {
 		RR_LOG_ERROR("no saved member list: set bootstrap = true to found a new cluster, or set "
-		             "peers to join one (bootstrap = false, peers = '')");
+		             "peer lines to join one (bootstrap = false, no peer)");
 
 		return RR_ERR_INVALID;
 	}
@@ -182,7 +182,7 @@ static rr_status_t build_members(struct rr_server *srv, rr_consensus_member_t *o
 		            "members = %s); set it on the first start only",
 		            list);
 	} else {
-		RR_LOG_INFO("joining a cluster as a non-voting node, waiting to be added (peers = %u)",
+		RR_LOG_INFO("joining a cluster as a non-voting node, waiting to be added (peer lines = %u)",
 		            (unsigned) g->peer_count);
 	}
 

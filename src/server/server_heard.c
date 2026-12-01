@@ -61,6 +61,25 @@ static bool majority_heard(const struct rr_server *srv, uint64_t now, uint64_t w
 	return voters == 0 || alive * 2u > voters;
 }
 
+/* True for a non-voting node that knows no leader: it was not added to a group yet. */
+static bool waiting_to_join(const struct rr_server *srv)
+{
+	if (rr_consensus_leader_id(srv->consensus) >= 0) {
+		return false;
+	}
+
+	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
+	size_t count = rr_consensus_members(srv->consensus, members, RR_CONSENSUS_MEMBERS_MAX);
+
+	for (size_t i = 0; i < count && i < RR_CONSENSUS_MEMBERS_MAX; i++) {
+		if (members[i].id == (int32_t) srv->cfg.global.node_id) {
+			return !members[i].voting;
+		}
+	}
+
+	return false;
+}
+
 void rr_srvlease_fence_check(struct rr_server *srv)
 {
 	uint64_t now = 0;
@@ -90,7 +109,11 @@ void rr_srvlease_fence_check(struct rr_server *srv)
 	srv->lease_fenced = fenced;
 	srv->sub_reconcile = true;
 
-	if (fenced) {
+	if (fenced && waiting_to_join(srv)) {
+		RR_LOG_WARN(
+		    "waiting to be added: run rr_node add-node on the leader (owner_timeout = %llu ms)",
+		    (unsigned long long) srv->cfg.global.owner_timeout_ms);
+	} else if (fenced) {
 		RR_LOG_WARN("no contact with the group, consumers stop (owner_timeout = %llu ms)",
 		            (unsigned long long) srv->cfg.global.owner_timeout_ms);
 	} else {
