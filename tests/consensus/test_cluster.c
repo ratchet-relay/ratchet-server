@@ -1221,6 +1221,56 @@ static int test_snapshot_load_stops(void)
 	return mem_clean();
 }
 
+/* A node that was dropped and is added again replays its own removal from the log: it goes on. */
+static int test_readd_replays_removal(void)
+{
+	sim_t *s = &g_sim;
+	size_t members = 0;
+
+	memset(s, 0, sizeof(*s));
+
+	for (int32_t id = 1; id <= NODES; id++) {
+		CHECK(node_start(s, id, 0, 0) == 0);
+	}
+
+	CHECK(sim_run(s, 10000) == 0);
+
+	node_t *l = leader_of(s);
+
+	CHECK(l != NULL);
+
+	for (uint8_t t = 1; t <= 5; t++) {
+		CHECK(propose_tag(l, t) == 0);
+	}
+
+	CHECK(node_start_joiner(s, 4) == 0);
+	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443, false) == RR_OK);
+	CHECK(sim_run(s, 4000) == 0);
+	CHECK(rr_consensus_member_remove(l->c, 4) == RR_OK);
+	CHECK(sim_run(s, 2000) == 0);
+
+	/* The node comes back with nothing, under the same id. */
+	rr_consensus_destroy(node_by_id(s, 4)->c);
+	memset(node_by_id(s, 4), 0, sizeof(node_t));
+	CHECK(node_start_joiner(s, 4) == 0);
+	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443, false) == RR_OK);
+
+	for (uint8_t t = 10; t <= 12; t++) {
+		CHECK(propose_tag(l, t) == 0);
+	}
+
+	CHECK(sim_run(s, 6000) == 0);
+
+	node_t *j = node_by_id(s, 4);
+
+	CHECK(j->log_n == l->log_n && tag_applied(j, 12));
+	CHECK(voting_in_table(j, 4, &members) >= 0);
+
+	sim_free(s);
+
+	return mem_clean();
+}
+
 static int test_inflight_limit(void)
 {
 	sim_t *s = &g_sim;
@@ -1657,7 +1707,7 @@ int main(void)
 	int rc = test_election_and_replication() | test_failover_truncates_stale_tail() |
 	         test_lagging_follower_reads_the_log() | test_log_floor_needs_snapshot() |
 	         test_snapshot_transfer() | test_snapshot_install() | test_snapshot_load_stops() |
-	         test_inflight_limit() | test_inflight_limit_changes() |
+	         test_readd_replays_removal() | test_inflight_limit() | test_inflight_limit_changes() |
 	         test_leader_alive_holds_off_election() | test_follower_replies_after_sync() |
 	         test_membership() | test_not_electable() | test_apply_disabled();
 
