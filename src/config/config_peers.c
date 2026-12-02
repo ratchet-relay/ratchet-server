@@ -1,4 +1,5 @@
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "config_parse_internal.h"
@@ -37,13 +38,24 @@ static bool host_chars_ok(const char *host, size_t len, bool v6)
 	return len > 0;
 }
 
-/* host:port, or [v6]:port. The host has no blanks and fits the field. */
-static rr_status_t parse_address(char *addr, rr_peer_config_t *peer)
+/* The reason fits why_cap bytes; why is "" until a reason is set. */
+static rr_status_t refuse(char *why, size_t why_cap, const char *item, const char *reason)
 {
+	snprintf(why, why_cap, "%s: %s", item, reason);
+	return RR_ERR_INVALID;
+}
+
+/* host:port, or [v6]:port. The host has no blanks and fits the field. */
+static rr_status_t parse_address(char *addr, rr_peer_config_t *peer, char *why, size_t why_cap)
+{
+	char item[RR_NODE_HOST_MAX + 32];
+
+	snprintf(item, sizeof(item), "%s", addr);
+
 	char *colon = strrchr(addr, ':');
 
 	if (colon == NULL || colon == addr) {
-		return RR_ERR_INVALID;
+		return refuse(why, why_cap, item, "expected host:port");
 	}
 
 	*colon = '\0';
@@ -54,22 +66,30 @@ static rr_status_t parse_address(char *addr, rr_peer_config_t *peer)
 
 	if (host[0] == '[') {
 		if (len < 3 || host[len - 1] != ']') {
-			return RR_ERR_INVALID;
+			return refuse(why, why_cap, item, "expected [address]:port");
 		}
 
 		host[len - 1] = '\0';
 		host++;
 		len -= 2;
 	} else if (strchr(host, ':') != NULL) {
-		return RR_ERR_INVALID;
+		return refuse(why, why_cap, item, "an IPv6 address needs brackets");
 	}
 
-	if (len >= RR_PEER_HOST_MAX || !host_chars_ok(host, len, host != addr)) {
-		return RR_ERR_INVALID;
+	if (len > RR_NODE_HOST_MAX) {
+		char reason[64];
+
+		snprintf(reason, sizeof(reason), "host length = %zu, at most %u bytes", len,
+		         RR_NODE_HOST_MAX);
+		return refuse(why, why_cap, item, reason);
+	}
+
+	if (!host_chars_ok(host, len, host != addr)) {
+		return refuse(why, why_cap, item, "host has a character that is not allowed");
 	}
 
 	if (rr_config_parse_u64(colon + 1, &port) != RR_OK || port == 0 || port > UINT16_MAX) {
-		return RR_ERR_INVALID;
+		return refuse(why, why_cap, item, "port must be 1 to 65535");
 	}
 
 	memcpy(peer->host, host, len + 1);
@@ -77,17 +97,22 @@ static rr_status_t parse_address(char *addr, rr_peer_config_t *peer)
 	return RR_OK;
 }
 
-static rr_status_t parse_peer(char *item, rr_peer_config_t *peer)
+static rr_status_t parse_peer(char *item, rr_peer_config_t *peer, char *why, size_t why_cap)
 {
-	return parse_address(trim_blanks(item), peer);
+	return parse_address(trim_blanks(item), peer, why, why_cap);
 }
 
-rr_status_t rr_config_parse_peers(const char *value, rr_peer_config_t *out, uint32_t *count)
+rr_status_t rr_config_parse_peers(const char *value, rr_peer_config_t *out, uint32_t *count,
+                                  char *why, size_t why_cap)
 {
 	char buf[1100];
 	uint32_t n = *count;
 
+	why[0] = '\0';
+
 	if (strlen(value) >= sizeof(buf)) {
+		snprintf(why, why_cap, "value length = %zu, at most %zu bytes", strlen(value),
+		         sizeof(buf) - 1u);
 		return RR_ERR_INVALID;
 	}
 
@@ -107,6 +132,7 @@ rr_status_t rr_config_parse_peers(const char *value, rr_peer_config_t *out, uint
 		}
 
 		if (n == RR_PEERS_MAX) {
+			snprintf(why, why_cap, "more than %u peers", RR_PEERS_MAX);
 			return RR_ERR_INVALID;
 		}
 
@@ -114,13 +140,13 @@ rr_status_t rr_config_parse_peers(const char *value, rr_peer_config_t *out, uint
 
 		memset(&peer, 0, sizeof(peer));
 
-		if (parse_peer(item, &peer) != RR_OK) {
+		if (parse_peer(item, &peer, why, why_cap) != RR_OK) {
 			return RR_ERR_INVALID;
 		}
 
 		for (uint32_t i = 0; i < n; i++) {
 			if (out[i].port == peer.port && strcmp(out[i].host, peer.host) == 0) {
-				return RR_ERR_INVALID;
+				return refuse(why, why_cap, peer.host, "peer is listed twice");
 			}
 		}
 

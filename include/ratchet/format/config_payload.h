@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "ratchet/core/limits.h"
 #include "ratchet/core/status.h"
 
 /*
@@ -17,7 +18,7 @@
 
 #define RR_CONFIG_PAYLOAD_VERSION 1u
 #define RR_CONFIG_PAYLOAD_FIXED_BYTES 11u
-#define RR_CONFIG_HOST_MAX 63u
+#define RR_CONFIG_HOST_MAX RR_NODE_HOST_MAX
 
 /* A read-only node stays non-voting until a promote. Add only. */
 #define RR_CONFIG_FLAG_READ_ONLY 1u

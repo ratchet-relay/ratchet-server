@@ -154,10 +154,17 @@ static rr_status_t apply_setting(parser_t *p, const char *name, const char *valu
 		return fail(p, "value is too long", what);
 	}
 
-	if (rr_config_set_value(key, p->cfg, value) != RR_OK) {
-		char what[RR_NAME_MAX + 64];
+	char why[RR_NAME_MAX + 64];
 
-		snprintf(what, sizeof(what), "%s = %s", name, value);
+	if (rr_config_set_value(key, p->cfg, value, why, sizeof(why)) != RR_OK) {
+		char what[RR_NAME_MAX + 64 + sizeof(why)];
+
+		if (why[0] != '\0') {
+			snprintf(what, sizeof(what), "%s (%s)", name, why);
+		} else {
+			snprintf(what, sizeof(what), "%s = %s", name, value);
+		}
+
 		return fail(p, "invalid value for", what);
 	}
 

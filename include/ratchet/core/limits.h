@@ -25,4 +25,11 @@
  */
 #define RR_SPIFFE_ID_MAX 2048u
 
+/*
+ * Longest node host in bytes. DNS allows 253 bytes for a name; we allow 63, the DNS limit of one
+ * label, so the host fits the one-byte host length of a CONFIG entry. Every layer that carries a
+ * node host uses this one value: config, certificate address, member frame and log entry.
+ */
+#define RR_NODE_HOST_MAX 63u
+
 #endif
