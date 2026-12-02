@@ -251,6 +251,16 @@ The server uses POSIX.1-2008 for these. The build defines `_POSIX_C_SOURCE=20080
 - Add it to `conf/rr.conf` with a comment above it. Keep every example line at 100 columns or less. Put one blank line between a `key = value` line and the next comment, and two blank lines before each new section.
 - Units in settings are `KB`, `MB`, `GB` and `TB`, each step 1,024 bytes.
 
+### Command-line tools
+
+- A long option starts with `--` and takes its value after `=`: `--host=localhost`. The space form `--host localhost` is a usage error (exit 2).
+- A short option is one letter after `-`. Its value follows after a space or is attached: `-H localhost` and `-Hlocalhost`.
+- A flag with no value works in both forms: `-v` and `--version`. `--` ends option parsing.
+- Every tool, bash tools and `rrd` included, has `-h`/`--help` and `-v`/`--version`. Help text shows both forms: `-H, --host=HOST`.
+- Reserved letters: `-h` help, `-v` version, `-H` host, `-p` port, `-t` timeout, `-c` cert, `-k` key, `-A` ca, `-s` server-id. A tool does not reuse them for another meaning.
+- C tools use the shared parser in `src/cli/cli_common.c`. They do not call `getopt_long` themselves.
+- Take each value as the shell gives it. Do not strip or unescape quotes.
+
 ### Comments
 
 - Use one comment style in each file: block comments (`/* ... */`) or C99 `//` comments. Do not mix them in one file.
