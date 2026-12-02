@@ -573,6 +573,28 @@ static int test_cluster(void)
 		CHECK(strstr(err, "invalid value for") != NULL);
 	}
 
+	char host[RR_NODE_HOST_MAX + 8];
+
+	memset(host, 'a', RR_NODE_HOST_MAX);
+	snprintf(host + RR_NODE_HOST_MAX, 8, ":80");
+	snprintf(text, sizeof(text), "[cluster]\npeer = %s\n", host);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(strlen(cfg.global.peers[0].host) == RR_NODE_HOST_MAX);
+
+	memset(host, 'a', RR_NODE_HOST_MAX + 1u);
+	snprintf(host + RR_NODE_HOST_MAX + 1u, 4, ":80");
+	snprintf(text, sizeof(text), "[cluster]\npeer = %s\n", host);
+	CHECK(load(text, "/d") == RR_ERR_INVALID);
+	CHECK(strstr(err, "host length = 64, at most 63 bytes") != NULL);
+	CHECK(strstr(err, "peer (") != NULL);
+
+	CHECK(load("[cluster]\npeer = h:0\n", "/d") == RR_ERR_INVALID);
+	CHECK(strstr(err, "port must be 1 to 65535") != NULL);
+	CHECK(load("[cluster]\npeer = h$:80\n", "/d") == RR_ERR_INVALID);
+	CHECK(strstr(err, "character that is not allowed") != NULL);
+	CHECK(load("[cluster]\npeer = a:1,a:1\n", "/d") == RR_ERR_INVALID);
+	CHECK(strstr(err, "listed twice") != NULL);
+
 	char many[256] = "[cluster]\npeer = ";
 
 	for (unsigned i = 1; i <= RR_PEERS_MAX + 1; i++) {

@@ -10,11 +10,13 @@
 #include "ratchet/config/config_value.h"
 
 /*
- * "id=host:port, id=host:port". An empty value gives no peers. A bad item, a repeated id, an id
- * outside 1 to INT32_MAX, a port outside 1 to 65535 or more than RR_PEERS_MAX items is an error.
- * out has room for RR_PEERS_MAX items and is unspecified on an error.
+ * "host:port, host:port". An empty value gives no peers. A bad item, a host longer than
+ * RR_NODE_HOST_MAX, a repeated address, a port outside 1 to 65535 or more than RR_PEERS_MAX items
+ * is an error, and why gets the reason (why_cap bytes). out has room for RR_PEERS_MAX items and is
+ * unspecified on an error.
  */
-rr_status_t rr_config_parse_peers(const char *value, rr_peer_config_t *out, uint32_t *count);
+rr_status_t rr_config_parse_peers(const char *value, rr_peer_config_t *out, uint32_t *count,
+                                  char *why, size_t why_cap);
 
 /*
  * Add one extension: an absolute path, or a file name of letters, digits, ".", "_" and "-" that
@@ -57,8 +59,12 @@ typedef struct rr_config_key {
 
 bool rr_config_is_section(const char *name);
 const rr_config_key_t *rr_config_find_key(const char *section, const char *name);
-/* Write the value into the global settings or the topic defaults of cfg. */
-rr_status_t rr_config_set_value(const rr_config_key_t *key, rr_config_t *cfg, const char *value);
+/*
+ * Write the value into the global settings or the topic defaults of cfg. On an error why may get
+ * a reason (why_cap bytes); it is "" when there is none.
+ */
+rr_status_t rr_config_set_value(const rr_config_key_t *key, rr_config_t *cfg, const char *value,
+                                char *why, size_t why_cap);
 
 /* Parse the text in place. On an error err gets a line number and a short reason. */
 rr_status_t rr_config_parse_text(rr_config_t *cfg, char *text, char *err, size_t err_len);

@@ -33,7 +33,6 @@ typedef enum rr_fsync_policy {
 
 /* Most other voting nodes in one group. */
 #define RR_PEERS_MAX 15u
-#define RR_PEER_HOST_MAX 64
 
 /*
  * Another node of the group. The id is not a setting: rr_server_create fills it from the address
@@ -41,7 +40,7 @@ typedef enum rr_fsync_policy {
  */
 typedef struct rr_peer_config {
 	int32_t id;
-	char host[RR_PEER_HOST_MAX];
+	char host[RR_NODE_HOST_MAX + 1u];
 	uint16_t port;
 } rr_peer_config_t;
 

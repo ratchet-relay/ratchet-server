@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "ratchet/core/limits.h"
 #include "ratchet/core/status.h"
 
 /*
@@ -15,8 +16,7 @@
  * 0.0.0.0 and :: are refused. SPIFFE allows no longer URI than RR_SPIFFE_ID_MAX bytes.
  */
 
-/* DNS allows 253 bytes. We allow 63, the host field of a CONFIG entry (RR_CONFIG_HOST_MAX). */
-#define RR_NODE_ADDRESS_HOST_MAX 63u
+#define RR_NODE_ADDRESS_HOST_MAX RR_NODE_HOST_MAX
 
 /* True when uri is a node name. host has RR_NODE_ADDRESS_HOST_MAX + 1 bytes. */
 bool rr_net_node_uri_parse(const char *uri, size_t len, char *host, uint16_t *port);

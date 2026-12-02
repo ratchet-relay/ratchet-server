@@ -180,13 +180,16 @@ static rr_status_t set_string(const rr_config_key_t *key, uint8_t *dst, const ch
 	return RR_OK;
 }
 
-rr_status_t rr_config_set_value(const rr_config_key_t *key, rr_config_t *cfg, const char *value)
+rr_status_t rr_config_set_value(const rr_config_key_t *key, rr_config_t *cfg, const char *value,
+                                char *why, size_t why_cap)
 {
 	void *base =
 	    key->target == RR_CFG_TARGET_GLOBAL ? (void *) &cfg->global : (void *) &cfg->topic_defaults;
 	uint8_t *dst = (uint8_t *) base + key->offset;
 	uint64_t v = 0;
 	rr_status_t st;
+
+	why[0] = '\0';
 
 	if (key->kind == RR_CFG_STR) {
 		return set_string(key, dst, value);
@@ -207,7 +210,7 @@ rr_status_t rr_config_set_value(const rr_config_key_t *key, rr_config_t *cfg, co
 	if (key->kind == RR_CFG_PEERS) {
 		rr_global_config_t *g = &cfg->global;
 
-		return rr_config_parse_peers(value, g->peers, &g->peer_count);
+		return rr_config_parse_peers(value, g->peers, &g->peer_count, why, why_cap);
 	}
 
 	if (key->kind == RR_CFG_EXTENSION) {
