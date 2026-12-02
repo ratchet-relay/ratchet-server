@@ -1,21 +1,60 @@
 name: CTest Merge Gate
 
 on:
+  pull_request:
   merge_group:
     types: [checks_requested]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build-and-test:
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
+    timeout-minutes: 60
+    container: debian:trixie-slim
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: normal
+            build_type: Release
+            cmake_args: ""
+            cflags: ""
+            ldflags: ""
+          - name: asan-ubsan
+            build_type: Debug
+            cmake_args: -DRR_SANITIZE=ON
+            cflags: ""
+            ldflags: ""
+          - name: tsan
+            build_type: Debug
+            cmake_args: ""
+            cflags: -fsanitize=thread -g
+            ldflags: -fsanitize=thread
     steps:
+      - name: Install packages
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build libssl-dev openssl ca-certificates git
+
       - name: Checkout code
         uses: actions/checkout@v4
 
       - name: Configure CMake
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+        env:
+          CFLAGS: ${{ matrix.cflags }}
+          LDFLAGS: ${{ matrix.ldflags }}
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} ${{ matrix.cmake_args }}
 
       - name: Build
-        run: cmake --build build --parallel
+        run: cmake --build build
 
       - name: Run CTest
         run: ctest --test-dir build --output-on-failure

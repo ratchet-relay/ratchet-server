@@ -15,6 +15,7 @@ CTestTestfile.cmake
 /compile_commands.json
 install_manifest.txt
 /docs/
+/.claude/
 
 # C objects, libraries and executables
 *.o
