@@ -377,22 +377,23 @@ static int test_tls_reload(node_t *n)
 	CHECK(rr_net_peers_tls_loads(n[0].p) == 1);
 	CHECK(deliver(n, NODES, &n[0], &n[1], vote(30), 15000) == 0);
 
-	/* Node 1 takes a certificate that names node 9. Its open link to node 2 is not touched. */
+	/* A certificate with another node address is refused: the node id is a hash of the address. */
 	CHECK(rr_net_peers_reload_tls(n[0].p, DIR_NAME "/rogue-name.crt", DIR_NAME "/rogue-name.key",
-	                              DIR_NAME "/ca.crt", "") == RR_OK);
-	CHECK(rr_net_peers_tls_loads(n[0].p) == 2);
-	CHECK(deliver(n, NODES, &n[0], &n[1], vote(31), 15000) == 0);
+	                              DIR_NAME "/ca.crt", "") == RR_ERR_INVALID);
+	CHECK(rr_net_peers_reload_tls(n[0].p, DIR_NAME "/node2.crt", DIR_NAME "/node2.key",
+	                              DIR_NAME "/ca.crt", "") == RR_ERR_INVALID);
+	CHECK(rr_net_peers_tls_loads(n[0].p) == 1);
 
-	/* Node 2 restarts, so node 1 must connect again, now with the new certificate: refused. */
+	/* Node 2 restarts, so node 1 must connect again, with the old certificate that stayed. */
 	rr_net_peers_stop(n[1].p);
 	n[1].p = NULL;
 	CHECK(start_node(&n[1], 2, port, pid, pport, 2, "node2", DIR_NAME "/ca.crt") == 0);
-	CHECK(deliver(n, NODES, &n[0], &n[1], vote(32), 3000) != 0);
+	CHECK(deliver(n, NODES, &n[0], &n[1], vote(32), 15000) == 0);
 
-	/* The right certificate again: the next attempt connects. */
+	/* The same address again is taken. */
 	CHECK(rr_net_peers_reload_tls(n[0].p, DIR_NAME "/node1.crt", DIR_NAME "/node1.key",
 	                              DIR_NAME "/ca.crt", "") == RR_OK);
-	CHECK(rr_net_peers_tls_loads(n[0].p) == 3);
+	CHECK(rr_net_peers_tls_loads(n[0].p) == 2);
 	CHECK(deliver(n, NODES, &n[0], &n[1], vote(33), 15000) == 0);
 	return 0;
 }

@@ -68,6 +68,7 @@ struct rr_snapshot_recv {
 	char path[PATH_BYTES];
 	uint64_t file_len;
 	uint64_t file_pos;
+	uint32_t file_crc; /* CRC32C of a staged file without its last 4 bytes, so far */
 	kind_t kind;
 	uint8_t flags;
 	uint8_t dek[RR_KEY_BYTES];
@@ -213,7 +214,8 @@ static rr_status_t open_new(rr_snapshot_recv_t *r)
 	rr_status_t st = make_parent(r->path);
 
 	if (st == RR_OK) {
-		st = rr_file_open(r->path, RR_FILE_WRITE | RR_FILE_CREATE | RR_FILE_EXCL, &r->file);
+		st = rr_file_open(r->path, RR_FILE_READ | RR_FILE_WRITE | RR_FILE_CREATE | RR_FILE_EXCL,
+		                  &r->file);
 	}
 
 	if (st != RR_OK) {
@@ -482,6 +484,7 @@ static rr_status_t start_file(rr_snapshot_recv_t *r)
 	}
 
 	r->file_len = length;
+	r->file_crc = 0;
 	r->files_seen++;
 	r->acc_len = 0;
 
@@ -551,8 +554,20 @@ static rr_status_t finish_file(rr_snapshot_recv_t *r)
 		return st != RR_OK ? fail(r, st, "cannot sync a segment file") : RR_OK;
 	}
 
+	uint8_t tail[4];
+	size_t got = 0;
+
+	st = rr_file_pread(&r->file, tail, sizeof(tail), r->file_len - sizeof(tail), &got);
 	rr_file_close(&r->file);
 	r->file_open = false;
+
+	if (st != RR_OK) {
+		return fail(r, st, "cannot read a staged file back");
+	}
+
+	if (got != sizeof(tail) || rr_get_le32(tail) != r->file_crc) {
+		return fail(r, RR_ERR_CORRUPT, "bad staged file (CRC)");
+	}
 
 	uint8_t wrapped[RR_WRAPPED_KEY_BYTES];
 	bool sealed = false;
@@ -645,10 +660,16 @@ static rr_status_t write_data(rr_snapshot_recv_t *r, const uint8_t **p, size_t *
 {
 	uint64_t left = r->file_len - r->file_pos;
 	size_t take = left < *n ? (size_t) left : *n;
+	uint64_t body_left = r->file_len - 4u > r->file_pos ? r->file_len - 4u - r->file_pos : 0;
 	rr_status_t st = write_at(r, *p, take);
 
 	if (st != RR_OK) {
 		return st;
+	}
+
+	if (r->state == ST_DATA && r->kind != KIND_SEGMENT) {
+		r->file_crc =
+		    rr_crc32c_update(r->file_crc, *p, body_left < take ? (size_t) body_left : take);
 	}
 
 	*p += take;
