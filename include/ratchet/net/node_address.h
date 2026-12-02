@@ -15,7 +15,7 @@
  * 0.0.0.0 and :: are refused. SPIFFE allows no longer URI than RR_SPIFFE_ID_MAX bytes.
  */
 
-/* The longest host: the same limit as a CONFIG entry (RR_CONFIG_HOST_MAX), checked in the source. */
+/* DNS allows 253 bytes. We allow 63, the host field of a CONFIG entry (RR_CONFIG_HOST_MAX). */
 #define RR_NODE_ADDRESS_HOST_MAX 63u
 
 /* True when uri is a node name. host has RR_NODE_ADDRESS_HOST_MAX + 1 bytes. */

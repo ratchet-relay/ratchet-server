@@ -2808,6 +2808,35 @@ static int test_join_state(void)
 	return 0;
 }
 
+/* A snapshot joiner restarts on its port and catches up from the leader, which it must reach. */
+static int test_join_restart(void)
+{
+	uint32_t topic_id = 0;
+	uint64_t last = 0;
+	int leader = -1;
+
+	CHECK(compacted_cluster(&leader, &topic_id) == 0);
+	CHECK(make_joiner() == 0);
+	CHECK(join_and_promote(leader) == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(commit_msg(leader, topic_id, 140, 400, &last) == 0);
+	CHECK(wait_applied(last, 30000) == 0);
+	CHECK(first_log_index(3) > 1);
+
+	stop_joiner();
+	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
+
+	for (uint8_t k = 141; k <= 150; k++) {
+		CHECK(wait_leader(&leader) == 0);
+		CHECK(commit_msg(leader, topic_id, k, 300u + k, &last) == 0);
+	}
+
+	CHECK(wait_applied(last, 30000) == 0);
+	CHECK(rr_server_applied_index(srv[3]) >= last);
+	CHECK(same_topic_files(leader, 3, "orders") == 0);
+	return 0;
+}
+
 /* Put a marker where a cut-short install leaves it. */
 static int plant_marker(void)
 {
@@ -3305,6 +3334,16 @@ int main(void)
 
 			clean_nodes();
 			rc = test_join_state();
+		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_join_restart();
 		}
 
 		if (rc == 0) {
