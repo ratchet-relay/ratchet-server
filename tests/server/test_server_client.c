@@ -4485,19 +4485,27 @@ static int test_flush_on_disconnect(void)
 	rrt_client_close(&c);
 	CHECK(wait_cursor_on(f2_port, "g", 3, 3000) == 0);
 
-	/* The same on the leader: its consumer acks 2 and closes. A follower sees it. */
-	CHECK(connect_as(&c, leader_port, "user") == 0);
-	CHECK(subscribe_ok(&c, 72, RR_NET_SUB_BATCH, "h", &ok) == 0);
-	last = 0;
+	/* Once the leader knows the followers, it sends a new consumer to one of them. */
+	rr_clock_monotonic_us(&now);
+	end = now / 1000 + 10000;
 
-	while (last < 3) {
-		CHECK(recv_delivered(&c, &d) == 0 && d.count >= 1 && d.seq[0] == last + 1u);
-		last = d.seq[d.count - 1u];
+	for (int redirected = 0; !redirected;) {
+		rr_net_redirect_t rd;
+
+		CHECK(now / 1000 < end);
+		CHECK(connect_as(&c, leader_port, "user") == 0);
+		CHECK(subscribe(&c, 72, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 0, "h", "events", &r) == 0);
+		redirected = r.type == RR_NET_FRAME_REDIRECT;
+
+		if (redirected) {
+			CHECK(rr_net_redirect_decode(r.body, r.len, &rd) == RR_OK && rd.request_id == 72);
+			CHECK(rd.port == f1_port || rd.port == f2_port);
+		}
+
+		rrt_client_close(&c);
+		sleep_ms(50);
+		rr_clock_monotonic_us(&now);
 	}
-
-	CHECK(send_ack(&c, ok.subscription_id, ok.generation, 2) == 0);
-	rrt_client_close(&c);
-	CHECK(wait_cursor_on(f1_port, "h", 2, 3000) == 0);
 
 	limit_flush_ms = 0;
 	rrt_client_close(&admin);
@@ -5373,6 +5381,42 @@ static int test_members(void)
 	return 0;
 }
 
+/* A node refuses to start when two peer lines hash to one node id. */
+static int test_derive_ids(void)
+{
+	rr_server_t *s = NULL;
+	uint32_t c1 = 0;
+	uint32_t c2 = 0;
+
+	CHECK(find_id_collision(&c1, &c2) == 0);
+	clean_nodes();
+	ports[0] = free_port();
+	CHECK(issue_node(0) == 0);
+	make_config(0, 1, ADMIN);
+	CHECK(rr_dir_create_all(cfgs[0].global.txlog_dir) == RR_OK);
+	CHECK(rr_dir_create_all(cfgs[0].global.data_dir) == RR_OK);
+
+	/* Control: two peers with different ids start. */
+	snprintf(cfgs[0].global.peers[0].host, sizeof(cfgs[0].global.peers[0].host), "c%u",
+	         (unsigned) c1);
+	cfgs[0].global.peers[0].port = 7000;
+	snprintf(cfgs[0].global.peers[1].host, sizeof(cfgs[0].global.peers[1].host), "c%u",
+	         (unsigned) c1);
+	cfgs[0].global.peers[1].port = 7001;
+	cfgs[0].global.peer_count = 2;
+	CHECK(rr_server_create(&cfgs[0], &s) == RR_OK);
+	rr_server_destroy(s);
+	s = NULL;
+
+	/* Two peers with one id are refused. */
+	snprintf(cfgs[0].global.peers[1].host, sizeof(cfgs[0].global.peers[1].host), "c%u",
+	         (unsigned) c2);
+	cfgs[0].global.peers[1].port = 7000;
+	CHECK(rr_server_create(&cfgs[0], &s) == RR_ERR_INVALID);
+	CHECK(s == NULL);
+	return 0;
+}
+
 static int test_health(void)
 {
 	rrt_client_t admin;
@@ -5576,6 +5620,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_members();
+	}
+
+	if (rc == 0) {
+		rc = test_derive_ids();
 	}
 
 	if (rc == 0) {

@@ -135,6 +135,87 @@ expect_ok "no config" "$CERTGEN" --ca-cert "$ETC/tls/clients-ca.crt" \
 	--config "$WORK/none.conf" --spiffe-id "$ID" --csr "$WORK/svc.csr" --out-dir "$WORK/out6"
 [ -f "$WORK/out6/api.crt" ] || fail "no certificate without a config"
 
+# Command node: a node certificate with the address of the node as its only name.
+cp "$WORK/nodes.key" "$ETC/tls/ca/nodes-ca.key"
+chmod 600 "$ETC/tls/ca/nodes-ca.key"
+
+node() {
+	"$CERTGEN" node --ca-cert "$ETC/tls/nodes-ca.crt" --ca-key "$ETC/tls/ca/nodes-ca.key" "$@"
+}
+
+expect_fail "node no host" "--host is required" node --port 7443 --domain rr.test
+expect_fail "node no port" "--port is required" node --host db1 --domain rr.test
+expect_fail "node no domain" "--domain is required" node --host db1 --port 7443
+expect_fail "node spiffe id" "--spiffe-id is for client" node --host db1 --port 7443 \
+	--domain rr.test --spiffe-id spiffe://rr.test/node/db1:7443
+expect_fail "client takes no host" "belong to the command node" run --spiffe-id "$ID" --host db1
+expect_fail "node port zero" "1 to 65535" node --host db1 --port 0 --domain rr.test
+expect_fail "node port large" "1 to 65535" node --host db1 --port 65536 --domain rr.test
+expect_fail "node port leading zero" "1 to 65535" node --host db1 --port 07443 --domain rr.test
+expect_fail "node port text" "1 to 65535" node --host db1 --port 74x3 --domain rr.test
+expect_fail "node host chars" "not allowed" node --host "db 1" --port 7443 --domain rr.test
+expect_fail "node host slash" "not allowed" node --host db1/x --port 7443 --domain rr.test
+expect_fail "node host any" "0.0.0.0" node --host 0.0.0.0 --port 7443 --domain rr.test
+expect_fail "node host v6 any" "not a node address" node --host :: --port 7443 --domain rr.test
+expect_fail "node host v6 chars" "not an IPv6" node --host 1::g --port 7443 --domain rr.test
+expect_fail "node host long" "63 bytes" node --host "$(printf 'a%.0s' $(seq 1 64))" --port 7443 \
+	--domain rr.test
+expect_fail "node domain chars" "--domain" node --host db1 --port 7443 --domain "rr/test"
+
+# The default mode prints the command with the same arguments and writes nothing.
+expect_ok "node default mode" node --host db1 --port 7443 --domain rr.test --out-dir "$WORK/nout"
+grep -q "node --host db1 --port 7443 --domain rr.test --csr" "$WORK/out.log" \
+	|| fail "node default mode prints no rerun command"
+[ ! -e "$WORK/nout" ] || fail "node default mode wrote files"
+
+check_node_cert() {
+	local cert=$1 uri=$2 text
+	openssl verify -purpose sslserver -CAfile "$ETC/tls/nodes-ca.crt" "$cert" > /dev/null 2>&1 \
+		|| fail "$cert does not verify for server use"
+	openssl verify -purpose sslclient -CAfile "$ETC/tls/nodes-ca.crt" "$cert" > /dev/null 2>&1 \
+		|| fail "$cert does not verify for client use"
+	text=$(openssl x509 -in "$cert" -noout -text)
+	[ "$(echo "$text" | grep -c 'URI:')" = 1 ] || fail "$cert has not exactly one URI name"
+	[ "$(echo "$text" | sed -n 's/^.*URI://p')" = "$uri" ] || fail "$cert has not the name $uri"
+	echo "$text" | grep -q "CA:FALSE" || fail "$cert may be a CA"
+	echo "$text" | grep -q "Digital Signature" || fail "$cert has no digitalSignature"
+	echo "$text" | grep -q "ecdsa-with-SHA256" || fail "$cert is not signed with ECDSA-SHA256"
+	echo "$text" | grep -q "prime256v1" || fail "$cert is not P-256"
+}
+
+expect_ok "node generate" node --host db1.internal --port 7443 --domain rr.test --generate-key \
+	--out-dir "$WORK/nout"
+N=$WORK/nout/node-db1.internal-7443
+[ -f "$N.crt" ] && [ -f "$N.key" ] || fail "node generate wrote no files"
+check_node_cert "$N.crt" "spiffe://rr.test/node/db1.internal:7443"
+A=$(openssl x509 -in "$N.crt" -noout -pubkey)
+B=$(openssl pkey -in "$N.key" -pubout)
+[ "$A" = "$B" ] || fail "the node key does not match the node certificate"
+MODE=$(stat -c %a "$N.key" 2> /dev/null || stat -f %Lp "$N.key")
+[ "$MODE" = 600 ] || fail "node key mode is $MODE"
+[ ! -e "$WORK/nout/server-ca.crt" ] || fail "node mode copied a CA"
+
+# CSR mode: the name comes from the arguments, not from the request.
+expect_ok "node csr" node --host db2 --port 7444 --domain rr.test --csr "$WORK/svc.csr" \
+	--out-dir "$WORK/nout"
+check_node_cert "$WORK/nout/node-db2-7444.crt" "spiffe://rr.test/node/db2:7444"
+openssl x509 -in "$WORK/nout/node-db2-7444.crt" -noout -text | grep -q "evil.test" \
+	&& fail "the name of the request leaked into the node certificate"
+expect_fail "node existing file" "exists" node --host db2 --port 7444 --domain rr.test \
+	--csr "$WORK/svc.csr" --out-dir "$WORK/nout"
+expect_ok "node force" node --host db2 --port 7444 --domain rr.test --csr "$WORK/svc.csr" \
+	--out-dir "$WORK/nout" --force
+
+# An IPv6 host is put in brackets in the name.
+expect_ok "node v6" node --host ::1 --port 7445 --domain rr.test --generate-key --out-dir "$WORK/nout"
+check_node_cert "$WORK/nout/node---1-7445.crt" "spiffe://rr.test/node/[::1]:7445"
+
+# The CA key must be private.
+chmod 644 "$ETC/tls/ca/nodes-ca.key"
+expect_fail "node open CA key" "must not be readable" node --host db3 --port 7446 --domain rr.test \
+	--generate-key --out-dir "$WORK/nout2"
+chmod 600 "$ETC/tls/ca/nodes-ca.key"
+
 if [ "$FAILS" -ne 0 ]; then
 	echo "rr_certgen: $FAILS check(s) failed" >&2
 	exit 1

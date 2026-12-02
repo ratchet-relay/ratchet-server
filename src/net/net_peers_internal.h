@@ -9,6 +9,7 @@
 #include "net_client_internal.h"
 #include "net_conn_internal.h"
 #include "ratchet/net/msg.h"
+#include "ratchet/net/node_address.h"
 #include "ratchet/net/peers.h"
 #include "ratchet/platform/cond.h"
 #include "ratchet/platform/mutex.h"
@@ -99,6 +100,8 @@ struct rr_net_peers {
 	rr_mutex_t tls_mu;
 	bool tls_mu_ready;
 	_Atomic uint64_t tls_loads; /* TLS contexts built: 1 at start, one more for each reload */
+	char self_host[RR_NODE_ADDRESS_HOST_MAX + 1]; /* node address of the first certificate */
+	uint16_t self_port;                           /* 0 when that certificate has none */
 
 	rr_net_link_t *links; /* RR_NET_LINKS_MAX slots */
 	size_t link_count;    /* slots in use or used before */

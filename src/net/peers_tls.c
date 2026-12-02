@@ -1,3 +1,5 @@
+#include <string.h>
+
 #include "net_peers_internal.h"
 #include "ratchet/core/log.h"
 #include "ratchet/core/mem.h"
@@ -64,6 +66,11 @@ rr_status_t rr_net_peers_tls_init(rr_net_peers_t *p, const rr_net_peers_config_t
 
 	if (p->tls != NULL) {
 		atomic_store(&p->tls_loads, 1);
+
+		if (rr_net_cert_node_address(cfg->cert_path, p->self_host, &p->self_port) != RR_OK) {
+			p->self_host[0] = '\0';
+			p->self_port = 0;
+		}
 	}
 
 	return st;
@@ -96,6 +103,23 @@ rr_status_t rr_net_peers_reload_tls(rr_net_peers_t *p, const char *cert, const c
 
 	if (fresh == NULL) {
 		return st;
+	}
+
+	char host[RR_NODE_ADDRESS_HOST_MAX + 1] = "";
+	uint16_t port = 0;
+	rr_status_t ast = rr_net_cert_node_address(cert, host, &port);
+
+	if (ast != RR_OK && ast != RR_ERR_NOT_FOUND) {
+		port = 0;
+		host[0] = '\0';
+	}
+
+	if (ast == RR_ERR_INVALID || port != p->self_port || strcmp(host, p->self_host) != 0) {
+		RR_LOG_ERROR("reload: the node address of the new certificate is not the address of this "
+		             "node, restart to change it (tls_cert = %s, new %s:%u, running %s:%u)",
+		             cert, host, (unsigned) port, p->self_host, (unsigned) p->self_port);
+		rr_net_tls_ref_release(fresh);
+		return RR_ERR_INVALID;
 	}
 
 	if (rr_mutex_lock(&p->tls_mu) != RR_OK) {
