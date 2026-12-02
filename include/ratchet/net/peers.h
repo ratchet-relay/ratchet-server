@@ -67,7 +67,9 @@ void rr_net_peers_stop(rr_net_peers_t *p);
  * Load the TLS files again and use them for every connection made after this call. A connection
  * that is open keeps the context it was made with. All four files are read and checked first: on
  * an error nothing changes and the status says why (RR_ERR_CRYPTO for a file that does not load or
- * a key that does not match). peer_ca may be empty, as at start.
+ * a key that does not match). peer_ca may be empty, as at start. The node address of the new
+ * certificate must be the one of the certificate used at start (or both have none): the node id is
+ * a hash of it. A change is refused with RR_ERR_INVALID.
  * Call it on the thread that owns the peers (the Raft thread).
  */
 rr_status_t rr_net_peers_reload_tls(rr_net_peers_t *p, const char *cert, const char *key,

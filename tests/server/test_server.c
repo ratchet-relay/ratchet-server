@@ -1,5 +1,7 @@
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/resource.h>
 
 #include "ratchet/abi/ext.h"
 #include "ratchet/abi/hooks.h"
@@ -2313,6 +2315,43 @@ static int verify_cases(const rr_snapshot_t *s, const rr_meta_t *meta, const uin
 	return 0;
 }
 
+/*
+ * A file write that fails, as on a full disk (a limit on the file size makes the write fail): the
+ * receiver fails with the disk status and stays failed, and a new receiver takes the same stream.
+ */
+static int disk_full_case(const rr_snapshot_t *s, const uint8_t *stream, size_t len,
+                          const uint8_t *jk)
+{
+	struct rlimit old;
+	struct rlimit lim;
+	rr_snapshot_recv_t *r = NULL;
+	rr_status_t st = RR_OK;
+	void (*old_sig)(int) = signal(SIGXFSZ, SIG_IGN);
+
+	CHECK(s->files[0].length > s->meta_len);
+	CHECK(getrlimit(RLIMIT_FSIZE, &old) == 0);
+	lim = old;
+	lim.rlim_cur = (rlim_t) s->files[0].length - 1u;
+	CHECK(setrlimit(RLIMIT_FSIZE, &lim) == 0);
+
+	CHECK(rr_snapshot_recv_open(RECV, 1, jk, &r) == RR_OK);
+	feed_all(r, stream, len, 4096, &st);
+
+	int failed = (st == RR_ERR_IO || st == RR_ERR_NOSPACE) && !rr_snapshot_recv_done(r) &&
+	             rr_snapshot_recv_feed(r, rr_snapshot_recv_next_offset(r), stream, 1, false) == st;
+
+	rr_snapshot_recv_close(r);
+	CHECK(setrlimit(RLIMIT_FSIZE, &old) == 0);
+	(void) signal(SIGXFSZ, old_sig);
+	CHECK(failed);
+
+	CHECK(rr_snapshot_recv_open(RECV, 1, jk, &r) == RR_OK);
+	feed_all(r, stream, len, 4096, &st);
+	CHECK(st == RR_OK && rr_snapshot_recv_done(r) && check_received(s, jk) == 0);
+	rr_snapshot_recv_close(r);
+	return 0;
+}
+
 static int test_snapshot_recv(bool encrypted)
 {
 	static rr_config_t cfg;
@@ -2472,6 +2511,19 @@ static int test_snapshot_recv(bool encrypted)
 		}
 	}
 
+	/* The count of files in the head: the limit is taken, one more is refused. */
+	for (uint32_t k = 0; k < 2; k++) {
+		memcpy(bad, stream, len);
+		rr_put_le32(bad + 32, RR_SNAPSHOT_FILES_MAX + k);
+		rr_put_le32(bad + 40, rr_crc32c(bad, 40));
+		CHECK(rr_snapshot_recv_open(RECV, 1, jk, &r) == RR_OK);
+		st = rr_snapshot_recv_feed(r, 0, bad, RR_SNAPSHOT_HEAD_BYTES, false);
+		CHECK(st == (k == 0 ? RR_OK : RR_ERR_LIMIT));
+		rr_snapshot_recv_close(r);
+	}
+
+	CHECK(disk_full_case(s, stream, len, jk) == 0);
+
 	/* A path that is listed twice: file 1 gets the path of file 0. */
 	CHECK(s->files[1].name_len == s->files[0].name_len &&
 	      (s->files[1].flags & RR_SNAPSHOT_FILE_STAGED) == 0);
@@ -2500,6 +2552,28 @@ static int test_snapshot_recv(bool encrypted)
 
 		/* An encrypted file and no KEK on this node. */
 		CHECK(refused(stream, len, NULL, RR_ERR_INVALID) == 0);
+	}
+
+	/* A plain staged file: a changed byte in its head or in its CRC is refused. */
+	{
+		const rr_snapshot_file_t *pf = NULL;
+
+		for (size_t i = 0; i < s->file_count; i++) {
+			const rr_snapshot_file_t *f = &s->files[i];
+
+			if ((f->flags & RR_SNAPSHOT_FILE_STAGED) != 0 && f->name_len >= 9 &&
+			    memcmp(rr_snapshot_file_name(s, i) + f->name_len - 9, "global/f2", 9) == 0) {
+				pf = f;
+			}
+		}
+
+		CHECK(pf != NULL && (pf->flags & RR_SNAPSHOT_FILE_ENCRYPTED) == 0 && pf->length > 16);
+
+		for (size_t at = 0; at <= 16; at++) {
+			memcpy(bad, stream, len);
+			bad[pf->stream_off + rec_len(pf) + (at < 16 ? (uint64_t) at : pf->length - 1u)] ^= 0x01;
+			CHECK(refused(bad, len, jk, RR_ERR_CORRUPT) == 0);
+		}
 	}
 
 	/* The staged path: a byte of "extensions". */

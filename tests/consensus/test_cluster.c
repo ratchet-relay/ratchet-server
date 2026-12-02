@@ -1271,6 +1271,77 @@ static int test_readd_replays_removal(void)
 	return mem_clean();
 }
 
+/*
+ * A node that is sent its own removal and no later return stops. The leader does not send the
+ * removal to a node that it dropped, so the test hands the entry to the node.
+ */
+static int test_genuine_removal_stops(void)
+{
+	sim_t *s = &g_sim;
+	rr_consensus_entry_t e;
+	rr_consensus_msg_t m;
+	size_t last = 0;
+
+	memset(s, 0, sizeof(*s));
+
+	for (int32_t id = 1; id <= NODES; id++) {
+		CHECK(node_start(s, id, 0, 0) == 0);
+	}
+
+	CHECK(sim_run(s, 10000) == 0);
+
+	node_t *l = leader_of(s);
+
+	CHECK(l != NULL);
+
+	for (uint8_t t = 1; t <= 5; t++) {
+		CHECK(propose_tag(l, t) == 0);
+	}
+
+	CHECK(node_start_joiner(s, 4) == 0);
+	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443, false) == RR_OK);
+	CHECK(sim_run(s, 4000) == 0);
+
+	node_t *j = node_by_id(s, 4);
+
+	CHECK(j->log_n == l->log_n);
+	CHECK(rr_consensus_member_remove(l->c, 4) == RR_OK);
+	CHECK(sim_run(s, 2000) == 0);
+	CHECK(j->log_n + 1 == l->log_n && l->log[l->log_n - 1].kind == RR_TXLOG_CONFIG);
+
+	last = l->log_n;
+	memset(&e, 0, sizeof(e));
+	e.term = l->log[last - 1].term;
+	e.kind = l->log[last - 1].kind;
+	e.payload = l->log[last - 1].data;
+	e.payload_len = l->log[last - 1].len;
+
+	memset(&m, 0, sizeof(m));
+	m.type = RR_CONSENSUS_APPEND_REQ;
+	m.term = rr_consensus_term(l->c);
+	m.leader_id = l->id;
+	m.prev_log_idx = last - 1;
+	m.prev_log_term = j->log[last - 2].term;
+	m.leader_commit = last;
+	m.entries = &e;
+	m.entry_count = 1;
+
+	rr_status_t st = rr_consensus_recv(j->c, l->id, &m);
+
+	for (int i = 0; i < 20 && st == RR_OK; i++) {
+		s->now_us += STEP_US;
+		j->synced = j->log_n;
+		st = rr_consensus_tick(j->c);
+	}
+
+	CHECK(st == RR_ERR_IO);
+	CHECK(rr_consensus_tick(j->c) == RR_ERR_IO);
+
+	sim_free(s);
+
+	return mem_clean();
+}
+
 static int test_inflight_limit(void)
 {
 	sim_t *s = &g_sim;
@@ -1707,9 +1778,10 @@ int main(void)
 	int rc = test_election_and_replication() | test_failover_truncates_stale_tail() |
 	         test_lagging_follower_reads_the_log() | test_log_floor_needs_snapshot() |
 	         test_snapshot_transfer() | test_snapshot_install() | test_snapshot_load_stops() |
-	         test_readd_replays_removal() | test_inflight_limit() | test_inflight_limit_changes() |
-	         test_leader_alive_holds_off_election() | test_follower_replies_after_sync() |
-	         test_membership() | test_not_electable() | test_apply_disabled();
+	         test_readd_replays_removal() | test_genuine_removal_stops() | test_inflight_limit() |
+	         test_inflight_limit_changes() | test_leader_alive_holds_off_election() |
+	         test_follower_replies_after_sync() | test_membership() | test_not_electable() |
+	         test_apply_disabled();
 
 	if (rc == 0) {
 		puts("cluster ok");

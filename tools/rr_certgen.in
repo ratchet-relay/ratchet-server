@@ -7,15 +7,19 @@ PROG=rr_certgen
 SYSCONF_DIR='@RR_SYSCONF_DIR@'
 VERSION='@RR_VERSION@'
 
+MODE=client
 ID=
+HOST=
+PORT=
+DOMAIN=
 NAME=
 CSR=
 GENERATE=0
 OUT_DIR=.
 DAYS=30
 CONFIG=
-CA_CERT="$SYSCONF_DIR/tls/clients-ca.pem"
-CA_KEY="$SYSCONF_DIR/tls/ca/clients-ca.key"
+CA_CERT=
+CA_KEY=
 SERVER_CA="$SYSCONF_DIR/tls/nodes-ca.pem"
 FORCE=0
 TMP=
@@ -23,6 +27,7 @@ TMP=
 usage() {
 	cat <<EOF
 Usage: $PROG --spiffe-id ID [options]
+       $PROG node --host HOST --port PORT --domain DOMAIN [options]
 
 Make a client certificate for a service, signed by the client CA of this install.
 The certificate holds only the identity: the SPIFFE ID is its URI name. Access is set with ACL rules.
@@ -38,8 +43,10 @@ Options:
   --name NAME           base name of the files (default: the last part of the ID)
   --out-dir DIR         where the files go (default: the current folder)
   --days N              validity in days, 1 to 3650 (default 30)
-  --ca-cert FILE        client CA certificate (default $SYSCONF_DIR/tls/clients-ca.pem)
-  --ca-key FILE         client CA key (default $SYSCONF_DIR/tls/ca/clients-ca.key)
+  --ca-cert FILE        CA certificate (default $SYSCONF_DIR/tls/clients-ca.pem;
+                        node: $SYSCONF_DIR/tls/nodes-ca.pem)
+  --ca-key FILE         CA key (default $SYSCONF_DIR/tls/ca/clients-ca.key;
+                        node: $SYSCONF_DIR/tls/ca/nodes-ca.key)
   --server-ca FILE      CA of the server certificates, copied for the service
                         (default $SYSCONF_DIR/tls/nodes-ca.pem)
   --config FILE         rr.conf to read peer_tls_ca from, for a warning
@@ -47,6 +54,15 @@ Options:
   --force               replace files that exist
   -h, --help            show this text
   --version             show the version
+
+Command node: make a node certificate, signed by the node CA of this install. The identity is the
+address of the node, the URI name spiffe://DOMAIN/node/HOST:PORT. The modes and the options
+--csr, --generate-key, --name, --out-dir, --days, --ca-cert, --ca-key and --force work as above.
+  --host HOST           host that peers dial: letters, digits . - _ (at most 63 bytes), or an
+                        IPv6 address (required; 0.0.0.0 and :: are refused)
+  --port PORT           node port, 1 to 65535 (required)
+  --domain DOMAIN       trust domain: letters, digits . - _ (required)
+The certificate holds server and client use, so that the node can accept and dial peers.
 EOF
 }
 
@@ -68,6 +84,11 @@ need_value() {
 		die "option $1 needs a value"
 	fi
 }
+
+if [ "${1:-}" = node ]; then
+	MODE=node
+	shift
+fi
 
 while [ $# -gt 0 ]; do
 	opt=$1
@@ -99,7 +120,7 @@ while [ $# -gt 0 ]; do
 		continue
 		;;
 	--spiffe-id | --csr | --name | --out-dir | --days | --ca-cert | --ca-key | --server-ca | \
-		--config)
+		--config | --host | --port | --domain)
 		need_value "$opt" $#
 		;;
 	*)
@@ -117,20 +138,71 @@ while [ $# -gt 0 ]; do
 	--ca-key) CA_KEY=$2 ;;
 	--server-ca) SERVER_CA=$2 ;;
 	--config) CONFIG=$2 ;;
+	--host) HOST=$2 ;;
+	--port) PORT=$2 ;;
+	--domain) DOMAIN=$2 ;;
 	esac
 	shift 2
 done
 
-[ -n "$ID" ] || { usage >&2; die "--spiffe-id is required"; }
+if [ "$MODE" = node ]; then
+	[ -n "$CA_CERT" ] || CA_CERT="$SYSCONF_DIR/tls/nodes-ca.pem"
+	[ -n "$CA_KEY" ] || CA_KEY="$SYSCONF_DIR/tls/ca/nodes-ca.key"
+	[ -z "$ID" ] || die "--spiffe-id is for client certificates: node takes --host, --port and --domain"
+	[ -n "$HOST" ] || { usage >&2; die "--host is required"; }
+	[ -n "$PORT" ] || { usage >&2; die "--port is required"; }
+	[ -n "$DOMAIN" ] || { usage >&2; die "--domain is required"; }
 
-# A SPIFFE ID: spiffe://trust-domain/path, with the characters that the SPIFFE standard allows.
-if ! printf '%s' "$ID" | grep -Eq '^spiffe://[a-z0-9._-]+(/[A-Za-z0-9._~-]+)+$'; then
-	die "not a SPIFFE ID with a path: $ID"
+	# The host limit is the one of the node address in a certificate (RR_NODE_ADDRESS_HOST_MAX).
+	HOST_MAX=63
+
+	if ! printf '%s' "$DOMAIN" | grep -Eq '^[A-Za-z0-9._-]+$'; then
+		die "--domain has a character that is not allowed: $DOMAIN"
+	fi
+
+	if [ "${#HOST}" -gt "$HOST_MAX" ]; then
+		die "--host is longer than $HOST_MAX bytes: ${#HOST} bytes"
+	fi
+
+	case $HOST in
+	*:*)
+		printf '%s' "$HOST" | grep -Eq '^[0-9A-Fa-f:.]+$' || die "--host is not an IPv6 address: $HOST"
+		[ "$HOST" != "::" ] || die "--host :: is not a node address"
+		ADDR="[$HOST]:$PORT"
+		FILE_HOST=$(printf '%s' "$HOST" | tr ':' '-')
+		;;
+	*)
+		printf '%s' "$HOST" | grep -Eq '^[A-Za-z0-9._-]+$' || die "--host has a character that is not allowed: $HOST"
+		[ "$HOST" != "0.0.0.0" ] || die "--host 0.0.0.0 is not a node address"
+		ADDR="$HOST:$PORT"
+		FILE_HOST=$HOST
+		;;
+	esac
+
+	if ! printf '%s' "$PORT" | grep -Eq '^[1-9][0-9]{0,4}$' || [ "$PORT" -gt 65535 ]; then
+		die "--port must be a number from 1 to 65535: $PORT"
+	fi
+
+	ID="spiffe://$DOMAIN/node/$ADDR"
+
+	if [ "${#ID}" -gt 2048 ]; then
+		die "the node name is longer than 2048 bytes (the SPIFFE limit): ${#ID} bytes"
+	fi
+else
+	[ -n "$CA_CERT" ] || CA_CERT="$SYSCONF_DIR/tls/clients-ca.pem"
+	[ -n "$CA_KEY" ] || CA_KEY="$SYSCONF_DIR/tls/ca/clients-ca.key"
+	[ -z "$HOST$PORT$DOMAIN" ] || die "--host, --port and --domain belong to the command node"
+	[ -n "$ID" ] || { usage >&2; die "--spiffe-id is required"; }
+
+	# A SPIFFE ID: spiffe://trust-domain/path, with the characters that the SPIFFE standard allows.
+	if ! printf '%s' "$ID" | grep -Eq '^spiffe://[a-z0-9._-]+(/[A-Za-z0-9._~-]+)+$'; then
+		die "not a SPIFFE ID with a path: $ID"
+	fi
+
+	case $ID in
+	*/. | */.. | */./* | */../*) die "a path part of the ID may not be . or .." ;;
+	esac
 fi
-
-case $ID in
-*/. | */.. | */./* | */../*) die "a path part of the ID may not be . or .." ;;
-esac
 
 case $DAYS in
 '' | *[!0-9]*) die "--days must be a number" ;;
@@ -144,7 +216,9 @@ if [ -n "$CSR" ] && [ "$GENERATE" -eq 1 ]; then
 	die "use --csr or --generate-key, not both"
 fi
 
-if [ -z "$NAME" ]; then
+if [ -z "$NAME" ] && [ "$MODE" = node ]; then
+	NAME=node-$FILE_HOST-$PORT
+elif [ -z "$NAME" ]; then
 	NAME=${ID##*/}
 fi
 
@@ -182,16 +256,23 @@ fi
 # The path /node/ under any trust domain is the name space of node certificates.
 ID_PATH=/${ID#spiffe://*/}
 case $ID_PATH in
-/node/*) die "the ID is under /node/: that name space is for nodes" ;;
+/node/*)
+	[ "$MODE" = node ] || die "the ID is under /node/: that name space is for nodes"
+	;;
 esac
 
 PEER_TLS_CA=x
-if [ -n "$CONFIG" ] && [ -f "$CONFIG" ]; then
+if [ "$MODE" = client ] && [ -n "$CONFIG" ] && [ -f "$CONFIG" ]; then
 	PEER_TLS_CA=$(conf_value "$CONFIG" peer_tls_ca)
 fi
 
 if [ -z "$PEER_TLS_CA" ]; then
 	echo "$PROG: warning: peer_tls_ca is empty, so node and client certificates share one CA" >&2
+fi
+
+RERUN="$PROG --spiffe-id $ID"
+if [ "$MODE" = node ]; then
+	RERUN="$PROG node --host $HOST --port $PORT --domain $DOMAIN"
 fi
 
 if [ -z "$CSR" ] && [ "$GENERATE" -eq 0 ]; then
@@ -201,14 +282,14 @@ The service makes its own key and request with this command (the key stays on th
   umask 077 && openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \\
     -keyout $NAME.key -out $NAME.csr -subj "/CN=$NAME"
 
-Then run: $PROG --spiffe-id $ID --csr $NAME.csr
+Then run: $RERUN --csr $NAME.csr
 EOF
 	exit 0
 fi
 
 command -v openssl > /dev/null 2>&1 || die "the openssl program is needed"
-[ -f "$CA_CERT" ] || die "client CA certificate not found: $CA_CERT"
-[ -f "$CA_KEY" ] || die "client CA key not found: $CA_KEY"
+[ -f "$CA_CERT" ] || die "CA certificate not found: $CA_CERT"
+[ -f "$CA_KEY" ] || die "CA key not found: $CA_KEY"
 
 mode=$(stat -c %a "$CA_KEY" 2> /dev/null || stat -f %Lp "$CA_KEY")
 if [ $((8#$mode & 8#077)) -ne 0 ]; then
@@ -221,6 +302,10 @@ KEY_OUT="$OUT_DIR/$NAME.key"
 CA_OUT="$OUT_DIR/server-ca.crt"
 
 for f in "$CERT_OUT" "$CA_OUT"; do
+	if [ "$f" = "$CA_OUT" ] && [ "$MODE" = node ]; then
+		continue
+	fi
+
 	if [ -e "$f" ] && [ "$FORCE" -eq 0 ]; then
 		die "$f exists (use --force to replace it)"
 	fi
@@ -243,10 +328,15 @@ fi
 openssl req -in "$CSR" -noout -verify > /dev/null 2>&1 || die "the signature of the request is not valid"
 
 # The name comes from --spiffe-id, never from the request.
+EKU=clientAuth
+if [ "$MODE" = node ]; then
+	EKU=serverAuth,clientAuth
+fi
+
 cat > "$TMP/ext.cnf" <<EOF
 basicConstraints=critical,CA:FALSE
 keyUsage=critical,digitalSignature
-extendedKeyUsage=clientAuth
+extendedKeyUsage=$EKU
 subjectAltName=URI:$ID
 EOF
 
@@ -255,7 +345,9 @@ openssl x509 -req -in "$CSR" -CA "$CA_CERT" -CAkey "$CA_KEY" -out "$CERT_OUT" -d
 	-extfile "$TMP/ext.cnf" -set_serial "0x$SERIAL" > /dev/null 2>&1 || die "signing failed"
 chmod 644 "$CERT_OUT"
 
-if [ -f "$SERVER_CA" ]; then
+if [ "$MODE" = node ]; then
+	CA_OUT=
+elif [ -f "$SERVER_CA" ]; then
 	cp "$SERVER_CA" "$CA_OUT"
 	chmod 644 "$CA_OUT"
 else
@@ -276,4 +368,8 @@ if [ "$GENERATE" -eq 1 ]; then
 	echo "$PROG: warning: the key of the service is now on this host: move it to the service and delete it here" >&2
 fi
 
-echo "Grant the identity access with an ACL rule: the certificate gives none."
+if [ "$MODE" = node ]; then
+	echo "Set tls_cert to the certificate and tls_key to the key on the node $ADDR."
+else
+	echo "Grant the identity access with an ACL rule: the certificate gives none."
+fi
