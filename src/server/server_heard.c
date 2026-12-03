@@ -110,9 +110,9 @@ void rr_srvlease_fence_check(struct rr_server *srv)
 	srv->sub_reconcile = true;
 
 	if (fenced && waiting_to_join(srv)) {
-		RR_LOG_WARN(
-		    "waiting to be added: run rr_node add-node on the leader (owner_timeout = %llu ms)",
-		    (unsigned long long) srv->cfg.global.owner_timeout_ms);
+		RR_LOG_WARN("waiting to be added: run rr_cluster add-node --node=HOST:PORT on the leader "
+		            "(owner_timeout = %llu ms)",
+		            (unsigned long long) srv->cfg.global.owner_timeout_ms);
 	} else if (fenced) {
 		RR_LOG_WARN("no contact with the group, consumers stop (owner_timeout = %llu ms)",
 		            (unsigned long long) srv->cfg.global.owner_timeout_ms);

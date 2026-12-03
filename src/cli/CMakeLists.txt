@@ -14,15 +14,15 @@ target_link_libraries(rr_acl PRIVATE rr_cli_common)
 add_executable(rr_health rr_health.c)
 target_link_libraries(rr_health PRIVATE rr_cli_common)
 
-add_executable(rr_node rr_node.c)
-target_link_libraries(rr_node PRIVATE rr_cli_common)
+add_executable(rr_cluster rr_cluster.c)
+target_link_libraries(rr_cluster PRIVATE rr_cli_common)
 
 add_executable(rr_protobuf_tool rr_protobuf.c rr_protobuf_change.c rr_protobuf_list.c rr_protobuf_register.c rr_protobuf_show.c)
 target_link_libraries(rr_protobuf_tool PRIVATE rr_cli_common)
 set_target_properties(rr_protobuf_tool PROPERTIES OUTPUT_NAME rr_protobuf)
 
 # An installed tool finds librr_client in the lib folder next to bin.
-foreach(tool rr_topic rr_acl rr_publish rr_health rr_node rr_protobuf_tool)
+foreach(tool rr_topic rr_acl rr_publish rr_health rr_cluster rr_protobuf_tool)
 	if(APPLE)
 		set_target_properties(${tool} PROPERTIES INSTALL_RPATH "@loader_path/../${RR_INSTALL_LIBDIR}")
 	else()
@@ -30,4 +30,4 @@ foreach(tool rr_topic rr_acl rr_publish rr_health rr_node rr_protobuf_tool)
 	endif()
 endforeach()
 
-install(TARGETS rr_topic rr_acl rr_publish rr_health rr_node rr_protobuf_tool RUNTIME DESTINATION ${RR_INSTALL_BINDIR})
+install(TARGETS rr_topic rr_acl rr_publish rr_health rr_cluster rr_protobuf_tool RUNTIME DESTINATION ${RR_INSTALL_BINDIR})

@@ -43,12 +43,12 @@ add_dependencies(test_rr_health rr_health)
 add_test(NAME rr_health COMMAND test_rr_health)
 set_tests_properties(rr_health PROPERTIES TIMEOUT 180)
 
-add_executable(test_rr_node test_rr_node.c)
-target_compile_definitions(test_rr_node PRIVATE RR_NODE_PATH="$<TARGET_FILE:rr_node>")
-target_link_libraries(test_rr_node PRIVATE rr_testcluster)
-add_dependencies(test_rr_node rr_node)
-add_test(NAME rr_node COMMAND test_rr_node)
-set_tests_properties(rr_node PROPERTIES TIMEOUT 180)
+add_executable(test_rr_cluster test_rr_cluster.c)
+target_compile_definitions(test_rr_cluster PRIVATE RR_CLUSTER_PATH="$<TARGET_FILE:rr_cluster>")
+target_link_libraries(test_rr_cluster PRIVATE rr_testcluster)
+add_dependencies(test_rr_cluster rr_cluster)
+add_test(NAME rr_cluster COMMAND test_rr_cluster)
+set_tests_properties(rr_cluster PROPERTIES TIMEOUT 180)
 
 add_executable(test_rr_protobuf test_rr_protobuf.c)
 target_compile_definitions(test_rr_protobuf PRIVATE

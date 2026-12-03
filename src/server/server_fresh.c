@@ -70,7 +70,7 @@ void rr_srvfresh_tick(struct rr_server *srv)
 			if (!warned_recently(srv, ids[i], now)) {
 				RR_LOG_ERROR(
 				    "node %s:%u has no state but is a voting member, so its link is "
-				    "refused: run rr_node drop-node for it, then add it again (node id = %d)",
+				    "refused: run rr_cluster drop-node for it, then add it again (node id = %d)",
 				    members[j].host, (unsigned) members[j].port, (int) ids[i]);
 			}
 
