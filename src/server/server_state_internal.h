@@ -155,6 +155,11 @@ struct rr_server {
 	int32_t promoting_id;     /* Raft thread: a node whose promotion is proposed, 0 for none */
 	bool joiner_mode;         /* started with no saved member list and bootstrap = false */
 	bool fresh_sent;          /* the HELLO of this node says it has applied nothing */
+	bool forming; /* Raft thread: clustered with no member list, waits for FOUND_COMMIT */
+	rr_net_found_prepare_t *found_hold; /* Raft thread: the list of FOUND_PREPARE, or NULL */
+	uint32_t found_digest;              /* digest of found_hold */
+	uint64_t found_deadline_us;         /* monotonic time at which found_hold is dropped */
+	uint64_t found_exit_us;             /* after FOUND_COMMIT: when rr_server_run returns, else 0 */
 	struct {
 		int32_t id;
 		uint64_t us;
@@ -263,6 +268,12 @@ rr_status_t rr_server_recover(struct rr_server *srv);
  * rr_server_recover.
  */
 rr_status_t rr_server_check_role(struct rr_server *srv);
+
+/* Raft thread, each tick: drops a held list at its deadline. */
+void rr_srvfound_tick(struct rr_server *srv);
+
+/* Free a held list. */
+void rr_srvfound_drop(struct rr_server *srv);
 
 /*
  * The apply step's way to open the segments of a topic (rr_apply_topic_ops_t). Creates

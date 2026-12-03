@@ -583,12 +583,12 @@ static int test_client_frames(void)
 	      !rr_net_frame_is_aux(RR_NET_FRAME_NODE_HEALTH + 1));
 	rr_put_le32(hdr + 4, 0);
 
-	for (uint8_t type = RR_NET_FRAME_CLIENT_HELLO; type <= RR_NET_FRAME_MEMBER_OK; type++) {
+	for (uint8_t type = RR_NET_FRAME_CLIENT_HELLO; type <= RR_NET_FRAME_FOUND_OK; type++) {
 		hdr[1] = type;
 		CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_OK && fh.type == type);
 	}
 
-	hdr[1] = RR_NET_FRAME_MEMBER_OK + 1;
+	hdr[1] = RR_NET_FRAME_FOUND_OK + 1;
 	CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_ERR_CORRUPT);
 
 	static uint8_t big[RR_NET_ACL_CHANGE_MAX];

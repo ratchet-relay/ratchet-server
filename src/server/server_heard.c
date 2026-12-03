@@ -109,7 +109,11 @@ void rr_srvlease_fence_check(struct rr_server *srv)
 	srv->lease_fenced = fenced;
 	srv->sub_reconcile = true;
 
-	if (fenced && waiting_to_join(srv)) {
+	if (fenced && srv->forming) {
+		RR_LOG_WARN("forming: run rr_cluster start-cluster to found the cluster "
+		            "(owner_timeout = %llu ms)",
+		            (unsigned long long) srv->cfg.global.owner_timeout_ms);
+	} else if (fenced && waiting_to_join(srv)) {
 		RR_LOG_WARN("waiting to be added: run rr_cluster add-node --node=HOST:PORT on the leader "
 		            "(owner_timeout = %llu ms)",
 		            (unsigned long long) srv->cfg.global.owner_timeout_ms);

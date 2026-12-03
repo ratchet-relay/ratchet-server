@@ -5382,6 +5382,194 @@ static int test_members(void)
 	return 0;
 }
 
+static void found_list(rr_net_found_prepare_t *m, uint32_t rid, uint8_t voters, int count)
+{
+	memset(m, 0, sizeof(*m));
+	m->request_id = rid;
+	m->voters = voters;
+	m->count = (uint8_t) count;
+
+	for (int i = 0; i < count; i++) {
+		snprintf(m->nodes[i].host, sizeof(m->nodes[i].host), "127.0.0.1");
+		m->nodes[i].port = ports[i];
+	}
+}
+
+/* Send FOUND_PREPARE for the list; the digest of the sent body goes to digest when it is not NULL.
+ */
+static int found_prepare(rrt_client_t *c, const rr_net_found_prepare_t *m, uint32_t *digest,
+                         reply_t *r)
+{
+	uint8_t body[RR_NET_FOUND_PREPARE_MAX];
+	size_t len = 0;
+
+	CHECK(rr_net_found_prepare_encode(m, body, &len) == RR_OK);
+
+	if (digest != NULL) {
+		*digest = rr_net_found_digest(body, len);
+	}
+
+	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_FOUND_PREPARE, body, len) == 0);
+	return recv_reply(c, r);
+}
+
+static int found_commit(rrt_client_t *c, uint32_t rid, uint32_t digest, reply_t *r)
+{
+	uint8_t body[RR_NET_FOUND_COMMIT_BYTES];
+
+	rr_net_found_commit_encode(rid, digest, body);
+	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_FOUND_COMMIT, body, sizeof(body)) == 0);
+	return recv_reply(c, r);
+}
+
+static int found_abort(rrt_client_t *c, uint32_t rid, reply_t *r)
+{
+	uint8_t body[RR_NET_FOUND_ID_BYTES];
+
+	rr_net_found_id_encode(rid, body);
+	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_FOUND_ABORT, body, sizeof(body)) == 0);
+	return recv_reply(c, r);
+}
+
+static int is_found_ok(const reply_t *r, uint32_t rid)
+{
+	uint32_t id = 0;
+
+	return r->type == RR_NET_FRAME_FOUND_OK &&
+	       rr_net_found_id_decode(r->body, r->len, &id) == RR_OK && id == rid;
+}
+
+/* Start n clustered nodes with no saved list, no peer line and no bootstrap: they form. */
+static int start_forming(int n)
+{
+	for (int i = 0; i < n; i++) {
+		ports[i] = free_port();
+	}
+
+	for (int i = 0; i < n; i++) {
+		CHECK(issue_node(i) == 0);
+		make_config(i, n, ADMIN);
+		cfgs[i].global.peer_count = 0;
+		cfgs[i].global.bootstrap = false;
+		cfgs[i].global.server_role = RR_ROLE_CLUSTERED;
+		CHECK(rr_dir_create_all(cfgs[i].global.txlog_dir) == RR_OK);
+		CHECK(rr_dir_create_all(cfgs[i].global.data_dir) == RR_OK);
+	}
+
+	cfgs[0].global.start_cluster_timeout_ms = 1000;
+
+	for (int i = 0; i < n; i++) {
+		CHECK(rr_server_create(&cfgs[i], &srv[i]) == RR_OK);
+		CHECK(rr_thread_create(&threads[i], run_main, srv[i]) == RR_OK);
+	}
+
+	return 0;
+}
+
+/* The founding frames on forming nodes: refusals, abort, deadline, then a real founding. */
+static int test_found(void)
+{
+	enum { N = 3 };
+	rrt_client_t admin;
+	rrt_client_t user;
+	rr_net_found_prepare_t m;
+	reply_t r;
+	uint32_t digest = 0;
+	uint32_t c1 = 0;
+	uint32_t c2 = 0;
+	uint32_t id = 0;
+
+	CHECK(find_id_collision(&c1, &c2) == 0);
+	clean_nodes();
+	CHECK(start_forming(N) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+
+	/* A forming node has no group: other requests are retryable errors. */
+	CHECK(node_list_for(&admin, 1, &r) == 0 && is_error(&r, 1, RR_NET_ERR_FORMING));
+	CHECK(create(&admin, 2, "events", 1, 0, &r) == 0 && is_error(&r, 2, RR_NET_ERR_FORMING));
+
+	/* Founding needs admin on "*". */
+	found_list(&m, 3, 3, N);
+	CHECK(found_prepare(&user, &m, NULL, &r) == 0 && is_error(&r, 3, RR_NET_ERR_DENIED));
+
+	/* The list must name this node and give each node its own id. */
+	found_list(&m, 4, 3, N);
+	snprintf(m.nodes[0].host, sizeof(m.nodes[0].host), "127.0.0.1");
+	m.nodes[0].port = 9;
+	CHECK(found_prepare(&admin, &m, NULL, &r) == 0 && is_error(&r, 4, RR_NET_ERR_SELF_NOT_IN_LIST));
+	found_list(&m, 5, 3, N);
+	snprintf(m.nodes[1].host, sizeof(m.nodes[1].host), "c%u", (unsigned) c1);
+	m.nodes[1].port = 7000;
+	snprintf(m.nodes[2].host, sizeof(m.nodes[2].host), "c%u", (unsigned) c2);
+	m.nodes[2].port = 7000;
+	CHECK(found_prepare(&admin, &m, NULL, &r) == 0 &&
+	      is_error(&r, 5, RR_NET_ERR_MEMBER_ID_CONFLICT));
+
+	/* A commit needs a held list with the same digest. */
+	CHECK(found_commit(&admin, 6, 1, &r) == 0 && is_error(&r, 6, RR_NET_ERR_FOUND_MISMATCH));
+	found_list(&m, 7, 3, N);
+	CHECK(found_prepare(&admin, &m, &digest, &r) == 0 && is_found_ok(&r, 7));
+	CHECK(found_commit(&admin, 8, digest + 1, &r) == 0 &&
+	      is_error(&r, 8, RR_NET_ERR_FOUND_MISMATCH));
+	CHECK(found_abort(&admin, 9, &r) == 0 && is_found_ok(&r, 9));
+	CHECK(found_commit(&admin, 10, digest, &r) == 0 && is_error(&r, 10, RR_NET_ERR_FOUND_MISMATCH));
+
+	/* A held list is dropped after start_cluster_timeout (1 s on this node). */
+	CHECK(found_prepare(&admin, &m, &digest, &r) == 0 && is_found_ok(&r, 7));
+	sleep_ms(1600);
+	CHECK(found_commit(&admin, 11, digest, &r) == 0 && is_error(&r, 11, RR_NET_ERR_FOUND_MISMATCH));
+	rrt_client_close(&user);
+	rrt_client_close(&admin);
+
+	/* Found the cluster: prepare and commit on every node. */
+	for (int i = 0; i < N; i++) {
+		CHECK(connect_as(&admin, ports[i], "admin") == 0);
+		found_list(&m, 20, 3, N);
+		CHECK(found_prepare(&admin, &m, &digest, &r) == 0 && is_found_ok(&r, 20));
+		CHECK(found_commit(&admin, 21, digest, &r) == 0 && is_found_ok(&r, 21));
+		CHECK(found_commit(&admin, 22, digest, &r) == 0 && is_found_ok(&r, 22));
+		found_list(&m, 23, 3, N);
+		CHECK(found_prepare(&admin, &m, NULL, &r) == 0 && is_error(&r, 23, RR_NET_ERR_NOT_FORMING));
+		rrt_client_close(&admin);
+	}
+
+	/* Each node leaves its run loop; start each again, now as a member. */
+	for (int i = 0; i < N; i++) {
+		CHECK(rr_thread_join(&threads[i], NULL) == RR_OK);
+		CHECK(rr_server_founded(srv[i]));
+		rr_server_destroy(srv[i]);
+		srv[i] = NULL;
+		CHECK(rr_server_create(&cfgs[i], &srv[i]) == RR_OK);
+		CHECK(rr_thread_create(&threads[i], run_main, srv[i]) == RR_OK);
+	}
+
+	int leader = -1;
+
+	for (int t = 0; t < 600 && leader < 0; t++) {
+		for (int i = 0; i < N; i++) {
+			uint16_t to = 0;
+
+			if (try_create(ports[i], "events", 100u + (uint32_t) i, &to, &id) == OUT_OK) {
+				leader = i;
+			}
+		}
+
+		sleep_ms(50);
+	}
+
+	CHECK(leader >= 0);
+
+	/* A member takes no founding request. */
+	CHECK(connect_as(&admin, ports[leader], "admin") == 0);
+	found_list(&m, 30, 3, N);
+	CHECK(found_prepare(&admin, &m, NULL, &r) == 0 && is_error(&r, 30, RR_NET_ERR_NOT_FORMING));
+	CHECK(found_abort(&admin, 31, &r) == 0 && is_error(&r, 31, RR_NET_ERR_NOT_FORMING));
+	rrt_client_close(&admin);
+	stop_nodes(N);
+	return 0;
+}
+
 /* A node refuses to start when two peer lines hash to one node id. */
 static int test_derive_ids(void)
 {
@@ -5632,6 +5820,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_derive_ids();
+	}
+
+	if (rc == 0) {
+		rc = test_found();
 	}
 
 	if (rc == 0) {

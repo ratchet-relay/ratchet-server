@@ -826,9 +826,28 @@ static void handle_topic_list(struct rr_server *srv, client_req_t *req)
 	rr_srvcl_complete(srv, req);
 }
 
+/* A forming node has no group: it takes the founding frames and the admit and close steps only. */
+static bool forming_allows(uint8_t type)
+{
+	return type == RR_NET_FRAME_FOUND_PREPARE || type == RR_NET_FRAME_FOUND_COMMIT ||
+	       type == RR_NET_FRAME_FOUND_ABORT || type == RR_SRVCL_ADMIT || type == RR_SRVCL_CLOSE;
+}
+
 static void dispatch(struct rr_server *srv, client_req_t *req)
 {
+	if (srv->forming && !forming_allows(req->type)) {
+		rr_srvcl_set_error(req->reply, rr_srvcl_request_id(req->body, req->len),
+		                   RR_NET_ERR_FORMING);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
 	switch (req->type) {
+		case RR_NET_FRAME_FOUND_PREPARE:
+		case RR_NET_FRAME_FOUND_COMMIT:
+		case RR_NET_FRAME_FOUND_ABORT:
+			rr_srvfound_handle(srv, req);
+			break;
 		case RR_NET_FRAME_TOPIC_CREATE:
 			handle_topic_create(srv, req);
 			break;

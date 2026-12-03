@@ -140,6 +140,13 @@ static rr_status_t validate_global(const rr_global_config_t *g, char *err, size_
 		            (unsigned long long) g->peer_queue_bytes);
 	}
 
+	if (g->start_cluster_timeout_ms < 1000ull || g->start_cluster_timeout_ms > 3600ull * 1000ull) {
+		return fail(err, err_len,
+		            "start_cluster_timeout must be between 1 s and 1 h "
+		            "(start_cluster_timeout = %llu ms)",
+		            (unsigned long long) g->start_cluster_timeout_ms);
+	}
+
 	if (g->max_frame_bytes < (64ull << 10) || g->max_frame_bytes > (8ull << 20)) {
 		return fail(err, err_len,
 		            "max_frame_bytes must be between 64 KB and 8 MB (max_frame_bytes = %llu)",

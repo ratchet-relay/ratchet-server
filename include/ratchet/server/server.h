@@ -466,6 +466,12 @@ size_t rr_server_lease_standbys(const rr_server_t *srv);
 int rr_server_lease_fenced(const rr_server_t *srv);
 
 int rr_server_is_leader(const rr_server_t *srv);
+
+/*
+ * True after a FOUND_COMMIT saved the member list: rr_server_run returns shortly after, and the
+ * caller destroys the server and creates it again, which starts it as a member.
+ */
+bool rr_server_founded(const rr_server_t *srv);
 uint64_t rr_server_term(const rr_server_t *srv);
 uint64_t rr_server_applied_index(const rr_server_t *srv);
 /* The applied index of the last saved checkpoint. Old log files below it may be deleted. */

@@ -6,6 +6,7 @@
 #include "ratchet/core/mem.h"
 #include "ratchet/crypto/node_id.h"
 #include "ratchet/net/node_address.h"
+#include "ratchet/platform/clock.h"
 #include "ratchet/server/shutdown.h"
 #include "server_snapshot_internal.h"
 #include "server_state_internal.h"
@@ -228,6 +229,20 @@ static void wait_for_work(struct rr_server *srv)
 	RR_UNUSED(st);
 }
 
+bool rr_server_founded(const rr_server_t *srv)
+{
+	return srv->found_exit_us != 0;
+}
+
+/* True once the grace after FOUND_COMMIT has passed. */
+static bool found_exit_due(const struct rr_server *srv)
+{
+	uint64_t now = 0;
+
+	return srv->found_exit_us != 0 && rr_clock_monotonic_us(&now) == RR_OK &&
+	       now >= srv->found_exit_us;
+}
+
 rr_status_t rr_server_run(rr_server_t *srv)
 {
 	while (!atomic_load(&srv->stopping)) {
@@ -235,6 +250,10 @@ rr_status_t rr_server_run(rr_server_t *srv)
 
 		if (st != RR_OK) {
 			return st;
+		}
+
+		if (found_exit_due(srv)) {
+			return RR_OK;
 		}
 
 		if (!rr_consensus_pending(srv->consensus) && !rr_server_net_pending(srv)) {
@@ -268,6 +287,7 @@ void rr_server_destroy(rr_server_t *srv)
 		return;
 	}
 
+	rr_srvfound_drop(srv);
 	rr_shutdown_step("saving the member list and the local cursors");
 	rr_server_capture_members(srv);
 	rr_srvcur_capture(srv);

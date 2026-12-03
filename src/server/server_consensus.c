@@ -152,10 +152,10 @@ static rr_status_t build_members(struct rr_server *srv, rr_consensus_member_t *o
 	}
 
 	if (!g->bootstrap && g->peer_count == 0) {
-		RR_LOG_ERROR("no saved member list: set bootstrap = true to found a new cluster, or set "
-		             "peer lines to join one (bootstrap = false, no peer)");
-
-		return RR_ERR_INVALID;
+		srv->forming = true;
+		RR_LOG_INFO("forming: no member list yet, waiting for rr_cluster start-cluster "
+		            "(server_role = %s)",
+		            rr_server_role_name(g->server_role));
 	}
 
 	out[0].id = (int32_t) g->node_id;
@@ -192,8 +192,12 @@ static rr_status_t build_members(struct rr_server *srv, rr_consensus_member_t *o
 		            list);
 	} else {
 		srv->joiner_mode = true;
-		RR_LOG_INFO("joining a cluster as a non-voting node, waiting to be added (peer lines = %u)",
-		            (unsigned) g->peer_count);
+
+		if (!srv->forming) {
+			RR_LOG_INFO("joining a cluster as a non-voting node, waiting to be added "
+			            "(peer lines = %u)",
+			            (unsigned) g->peer_count);
+		}
 	}
 
 	return RR_OK;
@@ -204,7 +208,7 @@ void rr_server_capture_members(struct rr_server *srv)
 	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
 	rr_meta_t *m = &srv->replay.meta;
 
-	if (srv->consensus == NULL) {
+	if (srv->consensus == NULL || srv->forming) {
 		return;
 	}
 
