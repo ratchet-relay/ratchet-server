@@ -89,7 +89,8 @@ rr_status_t rr_net_found_prepare_decode(const uint8_t *body, size_t len,
 {
 	size_t used = RR_NET_FOUND_PREPARE_FIXED;
 
-	if (len < RR_NET_FOUND_PREPARE_FIXED + RR_NET_SETTINGS_BYTES || body[5] > RR_NET_FOUND_NODES_MAX) {
+	if (len < RR_NET_FOUND_PREPARE_FIXED + RR_NET_SETTINGS_BYTES ||
+	    body[5] > RR_NET_FOUND_NODES_MAX) {
 		return RR_ERR_CORRUPT;
 	}
 

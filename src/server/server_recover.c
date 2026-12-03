@@ -88,8 +88,9 @@ rr_status_t rr_server_recover(struct rr_server *srv)
 			st = rr_server_prepared_setup(srv);
 
 			if (st != RR_OK) {
-				RR_LOG_ERROR("cannot reserve the message ids of the prepared transactions, status %d",
-				             (int) st);
+				RR_LOG_ERROR(
+				    "cannot reserve the message ids of the prepared transactions, status %d",
+				    (int) st);
 			}
 		}
 

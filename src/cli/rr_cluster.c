@@ -66,12 +66,12 @@ static void usage(FILE *to)
 	    "  --voters=N             start-cluster only: voters of the cluster, 3 or 5 (default 3)\n"
 	    "  --healthy-wait=SECONDS start-cluster only: how long to wait after the commit for the\n"
 	    "                         leader to list every node with a health report (default 60)\n"
-	    "  --max-frame-bytes=SIZE start-cluster only: largest piece of a message in one frame on a\n"
-	    "                         node link, 64KB to 8MB (default 256KB)\n"
-	    "  --max-inflight-appends=N  start-cluster only: AppendEntries that one peer may leave\n"
-	    "                         unanswered, 1 to 1024 (default 4)\n"
-	    "  --min-voters=N         start-cluster only: fewest voters that drop-node may leave, 2 to 5,\n"
-	    "                         at most --voters (default 3)\n"
+	    "  --max-frame-bytes=SIZE start-cluster only: largest piece of a message in one frame\n"
+	    "                         on a node link, 64KB to 8MB (default 256KB)\n"
+	    "  --max-inflight-appends=N  start-cluster only: AppendEntries that one peer may\n"
+	    "                         leave unanswered, 1 to 1024 (default 4)\n"
+	    "  --min-voters=N         start-cluster only: fewest voters that drop-node may\n"
+	    "                         leave, 2 to 5, at most --voters (default 3)\n"
 	    "  --read-only            add-node only: keep the node non-voting\n"
 	    "  -H, --host=HOST        node to call (default 127.0.0.1)\n"
 	    "  -p, --port=PORT        client port of the node (default 7443)\n"
@@ -683,9 +683,10 @@ int main(int argc, char **argv)
 			}
 		} else if (cmd == CMD_START && code == OPT_MIN_VOTERS) {
 			if (cli_parse_u64(optarg, &settings.min_voters) != 0 ||
-			    settings.min_voters < RRC_MIN_VOTERS_MIN || settings.min_voters > RRC_MIN_VOTERS_MAX) {
-				fprintf(stderr, "rr_cluster: --min-voters must be %u to %u: %s\n", RRC_MIN_VOTERS_MIN,
-				        RRC_MIN_VOTERS_MAX, optarg);
+			    settings.min_voters < RRC_MIN_VOTERS_MIN ||
+			    settings.min_voters > RRC_MIN_VOTERS_MAX) {
+				fprintf(stderr, "rr_cluster: --min-voters must be %u to %u: %s\n",
+				        RRC_MIN_VOTERS_MIN, RRC_MIN_VOTERS_MAX, optarg);
 				return CLI_EXIT_USAGE;
 			}
 		} else {

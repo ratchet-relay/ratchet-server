@@ -32,7 +32,8 @@ static rrc_status_t found_reply(rrc_conn_t *c, uint8_t type, const uint8_t *body
 	return RRC_OK;
 }
 
-rrc_status_t rrc_found_prepare(rrc_conn_t *c, unsigned voters, const rrc_cluster_settings_t *settings,
+rrc_status_t rrc_found_prepare(rrc_conn_t *c, unsigned voters,
+                               const rrc_cluster_settings_t *settings,
                                const rrc_found_node_t *nodes, size_t count, uint32_t *digest)
 {
 	rr_net_found_prepare_t m = {0};

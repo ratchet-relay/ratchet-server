@@ -1,7 +1,6 @@
 #include "ratchet/core/log.h"
 #include "ratchet/net/client_frame.h"
 #include "ratchet/storage/metafile.h"
-#include "server_client_internal.h"
 #include "server_state_internal.h"
 
 rr_status_t rr_server_settings_load(struct rr_server *srv)

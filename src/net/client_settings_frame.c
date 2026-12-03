@@ -16,12 +16,12 @@ typedef struct setting_row {
 /* One row per setting: a new setting adds a field, a key id, a range and a row here. */
 static const setting_row_t rows[RR_NET_SETTINGS_COUNT] = {
     {RR_NET_SETTING_MAX_FRAME_BYTES, offsetof(rr_net_settings_t, max_frame_bytes),
-     RR_NET_MAX_FRAME_BYTES_MIN, RR_NET_MAX_FRAME_BYTES_MAX, RR_NET_MAX_FRAME_BYTES_DEFAULT},
+	 RR_NET_MAX_FRAME_BYTES_MIN, RR_NET_MAX_FRAME_BYTES_MAX, RR_NET_MAX_FRAME_BYTES_DEFAULT},
     {RR_NET_SETTING_MAX_INFLIGHT_APPENDS, offsetof(rr_net_settings_t, max_inflight_appends),
-     RR_NET_MAX_INFLIGHT_APPENDS_MIN, RR_NET_MAX_INFLIGHT_APPENDS_MAX,
-     RR_NET_MAX_INFLIGHT_APPENDS_DEFAULT},
+	 RR_NET_MAX_INFLIGHT_APPENDS_MIN, RR_NET_MAX_INFLIGHT_APPENDS_MAX,
+	 RR_NET_MAX_INFLIGHT_APPENDS_DEFAULT},
     {RR_NET_SETTING_MIN_VOTERS, offsetof(rr_net_settings_t, min_voters), RR_NET_MIN_VOTERS_MIN,
-     RR_NET_MIN_VOTERS_MAX, RR_NET_MIN_VOTERS_DEFAULT},
+	 RR_NET_MIN_VOTERS_MAX, RR_NET_MIN_VOTERS_DEFAULT},
 };
 
 static uint64_t field_get(const rr_net_settings_t *s, const setting_row_t *r)

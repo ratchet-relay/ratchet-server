@@ -53,8 +53,8 @@ static int found_all(rrt_found_t *f)
 
 		options(f, f->ports[i], &o);
 		rc = rrc_connect(&o, &conn[i]) != RRC_OK ||
-		     rrc_found_prepare(conn[i], f->voters, &settings, list, (size_t) f->count, &digest[i]) !=
-		         RRC_OK;
+		     rrc_found_prepare(conn[i], f->voters, &settings, list, (size_t) f->count,
+		                       &digest[i]) != RRC_OK;
 	}
 
 	for (int i = 0; i < f->count && rc == 0; i++) {

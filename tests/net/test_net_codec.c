@@ -1750,10 +1750,10 @@ static int test_settings_frames(void)
 	/* Both ends of each range pass, one step outside fails, on both sides of the wire. */
 	uint64_t *f[RR_NET_SETTINGS_COUNT] = {&s.max_frame_bytes, &s.max_inflight_appends,
 	                                      &s.min_voters};
-	uint64_t lo[RR_NET_SETTINGS_COUNT] = {RR_NET_MAX_FRAME_BYTES_MIN, RR_NET_MAX_INFLIGHT_APPENDS_MIN,
-	                                      RR_NET_MIN_VOTERS_MIN};
-	uint64_t hi[RR_NET_SETTINGS_COUNT] = {RR_NET_MAX_FRAME_BYTES_MAX, RR_NET_MAX_INFLIGHT_APPENDS_MAX,
-	                                      RR_NET_MIN_VOTERS_MAX};
+	uint64_t lo[RR_NET_SETTINGS_COUNT] = {RR_NET_MAX_FRAME_BYTES_MIN,
+	                                      RR_NET_MAX_INFLIGHT_APPENDS_MIN, RR_NET_MIN_VOTERS_MIN};
+	uint64_t hi[RR_NET_SETTINGS_COUNT] = {RR_NET_MAX_FRAME_BYTES_MAX,
+	                                      RR_NET_MAX_INFLIGHT_APPENDS_MAX, RR_NET_MIN_VOTERS_MAX};
 
 	for (size_t i = 0; i < RR_NET_SETTINGS_COUNT; i++) {
 		uint8_t *v = c + 1 + i * RR_NET_SETTING_ENTRY_BYTES + 2;
@@ -1874,7 +1874,8 @@ static int test_found_frames(void)
 	m.settings.max_inflight_appends = 9;
 	CHECK(rr_net_found_prepare_encode(&m, c, &len) == RR_OK);
 	CHECK(rr_net_found_digest(c, len) != rr_net_found_digest(b, len));
-	CHECK(rr_net_found_prepare_decode(c, len, &m2) == RR_OK && m2.settings.max_inflight_appends == 9);
+	CHECK(rr_net_found_prepare_decode(c, len, &m2) == RR_OK &&
+	      m2.settings.max_inflight_appends == 9);
 	memcpy(c, b, len);
 	c[RR_NET_FOUND_PREPARE_FIXED + 1 + 2 * RR_NET_SETTING_ENTRY_BYTES + 2] = 4;
 	CHECK(rr_net_found_prepare_decode(c, len, &m2) == RR_ERR_CORRUPT);
@@ -2141,15 +2142,16 @@ static int test_snapshot_rejects(void)
 
 int main(void)
 {
-	if (test_settings_frames() != 0 || test_found_frames() != 0 || test_member_frames() != 0 || test_sample_frames() != 0 ||
-	    test_topic_list_frames() != 0 || test_topic_drop_frames() != 0 ||
-	    test_topic_alter_frames() != 0 || test_ext_frames() != 0 || test_ext_command() != 0 ||
-	    test_ext_rejected() != 0 || test_health_frames() != 0 || test_node_list_frames() != 0 ||
-	    test_ext_loaded() != 0 || test_client_frames() != 0 || test_publish_frames() != 0 ||
-	    test_consume_frames() != 0 || test_vote() != 0 || test_append() != 0 ||
-	    test_snapshot_msgs() != 0 || test_snapshot_rejects() != 0 || test_truncation() != 0 ||
-	    test_malformed() != 0 || test_entry_length_lies() != 0 || test_encode_rejects() != 0 ||
-	    test_frame() != 0 || test_fragment_frame() != 0 || test_hello() != 0) {
+	if (test_settings_frames() != 0 || test_found_frames() != 0 || test_member_frames() != 0 ||
+	    test_sample_frames() != 0 || test_topic_list_frames() != 0 ||
+	    test_topic_drop_frames() != 0 || test_topic_alter_frames() != 0 || test_ext_frames() != 0 ||
+	    test_ext_command() != 0 || test_ext_rejected() != 0 || test_health_frames() != 0 ||
+	    test_node_list_frames() != 0 || test_ext_loaded() != 0 || test_client_frames() != 0 ||
+	    test_publish_frames() != 0 || test_consume_frames() != 0 || test_vote() != 0 ||
+	    test_append() != 0 || test_snapshot_msgs() != 0 || test_snapshot_rejects() != 0 ||
+	    test_truncation() != 0 || test_malformed() != 0 || test_entry_length_lies() != 0 ||
+	    test_encode_rejects() != 0 || test_frame() != 0 || test_fragment_frame() != 0 ||
+	    test_hello() != 0) {
 		return 1;
 	}
 

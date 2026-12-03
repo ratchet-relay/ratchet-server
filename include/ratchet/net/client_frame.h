@@ -448,14 +448,16 @@ void rr_net_settings_default(rr_net_settings_t *s);
 /* Set one field by key. RR_ERR_INVALID for an unknown key or a value outside its range. */
 rr_status_t rr_net_settings_set(rr_net_settings_t *s, uint16_t key, uint64_t value);
 
-/* The key and value of setting number index (0 to RR_NET_SETTINGS_COUNT - 1), else RR_ERR_INVALID. */
+/* The key and value of setting number index (0 to RR_NET_SETTINGS_COUNT - 1), else RR_ERR_INVALID.
+ */
 rr_status_t rr_net_settings_entry(const rr_net_settings_t *s, size_t index, uint16_t *key,
                                   uint64_t *value);
 
 /* RR_ERR_INVALID for a value outside its range. out has RR_NET_SETTINGS_BYTES bytes. */
 rr_status_t rr_net_settings_encode(const rr_net_settings_t *s, uint8_t out[RR_NET_SETTINGS_BYTES]);
 
-/* RR_ERR_CORRUPT for a wrong length, an unknown or repeated key, a missing key or a value out of range. */
+/* RR_ERR_CORRUPT for a wrong length, an unknown or repeated key, a missing key or a value out of
+ * range. */
 rr_status_t rr_net_settings_decode(const uint8_t *body, size_t len, rr_net_settings_t *out);
 
 typedef struct rr_net_node_row {

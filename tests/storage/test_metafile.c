@@ -835,9 +835,8 @@ int main(void)
 	if (test_roundtrip() != 0 || test_invalid() != 0 || test_stale_tmp() != 0 ||
 	    test_damage() != 0 || test_active_bytes() != 0 || test_topic_id_mark() != 0 ||
 	    test_topic_def() != 0 || test_member_limits() != 0 || test_settings() != 0 ||
-	    test_prepared() != 0 ||
-	    test_local_cursors() != 0 || test_leases() != 0 || test_retention() != 0 ||
-	    test_topic_exts() != 0) {
+	    test_prepared() != 0 || test_local_cursors() != 0 || test_leases() != 0 ||
+	    test_retention() != 0 || test_topic_exts() != 0) {
 		clean();
 		return 1;
 	}

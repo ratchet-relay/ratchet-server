@@ -456,16 +456,16 @@ typedef struct rrc_found_node {
  *
  * rrc_found_prepare asks the node to hold a member list of count nodes (RRC_FOUND_NODES_MIN to
  * RRC_FOUND_NODES_MAX) and wait. The first voters nodes are voters (3 or 5, at most count), the
- * rest are learners. settings is required: every node of the cluster saves these values. RRC_ERR_ARG
- * for a NULL settings, a value out of its range, min_voters above voters, or a list that breaks
- * these rules or names an address twice. On success *digest is the value that rrc_found_commit
- * needs. rrc_found_commit makes the node save the held list and settings and start as a member: its
- * connection closes soon after the reply. rrc_found_abort drops a held list and always succeeds on
- * a forming node.
+ * rest are learners. settings is required: every node of the cluster saves these values.
+ * RRC_ERR_ARG for a NULL settings, a value out of its range, min_voters above voters, or a list
+ * that breaks these rules or names an address twice. On success *digest is the value that
+ * rrc_found_commit needs. rrc_found_commit makes the node save the held list and settings and start
+ * as a member: its connection closes soon after the reply. rrc_found_abort drops a held list and
+ * always succeeds on a forming node.
  */
 rrc_status_t rrc_found_prepare(rrc_conn_t *conn, unsigned voters,
-                               const rrc_cluster_settings_t *settings, const rrc_found_node_t *nodes,
-                               size_t count, uint32_t *digest);
+                               const rrc_cluster_settings_t *settings,
+                               const rrc_found_node_t *nodes, size_t count, uint32_t *digest);
 rrc_status_t rrc_found_commit(rrc_conn_t *conn, uint32_t digest);
 rrc_status_t rrc_found_abort(rrc_conn_t *conn);
 
