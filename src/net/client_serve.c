@@ -166,6 +166,7 @@ static bool is_request(uint8_t type)
 		case RR_NET_FRAME_FOUND_PREPARE:
 		case RR_NET_FRAME_FOUND_COMMIT:
 		case RR_NET_FRAME_FOUND_ABORT:
+		case RR_NET_FRAME_SETTING_SET:
 		case RR_NET_FRAME_BEGIN:
 		case RR_NET_FRAME_PUBLISH:
 		case RR_NET_FRAME_COMMIT:

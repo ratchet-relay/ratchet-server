@@ -31,7 +31,8 @@ typedef enum rr_txlog_kind {
 	RR_TXLOG_TOPIC_DROP = 11,  /* a topic is deleted: format/drop_payload.h */
 	RR_TXLOG_TOPIC_ALTER = 12, /* topic settings change: format/alter_payload.h */
 	RR_TXLOG_TOPIC_EXT = 13,   /* topic extensions change: format/ext_payload.h */
-	RR_TXLOG_EXT_FILE = 14     /* one replicated extension file: format/extfile_payload.h */
+	RR_TXLOG_EXT_FILE = 14,    /* one replicated extension file: format/extfile_payload.h */
+	RR_TXLOG_SETTING = 15      /* a cluster-wide setting: format/setting_payload.h */
 } rr_txlog_kind_t;
 
 typedef struct rr_txlog_entry {

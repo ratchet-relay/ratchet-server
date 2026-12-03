@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include "ratchet/format/partition.h"
+#include "ratchet/format/setting_payload.h"
 #include "ratchet/format/txn_payload.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/file.h"
@@ -331,6 +332,38 @@ static int test_entry_rules(void)
 	return 0;
 }
 
+/* A SETTING entry only has to decode here: the server applies the value. */
+static int test_setting_entry(void)
+{
+	rr_apply_t *a = NULL;
+	uint8_t good[RR_SETTING_PAYLOAD_BYTES];
+	rr_setting_change_t c = {.key = 2, .value = 16};
+
+	CHECK(apply_new(&a, 0) == RR_OK);
+	CHECK(rr_setting_encode(&c, good) == RR_OK);
+
+	rr_txlog_entry_t e = entry(1, RR_TXLOG_SETTING);
+
+	e.payload = good;
+	e.payload_len = sizeof(good);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_applied_index(a) == 1);
+
+	/* A payload that does not decode stops apply. */
+	uint8_t bad[RR_SETTING_PAYLOAD_BYTES];
+
+	memcpy(bad, good, sizeof(bad));
+	bad[0] = 9;
+
+	rr_txlog_entry_t f = entry(2, RR_TXLOG_SETTING);
+
+	f.payload = bad;
+	f.payload_len = sizeof(bad);
+	CHECK(rr_apply_entry(a, &f) == RR_ERR_CORRUPT && rr_apply_applied_index(a) == 1);
+	CHECK(rr_apply_entry(a, &f) == RR_ERR_IO);
+	rr_apply_destroy(a);
+	return 0;
+}
+
 static int test_unknown_topic_breaks(void)
 {
 	rr_apply_t *a = NULL;
@@ -380,8 +413,8 @@ static int test_add_topic_rules(void)
 
 int main(void)
 {
-	int rc = test_apply_and_replay() | test_entry_rules() | test_unknown_topic_breaks() |
-	         test_add_topic_rules();
+	int rc = test_apply_and_replay() | test_entry_rules() | test_setting_entry() |
+	         test_unknown_topic_breaks() | test_add_topic_rules();
 
 	clean();
 

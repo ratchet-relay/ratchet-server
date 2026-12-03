@@ -583,12 +583,12 @@ static int test_client_frames(void)
 	      !rr_net_frame_is_aux(RR_NET_FRAME_NODE_HEALTH + 1));
 	rr_put_le32(hdr + 4, 0);
 
-	for (uint8_t type = RR_NET_FRAME_CLIENT_HELLO; type <= RR_NET_FRAME_FOUND_OK; type++) {
+	for (uint8_t type = RR_NET_FRAME_CLIENT_HELLO; type <= RR_NET_FRAME_SETTING_OK; type++) {
 		hdr[1] = type;
 		CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_OK && fh.type == type);
 	}
 
-	hdr[1] = RR_NET_FRAME_FOUND_OK + 1;
+	hdr[1] = RR_NET_FRAME_SETTING_OK + 1;
 	CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_ERR_CORRUPT);
 
 	static uint8_t big[RR_NET_ACL_CHANGE_MAX];
@@ -1731,6 +1731,33 @@ static void found_list(rr_net_found_prepare_t *m, uint8_t voters, uint8_t count)
 	}
 }
 
+static int test_setting_set_frames(void)
+{
+	uint8_t b[RR_NET_SETTING_SET_BYTES];
+	uint8_t o[RR_NET_SETTING_OK_BYTES];
+	uint32_t rid = 0;
+	uint16_t key = 0;
+	uint64_t value = 0;
+	uint8_t flags = 0;
+
+	rr_net_setting_set_encode(7, RR_NET_SETTING_MIN_VOTERS, 0x0102030405060708ull, b);
+	CHECK(rr_net_setting_set_decode(b, sizeof(b), &rid, &key, &value) == RR_OK && rid == 7 &&
+	      key == RR_NET_SETTING_MIN_VOTERS && value == 0x0102030405060708ull);
+	CHECK(b[4] == 3 && b[5] == 0 && b[6] == 8 && b[13] == 1);
+	CHECK(rr_net_setting_set_decode(b, sizeof(b) - 1, &rid, &key, &value) == RR_ERR_CORRUPT);
+	CHECK(rr_net_setting_set_decode(b, sizeof(b) + 1, &rid, &key, &value) == RR_ERR_CORRUPT);
+	b[4] = 0;
+	CHECK(rr_net_setting_set_decode(b, sizeof(b), &rid, &key, &value) == RR_ERR_CORRUPT);
+
+	rr_net_setting_ok_encode(9, RR_NET_SETTING_OK_RESTART, o);
+	CHECK(rr_net_setting_ok_decode(o, sizeof(o), &rid, &flags) == RR_OK && rid == 9 &&
+	      flags == RR_NET_SETTING_OK_RESTART);
+	CHECK(rr_net_setting_ok_decode(o, sizeof(o) - 1, &rid, &flags) == RR_ERR_CORRUPT);
+	o[4] = 2;
+	CHECK(rr_net_setting_ok_decode(o, sizeof(o), &rid, &flags) == RR_ERR_CORRUPT);
+	return 0;
+}
+
 static int test_settings_frames(void)
 {
 	uint8_t b[RR_NET_SETTINGS_BYTES];
@@ -2142,8 +2169,8 @@ static int test_snapshot_rejects(void)
 
 int main(void)
 {
-	if (test_settings_frames() != 0 || test_found_frames() != 0 || test_member_frames() != 0 ||
-	    test_sample_frames() != 0 || test_topic_list_frames() != 0 ||
+	if (test_settings_frames() != 0 || test_setting_set_frames() != 0 || test_found_frames() != 0 ||
+	    test_member_frames() != 0 || test_sample_frames() != 0 || test_topic_list_frames() != 0 ||
 	    test_topic_drop_frames() != 0 || test_topic_alter_frames() != 0 || test_ext_frames() != 0 ||
 	    test_ext_command() != 0 || test_ext_rejected() != 0 || test_health_frames() != 0 ||
 	    test_node_list_frames() != 0 || test_ext_loaded() != 0 || test_client_frames() != 0 ||

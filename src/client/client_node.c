@@ -17,6 +17,11 @@ _Static_assert(RRC_MAX_FRAME_BYTES_MIN == RR_NET_MAX_FRAME_BYTES_MIN &&
                    RRC_MIN_VOTERS_MAX == RR_NET_MIN_VOTERS_MAX,
                "the public setting ranges are the wire ranges");
 
+_Static_assert(RRC_SETTING_MAX_FRAME_BYTES == RR_NET_SETTING_MAX_FRAME_BYTES &&
+                   RRC_SETTING_MAX_INFLIGHT_APPENDS == RR_NET_SETTING_MAX_INFLIGHT_APPENDS &&
+                   RRC_SETTING_MIN_VOTERS == RR_NET_SETTING_MIN_VOTERS,
+               "the public setting keys are the wire keys");
+
 static rrc_status_t list_request(rrc_conn_t *c, rr_net_node_list_ok_t *ok)
 {
 	uint8_t body[RR_NET_NODE_LIST_BYTES];
@@ -113,4 +118,38 @@ rrc_status_t rrc_node_list(rrc_conn_t *c, rrc_node_t **nodes, size_t *count)
 void rrc_node_free(rrc_node_t *nodes)
 {
 	rr_free(nodes);
+}
+
+rrc_status_t rrc_set_setting(rrc_conn_t *c, uint16_t key, uint64_t value, int *restart)
+{
+	uint8_t body[RR_NET_SETTING_SET_BYTES];
+	uint8_t reply[RRC_REPLY_MAX];
+	size_t rlen = 0;
+	uint32_t id;
+	uint32_t got = 0;
+	uint8_t flags = 0;
+
+	if (c == NULL || key == 0) {
+		return RRC_ERR_ARG;
+	}
+
+	id = c->next_id++;
+	rr_net_setting_set_encode(id, key, value, body);
+
+	rrc_status_t rc = rrci_request(c, RR_NET_FRAME_SETTING_SET, body, sizeof(body),
+	                               RR_NET_FRAME_SETTING_OK, reply, sizeof(reply), &rlen);
+
+	if (rc != RRC_OK) {
+		return rc;
+	}
+
+	if (rr_net_setting_ok_decode(reply, rlen, &got, &flags) != RR_OK || got != id) {
+		return RRC_ERR_PROTOCOL;
+	}
+
+	if (restart != NULL) {
+		*restart = (flags & RR_NET_SETTING_OK_RESTART) != 0 ? 1 : 0;
+	}
+
+	return RRC_OK;
 }

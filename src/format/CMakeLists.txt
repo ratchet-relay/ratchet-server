@@ -18,6 +18,7 @@ add_library(rr_format STATIC
 	principal_hash.c
 	record_decode.c
 	record_encode.c
+	setting_payload.c
 	topic_payload.c
 	txlog_entry.c
 	txn_payload_decode.c

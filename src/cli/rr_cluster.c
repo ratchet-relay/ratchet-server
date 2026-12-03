@@ -17,6 +17,8 @@ static void usage(FILE *to)
 	    "                              [--min-voters=N] [options]\n"
 	    "       rr_cluster list-nodes [options]\n"
 	    "       rr_cluster show-settings [options]\n"
+	    "       rr_cluster set-setting (--max-frame-bytes=SIZE | --max-inflight-appends=N |\n"
+	    "                              --min-voters=N) [options]\n"
 	    "       rr_cluster add-node [--read-only] --node=HOST:PORT [options]\n"
 	    "       rr_cluster promote-node --node=HOST:PORT [options]\n"
 	    "       rr_cluster drop-node --node=HOST:PORT [options]\n\n"
@@ -39,6 +41,13 @@ static void usage(FILE *to)
 	    "2 for a usage error.\n\n"
 	    "show-settings prints the cluster-wide settings in use on the node that you connect to.\n"
 	    "You need monitor or admin on \"*\".\n\n"
+	    "set-setting changes one cluster-wide setting: give exactly one of the three options. The\n"
+	    "leader saves the change in its log and every node applies it. You need admin on \"*\". "
+		"It\n"
+	    "exits 0 when the leader accepted the change (run show-settings to see it), 3 when it\n"
+	    "refused or gave no answer, 2 for a usage error. --max-inflight-appends and --min-voters\n"
+	    "act at once. --max-frame-bytes is saved at once but each node uses it after its next\n"
+	    "restart: the tool says so.\n\n"
 	    "The other commands change the membership. You need admin on \"*\". The leader accepts\n"
 	    "the change and answers at once: run list-nodes to see the result. They exit 0 when the\n"
 	    "leader accepted the change, 3 when it refused or gave no answer, 2 for a usage error.\n"
@@ -66,11 +75,12 @@ static void usage(FILE *to)
 	    "  --voters=N             start-cluster only: voters of the cluster, 3 or 5 (default 3)\n"
 	    "  --healthy-wait=SECONDS start-cluster only: how long to wait after the commit for the\n"
 	    "                         leader to list every node with a health report (default 60)\n"
-	    "  --max-frame-bytes=SIZE start-cluster only: largest piece of a message in one frame\n"
+	    "  --max-frame-bytes=SIZE start-cluster, set-setting: largest piece of a message in one "
+		"frame\n"
 	    "                         on a node link, 64KB to 8MB (default 256KB)\n"
-	    "  --max-inflight-appends=N  start-cluster only: AppendEntries that one peer may\n"
+	    "  --max-inflight-appends=N  start-cluster, set-setting: AppendEntries that one peer may\n"
 	    "                         leave unanswered, 1 to 1024 (default 4)\n"
-	    "  --min-voters=N         start-cluster only: fewest voters that drop-node may\n"
+	    "  --min-voters=N         start-cluster, set-setting: fewest voters that drop-node may\n"
 	    "                         leave, 2 to 5, at most --voters (default 3)\n"
 	    "  --read-only            add-node only: keep the node non-voting\n"
 	    "  -H, --host=HOST        node to call (default 127.0.0.1)\n"
@@ -125,7 +135,7 @@ static void reasons_text(uint32_t reasons, char *out, size_t cap)
 	}
 }
 
-typedef enum { CMD_LIST, CMD_ADD, CMD_PROMOTE, CMD_DROP, CMD_START, CMD_SHOW } command_t;
+typedef enum { CMD_LIST, CMD_ADD, CMD_PROMOTE, CMD_DROP, CMD_START, CMD_SHOW, CMD_SET } command_t;
 
 #define HEALTHY_WAIT_DEFAULT_S 60u
 #define HEALTHY_WAIT_MAX_S 3600u
@@ -191,6 +201,31 @@ static int show_settings(rrc_conn_t *c)
 	printf("max_frame_bytes = %llu\nmax_inflight_appends = %llu\nmin_voters = %llu\n",
 	       (unsigned long long) s.max_frame_bytes, (unsigned long long) s.max_inflight_appends,
 	       (unsigned long long) s.min_voters);
+	return 0;
+}
+
+static int set_setting(rrc_conn_t *c, uint16_t key, const rrc_cluster_settings_t *s)
+{
+	const char *name = key == RRC_SETTING_MAX_FRAME_BYTES        ? "max_frame_bytes"
+	                   : key == RRC_SETTING_MAX_INFLIGHT_APPENDS ? "max_inflight_appends"
+	                                                             : "min_voters";
+	uint64_t value = key == RRC_SETTING_MAX_FRAME_BYTES        ? s->max_frame_bytes
+	                 : key == RRC_SETTING_MAX_INFLIGHT_APPENDS ? s->max_inflight_appends
+	                                                           : s->min_voters;
+	int restart = 0;
+	rrc_status_t st = rrc_set_setting(c, key, value, &restart);
+
+	if (st != RRC_OK) {
+		cli_report("rr_cluster", c, st);
+		return CLUSTER_EXIT_FAILED;
+	}
+
+	printf("rr_cluster: the leader accepted %s = %llu\n", name, (unsigned long long) value);
+
+	if (restart != 0) {
+		printf("rr_cluster: every node uses the new value after its next restart\n");
+	}
+
 	return 0;
 }
 
@@ -494,6 +529,8 @@ static int parse_command(const char *name, command_t *cmd)
 		*cmd = CMD_LIST;
 	} else if (strcmp(name, "show-settings") == 0) {
 		*cmd = CMD_SHOW;
+	} else if (strcmp(name, "set-setting") == 0) {
+		*cmd = CMD_SET;
 	} else if (strcmp(name, "add-node") == 0) {
 		*cmd = CMD_ADD;
 	} else if (strcmp(name, "promote-node") == 0) {
@@ -580,6 +617,8 @@ int main(int argc, char **argv)
 	uint64_t v;
 	rrc_cluster_settings_t settings;
 	int read_only = 0;
+	unsigned given = 0;
+	uint16_t set_key = 0;
 	int code;
 	int exit_code;
 
@@ -651,7 +690,8 @@ int main(int argc, char **argv)
 			}
 
 			node_texts[node_count++] = optarg;
-		} else if (code == OPT_NODE && cmd != CMD_LIST && cmd != CMD_SHOW && node_count == 0) {
+		} else if (code == OPT_NODE && cmd != CMD_LIST && cmd != CMD_SHOW && cmd != CMD_SET &&
+		           node_count == 0) {
 			node_texts[node_count++] = optarg;
 		} else if (code == OPT_VOTERS && cmd == CMD_START) {
 			if (cli_parse_u64(optarg, &v) != 0 || (v != 3 && v != 5)) {
@@ -666,14 +706,18 @@ int main(int argc, char **argv)
 				        HEALTHY_WAIT_MAX_S, optarg);
 				return CLI_EXIT_USAGE;
 			}
-		} else if (cmd == CMD_START && code == OPT_MAX_FRAME_BYTES) {
+		} else if ((cmd == CMD_START || cmd == CMD_SET) && code == OPT_MAX_FRAME_BYTES) {
+			given++;
+			set_key = RRC_SETTING_MAX_FRAME_BYTES;
 			if (cli_parse_size(optarg, &settings.max_frame_bytes) != 0 ||
 			    settings.max_frame_bytes < RRC_MAX_FRAME_BYTES_MIN ||
 			    settings.max_frame_bytes > RRC_MAX_FRAME_BYTES_MAX) {
 				fprintf(stderr, "rr_cluster: --max-frame-bytes must be 64KB to 8MB: %s\n", optarg);
 				return CLI_EXIT_USAGE;
 			}
-		} else if (cmd == CMD_START && code == OPT_MAX_INFLIGHT) {
+		} else if ((cmd == CMD_START || cmd == CMD_SET) && code == OPT_MAX_INFLIGHT) {
+			given++;
+			set_key = RRC_SETTING_MAX_INFLIGHT_APPENDS;
 			if (cli_parse_u64(optarg, &settings.max_inflight_appends) != 0 ||
 			    settings.max_inflight_appends < RRC_MAX_INFLIGHT_APPENDS_MIN ||
 			    settings.max_inflight_appends > RRC_MAX_INFLIGHT_APPENDS_MAX) {
@@ -681,7 +725,9 @@ int main(int argc, char **argv)
 				        RRC_MAX_INFLIGHT_APPENDS_MIN, RRC_MAX_INFLIGHT_APPENDS_MAX, optarg);
 				return CLI_EXIT_USAGE;
 			}
-		} else if (cmd == CMD_START && code == OPT_MIN_VOTERS) {
+		} else if ((cmd == CMD_START || cmd == CMD_SET) && code == OPT_MIN_VOTERS) {
+			given++;
+			set_key = RRC_SETTING_MIN_VOTERS;
 			if (cli_parse_u64(optarg, &settings.min_voters) != 0 ||
 			    settings.min_voters < RRC_MIN_VOTERS_MIN ||
 			    settings.min_voters > RRC_MIN_VOTERS_MAX) {
@@ -704,7 +750,13 @@ int main(int argc, char **argv)
 		return run_start(&conn, node_texts, node_count, voters, &settings, (uint32_t) wait_s);
 	}
 
-	if (cmd != CMD_LIST && cmd != CMD_SHOW) {
+	if (cmd == CMD_SET && given != 1) {
+		fprintf(stderr, "rr_cluster: set-setting needs exactly one of --max-frame-bytes, "
+		                "--max-inflight-appends and --min-voters\n");
+		return CLI_EXIT_USAGE;
+	}
+
+	if (cmd != CMD_LIST && cmd != CMD_SHOW && cmd != CMD_SET) {
 		if (node_count == 0) {
 			fprintf(stderr, "rr_cluster: --node=HOST:PORT is required\n");
 			return CLI_EXIT_USAGE;
@@ -725,6 +777,8 @@ int main(int argc, char **argv)
 
 	if (exit_code == 0 && cmd == CMD_SHOW) {
 		exit_code = show_settings(c);
+	} else if (exit_code == 0 && cmd == CMD_SET) {
+		exit_code = set_setting(c, set_key, &settings);
 	} else if (exit_code == 0) {
 		exit_code =
 		    cmd == CMD_LIST ? list_nodes(c) : change_node(c, cmd, node_host, node_port, read_only);

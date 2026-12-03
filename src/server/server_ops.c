@@ -111,7 +111,13 @@ static rr_status_t ops_apply(void *ctx, const rr_consensus_entry_t *e)
 	te.payload = e->payload;
 	te.payload_len = e->payload_len;
 
-	return rr_apply_entry(srv->replay.apply, &te);
+	rr_status_t st = rr_apply_entry(srv->replay.apply, &te);
+
+	if (st == RR_OK && te.kind == RR_TXLOG_SETTING) {
+		st = rr_server_settings_apply(srv, te.payload, te.payload_len);
+	}
+
+	return st;
 }
 
 /* A node came or went. Runs on the Raft thread, from inside consensus. */

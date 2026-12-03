@@ -7,6 +7,7 @@
 #include "ratchet/core/log.h"
 #include "ratchet/net/client_frame.h"
 #include "ratchet/platform/clock.h"
+#include "ratchet/storage/metafile.h"
 #include "testcluster.h"
 
 #define CHECK(c)                                                                                   \
@@ -278,8 +279,8 @@ static int holds_nothing(int node, const int *slots, int count)
 	return 0;
 }
 
-/* 0 when node answers with exactly these cluster settings. */
-static int settings_are(int node, uint64_t frame, uint64_t inflight, uint64_t min_voters)
+/* 1 when node answers with exactly these cluster settings, else 0. */
+static int settings_are_quiet(int node, uint64_t frame, uint64_t inflight, uint64_t min_voters)
 {
 	char cert[160];
 	char key[160];
@@ -297,14 +298,122 @@ static int settings_are(int node, uint64_t frame, uint64_t inflight, uint64_t mi
 	o.key_file = key;
 	o.ca_file = ca;
 	o.timeout_ms = 20000;
-	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	if (rrc_connect(&o, &c) != RRC_OK) {
+		return 0;
+	}
 
 	rrc_status_t st = rrc_cluster_settings(c, &s);
 
 	rrc_close(c);
-	CHECK(st == RRC_OK);
-	CHECK(s.max_frame_bytes == frame && s.max_inflight_appends == inflight &&
-	      s.min_voters == min_voters);
+	return st == RRC_OK && s.max_frame_bytes == frame && s.max_inflight_appends == inflight &&
+	       s.min_voters == min_voters;
+}
+
+/* 0 when node answers with exactly these cluster settings. */
+static int settings_are(int node, uint64_t frame, uint64_t inflight, uint64_t min_voters)
+{
+	CHECK(settings_are_quiet(node, frame, inflight, min_voters));
+	return 0;
+}
+
+/* 0 when every node answers with these settings within 20 s, and has saved them to its file. */
+static int settle_settings(int nodes, uint64_t frame, uint64_t inflight, uint64_t min_voters)
+{
+	for (int i = 0; i < nodes; i++) {
+		int ok = 0;
+
+		for (int t = 0; t < 200 && !ok; t++) {
+			ok = settings_are_quiet(i, frame, inflight, min_voters);
+
+			if (!ok) {
+				rr_clock_sleep_ms(100);
+			}
+		}
+
+		CHECK(ok);
+	}
+
+	for (int i = 0; i < nodes; i++) {
+		char dir[160];
+		rr_meta_t m;
+		int found = 0;
+
+		snprintf(dir, sizeof(dir), ROOT "/n%d/txlog/1", i + 1);
+		CHECK(rr_meta_load(dir, 1, &m) == RR_OK);
+
+		for (size_t k = 0; k < m.setting_count; k++) {
+			if (m.settings[k].key == 2 && m.settings[k].value == inflight) {
+				found = 1;
+			}
+		}
+
+		rr_meta_free(&m);
+		CHECK(found);
+	}
+
+	return 0;
+}
+
+/* One call of rrc_set_setting. Returns the status, and the server error in *srv. */
+static rrc_status_t set_raw(int node, const char *who, uint16_t key, uint64_t value, int *srv)
+{
+	char cert[160];
+	char keyf[160];
+	char ca[160];
+	rrc_options_t o = {0};
+	rrc_conn_t *c = NULL;
+
+	tc_cert_path(who, cert, sizeof(cert));
+	tc_key_path(who, keyf, sizeof(keyf));
+	tc_ca_path(ca, sizeof(ca));
+	o.host = "127.0.0.1";
+	o.port = tc_ports[node];
+	o.cert_file = cert;
+	o.key_file = keyf;
+	o.ca_file = ca;
+	o.timeout_ms = 20000;
+
+	if (rrc_connect(&o, &c) != RRC_OK) {
+		return RRC_ERR_IO;
+	}
+
+	rrc_status_t st = rrc_set_setting(c, key, value, NULL);
+
+	*srv = (int) rrc_last_server_error(c);
+	rrc_close(c);
+	return st;
+}
+
+/* set-setting on the founded cluster: a live change, a change for the next restart, refusals. */
+static int set_phase(void)
+{
+	int srv = 0;
+
+	CHECK(run("admin", tc_ports[3], "set-setting --max-inflight-appends=16") == 0 &&
+	      output_has("accepted max_inflight_appends = 16") && !output_has("restart"));
+	CHECK(settle_settings(4, 1048576, 16, 2) == 0);
+
+	CHECK(run("admin", tc_ports[2], "set-setting --max-frame-bytes=2MB") == 0 &&
+	      output_has("after its next restart"));
+	CHECK(run("admin", tc_ports[1], "set-setting --min-voters=3") == 0);
+	CHECK(settle_settings(4, 2097152, 16, 3) == 0);
+
+	CHECK(run("user", tc_ports[0], "set-setting --min-voters=2") == 3 && output_has("denied"));
+	CHECK(run("admin", tc_ports[0], "set-setting") == 2 && output_has("exactly one"));
+	CHECK(run("admin", tc_ports[0], "set-setting --min-voters=2 --max-inflight-appends=3") == 2);
+	CHECK(run("admin", tc_ports[0], "set-setting --max-inflight-appends=0") == 2);
+	CHECK(run("admin", tc_ports[0], "set-setting --node=127.0.0.1:1 --min-voters=2") == 2);
+	CHECK(run("admin", tc_ports[0], "set-setting --read-only --min-voters=2") == 2);
+
+	CHECK(set_raw(0, "admin", RRC_SETTING_MAX_INFLIGHT_APPENDS, 5000, &srv) == RRC_ERR_SERVER &&
+	      srv == RRC_SRV_BAD_REQUEST);
+	CHECK(set_raw(0, "admin", RRC_SETTING_MAX_FRAME_BYTES, 1024, &srv) == RRC_ERR_SERVER &&
+	      srv == RRC_SRV_BAD_REQUEST);
+	CHECK(set_raw(0, "admin", RRC_SETTING_MIN_VOTERS, 9, &srv) == RRC_ERR_SERVER &&
+	      srv == RRC_SRV_BAD_REQUEST);
+	CHECK(set_raw(0, "admin", 99, 1, &srv) == RRC_ERR_SERVER && srv == RRC_SRV_BAD_REQUEST);
+	CHECK(set_raw(0, "admin", 0, 1, &srv) == RRC_ERR_ARG);
+	CHECK(settle_settings(4, 2097152, 16, 3) == 0);
 	return 0;
 }
 
@@ -348,6 +457,7 @@ static int found_phase(void)
 	      output_has("max_frame_bytes = 1048576") && output_has("min_voters = 2"));
 	CHECK(run("admin", tc_ports[3], "show-settings --voters=3") == 2);
 	CHECK(run("user", tc_ports[3], "show-settings") == 3);
+	CHECK(set_phase() == 0);
 
 	node_args(args, sizeof(args), mixed, 3);
 	CHECK(run_start("admin", args) == 3 && output_has("already a member") && output_has("aborted"));

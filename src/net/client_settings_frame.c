@@ -126,3 +126,43 @@ rr_status_t rr_net_settings_decode(const uint8_t *body, size_t len, rr_net_setti
 
 	return RR_OK;
 }
+
+void rr_net_setting_set_encode(uint32_t request_id, uint16_t key, uint64_t value,
+                               uint8_t out[RR_NET_SETTING_SET_BYTES])
+{
+	rr_put_le32(out, request_id);
+	rr_put_le16(out + 4, key);
+	rr_put_le64(out + 6, value);
+}
+
+rr_status_t rr_net_setting_set_decode(const uint8_t *body, size_t len, uint32_t *request_id,
+                                      uint16_t *key, uint64_t *value)
+{
+	if (len != RR_NET_SETTING_SET_BYTES || rr_get_le16(body + 4) == 0) {
+		return RR_ERR_CORRUPT;
+	}
+
+	*request_id = rr_get_le32(body);
+	*key = rr_get_le16(body + 4);
+	*value = rr_get_le64(body + 6);
+	return RR_OK;
+}
+
+void rr_net_setting_ok_encode(uint32_t request_id, uint8_t flags,
+                              uint8_t out[RR_NET_SETTING_OK_BYTES])
+{
+	rr_put_le32(out, request_id);
+	out[4] = flags;
+}
+
+rr_status_t rr_net_setting_ok_decode(const uint8_t *body, size_t len, uint32_t *request_id,
+                                     uint8_t *flags)
+{
+	if (len != RR_NET_SETTING_OK_BYTES || (body[4] & ~RR_NET_SETTING_OK_RESTART) != 0) {
+		return RR_ERR_CORRUPT;
+	}
+
+	*request_id = rr_get_le32(body);
+	*flags = body[4];
+	return RR_OK;
+}

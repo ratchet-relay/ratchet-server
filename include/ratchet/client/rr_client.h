@@ -440,6 +440,19 @@ typedef struct rrc_cluster_settings {
 void rrc_cluster_settings_default(rrc_cluster_settings_t *s);
 rrc_status_t rrc_cluster_settings(rrc_conn_t *conn, rrc_cluster_settings_t *s);
 
+/*
+ * rrc_set_setting changes one cluster-wide setting in the log of the cluster. It needs admin on
+ * "*" and is redirected to the leader. RRC_OK means the leader accepted the change: read
+ * rrc_cluster_settings to see the saved value. A key that is unknown or a value out of its range
+ * gives RRC_SRV_BAD_REQUEST. *restart is set to 1 when the value takes effect only after each node
+ * restarts (max_frame_bytes), else 0; restart may be NULL.
+ */
+#define RRC_SETTING_MAX_FRAME_BYTES 1u
+#define RRC_SETTING_MAX_INFLIGHT_APPENDS 2u
+#define RRC_SETTING_MIN_VOTERS 3u
+
+rrc_status_t rrc_set_setting(rrc_conn_t *conn, uint16_t key, uint64_t value, int *restart);
+
 #define RRC_FOUND_NODES_MIN 3u
 #define RRC_FOUND_NODES_MAX 16u
 

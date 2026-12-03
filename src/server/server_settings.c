@@ -1,21 +1,35 @@
+#include "ratchet/consensus/consensus.h"
 #include "ratchet/core/log.h"
+#include "ratchet/core/macros.h"
+#include "ratchet/format/setting_payload.h"
+#include "ratchet/format/txlog_entry.h"
 #include "ratchet/net/client_frame.h"
 #include "ratchet/storage/metafile.h"
 #include "server_state_internal.h"
 
-rr_status_t rr_server_settings_load(struct rr_server *srv)
+/* The defaults with the saved values over them. */
+static rr_status_t from_meta(const rr_meta_t *m, rr_net_settings_t *s)
 {
-	const rr_meta_t *m = &srv->replay.meta;
-	rr_net_settings_t s;
-
-	rr_net_settings_default(&s);
+	rr_net_settings_default(s);
 
 	for (size_t i = 0; i < m->setting_count; i++) {
-		if (rr_net_settings_set(&s, m->settings[i].key, m->settings[i].value) != RR_OK) {
+		if (rr_net_settings_set(s, m->settings[i].key, m->settings[i].value) != RR_OK) {
 			RR_LOG_ERROR("the saved cluster settings are not valid (key %u, value %llu)",
 			             (unsigned) m->settings[i].key, (unsigned long long) m->settings[i].value);
 			return RR_ERR_CORRUPT;
 		}
+	}
+
+	return RR_OK;
+}
+
+rr_status_t rr_server_settings_load(struct rr_server *srv)
+{
+	rr_net_settings_t s;
+	rr_status_t st = from_meta(&srv->replay.meta, &s);
+
+	if (st != RR_OK) {
+		return st;
 	}
 
 	rr_global_config_t *g = &srv->cfg.global;
@@ -28,11 +42,16 @@ rr_status_t rr_server_settings_load(struct rr_server *srv)
 
 void rr_server_settings_get(const struct rr_server *srv, rr_net_settings_t *out)
 {
-	const rr_global_config_t *g = &srv->cfg.global;
+	if (from_meta(&srv->replay.meta, out) != RR_OK) {
+		rr_net_settings_default(out);
+	}
+}
 
-	out->max_frame_bytes = g->max_frame_bytes;
-	out->max_inflight_appends = g->max_inflight_appends;
-	out->min_voters = g->min_voters;
+void rr_server_settings_live(struct rr_server *srv)
+{
+	if (srv->consensus != NULL) {
+		rr_consensus_set_max_inflight(srv->consensus, srv->cfg.global.max_inflight_appends);
+	}
 }
 
 rr_status_t rr_server_settings_store(struct rr_server *srv, const rr_net_settings_t *s)
@@ -50,4 +69,69 @@ rr_status_t rr_server_settings_store(struct rr_server *srv, const rr_net_setting
 	}
 
 	return RR_OK;
+}
+
+rr_status_t rr_server_settings_apply(struct rr_server *srv, const uint8_t *payload, size_t len)
+{
+	rr_setting_change_t c;
+	rr_net_settings_t s;
+
+	if (rr_setting_decode(payload, len, &c) != RR_OK) {
+		return RR_ERR_CORRUPT;
+	}
+
+	rr_server_settings_get(srv, &s);
+
+	if (rr_net_settings_set(&s, c.key, c.value) != RR_OK) {
+		RR_LOG_ERROR("a cluster setting in the log is not valid (key %u, value %llu)",
+		             (unsigned) c.key, (unsigned long long) c.value);
+		return RR_ERR_CORRUPT;
+	}
+
+	/* The next checkpoint saves the file; after a crash consensus applies the entry again. */
+	rr_status_t st = rr_server_settings_store(srv, &s);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	srv->cfg.global.max_inflight_appends = (uint32_t) s.max_inflight_appends;
+	srv->cfg.global.min_voters = (uint32_t) s.min_voters;
+	rr_server_settings_live(srv);
+	RR_LOG_INFO("cluster setting changed (key %u, value %llu)", (unsigned) c.key,
+	            (unsigned long long) c.value);
+	return RR_OK;
+}
+
+static rr_status_t fill_payload(void *ctx, uint8_t *out, size_t len)
+{
+	RR_UNUSED(len);
+	return rr_setting_encode(ctx, out);
+}
+
+rr_status_t rr_server_settings_set(struct rr_server *srv, uint16_t key, uint64_t value,
+                                   uint64_t *index, bool *restart)
+{
+	rr_net_settings_t probe;
+	rr_setting_change_t c = {.key = key, .value = value};
+
+	*index = 0;
+
+	if (!rr_consensus_is_leader(srv->consensus)) {
+		return RR_ERR_DENIED;
+	}
+
+	rr_server_settings_get(srv, &probe);
+
+	if (rr_net_settings_set(&probe, key, value) != RR_OK) {
+		return RR_ERR_INVALID;
+	}
+
+	if (rr_server_queue_room(srv) == 0) {
+		return RR_ERR_NOMEM;
+	}
+
+	*restart = key == RR_NET_SETTING_MAX_FRAME_BYTES;
+	return rr_consensus_propose(srv->consensus, RR_TXLOG_SETTING, RR_SETTING_PAYLOAD_BYTES,
+	                            fill_payload, &c, index);
 }

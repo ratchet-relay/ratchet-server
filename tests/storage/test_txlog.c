@@ -849,7 +849,7 @@ static int test_invalid_appends(void)
 	e[0].term = 5;
 	e[0].kind = 0;
 	CHECK(rr_txlog_append(log, e, 1, &first) == RR_ERR_INVALID);
-	e[0].kind = RR_TXLOG_EXT_FILE + 1;
+	e[0].kind = RR_TXLOG_SETTING + 1;
 	CHECK(rr_txlog_append(log, e, 1, &first) == RR_ERR_INVALID);
 	e[0].kind = RR_TXLOG_COMMIT;
 	e[0].payload_len = RR_TXLOG_ENTRY_MAX_BYTES + 1;

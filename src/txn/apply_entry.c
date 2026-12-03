@@ -5,6 +5,7 @@
 #include "ratchet/abi/hooks.h"
 #include "ratchet/core/log.h"
 #include "ratchet/format/partition.h"
+#include "ratchet/format/setting_payload.h"
 #include "ratchet/format/txn_payload.h"
 #include "txn_apply_internal.h"
 
@@ -389,6 +390,17 @@ rr_status_t rr_apply_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 			             (unsigned long long) e->index, (int) st);
 			a->broken = true;
 			return st;
+		}
+	} else if (e->kind == RR_TXLOG_SETTING) {
+		rr_setting_change_t change;
+
+		/* The server applies the value: the settings live in the checkpoint file, not here. */
+		if (rr_setting_decode(e->payload, e->payload_len, &change) != RR_OK) {
+			RR_LOG_ERROR("apply of log index %llu failed: the setting entry is not valid, apply "
+			             "stopped",
+			             (unsigned long long) e->index);
+			a->broken = true;
+			return RR_ERR_CORRUPT;
 		}
 	} else if (e->kind != RR_TXLOG_NOOP && e->kind != RR_TXLOG_CONFIG) {
 		return RR_ERR_UNIMPL;

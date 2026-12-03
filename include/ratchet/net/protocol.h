@@ -209,6 +209,12 @@
  *   MEMBER_OK:       request id (4), node id (4). The reply to all three, sent when the leader has
  *                    accepted the change, not when it is committed: NODE_LIST shows the result. The
  *                    node id is the one that the leader derived from the address.
+ *   SETTING_SET:     request id (4), setting key (2, a key id of the settings block), value (8).
+ *                    Admin on "*", leader only. One setting per frame. A key that is unknown or a
+ *                    value out of its range gives BAD_REQUEST.
+ *   SETTING_OK:      request id (4), flags (1: bit 0 the value takes effect after the next restart
+ *                    of each node). Sent when the leader has accepted the change, not when it is
+ *                    committed: NODE_LIST shows the saved value.
  *   FOUND_PREPARE:   request id (4), voter count (1: 3 or 5), node count (1: 3 to 16), the cluster
  *                    settings block (min_voters at most the voter count), then per node
  *                    port (2), host length (1), host (as in MEMBER_ADD). The first voter count nodes
@@ -289,6 +295,9 @@
 #define RR_NET_MEMBER_ADD_FIXED 8u
 #define RR_NET_MEMBER_CHANGE_FIXED 7u
 #define RR_NET_MEMBER_OK_BYTES 8u
+#define RR_NET_SETTING_SET_BYTES 14u
+#define RR_NET_SETTING_OK_BYTES 5u
+#define RR_NET_SETTING_OK_RESTART 1u
 #define RR_NET_MEMBER_HOST_MAX 63u
 
 /*
@@ -505,7 +514,9 @@ typedef enum rr_net_frame_type {
 	RR_NET_FRAME_FOUND_PREPARE = 67,   /* request: hold a member list on a forming node */
 	RR_NET_FRAME_FOUND_COMMIT = 68,    /* request: save the held list and start as a member */
 	RR_NET_FRAME_FOUND_ABORT = 69,     /* request: drop the held list */
-	RR_NET_FRAME_FOUND_OK = 70         /* the reply to the three FOUND requests */
+	RR_NET_FRAME_FOUND_OK = 70,        /* the reply to the three FOUND requests */
+	RR_NET_FRAME_SETTING_SET = 71,     /* request: change one cluster-wide setting */
+	RR_NET_FRAME_SETTING_OK = 72       /* the reply to SETTING_SET */
 } rr_net_frame_type_t;
 
 /* Codes of an ERROR frame. Codes marked retry may succeed when the client tries again. */

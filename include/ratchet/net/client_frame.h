@@ -460,6 +460,22 @@ rr_status_t rr_net_settings_encode(const rr_net_settings_t *s, uint8_t out[RR_NE
  * range. */
 rr_status_t rr_net_settings_decode(const uint8_t *body, size_t len, rr_net_settings_t *out);
 
+/* SETTING_SET. out has RR_NET_SETTING_SET_BYTES bytes. */
+void rr_net_setting_set_encode(uint32_t request_id, uint16_t key, uint64_t value,
+                               uint8_t out[RR_NET_SETTING_SET_BYTES]);
+
+/* RR_ERR_CORRUPT for a wrong length or a key of 0. The value range is checked by the node. */
+rr_status_t rr_net_setting_set_decode(const uint8_t *body, size_t len, uint32_t *request_id,
+                                      uint16_t *key, uint64_t *value);
+
+/* SETTING_OK. out has RR_NET_SETTING_OK_BYTES bytes. */
+void rr_net_setting_ok_encode(uint32_t request_id, uint8_t flags,
+                              uint8_t out[RR_NET_SETTING_OK_BYTES]);
+
+/* RR_ERR_CORRUPT for a wrong length or a flag that is not defined. */
+rr_status_t rr_net_setting_ok_decode(const uint8_t *body, size_t len, uint32_t *request_id,
+                                     uint8_t *flags);
+
 typedef struct rr_net_node_row {
 	int32_t id;
 	uint8_t flags; /* RR_NET_NODE_VOTING, _LEADER, _SELF, _READ_ONLY */

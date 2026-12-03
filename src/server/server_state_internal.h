@@ -316,11 +316,19 @@ void rr_server_capture_members(struct rr_server *srv);
 /*
  * The cluster-wide settings (server_settings.c). Load sets srv->cfg.global from the saved settings
  * (the defaults when none are saved) and refuses a saved value that is out of range. Get reads the
- * values in use. Store copies s into the metadata for the next save.
+ * saved values. Store copies s into the metadata for the next save.
+ * Apply runs a SETTING entry on the Raft thread: it saves the value in the metadata file and
+ * uses it at once, except max_frame_bytes, which the network reads at start. Live pushes the
+ * values in use to a running consensus. Set proposes one change on the leader: *restart is true
+ * when the value takes effect after a restart.
  */
 rr_status_t rr_server_settings_load(struct rr_server *srv);
 void rr_server_settings_get(const struct rr_server *srv, rr_net_settings_t *out);
 rr_status_t rr_server_settings_store(struct rr_server *srv, const rr_net_settings_t *s);
+rr_status_t rr_server_settings_apply(struct rr_server *srv, const uint8_t *payload, size_t len);
+void rr_server_settings_live(struct rr_server *srv);
+rr_status_t rr_server_settings_set(struct rr_server *srv, uint16_t key, uint64_t value,
+                                   uint64_t *index, bool *restart);
 
 /* Hand the messages that arrived from peers to consensus. Raft thread. */
 rr_status_t rr_server_net_pump(struct rr_server *srv);

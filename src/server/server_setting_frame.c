@@ -1,0 +1,39 @@
+#include "ratchet/core/log.h"
+#include "ratchet/net/client_frame.h"
+#include "ratchet/net/protocol.h"
+#include "ratchet/server/server.h"
+#include "server_client_internal.h"
+#include "server_state_internal.h"
+
+void rr_srvsetting_handle(struct rr_server *srv, client_req_t *req)
+{
+	uint32_t request_id = rr_srvcl_request_id(req->body, req->len);
+	uint16_t key = 0;
+	uint64_t value = 0;
+	uint64_t index = 0;
+	bool restart = false;
+	uint32_t id = 0;
+
+	if (!rr_server_authorize(srv, req->principal, "*", RR_ACL_ADMIN)) {
+		RR_LOG_WARN("a client was denied a cluster setting change: it needs admin on all topics");
+		rr_srvcl_set_error(req->reply, request_id, RR_NET_ERR_DENIED);
+	} else if (!rr_server_is_leader(srv)) {
+		rr_srvcl_redirect(srv, request_id, req->reply);
+	} else if (rr_net_setting_set_decode(req->body, req->len, &id, &key, &value) != RR_OK) {
+		rr_srvcl_set_error(req->reply, request_id, RR_NET_ERR_BAD_REQUEST);
+	} else {
+		rr_status_t st = rr_server_settings_set(srv, key, value, &index, &restart);
+
+		if (st == RR_OK) {
+			rr_net_setting_ok_encode(id, restart ? RR_NET_SETTING_OK_RESTART : 0, req->reply->body);
+			req->reply->type = RR_NET_FRAME_SETTING_OK;
+			req->reply->len = RR_NET_SETTING_OK_BYTES;
+		} else {
+			RR_LOG_WARN("cluster setting change refused, status %d (key = %u, value = %llu)",
+			            (int) st, (unsigned) key, (unsigned long long) value);
+			rr_srvcl_reply_status(srv, st, id, req->reply);
+		}
+	}
+
+	rr_srvcl_complete(srv, req);
+}

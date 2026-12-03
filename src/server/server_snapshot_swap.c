@@ -113,6 +113,7 @@ rr_status_t rr_server_snapshot_install(rr_server_t *srv, const char *staging, ui
 	rr_apply_ext_restore(srv->replay.apply);
 	rr_apply_ext_check(srv->replay.apply);
 	rr_server_ext_sync(srv);
+	rr_server_settings_live(srv);
 	members_from_meta(&srv->replay.meta, members, max, count);
 
 	return RR_OK;
