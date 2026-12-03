@@ -9,7 +9,7 @@
 #include "ratchet/net/client.h"
 
 /*
- * Links between the nodes of one consensus group, over mTLS (TLS 1.3, certificates on both sides).
+ * Links between the nodes of a cluster, shared by all its consensus groups, over mTLS (TLS 1.3, certificates on both sides).
  * A node dials every peer with a higher id and accepts a link from every peer with a lower id, so
  * each pair has one link. A link is one TCP connection served by one thread, which sends and
  * receives with non-blocking I/O. A peer is trusted only when its certificate carries one URI SAN
@@ -33,7 +33,6 @@ typedef struct rr_net_peer {
 
 typedef struct rr_net_peers_config {
 	int32_t node_id;
-	uint32_t group_id;
 	const rr_net_peer_t *peers; /* the other nodes, ids above 0 and unique */
 	size_t peer_count;
 	const char *listen_addr;
@@ -97,11 +96,12 @@ void rr_net_peers_close_link(rr_net_peers_t *p, int32_t id);
 uint16_t rr_net_peers_port(const rr_net_peers_t *p);
 
 /*
- * Queue a message for a peer. It never blocks. RR_ERR_INVALID for an unknown peer or a message
- * above the largest frame body. A message above frame_bytes is sent as fragments. The bytes are
+ * Queue a message of a group for a peer. It never blocks. RR_ERR_INVALID for an unknown peer or a
+ * message above the largest frame body. A message above frame_bytes is sent as fragments. The bytes are
  * copied.
  */
-rr_status_t rr_net_peers_send(rr_net_peers_t *p, int32_t to, const rr_consensus_msg_t *msg);
+rr_status_t rr_net_peers_send(rr_net_peers_t *p, uint32_t group_id, int32_t to,
+                              const rr_consensus_msg_t *msg);
 
 /*
  * Counts the fragments received from a peer. When it changes, bytes of a large message are
@@ -137,7 +137,8 @@ int rr_net_peers_has_inbound(rr_net_peers_t *p);
  * valid only during the call. If fn returns RR_ERR_INVALID the link of that peer is closed and
  * the drain goes on. Any other error stops the drain and is returned.
  */
-typedef rr_status_t (*rr_net_recv_fn)(void *ctx, int32_t from, const rr_consensus_msg_t *msg);
+typedef rr_status_t (*rr_net_recv_fn)(void *ctx, uint32_t group_id, int32_t from,
+                                      const rr_consensus_msg_t *msg);
 
 rr_status_t rr_net_peers_drain(rr_net_peers_t *p, size_t max, rr_net_recv_fn fn, void *ctx);
 
@@ -148,8 +149,8 @@ rr_status_t rr_net_peers_drain(rr_net_peers_t *p, size_t max, rr_net_recv_fn fn,
  * body above RR_NET_AUX_BODY_MAX. A peer that is down, or a full queue, drops the frame and returns
  * RR_OK: the sender sends the state again.
  */
-rr_status_t rr_net_peers_send_aux(rr_net_peers_t *p, int32_t to, uint8_t type, const uint8_t *body,
-                                  size_t len);
+rr_status_t rr_net_peers_send_aux(rr_net_peers_t *p, uint32_t group_id, int32_t to, uint8_t type,
+                                  const uint8_t *body, size_t len);
 
 /*
  * Where received auxiliary frames go. rr_net_peers_drain calls fn on the Raft thread, in arrival
@@ -157,8 +158,8 @@ rr_status_t rr_net_peers_send_aux(rr_net_peers_t *p, int32_t to, uint8_t type, c
  * the link of that peer. Any other error stops the drain. Without a handler the frames are dropped.
  * Set it once, before the first drain.
  */
-typedef rr_status_t (*rr_net_aux_fn)(void *ctx, int32_t from, uint8_t type, const uint8_t *body,
-                                     size_t len);
+typedef rr_status_t (*rr_net_aux_fn)(void *ctx, uint32_t group_id, int32_t from, uint8_t type,
+                                     const uint8_t *body, size_t len);
 
 void rr_net_peers_set_aux(rr_net_peers_t *p, rr_net_aux_fn fn, void *ctx);
 

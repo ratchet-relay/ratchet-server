@@ -5,33 +5,41 @@
 #include "ratchet/core/endian.h"
 #include "ratchet/format/crc32c.h"
 
-_Static_assert(RR_NET_FRAME_HEADER_BYTES == 12u, "the frame header layout");
+_Static_assert(RR_NET_FRAME_HEADER_BYTES == 16u, "the frame header layout");
 
 static uint32_t frame_crc(const uint8_t *hdr, const uint8_t *body, size_t body_len)
 {
-	uint32_t crc = rr_crc32c_update(0, hdr, 8);
+	uint32_t crc = rr_crc32c_update(0, hdr, 12);
 
 	return body_len == 0 ? crc : rr_crc32c_update(crc, body, body_len);
 }
 
-void rr_net_frame_header_encode2(uint8_t *out, uint8_t type, const uint8_t *prefix,
-                                 uint32_t prefix_len, const uint8_t *chunk, uint32_t chunk_len)
+void rr_net_frame_header_encode2(uint8_t *out, uint32_t group_id, uint8_t type,
+                                 const uint8_t *prefix, uint32_t prefix_len, const uint8_t *chunk,
+                                 uint32_t chunk_len)
 {
 	out[0] = (uint8_t) RR_NET_FRAME_VERSION;
 	out[1] = type;
 	rr_put_le16(out + 2, 0);
-	rr_put_le32(out + 4, prefix_len + chunk_len);
+	rr_put_le32(out + 4, group_id);
+	rr_put_le32(out + 8, prefix_len + chunk_len);
 
-	uint32_t crc = rr_crc32c_update(0, out, 8);
+	uint32_t crc = rr_crc32c_update(0, out, 12);
 
 	crc = prefix_len == 0 ? crc : rr_crc32c_update(crc, prefix, prefix_len);
 	crc = chunk_len == 0 ? crc : rr_crc32c_update(crc, chunk, chunk_len);
-	rr_put_le32(out + 8, crc);
+	rr_put_le32(out + 12, crc);
+}
+
+void rr_net_frame_header_encode_group(uint8_t *out, uint32_t group_id, uint8_t type,
+                                      const uint8_t *body, uint32_t body_len)
+{
+	rr_net_frame_header_encode2(out, group_id, type, NULL, 0, body, body_len);
 }
 
 void rr_net_frame_header_encode(uint8_t *out, uint8_t type, const uint8_t *body, uint32_t body_len)
 {
-	rr_net_frame_header_encode2(out, type, NULL, 0, body, body_len);
+	rr_net_frame_header_encode2(out, 0, type, NULL, 0, body, body_len);
 }
 
 bool rr_net_frame_is_aux(uint8_t type)
@@ -39,6 +47,12 @@ bool rr_net_frame_is_aux(uint8_t type)
 	return type == RR_NET_FRAME_CURSOR_UPDATE || type == RR_NET_FRAME_LEASE_REQUEST ||
 	       type == RR_NET_FRAME_LEASE_RELEASE || type == RR_NET_FRAME_EXT_LOADED ||
 	       type == RR_NET_FRAME_NODE_HEALTH;
+}
+
+bool rr_net_frame_has_group(uint8_t type)
+{
+	return type == RR_NET_FRAME_CONSENSUS || type == RR_NET_FRAME_FRAGMENT ||
+	       rr_net_frame_is_aux(type);
 }
 
 rr_status_t rr_net_frame_header_decode(const uint8_t *hdr, rr_net_frame_header_t *out)
@@ -55,8 +69,13 @@ rr_status_t rr_net_frame_header_decode(const uint8_t *hdr, rr_net_frame_header_t
 	}
 
 	out->type = hdr[1];
-	out->body_len = rr_get_le32(hdr + 4);
-	out->crc = rr_get_le32(hdr + 8);
+	out->group_id = rr_get_le32(hdr + 4);
+	out->body_len = rr_get_le32(hdr + 8);
+	out->crc = rr_get_le32(hdr + 12);
+
+	if (out->group_id != 0 && !rr_net_frame_has_group(out->type)) {
+		return RR_ERR_CORRUPT;
+	}
 
 	uint32_t max = RR_NET_FRAME_MAX_BODY;
 
@@ -73,13 +92,13 @@ rr_status_t rr_net_frame_header_decode(const uint8_t *hdr, rr_net_frame_header_t
 
 rr_status_t rr_net_frame_check(const uint8_t *hdr, const uint8_t *body, size_t body_len)
 {
-	return frame_crc(hdr, body, body_len) == rr_get_le32(hdr + 8) ? RR_OK : RR_ERR_CORRUPT;
+	return frame_crc(hdr, body, body_len) == rr_get_le32(hdr + 12) ? RR_OK : RR_ERR_CORRUPT;
 }
 
 void rr_net_hello_encode(const rr_net_hello_t *h, uint8_t *out)
 {
 	rr_put_le32(out, (h->node_id & ~RR_NET_HELLO_FRESH) | (h->fresh ? RR_NET_HELLO_FRESH : 0u));
-	rr_put_le32(out + 4, h->group_id);
+	rr_put_le32(out + 4, 0);
 }
 
 rr_status_t rr_net_hello_decode(const uint8_t *body, size_t len, rr_net_hello_t *out)
@@ -92,7 +111,6 @@ rr_status_t rr_net_hello_decode(const uint8_t *body, size_t len, rr_net_hello_t 
 
 	out->node_id = word & ~RR_NET_HELLO_FRESH;
 	out->fresh = (word & RR_NET_HELLO_FRESH) != 0;
-	out->group_id = rr_get_le32(body + 4);
 
-	return RR_OK;
+	return rr_get_le32(body + 4) == 0 ? RR_OK : RR_ERR_CORRUPT;
 }

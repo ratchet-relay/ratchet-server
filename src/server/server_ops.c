@@ -256,7 +256,7 @@ static rr_status_t ops_send(void *ctx, int32_t to, const rr_consensus_msg_t *msg
 		return RR_OK;
 	}
 
-	rr_status_t st = rr_net_peers_send(srv->net, to, msg);
+	rr_status_t st = rr_net_peers_send(srv->net, RR_SERVER_GROUP_ID, to, msg);
 
 	/* A node that has no link, such as one that was just removed, is a peer that is down. */
 	if (st == RR_ERR_INVALID) {

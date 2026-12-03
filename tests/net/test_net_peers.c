@@ -26,6 +26,7 @@
 
 #define DIR_NAME "testdata"
 #define GROUP 1u
+#define AUX_GROUP 4000000000u
 #define NODES 3
 
 typedef struct node {
@@ -42,6 +43,8 @@ typedef struct node {
 	uint64_t aux_got;     /* auxiliary frames received */
 	uint64_t aux_last;    /* sequence of the last one */
 	uint64_t aux_bad;     /* frames out of order or of the wrong size */
+	uint32_t aux_group;   /* group id of the last auxiliary frame */
+	uint64_t bad_group;   /* consensus messages that did not carry GROUP */
 } node_t;
 
 static rrt_ca_t ca;
@@ -64,11 +67,16 @@ static void sleep_ms(long ms)
 	nanosleep(&ts, NULL);
 }
 
-static rr_status_t on_recv(void *ctx, int32_t from, const rr_consensus_msg_t *m)
+static rr_status_t on_recv(void *ctx, uint32_t group_id, int32_t from,
+                           const rr_consensus_msg_t *m)
 {
 	node_t *n = ctx;
 
 	(void) from;
+
+	if (group_id != GROUP) {
+		n->bad_group++;
+	}
 
 	if (m->term == n->refuse_term && n->refuse_term != 0) {
 		return RR_ERR_INVALID;
@@ -142,7 +150,6 @@ static int start_node(node_t *n, int32_t id, uint16_t port, const int32_t *peer_
 
 	memset(&cfg, 0, sizeof(cfg));
 	cfg.node_id = id;
-	cfg.group_id = GROUP;
 	cfg.peers = peers;
 	cfg.peer_count = peer_count;
 	cfg.listen_addr = "127.0.0.1";
@@ -191,7 +198,7 @@ static int deliver(node_t *all, size_t count, node_t *from, node_t *to, rr_conse
 	uint64_t end = now_ms() + (uint64_t) timeout_ms;
 
 	while (now_ms() < end) {
-		if (rr_net_peers_send(from->p, to->id, &m) != RR_OK) {
+		if (rr_net_peers_send(from->p, GROUP, to->id, &m) != RR_OK) {
 			return 1;
 		}
 
@@ -260,7 +267,7 @@ static int test_order_and_size(node_t *n)
 
 	for (uint64_t i = 1; i <= 300; i++) {
 		m.msg_id = i;
-		CHECK(rr_net_peers_send(n[0].p, 2, &m) == RR_OK);
+		CHECK(rr_net_peers_send(n[0].p, GROUP, 2, &m) == RR_OK);
 	}
 
 	pump(n, NODES, 500);
@@ -306,7 +313,7 @@ static int test_remove_and_add(node_t *n)
 	rr_net_peer_t peer = {.id = 2, .host = "127.0.0.1", .port = n[1].port};
 
 	CHECK(rr_net_peers_remove(n[0].p, 2) == RR_OK);
-	CHECK(rr_net_peers_send(n[0].p, 2, &m) == RR_ERR_INVALID);
+	CHECK(rr_net_peers_send(n[0].p, GROUP, 2, &m) == RR_ERR_INVALID);
 	CHECK(rr_net_peers_remove(n[0].p, 2) == RR_OK);
 	CHECK(rr_net_peers_remove(n[0].p, 99) == RR_OK);
 	CHECK(deliver(n, NODES, &n[2], &n[0], vote(778), 10000) == 0);
@@ -336,7 +343,7 @@ static int test_refused_message_closes_link(node_t *n)
 	rr_consensus_msg_t bad = vote(999);
 
 	n[1].refuse_term = 999;
-	CHECK(rr_net_peers_send(n[0].p, 2, &bad) == RR_OK);
+	CHECK(rr_net_peers_send(n[0].p, GROUP, 2, &bad) == RR_OK);
 	pump(n, NODES, 300);
 	n[1].refuse_term = 0;
 
@@ -401,11 +408,13 @@ static int test_tls_reload(node_t *n)
 #define AUX_FRAMES 300u
 #define AUX_BYTES RR_NET_AUX_BODY_MAX
 
-static rr_status_t on_aux(void *ctx, int32_t from, uint8_t type, const uint8_t *body, size_t len)
+static rr_status_t on_aux(void *ctx, uint32_t group_id, int32_t from, uint8_t type,
+                          const uint8_t *body, size_t len)
 {
 	node_t *n = ctx;
 
 	(void) from;
+	n->aux_group = group_id;
 
 	if (type != RR_NET_FRAME_CURSOR_UPDATE || len != AUX_BYTES ||
 	    (n->aux_got > 0 && rr_get_le64(body) <= n->aux_last)) {
@@ -464,8 +473,8 @@ static int test_aux_queue_full(node_t *n)
 
 	for (uint64_t i = 1; i <= AUX_FRAMES; i++) {
 		rr_put_le64(body, i);
-		CHECK(rr_net_peers_send_aux(n[0].p, 2, RR_NET_FRAME_CURSOR_UPDATE, body, sizeof(body)) ==
-		      RR_OK);
+		CHECK(rr_net_peers_send_aux(n[0].p, GROUP, 2, RR_NET_FRAME_CURSOR_UPDATE, body,
+		                             sizeof(body)) == RR_OK);
 	}
 
 	sent_before = n[1].aux_got;
@@ -478,10 +487,11 @@ static int test_aux_queue_full(node_t *n)
 
 	/* The link is still up: a frame sent now arrives. */
 	rr_put_le64(body, AUX_FRAMES + 1u);
-	CHECK(rr_net_peers_send_aux(n[0].p, 2, RR_NET_FRAME_CURSOR_UPDATE, body, sizeof(body)) ==
-	      RR_OK);
+	CHECK(rr_net_peers_send_aux(n[0].p, AUX_GROUP, 2, RR_NET_FRAME_CURSOR_UPDATE, body,
+	                             sizeof(body)) == RR_OK);
 	CHECK(wait_aux(n, &n[1], n[1].aux_got + 1u, 15000) == 0);
 	CHECK(n[1].aux_last == AUX_FRAMES + 1u && n[1].aux_bad == 0);
+	CHECK(n[1].aux_group == AUX_GROUP && n[1].bad_group == 0);
 	return 0;
 }
 
@@ -489,10 +499,10 @@ static int test_unknown_peer_and_bad_message(node_t *n)
 {
 	rr_consensus_msg_t m = vote(1);
 
-	CHECK(rr_net_peers_send(n[0].p, 77, &m) == RR_ERR_INVALID);
-	CHECK(rr_net_peers_send(n[0].p, 1, &m) == RR_ERR_INVALID);
+	CHECK(rr_net_peers_send(n[0].p, GROUP, 77, &m) == RR_ERR_INVALID);
+	CHECK(rr_net_peers_send(n[0].p, GROUP, 1, &m) == RR_ERR_INVALID);
 	m.type = 0;
-	CHECK(rr_net_peers_send(n[0].p, 2, &m) == RR_ERR_INVALID);
+	CHECK(rr_net_peers_send(n[0].p, GROUP, 2, &m) == RR_ERR_INVALID);
 	return 0;
 }
 
@@ -520,7 +530,7 @@ static int test_impostors(void)
 	for (int i = 0; i < 20; i++) {
 		rr_consensus_msg_t m = vote(50);
 
-		CHECK(rr_net_peers_send(rogue.p, 3, &m) == RR_OK);
+		CHECK(rr_net_peers_send(rogue.p, GROUP, 3, &m) == RR_OK);
 		pump(&real3, 1, 75);
 	}
 
@@ -534,7 +544,7 @@ static int test_impostors(void)
 	for (int i = 0; i < 20; i++) {
 		rr_consensus_msg_t m = vote(51);
 
-		CHECK(rr_net_peers_send(rogue.p, 3, &m) == RR_OK);
+		CHECK(rr_net_peers_send(rogue.p, GROUP, 3, &m) == RR_OK);
 		pump(&real3, 1, 75);
 	}
 
@@ -671,7 +681,7 @@ static int test_dial_address(void)
 	for (int i = 0; i < 20; i++) {
 		rr_consensus_msg_t m = vote(60);
 
-		CHECK(rr_net_peers_send(n2.p, 3, &m) == RR_OK);
+		CHECK(rr_net_peers_send(n2.p, GROUP, 3, &m) == RR_OK);
 		pump(&n3, 1, 75);
 	}
 
@@ -689,7 +699,6 @@ static int test_bad_config(void)
 
 	memset(&cfg, 0, sizeof(cfg));
 	cfg.node_id = 1;
-	cfg.group_id = GROUP;
 	cfg.listen_addr = "127.0.0.1";
 	cfg.cert_path = DIR_NAME "/node1.crt";
 	cfg.key_path = DIR_NAME "/node1.key";

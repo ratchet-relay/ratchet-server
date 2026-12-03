@@ -243,9 +243,9 @@ static int test_frame(void)
 	CHECK(rr_net_frame_check(hdr, NULL, 0) == RR_OK);
 
 	rr_net_frame_header_encode(hdr, RR_NET_FRAME_HELLO, NULL, 0);
-	rr_put_le32(hdr + 4, RR_NET_FRAME_MAX_BODY + 1);
+	rr_put_le32(hdr + 8, RR_NET_FRAME_MAX_BODY + 1);
 	CHECK(rr_net_frame_header_decode(hdr, &h) == RR_ERR_CORRUPT);
-	rr_put_le32(hdr + 4, RR_NET_FRAME_MAX_BODY);
+	rr_put_le32(hdr + 8, RR_NET_FRAME_MAX_BODY);
 	CHECK(rr_net_frame_header_decode(hdr, &h) == RR_OK);
 
 	hdr[1] = 9;
@@ -267,7 +267,7 @@ static int test_fragment_frame(void)
 
 	memcpy(joined, prefix, sizeof(prefix));
 	memcpy(joined + sizeof(prefix), chunk, sizeof(chunk));
-	rr_net_frame_header_encode2(a, RR_NET_FRAME_FRAGMENT, prefix, sizeof(prefix), chunk,
+	rr_net_frame_header_encode2(a, 0, RR_NET_FRAME_FRAGMENT, prefix, sizeof(prefix), chunk,
 	                            sizeof(chunk));
 	rr_net_frame_header_encode(b, RR_NET_FRAME_FRAGMENT, joined, sizeof(joined));
 	CHECK(memcmp(a, b, sizeof(a)) == 0);
@@ -275,9 +275,9 @@ static int test_fragment_frame(void)
 	CHECK(h.body_len == sizeof(joined));
 	CHECK(rr_net_frame_check(a, joined, sizeof(joined)) == RR_OK);
 
-	rr_put_le32(a + 4, RR_NET_FRAGMENT_MAX_BODY);
+	rr_put_le32(a + 8, RR_NET_FRAGMENT_MAX_BODY);
 	CHECK(rr_net_frame_header_decode(a, &h) == RR_OK);
-	rr_put_le32(a + 4, RR_NET_FRAGMENT_MAX_BODY + 1);
+	rr_put_le32(a + 8, RR_NET_FRAGMENT_MAX_BODY + 1);
 	CHECK(rr_net_frame_header_decode(a, &h) == RR_ERR_CORRUPT);
 	return 0;
 }
@@ -285,13 +285,13 @@ static int test_fragment_frame(void)
 static int test_hello(void)
 {
 	uint8_t b[RR_NET_HELLO_BYTES];
-	rr_net_hello_t in = {5, 1, false};
+	rr_net_hello_t in = {5, false};
 	rr_net_hello_t out;
 
 	rr_net_hello_encode(&in, b);
 	CHECK(rr_get_le32(b) == 5u);
 	CHECK(rr_net_hello_decode(b, sizeof(b), &out) == RR_OK);
-	CHECK(out.node_id == 5 && out.group_id == 1 && !out.fresh);
+	CHECK(out.node_id == 5 && !out.fresh);
 	CHECK(rr_net_hello_decode(b, sizeof(b) - 1, &out) == RR_ERR_CORRUPT);
 
 	/* The fresh bit is bit 31 of the node id word and leaves the id alone. */
@@ -300,11 +300,58 @@ static int test_hello(void)
 	rr_net_hello_encode(&in, b);
 	CHECK(rr_get_le32(b) == 0xffffffffu);
 	CHECK(rr_net_hello_decode(b, sizeof(b), &out) == RR_OK);
-	CHECK(out.node_id == 0x7fffffffu && out.group_id == 1 && out.fresh);
+	CHECK(out.node_id == 0x7fffffffu && out.fresh);
 	in.fresh = false;
 	rr_net_hello_encode(&in, b);
 	CHECK(rr_get_le32(b) == 0x7fffffffu);
 	CHECK(RR_NET_HELLO_FRESH == 0x80000000u);
+
+	/* The second word is reserved: a HELLO that sets it is refused. */
+	rr_put_le32(b + 4, 1);
+	CHECK(rr_net_hello_decode(b, sizeof(b), &out) == RR_ERR_CORRUPT);
+	return 0;
+}
+
+static int test_frame_group(void)
+{
+	static const uint8_t body[] = {1, 2, 3};
+	uint8_t hdr[RR_NET_FRAME_HEADER_BYTES];
+	rr_net_frame_header_t h;
+
+	/* A group id round-trips on every frame type that carries one. */
+	static const uint32_t groups[] = {0, 7, 0xffffffffu};
+
+	for (size_t i = 0; i < sizeof(groups) / sizeof(groups[0]); i++) {
+		uint32_t group = groups[i];
+
+		rr_net_frame_header_encode_group(hdr, group, RR_NET_FRAME_CONSENSUS, body, sizeof(body));
+		CHECK(rr_net_frame_header_decode(hdr, &h) == RR_OK && h.group_id == group);
+		CHECK(rr_net_frame_check(hdr, body, sizeof(body)) == RR_OK);
+		rr_net_frame_header_encode_group(hdr, group, RR_NET_FRAME_NODE_HEALTH, body, sizeof(body));
+		CHECK(rr_net_frame_header_decode(hdr, &h) == RR_OK && h.group_id == group);
+		rr_net_frame_header_encode2(hdr, group, RR_NET_FRAME_FRAGMENT, body, 1, body + 1, 2);
+		CHECK(rr_net_frame_header_decode(hdr, &h) == RR_OK && h.group_id == group);
+		CHECK(rr_net_frame_check(hdr, body, sizeof(body)) == RR_OK);
+	}
+
+	/* The CRC covers the group id: a changed id fails the check. */
+	rr_net_frame_header_encode_group(hdr, 7, RR_NET_FRAME_CONSENSUS, body, sizeof(body));
+	rr_put_le32(hdr + 4, 8);
+	CHECK(rr_net_frame_header_decode(hdr, &h) == RR_OK);
+	CHECK(rr_net_frame_check(hdr, body, sizeof(body)) == RR_ERR_CORRUPT);
+
+	/* A HELLO or a client frame names no group: a group id on it is a protocol error. */
+	rr_net_frame_header_encode_group(hdr, 1, RR_NET_FRAME_HELLO, NULL, 0);
+	CHECK(rr_net_frame_header_decode(hdr, &h) == RR_ERR_CORRUPT);
+	rr_net_frame_header_encode_group(hdr, 1, RR_NET_FRAME_CLIENT_HELLO, NULL, 0);
+	CHECK(rr_net_frame_header_decode(hdr, &h) == RR_ERR_CORRUPT);
+	rr_net_frame_header_encode_group(hdr, 1, RR_NET_FRAME_PUBLISH, NULL, 0);
+	CHECK(rr_net_frame_header_decode(hdr, &h) == RR_ERR_CORRUPT);
+	rr_net_frame_header_encode_group(hdr, 0, RR_NET_FRAME_PUBLISH, NULL, 0);
+	CHECK(rr_net_frame_header_decode(hdr, &h) == RR_OK && h.group_id == 0);
+
+	CHECK(rr_net_frame_has_group(RR_NET_FRAME_CONSENSUS) && rr_net_frame_has_group(RR_NET_FRAME_FRAGMENT));
+	CHECK(rr_net_frame_has_group(RR_NET_FRAME_CURSOR_UPDATE) && !rr_net_frame_has_group(RR_NET_FRAME_HELLO));
 	return 0;
 }
 
@@ -557,11 +604,11 @@ static int test_client_frames(void)
 
 	rr_net_frame_header_encode(hdr, RR_NET_FRAME_TOPIC_CREATE, b, 0);
 	CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_OK && fh.type == RR_NET_FRAME_TOPIC_CREATE);
-	rr_put_le32(hdr + 4, RR_NET_CLIENT_BODY_MAX);
+	rr_put_le32(hdr + 8, RR_NET_CLIENT_BODY_MAX);
 	CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_OK);
-	rr_put_le32(hdr + 4, RR_NET_CLIENT_BODY_MAX + 1u);
+	rr_put_le32(hdr + 8, RR_NET_CLIENT_BODY_MAX + 1u);
 	CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_ERR_CORRUPT);
-	rr_put_le32(hdr + 4, 0);
+	rr_put_le32(hdr + 8, 0);
 
 	for (uint8_t type = RR_NET_FRAME_NODE_HEALTH + 1; type < 16; type++) {
 		hdr[1] = type;
@@ -571,17 +618,17 @@ static int test_client_frames(void)
 	/* The auxiliary frames take a body up to RR_NET_AUX_BODY_MAX and no more. */
 	for (uint8_t type = RR_NET_FRAME_CURSOR_UPDATE; type <= RR_NET_FRAME_NODE_HEALTH; type++) {
 		hdr[1] = type;
-		rr_put_le32(hdr + 4, RR_NET_AUX_BODY_MAX);
+		rr_put_le32(hdr + 8, RR_NET_AUX_BODY_MAX);
 		CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_OK && fh.type == type);
 		CHECK(rr_net_frame_is_aux(type));
-		rr_put_le32(hdr + 4, RR_NET_AUX_BODY_MAX + 1u);
+		rr_put_le32(hdr + 8, RR_NET_AUX_BODY_MAX + 1u);
 		CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_ERR_CORRUPT);
 	}
 
 	CHECK(!rr_net_frame_is_aux(RR_NET_FRAME_CONSENSUS) && !rr_net_frame_is_aux(RR_NET_FRAME_HELLO));
 	CHECK(!rr_net_frame_is_aux(RR_NET_FRAME_FRAGMENT) &&
 	      !rr_net_frame_is_aux(RR_NET_FRAME_NODE_HEALTH + 1));
-	rr_put_le32(hdr + 4, 0);
+	rr_put_le32(hdr + 8, 0);
 
 	for (uint8_t type = RR_NET_FRAME_CLIENT_HELLO; type <= RR_NET_FRAME_SETTING_OK; type++) {
 		hdr[1] = type;
@@ -2186,7 +2233,7 @@ int main(void)
 	    test_append() != 0 || test_snapshot_msgs() != 0 || test_snapshot_rejects() != 0 ||
 	    test_truncation() != 0 || test_malformed() != 0 || test_entry_length_lies() != 0 ||
 	    test_encode_rejects() != 0 || test_frame() != 0 || test_fragment_frame() != 0 ||
-	    test_hello() != 0) {
+	    test_hello() != 0 || test_frame_group() != 0) {
 		return 1;
 	}
 

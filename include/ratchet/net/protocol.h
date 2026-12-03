@@ -7,9 +7,9 @@
  * constants, and the codec, live in net/frame.h.
  */
 
-/* Frame header: version (1), type (1), reserved (2), body length (4), CRC32C (4). */
+/* Frame header: version (1), type (1), reserved (2), group id (4), body length (4), CRC32C (4). */
 #define RR_NET_FRAME_VERSION 1u
-#define RR_NET_FRAME_HEADER_BYTES 12u
+#define RR_NET_FRAME_HEADER_BYTES 16u
 
 /* Room above the largest log entry for the other fields of an AppendEntries message. */
 #define RR_NET_FRAME_BODY_SLACK (1024u * 1024u)
@@ -49,9 +49,10 @@
 #define RR_NET_AUX_BODY_MAX (64u * 1024u)
 
 /*
- * Body of a HELLO frame: node id (4), group id (4). Both sides of a node link send one. Bit 31 of
- * the node id word is RR_NET_HELLO_FRESH: the sender is a joiner that has applied nothing yet. A
- * node id has 31 bits, so the bit is free.
+ * Body of a HELLO frame: node id (4), reserved (4, zero). Both sides of a node link send one. Bit 31
+ * of the node id word is RR_NET_HELLO_FRESH: the sender is a joiner that has applied nothing yet. A
+ * node id has 31 bits, so the bit is free. A link is shared by all groups: the group id is in the
+ * header of CONSENSUS, FRAGMENT and auxiliary frames, and is zero in every other frame.
  */
 #define RR_NET_HELLO_BYTES 8u
 #define RR_NET_HELLO_FRESH 0x80000000u

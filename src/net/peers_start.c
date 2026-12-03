@@ -287,7 +287,6 @@ rr_status_t rr_net_peers_start(const rr_net_peers_config_t *cfg, rr_net_peers_t 
 	rr_socket_init();
 	p->listener.fd = -1;
 	p->node_id = cfg->node_id;
-	p->group_id = cfg->group_id;
 	atomic_init(&p->fresh, cfg->fresh);
 	p->queue_bytes = cfg->queue_bytes != 0 ? cfg->queue_bytes : RR_NET_QUEUE_BYTES_DEFAULT;
 	p->frame_bytes = cfg->frame_bytes != 0 ? cfg->frame_bytes : RR_NET_FRAME_BYTES_DEFAULT;

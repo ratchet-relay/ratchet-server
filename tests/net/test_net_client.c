@@ -10,6 +10,7 @@
 #include "ratchet/net/client_frame.h"
 #include "ratchet/net/frame.h"
 #include "ratchet/net/peers.h"
+#include "ratchet/platform/clock.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/dl.h"
 #include "ratchet/platform/file.h"
@@ -74,7 +75,6 @@ static int start(const rr_net_client_hooks_t *hooks, rr_net_peers_t **p, uint16_
 
 	memset(&cfg, 0, sizeof(cfg));
 	cfg.node_id = 1;
-	cfg.group_id = 1;
 	cfg.listen_addr = "127.0.0.1";
 	cfg.cert_path = DIR_NAME "/server.crt";
 	cfg.key_path = DIR_NAME "/server.key";
@@ -218,7 +218,7 @@ static int test_refusals(uint16_t port)
 	CHECK(open_client(&c, port, "client") == 0);
 
 	uint8_t hello[RR_NET_HELLO_BYTES];
-	rr_net_hello_t nh = {2, 1, false};
+	rr_net_hello_t nh = {2, false};
 
 	rr_net_hello_encode(&nh, hello);
 	CHECK(rrt_client_send_frame(&c, RR_NET_FRAME_HELLO, hello, sizeof(hello)) == 0);
@@ -479,10 +479,21 @@ static int open_with(rrt_client_t *c, uint16_t port, const char *name)
 static int send_node_hello(rrt_client_t *c)
 {
 	uint8_t body[RR_NET_HELLO_BYTES];
-	rr_net_hello_t h = {2, 1, false};
+	rr_net_hello_t h = {2, false};
 
 	rr_net_hello_encode(&h, body);
 	return rrt_client_send_frame(c, RR_NET_FRAME_HELLO, body, sizeof(body));
+}
+
+static int send_fragment(rrt_client_t *c, uint32_t group, const uint8_t *body, size_t len)
+{
+	uint8_t frame[RR_NET_FRAME_HEADER_BYTES + 16];
+
+	CHECK(len <= 16);
+	memcpy(frame + RR_NET_FRAME_HEADER_BYTES, body, len);
+	rr_net_frame_header_encode_group(frame, group, RR_NET_FRAME_FRAGMENT,
+	                                 frame + RR_NET_FRAME_HEADER_BYTES, (uint32_t) len);
+	return rrt_client_send(c, frame, RR_NET_FRAME_HEADER_BYTES + len);
 }
 
 /* Only the node CA can vouch for a node, and a node name is never a client principal. */
@@ -501,7 +512,6 @@ static int test_separate_cas(void)
 	CHECK(make_split_pki(&node_ca, &client_ca) == 0);
 	memset(&cfg, 0, sizeof(cfg));
 	cfg.node_id = 5;
-	cfg.group_id = 1;
 	cfg.peers = &peer;
 	cfg.peer_count = 1;
 	cfg.listen_addr = "127.0.0.1";
@@ -543,12 +553,12 @@ static int test_separate_cas(void)
 	uint8_t body[256];
 	size_t len = 0;
 
-	/* The server answers with its own HELLO: node 5, group 1, not fresh. */
+	/* The server answers with its own HELLO: node 5, not fresh. */
 	rr_net_hello_t reply;
 
 	CHECK(rrt_client_recv_frame(&c, &type, body, sizeof(body), &len) == 0);
 	CHECK(type == RR_NET_FRAME_HELLO && rr_net_hello_decode(body, len, &reply) == RR_OK);
-	CHECK(reply.node_id == 5 && reply.group_id == 1 && !reply.fresh);
+	CHECK(reply.node_id == 5 && !reply.fresh);
 
 	m.type = RR_CONSENSUS_APPEND_RESP;
 	m.term = 3;
@@ -557,11 +567,31 @@ static int test_separate_cas(void)
 		struct timespec ts = {0, 100 * 1000000L};
 
 		nanosleep(&ts, NULL);
-		CHECK(rr_net_peers_send(p, 2, &m) == RR_OK);
+		CHECK(rr_net_peers_send(p, 1, 2, &m) == RR_OK);
 	}
 
 	CHECK(rrt_client_recv_frame(&c, &type, body, sizeof(body), &len) == 0);
 	CHECK(type == RR_NET_FRAME_CONSENSUS);
+	rrt_client_close(&c);
+
+	/* The fragments of one message must all name one group: a change ends the link. */
+	static const uint8_t first[] = {RR_NET_FRAG_FIRST, 100, 0, 0, 0, 1, 2, 3, 4};
+	static const uint8_t more[] = {RR_NET_FRAG_MORE, 5, 6, 7, 8};
+
+	CHECK(open_with(&c, port, "n2good") == 0 && send_node_hello(&c) == 0);
+	CHECK(rrt_client_recv_frame(&c, &type, body, sizeof(body), &len) == 0);
+	CHECK(type == RR_NET_FRAME_HELLO);
+	CHECK(send_fragment(&c, 1, first, sizeof(first)) == 0);
+	CHECK(send_fragment(&c, 2, more, sizeof(more)) == 0);
+	CHECK(rrt_client_set_timeout(&c, 3) == 0);
+
+	uint64_t t0 = 0;
+	uint64_t t1 = 0;
+
+	CHECK(rr_clock_monotonic_us(&t0) == RR_OK);
+	CHECK(expect_closed(&c) == 0);
+	CHECK(rr_clock_monotonic_us(&t1) == RR_OK);
+	CHECK(t1 - t0 < 2000000u);
 	rrt_client_close(&c);
 
 	rr_net_peers_stop(p);
@@ -570,8 +600,10 @@ static int test_separate_cas(void)
 	return 0;
 }
 
-static rr_status_t count_recv(void *ctx, int32_t from, const rr_consensus_msg_t *msg)
+static rr_status_t count_recv(void *ctx, uint32_t group_id, int32_t from,
+                              const rr_consensus_msg_t *msg)
 {
+	(void) group_id;
 	(void) from;
 	(void) msg;
 	(*(unsigned *) ctx)++;
@@ -598,7 +630,6 @@ static int dial_count(const rrt_ca_t *issuer, unsigned *received)
 	peer.port = port;
 	memset(&cfg, 0, sizeof(cfg));
 	cfg.node_id = 2;
-	cfg.group_id = 1;
 	cfg.listen_addr = "127.0.0.1";
 	cfg.listen_port = port;
 	cfg.cert_path = DIR_NAME "/dial2.crt";
@@ -610,7 +641,6 @@ static int dial_count(const rrt_ca_t *issuer, unsigned *received)
 
 	memset(&cfg, 0, sizeof(cfg));
 	cfg.node_id = 1;
-	cfg.group_id = 1;
 	cfg.peers = &peer;
 	cfg.peer_count = 1;
 	cfg.listen_addr = "127.0.0.1";
@@ -628,7 +658,7 @@ static int dial_count(const rrt_ca_t *issuer, unsigned *received)
 		struct timespec ts = {0, 100 * 1000000L};
 
 		nanosleep(&ts, NULL);
-		CHECK(rr_net_peers_send(n1, 2, &m) == RR_OK);
+		CHECK(rr_net_peers_send(n1, 1, 2, &m) == RR_OK);
 		CHECK(rr_net_peers_drain(n2, 64, count_recv, received) == RR_OK);
 	}
 

@@ -34,6 +34,7 @@ typedef struct io {
 	uint8_t pre[RR_NET_FRAME_HEADER_BYTES + RR_NET_FRAG_PREFIX_MAX];
 
 	uint8_t *assembled; /* the message that fragments are building */
+	uint32_t asm_group;
 	size_t asm_total;
 	size_t asm_have;
 
@@ -96,8 +97,8 @@ static void begin_frame(io_t *io)
 		prefix_len = RR_NET_FRAG_PREFIX_MAX;
 	}
 
-	rr_net_frame_header_encode2(io->pre, RR_NET_FRAME_FRAGMENT, prefix, (uint32_t) prefix_len,
-	                            o->data + io->frag_pos, (uint32_t) io->chunk);
+	rr_net_frame_header_encode2(io->pre, o->group_id, RR_NET_FRAME_FRAGMENT, prefix,
+	                            (uint32_t) prefix_len, o->data + io->frag_pos, (uint32_t) io->chunk);
 	memcpy(io->pre + RR_NET_FRAME_HEADER_BYTES, prefix, prefix_len);
 	io->pre_len = RR_NET_FRAME_HEADER_BYTES + prefix_len;
 }
@@ -167,6 +168,7 @@ static bool start_body(io_t *io)
 	}
 
 	io->in->body_len = io->fh.body_len;
+	io->in->group_id = io->fh.group_id;
 	io->in->body = rr_alloc(RR_MEM_NET, io->fh.body_len == 0 ? 1 : io->fh.body_len);
 	io->in->from = io->l->id;
 	io->body_have = 0;
@@ -204,6 +206,7 @@ static bool take_fragment(io_t *io)
 		}
 
 		io->assembled = rr_alloc(RR_MEM_NET, total);
+		io->asm_group = io->fh.group_id;
 		io->asm_total = total;
 		io->asm_have = 0;
 
@@ -212,7 +215,7 @@ static bool take_fragment(io_t *io)
 			return false;
 		}
 	} else if ((marker != RR_NET_FRAG_MORE && marker != RR_NET_FRAG_LAST) ||
-	           io->assembled == NULL || len <= off) {
+	           io->assembled == NULL || len <= off || io->fh.group_id != io->asm_group) {
 		return false;
 	}
 
@@ -238,6 +241,7 @@ static bool take_fragment(io_t *io)
 	}
 
 	item->type = RR_NET_FRAME_CONSENSUS;
+	item->group_id = io->asm_group;
 	item->body = io->assembled;
 	item->body_len = io->asm_total;
 	item->from = io->l->id;

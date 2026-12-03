@@ -273,7 +273,8 @@ static rr_status_t emit_propose(struct rr_server *srv, const uint8_t *buf, size_
 
 static rr_status_t emit_send(struct rr_server *srv, const uint8_t *buf, size_t len)
 {
-	return rr_net_peers_send_aux(srv->net, srv->cur_target, RR_NET_FRAME_CURSOR_UPDATE, buf, len);
+	return rr_net_peers_send_aux(srv->net, RR_SERVER_GROUP_ID, srv->cur_target,
+	                             RR_NET_FRAME_CURSOR_UPDATE, buf, len);
 }
 
 static void flush_leader(struct rr_server *srv)
@@ -394,7 +395,7 @@ rr_status_t rr_srvcur_seek(struct rr_server *srv, uint32_t topic_id, const char 
 		return RR_ERR_DENIED;
 	}
 
-	return rr_net_peers_send_aux(srv->net, rr_consensus_leader_id(srv->consensus),
+	return rr_net_peers_send_aux(srv->net, RR_SERVER_GROUP_ID, rr_consensus_leader_id(srv->consensus),
 	                             RR_NET_FRAME_CURSOR_UPDATE, buf, RR_CURSOR_HEAD_BYTES + n);
 }
 

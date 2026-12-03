@@ -9,9 +9,26 @@ static void net_wake(void *ctx)
 	rr_server_wake(ctx);
 }
 
-static rr_status_t net_recv(void *ctx, int32_t from, const rr_consensus_msg_t *msg)
+/* True for a frame of the one group this node runs. Any other group is dropped and logged. */
+static bool known_group(uint32_t group_id, int32_t from)
+{
+	if (group_id == RR_SERVER_GROUP_ID) {
+		return true;
+	}
+
+	RR_LOG_WARN("a frame of an unknown group is dropped (group = %u, from node = %d)",
+	            (unsigned) group_id, (int) from);
+	return false;
+}
+
+static rr_status_t net_recv(void *ctx, uint32_t group_id, int32_t from,
+                            const rr_consensus_msg_t *msg)
 {
 	struct rr_server *srv = ctx;
+
+	if (!known_group(group_id, from)) {
+		return RR_OK;
+	}
 
 	rr_srvheard_note(srv, from);
 	return rr_consensus_recv(srv->consensus, from, msg);
@@ -42,8 +59,13 @@ int rr_server_net_pending(struct rr_server *srv)
 }
 
 /* The auxiliary node frames: cursors, lease consumers and the extension list of a node. */
-static rr_status_t aux_frame(void *ctx, int32_t from, uint8_t type, const uint8_t *body, size_t len)
+static rr_status_t aux_frame(void *ctx, uint32_t group_id, int32_t from, uint8_t type,
+                             const uint8_t *body, size_t len)
 {
+	if (!known_group(group_id, from)) {
+		return RR_OK;
+	}
+
 	if (type == RR_NET_FRAME_CURSOR_UPDATE) {
 		return rr_srvcur_on_frame(ctx, from, type, body, len);
 	}
@@ -69,7 +91,6 @@ rr_status_t rr_server_net_ensure(struct rr_server *srv)
 	}
 
 	ncfg.node_id = (int32_t) g->node_id;
-	ncfg.group_id = RR_SERVER_GROUP_ID;
 	ncfg.listen_addr = g->listen_addr;
 	ncfg.listen_port = g->listen_port;
 	ncfg.cert_path = g->tls_cert_path;

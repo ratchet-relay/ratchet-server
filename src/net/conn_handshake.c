@@ -97,10 +97,10 @@ static rr_status_t blocking_write(rr_net_conn_t *c, const uint8_t *buf, size_t l
 	return RR_OK;
 }
 
-static rr_status_t send_hello(rr_net_conn_t *c, uint32_t my_id, bool fresh, uint32_t group_id)
+static rr_status_t send_hello(rr_net_conn_t *c, uint32_t my_id, bool fresh)
 {
 	uint8_t frame[RR_NET_FRAME_HEADER_BYTES + RR_NET_HELLO_BYTES];
-	rr_net_hello_t h = {my_id, group_id, fresh};
+	rr_net_hello_t h = {my_id, fresh};
 
 	rr_net_hello_encode(&h, frame + RR_NET_FRAME_HEADER_BYTES);
 	rr_net_frame_header_encode(frame, RR_NET_FRAME_HELLO, frame + RR_NET_FRAME_HEADER_BYTES,
@@ -113,12 +113,12 @@ _Static_assert(RR_NET_HELLO_BYTES == RR_NET_CLIENT_HELLO_BYTES, "one buffer hold
 _Static_assert(RR_NET_CLIENT_HELLO_BYTES <= RR_NET_CLIENT_PREAUTH_MAX,
                "the hello fits before auth");
 
-/* The HELLO that a node answers with: it must come from expect_id in this group. */
-static rr_status_t read_node_hello(rr_net_conn_t *c, int32_t expect_id, uint32_t group_id)
+/* The HELLO that a node answers with: it must come from expect_id. */
+static rr_status_t read_node_hello(rr_net_conn_t *c, int32_t expect_id)
 {
 	uint8_t frame[RR_NET_FRAME_HEADER_BYTES + RR_NET_HELLO_BYTES];
-	rr_net_frame_header_t fh = {0, 0, 0};
-	rr_net_hello_t h = {0, 0, false};
+	rr_net_frame_header_t fh = {0, 0, 0, 0};
+	rr_net_hello_t h = {0, false};
 	rr_status_t st = blocking_read(c, frame, RR_NET_FRAME_HEADER_BYTES);
 
 	if (st == RR_OK) {
@@ -139,9 +139,9 @@ static rr_status_t read_node_hello(rr_net_conn_t *c, int32_t expect_id, uint32_t
 		st = rr_net_hello_decode(frame + RR_NET_FRAME_HEADER_BYTES, RR_NET_HELLO_BYTES, &h);
 	}
 
-	if (st != RR_OK || h.group_id != group_id || h.node_id != (uint32_t) expect_id) {
-		RR_LOG_WARN("the HELLO of node %d names node %u in group %u, not the node that was dialed",
-		            (int) expect_id, (unsigned) h.node_id, (unsigned) h.group_id);
+	if (st != RR_OK || h.node_id != (uint32_t) expect_id) {
+		RR_LOG_WARN("the HELLO of node %d names node %u, not the node that was dialed",
+		            (int) expect_id, (unsigned) h.node_id);
 		return RR_ERR_DENIED;
 	}
 
@@ -236,7 +236,7 @@ static rr_status_t go_live(rr_net_conn_t *c)
 }
 
 rr_status_t rr_net_conn_dial(const rr_net_tls_t *t, const char *host, uint16_t port,
-                             int32_t expect_id, uint32_t my_id, bool my_fresh, uint32_t group_id,
+                             int32_t expect_id, uint32_t my_id, bool my_fresh,
                              uint32_t timeout_ms, rr_net_conn_t **out)
 {
 	rr_socket_t sock;
@@ -285,11 +285,11 @@ rr_status_t rr_net_conn_dial(const rr_net_tls_t *t, const char *host, uint16_t p
 	}
 
 	if (st == RR_OK) {
-		st = send_hello(c, my_id, my_fresh, group_id);
+		st = send_hello(c, my_id, my_fresh);
 	}
 
 	if (st == RR_OK) {
-		st = read_node_hello(c, expect_id, group_id);
+		st = read_node_hello(c, expect_id);
 	}
 
 	if (st == RR_OK) {
@@ -306,14 +306,13 @@ rr_status_t rr_net_conn_dial(const rr_net_tls_t *t, const char *host, uint16_t p
 	return RR_OK;
 }
 
-/* A HELLO: the certificate must carry the name of the node id in it, and the group must match. */
-static rr_status_t accept_node(const rr_net_tls_t *t, rr_net_conn_t *c, const uint8_t *body,
-                               uint32_t group_id)
+/* A HELLO: the certificate must carry the name of the node id in it. */
+static rr_status_t accept_node(const rr_net_tls_t *t, rr_net_conn_t *c, const uint8_t *body)
 {
-	rr_net_hello_t h = {0, 0, false};
+	rr_net_hello_t h = {0, false};
 	rr_status_t st = rr_net_hello_decode(body, RR_NET_HELLO_BYTES, &h);
 
-	if (st == RR_OK && (h.group_id != group_id || h.node_id == 0 || h.node_id > INT32_MAX)) {
+	if (st == RR_OK && (h.node_id == 0 || h.node_id > INT32_MAX)) {
 		st = RR_ERR_INVALID;
 	}
 
@@ -338,12 +337,12 @@ static rr_status_t accept_node(const rr_net_tls_t *t, rr_net_conn_t *c, const ui
 	return st;
 }
 
-rr_status_t rr_net_conn_accept(const rr_net_tls_t *t, rr_socket_t sock, uint32_t group_id,
-                               uint32_t my_id, bool my_fresh, bool allow_clients,
-                               uint32_t timeout_ms, rr_net_accepted_t *out)
+rr_status_t rr_net_conn_accept(const rr_net_tls_t *t, rr_socket_t sock, uint32_t my_id,
+                               bool my_fresh, bool allow_clients, uint32_t timeout_ms,
+                               rr_net_accepted_t *out)
 {
 	rr_net_conn_t *c = conn_new(t, sock);
-	rr_net_frame_header_t fh = {0, 0, 0};
+	rr_net_frame_header_t fh = {0, 0, 0, 0};
 	uint8_t frame[RR_NET_FRAME_HEADER_BYTES + RR_NET_HELLO_BYTES];
 	rr_status_t st = c != NULL ? rr_socket_set_timeout(&c->sock, timeout_ms) : RR_ERR_NOMEM;
 
@@ -370,10 +369,10 @@ rr_status_t rr_net_conn_accept(const rr_net_tls_t *t, rr_socket_t sock, uint32_t
 
 	if (st == RR_OK && fh.type == RR_NET_FRAME_HELLO) {
 		out->kind = RR_NET_ACCEPT_NODE;
-		st = accept_node(t, c, frame + RR_NET_FRAME_HEADER_BYTES, group_id);
+		st = accept_node(t, c, frame + RR_NET_FRAME_HEADER_BYTES);
 
 		if (st == RR_OK) {
-			st = send_hello(c, my_id, my_fresh, group_id);
+			st = send_hello(c, my_id, my_fresh);
 		}
 	} else if (st == RR_OK && !allow_clients) {
 		st = RR_ERR_DENIED;

@@ -35,6 +35,7 @@
 typedef struct rr_net_out {
 	struct rr_net_out *next;
 	size_t len;
+	uint32_t group_id; /* used by the fragment headers */
 	bool frag;
 	uint8_t data[];
 } rr_net_out_t;
@@ -46,6 +47,7 @@ typedef struct rr_net_out {
 typedef struct rr_net_in {
 	struct rr_net_in *next;
 	uint8_t type;
+	uint32_t group_id;
 	int32_t from;
 	uint8_t *body;
 	size_t body_len;
@@ -93,7 +95,6 @@ void rr_net_peers_tls_free(rr_net_peers_t *p);
 
 struct rr_net_peers {
 	int32_t node_id;
-	uint32_t group_id;
 	uint64_t queue_bytes;
 	uint32_t frame_bytes;  /* the largest chunk of a fragment this node sends */
 	rr_net_tls_ref_t *tls; /* replaced by rr_net_peers_reload_tls. Take it with _acquire. */

@@ -49,7 +49,7 @@ static rr_net_conn_t *dial_once(rr_net_link_t *l)
 	}
 
 	rr_status_t st = rr_net_conn_dial(&tls->tls, l->host, l->port, l->id, (uint32_t) p->node_id,
-	                                  atomic_load(&p->fresh), p->group_id, RR_NET_CONNECT_MS, &c);
+	                                  atomic_load(&p->fresh), RR_NET_CONNECT_MS, &c);
 
 	rr_net_tls_ref_release(tls);
 

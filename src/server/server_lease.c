@@ -133,7 +133,8 @@ static void b_flush(builder_t *b)
 
 	if (rr_lease_head_encode(b->op, b->count, b->srv->lease_buf) == RR_OK) {
 		rr_status_t st =
-		    rr_net_peers_send_aux(b->srv->net, b->to, b->type, b->srv->lease_buf, b->len);
+		    rr_net_peers_send_aux(b->srv->net, RR_SERVER_GROUP_ID, b->to, b->type, b->srv->lease_buf,
+		                          b->len);
 
 		if (st != RR_OK) {
 			RR_LOG_WARN("cannot send the leases to node %d, status %d", (int) b->to, (int) st);

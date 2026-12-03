@@ -119,8 +119,8 @@ void rr_srvhealth_report_tick(struct rr_server *srv)
 			continue;
 		}
 
-		rr_status_t st = rr_net_peers_send_aux(srv->net, members[i].id, RR_NET_FRAME_NODE_HEALTH,
-		                                       body, sizeof(body));
+		rr_status_t st = rr_net_peers_send_aux(srv->net, RR_SERVER_GROUP_ID, members[i].id,
+		                                       RR_NET_FRAME_NODE_HEALTH, body, sizeof(body));
 
 		if (st != RR_OK) {
 			RR_LOG_DEBUG("cannot queue the health state for node %d, status %d",

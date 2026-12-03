@@ -108,7 +108,8 @@ void rr_srvextl_tick(struct rr_server *srv)
 		return;
 	}
 
-	rr_status_t st = rr_net_peers_send_aux(srv->net, leader, RR_NET_FRAME_EXT_LOADED, body, len);
+	rr_status_t st =
+	    rr_net_peers_send_aux(srv->net, RR_SERVER_GROUP_ID, leader, RR_NET_FRAME_EXT_LOADED, body, len);
 
 	if (st != RR_OK) {
 		RR_LOG_DEBUG("cannot queue the extension list for node %d, status %d", (int) leader,

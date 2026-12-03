@@ -67,7 +67,8 @@ static rr_status_t enqueue(rr_net_peers_t *p, rr_net_link_t *l, rr_net_out_t *o)
 	return RR_OK;
 }
 
-rr_status_t rr_net_peers_send(rr_net_peers_t *p, int32_t to, const rr_consensus_msg_t *msg)
+rr_status_t rr_net_peers_send(rr_net_peers_t *p, uint32_t group_id, int32_t to,
+                              const rr_consensus_msg_t *msg)
 {
 	rr_net_link_t *l = rr_net_find_link(p, to);
 	size_t size = 0;
@@ -88,6 +89,7 @@ rr_status_t rr_net_peers_send(rr_net_peers_t *p, int32_t to, const rr_consensus_
 
 	o->next = NULL;
 	o->frag = frag;
+	o->group_id = group_id;
 
 	if (rr_net_msg_encode(msg, o->data + head, size, &len) != RR_OK) {
 		rr_free(o);
@@ -97,14 +99,15 @@ rr_status_t rr_net_peers_send(rr_net_peers_t *p, int32_t to, const rr_consensus_
 	o->len = head + len;
 
 	if (!frag) {
-		rr_net_frame_header_encode(o->data, RR_NET_FRAME_CONSENSUS, o->data + head, (uint32_t) len);
+		rr_net_frame_header_encode_group(o->data, group_id, RR_NET_FRAME_CONSENSUS, o->data + head,
+		                                 (uint32_t) len);
 	}
 
 	return enqueue(p, l, o);
 }
 
-rr_status_t rr_net_peers_send_aux(rr_net_peers_t *p, int32_t to, uint8_t type, const uint8_t *body,
-                                  size_t len)
+rr_status_t rr_net_peers_send_aux(rr_net_peers_t *p, uint32_t group_id, int32_t to, uint8_t type,
+                                  const uint8_t *body, size_t len)
 {
 	rr_net_link_t *l = rr_net_find_link(p, to);
 
@@ -121,9 +124,11 @@ rr_status_t rr_net_peers_send_aux(rr_net_peers_t *p, int32_t to, uint8_t type, c
 
 	o->next = NULL;
 	o->frag = false;
+	o->group_id = group_id;
 	o->len = RR_NET_FRAME_HEADER_BYTES + len;
 	memcpy(o->data + RR_NET_FRAME_HEADER_BYTES, body, len);
-	rr_net_frame_header_encode(o->data, type, o->data + RR_NET_FRAME_HEADER_BYTES, (uint32_t) len);
+	rr_net_frame_header_encode_group(o->data, group_id, type, o->data + RR_NET_FRAME_HEADER_BYTES,
+	                                 (uint32_t) len);
 	return enqueue(p, l, o);
 }
 
@@ -216,9 +221,10 @@ rr_status_t rr_net_peers_drain(rr_net_peers_t *p, size_t max, rr_net_recv_fn fn,
 		rr_status_t st = RR_OK;
 
 		if (item->type == RR_NET_FRAME_CONSENSUS) {
-			st = fn(ctx, item->from, &item->decoded.msg);
+			st = fn(ctx, item->group_id, item->from, &item->decoded.msg);
 		} else if (p->aux_fn != NULL) {
-			st = p->aux_fn(p->aux_ctx, item->from, item->type, item->body, item->body_len);
+			st = p->aux_fn(p->aux_ctx, item->group_id, item->from, item->type, item->body,
+			               item->body_len);
 		}
 
 		int32_t from = item->from;
