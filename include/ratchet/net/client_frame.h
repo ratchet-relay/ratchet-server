@@ -549,6 +549,50 @@ void rr_net_member_ok_encode(uint32_t request_id, int32_t node_id,
 rr_status_t rr_net_member_ok_decode(const uint8_t *body, size_t len, uint32_t *request_id,
                                     int32_t *node_id);
 
+typedef struct rr_net_found_node {
+	uint16_t port; /* not 0 */
+	char host[RR_NET_MEMBER_HOST_MAX + 1];
+} rr_net_found_node_t;
+
+typedef struct rr_net_found_prepare {
+	uint32_t request_id;
+	uint8_t voters; /* 3 or 5, at most count */
+	uint8_t count;  /* RR_NET_FOUND_NODES_MIN to RR_NET_FOUND_NODES_MAX */
+	rr_net_found_node_t nodes[RR_NET_FOUND_NODES_MAX];
+} rr_net_found_prepare_t;
+
+/* Most bytes of a FOUND_PREPARE body. */
+#define RR_NET_FOUND_PREPARE_MAX                                                                   \
+	(RR_NET_FOUND_PREPARE_FIXED +                                                                  \
+	 RR_NET_FOUND_NODES_MAX * (RR_NET_FOUND_NODE_FIXED + RR_NET_MEMBER_HOST_MAX))
+
+/*
+ * FOUND_PREPARE. out has RR_NET_FOUND_PREPARE_MAX bytes. RR_ERR_INVALID for a voter count other
+ * than 3 or 5 or above the node count, a node count outside 3 to 16, a bad address (as MEMBER_ADD)
+ * or an address that is listed twice.
+ */
+rr_status_t rr_net_found_prepare_encode(const rr_net_found_prepare_t *m, uint8_t *out, size_t *len);
+
+/* RR_ERR_CORRUPT for a wrong length or any rule above. */
+rr_status_t rr_net_found_prepare_decode(const uint8_t *body, size_t len,
+                                        rr_net_found_prepare_t *out);
+
+/* The digest that FOUND_COMMIT carries for an encoded FOUND_PREPARE body (len at least 4). */
+uint32_t rr_net_found_digest(const uint8_t *prepare_body, size_t len);
+
+void rr_net_found_commit_encode(uint32_t request_id, uint32_t digest,
+                                uint8_t out[RR_NET_FOUND_COMMIT_BYTES]);
+
+/* RR_ERR_CORRUPT for a wrong length. */
+rr_status_t rr_net_found_commit_decode(const uint8_t *body, size_t len, uint32_t *request_id,
+                                       uint32_t *digest);
+
+/* FOUND_ABORT and FOUND_OK: the request id only. out has RR_NET_FOUND_ID_BYTES bytes. */
+void rr_net_found_id_encode(uint32_t request_id, uint8_t out[RR_NET_FOUND_ID_BYTES]);
+
+/* RR_ERR_CORRUPT for a wrong length. */
+rr_status_t rr_net_found_id_decode(const uint8_t *body, size_t len, uint32_t *request_id);
+
 /* Only the fixed part of EXT_COMMAND_OK, for a caller that writes the reply in place. */
 void rr_net_ext_command_ok_head_encode(uint32_t request_id, uint32_t code, size_t text_len,
                                        size_t reply_len, uint8_t out[RR_NET_EXT_COMMAND_OK_FIXED]);

@@ -208,6 +208,18 @@
  *   MEMBER_OK:       request id (4), node id (4). The reply to all three, sent when the leader has
  *                    accepted the change, not when it is committed: NODE_LIST shows the result. The
  *                    node id is the one that the leader derived from the address.
+ *   FOUND_PREPARE:   request id (4), voter count (1: 3 or 5), node count (1: 3 to 16), then per node
+ *                    port (2), host length (1), host (as in MEMBER_ADD). The first voter count nodes
+ *                    are voters, the rest learners. Admin on "*", only to a node that is forming:
+ *                    another node answers NOT_FORMING. The node must be in the list
+ *                    (SELF_NOT_IN_LIST) and hold it until FOUND_COMMIT or FOUND_ABORT, or until
+ *                    start_cluster_timeout passes.
+ *   FOUND_COMMIT:    request id (4), digest (4: CRC32C of FOUND_PREPARE after its request id). The
+ *                    node saves the held list and starts as a member. No held list, or another
+ *                    digest, gives FOUND_MISMATCH.
+ *   FOUND_ABORT:     request id (4). The node drops a held list and stays forming. Always accepted
+ *                    by a forming node.
+ *   FOUND_OK:        request id (4). The reply to the three FOUND requests.
  *   PONG:            token (8). A node that sends no PING counts any frame as a sign of life. With
  *                    [server] client_keepalive_ms above 0 the node sends a PING to a connection
  *                    that was silent for that long, and closes it after three times that long.
@@ -276,6 +288,17 @@
 #define RR_NET_MEMBER_CHANGE_FIXED 7u
 #define RR_NET_MEMBER_OK_BYTES 8u
 #define RR_NET_MEMBER_HOST_MAX 63u
+
+/*
+ * FOUND frames. The tool sends them to every named node. The node limit equals the largest group
+ * (16 members); the voter counts are the supported ones (3 or 5).
+ */
+#define RR_NET_FOUND_NODES_MAX 16u
+#define RR_NET_FOUND_NODES_MIN 3u
+#define RR_NET_FOUND_PREPARE_FIXED 6u
+#define RR_NET_FOUND_NODE_FIXED 3u
+#define RR_NET_FOUND_COMMIT_BYTES 8u
+#define RR_NET_FOUND_ID_BYTES 4u
 
 /* Flag bits of MEMBER_ADD. */
 #define RR_NET_MEMBER_READ_ONLY 1u
@@ -455,7 +478,11 @@ typedef enum rr_net_frame_type {
 	RR_NET_FRAME_MEMBER_ADD = 63,      /* request: add a node to the group */
 	RR_NET_FRAME_MEMBER_PROMOTE = 64,  /* request: make a caught-up member a voter */
 	RR_NET_FRAME_MEMBER_REMOVE = 65,   /* request: remove a node from the group */
-	RR_NET_FRAME_MEMBER_OK = 66        /* the reply to the three MEMBER requests */
+	RR_NET_FRAME_MEMBER_OK = 66,       /* the reply to the three MEMBER requests */
+	RR_NET_FRAME_FOUND_PREPARE = 67,   /* request: hold a member list on a forming node */
+	RR_NET_FRAME_FOUND_COMMIT = 68,    /* request: save the held list and start as a member */
+	RR_NET_FRAME_FOUND_ABORT = 69,     /* request: drop the held list */
+	RR_NET_FRAME_FOUND_OK = 70         /* the reply to the three FOUND requests */
 } rr_net_frame_type_t;
 
 /* Codes of an ERROR frame. Codes marked retry may succeed when the client tries again. */
@@ -490,7 +517,11 @@ typedef enum rr_net_error_code {
 	RR_NET_ERR_NOT_MEMBER = 28,    /* the node is not a member */
 	RR_NET_ERR_NOT_CAUGHT_UP = 29, /* retry later: the node has not caught up with the log */
 	RR_NET_ERR_MEMBER_IS_LEADER = 30, /* the leader cannot be removed: retry after another leads */
-	RR_NET_ERR_MEMBER_ID_CONFLICT = 31 /* another member has the id of this address */
+	RR_NET_ERR_MEMBER_ID_CONFLICT = 31, /* another member has the id of this address */
+	RR_NET_ERR_FORMING = 32,            /* retry later: this node waits to be founded */
+	RR_NET_ERR_NOT_FORMING = 33,        /* a FOUND request to a node that is already a member */
+	RR_NET_ERR_SELF_NOT_IN_LIST = 34,   /* the address of this node is not in the member list */
+	RR_NET_ERR_FOUND_MISMATCH = 35      /* FOUND_COMMIT without a held list, or another list */
 } rr_net_error_code_t;
 
 #endif

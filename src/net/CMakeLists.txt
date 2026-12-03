@@ -3,6 +3,7 @@ add_library(rr_net STATIC
 	client_consume_frame.c
 	client_frame.c
 	client_health_frame.c
+	client_found_frame.c
 	client_member_frame.c
 	client_list_frame.c
 	client_drop_frame.c
