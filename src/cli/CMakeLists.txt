@@ -1,5 +1,6 @@
-add_library(rr_cli_common STATIC cli_common.c cli_parse.c)
+add_library(rr_cli_common STATIC cli_args.c cli_common.c cli_parse.c)
 target_link_libraries(rr_cli_common PUBLIC rr_client rr_flags)
+target_compile_definitions(rr_cli_common PRIVATE RR_CLI_VERSION="${PROJECT_VERSION}")
 
 add_executable(rr_topic rr_topic.c rr_topic_create.c rr_topic_list.c rr_topic_drop.c rr_topic_alter.c rr_topic_ext.c rr_topic_sample.c)
 target_link_libraries(rr_topic PRIVATE rr_cli_common)

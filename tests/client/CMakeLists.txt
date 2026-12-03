@@ -10,6 +10,11 @@ add_dependencies(test_client ext_test_commands ext_test_validate)
 add_test(NAME client COMMAND test_client)
 set_tests_properties(client PROPERTIES TIMEOUT 120)
 
+add_executable(test_cli_args test_cli_args.c)
+target_include_directories(test_cli_args PRIVATE ${CMAKE_SOURCE_DIR}/src/cli)
+target_link_libraries(test_cli_args PRIVATE rr_cli_common)
+add_test(NAME cli_args COMMAND test_cli_args)
+
 add_executable(test_rr_topic test_rr_topic.c ../net/testclient.c)
 target_compile_definitions(test_rr_topic PRIVATE RR_TOPIC_PATH="$<TARGET_FILE:rr_topic>")
 target_link_libraries(test_rr_topic PRIVATE rr_testcluster rr_client)

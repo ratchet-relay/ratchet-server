@@ -21,8 +21,15 @@ enum {
 	CLI_OPT_CA,
 	CLI_OPT_SERVER_ID,
 	CLI_OPT_TIMEOUT,
+	CLI_OPT_VERSION,
 	CLI_OPT_FIRST_FREE
 };
+
+/*
+ * Short letters of the common options: -h help, -v version, -H host, -p port, -t timeout, -c cert,
+ * -k key, -A ca, -s server-id. A tool must not reuse them for another meaning.
+ */
+#define CLI_COMMON_SHORT "hvH:p:t:c:k:A:s:"
 
 /* The connection options as long options. Put this in the long option table of a tool. */
 #define CLI_COMMON_LONG_OPTIONS                                                                    \
@@ -32,6 +39,7 @@ enum {
 	    {"key", required_argument, NULL, CLI_OPT_KEY},                                             \
 	    {"ca", required_argument, NULL, CLI_OPT_CA},                                               \
 	    {"server-id", required_argument, NULL, CLI_OPT_SERVER_ID},                                 \
+	    {"version", no_argument, NULL, CLI_OPT_VERSION},                                           \
 	{                                                                                              \
 		"timeout", required_argument, NULL, CLI_OPT_TIMEOUT                                        \
 	}
@@ -51,6 +59,23 @@ void cli_conn_opts_init(cli_conn_opts_t *o);
 /* Handle a CLI_OPT_* code. Returns 1 when taken, 0 when it is not a common one, -1 on a bad value.
  */
 int cli_conn_opts_take(cli_conn_opts_t *o, int code, const char *arg);
+
+/*
+ * Refuse the space form of a long option that takes a value. Scans argv[1..] up to "--" and
+ * prints an error that shows the = form for an element like "--host" with no "=" (an unambiguous
+ * prefix of a long option counts). Returns CLI_EXIT_OK or CLI_EXIT_USAGE. Call before cli_getopt.
+ */
+int cli_args_check(const char *prog, int argc, char *const *argv, const struct option *opts);
+
+/*
+ * getopt_long with the common short letters (CLI_COMMON_SHORT) plus extra_short. A common short
+ * letter returns the code of its long option (-H gives CLI_OPT_HOST, -v gives CLI_OPT_VERSION),
+ * and -h returns 'h'. Everything else is as getopt_long.
+ */
+int cli_getopt(int argc, char *const *argv, const char *extra_short, const struct option *opts);
+
+/* Print "<prog> <version>" to stdout. */
+void cli_print_version(const char *prog);
 
 /* The long name of the option with this code, for an error message. */
 const char *cli_option_name(const struct option *opts, int code);
