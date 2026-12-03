@@ -24,7 +24,7 @@
 static const rr_config_key_t keys[] = {
     G("cluster", "peer", RR_CFG_PEERS, peers),
     G("cluster", "peer_queue_bytes", RR_CFG_SIZE, peer_queue_bytes),
-    G("cluster", "start_cluster_timeout", RR_CFG_DURATION_MS, start_cluster_timeout_ms),
+    G("cluster", "prepare_hold_timeout", RR_CFG_DURATION_MS, prepare_hold_timeout_ms),
     G("cluster", "bootstrap", RR_CFG_BOOL, bootstrap),
     G("cluster", "max_inflight_appends", RR_CFG_U32, max_inflight_appends),
     G("cluster", "max_frame_bytes", RR_CFG_SIZE, max_frame_bytes),

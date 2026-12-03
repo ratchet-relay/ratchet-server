@@ -16,15 +16,23 @@
 #define TC_ADMIN "spiffe://rr.test/admin"
 #define TC_USER "spiffe://rr.test/user"
 
-/* Slot TC_NODES is the joiner of tc_start_joiner. */
-extern uint16_t tc_ports[TC_NODES + 1];
-extern rr_server_t *tc_srv[TC_NODES + 1];
+/* Slot TC_NODES is the joiner of tc_start_joiner. tc_start_forming uses up to TC_SLOTS slots. */
+#define TC_SLOTS 6
+extern uint16_t tc_ports[TC_SLOTS];
+extern rr_server_t *tc_srv[TC_SLOTS];
 
 /* Remove the old files under root and make the certificates. Returns 0 on success. */
 int tc_setup(const char *root);
 
 /* Start the servers on free ports. Returns 0 on success. */
 int tc_start(void);
+
+/*
+ * Start nodes clustered servers (1 to TC_SLOTS) with no saved list, no peer and no bootstrap: they
+ * wait in the forming state. A node that is founded is destroyed and created again by its thread.
+ * Returns 0 on success.
+ */
+int tc_start_forming(int nodes);
 
 /*
  * Start a fourth server, node 4, with no bootstrap and the three nodes as seeds. It waits to be

@@ -4,6 +4,8 @@ add_library(rr_client SHARED
 	client_connect.c
 	client_error.c
 	client_ext.c
+	client_found.c
+	client_found_wait.c
 	client_health.c
 	client_member.c
 	client_node.c
@@ -21,6 +23,7 @@ add_library(rr_client SHARED
 	../net/client_sample_frame.c
 	../net/client_drop_frame.c
 	../net/client_ext_frame.c
+	../net/client_found_frame.c
 	../net/client_txn_frame.c
 	../net/frame.c)
 

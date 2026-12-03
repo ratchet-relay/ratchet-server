@@ -11,13 +11,17 @@
 #include "ratchet/platform/socket.h"
 #include "ratchet/platform/thread.h"
 
-#define ALL_NODES (TC_NODES + 1)
+#define ALL_NODES TC_SLOTS
+#define FOUND_RESTART_US 300000ull
 
 uint16_t tc_ports[ALL_NODES];
 rr_server_t *tc_srv[ALL_NODES];
 
 static rr_config_t cfgs[ALL_NODES];
 static rr_thread_t threads[ALL_NODES];
+static int slot_index[ALL_NODES];
+static int active_nodes = TC_NODES;
+static bool forming;
 static char root[128];
 static rr_mutex_t state_mu;
 static atomic_bool stopping;
@@ -138,7 +142,7 @@ static void make_config(int i)
 
 	rr_config_defaults(c);
 	g = &c->global;
-	g->bootstrap = i < TC_NODES;
+	g->bootstrap = !forming && i < TC_NODES;
 	g->node_id = (uint32_t) i + 1;
 	g->encryption_enabled = false;
 	c->topic_defaults.encryption_enabled = false;
@@ -157,7 +161,7 @@ static void make_config(int i)
 	snprintf(g->data_dir, sizeof(g->data_dir), "%s/n%d/topics", root, i + 1);
 	snprintf(g->datadir, sizeof(g->datadir), "%s/n%d", root, i + 1);
 
-	for (int j = 0; j < TC_NODES; j++) {
+	for (int j = 0; j < TC_NODES && !forming; j++) {
 		if (j != i) {
 			g->peers[k].id = j + 1;
 			snprintf(g->peers[k].host, sizeof(g->peers[k].host), "127.0.0.1");
@@ -170,13 +174,45 @@ static void make_config(int i)
 	g->server_role = RR_ROLE_CLUSTERED;
 }
 
+/* A founded node is destroyed and created again after the grace time, as rrd does. */
+static rr_status_t restart_founded(int i, uint64_t *since_us)
+{
+	uint64_t now = 0;
+	rr_status_t st = rr_clock_monotonic_us(&now);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	if (*since_us == 0) {
+		*since_us = now;
+		return RR_OK;
+	}
+
+	if (now - *since_us < FOUND_RESTART_US) {
+		return RR_OK;
+	}
+
+	rr_server_destroy(tc_srv[i]);
+	tc_srv[i] = NULL;
+	*since_us = 0;
+	return rr_server_create(&cfgs[i], &tc_srv[i]);
+}
+
 static void *run_main(void *arg)
 {
+	int i = *(int *) arg;
+	uint64_t found_us = 0;
 	rr_status_t st = RR_OK;
 
 	while (st == RR_OK && !atomic_load(&stopping)) {
 		rr_mutex_lock(&state_mu);
-		st = rr_server_tick(arg);
+		st = rr_server_tick(tc_srv[i]);
+
+		if (st == RR_OK && rr_server_founded(tc_srv[i])) {
+			st = restart_founded(i, &found_us);
+		}
+
 		rr_mutex_unlock(&state_mu);
 		rr_clock_sleep_ms(1);
 	}
@@ -184,23 +220,25 @@ static void *run_main(void *arg)
 	return (void *) (long) st;
 }
 
-int tc_start(void)
+static int start_nodes(int count)
 {
+	active_nodes = count;
 	atomic_store(&stopping, false);
 
 	if (rr_mutex_init(&state_mu) != RR_OK) {
 		return 1;
 	}
 
-	for (int i = 0; i < TC_NODES; i++) {
+	for (int i = 0; i < count; i++) {
 		tc_ports[i] = tc_free_port();
+		slot_index[i] = i;
 
 		if (issue_node(i) != 0) {
 			return 1;
 		}
 	}
 
-	for (int i = 0; i < TC_NODES; i++) {
+	for (int i = 0; i < count; i++) {
 		make_config(i);
 
 		if (rr_dir_create_all(cfgs[i].global.txlog_dir) != RR_OK ||
@@ -210,8 +248,8 @@ int tc_start(void)
 		}
 	}
 
-	for (int i = 0; i < TC_NODES; i++) {
-		if (rr_thread_create(&threads[i], run_main, tc_srv[i]) != RR_OK) {
+	for (int i = 0; i < count; i++) {
+		if (rr_thread_create(&threads[i], run_main, &slot_index[i]) != RR_OK) {
 			return 1;
 		}
 	}
@@ -219,10 +257,27 @@ int tc_start(void)
 	return 0;
 }
 
+int tc_start(void)
+{
+	forming = false;
+	return start_nodes(TC_NODES);
+}
+
+int tc_start_forming(int nodes)
+{
+	if (nodes < 1 || nodes > TC_SLOTS) {
+		return 1;
+	}
+
+	forming = true;
+	return start_nodes(nodes);
+}
+
 int tc_start_joiner(void)
 {
 	int i = TC_NODES;
 
+	slot_index[i] = i;
 	tc_ports[i] = tc_free_port();
 
 	if (issue_node(i) != 0) {
@@ -234,7 +289,7 @@ int tc_start_joiner(void)
 	if (rr_dir_create_all(cfgs[i].global.txlog_dir) != RR_OK ||
 	    rr_dir_create_all(cfgs[i].global.data_dir) != RR_OK ||
 	    rr_server_create(&cfgs[i], &tc_srv[i]) != RR_OK ||
-	    rr_thread_create(&threads[i], run_main, tc_srv[i]) != RR_OK) {
+	    rr_thread_create(&threads[i], run_main, &slot_index[i]) != RR_OK) {
 		return 1;
 	}
 
@@ -244,12 +299,15 @@ int tc_start_joiner(void)
 void tc_stop(void)
 {
 	atomic_store(&stopping, true);
+	rr_mutex_lock(&state_mu);
 
 	for (int i = 0; i < ALL_NODES; i++) {
 		if (tc_srv[i] != NULL) {
 			rr_server_stop(tc_srv[i]);
 		}
 	}
+
+	rr_mutex_unlock(&state_mu);
 
 	for (int i = 0; i < ALL_NODES; i++) {
 		if (tc_srv[i] != NULL) {
@@ -268,7 +326,7 @@ int tc_leader(void)
 
 	rr_mutex_lock(&state_mu);
 
-	for (int i = 0; i < TC_NODES && found < 0; i++) {
+	for (int i = 0; i < active_nodes && found < 0; i++) {
 		if (tc_srv[i] != NULL && rr_server_is_leader(tc_srv[i])) {
 			found = i;
 		}

@@ -213,7 +213,7 @@
  *                    are voters, the rest learners. Admin on "*", only to a node that is forming:
  *                    another node answers NOT_FORMING. The node must be in the list
  *                    (SELF_NOT_IN_LIST) and hold it until FOUND_COMMIT or FOUND_ABORT, or until
- *                    start_cluster_timeout passes.
+ *                    prepare_hold_timeout passes.
  *   FOUND_COMMIT:    request id (4), digest (4: CRC32C of FOUND_PREPARE after its request id). The
  *                    node saves the held list and starts as a member. No held list, or another
  *                    digest, gives FOUND_MISMATCH.

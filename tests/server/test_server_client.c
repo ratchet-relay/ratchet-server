@@ -5456,7 +5456,7 @@ static int start_forming(int n)
 		CHECK(rr_dir_create_all(cfgs[i].global.data_dir) == RR_OK);
 	}
 
-	cfgs[0].global.start_cluster_timeout_ms = 1000;
+	cfgs[0].global.prepare_hold_timeout_ms = 1000;
 
 	for (int i = 0; i < n; i++) {
 		CHECK(rr_server_create(&cfgs[i], &srv[i]) == RR_OK);
@@ -5515,7 +5515,7 @@ static int test_found(void)
 	CHECK(found_abort(&admin, 9, &r) == 0 && is_found_ok(&r, 9));
 	CHECK(found_commit(&admin, 10, digest, &r) == 0 && is_error(&r, 10, RR_NET_ERR_FOUND_MISMATCH));
 
-	/* A held list is dropped after start_cluster_timeout (1 s on this node). */
+	/* A held list is dropped after prepare_hold_timeout (1 s on this node). */
 	CHECK(found_prepare(&admin, &m, &digest, &r) == 0 && is_found_ok(&r, 7));
 	sleep_ms(1600);
 	CHECK(found_commit(&admin, 11, digest, &r) == 0 && is_error(&r, 11, RR_NET_ERR_FOUND_MISMATCH));

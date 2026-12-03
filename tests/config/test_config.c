@@ -598,22 +598,22 @@ static int test_role_zone_tags(void)
 	CHECK(load(text, "/d") == RR_OK && strlen(cfg.global.tags[0]) == RR_TAG_MAX);
 
 	rr_config_defaults(&cfg);
-	CHECK(cfg.global.start_cluster_timeout_ms == 60000);
-	snprintf(text, sizeof(text), "%s[cluster]\nstart_cluster_timeout = 5s\n", base);
+	CHECK(cfg.global.prepare_hold_timeout_ms == 60000);
+	snprintf(text, sizeof(text), "%s[cluster]\nprepare_hold_timeout = 5s\n", base);
 	CHECK(load(text, "/d") == RR_OK);
 	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
-	CHECK(cfg.global.start_cluster_timeout_ms == 5000);
+	CHECK(cfg.global.prepare_hold_timeout_ms == 5000);
 
-	const char *bad_timeout[] = {"start_cluster_timeout = 999ms", "start_cluster_timeout = 2h"};
+	const char *bad_timeout[] = {"prepare_hold_timeout = 999ms", "prepare_hold_timeout = 2h"};
 
 	for (size_t i = 0; i < sizeof(bad_timeout) / sizeof(bad_timeout[0]); i++) {
 		snprintf(text, sizeof(text), "%s[cluster]\n%s\n", base, bad_timeout[i]);
 		CHECK(load(text, "/d") == RR_OK);
 		CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
-		CHECK(strstr(err, "start_cluster_timeout = ") != NULL);
+		CHECK(strstr(err, "prepare_hold_timeout = ") != NULL);
 	}
 
-	CHECK(rr_config_reload_class("cluster", "start_cluster_timeout") == RR_RELOAD_RESTART);
+	CHECK(rr_config_reload_class("cluster", "prepare_hold_timeout") == RR_RELOAD_RESTART);
 	CHECK(rr_config_reload_class("server", "server_role") == RR_RELOAD_RESTART);
 	CHECK(rr_config_reload_class("server", "zone") == RR_RELOAD_RESTART);
 	CHECK(rr_config_reload_class("server", "tags") == RR_RELOAD_RESTART);

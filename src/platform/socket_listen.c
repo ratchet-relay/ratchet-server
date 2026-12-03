@@ -1,4 +1,5 @@
 #include <errno.h>
+#include <fcntl.h>
 #include <netdb.h>
 #include <poll.h>
 #include <stdio.h>
@@ -37,7 +38,8 @@ rr_status_t rr_socket_listen(const char *addr, uint16_t port, rr_socket_t *out)
 			continue;
 		}
 
-		if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) == 0 &&
+		if (fcntl(fd, F_SETFD, FD_CLOEXEC) == 0 &&
+		    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) == 0 &&
 		    bind(fd, ai->ai_addr, ai->ai_addrlen) == 0 && listen(fd, LISTEN_BACKLOG) == 0) {
 			out->fd = fd;
 			st = RR_OK;

@@ -86,9 +86,9 @@ static void do_prepare(struct rr_server *srv, client_req_t *req, uint32_t reques
 
 	*srv->found_hold = m;
 	srv->found_digest = rr_net_found_digest(req->body, req->len);
-	srv->found_deadline_us = now + srv->cfg.global.start_cluster_timeout_ms * 1000ull;
-	RR_LOG_INFO("holding a member list of %u nodes (start_cluster_timeout = %llu ms)",
-	            (unsigned) m.count, (unsigned long long) srv->cfg.global.start_cluster_timeout_ms);
+	srv->found_deadline_us = now + srv->cfg.global.prepare_hold_timeout_ms * 1000ull;
+	RR_LOG_INFO("holding a member list of %u nodes (prepare_hold_timeout = %llu ms)",
+	            (unsigned) m.count, (unsigned long long) srv->cfg.global.prepare_hold_timeout_ms);
 	reply_ok(req, request_id);
 }
 
@@ -189,7 +189,7 @@ void rr_srvfound_tick(struct rr_server *srv)
 	}
 
 	RR_LOG_WARN("the member list was dropped: no FOUND_COMMIT came in time "
-	            "(start_cluster_timeout = %llu ms)",
-	            (unsigned long long) srv->cfg.global.start_cluster_timeout_ms);
+	            "(prepare_hold_timeout = %llu ms)",
+	            (unsigned long long) srv->cfg.global.prepare_hold_timeout_ms);
 	rr_srvfound_drop(srv);
 }

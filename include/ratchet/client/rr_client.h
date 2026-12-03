@@ -59,12 +59,17 @@ typedef enum rrc_server_error {
 	RRC_SRV_EXT_MISSING = 23,      /* an extension is not loaded on a node */
 	RRC_SRV_EXT_UNKNOWN_OP = 24,   /* no such extension or op, or not enabled on the topic */
 	RRC_SRV_EXT_FAILED = 25, /* an extension of the topic failed on this node: publishes refused */
-	RRC_SRV_NOT_ACCEPTING = 26, /* this node takes no clients without admin or monitor: try another */
-	RRC_SRV_MEMBER_EXISTS = 27, /* the node is already a member */
-	RRC_SRV_NOT_MEMBER = 28,    /* the node is not a member */
-	RRC_SRV_NOT_CAUGHT_UP = 29, /* retry later: the node has not caught up with the log */
-	RRC_SRV_MEMBER_IS_LEADER = 30, /* the leader cannot be removed: retry after another leads */
-	RRC_SRV_MEMBER_ID_CONFLICT = 31 /* another member has the node id of this address */
+	RRC_SRV_NOT_ACCEPTING =
+	    26, /* this node takes no clients without admin or monitor: try another */
+	RRC_SRV_MEMBER_EXISTS = 27,      /* the node is already a member */
+	RRC_SRV_NOT_MEMBER = 28,         /* the node is not a member */
+	RRC_SRV_NOT_CAUGHT_UP = 29,      /* retry later: the node has not caught up with the log */
+	RRC_SRV_MEMBER_IS_LEADER = 30,   /* the leader cannot be removed: retry after another leads */
+	RRC_SRV_MEMBER_ID_CONFLICT = 31, /* another member has the node id of this address */
+	RRC_SRV_FORMING = 32,            /* retry later: the node waits to be founded */
+	RRC_SRV_NOT_FORMING = 33,        /* a FOUND request to a node that is already a member */
+	RRC_SRV_SELF_NOT_IN_LIST = 34,   /* the address of the node is not in the member list */
+	RRC_SRV_FOUND_MISMATCH = 35      /* FOUND_COMMIT without a held list, or another list */
 } rrc_server_error_t;
 
 typedef struct rrc_conn rrc_conn_t;
@@ -412,6 +417,53 @@ rrc_status_t rrc_node_add(rrc_conn_t *conn, const char *host, uint16_t port, int
                           int32_t *node_id);
 rrc_status_t rrc_node_promote(rrc_conn_t *conn, const char *host, uint16_t port, int32_t *node_id);
 rrc_status_t rrc_node_drop(rrc_conn_t *conn, const char *host, uint16_t port, int32_t *node_id);
+
+#define RRC_FOUND_NODES_MIN 3u
+#define RRC_FOUND_NODES_MAX 16u
+
+/* A node of a founding, named by the address in its certificate (as in rrc_node_add). */
+typedef struct rrc_found_node {
+	uint16_t port;
+	char host[RRC_NODE_HOST_MAX + 1];
+} rrc_found_node_t;
+
+/*
+ * Founding of a cluster. The three calls go to a node that is forming (no saved member list): the
+ * connection is to that node and is not redirected. Each needs admin on "*". Server errors:
+ * RRC_SRV_NOT_FORMING, RRC_SRV_SELF_NOT_IN_LIST, RRC_SRV_FOUND_MISMATCH, RRC_SRV_DENIED.
+ *
+ * rrc_found_prepare asks the node to hold a member list of count nodes (RRC_FOUND_NODES_MIN to
+ * RRC_FOUND_NODES_MAX) and wait. The first voters nodes are voters (3 or 5, at most count), the
+ * rest are learners. RRC_ERR_ARG for a list that breaks these rules or names an address twice. On
+ * success *digest is the value that rrc_found_commit needs. rrc_found_commit makes the node save
+ * the held list and start as a member: its connection closes soon after the reply.
+ * rrc_found_abort drops a held list and always succeeds on a forming node.
+ */
+rrc_status_t rrc_found_prepare(rrc_conn_t *conn, unsigned voters, const rrc_found_node_t *nodes,
+                               size_t count, uint32_t *digest);
+rrc_status_t rrc_found_commit(rrc_conn_t *conn, uint32_t digest);
+rrc_status_t rrc_found_abort(rrc_conn_t *conn);
+
+/* What rrc_found_wait saw on the last pass, one entry per named node in the order given. */
+typedef struct rrc_found_wait {
+	int leader_known; /* a node reported a leader */
+	int leader_view;  /* the leader itself answered: the three flags below come from its list */
+	struct {
+		int answered; /* a connection to the node and a node list succeeded */
+		int listed;   /* the leader lists the node */
+		int reported; /* the leader holds a health report of the node */
+	} node[RRC_FOUND_NODES_MAX];
+} rrc_found_wait_t;
+
+/*
+ * Wait for a founding to finish. base gives the files and the options of the connection (its host
+ * and port are ignored). Each pass connects to every named node and reads its node list, and it
+ * repeats about every 500 ms until wait_ms passes. A connect in a pass takes at most 2 s. RRC_OK
+ * when the leader lists every named node and holds a health report of each. RRC_ERR_TIMEOUT when
+ * wait_ms passed first: *out shows what was missing. RRC_ERR_ARG for a bad list.
+ */
+rrc_status_t rrc_found_wait(const rrc_options_t *base, const rrc_found_node_t *nodes, size_t count,
+                            uint32_t wait_ms, rrc_found_wait_t *out);
 
 /*
  * One message of a topic. found is 0 when the topic holds no message: nothing else is set then.

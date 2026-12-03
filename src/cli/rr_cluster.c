@@ -11,10 +11,22 @@
 static void usage(FILE *to)
 {
 	fputs(
-	    "Usage: rr_cluster list-nodes [options]\n"
+	    "Usage: rr_cluster start-cluster --node=HOST:PORT --node=HOST:PORT --node=HOST:PORT ...\n"
+	    "                              [--voters=3|5] [--healthy-wait=SECONDS] [options]\n"
+	    "       rr_cluster list-nodes [options]\n"
 	    "       rr_cluster add-node [--read-only] --node=HOST:PORT [options]\n"
 	    "       rr_cluster promote-node --node=HOST:PORT [options]\n"
 	    "       rr_cluster drop-node --node=HOST:PORT [options]\n\n"
+	    "start-cluster founds a cluster. Name every node with --node (3 to 16 nodes). Each node\n"
+	    "must be forming: it has no saved member list. You need admin on \"*\" on every node. The\n"
+	    "first --voters nodes become voters (3 or 5, default 3) and the others learners. The tool\n"
+	    "connects to every node itself, so --host and --port do not apply. It asks every node to\n"
+	    "hold the list. When every node agrees it tells every node to save the list and start as\n"
+	    "a member. Any refusal before that leaves every node forming, with nothing saved. After\n"
+	    "that the tool waits for the leader to list every node with a health report, up to\n"
+	    "--healthy-wait seconds (1 to 3600, default 60). A founding that fails after the commit\n"
+	    "wipes nothing: stop the nodes, wipe their data folders and run start-cluster again.\n"
+	    "The exit code is 0 when the cluster is healthy, 3 on a failure, 2 for a usage error.\n\n"
 	    "list-nodes lists the members of the cluster and the health of each, as the node that you\n"
 	    "connect to knows it. Any node answers. You need monitor or admin on \"*\".\n"
 	    "A node with no recent report shows as unknown. The exit code is 0 when every node is ok,\n"
@@ -38,7 +50,11 @@ static void usage(FILE *to)
 	    "no space, as in -H HOST or -HHOST):\n"
 	    "  -h, --help             show this text\n"
 	    "  -v, --version          show the version\n"
-	    "  --node=HOST:PORT       the node to add, promote or drop\n"
+	    "  --node=HOST:PORT       the node to add, promote or drop; for start-cluster, a node of\n"
+	    "                         the cluster (repeat it)\n"
+	    "  --voters=N             start-cluster only: voters of the cluster, 3 or 5 (default 3)\n"
+	    "  --healthy-wait=SECONDS start-cluster only: how long to wait after the commit for the\n"
+	    "                         leader to list every node with a health report (default 60)\n"
 	    "  --read-only            add-node only: keep the node non-voting\n"
 	    "  -H, --host=HOST        node to call (default 127.0.0.1)\n"
 	    "  -p, --port=PORT        client port of the node (default 7443)\n"
@@ -92,7 +108,10 @@ static void reasons_text(uint32_t reasons, char *out, size_t cap)
 	}
 }
 
-typedef enum { CMD_LIST, CMD_ADD, CMD_PROMOTE, CMD_DROP } command_t;
+typedef enum { CMD_LIST, CMD_ADD, CMD_PROMOTE, CMD_DROP, CMD_START } command_t;
+
+#define HEALTHY_WAIT_DEFAULT_S 60u
+#define HEALTHY_WAIT_MAX_S 3600u
 
 /*
  * HOST:PORT, or [IPv6]:PORT. The host is copied without brackets into host (RRC_NODE_HOST_MAX + 1
@@ -208,9 +227,194 @@ static int change_node(rrc_conn_t *c, command_t cmd, const char *host, uint16_t 
 	return 0;
 }
 
+static const char *refusal_fix(rrc_status_t st, int server_error)
+{
+	if (st != RRC_ERR_SERVER) {
+		return "check that the node runs and that its client port is reachable";
+	}
+
+	switch (server_error) {
+		case RRC_SRV_NOT_FORMING:
+			return "the node has a saved member list: wipe its data folder or leave it out";
+		case RRC_SRV_SELF_NOT_IN_LIST:
+			return "write the node as in its certificate: host and port";
+		case RRC_SRV_DENIED:
+			return "use a certificate that has admin on \"*\"";
+		case RRC_SRV_BAD_REQUEST:
+			return "the list needs 3 to 16 nodes, 3 or 5 voters and no address twice";
+		default:
+			return "read the log of the node";
+	}
+}
+
+static void report_refusal(const char *request, const rrc_found_node_t *n, const rrc_conn_t *c,
+                           rrc_status_t st)
+{
+	int server_error = st == RRC_ERR_SERVER ? rrc_last_server_error(c) : RRC_SRV_NONE;
+
+	fprintf(stderr, "rr_cluster: node %s:%u failed %s: %s\n  fix: %s\n", n->host,
+	        (unsigned) n->port, request,
+	        st == RRC_ERR_SERVER ? rrc_server_strerror(server_error) : rrc_strerror(st),
+	        refusal_fix(st, server_error));
+}
+
+static void abort_all(rrc_conn_t *const *conns, size_t from, size_t count,
+                      const rrc_found_node_t *nodes)
+{
+	for (size_t i = from; i < count; i++) {
+		rrc_status_t st = rrc_found_abort(conns[i]);
+
+		if (st != RRC_OK) {
+			fprintf(stderr,
+			        "rr_cluster: node %s:%u did not confirm the abort: %s; it drops the held list "
+			        "by itself (prepare_hold_timeout)\n",
+			        nodes[i].host, (unsigned) nodes[i].port, rrc_strerror(st));
+		}
+	}
+}
+
+static void close_all(rrc_conn_t **conns, size_t count)
+{
+	for (size_t i = 0; i < count; i++) {
+		rrc_close(conns[i]);
+		conns[i] = NULL;
+	}
+}
+
+static int report_wait(const rrc_found_node_t *nodes, size_t count, uint32_t wait_s,
+                       const rrc_found_wait_t *w)
+{
+	fprintf(stderr, "rr_cluster: the cluster is not healthy after %u s (--healthy-wait = %u)\n",
+	        (unsigned) wait_s, (unsigned) wait_s);
+
+	if (!w->leader_known) {
+		fprintf(stderr, "  no node knows a leader\n");
+	} else if (!w->leader_view) {
+		fprintf(stderr, "  a leader is known but did not answer\n");
+	}
+
+	for (size_t i = 0; i < count; i++) {
+		const char *why = !w->node[i].answered   ? "did not answer"
+		                  : !w->node[i].listed   ? "is not listed by the leader"
+		                  : !w->node[i].reported ? "has no health report at the leader"
+		                                         : NULL;
+
+		if (why != NULL) {
+			fprintf(stderr, "  node %s:%u %s\n", nodes[i].host, (unsigned) nodes[i].port, why);
+		}
+	}
+
+	fprintf(stderr, "  nothing was wiped and the nodes keep running as members: run list-nodes, or "
+	                "wipe every data folder and run start-cluster again\n");
+	return CLUSTER_EXIT_FAILED;
+}
+
+static int start_cluster(const cli_conn_opts_t *conn, const rrc_found_node_t *nodes, size_t count,
+                         unsigned voters, uint32_t wait_s)
+{
+	rrc_conn_t *conns[RRC_FOUND_NODES_MAX] = {NULL};
+	rrc_status_t st[RRC_FOUND_NODES_MAX];
+	uint32_t digest = 0;
+	size_t failed = 0;
+	size_t committed = 0;
+	rrc_options_t base = {0};
+	rrc_found_wait_t wait = {0};
+
+	for (size_t i = 0; i < count; i++) {
+		cli_conn_opts_t o = *conn;
+		int code;
+
+		o.host = nodes[i].host;
+		o.port = nodes[i].port;
+		code = cli_connect("rr_cluster", &o, &conns[i]);
+
+		if (code == CLI_EXIT_USAGE) {
+			close_all(conns, count);
+			return CLI_EXIT_USAGE;
+		}
+
+		failed += code != CLI_EXIT_OK;
+	}
+
+	if (failed > 0) {
+		close_all(conns, count);
+		fprintf(stderr, "rr_cluster: no node was changed: fix the connections and run it again\n");
+		return CLUSTER_EXIT_FAILED;
+	}
+
+	for (size_t i = 0; i < count; i++) {
+		st[i] = rrc_found_prepare(conns[i], voters, nodes, count, &digest);
+
+		if (st[i] != RRC_OK) {
+			report_refusal("FOUND_PREPARE", &nodes[i], conns[i], st[i]);
+			failed++;
+		}
+	}
+
+	if (failed > 0) {
+		abort_all(conns, 0, count, nodes);
+		close_all(conns, count);
+		fprintf(stderr, "rr_cluster: the founding was aborted: every node is forming, nothing is "
+		                "saved\n");
+		return CLUSTER_EXIT_FAILED;
+	}
+
+	for (size_t i = 0; i < count; i++) {
+		st[i] = rrc_found_commit(conns[i], digest);
+
+		if (st[i] == RRC_OK) {
+			committed++;
+			continue;
+		}
+
+		report_refusal("FOUND_COMMIT", &nodes[i], conns[i], st[i]);
+		failed++;
+
+		if (committed == 0) {
+			abort_all(conns, i, count, nodes);
+			close_all(conns, count);
+			fprintf(stderr, "rr_cluster: the founding was aborted: no node committed, nothing is "
+			                "saved\n");
+			return CLUSTER_EXIT_FAILED;
+		}
+	}
+
+	close_all(conns, count);
+
+	if (failed > 0) {
+		fprintf(stderr,
+		        "rr_cluster: %u of %u nodes committed and keep their member list; nothing "
+		        "was wiped: stop the nodes, wipe their data folders and run it again\n",
+		        (unsigned) committed, (unsigned) count);
+		return CLUSTER_EXIT_FAILED;
+	}
+
+	base.cert_file = conn->cert;
+	base.key_file = conn->key;
+	base.ca_file = conn->ca;
+	base.server_id = conn->server_id;
+	base.timeout_ms = conn->timeout_ms;
+	st[0] = rrc_found_wait(&base, nodes, count, wait_s * 1000u, &wait);
+
+	if (st[0] == RRC_ERR_TIMEOUT) {
+		return report_wait(nodes, count, wait_s, &wait);
+	}
+
+	if (st[0] != RRC_OK) {
+		fprintf(stderr, "rr_cluster: cannot wait for the cluster: %s\n", rrc_strerror(st[0]));
+		return CLUSTER_EXIT_FAILED;
+	}
+
+	printf("rr_cluster: the cluster of %u nodes (%u voters) is healthy\n", (unsigned) count,
+	       voters);
+	return 0;
+}
+
 static int parse_command(const char *name, command_t *cmd)
 {
-	if (strcmp(name, "list-nodes") == 0) {
+	if (strcmp(name, "start-cluster") == 0) {
+		*cmd = CMD_START;
+	} else if (strcmp(name, "list-nodes") == 0) {
 		*cmd = CMD_LIST;
 	} else if (strcmp(name, "add-node") == 0) {
 		*cmd = CMD_ADD;
@@ -225,20 +429,60 @@ static int parse_command(const char *name, command_t *cmd)
 	return 0;
 }
 
+static int run_start(const cli_conn_opts_t *conn, const char *const *texts, size_t text_count,
+                     unsigned voters, uint32_t wait_s)
+{
+	rrc_found_node_t nodes[RRC_FOUND_NODES_MAX];
+
+	if (text_count < RRC_FOUND_NODES_MIN) {
+		fprintf(stderr, "rr_cluster: start-cluster needs at least %u --node options (got %u)\n",
+		        (unsigned) RRC_FOUND_NODES_MIN, (unsigned) text_count);
+		return CLI_EXIT_USAGE;
+	}
+
+	if (voters > text_count) {
+		fprintf(stderr, "rr_cluster: --voters = %u is more than the %u nodes\n", voters,
+		        (unsigned) text_count);
+		return CLI_EXIT_USAGE;
+	}
+
+	for (size_t i = 0; i < text_count; i++) {
+		if (node_arg(texts[i], nodes[i].host, &nodes[i].port) != 0) {
+			return CLI_EXIT_USAGE;
+		}
+
+		for (size_t j = 0; j < i; j++) {
+			if (nodes[j].port == nodes[i].port && strcmp(nodes[j].host, nodes[i].host) == 0) {
+				fprintf(stderr, "rr_cluster: --node is given twice: %s\n", texts[i]);
+				return CLI_EXIT_USAGE;
+			}
+		}
+	}
+
+	return start_cluster(conn, nodes, text_count, voters, wait_s);
+}
+
 int main(int argc, char **argv)
 {
-	enum { OPT_READ_ONLY = CLI_OPT_FIRST_FREE, OPT_NODE };
-	static const struct option longopts[] = {{"help", no_argument, NULL, 'h'},
-	                                         {"read-only", no_argument, NULL, OPT_READ_ONLY},
-	                                         {"node", required_argument, NULL, OPT_NODE},
-	                                         CLI_COMMON_LONG_OPTIONS,
-	                                         {NULL, 0, NULL, 0}};
+	enum { OPT_READ_ONLY = CLI_OPT_FIRST_FREE, OPT_NODE, OPT_VOTERS, OPT_HEALTHY_WAIT };
+	static const struct option longopts[] = {
+	    {"help", no_argument, NULL, 'h'},
+	    {"read-only", no_argument, NULL, OPT_READ_ONLY},
+	    {"node", required_argument, NULL, OPT_NODE},
+	    {"voters", required_argument, NULL, OPT_VOTERS},
+	    {"healthy-wait", required_argument, NULL, OPT_HEALTHY_WAIT},
+	    CLI_COMMON_LONG_OPTIONS,
+	    {NULL, 0, NULL, 0}};
 	cli_conn_opts_t conn;
 	rrc_conn_t *c = NULL;
 	command_t cmd;
 	char node_host[RRC_NODE_HOST_MAX + 1] = {0};
 	uint16_t node_port = 0;
-	const char *node_text = NULL;
+	const char *node_texts[RRC_FOUND_NODES_MAX];
+	size_t node_count = 0;
+	unsigned voters = 3;
+	uint64_t wait_s = HEALTHY_WAIT_DEFAULT_S;
+	uint64_t v;
 	int read_only = 0;
 	int code;
 	int exit_code;
@@ -267,7 +511,17 @@ int main(int argc, char **argv)
 	}
 
 	while ((code = cli_getopt(argc, argv, "", longopts)) != -1) {
-		int taken = cli_conn_opts_take(&conn, code, optarg);
+		int taken;
+
+		if (cmd == CMD_START && (code == CLI_OPT_HOST || code == CLI_OPT_PORT)) {
+			fprintf(stderr,
+			        "rr_cluster: start-cluster takes its nodes from --node: --%s does not "
+			        "apply\n",
+			        cli_option_name(longopts, code));
+			return CLI_EXIT_USAGE;
+		}
+
+		taken = cli_conn_opts_take(&conn, code, optarg);
 
 		if (taken < 0) {
 			fprintf(stderr, "rr_cluster: bad value for --%s: %s\n", cli_option_name(longopts, code),
@@ -291,8 +545,29 @@ int main(int argc, char **argv)
 
 		if (code == OPT_READ_ONLY && cmd == CMD_ADD) {
 			read_only = 1;
-		} else if (code == OPT_NODE && cmd != CMD_LIST) {
-			node_text = optarg;
+		} else if (code == OPT_NODE && cmd == CMD_START) {
+			if (node_count == RRC_FOUND_NODES_MAX) {
+				fprintf(stderr, "rr_cluster: start-cluster takes at most %u --node options\n",
+				        (unsigned) RRC_FOUND_NODES_MAX);
+				return CLI_EXIT_USAGE;
+			}
+
+			node_texts[node_count++] = optarg;
+		} else if (code == OPT_NODE && cmd != CMD_LIST && node_count == 0) {
+			node_texts[node_count++] = optarg;
+		} else if (code == OPT_VOTERS && cmd == CMD_START) {
+			if (cli_parse_u64(optarg, &v) != 0 || (v != 3 && v != 5)) {
+				fprintf(stderr, "rr_cluster: --voters must be 3 or 5: %s\n", optarg);
+				return CLI_EXIT_USAGE;
+			}
+
+			voters = (unsigned) v;
+		} else if (code == OPT_HEALTHY_WAIT && cmd == CMD_START) {
+			if (cli_parse_u64(optarg, &wait_s) != 0 || wait_s < 1 || wait_s > HEALTHY_WAIT_MAX_S) {
+				fprintf(stderr, "rr_cluster: --healthy-wait must be 1 to %u seconds: %s\n",
+				        HEALTHY_WAIT_MAX_S, optarg);
+				return CLI_EXIT_USAGE;
+			}
 		} else {
 			usage(stderr);
 			return CLI_EXIT_USAGE;
@@ -304,13 +579,17 @@ int main(int argc, char **argv)
 		return CLI_EXIT_USAGE;
 	}
 
+	if (cmd == CMD_START) {
+		return run_start(&conn, node_texts, node_count, voters, (uint32_t) wait_s);
+	}
+
 	if (cmd != CMD_LIST) {
-		if (node_text == NULL) {
+		if (node_count == 0) {
 			fprintf(stderr, "rr_cluster: --node=HOST:PORT is required\n");
 			return CLI_EXIT_USAGE;
 		}
 
-		if (node_arg(node_text, node_host, &node_port) != 0) {
+		if (node_arg(node_texts[0], node_host, &node_port) != 0) {
 			return CLI_EXIT_USAGE;
 		}
 	}

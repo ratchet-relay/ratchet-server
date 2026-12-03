@@ -3,7 +3,9 @@
 #include <string.h>
 #include <sys/wait.h>
 
+#include "ratchet/client/rr_client.h"
 #include "ratchet/core/log.h"
+#include "ratchet/net/client_frame.h"
 #include "ratchet/platform/clock.h"
 #include "testcluster.h"
 
@@ -17,6 +19,7 @@
 
 #define ROOT "testdata/rr_cluster"
 #define OUT ROOT "/out.txt"
+#define S3 "start-cluster --node=127.0.0.1:1 --node=127.0.0.1:2 --node=127.0.0.1:3"
 
 /* Run rr_cluster with the arguments, keep the output in OUT, and return the exit code or -1. */
 static int run(const char *who, uint16_t port, const char *args)
@@ -54,6 +57,37 @@ static int run_short(const char *who, uint16_t port, const char *args)
 	         RR_CLUSTER_PATH, args, (unsigned) port, cert, key, ca);
 	st = system(cmd);
 	return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
+/* start-cluster takes its nodes from --node: no --host and no --port. */
+static int run_start(const char *who, const char *args)
+{
+	char cert[160];
+	char key[160];
+	char ca[160];
+	char cmd[1024];
+	int st;
+
+	tc_cert_path(who, cert, sizeof(cert));
+	tc_key_path(who, key, sizeof(key));
+	tc_ca_path(ca, sizeof(ca));
+	snprintf(cmd, sizeof(cmd),
+	         "%s start-cluster %s --cert=%s --key=%s --ca=%s --timeout=20 >" OUT " 2>&1",
+	         RR_CLUSTER_PATH, args, cert, key, ca);
+	st = system(cmd);
+	return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
+static void node_args(char *out, size_t cap, const int *slots, int count)
+{
+	size_t used = 0;
+
+	out[0] = '\0';
+
+	for (int i = 0; i < count; i++) {
+		used += (size_t) snprintf(out + used, cap - used, "%s--node=127.0.0.1:%u", i > 0 ? " " : "",
+		                          (unsigned) tc_ports[slots[i]]);
+	}
 }
 
 static int run_plain(const char *args)
@@ -199,6 +233,77 @@ static int membership(void)
 	return 1;
 }
 
+/* 0 when node commits the list of slots[] with the digest the tool would send and gets MISMATCH. */
+static int holds_nothing(int node, const int *slots, int count)
+{
+	rr_net_found_prepare_t m = {0};
+	uint8_t body[RR_NET_FOUND_PREPARE_MAX];
+	size_t len = 0;
+	char cert[160];
+	char key[160];
+	char ca[160];
+	rrc_options_t o = {0};
+	rrc_conn_t *c = NULL;
+	rrc_status_t st;
+
+	m.request_id = 1;
+	m.voters = 3;
+	m.count = (uint8_t) count;
+
+	for (int i = 0; i < count; i++) {
+		m.nodes[i].port = tc_ports[slots[i]];
+		snprintf(m.nodes[i].host, sizeof(m.nodes[i].host), "127.0.0.1");
+	}
+
+	CHECK(rr_net_found_prepare_encode(&m, body, &len) == RR_OK);
+	tc_cert_path("admin", cert, sizeof(cert));
+	tc_key_path("admin", key, sizeof(key));
+	tc_ca_path(ca, sizeof(ca));
+	o.host = "127.0.0.1";
+	o.port = tc_ports[node];
+	o.cert_file = cert;
+	o.key_file = key;
+	o.ca_file = ca;
+	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	st = rrc_found_commit(c, rr_net_found_digest(body, len));
+	CHECK(st == RRC_ERR_SERVER && rrc_last_server_error(c) == RRC_SRV_FOUND_MISMATCH);
+	rrc_close(c);
+	return 0;
+}
+
+/* Six forming nodes: refusals, an abort, and a founding of four nodes with three voters. */
+static int found_phase(void)
+{
+	static const int dead_slots[] = {0, 1};
+	static const int three[] = {0, 1, 2};
+	static const int four[] = {0, 1, 2, 3};
+	static const int mixed[] = {0, 4, 5};
+	char args[512];
+	char extra[64];
+
+	CHECK(tc_start_forming(6) == 0);
+	node_args(args, sizeof(args), dead_slots, 2);
+	snprintf(extra, sizeof(extra), " --node=127.0.0.1:%u", (unsigned) tc_free_port());
+	strncat(args, extra, sizeof(args) - strlen(args) - 1);
+	CHECK(run_start("admin", args) == 3 && output_has("cannot connect") &&
+	      output_has("no node was changed"));
+
+	node_args(args, sizeof(args), three, 3);
+	CHECK(run_start("user", args) == 3 && output_has("denied") && output_has("aborted"));
+
+	node_args(args, sizeof(args), four, 4);
+	strncat(args, " --voters=3 --healthy-wait=40", sizeof(args) - strlen(args) - 1);
+	CHECK(run_start("admin", args) == 0 && output_has("4 nodes (3 voters) is healthy"));
+	(void) run("admin", tc_ports[1], "list-nodes");
+	CHECK(row_has(0, "yes") && row_has(2, "yes") && row_has(3, "read-only"));
+
+	node_args(args, sizeof(args), mixed, 3);
+	CHECK(run_start("admin", args) == 3 && output_has("already a member") && output_has("aborted"));
+	CHECK(holds_nothing(4, mixed, 3) == 0);
+	CHECK(holds_nothing(5, mixed, 3) == 0);
+	return 0;
+}
+
 static int wait_leader(void)
 {
 	for (int i = 0; i < 600; i++) {
@@ -244,7 +349,30 @@ int main(void)
 		CHECK(run_plain("list-nodes --host 127.0.0.1") == 2 && output_has("--host takes a value"));
 		CHECK(run_plain("promote-node --node=127.0.0.1:4 --host=127.0.0.1") == 2);
 		CHECK(run_plain("list-nodes --host=127.0.0.1") == 2);
-		rc = tc_start();
+		CHECK(run_plain("list-nodes --voters=3") == 2);
+		CHECK(run_plain("add-node --node=127.0.0.1:4 --healthy-wait=5") == 2);
+		CHECK(run_plain("start-cluster") == 2 && output_has("at least 3"));
+		CHECK(run_plain("start-cluster --node=127.0.0.1:1 --node=127.0.0.1:2") == 2);
+		CHECK(run_plain(S3 " --voters=4") == 2 && output_has("must be 3 or 5"));
+		CHECK(run_plain(S3 " --voters=5") == 2 && output_has("more than"));
+		CHECK(run_plain(S3 " --voters 3") == 2);
+		CHECK(run_plain(S3 " --healthy-wait=0") == 2 && output_has("1 to 3600"));
+		CHECK(run_plain(S3 " --healthy-wait=3601") == 2);
+		CHECK(run_plain(S3 " --host=127.0.0.1") == 2 && output_has("does not apply"));
+		CHECK(run_plain(S3 " --port=7443") == 2);
+		CHECK(run_plain(S3 " --node=127.0.0.1:1") == 2 && output_has("given twice"));
+		CHECK(run_plain(S3 " --node=127.0.0.1:x") == 2);
+		CHECK(run_plain(S3) == 2 && output_has("--cert, --key and --ca are required"));
+		rc = found_phase();
+		tc_stop();
+
+		if (rc == 0) {
+			rc = tc_setup(ROOT);
+		}
+
+		if (rc == 0) {
+			rc = tc_start();
+		}
 	}
 
 	if (rc == 0) {

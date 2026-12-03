@@ -91,6 +91,14 @@ const char *rrc_server_strerror(int code)
 			return "another member has the node id of this address: change a host or a port";
 		case RRC_SRV_MEMBER_IS_LEADER:
 			return "the leader cannot be removed: try again when another node leads";
+		case RRC_SRV_FORMING:
+			return "the node waits to be founded: try again later";
+		case RRC_SRV_NOT_FORMING:
+			return "the node is already a member of a cluster";
+		case RRC_SRV_SELF_NOT_IN_LIST:
+			return "the address of the node is not in the member list";
+		case RRC_SRV_FOUND_MISMATCH:
+			return "the node holds no member list, or another one";
 		default:
 			return "unknown server error";
 	}

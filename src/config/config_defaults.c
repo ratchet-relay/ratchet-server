@@ -12,7 +12,7 @@ void rr_config_defaults(rr_config_t *cfg)
 
 	g->server_role = RR_ROLE_STANDALONE;
 	g->peer_queue_bytes = 64ull << 20;
-	g->start_cluster_timeout_ms = 60ull * 1000ull;
+	g->prepare_hold_timeout_ms = 60ull * 1000ull;
 	g->bootstrap = false;
 	g->max_inflight_appends = 4;
 	g->max_frame_bytes = 256ull << 10;
