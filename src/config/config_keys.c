@@ -22,10 +22,8 @@
 	 MEMBER_SIZE(rr_topic_defaults_t, member)}
 
 static const rr_config_key_t keys[] = {
-    G("cluster", "peer", RR_CFG_PEERS, peers),
     G("cluster", "peer_queue_bytes", RR_CFG_SIZE, peer_queue_bytes),
     G("cluster", "prepare_hold_timeout", RR_CFG_DURATION_MS, prepare_hold_timeout_ms),
-    G("cluster", "bootstrap", RR_CFG_BOOL, bootstrap),
     G("cluster", "max_inflight_appends", RR_CFG_U32, max_inflight_appends),
     G("cluster", "max_frame_bytes", RR_CFG_SIZE, max_frame_bytes),
     G("extensions", "extension_path", RR_CFG_STR, extension_path),
@@ -256,12 +254,6 @@ rr_status_t rr_config_set_value(const rr_config_key_t *key, rr_config_t *cfg, co
 		rr_global_config_t *g = &cfg->global;
 
 		return rr_config_parse_tags(value, g->tags, &g->tag_count, why, why_cap);
-	}
-
-	if (key->kind == RR_CFG_PEERS) {
-		rr_global_config_t *g = &cfg->global;
-
-		return rr_config_parse_peers(value, g->peers, &g->peer_count, why, why_cap);
 	}
 
 	if (key->kind == RR_CFG_EXTENSION) {

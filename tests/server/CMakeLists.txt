@@ -5,9 +5,9 @@ target_compile_definitions(test_server PRIVATE EXT_LEADER="$<TARGET_FILE:ext_tes
 add_dependencies(test_server ext_test_leader ext_test_settings)
 add_test(NAME server COMMAND test_server)
 
-add_executable(test_server_cluster test_server_cluster.c ../net/testpki.c)
+add_executable(test_server_cluster test_server_cluster.c ../net/testpki.c ../net/testfound.c)
 target_include_directories(test_server_cluster PRIVATE ../net)
-target_link_libraries(test_server_cluster PRIVATE rr_server)
+target_link_libraries(test_server_cluster PRIVATE rr_server rr_client)
 target_compile_definitions(test_server_cluster PRIVATE EXT_LEADER="$<TARGET_FILE:ext_test_leader>")
 add_dependencies(test_server_cluster ext_test_leader)
 add_test(NAME server_cluster COMMAND test_server_cluster)
@@ -40,9 +40,10 @@ add_dependencies(test_rrd_signal rrd)
 add_test(NAME rrd_signal COMMAND test_rrd_signal)
 set_tests_properties(rrd_signal PROPERTIES TIMEOUT 300)
 
-add_executable(test_server_client test_server_client.c ../net/testpki.c ../net/testclient.c)
+add_executable(test_server_client test_server_client.c ../net/testpki.c ../net/testclient.c
+	../net/testfound.c)
 target_include_directories(test_server_client PRIVATE ../net)
-target_link_libraries(test_server_client PRIVATE rr_server)
+target_link_libraries(test_server_client PRIVATE rr_server rr_client)
 target_compile_definitions(test_server_client PRIVATE EXT_VETO="$<TARGET_FILE:ext_test_veto>"
 	EXT_COMMANDS="$<TARGET_FILE:ext_test_commands>"
 	EXT_VALIDATE="$<TARGET_FILE:ext_test_validate>"

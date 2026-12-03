@@ -82,24 +82,6 @@ static const char *fsync_name(rr_fsync_policy_t p)
 	}
 }
 
-static void format_peers(const rr_global_config_t *g, char *out, size_t cap)
-{
-	size_t used = 0;
-
-	out[0] = '\0';
-
-	for (uint32_t i = 0; i < g->peer_count && used + 1 < cap; i++) {
-		int n = snprintf(out + used, cap - used, "%s%s:%u", i > 0 ? "," : "", g->peers[i].host,
-		                 (unsigned) g->peers[i].port);
-
-		if (n < 0 || (size_t) n >= cap - used) {
-			break;
-		}
-
-		used += (size_t) n;
-	}
-}
-
 static void format_tags(const rr_global_config_t *g, char *out, size_t cap)
 {
 	size_t used = 0;
@@ -206,9 +188,6 @@ static void format_value(const rr_config_key_t *key, const rr_config_t *cfg, cha
 			break;
 		case RR_CFG_TAGS:
 			format_tags(&cfg->global, out, cap);
-			break;
-		case RR_CFG_PEERS:
-			format_peers(&cfg->global, out, cap);
 			break;
 		case RR_CFG_EXTENSION:
 			format_extensions(&cfg->global, out, cap);

@@ -444,6 +444,25 @@ rrc_status_t rrc_found_prepare(rrc_conn_t *conn, unsigned voters, const rrc_foun
 rrc_status_t rrc_found_commit(rrc_conn_t *conn, uint32_t digest);
 rrc_status_t rrc_found_abort(rrc_conn_t *conn);
 
+/* What rrc_found_joiner did. */
+typedef struct rrc_found_joiner {
+	int prepared;     /* 1 when the new node saved the member list */
+	unsigned voters;  /* the voters of the cluster that the list was built from */
+	int server_error; /* the RRC_SRV_* code when the new node refused, else RRC_SRV_NONE */
+} rrc_found_joiner_t;
+
+/*
+ * The first step of adding a node that is forming (no saved member list): give it the member list
+ * of the cluster, with itself as a learner, and tell it to save the list and start as a member.
+ * cluster is a connection to a member, and base gives the files and options for the connection to
+ * the new node (base host and port name the node of cluster). Needs admin on "*". Nothing happens
+ * and RRC_OK comes back when the cluster already lists the address. RRC_ERR_ARG when the cluster
+ * has no 3 or 5 voters (see out->voters). After this, call rrc_node_add. A node that saved the list
+ * and was then not added keeps the list: wipe its data folder to start it again.
+ */
+rrc_status_t rrc_found_joiner(rrc_conn_t *cluster, const rrc_options_t *base, const char *host,
+                              uint16_t port, rrc_found_joiner_t *out);
+
 /* What rrc_found_wait saw on the last pass, one entry per named node in the order given. */
 typedef struct rrc_found_wait {
 	int leader_known; /* a node reported a leader */
@@ -479,9 +498,9 @@ typedef struct rrc_sample {
 	size_t key_len;
 	const uint8_t *value; /* NULL when value_len is 0, and when the value is omitted */
 	size_t value_len;
-	size_t value_size;  /* the real size of the value, also when it is omitted */
-	int value_omitted;  /* not 0: the message is above the budget, so the value is not sent */
-	uint8_t *data_;     /* private */
+	size_t value_size; /* the real size of the value, also when it is omitted */
+	int value_omitted; /* not 0: the message is above the budget, so the value is not sent */
+	uint8_t *data_;    /* private */
 } rrc_sample_t;
 
 /*

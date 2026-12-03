@@ -39,10 +39,12 @@ static void usage(FILE *to)
 	    "lines. Write an IPv6 address in brackets: [::1]:7443. The node id is a hash of the\n"
 	    "address: the leader derives it and the command prints it.\n"
 	    "add-node adds a node that listens at HOST:PORT. The leader makes it a voter by itself\n"
-	    "once it has caught up. With --read-only it stays non-voting until promote-node. Start\n"
-	    "the new node without bootstrap and with the peers of the cluster. An even number of\n"
-	    "voters is less fault tolerant than the odd number below it (4 voters need 3 up, as 3\n"
-	    "voters need 2).\n"
+	    "once it has caught up. With --read-only it stays non-voting until promote-node. The new\n"
+	    "node must be forming (no saved member list). The tool first gives it the member list of\n"
+	    "the cluster, which needs 3 or 5 voters, and the node saves it and starts as a member. If\n"
+	    "the leader then refuses the node, the node keeps that list: wipe its data folder to use\n"
+	    "it again. An even number of voters is less fault tolerant than the odd number below it\n"
+	    "(4 voters need 3 up, as 3 voters need 2).\n"
 	    "promote-node makes a caught-up member a voter and clears --read-only. It refuses a node\n"
 	    "that is behind: ask again later.\n"
 	    "drop-node removes a member. It refuses the leader and the last voter.\n\n"
@@ -62,7 +64,7 @@ static void usage(FILE *to)
 	    "  -k, --key=FILE         key of the client certificate, PEM (required)\n"
 	    "  -A, --ca=FILE          CA that signed the server certificates, PEM (required)\n"
 	    "  -s, --server-id=ID     SPIFFE ID the server must present (default: check the chain "
-		"only)\n"
+	    "only)\n"
 	    "  -t, --timeout=SECONDS  limit for connect, read and write (default 10)\n",
 	    to);
 }
@@ -247,15 +249,19 @@ static const char *refusal_fix(rrc_status_t st, int server_error)
 	}
 }
 
-static void report_refusal(const char *request, const rrc_found_node_t *n, const rrc_conn_t *c,
-                           rrc_status_t st)
+static void print_refusal(const char *request, const rrc_found_node_t *n, rrc_status_t st,
+                          int server_error)
 {
-	int server_error = st == RRC_ERR_SERVER ? rrc_last_server_error(c) : RRC_SRV_NONE;
-
 	fprintf(stderr, "rr_cluster: node %s:%u failed %s: %s\n  fix: %s\n", n->host,
 	        (unsigned) n->port, request,
 	        st == RRC_ERR_SERVER ? rrc_server_strerror(server_error) : rrc_strerror(st),
 	        refusal_fix(st, server_error));
+}
+
+static void report_refusal(const char *request, const rrc_found_node_t *n, const rrc_conn_t *c,
+                           rrc_status_t st)
+{
+	print_refusal(request, n, st, st == RRC_ERR_SERVER ? rrc_last_server_error(c) : RRC_SRV_NONE);
 }
 
 static void abort_all(rrc_conn_t *const *conns, size_t from, size_t count,
@@ -307,6 +313,41 @@ static int report_wait(const rrc_found_node_t *nodes, size_t count, uint32_t wai
 	fprintf(stderr, "  nothing was wiped and the nodes keep running as members: run list-nodes, or "
 	                "wipe every data folder and run start-cluster again\n");
 	return CLUSTER_EXIT_FAILED;
+}
+
+/* Gives a forming node the member list of the cluster. A node that is listed already is skipped. */
+static int join_step(const cli_conn_opts_t *conn, rrc_conn_t *c, const char *host, uint16_t port)
+{
+	rrc_options_t base = {0};
+	rrc_found_joiner_t j;
+	rrc_found_node_t node = {.port = port};
+	rrc_status_t st;
+
+	base.host = conn->host;
+	base.port = conn->port;
+	base.cert_file = conn->cert;
+	base.key_file = conn->key;
+	base.ca_file = conn->ca;
+	base.server_id = conn->server_id;
+	base.timeout_ms = conn->timeout_ms;
+	snprintf(node.host, sizeof(node.host), "%s", host);
+	st = rrc_found_joiner(c, &base, host, port, &j);
+
+	if (st == RRC_ERR_ARG && j.voters != 3 && j.voters != 5) {
+		fprintf(stderr,
+		        "rr_cluster: add-node needs a cluster of 3 or 5 voters (it has %u): nothing was "
+		        "changed\n",
+		        j.voters);
+		return CLUSTER_EXIT_FAILED;
+	}
+
+	if (st != RRC_OK) {
+		print_refusal("the member list", &node, st, j.server_error);
+		fprintf(stderr, "  the node %s:%u was not added\n", host, (unsigned) port);
+		return CLUSTER_EXIT_FAILED;
+	}
+
+	return 0;
 }
 
 static int start_cluster(const cli_conn_opts_t *conn, const rrc_found_node_t *nodes, size_t count,
@@ -600,8 +641,13 @@ int main(int argc, char **argv)
 		return code == CLI_EXIT_USAGE ? CLI_EXIT_USAGE : CLUSTER_EXIT_FAILED;
 	}
 
-	exit_code =
-	    cmd == CMD_LIST ? list_nodes(c) : change_node(c, cmd, node_host, node_port, read_only);
+	exit_code = cmd == CMD_ADD ? join_step(&conn, c, node_host, node_port) : 0;
+
+	if (exit_code == 0) {
+		exit_code =
+		    cmd == CMD_LIST ? list_nodes(c) : change_node(c, cmd, node_host, node_port, read_only);
+	}
+
 	rrc_close(c);
 	return exit_code;
 }

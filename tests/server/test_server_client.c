@@ -10,9 +10,9 @@
 #include "ratchet/abi/rr_ext_hooks.h"
 #include "ratchet/core/endian.h"
 #include "ratchet/core/log.h"
-#include "ratchet/crypto/node_id.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/crypto/crypto.h"
+#include "ratchet/crypto/node_id.h"
 #include "ratchet/format/block.h"
 #include "ratchet/format/file_header.h"
 #include "ratchet/net/client_frame.h"
@@ -30,6 +30,7 @@
 #include "ratchet/storage/seqindex.h"
 #include "ratchet/storage/topic_reader.h"
 #include "testclient.h"
+#include "testfound.h"
 #include "testpki.h"
 
 #define CHECK(c)                                                                                   \
@@ -103,7 +104,8 @@ static void rm_tree(const char *path)
 	}
 }
 
-/* A restart keeps the ports: the address is the identity of the node and the saved state names it. */
+/* A restart keeps the ports: the address is the identity of the node and the saved state names it.
+ */
 static int keep_ports;
 
 static void clean_nodes(void)
@@ -210,10 +212,8 @@ static void make_config(int i, int nodes, const char *admin)
 {
 	rr_config_t *c = &cfgs[i];
 	rr_global_config_t *g;
-	uint32_t k = 0;
 
 	rr_config_defaults(c);
-	c->global.bootstrap = true;
 	c->global.segment_bytes_min = 1;
 	g = &c->global;
 	g->node_id = (uint32_t) i + 1;
@@ -244,16 +244,6 @@ static void make_config(int i, int nodes, const char *admin)
 	snprintf(g->txlog_dir, sizeof(g->txlog_dir), ROOT "/n%d/txlog", i + 1);
 	snprintf(g->data_dir, sizeof(g->data_dir), ROOT "/n%d/topics", i + 1);
 
-	for (int j = 0; j < nodes; j++) {
-		if (j != i) {
-			g->peers[k].id = j + 1;
-			snprintf(g->peers[k].host, sizeof(g->peers[k].host), "127.0.0.1");
-			g->peers[k].port = ports[j];
-			k++;
-		}
-	}
-
-	g->peer_count = k;
 	g->server_role = nodes > 1 ? RR_ROLE_CLUSTERED : RR_ROLE_STANDALONE;
 	snprintf(g->datadir, sizeof(g->datadir), ROOT "/n%d", i + 1);
 
@@ -316,6 +306,24 @@ static void *run_main(void *arg)
 
 static uint16_t fixed_port; /* when set, node 1 listens here */
 
+/* Nodes that started forming: found one cluster, then start each again as a member. */
+static int found_started(int nodes)
+{
+	CHECK(rrt_found_run(ROOT "/admin.crt", ROOT "/admin.key", ROOT "/ca.crt", ports, nodes, 3) ==
+	      0);
+
+	for (int i = 0; i < nodes; i++) {
+		CHECK(rr_thread_join(&threads[i], NULL) == RR_OK);
+		CHECK(rr_server_founded(srv[i]));
+		rr_server_destroy(srv[i]);
+		srv[i] = NULL;
+		CHECK(rr_server_create(&cfgs[i], &srv[i]) == RR_OK);
+		CHECK(rr_thread_create(&threads[i], run_main, srv[i]) == RR_OK);
+	}
+
+	return 0;
+}
+
 static int start_nodes(int nodes, const char *admin)
 {
 	for (int i = 0; i < nodes; i++) {
@@ -336,7 +344,7 @@ static int start_nodes(int nodes, const char *admin)
 		CHECK(rr_thread_create(&threads[i], run_main, srv[i]) == RR_OK);
 	}
 
-	return 0;
+	return nodes > 1 ? found_started(nodes) : 0;
 }
 
 static void stop_nodes(int nodes)
@@ -5304,7 +5312,8 @@ static int test_members(void)
 	CHECK(connect_as(&fol, fol_port, "admin") == 0);
 
 	/* Without admin on "*" the request is denied, and a follower points at the leader. */
-	CHECK(member_add_for(&user, 1, "127.0.0.1", 9, 0, &r) == 0 && is_error(&r, 1, RR_NET_ERR_DENIED));
+	CHECK(member_add_for(&user, 1, "127.0.0.1", 9, 0, &r) == 0 &&
+	      is_error(&r, 1, RR_NET_ERR_DENIED));
 	CHECK(member_change_for(&user, RR_NET_FRAME_MEMBER_REMOVE, 2, "127.0.0.1", 9, &r) == 0 &&
 	      is_error(&r, 2, RR_NET_ERR_DENIED));
 	CHECK(member_add_for(&fol, 3, "127.0.0.1", 9, 0, &r) == 0 && is_redirect_for(&r, 3));
@@ -5335,8 +5344,8 @@ static int test_members(void)
 	      is_error(&r, 15, RR_NET_ERR_NOT_MEMBER));
 
 	/* A voter needs no promotion; the leader cannot be removed. */
-	CHECK(member_change_for(&admin, RR_NET_FRAME_MEMBER_PROMOTE, 16, "127.0.0.1", leader_port, &r) ==
-	          0 &&
+	CHECK(member_change_for(&admin, RR_NET_FRAME_MEMBER_PROMOTE, 16, "127.0.0.1", leader_port,
+	                        &r) == 0 &&
 	      is_member_ok(&r, 16, "127.0.0.1", leader_port));
 	CHECK(member_change_for(&admin, RR_NET_FRAME_MEMBER_REMOVE, 17, "127.0.0.1", leader_port, &r) ==
 	          0 &&
@@ -5439,7 +5448,7 @@ static int is_found_ok(const reply_t *r, uint32_t rid)
 	       rr_net_found_id_decode(r->body, r->len, &id) == RR_OK && id == rid;
 }
 
-/* Start n clustered nodes with no saved list, no peer line and no bootstrap: they form. */
+/* Start n clustered nodes with no saved list: they form. */
 static int start_forming(int n)
 {
 	for (int i = 0; i < n; i++) {
@@ -5449,8 +5458,6 @@ static int start_forming(int n)
 	for (int i = 0; i < n; i++) {
 		CHECK(issue_node(i) == 0);
 		make_config(i, n, ADMIN);
-		cfgs[i].global.peer_count = 0;
-		cfgs[i].global.bootstrap = false;
 		cfgs[i].global.server_role = RR_ROLE_CLUSTERED;
 		CHECK(rr_dir_create_all(cfgs[i].global.txlog_dir) == RR_OK);
 		CHECK(rr_dir_create_all(cfgs[i].global.data_dir) == RR_OK);
@@ -5570,49 +5577,6 @@ static int test_found(void)
 	return 0;
 }
 
-/* A node refuses to start when two peer lines hash to one node id. */
-static int test_derive_ids(void)
-{
-	rr_server_t *s = NULL;
-	uint32_t c1 = 0;
-	uint32_t c2 = 0;
-
-	CHECK(find_id_collision(&c1, &c2) == 0);
-	clean_nodes();
-	ports[0] = free_port();
-	CHECK(issue_node(0) == 0);
-	make_config(0, 1, ADMIN);
-	CHECK(rr_dir_create_all(cfgs[0].global.txlog_dir) == RR_OK);
-	CHECK(rr_dir_create_all(cfgs[0].global.data_dir) == RR_OK);
-
-	/* Control: two peers with different ids start. */
-	snprintf(cfgs[0].global.peers[0].host, sizeof(cfgs[0].global.peers[0].host), "c%u",
-	         (unsigned) c1);
-	cfgs[0].global.peers[0].port = 7000;
-	snprintf(cfgs[0].global.peers[1].host, sizeof(cfgs[0].global.peers[1].host), "c%u",
-	         (unsigned) c1);
-	cfgs[0].global.peers[1].port = 7001;
-	cfgs[0].global.peer_count = 2;
-	cfgs[0].global.server_role = RR_ROLE_CLUSTERED;
-	CHECK(rr_server_create(&cfgs[0], &s) == RR_OK);
-	rr_server_destroy(s);
-	s = NULL;
-
-	/* A standalone node refuses the saved state of a cluster. */
-	cfgs[0].global.server_role = RR_ROLE_STANDALONE;
-	CHECK(rr_server_create(&cfgs[0], &s) == RR_ERR_INVALID);
-	CHECK(s == NULL);
-	cfgs[0].global.server_role = RR_ROLE_CLUSTERED;
-
-	/* Two peers with one id are refused. */
-	snprintf(cfgs[0].global.peers[1].host, sizeof(cfgs[0].global.peers[1].host), "c%u",
-	         (unsigned) c2);
-	cfgs[0].global.peers[1].port = 7000;
-	CHECK(rr_server_create(&cfgs[0], &s) == RR_ERR_INVALID);
-	CHECK(s == NULL);
-	return 0;
-}
-
 static int test_health(void)
 {
 	rrt_client_t admin;
@@ -5662,8 +5626,7 @@ static int test_health(void)
 	return 0;
 }
 
-static int sample_for(rrt_client_t *c, uint32_t rid, const char *topic, uint32_t budget,
-                      reply_t *r)
+static int sample_for(rrt_client_t *c, uint32_t rid, const char *topic, uint32_t budget, reply_t *r)
 {
 	rr_net_sample_t m = {.request_id = rid, .budget = budget};
 	uint8_t body[RR_NET_SAMPLE_FIXED + RR_NET_TOPIC_NAME_BYTES];
@@ -5680,7 +5643,8 @@ static int is_sample(const reply_t *r, uint32_t rid, uint8_t count, uint8_t flag
 {
 	rr_net_sample_ok_t ok;
 
-	if (r->type != RR_NET_FRAME_SAMPLE_OK || rr_net_sample_ok_decode(r->body, r->len, &ok) != RR_OK) {
+	if (r->type != RR_NET_FRAME_SAMPLE_OK ||
+	    rr_net_sample_ok_decode(r->body, r->len, &ok) != RR_OK) {
 		return 0;
 	}
 
@@ -5816,10 +5780,6 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_members();
-	}
-
-	if (rc == 0) {
-		rc = test_derive_ids();
 	}
 
 	if (rc == 0) {

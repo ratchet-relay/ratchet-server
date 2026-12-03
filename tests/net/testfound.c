@@ -1,0 +1,180 @@
+#include "testfound.h"
+
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "ratchet/client/rr_client.h"
+#include "ratchet/platform/thread.h"
+
+#define PORTS_MAX 16
+
+struct rrt_found {
+	char cert[256];
+	char key[256];
+	char ca[256];
+	uint16_t ports[PORTS_MAX];
+	int count;
+	unsigned voters;
+	uint16_t join_port; /* 0 for a founding */
+	rr_thread_t thread;
+	atomic_int done;
+	int rc;
+};
+
+static void options(const rrt_found_t *f, uint16_t port, rrc_options_t *o)
+{
+	memset(o, 0, sizeof(*o));
+	o->host = "127.0.0.1";
+	o->port = port;
+	o->cert_file = f->cert;
+	o->key_file = f->key;
+	o->ca_file = f->ca;
+}
+
+static int found_all(rrt_found_t *f)
+{
+	rrc_found_node_t list[PORTS_MAX];
+	uint32_t digest[PORTS_MAX];
+	rrc_conn_t *conn[PORTS_MAX] = {NULL};
+	int rc = 0;
+
+	for (int i = 0; i < f->count; i++) {
+		list[i].port = f->ports[i];
+		snprintf(list[i].host, sizeof(list[i].host), "127.0.0.1");
+	}
+
+	for (int i = 0; i < f->count && rc == 0; i++) {
+		rrc_options_t o;
+
+		options(f, f->ports[i], &o);
+		rc = rrc_connect(&o, &conn[i]) != RRC_OK ||
+		     rrc_found_prepare(conn[i], f->voters, list, (size_t) f->count, &digest[i]) != RRC_OK;
+	}
+
+	for (int i = 0; i < f->count && rc == 0; i++) {
+		rc = rrc_found_commit(conn[i], digest[i]) != RRC_OK;
+	}
+
+	for (int i = 0; i < f->count; i++) {
+		rrc_close(conn[i]);
+	}
+
+	return rc;
+}
+
+static int join_one(rrt_found_t *f)
+{
+	rrc_options_t o;
+	rrc_conn_t *c = NULL;
+	rrc_found_joiner_t j;
+	int rc = 1;
+
+	options(f, f->ports[0], &o);
+
+	if (rrc_connect(&o, &c) == RRC_OK) {
+		rc = rrc_found_joiner(c, &o, "127.0.0.1", f->join_port, &j) != RRC_OK;
+		rrc_close(c);
+	}
+
+	return rc;
+}
+
+static void *work(void *arg)
+{
+	rrt_found_t *f = arg;
+
+	f->rc = f->join_port != 0 ? join_one(f) : found_all(f);
+	atomic_store(&f->done, 1);
+	return NULL;
+}
+
+static int start(rrt_found_t *f)
+{
+	if (rr_thread_create(&f->thread, work, f) != RR_OK) {
+		free(f);
+		return 1;
+	}
+
+	return 0;
+}
+
+static rrt_found_t *make(const char *cert, const char *key, const char *ca)
+{
+	rrt_found_t *f = calloc(1, sizeof(*f));
+
+	if (f != NULL) {
+		snprintf(f->cert, sizeof(f->cert), "%s", cert);
+		snprintf(f->key, sizeof(f->key), "%s", key);
+		snprintf(f->ca, sizeof(f->ca), "%s", ca);
+	}
+
+	return f;
+}
+
+int rrt_found_start(const char *cert, const char *key, const char *ca, const uint16_t *ports,
+                    int count, unsigned voters, rrt_found_t **out)
+{
+	rrt_found_t *f = count > PORTS_MAX ? NULL : make(cert, key, ca);
+
+	if (f == NULL) {
+		return 1;
+	}
+
+	memcpy(f->ports, ports, (size_t) count * sizeof(ports[0]));
+	f->count = count;
+	f->voters = voters;
+	*out = f;
+	return start(f);
+}
+
+int rrt_join_start(const char *cert, const char *key, const char *ca, uint16_t cluster_port,
+                   uint16_t join_port, rrt_found_t **out)
+{
+	rrt_found_t *f = make(cert, key, ca);
+
+	if (f == NULL) {
+		return 1;
+	}
+
+	f->ports[0] = cluster_port;
+	f->count = 1;
+	f->join_port = join_port;
+	*out = f;
+	return start(f);
+}
+
+int rrt_found_poll(rrt_found_t *f, int *rc)
+{
+	if (!atomic_load(&f->done)) {
+		return 0;
+	}
+
+	*rc = f->rc;
+	return 1;
+}
+
+void rrt_found_free(rrt_found_t *f)
+{
+	if (f != NULL) {
+		rr_thread_join(&f->thread, NULL);
+		free(f);
+	}
+}
+
+int rrt_found_run(const char *cert, const char *key, const char *ca, const uint16_t *ports,
+                  int count, unsigned voters)
+{
+	rrt_found_t *f = NULL;
+	int rc = 1;
+
+	if (rrt_found_start(cert, key, ca, ports, count, voters, &f) != 0) {
+		return 1;
+	}
+
+	rr_thread_join(&f->thread, NULL);
+	rc = f->rc;
+	free(f);
+	return rc;
+}

@@ -10,6 +10,7 @@
 #include "ratchet/platform/mutex.h"
 #include "ratchet/platform/socket.h"
 #include "ratchet/platform/thread.h"
+#include "testfound.h"
 
 #define ALL_NODES TC_SLOTS
 #define FOUND_RESTART_US 300000ull
@@ -21,7 +22,6 @@ static rr_config_t cfgs[ALL_NODES];
 static rr_thread_t threads[ALL_NODES];
 static int slot_index[ALL_NODES];
 static int active_nodes = TC_NODES;
-static bool forming;
 static char root[128];
 static rr_mutex_t state_mu;
 static atomic_bool stopping;
@@ -138,11 +138,9 @@ static void make_config(int i)
 {
 	rr_config_t *c = &cfgs[i];
 	rr_global_config_t *g;
-	uint32_t k = 0;
 
 	rr_config_defaults(c);
 	g = &c->global;
-	g->bootstrap = !forming && i < TC_NODES;
 	g->node_id = (uint32_t) i + 1;
 	g->encryption_enabled = false;
 	c->topic_defaults.encryption_enabled = false;
@@ -161,16 +159,6 @@ static void make_config(int i)
 	snprintf(g->data_dir, sizeof(g->data_dir), "%s/n%d/topics", root, i + 1);
 	snprintf(g->datadir, sizeof(g->datadir), "%s/n%d", root, i + 1);
 
-	for (int j = 0; j < TC_NODES && !forming; j++) {
-		if (j != i) {
-			g->peers[k].id = j + 1;
-			snprintf(g->peers[k].host, sizeof(g->peers[k].host), "127.0.0.1");
-			g->peers[k].port = tc_ports[j];
-			k++;
-		}
-	}
-
-	g->peer_count = k;
 	g->server_role = RR_ROLE_CLUSTERED;
 }
 
@@ -257,10 +245,45 @@ static int start_nodes(int count)
 	return 0;
 }
 
+static int found_nodes(int count)
+{
+	char cert[160];
+	char key[160];
+	char ca[160];
+
+	tc_cert_path("admin", cert, sizeof(cert));
+	tc_key_path("admin", key, sizeof(key));
+	tc_ca_path(ca, sizeof(ca));
+	return rrt_found_run(cert, key, ca, tc_ports, count, (unsigned) count);
+}
+
+/* True when every node has restarted as a member and a leader is elected, within about 30 s. */
+static int wait_founded(int count)
+{
+	for (int t = 0; t < 600; t++) {
+		int restarted = 0;
+
+		rr_mutex_lock(&state_mu);
+
+		for (int i = 0; i < count; i++) {
+			restarted += tc_srv[i] != NULL && !rr_server_founded(tc_srv[i]);
+		}
+
+		rr_mutex_unlock(&state_mu);
+
+		if (restarted == count && tc_leader() >= 0) {
+			return 0;
+		}
+
+		rr_clock_sleep_ms(50);
+	}
+
+	return 1;
+}
+
 int tc_start(void)
 {
-	forming = false;
-	return start_nodes(TC_NODES);
+	return start_nodes(TC_NODES) != 0 || found_nodes(TC_NODES) != 0 || wait_founded(TC_NODES) != 0;
 }
 
 int tc_start_forming(int nodes)
@@ -269,7 +292,6 @@ int tc_start_forming(int nodes)
 		return 1;
 	}
 
-	forming = true;
 	return start_nodes(nodes);
 }
 

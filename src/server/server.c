@@ -39,8 +39,7 @@ static rr_status_t read_self_address(struct rr_server *srv)
 	const char *cert = g->tls_cert_path;
 
 	/* A node that never opens the network needs no address. */
-	if (cert[0] == '\0' ||
-	    (!g->listener && g->peer_count == 0 && srv->replay.meta.member_count < 2)) {
+	if (cert[0] == '\0' || (!g->listener && srv->replay.meta.member_count < 2)) {
 		return RR_OK;
 	}
 
@@ -57,8 +56,8 @@ static rr_status_t read_self_address(struct rr_server *srv)
 }
 
 /*
- * The id of this node and of each peer is a hash of its address. A node with no network has no
- * address and takes id 1. Two nodes with the same id refuse to start: change a host or a port.
+ * The id of this node is a hash of its address. A node with no network has no address and takes
+ * id 1.
  */
 static rr_status_t derive_ids(struct rr_server *srv)
 {
@@ -71,26 +70,6 @@ static rr_status_t derive_ids(struct rr_server *srv)
 	}
 
 	g->node_id = (uint32_t) self;
-
-	for (uint32_t i = 0; i < g->peer_count && st == RR_OK; i++) {
-		st = rr_crypto_node_id(g->peers[i].host, g->peers[i].port, &g->peers[i].id);
-
-		if (st == RR_OK && g->peers[i].id == self && srv->self_port != 0) {
-			RR_LOG_ERROR("a peer line names this node (peer = %s:%u)", g->peers[i].host,
-			             (unsigned) g->peers[i].port);
-			return RR_ERR_INVALID;
-		}
-
-		for (uint32_t j = 0; j < i && st == RR_OK; j++) {
-			if (g->peers[j].id == g->peers[i].id) {
-				RR_LOG_ERROR("two peers have the same node id %d, change a host or a port "
-				             "(peer = %s:%u, peer = %s:%u)",
-				             (int) g->peers[i].id, g->peers[j].host, (unsigned) g->peers[j].port,
-				             g->peers[i].host, (unsigned) g->peers[i].port);
-				return RR_ERR_INVALID;
-			}
-		}
-	}
 
 	if (st == RR_OK && srv->self_port != 0) {
 		RR_LOG_INFO("this node is %s:%u (id %u)", srv->self_host, (unsigned) srv->self_port,

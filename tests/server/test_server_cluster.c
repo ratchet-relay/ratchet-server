@@ -5,9 +5,9 @@
 
 #include "ratchet/abi/ext.h"
 #include "ratchet/core/log.h"
-#include "ratchet/crypto/node_id.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/crypto/crypto.h"
+#include "ratchet/crypto/node_id.h"
 #include "ratchet/format/block.h"
 #include "ratchet/format/file_header.h"
 #include "ratchet/net/protocol.h"
@@ -22,6 +22,7 @@
 #include "ratchet/storage/segment.h"
 #include "ratchet/storage/segment_files.h"
 #include "ratchet/txn/apply.h"
+#include "testfound.h"
 #include "testpki.h"
 
 #define CHECK(c)                                                                                   \
@@ -33,6 +34,7 @@
 	} while (0)
 
 #define ROOT "testdata"
+#define ADMIN "spiffe://rr.test/admin"
 #define NODES 3 /* the nodes that start together */
 #define SLOTS 4 /* room for one node that joins */
 
@@ -142,6 +144,7 @@ static int make_pki(rrt_ca_t *ca)
 	CHECK(rr_dir_create(ROOT) == RR_OK);
 	CHECK(rrt_ca_create(ca, "rr cluster test ca") == 0);
 	CHECK(rrt_ca_write(ca, ROOT "/ca.crt") == 0);
+	CHECK(rrt_issue(ca, ADMIN, ROOT "/admin.crt", ROOT "/admin.key") == 0);
 	pki_ca = ca;
 	return 0;
 }
@@ -150,7 +153,6 @@ static void make_config(int i)
 {
 	rr_config_t *c = &cfgs[i];
 	rr_global_config_t *g;
-	uint32_t k = 0;
 
 	char cert[128];
 	char key[128];
@@ -164,9 +166,9 @@ static void make_config(int i)
 	}
 
 	rr_config_defaults(c);
-	c->global.bootstrap = true;
 	c->global.segment_bytes_min = 256;
 	g = &c->global;
+	snprintf(g->admin_principal, sizeof(g->admin_principal), "%s", ADMIN);
 	snprintf(g->datadir, sizeof(g->datadir), ROOT "/n%d", i + 1);
 	g->encryption_enabled = use_kek;
 	c->topic_defaults.encryption_enabled = use_kek;
@@ -194,22 +196,37 @@ static void make_config(int i)
 
 	snprintf(g->listen_addr, sizeof(g->listen_addr), "127.0.0.1");
 	g->listen_port = ports[i];
+	g->listener = true;
+	g->max_connections = 16;
 	snprintf(g->tls_cert_path, sizeof(g->tls_cert_path), ROOT "/node%d.crt", i + 1);
 	snprintf(g->tls_key_path, sizeof(g->tls_key_path), ROOT "/node%d.key", i + 1);
 	snprintf(g->tls_ca_path, sizeof(g->tls_ca_path), ROOT "/ca.crt");
 	snprintf(g->txlog_dir, sizeof(g->txlog_dir), ROOT "/n%d/txlog", i + 1);
 	snprintf(g->data_dir, sizeof(g->data_dir), ROOT "/n%d/topics", i + 1);
 
-	for (int j = 0; j < NODES; j++) {
-		if (j != i) {
-			snprintf(g->peers[k].host, sizeof(g->peers[k].host), "127.0.0.1");
-			g->peers[k].port = ports[j];
-			k++;
-		}
+	g->server_role = RR_ROLE_CLUSTERED;
+}
+
+#define FOUND_RESTART_MS 300
+
+static uint64_t founded_ms[SLOTS];
+
+/* A founded node is destroyed and created again after a short grace, as rrd does. */
+static int restart_founded(int i)
+{
+	if (founded_ms[i] == 0) {
+		founded_ms[i] = now_ms();
 	}
 
-	g->peer_count = k;
-	g->server_role = RR_ROLE_CLUSTERED;
+	if (now_ms() - founded_ms[i] < FOUND_RESTART_MS) {
+		return 0;
+	}
+
+	founded_ms[i] = 0;
+	rr_server_destroy(srv[i]);
+	srv[i] = NULL;
+	CHECK(rr_server_create(&cfgs[i], &srv[i]) == RR_OK);
+	return 0;
 }
 
 static int tick_all(void)
@@ -221,6 +238,10 @@ static int tick_all(void)
 			if (st != RR_OK) {
 				fprintf(stderr, "node %d tick failed, status %d\n", i + 1, (int) st);
 				return 1;
+			}
+
+			if (rr_server_founded(srv[i])) {
+				CHECK(restart_founded(i) == 0);
 			}
 		}
 	}
@@ -367,6 +388,72 @@ static int commit_msg(int leader, uint32_t topic_id, uint8_t key, uint64_t seq, 
 	return 0;
 }
 
+static int pending_restarts(void)
+{
+	int n = 0;
+
+	for (int i = 0; i < SLOTS; i++) {
+		n += srv[i] != NULL && rr_server_founded(srv[i]);
+	}
+
+	return n;
+}
+
+/* Tick until the founding work ends and every founded node has restarted as a member. */
+static int finish_found(rrt_found_t *f)
+{
+	uint64_t end = now_ms() + 30000;
+	int done = 0;
+	int rc = 1;
+
+	while (now_ms() < end && !(done && pending_restarts() == 0)) {
+		CHECK(tick_all() == 0);
+		done = done || rrt_found_poll(f, &rc);
+		sleep_ms(1);
+	}
+
+	rrt_found_free(f);
+	CHECK(done && rc == 0 && pending_restarts() == 0);
+	return 0;
+}
+
+/* The first n servers are forming: found them as one cluster of 3 voters. */
+static int found_cluster(int n)
+{
+	rrt_found_t *f = NULL;
+
+	CHECK(rrt_found_start(ROOT "/admin.crt", ROOT "/admin.key", ROOT "/ca.crt", ports, n, 3, &f) ==
+	      0);
+	return finish_found(f);
+}
+
+/* Give the forming node in slot the member list of the cluster, as rr_cluster add-node does. */
+static int join_forming(int slot)
+{
+	rrt_found_t *f = NULL;
+	int via = -1;
+
+	for (int i = 0; i < NODES && via < 0; i++) {
+		via = i != slot && srv[i] != NULL ? i : -1;
+	}
+
+	CHECK(via >= 0);
+	CHECK(rrt_join_start(ROOT "/admin.crt", ROOT "/admin.key", ROOT "/ca.crt", ports[via],
+	                     ports[slot], &f) == 0);
+	return finish_found(f);
+}
+
+/* A new node 4 with no saved list: it is forming until join_forming gives it one. */
+static int make_joiner(void)
+{
+	ports[3] = free_port();
+	CHECK(ports[3] != 0);
+	CHECK(rr_dir_create(ROOT "/n4") == RR_OK);
+	make_config(3);
+	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
+	return 0;
+}
+
 static int test_cluster(void)
 {
 	int leader = -1;
@@ -387,6 +474,7 @@ static int test_cluster(void)
 		CHECK(rr_server_create(&cfgs[i], &srv[i]) == RR_OK);
 	}
 
+	CHECK(found_cluster(NODES) == 0);
 	CHECK(wait_leader(&leader) == 0);
 	CHECK(commit_n(leader, 1, 25, &last) == 0);
 	CHECK(wait_applied(last, 15000) == 0);
@@ -469,31 +557,17 @@ static int start_all(void)
 		CHECK(rr_server_create(&cfgs[i], &srv[i]) == RR_OK);
 	}
 
-	return 0;
+	/* Nodes that saved a member list in an earlier run restart as members: no founding. */
+	rr_path_kind_t kind;
+
+	return rr_path_kind(ROOT "/n1/txlog/1/meta.mta", &kind) == RR_OK ? 0 : found_cluster(NODES);
 }
 
 static int voting_of(int idx, int32_t id, size_t *count);
 
-static int fresh_errors;
-
-static void fresh_sink(void *ctx, rr_log_level_t level, const char *line, size_t len)
-{
-	char buf[RR_LOG_LINE_MAX + 1];
-
-	(void) ctx;
-	(void) level;
-	memcpy(buf, line, len);
-	buf[len] = '\0';
-
-	if (strstr(buf, "has no state but is a voting member") != NULL) {
-		fresh_errors++;
-	}
-}
-
 /*
- * A voter that lost its state and starts as a joiner on the same address is refused: its peers
- * log an error that says to drop it first. After a drop and an add of the same address it joins
- * again, with the same node id, and catches up.
+ * A voter that lost its state restarts with no saved list: it is forming, applies nothing and takes
+ * no part, and the other two voters keep committing.
  */
 static int test_wiped_voter(void)
 {
@@ -521,36 +595,17 @@ static int test_wiped_voter(void)
 	rm_tree(dir);
 	CHECK(rr_dir_create(dir) == RR_OK);
 
-	/* It comes back with nothing, as a joiner, on its old address. */
+	/* It comes back with nothing, on its old address. */
 	make_config(gone);
-	cfgs[gone].global.bootstrap = false;
-	fresh_errors = 0;
-	rr_log_set_sink(fresh_sink, NULL);
 	CHECK(rr_server_create(&cfgs[gone], &srv[gone]) == RR_OK);
 	CHECK(tick_ms(4000) == 0);
-	rr_log_set_sink(NULL, NULL);
-	CHECK(fresh_errors > 0);
+	CHECK(rr_server_applied_index(srv[gone]) == 0);
 	CHECK(wait_leader(&leader) == 0);
 	CHECK(voting_of(leader, gone_id, &count) == 1);
-
-	/* Drop it, then add the same address again: it catches up. */
-	CHECK(rr_server_member_remove(srv[leader], gone_id) == RR_OK);
-
-	for (int i = 0; i < 200 && voting_of(leader, gone_id, &count) != -1; i++) {
-		CHECK(tick_ms(50) == 0);
-	}
-
-	CHECK(voting_of(leader, gone_id, &count) == -1);
-	CHECK(rr_server_member_add(srv[leader], gone_id, "127.0.0.1", ports[gone], false) == RR_OK);
-
-	for (int i = 0; i < 600 && voting_of(leader, gone_id, &count) != 1; i++) {
-		CHECK(tick_ms(50) == 0);
-	}
-
-	CHECK(voting_of(leader, gone_id, &count) == 1);
 	CHECK(commit_msg(leader, 1, 9, 9, &last) == 0);
-	CHECK(wait_applied(last, 30000) == 0);
-	CHECK(rr_server_applied_index(srv[gone]) >= last);
+	CHECK(tick_ms(1000) == 0);
+	CHECK(rr_server_applied_index(srv[leader]) >= last);
+	CHECK(rr_server_applied_index(srv[gone]) == 0);
 	return 0;
 }
 
@@ -659,17 +714,14 @@ static int test_membership(void)
 	CHECK(commit_n(leader, 1, 20, &last) == 0);
 	CHECK(wait_applied(last, 15000) == 0);
 
-	ports[3] = free_port();
-	CHECK(ports[3] != 0);
-	CHECK(rr_dir_create(ROOT "/n4") == RR_OK);
-	make_config(3);
-	cfgs[3].global.bootstrap = false;
-	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
+	CHECK(make_joiner() == 0);
+	CHECK(join_forming(3) == 0);
 	CHECK(!rr_server_is_leader(srv[3]));
 
 	int follower = (leader + 1) % NODES;
 
-	CHECK(rr_server_member_add(srv[follower], node_id_of(3), "127.0.0.1", ports[3], false) == RR_ERR_DENIED);
+	CHECK(rr_server_member_add(srv[follower], node_id_of(3), "127.0.0.1", ports[3], false) ==
+	      RR_ERR_DENIED);
 	CHECK(rr_server_member_add(srv[leader], node_id_of(3), "127.0.0.1", ports[3], true) == RR_OK);
 
 	/* It gets the whole log, and the leader sees that it has caught up. */
@@ -704,12 +756,14 @@ static int test_membership(void)
 		sleep_ms(1);
 	}
 
-	CHECK(voting_of(leader, node_id_of(3), &count) == 0 && read_only_of(leader, node_id_of(3)) == 1);
+	CHECK(voting_of(leader, node_id_of(3), &count) == 0 &&
+	      read_only_of(leader, node_id_of(3)) == 1);
 
 	CHECK(rr_server_member_promote(srv[leader], node_id_of(3)) == RR_OK);
 	CHECK(commit_n(leader, 100, 5, &last) == 0);
 	CHECK(wait_applied(last, 30000) == 0);
-	CHECK(voting_of(leader, node_id_of(3), &count) == 1 && voting_of(3, node_id_of(3), &count) == 1 && count == 4);
+	CHECK(voting_of(leader, node_id_of(3), &count) == 1 &&
+	      voting_of(3, node_id_of(3), &count) == 1 && count == 4);
 	CHECK(read_only_of(leader, node_id_of(3)) == 0 && read_only_of(3, node_id_of(3)) == 0);
 
 	/* A founder goes. The leader cannot remove itself. */
@@ -727,7 +781,8 @@ static int test_membership(void)
 	rr_server_destroy(srv[3]);
 	srv[3] = NULL;
 	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
-	CHECK(voting_of(3, node_id_of(3), &count) == 1 && count == 3 && voting_of(3, node_id_of(gone), &count) == -1);
+	CHECK(voting_of(3, node_id_of(3), &count) == 1 && count == 3 &&
+	      voting_of(3, node_id_of(gone), &count) == -1);
 	CHECK(commit_n(leader, 300, 3, &last) == 0);
 	CHECK(wait_applied(last, 30000) == 0);
 	return 0;
@@ -745,12 +800,8 @@ static int test_auto_promote(void)
 	CHECK(commit_n(leader, 1, 20, &last) == 0);
 	CHECK(wait_applied(last, 15000) == 0);
 
-	ports[3] = free_port();
-	CHECK(ports[3] != 0);
-	CHECK(rr_dir_create(ROOT "/n4") == RR_OK);
-	make_config(3);
-	cfgs[3].global.bootstrap = false;
-	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
+	CHECK(make_joiner() == 0);
+	CHECK(join_forming(3) == 0);
 	CHECK(rr_server_member_add(srv[leader], node_id_of(3), "127.0.0.1", ports[3], false) == RR_OK);
 
 	uint64_t end = now_ms() + 30000;
@@ -760,7 +811,8 @@ static int test_auto_promote(void)
 		sleep_ms(1);
 	}
 
-	CHECK(voting_of(leader, node_id_of(3), &count) == 1 && read_only_of(leader, node_id_of(3)) == 0);
+	CHECK(voting_of(leader, node_id_of(3), &count) == 1 &&
+	      read_only_of(leader, node_id_of(3)) == 0);
 	CHECK(commit_n(leader, 100, 5, &last) == 0);
 	CHECK(wait_applied(last, 30000) == 0);
 	CHECK(voting_of(3, node_id_of(3), &count) == 1 && count == 4);
@@ -955,13 +1007,9 @@ static int test_join_snapshot(void)
 	CHECK(tick_ms(500) == 0);
 	CHECK(first_log_index(leader) > 1);
 
-	ports[3] = free_port();
-	CHECK(ports[3] != 0);
-	CHECK(rr_dir_create(ROOT "/n4") == RR_OK);
-	make_config(3);
-	cfgs[3].global.bootstrap = false;
-	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
+	CHECK(make_joiner() == 0);
 	CHECK(join_refusals(leader, 3) == 0);
+	CHECK(join_forming(3) == 0);
 	CHECK(rr_server_member_add(srv[leader], node_id_of(3), "127.0.0.1", ports[3], false) == RR_OK);
 
 	uint64_t end = now_ms() + 60000;
@@ -2604,24 +2652,14 @@ static int create_small_topic(int leader, const char *name, uint64_t *index)
 	return 0;
 }
 
-/* A new node 4 that is not a member yet. */
-static int make_joiner(void)
-{
-	ports[3] = free_port();
-	CHECK(ports[3] != 0);
-	CHECK(rr_dir_create(ROOT "/n4") == RR_OK);
-	make_config(3);
-	cfgs[3].global.bootstrap = false;
-	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
-	return 0;
-}
-
 /* Add node 4 and tick until the leader has promoted it. */
 static int join_and_promote(int leader)
 {
 	size_t count = 0;
-	uint64_t end = now_ms() + 60000;
+	uint64_t end;
 
+	CHECK(join_forming(3) == 0);
+	end = now_ms() + 60000;
 	CHECK(rr_server_member_add(srv[leader], node_id_of(3), "127.0.0.1", ports[3], false) == RR_OK);
 
 	while (now_ms() < end && voting_of(leader, node_id_of(3), &count) != 1) {
@@ -3069,7 +3107,6 @@ static int test_join_keys(void)
 	CHECK(rr_dir_create(ROOT "/n4") == RR_OK);
 	ports[3] = free_port();
 	make_config(3);
-	cfgs[3].global.bootstrap = false;
 	cfgs[3].global.encryption_enabled = false;
 	cfgs[3].global.kek_path[0] = '\0';
 	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);

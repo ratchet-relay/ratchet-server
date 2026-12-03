@@ -130,8 +130,11 @@ static rr_status_t apply_setting(parser_t *p, const char *name, const char *valu
 
 	const rr_config_key_t *key = rr_config_find_key(p->section, name);
 
-	if (key == NULL && strcmp(p->section, "cluster") == 0 && strcmp(name, "peers") == 0) {
-		return fail(p, "peers is now peer (one line per peer, or a comma list)", "");
+	if (key == NULL && strcmp(p->section, "cluster") == 0 &&
+	    (strcmp(name, "peer") == 0 || strcmp(name, "peers") == 0 ||
+	     strcmp(name, "bootstrap") == 0)) {
+		return fail(p, "peer and bootstrap are removed: use rr_cluster start-cluster and add-node",
+		            name);
 	}
 
 	if (key == NULL && strcmp(p->section, "cluster") == 0 && strcmp(name, "node_id") == 0) {

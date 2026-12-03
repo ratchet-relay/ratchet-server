@@ -41,8 +41,6 @@ rr_status_t rr_server_check_role(struct rr_server *srv)
 				return RR_ERR_INVALID;
 			}
 
-			g->peer_count = 0;
-			g->bootstrap = true;
 			return RR_OK;
 		case RR_ROLE_CLUSTERED:
 			return check_clustered(srv) == 0 ? RR_OK : RR_ERR_INVALID;

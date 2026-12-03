@@ -95,9 +95,8 @@ static rr_status_t create_pool(struct rr_server *srv)
 }
 
 /*
- * The group as this node starts. The saved list wins over rr.conf: after the first start, members
- * come from CONFIG entries. A new node with bootstrap founds the group from rr.conf. A new node
- * with peers only is a non-voting joiner. A new node with neither cannot start.
+ * The group as this node starts. A saved member list is used when there is one. A new standalone
+ * node is its own only voter. A new clustered node is forming: it waits for a founding or a join.
  */
 static rr_status_t build_members(struct rr_server *srv, rr_consensus_member_t *out, size_t *count)
 {
@@ -134,72 +133,26 @@ static rr_status_t build_members(struct rr_server *srv, rr_consensus_member_t *o
 			return RR_ERR_CORRUPT;
 		}
 
-		for (uint32_t i = 0; i < g->peer_count; i++) {
-			bool known = false;
-
-			for (size_t j = 0; j < *count; j++) {
-				known = known || out[j].id == g->peers[i].id;
-			}
-
-			if (!known) {
-				RR_LOG_INFO("rr.conf lists node %d, which is not a member of the group: the saved "
-				            "member list is used (peer = %d)",
-				            (int) g->peers[i].id, (int) g->peers[i].id);
-			}
-		}
-
 		return RR_OK;
 	}
 
-	if (!g->bootstrap && g->peer_count == 0) {
-		srv->forming = true;
-		RR_LOG_INFO("forming: no member list yet, waiting for rr_cluster start-cluster "
-		            "(server_role = %s)",
-		            rr_server_role_name(g->server_role));
-	}
-
 	out[0].id = (int32_t) g->node_id;
-	out[0].voting = (uint8_t) g->bootstrap;
 	out[0].port = srv->self_port;
 	snprintf(out[0].host, sizeof(out[0].host), "%s", srv->self_host);
 	*count = 1;
 
-	for (uint32_t i = 0; i < g->peer_count && *count < RR_CONSENSUS_MEMBERS_MAX; i++) {
-		out[*count].id = g->peers[i].id;
-		out[*count].voting = 1;
-		out[*count].port = g->peers[i].port;
-		snprintf(out[*count].host, sizeof(out[*count].host), "%s", g->peers[i].host);
-		(*count)++;
+	if (g->server_role == RR_ROLE_STANDALONE) {
+		out[0].voting = 1;
+		RR_LOG_INFO("starting a new standalone node as the only voter (server_role = %s)",
+		            rr_server_role_name(g->server_role));
+		return RR_OK;
 	}
 
-	if (g->bootstrap) {
-		char list[128] = {0};
-		size_t used = 0;
-
-		for (size_t i = 0; i < *count && used + 1 < sizeof(list); i++) {
-			int n = snprintf(list + used, sizeof(list) - used, "%s%d", i > 0 ? "," : "",
-			                 (int) out[i].id);
-
-			if (n < 0 || (size_t) n >= sizeof(list) - used) {
-				break;
-			}
-
-			used += (size_t) n;
-		}
-
-		RR_LOG_WARN("founding a new cluster: every listed node is a voter (bootstrap = true, "
-		            "members = %s); set it on the first start only",
-		            list);
-	} else {
-		srv->joiner_mode = true;
-
-		if (!srv->forming) {
-			RR_LOG_INFO("joining a cluster as a non-voting node, waiting to be added "
-			            "(peer lines = %u)",
-			            (unsigned) g->peer_count);
-		}
-	}
-
+	srv->forming = true;
+	srv->joiner_mode = true;
+	RR_LOG_INFO("forming: no member list yet, waiting for rr_cluster start-cluster or add-node "
+	            "(server_role = %s)",
+	            rr_server_role_name(g->server_role));
 	return RR_OK;
 }
 

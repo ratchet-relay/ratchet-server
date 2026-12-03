@@ -120,13 +120,13 @@ static int make_setup(void)
 		f = fopen(confs[i], "w");
 		CHECK(f != NULL);
 		fprintf(f,
-		        "[cluster]\nbootstrap = %s\n\n[server]\n%s"
+		        "[server]\n%s"
 		        "listen_addr = 127.0.0.1\nlisten_port = %u\n"
 		        "tls_cert = %s\ntls_key = %s\ntls_ca = %s\npid_file = %s/" PIDFILE
 		        "\n\n[security]\nfile_encryption_enabled = false\n\n"
 		        "[topic_defaults]\nencryption = false\n\n[logging]\nlevel = info\nfile = %s\n",
-		        i == 3 ? "false" : "true", i == 3 ? "server_role = clustered\n" : "",
-		        (unsigned) port, cert, key, ca_path, cwd, log_setting);
+		        i == 3 ? "server_role = clustered\n" : "", (unsigned) port, cert, key, ca_path, cwd,
+		        log_setting);
 		fclose(f);
 	}
 
@@ -341,7 +341,7 @@ static int test_reload(void)
 	CHECK(conf_edit(ROOT "/etc/rr.conf", "etc/missing.key", "etc/node2.key", "") == 0);
 
 	/* A file that does not parse changes nothing, and the server runs on. */
-	CHECK(conf_edit(ROOT "/etc/rr.conf", "[cluster]", "[nope]\nx = 1\n[cluster]", "") == 0);
+	CHECK(conf_edit(ROOT "/etc/rr.conf", "[server]", "[nope]\nx = 1\n[server]", "") == 0);
 	CHECK(kill(pid, SIGHUP) == 0);
 	CHECK(wait_log("reload failed, the running settings are unchanged", 10000) == 0);
 	CHECK(wait_exit(pid, 300) == -1);

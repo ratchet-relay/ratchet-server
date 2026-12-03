@@ -10,15 +10,6 @@
 #include "ratchet/config/config_value.h"
 
 /*
- * "host:port, host:port". An empty value gives no peers. A bad item, a host longer than
- * RR_NODE_HOST_MAX, a repeated address, a port outside 1 to 65535 or more than RR_PEERS_MAX items
- * is an error, and why gets the reason (why_cap bytes). out has room for RR_PEERS_MAX items and is
- * unspecified on an error.
- */
-rr_status_t rr_config_parse_peers(const char *value, rr_peer_config_t *out, uint32_t *count,
-                                  char *why, size_t why_cap);
-
-/*
  * A label of letters, digits and . _ - , from 1 to max bytes. Used for a zone and for each tag.
  */
 bool rr_config_label_valid(const char *label, size_t max);
@@ -53,7 +44,6 @@ typedef enum rr_config_kind {
 	RR_CFG_LOGFORMAT,
 	RR_CFG_ROLE,     /* standalone, clustered or read_replica */
 	RR_CFG_TAGS,     /* fills tags and tag_count of the global settings */
-	RR_CFG_PEERS,    /* fills peers and peer_count of the global settings */
 	RR_CFG_EXTENSION /* adds one item to extensions and extension_count */
 } rr_config_kind_t;
 

@@ -221,14 +221,9 @@ static void log_startup(const rr_global_config_t *g, const char *config_path)
 	RR_LOG_INFO("role (server_role = %s, zone = %s, tags = %u)",
 	            rr_server_role_name(g->server_role), g->zone[0] != '\0' ? g->zone : "<host>",
 	            (unsigned) g->tag_count);
-	RR_LOG_INFO("%u peer(s), encryption %s", (unsigned) g->peer_count,
-	            g->encryption_enabled ? "on" : "off");
+	RR_LOG_INFO("encryption %s", g->encryption_enabled ? "on" : "off");
 	RR_LOG_INFO("threads (network = %u, writer = %u, indexer = %u)", (unsigned) g->network_threads,
 	            (unsigned) g->writer_threads, (unsigned) g->indexer_threads);
-
-	for (uint32_t i = 0; i < g->peer_count; i++) {
-		RR_LOG_INFO("peer at %s:%u", g->peers[i].host, (unsigned) g->peers[i].port);
-	}
 }
 
 static void log_ready(const rr_global_config_t *g)

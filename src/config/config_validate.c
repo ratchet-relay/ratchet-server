@@ -129,11 +129,6 @@ static rr_status_t validate_global(const rr_global_config_t *g, char *err, size_
 		            (unsigned) g->tag_count, (unsigned) RR_TAGS_MAX);
 	}
 
-	if (g->peer_count > RR_PEERS_MAX) {
-		return fail(err, err_len, "too many peers (peer = %u, at most %u)",
-		            (unsigned) g->peer_count, (unsigned) RR_PEERS_MAX);
-	}
-
 	if (g->peer_queue_bytes < (1ull << 20) || g->peer_queue_bytes > (1ull << 30)) {
 		return fail(err, err_len,
 		            "peer_queue_bytes must be between 1 MB and 1 GB (peer_queue_bytes = %llu)",

@@ -200,6 +200,12 @@ static int membership(void)
 	CHECK(wait_row(3, "yes"));
 	CHECK(run_admin(args) == 0);
 
+	/* With 4 voters a new node gets no member list: add-node needs 3 or 5 voters. */
+	char other[128];
+
+	snprintf(other, sizeof(other), "add-node --node=127.0.0.1:%u", (unsigned) tc_free_port());
+	CHECK(run_admin(other) == 3 && output_has("3 or 5 voters (it has 4)"));
+
 	/* The leader cannot be removed. Another member can. */
 	char leader_args[128];
 

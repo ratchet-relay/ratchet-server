@@ -31,19 +31,6 @@ typedef enum rr_fsync_policy {
 	RR_FSYNC_INTERVAL = 2
 } rr_fsync_policy_t;
 
-/* Most other voting nodes in one group. */
-#define RR_PEERS_MAX 15u
-
-/*
- * Another node of the group. The id is not a setting: rr_server_create fills it from the address
- * (rr_crypto_node_id).
- */
-typedef struct rr_peer_config {
-	int32_t id;
-	char host[RR_NODE_HOST_MAX + 1u];
-	uint16_t port;
-} rr_peer_config_t;
-
 /* Longest zone label. A guess: no standard sets it. */
 #define RR_ZONE_MAX 64u
 
@@ -72,20 +59,17 @@ typedef struct rr_extension_config {
 #define RR_EXT_POOL_FLOOR (32ull << 20)
 
 typedef struct rr_global_config {
-	char datadir[RR_PATH_MAX]; /* base of the relative paths below. Set by rr_config_load */
+	char datadir[RR_PATH_MAX];     /* base of the relative paths below. Set by rr_config_load */
 	char config_path[RR_PATH_MAX]; /* the file that rr_config_load read */
 	rr_server_role_t server_role;
 	char zone[RR_ZONE_MAX + 1u];             /* empty: the zone of this node is its host */
 	char tags[RR_TAGS_MAX][RR_TAG_MAX + 1u]; /* filter labels, no duplicates */
 	uint32_t tag_count;                      /* 0 to RR_TAGS_MAX */
 	uint32_t node_id; /* not a setting: rr_server_create fills it from the address of this node */
-	rr_peer_config_t peers[RR_PEERS_MAX];
-	uint32_t peer_count;              /* 0 means a single voting node */
 	uint64_t peer_queue_bytes;        /* 1 MB to 1 GB: queued bytes per peer link */
 	uint64_t prepare_hold_timeout_ms; /* 1 s to 1 h: how long a forming node holds a member list */
 	uint64_t max_frame_bytes;         /* 64 KB to 8 MB: largest chunk of a fragment */
-	bool bootstrap; /* first start of a new cluster: this node and its peers are the voters */
-	uint32_t max_inflight_appends; /* 1 to 1024: unanswered AppendEntries per peer */
+	uint32_t max_inflight_appends;    /* 1 to 1024: unanswered AppendEntries per peer */
 
 	rr_extension_config_t extensions[RR_EXTENSIONS_MAX];
 	uint32_t extension_count;         /* 0 to RR_EXTENSIONS_MAX */
