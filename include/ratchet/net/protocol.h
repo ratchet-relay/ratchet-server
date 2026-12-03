@@ -181,7 +181,8 @@
  *                    has not ticked for a while answers ERROR with BUSY: no answer means unhealthy.
  *   NODE_LIST:       request id (4). It needs monitor or admin on "*". Any node answers from its
  *                    own view, so it is never redirected.
- *   NODE_LIST_OK:    request id (4), node count (4), then one row per member: node id (4), flags (1:
+ *   NODE_LIST_OK:    request id (4), node count (4), the cluster settings block in use, then one row
+ *                    per member: node id (4), flags (1:
  *                    bit 0 voting, bit 1 leader, bit 2 the node that answered, bit 3 read-only), state (1: the HEALTH_OK
  *                    states, or 255 when this node has no recent report), port (2), reasons (4),
  *                    report age in ms (4, 0xFFFFFFFF when there is no report), host length (1), host
@@ -208,7 +209,8 @@
  *   MEMBER_OK:       request id (4), node id (4). The reply to all three, sent when the leader has
  *                    accepted the change, not when it is committed: NODE_LIST shows the result. The
  *                    node id is the one that the leader derived from the address.
- *   FOUND_PREPARE:   request id (4), voter count (1: 3 or 5), node count (1: 3 to 16), then per node
+ *   FOUND_PREPARE:   request id (4), voter count (1: 3 or 5), node count (1: 3 to 16), the cluster
+ *                    settings block (min_voters at most the voter count), then per node
  *                    port (2), host length (1), host (as in MEMBER_ADD). The first voter count nodes
  *                    are voters, the rest learners. Admin on "*", only to a node that is forming:
  *                    another node answers NOT_FORMING. The node must be in the list
@@ -300,13 +302,34 @@
 #define RR_NET_FOUND_COMMIT_BYTES 8u
 #define RR_NET_FOUND_ID_BYTES 4u
 
+/*
+ * Cluster-wide settings: a block of count (1), then per setting a key id (2) and a value (8). Every
+ * key appears once. Each range is a limit of this server, not of a standard.
+ */
+#define RR_NET_SETTING_ENTRY_BYTES 10u
+#define RR_NET_SETTINGS_COUNT 3u
+#define RR_NET_SETTING_MAX_FRAME_BYTES 1u
+#define RR_NET_SETTING_MAX_INFLIGHT_APPENDS 2u
+#define RR_NET_SETTING_MIN_VOTERS 3u
+
+#define RR_NET_MAX_FRAME_BYTES_MIN 65536u
+#define RR_NET_MAX_FRAME_BYTES_MAX 8388608u
+#define RR_NET_MAX_FRAME_BYTES_DEFAULT 262144u
+#define RR_NET_MAX_INFLIGHT_APPENDS_MIN 1u
+#define RR_NET_MAX_INFLIGHT_APPENDS_MAX 1024u
+#define RR_NET_MAX_INFLIGHT_APPENDS_DEFAULT 4u
+#define RR_NET_MIN_VOTERS_MIN 2u
+#define RR_NET_MIN_VOTERS_MAX 5u
+#define RR_NET_MIN_VOTERS_DEFAULT 3u
+
 /* Flag bits of MEMBER_ADD. */
 #define RR_NET_MEMBER_READ_ONLY 1u
 
 /* Flag bits of SAMPLE_OK. */
 #define RR_NET_SAMPLE_VALUE_OMITTED 1u
 #define RR_NET_NODE_LIST_OK_MAX \
-	(RR_NET_NODE_LIST_OK_FIXED + RR_NET_NODES_MAX * (RR_NET_NODE_ROW_FIXED + RR_NET_NODE_HOST_MAX))
+	(RR_NET_NODE_LIST_OK_FIXED + 1u + RR_NET_SETTINGS_COUNT * RR_NET_SETTING_ENTRY_BYTES +          \
+	 RR_NET_NODES_MAX * (RR_NET_NODE_ROW_FIXED + RR_NET_NODE_HOST_MAX))
 
 /* Flag bits of a NODE_LIST_OK row, its state for no report, and its age for no report. */
 #define RR_NET_NODE_VOTING 1u

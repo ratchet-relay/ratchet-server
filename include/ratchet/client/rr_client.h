@@ -418,6 +418,28 @@ rrc_status_t rrc_node_add(rrc_conn_t *conn, const char *host, uint16_t port, int
 rrc_status_t rrc_node_promote(rrc_conn_t *conn, const char *host, uint16_t port, int32_t *node_id);
 rrc_status_t rrc_node_drop(rrc_conn_t *conn, const char *host, uint16_t port, int32_t *node_id);
 
+/*
+ * The settings that every node of a cluster shares. A cluster takes them at founding and always
+ * holds a value for each. rrc_cluster_settings_default fills in the defaults of this library.
+ * rrc_cluster_settings reads the values in use from the node that conn is connected to.
+ * min_voters is the fewest voters that a node removal may leave.
+ */
+#define RRC_MAX_FRAME_BYTES_MIN 65536u
+#define RRC_MAX_FRAME_BYTES_MAX 8388608u
+#define RRC_MAX_INFLIGHT_APPENDS_MIN 1u
+#define RRC_MAX_INFLIGHT_APPENDS_MAX 1024u
+#define RRC_MIN_VOTERS_MIN 2u
+#define RRC_MIN_VOTERS_MAX 5u
+
+typedef struct rrc_cluster_settings {
+	uint64_t max_frame_bytes;      /* 64 KB to 8 MB */
+	uint64_t max_inflight_appends; /* 1 to 1024 */
+	uint64_t min_voters;           /* 2 to 5, at most the voters of the founding */
+} rrc_cluster_settings_t;
+
+void rrc_cluster_settings_default(rrc_cluster_settings_t *s);
+rrc_status_t rrc_cluster_settings(rrc_conn_t *conn, rrc_cluster_settings_t *s);
+
 #define RRC_FOUND_NODES_MIN 3u
 #define RRC_FOUND_NODES_MAX 16u
 
@@ -434,12 +456,15 @@ typedef struct rrc_found_node {
  *
  * rrc_found_prepare asks the node to hold a member list of count nodes (RRC_FOUND_NODES_MIN to
  * RRC_FOUND_NODES_MAX) and wait. The first voters nodes are voters (3 or 5, at most count), the
- * rest are learners. RRC_ERR_ARG for a list that breaks these rules or names an address twice. On
- * success *digest is the value that rrc_found_commit needs. rrc_found_commit makes the node save
- * the held list and start as a member: its connection closes soon after the reply.
- * rrc_found_abort drops a held list and always succeeds on a forming node.
+ * rest are learners. settings is required: every node of the cluster saves these values. RRC_ERR_ARG
+ * for a NULL settings, a value out of its range, min_voters above voters, or a list that breaks
+ * these rules or names an address twice. On success *digest is the value that rrc_found_commit
+ * needs. rrc_found_commit makes the node save the held list and settings and start as a member: its
+ * connection closes soon after the reply. rrc_found_abort drops a held list and always succeeds on
+ * a forming node.
  */
-rrc_status_t rrc_found_prepare(rrc_conn_t *conn, unsigned voters, const rrc_found_node_t *nodes,
+rrc_status_t rrc_found_prepare(rrc_conn_t *conn, unsigned voters,
+                               const rrc_cluster_settings_t *settings, const rrc_found_node_t *nodes,
                                size_t count, uint32_t *digest);
 rrc_status_t rrc_found_commit(rrc_conn_t *conn, uint32_t digest);
 rrc_status_t rrc_found_abort(rrc_conn_t *conn);
@@ -453,7 +478,8 @@ typedef struct rrc_found_joiner {
 
 /*
  * The first step of adding a node that is forming (no saved member list): give it the member list
- * of the cluster, with itself as a learner, and tell it to save the list and start as a member.
+ * of the cluster and its settings, with itself as a learner, and tell it to save both and start as
+ * a member.
  * cluster is a connection to a member, and base gives the files and options for the connection to
  * the new node (base host and port name the node of cluster). Needs admin on "*". Nothing happens
  * and RRC_OK comes back when the cluster already lists the address. RRC_ERR_ARG when the cluster

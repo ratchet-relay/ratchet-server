@@ -54,6 +54,7 @@ rrc_status_t rrc_found_joiner(rrc_conn_t *cluster, const rrc_options_t *base, co
 {
 	rrc_node_t *rows = NULL;
 	size_t n = 0;
+	rrc_cluster_settings_t settings;
 	rrc_found_node_t list[RRC_FOUND_NODES_MAX];
 	size_t count;
 	rrc_options_t o;
@@ -66,7 +67,11 @@ rrc_status_t rrc_found_joiner(rrc_conn_t *cluster, const rrc_options_t *base, co
 	}
 
 	memset(out, 0, sizeof(*out));
-	st = rrc_node_list(cluster, &rows, &n);
+	st = rrc_cluster_settings(cluster, &settings);
+
+	if (st == RRC_OK) {
+		st = rrc_node_list(cluster, &rows, &n);
+	}
 
 	if (st != RRC_OK) {
 		return st;
@@ -95,7 +100,7 @@ rrc_status_t rrc_found_joiner(rrc_conn_t *cluster, const rrc_options_t *base, co
 		return st;
 	}
 
-	st = rrc_found_prepare(c, out->voters, list, count, &digest);
+	st = rrc_found_prepare(c, out->voters, &settings, list, count, &digest);
 
 	if (st == RRC_OK) {
 		st = rrc_found_commit(c, digest);

@@ -112,13 +112,6 @@ static reload_result_t apply_prepared_bytes(struct rr_server *srv, const rr_conf
 	return RELOAD_APPLIED;
 }
 
-static reload_result_t apply_max_inflight(struct rr_server *srv, const rr_config_t *cand)
-{
-	srv->cfg.global.max_inflight_appends = cand->global.max_inflight_appends;
-	rr_consensus_set_max_inflight(srv->consensus, cand->global.max_inflight_appends);
-	return RELOAD_APPLIED;
-}
-
 static reload_result_t apply_admin_principal(struct rr_server *srv, const rr_config_t *cand)
 {
 	snprintf(srv->cfg.global.admin_principal, sizeof(srv->cfg.global.admin_principal), "%s",
@@ -311,7 +304,6 @@ static const struct {
     {"transactions", "decided_txn_retention", apply_decided_retention},
     {"transactions", "prepared_txn_max_count", apply_prepared_count},
     {"transactions", "prepared_txn_max_bytes", apply_prepared_bytes},
-    {"cluster", "max_inflight_appends", apply_max_inflight},
     {"server", "max_connections", apply_max_connections},
     {"server", "reserved_monitor_connections", apply_reserved_monitor},
     {"server", "reserved_admin_connections", apply_reserved_admin},

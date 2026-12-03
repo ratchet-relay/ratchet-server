@@ -108,6 +108,12 @@ rr_status_t rr_net_node_list_ok_encode(const rr_net_node_list_ok_t *m, uint8_t *
 	rr_put_le32(out, m->request_id);
 	rr_put_le32(out + 4, m->count);
 
+	if (rr_net_settings_encode(&m->settings, out + p) != RR_OK) {
+		return RR_ERR_INVALID;
+	}
+
+	p += RR_NET_SETTINGS_BYTES;
+
 	for (uint32_t i = 0; i < m->count; i++) {
 		const rr_net_node_row_t *r = &m->rows[i];
 		size_t hn = strnlen(r->host, RR_NET_NODE_HOST_MAX + 1u);
@@ -135,7 +141,7 @@ rr_status_t rr_net_node_list_ok_decode(const uint8_t *body, size_t len, rr_net_n
 {
 	size_t p = RR_NET_NODE_LIST_OK_FIXED;
 
-	if (len < RR_NET_NODE_LIST_OK_FIXED) {
+	if (len < RR_NET_NODE_LIST_OK_FIXED + RR_NET_SETTINGS_BYTES) {
 		return RR_ERR_CORRUPT;
 	}
 
@@ -148,6 +154,12 @@ rr_status_t rr_net_node_list_ok_decode(const uint8_t *body, size_t len, rr_net_n
 	memset(out, 0, sizeof(*out));
 	out->request_id = rr_get_le32(body);
 	out->count = count;
+
+	if (rr_net_settings_decode(body + p, RR_NET_SETTINGS_BYTES, &out->settings) != RR_OK) {
+		return RR_ERR_CORRUPT;
+	}
+
+	p += RR_NET_SETTINGS_BYTES;
 
 	for (uint32_t i = 0; i < count; i++) {
 		rr_net_node_row_t *r = &out->rows[i];

@@ -432,6 +432,32 @@ rr_status_t rr_net_health_ok_encode(const rr_net_health_ok_t *m, uint8_t out[RR_
 /* RR_ERR_CORRUPT for a wrong length, a state above unhealthy or a reserved byte that is not zero. */
 rr_status_t rr_net_health_ok_decode(const uint8_t *body, size_t len, rr_net_health_ok_t *out);
 
+/* The cluster-wide settings. Each field has a key id and a range in protocol.h. */
+typedef struct rr_net_settings {
+	uint64_t max_frame_bytes;
+	uint64_t max_inflight_appends;
+	uint64_t min_voters;
+} rr_net_settings_t;
+
+/* Bytes of an encoded settings block. */
+#define RR_NET_SETTINGS_BYTES (1u + RR_NET_SETTINGS_COUNT * RR_NET_SETTING_ENTRY_BYTES)
+
+/* Every field at its default. */
+void rr_net_settings_default(rr_net_settings_t *s);
+
+/* Set one field by key. RR_ERR_INVALID for an unknown key or a value outside its range. */
+rr_status_t rr_net_settings_set(rr_net_settings_t *s, uint16_t key, uint64_t value);
+
+/* The key and value of setting number index (0 to RR_NET_SETTINGS_COUNT - 1), else RR_ERR_INVALID. */
+rr_status_t rr_net_settings_entry(const rr_net_settings_t *s, size_t index, uint16_t *key,
+                                  uint64_t *value);
+
+/* RR_ERR_INVALID for a value outside its range. out has RR_NET_SETTINGS_BYTES bytes. */
+rr_status_t rr_net_settings_encode(const rr_net_settings_t *s, uint8_t out[RR_NET_SETTINGS_BYTES]);
+
+/* RR_ERR_CORRUPT for a wrong length, an unknown or repeated key, a missing key or a value out of range. */
+rr_status_t rr_net_settings_decode(const uint8_t *body, size_t len, rr_net_settings_t *out);
+
 typedef struct rr_net_node_row {
 	int32_t id;
 	uint8_t flags; /* RR_NET_NODE_VOTING, _LEADER, _SELF, _READ_ONLY */
@@ -445,6 +471,7 @@ typedef struct rr_net_node_row {
 typedef struct rr_net_node_list_ok {
 	uint32_t request_id;
 	uint32_t count; /* at most RR_NET_NODES_MAX */
+	rr_net_settings_t settings;
 	rr_net_node_row_t rows[RR_NET_NODES_MAX];
 } rr_net_node_list_ok_t;
 
@@ -558,12 +585,13 @@ typedef struct rr_net_found_prepare {
 	uint32_t request_id;
 	uint8_t voters; /* 3 or 5, at most count */
 	uint8_t count;  /* RR_NET_FOUND_NODES_MIN to RR_NET_FOUND_NODES_MAX */
+	rr_net_settings_t settings; /* min_voters at most voters */
 	rr_net_found_node_t nodes[RR_NET_FOUND_NODES_MAX];
 } rr_net_found_prepare_t;
 
 /* Most bytes of a FOUND_PREPARE body. */
 #define RR_NET_FOUND_PREPARE_MAX                                                                   \
-	(RR_NET_FOUND_PREPARE_FIXED +                                                                  \
+	(RR_NET_FOUND_PREPARE_FIXED + RR_NET_SETTINGS_BYTES +                                          \
 	 RR_NET_FOUND_NODES_MAX * (RR_NET_FOUND_NODE_FIXED + RR_NET_MEMBER_HOST_MAX))
 
 /*

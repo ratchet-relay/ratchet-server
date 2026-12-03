@@ -70,6 +70,7 @@ typedef struct rr_global_config {
 	uint64_t prepare_hold_timeout_ms; /* 1 s to 1 h: how long a forming node holds a member list */
 	uint64_t max_frame_bytes;         /* 64 KB to 8 MB: largest chunk of a fragment */
 	uint32_t max_inflight_appends;    /* 1 to 1024: unanswered AppendEntries per peer */
+	uint32_t min_voters;              /* 2 to 5: fewest voters that drop-node may leave */
 
 	rr_extension_config_t extensions[RR_EXTENSIONS_MAX];
 	uint32_t extension_count;         /* 0 to RR_EXTENSIONS_MAX */

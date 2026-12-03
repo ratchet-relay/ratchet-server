@@ -22,6 +22,7 @@
 #define GROUP 7u
 #define RR_META_FIXED_BYTES_TEST 52u /* up to the member count when there is no topic */
 #define RR_META_CRC_BYTES_TEST 4u    /* the CRC32C at the end of the file */
+#define RR_META_SETTING_BYTES_TEST 10u /* one saved setting: key (2), value (8) */
 
 static void clean(void)
 {
@@ -434,6 +435,70 @@ static int test_member_limits(void)
 	return 0;
 }
 
+static int test_settings(void)
+{
+	clean();
+	CHECK(rr_dir_create(DIR) == RR_OK);
+
+	rr_meta_t m;
+	rr_meta_t in;
+	uint8_t buf[256];
+	size_t len = 0;
+
+	rr_meta_init(&m, GROUP);
+	m.setting_count = 2;
+	m.settings[0].key = 1;
+	m.settings[0].value = 262144;
+	m.settings[1].key = 3;
+	m.settings[1].value = 3;
+	CHECK(rr_meta_save(DIR, &m) == RR_OK);
+	CHECK(rr_meta_load(DIR, GROUP, &in) == RR_OK && in.setting_count == 2);
+	CHECK(in.settings[0].key == 1 && in.settings[0].value == 262144);
+	CHECK(in.settings[1].key == 3 && in.settings[1].value == 3);
+	rr_meta_free(&in);
+
+	/* The save refuses a key of 0, a key twice and too many settings. */
+	m.settings[1].key = 0;
+	CHECK(rr_meta_save(DIR, &m) == RR_ERR_INVALID);
+	m.settings[1].key = 1;
+	CHECK(rr_meta_save(DIR, &m) == RR_ERR_INVALID);
+	m.settings[1].key = 3;
+	m.setting_count = RR_META_SETTINGS_MAX + 1;
+	CHECK(rr_meta_save(DIR, &m) == RR_ERR_INVALID);
+	m.setting_count = 2;
+	CHECK(rr_meta_save(DIR, &m) == RR_OK);
+
+	/* The load refuses the same damage with a good CRC. No member rows: the count is at 56. */
+	const size_t count_at = RR_META_FIXED_BYTES_TEST + 4u;
+	const size_t key1_at = count_at + 4u + RR_META_SETTING_BYTES_TEST;
+
+	CHECK(read_all(FILE_PATH, buf, sizeof(buf), &len) == 0 && rr_get_le32(buf + count_at) == 2);
+
+	const size_t at[3] = {count_at, key1_at, count_at + 4u};
+	const uint32_t bad[3] = {RR_META_SETTINGS_MAX + 1u, 1u, 0u};
+
+	for (size_t i = 0; i < 3; i++) {
+		uint8_t copy[256];
+
+		memcpy(copy, buf, len);
+
+		if (i == 0) {
+			rr_put_le32(copy + at[i], bad[i]);
+		} else {
+			rr_put_le16(copy + at[i], (uint16_t) bad[i]);
+		}
+
+		rr_put_le32(copy + len - RR_META_CRC_BYTES_TEST,
+		            rr_crc32c(copy, len - RR_META_CRC_BYTES_TEST));
+		CHECK(write_all(FILE_PATH, copy, len) == 0);
+		CHECK(rr_meta_load(DIR, GROUP, &in) == RR_ERR_CORRUPT);
+	}
+
+	rr_meta_free(&m);
+	clean();
+	return 0;
+}
+
 static int test_prepared(void)
 {
 	rr_meta_t m;
@@ -769,7 +834,8 @@ int main(void)
 {
 	if (test_roundtrip() != 0 || test_invalid() != 0 || test_stale_tmp() != 0 ||
 	    test_damage() != 0 || test_active_bytes() != 0 || test_topic_id_mark() != 0 ||
-	    test_topic_def() != 0 || test_member_limits() != 0 || test_prepared() != 0 ||
+	    test_topic_def() != 0 || test_member_limits() != 0 || test_settings() != 0 ||
+	    test_prepared() != 0 ||
 	    test_local_cursors() != 0 || test_leases() != 0 || test_retention() != 0 ||
 	    test_topic_exts() != 0) {
 		clean();

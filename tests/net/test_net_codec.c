@@ -1535,6 +1535,9 @@ static int test_node_list_frames(void)
 	size_t len = 0;
 
 	memset(&m, 0, sizeof(m));
+	rr_net_settings_default(&m.settings);
+	m.settings.max_frame_bytes = RR_NET_MAX_FRAME_BYTES_MAX;
+	m.settings.min_voters = 2;
 	m.request_id = 5;
 	m.count = 2;
 	m.rows[0] =
@@ -1556,6 +1559,8 @@ static int test_node_list_frames(void)
 	CHECK(rr_net_node_list_ok_encode(&m, b, &len) == RR_OK);
 	CHECK(rr_net_node_list_ok_decode(b, len, &m2) == RR_OK);
 	CHECK(m2.request_id == 5 && m2.count == 2 && m2.rows[0].id == 1 && m2.rows[0].port == 7000);
+	CHECK(m2.settings.max_frame_bytes == RR_NET_MAX_FRAME_BYTES_MAX && m2.settings.min_voters == 2);
+	CHECK(m2.settings.max_inflight_appends == RR_NET_MAX_INFLIGHT_APPENDS_DEFAULT);
 	CHECK(strcmp(m2.rows[0].host, "node-a") == 0 && m2.rows[1].host[0] == '\0');
 	CHECK(m2.rows[0].flags == (RR_NET_NODE_VOTING | RR_NET_NODE_SELF | RR_NET_NODE_READ_ONLY));
 	CHECK(m2.rows[1].state == RR_NET_NODE_STATE_UNKNOWN &&
@@ -1572,8 +1577,16 @@ static int test_node_list_frames(void)
 	CHECK(rr_net_node_list_ok_decode(b, len, &m2) == RR_ERR_CORRUPT);
 	rr_put_le32(b + 4, 2);
 
-	b[RR_NET_NODE_LIST_OK_FIXED + 5] = 3;
+	b[RR_NET_NODE_LIST_OK_FIXED + RR_NET_SETTINGS_BYTES + 5] = 3;
 	CHECK(rr_net_node_list_ok_decode(b, len, &m2) == RR_ERR_CORRUPT);
+	b[RR_NET_NODE_LIST_OK_FIXED + RR_NET_SETTINGS_BYTES + 5] = RR_NET_HEALTH_STATE_OK;
+
+	/* A setting out of its range is refused on both sides. */
+	rr_put_le64(b + RR_NET_NODE_LIST_OK_FIXED + 1 + 2, 1);
+	CHECK(rr_net_node_list_ok_decode(b, len, &m2) == RR_ERR_CORRUPT);
+	m.settings.max_frame_bytes = 1;
+	CHECK(rr_net_node_list_ok_encode(&m, b, &len) == RR_ERR_INVALID);
+	m.settings.max_frame_bytes = RR_NET_MAX_FRAME_BYTES_MAX;
 
 	m.rows[0].state = 3;
 	CHECK(rr_net_node_list_ok_encode(&m, b, &len) == RR_ERR_INVALID);
@@ -1707,6 +1720,7 @@ static int test_sample_frames(void)
 static void found_list(rr_net_found_prepare_t *m, uint8_t voters, uint8_t count)
 {
 	memset(m, 0, sizeof(*m));
+	rr_net_settings_default(&m->settings);
 	m->request_id = 9;
 	m->voters = voters;
 	m->count = count;
@@ -1715,6 +1729,64 @@ static void found_list(rr_net_found_prepare_t *m, uint8_t voters, uint8_t count)
 		m->nodes[i].port = (uint16_t) (7000 + i);
 		snprintf(m->nodes[i].host, sizeof(m->nodes[i].host), "node%u.example.org", (unsigned) i);
 	}
+}
+
+static int test_settings_frames(void)
+{
+	uint8_t b[RR_NET_SETTINGS_BYTES];
+	uint8_t c[RR_NET_SETTINGS_BYTES];
+	rr_net_settings_t s;
+	rr_net_settings_t s2;
+
+	rr_net_settings_default(&s);
+	CHECK(s.max_frame_bytes == RR_NET_MAX_FRAME_BYTES_DEFAULT);
+	CHECK(s.max_inflight_appends == RR_NET_MAX_INFLIGHT_APPENDS_DEFAULT);
+	CHECK(s.min_voters == RR_NET_MIN_VOTERS_DEFAULT);
+	CHECK(rr_net_settings_encode(&s, b) == RR_OK);
+	CHECK(rr_net_settings_decode(b, sizeof(b), &s2) == RR_OK);
+	CHECK(memcmp(&s, &s2, sizeof(s)) == 0);
+	CHECK(rr_net_settings_decode(b, sizeof(b) - 1, &s2) == RR_ERR_CORRUPT);
+
+	/* Both ends of each range pass, one step outside fails, on both sides of the wire. */
+	uint64_t *f[RR_NET_SETTINGS_COUNT] = {&s.max_frame_bytes, &s.max_inflight_appends,
+	                                      &s.min_voters};
+	uint64_t lo[RR_NET_SETTINGS_COUNT] = {RR_NET_MAX_FRAME_BYTES_MIN, RR_NET_MAX_INFLIGHT_APPENDS_MIN,
+	                                      RR_NET_MIN_VOTERS_MIN};
+	uint64_t hi[RR_NET_SETTINGS_COUNT] = {RR_NET_MAX_FRAME_BYTES_MAX, RR_NET_MAX_INFLIGHT_APPENDS_MAX,
+	                                      RR_NET_MIN_VOTERS_MAX};
+
+	for (size_t i = 0; i < RR_NET_SETTINGS_COUNT; i++) {
+		uint8_t *v = c + 1 + i * RR_NET_SETTING_ENTRY_BYTES + 2;
+
+		rr_net_settings_default(&s);
+		*f[i] = lo[i];
+		CHECK(rr_net_settings_encode(&s, c) == RR_OK);
+		CHECK(rr_net_settings_decode(c, sizeof(c), &s2) == RR_OK);
+		*f[i] = hi[i];
+		CHECK(rr_net_settings_encode(&s, c) == RR_OK);
+		CHECK(rr_net_settings_decode(c, sizeof(c), &s2) == RR_OK);
+		*f[i] = lo[i] - 1;
+		CHECK(rr_net_settings_encode(&s, c) == RR_ERR_INVALID);
+		*f[i] = hi[i] + 1;
+		CHECK(rr_net_settings_encode(&s, c) == RR_ERR_INVALID);
+		memcpy(c, b, sizeof(c));
+		rr_put_le64(v, lo[i] - 1);
+		CHECK(rr_net_settings_decode(c, sizeof(c), &s2) == RR_ERR_CORRUPT);
+		rr_put_le64(v, hi[i] + 1);
+		CHECK(rr_net_settings_decode(c, sizeof(c), &s2) == RR_ERR_CORRUPT);
+	}
+
+	/* A repeated key, an unknown key and a wrong count are refused. */
+	memcpy(c, b, sizeof(c));
+	rr_put_le16(c + 1 + RR_NET_SETTING_ENTRY_BYTES, RR_NET_SETTING_MAX_FRAME_BYTES);
+	CHECK(rr_net_settings_decode(c, sizeof(c), &s2) == RR_ERR_CORRUPT);
+	memcpy(c, b, sizeof(c));
+	rr_put_le16(c + 1, 99);
+	CHECK(rr_net_settings_decode(c, sizeof(c), &s2) == RR_ERR_CORRUPT);
+	memcpy(c, b, sizeof(c));
+	c[0] = RR_NET_SETTINGS_COUNT - 1u;
+	CHECK(rr_net_settings_decode(c, sizeof(c), &s2) == RR_ERR_CORRUPT);
+	return 0;
 }
 
 static int test_found_frames(void)
@@ -1785,13 +1857,26 @@ static int test_found_frames(void)
 	c[5] = RR_NET_FOUND_NODES_MAX + 1u;
 	CHECK(rr_net_found_prepare_decode(c, len, &m2) == RR_ERR_CORRUPT);
 	memcpy(c, b, len);
-	c[RR_NET_FOUND_PREPARE_FIXED + RR_NET_FOUND_NODE_FIXED + 2] = 0;
+	c[RR_NET_FOUND_PREPARE_FIXED + RR_NET_SETTINGS_BYTES + RR_NET_FOUND_NODE_FIXED + 2] = 0;
 	CHECK(rr_net_found_prepare_decode(c, len, &m2) == RR_ERR_CORRUPT);
 	memcpy(c, b, len);
-	c[RR_NET_FOUND_PREPARE_FIXED + RR_NET_FOUND_NODE_FIXED + 3] = 0;
+	c[RR_NET_FOUND_PREPARE_FIXED + RR_NET_SETTINGS_BYTES + RR_NET_FOUND_NODE_FIXED + 3] = 0;
 	CHECK(rr_net_found_prepare_decode(c, len, &m2) == RR_ERR_CORRUPT);
 	memcpy(c, b, len);
-	c[RR_NET_FOUND_PREPARE_FIXED + 2] = RR_NET_MEMBER_HOST_MAX + 1u;
+	c[RR_NET_FOUND_PREPARE_FIXED + RR_NET_SETTINGS_BYTES + 2] = RR_NET_MEMBER_HOST_MAX + 1u;
+	CHECK(rr_net_found_prepare_decode(c, len, &m2) == RR_ERR_CORRUPT);
+
+	/* min_voters above the voter count is refused, and the digest follows the settings. */
+	found_list(&m, 3, 3);
+	m.settings.min_voters = 4;
+	CHECK(rr_net_found_prepare_encode(&m, c, &len) == RR_ERR_INVALID);
+	found_list(&m, 3, 3);
+	m.settings.max_inflight_appends = 9;
+	CHECK(rr_net_found_prepare_encode(&m, c, &len) == RR_OK);
+	CHECK(rr_net_found_digest(c, len) != rr_net_found_digest(b, len));
+	CHECK(rr_net_found_prepare_decode(c, len, &m2) == RR_OK && m2.settings.max_inflight_appends == 9);
+	memcpy(c, b, len);
+	c[RR_NET_FOUND_PREPARE_FIXED + 1 + 2 * RR_NET_SETTING_ENTRY_BYTES + 2] = 4;
 	CHECK(rr_net_found_prepare_decode(c, len, &m2) == RR_ERR_CORRUPT);
 
 	/* The digest ignores the request id and follows every other byte. */
@@ -2056,7 +2141,7 @@ static int test_snapshot_rejects(void)
 
 int main(void)
 {
-	if (test_found_frames() != 0 || test_member_frames() != 0 || test_sample_frames() != 0 ||
+	if (test_settings_frames() != 0 || test_found_frames() != 0 || test_member_frames() != 0 || test_sample_frames() != 0 ||
 	    test_topic_list_frames() != 0 || test_topic_drop_frames() != 0 ||
 	    test_topic_alter_frames() != 0 || test_ext_frames() != 0 || test_ext_command() != 0 ||
 	    test_ext_rejected() != 0 || test_health_frames() != 0 || test_node_list_frames() != 0 ||

@@ -9,16 +9,19 @@ _Static_assert(RRC_HEALTH_UNKNOWN == (int) RR_NET_NODE_STATE_UNKNOWN &&
                    RRC_NODE_REPORT_NONE == RR_NET_NODE_AGE_NONE,
                "the public node values are the wire values");
 
-rrc_status_t rrc_node_list(rrc_conn_t *c, rrc_node_t **nodes, size_t *count)
+_Static_assert(RRC_MAX_FRAME_BYTES_MIN == RR_NET_MAX_FRAME_BYTES_MIN &&
+                   RRC_MAX_FRAME_BYTES_MAX == RR_NET_MAX_FRAME_BYTES_MAX &&
+                   RRC_MAX_INFLIGHT_APPENDS_MIN == RR_NET_MAX_INFLIGHT_APPENDS_MIN &&
+                   RRC_MAX_INFLIGHT_APPENDS_MAX == RR_NET_MAX_INFLIGHT_APPENDS_MAX &&
+                   RRC_MIN_VOTERS_MIN == RR_NET_MIN_VOTERS_MIN &&
+                   RRC_MIN_VOTERS_MAX == RR_NET_MIN_VOTERS_MAX,
+               "the public setting ranges are the wire ranges");
+
+static rrc_status_t list_request(rrc_conn_t *c, rr_net_node_list_ok_t *ok)
 {
 	uint8_t body[RR_NET_NODE_LIST_BYTES];
 	uint8_t reply[RR_NET_NODE_LIST_OK_MAX];
 	size_t rlen = 0;
-	rr_net_node_list_ok_t ok;
-
-	if (c == NULL || nodes == NULL || count == NULL) {
-		return RRC_ERR_ARG;
-	}
 
 	rr_net_node_list_encode(c->next_id++, body);
 
@@ -29,8 +32,50 @@ rrc_status_t rrc_node_list(rrc_conn_t *c, rrc_node_t **nodes, size_t *count)
 		return rc;
 	}
 
-	if (rr_net_node_list_ok_decode(reply, rlen, &ok) != RR_OK) {
-		return RRC_ERR_PROTOCOL;
+	return rr_net_node_list_ok_decode(reply, rlen, ok) == RR_OK ? RRC_OK : RRC_ERR_PROTOCOL;
+}
+
+void rrc_cluster_settings_default(rrc_cluster_settings_t *s)
+{
+	rr_net_settings_t d;
+
+	rr_net_settings_default(&d);
+	s->max_frame_bytes = d.max_frame_bytes;
+	s->max_inflight_appends = d.max_inflight_appends;
+	s->min_voters = d.min_voters;
+}
+
+rrc_status_t rrc_cluster_settings(rrc_conn_t *c, rrc_cluster_settings_t *s)
+{
+	rr_net_node_list_ok_t ok;
+
+	if (c == NULL || s == NULL) {
+		return RRC_ERR_ARG;
+	}
+
+	rrc_status_t rc = list_request(c, &ok);
+
+	if (rc == RRC_OK) {
+		s->max_frame_bytes = ok.settings.max_frame_bytes;
+		s->max_inflight_appends = ok.settings.max_inflight_appends;
+		s->min_voters = ok.settings.min_voters;
+	}
+
+	return rc;
+}
+
+rrc_status_t rrc_node_list(rrc_conn_t *c, rrc_node_t **nodes, size_t *count)
+{
+	rr_net_node_list_ok_t ok;
+
+	if (c == NULL || nodes == NULL || count == NULL) {
+		return RRC_ERR_ARG;
+	}
+
+	rrc_status_t rc = list_request(c, &ok);
+
+	if (rc != RRC_OK) {
+		return rc;
 	}
 
 	*nodes = NULL;

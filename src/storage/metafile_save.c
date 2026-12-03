@@ -113,6 +113,24 @@ static rr_status_t encoded_size(const rr_meta_t *m, size_t *out)
 		total += RR_META_MEMBER_BYTES + host_len;
 	}
 
+	if (m->setting_count > RR_META_SETTINGS_MAX) {
+		return RR_ERR_INVALID;
+	}
+
+	for (size_t i = 0; i < m->setting_count; i++) {
+		for (size_t j = 0; j < i; j++) {
+			if (m->settings[j].key == m->settings[i].key) {
+				return RR_ERR_INVALID;
+			}
+		}
+
+		if (m->settings[i].key == 0) {
+			return RR_ERR_INVALID;
+		}
+	}
+
+	total += 4u + (uint64_t) m->setting_count * RR_META_SETTING_BYTES;
+
 	for (size_t i = 0; i < m->topic_count; i++) {
 		const rr_meta_topic_t *t = &m->topics[i];
 
@@ -263,6 +281,15 @@ static void encode(const rr_meta_t *m, uint8_t *buf, size_t size)
 		rr_put_le16(p + 6, mb->port);
 		memcpy(p + RR_META_MEMBER_BYTES, mb->host, host_len);
 		p += RR_META_MEMBER_BYTES + host_len;
+	}
+
+	rr_put_le32(p, (uint32_t) m->setting_count);
+	p += 4;
+
+	for (size_t i = 0; i < m->setting_count; i++) {
+		rr_put_le16(p, m->settings[i].key);
+		rr_put_le64(p + 2, m->settings[i].value);
+		p += RR_META_SETTING_BYTES;
 	}
 
 	rr_put_le64(p, m->acl_version);

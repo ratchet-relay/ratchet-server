@@ -5394,6 +5394,7 @@ static int test_members(void)
 static void found_list(rr_net_found_prepare_t *m, uint32_t rid, uint8_t voters, int count)
 {
 	memset(m, 0, sizeof(*m));
+	rr_net_settings_default(&m->settings);
 	m->request_id = rid;
 	m->voters = voters;
 	m->count = (uint8_t) count;

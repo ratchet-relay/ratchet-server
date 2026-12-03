@@ -82,11 +82,18 @@ rr_status_t rr_server_recover(struct rr_server *srv)
 		RR_LOG_ERROR("cannot open the saved state, status %d (txlog_dir = %s)", (int) st,
 		             srv->cfg.global.txlog_dir);
 	} else {
-		st = rr_server_prepared_setup(srv);
+		st = rr_server_settings_load(srv);
+
+		if (st == RR_OK) {
+			st = rr_server_prepared_setup(srv);
+
+			if (st != RR_OK) {
+				RR_LOG_ERROR("cannot reserve the message ids of the prepared transactions, status %d",
+				             (int) st);
+			}
+		}
 
 		if (st != RR_OK) {
-			RR_LOG_ERROR("cannot reserve the message ids of the prepared transactions, status %d",
-			             (int) st);
 			rr_replay_result_free(&srv->replay);
 		} else {
 			rr_srvcur_load(srv);

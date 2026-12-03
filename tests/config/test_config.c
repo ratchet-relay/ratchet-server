@@ -656,42 +656,22 @@ static int test_cluster(void)
 		CHECK(strstr(err, "peer_queue_bytes = ") != NULL);
 	}
 
-	snprintf(text, sizeof(text), "%s[cluster]\nmax_inflight_appends = 16\n", base);
-	CHECK(load(text, "/d") == RR_OK);
-	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
-	CHECK(cfg.global.max_inflight_appends == 16);
-
-	const char *bad_inflight[] = {"max_inflight_appends = 0", "max_inflight_appends = 1025"};
-
-	for (size_t i = 0; i < sizeof(bad_inflight) / sizeof(bad_inflight[0]); i++) {
-		snprintf(text, sizeof(text), "%s[cluster]\n%s\n", base, bad_inflight[i]);
-		CHECK(load(text, "/d") == RR_OK);
-		CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
-		CHECK(strstr(err, "max_inflight_appends = ") != NULL);
-	}
-
 	snprintf(text, sizeof(text), "%s[cluster]\nnon_voting = true\n", base);
 	CHECK(load(text, "/d") != RR_OK);
 
-	snprintf(text, sizeof(text), "%s[cluster]\nmax_frame_bytes = 1MB\n", base);
-	CHECK(load(text, "/d") == RR_OK);
-	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
-	CHECK(cfg.global.max_frame_bytes == (1ull << 20));
+	/* The cluster-wide settings are not in rr.conf: the error points to rr_cluster. */
+	const char *cluster_wide[] = {"max_frame_bytes = 1MB", "max_inflight_appends = 16",
+	                              "min_voters = 2"};
 
-	const char *bad_frame[] = {"max_frame_bytes = 63KB", "max_frame_bytes = 9MB"};
-
-	for (size_t i = 0; i < sizeof(bad_frame) / sizeof(bad_frame[0]); i++) {
-		snprintf(text, sizeof(text), "%s[cluster]\n%s\n", base, bad_frame[i]);
-		CHECK(load(text, "/d") == RR_OK);
-		CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
-		CHECK(strstr(err, "max_frame_bytes = ") != NULL);
+	for (size_t i = 0; i < sizeof(cluster_wide) / sizeof(cluster_wide[0]); i++) {
+		snprintf(text, sizeof(text), "%s[cluster]\n%s\n", base, cluster_wide[i]);
+		CHECK(load(text, "/d") == RR_ERR_INVALID);
+		CHECK(i == 2 || strstr(err, "rr_cluster start-cluster") != NULL);
 	}
 
 	rr_config_defaults(&cfg);
 	CHECK(cfg.global.extension_count == 0);
-	CHECK(cfg.global.max_frame_bytes == (256ull << 10));
 	CHECK(cfg.global.peer_queue_bytes == (64ull << 20));
-	CHECK(cfg.global.max_inflight_appends == 4);
 	return 0;
 }
 
@@ -1047,7 +1027,6 @@ static int test_reload_classes(void)
 	    {"server", "tls_key"},
 	    {"server", "tls_ca"},
 	    {"server", "peer_tls_ca"},
-	    {"cluster", "max_inflight_appends"},
 	    {"security", "admin_principal"},
 	    {"topic_defaults", "partitions"},
 	    {"topic_defaults", "segment_bytes"},

@@ -106,6 +106,14 @@ typedef struct rr_meta_lease {
 	char name[RR_TOPIC_NAME_MAX];
 } rr_meta_lease_t;
 
+/* A cluster-wide setting as a key and a value. The server owns the meaning of the keys. */
+#define RR_META_SETTINGS_MAX 64u
+
+typedef struct rr_meta_setting {
+	uint16_t key; /* not 0, at most once */
+	uint64_t value;
+} rr_meta_setting_t;
+
 typedef struct rr_meta {
 	uint32_t group_id;
 	uint64_t term;
@@ -120,6 +128,9 @@ typedef struct rr_meta {
 	/* The group members as of applied_index. Empty for a node that never saved any. */
 	rr_meta_member_t members[RR_META_MEMBERS_MAX];
 	size_t member_count;
+	/* The cluster-wide settings. Empty for a node that never saved any. */
+	rr_meta_setting_t settings[RR_META_SETTINGS_MAX];
+	size_t setting_count;
 	/* The ACL table as of applied_index. Version 0 and no rules for a new node. */
 	uint64_t acl_version;
 	rr_acl_rule_t *acl_rules;

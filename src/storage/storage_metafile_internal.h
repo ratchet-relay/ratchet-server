@@ -26,7 +26,10 @@
 #define RR_META_MEMBER_READ_ONLY 2u
 #define RR_META_MEMBER_FLAGS (RR_META_MEMBER_VOTING | RR_META_MEMBER_READ_ONLY)
 
-/* After the members: table version (8), rule count (4), then each rule. */
+/* After the members: a count (4), then each setting: key (2), value (8). */
+#define RR_META_SETTING_BYTES 10u
+
+/* After the settings: table version (8), rule count (4), then each rule. */
 #define RR_META_ACL_HEAD_BYTES 12u
 /* actions, reserved, principal length (2), topic length (2), reserved (2), then both patterns. */
 #define RR_META_ACL_RULE_BYTES 8u

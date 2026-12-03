@@ -12,8 +12,11 @@ static void usage(FILE *to)
 {
 	fputs(
 	    "Usage: rr_cluster start-cluster --node=HOST:PORT --node=HOST:PORT --node=HOST:PORT ...\n"
-	    "                              [--voters=3|5] [--healthy-wait=SECONDS] [options]\n"
+	    "                              [--voters=3|5] [--healthy-wait=SECONDS]\n"
+	    "                              [--max-frame-bytes=SIZE] [--max-inflight-appends=N]\n"
+	    "                              [--min-voters=N] [options]\n"
 	    "       rr_cluster list-nodes [options]\n"
+	    "       rr_cluster show-settings [options]\n"
 	    "       rr_cluster add-node [--read-only] --node=HOST:PORT [options]\n"
 	    "       rr_cluster promote-node --node=HOST:PORT [options]\n"
 	    "       rr_cluster drop-node --node=HOST:PORT [options]\n\n"
@@ -26,12 +29,16 @@ static void usage(FILE *to)
 	    "that the tool waits for the leader to list every node with a health report, up to\n"
 	    "--healthy-wait seconds (1 to 3600, default 60). A founding that fails after the commit\n"
 	    "wipes nothing: stop the nodes, wipe their data folders and run start-cluster again.\n"
+	    "The settings that every node must share are set here and saved by every node: they are\n"
+	    "not in rr.conf. The tool prints the values that the cluster got.\n"
 	    "The exit code is 0 when the cluster is healthy, 3 on a failure, 2 for a usage error.\n\n"
 	    "list-nodes lists the members of the cluster and the health of each, as the node that you\n"
 	    "connect to knows it. Any node answers. You need monitor or admin on \"*\".\n"
 	    "A node with no recent report shows as unknown. The exit code is 0 when every node is ok,\n"
 	    "1 when one is degraded or unknown, 3 when one is unhealthy or the node gives no answer,\n"
 	    "2 for a usage error.\n\n"
+	    "show-settings prints the cluster-wide settings in use on the node that you connect to.\n"
+	    "You need monitor or admin on \"*\".\n\n"
 	    "The other commands change the membership. You need admin on \"*\". The leader accepts\n"
 	    "the change and answers at once: run list-nodes to see the result. They exit 0 when the\n"
 	    "leader accepted the change, 3 when it refused or gave no answer, 2 for a usage error.\n"
@@ -47,7 +54,9 @@ static void usage(FILE *to)
 	    "(4 voters need 3 up, as 3 voters need 2).\n"
 	    "promote-node makes a caught-up member a voter and clears --read-only. It refuses a node\n"
 	    "that is behind: ask again later.\n"
-	    "drop-node removes a member. It refuses the leader and the last voter.\n\n"
+	    "drop-node removes a member. It refuses the leader and the last voter.\n\n",
+	    to);
+	fputs(
 	    "Options (a value is written with =, as in --host=HOST; a short letter takes a space or\n"
 	    "no space, as in -H HOST or -HHOST):\n"
 	    "  -h, --help             show this text\n"
@@ -57,6 +66,12 @@ static void usage(FILE *to)
 	    "  --voters=N             start-cluster only: voters of the cluster, 3 or 5 (default 3)\n"
 	    "  --healthy-wait=SECONDS start-cluster only: how long to wait after the commit for the\n"
 	    "                         leader to list every node with a health report (default 60)\n"
+	    "  --max-frame-bytes=SIZE start-cluster only: largest piece of a message in one frame on a\n"
+	    "                         node link, 64KB to 8MB (default 256KB)\n"
+	    "  --max-inflight-appends=N  start-cluster only: AppendEntries that one peer may leave\n"
+	    "                         unanswered, 1 to 1024 (default 4)\n"
+	    "  --min-voters=N         start-cluster only: fewest voters that drop-node may leave, 2 to 5,\n"
+	    "                         at most --voters (default 3)\n"
 	    "  --read-only            add-node only: keep the node non-voting\n"
 	    "  -H, --host=HOST        node to call (default 127.0.0.1)\n"
 	    "  -p, --port=PORT        client port of the node (default 7443)\n"
@@ -110,7 +125,7 @@ static void reasons_text(uint32_t reasons, char *out, size_t cap)
 	}
 }
 
-typedef enum { CMD_LIST, CMD_ADD, CMD_PROMOTE, CMD_DROP, CMD_START } command_t;
+typedef enum { CMD_LIST, CMD_ADD, CMD_PROMOTE, CMD_DROP, CMD_START, CMD_SHOW } command_t;
 
 #define HEALTHY_WAIT_DEFAULT_S 60u
 #define HEALTHY_WAIT_MAX_S 3600u
@@ -160,6 +175,22 @@ static int node_arg(const char *value, char *host, uint16_t *port)
 	memcpy(host, value, len);
 	host[len] = '\0';
 	*port = (uint16_t) v;
+	return 0;
+}
+
+static int show_settings(rrc_conn_t *c)
+{
+	rrc_cluster_settings_t s;
+	rrc_status_t st = rrc_cluster_settings(c, &s);
+
+	if (st != RRC_OK) {
+		cli_report("rr_cluster", c, st);
+		return CLUSTER_EXIT_FAILED;
+	}
+
+	printf("max_frame_bytes = %llu\nmax_inflight_appends = %llu\nmin_voters = %llu\n",
+	       (unsigned long long) s.max_frame_bytes, (unsigned long long) s.max_inflight_appends,
+	       (unsigned long long) s.min_voters);
 	return 0;
 }
 
@@ -351,7 +382,7 @@ static int join_step(const cli_conn_opts_t *conn, rrc_conn_t *c, const char *hos
 }
 
 static int start_cluster(const cli_conn_opts_t *conn, const rrc_found_node_t *nodes, size_t count,
-                         unsigned voters, uint32_t wait_s)
+                         unsigned voters, const rrc_cluster_settings_t *settings, uint32_t wait_s)
 {
 	rrc_conn_t *conns[RRC_FOUND_NODES_MAX] = {NULL};
 	rrc_status_t st[RRC_FOUND_NODES_MAX];
@@ -384,7 +415,7 @@ static int start_cluster(const cli_conn_opts_t *conn, const rrc_found_node_t *no
 	}
 
 	for (size_t i = 0; i < count; i++) {
-		st[i] = rrc_found_prepare(conns[i], voters, nodes, count, &digest);
+		st[i] = rrc_found_prepare(conns[i], voters, settings, nodes, count, &digest);
 
 		if (st[i] != RRC_OK) {
 			report_refusal("FOUND_PREPARE", &nodes[i], conns[i], st[i]);
@@ -448,6 +479,10 @@ static int start_cluster(const cli_conn_opts_t *conn, const rrc_found_node_t *no
 
 	printf("rr_cluster: the cluster of %u nodes (%u voters) is healthy\n", (unsigned) count,
 	       voters);
+	printf("  max_frame_bytes = %llu\n  max_inflight_appends = %llu\n  min_voters = %llu\n",
+	       (unsigned long long) settings->max_frame_bytes,
+	       (unsigned long long) settings->max_inflight_appends,
+	       (unsigned long long) settings->min_voters);
 	return 0;
 }
 
@@ -457,6 +492,8 @@ static int parse_command(const char *name, command_t *cmd)
 		*cmd = CMD_START;
 	} else if (strcmp(name, "list-nodes") == 0) {
 		*cmd = CMD_LIST;
+	} else if (strcmp(name, "show-settings") == 0) {
+		*cmd = CMD_SHOW;
 	} else if (strcmp(name, "add-node") == 0) {
 		*cmd = CMD_ADD;
 	} else if (strcmp(name, "promote-node") == 0) {
@@ -471,7 +508,7 @@ static int parse_command(const char *name, command_t *cmd)
 }
 
 static int run_start(const cli_conn_opts_t *conn, const char *const *texts, size_t text_count,
-                     unsigned voters, uint32_t wait_s)
+                     unsigned voters, const rrc_cluster_settings_t *settings, uint32_t wait_s)
 {
 	rrc_found_node_t nodes[RRC_FOUND_NODES_MAX];
 
@@ -484,6 +521,12 @@ static int run_start(const cli_conn_opts_t *conn, const char *const *texts, size
 	if (voters > text_count) {
 		fprintf(stderr, "rr_cluster: --voters = %u is more than the %u nodes\n", voters,
 		        (unsigned) text_count);
+		return CLI_EXIT_USAGE;
+	}
+
+	if (settings->min_voters > voters) {
+		fprintf(stderr, "rr_cluster: --min-voters = %u is more than --voters = %u\n",
+		        (unsigned) settings->min_voters, voters);
 		return CLI_EXIT_USAGE;
 	}
 
@@ -500,18 +543,29 @@ static int run_start(const cli_conn_opts_t *conn, const char *const *texts, size
 		}
 	}
 
-	return start_cluster(conn, nodes, text_count, voters, wait_s);
+	return start_cluster(conn, nodes, text_count, voters, settings, wait_s);
 }
 
 int main(int argc, char **argv)
 {
-	enum { OPT_READ_ONLY = CLI_OPT_FIRST_FREE, OPT_NODE, OPT_VOTERS, OPT_HEALTHY_WAIT };
+	enum {
+		OPT_READ_ONLY = CLI_OPT_FIRST_FREE,
+		OPT_NODE,
+		OPT_VOTERS,
+		OPT_HEALTHY_WAIT,
+		OPT_MAX_FRAME_BYTES,
+		OPT_MAX_INFLIGHT,
+		OPT_MIN_VOTERS
+	};
 	static const struct option longopts[] = {
 	    {"help", no_argument, NULL, 'h'},
 	    {"read-only", no_argument, NULL, OPT_READ_ONLY},
 	    {"node", required_argument, NULL, OPT_NODE},
 	    {"voters", required_argument, NULL, OPT_VOTERS},
 	    {"healthy-wait", required_argument, NULL, OPT_HEALTHY_WAIT},
+	    {"max-frame-bytes", required_argument, NULL, OPT_MAX_FRAME_BYTES},
+	    {"max-inflight-appends", required_argument, NULL, OPT_MAX_INFLIGHT},
+	    {"min-voters", required_argument, NULL, OPT_MIN_VOTERS},
 	    CLI_COMMON_LONG_OPTIONS,
 	    {NULL, 0, NULL, 0}};
 	cli_conn_opts_t conn;
@@ -524,9 +578,12 @@ int main(int argc, char **argv)
 	unsigned voters = 3;
 	uint64_t wait_s = HEALTHY_WAIT_DEFAULT_S;
 	uint64_t v;
+	rrc_cluster_settings_t settings;
 	int read_only = 0;
 	int code;
 	int exit_code;
+
+	rrc_cluster_settings_default(&settings);
 
 	if (argc == 2 && (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0)) {
 		usage(stdout);
@@ -594,7 +651,7 @@ int main(int argc, char **argv)
 			}
 
 			node_texts[node_count++] = optarg;
-		} else if (code == OPT_NODE && cmd != CMD_LIST && node_count == 0) {
+		} else if (code == OPT_NODE && cmd != CMD_LIST && cmd != CMD_SHOW && node_count == 0) {
 			node_texts[node_count++] = optarg;
 		} else if (code == OPT_VOTERS && cmd == CMD_START) {
 			if (cli_parse_u64(optarg, &v) != 0 || (v != 3 && v != 5)) {
@@ -609,6 +666,28 @@ int main(int argc, char **argv)
 				        HEALTHY_WAIT_MAX_S, optarg);
 				return CLI_EXIT_USAGE;
 			}
+		} else if (cmd == CMD_START && code == OPT_MAX_FRAME_BYTES) {
+			if (cli_parse_size(optarg, &settings.max_frame_bytes) != 0 ||
+			    settings.max_frame_bytes < RRC_MAX_FRAME_BYTES_MIN ||
+			    settings.max_frame_bytes > RRC_MAX_FRAME_BYTES_MAX) {
+				fprintf(stderr, "rr_cluster: --max-frame-bytes must be 64KB to 8MB: %s\n", optarg);
+				return CLI_EXIT_USAGE;
+			}
+		} else if (cmd == CMD_START && code == OPT_MAX_INFLIGHT) {
+			if (cli_parse_u64(optarg, &settings.max_inflight_appends) != 0 ||
+			    settings.max_inflight_appends < RRC_MAX_INFLIGHT_APPENDS_MIN ||
+			    settings.max_inflight_appends > RRC_MAX_INFLIGHT_APPENDS_MAX) {
+				fprintf(stderr, "rr_cluster: --max-inflight-appends must be %u to %u: %s\n",
+				        RRC_MAX_INFLIGHT_APPENDS_MIN, RRC_MAX_INFLIGHT_APPENDS_MAX, optarg);
+				return CLI_EXIT_USAGE;
+			}
+		} else if (cmd == CMD_START && code == OPT_MIN_VOTERS) {
+			if (cli_parse_u64(optarg, &settings.min_voters) != 0 ||
+			    settings.min_voters < RRC_MIN_VOTERS_MIN || settings.min_voters > RRC_MIN_VOTERS_MAX) {
+				fprintf(stderr, "rr_cluster: --min-voters must be %u to %u: %s\n", RRC_MIN_VOTERS_MIN,
+				        RRC_MIN_VOTERS_MAX, optarg);
+				return CLI_EXIT_USAGE;
+			}
 		} else {
 			usage(stderr);
 			return CLI_EXIT_USAGE;
@@ -621,10 +700,10 @@ int main(int argc, char **argv)
 	}
 
 	if (cmd == CMD_START) {
-		return run_start(&conn, node_texts, node_count, voters, (uint32_t) wait_s);
+		return run_start(&conn, node_texts, node_count, voters, &settings, (uint32_t) wait_s);
 	}
 
-	if (cmd != CMD_LIST) {
+	if (cmd != CMD_LIST && cmd != CMD_SHOW) {
 		if (node_count == 0) {
 			fprintf(stderr, "rr_cluster: --node=HOST:PORT is required\n");
 			return CLI_EXIT_USAGE;
@@ -643,7 +722,9 @@ int main(int argc, char **argv)
 
 	exit_code = cmd == CMD_ADD ? join_step(&conn, c, node_host, node_port) : 0;
 
-	if (exit_code == 0) {
+	if (exit_code == 0 && cmd == CMD_SHOW) {
+		exit_code = show_settings(c);
+	} else if (exit_code == 0) {
 		exit_code =
 		    cmd == CMD_LIST ? list_nodes(c) : change_node(c, cmd, node_host, node_port, read_only);
 	}

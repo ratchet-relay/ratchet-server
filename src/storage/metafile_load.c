@@ -54,7 +54,45 @@ static rr_status_t decode_members(const uint8_t *buf, size_t body, size_t pos, r
 	return RR_OK;
 }
 
-/* The ACL table after the members. *end is where the table stops. */
+/* The settings after the members. *end is where they stop. */
+static rr_status_t decode_settings(const uint8_t *buf, size_t body, size_t pos, rr_meta_t *out,
+                                   size_t *end)
+{
+	if (body - pos < 4u) {
+		return RR_ERR_CORRUPT;
+	}
+
+	uint32_t count = rr_get_le32(buf + pos);
+
+	pos += 4;
+
+	if (count > RR_META_SETTINGS_MAX ||
+	    (uint64_t) count > (uint64_t) (body - pos) / RR_META_SETTING_BYTES) {
+		return RR_ERR_CORRUPT;
+	}
+
+	for (uint32_t i = 0; i < count; i++) {
+		out->settings[i].key = rr_get_le16(buf + pos);
+		out->settings[i].value = rr_get_le64(buf + pos + 2);
+		pos += RR_META_SETTING_BYTES;
+
+		for (uint32_t j = 0; j < i; j++) {
+			if (out->settings[j].key == out->settings[i].key) {
+				return RR_ERR_CORRUPT;
+			}
+		}
+
+		if (out->settings[i].key == 0) {
+			return RR_ERR_CORRUPT;
+		}
+	}
+
+	out->setting_count = count;
+	*end = pos;
+	return RR_OK;
+}
+
+/* The ACL table after the settings. *end is where the table stops. */
 static rr_status_t decode_acl(const uint8_t *buf, size_t body, size_t pos, rr_meta_t *out,
                               size_t *end)
 {
@@ -526,6 +564,10 @@ static rr_status_t decode(const uint8_t *buf, size_t size, uint32_t group_id, rr
 	if (st == RR_OK) {
 		out->topic_id_hwm = hwm;
 		st = decode_members(buf, body, pos, out, &pos);
+	}
+
+	if (st == RR_OK) {
+		st = decode_settings(buf, body, pos, out, &pos);
 	}
 
 	if (st == RR_OK) {

@@ -92,7 +92,7 @@ static void do_prepare(struct rr_server *srv, client_req_t *req, uint32_t reques
 	reply_ok(req, request_id);
 }
 
-/* The held list as the saved member list: the first voters vote, the others stay non-voting. */
+/* The held list and settings as saved: the first voters vote, the others stay non-voting. */
 static rr_status_t save_list(struct rr_server *srv)
 {
 	const rr_net_found_prepare_t *h = srv->found_hold;
@@ -116,7 +116,9 @@ static rr_status_t save_list(struct rr_server *srv)
 		snprintf(meta->members[i].host, sizeof(meta->members[i].host), "%s", h->nodes[i].host);
 	}
 
-	return rr_meta_save(srv->group_dir, meta);
+	rr_status_t st = rr_server_settings_store(srv, &h->settings);
+
+	return st != RR_OK ? st : rr_meta_save(srv->group_dir, meta);
 }
 
 static void do_commit(struct rr_server *srv, client_req_t *req, uint32_t request_id)

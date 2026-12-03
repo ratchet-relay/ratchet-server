@@ -29,7 +29,6 @@ static const struct {
     {"server", "tls_key"},
     {"server", "tls_ca"},
     {"server", "peer_tls_ca"},
-    {"cluster", "max_inflight_appends"},
     {"server", "max_connections"},
     {"server", "reserved_monitor_connections"},
     {"server", "reserved_admin_connections"},

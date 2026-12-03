@@ -137,6 +137,14 @@ static rr_status_t apply_setting(parser_t *p, const char *name, const char *valu
 		            name);
 	}
 
+	if (key == NULL && strcmp(p->section, "cluster") == 0 &&
+	    (strcmp(name, "max_frame_bytes") == 0 || strcmp(name, "max_inflight_appends") == 0)) {
+		return fail(p,
+		            "max_frame_bytes and max_inflight_appends are cluster-wide settings, not in "
+		            "rr.conf: set them with rr_cluster start-cluster",
+		            name);
+	}
+
 	if (key == NULL && strcmp(p->section, "cluster") == 0 && strcmp(name, "node_id") == 0) {
 		return fail(p, "node_id is removed: the id comes from the address in the certificate", "");
 	}

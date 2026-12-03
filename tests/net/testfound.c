@@ -38,7 +38,10 @@ static int found_all(rrt_found_t *f)
 	rrc_found_node_t list[PORTS_MAX];
 	uint32_t digest[PORTS_MAX];
 	rrc_conn_t *conn[PORTS_MAX] = {NULL};
+	rrc_cluster_settings_t settings;
 	int rc = 0;
+
+	rrc_cluster_settings_default(&settings);
 
 	for (int i = 0; i < f->count; i++) {
 		list[i].port = f->ports[i];
@@ -50,7 +53,8 @@ static int found_all(rrt_found_t *f)
 
 		options(f, f->ports[i], &o);
 		rc = rrc_connect(&o, &conn[i]) != RRC_OK ||
-		     rrc_found_prepare(conn[i], f->voters, list, (size_t) f->count, &digest[i]) != RRC_OK;
+		     rrc_found_prepare(conn[i], f->voters, &settings, list, (size_t) f->count, &digest[i]) !=
+		         RRC_OK;
 	}
 
 	for (int i = 0; i < f->count && rc == 0; i++) {

@@ -273,6 +273,7 @@ void rr_srvhealth_node_list(struct rr_server *srv, client_req_t *req)
 		size_t len = 0;
 
 		ok->request_id = request_id;
+		rr_server_settings_get(srv, &ok->settings);
 		ok->count =
 		    (uint32_t) (total < RR_CONSENSUS_MEMBERS_MAX ? total : RR_CONSENSUS_MEMBERS_MAX);
 

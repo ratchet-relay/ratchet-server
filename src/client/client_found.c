@@ -32,21 +32,24 @@ static rrc_status_t found_reply(rrc_conn_t *c, uint8_t type, const uint8_t *body
 	return RRC_OK;
 }
 
-rrc_status_t rrc_found_prepare(rrc_conn_t *c, unsigned voters, const rrc_found_node_t *nodes,
-                               size_t count, uint32_t *digest)
+rrc_status_t rrc_found_prepare(rrc_conn_t *c, unsigned voters, const rrc_cluster_settings_t *settings,
+                               const rrc_found_node_t *nodes, size_t count, uint32_t *digest)
 {
 	rr_net_found_prepare_t m = {0};
 	uint8_t body[RR_NET_FOUND_PREPARE_MAX];
 	size_t len = 0;
 
-	if (c == NULL || nodes == NULL || digest == NULL || count < RRC_FOUND_NODES_MIN ||
-	    count > RRC_FOUND_NODES_MAX || voters > count) {
+	if (c == NULL || settings == NULL || nodes == NULL || digest == NULL ||
+	    count < RRC_FOUND_NODES_MIN || count > RRC_FOUND_NODES_MAX || voters > count) {
 		return RRC_ERR_ARG;
 	}
 
 	m.request_id = c->next_id++;
 	m.voters = (uint8_t) voters;
 	m.count = (uint8_t) count;
+	m.settings.max_frame_bytes = settings->max_frame_bytes;
+	m.settings.max_inflight_appends = settings->max_inflight_appends;
+	m.settings.min_voters = settings->min_voters;
 
 	for (size_t i = 0; i < count; i++) {
 		m.nodes[i].port = nodes[i].port;

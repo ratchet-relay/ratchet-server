@@ -17,6 +17,7 @@ add_library(rr_server STATIC
 	server_idscan.c
 	server_health.c
 	server_found.c
+	server_settings.c
 	server_fresh.c
 	server_role.c
 	server_heard.c

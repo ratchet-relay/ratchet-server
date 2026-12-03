@@ -313,6 +313,15 @@ rr_status_t rr_server_net_ensure(struct rr_server *srv);
 /* Copy the members of the group, as of the applied index, into the state that is saved. */
 void rr_server_capture_members(struct rr_server *srv);
 
+/*
+ * The cluster-wide settings (server_settings.c). Load sets srv->cfg.global from the saved settings
+ * (the defaults when none are saved) and refuses a saved value that is out of range. Get reads the
+ * values in use. Store copies s into the metadata for the next save.
+ */
+rr_status_t rr_server_settings_load(struct rr_server *srv);
+void rr_server_settings_get(const struct rr_server *srv, rr_net_settings_t *out);
+rr_status_t rr_server_settings_store(struct rr_server *srv, const rr_net_settings_t *s);
+
 /* Hand the messages that arrived from peers to consensus. Raft thread. */
 rr_status_t rr_server_net_pump(struct rr_server *srv);
 

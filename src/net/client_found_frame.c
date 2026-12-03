@@ -30,7 +30,8 @@ static bool address_valid(const char *host, size_t host_len, uint16_t port)
 static bool list_valid(const rr_net_found_prepare_t *m)
 {
 	if (m->count < RR_NET_FOUND_NODES_MIN || m->count > RR_NET_FOUND_NODES_MAX ||
-	    (m->voters != 3 && m->voters != 5) || m->voters > m->count) {
+	    (m->voters != 3 && m->voters != 5) || m->voters > m->count ||
+	    m->settings.min_voters > m->voters) {
 		return false;
 	}
 
@@ -64,6 +65,12 @@ rr_status_t rr_net_found_prepare_encode(const rr_net_found_prepare_t *m, uint8_t
 	out[4] = m->voters;
 	out[5] = m->count;
 
+	if (rr_net_settings_encode(&m->settings, out + used) != RR_OK) {
+		return RR_ERR_INVALID;
+	}
+
+	used += RR_NET_SETTINGS_BYTES;
+
 	for (size_t i = 0; i < m->count; i++) {
 		size_t host_len = strlen(m->nodes[i].host);
 
@@ -82,7 +89,7 @@ rr_status_t rr_net_found_prepare_decode(const uint8_t *body, size_t len,
 {
 	size_t used = RR_NET_FOUND_PREPARE_FIXED;
 
-	if (len < RR_NET_FOUND_PREPARE_FIXED || body[5] > RR_NET_FOUND_NODES_MAX) {
+	if (len < RR_NET_FOUND_PREPARE_FIXED + RR_NET_SETTINGS_BYTES || body[5] > RR_NET_FOUND_NODES_MAX) {
 		return RR_ERR_CORRUPT;
 	}
 
@@ -90,6 +97,12 @@ rr_status_t rr_net_found_prepare_decode(const uint8_t *body, size_t len,
 	out->request_id = rr_get_le32(body);
 	out->voters = body[4];
 	out->count = body[5];
+
+	if (rr_net_settings_decode(body + used, RR_NET_SETTINGS_BYTES, &out->settings) != RR_OK) {
+		return RR_ERR_CORRUPT;
+	}
+
+	used += RR_NET_SETTINGS_BYTES;
 
 	for (size_t i = 0; i < out->count; i++) {
 		if (len - used < RR_NET_FOUND_NODE_FIXED) {

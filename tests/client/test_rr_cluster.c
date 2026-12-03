@@ -252,6 +252,7 @@ static int holds_nothing(int node, const int *slots, int count)
 	rrc_conn_t *c = NULL;
 	rrc_status_t st;
 
+	rr_net_settings_default(&m.settings);
 	m.request_id = 1;
 	m.voters = 3;
 	m.count = (uint8_t) count;
@@ -277,6 +278,36 @@ static int holds_nothing(int node, const int *slots, int count)
 	return 0;
 }
 
+/* 0 when node answers with exactly these cluster settings. */
+static int settings_are(int node, uint64_t frame, uint64_t inflight, uint64_t min_voters)
+{
+	char cert[160];
+	char key[160];
+	char ca[160];
+	rrc_options_t o = {0};
+	rrc_conn_t *c = NULL;
+	rrc_cluster_settings_t s;
+
+	tc_cert_path("admin", cert, sizeof(cert));
+	tc_key_path("admin", key, sizeof(key));
+	tc_ca_path(ca, sizeof(ca));
+	o.host = "127.0.0.1";
+	o.port = tc_ports[node];
+	o.cert_file = cert;
+	o.key_file = key;
+	o.ca_file = ca;
+	o.timeout_ms = 20000;
+	CHECK(rrc_connect(&o, &c) == RRC_OK);
+
+	rrc_status_t st = rrc_cluster_settings(c, &s);
+
+	rrc_close(c);
+	CHECK(st == RRC_OK);
+	CHECK(s.max_frame_bytes == frame && s.max_inflight_appends == inflight &&
+	      s.min_voters == min_voters);
+	return 0;
+}
+
 /* Six forming nodes: refusals, an abort, and a founding of four nodes with three voters. */
 static int found_phase(void)
 {
@@ -298,10 +329,25 @@ static int found_phase(void)
 	CHECK(run_start("user", args) == 3 && output_has("denied") && output_has("aborted"));
 
 	node_args(args, sizeof(args), four, 4);
-	strncat(args, " --voters=3 --healthy-wait=40", sizeof(args) - strlen(args) - 1);
+	strncat(args,
+	        " --voters=3 --healthy-wait=40 --max-frame-bytes=1MB --max-inflight-appends=9"
+	        " --min-voters=2",
+	        sizeof(args) - strlen(args) - 1);
 	CHECK(run_start("admin", args) == 0 && output_has("4 nodes (3 voters) is healthy"));
+	CHECK(output_has("max_frame_bytes = 1048576") && output_has("max_inflight_appends = 9") &&
+	      output_has("min_voters = 2"));
 	(void) run("admin", tc_ports[1], "list-nodes");
 	CHECK(row_has(0, "yes") && row_has(2, "yes") && row_has(3, "read-only"));
+
+	/* Every node, the learner included, reloaded the saved values after its restart. */
+	for (int i = 0; i < 4; i++) {
+		CHECK(settings_are(i, 1048576, 9, 2) == 0);
+	}
+
+	CHECK(run("admin", tc_ports[3], "show-settings") == 0 &&
+	      output_has("max_frame_bytes = 1048576") && output_has("min_voters = 2"));
+	CHECK(run("admin", tc_ports[3], "show-settings --voters=3") == 2);
+	CHECK(run("user", tc_ports[3], "show-settings") == 3);
 
 	node_args(args, sizeof(args), mixed, 3);
 	CHECK(run_start("admin", args) == 3 && output_has("already a member") && output_has("aborted"));
@@ -362,6 +408,14 @@ int main(void)
 		CHECK(run_plain(S3 " --voters=4") == 2 && output_has("must be 3 or 5"));
 		CHECK(run_plain(S3 " --voters=5") == 2 && output_has("more than"));
 		CHECK(run_plain(S3 " --voters 3") == 2);
+		CHECK(run_plain(S3 " --max-frame-bytes=63KB") == 2 && output_has("64KB to 8MB"));
+		CHECK(run_plain(S3 " --max-frame-bytes=9MB") == 2);
+		CHECK(run_plain(S3 " --max-inflight-appends=0") == 2 && output_has("1 to 1024"));
+		CHECK(run_plain(S3 " --max-inflight-appends=1025") == 2);
+		CHECK(run_plain(S3 " --min-voters=1") == 2 && output_has("2 to 5"));
+		CHECK(run_plain(S3 " --min-voters=6") == 2);
+		CHECK(run_plain(S3 " --min-voters=4") == 2 && output_has("more than --voters"));
+		CHECK(run_plain("list-nodes --min-voters=2") == 2);
 		CHECK(run_plain(S3 " --healthy-wait=0") == 2 && output_has("1 to 3600"));
 		CHECK(run_plain(S3 " --healthy-wait=3601") == 2);
 		CHECK(run_plain(S3 " --host=127.0.0.1") == 2 && output_has("does not apply"));

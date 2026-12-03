@@ -142,18 +142,6 @@ static rr_status_t validate_global(const rr_global_config_t *g, char *err, size_
 		            (unsigned long long) g->prepare_hold_timeout_ms);
 	}
 
-	if (g->max_frame_bytes < (64ull << 10) || g->max_frame_bytes > (8ull << 20)) {
-		return fail(err, err_len,
-		            "max_frame_bytes must be between 64 KB and 8 MB (max_frame_bytes = %llu)",
-		            (unsigned long long) g->max_frame_bytes);
-	}
-
-	if (g->max_inflight_appends < 1 || g->max_inflight_appends > 1024) {
-		return fail(err, err_len,
-		            "max_inflight_appends must be between 1 and 1024 (max_inflight_appends = %u)",
-		            (unsigned) g->max_inflight_appends);
-	}
-
 	if (g->log_file[0] == '\0') {
 		return fail(err, err_len, "log file must not be empty, use %s for standard error (file = )",
 		            RR_LOG_FILE_STDERR);
