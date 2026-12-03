@@ -231,6 +231,89 @@ static void log_startup(const rr_global_config_t *g, const char *config_path)
 	}
 }
 
+static void log_ready(const rr_global_config_t *g)
+{
+	if (g->server_role == RR_ROLE_CLUSTERED) {
+		RR_LOG_INFO("rrd ready, node links on %s:%u (TLS 1.3, mTLS)", g->listen_addr,
+		            (unsigned) g->listen_port);
+	} else {
+		RR_LOG_INFO(
+		    "Ratchet Relay Server (rrd) ready, standalone, no node links (server_role = %s)",
+		    rr_server_role_name(g->server_role));
+	}
+}
+
+/* Runs one server. Returns true when it was founded and must start again as a member. */
+static bool run_once(rr_config_t *cfg, rr_ext_manager_t **ext, const rr_ext_seal_t *seal_ops,
+                     bool first, rr_status_t *status)
+{
+	rr_server_t *srv = NULL;
+
+	*status = rr_server_create(cfg, &srv);
+
+	if (*status != RR_OK) {
+		return false;
+	}
+
+	rr_server_set_extensions(srv, ext);
+	rr_srvext_set_seal(srv, seal_ops);
+	*status = rr_pidfile_write(cfg->global.pid_file);
+
+	if (*status != RR_OK) {
+		RR_LOG_ERROR("cannot write the pid file, status %d (pid_file = %s)", (int) *status,
+		             cfg->global.pid_file);
+		rr_server_destroy(srv);
+		return false;
+	}
+
+	if (first) {
+		log_ready(&cfg->global);
+	}
+
+	/* A signal that came before this point could not stop the server: do it now. */
+	if (rr_mutex_lock(&g_run.mu) == RR_OK) {
+		g_run.srv = srv;
+
+		if (atomic_load(&g_run.stopping)) {
+			rr_server_stop(srv);
+		}
+
+		rr_status_t ust = rr_mutex_unlock(&g_run.mu);
+
+		RR_UNUSED(ust);
+	}
+
+	*status = rr_server_run(srv);
+
+	if (rr_mutex_lock(&g_run.mu) == RR_OK) {
+		g_run.srv = NULL;
+
+		rr_status_t ust = rr_mutex_unlock(&g_run.mu);
+
+		RR_UNUSED(ust);
+	}
+
+	bool again = *status == RR_OK && rr_server_founded(srv) && !atomic_load(&g_run.stopping);
+
+	rr_server_destroy(srv);
+	rr_pidfile_remove(cfg->global.pid_file);
+	return again;
+}
+
+static rr_status_t run_server(rr_config_t *cfg, rr_ext_manager_t **ext,
+                              const rr_ext_seal_t *seal_ops)
+{
+	rr_status_t st;
+	bool first = true;
+
+	while (run_once(cfg, ext, seal_ops, first, &st)) {
+		RR_LOG_INFO("founding: the member list was saved, restarting as a member");
+		first = false;
+	}
+
+	return st;
+}
+
 int main(int argc, char **argv)
 {
 	const char *datadir = getenv("RRDATA");
@@ -319,8 +402,8 @@ int main(int argc, char **argv)
 		RR_LOG_ERROR(lst == RR_ERR_EXISTS
 		                 ? "another rrd already uses this data directory, status %d "
 		                   "(data directory = %s)"
-		                 : "cannot lock the data directory, status %d (data "
-		                   "directory = %s)",
+						 : "cannot lock the data directory, status %d (data "
+						   "directory = %s)",
 		             (int) lst, cfg.global.datadir);
 		return 1;
 	}
@@ -364,60 +447,7 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
-	rr_server_t *srv = NULL;
-
-	st = rr_server_create(&cfg, &srv);
-
-	if (st == RR_OK) {
-		rr_server_set_extensions(srv, &ext);
-		rr_srvext_set_seal(srv, seal_ops);
-		lst = rr_pidfile_write(cfg.global.pid_file);
-
-		if (lst != RR_OK) {
-			RR_LOG_ERROR("cannot write the pid file, status %d (pid_file = %s)", (int) lst,
-			             cfg.global.pid_file);
-			rr_server_destroy(srv);
-			rr_ext_unload(ext);
-			rr_extseal_close(&seal);
-			rr_signal_stop(&sig);
-			return 1;
-		}
-
-		if (cfg.global.server_role == RR_ROLE_CLUSTERED) {
-			RR_LOG_INFO("rrd ready, node links on %s:%u (TLS 1.3, mTLS)", cfg.global.listen_addr,
-			            (unsigned) cfg.global.listen_port);
-		} else {
-			RR_LOG_INFO(
-			    "Ratchet Relay Server (rrd) ready, standalone, no node links (server_role = %s)",
-			    rr_server_role_name(cfg.global.server_role));
-		}
-
-		/* A signal that came before this point could not stop the server: do it now. */
-		if (rr_mutex_lock(&g_run.mu) == RR_OK) {
-			g_run.srv = srv;
-
-			if (atomic_load(&g_run.stopping)) {
-				rr_server_stop(srv);
-			}
-
-			rr_status_t ust = rr_mutex_unlock(&g_run.mu);
-
-			RR_UNUSED(ust);
-		}
-
-		st = rr_server_run(srv);
-
-		if (rr_mutex_lock(&g_run.mu) == RR_OK) {
-			g_run.srv = NULL;
-
-			rr_status_t ust = rr_mutex_unlock(&g_run.mu);
-
-			RR_UNUSED(ust);
-		}
-
-		rr_server_destroy(srv);
-		rr_pidfile_remove(cfg.global.pid_file);
-	}
+	st = run_server(&cfg, &ext, seal_ops);
 
 	rr_shutdown_step("unloading the extensions");
 	rr_ext_unload(ext);

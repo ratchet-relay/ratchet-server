@@ -103,12 +103,13 @@ static int make_setup(void)
 	rrt_ca_free(&ca);
 
 	/* The first file logs to stderr, which the tests redirect to LOG. The second logs to a file. */
-	const char *confs[3] = {ROOT "/etc/rr.conf", ROOT "/etc/rr-file.conf", ROOT "/etc/rr-bad.conf"};
+	const char *confs[4] = {ROOT "/etc/rr.conf", ROOT "/etc/rr-file.conf", ROOT "/etc/rr-bad.conf",
+	                        ROOT "/etc/rr-forming.conf"};
 
-	for (int i = 0; i < 3; i++) {
+	for (int i = 0; i < 4; i++) {
 		char log_setting[600];
 
-		if (i == 0) {
+		if (i == 0 || i == 3) {
 			snprintf(log_setting, sizeof(log_setting), "stderr");
 		} else if (i == 1) {
 			snprintf(log_setting, sizeof(log_setting), "%s/" FILE_LOG, cwd);
@@ -119,11 +120,12 @@ static int make_setup(void)
 		f = fopen(confs[i], "w");
 		CHECK(f != NULL);
 		fprintf(f,
-		        "[cluster]\nbootstrap = true\n\n[server]\n"
+		        "[cluster]\nbootstrap = %s\n\n[server]\n%s"
 		        "listen_addr = 127.0.0.1\nlisten_port = %u\n"
 		        "tls_cert = %s\ntls_key = %s\ntls_ca = %s\npid_file = %s/" PIDFILE
 		        "\n\n[security]\nfile_encryption_enabled = false\n\n"
 		        "[topic_defaults]\nencryption = false\n\n[logging]\nlevel = info\nfile = %s\n",
+		        i == 3 ? "false" : "true", i == 3 ? "server_role = clustered\n" : "",
 		        (unsigned) port, cert, key, ca_path, cwd, log_setting);
 		fclose(f);
 	}
@@ -296,21 +298,23 @@ static int test_reload(void)
 	CHECK(log_has("[resources] network_threads changed from '2' to '3': needs a restart"));
 
 	/* Settings that client threads read are live too. */
-	CHECK(conf_edit(ROOT "/etc/rr.conf", "listen_addr = 127.0.0.1",
-	                "listen_addr = 127.0.0.1\nmax_connections = 100\nclient_keepalive_ms = 5000",
-	                "\n[consume]\nwindow_messages = 50\n\n[transactions]\ntxn_max_messages = 77\n") ==
-	      0);
+	CHECK(conf_edit(
+	          ROOT "/etc/rr.conf", "listen_addr = 127.0.0.1",
+	          "listen_addr = 127.0.0.1\nmax_connections = 100\nclient_keepalive_ms = 5000",
+	          "\n[consume]\nwindow_messages = 50\n\n[transactions]\ntxn_max_messages = 77\n") == 0);
 	CHECK(kill(pid, SIGHUP) == 0);
 	CHECK(wait_log("reload done: 4 setting(s) applied, 1 need a restart", 10000) == 0);
 	CHECK(log_has("[server] max_connections changed from '256' to '100'"));
 	CHECK(log_has("[transactions] txn_max_messages changed from '1000' to '77'"));
 
 	/* More connections than the slot table of this run has needs a restart. */
-	CHECK(conf_edit(ROOT "/etc/rr.conf", "max_connections = 100", "max_connections = 512", "") == 0);
+	CHECK(conf_edit(ROOT "/etc/rr.conf", "max_connections = 100", "max_connections = 512", "") ==
+	      0);
 	CHECK(kill(pid, SIGHUP) == 0);
 	CHECK(wait_log("max_connections = 512 is above the 256 of the start: needs a restart", 10000) ==
 	      0);
-	CHECK(conf_edit(ROOT "/etc/rr.conf", "max_connections = 512", "max_connections = 100", "") == 0);
+	CHECK(conf_edit(ROOT "/etc/rr.conf", "max_connections = 512", "max_connections = 100", "") ==
+	      0);
 
 	/* The reserved counts follow the same rule. */
 	CHECK(conf_edit(ROOT "/etc/rr.conf", "max_connections = 100",
@@ -481,6 +485,23 @@ static int test_log_file(void)
 	return 0;
 }
 
+/* A forming node (clustered, no saved list) stops on a signal like any other node. */
+static int test_forming_signal(void)
+{
+	pid_t pid = spawn(LOG, ROOT "/etc/rr-forming.conf", ROOT "/data-forming", NULL);
+
+	CHECK(pid > 0);
+	CHECK(wait_log("rrd ready, node links", 20000) == 0);
+	CHECK(wait_log("forming: no member list yet", 5000) == 0);
+	CHECK(pidfile_is(pid));
+	CHECK(kill(pid, SIGTERM) == 0);
+	CHECK(wait_exit(pid, 30000) == 0);
+	CHECK(access(PIDFILE, F_OK) != 0);
+	CHECK(log_has("shutdown complete"));
+	CHECK(!log_has("restarting as a member"));
+	return 0;
+}
+
 /* A log file that cannot be opened stops startup. */
 static int test_log_file_refused(void)
 {
@@ -505,6 +526,7 @@ int main(void)
 	CHECK(test_check_only() == 0);
 	CHECK(test_log_file() == 0);
 	CHECK(test_log_file_refused() == 0);
+	CHECK(test_forming_signal() == 0);
 	rm_tree(ROOT);
 	puts("rrd_signal ok");
 	return 0;
