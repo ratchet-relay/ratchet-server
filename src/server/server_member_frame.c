@@ -146,8 +146,15 @@ static void member_remove(struct rr_server *srv, client_req_t *req,
 		return;
 	}
 
+	size_t voters = rr_server_voter_count(table, count);
+
 	if (id == (int32_t) srv->cfg.global.node_id) {
 		rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_MEMBER_IS_LEADER);
+	} else if (found->voting && voters <= srv->cfg.global.min_voters) {
+		RR_LOG_WARN(
+		    "membership change refused: remove node %d would leave %u voters (min_voters = %u)",
+		    (int) id, (unsigned) (voters - 1u), (unsigned) srv->cfg.global.min_voters);
+		rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_MIN_VOTERS_FLOOR);
 	} else {
 		reply_result(srv, req, m.request_id, rr_server_member_remove(srv, id), "remove", id);
 	}
@@ -165,6 +172,8 @@ void rr_srvmember_handle(struct rr_server *srv, client_req_t *req)
 	} else {
 		rr_consensus_member_t table[RR_CONSENSUS_MEMBERS_MAX];
 		size_t count = rr_server_members(srv, table, RR_CONSENSUS_MEMBERS_MAX);
+
+		rr_server_floor_warn(srv->cfg.global.min_voters, rr_server_voter_count(table, count));
 
 		if (req->type == RR_NET_FRAME_MEMBER_ADD) {
 			member_add(srv, req, table, count);

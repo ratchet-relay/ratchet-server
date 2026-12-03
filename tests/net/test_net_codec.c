@@ -1852,6 +1852,14 @@ static int test_found_frames(void)
 	/* Rules on the encoder. */
 	found_list(&m, 3, 5);
 	m.voters = 4;
+	CHECK(rr_net_found_prepare_encode(&m, c, &len) == RR_OK);
+	CHECK(rr_net_found_prepare_decode(c, len, &m2) == RR_OK && m2.voters == 4);
+	m.voters = 2;
+	CHECK(rr_net_found_prepare_encode(&m, c, &len) == RR_OK);
+	CHECK(rr_net_found_prepare_decode(c, len, &m2) == RR_OK && m2.voters == 2);
+	m.voters = 1;
+	CHECK(rr_net_found_prepare_encode(&m, c, &len) == RR_ERR_INVALID);
+	m.voters = 6;
 	CHECK(rr_net_found_prepare_encode(&m, c, &len) == RR_ERR_INVALID);
 	m.voters = 5;
 	m.count = 4;
@@ -1893,10 +1901,10 @@ static int test_found_frames(void)
 	c[RR_NET_FOUND_PREPARE_FIXED + RR_NET_SETTINGS_BYTES + 2] = RR_NET_MEMBER_HOST_MAX + 1u;
 	CHECK(rr_net_found_prepare_decode(c, len, &m2) == RR_ERR_CORRUPT);
 
-	/* min_voters above the voter count is refused, and the digest follows the settings. */
-	found_list(&m, 3, 3);
-	m.settings.min_voters = 4;
-	CHECK(rr_net_found_prepare_encode(&m, c, &len) == RR_ERR_INVALID);
+	/* A joiner list may carry fewer voters than min_voters; the digest follows the settings. */
+	found_list(&m, 2, 3);
+	m.settings.min_voters = 3;
+	CHECK(rr_net_found_prepare_encode(&m, c, &len) == RR_OK);
 	found_list(&m, 3, 3);
 	m.settings.max_inflight_appends = 9;
 	CHECK(rr_net_found_prepare_encode(&m, c, &len) == RR_OK);
@@ -1904,7 +1912,7 @@ static int test_found_frames(void)
 	CHECK(rr_net_found_prepare_decode(c, len, &m2) == RR_OK &&
 	      m2.settings.max_inflight_appends == 9);
 	memcpy(c, b, len);
-	c[RR_NET_FOUND_PREPARE_FIXED + 1 + 2 * RR_NET_SETTING_ENTRY_BYTES + 2] = 4;
+	c[RR_NET_FOUND_PREPARE_FIXED + 1 + 2 * RR_NET_SETTING_ENTRY_BYTES + 2] = 6;
 	CHECK(rr_net_found_prepare_decode(c, len, &m2) == RR_ERR_CORRUPT);
 
 	/* The digest ignores the request id and follows every other byte. */

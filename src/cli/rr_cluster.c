@@ -43,7 +43,7 @@ static void usage(FILE *to)
 	    "You need monitor or admin on \"*\".\n\n"
 	    "set-setting changes one cluster-wide setting: give exactly one of the three options. The\n"
 	    "leader saves the change in its log and every node applies it. You need admin on \"*\". "
-		"It\n"
+	    "It\n"
 	    "exits 0 when the leader accepted the change (run show-settings to see it), 3 when it\n"
 	    "refused or gave no answer, 2 for a usage error. --max-inflight-appends and --min-voters\n"
 	    "act at once. --max-frame-bytes is saved at once but each node uses it after its next\n"
@@ -57,13 +57,14 @@ static void usage(FILE *to)
 	    "add-node adds a node that listens at HOST:PORT. The leader makes it a voter by itself\n"
 	    "once it has caught up. With --read-only it stays non-voting until promote-node. The new\n"
 	    "node must be forming (no saved member list). The tool first gives it the member list of\n"
-	    "the cluster, which needs 3 or 5 voters, and the node saves it and starts as a member. If\n"
-	    "the leader then refuses the node, the node keeps that list: wipe its data folder to use\n"
+	    "the cluster (2 or more voters), and the node saves it and starts as a member. If the\n"
+	    "leader then refuses the node, the node keeps that list: wipe its data folder to use\n"
 	    "it again. An even number of voters is less fault tolerant than the odd number below it\n"
 	    "(4 voters need 3 up, as 3 voters need 2).\n"
 	    "promote-node makes a caught-up member a voter and clears --read-only. It refuses a node\n"
 	    "that is behind: ask again later.\n"
-	    "drop-node removes a member. It refuses the leader and the last voter.\n\n",
+	    "drop-node removes a member. It refuses the leader and a voter when fewer than min_voters\n"
+	    "would be left (set-setting --min-voters). To lower the floor, run set-setting first.\n\n",
 	    to);
 	fputs(
 	    "Options (a value is written with =, as in --host=HOST; a short letter takes a space or\n"
@@ -76,12 +77,13 @@ static void usage(FILE *to)
 	    "  --healthy-wait=SECONDS start-cluster only: how long to wait after the commit for the\n"
 	    "                         leader to list every node with a health report (default 60)\n"
 	    "  --max-frame-bytes=SIZE start-cluster, set-setting: largest piece of a message in one "
-		"frame\n"
+	    "frame\n"
 	    "                         on a node link, 64KB to 8MB (default 256KB)\n"
 	    "  --max-inflight-appends=N  start-cluster, set-setting: AppendEntries that one peer may\n"
 	    "                         leave unanswered, 1 to 1024 (default 4)\n"
 	    "  --min-voters=N         start-cluster, set-setting: fewest voters that drop-node may\n"
-	    "                         leave, 2 to 5, at most --voters (default 3)\n"
+	    "                         leave, 2 to 5, at most --voters (default 3). set-setting\n"
+	    "                         refuses a value above the voters: run add-node first\n"
 	    "  --read-only            add-node only: keep the node non-voting\n"
 	    "  -H, --host=HOST        node to call (default 127.0.0.1)\n"
 	    "  -p, --port=PORT        client port of the node (default 7443)\n"
@@ -215,6 +217,14 @@ static int set_setting(rrc_conn_t *c, uint16_t key, const rrc_cluster_settings_t
 	int restart = 0;
 	rrc_status_t st = rrc_set_setting(c, key, value, &restart);
 
+	if (st == RRC_ERR_SERVER && rrc_last_server_error(c) == RRC_SRV_MIN_VOTERS_ABOVE) {
+		fprintf(stderr,
+		        "rr_cluster: min_voters = %llu is above the voters of the cluster: to raise the "
+		        "voters, run add-node first, then set min_voters\n",
+		        (unsigned long long) value);
+		return CLUSTER_EXIT_FAILED;
+	}
+
 	if (st != RRC_OK) {
 		cli_report("rr_cluster", c, st);
 		return CLUSTER_EXIT_FAILED;
@@ -282,6 +292,18 @@ static int change_node(rrc_conn_t *c, command_t cmd, const char *host, uint16_t 
 		st = rrc_node_promote(c, host, port, &node_id);
 	} else {
 		st = rrc_node_drop(c, host, port, &node_id);
+	}
+
+	if (st == RRC_ERR_SERVER && rrc_last_server_error(c) == RRC_SRV_MIN_VOTERS_FLOOR) {
+		rrc_cluster_settings_t s = {0};
+
+		(void) rrc_cluster_settings(c, &s);
+		fprintf(
+		    stderr,
+		    "rr_cluster: drop-node refused: it would leave fewer voters than min_voters = %llu; "
+		    "run add-node to replace the voter first, or lower min_voters with set-setting\n",
+		    (unsigned long long) s.min_voters);
+		return CLUSTER_EXIT_FAILED;
 	}
 
 	if (st != RRC_OK) {
@@ -399,9 +421,9 @@ static int join_step(const cli_conn_opts_t *conn, rrc_conn_t *c, const char *hos
 	snprintf(node.host, sizeof(node.host), "%s", host);
 	st = rrc_found_joiner(c, &base, host, port, &j);
 
-	if (st == RRC_ERR_ARG && j.voters != 3 && j.voters != 5) {
+	if (st == RRC_ERR_ARG && j.voters < 2) {
 		fprintf(stderr,
-		        "rr_cluster: add-node needs a cluster of 3 or 5 voters (it has %u): nothing was "
+		        "rr_cluster: add-node needs a cluster of 2 or more voters (it has %u): nothing was "
 		        "changed\n",
 		        j.voters);
 		return CLUSTER_EXIT_FAILED;

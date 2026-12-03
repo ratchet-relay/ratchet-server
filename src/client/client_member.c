@@ -8,7 +8,9 @@ _Static_assert((int) RRC_SRV_MEMBER_EXISTS == (int) RR_NET_ERR_MEMBER_EXISTS &&
                    (int) RRC_SRV_NOT_MEMBER == (int) RR_NET_ERR_NOT_MEMBER &&
                    (int) RRC_SRV_NOT_CAUGHT_UP == (int) RR_NET_ERR_NOT_CAUGHT_UP &&
                    (int) RRC_SRV_MEMBER_IS_LEADER == (int) RR_NET_ERR_MEMBER_IS_LEADER &&
-                   (int) RRC_SRV_MEMBER_ID_CONFLICT == (int) RR_NET_ERR_MEMBER_ID_CONFLICT,
+                   (int) RRC_SRV_MEMBER_ID_CONFLICT == (int) RR_NET_ERR_MEMBER_ID_CONFLICT &&
+                   (int) RRC_SRV_MIN_VOTERS_FLOOR == (int) RR_NET_ERR_MIN_VOTERS_FLOOR &&
+                   (int) RRC_SRV_MIN_VOTERS_ABOVE == (int) RR_NET_ERR_MIN_VOTERS_ABOVE,
                "the public error codes are the wire codes");
 
 static rrc_status_t member_reply(rrc_conn_t *c, uint8_t type, const uint8_t *body, size_t len,

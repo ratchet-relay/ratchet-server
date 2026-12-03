@@ -204,6 +204,7 @@ rr_status_t rr_server_start_consensus(struct rr_server *srv)
 		return st;
 	}
 
+	rr_server_floor_warn(srv->cfg.global.min_voters, rr_server_voter_count(members, member_count));
 	ccfg.node_id = (int32_t) srv->cfg.global.node_id;
 	ccfg.members = members;
 	ccfg.member_count = member_count;

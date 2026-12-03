@@ -99,6 +99,10 @@ const char *rrc_server_strerror(int code)
 			return "the address of the node is not in the member list";
 		case RRC_SRV_FOUND_MISMATCH:
 			return "the node holds no member list, or another one";
+		case RRC_SRV_MIN_VOTERS_FLOOR:
+			return "the removal would leave fewer voters than min_voters";
+		case RRC_SRV_MIN_VOTERS_ABOVE:
+			return "min_voters is above the voters of the cluster: add-node first";
 		default:
 			return "unknown server error";
 	}

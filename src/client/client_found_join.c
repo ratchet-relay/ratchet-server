@@ -87,7 +87,7 @@ rrc_status_t rrc_found_joiner(rrc_conn_t *cluster, const rrc_options_t *base, co
 	count = build_list(rows, n, base, host, port, list, &out->voters);
 	rrc_node_free(rows);
 
-	if (count == 0 || (out->voters != 3 && out->voters != 5)) {
+	if (count == 0 || out->voters < 2) {
 		return RRC_ERR_ARG;
 	}
 

@@ -601,9 +601,9 @@ typedef struct rr_net_found_node {
 
 typedef struct rr_net_found_prepare {
 	uint32_t request_id;
-	uint8_t voters; /* 3 or 5, at most count */
+	uint8_t voters; /* 2 to count */
 	uint8_t count;  /* RR_NET_FOUND_NODES_MIN to RR_NET_FOUND_NODES_MAX */
-	rr_net_settings_t settings; /* min_voters at most voters */
+	rr_net_settings_t settings;
 	rr_net_found_node_t nodes[RR_NET_FOUND_NODES_MAX];
 } rr_net_found_prepare_t;
 
@@ -613,8 +613,8 @@ typedef struct rr_net_found_prepare {
 	 RR_NET_FOUND_NODES_MAX * (RR_NET_FOUND_NODE_FIXED + RR_NET_MEMBER_HOST_MAX))
 
 /*
- * FOUND_PREPARE. out has RR_NET_FOUND_PREPARE_MAX bytes. RR_ERR_INVALID for a voter count other
- * than 3 or 5 or above the node count, a node count outside 3 to 16, a bad address (as MEMBER_ADD)
+ * FOUND_PREPARE. out has RR_NET_FOUND_PREPARE_MAX bytes. RR_ERR_INVALID for a voter count
+ * below 2 or above the node count, a node count outside 3 to 16, a bad address (as MEMBER_ADD)
  * or an address that is listed twice.
  */
 rr_status_t rr_net_found_prepare_encode(const rr_net_found_prepare_t *m, uint8_t *out, size_t *len);

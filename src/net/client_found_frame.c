@@ -30,8 +30,7 @@ static bool address_valid(const char *host, size_t host_len, uint16_t port)
 static bool list_valid(const rr_net_found_prepare_t *m)
 {
 	if (m->count < RR_NET_FOUND_NODES_MIN || m->count > RR_NET_FOUND_NODES_MAX ||
-	    (m->voters != 3 && m->voters != 5) || m->voters > m->count ||
-	    m->settings.min_voters > m->voters) {
+	    m->voters < RR_NET_FOUND_VOTERS_MIN || m->voters > m->count) {
 		return false;
 	}
 

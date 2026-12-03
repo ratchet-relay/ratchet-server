@@ -7,6 +7,26 @@
 #include "ratchet/storage/metafile.h"
 #include "server_state_internal.h"
 
+size_t rr_server_voter_count(const rr_consensus_member_t *table, size_t count)
+{
+	size_t voters = 0;
+
+	for (size_t i = 0; i < count; i++) {
+		voters += table[i].voting ? 1u : 0u;
+	}
+
+	return voters;
+}
+
+void rr_server_floor_warn(uint32_t min_voters, size_t voters)
+{
+	if (voters <= min_voters) {
+		RR_LOG_WARN("the cluster has %u voters, at or below min_voters = %u: it tolerates %u node "
+		            "failures and refuses drop-node of a voter; add-node restores the margin",
+		            (unsigned) voters, (unsigned) min_voters, (unsigned) ((voters - 1u) / 2u));
+	}
+}
+
 /* The defaults with the saved values over them. */
 static rr_status_t from_meta(const rr_meta_t *m, rr_net_settings_t *s)
 {

@@ -330,6 +330,12 @@ void rr_server_settings_live(struct rr_server *srv);
 rr_status_t rr_server_settings_set(struct rr_server *srv, uint16_t key, uint64_t value,
                                    uint64_t *index, bool *restart);
 
+/* The voting rows of a member table. */
+size_t rr_server_voter_count(const rr_consensus_member_t *table, size_t count);
+
+/* Warns when the voters are at or below min_voters: the failures the cluster tolerates. */
+void rr_server_floor_warn(uint32_t min_voters, size_t voters);
+
 /* Hand the messages that arrived from peers to consensus. Raft thread. */
 rr_status_t rr_server_net_pump(struct rr_server *srv);
 

@@ -69,7 +69,9 @@ typedef enum rrc_server_error {
 	RRC_SRV_FORMING = 32,            /* retry later: the node waits to be founded */
 	RRC_SRV_NOT_FORMING = 33,        /* a FOUND request to a node that is already a member */
 	RRC_SRV_SELF_NOT_IN_LIST = 34,   /* the address of the node is not in the member list */
-	RRC_SRV_FOUND_MISMATCH = 35      /* FOUND_COMMIT without a held list, or another list */
+	RRC_SRV_FOUND_MISMATCH = 35,     /* FOUND_COMMIT without a held list, or another list */
+	RRC_SRV_MIN_VOTERS_FLOOR = 36,   /* the removal would leave fewer voters than min_voters */
+	RRC_SRV_MIN_VOTERS_ABOVE = 37    /* min_voters above the voters: add-node first */
 } rrc_server_error_t;
 
 typedef struct rrc_conn rrc_conn_t;
@@ -401,7 +403,7 @@ void rrc_node_free(rrc_node_t *nodes);
  * leader accepted the change, not that it is applied: read rrc_node_list to see the result.
  * Server errors: RRC_SRV_BUSY (a change is in progress: retry), RRC_SRV_MEMBER_EXISTS,
  * RRC_SRV_NOT_MEMBER, RRC_SRV_NOT_CAUGHT_UP, RRC_SRV_MEMBER_IS_LEADER, RRC_SRV_LIMIT,
- * RRC_SRV_MEMBER_ID_CONFLICT.
+ * RRC_SRV_MEMBER_ID_CONFLICT, RRC_SRV_MIN_VOTERS_FLOOR (drop-node only).
  *
  * A node is named by its address, as written in its certificate and in the peer lines: the host
  * (up to RRC_NODE_HOST_MAX bytes, an IPv6 address without brackets) and the port (not 0). The

@@ -164,6 +164,58 @@ static int run_admin(const char *args)
 	return run("admin", tc_ports[1], args);
 }
 
+/* drop-node of slot until the leader accepts it. */
+static int drop_until_ok(int slot)
+{
+	char args[128];
+
+	snprintf(args, sizeof(args), "drop-node --node=127.0.0.1:%u", (unsigned) tc_ports[slot]);
+
+	for (int t = 0; t < 150; t++) {
+		int rc = run_admin(args);
+
+		if (rc == 0) {
+			return 0;
+		}
+
+		CHECK(rc == 3 && (output_has("busy") || output_has("min_voters")));
+		rr_clock_sleep_ms(100);
+	}
+
+	return 1;
+}
+
+/* Three voters, min_voters 3: drop-node and a higher floor are refused; a lower floor frees it. */
+static int floor_phase(void)
+{
+	char args[128];
+	int leader = tc_leader();
+	int victim = leader == 0 ? 2 : 0;
+	int other = 3 - leader - victim;
+
+	CHECK(leader >= 0);
+	snprintf(args, sizeof(args), "drop-node --node=127.0.0.1:%u", (unsigned) tc_ports[victim]);
+	CHECK(run_admin(args) == 3 && output_has("min_voters = 3") && output_has("add-node"));
+	CHECK(run_admin("set-setting --min-voters=4") == 3 && output_has("add-node first"));
+	CHECK(run_admin("set-setting --min-voters=2") == 0);
+	CHECK(drop_until_ok(victim) == 0);
+
+	for (int t = 0; t < 150; t++) {
+		(void) run_admin("list-nodes");
+
+		if (!row_has(victim, "")) {
+			break;
+		}
+
+		rr_clock_sleep_ms(100);
+	}
+
+	CHECK(!row_has(victim, ""));
+	snprintf(args, sizeof(args), "drop-node --node=127.0.0.1:%u", (unsigned) tc_ports[other]);
+	CHECK(run_admin(args) == 3 && output_has("min_voters = 2"));
+	return 0;
+}
+
 static int membership(void)
 {
 	char args[128];
@@ -201,11 +253,11 @@ static int membership(void)
 	CHECK(wait_row(3, "yes"));
 	CHECK(run_admin(args) == 0);
 
-	/* With 4 voters a new node gets no member list: add-node needs 3 or 5 voters. */
+	/* With 4 voters add-node still gives the new node a member list: it only fails to connect. */
 	char other[128];
 
 	snprintf(other, sizeof(other), "add-node --node=127.0.0.1:%u", (unsigned) tc_free_port());
-	CHECK(run_admin(other) == 3 && output_has("3 or 5 voters (it has 4)"));
+	CHECK(run_admin(other) == 3 && !output_has("voters (it has"));
 
 	/* The leader cannot be removed. Another member can. */
 	char leader_args[128];
@@ -230,7 +282,7 @@ static int membership(void)
 		(void) run_admin("list-nodes");
 
 		if (!row_has(3, "")) {
-			return 0;
+			return floor_phase();
 		}
 
 		rr_clock_sleep_ms(100);
@@ -414,6 +466,20 @@ static int set_phase(void)
 	CHECK(set_raw(0, "admin", 99, 1, &srv) == RRC_ERR_SERVER && srv == RRC_SRV_BAD_REQUEST);
 	CHECK(set_raw(0, "admin", 0, 1, &srv) == RRC_ERR_ARG);
 	CHECK(settle_settings(4, 2097152, 16, 3) == 0);
+
+	/* A learner is no voter: at the floor of 3 no voter can go, but the learner can. */
+	for (int slot = 0; slot < 3; slot++) {
+		char args[128];
+
+		snprintf(args, sizeof(args), "drop-node --node=127.0.0.1:%u", (unsigned) tc_ports[slot]);
+		CHECK(run("admin", tc_ports[3], args) == 3 &&
+		      (output_has("min_voters = 3") || output_has("leader cannot be removed")));
+	}
+
+	char learner[128];
+
+	snprintf(learner, sizeof(learner), "drop-node --node=127.0.0.1:%u", (unsigned) tc_ports[3]);
+	CHECK(run("admin", tc_ports[2], learner) == 0);
 	return 0;
 }
 

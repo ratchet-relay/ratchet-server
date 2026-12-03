@@ -215,8 +215,8 @@
  *   SETTING_OK:      request id (4), flags (1: bit 0 the value takes effect after the next restart
  *                    of each node). Sent when the leader has accepted the change, not when it is
  *                    committed: NODE_LIST shows the saved value.
- *   FOUND_PREPARE:   request id (4), voter count (1: 3 or 5), node count (1: 3 to 16), the cluster
- *                    settings block (min_voters at most the voter count), then per node
+ *   FOUND_PREPARE:   request id (4), voter count (1: 2 to node count), node count (1: 3 to 16), the cluster
+ *                    settings block, then per node
  *                    port (2), host length (1), host (as in MEMBER_ADD). The first voter count nodes
  *                    are voters, the rest learners. Admin on "*", only to a node that is forming:
  *                    another node answers NOT_FORMING. The node must be in the list
@@ -302,10 +302,11 @@
 
 /*
  * FOUND frames. The tool sends them to every named node. The node limit equals the largest group
- * (16 members); the voter counts are the supported ones (3 or 5).
+ * (16 members); the tool founds with 3 or 5 voters; a joiner list carries the voters of the cluster.
  */
 #define RR_NET_FOUND_NODES_MAX 16u
 #define RR_NET_FOUND_NODES_MIN 3u
+#define RR_NET_FOUND_VOTERS_MIN 2u
 #define RR_NET_FOUND_PREPARE_FIXED 6u
 #define RR_NET_FOUND_NODE_FIXED 3u
 #define RR_NET_FOUND_COMMIT_BYTES 8u
@@ -555,7 +556,9 @@ typedef enum rr_net_error_code {
 	RR_NET_ERR_FORMING = 32,            /* retry later: this node waits to be founded */
 	RR_NET_ERR_NOT_FORMING = 33,        /* a FOUND request to a node that is already a member */
 	RR_NET_ERR_SELF_NOT_IN_LIST = 34,   /* the address of this node is not in the member list */
-	RR_NET_ERR_FOUND_MISMATCH = 35      /* FOUND_COMMIT without a held list, or another list */
+	RR_NET_ERR_FOUND_MISMATCH = 35,     /* FOUND_COMMIT without a held list, or another list */
+	RR_NET_ERR_MIN_VOTERS_FLOOR = 36,   /* the removal would leave fewer voters than min_voters */
+	RR_NET_ERR_MIN_VOTERS_ABOVE = 37    /* min_voters above the voters: add-node first */
 } rr_net_error_code_t;
 
 #endif
