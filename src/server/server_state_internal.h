@@ -258,6 +258,13 @@ struct rr_server {
 rr_status_t rr_server_recover(struct rr_server *srv);
 
 /*
+ * Check server_role against the saved state. Standalone drops every [cluster] value. A clustered
+ * node needs a node certificate with the node SAN. Each problem logs one ERROR line. Call after
+ * rr_server_recover.
+ */
+rr_status_t rr_server_check_role(struct rr_server *srv);
+
+/*
  * The apply step's way to open the segments of a topic (rr_apply_topic_ops_t). Creates
  * <data_dir>/<name> and one file per partition when they are missing, opens them when they exist,
  * and keeps every writer in srv->segs. ctx is the server.

@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "config_parse_internal.h"
 #include "ratchet/config/config.h"
 #include "ratchet/core/limits.h"
 #include "ratchet/core/macros.h"
@@ -107,6 +108,25 @@ static rr_status_t validate_global(const rr_global_config_t *g, char *err, size_
 		            "indexer_threads = %u)",
 		            (unsigned) g->network_threads, (unsigned) g->writer_threads,
 		            (unsigned) g->indexer_threads);
+	}
+
+	if ((unsigned) g->server_role > (unsigned) RR_ROLE_READ_REPLICA) {
+		return fail(err, err_len,
+		            "server_role must be standalone, clustered or read_replica "
+		            "(server_role = %u)",
+		            (unsigned) g->server_role);
+	}
+
+	if (g->zone[0] != '\0' && !rr_config_label_valid(g->zone, RR_ZONE_MAX)) {
+		return fail(err, err_len,
+		            "zone must be 1 to %u letters, digits, '.', '_' or '-' (the limit is a guess) "
+		            "(zone = '%s')",
+		            (unsigned) RR_ZONE_MAX, g->zone);
+	}
+
+	if (g->tag_count > RR_TAGS_MAX) {
+		return fail(err, err_len, "too many tags (tags = %u, at most %u, the limit is a guess)",
+		            (unsigned) g->tag_count, (unsigned) RR_TAGS_MAX);
 	}
 
 	if (g->peer_count > RR_PEERS_MAX) {

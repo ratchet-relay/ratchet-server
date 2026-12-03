@@ -139,6 +139,7 @@ static int test_example_file(void)
 	      cfg.global.txlog_retain_bytes == (1ull << 30));
 	CHECK(cfg.global.retention_check_interval_ms == 60000);
 	CHECK(cfg.global.peer_count == 0);
+	CHECK(cfg.global.server_role == RR_ROLE_STANDALONE && cfg.global.tag_count == 0);
 	CHECK(cfg.global.peer_queue_bytes == (64ull << 20));
 	CHECK(cfg.global.accept_clients && cfg.global.max_connections == 256);
 	CHECK(cfg.global.client_keepalive_ms == 30000);
@@ -523,6 +524,82 @@ static int test_validate_topic_defaults(void)
 	snprintf(text, sizeof(text), "%s[resources]\nwriter_threads = 64\n", base);
 	CHECK(load(text, "/d") == RR_OK && rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
 	CHECK(cfg.topic_defaults.partitions == 64);
+	return 0;
+}
+
+static int test_role_zone_tags(void)
+{
+	static const char base[] =
+	    "[server]\ntls_cert = c\ntls_key = k\ntls_ca = a\n[security]\nkek_path = kek\n";
+	char text[1024];
+
+	rr_config_defaults(&cfg);
+	CHECK(cfg.global.server_role == RR_ROLE_STANDALONE);
+	CHECK(cfg.global.zone[0] == '\0' && cfg.global.tag_count == 0);
+
+	const char *names[] = {"standalone", "clustered", "read_replica"};
+
+	for (size_t i = 0; i < 3; i++) {
+		snprintf(text, sizeof(text), "%s[server]\nserver_role = %s\n", base, names[i]);
+		CHECK(load(text, "/d") == RR_OK);
+		CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+		CHECK((size_t) cfg.global.server_role == i);
+	}
+
+	snprintf(text, sizeof(text), "%s[server]\nserver_role = leader\n", base);
+	CHECK(load(text, "/d") == RR_ERR_INVALID);
+	CHECK(strstr(err, "server_role") != NULL);
+
+	snprintf(text, sizeof(text), "%s[server]\nzone = rack-1.a_b\ntags = ssd, eu ,Fast\n", base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+	CHECK(strcmp(cfg.global.zone, "rack-1.a_b") == 0 && cfg.global.tag_count == 3);
+	CHECK(strcmp(cfg.global.tags[0], "ssd") == 0 && strcmp(cfg.global.tags[1], "eu") == 0 &&
+	      strcmp(cfg.global.tags[2], "Fast") == 0);
+
+	snprintf(text, sizeof(text), "%s[server]\ntags =\n", base);
+	CHECK(load(text, "/d") == RR_OK && cfg.global.tag_count == 0);
+
+	char label[RR_ZONE_MAX + 8];
+
+	memset(label, 'z', RR_ZONE_MAX);
+	label[RR_ZONE_MAX] = '\0';
+	snprintf(text, sizeof(text), "%s[server]\nzone = %s\n", base, label);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+
+	memset(label, 'z', RR_ZONE_MAX + 1u);
+	label[RR_ZONE_MAX + 1u] = '\0';
+	snprintf(text, sizeof(text), "%s[server]\nzone = %s\n", base, label);
+	CHECK(load(text, "/d") == RR_ERR_INVALID);
+
+	snprintf(text, sizeof(text), "%s[server]\nzone = a b\n", base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+	CHECK(strstr(err, "zone = 'a b'") != NULL);
+
+	const char *bad_tags[] = {"tags = a,,b", "tags = a,a", "tags = a b", "tags = k=v",
+	                          "tags = a,b,c,d,e,f,g,h,i"};
+
+	for (size_t i = 0; i < sizeof(bad_tags) / sizeof(bad_tags[0]); i++) {
+		snprintf(text, sizeof(text), "%s[server]\n%s\n", base, bad_tags[i]);
+		CHECK(load(text, "/d") == RR_ERR_INVALID);
+		CHECK(strstr(err, "tags") != NULL);
+	}
+
+	memset(label, 't', RR_TAG_MAX + 1u);
+	label[RR_TAG_MAX + 1u] = '\0';
+	snprintf(text, sizeof(text), "%s[server]\ntags = %s\n", base, label);
+	CHECK(load(text, "/d") == RR_ERR_INVALID);
+
+	memset(label, 't', RR_TAG_MAX);
+	label[RR_TAG_MAX] = '\0';
+	snprintf(text, sizeof(text), "%s[server]\ntags = %s\n", base, label);
+	CHECK(load(text, "/d") == RR_OK && strlen(cfg.global.tags[0]) == RR_TAG_MAX);
+
+	CHECK(rr_config_reload_class("server", "server_role") == RR_RELOAD_RESTART);
+	CHECK(rr_config_reload_class("server", "zone") == RR_RELOAD_RESTART);
+	CHECK(rr_config_reload_class("server", "tags") == RR_RELOAD_RESTART);
 	return 0;
 }
 
@@ -1124,10 +1201,11 @@ int main(void)
 	if (test_defaults_and_validate() != 0 || test_example_file() != 0 || test_values() != 0 ||
 	    test_unset_defaults_follow_global() != 0 || test_directory_of_file() != 0 ||
 	    test_errors() != 0 || test_error_values() != 0 || test_validate_topic_defaults() != 0 ||
-	    test_cluster() != 0 || test_extensions() != 0 || test_client_settings() != 0 ||
-	    test_admin_principal_limit() != 0 || test_memory_settings() != 0 ||
-	    test_memory_plan() != 0 || test_ext_sections() != 0 || test_pid_file() != 0 ||
-	    test_log_file() != 0 || test_reload_classes() != 0 || test_diff() != 0) {
+	    test_role_zone_tags() != 0 || test_cluster() != 0 || test_extensions() != 0 ||
+	    test_client_settings() != 0 || test_admin_principal_limit() != 0 ||
+	    test_memory_settings() != 0 || test_memory_plan() != 0 || test_ext_sections() != 0 ||
+	    test_pid_file() != 0 || test_log_file() != 0 || test_reload_classes() != 0 ||
+	    test_diff() != 0) {
 		return 1;
 	}
 

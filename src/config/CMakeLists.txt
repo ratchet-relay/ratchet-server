@@ -8,6 +8,7 @@ add_library(rr_config STATIC
 	config_parse.c
 	config_paths.c
 	config_peers.c
+	config_tags.c
 	config_validate.c
 	config_values.c)
 

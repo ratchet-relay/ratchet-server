@@ -29,6 +29,9 @@ static const rr_config_key_t keys[] = {
     G("cluster", "max_frame_bytes", RR_CFG_SIZE, max_frame_bytes),
     G("extensions", "extension_path", RR_CFG_STR, extension_path),
     G("extensions", "extension", RR_CFG_EXTENSION, extension_count),
+    G("server", "server_role", RR_CFG_ROLE, server_role),
+    G("server", "zone", RR_CFG_STR, zone),
+    G("server", "tags", RR_CFG_TAGS, tags),
     G("server", "listen_addr", RR_CFG_STR, listen_addr),
     G("server", "listen_port", RR_CFG_U16, listen_port),
     G("server", "accept_clients", RR_CFG_BOOL, accept_clients),
@@ -143,6 +146,35 @@ static rr_status_t parse_fsync(const char *value, rr_fsync_policy_t *out)
 	return RR_OK;
 }
 
+const char *rr_server_role_name(rr_server_role_t role)
+{
+	switch (role) {
+		case RR_ROLE_STANDALONE:
+			return "standalone";
+		case RR_ROLE_CLUSTERED:
+			return "clustered";
+		case RR_ROLE_READ_REPLICA:
+			return "read_replica";
+		default:
+			return "unknown";
+	}
+}
+
+static rr_status_t parse_role(const char *value, rr_server_role_t *out)
+{
+	if (strcmp(value, "standalone") == 0) {
+		*out = RR_ROLE_STANDALONE;
+	} else if (strcmp(value, "clustered") == 0) {
+		*out = RR_ROLE_CLUSTERED;
+	} else if (strcmp(value, "read_replica") == 0) {
+		*out = RR_ROLE_READ_REPLICA;
+	} else {
+		return RR_ERR_INVALID;
+	}
+
+	return RR_OK;
+}
+
 static rr_status_t store_number(const rr_config_key_t *key, uint8_t *dst, uint64_t v)
 {
 	if (key->kind == RR_CFG_U16) {
@@ -205,6 +237,24 @@ rr_status_t rr_config_set_value(const rr_config_key_t *key, rr_config_t *cfg, co
 		}
 
 		return st;
+	}
+
+	if (key->kind == RR_CFG_ROLE) {
+		rr_server_role_t role;
+
+		st = parse_role(value, &role);
+
+		if (st == RR_OK) {
+			memcpy(dst, &role, sizeof(role));
+		}
+
+		return st;
+	}
+
+	if (key->kind == RR_CFG_TAGS) {
+		rr_global_config_t *g = &cfg->global;
+
+		return rr_config_parse_tags(value, g->tags, &g->tag_count, why, why_cap);
 	}
 
 	if (key->kind == RR_CFG_PEERS) {

@@ -218,6 +218,9 @@ static void log_startup(const rr_global_config_t *g, const char *config_path)
 	RR_LOG_INFO("data directory %s", g->datadir);
 	RR_LOG_INFO("storage (txlog_dir = %s, data_dir = %s)", g->txlog_dir, g->data_dir);
 	RR_LOG_INFO("%u extension(s)", (unsigned) g->extension_count);
+	RR_LOG_INFO("role (server_role = %s, zone = %s, tags = %u)",
+	            rr_server_role_name(g->server_role), g->zone[0] != '\0' ? g->zone : "<host>",
+	            (unsigned) g->tag_count);
 	RR_LOG_INFO("%u peer(s), encryption %s", (unsigned) g->peer_count,
 	            g->encryption_enabled ? "on" : "off");
 	RR_LOG_INFO("threads (network = %u, writer = %u, indexer = %u)", (unsigned) g->network_threads,
@@ -380,12 +383,13 @@ int main(int argc, char **argv)
 			return 1;
 		}
 
-		if (cfg.global.peer_count > 0) {
+		if (cfg.global.server_role == RR_ROLE_CLUSTERED) {
 			RR_LOG_INFO("rrd ready, node links on %s:%u (TLS 1.3, mTLS)", cfg.global.listen_addr,
 			            (unsigned) cfg.global.listen_port);
 		} else {
 			RR_LOG_INFO(
-			    "Ratchet Relay Server (rrd) ready, single node, no network listener (no peers)");
+			    "Ratchet Relay Server (rrd) ready, standalone, no node links (server_role = %s)",
+			    rr_server_role_name(cfg.global.server_role));
 		}
 
 		/* A signal that came before this point could not stop the server: do it now. */

@@ -44,6 +44,22 @@ typedef struct rr_peer_config {
 	uint16_t port;
 } rr_peer_config_t;
 
+/* Longest zone label. A guess: no standard sets it. */
+#define RR_ZONE_MAX 64u
+
+/* Most tags of a node and the longest tag. Both are guesses: no standard sets them. */
+#define RR_TAGS_MAX 8u
+#define RR_TAG_MAX 32u
+
+typedef enum rr_server_role {
+	RR_ROLE_STANDALONE = 0, /* one node, no cluster: [cluster] is ignored */
+	RR_ROLE_CLUSTERED = 1,
+	RR_ROLE_READ_REPLICA = 2
+} rr_server_role_t;
+
+/* "standalone", "clustered" or "read_replica". */
+const char *rr_server_role_name(rr_server_role_t role);
+
 #define RR_EXTENSIONS_MAX 8u
 
 /* A shared object to load at startup: an absolute path, or a file name in extension_path. */
@@ -58,6 +74,10 @@ typedef struct rr_extension_config {
 typedef struct rr_global_config {
 	char datadir[RR_PATH_MAX]; /* base of the relative paths below. Set by rr_config_load */
 	char config_path[RR_PATH_MAX]; /* the file that rr_config_load read */
+	rr_server_role_t server_role;
+	char zone[RR_ZONE_MAX + 1u];             /* empty: the zone of this node is its host */
+	char tags[RR_TAGS_MAX][RR_TAG_MAX + 1u]; /* filter labels, no duplicates */
+	uint32_t tag_count;                      /* 0 to RR_TAGS_MAX */
 	uint32_t node_id; /* not a setting: rr_server_create fills it from the address of this node */
 	rr_peer_config_t peers[RR_PEERS_MAX];
 	uint32_t peer_count;              /* 0 means a single voting node */

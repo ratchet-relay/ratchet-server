@@ -19,6 +19,19 @@ rr_status_t rr_config_parse_peers(const char *value, rr_peer_config_t *out, uint
                                   char *why, size_t why_cap);
 
 /*
+ * A label of letters, digits and . _ - , from 1 to max bytes. Used for a zone and for each tag.
+ */
+bool rr_config_label_valid(const char *label, size_t max);
+
+/*
+ * "a, b, c". An empty value gives no tags. A bad label, a repeat or more than RR_TAGS_MAX items is
+ * an error and why gets the reason. out has room for RR_TAGS_MAX labels and is unspecified on an
+ * error. It replaces the earlier value.
+ */
+rr_status_t rr_config_parse_tags(const char *value, char (*out)[RR_TAG_MAX + 1u], uint32_t *count,
+                                 char *why, size_t why_cap);
+
+/*
  * Add one extension: an absolute path, or a file name of letters, digits, ".", "_" and "-" that
  * does not start with "." and has no "..". A bad value, a repeat or more than RR_EXTENSIONS_MAX is
  * an error. out has room for RR_EXTENSIONS_MAX items.
@@ -38,6 +51,8 @@ typedef enum rr_config_kind {
 	RR_CFG_FSYNC,
 	RR_CFG_LOGLEVEL,
 	RR_CFG_LOGFORMAT,
+	RR_CFG_ROLE,     /* standalone, clustered or read_replica */
+	RR_CFG_TAGS,     /* fills tags and tag_count of the global settings */
 	RR_CFG_PEERS,    /* fills peers and peer_count of the global settings */
 	RR_CFG_EXTENSION /* adds one item to extensions and extension_count */
 } rr_config_kind_t;

@@ -254,6 +254,7 @@ static void make_config(int i, int nodes, const char *admin)
 	}
 
 	g->peer_count = k;
+	g->server_role = nodes > 1 ? RR_ROLE_CLUSTERED : RR_ROLE_STANDALONE;
 	snprintf(g->datadir, sizeof(g->datadir), ROOT "/n%d", i + 1);
 
 	if (reload_conf != NULL) {
@@ -5404,9 +5405,16 @@ static int test_derive_ids(void)
 	         (unsigned) c1);
 	cfgs[0].global.peers[1].port = 7001;
 	cfgs[0].global.peer_count = 2;
+	cfgs[0].global.server_role = RR_ROLE_CLUSTERED;
 	CHECK(rr_server_create(&cfgs[0], &s) == RR_OK);
 	rr_server_destroy(s);
 	s = NULL;
+
+	/* A standalone node refuses the saved state of a cluster. */
+	cfgs[0].global.server_role = RR_ROLE_STANDALONE;
+	CHECK(rr_server_create(&cfgs[0], &s) == RR_ERR_INVALID);
+	CHECK(s == NULL);
+	cfgs[0].global.server_role = RR_ROLE_CLUSTERED;
 
 	/* Two peers with one id are refused. */
 	snprintf(cfgs[0].global.peers[1].host, sizeof(cfgs[0].global.peers[1].host), "c%u",

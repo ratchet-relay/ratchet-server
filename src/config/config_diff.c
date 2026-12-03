@@ -100,6 +100,23 @@ static void format_peers(const rr_global_config_t *g, char *out, size_t cap)
 	}
 }
 
+static void format_tags(const rr_global_config_t *g, char *out, size_t cap)
+{
+	size_t used = 0;
+
+	out[0] = '\0';
+
+	for (uint32_t i = 0; i < g->tag_count && used + 1 < cap; i++) {
+		int n = snprintf(out + used, cap - used, "%s%s", i > 0 ? "," : "", g->tags[i]);
+
+		if (n < 0 || (size_t) n >= cap - used) {
+			break;
+		}
+
+		used += (size_t) n;
+	}
+}
+
 static void format_extensions(const rr_global_config_t *g, char *out, size_t cap)
 {
 	size_t used = 0;
@@ -182,6 +199,13 @@ static void format_value(const rr_config_key_t *key, const rr_config_t *cfg, cha
 		case RR_CFG_LOGFORMAT:
 			memcpy(&iv, src, sizeof(iv));
 			snprintf(out, cap, "%s", rr_log_format_name((rr_log_format_t) iv));
+			break;
+		case RR_CFG_ROLE:
+			memcpy(&iv, src, sizeof(iv));
+			snprintf(out, cap, "%s", rr_server_role_name((rr_server_role_t) iv));
+			break;
+		case RR_CFG_TAGS:
+			format_tags(&cfg->global, out, cap);
 			break;
 		case RR_CFG_PEERS:
 			format_peers(&cfg->global, out, cap);

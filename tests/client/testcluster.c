@@ -167,6 +167,7 @@ static void make_config(int i)
 	}
 
 	g->peer_count = k;
+	g->server_role = RR_ROLE_CLUSTERED;
 }
 
 static void *run_main(void *arg)

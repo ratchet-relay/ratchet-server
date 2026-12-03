@@ -144,10 +144,18 @@ static int test_refuse_to_start(void)
 	make_config(&cfg, true);
 	CHECK(rr_server_create(&cfg, &srv) == RR_ERR_NOT_FOUND && srv == NULL);
 
-	/* A new node with no bootstrap and no peers has no role and does not start. */
+	/* A standalone node ignores bootstrap and peers. */
 	make_config(&cfg, false);
 	cfg.global.bootstrap = false;
-	CHECK(rr_server_create(&cfg, &srv) == RR_ERR_INVALID && srv == NULL);
+	cfg.global.peer_count = 1;
+	snprintf(cfg.global.peers[0].host, sizeof(cfg.global.peers[0].host), "h");
+	cfg.global.peers[0].port = 1;
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK && srv != NULL);
+	CHECK(rr_server_is_leader(srv));
+	rr_server_destroy(srv);
+	srv = NULL;
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
 
 	/* A damaged metadata file stops the start. */
 	make_config(&cfg, false);
@@ -167,6 +175,31 @@ static int test_refuse_to_start(void)
 	rr_file_close(&f);
 	srv = NULL;
 	CHECK(rr_server_create(&cfg, &srv) == RR_ERR_CORRUPT && srv == NULL);
+	return 0;
+}
+
+/* server_role decides whether the node starts. */
+static int test_role_checks(void)
+{
+	static rr_config_t cfg;
+	rr_server_t *srv = NULL;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+
+	/* A clustered node needs a node certificate, empty or unreadable. */
+	make_config(&cfg, false);
+	cfg.global.server_role = RR_ROLE_CLUSTERED;
+	CHECK(rr_server_create(&cfg, &srv) == RR_ERR_INVALID && srv == NULL);
+	snprintf(cfg.global.tls_cert_path, sizeof(cfg.global.tls_cert_path), "%s/missing.crt", ROOT);
+	CHECK(rr_server_create(&cfg, &srv) == RR_ERR_INVALID && srv == NULL);
+
+	/* The read replica role is not built. */
+	make_config(&cfg, false);
+	cfg.global.server_role = RR_ROLE_READ_REPLICA;
+	CHECK(rr_server_create(&cfg, &srv) == RR_ERR_INVALID && srv == NULL);
+
+	clean();
 	return 0;
 }
 
@@ -2687,8 +2720,8 @@ int main(void)
 	    test_snapshot_stream(true) != 0 || test_snapshot_pin() != 0 || test_snapshot_stage() != 0 ||
 	    test_snapshot(false) != 0 || test_snapshot(true) != 0 || test_ext_precheck() != 0 ||
 	    test_start_twice(false) != 0 || test_start_twice(true) != 0 ||
-	    test_refuse_to_start() != 0 || test_commit_and_restart() != 0 || test_topics(false) != 0 ||
-	    test_topics(true) != 0 || test_topic_settings_frozen() != 0 ||
+	    test_refuse_to_start() != 0 || test_role_checks() != 0 || test_commit_and_restart() != 0 ||
+	    test_topics(false) != 0 || test_topics(true) != 0 || test_topic_settings_frozen() != 0 ||
 	    test_topic_file_lost() != 0 || test_topic_drop_crash() != 0 || test_compaction(0, 1) != 0 ||
 	    test_compaction(1u << 20, 0) != 0 || test_reload() != 0 || test_reload_table() != 0 ||
 	    test_reload_extensions() != 0 || test_reload_ext_settings() != 0 || test_topic_ext() != 0 ||
