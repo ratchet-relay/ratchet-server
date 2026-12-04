@@ -12,8 +12,10 @@ void rr_srvheard_note(struct rr_server *srv, int32_t from)
 		return;
 	}
 
-	if (from == rr_consensus_leader_id(srv->data.consensus)) {
-		srv->data.leader_heard_us = now;
+	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+		if (from == rr_consensus_leader_id(g->consensus)) {
+			g->leader_heard_us = now;
+		}
 	}
 
 	for (size_t i = 0; i < srv->heard_count; i++) {

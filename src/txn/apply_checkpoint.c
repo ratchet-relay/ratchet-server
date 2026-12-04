@@ -179,6 +179,12 @@ rr_status_t rr_apply_checkpoint(rr_apply_t *a, rr_meta_t *m)
 		return st;
 	}
 
+	st = rr_meta_set_groups(m, a->group_id_hwm, a->groups, a->group_count);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
 	st = record_prepared(a, m);
 
 	if (st != RR_OK) {

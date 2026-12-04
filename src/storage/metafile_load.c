@@ -398,6 +398,7 @@ static rr_status_t decode_topic_def(const uint8_t *buf, size_t body, size_t *pos
 	def->encrypted = buf[p + 1];
 	def->max_message_bytes = rr_get_le32(buf + p + 4);
 	def->segment_bytes = rr_get_le64(buf + p + 8);
+	def->group_id = rr_get_le32(buf + p + 16);
 	p += RR_META_TOPIC_DEF_BYTES;
 
 	size_t ext_count = buf[p - RR_META_TOPIC_DEF_BYTES + 2];
@@ -428,7 +429,8 @@ static rr_status_t decode_topic_def(const uint8_t *buf, size_t body, size_t *pos
 	}
 
 	if (*has ? rr_topic_def_check(def) != RR_OK
-	         : (def->encrypted != 0 || def->max_message_bytes != 0 || def->segment_bytes != 0)) {
+	         : (def->group_id != 0 || def->encrypted != 0 || def->max_message_bytes != 0 ||
+	            def->segment_bytes != 0)) {
 		return RR_ERR_CORRUPT;
 	}
 
@@ -465,6 +467,56 @@ static rr_status_t decode_retention(const uint8_t *buf, size_t body, size_t pos,
 
 	*end = pos;
 	return RR_OK;
+}
+
+/* The join floor and the group table, at the end. */
+static rr_status_t decode_groups(const uint8_t *buf, size_t body, size_t pos, rr_meta_t *out,
+                                 size_t *end)
+{
+	if (body - pos < RR_META_GROUPS_HEAD_BYTES) {
+		return RR_ERR_CORRUPT;
+	}
+
+	uint32_t hwm = rr_get_le32(buf + pos + 8);
+	uint32_t count = rr_get_le32(buf + pos + 12);
+	rr_meta_group_t *rows = NULL;
+	rr_status_t st = RR_OK;
+
+	out->join_floor = rr_get_le64(buf + pos);
+	pos += RR_META_GROUPS_HEAD_BYTES;
+
+	if (count > RR_META_GROUPS_MAX) {
+		return RR_ERR_CORRUPT;
+	}
+
+	if (count > 0) {
+		rows = rr_zalloc(RR_MEM_TXLOG, count, sizeof(*rows));
+
+		if (rows == NULL) {
+			return RR_ERR_NOMEM;
+		}
+	}
+
+	for (uint32_t i = 0; i < count && st == RR_OK; i++) {
+		if (body - pos < RR_META_GROUP_BYTES || body - pos - RR_META_GROUP_BYTES < buf[pos + 4]) {
+			st = RR_ERR_CORRUPT;
+			break;
+		}
+
+		size_t n = buf[pos + 4];
+
+		rows[i].id = rr_get_le32(buf + pos);
+		memcpy(rows[i].name, buf + pos + RR_META_GROUP_BYTES, n);
+		pos += RR_META_GROUP_BYTES + n;
+	}
+
+	if (st == RR_OK) {
+		st = rr_meta_set_groups(out, hwm, rows, count);
+	}
+
+	rr_free(rows);
+	*end = pos;
+	return st == RR_ERR_INVALID ? RR_ERR_CORRUPT : st;
 }
 
 static rr_status_t decode(const uint8_t *buf, size_t size, uint32_t group_id, rr_meta_t *out)
@@ -594,6 +646,10 @@ static rr_status_t decode(const uint8_t *buf, size_t size, uint32_t group_id, rr
 
 	if (st == RR_OK) {
 		st = decode_retention(buf, body, pos, out, &pos);
+	}
+
+	if (st == RR_OK) {
+		st = decode_groups(buf, body, pos, out, &pos);
 	}
 
 	if (st == RR_OK && pos != body) {

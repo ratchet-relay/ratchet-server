@@ -141,9 +141,12 @@ rr_status_t rr_server_cluster_install(struct rr_server *srv, const char *staging
 		return st;
 	}
 
-	srv->data.follow_epoch = 0;
 	/* The hooks of a topic may need a global file that only now arrived. */
-	rr_apply_ext_restore(srv->data.replay.apply);
+	for (rr_server_group_t *d = srv->groups; d != NULL; d = d->next) {
+		d->follow_epoch = 0;
+		rr_apply_ext_restore(d->replay.apply);
+	}
+
 	rr_server_settings_live(srv);
 	rr_srvsnap_members(&g->replay.meta, members, max, count);
 	g->members_index = g->replay.meta.members_index;

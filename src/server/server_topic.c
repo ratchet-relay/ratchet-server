@@ -395,10 +395,43 @@ static rr_status_t resolve(struct rr_server *srv, const rr_server_topic_spec_t *
 	}
 }
 
+typedef struct create_ctx {
+	rr_topic_def_t def;
+	const char *new_group; /* "" for a group that exists */
+} create_ctx_t;
+
+/* Set the group of a new topic. A new group gets the next id. */
+static rr_status_t pick_group(const rr_apply_t *a, const rr_server_topic_spec_t *spec,
+                              create_ctx_t *c)
+{
+	const char *name = spec->group == NULL ? RR_GROUP_DEFAULT_NAME : spec->group;
+	rr_status_t st = rr_apply_group_find(a, name, &c->def.group_id);
+
+	c->new_group = "";
+
+	if (!spec->create_group) {
+		return st;
+	}
+
+	if (st == RR_OK) {
+		return RR_ERR_EXISTS;
+	}
+
+	c->new_group = name;
+	c->def.group_id = rr_apply_group_next_id(a);
+
+	if (!rr_topic_name_valid(name)) {
+		return RR_ERR_INVALID;
+	}
+
+	return c->def.group_id == 0 ? RR_ERR_LIMIT : RR_OK;
+}
+
 static rr_status_t fill_payload(void *ctx, uint8_t *out, size_t len)
 {
+	const create_ctx_t *c = ctx;
 	size_t written = 0;
-	rr_status_t st = rr_topic_payload_encode(ctx, out, &written);
+	rr_status_t st = rr_topic_create_encode(&c->def, c->new_group, out, &written);
 
 	return st == RR_OK && written != len ? RR_ERR_INVALID : st;
 }
@@ -410,14 +443,15 @@ rr_status_t rr_server_topic_create(rr_server_t *srv, const rr_server_topic_spec_
 		return RR_ERR_DENIED;
 	}
 
-	rr_topic_def_t def;
-	rr_status_t st = resolve(srv, spec, &def);
+	create_ctx_t c;
+	rr_topic_def_t *def = &c.def;
+	rr_status_t st = resolve(srv, spec, def);
 
 	if (st == RR_ERR_EXT_MISSING) {
 		return st;
 	}
 
-	if (st != RR_OK || !rr_topic_name_valid(def.name)) {
+	if (st != RR_OK || !rr_topic_name_valid(def->name)) {
 		return RR_ERR_INVALID;
 	}
 
@@ -428,13 +462,19 @@ rr_status_t rr_server_topic_create(rr_server_t *srv, const rr_server_topic_spec_
 
 	uint32_t other = 0;
 
-	if (rr_apply_find_topic_name(srv->cluster.replay.apply, def.name, &other) == RR_OK) {
+	if (rr_apply_find_topic_name(srv->cluster.replay.apply, def->name, &other) == RR_OK) {
 		return RR_ERR_EXISTS;
 	}
 
-	def.topic_id = rr_apply_next_topic_id(srv->cluster.replay.apply);
+	st = pick_group(srv->cluster.replay.apply, spec, &c);
 
-	if ((def.encrypted && !srv->has_kek) || rr_topic_def_check(&def) != RR_OK) {
+	if (st != RR_OK) {
+		return st;
+	}
+
+	def->topic_id = rr_apply_next_topic_id(srv->cluster.replay.apply);
+
+	if ((def->encrypted && !srv->has_kek) || rr_topic_def_check(def) != RR_OK) {
 		return RR_ERR_INVALID;
 	}
 
@@ -442,14 +482,14 @@ rr_status_t rr_server_topic_create(rr_server_t *srv, const rr_server_topic_spec_
 		return RR_ERR_NOMEM;
 	}
 
-	uint8_t probe[RR_TOPIC_PAYLOAD_MAX_BYTES];
+	uint8_t probe[RR_TOPIC_CREATE_MAX_BYTES];
 	size_t size = 0;
 
-	st = rr_topic_payload_encode(&def, probe, &size);
+	st = rr_topic_create_encode(def, c.new_group, probe, &size);
 
 	if (st == RR_OK) {
 		st = rr_consensus_propose(srv->cluster.consensus, RR_TXLOG_TOPIC_CREATE, size, fill_payload,
-		                          &def, index);
+		                          &c, index);
 	}
 
 	if (st != RR_OK) {
@@ -457,7 +497,7 @@ rr_status_t rr_server_topic_create(rr_server_t *srv, const rr_server_topic_spec_
 	}
 
 	srv->topic_create_index = *index;
-	*topic_id = def.topic_id;
+	*topic_id = def->topic_id;
 	return RR_OK;
 }
 

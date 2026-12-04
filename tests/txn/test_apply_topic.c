@@ -175,6 +175,7 @@ static rr_topic_def_t make_def(uint32_t id, uint32_t parts, const char *name)
 
 	memset(&d, 0, sizeof(d));
 	d.topic_id = id;
+	d.group_id = RR_GROUP_DEFAULT_ID;
 	d.partition_count = parts;
 	d.max_message_bytes = 1u << 20;
 	d.segment_bytes = 1ull << 30;
@@ -182,14 +183,14 @@ static rr_topic_def_t make_def(uint32_t id, uint32_t parts, const char *name)
 	return d;
 }
 
-static uint8_t pay[RR_TOPIC_PAYLOAD_MAX_BYTES];
+static uint8_t pay[RR_TOPIC_CREATE_MAX_BYTES];
 
 static rr_txlog_entry_t topic_entry(uint64_t index, const rr_topic_def_t *d)
 {
 	size_t len = 0;
 	rr_txlog_entry_t e = {0};
 
-	if (rr_topic_payload_encode(d, pay, &len) != RR_OK) {
+	if (rr_topic_create_encode(d, "", pay, &len) != RR_OK) {
 		len = 0;
 	}
 
@@ -1500,7 +1501,8 @@ static rr_txlog_entry_t ext_entry(uint64_t index, const rr_ext_change_t *c)
 	size_t len = 0;
 	rr_txlog_entry_t e = {0};
 
-	if (rr_ext_change_size(c) > sizeof(ext_buf) || rr_ext_change_encode(c, ext_buf, &len) != RR_OK) {
+	if (rr_ext_change_size(c) > sizeof(ext_buf) ||
+	    rr_ext_change_encode(c, ext_buf, &len) != RR_OK) {
 		len = 0;
 	}
 
@@ -2285,19 +2287,62 @@ static int test_ext_restore(void)
 	return 0;
 }
 
+/* A topic goes to a group that exists, or makes a new one. Anything else is ignored. */
+static int test_groups(void)
+{
+	rr_apply_t *a;
+	uint32_t id = 0;
+
+	CHECK(new_apply(&a, 1) == 0);
+	CHECK(rr_apply_group_next_id(a) == 2);
+	CHECK(rr_apply_group_find(a, "default", &id) == RR_OK && id == 1);
+
+	struct {
+		uint32_t group;
+		const char *new_name;
+		bool made;
+	} c[] = {{2, "", false},        {2, "billing", true},  {2, "other", false},
+	         {3, "billing", false}, {3, "default", false}, {2, "", true},
+	         {1, "", true}};
+	size_t topics = 0;
+
+	for (uint32_t i = 0; i < 7; i++) {
+		char name[16];
+		size_t len = 0;
+
+		snprintf(name, sizeof(name), "t%u", (unsigned) i);
+
+		rr_topic_def_t d = make_def(i + 1, 1, name);
+		rr_txlog_entry_t e = topic_entry(i + 1, &d);
+
+		d.group_id = c[i].group;
+		CHECK(rr_topic_create_encode(&d, c[i].new_name, pay, &len) == RR_OK);
+		e.payload_len = (uint32_t) len;
+		CHECK(rr_apply_entry(a, &e) == RR_OK);
+		topics += c[i].made ? 1 : 0;
+		CHECK(rr_apply_topic_count(a) == topics);
+	}
+
+	CHECK(rr_apply_group_count(a) == 1 && rr_apply_group_next_id(a) == 3);
+	CHECK(rr_apply_group_find(a, "billing", &id) == RR_OK && id == 2);
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
 int main(void)
 {
-	if (test_ext_hook() != 0 || test_ext_failed() != 0 || test_ext_restore() != 0 ||
-	    test_ext() != 0 || test_ext_follow() != 0 || test_ext_bad_payload() != 0 ||
-	    test_ext_check() != 0 || test_ext_file() != 0 || test_ext_file_edges() != 0 ||
-	    test_alter() != 0 || test_attach() != 0 || test_definitions_only() != 0 ||
-	    test_alter_bad_payload() != 0 || test_alter_segment_bytes() != 0 ||
-	    test_create_and_commit() != 0 || test_duplicates() != 0 || test_duplicate_ids() != 0 ||
-	    test_window_follows_detach() != 0 || test_id_mark() != 0 ||
-	    test_checkpoint_keeps_config() != 0 || test_apply_again_after_crash() != 0 ||
-	    test_failures() != 0 || test_roll() != 0 || test_checkpoint_active_bytes() != 0 ||
-	    test_roll_failure() != 0 || test_detach() != 0 || test_drop() != 0 ||
-	    test_drop_then_commit() != 0 || test_drop_delete_fails() != 0) {
+	if (test_groups() != 0 || test_ext_hook() != 0 || test_ext_failed() != 0 ||
+	    test_ext_restore() != 0 || test_ext() != 0 || test_ext_follow() != 0 ||
+	    test_ext_bad_payload() != 0 || test_ext_check() != 0 || test_ext_file() != 0 ||
+	    test_ext_file_edges() != 0 || test_alter() != 0 || test_attach() != 0 ||
+	    test_definitions_only() != 0 || test_alter_bad_payload() != 0 ||
+	    test_alter_segment_bytes() != 0 || test_create_and_commit() != 0 ||
+	    test_duplicates() != 0 || test_duplicate_ids() != 0 || test_window_follows_detach() != 0 ||
+	    test_id_mark() != 0 || test_checkpoint_keeps_config() != 0 ||
+	    test_apply_again_after_crash() != 0 || test_failures() != 0 || test_roll() != 0 ||
+	    test_checkpoint_active_bytes() != 0 || test_roll_failure() != 0 || test_detach() != 0 ||
+	    test_drop() != 0 || test_drop_then_commit() != 0 || test_drop_delete_fails() != 0) {
 		clean();
 		return 1;
 	}

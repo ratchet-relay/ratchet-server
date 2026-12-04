@@ -1323,6 +1323,53 @@ static int test_readd_replays_removal(void)
 	return mem_clean();
 }
 
+/* A follower that was down gets the removal of a voter and its return in one batch. */
+static int test_readd_reaches_lagging_follower(void)
+{
+	sim_t *s = &g_sim;
+	size_t members = 0;
+
+	memset(s, 0, sizeof(*s));
+
+	for (int32_t id = 1; id <= NODES; id++) {
+		CHECK(node_start(s, id, 0, 0) == 0);
+	}
+
+	CHECK(sim_run(s, 10000) == 0);
+
+	node_t *l = leader_of(s);
+
+	CHECK(l != NULL);
+	CHECK(node_start_joiner(s, 4) == 0);
+	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443, false, 0) == RR_OK);
+	CHECK(sim_run(s, 4000) == 0);
+	CHECK(rr_consensus_member_promote(l->c, 4, 0) == RR_OK);
+	CHECK(sim_run(s, 2000) == 0);
+
+	node_t *lag = &s->nodes[l->id % NODES];
+
+	CHECK(voting_in_table(lag, 4, &members) == 1);
+	lag->down = 1;
+	CHECK(rr_consensus_member_remove(l->c, 4, 0) == RR_OK);
+	CHECK(sim_run(s, 2000) == 0);
+	rr_consensus_destroy(node_by_id(s, 4)->c);
+	memset(node_by_id(s, 4), 0, sizeof(node_t));
+	CHECK(node_start_joiner(s, 4) == 0);
+	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443, false, 0) == RR_OK);
+	CHECK(sim_run(s, 4000) == 0);
+
+	lag->down = 0;
+	CHECK(sim_run(s, 6000) == 0);
+	CHECK(voting_in_table(lag, 4, &members) == 0 && members == 4);
+	CHECK(propose_tag(l, 20) == 0);
+	CHECK(sim_run(s, 2000) == 0);
+	CHECK(tag_applied(lag, 20) && tag_applied(node_by_id(s, 4), 20));
+
+	sim_free(s);
+
+	return mem_clean();
+}
+
 /*
  * A node that is sent its own removal and no later return stops. The leader does not send the
  * removal to a node that it dropped, so the test hands the entry to the node.
@@ -1872,11 +1919,11 @@ int main(void)
 	int rc = test_election_and_replication() | test_failover_truncates_stale_tail() |
 	         test_lagging_follower_reads_the_log() | test_log_floor_needs_snapshot() |
 	         test_snapshot_transfer() | test_snapshot_install() | test_snapshot_load_stops() |
-	         test_readd_replays_removal() | test_genuine_removal_stops() | test_inflight_limit() |
-	         test_inflight_limit_changes() | test_leader_alive_holds_off_election() |
-	         test_follower_replies_after_sync() | test_membership() | test_not_electable() |
-	         test_learner_never_leads() | test_apply_disabled() |
-	         test_deleted_entry_is_not_sent();
+	         test_readd_replays_removal() | test_readd_reaches_lagging_follower() |
+	         test_genuine_removal_stops() | test_inflight_limit() | test_inflight_limit_changes() |
+	         test_leader_alive_holds_off_election() | test_follower_replies_after_sync() |
+	         test_membership() | test_not_electable() | test_learner_never_leads() |
+	         test_apply_disabled() | test_deleted_entry_is_not_sent();
 
 	if (rc == 0) {
 		puts("cluster ok");

@@ -40,6 +40,7 @@ typedef struct rr_meta_topic {
 	uint64_t *active_bytes;
 	/* The config from TOPIC_CREATE. An empty name means none was saved (a caller-made topic). */
 	char name[RR_TOPIC_NAME_MAX];
+	uint32_t group_id; /* 0 when no config was saved */
 	uint8_t encrypted;
 	uint32_t max_message_bytes;
 	uint64_t segment_bytes;
@@ -114,6 +115,14 @@ typedef struct rr_meta_setting {
 	uint64_t value;
 } rr_meta_setting_t;
 
+/* Data groups besides the default one. A guess until the benchmark. */
+#define RR_META_GROUPS_MAX 256u
+
+typedef struct rr_meta_group {
+	uint32_t id; /* above RR_GROUP_DEFAULT_ID */
+	char name[RR_TOPIC_NAME_MAX];
+} rr_meta_group_t;
+
 typedef struct rr_meta {
 	uint32_t group_id;
 	uint64_t term;
@@ -151,6 +160,15 @@ typedef struct rr_meta {
 	/* Sorted by topic id, then name. Empty for a node with no lease. */
 	rr_meta_lease_t *leases;
 	size_t lease_count;
+	/* Cluster group only. Sorted by id. The default group has no row. */
+	rr_meta_group_t *groups;
+	size_t group_count;
+	uint32_t group_id_hwm; /* the highest group id ever used, never lowered. At least 1 */
+	/*
+	 * Local state: the log was committed up to here when this node joined the group. 0 for a
+	 * founder, UINT64_MAX while it is not known yet.
+	 */
+	uint64_t join_floor;
 } rr_meta_t;
 
 /* A new state: term, vote and checkpoint zero, no topics. */
@@ -215,6 +233,13 @@ rr_status_t rr_meta_set_local_cursors(rr_meta_t *m, const rr_meta_cursor_t *rows
  * bad name.
  */
 rr_status_t rr_meta_set_leases(rr_meta_t *m, const rr_meta_lease_t *rows, size_t count);
+
+/*
+ * Replace the group table: copies the rows. RR_ERR_INVALID for more than RR_META_GROUPS_MAX rows,
+ * ids that do not ascend from above RR_GROUP_DEFAULT_ID up to hwm, or a bad name.
+ */
+rr_status_t rr_meta_set_groups(rr_meta_t *m, uint32_t hwm, const rr_meta_group_t *rows,
+                               size_t count);
 
 /* RR_ERR_NOT_FOUND for an unknown topic, RR_ERR_INVALID for a first sequence of 0. */
 rr_status_t rr_meta_set_topic_first_seq(rr_meta_t *m, uint32_t topic_id, uint64_t first_seq);

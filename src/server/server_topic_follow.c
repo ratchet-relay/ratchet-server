@@ -203,7 +203,7 @@ static rr_status_t follow_one(rr_server_group_t *g, bool *same)
 	for (size_t i = 0; i < rr_apply_topic_count(cl); i++) {
 		uint32_t id = rr_apply_topic_id_at(cl, i);
 
-		if (rr_apply_topic_def(cl, id, &want) != RR_OK) {
+		if (rr_apply_topic_def(cl, id, &want) != RR_OK || want.group_id != g->id) {
 			continue;
 		}
 
@@ -288,12 +288,21 @@ bool rr_server_topic_settled(const rr_server_t *srv, uint64_t index, uint32_t to
 	rr_topic_def_t want;
 	rr_topic_def_t have;
 	bool listed = rr_apply_topic_def(srv->cluster.replay.apply, topic_id, &want) == RR_OK;
-	bool attached = rr_apply_topic_def(srv->data.replay.apply, topic_id, &have) == RR_OK;
 
-	if (listed && attached) {
-		return have.settings_version >= want.settings_version &&
-		       have.ext_version >= want.ext_version;
+	for (const rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+		bool attached = rr_apply_topic_def(g->replay.apply, topic_id, &have) == RR_OK;
+
+		if (!listed && attached) {
+			return false;
+		}
+
+		if (listed && g->id == want.group_id) {
+			return attached ? have.settings_version >= want.settings_version &&
+			                      have.ext_version >= want.ext_version
+			                : topic_id <= rr_apply_topic_id_hwm(g->replay.apply);
+		}
 	}
 
-	return listed ? topic_id <= rr_apply_topic_id_hwm(srv->data.replay.apply) : !attached;
+	/* The group of a listed topic is not open on this node yet. */
+	return !listed;
 }

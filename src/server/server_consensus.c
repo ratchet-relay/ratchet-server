@@ -135,14 +135,15 @@ static rr_status_t members_from_meta(struct rr_server *srv, const rr_meta_t *m,
  * The group as this node starts. A saved member list is used when there is one. A new standalone
  * node is its own only voter. A new clustered node is forming: it waits for a founding or a join.
  */
-static rr_status_t build_members(struct rr_server *srv, rr_consensus_member_t *out, size_t *count)
+static rr_status_t build_members(rr_server_group_t *grp, rr_consensus_member_t *out, size_t *count)
 {
+	struct rr_server *srv = grp->srv;
 	const rr_global_config_t *g = &srv->cfg.global;
 
 	*count = 0;
 
-	if (srv->data.replay.meta.member_count > 0) {
-		return members_from_meta(srv, &srv->data.replay.meta, out, count);
+	if (grp->replay.meta.member_count > 0) {
+		return members_from_meta(srv, &grp->replay.meta, out, count);
 	}
 
 	memset(out, 0, RR_CONSENSUS_MEMBERS_MAX * sizeof(*out));
@@ -150,6 +151,28 @@ static rr_status_t build_members(struct rr_server *srv, rr_consensus_member_t *o
 	out[0].port = srv->self_port;
 	snprintf(out[0].host, sizeof(out[0].host), "%s", srv->self_host);
 	*count = 1;
+
+	/* Only the create entry makes voters. The group has the members of the cluster group. */
+	if (grp != &srv->data) {
+		size_t n = rr_consensus_members(srv->cluster.consensus, out, RR_CONSENSUS_MEMBERS_MAX);
+		size_t self = 0;
+
+		while (self < n && out[self].id != (int32_t) g->node_id) {
+			self++;
+		}
+
+		if (self >= RR_CONSENSUS_MEMBERS_MAX) {
+			return RR_ERR_LIMIT;
+		}
+
+		out[self].id = (int32_t) g->node_id;
+		out[self].voting = 0;
+		*count = self == n ? n + 1 : n;
+		grp->replay.meta.join_floor = UINT64_MAX;
+		RR_LOG_WARN("no saved state of a group: this node joins it without a vote (group = %u)",
+		            (unsigned) grp->id);
+		return rr_meta_save(grp->dir, &grp->replay.meta);
+	}
 
 	if (g->server_role == RR_ROLE_STANDALONE) {
 		out[0].voting = 1;
@@ -199,7 +222,10 @@ void rr_server_capture_group(rr_server_group_t *g)
 
 void rr_server_capture_members(struct rr_server *srv)
 {
-	rr_server_capture_group(&srv->data);
+	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+		rr_server_capture_group(g);
+	}
+
 	rr_server_capture_group(&srv->cluster);
 }
 
@@ -252,28 +278,31 @@ static rr_status_t start_group(rr_server_group_t *g, const rr_consensus_member_t
 	return rr_flusher_start(&fcfg, &g->flusher);
 }
 
+rr_status_t rr_server_start_group(rr_server_group_t *g)
+{
+	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
+	size_t count = 0;
+
+	rr_txn_stamp_init(&g->stamp, g->replay.last_commit_ts_us);
+
+	rr_status_t st = build_members(g, members, &count);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	if (g == &g->srv->data) {
+		rr_server_floor_warn(g->srv->cfg.global.min_voters, rr_server_voter_count(members, count));
+	}
+
+	return start_group(g, members, count);
+}
+
 rr_status_t rr_server_start_consensus(struct rr_server *srv)
 {
 	rr_status_t st = create_pool(srv);
 
-	if (st != RR_OK) {
-		return st;
-	}
-
-	rr_txn_stamp_init(&srv->data.stamp, srv->data.replay.last_commit_ts_us);
-
-	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
-	size_t member_count = 0;
-
-	st = build_members(srv, members, &member_count);
-
-	if (st != RR_OK) {
-		return st;
-	}
-
-	rr_server_floor_warn(srv->cfg.global.min_voters, rr_server_voter_count(members, member_count));
-
-	return start_group(&srv->data, members, member_count);
+	return st == RR_OK ? rr_server_start_group(&srv->data) : st;
 }
 
 rr_status_t rr_server_start_cluster_group(struct rr_server *srv)

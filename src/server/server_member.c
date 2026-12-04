@@ -45,9 +45,25 @@ static rr_status_t fill_copy(void *ctx, uint8_t *out, size_t len)
 rr_status_t rr_server_test_propose(rr_server_t *srv, uint32_t group_id, uint8_t kind,
                                    const uint8_t *payload, size_t len, uint64_t *index)
 {
-	rr_consensus_t *c = group_id == 0 ? srv->cluster.consensus : srv->data.consensus;
+	rr_server_group_t *g = rr_server_group_find(srv, group_id);
 
-	return rr_consensus_propose(c, kind, len, fill_copy, &payload, index);
+	return g == NULL ? RR_ERR_NOT_FOUND
+	                 : rr_consensus_propose(g->consensus, kind, len, fill_copy, &payload, index);
+}
+
+rr_status_t rr_server_test_group(rr_server_t *srv, uint32_t group_id, rr_server_test_group_t *out)
+{
+	const rr_server_group_t *g = rr_server_group_find(srv, group_id);
+
+	if (g == NULL) {
+		return RR_ERR_NOT_FOUND;
+	}
+
+	out->leader = rr_consensus_is_leader(g->consensus) != 0;
+	out->applied = rr_consensus_applied_index(g->consensus);
+	out->topics = rr_apply_topic_count(g->replay.apply);
+	out->member_count = rr_consensus_members(g->consensus, out->members, RR_CONSENSUS_MEMBERS_MAX);
+	return RR_OK;
 }
 #endif
 

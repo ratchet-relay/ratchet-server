@@ -9,6 +9,7 @@ void rr_meta_init(rr_meta_t *m, uint32_t group_id)
 {
 	memset(m, 0, sizeof(*m));
 	m->group_id = group_id;
+	m->group_id_hwm = RR_GROUP_DEFAULT_ID;
 }
 
 void rr_meta_free(rr_meta_t *m)
@@ -25,6 +26,7 @@ void rr_meta_free(rr_meta_t *m)
 	rr_free(m->cursors);
 	rr_free(m->local_cursors);
 	rr_free(m->leases);
+	rr_free(m->groups);
 	rr_meta_init(m, m->group_id);
 }
 
@@ -170,6 +172,47 @@ rr_status_t rr_meta_set_acl(rr_meta_t *m, uint64_t version, const rr_acl_rule_t 
 	return RR_OK;
 }
 
+rr_status_t rr_meta_set_groups(rr_meta_t *m, uint32_t hwm, const rr_meta_group_t *rows,
+                               size_t count)
+{
+	uint32_t last = RR_GROUP_DEFAULT_ID;
+
+	if (count > RR_META_GROUPS_MAX || (count > 0 && rows == NULL)) {
+		return RR_ERR_INVALID;
+	}
+
+	for (size_t i = 0; i < count; i++) {
+		if (rows[i].id <= last || memchr(rows[i].name, '\0', sizeof(rows[i].name)) == NULL ||
+		    !rr_topic_name_valid(rows[i].name)) {
+			return RR_ERR_INVALID;
+		}
+
+		last = rows[i].id;
+	}
+
+	if (last > hwm) {
+		return RR_ERR_INVALID;
+	}
+
+	rr_meta_group_t *copy = NULL;
+
+	if (count > 0) {
+		copy = rr_alloc(RR_MEM_TXLOG, count * sizeof(*copy));
+
+		if (copy == NULL) {
+			return RR_ERR_NOMEM;
+		}
+
+		memcpy(copy, rows, count * sizeof(*copy));
+	}
+
+	rr_free(m->groups);
+	m->groups = copy;
+	m->group_count = count;
+	m->group_id_hwm = hwm;
+	return RR_OK;
+}
+
 rr_status_t rr_meta_set_prepared(rr_meta_t *m, const rr_meta_prepared_t *rows, size_t count)
 {
 	if (count > 0 && rows == NULL) {
@@ -177,8 +220,7 @@ rr_status_t rr_meta_set_prepared(rr_meta_t *m, const rr_meta_prepared_t *rows, s
 	}
 
 	for (size_t i = 0; i < count; i++) {
-		if (rr_meta_owner_unknown(rows[i].owner) ||
-		    (i > 0 && rows[i].index <= rows[i - 1].index)) {
+		if (rr_meta_owner_unknown(rows[i].owner) || (i > 0 && rows[i].index <= rows[i - 1].index)) {
 			return RR_ERR_INVALID;
 		}
 	}
@@ -252,6 +294,7 @@ bool rr_meta_topic_def(const rr_meta_topic_t *t, rr_topic_def_t *out)
 	memset(out, 0, sizeof(*out));
 	out->topic_id = t->topic_id;
 	out->partition_count = t->partition_count;
+	out->group_id = t->group_id;
 	out->encrypted = t->encrypted;
 	out->max_message_bytes = t->max_message_bytes;
 	out->segment_bytes = t->segment_bytes;
@@ -396,6 +439,7 @@ rr_status_t rr_meta_set_topic_def(rr_meta_t *m, const rr_topic_def_t *def)
 		return RR_ERR_INVALID;
 	}
 
+	t->group_id = def->group_id;
 	t->encrypted = def->encrypted;
 	t->max_message_bytes = def->max_message_bytes;
 	t->segment_bytes = def->segment_bytes;

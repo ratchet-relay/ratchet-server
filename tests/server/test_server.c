@@ -334,6 +334,7 @@ static int tick_for(rr_server_t *srv, uint64_t ms);
 static rr_topic_def_t orders_def(uint32_t id)
 {
 	rr_topic_def_t d = {.topic_id = id,
+	                    .group_id = 1,
 	                    .partition_count = 1,
 	                    .max_message_bytes = 1u << 20,
 	                    .segment_bytes = 1ull << 20,
@@ -402,7 +403,7 @@ static int follow_drops_first(void)
 {
 	static rr_config_t cfg;
 	uint8_t drop[RR_DROP_PAYLOAD_MAX_BYTES];
-	uint8_t create[RR_TOPIC_PAYLOAD_MAX_BYTES];
+	uint8_t create[RR_TOPIC_CREATE_MAX_BYTES];
 	rr_drop_t old = {.topic_id = 1, .name = "orders"};
 	rr_topic_def_t again = orders_def(2);
 	rr_server_topic_spec_t spec = {.name = "orders", .partition_count = 1};
@@ -420,7 +421,7 @@ static int follow_drops_first(void)
 	CHECK(run_topic(srv, index, id) == 0);
 
 	CHECK(rr_drop_encode(&old, drop, &drop_len) == RR_OK);
-	CHECK(rr_topic_payload_encode(&again, create, &create_len) == RR_OK);
+	CHECK(rr_topic_create_encode(&again, "", create, &create_len) == RR_OK);
 	CHECK(rr_server_test_propose(srv, 0, RR_TXLOG_TOPIC_DROP, drop, drop_len, &index) == RR_OK);
 	CHECK(rr_server_test_propose(srv, 0, RR_TXLOG_TOPIC_CREATE, create, create_len, &index) ==
 	      RR_OK);

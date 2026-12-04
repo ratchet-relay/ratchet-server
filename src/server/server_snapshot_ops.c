@@ -27,9 +27,8 @@ static void log_refusal(rr_server_group_t *g, const char *why)
 /* The installed state replaces nothing: a node with data must be wiped and join again. */
 static bool group_is_empty(const rr_server_group_t *g)
 {
-	return g->log != NULL && g->replay.apply != NULL &&
-	       g->replay.meta.applied_index == 0 && g->replay.meta.topic_count == 0 &&
-	       rr_txlog_last_index(g->log) == 0;
+	return g->log != NULL && g->replay.apply != NULL && g->replay.meta.applied_index == 0 &&
+	       g->replay.meta.topic_count == 0 && rr_txlog_last_index(g->log) == 0;
 }
 
 void rr_srvsnap_recv_drop(rr_server_group_t *g)
@@ -109,6 +108,8 @@ static rr_status_t keep_own_state(const rr_server_group_t *g, const char *stagin
 
 	m.term = g->replay.meta.term;
 	m.voted_for = g->replay.meta.voted_for;
+	/* The next append says how far the log was committed. Until then no group is founded here. */
+	m.join_floor = g->id == RR_SERVER_CLUSTER_GROUP_ID ? UINT64_MAX : g->replay.meta.join_floor;
 
 	for (size_t i = 0; i < m.member_count; i++) {
 		listed = listed || m.members[i].id == self;
@@ -166,7 +167,7 @@ rr_status_t rr_srvsnap_load(rr_server_group_t *g, uint64_t index, uint64_t term,
 
 	st = g->id == RR_SERVER_CLUSTER_GROUP_ID
 	         ? rr_server_cluster_install(srv, staging, index, term, members, max, count)
-	         : rr_server_snapshot_install(srv, staging, index, term, members, max, count);
+	         : rr_srvsnap_install(g, staging, index, term, members, max, count);
 
 	if (st != RR_OK) {
 		return RR_ERR_IO;

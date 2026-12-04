@@ -239,7 +239,9 @@ rr_status_t rr_server_tick(rr_server_t *srv)
 	rr_status_t st = rr_server_net_pump(srv);
 
 	if (st == RR_OK) {
-		st = rr_consensus_tick(srv->data.consensus);
+		for (rr_server_group_t *g = srv->groups; g != NULL && st == RR_OK; g = g->next) {
+			st = rr_consensus_tick(g->consensus);
+		}
 	}
 
 	if (st == RR_OK) {
@@ -251,22 +253,38 @@ rr_status_t rr_server_tick(rr_server_t *srv)
 	}
 
 	if (st == RR_OK) {
+		st = rr_server_group_tick(srv);
+	}
+
+	if (st == RR_OK) {
 		rr_server_clients_pump(srv);
 		rr_srvfound_tick(srv);
-		rr_srvlease_fence_check(&srv->data);
-		rr_srvsub_reconcile(&srv->data);
-		rr_srvsub_wake(&srv->data);
-		rr_srvcur_tick(&srv->data);
-		rr_srvlease_tick(&srv->data);
+
+		for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+			rr_srvlease_fence_check(g);
+			rr_srvsub_reconcile(g);
+			rr_srvsub_wake(g);
+			rr_srvcur_tick(g);
+			rr_srvlease_tick(g);
+		}
+
 		rr_srvextl_tick(srv);
 		rr_srvhealth_report_tick(srv);
 		rr_srvmember_tick(srv);
-		rr_srvmember_follow_tick(&srv->data);
-		rr_srvtopic_follow_tick(&srv->data);
+
+		for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+			rr_srvmember_follow_tick(g);
+			rr_srvtopic_follow_tick(g);
+		}
+
 		rr_srvfresh_tick(srv);
 		rr_srvext_role_tick(srv);
 		rr_srvreload_tick(srv);
-		rr_srvret_tick(&srv->data);
+
+		for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+			rr_srvret_tick(g);
+		}
+
 		st = rr_server_checkpoint_tick(srv);
 	}
 

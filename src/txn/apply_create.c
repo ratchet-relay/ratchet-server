@@ -32,6 +32,7 @@ rr_status_t rr_apply_create(uint64_t applied_index, rr_apply_t **out)
 	}
 
 	a->applied_index = applied_index;
+	a->group_id_hwm = RR_GROUP_DEFAULT_ID;
 	*out = a;
 	return RR_OK;
 }
@@ -61,6 +62,7 @@ void rr_apply_destroy(rr_apply_t *a)
 	rr_cursor_table_destroy(a->cursors);
 	rr_lease_table_destroy(a->leases);
 	rr_free(a->topics);
+	rr_free(a->groups);
 	rr_free(a->slots);
 	rr_free(a->views);
 	rr_free(a);
@@ -161,7 +163,7 @@ rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t)
 
 	apply_topic_t *topics =
 	    st == RR_OK ? rr_realloc(RR_MEM_TXN, a->topics, (a->topic_count + 1) * sizeof(*topics))
-	                : NULL;
+		            : NULL;
 
 	if (topics == NULL) {
 		rr_idset_destroy(window.ids);

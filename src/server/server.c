@@ -88,17 +88,12 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 	}
 
 	srv->cfg = *cfg;
-	srv->data.srv = srv;
-	srv->data.id = RR_SERVER_GROUP_ID;
+	rr_server_group_init(srv, &srv->data, RR_SERVER_GROUP_ID);
+	rr_server_group_link(srv, &srv->data);
 	srv->cluster.srv = srv;
 	srv->cluster.id = RR_SERVER_CLUSTER_GROUP_ID;
 
-	snprintf(srv->data.topics_dir, sizeof(srv->data.topics_dir), "%s/%u", cfg->global.data_dir,
-	         (unsigned) srv->data.id);
-
 	if (cfg->global.datadir[0] != '\0') {
-		snprintf(srv->data.files_dir, sizeof(srv->data.files_dir), "%s/groups/%u",
-		         cfg->global.datadir, (unsigned) srv->data.id);
 		snprintf(srv->cluster.files_dir, sizeof(srv->cluster.files_dir), "%s/cluster",
 		         cfg->global.datadir);
 	}
@@ -125,11 +120,15 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 	st = rr_srvsub_init(srv);
 
 	if (st == RR_OK) {
-		st = rr_srvcur_init(&srv->data);
+		for (rr_server_group_t *g = srv->groups; g != NULL && st == RR_OK; g = g->next) {
+			st = rr_srvcur_init(g);
+		}
 	}
 
 	if (st == RR_OK) {
-		st = rr_srvlease_init(&srv->data);
+		for (rr_server_group_t *g = srv->groups; g != NULL && st == RR_OK; g = g->next) {
+			st = rr_srvlease_init(g);
+		}
 	}
 
 	if (st == RR_OK) {
@@ -152,7 +151,9 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 	}
 
 	if (st == RR_OK) {
-		st = rr_server_recover(&srv->data);
+		for (rr_server_group_t *g = srv->groups; g != NULL && st == RR_OK; g = g->next) {
+			st = rr_server_recover(g);
+		}
 	}
 
 	if (st == RR_OK) {
@@ -172,7 +173,10 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 	}
 
 	if (st == RR_OK) {
-		rr_server_sweep_dead_topics(&srv->data);
+		for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+			rr_server_sweep_dead_topics(g);
+		}
+
 		st = rr_server_start_consensus(srv);
 	}
 
@@ -181,14 +185,20 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 	}
 
 	if (st == RR_OK) {
-		rr_apply_ext_restore(srv->data.replay.apply);
-		rr_apply_ext_check(srv->data.replay.apply);
-		rr_server_ext_sync(srv);
-		st = rr_consensus_tick(srv->data.consensus);
+		for (rr_server_group_t *g = srv->groups; g != NULL && st == RR_OK; g = g->next) {
+			rr_apply_ext_restore(g->replay.apply);
+			rr_apply_ext_check(g->replay.apply);
+			rr_server_ext_sync(g);
+			st = rr_consensus_tick(g->consensus);
+		}
 	}
 
 	if (st == RR_OK) {
 		st = rr_consensus_tick(srv->cluster.consensus);
+	}
+
+	if (st == RR_OK) {
+		st = rr_server_group_open_all(srv);
 	}
 
 	if (st == RR_OK) {
@@ -250,6 +260,17 @@ static bool found_exit_due(const struct rr_server *srv)
 	       now >= srv->found_exit_us;
 }
 
+static bool work_pending(struct rr_server *srv)
+{
+	for (const rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+		if (rr_consensus_pending(g->consensus)) {
+			return true;
+		}
+	}
+
+	return rr_consensus_pending(srv->cluster.consensus) || rr_server_net_pending(srv);
+}
+
 rr_status_t rr_server_run(rr_server_t *srv)
 {
 	while (!atomic_load(&srv->stopping)) {
@@ -263,8 +284,7 @@ rr_status_t rr_server_run(rr_server_t *srv)
 			return RR_OK;
 		}
 
-		if (!rr_consensus_pending(srv->data.consensus) &&
-		    !rr_consensus_pending(srv->cluster.consensus) && !rr_server_net_pending(srv)) {
+		if (!work_pending(srv)) {
 			wait_for_work(srv);
 		}
 	}
@@ -298,7 +318,11 @@ void rr_server_destroy(rr_server_t *srv)
 	rr_srvfound_drop(srv);
 	rr_shutdown_step("saving the member list and the local cursors");
 	rr_server_capture_members(srv);
-	rr_srvcur_capture(&srv->data);
+
+	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+		rr_srvcur_capture(g);
+	}
+
 	rr_shutdown_step("closing client connections");
 	rr_server_clients_close(srv);
 	rr_srvextfile_ops_clear(srv);
@@ -306,34 +330,52 @@ void rr_server_destroy(rr_server_t *srv)
 	rr_net_peers_stop(srv->net);
 	rr_shutdown_step("releasing client requests, leases, cursors and subscriptions");
 	rr_server_clients_destroy(srv);
-	rr_srvlease_destroy(&srv->data);
+
+	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+		rr_srvlease_destroy(g);
+		rr_srvcur_destroy(g);
+	}
+
 	rr_srvextl_destroy(srv);
-	rr_srvcur_destroy(&srv->data);
 	rr_srvsub_destroy(srv);
-	rr_srvsnap_release(&srv->data);
-	rr_srvsnap_recv_drop(&srv->data);
+
+	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+		rr_srvsnap_release(g);
+		rr_srvsnap_recv_drop(g);
+	}
 
 	if (srv->cluster.srv != NULL) {
 		rr_srvsnap_release(&srv->cluster);
 		rr_srvsnap_recv_drop(&srv->cluster);
 	}
 
-	if (srv->data.flusher != NULL) {
-		rr_shutdown_step("stopping the log flusher (queued writes reach the disk first)");
-		rr_flusher_stop(srv->data.flusher);
+	rr_shutdown_step("stopping the log flushers (queued writes reach the disk first)");
+
+	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+		if (g->flusher != NULL) {
+			rr_flusher_stop(g->flusher);
+		}
 	}
 
 	rr_shutdown_step("stopping consensus");
 	rr_server_cluster_stop(srv);
-	rr_consensus_destroy(srv->data.consensus);
-	srv->data.consensus = NULL;
+
+	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+		rr_consensus_destroy(g->consensus);
+		g->consensus = NULL;
+	}
+
 	rr_pool_destroy(srv->reqs);
 	rr_free(srv->read_buf);
 
-	if (srv->data.replay.apply != NULL) {
-		rr_shutdown_step("saving the final checkpoint (syncs the topic segments)");
+	rr_shutdown_step("saving the final checkpoint (syncs the topic segments)");
 
-		rr_status_t st = rr_server_save_checkpoint(&srv->data);
+	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+		if (g->replay.apply == NULL) {
+			continue;
+		}
+
+		rr_status_t st = rr_server_save_checkpoint(g);
 
 		if (st != RR_OK) {
 			RR_LOG_ERROR("the final checkpoint failed with status %d: the next start replays the "
@@ -343,9 +385,14 @@ void rr_server_destroy(rr_server_t *srv)
 	}
 
 	rr_shutdown_step("closing the topic segments and the log");
-	rr_replay_result_free(&srv->data.replay);
-	rr_server_close_segments(&srv->data);
-	rr_txlog_close(srv->data.log);
+
+	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+		rr_replay_result_free(&g->replay);
+		rr_server_close_segments(g);
+		rr_txlog_close(g->log);
+	}
+
+	rr_server_group_free_all(srv);
 	rr_server_cluster_close(srv);
 	rr_crypto_cleanse(srv->kek, sizeof(srv->kek));
 	rr_cond_destroy(&srv->wake_cv);

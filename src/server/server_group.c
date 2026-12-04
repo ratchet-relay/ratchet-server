@@ -1,0 +1,214 @@
+#include <stdio.h>
+#include <string.h>
+
+#include "ratchet/core/log.h"
+#include "ratchet/core/mem.h"
+#include "ratchet/platform/clock.h"
+#include "ratchet/platform/dir.h"
+#include "server_snapshot_internal.h"
+#include "server_state_internal.h"
+
+#define OPEN_RETRY_US 5000000ull
+
+void rr_server_group_init(struct rr_server *srv, rr_server_group_t *g, uint32_t id)
+{
+	const rr_global_config_t *c = &srv->cfg.global;
+
+	g->srv = srv;
+	g->id = id;
+	snprintf(g->topics_dir, sizeof(g->topics_dir), "%s/%u", c->data_dir, (unsigned) id);
+
+	if (c->datadir[0] != '\0') {
+		snprintf(g->files_dir, sizeof(g->files_dir), "%s/groups/%u", c->datadir, (unsigned) id);
+	}
+}
+
+void rr_server_group_link(struct rr_server *srv, rr_server_group_t *g)
+{
+	rr_server_group_t **tail = &srv->groups;
+
+	while (*tail != NULL) {
+		tail = &(*tail)->next;
+	}
+
+	*tail = g;
+}
+
+rr_server_group_t *rr_server_group_find_data(struct rr_server *srv, uint32_t id)
+{
+	rr_server_group_t *g = srv->groups;
+
+	while (g != NULL && g->id != id) {
+		g = g->next;
+	}
+
+	return g;
+}
+
+rr_server_group_t *rr_server_group_find(struct rr_server *srv, uint32_t id)
+{
+	return id == RR_SERVER_CLUSTER_GROUP_ID ? &srv->cluster : rr_server_group_find_data(srv, id);
+}
+
+rr_status_t rr_server_group_found(struct rr_server *srv, uint32_t id, uint64_t index)
+{
+	char dir[RR_PATH_MAX + 16];
+	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
+	size_t n = rr_consensus_members(srv->cluster.consensus, members, RR_CONSENSUS_MEMBERS_MAX);
+	bool listed = false;
+	rr_meta_t m;
+
+	for (size_t i = 0; i < n && i < RR_CONSENSUS_MEMBERS_MAX; i++) {
+		listed = listed || members[i].id == (int32_t) srv->cfg.global.node_id;
+	}
+
+	if (!listed || index <= srv->cluster.replay.meta.join_floor) {
+		return RR_OK;
+	}
+
+	if (snprintf(dir, sizeof(dir), "%s/%u", srv->cfg.global.txlog_dir, (unsigned) id) >=
+	    (int) sizeof(dir)) {
+		return RR_ERR_INVALID;
+	}
+
+	rr_status_t st = rr_meta_load(dir, id, &m);
+
+	/* A restart applies the entry again: the group keeps the state it has. */
+	if (st != RR_ERR_NOT_FOUND) {
+		rr_meta_free(&m);
+		return st;
+	}
+
+	for (size_t i = 0; i < n && i < RR_META_MEMBERS_MAX; i++) {
+		rr_server_member_to_meta(&members[i], &m.members[m.member_count++]);
+	}
+
+	m.members_index = srv->cluster.members_index;
+	st = rr_dir_create_all(dir);
+
+	if (st == RR_OK) {
+		st = rr_dir_sync(srv->cfg.global.txlog_dir);
+	}
+
+	if (st == RR_OK) {
+		st = rr_meta_save(dir, &m);
+	}
+
+	rr_meta_free(&m);
+
+	if (st != RR_OK) {
+		RR_LOG_ERROR("cannot save the members of a new group, status %d (group = %u, txlog_dir = "
+		             "%s)",
+		             (int) st, (unsigned) id, srv->cfg.global.txlog_dir);
+	}
+
+	return st;
+}
+
+/* Close a group that did not start. */
+static void discard(rr_server_group_t *g)
+{
+	rr_srvlease_destroy(g);
+	rr_srvcur_destroy(g);
+
+	if (g->flusher != NULL) {
+		rr_flusher_stop(g->flusher);
+	}
+
+	rr_consensus_destroy(g->consensus);
+	rr_replay_result_free(&g->replay);
+	rr_server_close_segments(g);
+	rr_txlog_close(g->log);
+	rr_free(g);
+}
+
+static rr_status_t open_group(struct rr_server *srv, uint32_t id)
+{
+	rr_server_group_t *g = RR_NEW(RR_MEM_MISC, rr_server_group_t);
+
+	if (g == NULL) {
+		return RR_ERR_NOMEM;
+	}
+
+	rr_server_group_init(srv, g, id);
+	rr_srvsnap_stage_wipe(g);
+
+	rr_status_t st = rr_srvcur_init(g);
+
+	if (st == RR_OK) {
+		st = rr_srvlease_init(g);
+	}
+
+	if (st == RR_OK) {
+		st = rr_server_recover(g);
+	}
+
+	if (st == RR_OK) {
+		rr_server_sweep_dead_topics(g);
+		st = rr_server_start_group(g);
+	}
+
+	if (st != RR_OK) {
+		RR_LOG_ERROR("cannot open a group, status %d (group = %u)", (int) st, (unsigned) id);
+		discard(g);
+		return st;
+	}
+
+	rr_server_group_link(srv, g);
+	rr_apply_ext_restore(g->replay.apply);
+	rr_apply_ext_check(g->replay.apply);
+	rr_server_ext_sync(g);
+	RR_LOG_INFO("group opened (group = %u)", (unsigned) id);
+	return RR_OK;
+}
+
+rr_status_t rr_server_group_open_all(struct rr_server *srv)
+{
+	const rr_apply_t *cl = srv->cluster.replay.apply;
+
+	for (size_t i = 0; i < rr_apply_group_count(cl); i++) {
+		uint32_t id = rr_apply_group_at(cl, i)->id;
+		rr_status_t st = rr_server_group_find_data(srv, id) != NULL ? RR_OK : open_group(srv, id);
+
+		if (st != RR_OK) {
+			return st;
+		}
+	}
+
+	return RR_OK;
+}
+
+rr_status_t rr_server_group_tick(struct rr_server *srv)
+{
+	uint64_t now = 0;
+
+	if (srv->group_retry_us != 0 &&
+	    (rr_clock_monotonic_us(&now) != RR_OK || now < srv->group_retry_us)) {
+		return RR_OK;
+	}
+
+	srv->group_retry_us = 0;
+
+	rr_status_t st = rr_server_group_open_all(srv);
+
+	if (st == RR_OK || st == RR_ERR_CORRUPT) {
+		return st;
+	}
+
+	srv->group_retry_us = rr_clock_monotonic_us(&now) == RR_OK ? now + OPEN_RETRY_US : 0;
+	return RR_OK;
+}
+
+void rr_server_group_free_all(struct rr_server *srv)
+{
+	rr_server_group_t *g = srv->data.next;
+
+	while (g != NULL) {
+		rr_server_group_t *next = g->next;
+
+		rr_free(g);
+		g = next;
+	}
+
+	srv->data.next = NULL;
+}

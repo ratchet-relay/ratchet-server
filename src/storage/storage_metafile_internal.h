@@ -20,8 +20,8 @@
 #define RR_META_FIXED_BYTES 60u
 /* topic id, partition count, next sequence */
 #define RR_META_TOPIC_BYTES 16u
-/* After the topic fields: name length, encrypted, reserved (2), max message, segment. */
-#define RR_META_TOPIC_DEF_BYTES 16u
+/* After the topic fields: name length, encrypted, reserved (2), max message, segment, group. */
+#define RR_META_TOPIC_DEF_BYTES 20u
 /* member id, flags, host length, port, then the host bytes. A count (4) comes first. */
 #define RR_META_MEMBER_BYTES 8u
 /* Bits of the flags byte of a member. Both together are corrupt. */
@@ -56,6 +56,12 @@
  * count): first sequence (8), retention in milliseconds (8), settings version (4), reserved (4).
  */
 #define RR_META_TOPIC_RETENTION_BYTES 24u
+/*
+ * At the end: join floor (8), group id mark (4), group count (4), then each group: id (4), name
+ * length (1), then the name bytes.
+ */
+#define RR_META_GROUPS_HEAD_BYTES 16u
+#define RR_META_GROUP_BYTES 5u
 #define RR_META_LEASE_BYTES 20u
 #define RR_META_CURSOR_BYTES 20u
 #define RR_META_PREPARED_BYTES 72u

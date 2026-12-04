@@ -69,8 +69,10 @@ void rr_server_settings_get(const struct rr_server *srv, rr_net_settings_t *out)
 
 void rr_server_settings_live(struct rr_server *srv)
 {
-	if (srv->data.consensus != NULL) {
-		rr_consensus_set_max_inflight(srv->data.consensus, srv->cfg.global.max_inflight_appends);
+	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+		if (g->consensus != NULL) {
+			rr_consensus_set_max_inflight(g->consensus, srv->cfg.global.max_inflight_appends);
+		}
 	}
 
 	if (srv->cluster.consensus != NULL) {

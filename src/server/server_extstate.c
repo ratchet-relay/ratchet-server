@@ -9,17 +9,17 @@
 
 #define WARN_EVERY_US 1000000u
 
-static void warn_state(const struct rr_server *srv, int state)
+static void warn_state(const rr_server_group_t *g)
 {
-	if (state == RR_APPLY_EXT_STOPPED) {
+	if (g->ext_state == RR_APPLY_EXT_STOPPED) {
 		RR_LOG_WARN("an enabled extension with apply-path hooks is not loaded: apply is stopped, "
 		            "this node is unhealthy and cannot become leader (extension = %s, topic_id = "
 		            "%u)",
-		            srv->ext_bad, (unsigned) srv->ext_bad_topic);
+		            g->ext_bad, (unsigned) g->ext_bad_topic);
 	} else {
 		RR_LOG_WARN("an enabled extension is not loaded: this node is unhealthy and cannot become "
 		            "leader (extension = %s, topic_id = %u)",
-		            srv->ext_bad, (unsigned) srv->ext_bad_topic);
+		            g->ext_bad, (unsigned) g->ext_bad_topic);
 	}
 }
 
@@ -29,44 +29,51 @@ void rr_server_ext_state_cb(void *ctx, rr_apply_ext_state_t state, const char *e
 {
 	rr_server_group_t *g = ctx;
 	struct rr_server *srv = g->srv;
+	rr_apply_ext_state_t worst = state; /* the group may not be in the list yet */
 
-	snprintf(srv->ext_bad, sizeof(srv->ext_bad), "%s", ext);
-	srv->ext_bad_topic = topic_id;
-	srv->ext_warn_us = 0;
-	atomic_store_explicit(&srv->ext_health, (int) state, memory_order_release);
-	rr_server_ext_sync(srv);
+	snprintf(g->ext_bad, sizeof(g->ext_bad), "%s", ext);
+	g->ext_bad_topic = topic_id;
+	g->ext_state = state;
 
-	if (state == RR_APPLY_EXT_OK) {
-		RR_LOG_INFO("every enabled extension is loaded: this node is healthy again");
-		return;
+	for (const rr_server_group_t *d = srv->groups; d != NULL; d = d->next) {
+		worst = d->ext_state > worst ? d->ext_state : worst;
 	}
 
-	warn_state(srv, (int) state);
-	rr_clock_monotonic_us(&srv->ext_warn_us);
+	atomic_store_explicit(&srv->ext_health, (int) worst, memory_order_release);
+	rr_server_ext_sync(g);
+
+	if (state != RR_APPLY_EXT_OK) {
+		warn_state(g);
+		rr_clock_monotonic_us(&srv->ext_warn_us);
+	} else if (worst == RR_APPLY_EXT_OK) {
+		RR_LOG_INFO("every enabled extension is loaded: this node is healthy again");
+	}
 }
 
-void rr_server_ext_sync(struct rr_server *srv)
+void rr_server_ext_sync(rr_server_group_t *g)
 {
-	if (srv->data.consensus != NULL) {
-		int state = atomic_load_explicit(&srv->ext_health, memory_order_acquire);
-
-		rr_consensus_set_electable(srv->data.consensus, state == RR_APPLY_EXT_OK);
-		rr_consensus_set_apply_enabled(srv->data.consensus, state != RR_APPLY_EXT_STOPPED);
+	if (g->consensus != NULL) {
+		rr_consensus_set_electable(g->consensus, g->ext_state == RR_APPLY_EXT_OK);
+		rr_consensus_set_apply_enabled(g->consensus, g->ext_state != RR_APPLY_EXT_STOPPED);
 	}
 }
 
 void rr_srvext_state_tick(struct rr_server *srv)
 {
-	int state = atomic_load_explicit(&srv->ext_health, memory_order_acquire);
 	uint64_t now = 0;
 
-	if (state == RR_APPLY_EXT_OK || rr_clock_monotonic_us(&now) != RR_OK ||
+	if (rr_server_ext_health(srv) == RR_APPLY_EXT_OK || rr_clock_monotonic_us(&now) != RR_OK ||
 	    now - srv->ext_warn_us < WARN_EVERY_US) {
 		return;
 	}
 
 	srv->ext_warn_us = now;
-	warn_state(srv, state);
+
+	for (const rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+		if (g->ext_state != RR_APPLY_EXT_OK) {
+			warn_state(g);
+		}
+	}
 }
 
 int rr_server_ext_health(const rr_server_t *srv)

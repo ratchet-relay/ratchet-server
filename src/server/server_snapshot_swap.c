@@ -59,43 +59,43 @@ rr_status_t rr_srvsnap_restart_writer(rr_server_group_t *g)
 	return rr_flusher_start(&fcfg, &g->flusher);
 }
 
-rr_status_t rr_server_snapshot_install(rr_server_t *srv, const char *staging, uint64_t index,
-                                       uint64_t term, rr_consensus_member_t *members, size_t max,
-                                       size_t *count)
+rr_status_t rr_srvsnap_install(rr_server_group_t *g, const char *staging, uint64_t index,
+                               uint64_t term, rr_consensus_member_t *members, size_t max,
+                               size_t *count)
 {
+	struct rr_server *srv = g->srv;
 	rr_snapshot_install_cfg_t ic;
 	char own[1024];
-	rr_status_t st = rr_srvsnap_install_cfg(&srv->data, &ic, own, sizeof(own));
+	rr_status_t st = rr_srvsnap_install_cfg(g, &ic, own, sizeof(own));
 
-	if (st != RR_OK || srv->data.log == NULL || srv->data.flusher == NULL) {
+	if (st != RR_OK || g->log == NULL || g->flusher == NULL) {
 		return RR_ERR_INVALID;
 	}
 
 	ic.staging = staging;
 
 	/* From here the old state is gone: a failure leaves a node that cannot run. */
-	rr_flusher_stop(srv->data.flusher);
-	srv->data.flusher = NULL;
-	rr_replay_result_free(&srv->data.replay);
-	rr_server_close_segments(&srv->data);
-	rr_txlog_close(srv->data.log);
-	srv->data.log = NULL;
+	rr_flusher_stop(g->flusher);
+	g->flusher = NULL;
+	rr_replay_result_free(&g->replay);
+	rr_server_close_segments(g);
+	rr_txlog_close(g->log);
+	g->log = NULL;
 	st = rr_snapshot_install(&ic, index, term);
 
 	if (st == RR_OK) {
-		st = rr_server_recover(&srv->data);
+		st = rr_server_recover(g);
 	}
 
-	if (st == RR_OK && srv->data.replay.meta.applied_index != index) {
+	if (st == RR_OK && g->replay.meta.applied_index != index) {
 		RR_LOG_ERROR("the installed checkpoint is at index %llu, the snapshot at %llu",
-		             (unsigned long long) srv->data.replay.meta.applied_index,
-		             (unsigned long long) index);
+		             (unsigned long long) g->replay.meta.applied_index, (unsigned long long) index);
 		st = RR_ERR_CORRUPT;
 	}
 
 	if (st == RR_OK) {
-		rr_txn_stamp_init(&srv->data.stamp, srv->data.replay.last_commit_ts_us);
-		st = rr_srvsnap_restart_writer(&srv->data);
+		rr_txn_stamp_init(&g->stamp, g->replay.last_commit_ts_us);
+		st = rr_srvsnap_restart_writer(g);
 	}
 
 	if (st != RR_OK) {
@@ -107,13 +107,20 @@ rr_status_t rr_server_snapshot_install(rr_server_t *srv, const char *staging, ui
 		return st;
 	}
 
-	rr_server_sweep_dead_topics(&srv->data);
-	rr_apply_ext_restore(srv->data.replay.apply);
-	rr_apply_ext_check(srv->data.replay.apply);
-	rr_server_ext_sync(srv);
+	rr_server_sweep_dead_topics(g);
+	rr_apply_ext_restore(g->replay.apply);
+	rr_apply_ext_check(g->replay.apply);
+	rr_server_ext_sync(g);
 	rr_server_settings_live(srv);
-	rr_srvsnap_members(&srv->data.replay.meta, members, max, count);
-	srv->data.members_index = srv->data.replay.meta.members_index;
+	rr_srvsnap_members(&g->replay.meta, members, max, count);
+	g->members_index = g->replay.meta.members_index;
 
 	return RR_OK;
+}
+
+rr_status_t rr_server_snapshot_install(rr_server_t *srv, const char *staging, uint64_t index,
+                                       uint64_t term, rr_consensus_member_t *members, size_t max,
+                                       size_t *count)
+{
+	return rr_srvsnap_install(&srv->data, staging, index, term, members, max, count);
 }

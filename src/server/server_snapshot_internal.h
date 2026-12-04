@@ -28,6 +28,12 @@ rr_status_t rr_srvsnap_load(struct rr_server_group *g, uint64_t index, uint64_t 
 /* Close the receiver and delete the staging folder of the group. Safe when none is open. */
 void rr_srvsnap_recv_drop(struct rr_server_group *g);
 
+/* Replace the empty state of a data group with a verified staging folder (server.h). Raft thread.
+ */
+rr_status_t rr_srvsnap_install(struct rr_server_group *g, const char *staging, uint64_t index,
+                               uint64_t term, rr_consensus_member_t *members, size_t max,
+                               size_t *count);
+
 /* The install paths of a group. staging is a buffer of cap bytes for the staging folder. */
 rr_status_t rr_srvsnap_install_cfg(const struct rr_server_group *g, rr_snapshot_install_cfg_t *out,
                                    char *staging, size_t cap);

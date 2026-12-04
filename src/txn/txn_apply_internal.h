@@ -23,7 +23,7 @@ typedef struct apply_topic {
 	_Atomic uint64_t *visible;   /* next_seq as of the last finished entry. Other threads read it */
 	_Atomic uint64_t *first_seq; /* messages below it are gone. The apply thread writes it */
 	apply_part_t *parts;
-	rr_idset_t *ids; /* the ids of the messages of the open files, and the reservations */
+	rr_idset_t *ids;       /* the ids of the messages of the open files, and the reservations */
 	rr_idindex_t **sealed; /* the index of each sealed file in the window, oldest first */
 	size_t sealed_count;
 	size_t sealed_cap;
@@ -78,8 +78,11 @@ struct rr_apply {
 	size_t topic_count;
 	_Atomic uint64_t **retired; /* atomics of dropped topics, freed at destroy */
 	size_t retired_count;
-	uint32_t topic_id_hwm; /* the highest topic id ever added, never lowered */
-	uint64_t topics_epoch; /* counts the changes of the topic definitions */
+	uint32_t topic_id_hwm;   /* the highest topic id ever added, never lowered */
+	uint64_t topics_epoch;   /* counts the changes of the topic definitions */
+	rr_meta_group_t *groups; /* sorted by id */
+	size_t group_count;
+	uint32_t group_id_hwm; /* the highest group id ever used */
 	apply_slot_t *slots;
 	rr_message_view_t *views;
 	size_t scratch_cap; /* messages that slots and views can hold */
@@ -115,6 +118,12 @@ rr_status_t rr_apply_scratch_reserve(rr_apply_t *a, size_t count);
 
 /* Apply a TOPIC_CREATE entry. See rr_apply_entry. */
 rr_status_t rr_apply_topic_create(rr_apply_t *a, const rr_txlog_entry_t *e);
+
+/* False when a topic cannot be created in this group: an unknown id, or a new one that is taken. */
+bool rr_apply_group_fits(const rr_apply_t *a, uint32_t id, const char *new_name);
+
+/* Add a group that fits. */
+rr_status_t rr_apply_group_add(rr_apply_t *a, uint32_t id, const char *name);
 
 /* Apply a DETACH entry. See rr_apply_entry. */
 rr_status_t rr_apply_detach_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
@@ -173,8 +182,8 @@ rr_status_t rr_apply_messages(rr_apply_t *a, const uint8_t *payload, size_t len,
  * Reserve the id of every message of a PREPARE payload for owner (the PREPARE log index), all or
  * none. *conflict is set when an id is already in a window: nothing stays reserved then.
  */
-rr_status_t rr_apply_ids_reserve(rr_apply_t *a, const uint8_t *payload, size_t len,
-                                 uint64_t owner, bool *conflict);
+rr_status_t rr_apply_ids_reserve(rr_apply_t *a, const uint8_t *payload, size_t len, uint64_t owner,
+                                 bool *conflict);
 
 /*
  * Is the id taken in this topic: in the memory set, or in the index of a sealed file with a message
@@ -200,8 +209,7 @@ void rr_apply_seal_ids(rr_apply_t *a, apply_topic_t *t, uint32_t part, uint64_t 
                        uint64_t next_seq);
 
 /* Give back the ids that owner reserved with this payload. */
-rr_status_t rr_apply_ids_release(rr_apply_t *a, const uint8_t *payload, size_t len,
-                                 uint64_t owner);
+rr_status_t rr_apply_ids_release(rr_apply_t *a, const uint8_t *payload, size_t len, uint64_t owner);
 
 /* Note an outcome for the client. Nothing is kept for a clean entry. */
 rr_status_t rr_apply_result_add(rr_apply_t *a, uint64_t index, uint32_t dropped, bool rejected,

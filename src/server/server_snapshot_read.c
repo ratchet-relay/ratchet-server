@@ -56,16 +56,19 @@ static size_t find_file(const rr_snapshot_t *s, uint64_t pos)
 	return lo;
 }
 
-static rr_status_t read_data(const struct rr_server *srv, const rr_snapshot_t *s, size_t i,
-                             uint64_t off, uint8_t *buf, size_t n)
+static rr_status_t read_data(struct rr_server *srv, const rr_snapshot_t *s, size_t i, uint64_t off,
+                             uint8_t *buf, size_t n)
 {
 	char path[RR_PATH_MAX + 640];
 	size_t got = 0;
 	rr_file_t f;
 	char root[RR_PATH_MAX + 64];
-	const rr_server_group_t *g =
-	    s->group_id == RR_SERVER_CLUSTER_GROUP_ID ? &srv->cluster : &srv->data;
+	const rr_server_group_t *g = rr_server_group_find(srv, s->group_id);
 	bool staged = (s->files[i].flags & RR_SNAPSHOT_FILE_STAGED) != 0;
+
+	if (g == NULL) {
+		return RR_ERR_NOT_FOUND;
+	}
 
 	if (staged ? rr_srvsnap_stage_path(g, s->index, root, sizeof(root)) != RR_OK
 	           : snprintf(root, sizeof(root), "%s", g->topics_dir) >= (int) sizeof(root)) {
@@ -97,7 +100,7 @@ static rr_status_t read_data(const struct rr_server *srv, const rr_snapshot_t *s
 }
 
 /* Copy from one part of the stream. *got is the byte count, at least 1 when cap is. */
-static rr_status_t copy_part(const struct rr_server *srv, const rr_snapshot_t *s, uint64_t pos,
+static rr_status_t copy_part(struct rr_server *srv, const rr_snapshot_t *s, uint64_t pos,
                              uint8_t *buf, size_t cap, size_t *got)
 {
 	uint8_t tmp[RECORD_MAX];

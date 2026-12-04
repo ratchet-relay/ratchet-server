@@ -12,17 +12,71 @@ static void net_wake(void *ctx)
 /* The group of a frame id, or NULL. A frame of any other group is dropped and logged. */
 static rr_server_group_t *group_of(struct rr_server *srv, uint32_t group_id, int32_t from)
 {
-	if (group_id == RR_SERVER_GROUP_ID) {
-		return &srv->data;
+	rr_server_group_t *g = rr_server_group_find(srv, group_id);
+
+	if (g == NULL) {
+		/* A leader sends to a node that has not applied the create entry of the group yet. */
+		RR_LOG_DEBUG("a frame of an unknown group is dropped (group = %u, from node = %d)",
+		             (unsigned) group_id, (int) from);
 	}
 
-	if (group_id == RR_SERVER_CLUSTER_GROUP_ID) {
-		return &srv->cluster;
+	return g;
+}
+
+static bool self_votes(const struct rr_server *srv)
+{
+	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
+	size_t n = rr_consensus_members(srv->cluster.consensus, members, RR_CONSENSUS_MEMBERS_MAX);
+
+	for (size_t i = 0; i < n && i < RR_CONSENSUS_MEMBERS_MAX; i++) {
+		if (members[i].id == (int32_t) srv->cfg.global.node_id) {
+			return members[i].voting != 0;
+		}
 	}
 
-	RR_LOG_WARN("a frame of an unknown group is dropped (group = %u, from node = %d)",
-	            (unsigned) group_id, (int) from);
-	return NULL;
+	return false;
+}
+
+/*
+ * Save how far the log was committed when this node joined the group. In the cluster group it
+ * replays the older entries, which may list an earlier life of this node as a voter.
+ */
+static rr_status_t note_join(rr_server_group_t *g, const rr_consensus_msg_t *msg)
+{
+	struct rr_server *srv = g->srv;
+	rr_meta_t *m = &g->replay.meta;
+	bool joined = m->join_floor == UINT64_MAX;
+
+	if (msg->leader_commit == 0 || (!joined && m->join_floor != 0)) {
+		return RR_OK;
+	}
+
+	if (!joined &&
+	    (g != &srv->cluster || rr_consensus_applied_index(g->consensus) != 0 || self_votes(srv))) {
+		return RR_OK;
+	}
+
+	/*
+	 * A new leader may not know yet how far the log was committed. It does once it has committed an
+	 * entry of its own term. The cluster group cannot wait: the floor must be there before the
+	 * first entry is applied.
+	 */
+	if (g != &srv->cluster && rr_consensus_applied_term(g->consensus) != msg->term) {
+		return RR_OK;
+	}
+
+	m->join_floor = msg->leader_commit;
+	return rr_meta_save(g->dir, m);
+}
+
+/*
+ * A node that opened a group without its state may have lost a log that it had acknowledged. Its
+ * vote could elect a leader without those entries, so it gives none until it has them again.
+ */
+static bool vote_blocked(const rr_server_group_t *g, const rr_consensus_msg_t *msg)
+{
+	return msg->type == RR_CONSENSUS_VOTE_REQ && g != &g->srv->cluster &&
+	       rr_consensus_applied_index(g->consensus) < g->replay.meta.join_floor;
 }
 
 static rr_status_t net_recv(void *ctx, uint32_t group_id, int32_t from,
@@ -42,6 +96,13 @@ static rr_status_t net_recv(void *ctx, uint32_t group_id, int32_t from,
 #endif
 
 	rr_srvheard_note(srv, from);
+
+	rr_status_t st = note_join(g, msg);
+
+	if (st != RR_OK || vote_blocked(g, msg)) {
+		return st;
+	}
+
 	return rr_consensus_recv(g->consensus, from, msg);
 }
 
@@ -58,7 +119,10 @@ rr_status_t rr_server_net_pump(struct rr_server *srv)
 	size_t n = rr_net_peers_take_progress(srv->net, ids, RR_CONSENSUS_MEMBERS_MAX);
 
 	for (size_t i = 0; st == RR_OK && i < n; i++) {
-		rr_consensus_leader_alive(srv->data.consensus, ids[i]);
+		for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+			rr_consensus_leader_alive(g->consensus, ids[i]);
+		}
+
 		rr_consensus_leader_alive(srv->cluster.consensus, ids[i]);
 	}
 
@@ -81,7 +145,7 @@ static rr_status_t aux_frame(void *ctx, uint32_t group_id, int32_t from, uint8_t
 		return RR_OK;
 	}
 
-	if (g != &srv->data) {
+	if (g == &srv->cluster) {
 		RR_LOG_WARN(
 		    "an auxiliary frame of the cluster group is dropped (type = %u, from node = %d)",
 		    (unsigned) type, (int) from);

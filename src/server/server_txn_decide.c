@@ -87,9 +87,9 @@ void rr_srvdecide_handle(struct rr_server *srv, client_req_t *req, bool commit,
 
 	rr_net_txn_id_split(id, &group, &prepare_index);
 
-	rr_server_group_t *g = &srv->data;
+	rr_server_group_t *g = rr_server_group_find_data(srv, group);
 
-	if (group != g->id) {
+	if (g == NULL) {
 		rr_srvtxn_reply_error(srv, req, request_id, RR_NET_ERR_TXN_UNKNOWN);
 		return;
 	}

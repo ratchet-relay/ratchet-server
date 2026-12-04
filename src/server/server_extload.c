@@ -94,8 +94,10 @@ int rr_srvext_reload(struct rr_server *srv, const rr_config_t *cand)
 	}
 
 	if (added > 0) {
-		rr_apply_ext_restore(srv->data.replay.apply);
-		rr_apply_ext_check(srv->data.replay.apply);
+		for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+			rr_apply_ext_restore(g->replay.apply);
+			rr_apply_ext_check(g->replay.apply);
+		}
 	}
 
 	if (failed > 0) {

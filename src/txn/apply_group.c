@@ -1,0 +1,86 @@
+#include <string.h>
+
+#include "ratchet/core/mem.h"
+#include "txn_apply_internal.h"
+
+size_t rr_apply_group_count(const rr_apply_t *a)
+{
+	return a->group_count;
+}
+
+const rr_meta_group_t *rr_apply_group_at(const rr_apply_t *a, size_t i)
+{
+	return i < a->group_count ? &a->groups[i] : NULL;
+}
+
+rr_status_t rr_apply_group_find(const rr_apply_t *a, const char *name, uint32_t *id)
+{
+	if (strcmp(name, RR_GROUP_DEFAULT_NAME) == 0) {
+		*id = RR_GROUP_DEFAULT_ID;
+		return RR_OK;
+	}
+
+	for (size_t i = 0; i < a->group_count; i++) {
+		if (strcmp(a->groups[i].name, name) == 0) {
+			*id = a->groups[i].id;
+			return RR_OK;
+		}
+	}
+
+	return RR_ERR_NOT_FOUND;
+}
+
+uint32_t rr_apply_group_next_id(const rr_apply_t *a)
+{
+	return a->group_id_hwm == UINT32_MAX || a->group_count >= RR_META_GROUPS_MAX
+	           ? 0
+			   : a->group_id_hwm + 1u;
+}
+
+bool rr_apply_group_fits(const rr_apply_t *a, uint32_t id, const char *new_name)
+{
+	uint32_t other = 0;
+
+	if (new_name[0] != '\0') {
+		return id > a->group_id_hwm && a->group_count < RR_META_GROUPS_MAX &&
+		       rr_apply_group_find(a, new_name, &other) != RR_OK;
+	}
+
+	for (size_t i = 0; i < a->group_count; i++) {
+		if (a->groups[i].id == id) {
+			return true;
+		}
+	}
+
+	return id == RR_GROUP_DEFAULT_ID;
+}
+
+rr_status_t rr_apply_group_add(rr_apply_t *a, uint32_t id, const char *name)
+{
+	rr_meta_group_t *g =
+	    rr_realloc(RR_MEM_TXN, a->groups, (a->group_count + 1) * sizeof(*a->groups));
+
+	if (g == NULL) {
+		return RR_ERR_NOMEM;
+	}
+
+	a->groups = g;
+	g += a->group_count++;
+	memset(g, 0, sizeof(*g));
+	g->id = id;
+	memcpy(g->name, name, strlen(name));
+	a->group_id_hwm = id;
+	return RR_OK;
+}
+
+rr_status_t rr_apply_group_load(rr_apply_t *a, const rr_meta_t *m)
+{
+	rr_status_t st = RR_OK;
+
+	for (size_t i = 0; i < m->group_count && st == RR_OK; i++) {
+		st = rr_apply_group_add(a, m->groups[i].id, m->groups[i].name);
+	}
+
+	a->group_id_hwm = m->group_id_hwm;
+	return st;
+}

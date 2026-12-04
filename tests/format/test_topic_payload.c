@@ -18,6 +18,7 @@ static rr_topic_def_t good(void)
 
 	memset(&d, 0, sizeof(d));
 	d.topic_id = 7;
+	d.group_id = 3;
 	d.partition_count = 4;
 	d.encrypted = 1;
 	d.max_message_bytes = 1u << 20;
@@ -172,8 +173,35 @@ static int test_attach_payload(void)
 	return 0;
 }
 
+static int test_create_payload(void)
+{
+	uint8_t buf[RR_TOPIC_CREATE_MAX_BYTES];
+	char group[RR_TOPIC_NAME_MAX];
+	size_t len = 0;
+	rr_topic_def_t in = good();
+	rr_topic_def_t out;
+
+	CHECK(rr_topic_create_encode(&in, "", buf, &len) == RR_OK);
+	CHECK(rr_topic_create_decode(buf, len, &out, group) == RR_OK);
+	CHECK(group[0] == '\0' && out.topic_id == 7 && out.group_id == 3);
+	CHECK(rr_topic_create_encode(&in, "billing", buf, &len) == RR_OK);
+	CHECK(rr_topic_create_decode(buf, len, &out, group) == RR_OK);
+	CHECK(strcmp(group, "billing") == 0 && out.group_id == 3);
+
+	for (size_t n = 0; n < len; n++) {
+		CHECK(rr_topic_create_decode(buf, n, &out, group) == RR_ERR_CORRUPT);
+	}
+
+	buf[3] = '\0';
+	CHECK(rr_topic_create_decode(buf, len, &out, group) == RR_ERR_CORRUPT);
+	CHECK(rr_topic_create_encode(&in, "../x", buf, &len) == RR_ERR_INVALID);
+	in.group_id = 0;
+	CHECK(rr_topic_create_encode(&in, "", buf, &len) == RR_ERR_INVALID);
+	return 0;
+}
+
 int main(void)
 {
 	return test_round_trip() || test_longest_name() || test_encode_rejects() ||
-	       test_decode_rejects() || test_attach_payload();
+	       test_decode_rejects() || test_create_payload() || test_attach_payload();
 }

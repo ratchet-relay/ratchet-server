@@ -12,8 +12,8 @@
 #include "ratchet/core/pool.h"
 #include "ratchet/core/topic_name.h"
 #include "ratchet/crypto/crypto.h"
-#include "ratchet/net/node_address.h"
 #include "ratchet/net/client_frame.h"
+#include "ratchet/net/node_address.h"
 #include "ratchet/net/peers.h"
 #include "ratchet/platform/cond.h"
 #include "ratchet/platform/mutex.h"
@@ -26,8 +26,8 @@
 #include "ratchet/txn/standby.h"
 #include "server_deliver_internal.h"
 
-/* v1 runs one consensus group. Every file header and log record carries this id. */
-#define RR_SERVER_GROUP_ID 1u
+/* The default data group. Every file header and log record carries the id of its group. */
+#define RR_SERVER_GROUP_ID RR_GROUP_DEFAULT_ID
 
 /* The cluster group holds membership and cluster-wide settings, no topics. */
 #define RR_SERVER_CLUSTER_GROUP_ID 0u
@@ -43,7 +43,7 @@
 
 /* One open subscription of a client connection. The Raft thread owns the list (server_sub.c). */
 typedef struct rr_sub {
-	struct rr_sub *next; /* oldest first: the oldest standby takes over */
+	struct rr_sub *next;           /* oldest first: the oldest standby takes over */
 	struct rr_server_group *group; /* the group of the topic */
 	uint32_t id;
 	uint64_t session_id;
@@ -95,7 +95,8 @@ typedef struct rr_srv_extfile_slot {
 
 /* The state of one consensus group. The Raft thread owns the replay result. */
 typedef struct rr_server_group {
-	struct rr_server *srv; /* the server that owns this group */
+	struct rr_server *srv;        /* the server that owns this group */
+	struct rr_server_group *next; /* the next data group of srv->groups */
 	uint32_t id;
 	char dir[RR_PATH_MAX + 16]; /* <txlog_dir>/<group id>: the log and meta.mta */
 	/* Extension blobs and files: <datadir>/groups/<group id> or <datadir>/cluster. */
@@ -162,8 +163,8 @@ typedef struct rr_server_group {
 	uint64_t lease_leader_us; /* monotonic time this node became leader, 0 when it is not */
 	bool lease_dirty;         /* the leader should look at the leases at the next tick */
 	rr_standby_list_t
-	    *lease_released; /* leader: owners that sent a release, until the lease moves */
-	bool lease_fenced;   /* owner timeout: this node delivers for no subscription */
+	    *lease_released;      /* leader: owners that sent a release, until the lease moves */
+	bool lease_fenced;        /* owner timeout: this node delivers for no subscription */
 	uint64_t leader_heard_us; /* last message from the leader, 0 until the first tick */
 	uint64_t feed_epoch;      /* visible epoch at the last wake of the client threads */
 	uint64_t sub_lease_epoch; /* lease epoch at the last reconcile of the subscriptions */
@@ -178,13 +179,19 @@ typedef struct rr_server_group {
 	uint64_t prepared_warn_us; /* monotonic time of the last warning about the oldest one */
 	uint64_t age_abort_index;  /* log index of the last abort that the age limit proposed */
 	rr_txn_stamp_t stamp;
+
+	/* The extensions that the topics of this group enable (server_extstate.c). Raft thread. */
+	rr_apply_ext_state_t ext_state; /* the result of the last check */
+	char ext_bad[65];               /* the first missing extension, for the log */
+	uint32_t ext_bad_topic;
 } rr_server_group_t;
 
 struct rr_server {
 	rr_config_t cfg;
 	uint8_t kek[RR_KEY_BYTES];
 	bool has_kek;
-	rr_server_group_t data;    /* the data group */
+	rr_server_group_t data;    /* the default data group */
+	rr_server_group_t *groups; /* every data group, the default one first. Raft thread */
 	rr_server_group_t cluster; /* the cluster group. Raft thread */
 	/* Cluster log indexes of the last topic changes proposed here, 0 for none. */
 	uint64_t topic_create_index;
@@ -212,11 +219,12 @@ struct rr_server {
 	uint8_t extl_sent_n[2];                     /* the number of names in it */
 	rr_heard_t heard[RR_CONSENSUS_MEMBERS_MAX]; /* last message from each peer */
 	size_t heard_count;
-	char self_host[RR_NODE_ADDRESS_HOST_MAX + 1]; /* this node address from tls_cert, "" without a cert */
-	uint16_t self_port;                     /* 0 without a cert */
-	int32_t promoting_id;     /* Raft thread: a node whose promotion is proposed, 0 for none */
-	bool joiner_mode;         /* started with no saved member list and bootstrap = false */
-	bool fresh_sent;          /* the HELLO of this node says it has applied nothing */
+	char self_host[RR_NODE_ADDRESS_HOST_MAX +
+	               1];    /* this node address from tls_cert, "" without a cert */
+	uint16_t self_port;   /* 0 without a cert */
+	int32_t promoting_id; /* Raft thread: a node whose promotion is proposed, 0 for none */
+	bool joiner_mode;     /* started with no saved member list and bootstrap = false */
+	bool fresh_sent;      /* the HELLO of this node says it has applied nothing */
 #ifdef RR_TEST_HOOKS
 	_Atomic uint32_t test_cut; /* group id + 1 whose consensus frames are dropped, 0 for none */
 #endif
@@ -254,12 +262,12 @@ struct rr_server {
 	bool sub_mu_ready;
 	size_t sub_count;
 	uint32_t sub_next_id;
-	bool feed_wake;           /* a window opened or a subscription started since the last wake */
+	bool feed_wake; /* a window opened or a subscription started since the last wake */
 
 	/* Open client transactions, keyed by session. The Raft thread owns them (server_txn.c). */
 	struct txn_session *txn_sessions[RR_SERVER_TXN_BUCKETS];
-	uint64_t txn_staged_bytes;       /* staged bytes of all open transactions */
-	uint64_t txn_seq;                /* the last transaction sequence issued */
+	uint64_t txn_staged_bytes; /* staged bytes of all open transactions */
+	uint64_t txn_seq;          /* the last transaction sequence issued */
 	uint64_t none_rejects; /* publishes with no reply that were refused since the last warning */
 	uint64_t none_warn_us;
 	rr_pool_t *reqs; /* flush requests: the Raft thread gets, the flusher thread puts back */
@@ -268,6 +276,7 @@ struct rr_server {
 	uint32_t read_cap;
 
 	uint64_t last_checkpoint_us; /* Raft thread. 0 until the first tick */
+	uint64_t group_retry_us;     /* Raft thread: no group is opened before this time */
 
 	/* The Raft loop sleeps on wake_cv. The flusher done callback and stop signal it. */
 	rr_mutex_t wake_mu;
@@ -280,13 +289,42 @@ struct rr_server {
 	const rr_ext_seal_t *ext_seal; /* owned by the caller. NULL: plain local files */
 	bool hooks_leader;             /* the role last given to the hook dispatch */
 	rr_hooks_file_ops_t file_ops;  /* what file_*_global of the extensions reaches */
-	_Atomic int ext_health;        /* rr_apply_ext_state_t of the last check */
-	char ext_bad[65];              /* the first missing extension, for the log */
-	uint32_t ext_bad_topic;
-	uint64_t ext_warn_us;     /* when the unhealthy WARN was last logged */
-	_Atomic uint64_t tick_us; /* when the Raft thread last ticked, 0 before the first tick */
+	_Atomic int ext_health;        /* the worst ext_state of the data groups */
+	uint64_t ext_warn_us;          /* when the unhealthy WARN was last logged */
+	_Atomic uint64_t tick_us;      /* when the Raft thread last ticked, 0 before the first tick */
 	bool wake_ready;
 };
+
+/* Set the id and the folders of a zeroed data group. Opens nothing. */
+void rr_server_group_init(struct rr_server *srv, rr_server_group_t *g, uint32_t id);
+
+/* Add a data group to the end of srv->groups. It stays at its address while the server lives. */
+void rr_server_group_link(struct rr_server *srv, rr_server_group_t *g);
+
+/* Free the groups that rr_server_group_open_all made. Call when everything in them is closed. */
+void rr_server_group_free_all(struct rr_server *srv);
+
+/*
+ * The entry at index of the cluster log has made a data group. Save the cluster members at that
+ * entry as its first members, so every node starts it with the same voters. A node that joined
+ * after the entry does not: it opens the group as a non-voting member. Raft thread.
+ */
+rr_status_t rr_server_group_found(struct rr_server *srv, uint32_t id, uint64_t index);
+
+/*
+ * Open and start every group of the group table that is not open. The first failure is returned.
+ * Raft thread, or before the server runs.
+ */
+rr_status_t rr_server_group_open_all(struct rr_server *srv);
+
+/* The same each tick. Only lost data is an error: another failure is logged and tried again. */
+rr_status_t rr_server_group_tick(struct rr_server *srv);
+
+/* The group of an id, the cluster group included, or NULL. */
+rr_server_group_t *rr_server_group_find(struct rr_server *srv, uint32_t id);
+
+/* The data group of an id, or NULL. */
+rr_server_group_t *rr_server_group_find_data(struct rr_server *srv, uint32_t id);
 
 /*
  * Open the log and the saved state, and create the apply step at the checkpoint. It applies
@@ -337,6 +375,9 @@ void rr_server_close_segments(rr_server_group_t *g);
  * The log belongs to the flusher until it stops.
  */
 rr_status_t rr_server_start_consensus(struct rr_server *srv);
+
+/* Start consensus and the flusher of one data group after rr_server_recover. Needs the pool. */
+rr_status_t rr_server_start_group(rr_server_group_t *g);
 
 /* Start the links to the other members. Does nothing for a group of one. Needs consensus. */
 rr_status_t rr_server_start_net(struct rr_server *srv);
@@ -709,7 +750,7 @@ void rr_srvext_role_tick(struct rr_server *srv);
  */
 void rr_server_ext_state_cb(void *ctx, rr_apply_ext_state_t state, const char *ext,
                             uint32_t topic_id);
-void rr_server_ext_sync(struct rr_server *srv);
+void rr_server_ext_sync(rr_server_group_t *g);
 void rr_srvext_state_tick(struct rr_server *srv);
 
 /* server_health.c. tick is for the Raft thread, stale for any thread. */

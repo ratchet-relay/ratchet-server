@@ -6,7 +6,7 @@
 
 rr_status_t rr_topic_def_check(const rr_topic_def_t *d)
 {
-	if (d->topic_id == 0 || d->partition_count == 0 ||
+	if (d->topic_id == 0 || d->group_id == 0 || d->partition_count == 0 ||
 	    d->partition_count > RR_TOPIC_PARTITIONS_MAX || d->encrypted > 1 ||
 	    d->max_message_bytes == 0 || d->max_message_bytes > RR_MESSAGE_HARD_MAX_BYTES ||
 	    d->segment_bytes == 0 || memchr(d->name, '\0', sizeof(d->name)) == NULL ||
@@ -34,6 +34,7 @@ rr_status_t rr_topic_payload_encode(const rr_topic_def_t *d, uint8_t *out, size_
 	rr_put_le32(out + 12, d->max_message_bytes);
 	rr_put_le64(out + 16, d->segment_bytes);
 	rr_put_le64(out + 24, d->retention_ms);
+	rr_put_le32(out + 32, d->group_id);
 	memcpy(out + RR_TOPIC_PAYLOAD_FIXED_BYTES, d->name, name_len);
 
 	uint8_t *p = out + RR_TOPIC_PAYLOAD_FIXED_BYTES + name_len;
@@ -68,6 +69,7 @@ rr_status_t rr_topic_payload_decode(const uint8_t *in, size_t len, rr_topic_def_
 	d.max_message_bytes = rr_get_le32(in + 12);
 	d.segment_bytes = rr_get_le64(in + 16);
 	d.retention_ms = rr_get_le64(in + 24);
+	d.group_id = rr_get_le32(in + 32);
 	memcpy(d.name, in + RR_TOPIC_PAYLOAD_FIXED_BYTES, in[2]);
 
 	size_t pos = RR_TOPIC_PAYLOAD_FIXED_BYTES + (size_t) in[2];
@@ -90,6 +92,45 @@ rr_status_t rr_topic_payload_decode(const uint8_t *in, size_t len, rr_topic_def_
 
 	*out = d;
 	return RR_OK;
+}
+
+rr_status_t rr_topic_create_encode(const rr_topic_def_t *d, const char *new_group, uint8_t *out,
+                                   size_t *len)
+{
+	size_t n = strlen(new_group);
+
+	if (n > 0 && !rr_topic_name_valid(new_group)) {
+		return RR_ERR_INVALID;
+	}
+
+	rr_status_t st = rr_topic_payload_encode(d, out + 1 + n, len);
+
+	if (st == RR_OK) {
+		out[0] = (uint8_t) n;
+		memcpy(out + 1, new_group, n);
+		*len += 1 + n;
+	}
+
+	return st;
+}
+
+rr_status_t rr_topic_create_decode(const uint8_t *in, size_t len, rr_topic_def_t *out,
+                                   char *new_group)
+{
+	if (len < 1 || len - 1 < in[0]) {
+		return RR_ERR_CORRUPT;
+	}
+
+	size_t n = in[0];
+
+	memcpy(new_group, in + 1, n);
+	new_group[n] = '\0';
+
+	if (strlen(new_group) != n || (n > 0 && !rr_topic_name_valid(new_group))) {
+		return RR_ERR_CORRUPT;
+	}
+
+	return rr_topic_payload_decode(in + 1 + n, len - 1 - n, out);
 }
 
 rr_status_t rr_topic_attach_encode(const rr_topic_def_t *d, uint8_t *out, size_t *len)

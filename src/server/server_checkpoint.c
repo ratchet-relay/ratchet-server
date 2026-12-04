@@ -109,7 +109,7 @@ static void submit_compaction(rr_server_group_t *g)
 	uint64_t saved = g->replay.meta.applied_index;
 	bool pinned = peers < saved;
 	uint64_t floor = pinned ? peers : saved;
-	uint64_t prepared = cluster ? UINT64_MAX : rr_server_prepared_floor(&srv->data);
+	uint64_t prepared = cluster ? UINT64_MAX : rr_server_prepared_floor(g);
 
 	if (prepared < floor) {
 		floor = prepared;
@@ -169,7 +169,10 @@ rr_status_t rr_server_checkpoint_tick(struct rr_server *srv)
 		return RR_OK;
 	}
 
-	group_tick(&srv->data, now);
+	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+		group_tick(g, now);
+	}
+
 	group_tick(&srv->cluster, now);
 
 	if (srv->last_checkpoint_us == 0) {
@@ -189,13 +192,14 @@ rr_status_t rr_server_checkpoint_tick(struct rr_server *srv)
 		submit_compaction(&srv->cluster);
 	}
 
-	if ((rr_consensus_applied_index(srv->data.consensus) != srv->data.replay.meta.applied_index ||
-	     srv->data.cur_dirty) &&
-	    rr_server_save_checkpoint(&srv->data) != RR_OK) {
-		return RR_OK;
-	}
+	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+		bool dirty = g->cur_dirty ||
+		             rr_consensus_applied_index(g->consensus) != g->replay.meta.applied_index;
 
-	submit_compaction(&srv->data);
+		if (!dirty || rr_server_save_checkpoint(g) == RR_OK) {
+			submit_compaction(g);
+		}
+	}
 
 	return RR_OK;
 }

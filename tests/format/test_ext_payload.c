@@ -61,7 +61,8 @@ static int test_round_trip(void)
 	uint8_t buf[256];
 	size_t len = 0;
 
-	CHECK(rr_ext_change_size(&in) == RR_EXT_HEAD_BYTES + 9u + 2u * RR_EXT_ROW_BYTES + 11u + 5u + 5u + 0u);
+	CHECK(rr_ext_change_size(&in) ==
+	      RR_EXT_HEAD_BYTES + 9u + 2u * RR_EXT_ROW_BYTES + 11u + 5u + 5u + 0u);
 	CHECK(rr_ext_change_encode(&in, buf, &len) == RR_OK && len == rr_ext_change_size(&in));
 	CHECK(rr_ext_change_decode(buf, len, &out) == RR_OK);
 	CHECK(out.topic_id == 7 && out.expected_version == 3 && out.count == 2);
@@ -167,6 +168,7 @@ static int test_topic_create_exts(void)
 
 	memset(&in, 0, sizeof(in));
 	in.topic_id = 4;
+	in.group_id = 1;
 	in.partition_count = 2;
 	in.max_message_bytes = 1024;
 	in.segment_bytes = 1u << 20;

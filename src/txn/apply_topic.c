@@ -103,8 +103,9 @@ static bool id_or_name_used(const rr_apply_t *a, const rr_topic_def_t *def)
 rr_status_t rr_apply_topic_create(rr_apply_t *a, const rr_txlog_entry_t *e)
 {
 	rr_topic_def_t def;
+	char new_group[RR_TOPIC_NAME_MAX];
 
-	if (rr_topic_payload_decode(e->payload, e->payload_len, &def) != RR_OK) {
+	if (rr_topic_create_decode(e->payload, e->payload_len, &def, new_group) != RR_OK) {
 		return RR_ERR_CORRUPT;
 	}
 
@@ -118,7 +119,21 @@ rr_status_t rr_apply_topic_create(rr_apply_t *a, const rr_txlog_entry_t *e)
 		return RR_OK;
 	}
 
-	return add_new(a, &def);
+	if (!rr_apply_group_fits(a, def.group_id, new_group)) {
+		RR_LOG_WARN("topic create at log index %llu ignored: its group does not exist, or the new "
+		            "group is in use (topic_id = %u, group = %u)",
+		            (unsigned long long) e->index, (unsigned) def.topic_id,
+		            (unsigned) def.group_id);
+		return RR_OK;
+	}
+
+	rr_status_t st = RR_OK;
+
+	if (new_group[0] != '\0') {
+		st = rr_apply_group_add(a, def.group_id, new_group);
+	}
+
+	return st == RR_OK ? add_new(a, &def) : st;
 }
 
 rr_status_t rr_apply_attach_entry(rr_apply_t *a, const rr_txlog_entry_t *e)

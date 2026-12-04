@@ -203,7 +203,15 @@ static rr_status_t encoded_size(const rr_meta_t *m, size_t *out)
 		return RR_ERR_INVALID;
 	}
 
-	total += cursor_bytes;
+	total += cursor_bytes + RR_META_GROUPS_HEAD_BYTES;
+
+	if (m->group_count > RR_META_GROUPS_MAX || (m->group_count > 0 && m->groups == NULL)) {
+		return RR_ERR_INVALID;
+	}
+
+	for (size_t i = 0; i < m->group_count; i++) {
+		total += RR_META_GROUP_BYTES + strlen(m->groups[i].name);
+	}
 
 	if (total > RR_META_MAX_BYTES) {
 		return RR_ERR_INVALID;
@@ -245,6 +253,7 @@ static void encode(const rr_meta_t *m, uint8_t *buf, size_t size)
 		p[3] = 0;
 		rr_put_le32(p + 4, t->max_message_bytes);
 		rr_put_le64(p + 8, t->segment_bytes);
+		rr_put_le32(p + 16, t->group_id);
 		memcpy(p + RR_META_TOPIC_DEF_BYTES, t->name, name_len);
 		p += RR_META_TOPIC_DEF_BYTES + name_len;
 
@@ -350,6 +359,20 @@ static void encode(const rr_meta_t *m, uint8_t *buf, size_t size)
 		rr_put_le32(p + 16, m->topics[i].settings_version);
 		rr_put_le32(p + 20, m->topics[i].ext_version);
 		p += RR_META_TOPIC_RETENTION_BYTES;
+	}
+
+	rr_put_le64(p, m->join_floor);
+	rr_put_le32(p + 8, m->group_id_hwm);
+	rr_put_le32(p + 12, (uint32_t) m->group_count);
+	p += RR_META_GROUPS_HEAD_BYTES;
+
+	for (size_t i = 0; i < m->group_count; i++) {
+		size_t n = strlen(m->groups[i].name);
+
+		rr_put_le32(p, m->groups[i].id);
+		p[4] = (uint8_t) n;
+		memcpy(p + RR_META_GROUP_BYTES, m->groups[i].name, n);
+		p += RR_META_GROUP_BYTES + n;
 	}
 
 	rr_put_le32(p, rr_crc32c(buf, size - RR_META_CRC_BYTES));

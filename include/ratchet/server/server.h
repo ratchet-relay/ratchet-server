@@ -123,6 +123,17 @@ void rr_server_test_cut_group(rr_server_t *srv, uint32_t group_id, bool cut);
 /* Tests only: propose an entry of any kind in a group (0 = cluster). The payload is not checked. */
 rr_status_t rr_server_test_propose(rr_server_t *srv, uint32_t group_id, uint8_t kind,
                                    const uint8_t *payload, size_t len, uint64_t *index);
+
+typedef struct rr_server_test_group {
+	bool leader;
+	uint64_t applied;
+	size_t topics;
+	size_t member_count;
+	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
+} rr_server_test_group_t;
+
+/* Tests only: the state of one group on this node. RR_ERR_NOT_FOUND when it is not open. */
+rr_status_t rr_server_test_group(rr_server_t *srv, uint32_t group_id, rr_server_test_group_t *out);
 #endif
 
 /* The same for the data group, which follows the cluster group. For tests. */
@@ -150,7 +161,9 @@ typedef struct rr_server_topic_spec {
 	/* Extensions the topic starts with. The create fails if one is not loaded on a member. */
 	const char *extensions[RR_SERVER_TOPIC_EXTS_MAX];
 	size_t extension_count;
-	bool force; /* skip the refusal when a member lacks an extension or is not known */
+	bool force;        /* skip the refusal when a member lacks an extension or is not known */
+	const char *group; /* the data group, NULL for the default one */
+	bool create_group; /* make the group with the topic. RR_ERR_EXISTS when it exists */
 } rr_server_topic_spec_t;
 
 /*
@@ -158,7 +171,8 @@ typedef struct rr_server_topic_spec {
  * topic id and proposes a TOPIC_CREATE entry. The data group then follows with a TOPIC_ATTACH
  * entry: every node opens the topic when it applies that. RR_ERR_DENIED on a node that is not the
  * leader. RR_ERR_INVALID for a bad name or setting, or encryption on a server with no key.
- * RR_ERR_EXISTS when the name is in use. RR_ERR_EXT_MISSING when an extension of the spec is not
+ * RR_ERR_EXISTS when the name is in use. RR_ERR_NOT_FOUND for an unknown group, RR_ERR_LIMIT when
+ * no more groups fit. RR_ERR_EXT_MISSING when an extension of the spec is not
  * loaded on this node: nothing is created. RR_ERR_TIMEOUT while an earlier create of this node is
  * not applied: try again. RR_ERR_NOMEM when the flusher queue is full.
  *

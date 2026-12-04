@@ -164,7 +164,15 @@ static rr_status_t ops_apply_cluster(void *ctx, const rr_consensus_entry_t *e)
 	te.group_id = g->id;
 	te.payload = e->payload;
 	te.payload_len = e->payload_len;
+
+	size_t groups = rr_apply_group_count(g->replay.apply);
+
 	st = rr_apply_entry(g->replay.apply, &te);
+
+	if (st == RR_OK && rr_apply_group_count(g->replay.apply) > groups) {
+		st =
+		    rr_server_group_found(g->srv, rr_apply_group_at(g->replay.apply, groups)->id, te.index);
+	}
 
 	if (st == RR_OK && te.kind == RR_TXLOG_CONFIG) {
 		g->members_index = te.index;
@@ -175,7 +183,9 @@ static rr_status_t ops_apply_cluster(void *ctx, const rr_consensus_entry_t *e)
 	}
 
 	if (st == RR_OK && te.kind == RR_TXLOG_EXT_FILE) {
-		rr_apply_ext_retry(g->srv->data.replay.apply);
+		for (rr_server_group_t *d = g->srv->groups; d != NULL; d = d->next) {
+			rr_apply_ext_retry(d->replay.apply);
+		}
 	}
 
 	return st;

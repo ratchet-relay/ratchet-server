@@ -195,6 +195,20 @@ void rr_apply_ext_retry(rr_apply_t *a);
  */
 bool rr_apply_topic_closed(const rr_apply_t *a, uint32_t topic_id);
 
+/*
+ * The data groups besides the default one, from the TOPIC_CREATE entries. at gives row i in id
+ * order, or NULL. find gives the id of a name, the default group included, or RR_ERR_NOT_FOUND.
+ * next_id is the id for a new group, 0 when there is none left or the table is full. Apply thread
+ * only.
+ */
+size_t rr_apply_group_count(const rr_apply_t *a);
+const rr_meta_group_t *rr_apply_group_at(const rr_apply_t *a, size_t i);
+rr_status_t rr_apply_group_find(const rr_apply_t *a, const char *name, uint32_t *id);
+uint32_t rr_apply_group_next_id(const rr_apply_t *a);
+
+/* Take the group table of a checkpoint. */
+rr_status_t rr_apply_group_load(rr_apply_t *a, const rr_meta_t *m);
+
 /* Counts the changes of the topic definitions. Starts at 0 in a new apply. Apply thread only. */
 uint64_t rr_apply_topics_epoch(const rr_apply_t *a);
 

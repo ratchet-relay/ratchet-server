@@ -20,7 +20,7 @@ typedef struct txn_session {
 	struct txn_session *next;
 	uint64_t session_id;
 	rr_server_group_t *group; /* the group that BEGIN chose */
-	bool aborted; /* the transaction is gone: the next request on it says so */
+	bool aborted;             /* the transaction is gone: the next request on it says so */
 	uint64_t deadline_us;
 	uint8_t *buf; /* the staged messages: topic id (4) and one record each */
 	size_t len;
@@ -912,8 +912,10 @@ size_t rr_srvtxn_abort_topic(struct rr_server *srv, uint32_t topic_id)
 
 void rr_srvtxn_tick(struct rr_server *srv)
 {
-	answer_waits(&srv->data);
-	rr_srvprepared_tick(&srv->data);
+	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+		answer_waits(g);
+		rr_srvprepared_tick(g);
+	}
 
 	uint64_t now = now_us();
 
@@ -931,18 +933,18 @@ void rr_srvtxn_tick(struct rr_server *srv)
 
 void rr_srvtxn_close(struct rr_server *srv)
 {
-	rr_server_group_t *g = &srv->data;
+	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+		while (g->cl_wait_head != NULL) {
+			client_req_t *req = g->cl_wait_head;
 
-	while (g->cl_wait_head != NULL) {
-		client_req_t *req = g->cl_wait_head;
+			g->cl_wait_head = req->wait_next;
+			rr_srvprepared_release(req);
+			rr_srvhook_commit_after(req, RR_NET_ERR_BUSY);
+			reply_error(srv, req, req->request_id, RR_NET_ERR_BUSY);
+		}
 
-		g->cl_wait_head = req->wait_next;
-		rr_srvprepared_release(req);
-		rr_srvhook_commit_after(req, RR_NET_ERR_BUSY);
-		reply_error(srv, req, req->request_id, RR_NET_ERR_BUSY);
+		g->cl_wait_tail = NULL;
 	}
-
-	g->cl_wait_tail = NULL;
 
 	for (size_t b = 0; b < RR_SERVER_TXN_BUCKETS; b++) {
 		while (srv->txn_sessions[b] != NULL) {

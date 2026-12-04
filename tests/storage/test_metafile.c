@@ -20,8 +20,8 @@
 #define FILE_PATH DIR "/meta.mta"
 #define TMP_PATH DIR "/meta.mta.tmp"
 #define GROUP 7u
-#define RR_META_FIXED_BYTES_TEST 60u /* up to the member count when there is no topic */
-#define RR_META_CRC_BYTES_TEST 4u    /* the CRC32C at the end of the file */
+#define RR_META_FIXED_BYTES_TEST 60u   /* up to the member count when there is no topic */
+#define RR_META_CRC_BYTES_TEST 4u      /* the CRC32C at the end of the file */
 #define RR_META_SETTING_BYTES_TEST 10u /* one saved setting: key (2), value (8) */
 
 static void clean(void)
@@ -45,6 +45,7 @@ static int fill(rr_meta_t *m)
 
 	/* Topic 1 has a saved config, topic 2 has none. */
 	rr_topic_def_t def = {.topic_id = 1,
+	                      .group_id = 1,
 	                      .partition_count = 3,
 	                      .encrypted = 1,
 	                      .max_message_bytes = 1u << 20,
@@ -356,6 +357,7 @@ static int test_topic_def(void)
 	memset(&def, 0, sizeof(def));
 	def.topic_id = 5;
 	def.partition_count = 2;
+	def.group_id = 1;
 	def.max_message_bytes = 1024;
 	def.segment_bytes = 4096;
 	snprintf(def.name, sizeof(def.name), "t");
@@ -408,7 +410,8 @@ static int test_member_limits(void)
 	m.members[0].voting = 0;
 	CHECK(rr_meta_save(DIR, &m) == RR_OK);
 
-	/* The flags byte of the first member, with a good CRC: both bits, or an unknown bit, is damage. */
+	/* The flags byte of the first member, with a good CRC: both bits, or an unknown bit, is damage.
+	 */
 	rr_meta_t in;
 	uint8_t buf[256];
 	size_t len = 0;
@@ -532,8 +535,10 @@ static int test_prepared(void)
 	                                .msg_count = 1};
 	prep[1].owner[0] = 'x';
 	dec[0] = (rr_meta_decided_t) {.index = 10, .decided_ts_us = 100, .outcome = 1};
-	dec[1] = (rr_meta_decided_t) {
-	    .index = 20, .decided_ts_us = 200, .outcome = 2, .owner = {1, 2, 3, 4, 5, 6, 7, 8, [31] = 9}};
+	dec[1] = (rr_meta_decided_t) {.index = 20,
+	                              .decided_ts_us = 200,
+	                              .outcome = 2,
+	                              .owner = {1, 2, 3, 4, 5, 6, 7, 8, [31] = 9}};
 	dec[2] = (rr_meta_decided_t) {.index = 30, .decided_ts_us = 300, .outcome = 1};
 	CHECK(rr_meta_set_prepared(&m, prep, 2) == RR_OK);
 	CHECK(rr_meta_set_decided(&m, dec, 3) == RR_OK);
@@ -548,7 +553,8 @@ static int test_prepared(void)
 	CHECK(in.prepared[1].index == 50 && in.prepared[1].owner[0] == 'x');
 	CHECK(in.decided[1].index == 20 && in.decided[1].decided_ts_us == 200 &&
 	      in.decided[1].outcome == 2);
-	CHECK(in.decided[1].owner[0] == 1 && in.decided[1].owner[7] == 8 && in.decided[1].owner[31] == 9);
+	CHECK(in.decided[1].owner[0] == 1 && in.decided[1].owner[7] == 8 &&
+	      in.decided[1].owner[31] == 9);
 	CHECK(in.decided[0].owner[0] == 0 && in.decided[2].owner[7] == 0);
 	rr_meta_free(&in);
 
@@ -727,6 +733,7 @@ static int test_retention(void)
 
 	def.topic_id = m.topics[1].topic_id;
 	def.partition_count = m.topics[1].partition_count;
+	def.group_id = 1;
 	def.max_message_bytes = 1024;
 	def.segment_bytes = 4096;
 	def.retention_ms = 86400000ull;
@@ -759,7 +766,8 @@ static int test_retention(void)
 
 	/* A first sequence past the next sequence is damage, even with a good CRC. */
 	CHECK(write_all(FILE_PATH, buf, len) == 0);
-	rr_put_le64(buf + len - RR_META_CRC_BYTES_TEST - 24u * (size_t) m.topic_count, 1ull << 60);
+	rr_put_le64(buf + len - RR_META_CRC_BYTES_TEST - 16u - 24u * (size_t) m.topic_count,
+	            1ull << 60);
 	rr_put_le32(buf + len - RR_META_CRC_BYTES_TEST, rr_crc32c(buf, len - RR_META_CRC_BYTES_TEST));
 	CHECK(write_all(FILE_PATH, buf, len) == 0);
 	CHECK(rr_meta_load(DIR, GROUP, &in) == RR_ERR_CORRUPT);
@@ -786,6 +794,7 @@ static int test_topic_exts(void)
 	memset(&def, 0, sizeof(def));
 	def.topic_id = 1;
 	def.partition_count = 1;
+	def.group_id = 1;
 	def.max_message_bytes = 1024;
 	def.segment_bytes = 4096;
 	def.settings_version = 1;
@@ -832,13 +841,43 @@ static int test_topic_exts(void)
 	return 0;
 }
 
+static int test_groups(void)
+{
+	rr_meta_group_t rows[2] = {{.id = 2, .name = "billing"}, {.id = 5, .name = "audit"}};
+	rr_meta_t m;
+	rr_meta_t in;
+
+	clean();
+	CHECK(rr_dir_create(DIR) == RR_OK);
+	rr_meta_init(&m, GROUP);
+	CHECK(m.group_id_hwm == 1);
+	CHECK(rr_meta_set_groups(&m, 4, rows, 2) == RR_ERR_INVALID);
+	CHECK(rr_meta_set_groups(&m, 7, rows, 2) == RR_OK);
+	m.join_floor = 99;
+	CHECK(rr_meta_save(DIR, &m) == RR_OK);
+	CHECK(rr_meta_load(DIR, GROUP, &in) == RR_OK);
+	CHECK(in.group_count == 2 && in.group_id_hwm == 7 && in.join_floor == 99);
+	CHECK(in.groups[0].id == 2 && strcmp(in.groups[0].name, "billing") == 0);
+	CHECK(in.groups[1].id == 5 && strcmp(in.groups[1].name, "audit") == 0);
+	rr_meta_free(&in);
+
+	rows[1].id = 2;
+	CHECK(rr_meta_set_groups(&m, 7, rows, 2) == RR_ERR_INVALID);
+	rows[1].id = 5;
+	rows[0].id = 1;
+	CHECK(rr_meta_set_groups(&m, 7, rows, 2) == RR_ERR_INVALID);
+	rr_meta_free(&m);
+	clean();
+	return 0;
+}
+
 int main(void)
 {
 	if (test_roundtrip() != 0 || test_invalid() != 0 || test_stale_tmp() != 0 ||
 	    test_damage() != 0 || test_active_bytes() != 0 || test_topic_id_mark() != 0 ||
 	    test_topic_def() != 0 || test_member_limits() != 0 || test_settings() != 0 ||
 	    test_prepared() != 0 || test_local_cursors() != 0 || test_leases() != 0 ||
-	    test_retention() != 0 || test_topic_exts() != 0) {
+	    test_retention() != 0 || test_topic_exts() != 0 || test_groups() != 0) {
 		clean();
 		return 1;
 	}

@@ -308,12 +308,15 @@ void raft_handle_append_cfg_change(raft_server_t* me, raft_entry_t* ety, raft_in
         case RAFT_LOGTYPE_ADD_NONVOTING_NODE:
             if (!is_self)
             {
-                assert(!node || !raft_node_is_voting(node));
+                /* A removal that is not applied yet is followed by the return of the node: it
+                 * comes back as a new node, with no vote and no progress. */
                 if (node && !raft_node_is_active(node))
                 {
-                    raft_node_set_active(node, 1);
+                    raft_remove_node(me, node);
+                    node = NULL;
                 }
-                else if (!node)
+                assert(!node || !raft_node_is_voting(node));
+                if (!node)
                 {
                     node = raft_add_node_internal(me, ety, NULL, node_id, is_self, 0);
                     assert(node);
@@ -388,8 +391,9 @@ void raft_handle_apply_cfg_change(raft_server_t* me, raft_entry_t* ety, raft_ind
             raft_node_set_addition_committed(node, 1);
             break;
         case RAFT_LOGTYPE_REMOVE_NODE:
-            /* The own node is never freed: the user stops on a real removal of this node. */
-            if (node && node != me->node) {
+            /* The own node is never freed: the user stops on a real removal of this node.
+             * An active node has come back in a later entry. */
+            if (node && node != me->node && !raft_node_is_active(node)) {
                 raft_remove_node(me, node);
             }
             break;
