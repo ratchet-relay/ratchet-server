@@ -9,6 +9,7 @@
 #include "ratchet/core/endian.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/crypto/crypto.h"
+#include "ratchet/format/acl.h"
 #include "ratchet/format/block.h"
 #include "ratchet/format/crc32c.h"
 #include "ratchet/format/file_header.h"
@@ -284,6 +285,45 @@ static int test_commit_and_restart(void)
 }
 
 /* The cluster group runs beside the data group and keeps its own term and log. */
+#ifdef RR_TEST_HOOKS
+/* A valid ACL entry belongs to the data group: the cluster group stops instead of applying it. */
+static int cluster_refuses_kind(void)
+{
+	static rr_config_t cfg;
+	static rr_acl_change_t change;
+	static uint8_t payload[RR_ACL_PAYLOAD_MAX_BYTES];
+	rr_server_t *srv = NULL;
+	rr_status_t st = RR_OK;
+	uint64_t index = 0;
+	size_t len = 0;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(&cfg, false);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+
+	uint64_t applied = rr_server_cluster_applied_index(srv);
+
+	change.count = 1;
+	change.rows[0].op = RR_ACL_OP_ADD;
+	change.rows[0].rule.actions = RR_ACL_PUBLISH;
+	snprintf(change.rows[0].rule.principal, sizeof(change.rows[0].rule.principal), "spiffe://a/b");
+	snprintf(change.rows[0].rule.topic, sizeof(change.rows[0].rule.topic), "orders");
+	CHECK(rr_acl_payload_encode(&change, payload, &len) == RR_OK);
+	CHECK(rr_server_test_propose_cluster(srv, RR_TXLOG_ACL, payload, len, &index) == RR_OK);
+	CHECK(index == applied + 1);
+
+	for (int t = 0; t < 5000 && st == RR_OK && rr_server_cluster_applied_index(srv) < index; t++) {
+		st = rr_server_tick(srv);
+		rr_clock_sleep_ms(1);
+	}
+
+	CHECK(st == RR_ERR_IO && rr_server_cluster_applied_index(srv) == applied);
+	rr_server_destroy(srv);
+	return 0;
+}
+#endif
+
 static int test_cluster_group(void)
 {
 	static rr_config_t cfg;
@@ -300,6 +340,9 @@ static int test_cluster_group(void)
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
 	CHECK(rr_server_cluster_term(srv) == 2 && rr_server_cluster_applied_index(srv) == 2);
 	rr_server_destroy(srv);
+#ifdef RR_TEST_HOOKS
+	CHECK(cluster_refuses_kind() == 0);
+#endif
 	return 0;
 }
 

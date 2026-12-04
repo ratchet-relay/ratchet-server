@@ -120,6 +120,9 @@ size_t rr_server_members(const rr_server_t *srv, rr_consensus_member_t *out, siz
 #ifdef RR_TEST_HOOKS
 /* Tests only: drop the consensus frames of one group, sent and received, on this node. */
 void rr_server_test_cut_group(rr_server_t *srv, uint32_t group_id, bool cut);
+/* Tests only: propose an entry of any kind in the cluster group. The payload is not checked. */
+rr_status_t rr_server_test_propose_cluster(rr_server_t *srv, uint8_t kind, const uint8_t *payload,
+                                           size_t len, uint64_t *index);
 #endif
 
 /* The same for the data group, which follows the cluster group. For tests. */

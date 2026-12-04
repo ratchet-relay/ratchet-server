@@ -1,3 +1,5 @@
+#include <string.h>
+
 #include "ratchet/core/log.h"
 #include "ratchet/server/server.h"
 #include "server_state_internal.h"
@@ -32,6 +34,18 @@ size_t rr_server_members(const rr_server_t *srv, rr_consensus_member_t *out, siz
 void rr_server_test_cut_group(rr_server_t *srv, uint32_t group_id, bool cut)
 {
 	atomic_store(&srv->test_cut, cut ? group_id + 1u : 0u);
+}
+
+static rr_status_t fill_copy(void *ctx, uint8_t *out, size_t len)
+{
+	memcpy(out, *(const uint8_t *const *) ctx, len);
+	return RR_OK;
+}
+
+rr_status_t rr_server_test_propose_cluster(rr_server_t *srv, uint8_t kind, const uint8_t *payload,
+                                           size_t len, uint64_t *index)
+{
+	return rr_consensus_propose(srv->cluster.consensus, kind, len, fill_copy, &payload, index);
 }
 #endif
 
