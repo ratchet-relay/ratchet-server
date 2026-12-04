@@ -17,7 +17,7 @@ rr_status_t rr_server_ext_file_version(void *ctx, const char *ext, const char *n
 {
 	struct rr_server *srv = ctx;
 
-	return rr_extfile_version(srv->cfg.global.datadir, ext, name, version);
+	return rr_extfile_version(srv->cluster.files_dir, ext, name, version);
 }
 
 rr_status_t rr_server_ext_file_write(void *ctx, const char *ext, const char *name, uint32_t version,
@@ -25,7 +25,7 @@ rr_status_t rr_server_ext_file_write(void *ctx, const char *ext, const char *nam
 {
 	struct rr_server *srv = ctx;
 
-	return rr_extfile_write(srv->cfg.global.datadir, ext, name, version, rr_server_files_kek(srv),
+	return rr_extfile_write(srv->cluster.files_dir, ext, name, version, rr_server_files_kek(srv),
 	                        data, len);
 }
 
@@ -33,7 +33,7 @@ rr_status_t rr_server_ext_file_remove(void *ctx, const char *ext, const char *na
 {
 	struct rr_server *srv = ctx;
 
-	return rr_extfile_remove(srv->cfg.global.datadir, ext, name);
+	return rr_extfile_remove(srv->cluster.files_dir, ext, name);
 }
 
 rr_status_t rr_server_ext_file_get(const rr_server_t *srv, const char *ext, const char *name,
@@ -43,7 +43,7 @@ rr_status_t rr_server_ext_file_get(const rr_server_t *srv, const char *ext, cons
 		return RR_ERR_INVALID;
 	}
 
-	return rr_extfile_read(srv->cfg.global.datadir, ext, name, version, rr_server_files_kek(srv),
+	return rr_extfile_read(srv->cluster.files_dir, ext, name, version, rr_server_files_kek(srv),
 	                       data, len);
 }
 
@@ -54,7 +54,7 @@ rr_status_t rr_server_ext_file_get(const rr_server_t *srv, const char *ext, cons
  */
 static rr_srv_extfile_slot_t *file_slot(struct rr_server *srv, const char *ext, const char *name)
 {
-	uint64_t applied = rr_consensus_applied_index(srv->data.consensus);
+	uint64_t applied = rr_consensus_applied_index(srv->cluster.consensus);
 	size_t free_slot = RR_SERVER_EXTFILE_PENDING_MAX;
 
 	for (size_t i = 0; i < RR_SERVER_EXTFILE_PENDING_MAX; i++) {
@@ -89,7 +89,7 @@ rr_status_t rr_server_ext_file_propose(rr_server_t *srv, const rr_server_extfile
 
 	*index = 0;
 
-	if (!rr_consensus_is_leader(srv->data.consensus)) {
+	if (!rr_consensus_is_leader(srv->cluster.consensus)) {
 		return RR_ERR_DENIED;
 	}
 
@@ -122,7 +122,7 @@ rr_status_t rr_server_ext_file_propose(rr_server_t *srv, const rr_server_extfile
 		return RR_ERR_TIMEOUT;
 	}
 
-	rr_status_t st = rr_extfile_version(srv->cfg.global.datadir, spec->ext, spec->name, &version);
+	rr_status_t st = rr_extfile_version(srv->cluster.files_dir, spec->ext, spec->name, &version);
 
 	if (st != RR_OK) {
 		return st;
@@ -136,8 +136,8 @@ rr_status_t rr_server_ext_file_propose(rr_server_t *srv, const rr_server_extfile
 		return RR_ERR_NOMEM;
 	}
 
-	st = rr_consensus_propose(srv->data.consensus, RR_TXLOG_EXT_FILE, size, fill_payload, &change,
-	                          index);
+	st = rr_consensus_propose(srv->cluster.consensus, RR_TXLOG_EXT_FILE, size, fill_payload,
+	                          &change, index);
 
 	if (st != RR_OK) {
 		*index = 0;

@@ -25,8 +25,8 @@ rr_status_t rr_srvsnap_install_cfg(const rr_server_group_t *g, rr_snapshot_insta
 	memset(out, 0, sizeof(*out));
 	out->staging = staging;
 	out->group_dir = g->dir;
-	out->data_dir = cluster ? NULL : c->data_dir;
-	out->datadir = cluster ? NULL : c->datadir;
+	out->data_dir = cluster ? g->files_dir : c->data_dir;
+	out->datadir = g->files_dir;
 	out->group_id = g->id;
 	out->file_bytes = cluster ? c->cluster_txlog_file_bytes : c->txlog_file_bytes;
 	out->kek = g->srv->has_kek ? g->srv->kek : NULL;

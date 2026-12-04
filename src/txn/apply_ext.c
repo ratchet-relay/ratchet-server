@@ -181,7 +181,9 @@ rr_status_t rr_apply_ext_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 
 	rr_topic_def_t *def = &a->topics[ti].def;
 
-	if (def->ext_version != c.expected_version) {
+	bool follows = !a->topic_ops.definitions_only;
+
+	if (follows ? def->ext_version > c.expected_version : def->ext_version != c.expected_version) {
 		RR_LOG_WARN("topic extensions at log index %llu ignored: extension version %u is not %u "
 		            "(topic_id = %u)",
 		            (unsigned long long) e->index, (unsigned) c.expected_version,
@@ -189,7 +191,7 @@ rr_status_t rr_apply_ext_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 		return RR_OK;
 	}
 
-	if (!differs(def, &c)) {
+	if (!follows && !differs(def, &c)) {
 		RR_LOG_INFO("topic extensions at log index %llu change nothing (topic_id = %u)",
 		            (unsigned long long) e->index, (unsigned) c.topic_id);
 		return RR_OK;
@@ -198,12 +200,19 @@ rr_status_t rr_apply_ext_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 	rr_topic_def_t next = *def;
 
 	next.ext_count = (uint32_t) c.count;
-	next.ext_version = def->ext_version + 1u;
+	next.ext_version = c.expected_version + 1u;
 	memset(next.exts, 0, sizeof(next.exts));
 
 	for (size_t i = 0; i < c.count; i++) {
 		next.exts[i] = c.rows[i].ext;
 		next.exts[i].flags = (uint8_t) (c.rows[i].ext.flags & RR_TOPIC_EXT_APPLY_HOOKS);
+		next.exts[i].blob_version = next.ext_version;
+
+		if ((c.rows[i].ext.flags & RR_TOPIC_EXT_KEEP_BLOB) != 0) {
+			const rr_topic_ext_t *o = find_ext(def->exts, def->ext_count, c.rows[i].ext.name);
+
+			next.exts[i].blob_version = o != NULL ? o->blob_version : 0;
+		}
 	}
 
 	if (rr_topic_def_check(&next) != RR_OK || next.ext_version == 0) {
@@ -243,12 +252,15 @@ rr_status_t rr_apply_ext_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 
 	memcpy(old_exts, def->exts, sizeof(old_exts));
 	*def = next;
+	a->topics_epoch++;
 
-	uint8_t mask =
-	    notify_change(def, old_exts, old_count, old_version,
-	                  atomic_load_explicit(&a->topics[ti].ext_failed, memory_order_relaxed), &c);
+	if (follows) {
+		uint8_t failed = atomic_load_explicit(&a->topics[ti].ext_failed, memory_order_relaxed);
 
-	rr_apply_ext_failed_store(a, c.topic_id, mask);
+		failed = notify_change(def, old_exts, old_count, old_version, failed, &c);
+		rr_apply_ext_failed_store(a, c.topic_id, failed);
+	}
+
 	RR_LOG_INFO("topic extensions changed at log index %llu (topic_id = %u, extension version = %u)",
 	            (unsigned long long) e->index, (unsigned) c.topic_id, (unsigned) next.ext_version);
 	return RR_OK;

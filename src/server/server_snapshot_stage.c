@@ -77,18 +77,15 @@ static rr_status_t walk_dir(const char *root, const char *rel, unsigned depth, f
 	return rr_dir_list(path, walk_entry, &w);
 }
 
-static rr_status_t stage_root(const struct rr_server *srv, char *out, size_t cap)
+static rr_status_t stage_root(const rr_server_group_t *g, char *out, size_t cap)
 {
-	return snprintf(out, cap, "%s/" STAGE_DIR, srv->cfg.global.datadir) >= (int) cap
-	           ? RR_ERR_INVALID
-			   : RR_OK;
+	return snprintf(out, cap, "%s/" STAGE_DIR, g->files_dir) >= (int) cap ? RR_ERR_INVALID : RR_OK;
 }
 
-rr_status_t rr_srvsnap_stage_path(const struct rr_server *srv, uint64_t index, char *out,
-                                  size_t cap)
+rr_status_t rr_srvsnap_stage_path(const rr_server_group_t *g, uint64_t index, char *out, size_t cap)
 {
-	return snprintf(out, cap, "%s/" STAGE_DIR "/%llu", srv->cfg.global.datadir,
-	                (unsigned long long) index) >= (int) cap
+	return snprintf(out, cap, "%s/" STAGE_DIR "/%llu", g->files_dir, (unsigned long long) index) >=
+	               (int) cap
 	           ? RR_ERR_INVALID
 			   : RR_OK;
 }
@@ -223,41 +220,40 @@ static rr_status_t clean_entry(const char *name, void *ctx)
 	return RR_OK;
 }
 
-void rr_srvsnap_stage_clean(struct rr_server *srv)
+void rr_srvsnap_stage_clean(rr_server_group_t *g)
 {
 	char root[STAGE_PATH_MAX];
 	keep_t k = {.root = root};
 
-	if (srv->cfg.global.datadir[0] == '\0' || stage_root(srv, root, sizeof(root)) != RR_OK) {
+	if (g->files_dir[0] == '\0' || stage_root(g, root, sizeof(root)) != RR_OK) {
 		return;
 	}
 
-	snprintf(k.a, sizeof(k.a), "%llu", (unsigned long long) srv->stage_index);
-	snprintf(k.b, sizeof(k.b), "%llu",
-	         (unsigned long long) (srv->data.snap != NULL ? srv->data.snap->index : 0));
+	snprintf(k.a, sizeof(k.a), "%llu", (unsigned long long) g->stage_index);
+	snprintf(k.b, sizeof(k.b), "%llu", (unsigned long long) (g->snap != NULL ? g->snap->index : 0));
 	(void) rr_dir_list(root, clean_entry, &k);
 }
 
-void rr_srvsnap_stage_wipe(struct rr_server *srv)
+void rr_srvsnap_stage_wipe(rr_server_group_t *g)
 {
 	char root[STAGE_PATH_MAX];
 
-	if (srv->cfg.global.datadir[0] != '\0' && stage_root(srv, root, sizeof(root)) == RR_OK) {
+	if (g->files_dir[0] != '\0' && stage_root(g, root, sizeof(root)) == RR_OK) {
 		rr_srvsnap_remove_tree(root);
 	}
 
-	srv->stage_index = 0;
+	g->stage_index = 0;
 }
 
-rr_status_t rr_srvsnap_stage(struct rr_server *srv, uint64_t index)
+rr_status_t rr_srvsnap_stage(rr_server_group_t *g, uint64_t index)
 {
 	link_ctx_t c;
 
-	if (srv->stage_index == index) {
+	if (g->stage_index == index) {
 		return RR_OK;
 	}
 
-	if (srv->cfg.global.datadir[0] == '\0') {
+	if (g->files_dir[0] == '\0') {
 		RR_LOG_ERROR("snapshot: no datadir, so the extension files cannot be staged");
 
 		return RR_ERR_INVALID;
@@ -265,9 +261,8 @@ rr_status_t rr_srvsnap_stage(struct rr_server *srv, uint64_t index)
 
 	memset(&c, 0, sizeof(c));
 
-	if (snprintf(c.src_root, sizeof(c.src_root), "%s", srv->cfg.global.datadir) >=
-	        (int) sizeof(c.src_root) ||
-	    rr_srvsnap_stage_path(srv, index, c.dst_root, sizeof(c.dst_root)) != RR_OK) {
+	if (snprintf(c.src_root, sizeof(c.src_root), "%s", g->files_dir) >= (int) sizeof(c.src_root) ||
+	    rr_srvsnap_stage_path(g, index, c.dst_root, sizeof(c.dst_root)) != RR_OK) {
 		return RR_ERR_INVALID;
 	}
 
@@ -284,13 +279,13 @@ rr_status_t rr_srvsnap_stage(struct rr_server *srv, uint64_t index)
 		rr_srvsnap_remove_tree(c.dst_root);
 		RR_LOG_ERROR("snapshot: cannot stage the extension files for index %llu (datadir = %s), "
 		             "status %d",
-		             (unsigned long long) index, srv->cfg.global.datadir, (int) st);
+		             (unsigned long long) index, g->files_dir, (int) st);
 
 		return st;
 	}
 
-	srv->stage_index = index;
-	rr_srvsnap_stage_clean(srv);
+	g->stage_index = index;
+	rr_srvsnap_stage_clean(g);
 
 	return RR_OK;
 }
@@ -359,22 +354,22 @@ static rr_status_t add_one(const char *rel, void *ctx)
 	return add_staged(a, path, rel, size);
 }
 
-rr_status_t rr_srvsnap_stage_add(const struct rr_server *srv, rr_snapshot_t *s)
+rr_status_t rr_srvsnap_stage_add(const rr_server_group_t *g, rr_snapshot_t *s)
 {
 	add_ctx_t a;
 
-	if (srv->stage_index != s->index) {
+	if (g->stage_index != s->index) {
 		RR_LOG_ERROR("snapshot: the staged extension files are at index %llu, the snapshot "
 		             "index is %llu",
-		             (unsigned long long) srv->stage_index, (unsigned long long) s->index);
+		             (unsigned long long) g->stage_index, (unsigned long long) s->index);
 
 		return RR_ERR_CONFLICT;
 	}
 
-	a.srv = srv;
+	a.srv = g->srv;
 	a.s = s;
 
-	if (rr_srvsnap_stage_path(srv, s->index, a.root, sizeof(a.root)) != RR_OK) {
+	if (rr_srvsnap_stage_path(g, s->index, a.root, sizeof(a.root)) != RR_OK) {
 		return RR_ERR_INVALID;
 	}
 

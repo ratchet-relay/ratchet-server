@@ -452,6 +452,36 @@ static int bystander(int a, int b)
 	return i;
 }
 
+/* Change the extensions of a topic, and wait. *index is then a data log index. */
+static int change_ext(const rr_server_ext_spec_t *es, uint32_t id, uint64_t *index)
+{
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0);
+	CHECK(rr_server_topic_ext(srv[cl], es, index) == RR_OK && *index > 0);
+	return wait_topic(id, index);
+}
+
+static int put_file(const rr_server_extfile_spec_t *fs)
+{
+	int cl = cluster_leader();
+	uint64_t end = now_ms() + 20000;
+	uint64_t index = 0;
+
+	CHECK(cl >= 0);
+	CHECK(rr_server_ext_file_propose(srv[cl], fs, &index) == RR_OK);
+
+	for (int i = 0; i < NODES; i++) {
+		while (srv[i] != NULL && rr_server_cluster_applied_index(srv[i]) < index) {
+			CHECK(now_ms() < end);
+			CHECK(tick_all() == 0);
+			sleep_ms(1);
+		}
+	}
+
+	return 0;
+}
+
 static int create_topic(const char *name, uint64_t *index)
 {
 	rr_server_topic_spec_t spec = {0};
@@ -2680,15 +2710,18 @@ static int test_topic_ext(void)
 	/* Only the leader proposes. */
 	es.disable[0] = "test_leader";
 	es.disable_count = 1;
-	CHECK(rr_server_topic_ext(srv[(leader + 1) % NODES], &es, &idx) == RR_ERR_DENIED);
+
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0);
+	down = bystander(leader, cl);
+	CHECK(rr_server_topic_ext(srv[down], &es, &idx) == RR_ERR_DENIED);
 
 	/* Disable (version 2) while a node is down: it gets the entry from the log. */
-	down = (leader + 1) % NODES;
 	rr_server_destroy(srv[down]);
 	srv[down] = NULL;
-	CHECK(rr_server_topic_ext_impact(srv[leader], &es, &im) == RR_OK && im.removed == 1);
-	CHECK(rr_server_topic_ext(srv[leader], &es, &idx) == RR_OK && idx > 0);
-	CHECK(wait_applied(idx, 15000) == 0);
+	CHECK(rr_server_topic_ext_impact(srv[cl], &es, &im) == RR_OK && im.removed == 1);
+	CHECK(change_ext(&es, id, &idx) == 0);
 
 	/* The two nodes that run tell the extension that it left: was enabled, versions 1 to 2. */
 	CHECK(ext_counter(&dl, 34) == calls + NODES + (NODES - 1));
@@ -2705,9 +2738,8 @@ static int test_topic_ext(void)
 	es.enable[0] = "test_leader";
 	es.enable_count = 1;
 	es.force = true;
-	CHECK(rr_server_topic_ext(srv[leader], &es, &idx) == RR_OK && idx > 0);
+	CHECK(change_ext(&es, id, &idx) == 0);
 	es.force = false;
-	CHECK(wait_applied(idx, 15000) == 0);
 	CHECK(blob_on_running(id, 1) == 0);
 	CHECK(blob_exists(down, id) == 0);
 	CHECK(rr_server_create(&cfgs[down], &srv[down]) == RR_OK);
@@ -2721,8 +2753,7 @@ static int test_topic_ext(void)
 	es.enable_count = 0;
 	es.disable[0] = "test_leader";
 	es.disable_count = 1;
-	CHECK(rr_server_topic_ext(srv[leader], &es, &idx) == RR_OK && idx > 0);
-	CHECK(wait_applied(idx, 15000) == 0);
+	CHECK(change_ext(&es, id, &idx) == 0);
 	CHECK(blob_on_running(id, 0) == 0);
 	CHECK(blob_exists(down, id) == 1);
 	CHECK(rr_server_create(&cfgs[down], &srv[down]) == RR_OK);
@@ -2873,6 +2904,7 @@ static int test_ext_precheck(void)
 	rr_ext_manager_t *ext = NULL;
 	rr_ext_spec_t xs;
 	uint32_t id = 0;
+	uint32_t bills = 0;
 	uint64_t idx = 0;
 	int leader = -1;
 	int down;
@@ -2882,11 +2914,15 @@ static int test_ext_precheck(void)
 	CHECK(start_all() == 0);
 	CHECK(wait_leader(&leader) == 0);
 
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0);
+
 	for (int t = 0; t < 200; t++) {
 		int known = 0;
 
 		for (int i = 0; i < NODES; i++) {
-			known += rr_server_ext_node_state(srv[leader], node_id_of(i), "test_leader") == 1;
+			known += rr_server_ext_node_state(srv[cl], node_id_of(i), "test_leader") == 1;
 		}
 
 		if (known == NODES) {
@@ -2901,43 +2937,40 @@ static int test_ext_precheck(void)
 	CHECK(wait_applied(idx, 15000) == 0);
 	es.enable[0] = "test_leader";
 	es.enable_count = 1;
-	CHECK(rr_server_topic_ext(srv[leader], &es, &idx) == RR_OK && idx > 0);
-	CHECK(wait_applied(idx, 15000) == 0);
+	CHECK(change_ext(&es, id, &idx) == 0);
 
 	/* One member is silent for 3 s and becomes unknown. */
-	down = (leader + 1) % NODES;
+	down = bystander(leader, cl);
 	rr_server_destroy(srv[down]);
 	srv[down] = NULL;
 	tick_for(3500);
 
 	/* A name that is already enabled needs no check. */
 	es.expected_version = 2;
-	CHECK(rr_server_topic_ext(srv[leader], &es, &idx) == RR_OK && idx == 0);
+	CHECK(rr_server_topic_ext(srv[cl], &es, &idx) == RR_OK && idx == 0);
 
 	spec.name = "bills";
 	spec.extensions[0] = "test_leader";
 	spec.extension_count = 1;
-	CHECK(rr_server_topic_create(srv[cluster_leader()], &spec, &id, &idx) == RR_ERR_EXT_MISSING);
-	CHECK(rr_server_topic_find(srv[leader], "bills", &id) == RR_ERR_NOT_FOUND);
+	CHECK(rr_server_topic_create(srv[cluster_leader()], &spec, &bills, &idx) == RR_ERR_EXT_MISSING);
+	CHECK(rr_server_topic_find(srv[leader], "bills", &bills) == RR_ERR_NOT_FOUND);
 	spec.force = true;
-	CHECK(new_topic(&spec, &id, &idx) == 0);
+	CHECK(new_topic(&spec, &bills, &idx) == 0);
 	CHECK(wait_applied(idx, 15000) == 0);
 
 	/* Disable needs no check. Enable again is refused, and forced it goes through. */
 	es.enable_count = 0;
 	es.disable[0] = "test_leader";
 	es.disable_count = 1;
-	CHECK(rr_server_topic_ext(srv[leader], &es, &idx) == RR_OK && idx > 0);
-	CHECK(wait_applied(idx, 15000) == 0);
+	CHECK(change_ext(&es, id, &idx) == 0);
 	es.expected_version = 3;
 	es.disable_count = 0;
 	es.enable[0] = "test_leader";
 	es.enable_count = 1;
-	CHECK(rr_server_topic_ext_impact(srv[leader], &es, &im) == RR_ERR_EXT_MISSING);
-	CHECK(rr_server_topic_ext(srv[leader], &es, &idx) == RR_ERR_EXT_MISSING && idx == 0);
+	CHECK(rr_server_topic_ext_impact(srv[cl], &es, &im) == RR_ERR_EXT_MISSING);
+	CHECK(rr_server_topic_ext(srv[cl], &es, &idx) == RR_ERR_EXT_MISSING && idx == 0);
 	es.force = true;
-	CHECK(rr_server_topic_ext(srv[leader], &es, &idx) == RR_OK && idx > 0);
-	CHECK(wait_applied(idx, 15000) == 0);
+	CHECK(change_ext(&es, id, &idx) == 0);
 
 	/* The member that was silent catches up from the log. */
 	CHECK(rr_server_create(&cfgs[down], &srv[down]) == RR_OK);
@@ -3222,17 +3255,14 @@ static int test_join_state(void)
 	es.enable[0] = "test_leader";
 	es.enable_count = 1;
 	es.force = true;
-	CHECK(rr_server_topic_ext(srv[leader], &es, &idx) == RR_OK && idx > 0);
-	CHECK(wait_applied(idx, 15000) == 0);
+	CHECK(change_ext(&es, topic_id, &idx) == 0);
 	fs.data = one;
 	fs.len = sizeof(one);
-	CHECK(rr_server_ext_file_propose(srv[leader], &fs, &idx) == RR_OK);
-	CHECK(wait_applied(idx, 15000) == 0);
+	CHECK(put_file(&fs) == 0);
 	fs.expected_version = 1;
 	fs.data = two;
 	fs.len = sizeof(two);
-	CHECK(rr_server_ext_file_propose(srv[leader], &fs, &idx) == RR_OK);
-	CHECK(wait_applied(idx, 15000) == 0);
+	CHECK(put_file(&fs) == 0);
 	CHECK(blob_exists(leader, topic_id));
 	CHECK(wait_applied(last, 15000) == 0);
 	CHECK(tick_ms(500) == 0);
@@ -3529,6 +3559,12 @@ static int set_inflight(int cl, uint64_t n, uint64_t last)
  */
 static int test_join_cluster_snapshot(void)
 {
+	static uint8_t big[4u << 20];
+	rr_server_extfile_spec_t fs = {
+	    .ext = "alpha", .name = "schemas", .data = big, .len = sizeof(big)};
+	uint32_t version = 0;
+	uint8_t *got = NULL;
+	size_t len = 0;
 	uint64_t last = 0;
 	size_t count = 0;
 	int leader = -1;
@@ -3554,6 +3590,9 @@ static int test_join_cluster_snapshot(void)
 	int cl = cluster_leader();
 
 	CHECK(cl >= 0);
+	/* One entry that is larger than a log file. */
+	memset(big, 7, sizeof(big));
+	CHECK(put_file(&fs) == 0);
 	CHECK(set_inflight(cl, 200, 20) == 0);
 
 	uint64_t end = now_ms() + 20000;
@@ -3575,6 +3614,9 @@ static int test_join_cluster_snapshot(void)
 
 	CHECK(first_group_index(3, 0) > 1);
 	CHECK(joiner_saved_itself(0) == 0);
+	CHECK(rr_server_ext_file_get(srv[3], "alpha", "schemas", &version, &got, &len) == RR_OK);
+	CHECK(version == 1 && len == sizeof(big) && memcmp(got, big, len) == 0);
+	rr_free(got);
 
 	/* It follows the log after the snapshot, and keeps the state after a restart of every node. */
 	CHECK(set_inflight(cl, 1, 33) == 0);

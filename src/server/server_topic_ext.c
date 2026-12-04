@@ -12,7 +12,7 @@ _Static_assert(RR_SERVER_TOPIC_EXTS_MAX == RR_TOPIC_EXTS_MAX, "the server limit 
 static bool ext_pending(const struct rr_server *srv, uint32_t topic_id)
 {
 	return srv->ext_topic_id == topic_id &&
-	       srv->ext_index > rr_consensus_applied_index(srv->data.consensus);
+	       srv->ext_index > rr_consensus_applied_index(srv->cluster.consensus);
 }
 
 rr_status_t rr_server_ext_row(const char *name, rr_topic_ext_t *out)
@@ -59,7 +59,7 @@ static int find_name(const rr_topic_def_t *def, const char *name)
 static rr_status_t check(rr_server_t *srv, const rr_server_ext_spec_t *spec,
                          rr_ext_change_t *change, rr_server_ext_impact_t *out)
 {
-	if (!rr_consensus_is_leader(srv->data.consensus)) {
+	if (!rr_consensus_is_leader(srv->cluster.consensus)) {
 		return RR_ERR_DENIED;
 	}
 
@@ -69,7 +69,11 @@ static rr_status_t check(rr_server_t *srv, const rr_server_ext_spec_t *spec,
 		return RR_ERR_INVALID;
 	}
 
-	rr_apply_t *a = srv->data.replay.apply;
+	if (!rr_srvtopic_table_ready(srv)) {
+		return RR_ERR_TIMEOUT;
+	}
+
+	rr_apply_t *a = srv->cluster.replay.apply;
 	rr_topic_def_t def;
 	uint32_t topic_id = 0;
 
@@ -85,7 +89,7 @@ static rr_status_t check(rr_server_t *srv, const rr_server_ext_spec_t *spec,
 		}
 	}
 
-	if (rr_server_topic_dropping(srv, topic_id) || ext_pending(srv, topic_id)) {
+	if (rr_srvtopic_drop_pending(srv, topic_id) || ext_pending(srv, topic_id)) {
 		return RR_ERR_TIMEOUT;
 	}
 
@@ -196,8 +200,8 @@ rr_status_t rr_server_topic_ext(rr_server_t *srv, const rr_server_ext_spec_t *sp
 		return RR_ERR_INVALID;
 	}
 
-	st = rr_consensus_propose(srv->data.consensus, RR_TXLOG_TOPIC_EXT, size, fill_payload, &change,
-	                          index);
+	st = rr_consensus_propose(srv->cluster.consensus, RR_TXLOG_TOPIC_EXT, size, fill_payload,
+	                          &change, index);
 
 	if (st != RR_OK) {
 		*index = 0;
@@ -221,7 +225,7 @@ rr_status_t rr_server_topic_ext_blob(struct rr_server *srv, const char *ext, con
 
 	*index = 0;
 
-	if (!rr_consensus_is_leader(srv->data.consensus)) {
+	if (!rr_consensus_is_leader(srv->cluster.consensus)) {
 		return RR_ERR_DENIED;
 	}
 
@@ -233,12 +237,16 @@ rr_status_t rr_server_topic_ext_blob(struct rr_server *srv, const char *ext, con
 		return RR_ERR_LIMIT;
 	}
 
-	if (rr_apply_find_topic_name(srv->data.replay.apply, topic, &id) != RR_OK ||
-	    rr_apply_topic_def(srv->data.replay.apply, id, &def) != RR_OK) {
+	if (!rr_srvtopic_table_ready(srv)) {
+		return RR_ERR_TIMEOUT;
+	}
+
+	if (rr_apply_find_topic_name(srv->cluster.replay.apply, topic, &id) != RR_OK ||
+	    rr_apply_topic_def(srv->cluster.replay.apply, id, &def) != RR_OK) {
 		return RR_ERR_NOT_FOUND;
 	}
 
-	if (rr_server_topic_dropping(srv, id) || ext_pending(srv, id)) {
+	if (rr_srvtopic_drop_pending(srv, id) || ext_pending(srv, id)) {
 		return RR_ERR_TIMEOUT;
 	}
 
@@ -280,7 +288,7 @@ rr_status_t rr_server_topic_ext_blob(struct rr_server *srv, const char *ext, con
 		return RR_ERR_INVALID;
 	}
 
-	rr_status_t st = rr_consensus_propose(srv->data.consensus, RR_TXLOG_TOPIC_EXT, size,
+	rr_status_t st = rr_consensus_propose(srv->cluster.consensus, RR_TXLOG_TOPIC_EXT, size,
 	                                      fill_payload, &change, index);
 
 	if (st != RR_OK) {

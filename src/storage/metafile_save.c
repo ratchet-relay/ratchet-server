@@ -157,7 +157,7 @@ static rr_status_t encoded_size(const rr_meta_t *m, size_t *out)
 		         RR_META_TOPIC_RETENTION_BYTES + 16u * (uint64_t) t->partition_count;
 
 		for (size_t j = 0; j < t->ext_count; j++) {
-			total += 2u + strlen(t->exts[j].name);
+			total += 6u + strlen(t->exts[j].name);
 		}
 
 		if (total > RR_META_MAX_BYTES) {
@@ -252,8 +252,9 @@ static void encode(const rr_meta_t *m, uint8_t *buf, size_t size)
 
 			p[0] = t->exts[j].flags;
 			p[1] = (uint8_t) n;
-			memcpy(p + 2, t->exts[j].name, n);
-			p += 2 + n;
+			rr_put_le32(p + 2, t->exts[j].blob_version);
+			memcpy(p + 6, t->exts[j].name, n);
+			p += 6 + n;
 		}
 
 		for (uint32_t j = 0; j < t->partition_count; j++) {

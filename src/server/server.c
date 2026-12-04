@@ -90,7 +90,17 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 	srv->cfg = *cfg;
 	srv->data.srv = srv;
 	srv->data.id = RR_SERVER_GROUP_ID;
-	rr_srvsnap_stage_wipe(srv);
+	srv->cluster.srv = srv;
+	srv->cluster.id = RR_SERVER_CLUSTER_GROUP_ID;
+
+	if (cfg->global.datadir[0] != '\0') {
+		snprintf(srv->data.files_dir, sizeof(srv->data.files_dir), "%s", cfg->global.datadir);
+		snprintf(srv->cluster.files_dir, sizeof(srv->cluster.files_dir), "%s/cluster",
+		         cfg->global.datadir);
+	}
+
+	rr_srvsnap_stage_wipe(&srv->data);
+	rr_srvsnap_stage_wipe(&srv->cluster);
 
 	rr_status_t st = init_wake(srv);
 

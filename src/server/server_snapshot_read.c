@@ -63,10 +63,12 @@ static rr_status_t read_data(const struct rr_server *srv, const rr_snapshot_t *s
 	size_t got = 0;
 	rr_file_t f;
 	char root[RR_PATH_MAX + 64];
+	const rr_server_group_t *g =
+	    s->group_id == RR_SERVER_CLUSTER_GROUP_ID ? &srv->cluster : &srv->data;
 	bool staged = (s->files[i].flags & RR_SNAPSHOT_FILE_STAGED) != 0;
 
 	if (staged
-	        ? rr_srvsnap_stage_path(srv, s->index, root, sizeof(root)) != RR_OK
+	        ? rr_srvsnap_stage_path(g, s->index, root, sizeof(root)) != RR_OK
 			: snprintf(root, sizeof(root), "%s", srv->cfg.global.data_dir) >= (int) sizeof(root)) {
 		return RR_ERR_INVALID;
 	}

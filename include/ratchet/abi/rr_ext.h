@@ -135,8 +135,8 @@ typedef struct rr_ext_setting_def {
  * with the frame EXT_COMMAND. The server checks the right of the principal first: the action that
  * the op declares, on the topic name for a TOPIC op, or on "*" for a GLOBAL op. A TOPIC op gets a
  * topic that has enabled the extension. A GLOBAL op gets an empty topic. The handler runs on the
- * leader, on the thread of the client connection, and may block for a short time. It must not log
- * the body, which can hold payload data.
+ * cluster leader, on the thread of the client connection, and may block for a short time. It must
+ * not log the body, which can hold payload data.
  */
 #define RR_EXT_CMD_TOPIC 1u
 #define RR_EXT_CMD_GLOBAL 2u
@@ -280,18 +280,18 @@ typedef struct rr_ext_host {
 	int (*register_command)(void *host_ctx, const rr_ext_command_def_t *def);
 
 	/*
-	 * Only inside a command handler of a TOPIC op, on the leader. Replaces the blob that the topic
-	 * stores for this extension, on every node, and waits until the change is applied. The change
-	 * is refused with RR_EXT_PROPOSE_CONFLICT unless expected_version is the current extension
-	 * version of the topic. *new_version is the version after the change. A blob has at most 4 MB.
-	 * Returns 0 or a RR_EXT_PROPOSE_* code.
+	 * Only inside a command handler of a TOPIC op. Replaces the blob that the topic stores for this
+	 * extension, on every node, and waits until the change is applied. The change is refused with
+	 * RR_EXT_PROPOSE_CONFLICT unless expected_version is the current extension version of the
+	 * topic. *new_version is the version after the change. A blob has at most 4 MB. Returns 0 or a
+	 * RR_EXT_PROPOSE_* code.
 	 */
 	int (*propose_blob)(void *host_ctx, uint32_t expected_version, const void *blob, size_t len,
 	                    uint32_t *new_version);
 
 	/*
-	 * Only inside a command handler of a TOPIC op, on the leader. Reads the blob that the topic
-	 * stores for this extension. *blob comes from alloc: free it with release. It is NULL when *len
+	 * Only inside a command handler of a TOPIC op. Reads the blob that the topic stores for this
+	 * extension. *blob comes from alloc: free it with release. It is NULL when *len
 	 * is 0. *version is the extension version of the topic: pass it to propose_blob. Returns 0 or a
 	 * RR_EXT_PROPOSE_* code.
 	 */
@@ -354,9 +354,9 @@ typedef struct rr_ext_host {
 	/*
 	 * Replicated (global) files, the same on every node. Only inside a command handler, or on a
 	 * thread that thread_start made: any other thread (a hook on the Raft thread) gets
-	 * RR_EXT_FILE_CONTEXT. file_write_global and file_remove_global need the leader and wait for
-	 * the commit: they return 0 and set *new_version (after a remove, the version that the next
-	 * write must pass as expected_version), or a RR_EXT_FILE_* code (NOT_LEADER, CONFLICT when
+	 * RR_EXT_FILE_CONTEXT. file_write_global and file_remove_global need the cluster leader and
+	 * wait for the commit: they return 0 and set *new_version (after a remove, the version that the
+	 * next write must pass as expected_version), or a RR_EXT_FILE_* code (NOT_LEADER, CONFLICT when
 	 * expected_version is not the current version, QUOTA, TOO_BIG, BUSY, INVALID). A new file has
 	 * version 0, so pass expected_version 0 to create it. The name rules are those of the local
 	 * files. file_load_global reads the copy of this node: *data comes from alloc (free it with

@@ -292,8 +292,13 @@ static void answer_ext(struct rr_server *srv, client_req_t *req);
 static bool pending_applied(const struct rr_server *srv, const client_req_t *req)
 {
 	if (req->type == RR_NET_FRAME_TOPIC_CREATE || req->type == RR_NET_FRAME_TOPIC_DROP ||
-	    req->type == RR_NET_FRAME_TOPIC_ALTER) {
+	    req->type == RR_NET_FRAME_TOPIC_ALTER || req->type == RR_NET_FRAME_TOPIC_EXT ||
+	    req->type == RR_SRVCL_EXT_PROPOSE) {
 		return rr_server_topic_settled(srv, req->index, req->topic_id);
+	}
+
+	if (req->type == RR_SRVCL_EXT_FILE) {
+		return rr_consensus_applied_index(srv->cluster.consensus) >= req->index;
 	}
 
 	return rr_consensus_applied_index(srv->data.consensus) >= req->index;
@@ -706,6 +711,12 @@ static void handle_topic_ext(struct rr_server *srv, client_req_t *req)
 
 	if (st == RR_OK && req->index == 0) {
 		ext_reply(req->reply, m.request_id, 0, 0, req->ext_impact.ext_version, &req->ext_impact);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
+	if (st == RR_ERR_DENIED) {
+		rr_srvcl_redirect_group(&srv->cluster, m.request_id, req->reply);
 		rr_srvcl_complete(srv, req);
 		return;
 	}

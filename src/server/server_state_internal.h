@@ -97,6 +97,9 @@ typedef struct rr_server_group {
 	struct rr_server *srv; /* the server that owns this group */
 	uint32_t id;
 	char dir[RR_PATH_MAX + 16]; /* <txlog_dir>/<group id>: the log and meta.mta */
+	/* Where the group keeps its extension blobs and files: <datadir> or <datadir>/cluster. */
+	char files_dir[RR_PATH_MAX + 16];
+	uint64_t stage_index; /* the checkpoint index of the newest staged extension files */
 	rr_txlog_t *log;
 	rr_replay_result_t replay; /* the apply step and the saved state */
 	rr_flusher_t *flusher;
@@ -140,6 +143,7 @@ struct rr_server {
 	/* Data leader: how far the data group follows the topic table (server_topic_follow.c). */
 	uint64_t follow_term;
 	uint64_t follow_index; /* log index of the last ATTACH or DETACH proposed, 0 for none */
+	uint64_t follow_retry_us; /* no follow step before this time, 0 for none */
 	uint64_t follow_epoch; /* 1 + the epoch of the table that the data group equals, 0 for none */
 	uint64_t detach_index;       /* log index of the last DETACH proposed here, 0 for none */
 	uint64_t drop_index;         /* log index of the last TOPIC_DETACH proposed here, 0 for none */
@@ -257,7 +261,6 @@ struct rr_server {
 	uint32_t read_cap;
 
 	uint64_t last_checkpoint_us; /* Raft thread. 0 until the first tick */
-	uint64_t stage_index; /* the checkpoint index of the newest staged extension files */
 
 	/* The Raft loop sleeps on wake_cv. The flusher done callback and stop signal it. */
 	rr_mutex_t wake_mu;
@@ -628,6 +631,11 @@ const uint8_t *rr_server_files_kek(const struct rr_server *srv);
  * no key. */
 rr_status_t rr_server_topic_kek(const struct rr_server *srv, bool encrypted, const uint8_t **kek);
 rr_status_t rr_server_ext_blob_remove(void *ctx, uint32_t topic_id, const char *ext_name);
+
+/* The same ops for the cluster group, which keeps its own copy of each blob. */
+rr_status_t rr_server_cluster_blob_write(void *ctx, uint32_t topic_id, bool encrypted,
+                                         const char *ext_name, const uint8_t *blob, size_t len);
+rr_status_t rr_server_cluster_blob_remove(void *ctx, uint32_t topic_id, const char *ext_name);
 rr_status_t rr_server_ext_blob_read(void *ctx, uint32_t topic_id, bool encrypted,
                                     const char *ext_name, uint8_t **blob, size_t *len);
 

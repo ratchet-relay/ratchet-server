@@ -305,7 +305,7 @@ static int test_ext(void)
 	CHECK(rrc_last_server_error(f) == RRC_SRV_EXT_MISSING);
 	CHECK(rrc_topic_ext(f, "orders", &ch, 0, NULL) == RRC_ERR_SERVER);
 	CHECK(rrc_last_server_error(f) == RRC_SRV_EXT_MISSING);
-	CHECK(rrc_peer_port(f) == tc_ports[tc_leader()]);
+	CHECK(rrc_peer_port(f) == tc_ports[tc_cluster_leader()]);
 
 	CHECK(rrc_topic_ext(f, "nothing", &ch, 1, NULL) == RRC_ERR_SERVER);
 	CHECK(rrc_last_server_error(f) == RRC_SRV_UNKNOWN_TOPIC);
@@ -390,7 +390,7 @@ static int test_ext_call(void)
 	CHECK(rrc_connect(&o, &u) == RRC_OK);
 	CHECK(rrc_ext_call(u, "test_cmds", "echo", "ec_orders", "hello", 5, &reply, &reply_len, &res) ==
 	      RRC_OK);
-	CHECK(rrc_peer_port(u) == tc_ports[tc_leader()]);
+	CHECK(rrc_peer_port(u) == tc_ports[tc_cluster_leader()]);
 	CHECK(res.code == 0 && res.text[0] == '\0' && reply_len == 5 && memcmp(reply, "hello", 5) == 0);
 	rrc_ext_free(reply);
 

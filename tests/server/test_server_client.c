@@ -1861,8 +1861,8 @@ static int test_ext_command(void)
 
 		CHECK(gfile_call(&admin, 40, "gput", 0, "g1", 5, &ok) == 0);
 		CHECK(ok.code == 0 && ok.reply_len == 4 && ok.reply[0] == 1);
-		CHECK(rr_extfile_read(ROOT "/n1", "test_cmds", "g1", &version, NULL, &data, &data_len) ==
-		      RR_OK);
+		CHECK(rr_extfile_read(ROOT "/n1/cluster", "test_cmds", "g1", &version, NULL, &data,
+		                      &data_len) == RR_OK);
 		CHECK(version == 1 && data_len == 5 && memcmp(data, "qqqqq", 5) == 0);
 		rr_free(data);
 
@@ -1987,11 +1987,12 @@ static int test_ext_sealed(void)
 	CHECK(data_len == 3 && memcmp(data, "abc", 3) == 0);
 	rr_free(data);
 	CHECK(rr_extblob_read(ROOT "/n1", id, "test_cmds", NULL, &data, &data_len) == RR_ERR_INVALID);
-	CHECK(rr_extfile_read(ROOT "/n1", "test_cmds", "g1", &version, kek, &data, &data_len) == RR_OK);
+	CHECK(rr_extfile_read(ROOT "/n1/cluster", "test_cmds", "g1", &version, kek, &data, &data_len) ==
+	      RR_OK);
 	CHECK(data_len == 5 && memcmp(data, "qqqqq", 5) == 0);
 	rr_free(data);
-	CHECK(rr_extfile_read(ROOT "/n1", "test_cmds", "g1", &version, NULL, &data, &data_len) ==
-	      RR_ERR_INVALID);
+	CHECK(rr_extfile_read(ROOT "/n1/cluster", "test_cmds", "g1", &version, NULL, &data,
+	                      &data_len) == RR_ERR_INVALID);
 
 	rrt_client_close(&admin);
 	stop_nodes(1);
@@ -4208,7 +4209,6 @@ static int test_topic_ext_force(void)
 {
 	rr_ext_manager_t *m = NULL;
 	rrt_client_t admin;
-	rrt_client_t creator;
 	reply_t r;
 	uint16_t leader_port = 0;
 	uint32_t id = 0;
@@ -4253,24 +4253,22 @@ static int test_topic_ext_force(void)
 	srv[down] = NULL;
 	sleep_ms(3600);
 
-	CHECK(connect_as(&admin, leader_port, "admin") == 0);
-	CHECK(connect_as(&creator, create_port, "admin") == 0);
+	CHECK(connect_as(&admin, create_port, "admin") == 0);
 	CHECK(ext_change(&admin, 2, "events", 1, 0, "test_veto", NULL, &r) == 0);
 	CHECK(is_error(&r, 2, RR_NET_ERR_EXT_MISSING));
 	CHECK(ext_change(&admin, 3, "events", 1, RR_NET_EXT_DRY_RUN, "test_veto", NULL, &r) == 0);
 	CHECK(is_error(&r, 3, RR_NET_ERR_EXT_MISSING));
-	CHECK(create_ext(&creator, 4, "audit", "test_veto", 0, &r) == 0);
+	CHECK(create_ext(&admin, 4, "audit", "test_veto", 0, &r) == 0);
 	CHECK(is_error(&r, 4, RR_NET_ERR_EXT_MISSING));
 
 	CHECK(ext_change(&admin, 5, "events", 1, RR_NET_EXT_FORCE, "test_veto", NULL, &r) == 0);
 	CHECK(is_ext_ok(&r, 5, 0, 1, 2, 1, 0, 1));
-	CHECK(create_ext(&creator, 6, "audit", "test_veto", 1, &r) == 0 && is_ok(&r, 6, &id));
+	CHECK(create_ext(&admin, 6, "audit", "test_veto", 1, &r) == 0 && is_ok(&r, 6, &id));
 
 	/* A disable needs no check. */
 	CHECK(ext_change(&admin, 7, "events", 2, 0, NULL, "test_veto", &r) == 0);
 	CHECK(is_ext_ok(&r, 7, 0, 1, 3, 0, 1, 0));
 
-	rrt_client_close(&creator);
 	rrt_client_close(&admin);
 	stop_nodes(NODES);
 	rr_ext_unload(m);

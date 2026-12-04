@@ -1,8 +1,18 @@
 #include <stdio.h>
 
 #include "ratchet/core/log.h"
+#include "ratchet/storage/extblob.h"
 #include "server_snapshot_internal.h"
 #include "server_state_internal.h"
+
+static rr_status_t drop_blobs(void *ctx, const rr_topic_def_t *def, rr_segment_t *const *segments)
+{
+	const struct rr_server *srv = ctx;
+
+	RR_UNUSED(segments);
+
+	return rr_extblob_remove_topic(srv->cluster.files_dir, def->topic_id);
+}
 
 rr_status_t rr_server_cluster_open(struct rr_server *srv)
 {
@@ -48,7 +58,14 @@ rr_status_t rr_server_cluster_open(struct rr_server *srv)
 		return st;
 	}
 
-	rr_apply_topic_ops_t topic_ops = {.definitions_only = true};
+	rr_apply_topic_ops_t topic_ops = {.definitions_only = true,
+	                                  .drop = drop_blobs,
+	                                  .ext_blob_write = rr_server_cluster_blob_write,
+	                                  .ext_blob_remove = rr_server_cluster_blob_remove,
+	                                  .file_version = rr_server_ext_file_version,
+	                                  .file_write = rr_server_ext_file_write,
+	                                  .file_remove = rr_server_ext_file_remove,
+	                                  .ctx = srv};
 	rr_replay_config_t rcfg = {0};
 
 	rcfg.log = g->log;
@@ -125,6 +142,8 @@ rr_status_t rr_server_cluster_install(struct rr_server *srv, const char *staging
 	}
 
 	srv->follow_epoch = 0;
+	/* The hooks of a topic may need a global file that only now arrived. */
+	rr_apply_ext_restore(srv->data.replay.apply);
 	rr_server_settings_live(srv);
 	rr_srvsnap_members(&g->replay.meta, members, max, count);
 
@@ -155,10 +174,15 @@ rr_status_t rr_server_cluster_checkpoint(struct rr_server *srv)
 		return RR_OK;
 	}
 
-	st = rr_consensus_set_snapshot(g->consensus, index, rr_consensus_applied_term(g->consensus));
+	st = rr_srvsnap_stage(g, index);
+
+	if (st == RR_OK) {
+		st =
+		    rr_consensus_set_snapshot(g->consensus, index, rr_consensus_applied_term(g->consensus));
+	}
 
 	if (st != RR_OK) {
-		RR_LOG_WARN("cannot set the snapshot index %llu of the cluster group, status %d",
+		RR_LOG_WARN("cannot stage or set the snapshot index %llu of the cluster group, status %d",
 		            (unsigned long long) index, (int) st);
 	}
 

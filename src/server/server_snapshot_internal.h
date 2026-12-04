@@ -15,7 +15,7 @@ struct rr_server_group;
 
 /*
  * The public snapshot calls (server.h, snapshot.h) for any group. Those of the cluster group carry
- * only its meta.mta. Raft thread.
+ * its meta.mta and its extension files. Raft thread.
  */
 rr_status_t rr_srvsnap_build(struct rr_server_group *g, rr_snapshot_t *out);
 rr_status_t rr_srvsnap_acquire(struct rr_server_group *g, const rr_snapshot_t **out);
@@ -57,9 +57,10 @@ rr_status_t rr_srvsnap_add_file(rr_snapshot_t *s, const char *rel, uint64_t leng
                                 const uint8_t *dek);
 
 /*
- * The staged copy of the replicated extension files at a checkpoint index: hard links in
- * <datadir>/snapshot-stage/<index>/, with the layout of <datadir>/extensions/. A write of a blob or
- * a global file replaces the file, so a link keeps the bytes of the checkpoint. Raft thread.
+ * The staged copy of the extension files of a group at a checkpoint index: hard links in
+ * <files_dir>/snapshot-stage/<index>/, with the layout of <files_dir>/extensions/. A write of a
+ * blob or a global file replaces the file, so a link keeps the bytes of the checkpoint. Raft
+ * thread.
  *
  * stage: link the files for index and delete older stages, except the one that the held manifest
  * uses. A failure leaves the previous stage in place. Nothing is created when there are no files.
@@ -69,14 +70,14 @@ rr_status_t rr_srvsnap_add_file(rr_snapshot_t *s, const char *rel, uint64_t leng
  * clean: delete every stage except the newest and the held one.
  * path: the folder of the stage of index.
  */
-rr_status_t rr_srvsnap_stage(struct rr_server *srv, uint64_t index);
+rr_status_t rr_srvsnap_stage(struct rr_server_group *g, uint64_t index);
 /* Delete a file, or a folder with everything in it. Missing is fine. */
 void rr_srvsnap_remove_tree(char *path);
 
-rr_status_t rr_srvsnap_stage_add(const struct rr_server *srv, rr_snapshot_t *s);
-void rr_srvsnap_stage_wipe(struct rr_server *srv);
-void rr_srvsnap_stage_clean(struct rr_server *srv);
-rr_status_t rr_srvsnap_stage_path(const struct rr_server *srv, uint64_t index, char *out,
+rr_status_t rr_srvsnap_stage_add(const struct rr_server_group *g, rr_snapshot_t *s);
+void rr_srvsnap_stage_wipe(struct rr_server_group *g);
+void rr_srvsnap_stage_clean(struct rr_server_group *g);
+rr_status_t rr_srvsnap_stage_path(const struct rr_server_group *g, uint64_t index, char *out,
                                   size_t cap);
 
 #endif

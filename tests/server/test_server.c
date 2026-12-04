@@ -15,6 +15,7 @@
 #include "ratchet/format/block.h"
 #include "ratchet/format/crc32c.h"
 #include "ratchet/format/drop_payload.h"
+#include "ratchet/format/ext_payload.h"
 #include "ratchet/format/file_header.h"
 #include "ratchet/format/setting_payload.h"
 #include "ratchet/format/topic_payload.h"
@@ -242,6 +243,22 @@ static int run_to(rr_server_t *srv, uint64_t index)
 	return 0;
 }
 
+/* Tick until the cluster group has applied index. */
+static int run_cluster(rr_server_t *srv, uint64_t index)
+{
+	uint64_t start = 0;
+	uint64_t now = 0;
+
+	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
+
+	while (rr_server_cluster_applied_index(srv) < index) {
+		CHECK(rr_server_tick(srv) == RR_OK);
+		CHECK(rr_clock_monotonic_us(&now) == RR_OK && now - start < 5000000u);
+	}
+
+	return 0;
+}
+
 /* Run until the topic change of the cluster log entry has reached the data group. */
 static int run_topic(rr_server_t *srv, uint64_t index, uint32_t id)
 {
@@ -422,6 +439,137 @@ static int follow_drops_first(void)
 	return 0;
 }
 
+static int same_blob(const char *base, uint32_t id, const char *ext, uint8_t fill, size_t want)
+{
+	uint8_t *got = NULL;
+	size_t len = 0;
+
+	CHECK(rr_extblob_read(base, id, ext, NULL, &got, &len) == RR_OK);
+	CHECK(len == want && got[0] == fill && got[len - 1] == fill);
+	rr_free(got);
+	return 0;
+}
+
+/* Two blobs change before the data group follows: it takes one change at a time. */
+static int follow_blobs(void)
+{
+	enum { BLOB = 1000 };
+
+	static rr_config_t cfg;
+	static uint8_t blob[BLOB];
+	static uint8_t payload[BLOB + 4096];
+	static const char *const names[2] = {"alpha", "beta"};
+	rr_server_topic_spec_t spec = {.name = "orders", .partition_count = 1};
+	rr_server_t *srv = NULL;
+	uint64_t index = 0;
+	uint32_t id = 0;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(&cfg, false);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(rr_server_topic_create(srv, &spec, &id, &index) == RR_OK);
+	CHECK(run_topic(srv, index, id) == 0);
+
+	for (uint32_t i = 0; i < 2; i++) {
+		rr_ext_change_t c = {.topic_id = id, .expected_version = i + 1u, .topic_name = "orders"};
+		size_t len = 0;
+
+		memset(blob, (int) i + 1, sizeof(blob));
+
+		for (uint32_t k = 0; k <= i; k++) {
+			snprintf(c.rows[k].ext.name, sizeof(c.rows[k].ext.name), "%s", names[k]);
+			c.rows[k].ext.flags = k < i ? RR_TOPIC_EXT_KEEP_BLOB : 0;
+			c.rows[k].blob = k < i ? NULL : blob;
+			c.rows[k].blob_len = k < i ? 0 : BLOB;
+			c.count++;
+		}
+
+		CHECK(rr_ext_change_size(&c) <= sizeof(payload));
+		CHECK(rr_ext_change_encode(&c, payload, &len) == RR_OK);
+		CHECK(rr_server_test_propose(srv, 0, RR_TXLOG_TOPIC_EXT, payload, len, &index) == RR_OK);
+	}
+
+	CHECK(run_topic(srv, index, id) == 0);
+
+	for (uint32_t i = 0; i < 2; i++) {
+		CHECK(same_blob(cfg.global.datadir, id, names[i], (uint8_t) (i + 1u), BLOB) == 0);
+		CHECK(same_blob(ROOT "/cluster", id, names[i], (uint8_t) (i + 1u), BLOB) == 0);
+	}
+
+	/* A drop deletes both copies. */
+	CHECK(rr_server_topic_drop(srv, "orders", &index) == RR_OK);
+	CHECK(run_topic(srv, index, id) == 0);
+
+	for (uint32_t i = 0; i < 2; i++) {
+		uint8_t *got = NULL;
+		size_t len = 0;
+
+		CHECK(rr_extblob_read(ROOT, id, names[i], NULL, &got, &len) == RR_ERR_NOT_FOUND);
+		CHECK(rr_extblob_read(ROOT "/cluster", id, names[i], NULL, &got, &len) == RR_ERR_NOT_FOUND);
+	}
+
+	rr_server_destroy(srv);
+	return 0;
+}
+
+/* The cluster copy of a blob is lost: that topic waits, and a later topic still opens. */
+static int follow_unreadable(void)
+{
+	static rr_config_t cfg;
+	static const uint8_t blob[4] = {1, 2, 3, 4};
+	uint8_t payload[512];
+	rr_server_topic_spec_t spec = {.name = "orders", .partition_count = 1};
+	rr_server_t *srv = NULL;
+	uint64_t index = 0;
+	uint32_t id = 0;
+	uint32_t other = 0;
+	size_t len = 0;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(&cfg, false);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(rr_server_topic_create(srv, &spec, &id, &index) == RR_OK);
+	CHECK(run_topic(srv, index, id) == 0);
+
+	/* One blob follows per tick, so the second one is not read yet when both are applied. */
+	for (uint32_t i = 0; i < 2; i++) {
+		rr_ext_change_t c = {.topic_id = id, .expected_version = i + 1u, .topic_name = "orders"};
+
+		for (uint32_t k = 0; k <= i; k++) {
+			snprintf(c.rows[k].ext.name, sizeof(c.rows[k].ext.name), "%s",
+			         k == 0 ? "alpha" : "beta");
+			c.rows[k].ext.flags = k < i ? RR_TOPIC_EXT_KEEP_BLOB : 0;
+			c.rows[k].blob = k < i ? NULL : blob;
+			c.rows[k].blob_len = k < i ? 0 : sizeof(blob);
+			c.count++;
+		}
+
+		CHECK(rr_ext_change_size(&c) <= sizeof(payload));
+		CHECK(rr_ext_change_encode(&c, payload, &len) == RR_OK);
+		CHECK(rr_server_test_propose(srv, 0, RR_TXLOG_TOPIC_EXT, payload, len, &index) == RR_OK);
+	}
+
+	while (rr_server_cluster_applied_index(srv) < index) {
+		CHECK(rr_server_tick(srv) == RR_OK);
+	}
+
+	const uint64_t changed = index;
+
+	CHECK(rr_extblob_remove(ROOT "/cluster", id, "beta") == RR_OK);
+	spec.name = "bills";
+	CHECK(rr_server_topic_create(srv, &spec, &other, &index) == RR_OK);
+	CHECK(run_topic(srv, index, other) == 0);
+	CHECK(!rr_server_topic_settled(srv, changed, id));
+
+	/* The file is back, and the change follows. */
+	CHECK(rr_extblob_write(ROOT "/cluster", id, "beta", NULL, blob, sizeof(blob)) == RR_OK);
+	CHECK(run_topic(srv, changed, id) == 0);
+	rr_server_destroy(srv);
+	return 0;
+}
+
 /* Set one cluster setting through the log, and wait until it is applied. */
 static int set_setting(rr_server_t *srv, uint16_t key, uint64_t value)
 {
@@ -527,6 +675,7 @@ static int test_cluster_group(void)
 #ifdef RR_TEST_HOOKS
 	CHECK(cluster_refuses_kind() == 0);
 	CHECK(data_refuses_kind() == 0 && follow_drops_first() == 0);
+	CHECK(follow_blobs() == 0 && follow_unreadable() == 0);
 	CHECK(settings_survive(false) == 0 && settings_survive(true) == 0);
 #endif
 	return 0;
@@ -1273,7 +1422,7 @@ static int test_topic_ext(void)
 	CHECK(rr_server_topic_ext_impact(srv, &es, &im) == RR_OK && im.removed == 1 && im.count == 0);
 	CHECK(rr_server_topic_ext(srv, &es, &index) == RR_OK && index != 0);
 	CHECK(rr_server_topic_ext(srv, &es, &other_index) == RR_ERR_TIMEOUT);
-	CHECK(run_to(srv, index) == 0);
+	CHECK(run_topic(srv, index, id) == 0);
 	version = 2;
 	CHECK(ext_state(srv, "orders", &version, &count) == 0 && version == 2 && count == 0);
 	CHECK(!file_exists(ROOT "/extensions/test_leader/topics/1/state.ext"));
@@ -1284,7 +1433,7 @@ static int test_topic_ext(void)
 	es.enable_count = 1;
 	es.expected_version = 2;
 	CHECK(rr_server_topic_ext(srv, &es, &index) == RR_OK && index != 0);
-	CHECK(run_to(srv, index) == 0);
+	CHECK(run_topic(srv, index, id) == 0);
 	version = 3;
 	CHECK(ext_state(srv, "orders", &version, &count) == 0 && version == 3 && count == 1);
 	CHECK(file_exists(ROOT "/extensions/test_leader/topics/1/state.ext"));
@@ -1295,7 +1444,7 @@ static int test_topic_ext(void)
 	es.disable_count = 1;
 	es.expected_version = 3;
 	CHECK(rr_server_topic_ext(srv, &es, &index) == RR_OK && index != 0);
-	CHECK(run_to(srv, index) == 0);
+	CHECK(run_topic(srv, index, id) == 0);
 	CHECK(!file_exists(ROOT "/extensions/test_leader/topics/1/state.ext"));
 
 	/* The set and the version survive a restart. */
@@ -1481,10 +1630,10 @@ static int test_ext_file(void)
 		other.ext = "alpha";
 		other.name = "other";
 		CHECK(rr_server_ext_file_propose(srv, &other, &second) == RR_ERR_TIMEOUT);
-		CHECK(run_to(srv, third) == 0);
+		CHECK(run_cluster(srv, third) == 0);
 	}
 
-	CHECK(run_to(srv, index) == 0);
+	CHECK(run_cluster(srv, index) == 0);
 	CHECK(rr_server_ext_file_get(srv, "alpha", "schemas", &version, &got, &len) == RR_OK);
 	CHECK(version == 1 && len == sizeof(one) && memcmp(got, one, len) == 0);
 	rr_free(got);
@@ -1496,7 +1645,7 @@ static int test_ext_file(void)
 	sp.data = two;
 	sp.len = sizeof(two);
 	CHECK(rr_server_ext_file_propose(srv, &sp, &index) == RR_OK);
-	CHECK(run_to(srv, index) == 0);
+	CHECK(run_cluster(srv, index) == 0);
 	CHECK(rr_server_ext_file_get(srv, "alpha", "schemas", &version, &got, &len) == RR_OK);
 	CHECK(version == 2 && len == sizeof(two) && memcmp(got, two, len) == 0);
 	rr_free(got);
@@ -1533,7 +1682,7 @@ static int test_ext_file(void)
 	CHECK(rr_server_ext_file_propose(srv, &sp, &second) == RR_ERR_CONFLICT);
 	sp.expected_version = 2;
 	CHECK(rr_server_ext_file_propose(srv, &sp, &index) == RR_OK);
-	CHECK(run_to(srv, index) == 0);
+	CHECK(run_cluster(srv, index) == 0);
 	CHECK(rr_server_ext_file_get(srv, "alpha", "schemas", &version, &got, &len) ==
 	      RR_ERR_NOT_FOUND);
 	sp.remove = false;
@@ -1546,7 +1695,7 @@ static int test_ext_file(void)
 	sp.expected_version = 2;
 	CHECK(rr_server_ext_file_propose(srv, &sp, &second) == RR_ERR_CONFLICT);
 	sp.expected_version = 3;
-	CHECK(rr_server_ext_file_propose(srv, &sp, &index) == RR_OK && run_to(srv, index) == 0);
+	CHECK(rr_server_ext_file_propose(srv, &sp, &index) == RR_OK && run_cluster(srv, index) == 0);
 	CHECK(rr_server_ext_file_get(srv, "alpha", "schemas", &version, &got, &len) == RR_OK);
 	CHECK(version == 4);
 	rr_free(got);

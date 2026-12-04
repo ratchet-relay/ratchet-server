@@ -157,7 +157,8 @@ typedef struct rr_apply_topic_ops {
 	rr_status_t (*file_remove)(void *ctx, const char *ext, const char *name);
 	/*
 	 * The topics are definitions only: no segments, no duplicate window and no extension hooks.
-	 * Such an apply takes no messages, and the other ops are not called.
+	 * Such an apply takes no messages. Of the other ops it calls drop, with no segments, and the
+	 * blob and file ops.
 	 */
 	bool definitions_only;
 	void *ctx;
@@ -182,6 +183,8 @@ rr_apply_ext_state_t rr_apply_ext_check(rr_apply_t *a);
  * this node, as in the apply. Apply thread only.
  */
 void rr_apply_ext_restore(rr_apply_t *a);
+/* The same for the topics that are closed: a file that an extension needs may have arrived. */
+void rr_apply_ext_retry(rr_apply_t *a);
 
 /*
  * True when an extension that the topic has enabled failed to build its state (its hook

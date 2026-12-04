@@ -171,8 +171,9 @@ rr_status_t rr_server_topic_create(rr_server_t *srv, const rr_server_topic_spec_
                                    uint32_t *topic_id, uint64_t *index);
 
 /*
- * True when this node has applied the cluster entry at index (from a create, an alter or a drop),
- * and its data group has followed what the topic table now says about the topic. Raft thread.
+ * True when this node has applied the cluster entry at index (from a create, an alter, an extension
+ * change or a drop), and its data group has followed what the topic table now says about the topic.
+ * Raft thread.
  */
 bool rr_server_topic_settled(const rr_server_t *srv, uint64_t index, uint32_t topic_id);
 
@@ -345,8 +346,8 @@ rr_status_t rr_server_ext_precheck(const int32_t *nodes, size_t node_count,
                                    rr_server_ext_gap_t *gap);
 
 /*
- * Raft thread, on the leader. RR_ERR_DENIED on a node that is not the leader, RR_ERR_INVALID for a
- * bad name or a name in both lists, RR_ERR_NOT_FOUND for an unknown topic or a disable of an
+ * Raft thread, on the leader of the cluster group. RR_ERR_DENIED on another node, RR_ERR_INVALID
+ * for a bad name or a name in both lists, RR_ERR_NOT_FOUND for an unknown topic or a disable of an
  * extension that is not enabled, RR_ERR_CONFLICT when the topic has another extension version,
  * RR_ERR_LIMIT when the set would pass RR_SERVER_TOPIC_EXTS_MAX, RR_ERR_EXT_MISSING when an enable
  * names an extension that is not loaded on this node, or on a member that lacks it or is not known
@@ -357,10 +358,11 @@ rr_status_t rr_server_topic_ext_impact(rr_server_t *srv, const rr_server_ext_spe
                                        rr_server_ext_impact_t *out);
 
 /*
- * Change the extensions of a topic, on the Raft thread, on the leader. Proposes a TOPIC_EXT entry.
- * The errors of rr_server_topic_ext_impact apply, plus RR_ERR_NOMEM when the flusher queue is full.
- * A change that alters nothing proposes nothing and returns RR_OK with *index 0. The entry is
- * ignored on every node with a warning if the extension version moved before it was applied.
+ * Change the extensions of a topic, on the Raft thread, on the leader of the cluster group.
+ * Proposes a TOPIC_EXT entry there. A node has the change when rr_server_topic_settled says so. The
+ * errors of rr_server_topic_ext_impact apply, plus RR_ERR_NOMEM when the flusher queue is full. A
+ * change that alters nothing proposes nothing and returns RR_OK with *index 0. The entry is ignored
+ * on every node with a warning if the extension version moved before it was applied.
  */
 rr_status_t rr_server_topic_ext(rr_server_t *srv, const rr_server_ext_spec_t *spec,
                                 uint64_t *index);
@@ -379,14 +381,14 @@ typedef struct rr_server_extfile_spec {
 } rr_server_extfile_spec_t;
 
 /*
- * Change one replicated file, on the Raft thread, on the leader. Proposes an EXT_FILE entry. On
- * RR_OK the entry is *index: wait until it is applied, then read the file. RR_ERR_DENIED on a node
- * that is not the leader, RR_ERR_INVALID for a bad name, RR_ERR_LIMIT above 4 MB, RR_ERR_CONFLICT
- * when the file version on this node is not expected_version, RR_ERR_TIMEOUT while an earlier file
- * change of this node is not applied, RR_ERR_NOMEM for a full queue. Every node applies the entry
- * in log order and ignores it with a warning when its file has another version. A new file has
- * version 1, each write adds 1, and a remove leaves a marker with the next version, so the
- * version of a name only goes up.
+ * Change one replicated file, on the Raft thread, on the leader of the cluster group, which keeps
+ * these files. Proposes an EXT_FILE entry. On RR_OK the entry is *index: wait until it is applied,
+ * then read the file. RR_ERR_DENIED on a node that is not the leader, RR_ERR_INVALID for a bad
+ * name, RR_ERR_LIMIT above 4 MB, RR_ERR_CONFLICT when the file version on this node is not
+ * expected_version, RR_ERR_TIMEOUT while an earlier file change of this node is not applied,
+ * RR_ERR_NOMEM for a full queue. Every node applies the entry in log order and ignores it with a
+ * warning when its file has another version. A new file has version 1, each write adds 1, and a
+ * remove leaves a marker with the next version, so the version of a name only goes up.
  */
 rr_status_t rr_server_ext_file_propose(rr_server_t *srv, const rr_server_extfile_spec_t *spec,
                                        uint64_t *index);

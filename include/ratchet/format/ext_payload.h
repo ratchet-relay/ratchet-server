@@ -26,6 +26,7 @@
 typedef struct rr_topic_ext {
 	char name[RR_EXT_NAME_BYTES]; /* 1 to 63 characters of a-z, 0-9 and _ */
 	uint8_t flags;                /* RR_TOPIC_EXT_APPLY_HOOKS or 0 */
+	uint32_t blob_version;        /* the extension version that wrote the blob, 0 for none */
 } rr_topic_ext_t;
 
 /* True for 1 to 63 characters of a-z, 0-9 and _. */
@@ -42,9 +43,10 @@ rr_status_t rr_topic_exts_check(const rr_topic_ext_t *exts, size_t count);
  * zero), topic id (4), expected extension version (4), topic name length (4), the topic name, then
  * each row: flags (1), name length (1), reserved (2, zero), blob length (4), the extension name,
  * the blob. The rows are the whole enabled set: an extension that is not in a row is disabled and
- * its blob is deleted. A row with KEEP_BLOB has no blob and keeps the stored one. The apply step
- * changes the topic only when the id still has this name and the extension version is the expected
- * one.
+ * its blob is deleted. A row with KEEP_BLOB has no blob and keeps the stored one. The entry makes
+ * the extension version expected + 1. The apply step changes the topic only when the id still has
+ * this name and, in the cluster group, the extension version is the expected one. The data group
+ * follows and can skip versions: it takes every entry that makes its version higher.
  */
 
 #define RR_EXT_PAYLOAD_VERSION 1u

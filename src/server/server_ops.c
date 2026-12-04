@@ -101,11 +101,11 @@ static uint64_t ops_synced_index(void *ctx)
 	return rr_flusher_synced_index(g->flusher);
 }
 
-/* These commit in the cluster group. The data group follows with ATTACH and DETACH. */
-static bool cluster_topic_kind(int kind)
+/* These commit only in the cluster group. TOPIC_EXT commits there, and the data group follows. */
+static bool cluster_only_kind(int kind)
 {
 	return kind == RR_TXLOG_TOPIC_CREATE || kind == RR_TXLOG_TOPIC_ALTER ||
-	       kind == RR_TXLOG_TOPIC_DROP;
+	       kind == RR_TXLOG_TOPIC_DROP || kind == RR_TXLOG_EXT_FILE;
 }
 
 static rr_status_t ops_apply(void *ctx, const rr_consensus_entry_t *e)
@@ -113,7 +113,7 @@ static rr_status_t ops_apply(void *ctx, const rr_consensus_entry_t *e)
 	rr_server_group_t *g = ctx;
 	rr_txlog_entry_t te = {0};
 
-	if (cluster_topic_kind(e->kind)) {
+	if (cluster_only_kind(e->kind)) {
 		RR_LOG_ERROR("the data group refuses an entry kind (kind = %d, index = %llu)",
 		             (int) e->kind, (unsigned long long) e->index);
 
@@ -138,7 +138,7 @@ static rr_status_t ops_apply_cluster(void *ctx, const rr_consensus_entry_t *e)
 	rr_status_t st;
 
 	if (e->kind != RR_TXLOG_NOOP && e->kind != RR_TXLOG_CONFIG && e->kind != RR_TXLOG_SETTING &&
-	    !cluster_topic_kind(e->kind)) {
+	    e->kind != RR_TXLOG_TOPIC_EXT && !cluster_only_kind(e->kind)) {
 		RR_LOG_ERROR("the cluster group refuses an entry kind (kind = %d, index = %llu)",
 		             (int) e->kind, (unsigned long long) e->index);
 
@@ -155,6 +155,10 @@ static rr_status_t ops_apply_cluster(void *ctx, const rr_consensus_entry_t *e)
 
 	if (st == RR_OK && te.kind == RR_TXLOG_SETTING) {
 		st = rr_server_settings_apply(g->srv, te.payload, te.payload_len);
+	}
+
+	if (st == RR_OK && te.kind == RR_TXLOG_EXT_FILE) {
+		rr_apply_ext_retry(g->srv->data.replay.apply);
 	}
 
 	return st;

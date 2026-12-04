@@ -1578,13 +1578,12 @@ static int test_ext(void)
 	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_applied_index(a) == 5);
 	CHECK(blob_writes == 1 && blob_removes == 0);
 
-	/* The same set with every blob kept changes nothing, so the version stays. */
-	c = make_change(1, "orders", 2);
-	add_row(&c, "rr_protobuf", RR_TOPIC_EXT_APPLY_HOOKS | RR_TOPIC_EXT_KEEP_BLOB, NULL, 0);
-	add_row(&c, "other", RR_TOPIC_EXT_KEEP_BLOB, NULL, 0);
+	/* An older version that comes late is ignored, with its blob. */
+	c = make_change(1, "orders", 1);
+	add_row(&c, "other", 0, blob, sizeof(blob));
 	e = ext_entry(6, &c);
 	CHECK(rr_apply_entry(a, &e) == RR_OK);
-	CHECK(rr_apply_topic_def(a, 1, &def) == RR_OK && def.ext_version == 2);
+	CHECK(rr_apply_topic_def(a, 1, &def) == RR_OK && def.ext_version == 2 && def.ext_count == 2);
 	CHECK(blob_writes == 1);
 
 	/* The checkpoint keeps the set and the version. */
@@ -1623,6 +1622,73 @@ static int test_ext(void)
 	rr_meta_free(&m);
 	rr_apply_destroy(a);
 	clean();
+	return 0;
+}
+
+/* The cluster group takes only the next version. The data group follows and can skip some. */
+static int test_ext_follow(void)
+{
+	static const uint8_t blob[3] = {1, 2, 3};
+	rr_apply_t *a;
+	rr_topic_def_t def;
+	rr_topic_def_t d = make_def(1, 1, "orders");
+
+	CHECK(new_ext_apply(&a) == 0);
+
+	rr_txlog_entry_t e = topic_entry(1, &d);
+
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+
+	rr_ext_change_t c = make_change(1, "orders", 4);
+
+	add_row(&c, "other", 0, blob, sizeof(blob));
+	e = ext_entry(2, &c);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_topic_def(a, 1, &def) == RR_OK && def.ext_version == 5 && def.ext_count == 1);
+	CHECK(def.exts[0].blob_version == 5 && blob_writes == 1);
+
+	/* The same set still moves the version: changes that cancel out were skipped. */
+	c = make_change(1, "orders", 6);
+	add_row(&c, "other", RR_TOPIC_EXT_KEEP_BLOB, NULL, 0);
+	e = ext_entry(3, &c);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_topic_def(a, 1, &def) == RR_OK && def.ext_version == 7);
+	CHECK(def.exts[0].blob_version == 5 && blob_writes == 1);
+	rr_apply_destroy(a);
+	clean();
+
+	rr_apply_topic_ops_t ops = {.definitions_only = true,
+	                            .ext_blob_write = fake_blob_write,
+	                            .ext_blob_remove = fake_blob_remove};
+
+	blob_writes = 0;
+	CHECK(rr_apply_create(0, &a) == RR_OK);
+	rr_apply_set_topic_ops(a, &ops);
+	e = topic_entry(1, &d);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+
+	/* A skipped version is a conflict here. */
+	c = make_change(1, "orders", 4);
+	add_row(&c, "other", 0, blob, sizeof(blob));
+	e = ext_entry(2, &c);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_topic_def(a, 1, &def) == RR_OK && def.ext_version == 1 && blob_writes == 0);
+
+	uint64_t epoch = rr_apply_topics_epoch(a);
+
+	c = make_change(1, "orders", 1);
+	add_row(&c, "other", 0, blob, sizeof(blob));
+	e = ext_entry(3, &c);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_topics_epoch(a) == epoch + 1);
+	CHECK(rr_apply_topic_def(a, 1, &def) == RR_OK && def.ext_version == 2 && blob_writes == 1);
+
+	/* The same set with every blob kept changes nothing, so the version stays. */
+	c = make_change(1, "orders", 2);
+	add_row(&c, "other", RR_TOPIC_EXT_KEEP_BLOB, NULL, 0);
+	e = ext_entry(4, &c);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_topics_epoch(a) == epoch + 1);
+	CHECK(rr_apply_topic_def(a, 1, &def) == RR_OK && def.ext_version == 2);
+	rr_apply_destroy(a);
 	return 0;
 }
 
@@ -2189,6 +2255,15 @@ static int test_ext_restore(void)
 	rr_apply_ext_restore(a);
 	CHECK(!rr_apply_topic_closed(a, 1));
 
+	/* A retry tells only the topics that are closed. */
+	rr_apply_ext_retry(a);
+	CHECK(ext_counter(&dl, 34) == base + 4);
+	CHECK(set_tce_result(&dl, 5) == 0);
+	rr_apply_ext_restore(a);
+	CHECK(set_tce_result(&dl, 0) == 0);
+	rr_apply_ext_retry(a);
+	CHECK(ext_counter(&dl, 34) == base + 6 && !rr_apply_topic_closed(a, 1));
+
 	/* Without the read op nothing is called. */
 	rr_apply_t *b;
 
@@ -2213,15 +2288,16 @@ static int test_ext_restore(void)
 int main(void)
 {
 	if (test_ext_hook() != 0 || test_ext_failed() != 0 || test_ext_restore() != 0 ||
-	    test_ext() != 0 || test_ext_bad_payload() != 0 || test_ext_check() != 0 ||
-	    test_ext_file() != 0 || test_ext_file_edges() != 0 || test_alter() != 0 ||
-	    test_attach() != 0 || test_definitions_only() != 0 || test_alter_bad_payload() != 0 ||
-	    test_alter_segment_bytes() != 0 || test_create_and_commit() != 0 ||
-	    test_duplicates() != 0 || test_duplicate_ids() != 0 || test_window_follows_detach() != 0 ||
-	    test_id_mark() != 0 || test_checkpoint_keeps_config() != 0 ||
-	    test_apply_again_after_crash() != 0 || test_failures() != 0 || test_roll() != 0 ||
-	    test_checkpoint_active_bytes() != 0 || test_roll_failure() != 0 || test_detach() != 0 ||
-	    test_drop() != 0 || test_drop_then_commit() != 0 || test_drop_delete_fails() != 0) {
+	    test_ext() != 0 || test_ext_follow() != 0 || test_ext_bad_payload() != 0 ||
+	    test_ext_check() != 0 || test_ext_file() != 0 || test_ext_file_edges() != 0 ||
+	    test_alter() != 0 || test_attach() != 0 || test_definitions_only() != 0 ||
+	    test_alter_bad_payload() != 0 || test_alter_segment_bytes() != 0 ||
+	    test_create_and_commit() != 0 || test_duplicates() != 0 || test_duplicate_ids() != 0 ||
+	    test_window_follows_detach() != 0 || test_id_mark() != 0 ||
+	    test_checkpoint_keeps_config() != 0 || test_apply_again_after_crash() != 0 ||
+	    test_failures() != 0 || test_roll() != 0 || test_checkpoint_active_bytes() != 0 ||
+	    test_roll_failure() != 0 || test_detach() != 0 || test_drop() != 0 ||
+	    test_drop_then_commit() != 0 || test_drop_delete_fails() != 0) {
 		clean();
 		return 1;
 	}

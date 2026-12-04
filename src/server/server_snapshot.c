@@ -347,8 +347,8 @@ rr_status_t rr_srvsnap_build(rr_server_group_t *g, rr_snapshot_t *out)
 		st = add_topic(g->srv, out, &m.topics[i]);
 	}
 
-	if (st == RR_OK && has_files) {
-		st = rr_srvsnap_stage_add(g->srv, out);
+	if (st == RR_OK) {
+		st = rr_srvsnap_stage_add(g, out);
 	}
 
 	rr_meta_free(&m);
@@ -423,7 +423,7 @@ void rr_srvsnap_release(rr_server_group_t *g)
 		rr_snapshot_free(g->snap);
 		rr_free(g->snap);
 		g->snap = NULL;
-		rr_srvsnap_stage_clean(g->srv);
+		rr_srvsnap_stage_clean(g);
 	}
 }
 

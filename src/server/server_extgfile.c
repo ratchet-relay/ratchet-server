@@ -42,7 +42,7 @@ static rr_status_t quota_check(const struct rr_server *srv, const rr_srvext_prop
 		return RR_ERR_INVALID;
 	}
 
-	rr_status_t st = rr_extfile_used(srv->cfg.global.datadir, p->ext, p->file, &used);
+	rr_status_t st = rr_extfile_used(srv->cluster.files_dir, p->ext, p->file, &used);
 
 	if (st != RR_OK) {
 		return st;
@@ -73,7 +73,7 @@ void rr_srvextfile_propose(struct rr_server *srv, client_req_t *req)
 	rr_status_t st = RR_OK;
 
 	if (!p->remove && p->len > 0) {
-		st = rr_consensus_is_leader(srv->data.consensus) ? quota_check(srv, p) : RR_ERR_DENIED;
+		st = rr_consensus_is_leader(srv->cluster.consensus) ? quota_check(srv, p) : RR_ERR_DENIED;
 	}
 
 	if (st == RR_OK) {
@@ -100,7 +100,7 @@ void rr_srvextfile_answer(struct rr_server *srv, client_req_t *req)
 	rr_srvext_propose_t *p = req->propose;
 	uint32_t version = 0;
 
-	rr_status_t st = rr_extfile_version(srv->cfg.global.datadir, p->ext, p->file, &version);
+	rr_status_t st = rr_extfile_version(srv->cluster.files_dir, p->ext, p->file, &version);
 	bool present = false;
 
 	if (st == RR_OK && p->remove) {
@@ -108,7 +108,7 @@ void rr_srvextfile_answer(struct rr_server *srv, client_req_t *req)
 		uint8_t *data = NULL;
 		size_t len = 0;
 
-		st = rr_extfile_read(srv->cfg.global.datadir, p->ext, p->file, &v, rr_server_files_kek(srv),
+		st = rr_extfile_read(srv->cluster.files_dir, p->ext, p->file, &v, rr_server_files_kek(srv),
 		                     &data, &len);
 		present = st == RR_OK;
 		st = st == RR_ERR_NOT_FOUND ? RR_OK : st;
@@ -168,7 +168,7 @@ static int client_load(void *ctx, const char *ext, const char *name, uint8_t **d
 	/* No file: the version is what a create must pass, 0 or the marker that a remove left. */
 	if (st == RR_ERR_NOT_FOUND) {
 		rr_status_t vst =
-		    rr_extfile_version(((struct rr_server *) ctx)->cfg.global.datadir, ext, name, version);
+		    rr_extfile_version(((struct rr_server *) ctx)->cluster.files_dir, ext, name, version);
 
 		return vst == RR_OK ? RR_EXT_FILE_NOT_FOUND : file_code(vst);
 	}

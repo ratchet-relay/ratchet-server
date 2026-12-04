@@ -28,7 +28,7 @@ rr_status_t rr_server_save_checkpoint(struct rr_server *srv)
 	/* The checkpoint is the state that a snapshot carries. */
 	if (st == RR_OK && srv->data.consensus != NULL && srv->data.replay.meta.applied_index > 0 &&
 	    srv->data.replay.meta.applied_index == rr_consensus_applied_index(srv->data.consensus)) {
-		rr_status_t sn = rr_srvsnap_stage(srv, srv->data.replay.meta.applied_index);
+		rr_status_t sn = rr_srvsnap_stage(&srv->data, srv->data.replay.meta.applied_index);
 
 		if (sn == RR_OK) {
 			sn = rr_consensus_set_snapshot(srv->data.consensus, srv->data.replay.meta.applied_index,
