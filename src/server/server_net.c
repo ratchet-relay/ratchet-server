@@ -35,6 +35,12 @@ static rr_status_t net_recv(void *ctx, uint32_t group_id, int32_t from,
 		return RR_OK;
 	}
 
+#ifdef RR_TEST_HOOKS
+	if (atomic_load(&srv->test_cut) == group_id + 1u) {
+		return RR_OK;
+	}
+#endif
+
 	rr_srvheard_note(srv, from);
 	return rr_consensus_recv(g->consensus, from, msg);
 }

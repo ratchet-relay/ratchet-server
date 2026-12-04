@@ -284,6 +284,12 @@ static rr_status_t ops_send(void *ctx, int32_t to, const rr_consensus_msg_t *msg
 		return RR_OK;
 	}
 
+#ifdef RR_TEST_HOOKS
+	if (atomic_load(&srv->test_cut) == g->id + 1u) {
+		return RR_OK;
+	}
+#endif
+
 	rr_status_t st = rr_net_peers_send(srv->net, g->id, to, msg);
 
 	/* A node that has no link, such as one that was just removed, is a peer that is down. */
@@ -356,6 +362,25 @@ static uint64_t ops_monotonic_us(void *ctx)
 	return now;
 }
 
+static rr_status_t ops_snapshot_store(void *ctx, uint64_t index, uint64_t offset,
+                                      const uint8_t *data, size_t len, bool last)
+{
+	return rr_server_snapshot_store(((rr_server_group_t *) ctx)->srv, index, offset, data, len,
+	                                last);
+}
+
+static void ops_snapshot_clear(void *ctx)
+{
+	rr_server_snapshot_clear(((rr_server_group_t *) ctx)->srv);
+}
+
+static rr_status_t ops_snapshot_load(void *ctx, uint64_t index, uint64_t term,
+                                     rr_consensus_member_t *members, size_t max, size_t *count)
+{
+	return rr_server_snapshot_load(((rr_server_group_t *) ctx)->srv, index, term, members, max,
+	                               count);
+}
+
 void rr_server_make_ops(rr_server_group_t *g, rr_consensus_ops_t *ops)
 {
 	ops->write = ops_write;
@@ -369,9 +394,9 @@ void rr_server_make_ops(rr_server_group_t *g, rr_consensus_ops_t *ops)
 	ops->send = ops_send;
 	ops->member_event = ops_member_event;
 	ops->snapshot_chunk = ops_snapshot_chunk;
-	ops->snapshot_store = rr_server_snapshot_store;
-	ops->snapshot_clear = rr_server_snapshot_clear;
-	ops->snapshot_load = rr_server_snapshot_load;
+	ops->snapshot_store = ops_snapshot_store;
+	ops->snapshot_clear = ops_snapshot_clear;
+	ops->snapshot_load = ops_snapshot_load;
 	ops->ctx = g;
 }
 

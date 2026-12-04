@@ -168,6 +168,9 @@ struct rr_server {
 	int32_t promoting_id;     /* Raft thread: a node whose promotion is proposed, 0 for none */
 	bool joiner_mode;         /* started with no saved member list and bootstrap = false */
 	bool fresh_sent;          /* the HELLO of this node says it has applied nothing */
+#ifdef RR_TEST_HOOKS
+	_Atomic uint32_t test_cut; /* group id + 1 whose consensus frames are dropped, 0 for none */
+#endif
 	bool forming; /* Raft thread: clustered with no member list, waits for FOUND_COMMIT */
 	rr_net_found_prepare_t *found_hold; /* Raft thread: the list of FOUND_PREPARE, or NULL */
 	uint32_t found_digest;              /* digest of found_hold */

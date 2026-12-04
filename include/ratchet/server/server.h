@@ -117,6 +117,14 @@ int rr_server_member_caught_up(const rr_server_t *srv, int32_t id);
 /* The members of the group as of the applied index. Returns the count, at most max are copied. */
 size_t rr_server_members(const rr_server_t *srv, rr_consensus_member_t *out, size_t max);
 
+#ifdef RR_TEST_HOOKS
+/* Tests only: drop the consensus frames of one group, sent and received, on this node. */
+void rr_server_test_cut_group(rr_server_t *srv, uint32_t group_id, bool cut);
+#endif
+
+/* The same for the data group, which follows the cluster group. For tests. */
+size_t rr_server_data_members(const rr_server_t *srv, rr_consensus_member_t *out, size_t max);
+
 /* Encryption of a new topic. The default is [topic_defaults] encryption. */
 #define RR_SERVER_TOPIC_ENC_DEFAULT 0
 #define RR_SERVER_TOPIC_ENC_ON 1
@@ -504,7 +512,7 @@ rr_status_t rr_server_snapshot_install(rr_server_t *srv, const char *staging, ui
                                        size_t *count);
 
 /*
- * The consensus ops of a node that takes a snapshot (ctx is the server). Raft thread only.
+ * The consensus ops of a node that takes a snapshot (ctx is the server; the group ops wrap them). Raft thread only.
  * store: take one chunk of the stream. At offset 0 it opens the receiver, and refuses with
  * RR_ERR_CONFLICT when the node holds data (log it once per 30 s: wipe the node and join again).
  * Any error drops what was received. load: after the last chunk, check the stream against its

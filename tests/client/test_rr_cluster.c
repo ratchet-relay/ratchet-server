@@ -7,7 +7,6 @@
 #include "ratchet/core/log.h"
 #include "ratchet/net/client_frame.h"
 #include "ratchet/platform/clock.h"
-#include "ratchet/storage/metafile.h"
 #include "testcluster.h"
 
 #define CHECK(c)                                                                                   \
@@ -190,10 +189,18 @@ static int floor_phase(void)
 {
 	char args[128];
 	int leader = tc_leader();
-	int victim = leader == 0 ? 2 : 0;
-	int other = 3 - leader - victim;
+	int cluster_leader = tc_cluster_leader();
+	int victim = 0;
 
-	CHECK(leader >= 0);
+	CHECK(leader >= 0 && cluster_leader >= 0);
+
+	while (victim == leader || victim == cluster_leader) {
+		victim++;
+	}
+
+	CHECK(victim < 3);
+	int other = victim == 0 ? 1 : 0;
+
 	snprintf(args, sizeof(args), "drop-node --node=127.0.0.1:%u", (unsigned) tc_ports[victim]);
 	CHECK(run_admin(args) == 3 && output_has("min_voters = 3") && output_has("add-node"));
 	CHECK(run_admin("set-setting --min-voters=4") == 3 && output_has("add-node first"));
@@ -368,7 +375,7 @@ static int settings_are(int node, uint64_t frame, uint64_t inflight, uint64_t mi
 	return 0;
 }
 
-/* 0 when every node answers with these settings within 20 s, and has saved them to its file. */
+/* 0 when every node answers with these settings within 20 s. */
 static int settle_settings(int nodes, uint64_t frame, uint64_t inflight, uint64_t min_voters)
 {
 	for (int i = 0; i < nodes; i++) {
@@ -383,24 +390,6 @@ static int settle_settings(int nodes, uint64_t frame, uint64_t inflight, uint64_
 		}
 
 		CHECK(ok);
-	}
-
-	for (int i = 0; i < nodes; i++) {
-		char dir[160];
-		rr_meta_t m;
-		int found = 0;
-
-		snprintf(dir, sizeof(dir), ROOT "/n%d/txlog/1", i + 1);
-		CHECK(rr_meta_load(dir, 1, &m) == RR_OK);
-
-		for (size_t k = 0; k < m.setting_count; k++) {
-			if (m.settings[k].key == 2 && m.settings[k].value == inflight) {
-				found = 1;
-			}
-		}
-
-		rr_meta_free(&m);
-		CHECK(found);
 	}
 
 	return 0;

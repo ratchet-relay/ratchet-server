@@ -42,8 +42,11 @@ int tc_start_joiner(void);
 
 void tc_stop(void);
 
-/* The index of the leader, or -1. */
+/* The index of the data group leader, or -1. */
 int tc_leader(void);
+
+/* The index of the cluster group leader, or -1. */
+int tc_cluster_leader(void);
 
 /* Reads of server state from the test thread, serialized with the node ticks. */
 rr_status_t tc_topic_find(int node, const char *name, uint32_t *topic_id);

@@ -358,6 +358,22 @@ int tc_leader(void)
 	return found;
 }
 
+int tc_cluster_leader(void)
+{
+	int found = -1;
+
+	rr_mutex_lock(&state_mu);
+
+	for (int i = 0; i < active_nodes && found < 0; i++) {
+		if (tc_srv[i] != NULL && rr_server_cluster_is_leader(tc_srv[i])) {
+			found = i;
+		}
+	}
+
+	rr_mutex_unlock(&state_mu);
+	return found;
+}
+
 rr_status_t tc_topic_find(int node, const char *name, uint32_t *topic_id)
 {
 	rr_status_t st;

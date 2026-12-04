@@ -3,6 +3,7 @@ project(ratchet_relay VERSION 0.1.0 LANGUAGES C)
 
 option(RR_BUILD_TESTS "Build the unit tests" ON)
 option(RR_WERROR "Treat warnings as errors" ON)
+option(RR_TEST_HOOKS "Compile the test-only switches of the server" ON)
 option(RR_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
@@ -59,6 +60,10 @@ target_compile_options(raft_vendored PRIVATE ${RR_SANITIZE_FLAGS})
 add_library(rr_flags INTERFACE)
 target_include_directories(rr_flags INTERFACE ${PROJECT_SOURCE_DIR}/include)
 target_compile_definitions(rr_flags INTERFACE _POSIX_C_SOURCE=200809L)
+
+if(RR_TEST_HOOKS)
+	target_compile_definitions(rr_flags INTERFACE RR_TEST_HOOKS=1)
+endif()
 target_compile_options(rr_flags INTERFACE ${RR_WARNINGS} ${RR_SANITIZE_FLAGS})
 target_link_options(rr_flags INTERFACE ${RR_SANITIZE_FLAGS})
 

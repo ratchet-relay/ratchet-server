@@ -148,14 +148,15 @@ static void member_remove(struct rr_server *srv, client_req_t *req,
 
 	size_t voters = rr_server_voter_count(table, count);
 
-	/* The data group follows the change and cannot remove its own leader. */
-	if (id == (int32_t) srv->cfg.global.node_id || id == rr_consensus_leader_id(srv->data.consensus)) {
-		rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_MEMBER_IS_LEADER);
-	} else if (found->voting && voters <= srv->cfg.global.min_voters) {
+	if (found->voting && voters <= srv->cfg.global.min_voters) {
 		RR_LOG_WARN(
 		    "membership change refused: remove node %d would leave %u voters (min_voters = %u)",
 		    (int) id, (unsigned) (voters - 1u), (unsigned) srv->cfg.global.min_voters);
 		rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_MIN_VOTERS_FLOOR);
+	} else if (id == (int32_t) srv->cfg.global.node_id ||
+	           id == rr_consensus_leader_id(srv->data.consensus)) {
+		/* The data group follows the change and cannot remove its own leader. */
+		rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_MEMBER_IS_LEADER);
 	} else {
 		reply_result(srv, req, m.request_id, rr_server_member_remove(srv, id), "remove", id);
 	}

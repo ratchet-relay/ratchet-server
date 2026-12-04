@@ -4,12 +4,14 @@
 #include <time.h>
 
 #include "ratchet/abi/ext.h"
+#include "ratchet/consensus/consensus.h"
 #include "ratchet/core/log.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/crypto/crypto.h"
 #include "ratchet/crypto/node_id.h"
 #include "ratchet/format/block.h"
 #include "ratchet/format/file_header.h"
+#include "ratchet/net/peers.h"
 #include "ratchet/net/protocol.h"
 #include "ratchet/platform/clock.h"
 #include "ratchet/platform/dir.h"
@@ -489,6 +491,90 @@ static int make_joiner(void)
 	return 0;
 }
 
+/* Send a vote request of a high term from a stand-in for node v to node to, for 1.5 s. */
+static int send_votes(rr_net_peers_t *rogue, int to, uint32_t group, uint64_t term, int32_t from)
+{
+	rr_consensus_msg_t m;
+	uint64_t end = now_ms() + 1500;
+
+	memset(&m, 0, sizeof(m));
+	m.type = RR_CONSENSUS_VOTE_REQ;
+	m.term = term;
+	m.candidate_id = from;
+
+	while (now_ms() < end) {
+		CHECK(rr_net_peers_send(rogue, group, node_id_of(to), &m) == RR_OK);
+		CHECK(tick_all() == 0);
+		sleep_ms(20);
+	}
+
+	return 0;
+}
+
+/* A member's certificate and port, held by a stand-in that sends frames of chosen groups. */
+static int test_unknown_group(void)
+{
+	rr_net_peers_t *rogue = NULL;
+	rr_net_peer_t peers[2];
+	rr_net_peers_config_t pc;
+	char cert[64];
+	char key[64];
+	int v = 2;
+	int to = 0;
+	size_t n = 0;
+
+	rr_server_destroy(srv[v]);
+	srv[v] = NULL;
+
+	for (int i = 0; i < NODES; i++) {
+		if (i != v) {
+			peers[n].id = node_id_of(i);
+			peers[n].host = "127.0.0.1";
+			peers[n].port = ports[i];
+			n++;
+		}
+	}
+
+	snprintf(cert, sizeof(cert), ROOT "/node%d.crt", v + 1);
+	snprintf(key, sizeof(key), ROOT "/node%d.key", v + 1);
+	memset(&pc, 0, sizeof(pc));
+	pc.node_id = node_id_of(v);
+	pc.peers = peers;
+	pc.peer_count = n;
+	pc.listen_addr = "127.0.0.1";
+	pc.listen_port = ports[v];
+	pc.cert_path = cert;
+	pc.key_path = key;
+	pc.ca_path = ROOT "/ca.crt";
+	pc.frame_bytes = 64u * 1024u;
+	CHECK(rr_net_peers_start(&pc, &rogue) == RR_OK);
+
+	/* Losing node v may cost a leader: let both groups settle before the terms are read. */
+	int settled = -1;
+
+	CHECK(wait_leader(&settled) == 0 && cluster_leader() >= 0);
+
+	for (int t = 0; t < 40; t++) {
+		CHECK(tick_all() == 0);
+		sleep_ms(50);
+	}
+
+	uint64_t data_term = rr_server_term(srv[to]);
+	uint64_t cluster_term = rr_server_cluster_term(srv[to]);
+
+	/* A group that does not exist is dropped: no term moves. */
+	CHECK(send_votes(rogue, to, 77, data_term + 1000, node_id_of(v)) == 0);
+	CHECK(rr_server_term(srv[to]) == data_term && rr_server_cluster_term(srv[to]) == cluster_term);
+
+	/* The same frame in group 0 reaches the cluster group, which proves the stand-in is heard. */
+	CHECK(send_votes(rogue, to, 0, cluster_term + 1000, node_id_of(v)) == 0);
+	CHECK(rr_server_cluster_term(srv[to]) > cluster_term);
+	CHECK(rr_server_term(srv[to]) == data_term);
+
+	rr_net_peers_stop(rogue);
+	return 0;
+}
+
 static int test_cluster(void)
 {
 	int leader = -1;
@@ -543,6 +629,7 @@ static int test_cluster(void)
 	CHECK(wait_applied(last, 20000) == 0);
 	CHECK(!rr_server_is_leader(srv[old]));
 	CHECK(all_have_topic("orders", 1) == 0 && all_have_topic("audit", 2) == 0);
+	CHECK(test_unknown_group() == 0);
 	return 0;
 }
 
@@ -802,16 +889,33 @@ static int test_membership(void)
 	CHECK(rr_server_member_promote(srv[cl], node_id_of(3)) == RR_OK);
 	CHECK(commit_n(leader, 100, 5, &last) == 0);
 	CHECK(wait_applied(last, 30000) == 0);
+
+	/* Each node applies the cluster entry on its own time. */
+	end = now_ms() + 30000;
+
+	while (now_ms() < end && (voting_of(leader, node_id_of(3), &count) != 1 ||
+	                          voting_of(3, node_id_of(3), &count) != 1)) {
+		CHECK(tick_all() == 0);
+		sleep_ms(1);
+	}
+
 	CHECK(voting_of(leader, node_id_of(3), &count) == 1 &&
 	      voting_of(3, node_id_of(3), &count) == 1 && count == 4);
 	CHECK(read_only_of(leader, node_id_of(3)) == 0 && read_only_of(3, node_id_of(3)) == 0);
 
 	/* A founder goes. The cluster leader cannot remove itself. The data leader stays too. */
-	int gone = follower == leader ? (follower + 1) % NODES : follower;
+	int gone = 0;
+
+	while (gone == cl || gone == leader) {
+		gone++;
+	}
+
+	CHECK(gone < 3);
 
 	CHECK(rr_server_member_remove(srv[cl], node_id_of(cl)) == RR_ERR_DENIED);
 	CHECK(rr_server_member_remove(srv[cl], node_id_of(gone)) == RR_OK);
 	CHECK(wait_member_count(leader, 3, 30000) == 0);
+	CHECK(wait_member_count(3, 3, 30000) == 0);
 	rr_server_destroy(srv[gone]);
 	srv[gone] = NULL;
 	CHECK(commit_n(leader, 200, 5, &last) == 0);
@@ -856,9 +960,226 @@ static int test_auto_promote(void)
 	      read_only_of(leader, node_id_of(3)) == 0);
 	CHECK(commit_n(leader, 100, 5, &last) == 0);
 	CHECK(wait_applied(last, 30000) == 0);
+	end = now_ms() + 30000;
+
+	while (now_ms() < end && voting_of(3, node_id_of(3), &count) != 1) {
+		CHECK(tick_all() == 0);
+		sleep_ms(1);
+	}
+
 	CHECK(voting_of(3, node_id_of(3), &count) == 1 && count == 4);
 	return 0;
 }
+
+/* 0 when the data group table of node idx lists id as a voter and has count members. */
+static int data_voter_of(int idx, int32_t id, size_t count)
+{
+	rr_consensus_member_t tab[RR_CONSENSUS_MEMBERS_MAX];
+	size_t n = rr_server_data_members(srv[idx], tab, RR_CONSENSUS_MEMBERS_MAX);
+
+	for (size_t i = 0; i < n; i++) {
+		if (tab[i].id == id) {
+			return n == count && tab[i].voting ? 0 : 1;
+		}
+	}
+
+	return 1;
+}
+
+/* 0 when every running node has the same four voters in both groups within 30 s. */
+static int wait_both_groups(int32_t id)
+{
+	uint64_t end = now_ms() + 30000;
+
+	while (now_ms() < end) {
+		int ok = 1;
+
+		for (int i = 0; i < SLOTS && ok; i++) {
+			size_t count = 0;
+
+			if (srv[i] != NULL) {
+				ok = voting_of(i, id, &count) == 1 && count == 4 && data_voter_of(i, id, 4) == 0;
+			}
+		}
+
+		if (ok) {
+			return 0;
+		}
+
+		CHECK(tick_all() == 0);
+		sleep_ms(5);
+	}
+
+	return 1;
+}
+
+/*
+ * The data leader goes down right after the cluster group accepted add-node, before it can follow
+ * with its own change. A new data leader repairs the gap, and both groups survive a restart.
+ */
+static int test_follow_crash(void)
+{
+	int leader = -1;
+	uint64_t last = 0;
+
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(commit_n(leader, 1, 20, &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+	CHECK(make_joiner() == 0);
+	CHECK(join_forming(3) == 0);
+
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0);
+	CHECK(rr_server_member_add(srv[cl], node_id_of(3), "127.0.0.1", ports[3], false) == RR_OK);
+
+	/* One node holds both leaders: it goes only after another node has the cluster entry. */
+	if (cl == leader) {
+		int other = (cl + 1) % NODES;
+		size_t count = 0;
+		uint64_t end = now_ms() + 30000;
+
+		while (now_ms() < end && voting_of(other, node_id_of(3), &count) == -1) {
+			CHECK(tick_all() == 0);
+			sleep_ms(1);
+		}
+
+		CHECK(voting_of(other, node_id_of(3), &count) != -1);
+	}
+
+	rr_server_destroy(srv[leader]);
+	srv[leader] = NULL;
+
+	int down = leader;
+
+	CHECK(wait_leader(&leader) == 0 && leader != down);
+	CHECK(rr_server_create(&cfgs[down], &srv[down]) == RR_OK);
+	CHECK(wait_both_groups(node_id_of(3)) == 0);
+	CHECK(commit_n(leader, 100, 5, &last) == 0);
+	CHECK(wait_applied(last, 30000) == 0);
+
+	for (int i = 0; i < SLOTS; i++) {
+		rr_server_destroy(srv[i]);
+		srv[i] = NULL;
+	}
+
+	for (int i = 0; i < SLOTS; i++) {
+		CHECK(rr_server_create(&cfgs[i], &srv[i]) == RR_OK);
+	}
+
+	CHECK(wait_both_groups(node_id_of(3)) == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(commit_n(leader, 200, 5, &last) == 0);
+	CHECK(wait_applied(last, 30000) == 0);
+	return 0;
+}
+
+#ifdef RR_TEST_HOOKS
+/* The size of the member table of node idx: cluster group when cluster is set, else data group. */
+static size_t table_size(int idx, int cluster)
+{
+	rr_consensus_member_t tab[RR_CONSENSUS_MEMBERS_MAX];
+
+	return cluster ? rr_server_members(srv[idx], tab, RR_CONSENSUS_MEMBERS_MAX)
+	               : rr_server_data_members(srv[idx], tab, RR_CONSENSUS_MEMBERS_MAX);
+}
+
+/* 0 when the founders have applied index within timeout_ms; the joiner is not waited for. */
+static int wait_founders_applied(uint64_t index, long timeout_ms)
+{
+	uint64_t end = now_ms() + (uint64_t) timeout_ms;
+
+	while (now_ms() < end) {
+		int all = 1;
+
+		CHECK(tick_all() == 0);
+
+		for (int i = 0; i < NODES; i++) {
+			if (rr_server_applied_index(srv[i]) < index) {
+				all = 0;
+			}
+		}
+
+		if (all) {
+			return 0;
+		}
+
+		sleep_ms(1);
+	}
+
+	return 1;
+}
+
+/* One follower hears nothing of the cluster group. It keeps serving the data group. */
+static int test_cluster_cut(void)
+{
+	int leader = -1;
+	uint64_t last = 0;
+
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(commit_n(leader, 1, 20, &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+	CHECK(make_joiner() == 0);
+	CHECK(join_forming(3) == 0);
+
+	int cl = cluster_leader();
+	int cut = 0;
+
+	CHECK(cl >= 0);
+
+	while (cut == leader || cut == cl) {
+		cut++;
+	}
+
+	CHECK(cut < NODES);
+	rr_server_test_cut_group(srv[cut], 0, true);
+
+	/* The data group does not notice: it commits and the cut node applies it. */
+	CHECK(commit_n(leader, 100, 5, &last) == 0);
+	CHECK(wait_founders_applied(last, 30000) == 0);
+
+	/* The other two nodes still change the cluster group. The cut node never hears of it. */
+	CHECK(rr_server_member_add(srv[cl], node_id_of(3), "127.0.0.1", ports[3], true) == RR_OK);
+
+	size_t count = 0;
+	int other = 3 - cl - cut;
+	uint64_t end = now_ms() + 30000;
+
+	while (now_ms() < end && voting_of(other, node_id_of(3), &count) == -1) {
+		CHECK(tick_all() == 0);
+		sleep_ms(1);
+	}
+
+	CHECK(voting_of(other, node_id_of(3), &count) != -1 && count == 4);
+	CHECK(commit_n(leader, 200, 5, &last) == 0);
+	CHECK(wait_founders_applied(last, 30000) == 0);
+	CHECK(table_size(cut, 1) == 3);
+
+	/* The data group follows the change, and the cut node gets it from there. */
+	end = now_ms() + 30000;
+
+	while (now_ms() < end && table_size(cut, 0) != 4) {
+		CHECK(tick_all() == 0);
+		sleep_ms(1);
+	}
+
+	CHECK(table_size(cut, 0) == 4 && table_size(cut, 1) == 3);
+
+	/* The cut ends and the cluster group catches the node up. */
+	rr_server_test_cut_group(srv[cut], 0, false);
+	end = now_ms() + 30000;
+
+	while (now_ms() < end && table_size(cut, 1) != 4) {
+		CHECK(tick_all() == 0);
+		sleep_ms(1);
+	}
+
+	CHECK(table_size(cut, 1) == 4);
+	return 0;
+}
+#endif
 
 /*
  * A follower that catches up gets more entries in one message than its flusher queue holds. It
@@ -3236,6 +3557,28 @@ int main(void)
 			clean_nodes();
 			rc = test_auto_promote();
 		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_follow_crash();
+		}
+
+#ifdef RR_TEST_HOOKS
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_cluster_cut();
+		}
+#endif
 
 		if (rc == 0) {
 			for (int i = 0; i < SLOTS; i++) {

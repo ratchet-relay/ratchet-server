@@ -28,6 +28,18 @@ size_t rr_server_members(const rr_server_t *srv, rr_consensus_member_t *out, siz
 	return rr_consensus_members(srv->cluster.consensus, out, max);
 }
 
+#ifdef RR_TEST_HOOKS
+void rr_server_test_cut_group(rr_server_t *srv, uint32_t group_id, bool cut)
+{
+	atomic_store(&srv->test_cut, cut ? group_id + 1u : 0u);
+}
+#endif
+
+size_t rr_server_data_members(const rr_server_t *srv, rr_consensus_member_t *out, size_t max)
+{
+	return rr_consensus_members(srv->data.consensus, out, max);
+}
+
 void rr_srvmember_tick(struct rr_server *srv)
 {
 	if (!rr_consensus_is_leader(srv->cluster.consensus)) {
