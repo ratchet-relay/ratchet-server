@@ -168,8 +168,8 @@ static void abort_old(struct rr_server *srv, uint64_t wall_us)
 		return;
 	}
 
-	for (size_t i = 0; i < rr_apply_prepared_count(srv->data.replay.apply) && proposed < AGE_ABORT_BATCH;
-	     i++) {
+	for (size_t i = 0;
+	     i < rr_apply_prepared_count(srv->data.replay.apply) && proposed < AGE_ABORT_BATCH; i++) {
 		rr_prepared_info_t info;
 		uint64_t index = 0;
 
@@ -206,8 +206,8 @@ void rr_srvprepared_tick(struct rr_server *srv)
 
 	uint64_t wall = realtime_us();
 
-	if (rr_apply_prepared_at(srv->data.replay.apply, 0, &info) == RR_OK && wall > info.prepare_ts_us &&
-	    now - srv->prepared_warn_us >= WARN_US) {
+	if (rr_apply_prepared_at(srv->data.replay.apply, 0, &info) == RR_OK &&
+	    wall > info.prepare_ts_us && now - srv->prepared_warn_us >= WARN_US) {
 		srv->prepared_warn_us = now;
 		RR_LOG_WARN("%llu prepared transactions pin the log, the oldest is %llu and is %llu s old "
 		            "(prepared_txn_max_age = %llu ms)",

@@ -395,7 +395,8 @@ rr_status_t rr_srvcur_seek(struct rr_server *srv, uint32_t topic_id, const char 
 		return RR_ERR_DENIED;
 	}
 
-	return rr_net_peers_send_aux(srv->net, RR_SERVER_GROUP_ID, rr_consensus_leader_id(srv->data.consensus),
+	return rr_net_peers_send_aux(srv->net, RR_SERVER_GROUP_ID,
+	                             rr_consensus_leader_id(srv->data.consensus),
 	                             RR_NET_FRAME_CURSOR_UPDATE, buf, RR_CURSOR_HEAD_BYTES + n);
 }
 

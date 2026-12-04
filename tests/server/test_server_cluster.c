@@ -946,8 +946,11 @@ static int test_auto_promote(void)
 
 	CHECK(make_joiner() == 0);
 	CHECK(join_forming(3) == 0);
-	CHECK(rr_server_member_add(srv[cluster_leader()], node_id_of(3), "127.0.0.1", ports[3], false) ==
-	      RR_OK);
+
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0);
+	CHECK(rr_server_member_add(srv[cl], node_id_of(3), "127.0.0.1", ports[3], false) == RR_OK);
 
 	uint64_t end = now_ms() + 30000;
 
@@ -1372,8 +1375,11 @@ static int test_join_snapshot(void)
 	CHECK(make_joiner() == 0);
 	CHECK(join_refusals(leader, 3) == 0);
 	CHECK(join_forming(3) == 0);
-	CHECK(rr_server_member_add(srv[cluster_leader()], node_id_of(3), "127.0.0.1", ports[3], false) ==
-	      RR_OK);
+
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0);
+	CHECK(rr_server_member_add(srv[cl], node_id_of(3), "127.0.0.1", ports[3], false) == RR_OK);
 
 	uint64_t end = now_ms() + 60000;
 
@@ -3023,8 +3029,11 @@ static int join_and_promote(int leader)
 
 	CHECK(join_forming(3) == 0);
 	end = now_ms() + 60000;
-	CHECK(rr_server_member_add(srv[cluster_leader()], node_id_of(3), "127.0.0.1", ports[3], false) ==
-	      RR_OK);
+
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0);
+	CHECK(rr_server_member_add(srv[cl], node_id_of(3), "127.0.0.1", ports[3], false) == RR_OK);
 
 	while (now_ms() < end && voting_of(leader, node_id_of(3), &count) != 1) {
 		CHECK(tick_all() == 0);

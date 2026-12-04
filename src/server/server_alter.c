@@ -187,8 +187,8 @@ rr_status_t rr_server_topic_alter(rr_server_t *srv, const rr_server_alter_spec_t
 	st = rr_alter_encode(&alter, probe, &size);
 
 	if (st == RR_OK) {
-		st = rr_consensus_propose(srv->data.consensus, RR_TXLOG_TOPIC_ALTER, size, fill_payload, &alter,
-		                          index);
+		st = rr_consensus_propose(srv->data.consensus, RR_TXLOG_TOPIC_ALTER, size, fill_payload,
+		                          &alter, index);
 	}
 
 	if (st != RR_OK) {

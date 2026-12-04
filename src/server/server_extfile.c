@@ -136,8 +136,8 @@ rr_status_t rr_server_ext_file_propose(rr_server_t *srv, const rr_server_extfile
 		return RR_ERR_NOMEM;
 	}
 
-	st =
-	    rr_consensus_propose(srv->data.consensus, RR_TXLOG_EXT_FILE, size, fill_payload, &change, index);
+	st = rr_consensus_propose(srv->data.consensus, RR_TXLOG_EXT_FILE, size, fill_payload, &change,
+	                          index);
 
 	if (st != RR_OK) {
 		*index = 0;

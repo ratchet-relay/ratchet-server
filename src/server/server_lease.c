@@ -84,7 +84,8 @@ static int32_t leader_target(const struct rr_server *srv)
 int rr_server_lease_owner(const rr_server_t *srv, uint32_t topic_id, const char *name,
                           uint32_t *node, uint64_t *session)
 {
-	const rr_lease_t *l = rr_lease_table_find(rr_apply_leases(srv->data.replay.apply), topic_id, name);
+	const rr_lease_t *l =
+	    rr_lease_table_find(rr_apply_leases(srv->data.replay.apply), topic_id, name);
 
 	if (l == NULL) {
 		return 0;
@@ -132,9 +133,8 @@ static void b_flush(builder_t *b)
 	}
 
 	if (rr_lease_head_encode(b->op, b->count, b->srv->lease_buf) == RR_OK) {
-		rr_status_t st =
-		    rr_net_peers_send_aux(b->srv->net, RR_SERVER_GROUP_ID, b->to, b->type, b->srv->lease_buf,
-		                          b->len);
+		rr_status_t st = rr_net_peers_send_aux(b->srv->net, RR_SERVER_GROUP_ID, b->to, b->type,
+		                                       b->srv->lease_buf, b->len);
 
 		if (st != RR_OK) {
 			RR_LOG_WARN("cannot send the leases to node %d, status %d", (int) b->to, (int) st);

@@ -350,8 +350,10 @@ static int test_frame_group(void)
 	rr_net_frame_header_encode_group(hdr, 0, RR_NET_FRAME_PUBLISH, NULL, 0);
 	CHECK(rr_net_frame_header_decode(hdr, &h) == RR_OK && h.group_id == 0);
 
-	CHECK(rr_net_frame_has_group(RR_NET_FRAME_CONSENSUS) && rr_net_frame_has_group(RR_NET_FRAME_FRAGMENT));
-	CHECK(rr_net_frame_has_group(RR_NET_FRAME_CURSOR_UPDATE) && !rr_net_frame_has_group(RR_NET_FRAME_HELLO));
+	CHECK(rr_net_frame_has_group(RR_NET_FRAME_CONSENSUS) &&
+	      rr_net_frame_has_group(RR_NET_FRAME_FRAGMENT));
+	CHECK(rr_net_frame_has_group(RR_NET_FRAME_CURSOR_UPDATE) &&
+	      !rr_net_frame_has_group(RR_NET_FRAME_HELLO));
 	return 0;
 }
 

@@ -26,8 +26,9 @@ static void log_refusal(struct rr_server *srv, const char *why)
 /* The installed state replaces nothing: a node with data must be wiped and join again. */
 static bool node_is_empty(const struct rr_server *srv)
 {
-	return srv->data.log != NULL && srv->data.replay.apply != NULL && srv->data.replay.meta.applied_index == 0 &&
-	       srv->data.replay.meta.topic_count == 0 && rr_txlog_last_index(srv->data.log) == 0;
+	return srv->data.log != NULL && srv->data.replay.apply != NULL &&
+	       srv->data.replay.meta.applied_index == 0 && srv->data.replay.meta.topic_count == 0 &&
+	       rr_txlog_last_index(srv->data.log) == 0;
 }
 
 void rr_srvsnap_recv_drop(struct rr_server *srv)

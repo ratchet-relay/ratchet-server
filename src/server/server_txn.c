@@ -764,7 +764,8 @@ static void answer_commit(struct rr_server *srv, client_req_t *req)
 
 		rr_srvprepared_release(srv, req);
 
-		if (rr_apply_take_result(srv->data.replay.apply, req->index, &dropped, &rejected) && rejected) {
+		if (rr_apply_take_result(srv->data.replay.apply, req->index, &dropped, &rejected) &&
+		    rejected) {
 			reply_error(srv, req, req->request_id, RR_NET_ERR_CONFLICT);
 			return;
 		}

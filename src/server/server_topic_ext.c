@@ -280,8 +280,8 @@ rr_status_t rr_server_topic_ext_blob(struct rr_server *srv, const char *ext, con
 		return RR_ERR_INVALID;
 	}
 
-	rr_status_t st = rr_consensus_propose(srv->data.consensus, RR_TXLOG_TOPIC_EXT, size, fill_payload,
-	                                      &change, index);
+	rr_status_t st = rr_consensus_propose(srv->data.consensus, RR_TXLOG_TOPIC_EXT, size,
+	                                      fill_payload, &change, index);
 
 	if (st != RR_OK) {
 		*index = 0;

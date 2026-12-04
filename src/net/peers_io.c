@@ -98,7 +98,8 @@ static void begin_frame(io_t *io)
 	}
 
 	rr_net_frame_header_encode2(io->pre, o->group_id, RR_NET_FRAME_FRAGMENT, prefix,
-	                            (uint32_t) prefix_len, o->data + io->frag_pos, (uint32_t) io->chunk);
+	                            (uint32_t) prefix_len, o->data + io->frag_pos,
+	                            (uint32_t) io->chunk);
 	memcpy(io->pre + RR_NET_FRAME_HEADER_BYTES, prefix, prefix_len);
 	io->pre_len = RR_NET_FRAME_HEADER_BYTES + prefix_len;
 }

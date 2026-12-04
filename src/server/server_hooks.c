@@ -21,7 +21,7 @@ static uint32_t topic_mask(struct rr_server *srv, uint32_t topic_id, const char 
 	}
 
 	return rr_apply_topic_def(srv->data.replay.apply, id, &def) == RR_OK ? rr_apply_ext_mask(&def)
-	                                                                 : RR_EXT_MASK_ALL;
+	                                                                     : RR_EXT_MASK_ALL;
 }
 
 uint16_t rr_srvhook_publish_before(struct rr_server *srv, const client_req_t *req,

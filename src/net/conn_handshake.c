@@ -236,8 +236,8 @@ static rr_status_t go_live(rr_net_conn_t *c)
 }
 
 rr_status_t rr_net_conn_dial(const rr_net_tls_t *t, const char *host, uint16_t port,
-                             int32_t expect_id, uint32_t my_id, bool my_fresh,
-                             uint32_t timeout_ms, rr_net_conn_t **out)
+                             int32_t expect_id, uint32_t my_id, bool my_fresh, uint32_t timeout_ms,
+                             rr_net_conn_t **out)
 {
 	rr_socket_t sock;
 	rr_status_t st = rr_socket_connect(host, port, timeout_ms, &sock);

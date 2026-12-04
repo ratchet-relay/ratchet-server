@@ -2868,9 +2868,10 @@ int main(void)
 	    test_snapshot_stream(true) != 0 || test_snapshot_pin() != 0 || test_snapshot_stage() != 0 ||
 	    test_snapshot(false) != 0 || test_snapshot(true) != 0 || test_ext_precheck() != 0 ||
 	    test_start_twice(false) != 0 || test_start_twice(true) != 0 ||
-	    test_refuse_to_start() != 0 || test_role_checks() != 0 || test_commit_and_restart() != 0 || test_cluster_group() != 0 ||
-	    test_topics(false) != 0 || test_topics(true) != 0 || test_topic_settings_frozen() != 0 ||
-	    test_topic_file_lost() != 0 || test_topic_drop_crash() != 0 || test_compaction(0, 1) != 0 ||
+	    test_refuse_to_start() != 0 || test_role_checks() != 0 || test_commit_and_restart() != 0 ||
+	    test_cluster_group() != 0 || test_topics(false) != 0 || test_topics(true) != 0 ||
+	    test_topic_settings_frozen() != 0 || test_topic_file_lost() != 0 ||
+	    test_topic_drop_crash() != 0 || test_compaction(0, 1) != 0 ||
 	    test_compaction(1u << 20, 0) != 0 || test_reload() != 0 || test_reload_table() != 0 ||
 	    test_reload_extensions() != 0 || test_reload_ext_settings() != 0 || test_topic_ext() != 0 ||
 	    test_ext_restore() != 0 || test_ext_missing() != 0 || test_ext_file() != 0 ||

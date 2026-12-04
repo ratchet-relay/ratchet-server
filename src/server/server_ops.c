@@ -124,8 +124,8 @@ static rr_status_t ops_apply_cluster(void *ctx, const rr_consensus_entry_t *e)
 	rr_status_t st;
 
 	if (e->kind != RR_TXLOG_NOOP && e->kind != RR_TXLOG_CONFIG && e->kind != RR_TXLOG_SETTING) {
-		RR_LOG_ERROR("the cluster group refuses an entry kind (kind = %d, index = %llu)", (int) e->kind,
-		             (unsigned long long) e->index);
+		RR_LOG_ERROR("the cluster group refuses an entry kind (kind = %d, index = %llu)",
+		             (int) e->kind, (unsigned long long) e->index);
 
 		return RR_ERR_INVALID;
 	}

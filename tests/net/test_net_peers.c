@@ -67,8 +67,7 @@ static void sleep_ms(long ms)
 	nanosleep(&ts, NULL);
 }
 
-static rr_status_t on_recv(void *ctx, uint32_t group_id, int32_t from,
-                           const rr_consensus_msg_t *m)
+static rr_status_t on_recv(void *ctx, uint32_t group_id, int32_t from, const rr_consensus_msg_t *m)
 {
 	node_t *n = ctx;
 
@@ -474,7 +473,7 @@ static int test_aux_queue_full(node_t *n)
 	for (uint64_t i = 1; i <= AUX_FRAMES; i++) {
 		rr_put_le64(body, i);
 		CHECK(rr_net_peers_send_aux(n[0].p, GROUP, 2, RR_NET_FRAME_CURSOR_UPDATE, body,
-		                             sizeof(body)) == RR_OK);
+		                            sizeof(body)) == RR_OK);
 	}
 
 	sent_before = n[1].aux_got;
@@ -488,7 +487,7 @@ static int test_aux_queue_full(node_t *n)
 	/* The link is still up: a frame sent now arrives. */
 	rr_put_le64(body, AUX_FRAMES + 1u);
 	CHECK(rr_net_peers_send_aux(n[0].p, AUX_GROUP, 2, RR_NET_FRAME_CURSOR_UPDATE, body,
-	                             sizeof(body)) == RR_OK);
+	                            sizeof(body)) == RR_OK);
 	CHECK(wait_aux(n, &n[1], n[1].aux_got + 1u, 15000) == 0);
 	CHECK(n[1].aux_last == AUX_FRAMES + 1u && n[1].aux_bad == 0);
 	CHECK(n[1].aux_group == AUX_GROUP && n[1].bad_group == 0);

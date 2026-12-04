@@ -442,8 +442,8 @@ rr_status_t rr_server_topic_create(rr_server_t *srv, const rr_server_topic_spec_
 	st = rr_topic_payload_encode(&def, probe, &size);
 
 	if (st == RR_OK) {
-		st = rr_consensus_propose(srv->data.consensus, RR_TXLOG_TOPIC_CREATE, size, fill_payload, &def,
-		                          index);
+		st = rr_consensus_propose(srv->data.consensus, RR_TXLOG_TOPIC_CREATE, size, fill_payload,
+		                          &def, index);
 	}
 
 	if (st != RR_OK) {

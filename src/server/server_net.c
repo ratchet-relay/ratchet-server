@@ -81,8 +81,9 @@ static rr_status_t aux_frame(void *ctx, uint32_t group_id, int32_t from, uint8_t
 	}
 
 	if (g != &srv->data) {
-		RR_LOG_WARN("an auxiliary frame of the cluster group is dropped (type = %u, from node = %d)",
-		            (unsigned) type, (int) from);
+		RR_LOG_WARN(
+		    "an auxiliary frame of the cluster group is dropped (type = %u, from node = %d)",
+		    (unsigned) type, (int) from);
 
 		return RR_OK;
 	}

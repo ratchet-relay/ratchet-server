@@ -70,8 +70,8 @@ typedef struct rr_net_conn {
  * when this returns.
  */
 rr_status_t rr_net_conn_dial(const rr_net_tls_t *t, const char *host, uint16_t port,
-                             int32_t expect_id, uint32_t my_id, bool my_fresh,
-                             uint32_t timeout_ms, rr_net_conn_t **out);
+                             int32_t expect_id, uint32_t my_id, bool my_fresh, uint32_t timeout_ms,
+                             rr_net_conn_t **out);
 
 typedef enum rr_net_accept_kind {
 	RR_NET_ACCEPT_NODE = 1,
@@ -90,9 +90,10 @@ typedef struct rr_net_accepted {
  * Take over an accepted socket (closed on any failure), run the handshake and read the first
  * frame. A HELLO is a node: the certificate must carry one node address,
  * and conn->peer_id, peer_fresh, peer_host and peer_port are set. This side answers with its own
- * HELLO (my_id, my_fresh). The caller checks the address against the peer that has that id. A CLIENT_HELLO is a client, accepted only when allow_clients is set:
- * the certificate must carry a SPIFFE ID, which becomes the principal. Any other first frame, or a
- * body above RR_NET_CLIENT_PREAUTH_MAX, is refused. The link is non-blocking when this returns.
+ * HELLO (my_id, my_fresh). The caller checks the address against the peer that has that id. A
+ * CLIENT_HELLO is a client, accepted only when allow_clients is set: the certificate must carry a
+ * SPIFFE ID, which becomes the principal. Any other first frame, or a body above
+ * RR_NET_CLIENT_PREAUTH_MAX, is refused. The link is non-blocking when this returns.
  */
 rr_status_t rr_net_conn_accept(const rr_net_tls_t *t, rr_socket_t sock, uint32_t my_id,
                                bool my_fresh, bool allow_clients, uint32_t timeout_ms,

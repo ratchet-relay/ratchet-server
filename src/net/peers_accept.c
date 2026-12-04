@@ -40,8 +40,9 @@ static void accept_one(rr_net_peers_t *p, rr_socket_t sock)
 		return;
 	}
 
-	rr_status_t st = rr_net_conn_accept(&tls->tls, sock, (uint32_t) p->node_id, atomic_load(&p->fresh),
-	                                    p->clients != NULL, RR_NET_HANDSHAKE_MS, &a);
+	rr_status_t st =
+	    rr_net_conn_accept(&tls->tls, sock, (uint32_t) p->node_id, atomic_load(&p->fresh),
+		                   p->clients != NULL, RR_NET_HANDSHAKE_MS, &a);
 
 	rr_net_tls_ref_release(tls);
 

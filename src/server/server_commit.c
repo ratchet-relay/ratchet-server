@@ -42,7 +42,8 @@ rr_status_t rr_server_commit(rr_server_t *srv, const rr_txn_payload_t *payload, 
 
 	fill_ctx_t fc = {.payload = &p};
 
-	return rr_consensus_propose(srv->data.consensus, RR_TXLOG_COMMIT, size, fill_payload, &fc, index);
+	return rr_consensus_propose(srv->data.consensus, RR_TXLOG_COMMIT, size, fill_payload, &fc,
+	                            index);
 }
 
 typedef struct encoded_ctx {

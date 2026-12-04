@@ -52,7 +52,8 @@ rr_status_t rr_server_acl_change(rr_server_t *srv, const rr_acl_change_t *c, uin
 	st = rr_acl_payload_encode(&copy, probe, &size);
 
 	if (st == RR_OK) {
-		st = rr_consensus_propose(srv->data.consensus, RR_TXLOG_ACL, size, fill_payload, &copy, index);
+		st = rr_consensus_propose(srv->data.consensus, RR_TXLOG_ACL, size, fill_payload, &copy,
+		                          index);
 	}
 
 	if (st == RR_OK) {

@@ -9,13 +9,13 @@
 #include "ratchet/net/client.h"
 
 /*
- * Links between the nodes of a cluster, shared by all its consensus groups, over mTLS (TLS 1.3, certificates on both sides).
- * A node dials every peer with a higher id and accepts a link from every peer with a lower id, so
- * each pair has one link. A link is one TCP connection served by one thread, which sends and
- * receives with non-blocking I/O. A peer is trusted only when its certificate carries one URI SAN
- * spiffe://<domain>/node/<host>:<port> (see net/node_address.h) and that address is the host and
- * port of the peer, as written (no normalisation): another certificate of the same CA is refused.
- * The domain is not checked.
+ * Links between the nodes of a cluster, shared by all its consensus groups, over mTLS (TLS 1.3,
+ * certificates on both sides). A node dials every peer with a higher id and accepts a link from
+ * every peer with a lower id, so each pair has one link. A link is one TCP connection served by one
+ * thread, which sends and receives with non-blocking I/O. A peer is trusted only when its
+ * certificate carries one URI SAN spiffe://<domain>/node/<host>:<port> (see net/node_address.h) and
+ * that address is the host and port of the peer, as written (no normalisation): another certificate
+ * of the same CA is refused. The domain is not checked.
  *
  * Owner: the Raft thread calls send and drain. Network threads, owned by this module, move the
  * bytes. A message to a peer that is down, or whose queue is full, is dropped: Raft sends it again.
@@ -97,8 +97,8 @@ uint16_t rr_net_peers_port(const rr_net_peers_t *p);
 
 /*
  * Queue a message of a group for a peer. It never blocks. RR_ERR_INVALID for an unknown peer or a
- * message above the largest frame body. A message above frame_bytes is sent as fragments. The bytes are
- * copied.
+ * message above the largest frame body. A message above frame_bytes is sent as fragments. The bytes
+ * are copied.
  */
 rr_status_t rr_net_peers_send(rr_net_peers_t *p, uint32_t group_id, int32_t to,
                               const rr_consensus_msg_t *msg);

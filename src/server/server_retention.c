@@ -274,8 +274,9 @@ static void propose_topic(struct rr_server *srv, uint32_t topic_id)
 	bool cut = false;
 	uint64_t last = rr_apply_last_commit_ts(srv->data.replay.apply);
 
-	if (rr_apply_topic_def(srv->data.replay.apply, topic_id, &def) != RR_OK || def.retention_ms == 0 ||
-	    def.retention_ms > UINT64_MAX / 1000u || last <= def.retention_ms * 1000u) {
+	if (rr_apply_topic_def(srv->data.replay.apply, topic_id, &def) != RR_OK ||
+	    def.retention_ms == 0 || def.retention_ms > UINT64_MAX / 1000u ||
+	    last <= def.retention_ms * 1000u) {
 		return;
 	}
 

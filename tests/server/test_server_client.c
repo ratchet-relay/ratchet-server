@@ -5192,29 +5192,38 @@ static int is_redirect_for(const reply_t *r, uint32_t rid)
 	       rr_net_redirect_decode(r->body, r->len, &rd) == RR_OK && rd.request_id == rid;
 }
 
-/* The member table of a node: the count, and the read-only flag of the node (-1 if absent). */
-static int member_state(int idx, const char *host, uint16_t port, size_t *count)
+/* The read-only flag of a member, or -1 when the node that answers has no such member. */
+static int member_state(rrt_client_t *c, const char *host, uint16_t port, size_t *count)
 {
-	rr_consensus_member_t tab[RR_CONSENSUS_MEMBERS_MAX];
+	static rr_net_node_list_ok_t nl;
+	reply_t r;
 	int32_t id = id_of(host, port);
 
-	*count = rr_server_members(srv[idx], tab, RR_CONSENSUS_MEMBERS_MAX);
+	*count = 0;
 
-	for (size_t i = 0; i < *count && i < RR_CONSENSUS_MEMBERS_MAX; i++) {
-		if (tab[i].id == id) {
-			return tab[i].read_only;
+	if (node_list_for(c, 900, &r) != 0 || r.type != RR_NET_FRAME_NODE_LIST_OK ||
+	    rr_net_node_list_ok_decode(r.body, r.len, &nl) != RR_OK) {
+		return -2;
+	}
+
+	*count = nl.count;
+
+	for (uint32_t i = 0; i < nl.count; i++) {
+		if (nl.rows[i].id == id) {
+			return (nl.rows[i].flags & RR_NET_NODE_READ_ONLY) != 0;
 		}
 	}
 
 	return -1;
 }
 
-static int wait_members(int idx, size_t want, const char *host, uint16_t port, int want_state)
+static int wait_members(rrt_client_t *c, size_t want, const char *host, uint16_t port,
+                        int want_state)
 {
 	size_t count = 0;
 
 	for (int i = 0; i < 200; i++) {
-		if (member_state(idx, host, port, &count) == want_state && count == want) {
+		if (member_state(c, host, port, &count) == want_state && count == want) {
 			return 0;
 		}
 
@@ -5355,7 +5364,7 @@ static int test_members(void)
 	      is_error(&r, 11, RR_NET_ERR_MEMBER_EXISTS));
 	CHECK(member_add_for(&admin, 12, "127.0.0.1", leader_port, 0, &r) == 0 &&
 	      is_error(&r, 12, RR_NET_ERR_MEMBER_EXISTS));
-	CHECK(wait_members(leader_idx, NODES + 1, "127.0.0.1", 9, 0) == 0);
+	CHECK(wait_members(&admin, NODES + 1, "127.0.0.1", 9, 0) == 0);
 
 	/* The node at port 9 never runs, so it has not caught up. */
 	CHECK(member_change_for(&admin, RR_NET_FRAME_MEMBER_PROMOTE, 13, "127.0.0.1", 9, &r) == 0 &&
@@ -5391,16 +5400,16 @@ static int test_members(void)
 	/* A read-only add keeps its flag in the table; removes are accepted. */
 	CHECK(member_add_for(&admin, 18, "127.0.0.1", 10, RR_NET_MEMBER_READ_ONLY, &r) == 0 &&
 	      is_member_ok(&r, 18, "127.0.0.1", 10));
-	CHECK(wait_members(leader_idx, NODES + 2, "127.0.0.1", 10, 1) == 0);
+	CHECK(wait_members(&admin, NODES + 2, "127.0.0.1", 10, 1) == 0);
 	CHECK(member_change_retry(&admin, RR_NET_FRAME_MEMBER_REMOVE, 19, "127.0.0.1", 10, &r) == 0 &&
 	      is_member_ok(&r, 19, "127.0.0.1", 10));
 	CHECK(member_change_retry(&admin, RR_NET_FRAME_MEMBER_REMOVE, 20, "127.0.0.1", 9, &r) == 0 &&
 	      is_member_ok(&r, 20, "127.0.0.1", 9));
-	CHECK(wait_members(leader_idx, NODES, "127.0.0.1", 9, -1) == 0);
+	CHECK(wait_members(&admin, NODES, "127.0.0.1", 9, -1) == 0);
 
 	/* Two addresses with one node id: the second is refused and is no member. */
 	CHECK(member_add_for(&admin, 21, h1, 7000, 0, &r) == 0 && is_member_ok(&r, 21, h1, 7000));
-	CHECK(wait_members(leader_idx, NODES + 1, h1, 7000, 0) == 0);
+	CHECK(wait_members(&admin, NODES + 1, h1, 7000, 0) == 0);
 	CHECK(member_add_for(&admin, 22, h2, 7000, 0, &r) == 0 &&
 	      is_error(&r, 22, RR_NET_ERR_MEMBER_ID_CONFLICT));
 	CHECK(member_change_for(&admin, RR_NET_FRAME_MEMBER_PROMOTE, 23, h2, 7000, &r) == 0 &&
@@ -5409,13 +5418,13 @@ static int test_members(void)
 	      is_error(&r, 24, RR_NET_ERR_NOT_MEMBER));
 	CHECK(member_change_retry(&admin, RR_NET_FRAME_MEMBER_REMOVE, 25, h1, 7000, &r) == 0 &&
 	      is_member_ok(&r, 25, h1, 7000));
-	CHECK(wait_members(leader_idx, NODES, h1, 7000, -1) == 0);
+	CHECK(wait_members(&admin, NODES, h1, 7000, -1) == 0);
 
 	/* A full table is refused with LIMIT. */
 	for (uint16_t n = 30; n < 30 + (uint16_t) (RR_CONSENSUS_MEMBERS_MAX - NODES); n++) {
 		CHECK(member_add_for(&admin, 100u + n, "127.0.0.1", n, 0, &r) == 0 &&
 		      is_member_ok(&r, 100u + n, "127.0.0.1", n));
-		CHECK(wait_members(leader_idx, NODES + (size_t) (n - 29), "127.0.0.1", n, 0) == 0);
+		CHECK(wait_members(&admin, NODES + (size_t) (n - 29), "127.0.0.1", n, 0) == 0);
 	}
 
 	CHECK(member_add_for(&admin, 99, "127.0.0.1", 99, 0, &r) == 0 &&
