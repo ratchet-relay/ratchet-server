@@ -148,7 +148,8 @@ static void member_remove(struct rr_server *srv, client_req_t *req,
 
 	size_t voters = rr_server_voter_count(table, count);
 
-	if (id == (int32_t) srv->cfg.global.node_id) {
+	/* The data group follows the change and cannot remove its own leader. */
+	if (id == (int32_t) srv->cfg.global.node_id || id == rr_consensus_leader_id(srv->data.consensus)) {
 		rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_MEMBER_IS_LEADER);
 	} else if (found->voting && voters <= srv->cfg.global.min_voters) {
 		RR_LOG_WARN(
@@ -167,8 +168,8 @@ void rr_srvmember_handle(struct rr_server *srv, client_req_t *req)
 	if (!rr_server_authorize(srv, req->principal, "*", RR_ACL_ADMIN)) {
 		RR_LOG_WARN("a client was denied a membership change: it needs admin on all topics");
 		rr_srvcl_set_error(req->reply, request_id, RR_NET_ERR_DENIED);
-	} else if (!rr_server_is_leader(srv)) {
-		rr_srvcl_redirect(srv, request_id, req->reply);
+	} else if (!rr_server_cluster_is_leader(srv)) {
+		rr_srvcl_redirect_group(&srv->cluster, request_id, req->reply);
 	} else {
 		rr_consensus_member_t table[RR_CONSENSUS_MEMBERS_MAX];
 		size_t count = rr_server_members(srv, table, RR_CONSENSUS_MEMBERS_MAX);

@@ -116,7 +116,14 @@ static rr_status_t save_list(struct rr_server *srv)
 		snprintf(meta->members[i].host, sizeof(meta->members[i].host), "%s", h->nodes[i].host);
 	}
 
+	srv->cluster.replay.meta.member_count = meta->member_count;
+	memcpy(srv->cluster.replay.meta.members, meta->members, sizeof(meta->members));
+
 	rr_status_t st = rr_server_settings_store(srv, &h->settings);
+
+	if (st == RR_OK) {
+		st = rr_meta_save(srv->cluster.dir, &srv->cluster.replay.meta);
+	}
 
 	return st != RR_OK ? st : rr_meta_save(srv->data.dir, meta);
 }

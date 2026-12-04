@@ -474,6 +474,10 @@ int rr_server_is_leader(const rr_server_t *srv);
 bool rr_server_founded(const rr_server_t *srv);
 uint64_t rr_server_term(const rr_server_t *srv);
 uint64_t rr_server_applied_index(const rr_server_t *srv);
+/* 1 when this node leads the cluster group. Also its term and applied index. */
+int rr_server_cluster_is_leader(const rr_server_t *srv);
+uint64_t rr_server_cluster_term(const rr_server_t *srv);
+uint64_t rr_server_cluster_applied_index(const rr_server_t *srv);
 /* The applied index of the last saved checkpoint. Old log files below it may be deleted. */
 uint64_t rr_server_checkpoint_index(const rr_server_t *srv);
 

@@ -11,7 +11,7 @@
 #define REQS_RESERVE 8u
 
 /* The term of the entry at the applied index. Compaction keeps that entry readable. */
-static rr_status_t applied_term(struct rr_server *srv, uint64_t applied, uint64_t *term)
+static rr_status_t applied_term(rr_server_group_t *g, uint64_t applied, uint64_t *term)
 {
 	*term = 0;
 
@@ -20,15 +20,15 @@ static rr_status_t applied_term(struct rr_server *srv, uint64_t applied, uint64_
 	}
 
 	/* A log that a snapshot started has no entry at the applied index: its head has the term. */
-	if (applied + 1 == rr_txlog_first_index(srv->data.log) && rr_txlog_base_term(srv->data.log) != 0) {
-		*term = rr_txlog_base_term(srv->data.log);
+	if (applied + 1 == rr_txlog_first_index(g->log) && rr_txlog_base_term(g->log) != 0) {
+		*term = rr_txlog_base_term(g->log);
 
 		return RR_OK;
 	}
 
 	rr_txlog_buf_t buf = {0};
 	rr_txlog_entry_t e;
-	rr_status_t st = rr_txlog_read(srv->data.log, applied, &buf, &e);
+	rr_status_t st = rr_txlog_read(g->log, applied, &buf, &e);
 
 	if (st == RR_OK) {
 		*term = e.term;
@@ -44,16 +44,17 @@ static rr_status_t applied_term(struct rr_server *srv, uint64_t applied, uint64_
 }
 
 /* Hand every log entry after the applied index to consensus, and track the newest commit time. */
-static rr_status_t load_entries(struct rr_server *srv, rr_consensus_t *c, uint64_t applied)
+static rr_status_t load_entries(rr_server_group_t *g, uint64_t applied)
 {
+	struct rr_server *srv = g->srv;
 	rr_txlog_buf_t buf = {0};
 	rr_status_t st = RR_OK;
-	uint64_t last = rr_txlog_last_index(srv->data.log);
+	uint64_t last = rr_txlog_last_index(g->log);
 
 	for (uint64_t i = applied + 1; i <= last && st == RR_OK; i++) {
 		rr_txlog_entry_t e;
 
-		st = rr_txlog_read(srv->data.log, i, &buf, &e);
+		st = rr_txlog_read(g->log, i, &buf, &e);
 
 		if (st != RR_OK) {
 			break;
@@ -65,7 +66,7 @@ static rr_status_t load_entries(struct rr_server *srv, rr_consensus_t *c, uint64
 		                           .payload = e.payload,
 		                           .payload_len = e.payload_len};
 
-		st = rr_consensus_load(c, &ce);
+		st = rr_consensus_load(g->consensus, &ce);
 
 		rr_txn_reader_t r;
 
@@ -94,6 +95,43 @@ static rr_status_t create_pool(struct rr_server *srv)
 	return rr_pool_create(&pcfg, &srv->reqs);
 }
 
+/* The member list that a group saved. This node must be in it. */
+static rr_status_t members_from_meta(struct rr_server *srv, const rr_meta_t *m,
+                                     rr_consensus_member_t *out, size_t *count)
+{
+	const rr_global_config_t *g = &srv->cfg.global;
+	bool self_found = false;
+
+	memset(out, 0, RR_CONSENSUS_MEMBERS_MAX * sizeof(*out));
+
+	for (size_t i = 0; i < m->member_count; i++) {
+		out[i].id = (int32_t) m->members[i].id;
+		out[i].voting = m->members[i].voting;
+		out[i].read_only = m->members[i].read_only;
+		out[i].port = m->members[i].port;
+		memcpy(out[i].host, m->members[i].host, sizeof(out[i].host));
+		self_found = self_found || m->members[i].id == g->node_id;
+	}
+
+	*count = m->member_count;
+
+	for (size_t i = 0; i < *count && srv->self_port != 0; i++) {
+		if (out[i].id == (int32_t) g->node_id) {
+			out[i].port = srv->self_port;
+			memcpy(out[i].host, srv->self_host, sizeof(out[i].host));
+		}
+	}
+
+	if (!self_found) {
+		RR_LOG_ERROR("this node is not in the saved member list (this node = %s:%u, id = %u)",
+		             srv->self_host, (unsigned) srv->self_port, (unsigned) g->node_id);
+
+		return RR_ERR_CORRUPT;
+	}
+
+	return RR_OK;
+}
+
 /*
  * The group as this node starts. A saved member list is used when there is one. A new standalone
  * node is its own only voter. A new clustered node is forming: it waits for a founding or a join.
@@ -101,41 +139,14 @@ static rr_status_t create_pool(struct rr_server *srv)
 static rr_status_t build_members(struct rr_server *srv, rr_consensus_member_t *out, size_t *count)
 {
 	const rr_global_config_t *g = &srv->cfg.global;
-	const rr_meta_t *m = &srv->data.replay.meta;
-	bool self_found = false;
 
 	*count = 0;
-	memset(out, 0, RR_CONSENSUS_MEMBERS_MAX * sizeof(*out));
 
-	if (m->member_count > 0) {
-		for (size_t i = 0; i < m->member_count; i++) {
-			out[i].id = (int32_t) m->members[i].id;
-			out[i].voting = m->members[i].voting;
-			out[i].read_only = m->members[i].read_only;
-			out[i].port = m->members[i].port;
-			memcpy(out[i].host, m->members[i].host, sizeof(out[i].host));
-			self_found = self_found || m->members[i].id == g->node_id;
-		}
-
-		*count = m->member_count;
-
-		for (size_t i = 0; i < *count && srv->self_port != 0; i++) {
-			if (out[i].id == (int32_t) g->node_id) {
-				out[i].port = srv->self_port;
-				memcpy(out[i].host, srv->self_host, sizeof(out[i].host));
-			}
-		}
-
-		if (!self_found) {
-			RR_LOG_ERROR("this node is not in the saved member list (this node = %s:%u, id = %u)",
-			             srv->self_host, (unsigned) srv->self_port, (unsigned) g->node_id);
-
-			return RR_ERR_CORRUPT;
-		}
-
-		return RR_OK;
+	if (srv->data.replay.meta.member_count > 0) {
+		return members_from_meta(srv, &srv->data.replay.meta, out, count);
 	}
 
+	memset(out, 0, RR_CONSENSUS_MEMBERS_MAX * sizeof(*out));
 	out[0].id = (int32_t) g->node_id;
 	out[0].port = srv->self_port;
 	snprintf(out[0].host, sizeof(out[0].host), "%s", srv->self_host);
@@ -156,16 +167,11 @@ static rr_status_t build_members(struct rr_server *srv, rr_consensus_member_t *o
 	return RR_OK;
 }
 
-void rr_server_capture_members(struct rr_server *srv)
+static void capture_group(rr_server_group_t *g)
 {
 	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
-	rr_meta_t *m = &srv->data.replay.meta;
-
-	if (srv->data.consensus == NULL || srv->forming) {
-		return;
-	}
-
-	size_t n = rr_consensus_members(srv->data.consensus, members, RR_CONSENSUS_MEMBERS_MAX);
+	rr_meta_t *m = &g->replay.meta;
+	size_t n = rr_consensus_members(g->consensus, members, RR_CONSENSUS_MEMBERS_MAX);
 
 	if (n > RR_META_MEMBERS_MAX) {
 		n = RR_META_MEMBERS_MAX;
@@ -182,6 +188,65 @@ void rr_server_capture_members(struct rr_server *srv)
 	}
 }
 
+void rr_server_capture_members(struct rr_server *srv)
+{
+	if (srv->data.consensus == NULL || srv->forming) {
+		return;
+	}
+
+	capture_group(&srv->data);
+
+	if (srv->cluster.consensus != NULL) {
+		capture_group(&srv->cluster);
+	}
+}
+
+/* Create, load and start the consensus of one group, then start its log flusher. */
+static rr_status_t start_group(rr_server_group_t *g, const rr_consensus_member_t *members,
+                               size_t member_count)
+{
+	struct rr_server *srv = g->srv;
+	rr_consensus_config_t ccfg = {0};
+	uint64_t applied = g->replay.meta.applied_index;
+
+	ccfg.node_id = (int32_t) srv->cfg.global.node_id;
+	ccfg.members = members;
+	ccfg.member_count = member_count;
+	ccfg.max_inflight = srv->cfg.global.max_inflight_appends;
+	ccfg.applied_index = applied;
+	ccfg.term = g->replay.term;
+	ccfg.vote = g->replay.meta.voted_for == 0 ? -1 : (int32_t) g->replay.meta.voted_for;
+	rr_server_make_ops(g, &ccfg.ops);
+
+	rr_status_t st = applied_term(g, applied, &ccfg.applied_term);
+
+	if (st == RR_OK) {
+		rr_consensus_init();
+		st = rr_consensus_create(&ccfg, &g->consensus);
+	}
+
+	if (st == RR_OK) {
+		st = load_entries(g, applied);
+	}
+
+	if (st == RR_OK) {
+		st = rr_consensus_start(g->consensus);
+	}
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	rr_consensus_set_log_floor(g->consensus, rr_txlog_first_index(g->log));
+
+	rr_flusher_config_t fcfg = {0};
+
+	fcfg.log = g->log;
+	fcfg.idle_poll_ms = srv->cfg.global.flusher_idle_poll_ms;
+
+	return rr_flusher_start(&fcfg, &g->flusher);
+}
+
 rr_status_t rr_server_start_consensus(struct rr_server *srv)
 {
 	rr_status_t st = create_pool(srv);
@@ -191,9 +256,6 @@ rr_status_t rr_server_start_consensus(struct rr_server *srv)
 	}
 
 	rr_txn_stamp_init(&srv->stamp, srv->data.replay.last_commit_ts_us);
-
-	rr_consensus_config_t ccfg = {0};
-	uint64_t applied = srv->data.replay.meta.applied_index;
 
 	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
 	size_t member_count = 0;
@@ -205,28 +267,7 @@ rr_status_t rr_server_start_consensus(struct rr_server *srv)
 	}
 
 	rr_server_floor_warn(srv->cfg.global.min_voters, rr_server_voter_count(members, member_count));
-	ccfg.node_id = (int32_t) srv->cfg.global.node_id;
-	ccfg.members = members;
-	ccfg.member_count = member_count;
-	ccfg.max_inflight = srv->cfg.global.max_inflight_appends;
-	ccfg.applied_index = applied;
-	ccfg.term = srv->data.replay.term;
-	ccfg.vote = srv->data.replay.meta.voted_for == 0 ? -1 : (int32_t) srv->data.replay.meta.voted_for;
-	rr_server_make_ops(srv, &ccfg.ops);
-	st = applied_term(srv, applied, &ccfg.applied_term);
-
-	if (st == RR_OK) {
-		rr_consensus_init();
-		st = rr_consensus_create(&ccfg, &srv->data.consensus);
-	}
-
-	if (st == RR_OK) {
-		st = load_entries(srv, srv->data.consensus, applied);
-	}
-
-	if (st == RR_OK) {
-		st = rr_consensus_start(srv->data.consensus);
-	}
+	st = start_group(&srv->data, members, member_count);
 
 	if (st != RR_OK) {
 		return st;
@@ -234,14 +275,26 @@ rr_status_t rr_server_start_consensus(struct rr_server *srv)
 
 	srv->log_floor_set = rr_txlog_first_index(srv->data.log);
 	atomic_store(&srv->log_first_index, srv->log_floor_set);
-	rr_consensus_set_log_floor(srv->data.consensus, srv->log_floor_set);
 
-	rr_flusher_config_t fcfg = {0};
+	return RR_OK;
+}
 
-	fcfg.log = srv->data.log;
-	fcfg.idle_poll_ms = srv->cfg.global.flusher_idle_poll_ms;
+rr_status_t rr_server_start_cluster_group(struct rr_server *srv)
+{
+	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
+	size_t n = 0;
 
-	return rr_flusher_start(&fcfg, &srv->data.flusher);
+	if (srv->cluster.replay.meta.member_count > 0) {
+		rr_status_t st = members_from_meta(srv, &srv->cluster.replay.meta, members, &n);
+
+		if (st != RR_OK) {
+			return st;
+		}
+	} else {
+		n = rr_consensus_members(srv->data.consensus, members, RR_CONSENSUS_MEMBERS_MAX);
+	}
+
+	return start_group(&srv->cluster, members, n);
 }
 
 uint64_t rr_server_queue_room(const struct rr_server *srv)

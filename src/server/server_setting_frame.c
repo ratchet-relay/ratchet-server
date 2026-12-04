@@ -24,8 +24,8 @@ void rr_srvsetting_handle(struct rr_server *srv, client_req_t *req)
 	if (!rr_server_authorize(srv, req->principal, "*", RR_ACL_ADMIN)) {
 		RR_LOG_WARN("a client was denied a cluster setting change: it needs admin on all topics");
 		rr_srvcl_set_error(req->reply, request_id, RR_NET_ERR_DENIED);
-	} else if (!rr_server_is_leader(srv)) {
-		rr_srvcl_redirect(srv, request_id, req->reply);
+	} else if (!rr_server_cluster_is_leader(srv)) {
+		rr_srvcl_redirect_group(&srv->cluster, request_id, req->reply);
 	} else if (rr_net_setting_set_decode(req->body, req->len, &id, &key, &value) != RR_OK) {
 		rr_srvcl_set_error(req->reply, request_id, RR_NET_ERR_BAD_REQUEST);
 	} else if (key == RR_NET_SETTING_MIN_VOTERS && value <= RR_NET_MIN_VOTERS_MAX &&

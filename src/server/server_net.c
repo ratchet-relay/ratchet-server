@@ -9,29 +9,34 @@ static void net_wake(void *ctx)
 	rr_server_wake(ctx);
 }
 
-/* True for a frame of the one group this node runs. Any other group is dropped and logged. */
-static bool known_group(uint32_t group_id, int32_t from)
+/* The group of a frame id, or NULL. A frame of any other group is dropped and logged. */
+static rr_server_group_t *group_of(struct rr_server *srv, uint32_t group_id, int32_t from)
 {
 	if (group_id == RR_SERVER_GROUP_ID) {
-		return true;
+		return &srv->data;
+	}
+
+	if (group_id == RR_SERVER_CLUSTER_GROUP_ID) {
+		return &srv->cluster;
 	}
 
 	RR_LOG_WARN("a frame of an unknown group is dropped (group = %u, from node = %d)",
 	            (unsigned) group_id, (int) from);
-	return false;
+	return NULL;
 }
 
 static rr_status_t net_recv(void *ctx, uint32_t group_id, int32_t from,
                             const rr_consensus_msg_t *msg)
 {
 	struct rr_server *srv = ctx;
+	rr_server_group_t *g = group_of(srv, group_id, from);
 
-	if (!known_group(group_id, from)) {
+	if (g == NULL) {
 		return RR_OK;
 	}
 
 	rr_srvheard_note(srv, from);
-	return rr_consensus_recv(srv->data.consensus, from, msg);
+	return rr_consensus_recv(g->consensus, from, msg);
 }
 
 rr_status_t rr_server_net_pump(struct rr_server *srv)
@@ -62,7 +67,17 @@ int rr_server_net_pending(struct rr_server *srv)
 static rr_status_t aux_frame(void *ctx, uint32_t group_id, int32_t from, uint8_t type,
                              const uint8_t *body, size_t len)
 {
-	if (!known_group(group_id, from)) {
+	struct rr_server *srv = ctx;
+	rr_server_group_t *g = group_of(srv, group_id, from);
+
+	if (g == NULL) {
+		return RR_OK;
+	}
+
+	if (g != &srv->data) {
+		RR_LOG_WARN("an auxiliary frame of the cluster group is dropped (type = %u, from node = %d)",
+		            (unsigned) type, (int) from);
+
 		return RR_OK;
 	}
 

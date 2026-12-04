@@ -29,6 +29,9 @@
 /* v1 runs one consensus group. Every file header and log record carries this id. */
 #define RR_SERVER_GROUP_ID 1u
 
+/* The cluster group holds membership and cluster-wide settings, no topics. */
+#define RR_SERVER_CLUSTER_GROUP_ID 0u
+
 /* Longest sleep of the Raft loop. A timer or a lost wake-up waits at most this long. */
 #define RR_SERVER_TICK_MAX_MS 10u
 
@@ -91,6 +94,7 @@ typedef struct rr_srv_extfile_slot {
 
 /* The state of one consensus group. The Raft thread owns the replay result. */
 typedef struct rr_server_group {
+	struct rr_server *srv; /* the server that owns this group */
 	uint32_t id;
 	char dir[RR_PATH_MAX + 16]; /* <txlog_dir>/<group id>: the log and meta.mta */
 	rr_txlog_t *log;
@@ -103,7 +107,8 @@ struct rr_server {
 	rr_config_t cfg;
 	uint8_t kek[RR_KEY_BYTES];
 	bool has_kek;
-	rr_server_group_t data; /* the data group */
+	rr_server_group_t data;    /* the data group */
+	rr_server_group_t cluster; /* the cluster group. Raft thread */
 	rr_segment_t **segs;       /* every open topic segment. Raft thread. Closed at destroy */
 	size_t seg_count;
 	size_t seg_cap;
@@ -349,7 +354,19 @@ rr_status_t rr_server_net_pump(struct rr_server *srv);
 int rr_server_net_pending(struct rr_server *srv);
 
 /* The consensus ops over the flusher, the apply step and meta.mta. ctx is the server. */
-void rr_server_make_ops(struct rr_server *srv, rr_consensus_ops_t *ops);
+void rr_server_make_ops(rr_server_group_t *g, rr_consensus_ops_t *ops);
+
+/* Open the log and saved state of the cluster group. Call after rr_server_recover. */
+rr_status_t rr_server_cluster_open(struct rr_server *srv);
+
+/* Start the consensus of the cluster group with the members of the data group. */
+rr_status_t rr_server_start_cluster_group(struct rr_server *srv);
+
+/* Stop the flusher and consensus of the cluster group. Call before the request pool goes. */
+void rr_server_cluster_stop(struct rr_server *srv);
+
+/* Free the saved state and close the log of the cluster group. */
+void rr_server_cluster_close(struct rr_server *srv);
 
 /* How many more commits the flusher queue takes before it rejects them. */
 uint64_t rr_server_queue_room(const struct rr_server *srv);
@@ -641,6 +658,9 @@ rr_status_t rr_srvhealth_on_frame(void *ctx, int32_t from, uint8_t type, const u
 
 /* Raft thread. The leader promotes a caught-up non-voting member that is not read-only. */
 void rr_srvmember_tick(struct rr_server *srv);
+
+/* The data-group leader makes the data group's members equal to the cluster group's. */
+void rr_srvmember_follow_tick(struct rr_server *srv);
 
 /*
  * Tell the peers whether this node is a joiner that has applied nothing (fresh), and refuse the

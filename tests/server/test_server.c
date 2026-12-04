@@ -283,6 +283,26 @@ static int test_commit_and_restart(void)
 	return 0;
 }
 
+/* The cluster group runs beside the data group and keeps its own term and log. */
+static int test_cluster_group(void)
+{
+	static rr_config_t cfg;
+	rr_server_t *srv = NULL;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(&cfg, false);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(rr_server_cluster_term(srv) == 1 && rr_server_cluster_applied_index(srv) == 1);
+	rr_server_destroy(srv);
+
+	srv = NULL;
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(rr_server_cluster_term(srv) == 2 && rr_server_cluster_applied_index(srv) == 2);
+	rr_server_destroy(srv);
+	return 0;
+}
+
 static int create_topic(rr_server_t *srv, const char *name, uint32_t parts, uint32_t *id)
 {
 	rr_server_topic_spec_t spec = {0};
@@ -1324,7 +1344,7 @@ static int test_reload_table(void)
 		}
 	}
 
-	CHECK(live == 41);
+	CHECK(live == 40);
 	return 0;
 }
 
@@ -2713,7 +2733,7 @@ int main(void)
 	    test_snapshot_stream(true) != 0 || test_snapshot_pin() != 0 || test_snapshot_stage() != 0 ||
 	    test_snapshot(false) != 0 || test_snapshot(true) != 0 || test_ext_precheck() != 0 ||
 	    test_start_twice(false) != 0 || test_start_twice(true) != 0 ||
-	    test_refuse_to_start() != 0 || test_role_checks() != 0 || test_commit_and_restart() != 0 ||
+	    test_refuse_to_start() != 0 || test_role_checks() != 0 || test_commit_and_restart() != 0 || test_cluster_group() != 0 ||
 	    test_topics(false) != 0 || test_topics(true) != 0 || test_topic_settings_frozen() != 0 ||
 	    test_topic_file_lost() != 0 || test_topic_drop_crash() != 0 || test_compaction(0, 1) != 0 ||
 	    test_compaction(1u << 20, 0) != 0 || test_reload() != 0 || test_reload_table() != 0 ||

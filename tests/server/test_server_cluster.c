@@ -281,6 +281,41 @@ static int wait_leader(int *which)
 	return 1;
 }
 
+/* Tick every node until exactly one leads the cluster group. */
+static int wait_cluster_leader(int *which)
+{
+	uint64_t end = now_ms() + 30000;
+
+	while (now_ms() < end) {
+		int n = 0;
+
+		CHECK(tick_all() == 0);
+
+		for (int i = 0; i < SLOTS; i++) {
+			if (srv[i] != NULL && rr_server_cluster_is_leader(srv[i])) {
+				n++;
+				*which = i;
+			}
+		}
+
+		if (n == 1) {
+			return 0;
+		}
+
+		sleep_ms(1);
+	}
+
+	return 1;
+}
+
+/* The node that leads the cluster group: membership changes go there. */
+static int cluster_leader(void)
+{
+	int which = -1;
+
+	return wait_cluster_leader(&which) == 0 ? which : -1;
+}
+
 static int wait_applied(uint64_t index, long timeout_ms)
 {
 	uint64_t end = now_ms() + (uint64_t) timeout_ms;
@@ -476,6 +511,7 @@ static int test_cluster(void)
 
 	CHECK(found_cluster(NODES) == 0);
 	CHECK(wait_leader(&leader) == 0);
+	CHECK(cluster_leader() >= 0);
 	CHECK(commit_n(leader, 1, 25, &last) == 0);
 	CHECK(wait_applied(last, 15000) == 0);
 
@@ -718,23 +754,27 @@ static int test_membership(void)
 	CHECK(join_forming(3) == 0);
 	CHECK(!rr_server_is_leader(srv[3]));
 
-	int follower = (leader + 1) % NODES;
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0);
+
+	int follower = (cl + 1) % NODES;
 
 	CHECK(rr_server_member_add(srv[follower], node_id_of(3), "127.0.0.1", ports[3], false) ==
 	      RR_ERR_DENIED);
-	CHECK(rr_server_member_add(srv[leader], node_id_of(3), "127.0.0.1", ports[3], true) == RR_OK);
+	CHECK(rr_server_member_add(srv[cl], node_id_of(3), "127.0.0.1", ports[3], true) == RR_OK);
 
 	/* It gets the whole log, and the leader sees that it has caught up. */
 	CHECK(wait_applied(rr_server_applied_index(srv[leader]), 30000) == 0);
 
 	uint64_t end = now_ms() + 30000;
 
-	while (now_ms() < end && !rr_server_member_caught_up(srv[leader], node_id_of(3))) {
+	while (now_ms() < end && !rr_server_member_caught_up(srv[cl], node_id_of(3))) {
 		CHECK(tick_all() == 0);
 		sleep_ms(1);
 	}
 
-	CHECK(rr_server_member_caught_up(srv[leader], node_id_of(3)));
+	CHECK(rr_server_member_caught_up(srv[cl], node_id_of(3)));
 	CHECK(voting_of(leader, node_id_of(3), &count) == 0 && count == 4);
 	CHECK(read_only_of(leader, node_id_of(3)) == 1);
 
@@ -759,18 +799,18 @@ static int test_membership(void)
 	CHECK(voting_of(leader, node_id_of(3), &count) == 0 &&
 	      read_only_of(leader, node_id_of(3)) == 1);
 
-	CHECK(rr_server_member_promote(srv[leader], node_id_of(3)) == RR_OK);
+	CHECK(rr_server_member_promote(srv[cl], node_id_of(3)) == RR_OK);
 	CHECK(commit_n(leader, 100, 5, &last) == 0);
 	CHECK(wait_applied(last, 30000) == 0);
 	CHECK(voting_of(leader, node_id_of(3), &count) == 1 &&
 	      voting_of(3, node_id_of(3), &count) == 1 && count == 4);
 	CHECK(read_only_of(leader, node_id_of(3)) == 0 && read_only_of(3, node_id_of(3)) == 0);
 
-	/* A founder goes. The leader cannot remove itself. */
-	int gone = follower;
+	/* A founder goes. The cluster leader cannot remove itself. The data leader stays too. */
+	int gone = follower == leader ? (follower + 1) % NODES : follower;
 
-	CHECK(rr_server_member_remove(srv[leader], node_id_of(leader)) == RR_ERR_DENIED);
-	CHECK(rr_server_member_remove(srv[leader], node_id_of(gone)) == RR_OK);
+	CHECK(rr_server_member_remove(srv[cl], node_id_of(cl)) == RR_ERR_DENIED);
+	CHECK(rr_server_member_remove(srv[cl], node_id_of(gone)) == RR_OK);
 	CHECK(wait_member_count(leader, 3, 30000) == 0);
 	rr_server_destroy(srv[gone]);
 	srv[gone] = NULL;
@@ -802,7 +842,8 @@ static int test_auto_promote(void)
 
 	CHECK(make_joiner() == 0);
 	CHECK(join_forming(3) == 0);
-	CHECK(rr_server_member_add(srv[leader], node_id_of(3), "127.0.0.1", ports[3], false) == RR_OK);
+	CHECK(rr_server_member_add(srv[cluster_leader()], node_id_of(3), "127.0.0.1", ports[3], false) ==
+	      RR_OK);
 
 	uint64_t end = now_ms() + 30000;
 
@@ -1010,7 +1051,8 @@ static int test_join_snapshot(void)
 	CHECK(make_joiner() == 0);
 	CHECK(join_refusals(leader, 3) == 0);
 	CHECK(join_forming(3) == 0);
-	CHECK(rr_server_member_add(srv[leader], node_id_of(3), "127.0.0.1", ports[3], false) == RR_OK);
+	CHECK(rr_server_member_add(srv[cluster_leader()], node_id_of(3), "127.0.0.1", ports[3], false) ==
+	      RR_OK);
 
 	uint64_t end = now_ms() + 60000;
 
@@ -2660,7 +2702,8 @@ static int join_and_promote(int leader)
 
 	CHECK(join_forming(3) == 0);
 	end = now_ms() + 60000;
-	CHECK(rr_server_member_add(srv[leader], node_id_of(3), "127.0.0.1", ports[3], false) == RR_OK);
+	CHECK(rr_server_member_add(srv[cluster_leader()], node_id_of(3), "127.0.0.1", ports[3], false) ==
+	      RR_OK);
 
 	while (now_ms() < end && voting_of(leader, node_id_of(3), &count) != 1) {
 		CHECK(tick_all() == 0);

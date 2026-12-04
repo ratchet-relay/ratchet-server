@@ -88,6 +88,7 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 	}
 
 	srv->cfg = *cfg;
+	srv->data.srv = srv;
 	srv->data.id = RR_SERVER_GROUP_ID;
 	rr_srvsnap_stage_wipe(srv);
 
@@ -141,6 +142,10 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 	}
 
 	if (st == RR_OK) {
+		st = rr_server_cluster_open(srv);
+	}
+
+	if (st == RR_OK) {
 		st = rr_server_check_role(srv);
 	}
 
@@ -158,10 +163,18 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 	}
 
 	if (st == RR_OK) {
+		st = rr_server_start_cluster_group(srv);
+	}
+
+	if (st == RR_OK) {
 		rr_apply_ext_restore(srv->data.replay.apply);
 		rr_apply_ext_check(srv->data.replay.apply);
 		rr_server_ext_sync(srv);
 		st = rr_consensus_tick(srv->data.consensus);
+	}
+
+	if (st == RR_OK) {
+		st = rr_consensus_tick(srv->cluster.consensus);
 	}
 
 	if (st == RR_OK) {
@@ -236,7 +249,8 @@ rr_status_t rr_server_run(rr_server_t *srv)
 			return RR_OK;
 		}
 
-		if (!rr_consensus_pending(srv->data.consensus) && !rr_server_net_pending(srv)) {
+		if (!rr_consensus_pending(srv->data.consensus) &&
+		    !rr_consensus_pending(srv->cluster.consensus) && !rr_server_net_pending(srv)) {
 			wait_for_work(srv);
 		}
 	}
@@ -291,6 +305,7 @@ void rr_server_destroy(rr_server_t *srv)
 	}
 
 	rr_shutdown_step("stopping consensus");
+	rr_server_cluster_stop(srv);
 	rr_consensus_destroy(srv->data.consensus);
 	srv->data.consensus = NULL;
 	rr_pool_destroy(srv->reqs);
@@ -312,6 +327,7 @@ void rr_server_destroy(rr_server_t *srv)
 	rr_replay_result_free(&srv->data.replay);
 	rr_server_close_segments(srv);
 	rr_txlog_close(srv->data.log);
+	rr_server_cluster_close(srv);
 	rr_crypto_cleanse(srv->kek, sizeof(srv->kek));
 	rr_cond_destroy(&srv->wake_cv);
 	rr_mutex_destroy(&srv->wake_mu);

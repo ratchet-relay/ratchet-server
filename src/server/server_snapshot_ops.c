@@ -46,7 +46,7 @@ void rr_srvsnap_recv_drop(struct rr_server *srv)
 rr_status_t rr_server_snapshot_store(void *ctx, uint64_t index, uint64_t offset,
                                      const uint8_t *data, size_t len, bool last)
 {
-	struct rr_server *srv = ctx;
+	struct rr_server *srv = ((rr_server_group_t *) ctx)->srv;
 	rr_status_t st = RR_OK;
 
 	if (offset == 0) {
@@ -90,13 +90,13 @@ rr_status_t rr_server_snapshot_store(void *ctx, uint64_t index, uint64_t offset,
 
 void rr_server_snapshot_clear(void *ctx)
 {
-	rr_srvsnap_recv_drop(ctx);
+	rr_srvsnap_recv_drop(((rr_server_group_t *) ctx)->srv);
 }
 
 rr_status_t rr_server_snapshot_load(void *ctx, uint64_t index, uint64_t term,
                                     rr_consensus_member_t *members, size_t max, size_t *count)
 {
-	struct rr_server *srv = ctx;
+	struct rr_server *srv = ((rr_server_group_t *) ctx)->srv;
 	rr_snapshot_install_cfg_t ic;
 	char staging[1024];
 

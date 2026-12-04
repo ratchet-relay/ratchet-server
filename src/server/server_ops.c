@@ -31,11 +31,12 @@ static void on_flushed(rr_flush_req_t *req, rr_status_t st)
 }
 
 /* The writer is behind: wait for it to hand a request back. An error stops the node. */
-static rr_flush_req_t *get_req_wait(struct rr_server *srv, uint64_t index)
+static rr_flush_req_t *get_req_wait(rr_server_group_t *g, uint64_t index)
 {
+	struct rr_server *srv = g->srv;
 	rr_flush_req_t *req = NULL;
 
-	if (index > 1 && rr_flusher_wait_synced(srv->data.flusher, index - 1) != RR_OK) {
+	if (index > 1 && rr_flusher_wait_synced(g->flusher, index - 1) != RR_OK) {
 		return NULL;
 	}
 
@@ -56,11 +57,12 @@ static rr_flush_req_t *get_req_wait(struct rr_server *srv, uint64_t index)
 
 static rr_status_t ops_write(void *ctx, const rr_consensus_entry_t *e)
 {
-	struct rr_server *srv = ctx;
+	rr_server_group_t *g = ctx;
+	struct rr_server *srv = g->srv;
 	rr_flush_req_t *req = rr_pool_get(srv->reqs);
 
 	if (req == NULL) {
-		req = get_req_wait(srv, e->index);
+		req = get_req_wait(g, e->index);
 	}
 
 	if (req == NULL) {
@@ -76,7 +78,7 @@ static rr_status_t ops_write(void *ctx, const rr_consensus_entry_t *e)
 	req->done = on_flushed;
 	req->ctx = srv;
 
-	rr_status_t st = rr_flusher_submit(srv->data.flusher, req);
+	rr_status_t st = rr_flusher_submit(g->flusher, req);
 
 	if (st != RR_OK) {
 		rr_pool_put(srv->reqs, req);
@@ -87,34 +89,57 @@ static rr_status_t ops_write(void *ctx, const rr_consensus_entry_t *e)
 
 static rr_status_t ops_wait_synced(void *ctx, uint64_t index)
 {
-	struct rr_server *srv = ctx;
+	rr_server_group_t *g = ctx;
 
-	return rr_flusher_wait_synced(srv->data.flusher, index);
+	return rr_flusher_wait_synced(g->flusher, index);
 }
 
 static uint64_t ops_synced_index(void *ctx)
 {
-	struct rr_server *srv = ctx;
+	rr_server_group_t *g = ctx;
 
-	return rr_flusher_synced_index(srv->data.flusher);
+	return rr_flusher_synced_index(g->flusher);
 }
 
 static rr_status_t ops_apply(void *ctx, const rr_consensus_entry_t *e)
 {
-	struct rr_server *srv = ctx;
+	rr_server_group_t *g = ctx;
 	rr_txlog_entry_t te = {0};
 
 	te.index = e->index;
 	te.term = e->term;
 	te.kind = e->kind;
-	te.group_id = RR_SERVER_GROUP_ID;
+	te.group_id = g->id;
 	te.payload = e->payload;
 	te.payload_len = e->payload_len;
 
-	rr_status_t st = rr_apply_entry(srv->data.replay.apply, &te);
+	return rr_apply_entry(g->replay.apply, &te);
+}
+
+/* The cluster group applies only these kinds: it holds no topics, ACLs or messages. */
+static rr_status_t ops_apply_cluster(void *ctx, const rr_consensus_entry_t *e)
+{
+	rr_server_group_t *g = ctx;
+	rr_txlog_entry_t te = {0};
+	rr_status_t st;
+
+	if (e->kind != RR_TXLOG_NOOP && e->kind != RR_TXLOG_CONFIG && e->kind != RR_TXLOG_SETTING) {
+		RR_LOG_ERROR("the cluster group refuses an entry kind (kind = %d, index = %llu)", (int) e->kind,
+		             (unsigned long long) e->index);
+
+		return RR_ERR_INVALID;
+	}
+
+	te.index = e->index;
+	te.term = e->term;
+	te.kind = e->kind;
+	te.group_id = g->id;
+	te.payload = e->payload;
+	te.payload_len = e->payload_len;
+	st = rr_apply_entry(g->replay.apply, &te);
 
 	if (st == RR_OK && te.kind == RR_TXLOG_SETTING) {
-		st = rr_server_settings_apply(srv, te.payload, te.payload_len);
+		st = rr_server_settings_apply(g->srv, te.payload, te.payload_len);
 	}
 
 	return st;
@@ -123,7 +148,8 @@ static rr_status_t ops_apply(void *ctx, const rr_consensus_entry_t *e)
 /* A node came or went. Runs on the Raft thread, from inside consensus. */
 static void ops_member_event(void *ctx, int added, const rr_consensus_member_t *m)
 {
-	struct rr_server *srv = ctx;
+	rr_server_group_t *g = ctx;
+	struct rr_server *srv = g->srv;
 
 	if (!added) {
 		if (srv->net != NULL) {
@@ -154,19 +180,19 @@ static void ops_member_event(void *ctx, int added, const rr_consensus_member_t *
 
 static rr_status_t ops_persist(void *ctx, uint64_t term, int32_t vote)
 {
-	struct rr_server *srv = ctx;
+	rr_server_group_t *g = ctx;
 
-	srv->data.replay.meta.term = term;
-	srv->data.replay.meta.voted_for = vote < 0 ? 0 : (uint64_t) vote;
+	g->replay.meta.term = term;
+	g->replay.meta.voted_for = vote < 0 ? 0 : (uint64_t) vote;
 
-	return rr_meta_save(srv->data.dir, &srv->data.replay.meta);
+	return rr_meta_save(g->dir, &g->replay.meta);
 }
 
 static rr_status_t ops_truncate(void *ctx, uint64_t from_index)
 {
-	struct rr_server *srv = ctx;
+	rr_server_group_t *g = ctx;
 
-	return rr_flusher_truncate_sync(srv->data.flusher, from_index);
+	return rr_flusher_truncate_sync(g->flusher, from_index);
 }
 
 static rr_status_t grow_read_buf(struct rr_server *srv, uint32_t need)
@@ -196,7 +222,8 @@ static rr_status_t grow_read_buf(struct rr_server *srv, uint32_t need)
 static rr_status_t ops_read(void *ctx, uint64_t first, uint32_t max_entries, uint32_t max_bytes,
                             rr_consensus_read_fn visit, void *visit_ctx)
 {
-	struct rr_server *srv = ctx;
+	rr_server_group_t *g = ctx;
+	struct rr_server *srv = g->srv;
 	uint64_t want = (uint64_t) max_bytes + (uint64_t) max_entries * READ_ENTRY_HDR;
 	uint32_t n = 0;
 	uint32_t used = 0;
@@ -213,7 +240,7 @@ static rr_status_t ops_read(void *ctx, uint64_t first, uint32_t max_entries, uin
 	while (st == RR_OK) {
 		uint32_t cap = want < srv->read_cap ? (uint32_t) want : srv->read_cap;
 
-		st = rr_flusher_read_range_sync(srv->data.flusher, first, max_entries, srv->read_buf, cap, &n,
+		st = rr_flusher_read_range_sync(g->flusher, first, max_entries, srv->read_buf, cap, &n,
 		                                &used, &needed);
 
 		if (st != RR_ERR_INVALID) {
@@ -249,14 +276,15 @@ static rr_status_t ops_read(void *ctx, uint64_t first, uint32_t max_entries, uin
 
 static rr_status_t ops_send(void *ctx, int32_t to, const rr_consensus_msg_t *msg)
 {
-	struct rr_server *srv = ctx;
+	rr_server_group_t *g = ctx;
+	struct rr_server *srv = g->srv;
 
 	/* Before the network starts, a message is dropped like one to a peer that is down. */
 	if (srv->net == NULL) {
 		return RR_OK;
 	}
 
-	rr_status_t st = rr_net_peers_send(srv->net, RR_SERVER_GROUP_ID, to, msg);
+	rr_status_t st = rr_net_peers_send(srv->net, g->id, to, msg);
 
 	/* A node that has no link, such as one that was just removed, is a peer that is down. */
 	if (st == RR_ERR_INVALID) {
@@ -273,7 +301,7 @@ static rr_status_t ops_send(void *ctx, int32_t to, const rr_consensus_msg_t *msg
 static rr_status_t ops_snapshot_chunk(void *ctx, int32_t to, uint64_t index, uint64_t offset,
                                       uint8_t *buf, size_t cap, size_t *len, bool *last)
 {
-	struct rr_server *srv = ctx;
+	struct rr_server *srv = ((rr_server_group_t *) ctx)->srv;
 	const rr_snapshot_t *s = NULL;
 	uint64_t now = 0;
 	rr_status_t st = rr_clock_monotonic_us(&now);
@@ -328,12 +356,12 @@ static uint64_t ops_monotonic_us(void *ctx)
 	return now;
 }
 
-void rr_server_make_ops(struct rr_server *srv, rr_consensus_ops_t *ops)
+void rr_server_make_ops(rr_server_group_t *g, rr_consensus_ops_t *ops)
 {
 	ops->write = ops_write;
 	ops->wait_synced = ops_wait_synced;
 	ops->synced_index = ops_synced_index;
-	ops->apply = ops_apply;
+	ops->apply = g->id == RR_SERVER_CLUSTER_GROUP_ID ? ops_apply_cluster : ops_apply;
 	ops->persist = ops_persist;
 	ops->monotonic_us = ops_monotonic_us;
 	ops->truncate = ops_truncate;
@@ -344,7 +372,7 @@ void rr_server_make_ops(struct rr_server *srv, rr_consensus_ops_t *ops)
 	ops->snapshot_store = rr_server_snapshot_store;
 	ops->snapshot_clear = rr_server_snapshot_clear;
 	ops->snapshot_load = rr_server_snapshot_load;
-	ops->ctx = srv;
+	ops->ctx = g;
 }
 
 void rr_server_wake(struct rr_server *srv)

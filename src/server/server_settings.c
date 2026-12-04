@@ -46,7 +46,7 @@ static rr_status_t from_meta(const rr_meta_t *m, rr_net_settings_t *s)
 rr_status_t rr_server_settings_load(struct rr_server *srv)
 {
 	rr_net_settings_t s;
-	rr_status_t st = from_meta(&srv->data.replay.meta, &s);
+	rr_status_t st = from_meta(&srv->cluster.replay.meta, &s);
 
 	if (st != RR_OK) {
 		return st;
@@ -62,7 +62,7 @@ rr_status_t rr_server_settings_load(struct rr_server *srv)
 
 void rr_server_settings_get(const struct rr_server *srv, rr_net_settings_t *out)
 {
-	if (from_meta(&srv->data.replay.meta, out) != RR_OK) {
+	if (from_meta(&srv->cluster.replay.meta, out) != RR_OK) {
 		rr_net_settings_default(out);
 	}
 }
@@ -72,11 +72,15 @@ void rr_server_settings_live(struct rr_server *srv)
 	if (srv->data.consensus != NULL) {
 		rr_consensus_set_max_inflight(srv->data.consensus, srv->cfg.global.max_inflight_appends);
 	}
+
+	if (srv->cluster.consensus != NULL) {
+		rr_consensus_set_max_inflight(srv->cluster.consensus, srv->cfg.global.max_inflight_appends);
+	}
 }
 
 rr_status_t rr_server_settings_store(struct rr_server *srv, const rr_net_settings_t *s)
 {
-	rr_meta_t *m = &srv->data.replay.meta;
+	rr_meta_t *m = &srv->cluster.replay.meta;
 
 	m->setting_count = 0;
 
@@ -108,7 +112,7 @@ rr_status_t rr_server_settings_apply(struct rr_server *srv, const uint8_t *paylo
 		return RR_ERR_CORRUPT;
 	}
 
-	/* The next checkpoint saves the file; after a crash consensus applies the entry again. */
+	/* The cluster group has no checkpoint: a restart applies the entry again. */
 	rr_status_t st = rr_server_settings_store(srv, &s);
 
 	if (st != RR_OK) {
@@ -137,7 +141,7 @@ rr_status_t rr_server_settings_set(struct rr_server *srv, uint16_t key, uint64_t
 
 	*index = 0;
 
-	if (!rr_consensus_is_leader(srv->data.consensus)) {
+	if (!rr_consensus_is_leader(srv->cluster.consensus)) {
 		return RR_ERR_DENIED;
 	}
 
@@ -152,6 +156,6 @@ rr_status_t rr_server_settings_set(struct rr_server *srv, uint16_t key, uint64_t
 	}
 
 	*restart = key == RR_NET_SETTING_MAX_FRAME_BYTES;
-	return rr_consensus_propose(srv->data.consensus, RR_TXLOG_SETTING, RR_SETTING_PAYLOAD_BYTES,
+	return rr_consensus_propose(srv->cluster.consensus, RR_TXLOG_SETTING, RR_SETTING_PAYLOAD_BYTES,
 	                            fill_payload, &c, index);
 }

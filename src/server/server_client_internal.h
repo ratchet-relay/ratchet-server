@@ -200,6 +200,8 @@ void rr_srvcl_submit(struct rr_server *srv, client_req_t *req, uint32_t rid);
 
 /* Point the client at the leader, or tell it that no leader is known. */
 void rr_srvcl_redirect(struct rr_server *srv, uint32_t request_id, rr_net_client_reply_t *reply);
+void rr_srvcl_redirect_group(rr_server_group_t *g, uint32_t request_id,
+                             rr_net_client_reply_t *reply);
 
 /*
  * Raft thread. A consumer frame on the leader: answer REDIRECT to another member and return true.

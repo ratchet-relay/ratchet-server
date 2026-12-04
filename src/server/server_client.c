@@ -46,7 +46,7 @@ void rr_srvcl_complete(struct rr_server *srv, client_req_t *req)
 }
 
 /* Fill reply with a REDIRECT to the member. False when it has no usable address. */
-static bool redirect_frame(struct rr_server *srv, uint32_t request_id, rr_net_client_reply_t *reply,
+static bool redirect_frame(rr_server_group_t *g, uint32_t request_id, rr_net_client_reply_t *reply,
                            const rr_consensus_member_t *m)
 {
 	rr_net_redirect_t r = {0};
@@ -57,7 +57,7 @@ static bool redirect_frame(struct rr_server *srv, uint32_t request_id, rr_net_cl
 	}
 
 	r.request_id = request_id;
-	r.term = rr_consensus_term(srv->data.consensus);
+	r.term = rr_consensus_term(g->consensus);
 	r.port = m->port;
 	memcpy(r.host, m->host, strlen(m->host));
 
@@ -70,20 +70,26 @@ static bool redirect_frame(struct rr_server *srv, uint32_t request_id, rr_net_cl
 	return true;
 }
 
-/* Point the client at the leader, or tell it that no leader is known. */
-void rr_srvcl_redirect(struct rr_server *srv, uint32_t request_id, rr_net_client_reply_t *reply)
+/* Point the client at the leader of the group, or tell it that no leader is known. */
+void rr_srvcl_redirect_group(rr_server_group_t *g, uint32_t request_id,
+                             rr_net_client_reply_t *reply)
 {
 	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
-	int32_t leader = rr_consensus_leader_id(srv->data.consensus);
-	size_t count = rr_consensus_members(srv->data.consensus, members, RR_CONSENSUS_MEMBERS_MAX);
+	int32_t leader = rr_consensus_leader_id(g->consensus);
+	size_t count = rr_consensus_members(g->consensus, members, RR_CONSENSUS_MEMBERS_MAX);
 
 	for (size_t i = 0; leader >= 0 && i < count && i < RR_CONSENSUS_MEMBERS_MAX; i++) {
-		if (members[i].id == leader && redirect_frame(srv, request_id, reply, &members[i])) {
+		if (members[i].id == leader && redirect_frame(g, request_id, reply, &members[i])) {
 			return;
 		}
 	}
 
 	rr_srvcl_set_error(reply, request_id, RR_NET_ERR_NO_LEADER);
+}
+
+void rr_srvcl_redirect(struct rr_server *srv, uint32_t request_id, rr_net_client_reply_t *reply)
+{
+	rr_srvcl_redirect_group(&srv->data, request_id, reply);
 }
 
 bool rr_srvcl_consumer_redirect(struct rr_server *srv, uint32_t request_id,
@@ -120,7 +126,7 @@ bool rr_srvcl_consumer_redirect(struct rr_server *srv, uint32_t request_id,
 		return false;
 	}
 
-	return redirect_frame(srv, request_id, reply, &members[pick[next++ % found]]);
+	return redirect_frame(&srv->data, request_id, reply, &members[pick[next++ % found]]);
 }
 
 void rr_srvcl_reply_status(struct rr_server *srv, rr_status_t st, uint32_t request_id,

@@ -221,6 +221,10 @@ rr_status_t rr_server_tick(rr_server_t *srv)
 	}
 
 	if (st == RR_OK) {
+		st = rr_consensus_tick(srv->cluster.consensus);
+	}
+
+	if (st == RR_OK) {
 		rr_server_clients_pump(srv);
 		rr_srvfound_tick(srv);
 		rr_srvlease_fence_check(srv);
@@ -231,6 +235,7 @@ rr_status_t rr_server_tick(rr_server_t *srv)
 		rr_srvextl_tick(srv);
 		rr_srvhealth_report_tick(srv);
 		rr_srvmember_tick(srv);
+		rr_srvmember_follow_tick(srv);
 		rr_srvfresh_tick(srv);
 		rr_srvext_role_tick(srv);
 		rr_srvreload_tick(srv);
@@ -244,6 +249,21 @@ rr_status_t rr_server_tick(rr_server_t *srv)
 int rr_server_is_leader(const rr_server_t *srv)
 {
 	return rr_consensus_is_leader(srv->data.consensus);
+}
+
+int rr_server_cluster_is_leader(const rr_server_t *srv)
+{
+	return rr_consensus_is_leader(srv->cluster.consensus);
+}
+
+uint64_t rr_server_cluster_term(const rr_server_t *srv)
+{
+	return rr_consensus_term(srv->cluster.consensus);
+}
+
+uint64_t rr_server_cluster_applied_index(const rr_server_t *srv)
+{
+	return rr_consensus_applied_index(srv->cluster.consensus);
 }
 
 uint64_t rr_server_term(const rr_server_t *srv)
