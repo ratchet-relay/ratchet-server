@@ -57,7 +57,7 @@ static bool redirect_frame(struct rr_server *srv, uint32_t request_id, rr_net_cl
 	}
 
 	r.request_id = request_id;
-	r.term = rr_consensus_term(srv->consensus);
+	r.term = rr_consensus_term(srv->data.consensus);
 	r.port = m->port;
 	memcpy(r.host, m->host, strlen(m->host));
 
@@ -74,8 +74,8 @@ static bool redirect_frame(struct rr_server *srv, uint32_t request_id, rr_net_cl
 void rr_srvcl_redirect(struct rr_server *srv, uint32_t request_id, rr_net_client_reply_t *reply)
 {
 	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
-	int32_t leader = rr_consensus_leader_id(srv->consensus);
-	size_t count = rr_consensus_members(srv->consensus, members, RR_CONSENSUS_MEMBERS_MAX);
+	int32_t leader = rr_consensus_leader_id(srv->data.consensus);
+	size_t count = rr_consensus_members(srv->data.consensus, members, RR_CONSENSUS_MEMBERS_MAX);
 
 	for (size_t i = 0; leader >= 0 && i < count && i < RR_CONSENSUS_MEMBERS_MAX; i++) {
 		if (members[i].id == leader && redirect_frame(srv, request_id, reply, &members[i])) {
@@ -94,13 +94,13 @@ bool rr_srvcl_consumer_redirect(struct rr_server *srv, uint32_t request_id,
 	size_t pick[RR_CONSENSUS_MEMBERS_MAX];
 	size_t voting = 0;
 	size_t found = 0;
-	int32_t leader = rr_consensus_leader_id(srv->consensus);
+	int32_t leader = rr_consensus_leader_id(srv->data.consensus);
 
-	if (!rr_consensus_is_leader(srv->consensus)) {
+	if (!rr_consensus_is_leader(srv->data.consensus)) {
 		return false;
 	}
 
-	size_t count = rr_consensus_members(srv->consensus, members, RR_CONSENSUS_MEMBERS_MAX);
+	size_t count = rr_consensus_members(srv->data.consensus, members, RR_CONSENSUS_MEMBERS_MAX);
 
 	for (size_t i = 0; i < count && i < RR_CONSENSUS_MEMBERS_MAX; i++) {
 		voting += members[i].voting != 0 ? 1u : 0u;
@@ -240,7 +240,7 @@ static void answer_acl(struct rr_server *srv, client_req_t *req)
 {
 	rr_status_t st = RR_OK;
 
-	if (rr_apply_acl_result(srv->replay.apply, &st) != req->index) {
+	if (rr_apply_acl_result(srv->data.replay.apply, &st) != req->index) {
 		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_BUSY);
 	} else if (st == RR_OK) {
 		rr_net_acl_ok_t ok = {req->request_id, rr_server_acl_version(srv), req->index};
@@ -290,7 +290,7 @@ static void check_pending(struct rr_server *srv)
 		if (!rr_srvsub_seek_answer(srv, req)) {
 			return;
 		}
-	} else if (rr_consensus_applied_index(srv->consensus) >= req->index) {
+	} else if (rr_consensus_applied_index(srv->data.consensus) >= req->index) {
 		if (req->type == RR_NET_FRAME_TOPIC_CREATE) {
 			answer_topic(srv, req);
 		} else if (req->type == RR_NET_FRAME_TOPIC_DROP) {
@@ -584,7 +584,7 @@ static void answer_alter(struct rr_server *srv, client_req_t *req)
 {
 	rr_topic_def_t def;
 
-	if (rr_apply_topic_def(srv->replay.apply, req->topic_id, &def) != RR_OK) {
+	if (rr_apply_topic_def(srv->data.replay.apply, req->topic_id, &def) != RR_OK) {
 		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_UNKNOWN_TOPIC);
 	} else if (def.settings_version > req->alter_impact.settings_version) {
 		alter_reply(req->reply, req->request_id, 0, req->index, def.settings_version,
@@ -689,7 +689,7 @@ static void answer_ext(struct rr_server *srv, client_req_t *req)
 {
 	rr_topic_def_t def;
 
-	if (rr_apply_topic_def(srv->replay.apply, req->topic_id, &def) != RR_OK) {
+	if (rr_apply_topic_def(srv->data.replay.apply, req->topic_id, &def) != RR_OK) {
 		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_UNKNOWN_TOPIC);
 	} else if (def.ext_version > req->ext_impact.ext_version) {
 		ext_reply(req->reply, req->request_id, 0, req->index, def.ext_version, &req->ext_impact);
@@ -712,7 +712,7 @@ static void handle_acl_list(struct rr_server *srv, client_req_t *req)
 		RR_LOG_WARN("a client was denied an ACL read: no ACL rule gives it full admin");
 		rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_DENIED);
 	} else {
-		const rr_acl_table_t *t = rr_apply_acl(srv->replay.apply);
+		const rr_acl_table_t *t = rr_apply_acl(srv->data.replay.apply);
 		const rr_acl_rule_t *rule = NULL;
 		uint32_t total = 0;
 
@@ -766,7 +766,7 @@ static void handle_topic_list(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	const rr_apply_t *a = srv->replay.apply;
+	const rr_apply_t *a = srv->data.replay.apply;
 	uint32_t total = 0;
 	rr_topic_def_t found;
 	bool have = false;

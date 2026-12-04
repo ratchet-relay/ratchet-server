@@ -269,7 +269,7 @@ void rr_srvhealth_node_list(struct rr_server *srv, client_req_t *req)
 		rr_srvcl_set_error(req->reply, request_id, RR_NET_ERR_BUSY);
 	} else {
 		size_t total = rr_server_members(srv, members, RR_CONSENSUS_MEMBERS_MAX);
-		int32_t leader = rr_consensus_leader_id(srv->consensus);
+		int32_t leader = rr_consensus_leader_id(srv->data.consensus);
 		size_t len = 0;
 
 		ok->request_id = request_id;

@@ -46,7 +46,7 @@ static rr_status_t from_meta(const rr_meta_t *m, rr_net_settings_t *s)
 rr_status_t rr_server_settings_load(struct rr_server *srv)
 {
 	rr_net_settings_t s;
-	rr_status_t st = from_meta(&srv->replay.meta, &s);
+	rr_status_t st = from_meta(&srv->data.replay.meta, &s);
 
 	if (st != RR_OK) {
 		return st;
@@ -62,21 +62,21 @@ rr_status_t rr_server_settings_load(struct rr_server *srv)
 
 void rr_server_settings_get(const struct rr_server *srv, rr_net_settings_t *out)
 {
-	if (from_meta(&srv->replay.meta, out) != RR_OK) {
+	if (from_meta(&srv->data.replay.meta, out) != RR_OK) {
 		rr_net_settings_default(out);
 	}
 }
 
 void rr_server_settings_live(struct rr_server *srv)
 {
-	if (srv->consensus != NULL) {
-		rr_consensus_set_max_inflight(srv->consensus, srv->cfg.global.max_inflight_appends);
+	if (srv->data.consensus != NULL) {
+		rr_consensus_set_max_inflight(srv->data.consensus, srv->cfg.global.max_inflight_appends);
 	}
 }
 
 rr_status_t rr_server_settings_store(struct rr_server *srv, const rr_net_settings_t *s)
 {
-	rr_meta_t *m = &srv->replay.meta;
+	rr_meta_t *m = &srv->data.replay.meta;
 
 	m->setting_count = 0;
 
@@ -137,7 +137,7 @@ rr_status_t rr_server_settings_set(struct rr_server *srv, uint16_t key, uint64_t
 
 	*index = 0;
 
-	if (!rr_consensus_is_leader(srv->consensus)) {
+	if (!rr_consensus_is_leader(srv->data.consensus)) {
 		return RR_ERR_DENIED;
 	}
 
@@ -152,6 +152,6 @@ rr_status_t rr_server_settings_set(struct rr_server *srv, uint16_t key, uint64_t
 	}
 
 	*restart = key == RR_NET_SETTING_MAX_FRAME_BYTES;
-	return rr_consensus_propose(srv->consensus, RR_TXLOG_SETTING, RR_SETTING_PAYLOAD_BYTES,
+	return rr_consensus_propose(srv->data.consensus, RR_TXLOG_SETTING, RR_SETTING_PAYLOAD_BYTES,
 	                            fill_payload, &c, index);
 }

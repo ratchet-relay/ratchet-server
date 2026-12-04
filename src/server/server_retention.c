@@ -235,7 +235,7 @@ rr_status_t rr_srvret_preview(const struct rr_server *srv, const rr_topic_def_t 
 {
 	rr_detach_t d;
 	bool cut = false;
-	uint64_t last = rr_apply_last_commit_ts(srv->replay.apply);
+	uint64_t last = rr_apply_last_commit_ts(srv->data.replay.apply);
 
 	memset(out, 0, sizeof(*out));
 
@@ -272,9 +272,9 @@ static void propose_topic(struct rr_server *srv, uint32_t topic_id)
 	rr_topic_def_t def;
 	rr_detach_t d;
 	bool cut = false;
-	uint64_t last = rr_apply_last_commit_ts(srv->replay.apply);
+	uint64_t last = rr_apply_last_commit_ts(srv->data.replay.apply);
 
-	if (rr_apply_topic_def(srv->replay.apply, topic_id, &def) != RR_OK || def.retention_ms == 0 ||
+	if (rr_apply_topic_def(srv->data.replay.apply, topic_id, &def) != RR_OK || def.retention_ms == 0 ||
 	    def.retention_ms > UINT64_MAX / 1000u || last <= def.retention_ms * 1000u) {
 		return;
 	}
@@ -296,7 +296,7 @@ static void propose_topic(struct rr_server *srv, uint32_t topic_id)
 
 	uint64_t index = 0;
 
-	st = rr_consensus_propose(srv->consensus, RR_TXLOG_DETACH, size, fill_detach, &d, &index);
+	st = rr_consensus_propose(srv->data.consensus, RR_TXLOG_DETACH, size, fill_detach, &d, &index);
 
 	if (st == RR_OK) {
 		srv->detach_index = index;
@@ -310,7 +310,7 @@ void rr_srvret_tick(struct rr_server *srv)
 {
 	uint64_t now = 0;
 
-	if (!rr_consensus_is_leader(srv->consensus) || rr_clock_monotonic_us(&now) != RR_OK) {
+	if (!rr_consensus_is_leader(srv->data.consensus) || rr_clock_monotonic_us(&now) != RR_OK) {
 		return;
 	}
 
@@ -321,17 +321,17 @@ void rr_srvret_tick(struct rr_server *srv)
 
 	srv->retention_last_us = now;
 
-	if (srv->detach_index > rr_consensus_applied_index(srv->consensus)) {
+	if (srv->detach_index > rr_consensus_applied_index(srv->data.consensus)) {
 		return;
 	}
 
-	size_t topics = rr_apply_topic_count(srv->replay.apply);
+	size_t topics = rr_apply_topic_count(srv->data.replay.apply);
 
 	for (size_t i = 0; i < topics; i++) {
-		propose_topic(srv, rr_apply_topic_id_at(srv->replay.apply, i));
+		propose_topic(srv, rr_apply_topic_id_at(srv->data.replay.apply, i));
 
 		/* One cut at a time: the next one is planned after this one is applied. */
-		if (srv->detach_index > rr_consensus_applied_index(srv->consensus)) {
+		if (srv->detach_index > rr_consensus_applied_index(srv->data.consensus)) {
 			return;
 		}
 	}

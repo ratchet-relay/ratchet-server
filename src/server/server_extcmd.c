@@ -16,7 +16,7 @@ _Static_assert(RR_NET_CLIENT_REPLY_MAX >= RR_NET_EXT_COMMAND_OK_FIXED + RR_NET_E
 
 static bool topic_has_ext(struct rr_server *srv, const char *topic, const char *ext, bool *exists)
 {
-	rr_apply_t *a = srv->replay.apply;
+	rr_apply_t *a = srv->data.replay.apply;
 	rr_topic_def_t def = {0};
 	uint32_t topic_id = 0;
 
@@ -53,7 +53,7 @@ void rr_srvextcmd_check(struct rr_server *srv, client_req_t *req)
 	                                (uint8_t) info.action)) {
 		RR_LOG_WARN("a client was denied an extension command: no ACL rule gives it the right");
 		rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_DENIED);
-	} else if (!rr_consensus_is_leader(srv->consensus)) {
+	} else if (!rr_consensus_is_leader(srv->data.consensus)) {
 		rr_srvcl_reply_status(srv, RR_ERR_DENIED, m.request_id, req->reply);
 	} else if (m.topic[0] != '\0') {
 		bool exists = false;
@@ -131,7 +131,7 @@ void rr_srvextcmd_propose_answer(struct rr_server *srv, client_req_t *req)
 	rr_srvext_propose_t *p = req->propose;
 	rr_topic_def_t def;
 
-	if (rr_apply_topic_def(srv->replay.apply, req->topic_id, &def) != RR_OK) {
+	if (rr_apply_topic_def(srv->data.replay.apply, req->topic_id, &def) != RR_OK) {
 		p->status = RR_EXT_PROPOSE_NOT_ENABLED;
 	} else if (def.ext_version > p->expected_version) {
 		p->new_version = def.ext_version;
@@ -148,13 +148,13 @@ void rr_srvextcmd_propose_answer(struct rr_server *srv, client_req_t *req)
 void rr_srvextcmd_blob(struct rr_server *srv, client_req_t *req)
 {
 	rr_srvext_propose_t *p = req->propose;
-	rr_apply_t *a = srv->replay.apply;
+	rr_apply_t *a = srv->data.replay.apply;
 	rr_topic_def_t def;
 	uint32_t id = 0;
 
 	p->status = RR_EXT_PROPOSE_NOT_ENABLED;
 
-	if (!rr_consensus_is_leader(srv->consensus)) {
+	if (!rr_consensus_is_leader(srv->data.consensus)) {
 		p->status = RR_EXT_PROPOSE_NOT_LEADER;
 	} else if (rr_apply_find_topic_name(a, p->topic, &id) == RR_OK &&
 	           rr_apply_topic_def(a, id, &def) == RR_OK) {

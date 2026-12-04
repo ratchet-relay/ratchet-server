@@ -21,7 +21,7 @@ static void fail(client_req_t *req, uint32_t rid, uint16_t code)
 void rr_srvsample_check(struct rr_server *srv, client_req_t *req)
 {
 	rr_net_sample_t m;
-	rr_apply_t *a = srv->replay.apply;
+	rr_apply_t *a = srv->data.replay.apply;
 	rr_topic_def_t def;
 	uint32_t topic_id = 0;
 

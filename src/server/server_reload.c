@@ -95,7 +95,7 @@ static reload_result_t apply_prepared_age(struct rr_server *srv, const rr_config
 static reload_result_t apply_decided_retention(struct rr_server *srv, const rr_config_t *cand)
 {
 	srv->cfg.global.decided_txn_retention_ms = cand->global.decided_txn_retention_ms;
-	rr_apply_set_decided_retention(srv->replay.apply,
+	rr_apply_set_decided_retention(srv->data.replay.apply,
 	                               cand->global.decided_txn_retention_ms * 1000ull);
 	return RELOAD_APPLIED;
 }

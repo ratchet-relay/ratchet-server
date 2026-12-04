@@ -35,7 +35,7 @@ static rr_flush_req_t *get_req_wait(struct rr_server *srv, uint64_t index)
 {
 	rr_flush_req_t *req = NULL;
 
-	if (index > 1 && rr_flusher_wait_synced(srv->flusher, index - 1) != RR_OK) {
+	if (index > 1 && rr_flusher_wait_synced(srv->data.flusher, index - 1) != RR_OK) {
 		return NULL;
 	}
 
@@ -76,7 +76,7 @@ static rr_status_t ops_write(void *ctx, const rr_consensus_entry_t *e)
 	req->done = on_flushed;
 	req->ctx = srv;
 
-	rr_status_t st = rr_flusher_submit(srv->flusher, req);
+	rr_status_t st = rr_flusher_submit(srv->data.flusher, req);
 
 	if (st != RR_OK) {
 		rr_pool_put(srv->reqs, req);
@@ -89,14 +89,14 @@ static rr_status_t ops_wait_synced(void *ctx, uint64_t index)
 {
 	struct rr_server *srv = ctx;
 
-	return rr_flusher_wait_synced(srv->flusher, index);
+	return rr_flusher_wait_synced(srv->data.flusher, index);
 }
 
 static uint64_t ops_synced_index(void *ctx)
 {
 	struct rr_server *srv = ctx;
 
-	return rr_flusher_synced_index(srv->flusher);
+	return rr_flusher_synced_index(srv->data.flusher);
 }
 
 static rr_status_t ops_apply(void *ctx, const rr_consensus_entry_t *e)
@@ -111,7 +111,7 @@ static rr_status_t ops_apply(void *ctx, const rr_consensus_entry_t *e)
 	te.payload = e->payload;
 	te.payload_len = e->payload_len;
 
-	rr_status_t st = rr_apply_entry(srv->replay.apply, &te);
+	rr_status_t st = rr_apply_entry(srv->data.replay.apply, &te);
 
 	if (st == RR_OK && te.kind == RR_TXLOG_SETTING) {
 		st = rr_server_settings_apply(srv, te.payload, te.payload_len);
@@ -156,17 +156,17 @@ static rr_status_t ops_persist(void *ctx, uint64_t term, int32_t vote)
 {
 	struct rr_server *srv = ctx;
 
-	srv->replay.meta.term = term;
-	srv->replay.meta.voted_for = vote < 0 ? 0 : (uint64_t) vote;
+	srv->data.replay.meta.term = term;
+	srv->data.replay.meta.voted_for = vote < 0 ? 0 : (uint64_t) vote;
 
-	return rr_meta_save(srv->group_dir, &srv->replay.meta);
+	return rr_meta_save(srv->data.dir, &srv->data.replay.meta);
 }
 
 static rr_status_t ops_truncate(void *ctx, uint64_t from_index)
 {
 	struct rr_server *srv = ctx;
 
-	return rr_flusher_truncate_sync(srv->flusher, from_index);
+	return rr_flusher_truncate_sync(srv->data.flusher, from_index);
 }
 
 static rr_status_t grow_read_buf(struct rr_server *srv, uint32_t need)
@@ -213,7 +213,7 @@ static rr_status_t ops_read(void *ctx, uint64_t first, uint32_t max_entries, uin
 	while (st == RR_OK) {
 		uint32_t cap = want < srv->read_cap ? (uint32_t) want : srv->read_cap;
 
-		st = rr_flusher_read_range_sync(srv->flusher, first, max_entries, srv->read_buf, cap, &n,
+		st = rr_flusher_read_range_sync(srv->data.flusher, first, max_entries, srv->read_buf, cap, &n,
 		                                &used, &needed);
 
 		if (st != RR_ERR_INVALID) {

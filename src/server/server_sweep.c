@@ -27,7 +27,7 @@ static bool is_dead(const sweep_t *s, uint32_t id)
 	rr_topic_def_t def;
 
 	return id != 0 && id <= s->hwm && id != s->keep_id &&
-	       rr_apply_topic_def(s->srv->replay.apply, id, &def) == RR_ERR_NOT_FOUND;
+	       rr_apply_topic_def(s->srv->data.replay.apply, id, &def) == RR_ERR_NOT_FOUND;
 }
 
 static rr_status_t visit_file(const char *name, void *ctx)
@@ -126,7 +126,7 @@ rr_status_t rr_server_sweep_folder(struct rr_server *srv, const char *dir, uint3
 	sweep_t s = {.srv = srv,
 	             .dir = dir,
 	             .keep_id = keep_id,
-	             .hwm = rr_apply_topic_id_hwm(srv->replay.apply)};
+	             .hwm = rr_apply_topic_id_hwm(srv->data.replay.apply)};
 	rr_path_kind_t kind = RR_PATH_OTHER;
 	bool folder_gone = false;
 	rr_status_t st = rr_path_kind(dir, &kind);

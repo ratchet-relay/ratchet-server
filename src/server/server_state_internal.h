@@ -89,13 +89,21 @@ typedef struct rr_srv_extfile_slot {
 	uint64_t index;
 } rr_srv_extfile_slot_t;
 
+/* The state of one consensus group. The Raft thread owns the replay result. */
+typedef struct rr_server_group {
+	uint32_t id;
+	char dir[RR_PATH_MAX + 16]; /* <txlog_dir>/<group id>: the log and meta.mta */
+	rr_txlog_t *log;
+	rr_replay_result_t replay; /* the apply step and the saved state */
+	rr_flusher_t *flusher;
+	rr_consensus_t *consensus;
+} rr_server_group_t;
+
 struct rr_server {
 	rr_config_t cfg;
 	uint8_t kek[RR_KEY_BYTES];
 	bool has_kek;
-	char group_dir[RR_PATH_MAX + 16]; /* <txlog_dir>/<group id>: the log and meta.mta */
-	rr_txlog_t *log;
-	rr_replay_result_t replay; /* the apply step and the saved state. Owned by the Raft thread */
+	rr_server_group_t data; /* the data group */
 	rr_segment_t **segs;       /* every open topic segment. Raft thread. Closed at destroy */
 	size_t seg_count;
 	size_t seg_cap;
@@ -164,8 +172,6 @@ struct rr_server {
 		int32_t id;
 		uint64_t us;
 	} fresh_warn[RR_CONSENSUS_MEMBERS_MAX]; /* Raft thread: when each fresh voter was logged */
-	rr_flusher_t *flusher;
-	rr_consensus_t *consensus;
 	rr_net_peers_t *net; /* NULL for a single voting node. Started after consensus */
 
 	/*

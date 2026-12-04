@@ -5,38 +5,38 @@
 rr_status_t rr_server_member_add(rr_server_t *srv, int32_t id, const char *host, uint16_t port,
                                  bool read_only)
 {
-	return rr_consensus_member_add(srv->consensus, id, host, port, read_only);
+	return rr_consensus_member_add(srv->data.consensus, id, host, port, read_only);
 }
 
 rr_status_t rr_server_member_promote(rr_server_t *srv, int32_t id)
 {
-	return rr_consensus_member_promote(srv->consensus, id);
+	return rr_consensus_member_promote(srv->data.consensus, id);
 }
 
 rr_status_t rr_server_member_remove(rr_server_t *srv, int32_t id)
 {
-	return rr_consensus_member_remove(srv->consensus, id);
+	return rr_consensus_member_remove(srv->data.consensus, id);
 }
 
 int rr_server_member_caught_up(const rr_server_t *srv, int32_t id)
 {
-	return rr_consensus_member_caught_up(srv->consensus, id);
+	return rr_consensus_member_caught_up(srv->data.consensus, id);
 }
 
 size_t rr_server_members(const rr_server_t *srv, rr_consensus_member_t *out, size_t max)
 {
-	return rr_consensus_members(srv->consensus, out, max);
+	return rr_consensus_members(srv->data.consensus, out, max);
 }
 
 void rr_srvmember_tick(struct rr_server *srv)
 {
-	if (!rr_consensus_is_leader(srv->consensus)) {
+	if (!rr_consensus_is_leader(srv->data.consensus)) {
 		srv->promoting_id = 0;
 		return;
 	}
 
 	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
-	size_t total = rr_consensus_members(srv->consensus, members, RR_CONSENSUS_MEMBERS_MAX);
+	size_t total = rr_consensus_members(srv->data.consensus, members, RR_CONSENSUS_MEMBERS_MAX);
 	bool pending = false;
 
 	if (total > RR_CONSENSUS_MEMBERS_MAX) {
@@ -55,11 +55,11 @@ void rr_srvmember_tick(struct rr_server *srv)
 			continue;
 		}
 
-		if (!rr_consensus_member_caught_up(srv->consensus, m->id)) {
+		if (!rr_consensus_member_caught_up(srv->data.consensus, m->id)) {
 			continue;
 		}
 
-		rr_status_t st = rr_consensus_member_promote(srv->consensus, m->id);
+		rr_status_t st = rr_consensus_member_promote(srv->data.consensus, m->id);
 
 		if (st == RR_OK) {
 			RR_LOG_INFO("promoting node %d to voting: it has caught up", (int) m->id);

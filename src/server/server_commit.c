@@ -20,7 +20,7 @@ static rr_status_t fill_payload(void *ctx, uint8_t *out, size_t len)
 
 rr_status_t rr_server_commit(rr_server_t *srv, const rr_txn_payload_t *payload, uint64_t *index)
 {
-	if (!rr_consensus_is_leader(srv->consensus)) {
+	if (!rr_consensus_is_leader(srv->data.consensus)) {
 		return RR_ERR_DENIED;
 	}
 
@@ -42,7 +42,7 @@ rr_status_t rr_server_commit(rr_server_t *srv, const rr_txn_payload_t *payload, 
 
 	fill_ctx_t fc = {.payload = &p};
 
-	return rr_consensus_propose(srv->consensus, RR_TXLOG_COMMIT, size, fill_payload, &fc, index);
+	return rr_consensus_propose(srv->data.consensus, RR_TXLOG_COMMIT, size, fill_payload, &fc, index);
 }
 
 typedef struct encoded_ctx {
@@ -75,7 +75,7 @@ rr_status_t rr_server_commit_encoded(rr_server_t *srv, uint64_t producer_id, uin
                                      uint32_t msg_count, const uint8_t *msgs, size_t msgs_len,
                                      uint64_t *index)
 {
-	if (!rr_consensus_is_leader(srv->consensus)) {
+	if (!rr_consensus_is_leader(srv->data.consensus)) {
 		return RR_ERR_DENIED;
 	}
 
@@ -98,7 +98,7 @@ rr_status_t rr_server_commit_encoded(rr_server_t *srv, uint64_t producer_id, uin
 		return st;
 	}
 
-	return rr_consensus_propose(srv->consensus, RR_TXLOG_COMMIT,
+	return rr_consensus_propose(srv->data.consensus, RR_TXLOG_COMMIT,
 	                            RR_TXN_PAYLOAD_FIXED_BYTES + msgs_len, fill_encoded, &e, index);
 }
 
@@ -140,7 +140,7 @@ rr_status_t rr_server_prepare_encoded(rr_server_t *srv, const char *principal, u
 		return RR_ERR_INVALID;
 	}
 
-	if (!rr_consensus_is_leader(srv->consensus)) {
+	if (!rr_consensus_is_leader(srv->data.consensus)) {
 		return RR_ERR_DENIED;
 	}
 
@@ -163,7 +163,7 @@ rr_status_t rr_server_prepare_encoded(rr_server_t *srv, const char *principal, u
 		return st;
 	}
 
-	return rr_consensus_propose(srv->consensus, RR_TXLOG_PREPARE,
+	return rr_consensus_propose(srv->data.consensus, RR_TXLOG_PREPARE,
 	                            RR_TXN_PAYLOAD_FIXED_BYTES + RR_PRINCIPAL_HASH_BYTES + msgs_len,
 	                            fill_prepare, &p, index);
 }
@@ -190,7 +190,7 @@ static rr_status_t fill_decision(void *ctx, uint8_t *out, size_t len)
 rr_status_t rr_server_decide(rr_server_t *srv, bool commit, uint64_t prepare_index,
                              uint64_t producer_id, uint64_t txn_seq, uint64_t *index)
 {
-	if (!rr_consensus_is_leader(srv->consensus)) {
+	if (!rr_consensus_is_leader(srv->data.consensus)) {
 		return RR_ERR_DENIED;
 	}
 
@@ -206,7 +206,7 @@ rr_status_t rr_server_decide(rr_server_t *srv, bool commit, uint64_t prepare_ind
 		return st;
 	}
 
-	return rr_consensus_propose(srv->consensus, commit ? RR_TXLOG_COMMIT : RR_TXLOG_ABORT,
+	return rr_consensus_propose(srv->data.consensus, commit ? RR_TXLOG_COMMIT : RR_TXLOG_ABORT,
 	                            RR_TXN_DECISION_BYTES, fill_decision, &d, index);
 }
 
@@ -217,7 +217,7 @@ rr_status_t rr_server_tick(rr_server_t *srv)
 	rr_status_t st = rr_server_net_pump(srv);
 
 	if (st == RR_OK) {
-		st = rr_consensus_tick(srv->consensus);
+		st = rr_consensus_tick(srv->data.consensus);
 	}
 
 	if (st == RR_OK) {
@@ -243,15 +243,15 @@ rr_status_t rr_server_tick(rr_server_t *srv)
 
 int rr_server_is_leader(const rr_server_t *srv)
 {
-	return rr_consensus_is_leader(srv->consensus);
+	return rr_consensus_is_leader(srv->data.consensus);
 }
 
 uint64_t rr_server_term(const rr_server_t *srv)
 {
-	return rr_consensus_term(srv->consensus);
+	return rr_consensus_term(srv->data.consensus);
 }
 
 uint64_t rr_server_applied_index(const rr_server_t *srv)
 {
-	return rr_consensus_applied_index(srv->consensus);
+	return rr_consensus_applied_index(srv->data.consensus);
 }

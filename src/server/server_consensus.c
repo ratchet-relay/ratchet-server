@@ -20,15 +20,15 @@ static rr_status_t applied_term(struct rr_server *srv, uint64_t applied, uint64_
 	}
 
 	/* A log that a snapshot started has no entry at the applied index: its head has the term. */
-	if (applied + 1 == rr_txlog_first_index(srv->log) && rr_txlog_base_term(srv->log) != 0) {
-		*term = rr_txlog_base_term(srv->log);
+	if (applied + 1 == rr_txlog_first_index(srv->data.log) && rr_txlog_base_term(srv->data.log) != 0) {
+		*term = rr_txlog_base_term(srv->data.log);
 
 		return RR_OK;
 	}
 
 	rr_txlog_buf_t buf = {0};
 	rr_txlog_entry_t e;
-	rr_status_t st = rr_txlog_read(srv->log, applied, &buf, &e);
+	rr_status_t st = rr_txlog_read(srv->data.log, applied, &buf, &e);
 
 	if (st == RR_OK) {
 		*term = e.term;
@@ -48,12 +48,12 @@ static rr_status_t load_entries(struct rr_server *srv, rr_consensus_t *c, uint64
 {
 	rr_txlog_buf_t buf = {0};
 	rr_status_t st = RR_OK;
-	uint64_t last = rr_txlog_last_index(srv->log);
+	uint64_t last = rr_txlog_last_index(srv->data.log);
 
 	for (uint64_t i = applied + 1; i <= last && st == RR_OK; i++) {
 		rr_txlog_entry_t e;
 
-		st = rr_txlog_read(srv->log, i, &buf, &e);
+		st = rr_txlog_read(srv->data.log, i, &buf, &e);
 
 		if (st != RR_OK) {
 			break;
@@ -101,7 +101,7 @@ static rr_status_t create_pool(struct rr_server *srv)
 static rr_status_t build_members(struct rr_server *srv, rr_consensus_member_t *out, size_t *count)
 {
 	const rr_global_config_t *g = &srv->cfg.global;
-	const rr_meta_t *m = &srv->replay.meta;
+	const rr_meta_t *m = &srv->data.replay.meta;
 	bool self_found = false;
 
 	*count = 0;
@@ -159,13 +159,13 @@ static rr_status_t build_members(struct rr_server *srv, rr_consensus_member_t *o
 void rr_server_capture_members(struct rr_server *srv)
 {
 	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
-	rr_meta_t *m = &srv->replay.meta;
+	rr_meta_t *m = &srv->data.replay.meta;
 
-	if (srv->consensus == NULL || srv->forming) {
+	if (srv->data.consensus == NULL || srv->forming) {
 		return;
 	}
 
-	size_t n = rr_consensus_members(srv->consensus, members, RR_CONSENSUS_MEMBERS_MAX);
+	size_t n = rr_consensus_members(srv->data.consensus, members, RR_CONSENSUS_MEMBERS_MAX);
 
 	if (n > RR_META_MEMBERS_MAX) {
 		n = RR_META_MEMBERS_MAX;
@@ -190,10 +190,10 @@ rr_status_t rr_server_start_consensus(struct rr_server *srv)
 		return st;
 	}
 
-	rr_txn_stamp_init(&srv->stamp, srv->replay.last_commit_ts_us);
+	rr_txn_stamp_init(&srv->stamp, srv->data.replay.last_commit_ts_us);
 
 	rr_consensus_config_t ccfg = {0};
-	uint64_t applied = srv->replay.meta.applied_index;
+	uint64_t applied = srv->data.replay.meta.applied_index;
 
 	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
 	size_t member_count = 0;
@@ -210,38 +210,38 @@ rr_status_t rr_server_start_consensus(struct rr_server *srv)
 	ccfg.member_count = member_count;
 	ccfg.max_inflight = srv->cfg.global.max_inflight_appends;
 	ccfg.applied_index = applied;
-	ccfg.term = srv->replay.term;
-	ccfg.vote = srv->replay.meta.voted_for == 0 ? -1 : (int32_t) srv->replay.meta.voted_for;
+	ccfg.term = srv->data.replay.term;
+	ccfg.vote = srv->data.replay.meta.voted_for == 0 ? -1 : (int32_t) srv->data.replay.meta.voted_for;
 	rr_server_make_ops(srv, &ccfg.ops);
 	st = applied_term(srv, applied, &ccfg.applied_term);
 
 	if (st == RR_OK) {
 		rr_consensus_init();
-		st = rr_consensus_create(&ccfg, &srv->consensus);
+		st = rr_consensus_create(&ccfg, &srv->data.consensus);
 	}
 
 	if (st == RR_OK) {
-		st = load_entries(srv, srv->consensus, applied);
+		st = load_entries(srv, srv->data.consensus, applied);
 	}
 
 	if (st == RR_OK) {
-		st = rr_consensus_start(srv->consensus);
+		st = rr_consensus_start(srv->data.consensus);
 	}
 
 	if (st != RR_OK) {
 		return st;
 	}
 
-	srv->log_floor_set = rr_txlog_first_index(srv->log);
+	srv->log_floor_set = rr_txlog_first_index(srv->data.log);
 	atomic_store(&srv->log_first_index, srv->log_floor_set);
-	rr_consensus_set_log_floor(srv->consensus, srv->log_floor_set);
+	rr_consensus_set_log_floor(srv->data.consensus, srv->log_floor_set);
 
 	rr_flusher_config_t fcfg = {0};
 
-	fcfg.log = srv->log;
+	fcfg.log = srv->data.log;
 	fcfg.idle_poll_ms = srv->cfg.global.flusher_idle_poll_ms;
 
-	return rr_flusher_start(&fcfg, &srv->flusher);
+	return rr_flusher_start(&fcfg, &srv->data.flusher);
 }
 
 uint64_t rr_server_queue_room(const struct rr_server *srv)

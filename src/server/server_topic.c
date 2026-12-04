@@ -401,7 +401,7 @@ static rr_status_t fill_payload(void *ctx, uint8_t *out, size_t len)
 rr_status_t rr_server_topic_create(rr_server_t *srv, const rr_server_topic_spec_t *spec,
                                    uint32_t *topic_id, uint64_t *index)
 {
-	if (!rr_consensus_is_leader(srv->consensus)) {
+	if (!rr_consensus_is_leader(srv->data.consensus)) {
 		return RR_ERR_DENIED;
 	}
 
@@ -416,17 +416,17 @@ rr_status_t rr_server_topic_create(rr_server_t *srv, const rr_server_topic_spec_
 		return RR_ERR_INVALID;
 	}
 
-	if (srv->topic_create_index > rr_consensus_applied_index(srv->consensus)) {
+	if (srv->topic_create_index > rr_consensus_applied_index(srv->data.consensus)) {
 		return RR_ERR_TIMEOUT;
 	}
 
 	uint32_t other = 0;
 
-	if (rr_apply_find_topic_name(srv->replay.apply, def.name, &other) == RR_OK) {
+	if (rr_apply_find_topic_name(srv->data.replay.apply, def.name, &other) == RR_OK) {
 		return RR_ERR_EXISTS;
 	}
 
-	def.topic_id = rr_apply_next_topic_id(srv->replay.apply);
+	def.topic_id = rr_apply_next_topic_id(srv->data.replay.apply);
 
 	if ((def.encrypted && !srv->has_kek) || rr_topic_def_check(&def) != RR_OK) {
 		return RR_ERR_INVALID;
@@ -442,7 +442,7 @@ rr_status_t rr_server_topic_create(rr_server_t *srv, const rr_server_topic_spec_
 	st = rr_topic_payload_encode(&def, probe, &size);
 
 	if (st == RR_OK) {
-		st = rr_consensus_propose(srv->consensus, RR_TXLOG_TOPIC_CREATE, size, fill_payload, &def,
+		st = rr_consensus_propose(srv->data.consensus, RR_TXLOG_TOPIC_CREATE, size, fill_payload, &def,
 		                          index);
 	}
 
@@ -457,5 +457,5 @@ rr_status_t rr_server_topic_create(rr_server_t *srv, const rr_server_topic_spec_
 
 rr_status_t rr_server_topic_find(const rr_server_t *srv, const char *name, uint32_t *topic_id)
 {
-	return rr_apply_find_topic_name(srv->replay.apply, name, topic_id);
+	return rr_apply_find_topic_name(srv->data.replay.apply, name, topic_id);
 }

@@ -73,7 +73,7 @@ void rr_srvextfile_propose(struct rr_server *srv, client_req_t *req)
 	rr_status_t st = RR_OK;
 
 	if (!p->remove && p->len > 0) {
-		st = rr_consensus_is_leader(srv->consensus) ? quota_check(srv, p) : RR_ERR_DENIED;
+		st = rr_consensus_is_leader(srv->data.consensus) ? quota_check(srv, p) : RR_ERR_DENIED;
 	}
 
 	if (st == RR_OK) {

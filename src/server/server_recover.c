@@ -7,10 +7,10 @@
 
 rr_status_t rr_server_recover(struct rr_server *srv)
 {
-	int n = snprintf(srv->group_dir, sizeof(srv->group_dir), "%s/%u", srv->cfg.global.txlog_dir,
+	int n = snprintf(srv->data.dir, sizeof(srv->data.dir), "%s/%u", srv->cfg.global.txlog_dir,
 	                 RR_SERVER_GROUP_ID);
 
-	if (n < 0 || (size_t) n >= sizeof(srv->group_dir)) {
+	if (n < 0 || (size_t) n >= sizeof(srv->data.dir)) {
 		return RR_ERR_INVALID;
 	}
 
@@ -41,11 +41,11 @@ rr_status_t rr_server_recover(struct rr_server *srv)
 
 	rr_txlog_config_t lcfg = {0};
 
-	lcfg.dir = srv->group_dir;
+	lcfg.dir = srv->data.dir;
 	lcfg.group_id = RR_SERVER_GROUP_ID;
 	lcfg.file_bytes = srv->cfg.global.txlog_file_bytes;
 	lcfg.kek = srv->has_kek ? srv->kek : NULL;
-	st = rr_txlog_open(&lcfg, &srv->log);
+	st = rr_txlog_open(&lcfg, &srv->data.log);
 
 	if (st != RR_OK) {
 		RR_LOG_ERROR("cannot open the transaction log, status %d (txlog_dir = %s, "
@@ -72,11 +72,11 @@ rr_status_t rr_server_recover(struct rr_server *srv)
 	                                  .ctx = srv};
 	rr_replay_config_t rcfg = {0};
 
-	rcfg.log = srv->log;
-	rcfg.meta_dir = srv->group_dir;
+	rcfg.log = srv->data.log;
+	rcfg.meta_dir = srv->data.dir;
 	rcfg.group_id = RR_SERVER_GROUP_ID;
 	rcfg.topic_ops = &topic_ops;
-	st = rr_replay_open(&rcfg, &srv->replay);
+	st = rr_replay_open(&rcfg, &srv->data.replay);
 
 	if (st != RR_OK) {
 		RR_LOG_ERROR("cannot open the saved state, status %d (txlog_dir = %s)", (int) st,
@@ -95,7 +95,7 @@ rr_status_t rr_server_recover(struct rr_server *srv)
 		}
 
 		if (st != RR_OK) {
-			rr_replay_result_free(&srv->replay);
+			rr_replay_result_free(&srv->data.replay);
 		} else {
 			rr_srvcur_load(srv);
 		}

@@ -96,7 +96,7 @@ static void do_prepare(struct rr_server *srv, client_req_t *req, uint32_t reques
 static rr_status_t save_list(struct rr_server *srv)
 {
 	const rr_net_found_prepare_t *h = srv->found_hold;
-	rr_meta_t *meta = &srv->replay.meta;
+	rr_meta_t *meta = &srv->data.replay.meta;
 
 	memset(meta->members, 0, sizeof(meta->members));
 	meta->member_count = h->count;
@@ -118,7 +118,7 @@ static rr_status_t save_list(struct rr_server *srv)
 
 	rr_status_t st = rr_server_settings_store(srv, &h->settings);
 
-	return st != RR_OK ? st : rr_meta_save(srv->group_dir, meta);
+	return st != RR_OK ? st : rr_meta_save(srv->data.dir, meta);
 }
 
 static void do_commit(struct rr_server *srv, client_req_t *req, uint32_t request_id)

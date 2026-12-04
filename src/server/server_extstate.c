@@ -46,11 +46,11 @@ void rr_server_ext_state_cb(void *ctx, rr_apply_ext_state_t state, const char *e
 
 void rr_server_ext_sync(struct rr_server *srv)
 {
-	if (srv->consensus != NULL) {
+	if (srv->data.consensus != NULL) {
 		int state = atomic_load_explicit(&srv->ext_health, memory_order_acquire);
 
-		rr_consensus_set_electable(srv->consensus, state == RR_APPLY_EXT_OK);
-		rr_consensus_set_apply_enabled(srv->consensus, state != RR_APPLY_EXT_STOPPED);
+		rr_consensus_set_electable(srv->data.consensus, state == RR_APPLY_EXT_OK);
+		rr_consensus_set_apply_enabled(srv->data.consensus, state != RR_APPLY_EXT_STOPPED);
 	}
 }
 

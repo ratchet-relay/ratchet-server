@@ -13,7 +13,7 @@ _Static_assert(RR_CONFIG_BATCH_MESSAGES_MAX == RR_NET_BATCH_COUNT_MAX,
 
 void rr_srvsub_wake(struct rr_server *srv)
 {
-	uint64_t epoch = rr_apply_visible_epoch(srv->replay.apply);
+	uint64_t epoch = rr_apply_visible_epoch(srv->data.replay.apply);
 
 	if (!srv->feed_wake && epoch == srv->feed_epoch) {
 		return;
@@ -141,7 +141,7 @@ static bool owns_lease(const struct rr_server *srv, const rr_sub_t *s)
 
 void rr_srvsub_reconcile(struct rr_server *srv)
 {
-	uint64_t epoch = rr_apply_lease_epoch(srv->replay.apply);
+	uint64_t epoch = rr_apply_lease_epoch(srv->data.replay.apply);
 
 	if (!srv->sub_reconcile && epoch == srv->sub_lease_epoch) {
 		return;
@@ -237,7 +237,7 @@ void rr_srvsub_close_all(struct rr_server *srv)
 /* The first sequence that is left in the topic. */
 static uint64_t first_left(const struct rr_server *srv, uint32_t topic_id)
 {
-	const _Atomic uint64_t *first = rr_apply_topic_first(srv->replay.apply, topic_id);
+	const _Atomic uint64_t *first = rr_apply_topic_first(srv->data.replay.apply, topic_id);
 
 	return first == NULL ? 1u : atomic_load_explicit(first, memory_order_acquire);
 }
@@ -276,9 +276,9 @@ static rr_status_t make_delivery(struct rr_server *srv, uint32_t topic_id, const
                                  rr_delivery_t **out)
 {
 	rr_topic_def_t def;
-	const _Atomic uint64_t *visible = rr_apply_topic_visible(srv->replay.apply, topic_id);
+	const _Atomic uint64_t *visible = rr_apply_topic_visible(srv->data.replay.apply, topic_id);
 
-	if (visible == NULL || rr_apply_topic_def(srv->replay.apply, topic_id, &def) != RR_OK ||
+	if (visible == NULL || rr_apply_topic_def(srv->data.replay.apply, topic_id, &def) != RR_OK ||
 	    def.partition_count > RR_TOPIC_PARTITIONS_MAX || (def.encrypted && !srv->has_kek)) {
 		return RR_ERR_NOT_FOUND;
 	}
@@ -300,7 +300,7 @@ static rr_status_t make_delivery(struct rr_server *srv, uint32_t topic_id, const
 	cfg.dir = dir;
 	cfg.kek = def.encrypted ? srv->kek : NULL;
 	cfg.visible = visible;
-	cfg.first = rr_apply_topic_first(srv->replay.apply, topic_id);
+	cfg.first = rr_apply_topic_first(srv->data.replay.apply, topic_id);
 	return rr_delivery_create(&cfg, out);
 }
 
@@ -488,7 +488,7 @@ static uint16_t seek_cursor(const struct rr_server *srv, const rr_sub_t *s, cons
 	uint64_t next_seq = 0;
 	uint64_t first = first_left(srv, s->topic_id);
 
-	if (rr_apply_topic_next_seq(srv->replay.apply, s->topic_id, &next_seq) != RR_OK) {
+	if (rr_apply_topic_next_seq(srv->data.replay.apply, s->topic_id, &next_seq) != RR_OK) {
 		return RR_NET_ERR_BAD_REQUEST;
 	}
 
@@ -583,7 +583,7 @@ void rr_srvsub_seek(struct rr_server *srv, client_req_t *req)
 bool rr_srvsub_seek_answer(struct rr_server *srv, client_req_t *req)
 {
 	const rr_cursor_t *row =
-	    rr_cursor_table_find(rr_apply_cursors(srv->replay.apply), req->topic_id, req->name);
+	    rr_cursor_table_find(rr_apply_cursors(srv->data.replay.apply), req->topic_id, req->name);
 	uint32_t gen = row != NULL ? row->generation : 0;
 	uint64_t now = 0;
 

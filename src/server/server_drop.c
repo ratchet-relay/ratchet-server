@@ -18,7 +18,7 @@
 bool rr_server_topic_dropping(const struct rr_server *srv, uint32_t topic_id)
 {
 	return srv->drop_topic_id == topic_id &&
-	       srv->drop_index > rr_consensus_applied_index(srv->consensus);
+	       srv->drop_index > rr_consensus_applied_index(srv->data.consensus);
 }
 
 typedef struct purge {
@@ -200,11 +200,11 @@ static rr_status_t size_file(purge_t *p, const char *path)
 rr_status_t rr_server_topic_drop_impact(rr_server_t *srv, const char *name,
                                         rr_server_drop_impact_t *out)
 {
-	rr_apply_t *a = srv->replay.apply;
+	rr_apply_t *a = srv->data.replay.apply;
 	rr_topic_def_t def;
 	uint32_t id = 0;
 
-	if (!rr_consensus_is_leader(srv->consensus)) {
+	if (!rr_consensus_is_leader(srv->data.consensus)) {
 		return RR_ERR_DENIED;
 	}
 
@@ -267,7 +267,7 @@ static rr_status_t fill_payload(void *ctx, uint8_t *out, size_t len)
 
 rr_status_t rr_server_topic_drop(rr_server_t *srv, const char *name, uint64_t *index)
 {
-	if (!rr_consensus_is_leader(srv->consensus)) {
+	if (!rr_consensus_is_leader(srv->data.consensus)) {
 		return RR_ERR_DENIED;
 	}
 
@@ -275,13 +275,13 @@ rr_status_t rr_server_topic_drop(rr_server_t *srv, const char *name, uint64_t *i
 		return RR_ERR_INVALID;
 	}
 
-	if (srv->drop_index > rr_consensus_applied_index(srv->consensus)) {
+	if (srv->drop_index > rr_consensus_applied_index(srv->data.consensus)) {
 		return RR_ERR_TIMEOUT;
 	}
 
 	rr_drop_t d = {0};
 
-	if (rr_apply_find_topic_name(srv->replay.apply, name, &d.topic_id) != RR_OK) {
+	if (rr_apply_find_topic_name(srv->data.replay.apply, name, &d.topic_id) != RR_OK) {
 		return RR_ERR_NOT_FOUND;
 	}
 
@@ -296,7 +296,7 @@ rr_status_t rr_server_topic_drop(rr_server_t *srv, const char *name, uint64_t *i
 	rr_status_t st = rr_drop_encode(&d, probe, &size);
 
 	if (st == RR_OK) {
-		st = rr_consensus_propose(srv->consensus, RR_TXLOG_TOPIC_DROP, size, fill_payload, &d,
+		st = rr_consensus_propose(srv->data.consensus, RR_TXLOG_TOPIC_DROP, size, fill_payload, &d,
 		                          index);
 	}
 

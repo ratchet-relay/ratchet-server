@@ -15,14 +15,14 @@ _Static_assert(RR_SERVER_ALTER_RETENTION == RR_ALTER_RETENTION &&
 static bool alter_pending(const struct rr_server *srv, uint32_t topic_id)
 {
 	return srv->alter_topic_id == topic_id &&
-	       srv->alter_index > rr_consensus_applied_index(srv->consensus);
+	       srv->alter_index > rr_consensus_applied_index(srv->data.consensus);
 }
 
 /* Check the request against the topic and fill the impact, apart from the retention preview. */
 static rr_status_t check(rr_server_t *srv, const rr_server_alter_spec_t *spec, rr_alter_t *alter,
                          rr_topic_def_t *def, rr_server_alter_impact_t *out)
 {
-	if (!rr_consensus_is_leader(srv->consensus)) {
+	if (!rr_consensus_is_leader(srv->data.consensus)) {
 		return RR_ERR_DENIED;
 	}
 
@@ -48,7 +48,7 @@ static rr_status_t check(rr_server_t *srv, const rr_server_alter_spec_t *spec, r
 
 	memcpy(alter->name, spec->name, strlen(spec->name));
 
-	rr_apply_t *a = srv->replay.apply;
+	rr_apply_t *a = srv->data.replay.apply;
 
 	if (rr_apply_find_topic_name(a, spec->name, &alter->topic_id) != RR_OK ||
 	    rr_apply_topic_def(a, alter->topic_id, def) != RR_OK) {
@@ -138,7 +138,7 @@ rr_status_t rr_server_topic_alter_impact(rr_server_t *srv, const rr_server_alter
 		return st;
 	}
 
-	const _Atomic uint64_t *first = rr_apply_topic_first(srv->replay.apply, alter.topic_id);
+	const _Atomic uint64_t *first = rr_apply_topic_first(srv->data.replay.apply, alter.topic_id);
 	uint64_t fst = atomic_load_explicit(first, memory_order_acquire);
 
 	out->detach_files = pv.files;
@@ -187,7 +187,7 @@ rr_status_t rr_server_topic_alter(rr_server_t *srv, const rr_server_alter_spec_t
 	st = rr_alter_encode(&alter, probe, &size);
 
 	if (st == RR_OK) {
-		st = rr_consensus_propose(srv->consensus, RR_TXLOG_TOPIC_ALTER, size, fill_payload, &alter,
+		st = rr_consensus_propose(srv->data.consensus, RR_TXLOG_TOPIC_ALTER, size, fill_payload, &alter,
 		                          index);
 	}
 

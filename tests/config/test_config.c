@@ -135,6 +135,7 @@ static int test_example_file(void)
 	      cfg.global.batch_max_messages == 4096);
 	CHECK(cfg.global.batch_bytes == (1u << 20) && cfg.global.batch_max_bytes == (8u << 20));
 	CHECK(cfg.global.txlog_file_bytes == (256ull << 20));
+	CHECK(cfg.global.cluster_txlog_file_bytes == (16ull << 20));
 	CHECK(cfg.global.checkpoint_interval_ms == 30000 &&
 	      cfg.global.txlog_retain_bytes == (1ull << 30));
 	CHECK(cfg.global.retention_check_interval_ms == 60000);
@@ -291,6 +292,15 @@ static int test_error_values(void)
 	CHECK(load(text, "/d") == RR_OK);
 	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
 
+	snprintf(text, sizeof(text), "%s[storage]\ncluster_txlog_file_bytes = 1023KB\n", base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+	CHECK(strstr(err, "cluster_txlog_file_bytes") != NULL);
+
+	snprintf(text, sizeof(text), "%s[storage]\ncluster_txlog_file_bytes = 1MB\n", base);
+	CHECK(load(text, "/d") == RR_OK && cfg.global.cluster_txlog_file_bytes == (1ull << 20));
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+
 	snprintf(text, sizeof(text), "%s[storage]\ncheckpoint_interval = 999ms\n", base);
 	CHECK(load(text, "/d") == RR_OK);
 	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
@@ -418,6 +428,8 @@ static int test_validate_topic_defaults(void)
 	    "[storage]\nflusher_queue_entries = 1048577\n",
 	    "[storage]\ntxlog_file_bytes = 127MB\n",
 	    "[storage]\ntxlog_file_bytes = 1025MB\n",
+	    "[storage]\ncluster_txlog_file_bytes = 1023KB\n",
+	    "[storage]\ncluster_txlog_file_bytes = 1025MB\n",
 	    "[storage]\ncheckpoint_interval = 999ms\n",
 	    "[storage]\ncheckpoint_interval = 2h\n",
 	    "[storage]\nretention_check_interval = 999ms\n",

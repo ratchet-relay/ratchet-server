@@ -124,6 +124,7 @@ typedef struct rr_global_config {
 	uint32_t flusher_idle_poll_ms;        /* 1 to 60000 */
 	uint32_t flusher_queue_entries;       /* 64 to 1048576 */
 	uint64_t txlog_file_bytes;            /* 128 MB to 1 GB */
+	uint64_t cluster_txlog_file_bytes;    /* 1 MB to 1 GB: the cluster group log */
 	uint64_t checkpoint_interval_ms;      /* 1 s to 1 h */
 	uint64_t retention_check_interval_ms; /* 1 s to 1 h: how often the leader looks for old files */
 	uint64_t txlog_retain_bytes;          /* 0 to 1 TB */

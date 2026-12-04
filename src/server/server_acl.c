@@ -8,7 +8,7 @@
 
 static const rr_acl_table_t *table(const struct rr_server *srv)
 {
-	return rr_apply_acl(srv->replay.apply);
+	return rr_apply_acl(srv->data.replay.apply);
 }
 
 static rr_status_t fill_payload(void *ctx, uint8_t *out, size_t len)
@@ -21,11 +21,11 @@ static rr_status_t fill_payload(void *ctx, uint8_t *out, size_t len)
 
 rr_status_t rr_server_acl_change(rr_server_t *srv, const rr_acl_change_t *c, uint64_t *index)
 {
-	if (!rr_consensus_is_leader(srv->consensus)) {
+	if (!rr_consensus_is_leader(srv->data.consensus)) {
 		return RR_ERR_DENIED;
 	}
 
-	if (srv->acl_change_index > rr_consensus_applied_index(srv->consensus)) {
+	if (srv->acl_change_index > rr_consensus_applied_index(srv->data.consensus)) {
 		return RR_ERR_TIMEOUT;
 	}
 
@@ -52,7 +52,7 @@ rr_status_t rr_server_acl_change(rr_server_t *srv, const rr_acl_change_t *c, uin
 	st = rr_acl_payload_encode(&copy, probe, &size);
 
 	if (st == RR_OK) {
-		st = rr_consensus_propose(srv->consensus, RR_TXLOG_ACL, size, fill_payload, &copy, index);
+		st = rr_consensus_propose(srv->data.consensus, RR_TXLOG_ACL, size, fill_payload, &copy, index);
 	}
 
 	if (st == RR_OK) {

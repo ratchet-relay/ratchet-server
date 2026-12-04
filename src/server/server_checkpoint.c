@@ -12,13 +12,13 @@
 rr_status_t rr_server_save_checkpoint(struct rr_server *srv)
 {
 	uint64_t start_us = rr_hooks_active() ? rr_hooks_now_us() : 0;
-	rr_status_t st = rr_apply_checkpoint(srv->replay.apply, &srv->replay.meta);
+	rr_status_t st = rr_apply_checkpoint(srv->data.replay.apply, &srv->data.replay.meta);
 
 	rr_server_capture_members(srv);
 	rr_srvcur_capture(srv);
 
 	if (st == RR_OK) {
-		st = rr_meta_save(srv->group_dir, &srv->replay.meta);
+		st = rr_meta_save(srv->data.dir, &srv->data.replay.meta);
 	}
 
 	if (st == RR_OK) {
@@ -26,18 +26,18 @@ rr_status_t rr_server_save_checkpoint(struct rr_server *srv)
 	}
 
 	/* The checkpoint is the state that a snapshot carries. */
-	if (st == RR_OK && srv->consensus != NULL && srv->replay.meta.applied_index > 0 &&
-	    srv->replay.meta.applied_index == rr_consensus_applied_index(srv->consensus)) {
-		rr_status_t sn = rr_srvsnap_stage(srv, srv->replay.meta.applied_index);
+	if (st == RR_OK && srv->data.consensus != NULL && srv->data.replay.meta.applied_index > 0 &&
+	    srv->data.replay.meta.applied_index == rr_consensus_applied_index(srv->data.consensus)) {
+		rr_status_t sn = rr_srvsnap_stage(srv, srv->data.replay.meta.applied_index);
 
 		if (sn == RR_OK) {
-			sn = rr_consensus_set_snapshot(srv->consensus, srv->replay.meta.applied_index,
-			                               rr_consensus_applied_term(srv->consensus));
+			sn = rr_consensus_set_snapshot(srv->data.consensus, srv->data.replay.meta.applied_index,
+			                               rr_consensus_applied_term(srv->data.consensus));
 		}
 
 		if (sn != RR_OK) {
 			RR_LOG_WARN("cannot stage or set the snapshot index %llu, status %d",
-			            (unsigned long long) srv->replay.meta.applied_index, (int) sn);
+			            (unsigned long long) srv->data.replay.meta.applied_index, (int) sn);
 		}
 	}
 
@@ -50,7 +50,7 @@ rr_status_t rr_server_save_checkpoint(struct rr_server *srv)
 		rr_ext_checkpoint_event_t ev = {0};
 
 		ev.size = (uint32_t) sizeof(ev);
-		ev.applied_index = srv->replay.meta.applied_index;
+		ev.applied_index = srv->data.replay.meta.applied_index;
 		ev.start_us = start_us;
 		rr_hooks_after_checkpoint(&ev, st == RR_OK ? 0 : 1);
 	}
@@ -101,8 +101,8 @@ static void submit_compaction(struct rr_server *srv)
 	}
 
 	int32_t slowest = -1;
-	uint64_t peers = rr_consensus_peer_floor(srv->consensus, &slowest);
-	uint64_t saved = srv->replay.meta.applied_index;
+	uint64_t peers = rr_consensus_peer_floor(srv->data.consensus, &slowest);
+	uint64_t saved = srv->data.replay.meta.applied_index;
 	bool pinned = peers < saved;
 	uint64_t floor = pinned ? peers : saved;
 	uint64_t prepared = rr_server_prepared_floor(srv);
@@ -130,7 +130,7 @@ static void submit_compaction(struct rr_server *srv)
 	srv->compact_start_us = rr_hooks_active() ? rr_hooks_now_us() : 0;
 	atomic_store(&srv->compact_busy, true);
 
-	rr_status_t st = rr_flusher_submit(srv->flusher, req);
+	rr_status_t st = rr_flusher_submit(srv->data.flusher, req);
 
 	if (st != RR_OK) {
 		atomic_store(&srv->compact_busy, false);
@@ -148,7 +148,7 @@ rr_status_t rr_server_checkpoint_tick(struct rr_server *srv)
 	uint64_t first = atomic_load(&srv->log_first_index);
 
 	if (first != srv->log_floor_set) {
-		rr_consensus_set_log_floor(srv->consensus, first);
+		rr_consensus_set_log_floor(srv->data.consensus, first);
 		srv->log_floor_set = first;
 	}
 
@@ -172,7 +172,7 @@ rr_status_t rr_server_checkpoint_tick(struct rr_server *srv)
 
 	srv->last_checkpoint_us = now;
 
-	if ((rr_consensus_applied_index(srv->consensus) != srv->replay.meta.applied_index ||
+	if ((rr_consensus_applied_index(srv->data.consensus) != srv->data.replay.meta.applied_index ||
 	     srv->cur_dirty) &&
 	    rr_server_save_checkpoint(srv) != RR_OK) {
 		return RR_OK;
@@ -185,7 +185,7 @@ rr_status_t rr_server_checkpoint_tick(struct rr_server *srv)
 
 uint64_t rr_server_checkpoint_index(const rr_server_t *srv)
 {
-	return srv->replay.meta.applied_index;
+	return srv->data.replay.meta.applied_index;
 }
 
 int32_t rr_server_node_id(const rr_server_t *srv)
@@ -200,5 +200,5 @@ uint64_t rr_server_log_floor(const rr_server_t *srv)
 
 uint64_t rr_server_snapshot_index(const rr_server_t *srv)
 {
-	return rr_consensus_snapshot_index(srv->consensus);
+	return rr_consensus_snapshot_index(srv->data.consensus);
 }

@@ -12,7 +12,7 @@ void rr_srvheard_note(struct rr_server *srv, int32_t from)
 		return;
 	}
 
-	if (from == rr_consensus_leader_id(srv->consensus)) {
+	if (from == rr_consensus_leader_id(srv->data.consensus)) {
 		srv->leader_heard_us = now;
 	}
 
@@ -34,7 +34,7 @@ void rr_srvheard_note(struct rr_server *srv, int32_t from)
 static bool majority_heard(const struct rr_server *srv, uint64_t now, uint64_t window_us)
 {
 	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
-	size_t count = rr_consensus_members(srv->consensus, members, RR_CONSENSUS_MEMBERS_MAX);
+	size_t count = rr_consensus_members(srv->data.consensus, members, RR_CONSENSUS_MEMBERS_MAX);
 	size_t voters = 0;
 	size_t alive = 0;
 
@@ -64,12 +64,12 @@ static bool majority_heard(const struct rr_server *srv, uint64_t now, uint64_t w
 /* True for a non-voting node that knows no leader: it was not added to a group yet. */
 static bool waiting_to_join(const struct rr_server *srv)
 {
-	if (rr_consensus_leader_id(srv->consensus) >= 0) {
+	if (rr_consensus_leader_id(srv->data.consensus) >= 0) {
 		return false;
 	}
 
 	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
-	size_t count = rr_consensus_members(srv->consensus, members, RR_CONSENSUS_MEMBERS_MAX);
+	size_t count = rr_consensus_members(srv->data.consensus, members, RR_CONSENSUS_MEMBERS_MAX);
 
 	for (size_t i = 0; i < count && i < RR_CONSENSUS_MEMBERS_MAX; i++) {
 		if (members[i].id == (int32_t) srv->cfg.global.node_id) {
@@ -91,7 +91,7 @@ void rr_srvlease_fence_check(struct rr_server *srv)
 	uint64_t window_us = srv->cfg.global.owner_timeout_ms * 1000ull;
 	bool fenced = false;
 
-	if (rr_consensus_is_leader(srv->consensus)) {
+	if (rr_consensus_is_leader(srv->data.consensus)) {
 		srv->leader_heard_us = now;
 		fenced = !majority_heard(srv, now, window_us);
 	} else {

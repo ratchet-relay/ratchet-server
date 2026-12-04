@@ -39,7 +39,7 @@ void rr_srvfresh_tick(struct rr_server *srv)
 		return;
 	}
 
-	bool fresh = srv->joiner_mode && rr_consensus_applied_index(srv->consensus) == 0;
+	bool fresh = srv->joiner_mode && rr_consensus_applied_index(srv->data.consensus) == 0;
 
 	if (fresh != srv->fresh_sent) {
 		srv->fresh_sent = fresh;
@@ -54,7 +54,7 @@ void rr_srvfresh_tick(struct rr_server *srv)
 	}
 
 	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
-	size_t total = rr_consensus_members(srv->consensus, members, RR_CONSENSUS_MEMBERS_MAX);
+	size_t total = rr_consensus_members(srv->data.consensus, members, RR_CONSENSUS_MEMBERS_MAX);
 	uint64_t now = 0;
 
 	if (rr_clock_monotonic_us(&now) != RR_OK) {

@@ -55,6 +55,7 @@ static const rr_config_key_t keys[] = {
     G("storage", "flusher_idle_poll_ms", RR_CFG_U32, flusher_idle_poll_ms),
     G("storage", "flusher_queue_entries", RR_CFG_U32, flusher_queue_entries),
     G("storage", "txlog_file_bytes", RR_CFG_SIZE, txlog_file_bytes),
+    G("storage", "cluster_txlog_file_bytes", RR_CFG_SIZE, cluster_txlog_file_bytes),
     G("storage", "checkpoint_interval", RR_CFG_DURATION_MS, checkpoint_interval_ms),
     G("storage", "retention_check_interval", RR_CFG_DURATION_MS, retention_check_interval_ms),
     G("storage", "txlog_retain_bytes", RR_CFG_SIZE, txlog_retain_bytes),

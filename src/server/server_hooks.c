@@ -16,11 +16,11 @@ static uint32_t topic_mask(struct rr_server *srv, uint32_t topic_id, const char 
 		return RR_EXT_MASK_ALL;
 	}
 
-	if (id == 0 && rr_apply_find_topic_name(srv->replay.apply, name, &id) != RR_OK) {
+	if (id == 0 && rr_apply_find_topic_name(srv->data.replay.apply, name, &id) != RR_OK) {
 		return RR_EXT_MASK_ALL;
 	}
 
-	return rr_apply_topic_def(srv->replay.apply, id, &def) == RR_OK ? rr_apply_ext_mask(&def)
+	return rr_apply_topic_def(srv->data.replay.apply, id, &def) == RR_OK ? rr_apply_ext_mask(&def)
 	                                                                 : RR_EXT_MASK_ALL;
 }
 

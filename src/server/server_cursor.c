@@ -47,7 +47,7 @@ void rr_srvcur_destroy(struct rr_server *srv)
 
 static const rr_cursor_table_t *replicated(const struct rr_server *srv)
 {
-	return rr_apply_cursors(srv->replay.apply);
+	return rr_apply_cursors(srv->data.replay.apply);
 }
 
 /* True when generation g and value v are ahead of the row r. No row is generation 0, value 0. */
@@ -90,7 +90,7 @@ rr_status_t rr_server_cursor_ack(rr_server_t *srv, uint32_t topic_id, const char
 		return RR_ERR_INVALID;
 	}
 
-	rr_status_t st = rr_apply_topic_next_seq(srv->replay.apply, topic_id, &next_seq);
+	rr_status_t st = rr_apply_topic_next_seq(srv->data.replay.apply, topic_id, &next_seq);
 
 	if (st != RR_OK) {
 		return st;
@@ -152,7 +152,7 @@ void rr_srvcur_capture(struct rr_server *srv)
 		n++;
 	}
 
-	rr_status_t st = rr_meta_set_local_cursors(&srv->replay.meta, rows, n);
+	rr_status_t st = rr_meta_set_local_cursors(&srv->data.replay.meta, rows, n);
 
 	if (st != RR_OK) {
 		RR_LOG_WARN("cannot save the local cursors, status %d", (int) st);
@@ -163,7 +163,7 @@ void rr_srvcur_capture(struct rr_server *srv)
 
 void rr_srvcur_load(struct rr_server *srv)
 {
-	const rr_meta_t *m = &srv->replay.meta;
+	const rr_meta_t *m = &srv->data.replay.meta;
 	size_t n = m->local_cursor_count;
 	rr_cursor_t *rows = NULL;
 
@@ -267,7 +267,7 @@ static rr_status_t emit_propose(struct rr_server *srv, const uint8_t *buf, size_
 	}
 
 	/* buf is srv->cur_buf. It is copied into the entry here, so the next batch may reuse it. */
-	return rr_consensus_propose(srv->consensus, RR_TXLOG_CURSOR, len, fill_entry, srv->cur_buf,
+	return rr_consensus_propose(srv->data.consensus, RR_TXLOG_CURSOR, len, fill_entry, srv->cur_buf,
 	                            &srv->cursor_index);
 }
 
@@ -280,7 +280,7 @@ static rr_status_t emit_send(struct rr_server *srv, const uint8_t *buf, size_t l
 static void flush_leader(struct rr_server *srv)
 {
 	/* One entry in flight: the next flush waits until it is applied. */
-	if (srv->cursor_index > rr_consensus_applied_index(srv->consensus)) {
+	if (srv->cursor_index > rr_consensus_applied_index(srv->data.consensus)) {
 		return;
 	}
 
@@ -311,7 +311,7 @@ static void flush_leader(struct rr_server *srv)
 
 static void flush_follower(struct rr_server *srv)
 {
-	int32_t leader = rr_consensus_leader_id(srv->consensus);
+	int32_t leader = rr_consensus_leader_id(srv->data.consensus);
 
 	if (srv->net == NULL || leader <= 0) {
 		return;
@@ -337,7 +337,7 @@ void rr_srvcur_tick(struct rr_server *srv)
 
 	srv->cur_flush_us = now;
 
-	if (rr_consensus_is_leader(srv->consensus)) {
+	if (rr_consensus_is_leader(srv->data.consensus)) {
 		flush_leader(srv);
 		return;
 	}
@@ -380,22 +380,22 @@ rr_status_t rr_srvcur_seek(struct rr_server *srv, uint32_t topic_id, const char 
 		return RR_ERR_INVALID;
 	}
 
-	if (rr_consensus_is_leader(srv->consensus)) {
+	if (rr_consensus_is_leader(srv->data.consensus)) {
 		uint64_t index = 0;
 
 		if (rr_server_queue_room(srv) == 0) {
 			return RR_ERR_NOMEM;
 		}
 
-		return rr_consensus_propose(srv->consensus, RR_TXLOG_CURSOR, RR_CURSOR_HEAD_BYTES + n,
+		return rr_consensus_propose(srv->data.consensus, RR_TXLOG_CURSOR, RR_CURSOR_HEAD_BYTES + n,
 		                            fill_entry, buf, &index);
 	}
 
-	if (srv->net == NULL || rr_consensus_leader_id(srv->consensus) <= 0) {
+	if (srv->net == NULL || rr_consensus_leader_id(srv->data.consensus) <= 0) {
 		return RR_ERR_DENIED;
 	}
 
-	return rr_net_peers_send_aux(srv->net, RR_SERVER_GROUP_ID, rr_consensus_leader_id(srv->consensus),
+	return rr_net_peers_send_aux(srv->net, RR_SERVER_GROUP_ID, rr_consensus_leader_id(srv->data.consensus),
 	                             RR_NET_FRAME_CURSOR_UPDATE, buf, RR_CURSOR_HEAD_BYTES + n);
 }
 
@@ -423,7 +423,7 @@ static rr_status_t propose_set(struct rr_server *srv, const uint8_t *body, size_
 
 	/* fill_entry copies at once, so the batch buffer is free to hold the payload. */
 	memcpy(srv->cur_buf, body, len);
-	return rr_consensus_propose(srv->consensus, RR_TXLOG_CURSOR, len, fill_entry, srv->cur_buf,
+	return rr_consensus_propose(srv->data.consensus, RR_TXLOG_CURSOR, len, fill_entry, srv->cur_buf,
 	                            &index);
 }
 
@@ -456,7 +456,7 @@ rr_status_t rr_srvcur_on_frame(void *ctx, int32_t from, uint8_t type, const uint
 	}
 
 	/* A node that is not the leader drops the frame: the sender sends it again to the leader. */
-	if (!rr_consensus_is_leader(srv->consensus)) {
+	if (!rr_consensus_is_leader(srv->data.consensus)) {
 		return RR_OK;
 	}
 

@@ -73,7 +73,7 @@ void rr_srvextl_tick(struct rr_server *srv)
 		return;
 	}
 
-	if (rr_consensus_is_leader(srv->consensus)) {
+	if (rr_consensus_is_leader(srv->data.consensus)) {
 		srv->extl_sent_to = 0;
 		return;
 	}
@@ -82,7 +82,7 @@ void rr_srvextl_tick(struct rr_server *srv)
 	srv->extl_count = 0;
 	rr_mutex_unlock(&srv->extl_mu);
 
-	int32_t leader = rr_consensus_leader_id(srv->consensus);
+	int32_t leader = rr_consensus_leader_id(srv->data.consensus);
 	uint64_t now = 0;
 
 	if (leader <= 0 || rr_clock_monotonic_us(&now) != RR_OK) {
@@ -133,7 +133,7 @@ rr_status_t rr_srvextl_on_frame(void *ctx, int32_t from, uint8_t type, const uin
 		return RR_ERR_INVALID;
 	}
 
-	if (!rr_consensus_is_leader(srv->consensus) || rr_clock_monotonic_us(&now) != RR_OK) {
+	if (!rr_consensus_is_leader(srv->data.consensus) || rr_clock_monotonic_us(&now) != RR_OK) {
 		return RR_OK;
 	}
 

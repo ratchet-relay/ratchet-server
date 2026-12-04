@@ -31,7 +31,7 @@ static rr_status_t net_recv(void *ctx, uint32_t group_id, int32_t from,
 	}
 
 	rr_srvheard_note(srv, from);
-	return rr_consensus_recv(srv->consensus, from, msg);
+	return rr_consensus_recv(srv->data.consensus, from, msg);
 }
 
 rr_status_t rr_server_net_pump(struct rr_server *srv)
@@ -47,7 +47,7 @@ rr_status_t rr_server_net_pump(struct rr_server *srv)
 	size_t n = rr_net_peers_take_progress(srv->net, ids, RR_CONSENSUS_MEMBERS_MAX);
 
 	for (size_t i = 0; st == RR_OK && i < n; i++) {
-		rr_consensus_leader_alive(srv->consensus, ids[i]);
+		rr_consensus_leader_alive(srv->data.consensus, ids[i]);
 	}
 
 	return st;
@@ -97,7 +97,7 @@ rr_status_t rr_server_net_ensure(struct rr_server *srv)
 	ncfg.key_path = g->tls_key_path;
 	ncfg.ca_path = g->tls_ca_path;
 	ncfg.peer_ca_path = g->peer_tls_ca_path;
-	ncfg.fresh = srv->joiner_mode && rr_consensus_applied_index(srv->consensus) == 0;
+	ncfg.fresh = srv->joiner_mode && rr_consensus_applied_index(srv->data.consensus) == 0;
 	srv->fresh_sent = ncfg.fresh;
 	ncfg.queue_bytes = g->peer_queue_bytes;
 	ncfg.frame_bytes = (uint32_t) g->max_frame_bytes;
@@ -128,7 +128,7 @@ rr_status_t rr_server_net_ensure(struct rr_server *srv)
 rr_status_t rr_server_start_net(struct rr_server *srv)
 {
 	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
-	size_t count = rr_consensus_members(srv->consensus, members, RR_CONSENSUS_MEMBERS_MAX);
+	size_t count = rr_consensus_members(srv->data.consensus, members, RR_CONSENSUS_MEMBERS_MAX);
 	rr_status_t st = srv->cfg.global.listener ? rr_server_net_ensure(srv) : RR_OK;
 
 	for (size_t i = 0; i < count && i < RR_CONSENSUS_MEMBERS_MAX && st == RR_OK; i++) {

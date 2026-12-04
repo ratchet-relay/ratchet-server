@@ -39,7 +39,7 @@ static rr_status_t read_self_address(struct rr_server *srv)
 	const char *cert = g->tls_cert_path;
 
 	/* A node that never opens the network needs no address. */
-	if (cert[0] == '\0' || (!g->listener && srv->replay.meta.member_count < 2)) {
+	if (cert[0] == '\0' || (!g->listener && srv->data.replay.meta.member_count < 2)) {
 		return RR_OK;
 	}
 
@@ -88,6 +88,7 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 	}
 
 	srv->cfg = *cfg;
+	srv->data.id = RR_SERVER_GROUP_ID;
 	rr_srvsnap_stage_wipe(srv);
 
 	rr_status_t st = init_wake(srv);
@@ -157,10 +158,10 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 	}
 
 	if (st == RR_OK) {
-		rr_apply_ext_restore(srv->replay.apply);
-		rr_apply_ext_check(srv->replay.apply);
+		rr_apply_ext_restore(srv->data.replay.apply);
+		rr_apply_ext_check(srv->data.replay.apply);
 		rr_server_ext_sync(srv);
-		st = rr_consensus_tick(srv->consensus);
+		st = rr_consensus_tick(srv->data.consensus);
 	}
 
 	if (st == RR_OK) {
@@ -179,9 +180,9 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 
 	rr_srvextfile_ops_set(srv);
 	RR_LOG_INFO("server started, term %llu, applied index %llu, leader %d",
-	            (unsigned long long) rr_consensus_term(srv->consensus),
-	            (unsigned long long) rr_consensus_applied_index(srv->consensus),
-	            rr_consensus_is_leader(srv->consensus));
+	            (unsigned long long) rr_consensus_term(srv->data.consensus),
+	            (unsigned long long) rr_consensus_applied_index(srv->data.consensus),
+	            rr_consensus_is_leader(srv->data.consensus));
 	*out = srv;
 	return RR_OK;
 }
@@ -235,7 +236,7 @@ rr_status_t rr_server_run(rr_server_t *srv)
 			return RR_OK;
 		}
 
-		if (!rr_consensus_pending(srv->consensus) && !rr_server_net_pending(srv)) {
+		if (!rr_consensus_pending(srv->data.consensus) && !rr_server_net_pending(srv)) {
 			wait_for_work(srv);
 		}
 	}
@@ -284,18 +285,18 @@ void rr_server_destroy(rr_server_t *srv)
 	rr_snapshot_release(srv);
 	rr_srvsnap_recv_drop(srv);
 
-	if (srv->flusher != NULL) {
+	if (srv->data.flusher != NULL) {
 		rr_shutdown_step("stopping the log flusher (queued writes reach the disk first)");
-		rr_flusher_stop(srv->flusher);
+		rr_flusher_stop(srv->data.flusher);
 	}
 
 	rr_shutdown_step("stopping consensus");
-	rr_consensus_destroy(srv->consensus);
-	srv->consensus = NULL;
+	rr_consensus_destroy(srv->data.consensus);
+	srv->data.consensus = NULL;
 	rr_pool_destroy(srv->reqs);
 	rr_free(srv->read_buf);
 
-	if (srv->replay.apply != NULL) {
+	if (srv->data.replay.apply != NULL) {
 		rr_shutdown_step("saving the final checkpoint (syncs the topic segments)");
 
 		rr_status_t st = rr_server_save_checkpoint(srv);
@@ -308,9 +309,9 @@ void rr_server_destroy(rr_server_t *srv)
 	}
 
 	rr_shutdown_step("closing the topic segments and the log");
-	rr_replay_result_free(&srv->replay);
+	rr_replay_result_free(&srv->data.replay);
 	rr_server_close_segments(srv);
-	rr_txlog_close(srv->log);
+	rr_txlog_close(srv->data.log);
 	rr_crypto_cleanse(srv->kek, sizeof(srv->kek));
 	rr_cond_destroy(&srv->wake_cv);
 	rr_mutex_destroy(&srv->wake_mu);

@@ -94,8 +94,8 @@ int rr_srvext_reload(struct rr_server *srv, const rr_config_t *cand)
 	}
 
 	if (added > 0) {
-		rr_apply_ext_restore(srv->replay.apply);
-		rr_apply_ext_check(srv->replay.apply);
+		rr_apply_ext_restore(srv->data.replay.apply);
+		rr_apply_ext_check(srv->data.replay.apply);
 	}
 
 	if (failed > 0) {
@@ -107,7 +107,7 @@ int rr_srvext_reload(struct rr_server *srv, const rr_config_t *cand)
 
 void rr_srvext_role_tick(struct rr_server *srv)
 {
-	bool lead = rr_consensus_is_leader(srv->consensus) != 0;
+	bool lead = rr_consensus_is_leader(srv->data.consensus) != 0;
 
 	if (lead != srv->hooks_leader) {
 		srv->hooks_leader = lead;

@@ -281,7 +281,7 @@ static rr_status_t read_meta_bytes(const struct rr_server *srv, rr_snapshot_t *s
 	size_t got = 0;
 	rr_file_t f;
 
-	if (snprintf(path, sizeof(path), "%s/meta.mta", srv->group_dir) >= (int) sizeof(path)) {
+	if (snprintf(path, sizeof(path), "%s/meta.mta", srv->data.dir) >= (int) sizeof(path)) {
 		return RR_ERR_INVALID;
 	}
 
@@ -321,14 +321,14 @@ rr_status_t rr_snapshot_build(rr_server_t *srv, rr_snapshot_t *out)
 	rr_status_t st = RR_OK;
 
 	memset(out, 0, sizeof(*out));
-	out->index = rr_consensus_snapshot_index(srv->consensus);
-	out->term = rr_consensus_snapshot_term(srv->consensus);
+	out->index = rr_consensus_snapshot_index(srv->data.consensus);
+	out->term = rr_consensus_snapshot_term(srv->data.consensus);
 
 	if (out->index == 0 || out->term == 0) {
 		return RR_ERR_NOT_FOUND;
 	}
 
-	st = rr_meta_load(srv->group_dir, srv->replay.meta.group_id, &m);
+	st = rr_meta_load(srv->data.dir, srv->data.replay.meta.group_id, &m);
 
 	if (st == RR_OK && m.applied_index != out->index) {
 		RR_LOG_ERROR("snapshot: meta.mta is at index %llu, the snapshot index is %llu",
@@ -384,7 +384,7 @@ rr_status_t rr_snapshot_acquire(rr_server_t *srv, const rr_snapshot_t **out)
 		srv->snap_used_us = now;
 	}
 
-	if (srv->snap != NULL && srv->snap->index != rr_consensus_snapshot_index(srv->consensus)) {
+	if (srv->snap != NULL && srv->snap->index != rr_consensus_snapshot_index(srv->data.consensus)) {
 		rr_snapshot_release(srv);
 	}
 

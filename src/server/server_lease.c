@@ -76,7 +76,7 @@ static uint64_t interval_us(const struct rr_server *srv)
 /* The leader that a follower sends to, or 0 when there is none or no network. */
 static int32_t leader_target(const struct rr_server *srv)
 {
-	int32_t leader = rr_consensus_leader_id(srv->consensus);
+	int32_t leader = rr_consensus_leader_id(srv->data.consensus);
 
 	return srv->net != NULL && leader > 0 ? leader : 0;
 }
@@ -84,7 +84,7 @@ static int32_t leader_target(const struct rr_server *srv)
 int rr_server_lease_owner(const rr_server_t *srv, uint32_t topic_id, const char *name,
                           uint32_t *node, uint64_t *session)
 {
-	const rr_lease_t *l = rr_lease_table_find(rr_apply_leases(srv->replay.apply), topic_id, name);
+	const rr_lease_t *l = rr_lease_table_find(rr_apply_leases(srv->data.replay.apply), topic_id, name);
 
 	if (l == NULL) {
 		return 0;
@@ -193,7 +193,7 @@ rr_status_t rr_server_lease_request(rr_server_t *srv, uint32_t topic_id, const c
 		return RR_ERR_INVALID;
 	}
 
-	rr_status_t st = rr_apply_topic_next_seq(srv->replay.apply, topic_id, &next_seq);
+	rr_status_t st = rr_apply_topic_next_seq(srv->data.replay.apply, topic_id, &next_seq);
 
 	if (st != RR_OK) {
 		return st;
@@ -205,7 +205,7 @@ rr_status_t rr_server_lease_request(rr_server_t *srv, uint32_t topic_id, const c
 		return st;
 	}
 
-	if (rr_consensus_is_leader(srv->consensus)) {
+	if (rr_consensus_is_leader(srv->data.consensus)) {
 		srv->lease_dirty = true;
 		return rr_standby_add(srv->lease_registry, topic_id, name, self_id(srv), session);
 	}
@@ -236,7 +236,7 @@ rr_status_t rr_server_lease_release(rr_server_t *srv, uint32_t topic_id, const c
 	/* The cursor flush of this tick goes out before the release, on the same link. */
 	rr_srvcur_expedite(srv);
 
-	if (rr_consensus_is_leader(srv->consensus)) {
+	if (rr_consensus_is_leader(srv->data.consensus)) {
 		st = rr_standby_remove(srv->lease_registry, topic_id, name, self_id(srv), session);
 		note_released(srv, topic_id, name, self_id(srv), session);
 		srv->lease_dirty = true;
@@ -307,7 +307,7 @@ static void e_propose(entry_builder_t *e)
 		return;
 	}
 
-	rr_status_t st = rr_consensus_propose(srv->consensus, RR_TXLOG_LEASE, e->len, fill_entry,
+	rr_status_t st = rr_consensus_propose(srv->data.consensus, RR_TXLOG_LEASE, e->len, fill_entry,
 	                                      srv->lease_buf, &srv->lease_index);
 
 	if (st != RR_OK) {
@@ -332,7 +332,7 @@ static void assign_rows(struct rr_server *srv, bool grace)
 		uint32_t topic_id = first->topic_id;
 		const char *name = first->name;
 		const rr_lease_t *owner =
-		    rr_lease_table_find(rr_apply_leases(srv->replay.apply), topic_id, name);
+		    rr_lease_table_find(rr_apply_leases(srv->data.replay.apply), topic_id, name);
 		bool move = owner == NULL;
 
 		/* Grace waits for a silent owner. No wait for an owner that released or is this node. */
@@ -343,7 +343,7 @@ static void assign_rows(struct rr_server *srv, bool grace)
 			                            owner->owner_session);
 		}
 
-		if (move && rr_apply_topic_next_seq(srv->replay.apply, topic_id, &next_seq) == RR_OK &&
+		if (move && rr_apply_topic_next_seq(srv->data.replay.apply, topic_id, &next_seq) == RR_OK &&
 		    rr_srvcur_stream_quiet(srv, topic_id, name)) {
 			rr_lease_row_t row;
 
@@ -382,7 +382,7 @@ static void assign_rows(struct rr_server *srv, bool grace)
 static void release_rows(struct rr_server *srv)
 {
 	entry_builder_t e = {srv, RR_LEASE_OP_RELEASE, 0, RR_LEASE_HEAD_BYTES};
-	const rr_lease_table_t *t = rr_apply_leases(srv->replay.apply);
+	const rr_lease_table_t *t = rr_apply_leases(srv->data.replay.apply);
 
 	for (size_t i = 0; i < rr_lease_table_count(t); i++) {
 		const rr_lease_t *l = rr_lease_table_row(t, i);
@@ -443,7 +443,7 @@ static void prune_released(struct rr_server *srv)
 	for (size_t i = 0; i < rr_standby_count(srv->lease_released);) {
 		const rr_standby_t *s = rr_standby_at(srv->lease_released, i);
 		const rr_lease_t *l =
-		    rr_lease_table_find(rr_apply_leases(srv->replay.apply), s->topic_id, s->name);
+		    rr_lease_table_find(rr_apply_leases(srv->data.replay.apply), s->topic_id, s->name);
 
 		if (l != NULL && l->owner_node == s->node && l->owner_session == s->session) {
 			i++;
@@ -461,7 +461,7 @@ static void prune_released(struct rr_server *srv)
 static void leader_work(struct rr_server *srv, uint64_t now)
 {
 	/* One lease entry in flight: the next one waits until it is applied. */
-	if (srv->lease_index > rr_consensus_applied_index(srv->consensus) ||
+	if (srv->lease_index > rr_consensus_applied_index(srv->data.consensus) ||
 	    rr_server_queue_room(srv) == 0) {
 		return;
 	}
@@ -563,7 +563,7 @@ void rr_srvlease_tick(struct rr_server *srv)
 		srv->lease_flush_us = now;
 	}
 
-	if (rr_consensus_is_leader(srv->consensus)) {
+	if (rr_consensus_is_leader(srv->data.consensus)) {
 		if (srv->lease_leader_us == 0) {
 			become_leader(srv, now);
 		}
@@ -615,7 +615,7 @@ rr_status_t rr_srvlease_on_frame(void *ctx, int32_t from, uint8_t type, const ui
 	}
 
 	/* A node that is not the leader drops the frame: the sender sends it again to the leader. */
-	if (!rr_consensus_is_leader(srv->consensus)) {
+	if (!rr_consensus_is_leader(srv->data.consensus)) {
 		return RR_OK;
 	}
 

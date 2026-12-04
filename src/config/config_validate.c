@@ -174,6 +174,13 @@ static rr_status_t validate_global(const rr_global_config_t *g, char *err, size_
 		            (unsigned long long) g->txlog_file_bytes);
 	}
 
+	if (g->cluster_txlog_file_bytes < (1ull << 20) || g->cluster_txlog_file_bytes > (1ull << 30)) {
+		return fail(err, err_len,
+		            "cluster_txlog_file_bytes must be between 1 MB and 1 GB "
+		            "(cluster_txlog_file_bytes = %llu)",
+		            (unsigned long long) g->cluster_txlog_file_bytes);
+	}
+
 	if (g->checkpoint_interval_ms < 1000 || g->checkpoint_interval_ms > 3600ull * 1000) {
 		return fail(err, err_len,
 		            "checkpoint_interval must be between 1s and 1h (checkpoint_interval = %llu ms)",

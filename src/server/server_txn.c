@@ -139,12 +139,12 @@ static uint16_t check_message(struct rr_server *srv, const char *principal,
 		return RR_NET_ERR_DENIED;
 	}
 
-	if (rr_apply_find_topic_name(srv->replay.apply, m->topic, topic_id) != RR_OK ||
+	if (rr_apply_find_topic_name(srv->data.replay.apply, m->topic, topic_id) != RR_OK ||
 	    rr_server_topic_dropping(srv, *topic_id)) {
 		return RR_NET_ERR_UNKNOWN_TOPIC;
 	}
 
-	if (rr_apply_topic_closed(srv->replay.apply, *topic_id)) {
+	if (rr_apply_topic_closed(srv->data.replay.apply, *topic_id)) {
 		return RR_NET_ERR_EXT_FAILED;
 	}
 
@@ -153,7 +153,7 @@ static uint16_t check_message(struct rr_server *srv, const char *principal,
 		return RR_NET_ERR_BAD_REQUEST;
 	}
 
-	if (rr_apply_topic_max_message(srv->replay.apply, *topic_id, &max) != RR_OK) {
+	if (rr_apply_topic_max_message(srv->data.replay.apply, *topic_id, &max) != RR_OK) {
 		return RR_NET_ERR_INTERNAL;
 	}
 
@@ -207,7 +207,7 @@ static void handle_begin(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	if (!rr_consensus_is_leader(srv->consensus)) {
+	if (!rr_consensus_is_leader(srv->data.consensus)) {
 		rr_srvcl_redirect(srv, rid, req->reply);
 		rr_srvcl_complete(srv, req);
 		return;
@@ -402,7 +402,7 @@ static void handle_prepare(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	if (!rr_consensus_is_leader(srv->consensus)) {
+	if (!rr_consensus_is_leader(srv->data.consensus)) {
 		rr_srvcl_redirect(srv, rid, req->reply);
 		rr_srvcl_complete(srv, req);
 		return;
@@ -705,7 +705,7 @@ static void handle_publish(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	if (!rr_consensus_is_leader(srv->consensus)) {
+	if (!rr_consensus_is_leader(srv->data.consensus)) {
 		rr_srvcl_redirect(srv, head.request_id, req->reply);
 		rr_srvcl_complete(srv, req);
 		return;
@@ -764,7 +764,7 @@ static void answer_commit(struct rr_server *srv, client_req_t *req)
 
 		rr_srvprepared_release(srv, req);
 
-		if (rr_apply_take_result(srv->replay.apply, req->index, &dropped, &rejected) && rejected) {
+		if (rr_apply_take_result(srv->data.replay.apply, req->index, &dropped, &rejected) && rejected) {
 			reply_error(srv, req, req->request_id, RR_NET_ERR_CONFLICT);
 			return;
 		}
@@ -785,7 +785,7 @@ static void answer_commit(struct rr_server *srv, client_req_t *req)
 	uint32_t dropped = 0;
 	bool rejected = false;
 
-	rr_apply_take_result(srv->replay.apply, req->index, &dropped, &rejected);
+	rr_apply_take_result(srv->data.replay.apply, req->index, &dropped, &rejected);
 
 	if (req->type == RR_NET_FRAME_COMMIT) {
 		rr_net_commit_ok_t ok = {req->request_id, req->index};
@@ -807,7 +807,7 @@ static void answer_commit(struct rr_server *srv, client_req_t *req)
 
 static void answer_waits(struct rr_server *srv)
 {
-	uint64_t applied = rr_consensus_applied_index(srv->consensus);
+	uint64_t applied = rr_consensus_applied_index(srv->data.consensus);
 	uint64_t now = now_us();
 
 	while (srv->cl_wait_head != NULL) {
@@ -893,7 +893,7 @@ void rr_srvtxn_tick(struct rr_server *srv)
 	answer_waits(srv);
 	rr_srvprepared_tick(srv);
 
-	bool leader = rr_consensus_is_leader(srv->consensus);
+	bool leader = rr_consensus_is_leader(srv->data.consensus);
 	uint64_t now = now_us();
 
 	for (size_t b = 0; b < RR_SERVER_TXN_BUCKETS; b++) {

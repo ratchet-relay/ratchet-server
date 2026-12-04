@@ -20,7 +20,7 @@ rr_status_t rr_srvsnap_install_cfg(const struct rr_server *srv, rr_snapshot_inst
 
 	memset(out, 0, sizeof(*out));
 	out->staging = staging;
-	out->group_dir = srv->group_dir;
+	out->group_dir = srv->data.dir;
 	out->data_dir = g->data_dir;
 	out->datadir = g->datadir;
 	out->group_id = RR_SERVER_GROUP_ID;
@@ -53,13 +53,13 @@ static rr_status_t restart_writer(struct rr_server *srv)
 {
 	rr_flusher_config_t fcfg = {0};
 
-	rr_txn_stamp_init(&srv->stamp, srv->replay.last_commit_ts_us);
-	srv->log_floor_set = rr_txlog_first_index(srv->log);
+	rr_txn_stamp_init(&srv->stamp, srv->data.replay.last_commit_ts_us);
+	srv->log_floor_set = rr_txlog_first_index(srv->data.log);
 	atomic_store(&srv->log_first_index, srv->log_floor_set);
-	fcfg.log = srv->log;
+	fcfg.log = srv->data.log;
 	fcfg.idle_poll_ms = srv->cfg.global.flusher_idle_poll_ms;
 
-	return rr_flusher_start(&fcfg, &srv->flusher);
+	return rr_flusher_start(&fcfg, &srv->data.flusher);
 }
 
 rr_status_t rr_server_snapshot_install(rr_server_t *srv, const char *staging, uint64_t index,
@@ -70,28 +70,28 @@ rr_status_t rr_server_snapshot_install(rr_server_t *srv, const char *staging, ui
 	char own[1024];
 	rr_status_t st = rr_srvsnap_install_cfg(srv, &ic, own, sizeof(own));
 
-	if (st != RR_OK || srv->log == NULL || srv->flusher == NULL) {
+	if (st != RR_OK || srv->data.log == NULL || srv->data.flusher == NULL) {
 		return RR_ERR_INVALID;
 	}
 
 	ic.staging = staging;
 
 	/* From here the old state is gone: a failure leaves a node that cannot run. */
-	rr_flusher_stop(srv->flusher);
-	srv->flusher = NULL;
-	rr_replay_result_free(&srv->replay);
+	rr_flusher_stop(srv->data.flusher);
+	srv->data.flusher = NULL;
+	rr_replay_result_free(&srv->data.replay);
 	rr_server_close_segments(srv);
-	rr_txlog_close(srv->log);
-	srv->log = NULL;
+	rr_txlog_close(srv->data.log);
+	srv->data.log = NULL;
 	st = rr_snapshot_install(&ic, index, term);
 
 	if (st == RR_OK) {
 		st = rr_server_recover(srv);
 	}
 
-	if (st == RR_OK && srv->replay.meta.applied_index != index) {
+	if (st == RR_OK && srv->data.replay.meta.applied_index != index) {
 		RR_LOG_ERROR("the installed checkpoint is at index %llu, the snapshot at %llu",
-		             (unsigned long long) srv->replay.meta.applied_index,
+		             (unsigned long long) srv->data.replay.meta.applied_index,
 		             (unsigned long long) index);
 		st = RR_ERR_CORRUPT;
 	}
@@ -110,11 +110,11 @@ rr_status_t rr_server_snapshot_install(rr_server_t *srv, const char *staging, ui
 	}
 
 	rr_server_sweep_dead_topics(srv);
-	rr_apply_ext_restore(srv->replay.apply);
-	rr_apply_ext_check(srv->replay.apply);
+	rr_apply_ext_restore(srv->data.replay.apply);
+	rr_apply_ext_check(srv->data.replay.apply);
 	rr_server_ext_sync(srv);
 	rr_server_settings_live(srv);
-	members_from_meta(&srv->replay.meta, members, max, count);
+	members_from_meta(&srv->data.replay.meta, members, max, count);
 
 	return RR_OK;
 }

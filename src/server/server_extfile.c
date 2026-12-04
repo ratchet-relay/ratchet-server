@@ -54,7 +54,7 @@ rr_status_t rr_server_ext_file_get(const rr_server_t *srv, const char *ext, cons
  */
 static rr_srv_extfile_slot_t *file_slot(struct rr_server *srv, const char *ext, const char *name)
 {
-	uint64_t applied = rr_consensus_applied_index(srv->consensus);
+	uint64_t applied = rr_consensus_applied_index(srv->data.consensus);
 	size_t free_slot = RR_SERVER_EXTFILE_PENDING_MAX;
 
 	for (size_t i = 0; i < RR_SERVER_EXTFILE_PENDING_MAX; i++) {
@@ -89,7 +89,7 @@ rr_status_t rr_server_ext_file_propose(rr_server_t *srv, const rr_server_extfile
 
 	*index = 0;
 
-	if (!rr_consensus_is_leader(srv->consensus)) {
+	if (!rr_consensus_is_leader(srv->data.consensus)) {
 		return RR_ERR_DENIED;
 	}
 
@@ -137,7 +137,7 @@ rr_status_t rr_server_ext_file_propose(rr_server_t *srv, const rr_server_extfile
 	}
 
 	st =
-	    rr_consensus_propose(srv->consensus, RR_TXLOG_EXT_FILE, size, fill_payload, &change, index);
+	    rr_consensus_propose(srv->data.consensus, RR_TXLOG_EXT_FILE, size, fill_payload, &change, index);
 
 	if (st != RR_OK) {
 		*index = 0;
