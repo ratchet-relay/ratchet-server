@@ -5264,6 +5264,46 @@ static int find_id_collision(uint32_t *n1, uint32_t *n2)
 	return 1;
 }
 
+/* The node that takes membership changes: it leads the cluster group, not always the data group. */
+static int wait_member_leader(void)
+{
+	for (int t = 0; t < 600; t++) {
+		for (int i = 0; i < NODES; i++) {
+			rrt_client_t c;
+			reply_t r;
+
+			if (connect_as(&c, ports[i], "admin") != 0) {
+				continue;
+			}
+
+			int found =
+			    member_change_for(&c, RR_NET_FRAME_MEMBER_REMOVE, 1, "127.0.0.1", 9, &r) == 0 &&
+			    is_error(&r, 1, RR_NET_ERR_NOT_MEMBER);
+
+			rrt_client_close(&c);
+
+			if (found) {
+				return i;
+			}
+		}
+
+		sleep_ms(50);
+	}
+
+	return -1;
+}
+
+static int set_min_voters(rrt_client_t *c, uint32_t rid, uint64_t value)
+{
+	uint8_t body[RR_NET_SETTING_SET_BYTES];
+	reply_t r;
+
+	rr_net_setting_set_encode(rid, RR_NET_SETTING_MIN_VOTERS, value, body);
+	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_SETTING_SET, body, sizeof(body)) == 0);
+	CHECK(recv_reply(c, &r) == 0 && r.type == RR_NET_FRAME_SETTING_OK);
+	return 0;
+}
+
 /* MEMBER_ADD, MEMBER_PROMOTE and MEMBER_REMOVE: rights, redirect, and each refusal. */
 static int test_members(void)
 {
@@ -5274,9 +5314,6 @@ static int test_members(void)
 	uint16_t leader_port = 0;
 	uint16_t fol_port = 0;
 	int leader_idx = -1;
-	uint32_t id = 0;
-	uint64_t now = 0;
-	uint64_t end = 0;
 	uint32_t c1 = 0;
 	uint32_t c2 = 0;
 	char h1[32];
@@ -5287,22 +5324,7 @@ static int test_members(void)
 	snprintf(h2, sizeof(h2), "c%u", (unsigned) c2);
 	clean_nodes();
 	CHECK(start_nodes(NODES, ADMIN) == 0);
-	rr_clock_monotonic_us(&now);
-	end = now / 1000 + 30000;
-
-	while (leader_idx < 0 && now / 1000 < end) {
-		for (int i = 0; i < NODES; i++) {
-			uint16_t to = 0;
-
-			if (try_create(ports[i], "events", 100u + (uint32_t) i, &to, &id) == OUT_OK) {
-				leader_idx = i;
-			}
-		}
-
-		sleep_ms(50);
-		rr_clock_monotonic_us(&now);
-	}
-
+	leader_idx = wait_member_leader();
 	CHECK(leader_idx >= 0);
 	leader_port = ports[leader_idx];
 	fol_port = ports[(leader_idx + 1) % NODES];
@@ -5343,13 +5365,28 @@ static int test_members(void)
 	CHECK(member_change_for(&admin, RR_NET_FRAME_MEMBER_REMOVE, 15, "127.0.0.1", 99, &r) == 0 &&
 	      is_error(&r, 15, RR_NET_ERR_NOT_MEMBER));
 
-	/* A voter needs no promotion; the leader cannot be removed. */
+	/* A voter needs no promotion. The voter floor is checked before the leader guard. */
 	CHECK(member_change_for(&admin, RR_NET_FRAME_MEMBER_PROMOTE, 16, "127.0.0.1", leader_port,
 	                        &r) == 0 &&
 	      is_member_ok(&r, 16, "127.0.0.1", leader_port));
 	CHECK(member_change_for(&admin, RR_NET_FRAME_MEMBER_REMOVE, 17, "127.0.0.1", leader_port, &r) ==
 	          0 &&
-	      is_error(&r, 17, RR_NET_ERR_MEMBER_IS_LEADER));
+	      is_error(&r, 17, RR_NET_ERR_MIN_VOTERS_FLOOR));
+	CHECK(set_min_voters(&admin, 26, 2) == 0);
+
+	/* The lower floor is live once its entry is applied. */
+	for (int t = 0; t < 200; t++) {
+		CHECK(member_change_for(&admin, RR_NET_FRAME_MEMBER_REMOVE, 27, "127.0.0.1", leader_port,
+		                        &r) == 0);
+
+		if (!is_error(&r, 27, RR_NET_ERR_MIN_VOTERS_FLOOR)) {
+			break;
+		}
+
+		sleep_ms(50);
+	}
+
+	CHECK(is_error(&r, 27, RR_NET_ERR_MEMBER_IS_LEADER));
 
 	/* A read-only add keeps its flag in the table; removes are accepted. */
 	CHECK(member_add_for(&admin, 18, "127.0.0.1", 10, RR_NET_MEMBER_READ_ONLY, &r) == 0 &&
