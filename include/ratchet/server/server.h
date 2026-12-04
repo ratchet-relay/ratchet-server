@@ -120,9 +120,9 @@ size_t rr_server_members(const rr_server_t *srv, rr_consensus_member_t *out, siz
 #ifdef RR_TEST_HOOKS
 /* Tests only: drop the consensus frames of one group, sent and received, on this node. */
 void rr_server_test_cut_group(rr_server_t *srv, uint32_t group_id, bool cut);
-/* Tests only: propose an entry of any kind in the cluster group. The payload is not checked. */
-rr_status_t rr_server_test_propose_cluster(rr_server_t *srv, uint8_t kind, const uint8_t *payload,
-                                           size_t len, uint64_t *index);
+/* Tests only: propose an entry of any kind in a group (0 = cluster). The payload is not checked. */
+rr_status_t rr_server_test_propose(rr_server_t *srv, uint32_t group_id, uint8_t kind,
+                                   const uint8_t *payload, size_t len, uint64_t *index);
 #endif
 
 /* The same for the data group, which follows the cluster group. For tests. */
@@ -154,20 +154,27 @@ typedef struct rr_server_topic_spec {
 } rr_server_topic_spec_t;
 
 /*
- * Create a topic, on the Raft thread, on the leader. The leader picks the next topic id and
- * proposes a TOPIC_CREATE entry. Every node opens the topic when it applies the entry, and the
- * checkpoint keeps it. RR_ERR_DENIED on a node that is not the leader. RR_ERR_INVALID for a bad
- * name or setting, or encryption on a server with no key. RR_ERR_EXISTS when the name is in use.
- * RR_ERR_EXT_MISSING when an extension of the spec is not loaded on this node: nothing is created.
- * RR_ERR_TIMEOUT while an earlier create of this node is not applied: try again. RR_ERR_NOMEM when
- * the flusher queue is full.
+ * Create a topic, on the Raft thread, on the leader of the cluster group. The leader picks the next
+ * topic id and proposes a TOPIC_CREATE entry. The data group then follows with a TOPIC_ATTACH
+ * entry: every node opens the topic when it applies that. RR_ERR_DENIED on a node that is not the
+ * leader. RR_ERR_INVALID for a bad name or setting, or encryption on a server with no key.
+ * RR_ERR_EXISTS when the name is in use. RR_ERR_EXT_MISSING when an extension of the spec is not
+ * loaded on this node: nothing is created. RR_ERR_TIMEOUT while an earlier create of this node is
+ * not applied: try again. RR_ERR_NOMEM when the flusher queue is full.
  *
- * On RR_OK, *topic_id is the id and *index the log index of the entry. The topic exists on a node
- * once that index is applied. If a create from another leader took the id or name first, the entry
- * is ignored on every node with a warning: look for the name with rr_server_topic_find.
+ * On RR_OK, *topic_id is the id and *index the cluster log index of the entry. The topic exists on
+ * a node once rr_server_topic_settled says so. If a create from another leader took the id or name
+ * first, the entry is ignored on every node with a warning: look for the name with
+ * rr_server_topic_find.
  */
 rr_status_t rr_server_topic_create(rr_server_t *srv, const rr_server_topic_spec_t *spec,
                                    uint32_t *topic_id, uint64_t *index);
+
+/*
+ * True when this node has applied the cluster entry at index (from a create, an alter or a drop),
+ * and its data group has followed what the topic table now says about the topic. Raft thread.
+ */
+bool rr_server_topic_settled(const rr_server_t *srv, uint64_t index, uint32_t topic_id);
 
 /*
  * What a drop of the topic would remove, as of now. Nothing changes. Counts are a snapshot: a
@@ -193,24 +200,27 @@ typedef struct rr_server_drop_impact {
 } rr_server_drop_impact_t;
 
 /*
- * Raft thread, on the leader. RR_ERR_DENIED on a node that is not the leader, RR_ERR_INVALID for a
- * bad name, RR_ERR_NOT_FOUND for an unknown topic, RR_ERR_TIMEOUT while a drop of this topic is
- * proposed and not applied. The caller checks the right to drop before it calls this.
+ * Raft thread, on the leader of the data group or the cluster group. staged_txns is right only on
+ * the data leader. RR_ERR_DENIED on any other node, RR_ERR_INVALID for a bad name, RR_ERR_NOT_FOUND
+ * for an unknown topic, RR_ERR_TIMEOUT while the topic is being dropped or attached. The caller
+ * checks the right to drop before it calls this.
  */
 rr_status_t rr_server_topic_drop_impact(rr_server_t *srv, const char *name,
                                         rr_server_drop_impact_t *out);
 
 /*
- * Delete a topic with its data, on the Raft thread, on the leader. Proposes a TOPIC_DROP entry.
+ * Delete a topic with its data, on the Raft thread, on the leader of the cluster group. Proposes a
+ * TOPIC_DROP entry, and the data group follows with a TOPIC_DETACH entry.
  * RR_ERR_DENIED on a node that is not the leader, RR_ERR_INVALID for a bad name, RR_ERR_NOT_FOUND
  * for an unknown topic, RR_ERR_TIMEOUT while an earlier drop of this node is not applied, and
  * RR_ERR_NOMEM when the flusher queue is full. On RR_OK, *index is the log index of the entry.
  *
- * The open transactions of the topic on this node are rolled back at once, and the topic takes no
- * new message. When a node applies the entry it ends the subscriptions of the topic with a
- * TOPIC_DELETED error, aborts the prepared transactions that name the topic, removes its cursor,
- * lease and exact-name ACL rows, saves the checkpoint and deletes the files. The id is never used
- * again. The caller checks the right to drop, and what the drop will cost, before it calls this.
+ * When the data leader proposes the detach it rolls back the open transactions of the topic, and
+ * the topic takes no new message. When a node applies the detach it ends the subscriptions of the
+ * topic with a TOPIC_DELETED error, aborts the prepared transactions that name the topic, removes
+ * its cursor, lease and exact-name ACL rows, saves the checkpoint and deletes the files. The id is
+ * never used again. The caller checks the right to drop, and what the drop will cost, before it
+ * calls this.
  */
 rr_status_t rr_server_topic_drop(rr_server_t *srv, const char *name, uint64_t *index);
 
@@ -271,12 +281,13 @@ rr_status_t rr_server_topic_alter_impact(rr_server_t *srv, const rr_server_alter
                                          rr_server_alter_impact_t *out);
 
 /*
- * Change the settings of a topic, on the Raft thread, on the leader. Proposes a TOPIC_ALTER entry.
- * The errors of rr_server_topic_alter_impact apply, plus RR_ERR_CONFIRM when the change reduces
- * something and spec->confirm_reduction is false, and RR_ERR_NOMEM when the flusher queue is full.
- * A change that alters nothing proposes nothing and returns RR_OK with *index 0. On RR_OK with a
- * change, *index is the log index of the entry. Every node applies it at its own time. The entry is
- * ignored on every node with a warning if the settings version moved before it was applied.
+ * Change the settings of a topic, on the Raft thread, on the leader of the cluster group. Proposes
+ * a TOPIC_ALTER entry. The errors of rr_server_topic_alter_impact apply, plus RR_ERR_CONFIRM when
+ * the change reduces something and spec->confirm_reduction is false, and RR_ERR_NOMEM when the
+ * flusher queue is full. A change that alters nothing proposes nothing and returns RR_OK with
+ * *index 0. On RR_OK with a change, *index is the log index of the entry. Every node applies it at
+ * its own time. The entry is ignored on every node with a warning if the settings version moved
+ * before it was applied.
  *
  * Retention is read by the next retention pass, a new segment size at the next roll of each
  * partition. Stored messages and files are never rewritten.

@@ -144,8 +144,11 @@ rr_status_t rr_srvsnap_load(rr_server_group_t *g, uint64_t index, uint64_t term,
 		return RR_ERR_CONFLICT;
 	}
 
-	rr_status_t st = rr_snapshot_verify(staging, rr_snapshot_recv_meta(g->snap_recv),
-	                                    srv->has_kek ? srv->kek : NULL);
+	/* The topics of the cluster group are definitions: there are no files to check. */
+	rr_status_t st = g->id == RR_SERVER_CLUSTER_GROUP_ID
+	                     ? RR_OK
+	                     : rr_snapshot_verify(staging, rr_snapshot_recv_meta(g->snap_recv),
+	                                          srv->has_kek ? srv->kek : NULL);
 
 	rr_snapshot_recv_close(g->snap_recv);
 	g->snap_recv = NULL;

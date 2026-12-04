@@ -144,8 +144,36 @@ static int test_decode_rejects(void)
 	return 0;
 }
 
+static int test_attach_payload(void)
+{
+	uint8_t buf[RR_TOPIC_ATTACH_MAX_BYTES];
+	size_t len = 0;
+	rr_topic_def_t in = good();
+	rr_topic_def_t out;
+
+	CHECK(rr_topic_attach_encode(&in, buf, &len) == RR_ERR_INVALID);
+	in.settings_version = 3;
+	CHECK(rr_topic_attach_encode(&in, buf, &len) == RR_ERR_INVALID);
+	in.ext_version = 4;
+	CHECK(rr_topic_attach_encode(&in, buf, &len) == RR_OK);
+	CHECK(rr_topic_attach_decode(buf, len, &out) == RR_OK);
+	CHECK(out.settings_version == 3 && out.ext_version == 4 && out.topic_id == 7);
+	CHECK(strcmp(out.name, "orders.v1") == 0);
+
+	for (size_t n = 0; n < len; n++) {
+		CHECK(rr_topic_attach_decode(buf, n, &out) == RR_ERR_CORRUPT);
+	}
+
+	buf[0] = 0;
+	CHECK(rr_topic_attach_decode(buf, len, &out) == RR_ERR_CORRUPT);
+	buf[0] = 3;
+	buf[4] = 0;
+	CHECK(rr_topic_attach_decode(buf, len, &out) == RR_ERR_CORRUPT);
+	return 0;
+}
+
 int main(void)
 {
 	return test_round_trip() || test_longest_name() || test_encode_rejects() ||
-	       test_decode_rejects();
+	       test_decode_rejects() || test_attach_payload();
 }

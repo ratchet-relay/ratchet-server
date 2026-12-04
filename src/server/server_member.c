@@ -42,10 +42,12 @@ static rr_status_t fill_copy(void *ctx, uint8_t *out, size_t len)
 	return RR_OK;
 }
 
-rr_status_t rr_server_test_propose_cluster(rr_server_t *srv, uint8_t kind, const uint8_t *payload,
-                                           size_t len, uint64_t *index)
+rr_status_t rr_server_test_propose(rr_server_t *srv, uint32_t group_id, uint8_t kind,
+                                   const uint8_t *payload, size_t len, uint64_t *index)
 {
-	return rr_consensus_propose(srv->cluster.consensus, kind, len, fill_copy, &payload, index);
+	rr_consensus_t *c = group_id == 0 ? srv->cluster.consensus : srv->data.consensus;
+
+	return rr_consensus_propose(c, kind, len, fill_copy, &payload, index);
 }
 #endif
 

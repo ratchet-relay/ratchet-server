@@ -229,6 +229,12 @@ static void handle_topic_create(struct rr_server *srv, client_req_t *req)
 
 	rr_status_t st = rr_server_topic_create(srv, &spec, &req->topic_id, &req->index);
 
+	if (st == RR_ERR_DENIED) {
+		rr_srvcl_redirect_group(&srv->cluster, m.request_id, req->reply);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
 	if (st != RR_OK || rr_clock_monotonic_us(&now) != RR_OK) {
 		rr_srvcl_reply_status(srv, st != RR_OK ? st : RR_ERR_IO, m.request_id, req->reply);
 		rr_srvcl_complete(srv, req);
@@ -282,6 +288,17 @@ static void answer_drop(struct rr_server *srv, client_req_t *req);
 static void answer_alter(struct rr_server *srv, client_req_t *req);
 static void answer_ext(struct rr_server *srv, client_req_t *req);
 
+/* A topic change is done when the data group of this node has followed it. */
+static bool pending_applied(const struct rr_server *srv, const client_req_t *req)
+{
+	if (req->type == RR_NET_FRAME_TOPIC_CREATE || req->type == RR_NET_FRAME_TOPIC_DROP ||
+	    req->type == RR_NET_FRAME_TOPIC_ALTER) {
+		return rr_server_topic_settled(srv, req->index, req->topic_id);
+	}
+
+	return rr_consensus_applied_index(srv->data.consensus) >= req->index;
+}
+
 /* Raft thread. Answer the pending request once its entry is applied, or when it times out. */
 static void check_pending(struct rr_server *srv)
 {
@@ -296,7 +313,7 @@ static void check_pending(struct rr_server *srv)
 		if (!rr_srvsub_seek_answer(srv, req)) {
 			return;
 		}
-	} else if (rr_consensus_applied_index(srv->data.consensus) >= req->index) {
+	} else if (pending_applied(srv, req)) {
 		if (req->type == RR_NET_FRAME_TOPIC_CREATE) {
 			answer_topic(srv, req);
 		} else if (req->type == RR_NET_FRAME_TOPIC_DROP) {
@@ -396,6 +413,8 @@ static void drop_status(struct rr_server *srv, rr_status_t st, uint32_t request_
 {
 	if (st == RR_ERR_NOT_FOUND) {
 		rr_srvcl_set_error(reply, request_id, RR_NET_ERR_UNKNOWN_TOPIC);
+	} else if (st == RR_ERR_DENIED) {
+		rr_srvcl_redirect_group(&srv->cluster, request_id, reply);
 	} else {
 		rr_srvcl_reply_status(srv, st, request_id, reply);
 	}
@@ -428,6 +447,13 @@ static void handle_topic_drop(struct rr_server *srv, client_req_t *req)
 	if (!rr_server_authorize(srv, req->principal, m.name, RR_ACL_ADMIN)) {
 		RR_LOG_WARN("a client was denied a topic drop: no ACL rule gives it admin on the topic");
 		rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_DENIED);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
+	/* Only the data leader knows the staged transactions that a dry run counts. */
+	if (dry && !rr_consensus_is_leader(srv->data.consensus)) {
+		rr_srvcl_redirect(srv, m.request_id, req->reply);
 		rr_srvcl_complete(srv, req);
 		return;
 	}
@@ -569,6 +595,12 @@ static void handle_topic_alter(struct rr_server *srv, client_req_t *req)
 	if (st == RR_OK && req->index == 0) {
 		alter_reply(req->reply, m.request_id, 0, 0, req->alter_impact.settings_version,
 		            &req->alter_impact);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
+	if (st == RR_ERR_DENIED) {
+		rr_srvcl_redirect_group(&srv->cluster, m.request_id, req->reply);
 		rr_srvcl_complete(srv, req);
 		return;
 	}

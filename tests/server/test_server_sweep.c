@@ -82,14 +82,15 @@ static void make_config(rr_config_t *cfg)
 	rr_log_set_level(RR_LOG_ERROR);
 }
 
-static int run_to(rr_server_t *srv, uint64_t index)
+/* Run until the topic change of the cluster log entry has reached the data group. */
+static int run_topic(rr_server_t *srv, uint64_t index, uint32_t id)
 {
 	uint64_t start = 0;
 	uint64_t now = 0;
 
 	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
 
-	while (rr_server_applied_index(srv) < index) {
+	while (!rr_server_topic_settled(srv, index, id)) {
 		CHECK(rr_server_tick(srv) == RR_OK);
 		CHECK(rr_clock_monotonic_us(&now) == RR_OK && now - start < 10000000u);
 	}
@@ -103,7 +104,7 @@ static int make_topic(rr_server_t *srv, const char *name, uint32_t *id)
 	uint64_t index = 0;
 
 	CHECK(rr_server_topic_create(srv, &spec, id, &index) == RR_OK);
-	return run_to(srv, index);
+	return run_topic(srv, index, *id);
 }
 
 /* A segment file of a topic id in dir, as a topic that is gone would leave it. */
@@ -161,7 +162,7 @@ static int test_sweep(void)
 
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
 	CHECK(make_topic(srv, "a", &a) == 0 && make_topic(srv, "b", &b) == 0);
-	CHECK(rr_server_topic_drop(srv, "a", &index) == RR_OK && run_to(srv, index) == 0);
+	CHECK(rr_server_topic_drop(srv, "a", &index) == RR_OK && run_topic(srv, index, a) == 0);
 	rr_server_destroy(srv);
 
 	/* The mark is 2 now. Files of id 1 are dead, files of id 9 are from the future. */

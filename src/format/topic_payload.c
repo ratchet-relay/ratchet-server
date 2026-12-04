@@ -91,3 +91,37 @@ rr_status_t rr_topic_payload_decode(const uint8_t *in, size_t len, rr_topic_def_
 	*out = d;
 	return RR_OK;
 }
+
+rr_status_t rr_topic_attach_encode(const rr_topic_def_t *d, uint8_t *out, size_t *len)
+{
+	if (d->settings_version == 0 || d->ext_version == 0) {
+		return RR_ERR_INVALID;
+	}
+
+	rr_status_t st = rr_topic_payload_encode(d, out + RR_TOPIC_ATTACH_HEAD_BYTES, len);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	rr_put_le32(out, d->settings_version);
+	rr_put_le32(out + 4, d->ext_version);
+	*len += RR_TOPIC_ATTACH_HEAD_BYTES;
+	return RR_OK;
+}
+
+rr_status_t rr_topic_attach_decode(const uint8_t *in, size_t len, rr_topic_def_t *out)
+{
+	rr_topic_def_t d;
+
+	if (len < RR_TOPIC_ATTACH_HEAD_BYTES || rr_get_le32(in) == 0 || rr_get_le32(in + 4) == 0 ||
+	    rr_topic_payload_decode(in + RR_TOPIC_ATTACH_HEAD_BYTES, len - RR_TOPIC_ATTACH_HEAD_BYTES,
+	                            &d) != RR_OK) {
+		return RR_ERR_CORRUPT;
+	}
+
+	d.settings_version = rr_get_le32(in);
+	d.ext_version = rr_get_le32(in + 4);
+	*out = d;
+	return RR_OK;
+}

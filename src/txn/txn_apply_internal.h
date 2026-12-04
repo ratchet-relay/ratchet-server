@@ -78,6 +78,7 @@ struct rr_apply {
 	_Atomic uint64_t **retired; /* atomics of dropped topics, freed at destroy */
 	size_t retired_count;
 	uint32_t topic_id_hwm; /* the highest topic id ever added, never lowered */
+	uint64_t topics_epoch; /* counts the changes of the topic definitions */
 	apply_slot_t *slots;
 	rr_message_view_t *views;
 	size_t scratch_cap; /* messages that slots and views can hold */
@@ -122,6 +123,16 @@ rr_status_t rr_apply_drop_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
 
 /* Apply a TOPIC_ALTER entry. See rr_apply_entry. */
 rr_status_t rr_apply_alter_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
+
+/*
+ * Give a topic other settings, with the next settings version or a later one. def is the one in the
+ * table. RR_ERR_CORRUPT for a bad definition.
+ */
+rr_status_t rr_apply_settings(rr_apply_t *a, rr_topic_def_t *def, const rr_topic_def_t *next,
+                              uint64_t index);
+
+/* Apply a TOPIC_ATTACH entry: a new topic, or newer settings of one that exists. */
+rr_status_t rr_apply_attach_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
 
 /* Apply a TOPIC_EXT entry. See rr_apply_entry. */
 rr_status_t rr_apply_ext_entry(rr_apply_t *a, const rr_txlog_entry_t *e);

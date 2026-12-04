@@ -21,6 +21,12 @@ bool rr_server_topic_dropping(const struct rr_server *srv, uint32_t topic_id)
 	       srv->drop_index > rr_consensus_applied_index(srv->data.consensus);
 }
 
+bool rr_srvtopic_drop_pending(const struct rr_server *srv, uint32_t topic_id)
+{
+	return srv->topic_drop_id == topic_id &&
+	       srv->topic_drop_index > rr_consensus_applied_index(srv->cluster.consensus);
+}
+
 typedef struct purge {
 	const char *dir;
 	uint32_t files;
@@ -204,7 +210,8 @@ rr_status_t rr_server_topic_drop_impact(rr_server_t *srv, const char *name,
 	rr_topic_def_t def;
 	uint32_t id = 0;
 
-	if (!rr_consensus_is_leader(srv->data.consensus)) {
+	if (!rr_consensus_is_leader(srv->data.consensus) &&
+	    !rr_consensus_is_leader(srv->cluster.consensus)) {
 		return RR_ERR_DENIED;
 	}
 
@@ -212,12 +219,12 @@ rr_status_t rr_server_topic_drop_impact(rr_server_t *srv, const char *name,
 		return RR_ERR_INVALID;
 	}
 
-	if (rr_apply_find_topic_name(a, name, &id) != RR_OK ||
-	    rr_apply_topic_def(a, id, &def) != RR_OK) {
+	if (rr_apply_find_topic_name(srv->cluster.replay.apply, name, &id) != RR_OK) {
 		return RR_ERR_NOT_FOUND;
 	}
 
-	if (rr_server_topic_dropping(srv, id)) {
+	/* The topic is going, or it is not attached to the data group on this node yet. */
+	if (rr_srvtopic_drop_pending(srv, id) || rr_apply_topic_def(a, id, &def) != RR_OK) {
 		return RR_ERR_TIMEOUT;
 	}
 
@@ -267,7 +274,7 @@ static rr_status_t fill_payload(void *ctx, uint8_t *out, size_t len)
 
 rr_status_t rr_server_topic_drop(rr_server_t *srv, const char *name, uint64_t *index)
 {
-	if (!rr_consensus_is_leader(srv->data.consensus)) {
+	if (!rr_consensus_is_leader(srv->cluster.consensus)) {
 		return RR_ERR_DENIED;
 	}
 
@@ -275,13 +282,13 @@ rr_status_t rr_server_topic_drop(rr_server_t *srv, const char *name, uint64_t *i
 		return RR_ERR_INVALID;
 	}
 
-	if (srv->drop_index > rr_consensus_applied_index(srv->data.consensus)) {
+	if (srv->topic_drop_index > rr_consensus_applied_index(srv->cluster.consensus)) {
 		return RR_ERR_TIMEOUT;
 	}
 
 	rr_drop_t d = {0};
 
-	if (rr_apply_find_topic_name(srv->data.replay.apply, name, &d.topic_id) != RR_OK) {
+	if (rr_apply_find_topic_name(srv->cluster.replay.apply, name, &d.topic_id) != RR_OK) {
 		return RR_ERR_NOT_FOUND;
 	}
 
@@ -296,17 +303,15 @@ rr_status_t rr_server_topic_drop(rr_server_t *srv, const char *name, uint64_t *i
 	rr_status_t st = rr_drop_encode(&d, probe, &size);
 
 	if (st == RR_OK) {
-		st = rr_consensus_propose(srv->data.consensus, RR_TXLOG_TOPIC_DROP, size, fill_payload, &d,
-		                          index);
+		st = rr_consensus_propose(srv->cluster.consensus, RR_TXLOG_TOPIC_DROP, size, fill_payload,
+		                          &d, index);
 	}
 
 	if (st != RR_OK) {
 		return st;
 	}
 
-	/* Staged transactions of the topic end now: a commit after this entry would find no topic. */
-	srv->drop_index = *index;
-	srv->drop_topic_id = d.topic_id;
-	rr_srvtxn_abort_topic(srv, d.topic_id);
+	srv->topic_drop_index = *index;
+	srv->topic_drop_id = d.topic_id;
 	return RR_OK;
 }

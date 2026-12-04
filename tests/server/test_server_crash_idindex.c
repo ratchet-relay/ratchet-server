@@ -102,6 +102,22 @@ static int run_to(rr_server_t *srv, uint64_t index)
 	return 0;
 }
 
+/* Run until the topic change of the cluster log entry has reached the data group. */
+static int run_topic(rr_server_t *srv, uint64_t index, uint32_t id)
+{
+	uint64_t start = 0;
+	uint64_t now = 0;
+
+	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
+
+	while (!rr_server_topic_settled(srv, index, id)) {
+		CHECK(rr_server_tick(srv) == RR_OK);
+		CHECK(rr_clock_monotonic_us(&now) == RR_OK && now - start < 10000000u);
+	}
+
+	return 0;
+}
+
 static void set_id(rr_txn_msg_t *m, uint64_t id)
 {
 	for (size_t i = 0; i < 8; i++) {
@@ -154,7 +170,7 @@ static void child_main(int fd, uint32_t round)
 
 	if (rr_server_topic_find(srv, TOPIC_NAME, &topic_id) != RR_OK) {
 		if (rr_server_topic_create(srv, &spec, &topic_id, &index) != RR_OK ||
-		    run_to(srv, index) != 0) {
+		    run_topic(srv, index, topic_id) != 0) {
 			_exit(3);
 		}
 	}

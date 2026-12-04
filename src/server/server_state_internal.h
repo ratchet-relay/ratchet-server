@@ -131,12 +131,19 @@ struct rr_server {
 	rr_segment_t **segs;       /* every open topic segment. Raft thread. Closed at destroy */
 	size_t seg_count;
 	size_t seg_cap;
-	uint64_t topic_create_index; /* log index of the last topic create proposed here, 0 for none */
+	/* Cluster log indexes of the last topic changes proposed here, 0 for none. */
+	uint64_t topic_create_index;
+	uint64_t topic_drop_index;
+	uint32_t topic_drop_id; /* the topic of that drop */
+	uint64_t alter_index;
+	uint32_t alter_topic_id; /* the topic of that alter */
+	/* Data leader: how far the data group follows the topic table (server_topic_follow.c). */
+	uint64_t follow_term;
+	uint64_t follow_index; /* log index of the last ATTACH or DETACH proposed, 0 for none */
+	uint64_t follow_epoch; /* 1 + the epoch of the table that the data group equals, 0 for none */
 	uint64_t detach_index;       /* log index of the last DETACH proposed here, 0 for none */
-	uint64_t drop_index;         /* log index of the last TOPIC_DROP proposed here, 0 for none */
-	uint32_t drop_topic_id;      /* the topic of that drop */
-	uint64_t alter_index;        /* log index of the last TOPIC_ALTER proposed here, 0 for none */
-	uint32_t alter_topic_id;     /* the topic of that alter */
+	uint64_t drop_index;         /* log index of the last TOPIC_DETACH proposed here, 0 for none */
+	uint32_t drop_topic_id;      /* the topic of that detach */
 	uint64_t ext_index;          /* log index of the last TOPIC_EXT proposed here, 0 for none */
 	uint32_t ext_topic_id;       /* the topic of that change */
 	rr_srv_extfile_slot_t extfile_pending[RR_SERVER_EXTFILE_PENDING_MAX];
@@ -176,9 +183,10 @@ struct rr_server {
 	uint64_t hsent_us;      /* monotonic time of the last NODE_HEALTH broadcast, 0 for none */
 	uint8_t hsent_state;    /* the state in it */
 	uint32_t hsent_reasons; /* the reasons in it */
-	uint64_t extl_sent_us;  /* follower: monotonic time of the last EXT_LOADED, 0 for none */
-	int32_t extl_sent_to;   /* the leader that frame went to */
-	uint8_t extl_sent_n;    /* the number of names in it */
+	/* The last EXT_LOADED to the leader of the data group and of the cluster group. */
+	uint64_t extl_sent_us[2];                   /* monotonic time, 0 for none */
+	int32_t extl_sent_to[2];                    /* the leader that frame went to */
+	uint8_t extl_sent_n[2];                     /* the number of names in it */
 	rr_heard_t heard[RR_CONSENSUS_MEMBERS_MAX]; /* last message from each peer */
 	size_t heard_count;
 	uint64_t leader_heard_us; /* last message from the leader, 0 until the first tick */
@@ -626,7 +634,7 @@ rr_status_t rr_server_ext_blob_read(void *ctx, uint32_t topic_id, bool encrypted
 rr_status_t rr_server_drop_files(void *ctx, const rr_topic_def_t *def,
                                  rr_segment_t *const *segments);
 
-/* True on the leader while a TOPIC_DROP of this topic is proposed and not yet applied. */
+/* True on the data leader while a TOPIC_DETACH of this topic is proposed and not yet applied. */
 bool rr_server_topic_dropping(const struct rr_server *srv, uint32_t topic_id);
 
 /* The size of a file in bytes, 0 when it cannot be read. */
@@ -679,6 +687,12 @@ void rr_srvmember_tick(struct rr_server *srv);
 
 /* The data-group leader makes the data group's members equal to the cluster group's. */
 void rr_srvmember_follow_tick(struct rr_server *srv);
+
+/* The data-group leader makes the topics of the data group equal to the topic table. */
+void rr_srvtopic_follow_tick(struct rr_server *srv);
+
+/* True while a drop of this topic is proposed here in the cluster group and not yet applied. */
+bool rr_srvtopic_drop_pending(const struct rr_server *srv, uint32_t topic_id);
 
 /*
  * Tell the peers whether this node is a joiner that has applied nothing (fresh), and refuse the

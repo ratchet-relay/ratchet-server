@@ -54,13 +54,13 @@ typedef struct rr_apply_topic {
 	uint64_t next_seq; /* the sequence of the next message of the topic. At least 1 */
 	/* The offset the apply expects to assign next in each partition, or NULL for all zero. */
 	const uint64_t *next_offsets;
-	/* The TOPIC_CREATE config, copied, or NULL for a topic made by the caller. */
+	/* The topic's config, copied, or NULL for a topic made by the caller. */
 	const rr_topic_def_t *def;
 	uint64_t first_seq; /* messages below it are gone. 0 means 1 */
 } rr_apply_topic_t;
 
 /*
- * How the apply gets the segments of a topic that a TOPIC_CREATE entry adds. open_topic fills
+ * How the apply gets the segments of a topic that an entry adds. open_topic fills
  * segments[0 .. partition_count) with one writer per partition. It must open a segment that already
  * exists (replay applies an entry again after a crash) and create it otherwise. The caller keeps
  * the writers and closes them.
@@ -155,6 +155,11 @@ typedef struct rr_apply_topic_ops {
 	rr_status_t (*file_write)(void *ctx, const char *ext, const char *name, uint32_t version,
 	                          const uint8_t *data, size_t len);
 	rr_status_t (*file_remove)(void *ctx, const char *ext, const char *name);
+	/*
+	 * The topics are definitions only: no segments, no duplicate window and no extension hooks.
+	 * Such an apply takes no messages, and the other ops are not called.
+	 */
+	bool definitions_only;
 	void *ctx;
 } rr_apply_topic_ops_t;
 
@@ -163,7 +168,7 @@ void rr_apply_set_topic_ops(rr_apply_t *a, const rr_apply_topic_ops_t *ops);
 
 /*
  * Look at every extension that a topic has enabled and ask whether this node has loaded it. The
- * apply calls it after TOPIC_CREATE, TOPIC_DROP and TOPIC_EXT. The server also calls it after a
+ * apply calls it after an entry adds, drops or changes a topic. The server also calls it after a
  * checkpoint restore and after a reload that loaded an extension. Apply thread only. Returns the
  * state and tells ext_state of the topic ops when it changed.
  */
@@ -186,6 +191,9 @@ void rr_apply_ext_restore(rr_apply_t *a);
  * is disabled on the topic. The apply itself never fails because of the extension.
  */
 bool rr_apply_topic_closed(const rr_apply_t *a, uint32_t topic_id);
+
+/* Counts the changes of the topic definitions. Starts at 0 in a new apply. Apply thread only. */
+uint64_t rr_apply_topics_epoch(const rr_apply_t *a);
 
 /* The state of the last check. Safe from any thread. */
 rr_apply_ext_state_t rr_apply_ext_state(const rr_apply_t *a);

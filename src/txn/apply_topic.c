@@ -1,3 +1,4 @@
+#include <stdint.h>
 #include <string.h>
 
 #include "ratchet/core/log.h"
@@ -38,6 +39,67 @@ void rr_apply_set_topic_id_hwm(rr_apply_t *a, uint32_t hwm)
 	}
 }
 
+uint64_t rr_apply_topics_epoch(const rr_apply_t *a)
+{
+	return a->topics_epoch;
+}
+
+/* Add a topic whose id and name are free. */
+static rr_status_t add_new(rr_apply_t *a, const rr_topic_def_t *def)
+{
+	bool files = !a->topic_ops.definitions_only;
+
+	if (files && a->topic_ops.open_topic == NULL) {
+		return RR_ERR_UNIMPL;
+	}
+
+	rr_segment_t **segs = rr_zalloc(RR_MEM_TXN, def->partition_count, sizeof(*segs));
+
+	if (segs == NULL) {
+		return RR_ERR_NOMEM;
+	}
+
+	rr_status_t st = files ? a->topic_ops.open_topic(a->topic_ops.ctx, def, segs) : RR_OK;
+
+	if (st == RR_OK) {
+		rr_apply_topic_t t = {.topic_id = def->topic_id,
+		                      .partition_count = def->partition_count,
+		                      .segments = segs,
+		                      .next_seq = 1,
+		                      .next_offsets = NULL,
+		                      .def = def};
+
+		st = rr_apply_add_topic(a, &t);
+	}
+
+	if (st == RR_OK && files) {
+		uint8_t failed = 0;
+
+		for (uint32_t i = 0; i < def->ext_count; i++) {
+			if (rr_apply_ext_notify(def, 0, def->exts[i].name, false, true, false, NULL, 0) != 0) {
+				failed |= (uint8_t) (1u << i);
+			}
+		}
+
+		rr_apply_ext_failed_store(a, def->topic_id, failed);
+	}
+
+	if (st == RR_OK) {
+		a->topics_epoch++;
+	}
+
+	rr_free(segs);
+	return st;
+}
+
+static bool id_or_name_used(const rr_apply_t *a, const rr_topic_def_t *def)
+{
+	uint32_t other = 0;
+
+	return def->topic_id <= a->topic_id_hwm ||
+	       rr_apply_find_topic_name(a, def->name, &other) == RR_OK;
+}
+
 rr_status_t rr_apply_topic_create(rr_apply_t *a, const rr_txlog_entry_t *e)
 {
 	rr_topic_def_t def;
@@ -46,53 +108,48 @@ rr_status_t rr_apply_topic_create(rr_apply_t *a, const rr_txlog_entry_t *e)
 		return RR_ERR_CORRUPT;
 	}
 
-	uint32_t other = 0;
-
 	def.settings_version = 1;
 	def.ext_version = 1;
 
-	if (def.topic_id <= a->topic_id_hwm || rr_apply_find_topic_name(a, def.name, &other) == RR_OK) {
+	if (id_or_name_used(a, &def)) {
 		RR_LOG_WARN("topic create at log index %llu ignored: id used before or name in use "
 		            "(topic_id = %u)",
 		            (unsigned long long) e->index, (unsigned) def.topic_id);
 		return RR_OK;
 	}
 
-	if (a->topic_ops.open_topic == NULL) {
-		return RR_ERR_UNIMPL;
+	return add_new(a, &def);
+}
+
+rr_status_t rr_apply_attach_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
+{
+	rr_topic_def_t def;
+
+	if (rr_topic_attach_decode(e->payload, e->payload_len, &def) != RR_OK) {
+		return RR_ERR_CORRUPT;
 	}
 
-	rr_segment_t **segs = rr_zalloc(RR_MEM_TXN, def.partition_count, sizeof(*segs));
+	size_t ti = rr_apply_find_topic(a, def.topic_id);
 
-	if (segs == NULL) {
-		return RR_ERR_NOMEM;
+	if (ti == SIZE_MAX && !id_or_name_used(a, &def)) {
+		return add_new(a, &def);
 	}
 
-	rr_status_t st = a->topic_ops.open_topic(a->topic_ops.ctx, &def, segs);
+	rr_topic_def_t *old = ti == SIZE_MAX ? NULL : &a->topics[ti].def;
 
-	if (st == RR_OK) {
-		rr_apply_topic_t t = {.topic_id = def.topic_id,
-		                      .partition_count = def.partition_count,
-		                      .segments = segs,
-		                      .next_seq = 1,
-		                      .next_offsets = NULL,
-		                      .def = &def};
-
-		st = rr_apply_add_topic(a, &t);
+	/* An attach from a leader that was behind: the topic is gone, or has these settings already. */
+	if (old == NULL || !a->topics[ti].has_def || strcmp(old->name, def.name) != 0 ||
+	    old->settings_version >= def.settings_version) {
+		RR_LOG_INFO("topic attach at log index %llu changes nothing (topic_id = %u)",
+		            (unsigned long long) e->index, (unsigned) def.topic_id);
+		return RR_OK;
 	}
 
-	if (st == RR_OK) {
-		uint8_t failed = 0;
+	rr_topic_def_t next = *old;
 
-		for (uint32_t i = 0; i < def.ext_count; i++) {
-			if (rr_apply_ext_notify(&def, 0, def.exts[i].name, false, true, false, NULL, 0) != 0) {
-				failed |= (uint8_t) (1u << i);
-			}
-		}
-
-		rr_apply_ext_failed_store(a, def.topic_id, failed);
-	}
-
-	rr_free(segs);
-	return st;
+	next.retention_ms = def.retention_ms;
+	next.max_message_bytes = def.max_message_bytes;
+	next.segment_bytes = def.segment_bytes;
+	next.settings_version = def.settings_version;
+	return rr_apply_settings(a, old, &next, e->index);
 }

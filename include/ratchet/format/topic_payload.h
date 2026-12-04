@@ -52,4 +52,17 @@ rr_status_t rr_topic_payload_encode(const rr_topic_def_t *d, uint8_t *out, size_
 /* RR_ERR_CORRUPT for any violation: version, flags, reserved byte, a field, name or length. */
 rr_status_t rr_topic_payload_decode(const uint8_t *in, size_t len, rr_topic_def_t *out);
 
+/*
+ * The payload of a TOPIC_ATTACH log entry, little endian: settings version (4), extension version
+ * (4), both above 0, then a TOPIC_CREATE payload.
+ */
+#define RR_TOPIC_ATTACH_HEAD_BYTES 8u
+#define RR_TOPIC_ATTACH_MAX_BYTES (RR_TOPIC_ATTACH_HEAD_BYTES + RR_TOPIC_PAYLOAD_MAX_BYTES)
+
+/* RR_ERR_INVALID for a bad definition or version. out has RR_TOPIC_ATTACH_MAX_BYTES. */
+rr_status_t rr_topic_attach_encode(const rr_topic_def_t *d, uint8_t *out, size_t *len);
+
+/* RR_ERR_CORRUPT for a version of 0 or a bad TOPIC_CREATE payload. */
+rr_status_t rr_topic_attach_decode(const uint8_t *in, size_t len, rr_topic_def_t *out);
+
 #endif

@@ -48,11 +48,13 @@ rr_status_t rr_server_cluster_open(struct rr_server *srv)
 		return st;
 	}
 
+	rr_apply_topic_ops_t topic_ops = {.definitions_only = true};
 	rr_replay_config_t rcfg = {0};
 
 	rcfg.log = g->log;
 	rcfg.meta_dir = g->dir;
 	rcfg.group_id = g->id;
+	rcfg.topic_ops = &topic_ops;
 	st = rr_replay_open(&rcfg, &g->replay);
 
 	if (st != RR_OK) {
@@ -122,6 +124,7 @@ rr_status_t rr_server_cluster_install(struct rr_server *srv, const char *staging
 		return st;
 	}
 
+	srv->follow_epoch = 0;
 	rr_server_settings_live(srv);
 	rr_srvsnap_members(&g->replay.meta, members, max, count);
 

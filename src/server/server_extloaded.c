@@ -67,28 +67,9 @@ void rr_srvextl_destroy(struct rr_server *srv)
 	}
 }
 
-void rr_srvextl_tick(struct rr_server *srv)
+/* Send the names to the leader of one group when it is new, the names changed or it is time. */
+static void report_to(struct rr_server *srv, size_t slot, int32_t leader, uint64_t now)
 {
-	if (srv->net == NULL) {
-		return;
-	}
-
-	if (rr_consensus_is_leader(srv->data.consensus)) {
-		srv->extl_sent_to = 0;
-		return;
-	}
-
-	rr_mutex_lock(&srv->extl_mu);
-	srv->extl_count = 0;
-	rr_mutex_unlock(&srv->extl_mu);
-
-	int32_t leader = rr_consensus_leader_id(srv->data.consensus);
-	uint64_t now = 0;
-
-	if (leader <= 0 || rr_clock_monotonic_us(&now) != RR_OK) {
-		return;
-	}
-
 	rr_net_ext_names_t n;
 	uint8_t body[RR_NET_EXT_LOADED_MAX_BYTES];
 	size_t len = 0;
@@ -98,8 +79,8 @@ void rr_srvextl_tick(struct rr_server *srv)
 		return;
 	}
 
-	if (leader == srv->extl_sent_to && n.count == srv->extl_sent_n &&
-	    now - srv->extl_sent_us < RR_SRVEXTL_SEND_US) {
+	if (leader == srv->extl_sent_to[slot] && n.count == srv->extl_sent_n[slot] &&
+	    now - srv->extl_sent_us[slot] < RR_SRVEXTL_SEND_US) {
 		return;
 	}
 
@@ -116,9 +97,46 @@ void rr_srvextl_tick(struct rr_server *srv)
 		             (int) st);
 	}
 
-	srv->extl_sent_to = leader;
-	srv->extl_sent_n = n.count;
-	srv->extl_sent_us = now;
+	srv->extl_sent_to[slot] = leader;
+	srv->extl_sent_n[slot] = n.count;
+	srv->extl_sent_us[slot] = now;
+}
+
+static bool leads_any(const struct rr_server *srv)
+{
+	return rr_consensus_is_leader(srv->data.consensus) ||
+	       rr_consensus_is_leader(srv->cluster.consensus);
+}
+
+void rr_srvextl_tick(struct rr_server *srv)
+{
+	const rr_consensus_t *groups[2] = {srv->data.consensus, srv->cluster.consensus};
+	int32_t leader[2];
+	uint64_t now = 0;
+
+	if (srv->net == NULL) {
+		return;
+	}
+
+	if (!leads_any(srv)) {
+		rr_mutex_lock(&srv->extl_mu);
+		srv->extl_count = 0;
+		rr_mutex_unlock(&srv->extl_mu);
+	}
+
+	if (rr_clock_monotonic_us(&now) != RR_OK) {
+		return;
+	}
+
+	for (size_t i = 0; i < 2; i++) {
+		leader[i] = rr_consensus_is_leader(groups[i]) ? 0 : rr_consensus_leader_id(groups[i]);
+
+		if (leader[i] <= 0 || (i == 1 && leader[1] == leader[0])) {
+			srv->extl_sent_to[i] = 0;
+		} else {
+			report_to(srv, i, leader[i], now);
+		}
+	}
 }
 
 rr_status_t rr_srvextl_on_frame(void *ctx, int32_t from, uint8_t type, const uint8_t *body,
@@ -133,7 +151,7 @@ rr_status_t rr_srvextl_on_frame(void *ctx, int32_t from, uint8_t type, const uin
 		return RR_ERR_INVALID;
 	}
 
-	if (!rr_consensus_is_leader(srv->data.consensus) || rr_clock_monotonic_us(&now) != RR_OK) {
+	if (!leads_any(srv) || rr_clock_monotonic_us(&now) != RR_OK) {
 		return RR_OK;
 	}
 

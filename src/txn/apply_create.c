@@ -133,7 +133,9 @@ rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t)
 		return RR_ERR_INVALID;
 	}
 
-	for (uint32_t p = 0; p < t->partition_count; p++) {
+	bool files = !a->topic_ops.definitions_only;
+
+	for (uint32_t p = 0; p < t->partition_count && files; p++) {
 		if (t->segments[p] == NULL) {
 			return RR_ERR_INVALID;
 		}
@@ -151,9 +153,9 @@ rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t)
 	}
 
 	apply_topic_t window = {0};
-	rr_status_t st = rr_idset_create(&window.ids);
+	rr_status_t st = files ? rr_idset_create(&window.ids) : RR_OK;
 
-	if (st == RR_OK) {
+	if (st == RR_OK && files) {
 		st = fill_window(a, t, &window);
 	}
 

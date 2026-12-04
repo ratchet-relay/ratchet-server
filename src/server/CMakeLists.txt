@@ -5,6 +5,7 @@ add_library(rr_server STATIC
 	server_deliver.c
 	server_alter.c
 	server_topic_ext.c
+	server_topic_follow.c
 	server_drop.c
 	server_extblob.c
 	server_extfile.c

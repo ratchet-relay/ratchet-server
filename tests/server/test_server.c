@@ -14,8 +14,10 @@
 #include "ratchet/format/acl.h"
 #include "ratchet/format/block.h"
 #include "ratchet/format/crc32c.h"
+#include "ratchet/format/drop_payload.h"
 #include "ratchet/format/file_header.h"
 #include "ratchet/format/setting_payload.h"
+#include "ratchet/format/topic_payload.h"
 #include "ratchet/net/protocol.h"
 #include "ratchet/platform/clock.h"
 #include "ratchet/platform/dir.h"
@@ -240,6 +242,22 @@ static int run_to(rr_server_t *srv, uint64_t index)
 	return 0;
 }
 
+/* Run until the topic change of the cluster log entry has reached the data group. */
+static int run_topic(rr_server_t *srv, uint64_t index, uint32_t id)
+{
+	uint64_t start = 0;
+	uint64_t now = 0;
+
+	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
+
+	while (!rr_server_topic_settled(srv, index, id)) {
+		CHECK(rr_server_tick(srv) == RR_OK);
+		CHECK(rr_clock_monotonic_us(&now) == RR_OK && now - start < 5000000u);
+	}
+
+	return 0;
+}
+
 static int commit_n(rr_server_t *srv, uint64_t first_seq, uint64_t n, uint64_t *last_index)
 {
 	for (uint64_t i = 0; i < n; i++) {
@@ -316,7 +334,7 @@ static int cluster_refuses_kind(void)
 	snprintf(change.rows[0].rule.principal, sizeof(change.rows[0].rule.principal), "spiffe://a/b");
 	snprintf(change.rows[0].rule.topic, sizeof(change.rows[0].rule.topic), "orders");
 	CHECK(rr_acl_payload_encode(&change, payload, &len) == RR_OK);
-	CHECK(rr_server_test_propose_cluster(srv, RR_TXLOG_ACL, payload, len, &index) == RR_OK);
+	CHECK(rr_server_test_propose(srv, 0, RR_TXLOG_ACL, payload, len, &index) == RR_OK);
 	CHECK(index == applied + 1);
 
 	for (int t = 0; t < 5000 && st == RR_OK && rr_server_cluster_applied_index(srv) < index; t++) {
@@ -329,6 +347,81 @@ static int cluster_refuses_kind(void)
 	return 0;
 }
 
+static rr_topic_def_t orders_def(uint32_t id)
+{
+	rr_topic_def_t d = {.topic_id = id,
+	                    .partition_count = 1,
+	                    .max_message_bytes = 1u << 20,
+	                    .segment_bytes = 1ull << 20,
+	                    .retention_ms = 60000};
+
+	snprintf(d.name, sizeof(d.name), "orders");
+	return d;
+}
+
+/* Topic changes commit in the cluster group: the data group stops at one. */
+static int data_refuses_kind(void)
+{
+	static rr_config_t cfg;
+	uint8_t payload[RR_TOPIC_PAYLOAD_MAX_BYTES];
+	rr_topic_def_t d = orders_def(1);
+	rr_server_t *srv = NULL;
+	rr_status_t st = RR_OK;
+	uint64_t index = 0;
+	uint32_t id = 0;
+	size_t len = 0;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(&cfg, false);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(rr_topic_payload_encode(&d, payload, &len) == RR_OK);
+	CHECK(rr_server_test_propose(srv, 1, RR_TXLOG_TOPIC_CREATE, payload, len, &index) == RR_OK);
+
+	for (int t = 0; t < 5000 && st == RR_OK && rr_server_applied_index(srv) < index; t++) {
+		st = rr_server_tick(srv);
+		rr_clock_sleep_ms(1);
+	}
+
+	CHECK(st == RR_ERR_IO && rr_server_applied_index(srv) < index);
+	CHECK(rr_server_topic_find(srv, "orders", &id) == RR_ERR_NOT_FOUND);
+	rr_server_destroy(srv);
+	return 0;
+}
+
+/* A topic is dropped and made again before the data group follows: the old one goes first. */
+static int follow_drops_first(void)
+{
+	static rr_config_t cfg;
+	uint8_t drop[RR_DROP_PAYLOAD_MAX_BYTES];
+	uint8_t create[RR_TOPIC_PAYLOAD_MAX_BYTES];
+	rr_drop_t old = {.topic_id = 1, .name = "orders"};
+	rr_topic_def_t again = orders_def(2);
+	rr_server_topic_spec_t spec = {.name = "orders", .partition_count = 1};
+	rr_server_t *srv = NULL;
+	uint64_t index = 0;
+	uint32_t id = 0;
+	size_t drop_len = 0;
+	size_t create_len = 0;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(&cfg, false);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(rr_server_topic_create(srv, &spec, &id, &index) == RR_OK && id == 1);
+	CHECK(run_topic(srv, index, id) == 0);
+
+	CHECK(rr_drop_encode(&old, drop, &drop_len) == RR_OK);
+	CHECK(rr_topic_payload_encode(&again, create, &create_len) == RR_OK);
+	CHECK(rr_server_test_propose(srv, 0, RR_TXLOG_TOPIC_DROP, drop, drop_len, &index) == RR_OK);
+	CHECK(rr_server_test_propose(srv, 0, RR_TXLOG_TOPIC_CREATE, create, create_len, &index) ==
+	      RR_OK);
+	CHECK(run_topic(srv, index, 2) == 0);
+	CHECK(rr_server_topic_find(srv, "orders", &id) == RR_OK && id == 2);
+	rr_server_destroy(srv);
+	return 0;
+}
+
 /* Set one cluster setting through the log, and wait until it is applied. */
 static int set_setting(rr_server_t *srv, uint16_t key, uint64_t value)
 {
@@ -337,7 +430,7 @@ static int set_setting(rr_server_t *srv, uint16_t key, uint64_t value)
 	uint64_t index = 0;
 
 	CHECK(rr_setting_encode(&c, payload) == RR_OK);
-	CHECK(rr_server_test_propose_cluster(srv, RR_TXLOG_SETTING, payload, sizeof(payload), &index) ==
+	CHECK(rr_server_test_propose(srv, 0, RR_TXLOG_SETTING, payload, sizeof(payload), &index) ==
 	      RR_OK);
 
 	for (int t = 0; t < 5000 && rr_server_cluster_applied_index(srv) < index; t++) {
@@ -433,6 +526,7 @@ static int test_cluster_group(void)
 	rr_server_destroy(srv);
 #ifdef RR_TEST_HOOKS
 	CHECK(cluster_refuses_kind() == 0);
+	CHECK(data_refuses_kind() == 0 && follow_drops_first() == 0);
 	CHECK(settings_survive(false) == 0 && settings_survive(true) == 0);
 #endif
 	return 0;
@@ -446,7 +540,7 @@ static int create_topic(rr_server_t *srv, const char *name, uint32_t parts, uint
 	spec.name = name;
 	spec.partition_count = parts;
 	CHECK(rr_server_topic_create(srv, &spec, id, &index) == RR_OK);
-	CHECK(run_to(srv, index) == 0);
+	CHECK(run_topic(srv, index, *id) == 0);
 	return 0;
 }
 
@@ -485,7 +579,7 @@ static int topic_rules(rr_server_t *srv, bool encrypted)
 	rr_server_topic_spec_t second = {.name = "payments"};
 
 	CHECK(rr_server_topic_create(srv, &second, &id, &index) == RR_ERR_TIMEOUT);
-	CHECK(run_to(srv, index) == 0);
+	CHECK(run_topic(srv, index, id) == 0);
 	CHECK(rr_server_topic_find(srv, "orders", &id) == RR_OK && id == 1);
 	CHECK(rr_server_topic_create(srv, &spec, &id, &index) == RR_ERR_EXISTS);
 
@@ -506,7 +600,7 @@ static int topic_rules(rr_server_t *srv, bool encrypted)
 	CHECK(rr_server_topic_create(srv, &bad, &id, &index) == (encrypted ? RR_OK : RR_ERR_INVALID));
 
 	if (encrypted) {
-		CHECK(id == 2 && run_to(srv, index) == 0);
+		CHECK(id == 2 && run_topic(srv, index, id) == 0);
 	}
 
 	return 0;
@@ -664,7 +758,7 @@ static int test_topic_drop_crash(void)
 	srv = NULL;
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
 	CHECK(rr_server_topic_drop(srv, "orders", &index) == RR_OK);
-	CHECK(run_to(srv, index) == 0);
+	CHECK(run_topic(srv, index, id) == 0);
 	CHECK(rr_server_topic_find(srv, "orders", &id) == RR_ERR_NOT_FOUND);
 	CHECK(!file_exists(TOPICS "/orders" SEG_FILE));
 	rr_server_destroy(srv);
@@ -1143,7 +1237,7 @@ static int test_topic_ext(void)
 
 	ts.extensions[0] = "test_leader";
 	CHECK(rr_server_topic_create(srv, &ts, &id, &index) == RR_OK);
-	CHECK(run_to(srv, index) == 0);
+	CHECK(run_topic(srv, index, id) == 0);
 	version = 1;
 	CHECK(ext_state(srv, "orders", &version, &count) == 0 && version == 1 && count == 1);
 
@@ -1248,7 +1342,7 @@ static int test_ext_restore(void)
 	ts.extensions[0] = "test_leader";
 	ts.extension_count = 1;
 	CHECK(rr_server_topic_create(srv, &ts, &id, &index) == RR_OK);
-	CHECK(run_to(srv, index) == 0);
+	CHECK(run_topic(srv, index, id) == 0);
 	rr_server_destroy(srv);
 	rr_ext_unload(ext);
 	ext = NULL;
@@ -1300,7 +1394,7 @@ static int test_ext_missing(void)
 	ts.extensions[0] = "test_leader";
 	ts.extension_count = 1;
 	CHECK(rr_server_topic_create(srv, &ts, &id, &index) == RR_OK);
-	CHECK(run_to(srv, index) == 0);
+	CHECK(run_topic(srv, index, id) == 0);
 	CHECK(rr_server_ext_health(srv) == RR_SERVER_EXT_OK);
 	rr_server_destroy(srv);
 	rr_ext_unload(ext);
@@ -1750,7 +1844,8 @@ static int test_snapshot(bool encrypted)
 	spec.name = SNAP_TOPIC;
 	spec.partition_count = 2;
 	spec.segment_bytes = 1024;
-	CHECK(rr_server_topic_create(srv, &spec, &id, &index) == RR_OK && run_to(srv, index) == 0);
+	CHECK(rr_server_topic_create(srv, &spec, &id, &index) == RR_OK);
+	CHECK(run_topic(srv, index, id) == 0);
 
 	for (uint8_t k = 1; k <= 40; k++) {
 		CHECK(commit_to_topic(srv, id, k, k) == 0);
@@ -1934,7 +2029,8 @@ static int snap_server(rr_config_t *cfg, bool encrypted, rr_server_t **srv, uint
 	spec.partition_count = 2;
 	spec.segment_bytes = 1024;
 	spec.retention_ms = retention_ms;
-	CHECK(rr_server_topic_create(*srv, &spec, id, &index) == RR_OK && run_to(*srv, index) == 0);
+	CHECK(rr_server_topic_create(*srv, &spec, id, &index) == RR_OK);
+	CHECK(run_topic(*srv, index, *id) == 0);
 
 	for (uint8_t k = 1; k <= 40; k++) {
 		CHECK(commit_to_topic(*srv, *id, k, k) == 0);

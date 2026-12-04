@@ -56,6 +56,8 @@ static rr_status_t add_saved_topic(const rr_replay_config_t *cfg, const rr_meta_
 {
 	rr_topic_def_t def;
 
+	bool files = cfg->topic_ops != NULL && !cfg->topic_ops->definitions_only;
+
 	if (cfg->topic_ops == NULL || !rr_meta_topic_def(mt, &def)) {
 		RR_LOG_ERROR("topic %u is in the checkpoint but not in the topic list", mt->topic_id);
 		return RR_ERR_CORRUPT;
@@ -67,9 +69,9 @@ static rr_status_t add_saved_topic(const rr_replay_config_t *cfg, const rr_meta_
 		return RR_ERR_NOMEM;
 	}
 
-	rr_status_t st = cfg->topic_ops->open_topic(cfg->topic_ops->ctx, &def, segs);
+	rr_status_t st = files ? cfg->topic_ops->open_topic(cfg->topic_ops->ctx, &def, segs) : RR_OK;
 
-	if (st == RR_OK) {
+	if (st == RR_OK && files) {
 		rr_replay_topic_t rt = {
 		    .topic_id = mt->topic_id, .partition_count = mt->partition_count, .segments = segs};
 

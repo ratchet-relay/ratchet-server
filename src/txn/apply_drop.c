@@ -55,6 +55,7 @@ rr_status_t rr_apply_drop_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 
 	memmove(&a->topics[ti], &a->topics[ti + 1], (a->topic_count - ti - 1) * sizeof(*a->topics));
 	a->topic_count--;
+	a->topics_epoch++;
 
 	if (a->topic_ops.drop != NULL && gone.part_count <= RR_TOPIC_PARTITIONS_MAX) {
 		rr_segment_t *segs[RR_TOPIC_PARTITIONS_MAX];

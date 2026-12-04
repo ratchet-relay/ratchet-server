@@ -98,6 +98,22 @@ static int run_to(rr_server_t *srv, uint64_t index)
 	return 0;
 }
 
+/* Run until the topic change of the cluster log entry has reached the data group. */
+static int run_topic(rr_server_t *srv, uint64_t index, uint32_t id)
+{
+	uint64_t start = 0;
+	uint64_t now = 0;
+
+	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
+
+	while (!rr_server_topic_settled(srv, index, id)) {
+		CHECK(rr_server_tick(srv) == RR_OK);
+		CHECK(rr_clock_monotonic_us(&now) == RR_OK && now - start < 10000000u);
+	}
+
+	return 0;
+}
+
 static rr_status_t commit_one(rr_server_t *srv, uint32_t topic_id, uint64_t txn_seq,
                               uint64_t *index)
 {
@@ -144,7 +160,8 @@ static void child_main(int fd, uint32_t round)
 		_exit(8);
 	}
 
-	if (rr_server_topic_create(srv, &spec, &topic_id, &index) != RR_OK || run_to(srv, index) != 0) {
+	if (rr_server_topic_create(srv, &spec, &topic_id, &index) != RR_OK ||
+	    run_topic(srv, index, topic_id) != 0) {
 		_exit(3);
 	}
 
@@ -259,8 +276,11 @@ static int verify(int *dropped)
 		CHECK(found == RR_OK);
 		CHECK(rr_dir_list(TOPIC_DIR, count_parts, &c) == RR_OK);
 		CHECK(c.bad == 0 && c.files >= (int) PARTITIONS && c.records == MESSAGES);
-		CHECK(rr_server_topic_drop(srv, TOPIC_NAME, &index) == RR_OK);
-		CHECK(run_to(srv, index) == 0);
+		found = rr_server_topic_drop(srv, TOPIC_NAME, &index);
+
+		/* The kill came after the cluster entry and before the data group followed it. */
+		CHECK(found == RR_OK || found == RR_ERR_NOT_FOUND);
+		CHECK(run_topic(srv, index, topic_id) == 0);
 		CHECK(rr_server_topic_find(srv, TOPIC_NAME, &topic_id) == RR_ERR_NOT_FOUND);
 		CHECK(rr_dir_list(TOPIC_DIR, noop_visit, NULL) != RR_OK);
 		*dropped = 0;

@@ -386,15 +386,78 @@ static int commit_ticking(int leader, uint64_t first_seq, uint64_t n, uint64_t *
 	return 0;
 }
 
-static int create_topic(int leader, const char *name, uint64_t *index)
+/*
+ * Tick until every running founder has the topic change of a cluster log entry in its data group.
+ * *index gets the data log index that has it.
+ */
+static int wait_topic(uint32_t id, uint64_t *index)
+{
+	uint64_t end = now_ms() + 20000;
+	uint64_t last = 0;
+	int all = 0;
+
+	while (!all) {
+		CHECK(now_ms() < end);
+		CHECK(tick_all() == 0);
+		all = 1;
+
+		for (int i = 0; i < NODES; i++) {
+			if (srv[i] != NULL && !rr_server_topic_settled(srv[i], *index, id)) {
+				all = 0;
+			}
+		}
+
+		sleep_ms(1);
+	}
+
+	for (int i = 0; i < NODES; i++) {
+		if (srv[i] != NULL && rr_server_applied_index(srv[i]) > last) {
+			last = rr_server_applied_index(srv[i]);
+		}
+	}
+
+	*index = last;
+	return 0;
+}
+
+/* Create on the leader of the cluster group and wait until every running founder has the topic. */
+static int new_topic(const rr_server_topic_spec_t *spec, uint32_t *id, uint64_t *index)
+{
+	uint64_t end = now_ms() + 10000;
+	rr_status_t st = RR_ERR_EXT_MISSING;
+
+	/* A new leader waits for the nodes to report their extensions. */
+	while (st == RR_ERR_EXT_MISSING && now_ms() < end) {
+		int cl = cluster_leader();
+
+		CHECK(cl >= 0);
+		st = rr_server_topic_create(srv[cl], spec, id, index);
+	}
+
+	CHECK(st == RR_OK);
+	return wait_topic(*id, index);
+}
+
+/* A founder that is neither a nor b. */
+static int bystander(int a, int b)
+{
+	int i = 0;
+
+	while (i == a || i == b) {
+		i++;
+	}
+
+	return i;
+}
+
+static int create_topic(const char *name, uint64_t *index)
 {
 	rr_server_topic_spec_t spec = {0};
 	uint32_t id = 0;
 
 	spec.name = name;
 	spec.partition_count = 2;
-	CHECK(rr_server_topic_create(srv[leader], &spec, &id, index) == RR_OK);
-	return 0;
+	return new_topic(&spec, &id, index);
 }
 
 /* Every running node has the topic, with the same id. */
@@ -606,7 +669,7 @@ static int test_cluster(void)
 	CHECK(wait_applied(last, 15000) == 0);
 
 	/* A topic made on the leader reaches every node, and so does a message to it. */
-	CHECK(create_topic(leader, "orders", &last) == 0);
+	CHECK(create_topic("orders", &last) == 0);
 	CHECK(wait_applied(last, 15000) == 0);
 	CHECK(all_have_topic("orders", 1) == 0);
 	CHECK(commit_msg(leader, 1, 1, 50, &last) == 0);
@@ -621,7 +684,7 @@ static int test_cluster(void)
 	CHECK(wait_applied(last, 15000) == 0);
 
 	/* The new leader makes a topic while the old one is down: it takes the next id. */
-	CHECK(create_topic(leader, "audit", &last) == 0);
+	CHECK(create_topic("audit", &last) == 0);
 	CHECK(wait_applied(last, 15000) == 0);
 	CHECK(all_have_topic("audit", 2) == 0);
 	CHECK(commit_msg(leader, 2, 2, 60, &last) == 0);
@@ -710,7 +773,7 @@ static int test_wiped_voter(void)
 
 	CHECK(start_all() == 0);
 	CHECK(wait_leader(&leader) == 0);
-	CHECK(create_topic(leader, "orders", &last) == 0);
+	CHECK(create_topic("orders", &last) == 0);
 
 	for (uint8_t k = 1; k <= 5; k++) {
 		CHECK(commit_msg(leader, 1, k, k, &last) == 0);
@@ -1369,7 +1432,7 @@ static int test_join_snapshot(void)
 
 	CHECK(start_all() == 0);
 	CHECK(wait_leader(&leader) == 0);
-	CHECK(create_topic(leader, "orders", &index) == 0);
+	CHECK(create_topic("orders", &index) == 0);
 	CHECK(wait_applied(index, 15000) == 0);
 	CHECK(rr_server_topic_find(srv[leader], "orders", &topic_id) == RR_OK);
 
@@ -1419,7 +1482,7 @@ static int test_cursors(void)
 
 	CHECK(start_all() == 0);
 	CHECK(wait_leader(&leader) == 0);
-	CHECK(create_topic(leader, "orders", &last) == 0);
+	CHECK(create_topic("orders", &last) == 0);
 	CHECK(wait_applied(last, 15000) == 0);
 
 	for (uint8_t k = 1; k <= 5; k++) {
@@ -1493,7 +1556,7 @@ static int test_local_cursor_restart(void)
 
 	CHECK(start_all() == 0);
 	CHECK(wait_leader(&leader) == 0);
-	CHECK(create_topic(leader, "orders", &last) == 0);
+	CHECK(create_topic("orders", &last) == 0);
 
 	for (uint8_t k = 1; k <= 5; k++) {
 		CHECK(commit_msg(leader, 1, k, k, &last) == 0);
@@ -1548,7 +1611,7 @@ static int test_cursor_frame_dropped(void)
 
 	CHECK(start_all() == 0);
 	CHECK(wait_leader(&leader) == 0);
-	CHECK(create_topic(leader, "orders", &last) == 0);
+	CHECK(create_topic("orders", &last) == 0);
 
 	for (uint8_t k = 1; k <= 5; k++) {
 		CHECK(commit_msg(leader, 1, k, k, &last) == 0);
@@ -1656,7 +1719,7 @@ static int test_lease_handoff(void)
 
 	CHECK(start_all() == 0);
 	CHECK(wait_leader(&leader) == 0);
-	CHECK(create_topic(leader, "orders", &last) == 0);
+	CHECK(create_topic("orders", &last) == 0);
 
 	for (uint8_t k = 1; k <= 5; k++) {
 		CHECK(commit_msg(leader, 1, k, k, &last) == 0);
@@ -1741,7 +1804,7 @@ static int test_lease_owner_death(void)
 	limit_owner_ms = 300;
 	CHECK(start_all() == 0);
 	CHECK(wait_leader(&leader) == 0);
-	CHECK(create_topic(leader, "orders", &last) == 0);
+	CHECK(create_topic("orders", &last) == 0);
 
 	for (uint8_t k = 1; k <= 5; k++) {
 		CHECK(commit_msg(leader, 1, k, k, &last) == 0);
@@ -1795,7 +1858,7 @@ static int test_lease_leader_owner_death(void)
 	limit_owner_ms = 300;
 	CHECK(start_all() == 0);
 	CHECK(wait_leader(&leader) == 0);
-	CHECK(create_topic(leader, "orders", &last) == 0);
+	CHECK(create_topic("orders", &last) == 0);
 
 	for (uint8_t k = 1; k <= 5; k++) {
 		CHECK(commit_msg(leader, 1, k, k, &last) == 0);
@@ -1879,7 +1942,7 @@ static int test_lease_seek_race(void)
 	limit_owner_ms = 300;
 	CHECK(start_all() == 0);
 	CHECK(wait_leader(&leader) == 0);
-	CHECK(create_topic(leader, "orders", &last) == 0);
+	CHECK(create_topic("orders", &last) == 0);
 
 	for (uint8_t k = 1; k <= 5; k++) {
 		CHECK(commit_msg(leader, 1, k, k, &last) == 0);
@@ -1962,7 +2025,7 @@ static int test_lease_self_fence(void)
 	limit_owner_ms = 300;
 	CHECK(start_all() == 0);
 	CHECK(wait_leader(&leader) == 0);
-	CHECK(create_topic(leader, "orders", &last) == 0);
+	CHECK(create_topic("orders", &last) == 0);
 	CHECK(commit_msg(leader, 1, 1, 1, &last) == 0);
 	CHECK(wait_applied(last, 15000) == 0);
 
@@ -2129,7 +2192,7 @@ static int test_retention(void)
 
 	CHECK(start_all() == 0);
 	CHECK(wait_leader(&leader) == 0);
-	CHECK(rr_server_topic_create(srv[leader], &spec, &id, &last) == RR_OK);
+	CHECK(new_topic(&spec, &id, &last) == 0);
 	CHECK(wait_applied(last, 15000) == 0);
 
 	for (uint8_t k = 0; k < 24; k++) {
@@ -2237,9 +2300,9 @@ static int test_topic_drop(void)
 
 	CHECK(start_all() == 0);
 	CHECK(wait_leader(&leader) == 0);
-	CHECK(create_topic(leader, "orders", &last) == 0);
+	CHECK(create_topic("orders", &last) == 0);
 	CHECK(wait_applied(last, 15000) == 0);
-	CHECK(create_topic(leader, "keep", &last) == 0);
+	CHECK(create_topic("keep", &last) == 0);
 	CHECK(wait_applied(last, 15000) == 0);
 	CHECK(rr_server_topic_find(srv[leader], "orders", &orders) == RR_OK && orders == 1);
 	CHECK(rr_server_topic_find(srv[leader], "keep", &keep) == RR_OK && keep == 2);
@@ -2260,6 +2323,10 @@ static int test_topic_drop(void)
 
 	/* The dry run reports the impact and changes nothing. */
 	rr_server_drop_impact_t im;
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0);
+	down = bystander(leader, cl);
 
 	CHECK(rr_server_topic_drop_impact(srv[leader], "orders", &im) == RR_OK);
 	CHECK(im.topic_id == orders && im.partitions == 2 && im.messages == 3 && im.bytes > 0);
@@ -2269,21 +2336,20 @@ static int test_topic_drop(void)
 	CHECK(im.cursors == 0 && im.prepared_txns == 0);
 	CHECK(rr_server_topic_drop_impact(srv[leader], "nothing", &im) == RR_ERR_NOT_FOUND);
 	CHECK(rr_server_topic_drop_impact(srv[leader], "bad/name", &im) == RR_ERR_INVALID);
-	CHECK(rr_server_topic_drop_impact(srv[(leader + 1) % NODES], "orders", &im) == RR_ERR_DENIED);
+	CHECK(rr_server_topic_drop_impact(srv[down], "orders", &im) == RR_ERR_DENIED);
 	CHECK(rr_server_topic_find(srv[leader], "orders", &g) == RR_OK && g == orders);
 
-	down = (leader + 1) % NODES;
 	rr_server_destroy(srv[down]);
 	srv[down] = NULL;
 
-	CHECK(rr_server_topic_drop(srv[leader], "orders", &drop) == RR_OK);
-	CHECK(rr_server_topic_drop(srv[leader], "keep", &unused) == RR_ERR_TIMEOUT);
-	CHECK(rr_server_topic_drop_impact(srv[leader], "orders", &im) == RR_ERR_TIMEOUT);
-	CHECK(wait_applied(drop, 15000) == 0);
+	CHECK(rr_server_topic_drop(srv[cl], "orders", &drop) == RR_OK);
+	CHECK(rr_server_topic_drop(srv[cl], "keep", &unused) == RR_ERR_TIMEOUT);
+	CHECK(rr_server_topic_drop_impact(srv[cl], "orders", &im) == RR_ERR_TIMEOUT);
+	CHECK(wait_topic(orders, &drop) == 0);
 	CHECK(wait_folder_gone("orders", 15000) == 0);
 
-	CHECK(rr_server_topic_drop(srv[leader], "orders", &unused) == RR_ERR_NOT_FOUND);
-	CHECK(rr_server_topic_drop(srv[leader], "bad/name", &unused) == RR_ERR_INVALID);
+	CHECK(rr_server_topic_drop(srv[cl], "orders", &unused) == RR_ERR_NOT_FOUND);
+	CHECK(rr_server_topic_drop(srv[cl], "bad/name", &unused) == RR_ERR_INVALID);
 	CHECK(rr_server_topic_find(srv[leader], "orders", &g) == RR_ERR_NOT_FOUND);
 
 	rr_server_cursor_get(srv[leader], orders, "sub", 1, &g, &v);
@@ -2307,7 +2373,7 @@ static int test_topic_drop(void)
 	CHECK(rr_server_topic_drop(srv[down], "keep", &unused) == RR_ERR_DENIED);
 
 	/* The id is never used again: the same name gets a new one. */
-	CHECK(create_topic(leader, "orders", &last) == 0);
+	CHECK(create_topic("orders", &last) == 0);
 	CHECK(wait_applied(last, 15000) == 0);
 	CHECK(all_have_topic("orders", 3) == 0);
 
@@ -2353,7 +2419,7 @@ static int test_topic_alter(void)
 
 	CHECK(start_all() == 0);
 	CHECK(wait_leader(&leader) == 0);
-	CHECK(rr_server_topic_create(srv[leader], &spec, &id, &last) == RR_OK);
+	CHECK(new_topic(&spec, &id, &last) == 0);
 	CHECK(wait_applied(last, 15000) == 0);
 
 	for (uint8_t k = 0; k < 24; k++) {
@@ -2365,62 +2431,66 @@ static int test_topic_alter(void)
 	CHECK(commit_msg(leader, id, 99, 500, &last) == 0);
 	CHECK(wait_applied(last, 15000) == 0);
 
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0);
+
+	int down = bystander(leader, cl);
+
 	/* Bad requests. */
 	al.mask = RR_SERVER_ALTER_RETENTION;
 	al.retention_ms = 1000;
-	CHECK(rr_server_topic_alter_impact(srv[(leader + 1) % NODES], &al, &im) == RR_ERR_DENIED);
-	CHECK(rr_server_topic_alter(srv[(leader + 1) % NODES], &al, &idx) == RR_ERR_DENIED);
+	CHECK(rr_server_topic_alter_impact(srv[down], &al, &im) == RR_ERR_DENIED);
+	CHECK(rr_server_topic_alter(srv[down], &al, &idx) == RR_ERR_DENIED);
 	al.name = "nothing";
-	CHECK(rr_server_topic_alter_impact(srv[leader], &al, &im) == RR_ERR_NOT_FOUND);
+	CHECK(rr_server_topic_alter_impact(srv[cl], &al, &im) == RR_ERR_NOT_FOUND);
 	al.name = "bad/name";
-	CHECK(rr_server_topic_alter_impact(srv[leader], &al, &im) == RR_ERR_INVALID);
+	CHECK(rr_server_topic_alter_impact(srv[cl], &al, &im) == RR_ERR_INVALID);
 	al.name = "orders";
 	al.mask = 0;
-	CHECK(rr_server_topic_alter_impact(srv[leader], &al, &im) == RR_ERR_INVALID);
+	CHECK(rr_server_topic_alter_impact(srv[cl], &al, &im) == RR_ERR_INVALID);
 	al.mask = RR_SERVER_ALTER_SEGMENT;
 	al.segment_bytes = 255;
-	CHECK(rr_server_topic_alter_impact(srv[leader], &al, &im) == RR_ERR_INVALID);
-	CHECK(rr_server_topic_alter(srv[leader], &al, &idx) == RR_ERR_INVALID && idx == 0);
+	CHECK(rr_server_topic_alter_impact(srv[cl], &al, &im) == RR_ERR_INVALID);
+	CHECK(rr_server_topic_alter(srv[cl], &al, &idx) == RR_ERR_INVALID && idx == 0);
 	al.mask = RR_SERVER_ALTER_RETENTION;
 	al.expected_version = 2;
-	CHECK(rr_server_topic_alter_impact(srv[leader], &al, &im) == RR_ERR_CONFLICT);
-	CHECK(rr_server_topic_alter(srv[leader], &al, &idx) == RR_ERR_CONFLICT && idx == 0);
+	CHECK(rr_server_topic_alter_impact(srv[cl], &al, &im) == RR_ERR_CONFLICT);
+	CHECK(rr_server_topic_alter(srv[cl], &al, &idx) == RR_ERR_CONFLICT && idx == 0);
 	al.expected_version = 1;
 
 	/* A retention cut shows what the next pass would remove. Nothing changes. */
-	CHECK(rr_server_topic_alter_impact(srv[leader], &al, &im) == RR_OK);
+	CHECK(rr_server_topic_alter_impact(srv[cl], &al, &im) == RR_OK);
 	CHECK(im.topic_id == id && im.settings_version == 1);
 	CHECK(im.changed == RR_SERVER_ALTER_RETENTION && im.reductions == RR_SERVER_ALTER_RETENTION);
 	CHECK(im.old_retention_ms == 0 && im.new_retention_ms == 1000);
 	CHECK(im.detach_files > 0 && im.detach_bytes > 0 && im.detach_messages > 0);
 
 	al.retention_ms = 1000000000ull;
-	CHECK(rr_server_topic_alter_impact(srv[leader], &al, &im) == RR_OK);
+	CHECK(rr_server_topic_alter_impact(srv[cl], &al, &im) == RR_OK);
 	CHECK(im.reductions == RR_SERVER_ALTER_RETENTION && im.detach_files == 0);
 	CHECK(im.detach_bytes == 0 && im.detach_messages == 0);
 
 	/* A reduction needs the confirmation. */
-	CHECK(rr_server_topic_alter(srv[leader], &al, &idx) == RR_ERR_CONFIRM && idx == 0);
+	CHECK(rr_server_topic_alter(srv[cl], &al, &idx) == RR_ERR_CONFIRM && idx == 0);
 
 	/* Raising values needs none. One entry, one version. */
 	al.mask = RR_SERVER_ALTER_MAX_MESSAGE | RR_SERVER_ALTER_SEGMENT;
 	al.max_message_bytes = 8192;
 	al.segment_bytes = 1u << 20;
-	CHECK(rr_server_topic_alter_impact(srv[leader], &al, &im) == RR_OK && im.reductions == 0);
+	CHECK(rr_server_topic_alter_impact(srv[cl], &al, &im) == RR_OK && im.reductions == 0);
 	CHECK(im.changed == (RR_SERVER_ALTER_MAX_MESSAGE | RR_SERVER_ALTER_SEGMENT));
-	CHECK(rr_server_topic_alter(srv[leader], &al, &idx) == RR_OK && idx > 0);
-	CHECK(rr_server_topic_alter(srv[leader], &al, &again) == RR_ERR_TIMEOUT);
-	CHECK(wait_applied(idx, 15000) == 0);
+	CHECK(rr_server_topic_alter(srv[cl], &al, &idx) == RR_OK && idx > 0);
+	CHECK(rr_server_topic_alter(srv[cl], &al, &again) == RR_ERR_TIMEOUT);
+	CHECK(wait_topic(id, &idx) == 0);
 
 	/* The same values again change nothing and propose nothing. */
 	al.expected_version = 2;
-	CHECK(rr_server_topic_alter(srv[leader], &al, &again) == RR_OK && again == 0);
-	CHECK(rr_server_topic_alter_impact(srv[leader], &al, &im) == RR_OK && im.changed == 0);
+	CHECK(rr_server_topic_alter(srv[cl], &al, &again) == RR_OK && again == 0);
+	CHECK(rr_server_topic_alter_impact(srv[cl], &al, &im) == RR_OK && im.changed == 0);
 	CHECK(im.settings_version == 2 && im.old_max_message_bytes == 8192);
 
 	/* A node that is down gets the confirmed reductions from the log. */
-	int down = (leader + 1) % NODES;
-
 	rr_server_destroy(srv[down]);
 	srv[down] = NULL;
 
@@ -2428,11 +2498,11 @@ static int test_topic_alter(void)
 	al.retention_ms = 600000;
 	al.max_message_bytes = 2048;
 	al.confirm_reduction = true;
-	CHECK(rr_server_topic_alter_impact(srv[leader], &al, &im) == RR_OK);
+	CHECK(rr_server_topic_alter_impact(srv[cl], &al, &im) == RR_OK);
 	CHECK(im.reductions == (RR_SERVER_ALTER_RETENTION | RR_SERVER_ALTER_MAX_MESSAGE));
-	CHECK(rr_server_topic_alter(srv[leader], &al, &idx) == RR_OK && idx > 0);
-	CHECK(wait_applied(idx, 15000) == 0);
-	CHECK(rr_server_topic_alter(srv[leader], &al, &again) == RR_ERR_CONFLICT);
+	CHECK(rr_server_topic_alter(srv[cl], &al, &idx) == RR_OK && idx > 0);
+	CHECK(wait_topic(id, &idx) == 0);
+	CHECK(rr_server_topic_alter(srv[cl], &al, &again) == RR_ERR_CONFLICT);
 
 	CHECK(rr_server_create(&cfgs[down], &srv[down]) == RR_OK);
 	CHECK(wait_applied(idx, 20000) == 0);
@@ -2459,11 +2529,22 @@ static int test_topic_alter(void)
 	/* A restart keeps the settings. */
 	CHECK(start_all() == 0);
 	CHECK(wait_leader(&leader) == 0);
+	cl = cluster_leader();
+	CHECK(cl >= 0);
 	al.mask = RR_SERVER_ALTER_SEGMENT;
 	al.segment_bytes = 1u << 21;
 	al.expected_version = 3;
 	al.confirm_reduction = false;
-	CHECK(rr_server_topic_alter_impact(srv[leader], &al, &im) == RR_OK);
+
+	uint64_t end = now_ms() + 10000;
+
+	/* A new leader answers from an old topic table until it has applied its log. */
+	while (now_ms() < end && rr_server_topic_alter_impact(srv[cl], &al, &im) != RR_OK) {
+		cl = cluster_leader();
+		CHECK(cl >= 0);
+	}
+
+	CHECK(rr_server_topic_alter_impact(srv[cl], &al, &im) == RR_OK);
 	CHECK(im.old_retention_ms == 600000 && im.old_max_message_bytes == 2048);
 	return 0;
 }
@@ -2478,7 +2559,7 @@ static int test_prepare_failover(void)
 
 	CHECK(start_all() == 0);
 	CHECK(wait_leader(&leader) == 0);
-	CHECK(create_topic(leader, "orders", &last) == 0);
+	CHECK(create_topic("orders", &last) == 0);
 	CHECK(prepare_msg(leader, 1, 1, 1, &id_a) == 0);
 	CHECK(prepare_msg(leader, 1, 2, 2, &id_b) == 0);
 	last = id_b;
@@ -2595,7 +2676,7 @@ static int test_topic_ext(void)
 	/* Create with the extension is one entry. It writes no blob file: only TOPIC_EXT does. */
 	spec.extensions[0] = "test_leader";
 	spec.extension_count = 1;
-	CHECK(rr_server_topic_create(srv[leader], &spec, &id, &last) == RR_OK);
+	CHECK(new_topic(&spec, &id, &last) == 0);
 	CHECK(wait_applied(last, 15000) == 0);
 	CHECK(blob_on_running(id, 0) == 0);
 
@@ -2710,9 +2791,12 @@ static int test_ext_loaded(void)
 		CHECK(rr_server_ext_node_state(srv[leader], node_id_of(i), "nosuch") == 0);
 	}
 
-	/* A node that is not the leader holds no report of another node. */
-	down = (leader + 1) % NODES;
-	other = (leader + 2) % NODES;
+	int cl = cluster_leader();
+
+	/* A node that leads no group holds no report of another node. */
+	CHECK(cl >= 0);
+	down = bystander(leader, cl);
+	other = NODES - leader - down;
 	CHECK(rr_server_ext_node_state(srv[down], node_id_of(other), "test_leader") == -1);
 
 	rr_server_destroy(srv[down]);
@@ -2820,7 +2904,7 @@ static int test_ext_precheck(void)
 	}
 
 	/* Every member reports the extension: the enable is allowed. */
-	CHECK(rr_server_topic_create(srv[leader], &spec, &id, &idx) == RR_OK);
+	CHECK(new_topic(&spec, &id, &idx) == 0);
 	CHECK(wait_applied(idx, 15000) == 0);
 	es.enable[0] = "test_leader";
 	es.enable_count = 1;
@@ -2840,10 +2924,10 @@ static int test_ext_precheck(void)
 	spec.name = "bills";
 	spec.extensions[0] = "test_leader";
 	spec.extension_count = 1;
-	CHECK(rr_server_topic_create(srv[leader], &spec, &id, &idx) == RR_ERR_EXT_MISSING);
+	CHECK(rr_server_topic_create(srv[cluster_leader()], &spec, &id, &idx) == RR_ERR_EXT_MISSING);
 	CHECK(rr_server_topic_find(srv[leader], "bills", &id) == RR_ERR_NOT_FOUND);
 	spec.force = true;
-	CHECK(rr_server_topic_create(srv[leader], &spec, &id, &idx) == RR_OK);
+	CHECK(new_topic(&spec, &id, &idx) == 0);
 	CHECK(wait_applied(idx, 15000) == 0);
 
 	/* Disable needs no check. Enable again is refused, and forced it goes through. */
@@ -3021,13 +3105,12 @@ static int new_ports(void)
 }
 
 /* Small segments, so that a few messages make several files. */
-static int create_small_topic(int leader, const char *name, uint64_t *index)
+static int create_small_topic(const char *name, uint64_t *index)
 {
 	rr_server_topic_spec_t spec = {.name = name, .partition_count = 2, .segment_bytes = 256};
 	uint32_t id = 0;
 
-	CHECK(rr_server_topic_create(srv[leader], &spec, &id, index) == RR_OK);
-	return 0;
+	return new_topic(&spec, &id, index);
 }
 
 /* Add node 4 and tick until the leader has promoted it. */
@@ -3062,7 +3145,7 @@ static int compacted_cluster(int *leader, uint32_t *topic_id)
 	CHECK(new_ports() == 0);
 	CHECK(start_all() == 0);
 	CHECK(wait_leader(leader) == 0);
-	CHECK(create_small_topic(*leader, "orders", &index) == 0);
+	CHECK(create_small_topic("orders", &index) == 0);
 	CHECK(wait_applied(index, 15000) == 0);
 	CHECK(rr_server_topic_find(srv[*leader], "orders", topic_id) == RR_OK);
 
@@ -3121,7 +3204,7 @@ static int test_join_state(void)
 	CHECK(new_ports() == 0);
 	CHECK(start_all() == 0);
 	CHECK(wait_leader(&leader) == 0);
-	CHECK(create_small_topic(leader, "orders", &last) == 0);
+	CHECK(create_small_topic("orders", &last) == 0);
 	CHECK(wait_applied(last, 15000) == 0);
 	CHECK(rr_server_topic_find(srv[leader], "orders", &topic_id) == RR_OK);
 
@@ -3296,6 +3379,114 @@ static int joiner_saved_itself(uint32_t group)
 }
 
 #ifdef RR_TEST_HOOKS
+/* Tick until every running founder has the topic in its data group. */
+static int wait_find(const char *name)
+{
+	uint64_t end = now_ms() + 20000;
+	int all = 0;
+
+	while (!all) {
+		uint32_t id = 0;
+
+		CHECK(now_ms() < end);
+		CHECK(tick_all() == 0);
+		all = 1;
+
+		for (int i = 0; i < NODES; i++) {
+			if (srv[i] != NULL && rr_server_topic_find(srv[i], name, &id) != RR_OK) {
+				all = 0;
+			}
+		}
+
+		sleep_ms(1);
+	}
+
+	return 0;
+}
+
+/* Make a node the data leader: the others restart, so its election timer ends first. */
+static int make_leader(int node)
+{
+	for (int round = 0; round < 15 && !rr_server_is_leader(srv[node]); round++) {
+		bool up[NODES];
+
+		for (int i = 0; i < NODES; i++) {
+			up[i] = i != node && srv[i] != NULL;
+
+			if (up[i]) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+		}
+
+		tick_for(1500);
+
+		for (int i = 0; i < NODES; i++) {
+			CHECK(!up[i] || rr_server_create(&cfgs[i], &srv[i]) == RR_OK);
+		}
+
+		tick_for(1500);
+	}
+
+	CHECK(rr_server_is_leader(srv[node]));
+	return 0;
+}
+
+/*
+ * A node that the cluster group cannot reach becomes the data leader. It does not know the newest
+ * topic, and must not take it for a dropped one. It does not bring back a dropped one either.
+ */
+static int test_stale_topic_table(void)
+{
+	rr_server_topic_spec_t spec = {.name = "orders", .partition_count = 2};
+	uint32_t id = 0;
+	uint64_t index = 0;
+	uint32_t old = 0;
+	int leader = -1;
+
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+
+	CHECK(create_topic("old", &index) == 0);
+	CHECK(wait_applied(index, 20000) == 0);
+	CHECK(rr_server_topic_find(srv[leader], "old", &old) == RR_OK);
+
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0);
+
+	int cut = bystander(leader, cl);
+
+	rr_server_test_cut_group(srv[cut], 0, true);
+	CHECK(rr_server_topic_create(srv[cl], &spec, &id, &index) == RR_OK);
+	CHECK(wait_find("orders") == 0);
+	CHECK(rr_server_topic_drop(srv[cl], "old", &index) == RR_OK);
+	CHECK(wait_folder_gone("old", 20000) == 0);
+	CHECK(rr_server_cluster_applied_index(srv[cut]) < index);
+
+	rr_server_destroy(srv[leader]);
+	srv[leader] = NULL;
+	CHECK(make_leader(cut) == 0);
+	tick_for(1000);
+
+	/* It still lists the dropped topic, and must not propose it again and again. */
+	uint64_t applied = rr_server_applied_index(srv[cut]);
+
+	tick_for(1000);
+	CHECK(rr_server_applied_index(srv[cut]) == applied);
+	CHECK(rr_server_topic_find(srv[cut], "old", &old) == RR_ERR_NOT_FOUND);
+	CHECK(rr_server_is_leader(srv[cut]) && rr_server_cluster_applied_index(srv[cut]) < index);
+	CHECK(all_have_topic("orders", id) == 0);
+
+	/* The node hears from the cluster group again: new topics reach the data group. */
+	rr_server_test_cut_group(srv[cut], 0, false);
+	CHECK(rr_server_create(&cfgs[leader], &srv[leader]) == RR_OK);
+	CHECK(create_topic("bills", &index) == 0);
+	CHECK(wait_applied(index, 20000) == 0);
+	CHECK(all_have_topic("orders", id) == 0 && all_have_topic("bills", id + 1) == 0);
+	return 0;
+}
+
 /* Change max_inflight_appends n times in the cluster group; the last value is last. */
 static int set_inflight(int cl, uint64_t n, uint64_t last)
 {
@@ -3307,7 +3498,7 @@ static int set_inflight(int cl, uint64_t n, uint64_t last)
 		uint8_t buf[RR_SETTING_PAYLOAD_BYTES];
 
 		CHECK(rr_setting_encode(&c, buf) == RR_OK);
-		CHECK(rr_server_test_propose_cluster(srv[cl], RR_TXLOG_SETTING, buf, sizeof(buf), &index) ==
+		CHECK(rr_server_test_propose(srv[cl], 0, RR_TXLOG_SETTING, buf, sizeof(buf), &index) ==
 		      RR_OK);
 		CHECK(tick_all() == 0);
 	}
@@ -3337,7 +3528,7 @@ static int test_join_cluster_snapshot(void)
 	checkpoint_ms = 3000;
 	CHECK(start_all() == 0);
 	CHECK(wait_leader(&leader) == 0);
-	CHECK(create_small_topic(leader, "orders", &last) == 0);
+	CHECK(create_small_topic("orders", &last) == 0);
 	CHECK(wait_applied(last, 15000) == 0);
 
 	for (uint8_t k = 1; k <= 60; k++) {
@@ -3381,12 +3572,15 @@ static int test_join_cluster_snapshot(void)
 	last = rr_server_cluster_applied_index(srv[cl]);
 	end = now_ms() + 30000;
 
-	while (now_ms() < end && rr_server_cluster_applied_index(srv[3]) < last) {
-		CHECK(tick_all() == 0);
-		sleep_ms(1);
+	for (int i = 0; i < SLOTS; i++) {
+		while (now_ms() < end && rr_server_cluster_applied_index(srv[i]) < last) {
+			CHECK(tick_all() == 0);
+			sleep_ms(1);
+		}
+
+		CHECK(rr_server_cluster_applied_index(srv[i]) >= last);
 	}
 
-	CHECK(rr_server_cluster_applied_index(srv[3]) >= last);
 	CHECK(voting_of(3, node_id_of(3), &count) == 0 && count == 4);
 
 	for (int i = 0; i < SLOTS; i++) {
@@ -3407,7 +3601,9 @@ static int test_join_cluster_snapshot(void)
 			                                                                 : value;
 		}
 
-		CHECK(m.applied_index >= last && m.member_count == 4 && value == 33);
+		CHECK(m.applied_index >= last);
+		CHECK(m.member_count == 4);
+		CHECK(value == 33);
 		rr_meta_free(&m);
 	}
 
@@ -3557,7 +3753,7 @@ static int test_join_retention(void)
 	CHECK(new_ports() == 0);
 	CHECK(start_all() == 0);
 	CHECK(wait_leader(&leader) == 0);
-	CHECK(rr_server_topic_create(srv[leader], &spec, &id, &last) == RR_OK);
+	CHECK(new_topic(&spec, &id, &last) == 0);
 	CHECK(wait_applied(last, 15000) == 0);
 
 	for (uint8_t k = 0; k < 24; k++) {
@@ -3762,6 +3958,16 @@ int main(void)
 
 			clean_nodes();
 			rc = test_cluster_cut();
+		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_stale_topic_table();
 		}
 
 		if (rc == 0) {

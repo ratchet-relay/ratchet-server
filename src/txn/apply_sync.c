@@ -7,8 +7,9 @@ rr_status_t rr_apply_sync(rr_apply_t *a, uint64_t *synced_index)
 	}
 
 	uint64_t applied = a->applied_index;
+	size_t topics = a->topic_ops.definitions_only ? 0 : a->topic_count;
 
-	for (size_t t = 0; t < a->topic_count; t++) {
+	for (size_t t = 0; t < topics; t++) {
 		for (uint32_t p = 0; p < a->topics[t].part_count; p++) {
 			rr_status_t st = rr_segment_sync(a->topics[t].parts[p].seg);
 

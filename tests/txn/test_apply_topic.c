@@ -1261,6 +1261,119 @@ static int test_alter(void)
 }
 
 /* A bad payload stops the apply, like any other bad entry. */
+static uint8_t attach_buf[RR_TOPIC_ATTACH_MAX_BYTES];
+
+static rr_txlog_entry_t attach_entry(uint64_t index, const rr_topic_def_t *d)
+{
+	size_t len = 0;
+	rr_txlog_entry_t e = {0};
+
+	if (rr_topic_attach_encode(d, attach_buf, &len) != RR_OK) {
+		len = 0;
+	}
+
+	e.index = index;
+	e.term = 1;
+	e.kind = RR_TXLOG_TOPIC_ATTACH;
+	e.group_id = GROUP;
+	e.payload = attach_buf;
+	e.payload_len = (uint32_t) len;
+	return e;
+}
+
+/* The data group follows the topic table: an attach that is repeated or late changes nothing. */
+static int test_attach(void)
+{
+	rr_apply_t *a;
+	rr_topic_def_t def;
+	uint32_t id = 0;
+
+	CHECK(new_apply(&a, 1) == 0);
+
+	rr_topic_def_t d = make_def(2, 2, "orders");
+
+	d.settings_version = 3;
+	d.ext_version = 2;
+
+	rr_txlog_entry_t e = attach_entry(1, &d);
+
+	CHECK(rr_apply_entry(a, &e) == RR_OK && open_calls == 1);
+	CHECK(rr_apply_topic_def(a, 2, &def) == RR_OK);
+	CHECK(def.settings_version == 3 && def.ext_version == 2);
+
+	uint64_t epoch = rr_apply_topics_epoch(a);
+
+	/* The same version again, and an older one. */
+	d.retention_ms = 5;
+	e = attach_entry(2, &d);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	d.settings_version = 2;
+	e = attach_entry(3, &d);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_topics_epoch(a) == epoch);
+	CHECK(rr_apply_topic_def(a, 2, &def) == RR_OK && def.settings_version == 3);
+	CHECK(def.retention_ms != 5);
+
+	/* A newer one brings the settings, and nothing else. */
+	d.settings_version = 5;
+	d.ext_version = 9;
+	e = attach_entry(4, &d);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && open_calls == 1);
+	CHECK(rr_apply_topic_def(a, 2, &def) == RR_OK && def.settings_version == 5);
+	CHECK(def.retention_ms == 5 && def.ext_version == 2 && def.partition_count == 2);
+
+	/* A detached topic does not come back, and neither does an id below the mark. */
+	e = drop_entry(5, 2, "orders");
+	e.kind = RR_TXLOG_TOPIC_DETACH;
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_find_topic_name(a, "orders", &id) == RR_ERR_NOT_FOUND);
+	d.settings_version = 6;
+	e = attach_entry(6, &d);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	d.topic_id = 1;
+	e = attach_entry(7, &d);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && open_calls == 1 && rr_apply_topic_count(a) == 0);
+
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
+/* The apply of the cluster group: definitions with no segments and no ops. */
+static int test_definitions_only(void)
+{
+	rr_apply_topic_ops_t ops = {.definitions_only = true};
+	rr_apply_t *a;
+	rr_topic_def_t def;
+	rr_meta_t m;
+
+	CHECK(rr_apply_create(0, &a) == RR_OK);
+	rr_apply_set_topic_ops(a, &ops);
+
+	rr_topic_def_t d = make_def(1, 4, "orders");
+	rr_txlog_entry_t e = topic_entry(1, &d);
+
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	d = make_def(2, 1, "bills");
+	e = topic_entry(2, &d);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_topics_epoch(a) == 2);
+
+	rr_alter_t al = make_alter(1, "orders", 1, RR_ALTER_RETENTION);
+
+	e = alter_entry(3, &al);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	e = drop_entry(4, 2, "bills");
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_topics_epoch(a) == 4);
+
+	rr_meta_init(&m, GROUP);
+	CHECK(rr_apply_checkpoint(a, &m) == RR_OK);
+	CHECK(m.applied_index == 4 && m.topic_count == 1 && m.topic_id_hwm == 2);
+	CHECK(rr_meta_topic_def(&m.topics[0], &def) && def.settings_version == 2);
+	CHECK(def.partition_count == 4 && def.retention_ms == 60000);
+	rr_meta_free(&m);
+	rr_apply_destroy(a);
+	return 0;
+}
+
 static int test_alter_bad_payload(void)
 {
 	rr_apply_t *a;
@@ -2102,13 +2215,13 @@ int main(void)
 	if (test_ext_hook() != 0 || test_ext_failed() != 0 || test_ext_restore() != 0 ||
 	    test_ext() != 0 || test_ext_bad_payload() != 0 || test_ext_check() != 0 ||
 	    test_ext_file() != 0 || test_ext_file_edges() != 0 || test_alter() != 0 ||
-	    test_alter_bad_payload() != 0 || test_alter_segment_bytes() != 0 ||
-	    test_create_and_commit() != 0 || test_duplicates() != 0 || test_duplicate_ids() != 0 ||
-	    test_window_follows_detach() != 0 || test_id_mark() != 0 ||
-	    test_checkpoint_keeps_config() != 0 || test_apply_again_after_crash() != 0 ||
-	    test_failures() != 0 || test_roll() != 0 || test_checkpoint_active_bytes() != 0 ||
-	    test_roll_failure() != 0 || test_detach() != 0 || test_drop() != 0 ||
-	    test_drop_then_commit() != 0 || test_drop_delete_fails() != 0) {
+	    test_attach() != 0 || test_definitions_only() != 0 || test_alter_bad_payload() != 0 ||
+	    test_alter_segment_bytes() != 0 || test_create_and_commit() != 0 ||
+	    test_duplicates() != 0 || test_duplicate_ids() != 0 || test_window_follows_detach() != 0 ||
+	    test_id_mark() != 0 || test_checkpoint_keeps_config() != 0 ||
+	    test_apply_again_after_crash() != 0 || test_failures() != 0 || test_roll() != 0 ||
+	    test_checkpoint_active_bytes() != 0 || test_roll_failure() != 0 || test_detach() != 0 ||
+	    test_drop() != 0 || test_drop_then_commit() != 0 || test_drop_delete_fails() != 0) {
 		clean();
 		return 1;
 	}

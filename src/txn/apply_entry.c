@@ -18,7 +18,9 @@ _Static_assert(RR_EXT_ENTRY_NOOP == RR_TXLOG_NOOP && RR_EXT_ENTRY_CONFIG == RR_T
                    RR_EXT_ENTRY_TOPIC_DROP == RR_TXLOG_TOPIC_DROP &&
                    RR_EXT_ENTRY_TOPIC_ALTER == RR_TXLOG_TOPIC_ALTER &&
                    RR_EXT_ENTRY_TOPIC_EXT == RR_TXLOG_TOPIC_EXT &&
-                   RR_EXT_ENTRY_EXT_FILE == RR_TXLOG_EXT_FILE,
+                   RR_EXT_ENTRY_EXT_FILE == RR_TXLOG_EXT_FILE &&
+                   RR_EXT_ENTRY_TOPIC_ATTACH == RR_TXLOG_TOPIC_ATTACH &&
+                   RR_EXT_ENTRY_TOPIC_DETACH == RR_TXLOG_TOPIC_DETACH,
                "the extension entry kinds match the log format");
 
 static int slot_cmp(const void *pa, const void *pb)
@@ -336,10 +338,12 @@ rr_status_t rr_apply_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 	    e->kind == RR_TXLOG_PREPARE || e->kind == RR_TXLOG_ABORT || e->kind == RR_TXLOG_CURSOR ||
 	    e->kind == RR_TXLOG_LEASE || e->kind == RR_TXLOG_DETACH || e->kind == RR_TXLOG_TOPIC_DROP ||
 	    e->kind == RR_TXLOG_TOPIC_ALTER || e->kind == RR_TXLOG_TOPIC_EXT ||
-	    e->kind == RR_TXLOG_EXT_FILE) {
+	    e->kind == RR_TXLOG_EXT_FILE || e->kind == RR_TXLOG_TOPIC_ATTACH ||
+	    e->kind == RR_TXLOG_TOPIC_DETACH) {
 		rr_status_t st = RR_OK;
 		uint32_t messages = 0;
-		uint64_t start_us = rr_hooks_active() ? rr_hooks_now_us() : 0;
+		bool hooks = !a->topic_ops.definitions_only;
+		uint64_t start_us = hooks && rr_hooks_active() ? rr_hooks_now_us() : 0;
 
 		if (e->kind == RR_TXLOG_COMMIT && !is_decision(e)) {
 			st = apply_commit(a, e, &messages);
@@ -355,7 +359,9 @@ rr_status_t rr_apply_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 			st = rr_apply_lease_entry(a, e);
 		} else if (e->kind == RR_TXLOG_DETACH) {
 			st = rr_apply_detach_entry(a, e);
-		} else if (e->kind == RR_TXLOG_TOPIC_DROP) {
+		} else if (e->kind == RR_TXLOG_TOPIC_ATTACH) {
+			st = rr_apply_attach_entry(a, e);
+		} else if (e->kind == RR_TXLOG_TOPIC_DROP || e->kind == RR_TXLOG_TOPIC_DETACH) {
 			st = rr_apply_drop_entry(a, e);
 		} else if (e->kind == RR_TXLOG_TOPIC_ALTER) {
 			st = rr_apply_alter_entry(a, e);
@@ -380,8 +386,10 @@ rr_status_t rr_apply_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 			rr_hooks_after_apply(&ev, st == RR_OK ? 0 : 1);
 		}
 
-		if (st == RR_OK && (e->kind == RR_TXLOG_TOPIC_CREATE || e->kind == RR_TXLOG_TOPIC_DROP ||
-		                    e->kind == RR_TXLOG_TOPIC_EXT)) {
+		if (st == RR_OK && hooks &&
+		    (e->kind == RR_TXLOG_TOPIC_CREATE || e->kind == RR_TXLOG_TOPIC_DROP ||
+		     e->kind == RR_TXLOG_TOPIC_EXT || e->kind == RR_TXLOG_TOPIC_ATTACH ||
+		     e->kind == RR_TXLOG_TOPIC_DETACH)) {
 			rr_apply_ext_check(a);
 		}
 
