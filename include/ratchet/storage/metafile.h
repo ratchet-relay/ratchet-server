@@ -128,6 +128,7 @@ typedef struct rr_meta {
 	/* The group members as of applied_index. Empty for a node that never saved any. */
 	rr_meta_member_t members[RR_META_MEMBERS_MAX];
 	size_t member_count;
+	uint64_t members_index; /* cluster log index of the member list, 0 as founded */
 	/* The cluster-wide settings. Empty for a node that never saved any. */
 	rr_meta_setting_t settings[RR_META_SETTINGS_MAX];
 	size_t setting_count;

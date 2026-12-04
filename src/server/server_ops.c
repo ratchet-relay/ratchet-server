@@ -2,6 +2,7 @@
 #include "ratchet/core/log.h"
 #include "ratchet/core/macros.h"
 #include "ratchet/core/mem.h"
+#include "ratchet/format/config_payload.h"
 #include "ratchet/platform/clock.h"
 #include "ratchet/platform/cond.h"
 #include "ratchet/platform/mutex.h"
@@ -127,6 +128,17 @@ static rr_status_t ops_apply(void *ctx, const rr_consensus_entry_t *e)
 	te.payload = e->payload;
 	te.payload_len = e->payload_len;
 
+	if (e->kind == RR_TXLOG_CONFIG) {
+		rr_config_change_t ch;
+		rr_status_t st = rr_config_payload_decode(e->payload, e->payload_len, &ch);
+
+		if (st != RR_OK) {
+			return st;
+		}
+
+		g->members_index = ch.follows;
+	}
+
 	return rr_apply_entry(g->replay.apply, &te);
 }
 
@@ -152,6 +164,10 @@ static rr_status_t ops_apply_cluster(void *ctx, const rr_consensus_entry_t *e)
 	te.payload = e->payload;
 	te.payload_len = e->payload_len;
 	st = rr_apply_entry(g->replay.apply, &te);
+
+	if (st == RR_OK && te.kind == RR_TXLOG_CONFIG) {
+		g->members_index = te.index;
+	}
 
 	if (st == RR_OK && te.kind == RR_TXLOG_SETTING) {
 		st = rr_server_settings_apply(g->srv, te.payload, te.payload_len);

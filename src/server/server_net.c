@@ -59,6 +59,7 @@ rr_status_t rr_server_net_pump(struct rr_server *srv)
 
 	for (size_t i = 0; st == RR_OK && i < n; i++) {
 		rr_consensus_leader_alive(srv->data.consensus, ids[i]);
+		rr_consensus_leader_alive(srv->cluster.consensus, ids[i]);
 	}
 
 	return st;

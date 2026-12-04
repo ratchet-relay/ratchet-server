@@ -19,14 +19,21 @@ static void log_refused(const char *action, int32_t id, rr_status_t st)
 	}
 }
 
-/* One change per call. A change that is in progress or not yet possible is tried again. */
+/*
+ * One change per call. A change that is in progress or not yet possible is tried again. The member
+ * list of this node can be behind the one that an earlier leader followed: it waits until it is
+ * not.
+ */
 void rr_srvmember_follow_tick(struct rr_server *srv)
 {
 	rr_consensus_member_t cl[RR_CONSENSUS_MEMBERS_MAX];
 	rr_consensus_member_t dt[RR_CONSENSUS_MEMBERS_MAX];
 	rr_consensus_t *data = srv->data.consensus;
+	uint64_t follows = srv->cluster.members_index;
 
-	if (!rr_consensus_is_leader(data)) {
+	if (!rr_consensus_is_leader(data) ||
+	    rr_consensus_applied_term(data) != rr_consensus_term(data) ||
+	    follows < srv->data.members_index) {
 		return;
 	}
 
@@ -41,14 +48,15 @@ void rr_srvmember_follow_tick(struct rr_server *srv)
 		rr_status_t st;
 
 		if (d == NULL) {
-			st = rr_consensus_member_add(data, cl[i].id, cl[i].host, cl[i].port, cl[i].read_only);
+			st = rr_consensus_member_add(data, cl[i].id, cl[i].host, cl[i].port, cl[i].read_only,
+			                             follows);
 			log_refused("add", cl[i].id, st);
 
 			return;
 		}
 
 		if (cl[i].voting && !d->voting) {
-			st = rr_consensus_member_promote(data, cl[i].id);
+			st = rr_consensus_member_promote(data, cl[i].id, follows);
 			log_refused("promote", cl[i].id, st);
 
 			return;
@@ -57,7 +65,7 @@ void rr_srvmember_follow_tick(struct rr_server *srv)
 
 	for (size_t i = 0; i < ndt; i++) {
 		if (find(cl, ncl, dt[i].id) == NULL) {
-			log_refused("remove", dt[i].id, rr_consensus_member_remove(data, dt[i].id));
+			log_refused("remove", dt[i].id, rr_consensus_member_remove(data, dt[i].id, follows));
 
 			return;
 		}

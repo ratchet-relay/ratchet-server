@@ -13,8 +13,11 @@
 #define RR_META_NAME "meta.mta"
 #define RR_META_TMP_NAME "meta.mta.tmp"
 
-/* magic, version, group, term, vote, applied index, commit time, topic count, topic id mark */
-#define RR_META_FIXED_BYTES 52u
+/*
+ * magic, version, group, term, vote, applied index, commit time, topic count, topic id mark,
+ * members index
+ */
+#define RR_META_FIXED_BYTES 60u
 /* topic id, partition count, next sequence */
 #define RR_META_TOPIC_BYTES 16u
 /* After the topic fields: name length, encrypted, reserved (2), max message, segment. */

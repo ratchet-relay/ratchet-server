@@ -104,6 +104,7 @@ typedef struct rr_server_group {
 	rr_replay_result_t replay; /* the apply step and the saved state */
 	rr_flusher_t *flusher;
 	rr_consensus_t *consensus;
+	uint64_t members_index; /* cluster log index of the member list. Raft thread */
 
 	/* The Raft thread sets these. compact_req is the one compaction request, owned by the flusher
 	 * while compact_busy is set. */

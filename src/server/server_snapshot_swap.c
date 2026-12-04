@@ -117,6 +117,7 @@ rr_status_t rr_server_snapshot_install(rr_server_t *srv, const char *staging, ui
 	rr_server_ext_sync(srv);
 	rr_server_settings_live(srv);
 	rr_srvsnap_members(&srv->data.replay.meta, members, max, count);
+	srv->data.members_index = srv->data.replay.meta.members_index;
 
 	return RR_OK;
 }

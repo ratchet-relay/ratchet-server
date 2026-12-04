@@ -50,6 +50,7 @@ rr_status_t rr_config_payload_encode(const rr_config_change_t *c, uint8_t *out, 
 	rr_put_le32(out + 4, (uint32_t) c->node_id);
 	rr_put_le16(out + 8, c->port);
 	out[10] = (uint8_t) host_len;
+	rr_put_le64(out + 11, c->follows);
 	memcpy(out + RR_CONFIG_PAYLOAD_FIXED_BYTES, c->host, host_len);
 	*len = RR_CONFIG_PAYLOAD_FIXED_BYTES + host_len;
 
@@ -76,6 +77,7 @@ rr_status_t rr_config_payload_decode(const uint8_t *in, size_t len, rr_config_ch
 	out->read_only = (in[2] & RR_CONFIG_FLAG_READ_ONLY) != 0;
 	out->node_id = (int32_t) id;
 	out->port = rr_get_le16(in + 8);
+	out->follows = rr_get_le64(in + 11);
 	memcpy(out->host, in + RR_CONFIG_PAYLOAD_FIXED_BYTES, host_len);
 
 	return valid(out) ? RR_OK : RR_ERR_CORRUPT;

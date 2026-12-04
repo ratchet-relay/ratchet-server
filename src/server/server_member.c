@@ -7,17 +7,17 @@
 rr_status_t rr_server_member_add(rr_server_t *srv, int32_t id, const char *host, uint16_t port,
                                  bool read_only)
 {
-	return rr_consensus_member_add(srv->cluster.consensus, id, host, port, read_only);
+	return rr_consensus_member_add(srv->cluster.consensus, id, host, port, read_only, 0);
 }
 
 rr_status_t rr_server_member_promote(rr_server_t *srv, int32_t id)
 {
-	return rr_consensus_member_promote(srv->cluster.consensus, id);
+	return rr_consensus_member_promote(srv->cluster.consensus, id, 0);
 }
 
 rr_status_t rr_server_member_remove(rr_server_t *srv, int32_t id)
 {
-	return rr_consensus_member_remove(srv->cluster.consensus, id);
+	return rr_consensus_member_remove(srv->cluster.consensus, id, 0);
 }
 
 int rr_server_member_caught_up(const rr_server_t *srv, int32_t id)
@@ -87,7 +87,7 @@ void rr_srvmember_tick(struct rr_server *srv)
 			continue;
 		}
 
-		rr_status_t st = rr_consensus_member_promote(srv->cluster.consensus, m->id);
+		rr_status_t st = rr_consensus_member_promote(srv->cluster.consensus, m->id, 0);
 
 		if (st == RR_OK) {
 			RR_LOG_INFO("promoting node %d to voting: it has caught up", (int) m->id);

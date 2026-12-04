@@ -226,6 +226,7 @@ static void encode(const rr_meta_t *m, uint8_t *buf, size_t size)
 	rr_put_le64(p + 36, m->last_commit_time);
 	rr_put_le32(p + 44, (uint32_t) m->topic_count);
 	rr_put_le32(p + 48, m->topic_id_hwm);
+	rr_put_le64(p + 52, m->members_index);
 	p += RR_META_FIXED_BYTES;
 
 	for (size_t i = 0; i < m->topic_count; i++) {

@@ -20,7 +20,7 @@
 #define FILE_PATH DIR "/meta.mta"
 #define TMP_PATH DIR "/meta.mta.tmp"
 #define GROUP 7u
-#define RR_META_FIXED_BYTES_TEST 52u /* up to the member count when there is no topic */
+#define RR_META_FIXED_BYTES_TEST 60u /* up to the member count when there is no topic */
 #define RR_META_CRC_BYTES_TEST 4u    /* the CRC32C at the end of the file */
 #define RR_META_SETTING_BYTES_TEST 10u /* one saved setting: key (2), value (8) */
 
@@ -54,6 +54,7 @@ static int fill(rr_meta_t *m)
 	CHECK(rr_meta_set_topic_def(m, &def) == RR_OK);
 
 	m->member_count = 3;
+	m->members_index = 0x1122334455667788u;
 	m->members[0].id = 1;
 	m->members[0].voting = 1;
 	m->members[1].id = 2;
@@ -72,6 +73,7 @@ static int same(const rr_meta_t *x, const rr_meta_t *y)
 	CHECK(x->group_id == y->group_id && x->term == y->term && x->voted_for == y->voted_for);
 	CHECK(x->applied_index == y->applied_index && x->last_commit_time == y->last_commit_time);
 	CHECK(x->topic_count == y->topic_count && x->member_count == y->member_count);
+	CHECK(x->members_index == y->members_index);
 
 	for (size_t i = 0; i < x->member_count; i++) {
 		CHECK(x->members[i].id == y->members[i].id && x->members[i].voting == y->members[i].voting);
@@ -210,7 +212,7 @@ static int test_damage(void)
 	CHECK(fill(&m) == 0);
 	CHECK(rr_meta_save(DIR, &m) == RR_OK);
 	CHECK(read_all(FILE_PATH, buf, sizeof(buf), &len) == 0);
-	CHECK(len > 52 && len < sizeof(buf));
+	CHECK(len > RR_META_FIXED_BYTES_TEST && len < sizeof(buf));
 
 	for (size_t cut = 0; cut < len; cut++) {
 		CHECK(write_all(FILE_PATH, buf, cut) == 0);
@@ -468,7 +470,7 @@ static int test_settings(void)
 	m.setting_count = 2;
 	CHECK(rr_meta_save(DIR, &m) == RR_OK);
 
-	/* The load refuses the same damage with a good CRC. No member rows: the count is at 56. */
+	/* The load refuses the same damage with a good CRC. No member rows: the count is at 64. */
 	const size_t count_at = RR_META_FIXED_BYTES_TEST + 4u;
 	const size_t key1_at = count_at + 4u + RR_META_SETTING_BYTES_TEST;
 

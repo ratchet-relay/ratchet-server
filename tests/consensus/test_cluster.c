@@ -1199,7 +1199,7 @@ static int test_snapshot_install(void)
 	/* The first store and the first load are refused. */
 	j->store_fail = 1;
 	j->load_fail = 1;
-	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443, false) == RR_OK);
+	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443, false, 0) == RR_OK);
 	CHECK(sim_run(s, 20000) == 0);
 	CHECK(j->jrx_bad == 0 && j->jrx_loads == 2 && j->jrx_zero_stores >= 4);
 	CHECK(j->loaded_index == x && rr_consensus_applied_index(j->c) >= x);
@@ -1259,7 +1259,7 @@ static int test_snapshot_load_stops(void)
 
 	j->load_fail = 1;
 	j->load_stop = 1;
-	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443, false) == RR_OK);
+	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443, false, 0) == RR_OK);
 
 	for (int i = 0; i < 2000 && j->jrx_loads == 0; i++) {
 		CHECK(sim_step(s) == 0 || j->jrx_loads > 0);
@@ -1296,16 +1296,16 @@ static int test_readd_replays_removal(void)
 	}
 
 	CHECK(node_start_joiner(s, 4) == 0);
-	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443, false) == RR_OK);
+	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443, false, 0) == RR_OK);
 	CHECK(sim_run(s, 4000) == 0);
-	CHECK(rr_consensus_member_remove(l->c, 4) == RR_OK);
+	CHECK(rr_consensus_member_remove(l->c, 4, 0) == RR_OK);
 	CHECK(sim_run(s, 2000) == 0);
 
 	/* The node comes back with nothing, under the same id. */
 	rr_consensus_destroy(node_by_id(s, 4)->c);
 	memset(node_by_id(s, 4), 0, sizeof(node_t));
 	CHECK(node_start_joiner(s, 4) == 0);
-	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443, false) == RR_OK);
+	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443, false, 0) == RR_OK);
 
 	for (uint8_t t = 10; t <= 12; t++) {
 		CHECK(propose_tag(l, t) == 0);
@@ -1351,13 +1351,13 @@ static int test_genuine_removal_stops(void)
 	}
 
 	CHECK(node_start_joiner(s, 4) == 0);
-	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443, false) == RR_OK);
+	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443, false, 0) == RR_OK);
 	CHECK(sim_run(s, 4000) == 0);
 
 	node_t *j = node_by_id(s, 4);
 
 	CHECK(j->log_n == l->log_n);
-	CHECK(rr_consensus_member_remove(l->c, 4) == RR_OK);
+	CHECK(rr_consensus_member_remove(l->c, 4, 0) == RR_OK);
 	CHECK(sim_run(s, 2000) == 0);
 	CHECK(j->log_n + 1 == l->log_n && l->log[l->log_n - 1].kind == RR_TXLOG_CONFIG);
 
@@ -1667,13 +1667,13 @@ static int test_membership(void)
 	CHECK(sim_run(s, 3000) == 0);
 	CHECK(!rr_consensus_is_leader(j->c) && rr_consensus_term(j->c) == 0 && j->log_n == 0);
 
-	CHECK(rr_consensus_member_add(f->c, 4, "n4.example", 7443, false) == RR_ERR_DENIED);
-	CHECK(rr_consensus_member_promote(l->c, 4) == RR_ERR_NOT_FOUND);
-	CHECK(rr_consensus_member_add(l->c, 1, "x", 1, false) == RR_ERR_EXISTS);
-	CHECK(rr_consensus_member_add(l->c, 4, "bad host", 7443, false) == RR_ERR_INVALID);
-	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443, true) == RR_OK);
-	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443, false) == RR_ERR_EXISTS);
-	CHECK(rr_consensus_member_promote(l->c, 4) == RR_ERR_INVALID);
+	CHECK(rr_consensus_member_add(f->c, 4, "n4.example", 7443, false, 0) == RR_ERR_DENIED);
+	CHECK(rr_consensus_member_promote(l->c, 4, 0) == RR_ERR_NOT_FOUND);
+	CHECK(rr_consensus_member_add(l->c, 1, "x", 1, false, 0) == RR_ERR_EXISTS);
+	CHECK(rr_consensus_member_add(l->c, 4, "bad host", 7443, false, 0) == RR_ERR_INVALID);
+	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443, true, 0) == RR_OK);
+	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443, false, 0) == RR_ERR_EXISTS);
+	CHECK(rr_consensus_member_promote(l->c, 4, 0) == RR_ERR_INVALID);
 
 	/* The node catches up from the start of the log. */
 	CHECK(sim_run(s, 3000) == 0);
@@ -1686,7 +1686,7 @@ static int test_membership(void)
 	      read_only_in_table(j, 4) == 1);
 
 	/* Promotion makes it a voter in every table and clears the flag. */
-	CHECK(rr_consensus_member_promote(l->c, 4) == RR_OK);
+	CHECK(rr_consensus_member_promote(l->c, 4, 0) == RR_OK);
 	CHECK(sim_run(s, 2000) == 0);
 	CHECK(voting_in_table(l, 4, &n_members) == 1 && voting_in_table(j, 4, &n_members) == 1);
 	CHECK(read_only_in_table(l, 4) == 0 && read_only_in_table(f, 4) == 0 &&
@@ -1704,9 +1704,9 @@ static int test_membership(void)
 	node_t *third = &s->nodes[l->id % NODES];
 
 	CHECK(gone->id != l->id && gone->id != 4);
-	CHECK(rr_consensus_member_remove(l->c, l->id) == RR_ERR_DENIED);
-	CHECK(rr_consensus_member_remove(l->c, 9) == RR_ERR_NOT_FOUND);
-	CHECK(rr_consensus_member_remove(l->c, gone->id) == RR_OK);
+	CHECK(rr_consensus_member_remove(l->c, l->id, 0) == RR_ERR_DENIED);
+	CHECK(rr_consensus_member_remove(l->c, 9, 0) == RR_ERR_NOT_FOUND);
+	CHECK(rr_consensus_member_remove(l->c, gone->id, 0) == RR_OK);
 	CHECK(sim_run(s, 2000) == 0);
 	CHECK(voting_in_table(l, gone->id, &n_members) == -1 && n_members == 3);
 	CHECK(has_event(l, 0, gone->id, 0, ""));
@@ -1791,7 +1791,7 @@ static int test_learner_never_leads(void)
 
 	CHECK(l != NULL);
 	CHECK(node_start_joiner(s, 4) == 0);
-	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443, true) == RR_OK);
+	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443, true, 0) == RR_OK);
 	CHECK(sim_run(s, 3000) == 0);
 
 	node_t *j = node_by_id(s, 4);

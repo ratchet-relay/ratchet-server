@@ -40,8 +40,10 @@ static int test_round_trip(void)
 	      len == RR_CONFIG_PAYLOAD_FIXED_BYTES);
 	CHECK(rr_config_payload_decode(buf, len, &out) == RR_OK && out.op == RR_CONFIG_PROMOTE);
 	in.op = RR_CONFIG_REMOVE;
+	in.follows = 0x1122334455667788u;
 	CHECK(rr_config_payload_encode(&in, buf, &len) == RR_OK);
 	CHECK(rr_config_payload_decode(buf, len, &out) == RR_OK && out.op == RR_CONFIG_REMOVE);
+	CHECK(out.follows == in.follows);
 	return 0;
 }
 

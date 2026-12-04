@@ -208,13 +208,14 @@ static rr_status_t precheck(const rr_consensus_t *c, int32_t id, int want_member
 }
 
 rr_status_t rr_consensus_member_add(rr_consensus_t *c, int32_t id, const char *host, uint16_t port,
-                                    bool read_only)
+                                    bool read_only, uint64_t follows)
 {
 	rr_config_change_t ch;
 
 	memset(&ch, 0, sizeof(ch));
 	ch.op = RR_CONFIG_ADD_NONVOTING;
 	ch.node_id = id;
+	ch.follows = follows;
 	ch.port = port;
 	ch.read_only = read_only;
 
@@ -233,13 +234,14 @@ rr_status_t rr_consensus_member_add(rr_consensus_t *c, int32_t id, const char *h
 	return st == RR_OK ? propose_change(c, &ch) : st;
 }
 
-rr_status_t rr_consensus_member_promote(rr_consensus_t *c, int32_t id)
+rr_status_t rr_consensus_member_promote(rr_consensus_t *c, int32_t id, uint64_t follows)
 {
 	rr_config_change_t ch;
 
 	memset(&ch, 0, sizeof(ch));
 	ch.op = RR_CONFIG_PROMOTE;
 	ch.node_id = id;
+	ch.follows = follows;
 
 	rr_status_t st = precheck(c, id, 1);
 
@@ -262,13 +264,14 @@ rr_status_t rr_consensus_member_promote(rr_consensus_t *c, int32_t id)
 	return propose_change(c, &ch);
 }
 
-rr_status_t rr_consensus_member_remove(rr_consensus_t *c, int32_t id)
+rr_status_t rr_consensus_member_remove(rr_consensus_t *c, int32_t id, uint64_t follows)
 {
 	rr_config_change_t ch;
 
 	memset(&ch, 0, sizeof(ch));
 	ch.op = RR_CONFIG_REMOVE;
 	ch.node_id = id;
+	ch.follows = follows;
 
 	if (id == c->self_id) {
 		return RR_ERR_DENIED;

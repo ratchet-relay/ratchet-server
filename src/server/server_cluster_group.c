@@ -146,6 +146,7 @@ rr_status_t rr_server_cluster_install(struct rr_server *srv, const char *staging
 	rr_apply_ext_restore(srv->data.replay.apply);
 	rr_server_settings_live(srv);
 	rr_srvsnap_members(&g->replay.meta, members, max, count);
+	g->members_index = g->replay.meta.members_index;
 
 	return RR_OK;
 }

@@ -292,12 +292,13 @@ void rr_consensus_set_log_floor(rr_consensus_t *c, uint64_t first_index);
  * is not a member (promote, remove). RR_ERR_INVALID for a node that has not caught up (promote), a
  * bad address or a group that is full. This node cannot be removed: RR_ERR_DENIED.
  * RR_ERR_TIMEOUT when another voting change is in progress: try again. The node is added without
- * a vote. Promote it after the log shows it caught up.
+ * a vote. Promote it after the log shows it caught up. follows is stored in the entry: the log
+ * index of the member list of another group that this group follows, or 0.
  */
 rr_status_t rr_consensus_member_add(rr_consensus_t *c, int32_t id, const char *host, uint16_t port,
-                                    bool read_only);
-rr_status_t rr_consensus_member_promote(rr_consensus_t *c, int32_t id);
-rr_status_t rr_consensus_member_remove(rr_consensus_t *c, int32_t id);
+                                    bool read_only, uint64_t follows);
+rr_status_t rr_consensus_member_promote(rr_consensus_t *c, int32_t id, uint64_t follows);
+rr_status_t rr_consensus_member_remove(rr_consensus_t *c, int32_t id, uint64_t follows);
 
 /*
  * The nodes of the group as of the applied index, this node included. Save it in the checkpoint.

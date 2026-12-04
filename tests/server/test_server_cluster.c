@@ -3526,6 +3526,272 @@ static int test_stale_topic_table(void)
 	return 0;
 }
 
+/*
+ * A node that the cluster group cannot reach becomes the data leader. Its member list lacks the
+ * newest node, and it must not remove that node from the data group.
+ */
+static int test_stale_member_table(void)
+{
+	int leader = -1;
+	uint64_t last = 0;
+
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(commit_n(leader, 1, 20, &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+	CHECK(make_joiner() == 0);
+	CHECK(join_forming(3) == 0);
+
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0);
+
+	int cut = bystander(leader, cl);
+
+	rr_server_test_cut_group(srv[cut], 0, true);
+	CHECK(rr_server_member_add(srv[cl], node_id_of(3), "127.0.0.1", ports[3], true) == RR_OK);
+
+	uint64_t end = now_ms() + 30000;
+
+	while (now_ms() < end && table_size(cut, 0) != 4) {
+		CHECK(tick_all() == 0);
+		sleep_ms(1);
+	}
+
+	CHECK(table_size(cut, 0) == 4 && table_size(cut, 1) == 3);
+
+	/* A restart keeps what the data group follows. */
+	rr_server_destroy(srv[cut]);
+	srv[cut] = NULL;
+	CHECK(rr_server_create(&cfgs[cut], &srv[cut]) == RR_OK);
+	rr_server_test_cut_group(srv[cut], 0, true);
+
+	rr_server_destroy(srv[leader]);
+	srv[leader] = NULL;
+	CHECK(make_leader(cut) == 0);
+	tick_for(2000);
+	CHECK(rr_server_is_leader(srv[cut]) && table_size(cut, 1) == 3);
+	CHECK(table_size(cut, 0) == 4);
+
+	/* The node hears from the cluster group again: the data group follows its changes. */
+	rr_server_test_cut_group(srv[cut], 0, false);
+	CHECK(rr_server_create(&cfgs[leader], &srv[leader]) == RR_OK);
+	end = now_ms() + 30000;
+
+	rr_status_t st = RR_ERR_INVALID;
+
+	while (now_ms() < end && st != RR_OK) {
+		cl = cluster_leader();
+		CHECK(cl >= 0);
+		st = rr_server_member_promote(srv[cl], node_id_of(3));
+		sleep_ms(1);
+	}
+
+	CHECK(st == RR_OK);
+	CHECK(wait_both_groups(node_id_of(3)) == 0);
+	return 0;
+}
+
+/*
+ * Set a stopped node back to an old checkpoint of the data group, as after a crash, and put a node
+ * that is in no other list into its cluster member list.
+ */
+static int forge_backlog(int node, rr_meta_t *old)
+{
+	char data[64];
+	char cluster[64];
+	rr_meta_t m;
+	int32_t id = 0;
+
+	snprintf(data, sizeof(data), ROOT "/n%d/txlog/1", node + 1);
+	snprintf(cluster, sizeof(cluster), ROOT "/n%d/txlog/0", node + 1);
+	CHECK(rr_meta_load(data, 1, &m) == RR_OK);
+	old->term = m.term;
+	old->voted_for = m.voted_for;
+	rr_meta_free(&m);
+	CHECK(rr_meta_save(data, old) == RR_OK);
+
+	CHECK(rr_meta_load(cluster, 0, &m) == RR_OK);
+
+	if (m.member_count == NODES) {
+		rr_meta_member_t *ghost = &m.members[m.member_count++];
+
+		CHECK(rr_crypto_node_id("127.0.0.1", 1, &id) == RR_OK);
+		memset(ghost, 0, sizeof(*ghost));
+		ghost->id = (uint32_t) id;
+		ghost->read_only = 1;
+		ghost->port = 1;
+		snprintf(ghost->host, sizeof(ghost->host), "127.0.0.1");
+		CHECK(rr_meta_save(cluster, &m) == RR_OK);
+	}
+
+	rr_meta_free(&m);
+	return 0;
+}
+
+/*
+ * A new data leader has a newer member change in its log that it has not applied. Its cluster list
+ * is older than that change, and it must not follow the list before it knows.
+ */
+static int test_stale_member_backlog(void)
+{
+	int leader = -1;
+	uint64_t last = 0;
+	char dir[64];
+	rr_meta_t old;
+
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(commit_n(leader, 1, 5, &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0);
+
+	int cut = bystander(leader, cl);
+
+	rr_server_destroy(srv[cut]);
+	srv[cut] = NULL;
+	snprintf(dir, sizeof(dir), ROOT "/n%d/txlog/1", cut + 1);
+	CHECK(rr_meta_load(dir, 1, &old) == RR_OK && old.member_count == NODES);
+	CHECK(rr_server_create(&cfgs[cut], &srv[cut]) == RR_OK);
+	rr_server_test_cut_group(srv[cut], 0, true);
+
+	/* The new node never runs: only the entry matters. */
+	ports[3] = free_port();
+	CHECK(ports[3] != 0);
+	cl = cluster_leader();
+	CHECK(cl >= 0);
+	CHECK(rr_server_member_add(srv[cl], node_id_of(3), "127.0.0.1", ports[3], true) == RR_OK);
+
+	uint64_t end = now_ms() + 30000;
+
+	while (now_ms() < end && table_size(cut, 0) != NODES + 1) {
+		CHECK(tick_all() == 0);
+		sleep_ms(1);
+	}
+
+	CHECK(table_size(cut, 0) == NODES + 1 && table_size(cut, 1) == NODES);
+
+	/* Until the node wins an election with the entry not applied. */
+	for (int round = 0; round < 15; round++) {
+		for (int i = 0; i < NODES; i++) {
+			rr_server_destroy(srv[i]);
+			srv[i] = NULL;
+		}
+
+		CHECK(forge_backlog(cut, &old) == 0);
+		CHECK(rr_server_create(&cfgs[cut], &srv[cut]) == RR_OK);
+		rr_server_test_cut_group(srv[cut], 0, true);
+		CHECK(table_size(cut, 0) == NODES && table_size(cut, 1) == NODES + 1);
+		tick_for(1500);
+		CHECK(table_size(cut, 0) == NODES);
+
+		for (int i = 0; i < NODES; i++) {
+			CHECK(i == cut || rr_server_create(&cfgs[i], &srv[i]) == RR_OK);
+		}
+
+		CHECK(wait_leader(&leader) == 0);
+
+		if (leader == cut) {
+			break;
+		}
+
+		tick_for(500);
+	}
+
+	rr_meta_free(&old);
+	CHECK(leader == cut);
+	tick_for(1500);
+	CHECK(rr_server_is_leader(srv[cut]) && table_size(cut, 1) == NODES + 1);
+
+	/* The new node is still there, and not replaced by the one that only the old list has. */
+	rr_consensus_member_t tab[RR_CONSENSUS_MEMBERS_MAX];
+	size_t n = rr_server_data_members(srv[cut], tab, RR_CONSENSUS_MEMBERS_MAX);
+	int found = 0;
+
+	for (size_t i = 0; i < n; i++) {
+		found += tab[i].id == node_id_of(3);
+	}
+
+	CHECK(n == NODES + 1 && found == 1);
+	return 0;
+}
+
+/* Tick for ms while the leader keeps sending entries that travel as fragments. */
+static int stream_large(int leader, uint32_t topic_id, long ms)
+{
+	static const uint8_t big[2u * RR_NET_MAX_FRAME_BYTES_DEFAULT];
+	uint64_t end = now_ms() + (uint64_t) ms;
+	uint64_t index = 0;
+	uint64_t seq = 0;
+
+	while (now_ms() < end) {
+		/* One entry at a time: no backlog builds up. */
+		if (index == 0 || rr_server_applied_index(srv[leader]) >= index) {
+			rr_txn_msg_t m = {.topic_id = topic_id};
+			rr_txn_payload_t p = {.producer_id = 1, .msgs = &m, .msg_count = 1};
+
+			p.txn_seq = ++seq;
+			memcpy(m.rec.idem_key, &seq, sizeof(seq));
+			m.rec.value = big;
+			m.rec.value_len = sizeof(big);
+			CHECK(rr_server_commit(srv[leader], &p, &index) == RR_OK);
+		}
+
+		CHECK(tick_all() == 0);
+		sleep_ms(1);
+	}
+
+	return 0;
+}
+
+/*
+ * The followers hear the leader only through pieces of large messages of the data group. That is a
+ * sign of life for the cluster group too. When the pieces stop, they elect a new cluster leader.
+ */
+static int test_fragments_hold_election(void)
+{
+	int leader = -1;
+	int cl = -1;
+	uint32_t id = 0;
+	uint64_t index = 0;
+
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(create_topic("large", &index) == 0);
+	CHECK(rr_server_topic_find(srv[leader], "large", &id) == RR_OK);
+
+	for (int round = 0; round < 10 && cl != leader; round++) {
+		cl = cluster_leader();
+		CHECK(cl >= 0);
+		CHECK(make_leader(cl) == 0);
+		CHECK(wait_leader(&leader) == 0);
+		cl = cluster_leader();
+	}
+
+	CHECK(cl >= 0 && cl == leader);
+
+	int other = (cl + 1) % NODES;
+	uint64_t term = rr_server_cluster_term(srv[other]);
+
+	rr_server_test_cut_group(srv[cl], 0, true);
+	CHECK(stream_large(leader, id, 5000) == 0);
+	CHECK(rr_server_cluster_term(srv[other]) == term);
+
+	uint64_t end = now_ms() + 15000;
+
+	while (now_ms() < end && rr_server_cluster_term(srv[other]) == term) {
+		CHECK(tick_all() == 0);
+		sleep_ms(1);
+	}
+
+	CHECK(rr_server_cluster_term(srv[other]) > term);
+	rr_server_test_cut_group(srv[cl], 0, false);
+	return 0;
+}
+
 /* Change max_inflight_appends n times in the cluster group; the last value is last. */
 static int set_inflight(int cl, uint64_t n, uint64_t last)
 {
@@ -4029,6 +4295,36 @@ int main(void)
 
 			clean_nodes();
 			rc = test_join_cluster_snapshot();
+		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_fragments_hold_election();
+		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_stale_member_table();
+		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_stale_member_backlog();
 		}
 #endif
 

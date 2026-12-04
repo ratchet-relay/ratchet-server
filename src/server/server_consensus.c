@@ -191,6 +191,7 @@ void rr_server_capture_group(rr_server_group_t *g)
 	}
 
 	m->member_count = n;
+	m->members_index = g->members_index;
 
 	for (size_t i = 0; i < n; i++) {
 		rr_server_member_to_meta(&members[i], &m->members[i]);
@@ -211,6 +212,7 @@ static rr_status_t start_group(rr_server_group_t *g, const rr_consensus_member_t
 	rr_consensus_config_t ccfg = {0};
 	uint64_t applied = g->replay.meta.applied_index;
 
+	g->members_index = g->replay.meta.members_index;
 	ccfg.node_id = (int32_t) srv->cfg.global.node_id;
 	ccfg.members = members;
 	ccfg.member_count = member_count;
