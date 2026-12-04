@@ -234,7 +234,7 @@ void rr_srvsnap_stage_clean(struct rr_server *srv)
 
 	snprintf(k.a, sizeof(k.a), "%llu", (unsigned long long) srv->stage_index);
 	snprintf(k.b, sizeof(k.b), "%llu",
-	         (unsigned long long) (srv->snap != NULL ? srv->snap->index : 0));
+	         (unsigned long long) (srv->data.snap != NULL ? srv->data.snap->index : 0));
 	(void) rr_dir_list(root, clean_entry, &k);
 }
 

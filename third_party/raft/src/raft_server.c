@@ -1671,6 +1671,12 @@ int raft_send_appendentries(raft_server_t *me, raft_node_t *node)
             .entries = raft_get_entries(me, node, next_idx, &req.n_entries)
         };
 
+        /* An entry of the log cannot be read: it was just deleted, or the read failed. Try later. */
+        if (req.n_entries == 0 && next_idx <= raft_get_current_idx(me)) {
+            raft_entry_release_list(req.entries, 0);
+            return 0;
+        }
+
         raft_log(me, "%d --> %d, sent appendentries_req "
                  "lead:%d, id:%ld, t:%ld, pli:%ld, plt:%ld, lc:%ld ent:%ld",
                  raft_get_nodeid(me), raft_node_get_id(node),

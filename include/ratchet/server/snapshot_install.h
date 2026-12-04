@@ -13,8 +13,8 @@
 typedef struct rr_snapshot_install_cfg {
 	const char *staging;   /* the staging folder: meta.mta, topics/, extensions/ */
 	const char *group_dir; /* <txlog_dir>/<group id>: the log, meta.mta and the marker */
-	const char *data_dir;  /* the topic folders */
-	const char *datadir;   /* holds extensions/. Same filesystem as the staging folder */
+	const char *data_dir;  /* the topic folders. NULL for a group that has no topic files */
+	const char *datadir;   /* holds extensions/, on the staging filesystem. NULL with data_dir */
 	uint32_t group_id;
 	uint64_t file_bytes; /* the size of a log file, 0 for the default */
 	const uint8_t *kek;  /* RR_KEY_BYTES long, or NULL when the node has no KEK */

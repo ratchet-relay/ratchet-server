@@ -9,63 +9,64 @@
 /* A refusal repeats every second while the leader retries: log it once per 30 s. */
 #define REFUSE_LOG_US (30ull * 1000000ull)
 
-static void log_refusal(struct rr_server *srv, const char *why)
+static void log_refusal(rr_server_group_t *g, const char *why)
 {
+	const struct rr_server *srv = g->srv;
 	uint64_t now = 0;
 
 	if (rr_clock_monotonic_us(&now) != RR_OK ||
-	    (srv->snap_refuse_us != 0 && now - srv->snap_refuse_us < REFUSE_LOG_US)) {
+	    (g->snap_refuse_us != 0 && now - g->snap_refuse_us < REFUSE_LOG_US)) {
 		return;
 	}
 
-	srv->snap_refuse_us = now;
+	g->snap_refuse_us = now;
 	RR_LOG_ERROR("a snapshot from the leader is refused: %s (data_dir = %s, txlog_dir = %s)", why,
 	             srv->cfg.global.data_dir, srv->cfg.global.txlog_dir);
 }
 
 /* The installed state replaces nothing: a node with data must be wiped and join again. */
-static bool node_is_empty(const struct rr_server *srv)
+static bool group_is_empty(const rr_server_group_t *g)
 {
-	return srv->data.log != NULL && srv->data.replay.apply != NULL &&
-	       srv->data.replay.meta.applied_index == 0 && srv->data.replay.meta.topic_count == 0 &&
-	       rr_txlog_last_index(srv->data.log) == 0;
+	return g->log != NULL && g->replay.apply != NULL &&
+	       g->replay.meta.applied_index == 0 && g->replay.meta.topic_count == 0 &&
+	       rr_txlog_last_index(g->log) == 0;
 }
 
-void rr_srvsnap_recv_drop(struct rr_server *srv)
+void rr_srvsnap_recv_drop(rr_server_group_t *g)
 {
 	rr_snapshot_install_cfg_t ic;
 	char staging[1024];
 
-	rr_snapshot_recv_close(srv->snap_recv);
-	srv->snap_recv = NULL;
+	rr_snapshot_recv_close(g->snap_recv);
+	g->snap_recv = NULL;
 
-	if (rr_srvsnap_install_cfg(srv, &ic, staging, sizeof(staging)) == RR_OK) {
+	if (rr_srvsnap_install_cfg(g, &ic, staging, sizeof(staging)) == RR_OK) {
 		rr_snapshot_recv_wipe(staging);
 	}
 }
 
-rr_status_t rr_server_snapshot_store(void *ctx, uint64_t index, uint64_t offset,
-                                     const uint8_t *data, size_t len, bool last)
+rr_status_t rr_srvsnap_store(rr_server_group_t *g, uint64_t index, uint64_t offset,
+                             const uint8_t *data, size_t len, bool last)
 {
-	struct rr_server *srv = ctx;
+	const struct rr_server *srv = g->srv;
 	rr_status_t st = RR_OK;
 
 	if (offset == 0) {
 		rr_snapshot_install_cfg_t ic;
 		char staging[1024];
 
-		if (!node_is_empty(srv)) {
-			log_refusal(srv, "this node holds data: wipe it and let it join again");
+		if (!group_is_empty(g)) {
+			log_refusal(g, "this node holds data: wipe it and let it join again");
 
 			return RR_ERR_CONFLICT;
 		}
 
-		rr_srvsnap_recv_drop(srv);
-		st = rr_srvsnap_install_cfg(srv, &ic, staging, sizeof(staging));
+		rr_srvsnap_recv_drop(g);
+		st = rr_srvsnap_install_cfg(g, &ic, staging, sizeof(staging));
 
 		if (st == RR_OK) {
-			st = rr_snapshot_recv_open(staging, RR_SERVER_GROUP_ID, srv->has_kek ? srv->kek : NULL,
-			                           &srv->snap_recv);
+			st = rr_snapshot_recv_open(staging, g->id, srv->has_kek ? srv->kek : NULL,
+			                           &g->snap_recv);
 		}
 
 		if (st != RR_OK) {
@@ -75,62 +76,118 @@ rr_status_t rr_server_snapshot_store(void *ctx, uint64_t index, uint64_t offset,
 		RR_LOG_INFO("receiving the snapshot at index %llu", (unsigned long long) index);
 	}
 
-	if (srv->snap_recv == NULL) {
+	if (g->snap_recv == NULL) {
 		return RR_ERR_CONFLICT;
 	}
 
-	st = rr_snapshot_recv_feed(srv->snap_recv, offset, data, len, last);
+	st = rr_snapshot_recv_feed(g->snap_recv, offset, data, len, last);
 
 	if (st != RR_OK) {
-		log_refusal(srv, "the stream was refused");
-		rr_srvsnap_recv_drop(srv);
+		log_refusal(g, "the stream was refused");
+		rr_srvsnap_recv_drop(g);
 	}
 
 	return st;
 }
 
-void rr_server_snapshot_clear(void *ctx)
+/*
+ * The staged meta.mta is the one of the leader: keep the term and vote of this node, and its own
+ * row, which the checkpoint of the leader may predate.
+ */
+static rr_status_t keep_own_state(const rr_server_group_t *g, const char *staging)
 {
-	rr_srvsnap_recv_drop(ctx);
+	rr_consensus_member_t own[RR_CONSENSUS_MEMBERS_MAX];
+	uint32_t self = g->srv->cfg.global.node_id;
+	size_t n = rr_consensus_members(g->consensus, own, RR_CONSENSUS_MEMBERS_MAX);
+	bool listed = false;
+	rr_meta_t m;
+	rr_status_t st = rr_meta_load(staging, g->id, &m);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	m.term = g->replay.meta.term;
+	m.voted_for = g->replay.meta.voted_for;
+
+	for (size_t i = 0; i < m.member_count; i++) {
+		listed = listed || m.members[i].id == self;
+	}
+
+	for (size_t i = 0; i < n && !listed && m.member_count < RR_META_MEMBERS_MAX; i++) {
+		if (own[i].id == (int32_t) self) {
+			rr_server_member_to_meta(&own[i], &m.members[m.member_count++]);
+			listed = true;
+		}
+	}
+
+	st = rr_meta_save(staging, &m);
+	rr_meta_free(&m);
+
+	return st;
 }
 
-rr_status_t rr_server_snapshot_load(void *ctx, uint64_t index, uint64_t term,
-                                    rr_consensus_member_t *members, size_t max, size_t *count)
+rr_status_t rr_srvsnap_load(rr_server_group_t *g, uint64_t index, uint64_t term,
+                            rr_consensus_member_t *members, size_t max, size_t *count)
 {
-	struct rr_server *srv = ctx;
+	struct rr_server *srv = g->srv;
 	rr_snapshot_install_cfg_t ic;
 	char staging[1024];
 
-	if (srv->snap_recv == NULL || !rr_snapshot_recv_done(srv->snap_recv) ||
-	    rr_snapshot_recv_index(srv->snap_recv) != index ||
-	    rr_snapshot_recv_term(srv->snap_recv) != term ||
-	    rr_srvsnap_install_cfg(srv, &ic, staging, sizeof(staging)) != RR_OK) {
-		log_refusal(srv, "the stream does not match the snapshot");
-		rr_srvsnap_recv_drop(srv);
+	if (g->snap_recv == NULL || !rr_snapshot_recv_done(g->snap_recv) ||
+	    rr_snapshot_recv_index(g->snap_recv) != index ||
+	    rr_snapshot_recv_term(g->snap_recv) != term ||
+	    rr_srvsnap_install_cfg(g, &ic, staging, sizeof(staging)) != RR_OK) {
+		log_refusal(g, "the stream does not match the snapshot");
+		rr_srvsnap_recv_drop(g);
 
 		return RR_ERR_CONFLICT;
 	}
 
-	rr_status_t st = rr_snapshot_verify(staging, rr_snapshot_recv_meta(srv->snap_recv),
+	rr_status_t st = rr_snapshot_verify(staging, rr_snapshot_recv_meta(g->snap_recv),
 	                                    srv->has_kek ? srv->kek : NULL);
 
-	rr_snapshot_recv_close(srv->snap_recv);
-	srv->snap_recv = NULL;
+	rr_snapshot_recv_close(g->snap_recv);
+	g->snap_recv = NULL;
+
+	if (st == RR_OK) {
+		st = keep_own_state(g, staging);
+	}
 
 	if (st != RR_OK) {
-		log_refusal(srv, "the snapshot did not verify");
-		rr_srvsnap_recv_drop(srv);
+		log_refusal(g, "the snapshot did not verify");
+		rr_srvsnap_recv_drop(g);
 
 		return st;
 	}
 
-	st = rr_server_snapshot_install(srv, staging, index, term, members, max, count);
+	st = g->id == RR_SERVER_CLUSTER_GROUP_ID
+	         ? rr_server_cluster_install(srv, staging, index, term, members, max, count)
+	         : rr_server_snapshot_install(srv, staging, index, term, members, max, count);
 
 	if (st != RR_OK) {
 		return RR_ERR_IO;
 	}
 
-	RR_LOG_INFO("installed the snapshot at index %llu", (unsigned long long) index);
+	RR_LOG_INFO("installed the snapshot at index %llu (group = %u)", (unsigned long long) index,
+	            (unsigned) g->id);
 
 	return RR_OK;
+}
+
+rr_status_t rr_server_snapshot_store(void *ctx, uint64_t index, uint64_t offset,
+                                     const uint8_t *data, size_t len, bool last)
+{
+	return rr_srvsnap_store(&((struct rr_server *) ctx)->data, index, offset, data, len, last);
+}
+
+void rr_server_snapshot_clear(void *ctx)
+{
+	rr_srvsnap_recv_drop(&((struct rr_server *) ctx)->data);
+}
+
+rr_status_t rr_server_snapshot_load(void *ctx, uint64_t index, uint64_t term,
+                                    rr_consensus_member_t *members, size_t max, size_t *count)
+{
+	return rr_srvsnap_load(&((struct rr_server *) ctx)->data, index, term, members, max, count);
 }

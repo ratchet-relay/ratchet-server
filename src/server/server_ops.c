@@ -307,27 +307,27 @@ static rr_status_t ops_send(void *ctx, int32_t to, const rr_consensus_msg_t *msg
 static rr_status_t ops_snapshot_chunk(void *ctx, int32_t to, uint64_t index, uint64_t offset,
                                       uint8_t *buf, size_t cap, size_t *len, bool *last)
 {
-	struct rr_server *srv = ((rr_server_group_t *) ctx)->srv;
+	rr_server_group_t *g = ctx;
 	const rr_snapshot_t *s = NULL;
 	uint64_t now = 0;
 	rr_status_t st = rr_clock_monotonic_us(&now);
 
-	if (st != RR_OK || (srv->snap_retry_us != 0 && now < srv->snap_retry_us)) {
+	if (st != RR_OK || (g->snap_retry_us != 0 && now < g->snap_retry_us)) {
 		return RR_ERR_TIMEOUT;
 	}
 
-	st = rr_snapshot_acquire(srv, &s);
+	st = rr_srvsnap_acquire(g, &s);
 
 	if (st == RR_OK && s->index != index) {
 		st = RR_ERR_CONFLICT;
 	}
 
 	if (st == RR_OK) {
-		st = rr_snapshot_read(srv, s, offset, buf, cap, len, last);
+		st = rr_snapshot_read(g->srv, s, offset, buf, cap, len, last);
 	}
 
 	if (st != RR_OK) {
-		srv->snap_retry_us = now + SNAP_RETRY_US;
+		g->snap_retry_us = now + SNAP_RETRY_US;
 		RR_LOG_ERROR(
 		    "cannot send the snapshot at index %llu to node %d, status %d: the next try is "
 		    "in 5 s",
@@ -365,20 +365,18 @@ static uint64_t ops_monotonic_us(void *ctx)
 static rr_status_t ops_snapshot_store(void *ctx, uint64_t index, uint64_t offset,
                                       const uint8_t *data, size_t len, bool last)
 {
-	return rr_server_snapshot_store(((rr_server_group_t *) ctx)->srv, index, offset, data, len,
-	                                last);
+	return rr_srvsnap_store(ctx, index, offset, data, len, last);
 }
 
 static void ops_snapshot_clear(void *ctx)
 {
-	rr_server_snapshot_clear(((rr_server_group_t *) ctx)->srv);
+	rr_srvsnap_recv_drop(ctx);
 }
 
 static rr_status_t ops_snapshot_load(void *ctx, uint64_t index, uint64_t term,
                                      rr_consensus_member_t *members, size_t max, size_t *count)
 {
-	return rr_server_snapshot_load(((rr_server_group_t *) ctx)->srv, index, term, members, max,
-	                               count);
+	return rr_srvsnap_load(ctx, index, term, members, max, count);
 }
 
 void rr_server_make_ops(rr_server_group_t *g, rr_consensus_ops_t *ops)

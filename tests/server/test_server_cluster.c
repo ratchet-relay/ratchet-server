@@ -11,6 +11,8 @@
 #include "ratchet/crypto/node_id.h"
 #include "ratchet/format/block.h"
 #include "ratchet/format/file_header.h"
+#include "ratchet/format/setting_payload.h"
+#include "ratchet/format/txlog_entry.h"
 #include "ratchet/net/peers.h"
 #include "ratchet/net/protocol.h"
 #include "ratchet/platform/clock.h"
@@ -44,6 +46,7 @@ static rr_config_t cfgs[SLOTS];
 static uint32_t pool_entries;       /* 0 keeps the default flusher queue */
 static uint64_t limit_owner_ms;     /* [consume] owner_timeout, 0 keeps the default */
 static uint64_t retention_check_ms; /* [storage] retention_check_interval, 0 keeps the default */
+static uint64_t checkpoint_ms;      /* [storage] checkpoint_interval, 0 keeps 50 ms */
 static bool use_kek;                /* topics and files are encrypted; node 4 has its own KEK */
 static const uint8_t *count_kek;    /* the KEK that count_visit opens segment files with */
 static rr_server_t *srv[SLOTS];
@@ -180,7 +183,8 @@ static void make_config(int i)
 	}
 
 	g->txlog_file_bytes = 4096;
-	g->checkpoint_interval_ms = 50;
+	g->cluster_txlog_file_bytes = 4096;
+	g->checkpoint_interval_ms = checkpoint_ms != 0 ? checkpoint_ms : 50;
 	g->txlog_retain_bytes = 0;
 	g->ack_flush_interval_ms = 20;
 
@@ -659,14 +663,19 @@ static rr_status_t first_visit(const char *name, void *ctx)
 }
 
 /* The first index of the oldest log file of a node. */
-static unsigned long long first_log_index(int i)
+static unsigned long long first_group_index(int i, unsigned group)
 {
 	char dir[64];
 	unsigned long long first = 0;
 
-	snprintf(dir, sizeof(dir), ROOT "/n%d/txlog/1", i + 1);
+	snprintf(dir, sizeof(dir), ROOT "/n%d/txlog/%u", i + 1, group);
 	rr_dir_list(dir, first_visit, &first);
 	return first;
+}
+
+static unsigned long long first_log_index(int i)
+{
+	return first_group_index(i, 1);
 }
 
 static int start_all(void)
@@ -3249,16 +3258,180 @@ static int test_join_restart(void)
 	return 0;
 }
 
-/* Put a marker where a cut-short install leaves it. */
-static int plant_marker(void)
+/* Put a marker where a cut-short install of a group leaves it. */
+static int plant_marker(unsigned group)
 {
+	char path[64];
 	rr_file_t f;
 
-	CHECK(rr_file_open(ROOT "/n4/txlog/1/installing", RR_FILE_WRITE | RR_FILE_CREATE, &f) == RR_OK);
+	snprintf(path, sizeof(path), ROOT "/n4/txlog/%u/installing", group);
+	CHECK(rr_file_open(path, RR_FILE_WRITE | RR_FILE_CREATE, &f) == RR_OK);
 	CHECK(rr_file_pwrite(&f, "x", 1, 0) == RR_OK && rr_file_sync(&f) == RR_OK);
 	rr_file_close(&f);
 	return 0;
 }
+
+/* The saved state of one group of node 4 lists node 4, and its vote is not the one of a leader. */
+static int joiner_saved_itself(uint32_t group)
+{
+	char dir[64];
+	bool listed = false;
+	rr_meta_t m;
+
+	snprintf(dir, sizeof(dir), ROOT "/n4/txlog/%u", (unsigned) group);
+	CHECK(rr_meta_load(dir, group, &m) == RR_OK);
+
+	for (size_t i = 0; i < m.member_count; i++) {
+		listed = listed || m.members[i].id == (uint32_t) node_id_of(3);
+	}
+
+	uint64_t vote = m.voted_for;
+	uint64_t applied = m.applied_index;
+
+	rr_meta_free(&m);
+	CHECK(applied > 0);
+	CHECK(listed);
+	CHECK(vote == 0);
+	return 0;
+}
+
+#ifdef RR_TEST_HOOKS
+/* Change max_inflight_appends n times in the cluster group; the last value is last. */
+static int set_inflight(int cl, uint64_t n, uint64_t last)
+{
+	uint64_t index = 0;
+
+	for (uint64_t i = 0; i < n; i++) {
+		rr_setting_change_t c = {.key = RR_NET_SETTING_MAX_INFLIGHT_APPENDS,
+		                         .value = last + n - 1 - i};
+		uint8_t buf[RR_SETTING_PAYLOAD_BYTES];
+
+		CHECK(rr_setting_encode(&c, buf) == RR_OK);
+		CHECK(rr_server_test_propose_cluster(srv[cl], RR_TXLOG_SETTING, buf, sizeof(buf), &index) ==
+		      RR_OK);
+		CHECK(tick_all() == 0);
+	}
+
+	uint64_t end = now_ms() + 15000;
+
+	while (now_ms() < end && rr_server_cluster_applied_index(srv[cl]) < index) {
+		CHECK(tick_all() == 0);
+		sleep_ms(1);
+	}
+
+	CHECK(rr_server_cluster_applied_index(srv[cl]) >= index);
+	return 0;
+}
+
+/*
+ * A node joins after the cluster group deleted its old log: it gets the state by snapshot. What it
+ * saved before its first own checkpoint is enough to start again after a crash.
+ */
+static int test_join_cluster_snapshot(void)
+{
+	uint64_t last = 0;
+	size_t count = 0;
+	int leader = -1;
+
+	CHECK(new_ports() == 0);
+	checkpoint_ms = 3000;
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(create_small_topic(leader, "orders", &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+
+	for (uint8_t k = 1; k <= 60; k++) {
+		CHECK(commit_msg(leader, 1, k, 100u + k, &last) == 0);
+	}
+
+	CHECK(wait_applied(last, 15000) == 0);
+
+	checkpoint_ms = 3600000;
+	CHECK(make_joiner() == 0);
+	checkpoint_ms = 0;
+	CHECK(join_forming(3) == 0);
+
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0);
+	CHECK(set_inflight(cl, 200, 20) == 0);
+
+	uint64_t end = now_ms() + 20000;
+
+	while (now_ms() < end && first_group_index(cl, 0) <= 1) {
+		CHECK(tick_all() == 0);
+		sleep_ms(1);
+	}
+
+	/* The checkpoint is fresh, so the snapshot is older than the entry that adds node 4. */
+	CHECK(first_group_index(cl, 0) > 1);
+	CHECK(rr_server_member_add(srv[cl], node_id_of(3), "127.0.0.1", ports[3], true) == RR_OK);
+	end = now_ms() + 30000;
+
+	while (now_ms() < end &&
+	       (rr_server_cluster_applied_index(srv[3]) == 0 || rr_server_applied_index(srv[3]) == 0)) {
+		CHECK(tick_all() == 0);
+	}
+
+	CHECK(first_group_index(3, 0) > 1);
+	CHECK(joiner_saved_itself(0) == 0);
+
+	/* It follows the log after the snapshot, and keeps the state after a restart of every node. */
+	CHECK(set_inflight(cl, 1, 33) == 0);
+	last = rr_server_cluster_applied_index(srv[cl]);
+	end = now_ms() + 30000;
+
+	while (now_ms() < end && rr_server_cluster_applied_index(srv[3]) < last) {
+		CHECK(tick_all() == 0);
+		sleep_ms(1);
+	}
+
+	CHECK(rr_server_cluster_applied_index(srv[3]) >= last);
+	CHECK(voting_of(3, node_id_of(3), &count) == 0 && count == 4);
+
+	for (int i = 0; i < SLOTS; i++) {
+		rr_server_destroy(srv[i]);
+		srv[i] = NULL;
+	}
+
+	for (int i = 0; i < SLOTS; i++) {
+		char dir[64];
+		uint64_t value = 0;
+		rr_meta_t m;
+
+		snprintf(dir, sizeof(dir), ROOT "/n%d/txlog/0", i + 1);
+		CHECK(rr_meta_load(dir, 0, &m) == RR_OK);
+
+		for (size_t k = 0; k < m.setting_count; k++) {
+			value = m.settings[k].key == RR_NET_SETTING_MAX_INFLIGHT_APPENDS ? m.settings[k].value
+			                                                                 : value;
+		}
+
+		CHECK(m.applied_index >= last && m.member_count == 4 && value == 33);
+		rr_meta_free(&m);
+	}
+
+	/* A cut-short install of the cluster group wipes that group only: the topics stay. */
+	CHECK(plant_marker(0) == 0);
+
+	for (int i = 0; i < SLOTS; i++) {
+		CHECK(rr_server_create(&cfgs[i], &srv[i]) == RR_OK);
+	}
+
+	CHECK(rr_server_cluster_applied_index(srv[3]) == 0);
+	CHECK(same_topic_files(0, 3, "orders") == 0);
+	CHECK(all_have_topic("orders", 1) == 0);
+	end = now_ms() + 30000;
+
+	while (now_ms() < end && rr_server_cluster_applied_index(srv[3]) < last) {
+		CHECK(tick_all() == 0);
+		sleep_ms(1);
+	}
+
+	CHECK(rr_server_cluster_applied_index(srv[3]) >= last);
+	return 0;
+}
+#endif
 
 /*
  * The transfer is cut or replaced and the joiner stays clean: a node stopped in the middle of a
@@ -3339,14 +3512,17 @@ static int test_join_interrupted(void)
 	CHECK(feed_ops(srv[3], b, len_b) == RR_OK);
 	CHECK(rr_server_snapshot_load(srv[3], index_b, term_b, members, RR_CONSENSUS_MEMBERS_MAX,
 	                              &count) == RR_OK);
-	CHECK(count == NODES && rr_server_checkpoint_index(srv[3]) == index_b);
+
+	/* The three founders of the snapshot, and the row of this node. */
+	CHECK(count == NODES + 1 && rr_server_checkpoint_index(srv[3]) == index_b);
+	CHECK(joiner_saved_itself(1) == 0);
 	CHECK(node_records(3, &records) == 0 && node_records(leader, &expect) == 0);
 	CHECK(records == expect && records == 80);
 	CHECK(same_topic_files(leader, 3, "orders") == 0);
 
 	/* The node stopped after the install, before the marker was deleted: wiped at the start. */
 	stop_joiner();
-	CHECK(plant_marker() == 0);
+	CHECK(plant_marker(1) == 0);
 	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
 	CHECK(joiner_empty() == 0);
 	CHECK(rr_path_kind(ROOT "/n4/topics/orders", &kind) == RR_ERR_NOT_FOUND);
@@ -3586,6 +3762,16 @@ int main(void)
 
 			clean_nodes();
 			rc = test_cluster_cut();
+		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_join_cluster_snapshot();
 		}
 #endif
 

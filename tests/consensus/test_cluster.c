@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "ratchet/consensus/consensus.h"
@@ -68,6 +69,8 @@ typedef struct node {
 	uint64_t snap_index;         /* the snapshot index of the last call */
 	size_t waits;                /* calls of wait_synced */
 	int hold_sync;               /* the writer is slow: synced does not move */
+	uint64_t gone_below;         /* the log files below this index are deleted */
+	size_t gone_reads;           /* reads of a deleted entry */
 	int down;
 	uint8_t stop_tag;  /* the apply switches itself off after this tag, 0 for never */
 	size_t snap_total; /* the size of the snapshot stream that this node serves, 0 for none */
@@ -251,6 +254,15 @@ static rr_status_t op_read(void *ctx, uint64_t first, uint32_t max_entries, uint
 {
 	node_t *n = ctx;
 	uint64_t bytes = 0;
+
+	if (first != 0 && first < n->gone_below) {
+		if (++n->gone_reads > 100000) {
+			fprintf(stderr, "FAIL the leader reads a deleted entry for ever\n");
+			exit(1);
+		}
+
+		return RR_ERR_NOT_FOUND;
+	}
 
 	if (first == 0 || first > n->log_n) {
 		return RR_ERR_NOT_FOUND;
@@ -951,6 +963,46 @@ static int test_lagging_follower_reads_the_log(void)
 	CHECK(s->max_append_bytes <= 200);
 	CHECK(s->append_msgs > 10);
 	CHECK(same_applied(s, l, lag) == 0);
+
+	sim_free(s);
+
+	return mem_clean();
+}
+
+/* The log files are deleted before consensus knows the new floor: the leader goes on. */
+static int test_deleted_entry_is_not_sent(void)
+{
+	sim_t *s = &g_sim;
+
+	memset(s, 0, sizeof(*s));
+
+	for (int32_t id = 1; id <= NODES; id++) {
+		CHECK(node_start(s, id, 256, 200) == 0);
+	}
+
+	CHECK(sim_run(s, 10000) == 0);
+
+	node_t *l = leader_of(s);
+
+	CHECK(l != NULL);
+
+	node_t *lag = &s->nodes[l->id % NODES];
+
+	lag->down = 1;
+
+	for (uint8_t t = 1; t <= 40; t++) {
+		CHECK(propose_tag(l, t) == 0);
+	}
+
+	CHECK(sim_run(s, 1000) == 0);
+	l->gone_below = 30;
+	lag->down = 0;
+	CHECK(sim_run(s, 100) == 0);
+	CHECK(l->gone_reads > 0 && lag->applied_n == 1);
+
+	l->gone_below = 0;
+	CHECK(sim_run(s, 6000) == 0);
+	CHECK(same_applied(s, leader_of(s), lag) == 0);
 
 	sim_free(s);
 
@@ -1823,7 +1875,8 @@ int main(void)
 	         test_readd_replays_removal() | test_genuine_removal_stops() | test_inflight_limit() |
 	         test_inflight_limit_changes() | test_leader_alive_holds_off_election() |
 	         test_follower_replies_after_sync() | test_membership() | test_not_electable() |
-	         test_learner_never_leads() | test_apply_disabled();
+	         test_learner_never_leads() | test_apply_disabled() |
+	         test_deleted_entry_is_not_sent();
 
 	if (rc == 0) {
 		puts("cluster ok");

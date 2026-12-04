@@ -1,6 +1,7 @@
 #include <stdio.h>
 
 #include "ratchet/core/log.h"
+#include "server_snapshot_internal.h"
 #include "server_state_internal.h"
 
 rr_status_t rr_server_cluster_open(struct rr_server *srv)
@@ -16,6 +17,22 @@ rr_status_t rr_server_cluster_open(struct rr_server *srv)
 		return RR_ERR_INVALID;
 	}
 
+	rr_snapshot_install_cfg_t icfg;
+	char staging[1024];
+	bool wiped = false;
+	rr_status_t st = rr_srvsnap_install_cfg(g, &icfg, staging, sizeof(staging));
+
+	if (st == RR_OK) {
+		st = rr_snapshot_install_recover(&icfg, &wiped);
+	}
+
+	if (st != RR_OK) {
+		RR_LOG_ERROR("cannot clean up a cut-short snapshot install of the cluster group, status %d "
+		             "(txlog_dir = %s)",
+		             (int) st, srv->cfg.global.txlog_dir);
+		return st;
+	}
+
 	rr_txlog_config_t lcfg = {0};
 
 	lcfg.dir = g->dir;
@@ -23,7 +40,7 @@ rr_status_t rr_server_cluster_open(struct rr_server *srv)
 	lcfg.file_bytes = srv->cfg.global.cluster_txlog_file_bytes;
 	lcfg.kek = srv->has_kek ? srv->kek : NULL;
 
-	rr_status_t st = rr_txlog_open(&lcfg, &g->log);
+	st = rr_txlog_open(&lcfg, &g->log);
 
 	if (st != RR_OK) {
 		RR_LOG_ERROR("cannot open the cluster group log, status %d (txlog_dir = %s)", (int) st,
@@ -58,6 +75,93 @@ rr_status_t rr_server_cluster_open(struct rr_server *srv)
 	return st;
 }
 
+rr_status_t rr_server_cluster_install(struct rr_server *srv, const char *staging, uint64_t index,
+                                      uint64_t term, rr_consensus_member_t *members, size_t max,
+                                      size_t *count)
+{
+	rr_server_group_t *g = &srv->cluster;
+	uint64_t frame_bytes = srv->cfg.global.max_frame_bytes;
+	rr_snapshot_install_cfg_t ic;
+	char own[1024];
+	rr_status_t st = rr_srvsnap_install_cfg(g, &ic, own, sizeof(own));
+
+	if (st != RR_OK || g->log == NULL || g->flusher == NULL) {
+		return RR_ERR_INVALID;
+	}
+
+	ic.staging = staging;
+
+	/* From here the old state is gone: a failure leaves a node that cannot run. */
+	rr_flusher_stop(g->flusher);
+	g->flusher = NULL;
+	rr_replay_result_free(&g->replay);
+	rr_txlog_close(g->log);
+	g->log = NULL;
+	st = rr_snapshot_install(&ic, index, term);
+
+	if (st == RR_OK) {
+		st = rr_server_cluster_open(srv);
+	}
+
+	/* The network keeps the frame size that it started with. */
+	srv->cfg.global.max_frame_bytes = frame_bytes;
+
+	if (st == RR_OK && g->replay.meta.applied_index != index) {
+		st = RR_ERR_CORRUPT;
+	}
+
+	if (st == RR_OK) {
+		st = rr_srvsnap_restart_writer(g);
+	}
+
+	if (st != RR_OK) {
+		RR_LOG_ERROR("the cluster group snapshot at index %llu could not be installed, status %d "
+		             "(txlog_dir = %s)",
+		             (unsigned long long) index, (int) st, srv->cfg.global.txlog_dir);
+
+		return st;
+	}
+
+	rr_server_settings_live(srv);
+	rr_srvsnap_members(&g->replay.meta, members, max, count);
+
+	return RR_OK;
+}
+
+rr_status_t rr_server_cluster_checkpoint(struct rr_server *srv)
+{
+	rr_server_group_t *g = &srv->cluster;
+	rr_status_t st = rr_apply_checkpoint(g->replay.apply, &g->replay.meta);
+
+	rr_server_capture_group(g);
+
+	if (st == RR_OK) {
+		st = rr_meta_save(g->dir, &g->replay.meta);
+	}
+
+	if (st != RR_OK) {
+		RR_LOG_ERROR("cannot save the state of the cluster group, status %d (txlog_dir = %s)",
+		             (int) st, srv->cfg.global.txlog_dir);
+
+		return st;
+	}
+
+	uint64_t index = g->replay.meta.applied_index;
+
+	if (g->consensus == NULL || index == 0 || index != rr_consensus_applied_index(g->consensus)) {
+		return RR_OK;
+	}
+
+	st = rr_consensus_set_snapshot(g->consensus, index, rr_consensus_applied_term(g->consensus));
+
+	if (st != RR_OK) {
+		RR_LOG_WARN("cannot set the snapshot index %llu of the cluster group, status %d",
+		            (unsigned long long) index, (int) st);
+	}
+
+	return RR_OK;
+}
+
 void rr_server_cluster_stop(struct rr_server *srv)
 {
 	rr_server_group_t *g = &srv->cluster;
@@ -79,13 +183,9 @@ void rr_server_cluster_close(struct rr_server *srv)
 		return;
 	}
 
-	rr_status_t st = rr_meta_save(g->dir, &g->replay.meta);
+	rr_status_t st = rr_server_cluster_checkpoint(srv);
 
-	if (st != RR_OK) {
-		RR_LOG_ERROR("cannot save the state of the cluster group, status %d (txlog_dir = %s)",
-		             (int) st, srv->cfg.global.txlog_dir);
-	}
-
+	RR_UNUSED(st);
 	rr_replay_result_free(&g->replay);
 	rr_txlog_close(g->log);
 	g->log = NULL;

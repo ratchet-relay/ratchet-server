@@ -101,6 +101,25 @@ typedef struct rr_server_group {
 	rr_replay_result_t replay; /* the apply step and the saved state */
 	rr_flusher_t *flusher;
 	rr_consensus_t *consensus;
+
+	/* The Raft thread sets these. compact_req is the one compaction request, owned by the flusher
+	 * while compact_busy is set. */
+	uint64_t last_compact_floor;
+	rr_flush_req_t compact_req;
+	_Atomic bool compact_busy;
+	/* The flusher stores the first index on disk after a delete. */
+	_Atomic uint64_t log_first_index;
+	uint64_t log_floor_set;    /* the floor last given to consensus */
+	bool compact_pinned;       /* a peer holds the delete floor below the checkpoint */
+	uint64_t compact_start_us; /* when the compaction was queued, 0 with no extension hooks */
+	int32_t compact_slowest;
+	uint64_t compact_lag; /* entries between that peer and the checkpoint */
+
+	struct rr_snapshot *snap; /* the held snapshot manifest, NULL when none. Raft thread */
+	uint64_t snap_retry_us;   /* no snapshot chunk is tried before this time, after a failure */
+	uint64_t snap_used_us;    /* when a chunk of the held manifest last went out */
+	struct rr_snapshot_recv *snap_recv; /* joiner: the stream being received. Raft thread */
+	uint64_t snap_refuse_us;            /* joiner: when a refusal was last logged */
 } rr_server_group_t;
 
 struct rr_server {
@@ -229,25 +248,8 @@ struct rr_server {
 	uint8_t *read_buf; /* the Raft thread reads old log entries into it */
 	uint32_t read_cap;
 
-	/* The Raft thread sets these. compact_req is the one compaction request, owned by the flusher
-	 * while compact_busy is set. */
-	uint64_t last_checkpoint_us; /* 0 until the first tick */
-	uint64_t last_compact_floor;
-	rr_flush_req_t compact_req;
-	_Atomic bool compact_busy;
-	/* The flusher stores the first index on disk after a delete. */
-	_Atomic uint64_t log_first_index;
-	uint64_t log_floor_set;   /* the floor last given to consensus */
-	struct rr_snapshot *snap; /* the held snapshot manifest, NULL when none. Raft thread */
-	uint64_t stage_index;     /* the checkpoint index of the newest staged extension files */
-	uint64_t snap_retry_us;   /* no snapshot chunk is tried before this time, after a failure */
-	uint64_t snap_used_us;    /* when a chunk of the held manifest last went out */
-	struct rr_snapshot_recv *snap_recv; /* joiner: the stream being received. Raft thread */
-	uint64_t snap_refuse_us;            /* joiner: when a refusal was last logged */
-	bool compact_pinned;                /* a peer holds the delete floor below the checkpoint */
-	uint64_t compact_start_us; /* when the compaction was queued, 0 with no extension hooks */
-	int32_t compact_slowest;
-	uint64_t compact_lag; /* entries between that peer and the checkpoint */
+	uint64_t last_checkpoint_us; /* Raft thread. 0 until the first tick */
+	uint64_t stage_index; /* the checkpoint index of the newest staged extension files */
 
 	/* The Raft loop sleeps on wake_cv. The flusher done callback and stop signal it. */
 	rr_mutex_t wake_mu;
@@ -327,6 +329,11 @@ rr_status_t rr_server_net_ensure(struct rr_server *srv);
 /* Copy the members of the group, as of the applied index, into the state that is saved. */
 void rr_server_capture_members(struct rr_server *srv);
 
+/* The same for one group. Does nothing without consensus or while the node is forming. */
+void rr_server_capture_group(rr_server_group_t *g);
+
+void rr_server_member_to_meta(const rr_consensus_member_t *in, rr_meta_member_t *out);
+
 /*
  * The cluster-wide settings (server_settings.c). Load sets srv->cfg.global from the saved settings
  * (the defaults when none are saved) and refuses a saved value that is out of range. Get reads the
@@ -364,6 +371,14 @@ rr_status_t rr_server_cluster_open(struct rr_server *srv);
 
 /* Start the consensus of the cluster group with the members of the data group. */
 rr_status_t rr_server_start_cluster_group(struct rr_server *srv);
+
+/* rr_server_snapshot_install for the cluster group: only its log and meta.mta are replaced. */
+rr_status_t rr_server_cluster_install(struct rr_server *srv, const char *staging, uint64_t index,
+                                      uint64_t term, rr_consensus_member_t *members, size_t max,
+                                      size_t *count);
+
+/* Save the state of the cluster group at its applied index, and offer it as its snapshot. */
+rr_status_t rr_server_cluster_checkpoint(struct rr_server *srv);
 
 /* Stop the flusher and consensus of the cluster group. Call before the request pool goes. */
 void rr_server_cluster_stop(struct rr_server *srv);

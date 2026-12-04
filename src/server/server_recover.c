@@ -26,7 +26,7 @@ rr_status_t rr_server_recover(struct rr_server *srv)
 	char staging[1024];
 	bool wiped = false;
 
-	st = rr_srvsnap_install_cfg(srv, &icfg, staging, sizeof(staging));
+	st = rr_srvsnap_install_cfg(&srv->data, &icfg, staging, sizeof(staging));
 
 	if (st == RR_OK) {
 		st = rr_snapshot_install_recover(&icfg, &wiped);

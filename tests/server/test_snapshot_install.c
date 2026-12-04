@@ -177,11 +177,47 @@ static int test_failure_and_wipe(void)
 	return 0;
 }
 
+/* A group with no topic files: the install and the wipe leave the topics and extensions alone. */
+static int test_group_without_files(void)
+{
+	rr_snapshot_install_cfg_t c = cfg();
+	bool wiped = false;
+
+	c.data_dir = NULL;
+	c.datadir = NULL;
+	CHECK(setup() == 0);
+	CHECK(rr_snapshot_install(&c, 100, 7) == RR_OK && !rr_snapshot_install_pending(&c));
+	CHECK(has(GROUP_DIR "/meta.mta", "new meta") && !exists(STAGING));
+	CHECK(has(DATA_DIR SEG, "old segment") && has(OLD_GLOBAL, "old global"));
+
+	CHECK(put(GROUP_DIR "/installing", "1") == 0);
+	CHECK(rr_snapshot_install_recover(&c, &wiped) == RR_OK && wiped);
+	CHECK(!exists(GROUP_DIR "/meta.mta") && !rr_snapshot_install_pending(&c));
+	CHECK(has(DATA_DIR SEG, "old segment") && has(OLD_GLOBAL, "old global"));
+
+	return 0;
+}
+
+/* A snapshot of a cluster with no topics, on a node that has no topic folder yet. */
+static int test_no_topics(void)
+{
+	rr_snapshot_install_cfg_t c = cfg();
+
+	wipe_root();
+	CHECK(put(STAGING "/meta.mta", "new meta") == 0);
+	CHECK(!exists(DATA_DIR));
+	CHECK(rr_snapshot_install(&c, 100, 7) == RR_OK);
+	CHECK(exists(DATA_DIR) && !rr_snapshot_install_pending(&c));
+
+	return 0;
+}
+
 int main(void)
 {
 	rr_log_set_level(RR_LOG_ERROR);
 
-	int rc = test_install() | test_no_meta() | test_failure_and_wipe();
+	int rc = test_install() | test_no_meta() | test_failure_and_wipe() |
+	         test_group_without_files() | test_no_topics();
 
 	wipe_root();
 

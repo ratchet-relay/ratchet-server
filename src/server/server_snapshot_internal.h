@@ -5,19 +5,38 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "ratchet/consensus/consensus.h"
 #include "ratchet/server/snapshot.h"
-
 #include "ratchet/server/snapshot_install.h"
+#include "ratchet/storage/metafile.h"
 
 struct rr_server;
+struct rr_server_group;
 
-/* Close the receiver and delete the staging folder. Safe when none is open. */
-void rr_srvsnap_recv_drop(struct rr_server *srv);
+/*
+ * The public snapshot calls (server.h, snapshot.h) for any group. Those of the cluster group carry
+ * only its meta.mta. Raft thread.
+ */
+rr_status_t rr_srvsnap_build(struct rr_server_group *g, rr_snapshot_t *out);
+rr_status_t rr_srvsnap_acquire(struct rr_server_group *g, const rr_snapshot_t **out);
+void rr_srvsnap_release(struct rr_server_group *g);
+rr_status_t rr_srvsnap_store(struct rr_server_group *g, uint64_t index, uint64_t offset,
+                             const uint8_t *data, size_t len, bool last);
+rr_status_t rr_srvsnap_load(struct rr_server_group *g, uint64_t index, uint64_t term,
+                            rr_consensus_member_t *members, size_t max, size_t *count);
 
-/* The install paths of this server. staging is a buffer of cap bytes that holds
- * <datadir>/snapshot-in. */
-rr_status_t rr_srvsnap_install_cfg(const struct rr_server *srv, rr_snapshot_install_cfg_t *out,
+/* Close the receiver and delete the staging folder of the group. Safe when none is open. */
+void rr_srvsnap_recv_drop(struct rr_server_group *g);
+
+/* The install paths of a group. staging is a buffer of cap bytes for the staging folder. */
+rr_status_t rr_srvsnap_install_cfg(const struct rr_server_group *g, rr_snapshot_install_cfg_t *out,
                                    char *staging, size_t cap);
+
+/* The member list that a checkpoint holds. */
+void rr_srvsnap_members(const rr_meta_t *m, rr_consensus_member_t *out, size_t max, size_t *count);
+
+/* After an install: take the log floor from the new log and start its flusher. */
+rr_status_t rr_srvsnap_restart_writer(struct rr_server_group *g);
 
 /* The bytes of the record that comes before the data of file f in the stream. */
 static inline uint64_t rr_srvsnap_record_len(const rr_snapshot_file_t *f)

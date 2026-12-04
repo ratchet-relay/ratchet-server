@@ -274,14 +274,14 @@ static rr_status_t add_topic(const struct rr_server *srv, rr_snapshot_t *s,
 	return st;
 }
 
-static rr_status_t read_meta_bytes(const struct rr_server *srv, rr_snapshot_t *s)
+static rr_status_t read_meta_bytes(const rr_server_group_t *g, rr_snapshot_t *s)
 {
 	char path[SNAP_PATH_MAX];
 	uint64_t size = 0;
 	size_t got = 0;
 	rr_file_t f;
 
-	if (snprintf(path, sizeof(path), "%s/meta.mta", srv->data.dir) >= (int) sizeof(path)) {
+	if (snprintf(path, sizeof(path), "%s/meta.mta", g->dir) >= (int) sizeof(path)) {
 		return RR_ERR_INVALID;
 	}
 
@@ -315,20 +315,21 @@ static rr_status_t read_meta_bytes(const struct rr_server *srv, rr_snapshot_t *s
 	return st;
 }
 
-rr_status_t rr_snapshot_build(rr_server_t *srv, rr_snapshot_t *out)
+rr_status_t rr_srvsnap_build(rr_server_group_t *g, rr_snapshot_t *out)
 {
+	bool has_files = g->id != RR_SERVER_CLUSTER_GROUP_ID;
 	rr_meta_t m;
 	rr_status_t st = RR_OK;
 
 	memset(out, 0, sizeof(*out));
-	out->index = rr_consensus_snapshot_index(srv->data.consensus);
-	out->term = rr_consensus_snapshot_term(srv->data.consensus);
+	out->index = rr_consensus_snapshot_index(g->consensus);
+	out->term = rr_consensus_snapshot_term(g->consensus);
 
 	if (out->index == 0 || out->term == 0) {
 		return RR_ERR_NOT_FOUND;
 	}
 
-	st = rr_meta_load(srv->data.dir, srv->data.replay.meta.group_id, &m);
+	st = rr_meta_load(g->dir, g->id, &m);
 
 	if (st == RR_OK && m.applied_index != out->index) {
 		RR_LOG_ERROR("snapshot: meta.mta is at index %llu, the snapshot index is %llu",
@@ -338,16 +339,16 @@ rr_status_t rr_snapshot_build(rr_server_t *srv, rr_snapshot_t *out)
 
 	if (st == RR_OK) {
 		out->group_id = m.group_id;
-		st = read_meta_bytes(srv, out);
+		st = read_meta_bytes(g, out);
 		out->stream_len = RR_SNAPSHOT_HEAD_BYTES + out->meta_len;
 	}
 
-	for (size_t i = 0; i < m.topic_count && st == RR_OK; i++) {
-		st = add_topic(srv, out, &m.topics[i]);
+	for (size_t i = 0; has_files && i < m.topic_count && st == RR_OK; i++) {
+		st = add_topic(g->srv, out, &m.topics[i]);
 	}
 
-	if (st == RR_OK) {
-		st = rr_srvsnap_stage_add(srv, out);
+	if (st == RR_OK && has_files) {
+		st = rr_srvsnap_stage_add(g->srv, out);
 	}
 
 	rr_meta_free(&m);
@@ -357,6 +358,11 @@ rr_status_t rr_snapshot_build(rr_server_t *srv, rr_snapshot_t *out)
 	}
 
 	return st;
+}
+
+rr_status_t rr_snapshot_build(rr_server_t *srv, rr_snapshot_t *out)
+{
+	return rr_srvsnap_build(&srv->data, out);
 }
 
 void rr_snapshot_free(rr_snapshot_t *s)
@@ -376,26 +382,26 @@ const char *rr_snapshot_file_name(const rr_snapshot_t *s, size_t i)
 	return s->names + s->files[i].name_off;
 }
 
-rr_status_t rr_snapshot_acquire(rr_server_t *srv, const rr_snapshot_t **out)
+rr_status_t rr_srvsnap_acquire(rr_server_group_t *g, const rr_snapshot_t **out)
 {
 	uint64_t now = 0;
 
 	if (rr_clock_monotonic_us(&now) == RR_OK) {
-		srv->snap_used_us = now;
+		g->snap_used_us = now;
 	}
 
-	if (srv->snap != NULL && srv->snap->index != rr_consensus_snapshot_index(srv->data.consensus)) {
-		rr_snapshot_release(srv);
+	if (g->snap != NULL && g->snap->index != rr_consensus_snapshot_index(g->consensus)) {
+		rr_srvsnap_release(g);
 	}
 
-	if (srv->snap == NULL) {
+	if (g->snap == NULL) {
 		rr_snapshot_t *s = RR_NEW(RR_MEM_SNAPSHOT, rr_snapshot_t);
 
 		if (s == NULL) {
 			return RR_ERR_NOMEM;
 		}
 
-		rr_status_t st = rr_snapshot_build(srv, s);
+		rr_status_t st = rr_srvsnap_build(g, s);
 
 		if (st != RR_OK) {
 			rr_free(s);
@@ -403,39 +409,49 @@ rr_status_t rr_snapshot_acquire(rr_server_t *srv, const rr_snapshot_t **out)
 			return st;
 		}
 
-		srv->snap = s;
+		g->snap = s;
 	}
 
-	*out = srv->snap;
+	*out = g->snap;
 
 	return RR_OK;
 }
 
+void rr_srvsnap_release(rr_server_group_t *g)
+{
+	if (g->snap != NULL) {
+		rr_snapshot_free(g->snap);
+		rr_free(g->snap);
+		g->snap = NULL;
+		rr_srvsnap_stage_clean(g->srv);
+	}
+}
+
+rr_status_t rr_snapshot_acquire(rr_server_t *srv, const rr_snapshot_t **out)
+{
+	return rr_srvsnap_acquire(&srv->data, out);
+}
+
 void rr_snapshot_release(rr_server_t *srv)
 {
-	if (srv->snap != NULL) {
-		rr_snapshot_free(srv->snap);
-		rr_free(srv->snap);
-		srv->snap = NULL;
-		rr_srvsnap_stage_clean(srv);
-	}
+	rr_srvsnap_release(&srv->data);
 }
 
 bool rr_srvsnap_pinned(const struct rr_server *srv, const char *topic, uint32_t part, uint64_t base)
 {
 	char rel[SNAP_PATH_MAX];
 
-	if (srv->snap == NULL || rr_segment_file_path(topic, part, base, rel, sizeof(rel)) != RR_OK) {
+	if (srv->data.snap == NULL || rr_segment_file_path(topic, part, base, rel, sizeof(rel)) != RR_OK) {
 		return false;
 	}
 
 	size_t len = strlen(rel);
 
-	for (size_t i = 0; i < srv->snap->file_count; i++) {
-		const rr_snapshot_file_t *f = &srv->snap->files[i];
+	for (size_t i = 0; i < srv->data.snap->file_count; i++) {
+		const rr_snapshot_file_t *f = &srv->data.snap->files[i];
 
 		if ((f->flags & RR_SNAPSHOT_FILE_STAGED) == 0 && f->name_len == len &&
-		    memcmp(rr_snapshot_file_name(srv->snap, i), rel, len) == 0) {
+		    memcmp(rr_snapshot_file_name(srv->data.snap, i), rel, len) == 0) {
 			return true;
 		}
 	}

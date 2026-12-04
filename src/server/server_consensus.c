@@ -167,8 +167,21 @@ static rr_status_t build_members(struct rr_server *srv, rr_consensus_member_t *o
 	return RR_OK;
 }
 
-static void capture_group(rr_server_group_t *g)
+void rr_server_member_to_meta(const rr_consensus_member_t *in, rr_meta_member_t *out)
 {
+	out->id = (uint32_t) in->id;
+	out->voting = in->voting;
+	out->read_only = in->read_only;
+	out->port = in->port;
+	memcpy(out->host, in->host, sizeof(out->host));
+}
+
+void rr_server_capture_group(rr_server_group_t *g)
+{
+	if (g->consensus == NULL || g->srv->forming) {
+		return;
+	}
+
 	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
 	rr_meta_t *m = &g->replay.meta;
 	size_t n = rr_consensus_members(g->consensus, members, RR_CONSENSUS_MEMBERS_MAX);
@@ -180,25 +193,14 @@ static void capture_group(rr_server_group_t *g)
 	m->member_count = n;
 
 	for (size_t i = 0; i < n; i++) {
-		m->members[i].id = (uint32_t) members[i].id;
-		m->members[i].voting = members[i].voting;
-		m->members[i].read_only = members[i].read_only;
-		m->members[i].port = members[i].port;
-		memcpy(m->members[i].host, members[i].host, sizeof(m->members[i].host));
+		rr_server_member_to_meta(&members[i], &m->members[i]);
 	}
 }
 
 void rr_server_capture_members(struct rr_server *srv)
 {
-	if (srv->data.consensus == NULL || srv->forming) {
-		return;
-	}
-
-	capture_group(&srv->data);
-
-	if (srv->cluster.consensus != NULL) {
-		capture_group(&srv->cluster);
-	}
+	rr_server_capture_group(&srv->data);
+	rr_server_capture_group(&srv->cluster);
 }
 
 /* Create, load and start the consensus of one group, then start its log flusher. */
@@ -237,7 +239,9 @@ static rr_status_t start_group(rr_server_group_t *g, const rr_consensus_member_t
 		return st;
 	}
 
-	rr_consensus_set_log_floor(g->consensus, rr_txlog_first_index(g->log));
+	g->log_floor_set = rr_txlog_first_index(g->log);
+	atomic_store(&g->log_first_index, g->log_floor_set);
+	rr_consensus_set_log_floor(g->consensus, g->log_floor_set);
 
 	rr_flusher_config_t fcfg = {0};
 
@@ -267,16 +271,8 @@ rr_status_t rr_server_start_consensus(struct rr_server *srv)
 	}
 
 	rr_server_floor_warn(srv->cfg.global.min_voters, rr_server_voter_count(members, member_count));
-	st = start_group(&srv->data, members, member_count);
 
-	if (st != RR_OK) {
-		return st;
-	}
-
-	srv->log_floor_set = rr_txlog_first_index(srv->data.log);
-	atomic_store(&srv->log_first_index, srv->log_floor_set);
-
-	return RR_OK;
+	return start_group(&srv->data, members, member_count);
 }
 
 rr_status_t rr_server_start_cluster_group(struct rr_server *srv)

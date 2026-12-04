@@ -221,7 +221,7 @@ rr_status_t rr_snapshot_install(const rr_snapshot_install_cfg_t *cfg, uint64_t i
 		st = join(ext_from, cfg->staging, "extensions");
 	}
 
-	if (st == RR_OK) {
+	if (st == RR_OK && cfg->data_dir != NULL) {
 		st = join(ext_to, cfg->datadir, "extensions");
 	}
 
@@ -269,11 +269,16 @@ rr_status_t rr_snapshot_install(const rr_snapshot_install_cfg_t *cfg, uint64_t i
 		st = rr_txlog_install(&lcfg, index, term);
 	}
 
-	if (st == RR_OK) {
+	/* A snapshot with no topics has no folder to move, and the sync below needs data_dir. */
+	if (st == RR_OK && cfg->data_dir != NULL) {
+		st = rr_dir_create_all(cfg->data_dir);
+	}
+
+	if (st == RR_OK && cfg->data_dir != NULL) {
 		st = move_all(topics, cfg->data_dir);
 	}
 
-	if (st == RR_OK) {
+	if (st == RR_OK && cfg->data_dir != NULL) {
 		st = move_all(ext_from, ext_to);
 	}
 
@@ -281,17 +286,17 @@ rr_status_t rr_snapshot_install(const rr_snapshot_install_cfg_t *cfg, uint64_t i
 		st = rr_dir_sync(cfg->group_dir);
 	}
 
-	if (st == RR_OK) {
+	if (st == RR_OK && cfg->data_dir != NULL) {
 		st = rr_dir_sync(cfg->data_dir);
 	}
 
-	if (st == RR_OK && rr_path_kind(ext_to, &kind) == RR_OK) {
+	if (st == RR_OK && cfg->data_dir != NULL && rr_path_kind(ext_to, &kind) == RR_OK) {
 		st = rr_dir_sync(ext_to);
 	}
 
 	if (st != RR_OK) {
 		RR_LOG_ERROR("snapshot install failed, status %d (group_dir = %s, data_dir = %s)", (int) st,
-		             cfg->group_dir, cfg->data_dir);
+		             cfg->group_dir, cfg->data_dir != NULL ? cfg->data_dir : "none");
 
 		return st;
 	}
@@ -314,16 +319,21 @@ rr_status_t rr_snapshot_install_recover(const rr_snapshot_install_cfg_t *cfg, bo
 		return RR_OK;
 	}
 
-	if (join(ext, cfg->datadir, "extensions") != RR_OK || marker_path(cfg, marker) != RR_OK ||
+	if ((cfg->data_dir != NULL && join(ext, cfg->datadir, "extensions") != RR_OK) ||
+	    marker_path(cfg, marker) != RR_OK ||
 	    snprintf(staging, sizeof(staging), "%s", cfg->staging) >= (int) sizeof(staging)) {
 		return RR_ERR_INVALID;
 	}
 
-	RR_LOG_WARN("a snapshot install was cut short: the node is wiped and joins again "
+	RR_LOG_WARN("a snapshot install was cut short: the group is wiped and joins again "
 	            "(group_dir = %s, data_dir = %s)",
-	            cfg->group_dir, cfg->data_dir);
-	sweep_dir(cfg->data_dir, NULL, true);
-	rr_srvsnap_remove_tree(ext);
+	            cfg->group_dir, cfg->data_dir != NULL ? cfg->data_dir : "none");
+
+	if (cfg->data_dir != NULL) {
+		sweep_dir(cfg->data_dir, NULL, true);
+		rr_srvsnap_remove_tree(ext);
+	}
+
 	rr_srvsnap_remove_tree(staging);
 	sweep_dir(cfg->group_dir, MARKER, false);
 	(void) rr_dir_sync(cfg->group_dir);

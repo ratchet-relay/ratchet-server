@@ -104,7 +104,7 @@ void rr_snapshot_recv_wipe(const char *dir)
 rr_status_t rr_snapshot_recv_open(const char *dir, uint32_t group_id, const uint8_t *kek,
                                   rr_snapshot_recv_t **out)
 {
-	if (dir == NULL || dir[0] == '\0' || strlen(dir) > RR_SNAPSHOT_RECV_DIR_MAX || group_id == 0) {
+	if (dir == NULL || dir[0] == '\0' || strlen(dir) > RR_SNAPSHOT_RECV_DIR_MAX) {
 		return RR_ERR_INVALID;
 	}
 
