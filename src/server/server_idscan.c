@@ -16,7 +16,8 @@ rr_status_t rr_server_write_id_index(void *ctx, const rr_topic_def_t *def, uint3
                                      uint64_t base_offset, rr_idindex_entry_t *entries, size_t n,
                                      rr_idindex_t **out)
 {
-	struct rr_server *srv = ctx;
+	rr_server_group_t *g = ctx;
+	struct rr_server *srv = g->srv;
 	const uint8_t *kek = def->encrypted ? srv->kek : NULL;
 	char dir[TOPIC_PATH_MAX];
 	char path[TOPIC_PATH_MAX];
@@ -33,7 +34,7 @@ rr_status_t rr_server_write_id_index(void *ctx, const rr_topic_def_t *def, uint3
 
 	if (st == RR_OK) {
 		rr_idindex_config_t cfg = {.path = path,
-		                           .group_id = RR_SERVER_GROUP_ID,
+		                           .group_id = g->id,
 		                           .topic_id = def->topic_id,
 		                           .partition = part,
 		                           .base_offset = base_offset,
@@ -128,9 +129,10 @@ static rr_status_t scan_file(const char *path, const uint8_t *kek, uint64_t firs
 
 /* Open the index of a sealed file. A missing or damaged index is rebuilt from the whole segment:
  * the probe hides entries that replay has not reached, and a cut here would stay on disk. */
-static rr_status_t sealed_index(struct rr_server *srv, const rr_topic_def_t *def, const char *dir,
+static rr_status_t sealed_index(rr_server_group_t *g, const rr_topic_def_t *def, const char *dir,
                                 uint32_t part, uint64_t base, uint64_t first, rr_idindex_t **out)
 {
+	struct rr_server *srv = g->srv;
 	const uint8_t *kek = def->encrypted ? srv->kek : NULL;
 	char seg_path[TOPIC_PATH_MAX];
 	char idx_path[TOPIC_PATH_MAX];
@@ -175,7 +177,7 @@ static rr_status_t sealed_index(struct rr_server *srv, const rr_topic_def_t *def
 	}
 
 	if (st == RR_OK) {
-		st = rr_server_write_id_index(srv, def, part, base, c.list, c.count, out);
+		st = rr_server_write_id_index(g, def, part, base, c.list, c.count, out);
 	}
 
 	rr_free(c.list);
@@ -185,7 +187,8 @@ static rr_status_t sealed_index(struct rr_server *srv, const rr_topic_def_t *def
 rr_status_t rr_server_scan_ids(void *ctx, const rr_topic_def_t *def, uint64_t first_seq,
                                uint64_t end_seq, const rr_apply_id_sink_t *sink)
 {
-	struct rr_server *srv = ctx;
+	rr_server_group_t *g = ctx;
+	struct rr_server *srv = g->srv;
 	const uint8_t *kek = def->encrypted ? srv->kek : NULL;
 	char dir[TOPIC_PATH_MAX];
 	rr_status_t st = rr_server_topic_dir(srv, def->name, dir, sizeof(dir));
@@ -202,7 +205,7 @@ rr_status_t rr_server_scan_ids(void *ctx, const rr_topic_def_t *def, uint64_t fi
 			if (i + 1 < count) {
 				rr_idindex_t *ix = NULL;
 
-				st = sealed_index(srv, def, dir, part, bases[i], first_seq, &ix);
+				st = sealed_index(g, def, dir, part, bases[i], first_seq, &ix);
 
 				if (st == RR_OK && rr_idindex_count(ix) > 0 &&
 				    rr_idindex_max_seq(ix) >= first_seq) {

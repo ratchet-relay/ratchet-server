@@ -13,7 +13,7 @@ void rr_srvheard_note(struct rr_server *srv, int32_t from)
 	}
 
 	if (from == rr_consensus_leader_id(srv->data.consensus)) {
-		srv->leader_heard_us = now;
+		srv->data.leader_heard_us = now;
 	}
 
 	for (size_t i = 0; i < srv->heard_count; i++) {
@@ -31,10 +31,10 @@ void rr_srvheard_note(struct rr_server *srv, int32_t from)
 }
 
 /* True when this node and the voters heard within the window are a majority of the voters. */
-static bool majority_heard(const struct rr_server *srv, uint64_t now, uint64_t window_us)
+static bool majority_heard(const rr_server_group_t *g, uint64_t now, uint64_t window_us)
 {
 	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
-	size_t count = rr_consensus_members(srv->data.consensus, members, RR_CONSENSUS_MEMBERS_MAX);
+	size_t count = rr_consensus_members(g->consensus, members, RR_CONSENSUS_MEMBERS_MAX);
 	size_t voters = 0;
 	size_t alive = 0;
 
@@ -45,13 +45,13 @@ static bool majority_heard(const struct rr_server *srv, uint64_t now, uint64_t w
 
 		voters++;
 
-		if (members[i].id == (int32_t) srv->cfg.global.node_id) {
+		if (members[i].id == (int32_t) g->srv->cfg.global.node_id) {
 			alive++;
 			continue;
 		}
 
-		for (size_t j = 0; j < srv->heard_count; j++) {
-			if (srv->heard[j].id == members[i].id && now - srv->heard[j].us <= window_us) {
+		for (size_t j = 0; j < g->srv->heard_count; j++) {
+			if (g->srv->heard[j].id == members[i].id && now - g->srv->heard[j].us <= window_us) {
 				alive++;
 				break;
 			}
@@ -62,17 +62,17 @@ static bool majority_heard(const struct rr_server *srv, uint64_t now, uint64_t w
 }
 
 /* True for a non-voting node that knows no leader: it was not added to a group yet. */
-static bool waiting_to_join(const struct rr_server *srv)
+static bool waiting_to_join(const rr_server_group_t *g)
 {
-	if (rr_consensus_leader_id(srv->data.consensus) >= 0) {
+	if (rr_consensus_leader_id(g->consensus) >= 0) {
 		return false;
 	}
 
 	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
-	size_t count = rr_consensus_members(srv->data.consensus, members, RR_CONSENSUS_MEMBERS_MAX);
+	size_t count = rr_consensus_members(g->consensus, members, RR_CONSENSUS_MEMBERS_MAX);
 
 	for (size_t i = 0; i < count && i < RR_CONSENSUS_MEMBERS_MAX; i++) {
-		if (members[i].id == (int32_t) srv->cfg.global.node_id) {
+		if (members[i].id == (int32_t) g->srv->cfg.global.node_id) {
 			return !members[i].voting;
 		}
 	}
@@ -80,7 +80,7 @@ static bool waiting_to_join(const struct rr_server *srv)
 	return false;
 }
 
-void rr_srvlease_fence_check(struct rr_server *srv)
+void rr_srvlease_fence_check(rr_server_group_t *g)
 {
 	uint64_t now = 0;
 
@@ -88,40 +88,40 @@ void rr_srvlease_fence_check(struct rr_server *srv)
 		return;
 	}
 
-	uint64_t window_us = srv->cfg.global.owner_timeout_ms * 1000ull;
+	uint64_t window_us = g->srv->cfg.global.owner_timeout_ms * 1000ull;
 	bool fenced = false;
 
-	if (rr_consensus_is_leader(srv->data.consensus)) {
-		srv->leader_heard_us = now;
-		fenced = !majority_heard(srv, now, window_us);
+	if (rr_consensus_is_leader(g->consensus)) {
+		g->leader_heard_us = now;
+		fenced = !majority_heard(g, now, window_us);
 	} else {
-		if (srv->leader_heard_us == 0) {
-			srv->leader_heard_us = now;
+		if (g->leader_heard_us == 0) {
+			g->leader_heard_us = now;
 		}
 
-		fenced = now - srv->leader_heard_us > window_us;
+		fenced = now - g->leader_heard_us > window_us;
 	}
 
-	if (fenced == srv->lease_fenced) {
+	if (fenced == g->lease_fenced) {
 		return;
 	}
 
-	srv->lease_fenced = fenced;
-	srv->sub_reconcile = true;
+	g->lease_fenced = fenced;
+	g->sub_reconcile = true;
 
-	if (fenced && srv->forming) {
+	if (fenced && g->srv->forming) {
 		RR_LOG_WARN("forming: run rr_cluster start-cluster to found the cluster "
 		            "(owner_timeout = %llu ms)",
-		            (unsigned long long) srv->cfg.global.owner_timeout_ms);
-	} else if (fenced && waiting_to_join(srv)) {
+		            (unsigned long long) g->srv->cfg.global.owner_timeout_ms);
+	} else if (fenced && waiting_to_join(g)) {
 		RR_LOG_WARN("waiting to be added: run rr_cluster add-node --node=HOST:PORT on the leader "
 		            "(owner_timeout = %llu ms)",
-		            (unsigned long long) srv->cfg.global.owner_timeout_ms);
+		            (unsigned long long) g->srv->cfg.global.owner_timeout_ms);
 	} else if (fenced) {
 		RR_LOG_WARN("no contact with the group, consumers stop (owner_timeout = %llu ms)",
-		            (unsigned long long) srv->cfg.global.owner_timeout_ms);
+		            (unsigned long long) g->srv->cfg.global.owner_timeout_ms);
 	} else {
-		srv->lease_flush_us = 0;
+		g->lease_flush_us = 0;
 		RR_LOG_INFO("contact with the group is back, consumers may start again");
 	}
 }

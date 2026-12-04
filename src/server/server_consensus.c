@@ -46,7 +46,6 @@ static rr_status_t applied_term(rr_server_group_t *g, uint64_t applied, uint64_t
 /* Hand every log entry after the applied index to consensus, and track the newest commit time. */
 static rr_status_t load_entries(rr_server_group_t *g, uint64_t applied)
 {
-	struct rr_server *srv = g->srv;
 	rr_txlog_buf_t buf = {0};
 	rr_status_t st = RR_OK;
 	uint64_t last = rr_txlog_last_index(g->log);
@@ -72,8 +71,8 @@ static rr_status_t load_entries(rr_server_group_t *g, uint64_t applied)
 
 		if (st == RR_OK && e.kind == RR_TXLOG_COMMIT &&
 		    rr_txn_reader_open(e.payload, e.payload_len, &r) == RR_OK &&
-		    r.commit_ts_us > srv->stamp.last_us) {
-			srv->stamp.last_us = r.commit_ts_us;
+		    r.commit_ts_us > g->stamp.last_us) {
+			g->stamp.last_us = r.commit_ts_us;
 		}
 	}
 
@@ -261,7 +260,7 @@ rr_status_t rr_server_start_consensus(struct rr_server *srv)
 		return st;
 	}
 
-	rr_txn_stamp_init(&srv->stamp, srv->data.replay.last_commit_ts_us);
+	rr_txn_stamp_init(&srv->data.stamp, srv->data.replay.last_commit_ts_us);
 
 	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
 	size_t member_count = 0;

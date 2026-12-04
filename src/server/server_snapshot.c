@@ -437,21 +437,21 @@ void rr_snapshot_release(rr_server_t *srv)
 	rr_srvsnap_release(&srv->data);
 }
 
-bool rr_srvsnap_pinned(const struct rr_server *srv, const char *topic, uint32_t part, uint64_t base)
+bool rr_srvsnap_pinned(const rr_server_group_t *g, const char *topic, uint32_t part, uint64_t base)
 {
 	char rel[SNAP_PATH_MAX];
 
-	if (srv->data.snap == NULL || rr_segment_file_path(topic, part, base, rel, sizeof(rel)) != RR_OK) {
+	if (g->snap == NULL || rr_segment_file_path(topic, part, base, rel, sizeof(rel)) != RR_OK) {
 		return false;
 	}
 
 	size_t len = strlen(rel);
 
-	for (size_t i = 0; i < srv->data.snap->file_count; i++) {
-		const rr_snapshot_file_t *f = &srv->data.snap->files[i];
+	for (size_t i = 0; i < g->snap->file_count; i++) {
+		const rr_snapshot_file_t *f = &g->snap->files[i];
 
 		if ((f->flags & RR_SNAPSHOT_FILE_STAGED) == 0 && f->name_len == len &&
-		    memcmp(rr_snapshot_file_name(srv->data.snap, i), rel, len) == 0) {
+		    memcmp(rr_snapshot_file_name(g->snap, i), rel, len) == 0) {
 			return true;
 		}
 	}

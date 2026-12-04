@@ -12,23 +12,23 @@
 /* Most aborts that the age limit proposes in one scan. */
 #define AGE_ABORT_BATCH 16u
 
-bool rr_srvprepared_room(const struct rr_server *srv, uint64_t payload_bytes)
+bool rr_srvprepared_room(const rr_server_group_t *g, uint64_t payload_bytes)
 {
-	const rr_global_config_t *g = &srv->cfg.global;
-	uint64_t count = rr_apply_prepared_count(srv->data.replay.apply) + srv->prepare_pending_count;
-	uint64_t bytes = rr_apply_prepared_bytes(srv->data.replay.apply) + srv->prepare_pending_bytes;
+	const rr_global_config_t *c = &g->srv->cfg.global;
+	uint64_t count = rr_apply_prepared_count(g->replay.apply) + g->prepare_pending_count;
+	uint64_t bytes = rr_apply_prepared_bytes(g->replay.apply) + g->prepare_pending_bytes;
 
-	return count < g->prepared_txn_max_count && bytes + payload_bytes <= g->prepared_txn_max_bytes;
+	return count < c->prepared_txn_max_count && bytes + payload_bytes <= c->prepared_txn_max_bytes;
 }
 
-void rr_srvprepared_release(struct rr_server *srv, const client_req_t *req)
+void rr_srvprepared_release(const client_req_t *req)
 {
 	if (req->wait_kind != RR_SRVCL_WAIT_PREPARE) {
 		return;
 	}
 
-	srv->prepare_pending_count--;
-	srv->prepare_pending_bytes -= req->pending_bytes;
+	req->group->prepare_pending_count--;
+	req->group->prepare_pending_bytes -= req->pending_bytes;
 }
 
 static bool may_decide(struct rr_server *srv, const client_req_t *req,
@@ -45,14 +45,14 @@ static bool may_decide(struct rr_server *srv, const client_req_t *req,
 	return rr_server_authorize(srv, req->principal, "*", RR_ACL_ADMIN);
 }
 
-static bool may_read_outcome(struct rr_server *srv, const client_req_t *req, uint64_t prepare_index)
+static bool may_read_outcome(rr_server_group_t *g, const client_req_t *req, uint64_t prepare_index)
 {
-	if (rr_apply_decided_owned_by(srv->data.replay.apply, prepare_index,
-	                              (const uint8_t *) req->principal, strlen(req->principal))) {
+	if (rr_apply_decided_owned_by(g->replay.apply, prepare_index, (const uint8_t *) req->principal,
+	                              strlen(req->principal))) {
 		return true;
 	}
 
-	return rr_server_authorize(srv, req->principal, "*", RR_ACL_ADMIN);
+	return rr_server_authorize(g->srv, req->principal, "*", RR_ACL_ADMIN);
 }
 
 /* Reply for a transaction whose outcome is known. */
@@ -87,21 +87,23 @@ void rr_srvdecide_handle(struct rr_server *srv, client_req_t *req, bool commit,
 
 	rr_net_txn_id_split(id, &group, &prepare_index);
 
-	if (group != RR_SERVER_GROUP_ID) {
+	rr_server_group_t *g = &srv->data;
+
+	if (group != g->id) {
 		rr_srvtxn_reply_error(srv, req, request_id, RR_NET_ERR_TXN_UNKNOWN);
 		return;
 	}
 
-	if (!rr_consensus_is_leader(srv->data.consensus)) {
-		rr_srvcl_redirect(srv, request_id, req->reply);
+	if (!rr_consensus_is_leader(g->consensus)) {
+		rr_srvcl_redirect_group(g, request_id, req->reply);
 		rr_srvcl_complete(srv, req);
 		return;
 	}
 
-	if (rr_apply_prepared_find(srv->data.replay.apply, prepare_index, &info) != RR_OK) {
+	if (rr_apply_prepared_find(g->replay.apply, prepare_index, &info) != RR_OK) {
 		/* The outcome of a decided id goes only to its owner or an admin: others see "unknown". */
-		if (rr_apply_decided_find(srv->data.replay.apply, prepare_index, &outcome) == RR_OK &&
-		    may_read_outcome(srv, req, prepare_index)) {
+		if (rr_apply_decided_find(g->replay.apply, prepare_index, &outcome) == RR_OK &&
+		    may_read_outcome(g, req, prepare_index)) {
 			reply_outcome(srv, req, commit, outcome, request_id, 0);
 		} else {
 			rr_srvtxn_reply_error(srv, req, request_id, RR_NET_ERR_TXN_UNKNOWN);
@@ -117,10 +119,10 @@ void rr_srvdecide_handle(struct rr_server *srv, client_req_t *req, bool commit,
 
 	uint64_t index = 0;
 	rr_status_t st =
-	    rr_server_decide(srv, commit, prepare_index, info.producer_id, info.txn_seq, &index);
+	    rr_srvgroup_decide(g, commit, prepare_index, info.producer_id, info.txn_seq, &index);
 
 	if (st == RR_ERR_DENIED) {
-		rr_srvcl_redirect(srv, request_id, req->reply);
+		rr_srvcl_redirect_group(g, request_id, req->reply);
 		rr_srvcl_complete(srv, req);
 		return;
 	}
@@ -131,7 +133,7 @@ void rr_srvdecide_handle(struct rr_server *srv, client_req_t *req, bool commit,
 		return;
 	}
 
-	rr_srvtxn_wait(srv, req, request_id, index);
+	rr_srvtxn_wait(g, req, request_id, index);
 	req->wait_kind = RR_SRVCL_WAIT_DECIDE;
 	req->txn_index = prepare_index;
 }
@@ -142,7 +144,7 @@ void rr_srvdecide_answer(struct rr_server *srv, client_req_t *req)
 	bool commit = req->type == RR_NET_FRAME_COMMIT;
 
 	/* Another decision may have won the race: the decided table holds the true outcome. */
-	if (rr_apply_decided_find(srv->data.replay.apply, req->txn_index, &outcome) != RR_OK) {
+	if (rr_apply_decided_find(req->group->replay.apply, req->txn_index, &outcome) != RR_OK) {
 		rr_srvtxn_reply_error(srv, req, req->request_id, RR_NET_ERR_TXN_UNKNOWN);
 		return;
 	}
@@ -158,66 +160,66 @@ static uint64_t realtime_us(void)
 }
 
 /* The leader aborts prepared transactions that are older than prepared_txn_max_age. */
-static void abort_old(struct rr_server *srv, uint64_t wall_us)
+static void abort_old(rr_server_group_t *g, uint64_t wall_us)
 {
-	uint64_t max_age_us = srv->cfg.global.prepared_txn_max_age_ms * 1000ull;
-	uint64_t applied = rr_consensus_applied_index(srv->data.consensus);
+	uint64_t max_age_us = g->srv->cfg.global.prepared_txn_max_age_ms * 1000ull;
+	uint64_t applied = rr_consensus_applied_index(g->consensus);
 	unsigned proposed = 0;
 
-	if (max_age_us == 0 || srv->age_abort_index > applied) {
+	if (max_age_us == 0 || g->age_abort_index > applied) {
 		return;
 	}
 
-	for (size_t i = 0;
-	     i < rr_apply_prepared_count(srv->data.replay.apply) && proposed < AGE_ABORT_BATCH; i++) {
+	for (size_t i = 0; i < rr_apply_prepared_count(g->replay.apply) && proposed < AGE_ABORT_BATCH;
+	     i++) {
 		rr_prepared_info_t info;
 		uint64_t index = 0;
 
-		if (rr_apply_prepared_at(srv->data.replay.apply, i, &info) != RR_OK ||
+		if (rr_apply_prepared_at(g->replay.apply, i, &info) != RR_OK ||
 		    wall_us < info.prepare_ts_us || wall_us - info.prepare_ts_us <= max_age_us) {
 			continue;
 		}
 
-		if (rr_server_decide(srv, false, info.index, info.producer_id, info.txn_seq, &index) !=
+		if (rr_srvgroup_decide(g, false, info.index, info.producer_id, info.txn_seq, &index) !=
 		    RR_OK) {
 			return;
 		}
 
-		srv->age_abort_index = index;
+		g->age_abort_index = index;
 		proposed++;
 		RR_LOG_WARN("aborted prepared transaction %llu: older than prepared_txn_max_age "
 		            "(prepared_txn_max_age = %llu ms)",
 		            (unsigned long long) info.index,
-		            (unsigned long long) srv->cfg.global.prepared_txn_max_age_ms);
+		            (unsigned long long) g->srv->cfg.global.prepared_txn_max_age_ms);
 	}
 }
 
-void rr_srvprepared_tick(struct rr_server *srv)
+void rr_srvprepared_tick(rr_server_group_t *g)
 {
 	uint64_t now = 0;
 	rr_prepared_info_t info;
 
-	if (rr_clock_monotonic_us(&now) != RR_OK || now - srv->prepared_scan_us < SCAN_US ||
-	    rr_apply_prepared_count(srv->data.replay.apply) == 0) {
+	if (rr_clock_monotonic_us(&now) != RR_OK || now - g->prepared_scan_us < SCAN_US ||
+	    rr_apply_prepared_count(g->replay.apply) == 0) {
 		return;
 	}
 
-	srv->prepared_scan_us = now;
+	g->prepared_scan_us = now;
 
 	uint64_t wall = realtime_us();
 
-	if (rr_apply_prepared_at(srv->data.replay.apply, 0, &info) == RR_OK &&
-	    wall > info.prepare_ts_us && now - srv->prepared_warn_us >= WARN_US) {
-		srv->prepared_warn_us = now;
+	if (rr_apply_prepared_at(g->replay.apply, 0, &info) == RR_OK && wall > info.prepare_ts_us &&
+	    now - g->prepared_warn_us >= WARN_US) {
+		g->prepared_warn_us = now;
 		RR_LOG_WARN("%llu prepared transactions pin the log, the oldest is %llu and is %llu s old "
 		            "(prepared_txn_max_age = %llu ms)",
-		            (unsigned long long) rr_apply_prepared_count(srv->data.replay.apply),
+		            (unsigned long long) rr_apply_prepared_count(g->replay.apply),
 		            (unsigned long long) info.index,
 		            (unsigned long long) ((wall - info.prepare_ts_us) / 1000000ull),
-		            (unsigned long long) srv->cfg.global.prepared_txn_max_age_ms);
+		            (unsigned long long) g->srv->cfg.global.prepared_txn_max_age_ms);
 	}
 
-	if (rr_consensus_is_leader(srv->data.consensus)) {
-		abort_old(srv, wall);
+	if (rr_consensus_is_leader(g->consensus)) {
+		abort_old(g, wall);
 	}
 }

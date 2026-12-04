@@ -9,35 +9,35 @@
 
 #define SNAP_IDLE_US (60ull * 1000000ull)
 
-rr_status_t rr_server_save_checkpoint(struct rr_server *srv)
+rr_status_t rr_server_save_checkpoint(rr_server_group_t *g)
 {
 	uint64_t start_us = rr_hooks_active() ? rr_hooks_now_us() : 0;
-	rr_status_t st = rr_apply_checkpoint(srv->data.replay.apply, &srv->data.replay.meta);
+	rr_status_t st = rr_apply_checkpoint(g->replay.apply, &g->replay.meta);
 
-	rr_server_capture_group(&srv->data);
-	rr_srvcur_capture(srv);
+	rr_server_capture_group(g);
+	rr_srvcur_capture(g);
 
 	if (st == RR_OK) {
-		st = rr_meta_save(srv->data.dir, &srv->data.replay.meta);
+		st = rr_meta_save(g->dir, &g->replay.meta);
 	}
 
 	if (st == RR_OK) {
-		srv->cur_dirty = false;
+		g->cur_dirty = false;
 	}
 
 	/* The checkpoint is the state that a snapshot carries. */
-	if (st == RR_OK && srv->data.consensus != NULL && srv->data.replay.meta.applied_index > 0 &&
-	    srv->data.replay.meta.applied_index == rr_consensus_applied_index(srv->data.consensus)) {
-		rr_status_t sn = rr_srvsnap_stage(&srv->data, srv->data.replay.meta.applied_index);
+	if (st == RR_OK && g->consensus != NULL && g->replay.meta.applied_index > 0 &&
+	    g->replay.meta.applied_index == rr_consensus_applied_index(g->consensus)) {
+		rr_status_t sn = rr_srvsnap_stage(g, g->replay.meta.applied_index);
 
 		if (sn == RR_OK) {
-			sn = rr_consensus_set_snapshot(srv->data.consensus, srv->data.replay.meta.applied_index,
-			                               rr_consensus_applied_term(srv->data.consensus));
+			sn = rr_consensus_set_snapshot(g->consensus, g->replay.meta.applied_index,
+			                               rr_consensus_applied_term(g->consensus));
 		}
 
 		if (sn != RR_OK) {
 			RR_LOG_WARN("cannot stage or set the snapshot index %llu, status %d",
-			            (unsigned long long) srv->data.replay.meta.applied_index, (int) sn);
+			            (unsigned long long) g->replay.meta.applied_index, (int) sn);
 		}
 	}
 
@@ -50,7 +50,7 @@ rr_status_t rr_server_save_checkpoint(struct rr_server *srv)
 		rr_ext_checkpoint_event_t ev = {0};
 
 		ev.size = (uint32_t) sizeof(ev);
-		ev.applied_index = srv->data.replay.meta.applied_index;
+		ev.applied_index = g->replay.meta.applied_index;
 		ev.start_us = start_us;
 		rr_hooks_after_checkpoint(&ev, st == RR_OK ? 0 : 1);
 	}
@@ -109,7 +109,7 @@ static void submit_compaction(rr_server_group_t *g)
 	uint64_t saved = g->replay.meta.applied_index;
 	bool pinned = peers < saved;
 	uint64_t floor = pinned ? peers : saved;
-	uint64_t prepared = cluster ? UINT64_MAX : rr_server_prepared_floor(srv);
+	uint64_t prepared = cluster ? UINT64_MAX : rr_server_prepared_floor(&srv->data);
 
 	if (prepared < floor) {
 		floor = prepared;
@@ -190,8 +190,8 @@ rr_status_t rr_server_checkpoint_tick(struct rr_server *srv)
 	}
 
 	if ((rr_consensus_applied_index(srv->data.consensus) != srv->data.replay.meta.applied_index ||
-	     srv->cur_dirty) &&
-	    rr_server_save_checkpoint(srv) != RR_OK) {
+	     srv->data.cur_dirty) &&
+	    rr_server_save_checkpoint(&srv->data) != RR_OK) {
 		return RR_OK;
 	}
 

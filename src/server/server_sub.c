@@ -11,17 +11,17 @@
 _Static_assert(RR_CONFIG_BATCH_MESSAGES_MAX == RR_NET_BATCH_COUNT_MAX,
                "batch_max_messages must match the protocol limit");
 
-void rr_srvsub_wake(struct rr_server *srv)
+void rr_srvsub_wake(rr_server_group_t *g)
 {
-	uint64_t epoch = rr_apply_visible_epoch(srv->data.replay.apply);
+	uint64_t epoch = rr_apply_visible_epoch(g->replay.apply);
 
-	if (!srv->feed_wake && epoch == srv->feed_epoch) {
+	if (!g->srv->feed_wake && epoch == g->feed_epoch) {
 		return;
 	}
 
-	srv->feed_epoch = epoch;
-	srv->feed_wake = false;
-	rr_net_peers_wake_clients(srv->net);
+	g->feed_epoch = epoch;
+	g->srv->feed_wake = false;
+	rr_net_peers_wake_clients(g->srv->net);
 }
 
 static uint32_t clamp(uint32_t asked, uint32_t def, uint32_t max)
@@ -97,69 +97,74 @@ static bool same_stream(const rr_sub_t *s, uint32_t topic_id, const char *name)
 
 /* The highest sequence that this node sent to a closed subscription of the stream, in a generation.
  */
-static uint64_t sent_before(const struct rr_server *srv, uint32_t topic_id, const char *name,
+static uint64_t sent_before(const rr_server_group_t *g, uint32_t topic_id, const char *name,
                             uint32_t generation)
 {
-	const rr_cursor_t *row = rr_cursor_table_find(srv->sub_hw, topic_id, name);
+	const rr_cursor_t *row = rr_cursor_table_find(g->sub_hw, topic_id, name);
 
 	return row != NULL && row->generation == generation ? row->value : 0;
 }
 
 /* Start delivery from the cursor that this node holds. Messages sent before are flagged. */
-static void activate(struct rr_server *srv, const rr_sub_t *s)
+static void activate(const rr_sub_t *s)
 {
+	rr_server_group_t *g = s->group;
 	uint32_t gen = 0;
 	uint64_t cursor = 0;
 
-	srv->feed_wake = true;
-	rr_server_cursor_get(srv, s->topic_id, s->name, 0, &gen, &cursor);
-	rr_delivery_activate(s->delivery, gen, cursor, sent_before(srv, s->topic_id, s->name, gen));
+	g->srv->feed_wake = true;
+	rr_srvcur_get(g, s->topic_id, s->name, 0, &gen, &cursor);
+	rr_delivery_activate(s->delivery, gen, cursor, sent_before(g, s->topic_id, s->name, gen));
 }
 
 /* Remember what this node sent, so a later owner here flags the messages as redelivered. */
-static void remember_sent(struct rr_server *srv, const rr_sub_t *s)
+static void remember_sent(const rr_sub_t *s)
 {
 	uint32_t gen = 0;
 	uint64_t sent = rr_delivery_sent(s->delivery, &gen);
 
 	if (sent > 0) {
-		rr_status_t st = rr_cursor_table_update(srv->sub_hw, s->topic_id, s->name, gen, sent);
+		rr_status_t st = rr_cursor_table_update(s->group->sub_hw, s->topic_id, s->name, gen, sent);
 
 		RR_UNUSED(st);
 	}
 }
 
 /* True when the applied lease names this subscription as the owner of its stream. */
-static bool owns_lease(const struct rr_server *srv, const rr_sub_t *s)
+static bool owns_lease(const rr_sub_t *s)
 {
 	uint32_t node = 0;
 	uint64_t session = 0;
 
-	return rr_server_lease_owner(srv, s->topic_id, s->name, &node, &session) != 0 &&
-	       node == srv->cfg.global.node_id && session == s->session_id;
+	return rr_srvlease_owner(s->group, s->topic_id, s->name, &node, &session) != 0 &&
+	       node == s->group->srv->cfg.global.node_id && session == s->session_id;
 }
 
-void rr_srvsub_reconcile(struct rr_server *srv)
+void rr_srvsub_reconcile(rr_server_group_t *g)
 {
-	uint64_t epoch = rr_apply_lease_epoch(srv->data.replay.apply);
+	uint64_t epoch = rr_apply_lease_epoch(g->replay.apply);
 
-	if (!srv->sub_reconcile && epoch == srv->sub_lease_epoch) {
+	if (!g->sub_reconcile && epoch == g->sub_lease_epoch) {
 		return;
 	}
 
-	srv->sub_reconcile = false;
-	srv->sub_lease_epoch = epoch;
+	g->sub_reconcile = false;
+	g->sub_lease_epoch = epoch;
 
-	for (const rr_sub_t *s = srv->subs; s != NULL; s = s->next) {
+	for (const rr_sub_t *s = g->srv->subs; s != NULL; s = s->next) {
+		if (s->group != g) {
+			continue;
+		}
+
 		bool active = rr_delivery_is_active(s->delivery);
-		bool owner = !srv->lease_fenced && owns_lease(srv, s);
+		bool owner = !g->lease_fenced && owns_lease(s);
 
 		if (owner && !active) {
-			activate(srv, s);
+			activate(s);
 		} else if (!owner && active) {
-			remember_sent(srv, s);
+			remember_sent(s);
 			rr_delivery_deactivate(s->delivery);
-			srv->feed_wake = true;
+			g->srv->feed_wake = true;
 		}
 	}
 }
@@ -169,11 +174,11 @@ static void unlink_sub(struct rr_server *srv, rr_sub_t **link)
 	rr_sub_t *s = *link;
 
 	if (rr_delivery_is_active(s->delivery)) {
-		remember_sent(srv, s);
+		remember_sent(s);
 	}
 
 	/* The release flushes the cursor first, so the next owner starts at this ack. */
-	rr_status_t st = rr_server_lease_release(srv, s->topic_id, s->name, s->session_id);
+	rr_status_t st = rr_srvlease_release(s->group, s->topic_id, s->name, s->session_id);
 
 	if (st != RR_OK) {
 		RR_LOG_WARN("cannot release a lease, status %d (topic_id = %u)", (int) st,
@@ -235,9 +240,9 @@ void rr_srvsub_close_all(struct rr_server *srv)
 }
 
 /* The first sequence that is left in the topic. */
-static uint64_t first_left(const struct rr_server *srv, uint32_t topic_id)
+static uint64_t first_left(const rr_server_group_t *g, uint32_t topic_id)
 {
-	const _Atomic uint64_t *first = rr_apply_topic_first(srv->data.replay.apply, topic_id);
+	const _Atomic uint64_t *first = rr_apply_topic_first(g->replay.apply, topic_id);
 
 	return first == NULL ? 1u : atomic_load_explicit(first, memory_order_acquire);
 }
@@ -247,16 +252,16 @@ static uint64_t first_left(const struct rr_server *srv, uint32_t topic_id)
  * cursor whose next message was deleted by retention fails closed. A cursor of 0 has taken nothing:
  * it is never behind.
  */
-static uint16_t check_start(const struct rr_server *srv, const rr_net_subscribe_t *m,
+static uint16_t check_start(const rr_server_group_t *g, const rr_net_subscribe_t *m,
                             uint32_t topic_id)
 {
 	uint32_t gen = 0;
 	uint64_t value = 0;
 
-	rr_server_cursor_get(srv, topic_id, m->name, 0, &gen, &value);
+	rr_srvcur_get(g, topic_id, m->name, 0, &gen, &value);
 
 	if (m->start == RR_NET_START_RESUME) {
-		return value != 0 && value + 1u < first_left(srv, topic_id)
+		return value != 0 && value + 1u < first_left(g, topic_id)
 		           ? RR_NET_ERR_CURSOR_BEHIND_RETENTION
 				   : 0;
 	}
@@ -271,21 +276,21 @@ static void fail(struct rr_server *srv, client_req_t *req, uint32_t rid, uint16_
 }
 
 /* Make the delivery of a subscription on a topic. Needs the config of the topic. */
-static rr_status_t make_delivery(struct rr_server *srv, uint32_t topic_id, const char *topic,
+static rr_status_t make_delivery(rr_server_group_t *g, uint32_t topic_id, const char *topic,
                                  uint32_t id, uint8_t form, uint32_t max_msgs, uint32_t max_bytes,
                                  rr_delivery_t **out)
 {
 	rr_topic_def_t def;
-	const _Atomic uint64_t *visible = rr_apply_topic_visible(srv->data.replay.apply, topic_id);
+	const _Atomic uint64_t *visible = rr_apply_topic_visible(g->replay.apply, topic_id);
 
-	if (visible == NULL || rr_apply_topic_def(srv->data.replay.apply, topic_id, &def) != RR_OK ||
-	    def.partition_count > RR_TOPIC_PARTITIONS_MAX || (def.encrypted && !srv->has_kek)) {
+	if (visible == NULL || rr_apply_topic_def(g->replay.apply, topic_id, &def) != RR_OK ||
+	    def.partition_count > RR_TOPIC_PARTITIONS_MAX || (def.encrypted && !g->srv->has_kek)) {
 		return RR_ERR_NOT_FOUND;
 	}
 
 	char dir[RR_PATH_MAX + RR_TOPIC_NAME_MAX + 48];
 
-	if (rr_server_topic_dir(srv, topic, dir, sizeof(dir)) != RR_OK) {
+	if (rr_server_topic_dir(g->srv, topic, dir, sizeof(dir)) != RR_OK) {
 		return RR_ERR_INVALID;
 	}
 
@@ -295,12 +300,12 @@ static rr_status_t make_delivery(struct rr_server *srv, uint32_t topic_id, const
 	cfg.form = form;
 	cfg.batch_max_messages = max_msgs;
 	cfg.batch_max_bytes = max_bytes;
-	cfg.window_messages = srv->cfg.global.window_messages;
+	cfg.window_messages = g->srv->cfg.global.window_messages;
 	cfg.part_count = def.partition_count;
 	cfg.dir = dir;
-	cfg.kek = def.encrypted ? srv->kek : NULL;
+	cfg.kek = def.encrypted ? g->srv->kek : NULL;
 	cfg.visible = visible;
-	cfg.first = rr_apply_topic_first(srv->data.replay.apply, topic_id);
+	cfg.first = rr_apply_topic_first(g->replay.apply, topic_id);
 	return rr_delivery_create(&cfg, out);
 }
 
@@ -320,6 +325,7 @@ void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req)
 	rr_net_subscribe_t m;
 	uint32_t rid = rr_srvcl_request_id(req->body, req->len);
 	uint32_t topic_id = 0;
+	rr_server_group_t *g = &srv->data;
 
 	if (rr_net_subscribe_decode(req->body, req->len, &m) != RR_OK || !rr_topic_name_valid(m.name) ||
 	    !rr_topic_name_valid(m.topic)) {
@@ -346,12 +352,12 @@ void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	if (topic_id == 0 || rr_server_topic_dropping(srv, topic_id)) {
+	if (topic_id == 0 || rr_server_topic_dropping(g, topic_id)) {
 		fail(srv, req, rid, RR_NET_ERR_UNKNOWN_TOPIC);
 		return;
 	}
 
-	uint16_t start_error = check_start(srv, &m, topic_id);
+	uint16_t start_error = check_start(g, &m, topic_id);
 
 	if (start_error != 0) {
 		fail(srv, req, rid, start_error);
@@ -371,11 +377,11 @@ void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	const rr_global_config_t *g = &srv->cfg.global;
+	const rr_global_config_t *c = &srv->cfg.global;
 	uint32_t max_msgs = m.form == RR_NET_SUB_MESSAGE
 	                        ? 1u
-	                        : clamp(m.batch_max_messages, g->batch_messages, g->batch_max_messages);
-	uint32_t max_bytes = clamp(m.batch_max_bytes, g->batch_bytes, g->batch_max_bytes);
+	                        : clamp(m.batch_max_messages, c->batch_messages, c->batch_max_messages);
+	uint32_t max_bytes = clamp(m.batch_max_bytes, c->batch_bytes, c->batch_max_bytes);
 	rr_sub_t *s = RR_NEW(RR_MEM_DELIVERY, rr_sub_t);
 
 	if (s == NULL) {
@@ -386,7 +392,7 @@ void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req)
 	s->id = srv->sub_next_id + 1u;
 
 	rr_status_t st =
-	    make_delivery(srv, topic_id, m.topic, s->id, m.form, max_msgs, max_bytes, &s->delivery);
+	    make_delivery(g, topic_id, m.topic, s->id, m.form, max_msgs, max_bytes, &s->delivery);
 
 	if (st != RR_OK) {
 		RR_LOG_ERROR("cannot open a delivery, status %d (topic_id = %u)", (int) st,
@@ -397,6 +403,7 @@ void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req)
 	}
 
 	srv->sub_next_id = s->id;
+	s->group = g;
 	s->session_id = req->session_id;
 	s->topic_id = topic_id;
 	memcpy(s->name, m.name, strlen(m.name) + 1u);
@@ -404,7 +411,7 @@ void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req)
 
 	/* The subscription waits as a standby until an applied lease names it: one consumer delivers.
 	 */
-	st = rr_server_lease_request(srv, topic_id, m.name, req->session_id);
+	st = rr_srvlease_request(g, topic_id, m.name, req->session_id);
 
 	if (st != RR_OK) {
 		RR_LOG_ERROR("cannot ask for a lease, status %d (topic_id = %u)", (int) st,
@@ -415,7 +422,7 @@ void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	srv->sub_reconcile = true;
+	g->sub_reconcile = true;
 
 	rr_sub_t **tail = &srv->subs;
 
@@ -430,10 +437,10 @@ void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req)
 
 	rr_net_subscribe_ok_t ok = {0};
 
-	rr_server_cursor_get(srv, topic_id, m.name, 0, &ok.generation, &ok.cursor);
+	rr_srvcur_get(g, topic_id, m.name, 0, &ok.generation, &ok.cursor);
 
 	if (ok.cursor == 0) {
-		ok.cursor = first_left(srv, topic_id) - 1u;
+		ok.cursor = first_left(g, topic_id) - 1u;
 	}
 
 	ok.request_id = m.request_id;
@@ -475,7 +482,7 @@ void rr_srvsub_ack(struct rr_server *srv, client_req_t *req)
 			} else if (rr_delivery_ack(s->delivery, m.generation, m.sequence) == RR_OK) {
 				srv->feed_wake = true;
 				rr_status_t st =
-				    rr_server_cursor_ack(srv, s->topic_id, s->name, m.generation, m.sequence);
+				    rr_srvcur_ack(s->group, s->topic_id, s->name, m.generation, m.sequence);
 
 				if (st != RR_OK) {
 					RR_LOG_DEBUG("an ack was not recorded, status %d", (int) st);
@@ -492,13 +499,12 @@ void rr_srvsub_ack(struct rr_server *srv, client_req_t *req)
 }
 
 /* The cursor that a SEEK sets. 0, or the error code for a request that cannot be served. */
-static uint16_t seek_cursor(const struct rr_server *srv, const rr_sub_t *s, const rr_net_seek_t *m,
-                            uint64_t *cursor)
+static uint16_t seek_cursor(const rr_sub_t *s, const rr_net_seek_t *m, uint64_t *cursor)
 {
 	uint64_t next_seq = 0;
-	uint64_t first = first_left(srv, s->topic_id);
+	uint64_t first = first_left(s->group, s->topic_id);
 
-	if (rr_apply_topic_next_seq(srv->data.replay.apply, s->topic_id, &next_seq) != RR_OK) {
+	if (rr_apply_topic_next_seq(s->group->replay.apply, s->topic_id, &next_seq) != RR_OK) {
 		return RR_NET_ERR_BAD_REQUEST;
 	}
 
@@ -558,8 +564,8 @@ void rr_srvsub_seek(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	uint16_t seek_error = rr_delivery_is_active(s->delivery) ? seek_cursor(srv, s, &m, &cursor)
-	                                                         : RR_NET_ERR_BAD_REQUEST;
+	uint16_t seek_error =
+	    rr_delivery_is_active(s->delivery) ? seek_cursor(s, &m, &cursor) : RR_NET_ERR_BAD_REQUEST;
 
 	if (seek_error != 0) {
 		fail(srv, req, rid, seek_error);
@@ -570,9 +576,9 @@ void rr_srvsub_seek(struct rr_server *srv, client_req_t *req)
 	uint64_t unused = 0;
 
 	/* The SET needs the generation of the replicated table, which may be behind the local one. */
-	rr_server_cursor_get(srv, s->topic_id, s->name, 1, &gen, &unused);
+	rr_srvcur_get(s->group, s->topic_id, s->name, 1, &gen, &unused);
 
-	rr_status_t st = rr_srvcur_seek(srv, s->topic_id, s->name, gen, cursor);
+	rr_status_t st = rr_srvcur_seek(s->group, s->topic_id, s->name, gen, cursor);
 
 	if (st != RR_OK || rr_clock_monotonic_us(&now) != RR_OK) {
 		if (st == RR_ERR_DENIED) {
@@ -628,7 +634,7 @@ bool rr_srvsub_seek_answer(struct rr_server *srv, client_req_t *req)
 	uint32_t old_gen = 0;
 	uint64_t sent = rr_delivery_sent(s->delivery, &old_gen);
 	rr_status_t st =
-	    rr_cursor_table_update(srv->cur_local, req->topic_id, req->name, gen, row->value);
+	    rr_cursor_table_update(s->group->cur_local, req->topic_id, req->name, gen, row->value);
 
 	RR_UNUSED(st);
 

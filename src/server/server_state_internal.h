@@ -44,6 +44,7 @@
 /* One open subscription of a client connection. The Raft thread owns the list (server_sub.c). */
 typedef struct rr_sub {
 	struct rr_sub *next; /* oldest first: the oldest standby takes over */
+	struct rr_server_group *group; /* the group of the topic */
 	uint32_t id;
 	uint64_t session_id;
 	uint32_t topic_id;
@@ -124,36 +125,19 @@ typedef struct rr_server_group {
 	uint64_t snap_used_us;    /* when a chunk of the held manifest last went out */
 	struct rr_snapshot_recv *snap_recv; /* joiner: the stream being received. Raft thread */
 	uint64_t snap_refuse_us;            /* joiner: when a refusal was last logged */
-} rr_server_group_t;
 
-struct rr_server {
-	rr_config_t cfg;
-	uint8_t kek[RR_KEY_BYTES];
-	bool has_kek;
-	rr_server_group_t data;    /* the data group */
-	rr_server_group_t cluster; /* the cluster group. Raft thread */
-	rr_segment_t **segs;       /* every open topic segment. Raft thread. Closed at destroy */
+	rr_segment_t **segs; /* every open topic segment. Raft thread. Closed at destroy */
 	size_t seg_count;
 	size_t seg_cap;
-	/* Cluster log indexes of the last topic changes proposed here, 0 for none. */
-	uint64_t topic_create_index;
-	uint64_t topic_drop_index;
-	uint32_t topic_drop_id; /* the topic of that drop */
-	uint64_t alter_index;
-	uint32_t alter_topic_id; /* the topic of that alter */
 	/* Data leader: how far the data group follows the topic table (server_topic_follow.c). */
 	uint64_t follow_term;
-	uint64_t follow_index; /* log index of the last ATTACH or DETACH proposed, 0 for none */
+	uint64_t follow_index;    /* log index of the last ATTACH or DETACH proposed, 0 for none */
 	uint64_t follow_retry_us; /* no follow step before this time, 0 for none */
-	uint64_t follow_epoch; /* 1 + the epoch of the table that the data group equals, 0 for none */
-	uint64_t detach_index;       /* log index of the last DETACH proposed here, 0 for none */
-	uint64_t drop_index;         /* log index of the last TOPIC_DETACH proposed here, 0 for none */
-	uint32_t drop_topic_id;      /* the topic of that detach */
-	uint64_t ext_index;          /* log index of the last TOPIC_EXT proposed here, 0 for none */
-	uint32_t ext_topic_id;       /* the topic of that change */
-	rr_srv_extfile_slot_t extfile_pending[RR_SERVER_EXTFILE_PENDING_MAX];
+	uint64_t follow_epoch;  /* 1 + the epoch of the table that the data group equals, 0 for none */
+	uint64_t detach_index;  /* log index of the last DETACH proposed here, 0 for none */
+	uint64_t drop_index;    /* log index of the last TOPIC_DETACH proposed here, 0 for none */
+	uint32_t drop_topic_id; /* the topic of that detach */
 	uint64_t retention_last_us; /* monotonic time of the last retention check, 0 for none */
-	uint64_t acl_change_index;  /* log index of the last ACL change proposed here, 0 for none */
 
 	/* Cursors (server_cursor.c). The Raft thread owns all of these. */
 	rr_cursor_table_t *cur_local;   /* the latest cursor of the consumers of this node */
@@ -179,6 +163,39 @@ struct rr_server {
 	rr_standby_list_t
 	    *lease_released; /* leader: owners that sent a release, until the lease moves */
 	bool lease_fenced;   /* owner timeout: this node delivers for no subscription */
+	uint64_t leader_heard_us; /* last message from the leader, 0 until the first tick */
+	uint64_t feed_epoch;      /* visible epoch at the last wake of the client threads */
+	uint64_t sub_lease_epoch; /* lease epoch at the last reconcile of the subscriptions */
+	bool sub_reconcile;       /* a subscription was added since the last reconcile */
+
+	/* Transactions (server_txn.c, server_txn_decide.c). The Raft thread owns all of these. */
+	struct client_req *cl_wait_head; /* commits that wait for their entry to be applied */
+	struct client_req *cl_wait_tail;
+	uint64_t prepare_pending_count; /* PREPARE entries proposed and not yet applied */
+	uint64_t prepare_pending_bytes;
+	uint64_t prepared_scan_us; /* monotonic time of the last age scan */
+	uint64_t prepared_warn_us; /* monotonic time of the last warning about the oldest one */
+	uint64_t age_abort_index;  /* log index of the last abort that the age limit proposed */
+	rr_txn_stamp_t stamp;
+} rr_server_group_t;
+
+struct rr_server {
+	rr_config_t cfg;
+	uint8_t kek[RR_KEY_BYTES];
+	bool has_kek;
+	rr_server_group_t data;    /* the data group */
+	rr_server_group_t cluster; /* the cluster group. Raft thread */
+	/* Cluster log indexes of the last topic changes proposed here, 0 for none. */
+	uint64_t topic_create_index;
+	uint64_t topic_drop_index;
+	uint32_t topic_drop_id; /* the topic of that drop */
+	uint64_t alter_index;
+	uint32_t alter_topic_id; /* the topic of that alter */
+	uint64_t ext_index;      /* log index of the last TOPIC_EXT proposed here, 0 for none */
+	uint32_t ext_topic_id;   /* the topic of that change */
+	rr_srv_extfile_slot_t extfile_pending[RR_SERVER_EXTFILE_PENDING_MAX];
+	uint64_t acl_change_index; /* log index of the last ACL change proposed here, 0 for none */
+
 	rr_extl_peer_t extl[RR_CONSENSUS_MEMBERS_MAX]; /* leader: loaded extensions of each peer */
 	size_t extl_count;
 	rr_mutex_t extl_mu; /* guards extl and extl_count: a client thread may read them */
@@ -194,7 +211,6 @@ struct rr_server {
 	uint8_t extl_sent_n[2];                     /* the number of names in it */
 	rr_heard_t heard[RR_CONSENSUS_MEMBERS_MAX]; /* last message from each peer */
 	size_t heard_count;
-	uint64_t leader_heard_us; /* last message from the leader, 0 until the first tick */
 	char self_host[RR_NODE_ADDRESS_HOST_MAX + 1]; /* this node address from tls_cert, "" without a cert */
 	uint16_t self_port;                     /* 0 without a cert */
 	int32_t promoting_id;     /* Raft thread: a node whose promotion is proposed, 0 for none */
@@ -237,25 +253,14 @@ struct rr_server {
 	bool sub_mu_ready;
 	size_t sub_count;
 	uint32_t sub_next_id;
-	uint64_t feed_epoch;      /* visible epoch at the last wake of the client threads */
 	bool feed_wake;           /* a window opened or a subscription started since the last wake */
-	uint64_t sub_lease_epoch; /* lease epoch at the last reconcile of the subscriptions */
-	bool sub_reconcile;       /* a subscription was added since the last reconcile */
 
 	/* Open client transactions, keyed by session. The Raft thread owns them (server_txn.c). */
 	struct txn_session *txn_sessions[RR_SERVER_TXN_BUCKETS];
 	uint64_t txn_staged_bytes;       /* staged bytes of all open transactions */
 	uint64_t txn_seq;                /* the last transaction sequence issued */
-	struct client_req *cl_wait_head; /* commits that wait for their entry to be applied */
-	struct client_req *cl_wait_tail;
-	uint64_t prepare_pending_count; /* PREPARE entries proposed and not yet applied */
-	uint64_t prepare_pending_bytes;
-	uint64_t prepared_scan_us; /* monotonic time of the last age scan */
-	uint64_t prepared_warn_us; /* monotonic time of the last warning about the oldest one */
-	uint64_t age_abort_index;  /* log index of the last abort that the age limit proposed */
 	uint64_t none_rejects; /* publishes with no reply that were refused since the last warning */
 	uint64_t none_warn_us;
-	rr_txn_stamp_t stamp;
 	rr_pool_t *reqs; /* flush requests: the Raft thread gets, the flusher thread puts back */
 	uint64_t req_capacity;
 	uint8_t *read_buf; /* the Raft thread reads old log entries into it */
@@ -288,7 +293,7 @@ struct rr_server {
  * server, which releases whatever was opened. RR_ERR_CORRUPT means lost data: the node must refuse
  * to start.
  */
-rr_status_t rr_server_recover(struct rr_server *srv);
+rr_status_t rr_server_recover(rr_server_group_t *g);
 
 /*
  * Check server_role against the saved state. Standalone drops every [cluster] value. A clustered
@@ -323,8 +328,8 @@ rr_status_t rr_server_sweep_folder(struct rr_server *srv, const char *dir, uint3
 /* rr_server_sweep_folder for every folder of data_dir. Returns the number of files removed. */
 uint32_t rr_server_sweep_dead_topics(struct rr_server *srv);
 
-/* Close every segment in srv->segs. Call after the apply step is destroyed. */
-void rr_server_close_segments(struct rr_server *srv);
+/* Close every open segment of the group. Call after the apply step is destroyed. */
+void rr_server_close_segments(rr_server_group_t *g);
 
 /*
  * Create consensus at the checkpoint and load the log entries after it, then start the flusher.
@@ -405,7 +410,7 @@ uint64_t rr_server_queue_room(const struct rr_server *srv);
  * Sync the segments and save the checkpoint (meta.mta). Raft thread. Logs a failure and returns it:
  * the node keeps running, and the next start replays more of the log.
  */
-rr_status_t rr_server_save_checkpoint(struct rr_server *srv);
+rr_status_t rr_server_save_checkpoint(rr_server_group_t *g);
 
 /*
  * Every checkpoint_interval: save the checkpoint, then ask the flusher to delete the log files that
@@ -424,7 +429,7 @@ rr_status_t rr_server_acl_save(struct rr_server *srv);
  * Give the apply step its way to read PREPARE entries, and reserve the message ids of the prepared
  * transactions. Call after the replay state is open.
  */
-rr_status_t rr_server_prepared_setup(struct rr_server *srv);
+rr_status_t rr_server_prepared_setup(rr_server_group_t *g);
 
 /*
  * The apply step's way to fill the duplicate window of a restored topic (rr_apply_topic_ops_t
@@ -446,7 +451,7 @@ rr_status_t rr_server_write_id_index(void *ctx, const rr_topic_def_t *def, uint3
  * The lowest log index that the saved checkpoint still needs for a prepared transaction, or
  * UINT64_MAX when none is prepared. The log delete floor never goes above it.
  */
-uint64_t rr_server_prepared_floor(const struct rr_server *srv);
+uint64_t rr_server_prepared_floor(const rr_server_group_t *g);
 
 /* Set up the lock of the subscription list. Call before the network starts. */
 rr_status_t rr_srvsub_init(struct rr_server *srv);
@@ -458,38 +463,62 @@ void rr_srvsub_destroy(struct rr_server *srv);
  * Raft thread, every tick: end the wait of the client threads that have feeds when the apply step
  * has published new messages, an ack has opened a window, or a subscription has started.
  */
-void rr_srvsub_wake(struct rr_server *srv);
+void rr_srvsub_wake(rr_server_group_t *g);
 
 /* Raft thread, each tick: start the subscriptions that the lease names, stop the others. */
-void rr_srvsub_reconcile(struct rr_server *srv);
+void rr_srvsub_reconcile(rr_server_group_t *g);
 
 /* Make the cursor tables and the buffer. Call before the network starts. */
-rr_status_t rr_srvcur_init(struct rr_server *srv);
+rr_status_t rr_srvcur_init(rr_server_group_t *g);
 
 /* Free them. Call after the network has stopped. Safe after a failed init. */
-void rr_srvcur_destroy(struct rr_server *srv);
+void rr_srvcur_destroy(rr_server_group_t *g);
 
 /*
  * Copy the local cursors that are ahead of the applied table into the state that the checkpoint
  * saves. Raft thread. Does nothing after rr_srvcur_destroy.
  */
-void rr_srvcur_capture(struct rr_server *srv);
+void rr_srvcur_capture(rr_server_group_t *g);
 
 /* Fill the local cursors from the saved state. Call once after rr_server_recover. */
-void rr_srvcur_load(struct rr_server *srv);
+void rr_srvcur_load(rr_server_group_t *g);
 
 /*
  * Raft thread, every tick: every ack_flush_interval, a leader proposes one CURSOR entry for the
  * cursors that are ahead of the applied table, and a follower sends them to the leader.
  */
-void rr_srvcur_tick(struct rr_server *srv);
+void rr_srvcur_tick(rr_server_group_t *g);
 
 /* Raft thread: the next rr_srvcur_tick flushes without waiting for the interval. */
-void rr_srvcur_expedite(struct rr_server *srv);
+void rr_srvcur_expedite(rr_server_group_t *g);
 
 /* True when no cursor of the subscription waits to reach the log: not at the leader's pending table
  * and not ahead of the applied table in the local one. A lease moves only then. */
-bool rr_srvcur_stream_quiet(const struct rr_server *srv, uint32_t topic_id, const char *name);
+bool rr_srvcur_stream_quiet(const rr_server_group_t *g, uint32_t topic_id, const char *name);
+
+/* The group forms of rr_server_cursor_get and rr_server_cursor_ack. */
+void rr_srvcur_get(const rr_server_group_t *g, uint32_t topic_id, const char *name,
+                   int replicated_only, uint32_t *generation, uint64_t *value);
+rr_status_t rr_srvcur_ack(rr_server_group_t *g, uint32_t topic_id, const char *name,
+                          uint32_t generation, uint64_t value);
+
+/* The group forms of rr_server_lease_owner, rr_server_lease_request and rr_server_lease_release. */
+int rr_srvlease_owner(const rr_server_group_t *g, uint32_t topic_id, const char *name,
+                      uint32_t *node, uint64_t *session);
+rr_status_t rr_srvlease_request(rr_server_group_t *g, uint32_t topic_id, const char *name,
+                                uint64_t session);
+rr_status_t rr_srvlease_release(rr_server_group_t *g, uint32_t topic_id, const char *name,
+                                uint64_t session);
+
+/* The group forms of rr_server_commit_encoded, rr_server_prepare_encoded and rr_server_decide. */
+rr_status_t rr_srvgroup_commit(rr_server_group_t *g, uint64_t producer_id, uint64_t txn_seq,
+                               uint32_t msg_count, const uint8_t *msgs, size_t msgs_len,
+                               uint64_t *index);
+rr_status_t rr_srvgroup_prepare(rr_server_group_t *g, const char *principal, uint64_t producer_id,
+                                uint64_t txn_seq, uint32_t msg_count, const uint8_t *msgs,
+                                size_t msgs_len, uint64_t *index);
+rr_status_t rr_srvgroup_decide(rr_server_group_t *g, bool commit, uint64_t prepare_index,
+                               uint64_t producer_id, uint64_t txn_seq, uint64_t *index);
 
 /* Raft thread: note a message from a peer. Each message counts as a sign of life. */
 void rr_srvheard_note(struct rr_server *srv, int32_t from);
@@ -499,19 +528,19 @@ void rr_srvheard_note(struct rr_server *srv, int32_t from);
  * leader was silent for owner_timeout. A leader is fenced when no majority of voters was heard in
  * that time. A fenced node delivers nothing and stops refreshing its consumers.
  */
-void rr_srvlease_fence_check(struct rr_server *srv);
+void rr_srvlease_fence_check(rr_server_group_t *g);
 
 /* Make the lease lists and the buffer. Call before the network starts. */
-rr_status_t rr_srvlease_init(struct rr_server *srv);
+rr_status_t rr_srvlease_init(rr_server_group_t *g);
 
 /* Free them. Call after the network has stopped. Safe after a failed init. */
-void rr_srvlease_destroy(struct rr_server *srv);
+void rr_srvlease_destroy(rr_server_group_t *g);
 
 /*
  * Raft thread, every tick: a leader proposes LEASE entries for the subscriptions whose active role
  * is free, and a follower sends its consumers and its releases to the leader.
  */
-void rr_srvlease_tick(struct rr_server *srv);
+void rr_srvlease_tick(rr_server_group_t *g);
 
 /* What the leader knows about one extension on one node. */
 typedef enum rr_extl_state {
@@ -565,7 +594,7 @@ rr_status_t rr_srvlease_on_frame(void *ctx, int32_t from, uint8_t type, const ui
  * back, the caller watches its applied cursor table. RR_ERR_DENIED when no leader is known,
  * RR_ERR_NOMEM when a queue is full.
  */
-rr_status_t rr_srvcur_seek(struct rr_server *srv, uint32_t topic_id, const char *name,
+rr_status_t rr_srvcur_seek(rr_server_group_t *g, uint32_t topic_id, const char *name,
                            uint32_t expected, uint64_t value);
 
 /* The handler for auxiliary node frames: a CURSOR_UPDATE goes to the pending table of a leader. */
@@ -647,7 +676,7 @@ rr_status_t rr_server_drop_files(void *ctx, const rr_topic_def_t *def,
                                  rr_segment_t *const *segments);
 
 /* True on the data leader while a TOPIC_DETACH of this topic is proposed and not yet applied. */
-bool rr_server_topic_dropping(const struct rr_server *srv, uint32_t topic_id);
+bool rr_server_topic_dropping(const rr_server_group_t *g, uint32_t topic_id);
 
 /* The size of a file in bytes, 0 when it cannot be read. */
 uint64_t rr_server_file_bytes(const char *path);
@@ -657,7 +686,7 @@ uint64_t rr_server_file_bytes(const char *path);
  * its retention and propose one DETACH. Time is the commit time of the newest message, never the
  * wall clock. Raft thread. Waits while an earlier DETACH is not applied.
  */
-void rr_srvret_tick(struct rr_server *srv);
+void rr_srvret_tick(rr_server_group_t *g);
 
 /* Raft thread. Reads the config file again when rr_server_request_reload asked for it. */
 void rr_srvreload_tick(struct rr_server *srv);
@@ -698,10 +727,10 @@ rr_status_t rr_srvhealth_on_frame(void *ctx, int32_t from, uint8_t type, const u
 void rr_srvmember_tick(struct rr_server *srv);
 
 /* The data-group leader makes the data group's members equal to the cluster group's. */
-void rr_srvmember_follow_tick(struct rr_server *srv);
+void rr_srvmember_follow_tick(rr_server_group_t *g);
 
 /* The data-group leader makes the topics of the data group equal to the topic table. */
-void rr_srvtopic_follow_tick(struct rr_server *srv);
+void rr_srvtopic_follow_tick(rr_server_group_t *g);
 
 /* True while a drop of this topic is proposed here in the cluster group and not yet applied. */
 bool rr_srvtopic_drop_pending(const struct rr_server *srv, uint32_t topic_id);
@@ -721,7 +750,7 @@ typedef struct rr_srvret_preview {
 	uint64_t first_seq; /* the first sequence that stays, 0 when nothing goes */
 } rr_srvret_preview_t;
 
-rr_status_t rr_srvret_preview(const struct rr_server *srv, const rr_topic_def_t *def,
+rr_status_t rr_srvret_preview(const rr_server_group_t *g, const rr_topic_def_t *def,
                               uint64_t retention_ms, rr_srvret_preview_t *out);
 
 /* Wake the Raft loop. Safe from any thread. */

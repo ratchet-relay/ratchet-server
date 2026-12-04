@@ -41,7 +41,7 @@ void rr_srvsample_check(struct rr_server *srv, client_req_t *req)
 		fail(req, m.request_id, code);
 	} else if (rr_srvcl_consumer_redirect(srv, m.request_id, req->reply)) {
 		RR_LOG_DEBUG("a sample on the leader was redirected to another node");
-	} else if (topic_id == 0 || rr_server_topic_dropping(srv, topic_id)) {
+	} else if (topic_id == 0 || rr_server_topic_dropping(&srv->data, topic_id)) {
 		fail(req, m.request_id, RR_NET_ERR_UNKNOWN_TOPIC);
 	} else {
 		const _Atomic uint64_t *visible = rr_apply_topic_visible(a, topic_id);

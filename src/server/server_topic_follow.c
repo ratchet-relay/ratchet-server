@@ -37,7 +37,7 @@ static rr_status_t fill_ext(void *ctx, uint8_t *out, size_t len)
 }
 
 /* The topic as it was created. The extension changes since then follow, one by one. */
-static rr_status_t attach(struct rr_server *srv, const rr_topic_def_t *want)
+static rr_status_t attach(rr_server_group_t *g, const rr_topic_def_t *want)
 {
 	uint8_t probe[RR_TOPIC_ATTACH_MAX_BYTES];
 	size_t size = 0;
@@ -56,8 +56,8 @@ static rr_status_t attach(struct rr_server *srv, const rr_topic_def_t *want)
 	rr_status_t st = rr_topic_attach_encode(def, probe, &size);
 
 	if (st == RR_OK) {
-		st = rr_consensus_propose(srv->data.consensus, RR_TXLOG_TOPIC_ATTACH, size, fill_attach,
-		                          def, &srv->follow_index);
+		st = rr_consensus_propose(g->consensus, RR_TXLOG_TOPIC_ATTACH, size, fill_attach, def,
+		                          &g->follow_index);
 	}
 
 	return st;
@@ -91,9 +91,10 @@ static uint32_t next_ext_version(const rr_topic_def_t *want, uint32_t have)
 #define BLOB_RETRY_US 1000000u
 
 /* One step: an entry has at most RR_EXT_BLOB_MAX_BYTES of blobs, so it carries one change. */
-static rr_status_t follow_ext(struct rr_server *srv, const rr_topic_def_t *want,
+static rr_status_t follow_ext(rr_server_group_t *g, const rr_topic_def_t *want,
                               const rr_topic_def_t *have, bool *unreadable)
 {
+	struct rr_server *srv = g->srv;
 	uint32_t version = next_ext_version(want, have->ext_version);
 	uint8_t *blobs[RR_TOPIC_EXTS_MAX] = {0};
 	rr_ext_change_t c = {.topic_id = want->topic_id, .expected_version = version - 1u};
@@ -137,8 +138,8 @@ static rr_status_t follow_ext(struct rr_server *srv, const rr_topic_def_t *want,
 
 	if (st == RR_OK) {
 		st = size == 0 ? RR_ERR_INVALID
-		               : rr_consensus_propose(srv->data.consensus, RR_TXLOG_TOPIC_EXT, size,
-		                                      fill_ext, &c, &srv->follow_index);
+		               : rr_consensus_propose(g->consensus, RR_TXLOG_TOPIC_EXT, size, fill_ext, &c,
+		                                      &g->follow_index);
 	}
 
 	for (size_t i = 0; i < RR_TOPIC_EXTS_MAX; i++) {
@@ -148,8 +149,9 @@ static rr_status_t follow_ext(struct rr_server *srv, const rr_topic_def_t *want,
 	return st;
 }
 
-static rr_status_t detach(struct rr_server *srv, const rr_topic_def_t *def)
+static rr_status_t detach(rr_server_group_t *g, const rr_topic_def_t *def)
 {
+	struct rr_server *srv = g->srv;
 	uint8_t probe[RR_DROP_PAYLOAD_MAX_BYTES];
 	size_t size = 0;
 	rr_drop_t d = {.topic_id = def->topic_id};
@@ -159,14 +161,14 @@ static rr_status_t detach(struct rr_server *srv, const rr_topic_def_t *def)
 	rr_status_t st = rr_drop_encode(&d, probe, &size);
 
 	if (st == RR_OK) {
-		st = rr_consensus_propose(srv->data.consensus, RR_TXLOG_TOPIC_DETACH, size, fill_detach, &d,
-		                          &srv->follow_index);
+		st = rr_consensus_propose(g->consensus, RR_TXLOG_TOPIC_DETACH, size, fill_detach, &d,
+		                          &g->follow_index);
 	}
 
 	if (st == RR_OK) {
 		/* Staged transactions end now: a commit after this entry would find no topic. */
-		srv->drop_index = srv->follow_index;
-		srv->drop_topic_id = d.topic_id;
+		g->drop_index = g->follow_index;
+		g->drop_topic_id = d.topic_id;
 		rr_srvtxn_abort_topic(srv, d.topic_id);
 	}
 
@@ -177,10 +179,11 @@ static rr_status_t detach(struct rr_server *srv, const rr_topic_def_t *def)
  * Propose the first difference. The table of this node can be behind the one that an earlier leader
  * followed: an id above its mark is a topic it has not seen, not a dropped one.
  */
-static rr_status_t follow_one(struct rr_server *srv, bool *same)
+static rr_status_t follow_one(rr_server_group_t *g, bool *same)
 {
+	struct rr_server *srv = g->srv;
 	const rr_apply_t *cl = srv->cluster.replay.apply;
-	const rr_apply_t *data = srv->data.replay.apply;
+	const rr_apply_t *data = g->replay.apply;
 	rr_topic_def_t want;
 	rr_topic_def_t have;
 	rr_status_t failed = RR_OK;
@@ -193,7 +196,7 @@ static rr_status_t follow_one(struct rr_server *srv, bool *same)
 
 		if (id <= rr_apply_topic_id_hwm(cl) && rr_apply_topic_def(cl, id, &want) != RR_OK &&
 		    rr_apply_topic_def(data, id, &have) == RR_OK) {
-			return detach(srv, &have);
+			return detach(g, &have);
 		}
 	}
 
@@ -208,12 +211,12 @@ static rr_status_t follow_one(struct rr_server *srv, bool *same)
 
 		if (attached ? want.settings_version > have.settings_version
 		             : id > rr_apply_topic_id_hwm(data)) {
-			return attach(srv, &want);
+			return attach(g, &want);
 		}
 
 		if (attached && want.ext_version > have.ext_version) {
 			bool unreadable = false;
-			rr_status_t st = follow_ext(srv, &want, &have, &unreadable);
+			rr_status_t st = follow_ext(g, &want, &have, &unreadable);
 
 			if (!unreadable) {
 				return st;
@@ -227,7 +230,7 @@ static rr_status_t follow_one(struct rr_server *srv, bool *same)
 	if (failed != RR_OK) {
 		uint64_t now = 0;
 
-		srv->follow_retry_us = rr_clock_monotonic_us(&now) == RR_OK ? now + BLOB_RETRY_US : 0;
+		g->follow_retry_us = rr_clock_monotonic_us(&now) == RR_OK ? now + BLOB_RETRY_US : 0;
 		return failed;
 	}
 
@@ -235,44 +238,44 @@ static rr_status_t follow_one(struct rr_server *srv, bool *same)
 	return RR_OK;
 }
 
-void rr_srvtopic_follow_tick(struct rr_server *srv)
+void rr_srvtopic_follow_tick(rr_server_group_t *g)
 {
-	uint64_t term = rr_consensus_term(srv->data.consensus);
+	struct rr_server *srv = g->srv;
+	uint64_t term = rr_consensus_term(g->consensus);
 	uint64_t epoch = rr_apply_topics_epoch(srv->cluster.replay.apply) + 1u;
 	bool same = false;
 
-	if (!rr_consensus_is_leader(srv->data.consensus)) {
+	if (!rr_consensus_is_leader(g->consensus)) {
 		return;
 	}
 
-	if (term != srv->follow_term) {
-		srv->follow_term = term;
-		srv->follow_index = 0;
-		srv->follow_epoch = 0;
+	if (term != g->follow_term) {
+		g->follow_term = term;
+		g->follow_index = 0;
+		g->follow_epoch = 0;
 	}
 
-	if (epoch == srv->follow_epoch ||
-	    srv->follow_index > rr_consensus_applied_index(srv->data.consensus) ||
+	if (epoch == g->follow_epoch || g->follow_index > rr_consensus_applied_index(g->consensus) ||
 	    rr_server_queue_room(srv) == 0) {
 		return;
 	}
 
-	if (srv->follow_retry_us != 0) {
+	if (g->follow_retry_us != 0) {
 		uint64_t now = 0;
 
-		if (rr_clock_monotonic_us(&now) == RR_OK && now < srv->follow_retry_us) {
+		if (rr_clock_monotonic_us(&now) == RR_OK && now < g->follow_retry_us) {
 			return;
 		}
 
-		srv->follow_retry_us = 0;
+		g->follow_retry_us = 0;
 	}
 
-	rr_status_t st = follow_one(srv, &same);
+	rr_status_t st = follow_one(g, &same);
 
 	if (st != RR_OK) {
 		RR_LOG_DEBUG("the data group cannot follow the topic table yet, status %d", (int) st);
 	} else if (same) {
-		srv->follow_epoch = epoch;
+		g->follow_epoch = epoch;
 	}
 }
 

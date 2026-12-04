@@ -15,10 +15,9 @@
 
 #define TOPIC_PATH_MAX (RR_PATH_MAX + RR_TOPIC_NAME_MAX + 48)
 
-bool rr_server_topic_dropping(const struct rr_server *srv, uint32_t topic_id)
+bool rr_server_topic_dropping(const rr_server_group_t *g, uint32_t topic_id)
 {
-	return srv->drop_topic_id == topic_id &&
-	       srv->drop_index > rr_consensus_applied_index(srv->data.consensus);
+	return g->drop_topic_id == topic_id && g->drop_index > rr_consensus_applied_index(g->consensus);
 }
 
 bool rr_srvtopic_drop_pending(const struct rr_server *srv, uint32_t topic_id)
@@ -105,14 +104,13 @@ static rr_status_t purge_file(purge_t *p, const char *path)
 }
 
 /* Close the writers and take them out of the list that the server closes at the end. */
-static void close_writers(struct rr_server *srv, rr_segment_t *const *segments, uint32_t count)
+static void close_writers(rr_server_group_t *g, rr_segment_t *const *segments, uint32_t count)
 {
 	for (uint32_t p = 0; p < count; p++) {
-		for (size_t i = 0; i < srv->seg_count; i++) {
-			if (srv->segs[i] == segments[p]) {
-				memmove(&srv->segs[i], &srv->segs[i + 1],
-				        (srv->seg_count - i - 1) * sizeof(*srv->segs));
-				srv->seg_count--;
+		for (size_t i = 0; i < g->seg_count; i++) {
+			if (g->segs[i] == segments[p]) {
+				memmove(&g->segs[i], &g->segs[i + 1], (g->seg_count - i - 1) * sizeof(*g->segs));
+				g->seg_count--;
 				break;
 			}
 		}
@@ -147,7 +145,8 @@ static rr_status_t remove_folder(struct rr_server *srv, const rr_topic_def_t *de
 rr_status_t rr_server_drop_files(void *ctx, const rr_topic_def_t *def,
                                  rr_segment_t *const *segments)
 {
-	struct rr_server *srv = ctx;
+	rr_server_group_t *g = ctx;
+	struct rr_server *srv = g->srv;
 	rr_ext_drop_event_t ev = {0};
 	purge_t purge = {0};
 
@@ -160,10 +159,10 @@ rr_status_t rr_server_drop_files(void *ctx, const rr_topic_def_t *def,
 	size_t ended = rr_srvsub_drop_topic(srv, def->topic_id);
 	size_t rolled = rr_srvtxn_abort_topic(srv, def->topic_id);
 
-	close_writers(srv, segments, def->partition_count);
+	close_writers(g, segments, def->partition_count);
 
 	/* The local tables must forget the topic too: the checkpoint saves the local cursors. */
-	rr_cursor_table_t *local[] = {srv->cur_local, srv->cur_pending, srv->sub_hw};
+	rr_cursor_table_t *local[] = {g->cur_local, g->cur_pending, g->sub_hw};
 
 	for (size_t i = 0; i < sizeof(local) / sizeof(local[0]); i++) {
 		if (local[i] != NULL) {
@@ -173,7 +172,7 @@ rr_status_t rr_server_drop_files(void *ctx, const rr_topic_def_t *def,
 
 	/* The checkpoint must not name the topic before its files go: a restart would find them lost.
 	 */
-	rr_status_t st = rr_server_save_checkpoint(srv);
+	rr_status_t st = rr_server_save_checkpoint(g);
 
 	if (st != RR_OK) {
 		RR_LOG_ERROR("the files of a dropped topic stay: the checkpoint was not saved, status %d "

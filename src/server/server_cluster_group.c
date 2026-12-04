@@ -141,7 +141,7 @@ rr_status_t rr_server_cluster_install(struct rr_server *srv, const char *staging
 		return st;
 	}
 
-	srv->follow_epoch = 0;
+	srv->data.follow_epoch = 0;
 	/* The hooks of a topic may need a global file that only now arrived. */
 	rr_apply_ext_restore(srv->data.replay.apply);
 	rr_server_settings_live(srv);

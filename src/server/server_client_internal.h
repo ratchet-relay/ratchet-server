@@ -63,6 +63,7 @@ typedef struct client_req {
 	/* A request that waits for its log entry to be applied. Raft thread. */
 	uint32_t request_id;
 	uint32_t topic_id;
+	rr_server_group_t *group; /* a commit that waits: the group of index */
 	uint64_t index;
 	uint64_t deadline_us;
 	char name[RR_TOPIC_NAME_MAX];
@@ -216,7 +217,7 @@ void rr_srvcl_reply_status(struct rr_server *srv, rr_status_t st, uint32_t reque
                            rr_net_client_reply_t *reply);
 
 /* Raft thread: answer the request when log entry index is applied, or BUSY when it is late. */
-void rr_srvtxn_wait(struct rr_server *srv, client_req_t *req, uint32_t request_id, uint64_t index);
+void rr_srvtxn_wait(rr_server_group_t *g, client_req_t *req, uint32_t request_id, uint64_t index);
 
 /* Reply with an error frame and complete the request. */
 void rr_srvtxn_reply_error(struct rr_server *srv, client_req_t *req, uint32_t request_id,
@@ -238,13 +239,13 @@ void rr_srvdecide_handle(struct rr_server *srv, client_req_t *req, bool commit,
 void rr_srvdecide_answer(struct rr_server *srv, client_req_t *req);
 
 /* Room for one more prepared transaction of this payload size, counting the ones in flight. */
-bool rr_srvprepared_room(const struct rr_server *srv, uint64_t payload_bytes);
+bool rr_srvprepared_room(const rr_server_group_t *g, uint64_t payload_bytes);
 
 /* A PREPARE left the wait list (applied, late or closed): drop it from the in-flight count. */
-void rr_srvprepared_release(struct rr_server *srv, const client_req_t *req);
+void rr_srvprepared_release(const client_req_t *req);
 
 /* Raft thread, every tick: warn about the oldest prepared transaction, abort the too old ones. */
-void rr_srvprepared_tick(struct rr_server *srv);
+void rr_srvprepared_tick(rr_server_group_t *g);
 
 /*
  * Raft thread: open a subscription (SUBSCRIBE). Needs consume on the topic, checked before the

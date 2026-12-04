@@ -49,7 +49,7 @@ static inline uint64_t rr_srvsnap_record_len(const rr_snapshot_file_t *f)
  * True when the held manifest lists the segment file. Raft thread. The retention step skips such a
  * file.
  */
-bool rr_srvsnap_pinned(const struct rr_server *srv, const char *topic, uint32_t part,
+bool rr_srvsnap_pinned(const struct rr_server_group *g, const char *topic, uint32_t part,
                        uint64_t base);
 
 /* Add one file to the manifest. dek is NULL for a file without a key. */

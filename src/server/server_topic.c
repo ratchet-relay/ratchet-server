@@ -14,22 +14,22 @@
 
 #define TOPIC_PATH_MAX (RR_PATH_MAX + RR_TOPIC_NAME_MAX + 48)
 
-static rr_status_t keep_segment(struct rr_server *srv, rr_segment_t *seg)
+static rr_status_t keep_segment(rr_server_group_t *g, rr_segment_t *seg)
 {
-	if (srv->seg_count == srv->seg_cap) {
-		size_t cap = srv->seg_cap == 0 ? 16 : srv->seg_cap * 2;
-		rr_segment_t **p = rr_realloc(RR_MEM_SEGMENT, srv->segs, cap * sizeof(*p));
+	if (g->seg_count == g->seg_cap) {
+		size_t cap = g->seg_cap == 0 ? 16 : g->seg_cap * 2;
+		rr_segment_t **p = rr_realloc(RR_MEM_SEGMENT, g->segs, cap * sizeof(*p));
 
 		if (p == NULL) {
 			rr_segment_close(seg);
 			return RR_ERR_NOMEM;
 		}
 
-		srv->segs = p;
-		srv->seg_cap = cap;
+		g->segs = p;
+		g->seg_cap = cap;
 	}
 
-	srv->segs[srv->seg_count++] = seg;
+	g->segs[g->seg_count++] = seg;
 	return RR_OK;
 }
 
@@ -41,13 +41,14 @@ rr_status_t rr_server_topic_dir(const struct rr_server *srv, const char *topic, 
 	return n < 0 || (size_t) n >= cap ? RR_ERR_INVALID : RR_OK;
 }
 
-static rr_status_t make_segment(const char *path, uint32_t topic_id, uint32_t part, uint64_t base,
-                                const uint8_t *kek, rr_segment_t **out)
+static rr_status_t make_segment(uint32_t group_id, const char *path, uint32_t topic_id,
+                                uint32_t part, uint64_t base, const uint8_t *kek,
+                                rr_segment_t **out)
 {
 	rr_segment_config_t cfg = {0};
 
 	cfg.path = path;
-	cfg.group_id = RR_SERVER_GROUP_ID;
+	cfg.group_id = group_id;
 	cfg.segment_id = part;
 	cfg.base_offset = base;
 	cfg.partition_map_version = 1;
@@ -57,10 +58,11 @@ static rr_status_t make_segment(const char *path, uint32_t topic_id, uint32_t pa
 }
 
 /* Open the newest segment of the partition, or make the first one. */
-static rr_status_t open_partition(struct rr_server *srv, const rr_topic_def_t *def, const char *dir,
+static rr_status_t open_partition(rr_server_group_t *g, const rr_topic_def_t *def, const char *dir,
                                   uint32_t part, const uint8_t *kek, rr_segment_t **out,
                                   bool *created)
 {
+	struct rr_server *srv = g->srv;
 	char path[TOPIC_PATH_MAX];
 	char pdir[TOPIC_PATH_MAX];
 	uint64_t *bases = NULL;
@@ -96,7 +98,7 @@ static rr_status_t open_partition(struct rr_server *srv, const rr_topic_def_t *d
 	}
 
 	if (st == RR_ERR_NOT_FOUND) {
-		st = make_segment(path, def->topic_id, part, base, kek, &seg);
+		st = make_segment(g->id, path, def->topic_id, part, base, kek, &seg);
 		*created = *created || st == RR_OK;
 	}
 
@@ -118,12 +120,13 @@ static rr_status_t open_partition(struct rr_server *srv, const rr_topic_def_t *d
 	}
 
 	*out = seg;
-	return keep_segment(srv, seg);
+	return keep_segment(g, seg);
 }
 
 rr_status_t rr_server_open_topic(void *ctx, const rr_topic_def_t *def, rr_segment_t **segments)
 {
-	struct rr_server *srv = ctx;
+	rr_server_group_t *g = ctx;
+	struct rr_server *srv = g->srv;
 	char dir[TOPIC_PATH_MAX];
 
 	if (rr_server_topic_dir(srv, def->name, dir, sizeof(dir)) != RR_OK) {
@@ -154,7 +157,7 @@ rr_status_t rr_server_open_topic(void *ctx, const rr_topic_def_t *def, rr_segmen
 	bool created = false;
 
 	for (uint32_t p = 0; p < def->partition_count && st == RR_OK; p++) {
-		st = open_partition(srv, def, dir, p, kek, &segments[p], &created);
+		st = open_partition(g, def, dir, p, kek, &segments[p], &created);
 	}
 
 	for (uint32_t p = 0; p < def->partition_count && st == RR_OK; p++) {
@@ -197,9 +200,10 @@ rr_status_t rr_server_open_topic(void *ctx, const rr_topic_def_t *def, rr_segmen
 	return st;
 }
 
-static rr_status_t roll_segment(struct rr_server *srv, const rr_topic_def_t *def, uint32_t part,
+static rr_status_t roll_segment(rr_server_group_t *g, const rr_topic_def_t *def, uint32_t part,
                                 rr_segment_t *old, rr_segment_t **fresh)
 {
+	struct rr_server *srv = g->srv;
 	char dir[TOPIC_PATH_MAX];
 	char path[TOPIC_PATH_MAX];
 	uint64_t base = rr_segment_next_offset(old);
@@ -221,7 +225,8 @@ static rr_status_t roll_segment(struct rr_server *srv, const rr_topic_def_t *def
 	}
 
 	if (st == RR_OK) {
-		st = make_segment(path, def->topic_id, part, base, def->encrypted ? srv->kek : NULL, &seg);
+		st = make_segment(g->id, path, def->topic_id, part, base, def->encrypted ? srv->kek : NULL,
+		                  &seg);
 	}
 
 	if (st == RR_OK) {
@@ -237,9 +242,9 @@ static rr_status_t roll_segment(struct rr_server *srv, const rr_topic_def_t *def
 		return st;
 	}
 
-	for (size_t i = 0; i < srv->seg_count; i++) {
-		if (srv->segs[i] == old) {
-			srv->segs[i] = seg;
+	for (size_t i = 0; i < g->seg_count; i++) {
+		if (g->segs[i] == old) {
+			g->segs[i] = seg;
 			rr_segment_close(old);
 			*fresh = seg;
 			return RR_OK;
@@ -247,13 +252,14 @@ static rr_status_t roll_segment(struct rr_server *srv, const rr_topic_def_t *def
 	}
 
 	*fresh = seg;
-	return keep_segment(srv, seg);
+	return keep_segment(g, seg);
 }
 
 /* The sequence index of a file that was just sealed. It is a speed-up: a failure only logs. */
-static void seal_index(struct rr_server *srv, const rr_topic_def_t *def, uint32_t part,
+static void seal_index(rr_server_group_t *g, const rr_topic_def_t *def, uint32_t part,
                        uint64_t base)
 {
+	struct rr_server *srv = g->srv;
 	char dir[TOPIC_PATH_MAX];
 	char seg[TOPIC_PATH_MAX];
 	char idx[TOPIC_PATH_MAX];
@@ -313,16 +319,16 @@ rr_status_t rr_server_roll_segment(void *ctx, const rr_topic_def_t *def, uint32_
 	return st;
 }
 
-void rr_server_close_segments(struct rr_server *srv)
+void rr_server_close_segments(rr_server_group_t *g)
 {
-	for (size_t i = 0; i < srv->seg_count; i++) {
-		rr_segment_close(srv->segs[i]);
+	for (size_t i = 0; i < g->seg_count; i++) {
+		rr_segment_close(g->segs[i]);
 	}
 
-	rr_free(srv->segs);
-	srv->segs = NULL;
-	srv->seg_count = 0;
-	srv->seg_cap = 0;
+	rr_free(g->segs);
+	g->segs = NULL;
+	g->seg_count = 0;
+	g->seg_cap = 0;
 }
 
 static rr_status_t resolve(struct rr_server *srv, const rr_server_topic_spec_t *spec,

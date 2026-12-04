@@ -13,64 +13,64 @@
 
 #define CUR_BUF_BYTES RR_NET_AUX_BODY_MAX
 
-rr_status_t rr_srvcur_init(struct rr_server *srv)
+rr_status_t rr_srvcur_init(rr_server_group_t *g)
 {
-	rr_status_t st = rr_cursor_table_create(&srv->cur_local);
+	rr_status_t st = rr_cursor_table_create(&g->cur_local);
 
 	if (st == RR_OK) {
-		st = rr_cursor_table_create(&srv->cur_pending);
+		st = rr_cursor_table_create(&g->cur_pending);
 	}
 
 	if (st == RR_OK) {
-		st = rr_cursor_table_create(&srv->sub_hw);
+		st = rr_cursor_table_create(&g->sub_hw);
 	}
 
 	if (st == RR_OK) {
-		srv->cur_buf = rr_alloc(RR_MEM_DELIVERY, CUR_BUF_BYTES);
-		st = srv->cur_buf == NULL ? RR_ERR_NOMEM : RR_OK;
+		g->cur_buf = rr_alloc(RR_MEM_DELIVERY, CUR_BUF_BYTES);
+		st = g->cur_buf == NULL ? RR_ERR_NOMEM : RR_OK;
 	}
 
 	return st;
 }
 
-void rr_srvcur_destroy(struct rr_server *srv)
+void rr_srvcur_destroy(rr_server_group_t *g)
 {
-	rr_cursor_table_destroy(srv->cur_local);
-	rr_cursor_table_destroy(srv->cur_pending);
-	rr_cursor_table_destroy(srv->sub_hw);
-	rr_free(srv->cur_buf);
-	srv->sub_hw = NULL;
-	srv->cur_local = NULL;
-	srv->cur_pending = NULL;
-	srv->cur_buf = NULL;
+	rr_cursor_table_destroy(g->cur_local);
+	rr_cursor_table_destroy(g->cur_pending);
+	rr_cursor_table_destroy(g->sub_hw);
+	rr_free(g->cur_buf);
+	g->sub_hw = NULL;
+	g->cur_local = NULL;
+	g->cur_pending = NULL;
+	g->cur_buf = NULL;
 }
 
-static const rr_cursor_table_t *replicated(const struct rr_server *srv)
+static const rr_cursor_table_t *replicated(const rr_server_group_t *g)
 {
-	return rr_apply_cursors(srv->data.replay.apply);
+	return rr_apply_cursors(g->replay.apply);
 }
 
-/* True when generation g and value v are ahead of the row r. No row is generation 0, value 0. */
-static bool ahead_of(const rr_cursor_t *r, uint32_t g, uint64_t v)
+/* True when generation gen and value v are ahead of the row r. No row is generation 0, value 0. */
+static bool ahead_of(const rr_cursor_t *r, uint32_t gen, uint64_t v)
 {
 	uint32_t rg = r != NULL ? r->generation : 0;
 	uint64_t rv = r != NULL ? r->value : 0;
 
-	return g > rg || (g == rg && v > rv);
+	return gen > rg || (gen == rg && v > rv);
 }
 
-static bool beats_replicated(const struct rr_server *srv, const rr_cursor_t *c)
+static bool beats_replicated(const rr_server_group_t *g, const rr_cursor_t *c)
 {
-	return ahead_of(rr_cursor_table_find(replicated(srv), c->topic_id, c->name), c->generation,
+	return ahead_of(rr_cursor_table_find(replicated(g), c->topic_id, c->name), c->generation,
 	                c->value);
 }
 
-void rr_server_cursor_get(const rr_server_t *srv, uint32_t topic_id, const char *name,
-                          int replicated_only, uint32_t *generation, uint64_t *value)
+void rr_srvcur_get(const rr_server_group_t *g, uint32_t topic_id, const char *name,
+                   int replicated_only, uint32_t *generation, uint64_t *value)
 {
-	const rr_cursor_t *r = rr_cursor_table_find(replicated(srv), topic_id, name);
+	const rr_cursor_t *r = rr_cursor_table_find(replicated(g), topic_id, name);
 	const rr_cursor_t *l =
-	    replicated_only ? NULL : rr_cursor_table_find(srv->cur_local, topic_id, name);
+	    replicated_only ? NULL : rr_cursor_table_find(g->cur_local, topic_id, name);
 	const rr_cursor_t *best = r;
 
 	if (l != NULL && ahead_of(r, l->generation, l->value)) {
@@ -81,8 +81,8 @@ void rr_server_cursor_get(const rr_server_t *srv, uint32_t topic_id, const char 
 	*value = best != NULL ? best->value : 0;
 }
 
-rr_status_t rr_server_cursor_ack(rr_server_t *srv, uint32_t topic_id, const char *name,
-                                 uint32_t generation, uint64_t value)
+rr_status_t rr_srvcur_ack(rr_server_group_t *g, uint32_t topic_id, const char *name,
+                          uint32_t generation, uint64_t value)
 {
 	uint64_t next_seq = 0;
 
@@ -90,7 +90,7 @@ rr_status_t rr_server_cursor_ack(rr_server_t *srv, uint32_t topic_id, const char
 		return RR_ERR_INVALID;
 	}
 
-	rr_status_t st = rr_apply_topic_next_seq(srv->data.replay.apply, topic_id, &next_seq);
+	rr_status_t st = rr_apply_topic_next_seq(g->replay.apply, topic_id, &next_seq);
 
 	if (st != RR_OK) {
 		return st;
@@ -103,31 +103,31 @@ rr_status_t rr_server_cursor_ack(rr_server_t *srv, uint32_t topic_id, const char
 	uint32_t have_gen = 0;
 	uint64_t have_value = 0;
 
-	rr_server_cursor_get(srv, topic_id, name, 0, &have_gen, &have_value);
+	rr_srvcur_get(g, topic_id, name, 0, &have_gen, &have_value);
 
 	if (generation < have_gen) {
 		return RR_ERR_CONFLICT;
 	}
 
-	st = rr_cursor_table_update(srv->cur_local, topic_id, name, generation, value);
+	st = rr_cursor_table_update(g->cur_local, topic_id, name, generation, value);
 
 	if (st == RR_OK) {
-		srv->cur_dirty = true;
+		g->cur_dirty = true;
 	}
 
 	return st;
 }
 
-void rr_srvcur_capture(struct rr_server *srv)
+void rr_srvcur_capture(rr_server_group_t *g)
 {
 	rr_meta_cursor_t *rows = NULL;
 	size_t n = 0;
 
-	if (srv->cur_local == NULL) {
+	if (g->cur_local == NULL) {
 		return;
 	}
 
-	size_t count = rr_cursor_table_count(srv->cur_local);
+	size_t count = rr_cursor_table_count(g->cur_local);
 
 	if (count > 0) {
 		rows = rr_alloc(RR_MEM_DELIVERY, count * sizeof(*rows));
@@ -139,9 +139,9 @@ void rr_srvcur_capture(struct rr_server *srv)
 	}
 
 	for (size_t i = 0; i < count; i++) {
-		const rr_cursor_t *c = rr_cursor_table_row(srv->cur_local, i);
+		const rr_cursor_t *c = rr_cursor_table_row(g->cur_local, i);
 
-		if (!beats_replicated(srv, c)) {
+		if (!beats_replicated(g, c)) {
 			continue;
 		}
 
@@ -152,7 +152,7 @@ void rr_srvcur_capture(struct rr_server *srv)
 		n++;
 	}
 
-	rr_status_t st = rr_meta_set_local_cursors(&srv->data.replay.meta, rows, n);
+	rr_status_t st = rr_meta_set_local_cursors(&g->replay.meta, rows, n);
 
 	if (st != RR_OK) {
 		RR_LOG_WARN("cannot save the local cursors, status %d", (int) st);
@@ -161,9 +161,9 @@ void rr_srvcur_capture(struct rr_server *srv)
 	rr_free(rows);
 }
 
-void rr_srvcur_load(struct rr_server *srv)
+void rr_srvcur_load(rr_server_group_t *g)
 {
-	const rr_meta_t *m = &srv->data.replay.meta;
+	const rr_meta_t *m = &g->replay.meta;
 	size_t n = m->local_cursor_count;
 	rr_cursor_t *rows = NULL;
 
@@ -186,7 +186,7 @@ void rr_srvcur_load(struct rr_server *srv)
 		memcpy(rows[i].name, m->local_cursors[i].name, sizeof(rows[i].name));
 	}
 
-	rr_status_t st = rr_cursor_table_load(srv->cur_local, rows, n);
+	rr_status_t st = rr_cursor_table_load(g->cur_local, rows, n);
 
 	if (st != RR_OK) {
 		RR_LOG_WARN("cannot load the local cursors, status %d: consumers may see redeliveries",
@@ -196,17 +196,17 @@ void rr_srvcur_load(struct rr_server *srv)
 	rr_free(rows);
 }
 
-typedef rr_status_t (*emit_fn)(struct rr_server *srv, const uint8_t *buf, size_t len);
+typedef rr_status_t (*emit_fn)(rr_server_group_t *g, const uint8_t *buf, size_t len);
 
-static rr_status_t emit_batch(struct rr_server *srv, uint32_t count, size_t len, emit_fn emit)
+static rr_status_t emit_batch(rr_server_group_t *g, uint32_t count, size_t len, emit_fn emit)
 {
-	rr_status_t st = rr_cursor_head_encode(RR_CURSOR_OP_UPDATE, count, srv->cur_buf);
+	rr_status_t st = rr_cursor_head_encode(RR_CURSOR_OP_UPDATE, count, g->cur_buf);
 
-	return st == RR_OK ? emit(srv, srv->cur_buf, len) : st;
+	return st == RR_OK ? emit(g, g->cur_buf, len) : st;
 }
 
 /* Emit the rows of src that are ahead of the replicated table, in batches that fit the buffer. */
-static rr_status_t emit_rows(struct rr_server *srv, const rr_cursor_table_t *src, emit_fn emit)
+static rr_status_t emit_rows(rr_server_group_t *g, const rr_cursor_table_t *src, emit_fn emit)
 {
 	size_t used = RR_CURSOR_HEAD_BYTES;
 	uint32_t count = 0;
@@ -214,14 +214,14 @@ static rr_status_t emit_rows(struct rr_server *srv, const rr_cursor_table_t *src
 	for (size_t i = 0; i < rr_cursor_table_count(src); i++) {
 		const rr_cursor_t *c = rr_cursor_table_row(src, i);
 
-		if (!beats_replicated(srv, c)) {
+		if (!beats_replicated(g, c)) {
 			continue;
 		}
 
 		size_t need = RR_CURSOR_ROW_FIXED_BYTES + strlen(c->name);
 
 		if (count > 0 && (used + need > CUR_BUF_BYTES || count == RR_CURSOR_ROWS_PER_ENTRY_MAX)) {
-			rr_status_t st = emit_batch(srv, count, used, emit);
+			rr_status_t st = emit_batch(g, count, used, emit);
 
 			if (st != RR_OK) {
 				return st;
@@ -240,8 +240,8 @@ static rr_status_t emit_rows(struct rr_server *srv, const rr_cursor_table_t *src
 		row.value = c->value;
 		memcpy(row.name, c->name, sizeof(row.name));
 
-		if (rr_cursor_row_encode(RR_CURSOR_OP_UPDATE, &row, srv->cur_buf + used,
-		                         CUR_BUF_BYTES - used, &n) != RR_OK) {
+		if (rr_cursor_row_encode(RR_CURSOR_OP_UPDATE, &row, g->cur_buf + used, CUR_BUF_BYTES - used,
+		                         &n) != RR_OK) {
 			return RR_ERR_INVALID;
 		}
 
@@ -249,7 +249,7 @@ static rr_status_t emit_rows(struct rr_server *srv, const rr_cursor_table_t *src
 		count++;
 	}
 
-	return count > 0 ? emit_batch(srv, count, used, emit) : RR_OK;
+	return count > 0 ? emit_batch(g, count, used, emit) : RR_OK;
 }
 
 static rr_status_t fill_entry(void *ctx, uint8_t *out, size_t len)
@@ -258,109 +258,109 @@ static rr_status_t fill_entry(void *ctx, uint8_t *out, size_t len)
 	return RR_OK;
 }
 
-static rr_status_t emit_propose(struct rr_server *srv, const uint8_t *buf, size_t len)
+static rr_status_t emit_propose(rr_server_group_t *g, const uint8_t *buf, size_t len)
 {
 	RR_UNUSED(buf);
 
-	if (rr_server_queue_room(srv) == 0) {
+	if (rr_server_queue_room(g->srv) == 0) {
 		return RR_ERR_NOMEM;
 	}
 
-	/* buf is srv->cur_buf. It is copied into the entry here, so the next batch may reuse it. */
-	return rr_consensus_propose(srv->data.consensus, RR_TXLOG_CURSOR, len, fill_entry, srv->cur_buf,
-	                            &srv->cursor_index);
+	/* buf is g->cur_buf. It is copied into the entry here, so the next batch may reuse it. */
+	return rr_consensus_propose(g->consensus, RR_TXLOG_CURSOR, len, fill_entry, g->cur_buf,
+	                            &g->cursor_index);
 }
 
-static rr_status_t emit_send(struct rr_server *srv, const uint8_t *buf, size_t len)
+static rr_status_t emit_send(rr_server_group_t *g, const uint8_t *buf, size_t len)
 {
-	return rr_net_peers_send_aux(srv->net, RR_SERVER_GROUP_ID, srv->cur_target,
-	                             RR_NET_FRAME_CURSOR_UPDATE, buf, len);
+	return rr_net_peers_send_aux(g->srv->net, g->id, g->cur_target, RR_NET_FRAME_CURSOR_UPDATE, buf,
+	                             len);
 }
 
-static void flush_leader(struct rr_server *srv)
+static void flush_leader(rr_server_group_t *g)
 {
 	/* One entry in flight: the next flush waits until it is applied. */
-	if (srv->cursor_index > rr_consensus_applied_index(srv->data.consensus)) {
+	if (g->cursor_index > rr_consensus_applied_index(g->consensus)) {
 		return;
 	}
 
-	for (size_t i = 0; i < rr_cursor_table_count(srv->cur_local); i++) {
-		const rr_cursor_t *c = rr_cursor_table_row(srv->cur_local, i);
+	for (size_t i = 0; i < rr_cursor_table_count(g->cur_local); i++) {
+		const rr_cursor_t *c = rr_cursor_table_row(g->cur_local, i);
 
-		if (beats_replicated(srv, c)) {
-			rr_status_t st = rr_cursor_table_update(srv->cur_pending, c->topic_id, c->name,
+		if (beats_replicated(g, c)) {
+			rr_status_t st = rr_cursor_table_update(g->cur_pending, c->topic_id, c->name,
 			                                        c->generation, c->value);
 
 			RR_UNUSED(st);
 		}
 	}
 
-	if (rr_cursor_table_count(srv->cur_pending) == 0) {
+	if (rr_cursor_table_count(g->cur_pending) == 0) {
 		return;
 	}
 
-	rr_status_t st = emit_rows(srv, srv->cur_pending, emit_propose);
+	rr_status_t st = emit_rows(g, g->cur_pending, emit_propose);
 
 	if (st == RR_OK) {
-		rr_cursor_table_clear(srv->cur_pending);
+		rr_cursor_table_clear(g->cur_pending);
 	} else {
 		RR_LOG_WARN("cannot propose the cursors, status %d (ack_flush_interval = %llu ms)",
-		            (int) st, (unsigned long long) srv->cfg.global.ack_flush_interval_ms);
+		            (int) st, (unsigned long long) g->srv->cfg.global.ack_flush_interval_ms);
 	}
 }
 
-static void flush_follower(struct rr_server *srv)
+static void flush_follower(rr_server_group_t *g)
 {
-	int32_t leader = rr_consensus_leader_id(srv->data.consensus);
+	int32_t leader = rr_consensus_leader_id(g->consensus);
 
-	if (srv->net == NULL || leader <= 0) {
+	if (g->srv->net == NULL || leader <= 0) {
 		return;
 	}
 
-	srv->cur_target = leader;
+	g->cur_target = leader;
 
-	rr_status_t st = emit_rows(srv, srv->cur_local, emit_send);
+	rr_status_t st = emit_rows(g, g->cur_local, emit_send);
 
 	if (st != RR_OK) {
 		RR_LOG_WARN("cannot send the cursors to node %d, status %d", (int) leader, (int) st);
 	}
 }
 
-void rr_srvcur_tick(struct rr_server *srv)
+void rr_srvcur_tick(rr_server_group_t *g)
 {
 	uint64_t now = 0;
 
 	if (rr_clock_monotonic_us(&now) != RR_OK ||
-	    now - srv->cur_flush_us < srv->cfg.global.ack_flush_interval_ms * 1000ull) {
+	    now - g->cur_flush_us < g->srv->cfg.global.ack_flush_interval_ms * 1000ull) {
 		return;
 	}
 
-	srv->cur_flush_us = now;
+	g->cur_flush_us = now;
 
-	if (rr_consensus_is_leader(srv->data.consensus)) {
-		flush_leader(srv);
+	if (rr_consensus_is_leader(g->consensus)) {
+		flush_leader(g);
 		return;
 	}
 
 	/* Cursors that arrived while this node led may be stale: the senders send them again. */
-	rr_cursor_table_clear(srv->cur_pending);
-	flush_follower(srv);
+	rr_cursor_table_clear(g->cur_pending);
+	flush_follower(g);
 }
 
-bool rr_srvcur_stream_quiet(const struct rr_server *srv, uint32_t topic_id, const char *name)
+bool rr_srvcur_stream_quiet(const rr_server_group_t *g, uint32_t topic_id, const char *name)
 {
-	const rr_cursor_t *local = rr_cursor_table_find(srv->cur_local, topic_id, name);
+	const rr_cursor_t *local = rr_cursor_table_find(g->cur_local, topic_id, name);
 
-	return rr_cursor_table_find(srv->cur_pending, topic_id, name) == NULL &&
-	       (local == NULL || !beats_replicated(srv, local));
+	return rr_cursor_table_find(g->cur_pending, topic_id, name) == NULL &&
+	       (local == NULL || !beats_replicated(g, local));
 }
 
-void rr_srvcur_expedite(struct rr_server *srv)
+void rr_srvcur_expedite(rr_server_group_t *g)
 {
-	srv->cur_flush_us = 0;
+	g->cur_flush_us = 0;
 }
 
-rr_status_t rr_srvcur_seek(struct rr_server *srv, uint32_t topic_id, const char *name,
+rr_status_t rr_srvcur_seek(rr_server_group_t *g, uint32_t topic_id, const char *name,
                            uint32_t expected, uint64_t value)
 {
 	uint8_t buf[RR_CURSOR_HEAD_BYTES + RR_CURSOR_ROW_FIXED_BYTES + RR_TOPIC_NAME_MAX];
@@ -380,58 +380,46 @@ rr_status_t rr_srvcur_seek(struct rr_server *srv, uint32_t topic_id, const char 
 		return RR_ERR_INVALID;
 	}
 
-	if (rr_consensus_is_leader(srv->data.consensus)) {
+	if (rr_consensus_is_leader(g->consensus)) {
 		uint64_t index = 0;
 
-		if (rr_server_queue_room(srv) == 0) {
+		if (rr_server_queue_room(g->srv) == 0) {
 			return RR_ERR_NOMEM;
 		}
 
-		return rr_consensus_propose(srv->data.consensus, RR_TXLOG_CURSOR, RR_CURSOR_HEAD_BYTES + n,
+		return rr_consensus_propose(g->consensus, RR_TXLOG_CURSOR, RR_CURSOR_HEAD_BYTES + n,
 		                            fill_entry, buf, &index);
 	}
 
-	if (srv->net == NULL || rr_consensus_leader_id(srv->data.consensus) <= 0) {
+	if (g->srv->net == NULL || rr_consensus_leader_id(g->consensus) <= 0) {
 		return RR_ERR_DENIED;
 	}
 
-	return rr_net_peers_send_aux(srv->net, RR_SERVER_GROUP_ID,
-	                             rr_consensus_leader_id(srv->data.consensus),
+	return rr_net_peers_send_aux(g->srv->net, g->id, rr_consensus_leader_id(g->consensus),
 	                             RR_NET_FRAME_CURSOR_UPDATE, buf, RR_CURSOR_HEAD_BYTES + n);
 }
 
-rr_status_t rr_server_cursor_seek(rr_server_t *srv, uint32_t topic_id, const char *name,
-                                  uint32_t expected_generation, uint64_t value)
-{
-	if (!rr_topic_name_valid(name) || expected_generation == UINT32_MAX) {
-		return RR_ERR_INVALID;
-	}
-
-	return rr_srvcur_seek(srv, topic_id, name, expected_generation, value);
-}
-
 /* The leader proposes a SET that a follower sent, when it still fits the applied generation. */
-static rr_status_t propose_set(struct rr_server *srv, const uint8_t *body, size_t len,
+static rr_status_t propose_set(rr_server_group_t *g, const uint8_t *body, size_t len,
                                const rr_cursor_row_t *row)
 {
-	const rr_cursor_t *have = rr_cursor_table_find(replicated(srv), row->topic_id, row->name);
+	const rr_cursor_t *have = rr_cursor_table_find(replicated(g), row->topic_id, row->name);
 	uint64_t index = 0;
 
 	if ((have != NULL ? have->generation : 0) != row->expected_generation ||
-	    rr_server_queue_room(srv) == 0) {
+	    rr_server_queue_room(g->srv) == 0) {
 		return RR_OK;
 	}
 
 	/* fill_entry copies at once, so the batch buffer is free to hold the payload. */
-	memcpy(srv->cur_buf, body, len);
-	return rr_consensus_propose(srv->data.consensus, RR_TXLOG_CURSOR, len, fill_entry, srv->cur_buf,
-	                            &index);
+	memcpy(g->cur_buf, body, len);
+	return rr_consensus_propose(g->consensus, RR_TXLOG_CURSOR, len, fill_entry, g->cur_buf, &index);
 }
 
 rr_status_t rr_srvcur_on_frame(void *ctx, int32_t from, uint8_t type, const uint8_t *body,
                                size_t len)
 {
-	struct rr_server *srv = ctx;
+	rr_server_group_t *g = ctx;
 	rr_cursor_reader_t r;
 	rr_cursor_row_t row;
 
@@ -457,12 +445,12 @@ rr_status_t rr_srvcur_on_frame(void *ctx, int32_t from, uint8_t type, const uint
 	}
 
 	/* A node that is not the leader drops the frame: the sender sends it again to the leader. */
-	if (!rr_consensus_is_leader(srv->data.consensus)) {
+	if (!rr_consensus_is_leader(g->consensus)) {
 		return RR_OK;
 	}
 
 	if (r.op == RR_CURSOR_OP_SET) {
-		return rr_cursor_reader_next(&r, &row) == RR_OK ? propose_set(srv, body, len, &row)
+		return rr_cursor_reader_next(&r, &row) == RR_OK ? propose_set(g, body, len, &row)
 		                                                : RR_ERR_INVALID;
 	}
 
@@ -471,7 +459,7 @@ rr_status_t rr_srvcur_on_frame(void *ctx, int32_t from, uint8_t type, const uint
 			return RR_ERR_INVALID;
 		}
 
-		rr_status_t st = rr_cursor_table_update(srv->cur_pending, row.topic_id, row.name,
+		rr_status_t st = rr_cursor_table_update(g->cur_pending, row.topic_id, row.name,
 		                                        row.generation, row.value);
 
 		if (st == RR_ERR_NOMEM) {
@@ -480,6 +468,28 @@ rr_status_t rr_srvcur_on_frame(void *ctx, int32_t from, uint8_t type, const uint
 	}
 
 	/* A follower sends at most once an interval, so this costs one entry per node an interval. */
-	rr_srvcur_expedite(srv);
+	rr_srvcur_expedite(g);
 	return RR_OK;
+}
+
+void rr_server_cursor_get(const rr_server_t *srv, uint32_t topic_id, const char *name,
+                          int replicated_only, uint32_t *generation, uint64_t *value)
+{
+	rr_srvcur_get(&srv->data, topic_id, name, replicated_only, generation, value);
+}
+
+rr_status_t rr_server_cursor_ack(rr_server_t *srv, uint32_t topic_id, const char *name,
+                                 uint32_t generation, uint64_t value)
+{
+	return rr_srvcur_ack(&srv->data, topic_id, name, generation, value);
+}
+
+rr_status_t rr_server_cursor_seek(rr_server_t *srv, uint32_t topic_id, const char *name,
+                                  uint32_t expected_generation, uint64_t value)
+{
+	if (!rr_topic_name_valid(name) || expected_generation == UINT32_MAX) {
+		return RR_ERR_INVALID;
+	}
+
+	return rr_srvcur_seek(&srv->data, topic_id, name, expected_generation, value);
 }

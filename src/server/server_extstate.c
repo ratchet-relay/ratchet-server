@@ -27,7 +27,8 @@ static void warn_state(const struct rr_server *srv, int state)
 void rr_server_ext_state_cb(void *ctx, rr_apply_ext_state_t state, const char *ext,
                             uint32_t topic_id)
 {
-	struct rr_server *srv = ctx;
+	rr_server_group_t *g = ctx;
+	struct rr_server *srv = g->srv;
 
 	snprintf(srv->ext_bad, sizeof(srv->ext_bad), "%s", ext);
 	srv->ext_bad_topic = topic_id;

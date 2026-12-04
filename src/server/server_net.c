@@ -90,7 +90,7 @@ static rr_status_t aux_frame(void *ctx, uint32_t group_id, int32_t from, uint8_t
 	}
 
 	if (type == RR_NET_FRAME_CURSOR_UPDATE) {
-		return rr_srvcur_on_frame(ctx, from, type, body, len);
+		return rr_srvcur_on_frame(g, from, type, body, len);
 	}
 
 	if (type == RR_NET_FRAME_EXT_LOADED) {
@@ -101,7 +101,7 @@ static rr_status_t aux_frame(void *ctx, uint32_t group_id, int32_t from, uint8_t
 		return rr_srvhealth_on_frame(ctx, from, type, body, len);
 	}
 
-	return rr_srvlease_on_frame(ctx, from, type, body, len);
+	return rr_srvlease_on_frame(g, from, type, body, len);
 }
 
 rr_status_t rr_server_net_ensure(struct rr_server *srv)

@@ -24,16 +24,16 @@ static void log_refused(const char *action, int32_t id, rr_status_t st)
  * list of this node can be behind the one that an earlier leader followed: it waits until it is
  * not.
  */
-void rr_srvmember_follow_tick(struct rr_server *srv)
+void rr_srvmember_follow_tick(rr_server_group_t *g)
 {
+	struct rr_server *srv = g->srv;
 	rr_consensus_member_t cl[RR_CONSENSUS_MEMBERS_MAX];
 	rr_consensus_member_t dt[RR_CONSENSUS_MEMBERS_MAX];
-	rr_consensus_t *data = srv->data.consensus;
+	rr_consensus_t *data = g->consensus;
 	uint64_t follows = srv->cluster.members_index;
 
 	if (!rr_consensus_is_leader(data) ||
-	    rr_consensus_applied_term(data) != rr_consensus_term(data) ||
-	    follows < srv->data.members_index) {
+	    rr_consensus_applied_term(data) != rr_consensus_term(data) || follows < g->members_index) {
 		return;
 	}
 

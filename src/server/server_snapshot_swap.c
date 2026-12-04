@@ -81,13 +81,13 @@ rr_status_t rr_server_snapshot_install(rr_server_t *srv, const char *staging, ui
 	rr_flusher_stop(srv->data.flusher);
 	srv->data.flusher = NULL;
 	rr_replay_result_free(&srv->data.replay);
-	rr_server_close_segments(srv);
+	rr_server_close_segments(&srv->data);
 	rr_txlog_close(srv->data.log);
 	srv->data.log = NULL;
 	st = rr_snapshot_install(&ic, index, term);
 
 	if (st == RR_OK) {
-		st = rr_server_recover(srv);
+		st = rr_server_recover(&srv->data);
 	}
 
 	if (st == RR_OK && srv->data.replay.meta.applied_index != index) {
@@ -98,7 +98,7 @@ rr_status_t rr_server_snapshot_install(rr_server_t *srv, const char *staging, ui
 	}
 
 	if (st == RR_OK) {
-		rr_txn_stamp_init(&srv->stamp, srv->data.replay.last_commit_ts_us);
+		rr_txn_stamp_init(&srv->data.stamp, srv->data.replay.last_commit_ts_us);
 		st = rr_srvsnap_restart_writer(&srv->data);
 	}
 

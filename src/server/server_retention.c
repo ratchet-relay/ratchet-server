@@ -37,9 +37,10 @@ uint64_t rr_server_file_bytes(const char *path)
 	return size;
 }
 
-static rr_status_t detach_files(struct rr_server *srv, const rr_topic_def_t *def, uint32_t part,
+static rr_status_t detach_files(rr_server_group_t *g, const rr_topic_def_t *def, uint32_t part,
                                 uint64_t floor_offset, rr_ext_detach_event_t *ev)
 {
+	struct rr_server *srv = g->srv;
 	char dir[TOPIC_PATH_MAX];
 	char path[TOPIC_PATH_MAX];
 	uint64_t *bases = NULL;
@@ -53,7 +54,7 @@ static rr_status_t detach_files(struct rr_server *srv, const rr_topic_def_t *def
 
 	/* A file ends where the next one starts. The newest file has no successor and stays. */
 	for (size_t i = 0; st == RR_OK && i + 1 < count && bases[i + 1] <= floor_offset; i++) {
-		if (rr_srvsnap_pinned(srv, def->name, part, bases[i])) {
+		if (rr_srvsnap_pinned(g, def->name, part, bases[i])) {
 			continue;
 		}
 
@@ -230,12 +231,13 @@ static rr_status_t count_cut(const struct rr_server *srv, const rr_topic_def_t *
 	return st;
 }
 
-rr_status_t rr_srvret_preview(const struct rr_server *srv, const rr_topic_def_t *def,
+rr_status_t rr_srvret_preview(const rr_server_group_t *g, const rr_topic_def_t *def,
                               uint64_t retention_ms, rr_srvret_preview_t *out)
 {
+	const struct rr_server *srv = g->srv;
 	rr_detach_t d;
 	bool cut = false;
-	uint64_t last = rr_apply_last_commit_ts(srv->data.replay.apply);
+	uint64_t last = rr_apply_last_commit_ts(g->replay.apply);
 
 	memset(out, 0, sizeof(*out));
 
@@ -267,16 +269,16 @@ static rr_status_t fill_detach(void *ctx, uint8_t *out, size_t len)
 	return st == RR_OK && written != len ? RR_ERR_INVALID : st;
 }
 
-static void propose_topic(struct rr_server *srv, uint32_t topic_id)
+static void propose_topic(rr_server_group_t *g, uint32_t topic_id)
 {
+	struct rr_server *srv = g->srv;
 	rr_topic_def_t def;
 	rr_detach_t d;
 	bool cut = false;
-	uint64_t last = rr_apply_last_commit_ts(srv->data.replay.apply);
+	uint64_t last = rr_apply_last_commit_ts(g->replay.apply);
 
-	if (rr_apply_topic_def(srv->data.replay.apply, topic_id, &def) != RR_OK ||
-	    def.retention_ms == 0 || def.retention_ms > UINT64_MAX / 1000u ||
-	    last <= def.retention_ms * 1000u) {
+	if (rr_apply_topic_def(g->replay.apply, topic_id, &def) != RR_OK || def.retention_ms == 0 ||
+	    def.retention_ms > UINT64_MAX / 1000u || last <= def.retention_ms * 1000u) {
 		return;
 	}
 
@@ -297,42 +299,43 @@ static void propose_topic(struct rr_server *srv, uint32_t topic_id)
 
 	uint64_t index = 0;
 
-	st = rr_consensus_propose(srv->data.consensus, RR_TXLOG_DETACH, size, fill_detach, &d, &index);
+	st = rr_consensus_propose(g->consensus, RR_TXLOG_DETACH, size, fill_detach, &d, &index);
 
 	if (st == RR_OK) {
-		srv->detach_index = index;
+		g->detach_index = index;
 	} else {
 		RR_LOG_WARN("cannot propose a retention cut, status %d (topic_id = %u)", (int) st,
 		            (unsigned) topic_id);
 	}
 }
 
-void rr_srvret_tick(struct rr_server *srv)
+void rr_srvret_tick(rr_server_group_t *g)
 {
+	struct rr_server *srv = g->srv;
 	uint64_t now = 0;
 
-	if (!rr_consensus_is_leader(srv->data.consensus) || rr_clock_monotonic_us(&now) != RR_OK) {
+	if (!rr_consensus_is_leader(g->consensus) || rr_clock_monotonic_us(&now) != RR_OK) {
 		return;
 	}
 
-	if (srv->retention_last_us != 0 &&
-	    now - srv->retention_last_us < srv->cfg.global.retention_check_interval_ms * 1000u) {
+	if (g->retention_last_us != 0 &&
+	    now - g->retention_last_us < srv->cfg.global.retention_check_interval_ms * 1000u) {
 		return;
 	}
 
-	srv->retention_last_us = now;
+	g->retention_last_us = now;
 
-	if (srv->detach_index > rr_consensus_applied_index(srv->data.consensus)) {
+	if (g->detach_index > rr_consensus_applied_index(g->consensus)) {
 		return;
 	}
 
-	size_t topics = rr_apply_topic_count(srv->data.replay.apply);
+	size_t topics = rr_apply_topic_count(g->replay.apply);
 
 	for (size_t i = 0; i < topics; i++) {
-		propose_topic(srv, rr_apply_topic_id_at(srv->data.replay.apply, i));
+		propose_topic(g, rr_apply_topic_id_at(g->replay.apply, i));
 
 		/* One cut at a time: the next one is planned after this one is applied. */
-		if (srv->detach_index > rr_consensus_applied_index(srv->data.consensus)) {
+		if (g->detach_index > rr_consensus_applied_index(g->consensus)) {
 			return;
 		}
 	}

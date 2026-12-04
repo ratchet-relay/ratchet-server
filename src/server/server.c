@@ -121,11 +121,11 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 	st = rr_srvsub_init(srv);
 
 	if (st == RR_OK) {
-		st = rr_srvcur_init(srv);
+		st = rr_srvcur_init(&srv->data);
 	}
 
 	if (st == RR_OK) {
-		st = rr_srvlease_init(srv);
+		st = rr_srvlease_init(&srv->data);
 	}
 
 	if (st == RR_OK) {
@@ -148,7 +148,7 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 	}
 
 	if (st == RR_OK) {
-		st = rr_server_recover(srv);
+		st = rr_server_recover(&srv->data);
 	}
 
 	if (st == RR_OK) {
@@ -294,7 +294,7 @@ void rr_server_destroy(rr_server_t *srv)
 	rr_srvfound_drop(srv);
 	rr_shutdown_step("saving the member list and the local cursors");
 	rr_server_capture_members(srv);
-	rr_srvcur_capture(srv);
+	rr_srvcur_capture(&srv->data);
 	rr_shutdown_step("closing client connections");
 	rr_server_clients_close(srv);
 	rr_srvextfile_ops_clear(srv);
@@ -302,9 +302,9 @@ void rr_server_destroy(rr_server_t *srv)
 	rr_net_peers_stop(srv->net);
 	rr_shutdown_step("releasing client requests, leases, cursors and subscriptions");
 	rr_server_clients_destroy(srv);
-	rr_srvlease_destroy(srv);
+	rr_srvlease_destroy(&srv->data);
 	rr_srvextl_destroy(srv);
-	rr_srvcur_destroy(srv);
+	rr_srvcur_destroy(&srv->data);
 	rr_srvsub_destroy(srv);
 	rr_srvsnap_release(&srv->data);
 	rr_srvsnap_recv_drop(&srv->data);
@@ -329,7 +329,7 @@ void rr_server_destroy(rr_server_t *srv)
 	if (srv->data.replay.apply != NULL) {
 		rr_shutdown_step("saving the final checkpoint (syncs the topic segments)");
 
-		rr_status_t st = rr_server_save_checkpoint(srv);
+		rr_status_t st = rr_server_save_checkpoint(&srv->data);
 
 		if (st != RR_OK) {
 			RR_LOG_ERROR("the final checkpoint failed with status %d: the next start replays the "
@@ -340,7 +340,7 @@ void rr_server_destroy(rr_server_t *srv)
 
 	rr_shutdown_step("closing the topic segments and the log");
 	rr_replay_result_free(&srv->data.replay);
-	rr_server_close_segments(srv);
+	rr_server_close_segments(&srv->data);
 	rr_txlog_close(srv->data.log);
 	rr_server_cluster_close(srv);
 	rr_crypto_cleanse(srv->kek, sizeof(srv->kek));

@@ -5,12 +5,12 @@
 #include "server_snapshot_internal.h"
 #include "server_state_internal.h"
 
-rr_status_t rr_server_recover(struct rr_server *srv)
+rr_status_t rr_server_recover(rr_server_group_t *g)
 {
-	int n = snprintf(srv->data.dir, sizeof(srv->data.dir), "%s/%u", srv->cfg.global.txlog_dir,
-	                 RR_SERVER_GROUP_ID);
+	struct rr_server *srv = g->srv;
+	int n = snprintf(g->dir, sizeof(g->dir), "%s/%u", srv->cfg.global.txlog_dir, g->id);
 
-	if (n < 0 || (size_t) n >= sizeof(srv->data.dir)) {
+	if (n < 0 || (size_t) n >= sizeof(g->dir)) {
 		return RR_ERR_INVALID;
 	}
 
@@ -26,7 +26,7 @@ rr_status_t rr_server_recover(struct rr_server *srv)
 	char staging[1024];
 	bool wiped = false;
 
-	st = rr_srvsnap_install_cfg(&srv->data, &icfg, staging, sizeof(staging));
+	st = rr_srvsnap_install_cfg(g, &icfg, staging, sizeof(staging));
 
 	if (st == RR_OK) {
 		st = rr_snapshot_install_recover(&icfg, &wiped);
@@ -41,11 +41,11 @@ rr_status_t rr_server_recover(struct rr_server *srv)
 
 	rr_txlog_config_t lcfg = {0};
 
-	lcfg.dir = srv->data.dir;
-	lcfg.group_id = RR_SERVER_GROUP_ID;
+	lcfg.dir = g->dir;
+	lcfg.group_id = g->id;
 	lcfg.file_bytes = srv->cfg.global.txlog_file_bytes;
 	lcfg.kek = srv->has_kek ? srv->kek : NULL;
-	st = rr_txlog_open(&lcfg, &srv->data.log);
+	st = rr_txlog_open(&lcfg, &g->log);
 
 	if (st != RR_OK) {
 		RR_LOG_ERROR("cannot open the transaction log, status %d (txlog_dir = %s, "
@@ -66,20 +66,20 @@ rr_status_t rr_server_recover(struct rr_server *srv)
 	                                  .ext_blob_remove = rr_server_ext_blob_remove,
 	                                  .ext_blob_read = rr_server_ext_blob_read,
 	                                  .ext_state = rr_server_ext_state_cb,
-	                                  .ctx = srv};
+	                                  .ctx = g};
 	rr_replay_config_t rcfg = {0};
 
-	rcfg.log = srv->data.log;
-	rcfg.meta_dir = srv->data.dir;
-	rcfg.group_id = RR_SERVER_GROUP_ID;
+	rcfg.log = g->log;
+	rcfg.meta_dir = g->dir;
+	rcfg.group_id = g->id;
 	rcfg.topic_ops = &topic_ops;
-	st = rr_replay_open(&rcfg, &srv->data.replay);
+	st = rr_replay_open(&rcfg, &g->replay);
 
 	if (st != RR_OK) {
 		RR_LOG_ERROR("cannot open the saved state, status %d (txlog_dir = %s)", (int) st,
 		             srv->cfg.global.txlog_dir);
 	} else {
-		st = rr_server_prepared_setup(srv);
+		st = rr_server_prepared_setup(g);
 
 		if (st != RR_OK) {
 			RR_LOG_ERROR("cannot reserve the message ids of the prepared transactions, status %d",
@@ -87,9 +87,9 @@ rr_status_t rr_server_recover(struct rr_server *srv)
 		}
 
 		if (st != RR_OK) {
-			rr_replay_result_free(&srv->data.replay);
+			rr_replay_result_free(&g->replay);
 		} else {
-			rr_srvcur_load(srv);
+			rr_srvcur_load(g);
 		}
 	}
 

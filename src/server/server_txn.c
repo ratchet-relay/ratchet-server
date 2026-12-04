@@ -19,6 +19,7 @@
 typedef struct txn_session {
 	struct txn_session *next;
 	uint64_t session_id;
+	rr_server_group_t *group; /* the group that BEGIN chose */
 	bool aborted; /* the transaction is gone: the next request on it says so */
 	uint64_t deadline_us;
 	uint8_t *buf; /* the staged messages: topic id (4) and one record each */
@@ -127,7 +128,7 @@ static void none_reject(struct rr_server *srv, uint16_t code)
 }
 
 /* The error code for a refused message, or 0 when it passes. Sets *topic_id. */
-static uint16_t check_message(struct rr_server *srv, const char *principal,
+static uint16_t check_message(rr_server_group_t *g, const char *principal,
                               const rr_net_publish_msg_t *m, uint32_t *topic_id)
 {
 	const rr_record_t *r = &m->rec;
@@ -135,17 +136,17 @@ static uint16_t check_message(struct rr_server *srv, const char *principal,
 	static const uint8_t zero[RR_IDEM_KEY_BYTES] = {0};
 
 	/* Check the right first, so a client cannot find out which topics exist. */
-	uint16_t code = rr_srvcl_topic_access(srv, principal, m->topic, RR_ACL_PUBLISH, topic_id);
+	uint16_t code = rr_srvcl_topic_access(g->srv, principal, m->topic, RR_ACL_PUBLISH, topic_id);
 
 	if (code != 0) {
 		return code;
 	}
 
-	if (*topic_id == 0 || rr_server_topic_dropping(srv, *topic_id)) {
+	if (*topic_id == 0 || rr_server_topic_dropping(g, *topic_id)) {
 		return RR_NET_ERR_UNKNOWN_TOPIC;
 	}
 
-	if (rr_apply_topic_closed(srv->data.replay.apply, *topic_id)) {
+	if (rr_apply_topic_closed(g->replay.apply, *topic_id)) {
 		return RR_NET_ERR_EXT_FAILED;
 	}
 
@@ -154,7 +155,7 @@ static uint16_t check_message(struct rr_server *srv, const char *principal,
 		return RR_NET_ERR_BAD_REQUEST;
 	}
 
-	if (rr_apply_topic_max_message(srv->data.replay.apply, *topic_id, &max) != RR_OK) {
+	if (rr_apply_topic_max_message(g->replay.apply, *topic_id, &max) != RR_OK) {
 		return RR_NET_ERR_INTERNAL;
 	}
 
@@ -201,6 +202,7 @@ static rr_status_t append_staged(txn_session_t *s, uint32_t topic_id, const uint
 
 static void handle_begin(struct rr_server *srv, client_req_t *req)
 {
+	rr_server_group_t *g = &srv->data;
 	uint32_t rid = 0;
 
 	if (rr_net_begin_decode(req->body, req->len, &rid) != RR_OK) {
@@ -208,8 +210,8 @@ static void handle_begin(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	if (!rr_consensus_is_leader(srv->data.consensus)) {
-		rr_srvcl_redirect(srv, rid, req->reply);
+	if (!rr_consensus_is_leader(g->consensus)) {
+		rr_srvcl_redirect_group(g, rid, req->reply);
 		rr_srvcl_complete(srv, req);
 		return;
 	}
@@ -234,6 +236,7 @@ static void handle_begin(struct rr_server *srv, client_req_t *req)
 		srv->txn_sessions[bucket_of(s->session_id)] = s;
 	}
 
+	s->group = g;
 	s->aborted = false;
 	s->deadline_us = now_us() + (uint64_t) srv->cfg.global.txn_timeout_ms * 1000ull;
 
@@ -257,26 +260,27 @@ static void handle_begin(struct rr_server *srv, client_req_t *req)
 }
 
 /* The commit waits for its entry: the tick answers it. */
-static void wait_for_apply(struct rr_server *srv, client_req_t *req, uint32_t rid, uint64_t index)
+static void wait_for_apply(rr_server_group_t *g, client_req_t *req, uint32_t rid, uint64_t index)
 {
+	req->group = g;
 	req->request_id = rid;
 	req->index = index;
 	req->deadline_us = now_us() + COMMIT_WAIT_US;
 	req->wait_next = NULL;
 	req->wait_kind = RR_SRVCL_WAIT_COMMIT;
 
-	if (srv->cl_wait_tail != NULL) {
-		srv->cl_wait_tail->wait_next = req;
+	if (g->cl_wait_tail != NULL) {
+		g->cl_wait_tail->wait_next = req;
 	} else {
-		srv->cl_wait_head = req;
+		g->cl_wait_head = req;
 	}
 
-	srv->cl_wait_tail = req;
+	g->cl_wait_tail = req;
 }
 
-void rr_srvtxn_wait(struct rr_server *srv, client_req_t *req, uint32_t request_id, uint64_t index)
+void rr_srvtxn_wait(rr_server_group_t *g, client_req_t *req, uint32_t request_id, uint64_t index)
 {
-	wait_for_apply(srv, req, request_id, index);
+	wait_for_apply(g, req, request_id, index);
 }
 
 static bool zero_id(const uint8_t *id)
@@ -339,8 +343,8 @@ static void handle_commit(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	rr_status_t st = rr_server_commit_encoded(srv, req->session_id, ++srv->txn_seq, s->count,
-	                                          s->buf, s->len, &index);
+	rr_status_t st = rr_srvgroup_commit(s->group, req->session_id, ++srv->txn_seq, s->count, s->buf,
+	                                    s->len, &index);
 
 	if (st == RR_ERR_NOMEM) {
 		srv->txn_seq--;
@@ -348,6 +352,8 @@ static void handle_commit(struct rr_server *srv, client_req_t *req)
 		reply_error(srv, req, ref.request_id, RR_NET_ERR_BUSY);
 		return;
 	}
+
+	rr_server_group_t *g = s->group;
 
 	drop_session(srv, s);
 
@@ -364,7 +370,7 @@ static void handle_commit(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	wait_for_apply(srv, req, ref.request_id, index);
+	wait_for_apply(g, req, ref.request_id, index);
 }
 
 static void handle_rollback(struct rr_server *srv, client_req_t *req)
@@ -396,6 +402,7 @@ static void handle_rollback(struct rr_server *srv, client_req_t *req)
 
 static void handle_prepare(struct rr_server *srv, client_req_t *req)
 {
+	rr_server_group_t *g = &srv->data;
 	uint32_t rid = 0;
 
 	if (rr_net_prepare_decode(req->body, req->len, &rid) != RR_OK) {
@@ -403,8 +410,8 @@ static void handle_prepare(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	if (!rr_consensus_is_leader(srv->data.consensus)) {
-		rr_srvcl_redirect(srv, rid, req->reply);
+	if (!rr_consensus_is_leader(g->consensus)) {
+		rr_srvcl_redirect_group(g, rid, req->reply);
 		rr_srvcl_complete(srv, req);
 		return;
 	}
@@ -431,7 +438,7 @@ static void handle_prepare(struct rr_server *srv, client_req_t *req)
 
 	uint64_t size = RR_TXN_PAYLOAD_FIXED_BYTES + RR_PRINCIPAL_HASH_BYTES + s->len;
 
-	if (!rr_srvprepared_room(srv, size)) {
+	if (!rr_srvprepared_room(g, size)) {
 		reply_error(srv, req, rid, RR_NET_ERR_LIMIT);
 		return;
 	}
@@ -447,8 +454,8 @@ static void handle_prepare(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	rr_status_t st = rr_server_prepare_encoded(srv, req->principal, req->session_id, ++srv->txn_seq,
-	                                           s->count, s->buf, s->len, &index);
+	rr_status_t st = rr_srvgroup_prepare(g, req->principal, req->session_id, ++srv->txn_seq,
+	                                     s->count, s->buf, s->len, &index);
 
 	if (st == RR_ERR_NOMEM) {
 		srv->txn_seq--;
@@ -472,9 +479,9 @@ static void handle_prepare(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	srv->prepare_pending_count++;
-	srv->prepare_pending_bytes += size;
-	wait_for_apply(srv, req, rid, index);
+	g->prepare_pending_count++;
+	g->prepare_pending_bytes += size;
+	wait_for_apply(g, req, rid, index);
 	req->wait_kind = RR_SRVCL_WAIT_PREPARE;
 	req->pending_bytes = size;
 }
@@ -543,7 +550,7 @@ static void publish_in_txn(struct rr_server *srv, client_req_t *req, const rr_ne
 		code = rr_srvhook_publish_before(srv, req, &m, true, &pev);
 
 		if (code == 0) {
-			code = check_message(srv, req->principal, &m, &topic_id);
+			code = check_message(s->group, req->principal, &m, &topic_id);
 		}
 
 		if (code == 0) {
@@ -596,6 +603,7 @@ static void publish_in_txn(struct rr_server *srv, client_req_t *req, const rr_ne
 static void publish_alone(struct rr_server *srv, client_req_t *req, const rr_net_publish_t *head,
                           rr_net_publish_iter_t *it)
 {
+	rr_server_group_t *g = &srv->data;
 	rr_net_publish_msg_t m;
 	uint32_t topic_id = 0;
 	bool reply = head->ack == RR_NET_ACK_COMMIT;
@@ -615,7 +623,7 @@ static void publish_alone(struct rr_server *srv, client_req_t *req, const rr_net
 	}
 
 	if (code == 0) {
-		code = check_message(srv, req->principal, &m, &topic_id);
+		code = check_message(g, req->principal, &m, &topic_id);
 	}
 
 	if (code == 0 && rr_srvhook_validate(srv, req, &m, false, topic_id, &verdict, &tag)) {
@@ -647,8 +655,8 @@ static void publish_alone(struct rr_server *srv, client_req_t *req, const rr_net
 	}
 
 	if (code == 0 && buf != NULL) {
-		rr_status_t st = rr_server_commit_encoded(srv, req->session_id, ++srv->txn_seq, 1, buf,
-		                                          RR_TXN_MSG_PREFIX_BYTES + m.record_len, &index);
+		rr_status_t st = rr_srvgroup_commit(g, req->session_id, ++srv->txn_seq, 1, buf,
+		                                    RR_TXN_MSG_PREFIX_BYTES + m.record_len, &index);
 
 		if (st == RR_OK) {
 			code = 0;
@@ -656,7 +664,7 @@ static void publish_alone(struct rr_server *srv, client_req_t *req, const rr_net
 			srv->txn_seq--;
 			rr_srvhook_commit_after(req, RR_NET_ERR_NO_LEADER);
 			rr_srvhook_publish_after(srv, &pev, topic_id, RR_NET_ERR_NO_LEADER);
-			rr_srvcl_redirect(srv, head->request_id, req->reply);
+			rr_srvcl_redirect_group(g, head->request_id, req->reply);
 			rr_srvcl_complete(srv, req);
 			rr_free(buf);
 			return;
@@ -688,7 +696,7 @@ static void publish_alone(struct rr_server *srv, client_req_t *req, const rr_net
 	rr_srvhook_publish_after(srv, &pev, topic_id, 0);
 
 	if (reply) {
-		wait_for_apply(srv, req, head->request_id, index);
+		wait_for_apply(g, req, head->request_id, index);
 	} else {
 		req->index = index;
 		rr_srvhook_commit_after(req, 0);
@@ -763,15 +771,15 @@ static void answer_commit(struct rr_server *srv, client_req_t *req)
 		uint32_t dropped = 0;
 		bool rejected = false;
 
-		rr_srvprepared_release(srv, req);
+		rr_srvprepared_release(req);
 
-		if (rr_apply_take_result(srv->data.replay.apply, req->index, &dropped, &rejected) &&
+		if (rr_apply_take_result(req->group->replay.apply, req->index, &dropped, &rejected) &&
 		    rejected) {
 			reply_error(srv, req, req->request_id, RR_NET_ERR_CONFLICT);
 			return;
 		}
 
-		rr_net_txn_id_make(RR_SERVER_GROUP_ID, req->index, ref.id);
+		rr_net_txn_id_make(req->group->id, req->index, ref.id);
 		rr_net_prepare_ok_encode(&ref, req->reply->body);
 		req->reply->type = RR_NET_FRAME_PREPARE_OK;
 		req->reply->len = RR_NET_PREPARE_OK_BYTES;
@@ -787,7 +795,7 @@ static void answer_commit(struct rr_server *srv, client_req_t *req)
 	uint32_t dropped = 0;
 	bool rejected = false;
 
-	rr_apply_take_result(srv->data.replay.apply, req->index, &dropped, &rejected);
+	rr_apply_take_result(req->group->replay.apply, req->index, &dropped, &rejected);
 
 	if (req->type == RR_NET_FRAME_COMMIT) {
 		rr_net_commit_ok_t ok = {req->request_id, req->index};
@@ -807,28 +815,28 @@ static void answer_commit(struct rr_server *srv, client_req_t *req)
 	rr_srvcl_complete(srv, req);
 }
 
-static void answer_waits(struct rr_server *srv)
+static void answer_waits(rr_server_group_t *g)
 {
-	uint64_t applied = rr_consensus_applied_index(srv->data.consensus);
+	uint64_t applied = rr_consensus_applied_index(g->consensus);
 	uint64_t now = now_us();
 
-	while (srv->cl_wait_head != NULL) {
-		client_req_t *req = srv->cl_wait_head;
+	while (g->cl_wait_head != NULL) {
+		client_req_t *req = g->cl_wait_head;
 
 		if (applied >= req->index) {
-			srv->cl_wait_head = req->wait_next;
-			answer_commit(srv, req);
+			g->cl_wait_head = req->wait_next;
+			answer_commit(g->srv, req);
 		} else if (now > req->deadline_us) {
-			srv->cl_wait_head = req->wait_next;
+			g->cl_wait_head = req->wait_next;
 			rr_srvhook_commit_after(req, RR_NET_ERR_BUSY);
-			reply_error(srv, req, req->request_id, RR_NET_ERR_BUSY);
+			reply_error(g->srv, req, req->request_id, RR_NET_ERR_BUSY);
 		} else {
 			break;
 		}
 	}
 
-	if (srv->cl_wait_head == NULL) {
-		srv->cl_wait_tail = NULL;
+	if (g->cl_wait_head == NULL) {
+		g->cl_wait_tail = NULL;
 	}
 }
 
@@ -892,14 +900,15 @@ size_t rr_srvtxn_abort_topic(struct rr_server *srv, uint32_t topic_id)
 
 void rr_srvtxn_tick(struct rr_server *srv)
 {
-	answer_waits(srv);
-	rr_srvprepared_tick(srv);
+	answer_waits(&srv->data);
+	rr_srvprepared_tick(&srv->data);
 
-	bool leader = rr_consensus_is_leader(srv->data.consensus);
 	uint64_t now = now_us();
 
 	for (size_t b = 0; b < RR_SERVER_TXN_BUCKETS; b++) {
 		for (txn_session_t *s = srv->txn_sessions[b]; s != NULL; s = s->next) {
+			bool leader = rr_consensus_is_leader(s->group->consensus);
+
 			if (!s->aborted && (!leader || now > s->deadline_us)) {
 				hook_txn_abort(s, leader ? RR_EXT_ABORT_TIMEOUT : RR_EXT_ABORT_LEADER);
 				abort_session(srv, s);
@@ -910,16 +919,18 @@ void rr_srvtxn_tick(struct rr_server *srv)
 
 void rr_srvtxn_close(struct rr_server *srv)
 {
-	while (srv->cl_wait_head != NULL) {
-		client_req_t *req = srv->cl_wait_head;
+	rr_server_group_t *g = &srv->data;
 
-		srv->cl_wait_head = req->wait_next;
-		rr_srvprepared_release(srv, req);
+	while (g->cl_wait_head != NULL) {
+		client_req_t *req = g->cl_wait_head;
+
+		g->cl_wait_head = req->wait_next;
+		rr_srvprepared_release(req);
 		rr_srvhook_commit_after(req, RR_NET_ERR_BUSY);
 		reply_error(srv, req, req->request_id, RR_NET_ERR_BUSY);
 	}
 
-	srv->cl_wait_tail = NULL;
+	g->cl_wait_tail = NULL;
 
 	for (size_t b = 0; b < RR_SERVER_TXN_BUCKETS; b++) {
 		while (srv->txn_sessions[b] != NULL) {

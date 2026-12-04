@@ -142,7 +142,7 @@ rr_status_t rr_server_topic_alter_impact(rr_server_t *srv, const rr_server_alter
 		return RR_ERR_TIMEOUT;
 	}
 
-	st = rr_srvret_preview(srv, &def, out->new_retention_ms, &pv);
+	st = rr_srvret_preview(&srv->data, &def, out->new_retention_ms, &pv);
 
 	if (st != RR_OK) {
 		return st;

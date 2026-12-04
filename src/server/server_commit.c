@@ -30,7 +30,7 @@ rr_status_t rr_server_commit(rr_server_t *srv, const rr_txn_payload_t *payload, 
 
 	rr_txn_payload_t p = *payload;
 	size_t size = 0;
-	rr_status_t st = rr_txn_stamp_next(&srv->stamp, &p.commit_ts_us);
+	rr_status_t st = rr_txn_stamp_next(&srv->data.stamp, &p.commit_ts_us);
 
 	if (st == RR_OK) {
 		st = rr_txn_payload_size(&p, &size);
@@ -72,11 +72,11 @@ static rr_status_t fill_encoded(void *ctx, uint8_t *out, size_t len)
 	return RR_OK;
 }
 
-rr_status_t rr_server_commit_encoded(rr_server_t *srv, uint64_t producer_id, uint64_t txn_seq,
-                                     uint32_t msg_count, const uint8_t *msgs, size_t msgs_len,
-                                     uint64_t *index)
+rr_status_t rr_srvgroup_commit(rr_server_group_t *g, uint64_t producer_id, uint64_t txn_seq,
+                               uint32_t msg_count, const uint8_t *msgs, size_t msgs_len,
+                               uint64_t *index)
 {
-	if (!rr_consensus_is_leader(srv->data.consensus)) {
+	if (!rr_consensus_is_leader(g->consensus)) {
 		return RR_ERR_DENIED;
 	}
 
@@ -84,7 +84,7 @@ rr_status_t rr_server_commit_encoded(rr_server_t *srv, uint64_t producer_id, uin
 		return RR_ERR_INVALID;
 	}
 
-	if (rr_server_queue_room(srv) == 0) {
+	if (rr_server_queue_room(g->srv) == 0) {
 		return RR_ERR_NOMEM;
 	}
 
@@ -93,13 +93,13 @@ rr_status_t rr_server_commit_encoded(rr_server_t *srv, uint64_t producer_id, uin
 	                   .msg_count = msg_count,
 	                   .msgs = msgs,
 	                   .msgs_len = msgs_len};
-	rr_status_t st = rr_txn_stamp_next(&srv->stamp, &e.commit_ts_us);
+	rr_status_t st = rr_txn_stamp_next(&g->stamp, &e.commit_ts_us);
 
 	if (st != RR_OK) {
 		return st;
 	}
 
-	return rr_consensus_propose(srv->data.consensus, RR_TXLOG_COMMIT,
+	return rr_consensus_propose(g->consensus, RR_TXLOG_COMMIT,
 	                            RR_TXN_PAYLOAD_FIXED_BYTES + msgs_len, fill_encoded, &e, index);
 }
 
@@ -130,9 +130,9 @@ static rr_status_t fill_prepare(void *ctx, uint8_t *out, size_t len)
 	return RR_OK;
 }
 
-rr_status_t rr_server_prepare_encoded(rr_server_t *srv, const char *principal, uint64_t producer_id,
-                                      uint64_t txn_seq, uint32_t msg_count, const uint8_t *msgs,
-                                      size_t msgs_len, uint64_t *index)
+rr_status_t rr_srvgroup_prepare(rr_server_group_t *g, const char *principal, uint64_t producer_id,
+                                uint64_t txn_seq, uint32_t msg_count, const uint8_t *msgs,
+                                size_t msgs_len, uint64_t *index)
 {
 	size_t plen = principal == NULL ? 0 : strlen(principal);
 
@@ -141,11 +141,11 @@ rr_status_t rr_server_prepare_encoded(rr_server_t *srv, const char *principal, u
 		return RR_ERR_INVALID;
 	}
 
-	if (!rr_consensus_is_leader(srv->data.consensus)) {
+	if (!rr_consensus_is_leader(g->consensus)) {
 		return RR_ERR_DENIED;
 	}
 
-	if (rr_server_queue_room(srv) == 0) {
+	if (rr_server_queue_room(g->srv) == 0) {
 		return RR_ERR_NOMEM;
 	}
 
@@ -157,14 +157,14 @@ rr_status_t rr_server_prepare_encoded(rr_server_t *srv, const char *principal, u
 	rr_status_t st = rr_principal_hash((const uint8_t *) principal, plen, p.owner);
 
 	if (st == RR_OK) {
-		st = rr_txn_stamp_next(&srv->stamp, &p.commit_ts_us);
+		st = rr_txn_stamp_next(&g->stamp, &p.commit_ts_us);
 	}
 
 	if (st != RR_OK) {
 		return st;
 	}
 
-	return rr_consensus_propose(srv->data.consensus, RR_TXLOG_PREPARE,
+	return rr_consensus_propose(g->consensus, RR_TXLOG_PREPARE,
 	                            RR_TXN_PAYLOAD_FIXED_BYTES + RR_PRINCIPAL_HASH_BYTES + msgs_len,
 	                            fill_prepare, &p, index);
 }
@@ -188,27 +188,48 @@ static rr_status_t fill_decision(void *ctx, uint8_t *out, size_t len)
 	return RR_OK;
 }
 
-rr_status_t rr_server_decide(rr_server_t *srv, bool commit, uint64_t prepare_index,
-                             uint64_t producer_id, uint64_t txn_seq, uint64_t *index)
+rr_status_t rr_srvgroup_decide(rr_server_group_t *g, bool commit, uint64_t prepare_index,
+                               uint64_t producer_id, uint64_t txn_seq, uint64_t *index)
 {
-	if (!rr_consensus_is_leader(srv->data.consensus)) {
+	if (!rr_consensus_is_leader(g->consensus)) {
 		return RR_ERR_DENIED;
 	}
 
-	if (rr_server_queue_room(srv) == 0) {
+	if (rr_server_queue_room(g->srv) == 0) {
 		return RR_ERR_NOMEM;
 	}
 
 	decide_ctx_t d = {
 	    .producer_id = producer_id, .txn_seq = txn_seq, .prepare_index = prepare_index};
-	rr_status_t st = rr_txn_stamp_next(&srv->stamp, &d.commit_ts_us);
+	rr_status_t st = rr_txn_stamp_next(&g->stamp, &d.commit_ts_us);
 
 	if (st != RR_OK) {
 		return st;
 	}
 
-	return rr_consensus_propose(srv->data.consensus, commit ? RR_TXLOG_COMMIT : RR_TXLOG_ABORT,
+	return rr_consensus_propose(g->consensus, commit ? RR_TXLOG_COMMIT : RR_TXLOG_ABORT,
 	                            RR_TXN_DECISION_BYTES, fill_decision, &d, index);
+}
+
+rr_status_t rr_server_commit_encoded(rr_server_t *srv, uint64_t producer_id, uint64_t txn_seq,
+                                     uint32_t msg_count, const uint8_t *msgs, size_t msgs_len,
+                                     uint64_t *index)
+{
+	return rr_srvgroup_commit(&srv->data, producer_id, txn_seq, msg_count, msgs, msgs_len, index);
+}
+
+rr_status_t rr_server_prepare_encoded(rr_server_t *srv, const char *principal, uint64_t producer_id,
+                                      uint64_t txn_seq, uint32_t msg_count, const uint8_t *msgs,
+                                      size_t msgs_len, uint64_t *index)
+{
+	return rr_srvgroup_prepare(&srv->data, principal, producer_id, txn_seq, msg_count, msgs,
+	                           msgs_len, index);
+}
+
+rr_status_t rr_server_decide(rr_server_t *srv, bool commit, uint64_t prepare_index,
+                             uint64_t producer_id, uint64_t txn_seq, uint64_t *index)
+{
+	return rr_srvgroup_decide(&srv->data, commit, prepare_index, producer_id, txn_seq, index);
 }
 
 rr_status_t rr_server_tick(rr_server_t *srv)
@@ -232,20 +253,20 @@ rr_status_t rr_server_tick(rr_server_t *srv)
 	if (st == RR_OK) {
 		rr_server_clients_pump(srv);
 		rr_srvfound_tick(srv);
-		rr_srvlease_fence_check(srv);
-		rr_srvsub_reconcile(srv);
-		rr_srvsub_wake(srv);
-		rr_srvcur_tick(srv);
-		rr_srvlease_tick(srv);
+		rr_srvlease_fence_check(&srv->data);
+		rr_srvsub_reconcile(&srv->data);
+		rr_srvsub_wake(&srv->data);
+		rr_srvcur_tick(&srv->data);
+		rr_srvlease_tick(&srv->data);
 		rr_srvextl_tick(srv);
 		rr_srvhealth_report_tick(srv);
 		rr_srvmember_tick(srv);
-		rr_srvmember_follow_tick(srv);
-		rr_srvtopic_follow_tick(srv);
+		rr_srvmember_follow_tick(&srv->data);
+		rr_srvtopic_follow_tick(&srv->data);
 		rr_srvfresh_tick(srv);
 		rr_srvext_role_tick(srv);
 		rr_srvreload_tick(srv);
-		rr_srvret_tick(srv);
+		rr_srvret_tick(&srv->data);
 		st = rr_server_checkpoint_tick(srv);
 	}
 
