@@ -48,6 +48,10 @@ static rr_status_t check(rr_server_t *srv, const rr_server_alter_spec_t *spec, r
 
 	memcpy(alter->name, spec->name, strlen(spec->name));
 
+	if (!rr_srvtopic_table_ready(srv)) {
+		return RR_ERR_TIMEOUT;
+	}
+
 	rr_apply_t *a = srv->cluster.replay.apply;
 
 	if (rr_apply_find_topic_name(a, spec->name, &alter->topic_id) != RR_OK ||

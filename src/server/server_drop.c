@@ -27,6 +27,13 @@ bool rr_srvtopic_drop_pending(const struct rr_server *srv, uint32_t topic_id)
 	       srv->topic_drop_index > rr_consensus_applied_index(srv->cluster.consensus);
 }
 
+bool rr_srvtopic_table_ready(const struct rr_server *srv)
+{
+	const rr_consensus_t *c = srv->cluster.consensus;
+
+	return rr_consensus_applied_term(c) == rr_consensus_term(c);
+}
+
 typedef struct purge {
 	const char *dir;
 	uint32_t files;
@@ -282,7 +289,8 @@ rr_status_t rr_server_topic_drop(rr_server_t *srv, const char *name, uint64_t *i
 		return RR_ERR_INVALID;
 	}
 
-	if (srv->topic_drop_index > rr_consensus_applied_index(srv->cluster.consensus)) {
+	if (!rr_srvtopic_table_ready(srv) ||
+	    srv->topic_drop_index > rr_consensus_applied_index(srv->cluster.consensus)) {
 		return RR_ERR_TIMEOUT;
 	}
 

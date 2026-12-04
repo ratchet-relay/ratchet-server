@@ -693,6 +693,8 @@ void rr_srvtopic_follow_tick(struct rr_server *srv);
 
 /* True while a drop of this topic is proposed here in the cluster group and not yet applied. */
 bool rr_srvtopic_drop_pending(const struct rr_server *srv, uint32_t topic_id);
+/* On the cluster leader: false until it has applied an entry of its term, so its table is old. */
+bool rr_srvtopic_table_ready(const struct rr_server *srv);
 
 /*
  * Tell the peers whether this node is a joiner that has applied nothing (fresh), and refuse the

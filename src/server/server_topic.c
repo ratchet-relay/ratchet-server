@@ -416,7 +416,8 @@ rr_status_t rr_server_topic_create(rr_server_t *srv, const rr_server_topic_spec_
 		return RR_ERR_INVALID;
 	}
 
-	if (srv->topic_create_index > rr_consensus_applied_index(srv->cluster.consensus)) {
+	if (!rr_srvtopic_table_ready(srv) ||
+	    srv->topic_create_index > rr_consensus_applied_index(srv->cluster.consensus)) {
 		return RR_ERR_TIMEOUT;
 	}
 

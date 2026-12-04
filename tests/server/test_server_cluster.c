@@ -287,9 +287,11 @@ static int wait_leader(int *which)
 	return 1;
 }
 
-/* Tick every node until exactly one leads the cluster group. */
+/* Tick until exactly one node leads the cluster group and its topic table is ready. */
 static int wait_cluster_leader(int *which)
 {
+	const rr_server_alter_spec_t none = {.name = "nothing", .mask = RR_SERVER_ALTER_RETENTION};
+	rr_server_alter_impact_t im;
 	uint64_t end = now_ms() + 30000;
 
 	while (now_ms() < end) {
@@ -304,7 +306,7 @@ static int wait_cluster_leader(int *which)
 			}
 		}
 
-		if (n == 1) {
+		if (n == 1 && rr_server_topic_alter_impact(srv[*which], &none, &im) == RR_ERR_NOT_FOUND) {
 			return 0;
 		}
 
@@ -2535,15 +2537,6 @@ static int test_topic_alter(void)
 	al.segment_bytes = 1u << 21;
 	al.expected_version = 3;
 	al.confirm_reduction = false;
-
-	uint64_t end = now_ms() + 10000;
-
-	/* A new leader answers from an old topic table until it has applied its log. */
-	while (now_ms() < end && rr_server_topic_alter_impact(srv[cl], &al, &im) != RR_OK) {
-		cl = cluster_leader();
-		CHECK(cl >= 0);
-	}
-
 	CHECK(rr_server_topic_alter_impact(srv[cl], &al, &im) == RR_OK);
 	CHECK(im.old_retention_ms == 600000 && im.old_max_message_bytes == 2048);
 	return 0;
@@ -3445,6 +3438,22 @@ static int test_stale_topic_table(void)
 	int leader = -1;
 
 	CHECK(start_all() == 0);
+
+	/* A leader that has not applied an entry of its term refuses topic changes: try again. */
+	int fresh = -1;
+	uint64_t end = now_ms() + 30000;
+
+	while (fresh < 0 && now_ms() < end) {
+		CHECK(tick_all() == 0);
+
+		for (int i = 0; i < NODES; i++) {
+			fresh = srv[i] != NULL && rr_server_cluster_is_leader(srv[i]) ? i : fresh;
+		}
+	}
+
+	CHECK(fresh >= 0);
+	CHECK(rr_server_topic_create(srv[fresh], &spec, &id, &index) == RR_ERR_TIMEOUT);
+	CHECK(rr_server_topic_drop(srv[fresh], "orders", &index) == RR_ERR_TIMEOUT);
 	CHECK(wait_leader(&leader) == 0);
 
 	CHECK(create_topic("old", &index) == 0);

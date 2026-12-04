@@ -115,7 +115,7 @@ static int test_create_and_redirect(void)
 	CHECK(create_until_ok(c, "orders", &t, &made) == 0);
 	CHECK(made.topic_id == 1 && made.log_index > 0);
 
-	leader = tc_leader();
+	leader = tc_cluster_leader();
 	CHECK(leader >= 0);
 	CHECK(rrc_peer_port(c) == tc_ports[leader]);
 
@@ -223,7 +223,7 @@ static int test_alter(void)
 	CHECK(info.changed == RRC_ALTER_RETENTION && info.reductions == RRC_ALTER_RETENTION);
 	CHECK(info.old_retention_ms == 0 && info.new_retention_ms == 3600000);
 	CHECK(info.old_segment_bytes == t.segment_bytes && info.new_segment_bytes == t.segment_bytes);
-	CHECK(rrc_peer_port(f) == tc_ports[tc_leader()]);
+	CHECK(rrc_peer_port(f) == tc_ports[tc_cluster_leader()]);
 	CHECK(read_topic(f, "orders", &t) == 0 && t.settings_version == 1 && t.retention_ms == 0);
 
 	/* A reduction without the confirmation is refused, with it the change is made. */
