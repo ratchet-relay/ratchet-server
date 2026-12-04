@@ -2497,6 +2497,7 @@ static int test_duplicate_ids(void)
 	rrt_client_t user;
 	reply_t r;
 	uint32_t topic = 0;
+	uint8_t again[RR_NET_TXN_ID_BYTES];
 	uint8_t held[RR_NET_TXN_ID_BYTES];
 	uint8_t freed[RR_NET_TXN_ID_BYTES];
 	uint8_t done[RR_NET_TXN_ID_BYTES];
@@ -2518,15 +2519,27 @@ static int test_duplicate_ids(void)
 	CHECK(publish(&user, 5, RR_NET_PUBLISH_ALONE, "pt", 2, 10, &r) == 0);
 	CHECK(is_publish_ok(&r, 5, 1, RR_NET_MSG_OK, 0));
 
-	/* A prepared transaction holds its id: alone and prepare of that id both conflict. */
+	/* A prepared transaction holds its id: alone is a conflict, the same PREPARE gets its id. */
 	CHECK(begin_publish_prepare(&user, 10, 3, &r, held) == 0);
 	CHECK(publish(&user, 14, RR_NET_PUBLISH_ALONE, "pt", 3, 10, &r) == 0);
 	CHECK(is_publish_ok(&r, 14, 1, RR_NET_MSG_CONFLICT, 0));
 	CHECK(simple(&user, RR_NET_FRAME_BEGIN, 15, &r) == 0 && r.type == RR_NET_FRAME_BEGIN_OK);
 	CHECK(publish(&user, 16, RR_NET_PUBLISH_IN_TXN, "pt", 3, 10, &r) == 0);
 	CHECK(is_publish_ok(&r, 16, 1, RR_NET_MSG_OK, 0));
-	CHECK(prepare(&user, 17, &r) == 0 && is_error(&r, 17, RR_NET_ERR_CONFLICT));
-	CHECK(simple(&user, RR_NET_FRAME_ROLLBACK, 18, &r) == 0);
+	CHECK(prepare(&user, 17, &r) == 0 && is_prepare_ok(&r, 17, again));
+	CHECK(memcmp(again, held, sizeof(again)) == 0);
+
+	/* The same id in a larger transaction, or from another principal, is a conflict. */
+	CHECK(simple(&user, RR_NET_FRAME_BEGIN, 60, &r) == 0 && r.type == RR_NET_FRAME_BEGIN_OK);
+	CHECK(publish(&user, 61, RR_NET_PUBLISH_IN_TXN, "pt", 3, 10, &r) == 0);
+	CHECK(publish(&user, 62, RR_NET_PUBLISH_IN_TXN, "pt", 7, 10, &r) == 0);
+	CHECK(prepare(&user, 63, &r) == 0 && is_error(&r, 63, RR_NET_ERR_CONFLICT));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 67, 1, RR_NET_ACL_PUBLISH, ADMIN, "pt", &r) == 0);
+	CHECK(is_acl_ok(&r, 67, 2));
+	CHECK(simple(&admin, RR_NET_FRAME_BEGIN, 64, &r) == 0 && r.type == RR_NET_FRAME_BEGIN_OK);
+	CHECK(publish(&admin, 65, RR_NET_PUBLISH_IN_TXN, "pt", 3, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 65, 1, RR_NET_MSG_OK, 0));
+	CHECK(prepare(&admin, 66, &r) == 0 && is_error(&r, 66, RR_NET_ERR_CONFLICT));
 
 	/* A rollback gives the id back. */
 	CHECK(begin_publish_prepare(&user, 20, 4, &r, freed) == 0);
@@ -3833,6 +3846,7 @@ static int test_prepare_timeout(void)
 	uint16_t port = 0;
 	uint16_t to = 0;
 	uint32_t id = 0;
+	uint8_t late[RR_NET_TXN_ID_BYTES];
 	uint8_t txn[RR_NET_TXN_ID_BYTES];
 	outcome_t o = OUT_RETRY;
 
@@ -3886,6 +3900,15 @@ static int test_prepare_timeout(void)
 	CHECK(simple(&user, RR_NET_FRAME_BEGIN, 30, &r) == 0 && r.type == RR_NET_FRAME_BEGIN_OK);
 	CHECK(publish(&user, 31, RR_NET_PUBLISH_IN_TXN, "events", 4, 10, &r) == 0);
 	CHECK(prepare(&user, 32, &r) == 0 && is_error(&r, 32, RR_NET_ERR_LIMIT));
+	CHECK(simple(&user, RR_NET_FRAME_ROLLBACK, 33, &r) == 0);
+
+	/* The client asks again: it gets the id of the late PREPARE, also when no place is free. */
+	CHECK(simple(&user, RR_NET_FRAME_BEGIN, 40, &r) == 0 && r.type == RR_NET_FRAME_BEGIN_OK);
+	CHECK(publish(&user, 41, RR_NET_PUBLISH_IN_TXN, "events", 1, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 41, 1, RR_NET_MSG_OK, 0));
+	CHECK(prepare(&user, 42, &r) == 0 && is_prepare_ok(&r, 42, late));
+	CHECK(memcmp(late, txn, sizeof(late)) != 0);
+	CHECK(decide(&user, RR_NET_FRAME_COMMIT, 43, late, &r) == 0 && is_commit_ok(&r, 43));
 	rrt_client_close(&user);
 	stop_nodes(NODES);
 	limit_prepared = 0;

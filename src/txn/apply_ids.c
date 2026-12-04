@@ -1,5 +1,6 @@
 #include <string.h>
 
+#include "ratchet/core/endian.h"
 #include "ratchet/core/log.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/format/partition.h"
@@ -123,7 +124,8 @@ rr_status_t rr_apply_ids_restore(rr_apply_t *a)
 	return RR_OK;
 }
 
-rr_status_t rr_apply_result_add(rr_apply_t *a, uint64_t index, uint32_t dropped, bool rejected)
+rr_status_t rr_apply_result_add(rr_apply_t *a, uint64_t index, uint32_t dropped, bool rejected,
+                                uint64_t repeat_of)
 {
 	if (dropped == 0 && !rejected) {
 		return RR_OK;
@@ -146,16 +148,15 @@ rr_status_t rr_apply_result_add(rr_apply_t *a, uint64_t index, uint32_t dropped,
 		a->result_cap = cap;
 	}
 
-	a->results[a->result_count++] = (apply_result_t) {index, dropped, rejected};
+	a->results[a->result_count++] = (apply_result_t) {index, dropped, rejected, repeat_of};
 	return RR_OK;
 }
 
-bool rr_apply_take_result(rr_apply_t *a, uint64_t index, uint32_t *dropped, bool *rejected)
+static bool take_result(rr_apply_t *a, uint64_t index, apply_result_t *out)
 {
 	for (size_t i = 0; i < a->result_count; i++) {
 		if (a->results[i].index == index) {
-			*dropped = a->results[i].dropped;
-			*rejected = a->results[i].rejected;
+			*out = a->results[i];
 			memmove(&a->results[i], &a->results[i + 1],
 			        (a->result_count - i - 1) * sizeof(*a->results));
 			a->result_count--;
@@ -164,6 +165,83 @@ bool rr_apply_take_result(rr_apply_t *a, uint64_t index, uint32_t *dropped, bool
 	}
 
 	return false;
+}
+
+bool rr_apply_take_result(rr_apply_t *a, uint64_t index, uint32_t *dropped, bool *rejected)
+{
+	apply_result_t r;
+
+	if (!take_result(a, index, &r)) {
+		return false;
+	}
+
+	*dropped = r.dropped;
+	*rejected = r.rejected;
+	return true;
+}
+
+rr_status_t rr_apply_take_prepare(rr_apply_t *a, uint64_t index, uint64_t *txn)
+{
+	apply_result_t r;
+
+	*txn = index;
+
+	if (!take_result(a, index, &r) || !r.rejected) {
+		return RR_OK;
+	}
+
+	if (r.repeat_of == 0) {
+		return RR_ERR_CONFLICT;
+	}
+
+	*txn = r.repeat_of;
+	return RR_OK;
+}
+
+bool rr_apply_prepared_match(const rr_apply_t *a, const uint8_t owner[RR_PRINCIPAL_HASH_BYTES],
+                             const uint8_t *msgs, size_t len, uint32_t count, uint64_t *txn)
+{
+	rr_prepared_info_t info;
+	uint64_t first = 0;
+	size_t pos = 0;
+
+	for (uint32_t i = 0; i < count; i++) {
+		rr_record_t rec;
+		size_t used = 0;
+		uint64_t holder = 0;
+
+		if (len - pos < RR_TXN_MSG_PREFIX_BYTES) {
+			return false;
+		}
+
+		const rr_idset_t *ids = window_of(a, rr_get_le32(msgs + pos));
+
+		pos += RR_TXN_MSG_PREFIX_BYTES;
+
+		if (ids == NULL || rr_record_decode(msgs + pos, len - pos, &rec, &used) != RR_OK) {
+			return false;
+		}
+
+		pos += used;
+
+		if (rr_idset_find(ids, rec.idem_key, &holder) == 0 || holder == 0) {
+			return false;
+		}
+
+		if (i == 0) {
+			first = holder;
+		} else if (holder != first) {
+			return false;
+		}
+	}
+
+	if (rr_apply_prepared_find(a, first, &info) != RR_OK || info.msg_count != count ||
+	    memcmp(info.owner, owner, RR_PRINCIPAL_HASH_BYTES) != 0) {
+		return false;
+	}
+
+	*txn = first;
+	return true;
 }
 
 rr_status_t rr_apply_id_probe(const apply_topic_t *t, const uint8_t *id, bool *taken,

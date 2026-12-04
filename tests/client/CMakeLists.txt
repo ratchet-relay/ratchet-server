@@ -50,7 +50,7 @@ add_dependencies(test_rr_health rr_health)
 add_test(NAME rr_health COMMAND test_rr_health)
 set_tests_properties(rr_health PROPERTIES TIMEOUT 180)
 
-add_executable(test_rr_cluster test_rr_cluster.c)
+add_executable(test_rr_cluster test_rr_cluster.c ../net/testclient.c)
 target_compile_definitions(test_rr_cluster PRIVATE RR_CLUSTER_PATH="$<TARGET_FILE:rr_cluster>")
 target_link_libraries(test_rr_cluster PRIVATE rr_testcluster rr_client)
 add_dependencies(test_rr_cluster rr_cluster)

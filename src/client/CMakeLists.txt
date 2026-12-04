@@ -15,6 +15,7 @@ add_library(rr_client SHARED
 	client_request.c
 	client_sample.c
 	client_topic.c
+	client_txn.c
 	../net/client_alter_frame.c
 	../net/client_consume_frame.c
 	../net/client_frame.c

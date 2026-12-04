@@ -55,6 +55,7 @@ typedef struct apply_result {
 	uint64_t index;
 	uint32_t dropped;
 	bool rejected;
+	uint64_t repeat_of; /* the prepared transaction that a rejected PREPARE repeats, or 0 */
 } apply_result_t;
 
 #define APPLY_RESULTS_MAX 4096u
@@ -203,7 +204,8 @@ rr_status_t rr_apply_ids_release(rr_apply_t *a, const uint8_t *payload, size_t l
                                  uint64_t owner);
 
 /* Note an outcome for the client. Nothing is kept for a clean entry. */
-rr_status_t rr_apply_result_add(rr_apply_t *a, uint64_t index, uint32_t dropped, bool rejected);
+rr_status_t rr_apply_result_add(rr_apply_t *a, uint64_t index, uint32_t dropped, bool rejected,
+                                uint64_t repeat_of);
 
 /* Read the PREPARE payload of a row into a->prepare_buf. */
 rr_status_t rr_apply_read_prepare(rr_apply_t *a, const apply_prepared_t *p);

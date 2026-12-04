@@ -455,6 +455,14 @@ rrc_status_t rrc_cluster_settings(rrc_conn_t *conn, rrc_cluster_settings_t *s);
 
 rrc_status_t rrc_set_setting(rrc_conn_t *conn, uint16_t key, uint64_t value, int *restart);
 
+/*
+ * Roll back a prepared transaction, named by its group and log index (both not 0). It needs admin
+ * on "*" or the certificate that prepared the transaction. RRC_OK also when it was rolled back
+ * before. Server errors: RRC_SRV_TXN_COMMITTED (nothing is changed), RRC_SRV_TXN_UNKNOWN,
+ * RRC_SRV_DENIED, RRC_SRV_BUSY (the outcome is unknown: call again).
+ */
+rrc_status_t rrc_txn_abort(rrc_conn_t *conn, uint32_t group, uint64_t index);
+
 #define RRC_FOUND_NODES_MIN 3u
 #define RRC_FOUND_NODES_MAX 16u
 

@@ -3,12 +3,9 @@
 #include <string.h>
 
 #include "cli_common.h"
+#include "rr_cluster.h"
 
-/* Exit codes: 0 ok, 1 degraded or unknown, 2 usage error, 3 unhealthy, refused or no answer. */
-#define CLUSTER_EXIT_DEGRADED 1
-#define CLUSTER_EXIT_FAILED 3
-
-static void usage(FILE *to)
+void cluster_usage(FILE *to)
 {
 	fputs(
 	    "Usage: rr_cluster start-cluster --node=HOST:PORT --node=HOST:PORT --node=HOST:PORT ...\n"
@@ -21,7 +18,8 @@ static void usage(FILE *to)
 	    "                              --min-voters=N) [options]\n"
 	    "       rr_cluster add-node [--read-only] --node=HOST:PORT [options]\n"
 	    "       rr_cluster promote-node --node=HOST:PORT [options]\n"
-	    "       rr_cluster drop-node --node=HOST:PORT [options]\n\n"
+	    "       rr_cluster drop-node --node=HOST:PORT [options]\n"
+	    "       rr_cluster resolve-txn --id=GROUP:INDEX --abort [--force] [options]\n\n"
 	    "start-cluster founds a cluster. Name every node with --node (3 to 16 nodes). Each node\n"
 	    "must be forming: it has no saved member list. You need admin on \"*\" on every node. The\n"
 	    "first --voters nodes become voters (3 or 5, default 3) and the others learners. The tool\n"
@@ -67,6 +65,14 @@ static void usage(FILE *to)
 	    "would be left (set-setting --min-voters). To lower the floor, run set-setting first.\n\n",
 	    to);
 	fputs(
+	    "resolve-txn rolls back a prepared transaction that no client decides. The log of the\n"
+	    "server names the oldest one. If the database of the client has committed, its messages\n"
+	    "are lost. You need admin on \"*\" or the certificate that prepared it. The tool asks you\n"
+	    "to type the id, and refuses without a terminal unless you give --force. It exits 0 when\n"
+	    "the transaction is rolled back (also when it was before), 3 when it is committed or\n"
+	    "unknown or there is no answer, 2 for a usage error.\n\n",
+	    to);
+	fputs(
 	    "Options (a value is written with =, as in --host=HOST; a short letter takes a space or\n"
 	    "no space, as in -H HOST or -HHOST):\n"
 	    "  -h, --help             show this text\n"
@@ -85,6 +91,9 @@ static void usage(FILE *to)
 	    "                         leave, 2 to 5, at most --voters (default 3). set-setting\n"
 	    "                         refuses a value above the voters: run add-node first\n"
 	    "  --read-only            add-node only: keep the node non-voting\n"
+	    "  --id=GROUP:INDEX       resolve-txn only: the transaction, as the server log prints it\n"
+	    "  --abort                resolve-txn only: roll it back\n"
+	    "  --force                resolve-txn only: do not ask\n"
 	    "  -H, --host=HOST        node to call (default 127.0.0.1)\n"
 	    "  -p, --port=PORT        client port of the node (default 7443)\n"
 	    "  -c, --cert=FILE        client certificate, PEM (required)\n"
@@ -647,7 +656,7 @@ int main(int argc, char **argv)
 	rrc_cluster_settings_default(&settings);
 
 	if (argc == 2 && (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0)) {
-		usage(stdout);
+		cluster_usage(stdout);
 		return CLI_EXIT_OK;
 	}
 
@@ -656,8 +665,12 @@ int main(int argc, char **argv)
 		return CLI_EXIT_OK;
 	}
 
+	if (argc >= 2 && strcmp(argv[1], "resolve-txn") == 0) {
+		return cluster_resolve_txn(argc - 1, argv + 1);
+	}
+
 	if (argc < 2 || parse_command(argv[1], &cmd) != 0) {
-		usage(stderr);
+		cluster_usage(stderr);
 		return CLI_EXIT_USAGE;
 	}
 
@@ -693,7 +706,7 @@ int main(int argc, char **argv)
 		}
 
 		if (code == 'h') {
-			usage(stdout);
+			cluster_usage(stdout);
 			return CLI_EXIT_OK;
 		}
 
@@ -758,13 +771,13 @@ int main(int argc, char **argv)
 				return CLI_EXIT_USAGE;
 			}
 		} else {
-			usage(stderr);
+			cluster_usage(stderr);
 			return CLI_EXIT_USAGE;
 		}
 	}
 
 	if (argc - optind != 0) {
-		usage(stderr);
+		cluster_usage(stderr);
 		return CLI_EXIT_USAGE;
 	}
 

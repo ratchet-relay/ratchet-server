@@ -236,7 +236,9 @@
  * message. A PUBLISH in mode IN_TXN needs a BEGIN and always gets a reply. Ack mode NONE has no
  * reply. PREPARE makes the open transaction durable and ends it: the reply names the prepared
  * transaction. COMMIT and ROLLBACK with that id decide it, from any connection of the principal
- * that prepared it or of an admin. A repeat of the same decision gets the same reply.
+ * that prepared it or of an admin. A repeat of the same decision gets the same reply. A client that
+ * got no PREPARE_OK sends the same message ids in a new transaction and PREPARE again: while the
+ * first one is not decided, the reply names it. The values of the first one stay.
  */
 #define RR_NET_CLIENT_VERSION 1u
 

@@ -4,9 +4,11 @@
 #include <sys/wait.h>
 
 #include "ratchet/client/rr_client.h"
+#include "ratchet/core/endian.h"
 #include "ratchet/core/log.h"
 #include "ratchet/net/client_frame.h"
 #include "ratchet/platform/clock.h"
+#include "testclient.h"
 #include "testcluster.h"
 
 #define CHECK(c)                                                                                   \
@@ -161,6 +163,131 @@ static int wait_row(int idx, const char *text)
 static int run_admin(const char *args)
 {
 	return run("admin", tc_ports[1], args);
+}
+
+static int raw_call(rrt_client_t *c, uint8_t type, const uint8_t *body, size_t len, uint8_t want,
+                    uint8_t *reply)
+{
+	uint8_t got = 0;
+	size_t rlen = 0;
+
+	CHECK(rrt_client_send_frame(c, type, body, len) == 0);
+	CHECK(rrt_client_recv_frame(c, &got, reply, RR_NET_CLIENT_REPLY_MAX, &rlen) == 0);
+	CHECK(got == want);
+	return 0;
+}
+
+/* Prepare a transaction of one message as the user. *index is the log index in its id. */
+static int prepare_one(rrt_client_t *c, uint8_t msg_id, uint8_t id[RR_NET_TXN_ID_BYTES],
+                       uint64_t *index)
+{
+	uint8_t reply[RR_NET_CLIENT_REPLY_MAX];
+	uint8_t small[RR_NET_BEGIN_BYTES] = {0};
+	uint8_t prep[RR_NET_PREPARE_BYTES];
+	uint8_t buf[512];
+	rr_net_publish_t head = {3, RR_NET_PUBLISH_IN_TXN, RR_NET_ACK_COMMIT, 1};
+	rr_record_t rec = {0};
+	uint32_t group = 0;
+	size_t n = 0;
+
+	rr_put_le32(small, 2);
+	CHECK(raw_call(c, RR_NET_FRAME_BEGIN, small, sizeof(small), RR_NET_FRAME_BEGIN_OK, reply) == 0);
+	memset(rec.idem_key, msg_id, RR_IDEM_KEY_BYTES);
+	rec.value = (const uint8_t *) "v";
+	rec.value_len = 1;
+	rr_net_publish_head_encode(&head, buf);
+	CHECK(rr_net_publish_msg_encode("txn", &rec, buf + RR_NET_PUBLISH_FIXED,
+	                                sizeof(buf) - RR_NET_PUBLISH_FIXED, &n) == RR_OK);
+	CHECK(raw_call(c, RR_NET_FRAME_PUBLISH, buf, RR_NET_PUBLISH_FIXED + n, RR_NET_FRAME_PUBLISH_OK,
+	               reply) == 0);
+	rr_net_prepare_encode(4, prep);
+	CHECK(raw_call(c, RR_NET_FRAME_PREPARE, prep, sizeof(prep), RR_NET_FRAME_PREPARE_OK, reply) ==
+	      0);
+	memcpy(id, reply + 4, RR_NET_TXN_ID_BYTES);
+	rr_net_txn_id_split(id, &group, index);
+	CHECK(group == 1);
+	return 0;
+}
+
+/* resolve-txn rolls back a prepared transaction, and leaves a committed one alone. */
+static int resolve_txn(void)
+{
+	char cert[160];
+	char key[160];
+	char ca[160];
+	char args[128];
+	uint8_t reply[RR_NET_CLIENT_REPLY_MAX];
+	uint8_t hello[RR_NET_CLIENT_HELLO_BYTES];
+	uint8_t body[RR_NET_COMMIT_BYTES];
+	uint8_t id[RR_NET_TXN_ID_BYTES];
+	rr_net_client_hello_t h = {RR_NET_CLIENT_VERSION, 0};
+	rr_net_txn_ref_t ref = {.request_id = 5};
+	rrc_options_t o = {.host = "127.0.0.1", .timeout_ms = 20000};
+	rrc_topic_options_t topic = {.partitions = 1};
+	rrc_acl_row_t row = {.op = RRC_ACL_ADD};
+	rrc_acl_rule_t *rules = NULL;
+	size_t count = 0;
+	uint64_t version = 0;
+	uint64_t stuck = 0;
+	uint64_t done = 0;
+	rrc_conn_t *c = NULL;
+	rrt_client_t raw;
+	int leader = tc_leader();
+
+	CHECK(leader >= 0);
+	tc_cert_path("admin", cert, sizeof(cert));
+	tc_key_path("admin", key, sizeof(key));
+	tc_ca_path(ca, sizeof(ca));
+	o.port = tc_ports[leader];
+	o.cert_file = cert;
+	o.key_file = key;
+	o.ca_file = ca;
+	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_topic_create(c, "txn", &topic, NULL) == RRC_OK);
+	snprintf(row.rule.principal, sizeof(row.rule.principal), "%s", TC_USER);
+	snprintf(row.rule.topic, sizeof(row.rule.topic), "txn");
+	row.rule.actions = RRC_ACL_PUBLISH;
+	CHECK(rrc_acl_list(c, NULL, &rules, &count, &version) == RRC_OK);
+	rrc_acl_free(rules);
+	CHECK(rrc_acl_change(c, version, &row, 1, NULL) == RRC_OK);
+	CHECK(tc_wait_allowed(TC_USER, "txn", RRC_ACL_PUBLISH) == 0);
+	CHECK(rrc_txn_abort(c, 1, 0) == RRC_ERR_ARG && rrc_txn_abort(c, 0, 1) == RRC_ERR_ARG);
+	rrc_close(c);
+
+	tc_cert_path("user", cert, sizeof(cert));
+	tc_key_path("user", key, sizeof(key));
+	CHECK(rrt_client_open(&raw, tc_ports[leader], cert, key, ca) == 0);
+	rr_net_client_hello_encode(&h, hello);
+	CHECK(raw_call(&raw, RR_NET_FRAME_CLIENT_HELLO, hello, sizeof(hello), RR_NET_FRAME_SERVER_HELLO,
+	               reply) == 0);
+	CHECK(prepare_one(&raw, 1, id, &stuck) == 0);
+	CHECK(prepare_one(&raw, 2, ref.id, &done) == 0);
+	rr_net_txn_ref_encode(&ref, body);
+	CHECK(raw_call(&raw, RR_NET_FRAME_COMMIT, body, sizeof(body), RR_NET_FRAME_COMMIT_OK, reply) ==
+	      0);
+
+	/* No terminal and no --force: nothing is changed. A follower redirects to the leader. */
+	uint16_t follower = tc_ports[(leader + 1) % TC_NODES];
+
+	snprintf(args, sizeof(args), "resolve-txn --id=1:%llu --abort </dev/null",
+	         (unsigned long long) stuck);
+	CHECK(run("admin", follower, args) == 3 && output_has("use --force"));
+	snprintf(args, sizeof(args), "resolve-txn --id=1:%llu --abort --force",
+	         (unsigned long long) stuck);
+	CHECK(run("admin", follower, args) == 0 && output_has("rolled back transaction 1:"));
+	CHECK(run("admin", follower, args) == 0);
+	memcpy(ref.id, id, sizeof(id));
+	rr_net_txn_ref_encode(&ref, body);
+	CHECK(raw_call(&raw, RR_NET_FRAME_COMMIT, body, sizeof(body), RR_NET_FRAME_ERROR, reply) == 0);
+
+	/* A committed transaction and an id that was never prepared. */
+	snprintf(args, sizeof(args), "resolve-txn --id=1:%llu --abort --force",
+	         (unsigned long long) done);
+	CHECK(run("admin", follower, args) == 3 && output_has("already committed"));
+	CHECK(run("admin", follower, "resolve-txn --id=1:999999 --abort --force") == 3 &&
+	      output_has("knows no prepared transaction"));
+	rrt_client_close(&raw);
+	return 0;
 }
 
 /* drop-node of slot until the leader accepts it. */
@@ -568,6 +695,13 @@ int main(void)
 		CHECK(run_plain("list-nodes --host=127.0.0.1") == 2);
 		CHECK(run_plain("list-nodes --voters=3") == 2);
 		CHECK(run_plain("add-node --node=127.0.0.1:4 --healthy-wait=5") == 2);
+		CHECK(run_plain("resolve-txn --help") == 0 && output_has("--id=GROUP:INDEX"));
+		CHECK(run_plain("resolve-txn --id=1:5") == 2 && output_has("--abort"));
+		CHECK(run_plain("resolve-txn --abort") == 2);
+		CHECK(run_plain("resolve-txn --id=5 --abort --force") == 2 && output_has("GROUP:INDEX"));
+		CHECK(run_plain("resolve-txn --id=0:5 --abort --force") == 2);
+		CHECK(run_plain("resolve-txn --id=1:0 --abort --force") == 2);
+		CHECK(run_plain("resolve-txn --id=1:x --abort --force") == 2);
 		CHECK(run_plain("start-cluster") == 2 && output_has("at least 3"));
 		CHECK(run_plain("start-cluster --node=127.0.0.1:1 --node=127.0.0.1:2") == 2);
 		CHECK(run_plain(S3 " --voters=4") == 2 && output_has("must be 3 or 5"));
@@ -619,6 +753,10 @@ int main(void)
 		CHECK(!output_has("unknown") && !output_has("unhealthy"));
 		CHECK(run_short("admin", tc_ports[1], "list-nodes") == 0 && output_has("follower"));
 		CHECK(run("user", tc_ports[0], "list-nodes") == 3);
+		rc = resolve_txn();
+	}
+
+	if (rc == 0) {
 		rc = membership();
 	}
 

@@ -401,6 +401,18 @@ static void handle_rollback(struct rr_server *srv, client_req_t *req)
 	rr_srvcl_complete(srv, req);
 }
 
+/* A client that did not get the id of its prepared transaction asks for it again. */
+static bool repeats_prepare(const rr_server_group_t *g, const client_req_t *req,
+                            const txn_session_t *s)
+{
+	uint8_t owner[RR_PRINCIPAL_HASH_BYTES];
+	uint64_t txn = 0;
+
+	return rr_principal_hash((const uint8_t *) req->principal, strlen(req->principal), owner) ==
+	           RR_OK &&
+	       rr_apply_prepared_match(g->replay.apply, owner, s->buf, s->len, s->count, &txn);
+}
+
 static void handle_prepare(struct rr_server *srv, client_req_t *req)
 {
 	rr_server_group_t *g = &srv->data;
@@ -439,7 +451,7 @@ static void handle_prepare(struct rr_server *srv, client_req_t *req)
 
 	uint64_t size = RR_TXN_PAYLOAD_FIXED_BYTES + RR_PRINCIPAL_HASH_BYTES + s->len;
 
-	if (!rr_srvprepared_room(g, size)) {
+	if (!rr_srvprepared_room(g, size) && !repeats_prepare(g, req, s)) {
 		reply_error(srv, req, rid, RR_NET_ERR_LIMIT);
 		return;
 	}
@@ -769,18 +781,16 @@ static void answer_commit(struct rr_server *srv, client_req_t *req)
 	if (req->wait_kind == RR_SRVCL_WAIT_PREPARE) {
 		rr_net_txn_ref_t ref = {.request_id = req->request_id};
 
-		uint32_t dropped = 0;
-		bool rejected = false;
+		uint64_t txn = 0;
 
 		rr_srvprepared_release(req);
 
-		if (rr_apply_take_result(req->group->replay.apply, req->index, &dropped, &rejected) &&
-		    rejected) {
+		if (rr_apply_take_prepare(req->group->replay.apply, req->index, &txn) != RR_OK) {
 			reply_error(srv, req, req->request_id, RR_NET_ERR_CONFLICT);
 			return;
 		}
 
-		rr_net_txn_id_make(req->group->id, req->index, ref.id);
+		rr_net_txn_id_make(req->group->id, txn, ref.id);
 		rr_net_prepare_ok_encode(&ref, req->reply->body);
 		req->reply->type = RR_NET_FRAME_PREPARE_OK;
 		req->reply->len = RR_NET_PREPARE_OK_BYTES;

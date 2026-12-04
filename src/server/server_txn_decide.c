@@ -187,9 +187,9 @@ static void abort_old(rr_server_group_t *g, uint64_t wall_us)
 
 		g->age_abort_index = index;
 		proposed++;
-		RR_LOG_WARN("aborted prepared transaction %llu: older than prepared_txn_max_age "
+		RR_LOG_WARN("aborted prepared transaction %u:%llu: older than prepared_txn_max_age "
 		            "(prepared_txn_max_age = %llu ms)",
-		            (unsigned long long) info.index,
+		            (unsigned) g->id, (unsigned long long) info.index,
 		            (unsigned long long) g->srv->cfg.global.prepared_txn_max_age_ms);
 	}
 }
@@ -211,12 +211,13 @@ void rr_srvprepared_tick(rr_server_group_t *g)
 	if (rr_apply_prepared_at(g->replay.apply, 0, &info) == RR_OK && wall > info.prepare_ts_us &&
 	    now - g->prepared_warn_us >= WARN_US) {
 		g->prepared_warn_us = now;
-		RR_LOG_WARN("%llu prepared transactions pin the log, the oldest is %llu and is %llu s old "
-		            "(prepared_txn_max_age = %llu ms)",
-		            (unsigned long long) rr_apply_prepared_count(g->replay.apply),
-		            (unsigned long long) info.index,
-		            (unsigned long long) ((wall - info.prepare_ts_us) / 1000000ull),
-		            (unsigned long long) g->srv->cfg.global.prepared_txn_max_age_ms);
+		RR_LOG_WARN(
+		    "%llu prepared transactions pin the log, the oldest is %u:%llu and is %llu s old "
+		    "(prepared_txn_max_age = %llu ms)",
+		    (unsigned long long) rr_apply_prepared_count(g->replay.apply), (unsigned) g->id,
+		    (unsigned long long) info.index,
+		    (unsigned long long) ((wall - info.prepare_ts_us) / 1000000ull),
+		    (unsigned long long) g->srv->cfg.global.prepared_txn_max_age_ms);
 	}
 
 	if (rr_consensus_is_leader(g->consensus)) {

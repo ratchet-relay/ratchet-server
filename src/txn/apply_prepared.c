@@ -321,14 +321,20 @@ rr_status_t rr_apply_prepare_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 	}
 
 	if (conflict) {
-		RR_LOG_WARN("prepare at log index %llu is rejected: a message id is already taken",
-		            (unsigned long long) e->index);
+		const size_t head = RR_TXN_PAYLOAD_FIXED_BYTES + RR_PRINCIPAL_HASH_BYTES;
+		uint64_t repeat_of = 0;
+
+		if (!rr_apply_prepared_match(a, r.owner, e->payload + head, e->payload_len - head, count,
+		                             &repeat_of)) {
+			RR_LOG_WARN("prepare at log index %llu is rejected: a message id is already taken",
+			            (unsigned long long) e->index);
+		}
 
 		if (r.commit_ts_us > a->last_commit_ts_us) {
 			a->last_commit_ts_us = r.commit_ts_us;
 		}
 
-		return rr_apply_result_add(a, e->index, 0, true);
+		return rr_apply_result_add(a, e->index, 0, true, repeat_of);
 	}
 
 	rr_prepared_row_t row = {.index = e->index,

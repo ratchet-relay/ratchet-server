@@ -42,7 +42,7 @@
  * window is the retention). A message whose id is in the window is dropped: it gets no sequence
  * and no offset, and the first message stays. A PREPARE reserves the ids of its messages, so the
  * transaction promises that its COMMIT cannot conflict. A PREPARE with an id in the window is
- * rejected as a whole and leaves no row. See rr_apply_take_result.
+ * rejected as a whole and leaves no row. See rr_apply_take_prepare.
  */
 typedef struct rr_apply rr_apply_t;
 
@@ -207,6 +207,21 @@ rr_apply_ext_state_t rr_apply_ext_state(const rr_apply_t *a);
  * when the entry has no such outcome. The outcome is removed. The apply keeps the latest 4,096.
  */
 bool rr_apply_take_result(rr_apply_t *a, uint64_t index, uint32_t *dropped, bool *rejected);
+
+/*
+ * The outcome of the PREPARE entry at index, removed as in rr_apply_take_result. RR_OK sets *txn to
+ * the transaction id: index, or the id of the open prepared transaction that the entry repeats (see
+ * rr_apply_prepared_match). RR_ERR_CONFLICT when a message id was taken.
+ */
+rr_status_t rr_apply_take_prepare(rr_apply_t *a, uint64_t index, uint64_t *txn);
+
+/*
+ * True when an open prepared transaction of the owner has exactly these messages, by topic and
+ * message id. *txn is its id. msgs holds count messages as in a PREPARE payload, with no message id
+ * twice. The values are not compared.
+ */
+bool rr_apply_prepared_match(const rr_apply_t *a, const uint8_t owner[RR_PRINCIPAL_HASH_BYTES],
+                             const uint8_t *msgs, size_t len, uint32_t count, uint64_t *txn);
 
 /*
  * Reserve the ids of every prepared transaction in the table. Call once at start, after the

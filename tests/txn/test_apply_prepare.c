@@ -645,6 +645,49 @@ static int test_prepare_reserves_ids(void)
 	return 0;
 }
 
+/* A PREPARE with the messages of an open prepared transaction of the same owner gets its id. */
+static int test_prepare_repeat(void)
+{
+	rr_apply_t *a = NULL;
+	uint64_t txn = 0;
+
+	CHECK(open_segment() == 0);
+	memset(kinds, 0, sizeof(kinds));
+	CHECK(build_prepare(1, 1, 2, 1000) == 0); /* ids 1 and 2 */
+	CHECK(build_prepare(2, 1, 2, 2000) == 0); /* the same */
+	CHECK(build_prepare(3, 1, 1, 3000) == 0); /* a part of it */
+	CHECK(build_prepare(4, 1, 3, 4000) == 0); /* one more */
+	CHECK(build_prepare(5, 1, 2, 5000) == 0); /* the same from another owner */
+	bufs[5][RR_TXN_PAYLOAD_FIXED_BYTES] ^= 1u;
+	CHECK(build_prepare(6, 3, 2, 6000) == 0); /* ids 3 and 4 */
+	CHECK(build_prepare(7, 2, 2, 7000) == 0); /* ids 2 and 3: one of each transaction */
+	CHECK(build_decision(8, RR_TXLOG_ABORT, 1, 8000) == 0);
+	CHECK(build_prepare(9, 1, 2, 9000) == 0); /* the first is gone: a new transaction */
+	CHECK(build_decision(10, RR_TXLOG_COMMIT, 9, 10000) == 0);
+	CHECK(build_prepare(11, 1, 2, 11000) == 0); /* committed */
+	CHECK(apply_new(&a, 0) == RR_OK);
+
+	CHECK(apply_to(a, 1, 7) == 0);
+	CHECK(rr_apply_prepared_count(a) == 2);
+	CHECK(rr_apply_take_prepare(a, 1, &txn) == RR_OK && txn == 1);
+	CHECK(rr_apply_take_prepare(a, 2, &txn) == RR_OK && txn == 1);
+	CHECK(rr_apply_take_prepare(a, 3, &txn) == RR_ERR_CONFLICT);
+	CHECK(rr_apply_take_prepare(a, 4, &txn) == RR_ERR_CONFLICT);
+	CHECK(rr_apply_take_prepare(a, 5, &txn) == RR_ERR_CONFLICT);
+	CHECK(rr_apply_take_prepare(a, 6, &txn) == RR_OK && txn == 6);
+	CHECK(rr_apply_take_prepare(a, 7, &txn) == RR_ERR_CONFLICT);
+
+	CHECK(apply_to(a, 8, 9) == 0);
+	CHECK(rr_apply_take_prepare(a, 9, &txn) == RR_OK && txn == 9);
+	CHECK(apply_to(a, 10, 11) == 0);
+	CHECK(rr_apply_take_prepare(a, 11, &txn) == RR_ERR_CONFLICT);
+
+	rr_apply_destroy(a);
+	rr_segment_close(seg);
+	clean();
+	return 0;
+}
+
 /* A restart rebuilds the reservations from the prepared table: a taken id stays taken. */
 static int test_reservations_survive_restore(void)
 {
@@ -699,6 +742,7 @@ int main(void)
 	CHECK(test_bad_entries() == 0);
 	CHECK(test_retention() == 0);
 	CHECK(test_prepare_reserves_ids() == 0);
+	CHECK(test_prepare_repeat() == 0);
 	CHECK(test_reservations_survive_restore() == 0);
 	printf("apply_prepare ok\n");
 	return 0;

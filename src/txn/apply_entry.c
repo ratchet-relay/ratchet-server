@@ -309,7 +309,7 @@ static rr_status_t apply_commit(rr_apply_t *a, const rr_txlog_entry_t *e, uint32
 	*messages = (uint32_t) r.msg_count - dropped;
 
 	if (st == RR_OK) {
-		st = rr_apply_result_add(a, e->index, dropped, false);
+		st = rr_apply_result_add(a, e->index, dropped, false, 0);
 	}
 
 	return st;
