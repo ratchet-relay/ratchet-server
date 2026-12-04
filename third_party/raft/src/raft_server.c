@@ -443,7 +443,7 @@ int raft_election_start(raft_server_t *me, int skip_precandidate)
     me->timeout_elapsed = 0;
     raft_randomize_election_timeout(me);
 
-    if (me->not_electable) {
+    if (me->not_electable || !raft_node_is_voting(me->node)) {
         return 0;
     }
 

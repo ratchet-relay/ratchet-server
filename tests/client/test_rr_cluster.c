@@ -208,7 +208,7 @@ static int floor_phase(void)
 	CHECK(drop_until_ok(victim) == 0);
 
 	for (int t = 0; t < 150; t++) {
-		(void) run_admin("list-nodes");
+		(void) run("admin", tc_ports[other], "list-nodes");
 
 		if (!row_has(victim, "")) {
 			break;
@@ -219,7 +219,7 @@ static int floor_phase(void)
 
 	CHECK(!row_has(victim, ""));
 	snprintf(args, sizeof(args), "drop-node --node=127.0.0.1:%u", (unsigned) tc_ports[other]);
-	CHECK(run_admin(args) == 3 && output_has("min_voters = 2"));
+	CHECK(run("admin", tc_ports[other], args) == 3 && output_has("min_voters = 2"));
 	return 0;
 }
 

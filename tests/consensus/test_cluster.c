@@ -1722,6 +1722,48 @@ static int test_not_electable(void)
 	return mem_clean();
 }
 
+/* A member without a vote never campaigns, even when no voter does and all would vote for it. */
+static int test_learner_never_leads(void)
+{
+	sim_t *s = &g_sim;
+
+	memset(s, 0, sizeof(*s));
+
+	for (int32_t id = 1; id <= NODES; id++) {
+		CHECK(node_start(s, id, 0, 0) == 0);
+	}
+
+	CHECK(sim_run(s, 10000) == 0);
+
+	node_t *l = leader_of(s);
+
+	CHECK(l != NULL);
+	CHECK(node_start_joiner(s, 4) == 0);
+	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443, true) == RR_OK);
+	CHECK(sim_run(s, 3000) == 0);
+
+	node_t *j = node_by_id(s, 4);
+	node_t *a = &s->nodes[l->id % NODES];
+	node_t *b = &s->nodes[(l->id + 1) % NODES];
+	uint64_t term = rr_consensus_term(l->c);
+
+	CHECK(same_applied(s, l, j) == 0);
+	CHECK(rr_consensus_set_electable(a->c, false) == RR_OK);
+	CHECK(rr_consensus_set_electable(b->c, false) == RR_OK);
+	l->down = 1;
+	CHECK(sim_run(s, 10000) == 0);
+	CHECK(leader_of(s) == NULL && rr_consensus_term(j->c) == term);
+
+	/* The voters can still elect one of their own. */
+	CHECK(rr_consensus_set_electable(a->c, true) == RR_OK);
+	CHECK(sim_run(s, 10000) == 0);
+	CHECK(leader_of(s) == a && rr_consensus_leader_id(j->c) == a->id);
+
+	sim_free(s);
+
+	return mem_clean();
+}
+
 /* A node with the apply off keeps taking entries with no failure, and catches up when it is on. */
 static int test_apply_disabled(void)
 {
@@ -1781,7 +1823,7 @@ int main(void)
 	         test_readd_replays_removal() | test_genuine_removal_stops() | test_inflight_limit() |
 	         test_inflight_limit_changes() | test_leader_alive_holds_off_election() |
 	         test_follower_replies_after_sync() | test_membership() | test_not_electable() |
-	         test_apply_disabled();
+	         test_learner_never_leads() | test_apply_disabled();
 
 	if (rc == 0) {
 		puts("cluster ok");
