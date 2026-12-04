@@ -133,7 +133,7 @@ static int segment_files(int node, const char *topic)
 	char dir[160 + RR_TOPIC_NAME_MAX];
 	int n = 0;
 
-	snprintf(dir, sizeof(dir), ROOT "/n%d/topics/%s", node + 1, topic);
+	snprintf(dir, sizeof(dir), ROOT "/n%d/topics/1/%s", node + 1, topic);
 
 	if (rr_dir_list(dir, count_visit, &n) != RR_OK) {
 		return -1;

@@ -28,7 +28,7 @@
 #define GROUP_DIR TXLOG "/1"
 #define TOPICS ROOT "/topics"
 #define TOPIC_NAME "crashprep"
-#define TOPIC_DIR TOPICS "/" TOPIC_NAME
+#define TOPIC_DIR TOPICS "/1/" TOPIC_NAME
 
 #define ROUNDS 4u
 #define WINDOW 16u
@@ -76,6 +76,7 @@ static void rm_dir(const char *path)
 static void clean(void)
 {
 	rm_dir(TOPIC_DIR);
+	rm_dir(TOPICS "/1");
 	rm_dir(TOPICS);
 	rm_dir(GROUP_DIR);
 	rm_dir(TXLOG);

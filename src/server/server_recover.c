@@ -1,9 +1,63 @@
 #include <stdio.h>
+#include <string.h>
 
 #include "ratchet/core/log.h"
 #include "ratchet/platform/dir.h"
 #include "server_snapshot_internal.h"
 #include "server_state_internal.h"
+
+/* Sync every folder from dir up to and including base, so that a new folder survives a crash. */
+static rr_status_t sync_up(const char *dir, const char *base)
+{
+	char path[RR_PATH_MAX + 24];
+	size_t base_len = strlen(base);
+	size_t len = strlen(dir);
+	rr_status_t st = len < sizeof(path) ? RR_OK : RR_ERR_INVALID;
+
+	if (st == RR_OK) {
+		memcpy(path, dir, len + 1);
+	}
+
+	while (st == RR_OK) {
+		st = rr_dir_sync(path);
+
+		char *slash = strrchr(path, '/');
+
+		if (slash == NULL || (size_t) (slash - path) < base_len) {
+			break;
+		}
+
+		*slash = '\0';
+	}
+
+	return st;
+}
+
+/* Make the folders of a data group. An install that was cut short has removed their contents. */
+static rr_status_t make_folders(const rr_server_group_t *g)
+{
+	const rr_global_config_t *c = &g->srv->cfg.global;
+	rr_status_t st = rr_dir_create_all(g->topics_dir);
+
+	if (st == RR_OK) {
+		st = sync_up(g->topics_dir, c->data_dir);
+	}
+
+	if (st == RR_OK && g->files_dir[0] != '\0') {
+		st = rr_dir_create_all(g->files_dir);
+	}
+
+	if (st == RR_OK && g->files_dir[0] != '\0') {
+		st = sync_up(g->files_dir, c->datadir);
+	}
+
+	if (st != RR_OK) {
+		RR_LOG_ERROR("cannot make the folders of a group, status %d (data_dir = %s)", (int) st,
+		             c->data_dir);
+	}
+
+	return st;
+}
 
 rr_status_t rr_server_recover(rr_server_group_t *g)
 {
@@ -36,6 +90,12 @@ rr_status_t rr_server_recover(rr_server_group_t *g)
 		RR_LOG_ERROR("cannot clean up a cut-short snapshot install, status %d (data_dir = %s)",
 		             (int) st, srv->cfg.global.data_dir);
 
+		return st;
+	}
+
+	st = make_folders(g);
+
+	if (st != RR_OK) {
 		return st;
 	}
 

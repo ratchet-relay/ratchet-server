@@ -22,7 +22,7 @@ rr_status_t rr_server_write_id_index(void *ctx, const rr_topic_def_t *def, uint3
 	char dir[TOPIC_PATH_MAX];
 	char path[TOPIC_PATH_MAX];
 	char pdir[TOPIC_PATH_MAX];
-	rr_status_t st = rr_server_topic_dir(srv, def->name, dir, sizeof(dir));
+	rr_status_t st = rr_server_topic_dir(g, def->name, dir, sizeof(dir));
 
 	if (st == RR_OK) {
 		st = rr_segment_part_dir(dir, part, pdir, sizeof(pdir));
@@ -191,7 +191,7 @@ rr_status_t rr_server_scan_ids(void *ctx, const rr_topic_def_t *def, uint64_t fi
 	struct rr_server *srv = g->srv;
 	const uint8_t *kek = def->encrypted ? srv->kek : NULL;
 	char dir[TOPIC_PATH_MAX];
-	rr_status_t st = rr_server_topic_dir(srv, def->name, dir, sizeof(dir));
+	rr_status_t st = rr_server_topic_dir(g, def->name, dir, sizeof(dir));
 
 	for (uint32_t part = 0; st == RR_OK && part < def->partition_count; part++) {
 		uint64_t *bases = NULL;

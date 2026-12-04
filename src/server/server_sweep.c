@@ -12,7 +12,7 @@
 #define SWEEP_PATH_MAX (RR_PATH_MAX + RR_TOPIC_NAME_MAX + 48)
 
 typedef struct sweep {
-	struct rr_server *srv;
+	rr_server_group_t *g;
 	const char *dir;
 	const char *part_dir;
 	uint32_t keep_id;
@@ -27,7 +27,7 @@ static bool is_dead(const sweep_t *s, uint32_t id)
 	rr_topic_def_t def;
 
 	return id != 0 && id <= s->hwm && id != s->keep_id &&
-	       rr_apply_topic_def(s->srv->data.replay.apply, id, &def) == RR_ERR_NOT_FOUND;
+	       rr_apply_topic_def(s->g->replay.apply, id, &def) == RR_ERR_NOT_FOUND;
 }
 
 static rr_status_t visit_file(const char *name, void *ctx)
@@ -65,7 +65,7 @@ static rr_status_t visit_file(const char *name, void *ctx)
 	if (st != RR_OK) {
 		RR_LOG_WARN("a segment file in a topic folder was left alone: its header cannot be read, "
 		            "status %d (data_dir = %s)",
-		            (int) st, s->srv->cfg.global.data_dir);
+		            (int) st, s->g->srv->cfg.global.data_dir);
 		return RR_OK;
 	}
 
@@ -75,7 +75,7 @@ static rr_status_t visit_file(const char *name, void *ctx)
 
 	if (rr_file_unlink(path) != RR_OK) {
 		RR_LOG_WARN("a file of a dropped topic could not be removed (topic_id = %u, data_dir = %s)",
-		            (unsigned) id, s->srv->cfg.global.data_dir);
+		            (unsigned) id, s->g->srv->cfg.global.data_dir);
 		return RR_OK;
 	}
 
@@ -120,13 +120,11 @@ static rr_status_t visit_part(const char *name, void *ctx)
 	return RR_OK;
 }
 
-rr_status_t rr_server_sweep_folder(struct rr_server *srv, const char *dir, uint32_t keep_id,
+rr_status_t rr_server_sweep_folder(rr_server_group_t *g, const char *dir, uint32_t keep_id,
                                    uint32_t *removed)
 {
-	sweep_t s = {.srv = srv,
-	             .dir = dir,
-	             .keep_id = keep_id,
-	             .hwm = rr_apply_topic_id_hwm(srv->data.replay.apply)};
+	sweep_t s = {
+	    .g = g, .dir = dir, .keep_id = keep_id, .hwm = rr_apply_topic_id_hwm(g->replay.apply)};
 	rr_path_kind_t kind = RR_PATH_OTHER;
 	bool folder_gone = false;
 	rr_status_t st = rr_path_kind(dir, &kind);
@@ -146,7 +144,7 @@ rr_status_t rr_server_sweep_folder(struct rr_server *srv, const char *dir, uint3
 		folder_gone = rr_dir_remove(dir) == RR_OK;
 
 		if (folder_gone) {
-			sync = rr_dir_sync(srv->cfg.global.data_dir);
+			sync = rr_dir_sync(g->topics_dir);
 		}
 
 		RR_UNUSED(sync);
@@ -160,7 +158,7 @@ rr_status_t rr_server_sweep_folder(struct rr_server *srv, const char *dir, uint3
 }
 
 typedef struct sweep_all {
-	struct rr_server *srv;
+	rr_server_group_t *g;
 	uint32_t removed;
 } sweep_all_t;
 
@@ -188,24 +186,24 @@ static rr_status_t count_entry(const char *name, void *ctx)
 }
 
 /* A kill between the last file delete and the folder remove leaves an empty folder of no topic. */
-static void remove_if_empty(struct rr_server *srv, const char *topic, const char *path)
+static void remove_if_empty(rr_server_group_t *g, const char *topic, const char *path)
 {
 	rr_path_kind_t kind = RR_PATH_OTHER;
 	leftovers_t l = {.path = path};
 	uint32_t id = 0;
 
 	if (rr_path_kind(path, &kind) != RR_OK || kind != RR_PATH_DIR ||
-	    rr_server_topic_find(srv, topic, &id) != RR_ERR_NOT_FOUND ||
+	    rr_apply_find_topic_name(g->replay.apply, topic, &id) != RR_ERR_NOT_FOUND ||
 	    rr_dir_list(path, count_entry, &l) != RR_OK || l.entries != 0) {
 		return;
 	}
 
 	if (rr_dir_remove(path) == RR_OK) {
-		rr_status_t sync = rr_dir_sync(srv->cfg.global.data_dir);
+		rr_status_t sync = rr_dir_sync(g->topics_dir);
 
 		RR_UNUSED(sync);
 		RR_LOG_INFO("removed the empty folder of a topic that does not exist (data_dir = %s)",
-		            srv->cfg.global.data_dir);
+		            g->srv->cfg.global.data_dir);
 	}
 }
 
@@ -220,24 +218,24 @@ static rr_status_t visit_folder(const char *name, void *ctx)
 		return RR_OK;
 	}
 
-	len = snprintf(path, sizeof(path), "%s/%s", a->srv->cfg.global.data_dir, name);
+	len = snprintf(path, sizeof(path), "%s/%s", a->g->topics_dir, name);
 
 	if (len < 0 || (size_t) len >= sizeof(path)) {
 		return RR_OK;
 	}
 
-	rr_status_t st = rr_server_sweep_folder(a->srv, path, 0, &n);
+	rr_status_t st = rr_server_sweep_folder(a->g, path, 0, &n);
 
 	RR_UNUSED(st);
 	a->removed += n;
-	remove_if_empty(a->srv, name, path);
+	remove_if_empty(a->g, name, path);
 	return RR_OK;
 }
 
-uint32_t rr_server_sweep_dead_topics(struct rr_server *srv)
+uint32_t rr_server_sweep_dead_topics(rr_server_group_t *g)
 {
-	sweep_all_t a = {.srv = srv};
-	rr_status_t st = rr_dir_list(srv->cfg.global.data_dir, visit_folder, &a);
+	sweep_all_t a = {.g = g};
+	rr_status_t st = rr_dir_list(g->topics_dir, visit_folder, &a);
 
 	RR_UNUSED(st);
 	return a.removed;

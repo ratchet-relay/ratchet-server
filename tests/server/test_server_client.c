@@ -115,35 +115,37 @@ static void clean_nodes(void)
 	keep_ports = 0;
 
 	for (int i = 1; i <= NODES; i++) {
-		snprintf(path, sizeof(path), ROOT "/n%d/topics/orders", i);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/1/orders", i);
 		rm_tree(path);
-		snprintf(path, sizeof(path), ROOT "/n%d/topics/payments", i);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/1/payments", i);
 		rm_tree(path);
-		snprintf(path, sizeof(path), ROOT "/n%d/topics/pt", i);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/1/pt", i);
 		rm_tree(path);
-		snprintf(path, sizeof(path), ROOT "/n%d/topics/events", i);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/1/events", i);
 		rm_tree(path);
-		snprintf(path, sizeof(path), ROOT "/n%d/topics/hk", i);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/1/hk", i);
 		rm_tree(path);
-		snprintf(path, sizeof(path), ROOT "/n%d/topics/vetoed", i);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/1/vetoed", i);
 		rm_tree(path);
-		snprintf(path, sizeof(path), ROOT "/n%d/topics/orders.a", i);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/1/orders.a", i);
 		rm_tree(path);
-		snprintf(path, sizeof(path), ROOT "/n%d/topics/orders.b", i);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/1/orders.b", i);
 		rm_tree(path);
-		snprintf(path, sizeof(path), ROOT "/n%d/topics/audit", i);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/1/audit", i);
 		rm_tree(path);
-		snprintf(path, sizeof(path), ROOT "/n%d/topics/audit1", i);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/1/audit1", i);
 		rm_tree(path);
-		snprintf(path, sizeof(path), ROOT "/n%d/topics/other", i);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/1/other", i);
 		rm_tree(path);
-		snprintf(path, sizeof(path), ROOT "/n%d/topics/again", i);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/1/again", i);
 		rm_tree(path);
-		snprintf(path, sizeof(path), ROOT "/n%d/topics/keep", i);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/1/keep", i);
 		rm_tree(path);
-		snprintf(path, sizeof(path), ROOT "/n%d/topics/pd", i);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/1/pd", i);
 		rm_tree(path);
-		snprintf(path, sizeof(path), ROOT "/n%d/topics/pe", i);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/1/pe", i);
+		rm_tree(path);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/1", i);
 		rm_tree(path);
 		snprintf(path, sizeof(path), ROOT "/n%d/topics", i);
 		rm_tree(path);
@@ -877,7 +879,7 @@ static int count_messages(const char *topic, uint32_t parts, uint64_t *total)
 		char path[256];
 		rr_segment_t *seg = NULL;
 
-		snprintf(path, sizeof(path), ROOT "/n1/topics/%s/%05u/%020llu.prt", topic, (unsigned) p,
+		snprintf(path, sizeof(path), ROOT "/n1/topics/1/%s/%05u/%020llu.prt", topic, (unsigned) p,
 		         0ull);
 		CHECK(rr_segment_open(path, 0, NULL, &seg) == RR_OK);
 		*total += rr_segment_next_offset(seg);
@@ -993,14 +995,12 @@ static int test_publish(void)
 	return 0;
 }
 
-/* Change the largest message of a topic and check that the reply is the OK frame. */
-static int alter_max(rrt_client_t *c, uint32_t rid, const char *name, uint32_t version,
-                     uint32_t max, uint16_t flags)
+/* Ask for a new largest message of a topic. */
+static int send_alter_max(rrt_client_t *c, uint32_t rid, const char *name, uint32_t version,
+                          uint32_t max, uint16_t flags)
 {
 	rr_net_topic_alter_t m = {0};
-	rr_net_topic_alter_ok_t ok;
 	uint8_t body[RR_NET_TOPIC_ALTER_FIXED + RR_NET_TOPIC_NAME_BYTES];
-	reply_t r;
 	size_t len = 0;
 
 	m.request_id = rid;
@@ -1010,7 +1010,17 @@ static int alter_max(rrt_client_t *c, uint32_t rid, const char *name, uint32_t v
 	m.max_message_bytes = max;
 	snprintf(m.name, sizeof(m.name), "%s", name);
 	CHECK(rr_net_topic_alter_encode(&m, body, &len) == RR_OK);
-	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_TOPIC_ALTER, body, len) == 0);
+	return rrt_client_send_frame(c, RR_NET_FRAME_TOPIC_ALTER, body, len);
+}
+
+/* Change the largest message of a topic and check that the reply is the OK frame. */
+static int alter_max(rrt_client_t *c, uint32_t rid, const char *name, uint32_t version,
+                     uint32_t max, uint16_t flags)
+{
+	rr_net_topic_alter_ok_t ok;
+	reply_t r;
+
+	CHECK(send_alter_max(c, rid, name, version, max, flags) == 0);
 	CHECK(recv_reply(c, &r) == 0);
 	CHECK(r.type == RR_NET_FRAME_TOPIC_ALTER_OK);
 	CHECK(rr_net_topic_alter_ok_decode(r.body, r.len, &ok) == RR_OK);
@@ -1808,7 +1818,8 @@ static int test_ext_command(void)
 		CHECK(type == RR_NET_FRAME_EXT_COMMAND_OK &&
 		      rr_net_ext_command_ok_decode(cmd_in, got, &ok) == RR_OK);
 		CHECK(ok.code == 0 && ok.reply_len == 4 && ok.reply[0] == 3);
-		CHECK(rr_extblob_read(ROOT "/n1", id, "test_cmds", NULL, &blob, &blob_len) == RR_OK);
+		CHECK(rr_extblob_read(ROOT "/n1/groups/1", id, "test_cmds", NULL, &blob, &blob_len) ==
+		      RR_OK);
 		CHECK(blob_len == 3 && memcmp(blob, "abc", 3) == 0);
 		rr_free(blob);
 
@@ -1837,7 +1848,8 @@ static int test_ext_command(void)
 		CHECK(type == RR_NET_FRAME_EXT_COMMAND_OK &&
 		      rr_net_ext_command_ok_decode(cmd_in, got, &ok) == RR_OK);
 		CHECK(ok.code == 0 && ok.reply[0] == 4);
-		CHECK(rr_extblob_read(ROOT "/n1", id, "test_cmds", NULL, &blob, &blob_len) == RR_OK);
+		CHECK(rr_extblob_read(ROOT "/n1/groups/1", id, "test_cmds", NULL, &blob, &blob_len) ==
+		      RR_OK);
 		CHECK(blob_len == 3 && memcmp(blob, "zbc", 3) == 0);
 		rr_free(blob);
 
@@ -1955,7 +1967,7 @@ static int test_ext_sealed(void)
 	uint32_t version = 0;
 
 	clean_nodes();
-	rm_tree(ROOT "/n1/topics/sealed");
+	rm_tree(ROOT "/n1/topics/1/sealed");
 	remove(KEK);
 	CHECK(rr_crypto_create_kek(KEK) == RR_OK);
 	CHECK(rr_crypto_load_kek(KEK, kek) == RR_OK);
@@ -1983,10 +1995,11 @@ static int test_ext_sealed(void)
 	CHECK(ok.code == 0 && ok.reply_len == 13 && memcmp(ok.reply + 8, "qqqqq", 5) == 0);
 
 	/* On disk both are sealed: the key opens them and no key is refused. */
-	CHECK(rr_extblob_read(ROOT "/n1", id, "test_cmds", kek, &data, &data_len) == RR_OK);
+	CHECK(rr_extblob_read(ROOT "/n1/groups/1", id, "test_cmds", kek, &data, &data_len) == RR_OK);
 	CHECK(data_len == 3 && memcmp(data, "abc", 3) == 0);
 	rr_free(data);
-	CHECK(rr_extblob_read(ROOT "/n1", id, "test_cmds", NULL, &data, &data_len) == RR_ERR_INVALID);
+	CHECK(rr_extblob_read(ROOT "/n1/groups/1", id, "test_cmds", NULL, &data, &data_len) ==
+	      RR_ERR_INVALID);
 	CHECK(rr_extfile_read(ROOT "/n1/cluster", "test_cmds", "g1", &version, kek, &data, &data_len) ==
 	      RR_OK);
 	CHECK(data_len == 5 && memcmp(data, "qqqqq", 5) == 0);
@@ -1999,7 +2012,7 @@ static int test_ext_sealed(void)
 	rr_ext_unload(m);
 	use_kek = false;
 	remove(KEK);
-	rm_tree(ROOT "/n1/topics/sealed");
+	rm_tree(ROOT "/n1/topics/1/sealed");
 	return 0;
 }
 
@@ -2138,13 +2151,13 @@ static int test_validate(void)
 	CHECK(is_publish_ok(&r, 26, 1, RR_NET_MSG_OK, 0));
 
 	/* The stored records: the tag is on disk, the rejected messages are not. */
-	CHECK(read_stored(ROOT "/n1/topics/orders", st, 8, &n) == 0);
+	CHECK(read_stored(ROOT "/n1/topics/1/orders", st, 8, &n) == 0);
 	CHECK(n == 4);
 	CHECK(st[0].tag == 0 && strcmp(st[0].text, "bad!") == 0);
 	CHECK(st[1].tag == 7 && strcmp(st[1].text, "tag7") == 0);
 	CHECK(st[2].tag == 7 && strcmp(st[2].text, "tag7") == 0);
 	CHECK(st[3].tag == 7 && strcmp(st[3].text, "tag7") == 0);
-	CHECK(read_stored(ROOT "/n1/topics/payments", st, 8, &n) == 0);
+	CHECK(read_stored(ROOT "/n1/topics/1/payments", st, 8, &n) == 0);
 	CHECK(n == 2);
 	CHECK(st[0].tag == 0 && strcmp(st[0].text, "bad") == 0);
 	CHECK(st[1].tag == 9 && strcmp(st[1].text, "tag9") == 0);
@@ -2290,7 +2303,7 @@ static int test_protobuf(void)
 	CHECK(is_publish_ok(&r, 25, 1, RR_NET_MSG_OK, 0));
 
 	/* The stamps are on disk: version 1, version 2, version 1. */
-	CHECK(read_stored(ROOT "/n1/topics/orders", st, 8, &n) == 0);
+	CHECK(read_stored(ROOT "/n1/topics/1/orders", st, 8, &n) == 0);
 	CHECK(n == 3 && st[0].tag == 1 && st[1].tag == 2 && st[2].tag == 1);
 
 	/* A restart rebuilds the table from the saved blob. */
@@ -2311,7 +2324,7 @@ static int test_protobuf(void)
 	CHECK(pb_call(&user, 32, "list", NULL, 0, &ok) == 0);
 	CHECK(ok.code == 0 && ok.reply[0] == 2 && ok.reply[4] == 1 && ok.reply[8] == 1 &&
 	      ok.reply[12] == 2 && ok.reply[16] == 2);
-	CHECK(read_stored(ROOT "/n1/topics/orders", st, 8, &n) == 0);
+	CHECK(read_stored(ROOT "/n1/topics/1/orders", st, 8, &n) == 0);
 	CHECK(n == 4 && st[3].tag == 1);
 
 	rrt_client_close(&user);
@@ -2726,7 +2739,7 @@ static int test_duplicate_ids_across_rolls(void)
 	}
 
 	/* The rolls sealed files and each sealed file has an index. */
-	CHECK(list_indexes(ROOT "/n1/topics/events", &names) == 0);
+	CHECK(list_indexes(ROOT "/n1/topics/1/events", &names) == 0);
 	CHECK(names.count >= 2);
 	before = names.count;
 
@@ -2748,29 +2761,29 @@ static int test_duplicate_ids_across_rolls(void)
 	/* One index file is lost and one is damaged: both are made again from the segments. */
 	rrt_client_close(&user);
 	stop_nodes(1);
-	CHECK(list_indexes(ROOT "/n1/topics/events", &names) == 0 && names.count >= 2);
-	snprintf(path, sizeof(path), ROOT "/n1/topics/events/%s", names.name[0]);
+	CHECK(list_indexes(ROOT "/n1/topics/1/events", &names) == 0 && names.count >= 2);
+	snprintf(path, sizeof(path), ROOT "/n1/topics/1/events/%s", names.name[0]);
 	CHECK(rr_file_unlink(path) == RR_OK);
-	snprintf(path, sizeof(path), ROOT "/n1/topics/events/%s", names.name[1]);
+	snprintf(path, sizeof(path), ROOT "/n1/topics/1/events/%s", names.name[1]);
 	CHECK(flip_byte(path, 192 + 100) == 0);
 
 	/* The same for the sequence indexes of the first two files of a partition. */
 	uint64_t *bases = NULL;
 	size_t nbases = 0;
 
-	CHECK(rr_segment_list(ROOT "/n1/topics/events", 0, &bases, &nbases) == RR_OK && nbases >= 3);
-	CHECK(rr_seqindex_path(ROOT "/n1/topics/events", 0, bases[0], path, sizeof(path)) == RR_OK);
+	CHECK(rr_segment_list(ROOT "/n1/topics/1/events", 0, &bases, &nbases) == RR_OK && nbases >= 3);
+	CHECK(rr_seqindex_path(ROOT "/n1/topics/1/events", 0, bases[0], path, sizeof(path)) == RR_OK);
 	CHECK(rr_file_unlink(path) == RR_OK);
-	CHECK(rr_seqindex_path(ROOT "/n1/topics/events", 0, bases[1], path, sizeof(path)) == RR_OK);
+	CHECK(rr_seqindex_path(ROOT "/n1/topics/1/events", 0, bases[1], path, sizeof(path)) == RR_OK);
 	CHECK(flip_byte(path, 165) == 0);
 
 	CHECK(start_nodes(1, ADMIN) == 0);
 	CHECK(connect_as(&user, ports[0], "user") == 0);
 	CHECK(all_conflict(&user, 500, ROLL_MESSAGES) == 0);
-	CHECK(list_indexes(ROOT "/n1/topics/events", &names) == 0 && names.count >= before);
-	CHECK(check_seq_indexes(ROOT "/n1/topics/events", 2) == 0);
-	CHECK(seq_index_valid(ROOT "/n1/topics/events", 0, bases[0]) == 0);
-	CHECK(seq_index_valid(ROOT "/n1/topics/events", 0, bases[1]) == 0);
+	CHECK(list_indexes(ROOT "/n1/topics/1/events", &names) == 0 && names.count >= before);
+	CHECK(check_seq_indexes(ROOT "/n1/topics/1/events", 2) == 0);
+	CHECK(seq_index_valid(ROOT "/n1/topics/1/events", 0, bases[0]) == 0);
+	CHECK(seq_index_valid(ROOT "/n1/topics/1/events", 0, bases[1]) == 0);
 	rr_free(bases);
 
 	rrt_client_close(&user);
@@ -3360,8 +3373,8 @@ static int test_read_error(void)
 	}
 
 	/* The apply step wrote the messages before COMMIT_OK, so the files are complete. */
-	CHECK(rr_dir_list(ROOT "/n1/topics/events", flip_part_visit,
-	                  (void *) ROOT "/n1/topics/events") == RR_OK);
+	CHECK(rr_dir_list(ROOT "/n1/topics/1/events", flip_part_visit,
+	                  (void *) ROOT "/n1/topics/1/events") == RR_OK);
 
 	CHECK(connect_as(&c, ports[0], "user") == 0);
 	CHECK(subscribe(&c, 30, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 0, "app", "events", &r) == 0);
@@ -3565,12 +3578,12 @@ static int test_consume_across_rolls(void)
 		uint64_t *bases = NULL;
 		size_t n = 0;
 
-		CHECK(rr_segment_list(ROOT "/n1/topics/events", p, &bases, &n) == RR_OK);
+		CHECK(rr_segment_list(ROOT "/n1/topics/1/events", p, &bases, &n) == RR_OK);
 		CHECK(n >= 3);
 		rr_free(bases);
 	}
 
-	CHECK(check_seq_indexes(ROOT "/n1/topics/events", 2) == 0);
+	CHECK(check_seq_indexes(ROOT "/n1/topics/1/events", 2) == 0);
 
 	CHECK(connect_as(&c, ports[0], "user") == 0);
 	CHECK(subscribe_ok(&c, 30, RR_NET_SUB_BATCH, "app", &ok) == 0);
@@ -3610,7 +3623,7 @@ static int wait_cut(void)
 			uint64_t *bases = NULL;
 			size_t n = 0;
 
-			CHECK(rr_segment_list(ROOT "/n1/topics/events", p, &bases, &n) == RR_OK);
+			CHECK(rr_segment_list(ROOT "/n1/topics/1/events", p, &bases, &n) == RR_OK);
 			cut = cut && n > 0 && bases[0] > 0;
 			rr_free(bases);
 		}
@@ -3698,7 +3711,7 @@ static int test_retention(void)
 	CHECK(wait_cut() == 0);
 
 	/* A file that retention deleted took its sequence index with it. */
-	CHECK(check_seq_indexes(ROOT "/n1/topics/events", 2) == 0);
+	CHECK(check_seq_indexes(ROOT "/n1/topics/1/events", 2) == 0);
 
 	/* The open subscription is behind the cut: its next message is gone. */
 	CHECK(read_closing_error(&slow, RR_NET_ERR_CURSOR_BEHIND_RETENTION) == 0);
@@ -3809,6 +3822,268 @@ static int grant_events(rrt_client_t *data_leader)
 
 	return 1;
 }
+
+#ifdef RR_TEST_HOOKS
+/* A PREPARE that is answered BUSY no longer counts as in flight. */
+static int test_prepare_timeout(void)
+{
+	rrt_client_t user;
+	rrt_client_t admin;
+	reply_t r;
+	uint16_t port = 0;
+	uint16_t to = 0;
+	uint32_t id = 0;
+	uint8_t txn[RR_NET_TXN_ID_BYTES];
+	outcome_t o = OUT_RETRY;
+
+	clean_nodes();
+	limit_prepared = 2;
+	CHECK(start_nodes(NODES, ADMIN) == 0);
+
+	for (int t = 0; t < 600 && o != OUT_OK; t++) {
+		o = try_create(ports[t % NODES], "events", 1, &to, &id);
+		sleep_ms(o == OUT_OK ? 0 : 50);
+	}
+
+	CHECK(o == OUT_OK);
+	CHECK(find_data_leader("events", &port) == 0);
+	CHECK(connect_as(&admin, port, "admin") == 0 && grant_events(&admin) == 0);
+	rrt_client_close(&admin);
+	CHECK(connect_as(&user, port, "user") == 0);
+	CHECK(rrt_client_set_timeout(&user, 20) == 0);
+	CHECK(simple(&user, RR_NET_FRAME_BEGIN, 10, &r) == 0 && r.type == RR_NET_FRAME_BEGIN_OK);
+	CHECK(publish(&user, 11, RR_NET_PUBLISH_IN_TXN, "events", 1, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 11, 1, RR_NET_MSG_OK, 0));
+
+	/* No follower hears the data group, so the entry stays on this node. */
+	for (int i = 0; i < NODES; i++) {
+		rr_server_test_cut_group(srv[i], 1, ports[i] != port);
+	}
+
+	CHECK(prepare(&user, 12, &r) == 0 && is_error(&r, 12, RR_NET_ERR_BUSY));
+
+	/* One follower comes back. It needs the vote of this node, whose log is longer. */
+	for (int i = 0, healed = 0; i < NODES && !healed; i++) {
+		healed = ports[i] != port;
+		rr_server_test_cut_group(srv[i], 1, false);
+	}
+
+	/* This publish is applied after the late PREPARE: one of the two places is taken. */
+	r.type = 0;
+
+	for (int t = 0; t < 600 && r.type != RR_NET_FRAME_PUBLISH_OK; t++) {
+		CHECK(publish(&user, 13, RR_NET_PUBLISH_ALONE, "events", 2, 10, &r) == 0);
+		sleep_ms(r.type == RR_NET_FRAME_PUBLISH_OK ? 0 : 50);
+	}
+
+	CHECK(r.type == RR_NET_FRAME_PUBLISH_OK);
+	CHECK(simple(&user, RR_NET_FRAME_BEGIN, 20, &r) == 0 && r.type == RR_NET_FRAME_BEGIN_OK);
+	CHECK(publish(&user, 21, RR_NET_PUBLISH_IN_TXN, "events", 3, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 21, 1, RR_NET_MSG_OK, 0));
+	CHECK(prepare(&user, 22, &r) == 0 && is_prepare_ok(&r, 22, txn));
+
+	/* Both places are taken now: the late PREPARE did commit. */
+	CHECK(simple(&user, RR_NET_FRAME_BEGIN, 30, &r) == 0 && r.type == RR_NET_FRAME_BEGIN_OK);
+	CHECK(publish(&user, 31, RR_NET_PUBLISH_IN_TXN, "events", 4, 10, &r) == 0);
+	CHECK(prepare(&user, 32, &r) == 0 && is_error(&r, 32, RR_NET_ERR_LIMIT));
+	rrt_client_close(&user);
+	stop_nodes(NODES);
+	limit_prepared = 0;
+	return 0;
+}
+#endif
+
+#ifdef RR_TEST_HOOKS
+static int create_on_cluster(const char *name, uint16_t *port)
+{
+	uint16_t to = 0;
+	uint32_t id = 0;
+
+	for (int t = 0; t < 600; t++) {
+		*port = ports[t % NODES];
+
+		if (try_create(*port, name, 1, &to, &id) == OUT_OK) {
+			return 0;
+		}
+
+		sleep_ms(50);
+	}
+
+	return 1;
+}
+
+static int node_of(uint16_t port)
+{
+	int n = 0;
+
+	while (n < NODES - 1 && ports[n] != port) {
+		n++;
+	}
+
+	return n;
+}
+
+/* Publish on any node but one until it is stored. Returns 0 when the id was new. */
+static int publish_elsewhere(int not_on, uint8_t id)
+{
+	for (int t = 0; t < 600; t++) {
+		rrt_client_t c;
+		reply_t r;
+		int i = t % NODES;
+
+		if (i == not_on) {
+			continue;
+		}
+
+		CHECK(connect_as(&c, ports[i], "user") == 0);
+		CHECK(publish(&c, 70, RR_NET_PUBLISH_ALONE, "events", id, 10, &r) == 0);
+		rrt_client_close(&c);
+
+		if (r.type == RR_NET_FRAME_PUBLISH_OK) {
+			return is_publish_ok(&r, 70, 1, RR_NET_MSG_OK, 0) ? 0 : 1;
+		}
+
+		sleep_ms(20);
+	}
+
+	return 1;
+}
+
+/*
+ * A data leader that is cut off proposes entries, and the next leader writes others at the same
+ * log indexes. The requests that wait on the old leader must not be answered OK.
+ */
+static int test_deposed_leader(void)
+{
+	enum { ALONE, COMMIT, PREPARE, DECIDE, CLIENTS };
+	rrt_client_t c[CLIENTS];
+	rrt_client_t admin;
+	reply_t r;
+	rr_net_txn_ref_t ref = {.request_id = 30};
+	uint8_t body[RR_NET_COMMIT_BYTES] = {0};
+	uint8_t txn[RR_NET_TXN_ID_BYTES];
+	uint16_t port = 0;
+
+	clean_nodes();
+	CHECK(start_nodes(NODES, ADMIN) == 0);
+	CHECK(create_on_cluster("events", &port) == 0 && find_data_leader("events", &port) == 0);
+	CHECK(connect_as(&admin, port, "admin") == 0 && grant_events(&admin) == 0);
+	rrt_client_close(&admin);
+
+	for (int i = 0; i < CLIENTS; i++) {
+		CHECK(connect_as(&c[i], port, "user") == 0 && rrt_client_set_timeout(&c[i], 20) == 0);
+
+		if (i != ALONE) {
+			CHECK(simple(&c[i], RR_NET_FRAME_BEGIN, 10, &r) == 0);
+			CHECK(r.type == RR_NET_FRAME_BEGIN_OK);
+			CHECK(publish(&c[i], 11, RR_NET_PUBLISH_IN_TXN, "events", (uint8_t) (i + 1), 10, &r) ==
+			      0);
+			CHECK(is_publish_ok(&r, 11, 1, RR_NET_MSG_OK, 0));
+		}
+	}
+
+	CHECK(prepare(&c[DECIDE], 12, &r) == 0 && is_prepare_ok(&r, 12, txn));
+
+	int old = node_of(port);
+
+	rr_server_test_cut_group(srv[old], 1, true);
+	CHECK(send_publish(&c[ALONE], 30, RR_NET_PUBLISH_ALONE, RR_NET_ACK_COMMIT, "events", 1, 10) ==
+	      0);
+	rr_put_le32(body, 30);
+	CHECK(rrt_client_send_frame(&c[COMMIT], RR_NET_FRAME_COMMIT, body, sizeof(body)) == 0);
+	rr_net_prepare_encode(30, body);
+	CHECK(rrt_client_send_frame(&c[PREPARE], RR_NET_FRAME_PREPARE, body, RR_NET_PREPARE_BYTES) ==
+	      0);
+	memcpy(ref.id, txn, sizeof(txn));
+	rr_net_txn_ref_encode(&ref, body);
+	CHECK(rrt_client_send_frame(&c[DECIDE], RR_NET_FRAME_COMMIT, body, sizeof(body)) == 0);
+
+	/* More entries than the old leader proposed. */
+	for (uint8_t id = 100; id < 106; id++) {
+		CHECK(publish_elsewhere(old, id) == 0);
+	}
+
+	rr_server_test_cut_group(srv[old], 1, false);
+
+	int busy = 0;
+
+	for (int i = 0; i < CLIENTS; i++) {
+		CHECK(recv_reply(&c[i], &r) == 0);
+		busy += is_error(&r, 30, RR_NET_ERR_BUSY);
+
+		if (!is_error(&r, 30, RR_NET_ERR_BUSY)) {
+			fprintf(stderr, "request %d was answered with frame type %u\n", i, (unsigned) r.type);
+		}
+
+		rrt_client_close(&c[i]);
+	}
+
+	CHECK(busy == CLIENTS);
+
+	/* The messages were not stored: their ids are free. */
+	CHECK(publish_elsewhere(-1, 1) == 0 && publish_elsewhere(-1, 2) == 0);
+	stop_nodes(NODES);
+	return 0;
+}
+
+/* The same in the cluster group: the change of another admin is not the change of this one. */
+static int test_deposed_cluster_leader(void)
+{
+	rrt_client_t c;
+	rrt_client_t other;
+	reply_t r;
+	uint16_t port = 0;
+	int done = 0;
+
+	clean_nodes();
+	CHECK(start_nodes(NODES, ADMIN) == 0);
+	CHECK(create_on_cluster("events", &port) == 0);
+
+	int old = node_of(port);
+	uint16_t data = port;
+
+	/* The data leader follows the topic table, so it must hear the cluster group. */
+	CHECK(find_data_leader("events", &data) == 0);
+
+	if (data == port) {
+		rr_server_test_cut_group(srv[old], 1, true);
+
+		for (int t = 0; t < 400 && data == port; t++) {
+			sleep_ms(50);
+			CHECK(find_data_leader("events", &data) == 0);
+		}
+
+		rr_server_test_cut_group(srv[old], 1, false);
+		CHECK(data != port);
+	}
+
+	CHECK(connect_as(&c, port, "admin") == 0 && rrt_client_set_timeout(&c, 20) == 0);
+	rr_server_test_cut_group(srv[old], 0, true);
+	CHECK(send_alter_max(&c, 40, "events", 1, 5000, RR_NET_ALTER_CONFIRM_REDUCTION) == 0);
+
+	for (int t = 0; t < 400 && !done; t++) {
+		int i = t % NODES;
+
+		if (i != old) {
+			CHECK(connect_as(&other, ports[i], "admin") == 0);
+			CHECK(rrt_client_set_timeout(&other, 20) == 0);
+			CHECK(send_alter_max(&other, 41, "events", 1, 6000, RR_NET_ALTER_CONFIRM_REDUCTION) ==
+			      0);
+			CHECK(recv_reply(&other, &r) == 0);
+			done = r.type == RR_NET_FRAME_TOPIC_ALTER_OK;
+			rrt_client_close(&other);
+			sleep_ms(done ? 0 : 20);
+		}
+	}
+
+	CHECK(done);
+	rr_server_test_cut_group(srv[old], 0, false);
+	CHECK(recv_reply(&c, &r) == 0 && is_error(&r, 40, RR_NET_ERR_BUSY));
+	rrt_client_close(&c);
+	stop_nodes(NODES);
+	return 0;
+}
+#endif
 
 /* The counts of a TOPIC_DROP_OK: partitions, messages, ACL rules, consumers, staged, prepared. */
 static int is_drop_ok(const reply_t *r, uint32_t rid, uint16_t flags, uint32_t parts,
@@ -5771,8 +6046,8 @@ static int test_sample(void)
 	uint32_t id = 0;
 
 	clean_nodes();
-	rm_tree(ROOT "/n1/topics/samp");
-	rm_tree(ROOT "/n1/topics/sampenc");
+	rm_tree(ROOT "/n1/topics/1/samp");
+	rm_tree(ROOT "/n1/topics/1/sampenc");
 	remove(KEK);
 	CHECK(rr_crypto_create_kek(KEK) == RR_OK);
 	use_kek = true;
@@ -5822,8 +6097,8 @@ static int test_sample(void)
 	stop_nodes(1);
 	use_kek = false;
 	remove(KEK);
-	rm_tree(ROOT "/n1/topics/samp");
-	rm_tree(ROOT "/n1/topics/sampenc");
+	rm_tree(ROOT "/n1/topics/1/samp");
+	rm_tree(ROOT "/n1/topics/1/sampenc");
 	return 0;
 }
 
@@ -5995,6 +6270,20 @@ int main(void)
 	if (rc == 0) {
 		rc = test_duplicate_ids_across_rolls();
 	}
+
+#ifdef RR_TEST_HOOKS
+	if (rc == 0) {
+		rc = test_prepare_timeout();
+	}
+
+	if (rc == 0) {
+		rc = test_deposed_leader();
+	}
+
+	if (rc == 0) {
+		rc = test_deposed_cluster_leader();
+	}
+#endif
 
 	if (rc == 0) {
 		rc = test_prepared_age();

@@ -33,10 +33,10 @@ static rr_status_t keep_segment(rr_server_group_t *g, rr_segment_t *seg)
 	return RR_OK;
 }
 
-rr_status_t rr_server_topic_dir(const struct rr_server *srv, const char *topic, char *out,
+rr_status_t rr_server_topic_dir(const rr_server_group_t *g, const char *topic, char *out,
                                 size_t cap)
 {
-	int n = snprintf(out, cap, "%s/%s", srv->cfg.global.data_dir, topic);
+	int n = snprintf(out, cap, "%s/%s", g->topics_dir, topic);
 
 	return n < 0 || (size_t) n >= cap ? RR_ERR_INVALID : RR_OK;
 }
@@ -129,7 +129,7 @@ rr_status_t rr_server_open_topic(void *ctx, const rr_topic_def_t *def, rr_segmen
 	struct rr_server *srv = g->srv;
 	char dir[TOPIC_PATH_MAX];
 
-	if (rr_server_topic_dir(srv, def->name, dir, sizeof(dir)) != RR_OK) {
+	if (rr_server_topic_dir(g, def->name, dir, sizeof(dir)) != RR_OK) {
 		return RR_ERR_INVALID;
 	}
 
@@ -141,7 +141,7 @@ rr_status_t rr_server_open_topic(void *ctx, const rr_topic_def_t *def, rr_segmen
 	}
 
 	uint32_t swept = 0;
-	rr_status_t st = rr_server_sweep_folder(srv, dir, def->topic_id, &swept);
+	rr_status_t st = rr_server_sweep_folder(g, dir, def->topic_id, &swept);
 
 	if (st == RR_OK) {
 		st = rr_dir_create_all(dir);
@@ -194,7 +194,7 @@ rr_status_t rr_server_open_topic(void *ctx, const rr_topic_def_t *def, rr_segmen
 	}
 
 	if (st == RR_OK && created) {
-		st = rr_dir_sync(srv->cfg.global.data_dir);
+		st = rr_dir_sync(g->topics_dir);
 	}
 
 	return st;
@@ -209,7 +209,7 @@ static rr_status_t roll_segment(rr_server_group_t *g, const rr_topic_def_t *def,
 	uint64_t base = rr_segment_next_offset(old);
 	rr_segment_t *seg = NULL;
 	char pdir[TOPIC_PATH_MAX];
-	rr_status_t st = rr_server_topic_dir(srv, def->name, dir, sizeof(dir));
+	rr_status_t st = rr_server_topic_dir(g, def->name, dir, sizeof(dir));
 
 	if (st == RR_OK) {
 		st = rr_segment_part_dir(dir, part, pdir, sizeof(pdir));
@@ -259,12 +259,11 @@ static rr_status_t roll_segment(rr_server_group_t *g, const rr_topic_def_t *def,
 static void seal_index(rr_server_group_t *g, const rr_topic_def_t *def, uint32_t part,
                        uint64_t base)
 {
-	struct rr_server *srv = g->srv;
 	char dir[TOPIC_PATH_MAX];
 	char seg[TOPIC_PATH_MAX];
 	char idx[TOPIC_PATH_MAX];
 	char pdir[TOPIC_PATH_MAX];
-	rr_status_t st = rr_server_topic_dir(srv, def->name, dir, sizeof(dir));
+	rr_status_t st = rr_server_topic_dir(g, def->name, dir, sizeof(dir));
 
 	if (st == RR_OK) {
 		st = rr_segment_part_dir(dir, part, pdir, sizeof(pdir));

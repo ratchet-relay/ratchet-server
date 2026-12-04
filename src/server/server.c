@@ -93,8 +93,12 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 	srv->cluster.srv = srv;
 	srv->cluster.id = RR_SERVER_CLUSTER_GROUP_ID;
 
+	snprintf(srv->data.topics_dir, sizeof(srv->data.topics_dir), "%s/%u", cfg->global.data_dir,
+	         (unsigned) srv->data.id);
+
 	if (cfg->global.datadir[0] != '\0') {
-		snprintf(srv->data.files_dir, sizeof(srv->data.files_dir), "%s", cfg->global.datadir);
+		snprintf(srv->data.files_dir, sizeof(srv->data.files_dir), "%s/groups/%u",
+		         cfg->global.datadir, (unsigned) srv->data.id);
 		snprintf(srv->cluster.files_dir, sizeof(srv->cluster.files_dir), "%s/cluster",
 		         cfg->global.datadir);
 	}
@@ -168,7 +172,7 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 	}
 
 	if (st == RR_OK) {
-		rr_server_sweep_dead_topics(srv);
+		rr_server_sweep_dead_topics(&srv->data);
 		st = rr_server_start_consensus(srv);
 	}
 

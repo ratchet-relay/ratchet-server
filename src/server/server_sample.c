@@ -51,7 +51,7 @@ void rr_srvsample_check(struct rr_server *srv, client_req_t *req)
 
 		if (visible == NULL || first == NULL || rr_apply_topic_def(a, topic_id, &def) != RR_OK ||
 		    def.partition_count > RR_TOPIC_PARTITIONS_MAX || (def.encrypted && !srv->has_kek) ||
-		    rr_server_topic_dir(srv, m.name, s->dir, sizeof(s->dir)) != RR_OK) {
+		    rr_server_topic_dir(&srv->data, m.name, s->dir, sizeof(s->dir)) != RR_OK) {
 			fail(req, m.request_id, RR_NET_ERR_INTERNAL);
 		} else {
 			uint32_t budget = m.budget == 0 ? g->batch_bytes : m.budget;

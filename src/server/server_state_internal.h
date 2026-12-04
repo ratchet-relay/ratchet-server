@@ -98,8 +98,9 @@ typedef struct rr_server_group {
 	struct rr_server *srv; /* the server that owns this group */
 	uint32_t id;
 	char dir[RR_PATH_MAX + 16]; /* <txlog_dir>/<group id>: the log and meta.mta */
-	/* Where the group keeps its extension blobs and files: <datadir> or <datadir>/cluster. */
-	char files_dir[RR_PATH_MAX + 16];
+	/* Extension blobs and files: <datadir>/groups/<group id> or <datadir>/cluster. */
+	char files_dir[RR_PATH_MAX + 24];
+	char topics_dir[RR_PATH_MAX + 16]; /* <data_dir>/<group id>. Empty for the cluster group */
 	uint64_t stage_index; /* the checkpoint index of the newest staged extension files */
 	rr_txlog_t *log;
 	rr_replay_result_t replay; /* the apply step and the saved state */
@@ -310,7 +311,7 @@ void rr_srvfound_drop(struct rr_server *srv);
 
 /*
  * The apply step's way to open the segments of a topic (rr_apply_topic_ops_t). Creates
- * <data_dir>/<name> and one file per partition when they are missing, opens them when they exist,
+ * <topics_dir>/<name> and one file per partition when they are missing, opens them when they exist,
  * and keeps every writer in srv->segs. ctx is the server.
  */
 rr_status_t rr_server_open_topic(void *ctx, const rr_topic_def_t *def, rr_segment_t **segments);
@@ -322,11 +323,11 @@ rr_status_t rr_server_open_topic(void *ctx, const rr_topic_def_t *def, rr_segmen
  * left alone. The folder goes too when it ends up empty. *removed counts the files. Failures only
  * log. Raft thread, or before the server runs.
  */
-rr_status_t rr_server_sweep_folder(struct rr_server *srv, const char *dir, uint32_t keep_id,
+rr_status_t rr_server_sweep_folder(rr_server_group_t *g, const char *dir, uint32_t keep_id,
                                    uint32_t *removed);
 
-/* rr_server_sweep_folder for every folder of data_dir. Returns the number of files removed. */
-uint32_t rr_server_sweep_dead_topics(struct rr_server *srv);
+/* rr_server_sweep_folder for every folder of topics_dir. Returns the number of files removed. */
+uint32_t rr_server_sweep_dead_topics(rr_server_group_t *g);
 
 /* Close every open segment of the group. Call after the apply step is destroyed. */
 void rr_server_close_segments(rr_server_group_t *g);
@@ -601,8 +602,8 @@ rr_status_t rr_srvcur_seek(rr_server_group_t *g, uint32_t topic_id, const char *
 rr_status_t rr_srvcur_on_frame(void *ctx, int32_t from, uint8_t type, const uint8_t *body,
                                size_t len);
 
-/* The folder of a topic. RR_ERR_INVALID when it does not fit in cap bytes. */
-rr_status_t rr_server_topic_dir(const struct rr_server *srv, const char *topic, char *out,
+/* The folder of a topic of the group. RR_ERR_INVALID when it does not fit in cap bytes. */
+rr_status_t rr_server_topic_dir(const rr_server_group_t *g, const char *topic, char *out,
                                 size_t cap);
 
 /*

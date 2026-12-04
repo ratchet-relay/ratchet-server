@@ -290,7 +290,7 @@ static rr_status_t make_delivery(rr_server_group_t *g, uint32_t topic_id, const 
 
 	char dir[RR_PATH_MAX + RR_TOPIC_NAME_MAX + 48];
 
-	if (rr_server_topic_dir(g->srv, topic, dir, sizeof(dir)) != RR_OK) {
+	if (rr_server_topic_dir(g, topic, dir, sizeof(dir)) != RR_OK) {
 		return RR_ERR_INVALID;
 	}
 

@@ -242,9 +242,9 @@ static rr_status_t add_partition(const struct rr_server *srv, rr_snapshot_t *s,
 	return st;
 }
 
-static rr_status_t add_topic(const struct rr_server *srv, rr_snapshot_t *s,
-                             const rr_meta_topic_t *t)
+static rr_status_t add_topic(const rr_server_group_t *g, rr_snapshot_t *s, const rr_meta_topic_t *t)
 {
+	const struct rr_server *srv = g->srv;
 	char dir[SNAP_PATH_MAX];
 	rr_path_kind_t kind = RR_PATH_OTHER;
 
@@ -254,7 +254,7 @@ static rr_status_t add_topic(const struct rr_server *srv, rr_snapshot_t *s,
 		return RR_ERR_CORRUPT;
 	}
 
-	if (rr_server_topic_dir(srv, t->name, dir, sizeof(dir)) != RR_OK) {
+	if (rr_server_topic_dir(g, t->name, dir, sizeof(dir)) != RR_OK) {
 		return RR_ERR_INVALID;
 	}
 
@@ -344,7 +344,7 @@ rr_status_t rr_srvsnap_build(rr_server_group_t *g, rr_snapshot_t *out)
 	}
 
 	for (size_t i = 0; has_files && i < m.topic_count && st == RR_OK; i++) {
-		st = add_topic(g->srv, out, &m.topics[i]);
+		st = add_topic(g, out, &m.topics[i]);
 	}
 
 	if (st == RR_OK) {

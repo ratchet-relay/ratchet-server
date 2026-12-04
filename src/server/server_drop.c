@@ -119,10 +119,10 @@ static void close_writers(rr_server_group_t *g, rr_segment_t *const *segments, u
 	}
 }
 
-static rr_status_t remove_folder(struct rr_server *srv, const rr_topic_def_t *def, purge_t *p)
+static rr_status_t remove_folder(const rr_server_group_t *g, const rr_topic_def_t *def, purge_t *p)
 {
 	char dir[TOPIC_PATH_MAX];
-	rr_status_t st = rr_server_topic_dir(srv, def->name, dir, sizeof(dir));
+	rr_status_t st = rr_server_topic_dir(g, def->name, dir, sizeof(dir));
 
 	if (st != RR_OK) {
 		return st;
@@ -136,7 +136,7 @@ static rr_status_t remove_folder(struct rr_server *srv, const rr_topic_def_t *de
 	}
 
 	if (st == RR_OK) {
-		st = rr_dir_sync(srv->cfg.global.data_dir);
+		st = rr_dir_sync(g->topics_dir);
 	}
 
 	return st;
@@ -179,10 +179,10 @@ rr_status_t rr_server_drop_files(void *ctx, const rr_topic_def_t *def,
 		             "(topic_id = %u)",
 		             (int) st, (unsigned) def->topic_id);
 	} else {
-		st = remove_folder(srv, def, &purge);
+		st = remove_folder(g, def, &purge);
 	}
 
-	rr_status_t est = rr_extblob_remove_topic(srv->cfg.global.datadir, def->topic_id);
+	rr_status_t est = rr_extblob_remove_topic(g->files_dir, def->topic_id);
 
 	if (est != RR_OK) {
 		RR_LOG_WARN("cannot delete the extension blobs of a dropped topic, status %d (topic_id = %u)",
@@ -236,7 +236,7 @@ rr_status_t rr_server_topic_drop_impact(rr_server_t *srv, const char *name,
 
 	char dir[TOPIC_PATH_MAX];
 	purge_t sizes = {.dir = dir};
-	rr_status_t st = rr_server_topic_dir(srv, name, dir, sizeof(dir));
+	rr_status_t st = rr_server_topic_dir(&srv->data, name, dir, sizeof(dir));
 
 	if (st == RR_OK) {
 		st = walk_tree(&sizes, dir, size_file, false);

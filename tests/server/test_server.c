@@ -77,13 +77,17 @@ static void rm_dir(const char *path)
 
 static void clean(void)
 {
-	rm_dir(ROOT "/extensions/test_leader/topics/1");
-	rm_dir(ROOT "/extensions/test_leader/topics");
-	rm_dir(ROOT "/extensions/test_leader");
+	rm_dir(ROOT "/groups/1/extensions/test_leader/topics/1");
+	rm_dir(ROOT "/groups/1/extensions/test_leader/topics");
+	rm_dir(ROOT "/groups/1/extensions/test_leader");
+	rm_dir(ROOT "/groups/1/extensions");
+	rm_dir(ROOT "/groups/1");
+	rm_dir(ROOT "/groups");
 	rm_dir(ROOT "/extensions");
-	rm_dir(TOPICS "/orders");
-	rm_dir(TOPICS "/payments");
-	rm_dir(TOPICS "/audit");
+	rm_dir(TOPICS "/1/orders");
+	rm_dir(TOPICS "/1/payments");
+	rm_dir(TOPICS "/1/audit");
+	rm_dir(TOPICS "/1");
 	rm_dir(TOPICS);
 	rm_dir(GROUP_DIR);
 	rm_dir(TXLOG);
@@ -480,7 +484,7 @@ static int follow_blobs(void)
 	CHECK(run_topic(srv, index, id) == 0);
 
 	for (uint32_t i = 0; i < 2; i++) {
-		CHECK(same_blob(cfg.global.datadir, id, names[i], (uint8_t) (i + 1u), BLOB) == 0);
+		CHECK(same_blob(ROOT "/groups/1", id, names[i], (uint8_t) (i + 1u), BLOB) == 0);
 		CHECK(same_blob(ROOT "/cluster", id, names[i], (uint8_t) (i + 1u), BLOB) == 0);
 	}
 
@@ -492,7 +496,8 @@ static int follow_blobs(void)
 		uint8_t *got = NULL;
 		size_t len = 0;
 
-		CHECK(rr_extblob_read(ROOT, id, names[i], NULL, &got, &len) == RR_ERR_NOT_FOUND);
+		CHECK(rr_extblob_read(ROOT "/groups/1", id, names[i], NULL, &got, &len) ==
+		      RR_ERR_NOT_FOUND);
 		CHECK(rr_extblob_read(ROOT "/cluster", id, names[i], NULL, &got, &len) == RR_ERR_NOT_FOUND);
 	}
 
@@ -857,7 +862,7 @@ static int test_topics(bool encrypted)
 	CHECK(commit_to_topic(srv, 1, 2, 2) == 0);
 	CHECK(create_topic(srv, "audit-2", 1, &id) == 0 && id == (encrypted ? 4u : 3u));
 	rr_server_destroy(srv);
-	rm_dir(TOPICS "/audit-2");
+	rm_dir(TOPICS "/1/audit-2");
 
 	/* A crash before any checkpoint: the log creates the topics again over the files. */
 	CHECK(copy_file(ROOT "/meta.old", META) == 1);
@@ -866,7 +871,7 @@ static int test_topics(bool encrypted)
 	CHECK(rr_server_topic_find(srv, "orders", &id) == RR_OK && id == 1);
 	CHECK(rr_server_topic_find(srv, "payments", &id) == RR_OK);
 	rr_server_destroy(srv);
-	rm_dir(TOPICS "/audit-2");
+	rm_dir(TOPICS "/1/audit-2");
 	return 0;
 }
 
@@ -920,8 +925,8 @@ static int test_topic_settings_frozen(void)
 	CHECK(commit_to_topic(srv, 1, 2, 2) == 0);
 	rr_server_destroy(srv);
 	CHECK(check_partitions(1, 2) == 0 && check_partitions(2, 8) == 0);
-	CHECK(file_exists(TOPICS "/orders/00001/00000000000000000000.prt"));
-	CHECK(!file_exists(TOPICS "/orders/00002/00000000000000000000.prt"));
+	CHECK(file_exists(TOPICS "/1/orders/00001/00000000000000000000.prt"));
+	CHECK(!file_exists(TOPICS "/1/orders/00002/00000000000000000000.prt"));
 
 	/* The default shrinks to 1, and a replay from the old checkpoint still uses the log. */
 	cfg.topic_defaults.partitions = 1;
@@ -931,14 +936,14 @@ static int test_topic_settings_frozen(void)
 	CHECK(rr_server_topic_find(srv, "payments", &id) == RR_OK && id == 2);
 	rr_server_destroy(srv);
 	CHECK(check_partitions(1, 2) == 0 && check_partitions(2, 8) == 0);
-	CHECK(!file_exists(TOPICS "/payments/00008/00000000000000000000.prt"));
+	CHECK(!file_exists(TOPICS "/1/payments/00008/00000000000000000000.prt"));
 	return 0;
 }
 
 static int put_back_files(void)
 {
-	CHECK(rr_dir_create_all(TOPICS "/orders/00000") == RR_OK);
-	CHECK(copy_file(ROOT "/seg.pre", TOPICS "/orders" SEG_FILE) == 1);
+	CHECK(rr_dir_create_all(TOPICS "/1/orders/00000") == RR_OK);
+	CHECK(copy_file(ROOT "/seg.pre", TOPICS "/1/orders" SEG_FILE) == 1);
 	return 0;
 }
 
@@ -962,14 +967,14 @@ static int test_topic_drop_crash(void)
 	CHECK(commit_to_topic(srv, 1, 1, 1) == 0);
 	rr_server_destroy(srv);
 	CHECK(copy_file(META, ROOT "/meta.pre") == 1);
-	CHECK(copy_file(TOPICS "/orders" SEG_FILE, ROOT "/seg.pre") == 1);
+	CHECK(copy_file(TOPICS "/1/orders" SEG_FILE, ROOT "/seg.pre") == 1);
 
 	srv = NULL;
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
 	CHECK(rr_server_topic_drop(srv, "orders", &index) == RR_OK);
 	CHECK(run_topic(srv, index, id) == 0);
 	CHECK(rr_server_topic_find(srv, "orders", &id) == RR_ERR_NOT_FOUND);
-	CHECK(!file_exists(TOPICS "/orders" SEG_FILE));
+	CHECK(!file_exists(TOPICS "/1/orders" SEG_FILE));
 	rr_server_destroy(srv);
 
 	/* The old checkpoint and the files are back: the entry in the log removes the topic again. */
@@ -978,7 +983,7 @@ static int test_topic_drop_crash(void)
 	srv = NULL;
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
 	CHECK(rr_server_topic_find(srv, "orders", &id) == RR_ERR_NOT_FOUND);
-	CHECK(!file_exists(TOPICS "/orders" SEG_FILE));
+	CHECK(!file_exists(TOPICS "/1/orders" SEG_FILE));
 	rr_server_destroy(srv);
 
 	/* The checkpoint without the topic is saved and the files are still on disk: start removes
@@ -987,12 +992,12 @@ static int test_topic_drop_crash(void)
 	srv = NULL;
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
 	CHECK(rr_server_topic_find(srv, "orders", &id) == RR_ERR_NOT_FOUND);
-	CHECK(!file_exists(TOPICS "/orders" SEG_FILE));
+	CHECK(!file_exists(TOPICS "/1/orders" SEG_FILE));
 
 	/* A new topic of the same name starts clean, with a new id. */
 	CHECK(create_topic(srv, "orders", 1, &id) == 0 && id == 2);
 	rr_server_destroy(srv);
-	rm_dir(TOPICS "/orders");
+	rm_dir(TOPICS "/1/orders");
 	return 0;
 }
 
@@ -1011,7 +1016,7 @@ static int test_topic_file_lost(void)
 	CHECK(commit_to_topic(srv, 1, 1, 1) == 0);
 	rr_server_destroy(srv);
 
-	CHECK(rr_file_unlink(TOPICS "/orders" SEG_FILE) == RR_OK);
+	CHECK(rr_file_unlink(TOPICS "/1/orders" SEG_FILE) == RR_OK);
 	srv = NULL;
 	CHECK(rr_server_create(&cfg, &srv) == RR_ERR_CORRUPT && srv == NULL);
 	return 0;
@@ -1485,7 +1490,7 @@ static int test_topic_ext(void)
 	CHECK(run_topic(srv, index, id) == 0);
 	version = 2;
 	CHECK(ext_state(srv, "orders", &version, &count) == 0 && version == 2 && count == 0);
-	CHECK(!file_exists(ROOT "/extensions/test_leader/topics/1/state.ext"));
+	CHECK(!file_exists(ROOT "/groups/1/extensions/test_leader/topics/1/state.ext"));
 
 	/* Enable again: version 3, the blob file is written. */
 	es.disable_count = 0;
@@ -1496,7 +1501,7 @@ static int test_topic_ext(void)
 	CHECK(run_topic(srv, index, id) == 0);
 	version = 3;
 	CHECK(ext_state(srv, "orders", &version, &count) == 0 && version == 3 && count == 1);
-	CHECK(file_exists(ROOT "/extensions/test_leader/topics/1/state.ext"));
+	CHECK(file_exists(ROOT "/groups/1/extensions/test_leader/topics/1/state.ext"));
 
 	/* Disabling deletes the blob file. */
 	es.enable_count = 0;
@@ -1505,7 +1510,7 @@ static int test_topic_ext(void)
 	es.expected_version = 3;
 	CHECK(rr_server_topic_ext(srv, &es, &index) == RR_OK && index != 0);
 	CHECK(run_topic(srv, index, id) == 0);
-	CHECK(!file_exists(ROOT "/extensions/test_leader/topics/1/state.ext"));
+	CHECK(!file_exists(ROOT "/groups/1/extensions/test_leader/topics/1/state.ext"));
 
 	/* The set and the version survive a restart. */
 	rr_server_destroy(srv);
@@ -1863,7 +1868,7 @@ static int test_ext_precheck(void)
 }
 
 #define SNAP_TOPIC "orders"
-#define SNAP_DIR TOPICS "/" SNAP_TOPIC
+#define SNAP_DIR TOPICS "/1/" SNAP_TOPIC
 
 static uint64_t size_of_file(const char *path)
 {
@@ -1936,7 +1941,7 @@ static int snap_check(const rr_snapshot_t *s, bool encrypted, const rr_meta_t *m
 		CHECK(strncmp(rel, SNAP_TOPIC "/0000", 11) == 0 && rel[11] >= '0' && rel[11] <= '1');
 		last[rel[11] - '0'] = i;
 
-		snprintf(path, sizeof(path), "%s/%s", TOPICS, rel);
+		snprintf(path, sizeof(path), "%s/1/%s", TOPICS, rel);
 
 		uint64_t size = size_of_file(path);
 
@@ -1967,7 +1972,7 @@ static int snap_check(const rr_snapshot_t *s, bool encrypted, const rr_meta_t *m
 
 		char path[400];
 
-		snprintf(path, sizeof(path), "%s/%.*s", TOPICS, (int) s->files[i].name_len,
+		snprintf(path, sizeof(path), "%s/1/%.*s", TOPICS, (int) s->files[i].name_len,
 		         rr_snapshot_file_name(s, i));
 		CHECK(size_of_file(path) == s->files[i].length);
 	}
@@ -2195,10 +2200,11 @@ static int stream_verify(const rr_snapshot_t *s)
 		}
 
 		if ((f->flags & RR_SNAPSHOT_FILE_STAGED) != 0) {
-			snprintf(path, sizeof(path), "%s/snapshot-stage/%llu/%.*s", ROOT,
+			snprintf(path, sizeof(path), "%s/groups/1/snapshot-stage/%llu/%.*s", ROOT,
 			         (unsigned long long) s->index, (int) nl, rr_snapshot_file_name(s, i));
 		} else {
-			snprintf(path, sizeof(path), "%s/%.*s", TOPICS, (int) nl, rr_snapshot_file_name(s, i));
+			snprintf(path, sizeof(path), "%s/1/%.*s", TOPICS, (int) nl,
+			         rr_snapshot_file_name(s, i));
 		}
 
 		CHECK(f->length <= sizeof(g_chunk));
@@ -2287,7 +2293,7 @@ static int test_snapshot_stream(bool encrypted)
 	/* A listed file that is gone fails the read, loudly. */
 	char path[400];
 
-	snprintf(path, sizeof(path), "%s/%.*s", TOPICS, (int) s->files[0].name_len,
+	snprintf(path, sizeof(path), "%s/1/%.*s", TOPICS, (int) s->files[0].name_len,
 	         rr_snapshot_file_name(s, 0));
 	CHECK(rr_file_unlink(path) == RR_OK);
 	CHECK(rr_snapshot_read(srv, s, s->files[0].stream_off + 100, g_chunk, 64, &len, &last) ==
@@ -2339,7 +2345,7 @@ static int test_snapshot_pin(void)
 	for (size_t i = 0; i < s->file_count; i++) {
 		char path[400];
 
-		snprintf(path, sizeof(path), "%s/%.*s", TOPICS, (int) s->files[i].name_len,
+		snprintf(path, sizeof(path), "%s/1/%.*s", TOPICS, (int) s->files[i].name_len,
 		         rr_snapshot_file_name(s, i));
 		CHECK(size_of_file(path) != UINT64_MAX);
 	}
@@ -2354,7 +2360,7 @@ static int test_snapshot_pin(void)
 }
 
 #define STAGE_EXT "stg"
-#define STAGE_ROOT ROOT "/snapshot-stage"
+#define STAGE_ROOT ROOT "/groups/1/snapshot-stage"
 
 static bool contains(const uint8_t *hay, size_t hay_len, const uint8_t *needle, size_t n)
 {
@@ -2442,11 +2448,12 @@ static int test_snapshot_stage(void)
 	CHECK(rr_snapshot_acquire(srv, &s) == RR_OK && staged_count(s) == 0);
 	rr_snapshot_release(srv);
 
-	CHECK(rr_extblob_write(ROOT, id, STAGE_EXT, NULL, (const uint8_t *) "one-blob", 8) == RR_OK);
-	CHECK(rr_extfile_write(ROOT, STAGE_EXT, "f1", 1, NULL, (const uint8_t *) "alpha-file", 10) ==
-	      RR_OK);
-	CHECK(rr_dir_create_all(ROOT "/extensions/" STAGE_EXT "/local") == RR_OK);
-	CHECK(write_at(ROOT "/extensions/" STAGE_EXT "/local/x", "local-bytes", 11, 0) == 0);
+	CHECK(rr_extblob_write(ROOT "/groups/1", id, STAGE_EXT, NULL, (const uint8_t *) "one-blob",
+	                       8) == RR_OK);
+	CHECK(rr_extfile_write(ROOT "/groups/1", STAGE_EXT, "f1", 1, NULL,
+	                       (const uint8_t *) "alpha-file", 10) == RR_OK);
+	CHECK(rr_dir_create_all(ROOT "/groups/1/extensions/" STAGE_EXT "/local") == RR_OK);
+	CHECK(write_at(ROOT "/groups/1/extensions/" STAGE_EXT "/local/x", "local-bytes", 11, 0) == 0);
 	CHECK(commit_to_topic(srv, id, 100, 100) == 0 && tick_for(srv, 300) == 0);
 	CHECK(rr_server_snapshot_index(srv) == rr_server_applied_index(srv));
 
@@ -2464,10 +2471,10 @@ static int test_snapshot_stage(void)
 	CHECK(slurp(stage_path, old_glob, sizeof(old_glob), &old_glob_len) == 0);
 
 	/* The files change after the checkpoint: the stream still has the old bytes. */
-	CHECK(rr_extblob_write(ROOT, id, STAGE_EXT, NULL, (const uint8_t *) "two-blob-new", 12) ==
-	      RR_OK);
-	CHECK(rr_extfile_write(ROOT, STAGE_EXT, "f1", 2, NULL, (const uint8_t *) "beta-file-new", 13) ==
-	      RR_OK);
+	CHECK(rr_extblob_write(ROOT "/groups/1", id, STAGE_EXT, NULL, (const uint8_t *) "two-blob-new",
+	                       12) == RR_OK);
+	CHECK(rr_extfile_write(ROOT "/groups/1", STAGE_EXT, "f1", 2, NULL,
+	                       (const uint8_t *) "beta-file-new", 13) == RR_OK);
 	CHECK(read_stream(srv, s, 1000) == 0 && stream_verify(s) == 0);
 	CHECK(contains(g_stream, (size_t) s->stream_len, old_blob, old_blob_len));
 	CHECK(contains(g_stream, (size_t) s->stream_len, old_glob, old_glob_len));
@@ -2531,10 +2538,12 @@ static int test_snapshot_stage_sealed(void)
 
 	CHECK(snap_server(&cfg, true, &srv, &id, 0) == 0);
 	CHECK(rr_crypto_load_kek(KEK, kek) == RR_OK);
-	CHECK(rr_extblob_write(ROOT, id, STAGE_EXT, kek, (const uint8_t *) "one-blob", 8) == RR_OK);
-	CHECK(rr_extfile_write(ROOT, STAGE_EXT, "f1", 1, kek, (const uint8_t *) "alpha-file", 10) ==
+	CHECK(rr_extblob_write(ROOT "/groups/1", id, STAGE_EXT, kek, (const uint8_t *) "one-blob", 8) ==
 	      RR_OK);
-	CHECK(rr_extfile_write(ROOT, STAGE_EXT, "f2", 1, NULL, (const uint8_t *) "plain", 5) == RR_OK);
+	CHECK(rr_extfile_write(ROOT "/groups/1", STAGE_EXT, "f1", 1, kek,
+	                       (const uint8_t *) "alpha-file", 10) == RR_OK);
+	CHECK(rr_extfile_write(ROOT "/groups/1", STAGE_EXT, "f2", 1, NULL, (const uint8_t *) "plain",
+	                       5) == RR_OK);
 	CHECK(commit_to_topic(srv, id, 100, 100) == 0 && tick_for(srv, 300) == 0);
 	CHECK(rr_snapshot_acquire(srv, &s) == RR_OK && staged_count(s) == 3);
 
@@ -2663,7 +2672,7 @@ static int check_received(const rr_snapshot_t *s, const uint8_t *joiner_kek)
 			continue;
 		}
 
-		snprintf(src, sizeof(src), "%s/%.*s", TOPICS, (int) sf->name_len,
+		snprintf(src, sizeof(src), "%s/1/%.*s", TOPICS, (int) sf->name_len,
 		         rr_snapshot_file_name(s, i));
 		snprintf(dst, sizeof(dst), "%s/topics/%.*s", RECV, (int) sf->name_len,
 		         rr_snapshot_file_name(s, i));
@@ -2862,11 +2871,12 @@ static int test_snapshot_recv(bool encrypted)
 		CHECK(rr_crypto_load_kek(KEK, leader_kek) == RR_OK);
 	}
 
-	CHECK(rr_extblob_write(ROOT, id, STAGE_EXT, encrypted ? leader_kek : NULL,
+	CHECK(rr_extblob_write(ROOT "/groups/1", id, STAGE_EXT, encrypted ? leader_kek : NULL,
 	                       (const uint8_t *) "one-blob", 8) == RR_OK);
-	CHECK(rr_extfile_write(ROOT, STAGE_EXT, "f1", 1, encrypted ? leader_kek : NULL,
+	CHECK(rr_extfile_write(ROOT "/groups/1", STAGE_EXT, "f1", 1, encrypted ? leader_kek : NULL,
 	                       (const uint8_t *) "alpha-file", 10) == RR_OK);
-	CHECK(rr_extfile_write(ROOT, STAGE_EXT, "f2", 1, NULL, (const uint8_t *) "plain", 5) == RR_OK);
+	CHECK(rr_extfile_write(ROOT "/groups/1", STAGE_EXT, "f2", 1, NULL, (const uint8_t *) "plain",
+	                       5) == RR_OK);
 	CHECK(commit_to_topic(srv, id, 100, 100) == 0 && tick_for(srv, 300) == 0);
 	CHECK(rr_snapshot_acquire(srv, &s) == RR_OK && staged_count(s) == 3);
 	CHECK(read_stream(srv, s, 1u << 20) == 0 && stream_verify(s) == 0);

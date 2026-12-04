@@ -65,6 +65,7 @@ typedef struct client_req {
 	uint32_t topic_id;
 	rr_server_group_t *group; /* a commit that waits: the group of index */
 	uint64_t index;
+	bool lost; /* the entry at index left the log of this node: its outcome is unknown */
 	uint64_t deadline_us;
 	char name[RR_TOPIC_NAME_MAX];
 	rr_server_drop_impact_t impact;        /* a TOPIC_DROP that waits: the counts before the drop */
@@ -136,6 +137,12 @@ void rr_srvhook_commit_after(client_req_t *req, int result);
 
 /* A request that waits for its log entry is answered BUSY when it is not done by then. */
 #define CLIENT_PENDING_US (10ull * 1000000ull)
+
+/*
+ * Raft thread. The log of the group is cut: the entries from from_index on are gone, and another
+ * leader can write others there. The requests that wait for them are answered BUSY.
+ */
+void rr_srvcl_log_cut(rr_server_group_t *g, uint64_t from_index);
 
 /* Raft thread. One request waits in cl_pending: when it is taken, answer this one BUSY. */
 bool rr_srvcl_pending_busy(struct rr_server *srv, client_req_t *req);

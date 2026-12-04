@@ -7,25 +7,21 @@
 #include "server_snapshot_internal.h"
 #include "server_state_internal.h"
 
-/* Both groups can receive a snapshot at the same time. */
-#define STAGING_NAME "snapshot-in"
-#define CLUSTER_STAGING_NAME "snapshot-in-cluster"
-
 rr_status_t rr_srvsnap_install_cfg(const rr_server_group_t *g, rr_snapshot_install_cfg_t *out,
                                    char *staging, size_t cap)
 {
 	const rr_global_config_t *c = &g->srv->cfg.global;
 	bool cluster = g->id == RR_SERVER_CLUSTER_GROUP_ID;
 
-	if (snprintf(staging, cap, "%s/%s", c->datadir,
-	             cluster ? CLUSTER_STAGING_NAME : STAGING_NAME) >= (int) cap) {
+	/* Groups can receive a snapshot at the same time. */
+	if (snprintf(staging, cap, "%s/snapshot-in-%u", c->datadir, (unsigned) g->id) >= (int) cap) {
 		return RR_ERR_INVALID;
 	}
 
 	memset(out, 0, sizeof(*out));
 	out->staging = staging;
 	out->group_dir = g->dir;
-	out->data_dir = cluster ? g->files_dir : c->data_dir;
+	out->data_dir = cluster ? g->files_dir : g->topics_dir;
 	out->datadir = g->files_dir;
 	out->group_id = g->id;
 	out->file_bytes = cluster ? c->cluster_txlog_file_bytes : c->txlog_file_bytes;
@@ -111,7 +107,7 @@ rr_status_t rr_server_snapshot_install(rr_server_t *srv, const char *staging, ui
 		return st;
 	}
 
-	rr_server_sweep_dead_topics(srv);
+	rr_server_sweep_dead_topics(&srv->data);
 	rr_apply_ext_restore(srv->data.replay.apply);
 	rr_apply_ext_check(srv->data.replay.apply);
 	rr_server_ext_sync(srv);

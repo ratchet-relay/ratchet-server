@@ -265,6 +265,7 @@ static void wait_for_apply(rr_server_group_t *g, client_req_t *req, uint32_t rid
 	req->group = g;
 	req->request_id = rid;
 	req->index = index;
+	req->lost = false;
 	req->deadline_us = now_us() + COMMIT_WAIT_US;
 	req->wait_next = NULL;
 	req->wait_kind = RR_SRVCL_WAIT_COMMIT;
@@ -823,11 +824,12 @@ static void answer_waits(rr_server_group_t *g)
 	while (g->cl_wait_head != NULL) {
 		client_req_t *req = g->cl_wait_head;
 
-		if (applied >= req->index) {
+		if (!req->lost && applied >= req->index) {
 			g->cl_wait_head = req->wait_next;
 			answer_commit(g->srv, req);
-		} else if (now > req->deadline_us) {
+		} else if (req->lost || now > req->deadline_us) {
 			g->cl_wait_head = req->wait_next;
+			rr_srvprepared_release(req);
 			rr_srvhook_commit_after(req, RR_NET_ERR_BUSY);
 			reply_error(g->srv, req, req->request_id, RR_NET_ERR_BUSY);
 		} else {

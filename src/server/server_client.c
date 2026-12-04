@@ -304,6 +304,20 @@ static bool pending_applied(const struct rr_server *srv, const client_req_t *req
 	return rr_consensus_applied_index(srv->data.consensus) >= req->index;
 }
 
+void rr_srvcl_log_cut(rr_server_group_t *g, uint64_t from_index)
+{
+	struct rr_server *srv = g->srv;
+
+	for (client_req_t *req = g->cl_wait_head; req != NULL; req = req->wait_next) {
+		req->lost = req->lost || req->index >= from_index;
+	}
+
+	/* A SEEK waits in the data group, has no index and checks the cursor itself. */
+	if (g == &srv->cluster && srv->cl_pending != NULL && srv->cl_pending->index >= from_index) {
+		srv->cl_pending->lost = true;
+	}
+}
+
 /* Raft thread. Answer the pending request once its entry is applied, or when it times out. */
 static void check_pending(struct rr_server *srv)
 {
@@ -318,7 +332,7 @@ static void check_pending(struct rr_server *srv)
 		if (!rr_srvsub_seek_answer(srv, req)) {
 			return;
 		}
-	} else if (pending_applied(srv, req)) {
+	} else if (!req->lost && pending_applied(srv, req)) {
 		if (req->type == RR_NET_FRAME_TOPIC_CREATE) {
 			answer_topic(srv, req);
 		} else if (req->type == RR_NET_FRAME_TOPIC_DROP) {
@@ -334,7 +348,7 @@ static void check_pending(struct rr_server *srv)
 		} else {
 			answer_acl(srv, req);
 		}
-	} else if (rr_clock_monotonic_us(&now) == RR_OK && now <= req->deadline_us) {
+	} else if (!req->lost && rr_clock_monotonic_us(&now) == RR_OK && now <= req->deadline_us) {
 		return;
 	} else {
 		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_BUSY);

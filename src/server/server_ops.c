@@ -7,6 +7,7 @@
 #include "ratchet/platform/cond.h"
 #include "ratchet/platform/mutex.h"
 #include "ratchet/server/snapshot.h"
+#include "server_client_internal.h"
 #include "server_snapshot_internal.h"
 #include "server_state_internal.h"
 
@@ -227,6 +228,7 @@ static rr_status_t ops_truncate(void *ctx, uint64_t from_index)
 {
 	rr_server_group_t *g = ctx;
 
+	rr_srvcl_log_cut(g, from_index);
 	return rr_flusher_truncate_sync(g->flusher, from_index);
 }
 

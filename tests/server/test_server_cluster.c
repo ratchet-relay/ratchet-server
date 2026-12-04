@@ -112,11 +112,13 @@ static void clean_nodes(void)
 	char path[128];
 
 	for (int i = 1; i <= SLOTS; i++) {
-		snprintf(path, sizeof(path), ROOT "/n%d/topics/orders", i);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/1/orders", i);
 		rm_tree(path);
-		snprintf(path, sizeof(path), ROOT "/n%d/topics/audit", i);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/1/audit", i);
 		rm_tree(path);
-		snprintf(path, sizeof(path), ROOT "/n%d/topics/keep", i);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/1/keep", i);
+		rm_tree(path);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/1", i);
 		rm_tree(path);
 		snprintf(path, sizeof(path), ROOT "/n%d/topics", i);
 		rm_tree(path);
@@ -1351,7 +1353,7 @@ static int wait_cursor(uint32_t topic, const char *name, uint32_t gen, uint64_t 
 	return 1;
 }
 
-#define JOIN_STAGING ROOT "/n4/snapshot-in"
+#define JOIN_STAGING ROOT "/n4/snapshot-in-1"
 #define JOIN_STREAM_MAX (1u << 20)
 
 /* The whole stream of the leader's snapshot, in a buffer. */
@@ -2168,7 +2170,7 @@ static int node_records(int i, uint64_t *records)
 	char dir[96];
 	count_ctx_t c = {.dir = dir};
 
-	snprintf(dir, sizeof(dir), ROOT "/n%d/topics/orders", i + 1);
+	snprintf(dir, sizeof(dir), ROOT "/n%d/topics/1/orders", i + 1);
 	CHECK(rr_dir_list(dir, count_part_visit, &c) == RR_OK);
 	CHECK(c.bad == 0);
 	*records = c.records;
@@ -2185,7 +2187,7 @@ static int node_cut(int i)
 {
 	char dir[64];
 
-	snprintf(dir, sizeof(dir), ROOT "/n%d/topics/orders", i + 1);
+	snprintf(dir, sizeof(dir), ROOT "/n%d/topics/1/orders", i + 1);
 
 	for (uint32_t p = 0; p < 2; p++) {
 		uint64_t *bases = NULL;
@@ -2273,7 +2275,7 @@ static int folder_gone(int i, const char *name)
 {
 	char dir[96];
 
-	snprintf(dir, sizeof(dir), ROOT "/n%d/topics/%s", i + 1, name);
+	snprintf(dir, sizeof(dir), ROOT "/n%d/topics/1/%s", i + 1, name);
 	return rr_dir_list(dir, nop_visit, NULL) != RR_OK;
 }
 
@@ -2306,7 +2308,7 @@ static int topic_records(int i, const char *name, uint64_t *records)
 	char dir[96];
 	count_ctx_t c = {.dir = dir};
 
-	snprintf(dir, sizeof(dir), ROOT "/n%d/topics/%s", i + 1, name);
+	snprintf(dir, sizeof(dir), ROOT "/n%d/topics/1/%s", i + 1, name);
 	CHECK(rr_dir_list(dir, count_part_visit, &c) == RR_OK);
 	CHECK(c.bad == 0);
 	*records = c.records;
@@ -2636,8 +2638,8 @@ static int blob_exists(int node, uint32_t topic_id)
 	char path[160];
 	rr_file_t f;
 
-	snprintf(path, sizeof(path), ROOT "/n%d/extensions/test_leader/topics/%u/state.ext", node + 1,
-	         (unsigned) topic_id);
+	snprintf(path, sizeof(path), ROOT "/n%d/groups/1/extensions/test_leader/topics/%u/state.ext",
+	         node + 1, (unsigned) topic_id);
 
 	if (rr_file_open(path, RR_FILE_READ, &f) != RR_OK) {
 		return 0;
@@ -3071,8 +3073,8 @@ static int same_topic_files(int a, int b, const char *topic)
 		int na = 0;
 		int nb = 0;
 
-		snprintf(da, sizeof(da), ROOT "/n%d/topics/%s/%05u", a + 1, topic, (unsigned) p);
-		snprintf(db, sizeof(db), ROOT "/n%d/topics/%s/%05u", b + 1, topic, (unsigned) p);
+		snprintf(da, sizeof(da), ROOT "/n%d/topics/1/%s/%05u", a + 1, topic, (unsigned) p);
+		snprintf(db, sizeof(db), ROOT "/n%d/topics/1/%s/%05u", b + 1, topic, (unsigned) p);
 		CHECK(rr_dir_list(da, cmp_visit, &c) == RR_OK && c.bad == 0);
 		CHECK(rr_dir_list(da, file_count_visit, &na) == RR_OK);
 		CHECK(rr_dir_list(db, file_count_visit, &nb) == RR_OK && na == nb);
@@ -3088,9 +3090,9 @@ static int same_blob(int a, int b, uint32_t topic_id)
 	char pa[160];
 	char pb[160];
 
-	snprintf(pa, sizeof(pa), ROOT "/n%d/extensions/test_leader/topics/%u/state.ext", a + 1,
+	snprintf(pa, sizeof(pa), ROOT "/n%d/groups/1/extensions/test_leader/topics/%u/state.ext", a + 1,
 	         (unsigned) topic_id);
-	snprintf(pb, sizeof(pb), ROOT "/n%d/extensions/test_leader/topics/%u/state.ext", b + 1,
+	snprintf(pb, sizeof(pb), ROOT "/n%d/groups/1/extensions/test_leader/topics/%u/state.ext", b + 1,
 	         (unsigned) topic_id);
 	return same_file(pa, pb);
 }
@@ -4045,7 +4047,7 @@ static int test_join_interrupted(void)
 	CHECK(plant_marker(1) == 0);
 	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
 	CHECK(joiner_empty() == 0);
-	CHECK(rr_path_kind(ROOT "/n4/topics/orders", &kind) == RR_ERR_NOT_FOUND);
+	CHECK(rr_path_kind(ROOT "/n4/topics/1/orders", &kind) == RR_ERR_NOT_FOUND);
 
 	/* The wiped node joins in the normal way. */
 	CHECK(join_and_promote(leader) == 0);
