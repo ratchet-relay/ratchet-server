@@ -271,6 +271,11 @@ rr_status_t rr_apply_topic_def(const rr_apply_t *a, uint32_t topic_id, rr_topic_
 	return RR_OK;
 }
 
+bool rr_apply_has_topic(const rr_apply_t *a, uint32_t topic_id)
+{
+	return rr_apply_find_topic(a, topic_id) != SIZE_MAX;
+}
+
 rr_status_t rr_apply_topic_max_message(const rr_apply_t *a, uint32_t topic_id, uint32_t *max)
 {
 	size_t i = rr_apply_find_topic(a, topic_id);

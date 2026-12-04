@@ -226,6 +226,10 @@ rr_status_t rr_server_tick(rr_server_t *srv)
 	}
 
 	if (st == RR_OK) {
+		st = rr_server_acl_save(srv);
+	}
+
+	if (st == RR_OK) {
 		rr_server_clients_pump(srv);
 		rr_srvfound_tick(srv);
 		rr_srvlease_fence_check(srv);

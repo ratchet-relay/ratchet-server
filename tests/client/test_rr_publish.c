@@ -209,6 +209,7 @@ static int test_publish(void)
 	snprintf(row.rule.topic, sizeof(row.rule.topic), "pub_*");
 	row.rule.actions = RRC_ACL_PUBLISH;
 	CHECK(rrc_acl_change(a, version, &row, 1, NULL) == RRC_OK);
+	CHECK(tc_wait_allowed(TC_USER, "pub_orders", RRC_ACL_PUBLISH) == 0);
 
 	CHECK(run("user", tc_ports[leader], "", "--id " ID1 " --value hello pub_orders") == 0);
 	CHECK(run("user", tc_ports[follower], "",

@@ -75,7 +75,7 @@ static int output_has(const char *text)
 static int wait_leader(void)
 {
 	for (int i = 0; i < 600; i++) {
-		if (tc_leader() >= 0) {
+		if (tc_cluster_leader() >= 0) {
 			return 0;
 		}
 
@@ -126,7 +126,7 @@ static int test_create(void)
 	int leader;
 
 	CHECK(wait_leader() == 0);
-	leader = tc_leader();
+	leader = tc_cluster_leader();
 
 	CHECK(run("admin", tc_ports[leader],
 	          "create-principal --grant 'orders*:publish,consume' --grant billing:admin '" SVC
@@ -160,7 +160,7 @@ static int test_create(void)
 
 static int test_alter(void)
 {
-	int leader = tc_leader();
+	int leader = tc_cluster_leader();
 
 	CHECK(leader >= 0);
 
@@ -188,7 +188,7 @@ static int test_alter(void)
 
 static int test_drop(void)
 {
-	int leader = tc_leader();
+	int leader = tc_cluster_leader();
 
 	CHECK(leader >= 0);
 

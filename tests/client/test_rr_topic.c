@@ -454,6 +454,7 @@ static int test_drop(void)
 	CHECK(rrc_acl_list(c, NULL, &rules, &count, &version) == RRC_OK);
 	rrc_acl_free(rules);
 	CHECK(rrc_acl_change(c, version, rows, 2, &done) == RRC_OK);
+	CHECK(tc_wait_allowed(TC_USER, "a1", RRC_ACL_PUBLISH) == 0);
 	rrc_close(c);
 
 	/* No terminal and no --force: it prints the impact and refuses. */
@@ -542,6 +543,7 @@ static int test_sample(void)
 	CHECK(rrc_acl_list(c, NULL, &rules, &count, &version) == RRC_OK);
 	rrc_acl_free(rules);
 	CHECK(rrc_acl_change(c, version, &row, 1, NULL) == RRC_OK);
+	CHECK(tc_wait_allowed(TC_USER, "smp", RRC_ACL_PUBLISH) == 0);
 	rrc_close(c);
 
 	/* Publish alone shows nothing, and neither does admin. */
@@ -554,6 +556,7 @@ static int test_sample(void)
 	rrc_acl_free(rules);
 	row.rule.actions = RRC_ACL_CONSUME;
 	CHECK(rrc_acl_change(c, version, &row, 1, NULL) == RRC_OK);
+	CHECK(tc_wait_allowed(TC_USER, "smp", RRC_ACL_CONSUME) == 0);
 	rrc_close(c);
 
 	/* A topic with no message says so and exits with 0. */

@@ -4,11 +4,12 @@
 #include "ratchet/format/acl.h"
 #include "ratchet/format/txlog_entry.h"
 #include "ratchet/server/server.h"
+#include "server_client_internal.h"
 #include "server_state_internal.h"
 
 static const rr_acl_table_t *table(const struct rr_server *srv)
 {
-	return rr_apply_acl(srv->data.replay.apply);
+	return rr_apply_acl(srv->cluster.replay.apply);
 }
 
 static rr_status_t fill_payload(void *ctx, uint8_t *out, size_t len)
@@ -21,11 +22,12 @@ static rr_status_t fill_payload(void *ctx, uint8_t *out, size_t len)
 
 rr_status_t rr_server_acl_change(rr_server_t *srv, const rr_acl_change_t *c, uint64_t *index)
 {
-	if (!rr_consensus_is_leader(srv->data.consensus)) {
+	if (!rr_consensus_is_leader(srv->cluster.consensus)) {
 		return RR_ERR_DENIED;
 	}
 
-	if (srv->acl_change_index > rr_consensus_applied_index(srv->data.consensus)) {
+	if (!rr_srvtopic_table_ready(srv) ||
+	    srv->acl_change_index > rr_consensus_applied_index(srv->cluster.consensus)) {
 		return RR_ERR_TIMEOUT;
 	}
 
@@ -52,7 +54,7 @@ rr_status_t rr_server_acl_change(rr_server_t *srv, const rr_acl_change_t *c, uin
 	st = rr_acl_payload_encode(&copy, probe, &size);
 
 	if (st == RR_OK) {
-		st = rr_consensus_propose(srv->data.consensus, RR_TXLOG_ACL, size, fill_payload, &copy,
+		st = rr_consensus_propose(srv->cluster.consensus, RR_TXLOG_ACL, size, fill_payload, &copy,
 		                          index);
 	}
 
@@ -89,6 +91,25 @@ int rr_server_authorize(const rr_server_t *srv, const char *principal, const cha
 	return 0;
 }
 
+uint16_t rr_srvcl_topic_access(const struct rr_server *srv, const char *principal,
+                               const char *topic, uint8_t action, uint32_t *topic_id)
+{
+	const rr_apply_t *cl = srv->cluster.replay.apply;
+	uint32_t listed = 0;
+
+	*topic_id = 0;
+
+	bool same = rr_server_topic_find(srv, topic, topic_id) == RR_OK
+	                ? rr_apply_has_topic(cl, *topic_id)
+	                : rr_apply_find_topic_name(cl, topic, &listed) != RR_OK;
+
+	if (!same) {
+		return RR_NET_ERR_BUSY;
+	}
+
+	return rr_server_authorize(srv, principal, topic, action) ? 0 : RR_NET_ERR_DENIED;
+}
+
 int rr_server_topic_visible(const rr_server_t *srv, const char *principal, const char *topic)
 {
 	const rr_acl_table_t *t = table(srv);
@@ -109,4 +130,13 @@ void rr_server_acl_warn_bootstrap(const struct rr_server *srv)
 		RR_LOG_WARN("the bootstrap admin principal is active: no ACL rule gives full admin "
 		            "(admin_principal is set)");
 	}
+}
+
+rr_status_t rr_server_acl_save(struct rr_server *srv)
+{
+	if (rr_server_acl_version(srv) == srv->cluster.replay.meta.acl_version) {
+		return RR_OK;
+	}
+
+	return rr_server_cluster_checkpoint(srv);
 }

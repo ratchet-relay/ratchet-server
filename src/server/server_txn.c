@@ -135,12 +135,13 @@ static uint16_t check_message(struct rr_server *srv, const char *principal,
 	static const uint8_t zero[RR_IDEM_KEY_BYTES] = {0};
 
 	/* Check the right first, so a client cannot find out which topics exist. */
-	if (!rr_server_authorize(srv, principal, m->topic, RR_ACL_PUBLISH)) {
-		return RR_NET_ERR_DENIED;
+	uint16_t code = rr_srvcl_topic_access(srv, principal, m->topic, RR_ACL_PUBLISH, topic_id);
+
+	if (code != 0) {
+		return code;
 	}
 
-	if (rr_apply_find_topic_name(srv->data.replay.apply, m->topic, topic_id) != RR_OK ||
-	    rr_server_topic_dropping(srv, *topic_id)) {
+	if (*topic_id == 0 || rr_server_topic_dropping(srv, *topic_id)) {
 		return RR_NET_ERR_UNKNOWN_TOPIC;
 	}
 

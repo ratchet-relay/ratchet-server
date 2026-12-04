@@ -258,7 +258,7 @@ static uint16_t check_start(const struct rr_server *srv, const rr_net_subscribe_
 	if (m->start == RR_NET_START_RESUME) {
 		return value != 0 && value + 1u < first_left(srv, topic_id)
 		           ? RR_NET_ERR_CURSOR_BEHIND_RETENTION
-		           : 0;
+				   : 0;
 	}
 
 	return m->start == RR_NET_START_EARLIEST && value == 0 ? 0 : RR_NET_ERR_BAD_REQUEST;
@@ -328,10 +328,15 @@ void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req)
 	}
 
 	/* Check the right before the lookup, so a client cannot find out which topics exist. */
-	if (!rr_server_authorize(srv, req->principal, m.topic, RR_ACL_CONSUME)) {
-		RR_LOG_WARN(
-		    "a client was denied a subscription: no ACL rule gives it consume on the topic");
-		fail(srv, req, rid, RR_NET_ERR_DENIED);
+	uint16_t code = rr_srvcl_topic_access(srv, req->principal, m.topic, RR_ACL_CONSUME, &topic_id);
+
+	if (code != 0) {
+		if (code == RR_NET_ERR_DENIED) {
+			RR_LOG_WARN(
+			    "a client was denied a subscription: no ACL rule gives it consume on the topic");
+		}
+
+		fail(srv, req, rid, code);
 		return;
 	}
 
@@ -341,8 +346,7 @@ void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	if (rr_server_topic_find(srv, m.topic, &topic_id) != RR_OK ||
-	    rr_server_topic_dropping(srv, topic_id)) {
+	if (topic_id == 0 || rr_server_topic_dropping(srv, topic_id)) {
 		fail(srv, req, rid, RR_NET_ERR_UNKNOWN_TOPIC);
 		return;
 	}
@@ -459,9 +463,15 @@ void rr_srvsub_ack(struct rr_server *srv, client_req_t *req)
 				continue;
 			}
 
-			if (!rr_server_authorize(srv, req->principal, s->topic, RR_ACL_CONSUME)) {
+			uint32_t topic_id = 0;
+			uint16_t code =
+			    rr_srvcl_topic_access(srv, req->principal, s->topic, RR_ACL_CONSUME, &topic_id);
+
+			if (code == RR_NET_ERR_DENIED) {
 				RR_LOG_WARN(
 				    "an ack was dropped: no ACL rule gives the client consume on the topic");
+			} else if (code != 0) {
+				RR_LOG_DEBUG("an ack was dropped: the topic is changing");
 			} else if (rr_delivery_ack(s->delivery, m.generation, m.sequence) == RR_OK) {
 				srv->feed_wake = true;
 				rr_status_t st =
@@ -536,9 +546,15 @@ void rr_srvsub_seek(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	if (!rr_server_authorize(srv, req->principal, s->topic, RR_ACL_CONSUME)) {
-		RR_LOG_WARN("a seek was denied: no ACL rule gives the client consume on the topic");
-		fail(srv, req, rid, RR_NET_ERR_DENIED);
+	uint32_t topic_id = 0;
+	uint16_t code = rr_srvcl_topic_access(srv, req->principal, s->topic, RR_ACL_CONSUME, &topic_id);
+
+	if (code != 0) {
+		if (code == RR_NET_ERR_DENIED) {
+			RR_LOG_WARN("a seek was denied: no ACL rule gives the client consume on the topic");
+		}
+
+		fail(srv, req, rid, code);
 		return;
 	}
 

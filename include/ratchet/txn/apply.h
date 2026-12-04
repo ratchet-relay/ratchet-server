@@ -440,6 +440,8 @@ uint64_t rr_apply_visible_epoch(const rr_apply_t *a);
  */
 rr_status_t rr_apply_topic_def(const rr_apply_t *a, uint32_t topic_id, rr_topic_def_t *out);
 
+bool rr_apply_has_topic(const rr_apply_t *a, uint32_t topic_id);
+
 /* The largest key plus value of a message of the topic. RR_ERR_NOT_FOUND for an unknown topic. */
 rr_status_t rr_apply_topic_max_message(const rr_apply_t *a, uint32_t topic_id, uint32_t *max);
 

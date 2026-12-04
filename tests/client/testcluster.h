@@ -48,10 +48,16 @@ int tc_leader(void);
 /* The index of the cluster group leader, or -1. */
 int tc_cluster_leader(void);
 
+/* Whether this node leads the group (0 = cluster). A node that is cut off can still say so. */
+int tc_leads(int node, uint32_t group_id);
+
 /* Reads of server state from the test thread, serialized with the node ticks. */
 rr_status_t tc_topic_find(int node, const char *name, uint32_t *topic_id);
 uint64_t tc_acl_version(int node);
 int tc_authorize(int node, const char *principal, const char *topic, uint8_t action);
+
+/* Wait until every started node applied the rule that allows this. Returns 0 on success. */
+int tc_wait_allowed(const char *principal, const char *topic, uint8_t action);
 
 uint16_t tc_free_port(void);
 

@@ -263,7 +263,8 @@ rr_status_t rr_server_topic_drop_impact(rr_server_t *srv, const char *name,
 	out->partitions = def.partition_count;
 	out->messages = vis > fst ? vis - fst : 0;
 	out->bytes = sizes.bytes;
-	out->acl_rules = (uint32_t) rr_acl_table_count_topic(rr_apply_acl(a), name);
+	out->acl_rules =
+	    (uint32_t) rr_acl_table_count_topic(rr_apply_acl(srv->cluster.replay.apply), name);
 	out->subscriptions = (uint32_t) rr_lease_table_count_topic(rr_apply_leases(a), id);
 	out->cursors = (uint32_t) rr_cursor_table_count_topic(rr_apply_cursors(a), id);
 	out->staged_txns = (uint32_t) rr_srvtxn_count_topic(srv, id);

@@ -106,7 +106,7 @@ static uint64_t ops_synced_index(void *ctx)
 static bool cluster_only_kind(int kind)
 {
 	return kind == RR_TXLOG_TOPIC_CREATE || kind == RR_TXLOG_TOPIC_ALTER ||
-	       kind == RR_TXLOG_TOPIC_DROP || kind == RR_TXLOG_EXT_FILE;
+	       kind == RR_TXLOG_TOPIC_DROP || kind == RR_TXLOG_EXT_FILE || kind == RR_TXLOG_ACL;
 }
 
 static rr_status_t ops_apply(void *ctx, const rr_consensus_entry_t *e)
@@ -142,7 +142,7 @@ static rr_status_t ops_apply(void *ctx, const rr_consensus_entry_t *e)
 	return rr_apply_entry(g->replay.apply, &te);
 }
 
-/* The cluster group applies only these kinds: it holds no ACLs or messages. */
+/* The cluster group applies only these kinds: it holds no messages. */
 static rr_status_t ops_apply_cluster(void *ctx, const rr_consensus_entry_t *e)
 {
 	rr_server_group_t *g = ctx;

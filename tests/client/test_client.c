@@ -380,6 +380,7 @@ static int test_ext_call(void)
 	snprintf(row.rule.topic, sizeof(row.rule.topic), "ec_*");
 	row.rule.actions = RRC_ACL_CONSUME;
 	CHECK(rrc_acl_change(a, version, &row, 1, NULL) == RRC_OK);
+	CHECK(tc_wait_allowed(TC_USER, "ec_x", RRC_ACL_CONSUME) == 0);
 	ch.enable = names;
 	ch.enable_count = 1;
 	ch.force = 1;
@@ -472,6 +473,7 @@ static int test_reject(void)
 	snprintf(row.rule.topic, sizeof(row.rule.topic), "vr_*");
 	row.rule.actions = RRC_ACL_PUBLISH;
 	CHECK(rrc_acl_change(a, version, &row, 1, NULL) == RRC_OK);
+	CHECK(tc_wait_allowed(TC_USER, "vr_x", RRC_ACL_PUBLISH) == 0);
 	ch.enable = names;
 	ch.enable_count = 1;
 	CHECK(rrc_topic_ext(a, "vr_orders", &ch, 0, NULL) == RRC_OK);
@@ -523,6 +525,7 @@ static int test_publish(void)
 	snprintf(row.rule.topic, sizeof(row.rule.topic), "pt_*");
 	row.rule.actions = RRC_ACL_PUBLISH;
 	CHECK(rrc_acl_change(a, version, &row, 1, NULL) == RRC_OK);
+	CHECK(tc_wait_allowed(TC_USER, "pt_x", RRC_ACL_PUBLISH) == 0);
 
 	/* Through a follower: the library follows the redirect to the leader. */
 	o = options(tc_ports[(tc_leader() + 1) % TC_NODES], "user");
@@ -575,14 +578,15 @@ static int test_sample(void)
 	uint8_t id[RRC_ID_BYTES] = {1, 2, 3};
 
 	CHECK(rrc_connect(&o, &a) == RRC_OK);
-	CHECK(create_until_ok(a, "pt_empty", &(rrc_topic_options_t) {.encryption = RRC_ENC_OFF}, NULL) ==
-	      0);
+	CHECK(create_until_ok(a, "pt_empty", &(rrc_topic_options_t) {.encryption = RRC_ENC_OFF},
+	                      NULL) == 0);
 	CHECK(rrc_acl_list(a, NULL, &rules, &count, &version) == RRC_OK);
 	rrc_acl_free(rules);
 	snprintf(row.rule.principal, sizeof(row.rule.principal), "%s", TC_USER);
 	snprintf(row.rule.topic, sizeof(row.rule.topic), "pt_*");
 	row.rule.actions = RRC_ACL_CONSUME;
 	CHECK(rrc_acl_change(a, version, &row, 1, NULL) == RRC_OK);
+	CHECK(tc_wait_allowed(TC_USER, "pt_x", RRC_ACL_CONSUME) == 0);
 
 	/* Through a follower, and the same message on every call. */
 	o = options(tc_ports[(tc_leader() + 1) % TC_NODES], "user");

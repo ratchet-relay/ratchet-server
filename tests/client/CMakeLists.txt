@@ -10,6 +10,13 @@ add_dependencies(test_client ext_test_commands ext_test_validate)
 add_test(NAME client COMMAND test_client)
 set_tests_properties(client PROPERTIES TIMEOUT 120)
 
+if(RR_TEST_HOOKS)
+	add_executable(test_acl_groups test_acl_groups.c)
+	target_link_libraries(test_acl_groups PRIVATE rr_testcluster rr_client)
+	add_test(NAME acl_groups COMMAND test_acl_groups)
+	set_tests_properties(acl_groups PROPERTIES TIMEOUT 180)
+endif()
+
 add_executable(test_cli_args test_cli_args.c)
 target_include_directories(test_cli_args PRIVATE ${CMAKE_SOURCE_DIR}/src/cli)
 target_link_libraries(test_cli_args PRIVATE rr_cli_common)

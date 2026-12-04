@@ -222,6 +222,14 @@ void rr_srvtxn_wait(struct rr_server *srv, client_req_t *req, uint32_t request_i
 void rr_srvtxn_reply_error(struct rr_server *srv, client_req_t *req, uint32_t request_id,
                            uint16_t code);
 
+/*
+ * Raft thread: 0 when the principal may do the action on the topic, else the error code. *topic_id
+ * is 0 when the data group has no topic with this name. Rules match by name, so the answer is BUSY
+ * while the cluster group and the data group have different topics under it.
+ */
+uint16_t rr_srvcl_topic_access(const struct rr_server *srv, const char *principal,
+                               const char *topic, uint8_t action, uint32_t *topic_id);
+
 /* Raft thread: COMMIT (commit true) or ROLLBACK of a prepared transaction by id. */
 void rr_srvdecide_handle(struct rr_server *srv, client_req_t *req, bool commit,
                          const uint8_t id[RR_NET_TXN_ID_BYTES], uint32_t request_id);

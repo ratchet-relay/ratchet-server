@@ -181,6 +181,7 @@ static int setup_topic(void)
 	}
 
 	CHECK(rrc_acl_change(c, version, rows, 2, NULL) == RRC_OK);
+	CHECK(tc_wait_allowed(TC_ADMIN, "orders", RRC_ACL_CONSUME) == 0);
 	ch.enable = names;
 	ch.enable_count = 1;
 	ch.force = 1;

@@ -3779,6 +3779,37 @@ static int find_data_leader(const char *topic, uint16_t *port)
 	return 1;
 }
 
+/* Let the user publish and consume events*. The data leader applies the rule after its OK. */
+static int grant_events(rrt_client_t *data_leader)
+{
+	int granted = 0;
+
+	for (int round = 0; round < 600; round++) {
+		reply_t r;
+
+		for (int i = 0; i < NODES && !granted; i++) {
+			rrt_client_t c;
+
+			CHECK(connect_as(&c, ports[i], "admin") == 0);
+			CHECK(acl_change(&c, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME,
+			                 USER, "events*", &r) == 0);
+			granted = is_acl_ok(&r, 2, 1);
+			rrt_client_close(&c);
+		}
+
+		CHECK(acl_list(data_leader, 3, 0, &r) == 0);
+
+		if (granted &&
+		    is_rule(&r, 3, 1, 1, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER, "events*")) {
+			return 0;
+		}
+
+		sleep_ms(50);
+	}
+
+	return 1;
+}
+
 /* The counts of a TOPIC_DROP_OK: partitions, messages, ACL rules, consumers, staged, prepared. */
 static int is_drop_ok(const reply_t *r, uint32_t rid, uint16_t flags, uint32_t parts,
                       uint64_t messages, uint32_t rules, uint32_t consumers, uint32_t staged,
@@ -4319,9 +4350,7 @@ static int test_seek_follower(void)
 
 	CHECK(connect_as(&admin, leader_port, "admin") == 0);
 	CHECK(connect_as(&user, leader_port, "user") == 0);
-	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
-	                 "events*", &r) == 0);
-	CHECK(is_acl_ok(&r, 2, 1));
+	CHECK(grant_events(&admin) == 0);
 
 	for (uint8_t i = 1; i <= 3; i++) {
 		CHECK(publish(&user, 10u + i, RR_NET_PUBLISH_ALONE, "events", i, 10, &r) == 0);
@@ -4504,9 +4533,7 @@ static int test_flush_on_disconnect(void)
 
 	CHECK(connect_as(&admin, leader_port, "admin") == 0);
 	CHECK(connect_as(&user, leader_port, "user") == 0);
-	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
-	                 "events*", &r) == 0);
-	CHECK(is_acl_ok(&r, 2, 1));
+	CHECK(grant_events(&admin) == 0);
 
 	for (uint8_t i = 1; i <= 3; i++) {
 		CHECK(publish(&user, 10u + i, RR_NET_PUBLISH_ALONE, "events", i, 10, &r) == 0);
@@ -4627,9 +4654,7 @@ static int test_seek_leader_change(void)
 
 	CHECK(connect_as(&admin, leader_port, "admin") == 0);
 	CHECK(connect_as(&user, leader_port, "user") == 0);
-	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
-	                 "events*", &r) == 0);
-	CHECK(is_acl_ok(&r, 2, 1));
+	CHECK(grant_events(&admin) == 0);
 
 	for (uint8_t i = 1; i <= 3; i++) {
 		CHECK(publish(&user, 10u + i, RR_NET_PUBLISH_ALONE, "events", i, 10, &r) == 0);
@@ -4779,9 +4804,7 @@ static int test_consumer_moves(void)
 
 	CHECK(connect_as(&admin, leader_port, "admin") == 0);
 	CHECK(connect_as(&user, leader_port, "user") == 0);
-	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
-	                 "events*", &r) == 0);
-	CHECK(is_acl_ok(&r, 2, 1));
+	CHECK(grant_events(&admin) == 0);
 
 	for (uint8_t i = 1; i <= 6; i++) {
 		CHECK(publish(&user, 10u + i, RR_NET_PUBLISH_ALONE, "events", i, 10, &r) == 0);
@@ -4903,9 +4926,7 @@ static int test_owner_node_stop(void)
 
 	CHECK(connect_as(&admin, leader_port, "admin") == 0);
 	CHECK(connect_as(&user, leader_port, "user") == 0);
-	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
-	                 "events*", &r) == 0);
-	CHECK(is_acl_ok(&r, 2, 1));
+	CHECK(grant_events(&admin) == 0);
 
 	for (uint8_t i = 1; i <= 6; i++) {
 		CHECK(publish(&user, 10u + i, RR_NET_PUBLISH_ALONE, "events", i, 10, &r) == 0);
@@ -5035,9 +5056,7 @@ static int test_one_consumer(void)
 
 	CHECK(connect_as(&admin, leader_port, "admin") == 0);
 	CHECK(connect_as(&user, leader_port, "user") == 0);
-	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
-	                 "events*", &r) == 0);
-	CHECK(is_acl_ok(&r, 2, 1));
+	CHECK(grant_events(&admin) == 0);
 
 	for (uint8_t i = 1; i <= 6; i++) {
 		CHECK(publish(&user, 10u + i, RR_NET_PUBLISH_ALONE, "events", i, 10, &r) == 0);

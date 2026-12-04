@@ -9,6 +9,7 @@
 #include "ratchet/core/mem.h"
 #include "ratchet/crypto/crypto.h"
 #include "ratchet/crypto/node_id.h"
+#include "ratchet/format/acl.h"
 #include "ratchet/format/block.h"
 #include "ratchet/format/file_header.h"
 #include "ratchet/format/setting_payload.h"
@@ -3461,6 +3462,11 @@ static int make_leader(int node)
  */
 static int test_stale_topic_table(void)
 {
+	static const rr_acl_change_t acl = {
+	    .count = 1,
+	    .rows = {
+	        {.op = RR_ACL_OP_ADD,
+			 .rule = {.principal = "spiffe://a/b", .topic = "orders", .actions = RR_ACL_PUBLISH}}}};
 	rr_server_topic_spec_t spec = {.name = "orders", .partition_count = 2};
 	uint32_t id = 0;
 	uint64_t index = 0;
@@ -3484,6 +3490,7 @@ static int test_stale_topic_table(void)
 	CHECK(fresh >= 0);
 	CHECK(rr_server_topic_create(srv[fresh], &spec, &id, &index) == RR_ERR_TIMEOUT);
 	CHECK(rr_server_topic_drop(srv[fresh], "orders", &index) == RR_ERR_TIMEOUT);
+	CHECK(rr_server_acl_change(srv[fresh], &acl, &index) == RR_ERR_TIMEOUT);
 	CHECK(wait_leader(&leader) == 0);
 
 	CHECK(create_topic("old", &index) == 0);

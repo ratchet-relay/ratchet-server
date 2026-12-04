@@ -417,6 +417,9 @@ rr_status_t rr_server_checkpoint_tick(struct rr_server *srv);
 /* Log a WARN when the bootstrap admin_principal is set and no full-admin ACL rule exists. */
 void rr_server_acl_warn_bootstrap(const struct rr_server *srv);
 
+/* Save the cluster group when its ACL table changed: a restart must not honor a revoked rule. */
+rr_status_t rr_server_acl_save(struct rr_server *srv);
+
 /*
  * Give the apply step its way to read PREPARE entries, and reserve the message ids of the prepared
  * transactions. Call after the replay state is open.

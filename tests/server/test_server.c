@@ -327,43 +327,6 @@ static int test_commit_and_restart(void)
 #ifdef RR_TEST_HOOKS
 static int tick_for(rr_server_t *srv, uint64_t ms);
 
-/* A valid ACL entry belongs to the data group: the cluster group stops instead of applying it. */
-static int cluster_refuses_kind(void)
-{
-	static rr_config_t cfg;
-	static rr_acl_change_t change;
-	static uint8_t payload[RR_ACL_PAYLOAD_MAX_BYTES];
-	rr_server_t *srv = NULL;
-	rr_status_t st = RR_OK;
-	uint64_t index = 0;
-	size_t len = 0;
-
-	clean();
-	CHECK(rr_dir_create(ROOT) == RR_OK);
-	make_config(&cfg, false);
-	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
-
-	uint64_t applied = rr_server_cluster_applied_index(srv);
-
-	change.count = 1;
-	change.rows[0].op = RR_ACL_OP_ADD;
-	change.rows[0].rule.actions = RR_ACL_PUBLISH;
-	snprintf(change.rows[0].rule.principal, sizeof(change.rows[0].rule.principal), "spiffe://a/b");
-	snprintf(change.rows[0].rule.topic, sizeof(change.rows[0].rule.topic), "orders");
-	CHECK(rr_acl_payload_encode(&change, payload, &len) == RR_OK);
-	CHECK(rr_server_test_propose(srv, 0, RR_TXLOG_ACL, payload, len, &index) == RR_OK);
-	CHECK(index == applied + 1);
-
-	for (int t = 0; t < 5000 && st == RR_OK && rr_server_cluster_applied_index(srv) < index; t++) {
-		st = rr_server_tick(srv);
-		rr_clock_sleep_ms(1);
-	}
-
-	CHECK(st == RR_ERR_IO && rr_server_cluster_applied_index(srv) == applied);
-	rr_server_destroy(srv);
-	return 0;
-}
-
 static rr_topic_def_t orders_def(uint32_t id)
 {
 	rr_topic_def_t d = {.topic_id = id,
@@ -376,33 +339,57 @@ static rr_topic_def_t orders_def(uint32_t id)
 	return d;
 }
 
-/* Topic changes commit in the cluster group: the data group stops at one. */
-static int data_refuses_kind(void)
+/* The group stops at the valid entry instead of applying it. */
+static int refuses(uint32_t group, uint8_t kind, const uint8_t *payload, size_t len)
 {
 	static rr_config_t cfg;
-	uint8_t payload[RR_TOPIC_PAYLOAD_MAX_BYTES];
-	rr_topic_def_t d = orders_def(1);
 	rr_server_t *srv = NULL;
 	rr_status_t st = RR_OK;
 	uint64_t index = 0;
-	uint32_t id = 0;
-	size_t len = 0;
+	uint64_t applied = 0;
 
 	clean();
 	CHECK(rr_dir_create(ROOT) == RR_OK);
 	make_config(&cfg, false);
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
-	CHECK(rr_topic_payload_encode(&d, payload, &len) == RR_OK);
-	CHECK(rr_server_test_propose(srv, 1, RR_TXLOG_TOPIC_CREATE, payload, len, &index) == RR_OK);
+	CHECK(rr_server_test_propose(srv, group, kind, payload, len, &index) == RR_OK);
 
-	for (int t = 0; t < 5000 && st == RR_OK && rr_server_applied_index(srv) < index; t++) {
+	for (int t = 0; t < 5000 && st == RR_OK && applied < index; t++) {
 		st = rr_server_tick(srv);
+		applied = group == 0 ? rr_server_cluster_applied_index(srv) : rr_server_applied_index(srv);
 		rr_clock_sleep_ms(1);
 	}
 
-	CHECK(st == RR_ERR_IO && rr_server_applied_index(srv) < index);
-	CHECK(rr_server_topic_find(srv, "orders", &id) == RR_ERR_NOT_FOUND);
+	CHECK(st == RR_ERR_IO && applied < index);
 	rr_server_destroy(srv);
+	return 0;
+}
+
+/* The cluster group holds no message state, and the data group holds no ACLs or topic changes. */
+static int groups_refuse_kinds(void)
+{
+	static rr_acl_change_t change;
+	static uint8_t acl[RR_ACL_PAYLOAD_MAX_BYTES];
+	uint8_t topic[RR_TOPIC_PAYLOAD_MAX_BYTES];
+	uint8_t attach[RR_TOPIC_ATTACH_MAX_BYTES];
+	rr_topic_def_t d = orders_def(1);
+	size_t len = 0;
+
+	d.settings_version = 1;
+	d.ext_version = 1;
+	CHECK(rr_topic_attach_encode(&d, attach, &len) == RR_OK);
+	CHECK(refuses(0, RR_TXLOG_TOPIC_ATTACH, attach, len) == 0);
+
+	CHECK(rr_topic_payload_encode(&d, topic, &len) == RR_OK);
+	CHECK(refuses(1, RR_TXLOG_TOPIC_CREATE, topic, len) == 0);
+
+	change.count = 1;
+	change.rows[0].op = RR_ACL_OP_ADD;
+	change.rows[0].rule.actions = RR_ACL_PUBLISH;
+	snprintf(change.rows[0].rule.principal, sizeof(change.rows[0].rule.principal), "spiffe://a/b");
+	snprintf(change.rows[0].rule.topic, sizeof(change.rows[0].rule.topic), "orders");
+	CHECK(rr_acl_payload_encode(&change, acl, &len) == RR_OK);
+	CHECK(refuses(1, RR_TXLOG_ACL, acl, len) == 0);
 	return 0;
 }
 
@@ -598,6 +585,79 @@ static int set_two(rr_config_t *cfg, rr_server_t **srv)
 	return 0;
 }
 
+static int change_acl(rr_server_t *srv, uint8_t op, uint64_t version)
+{
+	static rr_acl_change_t c;
+	uint64_t index = 0;
+
+	memset(&c, 0, sizeof(c));
+	c.expected_version = version;
+	c.count = 1;
+	c.rows[0].op = op;
+	c.rows[0].rule.actions = RR_ACL_PUBLISH;
+	snprintf(c.rows[0].rule.principal, sizeof(c.rows[0].rule.principal), "spiffe://a/b");
+	snprintf(c.rows[0].rule.topic, sizeof(c.rows[0].rule.topic), "orders");
+
+	rr_status_t st = RR_ERR_TIMEOUT;
+
+	for (int t = 0; t < 5000 && st == RR_ERR_TIMEOUT; t++) {
+		CHECK(rr_server_tick(srv) == RR_OK);
+		st = rr_server_acl_change(srv, &c, &index);
+		rr_clock_sleep_ms(1);
+	}
+
+	CHECK(st == RR_OK && index > 0);
+
+	while (rr_server_cluster_applied_index(srv) < index) {
+		CHECK(rr_server_tick(srv) == RR_OK);
+		rr_clock_sleep_ms(1);
+	}
+
+	return 0;
+}
+
+static int grant_and_revoke(rr_config_t *cfg, rr_server_t **srv)
+{
+	CHECK(rr_server_create(cfg, srv) == RR_OK);
+	CHECK(change_acl(*srv, RR_ACL_OP_ADD, 0) == 0);
+	CHECK(change_acl(*srv, RR_ACL_OP_REMOVE, 1) == 0);
+	return 0;
+}
+
+/* A node that crashes after a revocation must not start with the old rule. */
+static int revocation_survives_crash(void)
+{
+	static rr_config_t cfg;
+	rr_server_t *srv = NULL;
+	rr_meta_t m;
+	int status = 0;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(&cfg, false);
+
+	pid_t pid = fork();
+
+	CHECK(pid >= 0);
+
+	if (pid == 0) {
+		_exit(grant_and_revoke(&cfg, &srv));
+	}
+
+	CHECK(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	CHECK(rr_meta_load(TXLOG "/0", 0, &m) == RR_OK);
+	CHECK(m.acl_version == 2 && m.acl_count == 0);
+	rr_meta_free(&m);
+
+	/* The log replays nothing over the saved table. */
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(tick_for(srv, 200) == 0);
+	CHECK(rr_server_acl_version(srv) == 2);
+	CHECK(!rr_server_authorize(srv, "spiffe://a/b", "orders", RR_ACL_PUBLISH));
+	rr_server_destroy(srv);
+	return 0;
+}
+
 /* The saved value of a cluster setting, 0 when it is not saved. */
 static uint64_t saved_setting(uint16_t key)
 {
@@ -673,8 +733,8 @@ static int test_cluster_group(void)
 	CHECK(rr_server_cluster_term(srv) == 2 && rr_server_cluster_applied_index(srv) == 2);
 	rr_server_destroy(srv);
 #ifdef RR_TEST_HOOKS
-	CHECK(cluster_refuses_kind() == 0);
-	CHECK(data_refuses_kind() == 0 && follow_drops_first() == 0);
+	CHECK(revocation_survives_crash() == 0);
+	CHECK(groups_refuse_kinds() == 0 && follow_drops_first() == 0);
 	CHECK(follow_blobs() == 0 && follow_unreadable() == 0);
 	CHECK(settings_survive(false) == 0 && settings_survive(true) == 0);
 #endif

@@ -374,6 +374,17 @@ int tc_cluster_leader(void)
 	return found;
 }
 
+int tc_leads(int node, uint32_t group_id)
+{
+	int leads;
+
+	rr_mutex_lock(&state_mu);
+	leads = group_id == 0 ? rr_server_cluster_is_leader(tc_srv[node])
+	                      : rr_server_is_leader(tc_srv[node]);
+	rr_mutex_unlock(&state_mu);
+	return leads;
+}
+
 rr_status_t tc_topic_find(int node, const char *name, uint32_t *topic_id)
 {
 	rr_status_t st;
@@ -402,4 +413,23 @@ int tc_authorize(int node, const char *principal, const char *topic, uint8_t act
 	ok = rr_server_authorize(tc_srv[node], principal, topic, action);
 	rr_mutex_unlock(&state_mu);
 	return ok;
+}
+
+int tc_wait_allowed(const char *principal, const char *topic, uint8_t action)
+{
+	for (int t = 0; t < 600; t++) {
+		int ok = 0;
+
+		for (int i = 0; i < active_nodes; i++) {
+			ok += tc_authorize(i, principal, topic, action) != 0;
+		}
+
+		if (ok == active_nodes) {
+			return 0;
+		}
+
+		rr_clock_sleep_ms(50);
+	}
+
+	return 1;
 }

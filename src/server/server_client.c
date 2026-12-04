@@ -252,7 +252,7 @@ static void answer_acl(struct rr_server *srv, client_req_t *req)
 {
 	rr_status_t st = RR_OK;
 
-	if (rr_apply_acl_result(srv->data.replay.apply, &st) != req->index) {
+	if (rr_apply_acl_result(srv->cluster.replay.apply, &st) != req->index) {
 		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_BUSY);
 	} else if (st == RR_OK) {
 		rr_net_acl_ok_t ok = {req->request_id, rr_server_acl_version(srv), req->index};
@@ -297,7 +297,7 @@ static bool pending_applied(const struct rr_server *srv, const client_req_t *req
 		return rr_server_topic_settled(srv, req->index, req->topic_id);
 	}
 
-	if (req->type == RR_SRVCL_EXT_FILE) {
+	if (req->type == RR_SRVCL_EXT_FILE || req->type == RR_NET_FRAME_ACL_CHANGE) {
 		return rr_consensus_applied_index(srv->cluster.consensus) >= req->index;
 	}
 
@@ -369,6 +369,12 @@ static void handle_acl_change(struct rr_server *srv, client_req_t *req)
 	}
 
 	rr_status_t st = rr_server_acl_change(srv, &m.change, &req->index);
+
+	if (st == RR_ERR_DENIED) {
+		rr_srvcl_redirect_group(&srv->cluster, m.request_id, req->reply);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
 
 	if (st == RR_OK && req->index == 0) {
 		rr_net_acl_ok_t ok = {m.request_id, rr_server_acl_version(srv), 0};
@@ -761,7 +767,7 @@ static void handle_acl_list(struct rr_server *srv, client_req_t *req)
 		RR_LOG_WARN("a client was denied an ACL read: no ACL rule gives it full admin");
 		rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_DENIED);
 	} else {
-		const rr_acl_table_t *t = rr_apply_acl(srv->data.replay.apply);
+		const rr_acl_table_t *t = rr_apply_acl(srv->cluster.replay.apply);
 		const rr_acl_rule_t *rule = NULL;
 		uint32_t total = 0;
 
@@ -816,17 +822,28 @@ static void handle_topic_list(struct rr_server *srv, client_req_t *req)
 	}
 
 	const rr_apply_t *a = srv->data.replay.apply;
+	const rr_apply_t *cl = srv->cluster.replay.apply;
 	uint32_t total = 0;
 	rr_topic_def_t found;
 	bool have = false;
+	bool behind = false;
 
 	for (size_t i = 0; i < rr_apply_topic_count(a); i++) {
 		uint32_t id = rr_apply_topic_id_at(a, i);
 		rr_topic_def_t def;
 
 		if (rr_apply_topic_def(a, id, &def) != RR_OK ||
-		    (m.pattern[0] != '\0' && !rr_acl_pattern_match(m.pattern, def.name)) ||
-		    !rr_server_topic_visible(srv, req->principal, def.name)) {
+		    (m.pattern[0] != '\0' && !rr_acl_pattern_match(m.pattern, def.name))) {
+			continue;
+		}
+
+		if (!rr_apply_has_topic(cl, id)) {
+			/* An id above the mark is a topic that the rules of this node do not know yet. */
+			behind = behind || id > rr_apply_topic_id_hwm(cl);
+			continue;
+		}
+
+		if (!rr_server_topic_visible(srv, req->principal, def.name)) {
 			continue;
 		}
 
@@ -836,6 +853,12 @@ static void handle_topic_list(struct rr_server *srv, client_req_t *req)
 		}
 
 		total++;
+	}
+
+	if (behind) {
+		rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_BUSY);
+		rr_srvcl_complete(srv, req);
+		return;
 	}
 
 	r.request_id = m.request_id;
