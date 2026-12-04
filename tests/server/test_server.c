@@ -2,6 +2,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include "ratchet/abi/ext.h"
 #include "ratchet/abi/hooks.h"
@@ -13,6 +15,8 @@
 #include "ratchet/format/block.h"
 #include "ratchet/format/crc32c.h"
 #include "ratchet/format/file_header.h"
+#include "ratchet/format/setting_payload.h"
+#include "ratchet/net/protocol.h"
 #include "ratchet/platform/clock.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/dl.h"
@@ -286,6 +290,8 @@ static int test_commit_and_restart(void)
 
 /* The cluster group runs beside the data group and keeps its own term and log. */
 #ifdef RR_TEST_HOOKS
+static int tick_for(rr_server_t *srv, uint64_t ms);
+
 /* A valid ACL entry belongs to the data group: the cluster group stops instead of applying it. */
 static int cluster_refuses_kind(void)
 {
@@ -322,6 +328,91 @@ static int cluster_refuses_kind(void)
 	rr_server_destroy(srv);
 	return 0;
 }
+
+/* Set one cluster setting through the log, and wait until it is applied. */
+static int set_setting(rr_server_t *srv, uint16_t key, uint64_t value)
+{
+	rr_setting_change_t c = {.key = key, .value = value};
+	uint8_t payload[RR_SETTING_PAYLOAD_BYTES];
+	uint64_t index = 0;
+
+	CHECK(rr_setting_encode(&c, payload) == RR_OK);
+	CHECK(rr_server_test_propose_cluster(srv, RR_TXLOG_SETTING, payload, sizeof(payload), &index) ==
+	      RR_OK);
+
+	for (int t = 0; t < 5000 && rr_server_cluster_applied_index(srv) < index; t++) {
+		CHECK(rr_server_tick(srv) == RR_OK);
+		rr_clock_sleep_ms(1);
+	}
+
+	CHECK(rr_server_cluster_applied_index(srv) >= index);
+	return 0;
+}
+
+static int set_two(rr_config_t *cfg, rr_server_t **srv)
+{
+	CHECK(rr_server_create(cfg, srv) == RR_OK);
+	CHECK(set_setting(*srv, RR_NET_SETTING_MAX_INFLIGHT_APPENDS, 77) == 0);
+	CHECK(set_setting(*srv, RR_NET_SETTING_MAX_FRAME_BYTES, 2u << 20) == 0);
+	return 0;
+}
+
+/* The saved value of a cluster setting, 0 when it is not saved. */
+static uint64_t saved_setting(uint16_t key)
+{
+	rr_meta_t m;
+	uint64_t value = 0;
+
+	if (rr_meta_load(TXLOG "/0", 0, &m) != RR_OK) {
+		return 0;
+	}
+
+	for (size_t i = 0; i < m.setting_count; i++) {
+		if (m.settings[i].key == key) {
+			value = m.settings[i].value;
+		}
+	}
+
+	rr_meta_free(&m);
+	return value;
+}
+
+/* Settings survive a restart, and a crash that skips the save at close. */
+static int settings_survive(bool crash)
+{
+	static rr_config_t cfg;
+	rr_server_t *srv = NULL;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(&cfg, false);
+
+	if (crash) {
+		int status = 0;
+		pid_t pid = fork();
+
+		CHECK(pid >= 0);
+
+		if (pid == 0) {
+			_exit(set_two(&cfg, &srv));
+		}
+
+		CHECK(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	} else {
+		CHECK(set_two(&cfg, &srv) == 0);
+		rr_server_destroy(srv);
+		srv = NULL;
+	}
+
+	/* The start reads the frame size from the file, before the log is replayed. */
+	CHECK(saved_setting(RR_NET_SETTING_MAX_FRAME_BYTES) == 2u << 20);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(tick_for(srv, 200) == 0);
+	rr_server_destroy(srv);
+	CHECK(saved_setting(RR_NET_SETTING_MAX_INFLIGHT_APPENDS) == 77);
+	CHECK(saved_setting(RR_NET_SETTING_MAX_FRAME_BYTES) == 2u << 20);
+	return 0;
+}
 #endif
 
 static int test_cluster_group(void)
@@ -342,6 +433,7 @@ static int test_cluster_group(void)
 	rr_server_destroy(srv);
 #ifdef RR_TEST_HOOKS
 	CHECK(cluster_refuses_kind() == 0);
+	CHECK(settings_survive(false) == 0 && settings_survive(true) == 0);
 #endif
 	return 0;
 }

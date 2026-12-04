@@ -112,8 +112,12 @@ rr_status_t rr_server_settings_apply(struct rr_server *srv, const uint8_t *paylo
 		return RR_ERR_CORRUPT;
 	}
 
-	/* The cluster group has no checkpoint: a restart applies the entry again. */
+	/* A start reads max_frame_bytes before it replays the log, so a crash must find it saved. */
 	rr_status_t st = rr_server_settings_store(srv, &s);
+
+	if (st == RR_OK) {
+		st = rr_meta_save(srv->cluster.dir, &srv->cluster.replay.meta);
+	}
 
 	if (st != RR_OK) {
 		return st;
