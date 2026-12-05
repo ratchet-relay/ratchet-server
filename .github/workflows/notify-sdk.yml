@@ -1,0 +1,23 @@
+# Tells the Java SDK that main moved: its "Bump ratchet-server" workflow opens a pull request that
+# builds its integration tests against the new commit.
+name: Notify the Java SDK
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Send repository_dispatch to ratchet-sdk-java
+        env:
+          # Contents: read and write on ratchet-relay/ratchet-sdk-java (what repository_dispatch needs).
+          GH_TOKEN: ${{ secrets.SDK_DISPATCH_TOKEN }}
+        run: >-
+          gh api repos/ratchet-relay/ratchet-sdk-java/dispatches
+          -f event_type=ratchet-server-pushed
+          -f "client_payload[sha]=$GITHUB_SHA"
