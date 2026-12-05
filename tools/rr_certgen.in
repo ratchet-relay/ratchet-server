@@ -35,6 +35,7 @@ CONFIG=
 CA_CERT=
 CA_KEY=
 SERVER_CA="$SYSCONF_DIR/tls/nodes-ca.pem"
+SERVER_CA_SET=0
 FORCE=0
 TMP=
 
@@ -42,6 +43,7 @@ usage() {
 	cat <<EOF
 Usage: $PROG --spiffe-id=ID [options]
        $PROG node --host=HOST --port=PORT --domain=DOMAIN [options]
+       $PROG intermediate --csr=FILE --name=NAME [options]
 
 Make a client certificate for a service, signed by the client CA of this install.
 The certificate holds only the identity: the SPIFFE ID is its URI name. Access is set with ACL rules.
@@ -87,6 +89,20 @@ the first 16 hex digits of the SHA-256 of HOST:PORT.
   --port=PORT           node port, 1 to 65535 (required)
   --domain=DOMAIN       trust domain: letters, digits . - _ (required)
 The certificate holds server and client use, so that the node can accept and dial peers.
+
+Command intermediate: sign a CA certificate under the client CA of this install, for a service that
+issues client certificates itself (the Ratchet UI). Its owner makes the key and the request, so
+--csr is required. The CN is --name, never the one in the request. The CA can sign no further CA
+(pathlen 0). It writes NAME.crt and NAME-chain.pem (the intermediate, then the client CA) for the
+service. --days, --ca-cert, --ca-key, --out-dir and --force work as above; --days may not pass the
+expiry of the client CA. The rr.conf found must set peer_tls_ca: with one CA for nodes and clients
+the intermediate could make node certificates.
+  --name=NAME           CN and base name of the files (required)
+  --domain=DOMAIN       limit the CA to client IDs spiffe://DOMAIN/... (exactly this host, no
+                        subdomains); without it the CA can sign IDs in any trust domain
+WARNING: the holder of the intermediate key can make any client ID that the constraint allows,
+admin IDs included. It stays valid until it expires: there is no revocation yet, so keep --days
+short and the key in a key store.
 EOF
 }
 
@@ -110,8 +126,8 @@ cleanup() {
 
 trap cleanup EXIT
 
-if [ "${1:-}" = node ]; then
-	MODE=node
+if [ "${1:-}" = node ] || [ "${1:-}" = intermediate ]; then
+	MODE=$1
 	shift
 fi
 
@@ -148,7 +164,7 @@ while [ $# -gt 0 ]; do
 		--days) DAYS=$val ;;
 		--ca-cert) CA_CERT=$val ;;
 		--ca-key) CA_KEY=$val ;;
-		--server-ca) SERVER_CA=$val ;;
+		--server-ca) SERVER_CA=$val SERVER_CA_SET=1 ;;
 		--config) CONFIG=$val ;;
 		--host) HOST=$val ;;
 		--port) PORT=$val ;;
@@ -205,6 +221,20 @@ if [ "$MODE" = node ]; then
 
 	if [ "${#ID}" -gt 2048 ]; then
 		usage_error "the node name is longer than 2048 bytes (the SPIFFE limit): ${#ID} bytes"
+	fi
+elif [ "$MODE" = intermediate ]; then
+	[ -n "$CA_CERT" ] || CA_CERT="$SYSCONF_DIR/tls/clients-ca.pem"
+	[ -n "$CA_KEY" ] || CA_KEY="$SYSCONF_DIR/tls/ca/clients-ca.key"
+	[ "$GENERATE" -eq 0 ] || usage_error "--generate-key is refused: the owner of the intermediate makes its key"
+	[ -z "$ID" ] || usage_error "--spiffe-id is for client certificates: an intermediate has --name"
+	[ "$PROFILE_SET$NODE_SET$SERVER_CA_SET" = 000 ] ||
+		usage_error "--profile, --node and --server-ca are for client certificates"
+	[ -z "$HOST$PORT" ] || usage_error "--host and --port belong to the command node"
+	[ -n "$CSR" ] || usage_error "--csr is required: the owner of the intermediate makes its key and request"
+	[ -n "$NAME" ] || usage_error "--name is required"
+
+	if [ -n "$DOMAIN" ] && ! printf '%s' "$DOMAIN" | grep -Eq '^[A-Za-z0-9._-]+$'; then
+		usage_error "--domain has a character that is not allowed: $DOMAIN"
 	fi
 else
 	[ -n "$CA_CERT" ] || CA_CERT="$SYSCONF_DIR/tls/clients-ca.pem"
@@ -333,11 +363,14 @@ case $ID_PATH in
 esac
 
 PEER_TLS_CA=x
-if [ "$MODE" = client ] && [ -n "$CONFIG" ] && [ -f "$CONFIG" ]; then
+if [ "$MODE" != node ] && [ -n "$CONFIG" ] && [ -f "$CONFIG" ]; then
 	PEER_TLS_CA=$(conf_value "$CONFIG" peer_tls_ca)
 fi
 
-if [ -z "$PEER_TLS_CA" ]; then
+if [ -z "$PEER_TLS_CA" ] && [ "$MODE" = intermediate ]; then
+	die "peer_tls_ca is empty, so nodes trust the client CA and an intermediate under it could" \
+		"make node certificates: set peer_tls_ca first (peer_tls_ca = , config = $CONFIG)"
+elif [ -z "$PEER_TLS_CA" ]; then
 	echo "$PROG: warning: peer_tls_ca is empty, so node and client certificates share one CA" >&2
 fi
 
@@ -375,16 +408,34 @@ if [ $((8#$mode & 8#077)) -ne 0 ]; then
 	die "the CA key $CA_KEY must not be readable by group or others (mode $mode)"
 fi
 
+if [ "$MODE" = intermediate ] && ! openssl x509 -in "$CA_CERT" -noout -checkend $((DAYS * 86400)) \
+	> /dev/null 2>&1; then
+	CA_END=$(openssl x509 -in "$CA_CERT" -noout -enddate 2> /dev/null | sed 's/^notAfter=//')
+	lo=0
+	hi=$DAYS
+	while [ $((hi - lo)) -gt 1 ]; do
+		mid=$(((lo + hi) / 2))
+		if openssl x509 -in "$CA_CERT" -noout -checkend $((mid * 86400)) > /dev/null 2>&1; then
+			lo=$mid
+		else
+			hi=$mid
+		fi
+	done
+	die "--days=$DAYS passes the expiry of the CA $CA_CERT ($CA_END): at most $lo days"
+fi
+
 mkdir -p "$OUT_DIR"
 CERT_OUT="$OUT_DIR/$NAME.crt"
 KEY_OUT="$OUT_DIR/$NAME.key"
 CA_OUT="$OUT_DIR/server-ca.crt"
 PROFILE_OUT="$OUT_DIR/$PROFILE_FILE"
+CHAIN_OUT="$OUT_DIR/$NAME-chain.pem"
 
-for f in "$CERT_OUT" "$CA_OUT" "$PROFILE_OUT"; do
-	if [ "$f" != "$CERT_OUT" ] && [ "$MODE" = node ]; then
-		continue
-	fi
+for f in "$CERT_OUT" "$CA_OUT" "$PROFILE_OUT" "$CHAIN_OUT"; do
+	case $MODE:$f in
+	client:"$CHAIN_OUT" | node:"$CA_OUT" | node:"$PROFILE_OUT" | node:"$CHAIN_OUT") continue ;;
+	intermediate:"$CA_OUT" | intermediate:"$PROFILE_OUT") continue ;;
+	esac
 
 	if [ -e "$f" ] && [ "$FORCE" -eq 0 ]; then
 		die "$f exists (use --force to replace it)"
@@ -413,17 +464,53 @@ if [ "$MODE" = node ]; then
 	EKU=serverAuth,clientAuth
 fi
 
-cat > "$TMP/ext.cnf" <<EOF
+if [ "$MODE" = intermediate ]; then
+	cat > "$TMP/ext.cnf" <<EOF
+basicConstraints=critical,CA:TRUE,pathlen:0
+keyUsage=critical,keyCertSign,cRLSign
+extendedKeyUsage=clientAuth
+subjectKeyIdentifier=hash
+authorityKeyIdentifier=keyid
+EOF
+	if [ -n "$DOMAIN" ]; then
+		echo "nameConstraints=critical,permitted;URI:$DOMAIN" >> "$TMP/ext.cnf"
+	fi
+else
+	cat > "$TMP/ext.cnf" <<EOF
 basicConstraints=critical,CA:FALSE
 keyUsage=critical,digitalSignature
 extendedKeyUsage=$EKU
 subjectAltName=URI:$ID
 EOF
+fi
+
+# The subject of an intermediate is --name, never the request's.
+SUBJ=()
+if [ "$MODE" = intermediate ]; then
+	SUBJ=(-set_subject "/CN=$NAME")
+fi
 
 SERIAL=$(openssl rand -hex 15)
 openssl x509 -req -in "$CSR" -CA "$CA_CERT" -CAkey "$CA_KEY" -out "$CERT_OUT" -days "$DAYS" \
-	-extfile "$TMP/ext.cnf" -set_serial "0x$SERIAL" > /dev/null 2>&1 || die "signing failed"
+	-extfile "$TMP/ext.cnf" -set_serial "0x$SERIAL" ${SUBJ[@]+"${SUBJ[@]}"} > /dev/null 2>&1 ||
+	die "signing failed"
 chmod 644 "$CERT_OUT"
+
+if [ "$MODE" = intermediate ]; then
+	cat "$CERT_OUT" "$CA_CERT" > "$CHAIN_OUT" || die "could not write $CHAIN_OUT"
+	chmod 644 "$CHAIN_OUT"
+	echo "certificate: $CERT_OUT"
+	echo "chain:       $CHAIN_OUT (the intermediate, then the client CA: give it to the service)"
+	echo "expires:     $(openssl x509 -in "$CERT_OUT" -noout -enddate | sed 's/^notAfter=//')"
+	if [ -n "$DOMAIN" ]; then
+		echo "constraint:  client IDs spiffe://$DOMAIN/... only"
+	else
+		echo "constraint:  none: client IDs in any trust domain"
+	fi
+	echo "$PROG: warning: the holder of the key of $NAME can make any client ID that the" \
+		"constraint allows, admin IDs included, until it expires: there is no revocation yet" >&2
+	exit 0
+fi
 
 if [ "$MODE" = node ]; then
 	CA_OUT=

@@ -201,7 +201,7 @@ Each tool has `--help`, and each command has its own (`rr_topic create-topic --h
 | Tool | What it does |
 |------|--------------|
 | `rr_ctl` | Start, stop, reload and check a node on this host. |
-| `rr_certgen` | Make a client certificate and profile, or a node certificate (`rr_certgen node`). |
+| `rr_certgen` | Make a client certificate and profile, a node certificate (`rr_certgen node`), or an intermediate client CA (`rr_certgen intermediate`). |
 | `rr_topic` | Create, change, list, sample and drop topics; enable extensions on a topic. |
 | `rr_acl` | Give principals rules on topics (`TOPIC:ACTIONS`, with prefix patterns). |
 | `rr_publish` | Publish one message and wait for its commit. |
@@ -341,3 +341,24 @@ A certificate lasts 365 days by default (`--days=N`, 1 to 3650). To renew it, ru
 `rr_certgen` command again with `--force`. A node that refuses a certificate, because it trusts
 another client CA or the certificate expired, closes the connection: the tool reports `connection
 failed or closed` and prints a hint with the command that shows the end date of the certificate.
+
+### An intermediate CA for a service that issues client certificates
+
+A service such as the Ratchet UI can issue short-lived client certificates itself, under an
+intermediate CA that the admin signs with the client CA. The service makes the key and a request;
+the admin signs it:
+
+```sh
+rr_certgen intermediate --csr=ui.csr --name=ui-intermediate --domain=example.org --days=90
+```
+
+It writes `ui-intermediate.crt` and `ui-intermediate-chain.pem` (the intermediate, then the client
+CA). Give the chain file to the service. A client certificate it issues connects with the
+intermediate after it in its certificate file. The intermediate can sign no further CA, and with
+`--domain` only client IDs `spiffe://example.org/...` (exactly that host). `rr_certgen` refuses
+when `peer_tls_ca` is empty, because nodes would then trust the client CA and the intermediate
+could make node certificates.
+
+Warning: whoever holds the intermediate key can make any client ID that its constraint allows,
+admin IDs included, and the intermediate stays valid until it expires: there is no revocation yet.
+Keep `--days` short and the key in a key store.

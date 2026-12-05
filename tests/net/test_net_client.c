@@ -267,6 +267,101 @@ static int test_refusals(uint16_t port)
 	return 0;
 }
 
+/* A leaf signed by "by", written as name.crt and name.key, with the chain CAs after it. */
+static int issue_chain(const rrt_ca_t *by, const rrt_ca_t *const *chain, size_t n, const char *uri,
+                       const char *name)
+{
+	char cert[128];
+	char key[128];
+
+	snprintf(cert, sizeof(cert), DIR_NAME "/%s.crt", name);
+	snprintf(key, sizeof(key), DIR_NAME "/%s.key", name);
+	CHECK(rrt_issue(by, uri, cert, key) == 0);
+
+	for (size_t i = 0; i < n; i++) {
+		CHECK(rrt_ca_append(chain[i], cert) == 0);
+	}
+
+	return 0;
+}
+
+/* The client connects with a hello and one request, and the server sees the principal. */
+static int connects_as(uint16_t port, const char *name, const char *principal)
+{
+	rrt_client_t c;
+	rr_net_server_hello_t h;
+	uint8_t type = 0;
+	uint8_t body[64];
+	size_t len = 0;
+
+	CHECK(open_client(&c, port, name) == 0);
+	CHECK(send_hello(&c, RR_NET_CLIENT_VERSION) == 0);
+	CHECK(expect_hello(&c, &h) == 0);
+	CHECK(send_topic_create(&c, 77) == 0);
+	CHECK(rrt_client_recv_frame(&c, &type, body, sizeof(body), &len) == 0);
+	CHECK(type == RR_NET_FRAME_TOPIC_CREATE_OK);
+	rrt_client_close(&c);
+	CHECK(strcmp(last_principal, principal) == 0);
+	return 0;
+}
+
+/* The handshake fails, or the server closes the connection before any request. */
+static int refused(uint16_t port, const char *name)
+{
+	rrt_client_t c;
+	unsigned before = handled;
+
+	if (open_client(&c, port, name) == 0) {
+		CHECK(send_hello(&c, RR_NET_CLIENT_VERSION) == 0);
+		CHECK(expect_closed(&c) == 0);
+		rrt_client_close(&c);
+	}
+
+	CHECK(handled == before);
+	return 0;
+}
+
+/* Client certificates from an intermediate CA under the client CA (rr_certgen intermediate). */
+static int test_intermediate_client(uint16_t port)
+{
+	static rrt_ca_t mid;
+	static rrt_ca_t deep;
+	static rrt_ca_t scoped;
+	const rrt_ca_t *one[1] = {&mid};
+	const rrt_ca_t *two[2] = {&deep, &mid};
+	const rrt_ca_t *sc[1] = {&scoped};
+
+	CHECK(rrt_ca_create_sub(&mid, &ca, "ui intermediate", 0, NULL) == 0);
+	CHECK(rrt_ca_create_sub(&deep, &mid, "second level", -1, NULL) == 0);
+	CHECK(rrt_ca_create_sub(&scoped, &ca, "ui scoped", 0, "rr.test") == 0);
+
+	CHECK(issue_chain(&mid, one, 1, "spiffe://rr.test/ui/alice", "alice") == 0);
+	CHECK(connects_as(port, "alice", "spiffe://rr.test/ui/alice") == 0);
+
+	/* Without the intermediate in its file the leaf does not chain to the CA. */
+	CHECK(issue_chain(&mid, NULL, 0, "spiffe://rr.test/ui/lone", "lone") == 0);
+	CHECK(refused(port, "lone") == 0);
+
+	/* The node name space stays closed to client certificates. */
+	CHECK(issue_chain(&mid, one, 1, PREFIX "9", "midnode") == 0);
+	CHECK(refused(port, "midnode") == 0);
+
+	/* pathlen 0: a CA under the intermediate signs nothing that the server takes. */
+	CHECK(issue_chain(&deep, two, 2, "spiffe://rr.test/ui/deep", "deep") == 0);
+	CHECK(refused(port, "deep") == 0);
+
+	/* The name constraint holds the intermediate to its trust domain. */
+	CHECK(issue_chain(&scoped, sc, 1, "spiffe://rr.test/ui/bob", "bob") == 0);
+	CHECK(connects_as(port, "bob", "spiffe://rr.test/ui/bob") == 0);
+	CHECK(issue_chain(&scoped, sc, 1, "spiffe://other.test/ui/eve", "eve") == 0);
+	CHECK(refused(port, "eve") == 0);
+
+	rrt_ca_free(&mid);
+	rrt_ca_free(&deep);
+	rrt_ca_free(&scoped);
+	return 0;
+}
+
 static int test_live_limits(void)
 {
 	rr_net_client_hooks_t hooks = {.handle = handle,
@@ -812,7 +907,8 @@ int main(void)
 		return 1;
 	}
 
-	int rc = test_handshake_and_request(port) || test_refusals(port);
+	int rc =
+	    test_handshake_and_request(port) || test_refusals(port) || test_intermediate_client(port);
 
 	rr_net_peers_stop(p);
 

@@ -362,6 +362,82 @@ expect_exit "node command no profile" 2 "client certificates" node --host=db1 --
 expect_exit "node command no node" 2 "client certificates" node --host=db1 --port=7443 \
 	--domain=rr.test --node=db1:7443
 
+# intermediate: a CA under the client CA for a service that issues client certificates.
+irun() {
+	"$CERTGEN" intermediate --ca-cert="$ETC/tls/clients-ca.crt" \
+		--ca-key="$ETC/tls/ca/clients-ca.key" --config="$ETC/rr.conf" "$@"
+}
+
+I=$WORK/int
+mkdir -p "$I"
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$I/ui.key" \
+	-out "$I/ui.csr" -subj "/CN=from the request" 2> /dev/null
+chmod 600 "$I/ui.key"
+expect_ok "help names intermediate" "$CERTGEN" --help
+grep -q "Command intermediate" "$WORK/out.log" || fail "the help has no intermediate section"
+expect_ok "intermediate" irun --csr="$I/ui.csr" --name=ui-int --domain=rr.test --days=20 \
+	--out-dir="$I"
+grep -q "admin IDs included" "$WORK/out.log" || fail "intermediate: no warning on what it can sign"
+grep -q "no revocation" "$WORK/out.log" || fail "intermediate: no warning on revocation"
+grep -q "chain: *$I/ui-int-chain.pem" "$WORK/out.log" || fail "intermediate: no chain path"
+grep -q "BEGIN" "$WORK/out.log" && fail "intermediate: PEM on the output"
+TEXT=$(openssl x509 -in "$I/ui-int.crt" -noout -text)
+for want in "CA:TRUE, pathlen:0" "Certificate Sign, CRL Sign" "TLS Web Client Authentication" \
+	"Subject Key Identifier" "Authority Key Identifier" "URI:rr.test"; do
+	printf '%s' "$TEXT" | grep -q "$want" || fail "intermediate: no '$want'"
+done
+[ "$(openssl x509 -in "$I/ui-int.crt" -noout -subject)" = "subject=CN=ui-int" ] \
+	|| fail "intermediate: the subject is not --name"
+openssl x509 -in "$I/ui-int.crt" -noout -checkend $((21 * 86400)) > /dev/null 2>&1 \
+	&& fail "intermediate: longer than --days"
+[ "$(grep -c BEGIN "$I/ui-int-chain.pem")" = 2 ] || fail "intermediate: the chain is not two certificates"
+[ "$(openssl x509 -in "$I/ui-int-chain.pem" -noout -fingerprint)" = \
+	"$(openssl x509 -in "$I/ui-int.crt" -noout -fingerprint)" ] \
+	|| fail "intermediate: the chain does not start with the intermediate"
+[ "$(sed -n '/END CERTIFICATE/,$p' "$I/ui-int-chain.pem" | sed 1d)" = \
+	"$(cat "$ETC/tls/clients-ca.crt")" ] || fail "intermediate: the chain does not end with the CA"
+MODE=$(stat -c %a "$I/ui-int-chain.pem" 2> /dev/null || stat -f %Lp "$I/ui-int-chain.pem")
+[ "$MODE" = 644 ] || fail "intermediate: chain mode is $MODE"
+
+# Leaves signed by it chain to the client CA, inside its trust domain only.
+cp "$I/ui.key" "$I/int.key"
+expect_ok "leaf under intermediate" run --spiffe-id=spiffe://rr.test/ui/alice --generate-key \
+	--ca-cert="$I/ui-int.crt" --ca-key="$I/int.key" --out-dir="$I/alice" --days=1
+expect_ok "leaf verifies" openssl verify -purpose sslclient -CAfile "$ETC/tls/clients-ca.crt" \
+	-untrusted "$I/ui-int.crt" "$I/alice/alice.crt"
+expect_ok "leaf of another domain" run --spiffe-id=spiffe://other.test/ui/eve --generate-key \
+	--ca-cert="$I/ui-int.crt" --ca-key="$I/int.key" --out-dir="$I/eve" --days=1
+expect_fail "constraint holds" "fail" openssl verify -purpose sslclient \
+	-CAfile "$ETC/tls/clients-ca.crt" -untrusted "$I/ui-int.crt" "$I/eve/eve.crt"
+
+expect_ok "intermediate without domain" irun --csr="$I/ui.csr" --name=open --days=20 --out-dir="$I"
+openssl x509 -in "$I/open.crt" -noout -text | grep -q "Name Constraints" \
+	&& fail "intermediate: a constraint without --domain"
+grep -q "none: client IDs in any trust domain" "$WORK/out.log" || fail "intermediate: no 'none'"
+
+expect_exit "intermediate exists" 1 "exists" irun --csr="$I/ui.csr" --name=ui-int --days=20 \
+	--out-dir="$I"
+expect_ok "intermediate force" irun --csr="$I/ui.csr" --name=ui-int --days=20 --out-dir="$I" --force
+expect_exit "intermediate days past the CA" 1 "at most 29 days" irun --csr="$I/ui.csr" --name=late \
+	--days=31 --out-dir="$I"
+[ ! -e "$I/late.crt" ] || fail "intermediate: a certificate past the CA was written"
+expect_exit "intermediate no csr" 2 "--csr is required" irun --name=a
+expect_exit "intermediate no name" 2 "--name is required" irun --csr="$I/ui.csr"
+expect_exit "intermediate generate-key" 2 "--generate-key is refused" irun --csr="$I/ui.csr" \
+	--name=a --generate-key
+expect_exit "intermediate spiffe-id" 2 "--spiffe-id" irun --csr="$I/ui.csr" --name=a \
+	--spiffe-id="$ID"
+for opt in --profile=a --node=db1:7443 --server-ca="$ETC/tls/nodes-ca.crt"; do
+	expect_exit "intermediate $opt" 2 "for client certificates" irun --csr="$I/ui.csr" --name=a "$opt"
+done
+expect_exit "intermediate host" 2 "command node" irun --csr="$I/ui.csr" --name=a --host=db1
+expect_exit "intermediate domain" 2 "not allowed" irun --csr="$I/ui.csr" --name=a --domain="a b"
+printf '[server]\npeer_tls_ca =\n' > "$I/shared.conf"
+expect_exit "intermediate shared CA" 1 "set peer_tls_ca first" "$CERTGEN" intermediate \
+	--ca-cert="$ETC/tls/clients-ca.crt" --ca-key="$ETC/tls/ca/clients-ca.key" \
+	--config="$I/shared.conf" --csr="$I/ui.csr" --name=shared --out-dir="$I"
+[ ! -e "$I/shared.crt" ] || fail "intermediate: signed with peer_tls_ca empty"
+
 if [ "$FAILS" -ne 0 ]; then
 	echo "rr_certgen: $FAILS check(s) failed" >&2
 	exit 1

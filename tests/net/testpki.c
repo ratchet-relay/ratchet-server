@@ -87,6 +87,64 @@ int rrt_ca_write(const rrt_ca_t *ca, const char *cert_path)
 	return write_cert(ca->cert, cert_path);
 }
 
+static int add_conf_ext(X509 *x, X509 *issuer, int nid, const char *value)
+{
+	X509V3_CTX ctx;
+
+	X509V3_set_ctx_nodb(&ctx);
+	X509V3_set_ctx(&ctx, issuer, x, NULL, NULL, 0);
+
+	X509_EXTENSION *ext = X509V3_EXT_conf_nid(NULL, &ctx, nid, value);
+	int ok = ext != NULL && X509_add_ext(x, ext, -1) == 1;
+
+	X509_EXTENSION_free(ext);
+	return ok;
+}
+
+int rrt_ca_create_sub(rrt_ca_t *sub, const rrt_ca_t *parent, const char *common_name, int pathlen,
+                      const char *domain)
+{
+	char bc[64];
+	char nc[160];
+
+	memset(sub, 0, sizeof(*sub));
+	sub->key = new_key();
+	sub->cert = X509_new();
+
+	if (pathlen < 0) {
+		snprintf(bc, sizeof(bc), "critical,CA:TRUE");
+	} else {
+		snprintf(bc, sizeof(bc), "critical,CA:TRUE,pathlen:%d", pathlen);
+	}
+
+	int ok = sub->key != NULL && sub->cert != NULL &&
+	         fill_common(sub->cert, sub->key, common_name) &&
+	         X509_set_issuer_name(sub->cert, X509_get_subject_name(parent->cert)) == 1 &&
+	         add_conf_ext(sub->cert, parent->cert, NID_basic_constraints, bc) &&
+	         add_conf_ext(sub->cert, parent->cert, NID_key_usage, "critical,keyCertSign,cRLSign");
+
+	if (ok && domain != NULL) {
+		snprintf(nc, sizeof(nc), "critical,permitted;URI:%s", domain);
+		ok = add_conf_ext(sub->cert, parent->cert, NID_name_constraints, nc);
+	}
+
+	if (!ok || X509_sign(sub->cert, parent->key, EVP_sha256()) <= 0) {
+		rrt_ca_free(sub);
+		return 1;
+	}
+
+	return 0;
+}
+
+int rrt_ca_append(const rrt_ca_t *ca, const char *cert_path)
+{
+	BIO *b = BIO_new_file(cert_path, "a");
+	int ok = b != NULL && PEM_write_bio_X509(b, ca->cert) == 1;
+
+	BIO_free(b);
+	return ok ? 0 : 1;
+}
+
 static int add_uri_san(X509 *x, const char *uri)
 {
 	char value[256];

@@ -17,6 +17,15 @@ int rrt_ca_create(rrt_ca_t *ca, const char *common_name);
 void rrt_ca_free(rrt_ca_t *ca);
 int rrt_ca_write(const rrt_ca_t *ca, const char *cert_path);
 
+/*
+ * A CA signed by parent, for client certificates. pathlen < 0 sets no path length. domain, when not
+ * NULL, limits it to URI names under that host.
+ */
+int rrt_ca_create_sub(rrt_ca_t *sub, const rrt_ca_t *parent, const char *common_name, int pathlen,
+                      const char *domain);
+/* Append the CA certificate to a PEM file: a leaf file then holds its chain. */
+int rrt_ca_append(const rrt_ca_t *ca, const char *cert_path);
+
 /* A leaf certificate and key, with one URI SAN, written as PEM files. */
 int rrt_issue(const rrt_ca_t *ca, const char *uri, const char *cert_path, const char *key_path);
 
