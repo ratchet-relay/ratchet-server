@@ -64,7 +64,16 @@ static int report_group(rrc_conn_t *c, const rrc_topic_options_t *topic)
 		return 0;
 	}
 
-	switch (rrc_last_server_error(c)) {
+	int code = rrc_last_server_error(c);
+
+	if (strcmp(topic->group, RRC_GROUP_CLUSTER_NAME) == 0 &&
+	    (code == RRC_SRV_NOT_FOUND || code == RRC_SRV_GROUP_EXISTS)) {
+		fputs("rr_topic: the cluster group holds no topics: the name cluster is reserved\n",
+		      stderr);
+		return 1;
+	}
+
+	switch (code) {
 		case RRC_SRV_NOT_FOUND:
 			fprintf(stderr, "rr_topic: no group %s: use --create-group=%s to make it\n",
 			        topic->group, topic->group);

@@ -42,6 +42,9 @@ int tc_start_joiner(void);
 
 void tc_stop(void);
 
+/* Stop and destroy one node. The others keep running. */
+void tc_stop_node(int i);
+
 /* The index of the data group leader, or -1. */
 int tc_leader(void);
 
@@ -61,7 +64,8 @@ int tc_wait_allowed(const char *principal, const char *topic, uint8_t action);
 
 uint16_t tc_free_port(void);
 
-/* The node name in the certificate of node i (0 based): the --server-id of a client that checks it. */
+/* The node name in the certificate of node i (0 based): the --server-id of a client that checks it.
+ */
 void tc_node_uri(int i, char *out, size_t cap);
 
 /* A certificate path of root for a principal name: admin or user. */

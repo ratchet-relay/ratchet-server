@@ -5,23 +5,6 @@
 #include "cli_common.h"
 #include "rr_topic.h"
 
-/* The largest unit that divides the value exactly, so the text parses back to the same number. */
-static void format_size(uint64_t v, char *out, size_t cap)
-{
-	static const char *const units[] = {"TB", "GB", "MB", "KB"};
-
-	for (unsigned i = 0; i < 4; i++) {
-		uint64_t step = (uint64_t) 1 << (10u * (4u - i));
-
-		if (v >= step && v % step == 0) {
-			snprintf(out, cap, "%llu%s", (unsigned long long) (v / step), units[i]);
-			return;
-		}
-	}
-
-	snprintf(out, cap, "%llu", (unsigned long long) v);
-}
-
 static void format_duration(uint64_t ms, char *out, size_t cap)
 {
 	static const struct {
@@ -186,8 +169,8 @@ int topic_list(int argc, char **argv)
 			char ret[32];
 
 			format_duration(topics[i].retention_ms, ret, sizeof(ret));
-			printf("%-40s %10u %14s %9s %12llu\n", topics[i].name,
-			       (unsigned) topics[i].partitions, ret, topics[i].encrypted ? "yes" : "no",
+			printf("%-40s %10u %14s %9s %12llu\n", topics[i].name, (unsigned) topics[i].partitions,
+			       ret, topics[i].encrypted ? "yes" : "no",
 			       (unsigned long long) topics[i].messages);
 		}
 	}
@@ -236,9 +219,9 @@ int topic_show(int argc, char **argv)
 		printf("name:              %s\n", t->name);
 		printf("id:                %u\n", (unsigned) t->topic_id);
 		printf("partitions:        %u\n", (unsigned) t->partitions);
-		format_size(t->max_message_bytes, text, sizeof(text));
+		cli_format_size(t->max_message_bytes, text, sizeof(text));
 		printf("max message bytes: %s\n", text);
-		format_size(t->segment_bytes, text, sizeof(text));
+		cli_format_size(t->segment_bytes, text, sizeof(text));
 		printf("segment bytes:     %s\n", text);
 		format_duration(t->retention_ms, text, sizeof(text));
 		printf("retention:         %s\n", text);

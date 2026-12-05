@@ -118,6 +118,29 @@ static int output_has(const char *text)
 	return strstr(buf, text) != NULL;
 }
 
+/* How many times text is in the last output. */
+static int output_count(const char *text)
+{
+	char buf[8192];
+	FILE *f = fopen(OUT, "r");
+	size_t n;
+	int found = 0;
+
+	if (f == NULL) {
+		return 0;
+	}
+
+	n = fread(buf, 1, sizeof(buf) - 1, f);
+	buf[n] = '\0';
+	fclose(f);
+
+	for (const char *p = strstr(buf, text); p != NULL; p = strstr(p + 1, text)) {
+		found++;
+	}
+
+	return found;
+}
+
 /* 1 when the last output has a row for the node at tc_ports[idx] that contains text. */
 static int row_has(int idx, const char *text)
 {
@@ -427,6 +450,105 @@ static int membership(void)
 	return 1;
 }
 
+/* Create a topic in a new group through the library: the tool test needs a third group. */
+static int make_group(const char *group, const char *topic)
+{
+	char cert[160];
+	char key[160];
+	char ca[160];
+	rrc_options_t o = {0};
+	rrc_conn_t *c = NULL;
+	rrc_topic_options_t opts = {.group = group, .create_group = 1};
+	rrc_status_t st = RRC_ERR_SERVER;
+
+	tc_cert_path("admin", cert, sizeof(cert));
+	tc_key_path("admin", key, sizeof(key));
+	tc_ca_path(ca, sizeof(ca));
+	o.host = "127.0.0.1";
+	o.port = tc_ports[0];
+	o.cert_file = cert;
+	o.key_file = key;
+	o.ca_file = ca;
+	CHECK(rrc_connect(&o, &c) == RRC_OK);
+
+	for (int attempt = 0; attempt < 300 && st != RRC_OK; attempt++) {
+		st = rrc_topic_create(c, topic, &opts, NULL);
+
+		if (st != RRC_OK) {
+			rr_clock_sleep_ms(50);
+		}
+	}
+
+	rrc_close(c);
+	CHECK(st == RRC_OK);
+	return 0;
+}
+
+/* list-groups on a healthy cluster: three groups, each with a leader and its members. */
+static int groups_phase(void)
+{
+	int code = -1;
+
+	CHECK(make_group("billing", "invoices") == 0);
+
+	for (int t = 0; t < 150 && code != 0; t++) {
+		code = run("admin", tc_ports[1], "list-groups");
+
+		if (code != 0) {
+			rr_clock_sleep_ms(100);
+		}
+	}
+
+	CHECK(code == 0);
+	CHECK(output_has("group cluster: leader 127.0.0.1:") && output_has("group default: leader"));
+	CHECK(output_has("group billing: leader 127.0.0.1:") && output_has(", 1 topic, txlog "));
+	CHECK(output_has("  ADDRESS") && output_has("  127.0.0.1:") && !output_has("degraded"));
+	CHECK(run_short("admin", tc_ports[2], "list-groups") == 0 && output_has("group billing"));
+	CHECK(run("user", tc_ports[0], "list-groups") == 3 && output_has("denied"));
+	return 0;
+}
+
+/* A stopped voter makes every group degraded, and list-groups exits 1. */
+static int degraded_phase(void)
+{
+	int asker = tc_cluster_leader();
+	int victim = -1;
+	int code = -1;
+
+	CHECK(asker >= 0);
+	CHECK(run("admin", tc_ports[asker], "list-nodes") == 0);
+
+	for (int i = 0; i < TC_NODES && victim < 0; i++) {
+		if (i != asker && row_has(i, " yes ")) {
+			victim = i;
+		}
+	}
+
+	CHECK(victim >= 0);
+
+	/* The data groups follow the members that membership() left: wait until each has them all. */
+	int members = output_count("\n127.0.0.1:");
+
+	for (int t = 0; t < 150 && output_count("\n  127.0.0.1:") != 3 * members; t++) {
+		rr_clock_sleep_ms(100);
+		CHECK(run("admin", tc_ports[asker], "list-groups") == 0);
+	}
+
+	CHECK(members >= 2 && output_count("\n  127.0.0.1:") == 3 * members);
+	tc_stop_node(victim);
+
+	for (int t = 0; t < 300 && code != 1; t++) {
+		code = run("admin", tc_ports[asker], "list-groups");
+
+		if (code != 1) {
+			rr_clock_sleep_ms(100);
+		}
+	}
+
+	CHECK(code == 1 && output_has("group cluster:") && output_has(", degraded"));
+	return 0;
+}
+
 /* 0 when node commits the list of slots[] with the digest the tool would send and gets MISMATCH. */
 static int holds_nothing(int node, const int *slots, int count)
 {
@@ -676,6 +798,11 @@ int main(void)
 		CHECK(run_plain("--version") == 0 && output_has("rr_cluster "));
 		CHECK(run_plain("-v") == 0 && output_has("rr_cluster "));
 		CHECK(run_plain("list-nodes --help") == 0);
+		CHECK(run_plain("list-groups --help") == 0 && output_has("list-groups lists the groups"));
+		CHECK(run_plain("list-groups extra") == 2);
+		CHECK(run_plain("list-groups --node=127.0.0.1:7") == 2 && output_has("Usage:"));
+		CHECK(run_plain("list-groups --voters=3") == 2);
+		CHECK(run_plain("list-groups --host 127.0.0.1") == 2);
 		CHECK(run_plain("") == 2);
 		CHECK(run_plain("nonsense") == 2);
 		CHECK(run_plain("list-nodes --bogus") == 2);
@@ -758,11 +885,19 @@ int main(void)
 		CHECK(!output_has("unknown") && !output_has("unhealthy"));
 		CHECK(run_short("admin", tc_ports[1], "list-nodes") == 0 && output_has("follower"));
 		CHECK(run("user", tc_ports[0], "list-nodes") == 3);
+		rc = groups_phase();
+	}
+
+	if (rc == 0) {
 		rc = resolve_txn();
 	}
 
 	if (rc == 0) {
 		rc = membership();
+	}
+
+	if (rc == 0) {
+		rc = degraded_phase();
 	}
 
 	tc_stop();

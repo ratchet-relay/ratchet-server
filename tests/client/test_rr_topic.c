@@ -815,6 +815,10 @@ static int test_group(void)
 
 	CHECK(run_err("admin", port, "create-topic --group=billing g1", out, sizeof(out)) == 1);
 	CHECK(strstr(out, "no group billing") != NULL);
+	CHECK(run_err("admin", port, "create-topic --group=cluster g1", out, sizeof(out)) == 1);
+	CHECK(strstr(out, "the cluster group holds no topics") != NULL);
+	CHECK(run_err("admin", port, "create-topic --create-group=cluster g1", out, sizeof(out)) == 1);
+	CHECK(strstr(out, "the cluster group holds no topics") != NULL);
 	CHECK(set_max_groups(1) == 0);
 	CHECK(run_err("admin", port, "create-topic --create-group=billing g1", out, sizeof(out)) == 1);
 	CHECK(strstr(out, "max_groups = 1") != NULL);

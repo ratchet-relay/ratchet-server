@@ -25,6 +25,7 @@ static int active_nodes = TC_NODES;
 static char root[128];
 static rr_mutex_t state_mu;
 static atomic_bool stopping;
+static atomic_bool node_stopping[ALL_NODES];
 static rrt_ca_t pki_ca;
 static bool pki_ready;
 
@@ -193,7 +194,7 @@ static void *run_main(void *arg)
 	uint64_t found_us = 0;
 	rr_status_t st = RR_OK;
 
-	while (st == RR_OK && !atomic_load(&stopping)) {
+	while (st == RR_OK && !atomic_load(&stopping) && !atomic_load(&node_stopping[i])) {
 		rr_mutex_lock(&state_mu);
 		st = rr_server_tick(tc_srv[i]);
 
@@ -220,6 +221,7 @@ static int start_nodes(int count)
 	for (int i = 0; i < count; i++) {
 		tc_ports[i] = tc_free_port();
 		slot_index[i] = i;
+		atomic_store(&node_stopping[i], false);
 
 		if (issue_node(i) != 0) {
 			return 1;
@@ -300,6 +302,7 @@ int tc_start_joiner(void)
 	int i = TC_NODES;
 
 	slot_index[i] = i;
+	atomic_store(&node_stopping[i], false);
 	tc_ports[i] = tc_free_port();
 
 	if (issue_node(i) != 0) {
@@ -340,6 +343,29 @@ void tc_stop(void)
 	}
 
 	rr_mutex_destroy(&state_mu);
+}
+
+void tc_stop_node(int i)
+{
+	if (i < 0 || i >= ALL_NODES) {
+		return;
+	}
+
+	rr_mutex_lock(&state_mu);
+
+	if (tc_srv[i] == NULL) {
+		rr_mutex_unlock(&state_mu);
+		return;
+	}
+
+	atomic_store(&node_stopping[i], true);
+	rr_server_stop(tc_srv[i]);
+	rr_mutex_unlock(&state_mu);
+	rr_thread_join(&threads[i], NULL);
+	rr_mutex_lock(&state_mu);
+	rr_server_destroy(tc_srv[i]);
+	tc_srv[i] = NULL;
+	rr_mutex_unlock(&state_mu);
 }
 
 int tc_leader(void)

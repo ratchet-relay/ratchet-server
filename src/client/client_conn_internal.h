@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "ratchet/client/rr_client.h"
+#include "ratchet/net/client_frame.h"
 #include "ratchet/net/protocol.h"
 #include "ratchet/platform/socket.h"
 
@@ -59,5 +60,8 @@ rrc_status_t rrci_link_recv(rrc_conn_t *c, uint8_t *type, uint8_t *body, size_t 
  */
 rrc_status_t rrci_request(rrc_conn_t *c, uint8_t type, const uint8_t *body, size_t len,
                           uint8_t reply_type, uint8_t *reply, size_t cap, size_t *reply_len);
+
+/* A NODE_LIST_OK or GROUP_INFO member row as the public node row. */
+void rrci_node_copy(const rr_net_node_row_t *r, rrc_node_t *out);
 
 #endif

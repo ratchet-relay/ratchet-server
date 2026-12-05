@@ -759,6 +759,96 @@ static int test_health(void)
 	return 0;
 }
 
+/* Every node lists the same groups, each with one leader that is a voter of the group. */
+static int check_groups(const rrc_group_t *g, size_t count)
+{
+	CHECK(count == 3);
+	CHECK(strcmp(g[0].name, RRC_GROUP_CLUSTER_NAME) == 0 && g[0].is_cluster && !g[0].is_default);
+	CHECK(strcmp(g[1].name, RRC_GROUP_DEFAULT_NAME) == 0 && g[1].is_default && !g[1].is_cluster);
+	CHECK(strcmp(g[2].name, "billing") == 0 && !g[2].is_cluster && !g[2].is_default);
+	CHECK(g[0].topic_count == 0 && g[2].topic_count == 1);
+
+	for (size_t i = 0; i < count; i++) {
+		int leaders = 0;
+		int selves = 0;
+
+		CHECK(g[i].hosted && !g[i].degraded && g[i].txlog_bytes > 0);
+		CHECK(g[i].zone[0] == '\0' && g[i].tag_count == 0);
+		CHECK(g[i].member_count == TC_NODES && g[i].members != NULL);
+
+		for (size_t k = 0; k < g[i].member_count; k++) {
+			const rrc_node_t *m = &g[i].members[k];
+
+			CHECK(m->voting && m->state == RRC_HEALTH_OK);
+			leaders += m->leader;
+			selves += m->self;
+
+			if (m->leader) {
+				CHECK(m->id == g[i].leader_id && m->port == g[i].leader_port);
+				CHECK(strcmp(m->host, g[i].leader_host) == 0);
+			}
+		}
+
+		CHECK(leaders == 1 && selves == 1);
+	}
+
+	return 0;
+}
+
+static int test_group_list(void)
+{
+	rrc_options_t o = options(tc_ports[0], "admin");
+	rrc_conn_t *c = NULL;
+	rrc_group_t *groups = NULL;
+	size_t count = 0;
+	rrc_topic_options_t topic = {.group = "billing", .create_group = 1};
+
+	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(create_until_ok(c, "invoices", &topic, NULL) == 0);
+	CHECK(rrc_group_list(NULL, &groups, &count) == RRC_ERR_ARG);
+	CHECK(rrc_group_list(c, NULL, &count) == RRC_ERR_ARG);
+	CHECK(rrc_group_list(c, &groups, NULL) == RRC_ERR_ARG);
+	rrc_group_free(NULL, 3);
+	rrc_close(c);
+
+	o = options(tc_ports[0], "user");
+	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_group_list(c, &groups, &count) == RRC_ERR_SERVER);
+	CHECK(rrc_last_server_error(c) == RRC_SRV_DENIED && groups == NULL);
+	rrc_close(c);
+
+	/* The new group elects and its members report: poll until every group is whole. */
+	for (int n = 0; n < TC_NODES; n++) {
+		int healthy = 0;
+
+		o = options(tc_ports[n], "admin");
+		CHECK(rrc_connect(&o, &c) == RRC_OK);
+
+		for (int t = 0; t < 150 && !healthy; t++) {
+			CHECK(rrc_group_list(c, &groups, &count) == RRC_OK);
+			healthy = 1;
+
+			for (size_t i = 0; i < count; i++) {
+				healthy &= !groups[i].degraded && groups[i].member_count == TC_NODES;
+			}
+
+			if (!healthy) {
+				rrc_group_free(groups, count);
+				groups = NULL;
+				rr_clock_sleep_ms(100);
+			}
+		}
+
+		CHECK(groups != NULL && check_groups(groups, count) == 0);
+		CHECK(groups[0].leader_port == tc_ports[tc_cluster_leader()]);
+		rrc_group_free(groups, count);
+		groups = NULL;
+		rrc_close(c);
+	}
+
+	return 0;
+}
+
 int main(void)
 {
 	int rc;
@@ -820,6 +910,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_health();
+	}
+
+	if (rc == 0) {
+		rc = test_group_list();
 	}
 
 	tc_stop();

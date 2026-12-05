@@ -7,6 +7,7 @@ add_library(rr_client SHARED
 	client_found.c
 	client_found_join.c
 	client_found_wait.c
+	client_group.c
 	client_health.c
 	client_member.c
 	client_node.c
@@ -26,6 +27,7 @@ add_library(rr_client SHARED
 	../net/client_drop_frame.c
 	../net/client_ext_frame.c
 	../net/client_found_frame.c
+	../net/client_group_frame.c
 	../net/client_settings_frame.c
 	../net/client_txn_frame.c
 	../net/frame.c)

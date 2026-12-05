@@ -25,6 +25,20 @@ _Static_assert(RRC_SETTING_MAX_FRAME_BYTES == RR_NET_SETTING_MAX_FRAME_BYTES &&
                    RRC_SETTING_MAX_GROUPS == RR_NET_SETTING_MAX_GROUPS,
                "the public setting keys are the wire keys");
 
+void rrci_node_copy(const rr_net_node_row_t *r, rrc_node_t *out)
+{
+	out->id = r->id;
+	out->voting = (r->flags & RR_NET_NODE_VOTING) != 0;
+	out->leader = (r->flags & RR_NET_NODE_LEADER) != 0;
+	out->self = (r->flags & RR_NET_NODE_SELF) != 0;
+	out->read_only = (r->flags & RR_NET_NODE_READ_ONLY) != 0;
+	out->state = r->state;
+	out->reasons = r->reasons;
+	out->report_age_ms = r->age_ms;
+	out->port = r->port;
+	memcpy(out->host, r->host, sizeof(out->host));
+}
+
 static rrc_status_t list_request(rrc_conn_t *c, rr_net_node_list_ok_t *ok)
 {
 	uint8_t body[RR_NET_NODE_LIST_BYTES];
@@ -102,18 +116,7 @@ rrc_status_t rrc_node_list(rrc_conn_t *c, rrc_node_t **nodes, size_t *count)
 	}
 
 	for (uint32_t i = 0; i < ok.count; i++) {
-		const rr_net_node_row_t *r = &ok.rows[i];
-
-		out[i].id = r->id;
-		out[i].voting = (r->flags & RR_NET_NODE_VOTING) != 0;
-		out[i].leader = (r->flags & RR_NET_NODE_LEADER) != 0;
-		out[i].self = (r->flags & RR_NET_NODE_SELF) != 0;
-		out[i].read_only = (r->flags & RR_NET_NODE_READ_ONLY) != 0;
-		out[i].state = r->state;
-		out[i].reasons = r->reasons;
-		out[i].report_age_ms = r->age_ms;
-		out[i].port = r->port;
-		memcpy(out[i].host, r->host, sizeof(out[i].host));
+		rrci_node_copy(&ok.rows[i], &out[i]);
 	}
 
 	*nodes = out;

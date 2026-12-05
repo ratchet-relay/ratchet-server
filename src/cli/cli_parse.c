@@ -1,4 +1,5 @@
 #include <ctype.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -101,4 +102,20 @@ int cli_parse_duration_ms(const char *s, uint64_t *out)
 	}
 
 	return -1;
+}
+
+void cli_format_size(uint64_t v, char *out, size_t cap)
+{
+	static const char *const units[] = {"TB", "GB", "MB", "KB"};
+
+	for (unsigned i = 0; i < 4; i++) {
+		uint64_t step = (uint64_t) 1 << (10u * (4u - i));
+
+		if (v >= step && v % step == 0) {
+			snprintf(out, cap, "%llu%s", (unsigned long long) (v / step), units[i]);
+			return;
+		}
+	}
+
+	snprintf(out, cap, "%llu", (unsigned long long) v);
 }

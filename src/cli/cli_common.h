@@ -95,6 +95,9 @@ int cli_parse_u64(const char *s, uint64_t *out);
 /* A decimal number with an optional KB, MB, GB or TB suffix (steps of 1,024), as in rr.conf. */
 int cli_parse_size(const char *s, uint64_t *out);
 
+/* The largest unit that divides v exactly, so the text parses back to the same number. */
+void cli_format_size(uint64_t v, char *out, size_t cap);
+
 /* A decimal number with the unit ms, s, m, h or d. A bare 0 needs no unit. The result is in ms. */
 int cli_parse_duration_ms(const char *s, uint64_t *out);
 

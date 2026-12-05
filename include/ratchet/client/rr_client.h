@@ -405,6 +405,49 @@ rrc_status_t rrc_node_list(rrc_conn_t *conn, rrc_node_t **nodes, size_t *count);
 /* Safe with NULL. */
 void rrc_node_free(rrc_node_t *nodes);
 
+/* The names of the two groups that every cluster has. No topic is in the cluster group. */
+#define RRC_GROUP_CLUSTER_NAME "cluster"
+#define RRC_GROUP_DEFAULT_NAME "default"
+
+/* Placement filters of a group: empty until a later release sets them. */
+#define RRC_ZONE_MAX 64u
+#define RRC_TAGS_MAX 8u
+#define RRC_TAG_MAX 32u
+
+typedef struct rrc_group {
+	char name[RRC_TOPIC_NAME_MAX + 1];
+	int is_cluster; /* holds the membership and the topic table, and no topic */
+	int is_default;
+	/* A voter is unhealthy or has no recent report, or no leader is known. */
+	int degraded;
+	/* The node that answered runs this group. When it does not, the members are not known. */
+	int hosted;
+	int32_t leader_id;                       /* 0 when unknown */
+	uint16_t leader_port;                    /* 0 when unknown */
+	char leader_host[RRC_NODE_HOST_MAX + 1]; /* "" when unknown */
+	uint32_t topic_count;                    /* 0 for the cluster group */
+	/* On the node that answered, an upper bound: its log files times txlog_file_bytes. */
+	uint64_t txlog_bytes;
+	char zone[RRC_ZONE_MAX + 1];
+	size_t tag_count;
+	char tags[RRC_TAGS_MAX][RRC_TAG_MAX + 1];
+	size_t member_count;
+	/* The leader field marks the leader of this group. NULL when member_count is 0. */
+	rrc_node_t *members;
+} rrc_group_t;
+
+/*
+ * The groups of the cluster as the node of this connection knows them: the cluster group first,
+ * then the default group, then the others in the order they were made. Any node answers: the
+ * request is not redirected. Needs monitor or admin on "*". On success *groups is an array of
+ * *count entries (at least 2) that rrc_group_free releases. A list that changes length during the
+ * read is read again: RRC_ERR_SERVER with RRC_SRV_BUSY when it keeps changing.
+ */
+rrc_status_t rrc_group_list(rrc_conn_t *conn, rrc_group_t **groups, size_t *count);
+
+/* Safe with NULL. count is the count that rrc_group_list gave. */
+void rrc_group_free(rrc_group_t *groups, size_t count);
+
 /*
  * Membership changes. Each needs admin on "*" and is redirected to the leader. RRC_OK means the
  * leader accepted the change, not that it is applied: read rrc_node_list to see the result.

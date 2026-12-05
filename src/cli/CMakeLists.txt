@@ -14,7 +14,7 @@ target_link_libraries(rr_acl PRIVATE rr_cli_common)
 add_executable(rr_health rr_health.c)
 target_link_libraries(rr_health PRIVATE rr_cli_common)
 
-add_executable(rr_cluster rr_cluster.c rr_cluster_txn.c)
+add_executable(rr_cluster rr_cluster.c rr_cluster_groups.c rr_cluster_txn.c)
 target_link_libraries(rr_cluster PRIVATE rr_cli_common)
 
 add_executable(rr_protobuf_tool rr_protobuf.c rr_protobuf_change.c rr_protobuf_list.c rr_protobuf_register.c rr_protobuf_show.c)
