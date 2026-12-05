@@ -37,6 +37,7 @@ add_library(rr_server STATIC
 	server_member.c
 	server_member_follow.c
 	server_member_frame.c
+	server_leader_frame.c
 	server_net.c
 	server_ops.c
 	server_pidfile.c

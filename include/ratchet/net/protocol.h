@@ -236,7 +236,18 @@
  *                    name, zone, then per tag a length (1, 1 to RR_NET_TAG_MAX) and its bytes, then
  *                    member count rows in the NODE_LIST_OK row layout, where bit 1 marks the leader
  *                    of this group. An index past the end has no name, tags or rows. Degraded: a
- *                    voter is unhealthy or has no recent report, or no leader is known.
+ *                    voter is unhealthy or has no recent report, or no leader is known. Bit 4: the
+ *                    answering node leads the group and a leader transfer runs.
+ *   LEADER_TRANSFER: request id (4), port (2), host length (1), group name length (1, 1 to 255),
+ *                    host, group name. Port 0 with no host lets the leader pick the target: the
+ *                    voter with an ok report and the highest log index, ties by the lowest id.
+ *                    Admin on "*". It goes to the leader of the named group ("cluster" included):
+ *                    another node answers REDIRECT. The target must be a voter of the group with an
+ *                    ok report that holds every committed entry. The leader refuses proposals to
+ *                    the group while the transfer runs, at most one election timeout.
+ *   LEADER_TRANSFER_OK: request id (4), target node id (4), term (8, of the leader that started
+ *                    the transfer). Sent when the transfer has started: GROUP_LIST shows the result.
+ *                    A target that already leads gets its own id at once.
  *   FOUND_PREPARE:   request id (4), voter count (1: 2 to node count), node count (1: 3 to 16), the cluster
  *                    settings block, then per node
  *                    port (2), host length (1), host (as in MEMBER_ADD). The first voter count nodes
@@ -337,6 +348,10 @@
 #define RR_NET_GROUP_DEFAULT 2u
 #define RR_NET_GROUP_DEGRADED 4u
 #define RR_NET_GROUP_HOSTED 8u
+#define RR_NET_GROUP_TRANSFER 16u
+
+#define RR_NET_LEADER_TRANSFER_FIXED 8u
+#define RR_NET_LEADER_TRANSFER_OK_BYTES 16u
 
 /*
  * FOUND frames. The tool sends them to every named node. The node limit equals the largest group
@@ -564,7 +579,9 @@ typedef enum rr_net_frame_type {
 	RR_NET_FRAME_SETTING_SET = 71,     /* request: change one cluster-wide setting */
 	RR_NET_FRAME_SETTING_OK = 72,      /* the reply to SETTING_SET */
 	RR_NET_FRAME_GROUP_LIST = 73,      /* request: read one group by index */
-	RR_NET_FRAME_GROUP_INFO = 74       /* the reply to GROUP_LIST */
+	RR_NET_FRAME_GROUP_INFO = 74,      /* the reply to GROUP_LIST */
+	RR_NET_FRAME_LEADER_TRANSFER = 75, /* request: move the leader of a group to a voter */
+	RR_NET_FRAME_LEADER_TRANSFER_OK = 76 /* the transfer started */
 } rr_net_frame_type_t;
 
 /* Codes of an ERROR frame. Codes marked retry may succeed when the client tries again. */
@@ -607,7 +624,9 @@ typedef enum rr_net_error_code {
 	RR_NET_ERR_MIN_VOTERS_FLOOR = 36,   /* the removal would leave fewer voters than min_voters */
 	RR_NET_ERR_MIN_VOTERS_ABOVE = 37,   /* min_voters above the voters: add-node first */
 	RR_NET_ERR_TXN_GROUPS = 38,         /* the topics of a transaction are in two groups */
-	RR_NET_ERR_GROUP_EXISTS = 39        /* TOPIC_CREATE with NEW_GROUP: the group name is taken */
+	RR_NET_ERR_GROUP_EXISTS = 39,       /* TOPIC_CREATE with NEW_GROUP: the group name is taken */
+	RR_NET_ERR_NOT_VOTER = 40,          /* the node is a member of the group without a vote */
+	RR_NET_ERR_NO_CANDIDATE = 41        /* no other voter is healthy and caught up */
 } rr_net_error_code_t;
 
 #endif

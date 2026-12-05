@@ -1024,6 +1024,9 @@ static void dispatch(struct rr_server *srv, client_req_t *req)
 		case RR_NET_FRAME_MEMBER_REMOVE:
 			rr_srvmember_handle(srv, req);
 			break;
+		case RR_NET_FRAME_LEADER_TRANSFER:
+			rr_srvleader_handle(srv, req);
+			break;
 		case RR_NET_FRAME_SETTING_SET:
 			rr_srvsetting_handle(srv, req);
 			break;

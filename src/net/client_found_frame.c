@@ -1,30 +1,10 @@
 #include <stdbool.h>
 #include <string.h>
 
+#include "net_address_internal.h"
 #include "ratchet/core/endian.h"
 #include "ratchet/format/crc32c.h"
 #include "ratchet/net/client_frame.h"
-
-static bool host_char_ok(char ch)
-{
-	return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
-	       ch == '.' || ch == '-' || ch == ':' || ch == '_';
-}
-
-static bool address_valid(const char *host, size_t host_len, uint16_t port)
-{
-	if (port == 0 || host_len == 0 || host_len > RR_NET_HOST_MAX) {
-		return false;
-	}
-
-	for (size_t i = 0; i < host_len; i++) {
-		if (!host_char_ok(host[i])) {
-			return false;
-		}
-	}
-
-	return true;
-}
 
 /* The counts and the addresses of m, with no address twice. */
 static bool list_valid(const rr_net_found_prepare_t *m)
@@ -37,7 +17,7 @@ static bool list_valid(const rr_net_found_prepare_t *m)
 	for (size_t i = 0; i < m->count; i++) {
 		size_t len = strnlen(m->nodes[i].host, sizeof(m->nodes[i].host));
 
-		if (!address_valid(m->nodes[i].host, len, m->nodes[i].port)) {
+		if (!rr_net_member_address_valid(m->nodes[i].host, len, m->nodes[i].port)) {
 			return false;
 		}
 

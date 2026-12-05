@@ -84,6 +84,10 @@ static void fill_hosted(struct rr_server *srv, const rr_server_group_t *g, rr_ne
 	if (degraded) {
 		r->flags |= RR_NET_GROUP_DEGRADED;
 	}
+
+	if (rr_consensus_is_leader(g->consensus) && rr_consensus_transfer_target(g->consensus) >= 0) {
+		r->flags |= RR_NET_GROUP_TRANSFER;
+	}
 }
 
 static void fill(struct rr_server *srv, const rr_net_group_list_t *m, rr_net_group_info_t *r)

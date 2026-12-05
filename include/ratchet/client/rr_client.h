@@ -73,7 +73,9 @@ typedef enum rrc_server_error {
 	RRC_SRV_MIN_VOTERS_FLOOR = 36,   /* the removal would leave fewer voters than min_voters */
 	RRC_SRV_MIN_VOTERS_ABOVE = 37,   /* min_voters above the voters: add-node first */
 	RRC_SRV_TXN_GROUPS = 38,         /* the topics of a transaction are in two groups */
-	RRC_SRV_GROUP_EXISTS = 39        /* the name of a new group is taken */
+	RRC_SRV_GROUP_EXISTS = 39,       /* the name of a new group is taken */
+	RRC_SRV_NOT_VOTER = 40,          /* the node is a member of the group without a vote */
+	RRC_SRV_NO_CANDIDATE = 41        /* no other voter of the group is healthy and caught up */
 } rrc_server_error_t;
 
 typedef struct rrc_conn rrc_conn_t;
@@ -420,6 +422,8 @@ typedef struct rrc_group {
 	int is_default;
 	/* A voter is unhealthy or has no recent report, or no leader is known. */
 	int degraded;
+	/* The node that answered leads the group and moves the leader to another voter. */
+	int transferring;
 	/* The node that answered runs this group. When it does not, the members are not known. */
 	int hosted;
 	int32_t leader_id;                       /* 0 when unknown */
@@ -450,6 +454,15 @@ rrc_status_t rrc_group_list(rrc_conn_t *conn, rrc_group_t **groups, size_t *coun
 void rrc_group_free(rrc_group_t *groups);
 
 /*
+ * After rrc_leader_transfer, on the same connection: wait until the transfer is over, as the node
+ * that started it sees it. RRC_OK when node_id leads, or when no transfer runs and *leader_id is the
+ * leader (the transfer timed out, or another voter won). RRC_ERR_TIMEOUT after timeout_ms with
+ * *leader_id the last leader seen, 0 when unknown. Needs monitor or admin on "*".
+ */
+rrc_status_t rrc_group_wait_leader(rrc_conn_t *conn, const char *group, int32_t node_id,
+                                   uint32_t timeout_ms, int32_t *leader_id);
+
+/*
  * Membership changes. Each needs admin on "*" and is redirected to the leader. RRC_OK means the
  * leader accepted the change, not that it is applied: read rrc_node_list to see the result.
  * Server errors: RRC_SRV_BUSY (a change is in progress: retry), RRC_SRV_MEMBER_EXISTS,
@@ -470,6 +483,25 @@ rrc_status_t rrc_node_add(rrc_conn_t *conn, const char *host, uint16_t port, int
                           int32_t *node_id);
 rrc_status_t rrc_node_promote(rrc_conn_t *conn, const char *host, uint16_t port, int32_t *node_id);
 rrc_status_t rrc_node_drop(rrc_conn_t *conn, const char *host, uint16_t port, int32_t *node_id);
+
+typedef struct rrc_leader_transfer {
+	int32_t node_id; /* the voter that takes over */
+	uint64_t term;   /* the term of the leader that started the transfer */
+} rrc_leader_transfer_t;
+
+/*
+ * Move the leader of a group (RRC_GROUP_CLUSTER_NAME included) to the voter at host:port, or with
+ * host NULL and port 0 to the voter that the leader picks: an ok report and the most log, ties by
+ * the lowest id. Needs admin on "*" and is redirected to the leader of the group. RRC_OK means the
+ * transfer started: rrc_group_list shows the new leader, and the group has the transfer flag while
+ * it runs. The group takes no publish during the transfer, at most one election timeout. A target
+ * that already leads gives RRC_OK with its own id. out may be NULL. Server errors:
+ * RRC_SRV_NOT_FOUND (no such group), RRC_SRV_NOT_MEMBER, RRC_SRV_NOT_VOTER, RRC_SRV_NOT_CAUGHT_UP
+ * (no ok report, or it lacks committed entries), RRC_SRV_NO_CANDIDATE, RRC_SRV_BUSY (a transfer
+ * runs: retry).
+ */
+rrc_status_t rrc_leader_transfer(rrc_conn_t *conn, const char *group, const char *host,
+                                 uint16_t port, rrc_leader_transfer_t *out);
 
 /*
  * The settings that every node of a cluster shares. A cluster takes them at founding and always

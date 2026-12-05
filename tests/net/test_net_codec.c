@@ -677,12 +677,13 @@ static int test_client_frames(void)
 	      !rr_net_frame_is_aux(RR_NET_FRAME_NODE_HEALTH + 1));
 	rr_put_le32(hdr + 8, 0);
 
-	for (uint8_t type = RR_NET_FRAME_CLIENT_HELLO; type <= RR_NET_FRAME_GROUP_INFO; type++) {
+	for (uint8_t type = RR_NET_FRAME_CLIENT_HELLO; type <= RR_NET_FRAME_LEADER_TRANSFER_OK;
+	     type++) {
 		hdr[1] = type;
 		CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_OK && fh.type == type);
 	}
 
-	hdr[1] = RR_NET_FRAME_GROUP_INFO + 1;
+	hdr[1] = RR_NET_FRAME_LEADER_TRANSFER_OK + 1;
 	CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_ERR_CORRUPT);
 
 	static uint8_t big[RR_NET_ACL_CHANGE_MAX];
@@ -1793,7 +1794,7 @@ static int test_group_frames(void)
 
 	/* Each count, length and the reserved field are checked on decode. */
 	const size_t bytes[] = {36, 37, 38, 39, 40, 42};
-	const uint8_t bad[] = {16, RR_NET_NODES_MAX + 1u, RR_NET_TAGS_MAX + 1u, RR_NET_ZONE_MAX + 1u, 0,
+	const uint8_t bad[] = {32, RR_NET_NODES_MAX + 1u, RR_NET_TAGS_MAX + 1u, RR_NET_ZONE_MAX + 1u, 0,
 	                       1};
 
 	for (size_t i = 0; i < sizeof(bytes) / sizeof(bytes[0]); i++) {
@@ -1828,7 +1829,7 @@ static int test_group_frames(void)
 	CHECK(rr_net_group_info_decode(b, len, &m2) == RR_OK && m2.count == 2 && m2.name[0] == '\0');
 
 	full_group(&m);
-	m.flags = 16;
+	m.flags = 32;
 	CHECK(rr_net_group_info_encode(&m, b, &len) == RR_ERR_INVALID);
 	full_group(&m);
 	m.member_count = RR_NET_NODES_MAX + 1u;
@@ -2186,6 +2187,82 @@ static int test_found_frames(void)
 	return 0;
 }
 
+static int test_leader_frames(void)
+{
+	static uint8_t b[RR_NET_LEADER_TRANSFER_FIXED + RR_NET_HOST_MAX + RR_NET_TOPIC_NAME_BYTES + 1];
+	rr_net_leader_transfer_t m = {
+	    .request_id = 9, .port = 7443, .host = "n2.example", .group = "billing"};
+	rr_net_leader_transfer_t m2;
+	size_t len = 0;
+
+	CHECK(rr_net_leader_transfer_encode(&m, b, &len) == RR_OK);
+	CHECK(len == RR_NET_LEADER_TRANSFER_FIXED + strlen(m.host) + strlen(m.group));
+	CHECK(rr_net_leader_transfer_decode(b, len, &m2) == RR_OK && m2.request_id == 9);
+	CHECK(m2.port == 7443 && strcmp(m2.host, "n2.example") == 0 &&
+	      strcmp(m2.group, "billing") == 0);
+
+	for (size_t n = 0; n < len; n++) {
+		CHECK(rr_net_leader_transfer_decode(b, n, &m2) == RR_ERR_CORRUPT);
+	}
+
+	b[len] = 'x';
+	CHECK(rr_net_leader_transfer_decode(b, len + 1, &m2) == RR_ERR_CORRUPT);
+	b[RR_NET_LEADER_TRANSFER_FIXED + strlen(m.host)] = '\0';
+	CHECK(rr_net_leader_transfer_decode(b, len, &m2) == RR_ERR_CORRUPT);
+	b[RR_NET_LEADER_TRANSFER_FIXED] = ' ';
+	CHECK(rr_net_leader_transfer_decode(b, len, &m2) == RR_ERR_CORRUPT);
+
+	/* No node: port 0 and no host. A port without a host, or a host without one, is refused. */
+	memset(m.host, 0, sizeof(m.host));
+	m.port = 0;
+	CHECK(rr_net_leader_transfer_encode(&m, b, &len) == RR_OK && len == 15);
+	CHECK(rr_net_leader_transfer_decode(b, len, &m2) == RR_OK && m2.port == 0 &&
+	      m2.host[0] == '\0');
+	rr_put_le16(b + 4, 7);
+	CHECK(rr_net_leader_transfer_decode(b, len, &m2) == RR_ERR_CORRUPT);
+	m.port = 7;
+	CHECK(rr_net_leader_transfer_encode(&m, b, &len) == RR_ERR_INVALID);
+	m.port = 0;
+	snprintf(m.host, sizeof(m.host), "n2");
+	CHECK(rr_net_leader_transfer_encode(&m, b, &len) == RR_ERR_INVALID);
+
+	/* The longest host and group, and the group empty or one byte too long. */
+	memset(m.host, 'h', RR_NET_HOST_MAX);
+	memset(m.group, 'g', RR_NET_TOPIC_NAME_BYTES);
+	m.port = 1;
+	CHECK(rr_net_leader_transfer_encode(&m, b, &len) == RR_OK);
+	CHECK(len == sizeof(b) - 1 && rr_net_leader_transfer_decode(b, len, &m2) == RR_OK);
+	b[6] = RR_NET_HOST_MAX + 1;
+	CHECK(rr_net_leader_transfer_decode(b, len, &m2) == RR_ERR_CORRUPT);
+	m.group[0] = '\0';
+	CHECK(rr_net_leader_transfer_encode(&m, b, &len) == RR_ERR_INVALID);
+
+	rr_net_leader_transfer_ok_t ok = {5, 3, 1ull << 40};
+	rr_net_leader_transfer_ok_t ok2;
+	uint8_t ob[RR_NET_LEADER_TRANSFER_OK_BYTES];
+
+	rr_net_leader_transfer_ok_encode(&ok, ob);
+	CHECK(rr_net_leader_transfer_ok_decode(ob, sizeof(ob), &ok2) == RR_OK);
+	CHECK(ok2.request_id == 5 && ok2.node_id == 3 && ok2.term == (1ull << 40));
+	CHECK(rr_net_leader_transfer_ok_decode(ob, sizeof(ob) - 1, &ok2) == RR_ERR_CORRUPT);
+	rr_put_le32(ob + 4, 0);
+	CHECK(rr_net_leader_transfer_ok_decode(ob, sizeof(ob), &ok2) == RR_ERR_CORRUPT);
+	rr_put_le32(ob + 4, 0x80000000u);
+	CHECK(rr_net_leader_transfer_ok_decode(ob, sizeof(ob), &ok2) == RR_ERR_CORRUPT);
+
+	/* GROUP_INFO carries the transfer flag. */
+	static uint8_t gb[RR_NET_GROUP_INFO_MAX];
+	static rr_net_group_info_t g;
+	static rr_net_group_info_t g2;
+
+	g.count = 2;
+	g.flags = RR_NET_GROUP_HOSTED | RR_NET_GROUP_TRANSFER;
+	snprintf(g.name, sizeof(g.name), "default");
+	CHECK(rr_net_group_info_encode(&g, gb, &len) == RR_OK);
+	CHECK(rr_net_group_info_decode(gb, len, &g2) == RR_OK && g2.flags == g.flags);
+	return 0;
+}
+
 static int test_member_frames(void)
 {
 	uint8_t b[RR_NET_MEMBER_ADD_FIXED + RR_NET_HOST_MAX + 1];
@@ -2431,10 +2508,10 @@ int main(void)
 	    test_node_list_frames() != 0 || test_group_frames() != 0 || test_ext_loaded() != 0 ||
 	    test_client_frames() != 0 || test_publish_frames() != 0 || test_consume_frames() != 0 ||
 	    test_vote() != 0 || test_append() != 0 || test_snapshot_msgs() != 0 ||
-	    test_snapshot_rejects() != 0 || test_timeout_now() != 0 || test_truncation() != 0 ||
-	    test_malformed() != 0 || test_entry_length_lies() != 0 || test_encode_rejects() != 0 ||
-	    test_frame() != 0 || test_fragment_frame() != 0 || test_hello() != 0 ||
-	    test_frame_group() != 0) {
+	    test_snapshot_rejects() != 0 || test_timeout_now() != 0 || test_leader_frames() != 0 ||
+	    test_truncation() != 0 || test_malformed() != 0 || test_entry_length_lies() != 0 ||
+	    test_encode_rejects() != 0 || test_frame() != 0 || test_fragment_frame() != 0 ||
+	    test_hello() != 0 || test_frame_group() != 0) {
 		return 1;
 	}
 

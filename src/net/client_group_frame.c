@@ -5,7 +5,8 @@
 #include "ratchet/net/client_frame.h"
 
 #define GROUP_FLAGS                                                                                \
-	(RR_NET_GROUP_CLUSTER | RR_NET_GROUP_DEFAULT | RR_NET_GROUP_DEGRADED | RR_NET_GROUP_HOSTED)
+	(RR_NET_GROUP_CLUSTER | RR_NET_GROUP_DEFAULT | RR_NET_GROUP_DEGRADED | RR_NET_GROUP_HOSTED |   \
+	 RR_NET_GROUP_TRANSFER)
 
 void rr_net_group_list_encode(const rr_net_group_list_t *m, uint8_t out[RR_NET_GROUP_LIST_BYTES])
 {

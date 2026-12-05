@@ -662,6 +662,39 @@ void rr_net_member_ok_encode(uint32_t request_id, int32_t node_id,
 rr_status_t rr_net_member_ok_decode(const uint8_t *body, size_t len, uint32_t *request_id,
                                     int32_t *node_id);
 
+typedef struct rr_net_leader_transfer {
+	uint32_t request_id;
+	uint16_t port; /* 0 with an empty host: the leader picks */
+	char host[RR_NET_HOST_MAX + 1];
+	char group[RR_NET_TOPIC_NAME_BYTES + 1]; /* 1 to 255 bytes */
+} rr_net_leader_transfer_t;
+
+typedef struct rr_net_leader_transfer_ok {
+	uint32_t request_id;
+	int32_t node_id; /* at least 1 */
+	uint64_t term;
+} rr_net_leader_transfer_ok_t;
+
+/*
+ * LEADER_TRANSFER. out has RR_NET_LEADER_TRANSFER_FIXED + RR_NET_HOST_MAX + RR_NET_TOPIC_NAME_BYTES
+ * bytes. RR_ERR_INVALID for an empty or long group name, a port without a host or the other way
+ * round, or a badly spelled host.
+ */
+rr_status_t rr_net_leader_transfer_encode(const rr_net_leader_transfer_t *m, uint8_t *out,
+                                          size_t *len);
+
+/* RR_ERR_CORRUPT for a wrong length, a NUL in the group name or any rule above. */
+rr_status_t rr_net_leader_transfer_decode(const uint8_t *body, size_t len,
+                                          rr_net_leader_transfer_t *out);
+
+/* LEADER_TRANSFER_OK. node_id is at least 1. */
+void rr_net_leader_transfer_ok_encode(const rr_net_leader_transfer_ok_t *m,
+                                      uint8_t out[RR_NET_LEADER_TRANSFER_OK_BYTES]);
+
+/* RR_ERR_CORRUPT for a wrong length or a node id below 1. */
+rr_status_t rr_net_leader_transfer_ok_decode(const uint8_t *body, size_t len,
+                                             rr_net_leader_transfer_ok_t *out);
+
 typedef struct rr_net_found_node {
 	uint16_t port; /* not 0 */
 	char host[RR_NET_HOST_MAX + 1];

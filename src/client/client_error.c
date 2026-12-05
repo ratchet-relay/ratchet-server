@@ -107,6 +107,10 @@ const char *rrc_server_strerror(int code)
 			return "the topics of the transaction are in two groups";
 		case RRC_SRV_GROUP_EXISTS:
 			return "the group exists";
+		case RRC_SRV_NOT_VOTER:
+			return "the node is not a voter of the group";
+		case RRC_SRV_NO_CANDIDATE:
+			return "no other voter of the group is healthy and caught up";
 		default:
 			return "unknown server error";
 	}

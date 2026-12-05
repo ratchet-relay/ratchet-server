@@ -1,15 +1,18 @@
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "client_conn_internal.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/net/client_frame.h"
+#include "ratchet/platform/clock.h"
 
 _Static_assert(RRC_ZONE_MAX == RR_NET_ZONE_MAX && RRC_TAGS_MAX == RR_NET_TAGS_MAX &&
                    RRC_TAG_MAX == RR_NET_TAG_MAX,
                "the public filter limits are the wire limits");
 
 #define LIST_ATTEMPTS 5u
+#define WAIT_POLL_MS 100u
 
 static rrc_status_t read_group(rrc_conn_t *c, uint32_t index, rr_net_group_info_t *out)
 {
@@ -89,6 +92,7 @@ static rrc_status_t copy_group(const rr_net_group_info_t *r, group_block_t *b, s
 	g->is_default = (r->flags & RR_NET_GROUP_DEFAULT) != 0;
 	g->degraded = (r->flags & RR_NET_GROUP_DEGRADED) != 0;
 	g->hosted = (r->flags & RR_NET_GROUP_HOSTED) != 0;
+	g->transferring = (r->flags & RR_NET_GROUP_TRANSFER) != 0;
 	g->leader_id = r->leader;
 	g->topic_count = r->topic_count;
 	g->txlog_bytes = r->txlog_bytes;
@@ -211,4 +215,94 @@ rrc_status_t rrc_group_list(rrc_conn_t *c, rrc_group_t **groups, size_t *count)
 void rrc_group_free(rrc_group_t *groups)
 {
 	rr_free(groups);
+}
+
+/* The index of the named group, or RRC_ERR_SERVER with RRC_SRV_NOT_FOUND. */
+static rrc_status_t find_group(rrc_conn_t *c, const char *name, rr_net_group_info_t *r,
+                               uint32_t *index)
+{
+	rrc_status_t rc = read_group(c, 0, r);
+
+	for (uint32_t i = 0; rc == RRC_OK && i < r->count; i++) {
+		if (i > 0) {
+			rc = read_group(c, i, r);
+		}
+
+		if (rc == RRC_OK && strcmp(r->name, name) == 0) {
+			*index = i;
+			return RRC_OK;
+		}
+	}
+
+	if (rc == RRC_OK) {
+		c->server_error = RRC_SRV_NOT_FOUND;
+		rc = RRC_ERR_SERVER;
+	}
+
+	return rc;
+}
+
+/* The target leads, or no transfer runs and a leader is known. */
+static bool transfer_over(const rr_net_group_info_t *r, int32_t node_id)
+{
+	return r->leader == node_id || (r->leader != 0 && (r->flags & RR_NET_GROUP_TRANSFER) == 0);
+}
+
+static rrc_status_t wait_leader(rrc_conn_t *c, const char *group, int32_t node_id,
+                                uint32_t timeout_ms, rr_net_group_info_t *r, int32_t *leader_id)
+{
+	uint64_t start = 0;
+	uint64_t now = 0;
+	uint32_t index = 0;
+	rrc_status_t rc = find_group(c, group, r, &index);
+
+	if (rr_clock_monotonic_us(&start) != RR_OK) {
+		return RRC_ERR_IO;
+	}
+
+	while (rc == RRC_OK) {
+		*leader_id = r->leader;
+
+		if (transfer_over(r, node_id)) {
+			return RRC_OK;
+		}
+
+		if (rr_clock_monotonic_us(&now) != RR_OK) {
+			return RRC_ERR_IO;
+		}
+
+		if (now - start >= (uint64_t) timeout_ms * 1000ull) {
+			return RRC_ERR_TIMEOUT;
+		}
+
+		rr_clock_sleep_ms(WAIT_POLL_MS);
+		rc = read_group(c, index, r);
+
+		if (rc == RRC_OK && strcmp(r->name, group) != 0) {
+			rc = find_group(c, group, r, &index);
+		}
+	}
+
+	return rc;
+}
+
+rrc_status_t rrc_group_wait_leader(rrc_conn_t *c, const char *group, int32_t node_id,
+                                   uint32_t timeout_ms, int32_t *leader_id)
+{
+	if (c == NULL || group == NULL || group[0] == '\0' || node_id <= 0 || leader_id == NULL) {
+		return RRC_ERR_ARG;
+	}
+
+	rr_net_group_info_t *r = RR_NEW(RR_MEM_CLIENT, rr_net_group_info_t);
+
+	if (r == NULL) {
+		return RRC_ERR_NOMEM;
+	}
+
+	*leader_id = 0;
+
+	rrc_status_t rc = wait_leader(c, group, node_id, timeout_ms, r, leader_id);
+
+	rr_free(r);
+	return rc;
 }

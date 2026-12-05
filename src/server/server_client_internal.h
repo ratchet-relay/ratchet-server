@@ -183,6 +183,9 @@ void rr_srvgrouplist_handle(struct rr_server *srv, client_req_t *req);
 
 /* MEMBER_ADD, MEMBER_PROMOTE and MEMBER_REMOVE (server_member_frame.c). Raft thread. Completes. */
 void rr_srvmember_handle(struct rr_server *srv, client_req_t *req);
+
+/* LEADER_TRANSFER (server_leader_frame.c). Raft thread. Completes. */
+void rr_srvleader_handle(struct rr_server *srv, client_req_t *req);
 void rr_srvsetting_handle(struct rr_server *srv, client_req_t *req);
 
 /*

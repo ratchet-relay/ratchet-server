@@ -7,6 +7,7 @@ add_library(rr_net STATIC
 	client_group_frame.c
 	client_settings_frame.c
 	client_member_frame.c
+	client_leader_frame.c
 	client_list_frame.c
 	client_drop_frame.c
 	client_ext_frame.c

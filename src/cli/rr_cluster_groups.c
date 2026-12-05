@@ -31,8 +31,8 @@ static void print_group(rrc_group_t *g)
 		snprintf(txlog, sizeof(txlog), "not on this node");
 	}
 
-	printf("group %s: leader %s%s, %s, %s\n", g->name, leader, topics, txlog,
-	       g->degraded ? "degraded" : "ok");
+	printf("group %s: leader %s%s, %s, %s%s\n", g->name, leader, topics, txlog,
+	       g->degraded ? "degraded" : "ok", g->transferring ? ", leader transfer running" : "");
 
 	if (g->member_count > 0) {
 		cluster_print_nodes(g->members, g->member_count, "  ");

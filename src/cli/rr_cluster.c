@@ -20,6 +20,7 @@ void cluster_usage(FILE *to)
 	    "       rr_cluster add-node [--read-only] --node=HOST:PORT [options]\n"
 	    "       rr_cluster promote-node --node=HOST:PORT [options]\n"
 	    "       rr_cluster drop-node --node=HOST:PORT [options]\n"
+	    "       rr_cluster transfer-leader --group=NAME [--node=HOST:PORT] [options]\n"
 	    "       rr_cluster resolve-txn --id=GROUP:INDEX --abort [--force] [options]\n\n"
 	    "start-cluster founds a cluster. Name every node with --node (3 to 16 nodes). Each node\n"
 	    "must be forming: it has no saved member list. You need admin on \"*\" on every node. The\n"
@@ -71,7 +72,17 @@ void cluster_usage(FILE *to)
 	    "promote-node makes a caught-up member a voter and clears --read-only. It refuses a node\n"
 	    "that is behind: ask again later.\n"
 	    "drop-node removes a member. It refuses the leader and a voter when fewer than min_voters\n"
-	    "would be left (set-setting --min-voters). To lower the floor, run set-setting first.\n\n",
+	    "would be left (set-setting --min-voters). To lower the floor, run set-setting first.\n"
+	    "To drop the leader, move it first: transfer-leader --group=cluster.\n\n",
+	    to);
+	fputs(
+	    "transfer-leader moves the leader of a group (cluster for the cluster group) to the voter\n"
+	    "--node, or without --node to the voter with an ok report and the most log. The voter\n"
+	    "must have an ok health report and every committed entry. The group takes no publish\n"
+	    "until the transfer ends, at most one election timeout. You need admin on \"*\". The\n"
+	    "tool waits for the new leader, at most -t. It exits 0 when the voter leads, 3 when the\n"
+	    "leader refused, the transfer timed out, another voter won or -t passed, 2 for a usage\n"
+	    "error.\n\n",
 	    to);
 	fputs(
 	    "resolve-txn rolls back a prepared transaction that no client decides. The log of the\n"
@@ -86,8 +97,9 @@ void cluster_usage(FILE *to)
 	    "no space, as in -H HOST or -HHOST):\n"
 	    "  -h, --help             show this text\n"
 	    "  -v, --version          show the version\n"
-	    "  --node=HOST:PORT       the node to add, promote or drop; for start-cluster, a node of\n"
-	    "                         the cluster (repeat it)\n"
+	    "  --node=HOST:PORT       the node to add, promote, drop or make leader; for\n"
+	    "                         start-cluster, a node of the cluster (repeat it)\n"
+	    "  --group=NAME           transfer-leader only: the group, cluster for the cluster group\n"
 	    "  --voters=N             start-cluster only: voters of the cluster, 3 or 5 (default 3)\n"
 	    "  --healthy-wait=SECONDS start-cluster only: how long to wait after the commit for the\n"
 	    "                         leader to list every node with a health report (default 60)\n"
@@ -166,7 +178,8 @@ typedef enum {
 	CMD_DROP,
 	CMD_START,
 	CMD_SHOW,
-	CMD_SET
+	CMD_SET,
+	CMD_TRANSFER
 } command_t;
 
 #define HEALTHY_WAIT_DEFAULT_S 60u
@@ -363,6 +376,12 @@ static int change_node(rrc_conn_t *c, command_t cmd, const char *host, uint16_t 
 
 	if (st != RRC_OK) {
 		cli_report("rr_cluster", c, st);
+
+		if (st == RRC_ERR_SERVER && rrc_last_server_error(c) == RRC_SRV_MEMBER_IS_LEADER) {
+			fprintf(stderr, "rr_cluster: move the leader first: rr_cluster transfer-leader "
+			                "--group=cluster\n");
+		}
+
 		return CLUSTER_EXIT_FAILED;
 	}
 
@@ -617,6 +636,8 @@ static int parse_command(const char *name, command_t *cmd)
 		*cmd = CMD_PROMOTE;
 	} else if (strcmp(name, "drop-node") == 0) {
 		*cmd = CMD_DROP;
+	} else if (strcmp(name, "transfer-leader") == 0) {
+		*cmd = CMD_TRANSFER;
 	} else {
 		return -1;
 	}
@@ -673,7 +694,8 @@ int main(int argc, char **argv)
 		OPT_MAX_FRAME_BYTES,
 		OPT_MAX_INFLIGHT,
 		OPT_MIN_VOTERS,
-		OPT_MAX_GROUPS
+		OPT_MAX_GROUPS,
+		OPT_GROUP
 	};
 	static const struct option longopts[] = {
 	    {"help", no_argument, NULL, 'h'},
@@ -685,6 +707,7 @@ int main(int argc, char **argv)
 	    {"max-inflight-appends", required_argument, NULL, OPT_MAX_INFLIGHT},
 	    {"min-voters", required_argument, NULL, OPT_MIN_VOTERS},
 	    {"max-groups", required_argument, NULL, OPT_MAX_GROUPS},
+	    {"group", required_argument, NULL, OPT_GROUP},
 	    CLI_COMMON_LONG_OPTIONS,
 	    {NULL, 0, NULL, 0}};
 	cli_conn_opts_t conn;
@@ -699,6 +722,7 @@ int main(int argc, char **argv)
 	uint64_t v;
 	rrc_cluster_settings_t settings;
 	int read_only = 0;
+	const char *group = NULL;
 	unsigned given = 0;
 	uint16_t set_key = 0;
 	int code;
@@ -768,6 +792,14 @@ int main(int argc, char **argv)
 
 		if (code == OPT_READ_ONLY && cmd == CMD_ADD) {
 			read_only = 1;
+		} else if (code == OPT_GROUP && cmd == CMD_TRANSFER && group == NULL) {
+			if (optarg[0] == '\0' || strlen(optarg) > RRC_TOPIC_NAME_MAX) {
+				fprintf(stderr, "rr_cluster: --group must be 1 to %u bytes: %s\n",
+				        (unsigned) RRC_TOPIC_NAME_MAX, optarg);
+				return CLI_EXIT_USAGE;
+			}
+
+			group = optarg;
 		} else if (code == OPT_NODE && cmd == CMD_START) {
 			if (node_count == RRC_FOUND_NODES_MAX) {
 				fprintf(stderr, "rr_cluster: start-cluster takes at most %u --node options\n",
@@ -852,7 +884,18 @@ int main(int argc, char **argv)
 		return CLI_EXIT_USAGE;
 	}
 
-	if (cmd != CMD_LIST && cmd != CMD_GROUPS && cmd != CMD_SHOW && cmd != CMD_SET) {
+	if (cmd == CMD_TRANSFER && group == NULL) {
+		fprintf(stderr, "rr_cluster: --group=NAME is required\n");
+		return CLI_EXIT_USAGE;
+	}
+
+	if (cmd == CMD_TRANSFER && node_count > 0 &&
+	    node_arg(node_texts[0], node_host, &node_port) != 0) {
+		return CLI_EXIT_USAGE;
+	}
+
+	if (cmd != CMD_LIST && cmd != CMD_GROUPS && cmd != CMD_SHOW && cmd != CMD_SET &&
+	    cmd != CMD_TRANSFER) {
 		if (node_count == 0) {
 			fprintf(stderr, "rr_cluster: --node=HOST:PORT is required\n");
 			return CLI_EXIT_USAGE;
@@ -875,6 +918,9 @@ int main(int argc, char **argv)
 		exit_code = show_settings(c);
 	} else if (exit_code == 0 && cmd == CMD_GROUPS) {
 		exit_code = cluster_list_groups(c);
+	} else if (exit_code == 0 && cmd == CMD_TRANSFER) {
+		exit_code = cluster_transfer_leader(c, group, node_count > 0 ? node_host : NULL, node_port,
+		                                    conn.timeout_ms);
 	} else if (exit_code == 0 && cmd == CMD_SET) {
 		exit_code = set_setting(c, set_key, &settings);
 	} else if (exit_code == 0) {

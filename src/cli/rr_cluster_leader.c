@@ -1,0 +1,58 @@
+#include <stdio.h>
+
+#include "cli_common.h"
+#include "rr_cluster.h"
+
+static int report_refusal(rrc_conn_t *c, rrc_status_t st, const char *group)
+{
+	if (st == RRC_ERR_SERVER && rrc_last_server_error(c) == RRC_SRV_NOT_FOUND) {
+		fprintf(stderr, "rr_cluster: transfer-leader refused: there is no group %s\n", group);
+	} else if (st == RRC_ERR_SERVER && rrc_last_server_error(c) == RRC_SRV_NOT_CAUGHT_UP) {
+		fprintf(stderr,
+		        "rr_cluster: transfer-leader refused: the node has no ok health report or lacks "
+		        "committed entries; run list-groups and ask again later\n");
+	} else {
+		cli_report("rr_cluster", c, st);
+	}
+
+	return CLUSTER_EXIT_FAILED;
+}
+
+int cluster_transfer_leader(rrc_conn_t *c, const char *group, const char *host, uint16_t port,
+                            uint32_t timeout_ms)
+{
+	rrc_leader_transfer_t t = {0};
+	int32_t leader = 0;
+	rrc_status_t st = rrc_leader_transfer(c, group, host, port, &t);
+
+	if (st != RRC_OK) {
+		return report_refusal(c, st, group);
+	}
+
+	printf("rr_cluster: the leader of group %s moves to node id %d\n", group, (int) t.node_id);
+	st = rrc_group_wait_leader(c, group, t.node_id, timeout_ms, &leader);
+
+	if (st == RRC_ERR_TIMEOUT) {
+		fprintf(stderr,
+		        "rr_cluster: no new leader of group %s within %u ms (-t); run list-groups to see "
+		        "it\n",
+		        group, (unsigned) timeout_ms);
+		return CLUSTER_EXIT_FAILED;
+	}
+
+	if (st != RRC_OK) {
+		cli_report("rr_cluster", c, st);
+		return CLUSTER_EXIT_FAILED;
+	}
+
+	if (leader != t.node_id) {
+		fprintf(stderr,
+		        "rr_cluster: the transfer of group %s did not finish: node id %d leads; ask "
+		        "again\n",
+		        group, (int) leader);
+		return CLUSTER_EXIT_FAILED;
+	}
+
+	printf("rr_cluster: node id %d leads group %s\n", (int) leader, group);
+	return 0;
+}

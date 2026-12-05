@@ -8,6 +8,7 @@ add_library(rr_client SHARED
 	client_found_join.c
 	client_found_wait.c
 	client_group.c
+	client_leader.c
 	client_health.c
 	client_member.c
 	client_node.c
@@ -21,6 +22,7 @@ add_library(rr_client SHARED
 	../net/client_consume_frame.c
 	../net/client_frame.c
 	../net/client_health_frame.c
+	../net/client_leader_frame.c
 	../net/client_list_frame.c
 	../net/client_member_frame.c
 	../net/client_sample_frame.c

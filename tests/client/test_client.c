@@ -4,6 +4,7 @@
 #include "ratchet/abi/ext.h"
 #include "ratchet/client/rr_client.h"
 #include "ratchet/core/log.h"
+#include "ratchet/crypto/node_id.h"
 #include "ratchet/platform/clock.h"
 #include "testcluster.h"
 
@@ -66,11 +67,11 @@ static int test_library_basics(void)
 	CHECK(strcmp(rrc_strerror(RRC_ERR_IDENTITY), "unknown status") != 0);
 	CHECK(strcmp(rrc_server_strerror(RRC_SRV_DENIED), "denied") == 0);
 
-	for (int code = RRC_SRV_FORMING; code <= RRC_SRV_GROUP_EXISTS; code++) {
+	for (int code = RRC_SRV_FORMING; code <= RRC_SRV_NO_CANDIDATE; code++) {
 		CHECK(strcmp(rrc_server_strerror(code), "unknown server error") != 0);
 	}
 
-	CHECK(strcmp(rrc_server_strerror(RRC_SRV_GROUP_EXISTS + 1), "unknown server error") == 0);
+	CHECK(strcmp(rrc_server_strerror(RRC_SRV_NO_CANDIDATE + 1), "unknown server error") == 0);
 	rrc_close(NULL);
 	return 0;
 }
@@ -851,6 +852,107 @@ static int test_group_list(void)
 	return 0;
 }
 
+/* Start a transfer and wait for its end on the same connection. 0 when node leads. */
+static int transfer_and_wait(rrc_conn_t *c, const char *group, const char *host, uint16_t port,
+                             int32_t *node)
+{
+	rrc_leader_transfer_t t = {0};
+	int32_t leader = 0;
+	rrc_status_t rc = RRC_ERR_SERVER;
+
+	for (int attempt = 0; attempt < 100; attempt++) {
+		rc = rrc_leader_transfer(c, group, host, port, &t);
+
+		if (!(rc == RRC_ERR_SERVER && rrc_last_server_error(c) == RRC_SRV_BUSY)) {
+			break;
+		}
+
+		rr_clock_sleep_ms(50);
+	}
+
+	CHECK(rc == RRC_OK && t.node_id > 0 && t.term > 0);
+	CHECK(rrc_group_wait_leader(c, group, t.node_id, 5000, &leader) == RRC_OK);
+	CHECK(leader == t.node_id);
+	*node = leader;
+	return 0;
+}
+
+static int index_of_id(int32_t id)
+{
+	for (int i = 0; i < TC_NODES; i++) {
+		int32_t nid = 0;
+
+		if (rr_crypto_node_id("127.0.0.1", tc_ports[i], &nid) == RR_OK && nid == id) {
+			return i;
+		}
+	}
+
+	return -1;
+}
+
+static int test_leader_transfer(void)
+{
+	rrc_options_t o = options(tc_ports[0], "user");
+	rrc_conn_t *c = NULL;
+	rrc_leader_transfer_t t = {0};
+	int32_t node = 0;
+	int32_t leader = 0;
+
+	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_leader_transfer(c, "default", NULL, 0, NULL) == RRC_ERR_SERVER);
+	CHECK(rrc_last_server_error(c) == RRC_SRV_DENIED);
+	rrc_close(c);
+
+	o = options(tc_ports[0], "admin");
+	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_leader_transfer(NULL, "default", NULL, 0, NULL) == RRC_ERR_ARG);
+	CHECK(rrc_leader_transfer(c, NULL, NULL, 0, NULL) == RRC_ERR_ARG);
+	CHECK(rrc_leader_transfer(c, "", NULL, 0, NULL) == RRC_ERR_ARG);
+	CHECK(rrc_leader_transfer(c, "default", "127.0.0.1", 0, NULL) == RRC_ERR_ARG);
+	CHECK(rrc_leader_transfer(c, "default", NULL, 7, NULL) == RRC_ERR_ARG);
+	CHECK(rrc_group_wait_leader(c, "default", 0, 10, &leader) == RRC_ERR_ARG);
+	CHECK(rrc_leader_transfer(c, "nope", NULL, 0, NULL) == RRC_ERR_SERVER);
+	CHECK(rrc_last_server_error(c) == RRC_SRV_NOT_FOUND);
+	CHECK(rrc_group_wait_leader(c, "nope", 5, 10, &leader) == RRC_ERR_SERVER);
+	CHECK(rrc_last_server_error(c) == RRC_SRV_NOT_FOUND);
+	CHECK(rrc_leader_transfer(c, "default", "127.0.0.1", 9, NULL) == RRC_ERR_SERVER);
+	CHECK(rrc_last_server_error(c) == RRC_SRV_NOT_MEMBER);
+
+	/* The leader picks the voter; then a named voter of the cluster group; then a data group. */
+	CHECK(transfer_and_wait(c, "default", NULL, 0, &node) == 0);
+	CHECK(index_of_id(node) == tc_leader());
+
+	int from = tc_cluster_leader();
+	int to = (from + 1) % TC_NODES;
+
+	CHECK(from >= 0);
+	CHECK(transfer_and_wait(c, RRC_GROUP_CLUSTER_NAME, "127.0.0.1", tc_ports[to], &node) == 0);
+	CHECK(index_of_id(node) == to && tc_cluster_leader() == to);
+	CHECK(transfer_and_wait(c, "billing", "127.0.0.1", tc_ports[from], &node) == 0);
+	CHECK(index_of_id(node) == from);
+
+	/* A voter that already leads is no error. */
+	CHECK(rrc_leader_transfer(c, "billing", "127.0.0.1", tc_ports[from], &t) == RRC_OK);
+	CHECK(t.node_id == node);
+
+	/* A stopped voter misses the entries after it: it is refused, and the pick skips it. */
+	int victim = (to + 1) % TC_NODES;
+	rrc_topic_options_t topic = {0};
+
+	rrc_close(c);
+	tc_stop_node(victim);
+	o = options(tc_ports[to], "admin");
+	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(create_until_ok(c, "after-stop", &topic, NULL) == 0);
+	CHECK(rrc_leader_transfer(c, RRC_GROUP_CLUSTER_NAME, "127.0.0.1", tc_ports[victim], NULL) ==
+	      RRC_ERR_SERVER);
+	CHECK(rrc_last_server_error(c) == RRC_SRV_NOT_CAUGHT_UP);
+	CHECK(transfer_and_wait(c, RRC_GROUP_CLUSTER_NAME, NULL, 0, &node) == 0);
+	CHECK(index_of_id(node) != victim && tc_cluster_leader() == index_of_id(node));
+	rrc_close(c);
+	return 0;
+}
+
 int main(void)
 {
 	int rc;
@@ -916,6 +1018,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_group_list();
+	}
+
+	if (rc == 0) {
+		rc = test_leader_transfer();
 	}
 
 	tc_stop();

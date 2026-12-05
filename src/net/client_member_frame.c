@@ -1,6 +1,7 @@
 #include <stdbool.h>
 #include <string.h>
 
+#include "net_address_internal.h"
 #include "ratchet/core/endian.h"
 #include "ratchet/net/client_frame.h"
 
@@ -10,7 +11,7 @@ static bool host_char_ok(char ch)
 	       ch == '.' || ch == '-' || ch == ':' || ch == '_';
 }
 
-static bool address_valid(const char *host, size_t host_len, uint16_t port)
+bool rr_net_member_address_valid(const char *host, size_t host_len, uint16_t port)
 {
 	if (port == 0 || host_len == 0 || host_len > RR_NET_HOST_MAX) {
 		return false;
@@ -29,7 +30,8 @@ rr_status_t rr_net_member_add_encode(const rr_net_member_add_t *m, uint8_t *out,
 {
 	size_t host_len = strnlen(m->host, sizeof(m->host));
 
-	if (!address_valid(m->host, host_len, m->port) || (m->flags & ~RR_NET_MEMBER_READ_ONLY) != 0) {
+	if (!rr_net_member_address_valid(m->host, host_len, m->port) ||
+	    (m->flags & ~RR_NET_MEMBER_READ_ONLY) != 0) {
 		return RR_ERR_INVALID;
 	}
 
@@ -56,19 +58,18 @@ rr_status_t rr_net_member_add_decode(const uint8_t *body, size_t len, rr_net_mem
 	memcpy(out->host, body + RR_NET_MEMBER_ADD_FIXED, body[7]);
 
 	if ((out->flags & ~RR_NET_MEMBER_READ_ONLY) != 0 ||
-	    !address_valid(out->host, body[7], out->port)) {
+	    !rr_net_member_address_valid(out->host, body[7], out->port)) {
 		return RR_ERR_CORRUPT;
 	}
 
 	return RR_OK;
 }
 
-rr_status_t rr_net_member_change_encode(const rr_net_member_change_t *m, uint8_t *out,
-                                        size_t *len)
+rr_status_t rr_net_member_change_encode(const rr_net_member_change_t *m, uint8_t *out, size_t *len)
 {
 	size_t host_len = strnlen(m->host, sizeof(m->host));
 
-	if (!address_valid(m->host, host_len, m->port)) {
+	if (!rr_net_member_address_valid(m->host, host_len, m->port)) {
 		return RR_ERR_INVALID;
 	}
 
@@ -92,7 +93,7 @@ rr_status_t rr_net_member_change_decode(const uint8_t *body, size_t len,
 	out->request_id = rr_get_le32(body);
 	out->port = rr_get_le16(body + 4);
 	memcpy(out->host, body + RR_NET_MEMBER_CHANGE_FIXED, body[6]);
-	return address_valid(out->host, body[6], out->port) ? RR_OK : RR_ERR_CORRUPT;
+	return rr_net_member_address_valid(out->host, body[6], out->port) ? RR_OK : RR_ERR_CORRUPT;
 }
 
 void rr_net_member_ok_encode(uint32_t request_id, int32_t node_id,

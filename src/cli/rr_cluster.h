@@ -18,6 +18,13 @@ void cluster_print_nodes(rrc_node_t *nodes, size_t count, const char *indent);
 /* list-groups on an open connection. Returns an exit code. */
 int cluster_list_groups(rrc_conn_t *c);
 
+/*
+ * transfer-leader on an open connection: start the transfer, then wait at most timeout_ms for the
+ * group to have a leader. host NULL and port 0 let the leader pick. Returns an exit code.
+ */
+int cluster_transfer_leader(rrc_conn_t *c, const char *group, const char *host, uint16_t port,
+                            uint32_t timeout_ms);
+
 /* argv[0] is the name of the subcommand. Returns an exit code. */
 int cluster_resolve_txn(int argc, char **argv);
 

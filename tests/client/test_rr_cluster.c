@@ -104,7 +104,7 @@ static int run_plain(const char *args)
 
 static int output_has(const char *text)
 {
-	char buf[4096];
+	static char buf[16384];
 	FILE *f = fopen(OUT, "r");
 	size_t n;
 
@@ -389,6 +389,11 @@ static int membership(void)
 	         (unsigned) tc_ports[3]);
 	CHECK(run_admin(args) == 0 && output_has("accepted") && output_has("node id"));
 	CHECK(wait_row(3, "read-only"));
+	snprintf(args, sizeof(args), "transfer-leader --group=cluster --node=127.0.0.1:%u",
+	         (unsigned) tc_ports[3]);
+	CHECK(run_admin(args) == 3 && output_has("not a voter"));
+	snprintf(args, sizeof(args), "add-node --read-only --node=127.0.0.1:%u",
+	         (unsigned) tc_ports[3]);
 	CHECK(run_admin(args) == 3 && output_has("already a member"));
 	rr_clock_sleep_ms(2000);
 	(void) run_admin("list-nodes");
@@ -422,7 +427,8 @@ static int membership(void)
 
 	snprintf(leader_args, sizeof(leader_args), "drop-node --node=127.0.0.1:%u",
 	         (unsigned) tc_ports[leader]);
-	CHECK(run_admin(leader_args) == 3 && output_has("leader cannot be removed"));
+	CHECK(run_admin(leader_args) == 3 && output_has("leader cannot be removed") &&
+	      output_has("transfer-leader --group=cluster"));
 	snprintf(args, sizeof(args), "drop-node --node=127.0.0.1:%u", (unsigned) tc_ports[3]);
 
 	for (int t = 0; t < 150; t++) {
@@ -505,6 +511,29 @@ static int groups_phase(void)
 	CHECK(output_has("  ADDRESS") && output_has("  127.0.0.1:") && !output_has("degraded"));
 	CHECK(run_short("admin", tc_ports[2], "list-groups") == 0 && output_has("group billing"));
 	CHECK(run("user", tc_ports[0], "list-groups") == 3 && output_has("denied"));
+	return 0;
+}
+
+/* Move the leader of each group, by pick and by name; wait until node idx leads the cluster. */
+static int transfer_phase(void)
+{
+	char args[160];
+	int from = tc_cluster_leader();
+	int to = (from + 1) % TC_NODES;
+
+	CHECK(from >= 0);
+	CHECK(run("user", tc_ports[0], "transfer-leader --group=default") == 3 && output_has("denied"));
+	CHECK(run_admin("transfer-leader --group=nope") == 3 && output_has("there is no group nope"));
+	CHECK(run_admin("transfer-leader --group=billing --node=127.0.0.1:9") == 3 &&
+	      output_has("not a member"));
+	CHECK(run_admin("transfer-leader --group=billing") == 0 && output_has("leads group billing"));
+
+	snprintf(args, sizeof(args), "transfer-leader --group=cluster --node=127.0.0.1:%u",
+	         (unsigned) tc_ports[to]);
+	CHECK(run("admin", tc_ports[from], args) == 0 && output_has("leads group cluster"));
+	CHECK(tc_cluster_leader() == to);
+	CHECK(run_short("admin", tc_ports[from], args) == 0 && output_has("leads group cluster"));
+	CHECK(run("admin", tc_ports[1], "list-groups") == 0 && !output_has("transfer running"));
 	return 0;
 }
 
@@ -824,6 +853,14 @@ int main(void)
 		CHECK(run_plain("list-nodes --host=127.0.0.1") == 2);
 		CHECK(run_plain("list-nodes --voters=3") == 2);
 		CHECK(run_plain("add-node --node=127.0.0.1:4 --healthy-wait=5") == 2);
+		CHECK(run_plain("transfer-leader --help") == 0 && output_has("transfer-leader moves"));
+		CHECK(run_plain("transfer-leader") == 2 && output_has("--group=NAME is required"));
+		CHECK(run_plain("transfer-leader --group=") == 2 && output_has("1 to 255 bytes"));
+		CHECK(run_plain("transfer-leader --group=a --group=b") == 2);
+		CHECK(run_plain("transfer-leader --group a") == 2);
+		CHECK(run_plain("transfer-leader --group=a --node=127.0.0.1:x") == 2);
+		CHECK(run_plain("transfer-leader --group=a --read-only") == 2);
+		CHECK(run_plain("list-groups --group=a") == 2);
 		CHECK(run_plain("resolve-txn --help") == 0 && output_has("--id=GROUP:INDEX"));
 		CHECK(run_plain("resolve-txn --id=1:5") == 2 && output_has("--abort"));
 		CHECK(run_plain("resolve-txn --abort") == 2);
@@ -886,6 +923,10 @@ int main(void)
 		CHECK(run_short("admin", tc_ports[1], "list-nodes") == 0 && output_has("follower"));
 		CHECK(run("user", tc_ports[0], "list-nodes") == 3);
 		rc = groups_phase();
+	}
+
+	if (rc == 0) {
+		rc = transfer_phase();
 	}
 
 	if (rc == 0) {
