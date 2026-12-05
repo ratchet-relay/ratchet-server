@@ -33,6 +33,9 @@ _Static_assert(RR_NET_CLIENT_REPLY_MAX >= RR_NET_PUBLISH_OK_FIXED + RR_NET_PUBLI
 /* A topic name has at most 127 bytes, as in core/topic_name.h. */
 #define RR_NET_TOPIC_NAME_BYTES 255u
 
+_Static_assert(RR_NET_CLIENT_REPLY_MAX >= RR_NET_TOPIC_DROP_OK_FIXED + RR_NET_TOPIC_NAME_BYTES,
+               "a drop reply fits in a reply");
+
 typedef struct rr_net_client_hello {
 	uint16_t version;
 	uint32_t caps;
@@ -183,6 +186,8 @@ typedef struct rr_net_topic_drop_ok {
 	uint32_t cursors;
 	uint32_t staged_txns;
 	uint32_t prepared_txns;
+	uint64_t group_bytes;                    /* 0 when the group stays */
+	char group[RR_NET_TOPIC_NAME_BYTES + 1]; /* the group that is deleted, "" when it stays */
 } rr_net_topic_drop_ok_t;
 
 typedef struct rr_net_topic_alter {
@@ -376,10 +381,13 @@ rr_status_t rr_net_topic_drop_encode(const rr_net_topic_drop_t *m, uint8_t *out,
 /* RR_ERR_CORRUPT for a wrong length, an unknown flag bit or a name that is not a topic name. */
 rr_status_t rr_net_topic_drop_decode(const uint8_t *body, size_t len, rr_net_topic_drop_t *out);
 
-/* out has RR_NET_TOPIC_DROP_OK_BYTES bytes. */
-void rr_net_topic_drop_ok_encode(const rr_net_topic_drop_ok_t *m, uint8_t *out);
+/* out has RR_NET_TOPIC_DROP_OK_FIXED + RR_NET_TOPIC_NAME_BYTES bytes. */
+void rr_net_topic_drop_ok_encode(const rr_net_topic_drop_ok_t *m, uint8_t *out, size_t *len);
 
-/* RR_ERR_CORRUPT for a wrong length, a reserved field that is not zero or an unknown flag bit. */
+/*
+ * RR_ERR_CORRUPT for a wrong length, a reserved field that is not zero, an unknown flag bit, a bad
+ * group name or group bytes with no name.
+ */
 rr_status_t rr_net_topic_drop_ok_decode(const uint8_t *body, size_t len,
                                         rr_net_topic_drop_ok_t *out);
 

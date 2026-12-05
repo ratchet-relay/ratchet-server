@@ -185,8 +185,9 @@ rr_status_t rr_server_drop_files(void *ctx, const rr_topic_def_t *def,
 	rr_status_t est = rr_extblob_remove_topic(g->files_dir, def->topic_id);
 
 	if (est != RR_OK) {
-		RR_LOG_WARN("cannot delete the extension blobs of a dropped topic, status %d (topic_id = %u)",
-		            (int) est, (unsigned) def->topic_id);
+		RR_LOG_WARN(
+		    "cannot delete the extension blobs of a dropped topic, status %d (topic_id = %u)",
+		    (int) est, (unsigned) def->topic_id);
 	}
 
 	RR_LOG_INFO(
@@ -206,6 +207,30 @@ rr_status_t rr_server_drop_files(void *ctx, const rr_topic_def_t *def,
 static rr_status_t size_file(purge_t *p, const char *path)
 {
 	p->bytes += rr_server_file_bytes(path);
+	return RR_OK;
+}
+
+static rr_status_t group_impact(const rr_server_group_t *g, uint32_t topic_id,
+                                rr_server_drop_impact_t *out)
+{
+	const rr_meta_group_t *row = rr_apply_group_emptied(g->srv->cluster.replay.apply, topic_id);
+	const char *const dirs[3] = {g->topics_dir, g->dir, g->files_dir};
+	purge_t sizes = {0};
+
+	if (row == NULL) {
+		return RR_OK;
+	}
+
+	for (size_t i = 0; i < 3; i++) {
+		rr_status_t st = dirs[i][0] == '\0' ? RR_OK : walk_tree(&sizes, dirs[i], size_file, false);
+
+		if (st != RR_OK && st != RR_ERR_NOT_FOUND) {
+			return st;
+		}
+	}
+
+	memcpy(out->group, row->name, sizeof(out->group));
+	out->group_bytes = sizes.bytes;
 	return RR_OK;
 }
 
@@ -272,7 +297,7 @@ rr_status_t rr_server_topic_drop_impact(rr_server_t *srv, const char *name,
 	out->cursors = (uint32_t) rr_cursor_table_count_topic(rr_apply_cursors(a), id);
 	out->staged_txns = (uint32_t) rr_srvtxn_count_topic(srv, id);
 	out->prepared_txns = (uint32_t) prepared;
-	return RR_OK;
+	return group_impact(g, id, out);
 }
 
 static rr_status_t fill_payload(void *ctx, uint8_t *out, size_t len)

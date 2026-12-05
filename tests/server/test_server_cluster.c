@@ -4433,6 +4433,64 @@ static int test_second_group(void)
 	CHECK(commit_group(g2, bills, 4) == 0);
 	return readd_founder(bills);
 }
+
+static int group_files(int i)
+{
+	rr_path_kind_t kind;
+	char path[96];
+
+	snprintf(path, sizeof(path), ROOT "/n%d/txlog/2", i + 1);
+	return rr_path_kind(path, &kind) == RR_OK;
+}
+
+/* Every running node deletes an empty group. A node that was down does it when it is back. */
+static int test_group_delete(void)
+{
+	static rr_server_test_group_t t;
+	rr_server_topic_spec_t spec = {
+	    .name = "bills", .partition_count = 1, .group = "billing", .create_group = true};
+	uint64_t index = 0;
+	uint32_t bills = 0;
+	int leader = -1;
+	int g2 = -1;
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+	CHECK(new_topic(&spec, &bills, &index) == 0);
+	CHECK(wait_group(1, NODES, &g2) == 0);
+	CHECK(commit_group(g2, bills, 1) == 0);
+
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0);
+
+	int down = bystander(cl, cl);
+
+	rr_server_destroy(srv[down]);
+	srv[down] = NULL;
+	CHECK(rr_server_topic_drop(srv[cl], "bills", &index) == RR_OK);
+	CHECK(wait_topic(bills, &index) == 0);
+
+	for (int i = 0; i < NODES; i++) {
+		CHECK(group_files(i) == (i == down));
+	}
+
+	CHECK(rr_server_create(&cfgs[down], &srv[down]) == RR_OK);
+
+	for (uint64_t end = now_ms() + 20000; group_files(down); sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	CHECK(rr_server_test_group(srv[down], 2, &t) != RR_OK);
+
+	/* The name makes a new group on every node. */
+	CHECK(wait_leader(&leader) == 0 && new_topic(&spec, &bills, &index) == 0);
+
+	for (int i = 0; i < NODES; i++) {
+		CHECK(rr_server_test_group(srv[i], 3, &t) == RR_OK && t.topics == 1 && !group_files(i));
+	}
+
+	return 0;
+}
 #endif
 
 int main(void)
@@ -4456,6 +4514,16 @@ int main(void)
 
 			clean_nodes();
 			rc = test_second_group();
+		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_group_delete();
 		}
 #endif
 

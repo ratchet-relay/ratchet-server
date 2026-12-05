@@ -2333,6 +2333,32 @@ static int test_groups(void)
 
 	CHECK(rr_apply_group_count(a) == 1 && rr_apply_group_next_id(a) == 3);
 	CHECK(rr_apply_group_find(a, "billing", &id) == RR_OK && id == 2);
+
+	/* Group 2 has t1 and t5, the default group has t6. The last drop of group 2 deletes it. */
+	static const uint32_t drops[3] = {2, 7, 6};
+
+	for (uint32_t i = 0; i < 3; i++) {
+		rr_drop_t d = {.topic_id = drops[i]};
+		size_t len = 0;
+
+		snprintf(d.name, sizeof(d.name), "t%u", (unsigned) (drops[i] - 1));
+		CHECK(!rr_apply_group_deleted(a, 2));
+		CHECK(rr_drop_encode(&d, pay, &len) == RR_OK);
+
+		rr_txlog_entry_t e = {.index = 8 + i,
+		                      .kind = RR_TXLOG_TOPIC_DROP,
+		                      .group_id = 1,
+		                      .payload = pay,
+		                      .payload_len = (uint32_t) len};
+
+		CHECK(rr_apply_entry(a, &e) == RR_OK);
+	}
+
+	CHECK(rr_apply_topic_count(a) == 0 && rr_apply_group_count(a) == 0);
+	CHECK(rr_apply_group_deleted(a, 2) && rr_apply_group_next_id(a) == 3);
+	CHECK(!rr_apply_group_deleted(a, 0) && !rr_apply_group_deleted(a, 1));
+	CHECK(!rr_apply_group_deleted(a, 3));
+	CHECK(rr_apply_group_find(a, "billing", &id) == RR_ERR_NOT_FOUND);
 	rr_apply_destroy(a);
 	clean();
 	return 0;

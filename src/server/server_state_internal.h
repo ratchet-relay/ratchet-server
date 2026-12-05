@@ -311,6 +311,15 @@ void rr_server_group_link(struct rr_server *srv, rr_server_group_t *g);
  */
 rr_status_t rr_server_group_close(rr_server_group_t *g);
 
+/*
+ * Delete the open groups that the cluster group has deleted, with their files. The cluster
+ * checkpoint is saved first: when that fails nothing is deleted. Raft thread, as for close.
+ */
+rr_status_t rr_server_group_delete_dead(struct rr_server *srv);
+
+/* At start: delete what is left of deleted groups in the folders of this node. */
+rr_status_t rr_server_group_sweep(struct rr_server *srv);
+
 /* Free the groups that rr_server_group_open_all made. Call when everything in them is closed. */
 void rr_server_group_free_all(struct rr_server *srv);
 

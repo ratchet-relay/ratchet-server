@@ -279,6 +279,8 @@ rrc_status_t rrc_topic_drop(rrc_conn_t *c, const char *name, int dry_run,
 		out->staged_txns = ok.staged_txns;
 		out->prepared_txns = ok.prepared_txns;
 		out->log_index = ok.index;
+		out->group_bytes = ok.group_bytes;
+		memcpy(out->group, ok.group, sizeof(out->group));
 	}
 
 	return RRC_OK;

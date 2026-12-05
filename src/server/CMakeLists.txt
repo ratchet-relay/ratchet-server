@@ -20,6 +20,7 @@ add_library(rr_server STATIC
 	server_files.c
 	server_found.c
 	server_group.c
+	server_group_delete.c
 	server_settings.c
 	server_setting_frame.c
 	server_fresh.c

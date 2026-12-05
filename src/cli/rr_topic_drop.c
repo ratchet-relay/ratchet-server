@@ -19,6 +19,7 @@ static void usage(FILE *to)
 	    "do:\n"
 	    "they end with the error TOPIC_DELETED. The rules whose topic pattern is exactly NAME go\n"
 	    "with the topic. A prefix rule stays.\n\n"
+	    "A data group is deleted with its last topic. The default group stays.\n\n"
 	    "Options:\n"
 	    "  --force      skip the question and the transaction check; the server aborts the\n"
 	    "               transactions of the topic (a prepared transaction that names other\n"
@@ -127,6 +128,14 @@ int topic_drop(int argc, char **argv)
 	}
 
 	print_impact(name, &plan);
+
+	if (plan.group[0] != '\0') {
+		fprintf(stderr,
+		        "warning: this is the last topic of the group %s: the group is deleted too\n"
+		        "warning: its files (%llu bytes on the node that answered) and the saved outcomes "
+		        "of its\nwarning: prepared transactions go with it\n",
+		        plan.group, (unsigned long long) plan.group_bytes);
+	}
 
 	if (plan.staged_txns + plan.prepared_txns != 0) {
 		if (!force) {

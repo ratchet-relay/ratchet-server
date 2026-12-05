@@ -831,6 +831,17 @@ static int test_group(void)
 	CHECK(run("admin", port, "create-topic --group=billing g2") == 0);
 	CHECK(run("admin", port, "create-topic --group=default g3") == 0);
 	CHECK(tc_topic_find(0, "g1", &id) == RR_OK);
+
+	/* Only the drop of the last topic warns, with --force too, and the group is gone after it. */
+	CHECK(run_err("admin", port, "drop-topic --force g3", out, sizeof(out)) == 0);
+	CHECK(strstr(out, "last topic") == NULL);
+	CHECK(run_err("admin", port, "drop-topic --force g1", out, sizeof(out)) == 0);
+	CHECK(strstr(out, "last topic") == NULL);
+	CHECK(run_err("admin", port, "drop-topic --force g2", out, sizeof(out)) == 0);
+	CHECK(strstr(out, "last topic of the group billing") != NULL);
+	CHECK(strstr(out, "(0 bytes") == NULL);
+	CHECK(run_err("admin", port, "create-topic --group=billing g4", out, sizeof(out)) == 1);
+	CHECK(strstr(out, "no group billing") != NULL);
 	return 0;
 }
 

@@ -244,7 +244,9 @@ typedef struct rrc_topic_drop_info {
 	uint32_t cursors;
 	uint32_t staged_txns;
 	uint32_t prepared_txns;
-	uint64_t log_index; /* the entry of a drop, 0 for a dry run */
+	uint64_t log_index;   /* the entry of a drop, 0 for a dry run */
+	char group[256];      /* the data group that goes with its last topic, "" when it stays */
+	uint64_t group_bytes; /* all files of that group on the node that answered */
 } rrc_topic_drop_info_t;
 
 /*

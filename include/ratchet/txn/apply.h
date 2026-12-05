@@ -207,6 +207,18 @@ const rr_meta_group_t *rr_apply_group_at(const rr_apply_t *a, size_t i);
 rr_status_t rr_apply_group_find(const rr_apply_t *a, const char *name, uint32_t *id);
 uint32_t rr_apply_group_next_id(const rr_apply_t *a);
 
+/*
+ * The group that a drop of this topic deletes, because it has no other topic. NULL when the group
+ * stays: the default group always does. Valid until the table changes. Apply thread only.
+ */
+const rr_meta_group_t *rr_apply_group_emptied(const rr_apply_t *a, uint32_t topic_id);
+
+/*
+ * True for a group that was deleted: its id was handed out and it is not in the table. A table that
+ * is behind does not know an id above its mark, so that group is not deleted. Apply thread only.
+ */
+bool rr_apply_group_deleted(const rr_apply_t *a, uint32_t id);
+
 /* Take the group table of a checkpoint. */
 rr_status_t rr_apply_group_load(rr_apply_t *a, const rr_meta_t *m);
 
@@ -504,8 +516,15 @@ const _Atomic uint64_t *rr_apply_topic_first(const rr_apply_t *a, uint32_t topic
  * topics is aborted whole) and calls the drop op. The id stays below the high-water mark, so it is
  * never used again. A COMMIT or PREPARE after the drop that names the topic is a no-op with a
  * warning. The visible and first-sequence atomics of the topic stay allocated until the apply is
- * destroyed, so a reader on another thread never reads freed memory.
+ * destroyed, so a reader on another thread never reads freed memory. A group with no topic left
+ * leaves the group table in the same step.
  */
+
+/*
+ * Remove a topic of a group that is being deleted, with no log entry: the drop op runs, prepared
+ * transactions stay. An unknown topic is a no-op. Apply thread only.
+ */
+void rr_apply_topic_remove(rr_apply_t *a, uint32_t topic_id);
 
 /*
  * How many prepared transactions have a message for the topic. Reads each PREPARE entry through the

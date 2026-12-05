@@ -123,6 +123,9 @@ bool rr_apply_group_fits(const rr_apply_t *a, uint32_t id, const char *new_name)
 /* Add a group that fits. */
 rr_status_t rr_apply_group_add(rr_apply_t *a, uint32_t id, const char *name);
 
+/* An id that is not in the table is a no-op. */
+void rr_apply_group_remove(rr_apply_t *a, uint32_t id);
+
 /* Apply a DETACH entry. See rr_apply_entry. */
 rr_status_t rr_apply_detach_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
 

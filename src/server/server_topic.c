@@ -423,9 +423,16 @@ static rr_status_t pick_group(const struct rr_server *srv, const rr_server_topic
 {
 	const rr_apply_t *a = srv->cluster.replay.apply;
 	const char *name = spec->group == NULL ? RR_GROUP_DEFAULT_NAME : spec->group;
+	const rr_meta_group_t *emptied = rr_apply_group_emptied(a, srv->topic_drop_id);
 	rr_status_t st = rr_apply_group_find(a, name, &c->def.group_id);
 
 	c->new_group = "";
+
+	/* A drop that is not applied yet deletes the group. */
+	if (st == RR_OK && emptied != NULL && emptied->id == c->def.group_id &&
+	    rr_srvtopic_drop_pending(srv, srv->topic_drop_id)) {
+		return RR_ERR_TIMEOUT;
+	}
 
 	if (!spec->create_group) {
 		return st;

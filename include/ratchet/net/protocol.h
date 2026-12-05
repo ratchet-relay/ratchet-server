@@ -139,8 +139,11 @@
  *   TOPIC_DROP_OK:   request id (4), flags (2, bit 0 set for a dry run), reserved (2), log index (8, 0
  *                    for a dry run), topic id (4), partitions (4), messages (8), bytes (8), ACL rules
  *                    (4), active consumers (4), cursors (4), staged transactions (4), prepared
- *                    transactions (4). The counts are measured just before the drop is proposed. The
- *                    reply of a drop comes after the serving node has applied the entry.
+ *                    transactions (4), group bytes (8), group name length (2), group name. The group
+ *                    is the one that the drop deletes, because the topic is its last one: no name
+ *                    and 0 bytes when the group stays. Its bytes are all its files on the serving
+ *                    node. The counts are measured just before the drop is proposed. The reply of a
+ *                    drop comes after the serving node has applied the entry.
  *   TOPIC_ALTER:     request id (4), flags (2), name length (2), field mask (4), expected settings
  *                    version (4), max message bytes (4), segment bytes (8), retention ms (8, 0 keeps
  *                    for ever), name. Flags: bit 0 is DRY_RUN, bit 1 is CONFIRM_REDUCTION, the others
@@ -276,7 +279,7 @@
 #define RR_NET_TOPIC_LIST_FIXED 12u
 #define RR_NET_TOPIC_INFO_FIXED 60u
 #define RR_NET_TOPIC_DROP_FIXED 8u
-#define RR_NET_TOPIC_DROP_OK_BYTES 60u
+#define RR_NET_TOPIC_DROP_OK_FIXED 70u
 #define RR_NET_TOPIC_ALTER_FIXED 36u
 #define RR_NET_TOPIC_ALTER_OK_BYTES 96u
 #define RR_NET_EXT_NAME_BYTES 63u

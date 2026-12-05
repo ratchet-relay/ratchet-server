@@ -73,6 +73,46 @@ rr_status_t rr_apply_group_add(rr_apply_t *a, uint32_t id, const char *name)
 	return RR_OK;
 }
 
+const rr_meta_group_t *rr_apply_group_emptied(const rr_apply_t *a, uint32_t topic_id)
+{
+	const rr_meta_group_t *found = NULL;
+	uint32_t id = 0;
+
+	if (rr_apply_topic_group(a, topic_id, &id) != RR_OK) {
+		return NULL;
+	}
+
+	for (size_t i = 0; i < a->topic_count; i++) {
+		if (a->topics[i].id != topic_id && a->topics[i].has_def &&
+		    a->topics[i].def.group_id == id) {
+			return NULL;
+		}
+	}
+
+	for (size_t i = 0; i < a->group_count; i++) {
+		found = a->groups[i].id == id ? &a->groups[i] : found;
+	}
+
+	return found;
+}
+
+void rr_apply_group_remove(rr_apply_t *a, uint32_t id)
+{
+	for (size_t i = 0; i < a->group_count; i++) {
+		if (a->groups[i].id == id) {
+			memmove(&a->groups[i], &a->groups[i + 1],
+			        (a->group_count - i - 1) * sizeof(*a->groups));
+			a->group_count--;
+			return;
+		}
+	}
+}
+
+bool rr_apply_group_deleted(const rr_apply_t *a, uint32_t id)
+{
+	return id > RR_GROUP_DEFAULT_ID && id <= a->group_id_hwm && !rr_apply_group_fits(a, id, "");
+}
+
 rr_status_t rr_apply_group_load(rr_apply_t *a, const rr_meta_t *m)
 {
 	rr_status_t st = RR_OK;

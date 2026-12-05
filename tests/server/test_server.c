@@ -1641,6 +1641,112 @@ static int test_ext_missing(void)
 	return 0;
 }
 
+static int group_gone(unsigned id)
+{
+	static const char *const base[3] = {TXLOG, TOPICS, ROOT "/groups"};
+	rr_path_kind_t kind;
+	char path[128];
+
+	for (int i = 0; i < 3; i++) {
+		snprintf(path, sizeof(path), "%s/%u", base[i], id);
+
+		if (rr_path_kind(path, &kind) != RR_ERR_NOT_FOUND) {
+			return 0;
+		}
+	}
+
+	return 1;
+}
+
+/* The last drop of a group deletes it with its files, also when the node could not run it. */
+static int test_group_delete(void)
+{
+	static rr_config_t cfg;
+	rr_server_t *srv = NULL;
+	rr_ext_manager_t *ext = NULL;
+	rr_ext_spec_t spec = {EXT_LEADER};
+	rr_ext_settings_t none = {ROOT, NULL, 0, 0, NULL};
+	rr_server_topic_spec_t bills = {.name = "bills",
+	                                .extensions = {"test_leader"},
+	                                .extension_count = 1,
+	                                .group = "billing",
+	                                .create_group = true};
+	rr_server_topic_spec_t more = {.name = "refunds", .group = "billing"};
+	rr_path_kind_t kind;
+	rr_meta_t m;
+	rr_dl_t dl;
+	uint32_t id = 0;
+	uint32_t id2 = 0;
+	uint64_t index = 0;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(&cfg, false);
+	CHECK(rr_dl_open(EXT_LEADER, &dl) == RR_OK);
+	CHECK(rr_ext_load(&spec, 1, &none, &ext) == RR_OK && ext != NULL);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	rr_server_set_extensions(srv, &ext);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(rr_server_topic_create(srv, &bills, &id, &index) == RR_OK);
+	CHECK(run_topic(srv, index, id) == 0);
+	CHECK(rr_server_topic_create(srv, &more, &id2, &index) == RR_OK);
+	CHECK(run_topic(srv, index, id2) == 0);
+
+	/* A topic is left: the group stays. */
+	CHECK(rr_server_topic_drop(srv, "refunds", &index) == RR_OK);
+	CHECK(run_topic(srv, index, id2) == 0 && tick_for(srv, 50) == 0);
+	CHECK(!group_gone(2));
+	rr_server_destroy(srv);
+	rr_ext_unload(ext);
+	ext = NULL;
+
+	/* Without its extension the group is stopped. It can still be deleted: the node is healthy. */
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	rr_server_set_extensions(srv, &ext);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(rr_server_ext_health(srv) != RR_SERVER_EXT_OK);
+	CHECK(rr_server_topic_drop(srv, "bills", &index) == RR_OK);
+
+	/* The group may be gone when the create applies. */
+	CHECK(rr_server_topic_create(srv, &more, &id2, &index) == RR_ERR_TIMEOUT);
+	CHECK(run_topic(srv, index, id) == 0);
+	CHECK(group_gone(2) && rr_server_ext_health(srv) == RR_SERVER_EXT_OK);
+
+	/* The saved table must not name the group once its files are gone. */
+	CHECK(rr_meta_load(TXLOG "/0", 0, &m) == RR_OK);
+	CHECK(m.group_count == 0 && m.group_id_hwm == 2);
+	rr_meta_free(&m);
+	rr_server_destroy(srv);
+
+	/* The name is free, the id is not. The extension hears of the drop. */
+	CHECK(rr_ext_load(&spec, 1, &none, &ext) == RR_OK && ext != NULL);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	rr_server_set_extensions(srv, &ext);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(rr_server_topic_create(srv, &bills, &id, &index) == RR_OK);
+	CHECK(run_topic(srv, index, id) == 0 && !group_gone(3));
+
+	const int drops = hook_count(&dl, 30);
+
+	CHECK(rr_server_topic_drop(srv, "bills", &index) == RR_OK);
+	CHECK(run_topic(srv, index, id) == 0);
+	CHECK(group_gone(3) && hook_count(&dl, 30) == drops + 1);
+	rr_server_destroy(srv);
+	rr_ext_unload(ext);
+	ext = NULL;
+
+	/* A start finishes a delete that was cut short. Group 9 was never handed out. */
+	CHECK(rr_dir_create_all(TXLOG "/3") == RR_OK && rr_dir_create_all(TXLOG "/9") == RR_OK);
+	CHECK(rr_dir_create_all(TOPICS "/3/bills/00000") == RR_OK);
+	CHECK(rr_dir_create_all(ROOT "/groups/3/extensions") == RR_OK);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(group_gone(3) && rr_path_kind(TXLOG "/9", &kind) == RR_OK);
+	CHECK(rr_path_kind(META, &kind) == RR_OK);
+	rr_server_destroy(srv);
+	rr_dl_close(&dl);
+	return 0;
+}
+
 /* A replicated file: the leader proposes, the entry applies, a stale version is refused. */
 static int test_ext_file(void)
 {
@@ -3190,8 +3296,8 @@ int main(void)
 	    test_topic_drop_crash() != 0 || test_compaction(0, 1) != 0 ||
 	    test_compaction(1u << 20, 0) != 0 || test_reload() != 0 || test_reload_table() != 0 ||
 	    test_reload_extensions() != 0 || test_reload_ext_settings() != 0 || test_topic_ext() != 0 ||
-	    test_ext_restore() != 0 || test_ext_missing() != 0 || test_ext_file() != 0 ||
-	    test_run_and_stop() != 0) {
+	    test_ext_restore() != 0 || test_ext_missing() != 0 || test_group_delete() != 0 ||
+	    test_ext_file() != 0 || test_run_and_stop() != 0) {
 		clean();
 		return 1;
 	}

@@ -215,6 +215,8 @@ typedef struct rr_server_drop_impact {
 	uint32_t cursors;
 	uint32_t staged_txns;
 	uint32_t prepared_txns;
+	char group[RR_TOPIC_NAME_MAX]; /* the group that the drop deletes, "" when it stays */
+	uint64_t group_bytes;          /* all files of that group on this node */
 } rr_server_drop_impact_t;
 
 /*

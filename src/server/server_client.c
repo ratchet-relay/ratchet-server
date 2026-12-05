@@ -436,11 +436,14 @@ static void drop_reply(rr_net_client_reply_t *reply, uint32_t request_id, uint16
 	                             .consumers = im->subscriptions,
 	                             .cursors = im->cursors,
 	                             .staged_txns = im->staged_txns,
-	                             .prepared_txns = im->prepared_txns};
+	                             .prepared_txns = im->prepared_txns,
+	                             .group_bytes = im->group_bytes};
+	size_t len = 0;
 
-	rr_net_topic_drop_ok_encode(&ok, reply->body);
+	snprintf(ok.group, sizeof(ok.group), "%s", im->group);
+	rr_net_topic_drop_ok_encode(&ok, reply->body, &len);
 	reply->type = RR_NET_FRAME_TOPIC_DROP_OK;
-	reply->len = RR_NET_TOPIC_DROP_OK_BYTES;
+	reply->len = (uint32_t) len;
 }
 
 /* An unknown topic is UNKNOWN_TOPIC here, not the code for a missing ACL rule. */

@@ -207,6 +207,10 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 	}
 
 	if (st == RR_OK) {
+		st = rr_server_group_sweep(srv);
+	}
+
+	if (st == RR_OK) {
 		st = rr_server_group_open_all(srv);
 	}
 

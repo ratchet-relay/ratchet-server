@@ -50,8 +50,10 @@ rr_status_t rr_net_topic_drop_decode(const uint8_t *body, size_t len, rr_net_top
 	return RR_OK;
 }
 
-void rr_net_topic_drop_ok_encode(const rr_net_topic_drop_ok_t *m, uint8_t *out)
+void rr_net_topic_drop_ok_encode(const rr_net_topic_drop_ok_t *m, uint8_t *out, size_t *len)
 {
+	size_t glen = strnlen(m->group, RR_NET_TOPIC_NAME_BYTES);
+
 	rr_put_le32(out, m->request_id);
 	rr_put_le16(out + 4, m->flags);
 	rr_put_le16(out + 6, 0);
@@ -65,18 +67,37 @@ void rr_net_topic_drop_ok_encode(const rr_net_topic_drop_ok_t *m, uint8_t *out)
 	rr_put_le32(out + 48, m->cursors);
 	rr_put_le32(out + 52, m->staged_txns);
 	rr_put_le32(out + 56, m->prepared_txns);
+	rr_put_le64(out + 60, m->group_bytes);
+	rr_put_le16(out + 68, (uint16_t) glen);
+	memcpy(out + RR_NET_TOPIC_DROP_OK_FIXED, m->group, glen);
+	*len = RR_NET_TOPIC_DROP_OK_FIXED + glen;
 }
 
 rr_status_t rr_net_topic_drop_ok_decode(const uint8_t *body, size_t len,
                                         rr_net_topic_drop_ok_t *out)
 {
-	uint16_t flags = len >= RR_NET_TOPIC_DROP_OK_BYTES ? rr_get_le16(body + 4) : 0;
-
-	if (len != RR_NET_TOPIC_DROP_OK_BYTES || rr_get_le16(body + 6) != 0 ||
-	    (flags & ~RR_NET_DROP_DRY_RUN) != 0) {
+	if (len < RR_NET_TOPIC_DROP_OK_FIXED) {
 		return RR_ERR_CORRUPT;
 	}
 
+	uint16_t flags = rr_get_le16(body + 4);
+	uint64_t group_bytes = rr_get_le64(body + 60);
+	size_t glen = rr_get_le16(body + 68);
+	char group[RR_NET_TOPIC_NAME_BYTES + 1] = {0};
+
+	if (glen > RR_NET_TOPIC_NAME_BYTES || len != RR_NET_TOPIC_DROP_OK_FIXED + glen ||
+	    rr_get_le16(body + 6) != 0 || (flags & ~RR_NET_DROP_DRY_RUN) != 0) {
+		return RR_ERR_CORRUPT;
+	}
+
+	memcpy(group, body + RR_NET_TOPIC_DROP_OK_FIXED, glen);
+
+	if (glen == 0 ? group_bytes != 0 : strlen(group) != glen || !rr_topic_name_valid(group)) {
+		return RR_ERR_CORRUPT;
+	}
+
+	memcpy(out->group, group, sizeof(group));
+	out->group_bytes = group_bytes;
 	out->request_id = rr_get_le32(body);
 	out->flags = flags;
 	out->index = rr_get_le64(body + 8);

@@ -224,7 +224,11 @@ rr_status_t rr_server_group_tick(struct rr_server *srv)
 
 	srv->group_retry_us = 0;
 
-	rr_status_t st = rr_server_group_open_all(srv);
+	rr_status_t st = rr_server_group_delete_dead(srv);
+
+	if (st == RR_OK) {
+		st = rr_server_group_open_all(srv);
+	}
 
 	if (st == RR_OK || st == RR_ERR_CORRUPT) {
 		return st;
