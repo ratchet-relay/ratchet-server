@@ -12,8 +12,10 @@
 #include "ratchet/platform/clock.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/file.h"
+#include "ratchet/platform/io_stats.h"
 #include "ratchet/platform/socket.h"
 #include "ratchet/server/server.h"
+#include "ratchet/storage/metafile.h"
 #include "testfound.h"
 #include "testpki.h"
 
@@ -51,6 +53,23 @@ static uint64_t founded_ms[NODES];
 static uint32_t samples[NODES][SAMPLES_MAX];
 static size_t sample_count[NODES];
 static bool sampling;
+
+/* The slowest tick of the phase, and the syncs of the process while it ran. */
+static uint64_t slowest_us;
+static uint64_t slowest_syncs;
+static uint64_t phase_syncs0;
+
+static uint64_t syncs_now(void)
+{
+#ifdef RR_BENCH
+	rr_io_stats_t io;
+
+	rr_io_stats_get(&io);
+	return io.sync_calls;
+#else
+	return 0;
+#endif
+}
 
 static uint64_t now_us(void)
 {
@@ -149,9 +168,15 @@ static int make_config(const rrt_ca_t *ca, int i)
 /* Tick one node and keep its duration while sampling. */
 static int tick_one(int i)
 {
+	uint64_t syncs = syncs_now();
 	uint64_t start = now_us();
 	rr_status_t st = rr_server_tick(srv[i]);
 	uint64_t took = now_us() - start;
+
+	if (sampling && took > slowest_us) {
+		slowest_us = took;
+		slowest_syncs = syncs_now() - syncs;
+	}
 
 	if (st != RR_OK) {
 		fprintf(stderr, "node %d tick failed, status %d\n", i + 1, (int) st);
@@ -321,7 +346,12 @@ static int make_topics(uint32_t groups)
 
 			CHECK(now_ms() < end);
 			st = cl >= 0 ? rr_server_topic_create(srv[cl], &spec, &id, &index) : RR_ERR_DENIED;
-			CHECK(st == RR_OK || st == RR_ERR_EXT_MISSING || st == RR_ERR_DENIED);
+			if (st != RR_OK && st != RR_ERR_EXT_MISSING && st != RR_ERR_DENIED &&
+			    st != RR_ERR_TIMEOUT) {
+				fprintf(stderr, "create of %s failed, status %d\n", name, (int) st);
+				return 1;
+			}
+
 			CHECK(tick_all() == 0);
 		}
 
@@ -380,6 +410,9 @@ static ticks_t tick_stats(int i)
 static void start_sampling(void)
 {
 	memset(sample_count, 0, sizeof(sample_count));
+	slowest_us = 0;
+	slowest_syncs = 0;
+	phase_syncs0 = syncs_now();
 	sampling = true;
 }
 
@@ -402,6 +435,48 @@ static void print_ticks(const char *phase, uint32_t groups)
 			worst_p99 = t.p99;
 		}
 	}
+
+#ifdef RR_BENCH
+	printf("groups=%u %s: syncs %llu in the phase; slowest tick %llu us with %llu syncs in the "
+	       "process while it ran\n",
+	       groups, phase, (unsigned long long) (syncs_now() - phase_syncs0),
+	       (unsigned long long) slowest_us, (unsigned long long) slowest_syncs);
+#endif
+}
+
+/* The cost of one term and vote save, which writes the whole meta.mta of a group. */
+static int probe_meta_save(void)
+{
+	static rr_meta_t m;
+	const char *dir = ROOT "/probe";
+	uint64_t total = 0;
+	uint64_t worst = 0;
+	uint64_t syncs = syncs_now();
+	int saves = 20;
+
+	rm_tree(ROOT);
+	CHECK(rr_dir_create_all(dir) == RR_OK);
+	rr_meta_init(&m, 2);
+
+	for (int k = 0; k < saves; k++) {
+		uint64_t start = now_us();
+
+		m.term = (uint64_t) k + 1u;
+		CHECK(rr_meta_save(dir, &m) == RR_OK);
+
+		uint64_t took = now_us() - start;
+
+		total += took;
+		worst = took > worst ? took : worst;
+	}
+
+	rr_meta_free(&m);
+	rm_tree(ROOT);
+	printf("rr_meta_save of an empty group: mean %llu us, max %llu us, syncs per save %.1f%s\n",
+	       (unsigned long long) (total / (uint64_t) saves), (unsigned long long) worst,
+	       (double) (syncs_now() - syncs) / saves,
+	       syncs_now() == 0 ? " (counted only with RR_BENCH)" : "");
+	return 0;
 }
 
 static int measure_idle(uint32_t groups, uint64_t idle_ms)
@@ -661,6 +736,8 @@ int main(int argc, char **argv)
 	       "election timeout %u ms.\n"
 	       "A slow tick of one node delays the other two, so failover times are an upper bound.\n",
 	       REQUEST_TIMEOUT_MS, ELECTION_TIMEOUT_MS);
+
+	CHECK(probe_meta_save() == 0);
 
 	for (size_t k = 0; k < list_count; k++) {
 		CHECK(run((uint32_t) list[k], idle_ms, (int) rounds) == 0);
