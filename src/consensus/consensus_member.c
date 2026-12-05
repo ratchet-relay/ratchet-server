@@ -27,8 +27,13 @@ rr_status_t rr_cons_peer_add(rr_consensus_t *c, int32_t id)
 		return RR_ERR_NOMEM;
 	}
 
+	rr_status_t st = rr_cons_inflight_add(c, c->peer_count);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
 	c->peers[c->peer_count] = id;
-	rr_cons_inflight_reset(c, c->peer_count);
 	c->peer_count++;
 
 	return RR_OK;

@@ -29,7 +29,7 @@ typedef struct rr_cons_window {
 
 /* Msg ids of the AppendEntries with entries that a follower has not answered. A ring. */
 typedef struct rr_cons_inflight {
-	uint64_t *ids;
+	uint64_t *ids; /* RR_CONSENSUS_INFLIGHT_MAX slots, NULL until a peer uses the ring */
 	size_t head;
 	size_t count;
 	uint64_t since_us; /* when the oldest unanswered message was sent, or the last answer came */
@@ -74,7 +74,6 @@ struct rr_consensus {
 	uint32_t inflight_cap;
 	uint64_t inflight_timeout_us;
 	rr_cons_inflight_t *inflight; /* one per peer, in the order of peers */
-	uint64_t *inflight_ids;
 	/* Scratch for the entries of one message. Grown on demand, never per message. */
 	rr_consensus_entry_t *msg_entries;
 	size_t msg_entries_cap;
@@ -110,11 +109,12 @@ rr_status_t rr_cons_replies_flush(rr_consensus_t *c);
 rr_status_t rr_cons_reply(rr_consensus_t *c, int32_t to, const rr_consensus_msg_t *msg,
                           uint64_t needed);
 
-/* Allocate the rings. Call after the peers are set. */
+/* Call before a peer is added. */
 rr_status_t rr_cons_inflight_init(rr_consensus_t *c, uint32_t cap);
 void rr_cons_inflight_free(rr_consensus_t *c);
-/* A new peer takes slot idx, or the peer in slot idx is gone. The slots after it move down. */
-void rr_cons_inflight_reset(rr_consensus_t *c, size_t idx);
+/* A new peer takes slot idx: its ring is allocated when no earlier peer left one. */
+rr_status_t rr_cons_inflight_add(rr_consensus_t *c, size_t idx);
+/* The peer in slot idx is gone. The slots after it move down. Its ring stays for the next peer. */
 void rr_cons_inflight_drop(rr_consensus_t *c, size_t idx);
 size_t rr_cons_inflight_count(rr_consensus_t *c, int32_t peer);
 void rr_cons_inflight_push(rr_consensus_t *c, int32_t peer, uint64_t msg_id, uint64_t now_us);

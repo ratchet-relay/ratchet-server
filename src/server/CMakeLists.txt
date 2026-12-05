@@ -17,6 +17,7 @@ add_library(rr_server STATIC
 	server_extloaded.c
 	server_idscan.c
 	server_health.c
+	server_files.c
 	server_found.c
 	server_group.c
 	server_settings.c

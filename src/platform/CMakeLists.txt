@@ -3,6 +3,7 @@ add_library(rr_platform STATIC
 	cond.c
 	dir.c
 	dl.c
+	fd_limit.c
 	file_io.c
 	file_link.c
 	file_lock.c

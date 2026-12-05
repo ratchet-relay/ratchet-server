@@ -53,3 +53,8 @@ uint64_t rr_txlog_active_bytes(const rr_txlog_t *log)
 {
 	return log->nfiles == 0 ? 0 : log->files[log->nfiles - 1].size;
 }
+
+size_t rr_txlog_file_count(const rr_txlog_t *log)
+{
+	return log->nfiles;
+}

@@ -343,10 +343,82 @@ static int test_write_failure(void)
 	return mem_clean();
 }
 
+static rr_status_t fake_send(void *ctx, int32_t to, const rr_consensus_msg_t *msg)
+{
+	RR_UNUSED(ctx);
+	RR_UNUSED(to);
+	RR_UNUSED(msg);
+	return RR_OK;
+}
+
+static rr_status_t fake_truncate(void *ctx, uint64_t from_index)
+{
+	RR_UNUSED(ctx);
+	RR_UNUSED(from_index);
+	return RR_OK;
+}
+
+static rr_status_t fake_read(void *ctx, uint64_t first, uint32_t max_entries, uint32_t max_bytes,
+                             rr_consensus_read_fn visit, void *visit_ctx)
+{
+	RR_UNUSED(ctx);
+	RR_UNUSED(first);
+	RR_UNUSED(max_entries);
+	RR_UNUSED(max_bytes);
+	RR_UNUSED(visit);
+	RR_UNUSED(visit_ctx);
+	return RR_ERR_NOT_FOUND;
+}
+
+/* The bytes that a new group with this many peers holds, or 0 on a failure. */
+static uint64_t group_bytes(size_t peers)
+{
+	int32_t ids[RR_CONSENSUS_PEERS_MAX];
+	fake_t f;
+	rr_consensus_config_t cfg;
+	rr_consensus_t *c = NULL;
+	rr_mem_stats_t s;
+
+	for (size_t i = 0; i < peers; i++) {
+		ids[i] = (int32_t) i + 100;
+	}
+
+	fake_config(&f, &cfg);
+	cfg.ops.send = fake_send;
+	cfg.ops.truncate = fake_truncate;
+	cfg.ops.read = fake_read;
+	cfg.peers = ids;
+	cfg.peer_count = peers;
+
+	if (rr_consensus_create(&cfg, &c) != RR_OK) {
+		return 0;
+	}
+
+	rr_mem_get_stats(RR_MEM_CONSENSUS, &s);
+	rr_consensus_destroy(c);
+	return s.used_bytes;
+}
+
+/* A group pays for the peers it has: 8 bytes for each message that a peer may leave unanswered. */
+static int test_memory_per_peer(void)
+{
+	const uint64_t ring = RR_CONSENSUS_INFLIGHT_MAX * sizeof(uint64_t);
+	uint64_t two = group_bytes(2);
+	uint64_t most = group_bytes(RR_CONSENSUS_PEERS_MAX);
+
+	CHECK(two != 0 && most >= two + (RR_CONSENSUS_PEERS_MAX - 2u) * ring);
+
+	rr_mem_stats_t s;
+
+	rr_mem_get_stats(RR_MEM_CONSENSUS, &s);
+	CHECK(s.used_bytes == 0);
+	return 0;
+}
+
 int main(void)
 {
 	int rc = test_create_rules() | test_single_voter() | test_group_commit() | test_restart() |
-	         test_write_failure();
+	         test_write_failure() | test_memory_per_peer();
 
 	if (rc == 0) {
 		puts("consensus ok");

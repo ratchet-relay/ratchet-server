@@ -37,9 +37,9 @@ rr_status_t rr_srvlease_init(rr_server_group_t *g)
 		st = rr_standby_create(&g->lease_released);
 	}
 
-	if (st == RR_OK) {
-		g->lease_buf = rr_alloc(RR_MEM_DELIVERY, LEASE_BUF_BYTES);
-		st = g->lease_buf == NULL ? RR_ERR_NOMEM : RR_OK;
+	if (st == RR_OK && g->srv->lease_buf == NULL) {
+		g->srv->lease_buf = rr_alloc(RR_MEM_DELIVERY, LEASE_BUF_BYTES);
+		st = g->srv->lease_buf == NULL ? RR_ERR_NOMEM : RR_OK;
 	}
 
 	return st;
@@ -50,12 +50,10 @@ void rr_srvlease_destroy(rr_server_group_t *g)
 	rr_standby_destroy(g->lease_local);
 	rr_standby_destroy(g->lease_registry);
 	rr_standby_destroy(g->lease_released);
-	rr_free(g->lease_buf);
 	rr_free(g->lease_rel);
 	g->lease_local = NULL;
 	g->lease_registry = NULL;
 	g->lease_released = NULL;
-	g->lease_buf = NULL;
 	g->lease_rel = NULL;
 	g->lease_rel_count = 0;
 	g->lease_rel_cap = 0;
@@ -121,9 +119,9 @@ static void b_flush(builder_t *b)
 		return;
 	}
 
-	if (rr_lease_head_encode(b->op, b->count, b->g->lease_buf) == RR_OK) {
+	if (rr_lease_head_encode(b->op, b->count, b->g->srv->lease_buf) == RR_OK) {
 		rr_status_t st = rr_net_peers_send_aux(b->g->srv->net, b->g->id, b->to, b->type,
-		                                       b->g->lease_buf, b->len);
+		                                       b->g->srv->lease_buf, b->len);
 
 		if (st != RR_OK) {
 			RR_LOG_WARN("cannot send the leases to node %d, status %d", (int) b->to, (int) st);
@@ -145,12 +143,12 @@ static void b_add(builder_t *b, uint32_t topic_id, const char *name, uint64_t se
 	row.owner_session = session;
 	memcpy(row.name, name, strnlen(name, RR_TOPIC_NAME_MAX - 1));
 
-	if (rr_lease_row_encode(b->op, &row, b->g->lease_buf + b->len, LEASE_BUF_BYTES - b->len, &n) !=
-	    RR_OK) {
+	if (rr_lease_row_encode(b->op, &row, b->g->srv->lease_buf + b->len, LEASE_BUF_BYTES - b->len,
+	                        &n) != RR_OK) {
 		b_flush(b);
 
-		if (rr_lease_row_encode(b->op, &row, b->g->lease_buf + b->len, LEASE_BUF_BYTES - b->len,
-		                        &n) != RR_OK) {
+		if (rr_lease_row_encode(b->op, &row, b->g->srv->lease_buf + b->len,
+		                        LEASE_BUF_BYTES - b->len, &n) != RR_OK) {
 			return;
 		}
 	}
@@ -278,8 +276,8 @@ static bool e_add(entry_builder_t *e, const rr_lease_row_t *row)
 	size_t n = 0;
 
 	if (e->count == RR_LEASE_ROWS_PER_ENTRY_MAX ||
-	    rr_lease_row_encode(e->op, row, e->g->lease_buf + e->len, LEASE_BUF_BYTES - e->len, &n) !=
-	        RR_OK) {
+	    rr_lease_row_encode(e->op, row, e->g->srv->lease_buf + e->len, LEASE_BUF_BYTES - e->len,
+	                        &n) != RR_OK) {
 		return false;
 	}
 
@@ -292,12 +290,12 @@ static void e_propose(entry_builder_t *e)
 {
 	rr_server_group_t *g = e->g;
 
-	if (e->count == 0 || rr_lease_head_encode(e->op, e->count, g->lease_buf) != RR_OK) {
+	if (e->count == 0 || rr_lease_head_encode(e->op, e->count, g->srv->lease_buf) != RR_OK) {
 		return;
 	}
 
 	rr_status_t st = rr_consensus_propose(g->consensus, RR_TXLOG_LEASE, e->len, fill_entry,
-	                                      g->lease_buf, &g->lease_index);
+	                                      g->srv->lease_buf, &g->lease_index);
 
 	if (st != RR_OK) {
 		RR_LOG_WARN("cannot propose the leases, status %d (ack_flush_interval = %llu ms)", (int) st,

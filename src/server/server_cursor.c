@@ -25,9 +25,9 @@ rr_status_t rr_srvcur_init(rr_server_group_t *g)
 		st = rr_cursor_table_create(&g->sub_hw);
 	}
 
-	if (st == RR_OK) {
-		g->cur_buf = rr_alloc(RR_MEM_DELIVERY, CUR_BUF_BYTES);
-		st = g->cur_buf == NULL ? RR_ERR_NOMEM : RR_OK;
+	if (st == RR_OK && g->srv->cur_buf == NULL) {
+		g->srv->cur_buf = rr_alloc(RR_MEM_DELIVERY, CUR_BUF_BYTES);
+		st = g->srv->cur_buf == NULL ? RR_ERR_NOMEM : RR_OK;
 	}
 
 	return st;
@@ -38,11 +38,9 @@ void rr_srvcur_destroy(rr_server_group_t *g)
 	rr_cursor_table_destroy(g->cur_local);
 	rr_cursor_table_destroy(g->cur_pending);
 	rr_cursor_table_destroy(g->sub_hw);
-	rr_free(g->cur_buf);
 	g->sub_hw = NULL;
 	g->cur_local = NULL;
 	g->cur_pending = NULL;
-	g->cur_buf = NULL;
 }
 
 static const rr_cursor_table_t *replicated(const rr_server_group_t *g)
@@ -200,9 +198,9 @@ typedef rr_status_t (*emit_fn)(rr_server_group_t *g, const uint8_t *buf, size_t 
 
 static rr_status_t emit_batch(rr_server_group_t *g, uint32_t count, size_t len, emit_fn emit)
 {
-	rr_status_t st = rr_cursor_head_encode(RR_CURSOR_OP_UPDATE, count, g->cur_buf);
+	rr_status_t st = rr_cursor_head_encode(RR_CURSOR_OP_UPDATE, count, g->srv->cur_buf);
 
-	return st == RR_OK ? emit(g, g->cur_buf, len) : st;
+	return st == RR_OK ? emit(g, g->srv->cur_buf, len) : st;
 }
 
 /* Emit the rows of src that are ahead of the replicated table, in batches that fit the buffer. */
@@ -240,8 +238,8 @@ static rr_status_t emit_rows(rr_server_group_t *g, const rr_cursor_table_t *src,
 		row.value = c->value;
 		memcpy(row.name, c->name, sizeof(row.name));
 
-		if (rr_cursor_row_encode(RR_CURSOR_OP_UPDATE, &row, g->cur_buf + used, CUR_BUF_BYTES - used,
-		                         &n) != RR_OK) {
+		if (rr_cursor_row_encode(RR_CURSOR_OP_UPDATE, &row, g->srv->cur_buf + used,
+		                         CUR_BUF_BYTES - used, &n) != RR_OK) {
 			return RR_ERR_INVALID;
 		}
 
@@ -266,8 +264,8 @@ static rr_status_t emit_propose(rr_server_group_t *g, const uint8_t *buf, size_t
 		return RR_ERR_NOMEM;
 	}
 
-	/* buf is g->cur_buf. It is copied into the entry here, so the next batch may reuse it. */
-	return rr_consensus_propose(g->consensus, RR_TXLOG_CURSOR, len, fill_entry, g->cur_buf,
+	/* buf is g->srv->cur_buf. It is copied into the entry here, so the next batch may reuse it. */
+	return rr_consensus_propose(g->consensus, RR_TXLOG_CURSOR, len, fill_entry, g->srv->cur_buf,
 	                            &g->cursor_index);
 }
 
@@ -412,8 +410,9 @@ static rr_status_t propose_set(rr_server_group_t *g, const uint8_t *body, size_t
 	}
 
 	/* fill_entry copies at once, so the batch buffer is free to hold the payload. */
-	memcpy(g->cur_buf, body, len);
-	return rr_consensus_propose(g->consensus, RR_TXLOG_CURSOR, len, fill_entry, g->cur_buf, &index);
+	memcpy(g->srv->cur_buf, body, len);
+	return rr_consensus_propose(g->consensus, RR_TXLOG_CURSOR, len, fill_entry, g->srv->cur_buf,
+	                            &index);
 }
 
 rr_status_t rr_srvcur_on_frame(void *ctx, int32_t from, uint8_t type, const uint8_t *body,

@@ -12,6 +12,8 @@
 #define TXLOG_DIR_MAX 480u
 /* The log keeps the file offset of every 32nd entry. A read walks at most 31 block headers. */
 #define TXLOG_INDEX_STRIDE 32u
+/* The first size of the write buffer. It doubles on demand, so an idle log stays small. */
+#define TXLOG_WRITE_FIRST_BYTES (64u * 1024u)
 /* Entries are batched in one buffer up to this size, then written. */
 #define TXLOG_WRITE_BATCH_BYTES (1024u * 1024u)
 /* A buffer that grew beyond this for a large entry is freed after the append. */

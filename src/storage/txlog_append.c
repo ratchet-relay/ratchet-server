@@ -9,7 +9,7 @@ static rr_status_t ensure_wbuf(rr_txlog_t *log, size_t need)
 		return RR_OK;
 	}
 
-	size_t cap = log->wbuf_cap == 0 ? TXLOG_WRITE_BATCH_BYTES : log->wbuf_cap;
+	size_t cap = log->wbuf_cap == 0 ? TXLOG_WRITE_FIRST_BYTES : log->wbuf_cap;
 
 	while (cap < need) {
 		cap *= 2;

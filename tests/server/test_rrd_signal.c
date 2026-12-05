@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -163,6 +164,10 @@ static int wait_log(const char *text, long ms)
 	return 1;
 }
 
+/* The open file limits of the next child. 0 leaves them alone. */
+static rlim_t g_soft_files;
+static rlim_t g_hard_files;
+
 /* Runs rrd with its output in log. A NULL check flag means a normal start. */
 static pid_t spawn(const char *log, const char *conf, const char *datadir, const char *check)
 {
@@ -176,6 +181,12 @@ static pid_t spawn(const char *log, const char *conf, const char *datadir, const
 
 		if (fd < 0 || dup2(fd, 1) < 0 || dup2(fd, 2) < 0) {
 			_exit(90);
+		}
+
+		struct rlimit r = {.rlim_cur = g_soft_files, .rlim_max = g_hard_files};
+
+		if (g_hard_files != 0 && setrlimit(RLIMIT_NOFILE, &r) != 0) {
+			_exit(92);
 		}
 
 		execl(RRD_PATH, "rrd", "--config", conf, "-D", datadir, check, (char *) NULL);
@@ -513,6 +524,26 @@ static int test_log_file_refused(void)
 	return 0;
 }
 
+/* rrd raises the soft limit to the hard limit, and refuses a hard limit that is too low. */
+static int test_file_limit(void)
+{
+	g_soft_files = 300;
+	g_hard_files = 4000;
+
+	int rc = run_and_stop(SIGTERM, "SIGTERM");
+
+	CHECK(rc == 0 && log_has("open files (limit = 4000"));
+	g_hard_files = 300;
+
+	pid_t pid = start_rrd();
+
+	g_soft_files = 0;
+	g_hard_files = 0;
+	CHECK(pid > 0 && wait_exit(pid, 20000) == 1);
+	CHECK(log_has("it is 300 and this node needs") && log_has("max_connections = 256"));
+	return 0;
+}
+
 int main(void)
 {
 	CHECK(make_setup() == 0);
@@ -520,6 +551,7 @@ int main(void)
 
 	/* The second start recovers from the first stop, and SIGINT behaves the same. */
 	CHECK(run_and_stop(SIGINT, "SIGINT") == 0);
+	CHECK(test_file_limit() == 0);
 	CHECK(test_reload() == 0);
 	CHECK(test_repeated_signal() == 0);
 	CHECK(test_second_instance() == 0);

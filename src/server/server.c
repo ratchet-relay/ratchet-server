@@ -7,6 +7,7 @@
 #include "ratchet/crypto/node_id.h"
 #include "ratchet/net/node_address.h"
 #include "ratchet/platform/clock.h"
+#include "ratchet/platform/fd_limit.h"
 #include "ratchet/server/shutdown.h"
 #include "server_snapshot_internal.h"
 #include "server_state_internal.h"
@@ -85,6 +86,14 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 
 	if (srv == NULL) {
 		return RR_ERR_NOMEM;
+	}
+
+	uint64_t file_limit = 0;
+
+	if (rr_fd_limit_raise(&file_limit) != RR_OK) {
+		RR_LOG_ERROR("cannot read the open file limit of the process");
+		rr_free(srv);
+		return RR_ERR_IO;
 	}
 
 	srv->cfg = *cfg;
@@ -199,6 +208,10 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 
 	if (st == RR_OK) {
 		st = rr_server_group_open_all(srv);
+	}
+
+	if (st == RR_OK) {
+		st = rr_server_files_check(srv, file_limit);
 	}
 
 	if (st == RR_OK) {
@@ -367,6 +380,8 @@ void rr_server_destroy(rr_server_t *srv)
 
 	rr_pool_destroy(srv->reqs);
 	rr_free(srv->read_buf);
+	rr_free(srv->cur_buf);
+	rr_free(srv->lease_buf);
 
 	rr_shutdown_step("saving the final checkpoint (syncs the topic segments)");
 

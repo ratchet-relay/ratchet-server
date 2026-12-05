@@ -16,18 +16,7 @@ rr_status_t rr_cons_inflight_init(rr_consensus_t *c, uint32_t cap)
 {
 	c->inflight_cap = cap > RR_CONSENSUS_INFLIGHT_MAX ? RR_CONSENSUS_INFLIGHT_MAX : cap;
 	c->inflight = rr_zalloc(RR_MEM_CONSENSUS, RR_CONSENSUS_PEERS_MAX, sizeof(*c->inflight));
-	c->inflight_ids = rr_zalloc(
-	    RR_MEM_CONSENSUS, RR_CONSENSUS_PEERS_MAX * RR_CONSENSUS_INFLIGHT_MAX, sizeof(uint64_t));
-
-	if (c->inflight == NULL || c->inflight_ids == NULL) {
-		return RR_ERR_NOMEM;
-	}
-
-	for (size_t i = 0; i < RR_CONSENSUS_PEERS_MAX; i++) {
-		c->inflight[i].ids = &c->inflight_ids[i * RR_CONSENSUS_INFLIGHT_MAX];
-	}
-
-	return RR_OK;
+	return c->inflight != NULL ? RR_OK : RR_ERR_NOMEM;
 }
 
 void rr_consensus_set_max_inflight(rr_consensus_t *c, uint32_t limit)
@@ -41,10 +30,12 @@ void rr_consensus_set_max_inflight(rr_consensus_t *c, uint32_t limit)
 
 void rr_cons_inflight_free(rr_consensus_t *c)
 {
+	for (size_t i = 0; c->inflight != NULL && i < RR_CONSENSUS_PEERS_MAX; i++) {
+		rr_free(c->inflight[i].ids);
+	}
+
 	rr_free(c->inflight);
-	rr_free(c->inflight_ids);
 	c->inflight = NULL;
-	c->inflight_ids = NULL;
 }
 
 size_t rr_cons_inflight_count(rr_consensus_t *c, int32_t peer)
@@ -98,20 +89,27 @@ bool rr_cons_inflight_expire(rr_consensus_t *c, int32_t peer, uint64_t now_us)
 	return true;
 }
 
-void rr_cons_inflight_reset(rr_consensus_t *c, size_t idx)
+rr_status_t rr_cons_inflight_add(rr_consensus_t *c, size_t idx)
 {
-	c->inflight[idx].head = 0;
-	c->inflight[idx].count = 0;
+	rr_cons_inflight_t *f = &c->inflight[idx];
+
+	if (f->ids == NULL) {
+		f->ids = rr_zalloc(RR_MEM_CONSENSUS, RR_CONSENSUS_INFLIGHT_MAX, sizeof(*f->ids));
+	}
+
+	f->head = 0;
+	f->count = 0;
+	return f->ids != NULL ? RR_OK : RR_ERR_NOMEM;
 }
 
 void rr_cons_inflight_drop(rr_consensus_t *c, size_t idx)
 {
 	rr_cons_inflight_t gone = c->inflight[idx];
 
-	for (size_t i = idx; i + 1 < RR_CONSENSUS_PEERS_MAX; i++) {
+	/* The ring goes to the first free slot, where the next peer takes it. */
+	for (size_t i = idx; i + 1 < c->peer_count; i++) {
 		c->inflight[i] = c->inflight[i + 1];
 	}
 
-	c->inflight[RR_CONSENSUS_PEERS_MAX - 1] = gone;
-	rr_cons_inflight_reset(c, RR_CONSENSUS_PEERS_MAX - 1);
+	c->inflight[c->peer_count - 1] = gone;
 }

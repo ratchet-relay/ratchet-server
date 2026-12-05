@@ -145,7 +145,6 @@ typedef struct rr_server_group {
 	rr_cursor_table_t *cur_local;   /* the latest cursor of the consumers of this node */
 	rr_cursor_table_t *cur_pending; /* leader: cursors received, not yet proposed */
 	rr_cursor_table_t *sub_hw; /* the last sequence sent to each closed subscription of this node */
-	uint8_t *cur_buf;          /* RR_NET_AUX_BODY_MAX bytes to build one batch of rows */
 	uint64_t cur_flush_us;     /* monotonic time of the last flush, 0 until the first */
 	uint64_t cursor_index;     /* log index of the last CURSOR entry proposed here, 0 for none */
 	int32_t cur_target;        /* the node that the batch being built goes to */
@@ -154,7 +153,6 @@ typedef struct rr_server_group {
 	/* Leases (server_lease.c). The Raft thread owns all of these. */
 	rr_standby_list_t *lease_local;    /* the consumers of this node that want the active role */
 	rr_standby_list_t *lease_registry; /* leader: the consumers of every node, in arrival order */
-	uint8_t *lease_buf;                /* RR_NET_AUX_BODY_MAX bytes to build one frame or entry */
 	rr_lease_rel_t *lease_rel;         /* follower: releases that are sent again */
 	size_t lease_rel_count;
 	size_t lease_rel_cap;
@@ -273,6 +271,9 @@ struct rr_server {
 	rr_pool_t *reqs; /* flush requests: the Raft thread gets, the flusher thread puts back */
 	uint64_t req_capacity;
 	uint8_t *read_buf; /* the Raft thread reads old log entries into it */
+	/* Scratch of the Raft thread, shared by every group. RR_NET_AUX_BODY_MAX bytes each. */
+	uint8_t *cur_buf;   /* one batch of cursor rows */
+	uint8_t *lease_buf; /* one lease frame or entry */
 	uint32_t read_cap;
 
 	uint64_t last_checkpoint_us; /* Raft thread. 0 until the first tick */
@@ -412,6 +413,12 @@ rr_status_t rr_server_settings_set(struct rr_server *srv, uint16_t key, uint64_t
 
 /* The voting rows of a member table. */
 size_t rr_server_voter_count(const rr_consensus_member_t *table, size_t count);
+
+/*
+ * RR_ERR_LIMIT when the open file limit cannot hold every connection, the node links and the open
+ * log and segment files. Readers of consumers and topics made later are not counted.
+ */
+rr_status_t rr_server_files_check(const struct rr_server *srv, uint64_t limit);
 
 /* Warns when the voters are at or below min_voters: the failures the cluster tolerates. */
 void rr_server_floor_warn(uint32_t min_voters, size_t voters);
