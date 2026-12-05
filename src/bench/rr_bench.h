@@ -11,6 +11,7 @@
 #include "ratchet/core/status.h"
 #include "ratchet/format/record.h"
 #include "ratchet/platform/io_stats.h"
+#include "ratchet/platform/sysinfo.h"
 
 #define BENCH_FIXTURE_TOPIC "bench"
 #define BENCH_FIXTURE_MANIFEST "fixture.ini"
@@ -131,6 +132,13 @@ typedef struct bench_apply {
  */
 rr_status_t bench_apply_run(const bench_apply_t *a, bench_report_t *r);
 
+/* a / b <= c / d, exactly, with no rounding. b and d are above 0. */
+bool bench_frac_le(uint64_t a, uint64_t b, uint64_t c, uint64_t d);
+
+/* Digits with an optional point and at most decimals_max decimals, as num / scale. */
+rr_status_t bench_decimal_parse(const char *s, unsigned decimals_max, uint64_t *num,
+                                uint64_t *scale);
+
 /* Exit code of a run that finished but passed a budget. */
 #define BENCH_EXIT_BUDGET 4
 
@@ -179,12 +187,87 @@ typedef struct bench_run {
 	size_t budget_count;
 } bench_run_t;
 
+#define BENCH_RECORD_FORMAT 1u
+#define BENCH_RECORD_MAX (16u * 1024u)
+
 /* Write the run record as one JSON object to path, replacing the file. */
 rr_status_t bench_record_write(const char *path, const bench_run_t *run, const bench_report_t *r);
+
+/* A run record as bench_record_load reads it. The budgets are checked but not kept. */
+typedef struct bench_record {
+	bench_report_t report;
+	bool git_dirty;
+	bool sanitizers;
+	bool fsync_valid;
+	bool durable;
+	char tool[64];
+	char git[64];
+	char command[32];
+	char platform[RR_SYSINFO_FIELD_BYTES];
+	char release[RR_SYSINFO_FIELD_BYTES];
+	char machine[RR_SYSINFO_FIELD_BYTES];
+	char compiler[128];
+	char build[64];
+	char args[BENCH_RECORD_MAX / 2u];
+} bench_record_t;
+
+/*
+ * Read a record that bench_record_write made, and nothing else: RR_ERR_CORRUPT for another format,
+ * an unknown, missing or repeated key, an escape the writer does not make, or trailing bytes.
+ * RR_ERR_LIMIT when the file is above BENCH_RECORD_MAX. Prints why to stderr.
+ */
+rr_status_t bench_record_load(const char *path, bench_record_t *out);
+
+/* The budget keys first, in their order, then the timings. */
+typedef enum bench_metric {
+	BENCH_METRIC_ELAPSED = BENCH_BUDGET_KEY_COUNT,
+	BENCH_METRIC_USER,
+	BENCH_METRIC_SYS,
+	BENCH_METRIC_COUNT
+} bench_metric_t;
+
+const char *bench_metric_name(int metric);
+
+uint64_t bench_metric_value(const bench_report_t *r, int metric);
+
+/* "allocs,elapsed" into sel. RR_ERR_INVALID for an unknown, empty or repeated name. */
+rr_status_t bench_metric_parse(const char *list, bool sel[BENCH_METRIC_COUNT]);
+
+/* A rise in percent, num / scale, with at most 2 decimals. */
+typedef struct bench_threshold {
+	uint64_t num;
+	uint64_t scale;
+	char text[32]; /* as given */
+} bench_threshold_t;
+
+rr_status_t bench_threshold_parse(const char *arg, bench_threshold_t *out);
+
+/*
+ * Whether new_v / new_n is above old_v / old_n by more than t, exactly. The counts of messages are
+ * above 0. RR_ERR_LIMIT when the exact products do not fit in 64 bits.
+ */
+rr_status_t bench_compare_regressed(uint64_t old_v, uint64_t old_n, uint64_t new_v, uint64_t new_n,
+                                    const bench_threshold_t *t, bool *out);
+
+/*
+ * RR_ERR_INVALID when the records cannot be compared: another platform, machine or command, or a
+ * run of 0 messages. Prints the reason, and a warning for each other fact that differs, to err.
+ */
+rr_status_t bench_compare_check(const bench_record_t *old_r, const bench_record_t *new_r,
+                                FILE *err);
+
+/*
+ * One line per selected metric: the values per message and the change. With t, *regressed is set
+ * when a metric rose by more than t. RR_ERR_LIMIT as bench_compare_regressed.
+ */
+rr_status_t bench_compare_print(FILE *out, const bench_record_t *old_r, const bench_record_t *new_r,
+                                const bool sel[BENCH_METRIC_COUNT], const bench_threshold_t *t,
+                                bool *regressed);
 
 /* argv[0] is the name of the subcommand. Each returns a CLI_EXIT_* code. */
 int bench_make_fixture(int argc, char **argv);
 int bench_commit(int argc, char **argv);
 int bench_apply(int argc, char **argv);
+int bench_compare(int argc, char **argv);
 
 #endif

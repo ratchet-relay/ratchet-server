@@ -17,3 +17,8 @@ add_executable(test_budget test_budget.c ${PROJECT_SOURCE_DIR}/src/bench/rr_benc
 target_include_directories(test_budget PRIVATE ${PROJECT_SOURCE_DIR}/src/cli)
 target_link_libraries(test_budget PRIVATE rr_bench_fixture rr_cli_common)
 add_test(NAME budget COMMAND test_budget)
+
+add_executable(test_compare test_compare.c ${PROJECT_SOURCE_DIR}/src/bench/rr_bench_cli.c)
+target_include_directories(test_compare PRIVATE ${PROJECT_SOURCE_DIR}/src/cli)
+target_link_libraries(test_compare PRIVATE rr_bench_fixture rr_cli_common)
+add_test(NAME compare COMMAND test_compare)

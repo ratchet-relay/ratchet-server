@@ -14,43 +14,6 @@ const char *bench_budget_name(bench_budget_key_t key)
 	return names[key];
 }
 
-/* Digits with an optional point and at most DECIMALS_MAX decimals, as num / scale. */
-static rr_status_t parse_limit(const char *s, uint64_t *num, uint64_t *scale)
-{
-	uint64_t v = 0;
-	uint64_t sc = 1;
-	unsigned digits = 0;
-	unsigned decimals = 0;
-	bool point = false;
-
-	for (; *s != '\0'; s++) {
-		if (*s == '.' && !point) {
-			point = true;
-			continue;
-		}
-
-		if (*s < '0' || *s > '9' || v > (UINT64_MAX - 9u) / 10u) {
-			return RR_ERR_INVALID;
-		}
-
-		if (point && ++decimals > DECIMALS_MAX) {
-			return RR_ERR_INVALID;
-		}
-
-		v = v * 10u + (uint64_t) (*s - '0');
-		sc *= point ? 10u : 1u;
-		digits++;
-	}
-
-	if (digits == 0 || (point && decimals == 0)) {
-		return RR_ERR_INVALID;
-	}
-
-	*num = v;
-	*scale = sc;
-	return RR_OK;
-}
-
 rr_status_t bench_budget_parse(const char *arg, bench_budget_t *out)
 {
 	const char *eq = strchr(arg, '=');
@@ -69,7 +32,7 @@ rr_status_t bench_budget_parse(const char *arg, bench_budget_t *out)
 		    strncmp(arg + len, SUFFIX, suffix) == 0) {
 			out->key = (bench_budget_key_t) k;
 			memcpy(out->text, eq + 1, strlen(eq + 1) + 1u);
-			return parse_limit(eq + 1, &out->num, &out->scale);
+			return bench_decimal_parse(eq + 1, DECIMALS_MAX, &out->num, &out->scale);
 		}
 	}
 
@@ -96,38 +59,6 @@ uint64_t bench_budget_count(const bench_report_t *r, bench_budget_key_t key)
 	}
 }
 
-/* a / b <= c / d, exactly, by comparing the continued fractions. b and d are above 0. */
-static bool frac_le(uint64_t a, uint64_t b, uint64_t c, uint64_t d)
-{
-	for (;;) {
-		uint64_t qa = a / b;
-		uint64_t qc = c / d;
-
-		if (qa != qc) {
-			return qa < qc;
-		}
-
-		uint64_t ra = a % b;
-		uint64_t rc = c % d;
-
-		if (ra == 0) {
-			return true;
-		}
-
-		if (rc == 0) {
-			return false;
-		}
-
-		/* ra / b <= rc / d is the same as d / rc <= b / ra. */
-		uint64_t old_b = b;
-
-		a = d;
-		b = rc;
-		c = old_b;
-		d = ra;
-	}
-}
-
 bool bench_budget_pass(const bench_budget_t *b, const bench_report_t *r)
 {
 	uint64_t count = bench_budget_count(r, b->key);
@@ -136,7 +67,7 @@ bool bench_budget_pass(const bench_budget_t *b, const bench_report_t *r)
 		return count == 0;
 	}
 
-	return frac_le(count, r->messages, b->num, b->scale);
+	return bench_frac_le(count, r->messages, b->num, b->scale);
 }
 
 bool bench_budget_print(FILE *out, const bench_budget_t *b, size_t n, const bench_report_t *r)

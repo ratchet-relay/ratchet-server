@@ -6,7 +6,14 @@
 #include "ratchet/core/log.h"
 #include "rr_bench.h"
 
-enum { OPT_BATCH = CLI_OPT_FIRST_FREE, OPT_ENCRYPTION, OPT_FSYNC, OPT_BUDGET };
+enum {
+	OPT_BATCH = CLI_OPT_FIRST_FREE,
+	OPT_ENCRYPTION,
+	OPT_FSYNC,
+	OPT_BUDGET,
+	OPT_METRIC,
+	OPT_THRESHOLD
+};
 
 /* The options that every measured command takes. */
 typedef struct run_opts {
@@ -24,6 +31,12 @@ typedef struct apply_opts {
 	bench_apply_t a;
 	run_opts_t run;
 } apply_opts_t;
+
+typedef struct compare_opts {
+	bool sel[BENCH_METRIC_COUNT];
+	bench_threshold_t threshold;
+	bool has_threshold;
+} compare_opts_t;
 
 /* Returns 1 when the code is a run option, 0 when not, -1 for a bad value. */
 static int take_run(run_opts_t *r, int code, const char *arg)
@@ -135,6 +148,26 @@ static void apply_usage(FILE *out)
 	             "The git hash in the run record is read when CMake configures the build.\n");
 }
 
+static void compare_usage(FILE *out)
+{
+	fprintf(out, "usage: rr_bench compare [options] OLD.json NEW.json\n"
+	             "\n"
+	             "Compares two run records of the same command, per message. Refuses records\n"
+	             "of another platform, machine or command, and warns when other facts of the\n"
+	             "runs differ. Reads only records that rr_bench --output wrote. A record has\n"
+	             "no checksum: it is a text file for developers.\n"
+	             "\n"
+	             "      --metric=LIST        metrics to compare, separated by commas: allocs,\n"
+	             "                           alloc-bytes, reads, read-bytes, writes,\n"
+	             "                           write-bytes, syncs, elapsed, user, sys (default:\n"
+	             "                           the exact counts, allocs to syncs)\n"
+	             "      --threshold=PCT      fail with exit 4 when a metric per message rises\n"
+	             "                           by more than PCT percent, up to 2 decimals. Any\n"
+	             "                           rise from 0 fails. Timings vary between runs\n"
+	             "  -h, --help               show this help\n"
+	             "  -v, --version            show the version\n");
+}
+
 static int on_off(const char *arg, bool *out)
 {
 	*out = strcmp(arg, "on") == 0;
@@ -167,12 +200,12 @@ static int take_commit(bench_commit_t *c, int code, const char *arg)
 			return take_u32(cli_parse_size, arg, &c->message_bytes) != 0 || c->message_bytes == 0 ||
 			               c->message_bytes > (8u << 20)
 			           ? -1
-			           : 0;
+					   : 0;
 		case OPT_BATCH:
 			return take_u32(cli_parse_u64, arg, &c->batch) != 0 || c->batch == 0 ||
 			               c->batch > 10000u
 			           ? -1
-			           : 0;
+					   : 0;
 		case OPT_ENCRYPTION:
 			return on_off(arg, &c->encryption);
 		case OPT_FSYNC:
@@ -205,7 +238,7 @@ typedef int (*take_fn)(void *opts, int code, const char *arg);
  * exit code for help, version and usage errors.
  */
 static int parse(int argc, char **argv, const char *shorts, const struct option *longopts,
-                 void (*usage)(FILE *), take_fn take, void *opts)
+                 void (*usage)(FILE *), take_fn take, void *opts, int positional)
 {
 	int code;
 
@@ -237,7 +270,7 @@ static int parse(int argc, char **argv, const char *shorts, const struct option 
 		}
 	}
 
-	if (optind != argc) {
+	if (argc - optind != positional) {
 		usage(stderr);
 		return CLI_EXIT_USAGE;
 	}
@@ -259,6 +292,22 @@ static int take_apply_any(void *opts, int code, const char *arg)
 	int taken = take_run(&o->run, code, arg);
 
 	return taken != 0 ? (taken < 0 ? -1 : 0) : take_apply(&o->a, code, arg);
+}
+
+static int take_compare(void *opts, int code, const char *arg)
+{
+	compare_opts_t *o = opts;
+
+	if (code == OPT_METRIC) {
+		return bench_metric_parse(arg, o->sel) == RR_OK ? 0 : -1;
+	}
+
+	if (code == OPT_THRESHOLD) {
+		o->has_threshold = true;
+		return bench_threshold_parse(arg, &o->threshold) == RR_OK ? 0 : -1;
+	}
+
+	return -1;
 }
 
 int bench_commit(int argc, char **argv)
@@ -283,7 +332,7 @@ int bench_commit(int argc, char **argv)
 	memset(&o, 0, sizeof(o));
 	bench_commit_defaults(c);
 
-	int code = parse(argc, argv, "d:n:S:z:o:", longopts, commit_usage, take_commit_any, &o);
+	int code = parse(argc, argv, "d:n:S:z:o:", longopts, commit_usage, take_commit_any, &o, 0);
 
 	if (code >= 0) {
 		return code;
@@ -328,7 +377,7 @@ int bench_apply(int argc, char **argv)
 
 	memset(&o, 0, sizeof(o));
 
-	int code = parse(argc, argv, "f:d:n:o:", longopts, apply_usage, take_apply_any, &o);
+	int code = parse(argc, argv, "f:d:n:o:", longopts, apply_usage, take_apply_any, &o, 0);
 
 	if (code >= 0) {
 		return code;
@@ -355,4 +404,43 @@ int bench_apply(int argc, char **argv)
 	}
 
 	return finish("apply", "apply", argc, argv, true, &o.run, &r);
+}
+
+int bench_compare(int argc, char **argv)
+{
+	static const struct option longopts[] = {{"help", no_argument, NULL, 'h'},
+	                                         {"version", no_argument, NULL, CLI_OPT_VERSION},
+	                                         {"metric", required_argument, NULL, OPT_METRIC},
+	                                         {"threshold", required_argument, NULL, OPT_THRESHOLD},
+	                                         {NULL, 0, NULL, 0}};
+	static compare_opts_t o;
+	static bench_record_t old_r;
+	static bench_record_t new_r;
+
+	memset(&o, 0, sizeof(o));
+
+	for (int m = 0; m < BENCH_BUDGET_KEY_COUNT; m++) {
+		o.sel[m] = true;
+	}
+
+	int code = parse(argc, argv, "", longopts, compare_usage, take_compare, &o, 2);
+
+	if (code >= 0) {
+		return code;
+	}
+
+	if (bench_record_load(argv[optind], &old_r) != RR_OK ||
+	    bench_record_load(argv[optind + 1], &new_r) != RR_OK ||
+	    bench_compare_check(&old_r, &new_r, stderr) != RR_OK) {
+		return CLI_EXIT_FAIL;
+	}
+
+	bool regressed = false;
+
+	if (bench_compare_print(stdout, &old_r, &new_r, o.sel, o.has_threshold ? &o.threshold : NULL,
+	                        &regressed) != RR_OK) {
+		return CLI_EXIT_FAIL;
+	}
+
+	return regressed ? BENCH_EXIT_BUDGET : CLI_EXIT_OK;
 }

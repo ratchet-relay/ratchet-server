@@ -7,11 +7,8 @@
 #include "ratchet/platform/sysinfo.h"
 #include "rr_bench.h"
 
-#define RECORD_MAX (16u * 1024u)
-#define RECORD_FORMAT 1u
-
 typedef struct out_buf {
-	char text[RECORD_MAX];
+	char text[BENCH_RECORD_MAX];
 	size_t len;
 	bool full;
 } out_buf_t;
@@ -58,7 +55,7 @@ static void put_string(out_buf_t *o, const char *s)
 
 static void put_args(out_buf_t *o, const bench_run_t *run)
 {
-	char args[RECORD_MAX / 2u];
+	char args[BENCH_RECORD_MAX / 2u];
 	size_t len = 0;
 
 	args[0] = '\0';
@@ -141,7 +138,7 @@ rr_status_t bench_record_write(const char *path, const bench_run_t *run, const b
 
 	o.len = 0;
 	o.full = false;
-	put(&o, "{\"format\": %u, \"tool\": \"rr_bench %s\", \"git\": ", RECORD_FORMAT,
+	put(&o, "{\"format\": %u, \"tool\": \"rr_bench %s\", \"git\": ", BENCH_RECORD_FORMAT,
 	    RR_BENCH_VERSION);
 	put_string(&o, RR_BENCH_GIT);
 	put(&o, ", \"git_dirty\": %s,\n \"command\": ", RR_BENCH_GIT_DIRTY ? "true" : "false");
