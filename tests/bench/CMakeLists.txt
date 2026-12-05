@@ -22,3 +22,8 @@ add_executable(test_compare test_compare.c ${PROJECT_SOURCE_DIR}/src/bench/rr_be
 target_include_directories(test_compare PRIVATE ${PROJECT_SOURCE_DIR}/src/cli)
 target_link_libraries(test_compare PRIVATE rr_bench_fixture rr_cli_common)
 add_test(NAME compare COMMAND test_compare)
+
+add_executable(test_profile test_profile.c ${PROJECT_SOURCE_DIR}/src/bench/rr_bench_cli.c)
+target_include_directories(test_profile PRIVATE ${PROJECT_SOURCE_DIR}/src/cli)
+target_link_libraries(test_profile PRIVATE rr_bench_fixture rr_cli_common)
+add_test(NAME profile COMMAND test_profile)

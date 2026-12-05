@@ -4,6 +4,7 @@
 
 #include "cli_common.h"
 #include "ratchet/core/log.h"
+#include "ratchet/core/macros.h"
 #include "rr_bench.h"
 
 enum {
@@ -18,7 +19,9 @@ enum {
 /* The options that every measured command takes. */
 typedef struct run_opts {
 	const char *output;
+	const bench_profile_t *profile;
 	bench_budget_t budgets[BENCH_BUDGETS_MAX];
+	bool from_profile[BENCH_BUDGETS_MAX];
 	size_t budget_count;
 } run_opts_t;
 
@@ -38,8 +41,11 @@ typedef struct compare_opts {
 	bool has_threshold;
 } compare_opts_t;
 
-/* Returns 1 when the code is a run option, 0 when not, -1 for a bad value. */
-static int take_run(run_opts_t *r, int code, const char *arg)
+/*
+ * Returns 1 when the code is a run option, 0 when not, -1 for a bad value. A budget flag replaces
+ * a profile budget of the same key.
+ */
+static int take_run(run_opts_t *r, int code, const char *arg, bool from_profile)
 {
 	if (code == 'o') {
 		r->output = arg;
@@ -61,12 +67,20 @@ static int take_run(run_opts_t *r, int code, const char *arg)
 	}
 
 	for (size_t i = 0; i < r->budget_count; i++) {
-		if (r->budgets[i].key == b->key) {
+		if (r->budgets[i].key != b->key) {
+			continue;
+		}
+
+		if (from_profile || !r->from_profile[i]) {
 			return -1;
 		}
+
+		r->budgets[i] = *b;
+		r->from_profile[i] = false;
+		return 1;
 	}
 
-	r->budget_count++;
+	r->from_profile[r->budget_count++] = from_profile;
 	return 1;
 }
 
@@ -77,6 +91,7 @@ static int finish(const char *title, const char *command, int argc, char **argv,
 	bench_run_t run = {.command = command,
 	                   .argc = argc - 1,
 	                   .argv = argv + 1,
+	                   .profile = opts->profile,
 	                   .durable = durable,
 	                   .budgets = opts->budgets,
 	                   .budget_count = opts->budget_count};
@@ -105,6 +120,8 @@ static void commit_usage(FILE *out)
 	             "Appends transactions to a new log and syncs after each one. Measures the\n"
 	             "append and the sync, not the encoding of the transactions.\n"
 	             "\n"
+	             "  -P, --profile=FILE       read options from an INI profile; a flag\n"
+	             "                           overrides a key of it\n"
 	             "  -d, --dir=PATH           work folder. It must be missing or empty\n"
 	             "  -n, --count=N            messages (default 100000)\n"
 	             "  -z, --message-size=SIZE  value of each message, at most 8MB (default 1KB)\n"
@@ -122,6 +139,10 @@ static void commit_usage(FILE *out)
 	             "  -h, --help               show this help\n"
 	             "  -v, --version            show the version\n"
 	             "\n"
+	             "A profile is an INI file with one [commit] section of long option names,\n"
+	             "- written as _ (message_size = 1KB), and an optional [budgets] section\n"
+	             "(allocs_per_msg = 0). Lines of at most 256 bytes, at most 16 KB in all.\n"
+	             "\n"
 	             "The git hash in the run record is read when CMake configures the build.\n");
 }
 
@@ -133,6 +154,8 @@ static void apply_usage(FILE *out)
 	             "them. Measures the apply step and the sync, not the reads of the log. The\n"
 	             "fixture does not change.\n"
 	             "\n"
+	             "  -P, --profile=FILE       read options from an INI profile; a flag\n"
+	             "                           overrides a key of it\n"
 	             "  -f, --fixture=PATH       fixture made by rr_bench make-fixture\n"
 	             "  -d, --dir=PATH           work folder. It must be missing or empty\n"
 	             "  -n, --count=N            messages, rounded up to whole transactions\n"
@@ -144,6 +167,10 @@ static void apply_usage(FILE *out)
 	             "                           -per-msg: --budget=allocs-per-msg=0. Repeatable\n"
 	             "  -h, --help               show this help\n"
 	             "  -v, --version            show the version\n"
+	             "\n"
+	             "A profile is an INI file with one [apply] section of long option names,\n"
+	             "- written as _ (count = 1000), and an optional [budgets] section\n"
+	             "(allocs_per_msg = 0). Lines of at most 256 bytes, at most 16 KB in all.\n"
 	             "\n"
 	             "The git hash in the run record is read when CMake configures the build.\n");
 }
@@ -231,24 +258,134 @@ static int take_apply(bench_apply_t *a, int code, const char *arg)
 	}
 }
 
-typedef int (*take_fn)(void *opts, int code, const char *arg);
+typedef int (*take_fn)(void *opts, int code, const char *arg, bool from_profile);
+
+/* What parse needs to know of a subcommand. */
+typedef struct command {
+	const char *section; /* of its profile, NULL when it takes none */
+	bool budgets;        /* its profile may have [budgets] */
+	const char *shorts;
+	const struct option *longopts;
+	void (*usage)(FILE *);
+	take_fn take;
+	int positional;
+} command_t;
+
+/* One profile per process: the options point into it. */
+static bench_profile_t profile;
+
+/* The --profile value, or NULL. Returns -1 when it is given twice. */
+static int find_profile(int argc, char **argv, const command_t *cmd, const char **path)
+{
+	int saved = opterr;
+	int code;
+	int rc = 0;
+
+	*path = NULL;
+	opterr = 0;
+	optind = 0;
+
+	while ((code = cli_getopt(argc, argv, cmd->shorts, cmd->longopts)) != -1) {
+		if (code != 'P') {
+			continue;
+		}
+
+		if (*path != NULL) {
+			rc = -1;
+		}
+
+		*path = optarg;
+	}
+
+	opterr = saved;
+	optind = 0;
+	return rc;
+}
+
+/* The option that a profile key stands for, or NULL. */
+static const struct option *profile_option(const command_t *cmd, const bench_profile_entry_t *e)
+{
+	const char *name = e->text + 2;
+
+	for (const struct option *o = cmd->longopts; o->name != NULL; o++) {
+		if (strlen(o->name) == e->name_len && strncmp(o->name, name, e->name_len) == 0) {
+			return o;
+		}
+	}
+
+	return NULL;
+}
+
+/* Returns -1 when the profile is applied, or the exit code. */
+static int apply_profile(const command_t *cmd, const char *path, void *opts)
+{
+	rr_status_t st = bench_profile_load(path, cmd->section, cmd->budgets, &profile);
+
+	if (st != RR_OK) {
+		return st == RR_ERR_INVALID || st == RR_ERR_LIMIT ? CLI_EXIT_USAGE : CLI_EXIT_FAIL;
+	}
+
+	for (size_t i = 0; i < profile.count; i++) {
+		const bench_profile_entry_t *e = &profile.entries[i];
+		const struct option *o = profile_option(cmd, e);
+		const char *rule = NULL;
+
+		if (o == NULL) {
+			rule = "unknown key";
+		} else if (o->has_arg != required_argument || o->val == 'P') {
+			rule = "key not allowed in a profile";
+		} else if (cmd->take(opts, o->val, e->arg, true) != 0) {
+			rule = "bad value";
+		}
+
+		if (rule != NULL) {
+			fprintf(stderr, "rr_bench: %s in %s line %u (%s = %s)\n", rule, path, e->line, e->key,
+			        e->value);
+			return CLI_EXIT_USAGE;
+		}
+	}
+
+	return -1;
+}
 
 /*
- * Parse the options of a subcommand. Returns -1 when parsing is done and the run goes on, or the
- * exit code for help, version and usage errors.
+ * Parse the options of a subcommand: the defaults are set, then the profile, then the flags.
+ * Returns -1 when parsing is done and the run goes on, or the exit code for help, version, usage
+ * errors and a profile that cannot be read. *used is the profile, or NULL.
  */
-static int parse(int argc, char **argv, const char *shorts, const struct option *longopts,
-                 void (*usage)(FILE *), take_fn take, void *opts, int positional)
+static int parse(const command_t *cmd, int argc, char **argv, void *opts,
+                 const bench_profile_t **used)
 {
 	int code;
 
-	if (cli_args_check("rr_bench", argc, argv, longopts) != CLI_EXIT_OK) {
+	*used = NULL;
+
+	if (cli_args_check("rr_bench", argc, argv, cmd->longopts) != CLI_EXIT_OK) {
 		return CLI_EXIT_USAGE;
 	}
 
-	while ((code = cli_getopt(argc, argv, shorts, longopts)) != -1) {
+	if (cmd->section != NULL) {
+		const char *path = NULL;
+
+		if (find_profile(argc, argv, cmd, &path) != 0) {
+			fprintf(stderr, "rr_bench: --profile is given more than once\n");
+			return CLI_EXIT_USAGE;
+		}
+
+		code = path != NULL ? apply_profile(cmd, path, opts) : -1;
+
+		if (code >= 0) {
+			return code;
+		}
+
+		*used = path != NULL ? &profile : NULL;
+	}
+
+	optind = 0;
+
+	while ((code = cli_getopt(argc, argv, cmd->shorts, cmd->longopts)) != -1) {
 		if (code == 'h') {
-			usage(stdout);
+			cmd->usage(stdout);
 			return CLI_EXIT_OK;
 		}
 
@@ -259,44 +396,50 @@ static int parse(int argc, char **argv, const char *shorts, const struct option 
 
 		/* The connection options of the other tools do not apply here. */
 		if (code == '?' || (code >= CLI_OPT_HOST && code < CLI_OPT_FIRST_FREE)) {
-			usage(stderr);
+			cmd->usage(stderr);
 			return CLI_EXIT_USAGE;
 		}
 
-		if (take(opts, code, optarg) != 0) {
-			fprintf(stderr, "rr_bench: bad value (--%s = %s)\n", cli_option_name(longopts, code),
-			        optarg);
+		if (code == 'P') {
+			continue;
+		}
+
+		if (cmd->take(opts, code, optarg, false) != 0) {
+			fprintf(stderr, "rr_bench: bad value (--%s = %s)\n",
+			        cli_option_name(cmd->longopts, code), optarg);
 			return CLI_EXIT_USAGE;
 		}
 	}
 
-	if (argc - optind != positional) {
-		usage(stderr);
+	if (argc - optind != cmd->positional) {
+		cmd->usage(stderr);
 		return CLI_EXIT_USAGE;
 	}
 
 	return -1;
 }
 
-static int take_commit_any(void *opts, int code, const char *arg)
+static int take_commit_any(void *opts, int code, const char *arg, bool from_profile)
 {
 	commit_opts_t *o = opts;
-	int taken = take_run(&o->run, code, arg);
+	int taken = take_run(&o->run, code, arg, from_profile);
 
 	return taken != 0 ? (taken < 0 ? -1 : 0) : take_commit(&o->c, code, arg);
 }
 
-static int take_apply_any(void *opts, int code, const char *arg)
+static int take_apply_any(void *opts, int code, const char *arg, bool from_profile)
 {
 	apply_opts_t *o = opts;
-	int taken = take_run(&o->run, code, arg);
+	int taken = take_run(&o->run, code, arg, from_profile);
 
 	return taken != 0 ? (taken < 0 ? -1 : 0) : take_apply(&o->a, code, arg);
 }
 
-static int take_compare(void *opts, int code, const char *arg)
+static int take_compare(void *opts, int code, const char *arg, bool from_profile)
 {
 	compare_opts_t *o = opts;
+
+	RR_UNUSED(from_profile);
 
 	if (code == OPT_METRIC) {
 		return bench_metric_parse(arg, o->sel) == RR_OK ? 0 : -1;
@@ -315,6 +458,7 @@ int bench_commit(int argc, char **argv)
 	static const struct option longopts[] = {
 	    {"help", no_argument, NULL, 'h'},
 	    {"version", no_argument, NULL, CLI_OPT_VERSION},
+	    {"profile", required_argument, NULL, 'P'},
 	    {"dir", required_argument, NULL, 'd'},
 	    {"count", required_argument, NULL, 'n'},
 	    {"seed", required_argument, NULL, 'S'},
@@ -332,7 +476,9 @@ int bench_commit(int argc, char **argv)
 	memset(&o, 0, sizeof(o));
 	bench_commit_defaults(c);
 
-	int code = parse(argc, argv, "d:n:S:z:o:", longopts, commit_usage, take_commit_any, &o, 0);
+	static const command_t cmd = {"commit",        true, "P:d:n:S:z:o:", longopts, commit_usage,
+	                              take_commit_any, 0};
+	int code = parse(&cmd, argc, argv, &o, &o.run.profile);
 
 	if (code >= 0) {
 		return code;
@@ -365,6 +511,7 @@ int bench_apply(int argc, char **argv)
 {
 	static const struct option longopts[] = {{"help", no_argument, NULL, 'h'},
 	                                         {"version", no_argument, NULL, CLI_OPT_VERSION},
+	                                         {"profile", required_argument, NULL, 'P'},
 	                                         {"fixture", required_argument, NULL, 'f'},
 	                                         {"dir", required_argument, NULL, 'd'},
 	                                         {"count", required_argument, NULL, 'n'},
@@ -377,7 +524,9 @@ int bench_apply(int argc, char **argv)
 
 	memset(&o, 0, sizeof(o));
 
-	int code = parse(argc, argv, "f:d:n:o:", longopts, apply_usage, take_apply_any, &o, 0);
+	static const command_t cmd = {"apply",        true, "P:f:d:n:o:", longopts, apply_usage,
+	                              take_apply_any, 0};
+	int code = parse(&cmd, argc, argv, &o, &o.run.profile);
 
 	if (code >= 0) {
 		return code;
@@ -423,7 +572,9 @@ int bench_compare(int argc, char **argv)
 		o.sel[m] = true;
 	}
 
-	int code = parse(argc, argv, "", longopts, compare_usage, take_compare, &o, 2);
+	static const command_t cmd = {NULL, false, "", longopts, compare_usage, take_compare, 2};
+	const bench_profile_t *unused = NULL;
+	int code = parse(&cmd, argc, argv, &o, &unused);
 
 	if (code >= 0) {
 		return code;

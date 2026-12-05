@@ -177,12 +177,44 @@ bool bench_budget_pass(const bench_budget_t *b, const bench_report_t *r);
 /* One line per budget. Returns true when all pass. */
 bool bench_budget_print(FILE *out, const bench_budget_t *b, size_t n, const bench_report_t *r);
 
+#define BENCH_PROFILE_MAX (16u * 1024u)
+#define BENCH_PROFILE_LINE_MAX 256u
+#define BENCH_PROFILE_KEYS_MAX 32u
+
+/* One key line of a profile as the option it stands for. */
+typedef struct bench_profile_entry {
+	const char *key;   /* as in the file: message_size */
+	const char *value; /* as in the file */
+	const char *arg;   /* the value of the option, inside text: for a budget, allocs-per-msg=0 */
+	unsigned line;
+	bool budget;                             /* from [budgets] */
+	size_t name_len;                         /* of the option name in text, after "--" */
+	char text[BENCH_PROFILE_LINE_MAX + 16u]; /* --message-size=1KB, --budget=allocs-per-msg=0 */
+} bench_profile_entry_t;
+
+typedef struct bench_profile {
+	const char *path;
+	size_t count;
+	bench_profile_entry_t entries[BENCH_PROFILE_KEYS_MAX];
+	char text[BENCH_PROFILE_MAX + 1u];
+} bench_profile_t;
+
+/*
+ * Read a profile: exactly one [command] section and, when budgets is set, an optional [budgets].
+ * Keys are lower case letters, digits and _, each at most once in its section; which keys a
+ * command takes is checked by the caller. RR_ERR_INVALID for a broken rule, RR_ERR_LIMIT for a
+ * file above BENCH_PROFILE_MAX. Prints why, with the file and the line, to stderr.
+ */
+rr_status_t bench_profile_load(const char *path, const char *command, bool budgets,
+                               bench_profile_t *p);
+
 /* What a run record holds besides the report. */
 typedef struct bench_run {
 	const char *command;
 	int argc; /* the options of the command, without its name */
 	char *const *argv;
-	bool durable; /* false when the run skipped syncs */
+	const bench_profile_t *profile; /* NULL without one. Its lines follow argv in the record */
+	bool durable;                   /* false when the run skipped syncs */
 	const bench_budget_t *budgets;
 	size_t budget_count;
 } bench_run_t;

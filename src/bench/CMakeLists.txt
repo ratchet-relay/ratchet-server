@@ -7,6 +7,7 @@ add_library(rr_bench_fixture STATIC
 	rr_bench_fixture.c
 	rr_bench_fraction.c
 	rr_bench_manifest.c
+	rr_bench_profile.c
 	rr_bench_record.c
 	rr_bench_record_load.c
 	rr_bench_report.c

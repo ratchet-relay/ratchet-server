@@ -60,8 +60,13 @@ static void put_args(out_buf_t *o, const bench_run_t *run)
 
 	args[0] = '\0';
 
-	for (int i = 0; i < run->argc && len < sizeof(args); i++) {
-		int n = snprintf(args + len, sizeof(args) - len, "%s%s", i == 0 ? "" : " ", run->argv[i]);
+	size_t lines = run->profile != NULL ? run->profile->count : 0;
+
+	for (size_t i = 0; i < (size_t) run->argc + lines && len < sizeof(args); i++) {
+		const char *arg = i < (size_t) run->argc
+		                      ? run->argv[i]
+		                      : run->profile->entries[i - (size_t) run->argc].text;
+		int n = snprintf(args + len, sizeof(args) - len, "%s%s", i == 0 ? "" : " ", arg);
 
 		len = n < 0 ? sizeof(args) : len + (size_t) n;
 	}
