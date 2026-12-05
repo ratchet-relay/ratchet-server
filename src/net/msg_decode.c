@@ -174,6 +174,9 @@ static void read_fields(reader_t *r, rr_net_decoded_t *d)
 			m->success = get_bool(r);
 			m->last_chunk = get_bool(r);
 			break;
+		case RR_CONSENSUS_TIMEOUT_NOW:
+			m->leader_id = get_id(r);
+			break;
 		default:
 			m->msg_id = get64(r);
 			m->success = get_bool(r);

@@ -97,6 +97,11 @@ rr_status_t rr_cons_recv_snapshot_req(rr_consensus_t *c, int32_t from, const rr_
 rr_status_t rr_cons_recv_snapshot_resp(rr_consensus_t *c, raft_node_t *node,
                                        const rr_consensus_msg_t *m);
 void rr_cons_snap_forget(rr_consensus_t *c, int32_t id);
+
+/* Library callbacks and the message handler of the leader transfer (consensus_transfer.c). */
+int rr_cons_send_timeoutnow(raft_server_t *raft, void *udata, raft_node_t *node);
+void rr_cons_transfer_event(raft_server_t *raft, void *udata, raft_leader_transfer_e result);
+rr_status_t rr_cons_recv_timeout_now(rr_consensus_t *c, int32_t from, const rr_consensus_msg_t *m);
 void rr_cons_snap_free(rr_consensus_t *c);
 
 rr_status_t rr_cons_replies_init(rr_consensus_t *c);

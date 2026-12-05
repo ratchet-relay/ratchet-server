@@ -1924,6 +1924,140 @@ static int test_apply_disabled(void)
 	return mem_clean();
 }
 
+static int start_three(sim_t *s, node_t **leader)
+{
+	memset(s, 0, sizeof(*s));
+
+	for (int32_t id = 1; id <= NODES; id++) {
+		CHECK(node_start(s, id, 0, 0) == 0);
+	}
+
+	CHECK(sim_run(s, 10000) == 0);
+	*leader = leader_of(s);
+	CHECK(*leader != NULL);
+
+	return 0;
+}
+
+static int test_transfer_to_voter(void)
+{
+	sim_t *s = &g_sim;
+	node_t *l = NULL;
+
+	CHECK(start_three(s, &l) == 0);
+	CHECK(propose_tag(l, 1) == 0 && sim_run(s, 1000) == 0);
+
+	node_t *t = &s->nodes[l->id % NODES];
+	node_t *other = &s->nodes[(l->id + 1) % NODES];
+	uint64_t term = rr_consensus_term(l->c);
+	uint8_t tag = 2;
+	uint64_t index = 0;
+
+	CHECK(rr_consensus_member_match(l->c, t->id) == (uint64_t) l->log_n);
+	CHECK(rr_consensus_member_match(l->c, l->id) == 0);
+	CHECK(rr_consensus_member_match(t->c, l->id) == 0);
+	CHECK(rr_consensus_transfer_leader(t->c, other->id) == RR_ERR_DENIED);
+	CHECK(rr_consensus_transfer_leader(l->c, l->id) == RR_ERR_EXISTS);
+	CHECK(rr_consensus_transfer_leader(l->c, 9) == RR_ERR_NOT_FOUND);
+	CHECK(rr_consensus_transfer_leader(l->c, -1) == RR_ERR_NOT_FOUND);
+	CHECK(rr_consensus_transfer_target(l->c) == -1);
+
+	CHECK(rr_consensus_transfer_leader(l->c, t->id) == RR_OK);
+	CHECK(rr_consensus_transfer_target(l->c) == t->id);
+	CHECK(rr_consensus_transfer_leader(l->c, other->id) == RR_ERR_TIMEOUT);
+	CHECK(rr_consensus_propose(l->c, RR_TXLOG_COMMIT, PAYLOAD, fill_tag, &tag, &index) ==
+	      RR_ERR_TIMEOUT);
+
+	CHECK(sim_run(s, 500) == 0);
+	CHECK(leader_of(s) == t && rr_consensus_term(t->c) > term);
+	CHECK(!rr_consensus_is_leader(l->c) && rr_consensus_leader_id(l->c) == t->id);
+	CHECK(rr_consensus_transfer_target(l->c) == -1);
+	CHECK(propose_tag(t, 3) == 0 && sim_run(s, 1000) == 0);
+
+	for (int i = 0; i < NODES; i++) {
+		CHECK(tag_applied(&s->nodes[i], 3) && same_applied(s, t, &s->nodes[i]) == 0);
+	}
+
+	sim_free(s);
+
+	return mem_clean();
+}
+
+static int test_transfer_refuses_learner(void)
+{
+	sim_t *s = &g_sim;
+	node_t *l = NULL;
+
+	CHECK(start_three(s, &l) == 0);
+	CHECK(node_start_joiner(s, 4) == 0);
+	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443, false, 0) == RR_OK);
+	CHECK(sim_run(s, 2000) == 0);
+	CHECK(rr_consensus_member_match(l->c, 4) == (uint64_t) l->log_n);
+	CHECK(rr_consensus_transfer_leader(l->c, 4) == RR_ERR_INVALID);
+	CHECK(rr_consensus_transfer_target(l->c) == -1);
+	CHECK(propose_tag(l, 1) == 0 && sim_run(s, 1000) == 0);
+	CHECK(leader_of(s) == l && tag_applied(node_by_id(s, 4), 1));
+
+	sim_free(s);
+
+	return mem_clean();
+}
+
+static int test_transfer_times_out(void)
+{
+	sim_t *s = &g_sim;
+	node_t *l = NULL;
+
+	CHECK(start_three(s, &l) == 0);
+
+	node_t *t = &s->nodes[l->id % NODES];
+	uint64_t term = rr_consensus_term(l->c);
+
+	t->down = 1;
+	CHECK(rr_consensus_transfer_leader(l->c, t->id) == RR_OK);
+	CHECK(sim_run(s, 2000) == 0);
+	CHECK(rr_consensus_transfer_target(l->c) == -1);
+	CHECK(leader_of(s) == l && rr_consensus_term(l->c) == term);
+	CHECK(propose_tag(l, 1) == 0 && sim_run(s, 1000) == 0 && tag_applied(l, 1));
+
+	t->down = 0;
+	CHECK(sim_run(s, 2000) == 0 && tag_applied(t, 1));
+
+	sim_free(s);
+
+	return mem_clean();
+}
+
+/* Only the leader of the current term may start an election on another node. */
+static int test_timeout_now_from_follower_dropped(void)
+{
+	sim_t *s = &g_sim;
+	node_t *l = NULL;
+
+	CHECK(start_three(s, &l) == 0);
+
+	node_t *a = &s->nodes[l->id % NODES];
+	node_t *b = &s->nodes[(l->id + 1) % NODES];
+	uint64_t term = rr_consensus_term(a->c);
+	rr_consensus_msg_t m;
+
+	memset(&m, 0, sizeof(m));
+	m.type = RR_CONSENSUS_TIMEOUT_NOW;
+	m.term = term;
+	m.leader_id = b->id;
+	CHECK(rr_consensus_recv(a->c, b->id, &m) == RR_OK);
+	m.leader_id = l->id;
+	CHECK(rr_consensus_recv(a->c, b->id, &m) == RR_OK);
+	m.term = term - 1;
+	CHECK(rr_consensus_recv(a->c, l->id, &m) == RR_OK);
+	CHECK(rr_consensus_term(a->c) == term && rr_consensus_leader_id(a->c) == l->id);
+	CHECK(sim_run(s, 500) == 0 && leader_of(s) == l);
+
+	sim_free(s);
+
+	return mem_clean();
+}
+
 int main(void)
 {
 	rr_consensus_init();
@@ -1935,7 +2069,9 @@ int main(void)
 	         test_genuine_removal_stops() | test_inflight_limit() | test_inflight_limit_changes() |
 	         test_leader_alive_holds_off_election() | test_follower_replies_after_sync() |
 	         test_membership() | test_not_electable() | test_learner_never_leads() |
-	         test_apply_disabled() | test_deleted_entry_is_not_sent();
+	         test_apply_disabled() | test_deleted_entry_is_not_sent() | test_transfer_to_voter() |
+	         test_transfer_refuses_learner() | test_transfer_times_out() |
+	         test_timeout_now_from_follower_dropped();
 
 	if (rc == 0) {
 		puts("cluster ok");

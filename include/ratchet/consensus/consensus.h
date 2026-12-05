@@ -34,7 +34,8 @@ typedef enum rr_consensus_msg_type {
 	RR_CONSENSUS_APPEND_REQ = 3,
 	RR_CONSENSUS_APPEND_RESP = 4,
 	RR_CONSENSUS_SNAPSHOT_REQ = 5,
-	RR_CONSENSUS_SNAPSHOT_RESP = 6
+	RR_CONSENSUS_SNAPSHOT_RESP = 6,
+	RR_CONSENSUS_TIMEOUT_NOW = 7
 } rr_consensus_msg_type_t;
 
 /* The most bytes of a snapshot in one SNAPSHOT_REQ. One buffer of this size is made on first use.
@@ -50,6 +51,7 @@ typedef enum rr_consensus_msg_type {
  *   SNAPSHOT_REQ:  term, leader_id, msg_id, snapshot_index, snapshot_term, chunk_offset, chunk,
  *                  chunk_len, last_chunk
  *   SNAPSHOT_RESP: term, msg_id, snapshot_index, chunk_offset, success, last_chunk
+ *   TIMEOUT_NOW: term, leader_id
  * The network layer encodes these fields. It is not defined here.
  */
 typedef struct rr_consensus_msg {
@@ -308,6 +310,25 @@ size_t rr_consensus_members(const rr_consensus_t *c, rr_consensus_member_t *out,
 
 /* True when the node with this id has the log it needs for a promotion. Leader only. */
 int rr_consensus_member_caught_up(const rr_consensus_t *c, int32_t id);
+
+/*
+ * Leader only: ask the voter id to take over (RR_ERR_DENIED on another node). The library sends it
+ * the missing entries, then tells it to start an election at once. While the transfer runs, every
+ * proposal is refused with RR_ERR_TIMEOUT. It ends when another node leads, or after the election
+ * timeout with this node still leading. RR_ERR_EXISTS for this node, RR_ERR_NOT_FOUND for an id
+ * that is not a member, RR_ERR_INVALID for a member that does not vote, RR_ERR_TIMEOUT when a
+ * transfer already runs. Call it on the thread that ticks.
+ */
+rr_status_t rr_consensus_transfer_leader(rr_consensus_t *c, int32_t id);
+
+/* The voter that a running transfer goes to, or -1 when none runs. */
+int32_t rr_consensus_transfer_target(const rr_consensus_t *c);
+
+/*
+ * Leader only: the highest log index that the member id is known to hold. 0 when it is not known,
+ * on a node that does not lead, and for this node.
+ */
+uint64_t rr_consensus_member_match(const rr_consensus_t *c, int32_t id);
 
 /*
  * Allow or forbid this node to start an election. A node that is not electable still votes and

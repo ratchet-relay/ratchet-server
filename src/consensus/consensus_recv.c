@@ -196,6 +196,9 @@ rr_status_t rr_consensus_recv(rr_consensus_t *c, int32_t from, const rr_consensu
 		case RR_CONSENSUS_SNAPSHOT_RESP:
 			st = rr_cons_recv_snapshot_resp(c, node, msg);
 			break;
+		case RR_CONSENSUS_TIMEOUT_NOW:
+			st = rr_cons_recv_timeout_now(c, from, msg);
+			break;
 		default:
 			return RR_ERR_INVALID;
 	}

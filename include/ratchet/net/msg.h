@@ -20,7 +20,8 @@ _Static_assert(RR_CONSENSUS_SNAPSHOT_CHUNK_MAX == RR_NET_SNAPSHOT_CHUNK_MAX,
  * The entry index is not sent: entry i has index prev_log_idx + 1 + i.
  * SNAPSHOT_REQ is term (8), leader id (4), msg id (8), snapshot index (8), snapshot term (8), chunk
  * offset (8), last chunk (1), chunk length (4), then the chunk. SNAPSHOT_RESP is term (8), msg id
- * (8), snapshot index (8), chunk offset (8), success (1), last chunk (1).
+ * (8), snapshot index (8), chunk offset (8), success (1), last chunk (1). TIMEOUT_NOW is term (8),
+ * leader id (4).
  */
 
 /* RR_ERR_INVALID when the message is not valid or would not fit in one frame. */

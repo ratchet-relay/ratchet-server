@@ -9,6 +9,7 @@ add_library(rr_consensus STATIC
 	consensus_recv.c
 	consensus_reply.c
 	consensus_snapshot.c
+	consensus_transfer.c
 	consensus_window.c)
 
 target_include_directories(rr_consensus SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/raft/include)

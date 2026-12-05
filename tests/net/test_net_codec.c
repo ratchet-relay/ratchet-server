@@ -1,3 +1,4 @@
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -158,6 +159,40 @@ static int test_malformed(void)
 
 	rr_mem_get_stats(RR_MEM_NET, &st);
 	CHECK(st.used_bytes == 0);
+	return 0;
+}
+
+/* TIMEOUT_NOW: term and leader id, every cut and one extra byte rejected, no negative id. */
+static int test_timeout_now(void)
+{
+	rr_consensus_msg_t m = {0};
+	rr_net_decoded_t d;
+	size_t len = 0;
+
+	m.type = RR_CONSENSUS_TIMEOUT_NOW;
+	m.term = 1ull << 40;
+	m.leader_id = INT32_MAX;
+	CHECK(round_trip(&m, &d) == 0);
+	CHECK(d.msg.type == RR_CONSENSUS_TIMEOUT_NOW && d.msg.term == (1ull << 40));
+	CHECK(d.msg.leader_id == INT32_MAX);
+	rr_net_decoded_release(&d);
+
+	CHECK(rr_net_msg_encode(&m, buf, sizeof(buf), &len) == RR_OK && len == 13);
+
+	for (size_t cut = 0; cut < len; cut++) {
+		CHECK(rr_net_msg_decode(buf, cut, &d) == RR_ERR_CORRUPT);
+	}
+
+	buf[len] = 0;
+	CHECK(rr_net_msg_decode(buf, len + 1, &d) == RR_ERR_CORRUPT);
+	rr_put_le32(buf + 9, 0x80000000u);
+	CHECK(rr_net_msg_decode(buf, len, &d) == RR_ERR_CORRUPT);
+	buf[0] = RR_CONSENSUS_TIMEOUT_NOW + 1;
+	rr_put_le32(buf + 9, 1);
+	CHECK(rr_net_msg_decode(buf, len, &d) == RR_ERR_CORRUPT);
+
+	m.leader_id = -1;
+	CHECK(rr_net_msg_size(&m, &len) == RR_ERR_INVALID);
 	return 0;
 }
 
@@ -2396,9 +2431,10 @@ int main(void)
 	    test_node_list_frames() != 0 || test_group_frames() != 0 || test_ext_loaded() != 0 ||
 	    test_client_frames() != 0 || test_publish_frames() != 0 || test_consume_frames() != 0 ||
 	    test_vote() != 0 || test_append() != 0 || test_snapshot_msgs() != 0 ||
-	    test_snapshot_rejects() != 0 || test_truncation() != 0 || test_malformed() != 0 ||
-	    test_entry_length_lies() != 0 || test_encode_rejects() != 0 || test_frame() != 0 ||
-	    test_fragment_frame() != 0 || test_hello() != 0 || test_frame_group() != 0) {
+	    test_snapshot_rejects() != 0 || test_timeout_now() != 0 || test_truncation() != 0 ||
+	    test_malformed() != 0 || test_entry_length_lies() != 0 || test_encode_rejects() != 0 ||
+	    test_frame() != 0 || test_fragment_frame() != 0 || test_hello() != 0 ||
+	    test_frame_group() != 0) {
 		return 1;
 	}
 

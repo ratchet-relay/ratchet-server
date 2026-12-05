@@ -288,5 +288,7 @@ void rr_cons_callbacks(raft_cbs_t *out, bool with_send)
 		out->store_snapshot_chunk = rr_cons_store_snapshot_chunk;
 		out->clear_snapshot = rr_cons_clear_snapshot;
 		out->load_snapshot = rr_cons_load_snapshot;
+		out->send_timeoutnow = rr_cons_send_timeoutnow;
+		out->notify_transfer_event = rr_cons_transfer_event;
 	}
 }

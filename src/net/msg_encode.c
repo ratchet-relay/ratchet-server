@@ -20,6 +20,8 @@ size_t rr_net_msg_fixed_bytes(uint8_t type)
 			return 50;
 		case RR_CONSENSUS_SNAPSHOT_RESP:
 			return 35;
+		case RR_CONSENSUS_TIMEOUT_NOW:
+			return 13;
 		default:
 			return 0;
 	}
@@ -162,6 +164,9 @@ rr_status_t rr_net_msg_encode(const rr_consensus_msg_t *m, uint8_t *out, size_t 
 			put64(&w, m->chunk_offset);
 			put8(&w, m->success != 0);
 			put8(&w, m->last_chunk != 0);
+			break;
+		case RR_CONSENSUS_TIMEOUT_NOW:
+			put32(&w, (uint32_t) m->leader_id);
 			break;
 		default:
 			put64(&w, m->msg_id);
