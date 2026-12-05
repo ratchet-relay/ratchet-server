@@ -437,6 +437,36 @@ expect_exit "intermediate shared CA" 1 "set peer_tls_ca first" "$CERTGEN" interm
 	--ca-cert="$ETC/tls/clients-ca.crt" --ca-key="$ETC/tls/ca/clients-ca.key" \
 	--config="$I/shared.conf" --csr="$I/ui.csr" --name=shared --out-dir="$I"
 [ ! -e "$I/shared.crt" ] || fail "intermediate: signed with peer_tls_ca empty"
+printf '[server]\nlisten_port = 7443\n' > "$I/nokey.conf"
+expect_exit "intermediate no peer_tls_ca key" 1 "set peer_tls_ca first" "$CERTGEN" intermediate \
+	--ca-cert="$ETC/tls/clients-ca.crt" --ca-key="$ETC/tls/ca/clients-ca.key" \
+	--config="$I/nokey.conf" --csr="$I/ui.csr" --name=nokey --out-dir="$I"
+expect_exit "intermediate missing config" 1 "config file is not found" "$CERTGEN" intermediate \
+	--ca-cert="$ETC/tls/clients-ca.crt" --ca-key="$ETC/tls/ca/clients-ca.key" \
+	--config="$I/absent.conf" --csr="$I/ui.csr" --name=absent --out-dir="$I"
+[ ! -e "$I/nokey.crt" ] && [ ! -e "$I/absent.crt" ] || fail "intermediate: signed without a check"
+expect_exit "client missing config" 0 "peer_tls_ca was not checked" "$CERTGEN" \
+	--ca-cert="$ETC/tls/clients-ca.crt" --ca-key="$ETC/tls/ca/clients-ca.key" \
+	--server-ca="$ETC/tls/nodes-ca.crt" --config="$I/absent.conf" --spiffe-id="$ID" \
+	--csr="$WORK/svc.csr" --out-dir="$I/cl"
+
+# With no --config the install's rr.conf is read, never rr.conf.example.
+SYS=$I/sysconf
+mkdir -p "$SYS"
+sed "s|^SYSCONF_DIR=.*|SYSCONF_DIR='$SYS'|" "$CERTGEN" > "$I/certgen_sys"
+chmod +x "$I/certgen_sys"
+srun() {
+	"$I/certgen_sys" intermediate --ca-cert="$ETC/tls/clients-ca.crt" \
+		--ca-key="$ETC/tls/ca/clients-ca.key" --csr="$I/ui.csr" --out-dir="$I" --days=20 "$@"
+}
+expect_exit "intermediate no rr.conf" 1 "no rr.conf in $SYS" srun --name=none1
+cp "$ETC/rr.conf" "$SYS/rr.conf.example"
+expect_exit "intermediate example only" 1 "no rr.conf in $SYS" srun --name=none2
+cp "$ETC/rr.conf" "$SYS/rr.conf"
+expect_ok "intermediate install rr.conf" srun --name=sys
+grep -q "peer_tls_ca: set in $SYS/rr.conf" "$WORK/out.log" || fail "intermediate: no config named"
+[ ! -e "$I/none1.crt" ] && [ ! -e "$I/none2.crt" ] && [ -e "$I/sys.crt" ] \
+	|| fail "intermediate: wrong files after the default config search"
 
 if [ "$FAILS" -ne 0 ]; then
 	echo "rr_certgen: $FAILS check(s) failed" >&2

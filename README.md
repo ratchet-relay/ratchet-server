@@ -357,7 +357,9 @@ CA). Give the chain file to the service. A client certificate it issues connects
 intermediate after it in its certificate file. The intermediate can sign no further CA, and with
 `--domain` only client IDs `spiffe://example.org/...` (exactly that host). `rr_certgen` refuses
 when `peer_tls_ca` is empty, because nodes would then trust the client CA and the intermediate
-could make node certificates.
+could make node certificates. It reads `--config=FILE`, else the `rr.conf` of the install, and
+refuses when it finds neither: on an admin host with no node config, pass a copy of a node's
+`rr.conf`.
 
 Warning: whoever holds the intermediate key can make any client ID that its constraint allows,
 admin IDs included, and the intermediate stays valid until it expires: there is no revocation yet.

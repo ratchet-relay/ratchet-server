@@ -95,8 +95,10 @@ issues client certificates itself (the Ratchet UI). Its owner makes the key and 
 --csr is required. The CN is --name, never the one in the request. The CA can sign no further CA
 (pathlen 0). It writes NAME.crt and NAME-chain.pem (the intermediate, then the client CA) for the
 service. --days, --ca-cert, --ca-key, --out-dir and --force work as above; --days may not pass the
-expiry of the client CA. The rr.conf found must set peer_tls_ca: with one CA for nodes and clients
-the intermediate could make node certificates.
+expiry of the client CA. It refuses unless an rr.conf sets peer_tls_ca: with one CA for nodes and
+clients the intermediate could make node certificates. It reads --config, else
+$SYSCONF_DIR/rr.conf (never the example file); on a host with no node config, pass a copy of a
+node's rr.conf.
   --name=NAME           CN and base name of the files (required)
   --domain=DOMAIN       limit the CA to client IDs spiffe://DOMAIN/... (exactly this host, no
                         subdomains); without it the CA can sign IDs in any trust domain
@@ -345,13 +347,25 @@ conf_value() {
 		}' "$1"
 }
 
+if [ -n "$CONFIG" ] && [ ! -f "$CONFIG" ] && [ "$MODE" = intermediate ]; then
+	die "the config file is not found: $CONFIG (set --config to a copy of a node's rr.conf)"
+elif [ -n "$CONFIG" ] && [ ! -f "$CONFIG" ] && [ "$MODE" = client ]; then
+	echo "$PROG: warning: the config file is not found, peer_tls_ca was not checked: $CONFIG" >&2
+fi
+
+# The example file says nothing about the nodes: an intermediate is checked against rr.conf only.
 if [ -z "$CONFIG" ]; then
 	for f in "$SYSCONF_DIR/rr.conf" "$SYSCONF_DIR/rr.conf.example"; do
-		if [ -f "$f" ]; then
+		if [ -f "$f" ] && { [ "$MODE" != intermediate ] || [ "$f" = "$SYSCONF_DIR/rr.conf" ]; }; then
 			CONFIG=$f
 			break
 		fi
 	done
+fi
+
+if [ -z "$CONFIG" ] && [ "$MODE" = intermediate ]; then
+	die "no rr.conf in $SYSCONF_DIR to check peer_tls_ca: an intermediate under a CA that nodes" \
+		"also trust could make node certificates (set --config to a copy of a node's rr.conf)"
 fi
 
 # The path /node/ under any trust domain is the name space of node certificates.
@@ -507,6 +521,7 @@ if [ "$MODE" = intermediate ]; then
 	else
 		echo "constraint:  none: client IDs in any trust domain"
 	fi
+	echo "peer_tls_ca: set in $CONFIG (check that every node sets it)"
 	echo "$PROG: warning: the holder of the key of $NAME can make any client ID that the" \
 		"constraint allows, admin IDs included, until it expires: there is no revocation yet" >&2
 	exit 0
