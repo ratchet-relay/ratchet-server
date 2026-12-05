@@ -53,6 +53,17 @@ install(SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/install_ratchetize.cmake COMPONENT de
 set(RR_SYSCONF_DIR "${RR_SYSCONFDIR}")
 
 set(RR_VERSION "${PROJECT_VERSION}")
+
+# The node host limit of the script is the one constant in core/limits.h.
+file(STRINGS ${PROJECT_SOURCE_DIR}/include/ratchet/core/limits.h RR_NODE_HOST_MAX
+	REGEX "^#define RR_NODE_HOST_MAX [0-9]+u$")
+string(REGEX REPLACE "^#define RR_NODE_HOST_MAX ([0-9]+)u$" "\\1" RR_NODE_HOST_MAX
+	"${RR_NODE_HOST_MAX}")
+
+if(NOT RR_NODE_HOST_MAX MATCHES "^[0-9]+$")
+	message(FATAL_ERROR "RR_NODE_HOST_MAX not found in include/ratchet/core/limits.h")
+endif()
+
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/rr_certgen.in ${CMAKE_CURRENT_BINARY_DIR}/rr_certgen @ONLY
 	FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE
 		WORLD_READ WORLD_EXECUTE)
@@ -61,6 +72,7 @@ install(CODE "
 	set(RR_CERTGEN_BINDIR \"${RR_INSTALL_BINDIR}\")
 	set(RR_CERTGEN_SYSCONFDIR \"${RR_INSTALL_SYSCONFDIR}\")
 	set(RR_CERTGEN_VERSION \"${PROJECT_VERSION}\")
+	set(RR_CERTGEN_HOST_MAX \"${RR_NODE_HOST_MAX}\")
 	set(RR_CERTGEN_SOURCE \"${CMAKE_CURRENT_SOURCE_DIR}/rr_certgen.in\")
 ")
 install(SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/install_rr_certgen.cmake)

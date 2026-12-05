@@ -158,8 +158,14 @@ expect_fail "node host slash" "not allowed" node --host db1/x --port 7443 --doma
 expect_fail "node host any" "0.0.0.0" node --host 0.0.0.0 --port 7443 --domain rr.test
 expect_fail "node host v6 any" "not a node address" node --host :: --port 7443 --domain rr.test
 expect_fail "node host v6 chars" "not an IPv6" node --host 1::g --port 7443 --domain rr.test
-expect_fail "node host long" "63 bytes" node --host "$(printf 'a%.0s' $(seq 1 64))" --port 7443 \
+# A host is at most 253 bytes, the DNS limit. A name is at most 64 bytes, the X.509 limit of a CN.
+long_host() {
+	printf 'a%.0s' $(seq 1 "$1")
+}
+
+expect_fail "node host long" "253 bytes" node --host "$(long_host 254)" --port 7443 \
 	--domain rr.test
+expect_fail "name long" "64 bytes" run --spiffe-id "$ID" --name "$(long_host 65)"
 expect_fail "node domain chars" "--domain" node --host db1 --port 7443 --domain "rr/test"
 
 # The default mode prints the command with the same arguments and writes nothing.
@@ -209,6 +215,33 @@ expect_ok "node force" node --host db2 --port 7444 --domain rr.test --csr "$WORK
 # An IPv6 host is put in brackets in the name.
 expect_ok "node v6" node --host ::1 --port 7445 --domain rr.test --generate-key --out-dir "$WORK/nout"
 check_node_cert "$WORK/nout/node---1-7445.crt" "spiffe://rr.test/node/[::1]:7445"
+
+# node-HOST-PORT is kept up to 64 bytes. A longer one becomes node-HASH-PORT.
+H54=$(long_host 54)
+expect_ok "node name 64 bytes" node --host "$H54" --port 7443 --domain rr.test --generate-key \
+	--out-dir "$WORK/nlong"
+check_node_cert "$WORK/nlong/node-$H54-7443.crt" "spiffe://rr.test/node/$H54:7443"
+
+hashed_name() {
+	echo "node-$(printf '%s' "$1:$2" | openssl dgst -sha256 -r | cut -c1-16)-$2"
+}
+
+H55=$(long_host 55)
+N55=$(hashed_name "$H55" 7443)
+expect_ok "node name 65 bytes" node --host "$H55" --port 7443 --domain rr.test --generate-key \
+	--out-dir "$WORK/nlong"
+check_node_cert "$WORK/nlong/$N55.crt" "spiffe://rr.test/node/$H55:7443"
+
+H253=$(long_host 253)
+N253=$(hashed_name "$H253" 65535)
+expect_ok "node host 253 default mode" node --host "$H253" --port 65535 --domain rr.test
+grep -q -- "-keyout $N253.key -out $N253.csr -subj \"/CN=$N253\"" "$WORK/out.log" \
+	|| fail "node default mode does not print the hashed name"
+expect_ok "node host 253" node --host "$H253" --port 65535 --domain rr.test --generate-key \
+	--out-dir "$WORK/nlong"
+check_node_cert "$WORK/nlong/$N253.crt" "spiffe://rr.test/node/$H253:65535"
+openssl x509 -in "$WORK/nlong/$N253.crt" -noout -subject | grep -q "CN *= *$N253$" \
+	|| fail "the CN of the long host certificate is not $N253"
 
 # The CA key must be private.
 chmod 644 "$ETC/tls/ca/nodes-ca.key"

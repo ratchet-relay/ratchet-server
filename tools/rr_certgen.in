@@ -6,6 +6,10 @@ umask 077
 PROG=rr_certgen
 SYSCONF_DIR='@RR_SYSCONF_DIR@'
 VERSION='@RR_VERSION@'
+# RR_NODE_HOST_MAX in core/limits.h: 253, the DNS limit of a name.
+HOST_MAX=@RR_NODE_HOST_MAX@
+# The X.509 limit of a common name (RFC 5280, ub-common-name). The base name is the CN.
+NAME_MAX=64
 
 MODE=client
 ID=
@@ -40,7 +44,8 @@ Options:
   --spiffe-id ID        identity of the service, spiffe://trust-domain/path (required)
   --csr FILE            sign this certificate request
   --generate-key        make the key here too (the key is then on this host: copy it safely)
-  --name NAME           base name of the files (default: the last part of the ID)
+  --name NAME           base name of the files and the CN of a made request, at most $NAME_MAX bytes
+                        (the X.509 limit of a CN; default: the last part of the ID)
   --out-dir DIR         where the files go (default: the current folder)
   --days N              validity in days, 1 to 3650 (default 30)
   --ca-cert FILE        CA certificate (default $SYSCONF_DIR/tls/clients-ca.pem;
@@ -58,8 +63,10 @@ Options:
 Command node: make a node certificate, signed by the node CA of this install. The identity is the
 address of the node, the URI name spiffe://DOMAIN/node/HOST:PORT. The modes and the options
 --csr, --generate-key, --name, --out-dir, --days, --ca-cert, --ca-key and --force work as above.
-  --host HOST           host that peers dial: letters, digits . - _ (at most 63 bytes), or an
-                        IPv6 address (required; 0.0.0.0 and :: are refused)
+The default name is node-HOST-PORT, or node-HASH-PORT when that passes $NAME_MAX bytes, where HASH is
+the first 16 hex digits of the SHA-256 of HOST:PORT.
+  --host HOST           host that peers dial: letters, digits . - _ (at most $HOST_MAX bytes, the
+                        DNS limit), or an IPv6 address (required; 0.0.0.0 and :: are refused)
   --port PORT           node port, 1 to 65535 (required)
   --domain DOMAIN       trust domain: letters, digits . - _ (required)
 The certificate holds server and client use, so that the node can accept and dial peers.
@@ -153,15 +160,12 @@ if [ "$MODE" = node ]; then
 	[ -n "$PORT" ] || { usage >&2; die "--port is required"; }
 	[ -n "$DOMAIN" ] || { usage >&2; die "--domain is required"; }
 
-	# The host limit is the one of the node address in a certificate (RR_NODE_ADDRESS_HOST_MAX).
-	HOST_MAX=63
-
 	if ! printf '%s' "$DOMAIN" | grep -Eq '^[A-Za-z0-9._-]+$'; then
 		die "--domain has a character that is not allowed: $DOMAIN"
 	fi
 
 	if [ "${#HOST}" -gt "$HOST_MAX" ]; then
-		die "--host is longer than $HOST_MAX bytes: ${#HOST} bytes"
+		die "--host is longer than $HOST_MAX bytes (the DNS limit): ${#HOST} bytes"
 	fi
 
 	case $HOST in
@@ -218,8 +222,18 @@ fi
 
 if [ -z "$NAME" ] && [ "$MODE" = node ]; then
 	NAME=node-$FILE_HOST-$PORT
+
+	if [ "${#NAME}" -gt "$NAME_MAX" ]; then
+		command -v openssl > /dev/null 2>&1 || die "the openssl program is needed"
+		HASH=$(printf '%s' "$HOST:$PORT" | openssl dgst -sha256 -r | cut -c1-16)
+		NAME=node-$HASH-$PORT
+	fi
 elif [ -z "$NAME" ]; then
 	NAME=${ID##*/}
+fi
+
+if [ "${#NAME}" -gt "$NAME_MAX" ]; then
+	die "the name is longer than $NAME_MAX bytes (the X.509 limit of a CN): ${#NAME} bytes (set --name)"
 fi
 
 if ! printf '%s' "$NAME" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]*$'; then
