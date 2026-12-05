@@ -887,8 +887,8 @@ static int is_simple_ok(const reply_t *r, uint8_t type, uint32_t rid)
 	       got == rid;
 }
 
-/* Messages that the segments of the topic hold, summed over its partitions. */
-static int count_messages(const char *topic, uint32_t parts, uint64_t *total)
+/* Messages that the segments of the topic hold on a node, summed over its partitions. */
+static int count_messages(int node, const char *topic, uint32_t parts, uint64_t *total)
 {
 	*total = 0;
 
@@ -896,8 +896,8 @@ static int count_messages(const char *topic, uint32_t parts, uint64_t *total)
 		char path[256];
 		rr_segment_t *seg = NULL;
 
-		snprintf(path, sizeof(path), ROOT "/n1/topics/1/%s/%05u/%020llu.prt", topic, (unsigned) p,
-		         0ull);
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/1/%s/%05u/%020llu.prt", node + 1, topic,
+		         (unsigned) p, 0ull);
 		CHECK(rr_segment_open(path, 0, NULL, &seg) == RR_OK);
 		*total += rr_segment_next_offset(seg);
 		rr_segment_close(seg);
@@ -1007,7 +1007,7 @@ static int test_publish(void)
 	limit_timeout_ms = 0;
 
 	/* Committed: 1 alone, 1 with no reply, 1 carrier, and 3 from the transaction. */
-	CHECK(count_messages("orders", 2, &total) == 0);
+	CHECK(count_messages(0, "orders", 2, &total) == 0);
 	CHECK(total == 6);
 	return 0;
 }
@@ -2502,7 +2502,7 @@ static int test_prepare(void)
 	limit_prepared = 0;
 
 	/* Committed: the first transaction and the one after the restart. */
-	CHECK(count_messages("pt", 1, &total) == 0);
+	CHECK(count_messages(0, "pt", 1, &total) == 0);
 	CHECK(total == 2);
 	return 0;
 }
@@ -2594,7 +2594,7 @@ static int test_duplicate_ids(void)
 	stop_nodes(1);
 
 	/* Ids 1, 2, 4, 5, 6 and the committed id 3. */
-	CHECK(count_messages("pt", 1, &total) == 0);
+	CHECK(count_messages(0, "pt", 1, &total) == 0);
 	CHECK(total == 6);
 	return 0;
 }
@@ -2886,7 +2886,7 @@ static int test_prepared_pins_log(void)
 	rrt_client_close(&user);
 	stop_nodes(1);
 
-	CHECK(count_messages("pt", 1, &total) == 0);
+	CHECK(count_messages(0, "pt", 1, &total) == 0);
 	CHECK(total == 41);
 	return 0;
 }
@@ -6582,6 +6582,128 @@ static int test_group_list(void)
 	stop_nodes(NODES);
 	return 0;
 }
+
+/* Cut the target off from the default group, then move its leader there: the transfer hangs. */
+static int start_stuck_transfer(uint16_t port, int target)
+{
+	rr_net_leader_transfer_t m = {.request_id = 50, .port = ports[target]};
+	uint8_t body[RR_NET_LEADER_TRANSFER_FIXED + RR_NET_HOST_MAX + RR_NET_TOPIC_NAME_BYTES];
+	size_t len = 0;
+
+	snprintf(m.host, sizeof(m.host), "127.0.0.1");
+	snprintf(m.group, sizeof(m.group), "default");
+	CHECK(rr_net_leader_transfer_encode(&m, body, &len) == RR_OK);
+
+	for (int t = 0; t < 600; t++) {
+		rrt_client_t admin;
+		reply_t r;
+
+		rr_server_test_cut_group(srv[target], 1, true);
+		CHECK(connect_as(&admin, port, "admin") == 0);
+		CHECK(rrt_client_send_frame(&admin, RR_NET_FRAME_LEADER_TRANSFER, body, len) == 0);
+		CHECK(recv_reply(&admin, &r) == 0);
+		rrt_client_close(&admin);
+
+		if (r.type == RR_NET_FRAME_LEADER_TRANSFER_OK) {
+			return 0;
+		}
+
+		CHECK(is_error(&r, 50, RR_NET_ERR_NOT_CAUGHT_UP));
+		rr_server_test_cut_group(srv[target], 1, false);
+		sleep_ms(50);
+	}
+
+	return 1;
+}
+
+/* Wait until the node gives up its transfer of the default group. 0 when it still leads. */
+static int wait_transfer_over(uint16_t port)
+{
+	static rr_net_group_info_t g;
+
+	for (int t = 0; t < 600; t++) {
+		rrt_client_t admin;
+		reply_t r;
+
+		CHECK(connect_as(&admin, port, "admin") == 0);
+		CHECK(group_list_for(&admin, 51, 1, &r) == 0 && r.type == RR_NET_FRAME_GROUP_INFO);
+		rrt_client_close(&admin);
+		CHECK(rr_net_group_info_decode(r.body, r.len, &g) == RR_OK);
+
+		if ((g.flags & RR_NET_GROUP_TRANSFER) == 0) {
+			return self_marked(g.members, g.member_count) ? 0 : 1;
+		}
+
+		sleep_ms(50);
+	}
+
+	return 1;
+}
+
+/*
+ * Writes refused while a leader transfer runs answer BUSY and store nothing. A refused COMMIT or
+ * PREPARE keeps its transaction: sent again once the transfer fails, it succeeds.
+ */
+static int test_transfer_refusal(void)
+{
+	enum { ALONE, COMMIT, PREPARE, DECIDE, CLIENTS };
+	rrt_client_t c[CLIENTS];
+	rrt_client_t admin;
+	reply_t r;
+	uint8_t txn[RR_NET_TXN_ID_BYTES];
+	uint8_t retried[RR_NET_TXN_ID_BYTES];
+	uint16_t port = 0;
+	uint64_t total = 0;
+
+	clean_nodes();
+	CHECK(start_nodes(NODES, ADMIN) == 0);
+	CHECK(create_on_cluster("events", &port) == 0 && find_data_leader("events", &port) == 0);
+	CHECK(connect_as(&admin, port, "admin") == 0 && grant_events(&admin) == 0);
+	rrt_client_close(&admin);
+
+	for (int i = 0; i < CLIENTS; i++) {
+		CHECK(connect_as(&c[i], port, "user") == 0 && rrt_client_set_timeout(&c[i], 20) == 0);
+
+		if (i != ALONE) {
+			CHECK(begin_on(&c[i], 10, "events", &r) == 0);
+			CHECK(r.type == RR_NET_FRAME_BEGIN_OK);
+			CHECK(publish(&c[i], 11, RR_NET_PUBLISH_IN_TXN, "events", (uint8_t) (i + 1), 10, &r) ==
+			      0);
+			CHECK(is_publish_ok(&r, 11, 1, RR_NET_MSG_OK, 0));
+		}
+	}
+
+	CHECK(prepare(&c[DECIDE], 12, &r) == 0 && is_prepare_ok(&r, 12, txn));
+
+	int old = node_of(port);
+	int target = (old + 1) % NODES;
+
+	CHECK(start_stuck_transfer(port, target) == 0);
+	CHECK(publish(&c[ALONE], 30, RR_NET_PUBLISH_ALONE, "events", 1, 10, &r) == 0);
+	CHECK(is_error(&r, 30, RR_NET_ERR_BUSY));
+	CHECK(simple(&c[COMMIT], RR_NET_FRAME_COMMIT, 31, &r) == 0);
+	CHECK(is_error(&r, 31, RR_NET_ERR_BUSY));
+	CHECK(prepare(&c[PREPARE], 32, &r) == 0 && is_error(&r, 32, RR_NET_ERR_BUSY));
+	CHECK(decide(&c[DECIDE], RR_NET_FRAME_COMMIT, 33, txn, &r) == 0);
+	CHECK(is_error(&r, 33, RR_NET_ERR_BUSY));
+
+	CHECK(wait_transfer_over(port) == 0);
+	CHECK(publish(&c[ALONE], 40, RR_NET_PUBLISH_ALONE, "events", 1, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 40, 1, RR_NET_MSG_OK, 0));
+	CHECK(simple(&c[COMMIT], RR_NET_FRAME_COMMIT, 41, &r) == 0 && is_commit_ok(&r, 41));
+	CHECK(prepare(&c[PREPARE], 42, &r) == 0 && is_prepare_ok(&r, 42, retried));
+	CHECK(decide(&c[PREPARE], RR_NET_FRAME_COMMIT, 43, retried, &r) == 0 && is_commit_ok(&r, 43));
+	CHECK(decide(&c[DECIDE], RR_NET_FRAME_COMMIT, 44, txn, &r) == 0 && is_commit_ok(&r, 44));
+	CHECK(count_messages(old, "events", 1, &total) == 0 && total == CLIENTS);
+
+	for (int i = 0; i < CLIENTS; i++) {
+		rrt_client_close(&c[i]);
+	}
+
+	rr_server_test_cut_group(srv[target], 1, false);
+	stop_nodes(NODES);
+	return 0;
+}
 #endif
 
 static int test_health(void)
@@ -6928,6 +7050,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_deposed_cluster_leader();
+	}
+
+	if (rc == 0) {
+		rc = test_transfer_refusal();
 	}
 #endif
 

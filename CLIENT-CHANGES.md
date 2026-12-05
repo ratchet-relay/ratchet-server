@@ -36,6 +36,27 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-05 · Server behavior: writes refused during a leader transfer (bug B19)
+
+- While a leader transfer runs, the leader refuses new writes for at most one election timeout.
+  A single publish, a `COMMIT`, a `PREPARE` and a `COMMIT` or `ROLLBACK` of a prepared
+  transaction refused this way now all answer `BUSY` (6). Nothing was written. Before, the
+  single publish and the `COMMIT` or `ROLLBACK` by id answered `INTERNAL` (7).
+- A `COMMIT` or `PREPARE` answered `BUSY` keeps its transaction on the node: send the same
+  request again, with no new `BEGIN`. Before, a `COMMIT` or `PREPARE` refused during a transfer
+  dropped the transaction, and the retry got `TXN_UNKNOWN`.
+- The retry commits only while the same node leads. An open transaction lives only in the memory
+  of that node, not in the log. Most transfers finish, and then the transaction is lost: a retried
+  `COMMIT` on the old node gets `TXN_ABORTED`, a retried `PREPARE` gets `REDIRECT`, and the new
+  leader answers `TXN_UNKNOWN`. Run it again from `BEGIN`.
+- A prepared transaction is in the log and survives the leader change: `COMMIT` or `ROLLBACK` it
+  by its id on the new leader.
+- `rrc_publish` now documents `RRC_SRV_BUSY`.
+- Impact: optional. An SDK can now retry a publish on `BUSY` with the same message id, where it
+  used to see `INTERNAL`, whose outcome may be unknown. An SDK that retries `COMMIT` or `PREPARE`
+  on `BUSY` must still handle `TXN_ABORTED`, `TXN_UNKNOWN` or a `REDIRECT` by starting the
+  transaction again.
+
 ### 2026-12-05 · b7d2898 · Protocol, C API, server behavior: leader transfer
 
 - New frames `LEADER_TRANSFER` (75) and `LEADER_TRANSFER_OK` (76). A request names the group
@@ -62,6 +83,7 @@ Newest first.
 - Both are server bugs, to be fixed in the server. Impact: optional (new admin call). Until the
   fix, check how your SDK handles `INTERNAL` on a publish and `TXN_UNKNOWN` after a retried
   `COMMIT`.
+- Fixed: both known issues, in the entry "writes refused during a leader transfer" above.
 
 ### 2026-12-05 · 472f6ae · C API: one call frees the group list
 

@@ -93,6 +93,12 @@ static void hook_txn_abort(const txn_session_t *s, uint32_t reason)
 	rr_hooks_on_txn_abort(&ev);
 }
 
+/* A propose that was refused before it reached the log: the same request may be sent again. */
+static bool retryable(rr_status_t st)
+{
+	return st == RR_ERR_NOMEM || st == RR_ERR_TIMEOUT;
+}
+
 static void reply_error(struct rr_server *srv, client_req_t *req, uint32_t rid, uint16_t code)
 {
 	rr_srvcl_set_error(req->reply, rid, code);
@@ -357,7 +363,7 @@ static void handle_commit(struct rr_server *srv, client_req_t *req)
 	rr_status_t st = rr_srvgroup_commit(s->group, req->session_id, ++srv->txn_seq, s->count, s->buf,
 	                                    s->len, &index);
 
-	if (st == RR_ERR_NOMEM) {
+	if (retryable(st)) {
 		srv->txn_seq--;
 		rr_srvhook_commit_after(req, RR_NET_ERR_BUSY);
 		reply_error(srv, req, ref.request_id, RR_NET_ERR_BUSY);
@@ -479,7 +485,7 @@ static void handle_prepare(struct rr_server *srv, client_req_t *req)
 	rr_status_t st = rr_srvgroup_prepare(g, req->principal, req->session_id, ++srv->txn_seq,
 	                                     s->count, s->buf, s->len, &index);
 
-	if (st == RR_ERR_NOMEM) {
+	if (retryable(st)) {
 		srv->txn_seq--;
 		rr_srvhook_commit_after(req, RR_NET_ERR_BUSY);
 		reply_error(srv, req, rid, RR_NET_ERR_BUSY);
@@ -720,7 +726,7 @@ static void publish_alone(struct rr_server *srv, client_req_t *req, const rr_net
 			return;
 		} else {
 			srv->txn_seq--;
-			code = st == RR_ERR_NOMEM ? RR_NET_ERR_BUSY : RR_NET_ERR_INTERNAL;
+			code = retryable(st) ? RR_NET_ERR_BUSY : RR_NET_ERR_INTERNAL;
 		}
 	}
 

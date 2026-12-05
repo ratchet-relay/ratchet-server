@@ -272,7 +272,9 @@ rrc_status_t rrc_topic_drop(rrc_conn_t *conn, const char *name, int dry_run,
  * supplies. It must not be all zero. A repeat of an id is not an error: *result is
  * RRC_PUBLISH_CONFLICT. key and value may be empty (NULL with length 0). A message above the
  * server limits is RRC_ERR_ARG when it cannot fit in a frame, else RRC_ERR_SERVER with
- * RRC_SRV_MESSAGE_TOO_LARGE. The request follows a redirect to the leader. result may be NULL.
+ * RRC_SRV_MESSAGE_TOO_LARGE. RRC_SRV_BUSY, for example while a leader transfer runs, means the
+ * message was not stored: publish it again with the same id. The request follows a redirect to the
+ * leader. result may be NULL.
  */
 rrc_status_t rrc_publish(rrc_conn_t *conn, const char *topic, const uint8_t *id, const void *key,
                          size_t key_len, const void *value, size_t value_len, int *result);

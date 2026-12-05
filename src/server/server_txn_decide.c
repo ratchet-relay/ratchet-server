@@ -129,7 +129,8 @@ void rr_srvdecide_handle(struct rr_server *srv, client_req_t *req, bool commit,
 
 	if (st != RR_OK) {
 		rr_srvtxn_reply_error(srv, req, request_id,
-		                      st == RR_ERR_NOMEM ? RR_NET_ERR_BUSY : RR_NET_ERR_INTERNAL);
+		                      st == RR_ERR_NOMEM || st == RR_ERR_TIMEOUT ? RR_NET_ERR_BUSY
+		                                                                 : RR_NET_ERR_INTERNAL);
 		return;
 	}
 
