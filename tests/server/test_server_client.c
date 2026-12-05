@@ -6704,6 +6704,122 @@ static int test_transfer_refusal(void)
 	stop_nodes(NODES);
 	return 0;
 }
+
+/* GROUP_INFO of the default group as node k sees it. */
+static int default_group_on(int k, rr_net_group_info_t *g)
+{
+	rrt_client_t admin;
+	reply_t r;
+
+	CHECK(connect_as(&admin, ports[k], "admin") == 0);
+	CHECK(group_list_for(&admin, 60, 1, &r) == 0 && r.type == RR_NET_FRAME_GROUP_INFO);
+	rrt_client_close(&admin);
+	CHECK(rr_net_group_info_decode(r.body, r.len, g) == RR_OK);
+	return 0;
+}
+
+/* The node id of the member that listens on the port of node k, or 0. */
+static int32_t member_id_on(const rr_net_group_info_t *g, int k)
+{
+	for (uint8_t i = 0; i < g->member_count; i++) {
+		if (g->members[i].port == ports[k]) {
+			return g->members[i].id;
+		}
+	}
+
+	return 0;
+}
+
+/* Node k takes a report from node from that leads the default group in term, none when 0. */
+static int inject_led(int k, int32_t from, uint64_t term)
+{
+	rr_net_node_health_t m = {.state = RR_NET_HEALTH_STATE_OK, .hosted = 1};
+	rr_net_node_led_t led[1] = {{.group_id = 1, .term = term}};
+	uint8_t body[RR_NET_NODE_HEALTH_MAX];
+	size_t len = 0;
+
+	m.led_count = term != 0 ? 1 : 0;
+	CHECK(rr_net_node_health_encode(&m, led, body, &len) == RR_OK);
+	CHECK(rr_server_test_health_frame(srv[k], 0, from, body, len) == RR_OK);
+	return 0;
+}
+
+/*
+ * The leader GROUP_INFO shows: a peer report with a higher term beats the node's own view, an
+ * equal term does not, a stale report still counts, and with no source the group is degraded.
+ */
+static int test_leader_reports(void)
+{
+	static rr_net_group_info_t g;
+	static rr_server_test_report_t rep;
+	int lead = -1;
+
+	clean_nodes();
+	CHECK(start_nodes(NODES, ADMIN) == 0);
+
+	for (int t = 0; t < 600 && lead < 0; t++) {
+		CHECK(default_group_on(0, &g) == 0);
+
+		for (int k = 0; k < NODES && g.leader > 0; k++) {
+			lead = member_id_on(&g, k) == g.leader ? k : lead;
+		}
+
+		sleep_ms(lead < 0 ? 50 : 0);
+	}
+
+	CHECK(lead >= 0);
+	int asker = (lead + 1) % NODES;
+	int other = (lead + 2) % NODES;
+	int32_t lead_id = member_id_on(&g, lead);
+	int32_t other_id = member_id_on(&g, other);
+	uint64_t term = 0;
+
+	/* The asker holds the leader's own report: its term equals the asker's view. */
+	for (int t = 0; t < 600 && term == 0; t++) {
+		if (rr_server_test_peer_report(srv[asker], lead_id, &rep) == RR_OK &&
+		    rep.health.led_count > 0 && rep.led[0].group_id == 1) {
+			term = rep.led[0].term;
+		}
+
+		sleep_ms(term == 0 ? 50 : 0);
+	}
+
+	CHECK(term > 0);
+	CHECK(default_group_on(asker, &g) == 0 && g.leader == lead_id);
+
+	/* A higher term wins; the real report of the other node can replace it, so send it again. */
+	for (int t = 0; t < 100 && g.leader != other_id; t++) {
+		CHECK(inject_led(asker, other_id, term + 5) == 0);
+		CHECK(default_group_on(asker, &g) == 0);
+	}
+
+	CHECK(g.leader == other_id);
+
+	/* At equal terms the own view is the newest. */
+	CHECK(inject_led(asker, other_id, term) == 0);
+	CHECK(default_group_on(asker, &g) == 0 && g.leader == lead_id);
+
+	/* A stale report still counts: the other node is stopped, so nothing replaces it. */
+	stop_node(other);
+	CHECK(inject_led(asker, other_id, term + 5) == 0);
+	sleep_ms(16000);
+	CHECK(rr_server_test_peer_report(srv[asker], other_id, &rep) == RR_OK);
+	CHECK(rep.age_us > 15ull * 1000000ull);
+	CHECK(default_group_on(asker, &g) == 0 && g.leader == other_id);
+
+	/* No source names a leader: leader 0 and degraded. */
+	stop_node(lead);
+
+	for (int t = 0; t < 600 && g.leader != 0; t++) {
+		CHECK(inject_led(asker, other_id, 0) == 0 && inject_led(asker, lead_id, 0) == 0);
+		CHECK(default_group_on(asker, &g) == 0);
+		sleep_ms(g.leader != 0 ? 50 : 0);
+	}
+
+	CHECK(g.leader == 0 && (g.flags & RR_NET_GROUP_DEGRADED) != 0);
+	stop_nodes(NODES);
+	return 0;
+}
 #endif
 
 static int test_health(void)
@@ -7054,6 +7170,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_transfer_refusal();
+	}
+
+	if (rc == 0) {
+		rc = test_leader_reports();
 	}
 #endif
 

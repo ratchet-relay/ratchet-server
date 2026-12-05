@@ -929,7 +929,7 @@ int main(int argc, char **argv)
 		exit_code = cluster_list_groups(c);
 	} else if (exit_code == 0 && cmd == CMD_TRANSFER) {
 		exit_code = cluster_transfer_leader(c, group, node_count > 0 ? node_host : NULL, node_port,
-		                                    conn.timeout_ms);
+		                                    cli_timeout_ms(&conn));
 	} else if (exit_code == 0 && cmd == CMD_SET) {
 		exit_code = set_setting(c, set_key, &settings);
 	} else if (exit_code == 0) {

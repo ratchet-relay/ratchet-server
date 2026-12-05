@@ -820,6 +820,15 @@ void rr_srvhealth_report_tick(struct rr_server *srv);
 rr_status_t rr_srvhealth_on_frame(struct rr_server *srv, uint32_t group_id, int32_t from,
                                   const uint8_t *body, size_t len);
 
+/*
+ * server_health_leader.c, Raft thread. The leader of a group: this node's own view when it hosts
+ * the group (age 0) and every peer report that lists the group as led. The highest term wins; at
+ * equal terms the newest report, and the own view counts as newest. A stale report still counts.
+ * false with node 0 when no source names a leader.
+ */
+bool rr_srvhealth_group_leader(struct rr_server *srv, uint32_t group_id, int32_t *node,
+                               uint64_t *term, uint64_t *age_us);
+
 /* Raft thread. The leader promotes a caught-up non-voting member that is not read-only. */
 void rr_srvmember_tick(struct rr_server *srv);
 

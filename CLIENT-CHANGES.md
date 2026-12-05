@@ -36,6 +36,20 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-05 · (this commit) · Server behavior: the group leader in `GROUP_INFO`
+
+- The leader in `GROUP_INFO` (and the leader flag of its member row) now comes from two sources:
+  the answering node's own view of the group, and the health reports of the other nodes, which
+  name the groups each one leads and in which term. The highest term wins. At equal terms the
+  newest source wins, and the node's own view counts as newest. A report older than 15 s still
+  counts.
+- Before, a node showed only its own view. Now a node cut off from a group can show the leader
+  that a peer reports in a newer term, where it used to show the old leader.
+- When no source names a leader, the leader is 0 and the group is degraded, as before.
+- The frame layout does not change.
+- Impact: none. Today every node runs every group, so the answer only differs while a node is cut
+  off from a group.
+
 ### 2026-12-05 · 07165a4 · Server behavior: writes refused during a leader transfer (bug B19)
 
 - While a leader transfer runs, the leader refuses new writes for at most one election timeout.

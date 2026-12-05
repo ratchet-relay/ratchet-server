@@ -12,6 +12,8 @@
 #define CLI_EXIT_USAGE 2
 
 #define CLI_PORT_DEFAULT 7443u
+/* The limit of the client library when -t is not given; the help says "default 10". */
+#define CLI_TIMEOUT_MS_DEFAULT 10000u
 
 /* Option codes above the range of a character. A tool must not use these for its own options. */
 enum {
@@ -61,6 +63,9 @@ typedef struct cli_conn_opts {
 } cli_conn_opts_t;
 
 void cli_conn_opts_init(cli_conn_opts_t *o);
+
+/* The -t limit in ms for a wait of the tool itself: CLI_TIMEOUT_MS_DEFAULT when not given. */
+uint32_t cli_timeout_ms(const cli_conn_opts_t *o);
 
 /* Handle a CLI_OPT_* code. Returns 1 when taken, 0 when it is not a common one, -1 on a bad value.
  */

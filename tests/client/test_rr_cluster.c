@@ -23,8 +23,8 @@
 #define OUT ROOT "/out.txt"
 #define S3 "start-cluster --node=127.0.0.1:1 --node=127.0.0.1:2 --node=127.0.0.1:3"
 
-/* Run rr_cluster with the arguments, keep the output in OUT, and return the exit code or -1. */
-static int run(const char *who, uint16_t port, const char *args)
+/* Run rr_cluster with the arguments and timeout, keep the output in OUT, return the exit or -1. */
+static int run_timeout(const char *who, uint16_t port, const char *args, const char *timeout)
 {
 	char cert[160];
 	char key[160];
@@ -36,11 +36,15 @@ static int run(const char *who, uint16_t port, const char *args)
 	tc_key_path(who, key, sizeof(key));
 	tc_ca_path(ca, sizeof(ca));
 	snprintf(cmd, sizeof(cmd),
-	         "%s %s --host=127.0.0.1 --port=%u --cert=%s --key=%s --ca=%s "
-	         "--timeout=20 >" OUT " 2>&1",
-	         RR_CLUSTER_PATH, args, (unsigned) port, cert, key, ca);
+	         "%s %s --host=127.0.0.1 --port=%u --cert=%s --key=%s --ca=%s %s >" OUT " 2>&1",
+	         RR_CLUSTER_PATH, args, (unsigned) port, cert, key, ca, timeout);
 	st = system(cmd);
 	return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
+static int run(const char *who, uint16_t port, const char *args)
+{
+	return run_timeout(who, port, args, "--timeout=20");
 }
 
 /* The same call with the short letters: a space before the value, or none. */
@@ -527,6 +531,8 @@ static int transfer_phase(void)
 	CHECK(run_admin("transfer-leader --group=billing --node=127.0.0.1:9") == 3 &&
 	      output_has("not a member"));
 	CHECK(run_admin("transfer-leader --group=billing") == 0 && output_has("leads group billing"));
+	CHECK(run_timeout("admin", tc_ports[1], "transfer-leader --group=billing", "") == 0 &&
+	      output_has("leads group billing"));
 
 	snprintf(args, sizeof(args), "transfer-leader --group=cluster --node=127.0.0.1:%u",
 	         (unsigned) tc_ports[to]);
@@ -558,12 +564,19 @@ static int degraded_phase(void)
 	/* The data groups follow the members that membership() left: wait until each has them all. */
 	int members = output_count("\n127.0.0.1:");
 
-	for (int t = 0; t < 150 && output_count("\n  127.0.0.1:") != 3 * members; t++) {
+	for (int t = 0; t < 150; t++) {
+		code = run("admin", tc_ports[asker], "list-groups");
+		CHECK(code == 0 || code == 1);
+
+		if (output_count("\n  127.0.0.1:") == 3 * members) {
+			break;
+		}
+
 		rr_clock_sleep_ms(100);
-		CHECK(run("admin", tc_ports[asker], "list-groups") == 0);
 	}
 
-	CHECK(members >= 2 && output_count("\n  127.0.0.1:") == 3 * members);
+	CHECK(members >= 2 && output_count("\n  127.0.0.1:") == 3 * members && code == 0);
+	code = -1;
 	tc_stop_node(victim);
 
 	for (int t = 0; t < 300 && code != 1; t++) {
@@ -908,11 +921,14 @@ int main(void)
 
 		CHECK(wait_leader() == 0);
 
-		/* Peers report every 5 s: wait until the table has no unknown row. */
-		for (int t = 0; t < 150 && code != 0; t++) {
-			code = run("admin", tc_ports[1], "list-nodes");
+		/* Peers report every 5 s, and node 1 learns the cluster leader late: wait for both. */
+		bool settled = false;
 
-			if (code != 0) {
+		for (int t = 0; t < 150 && !settled; t++) {
+			code = run("admin", tc_ports[1], "list-nodes");
+			settled = code == 0 && output_has("leader");
+
+			if (!settled) {
 				rr_clock_sleep_ms(100);
 			}
 		}

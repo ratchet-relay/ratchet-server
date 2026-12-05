@@ -18,6 +18,11 @@ void cli_conn_opts_init(cli_conn_opts_t *o)
 	o->resolved = false;
 }
 
+uint32_t cli_timeout_ms(const cli_conn_opts_t *o)
+{
+	return o->timeout_ms != 0 ? o->timeout_ms : CLI_TIMEOUT_MS_DEFAULT;
+}
+
 int cli_conn_opts_take(cli_conn_opts_t *o, int code, const char *arg)
 {
 	uint64_t v = 0;

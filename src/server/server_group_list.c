@@ -61,11 +61,13 @@ static void fill_hosted(struct rr_server *srv, const rr_server_group_t *g, rr_ne
 {
 	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
 	size_t n = rr_consensus_members(g->consensus, members, RR_CONSENSUS_MEMBERS_MAX);
-	int32_t leader = rr_consensus_leader_id(g->consensus);
-	bool degraded = leader <= 0;
+	int32_t leader = 0;
+	uint64_t term = 0;
+	uint64_t age_us = 0;
+	bool degraded = !rr_srvhealth_group_leader(srv, g->id, &leader, &term, &age_us);
 
 	r->flags |= RR_NET_GROUP_HOSTED;
-	r->leader = leader > 0 ? leader : 0;
+	r->leader = leader;
 	r->txlog_bytes = g->log != NULL ? rr_txlog_reserved_bytes(g->log) : 0;
 	r->member_count = (uint8_t) (n < RR_NET_NODES_MAX ? n : RR_NET_NODES_MAX);
 
