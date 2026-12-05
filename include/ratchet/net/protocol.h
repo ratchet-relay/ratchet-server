@@ -192,7 +192,7 @@
  *                    own view, so it is never redirected.
  *   NODE_LIST_OK:    request id (4), node count (4), the cluster settings block in use, then one row
  *                    per member: node id (4), flags (1:
- *                    bit 0 voting, bit 1 leader, bit 2 the node that answered, bit 3 read-only), state (1: the HEALTH_OK
+ *                    bit 0 voting, bit 1 leader of the cluster group, bit 2 the node that answered, bit 3 read-only), state (1: the HEALTH_OK
  *                    states, or 255 when this node has no recent report), port (2), reasons (4),
  *                    report age in ms (4, 0xFFFFFFFF when there is no report), host length (1), host
  *                    (at most RR_NET_HOST_MAX bytes). The row of the answering node is its live state with age 0.
@@ -224,6 +224,19 @@
  *   SETTING_OK:      request id (4), flags (1: bit 0 the value takes effect after the next restart
  *                    of each node). Sent when the leader has accepted the change, not when it is
  *                    committed: NODE_LIST shows the saved value.
+ *   GROUP_LIST:      request id (4), group index (4). It needs monitor or admin on "*". Any node
+ *                    answers from its own view, so it is never redirected. Index 0 is the cluster
+ *                    group, index 1 the default group, then the other groups in id order.
+ *   GROUP_INFO:      request id (4), group count (4), group index (4), cluster applied index (8),
+ *                    leader node id (4, 0 when unknown), topic count (4), txlog bytes (8: files
+ *                    times txlog_file_bytes on the answering node, an upper bound; 0 when it does
+ *                    not host the group), flags (1: bit 0 the cluster group, bit 1 the default
+ *                    group, bit 2 degraded, bit 3 the answering node hosts the group), member count
+ *                    (1), tag count (1), zone length (1), name length (2), reserved (2, zero),
+ *                    name, zone, then per tag a length (1, 1 to RR_NET_TAG_MAX) and its bytes, then
+ *                    member count rows in the NODE_LIST_OK row layout, where bit 1 marks the leader
+ *                    of this group. An index past the end has no name, tags or rows. Degraded: a
+ *                    voter is unhealthy or has no recent report, or no leader is known.
  *   FOUND_PREPARE:   request id (4), voter count (1: 2 to node count), node count (1: 3 to 16), the cluster
  *                    settings block, then per node
  *                    port (2), host length (1), host (as in MEMBER_ADD). The first voter count nodes
@@ -308,6 +321,22 @@
 #define RR_NET_SETTING_SET_BYTES 14u
 #define RR_NET_SETTING_OK_BYTES 5u
 #define RR_NET_SETTING_OK_RESTART 1u
+#define RR_NET_GROUP_LIST_BYTES 8u
+#define RR_NET_GROUP_INFO_FIXED 44u
+
+/*
+ * Placement filters of a group in GROUP_INFO. Our own limits (guesses), equal to RR_ZONE_MAX,
+ * RR_TAGS_MAX and RR_TAG_MAX of the [server] zone and tags settings.
+ */
+#define RR_NET_ZONE_MAX 64u
+#define RR_NET_TAGS_MAX 8u
+#define RR_NET_TAG_MAX 32u
+
+/* Flag bits of GROUP_INFO. */
+#define RR_NET_GROUP_CLUSTER 1u
+#define RR_NET_GROUP_DEFAULT 2u
+#define RR_NET_GROUP_DEGRADED 4u
+#define RR_NET_GROUP_HOSTED 8u
 
 /*
  * FOUND frames. The tool sends them to every named node. The node limit equals the largest group
@@ -533,7 +562,9 @@ typedef enum rr_net_frame_type {
 	RR_NET_FRAME_FOUND_ABORT = 69,     /* request: drop the held list */
 	RR_NET_FRAME_FOUND_OK = 70,        /* the reply to the three FOUND requests */
 	RR_NET_FRAME_SETTING_SET = 71,     /* request: change one cluster-wide setting */
-	RR_NET_FRAME_SETTING_OK = 72       /* the reply to SETTING_SET */
+	RR_NET_FRAME_SETTING_OK = 72,      /* the reply to SETTING_SET */
+	RR_NET_FRAME_GROUP_LIST = 73,      /* request: read one group by index */
+	RR_NET_FRAME_GROUP_INFO = 74       /* the reply to GROUP_LIST */
 } rr_net_frame_type_t;
 
 /* Codes of an ERROR frame. Codes marked retry may succeed when the client tries again. */

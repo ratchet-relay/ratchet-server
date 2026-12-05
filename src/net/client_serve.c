@@ -159,6 +159,7 @@ static bool is_request(uint8_t type)
 		case RR_NET_FRAME_EXT_COMMAND:
 		case RR_NET_FRAME_HEALTH:
 		case RR_NET_FRAME_NODE_LIST:
+		case RR_NET_FRAME_GROUP_LIST:
 		case RR_NET_FRAME_SAMPLE:
 		case RR_NET_FRAME_MEMBER_ADD:
 		case RR_NET_FRAME_MEMBER_PROMOTE:
@@ -310,7 +311,7 @@ static bool serve_request(const client_t *k, const rr_net_client_slot_t *s, conn
 
 	bool sent =
 	    reply.type == 0 || (reply.big != NULL ? send_big_frame(k, reply.type, reply.big, reply.len)
-	                                          : send_frame(k, reply.type, reply.body, reply.len));
+		                                      : send_frame(k, reply.type, reply.body, reply.len));
 
 	rr_free(reply.big);
 	return sent;

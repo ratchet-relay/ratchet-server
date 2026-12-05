@@ -52,8 +52,8 @@ typedef struct client_req {
 	const uint8_t *body;
 	size_t len;
 	rr_net_client_reply_t *reply;
-	bool done;    /* guarded by cl_mu */
-	bool ext_run; /* an EXT_COMMAND that passed the checks: the client thread runs it */
+	bool done;       /* guarded by cl_mu */
+	bool ext_run;    /* an EXT_COMMAND that passed the checks: the client thread runs it */
 	bool sample_run; /* a SAMPLE that passed the checks: the client thread reads the message */
 	rr_srvsample_t sample;
 	bool admitted; /* RR_SRVCL_ADMIT: set by the Raft thread when the principal may stay */
@@ -173,6 +173,13 @@ void rr_srvsample_run(struct rr_server *srv, client_req_t *req);
 /* HEALTH (server_health.c). Raft thread. Completes the request. */
 void rr_srvhealth_handle(struct rr_server *srv, client_req_t *req);
 void rr_srvhealth_node_list(struct rr_server *srv, client_req_t *req);
+
+/* Raft thread. The NODE_LIST_OK row of member m, its health and age; leader marks the leader. */
+void rr_srvhealth_fill_row(struct rr_server *srv, const rr_consensus_member_t *m, int32_t leader,
+                           rr_net_node_row_t *r);
+
+/* Raft thread. GROUP_LIST: one group by index. Needs monitor or admin on "*". */
+void rr_srvgrouplist_handle(struct rr_server *srv, client_req_t *req);
 
 /* MEMBER_ADD, MEMBER_PROMOTE and MEMBER_REMOVE (server_member_frame.c). Raft thread. Completes. */
 void rr_srvmember_handle(struct rr_server *srv, client_req_t *req);

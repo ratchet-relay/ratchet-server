@@ -6367,6 +6367,223 @@ static int test_found(void)
 	return 0;
 }
 
+#ifdef RR_TEST_HOOKS
+static int group_list_for(rrt_client_t *c, uint32_t rid, uint32_t index, reply_t *r)
+{
+	rr_net_group_list_t m = {.request_id = rid, .index = index};
+	uint8_t body[RR_NET_GROUP_LIST_BYTES];
+
+	rr_net_group_list_encode(&m, body);
+	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_GROUP_LIST, body, sizeof(body)) == 0);
+	return recv_reply(c, r);
+}
+
+static bool self_marked(const rr_net_node_row_t *rows, size_t n)
+{
+	for (size_t i = 0; i < n; i++) {
+		if ((rows[i].flags & RR_NET_NODE_SELF) != 0) {
+			return (rows[i].flags & RR_NET_NODE_LEADER) != 0;
+		}
+	}
+
+	return false;
+}
+
+/* One group as node k sees it matches its own state: name, flags, topics, members and leader. */
+static bool group_matches(int k, const rr_net_group_info_t *g, uint32_t index)
+{
+	static const char *const names[] = {"cluster", "default", "billing"};
+	static const uint32_t ids[] = {0, 1, 2};
+	static const uint32_t topics[] = {0, 1, 1};
+	static const uint8_t kinds[] = {RR_NET_GROUP_CLUSTER, RR_NET_GROUP_DEFAULT, 0};
+	rr_server_test_group_t tg;
+	bool leads = index == 0 ? rr_server_cluster_is_leader(srv[k]) != 0
+	                        : rr_server_test_group(srv[k], ids[index], &tg) == RR_OK && tg.leader;
+
+	return g->count == 3 && g->index == index && strcmp(g->name, names[index]) == 0 &&
+	       g->flags == (kinds[index] | RR_NET_GROUP_HOSTED) && g->topic_count == topics[index] &&
+	       g->member_count == NODES && g->leader > 0 && g->txlog_bytes > 0 &&
+	       g->cluster_applied > 0 && g->tag_count == 0 && g->zone[0] == '\0' &&
+	       self_marked(g->members, g->member_count) == leads;
+}
+
+/* Every node lists the cluster group, the default group and billing as it runs them. */
+static int all_groups_listed(void)
+{
+	static rr_net_group_info_t g;
+
+	for (int t = 0; t < 600; t++) {
+		bool ok = true;
+
+		for (int k = 0; k < NODES && ok; k++) {
+			rrt_client_t c;
+			reply_t r;
+
+			CHECK(connect_as(&c, ports[k], "admin") == 0);
+
+			for (uint32_t i = 0; i < 4 && ok; i++) {
+				CHECK(group_list_for(&c, 10 + i, i, &r) == 0 && r.type == RR_NET_FRAME_GROUP_INFO);
+				CHECK(rr_net_group_info_decode(r.body, r.len, &g) == RR_OK);
+				ok = i < 3 ? group_matches(k, &g, i)
+				           : g.count == 3 && g.name[0] == '\0' && g.member_count == 0;
+			}
+
+			rrt_client_close(&c);
+		}
+
+		if (ok) {
+			return 0;
+		}
+
+		sleep_ms(50);
+	}
+
+	return 1;
+}
+
+/* Node k marks itself in NODE_LIST_OK exactly when it leads the cluster group. */
+static int node_list_marks_cluster_leader(void)
+{
+	static rr_net_node_list_ok_t nl;
+
+	for (int t = 0; t < 600; t++) {
+		bool ok = true;
+
+		for (int k = 0; k < NODES && ok; k++) {
+			rrt_client_t c;
+			reply_t r;
+
+			CHECK(connect_as(&c, ports[k], "admin") == 0);
+			CHECK(node_list_for(&c, 30, &r) == 0 && r.type == RR_NET_FRAME_NODE_LIST_OK);
+			CHECK(rr_net_node_list_ok_decode(r.body, r.len, &nl) == RR_OK);
+			ok = self_marked(nl.rows, nl.count) == (rr_server_cluster_is_leader(srv[k]) != 0);
+			rrt_client_close(&c);
+		}
+
+		if (ok) {
+			return 0;
+		}
+
+		sleep_ms(50);
+	}
+
+	return 1;
+}
+
+/* list-groups: content on every node, access, the reserved name and degraded groups. */
+static int test_group_list(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint16_t cl = 0;
+	static rr_net_group_info_t g;
+
+	clean_nodes();
+	CHECK(start_nodes(NODES, ADMIN) == 0);
+	CHECK(create_on_cluster("events", &cl) == 0);
+	CHECK(create_in_group("events2", "billing", true, &r) == 0 &&
+	      r.type == RR_NET_FRAME_TOPIC_CREATE_OK);
+
+	/* The cluster group has the name: it can be neither made nor joined. */
+	CHECK(create_in_group("events3", "cluster", true, &r) == 0 &&
+	      is_error(&r, 5, RR_NET_ERR_GROUP_EXISTS));
+	CHECK(create_in_group("events3", "cluster", false, &r) == 0 &&
+	      is_error(&r, 5, RR_NET_ERR_NOT_FOUND));
+
+	/* Without monitor or admin the list is refused; monitor alone shows it. */
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(group_list_for(&user, 1, 0, &r) == 0 && is_error(&r, 1, RR_NET_ERR_DENIED));
+
+	int granted = 0;
+
+	for (int t = 0; t < 600 && !granted; t++) {
+		for (int i = 0; i < NODES && !granted; i++) {
+			CHECK(connect_as(&admin, ports[i], "admin") == 0);
+			CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_MONITOR, USER, "*", &r) ==
+			      0);
+			granted = is_acl_ok(&r, 2, 1);
+			rrt_client_close(&admin);
+		}
+
+		sleep_ms(granted ? 0 : 50);
+	}
+
+	CHECK(granted);
+
+	for (int t = 0; t < 600; t++) {
+		CHECK(group_list_for(&user, 3, 1, &r) == 0);
+
+		if (!is_error(&r, 3, RR_NET_ERR_DENIED)) {
+			break;
+		}
+
+		sleep_ms(50);
+	}
+
+	CHECK(r.type == RR_NET_FRAME_GROUP_INFO &&
+	      rr_net_group_info_decode(r.body, r.len, &g) == RR_OK);
+	CHECK(strcmp(g.name, "default") == 0);
+	rrt_client_close(&user);
+
+	CHECK(all_groups_listed() == 0);
+
+	/* Move the default group away from the cluster leader: NODE_LIST marks the cluster leader. */
+	int c = -1;
+
+	for (int t = 0; t < 600 && c < 0; t++) {
+		for (int k = 0; k < NODES; k++) {
+			c = rr_server_cluster_is_leader(srv[k]) ? k : c;
+		}
+
+		sleep_ms(c < 0 ? 50 : 0);
+	}
+
+	CHECK(c >= 0);
+	rr_server_test_group_t tg;
+
+	if (rr_server_test_group(srv[c], 1, &tg) == RR_OK && tg.leader) {
+		rr_server_test_cut_group(srv[c], 1, true);
+
+		for (int t = 0; t < 400 && tg.leader; t++) {
+			sleep_ms(50);
+			CHECK(rr_server_test_group(srv[c], 1, &tg) == RR_OK);
+		}
+
+		rr_server_test_cut_group(srv[c], 1, false);
+	}
+
+	CHECK(!tg.leader);
+	CHECK(node_list_marks_cluster_leader() == 0);
+
+	/* A stopped node: every group it is a voter of is degraded on the others. */
+	int stopped = c == 0 ? 1 : 0;
+	int asker = 3 - c - stopped;
+
+	stop_node(stopped);
+	CHECK(connect_as(&admin, ports[asker], "admin") == 0);
+
+	for (uint32_t i = 0; i < 3; i++) {
+		for (int t = 0; t < 600; t++) {
+			CHECK(group_list_for(&admin, 40 + i, i, &r) == 0 && r.type == RR_NET_FRAME_GROUP_INFO);
+			CHECK(rr_net_group_info_decode(r.body, r.len, &g) == RR_OK);
+
+			if ((g.flags & RR_NET_GROUP_DEGRADED) != 0) {
+				break;
+			}
+
+			sleep_ms(50);
+		}
+
+		CHECK((g.flags & RR_NET_GROUP_DEGRADED) != 0);
+	}
+
+	rrt_client_close(&admin);
+	stop_nodes(NODES);
+	return 0;
+}
+#endif
+
 static int test_health(void)
 {
 	rrt_client_t admin;
@@ -6695,6 +6912,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_second_group();
+	}
+
+	if (rc == 0) {
+		rc = test_group_list();
 	}
 
 	if (rc == 0) {

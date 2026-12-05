@@ -528,6 +528,53 @@ rr_status_t rr_net_node_list_ok_encode(const rr_net_node_list_ok_t *m, uint8_t *
 /* RR_ERR_CORRUPT for a wrong length or any rule above. */
 rr_status_t rr_net_node_list_ok_decode(const uint8_t *body, size_t len, rr_net_node_list_ok_t *out);
 
+/* The longest GROUP_INFO body: the longest name, zone and tags, and 16 members. */
+#define RR_NET_GROUP_INFO_MAX                                                                      \
+	(RR_NET_GROUP_INFO_FIXED + RR_NET_TOPIC_NAME_BYTES + RR_NET_ZONE_MAX +                         \
+	 RR_NET_TAGS_MAX * (1u + RR_NET_TAG_MAX) +                                                     \
+	 RR_NET_NODES_MAX * (RR_NET_NODE_ROW_FIXED + RR_NET_HOST_MAX))
+
+_Static_assert(RR_NET_GROUP_INFO_MAX <= RR_NET_MAX_FRAME_BYTES_MIN,
+               "a group fits in the smallest max_frame_bytes");
+
+typedef struct rr_net_group_list {
+	uint32_t request_id;
+	uint32_t index;
+} rr_net_group_list_t;
+
+typedef struct rr_net_group_info {
+	uint32_t request_id;
+	uint32_t count; /* groups this node knows, the cluster group included */
+	uint32_t index;
+	uint64_t cluster_applied;
+	int32_t leader; /* 0 when unknown */
+	uint32_t topic_count;
+	uint64_t txlog_bytes;
+	uint8_t flags;        /* RR_NET_GROUP_* */
+	uint8_t member_count; /* at most RR_NET_NODES_MAX */
+	uint8_t tag_count;    /* at most RR_NET_TAGS_MAX */
+	char name[RR_NET_TOPIC_NAME_BYTES + 1];
+	char zone[RR_NET_ZONE_MAX + 1];
+	char tags[RR_NET_TAGS_MAX][RR_NET_TAG_MAX + 1];
+	rr_net_node_row_t members[RR_NET_NODES_MAX];
+} rr_net_group_info_t;
+
+/* GROUP_LIST. out has RR_NET_GROUP_LIST_BYTES bytes. */
+void rr_net_group_list_encode(const rr_net_group_list_t *m, uint8_t out[RR_NET_GROUP_LIST_BYTES]);
+
+/* RR_ERR_CORRUPT for a wrong length. */
+rr_status_t rr_net_group_list_decode(const uint8_t *body, size_t len, rr_net_group_list_t *out);
+
+/*
+ * GROUP_INFO. out has RR_NET_GROUP_INFO_MAX bytes. RR_ERR_INVALID for an unknown flag bit, more
+ * than 16 members or 8 tags, a name, zone or tag that is too long, an empty tag, or a member row
+ * that breaks the NODE_LIST_OK rules.
+ */
+rr_status_t rr_net_group_info_encode(const rr_net_group_info_t *m, uint8_t *out, size_t *len);
+
+/* RR_ERR_CORRUPT for a wrong length, a reserved field that is not zero, or any rule above. */
+rr_status_t rr_net_group_info_decode(const uint8_t *body, size_t len, rr_net_group_info_t *out);
+
 /* NODE_HEALTH. out has RR_NET_NODE_HEALTH_BYTES bytes. RR_ERR_INVALID for a state above unhealthy.
  */
 rr_status_t rr_net_node_health_encode(uint8_t state, uint32_t reasons,

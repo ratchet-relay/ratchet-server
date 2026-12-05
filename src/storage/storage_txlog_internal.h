@@ -1,6 +1,7 @@
 #ifndef RR_STORAGE_TXLOG_INTERNAL_H
 #define RR_STORAGE_TXLOG_INTERNAL_H
 
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -41,6 +42,7 @@ struct rr_txlog {
 	bool encrypted;
 	txlog_file_t *files; /* ascending by first_index, the last one takes appends */
 	size_t nfiles;
+	_Atomic size_t shown_files; /* nfiles for readers on other threads */
 	size_t files_cap;
 	uint64_t first_index;
 	uint64_t last_index;

@@ -59,6 +59,11 @@ uint64_t rr_txlog_base_term(const rr_txlog_t *log);
 uint64_t rr_txlog_synced_index(const rr_txlog_t *log);
 /* Bytes in use in the newest file, file header included. The rest of the file is reserved. */
 uint64_t rr_txlog_active_bytes(const rr_txlog_t *log);
+/*
+ * Any thread: the files of the log times txlog_file_bytes, an upper bound of its disk space (an
+ * older file is cut to its size at a roll).
+ */
+uint64_t rr_txlog_reserved_bytes(const rr_txlog_t *log);
 /* The files of the log. Each one stays open. */
 size_t rr_txlog_file_count(const rr_txlog_t *log);
 

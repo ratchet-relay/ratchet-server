@@ -54,6 +54,12 @@ uint64_t rr_txlog_active_bytes(const rr_txlog_t *log)
 	return log->nfiles == 0 ? 0 : log->files[log->nfiles - 1].size;
 }
 
+uint64_t rr_txlog_reserved_bytes(const rr_txlog_t *log)
+{
+	return (uint64_t) atomic_load_explicit(&log->shown_files, memory_order_acquire) *
+	       log->file_bytes;
+}
+
 size_t rr_txlog_file_count(const rr_txlog_t *log)
 {
 	return log->nfiles;

@@ -218,8 +218,8 @@ int rr_server_node_health(rr_server_t *srv, int32_t node, uint8_t *state, uint32
 }
 
 _Static_assert(RR_NET_NODES_MAX == RR_CONSENSUS_MEMBERS_MAX, "the wire limit is the member limit");
-static void fill_row(struct rr_server *srv, const rr_consensus_member_t *m, int32_t leader,
-                     rr_net_node_row_t *r)
+void rr_srvhealth_fill_row(struct rr_server *srv, const rr_consensus_member_t *m, int32_t leader,
+                           rr_net_node_row_t *r)
 {
 	uint64_t age_us = 0;
 
@@ -266,7 +266,7 @@ void rr_srvhealth_node_list(struct rr_server *srv, client_req_t *req)
 		rr_srvcl_set_error(req->reply, request_id, RR_NET_ERR_BUSY);
 	} else {
 		size_t total = rr_server_members(srv, members, RR_CONSENSUS_MEMBERS_MAX);
-		int32_t leader = rr_consensus_leader_id(srv->data.consensus);
+		int32_t leader = rr_consensus_leader_id(srv->cluster.consensus);
 		size_t len = 0;
 
 		ok->request_id = request_id;
@@ -275,7 +275,7 @@ void rr_srvhealth_node_list(struct rr_server *srv, client_req_t *req)
 		    (uint32_t) (total < RR_CONSENSUS_MEMBERS_MAX ? total : RR_CONSENSUS_MEMBERS_MAX);
 
 		for (uint32_t i = 0; i < ok->count; i++) {
-			fill_row(srv, &members[i], leader, &ok->rows[i]);
+			rr_srvhealth_fill_row(srv, &members[i], leader, &ok->rows[i]);
 		}
 
 		if (rr_net_node_list_ok_encode(ok, buf, &len) == RR_OK) {

@@ -67,6 +67,7 @@ static rr_status_t push_file(rr_txlog_t *log, const txlog_file_t *f)
 	}
 
 	log->files[log->nfiles++] = *f;
+	atomic_store_explicit(&log->shown_files, log->nfiles, memory_order_release);
 	return RR_OK;
 }
 
@@ -342,6 +343,7 @@ rr_status_t rr_txlog_file_remove(rr_txlog_t *log, size_t idx)
 	rr_txlog_file_free(&log->files[idx]);
 	memmove(&log->files[idx], &log->files[idx + 1], (log->nfiles - idx - 1) * sizeof(txlog_file_t));
 	log->nfiles--;
+	atomic_store_explicit(&log->shown_files, log->nfiles, memory_order_release);
 	log->cur_valid = false;
 	log->dir_dirty = true;
 

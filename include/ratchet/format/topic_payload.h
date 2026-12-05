@@ -13,6 +13,9 @@
 #define RR_GROUP_DEFAULT_ID 1u
 #define RR_GROUP_DEFAULT_NAME "default"
 
+/* The name of the cluster group. It is reserved: no data group can take it. */
+#define RR_GROUP_CLUSTER_NAME "cluster"
+
 /*
  * A topic definition in a log entry, little endian: version (1), flags (1), name length (1),
  * extension count (1, at most RR_TOPIC_EXTS_MAX), topic id (4), partition count (4), max message

@@ -428,6 +428,10 @@ static rr_status_t pick_group(const struct rr_server *srv, const rr_server_topic
 
 	c->new_group = "";
 
+	if (spec->create_group && strcmp(name, RR_GROUP_CLUSTER_NAME) == 0) {
+		return RR_ERR_EXISTS;
+	}
+
 	/* A drop that is not applied yet deletes the group. */
 	if (st == RR_OK && emptied != NULL && emptied->id == c->def.group_id &&
 	    rr_srvtopic_drop_pending(srv, srv->topic_drop_id)) {
