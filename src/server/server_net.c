@@ -1,4 +1,5 @@
 #include "ratchet/core/log.h"
+#include "ratchet/server/server.h"
 #include "server_state_internal.h"
 
 /* Messages the Raft thread takes from the network per tick, so timers and commits still run. */
@@ -139,6 +140,11 @@ static rr_status_t aux_frame(void *ctx, uint32_t group_id, int32_t from, uint8_t
                              const uint8_t *body, size_t len)
 {
 	struct rr_server *srv = ctx;
+
+	if (type == RR_NET_FRAME_NODE_HEALTH) {
+		return rr_srvhealth_on_frame(srv, group_id, from, body, len);
+	}
+
 	rr_server_group_t *g = group_of(srv, group_id, from);
 
 	if (g == NULL) {
@@ -161,12 +167,16 @@ static rr_status_t aux_frame(void *ctx, uint32_t group_id, int32_t from, uint8_t
 		return rr_srvextl_on_frame(ctx, from, type, body, len);
 	}
 
-	if (type == RR_NET_FRAME_NODE_HEALTH) {
-		return rr_srvhealth_on_frame(ctx, from, type, body, len);
-	}
-
 	return rr_srvlease_on_frame(g, from, type, body, len);
 }
+
+#ifdef RR_TEST_HOOKS
+rr_status_t rr_server_test_health_frame(rr_server_t *srv, uint32_t group_id, int32_t from,
+                                        const uint8_t *body, size_t len)
+{
+	return aux_frame(srv, group_id, from, RR_NET_FRAME_NODE_HEALTH, body, len);
+}
+#endif
 
 rr_status_t rr_server_net_ensure(struct rr_server *srv)
 {

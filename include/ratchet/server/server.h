@@ -146,10 +146,12 @@ rr_status_t rr_server_test_group(rr_server_t *srv, uint32_t group_id, rr_server_
 /* Tests only: resend an unchanged NODE_HEALTH after us microseconds. 0 restores the default. */
 void rr_server_test_health_period(rr_server_t *srv, uint64_t us);
 
-/* Tests only: take a NODE_HEALTH body as if node from sent it. Returns what the receiver returns.
+/*
+ * Tests only: take a NODE_HEALTH body with that group id in its header, as if node from sent it.
+ * Returns what the node frame router returns.
  */
-rr_status_t rr_server_test_health_frame(rr_server_t *srv, int32_t from, const uint8_t *body,
-                                        size_t len);
+rr_status_t rr_server_test_health_frame(rr_server_t *srv, uint32_t group_id, int32_t from,
+                                        const uint8_t *body, size_t len);
 
 typedef struct rr_server_test_report {
 	uint64_t age_us;

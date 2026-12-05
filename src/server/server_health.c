@@ -234,7 +234,7 @@ void rr_srvhealth_report_tick(struct rr_server *srv)
 			continue;
 		}
 
-		rr_status_t st = rr_net_peers_send_aux(srv->net, RR_SERVER_GROUP_ID, members[i].id,
+		rr_status_t st = rr_net_peers_send_aux(srv->net, RR_SERVER_CLUSTER_GROUP_ID, members[i].id,
 		                                       RR_NET_FRAME_NODE_HEALTH, body, body_len);
 
 		if (st != RR_OK) {
@@ -291,18 +291,38 @@ static rr_health_peer_t *slot_of(struct rr_server *srv, int32_t from)
 	return p;
 }
 
-rr_status_t rr_srvhealth_on_frame(void *ctx, int32_t from, uint8_t type, const uint8_t *body,
-                                  size_t len)
+/* Log a bad frame from a node once until its next good report; a node with no report each time. */
+static void note_bad(struct rr_server *srv, int32_t from, uint32_t group_id, size_t len)
 {
-	struct rr_server *srv = ctx;
+	rr_mutex_lock(&srv->extl_mu);
+
+	size_t i = find(srv, from);
+	bool quiet = i < srv->hnode_count && srv->hnodes[i].bad_warned;
+
+	if (i < srv->hnode_count) {
+		srv->hnodes[i].bad_warned = true;
+	}
+
+	rr_mutex_unlock(&srv->extl_mu);
+
+	if (!quiet) {
+		RR_LOG_WARN("health frame of node %d dropped: it breaks the NODE_HEALTH rules (group = %u, "
+		            "length = %zu); the link stays up",
+		            (int) from, (unsigned) group_id, len);
+	}
+}
+
+rr_status_t rr_srvhealth_on_frame(struct rr_server *srv, uint32_t group_id, int32_t from,
+                                  const uint8_t *body, size_t len)
+{
 	rr_net_node_health_t report;
 	rr_net_node_led_t led[RR_NET_MAX_GROUPS_MAX];
 	uint64_t now = 0;
 
-	if (type != RR_NET_FRAME_NODE_HEALTH ||
+	if (group_id != RR_SERVER_CLUSTER_GROUP_ID ||
 	    rr_net_node_health_decode(body, len, &report, led) != RR_OK) {
-		RR_LOG_WARN("node %d sent a bad health frame", (int) from);
-		return RR_ERR_INVALID;
+		note_bad(srv, from, group_id, len);
+		return RR_OK;
 	}
 
 	if (rr_clock_monotonic_us(&now) != RR_OK) {
@@ -334,6 +354,7 @@ rr_status_t rr_srvhealth_on_frame(void *ctx, int32_t from, uint8_t type, const u
 		p->state = report.state;
 		p->reasons = report.reasons;
 		p->nomem_warned = false;
+		p->bad_warned = false;
 		pl->hosted = report.hosted;
 		pl->led_count = report.led_count;
 		pl->tag_count = report.tag_count;
@@ -473,12 +494,6 @@ void rr_srvhealth_node_list(struct rr_server *srv, client_req_t *req)
 void rr_server_test_health_period(rr_server_t *srv, uint64_t us)
 {
 	srv->hperiod_us = us;
-}
-
-rr_status_t rr_server_test_health_frame(rr_server_t *srv, int32_t from, const uint8_t *body,
-                                        size_t len)
-{
-	return rr_srvhealth_on_frame(srv, from, RR_NET_FRAME_NODE_HEALTH, body, len);
 }
 
 rr_status_t rr_server_test_peer_report(rr_server_t *srv, int32_t node, rr_server_test_report_t *out)

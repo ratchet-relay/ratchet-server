@@ -109,36 +109,39 @@ static int test_store_and_grow(rr_server_t *srv)
 	size_t len = make_body(body, 1, "eu-1");
 
 	CHECK(rr_server_test_peer_report(srv, 7, &r) == RR_ERR_NOT_FOUND && r.stored == 0);
-	CHECK(len != 0 && rr_server_test_health_frame(srv, 7, body, len) == RR_OK);
+	CHECK(len != 0 && rr_server_test_health_frame(srv, 0, 7, body, len) == RR_OK);
 	CHECK(rr_server_test_peer_report(srv, 7, &r) == RR_OK && r.stored == 1);
 	CHECK(same_report(&r, 1, "eu-1") == 0 && r.led_cap == 1);
 
 	len = make_body(body, RR_NET_MAX_GROUPS_MAX, "");
 	CHECK(len ==
 	      RR_NET_NODE_HEALTH_FIXED + RR_NET_MAX_GROUPS_MAX * RR_NET_NODE_HEALTH_LED_BYTES + 4 + 9);
-	CHECK(rr_server_test_health_frame(srv, 7, body, len) == RR_OK);
+	CHECK(rr_server_test_health_frame(srv, 0, 7, body, len) == RR_OK);
 	CHECK(rr_server_test_peer_report(srv, 7, &r) == RR_OK);
 	CHECK(same_report(&r, RR_NET_MAX_GROUPS_MAX, "") == 0 && r.led_cap == RR_NET_MAX_GROUPS_MAX);
 
 	len = make_body(body, 2, "eu-2");
-	CHECK(rr_server_test_health_frame(srv, 7, body, len) == RR_OK);
+	CHECK(rr_server_test_health_frame(srv, 0, 7, body, len) == RR_OK);
 	CHECK(rr_server_test_peer_report(srv, 7, &r) == RR_OK && r.stored == 1);
 	CHECK(same_report(&r, 2, "eu-2") == 0 && r.led_cap == RR_NET_MAX_GROUPS_MAX);
 	return 0;
 }
 
-/* A bad body is refused and the last good report stays. */
+/* A bad body or a data group id is dropped without closing the link; the last good report stays. */
 static int test_bad_keeps_last(rr_server_t *srv)
 {
 	static uint8_t body[RR_NET_NODE_HEALTH_MAX];
 	static rr_server_test_report_t r;
 	size_t len = make_body(body, 3, "eu-3");
 
-	CHECK(rr_server_test_health_frame(srv, 8, body, len) == RR_OK);
+	CHECK(rr_server_test_health_frame(srv, 0, 8, body, len) == RR_OK);
 	body[14] = 1;
-	CHECK(rr_server_test_health_frame(srv, 8, body, len) == RR_ERR_INVALID);
+	CHECK(rr_server_test_health_frame(srv, 0, 8, body, len) == RR_OK);
 	body[14] = 0;
-	CHECK(rr_server_test_health_frame(srv, 8, body, 8) == RR_ERR_INVALID);
+	CHECK(rr_server_test_health_frame(srv, 0, 8, body, 8) == RR_OK);
+	CHECK(rr_server_test_health_frame(srv, 1, 8, body, len) == RR_OK);
+	CHECK(rr_server_test_health_frame(srv, 1, 10, body, len) == RR_OK);
+	CHECK(rr_server_test_peer_report(srv, 10, &r) == RR_ERR_NOT_FOUND);
 	CHECK(rr_server_test_peer_report(srv, 8, &r) == RR_OK);
 	CHECK(same_report(&r, 3, "eu-3") == 0);
 	return 0;
@@ -152,17 +155,17 @@ static int test_nomem_keeps_last(rr_server_t *srv)
 	rr_mem_stats_t ms;
 	size_t len = make_body(body, 1, "eu-4");
 
-	CHECK(rr_server_test_health_frame(srv, 9, body, len) == RR_OK);
+	CHECK(rr_server_test_health_frame(srv, 0, 9, body, len) == RR_OK);
 	rr_mem_get_stats(RR_MEM_NET, &ms);
 	rr_mem_set_tag_limit(RR_MEM_NET, ms.used_bytes + 64u);
 
 	len = make_body(body, 200, "eu-5");
-	CHECK(rr_server_test_health_frame(srv, 9, body, len) == RR_OK);
+	CHECK(rr_server_test_health_frame(srv, 0, 9, body, len) == RR_OK);
 	CHECK(rr_server_test_peer_report(srv, 9, &r) == RR_OK);
 	CHECK(same_report(&r, 1, "eu-4") == 0 && r.led_cap == 1);
 
 	rr_mem_set_tag_limit(RR_MEM_NET, 0);
-	CHECK(rr_server_test_health_frame(srv, 9, body, len) == RR_OK);
+	CHECK(rr_server_test_health_frame(srv, 0, 9, body, len) == RR_OK);
 	CHECK(rr_server_test_peer_report(srv, 9, &r) == RR_OK);
 	CHECK(same_report(&r, 200, "eu-5") == 0);
 	return 0;
@@ -176,11 +179,11 @@ static int test_table_full(rr_server_t *srv)
 	size_t len = make_body(body, 0, "");
 
 	for (int32_t id = 100; id < 100 + (int32_t) RR_NET_NODES_MAX; id++) {
-		CHECK(rr_server_test_health_frame(srv, id, body, len) == RR_OK);
+		CHECK(rr_server_test_health_frame(srv, 0, id, body, len) == RR_OK);
 	}
 
 	CHECK(rr_server_test_peer_report(srv, 100, &r) == RR_OK && r.stored == RR_NET_NODES_MAX);
-	CHECK(rr_server_test_health_frame(srv, 200, body, len) == RR_OK);
+	CHECK(rr_server_test_health_frame(srv, 0, 200, body, len) == RR_OK);
 	CHECK(rr_server_test_peer_report(srv, 200, &r) == RR_ERR_NOT_FOUND);
 	CHECK(r.stored == RR_NET_NODES_MAX);
 	return 0;

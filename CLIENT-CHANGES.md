@@ -1,0 +1,98 @@
+# Changes for client and SDK authors
+
+This file lists every change that a client can see: the client protocol, the C client API in
+`include/ratchet/client/rr_client.h`, and server behavior on client requests. Read it to learn
+what changed since the last commit your SDK was checked against.
+
+Until 0.1 every format and the client protocol stay at version 1, so no version number tells you
+that something changed. This file does.
+
+## What is listed
+
+- Protocol: client frames, their fields and limits, error codes, and `SERVER_HELLO` values.
+- C API: functions, structs, constants, and the rules for freeing what a call returns.
+- Server behavior: anything a client can observe on a request that already exists, such as a name
+  that is now refused, a new redirect, or a changed limit or default.
+
+Frames between nodes are not listed: no client sends or receives them.
+
+## How to read an entry
+
+Each entry has the date, the commit, and the kind of change. "Impact" is one of:
+
+- Required: an SDK that does nothing may misbehave.
+- Optional: something new an SDK may support.
+- None: listed for completeness.
+
+The exact byte layouts stay in `include/ratchet/net/protocol.h`, section "Client protocol". An
+entry names the frames and points there; it does not copy the layout.
+
+## Baseline
+
+Before the first entry below, the reference is `protocol.h` and `rr_client.h` at commit `e96b391`
+(2026-12-05). Changes before that commit are not listed.
+
+## Changes
+
+Newest first.
+
+### 2026-12-05 · b7d2898 · Protocol, C API, server behavior: leader transfer
+
+- New frames `LEADER_TRANSFER` (75) and `LEADER_TRANSFER_OK` (76). A request names the group
+  (`cluster` for the cluster group) and optionally a target node by host and port. With no target
+  the leader picks the voter with an ok health report and the highest log index, ties by the
+  lowest id.
+- Needs admin on `*`. A node that does not lead the group answers `REDIRECT` to its leader.
+- `LEADER_TRANSFER_OK` means the transfer started, not that it finished. A target that already
+  leads gets its own id at once.
+- New error codes: `NOT_VOTER` (40) and `NO_CANDIDATE` (41). The request can also get
+  `NOT_FOUND` (no such group), `NOT_MEMBER`, `NOT_CAUGHT_UP` (no ok report, or the target lacks
+  committed entries) and `BUSY` (a transfer already runs: retry).
+- `GROUP_INFO` flag bit 4 (`RR_NET_GROUP_TRANSFER`): the answering node leads the group and a
+  transfer runs.
+- While a transfer runs, the group refuses writes for at most one election timeout.
+- C API: `rrc_leader_transfer`, `rrc_leader_transfer_t`, `rrc_group_wait_leader` (polls the group
+  list on the same connection until the transfer is over), and `rrc_group_t.transferring`.
+- Known issue, publish: a single publish refused during a transfer gets `INTERNAL` (7), not
+  `BUSY` (6). The message was not committed. Until this is fixed, an SDK cannot tell this case
+  apart from a real `INTERNAL`, whose outcome may be unknown.
+- Known issue, transaction: a `COMMIT` refused during a transfer gets `BUSY` (6), but the server
+  has already dropped the transaction. A retried `COMMIT` gets `TXN_UNKNOWN`: nothing of the
+  transaction was committed, and it must be run again from `BEGIN`.
+- Both are server bugs, to be fixed in the server. Impact: optional (new admin call). Until the
+  fix, check how your SDK handles `INTERNAL` on a publish and `TXN_UNKNOWN` after a retried
+  `COMMIT`.
+
+### 2026-12-05 · 472f6ae · C API: one call frees the group list
+
+- `rrc_group_free(rrc_group_t *groups)` loses its count argument. The groups and the member rows of
+  every group are in one block. `rrc_group_t.members` points into that block.
+- Impact: required for an SDK that wraps the C API and used the two-argument form from 35cbdf2.
+  That form was in no release.
+
+### 2026-12-05 · 35cbdf2 · C API: group list
+
+- New: `rrc_group_list`, `rrc_group_free`, `rrc_group_t`, `RRC_GROUP_CLUSTER_NAME` (`"cluster"`),
+  `RRC_GROUP_DEFAULT_NAME` (`"default"`), and `RRC_ZONE_MAX`, `RRC_TAGS_MAX`, `RRC_TAG_MAX`.
+- The list is the cluster group first, then the default group, then the others in the order they
+  were made. The library reads the list again when its length changes during the read, and
+  returns `RRC_ERR_SERVER` with `RRC_SRV_BUSY` when it keeps changing.
+- Impact: optional (new admin call).
+
+### 2026-12-05 · 212a129 · Protocol, server behavior: GROUP_LIST
+
+- New frames `GROUP_LIST` (73) and `GROUP_INFO` (74). One group per request, by index: 0 is the
+  cluster group, 1 the default group, then the others in id order. An index past the end gets a
+  reply with no name, tags or rows. A reply is at most 4,947 bytes.
+- Needs monitor or admin on `*`. Any node answers from its own view: the request is never
+  redirected.
+- `GROUP_INFO` carries the leader, the members with their health (in the `NODE_LIST_OK` row
+  layout, where bit 1 marks the leader of this group), the topic count, the log size (an upper
+  bound), flags (cluster, default, degraded, hosted) and the zone and tag filters (empty until
+  placement is built).
+- Behavior change: in `NODE_LIST_OK`, the leader flag (bit 1) now marks the leader of the cluster
+  group, not of the default data group.
+- Behavior change: the group name `cluster` is reserved. `TOPIC_CREATE` with `NEW_GROUP` and the
+  group `cluster` now gets `GROUP_EXISTS` (39). Before, such a group could be made.
+- Impact: required if your SDK shows or uses the `NODE_LIST_OK` leader flag, or lets a user name a
+  new group. Optional for the new frames.

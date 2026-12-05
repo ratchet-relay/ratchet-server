@@ -87,6 +87,7 @@ typedef struct rr_health_peer {
 	rr_health_place_t *place; /* RR_MEM_NET */
 	uint8_t state;
 	bool nomem_warned; /* the last report did not fit and was logged */
+	bool bad_warned;   /* the last frame broke the NODE_HEALTH rules and was logged */
 } rr_health_peer_t;
 
 /* The extension names that a node last reported to the leader, and when. */
@@ -812,8 +813,12 @@ uint8_t rr_srvhealth_local(const struct rr_server *srv, uint32_t *reasons);
 rr_status_t rr_srvhealth_init(struct rr_server *srv);
 void rr_srvhealth_destroy(struct rr_server *srv);
 void rr_srvhealth_report_tick(struct rr_server *srv);
-rr_status_t rr_srvhealth_on_frame(void *ctx, int32_t from, uint8_t type, const uint8_t *body,
-                                  size_t len);
+/*
+ * A NODE_HEALTH frame. A frame that breaks a rule or has a group id other than 0 is dropped with a
+ * WARN, once per run of bad frames from that node: the link stays up.
+ */
+rr_status_t rr_srvhealth_on_frame(struct rr_server *srv, uint32_t group_id, int32_t from,
+                                  const uint8_t *body, size_t len);
 
 /* Raft thread. The leader promotes a caught-up non-voting member that is not read-only. */
 void rr_srvmember_tick(struct rr_server *srv);

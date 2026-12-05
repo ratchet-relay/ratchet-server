@@ -47,8 +47,9 @@
  * groups hosted (2), led count (2), zone length (1), tag count (1), reserved (2, zero), then per
  * led group a group id (4) and its term (8) in ascending group id order, then the zone, then per
  * tag a length (1, 1 to RR_NET_TAG_MAX) and its bytes. Hosted and led count data groups only,
- * each at most RR_NET_MAX_GROUPS_MAX. An empty zone means the node's host. A node sends it to
- * every peer when it changes and every few seconds. It has no reply.
+ * each at most RR_NET_MAX_GROUPS_MAX. An empty zone means the node's host. It describes the node,
+ * not one group, so its group id is 0, the cluster group that every node is in. A node sends it
+ * to every peer when it changes and every few seconds. It has no reply.
  */
 #define RR_NET_AUX_BODY_MAX (64u * 1024u)
 
