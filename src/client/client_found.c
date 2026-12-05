@@ -51,6 +51,7 @@ rrc_status_t rrc_found_prepare(rrc_conn_t *c, unsigned voters,
 	m.settings.max_frame_bytes = settings->max_frame_bytes;
 	m.settings.max_inflight_appends = settings->max_inflight_appends;
 	m.settings.min_voters = settings->min_voters;
+	m.settings.max_groups = settings->max_groups;
 
 	for (size_t i = 0; i < count; i++) {
 		m.nodes[i].port = nodes[i].port;

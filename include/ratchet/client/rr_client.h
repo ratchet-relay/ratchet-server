@@ -127,6 +127,8 @@ typedef struct rrc_topic_options {
 	const char *const *extensions;
 	size_t extension_count; /* at most RRC_EXTS_MAX */
 	int force;              /* not 0: skip the check that every node has the extensions */
+	const char *group;      /* the data group, NULL for the default one; it cannot change later */
+	int create_group;       /* not 0: make the group with the topic. It needs a group name */
 } rrc_topic_options_t;
 
 typedef struct rrc_topic_created {
@@ -206,7 +208,8 @@ const char *rrc_server_strerror(int code);
 
 /*
  * Create a topic. Needs admin on the name. opts may be NULL. The request follows a redirect to the
- * leader. Out may be NULL.
+ * leader. Out may be NULL. Server errors for a group: RRC_SRV_NOT_FOUND (no such group),
+ * RRC_SRV_GROUP_EXISTS, RRC_SRV_LIMIT (the cluster has max_groups data groups).
  */
 rrc_status_t rrc_topic_create(rrc_conn_t *conn, const char *name, const rrc_topic_options_t *opts,
                               rrc_topic_created_t *out);
@@ -426,7 +429,8 @@ rrc_status_t rrc_node_drop(rrc_conn_t *conn, const char *host, uint16_t port, in
  * The settings that every node of a cluster shares. A cluster takes them at founding and always
  * holds a value for each. rrc_cluster_settings_default fills in the defaults of this library.
  * rrc_cluster_settings reads the values in use from the node that conn is connected to.
- * min_voters is the fewest voters that a node removal may leave.
+ * min_voters is the fewest voters that a node removal may leave. max_groups stops new groups only:
+ * a value below the groups that exist removes none.
  */
 #define RRC_MAX_FRAME_BYTES_MIN 65536u
 #define RRC_MAX_FRAME_BYTES_MAX 8388608u
@@ -434,11 +438,14 @@ rrc_status_t rrc_node_drop(rrc_conn_t *conn, const char *host, uint16_t port, in
 #define RRC_MAX_INFLIGHT_APPENDS_MAX 1024u
 #define RRC_MIN_VOTERS_MIN 2u
 #define RRC_MIN_VOTERS_MAX 5u
+#define RRC_MAX_GROUPS_MIN 1u
+#define RRC_MAX_GROUPS_MAX 256u
 
 typedef struct rrc_cluster_settings {
 	uint64_t max_frame_bytes;      /* 64 KB to 8 MB */
 	uint64_t max_inflight_appends; /* 1 to 1024 */
 	uint64_t min_voters;           /* 2 to 5, at most the voters of the founding */
+	uint64_t max_groups;           /* 1 to 256 data groups, the default one included */
 } rrc_cluster_settings_t;
 
 void rrc_cluster_settings_default(rrc_cluster_settings_t *s);
@@ -454,6 +461,7 @@ rrc_status_t rrc_cluster_settings(rrc_conn_t *conn, rrc_cluster_settings_t *s);
 #define RRC_SETTING_MAX_FRAME_BYTES 1u
 #define RRC_SETTING_MAX_INFLIGHT_APPENDS 2u
 #define RRC_SETTING_MIN_VOTERS 3u
+#define RRC_SETTING_MAX_GROUPS 4u
 
 rrc_status_t rrc_set_setting(rrc_conn_t *conn, uint16_t key, uint64_t value, int *restart);
 

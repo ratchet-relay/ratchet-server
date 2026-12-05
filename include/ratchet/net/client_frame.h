@@ -85,9 +85,9 @@ typedef struct rr_net_topic_create {
 	uint64_t retention_ms; /* 0 takes the default, UINT64_MAX keeps for ever */
 	uint8_t encryption;    /* RR_NET_ENC_* */
 	char name[RR_NET_TOPIC_NAME_BYTES + 1];
-	rr_net_ext_names_t exts; /* extensions to enable at create */
-	bool force;              /* skip the check that every member has them */
-	bool new_group;          /* make the group with the topic */
+	rr_net_ext_names_t exts;                 /* extensions to enable at create */
+	bool force;                              /* skip the check that every member has them */
+	bool new_group;                          /* make the group with the topic */
 	char group[RR_NET_TOPIC_NAME_BYTES + 1]; /* "" for the default group */
 } rr_net_topic_create_t;
 
@@ -436,9 +436,11 @@ void rr_net_health_encode(uint32_t request_id, uint8_t out[RR_NET_HEALTH_BYTES])
 rr_status_t rr_net_health_decode(const uint8_t *body, size_t len, uint32_t *request_id);
 
 /* HEALTH_OK. out has RR_NET_HEALTH_OK_BYTES bytes. RR_ERR_INVALID for a state above unhealthy. */
-rr_status_t rr_net_health_ok_encode(const rr_net_health_ok_t *m, uint8_t out[RR_NET_HEALTH_OK_BYTES]);
+rr_status_t rr_net_health_ok_encode(const rr_net_health_ok_t *m,
+                                    uint8_t out[RR_NET_HEALTH_OK_BYTES]);
 
-/* RR_ERR_CORRUPT for a wrong length, a state above unhealthy or a reserved byte that is not zero. */
+/* RR_ERR_CORRUPT for a wrong length, a state above unhealthy or a reserved byte that is not zero.
+ */
 rr_status_t rr_net_health_ok_decode(const uint8_t *body, size_t len, rr_net_health_ok_t *out);
 
 /* The cluster-wide settings. Each field has a key id and a range in protocol.h. */
@@ -446,6 +448,7 @@ typedef struct rr_net_settings {
 	uint64_t max_frame_bytes;
 	uint64_t max_inflight_appends;
 	uint64_t min_voters;
+	uint64_t max_groups; /* data groups, the default one included */
 } rr_net_settings_t;
 
 /* Bytes of an encoded settings block. */
@@ -517,11 +520,13 @@ rr_status_t rr_net_node_list_ok_encode(const rr_net_node_list_ok_t *m, uint8_t *
 /* RR_ERR_CORRUPT for a wrong length or any rule above. */
 rr_status_t rr_net_node_list_ok_decode(const uint8_t *body, size_t len, rr_net_node_list_ok_t *out);
 
-/* NODE_HEALTH. out has RR_NET_NODE_HEALTH_BYTES bytes. RR_ERR_INVALID for a state above unhealthy. */
+/* NODE_HEALTH. out has RR_NET_NODE_HEALTH_BYTES bytes. RR_ERR_INVALID for a state above unhealthy.
+ */
 rr_status_t rr_net_node_health_encode(uint8_t state, uint32_t reasons,
                                       uint8_t out[RR_NET_NODE_HEALTH_BYTES]);
 
-/* RR_ERR_CORRUPT for a wrong length, a state above unhealthy or a reserved byte that is not zero. */
+/* RR_ERR_CORRUPT for a wrong length, a state above unhealthy or a reserved byte that is not zero.
+ */
 rr_status_t rr_net_node_health_decode(const uint8_t *body, size_t len, uint8_t *state,
                                       uint32_t *reasons);
 
@@ -585,11 +590,10 @@ rr_status_t rr_net_member_add_encode(const rr_net_member_add_t *m, uint8_t *out,
 rr_status_t rr_net_member_add_decode(const uint8_t *body, size_t len, rr_net_member_add_t *out);
 
 /*
- * out has RR_NET_MEMBER_CHANGE_FIXED + RR_NET_MEMBER_HOST_MAX bytes. RR_ERR_INVALID for port 0 or an
- * empty, long or badly spelled host.
+ * out has RR_NET_MEMBER_CHANGE_FIXED + RR_NET_MEMBER_HOST_MAX bytes. RR_ERR_INVALID for port 0 or
+ * an empty, long or badly spelled host.
  */
-rr_status_t rr_net_member_change_encode(const rr_net_member_change_t *m, uint8_t *out,
-                                        size_t *len);
+rr_status_t rr_net_member_change_encode(const rr_net_member_change_t *m, uint8_t *out, size_t *len);
 
 /* RR_ERR_CORRUPT for a wrong length or any rule above. */
 rr_status_t rr_net_member_change_decode(const uint8_t *body, size_t len,

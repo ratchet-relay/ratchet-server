@@ -168,6 +168,8 @@ static int test_usage(void)
 	CHECK(run_plain("create-topic --retention 5x a") == 2);
 	CHECK(run_plain("create-topic --max-message-bytes 1mb a") == 2);
 	CHECK(run_plain("create-topic --bogus a") == 2);
+	CHECK(run_plain("create-topic --group= a") == 2);
+	CHECK(run_plain("create-topic --group=g --create-group=g a") == 2);
 	CHECK(run_plain("create-topic --port 0 a") == 2);
 
 	/* A name that is fine, with no certificate files. */
@@ -776,6 +778,62 @@ static int test_ext(void)
 	return 0;
 }
 
+/* 0 when every node uses this max_groups within 20 s. */
+static int set_max_groups(uint64_t value)
+{
+	rrc_cluster_settings_t s = {0};
+
+	for (int i = -1; i < TC_NODES; i++) {
+		rrc_options_t o = conn_options(tc_ports[i < 0 ? 0 : i], "admin");
+		rrc_conn_t *c = NULL;
+
+		CHECK(rrc_connect(&o, &c) == RRC_OK);
+
+		if (i < 0) {
+			CHECK(rrc_set_setting(c, RRC_SETTING_MAX_GROUPS, value, NULL) == RRC_OK);
+		}
+
+		for (int t = 0; i >= 0 && t < 200 && s.max_groups != value; t++) {
+			CHECK(rrc_cluster_settings(c, &s) == RRC_OK);
+			rr_clock_sleep_ms(100);
+		}
+
+		rrc_close(c);
+		CHECK(i < 0 || s.max_groups == value);
+		s.max_groups = 0;
+	}
+
+	return 0;
+}
+
+/* --group joins a group, --create-group makes one, and max_groups counts the default group. */
+static int test_group(void)
+{
+	char out[4096];
+	uint16_t port = tc_ports[0];
+	uint32_t id = 0;
+
+	CHECK(run_err("admin", port, "create-topic --group=billing g1", out, sizeof(out)) == 1);
+	CHECK(strstr(out, "no group billing") != NULL);
+	CHECK(set_max_groups(1) == 0);
+	CHECK(run_err("admin", port, "create-topic --create-group=billing g1", out, sizeof(out)) == 1);
+	CHECK(strstr(out, "max_groups = 1") != NULL);
+	CHECK(set_max_groups(2) == 0);
+	CHECK(run_err("admin", port, "create-topic --create-group=billing g1", out, sizeof(out)) == 0);
+	CHECK(strstr(out, "txlog_file_bytes") != NULL);
+	CHECK(run_err("admin", port, "create-topic --create-group=billing g2", out, sizeof(out)) == 1);
+	CHECK(strstr(out, "the group billing exists") != NULL);
+	CHECK(run_err("admin", port, "create-topic --create-group=other g2", out, sizeof(out)) == 1);
+	CHECK(strstr(out, "max_groups = 2") != NULL);
+
+	/* A lower limit keeps the group, and a topic can still join it. */
+	CHECK(set_max_groups(1) == 0);
+	CHECK(run("admin", port, "create-topic --group=billing g2") == 0);
+	CHECK(run("admin", port, "create-topic --group=default g3") == 0);
+	CHECK(tc_topic_find(0, "g1", &id) == RR_OK);
+	return 0;
+}
+
 int main(void)
 {
 	int rc;
@@ -833,6 +891,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_long_name();
+	}
+
+	if (rc == 0) {
+		rc = test_group();
 	}
 
 	tc_stop();

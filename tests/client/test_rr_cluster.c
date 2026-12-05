@@ -623,11 +623,11 @@ static int found_phase(void)
 	node_args(args, sizeof(args), four, 4);
 	strncat(args,
 	        " --voters=3 --healthy-wait=40 --max-frame-bytes=1MB --max-inflight-appends=9"
-	        " --min-voters=2",
+	        " --min-voters=2 --max-groups=7",
 	        sizeof(args) - strlen(args) - 1);
 	CHECK(run_start("admin", args) == 0 && output_has("4 nodes (3 voters) is healthy"));
 	CHECK(output_has("max_frame_bytes = 1048576") && output_has("max_inflight_appends = 9") &&
-	      output_has("min_voters = 2"));
+	      output_has("min_voters = 2") && output_has("max_groups = 7"));
 	(void) run("admin", tc_ports[1], "list-nodes");
 	CHECK(row_has(0, "yes") && row_has(2, "yes") && row_has(3, "read-only"));
 
@@ -637,7 +637,8 @@ static int found_phase(void)
 	}
 
 	CHECK(run("admin", tc_ports[3], "show-settings") == 0 &&
-	      output_has("max_frame_bytes = 1048576") && output_has("min_voters = 2"));
+	      output_has("max_frame_bytes = 1048576") && output_has("min_voters = 2") &&
+	      output_has("max_groups = 7"));
 	CHECK(run("admin", tc_ports[3], "show-settings --voters=3") == 2);
 	CHECK(run("user", tc_ports[3], "show-settings") == 3);
 	CHECK(set_phase() == 0);
@@ -716,6 +717,9 @@ int main(void)
 		CHECK(run_plain(S3 " --min-voters=6") == 2);
 		CHECK(run_plain(S3 " --min-voters=4") == 2 && output_has("more than --voters"));
 		CHECK(run_plain("list-nodes --min-voters=2") == 2);
+		CHECK(run_plain(S3 " --max-groups=0") == 2 && output_has("1 to 256"));
+		CHECK(run_plain(S3 " --max-groups=257") == 2);
+		CHECK(run_plain("list-nodes --max-groups=2") == 2);
 		CHECK(run_plain(S3 " --healthy-wait=0") == 2 && output_has("1 to 3600"));
 		CHECK(run_plain(S3 " --healthy-wait=3601") == 2);
 		CHECK(run_plain(S3 " --host=127.0.0.1") == 2 && output_has("does not apply"));

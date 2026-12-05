@@ -11,7 +11,9 @@ enum {
 	OPT_RETENTION,
 	OPT_NO_ENC,
 	OPT_EXTENSION,
-	OPT_FORCE
+	OPT_FORCE,
+	OPT_GROUP,
+	OPT_CREATE_GROUP
 };
 
 static void usage(FILE *to)
@@ -27,7 +29,14 @@ static void usage(FILE *to)
 	      "  --no-encryption         store the topic in plain text; it cannot be turned on later\n"
 	      "  --extension NAME        enable an extension with the topic; repeat for more\n"
 	      "  --force                 with --extension: create it even when a node lacks it\n"
-	      "  -h, --help              show this text\n\n",
+	      "  --group=NAME            put the topic in a group that exists (default: the group "
+	      "default)\n"
+	      "  --create-group=NAME     make a group and put the topic in it\n"
+	      "  -h, --help              show this text\n\n"
+	      "A group has its own leader and log. The group of a topic cannot be changed later,\n"
+	      "and a transaction cannot span two groups. Each group costs every node a reserved log\n"
+	      "file (txlog_file_bytes, 256MB by default), open files, memory and idle work. The\n"
+	      "cluster setting max_groups limits them (rr_cluster set-setting --max-groups).\n\n",
 	      to);
 
 	if (to == stderr) {
@@ -46,6 +55,41 @@ static int bad_value(const char *option, const char *value)
 	return CLI_EXIT_USAGE;
 }
 
+/* Print why the server refused the group. Returns 0 when the error is about something else. */
+static int report_group(rrc_conn_t *c, const rrc_topic_options_t *topic)
+{
+	rrc_cluster_settings_t s;
+
+	if (topic->group == NULL) {
+		return 0;
+	}
+
+	switch (rrc_last_server_error(c)) {
+		case RRC_SRV_NOT_FOUND:
+			fprintf(stderr, "rr_topic: no group %s: use --create-group=%s to make it\n",
+			        topic->group, topic->group);
+			return 1;
+		case RRC_SRV_GROUP_EXISTS:
+			fprintf(stderr, "rr_topic: the group %s exists: use --group=%s to join it\n",
+			        topic->group, topic->group);
+			return 1;
+		case RRC_SRV_LIMIT:
+			if (rrc_cluster_settings(c, &s) == RRC_OK) {
+				fprintf(stderr,
+				        "rr_topic: the cluster has no room for a group (max_groups = %llu)\n",
+				        (unsigned long long) s.max_groups);
+			} else {
+				fputs("rr_topic: the cluster has no room for a group (see max_groups in rr_cluster "
+				      "show-settings)\n",
+				      stderr);
+			}
+
+			return 1;
+		default:
+			return 0;
+	}
+}
+
 int topic_create(int argc, char **argv)
 {
 	static const struct option longopts[] = {
@@ -56,6 +100,8 @@ int topic_create(int argc, char **argv)
 	    {"no-encryption", no_argument, NULL, OPT_NO_ENC},
 	    {"extension", required_argument, NULL, OPT_EXTENSION},
 	    {"force", no_argument, NULL, OPT_FORCE},
+	    {"group", required_argument, NULL, OPT_GROUP},
+	    {"create-group", required_argument, NULL, OPT_CREATE_GROUP},
 	    {"help", no_argument, NULL, 'h'},
 	    CLI_COMMON_LONG_OPTIONS,
 	    {NULL, 0, NULL, 0}};
@@ -124,6 +170,20 @@ int topic_create(int argc, char **argv)
 			case OPT_FORCE:
 				topic.force = 1;
 				break;
+			case OPT_GROUP:
+			case OPT_CREATE_GROUP:
+				if (topic.group != NULL) {
+					fputs("rr_topic: give one of --group and --create-group, once\n", stderr);
+					return CLI_EXIT_USAGE;
+				}
+
+				if (optarg[0] == '\0') {
+					return bad_value(cli_option_name(longopts, code), optarg);
+				}
+
+				topic.group = optarg;
+				topic.create_group = code == OPT_CREATE_GROUP;
+				break;
 			case 'h':
 				usage(stdout);
 				return CLI_EXIT_OK;
@@ -144,6 +204,14 @@ int topic_create(int argc, char **argv)
 		fputs("warning: encryption stays off for the life of the topic\n", stderr);
 	}
 
+	if (topic.create_group) {
+		fprintf(
+		    stderr,
+		    "warning: the topic stays in group %s for its life, and the group reserves a log file "
+		    "on every node (txlog_file_bytes, 256MB by default)\n",
+		    topic.group);
+	}
+
 	int rc = cli_connect("rr_topic", &conn, &c);
 
 	if (rc != CLI_EXIT_OK) {
@@ -157,6 +225,8 @@ int topic_create(int argc, char **argv)
 		      "rr_topic: load it on every node ([extensions] in rr.conf, then rr_ctl reload), or "
 		      "use --force\n",
 		      stderr);
+		rc = CLI_EXIT_FAIL;
+	} else if (st == RRC_ERR_SERVER && report_group(c, &topic)) {
 		rc = CLI_EXIT_FAIL;
 	} else if (st != RRC_OK) {
 		rc = cli_report("rr_topic", c, st);

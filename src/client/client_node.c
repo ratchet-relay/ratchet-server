@@ -14,12 +14,15 @@ _Static_assert(RRC_MAX_FRAME_BYTES_MIN == RR_NET_MAX_FRAME_BYTES_MIN &&
                    RRC_MAX_INFLIGHT_APPENDS_MIN == RR_NET_MAX_INFLIGHT_APPENDS_MIN &&
                    RRC_MAX_INFLIGHT_APPENDS_MAX == RR_NET_MAX_INFLIGHT_APPENDS_MAX &&
                    RRC_MIN_VOTERS_MIN == RR_NET_MIN_VOTERS_MIN &&
-                   RRC_MIN_VOTERS_MAX == RR_NET_MIN_VOTERS_MAX,
+                   RRC_MIN_VOTERS_MAX == RR_NET_MIN_VOTERS_MAX &&
+                   RRC_MAX_GROUPS_MIN == RR_NET_MAX_GROUPS_MIN &&
+                   RRC_MAX_GROUPS_MAX == RR_NET_MAX_GROUPS_MAX,
                "the public setting ranges are the wire ranges");
 
 _Static_assert(RRC_SETTING_MAX_FRAME_BYTES == RR_NET_SETTING_MAX_FRAME_BYTES &&
                    RRC_SETTING_MAX_INFLIGHT_APPENDS == RR_NET_SETTING_MAX_INFLIGHT_APPENDS &&
-                   RRC_SETTING_MIN_VOTERS == RR_NET_SETTING_MIN_VOTERS,
+                   RRC_SETTING_MIN_VOTERS == RR_NET_SETTING_MIN_VOTERS &&
+                   RRC_SETTING_MAX_GROUPS == RR_NET_SETTING_MAX_GROUPS,
                "the public setting keys are the wire keys");
 
 static rrc_status_t list_request(rrc_conn_t *c, rr_net_node_list_ok_t *ok)
@@ -48,6 +51,7 @@ void rrc_cluster_settings_default(rrc_cluster_settings_t *s)
 	s->max_frame_bytes = d.max_frame_bytes;
 	s->max_inflight_appends = d.max_inflight_appends;
 	s->min_voters = d.min_voters;
+	s->max_groups = d.max_groups;
 }
 
 rrc_status_t rrc_cluster_settings(rrc_conn_t *c, rrc_cluster_settings_t *s)
@@ -64,6 +68,7 @@ rrc_status_t rrc_cluster_settings(rrc_conn_t *c, rrc_cluster_settings_t *s)
 		s->max_frame_bytes = ok.settings.max_frame_bytes;
 		s->max_inflight_appends = ok.settings.max_inflight_appends;
 		s->min_voters = ok.settings.min_voters;
+		s->max_groups = ok.settings.max_groups;
 	}
 
 	return rc;

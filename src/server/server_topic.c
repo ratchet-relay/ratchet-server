@@ -400,10 +400,28 @@ typedef struct create_ctx {
 	const char *new_group; /* "" for a group that exists */
 } create_ctx_t;
 
+/* A lower max_groups keeps the groups that exist. The default group is not in the table. */
+static bool group_room(const struct rr_server *srv)
+{
+	size_t groups = rr_apply_group_count(srv->cluster.replay.apply) + 1u;
+	rr_net_settings_t s;
+
+	rr_server_settings_get(srv, &s);
+
+	if (groups >= s.max_groups) {
+		RR_LOG_WARN("a new group was refused: the cluster has %zu data groups (max_groups = %llu)",
+		            groups, (unsigned long long) s.max_groups);
+		return false;
+	}
+
+	return true;
+}
+
 /* Set the group of a new topic. A new group gets the next id. */
-static rr_status_t pick_group(const rr_apply_t *a, const rr_server_topic_spec_t *spec,
+static rr_status_t pick_group(const struct rr_server *srv, const rr_server_topic_spec_t *spec,
                               create_ctx_t *c)
 {
+	const rr_apply_t *a = srv->cluster.replay.apply;
 	const char *name = spec->group == NULL ? RR_GROUP_DEFAULT_NAME : spec->group;
 	rr_status_t st = rr_apply_group_find(a, name, &c->def.group_id);
 
@@ -424,7 +442,7 @@ static rr_status_t pick_group(const rr_apply_t *a, const rr_server_topic_spec_t 
 		return RR_ERR_INVALID;
 	}
 
-	return c->def.group_id == 0 ? RR_ERR_LIMIT : RR_OK;
+	return c->def.group_id == 0 || !group_room(srv) ? RR_ERR_LIMIT : RR_OK;
 }
 
 static rr_status_t fill_payload(void *ctx, uint8_t *out, size_t len)
@@ -466,7 +484,7 @@ rr_status_t rr_server_topic_create(rr_server_t *srv, const rr_server_topic_spec_
 		return RR_ERR_EXISTS;
 	}
 
-	st = pick_group(srv->cluster.replay.apply, spec, &c);
+	st = pick_group(srv, spec, &c);
 
 	if (st != RR_OK) {
 		return st;

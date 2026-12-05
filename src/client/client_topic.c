@@ -71,6 +71,15 @@ rrc_status_t rrc_topic_create(rrc_conn_t *c, const char *name, const rrc_topic_o
 		m.retention_ms = opts->retention_ms;
 		m.encryption = opts->encryption;
 		m.force = opts->force != 0;
+		m.new_group = opts->create_group != 0;
+
+		if (opts->group != NULL) {
+			if (!rr_topic_name_valid(opts->group)) {
+				return RRC_ERR_ARG;
+			}
+
+			snprintf(m.group, sizeof(m.group), "%s", opts->group);
+		}
 
 		if (!fill_names(&m.exts, opts->extensions, opts->extension_count)) {
 			return RRC_ERR_ARG;

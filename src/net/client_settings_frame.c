@@ -22,6 +22,8 @@ static const setting_row_t rows[RR_NET_SETTINGS_COUNT] = {
 	 RR_NET_MAX_INFLIGHT_APPENDS_DEFAULT},
     {RR_NET_SETTING_MIN_VOTERS, offsetof(rr_net_settings_t, min_voters), RR_NET_MIN_VOTERS_MIN,
 	 RR_NET_MIN_VOTERS_MAX, RR_NET_MIN_VOTERS_DEFAULT},
+    {RR_NET_SETTING_MAX_GROUPS, offsetof(rr_net_settings_t, max_groups), RR_NET_MAX_GROUPS_MIN,
+	 RR_NET_MAX_GROUPS_MAX, RR_NET_MAX_GROUPS_DEFAULT},
 };
 
 static uint64_t field_get(const rr_net_settings_t *s, const setting_row_t *r)

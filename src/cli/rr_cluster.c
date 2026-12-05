@@ -11,11 +11,11 @@ void cluster_usage(FILE *to)
 	    "Usage: rr_cluster start-cluster --node=HOST:PORT --node=HOST:PORT --node=HOST:PORT ...\n"
 	    "                              [--voters=3|5] [--healthy-wait=SECONDS]\n"
 	    "                              [--max-frame-bytes=SIZE] [--max-inflight-appends=N]\n"
-	    "                              [--min-voters=N] [options]\n"
+	    "                              [--min-voters=N] [--max-groups=N] [options]\n"
 	    "       rr_cluster list-nodes [options]\n"
 	    "       rr_cluster show-settings [options]\n"
 	    "       rr_cluster set-setting (--max-frame-bytes=SIZE | --max-inflight-appends=N |\n"
-	    "                              --min-voters=N) [options]\n"
+	    "                              --min-voters=N | --max-groups=N) [options]\n"
 	    "       rr_cluster add-node [--read-only] --node=HOST:PORT [options]\n"
 	    "       rr_cluster promote-node --node=HOST:PORT [options]\n"
 	    "       rr_cluster drop-node --node=HOST:PORT [options]\n"
@@ -39,13 +39,15 @@ void cluster_usage(FILE *to)
 	    "2 for a usage error.\n\n"
 	    "show-settings prints the cluster-wide settings in use on the node that you connect to.\n"
 	    "You need monitor or admin on \"*\".\n\n"
-	    "set-setting changes one cluster-wide setting: give exactly one of the three options. The\n"
+	    "set-setting changes one cluster-wide setting: give exactly one of the four options. The\n"
 	    "leader saves the change in its log and every node applies it. You need admin on \"*\". "
 	    "It\n"
 	    "exits 0 when the leader accepted the change (run show-settings to see it), 3 when it\n"
-	    "refused or gave no answer, 2 for a usage error. --max-inflight-appends and --min-voters\n"
-	    "act at once. --max-frame-bytes is saved at once but each node uses it after its next\n"
-	    "restart: the tool says so.\n\n"
+	    "refused or gave no answer, 2 for a usage error. --max-inflight-appends, --min-voters and\n"
+	    "--max-groups act at once. --max-frame-bytes is saved at once but each node uses it\n"
+	    "after its next restart: the tool says so.\n\n",
+	    to);
+	fputs(
 	    "The other commands change the membership. You need admin on \"*\". The leader accepts\n"
 	    "the change and answers at once: run list-nodes to see the result. They exit 0 when the\n"
 	    "leader accepted the change, 3 when it refused or gave no answer, 2 for a usage error.\n"
@@ -90,6 +92,9 @@ void cluster_usage(FILE *to)
 	    "  --min-voters=N         start-cluster, set-setting: fewest voters that drop-node may\n"
 	    "                         leave, 2 to 5, at most --voters (default 3). set-setting\n"
 	    "                         refuses a value above the voters: run add-node first\n"
+	    "  --max-groups=N         start-cluster, set-setting: most data groups, the default\n"
+	    "                         one included, 1 to 256 (default 16). A lower value keeps the\n"
+	    "                         groups that exist\n"
 	    "  --read-only            add-node only: keep the node non-voting\n"
 	    "  --id=GROUP:INDEX       resolve-txn only: the transaction, as the server log prints it\n"
 	    "  --abort                resolve-txn only: roll it back\n"
@@ -209,20 +214,37 @@ static int show_settings(rrc_conn_t *c)
 		return CLUSTER_EXIT_FAILED;
 	}
 
-	printf("max_frame_bytes = %llu\nmax_inflight_appends = %llu\nmin_voters = %llu\n",
+	printf("max_frame_bytes = %llu\nmax_inflight_appends = %llu\nmin_voters = %llu\n"
+	       "max_groups = %llu\n",
 	       (unsigned long long) s.max_frame_bytes, (unsigned long long) s.max_inflight_appends,
-	       (unsigned long long) s.min_voters);
+	       (unsigned long long) s.min_voters, (unsigned long long) s.max_groups);
 	return 0;
 }
 
 static int set_setting(rrc_conn_t *c, uint16_t key, const rrc_cluster_settings_t *s)
 {
-	const char *name = key == RRC_SETTING_MAX_FRAME_BYTES        ? "max_frame_bytes"
-	                   : key == RRC_SETTING_MAX_INFLIGHT_APPENDS ? "max_inflight_appends"
-	                                                             : "min_voters";
-	uint64_t value = key == RRC_SETTING_MAX_FRAME_BYTES        ? s->max_frame_bytes
-	                 : key == RRC_SETTING_MAX_INFLIGHT_APPENDS ? s->max_inflight_appends
-	                                                           : s->min_voters;
+	const char *name;
+	uint64_t value;
+
+	switch (key) {
+		case RRC_SETTING_MAX_FRAME_BYTES:
+			name = "max_frame_bytes";
+			value = s->max_frame_bytes;
+			break;
+		case RRC_SETTING_MAX_INFLIGHT_APPENDS:
+			name = "max_inflight_appends";
+			value = s->max_inflight_appends;
+			break;
+		case RRC_SETTING_MIN_VOTERS:
+			name = "min_voters";
+			value = s->min_voters;
+			break;
+		default:
+			name = "max_groups";
+			value = s->max_groups;
+			break;
+	}
+
 	int restart = 0;
 	rrc_status_t st = rrc_set_setting(c, key, value, &restart);
 
@@ -545,10 +567,11 @@ static int start_cluster(const cli_conn_opts_t *conn, const rrc_found_node_t *no
 
 	printf("rr_cluster: the cluster of %u nodes (%u voters) is healthy\n", (unsigned) count,
 	       voters);
-	printf("  max_frame_bytes = %llu\n  max_inflight_appends = %llu\n  min_voters = %llu\n",
+	printf("  max_frame_bytes = %llu\n  max_inflight_appends = %llu\n  min_voters = %llu\n"
+	       "  max_groups = %llu\n",
 	       (unsigned long long) settings->max_frame_bytes,
 	       (unsigned long long) settings->max_inflight_appends,
-	       (unsigned long long) settings->min_voters);
+	       (unsigned long long) settings->min_voters, (unsigned long long) settings->max_groups);
 	return 0;
 }
 
@@ -623,7 +646,8 @@ int main(int argc, char **argv)
 		OPT_HEALTHY_WAIT,
 		OPT_MAX_FRAME_BYTES,
 		OPT_MAX_INFLIGHT,
-		OPT_MIN_VOTERS
+		OPT_MIN_VOTERS,
+		OPT_MAX_GROUPS
 	};
 	static const struct option longopts[] = {
 	    {"help", no_argument, NULL, 'h'},
@@ -634,6 +658,7 @@ int main(int argc, char **argv)
 	    {"max-frame-bytes", required_argument, NULL, OPT_MAX_FRAME_BYTES},
 	    {"max-inflight-appends", required_argument, NULL, OPT_MAX_INFLIGHT},
 	    {"min-voters", required_argument, NULL, OPT_MIN_VOTERS},
+	    {"max-groups", required_argument, NULL, OPT_MAX_GROUPS},
 	    CLI_COMMON_LONG_OPTIONS,
 	    {NULL, 0, NULL, 0}};
 	cli_conn_opts_t conn;
@@ -770,6 +795,16 @@ int main(int argc, char **argv)
 				        RRC_MIN_VOTERS_MIN, RRC_MIN_VOTERS_MAX, optarg);
 				return CLI_EXIT_USAGE;
 			}
+		} else if ((cmd == CMD_START || cmd == CMD_SET) && code == OPT_MAX_GROUPS) {
+			given++;
+			set_key = RRC_SETTING_MAX_GROUPS;
+			if (cli_parse_u64(optarg, &settings.max_groups) != 0 ||
+			    settings.max_groups < RRC_MAX_GROUPS_MIN ||
+			    settings.max_groups > RRC_MAX_GROUPS_MAX) {
+				fprintf(stderr, "rr_cluster: --max-groups must be %u to %u: %s\n",
+				        RRC_MAX_GROUPS_MIN, RRC_MAX_GROUPS_MAX, optarg);
+				return CLI_EXIT_USAGE;
+			}
 		} else {
 			cluster_usage(stderr);
 			return CLI_EXIT_USAGE;
@@ -787,7 +822,7 @@ int main(int argc, char **argv)
 
 	if (cmd == CMD_SET && given != 1) {
 		fprintf(stderr, "rr_cluster: set-setting needs exactly one of --max-frame-bytes, "
-		                "--max-inflight-appends and --min-voters\n");
+		                "--max-inflight-appends, --min-voters and --max-groups\n");
 		return CLI_EXIT_USAGE;
 	}
 

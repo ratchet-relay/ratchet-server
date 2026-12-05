@@ -1839,6 +1839,7 @@ static int test_settings_frames(void)
 	CHECK(s.max_frame_bytes == RR_NET_MAX_FRAME_BYTES_DEFAULT);
 	CHECK(s.max_inflight_appends == RR_NET_MAX_INFLIGHT_APPENDS_DEFAULT);
 	CHECK(s.min_voters == RR_NET_MIN_VOTERS_DEFAULT);
+	CHECK(s.max_groups == RR_NET_MAX_GROUPS_DEFAULT);
 	CHECK(rr_net_settings_encode(&s, b) == RR_OK);
 	CHECK(rr_net_settings_decode(b, sizeof(b), &s2) == RR_OK);
 	CHECK(memcmp(&s, &s2, sizeof(s)) == 0);
@@ -1846,11 +1847,13 @@ static int test_settings_frames(void)
 
 	/* Both ends of each range pass, one step outside fails, on both sides of the wire. */
 	uint64_t *f[RR_NET_SETTINGS_COUNT] = {&s.max_frame_bytes, &s.max_inflight_appends,
-	                                      &s.min_voters};
+	                                      &s.min_voters, &s.max_groups};
 	uint64_t lo[RR_NET_SETTINGS_COUNT] = {RR_NET_MAX_FRAME_BYTES_MIN,
-	                                      RR_NET_MAX_INFLIGHT_APPENDS_MIN, RR_NET_MIN_VOTERS_MIN};
+	                                      RR_NET_MAX_INFLIGHT_APPENDS_MIN, RR_NET_MIN_VOTERS_MIN,
+	                                      RR_NET_MAX_GROUPS_MIN};
 	uint64_t hi[RR_NET_SETTINGS_COUNT] = {RR_NET_MAX_FRAME_BYTES_MAX,
-	                                      RR_NET_MAX_INFLIGHT_APPENDS_MAX, RR_NET_MIN_VOTERS_MAX};
+	                                      RR_NET_MAX_INFLIGHT_APPENDS_MAX, RR_NET_MIN_VOTERS_MAX,
+	                                      RR_NET_MAX_GROUPS_MAX};
 
 	for (size_t i = 0; i < RR_NET_SETTINGS_COUNT; i++) {
 		uint8_t *v = c + 1 + i * RR_NET_SETTING_ENTRY_BYTES + 2;

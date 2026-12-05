@@ -172,7 +172,7 @@ typedef struct rr_server_topic_spec {
  * entry: every node opens the topic when it applies that. RR_ERR_DENIED on a node that is not the
  * leader. RR_ERR_INVALID for a bad name or setting, or encryption on a server with no key.
  * RR_ERR_EXISTS when the name is in use. RR_ERR_NOT_FOUND for an unknown group, RR_ERR_LIMIT when
- * no more groups fit. RR_ERR_EXT_MISSING when an extension of the spec is not
+ * the cluster has max_groups data groups. RR_ERR_EXT_MISSING when an extension of the spec is not
  * loaded on this node: nothing is created. RR_ERR_TIMEOUT while an earlier create of this node is
  * not applied: try again. RR_ERR_NOMEM when the flusher queue is full.
  *

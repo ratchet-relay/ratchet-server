@@ -71,7 +71,8 @@
  *                    retention ms (8), encryption (1), name length (1), extension count (1, at
  *                    most 8), flags (1: FORCE, NEW_GROUP), group length (1), reserved (3), name,
  *                    group, then each extension name as length (1) and bytes. No group is the
- *                    default group. NEW_GROUP makes the group with the topic.
+ *                    default group. NEW_GROUP makes the group with the topic: LIMIT when the
+ *                    cluster has max_groups data groups.
  *   TOPIC_CREATE_OK: request id (4), topic id (4), log index (8)
  *   ACL_CHANGE:      request id (4), expected ACL version (8), row count (2, 1 to 64), reserved
  *                    (2), then each row: operation (1: 1 add, 2 remove, 3 remove principal),
@@ -324,10 +325,11 @@
  * key appears once. Each range is a limit of this server, not of a standard.
  */
 #define RR_NET_SETTING_ENTRY_BYTES 10u
-#define RR_NET_SETTINGS_COUNT 3u
+#define RR_NET_SETTINGS_COUNT 4u
 #define RR_NET_SETTING_MAX_FRAME_BYTES 1u
 #define RR_NET_SETTING_MAX_INFLIGHT_APPENDS 2u
 #define RR_NET_SETTING_MIN_VOTERS 3u
+#define RR_NET_SETTING_MAX_GROUPS 4u
 
 #define RR_NET_MAX_FRAME_BYTES_MIN 65536u
 #define RR_NET_MAX_FRAME_BYTES_MAX 8388608u
@@ -338,6 +340,9 @@
 #define RR_NET_MIN_VOTERS_MIN 2u
 #define RR_NET_MIN_VOTERS_MAX 5u
 #define RR_NET_MIN_VOTERS_DEFAULT 3u
+#define RR_NET_MAX_GROUPS_MIN 1u
+#define RR_NET_MAX_GROUPS_MAX 256u
+#define RR_NET_MAX_GROUPS_DEFAULT 16u /* a guess: the idle cost of a group is not measured */
 
 /* Flag bits of MEMBER_ADD. */
 #define RR_NET_MEMBER_READ_ONLY 1u
