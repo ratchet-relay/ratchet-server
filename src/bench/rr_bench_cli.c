@@ -6,7 +6,84 @@
 #include "ratchet/core/log.h"
 #include "rr_bench.h"
 
-enum { OPT_BATCH = CLI_OPT_FIRST_FREE, OPT_ENCRYPTION, OPT_FSYNC, OPT_FIXTURE };
+enum { OPT_BATCH = CLI_OPT_FIRST_FREE, OPT_ENCRYPTION, OPT_FSYNC, OPT_BUDGET };
+
+/* The options that every measured command takes. */
+typedef struct run_opts {
+	const char *output;
+	bench_budget_t budgets[BENCH_BUDGETS_MAX];
+	size_t budget_count;
+} run_opts_t;
+
+typedef struct commit_opts {
+	bench_commit_t c;
+	run_opts_t run;
+} commit_opts_t;
+
+typedef struct apply_opts {
+	bench_apply_t a;
+	run_opts_t run;
+} apply_opts_t;
+
+/* Returns 1 when the code is a run option, 0 when not, -1 for a bad value. */
+static int take_run(run_opts_t *r, int code, const char *arg)
+{
+	if (code == 'o') {
+		r->output = arg;
+		return arg[0] == '\0' ? -1 : 1;
+	}
+
+	if (code != OPT_BUDGET) {
+		return 0;
+	}
+
+	if (r->budget_count == BENCH_BUDGETS_MAX) {
+		return -1;
+	}
+
+	bench_budget_t *b = &r->budgets[r->budget_count];
+
+	if (bench_budget_parse(arg, b) != RR_OK) {
+		return -1;
+	}
+
+	for (size_t i = 0; i < r->budget_count; i++) {
+		if (r->budgets[i].key == b->key) {
+			return -1;
+		}
+	}
+
+	r->budget_count++;
+	return 1;
+}
+
+/* Print the report and the budgets, write the record. Returns the exit code. */
+static int finish(const char *title, const char *command, int argc, char **argv, bool durable,
+                  const run_opts_t *opts, const bench_report_t *r)
+{
+	bench_run_t run = {.command = command,
+	                   .argc = argc - 1,
+	                   .argv = argv + 1,
+	                   .durable = durable,
+	                   .budgets = opts->budgets,
+	                   .budget_count = opts->budget_count};
+
+	bench_report_print(stdout, title, r);
+
+	bool pass = bench_budget_print(stdout, opts->budgets, opts->budget_count, r);
+
+	if (opts->output != NULL) {
+		rr_status_t st = bench_record_write(opts->output, &run, r);
+
+		if (st != RR_OK) {
+			fprintf(stderr, "rr_bench: cannot write the run record, status %d (--output = %s)\n",
+			        (int) st, opts->output);
+			return CLI_EXIT_FAIL;
+		}
+	}
+
+	return pass ? CLI_EXIT_OK : BENCH_EXIT_BUDGET;
+}
 
 static void commit_usage(FILE *out)
 {
@@ -24,8 +101,15 @@ static void commit_usage(FILE *out)
 	             "      --encryption=on|off  encrypt the log (default on)\n"
 	             "      --fsync=on|off       sync after each transaction (default on). off is\n"
 	             "                           not durable\n"
+	             "  -o, --output=FILE        write the run record as JSON to FILE\n"
+	             "      --budget=KEY=LIMIT   fail with exit 4 when a count per message passes\n"
+	             "                           LIMIT. KEY is allocs, alloc-bytes, reads,\n"
+	             "                           read-bytes, writes, write-bytes or syncs, with\n"
+	             "                           -per-msg: --budget=allocs-per-msg=0. Repeatable\n"
 	             "  -h, --help               show this help\n"
-	             "  -v, --version            show the version\n");
+	             "  -v, --version            show the version\n"
+	             "\n"
+	             "The git hash in the run record is read when CMake configures the build.\n");
 }
 
 static void apply_usage(FILE *out)
@@ -40,8 +124,15 @@ static void apply_usage(FILE *out)
 	             "  -d, --dir=PATH           work folder. It must be missing or empty\n"
 	             "  -n, --count=N            messages, rounded up to whole transactions\n"
 	             "                           (default all)\n"
+	             "  -o, --output=FILE        write the run record as JSON to FILE\n"
+	             "      --budget=KEY=LIMIT   fail with exit 4 when a count per message passes\n"
+	             "                           LIMIT. KEY is allocs, alloc-bytes, reads,\n"
+	             "                           read-bytes, writes, write-bytes or syncs, with\n"
+	             "                           -per-msg: --budget=allocs-per-msg=0. Repeatable\n"
 	             "  -h, --help               show this help\n"
-	             "  -v, --version            show the version\n");
+	             "  -v, --version            show the version\n"
+	             "\n"
+	             "The git hash in the run record is read when CMake configures the build.\n");
 }
 
 static int on_off(const char *arg, bool *out)
@@ -156,12 +247,18 @@ static int parse(int argc, char **argv, const char *shorts, const struct option 
 
 static int take_commit_any(void *opts, int code, const char *arg)
 {
-	return take_commit(opts, code, arg);
+	commit_opts_t *o = opts;
+	int taken = take_run(&o->run, code, arg);
+
+	return taken != 0 ? (taken < 0 ? -1 : 0) : take_commit(&o->c, code, arg);
 }
 
 static int take_apply_any(void *opts, int code, const char *arg)
 {
-	return take_apply(opts, code, arg);
+	apply_opts_t *o = opts;
+	int taken = take_run(&o->run, code, arg);
+
+	return taken != 0 ? (taken < 0 ? -1 : 0) : take_apply(&o->a, code, arg);
 }
 
 int bench_commit(int argc, char **argv)
@@ -176,75 +273,86 @@ int bench_commit(int argc, char **argv)
 	    {"batch", required_argument, NULL, OPT_BATCH},
 	    {"encryption", required_argument, NULL, OPT_ENCRYPTION},
 	    {"fsync", required_argument, NULL, OPT_FSYNC},
+	    {"output", required_argument, NULL, 'o'},
+	    {"budget", required_argument, NULL, OPT_BUDGET},
 	    {NULL, 0, NULL, 0}};
-	bench_commit_t c;
+	static commit_opts_t o;
+	bench_commit_t *c = &o.c;
 	bench_report_t r;
 
-	bench_commit_defaults(&c);
+	memset(&o, 0, sizeof(o));
+	bench_commit_defaults(c);
 
-	int code = parse(argc, argv, "d:n:S:z:", longopts, commit_usage, take_commit_any, &c);
+	int code = parse(argc, argv, "d:n:S:z:o:", longopts, commit_usage, take_commit_any, &o);
 
 	if (code >= 0) {
 		return code;
 	}
 
-	if (c.dir == NULL) {
+	if (c->dir == NULL) {
 		commit_usage(stderr);
 		return CLI_EXIT_USAGE;
 	}
 
 	rr_log_set_level(RR_LOG_ERROR);
 
-	rr_status_t st = bench_commit_run(&c, &r);
+	rr_status_t st = bench_commit_run(c, &r);
 
 	if (st == RR_ERR_EXISTS) {
-		fprintf(stderr, "rr_bench: the folder is not empty (--dir = %s)\n", c.dir);
+		fprintf(stderr, "rr_bench: the folder is not empty (--dir = %s)\n", c->dir);
 		return CLI_EXIT_FAIL;
 	}
 
 	if (st != RR_OK) {
-		fprintf(stderr, "rr_bench: commit failed, status %d (--dir = %s)\n", (int) st, c.dir);
+		fprintf(stderr, "rr_bench: commit failed, status %d (--dir = %s)\n", (int) st, c->dir);
 		return CLI_EXIT_FAIL;
 	}
 
-	bench_report_print(stdout, c.fsync ? "commit" : "commit (fsync off, not durable)", &r);
-	return CLI_EXIT_OK;
+	return finish(c->fsync ? "commit" : "commit (fsync off, not durable)", "commit", argc, argv,
+	              c->fsync, &o.run, &r);
 }
 
 int bench_apply(int argc, char **argv)
 {
-	static const struct option longopts[] = {
-	    {"help", no_argument, NULL, 'h'},          {"version", no_argument, NULL, CLI_OPT_VERSION},
-	    {"fixture", required_argument, NULL, 'f'}, {"dir", required_argument, NULL, 'd'},
-	    {"count", required_argument, NULL, 'n'},   {NULL, 0, NULL, 0}};
-	bench_apply_t a = {0};
+	static const struct option longopts[] = {{"help", no_argument, NULL, 'h'},
+	                                         {"version", no_argument, NULL, CLI_OPT_VERSION},
+	                                         {"fixture", required_argument, NULL, 'f'},
+	                                         {"dir", required_argument, NULL, 'd'},
+	                                         {"count", required_argument, NULL, 'n'},
+	                                         {"output", required_argument, NULL, 'o'},
+	                                         {"budget", required_argument, NULL, OPT_BUDGET},
+	                                         {NULL, 0, NULL, 0}};
+	static apply_opts_t o;
+	bench_apply_t *a = &o.a;
 	bench_report_t r;
-	int code = parse(argc, argv, "f:d:n:", longopts, apply_usage, take_apply_any, &a);
+
+	memset(&o, 0, sizeof(o));
+
+	int code = parse(argc, argv, "f:d:n:o:", longopts, apply_usage, take_apply_any, &o);
 
 	if (code >= 0) {
 		return code;
 	}
 
-	if (a.dir == NULL || a.fixture == NULL) {
+	if (a->dir == NULL || a->fixture == NULL) {
 		apply_usage(stderr);
 		return CLI_EXIT_USAGE;
 	}
 
 	rr_log_set_level(RR_LOG_ERROR);
 
-	rr_status_t st = bench_apply_run(&a, &r);
+	rr_status_t st = bench_apply_run(a, &r);
 
 	if (st == RR_ERR_EXISTS) {
-		fprintf(stderr, "rr_bench: the folder is not empty (--dir = %s)\n", a.dir);
+		fprintf(stderr, "rr_bench: the folder is not empty (--dir = %s)\n", a->dir);
 		return CLI_EXIT_FAIL;
 	}
 
 	if (st != RR_OK) {
 		fprintf(stderr, "rr_bench: apply failed, status %d (--fixture = %s, --dir = %s)\n",
-		        (int) st, a.fixture, a.dir);
+		        (int) st, a->fixture, a->dir);
 		return CLI_EXIT_FAIL;
 	}
 
-	bench_report_print(stdout, "apply", &r);
-	return CLI_EXIT_OK;
+	return finish("apply", "apply", argc, argv, true, &o.run, &r);
 }

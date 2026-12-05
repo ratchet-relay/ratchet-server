@@ -12,3 +12,8 @@ add_test(NAME make_fixture COMMAND test_make_fixture)
 add_executable(test_commit_apply test_commit_apply.c)
 target_link_libraries(test_commit_apply PRIVATE rr_bench_fixture)
 add_test(NAME commit_apply COMMAND test_commit_apply)
+
+add_executable(test_budget test_budget.c ${PROJECT_SOURCE_DIR}/src/bench/rr_bench_cli.c)
+target_include_directories(test_budget PRIVATE ${PROJECT_SOURCE_DIR}/src/cli)
+target_link_libraries(test_budget PRIVATE rr_bench_fixture rr_cli_common)
+add_test(NAME budget COMMAND test_budget)

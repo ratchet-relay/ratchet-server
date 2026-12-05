@@ -131,6 +131,57 @@ typedef struct bench_apply {
  */
 rr_status_t bench_apply_run(const bench_apply_t *a, bench_report_t *r);
 
+/* Exit code of a run that finished but passed a budget. */
+#define BENCH_EXIT_BUDGET 4
+
+#define BENCH_BUDGETS_MAX 16u
+
+typedef enum bench_budget_key {
+	BENCH_BUDGET_ALLOCS,
+	BENCH_BUDGET_ALLOC_BYTES,
+	BENCH_BUDGET_READS,
+	BENCH_BUDGET_READ_BYTES,
+	BENCH_BUDGET_WRITES,
+	BENCH_BUDGET_WRITE_BYTES,
+	BENCH_BUDGET_SYNCS,
+	BENCH_BUDGET_KEY_COUNT
+} bench_budget_key_t;
+
+/* An upper bound on an exact count per message: count / messages <= num / scale. */
+typedef struct bench_budget {
+	bench_budget_key_t key;
+	uint64_t num;
+	uint64_t scale; /* a power of 10, from the decimal places of the limit */
+	char text[32];  /* the limit as given */
+} bench_budget_t;
+
+/* "allocs-per-msg=0.5". At most 6 decimal places. RR_ERR_INVALID for anything else. */
+rr_status_t bench_budget_parse(const char *arg, bench_budget_t *out);
+
+const char *bench_budget_name(bench_budget_key_t key);
+
+/* The exact count of the key in the report. */
+uint64_t bench_budget_count(const bench_report_t *r, bench_budget_key_t key);
+
+/* Exact, with no rounding. A run of 0 messages passes only with a count of 0. */
+bool bench_budget_pass(const bench_budget_t *b, const bench_report_t *r);
+
+/* One line per budget. Returns true when all pass. */
+bool bench_budget_print(FILE *out, const bench_budget_t *b, size_t n, const bench_report_t *r);
+
+/* What a run record holds besides the report. */
+typedef struct bench_run {
+	const char *command;
+	int argc; /* the options of the command, without its name */
+	char *const *argv;
+	bool durable; /* false when the run skipped syncs */
+	const bench_budget_t *budgets;
+	size_t budget_count;
+} bench_run_t;
+
+/* Write the run record as one JSON object to path, replacing the file. */
+rr_status_t bench_record_write(const char *path, const bench_run_t *run, const bench_report_t *r);
+
 /* argv[0] is the name of the subcommand. Each returns a CLI_EXIT_* code. */
 int bench_make_fixture(int argc, char **argv);
 int bench_commit(int argc, char **argv);

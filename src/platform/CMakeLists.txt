@@ -19,6 +19,7 @@ add_library(rr_platform STATIC
 	socket_ctl.c
 	signal.c
 	socket_listen.c
+	sysinfo.c
 	thread.c
 	wakeup.c)
 
