@@ -575,15 +575,42 @@ rr_status_t rr_net_group_info_encode(const rr_net_group_info_t *m, uint8_t *out,
 /* RR_ERR_CORRUPT for a wrong length, a reserved field that is not zero, or any rule above. */
 rr_status_t rr_net_group_info_decode(const uint8_t *body, size_t len, rr_net_group_info_t *out);
 
-/* NODE_HEALTH. out has RR_NET_NODE_HEALTH_BYTES bytes. RR_ERR_INVALID for a state above unhealthy.
- */
-rr_status_t rr_net_node_health_encode(uint8_t state, uint32_t reasons,
-                                      uint8_t out[RR_NET_NODE_HEALTH_BYTES]);
+/* The longest NODE_HEALTH body: every data group led, the longest zone and tags. */
+#define RR_NET_NODE_HEALTH_MAX                                                                     \
+	(RR_NET_NODE_HEALTH_FIXED + RR_NET_MAX_GROUPS_MAX * RR_NET_NODE_HEALTH_LED_BYTES +             \
+	 RR_NET_ZONE_MAX + RR_NET_TAGS_MAX * (1u + RR_NET_TAG_MAX))
 
-/* RR_ERR_CORRUPT for a wrong length, a state above unhealthy or a reserved byte that is not zero.
+_Static_assert(RR_NET_NODE_HEALTH_MAX <= RR_NET_AUX_BODY_MAX, "a health report fits an aux frame");
+
+typedef struct rr_net_node_led {
+	uint64_t term;
+	uint32_t group_id;
+} rr_net_node_led_t;
+
+typedef struct rr_net_node_health {
+	uint32_t reasons;
+	uint16_t hosted;    /* data groups open on the node */
+	uint16_t led_count; /* entries of the led array */
+	uint8_t state;
+	uint8_t tag_count;
+	char zone[RR_NET_ZONE_MAX + 1]; /* "" for the node's host */
+	char tags[RR_NET_TAGS_MAX][RR_NET_TAG_MAX + 1];
+} rr_net_node_health_t;
+
+/*
+ * NODE_HEALTH. led has led_count entries. out has RR_NET_NODE_HEALTH_MAX bytes. RR_ERR_INVALID
+ * for a state above unhealthy, a count above its limit, a group id that is 0 or not above the one
+ * before, a term of 0, a zone or tag that is not a label, or a repeated tag.
  */
-rr_status_t rr_net_node_health_decode(const uint8_t *body, size_t len, uint8_t *state,
-                                      uint32_t *reasons);
+rr_status_t rr_net_node_health_encode(const rr_net_node_health_t *m, const rr_net_node_led_t *led,
+                                      uint8_t *out, size_t *len);
+
+/*
+ * led has RR_NET_MAX_GROUPS_MAX entries. RR_ERR_CORRUPT for a wrong length, a reserved byte that
+ * is not zero, or any rule above. out and led are unspecified on an error.
+ */
+rr_status_t rr_net_node_health_decode(const uint8_t *body, size_t len, rr_net_node_health_t *out,
+                                      rr_net_node_led_t *led);
 
 typedef struct rr_net_sample {
 	uint32_t request_id;

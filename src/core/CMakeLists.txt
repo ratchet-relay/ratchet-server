@@ -1,6 +1,7 @@
 add_library(rr_core STATIC
 	arena.c
 	assert.c
+	label.c
 	log.c
 	log_json.c
 	mem.c

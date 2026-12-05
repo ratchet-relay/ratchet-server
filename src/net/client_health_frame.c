@@ -3,6 +3,7 @@
 
 #include "net_row_internal.h"
 #include "ratchet/core/endian.h"
+#include "ratchet/core/label.h"
 #include "ratchet/net/client_frame.h"
 
 void rr_net_health_encode(uint32_t request_id, uint8_t out[RR_NET_HEALTH_BYTES])
@@ -47,30 +48,141 @@ rr_status_t rr_net_health_ok_decode(const uint8_t *body, size_t len, rr_net_heal
 	return RR_OK;
 }
 
-rr_status_t rr_net_node_health_encode(uint8_t state, uint32_t reasons,
-                                      uint8_t out[RR_NET_NODE_HEALTH_BYTES])
+static bool tag_seen(const char (*tags)[RR_NET_TAG_MAX + 1], uint8_t n, const char *tag)
 {
-	if (state > RR_NET_HEALTH_STATE_UNHEALTHY) {
+	for (uint8_t i = 0; i < n; i++) {
+		if (strcmp(tags[i], tag) == 0) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+static bool counts_ok(uint8_t state, uint32_t hosted, uint32_t led_count, uint32_t tag_count)
+{
+	return state <= RR_NET_HEALTH_STATE_UNHEALTHY && hosted <= RR_NET_MAX_GROUPS_MAX &&
+	       led_count <= RR_NET_MAX_GROUPS_MAX && tag_count <= RR_NET_TAGS_MAX;
+}
+
+static bool zone_ok(const char *zone, size_t len)
+{
+	return len == 0 || rr_label_valid(zone, len, RR_NET_ZONE_MAX);
+}
+
+rr_status_t rr_net_node_health_encode(const rr_net_node_health_t *m, const rr_net_node_led_t *led,
+                                      uint8_t *out, size_t *len)
+{
+	size_t zn = strnlen(m->zone, RR_NET_ZONE_MAX + 1u);
+
+	if (!counts_ok(m->state, m->hosted, m->led_count, m->tag_count) || !zone_ok(m->zone, zn)) {
 		return RR_ERR_INVALID;
 	}
 
-	out[0] = state;
+	out[0] = m->state;
 	memset(out + 1, 0, 3);
-	rr_put_le32(out + 4, reasons);
+	rr_put_le32(out + 4, m->reasons);
+	rr_put_le16(out + 8, m->hosted);
+	rr_put_le16(out + 10, m->led_count);
+	out[12] = (uint8_t) zn;
+	out[13] = m->tag_count;
+	memset(out + 14, 0, 2);
+
+	size_t p = RR_NET_NODE_HEALTH_FIXED;
+	uint32_t prev = 0;
+
+	for (uint16_t i = 0; i < m->led_count; i++) {
+		if (led[i].group_id <= prev || led[i].term == 0) {
+			return RR_ERR_INVALID;
+		}
+
+		rr_put_le32(out + p, led[i].group_id);
+		rr_put_le64(out + p + 4, led[i].term);
+		prev = led[i].group_id;
+		p += RR_NET_NODE_HEALTH_LED_BYTES;
+	}
+
+	memcpy(out + p, m->zone, zn);
+	p += zn;
+
+	for (uint8_t i = 0; i < m->tag_count; i++) {
+		size_t tn = strnlen(m->tags[i], RR_NET_TAG_MAX + 1u);
+
+		if (!rr_label_valid(m->tags[i], tn, RR_NET_TAG_MAX) || tag_seen(m->tags, i, m->tags[i])) {
+			return RR_ERR_INVALID;
+		}
+
+		out[p] = (uint8_t) tn;
+		memcpy(out + p + 1, m->tags[i], tn);
+		p += 1u + tn;
+	}
+
+	*len = p;
 	return RR_OK;
 }
 
-rr_status_t rr_net_node_health_decode(const uint8_t *body, size_t len, uint8_t *state,
-                                      uint32_t *reasons)
+rr_status_t rr_net_node_health_decode(const uint8_t *body, size_t len, rr_net_node_health_t *out,
+                                      rr_net_node_led_t *led)
 {
-	if (len != RR_NET_NODE_HEALTH_BYTES || body[0] > RR_NET_HEALTH_STATE_UNHEALTHY ||
-	    body[1] != 0 || body[2] != 0 || body[3] != 0) {
+	if (len < RR_NET_NODE_HEALTH_FIXED || body[1] != 0 || body[2] != 0 || body[3] != 0 ||
+	    body[14] != 0 || body[15] != 0) {
 		return RR_ERR_CORRUPT;
 	}
 
-	*state = body[0];
-	*reasons = rr_get_le32(body + 4);
-	return RR_OK;
+	uint16_t hosted = rr_get_le16(body + 8);
+	uint16_t led_count = rr_get_le16(body + 10);
+	size_t zn = body[12];
+
+	if (!counts_ok(body[0], hosted, led_count, body[13]) ||
+	    len - RR_NET_NODE_HEALTH_FIXED < (size_t) led_count * RR_NET_NODE_HEALTH_LED_BYTES + zn) {
+		return RR_ERR_CORRUPT;
+	}
+
+	memset(out, 0, sizeof(*out));
+	out->state = body[0];
+	out->reasons = rr_get_le32(body + 4);
+	out->hosted = hosted;
+	out->led_count = led_count;
+	out->tag_count = body[13];
+
+	size_t p = RR_NET_NODE_HEALTH_FIXED;
+	uint32_t prev = 0;
+
+	for (uint16_t i = 0; i < led_count; i++) {
+		led[i].group_id = rr_get_le32(body + p);
+		led[i].term = rr_get_le64(body + p + 4);
+
+		if (led[i].group_id <= prev || led[i].term == 0) {
+			return RR_ERR_CORRUPT;
+		}
+
+		prev = led[i].group_id;
+		p += RR_NET_NODE_HEALTH_LED_BYTES;
+	}
+
+	if (!zone_ok((const char *) (body + p), zn)) {
+		return RR_ERR_CORRUPT;
+	}
+
+	memcpy(out->zone, body + p, zn);
+	p += zn;
+
+	for (uint8_t i = 0; i < out->tag_count; i++) {
+		if (len - p < 1 || len - p - 1 < body[p] ||
+		    !rr_label_valid((const char *) (body + p + 1), body[p], RR_NET_TAG_MAX)) {
+			return RR_ERR_CORRUPT;
+		}
+
+		memcpy(out->tags[i], body + p + 1, body[p]);
+
+		if (tag_seen(out->tags, i, out->tags[i])) {
+			return RR_ERR_CORRUPT;
+		}
+
+		p += 1u + body[p];
+	}
+
+	return p == len ? RR_OK : RR_ERR_CORRUPT;
 }
 
 void rr_net_node_list_encode(uint32_t request_id, uint8_t out[RR_NET_NODE_LIST_BYTES])

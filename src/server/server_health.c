@@ -100,14 +100,17 @@ void rr_srvhealth_report_tick(struct rr_server *srv)
 
 	uint32_t reasons = 0;
 	uint8_t state = rr_srvhealth_local(srv, &reasons);
-	uint8_t body[RR_NET_NODE_HEALTH_BYTES];
+	uint8_t body[RR_NET_NODE_HEALTH_MAX];
+	size_t body_len = 0;
 
 	if (srv->hsent_us != 0 && state == srv->hsent_state && reasons == srv->hsent_reasons &&
 	    now - srv->hsent_us < RR_SRVHEALTH_SEND_US) {
 		return;
 	}
 
-	if (rr_net_node_health_encode(state, reasons, body) != RR_OK) {
+	rr_net_node_health_t report = {.state = state, .reasons = reasons};
+
+	if (rr_net_node_health_encode(&report, NULL, body, &body_len) != RR_OK) {
 		return;
 	}
 
@@ -120,7 +123,7 @@ void rr_srvhealth_report_tick(struct rr_server *srv)
 		}
 
 		rr_status_t st = rr_net_peers_send_aux(srv->net, RR_SERVER_GROUP_ID, members[i].id,
-		                                       RR_NET_FRAME_NODE_HEALTH, body, sizeof(body));
+		                                       RR_NET_FRAME_NODE_HEALTH, body, body_len);
 
 		if (st != RR_OK) {
 			RR_LOG_DEBUG("cannot queue the health state for node %d, status %d",
@@ -137,12 +140,12 @@ rr_status_t rr_srvhealth_on_frame(void *ctx, int32_t from, uint8_t type, const u
                                   size_t len)
 {
 	struct rr_server *srv = ctx;
-	uint8_t state = 0;
-	uint32_t reasons = 0;
+	rr_net_node_health_t report;
+	rr_net_node_led_t led[RR_NET_MAX_GROUPS_MAX];
 	uint64_t now = 0;
 
 	if (type != RR_NET_FRAME_NODE_HEALTH ||
-	    rr_net_node_health_decode(body, len, &state, &reasons) != RR_OK) {
+	    rr_net_node_health_decode(body, len, &report, led) != RR_OK) {
 		RR_LOG_WARN("node %d sent a bad health frame", (int) from);
 		return RR_ERR_INVALID;
 	}
@@ -162,8 +165,8 @@ rr_status_t rr_srvhealth_on_frame(void *ctx, int32_t from, uint8_t type, const u
 	if (i < srv->hnode_count) {
 		srv->hnodes[i].id = from;
 		srv->hnodes[i].us = now;
-		srv->hnodes[i].state = state;
-		srv->hnodes[i].reasons = reasons;
+		srv->hnodes[i].state = report.state;
+		srv->hnodes[i].reasons = report.reasons;
 	}
 
 	rr_mutex_unlock(&srv->extl_mu);

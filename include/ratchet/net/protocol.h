@@ -43,8 +43,12 @@
  * them again.
  * EXT_LOADED: the body is a count (1) and that many names, each length (1) and bytes. A node sends
  * the full list of its loaded extensions to the leader and sends it again. It has no reply.
- * NODE_HEALTH: the body is state (1), reserved (3, zero) and reasons (4), as in HEALTH_OK. A node
- * sends it to every peer when it changes and every few seconds. It has no reply.
+ * NODE_HEALTH: the body is state (1), reserved (3, zero) and reasons (4), as in HEALTH_OK, then
+ * groups hosted (2), led count (2), zone length (1), tag count (1), reserved (2, zero), then per
+ * led group a group id (4) and its term (8) in ascending group id order, then the zone, then per
+ * tag a length (1, 1 to RR_NET_TAG_MAX) and its bytes. Hosted and led count data groups only,
+ * each at most RR_NET_MAX_GROUPS_MAX. An empty zone means the node's host. A node sends it to
+ * every peer when it changes and every few seconds. It has no reply.
  */
 #define RR_NET_AUX_BODY_MAX (64u * 1024u)
 
@@ -318,7 +322,8 @@
 #define RR_NET_EXT_REJECTED_FIXED 12u
 #define RR_NET_HEALTH_BYTES 4u
 #define RR_NET_HEALTH_OK_BYTES 12u
-#define RR_NET_NODE_HEALTH_BYTES 8u
+#define RR_NET_NODE_HEALTH_FIXED 16u
+#define RR_NET_NODE_HEALTH_LED_BYTES 12u
 #define RR_NET_NODE_LIST_BYTES 4u
 #define RR_NET_NODE_LIST_OK_FIXED 8u
 #define RR_NET_NODE_ROW_FIXED 17u

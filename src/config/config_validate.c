@@ -5,6 +5,7 @@
 
 #include "config_parse_internal.h"
 #include "ratchet/config/config.h"
+#include "ratchet/core/label.h"
 #include "ratchet/core/limits.h"
 #include "ratchet/core/macros.h"
 
@@ -117,7 +118,7 @@ static rr_status_t validate_global(const rr_global_config_t *g, char *err, size_
 		            (unsigned) g->server_role);
 	}
 
-	if (g->zone[0] != '\0' && !rr_config_label_valid(g->zone, RR_ZONE_MAX)) {
+	if (g->zone[0] != '\0' && !rr_label_valid(g->zone, strlen(g->zone), RR_ZONE_MAX)) {
 		return fail(err, err_len,
 		            "zone must be 1 to %u letters, digits, '.', '_' or '-' (the limit is a guess) "
 		            "(zone = '%s')",

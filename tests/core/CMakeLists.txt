@@ -18,6 +18,10 @@ add_executable(test_arena test_arena.c)
 target_link_libraries(test_arena PRIVATE rr_core)
 add_test(NAME arena COMMAND test_arena)
 
+add_executable(test_label test_label.c)
+target_link_libraries(test_label PRIVATE rr_core)
+add_test(NAME label COMMAND test_label)
+
 add_executable(test_topic_name test_topic_name.c)
 target_link_libraries(test_topic_name PRIVATE rr_core)
 add_test(NAME topic_name COMMAND test_topic_name)

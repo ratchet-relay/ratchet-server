@@ -2,27 +2,7 @@
 #include <string.h>
 
 #include "config_parse_internal.h"
-
-bool rr_config_label_valid(const char *label, size_t max)
-{
-	size_t len = strlen(label);
-
-	if (len == 0 || len > max) {
-		return false;
-	}
-
-	for (size_t i = 0; i < len; i++) {
-		char ch = label[i];
-		bool digit = ch >= '0' && ch <= '9';
-		bool alpha = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
-
-		if (!(digit || alpha || ch == '.' || ch == '_' || ch == '-')) {
-			return false;
-		}
-	}
-
-	return true;
-}
+#include "ratchet/core/label.h"
 
 static char *trim_blanks(char *s)
 {
@@ -77,7 +57,7 @@ rr_status_t rr_config_parse_tags(const char *value, char (*out)[RR_TAG_MAX + 1u]
 			return RR_ERR_INVALID;
 		}
 
-		if (!rr_config_label_valid(tag, RR_TAG_MAX)) {
+		if (!rr_label_valid(tag, strlen(tag), RR_TAG_MAX)) {
 			snprintf(why, why_cap, "tag '%.*s' must be 1 to %u letters, digits, '.', '_' or '-'",
 			         (int) RR_TAG_MAX, tag, RR_TAG_MAX);
 			return RR_ERR_INVALID;

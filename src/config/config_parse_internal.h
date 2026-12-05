@@ -10,11 +10,6 @@
 #include "ratchet/config/config_value.h"
 
 /*
- * A label of letters, digits and . _ - , from 1 to max bytes. Used for a zone and for each tag.
- */
-bool rr_config_label_valid(const char *label, size_t max);
-
-/*
  * "a, b, c". An empty value gives no tags. A bad label, a repeat or more than RR_TAGS_MAX items is
  * an error and why gets the reason. out has room for RR_TAGS_MAX labels and is unspecified on an
  * error. It replaces the earlier value.
