@@ -54,17 +54,28 @@ install(DIRECTORY DESTINATION ${RR_INSTALL_LOGDIR})
 install(DIRECTORY DESTINATION ${RR_INSTALL_RUNDIR})
 
 option(RR_INSTALL_KEYS "Create a KEK and mTLS files in the config folder on install" ON)
-set(RR_KEYS_NODE_ID 1 CACHE STRING "Node id in the certificate made on install")
-set(RR_KEYS_ID_PREFIX "spiffe://example.org/rr/node/" CACHE STRING
-	"peer_id_prefix of the certificate made on install")
+# The node certificate made on install names the node by its address, as rr_certgen node does:
+# spiffe://<domain>/node/<host>:<port>. The defaults fit one node on this host with the default
+# listen_port. A host has at most 253 bytes (the DNS limit).
+set(RR_KEYS_NODE_HOST localhost CACHE STRING "Host that peers dial, in the node certificate")
+set(RR_KEYS_NODE_PORT 7443 CACHE STRING "Node port in the node certificate, 1 to 65535")
+set(RR_KEYS_DOMAIN example.org CACHE STRING "Trust domain of the node certificate")
 set(RR_KEYS_DAYS 365 CACHE STRING "Validity in days of the certificates made on install")
 
 if(RR_INSTALL_KEYS)
+	include(${PROJECT_SOURCE_DIR}/cmake/node_uri.cmake)
+	rr_node_uri("${RR_KEYS_NODE_HOST}" "${RR_KEYS_NODE_PORT}" "${RR_KEYS_DOMAIN}" _rr_uri _rr_err)
+
+	if(_rr_err)
+		message(FATAL_ERROR "${_rr_err}")
+	endif()
+
 	find_program(RR_KEYS_OPENSSL openssl)
 	install(CODE "
 		set(RR_KEYS_ETC \"${RR_INSTALL_SYSCONFDIR}\")
-		set(RR_KEYS_NODE_ID \"${RR_KEYS_NODE_ID}\")
-		set(RR_KEYS_ID_PREFIX \"${RR_KEYS_ID_PREFIX}\")
+		set(RR_KEYS_NODE_HOST \"${RR_KEYS_NODE_HOST}\")
+		set(RR_KEYS_NODE_PORT \"${RR_KEYS_NODE_PORT}\")
+		set(RR_KEYS_DOMAIN \"${RR_KEYS_DOMAIN}\")
 		set(RR_KEYS_DAYS \"${RR_KEYS_DAYS}\")
 		set(RR_KEYS_OPENSSL \"${RR_KEYS_OPENSSL}\")
 	")

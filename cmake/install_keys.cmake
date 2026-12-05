@@ -1,7 +1,9 @@
 # Runs at install time (cmake -P semantics inside install(CODE)). Creates a KEK and the mTLS files
 # under <sysconfdir>/keys and <sysconfdir>/tls. It never overwrites a file that exists.
-# Input: RR_KEYS_ETC (relative to the prefix), RR_KEYS_NODE_ID, RR_KEYS_ID_PREFIX, RR_KEYS_DAYS,
-# RR_KEYS_OPENSSL.
+# Input: RR_KEYS_ETC (relative to the prefix), RR_KEYS_NODE_HOST, RR_KEYS_NODE_PORT,
+# RR_KEYS_DOMAIN, RR_KEYS_DAYS, RR_KEYS_OPENSSL.
+
+include(${CMAKE_CURRENT_LIST_DIR}/node_uri.cmake)
 
 set(_etc "${CMAKE_INSTALL_PREFIX}")
 cmake_path(APPEND _etc "${RR_KEYS_ETC}")
@@ -61,7 +63,13 @@ endif()
 rr_make_ca(nodes-ca "rr node ca")
 rr_make_ca(clients-ca "rr client ca")
 
-# The certificate of this node, signed by the node CA, named by its SPIFFE ID.
+# The certificate of this node, signed by the node CA, named by its address.
+rr_node_uri("${RR_KEYS_NODE_HOST}" "${RR_KEYS_NODE_PORT}" "${RR_KEYS_DOMAIN}" _uri _err)
+
+if(_err)
+	message(FATAL_ERROR "${_err}")
+endif()
+
 if(EXISTS "${_tls}/server.pem" OR EXISTS "${_tls}/server.key")
 	message(STATUS "Keeping existing ${_tls}/server.pem")
 elseif(NOT EXISTS "${_ca}/nodes-ca.key")
@@ -72,14 +80,15 @@ else()
 		"basicConstraints=critical,CA:FALSE\n"
 		"keyUsage=critical,digitalSignature\n"
 		"extendedKeyUsage=serverAuth,clientAuth\n"
-		"subjectAltName=URI:${RR_KEYS_ID_PREFIX}${RR_KEYS_NODE_ID}\n")
+		"subjectAltName=URI:${_uri}\n")
 	rr_openssl(req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes
 		-keyout "${_tls}/server.key" -out "${_ca}/server.csr"
-		-subj "/CN=rr node ${RR_KEYS_NODE_ID}")
+		-subj "/CN=rr node ${RR_KEYS_NODE_HOST}")
 	file(CHMOD "${_tls}/server.key" PERMISSIONS OWNER_READ OWNER_WRITE)
 	rr_openssl(x509 -req -in "${_ca}/server.csr" -CA "${_tls}/nodes-ca.pem"
 		-CAkey "${_ca}/nodes-ca.key" -CAcreateserial -out "${_tls}/server.pem"
 		-days "${RR_KEYS_DAYS}" -extfile "${_ext}")
 	file(REMOVE "${_ext}" "${_ca}/server.csr")
-	message(STATUS "Created ${_tls}/server.pem for node ${RR_KEYS_NODE_ID}")
+	message(STATUS "Created ${_tls}/server.pem for ${_uri}; rr_certgen node makes one for "
+		"another address")
 endif()

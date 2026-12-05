@@ -78,8 +78,9 @@ your build links without it.
 | `-DRR_BENCH=ON` | OFF | Build `rr_bench` and the counters it reads. For developers. |
 | `-DRR_SANITIZE=ON` | OFF | Build with ASan and UBSan. |
 | `-DRR_INSTALL_KEYS=ON\|OFF` | ON | Make a KEK, two CAs and a node certificate on install. |
-| `-DRR_KEYS_NODE_ID=<n>` | 1 | Node id in the certificate made on install. |
-| `-DRR_KEYS_ID_PREFIX=<uri>` | `spiffe://example.org/rr/node/` | Node certificate URI prefix. |
+| `-DRR_KEYS_NODE_HOST=<host>` | `localhost` | Host that peers dial, in the node certificate made on install. |
+| `-DRR_KEYS_NODE_PORT=<n>` | 7443 | Node port in that certificate. Match `listen_port`. |
+| `-DRR_KEYS_DOMAIN=<domain>` | `example.org` | Trust domain of that certificate: `spiffe://<domain>/node/<host>:<port>`. |
 | `-DRR_KEYS_DAYS=<n>` | 365 | Certificate validity in days. |
 | `-DRR_INSTALL_{BIN,SBIN,SYSCONF,LIB,INCLUDE,DATA,LOG,RUN,EXT}DIR=<dir>` | see below | Folder inside the prefix. |
 
@@ -180,10 +181,11 @@ Each node needs its own `rr.conf`, data directory and certificate.
 1. Pick a unique `node_id` for each node in `[cluster]`.
 2. List the other voting nodes in `peers`, as `id=host:port`. Example for node 1:
    `peers = 2=node2.example.com:7443,3=node3.example.com:7443`.
-3. Give each node a certificate from the node CA with the URI SAN `peer_id_prefix` + its node id.
-   Example: `spiffe://example.org/rr/node/2`. All nodes must trust the same `peer_tls_ca`.
-   `cmake --install` makes only one node certificate (`-DRR_KEYS_NODE_ID`). A tool for more is not
-   built yet.
+3. Give each node a certificate from the node CA whose URI SAN is its address:
+   `spiffe://example.org/node/node2.example.com:7443`. All nodes must trust the same `peer_tls_ca`.
+   `cmake --install` makes one, for `-DRR_KEYS_NODE_HOST` and `-DRR_KEYS_NODE_PORT`
+   (default `localhost:7443`). Make the others with `rr_certgen node --host HOST --port PORT
+   --domain DOMAIN`.
 4. Start all nodes. They elect a leader. A write (publish) sent to a follower gets `REDIRECT` to the leader.
 
 To add a node to a running group, set `non_voting = true` on it. The leader adds it and promotes it
