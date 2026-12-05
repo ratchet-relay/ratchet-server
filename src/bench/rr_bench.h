@@ -213,7 +213,7 @@ typedef struct bench_run {
 	const char *command;
 	int argc; /* the options of the command, without its name */
 	char *const *argv;
-	const bench_profile_t *profile; /* NULL without one. Its lines follow argv in the record */
+	const bench_profile_t *profile; /* NULL without one. Its lines come before argv in the record */
 	bool durable;                   /* false when the run skipped syncs */
 	const bench_budget_t *budgets;
 	size_t budget_count;

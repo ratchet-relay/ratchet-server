@@ -45,7 +45,7 @@ endif()
 set_source_files_properties(rr_bench_record.c PROPERTIES COMPILE_DEFINITIONS
 	"RR_BENCH_VERSION=\"${PROJECT_VERSION}\";RR_BENCH_GIT=\"${RR_BENCH_GIT}\";RR_BENCH_GIT_DIRTY=${RR_BENCH_GIT_DIRTY};RR_BENCH_COMPILER=\"${CMAKE_C_COMPILER_ID} ${CMAKE_C_COMPILER_VERSION}\";RR_BENCH_BUILD_TYPE=\"${CMAKE_BUILD_TYPE}\";RR_BENCH_SANITIZERS=${RR_BENCH_SANITIZERS}")
 
-add_executable(rr_bench rr_bench.c rr_bench_cli.c rr_bench_make_fixture.c)
+add_executable(rr_bench rr_bench.c rr_bench_cli.c)
 target_include_directories(rr_bench PRIVATE ${PROJECT_SOURCE_DIR}/src/cli)
 target_link_libraries(rr_bench PRIVATE rr_bench_fixture rr_cli_common)
 

@@ -20,6 +20,8 @@
 #define WORK "test_profile.work"
 #define FIXTURE "test_profile.fx"
 #define RECORD "test_profile.json"
+#define OLD_RECORD "test_profile_old.json"
+#define NEW_RECORD "test_profile_new.json"
 #define ERR "test_profile.err"
 
 static bench_profile_t p;
@@ -206,7 +208,10 @@ static int test_keys_limit(void)
 	return 0;
 }
 
-static int commit_with(const char *text, char **argv, int argc)
+typedef int (*command_fn)(int argc, char **argv);
+
+/* Write the profile, clear the work folder and run the command. */
+static int run_with(command_fn fn, const char *text, char **argv, int argc)
 {
 	if (write_profile(text, strlen(text)) != 0) {
 		return -1;
@@ -214,11 +219,16 @@ static int commit_with(const char *text, char **argv, int argc)
 
 	clean();
 	optind = 1;
-	return bench_commit(argc, argv);
+	return fn(argc, argv);
 }
 
-/* Run commit with stderr in ERR. Returns 1 when the exit is usage and stderr holds want. */
-static int commit_says(const char *text, char **argv, int argc, const char *want)
+static int commit_with(const char *text, char **argv, int argc)
+{
+	return run_with(bench_commit, text, argv, argc);
+}
+
+/* Run the command with stderr in ERR. Returns 1 when the exit is usage and stderr holds want. */
+static int says(command_fn fn, const char *text, char **argv, int argc, const char *want)
 {
 	char buf[1024];
 	int saved = dup(fileno(stderr));
@@ -229,7 +239,7 @@ static int commit_says(const char *text, char **argv, int argc, const char *want
 		return 0;
 	}
 
-	int code = commit_with(text, argv, argc);
+	int code = run_with(fn, text, argv, argc);
 
 	fflush(stderr);
 	dup2(saved, fileno(stderr));
@@ -263,8 +273,9 @@ static int test_commit(void)
 	CHECK(commit_with(good, plain, 2) == BENCH_EXIT_BUDGET);
 	CHECK(record_has("\"messages\": 300, \"transactions\": 3,"));
 	CHECK(record_has("\"durable\": false"));
-	CHECK(record_has("\"args\": \"--profile=" PROFILE " --dir=" WORK " --count=300 --fsync=off "
-	                 "--output=" RECORD " --budget=syncs-per-msg=0 --budget=writes-per-msg=0\""));
+	CHECK(record_has("\"args\": \"--dir=" WORK " --count=300 --fsync=off --output=" RECORD
+	                 " --budget=syncs-per-msg=0 --budget=writes-per-msg=0 --profile=" PROFILE
+	                 "\""));
 
 	/* A flag wins over the profile, and a budget flag replaces the budget of the profile. */
 	char *over[] = {"commit", "--count=100", "-P", PROFILE, "--budget=writes-per-msg=1", NULL};
@@ -273,6 +284,8 @@ static int test_commit(void)
 	CHECK(record_has("\"messages\": 100, \"transactions\": 1,"));
 	CHECK(record_has("{\"key\": \"writes-per-msg\", \"limit\": \"1\""));
 	CHECK(record_has("{\"key\": \"syncs-per-msg\", \"limit\": \"0\""));
+	CHECK(record_has("--budget=writes-per-msg=0 --count=100 -P " PROFILE
+	                 " --budget=writes-per-msg=1\""));
 
 	char attached[] = "-P" PROFILE;
 	char *twice[] = {"commit", attached, "--budget=writes-per-msg=1", "--budget=writes-per-msg=2",
@@ -285,13 +298,14 @@ static int test_commit(void)
 
 	CHECK(commit_with(good, two_profiles, 4) == CLI_EXIT_USAGE);
 
-	CHECK(commit_says("[commit]\n\nmessage_size = 9MB\n", plain, 2,
-	                  "rr_bench: bad value in " PROFILE " line 3 (message_size = 9MB)\n"));
-	CHECK(commit_says("[commit]\nfoo = 1\n", plain, 2, "unknown key in " PROFILE " line 2"));
-	CHECK(commit_says("[commit]\nprofile = x.ini\n", plain, 2, "key not allowed in a profile"));
-	CHECK(commit_says("[commit]\nhelp = 1\n", plain, 2, "key not allowed in a profile"));
-	CHECK(commit_says("[commit]\nversion = 1\n", plain, 2, "key not allowed in a profile"));
-	CHECK(commit_says("[commit]\nfixture = x\n", plain, 2, "unknown key"));
+	CHECK(says(bench_commit, "[commit]\n\nmessage_size = 9MB\n", plain, 2,
+	           "rr_bench: bad value in " PROFILE " line 3 (message_size = 9MB)\n"));
+	CHECK(says(bench_commit, "[commit]\nfoo = 1\n", plain, 2, "unknown key in " PROFILE " line 2"));
+	CHECK(says(bench_commit, "[commit]\nprofile = x.ini\n", plain, 2,
+	           "key not allowed in a profile"));
+	CHECK(says(bench_commit, "[commit]\nhelp = 1\n", plain, 2, "key not allowed in a profile"));
+	CHECK(says(bench_commit, "[commit]\nversion = 1\n", plain, 2, "key not allowed in a profile"));
+	CHECK(says(bench_commit, "[commit]\nfixture = x\n", plain, 2, "unknown key"));
 	CHECK(commit_with("[commit]\n[budgets]\nelapsed_per_msg = 1\n", plain, 2) == CLI_EXIT_USAGE);
 	CHECK(commit_with("[apply]\n", plain, 2) == CLI_EXIT_USAGE);
 
@@ -344,6 +358,96 @@ static int test_apply(void)
 	return 0;
 }
 
+static int fixture_field(const char *dir, bench_manifest_t *m)
+{
+	return bench_manifest_load(dir, m) == RR_OK ? 0 : -1;
+}
+
+static int test_make_fixture(void)
+{
+	const char *good = "[make_fixture]\n"
+	                   "dir = " FIXTURE "\n"
+	                   "data_size = 100KB\n"
+	                   "message_size = 1000\n"
+	                   "partitions = 3\n"
+	                   "seed = 7\n"
+	                   "batch = 50\n"
+	                   "encryption = off\n";
+	char *plain[] = {"make-fixture", "-P", PROFILE, NULL};
+	bench_manifest_t m;
+
+	rm_dir(FIXTURE);
+	CHECK(run_with(bench_make_fixture, good, plain, 3) == CLI_EXIT_OK);
+	CHECK(fixture_field(FIXTURE, &m) == 0);
+	CHECK(m.f.partitions == 3 && m.f.seed == 7 && m.f.batch == 50 && !m.f.encryption);
+	CHECK(m.f.message_bytes == 1000 && m.messages == 102);
+
+	/* A flag wins over the profile. */
+	char *over[] = {"make-fixture", "--partitions=2", "--profile=" PROFILE, NULL};
+
+	rm_dir(FIXTURE);
+	CHECK(run_with(bench_make_fixture, good, over, 3) == CLI_EXIT_OK);
+	CHECK(fixture_field(FIXTURE, &m) == 0 && m.f.partitions == 2 && m.f.seed == 7);
+	rm_dir(FIXTURE);
+
+	CHECK(says(bench_make_fixture, "[make_fixture]\n[budgets]\nallocs_per_msg = 0\n", plain, 3,
+	           "section not allowed for this command in " PROFILE " line 2 (budgets)"));
+	CHECK(says(bench_make_fixture, "[make_fixture]\npartitions = x\n", plain, 3,
+	           "bad value in " PROFILE " line 2 (partitions = x)"));
+	CHECK(says(bench_make_fixture, "[make_fixture]\noutput = x.json\n", plain, 3,
+	           "unknown key in " PROFILE " line 2 (output = x.json)"));
+	CHECK(says(bench_make_fixture, "[commit]\n", plain, 3, "section of another command"));
+	CHECK(run_with(bench_make_fixture, "[make_fixture]\ndir = " FIXTURE "\npartitions = 0\n", plain,
+	               3) == CLI_EXIT_USAGE);
+	rm_dir(FIXTURE);
+	return 0;
+}
+
+/* Two commit records: the second writes twice the bytes per message. */
+static int make_records(void)
+{
+	char *old_run[] = {"commit",      "--dir=" WORK,          "--count=100",
+	                   "--fsync=off", "--output=" OLD_RECORD, NULL};
+	char *new_run[] = {"commit",      "--dir=" WORK,        "--count=100",
+	                   "--fsync=off", "--message-size=2KB", "--output=" NEW_RECORD,
+	                   NULL};
+
+	CHECK(commit_with("[commit]\n", old_run, 5) == CLI_EXIT_OK);
+	CHECK(commit_with("[commit]\n", new_run, 6) == CLI_EXIT_OK);
+	clean();
+	return 0;
+}
+
+static int test_compare(void)
+{
+	char *plain[] = {"compare", "-P", PROFILE, OLD_RECORD, NEW_RECORD, NULL};
+	const char *rise = "[compare]\nmetric = write-bytes\nthreshold = 0\n";
+
+	CHECK(make_records() == 0);
+	CHECK(run_with(bench_compare, rise, plain, 5) == BENCH_EXIT_BUDGET);
+
+	/* Flags win over the profile: a wider threshold, or another metric. */
+	char *wide[] = {"compare", "--threshold=500", "-P", PROFILE, OLD_RECORD, NEW_RECORD, NULL};
+	char *syncs[] = {"compare", "-P", PROFILE, "--metric=syncs", OLD_RECORD, NEW_RECORD, NULL};
+
+	CHECK(run_with(bench_compare, rise, wide, 6) == CLI_EXIT_OK);
+	CHECK(run_with(bench_compare, rise, syncs, 6) == CLI_EXIT_OK);
+
+	CHECK(says(bench_compare, "[compare]\nmetric = nosuch\n", plain, 5,
+	           "bad value in " PROFILE " line 2 (metric = nosuch)"));
+	CHECK(says(bench_compare, "[compare]\n[budgets]\nsyncs_per_msg = 0\n", plain, 5,
+	           "section not allowed for this command"));
+	CHECK(says(bench_compare, "[compare]\noutput = x\n", plain, 5, "unknown key"));
+	CHECK(says(bench_compare, "[apply]\n", plain, 5, "section of another command"));
+
+	char *missing[] = {"compare", "-P", PROFILE, OLD_RECORD, NULL};
+
+	CHECK(run_with(bench_compare, rise, missing, 4) == CLI_EXIT_USAGE);
+	rr_file_unlink(OLD_RECORD);
+	rr_file_unlink(NEW_RECORD);
+	return 0;
+}
+
 int main(void)
 {
 	rr_log_set_level(RR_LOG_ERROR);
@@ -354,6 +458,8 @@ int main(void)
 	CHECK(test_keys_limit() == 0);
 	CHECK(test_commit() == 0);
 	CHECK(test_apply() == 0);
+	CHECK(test_make_fixture() == 0);
+	CHECK(test_compare() == 0);
 	rr_file_unlink(PROFILE);
 	return 0;
 }

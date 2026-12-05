@@ -13,7 +13,10 @@ enum {
 	OPT_FSYNC,
 	OPT_BUDGET,
 	OPT_METRIC,
-	OPT_THRESHOLD
+	OPT_THRESHOLD,
+	OPT_DATA_SIZE,
+	OPT_PARTITIONS,
+	OPT_SEGMENT_SIZE
 };
 
 /* The options that every measured command takes. */
@@ -113,6 +116,32 @@ static int finish(const char *title, const char *command, int argc, char **argv,
 	return pass ? CLI_EXIT_OK : BENCH_EXIT_BUDGET;
 }
 
+static void fixture_usage(FILE *out)
+{
+	fprintf(out, "usage: rr_bench make-fixture --dir=PATH [options]\n"
+	             "\n"
+	             "Builds a data folder with one topic for the other benchmarks. The same seed\n"
+	             "gives the same messages.\n"
+	             "\n"
+	             "  -P, --profile=FILE       read options from an INI profile; a flag\n"
+	             "                           overrides a key of it\n"
+	             "  -d, --dir=PATH           folder to make. It must be missing or empty\n"
+	             "      --data-size=SIZE     message values in all (default 1GB)\n"
+	             "  -z, --message-size=SIZE  value of each message, at most 8MB (default 1KB)\n"
+	             "      --partitions=N       partitions of the topic, at most 64 (default 2)\n"
+	             "      --segment-size=SIZE  segment size, at least 16MB (default 1GB)\n"
+	             "      --batch=N            messages per transaction, fewer when they pass\n"
+	             "                           16MB, at most 10000 (default 100)\n"
+	             "  -S, --seed=N             seed of the messages (default 1)\n"
+	             "      --encryption=on|off  encrypt the files (default on)\n"
+	             "  -h, --help               show this help\n"
+	             "  -v, --version            show the version\n"
+	             "\n"
+	             "A profile is an INI file with one [make_fixture] section of long option\n"
+	             "names, - written as _ (data_size = 64MB). Lines of at most 256 bytes, at\n"
+	             "most 16 KB in all.\n");
+}
+
 static void commit_usage(FILE *out)
 {
 	fprintf(out, "usage: rr_bench commit --dir=PATH [options]\n"
@@ -191,8 +220,13 @@ static void compare_usage(FILE *out)
 	             "      --threshold=PCT      fail with exit 4 when a metric per message rises\n"
 	             "                           by more than PCT percent, up to 2 decimals. Any\n"
 	             "                           rise from 0 fails. Timings vary between runs\n"
+	             "  -P, --profile=FILE       read options from an INI profile; a flag\n"
+	             "                           overrides a key of it\n"
 	             "  -h, --help               show this help\n"
-	             "  -v, --version            show the version\n");
+	             "  -v, --version            show the version\n"
+	             "\n"
+	             "A profile is an INI file with one [compare] section of long option names\n"
+	             "(metric = allocs,syncs). Lines of at most 256 bytes, at most 16 KB in all.\n");
 }
 
 static int on_off(const char *arg, bool *out)
@@ -242,6 +276,35 @@ static int take_commit(bench_commit_t *c, int code, const char *arg)
 	}
 }
 
+static int take_fixture(void *opts, int code, const char *arg, bool from_profile)
+{
+	bench_fixture_t *f = opts;
+
+	RR_UNUSED(from_profile);
+
+	switch (code) {
+		case 'd':
+			f->dir = arg;
+			return arg[0] == '\0' ? -1 : 0;
+		case 'S':
+			return cli_parse_u64(arg, &f->seed);
+		case 'z':
+			return take_u32(cli_parse_size, arg, &f->message_bytes);
+		case OPT_DATA_SIZE:
+			return cli_parse_size(arg, &f->data_bytes);
+		case OPT_PARTITIONS:
+			return take_u32(cli_parse_u64, arg, &f->partitions);
+		case OPT_SEGMENT_SIZE:
+			return cli_parse_size(arg, &f->segment_bytes);
+		case OPT_BATCH:
+			return take_u32(cli_parse_u64, arg, &f->batch);
+		case OPT_ENCRYPTION:
+			return on_off(arg, &f->encryption);
+		default:
+			return -1;
+	}
+}
+
 static int take_apply(bench_apply_t *a, int code, const char *arg)
 {
 	switch (code) {
@@ -262,7 +325,7 @@ typedef int (*take_fn)(void *opts, int code, const char *arg, bool from_profile)
 
 /* What parse needs to know of a subcommand. */
 typedef struct command {
-	const char *section; /* of its profile, NULL when it takes none */
+	const char *section; /* of its profile */
 	bool budgets;        /* its profile may have [budgets] */
 	const char *shorts;
 	const struct option *longopts;
@@ -364,22 +427,20 @@ static int parse(const command_t *cmd, int argc, char **argv, void *opts,
 		return CLI_EXIT_USAGE;
 	}
 
-	if (cmd->section != NULL) {
-		const char *path = NULL;
+	const char *path = NULL;
 
-		if (find_profile(argc, argv, cmd, &path) != 0) {
-			fprintf(stderr, "rr_bench: --profile is given more than once\n");
-			return CLI_EXIT_USAGE;
-		}
-
-		code = path != NULL ? apply_profile(cmd, path, opts) : -1;
-
-		if (code >= 0) {
-			return code;
-		}
-
-		*used = path != NULL ? &profile : NULL;
+	if (find_profile(argc, argv, cmd, &path) != 0) {
+		fprintf(stderr, "rr_bench: --profile is given more than once\n");
+		return CLI_EXIT_USAGE;
 	}
+
+	code = path != NULL ? apply_profile(cmd, path, opts) : -1;
+
+	if (code >= 0) {
+		return code;
+	}
+
+	*used = path != NULL ? &profile : NULL;
 
 	optind = 0;
 
@@ -451,6 +512,53 @@ static int take_compare(void *opts, int code, const char *arg, bool from_profile
 	}
 
 	return -1;
+}
+
+int bench_make_fixture(int argc, char **argv)
+{
+	static const struct option longopts[] = {
+	    {"help", no_argument, NULL, 'h'},
+	    {"version", no_argument, NULL, CLI_OPT_VERSION},
+	    {"profile", required_argument, NULL, 'P'},
+	    {"dir", required_argument, NULL, 'd'},
+	    {"seed", required_argument, NULL, 'S'},
+	    {"message-size", required_argument, NULL, 'z'},
+	    {"data-size", required_argument, NULL, OPT_DATA_SIZE},
+	    {"partitions", required_argument, NULL, OPT_PARTITIONS},
+	    {"segment-size", required_argument, NULL, OPT_SEGMENT_SIZE},
+	    {"batch", required_argument, NULL, OPT_BATCH},
+	    {"encryption", required_argument, NULL, OPT_ENCRYPTION},
+	    {NULL, 0, NULL, 0}};
+	static const command_t cmd = {"make_fixture", false,        "P:d:S:z:", longopts,
+	                              fixture_usage,  take_fixture, 0};
+	const bench_profile_t *unused = NULL;
+	bench_fixture_t f;
+
+	bench_fixture_defaults(&f);
+
+	int code = parse(&cmd, argc, argv, &f, &unused);
+
+	if (code >= 0) {
+		return code;
+	}
+
+	if (f.dir == NULL) {
+		fixture_usage(stderr);
+		return CLI_EXIT_USAGE;
+	}
+
+	if (bench_fixture_check(&f) != RR_OK) {
+		return CLI_EXIT_USAGE;
+	}
+
+	rr_log_set_level(RR_LOG_ERROR);
+
+	if (bench_fixture_build(&f) != RR_OK) {
+		return CLI_EXIT_FAIL;
+	}
+
+	printf("%s: %" PRIu64 " messages\n", f.dir, bench_fixture_messages(&f));
+	return CLI_EXIT_OK;
 }
 
 int bench_commit(int argc, char **argv)
@@ -559,6 +667,7 @@ int bench_compare(int argc, char **argv)
 {
 	static const struct option longopts[] = {{"help", no_argument, NULL, 'h'},
 	                                         {"version", no_argument, NULL, CLI_OPT_VERSION},
+	                                         {"profile", required_argument, NULL, 'P'},
 	                                         {"metric", required_argument, NULL, OPT_METRIC},
 	                                         {"threshold", required_argument, NULL, OPT_THRESHOLD},
 	                                         {NULL, 0, NULL, 0}};
@@ -572,7 +681,7 @@ int bench_compare(int argc, char **argv)
 		o.sel[m] = true;
 	}
 
-	static const command_t cmd = {NULL, false, "", longopts, compare_usage, take_compare, 2};
+	static const command_t cmd = {"compare", false, "P:", longopts, compare_usage, take_compare, 2};
 	const bench_profile_t *unused = NULL;
 	int code = parse(&cmd, argc, argv, &o, &unused);
 
