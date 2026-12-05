@@ -36,6 +36,11 @@ void rr_server_test_cut_group(rr_server_t *srv, uint32_t group_id, bool cut)
 	atomic_store(&srv->test_cut, cut ? group_id + 1u : 0u);
 }
 
+void rr_server_test_close_group(rr_server_t *srv, uint32_t group_id)
+{
+	atomic_store(&srv->test_close, group_id);
+}
+
 static rr_status_t fill_copy(void *ctx, uint8_t *out, size_t len)
 {
 	memcpy(out, *(const uint8_t *const *) ctx, len);

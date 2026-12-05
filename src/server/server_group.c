@@ -5,6 +5,7 @@
 #include "ratchet/core/mem.h"
 #include "ratchet/platform/clock.h"
 #include "ratchet/platform/dir.h"
+#include "server_client_internal.h"
 #include "server_snapshot_internal.h"
 #include "server_state_internal.h"
 
@@ -105,11 +106,13 @@ rr_status_t rr_server_group_found(struct rr_server *srv, uint32_t id, uint64_t i
 	return st;
 }
 
-/* Close a group that did not start. */
+/* Free everything that a group holds. Its files stay. */
 static void discard(rr_server_group_t *g)
 {
 	rr_srvlease_destroy(g);
 	rr_srvcur_destroy(g);
+	rr_srvsnap_release(g);
+	rr_srvsnap_recv_drop(g);
 
 	if (g->flusher != NULL) {
 		rr_flusher_stop(g->flusher);
@@ -120,6 +123,29 @@ static void discard(rr_server_group_t *g)
 	rr_server_close_segments(g);
 	rr_txlog_close(g->log);
 	rr_free(g);
+}
+
+rr_status_t rr_server_group_close(rr_server_group_t *g)
+{
+	struct rr_server *srv = g->srv;
+	rr_server_group_t **link = &srv->groups;
+	uint32_t id = g->id;
+
+	if (g == &srv->data || g == &srv->cluster) {
+		return RR_ERR_INVALID;
+	}
+
+	while (*link != g) {
+		link = &(*link)->next;
+	}
+
+	*link = g->next;
+	rr_srvsub_close_group(g);
+	rr_srvtxn_close_group(g);
+	discard(g);
+	rr_server_ext_refresh(srv);
+	RR_LOG_INFO("group closed (group = %u)", (unsigned) id);
+	return RR_OK;
 }
 
 static rr_status_t open_group(struct rr_server *srv, uint32_t id)
@@ -181,6 +207,15 @@ rr_status_t rr_server_group_open_all(struct rr_server *srv)
 rr_status_t rr_server_group_tick(struct rr_server *srv)
 {
 	uint64_t now = 0;
+
+#ifdef RR_TEST_HOOKS
+	rr_server_group_t *closing =
+	    rr_server_group_find_data(srv, atomic_exchange(&srv->test_close, 0));
+
+	if (closing != NULL && rr_server_group_close(closing) != RR_OK) {
+		RR_LOG_WARN("a group was not closed (group = %u)", (unsigned) closing->id);
+	}
+#endif
 
 	if (srv->group_retry_us != 0 &&
 	    (rr_clock_monotonic_us(&now) != RR_OK || now < srv->group_retry_us)) {

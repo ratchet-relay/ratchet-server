@@ -10,6 +10,7 @@
 #include "ratchet/format/txn_payload.h"
 #include "ratchet/txn/apply.h"
 #include "ratchet/txn/idset.h"
+#include "ratchet/txn/topic_marks.h"
 
 typedef struct apply_part {
 	rr_segment_t *seg;
@@ -20,8 +21,7 @@ typedef struct apply_topic {
 	uint32_t id;
 	uint32_t part_count;
 	uint64_t next_seq;
-	_Atomic uint64_t *visible;   /* next_seq as of the last finished entry. Other threads read it */
-	_Atomic uint64_t *first_seq; /* messages below it are gone. The apply thread writes it */
+	rr_topic_marks_t *marks; /* visible is next_seq as of the last finished entry */
 	apply_part_t *parts;
 	rr_idset_t *ids;       /* the ids of the messages of the open files, and the reservations */
 	rr_idindex_t **sealed; /* the index of each sealed file in the window, oldest first */
@@ -76,8 +76,6 @@ struct rr_apply {
 	_Atomic int ext_state; /* rr_apply_ext_state_t. The apply thread writes it */
 	apply_topic_t *topics; /* sorted by id */
 	size_t topic_count;
-	_Atomic uint64_t **retired; /* atomics of dropped topics, freed at destroy */
-	size_t retired_count;
 	uint32_t topic_id_hwm;   /* the highest topic id ever added, never lowered */
 	uint64_t topics_epoch;   /* counts the changes of the topic definitions */
 	rr_meta_group_t *groups; /* sorted by id */

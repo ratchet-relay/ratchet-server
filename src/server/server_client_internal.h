@@ -298,6 +298,12 @@ void rr_srvsub_close_all(struct rr_server *srv);
  */
 size_t rr_srvsub_drop_topic(struct rr_server *srv, uint32_t topic_id);
 
+/*
+ * Raft thread: the group is closing. End its subscriptions with TOPIC_DELETED and answer a waiting
+ * SEEK of it BUSY.
+ */
+void rr_srvsub_close_group(rr_server_group_t *g);
+
 /* Raft thread: how many open transactions have a staged message for the topic. */
 size_t rr_srvtxn_count_topic(const struct rr_server *srv, uint32_t topic_id);
 
@@ -314,6 +320,12 @@ void rr_srvtxn_handle(struct rr_server *srv, client_req_t *req);
 /* Raft thread, every tick: answer the commits that are applied or late, and drop late transactions.
  */
 void rr_srvtxn_tick(struct rr_server *srv);
+
+/*
+ * Raft thread: the group is closing. Answer its waiting commits BUSY and abort its transactions.
+ * The next request on one answers TXN_ABORTED.
+ */
+void rr_srvtxn_close_group(rr_server_group_t *g);
 
 /* Raft thread: answer every waiting commit BUSY and free every open transaction. */
 void rr_srvtxn_close(struct rr_server *srv);

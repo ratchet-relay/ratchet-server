@@ -169,6 +169,18 @@ void rr_srvsub_reconcile(rr_server_group_t *g)
 	}
 }
 
+static void free_sub(struct rr_server *srv, rr_sub_t **link)
+{
+	rr_sub_t *s = *link;
+
+	list_lock(srv);
+	*link = s->next;
+	srv->sub_count--;
+	list_unlock(srv);
+	rr_delivery_release(s->delivery);
+	rr_free(s);
+}
+
 static void unlink_sub(struct rr_server *srv, rr_sub_t **link)
 {
 	rr_sub_t *s = *link;
@@ -185,12 +197,7 @@ static void unlink_sub(struct rr_server *srv, rr_sub_t **link)
 		            (unsigned) s->topic_id);
 	}
 
-	list_lock(srv);
-	*link = s->next;
-	srv->sub_count--;
-	list_unlock(srv);
-	rr_delivery_release(s->delivery);
-	rr_free(s);
+	free_sub(srv, link);
 }
 
 void rr_srvsub_close_session(struct rr_server *srv, uint64_t session_id)
@@ -228,15 +235,32 @@ size_t rr_srvsub_drop_topic(struct rr_server *srv, uint32_t topic_id)
 void rr_srvsub_close_all(struct rr_server *srv)
 {
 	while (srv->subs != NULL) {
-		rr_sub_t *s = srv->subs;
-
-		list_lock(srv);
-		srv->subs = s->next;
-		srv->sub_count--;
-		list_unlock(srv);
-		rr_delivery_release(s->delivery);
-		rr_free(s);
+		free_sub(srv, &srv->subs);
 	}
+}
+
+void rr_srvsub_close_group(rr_server_group_t *g)
+{
+	struct rr_server *srv = g->srv;
+	client_req_t *req = srv->cl_pending;
+	rr_sub_t **link = &srv->subs;
+
+	if (req != NULL && req->type == RR_NET_FRAME_SEEK && req->group == g) {
+		srv->cl_pending = NULL;
+		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_BUSY);
+		rr_srvcl_complete(srv, req);
+	}
+
+	while (*link != NULL) {
+		if ((*link)->group == g) {
+			rr_delivery_end((*link)->delivery, RR_NET_ERR_TOPIC_DELETED);
+			free_sub(srv, link);
+		} else {
+			link = &(*link)->next;
+		}
+	}
+
+	srv->feed_wake = true;
 }
 
 /* The first sequence that is left in the topic. */
@@ -281,9 +305,9 @@ static rr_status_t make_delivery(rr_server_group_t *g, uint32_t topic_id, const 
                                  rr_delivery_t **out)
 {
 	rr_topic_def_t def;
-	const _Atomic uint64_t *visible = rr_apply_topic_visible(g->replay.apply, topic_id);
+	rr_topic_marks_t *marks = rr_apply_topic_marks(g->replay.apply, topic_id);
 
-	if (visible == NULL || rr_apply_topic_def(g->replay.apply, topic_id, &def) != RR_OK ||
+	if (marks == NULL || rr_apply_topic_def(g->replay.apply, topic_id, &def) != RR_OK ||
 	    def.partition_count > RR_TOPIC_PARTITIONS_MAX || (def.encrypted && !g->srv->has_kek)) {
 		return RR_ERR_NOT_FOUND;
 	}
@@ -304,8 +328,7 @@ static rr_status_t make_delivery(rr_server_group_t *g, uint32_t topic_id, const 
 	cfg.part_count = def.partition_count;
 	cfg.dir = dir;
 	cfg.kek = def.encrypted ? g->srv->kek : NULL;
-	cfg.visible = visible;
-	cfg.first = rr_apply_topic_first(g->replay.apply, topic_id);
+	cfg.marks = marks;
 	return rr_delivery_create(&cfg, out);
 }
 

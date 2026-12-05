@@ -28,6 +28,7 @@ add_library(rr_txn STATIC
 	lease_table.c
 	replay_run.c
 	standby_list.c
-	stamp.c)
+	stamp.c
+	topic_marks.c)
 
 target_link_libraries(rr_txn PUBLIC rr_core rr_platform rr_format rr_storage rr_abi)

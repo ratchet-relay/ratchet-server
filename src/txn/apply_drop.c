@@ -5,21 +5,6 @@
 #include "ratchet/format/drop_payload.h"
 #include "txn_apply_internal.h"
 
-static rr_status_t retire(rr_apply_t *a, const apply_topic_t *t)
-{
-	_Atomic uint64_t **r =
-	    rr_realloc(RR_MEM_TXN, a->retired, (a->retired_count + 2) * sizeof(*a->retired));
-
-	if (r == NULL) {
-		return RR_ERR_NOMEM;
-	}
-
-	r[a->retired_count++] = t->visible;
-	r[a->retired_count++] = t->first_seq;
-	a->retired = r;
-	return RR_OK;
-}
-
 rr_status_t rr_apply_drop_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 {
 	rr_drop_t d;
@@ -38,12 +23,8 @@ rr_status_t rr_apply_drop_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 	}
 
 	apply_topic_t gone = a->topics[ti];
-	rr_status_t st = retire(a, &gone);
 	size_t aborted = 0;
-
-	if (st == RR_OK) {
-		st = rr_apply_prepared_abort_topic(a, d.topic_id, a->last_commit_ts_us, &aborted);
-	}
+	rr_status_t st = rr_apply_prepared_abort_topic(a, d.topic_id, a->last_commit_ts_us, &aborted);
 
 	if (st != RR_OK) {
 		return st;
@@ -73,6 +54,7 @@ rr_status_t rr_apply_drop_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 	}
 
 	rr_free(gone.parts);
+	rr_topic_marks_release(gone.marks);
 	rr_idset_destroy(gone.ids);
 	rr_apply_topic_free_sealed(&gone);
 

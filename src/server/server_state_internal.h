@@ -224,7 +224,8 @@ struct rr_server {
 	bool joiner_mode;     /* started with no saved member list and bootstrap = false */
 	bool fresh_sent;      /* the HELLO of this node says it has applied nothing */
 #ifdef RR_TEST_HOOKS
-	_Atomic uint32_t test_cut; /* group id + 1 whose consensus frames are dropped, 0 for none */
+	_Atomic uint32_t test_cut;   /* group id + 1 whose consensus frames are dropped, 0 for none */
+	_Atomic uint32_t test_close; /* the data group to close at the next tick, 0 for none */
 #endif
 	bool forming; /* Raft thread: clustered with no member list, waits for FOUND_COMMIT */
 	rr_net_found_prepare_t *found_hold; /* Raft thread: the list of FOUND_PREPARE, or NULL */
@@ -299,8 +300,16 @@ struct rr_server {
 /* Set the id and the folders of a zeroed data group. Opens nothing. */
 void rr_server_group_init(struct rr_server *srv, rr_server_group_t *g, uint32_t id);
 
-/* Add a data group to the end of srv->groups. It stays at its address while the server lives. */
+/* Add a data group to the end of srv->groups. It stays at its address until it is closed. */
 void rr_server_group_link(struct rr_server *srv, rr_server_group_t *g);
+
+/*
+ * Close one running data group and free it. Its files stay. Requests that wait for an entry of it
+ * are answered BUSY, its transactions are aborted and its subscriptions end with TOPIC_DELETED.
+ * RR_ERR_INVALID for the default group and the cluster group. Raft thread, not from inside
+ * consensus or a walk of srv->groups.
+ */
+rr_status_t rr_server_group_close(rr_server_group_t *g);
 
 /* Free the groups that rr_server_group_open_all made. Call when everything in them is closed. */
 void rr_server_group_free_all(struct rr_server *srv);
@@ -758,6 +767,9 @@ void rr_srvext_role_tick(struct rr_server *srv);
 void rr_server_ext_state_cb(void *ctx, rr_apply_ext_state_t state, const char *ext,
                             uint32_t topic_id);
 void rr_server_ext_sync(rr_server_group_t *g);
+
+/* Raft thread. Work out the extension health of this node again, after a group was closed. */
+void rr_server_ext_refresh(struct rr_server *srv);
 void rr_srvext_state_tick(struct rr_server *srv);
 
 /* server_health.c. tick is for the Raft thread, stale for any thread. */

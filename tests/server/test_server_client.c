@@ -4244,6 +4244,120 @@ static int test_second_group(void)
 	return 0;
 }
 
+/* Subscribe on a node that does not lead the group, with a live delivery. */
+static int consume_group(rrt_client_t *c, const char *topic, uint32_t *sub, delivered_t *d)
+{
+	reply_t r = {0};
+
+	/* This node may not have applied the topic or the grant yet. */
+	for (int t = 0; t < 600 && r.type != RR_NET_FRAME_SUBSCRIBE_OK; t++) {
+		CHECK(subscribe(c, 50, RR_NET_SUB_MESSAGE, RR_NET_START_RESUME, 1, "s", topic, &r) == 0);
+		sleep_ms(r.type == RR_NET_FRAME_SUBSCRIBE_OK ? 0 : 50);
+	}
+
+	CHECK(is_subscribe_ok(&r, 50, 1, sub));
+	CHECK(recv_delivered(c, d) == 0 && d->seq[0] == 1);
+	return 0;
+}
+
+/* A running group is closed under a consumer, an open transaction and a waiting commit and SEEK. */
+static int test_close_group(void)
+{
+	rrt_client_t cons;
+	rrt_client_t txn;
+	rrt_client_t prep;
+	rrt_client_t wait;
+	rrt_client_t admin;
+	reply_t r;
+	rr_net_seek_t m = {60, 0, RR_NET_SEEK_EARLIEST, 0};
+	uint8_t body[RR_NET_SEEK_BYTES];
+	uint16_t port = 0;
+	uint32_t sub = 0;
+	delivered_t d;
+
+	clean_nodes();
+	CHECK(start_nodes(NODES, ADMIN) == 0);
+	CHECK(create_on_cluster("events", &port) == 0);
+	CHECK(create_in_group("events2", "billing", true, &r) == 0 &&
+	      r.type == RR_NET_FRAME_TOPIC_CREATE_OK);
+	CHECK(find_data_leader("events", &port) == 0);
+	CHECK(connect_as(&admin, port, "admin") == 0 && grant_events(&admin) == 0);
+	rrt_client_close(&admin);
+	CHECK(find_data_leader("events2", &port) == 0);
+
+	int lead = node_of(port);
+	int other = (lead + 1) % NODES;
+
+	CHECK(connect_as(&txn, port, "user") == 0 && connect_as(&wait, port, "user") == 0);
+	CHECK(connect_as(&prep, port, "user") == 0);
+	r.type = 0;
+
+	for (int t = 0; t < 600 && r.type != RR_NET_FRAME_PUBLISH_OK; t++) {
+		CHECK(publish(&wait, 10, RR_NET_PUBLISH_ALONE, "events2", 1, 10, &r) == 0);
+		sleep_ms(r.type == RR_NET_FRAME_PUBLISH_OK ? 0 : 50);
+	}
+
+	CHECK(is_publish_ok(&r, 10, 1, RR_NET_MSG_OK, 0));
+	CHECK(connect_as(&cons, ports[other], "user") == 0);
+	CHECK(consume_group(&cons, "events2", &sub, &d) == 0);
+
+	CHECK(begin_on(&txn, 20, "events2", &r) == 0 && r.type == RR_NET_FRAME_BEGIN_OK);
+	CHECK(publish(&txn, 21, RR_NET_PUBLISH_IN_TXN, "events2", 2, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 21, 1, RR_NET_MSG_OK, 0));
+	CHECK(begin_on(&prep, 22, "events2", &r) == 0 && r.type == RR_NET_FRAME_BEGIN_OK);
+
+	/* No frame of the group leaves the leader: the commit and the SEEK have to wait. */
+	rr_server_test_cut_group(srv[lead], 2, true);
+	CHECK(send_publish(&wait, 30, RR_NET_PUBLISH_ALONE, RR_NET_ACK_COMMIT, "events2", 3, 10) == 0);
+	m.subscription_id = sub;
+	rr_net_seek_encode(&m, body);
+	CHECK(rrt_client_send_frame(&cons, RR_NET_FRAME_SEEK, body, sizeof(body)) == 0);
+	sleep_ms(200);
+
+	uint64_t start = 0;
+	uint64_t end = 0;
+
+	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
+
+	rr_server_test_close_group(srv[lead], 2);
+	rr_server_test_close_group(srv[other], 2);
+	CHECK(recv_reply(&wait, &r) == 0 && is_error(&r, 30, RR_NET_ERR_BUSY));
+	CHECK(recv_reply(&cons, &r) == 0 && is_error(&r, 60, RR_NET_ERR_BUSY));
+	CHECK(rr_clock_monotonic_us(&end) == RR_OK);
+	CHECK(end - start < 5000000u); /* not the timeout of the requests */
+	CHECK(recv_reply(&cons, &r) == 0 && is_error(&r, 0, RR_NET_ERR_TOPIC_DELETED));
+
+	CHECK(publish(&txn, 40, RR_NET_PUBLISH_IN_TXN, "events2", 4, 10, &r) == 0);
+	CHECK(is_error(&r, 40, RR_NET_ERR_TXN_ABORTED));
+	CHECK(simple(&txn, RR_NET_FRAME_COMMIT, 41, &r) == 0);
+	CHECK(is_error(&r, 41, RR_NET_ERR_TXN_ABORTED));
+	CHECK(prepare(&prep, 42, &r) == 0 && is_error(&r, 42, RR_NET_ERR_TXN_ABORTED));
+	rr_server_test_cut_group(srv[lead], 2, false);
+
+	/* The default group is never closed. */
+	rr_server_test_close_group(srv[lead], 1);
+
+	/* The group opened again from its files: the message is there and it takes new ones. */
+	r.type = 0;
+
+	for (int t = 0; t < 600 && r.type != RR_NET_FRAME_PUBLISH_OK; t++) {
+		rrt_client_close(&wait);
+		CHECK(find_data_leader("events2", &port) == 0 && connect_as(&wait, port, "user") == 0);
+		CHECK(publish(&wait, 70, RR_NET_PUBLISH_ALONE, "events2", 5, 10, &r) == 0);
+		sleep_ms(r.type == RR_NET_FRAME_PUBLISH_OK ? 0 : 50);
+	}
+
+	CHECK(is_publish_ok(&r, 70, 1, RR_NET_MSG_OK, 0));
+	CHECK(publish(&wait, 71, RR_NET_PUBLISH_ALONE, "events2", 1, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 71, 1, RR_NET_MSG_CONFLICT, 0));
+	rrt_client_close(&cons);
+	rrt_client_close(&txn);
+	rrt_client_close(&prep);
+	rrt_client_close(&wait);
+	stop_nodes(NODES);
+	return 0;
+}
+
 /* The same in the cluster group: the change of another admin is not the change of this one. */
 static int test_deposed_cluster_leader(void)
 {
@@ -6496,6 +6610,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_second_group();
+	}
+
+	if (rc == 0) {
+		rc = test_close_group();
 	}
 
 	if (rc == 0) {

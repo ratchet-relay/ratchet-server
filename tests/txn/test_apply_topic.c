@@ -1007,9 +1007,17 @@ static int test_drop(void)
 	uint64_t version = rr_acl_table_version(rr_apply_acl(a));
 	uint64_t epoch = rr_apply_lease_epoch(a);
 
+	rr_topic_marks_t *marks = rr_apply_topic_marks(a, 1);
+	uint64_t visible = atomic_load(&marks->visible);
+
+	rr_topic_marks_retain(marks);
 	e = drop_entry(++index, 1, "orders");
 	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_applied_index(a) == index);
 	CHECK(drop_count == 1 && dropped_id == 1 && drop_segs_ok);
+
+	/* A reader that holds the marks can still load them. */
+	CHECK(atomic_load(&marks->visible) == visible && atomic_load(&marks->first) == 1);
+	rr_topic_marks_release(marks);
 	CHECK(rr_apply_topic_count(a) == 1 && rr_apply_topic_id_at(a, 0) == 2);
 	CHECK(rr_apply_topic_first(a, 1) == NULL && rr_apply_topic_visible(a, 1) == NULL);
 

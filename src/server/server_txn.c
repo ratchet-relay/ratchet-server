@@ -19,7 +19,7 @@
 typedef struct txn_session {
 	struct txn_session *next;
 	uint64_t session_id;
-	rr_server_group_t *group; /* the group that BEGIN chose */
+	rr_server_group_t *group; /* the group that BEGIN chose. NULL once it is closed */
 	bool aborted;             /* the transaction is gone: the next request on it says so */
 	uint64_t deadline_us;
 	uint8_t *buf; /* the staged messages: topic id (4) and one record each */
@@ -434,7 +434,7 @@ static void handle_prepare(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	if (!rr_consensus_is_leader(g->consensus)) {
+	if (g != NULL && !rr_consensus_is_leader(g->consensus)) {
 		rr_srvcl_redirect_group(g, rid, req->reply);
 		rr_srvcl_complete(srv, req);
 		return;
@@ -550,7 +550,7 @@ static void publish_in_txn(struct rr_server *srv, client_req_t *req, const rr_ne
 	rr_ext_verdict_t verdict;
 	bool rejected = false;
 
-	if (!rr_consensus_is_leader(group->consensus)) {
+	if (group != NULL && !rr_consensus_is_leader(group->consensus)) {
 		rr_srvcl_redirect_group(group, head->request_id, req->reply);
 		rr_srvcl_complete(srv, req);
 		return;
@@ -952,11 +952,46 @@ void rr_srvtxn_tick(struct rr_server *srv)
 
 	for (size_t b = 0; b < RR_SERVER_TXN_BUCKETS; b++) {
 		for (txn_session_t *s = srv->txn_sessions[b]; s != NULL; s = s->next) {
+			if (s->aborted) {
+				continue;
+			}
+
 			bool leader = rr_consensus_is_leader(s->group->consensus);
 
-			if (!s->aborted && (!leader || now > s->deadline_us)) {
+			if (!leader || now > s->deadline_us) {
 				hook_txn_abort(s, leader ? RR_EXT_ABORT_TIMEOUT : RR_EXT_ABORT_LEADER);
 				abort_session(srv, s);
+			}
+		}
+	}
+}
+
+static void drop_waits(rr_server_group_t *g)
+{
+	while (g->cl_wait_head != NULL) {
+		client_req_t *req = g->cl_wait_head;
+
+		g->cl_wait_head = req->wait_next;
+		rr_srvprepared_release(req);
+		rr_srvhook_commit_after(req, RR_NET_ERR_BUSY);
+		reply_error(g->srv, req, req->request_id, RR_NET_ERR_BUSY);
+	}
+
+	g->cl_wait_tail = NULL;
+}
+
+void rr_srvtxn_close_group(rr_server_group_t *g)
+{
+	struct rr_server *srv = g->srv;
+
+	drop_waits(g);
+
+	for (size_t b = 0; b < RR_SERVER_TXN_BUCKETS; b++) {
+		for (txn_session_t *s = srv->txn_sessions[b]; s != NULL; s = s->next) {
+			if (s->group == g) {
+				hook_txn_abort(s, RR_EXT_ABORT_ERROR);
+				abort_session(srv, s);
+				s->group = NULL;
 			}
 		}
 	}
@@ -965,16 +1000,7 @@ void rr_srvtxn_tick(struct rr_server *srv)
 void rr_srvtxn_close(struct rr_server *srv)
 {
 	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
-		while (g->cl_wait_head != NULL) {
-			client_req_t *req = g->cl_wait_head;
-
-			g->cl_wait_head = req->wait_next;
-			rr_srvprepared_release(req);
-			rr_srvhook_commit_after(req, RR_NET_ERR_BUSY);
-			reply_error(srv, req, req->request_id, RR_NET_ERR_BUSY);
-		}
-
-		g->cl_wait_tail = NULL;
+		drop_waits(g);
 	}
 
 	for (size_t b = 0; b < RR_SERVER_TXN_BUCKETS; b++) {

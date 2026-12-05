@@ -247,7 +247,7 @@ bool rr_apply_prepared_match(const rr_apply_t *a, const uint8_t owner[RR_PRINCIP
 rr_status_t rr_apply_id_probe(const apply_topic_t *t, const uint8_t *id, bool *taken,
                               uint64_t *owner)
 {
-	uint64_t floor_seq = atomic_load_explicit(t->first_seq, memory_order_relaxed);
+	uint64_t floor_seq = atomic_load_explicit(&t->marks->first, memory_order_relaxed);
 	uint64_t held = 0;
 
 	*taken = false;

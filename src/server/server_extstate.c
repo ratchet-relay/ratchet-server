@@ -23,23 +23,36 @@ static void warn_state(const rr_server_group_t *g)
 	}
 }
 
+/* Store and return the worst state of the groups in the list, and of state. */
+static rr_apply_ext_state_t store_health(struct rr_server *srv, rr_apply_ext_state_t state)
+{
+	for (const rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+		state = g->ext_state > state ? g->ext_state : state;
+	}
+
+	atomic_store_explicit(&srv->ext_health, (int) state, memory_order_release);
+	return state;
+}
+
+void rr_server_ext_refresh(struct rr_server *srv)
+{
+	store_health(srv, RR_APPLY_EXT_OK);
+}
+
 /* Raft thread. The apply step calls it when the state changes, also during the replay. */
 void rr_server_ext_state_cb(void *ctx, rr_apply_ext_state_t state, const char *ext,
                             uint32_t topic_id)
 {
 	rr_server_group_t *g = ctx;
 	struct rr_server *srv = g->srv;
-	rr_apply_ext_state_t worst = state; /* the group may not be in the list yet */
 
 	snprintf(g->ext_bad, sizeof(g->ext_bad), "%s", ext);
 	g->ext_bad_topic = topic_id;
 	g->ext_state = state;
 
-	for (const rr_server_group_t *d = srv->groups; d != NULL; d = d->next) {
-		worst = d->ext_state > worst ? d->ext_state : worst;
-	}
+	/* The group may not be in the list yet. */
+	rr_apply_ext_state_t worst = store_health(srv, state);
 
-	atomic_store_explicit(&srv->ext_health, (int) worst, memory_order_release);
 	rr_server_ext_sync(g);
 
 	if (state != RR_APPLY_EXT_OK) {

@@ -120,6 +120,9 @@ size_t rr_server_members(const rr_server_t *srv, rr_consensus_member_t *out, siz
 #ifdef RR_TEST_HOOKS
 /* Tests only: drop the consensus frames of one group, sent and received, on this node. */
 void rr_server_test_cut_group(rr_server_t *srv, uint32_t group_id, bool cut);
+/* Tests only: the next tick closes a data group of this node, then opens it again from its files.
+ */
+void rr_server_test_close_group(rr_server_t *srv, uint32_t group_id);
 /* Tests only: propose an entry of any kind in a group (0 = cluster). The payload is not checked. */
 rr_status_t rr_server_test_propose(rr_server_t *srv, uint32_t group_id, uint8_t kind,
                                    const uint8_t *payload, size_t len, uint64_t *index);

@@ -7,6 +7,7 @@
 #include <stdint.h>
 
 #include "ratchet/core/status.h"
+#include "ratchet/txn/topic_marks.h"
 
 /*
  * The delivery of one subscription: it reads the topic and builds the MESSAGE and BATCH frames
@@ -30,10 +31,9 @@ typedef struct rr_delivery_cfg {
 	uint32_t batch_max_bytes;
 	uint32_t window_messages; /* unacked messages in flight, at least 1 */
 	uint32_t part_count;
-	const char *dir;    /* the topic folder. Copied */
-	const uint8_t *kek; /* NULL for an unencrypted topic. Copied */
-	const _Atomic uint64_t *visible;
-	const _Atomic uint64_t *first; /* the first sequence that is left, at least 1 */
+	const char *dir;         /* the topic folder. Copied */
+	const uint8_t *kek;      /* NULL for an unencrypted topic. Copied */
+	rr_topic_marks_t *marks; /* the delivery takes its own reference */
 } rr_delivery_cfg_t;
 
 /* The caller holds the first reference. The delivery is not active until rr_delivery_activate. */

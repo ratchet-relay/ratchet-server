@@ -47,15 +47,9 @@ void rr_apply_destroy(rr_apply_t *a)
 		rr_free(a->topics[i].parts);
 		rr_idset_destroy(a->topics[i].ids);
 		rr_apply_topic_free_sealed(&a->topics[i]);
-		rr_free(a->topics[i].visible);
-		rr_free(a->topics[i].first_seq);
+		rr_topic_marks_release(a->topics[i].marks);
 	}
 
-	for (size_t i = 0; i < a->retired_count; i++) {
-		rr_free(a->retired[i]);
-	}
-
-	rr_free(a->retired);
 	rr_free(a->results);
 	rr_apply_prepared_free(a);
 	rr_acl_table_destroy(a->acl);
@@ -144,13 +138,12 @@ rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t)
 	}
 
 	apply_part_t *parts = rr_zalloc(RR_MEM_TXN, t->partition_count, sizeof(*parts));
-	_Atomic uint64_t *visible = rr_zalloc(RR_MEM_TXN, 1, sizeof(*visible));
-	_Atomic uint64_t *first = rr_zalloc(RR_MEM_TXN, 1, sizeof(*first));
+	rr_topic_marks_t *marks =
+	    rr_topic_marks_create(t->next_seq, t->first_seq == 0 ? 1u : t->first_seq);
 
-	if (parts == NULL || visible == NULL || first == NULL) {
+	if (parts == NULL || marks == NULL) {
 		rr_free(parts);
-		rr_free(visible);
-		rr_free(first);
+		rr_topic_marks_release(marks);
 		return RR_ERR_NOMEM;
 	}
 
@@ -169,8 +162,7 @@ rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t)
 		rr_idset_destroy(window.ids);
 		rr_apply_topic_free_sealed(&window);
 		rr_free(parts);
-		rr_free(visible);
-		rr_free(first);
+		rr_topic_marks_release(marks);
 		return st != RR_OK ? st : RR_ERR_NOMEM;
 	}
 
@@ -189,10 +181,7 @@ rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t)
 	topics[at].id = t->topic_id;
 	topics[at].part_count = t->partition_count;
 	topics[at].next_seq = t->next_seq;
-	atomic_store_explicit(visible, t->next_seq, memory_order_release);
-	topics[at].visible = visible;
-	atomic_store_explicit(first, t->first_seq == 0 ? 1u : t->first_seq, memory_order_release);
-	topics[at].first_seq = first;
+	topics[at].marks = marks;
 	topics[at].parts = parts;
 	topics[at].ids = window.ids;
 	topics[at].sealed = window.sealed;
@@ -241,14 +230,21 @@ const _Atomic uint64_t *rr_apply_topic_visible(const rr_apply_t *a, uint32_t top
 {
 	size_t i = rr_apply_find_topic(a, topic_id);
 
-	return i == SIZE_MAX ? NULL : a->topics[i].visible;
+	return i == SIZE_MAX ? NULL : &a->topics[i].marks->visible;
 }
 
 const _Atomic uint64_t *rr_apply_topic_first(const rr_apply_t *a, uint32_t topic_id)
 {
 	size_t i = rr_apply_find_topic(a, topic_id);
 
-	return i == SIZE_MAX ? NULL : a->topics[i].first_seq;
+	return i == SIZE_MAX ? NULL : &a->topics[i].marks->first;
+}
+
+rr_topic_marks_t *rr_apply_topic_marks(const rr_apply_t *a, uint32_t topic_id)
+{
+	size_t i = rr_apply_find_topic(a, topic_id);
+
+	return i == SIZE_MAX ? NULL : a->topics[i].marks;
 }
 
 size_t rr_apply_topic_count(const rr_apply_t *a)

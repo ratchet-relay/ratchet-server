@@ -17,6 +17,7 @@
 #include "ratchet/txn/acl.h"
 #include "ratchet/txn/cursor.h"
 #include "ratchet/txn/lease.h"
+#include "ratchet/txn/topic_marks.h"
 
 /*
  * The apply step copies the messages of committed log entries into topic segments. It runs in log
@@ -453,11 +454,16 @@ rr_status_t rr_apply_topic_next_seq(const rr_apply_t *a, uint32_t topic_id, uint
 
 /*
  * The next topic sequence that is not yet complete in the segments: every sequence below it can be
- * read. The apply step stores it with release order after it has written an entry. Another thread
- * loads it with acquire order and gives it to rr_topic_reader_next as the limit. The pointer stays
- * valid until the apply step is destroyed. NULL for an unknown topic.
+ * read. The apply step stores it with release order after it has written an entry. The pointer is
+ * valid until the topic is dropped or the apply step is destroyed. NULL for an unknown topic.
  */
 const _Atomic uint64_t *rr_apply_topic_visible(const rr_apply_t *a, uint32_t topic_id);
+
+/*
+ * The marks of a topic, for a reader on another thread: it gives visible to rr_topic_reader_next as
+ * the limit. Retain them before the next entry is applied. NULL for an unknown topic.
+ */
+rr_topic_marks_t *rr_apply_topic_marks(const rr_apply_t *a, uint32_t topic_id);
 
 /*
  * How many times the apply step has published a visible sequence since it was created. It changes
@@ -485,8 +491,8 @@ rr_status_t rr_apply_topic_max_message(const rr_apply_t *a, uint32_t topic_id, u
  * down. A bad payload returns RR_ERR_CORRUPT.
  *
  * rr_apply_topic_first is the first sequence that can still be delivered, at least 1. The apply
- * step stores it with release order. Another thread loads it with acquire order. The pointer stays
- * valid until the apply step is destroyed. NULL for an unknown topic.
+ * step stores it with release order. The pointer is valid until the topic is dropped or the apply
+ * step is destroyed. NULL for an unknown topic.
  */
 const _Atomic uint64_t *rr_apply_topic_first(const rr_apply_t *a, uint32_t topic_id);
 

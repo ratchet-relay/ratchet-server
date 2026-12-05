@@ -40,8 +40,7 @@ struct rr_delivery {
 	char *dir;
 	uint8_t kek[RR_KEY_BYTES];
 	bool encrypted;
-	const _Atomic uint64_t *visible;
-	const _Atomic uint64_t *first; /* messages below it are gone */
+	rr_topic_marks_t *marks;
 
 	/* The client thread only. */
 	uint32_t my_epoch;
@@ -57,8 +56,8 @@ struct rr_delivery {
 rr_status_t rr_delivery_create(const rr_delivery_cfg_t *cfg, rr_delivery_t **out)
 {
 	if (cfg == NULL || out == NULL || cfg->part_count == 0 || cfg->dir == NULL ||
-	    cfg->visible == NULL || cfg->first == NULL || cfg->window_messages == 0 ||
-	    cfg->batch_max_messages == 0 || cfg->batch_max_bytes == 0) {
+	    cfg->marks == NULL || cfg->window_messages == 0 || cfg->batch_max_messages == 0 ||
+	    cfg->batch_max_bytes == 0) {
 		return RR_ERR_INVALID;
 	}
 
@@ -86,8 +85,8 @@ rr_status_t rr_delivery_create(const rr_delivery_cfg_t *cfg, rr_delivery_t **out
 	d->batch_max_bytes = cfg->batch_max_bytes;
 	d->window = cfg->window_messages;
 	d->part_count = cfg->part_count;
-	d->visible = cfg->visible;
-	d->first = cfg->first;
+	d->marks = cfg->marks;
+	rr_topic_marks_retain(d->marks);
 	d->encrypted = cfg->kek != NULL;
 
 	if (cfg->kek != NULL) {
@@ -111,6 +110,7 @@ void rr_delivery_release(rr_delivery_t *d)
 	}
 
 	rr_topic_reader_close(d->reader);
+	rr_topic_marks_release(d->marks);
 	rr_mutex_destroy(&d->mu);
 	rr_crypto_cleanse(d->kek, sizeof(d->kek));
 	rr_free(d->dir);
@@ -136,7 +136,7 @@ void rr_delivery_activate(rr_delivery_t *d, uint32_t generation, uint64_t cursor
                           uint64_t redeliver_below)
 {
 	/* A cursor of 0 has taken nothing: it starts at the first message that is left. */
-	uint64_t first = atomic_load_explicit(d->first, memory_order_acquire);
+	uint64_t first = atomic_load_explicit(&d->marks->first, memory_order_acquire);
 
 	if (cursor == 0 && first > 1u) {
 		cursor = first - 1u;
@@ -179,7 +179,7 @@ void rr_delivery_end(rr_delivery_t *d, uint16_t code)
 
 uint64_t rr_delivery_first(const rr_delivery_t *d)
 {
-	return atomic_load_explicit(d->first, memory_order_acquire);
+	return atomic_load_explicit(&d->marks->first, memory_order_acquire);
 }
 
 bool rr_delivery_is_active(rr_delivery_t *d)
@@ -534,7 +534,7 @@ static rr_status_t time_start(const rr_delivery_t *d, uint64_t ts_us, uint64_t *
 rr_status_t rr_delivery_find_time(rr_delivery_t *d, uint64_t ts_us, uint64_t *seq)
 {
 	rr_topic_reader_t *r = NULL;
-	uint64_t limit = atomic_load_explicit(d->visible, memory_order_acquire);
+	uint64_t limit = atomic_load_explicit(&d->marks->visible, memory_order_acquire);
 	uint64_t from = 0;
 	rr_status_t st = RR_ERR_NOT_FOUND;
 
@@ -602,7 +602,7 @@ bool rr_delivery_next(rr_delivery_t *d, const uint8_t **frame, size_t *len)
 		return fail_frame(d, RR_NET_ERR_CURSOR_BEHIND_RETENTION, frame, len);
 	}
 
-	uint64_t visible = atomic_load_explicit(d->visible, memory_order_acquire);
+	uint64_t visible = atomic_load_explicit(&d->marks->visible, memory_order_acquire);
 
 	if (d->position - c.acked >= d->window || d->position + 1u >= visible) {
 		return false;
