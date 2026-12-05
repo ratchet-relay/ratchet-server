@@ -66,3 +66,12 @@ set_tests_properties(server_sweep PROPERTIES TIMEOUT 120)
 add_executable(test_snapshot_install test_snapshot_install.c)
 target_link_libraries(test_snapshot_install PRIVATE rr_server)
 add_test(NAME snapshot_install COMMAND test_snapshot_install)
+
+# Group cost measurement (start-cluster.md V4f-4). ctest runs a short smoke; the full run is by hand.
+if(RR_TEST_HOOKS)
+	add_executable(bench_groups bench_groups.c ../net/testpki.c ../net/testfound.c)
+	target_include_directories(bench_groups PRIVATE ../net)
+	target_link_libraries(bench_groups PRIVATE rr_server rr_client)
+	add_test(NAME bench_groups_smoke COMMAND bench_groups --groups=2 --idle-ms=1000 --rounds=1)
+	set_tests_properties(bench_groups_smoke PROPERTIES TIMEOUT 120)
+endif()
