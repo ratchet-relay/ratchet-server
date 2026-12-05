@@ -2,31 +2,71 @@ set(RR_INSTALL_BINDIR bin CACHE STRING "Executables, relative to the install pre
 set(RR_INSTALL_SBINDIR sbin CACHE STRING "Admin binaries, relative to the install prefix")
 # An explicit prefix other than "/" gets a flat layout (etc, var, var/data). The default prefix and
 # "/" get the system layout (etc/ratchet, var/lib/ratchet, var/log/ratchet, var/run/ratchet).
-# The choice is made on the first configure and kept: CMake reports "default prefix" only then.
-if(NOT DEFINED RR_LAYOUT_FLAT)
-	set(_rr_prefix "${CMAKE_INSTALL_PREFIX}")
-	cmake_path(NORMAL_PATH _rr_prefix)
+# CMake reports "default prefix" only on the first configure, so the choice is kept until the
+# prefix changes. A later prefix change chooses again: "/" gives the system layout, any other
+# prefix the flat one. A folder given with -D keeps its value.
+function(rr_layout_dirs flat out_etc out_data out_log out_run)
+	if(flat)
+		set(${out_etc} etc PARENT_SCOPE)
+		set(${out_data} var/data PARENT_SCOPE)
+		set(${out_log} var PARENT_SCOPE)
+		set(${out_run} var PARENT_SCOPE)
+	else()
+		set(${out_etc} etc/ratchet PARENT_SCOPE)
+		set(${out_data} var/lib/ratchet PARENT_SCOPE)
+		set(${out_log} var/log/ratchet PARENT_SCOPE)
+		set(${out_run} var/run/ratchet PARENT_SCOPE)
+	endif()
+endfunction()
 
+set(_rr_prefix "${CMAKE_INSTALL_PREFIX}")
+cmake_path(NORMAL_PATH _rr_prefix)
+
+# A cache from before RR_LAYOUT_PREFIX: its system layout went with /usr/local or "/".
+if(DEFINED RR_LAYOUT_FLAT AND NOT DEFINED RR_LAYOUT_PREFIX)
+	if((RR_LAYOUT_FLAT AND NOT _rr_prefix STREQUAL "/") OR
+		(NOT RR_LAYOUT_FLAT AND (_rr_prefix STREQUAL "/usr/local" OR _rr_prefix STREQUAL "/")))
+		set(RR_LAYOUT_PREFIX "${_rr_prefix}" CACHE INTERNAL
+			"The prefix that RR_LAYOUT_FLAT was chosen for")
+	endif()
+endif()
+
+if(NOT DEFINED RR_LAYOUT_FLAT OR NOT _rr_prefix STREQUAL "${RR_LAYOUT_PREFIX}")
 	if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT OR _rr_prefix STREQUAL "/")
 		set(_rr_flat OFF)
 	else()
 		set(_rr_flat ON)
 	endif()
 
-	set(RR_LAYOUT_FLAT ${_rr_flat} CACHE INTERNAL "Flat install layout, chosen at first configure")
+	if(DEFINED RR_LAYOUT_FLAT AND NOT RR_LAYOUT_FLAT STREQUAL _rr_flat)
+		rr_layout_dirs(${RR_LAYOUT_FLAT} _rr_old_SYSCONFDIR _rr_old_DATADIR _rr_old_LOGDIR
+			_rr_old_RUNDIR)
+		rr_layout_dirs(${_rr_flat} _rr_new_SYSCONFDIR _rr_new_DATADIR _rr_new_LOGDIR
+			_rr_new_RUNDIR)
+
+		foreach(_v SYSCONFDIR DATADIR LOGDIR RUNDIR)
+			if(DEFINED CACHE{RR_INSTALL_${_v}} AND "$CACHE{RR_INSTALL_${_v}}" STREQUAL
+				"${_rr_old_${_v}}")
+				set_property(CACHE RR_INSTALL_${_v} PROPERTY VALUE "${_rr_new_${_v}}")
+				set(RR_INSTALL_${_v} "${_rr_new_${_v}}")
+			endif()
+		endforeach()
+
+		if(_rr_flat)
+			message(STATUS "Install prefix changed to ${_rr_prefix}: flat layout (etc, var/data, "
+				"var)")
+		else()
+			message(STATUS "Install prefix changed to ${_rr_prefix}: system layout (etc/ratchet, "
+				"var/lib/ratchet, var/log/ratchet, var/run/ratchet)")
+		endif()
+	endif()
+
+	set(RR_LAYOUT_FLAT ${_rr_flat} CACHE INTERNAL "Flat install layout")
+	set(RR_LAYOUT_PREFIX "${_rr_prefix}" CACHE INTERNAL
+		"The prefix that RR_LAYOUT_FLAT was chosen for")
 endif()
 
-if(RR_LAYOUT_FLAT)
-	set(_rr_etc etc)
-	set(_rr_data var/data)
-	set(_rr_log var)
-	set(_rr_run var)
-else()
-	set(_rr_etc etc/ratchet)
-	set(_rr_data var/lib/ratchet)
-	set(_rr_log var/log/ratchet)
-	set(_rr_run var/run/ratchet)
-endif()
+rr_layout_dirs(${RR_LAYOUT_FLAT} _rr_etc _rr_data _rr_log _rr_run)
 
 set(RR_INSTALL_SYSCONFDIR ${_rr_etc} CACHE STRING "Configuration, relative to the install prefix")
 set(RR_INSTALL_LIBDIR lib CACHE STRING "Libraries, relative to the install prefix")

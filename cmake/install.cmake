@@ -1,3 +1,17 @@
+# The layout and the built-in paths of rrd come from the configure-time prefix: warn when
+# cmake --install --prefix gives another one.
+install(CODE "
+	set(_rr_install_prefix \"\${CMAKE_INSTALL_PREFIX}\")
+	cmake_path(NORMAL_PATH _rr_install_prefix)
+
+	if(NOT _rr_install_prefix STREQUAL \"${RR_LAYOUT_PREFIX}\")
+		message(WARNING \"The install prefix \${_rr_install_prefix} is not the configured prefix \"
+			\"${RR_LAYOUT_PREFIX}: the folders inside it (${RR_INSTALL_SYSCONFDIR}, \"
+			\"${RR_INSTALL_DATADIR}) and the default paths built into rrd come from the configure. \"
+			\"Configure with -DCMAKE_INSTALL_PREFIX=\${_rr_install_prefix} instead.\")
+	endif()
+")
+
 install(TARGETS rrd RUNTIME DESTINATION ${RR_INSTALL_BINDIR})
 
 install(TARGETS rr_client LIBRARY DESTINATION ${RR_INSTALL_LIBDIR})

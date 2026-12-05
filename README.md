@@ -45,10 +45,10 @@ Platforms: Linux (primary) and macOS (development). Windows is not supported.
 ### Linux
 
 ```sh
-cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/opt/ratchet-server
 cmake --build build -j
 ctest --test-dir build --output-on-failure
-cmake --install build --prefix /opt/ratchet-server
+cmake --install build
 ```
 
 If CMake does not find OpenSSL 3.5, add `-DOPENSSL_ROOT_DIR=/path/to/openssl`.
@@ -57,12 +57,12 @@ If CMake does not find OpenSSL 3.5, add `-DOPENSSL_ROOT_DIR=/path/to/openssl`.
 
 ```sh
 brew install cmake openssl
-cmake -B build -DCMAKE_BUILD_TYPE=Release \
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$HOME/ratchet-server" \
 	-DOPENSSL_ROOT_DIR="$(brew --prefix openssl)" \
 	-DCMAKE_OSX_SYSROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX15.sdk
 cmake --build build -j
 ctest --test-dir build --output-on-failure
-cmake --install build --prefix "$HOME/ratchet-server"
+cmake --install build
 ```
 
 The `CMAKE_OSX_SYSROOT` line works around a linker error with the newest default SDK. Drop it if
@@ -72,7 +72,7 @@ your build links without it.
 
 | Option | Default | Effect |
 |--------|---------|--------|
-| `-DCMAKE_INSTALL_PREFIX=<dir>` | system default | Install base folder. `--prefix` at install time overrides it. |
+| `-DCMAKE_INSTALL_PREFIX=<dir>` | system default | Install base folder. Set it here, not with `cmake --install --prefix`: see below. |
 | `-DRR_BUILD_TESTS=ON\|OFF` | ON | Build the unit tests. |
 | `-DRR_WERROR=ON\|OFF` | ON | Treat warnings as errors. |
 | `-DRR_BENCH=ON` | OFF | Build `rr_bench` and the counters it reads. For developers. |
@@ -81,10 +81,17 @@ your build links without it.
 | `-DRR_KEYS_NODE_ID=<n>` | 1 | Node id in the certificate made on install. |
 | `-DRR_KEYS_ID_PREFIX=<uri>` | `spiffe://example.org/rr/node/` | Node certificate URI prefix. |
 | `-DRR_KEYS_DAYS=<n>` | 365 | Certificate validity in days. |
-| `-DRR_INSTALL_{BIN,SBIN,SYSCONF,LIB,INCLUDE,DATA,STATE}DIR=<dir>` | `bin`, `sbin`, `etc`, ... | Folder inside the prefix. |
+| `-DRR_INSTALL_{BIN,SBIN,SYSCONF,LIB,INCLUDE,DATA,LOG,RUN,EXT}DIR=<dir>` | see below | Folder inside the prefix. |
 
-Install layout under the prefix: `bin/rrd`, `etc/` (config, keys, TLS files), `data/`, `var/`,
-`lib/` and `include/`.
+Install layout. With a prefix that you give (other than `/`), the layout is flat: `bin/rrd`,
+`etc/` (`rr.conf.example`, keys, TLS files), `var/data/`, `var/` (log and pid file),
+`lib/extensions/`, `lib/` and `include/`. With the default prefix or `/`, it is the system layout:
+`etc/ratchet/`, `var/lib/ratchet/`, `var/log/ratchet/` and `var/run/ratchet/`.
+
+The layout and the default paths built into `rrd` come from the prefix at configure time. A
+build folder that you configure again with another prefix chooses the layout again; a folder that
+you set with `-DRR_INSTALL_...DIR` keeps its value. `cmake --install --prefix` with another prefix
+installs the configured layout under it, and the install warns.
 
 Sanitizer and thread-sanitizer builds:
 
