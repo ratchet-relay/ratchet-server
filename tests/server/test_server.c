@@ -1747,6 +1747,53 @@ static int test_group_delete(void)
 	return 0;
 }
 
+/* Group id is open on the standalone node with the node as its only voter. */
+static int standalone_runs(rr_server_t *srv, uint32_t id)
+{
+#ifdef RR_TEST_HOOKS
+	static rr_server_test_group_t tg;
+
+	CHECK(rr_server_test_group(srv, id, &tg) == RR_OK);
+	CHECK(tg.leader && tg.topics == 1 && tg.member_count == 1 && tg.members[0].voting != 0);
+#else
+	RR_UNUSED(srv);
+	RR_UNUSED(id);
+#endif
+	return 0;
+}
+
+/* A standalone node runs a group that it makes, also after a restart, and drops it. */
+static int test_standalone_new_group(void)
+{
+	static rr_config_t cfg;
+	rr_server_t *srv = NULL;
+	rr_server_topic_spec_t spec = {.name = "bills", .group = "billing", .create_group = true};
+	uint32_t id = 0;
+	uint32_t found = 0;
+	uint64_t index = 0;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(&cfg, false);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(rr_server_topic_create(srv, &spec, &id, &index) == RR_OK);
+	CHECK(run_topic(srv, index, id) == 0);
+	CHECK(rr_server_topic_find(srv, "bills", &found) == RR_OK && found == id);
+	CHECK(!group_gone(2) && standalone_runs(srv, 2) == 0);
+	rr_server_destroy(srv);
+
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(rr_server_topic_find(srv, "bills", &found) == RR_OK && found == id);
+	CHECK(standalone_runs(srv, 2) == 0);
+	CHECK(rr_server_topic_drop(srv, "bills", &index) == RR_OK);
+	CHECK(run_topic(srv, index, id) == 0 && tick_for(srv, 50) == 0);
+	CHECK(rr_server_topic_find(srv, "bills", &found) == RR_ERR_NOT_FOUND && group_gone(2));
+	rr_server_destroy(srv);
+	return 0;
+}
+
 /* A replicated file: the leader proposes, the entry applies, a stale version is refused. */
 static int test_ext_file(void)
 {
@@ -3296,8 +3343,8 @@ int main(void)
 	    test_topic_drop_crash() != 0 || test_compaction(0, 1) != 0 ||
 	    test_compaction(1u << 20, 0) != 0 || test_reload() != 0 || test_reload_table() != 0 ||
 	    test_reload_extensions() != 0 || test_reload_ext_settings() != 0 || test_topic_ext() != 0 ||
-	    test_ext_restore() != 0 || test_ext_missing() != 0 || test_group_delete() != 0 ||
-	    test_ext_file() != 0 || test_run_and_stop() != 0) {
+	    test_ext_restore() != 0 || test_ext_missing() != 0 || test_standalone_new_group() != 0 ||
+	    test_group_delete() != 0 || test_ext_file() != 0 || test_run_and_stop() != 0) {
 		clean();
 		return 1;
 	}

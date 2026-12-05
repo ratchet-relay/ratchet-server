@@ -87,8 +87,11 @@
  *   ACL_LIST:        request id (4), rule index (4), principal length (2), reserved (2), principal.
  *                    A principal length of 0 lists every rule, else only the rules whose principal
  *                    pattern equals the principal. The index counts inside the filtered list. A
- *                    caller without admin on "*" sees only the rules whose principal pattern
- *                    matches its own principal.
+ *                    caller without admin on "*" sees the rules whose principal pattern matches
+ *                    its own principal, and the rules whose topic pattern is covered by a topic
+ *                    pattern it has admin on: P ending in '*' covers every pattern that starts
+ *                    with P without the '*', any other P only itself. Only rules of the table
+ *                    give admin here, never admin_principal. Each rule once, in table order.
  *   ACL_RULE:        request id (4), ACL version (8), filtered rule count (4), rule index (4), actions (1),
  *                    reserved (1), principal length (2), topic length (2), reserved (2),
  *                    principal, topic. A rule index past the end has actions 0 and no patterns.

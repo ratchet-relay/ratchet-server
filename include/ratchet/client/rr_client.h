@@ -692,8 +692,11 @@ typedef struct rrc_rejection {
 const rrc_rejection_t *rrc_last_rejection(const rrc_conn_t *conn);
 
 /*
- * Read the ACL rules. A caller without admin on "*" reads only the rules whose principal pattern
- * matches its own principal. principal is NULL for every rule, else only the rules
+ * Read the ACL rules. A caller without admin on "*" reads the rules whose principal pattern
+ * matches its own principal, and the rules whose topic pattern is covered by a topic pattern it
+ * has admin on (a pattern ending in '*' covers every pattern that starts with it without the '*',
+ * any other only itself). Only rules of the table give that admin, never admin_principal. Each
+ * rule comes once, in table order. principal is NULL for every rule, else only the rules
  * whose principal pattern equals it. On success *rules is an array of *count rules (NULL when
  * *count is 0) that rrc_acl_free releases, and *version is the version of the table that the whole
  * list comes from. A table that changes during the read is read again: RRC_ERR_SERVER with

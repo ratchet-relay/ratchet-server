@@ -305,6 +305,22 @@ rr_status_t rr_server_start_consensus(struct rr_server *srv)
 	return st == RR_OK ? rr_server_start_group(&srv->data) : st;
 }
 
+/* A node with no saved cluster members (standalone): its first members seed the applied list. */
+static rr_status_t seed_applied_members(struct rr_server *srv, const rr_consensus_member_t *members,
+                                        size_t n)
+{
+	_Static_assert(RR_META_MEMBERS_MAX >= RR_CONSENSUS_MEMBERS_MAX, "every member fits meta.mta");
+	rr_meta_t *m = &srv->cluster.replay.meta;
+
+	m->member_count = n;
+
+	for (size_t i = 0; i < n; i++) {
+		rr_server_member_to_meta(&members[i], &m->members[i]);
+	}
+
+	return rr_apply_members_load(srv->cluster.replay.apply, m);
+}
+
 rr_status_t rr_server_start_cluster_group(struct rr_server *srv)
 {
 	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
@@ -318,6 +334,12 @@ rr_status_t rr_server_start_cluster_group(struct rr_server *srv)
 		}
 	} else {
 		n = rr_consensus_members(srv->data.consensus, members, RR_CONSENSUS_MEMBERS_MAX);
+
+		rr_status_t st = seed_applied_members(srv, members, n);
+
+		if (st != RR_OK) {
+			return st;
+		}
 	}
 
 	return start_group(&srv->cluster, members, n);

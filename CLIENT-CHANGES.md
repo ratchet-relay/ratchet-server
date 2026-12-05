@@ -36,7 +36,7 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
-### 2026-12-05 · (this commit) · Protocol, C API: the group of a topic in `TOPIC_INFO`
+### 2026-12-05 · c1ddebc · Protocol, C API: the group of a topic in `TOPIC_INFO`
 
 - `TOPIC_INFO` gains the name of the topic's data group. The fixed part grows from 60 to 62
   bytes: a group name length (2) follows the extension version, and the group name bytes follow
@@ -47,7 +47,7 @@ Newest first.
 - Impact: required. A decoder of the old 60-byte layout reads the group length as the start of
   the topic name and fails on every reply.
 
-### 2026-12-05 · (this commit) · Server behavior: `ACL_LIST` for every certificate
+### 2026-12-05 · c1ddebc · Server behavior: `ACL_LIST` for every certificate
 
 - `ACL_LIST` no longer needs admin on `*`. A caller with admin on `*` sees every rule, as
   before. Any other caller sees two kinds of rules, each rule once, in table order:
