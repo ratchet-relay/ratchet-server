@@ -12,6 +12,7 @@ set(allow_net core platform crypto format consensus abi net)
 set(allow_abi core platform crypto config abi)
 set(allow_client core platform format net client)
 set(allow_cli client cli)
+set(allow_bench core platform crypto format storage net client bench)
 set(allow_extension abi extension)
 set(allow_server core platform crypto format config storage txn consensus net abi server)
 

@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include "ratchet/platform/dir.h"
+#include "ratchet/platform/io_stats.h"
 
 rr_status_t rr_dir_create(const char *path)
 {
@@ -80,6 +81,10 @@ rr_status_t rr_dir_sync(const char *path)
 			st = RR_ERR_IO;
 			break;
 		}
+	}
+
+	if (st == RR_OK) {
+		RR_IO_COUNT_SYNC();
 	}
 
 	close(fd);

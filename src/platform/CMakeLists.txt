@@ -24,6 +24,10 @@ add_library(rr_platform STATIC
 
 target_link_libraries(rr_platform PUBLIC rr_core Threads::Threads ${CMAKE_DL_LIBS})
 
+if(RR_BENCH)
+	target_sources(rr_platform PRIVATE io_stats.c)
+endif()
+
 if(APPLE)
 	target_compile_definitions(rr_platform PRIVATE _DARWIN_C_SOURCE)
 else()

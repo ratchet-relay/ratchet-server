@@ -75,6 +75,7 @@ your build links without it.
 | `-DCMAKE_INSTALL_PREFIX=<dir>` | system default | Install base folder. `--prefix` at install time overrides it. |
 | `-DRR_BUILD_TESTS=ON\|OFF` | ON | Build the unit tests. |
 | `-DRR_WERROR=ON\|OFF` | ON | Treat warnings as errors. |
+| `-DRR_BENCH=ON` | OFF | Build `rr_bench` and the counters it reads. For developers. |
 | `-DRR_SANITIZE=ON` | OFF | Build with ASan and UBSan. |
 | `-DRR_INSTALL_KEYS=ON\|OFF` | ON | Make a KEK, two CAs and a node certificate on install. |
 | `-DRR_KEYS_NODE_ID=<n>` | 1 | Node id in the certificate made on install. |

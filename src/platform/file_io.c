@@ -4,6 +4,7 @@
 #include <unistd.h>
 
 #include "ratchet/platform/file.h"
+#include "ratchet/platform/io_stats.h"
 
 static rr_status_t check_range(uint64_t off, size_t len)
 {
@@ -35,6 +36,7 @@ rr_status_t rr_file_pwrite(const rr_file_t *f, const void *buf, size_t len, uint
 			return RR_ERR_IO;
 		}
 
+		RR_IO_COUNT_WRITE((size_t) n);
 		p += n;
 		len -= (size_t) n;
 		off += (uint64_t) n;
@@ -64,6 +66,8 @@ rr_status_t rr_file_pread(const rr_file_t *f, void *buf, size_t len, uint64_t of
 		if (n < 0) {
 			return RR_ERR_IO;
 		}
+
+		RR_IO_COUNT_READ((size_t) n);
 
 		if (n == 0) {
 			break;

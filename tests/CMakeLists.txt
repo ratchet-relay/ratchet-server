@@ -13,6 +13,10 @@ add_subdirectory(client)
 add_subdirectory(ext_protobuf)
 add_subdirectory(tools)
 
+if(RR_BENCH)
+  add_subdirectory(bench)
+endif()
+
 foreach(check no_raw_alloc layering private_headers raft_include layout)
   add_test(NAME ${check}
     COMMAND ${CMAKE_COMMAND} -DSRC_DIR=${PROJECT_SOURCE_DIR}
