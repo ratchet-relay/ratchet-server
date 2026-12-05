@@ -12,7 +12,9 @@ Why use it:
   database and publish an event" flow, `PREPARE` lets the broker take part in two-phase commit, so
   the event and the database row stay in step.
 - **Replicated and highly available** - the transaction log is the replicated log (Raft). A leader
-  failure elects a new leader. A new node joins as a non-voting member and is promoted later.
+  failure elects a new leader. Topics live in groups, and each group has its own leader and log, so
+  the write load spreads over the nodes. An operator can move a leader on purpose
+  (`rr_cluster transfer-leader`). Nodes join and leave a running cluster.
 - **Push delivery with durable cursors** - one ordered stream per topic subscription. Delivery is
   at-least-once with a `redelivered` flag. Consumers can `SEEK` to a sequence, a time, the earliest
   or the latest message.
@@ -20,11 +22,15 @@ Why use it:
   gets a soft `CONFLICT` and does not abort the transaction.
 - **Secure by default** - custom binary protocol over mutual TLS 1.3. Client identity is a SPIFFE ID
   with prefix-pattern ACLs that are replicated. Data at rest is encrypted with AES-256-GCM.
-- **Small and operable** - one binary (`rrd`), one INI config file (`rr.conf`), JSON or plain-text logs and a load-time extension API for log sinks.
+- **Extensible** - an extension API with hooks that can check or refuse a publish. The shipped
+  `rr_protobuf` extension checks messages against registered Protobuf schemas.
+- **Small and operable** - one binary (`rrd`), one INI config file (`rr.conf`), JSON or plain-text
+  logs, and admin tools that read their connection from a profile.
 
-Status: pre-release. The broker, replication, client protocol, publish and consume paths run and are
-tested (ctest, plus ASan, UBSan and TSan builds). Nothing is benchmarked yet, the wire format is not
-frozen, there is no client SDK yet, and the Linux build has not been verified.
+Status: pre-release. The broker, replication, groups, client protocol, publish and consume paths
+run and are tested (ctest, plus ASan, UBSan and TSan builds). The wire format is not frozen. The
+tools use the blocking C client library (`include/ratchet/client/rr_client.h`); it is not packaged
+for applications yet. The Linux build has not been verified.
 
 ## Requirements
 
@@ -104,7 +110,8 @@ cmake -B build-tsan -DCMAKE_C_FLAGS="-fsanitize=thread -g" \
 
 ## Starting a Ratchet Relay Server
 
-The steps below start a single node. Replace `/opt/ratchet` with your install prefix.
+The steps below start a single node. Replace `/opt/ratchet-server` with your install prefix. For a
+node on your own machine, see [Local development](#local-development).
 
 ### 1. Install
 
@@ -114,7 +121,8 @@ The steps below start a single node. Replace `/opt/ratchet` with your install pr
 - `etc/keys/kek.bin`: the key-encryption key. It is 32 random bytes with mode 0600.
 - `etc/tls/nodes-ca.pem` and `etc/tls/clients-ca.pem`: one CA for nodes and one for clients. The CA
   private keys are in `etc/tls/ca/`. Keep them private, or move them off the host.
-- `etc/tls/server.pem` and `server.key`: the certificate of this node.
+- `etc/tls/server.pem` and `server.key`: the certificate of this node, for the address
+  `-DRR_KEYS_NODE_HOST`:`-DRR_KEYS_NODE_PORT` (default `localhost:7443`).
 
 The `openssl` command must be on the `PATH` at install time. Without it, no keys are made.
 
@@ -128,13 +136,19 @@ Edit `rr.conf`. Every setting has a comment above it. The ones you will usually 
 
 | Section | Setting | Why |
 |---------|---------|-----|
-| `[security]` | `admin_principal` | SPIFFE ID of the client that may create topics and set ACLs. Empty means nobody. |
+| `[server]` | `server_role` | `standalone` (default), `clustered`, or `read_replica` (serves consumers, never votes). |
 | `[server]` | `listen_addr`, `listen_port` | Where the mTLS listener binds (default `0.0.0.0:7443`). |
-| `[server]` | `client_listener` | `true` serves clients on the listener. `false` carries node links only. |
-| `[logging]` | `level`, `format` | The sample sets `trace`. Use `info` or `json` . |
-| `[security]` | `file_encryption_enabled` | `true` needs `kek_path`. |
+| `[server]` | `accept_clients` | `false` refuses clients other than admin and monitor principals. |
+| `[security]` | `admin_principal` | SPIFFE ID that may create topics and set ACLs while no ACL rule exists. |
+| `[security]` | `file_encryption_enabled` | `true` (default) needs `kek_path`. It cannot be turned off later. |
+| `[logging]` | `level`, `format` | The sample sets `trace`. Use `info`, and `json` for a log collector. |
 
-A relative path in `rr.conf` resolves against the data directory, not the config folder.
+A relative path in `rr.conf` resolves against the data directory, not the config folder. A setting
+marked "Reloads with SIGHUP" changes at run time: edit the file, then run `rr_ctl reload`.
+
+`admin_principal` is a bootstrap identity: it may create topics and set ACLs, but it may not publish
+or consume, and it counts only while no ACL rule exists. Give the admin a rule first:
+`rr_acl create-principal --grant='*:all' ID`.
 
 Client certificates: make them with `rr_certgen`, which signs with `etc/tls/ca/clients-ca.key` (see
 [Local development](#local-development)). The client identity is the SPIFFE URI SAN of its
@@ -143,18 +157,22 @@ certificate. The path `/node/` is reserved for node certificates.
 ### 3. Run
 
 ```sh
-/opt/ratchet/bin/rrd --config /opt/ratchet/etc/rr.conf
+/opt/ratchet-server/bin/rr_ctl start
 ```
 
-With `--config` alone, the data directory is `data` next to the config folder (`/opt/ratchet/data`).
-`rrd` creates it, with the transaction log (`txlog/`), the topic segments and the index folders.
+`rr_ctl` starts `rrd` in the background and waits until it runs. Its other commands are `stop`,
+`restart`, `reload`, `status` and `check-config`; `rr_ctl --help` lists them.
 
-Other ways to start:
+With no options, `rrd` reads `etc/rr.conf` and keeps its data in `var/data` under the prefix (in
+the system layout: `etc/ratchet/rr.conf` and `var/lib/ratchet`). `rrd` creates the data directory,
+with the transaction log (`txlog/`), the topic segments and the index folders. Other ways to start:
 
 ```sh
-rrd -D /var/lib/ratchet                             # reads /var/lib/ratchet/rr.conf
-RRDATA=/var/lib/ratchet rrd                         # same, from the environment
-rrd --config /etc/ratchet/rr.conf -D /var/lib/ratchet   # config here, data there
+rrd --config /etc/ratchet/rr.conf                      # this config file
+rrd -D /var/lib/ratchet                                # reads /var/lib/ratchet/rr.conf
+RRDATA=/var/lib/ratchet rrd                            # same, from the environment
+rrd --config /etc/ratchet/rr.conf -D /var/lib/ratchet  # config here, data there
+rrd --check                                            # check the config and start nothing
 ```
 
 Rules at startup:
@@ -163,34 +181,65 @@ Rules at startup:
   logs the reason and exits with status 1.
 - A config error prints `rrd: config error: ...` and exits with status 1. A bad command line exits
   with status 2.
+- A data directory is locked: a second `rrd` on it does not start.
 
-Success looks like `rrd ready` in the log.
+Success looks like `rrd ready` in the log (`var/rrd.log` under the prefix).
 
-To stop `rrd`, send `SIGINT` or `SIGTERM`. It shuts down in steps and exits with status 0. Each step
-is logged as a `WARN` line that starts with `shutdown:`, and the last line is `shutdown complete`.
-While a step takes long, the log repeats it every 5 seconds. A second signal does not cut the
-shutdown short: it logs the current step and the shutdown goes on. `SIGHUP` is ignored.
+To stop `rrd`, run `rr_ctl stop`, or send `SIGINT` or `SIGTERM`. It shuts down in steps and exits
+with status 0. Each step is logged as a `WARN` line that starts with `shutdown:`, and the last line
+is `shutdown complete`. While a step takes long, the log repeats it every 5 seconds. A second signal
+does not cut the shutdown short: it logs the current step and the shutdown goes on. `SIGHUP`
+reloads the config file and opens the log file again.
 
 A `SIGKILL` or a crash is safe too: the next start replays the log from the last checkpoint. The
 checkpoint is saved every `checkpoint_interval` with a default of 30 seconds, and at a clean stop.
 
-### 4. Run a three-node cluster
+### 4. Admin tools
 
-Each node needs its own `rr.conf`, data directory and certificate.
+Each tool has `--help`, and each command has its own (`rr_topic create-topic --help`).
 
-1. Pick a unique `node_id` for each node in `[cluster]`.
-2. List the other voting nodes in `peers`, as `id=host:port`. Example for node 1:
-   `peers = 2=node2.example.com:7443,3=node3.example.com:7443`.
-3. Give each node a certificate from the node CA whose URI SAN is its address:
-   `spiffe://example.org/node/node2.example.com:7443`. All nodes must trust the same `peer_tls_ca`.
-   `cmake --install` makes one, for `-DRR_KEYS_NODE_HOST` and `-DRR_KEYS_NODE_PORT`
-   (default `localhost:7443`). Make the others with `rr_certgen node --host=HOST --port=PORT
-   --domain=DOMAIN`.
-4. Start all nodes. They elect a leader. A write (publish) sent to a follower gets `REDIRECT` to the leader.
+| Tool | What it does |
+|------|--------------|
+| `rr_ctl` | Start, stop, reload and check a node on this host. |
+| `rr_certgen` | Make a client certificate and profile, or a node certificate (`rr_certgen node`). |
+| `rr_topic` | Create, change, list, sample and drop topics; enable extensions on a topic. |
+| `rr_acl` | Give principals rules on topics (`TOPIC:ACTIONS`, with prefix patterns). |
+| `rr_publish` | Publish one message and wait for its commit. |
+| `rr_health` | Health of one node: ok, degraded or unhealthy, with reasons. |
+| `rr_cluster` | Found a cluster; add, promote and drop nodes; list nodes and groups; move a leader. |
+| `rr_protobuf` | Register and manage the schemas of the `rr_protobuf` extension. |
+| `ratchetize` | Start a new extension project. |
 
-To add a node to a running group, set `non_voting = true` on it. The leader adds it and promotes it
-later. A node that joins after the leader deleted old log files cannot catch up yet: the joiner
-snapshot is not built.
+The tools that call a node take the connection options `--host`, `--port`, `--cert`, `--key`,
+`--ca`, `--server-id` and `--timeout`, or read them from a profile (see
+[Profiles](#profiles)). A long option takes its value after `=`: `--host=node1`.
+
+### 5. Run a three-node cluster
+
+Every node needs its own data directory and a node certificate whose URI SAN is its address,
+`spiffe://DOMAIN/node/HOST:PORT`. All nodes must share one node CA (`peer_tls_ca`) and one client CA
+(`tls_ca`): install once, copy `etc/tls/` with its `ca/` folder to the other nodes, and make each
+node certificate there.
+
+1. On each node, make its certificate, then point `tls_cert` and `tls_key` in `rr.conf` at it:
+   `rr_certgen node --host=node2.example.com --port=7443 --domain=example.org --generate-key`.
+2. Set `server_role = clustered` and `admin_principal` on each node, and start each one. A node with
+   no saved member list waits in the forming state.
+3. Found the cluster from any host that holds the admin certificate:
+
+   ```sh
+   rr_cluster start-cluster --node=node1.example.com:7443 --node=node2.example.com:7443 \
+   	--node=node3.example.com:7443
+   ```
+
+   It exits 0 when every node reports healthy. `rr_cluster list-nodes` and `rr_cluster list-groups`
+   show the members and the leader of each group.
+4. Give the admin its rule: `rr_acl create-principal --grant='*:all' ID`.
+
+A write sent to a follower is redirected to the leader, and the tools follow the redirect. To add a
+node later, start it forming and run `rr_cluster add-node --node=HOST:PORT`: it becomes a voter
+once it has caught up (`--read-only` keeps it non-voting). `rr_cluster drop-node` removes a node;
+move a leader off it first with `rr_cluster transfer-leader`.
 
 ## Local development
 
