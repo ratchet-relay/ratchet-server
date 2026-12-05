@@ -5,7 +5,7 @@
 #include "ratchet/core/mem.h"
 #include "txn_apply_internal.h"
 
-rr_status_t rr_apply_create(uint64_t applied_index, rr_apply_t **out)
+rr_status_t rr_apply_create(uint64_t applied_index, uint8_t *segment_buf, rr_apply_t **out)
 {
 	rr_apply_t *a = RR_NEW(RR_MEM_TXN, rr_apply_t);
 
@@ -32,6 +32,7 @@ rr_status_t rr_apply_create(uint64_t applied_index, rr_apply_t **out)
 	}
 
 	a->applied_index = applied_index;
+	a->segment_buf = segment_buf;
 	a->group_id_hwm = RR_GROUP_DEFAULT_ID;
 	*out = a;
 	return RR_OK;

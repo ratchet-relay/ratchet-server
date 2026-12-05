@@ -16,6 +16,7 @@
 #include "ratchet/format/block.h"
 #include "ratchet/format/file_header.h"
 #include "ratchet/net/client_frame.h"
+#include "ratchet/net/frame.h"
 #include "ratchet/platform/clock.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/dl.h"
@@ -773,13 +774,13 @@ static int test_acl_admin(void)
 	return 0;
 }
 
-static uint8_t frame_buf[3u << 20];
+static uint8_t frame_buf[RR_NET_CLIENT_BODY_MAX];
 
 /* Send one PUBLISH frame with one message of value_len bytes, filled with 'v'. */
 static int send_publish(rrt_client_t *c, uint32_t rid, uint8_t mode, uint8_t ack, const char *topic,
                         uint8_t id, size_t value_len)
 {
-	static uint8_t value[2u << 20];
+	static uint8_t value[RR_MESSAGE_HARD_MAX_BYTES];
 	rr_record_t rec = {0};
 	rr_net_publish_t head = {rid, mode, ack, 1};
 	size_t n = 0;
@@ -3127,7 +3128,7 @@ static int test_subscribe(void)
 	return 0;
 }
 
-static uint8_t dbuf[8192];
+static uint8_t dbuf[RR_NET_CLIENT_BODY_MAX];
 
 typedef struct delivered {
 	uint8_t type;
@@ -3224,6 +3225,70 @@ static int is_seek_ok(const reply_t *r, uint32_t rid, uint32_t generation, uint6
 }
 
 #define TXN (RR_NET_DELIVER_TXN_FIRST | RR_NET_DELIVER_TXN_LAST)
+
+/* A message above the block size, up to the hard maximum, survives a restart. Partitions share the
+ * write buffer. */
+static int test_large_publish(bool encrypted)
+{
+	static const size_t sizes[4] = {10, 3u << 20, RR_MESSAGE_HARD_MAX_BYTES, 10};
+	rrt_client_t admin;
+	rrt_client_t user;
+	rr_mem_stats_t before;
+	rr_mem_stats_t after;
+	rr_net_subscribe_ok_t ok;
+	reply_t r;
+	uint32_t id = 0;
+
+	clean_nodes();
+	use_kek = encrypted;
+	remove(KEK);
+	CHECK(rr_dir_create_all(ROOT) == RR_OK);
+	CHECK(!encrypted || rr_crypto_create_kek(KEK) == RR_OK);
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	rr_mem_get_stats(RR_MEM_SEGMENT, &before);
+	CHECK(create(&admin, 1, "events", 64, encrypted ? RR_NET_ENC_ON : RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_ok(&r, 1, &id));
+	rr_mem_get_stats(RR_MEM_SEGMENT, &after);
+	CHECK(after.used_bytes - before.used_bytes < 64u * 1024u);
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
+	                 "events", &r) == 0);
+	CHECK(alter_max(&admin, 3, "events", 1, RR_MESSAGE_HARD_MAX_BYTES, 0) == 0);
+
+	for (uint8_t i = 0; i < 4; i++) {
+		CHECK(publish(&user, 10u + i, RR_NET_PUBLISH_ALONE, "events", (uint8_t) (i + 1u), sizes[i],
+		              &r) == 0);
+		CHECK(is_publish_ok(&r, 10u + i, 1, RR_NET_MSG_OK, 0));
+	}
+
+	rrt_client_close(&user);
+	rrt_client_close(&admin);
+	stop_nodes(1);
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(subscribe(&user, 20, RR_NET_SUB_MESSAGE, RR_NET_START_EARLIEST, 0, "app", "events", &r) ==
+	      0);
+	CHECK(r.type == RR_NET_FRAME_SUBSCRIBE_OK);
+	CHECK(rr_net_subscribe_ok_decode(r.body, r.len, &ok) == RR_OK);
+
+	for (uint32_t i = 0; i < 4; i++) {
+		size_t len = 0;
+		uint8_t type = 0;
+		rr_net_message_t m;
+
+		CHECK(rrt_client_recv_frame(&user, &type, dbuf, sizeof(dbuf), &len) == 0);
+		CHECK(type == RR_NET_FRAME_MESSAGE && rr_net_message_decode(dbuf, len, &m) == RR_OK);
+		CHECK(m.sequence == i + 1u && m.rec.value_len == sizes[i]);
+		CHECK(m.rec.value[0] == 'v' && m.rec.value[sizes[i] - 1u] == 'v');
+	}
+
+	rrt_client_close(&user);
+	stop_nodes(1);
+	use_kek = false;
+	remove(KEK);
+	return 0;
+}
 
 static int test_consume(void)
 {
@@ -6465,6 +6530,14 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_publish_limit();
+	}
+
+	if (rc == 0) {
+		rc = test_large_publish(false);
+	}
+
+	if (rc == 0) {
+		rc = test_large_publish(true);
 	}
 
 	if (rc == 0) {

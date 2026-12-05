@@ -107,6 +107,7 @@ struct rr_apply {
 	apply_result_t *results; /* by log index */
 	size_t result_count;
 	size_t result_cap;
+	uint8_t *segment_buf; /* not owned, see rr_apply_create */
 	uint8_t *prepare_buf; /* reused to read a PREPARE payload */
 	size_t prepare_buf_cap;
 };

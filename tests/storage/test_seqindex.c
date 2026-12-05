@@ -9,6 +9,8 @@
 #include "ratchet/storage/segment_files.h"
 #include "ratchet/storage/seqindex.h"
 
+static uint8_t segment_buf[RR_SEGMENT_BUF_BYTES];
+
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \
 		if (!(c)) {                                                                                \
@@ -82,7 +84,7 @@ static int write_segment(const uint8_t *k, uint64_t base, char *path, size_t cap
 		m.key_len = 1;
 		m.value = value;
 		m.value_len = sizeof(value);
-		CHECK(rr_segment_append_batch(seg, &m, 1, &last) == RR_OK);
+		CHECK(rr_segment_append_batch(seg, segment_buf, &m, 1, &last) == RR_OK);
 	}
 
 	CHECK(rr_segment_sync(seg) == RR_OK);
@@ -166,8 +168,7 @@ static int test_build_and_find(const uint8_t *k)
 	/* A time: the entry starts before it, and the next entry does not. */
 	CHECK(!rr_seqindex_find_time(ix, ts_of(1), &e));
 	CHECK(rr_seqindex_find_time(ix, ts_of(1) + 1u, &e) && e.base_seq == 1);
-	CHECK(rr_seqindex_find_time(ix, ts_of(MESSAGES) + 1000000u, &e) &&
-	      e.base_seq == prev.base_seq);
+	CHECK(rr_seqindex_find_time(ix, ts_of(MESSAGES) + 1000000u, &e) && e.base_seq == prev.base_seq);
 
 	for (uint64_t s = 2; s <= MESSAGES; s++) {
 		CHECK(rr_seqindex_find_time(ix, ts_of(s), &e));

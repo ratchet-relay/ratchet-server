@@ -3,6 +3,7 @@
 #include "storage_segment_internal.h"
 
 typedef struct block_state {
+	uint8_t *buf;
 	size_t used;
 	uint32_t count;
 	uint64_t base_seq;
@@ -29,10 +30,10 @@ static rr_status_t flush_block(rr_segment_t *seg, block_state_t *b)
 	h.base_ts_us = b->base_ts;
 	h.codec = RR_BLOCK_CODEC_NONE;
 
-	rr_status_t st = rr_block_seal(&h, seg->aead, seg->buf, b->used, &total);
+	rr_status_t st = rr_block_seal(&h, seg->aead, b->buf, b->used, &total);
 
 	if (st == RR_OK) {
-		st = rr_file_pwrite(&seg->file, seg->buf, total, seg->write_pos);
+		st = rr_file_pwrite(&seg->file, b->buf, total, seg->write_pos);
 	}
 
 	if (st != RR_OK) {
@@ -73,10 +74,6 @@ static rr_status_t append_one(rr_segment_t *seg, const rr_message_view_t *m, blo
 		return st;
 	}
 
-	if (size > seg->rec_cap) {
-		return RR_ERR_INVALID;
-	}
-
 	if (b->count > 0) {
 		int deltas_fit =
 		    m->topic_seq - b->base_seq <= UINT32_MAX && m->commit_ts_us - b->base_ts <= UINT32_MAX;
@@ -101,8 +98,8 @@ static rr_status_t append_one(rr_segment_t *seg, const rr_message_view_t *m, blo
 
 	size_t written;
 
-	st = rr_record_encode(&r, seg->buf + RR_BLOCK_HEADER_BYTES + b->used, seg->rec_cap - b->used,
-	                      &written);
+	st = rr_record_encode(&r, b->buf + RR_BLOCK_HEADER_BYTES + b->used,
+	                      RR_SEGMENT_RECORD_MAX_BYTES - b->used, &written);
 
 	if (st != RR_OK) {
 		return st;
@@ -116,14 +113,14 @@ static rr_status_t append_one(rr_segment_t *seg, const rr_message_view_t *m, blo
 	return RR_OK;
 }
 
-rr_status_t rr_segment_append_batch(rr_segment_t *seg, const rr_message_view_t *msgs, size_t count,
-                                    rr_offset_t *last_offset)
+rr_status_t rr_segment_append_batch(rr_segment_t *seg, uint8_t *buf, const rr_message_view_t *msgs,
+                                    size_t count, rr_offset_t *last_offset)
 {
 	if (seg->broken) {
 		return RR_ERR_IO;
 	}
 
-	if (msgs == NULL || count == 0 || last_offset == NULL) {
+	if (buf == NULL || msgs == NULL || count == 0 || last_offset == NULL) {
 		return RR_ERR_INVALID;
 	}
 
@@ -131,6 +128,7 @@ rr_status_t rr_segment_append_batch(rr_segment_t *seg, const rr_message_view_t *
 	rr_status_t st = RR_OK;
 
 	memset(&b, 0, sizeof(b));
+	b.buf = buf;
 
 	for (size_t i = 0; i < count && st == RR_OK; i++) {
 		st = append_one(seg, &msgs[i], &b);

@@ -302,7 +302,7 @@ rr_status_t rr_replay_open(const rr_replay_config_t *cfg, rr_replay_result_t *ou
 	st = check_log(cfg->log, out->meta.applied_index);
 
 	if (st == RR_OK) {
-		st = rr_apply_create(out->meta.applied_index, &out->apply);
+		st = rr_apply_create(out->meta.applied_index, cfg->segment_buf, &out->apply);
 	}
 
 	if (st == RR_OK && cfg->topic_ops != NULL) {

@@ -9,6 +9,8 @@
 #include "ratchet/storage/segment.h"
 #include "ratchet/txn/apply.h"
 
+static uint8_t segment_buf[RR_SEGMENT_BUF_BYTES];
+
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \
 		if (!(c)) {                                                                                \
@@ -147,7 +149,7 @@ static rr_txlog_entry_t entry(uint32_t index, uint8_t kind)
 
 static rr_status_t apply_new(rr_apply_t **a, uint64_t applied)
 {
-	rr_status_t st = rr_apply_create(applied, a);
+	rr_status_t st = rr_apply_create(applied, segment_buf, a);
 
 	if (st != RR_OK) {
 		return st;
@@ -372,7 +374,8 @@ static int test_unknown_topic_breaks(void)
 	uint64_t synced;
 
 	CHECK(open_segments() == 0 && build_entries() == 0);
-	CHECK(rr_apply_create(0, &only_a) == RR_OK && rr_apply_add_topic(only_a, &ta) == RR_OK);
+	CHECK(rr_apply_create(0, segment_buf, &only_a) == RR_OK &&
+	      rr_apply_add_topic(only_a, &ta) == RR_OK);
 
 	rr_txlog_entry_t e1 = entry(1, RR_TXLOG_COMMIT);
 
@@ -401,7 +404,7 @@ static int test_add_topic_rules(void)
 	rr_apply_topic_t zero_seq = {6, PARTS_A, segs_a, 0, NULL, NULL, 0};
 
 	CHECK(open_segments() == 0);
-	CHECK(rr_apply_create(0, &a) == RR_OK);
+	CHECK(rr_apply_create(0, segment_buf, &a) == RR_OK);
 	CHECK(rr_apply_add_topic(a, &t) == RR_OK);
 	CHECK(rr_apply_add_topic(a, &t) == RR_ERR_INVALID);
 	CHECK(rr_apply_add_topic(a, &zero_parts) == RR_ERR_INVALID);

@@ -13,6 +13,8 @@
 #include "ratchet/storage/txlog.h"
 #include "ratchet/txn/replay.h"
 
+static uint8_t segment_buf[RR_SEGMENT_BUF_BYTES];
+
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \
 		if (!(c)) {                                                                                \
@@ -178,6 +180,7 @@ static rr_status_t run(rr_txlog_t *log, uint32_t topic_count, rr_replay_result_t
 	rr_replay_topic_t topic = {TOPIC, PARTS, segs};
 	rr_replay_config_t cfg = {0};
 
+	cfg.segment_buf = segment_buf;
 	cfg.log = log;
 	cfg.meta_dir = META_DIR;
 	cfg.group_id = GROUP;

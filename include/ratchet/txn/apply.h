@@ -257,8 +257,12 @@ bool rr_apply_prepared_match(const rr_apply_t *a, const uint8_t owner[RR_PRINCIP
  */
 rr_status_t rr_apply_ids_restore(rr_apply_t *a);
 
-/* applied_index is the last log index already applied, 0 for a new log. */
-rr_status_t rr_apply_create(uint64_t applied_index, rr_apply_t **out);
+/*
+ * applied_index is the last log index already applied, 0 for a new log. segment_buf is the buffer
+ * of rr_segment_append_batch. It outlives the apply step and no other thread uses it. NULL when the
+ * log holds no messages.
+ */
+rr_status_t rr_apply_create(uint64_t applied_index, uint8_t *segment_buf, rr_apply_t **out);
 void rr_apply_destroy(rr_apply_t *a);
 
 /* RR_ERR_INVALID for a bad description or a topic id that is already added. */

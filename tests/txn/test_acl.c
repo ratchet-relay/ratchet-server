@@ -319,7 +319,7 @@ static int test_apply(void)
 	uint8_t buf[RR_ACL_PAYLOAD_MAX_BYTES];
 	rr_status_t st = RR_OK;
 
-	CHECK(rr_apply_create(0, &a) == RR_OK);
+	CHECK(rr_apply_create(0, NULL, &a) == RR_OK);
 	CHECK(rr_apply_acl_result(a, &st) == 0);
 
 	rr_acl_change_t c = change(RR_ACL_OP_ADD, 0, "spiffe://org/root", "*", RR_ACL_ADMIN);
@@ -361,7 +361,7 @@ static int test_apply_noop(void)
 	uint8_t buf[RR_ACL_PAYLOAD_MAX_BYTES];
 	rr_status_t st = RR_ERR_INVALID;
 
-	CHECK(rr_apply_create(0, &a) == RR_OK);
+	CHECK(rr_apply_create(0, NULL, &a) == RR_OK);
 
 	rr_acl_change_t c = change(RR_ACL_OP_ADD, 0, "spiffe://org/root", "*", RR_ACL_ADMIN);
 	rr_txlog_entry_t e = acl_entry(1, &c, buf);
@@ -411,7 +411,7 @@ static int test_checkpoint(void)
 
 	clean();
 	CHECK(rr_dir_create_all(DIR_NAME) == RR_OK);
-	CHECK(rr_apply_create(0, &a) == RR_OK);
+	CHECK(rr_apply_create(0, NULL, &a) == RR_OK);
 
 	rr_acl_change_t c = change(RR_ACL_OP_ADD, 0, "spiffe://org/root", "*", RR_ACL_ADMIN);
 	rr_txlog_entry_t e = acl_entry(1, &c, buf);
@@ -433,7 +433,7 @@ static int test_checkpoint(void)
 	CHECK(strcmp(loaded.acl_rules[1].topic, "orders.*") == 0);
 	CHECK(loaded.acl_rules[1].actions == (RR_ACL_PUBLISH | RR_ACL_CONSUME));
 
-	CHECK(rr_apply_create(loaded.applied_index, &b) == RR_OK);
+	CHECK(rr_apply_create(loaded.applied_index, NULL, &b) == RR_OK);
 	CHECK(rr_apply_acl_load(b, loaded.acl_version, loaded.acl_rules, loaded.acl_count) == RR_OK);
 	CHECK(rr_acl_table_version(rr_apply_acl(b)) == 2);
 	CHECK(rr_acl_table_has_full_admin(rr_apply_acl(b)));
@@ -460,7 +460,7 @@ static int test_checkpoint_empty(void)
 
 	clean();
 	CHECK(rr_dir_create_all(DIR_NAME) == RR_OK);
-	CHECK(rr_apply_create(0, &a) == RR_OK);
+	CHECK(rr_apply_create(0, NULL, &a) == RR_OK);
 	rr_meta_init(&m, GROUP);
 	CHECK(rr_apply_checkpoint(a, &m) == RR_OK);
 	CHECK(rr_meta_save(DIR_NAME, &m) == RR_OK);
@@ -488,7 +488,7 @@ static int test_long_principal(void)
 	memset(who, 'x', RR_ACL_PRINCIPAL_MAX);
 	memcpy(who, "spiffe://org/", 13);
 	who[RR_ACL_PRINCIPAL_MAX] = '\0';
-	CHECK(rr_apply_create(0, &a) == RR_OK);
+	CHECK(rr_apply_create(0, NULL, &a) == RR_OK);
 
 	rr_acl_change_t c = change(RR_ACL_OP_ADD, 0, who, "*", RR_ACL_ADMIN);
 	rr_txlog_entry_t e = acl_entry(1, &c, buf);

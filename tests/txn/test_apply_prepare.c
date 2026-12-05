@@ -10,6 +10,8 @@
 #include "ratchet/storage/segment.h"
 #include "ratchet/txn/apply.h"
 
+static uint8_t segment_buf[RR_SEGMENT_BUF_BYTES];
+
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \
 		if (!(c)) {                                                                                \
@@ -182,7 +184,7 @@ static rr_status_t apply_new(rr_apply_t **a, uint64_t applied)
 {
 	rr_apply_topic_t t = {TOPIC, 1, &seg, 1, NULL, NULL, 0};
 	rr_apply_log_ops_t ops = {read_prepare, NULL};
-	rr_status_t st = rr_apply_create(applied, a);
+	rr_status_t st = rr_apply_create(applied, segment_buf, a);
 
 	if (st != RR_OK) {
 		return st;
@@ -374,7 +376,7 @@ static int test_seed_tables(void)
 		rr_apply_topic_t t = {TOPIC, 1, &seg, 2, (const uint64_t[]) {1}, NULL, 0};
 		rr_apply_log_ops_t ops = {read_prepare, NULL};
 
-		CHECK(rr_apply_create(3, &b) == RR_OK);
+		CHECK(rr_apply_create(3, segment_buf, &b) == RR_OK);
 		rr_apply_set_log_ops(b, &ops);
 		CHECK(rr_apply_add_topic(b, &t) == RR_OK);
 		CHECK(rr_apply_prepared_load(b, rows, 2) == RR_OK);
@@ -415,7 +417,7 @@ static int test_bad_entries(void)
 
 	/* A PREPARE for an unknown topic is corrupt. */
 	CHECK(build_prepare(1, 1, 2, 1000) == 0);
-	CHECK(rr_apply_create(0, &a) == RR_OK);
+	CHECK(rr_apply_create(0, segment_buf, &a) == RR_OK);
 	e = entry(1);
 	CHECK(rr_apply_entry(a, &e) == RR_ERR_CORRUPT);
 	rr_apply_destroy(a);
@@ -430,7 +432,7 @@ static int test_bad_entries(void)
 	rr_apply_destroy(a);
 
 	/* Without log ops a commit decision is unimplemented, an abort needs none. */
-	CHECK(rr_apply_create(0, &a) == RR_OK);
+	CHECK(rr_apply_create(0, segment_buf, &a) == RR_OK);
 	{
 		rr_apply_topic_t t = {TOPIC, 1, &seg, 1, NULL, NULL, 0};
 
@@ -545,7 +547,7 @@ static int test_drop_aborts_prepared(void)
 	CHECK(build_prepare(6, 20, 1, 6000) == 0);
 	CHECK(build_decision(7, RR_TXLOG_COMMIT, 1, 7000) == 0);
 
-	CHECK(rr_apply_create(0, &a) == RR_OK);
+	CHECK(rr_apply_create(0, segment_buf, &a) == RR_OK);
 	rr_apply_set_log_ops(a, &ops);
 	CHECK(rr_apply_add_topic(a, &t1) == RR_OK && rr_apply_add_topic(a, &t2) == RR_OK);
 	CHECK(apply_to(a, 1, 3) == 0 && rr_apply_prepared_count(a) == 3);
@@ -586,7 +588,8 @@ static int test_drop_aborts_prepared(void)
 	return 0;
 }
 
-/* A PREPARE reserves the ids of its messages: the transaction promises a COMMIT that cannot clash. */
+/* A PREPARE reserves the ids of its messages: the transaction promises a COMMIT that cannot clash.
+ */
 static int test_prepare_reserves_ids(void)
 {
 	rr_apply_t *a = NULL;
@@ -596,15 +599,15 @@ static int test_prepare_reserves_ids(void)
 
 	CHECK(open_segment() == 0);
 	memset(kinds, 0, sizeof(kinds));
-	CHECK(build_prepare(1, 1, 2, 1000) == 0);  /* ids 1 and 2 */
-	CHECK(build_prepare(2, 2, 2, 2000) == 0);  /* ids 2 and 3: 2 is reserved */
-	CHECK(build_direct(3, 1, 3000) == 0);      /* id 1 is reserved */
-	CHECK(build_direct(4, 8, 4000) == 0);      /* id 8 is free */
+	CHECK(build_prepare(1, 1, 2, 1000) == 0); /* ids 1 and 2 */
+	CHECK(build_prepare(2, 2, 2, 2000) == 0); /* ids 2 and 3: 2 is reserved */
+	CHECK(build_direct(3, 1, 3000) == 0);     /* id 1 is reserved */
+	CHECK(build_direct(4, 8, 4000) == 0);     /* id 8 is free */
 	CHECK(build_decision(5, RR_TXLOG_ABORT, 1, 5000) == 0);
-	CHECK(build_direct(6, 1, 6000) == 0);      /* id 1 is free again */
-	CHECK(build_prepare(7, 3, 1, 7000) == 0);  /* id 3: the rejected prepare left nothing */
+	CHECK(build_direct(6, 1, 6000) == 0);     /* id 1 is free again */
+	CHECK(build_prepare(7, 3, 1, 7000) == 0); /* id 3: the rejected prepare left nothing */
 	CHECK(build_decision(8, RR_TXLOG_COMMIT, 7, 8000) == 0);
-	CHECK(build_prepare(9, 3, 1, 9000) == 0);  /* id 3 is committed now */
+	CHECK(build_prepare(9, 3, 1, 9000) == 0); /* id 3 is committed now */
 	CHECK(apply_new(&a, 0) == RR_OK);
 
 	CHECK(apply_to(a, 1, 1) == 0);

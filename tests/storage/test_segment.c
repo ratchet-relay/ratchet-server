@@ -6,6 +6,8 @@
 #include "ratchet/platform/file.h"
 #include "ratchet/storage/segment.h"
 
+static uint8_t segment_buf[RR_SEGMENT_BUF_BYTES];
+
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \
 		if (!(c)) {                                                                                \
@@ -77,7 +79,7 @@ static int append_range(rr_segment_t *seg, int first, int n)
 
 	rr_offset_t last = 0;
 
-	CHECK(rr_segment_append_batch(seg, fx.v, (size_t) n, &last) == RR_OK);
+	CHECK(rr_segment_append_batch(seg, segment_buf, fx.v, (size_t) n, &last) == RR_OK);
 	CHECK(last == BASE + (rr_offset_t) (first + n - 1));
 	return 0;
 }
@@ -239,7 +241,7 @@ static int test_no_plaintext_leak(const uint8_t *kek)
 	m.key_len = 14;
 	m.value = marker;
 	m.value_len = (uint32_t) strlen(marker);
-	CHECK(rr_segment_append_batch(seg, &m, 1, &last) == RR_OK);
+	CHECK(rr_segment_append_batch(seg, segment_buf, &m, 1, &last) == RR_OK);
 	rr_segment_close(seg);
 	CHECK(load_file(&len) == 0);
 	CHECK(contains(orig, len, marker, strlen(marker)) == (kek == NULL));
@@ -373,35 +375,36 @@ static int test_invalid_appends(void)
 		fill(&fx, i, i);
 	}
 
-	CHECK(rr_segment_append_batch(seg, fx.v, 0, &last) == RR_ERR_INVALID);
+	CHECK(rr_segment_append_batch(seg, segment_buf, fx.v, 0, &last) == RR_ERR_INVALID);
 
 	/* The third message repeats a topic sequence: the first two are kept. */
 	fx.v[2].topic_seq = fx.v[1].topic_seq;
-	CHECK(rr_segment_append_batch(seg, fx.v, 3, &last) == RR_ERR_INVALID);
+	CHECK(rr_segment_append_batch(seg, segment_buf, fx.v, 3, &last) == RR_ERR_INVALID);
 	CHECK(rr_segment_next_offset(seg) == BASE + 2);
 
 	/* A commit time that goes back. */
 	fill(&fx, 0, 5);
 	fx.v[0].commit_ts_us = 1;
-	CHECK(rr_segment_append_batch(seg, fx.v, 1, &last) == RR_ERR_INVALID);
+	CHECK(rr_segment_append_batch(seg, segment_buf, fx.v, 1, &last) == RR_ERR_INVALID);
 
-	/* A message that cannot fit in one block. */
-	static uint8_t big[SMALL_BLOCK + 100];
+	/* A message above the hard maximum. */
+	static uint8_t big[RR_MESSAGE_HARD_MAX_BYTES + 1u];
 
 	fill(&fx, 0, 6);
+	fx.v[0].key_len = 0;
 	fx.v[0].value = big;
 	fx.v[0].value_len = sizeof(big);
-	CHECK(rr_segment_append_batch(seg, fx.v, 1, &last) == RR_ERR_INVALID);
+	CHECK(rr_segment_append_batch(seg, segment_buf, fx.v, 1, &last) == RR_ERR_INVALID);
 
 	/* A bad header block. */
 	fill(&fx, 0, 7);
 	fx.v[0].hdr_block = (const uint8_t *) "\x05\x00";
 	fx.v[0].hdr_block_len = 2;
-	CHECK(rr_segment_append_batch(seg, fx.v, 1, &last) == RR_ERR_INVALID);
+	CHECK(rr_segment_append_batch(seg, segment_buf, fx.v, 1, &last) == RR_ERR_INVALID);
 	CHECK(rr_segment_next_offset(seg) == BASE + 2);
 
 	fill(&fx, 0, 8);
-	CHECK(rr_segment_append_batch(seg, fx.v, 1, &last) == RR_OK && last == BASE + 2);
+	CHECK(rr_segment_append_batch(seg, segment_buf, fx.v, 1, &last) == RR_OK && last == BASE + 2);
 	CHECK(rr_segment_sync(seg) == RR_OK);
 
 	rr_segment_t *dup;
@@ -439,9 +442,9 @@ static int test_large_message(const uint8_t *kek)
 	memset(m.idem_key, 3, sizeof(m.idem_key));
 	m.value = big;
 	m.value_len = sizeof(big);
-	CHECK(rr_segment_append_batch(seg, &m, 1, &last) == RR_OK && last == BASE);
+	CHECK(rr_segment_append_batch(seg, segment_buf, &m, 1, &last) == RR_OK && last == BASE);
 	m.topic_seq = 2;
-	CHECK(rr_segment_append_batch(seg, &m, 1, &last) == RR_OK && last == BASE + 1);
+	CHECK(rr_segment_append_batch(seg, segment_buf, &m, 1, &last) == RR_OK && last == BASE + 1);
 	rr_segment_close(seg);
 
 	rr_segment_reader_t *r;
@@ -472,6 +475,71 @@ static int test_large_message(const uint8_t *kek)
 	return 0;
 }
 
+/* A message above the block size gets its own block, up to the largest message and headers. */
+static int test_own_block(const uint8_t *kek)
+{
+	static uint8_t big[RR_MESSAGE_HARD_MAX_BYTES];
+	static uint8_t hdr[RR_HDRBLOCK_MAX_BYTES];
+	static const uint32_t counts[3] = {1, 1, 2};
+	char value[RR_HDR_VALUE_MAX];
+	char names[RR_HDR_CLIENT_COUNT_MAX][RR_HDR_NAME_MAX];
+	rr_header_t h[RR_HDR_CLIENT_COUNT_MAX];
+	rr_segment_t *seg;
+	rr_segment_reader_t *r;
+	rr_offset_t last;
+	size_t len;
+
+	memset(big, 'b', sizeof(big));
+	memset(value, 'v', sizeof(value));
+
+	for (size_t i = 0; i < RR_HDR_CLIENT_COUNT_MAX; i++) {
+		memset(names[i], (int) ('a' + i), sizeof(names[i]));
+		h[i] = (rr_header_t) {names[i], RR_HDR_NAME_MAX, (const uint8_t *) value, RR_HDR_VALUE_MAX};
+	}
+
+	CHECK(rr_hdrblock_encode(h, RR_HDR_CLIENT_COUNT_MAX, hdr, sizeof(hdr), &len) == RR_OK);
+	CHECK(make_segment(kek, SMALL_BLOCK, &seg) == 0);
+
+	for (int i = 0; i < 4; i++) {
+		fill(&fx, i, i);
+	}
+
+	fx.v[1].key = NULL;
+	fx.v[1].key_len = 0;
+	fx.v[1].value = big;
+	fx.v[1].value_len = sizeof(big);
+	fx.v[1].hdr_block = hdr;
+	fx.v[1].hdr_block_len = (uint32_t) len;
+	CHECK(rr_segment_append_batch(seg, segment_buf, fx.v, 4, &last) == RR_OK && last == BASE + 3);
+	rr_segment_close(seg);
+	CHECK(rr_segment_open(PATH, SMALL_BLOCK, kek, &seg) == RR_OK);
+	CHECK(rr_segment_next_offset(seg) == BASE + 4);
+	rr_segment_close(seg);
+	CHECK(rr_segment_reader_open(PATH, kek, &r) == RR_OK);
+
+	for (int i = 0; i < 4; i++) {
+		rr_block_view_t bv;
+		rr_record_t rec;
+		size_t used;
+		bool got;
+
+		CHECK(rr_segment_reader_next(r, &bv, &got) == RR_OK && got == (i < 3));
+
+		if (got) {
+			CHECK(bv.hdr.record_count == counts[i]);
+		}
+
+		if (i == 1) {
+			CHECK(rr_record_decode(bv.records, bv.records_len, &rec, &used) == RR_OK);
+			CHECK(rec.value_len == sizeof(big) && memcmp(rec.value, big, sizeof(big)) == 0);
+		}
+	}
+
+	rr_segment_reader_close(r);
+	CHECK(rr_file_unlink(PATH) == RR_OK);
+	return 0;
+}
+
 int main(void)
 {
 	CHECK(rr_crypto_random(kek_a, sizeof(kek_a)) == RR_OK);
@@ -482,7 +550,7 @@ int main(void)
 	for (int i = 0; i < 2; i++) {
 		if (test_roundtrip(modes[i]) != 0 || test_no_plaintext_leak(modes[i]) != 0 ||
 		    test_torn_tail(modes[i]) != 0 || test_damage(modes[i]) != 0 ||
-		    test_large_message(modes[i]) != 0) {
+		    test_large_message(modes[i]) != 0 || test_own_block(modes[i]) != 0) {
 			return 1;
 		}
 	}

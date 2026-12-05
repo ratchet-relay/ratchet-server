@@ -9,6 +9,8 @@
 #include "ratchet/txn/apply.h"
 #include "ratchet/txn/cursor.h"
 
+static uint8_t segment_buf[RR_SEGMENT_BUF_BYTES];
+
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \
 		if (!(c)) {                                                                                \
@@ -140,7 +142,7 @@ static int new_apply(uint64_t applied, rr_apply_t **a)
 	rr_segment_t *const segs[1] = {seg};
 	rr_apply_topic_t t = {TOPIC, 1, segs, 11, NULL, NULL, 0};
 
-	CHECK(rr_apply_create(applied, a) == RR_OK);
+	CHECK(rr_apply_create(applied, segment_buf, a) == RR_OK);
 	CHECK(rr_apply_add_topic(*a, &t) == RR_OK);
 	return 0;
 }

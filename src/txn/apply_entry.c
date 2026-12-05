@@ -208,7 +208,8 @@ static rr_status_t write_run(rr_apply_t *a, const uint8_t *payload, size_t paylo
 		}
 
 		if (st == RR_OK) {
-			st = rr_segment_append_batch(part->seg, a->views + skip, len - skip, &last);
+			st = rr_segment_append_batch(part->seg, a->segment_buf, a->views + skip, len - skip,
+			                             &last);
 		}
 
 		if (st != RR_OK) {
@@ -304,7 +305,8 @@ static rr_status_t apply_commit(rr_apply_t *a, const rr_txlog_entry_t *e, uint32
 	}
 
 	uint32_t dropped = 0;
-	rr_status_t st = rr_apply_messages(a, e->payload, e->payload_len, &r, r.commit_ts_us, 0, &dropped);
+	rr_status_t st =
+	    rr_apply_messages(a, e->payload, e->payload_len, &r, r.commit_ts_us, 0, &dropped);
 
 	*messages = (uint32_t) r.msg_count - dropped;
 

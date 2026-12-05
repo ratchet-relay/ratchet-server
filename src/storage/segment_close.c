@@ -7,7 +7,7 @@ rr_status_t rr_segment_alloc(uint32_t block_bytes, rr_segment_t **out)
 		block_bytes = RR_SEGMENT_BLOCK_DEFAULT_BYTES;
 	}
 
-	if (block_bytes < RR_SEGMENT_BLOCK_MIN_BYTES || block_bytes > RR_BLOCK_MAX_BYTES) {
+	if (block_bytes < RR_SEGMENT_BLOCK_MIN_BYTES || block_bytes > RR_SEGMENT_RECORD_MAX_BYTES) {
 		return RR_ERR_INVALID;
 	}
 
@@ -18,15 +18,7 @@ rr_status_t rr_segment_alloc(uint32_t block_bytes, rr_segment_t **out)
 	}
 
 	seg->file.fd = -1;
-	seg->buf_cap = RR_BLOCK_HEADER_BYTES + (size_t) block_bytes + RR_AEAD_TAG_BYTES;
 	seg->rec_cap = block_bytes - RR_BLOCK_CRC_BYTES;
-	seg->buf = rr_alloc(RR_MEM_SEGMENT, seg->buf_cap);
-
-	if (seg->buf == NULL) {
-		rr_free(seg);
-		return RR_ERR_NOMEM;
-	}
-
 	*out = seg;
 	return RR_OK;
 }
@@ -39,7 +31,6 @@ void rr_segment_close(rr_segment_t *seg)
 
 	rr_file_close(&seg->file);
 	rr_aead_destroy(seg->aead);
-	rr_free(seg->buf);
 	rr_free(seg);
 }
 

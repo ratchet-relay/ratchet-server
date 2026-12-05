@@ -133,6 +133,7 @@ rr_status_t rr_server_recover(rr_server_group_t *g)
 	rcfg.meta_dir = g->dir;
 	rcfg.group_id = g->id;
 	rcfg.topic_ops = &topic_ops;
+	rcfg.segment_buf = srv->segment_buf;
 	st = rr_replay_open(&rcfg, &g->replay);
 
 	if (st != RR_OK) {

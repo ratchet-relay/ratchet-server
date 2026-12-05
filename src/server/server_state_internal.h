@@ -276,6 +276,7 @@ struct rr_server {
 	uint8_t *cur_buf;   /* one batch of cursor rows */
 	uint8_t *lease_buf; /* one lease frame or entry */
 	uint32_t read_cap;
+	uint8_t *segment_buf; /* RR_SEGMENT_BUF_BYTES. Raft thread, for every group */
 
 	uint64_t last_checkpoint_us; /* Raft thread. 0 until the first tick */
 	uint64_t group_retry_us;     /* Raft thread: no group is opened before this time */

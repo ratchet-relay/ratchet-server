@@ -45,6 +45,7 @@ typedef struct rr_replay_config {
 	const rr_replay_topic_t *topics;
 	size_t topic_count;
 	const rr_apply_topic_ops_t *topic_ops; /* NULL: no TOPIC_CREATE entries */
+	uint8_t *segment_buf;                  /* see rr_apply_create */
 } rr_replay_config_t;
 
 typedef struct rr_replay_result {

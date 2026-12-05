@@ -19,6 +19,8 @@
 #include "ratchet/storage/segment.h"
 #include "ratchet/txn/apply.h"
 
+static uint8_t segment_buf[RR_SEGMENT_BUF_BYTES];
+
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \
 		if (!(c)) {                                                                                \
@@ -279,7 +281,7 @@ static int new_apply(rr_apply_t **a, int with_ops)
 
 	clean();
 	CHECK(rr_dir_create(DIR_NAME) == RR_OK);
-	CHECK(rr_apply_create(0, a) == RR_OK);
+	CHECK(rr_apply_create(0, segment_buf, a) == RR_OK);
 
 	if (with_ops) {
 		rr_apply_set_topic_ops(*a, &ops);
@@ -457,7 +459,7 @@ static int test_apply_again_after_crash(void)
 
 	rr_apply_topic_ops_t ops = {.open_topic = fake_open, .ctx = NULL};
 
-	CHECK(rr_apply_create(0, &a) == RR_OK);
+	CHECK(rr_apply_create(0, segment_buf, &a) == RR_OK);
 	rr_apply_set_topic_ops(a, &ops);
 	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_entry(a, &c) == RR_OK);
 
@@ -737,7 +739,7 @@ static int test_detach(void)
 	                      .def = &got,
 	                      .first_seq = m.topics[0].first_seq};
 
-	CHECK(rr_apply_create(4, &b) == RR_OK);
+	CHECK(rr_apply_create(4, segment_buf, &b) == RR_OK);
 	CHECK(rr_apply_add_topic(b, &t) == RR_OK && first_of(b, 1) == 2);
 	rr_apply_destroy(b);
 	rr_meta_free(&m);
@@ -796,7 +798,7 @@ static int test_roll(void)
 	rr_apply_topic_t t = {
 	    .topic_id = 1, .partition_count = 1, .segments = &last, .next_seq = 1, .def = &d};
 
-	CHECK(rr_apply_create(1, &b) == RR_OK);
+	CHECK(rr_apply_create(1, segment_buf, &b) == RR_OK);
 
 	rr_apply_topic_ops_t ops = {.open_topic = fake_open, .roll = fake_roll, .ctx = NULL};
 
@@ -1248,7 +1250,7 @@ static int test_alter(void)
 	rr_apply_topic_t t = {
 	    .topic_id = 1, .partition_count = 2, .segments = segs, .next_seq = 1, .def = &saved};
 
-	CHECK(rr_apply_create(7, &b) == RR_OK);
+	CHECK(rr_apply_create(7, segment_buf, &b) == RR_OK);
 	CHECK(rr_apply_add_topic(b, &t) == RR_OK);
 	al = make_alter(1, "orders", 3, RR_ALTER_MAX_MESSAGE);
 	al.max_message_bytes = 8192;
@@ -1355,7 +1357,7 @@ static int test_definitions_only(void)
 	rr_topic_def_t def;
 	rr_meta_t m;
 
-	CHECK(rr_apply_create(0, &a) == RR_OK);
+	CHECK(rr_apply_create(0, segment_buf, &a) == RR_OK);
 	rr_apply_set_topic_ops(a, &ops);
 
 	rr_topic_def_t d = make_def(1, 4, "orders");
@@ -1672,7 +1674,7 @@ static int test_ext_follow(void)
 	                            .ext_blob_remove = fake_blob_remove};
 
 	blob_writes = 0;
-	CHECK(rr_apply_create(0, &a) == RR_OK);
+	CHECK(rr_apply_create(0, segment_buf, &a) == RR_OK);
 	rr_apply_set_topic_ops(a, &ops);
 	e = topic_entry(1, &d);
 	CHECK(rr_apply_entry(a, &e) == RR_OK);

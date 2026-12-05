@@ -8,6 +8,7 @@
 #include "ratchet/core/status.h"
 #include "ratchet/core/types.h"
 #include "ratchet/format/block.h"
+#include "ratchet/format/hdrblock.h"
 #include "ratchet/format/record.h"
 
 /*
@@ -18,6 +19,19 @@ typedef struct rr_segment rr_segment_t;
 
 #define RR_SEGMENT_BLOCK_DEFAULT_BYTES (2u * 1024u * 1024u)
 #define RR_SEGMENT_BLOCK_MIN_BYTES 4096u
+
+/* Largest encoded record: the two length fields take 8 bytes. */
+#define RR_SEGMENT_RECORD_MAX_BYTES                                                                \
+	(RR_RECORD_FIXED_BYTES + RR_HDRBLOCK_MAX_BYTES + 8u + RR_MESSAGE_HARD_MAX_BYTES)
+
+/* Size of the write buffer of rr_segment_append_batch: one block with the largest record. */
+#define RR_SEGMENT_BUF_BYTES                                                                       \
+	(RR_BLOCK_HEADER_BYTES + RR_SEGMENT_RECORD_MAX_BYTES + RR_BLOCK_CRC_BYTES + RR_AEAD_TAG_BYTES)
+
+_Static_assert(RR_SEGMENT_BLOCK_DEFAULT_BYTES <= RR_SEGMENT_RECORD_MAX_BYTES,
+               "the write buffer holds a default block");
+_Static_assert(RR_SEGMENT_RECORD_MAX_BYTES + RR_BLOCK_CRC_BYTES <= RR_BLOCK_MAX_BYTES,
+               "a block holds the largest record");
 
 typedef struct rr_message_view {
 	uint64_t topic_seq;
@@ -39,7 +53,7 @@ typedef struct rr_segment_config {
 	rr_offset_t base_offset;
 	uint32_t partition_map_version;
 	uint32_t topic_id;    /* stored in the file header, 0 for none */
-	uint32_t block_bytes; /* largest block body (records and CRC). 0 means the default */
+	uint32_t block_bytes; /* block body (records and CRC) to fill. 0 means the default */
 	const uint8_t *kek;   /* RR_KEY_BYTES long. NULL means no encryption */
 } rr_segment_config_t;
 
@@ -56,12 +70,13 @@ rr_status_t rr_segment_open(const char *path, uint32_t block_bytes, const uint8_
 
 /*
  * Append the messages in order. Offsets continue from rr_segment_next_offset. Topic sequences must
- * increase and commit times must not decrease. A batch writes one block per full buffer and one
- * for the rest. On an error the messages before the failing one are in the file. After an I/O
- * error the segment is unusable and every later append fails.
+ * increase and commit times must not decrease. A batch writes one block per block_bytes and one for
+ * the rest. A record above block_bytes gets its own block. On an error the messages before the
+ * failing one are in the file. After an I/O error the segment is unusable and every later append
+ * fails. buf is scratch of RR_SEGMENT_BUF_BYTES: segments of one thread can share it.
  */
-rr_status_t rr_segment_append_batch(rr_segment_t *seg, const rr_message_view_t *msgs, size_t count,
-                                    rr_offset_t *last_offset);
+rr_status_t rr_segment_append_batch(rr_segment_t *seg, uint8_t *buf, const rr_message_view_t *msgs,
+                                    size_t count, rr_offset_t *last_offset);
 
 /* Flush appended data to stable storage. */
 rr_status_t rr_segment_sync(rr_segment_t *seg);

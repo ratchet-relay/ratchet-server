@@ -17,9 +17,7 @@ struct rr_segment {
 	rr_file_t file;
 	rr_file_header_t hdr;
 	rr_aead_t *aead;
-	uint8_t *buf;
-	size_t buf_cap;
-	size_t rec_cap;
+	size_t rec_cap; /* record bytes of a full block */
 	uint64_t write_pos;
 	uint64_t next_offset;
 	uint64_t last_seq;

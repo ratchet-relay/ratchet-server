@@ -12,6 +12,8 @@
 #include "ratchet/storage/seqindex.h"
 #include "ratchet/storage/topic_reader.h"
 
+static uint8_t segment_buf[RR_SEGMENT_BUF_BYTES];
+
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \
 		if (!(c)) {                                                                                \
@@ -124,7 +126,7 @@ static int append_seq(rr_segment_t **segs, uint64_t seq)
 
 	rr_offset_t last;
 
-	CHECK(rr_segment_append_batch(segs[seq % PARTS], &m, 1, &last) == RR_OK);
+	CHECK(rr_segment_append_batch(segs[seq % PARTS], segment_buf, &m, 1, &last) == RR_OK);
 	return 0;
 }
 

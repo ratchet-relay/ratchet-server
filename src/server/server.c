@@ -160,6 +160,11 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 	}
 
 	if (st == RR_OK) {
+		srv->segment_buf = rr_alloc(RR_MEM_SEGMENT, RR_SEGMENT_BUF_BYTES);
+		st = srv->segment_buf == NULL ? RR_ERR_NOMEM : RR_OK;
+	}
+
+	if (st == RR_OK) {
 		for (rr_server_group_t *g = srv->groups; g != NULL && st == RR_OK; g = g->next) {
 			st = rr_server_recover(g);
 		}
@@ -384,6 +389,7 @@ void rr_server_destroy(rr_server_t *srv)
 
 	rr_pool_destroy(srv->reqs);
 	rr_free(srv->read_buf);
+	rr_free(srv->segment_buf);
 	rr_free(srv->cur_buf);
 	rr_free(srv->lease_buf);
 
