@@ -29,6 +29,11 @@ static void hook_free(void *ptr)
 
 void rr_consensus_init(void)
 {
+	/* A group can open while other threads use the hooks: never write them again. */
+	if (g_initialized) {
+		return;
+	}
+
 	raft_set_heap_functions(hook_malloc, hook_calloc, hook_realloc, hook_free);
 	g_initialized = true;
 }

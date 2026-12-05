@@ -212,31 +212,35 @@ static rr_status_t size_file(purge_t *p, const char *path)
 rr_status_t rr_server_topic_drop_impact(rr_server_t *srv, const char *name,
                                         rr_server_drop_impact_t *out)
 {
-	rr_apply_t *a = srv->data.replay.apply;
 	rr_topic_def_t def;
 	uint32_t id = 0;
 
-	if (!rr_consensus_is_leader(srv->data.consensus) &&
-	    !rr_consensus_is_leader(srv->cluster.consensus)) {
-		return RR_ERR_DENIED;
-	}
-
 	if (name == NULL || !rr_topic_name_valid(name)) {
 		return RR_ERR_INVALID;
+	}
+
+	rr_server_group_t *g = rr_srvtopic_group_named(srv, name, &id);
+
+	if (!rr_consensus_is_leader((g != NULL ? g : &srv->data)->consensus) &&
+	    !rr_consensus_is_leader(srv->cluster.consensus)) {
+		return RR_ERR_DENIED;
 	}
 
 	if (rr_apply_find_topic_name(srv->cluster.replay.apply, name, &id) != RR_OK) {
 		return RR_ERR_NOT_FOUND;
 	}
 
-	/* The topic is going, or it is not attached to the data group on this node yet. */
-	if (rr_srvtopic_drop_pending(srv, id) || rr_apply_topic_def(a, id, &def) != RR_OK) {
+	/* The topic is going, or it is not attached to its group on this node yet. */
+	if (g == NULL || rr_srvtopic_drop_pending(srv, id) ||
+	    rr_apply_topic_def(g->replay.apply, id, &def) != RR_OK) {
 		return RR_ERR_TIMEOUT;
 	}
 
+	rr_apply_t *a = g->replay.apply;
+
 	char dir[TOPIC_PATH_MAX];
 	purge_t sizes = {.dir = dir};
-	rr_status_t st = rr_server_topic_dir(&srv->data, name, dir, sizeof(dir));
+	rr_status_t st = rr_server_topic_dir(g, name, dir, sizeof(dir));
 
 	if (st == RR_OK) {
 		st = walk_tree(&sizes, dir, size_file, false);

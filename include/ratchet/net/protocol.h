@@ -69,7 +69,9 @@
  *   REDIRECT:        request id (4), term (8), port (2), host length (1), host
  *   TOPIC_CREATE:    request id (4), partitions (4), segment bytes (8), max message bytes (8),
  *                    retention ms (8), encryption (1), name length (1), extension count (1, at
- *                    most 8), reserved (1), name, then each extension name as length (1) and bytes
+ *                    most 8), flags (1: FORCE, NEW_GROUP), group length (1), reserved (3), name,
+ *                    group, then each extension name as length (1) and bytes. No group is the
+ *                    default group. NEW_GROUP makes the group with the topic.
  *   TOPIC_CREATE_OK: request id (4), topic id (4), log index (8)
  *   ACL_CHANGE:      request id (4), expected ACL version (8), row count (2, 1 to 64), reserved
  *                    (2), then each row: operation (1: 1 add, 2 remove, 3 remove principal),
@@ -82,7 +84,9 @@
  *   ACL_RULE:        request id (4), ACL version (8), filtered rule count (4), rule index (4), actions (1),
  *                    reserved (1), principal length (2), topic length (2), reserved (2),
  *                    principal, topic. A rule index past the end has actions 0 and no patterns.
- *   BEGIN:           request id (4)
+ *   BEGIN:           request id (4), topic length (2), reserved (2), topic. The topic picks the
+ *                    group: every message of the transaction goes to a topic of that group, else
+ *                    the reply is TXN_GROUPS and the transaction is gone.
  *   BEGIN_OK:        request id (4), transaction timeout ms (4)
  *   PUBLISH:         request id (4), mode (1), ack (1), count (2), then count messages: topic name
  *                    length (1), topic name, one record (format/record.h, zero deltas, schema 0)
@@ -253,7 +257,7 @@
 #define RR_NET_ERROR_BYTES 8u
 #define RR_NET_REDIRECT_FIXED 15u
 #define RR_NET_REDIRECT_HOST_MAX 64u
-#define RR_NET_TOPIC_CREATE_FIXED 36u
+#define RR_NET_TOPIC_CREATE_FIXED 40u
 #define RR_NET_TOPIC_CREATE_OK_BYTES 16u
 
 /*
@@ -365,6 +369,9 @@
 #define RR_NET_EXT_DRY_RUN 1u
 #define RR_NET_EXT_FORCE 2u
 
+/* Flag bit of TOPIC_CREATE, next to FORCE. */
+#define RR_NET_TOPIC_NEW_GROUP 4u
+
 /* Flag bits of TOPIC_DROP and TOPIC_DROP_OK. */
 #define RR_NET_DROP_DRY_RUN 1u
 
@@ -380,7 +387,7 @@
 /* Most messages in one PUBLISH frame, so that its reply fits in a reply body. */
 #define RR_NET_PUBLISH_COUNT_MAX 512u
 
-#define RR_NET_BEGIN_BYTES 4u
+#define RR_NET_BEGIN_FIXED 8u
 #define RR_NET_BEGIN_OK_BYTES 8u
 #define RR_NET_PUBLISH_FIXED 8u
 #define RR_NET_PUBLISH_OK_FIXED 8u
@@ -561,7 +568,9 @@ typedef enum rr_net_error_code {
 	RR_NET_ERR_SELF_NOT_IN_LIST = 34,   /* the address of this node is not in the member list */
 	RR_NET_ERR_FOUND_MISMATCH = 35,     /* FOUND_COMMIT without a held list, or another list */
 	RR_NET_ERR_MIN_VOTERS_FLOOR = 36,   /* the removal would leave fewer voters than min_voters */
-	RR_NET_ERR_MIN_VOTERS_ABOVE = 37    /* min_voters above the voters: add-node first */
+	RR_NET_ERR_MIN_VOTERS_ABOVE = 37,   /* min_voters above the voters: add-node first */
+	RR_NET_ERR_TXN_GROUPS = 38,         /* the topics of a transaction are in two groups */
+	RR_NET_ERR_GROUP_EXISTS = 39        /* TOPIC_CREATE with NEW_GROUP: the group name is taken */
 } rr_net_error_code_t;
 
 #endif

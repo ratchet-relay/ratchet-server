@@ -471,6 +471,9 @@ rr_status_t rr_apply_topic_def(const rr_apply_t *a, uint32_t topic_id, rr_topic_
 
 bool rr_apply_has_topic(const rr_apply_t *a, uint32_t topic_id);
 
+/* The group of a topic, or RR_ERR_NOT_FOUND. */
+rr_status_t rr_apply_topic_group(const rr_apply_t *a, uint32_t topic_id, uint32_t *group_id);
+
 /* The largest key plus value of a message of the topic. RR_ERR_NOT_FOUND for an unknown topic. */
 rr_status_t rr_apply_topic_max_message(const rr_apply_t *a, uint32_t topic_id, uint32_t *max);
 

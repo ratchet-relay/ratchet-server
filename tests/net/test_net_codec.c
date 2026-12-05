@@ -372,10 +372,20 @@ static int test_publish_frames(void)
 	uint8_t big[1024];
 	size_t len = 0;
 	uint32_t rid = 0;
+	rr_net_begin_t be = {5, "orders"};
+	rr_net_begin_t be2;
 
-	rr_net_begin_encode(5, b);
-	CHECK(rr_net_begin_decode(b, RR_NET_BEGIN_BYTES, &rid) == RR_OK && rid == 5);
-	CHECK(rr_net_begin_decode(b, RR_NET_BEGIN_BYTES + 1, &rid) == RR_ERR_CORRUPT);
+	CHECK(rr_net_begin_encode(&be, b, &len) == RR_OK && len == RR_NET_BEGIN_FIXED + 6u);
+	CHECK(rr_net_begin_decode(b, len, &be2) == RR_OK);
+	CHECK(be2.request_id == 5 && strcmp(be2.topic, "orders") == 0);
+	CHECK(rr_net_begin_decode(b, len - 1, &be2) == RR_ERR_CORRUPT);
+	CHECK(rr_net_begin_decode(b, len + 1, &be2) == RR_ERR_CORRUPT);
+	CHECK(rr_net_begin_decode(b, RR_NET_BEGIN_FIXED, &be2) == RR_ERR_CORRUPT);
+	CHECK(rr_net_begin_decode(b, RR_NET_BEGIN_FIXED - 1, &be2) == RR_ERR_CORRUPT);
+	b[6] = 1;
+	CHECK(rr_net_begin_decode(b, len, &be2) == RR_ERR_CORRUPT);
+	be.topic[0] = '\0';
+	CHECK(rr_net_begin_encode(&be, b, &len) == RR_ERR_INVALID);
 
 	rr_net_begin_ok_t bo = {6, 30000};
 	rr_net_begin_ok_t bo2;
@@ -565,7 +575,7 @@ static int test_client_frames(void)
 	CHECK(rr_net_redirect_encode(&r, b, &len) == RR_ERR_INVALID);
 
 	rr_net_topic_create_t t = {3,        4,          1u << 30, 1u << 20, 86400000u, RR_NET_ENC_OFF,
-	                           "orders", {0, {{0}}}, false};
+	                           "orders", {0, {{0}}}, false,    false,    ""};
 	rr_net_topic_create_t t2;
 
 	CHECK(rr_net_topic_create_encode(&t, b, &len) == RR_OK);
@@ -1304,6 +1314,17 @@ static int test_ext_frames(void)
 	CHECK(rr_net_topic_create_decode(b, len, &c2) == RR_ERR_CORRUPT);
 	b[34] = 1;
 	CHECK(rr_net_topic_create_decode(b, len, &c2) == RR_ERR_CORRUPT);
+	strcpy(c.group, "billing");
+	c.new_group = true;
+	CHECK(rr_net_topic_create_encode(&c, b, &len) == RR_OK && b[35] == RR_NET_TOPIC_NEW_GROUP);
+	CHECK(rr_net_topic_create_decode(b, len, &c2) == RR_OK && c2.new_group && !c2.force);
+	CHECK(strcmp(c2.group, "billing") == 0 && strcmp(c2.name, "orders") == 0 && c2.exts.count == 2);
+	CHECK(rr_net_topic_create_decode(b, len - 1, &c2) == RR_ERR_CORRUPT);
+	b[39] = 1;
+	CHECK(rr_net_topic_create_decode(b, len, &c2) == RR_ERR_CORRUPT);
+	c.group[0] = '\0';
+	CHECK(rr_net_topic_create_encode(&c, b, &len) == RR_ERR_INVALID);
+	c.new_group = false;
 	strcpy(c.exts.name[1], "rr_protobuf");
 	CHECK(rr_net_topic_create_encode(&c, b, &len) == RR_ERR_INVALID);
 	strcpy(c.exts.name[1], "Bad Name");

@@ -134,15 +134,17 @@ rr_status_t rr_server_topic_alter_impact(rr_server_t *srv, const rr_server_alter
 		return st;
 	}
 
-	const _Atomic uint64_t *first = rr_apply_topic_first(srv->data.replay.apply, alter.topic_id);
+	rr_server_group_t *g = rr_srvtopic_group(srv, alter.topic_id);
+	const _Atomic uint64_t *first =
+	    g != NULL ? rr_apply_topic_first(g->replay.apply, alter.topic_id) : NULL;
 	rr_srvret_preview_t pv;
 
-	/* The topic is not attached to the data group on this node yet. */
+	/* The topic is not attached to its group on this node yet. */
 	if (first == NULL) {
 		return RR_ERR_TIMEOUT;
 	}
 
-	st = rr_srvret_preview(&srv->data, &def, out->new_retention_ms, &pv);
+	st = rr_srvret_preview(g, &def, out->new_retention_ms, &pv);
 
 	if (st != RR_OK) {
 		return st;

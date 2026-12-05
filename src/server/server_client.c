@@ -92,7 +92,7 @@ void rr_srvcl_redirect(struct rr_server *srv, uint32_t request_id, rr_net_client
 	rr_srvcl_redirect_group(&srv->data, request_id, reply);
 }
 
-bool rr_srvcl_consumer_redirect(struct rr_server *srv, uint32_t request_id,
+bool rr_srvcl_consumer_redirect(rr_server_group_t *g, uint32_t request_id,
                                 rr_net_client_reply_t *reply)
 {
 	static uint32_t next; /* Raft thread only */
@@ -100,13 +100,13 @@ bool rr_srvcl_consumer_redirect(struct rr_server *srv, uint32_t request_id,
 	size_t pick[RR_CONSENSUS_MEMBERS_MAX];
 	size_t voting = 0;
 	size_t found = 0;
-	int32_t leader = rr_consensus_leader_id(srv->data.consensus);
+	int32_t leader = rr_consensus_leader_id(g->consensus);
 
-	if (!rr_consensus_is_leader(srv->data.consensus)) {
+	if (!rr_consensus_is_leader(g->consensus)) {
 		return false;
 	}
 
-	size_t count = rr_consensus_members(srv->data.consensus, members, RR_CONSENSUS_MEMBERS_MAX);
+	size_t count = rr_consensus_members(g->consensus, members, RR_CONSENSUS_MEMBERS_MAX);
 
 	for (size_t i = 0; i < count && i < RR_CONSENSUS_MEMBERS_MAX; i++) {
 		voting += members[i].voting != 0 ? 1u : 0u;
@@ -116,7 +116,7 @@ bool rr_srvcl_consumer_redirect(struct rr_server *srv, uint32_t request_id,
 
 		if (members[i].id != leader && members[i].port != 0 &&
 		    strlen(members[i].host) <= RR_NET_REDIRECT_HOST_MAX &&
-		    rr_server_node_health(srv, members[i].id, &state, &reasons) != 0 &&
+		    rr_server_node_health(g->srv, members[i].id, &state, &reasons) != 0 &&
 		    state != RR_NET_HEALTH_STATE_UNHEALTHY) {
 			pick[found++] = i;
 		}
@@ -126,7 +126,7 @@ bool rr_srvcl_consumer_redirect(struct rr_server *srv, uint32_t request_id,
 		return false;
 	}
 
-	return redirect_frame(&srv->data, request_id, reply, &members[pick[next++ % found]]);
+	return redirect_frame(g, request_id, reply, &members[pick[next++ % found]]);
 }
 
 void rr_srvcl_reply_status(struct rr_server *srv, rr_status_t st, uint32_t request_id,
@@ -222,15 +222,26 @@ static void handle_topic_create(struct rr_server *srv, client_req_t *req)
 	spec.encryption = encryption_of(m.encryption);
 	spec.extension_count = m.exts.count;
 	spec.force = m.force;
+	spec.group = m.group[0] != '\0' ? m.group : NULL;
+	spec.create_group = m.new_group;
 
 	for (size_t i = 0; i < m.exts.count; i++) {
 		spec.extensions[i] = m.exts.name[i];
 	}
 
 	rr_status_t st = rr_server_topic_create(srv, &spec, &req->topic_id, &req->index);
+	uint32_t id = 0;
 
 	if (st == RR_ERR_DENIED) {
 		rr_srvcl_redirect_group(&srv->cluster, m.request_id, req->reply);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
+	/* The topic name is free, so the group name is the one that is taken. */
+	if (st == RR_ERR_EXISTS &&
+	    rr_apply_find_topic_name(srv->cluster.replay.apply, m.name, &id) != RR_OK) {
+		rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_GROUP_EXISTS);
 		rr_srvcl_complete(srv, req);
 		return;
 	}
@@ -476,9 +487,16 @@ static void handle_topic_drop(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	/* Only the data leader knows the staged transactions that a dry run counts. */
-	if (dry && !rr_consensus_is_leader(srv->data.consensus)) {
-		rr_srvcl_redirect(srv, m.request_id, req->reply);
+	uint32_t id = 0;
+	rr_server_group_t *g = rr_srvtopic_group_named(srv, m.name, &id);
+
+	if (g == NULL) {
+		g = &srv->data;
+	}
+
+	/* Only the leader of its group knows the staged transactions that a dry run counts. */
+	if (dry && !rr_consensus_is_leader(g->consensus)) {
+		rr_srvcl_redirect_group(g, m.request_id, req->reply);
 		rr_srvcl_complete(srv, req);
 		return;
 	}
@@ -645,9 +663,10 @@ static void handle_topic_alter(struct rr_server *srv, client_req_t *req)
 /* Raft thread. The alter is applied: tell the client whether the settings changed. */
 static void answer_alter(struct rr_server *srv, client_req_t *req)
 {
+	const rr_server_group_t *g = rr_srvtopic_group(srv, req->topic_id);
 	rr_topic_def_t def;
 
-	if (rr_apply_topic_def(srv->data.replay.apply, req->topic_id, &def) != RR_OK) {
+	if (g == NULL || rr_apply_topic_def(g->replay.apply, req->topic_id, &def) != RR_OK) {
 		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_UNKNOWN_TOPIC);
 	} else if (def.settings_version > req->alter_impact.settings_version) {
 		alter_reply(req->reply, req->request_id, 0, req->index, def.settings_version,
@@ -756,9 +775,10 @@ static void handle_topic_ext(struct rr_server *srv, client_req_t *req)
 /* Raft thread. The change is applied: tell the client whether the extension version moved. */
 static void answer_ext(struct rr_server *srv, client_req_t *req)
 {
+	const rr_server_group_t *g = rr_srvtopic_group(srv, req->topic_id);
 	rr_topic_def_t def;
 
-	if (rr_apply_topic_def(srv->data.replay.apply, req->topic_id, &def) != RR_OK) {
+	if (g == NULL || rr_apply_topic_def(g->replay.apply, req->topic_id, &def) != RR_OK) {
 		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_UNKNOWN_TOPIC);
 	} else if (def.ext_version > req->ext_impact.ext_version) {
 		ext_reply(req->reply, req->request_id, 0, req->index, def.ext_version, &req->ext_impact);
@@ -821,6 +841,29 @@ static void handle_acl_list(struct rr_server *srv, client_req_t *req)
 	rr_srvcl_complete(srv, req);
 }
 
+/* True when a group has a topic that the cluster table, and so the rules, do not know yet. */
+static bool topics_behind(const struct rr_server *srv, const char *pattern)
+{
+	uint32_t hwm = rr_apply_topic_id_hwm(srv->cluster.replay.apply);
+
+	for (const rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+		const rr_apply_t *a = g->replay.apply;
+
+		/* The topics are in id order. */
+		for (size_t i = rr_apply_topic_count(a); i > 0 && rr_apply_topic_id_at(a, i - 1) > hwm;
+		     i--) {
+			rr_topic_def_t def;
+
+			if (rr_apply_topic_def(a, rr_apply_topic_id_at(a, i - 1), &def) == RR_OK &&
+			    (pattern[0] == '\0' || rr_acl_pattern_match(pattern, def.name))) {
+				return true;
+			}
+		}
+	}
+
+	return false;
+}
+
 /* Raft thread. One topic of the applied state that the principal may see, in topic id order. */
 static void handle_topic_list(struct rr_server *srv, client_req_t *req)
 {
@@ -835,33 +878,26 @@ static void handle_topic_list(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	const rr_apply_t *a = srv->data.replay.apply;
+	const rr_apply_t *a = NULL;
 	const rr_apply_t *cl = srv->cluster.replay.apply;
 	uint32_t total = 0;
 	rr_topic_def_t found;
 	bool have = false;
-	bool behind = false;
+	bool behind = topics_behind(srv, m.pattern);
 
-	for (size_t i = 0; i < rr_apply_topic_count(a); i++) {
-		uint32_t id = rr_apply_topic_id_at(a, i);
+	for (size_t i = 0; i < rr_apply_topic_count(cl); i++) {
+		uint32_t id = rr_apply_topic_id_at(cl, i);
+		const rr_server_group_t *g = rr_srvtopic_group(srv, id);
 		rr_topic_def_t def;
 
-		if (rr_apply_topic_def(a, id, &def) != RR_OK ||
-		    (m.pattern[0] != '\0' && !rr_acl_pattern_match(m.pattern, def.name))) {
-			continue;
-		}
-
-		if (!rr_apply_has_topic(cl, id)) {
-			/* An id above the mark is a topic that the rules of this node do not know yet. */
-			behind = behind || id > rr_apply_topic_id_hwm(cl);
-			continue;
-		}
-
-		if (!rr_server_topic_visible(srv, req->principal, def.name)) {
+		if (g == NULL || rr_apply_topic_def(g->replay.apply, id, &def) != RR_OK ||
+		    (m.pattern[0] != '\0' && !rr_acl_pattern_match(m.pattern, def.name)) ||
+		    !rr_server_topic_visible(srv, req->principal, def.name)) {
 			continue;
 		}
 
 		if (total == m.index) {
+			a = g->replay.apply;
 			found = def;
 			have = true;
 		}

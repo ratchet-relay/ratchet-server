@@ -501,7 +501,30 @@ rr_status_t rr_server_topic_create(rr_server_t *srv, const rr_server_topic_spec_
 	return RR_OK;
 }
 
+rr_server_group_t *rr_srvtopic_group(const struct rr_server *srv, uint32_t topic_id)
+{
+	rr_server_group_t *g = srv->groups;
+
+	while (g != NULL && !rr_apply_has_topic(g->replay.apply, topic_id)) {
+		g = g->next;
+	}
+
+	return g;
+}
+
+rr_server_group_t *rr_srvtopic_group_named(const struct rr_server *srv, const char *name,
+                                           uint32_t *topic_id)
+{
+	rr_server_group_t *g = srv->groups;
+
+	while (g != NULL && rr_apply_find_topic_name(g->replay.apply, name, topic_id) != RR_OK) {
+		g = g->next;
+	}
+
+	return g;
+}
+
 rr_status_t rr_server_topic_find(const rr_server_t *srv, const char *name, uint32_t *topic_id)
 {
-	return rr_apply_find_topic_name(srv->data.replay.apply, name, topic_id);
+	return rr_srvtopic_group_named(srv, name, topic_id) != NULL ? RR_OK : RR_ERR_NOT_FOUND;
 }

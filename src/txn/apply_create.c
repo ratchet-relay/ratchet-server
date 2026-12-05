@@ -278,6 +278,18 @@ bool rr_apply_has_topic(const rr_apply_t *a, uint32_t topic_id)
 	return rr_apply_find_topic(a, topic_id) != SIZE_MAX;
 }
 
+rr_status_t rr_apply_topic_group(const rr_apply_t *a, uint32_t topic_id, uint32_t *group_id)
+{
+	size_t i = rr_apply_find_topic(a, topic_id);
+
+	if (i == SIZE_MAX || !a->topics[i].has_def) {
+		return RR_ERR_NOT_FOUND;
+	}
+
+	*group_id = a->topics[i].def.group_id;
+	return RR_OK;
+}
+
 rr_status_t rr_apply_topic_max_message(const rr_apply_t *a, uint32_t topic_id, uint32_t *max)
 {
 	size_t i = rr_apply_find_topic(a, topic_id);

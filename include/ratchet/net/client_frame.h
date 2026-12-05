@@ -71,7 +71,7 @@ typedef struct rr_net_ext_names {
 #define RR_NET_EXT_NAMES_MAX_BYTES (RR_NET_EXTS_MAX * (1u + RR_NET_EXT_NAME_BYTES))
 #define RR_NET_EXT_LOADED_MAX_BYTES (1u + RR_NET_EXT_NAMES_MAX_BYTES)
 #define RR_NET_TOPIC_CREATE_MAX_BYTES                                                              \
-	(RR_NET_TOPIC_CREATE_FIXED + RR_NET_TOPIC_NAME_BYTES + RR_NET_EXT_NAMES_MAX_BYTES)
+	(RR_NET_TOPIC_CREATE_FIXED + 2u * RR_NET_TOPIC_NAME_BYTES + RR_NET_EXT_NAMES_MAX_BYTES)
 #define RR_NET_TOPIC_INFO_MAX_BYTES                                                                \
 	(RR_NET_TOPIC_INFO_FIXED + RR_NET_TOPIC_NAME_BYTES + RR_NET_EXT_NAMES_MAX_BYTES)
 #define RR_NET_TOPIC_EXT_MAX_BYTES                                                                 \
@@ -87,6 +87,8 @@ typedef struct rr_net_topic_create {
 	char name[RR_NET_TOPIC_NAME_BYTES + 1];
 	rr_net_ext_names_t exts; /* extensions to enable at create */
 	bool force;              /* skip the check that every member has them */
+	bool new_group;          /* make the group with the topic */
+	char group[RR_NET_TOPIC_NAME_BYTES + 1]; /* "" for the default group */
 } rr_net_topic_create_t;
 
 typedef struct rr_net_topic_ext {
@@ -245,6 +247,13 @@ typedef struct rr_net_acl_rule {
 	char principal[RR_NET_ACL_PRINCIPAL_MAX + 1];
 	char topic[RR_NET_ACL_TOPIC_MAX + 1];
 } rr_net_acl_rule_t;
+
+typedef struct rr_net_begin {
+	uint32_t request_id;
+	char topic[RR_NET_TOPIC_NAME_BYTES + 1];
+} rr_net_begin_t;
+
+#define RR_NET_BEGIN_MAX (RR_NET_BEGIN_FIXED + RR_NET_TOPIC_NAME_BYTES)
 
 typedef struct rr_net_begin_ok {
 	uint32_t request_id;
@@ -656,8 +665,9 @@ void rr_net_topic_alter_ok_encode(const rr_net_topic_alter_ok_t *m, uint8_t *out
 rr_status_t rr_net_topic_alter_ok_decode(const uint8_t *body, size_t len,
                                          rr_net_topic_alter_ok_t *out);
 
-void rr_net_begin_encode(uint32_t request_id, uint8_t *out);
-rr_status_t rr_net_begin_decode(const uint8_t *body, size_t len, uint32_t *request_id);
+/* out has RR_NET_BEGIN_MAX bytes. RR_ERR_INVALID for a topic name that is not valid. */
+rr_status_t rr_net_begin_encode(const rr_net_begin_t *m, uint8_t *out, size_t *len);
+rr_status_t rr_net_begin_decode(const uint8_t *body, size_t len, rr_net_begin_t *out);
 
 void rr_net_begin_ok_encode(const rr_net_begin_ok_t *m, uint8_t *out);
 rr_status_t rr_net_begin_ok_decode(const uint8_t *body, size_t len, rr_net_begin_ok_t *out);
@@ -665,7 +675,6 @@ rr_status_t rr_net_begin_ok_decode(const uint8_t *body, size_t len, rr_net_begin
 void rr_net_txn_ref_encode(const rr_net_txn_ref_t *m, uint8_t *out);
 rr_status_t rr_net_txn_ref_decode(const uint8_t *body, size_t len, rr_net_txn_ref_t *out);
 
-/* PREPARE has the body of BEGIN. */
 void rr_net_prepare_encode(uint32_t request_id, uint8_t *out);
 rr_status_t rr_net_prepare_decode(const uint8_t *body, size_t len, uint32_t *request_id);
 

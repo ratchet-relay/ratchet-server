@@ -91,23 +91,40 @@ int rr_server_authorize(const rr_server_t *srv, const char *principal, const cha
 	return 0;
 }
 
-uint16_t rr_srvcl_topic_access(const struct rr_server *srv, const char *principal,
-                               const char *topic, uint8_t action, uint32_t *topic_id)
+uint16_t rr_srvcl_topic_access(struct rr_server *srv, const char *principal, const char *topic,
+                               uint8_t action, uint32_t *topic_id, rr_server_group_t **group)
 {
 	const rr_apply_t *cl = srv->cluster.replay.apply;
-	uint32_t listed = 0;
+	rr_server_group_t *g = NULL;
+	uint32_t group_id = 0;
+	uint32_t id = 0;
+	bool same = false;
 
 	*topic_id = 0;
+	*group = &srv->data;
 
-	bool same = rr_server_topic_find(srv, topic, topic_id) == RR_OK
-	                ? rr_apply_has_topic(cl, *topic_id)
-	                : rr_apply_find_topic_name(cl, topic, &listed) != RR_OK;
+	if (rr_apply_find_topic_name(cl, topic, &id) == RR_OK) {
+		g = rr_apply_topic_group(cl, id, &group_id) == RR_OK
+		        ? rr_server_group_find_data(srv, group_id)
+		        : NULL;
+		same = g != NULL && rr_apply_has_topic(g->replay.apply, id);
+	} else {
+		same = rr_srvtopic_group_named(srv, topic, &id) == NULL;
+		id = 0;
+	}
+
+	bool allowed = rr_server_authorize(srv, principal, topic, action) != 0;
+
+	if (allowed && g != NULL) {
+		*group = g;
+	}
 
 	if (!same) {
 		return RR_NET_ERR_BUSY;
 	}
 
-	return rr_server_authorize(srv, principal, topic, action) ? 0 : RR_NET_ERR_DENIED;
+	*topic_id = id;
+	return allowed ? 0 : RR_NET_ERR_DENIED;
 }
 
 int rr_server_topic_visible(const rr_server_t *srv, const char *principal, const char *topic)

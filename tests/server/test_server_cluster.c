@@ -4364,7 +4364,8 @@ static int test_second_group(void)
 
 	for (int i = 0; i < NODES; i++) {
 		/* The topic is in its own group only, and every founder votes there. */
-		CHECK(rr_server_topic_find(srv[i], "bills", &id) == RR_ERR_NOT_FOUND);
+		CHECK(rr_server_test_group(srv[i], 1, &t) == RR_OK && t.topics == 0);
+		CHECK(rr_server_topic_find(srv[i], "bills", &id) == RR_OK && id == bills);
 		CHECK(rr_server_test_group(srv[i], 2, &t) == RR_OK);
 
 		for (size_t j = 0; j < t.member_count; j++) {

@@ -127,26 +127,22 @@ static void none_reject(struct rr_server *srv, uint16_t code)
 	}
 }
 
-/* The error code for a refused message, or 0 when it passes. Sets *topic_id. */
-static uint16_t check_message(rr_server_group_t *g, const char *principal,
-                              const rr_net_publish_msg_t *m, uint32_t *topic_id)
+/*
+ * The error code for a refused message, or 0 when it passes. g and topic_id are from
+ * rr_srvcl_topic_access: check the right first, so a client cannot find out which topics exist.
+ */
+static uint16_t check_message(rr_server_group_t *g, const rr_net_publish_msg_t *m,
+                              uint32_t topic_id)
 {
 	const rr_record_t *r = &m->rec;
 	uint32_t max = 0;
 	static const uint8_t zero[RR_IDEM_KEY_BYTES] = {0};
 
-	/* Check the right first, so a client cannot find out which topics exist. */
-	uint16_t code = rr_srvcl_topic_access(g->srv, principal, m->topic, RR_ACL_PUBLISH, topic_id);
-
-	if (code != 0) {
-		return code;
-	}
-
-	if (*topic_id == 0 || rr_server_topic_dropping(g, *topic_id)) {
+	if (topic_id == 0 || rr_server_topic_dropping(g, topic_id)) {
 		return RR_NET_ERR_UNKNOWN_TOPIC;
 	}
 
-	if (rr_apply_topic_closed(g->replay.apply, *topic_id)) {
+	if (rr_apply_topic_closed(g->replay.apply, topic_id)) {
 		return RR_NET_ERR_EXT_FAILED;
 	}
 
@@ -155,7 +151,7 @@ static uint16_t check_message(rr_server_group_t *g, const char *principal,
 		return RR_NET_ERR_BAD_REQUEST;
 	}
 
-	if (rr_apply_topic_max_message(g->replay.apply, *topic_id, &max) != RR_OK) {
+	if (rr_apply_topic_max_message(g->replay.apply, topic_id, &max) != RR_OK) {
 		return RR_NET_ERR_INTERNAL;
 	}
 
@@ -202,17 +198,31 @@ static rr_status_t append_staged(txn_session_t *s, uint32_t topic_id, const uint
 
 static void handle_begin(struct rr_server *srv, client_req_t *req)
 {
-	rr_server_group_t *g = &srv->data;
-	uint32_t rid = 0;
+	rr_server_group_t *g = NULL;
+	rr_net_begin_t m;
+	uint32_t topic_id = 0;
 
-	if (rr_net_begin_decode(req->body, req->len, &rid) != RR_OK) {
+	if (rr_net_begin_decode(req->body, req->len, &m) != RR_OK) {
 		reply_error(srv, req, rr_srvcl_request_id(req->body, req->len), RR_NET_ERR_BAD_REQUEST);
 		return;
 	}
 
+	uint32_t rid = m.request_id;
+	uint16_t code =
+	    rr_srvcl_topic_access(srv, req->principal, m.topic, RR_ACL_PUBLISH, &topic_id, &g);
+
 	if (!rr_consensus_is_leader(g->consensus)) {
 		rr_srvcl_redirect_group(g, rid, req->reply);
 		rr_srvcl_complete(srv, req);
+		return;
+	}
+
+	if (code == 0 && topic_id == 0) {
+		code = RR_NET_ERR_UNKNOWN_TOPIC;
+	}
+
+	if (code != 0) {
+		reply_error(srv, req, rid, code);
 		return;
 	}
 
@@ -415,7 +425,8 @@ static bool repeats_prepare(const rr_server_group_t *g, const client_req_t *req,
 
 static void handle_prepare(struct rr_server *srv, client_req_t *req)
 {
-	rr_server_group_t *g = &srv->data;
+	txn_session_t *s = find(srv, req->session_id);
+	rr_server_group_t *g = s != NULL ? s->group : &srv->data;
 	uint32_t rid = 0;
 
 	if (rr_net_prepare_decode(req->body, req->len, &rid) != RR_OK) {
@@ -428,8 +439,6 @@ static void handle_prepare(struct rr_server *srv, client_req_t *req)
 		rr_srvcl_complete(srv, req);
 		return;
 	}
-
-	txn_session_t *s = find(srv, req->session_id);
 
 	if (s == NULL) {
 		reply_error(srv, req, rid, RR_NET_ERR_TXN_UNKNOWN);
@@ -535,10 +544,17 @@ static void publish_in_txn(struct rr_server *srv, client_req_t *req, const rr_ne
                            rr_net_publish_iter_t *it)
 {
 	txn_session_t *s = find(srv, req->session_id);
+	rr_server_group_t *group = s != NULL ? s->group : &srv->data;
 	uint8_t statuses[RR_NET_PUBLISH_COUNT_MAX];
 	uint16_t code = 0;
 	rr_ext_verdict_t verdict;
 	bool rejected = false;
+
+	if (!rr_consensus_is_leader(group->consensus)) {
+		rr_srvcl_redirect_group(group, head->request_id, req->reply);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
 
 	if (s == NULL) {
 		reply_error(srv, req, head->request_id, RR_NET_ERR_TXN_UNKNOWN);
@@ -551,6 +567,7 @@ static void publish_in_txn(struct rr_server *srv, client_req_t *req, const rr_ne
 	}
 
 	for (uint16_t i = 0; i < head->count && code == 0; i++) {
+		rr_server_group_t *g = NULL;
 		rr_net_publish_msg_t m;
 		rr_ext_publish_event_t pev = {0};
 		uint32_t topic_id = 0;
@@ -563,7 +580,16 @@ static void publish_in_txn(struct rr_server *srv, client_req_t *req, const rr_ne
 		code = rr_srvhook_publish_before(srv, req, &m, true, &pev);
 
 		if (code == 0) {
-			code = check_message(s->group, req->principal, &m, &topic_id);
+			code =
+			    rr_srvcl_topic_access(srv, req->principal, m.topic, RR_ACL_PUBLISH, &topic_id, &g);
+		}
+
+		if (code == 0 && topic_id != 0 && g != s->group) {
+			code = RR_NET_ERR_TXN_GROUPS;
+		}
+
+		if (code == 0) {
+			code = check_message(s->group, &m, topic_id);
 		}
 
 		if (code == 0) {
@@ -619,6 +645,7 @@ static void publish_alone(struct rr_server *srv, client_req_t *req, const rr_net
 	rr_server_group_t *g = &srv->data;
 	rr_net_publish_msg_t m;
 	uint32_t topic_id = 0;
+	uint16_t access = 0;
 	bool reply = head->ack == RR_NET_ACK_COMMIT;
 	uint16_t code = head->count != 1 ? RR_NET_ERR_BAD_REQUEST : 0;
 
@@ -632,11 +659,21 @@ static void publish_alone(struct rr_server *srv, client_req_t *req, const rr_net
 	}
 
 	if (code == 0) {
+		access = rr_srvcl_topic_access(srv, req->principal, m.topic, RR_ACL_PUBLISH, &topic_id, &g);
+	}
+
+	if (!rr_consensus_is_leader(g->consensus)) {
+		rr_srvcl_redirect_group(g, head->request_id, req->reply);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
+	if (code == 0) {
 		code = rr_srvhook_publish_before(srv, req, &m, false, &pev);
 	}
 
 	if (code == 0) {
-		code = check_message(g, req->principal, &m, &topic_id);
+		code = access != 0 ? access : check_message(g, &m, topic_id);
 	}
 
 	if (code == 0 && rr_srvhook_validate(srv, req, &m, false, topic_id, &verdict, &tag)) {
@@ -724,12 +761,6 @@ static void handle_publish(struct rr_server *srv, client_req_t *req)
 
 	if (rr_net_publish_decode(req->body, req->len, &head, &it) != RR_OK) {
 		reply_error(srv, req, rr_srvcl_request_id(req->body, req->len), RR_NET_ERR_BAD_REQUEST);
-		return;
-	}
-
-	if (!rr_consensus_is_leader(srv->data.consensus)) {
-		rr_srvcl_redirect(srv, head.request_id, req->reply);
-		rr_srvcl_complete(srv, req);
 		return;
 	}
 

@@ -1,20 +1,49 @@
 #include <string.h>
 
 #include "ratchet/core/endian.h"
+#include "ratchet/core/topic_name.h"
 #include "ratchet/net/client_frame.h"
 
-void rr_net_begin_encode(uint32_t request_id, uint8_t *out)
+rr_status_t rr_net_begin_encode(const rr_net_begin_t *m, uint8_t *out, size_t *len)
 {
-	rr_put_le32(out, request_id);
+	size_t nlen = strnlen(m->topic, RR_NET_TOPIC_NAME_BYTES + 1u);
+
+	if (nlen > RR_NET_TOPIC_NAME_BYTES || !rr_topic_name_valid(m->topic)) {
+		return RR_ERR_INVALID;
+	}
+
+	rr_put_le32(out, m->request_id);
+	rr_put_le16(out + 4, (uint16_t) nlen);
+	rr_put_le16(out + 6, 0);
+	memcpy(out + RR_NET_BEGIN_FIXED, m->topic, nlen);
+	*len = RR_NET_BEGIN_FIXED + nlen;
+	return RR_OK;
 }
 
-rr_status_t rr_net_begin_decode(const uint8_t *body, size_t len, uint32_t *request_id)
+rr_status_t rr_net_begin_decode(const uint8_t *body, size_t len, rr_net_begin_t *out)
 {
-	if (len != RR_NET_BEGIN_BYTES) {
+	if (len < RR_NET_BEGIN_FIXED) {
 		return RR_ERR_CORRUPT;
 	}
 
-	*request_id = rr_get_le32(body);
+	size_t nlen = rr_get_le16(body + 4);
+
+	if (nlen == 0 || nlen > RR_NET_TOPIC_NAME_BYTES || len != RR_NET_BEGIN_FIXED + nlen ||
+	    rr_get_le16(body + 6) != 0) {
+		return RR_ERR_CORRUPT;
+	}
+
+	rr_net_begin_t m;
+
+	memset(&m, 0, sizeof(m));
+	m.request_id = rr_get_le32(body);
+	memcpy(m.topic, body + RR_NET_BEGIN_FIXED, nlen);
+
+	if (!rr_topic_name_valid(m.topic)) {
+		return RR_ERR_CORRUPT;
+	}
+
+	*out = m;
 	return RR_OK;
 }
 

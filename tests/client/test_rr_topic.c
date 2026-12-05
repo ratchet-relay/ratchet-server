@@ -385,7 +385,8 @@ static int stage_message(rrt_client_t *c, uint16_t port, const char *topic)
 	char key[160];
 	char ca[160];
 	uint8_t body[RR_NET_CLIENT_HELLO_BYTES];
-	uint8_t begin[RR_NET_BEGIN_BYTES] = {0};
+	uint8_t begin[RR_NET_BEGIN_MAX];
+	rr_net_begin_t b = {.request_id = 2};
 	uint8_t buf[512];
 	uint8_t rbody[RR_NET_CLIENT_REPLY_MAX];
 	rr_net_client_hello_t h = {RR_NET_CLIENT_VERSION, 0};
@@ -404,8 +405,9 @@ static int stage_message(rrt_client_t *c, uint16_t port, const char *topic)
 	CHECK(rrt_client_recv_frame(c, &type, rbody, sizeof(rbody), &len) == 0);
 	CHECK(type == RR_NET_FRAME_SERVER_HELLO);
 
-	rr_put_le32(begin, 2);
-	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_BEGIN, begin, sizeof(begin)) == 0);
+	snprintf(b.topic, sizeof(b.topic), "%s", topic);
+	CHECK(rr_net_begin_encode(&b, begin, &len) == RR_OK);
+	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_BEGIN, begin, len) == 0);
 	CHECK(rrt_client_recv_frame(c, &type, rbody, sizeof(rbody), &len) == 0);
 	CHECK(type == RR_NET_FRAME_BEGIN_OK);
 

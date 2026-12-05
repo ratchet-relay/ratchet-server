@@ -325,7 +325,7 @@ void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req)
 	rr_net_subscribe_t m;
 	uint32_t rid = rr_srvcl_request_id(req->body, req->len);
 	uint32_t topic_id = 0;
-	rr_server_group_t *g = &srv->data;
+	rr_server_group_t *g = NULL;
 
 	if (rr_net_subscribe_decode(req->body, req->len, &m) != RR_OK || !rr_topic_name_valid(m.name) ||
 	    !rr_topic_name_valid(m.topic)) {
@@ -334,7 +334,8 @@ void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req)
 	}
 
 	/* Check the right before the lookup, so a client cannot find out which topics exist. */
-	uint16_t code = rr_srvcl_topic_access(srv, req->principal, m.topic, RR_ACL_CONSUME, &topic_id);
+	uint16_t code =
+	    rr_srvcl_topic_access(srv, req->principal, m.topic, RR_ACL_CONSUME, &topic_id, &g);
 
 	if (code != 0) {
 		if (code == RR_NET_ERR_DENIED) {
@@ -346,7 +347,7 @@ void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	if (rr_srvcl_consumer_redirect(srv, rid, req->reply)) {
+	if (rr_srvcl_consumer_redirect(g, rid, req->reply)) {
 		RR_LOG_DEBUG("a subscription on the leader was redirected to another node");
 		rr_srvcl_complete(srv, req);
 		return;
@@ -470,9 +471,10 @@ void rr_srvsub_ack(struct rr_server *srv, client_req_t *req)
 				continue;
 			}
 
+			rr_server_group_t *g = NULL;
 			uint32_t topic_id = 0;
 			uint16_t code =
-			    rr_srvcl_topic_access(srv, req->principal, s->topic, RR_ACL_CONSUME, &topic_id);
+			    rr_srvcl_topic_access(srv, req->principal, s->topic, RR_ACL_CONSUME, &topic_id, &g);
 
 			if (code == RR_NET_ERR_DENIED) {
 				RR_LOG_WARN(
@@ -552,8 +554,10 @@ void rr_srvsub_seek(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
+	rr_server_group_t *g = NULL;
 	uint32_t topic_id = 0;
-	uint16_t code = rr_srvcl_topic_access(srv, req->principal, s->topic, RR_ACL_CONSUME, &topic_id);
+	uint16_t code =
+	    rr_srvcl_topic_access(srv, req->principal, s->topic, RR_ACL_CONSUME, &topic_id, &g);
 
 	if (code != 0) {
 		if (code == RR_NET_ERR_DENIED) {
@@ -593,6 +597,7 @@ void rr_srvsub_seek(struct rr_server *srv, client_req_t *req)
 	}
 
 	req->request_id = rid;
+	req->group = s->group;
 	req->topic_id = s->topic_id;
 	req->seek_sub = s->id;
 	req->seek_gen = gen + 1u;
@@ -605,7 +610,7 @@ void rr_srvsub_seek(struct rr_server *srv, client_req_t *req)
 bool rr_srvsub_seek_answer(struct rr_server *srv, client_req_t *req)
 {
 	const rr_cursor_t *row =
-	    rr_cursor_table_find(rr_apply_cursors(srv->data.replay.apply), req->topic_id, req->name);
+	    rr_cursor_table_find(rr_apply_cursors(req->group->replay.apply), req->topic_id, req->name);
 	uint32_t gen = row != NULL ? row->generation : 0;
 	uint64_t now = 0;
 

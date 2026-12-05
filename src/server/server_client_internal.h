@@ -63,7 +63,7 @@ typedef struct client_req {
 	/* A request that waits for its log entry to be applied. Raft thread. */
 	uint32_t request_id;
 	uint32_t topic_id;
-	rr_server_group_t *group; /* a commit that waits: the group of index */
+	rr_server_group_t *group; /* a commit or SEEK that waits: its group */
 	uint64_t index;
 	bool lost; /* the entry at index left the log of this node: its outcome is unknown */
 	uint64_t deadline_us;
@@ -216,7 +216,7 @@ void rr_srvcl_redirect_group(rr_server_group_t *g, uint32_t request_id,
  * False means serve it here: this node is not the leader, it is the only voting member, or no other
  * member has an address and a recent health report that is not unhealthy.
  */
-bool rr_srvcl_consumer_redirect(struct rr_server *srv, uint32_t request_id,
+bool rr_srvcl_consumer_redirect(rr_server_group_t *g, uint32_t request_id,
                                 rr_net_client_reply_t *reply);
 
 /* Map a status of the server to an error frame. RR_ERR_DENIED becomes a redirect. */
@@ -232,11 +232,13 @@ void rr_srvtxn_reply_error(struct rr_server *srv, client_req_t *req, uint32_t re
 
 /*
  * Raft thread: 0 when the principal may do the action on the topic, else the error code. *topic_id
- * is 0 when the data group has no topic with this name. Rules match by name, so the answer is BUSY
- * while the cluster group and the data group have different topics under it.
+ * is 0 when no data group has a topic with this name. Rules match by name, so the answer is BUSY
+ * while the cluster group and the group of the topic have different topics under it. *group is the
+ * group of the topic. It is the default group when the topic is unknown or the principal may not
+ * use it, so a redirect does not show which topics exist.
  */
-uint16_t rr_srvcl_topic_access(const struct rr_server *srv, const char *principal,
-                               const char *topic, uint8_t action, uint32_t *topic_id);
+uint16_t rr_srvcl_topic_access(struct rr_server *srv, const char *principal, const char *topic,
+                               uint8_t action, uint32_t *topic_id, rr_server_group_t **group);
 
 /* Raft thread: COMMIT (commit true) or ROLLBACK of a prepared transaction by id. */
 void rr_srvdecide_handle(struct rr_server *srv, client_req_t *req, bool commit,

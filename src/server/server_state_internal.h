@@ -774,6 +774,11 @@ void rr_srvmember_follow_tick(rr_server_group_t *g);
 /* The data-group leader makes the topics of the data group equal to the topic table. */
 void rr_srvtopic_follow_tick(rr_server_group_t *g);
 
+/* The data group on this node that has the topic, or NULL. */
+rr_server_group_t *rr_srvtopic_group(const struct rr_server *srv, uint32_t topic_id);
+rr_server_group_t *rr_srvtopic_group_named(const struct rr_server *srv, const char *name,
+                                           uint32_t *topic_id);
+
 /* True while a drop of this topic is proposed here in the cluster group and not yet applied. */
 bool rr_srvtopic_drop_pending(const struct rr_server *srv, uint32_t topic_id);
 /* On the cluster leader: false until it has applied an entry of its term, so its table is old. */

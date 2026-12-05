@@ -21,7 +21,7 @@ static void fail(client_req_t *req, uint32_t rid, uint16_t code)
 void rr_srvsample_check(struct rr_server *srv, client_req_t *req)
 {
 	rr_net_sample_t m;
-	rr_apply_t *a = srv->data.replay.apply;
+	rr_server_group_t *grp = NULL;
 	rr_topic_def_t def;
 	uint32_t topic_id = 0;
 
@@ -31,7 +31,9 @@ void rr_srvsample_check(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	uint16_t code = rr_srvcl_topic_access(srv, req->principal, m.name, RR_ACL_CONSUME, &topic_id);
+	uint16_t code =
+	    rr_srvcl_topic_access(srv, req->principal, m.name, RR_ACL_CONSUME, &topic_id, &grp);
+	rr_apply_t *a = grp->replay.apply;
 
 	if (code != 0) {
 		if (code == RR_NET_ERR_DENIED) {
@@ -39,9 +41,9 @@ void rr_srvsample_check(struct rr_server *srv, client_req_t *req)
 		}
 
 		fail(req, m.request_id, code);
-	} else if (rr_srvcl_consumer_redirect(srv, m.request_id, req->reply)) {
+	} else if (rr_srvcl_consumer_redirect(grp, m.request_id, req->reply)) {
 		RR_LOG_DEBUG("a sample on the leader was redirected to another node");
-	} else if (topic_id == 0 || rr_server_topic_dropping(&srv->data, topic_id)) {
+	} else if (topic_id == 0 || rr_server_topic_dropping(grp, topic_id)) {
 		fail(req, m.request_id, RR_NET_ERR_UNKNOWN_TOPIC);
 	} else {
 		const _Atomic uint64_t *visible = rr_apply_topic_visible(a, topic_id);
@@ -51,7 +53,7 @@ void rr_srvsample_check(struct rr_server *srv, client_req_t *req)
 
 		if (visible == NULL || first == NULL || rr_apply_topic_def(a, topic_id, &def) != RR_OK ||
 		    def.partition_count > RR_TOPIC_PARTITIONS_MAX || (def.encrypted && !srv->has_kek) ||
-		    rr_server_topic_dir(&srv->data, m.name, s->dir, sizeof(s->dir)) != RR_OK) {
+		    rr_server_topic_dir(grp, m.name, s->dir, sizeof(s->dir)) != RR_OK) {
 			fail(req, m.request_id, RR_NET_ERR_INTERNAL);
 		} else {
 			uint32_t budget = m.budget == 0 ? g->batch_bytes : m.budget;

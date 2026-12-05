@@ -182,7 +182,8 @@ static int prepare_one(rrt_client_t *c, uint8_t msg_id, uint8_t id[RR_NET_TXN_ID
                        uint64_t *index)
 {
 	uint8_t reply[RR_NET_CLIENT_REPLY_MAX];
-	uint8_t small[RR_NET_BEGIN_BYTES] = {0};
+	uint8_t begin[RR_NET_BEGIN_MAX];
+	rr_net_begin_t b = {2, "txn"};
 	uint8_t prep[RR_NET_PREPARE_BYTES];
 	uint8_t buf[512];
 	rr_net_publish_t head = {3, RR_NET_PUBLISH_IN_TXN, RR_NET_ACK_COMMIT, 1};
@@ -190,8 +191,8 @@ static int prepare_one(rrt_client_t *c, uint8_t msg_id, uint8_t id[RR_NET_TXN_ID
 	uint32_t group = 0;
 	size_t n = 0;
 
-	rr_put_le32(small, 2);
-	CHECK(raw_call(c, RR_NET_FRAME_BEGIN, small, sizeof(small), RR_NET_FRAME_BEGIN_OK, reply) == 0);
+	CHECK(rr_net_begin_encode(&b, begin, &n) == RR_OK);
+	CHECK(raw_call(c, RR_NET_FRAME_BEGIN, begin, n, RR_NET_FRAME_BEGIN_OK, reply) == 0);
 	memset(rec.idem_key, msg_id, RR_IDEM_KEY_BYTES);
 	rec.value = (const uint8_t *) "v";
 	rec.value_len = 1;

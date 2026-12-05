@@ -71,7 +71,9 @@ typedef enum rrc_server_error {
 	RRC_SRV_SELF_NOT_IN_LIST = 34,   /* the address of the node is not in the member list */
 	RRC_SRV_FOUND_MISMATCH = 35,     /* FOUND_COMMIT without a held list, or another list */
 	RRC_SRV_MIN_VOTERS_FLOOR = 36,   /* the removal would leave fewer voters than min_voters */
-	RRC_SRV_MIN_VOTERS_ABOVE = 37    /* min_voters above the voters: add-node first */
+	RRC_SRV_MIN_VOTERS_ABOVE = 37,   /* min_voters above the voters: add-node first */
+	RRC_SRV_TXN_GROUPS = 38,         /* the topics of a transaction are in two groups */
+	RRC_SRV_GROUP_EXISTS = 39        /* the name of a new group is taken */
 } rrc_server_error_t;
 
 typedef struct rrc_conn rrc_conn_t;

@@ -103,6 +103,10 @@ const char *rrc_server_strerror(int code)
 			return "the removal would leave fewer voters than min_voters";
 		case RRC_SRV_MIN_VOTERS_ABOVE:
 			return "min_voters is above the voters of the cluster: add-node first";
+		case RRC_SRV_TXN_GROUPS:
+			return "the topics of the transaction are in two groups";
+		case RRC_SRV_GROUP_EXISTS:
+			return "the group exists";
 		default:
 			return "unknown server error";
 	}
