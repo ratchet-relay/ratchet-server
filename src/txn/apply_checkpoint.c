@@ -185,6 +185,8 @@ rr_status_t rr_apply_checkpoint(rr_apply_t *a, rr_meta_t *m)
 		return st;
 	}
 
+	m->applied_members = a->members;
+
 	st = record_prepared(a, m);
 
 	if (st != RR_OK) {

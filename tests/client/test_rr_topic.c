@@ -260,6 +260,7 @@ static int test_list(void)
 	CHECK(strstr(out, "max message bytes: 2MB") != NULL);
 	CHECK(strstr(out, "segment bytes:     64MB") != NULL);
 	CHECK(strstr(out, "retention:         7d") != NULL);
+	CHECK(strstr(out, "group:             default") != NULL);
 	CHECK(strstr(out, "encrypted:         no") != NULL);
 	CHECK(strstr(out, "messages:          0") != NULL);
 	CHECK(strstr(out, "extensions:        -") != NULL);

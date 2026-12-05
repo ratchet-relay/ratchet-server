@@ -13,8 +13,10 @@ add_library(rr_txn STATIC
 	apply_drop.c
 	apply_entry.c
 	apply_group.c
+	apply_group_set.c
 	apply_ids.c
 	apply_lease.c
+	apply_members.c
 	apply_prepared.c
 	apply_sync.c
 	apply_topic.c

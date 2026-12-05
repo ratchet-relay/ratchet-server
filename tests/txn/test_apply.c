@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "ratchet/format/config_payload.h"
 #include "ratchet/format/partition.h"
 #include "ratchet/format/setting_payload.h"
 #include "ratchet/format/txn_payload.h"
@@ -324,6 +325,13 @@ static int test_entry_rules(void)
 	rr_txlog_entry_t gap = entry(3, RR_TXLOG_COMMIT);
 	rr_txlog_entry_t prep = entry(2, 99);
 	rr_txlog_entry_t cfg = entry(2, RR_TXLOG_CONFIG);
+	rr_config_change_t change = {.op = RR_CONFIG_PROMOTE, .node_id = 2};
+	uint8_t change_buf[RR_CONFIG_PAYLOAD_MAX_BYTES];
+	size_t change_len = 0;
+
+	CHECK(rr_config_payload_encode(&change, change_buf, &change_len) == RR_OK);
+	cfg.payload = change_buf;
+	cfg.payload_len = (uint32_t) change_len;
 
 	CHECK(rr_apply_entry(a, &noop) == RR_OK && rr_apply_applied_index(a) == 1);
 	CHECK(rr_apply_entry(a, &gap) == RR_ERR_INVALID);

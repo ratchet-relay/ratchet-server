@@ -21,7 +21,7 @@
 #define RR_ACL_CONSUME 2u
 #define RR_ACL_ADMIN 4u
 #define RR_ACL_MONITOR 8u
-#define RR_ACL_ACTIONS_ALL 7u   /* the content actions: monitor is never part of "all" */
+#define RR_ACL_ACTIONS_ALL 7u    /* the content actions: monitor is never part of "all" */
 #define RR_ACL_ACTIONS_VALID 15u /* every bit that a rule may carry */
 
 /*
@@ -75,6 +75,13 @@ bool rr_acl_topic_valid(const char *pattern);
 
 /* A pattern that ends in '*' matches every value that starts with the bytes before it. */
 bool rr_acl_pattern_match(const char *pattern, const char *value);
+
+/*
+ * True when topic pattern p covers topic pattern q: every name that q matches, p matches too. A p
+ * that ends in '*' covers each q that starts with the bytes before it; any other p covers only
+ * itself. So "orders.*" covers "orders.eu.*", "orders.eu" and "orders.*", but not "orders*" or "*".
+ */
+bool rr_acl_pattern_covers(const char *p, const char *q);
 
 /* RR_ERR_INVALID unless both patterns are valid and actions are a non-empty subset of all. */
 rr_status_t rr_acl_rule_check(const rr_acl_rule_t *rule);

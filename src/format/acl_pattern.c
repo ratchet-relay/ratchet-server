@@ -42,6 +42,17 @@ bool rr_acl_pattern_match(const char *pattern, const char *value)
 	return strcmp(pattern, value) == 0;
 }
 
+bool rr_acl_pattern_covers(const char *p, const char *q)
+{
+	size_t len = strlen(p);
+
+	if (len > 0 && p[len - 1] == '*') {
+		return strncmp(p, q, len - 1u) == 0;
+	}
+
+	return strcmp(p, q) == 0;
+}
+
 rr_status_t rr_acl_rule_check(const rr_acl_rule_t *rule)
 {
 	if (!rr_acl_principal_valid(rule->principal) || !rr_acl_topic_valid(rule->topic) ||

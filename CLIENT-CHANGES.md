@@ -36,6 +36,38 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-05 · (this commit) · Protocol, C API: the group of a topic in `TOPIC_INFO`
+
+- `TOPIC_INFO` gains the name of the topic's data group. The fixed part grows from 60 to 62
+  bytes: a group name length (2) follows the extension version, and the group name bytes follow
+  the topic name, before the extension names. A topic of the default group says `default`. A
+  reply past the end of the list has no group name.
+- `rrc_topic_info_t` gains `group`, filled by `rrc_topic_list`.
+- `rr_topic list-topic` prints a `group:` line.
+- Impact: required. A decoder of the old 60-byte layout reads the group length as the start of
+  the topic name and fails on every reply.
+
+### 2026-12-05 · (this commit) · Server behavior: `ACL_LIST` for every certificate
+
+- `ACL_LIST` no longer needs admin on `*`. A caller with admin on `*` sees every rule, as
+  before. Any other caller sees two kinds of rules, each rule once, in table order:
+  - the rules whose principal pattern matches its own principal (the same match the server uses
+    to check access);
+  - the rules whose topic pattern is covered by a topic pattern it holds admin on. A pattern `P`
+    that ends in `*` covers every pattern or name that starts with `P` without the `*`; any
+    other `P` covers only itself. So admin on `orders.*` shows the rules on `orders.eu.*`,
+    `orders.eu` and `orders.*`, but not on `orders*` or `*`. Only rules in the ACL table give
+    this scope: the bootstrap `admin_principal` gives none.
+- A principal filter in the request narrows that list. The total and the index count inside it.
+  The version is the table version, as before.
+- Before, a caller without admin on `*` got `DENIED`. Now it never gets `DENIED` from
+  `ACL_LIST`: an SDK can no longer take a successful `ACL_LIST` as proof of admin on `*`. Look
+  for a returned rule with the admin action on topic `*` instead. The bootstrap
+  `admin_principal` has no rule, so it is not seen this way.
+- The `rrc_acl_list` comment says so. The frame layout does not change.
+- Impact: optional. An SDK can show every caller its own rights, and a topic admin the rules it
+  is responsible for.
+
 ### 2026-12-05 · d60fd92 · Server behavior: the group leader in `GROUP_INFO`
 
 - The leader in `GROUP_INFO` (and the leader flag of its member row) now comes from two sources:

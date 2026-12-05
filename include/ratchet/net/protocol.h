@@ -86,7 +86,9 @@
  *   ACL_OK:          request id (4), ACL version (8), log index (8)
  *   ACL_LIST:        request id (4), rule index (4), principal length (2), reserved (2), principal.
  *                    A principal length of 0 lists every rule, else only the rules whose principal
- *                    pattern equals the principal. The index counts inside the filtered list.
+ *                    pattern equals the principal. The index counts inside the filtered list. A
+ *                    caller without admin on "*" sees only the rules whose principal pattern
+ *                    matches its own principal.
  *   ACL_RULE:        request id (4), ACL version (8), filtered rule count (4), rule index (4), actions (1),
  *                    reserved (1), principal length (2), topic length (2), reserved (2),
  *                    principal, topic. A rule index past the end has actions 0 and no patterns.
@@ -132,12 +134,13 @@
  *   TOPIC_INFO:      request id (4), filtered topic count (4), topic index (4), topic id (4),
  *                    partitions (4), max message bytes (4), segment bytes (8), retention ms (8, 0
  *                    keeps for ever), messages (8), encrypted (1), extension count (1), name length (2),
- *                    settings version (4), extension version (4), name, then the enabled
- *                    extension names as length (1) and bytes. Messages is a snapshot of the
- *                    messages held now.
+ *                    settings version (4), extension version (4), group name length (2), name,
+ *                    the name of the topic's data group, then the enabled extension names as
+ *                    length (1) and bytes. Messages is a snapshot of the messages held now.
  *                    The settings version starts at 1 and goes up with each change of the settings.
  *                    The extension version does the same for the enabled extensions.
- *                    A topic index past the end has topic id 0, versions 0, no name and no extensions.
+ *                    A topic index past the end has topic id 0, versions 0, no name, no group name
+ *                    and no extensions.
  *   TOPIC_DROP:      request id (4), flags (2), name length (2), name. Flags: bit 0 is DRY_RUN, the
  *                    others must be zero. A dry run changes nothing and reports what a drop would
  *                    remove. A drop needs admin on the name and goes to the leader.
@@ -306,7 +309,7 @@
 #define RR_NET_ACL_LIST_FIXED 12u
 #define RR_NET_ACL_RULE_FIXED 28u
 #define RR_NET_TOPIC_LIST_FIXED 12u
-#define RR_NET_TOPIC_INFO_FIXED 60u
+#define RR_NET_TOPIC_INFO_FIXED 62u
 #define RR_NET_TOPIC_DROP_FIXED 8u
 #define RR_NET_TOPIC_DROP_OK_FIXED 70u
 #define RR_NET_TOPIC_ALTER_FIXED 36u
@@ -535,7 +538,7 @@ typedef enum rr_net_frame_type {
 	RR_NET_FRAME_TOPIC_CREATE_OK = 21, /* the topic exists */
 	RR_NET_FRAME_ACL_CHANGE = 22,      /* admin request: a batch of rule changes, all or nothing */
 	/* 23 is retired: never reuse it */
-	RR_NET_FRAME_ACL_LIST = 24,        /* admin request: read one rule */
+	RR_NET_FRAME_ACL_LIST = 24,        /* any client: read one rule */
 	RR_NET_FRAME_ACL_OK = 25,          /* the change is applied */
 	RR_NET_FRAME_ACL_RULE = 26,        /* the reply to ACL_LIST */
 	RR_NET_FRAME_BEGIN = 27,           /* open the transaction of this connection */

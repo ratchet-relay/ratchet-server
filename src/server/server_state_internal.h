@@ -121,7 +121,8 @@ typedef struct rr_server_group {
 	rr_replay_result_t replay; /* the apply step and the saved state */
 	rr_flusher_t *flusher;
 	rr_consensus_t *consensus;
-	uint64_t members_index; /* cluster log index of the member list. Raft thread */
+	uint64_t members_index;   /* cluster log index of the member list. Raft thread */
+	int32_t reconcile_warned; /* the last listed node skipped with a WARN. Raft thread */
 
 	/* The Raft thread sets these. compact_req is the one compaction request, owned by the flusher
 	 * while compact_busy is set. */
@@ -341,15 +342,15 @@ rr_status_t rr_server_group_sweep(struct rr_server *srv);
 void rr_server_group_free_all(struct rr_server *srv);
 
 /*
- * The entry at index of the cluster log has made a data group. Save the cluster members at that
- * entry as its first members, so every node starts it with the same voters. A node that joined
- * after the entry does not: it opens the group as a non-voting member. Raft thread.
+ * The entry at index of the cluster log has made a data group. Save the members of its row at that
+ * entry as its first members, so every listed node starts it with the same voters. A node that is
+ * not listed, or that joined after the entry, saves nothing. Raft thread.
  */
 rr_status_t rr_server_group_found(struct rr_server *srv, uint32_t id, uint64_t index);
 
 /*
- * Open and start every group of the group table that is not open. The first failure is returned.
- * Raft thread, or before the server runs.
+ * Open and start every group of the group table that lists this node and is not open. The first
+ * failure is returned. Raft thread, or before the server runs.
  */
 rr_status_t rr_server_group_open_all(struct rr_server *srv);
 
@@ -832,8 +833,19 @@ bool rr_srvhealth_group_leader(struct rr_server *srv, uint32_t group_id, int32_t
 /* Raft thread. The leader promotes a caught-up non-voting member that is not read-only. */
 void rr_srvmember_tick(struct rr_server *srv);
 
-/* The data-group leader makes the data group's members equal to the cluster group's. */
-void rr_srvmember_follow_tick(rr_server_group_t *g);
+/*
+ * The placement of a data group from the cluster group's table: the row, or all_nodes for the
+ * default group, which has none. NULL for a group that is not in the table. *changed_index is the
+ * cluster log index that wrote the row, 0 without one. Raft thread.
+ */
+const rr_group_place_t *rr_srvmember_place(struct rr_server *srv, uint32_t group_id,
+                                           uint64_t *changed_index);
+
+/* True when the group's members, as the cluster group applied them, include the node. */
+bool rr_srvmember_listed(struct rr_server *srv, uint32_t group_id, uint32_t node_id);
+
+/* The data-group leader makes the data group's members match its row in the cluster table. */
+void rr_srvmember_reconcile_tick(rr_server_group_t *g);
 
 /* The data-group leader makes the topics of the data group equal to the topic table. */
 void rr_srvtopic_follow_tick(rr_server_group_t *g);

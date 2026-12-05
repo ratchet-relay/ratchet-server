@@ -5,11 +5,13 @@
 #include "ratchet/core/macros.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/format/alter_payload.h"
+#include "ratchet/format/config_payload.h"
 #include "ratchet/format/detach_payload.h"
 #include "ratchet/format/drop_payload.h"
 #include "ratchet/format/ext_payload.h"
 #include "ratchet/format/extfile_payload.h"
 #include "ratchet/format/file_header.h"
+#include "ratchet/format/group_payload.h"
 #include "ratchet/format/topic_payload.h"
 #include "ratchet/format/txn_payload.h"
 #include "ratchet/platform/dir.h"
@@ -2366,19 +2368,248 @@ static int test_groups(void)
 	return 0;
 }
 
+static uint8_t entry_buf[RR_GROUP_SET_MAX_BYTES + RR_CONFIG_PAYLOAD_MAX_BYTES];
+
+static rr_txlog_entry_t config_entry(uint64_t index, rr_config_op_t op, int32_t id)
+{
+	rr_config_change_t c = {.op = op, .node_id = id};
+	rr_txlog_entry_t e = {.index = index, .term = 1, .kind = RR_TXLOG_CONFIG, .group_id = GROUP};
+	size_t len = 0;
+
+	if (op == RR_CONFIG_ADD_NONVOTING) {
+		c.port = 7000;
+		snprintf(c.host, sizeof(c.host), "n%d", (int) id);
+	}
+
+	if (rr_config_payload_encode(&c, entry_buf, &len) != RR_OK) {
+		len = 0;
+	}
+
+	e.payload = entry_buf;
+	e.payload_len = (uint32_t) len;
+	return e;
+}
+
+/* ids and voters as two strings of the same length: "123", "VV-" for 1 and 2 voting. */
+static rr_group_set_t group_set(uint32_t group, uint64_t base, uint8_t flags, const char *ids,
+                                const char *votes)
+{
+	rr_group_set_t s;
+
+	memset(&s, 0, sizeof(s));
+	s.group_id = group;
+	s.base_index = base;
+	s.place.flags = flags;
+
+	for (size_t i = 0; ids[i] != '\0'; i++) {
+		if (rr_group_members_put(&s.place.members, (uint32_t) (ids[i] - '0'), votes[i] == 'V') !=
+		    RR_OK) {
+			s.group_id = 0;
+		}
+	}
+
+	return s;
+}
+
+static rr_txlog_entry_t set_entry(uint64_t index, const rr_group_set_t *s)
+{
+	rr_txlog_entry_t e = {.index = index, .term = 1, .kind = RR_TXLOG_GROUP_SET, .group_id = 0};
+	size_t len = 0;
+
+	if (rr_group_set_encode(s, entry_buf, &len) != RR_OK) {
+		len = 0;
+	}
+
+	e.payload = entry_buf;
+	e.payload_len = (uint32_t) len;
+	return e;
+}
+
+static int row_is(const rr_apply_t *a, uint64_t changed, uint8_t flags, const char *ids,
+                  const char *votes)
+{
+	const rr_meta_group_t *row = rr_apply_group_row(a, 2);
+	rr_group_set_t want = group_set(2, 0, flags, ids, votes);
+
+	return row != NULL && row->changed_index == changed && row->place.flags == flags &&
+	       row->place.members.count == want.place.members.count &&
+	       row->place.members.voters == want.place.members.voters &&
+	       memcmp(row->place.members.ids, want.place.members.ids, sizeof(want.place.members.ids)) ==
+	           0;
+}
+
+static int apply_set(rr_apply_t *a, uint64_t index, rr_group_set_t s)
+{
+	rr_txlog_entry_t e = set_entry(index, &s);
+
+	CHECK(e.payload_len > 0 && rr_apply_entry(a, &e) == RR_OK);
+	return 0;
+}
+
+/* The member list follows the CONFIG entries, from the founding list of a new log. */
+static int test_members_follow_config(void)
+{
+	rr_apply_t *a;
+	rr_meta_t m;
+
+	CHECK(new_apply(&a, 1) == 0);
+	rr_meta_init(&m, GROUP);
+	m.member_count = 2;
+	m.members[0].id = 3;
+	m.members[0].voting = 1;
+	m.members[1].id = 1;
+	CHECK(rr_apply_group_load(a, &m) == RR_OK);
+
+	const rr_group_members_t *c = rr_apply_members(a);
+
+	CHECK(c->count == 2 && c->ids[0] == 1 && c->ids[1] == 3 && c->voters == 2);
+
+	rr_txlog_entry_t e = config_entry(1, RR_CONFIG_ADD_NONVOTING, 2);
+
+	CHECK(rr_apply_entry(a, &e) == RR_OK && c->count == 3 && c->voters == 4);
+	e = config_entry(2, RR_CONFIG_PROMOTE, 2);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && c->voters == 6);
+	e = config_entry(3, RR_CONFIG_REMOVE, 3);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && c->count == 2 && c->voters == 2);
+	CHECK(c->ids[0] == 1 && c->ids[1] == 2);
+
+	CHECK(rr_apply_checkpoint(a, &m) == RR_OK);
+	CHECK(m.applied_members.count == 2 && m.applied_members.ids[1] == 2);
+	CHECK(m.applied_members.voters == 2);
+
+	/* A later log starts from the applied list, not from the Raft view in members. */
+	rr_apply_t *b;
+
+	CHECK(rr_apply_create(m.applied_index, segment_buf, &b) == RR_OK);
+	CHECK(rr_apply_group_load(b, &m) == RR_OK);
+	CHECK(rr_apply_members(b)->count == 2 && rr_apply_members(b)->ids[1] == 2);
+	rr_apply_destroy(b);
+
+	e = config_entry(4, RR_CONFIG_REMOVE, 1);
+	e.payload_len = 3;
+	CHECK(rr_apply_entry(a, &e) == RR_ERR_CORRUPT);
+	rr_meta_free(&m);
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
+/* Each rule of a GROUP_SET: a refused row changes nothing and is not an error. */
+static int test_group_set(void)
+{
+	rr_apply_t *a;
+	rr_meta_t m;
+	uint64_t i = 1;
+
+	CHECK(new_apply(&a, 1) == 0);
+	rr_meta_init(&m, GROUP);
+	m.member_count = 3;
+
+	for (uint32_t k = 0; k < 3; k++) {
+		m.members[k].id = k + 1;
+		m.members[k].voting = 1;
+	}
+
+	CHECK(rr_apply_group_load(a, &m) == RR_OK);
+
+	rr_topic_def_t d = make_def(1, 1, "t1");
+	rr_txlog_entry_t e = topic_entry(i++, &d);
+	size_t len = 0;
+
+	d.group_id = 2;
+	CHECK(rr_topic_create_encode(&d, "billing", pay, &len) == RR_OK);
+	e.payload_len = (uint32_t) len;
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(row_is(a, 1, RR_GROUP_FLAG_ALL_NODES, "", ""));
+
+	/* The same nodes made explicit: no node changes. */
+	CHECK(apply_set(a, i, group_set(2, 1, 0, "123", "VVV")) == 0);
+	CHECK(row_is(a, i++, 0, "123", "VVV"));
+
+	rr_txlog_entry_t add4 = config_entry(i++, RR_CONFIG_ADD_NONVOTING, 4);
+
+	CHECK(rr_apply_entry(a, &add4) == RR_OK);
+
+	/* Refused: stale base, no row, the default group, a non-member, two changes, a voter out. */
+	rr_group_set_t refused[] = {
+	    group_set(2, 1, 0, "1234", "VVV-"),
+	    group_set(9, 2, 0, "1234", "VVV-"),
+	    group_set(1, 2, 0, "1234", "VVV-"),
+	    group_set(2, 2, 0, "1235", "VVV-"),
+	    group_set(2, 2, 0, "1234", "VV--"),
+	    group_set(2, 2, 0, "12", "VV"),
+	    group_set(2, 2, RR_GROUP_FLAG_ALL_NODES, "", ""),
+	};
+
+	refused[6].place.preferred_leader = 4;
+
+	for (size_t k = 0; k < sizeof(refused) / sizeof(refused[0]); k++) {
+		CHECK(apply_set(a, i++, refused[k]) == 0);
+		CHECK(row_is(a, 2, 0, "123", "VVV"));
+	}
+
+	/* Add a learner, promote it, demote it, take it out: one node each time. */
+	CHECK(apply_set(a, i, group_set(2, 2, 0, "1234", "VVV-")) == 0);
+	CHECK(row_is(a, i, 0, "1234", "VVV-"));
+
+	uint64_t base = i++;
+
+	CHECK(apply_set(a, i, group_set(2, base, 0, "1234", "VVVV")) == 0);
+	CHECK(row_is(a, i, 0, "1234", "VVVV"));
+	base = i++;
+	CHECK(apply_set(a, i, group_set(2, base, 0, "1234", "VVV-")) == 0);
+	CHECK(row_is(a, i, 0, "1234", "VVV-"));
+	base = i++;
+	CHECK(apply_set(a, i, group_set(2, base, 0, "123", "VVV")) == 0);
+	CHECK(row_is(a, i, 0, "123", "VVV"));
+	base = i++;
+
+	/* Back to all_nodes adds node 4 as a learner: one change, and the preferred leader votes. */
+	rr_group_set_t all = group_set(2, base, RR_GROUP_FLAG_ALL_NODES, "", "");
+
+	all.place.preferred_leader = 3;
+	CHECK(apply_set(a, i, all) == 0);
+	CHECK(row_is(a, i, RR_GROUP_FLAG_ALL_NODES, "", ""));
+	CHECK(rr_apply_group_row(a, 2)->place.preferred_leader == 3);
+	base = i++;
+
+	/* A node that left the cluster cannot be listed. */
+	rr_txlog_entry_t rm4 = config_entry(i++, RR_CONFIG_REMOVE, 4);
+
+	CHECK(rr_apply_entry(a, &rm4) == RR_OK);
+	CHECK(apply_set(a, i++, group_set(2, base, RR_GROUP_FLAG_ALL_NODES, "4", "V")) == 0);
+	CHECK(row_is(a, base, RR_GROUP_FLAG_ALL_NODES, "", ""));
+
+	/* The row and its changed index survive the checkpoint. */
+	CHECK(rr_apply_checkpoint(a, &m) == RR_OK);
+	CHECK(m.group_count == 1 && m.groups[0].changed_index == base);
+	CHECK(m.groups[0].place.flags == RR_GROUP_FLAG_ALL_NODES);
+
+	/* A GROUP_SET that does not decode stops the apply. */
+	rr_txlog_entry_t bad = set_entry(i, &all);
+
+	bad.payload_len = 5;
+	CHECK(rr_apply_entry(a, &bad) == RR_ERR_CORRUPT);
+	rr_meta_free(&m);
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
 int main(void)
 {
-	if (test_groups() != 0 || test_ext_hook() != 0 || test_ext_failed() != 0 ||
-	    test_ext_restore() != 0 || test_ext() != 0 || test_ext_follow() != 0 ||
-	    test_ext_bad_payload() != 0 || test_ext_check() != 0 || test_ext_file() != 0 ||
-	    test_ext_file_edges() != 0 || test_alter() != 0 || test_attach() != 0 ||
-	    test_definitions_only() != 0 || test_alter_bad_payload() != 0 ||
-	    test_alter_segment_bytes() != 0 || test_create_and_commit() != 0 ||
-	    test_duplicates() != 0 || test_duplicate_ids() != 0 || test_window_follows_detach() != 0 ||
-	    test_id_mark() != 0 || test_checkpoint_keeps_config() != 0 ||
-	    test_apply_again_after_crash() != 0 || test_failures() != 0 || test_roll() != 0 ||
-	    test_checkpoint_active_bytes() != 0 || test_roll_failure() != 0 || test_detach() != 0 ||
-	    test_drop() != 0 || test_drop_then_commit() != 0 || test_drop_delete_fails() != 0) {
+	if (test_members_follow_config() != 0 || test_group_set() != 0 || test_groups() != 0 ||
+	    test_ext_hook() != 0 || test_ext_failed() != 0 || test_ext_restore() != 0 ||
+	    test_ext() != 0 || test_ext_follow() != 0 || test_ext_bad_payload() != 0 ||
+	    test_ext_check() != 0 || test_ext_file() != 0 || test_ext_file_edges() != 0 ||
+	    test_alter() != 0 || test_attach() != 0 || test_definitions_only() != 0 ||
+	    test_alter_bad_payload() != 0 || test_alter_segment_bytes() != 0 ||
+	    test_create_and_commit() != 0 || test_duplicates() != 0 || test_duplicate_ids() != 0 ||
+	    test_window_follows_detach() != 0 || test_id_mark() != 0 ||
+	    test_checkpoint_keeps_config() != 0 || test_apply_again_after_crash() != 0 ||
+	    test_failures() != 0 || test_roll() != 0 || test_checkpoint_active_bytes() != 0 ||
+	    test_roll_failure() != 0 || test_detach() != 0 || test_drop() != 0 ||
+	    test_drop_then_commit() != 0 || test_drop_delete_fails() != 0) {
 		clean();
 		return 1;
 	}

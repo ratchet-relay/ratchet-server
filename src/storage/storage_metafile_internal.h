@@ -6,6 +6,8 @@
 #include <stdint.h>
 
 #include "ratchet/core/status.h"
+#include "ratchet/core/topic_name.h"
+#include "ratchet/format/group_payload.h"
 #include "ratchet/format/principal_hash.h"
 
 #define RR_META_MAGIC 0x4D4D5252u /* "RRMM" in file order */
@@ -57,11 +59,17 @@
  */
 #define RR_META_TOPIC_RETENTION_BYTES 24u
 /*
- * At the end: join floor (8), group id mark (4), group count (4), then each group: id (4), name
- * length (1), then the name bytes.
+ * After the retention rows: join floor (8), group id mark (4), group count (4), then each group:
+ * id (4), name length (1), flags (1), member count (1), zone length (1), tag count (1), reserved
+ * (3), preferred leader (4), changed index (8), the name bytes, then the tail of
+ * format/group_payload.h. At the end: the applied member count (1) and the members (5 each).
  */
 #define RR_META_GROUPS_HEAD_BYTES 16u
-#define RR_META_GROUP_BYTES 5u
+#define RR_META_GROUP_BYTES 24u
+#define RR_META_GROUP_MAX_BYTES                                                                    \
+	(RR_META_GROUP_BYTES + RR_TOPIC_NAME_MAX - 1u + RR_GROUP_TAIL_MAX_BYTES)
+
+_Static_assert(RR_META_GROUP_MAX_BYTES == 687u, "the row size in the V5-4 plan");
 #define RR_META_LEASE_BYTES 20u
 #define RR_META_CURSOR_BYTES 20u
 #define RR_META_PREPARED_BYTES 72u

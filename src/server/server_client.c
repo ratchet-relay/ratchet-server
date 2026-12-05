@@ -6,6 +6,7 @@
 #include "ratchet/core/limits.h"
 #include "ratchet/core/log.h"
 #include "ratchet/core/macros.h"
+#include "ratchet/core/mem.h"
 #include "ratchet/core/topic_name.h"
 #include "ratchet/net/client.h"
 #include "ratchet/platform/clock.h"
@@ -791,54 +792,123 @@ static void answer_ext(struct rr_server *srv, client_req_t *req)
 }
 
 /* Raft thread. Read one rule of the applied table, filtered by principal when one is given. */
+/*
+ * The topic patterns that rules of the table give the principal admin on: its read scope. Only
+ * table rules count, never admin_principal. *scope is NULL when there is none; rr_free it.
+ */
+static rr_status_t admin_scope(const rr_acl_table_t *t, const char *principal, const char ***scope,
+                               size_t *count)
+{
+	size_t n = 0;
+
+	*scope = NULL;
+	*count = 0;
+
+	for (size_t i = 0; i < rr_acl_table_count(t); i++) {
+		const rr_acl_rule_t *r = rr_acl_table_rule(t, i);
+
+		n += (r->actions & RR_ACL_ADMIN) != 0 && rr_acl_pattern_match(r->principal, principal) ? 1u
+		                                                                                       : 0u;
+	}
+
+	if (n == 0) {
+		return RR_OK;
+	}
+
+	*scope = rr_alloc(RR_MEM_MISC, n * sizeof(**scope));
+
+	if (*scope == NULL) {
+		return RR_ERR_NOMEM;
+	}
+
+	for (size_t i = 0; i < rr_acl_table_count(t); i++) {
+		const rr_acl_rule_t *r = rr_acl_table_rule(t, i);
+
+		if ((r->actions & RR_ACL_ADMIN) != 0 && rr_acl_pattern_match(r->principal, principal)) {
+			(*scope)[(*count)++] = r->topic;
+		}
+	}
+
+	return RR_OK;
+}
+
+/* A caller without full admin sees the rules that apply to it and the rules in its scope. */
+static bool acl_visible(const rr_acl_rule_t *r, const char *principal, const char **scope,
+                        size_t count)
+{
+	if (rr_acl_pattern_match(r->principal, principal)) {
+		return true;
+	}
+
+	for (size_t i = 0; i < count; i++) {
+		if (rr_acl_pattern_covers(scope[i], r->topic)) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
 static void handle_acl_list(struct rr_server *srv, client_req_t *req)
 {
 	rr_net_acl_list_t m;
 	rr_net_acl_rule_t r = {0};
+	const char **scope = NULL;
+	size_t scope_count = 0;
 	size_t len = 0;
 
 	if (rr_net_acl_list_decode(req->body, req->len, &m) != RR_OK) {
 		rr_srvcl_set_error(req->reply, rr_srvcl_request_id(req->body, req->len),
 		                   RR_NET_ERR_BAD_REQUEST);
-	} else if (!rr_server_authorize(srv, req->principal, "*", RR_ACL_ADMIN)) {
-		RR_LOG_WARN("a client was denied an ACL read: no ACL rule gives it full admin");
-		rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_DENIED);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
+	const rr_acl_table_t *t = rr_apply_acl(srv->cluster.replay.apply);
+	bool all = rr_server_authorize(srv, req->principal, "*", RR_ACL_ADMIN) != 0;
+
+	if (!all && admin_scope(t, req->principal, &scope, &scope_count) != RR_OK) {
+		RR_LOG_WARN("an ACL read failed: no memory for the admin scope of the caller");
+		rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_BUSY);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
+	const rr_acl_rule_t *rule = NULL;
+	uint32_t total = 0;
+
+	for (size_t i = 0; i < rr_acl_table_count(t); i++) {
+		const rr_acl_rule_t *cand = rr_acl_table_rule(t, i);
+
+		if ((m.principal[0] != '\0' && strcmp(cand->principal, m.principal) != 0) ||
+		    (!all && !acl_visible(cand, req->principal, scope, scope_count))) {
+			continue;
+		}
+
+		if (total == m.index) {
+			rule = cand;
+		}
+
+		total++;
+	}
+
+	rr_free(scope);
+	r.request_id = m.request_id;
+	r.version = rr_acl_table_version(t);
+	r.total = total;
+	r.index = m.index;
+
+	if (rule != NULL) {
+		r.actions = rule->actions;
+		memcpy(r.principal, rule->principal, sizeof(r.principal));
+		memcpy(r.topic, rule->topic, sizeof(r.topic));
+	}
+
+	if (rr_net_acl_rule_encode(&r, req->reply->body, &len) == RR_OK) {
+		req->reply->type = RR_NET_FRAME_ACL_RULE;
+		req->reply->len = len;
 	} else {
-		const rr_acl_table_t *t = rr_apply_acl(srv->cluster.replay.apply);
-		const rr_acl_rule_t *rule = NULL;
-		uint32_t total = 0;
-
-		for (size_t i = 0; i < rr_acl_table_count(t); i++) {
-			const rr_acl_rule_t *cand = rr_acl_table_rule(t, i);
-
-			if (m.principal[0] != '\0' && strcmp(cand->principal, m.principal) != 0) {
-				continue;
-			}
-
-			if (total == m.index) {
-				rule = cand;
-			}
-
-			total++;
-		}
-
-		r.request_id = m.request_id;
-		r.version = rr_acl_table_version(t);
-		r.total = total;
-		r.index = m.index;
-
-		if (rule != NULL) {
-			r.actions = rule->actions;
-			memcpy(r.principal, rule->principal, sizeof(r.principal));
-			memcpy(r.topic, rule->topic, sizeof(r.topic));
-		}
-
-		if (rr_net_acl_rule_encode(&r, req->reply->body, &len) == RR_OK) {
-			req->reply->type = RR_NET_FRAME_ACL_RULE;
-			req->reply->len = len;
-		} else {
-			rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_INTERNAL);
-		}
+		rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_INTERNAL);
 	}
 
 	rr_srvcl_complete(srv, req);
@@ -865,6 +935,13 @@ static bool topics_behind(const struct rr_server *srv, const char *pattern)
 	}
 
 	return false;
+}
+
+static const char *group_name(const rr_apply_t *cl, uint32_t group_id)
+{
+	const rr_meta_group_t *row = rr_apply_group_row(cl, group_id);
+
+	return group_id == RR_GROUP_DEFAULT_ID ? RR_GROUP_DEFAULT_NAME : row != NULL ? row->name : "";
 }
 
 /* Raft thread. One topic of the applied state that the principal may see, in topic id order. */
@@ -934,6 +1011,7 @@ static void handle_topic_list(struct rr_server *srv, client_req_t *req)
 		r.settings_version = found.settings_version;
 		r.ext_version = found.ext_version;
 		snprintf(r.name, sizeof(r.name), "%s", found.name);
+		snprintf(r.group, sizeof(r.group), "%s", group_name(cl, found.group_id));
 		r.exts.count = (uint8_t) found.ext_count;
 
 		for (uint32_t i = 0; i < found.ext_count; i++) {

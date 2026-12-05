@@ -1082,17 +1082,20 @@ static int test_topic_list_frames(void)
 	t.settings_version = 6;
 	t.ext_version = 3;
 	snprintf(t.name, sizeof(t.name), "%s", "orders.eu");
+	snprintf(t.group, sizeof(t.group), "%s", "billing");
 	t.exts.count = 2;
 	snprintf(t.exts.name[0], sizeof(t.exts.name[0]), "%s", "test_leader");
 	snprintf(t.exts.name[1], sizeof(t.exts.name[1]), "%s", "audit");
 	CHECK(rr_net_topic_info_encode(&t, b, &len) == RR_OK);
-	CHECK(len == RR_NET_TOPIC_INFO_FIXED + strlen("orders.eu") + 1 + 11 + 1 + 5);
+	CHECK(len ==
+	      RR_NET_TOPIC_INFO_FIXED + strlen("orders.eu") + strlen("billing") + 1 + 11 + 1 + 5);
+	CHECK(b[60] == 7 && b[61] == 0 && memcmp(b + RR_NET_TOPIC_INFO_FIXED + 9, "billing", 7) == 0);
 	CHECK(rr_net_topic_info_decode(b, len, &t2) == RR_OK);
 	CHECK(t2.request_id == 9 && t2.total == 5 && t2.index == 4 && t2.topic_id == 12);
 	CHECK(t2.partition_count == 8 && t2.max_message_bytes == (1u << 20));
 	CHECK(t2.segment_bytes == (1ull << 30) && t2.retention_ms == 86400000ull);
 	CHECK(t2.messages == 123456789012ull && t2.encrypted == 1 && strcmp(t2.name, "orders.eu") == 0);
-	CHECK(t2.settings_version == 6 && t2.ext_version == 3);
+	CHECK(t2.settings_version == 6 && t2.ext_version == 3 && strcmp(t2.group, "billing") == 0);
 	CHECK(t2.exts.count == 2 && strcmp(t2.exts.name[0], "test_leader") == 0);
 	CHECK(strcmp(t2.exts.name[1], "audit") == 0);
 
@@ -1113,12 +1116,32 @@ static int test_topic_list_frames(void)
 	b[48] = 1;
 	rr_put_le16(b + 50, RR_NET_TOPIC_NAME_BYTES + 1u);
 	CHECK(rr_net_topic_info_decode(b, len, &t2) == RR_ERR_CORRUPT);
+	rr_put_le16(b + 50, 9);
+	rr_put_le16(b + 60, RR_NET_TOPIC_NAME_BYTES + 1u);
+	CHECK(rr_net_topic_info_decode(b, len, &t2) == RR_ERR_CORRUPT);
+	rr_put_le16(b + 60, 8);
+	CHECK(rr_net_topic_info_decode(b, len, &t2) == RR_ERR_CORRUPT);
+	rr_put_le16(b + 60, 7);
+	CHECK(rr_net_topic_info_decode(b, len, &t2) == RR_OK);
+
+	/* A group name one byte too long, with the bytes present. */
+	memset(b, 0, RR_NET_TOPIC_INFO_FIXED);
+	rr_put_le16(b + 60, RR_NET_TOPIC_NAME_BYTES + 1u);
+	memset(b + RR_NET_TOPIC_INFO_FIXED, 'g', RR_NET_TOPIC_NAME_BYTES + 1u);
+	CHECK(rr_net_topic_info_decode(b, RR_NET_TOPIC_INFO_FIXED + RR_NET_TOPIC_NAME_BYTES + 1u,
+	                               &t2) == RR_ERR_CORRUPT);
+	CHECK(rr_net_topic_info_encode(&t, b, &len) == RR_OK);
 
 	/* A past-the-end reply has no name. */
 	memset(&t, 0, sizeof(t));
 	t.request_id = 10;
 	CHECK(rr_net_topic_info_encode(&t, b, &len) == RR_OK && len == RR_NET_TOPIC_INFO_FIXED);
 	CHECK(rr_net_topic_info_decode(b, len, &t2) == RR_OK && t2.topic_id == 0 && t2.name[0] == '\0');
+	CHECK(t2.group[0] == '\0');
+
+	memset(t.group, 'g', sizeof(t.group));
+	CHECK(rr_net_topic_info_encode(&t, b, &len) == RR_ERR_INVALID);
+	t.group[0] = '\0';
 
 	memset(t.name, 'x', sizeof(t.name));
 	CHECK(rr_net_topic_info_encode(&t, b, &len) == RR_ERR_INVALID);

@@ -76,7 +76,7 @@ typedef struct rr_net_ext_names {
 #define RR_NET_TOPIC_CREATE_MAX_BYTES                                                              \
 	(RR_NET_TOPIC_CREATE_FIXED + 2u * RR_NET_TOPIC_NAME_BYTES + RR_NET_EXT_NAMES_MAX_BYTES)
 #define RR_NET_TOPIC_INFO_MAX_BYTES                                                                \
-	(RR_NET_TOPIC_INFO_FIXED + RR_NET_TOPIC_NAME_BYTES + RR_NET_EXT_NAMES_MAX_BYTES)
+	(RR_NET_TOPIC_INFO_FIXED + 2u * RR_NET_TOPIC_NAME_BYTES + RR_NET_EXT_NAMES_MAX_BYTES)
 #define RR_NET_TOPIC_EXT_MAX_BYTES                                                                 \
 	(RR_NET_TOPIC_EXT_FIXED + RR_NET_TOPIC_NAME_BYTES + 2u * RR_NET_EXT_NAMES_MAX_BYTES)
 
@@ -164,7 +164,8 @@ typedef struct rr_net_topic_info {
 	uint32_t settings_version; /* 0 when index is past the end */
 	uint32_t ext_version;      /* 0 when index is past the end */
 	char name[RR_NET_TOPIC_NAME_BYTES + 1];
-	rr_net_ext_names_t exts; /* the enabled extensions */
+	char group[RR_NET_TOPIC_NAME_BYTES + 1]; /* the data group, empty when index is past the end */
+	rr_net_ext_names_t exts;                 /* the enabled extensions */
 } rr_net_topic_info_t;
 
 typedef struct rr_net_topic_drop {

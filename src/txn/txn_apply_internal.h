@@ -80,7 +80,8 @@ struct rr_apply {
 	uint64_t topics_epoch;   /* counts the changes of the topic definitions */
 	rr_meta_group_t *groups; /* sorted by id */
 	size_t group_count;
-	uint32_t group_id_hwm; /* the highest group id ever used */
+	uint32_t group_id_hwm;      /* the highest group id ever used */
+	rr_group_members_t members; /* as of applied_index, from the CONFIG entries */
 	apply_slot_t *slots;
 	rr_message_view_t *views;
 	size_t scratch_cap; /* messages that slots and views can hold */
@@ -121,8 +122,14 @@ rr_status_t rr_apply_topic_create(rr_apply_t *a, const rr_txlog_entry_t *e);
 /* False when a topic cannot be created in this group: an unknown id, or a new one that is taken. */
 bool rr_apply_group_fits(const rr_apply_t *a, uint32_t id, const char *new_name);
 
-/* Add a group that fits. */
-rr_status_t rr_apply_group_add(rr_apply_t *a, uint32_t id, const char *name);
+/* Add a group that fits. The row is copied. */
+rr_status_t rr_apply_group_add(rr_apply_t *a, const rr_meta_group_t *row);
+
+/* Apply a CONFIG entry to the member list. RR_ERR_CORRUPT for a payload that is not valid. */
+rr_status_t rr_apply_members_config_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
+
+/* Apply a GROUP_SET entry. A row that breaks a rule is refused with a WARN: not an error. */
+rr_status_t rr_apply_group_set_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
 
 /* An id that is not in the table is a no-op. */
 void rr_apply_group_remove(rr_apply_t *a, uint32_t id);

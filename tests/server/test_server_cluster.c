@@ -12,6 +12,7 @@
 #include "ratchet/format/acl.h"
 #include "ratchet/format/block.h"
 #include "ratchet/format/file_header.h"
+#include "ratchet/format/group_payload.h"
 #include "ratchet/format/setting_payload.h"
 #include "ratchet/format/txlog_entry.h"
 #include "ratchet/net/peers.h"
@@ -4731,6 +4732,138 @@ static int round_started(int i, uint32_t topic_id, uint8_t key)
 	return 0;
 }
 
+/* Propose a row for group 2 on the cluster leader and tick until every running node applied it. */
+static int set_group2(uint64_t base, const char *ids, const char *votes, uint64_t *at)
+{
+	uint8_t buf[RR_GROUP_SET_MAX_BYTES];
+	rr_group_set_t gs;
+	size_t len = 0;
+	int cl = cluster_leader();
+
+	memset(&gs, 0, sizeof(gs));
+	gs.group_id = 2;
+	gs.base_index = base;
+
+	for (size_t i = 0; ids[i] != '\0'; i++) {
+		CHECK(rr_group_members_put(&gs.place.members, (uint32_t) node_id_of(ids[i] - '1'),
+		                           votes[i] == 'V') == RR_OK);
+	}
+
+	CHECK(cl >= 0 && rr_group_set_encode(&gs, buf, &len) == RR_OK);
+	CHECK(rr_server_test_propose(srv[cl], 0, RR_TXLOG_GROUP_SET, buf, len, at) == RR_OK);
+
+	for (uint64_t end = now_ms() + 20000;; sleep_ms(1)) {
+		int all = 1;
+
+		CHECK(now_ms() < end && tick_all() == 0);
+
+		for (int i = 0; i < SLOTS; i++) {
+			static rr_server_test_group_t t;
+
+			all = all && (srv[i] == NULL ||
+			              (rr_server_test_group(srv[i], 0, &t) == RR_OK && t.applied >= *at));
+		}
+
+		if (all) {
+			return 0;
+		}
+	}
+}
+
+/* Tick until the leader of group 2 among the founders has count members, node 4 as state says. */
+enum { JOINER_OUT, JOINER_LEARNER, JOINER_VOTER };
+
+static int wait_group2_members(size_t count, int state)
+{
+	for (uint64_t end = now_ms() + 30000;; sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+
+		for (int i = 0; i < NODES; i++) {
+			static rr_server_test_group_t t;
+
+			if (rr_server_test_group(srv[i], 2, &t) != RR_OK || !t.leader ||
+			    t.member_count != count) {
+				continue;
+			}
+
+			int now = JOINER_OUT;
+
+			for (size_t j = 0; j < t.member_count; j++) {
+				if (t.members[j].id == node_id_of(3)) {
+					now = t.members[j].voting ? JOINER_VOTER : JOINER_LEARNER;
+				}
+			}
+
+			if (now == state) {
+				return 0;
+			}
+		}
+	}
+}
+
+/*
+ * A group made explicit with the three founders: a node added to the cluster joins the default
+ * group only. Listed as a learner it opens the group and catches up; unlisted, the group drops it.
+ */
+static int test_group_members(void)
+{
+	static rr_server_test_group_t t;
+	rr_server_topic_spec_t spec = {
+	    .name = "bills", .partition_count = 1, .group = "billing", .create_group = true};
+	uint64_t created = 0;
+	uint64_t at = 0;
+	uint32_t bills = 0;
+	int leader = -1;
+	int g2 = -1;
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+	CHECK(new_topic(&spec, &bills, &created) == 0);
+	CHECK(wait_group(1, NODES, &g2) == 0);
+	CHECK(rr_server_test_group(srv[0], 2, &t) == RR_OK && t.row_changed > 0);
+	CHECK(t.row.flags == RR_GROUP_FLAG_ALL_NODES && t.row.members.count == 0);
+	created = t.row_changed;
+
+	/* The same three nodes, listed: no node changes. */
+	CHECK(set_group2(created, "123", "VVV", &at) == 0);
+
+	uint64_t explicit_at = at;
+
+	for (int i = 0; i < NODES; i++) {
+		CHECK(rr_server_test_group(srv[i], 2, &t) == RR_OK && t.row_changed == explicit_at);
+		CHECK(t.row.flags == 0 && t.row.members.count == 3 && t.member_count == NODES);
+	}
+
+	/* Node 4 joins the cluster and the default group, but not group 2. */
+	CHECK(wait_leader(&leader) == 0 && make_joiner() == 0 && join_and_promote(leader) == 0);
+
+	for (uint64_t end = now_ms() + 3000; now_ms() < end; sleep_ms(1)) {
+		CHECK(tick_all() == 0);
+	}
+
+	CHECK(rr_server_test_group(srv[3], 1, &t) == RR_OK);
+	CHECK(rr_server_test_group(srv[3], 2, &t) == RR_ERR_NOT_FOUND);
+	CHECK(wait_group2_members(NODES, JOINER_OUT) == 0);
+
+	/* Listed as a learner, it opens the group, is added without a vote and gets the messages. */
+	CHECK(set_group2(explicit_at, "1234", "VVV-", &at) == 0);
+	CHECK(wait_group2_members(NODES + 1, JOINER_LEARNER) == 0);
+	CHECK(wait_group(1, NODES + 1, &g2) == 0);
+	CHECK(commit_group(g2, bills, 1) == 0);
+	CHECK(rr_server_test_group(srv[3], 2, &t) == RR_OK && !t.leader);
+
+	/* Listed as a voter, it is promoted. Marked a learner again, it keeps its vote until removed.
+	 */
+	CHECK(set_group2(at, "1234", "VVVV", &at) == 0);
+	CHECK(wait_group2_members(NODES + 1, JOINER_VOTER) == 0);
+	CHECK(set_group2(at, "1234", "VVV-", &at) == 0);
+
+	/* No longer listed: the group's Raft config drops it, and it still gets the cluster log. */
+	CHECK(set_group2(at, "123", "VVV", &at) == 0);
+	CHECK(wait_group2_members(NODES, JOINER_OUT) == 0);
+	CHECK(set_group2(at, "123", "VVV", &at) == 0);
+	return 0;
+}
+
 /* A checkpoint round saves one group a tick with no budget, in id order, the cluster group first.
  */
 static int test_checkpoint_spread(void)
@@ -4838,6 +4971,16 @@ int main(void)
 
 			clean_nodes();
 			rc = test_checkpoint_spread();
+		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_group_members();
 		}
 #endif
 

@@ -143,6 +143,7 @@ typedef struct rrc_topic_created {
 /* The settings of a topic and a snapshot of its size. */
 typedef struct rrc_topic_info {
 	char name[RRC_TOPIC_NAME_MAX + 1];
+	char group[RRC_TOPIC_NAME_MAX + 1]; /* the data group of the topic */
 	uint32_t topic_id;
 	uint32_t partitions;
 	uint32_t max_message_bytes;
@@ -457,8 +458,8 @@ void rrc_group_free(rrc_group_t *groups);
 
 /*
  * After rrc_leader_transfer, on the same connection: wait until the transfer is over, as the node
- * that started it sees it. RRC_OK when node_id leads, or when no transfer runs and *leader_id is the
- * leader (the transfer timed out, or another voter won). RRC_ERR_TIMEOUT after timeout_ms with
+ * that started it sees it. RRC_OK when node_id leads, or when no transfer runs and *leader_id is
+ * the leader (the transfer timed out, or another voter won). RRC_ERR_TIMEOUT after timeout_ms with
  * *leader_id the last leader seen, 0 when unknown. Needs monitor or admin on "*".
  */
 rrc_status_t rrc_group_wait_leader(rrc_conn_t *conn, const char *group, int32_t node_id,
@@ -691,7 +692,8 @@ typedef struct rrc_rejection {
 const rrc_rejection_t *rrc_last_rejection(const rrc_conn_t *conn);
 
 /*
- * Read the ACL rules. Needs admin on "*". principal is NULL for every rule, else only the rules
+ * Read the ACL rules. A caller without admin on "*" reads only the rules whose principal pattern
+ * matches its own principal. principal is NULL for every rule, else only the rules
  * whose principal pattern equals it. On success *rules is an array of *count rules (NULL when
  * *count is 0) that rrc_acl_free releases, and *version is the version of the table that the whole
  * list comes from. A table that changes during the read is read again: RRC_ERR_SERVER with

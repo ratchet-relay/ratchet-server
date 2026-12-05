@@ -50,10 +50,11 @@ rr_status_t rr_net_topic_list_decode(const uint8_t *body, size_t len, rr_net_top
 rr_status_t rr_net_topic_info_encode(const rr_net_topic_info_t *m, uint8_t *out, size_t *len)
 {
 	size_t nlen = strnlen(m->name, RR_NET_TOPIC_NAME_BYTES + 1u);
+	size_t glen = strnlen(m->group, RR_NET_TOPIC_NAME_BYTES + 1u);
 	size_t ext_len = 0;
 
-	if (nlen > RR_NET_TOPIC_NAME_BYTES ||
-	    rr_net_ext_names_encode(&m->exts, out + RR_NET_TOPIC_INFO_FIXED + nlen, &ext_len) !=
+	if (nlen > RR_NET_TOPIC_NAME_BYTES || glen > RR_NET_TOPIC_NAME_BYTES ||
+	    rr_net_ext_names_encode(&m->exts, out + RR_NET_TOPIC_INFO_FIXED + nlen + glen, &ext_len) !=
 	        RR_OK) {
 		return RR_ERR_INVALID;
 	}
@@ -72,8 +73,10 @@ rr_status_t rr_net_topic_info_encode(const rr_net_topic_info_t *m, uint8_t *out,
 	rr_put_le16(out + 50, (uint16_t) nlen);
 	rr_put_le32(out + 52, m->settings_version);
 	rr_put_le32(out + 56, m->ext_version);
+	rr_put_le16(out + 60, (uint16_t) glen);
 	memcpy(out + RR_NET_TOPIC_INFO_FIXED, m->name, nlen);
-	*len = RR_NET_TOPIC_INFO_FIXED + nlen + ext_len;
+	memcpy(out + RR_NET_TOPIC_INFO_FIXED + nlen, m->group, glen);
+	*len = RR_NET_TOPIC_INFO_FIXED + nlen + glen + ext_len;
 	return RR_OK;
 }
 
@@ -84,14 +87,17 @@ rr_status_t rr_net_topic_info_decode(const uint8_t *body, size_t len, rr_net_top
 	}
 
 	size_t nlen = rr_get_le16(body + 50);
+	size_t glen = rr_get_le16(body + 60);
+	size_t names = nlen + glen;
 	size_t used = 0;
 	rr_net_ext_names_t exts;
 
-	if (nlen > RR_NET_TOPIC_NAME_BYTES || len < RR_NET_TOPIC_INFO_FIXED + nlen ||
-	    rr_net_ext_names_decode(body + RR_NET_TOPIC_INFO_FIXED + nlen,
-	                            len - RR_NET_TOPIC_INFO_FIXED - nlen, body[49], &exts,
+	if (nlen > RR_NET_TOPIC_NAME_BYTES || glen > RR_NET_TOPIC_NAME_BYTES ||
+	    len < RR_NET_TOPIC_INFO_FIXED + names ||
+	    rr_net_ext_names_decode(body + RR_NET_TOPIC_INFO_FIXED + names,
+	                            len - RR_NET_TOPIC_INFO_FIXED - names, body[49], &exts,
 	                            &used) != RR_OK ||
-	    len != RR_NET_TOPIC_INFO_FIXED + nlen + used) {
+	    len != RR_NET_TOPIC_INFO_FIXED + names + used) {
 		return RR_ERR_CORRUPT;
 	}
 
@@ -111,6 +117,7 @@ rr_status_t rr_net_topic_info_decode(const uint8_t *body, size_t len, rr_net_top
 	m.settings_version = rr_get_le32(body + 52);
 	m.ext_version = rr_get_le32(body + 56);
 	memcpy(m.name, body + RR_NET_TOPIC_INFO_FIXED, nlen);
+	memcpy(m.group, body + RR_NET_TOPIC_INFO_FIXED + nlen, glen);
 	m.exts = exts;
 	*out = m;
 	return RR_OK;

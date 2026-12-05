@@ -498,20 +498,40 @@ static rr_status_t decode_groups(const uint8_t *buf, size_t body, size_t pos, rr
 	}
 
 	for (uint32_t i = 0; i < count && st == RR_OK; i++) {
-		if (body - pos < RR_META_GROUP_BYTES || body - pos - RR_META_GROUP_BYTES < buf[pos + 4]) {
+		const uint8_t *h = buf + pos;
+		size_t used = 0;
+
+		if (body - pos < RR_META_GROUP_BYTES || body - pos - RR_META_GROUP_BYTES < h[4] ||
+		    h[9] != 0 || h[10] != 0 || h[11] != 0) {
 			st = RR_ERR_CORRUPT;
 			break;
 		}
 
-		size_t n = buf[pos + 4];
+		size_t n = h[4];
 
-		rows[i].id = rr_get_le32(buf + pos);
-		memcpy(rows[i].name, buf + pos + RR_META_GROUP_BYTES, n);
+		rows[i].id = rr_get_le32(h);
+		rows[i].place.flags = h[5];
+		rows[i].place.preferred_leader = rr_get_le32(h + 12);
+		rows[i].changed_index = rr_get_le64(h + 16);
+		memcpy(rows[i].name, h + RR_META_GROUP_BYTES, n);
 		pos += RR_META_GROUP_BYTES + n;
+		st = rr_group_place_tail_decode(buf + pos, body - pos, h[6], h[7], h[8], &rows[i].place,
+		                                &used);
+		pos += used;
 	}
 
 	if (st == RR_OK) {
 		st = rr_meta_set_groups(out, hwm, rows, count);
+	}
+
+	if (st == RR_OK &&
+	    (body - pos < 1u || body - pos - 1u < (size_t) buf[pos] * RR_GROUP_MEMBER_BYTES)) {
+		st = RR_ERR_CORRUPT;
+	}
+
+	if (st == RR_OK) {
+		st = rr_group_members_decode(buf + pos + 1, buf[pos], &out->applied_members);
+		pos += 1u + (size_t) buf[pos] * RR_GROUP_MEMBER_BYTES;
 	}
 
 	rr_free(rows);

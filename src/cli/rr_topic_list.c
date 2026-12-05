@@ -218,6 +218,7 @@ int topic_show(int argc, char **argv)
 
 		printf("name:              %s\n", t->name);
 		printf("id:                %u\n", (unsigned) t->topic_id);
+		printf("group:             %s\n", t->group);
 		printf("partitions:        %u\n", (unsigned) t->partitions);
 		cli_format_size(t->max_message_bytes, text, sizeof(text));
 		printf("max message bytes: %s\n", text);

@@ -806,7 +806,7 @@ static int test_retention(void)
 
 	/* A first sequence past the next sequence is damage, even with a good CRC. */
 	CHECK(write_all(FILE_PATH, buf, len) == 0);
-	rr_put_le64(buf + len - RR_META_CRC_BYTES_TEST - 16u - 24u * (size_t) m.topic_count,
+	rr_put_le64(buf + len - RR_META_CRC_BYTES_TEST - 1u - 16u - 24u * (size_t) m.topic_count,
 	            1ull << 60);
 	rr_put_le32(buf + len - RR_META_CRC_BYTES_TEST, rr_crc32c(buf, len - RR_META_CRC_BYTES_TEST));
 	CHECK(write_all(FILE_PATH, buf, len) == 0);
@@ -887,6 +887,8 @@ static int test_groups(void)
 	rr_meta_t m;
 	rr_meta_t in;
 
+	rows[0].place.flags = RR_GROUP_FLAG_ALL_NODES;
+	rows[1].place.flags = RR_GROUP_FLAG_ALL_NODES;
 	clean();
 	CHECK(rr_dir_create(DIR) == RR_OK);
 	rr_meta_init(&m, GROUP);
@@ -911,6 +913,138 @@ static int test_groups(void)
 	return 0;
 }
 
+/* The largest row: a 255-byte name, 16 members, 5 voters, a 64-byte zone, 8 tags of 32 bytes. */
+static void largest_row(rr_meta_group_t *g)
+{
+	memset(g, 0, sizeof(*g));
+	g->id = 9;
+	memset(g->name, 'n', RR_TOPIC_NAME_MAX - 1);
+	g->changed_index = 0x1122334455667788ull;
+
+	for (uint32_t i = 0; i < RR_GROUP_MEMBERS_MAX; i++) {
+		g->place.members.ids[i] = 0x7ffffff0u + i;
+	}
+
+	g->place.members.count = RR_GROUP_MEMBERS_MAX;
+	g->place.members.voters = 0x1f;
+	g->place.preferred_leader = 0x7ffffff1u;
+	memset(g->place.zone, 'z', RR_ZONE_MAX);
+	g->place.tag_count = RR_TAGS_MAX;
+
+	for (uint8_t i = 0; i < RR_TAGS_MAX; i++) {
+		memset(g->place.tags[i], 'a' + i, RR_TAG_MAX);
+	}
+}
+
+static int same_row(const rr_meta_group_t *a, const rr_meta_group_t *b)
+{
+	const rr_group_place_t *p = &a->place;
+	const rr_group_place_t *q = &b->place;
+
+	return a->id == b->id && strcmp(a->name, b->name) == 0 &&
+	       a->changed_index == b->changed_index && p->flags == q->flags &&
+	       p->preferred_leader == q->preferred_leader && p->tag_count == q->tag_count &&
+	       p->members.count == q->members.count && p->members.voters == q->members.voters &&
+	       memcmp(p->members.ids, q->members.ids, sizeof(p->members.ids)) == 0 &&
+	       strcmp(p->zone, q->zone) == 0 && memcmp(p->tags, q->tags, sizeof(p->tags)) == 0;
+}
+
+static int test_group_rows(void)
+{
+	rr_meta_group_t row;
+	rr_meta_t m;
+	rr_meta_t in;
+	size_t len_small = 0;
+	size_t len = 0;
+	static uint8_t buf[4096];
+
+	clean();
+	CHECK(rr_dir_create(DIR) == RR_OK);
+	rr_meta_init(&m, GROUP);
+	CHECK(rr_meta_save(DIR, &m) == RR_OK);
+	CHECK(read_all(FILE_PATH, buf, sizeof(buf), &len_small) == 0);
+
+	largest_row(&row);
+	CHECK(rr_meta_set_groups(&m, 9, &row, 1) == RR_OK);
+	CHECK(rr_group_members_put(&m.applied_members, 4, true) == RR_OK);
+	CHECK(rr_group_members_put(&m.applied_members, 2, false) == RR_OK);
+	CHECK(rr_meta_save(DIR, &m) == RR_OK);
+	CHECK(read_all(FILE_PATH, buf, sizeof(buf), &len) == 0);
+	CHECK(len == len_small + 687u + 2u * 5u);
+	CHECK(rr_meta_load(DIR, GROUP, &in) == RR_OK);
+	CHECK(in.group_count == 1 && same_row(&in.groups[0], &row));
+	CHECK(in.applied_members.count == 2 && in.applied_members.ids[0] == 2 &&
+	      in.applied_members.ids[1] == 4 && in.applied_members.voters == 2);
+	rr_meta_free(&in);
+
+	/* Each placement rule refuses the row, through the setter and on save. */
+	largest_row(&row);
+	row.place.members.voters = 0x3f;
+	CHECK(rr_meta_set_groups(&m, 9, &row, 1) == RR_ERR_INVALID);
+	largest_row(&row);
+	row.place.members.ids[3] = row.place.members.ids[2];
+	CHECK(rr_meta_set_groups(&m, 9, &row, 1) == RR_ERR_INVALID);
+	largest_row(&row);
+	row.place.flags = 4;
+	CHECK(rr_meta_set_groups(&m, 9, &row, 1) == RR_ERR_INVALID);
+	largest_row(&row);
+	row.place.preferred_leader = 0x7ffffffau;
+	CHECK(rr_meta_set_groups(&m, 9, &row, 1) == RR_ERR_INVALID);
+	largest_row(&row);
+	row.place.tags[3][0] = '/';
+	CHECK(rr_meta_set_groups(&m, 9, &row, 1) == RR_ERR_INVALID);
+	largest_row(&row);
+	memset(&row.place.members, 0, sizeof(row.place.members));
+	CHECK(rr_meta_set_groups(&m, 9, &row, 1) == RR_ERR_INVALID);
+	row.place.flags = RR_GROUP_FLAG_ALL_NODES;
+	row.place.preferred_leader = 0;
+	CHECK(rr_meta_set_groups(&m, 9, &row, 1) == RR_OK);
+	m.applied_members.ids[1] = 2;
+	CHECK(rr_meta_save(DIR, &m) == RR_ERR_INVALID);
+	m.applied_members.ids[1] = 4;
+
+	/* Damage on disk, sealed with a good CRC: the load refuses it. */
+	largest_row(&row);
+	CHECK(rr_meta_set_groups(&m, 9, &row, 1) == RR_OK);
+	CHECK(rr_meta_save(DIR, &m) == RR_OK);
+	CHECK(read_all(FILE_PATH, buf, sizeof(buf), &len) == 0);
+
+	size_t at = len - RR_META_CRC_BYTES_TEST - 11u - 687u;
+	size_t member = at + 24u + 255u;
+	size_t damage[][2] = {
+	    {at + 9, 1},        /* reserved */
+	    {at + 5, 2},        /* unknown flag */
+	    {at + 6, 17},       /* member count */
+	    {at + 7, 65},       /* zone length */
+	    {at + 8, 9},        /* tag count */
+	    {member + 4, 2},    /* member flag */
+	    {member + 5, 0xf0}, /* the second id below the first */
+	    {member + 80, '/'}, /* zone byte */
+	    {member + 144, 0},  /* tag length */
+	    {len - 4 - 11, 17}, /* applied member count */
+	    {len - 4 - 1, 2},   /* applied member flag */
+	};
+
+	for (size_t i = 0; i < sizeof(damage) / sizeof(damage[0]); i++) {
+		static uint8_t copy[4096];
+
+		memcpy(copy, buf, len);
+		copy[damage[i][0]] = (uint8_t) damage[i][1];
+		rr_put_le32(copy + len - RR_META_CRC_BYTES_TEST,
+		            rr_crc32c(copy, len - RR_META_CRC_BYTES_TEST));
+		CHECK(write_all(FILE_PATH, copy, len) == 0);
+		CHECK(rr_meta_load(DIR, GROUP, &in) == RR_ERR_CORRUPT);
+		rr_meta_free(&in);
+	}
+
+	CHECK(write_all(FILE_PATH, buf, len) == 0);
+	CHECK(rr_meta_load(DIR, GROUP, &in) == RR_OK);
+	rr_meta_free(&in);
+	rr_meta_free(&m);
+	clean();
+	return 0;
+}
+
 int main(void)
 {
 	if (test_roundtrip() != 0 || test_invalid() != 0 || test_stale_tmp() != 0 ||
@@ -918,7 +1052,7 @@ int main(void)
 	    test_topic_def() != 0 || test_member_limits() != 0 || test_member_host_max() != 0 ||
 	    test_settings() != 0 || test_prepared() != 0 || test_local_cursors() != 0 ||
 	    test_leases() != 0 || test_retention() != 0 || test_topic_exts() != 0 ||
-	    test_groups() != 0) {
+	    test_groups() != 0 || test_group_rows() != 0) {
 		clean();
 		return 1;
 	}

@@ -26,6 +26,14 @@
 #define RR_SPIFFE_ID_MAX 2048u
 
 /*
+ * Longest zone label, most tags of a node or a group, and the longest tag. Guesses: no standard
+ * sets them. Every layer that carries a zone or a tag uses these: config, log entry, checkpoint.
+ */
+#define RR_ZONE_MAX 64u
+#define RR_TAGS_MAX 8u
+#define RR_TAG_MAX 32u
+
+/*
  * Longest node host in bytes: 253, the DNS limit of a name (RFC 1035 2.3.4, RFC 1123 2.1), all of
  * it. Every layer that carries a node host uses this one value: config, certificate address, wire
  * frame, log entry, checkpoint and client library. A one-byte host length holds it.

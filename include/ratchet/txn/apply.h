@@ -219,8 +219,20 @@ const rr_meta_group_t *rr_apply_group_emptied(const rr_apply_t *a, uint32_t topi
  */
 bool rr_apply_group_deleted(const rr_apply_t *a, uint32_t id);
 
-/* Take the group table of a checkpoint. */
+/* The row of a group, or NULL: the default group has none. Valid until the table changes. */
+const rr_meta_group_t *rr_apply_group_row(const rr_apply_t *a, uint32_t id);
+
+/* Take the group table and the member list of a checkpoint (rr_apply_members_load). */
 rr_status_t rr_apply_group_load(rr_apply_t *a, const rr_meta_t *m);
+
+/*
+ * The members of this group as of the applied index, changed only by CONFIG entries in log order,
+ * so every node has the same list at the same index. A new log (applied index 0) starts from the
+ * founding members of the checkpoint, a later one from its applied members. RR_ERR_CORRUPT for a
+ * founding list that does not fit. Apply thread only.
+ */
+const rr_group_members_t *rr_apply_members(const rr_apply_t *a);
+rr_status_t rr_apply_members_load(rr_apply_t *a, const rr_meta_t *m);
 
 /* Counts the changes of the topic definitions. Starts at 0 in a new apply. Apply thread only. */
 uint64_t rr_apply_topics_epoch(const rr_apply_t *a);

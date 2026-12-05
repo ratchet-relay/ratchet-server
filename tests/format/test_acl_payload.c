@@ -81,6 +81,23 @@ static int test_pattern_match(void)
 	return 0;
 }
 
+static int test_pattern_covers(void)
+{
+	CHECK(rr_acl_pattern_covers("orders.*", "orders.eu.*"));
+	CHECK(rr_acl_pattern_covers("orders.*", "orders.eu"));
+	CHECK(rr_acl_pattern_covers("orders.*", "orders.*"));
+	CHECK(!rr_acl_pattern_covers("orders.*", "orders*"));
+	CHECK(!rr_acl_pattern_covers("orders.*", "orders"));
+	CHECK(!rr_acl_pattern_covers("orders.*", "*"));
+	CHECK(rr_acl_pattern_covers("*", "*"));
+	CHECK(rr_acl_pattern_covers("*", "orders.*"));
+	CHECK(rr_acl_pattern_covers("orders", "orders"));
+	CHECK(!rr_acl_pattern_covers("orders", "orders.eu"));
+	CHECK(!rr_acl_pattern_covers("orders", "orders*"));
+	CHECK(!rr_acl_pattern_covers("orders.eu.*", "orders.*"));
+	return 0;
+}
+
 static int test_rule_check(void)
 {
 	rr_acl_change_t c = good();
@@ -282,7 +299,7 @@ static int test_decode_rejects(void)
 
 int main(void)
 {
-	return test_pattern_valid() || test_pattern_match() || test_rule_check() || test_row_check() ||
-	       test_round_trip() || test_batch_round_trip() || test_longest() ||
-	       test_encode_rejects() || test_decode_rejects();
+	return test_pattern_valid() || test_pattern_match() || test_pattern_covers() ||
+	       test_rule_check() || test_row_check() || test_round_trip() || test_batch_round_trip() ||
+	       test_longest() || test_encode_rejects() || test_decode_rejects();
 }

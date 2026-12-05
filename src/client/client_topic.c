@@ -185,6 +185,7 @@ static rrc_status_t list_pass(rrc_conn_t *c, const char *pattern, rrc_topic_info
 		}
 
 		snprintf(list[i].name, sizeof(list[i].name), "%s", r.name);
+		snprintf(list[i].group, sizeof(list[i].group), "%s", r.group);
 		list[i].topic_id = r.topic_id;
 		list[i].partitions = r.partition_count;
 		list[i].max_message_bytes = r.max_message_bytes;

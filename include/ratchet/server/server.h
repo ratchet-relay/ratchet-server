@@ -9,6 +9,7 @@
 #include "ratchet/consensus/consensus.h"
 #include "ratchet/core/status.h"
 #include "ratchet/format/acl.h"
+#include "ratchet/format/group_payload.h"
 #include "ratchet/format/txn_payload.h"
 #include "ratchet/net/client_frame.h"
 
@@ -138,6 +139,9 @@ typedef struct rr_server_test_group {
 	size_t topics;
 	size_t member_count;
 	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
+	/* The group's row in this node's cluster table. changed 0: no row. */
+	uint64_t row_changed;
+	rr_group_place_t row;
 } rr_server_test_group_t;
 
 /* Tests only: the state of one group on this node. RR_ERR_NOT_FOUND when it is not open. */

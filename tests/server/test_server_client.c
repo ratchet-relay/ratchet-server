@@ -15,6 +15,7 @@
 #include "ratchet/crypto/node_id.h"
 #include "ratchet/format/block.h"
 #include "ratchet/format/file_header.h"
+#include "ratchet/format/topic_payload.h"
 #include "ratchet/net/client_frame.h"
 #include "ratchet/net/frame.h"
 #include "ratchet/platform/clock.h"
@@ -621,8 +622,15 @@ static int test_acl_batch(void)
 	CHECK(is_rule(&r, 6, 1, 1, 0, RR_NET_ACL_ADMIN, other, "t1"));
 	CHECK(acl_list_for(&admin, 7, 0, "spiffe://test/*", &r) == 0);
 	CHECK(is_rule(&r, 7, 1, 0, 0, 0, "", ""));
+	/* Without full admin a caller reads only its own rules, a filter on top. */
 	CHECK(acl_list_for(&user, 8, 0, USER, &r) == 0);
-	CHECK(is_error(&r, 8, RR_NET_ERR_DENIED));
+	CHECK(is_rule(&r, 8, 1, 2, 0, RR_NET_ACL_PUBLISH, USER, "t1"));
+	CHECK(acl_list(&user, 30, 1, &r) == 0);
+	CHECK(is_rule(&r, 30, 1, 2, 1, RR_NET_ACL_CONSUME, USER, "t2"));
+	CHECK(acl_list(&user, 31, 2, &r) == 0);
+	CHECK(is_rule(&r, 31, 1, 2, 2, 0, "", ""));
+	CHECK(acl_list_for(&user, 32, 0, other, &r) == 0);
+	CHECK(is_rule(&r, 32, 1, 0, 0, 0, "", ""));
 
 	/* The same batch again changes nothing: no entry and no new version. */
 	m.request_id = 9;
@@ -670,6 +678,58 @@ static int test_acl_batch(void)
 	CHECK(acl_send_batch(&admin, &m, &r) == 0);
 	CHECK(is_error(&r, 18, RR_NET_ERR_NOT_FOUND));
 
+	/* A pattern rule that matches the caller is its own rule too. */
+	batch_init(&m, 33, 2);
+	batch_row(&m, RR_NET_ACL_OP_ADD, RR_NET_ACL_CONSUME, "spiffe://rr.test/u*", "t4");
+	CHECK(acl_send_batch(&admin, &m, &r) == 0);
+	CHECK(is_acl_ok(&r, 33, 3));
+	CHECK(acl_list(&user, 34, 0, &r) == 0);
+	CHECK(is_rule(&r, 34, 3, 1, 0, RR_NET_ACL_CONSUME, "spiffe://rr.test/u*", "t4"));
+
+	/* Admin on orders.* also shows the rules of others on patterns it covers, each rule once. */
+	batch_init(&m, 35, 3);
+	batch_row(&m, RR_NET_ACL_OP_ADD, RR_NET_ACL_ADMIN, "spiffe://rr.test/u*", "orders.*");
+	batch_row(&m, RR_NET_ACL_OP_ADD, RR_NET_ACL_PUBLISH, other, "orders.eu");
+	batch_row(&m, RR_NET_ACL_OP_ADD, RR_NET_ACL_CONSUME, other, "orders*");
+	batch_row(&m, RR_NET_ACL_OP_ADD, RR_NET_ACL_PUBLISH, other, "*");
+	batch_row(&m, RR_NET_ACL_OP_ADD, RR_NET_ACL_PUBLISH, USER, "orders.us");
+	CHECK(acl_send_batch(&admin, &m, &r) == 0);
+	CHECK(is_acl_ok(&r, 35, 4));
+
+	int seen_eu = 0;
+	int seen_us = 0;
+
+	for (uint32_t i = 0; i < 4; i++) {
+		rr_net_acl_rule_t rule;
+
+		CHECK(acl_list(&user, 40 + i, i, &r) == 0);
+		CHECK(r.type == RR_NET_FRAME_ACL_RULE);
+		CHECK(rr_net_acl_rule_decode(r.body, r.len, &rule) == RR_OK && rule.total == 4);
+		CHECK(strcmp(rule.topic, "orders*") != 0 && strcmp(rule.topic, "*") != 0);
+		CHECK(strcmp(rule.topic, "t1") != 0);
+		seen_eu += strcmp(rule.topic, "orders.eu") == 0;
+		seen_us += strcmp(rule.topic, "orders.us") == 0;
+	}
+
+	CHECK(seen_eu == 1 && seen_us == 1);
+	CHECK(acl_list_for(&user, 44, 0, other, &r) == 0);
+	CHECK(is_rule(&r, 44, 4, 1, 0, RR_NET_ACL_PUBLISH, other, "orders.eu"));
+
+	/* A full admin sees every rule. */
+	rr_net_acl_rule_t every;
+
+	CHECK(acl_list(&admin, 45, 0, &r) == 0);
+	CHECK(rr_net_acl_rule_decode(r.body, r.len, &every) == RR_OK && every.total == 7);
+
+	batch_init(&m, 36, 4);
+	batch_row(&m, RR_NET_ACL_OP_REMOVE_PRINCIPAL, 0, "spiffe://rr.test/u*", "");
+	batch_row(&m, RR_NET_ACL_OP_REMOVE, RR_NET_ACL_PUBLISH, other, "orders.eu");
+	batch_row(&m, RR_NET_ACL_OP_REMOVE, RR_NET_ACL_CONSUME, other, "orders*");
+	batch_row(&m, RR_NET_ACL_OP_REMOVE, RR_NET_ACL_PUBLISH, other, "*");
+	batch_row(&m, RR_NET_ACL_OP_REMOVE, RR_NET_ACL_PUBLISH, USER, "orders.us");
+	CHECK(acl_send_batch(&admin, &m, &r) == 0);
+	CHECK(is_acl_ok(&r, 36, 5));
+
 	rrt_client_close(&admin);
 	rrt_client_close(&user);
 	stop_nodes(1);
@@ -678,7 +738,7 @@ static int test_acl_batch(void)
 	CHECK(start_nodes(1, ADMIN) == 0);
 	CHECK(connect_as(&admin, ports[0], "admin") == 0);
 	CHECK(acl_list(&admin, 19, 0, &r) == 0);
-	CHECK(is_rule(&r, 19, 2, 1, 0, RR_NET_ACL_ADMIN, other, "t1"));
+	CHECK(is_rule(&r, 19, 5, 1, 0, RR_NET_ACL_ADMIN, other, "t1"));
 	rrt_client_close(&admin);
 	stop_nodes(1);
 	return 0;
@@ -704,7 +764,7 @@ static int test_acl_admin(void)
 	CHECK(acl_change(&user, RR_NET_ACL_OP_ADD, 2, 0, PUB_CON, USER, "orders.*", &r) == 0);
 	CHECK(is_error(&r, 2, RR_NET_ERR_DENIED));
 	CHECK(acl_list(&user, 3, 0, &r) == 0);
-	CHECK(is_error(&r, 3, RR_NET_ERR_DENIED));
+	CHECK(is_rule(&r, 3, 0, 0, 0, 0, "", ""));
 
 	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 4, 0, PUB_CON, USER, "orders.*", &r) == 0);
 	CHECK(is_acl_ok(&r, 4, 1));
@@ -1333,6 +1393,15 @@ static int topic_list_for(rrt_client_t *c, uint32_t rid, uint32_t index, const c
 	return recv_reply(c, r);
 }
 
+/* The group name of a TOPIC_INFO reply. */
+static int topic_group_is(const reply_t *r, const char *group)
+{
+	rr_net_topic_info_t m;
+
+	return r->type == RR_NET_FRAME_TOPIC_INFO &&
+	       rr_net_topic_info_decode(r->body, r->len, &m) == RR_OK && strcmp(m.group, group) == 0;
+}
+
 /* id 0 and an empty name mean that the index is past the end. */
 static int is_topic(const reply_t *r, uint32_t rid, uint32_t total, uint32_t index, uint32_t id,
                     const char *name, uint32_t parts, uint64_t messages)
@@ -1367,7 +1436,7 @@ static int test_topic_list(void)
 
 	/* A principal with no rule sees nothing: not even that topics exist. */
 	CHECK(topic_list_for(&user, 10, 0, "", &r) == 0);
-	CHECK(is_topic(&r, 10, 0, 0, 0, "", 0, 0));
+	CHECK(is_topic(&r, 10, 0, 0, 0, "", 0, 0) && topic_group_is(&r, ""));
 	CHECK(topic_list_for(&user, 11, 0, "orders.a", &r) == 0);
 	CHECK(is_topic(&r, 11, 0, 0, 0, "", 0, 0));
 
@@ -4302,7 +4371,9 @@ static int test_second_group(void)
 	rrt_client_close(&a);
 	CHECK(connect_as(&a, p1, "user") == 0);
 	CHECK(topic_list_for(&a, 41, 1, "events*", &r) == 0 &&
-	      is_topic(&r, 41, 2, 1, 2, "events2", 1, 2));
+	      is_topic(&r, 41, 2, 1, 2, "events2", 1, 2) && topic_group_is(&r, "billing"));
+	CHECK(topic_list_for(&a, 43, 0, "events*", &r) == 0 &&
+	      topic_group_is(&r, RR_GROUP_DEFAULT_NAME));
 	rrt_client_close(&a);
 	rrt_client_close(&b);
 	stop_nodes(NODES);

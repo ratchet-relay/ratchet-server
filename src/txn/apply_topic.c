@@ -130,7 +130,11 @@ rr_status_t rr_apply_topic_create(rr_apply_t *a, const rr_txlog_entry_t *e)
 	rr_status_t st = RR_OK;
 
 	if (new_group[0] != '\0') {
-		st = rr_apply_group_add(a, def.group_id, new_group);
+		rr_meta_group_t row = {.id = def.group_id, .changed_index = e->index};
+
+		row.place.flags = RR_GROUP_FLAG_ALL_NODES;
+		memcpy(row.name, new_group, sizeof(row.name));
+		st = rr_apply_group_add(a, &row);
 	}
 
 	return st == RR_OK ? add_new(a, &def) : st;

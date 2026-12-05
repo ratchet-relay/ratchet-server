@@ -273,7 +273,7 @@ rr_status_t rr_server_tick(rr_server_t *srv)
 		rr_srvmember_tick(srv);
 
 		for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
-			rr_srvmember_follow_tick(g);
+			rr_srvmember_reconcile_tick(g);
 			rr_srvtopic_follow_tick(g);
 		}
 

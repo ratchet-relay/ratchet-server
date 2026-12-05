@@ -31,13 +31,6 @@ typedef enum rr_fsync_policy {
 	RR_FSYNC_INTERVAL = 2
 } rr_fsync_policy_t;
 
-/* Longest zone label. A guess: no standard sets it. */
-#define RR_ZONE_MAX 64u
-
-/* Most tags of a node and the longest tag. Both are guesses: no standard sets them. */
-#define RR_TAGS_MAX 8u
-#define RR_TAG_MAX 32u
-
 typedef enum rr_server_role {
 	RR_ROLE_STANDALONE = 0, /* one node, no cluster: [cluster] is ignored */
 	RR_ROLE_CLUSTERED = 1,

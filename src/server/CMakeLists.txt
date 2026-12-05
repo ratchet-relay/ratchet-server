@@ -36,7 +36,7 @@ add_library(rr_server STATIC
 	server_cluster_group.c
 	server_consensus.c
 	server_member.c
-	server_member_follow.c
+	server_member_reconcile.c
 	server_member_frame.c
 	server_leader_frame.c
 	server_net.c

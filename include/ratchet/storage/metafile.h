@@ -9,6 +9,7 @@
 #include "ratchet/core/status.h"
 #include "ratchet/core/topic_name.h"
 #include "ratchet/format/acl.h"
+#include "ratchet/format/group_payload.h"
 #include "ratchet/format/principal_hash.h"
 #include "ratchet/format/topic_payload.h"
 
@@ -55,6 +56,7 @@ typedef struct rr_meta_topic {
 } rr_meta_topic_t;
 
 #define RR_META_MEMBERS_MAX 16u
+_Static_assert(RR_META_MEMBERS_MAX == RR_GROUP_MEMBERS_MAX, "one member limit for a group");
 
 /* A node of the group as of the applied index. This node has port 0 and no host. */
 typedef struct rr_meta_member {
@@ -121,6 +123,8 @@ typedef struct rr_meta_setting {
 typedef struct rr_meta_group {
 	uint32_t id; /* above RR_GROUP_DEFAULT_ID */
 	char name[RR_TOPIC_NAME_MAX];
+	uint64_t changed_index; /* the cluster log index that last wrote the row */
+	rr_group_place_t place; /* rr_group_place_valid */
 } rr_meta_group_t;
 
 typedef struct rr_meta {
@@ -138,6 +142,11 @@ typedef struct rr_meta {
 	rr_meta_member_t members[RR_META_MEMBERS_MAX];
 	size_t member_count;
 	uint64_t members_index; /* cluster log index of the member list, 0 as founded */
+	/*
+	 * The members as of applied_index, changed only by CONFIG entries in log order: the same on
+	 * every node at the same index. members above is the Raft view, which can be ahead of it.
+	 */
+	rr_group_members_t applied_members;
 	/* The cluster-wide settings. Empty for a node that never saved any. */
 	rr_meta_setting_t settings[RR_META_SETTINGS_MAX];
 	size_t setting_count;
@@ -236,7 +245,8 @@ rr_status_t rr_meta_set_leases(rr_meta_t *m, const rr_meta_lease_t *rows, size_t
 
 /*
  * Replace the group table: copies the rows. RR_ERR_INVALID for more than RR_META_GROUPS_MAX rows,
- * ids that do not ascend from above RR_GROUP_DEFAULT_ID up to hwm, or a bad name.
+ * ids that do not ascend from above RR_GROUP_DEFAULT_ID up to hwm, a bad name or a placement that
+ * rr_group_place_valid refuses.
  */
 rr_status_t rr_meta_set_groups(rr_meta_t *m, uint32_t hwm, const rr_meta_group_t *rows,
                                size_t count);

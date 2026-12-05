@@ -107,7 +107,8 @@ static uint64_t ops_synced_index(void *ctx)
 static bool cluster_only_kind(int kind)
 {
 	return kind == RR_TXLOG_TOPIC_CREATE || kind == RR_TXLOG_TOPIC_ALTER ||
-	       kind == RR_TXLOG_TOPIC_DROP || kind == RR_TXLOG_EXT_FILE || kind == RR_TXLOG_ACL;
+	       kind == RR_TXLOG_TOPIC_DROP || kind == RR_TXLOG_EXT_FILE || kind == RR_TXLOG_ACL ||
+	       kind == RR_TXLOG_GROUP_SET;
 }
 
 static rr_status_t ops_apply(void *ctx, const rr_consensus_entry_t *e)
@@ -191,6 +192,39 @@ static rr_status_t ops_apply_cluster(void *ctx, const rr_consensus_entry_t *e)
 	return st;
 }
 
+static bool in_config(const rr_server_group_t *g, int32_t id)
+{
+	rr_consensus_member_t m[RR_CONSENSUS_MEMBERS_MAX];
+	size_t n =
+	    g->consensus != NULL ? rr_consensus_members(g->consensus, m, RR_CONSENSUS_MEMBERS_MAX) : 0;
+
+	n = n > RR_CONSENSUS_MEMBERS_MAX ? RR_CONSENSUS_MEMBERS_MAX : n;
+
+	for (size_t i = 0; i < n; i++) {
+		if (m[i].id == id) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/* The groups share one link per node: it stays while another group still has the node. */
+static bool linked_elsewhere(const struct rr_server *srv, const rr_server_group_t *g, int32_t id)
+{
+	if (g != &srv->cluster && in_config(&srv->cluster, id)) {
+		return true;
+	}
+
+	for (const rr_server_group_t *d = srv->groups; d != NULL; d = d->next) {
+		if (d != g && in_config(d, id)) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
 /* A node came or went. Runs on the Raft thread, from inside consensus. */
 static void ops_member_event(void *ctx, int added, const rr_consensus_member_t *m)
 {
@@ -198,7 +232,7 @@ static void ops_member_event(void *ctx, int added, const rr_consensus_member_t *
 	struct rr_server *srv = g->srv;
 
 	if (!added) {
-		if (srv->net != NULL) {
+		if (srv->net != NULL && !linked_elsewhere(srv, g, m->id)) {
 			rr_status_t st = rr_net_peers_remove(srv->net, m->id);
 
 			RR_UNUSED(st);

@@ -54,16 +54,21 @@ rr_server_group_t *rr_server_group_find(struct rr_server *srv, uint32_t id)
 rr_status_t rr_server_group_found(struct rr_server *srv, uint32_t id, uint64_t index)
 {
 	char dir[RR_PATH_MAX + 16];
-	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
-	size_t n = rr_consensus_members(srv->cluster.consensus, members, RR_CONSENSUS_MEMBERS_MAX);
-	bool listed = false;
+	rr_consensus_member_t live[RR_CONSENSUS_MEMBERS_MAX];
+	size_t n = rr_consensus_members(srv->cluster.consensus, live, RR_CONSENSUS_MEMBERS_MAX);
+	uint64_t changed = 0;
+	const rr_group_place_t *place = rr_srvmember_place(srv, id, &changed);
+	rr_group_members_t want;
 	rr_meta_t m;
 
-	for (size_t i = 0; i < n && i < RR_CONSENSUS_MEMBERS_MAX; i++) {
-		listed = listed || members[i].id == (int32_t) srv->cfg.global.node_id;
+	if (place == NULL) {
+		return RR_OK;
 	}
 
-	if (!listed || index <= srv->cluster.replay.meta.join_floor) {
+	rr_group_place_effective(place, rr_apply_members(srv->cluster.replay.apply), &want);
+
+	if (rr_group_members_find(&want, srv->cfg.global.node_id) < 0 ||
+	    index <= srv->cluster.replay.meta.join_floor) {
 		return RR_OK;
 	}
 
@@ -80,8 +85,19 @@ rr_status_t rr_server_group_found(struct rr_server *srv, uint32_t id, uint64_t i
 		return st;
 	}
 
-	for (size_t i = 0; i < n && i < RR_META_MEMBERS_MAX; i++) {
-		rr_server_member_to_meta(&members[i], &m.members[m.member_count++]);
+	/* The addresses come from the cluster member list. */
+	for (size_t i = 0; i < n && i < RR_CONSENSUS_MEMBERS_MAX; i++) {
+		int at = rr_group_members_find(&want, (uint32_t) live[i].id);
+
+		if (at < 0) {
+			continue;
+		}
+
+		rr_meta_member_t *out = &m.members[m.member_count++];
+
+		rr_server_member_to_meta(&live[i], out);
+		out->voting = (uint8_t) ((want.voters >> at) & 1u);
+		out->read_only = out->voting != 0 ? 0 : 1;
 	}
 
 	m.members_index = srv->cluster.members_index;
@@ -194,7 +210,9 @@ rr_status_t rr_server_group_open_all(struct rr_server *srv)
 
 	for (size_t i = 0; i < rr_apply_group_count(cl); i++) {
 		uint32_t id = rr_apply_group_at(cl, i)->id;
-		rr_status_t st = rr_server_group_find_data(srv, id) != NULL ? RR_OK : open_group(srv, id);
+		bool open = rr_server_group_find_data(srv, id) != NULL ||
+		            !rr_srvmember_listed(srv, id, srv->cfg.global.node_id);
+		rr_status_t st = open ? RR_OK : open_group(srv, id);
 
 		if (st != RR_OK) {
 			return st;
