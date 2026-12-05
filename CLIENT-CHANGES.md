@@ -36,7 +36,7 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
-### 2026-12-05 · (this commit) · Server behavior: the group leader in `GROUP_INFO`
+### 2026-12-05 · d60fd92 · Server behavior: the group leader in `GROUP_INFO`
 
 - The leader in `GROUP_INFO` (and the leader flag of its member row) now comes from two sources:
   the answering node's own view of the group, and the health reports of the other nodes, which
