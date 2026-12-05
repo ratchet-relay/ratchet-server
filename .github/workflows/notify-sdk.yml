@@ -2,9 +2,12 @@
 # builds its integration tests against the new commit.
 name: Notify the Java SDK
 
-on:
-  push:
-    branches: [main]
+# Disabled until the repositories are public (merge queue). To turn back on, restore the
+# commented triggers below and drop the workflow_dispatch line.
+on: workflow_dispatch
+# on:
+#   push:
+#     branches: [main]
 
 permissions: {}
 
