@@ -55,6 +55,10 @@ rr_status_t rr_block_scan_next(rr_block_scan_t *s, rr_scan_result_t *res, rr_blo
 
 	*res = RR_SCAN_TORN;
 
+	if (s->buf_cap > RR_SCAN_BUF_KEEP_BYTES) {
+		rr_block_scan_free(s);
+	}
+
 	if (remaining == 0) {
 		*res = RR_SCAN_END;
 		return RR_OK;

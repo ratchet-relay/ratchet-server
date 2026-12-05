@@ -26,6 +26,8 @@ static uint8_t segment_buf[RR_SEGMENT_BUF_BYTES];
 
 #define DIR "test_topic_reader_dir"
 
+#define BIG_BYTES (4u * 1024u * 1024u)
+
 static uint8_t kek[RR_KEY_BYTES];
 
 static void cleanup(void)
@@ -676,6 +678,102 @@ static int test_time_hint(const uint8_t *k)
 	return 0;
 }
 
+static uint64_t segment_mem(void)
+{
+	rr_mem_stats_t s;
+
+	rr_mem_get_stats(RR_MEM_SEGMENT, &s);
+	return s.used_bytes;
+}
+
+static uint64_t segment_allocs(void)
+{
+	rr_mem_stats_t s;
+
+	rr_mem_get_stats(RR_MEM_SEGMENT, &s);
+	return s.alloc_calls;
+}
+
+/* One message in its own block. */
+static int append_sized(rr_segment_t *seg, uint64_t seq, uint32_t value_len)
+{
+	static uint8_t value[BIG_BYTES];
+	rr_message_view_t m = {0};
+	rr_offset_t last;
+
+	CHECK(value_len <= sizeof(value));
+	m.topic_seq = seq;
+	m.commit_ts_us = 1000u + seq;
+	m.value = value;
+	m.value_len = value_len;
+	CHECK(rr_segment_append_batch(seg, segment_buf, &m, 1, &last) == RR_OK);
+	return 0;
+}
+
+static int read_sized(rr_topic_reader_t *r, uint64_t seq, uint32_t value_len)
+{
+	rr_topic_msg_t m;
+	bool got = false;
+
+	CHECK(rr_topic_reader_next(r, seq + 1u, &m, &got) == RR_OK && got);
+	CHECK(m.topic_seq == seq && m.value_len == value_len);
+	return 0;
+}
+
+static int test_large_buffer(const uint8_t *k)
+{
+	rr_segment_t *seg = NULL;
+	rr_topic_reader_t *r;
+	rr_record_t rec = {0};
+	size_t full_size = 0;
+	uint32_t full = RR_SEGMENT_BLOCK_DEFAULT_BYTES - RR_BLOCK_CRC_BYTES;
+
+	/* The value that makes a record fill a default block to the last byte. */
+	rec.value = segment_buf;
+	rec.value_len = full / 2u;
+	CHECK(rr_record_size(&rec, &full_size) == RR_OK);
+	full -= (uint32_t) full_size - rec.value_len;
+	rec.value_len = full;
+	CHECK(rr_record_size(&rec, &full_size) == RR_OK);
+	CHECK(full_size == RR_SEGMENT_BLOCK_DEFAULT_BYTES - RR_BLOCK_CRC_BYTES);
+
+	cleanup();
+	CHECK(rr_dir_create_all(DIR) == RR_OK);
+	CHECK(make_segment(0, 0, k, &seg) == 0);
+	CHECK(append_sized(seg, 1, BIG_BYTES) == 0);
+	CHECK(append_sized(seg, 2, 8) == 0);
+	CHECK(append_sized(seg, 3, full) == 0);
+	CHECK(append_sized(seg, 4, full) == 0);
+	CHECK(append_sized(seg, 5, BIG_BYTES) == 0);
+	CHECK(rr_topic_reader_open(DIR, 1, k, 1, &r) == RR_OK);
+
+	uint64_t idle = segment_mem();
+
+	CHECK(read_sized(r, 1, BIG_BYTES) == 0);
+	CHECK(segment_mem() >= idle + BIG_BYTES);
+	CHECK(read_sized(r, 2, 8) == 0);
+	CHECK(segment_mem() < idle + 4096u);
+
+	/* A full default block keeps its buffer for the next one. */
+	CHECK(read_sized(r, 3, full) == 0);
+
+	uint64_t allocs = segment_allocs();
+
+	CHECK(read_sized(r, 4, full) == 0);
+	CHECK(segment_allocs() == allocs);
+
+	/* A reader that waits at the end holds no large buffer. */
+	CHECK(read_sized(r, 5, BIG_BYTES) == 0);
+	CHECK(segment_mem() >= idle + BIG_BYTES);
+	CHECK(expect_none(r, 6) == 0);
+	CHECK(segment_mem() == idle);
+
+	rr_topic_reader_close(r);
+	rr_segment_close(seg);
+	cleanup();
+	return 0;
+}
+
 int main(void)
 {
 	memset(kek, 0x5A, sizeof(kek));
@@ -698,5 +796,7 @@ int main(void)
 	CHECK(test_index_seek(kek) == 0);
 	CHECK(test_time_hint(NULL) == 0);
 	CHECK(test_time_hint(kek) == 0);
+	CHECK(test_large_buffer(NULL) == 0);
+	CHECK(test_large_buffer(kek) == 0);
 	return 0;
 }

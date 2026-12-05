@@ -10,6 +10,10 @@
 #include "ratchet/format/block.h"
 #include "ratchet/format/file_header.h"
 #include "ratchet/platform/file.h"
+#include "ratchet/storage/segment.h"
+
+/* A larger read buffer is freed before the next block. A full default block with its tag fits. */
+#define RR_SCAN_BUF_KEEP_BYTES (RR_SEGMENT_BLOCK_DEFAULT_BYTES + RR_AEAD_TAG_BYTES)
 
 typedef enum rr_scan_result { RR_SCAN_BLOCK, RR_SCAN_END, RR_SCAN_TORN } rr_scan_result_t;
 
@@ -59,6 +63,7 @@ rr_status_t rr_storage_zero_fill(const rr_file_t *file, uint64_t from, uint64_t 
  * stays at the start of that block. Damage with data after it returns RR_ERR_CORRUPT.
  * With zero_tail set, a zero block header gives RR_SCAN_END, and a damaged block with only zeros
  * after it is torn.
+ * *records is valid until the next call, whatever that call returns.
  */
 rr_status_t rr_block_scan_next(rr_block_scan_t *s, rr_scan_result_t *res, rr_block_header_t *h,
                                const uint8_t **records, size_t *records_len);
