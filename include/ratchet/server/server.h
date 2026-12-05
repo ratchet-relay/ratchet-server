@@ -127,9 +127,13 @@ void rr_server_test_close_group(rr_server_t *srv, uint32_t group_id);
 rr_status_t rr_server_test_propose(rr_server_t *srv, uint32_t group_id, uint8_t kind,
                                    const uint8_t *payload, size_t len, uint64_t *index);
 
+/* Tests only: the save time of a checkpoint round in one tick. 0 saves one group a tick. */
+void rr_server_test_checkpoint_budget(rr_server_t *srv, uint64_t us);
+
 typedef struct rr_server_test_group {
 	bool leader;
 	uint64_t applied;
+	uint64_t checkpoint_index; /* the applied index of the saved checkpoint */
 	size_t topics;
 	size_t member_count;
 	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];

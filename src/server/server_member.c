@@ -66,6 +66,7 @@ rr_status_t rr_server_test_group(rr_server_t *srv, uint32_t group_id, rr_server_
 
 	out->leader = rr_consensus_is_leader(g->consensus) != 0;
 	out->applied = rr_consensus_applied_index(g->consensus);
+	out->checkpoint_index = g->replay.meta.applied_index;
 	out->topics = rr_apply_topic_count(g->replay.apply);
 	out->member_count = rr_consensus_members(g->consensus, out->members, RR_CONSENSUS_MEMBERS_MAX);
 	return RR_OK;

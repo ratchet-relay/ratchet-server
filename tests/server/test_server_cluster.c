@@ -4238,8 +4238,8 @@ static int wait_group(size_t topics, size_t members, int *leader)
 	return 0;
 }
 
-/* Commit one message in group 2 and wait until every running node has applied it. */
-static int commit_group(int leader, uint32_t topic_id, uint8_t key)
+/* Commit one message in a data group and wait until every running node has applied it. */
+static int commit_in(int leader, uint32_t group, uint32_t topic_id, uint8_t key, uint64_t *at)
 {
 	static const uint8_t value[1] = {7};
 	uint8_t buf[256];
@@ -4254,7 +4254,7 @@ static int commit_group(int leader, uint32_t topic_id, uint8_t key)
 	m.rec.value = value;
 	m.rec.value_len = 1;
 	CHECK(rr_txn_payload_encode(&p, buf, sizeof(buf), &len) == RR_OK);
-	CHECK(rr_server_test_propose(srv[leader], 2, RR_TXLOG_COMMIT, buf, len, &index) == RR_OK);
+	CHECK(rr_server_test_propose(srv[leader], group, RR_TXLOG_COMMIT, buf, len, &index) == RR_OK);
 
 	while (!all) {
 		CHECK(now_ms() < end);
@@ -4265,7 +4265,7 @@ static int commit_group(int leader, uint32_t topic_id, uint8_t key)
 			static rr_server_test_group_t t;
 
 			if (srv[i] != NULL &&
-			    (rr_server_test_group(srv[i], 2, &t) != RR_OK || t.applied < index)) {
+			    (rr_server_test_group(srv[i], group, &t) != RR_OK || t.applied < index)) {
 				all = 0;
 			}
 		}
@@ -4273,7 +4273,16 @@ static int commit_group(int leader, uint32_t topic_id, uint8_t key)
 		sleep_ms(1);
 	}
 
+	*at = index;
 	return 0;
+}
+
+/* Commit one message in group 2 and wait until every running node has applied it. */
+static int commit_group(int leader, uint32_t topic_id, uint8_t key)
+{
+	uint64_t at = 0;
+
+	return commit_in(leader, 2, topic_id, key, &at);
 }
 
 /*
@@ -4491,6 +4500,155 @@ static int test_group_delete(void)
 
 	return 0;
 }
+
+#define SPREAD_LAST 4 /* the cluster group 0, the default group 1 and three more */
+
+static uint64_t saved_of(int i, uint32_t group)
+{
+	static rr_server_test_group_t t;
+
+	return rr_server_test_group(srv[i], group, &t) == RR_OK ? t.checkpoint_index : 0;
+}
+
+static uint64_t applied_of(int i, uint32_t group)
+{
+	static rr_server_test_group_t t;
+
+	return rr_server_test_group(srv[i], group, &t) == RR_OK ? t.applied : 0;
+}
+
+/* Commit in a data group on its leader. */
+static int commit_on(uint32_t group, uint32_t topic_id, uint8_t key, uint64_t *at)
+{
+	static rr_server_test_group_t t;
+	uint64_t end = now_ms() + 20000;
+
+	for (;;) {
+		for (int i = 0; i < NODES; i++) {
+			if (rr_server_test_group(srv[i], group, &t) == RR_OK && t.leader) {
+				return commit_in(i, group, topic_id, key, at);
+			}
+		}
+
+		CHECK(now_ms() < end && tick_all() == 0);
+		sleep_ms(1);
+	}
+}
+
+/* Tick every node once. saved is the group whose checkpoint node i saved, -1 for none. */
+static int tick_saved(int i, int *saved)
+{
+	uint64_t before[SPREAD_LAST + 1];
+
+	for (uint32_t g = 0; g <= SPREAD_LAST; g++) {
+		before[g] = saved_of(i, g);
+	}
+
+	CHECK(tick_all() == 0);
+	*saved = -1;
+
+	for (uint32_t g = 0; g <= SPREAD_LAST; g++) {
+		if (saved_of(i, g) != before[g]) {
+			CHECK(*saved == -1);
+			*saved = (int) g;
+		}
+	}
+
+	sleep_ms(1);
+	return 0;
+}
+
+static int next_saved(int i, int *saved)
+{
+	uint64_t end = now_ms() + 10000;
+
+	do {
+		CHECK(now_ms() < end && tick_saved(i, saved) == 0);
+	} while (*saved < 0);
+
+	return 0;
+}
+
+/* Wait for node i to start a round: it saves a commit in group 2. */
+static int round_started(int i, uint32_t topic_id, uint8_t key)
+{
+	uint64_t at = 0;
+	uint64_t end = now_ms() + 10000;
+
+	CHECK(commit_on(2, topic_id, key, &at) == 0);
+
+	while (saved_of(i, 2) < at) {
+		CHECK(now_ms() < end && tick_all() == 0);
+		sleep_ms(1);
+	}
+
+	return 0;
+}
+
+/* A checkpoint round saves one group a tick with no budget, in id order, the cluster group first.
+ */
+static int test_checkpoint_spread(void)
+{
+	static rr_server_test_group_t t;
+	rr_server_topic_spec_t spec = {.partition_count = 1, .create_group = true};
+	rr_server_topic_spec_t plain = {.name = "plain", .partition_count = 1};
+	uint32_t topics[SPREAD_LAST + 1] = {0};
+	uint64_t at[SPREAD_LAST + 1] = {0};
+	uint64_t index = 0;
+	char name[2][8];
+	int leader = -1;
+	int saved = -1;
+	int x = 0;
+
+	checkpoint_ms = 3000;
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+	checkpoint_ms = 0;
+
+	for (uint32_t g = 2; g <= SPREAD_LAST; g++) {
+		snprintf(name[0], sizeof(name[0]), "s%u", (unsigned) g);
+		snprintf(name[1], sizeof(name[1]), "g%u", (unsigned) g);
+		spec.name = name[0];
+		spec.group = name[1];
+		CHECK(new_topic(&spec, &topics[g], &index) == 0);
+		CHECK(rr_server_test_group(srv[x], g, &t) == RR_OK && t.topics == 1);
+	}
+
+	rr_server_test_checkpoint_budget(srv[x], 0);
+	CHECK(round_started(x, topics[2], 1) == 0);
+	CHECK(new_topic(&plain, &topics[1], &index) == 0);
+
+	for (uint32_t g = 2; g <= SPREAD_LAST; g++) {
+		CHECK(commit_on(g, topics[g], 2, &at[g]) == 0);
+	}
+
+	/* The next round has not started yet: every group is dirty. */
+	for (uint32_t g = 0; g <= SPREAD_LAST; g++) {
+		CHECK(saved_of(x, g) < applied_of(x, g));
+	}
+
+	for (uint32_t g = 0; g <= SPREAD_LAST; g++) {
+		CHECK(next_saved(x, &saved) == 0 && saved == (int) g);
+		CHECK(saved_of(x, g) == applied_of(x, g));
+	}
+
+	/* Group 2 is opened again at the end of the list: the round still goes by group id. */
+	rr_server_test_close_group(srv[x], 2);
+	CHECK(round_started(x, topics[2], 3) == 0);
+
+	for (uint32_t g = 2; g <= SPREAD_LAST; g++) {
+		CHECK(commit_on(g, topics[g], 4, &at[g]) == 0);
+	}
+
+	CHECK(next_saved(x, &saved) == 0 && saved == 2);
+
+	/* A group closed at the cursor does not end the round. Opened again, it is clean. */
+	uint64_t start = now_ms();
+
+	rr_server_test_close_group(srv[x], 3);
+	CHECK(next_saved(x, &saved) == 0 && saved == 4);
+	CHECK(now_ms() - start < 1000 && saved_of(x, 4) >= at[4]);
+	return 0;
+}
 #endif
 
 int main(void)
@@ -4524,6 +4682,16 @@ int main(void)
 
 			clean_nodes();
 			rc = test_group_delete();
+		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_checkpoint_spread();
 		}
 #endif
 

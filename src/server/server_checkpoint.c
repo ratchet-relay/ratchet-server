@@ -161,6 +161,86 @@ static void group_tick(rr_server_group_t *g, uint64_t now)
 	}
 }
 
+/* A guess: half of a 20 ms tick, 5% of the default 200 ms Raft request timeout. */
+#define CHECKPOINT_BUDGET_US 10000ull
+
+static uint64_t checkpoint_budget(struct rr_server *srv)
+{
+#ifdef RR_TEST_HOOKS
+	uint64_t test = atomic_load(&srv->test_checkpoint_budget);
+
+	if (test != 0) {
+		return test - 1;
+	}
+#else
+	RR_UNUSED(srv);
+#endif
+
+	return CHECKPOINT_BUDGET_US;
+}
+
+/* The cluster group for id 0, else the data group with the lowest id at or above id. */
+static rr_server_group_t *group_from(struct rr_server *srv, uint64_t id)
+{
+	rr_server_group_t *best = NULL;
+
+	if (id == RR_SERVER_CLUSTER_GROUP_ID) {
+		return &srv->cluster;
+	}
+
+	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+		if (g->id >= id && (best == NULL || g->id < best->id)) {
+			best = g;
+		}
+	}
+
+	return best;
+}
+
+/* Saves a dirty group and queues the compaction of a saved one. Returns true if it was dirty. */
+static bool visit(struct rr_server *srv, rr_server_group_t *g)
+{
+	bool cluster = g == &srv->cluster;
+	bool dirty = (!cluster && g->cur_dirty) ||
+	             rr_consensus_applied_index(g->consensus) != g->replay.meta.applied_index;
+
+	if (!dirty) {
+		submit_compaction(g);
+		return false;
+	}
+
+	rr_status_t st = cluster ? rr_server_cluster_checkpoint(srv) : rr_server_save_checkpoint(g);
+
+	if (st == RR_OK) {
+		submit_compaction(g);
+	}
+
+	return true;
+}
+
+/* Visits groups in id order, the cluster group first, until a save passes the budget. */
+static void checkpoint_round(struct rr_server *srv, uint64_t start)
+{
+	uint64_t budget = checkpoint_budget(srv);
+
+	while (srv->checkpoint_pos != 0) {
+		rr_server_group_t *g = group_from(srv, srv->checkpoint_pos - 1);
+
+		if (g == NULL) {
+			srv->checkpoint_pos = 0;
+			return;
+		}
+
+		srv->checkpoint_pos = (uint64_t) g->id + 2;
+
+		uint64_t now = 0;
+
+		if (visit(srv, g) && (rr_clock_monotonic_us(&now) != RR_OK || now - start >= budget)) {
+			return;
+		}
+	}
+}
+
 rr_status_t rr_server_checkpoint_tick(struct rr_server *srv)
 {
 	uint64_t now = 0;
@@ -180,29 +260,25 @@ rr_status_t rr_server_checkpoint_tick(struct rr_server *srv)
 		return RR_OK;
 	}
 
-	if (now - srv->last_checkpoint_us < srv->cfg.global.checkpoint_interval_ms * 1000u) {
-		return RR_OK;
-	}
-
-	srv->last_checkpoint_us = now;
-
-	if (rr_consensus_applied_index(srv->cluster.consensus) ==
-	        srv->cluster.replay.meta.applied_index ||
-	    rr_server_cluster_checkpoint(srv) == RR_OK) {
-		submit_compaction(&srv->cluster);
-	}
-
-	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
-		bool dirty = g->cur_dirty ||
-		             rr_consensus_applied_index(g->consensus) != g->replay.meta.applied_index;
-
-		if (!dirty || rr_server_save_checkpoint(g) == RR_OK) {
-			submit_compaction(g);
+	if (srv->checkpoint_pos == 0) {
+		if (now - srv->last_checkpoint_us < srv->cfg.global.checkpoint_interval_ms * 1000u) {
+			return RR_OK;
 		}
+
+		srv->last_checkpoint_us = now;
+		srv->checkpoint_pos = 1;
 	}
 
+	checkpoint_round(srv, now);
 	return RR_OK;
 }
+
+#ifdef RR_TEST_HOOKS
+void rr_server_test_checkpoint_budget(rr_server_t *srv, uint64_t us)
+{
+	atomic_store(&srv->test_checkpoint_budget, us + 1u);
+}
+#endif
 
 uint64_t rr_server_checkpoint_index(const rr_server_t *srv)
 {

@@ -225,6 +225,7 @@ struct rr_server {
 #ifdef RR_TEST_HOOKS
 	_Atomic uint32_t test_cut;   /* group id + 1 whose consensus frames are dropped, 0 for none */
 	_Atomic uint32_t test_close; /* the data group to close at the next tick, 0 for none */
+	_Atomic uint64_t test_checkpoint_budget; /* checkpoint budget in us + 1, 0 for the default */
 #endif
 	bool forming; /* Raft thread: clustered with no member list, waits for FOUND_COMMIT */
 	rr_net_found_prepare_t *found_hold; /* Raft thread: the list of FOUND_PREPARE, or NULL */
@@ -277,7 +278,8 @@ struct rr_server {
 	uint32_t read_cap;
 	uint8_t *segment_buf; /* RR_SEGMENT_BUF_BYTES. Raft thread, for every group */
 
-	uint64_t last_checkpoint_us; /* Raft thread. 0 until the first tick */
+	uint64_t last_checkpoint_us; /* Raft thread: start of the last round. 0 until the first tick */
+	uint64_t checkpoint_pos;     /* Raft thread: 0 between rounds, else 1 + the next group id */
 	uint64_t group_retry_us;     /* Raft thread: no group is opened before this time */
 
 	/* The Raft loop sleeps on wake_cv. The flusher done callback and stop signal it. */
