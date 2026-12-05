@@ -8,3 +8,7 @@ set_tests_properties(rr_bench_usage PROPERTIES WILL_FAIL TRUE)
 add_executable(test_make_fixture test_make_fixture.c)
 target_link_libraries(test_make_fixture PRIVATE rr_bench_fixture)
 add_test(NAME make_fixture COMMAND test_make_fixture)
+
+add_executable(test_commit_apply test_commit_apply.c)
+target_link_libraries(test_commit_apply PRIVATE rr_bench_fixture)
+add_test(NAME commit_apply COMMAND test_commit_apply)

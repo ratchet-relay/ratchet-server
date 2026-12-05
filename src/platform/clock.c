@@ -1,3 +1,4 @@
+#include <sys/resource.h>
 #include <time.h>
 
 #include "ratchet/platform/clock.h"
@@ -34,5 +35,23 @@ rr_status_t rr_clock_monotonic_us(uint64_t *out)
 	}
 
 	*out = (uint64_t) ts.tv_sec * 1000000u + (uint64_t) ts.tv_nsec / 1000u;
+	return RR_OK;
+}
+
+static uint64_t tv_us(const struct timeval *tv)
+{
+	return (uint64_t) tv->tv_sec * 1000000u + (uint64_t) tv->tv_usec;
+}
+
+rr_status_t rr_clock_cpu_us(uint64_t *user_us, uint64_t *sys_us)
+{
+	struct rusage ru;
+
+	if (getrusage(RUSAGE_SELF, &ru) != 0 || ru.ru_utime.tv_sec < 0 || ru.ru_stime.tv_sec < 0) {
+		return RR_ERR_IO;
+	}
+
+	*user_us = tv_us(&ru.ru_utime);
+	*sys_us = tv_us(&ru.ru_stime);
 	return RR_OK;
 }

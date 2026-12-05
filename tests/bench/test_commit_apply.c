@@ -1,0 +1,237 @@
+#include <stdio.h>
+#include <string.h>
+
+#include "ratchet/core/log.h"
+#include "ratchet/crypto/crypto.h"
+#include "ratchet/format/topic_payload.h"
+#include "ratchet/format/txn_payload.h"
+#include "ratchet/platform/dir.h"
+#include "ratchet/platform/file.h"
+#include "ratchet/storage/topic_reader.h"
+#include "ratchet/storage/txlog.h"
+#include "rr_bench.h"
+
+#define CHECK(c)                                                                                   \
+	do {                                                                                           \
+		if (!(c)) {                                                                                \
+			fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c);                            \
+			return 1;                                                                              \
+		}                                                                                          \
+	} while (0)
+
+#define FIXTURE "test_commit_apply.fx"
+#define WORK "test_commit_apply.work"
+#define MESSAGE_BYTES 1000u
+#define SEED 9u
+#define PARTS 3u
+
+static rr_status_t rm_visit(const char *name, void *ctx)
+{
+	char path[512];
+
+	snprintf(path, sizeof(path), "%s/%s", (const char *) ctx, name);
+
+	if (rr_file_unlink(path) != RR_OK) {
+		rr_dir_list(path, rm_visit, path);
+		rr_dir_remove(path);
+	}
+
+	return RR_OK;
+}
+
+static void rm_dir(const char *dir)
+{
+	char base[256];
+
+	snprintf(base, sizeof(base), "%s", dir);
+
+	if (rr_dir_list(dir, rm_visit, base) == RR_OK) {
+		rr_dir_remove(dir);
+	}
+}
+
+static int make_fixture(bool encryption)
+{
+	bench_fixture_t f;
+
+	rm_dir(FIXTURE);
+	bench_fixture_defaults(&f);
+	f.dir = FIXTURE;
+	f.seed = SEED;
+	f.data_bytes = 1000u * MESSAGE_BYTES;
+	f.message_bytes = MESSAGE_BYTES;
+	f.partitions = PARTS;
+	f.segment_bytes = 16u << 20;
+	f.encryption = encryption;
+	CHECK(bench_fixture_build(&f) == RR_OK);
+	return 0;
+}
+
+/* The segments that apply wrote hold the messages of the seed, in order. */
+static int read_back(uint64_t total, bool encryption)
+{
+	static uint8_t want[MESSAGE_BYTES];
+	char kek_path[] = FIXTURE "/kek.key";
+	uint8_t kek[RR_KEY_BYTES];
+	uint8_t id[RR_IDEM_KEY_BYTES];
+	rr_topic_reader_t *r = NULL;
+	rr_topic_msg_t m;
+	bool got = false;
+
+	CHECK(!encryption || rr_crypto_load_kek(kek_path, kek) == RR_OK);
+	CHECK(rr_topic_reader_open(WORK "/topics/" BENCH_FIXTURE_TOPIC, PARTS, encryption ? kek : NULL,
+	                           1, &r) == RR_OK);
+
+	for (uint64_t i = 0; i < total; i++) {
+		CHECK(rr_topic_reader_next(r, UINT64_MAX, &m, &got) == RR_OK && got);
+		bench_data_id(SEED, i, id);
+		bench_data_value(SEED, i, want, sizeof(want));
+		CHECK(m.topic_seq == i + 1u && memcmp(m.idem_key, id, sizeof(id)) == 0);
+		CHECK(m.value_len == sizeof(want) && memcmp(m.value, want, sizeof(want)) == 0);
+	}
+
+	CHECK(rr_topic_reader_next(r, UINT64_MAX, &m, &got) == RR_OK && !got);
+	rr_topic_reader_close(r);
+	return 0;
+}
+
+static int test_apply(bool encryption)
+{
+	bench_apply_t a = {.fixture = FIXTURE, .dir = WORK};
+	bench_report_t r;
+
+	CHECK(make_fixture(encryption) == 0);
+	rm_dir(WORK);
+	CHECK(bench_apply_run(&a, &r) == RR_OK);
+	CHECK(r.messages == 1000 && r.transactions == 10);
+	CHECK(r.io.read_calls == 0 && r.io.sync_calls == PARTS);
+	CHECK(r.io.write_calls >= r.transactions && r.io.write_bytes > r.messages * MESSAGE_BYTES);
+	CHECK(r.elapsed_us > 0);
+	CHECK(read_back(1000, encryption) == 0);
+
+	/* The fixture is unchanged: a second run gives the same exact counts. */
+	bench_report_t again;
+
+	rm_dir(WORK);
+	CHECK(bench_apply_run(&a, &again) == RR_OK);
+	CHECK(again.messages == r.messages && again.allocs == r.allocs);
+	CHECK(again.alloc_bytes == r.alloc_bytes && memcmp(&again.io, &r.io, sizeof(r.io)) == 0);
+
+	/* A count stops at the end of the transaction that reaches it. */
+	a.count = 150;
+	rm_dir(WORK);
+	CHECK(bench_apply_run(&a, &r) == RR_OK && r.messages == 200 && r.transactions == 2);
+	rm_dir(WORK);
+	return 0;
+}
+
+static int test_commit(void)
+{
+	bench_commit_t c;
+	bench_report_t r;
+	rr_txlog_t *log = NULL;
+	rr_txlog_buf_t buf = {0};
+	rr_txlog_entry_t e;
+	rr_txn_reader_t reader;
+	rr_txn_msg_t m;
+	uint8_t id[RR_IDEM_KEY_BYTES];
+
+	bench_commit_defaults(&c);
+	c.dir = WORK;
+	c.count = 1000;
+	c.encryption = false;
+	rm_dir(WORK);
+	CHECK(bench_commit_run(&c, &r) == RR_OK);
+	CHECK(r.messages == 1000 && r.transactions == 10);
+
+	/* One sync per transaction, and one of the new log folder with the first. */
+	CHECK(r.io.sync_calls == r.transactions + 1u && r.io.read_calls == 0);
+
+	rr_txlog_config_t lc = {.dir = WORK "/txlog", .group_id = RR_GROUP_DEFAULT_ID};
+
+	CHECK(rr_txlog_open(&lc, &log) == RR_OK && rr_txlog_last_index(log) == 10);
+	CHECK(rr_txlog_read(log, 10, &buf, &e) == RR_OK && e.kind == RR_TXLOG_COMMIT);
+	CHECK(rr_txn_reader_open(e.payload, e.payload_len, &reader) == RR_OK);
+	CHECK(reader.msg_count == 100 && rr_txn_reader_next(&reader, &m) == RR_OK);
+	bench_data_id(c.seed, 900, id);
+	CHECK(memcmp(m.rec.idem_key, id, sizeof(id)) == 0 && m.rec.value_len == c.message_bytes);
+	rr_txlog_buf_free(&buf);
+	rr_txlog_close(log);
+
+	c.fsync = false;
+	rm_dir(WORK);
+	CHECK(bench_commit_run(&c, &r) == RR_OK && r.io.sync_calls == 0);
+	CHECK(bench_commit_run(&c, &r) == RR_ERR_EXISTS);
+	rm_dir(WORK);
+	return 0;
+}
+
+static int write_text(const char *path, const char *text)
+{
+	FILE *f = fopen(path, "w");
+
+	CHECK(f != NULL && fputs(text, f) >= 0 && fclose(f) == 0);
+	return 0;
+}
+
+/* The good manifest with one line replaced (or one added when from is ""), then loaded. */
+static int load_changed(const char *good, const char *from, const char *to, rr_status_t want)
+{
+	char text[2048];
+	char path[] = FIXTURE "/" BENCH_FIXTURE_MANIFEST;
+	bench_manifest_t m;
+	const char *at = from[0] == '\0' ? good + strlen(good) : strstr(good, from);
+
+	CHECK(at != NULL);
+	snprintf(text, sizeof(text), "%.*s%s%s", (int) (at - good), good, to, at + strlen(from));
+	CHECK(write_text(path, text) == 0);
+	CHECK(bench_manifest_load(FIXTURE, &m) == want);
+	return 0;
+}
+
+static int test_manifest(void)
+{
+	char good[2048];
+	char path[] = FIXTURE "/" BENCH_FIXTURE_MANIFEST;
+	bench_manifest_t m;
+	FILE *f = NULL;
+	size_t n = 0;
+
+	CHECK(make_fixture(false) == 0);
+	CHECK(bench_manifest_load(FIXTURE, &m) == RR_OK);
+	CHECK(m.messages == 1000 && m.f.partitions == PARTS && m.f.seed == SEED && m.topic_id > 0);
+	CHECK(m.f.message_bytes == MESSAGE_BYTES && !m.f.encryption && m.f.batch == 100);
+
+	f = fopen(path, "r");
+	CHECK(f != NULL);
+	n = fread(good, 1, sizeof(good) - 1u, f);
+	CHECK(fclose(f) == 0 && n > 0);
+	good[n] = '\0';
+
+	CHECK(load_changed(good, "", "", RR_OK) == 0);
+	CHECK(load_changed(good, "version = 1\n", "version = 2\n", RR_ERR_CORRUPT) == 0);
+	CHECK(load_changed(good, "", "seed = 3\n", RR_ERR_CORRUPT) == 0);
+	CHECK(load_changed(good, "", "colour = red\n", RR_ERR_CORRUPT) == 0);
+	CHECK(load_changed(good, "batch = 100\n", "", RR_ERR_CORRUPT) == 0);
+	CHECK(load_changed(good, "encryption = off\n", "encryption = maybe\n", RR_ERR_CORRUPT) == 0);
+	CHECK(load_changed(good, "partitions = 3\n", "partitions = 0\n", RR_ERR_CORRUPT) == 0);
+	CHECK(rr_file_unlink(path) == RR_OK);
+	CHECK(bench_manifest_load(FIXTURE, &m) == RR_ERR_NOT_FOUND);
+
+	bench_apply_t a = {.fixture = FIXTURE, .dir = WORK};
+	bench_report_t r;
+
+	CHECK(bench_apply_run(&a, &r) == RR_ERR_NOT_FOUND);
+	rm_dir(FIXTURE);
+	return 0;
+}
+
+int main(void)
+{
+	rr_log_set_level(RR_LOG_ERROR);
+	CHECK(test_commit() == 0);
+	CHECK(test_apply(false) == 0);
+	CHECK(test_apply(true) == 0);
+	CHECK(test_manifest() == 0);
+	return 0;
+}
