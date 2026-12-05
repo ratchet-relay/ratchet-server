@@ -440,13 +440,14 @@ typedef struct rrc_group {
  * The groups of the cluster as the node of this connection knows them: the cluster group first,
  * then the default group, then the others in the order they were made. Any node answers: the
  * request is not redirected. Needs monitor or admin on "*". On success *groups is an array of
- * *count entries (at least 2) that rrc_group_free releases. A list that changes length during the
- * read is read again: RRC_ERR_SERVER with RRC_SRV_BUSY when it keeps changing.
+ * *count entries (at least 2). The member rows of every group are in the same block, so
+ * rrc_group_free releases all of it. A list that changes length during the read is read again:
+ * RRC_ERR_SERVER with RRC_SRV_BUSY when it keeps changing.
  */
 rrc_status_t rrc_group_list(rrc_conn_t *conn, rrc_group_t **groups, size_t *count);
 
-/* Safe with NULL. count is the count that rrc_group_list gave. */
-void rrc_group_free(rrc_group_t *groups, size_t count);
+/* Safe with NULL. */
+void rrc_group_free(rrc_group_t *groups);
 
 /*
  * Membership changes. Each needs admin on "*" and is redirected to the leader. RRC_OK means the

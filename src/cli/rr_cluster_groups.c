@@ -63,6 +63,6 @@ int cluster_list_groups(rrc_conn_t *c)
 		}
 	}
 
-	rrc_group_free(groups, count);
+	rrc_group_free(groups);
 	return exit_code;
 }

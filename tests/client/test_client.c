@@ -775,6 +775,8 @@ static int check_groups(const rrc_group_t *g, size_t count)
 		CHECK(g[i].hosted && !g[i].degraded && g[i].txlog_bytes > 0);
 		CHECK(g[i].zone[0] == '\0' && g[i].tag_count == 0);
 		CHECK(g[i].member_count == TC_NODES && g[i].members != NULL);
+		CHECK(i == 0 || g[i].members == g[i - 1].members + g[i - 1].member_count);
+		CHECK(i > 0 || (const void *) g[0].members == (const void *) (g + count));
 
 		for (size_t k = 0; k < g[i].member_count; k++) {
 			const rrc_node_t *m = &g[i].members[k];
@@ -808,7 +810,7 @@ static int test_group_list(void)
 	CHECK(rrc_group_list(NULL, &groups, &count) == RRC_ERR_ARG);
 	CHECK(rrc_group_list(c, NULL, &count) == RRC_ERR_ARG);
 	CHECK(rrc_group_list(c, &groups, NULL) == RRC_ERR_ARG);
-	rrc_group_free(NULL, 3);
+	rrc_group_free(NULL);
 	rrc_close(c);
 
 	o = options(tc_ports[0], "user");
@@ -833,7 +835,7 @@ static int test_group_list(void)
 			}
 
 			if (!healthy) {
-				rrc_group_free(groups, count);
+				rrc_group_free(groups);
 				groups = NULL;
 				rr_clock_sleep_ms(100);
 			}
@@ -841,7 +843,7 @@ static int test_group_list(void)
 
 		CHECK(groups != NULL && check_groups(groups, count) == 0);
 		CHECK(groups[0].leader_port == tc_ports[tc_cluster_leader()]);
-		rrc_group_free(groups, count);
+		rrc_group_free(groups);
 		groups = NULL;
 		rrc_close(c);
 	}
