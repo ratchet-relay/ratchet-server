@@ -1,13 +1,16 @@
 #include <stdatomic.h>
 
 #include <stdio.h>
+#include <string.h>
 
+#include "ratchet/core/assert.h"
 #include "ratchet/core/log.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/net/client_frame.h"
 #include "ratchet/net/protocol.h"
 #include "ratchet/platform/clock.h"
 #include "ratchet/server/server.h"
+#include "ratchet/storage/metafile.h"
 #include "ratchet/txn/apply.h"
 #include "server_client_internal.h"
 #include "server_state_internal.h"
@@ -90,34 +93,143 @@ static size_t find(const struct rr_server *srv, int32_t id)
 	return i;
 }
 
+_Static_assert(RR_META_GROUPS_MAX <= RR_NET_MAX_GROUPS_MAX, "every data group fits a report");
+
+rr_status_t rr_srvhealth_init(struct rr_server *srv)
+{
+	if (srv->hbody != NULL) {
+		return RR_OK;
+	}
+
+	srv->hbody = rr_alloc(RR_MEM_NET, RR_NET_NODE_HEALTH_MAX);
+	srv->hbody_len = 0;
+	return srv->hbody == NULL ? RR_ERR_NOMEM : RR_OK;
+}
+
+void rr_srvhealth_destroy(struct rr_server *srv)
+{
+	for (size_t i = 0; i < srv->hnode_count; i++) {
+		rr_free(srv->hnodes[i].place);
+		srv->hnodes[i].place = NULL;
+	}
+
+	srv->hnode_count = 0;
+	rr_free(srv->hbody);
+	srv->hbody = NULL;
+	srv->hbody_len = 0;
+}
+
+static bool is_member(const rr_consensus_member_t *members, size_t count, int32_t id)
+{
+	for (size_t i = 0; i < count; i++) {
+		if (members[i].id == id) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/* Free the report of every node that is no longer a member. */
+static void prune(struct rr_server *srv, const rr_consensus_member_t *members, size_t count)
+{
+	rr_mutex_lock(&srv->extl_mu);
+
+	size_t i = 0;
+
+	while (i < srv->hnode_count) {
+		if (is_member(members, count, srv->hnodes[i].id)) {
+			i++;
+			continue;
+		}
+
+		RR_LOG_DEBUG("health report of node %d dropped: it left the member list",
+		             (int) srv->hnodes[i].id);
+		rr_free(srv->hnodes[i].place);
+		srv->hnode_count--;
+		srv->hnodes[i] = srv->hnodes[srv->hnode_count];
+		memset(&srv->hnodes[srv->hnode_count], 0, sizeof(srv->hnodes[0]));
+	}
+
+	rr_mutex_unlock(&srv->extl_mu);
+}
+
+/* The data groups open here, and the ones this node leads in ascending id order. */
+static void fill_groups(struct rr_server *srv, rr_net_node_health_t *m, rr_net_node_led_t *led)
+{
+	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+		RR_ASSERT(m->hosted < RR_NET_MAX_GROUPS_MAX);
+		m->hosted++;
+
+		if (g->consensus == NULL || !rr_consensus_is_leader(g->consensus)) {
+			continue;
+		}
+
+		rr_net_node_led_t e = {.term = rr_consensus_term(g->consensus), .group_id = g->id};
+		size_t j = m->led_count;
+
+		while (j > 0 && led[j - 1].group_id > e.group_id) {
+			led[j] = led[j - 1];
+			j--;
+		}
+
+		led[j] = e;
+		m->led_count++;
+	}
+}
+
+static void fill_report(struct rr_server *srv, rr_net_node_health_t *m, rr_net_node_led_t *led)
+{
+	const rr_global_config_t *cfg = &srv->cfg.global;
+
+	memset(m, 0, sizeof(*m));
+	m->state = rr_srvhealth_local(srv, &m->reasons);
+	fill_groups(srv, m, led);
+	snprintf(m->zone, sizeof(m->zone), "%s", cfg->zone);
+	m->tag_count = (uint8_t) cfg->tag_count;
+
+	for (uint32_t i = 0; i < cfg->tag_count; i++) {
+		snprintf(m->tags[i], sizeof(m->tags[i]), "%s", cfg->tags[i]);
+	}
+}
+
 void rr_srvhealth_report_tick(struct rr_server *srv)
 {
 	uint64_t now = 0;
 
-	if (srv->net == NULL || rr_clock_monotonic_us(&now) != RR_OK) {
-		return;
-	}
-
-	uint32_t reasons = 0;
-	uint8_t state = rr_srvhealth_local(srv, &reasons);
-	uint8_t body[RR_NET_NODE_HEALTH_MAX];
-	size_t body_len = 0;
-
-	if (srv->hsent_us != 0 && state == srv->hsent_state && reasons == srv->hsent_reasons &&
-	    now - srv->hsent_us < RR_SRVHEALTH_SEND_US) {
-		return;
-	}
-
-	rr_net_node_health_t report = {.state = state, .reasons = reasons};
-
-	if (rr_net_node_health_encode(&report, NULL, body, &body_len) != RR_OK) {
+	if (srv->net == NULL || srv->hbody == NULL || rr_clock_monotonic_us(&now) != RR_OK) {
 		return;
 	}
 
 	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
 	size_t total = rr_server_members(srv, members, RR_CONSENSUS_MEMBERS_MAX);
 
-	for (size_t i = 0; i < total && i < RR_CONSENSUS_MEMBERS_MAX; i++) {
+	total = total < RR_CONSENSUS_MEMBERS_MAX ? total : RR_CONSENSUS_MEMBERS_MAX;
+	prune(srv, members, total);
+
+	rr_net_node_health_t report;
+	rr_net_node_led_t led[RR_NET_MAX_GROUPS_MAX];
+	uint8_t body[RR_NET_NODE_HEALTH_MAX];
+	size_t body_len = 0;
+	uint64_t period = srv->hperiod_us != 0 ? srv->hperiod_us : RR_SRVHEALTH_SEND_US;
+	bool due = srv->hsent_us == 0 || now - srv->hsent_us >= period;
+
+	fill_report(srv, &report, led);
+
+	if (rr_net_node_health_encode(&report, led, body, &body_len) != RR_OK) {
+		if (due) {
+			RR_LOG_ERROR("cannot encode the health report of this node (zone = %s)", report.zone);
+			srv->hsent_us = now;
+		}
+
+		return;
+	}
+
+	if (!due && body_len == srv->hbody_len && memcmp(body, srv->hbody, body_len) == 0) {
+		return;
+	}
+
+	for (size_t i = 0; i < total; i++) {
 		if (members[i].id == (int32_t) srv->cfg.global.node_id) {
 			continue;
 		}
@@ -131,9 +243,52 @@ void rr_srvhealth_report_tick(struct rr_server *srv)
 		}
 	}
 
-	srv->hsent_state = state;
-	srv->hsent_reasons = reasons;
+	memcpy(srv->hbody, body, body_len);
+	srv->hbody_len = body_len;
 	srv->hsent_us = now;
+}
+
+/* Under extl_mu. Make room for count led groups; the old report stays when it cannot. */
+static bool place_fit(rr_health_peer_t *p, uint16_t count)
+{
+	if (p->place != NULL && p->place->led_cap >= count) {
+		return true;
+	}
+
+	size_t size = sizeof(rr_health_place_t) + (size_t) count * sizeof(rr_net_node_led_t);
+	rr_health_place_t *grown = rr_realloc(RR_MEM_NET, p->place, size);
+
+	if (grown == NULL) {
+		return false;
+	}
+
+	if (p->place == NULL) {
+		memset(grown, 0, sizeof(*grown));
+	}
+
+	grown->led_cap = count;
+	p->place = grown;
+	return true;
+}
+
+/* Under extl_mu. The slot of a peer, a new one when there is room, or NULL. */
+static rr_health_peer_t *slot_of(struct rr_server *srv, int32_t from)
+{
+	size_t i = find(srv, from);
+
+	if (i < srv->hnode_count) {
+		return &srv->hnodes[i];
+	}
+
+	if (srv->hnode_count == RR_CONSENSUS_MEMBERS_MAX) {
+		return NULL;
+	}
+
+	rr_health_peer_t *p = &srv->hnodes[srv->hnode_count];
+
+	memset(p, 0, sizeof(*p));
+	p->id = from;
+	return p;
 }
 
 rr_status_t rr_srvhealth_on_frame(void *ctx, int32_t from, uint8_t type, const uint8_t *body,
@@ -156,17 +311,35 @@ rr_status_t rr_srvhealth_on_frame(void *ctx, int32_t from, uint8_t type, const u
 
 	rr_mutex_lock(&srv->extl_mu);
 
-	size_t i = find(srv, from);
+	rr_health_peer_t *p = slot_of(srv, from);
 
-	if (i == srv->hnode_count && i < RR_CONSENSUS_MEMBERS_MAX) {
-		srv->hnode_count++;
-	}
+	if (p == NULL) {
+		RR_LOG_WARN("health report of node %d dropped: %u peer reports are kept already",
+		            (int) from, (unsigned) RR_CONSENSUS_MEMBERS_MAX);
+	} else if (!place_fit(p, report.led_count)) {
+		if (!p->nomem_warned) {
+			RR_LOG_WARN("health report of node %d dropped: out of memory, the last one stays",
+			            (int) from);
+		}
 
-	if (i < srv->hnode_count) {
-		srv->hnodes[i].id = from;
-		srv->hnodes[i].us = now;
-		srv->hnodes[i].state = report.state;
-		srv->hnodes[i].reasons = report.reasons;
+		p->nomem_warned = true;
+	} else {
+		rr_health_place_t *pl = p->place;
+
+		if (p == &srv->hnodes[srv->hnode_count]) {
+			srv->hnode_count++;
+		}
+
+		p->us = now;
+		p->state = report.state;
+		p->reasons = report.reasons;
+		p->nomem_warned = false;
+		pl->hosted = report.hosted;
+		pl->led_count = report.led_count;
+		pl->tag_count = report.tag_count;
+		memcpy(pl->zone, report.zone, sizeof(pl->zone));
+		memcpy(pl->tags, report.tags, sizeof(pl->tags));
+		memcpy(pl->led, led, (size_t) report.led_count * sizeof(led[0]));
 	}
 
 	rr_mutex_unlock(&srv->extl_mu);
@@ -295,3 +468,53 @@ void rr_srvhealth_node_list(struct rr_server *srv, client_req_t *req)
 	rr_free(ok);
 	rr_srvcl_complete(srv, req);
 }
+
+#ifdef RR_TEST_HOOKS
+void rr_server_test_health_period(rr_server_t *srv, uint64_t us)
+{
+	srv->hperiod_us = us;
+}
+
+rr_status_t rr_server_test_health_frame(rr_server_t *srv, int32_t from, const uint8_t *body,
+                                        size_t len)
+{
+	return rr_srvhealth_on_frame(srv, from, RR_NET_FRAME_NODE_HEALTH, body, len);
+}
+
+rr_status_t rr_server_test_peer_report(rr_server_t *srv, int32_t node, rr_server_test_report_t *out)
+{
+	rr_status_t st = RR_ERR_NOT_FOUND;
+	uint64_t now = 0;
+
+	memset(out, 0, sizeof(*out));
+
+	if (rr_clock_monotonic_us(&now) != RR_OK) {
+		return RR_ERR_IO;
+	}
+
+	rr_mutex_lock(&srv->extl_mu);
+	out->stored = srv->hnode_count;
+
+	size_t i = find(srv, node);
+
+	if (i < srv->hnode_count && srv->hnodes[i].place != NULL) {
+		const rr_health_peer_t *p = &srv->hnodes[i];
+		const rr_health_place_t *pl = p->place;
+
+		out->age_us = now >= p->us ? now - p->us : 0;
+		out->led_cap = pl->led_cap;
+		out->health.state = p->state;
+		out->health.reasons = p->reasons;
+		out->health.hosted = pl->hosted;
+		out->health.led_count = pl->led_count;
+		out->health.tag_count = pl->tag_count;
+		memcpy(out->health.zone, pl->zone, sizeof(pl->zone));
+		memcpy(out->health.tags, pl->tags, sizeof(pl->tags));
+		memcpy(out->led, pl->led, (size_t) pl->led_count * sizeof(pl->led[0]));
+		st = RR_OK;
+	}
+
+	rr_mutex_unlock(&srv->extl_mu);
+	return st;
+}
+#endif

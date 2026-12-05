@@ -358,6 +358,7 @@ void rr_server_destroy(rr_server_t *srv)
 		rr_srvcur_destroy(g);
 	}
 
+	rr_srvhealth_destroy(srv);
 	rr_srvextl_destroy(srv);
 	rr_srvsub_destroy(srv);
 

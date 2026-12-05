@@ -196,7 +196,14 @@ rr_status_t rr_server_net_ensure(struct rr_server *srv)
 	rr_server_clients_hooks(srv, &hooks);
 	ncfg.clients = &hooks;
 
-	rr_status_t st = rr_net_peers_start(&ncfg, &srv->net);
+	rr_status_t st = rr_srvhealth_init(srv);
+
+	if (st != RR_OK) {
+		RR_LOG_ERROR("cannot allocate the health report buffer, status %d", (int) st);
+		return st;
+	}
+
+	st = rr_net_peers_start(&ncfg, &srv->net);
 
 	if (st == RR_OK) {
 		rr_net_peers_set_aux(srv->net, aux_frame, srv);

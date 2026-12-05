@@ -67,6 +67,12 @@ add_executable(test_snapshot_install test_snapshot_install.c)
 target_link_libraries(test_snapshot_install PRIVATE rr_server)
 add_test(NAME snapshot_install COMMAND test_snapshot_install)
 
+if(RR_TEST_HOOKS)
+	add_executable(test_server_health test_server_health.c)
+	target_link_libraries(test_server_health PRIVATE rr_server)
+	add_test(NAME server_health COMMAND test_server_health)
+endif()
+
 # Group cost measurement (start-cluster.md V4f-4). ctest runs a short smoke; the full run is by hand.
 if(RR_TEST_HOOKS)
 	add_executable(bench_groups bench_groups.c ../net/testpki.c ../net/testfound.c)

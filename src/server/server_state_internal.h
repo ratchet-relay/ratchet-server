@@ -68,12 +68,25 @@ typedef struct rr_heard {
 	uint64_t us;
 } rr_heard_t;
 
-/* The health state that a node last reported to the leader, and when. */
+/* The placement part of a peer's NODE_HEALTH. led has room for led_cap entries. */
+typedef struct rr_health_place {
+	uint16_t hosted;
+	uint16_t led_count;
+	uint16_t led_cap;
+	uint8_t tag_count;
+	char zone[RR_NET_ZONE_MAX + 1];
+	char tags[RR_NET_TAGS_MAX][RR_NET_TAG_MAX + 1];
+	rr_net_node_led_t led[];
+} rr_health_place_t;
+
+/* The health report a peer last sent, and when. place is NULL until the first one is stored. */
 typedef struct rr_health_peer {
 	int32_t id;
-	uint64_t us;
-	uint8_t state;
 	uint32_t reasons;
+	uint64_t us;
+	rr_health_place_t *place; /* RR_MEM_NET */
+	uint8_t state;
+	bool nomem_warned; /* the last report did not fit and was logged */
 } rr_health_peer_t;
 
 /* The extension names that a node last reported to the leader, and when. */
@@ -208,9 +221,10 @@ struct rr_server {
 	bool extl_mu_ready;
 	rr_health_peer_t hnodes[RR_CONSENSUS_MEMBERS_MAX]; /* health of each peer, guarded by extl_mu */
 	size_t hnode_count;
-	uint64_t hsent_us;      /* monotonic time of the last NODE_HEALTH broadcast, 0 for none */
-	uint8_t hsent_state;    /* the state in it */
-	uint32_t hsent_reasons; /* the reasons in it */
+	uint8_t *hbody;   /* the last NODE_HEALTH body sent, RR_NET_NODE_HEALTH_MAX bytes; NULL alone */
+	size_t hbody_len; /* its length */
+	uint64_t hsent_us;   /* monotonic time of the last NODE_HEALTH broadcast, 0 for none */
+	uint64_t hperiod_us; /* resend time of an unchanged report, 0 for RR_SRVHEALTH_SEND_US */
 	/* The last EXT_LOADED to the leader of the data group and of the cluster group. */
 	uint64_t extl_sent_us[2];                   /* monotonic time, 0 for none */
 	int32_t extl_sent_to[2];                    /* the leader that frame went to */
@@ -790,7 +804,13 @@ bool rr_srvhealth_stale(const struct rr_server *srv);
 /* The health of this node: a RR_NET_HEALTH_STATE_* value, and the reason bits when not ok. */
 uint8_t rr_srvhealth_local(const struct rr_server *srv, uint32_t *reasons);
 
-/* Raft thread. Every node sends its state to every peer and keeps the last state of each peer. */
+/*
+ * Raft thread. Every node sends its report to every peer and keeps the last report of each peer.
+ * The tick also frees the reports of nodes that left the member list. init allocates the send
+ * buffer once the node has a peer network; destroy frees it and every stored report.
+ */
+rr_status_t rr_srvhealth_init(struct rr_server *srv);
+void rr_srvhealth_destroy(struct rr_server *srv);
 void rr_srvhealth_report_tick(struct rr_server *srv);
 rr_status_t rr_srvhealth_on_frame(void *ctx, int32_t from, uint8_t type, const uint8_t *body,
                                   size_t len);

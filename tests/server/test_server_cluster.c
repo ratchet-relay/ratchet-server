@@ -49,6 +49,7 @@ static uint64_t limit_owner_ms;     /* [consume] owner_timeout, 0 keeps the defa
 static uint64_t retention_check_ms; /* [storage] retention_check_interval, 0 keeps the default */
 static uint64_t checkpoint_ms;      /* [storage] checkpoint_interval, 0 keeps 50 ms */
 static bool use_kek;                /* topics and files are encrypted; node 4 has its own KEK */
+static bool place_labels;           /* node i > 0 gets zone-i; node i gets the tag t-i */
 static const uint8_t *count_kek;    /* the KEK that count_visit opens segment files with */
 static rr_server_t *srv[SLOTS];
 static uint16_t ports[SLOTS];
@@ -201,6 +202,15 @@ static void make_config(int i)
 
 	if (retention_check_ms != 0) {
 		g->retention_check_interval_ms = retention_check_ms;
+	}
+
+	if (place_labels) {
+		if (i > 0) {
+			snprintf(g->zone, sizeof(g->zone), "zone-%d", i);
+		}
+
+		snprintf(g->tags[0], sizeof(g->tags[0]), "t-%d", i);
+		g->tag_count = 1;
 	}
 
 	snprintf(g->listen_addr, sizeof(g->listen_addr), "127.0.0.1");
@@ -1739,6 +1749,142 @@ static void tick_for(long ms)
 	while (now_ms() < end && tick_all() == 0) {
 		sleep_ms(1);
 	}
+}
+
+/* 1 when node at sees a report of node of that leads the default group, with its term. */
+static int report_leads(int at, int of, uint64_t *term)
+{
+	static rr_server_test_report_t r;
+
+	if (rr_server_test_peer_report(srv[at], node_id_of(of), &r) != RR_OK) {
+		return -1;
+	}
+
+	for (uint16_t i = 0; i < r.health.led_count; i++) {
+		if (r.led[i].group_id == 1) {
+			*term = r.led[i].term;
+			return 1;
+		}
+	}
+
+	return 0;
+}
+
+/* Every running node has a report of every other running node, and only leader's leads group 1. */
+static int reports_agree(int leader, uint64_t *term)
+{
+	for (int at = 0; at < NODES; at++) {
+		for (int of = 0; of < NODES; of++) {
+			uint64_t t = 0;
+
+			if (srv[at] == NULL || srv[of] == NULL || at == of) {
+				continue;
+			}
+
+			int leads = report_leads(at, of, &t);
+
+			if (leads < 0 || (leads == 1) != (of == leader)) {
+				return 0;
+			}
+
+			if (leads == 1) {
+				*term = t;
+			}
+		}
+	}
+
+	return 1;
+}
+
+/*
+ * Each node sends its zone, tags, hosted groups and led groups. With the resend timer then set to
+ * an hour, a new leader still reaches its peers: a change is sent at once. A node that leaves the
+ * member list loses its report on every node.
+ */
+static int test_node_reports(void)
+{
+	static rr_server_test_report_t r;
+	int leader = -1;
+	int fresh = -1;
+	uint64_t term = 0;
+	uint64_t term2 = 0;
+	uint64_t end = 0;
+	rr_mem_stats_t before;
+	rr_mem_stats_t after;
+
+	rr_mem_get_stats(RR_MEM_NET, &before);
+	place_labels = true;
+	CHECK(start_all() == 0);
+	place_labels = false;
+	CHECK(wait_leader(&leader) == 0);
+	end = now_ms() + 30000;
+
+	while (!reports_agree(leader, &term)) {
+		CHECK(now_ms() < end);
+		tick_for(20);
+	}
+
+	CHECK(term > 0);
+
+	for (int at = 0; at < NODES; at++) {
+		for (int of = 0; of < NODES; of++) {
+			char want[16] = "";
+
+			if (at == of) {
+				continue;
+			}
+
+			if (of > 0) {
+				snprintf(want, sizeof(want), "zone-%d", of);
+			}
+
+			CHECK(rr_server_test_peer_report(srv[at], node_id_of(of), &r) == RR_OK);
+			CHECK(r.stored == NODES - 1 && r.health.hosted == 1 &&
+			      strcmp(r.health.zone, want) == 0);
+			CHECK(r.health.tag_count == 1 && r.health.tags[0][0] == 't' &&
+			      r.health.tags[0][2] == (char) ('0' + of));
+		}
+	}
+
+	/* From here an unchanged report is not sent again, so only a change can carry the new leader.
+	 */
+	for (int i = 0; i < NODES; i++) {
+		rr_server_test_health_period(srv[i], 3600ull * 1000000ull);
+	}
+
+	rr_server_destroy(srv[leader]);
+	srv[leader] = NULL;
+	CHECK(wait_leader(&fresh) == 0 && fresh != leader);
+	end = now_ms() + 10000;
+
+	while (!reports_agree(fresh, &term2) || term2 <= term) {
+		CHECK(now_ms() < end);
+		tick_for(20);
+	}
+
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0 && rr_server_member_remove(srv[cl], node_id_of(leader)) == RR_OK);
+	end = now_ms() + 30000;
+
+	for (int at = 0; at < NODES; at++) {
+		while (srv[at] != NULL &&
+		       (rr_server_test_peer_report(srv[at], node_id_of(leader), &r) != RR_ERR_NOT_FOUND ||
+		        r.stored != NODES - 2)) {
+			CHECK(now_ms() < end);
+			tick_for(20);
+		}
+	}
+
+	/* Every report and link buffer is back once the nodes stop. */
+	for (int i = 0; i < SLOTS; i++) {
+		rr_server_destroy(srv[i]);
+		srv[i] = NULL;
+	}
+
+	rr_mem_get_stats(RR_MEM_NET, &after);
+	CHECK(after.used_bytes == before.used_bytes);
+	return 0;
 }
 
 /*
@@ -4975,6 +5121,16 @@ int main(void)
 
 			clean_nodes();
 			rc = test_node_health();
+		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_node_reports();
 		}
 
 		if (rc == 0) {

@@ -10,6 +10,7 @@
 #include "ratchet/core/status.h"
 #include "ratchet/format/acl.h"
 #include "ratchet/format/txn_payload.h"
+#include "ratchet/net/client_frame.h"
 
 /*
  * One node of one consensus group. The Raft thread owns the server: it calls rr_server_commit,
@@ -141,6 +142,27 @@ typedef struct rr_server_test_group {
 
 /* Tests only: the state of one group on this node. RR_ERR_NOT_FOUND when it is not open. */
 rr_status_t rr_server_test_group(rr_server_t *srv, uint32_t group_id, rr_server_test_group_t *out);
+
+/* Tests only: resend an unchanged NODE_HEALTH after us microseconds. 0 restores the default. */
+void rr_server_test_health_period(rr_server_t *srv, uint64_t us);
+
+/* Tests only: take a NODE_HEALTH body as if node from sent it. Returns what the receiver returns.
+ */
+rr_status_t rr_server_test_health_frame(rr_server_t *srv, int32_t from, const uint8_t *body,
+                                        size_t len);
+
+typedef struct rr_server_test_report {
+	uint64_t age_us;
+	size_t stored;  /* peer reports this node keeps */
+	size_t led_cap; /* led groups its buffer has room for */
+	rr_net_node_health_t health;
+	rr_net_node_led_t led[RR_NET_MAX_GROUPS_MAX];
+} rr_server_test_report_t;
+
+/* Tests only: the last report of a peer. RR_ERR_NOT_FOUND when none is kept. stored is always set.
+ */
+rr_status_t rr_server_test_peer_report(rr_server_t *srv, int32_t node,
+                                       rr_server_test_report_t *out);
 #endif
 
 /* The same for the data group, which follows the cluster group. For tests. */
