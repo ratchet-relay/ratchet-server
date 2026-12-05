@@ -64,3 +64,7 @@ target_link_libraries(test_rr_protobuf PRIVATE rr_testcluster rr_client)
 add_dependencies(test_rr_protobuf rr_protobuf_tool rr_protobuf)
 add_test(NAME rr_protobuf_tool COMMAND test_rr_protobuf)
 set_tests_properties(rr_protobuf_tool PROPERTIES TIMEOUT 180)
+
+# The tools must not read a profile of the user who runs the tests.
+set_tests_properties(rr_topic rr_acl rr_publish rr_health rr_cluster rr_protobuf_tool PROPERTIES
+	ENVIRONMENT "XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/testdata/no-profiles;RR_PROFILE=")

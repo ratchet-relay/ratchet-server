@@ -10,6 +10,9 @@ VERSION='@RR_VERSION@'
 HOST_MAX=@RR_NODE_HOST_MAX@
 # The X.509 limit of a common name (RFC 5280, ub-common-name). The base name is the CN.
 NAME_MAX=64
+# CLI_PROFILE_NAME_MAX in src/cli/cli_profile.h: our own limit for one folder name.
+PROFILE_NAME_MAX=64
+PROFILE_FILE=profile.conf
 
 MODE=client
 ID=
@@ -20,7 +23,14 @@ NAME=
 CSR=
 GENERATE=0
 OUT_DIR=.
-DAYS=30
+OUT_DIR_SET=0
+PROFILE=
+PROFILE_SET=0
+NODE=
+NODE_SET=0
+NODE_HOST=
+NODE_PORT=
+DAYS=365
 CONFIG=
 CA_CERT=
 CA_KEY=
@@ -30,8 +40,8 @@ TMP=
 
 usage() {
 	cat <<EOF
-Usage: $PROG --spiffe-id ID [options]
-       $PROG node --host HOST --port PORT --domain DOMAIN [options]
+Usage: $PROG --spiffe-id=ID [options]
+       $PROG node --host=HOST --port=PORT --domain=DOMAIN [options]
 
 Make a client certificate for a service, signed by the client CA of this install.
 The certificate holds only the identity: the SPIFFE ID is its URI name. Access is set with ACL rules.
@@ -40,35 +50,42 @@ With no --csr and no --generate-key the tool prints the command that the service
 own key and CSR, and does nothing else. The key then never leaves the service. Pass the CSR back
 with --csr to get the certificate.
 
+A client certificate comes with $PROFILE_FILE, so its folder is a profile that rr_topic, rr_acl and
+the other tools read with --profile=NAME. With --profile=NAME the files go straight into the
+profile folder of this user: \${XDG_CONFIG_HOME:-~/.config}/ratchet/profiles/NAME.
+
 Options:
-  --spiffe-id ID        identity of the service, spiffe://trust-domain/path (required)
-  --csr FILE            sign this certificate request
+  --spiffe-id=ID        identity of the service, spiffe://trust-domain/path (required)
+  --csr=FILE            sign this certificate request
   --generate-key        make the key here too (the key is then on this host: copy it safely)
-  --name NAME           base name of the files and the CN of a made request, at most $NAME_MAX bytes
+  --name=NAME           base name of the files and the CN of a made request, at most $NAME_MAX bytes
                         (the X.509 limit of a CN; default: the last part of the ID)
-  --out-dir DIR         where the files go (default: the current folder)
-  --days N              validity in days, 1 to 3650 (default 30)
-  --ca-cert FILE        CA certificate (default $SYSCONF_DIR/tls/clients-ca.pem;
+  --out-dir=DIR         where the files go (default: the current folder)
+  --profile=NAME        put the files in the profile folder NAME of this user instead: 1 to
+                        $PROFILE_NAME_MAX letters, digits . _ -, starting with a letter or a digit
+  --node=HOST:PORT      node that the profile calls (an IPv6 address in brackets: [::1]:7443)
+  --days=N              validity in days, 1 to 3650 (default $DAYS)
+  --ca-cert=FILE        CA certificate (default $SYSCONF_DIR/tls/clients-ca.pem;
                         node: $SYSCONF_DIR/tls/nodes-ca.pem)
-  --ca-key FILE         CA key (default $SYSCONF_DIR/tls/ca/clients-ca.key;
+  --ca-key=FILE         CA key (default $SYSCONF_DIR/tls/ca/clients-ca.key;
                         node: $SYSCONF_DIR/tls/ca/nodes-ca.key)
-  --server-ca FILE      CA of the server certificates, copied for the service
+  --server-ca=FILE      CA of the server certificates, copied for the service
                         (default $SYSCONF_DIR/tls/nodes-ca.pem)
-  --config FILE         rr.conf to read peer_tls_ca from, for a warning
+  --config=FILE         rr.conf to read peer_tls_ca from, for a warning
                         (default: rr.conf, then rr.conf.example, in $SYSCONF_DIR)
   --force               replace files that exist
   -h, --help            show this text
-  --version             show the version
+  -v, --version         show the version
 
 Command node: make a node certificate, signed by the node CA of this install. The identity is the
 address of the node, the URI name spiffe://DOMAIN/node/HOST:PORT. The modes and the options
 --csr, --generate-key, --name, --out-dir, --days, --ca-cert, --ca-key and --force work as above.
 The default name is node-HOST-PORT, or node-HASH-PORT when that passes $NAME_MAX bytes, where HASH is
 the first 16 hex digits of the SHA-256 of HOST:PORT.
-  --host HOST           host that peers dial: letters, digits . - _ (at most $HOST_MAX bytes, the
+  --host=HOST           host that peers dial: letters, digits . - _ (at most $HOST_MAX bytes, the
                         DNS limit), or an IPv6 address (required; 0.0.0.0 and :: are refused)
-  --port PORT           node port, 1 to 65535 (required)
-  --domain DOMAIN       trust domain: letters, digits . - _ (required)
+  --port=PORT           node port, 1 to 65535 (required)
+  --domain=DOMAIN       trust domain: letters, digits . - _ (required)
 The certificate holds server and client use, so that the node can accept and dial peers.
 EOF
 }
@@ -76,6 +93,13 @@ EOF
 die() {
 	echo "$PROG: $*" >&2
 	exit 1
+}
+
+# A wrong command line: exit 2.
+usage_error() {
+	echo "$PROG: $*" >&2
+	echo "Run '$PROG --help' for the options." >&2
+	exit 2
 }
 
 cleanup() {
@@ -86,138 +110,171 @@ cleanup() {
 
 trap cleanup EXIT
 
-need_value() {
-	if [ "$2" -lt 2 ]; then
-		die "option $1 needs a value"
-	fi
-}
-
 if [ "${1:-}" = node ]; then
 	MODE=node
 	shift
 fi
 
 while [ $# -gt 0 ]; do
-	opt=$1
-	val=
-	case $opt in
-	--*=*)
-		val=${opt#*=}
-		opt=${opt%%=*}
-		set -- "$opt" "$val" "${@:2}"
+	arg=$1
+	shift
+	case $arg in
+	--)
+		[ $# -eq 0 ] || usage_error "$PROG takes no operands: $1"
+		break
 		;;
-	esac
-	case $opt in
 	-h | --help)
 		usage
 		exit 0
 		;;
-	--version)
+	-v | --version)
 		echo "$PROG $VERSION"
 		exit 0
 		;;
-	--generate-key)
-		GENERATE=1
-		shift
-		continue
+	--generate-key) GENERATE=1 ;;
+	--force) FORCE=1 ;;
+	--generate-key=* | --force=* | --help=* | --version=*)
+		usage_error "${arg%%=*} takes no value"
 		;;
-	--force)
-		FORCE=1
-		shift
-		continue
+	--*=*)
+		val=${arg#*=}
+		case ${arg%%=*} in
+		--spiffe-id) ID=$val ;;
+		--csr) CSR=$val ;;
+		--name) NAME=$val ;;
+		--out-dir) OUT_DIR=$val OUT_DIR_SET=1 ;;
+		--profile) PROFILE=$val PROFILE_SET=1 ;;
+		--node) NODE=$val NODE_SET=1 ;;
+		--days) DAYS=$val ;;
+		--ca-cert) CA_CERT=$val ;;
+		--ca-key) CA_KEY=$val ;;
+		--server-ca) SERVER_CA=$val ;;
+		--config) CONFIG=$val ;;
+		--host) HOST=$val ;;
+		--port) PORT=$val ;;
+		--domain) DOMAIN=$val ;;
+		*) usage_error "unknown option: ${arg%%=*}" ;;
+		esac
 		;;
-	--spiffe-id | --csr | --name | --out-dir | --days | --ca-cert | --ca-key | --server-ca | \
-		--config | --host | --port | --domain)
-		need_value "$opt" $#
+	--spiffe-id | --csr | --name | --out-dir | --profile | --node | --days | --ca-cert | \
+		--ca-key | --server-ca | --config | --host | --port | --domain)
+		usage_error "$arg takes a value: write $arg=VALUE"
 		;;
-	*)
-		usage >&2
-		die "unknown option: $opt"
-		;;
+	-*) usage_error "unknown option: $arg" ;;
+	*) usage_error "$PROG takes no operands: $arg" ;;
 	esac
-	case $opt in
-	--spiffe-id) ID=$2 ;;
-	--csr) CSR=$2 ;;
-	--name) NAME=$2 ;;
-	--out-dir) OUT_DIR=$2 ;;
-	--days) DAYS=$2 ;;
-	--ca-cert) CA_CERT=$2 ;;
-	--ca-key) CA_KEY=$2 ;;
-	--server-ca) SERVER_CA=$2 ;;
-	--config) CONFIG=$2 ;;
-	--host) HOST=$2 ;;
-	--port) PORT=$2 ;;
-	--domain) DOMAIN=$2 ;;
-	esac
-	shift 2
 done
 
 if [ "$MODE" = node ]; then
 	[ -n "$CA_CERT" ] || CA_CERT="$SYSCONF_DIR/tls/nodes-ca.pem"
 	[ -n "$CA_KEY" ] || CA_KEY="$SYSCONF_DIR/tls/ca/nodes-ca.key"
-	[ -z "$ID" ] || die "--spiffe-id is for client certificates: node takes --host, --port and --domain"
-	[ -n "$HOST" ] || { usage >&2; die "--host is required"; }
-	[ -n "$PORT" ] || { usage >&2; die "--port is required"; }
-	[ -n "$DOMAIN" ] || { usage >&2; die "--domain is required"; }
+	[ -z "$ID" ] || usage_error "--spiffe-id is for client certificates: node takes --host, --port and --domain"
+	[ "$PROFILE_SET$NODE_SET" = 00 ] || usage_error "--profile and --node are for client certificates"
+	[ -n "$HOST" ] || usage_error "--host is required"
+	[ -n "$PORT" ] || usage_error "--port is required"
+	[ -n "$DOMAIN" ] || usage_error "--domain is required"
 
 	if ! printf '%s' "$DOMAIN" | grep -Eq '^[A-Za-z0-9._-]+$'; then
-		die "--domain has a character that is not allowed: $DOMAIN"
+		usage_error "--domain has a character that is not allowed: $DOMAIN"
 	fi
 
 	if [ "${#HOST}" -gt "$HOST_MAX" ]; then
-		die "--host is longer than $HOST_MAX bytes (the DNS limit): ${#HOST} bytes"
+		usage_error "--host is longer than $HOST_MAX bytes (the DNS limit): ${#HOST} bytes"
 	fi
 
 	case $HOST in
 	*:*)
-		printf '%s' "$HOST" | grep -Eq '^[0-9A-Fa-f:.]+$' || die "--host is not an IPv6 address: $HOST"
-		[ "$HOST" != "::" ] || die "--host :: is not a node address"
+		printf '%s' "$HOST" | grep -Eq '^[0-9A-Fa-f:.]+$' || usage_error "--host is not an IPv6 address: $HOST"
+		[ "$HOST" != "::" ] || usage_error "--host :: is not a node address"
 		ADDR="[$HOST]:$PORT"
 		FILE_HOST=$(printf '%s' "$HOST" | tr ':' '-')
 		;;
 	*)
-		printf '%s' "$HOST" | grep -Eq '^[A-Za-z0-9._-]+$' || die "--host has a character that is not allowed: $HOST"
-		[ "$HOST" != "0.0.0.0" ] || die "--host 0.0.0.0 is not a node address"
+		printf '%s' "$HOST" | grep -Eq '^[A-Za-z0-9._-]+$' || usage_error "--host has a character that is not allowed: $HOST"
+		[ "$HOST" != "0.0.0.0" ] || usage_error "--host 0.0.0.0 is not a node address"
 		ADDR="$HOST:$PORT"
 		FILE_HOST=$HOST
 		;;
 	esac
 
 	if ! printf '%s' "$PORT" | grep -Eq '^[1-9][0-9]{0,4}$' || [ "$PORT" -gt 65535 ]; then
-		die "--port must be a number from 1 to 65535: $PORT"
+		usage_error "--port must be a number from 1 to 65535: $PORT"
 	fi
 
 	ID="spiffe://$DOMAIN/node/$ADDR"
 
 	if [ "${#ID}" -gt 2048 ]; then
-		die "the node name is longer than 2048 bytes (the SPIFFE limit): ${#ID} bytes"
+		usage_error "the node name is longer than 2048 bytes (the SPIFFE limit): ${#ID} bytes"
 	fi
 else
 	[ -n "$CA_CERT" ] || CA_CERT="$SYSCONF_DIR/tls/clients-ca.pem"
 	[ -n "$CA_KEY" ] || CA_KEY="$SYSCONF_DIR/tls/ca/clients-ca.key"
-	[ -z "$HOST$PORT$DOMAIN" ] || die "--host, --port and --domain belong to the command node"
-	[ -n "$ID" ] || { usage >&2; die "--spiffe-id is required"; }
+	[ -z "$HOST$PORT$DOMAIN" ] || usage_error "--host, --port and --domain belong to the command node"
+	[ -n "$ID" ] || usage_error "--spiffe-id is required"
 
 	# A SPIFFE ID: spiffe://trust-domain/path, with the characters that the SPIFFE standard allows.
 	if ! printf '%s' "$ID" | grep -Eq '^spiffe://[a-z0-9._-]+(/[A-Za-z0-9._~-]+)+$'; then
-		die "not a SPIFFE ID with a path: $ID"
+		usage_error "not a SPIFFE ID with a path: $ID"
 	fi
 
 	case $ID in
-	*/. | */.. | */./* | */../*) die "a path part of the ID may not be . or .." ;;
+	*/. | */.. | */./* | */../*) usage_error "a path part of the ID may not be . or .." ;;
 	esac
+
+	if [ "$PROFILE_SET" -eq 1 ]; then
+		[ "$OUT_DIR_SET" -eq 0 ] || usage_error "use --profile or --out-dir, not both"
+
+		if [ "${#PROFILE}" -gt "$PROFILE_NAME_MAX" ] ||
+			! printf '%s' "$PROFILE" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]*$'; then
+			usage_error "--profile must be 1 to $PROFILE_NAME_MAX letters, digits . _ -," \
+				"starting with a letter or a digit: $PROFILE"
+		fi
+
+		# The folder rule of cli_profile_dir in src/cli/cli_profile.c.
+		case ${XDG_CONFIG_HOME:-} in
+		/*) OUT_DIR=$XDG_CONFIG_HOME/ratchet/profiles/$PROFILE ;;
+		*)
+			case ${HOME:-} in
+			/*) OUT_DIR=$HOME/.config/ratchet/profiles/$PROFILE ;;
+			*) die "cannot find the profiles folder: set HOME or XDG_CONFIG_HOME" ;;
+			esac
+			;;
+		esac
+	fi
+
+	if [ "$NODE_SET" -eq 1 ]; then
+		if [[ $NODE =~ ^\[([0-9A-Fa-f.]*:[0-9A-Fa-f:.]*)\]:([^:]*)$ ]]; then
+			NODE_HOST=${BASH_REMATCH[1]}
+			NODE_PORT=${BASH_REMATCH[2]}
+		elif [[ $NODE =~ ^([A-Za-z0-9._-]+):([^:]*)$ ]]; then
+			NODE_HOST=${BASH_REMATCH[1]}
+			NODE_PORT=${BASH_REMATCH[2]}
+		else
+			usage_error "--node must be HOST:PORT, HOST of letters, digits . - _" \
+				"or an IPv6 address in brackets ([::1]:7443): $NODE"
+		fi
+
+		if [ "${#NODE_HOST}" -gt "$HOST_MAX" ]; then
+			usage_error "the host of --node is longer than $HOST_MAX bytes (the DNS limit):" \
+				"${#NODE_HOST} bytes"
+		fi
+
+		if ! printf '%s' "$NODE_PORT" | grep -Eq '^[1-9][0-9]{0,4}$' || [ "$NODE_PORT" -gt 65535 ]; then
+			usage_error "the port of --node must be a number from 1 to 65535: $NODE"
+		fi
+	fi
 fi
 
 case $DAYS in
-'' | *[!0-9]*) die "--days must be a number" ;;
+'' | *[!0-9]*) usage_error "--days must be a number" ;;
 esac
 
 if [ "$DAYS" -lt 1 ] || [ "$DAYS" -gt 3650 ]; then
-	die "--days must be between 1 and 3650"
+	usage_error "--days must be between 1 and 3650"
 fi
 
 if [ -n "$CSR" ] && [ "$GENERATE" -eq 1 ]; then
-	die "use --csr or --generate-key, not both"
+	usage_error "use --csr or --generate-key, not both"
 fi
 
 if [ -z "$NAME" ] && [ "$MODE" = node ]; then
@@ -233,11 +290,11 @@ elif [ -z "$NAME" ]; then
 fi
 
 if [ "${#NAME}" -gt "$NAME_MAX" ]; then
-	die "the name is longer than $NAME_MAX bytes (the X.509 limit of a CN): ${#NAME} bytes (set --name)"
+	usage_error "the name is longer than $NAME_MAX bytes (the X.509 limit of a CN): ${#NAME} bytes (set --name)"
 fi
 
 if ! printf '%s' "$NAME" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]*$'; then
-	die "the file name is not usable: $NAME (set --name)"
+	usage_error "the file name is not usable: $NAME (set --name)"
 fi
 
 # Read the value of an active key in the rr.conf style file. Empty when the key is absent or empty.
@@ -271,7 +328,7 @@ fi
 ID_PATH=/${ID#spiffe://*/}
 case $ID_PATH in
 /node/*)
-	[ "$MODE" = node ] || die "the ID is under /node/: that name space is for nodes"
+	[ "$MODE" = node ] || usage_error "the ID is under /node/: that name space is for nodes"
 	;;
 esac
 
@@ -284,9 +341,17 @@ if [ -z "$PEER_TLS_CA" ]; then
 	echo "$PROG: warning: peer_tls_ca is empty, so node and client certificates share one CA" >&2
 fi
 
-RERUN="$PROG --spiffe-id $ID"
+RERUN="$PROG --spiffe-id=$ID"
 if [ "$MODE" = node ]; then
-	RERUN="$PROG node --host $HOST --port $PORT --domain $DOMAIN"
+	RERUN="$PROG node --host=$HOST --port=$PORT --domain=$DOMAIN"
+fi
+
+if [ "$PROFILE_SET" -eq 1 ]; then
+	RERUN="$RERUN --profile=$PROFILE"
+fi
+
+if [ "$NODE_SET" -eq 1 ]; then
+	RERUN="$RERUN --node=$NODE"
 fi
 
 if [ -z "$CSR" ] && [ "$GENERATE" -eq 0 ]; then
@@ -296,7 +361,7 @@ The service makes its own key and request with this command (the key stays on th
   umask 077 && openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \\
     -keyout $NAME.key -out $NAME.csr -subj "/CN=$NAME"
 
-Then run: $RERUN --csr $NAME.csr
+Then run: $RERUN --csr=$NAME.csr
 EOF
 	exit 0
 fi
@@ -314,9 +379,10 @@ mkdir -p "$OUT_DIR"
 CERT_OUT="$OUT_DIR/$NAME.crt"
 KEY_OUT="$OUT_DIR/$NAME.key"
 CA_OUT="$OUT_DIR/server-ca.crt"
+PROFILE_OUT="$OUT_DIR/$PROFILE_FILE"
 
-for f in "$CERT_OUT" "$CA_OUT"; do
-	if [ "$f" = "$CA_OUT" ] && [ "$MODE" = node ]; then
+for f in "$CERT_OUT" "$CA_OUT" "$PROFILE_OUT"; do
+	if [ "$f" != "$CERT_OUT" ] && [ "$MODE" = node ]; then
 		continue
 	fi
 
@@ -369,6 +435,24 @@ else
 	CA_OUT=
 fi
 
+if [ "$MODE" = client ]; then
+	{
+		echo "# Profile of $ID, made by $PROG. Paths are relative to this folder."
+		echo "cert = $NAME.crt"
+		echo "key = $NAME.key"
+
+		if [ -n "$CA_OUT" ]; then
+			echo "ca = server-ca.crt"
+		fi
+
+		if [ "$NODE_SET" -eq 1 ]; then
+			echo "host = $NODE_HOST"
+			echo "port = $NODE_PORT"
+		fi
+	} > "$PROFILE_OUT" || die "could not write $PROFILE_OUT"
+	chmod 644 "$PROFILE_OUT"
+fi
+
 echo "certificate: $CERT_OUT"
 echo "identity:    $ID"
 echo "expires:     $(openssl x509 -in "$CERT_OUT" -noout -enddate | sed 's/^notAfter=//')"
@@ -379,11 +463,41 @@ fi
 
 if [ "$GENERATE" -eq 1 ]; then
 	echo "key:         $KEY_OUT"
+fi
+
+if [ "$MODE" = client ]; then
+	echo "profile:     $PROFILE_OUT"
+fi
+
+if [ "$GENERATE" -eq 1 ] && [ "$PROFILE_SET" -eq 0 ]; then
 	echo "$PROG: warning: the key of the service is now on this host: move it to the service and delete it here" >&2
 fi
 
 if [ "$MODE" = node ]; then
 	echo "Set tls_cert to the certificate and tls_key to the key on the node $ADDR."
+	exit 0
+fi
+
+if [ "$GENERATE" -eq 0 ]; then
+	echo "The profile expects the key of the service as $NAME.key in the same folder."
+fi
+
+cat <<EOF
+
+Next, give the identity access: the certificate gives none. As an admin:
+  rr_acl create-principal --grant=TOPIC:ACTIONS $ID
+For the first admin of a cluster, set admin_principal = $ID
+in [security] of rr.conf on every node, then run rr_ctl reload.
+EOF
+
+if [ "$PROFILE_SET" -eq 1 ]; then
+	echo "Then: rr_topic list-topics --profile=$PROFILE"
 else
-	echo "Grant the identity access with an ACL rule: the certificate gives none."
+	echo "Then copy the folder to the service host as ~/.config/ratchet/profiles/NAME" \
+		"and use --profile=NAME."
+fi
+
+if [ "$NODE_SET" -eq 0 ]; then
+	echo "The profile names no node: the tools call 127.0.0.1:7443 unless the profile" \
+		"sets host and port, or --host and --port are given."
 fi

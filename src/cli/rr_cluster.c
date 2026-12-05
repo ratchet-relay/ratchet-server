@@ -125,7 +125,10 @@ void cluster_usage(FILE *to)
 	    "  -A, --ca=FILE          CA that signed the server certificates, PEM (required)\n"
 	    "  -s, --server-id=ID     SPIFFE ID the server must present (default: check the chain "
 	    "only)\n"
-	    "  -t, --timeout=SECONDS  limit for connect, read and write (default 10)\n",
+	    "  -t, --timeout=SECONDS  limit for connect, read and write (default 10)\n"
+	    "  --profile=NAME         read the options left out from a profile (default: RR_PROFILE,\n"
+	    "                         else \"default\" when it exists and no --cert, --key or --ca\n"
+	    "                         is given), ~/.config/ratchet/profiles/NAME/profile.conf\n",
 	    to);
 }
 
@@ -867,6 +870,12 @@ int main(int argc, char **argv)
 			cluster_usage(stderr);
 			return CLI_EXIT_USAGE;
 		}
+	}
+
+	code = cli_conn_opts_resolve("rr_cluster", &conn);
+
+	if (code != CLI_EXIT_OK) {
+		return code;
 	}
 
 	if (argc - optind != 0) {

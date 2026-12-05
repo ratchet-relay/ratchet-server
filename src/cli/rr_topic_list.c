@@ -47,7 +47,7 @@ static void usage_list(FILE *to)
 	} else {
 		fputs("Connection options:\n"
 		      "  --host HOST --port PORT --cert FILE --key FILE --ca FILE\n"
-		      "  --server-id ID --timeout SECONDS\n",
+		      "  --server-id ID --timeout SECONDS --profile=NAME\n",
 		      to);
 	}
 }
@@ -65,7 +65,7 @@ static void usage_show(FILE *to)
 	} else {
 		fputs("Connection options:\n"
 		      "  --host HOST --port PORT --cert FILE --key FILE --ca FILE\n"
-		      "  --server-id ID --timeout SECONDS\n",
+		      "  --server-id ID --timeout SECONDS --profile=NAME\n",
 		      to);
 	}
 }

@@ -128,7 +128,7 @@ Edit `rr.conf`. Every setting has a comment above it. The ones you will usually 
 
 | Section | Setting | Why |
 |---------|---------|-----|
-| `[bootstrap]` | `admin_principal` | SPIFFE ID of the client that may create topics and set ACLs. Empty means nobody. |
+| `[security]` | `admin_principal` | SPIFFE ID of the client that may create topics and set ACLs. Empty means nobody. |
 | `[server]` | `listen_addr`, `listen_port` | Where the mTLS listener binds (default `0.0.0.0:7443`). |
 | `[server]` | `client_listener` | `true` serves clients on the listener. `false` carries node links only. |
 | `[logging]` | `level`, `format` | The sample sets `trace`. Use `info` or `json` . |
@@ -136,9 +136,9 @@ Edit `rr.conf`. Every setting has a comment above it. The ones you will usually 
 
 A relative path in `rr.conf` resolves against the data directory, not the config folder.
 
-Client certificates: issue them from `etc/tls/ca/clients-ca.key`. The client identity is the SPIFFE
-URI SAN of its certificate. Do not use a certificate with the node prefix (`peer_id_prefix`): that
-name is reserved for nodes.
+Client certificates: make them with `rr_certgen`, which signs with `etc/tls/ca/clients-ca.key` (see
+[Local development](#local-development)). The client identity is the SPIFFE URI SAN of its
+certificate. The path `/node/` is reserved for node certificates.
 
 ### 3. Run
 
@@ -184,10 +184,111 @@ Each node needs its own `rr.conf`, data directory and certificate.
 3. Give each node a certificate from the node CA whose URI SAN is its address:
    `spiffe://example.org/node/node2.example.com:7443`. All nodes must trust the same `peer_tls_ca`.
    `cmake --install` makes one, for `-DRR_KEYS_NODE_HOST` and `-DRR_KEYS_NODE_PORT`
-   (default `localhost:7443`). Make the others with `rr_certgen node --host HOST --port PORT
-   --domain DOMAIN`.
+   (default `localhost:7443`). Make the others with `rr_certgen node --host=HOST --port=PORT
+   --domain=DOMAIN`.
 4. Start all nodes. They elect a leader. A write (publish) sent to a follower gets `REDIRECT` to the leader.
 
 To add a node to a running group, set `non_voting = true` on it. The leader adds it and promotes it
 later. A node that joins after the leader deleted old log files cannot catch up yet: the joiner
 snapshot is not built.
+
+## Local development
+
+One node on your machine, and client profiles so that the tools need no connection flags.
+
+### 1. Install to a folder of your own
+
+Add the macOS options from [Build](#macos) on a Mac.
+
+```sh
+cmake -B build -DCMAKE_INSTALL_PREFIX="$HOME/ratchet-dev"
+cmake --build build -j
+cmake --install build
+export PATH="$HOME/ratchet-dev/bin:$PATH"
+cp "$HOME/ratchet-dev/etc/rr.conf.example" "$HOME/ratchet-dev/etc/rr.conf"
+```
+
+In `$HOME/ratchet-dev/etc/rr.conf`, set your admin identity in `[security]`, and listen on this
+machine only in `[server]`. Port 7443 must be free.
+
+```ini
+admin_principal = spiffe://example.org/rr/admin
+listen_addr = 127.0.0.1
+```
+
+### 2. Make your admin profile
+
+```sh
+rr_certgen --spiffe-id=spiffe://example.org/rr/admin --generate-key --profile=default \
+	--node=localhost:7443
+```
+
+`rr_certgen` signs with the client CA that the install made. It writes the certificate, the key, the
+server CA and `profile.conf` to `~/.config/ratchet/profiles/default/` (under `$XDG_CONFIG_HOME`
+when it is set), and prints the next steps.
+
+### 3. Start the node and give the admin its rights
+
+```sh
+rr_ctl start
+rr_acl create-principal --grant='*:all' spiffe://example.org/rr/admin
+```
+
+`admin_principal` counts only while no ACL rule exists, so the first rule gives the admin all
+rights. `admin_principal` gives no publish or consume: without that rule, the admin can create a
+topic but not publish to it.
+
+### 4. Use it
+
+```sh
+rr_topic create-topic orders
+rr_publish --id=0123456789abcdef0123456789abcdef --value=hello orders
+rr_topic sample-topic orders
+```
+
+### 5. Add an application identity
+
+An application gets its own certificate and only the rights it needs:
+
+```sh
+rr_certgen --spiffe-id=spiffe://example.org/app/orders --generate-key --profile=orders \
+	--node=localhost:7443
+rr_acl create-principal --grant=orders:publish,consume spiffe://example.org/app/orders
+rr_publish --profile=orders --id=11111111111111111111111111111111 --value=from-app orders
+RR_PROFILE=orders rr_topic list-topics
+```
+
+### 6. Stop, or start from nothing
+
+```sh
+rr_ctl stop
+rm -rf "$HOME/ratchet-dev/var/data"   # every topic, message and ACL rule
+rr_ctl start                          # then run step 3 again
+```
+
+### Profiles
+
+A profile is a folder `~/.config/ratchet/profiles/NAME/` with a `profile.conf`:
+
+```ini
+cert = admin.crt
+key = admin.key
+ca = server-ca.crt
+host = localhost
+port = 7443
+```
+
+The keys are `host`, `port`, `cert`, `key`, `ca`, `server_id` and `timeout` (seconds). A relative
+path starts at the profile folder, so the folder can be moved. A tool takes the profile named by
+`--profile=NAME`, else by `RR_PROFILE`, else the profile `default` when it exists and no `--cert`,
+`--key` or `--ca` is given. A flag on the command line beats the profile.
+
+For a service on another host, the admin runs `rr_certgen` with `--out-dir=DIR` instead of
+`--profile`, and copies the folder to the service as `~/.config/ratchet/profiles/NAME/`. Without
+`--generate-key`, `rr_certgen` prints the command with which the service makes its own key, so the
+key never leaves the service.
+
+A certificate lasts 365 days by default (`--days=N`, 1 to 3650). To renew it, run the same
+`rr_certgen` command again with `--force`. A node that refuses a certificate, because it trusts
+another client CA or the certificate expired, closes the connection: the tool reports `connection
+failed or closed` and prints a hint with the command that shows the end date of the certificate.

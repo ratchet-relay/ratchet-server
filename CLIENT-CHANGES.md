@@ -36,7 +36,7 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
-### 2026-12-05 · Server behavior: writes refused during a leader transfer (bug B19)
+### 2026-12-05 · 07165a4 · Server behavior: writes refused during a leader transfer (bug B19)
 
 - While a leader transfer runs, the leader refuses new writes for at most one election timeout.
   A single publish, a `COMMIT`, a `PREPARE` and a `COMMIT` or `ROLLBACK` of a prepared

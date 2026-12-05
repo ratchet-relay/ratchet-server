@@ -68,7 +68,7 @@ void pb_usage(FILE *to, const char *cmd)
 	} else {
 		fputs("Connection options:\n"
 		      "  --host HOST --port PORT --cert FILE --key FILE --ca FILE\n"
-		      "  --server-id ID --timeout SECONDS\n",
+		      "  --server-id ID --timeout SECONDS --profile=NAME\n",
 		      to);
 	}
 }

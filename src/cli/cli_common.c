@@ -1,6 +1,8 @@
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "cli_common.h"
+#include "cli_profile.h"
 
 void cli_conn_opts_init(cli_conn_opts_t *o)
 {
@@ -10,7 +12,10 @@ void cli_conn_opts_init(cli_conn_opts_t *o)
 	o->key = NULL;
 	o->ca = NULL;
 	o->server_id = NULL;
+	o->profile = NULL;
 	o->timeout_ms = 0;
+	o->given = 0;
+	o->resolved = false;
 }
 
 int cli_conn_opts_take(cli_conn_opts_t *o, int code, const char *arg)
@@ -20,6 +25,7 @@ int cli_conn_opts_take(cli_conn_opts_t *o, int code, const char *arg)
 	switch (code) {
 		case CLI_OPT_HOST:
 			o->host = arg;
+			o->given |= CLI_FIELD_HOST;
 			return 1;
 		case CLI_OPT_PORT:
 			if (cli_parse_u64(arg, &v) != 0 || v == 0 || v > UINT16_MAX) {
@@ -27,18 +33,30 @@ int cli_conn_opts_take(cli_conn_opts_t *o, int code, const char *arg)
 			}
 
 			o->port = (uint16_t) v;
+			o->given |= CLI_FIELD_PORT;
 			return 1;
 		case CLI_OPT_CERT:
 			o->cert = arg;
+			o->given |= CLI_FIELD_CERT;
 			return 1;
 		case CLI_OPT_KEY:
 			o->key = arg;
+			o->given |= CLI_FIELD_KEY;
 			return 1;
 		case CLI_OPT_CA:
 			o->ca = arg;
+			o->given |= CLI_FIELD_CA;
 			return 1;
 		case CLI_OPT_SERVER_ID:
 			o->server_id = arg;
+			o->given |= CLI_FIELD_SERVER_ID;
+			return 1;
+		case CLI_OPT_PROFILE:
+			if (!cli_profile_name_valid(arg)) {
+				return -1;
+			}
+
+			o->profile = arg;
 			return 1;
 		case CLI_OPT_TIMEOUT:
 			if (cli_parse_u64(arg, &v) != 0 || v == 0 || v > UINT32_MAX / 1000u) {
@@ -46,6 +64,7 @@ int cli_conn_opts_take(cli_conn_opts_t *o, int code, const char *arg)
 			}
 
 			o->timeout_ms = (uint32_t) (v * 1000u);
+			o->given |= CLI_FIELD_TIMEOUT;
 			return 1;
 		default:
 			return 0;
@@ -65,24 +84,146 @@ const char *cli_option_name(const struct option *opts, int code)
 
 void cli_conn_opts_usage(void)
 {
-	fputs("Connection options:\n"
-	      "  --host HOST        node to call (default 127.0.0.1)\n"
-	      "  --port PORT        client port of the node (default 7443)\n"
-	      "  --cert FILE        client certificate, PEM (required)\n"
-	      "  --key FILE         key of the client certificate, PEM (required)\n"
-	      "  --ca FILE          CA that signed the server certificates, PEM (required)\n"
-	      "  --server-id ID     SPIFFE ID the server must present (default: check the chain only)\n"
-	      "  --timeout SECONDS  limit for connect, read and write (default 10)\n",
-	      stderr);
+	fputs(
+	    "Connection options:\n"
+	    "  --host HOST        node to call (default 127.0.0.1)\n"
+	    "  --port PORT        client port of the node (default 7443)\n"
+	    "  --cert FILE        client certificate, PEM (required)\n"
+	    "  --key FILE         key of the client certificate, PEM (required)\n"
+	    "  --ca FILE          CA that signed the server certificates, PEM (required)\n"
+	    "  --server-id ID     SPIFFE ID the server must present (default: check the chain only)\n"
+	    "  --timeout SECONDS  limit for connect, read and write (default 10)\n"
+	    "  --profile=NAME     read the options left out from a profile (default: RR_PROFILE,\n"
+	    "                     else \"default\" when it exists and no --cert, --key or --ca is\n"
+	    "                     given); a profile is ~/.config/ratchet/profiles/NAME/profile.conf\n",
+	    stderr);
 }
 
-int cli_connect(const char *prog, const cli_conn_opts_t *o, rrc_conn_t **out)
+static void apply(cli_conn_opts_t *o, const cli_profile_t *p)
+{
+	uint8_t take = (uint8_t) (p->fields & ~o->given);
+
+	if ((take & CLI_FIELD_HOST) != 0) {
+		o->host = p->host;
+	}
+
+	if ((take & CLI_FIELD_PORT) != 0) {
+		o->port = p->port;
+	}
+
+	if ((take & CLI_FIELD_CERT) != 0) {
+		o->cert = p->cert;
+	}
+
+	if ((take & CLI_FIELD_KEY) != 0) {
+		o->key = p->key;
+	}
+
+	if ((take & CLI_FIELD_CA) != 0) {
+		o->ca = p->ca;
+	}
+
+	if ((take & CLI_FIELD_SERVER_ID) != 0) {
+		o->server_id = p->server_id;
+	}
+
+	if ((take & CLI_FIELD_TIMEOUT) != 0) {
+		o->timeout_ms = p->timeout_ms;
+	}
+}
+
+int cli_conn_opts_resolve(const char *prog, cli_conn_opts_t *o)
+{
+	static cli_profile_t profile;
+	const char *name = o->profile;
+	const char *from = "--profile";
+	bool found = false;
+
+	if (o->resolved) {
+		return CLI_EXIT_OK;
+	}
+
+	o->resolved = true;
+
+	if (name == NULL) {
+		name = getenv("RR_PROFILE");
+		from = "RR_PROFILE";
+	}
+
+	if (name != NULL && name[0] == '\0') {
+		name = NULL;
+	}
+
+	if (name == NULL) {
+		if ((o->given & (CLI_FIELD_CERT | CLI_FIELD_KEY | CLI_FIELD_CA)) != 0) {
+			return CLI_EXIT_OK;
+		}
+
+		name = CLI_PROFILE_DEFAULT;
+		from = NULL;
+	}
+
+	if (!cli_profile_name_valid(name)) {
+		fprintf(stderr,
+		        "%s: not a profile name: 1 to %u letters, digits . _ -, starting with a letter or "
+		        "a digit (%s = %s)\n",
+		        prog, (unsigned) CLI_PROFILE_NAME_MAX, from, name);
+		return CLI_EXIT_USAGE;
+	}
+
+	if (from == NULL && cli_profile_dir(name, profile.path, sizeof(profile.path)) != 0) {
+		return CLI_EXIT_OK;
+	}
+
+	if (cli_profile_load(prog, name, &profile, &found) != 0) {
+		return CLI_EXIT_FAIL;
+	}
+
+	if (!found && from != NULL) {
+		fprintf(stderr, "%s: profile %s not found: %s does not exist (%s = %s)\n", prog, name,
+		        profile.path, from, name);
+		return CLI_EXIT_USAGE;
+	}
+
+	if (found) {
+		apply(o, &profile);
+	}
+
+	return CLI_EXIT_OK;
+}
+
+/* TLS 1.3: a node that refuses the client certificate closes the link after the handshake. */
+static void connect_hint(const char *prog, const cli_conn_opts_t *o, rrc_status_t st)
+{
+	if (st == RRC_ERR_TLS) {
+		fprintf(stderr,
+		        "%s: hint: the CA file %s must hold the CA that signed the node certificates,\n"
+		        "  and the key %s must belong to the certificate %s\n",
+		        prog, o->ca, o->key, o->cert);
+	} else if (st == RRC_ERR_IO) {
+		fprintf(stderr,
+		        "%s: hint: is a node listening on %s:%u? If one is, it refused the certificate:\n"
+		        "  the node trusts another client CA (tls_ca in its rr.conf), or the certificate\n"
+		        "  expired (openssl x509 -noout -enddate -in %s)\n",
+		        prog, o->host, (unsigned) o->port, o->cert);
+	}
+}
+
+int cli_connect(const char *prog, const cli_conn_opts_t *in, rrc_conn_t **out)
 {
 	rrc_options_t opts = {0};
 	rrc_status_t st;
+	cli_conn_opts_t resolved = *in;
+	const cli_conn_opts_t *o = &resolved;
+	int rc = cli_conn_opts_resolve(prog, &resolved);
+
+	if (rc != CLI_EXIT_OK) {
+		return rc;
+	}
 
 	if (o->cert == NULL || o->key == NULL || o->ca == NULL) {
-		fprintf(stderr, "%s: --cert, --key and --ca are required\n", prog);
+		fprintf(stderr, "%s: --cert, --key and --ca are required, or a profile (--profile=NAME)\n",
+		        prog);
 		return CLI_EXIT_USAGE;
 	}
 
@@ -98,6 +239,7 @@ int cli_connect(const char *prog, const cli_conn_opts_t *o, rrc_conn_t **out)
 	if (st != RRC_OK) {
 		fprintf(stderr, "%s: cannot connect to %s:%u: %s\n", prog, o->host, (unsigned) o->port,
 		        rrc_strerror(st));
+		connect_hint(prog, o, st);
 		return CLI_EXIT_FAIL;
 	}
 

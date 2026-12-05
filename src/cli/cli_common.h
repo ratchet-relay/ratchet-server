@@ -2,6 +2,7 @@
 #define RR_CLI_COMMON_H
 
 #include <getopt.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "ratchet/client/rr_client.h"
@@ -22,6 +23,7 @@ enum {
 	CLI_OPT_SERVER_ID,
 	CLI_OPT_TIMEOUT,
 	CLI_OPT_VERSION,
+	CLI_OPT_PROFILE,
 	CLI_OPT_FIRST_FREE
 };
 
@@ -40,6 +42,7 @@ enum {
 	    {"ca", required_argument, NULL, CLI_OPT_CA},                                               \
 	    {"server-id", required_argument, NULL, CLI_OPT_SERVER_ID},                                 \
 	    {"version", no_argument, NULL, CLI_OPT_VERSION},                                           \
+	    {"profile", required_argument, NULL, CLI_OPT_PROFILE},                                     \
 	{                                                                                              \
 		"timeout", required_argument, NULL, CLI_OPT_TIMEOUT                                        \
 	}
@@ -51,7 +54,10 @@ typedef struct cli_conn_opts {
 	const char *key;
 	const char *ca;
 	const char *server_id;
+	const char *profile; /* from --profile, NULL when not given */
 	uint32_t timeout_ms;
+	uint8_t given; /* CLI_FIELD_* bits of the options on the command line */
+	bool resolved; /* the profile was applied */
 } cli_conn_opts_t;
 
 void cli_conn_opts_init(cli_conn_opts_t *o);
@@ -83,8 +89,18 @@ const char *cli_option_name(const struct option *opts, int code);
 /* The help text of the common options, for the usage message of a tool. */
 void cli_conn_opts_usage(void);
 
-/* Connect. Prints the reason to stderr on failure. Returns a CLI_EXIT_* code. */
-int cli_connect(const char *prog, const cli_conn_opts_t *o, rrc_conn_t **out);
+/*
+ * Fill the options that the command line left out from a profile: --profile, else RR_PROFILE, else
+ * the profile "default" when it exists and no --cert, --key or --ca was given. A named profile
+ * that does not exist is an error. Runs once: later calls return CLI_EXIT_OK. The strings stay
+ * valid to the end of the process; one profile is read per process. Returns a CLI_EXIT_* code.
+ * A tool that reads the options before cli_connect, or copies them and changes one, calls it
+ * first.
+ */
+int cli_conn_opts_resolve(const char *prog, cli_conn_opts_t *o);
+
+/* Connect with the profile applied. Prints why it failed to stderr. Returns a CLI_EXIT_* code. */
+int cli_connect(const char *prog, const cli_conn_opts_t *in, rrc_conn_t **out);
 
 /* Print the failure of a request to stderr and return CLI_EXIT_FAIL. */
 int cli_report(const char *prog, const rrc_conn_t *c, rrc_status_t st);

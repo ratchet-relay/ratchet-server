@@ -21,7 +21,8 @@ find_program(RR_TEST_OPENSSL openssl)
 if(RR_TEST_BASH AND RR_TEST_OPENSSL)
 	add_test(NAME rr_certgen
 		COMMAND ${RR_TEST_BASH} ${PROJECT_SOURCE_DIR}/tools/test_rr_certgen.sh
-			${PROJECT_BINARY_DIR}/tools/rr_certgen ${CMAKE_CURRENT_BINARY_DIR}/testdata/certgen)
+			${PROJECT_BINARY_DIR}/tools/rr_certgen ${CMAKE_CURRENT_BINARY_DIR}/testdata/certgen
+			$<TARGET_FILE:rr_topic>)
 endif()
 
 add_executable(fake_rrd fake_rrd.c)
