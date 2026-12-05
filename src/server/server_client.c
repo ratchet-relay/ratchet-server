@@ -52,7 +52,7 @@ static bool redirect_frame(rr_server_group_t *g, uint32_t request_id, rr_net_cli
 	rr_net_redirect_t r = {0};
 	size_t len = 0;
 
-	if (m->port == 0 || strlen(m->host) > RR_NET_REDIRECT_HOST_MAX) {
+	if (m->port == 0 || strlen(m->host) > RR_NET_HOST_MAX) {
 		return false;
 	}
 
@@ -115,7 +115,7 @@ bool rr_srvcl_consumer_redirect(rr_server_group_t *g, uint32_t request_id,
 		uint32_t reasons = 0;
 
 		if (members[i].id != leader && members[i].port != 0 &&
-		    strlen(members[i].host) <= RR_NET_REDIRECT_HOST_MAX &&
+		    strlen(members[i].host) <= RR_NET_HOST_MAX &&
 		    rr_server_node_health(g->srv, members[i].id, &state, &reasons) != 0 &&
 		    state != RR_NET_HEALTH_STATE_UNHEALTHY) {
 			pick[found++] = i;

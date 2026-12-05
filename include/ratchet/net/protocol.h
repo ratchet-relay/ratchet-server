@@ -195,7 +195,7 @@
  *                    bit 0 voting, bit 1 leader, bit 2 the node that answered, bit 3 read-only), state (1: the HEALTH_OK
  *                    states, or 255 when this node has no recent report), port (2), reasons (4),
  *                    report age in ms (4, 0xFFFFFFFF when there is no report), host length (1), host
- *                    (at most 63 bytes). The row of the answering node is its live state with age 0.
+ *                    (at most RR_NET_HOST_MAX bytes). The row of the answering node is its live state with age 0.
  *   SAMPLE:          request id (4), flags (2, zero), name length (2), byte budget (4, 0 for the
  *                    server default), topic name. It needs consume on the topic. A follower serves
  *                    it. It changes no state.
@@ -204,7 +204,7 @@
  *                    commit time (8), value size (4), then one record (zero deltas). With
  *                    VALUE_OMITTED the record has an empty value and value size is the real size.
  *   MEMBER_ADD:      request id (4), port (2), flags (1: bit 0 read-only), host length (1), host (1
- *                    to 63 bytes of letters, digits and . - : _, an IPv6 address without brackets).
+ *                    to RR_NET_HOST_MAX bytes of letters, digits and . - : _, an IPv6 address without brackets).
  *                    The leader derives the node id from the address (rr_crypto_node_id). It needs
  *                    admin on "*" and goes to the leader: another node answers REDIRECT. The node is
  *                    added without a vote. The leader promotes it by itself once it has caught up,
@@ -260,7 +260,7 @@
 #define RR_NET_SERVER_HELLO_BYTES 36u
 #define RR_NET_ERROR_BYTES 8u
 #define RR_NET_REDIRECT_FIXED 15u
-#define RR_NET_REDIRECT_HOST_MAX 64u
+#define RR_NET_HOST_MAX 253u /* a node host in any frame: the DNS limit, as RR_NODE_HOST_MAX */
 #define RR_NET_TOPIC_CREATE_FIXED 40u
 #define RR_NET_TOPIC_CREATE_OK_BYTES 16u
 
@@ -298,7 +298,6 @@
 #define RR_NET_NODE_LIST_BYTES 4u
 #define RR_NET_NODE_LIST_OK_FIXED 8u
 #define RR_NET_NODE_ROW_FIXED 17u
-#define RR_NET_NODE_HOST_MAX 63u
 #define RR_NET_NODES_MAX 16u
 #define RR_NET_SAMPLE_FIXED 12u
 #define RR_NET_SAMPLE_OK_FIXED 8u
@@ -309,7 +308,6 @@
 #define RR_NET_SETTING_SET_BYTES 14u
 #define RR_NET_SETTING_OK_BYTES 5u
 #define RR_NET_SETTING_OK_RESTART 1u
-#define RR_NET_MEMBER_HOST_MAX 63u
 
 /*
  * FOUND frames. The tool sends them to every named node. The node limit equals the largest group
@@ -354,7 +352,7 @@
 #define RR_NET_SAMPLE_VALUE_OMITTED 1u
 #define RR_NET_NODE_LIST_OK_MAX \
 	(RR_NET_NODE_LIST_OK_FIXED + 1u + RR_NET_SETTINGS_COUNT * RR_NET_SETTING_ENTRY_BYTES +          \
-	 RR_NET_NODES_MAX * (RR_NET_NODE_ROW_FIXED + RR_NET_NODE_HOST_MAX))
+	 RR_NET_NODES_MAX * (RR_NET_NODE_ROW_FIXED + RR_NET_HOST_MAX))
 
 /* Flag bits of a NODE_LIST_OK row, its state for no report, and its age for no report. */
 #define RR_NET_NODE_VOTING 1u

@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "ratchet/core/limits.h"
 #include "ratchet/core/status.h"
 #include "ratchet/core/topic_name.h"
 #include "ratchet/format/acl.h"
@@ -54,7 +55,6 @@ typedef struct rr_meta_topic {
 } rr_meta_topic_t;
 
 #define RR_META_MEMBERS_MAX 16u
-#define RR_META_HOST_MAX 64u
 
 /* A node of the group as of the applied index. This node has port 0 and no host. */
 typedef struct rr_meta_member {
@@ -62,7 +62,7 @@ typedef struct rr_meta_member {
 	uint8_t voting;
 	uint8_t read_only; /* never set with voting */
 	uint16_t port;
-	char host[RR_META_HOST_MAX];
+	char host[RR_NODE_HOST_MAX + 1];
 } rr_meta_member_t;
 
 /* A prepared transaction as of applied_index. The PREPARE payload stays in the log. */

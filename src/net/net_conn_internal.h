@@ -49,7 +49,7 @@ rr_status_t rr_net_tls_check_chain(const rr_net_tls_t *t, const SSL *ssl, rr_net
 
 /*
  * The node address in a certificate (see net/node_address.h). RR_ERR_NOT_FOUND when it has none,
- * RR_ERR_INVALID when it has more than one. host has RR_NODE_ADDRESS_HOST_MAX + 1 bytes.
+ * RR_ERR_INVALID when it has more than one. host has RR_NODE_HOST_MAX + 1 bytes.
  */
 rr_status_t rr_net_x509_node_address(X509 *cert, char *host, uint16_t *port);
 
@@ -59,7 +59,7 @@ typedef struct rr_net_conn {
 	SSL *ssl;
 	int32_t peer_id;
 	bool peer_fresh; /* the peer said in its HELLO that it has applied nothing */
-	char peer_host[RR_NODE_ADDRESS_HOST_MAX + 1]; /* the node address in the peer certificate */
+	char peer_host[RR_NODE_HOST_MAX + 1]; /* the node address in the peer certificate */
 	uint16_t peer_port;
 } rr_net_conn_t;
 

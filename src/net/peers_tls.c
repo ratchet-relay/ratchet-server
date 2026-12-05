@@ -105,7 +105,7 @@ rr_status_t rr_net_peers_reload_tls(rr_net_peers_t *p, const char *cert, const c
 		return st;
 	}
 
-	char host[RR_NODE_ADDRESS_HOST_MAX + 1] = "";
+	char host[RR_NODE_HOST_MAX + 1] = "";
 	uint16_t port = 0;
 	rr_status_t ast = rr_net_cert_node_address(cert, host, &port);
 

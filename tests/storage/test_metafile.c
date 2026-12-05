@@ -440,6 +440,46 @@ static int test_member_limits(void)
 	return 0;
 }
 
+static int test_member_host_max(void)
+{
+	clean();
+	CHECK(rr_dir_create(DIR) == RR_OK);
+
+	rr_meta_t m;
+	rr_meta_t in;
+	static uint8_t buf[1024];
+	size_t len = 0;
+	const size_t host_len_at = RR_META_FIXED_BYTES_TEST + 4u + 4u + 1u;
+
+	rr_meta_init(&m, GROUP);
+	m.member_count = 1;
+	m.members[0].id = 3;
+	m.members[0].port = 7443;
+	memset(m.members[0].host, 'a', RR_NODE_HOST_MAX);
+	m.members[0].host[RR_NODE_HOST_MAX] = '\0';
+	CHECK(rr_meta_save(DIR, &m) == RR_OK);
+	CHECK(rr_meta_load(DIR, GROUP, &in) == RR_OK &&
+	      strcmp(in.members[0].host, m.members[0].host) == 0);
+	rr_meta_free(&in);
+
+	/* One host byte more, with a good CRC, is damage. */
+	CHECK(read_all(FILE_PATH, buf, sizeof(buf) - 1u, &len) == 0 &&
+	      buf[host_len_at] == RR_NODE_HOST_MAX);
+
+	const size_t host_end = host_len_at + 3u + RR_NODE_HOST_MAX;
+
+	memmove(buf + host_end + 1u, buf + host_end, len - host_end);
+	buf[host_end] = 'a';
+	buf[host_len_at] = RR_NODE_HOST_MAX + 1u;
+	len++;
+	rr_put_le32(buf + len - RR_META_CRC_BYTES_TEST, rr_crc32c(buf, len - RR_META_CRC_BYTES_TEST));
+	CHECK(write_all(FILE_PATH, buf, len) == 0);
+	CHECK(rr_meta_load(DIR, GROUP, &in) == RR_ERR_CORRUPT);
+	rr_meta_free(&m);
+	clean();
+	return 0;
+}
+
 static int test_settings(void)
 {
 	clean();
@@ -875,9 +915,10 @@ int main(void)
 {
 	if (test_roundtrip() != 0 || test_invalid() != 0 || test_stale_tmp() != 0 ||
 	    test_damage() != 0 || test_active_bytes() != 0 || test_topic_id_mark() != 0 ||
-	    test_topic_def() != 0 || test_member_limits() != 0 || test_settings() != 0 ||
-	    test_prepared() != 0 || test_local_cursors() != 0 || test_leases() != 0 ||
-	    test_retention() != 0 || test_topic_exts() != 0 || test_groups() != 0) {
+	    test_topic_def() != 0 || test_member_limits() != 0 || test_member_host_max() != 0 ||
+	    test_settings() != 0 || test_prepared() != 0 || test_local_cursors() != 0 ||
+	    test_leases() != 0 || test_retention() != 0 || test_topic_exts() != 0 ||
+	    test_groups() != 0) {
 		clean();
 		return 1;
 	}

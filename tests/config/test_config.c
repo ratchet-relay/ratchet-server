@@ -779,6 +779,24 @@ static int test_admin_principal_limit(void)
 	return 0;
 }
 
+static int test_listen_addr_limit(void)
+{
+	static char text[512];
+	char host[RR_NODE_HOST_MAX + 2];
+
+	memset(host, 'h', sizeof(host) - 1u);
+	host[RR_NODE_HOST_MAX] = '\0';
+	snprintf(text, sizeof(text), "[server]\nlisten_addr = %s\n", host);
+	CHECK(load(text, "/d") == RR_OK && strlen(cfg.global.listen_addr) == RR_NODE_HOST_MAX);
+
+	host[RR_NODE_HOST_MAX] = 'h';
+	host[RR_NODE_HOST_MAX + 1u] = '\0';
+	snprintf(text, sizeof(text), "[server]\nlisten_addr = %s\n", host);
+	CHECK(expect_error(text, "value is too long: listen_addr (length = 254, at most 253 bytes)") ==
+	      0);
+	return 0;
+}
+
 static int test_memory_settings(void)
 {
 	static const char base[] =
@@ -1145,9 +1163,9 @@ int main(void)
 	    test_errors() != 0 || test_error_values() != 0 || test_validate_topic_defaults() != 0 ||
 	    test_role_zone_tags() != 0 || test_cluster() != 0 || test_extensions() != 0 ||
 	    test_client_settings() != 0 || test_admin_principal_limit() != 0 ||
-	    test_memory_settings() != 0 || test_memory_plan() != 0 || test_ext_sections() != 0 ||
-	    test_pid_file() != 0 || test_log_file() != 0 || test_reload_classes() != 0 ||
-	    test_diff() != 0) {
+	    test_listen_addr_limit() != 0 || test_memory_settings() != 0 || test_memory_plan() != 0 ||
+	    test_ext_sections() != 0 || test_pid_file() != 0 || test_log_file() != 0 ||
+	    test_reload_classes() != 0 || test_diff() != 0) {
 		return 1;
 	}
 

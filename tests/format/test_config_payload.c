@@ -73,8 +73,8 @@ static int test_encode_rejects(void)
 	snprintf(c.host, sizeof(c.host), "a\nb");
 	CHECK(rr_config_payload_encode(&c, buf, &len) == RR_ERR_INVALID);
 
-	memset(c.host, 'a', RR_CONFIG_HOST_MAX);
-	c.host[RR_CONFIG_HOST_MAX] = '\0';
+	memset(c.host, 'a', RR_NODE_HOST_MAX);
+	c.host[RR_NODE_HOST_MAX] = '\0';
 	CHECK(rr_config_payload_encode(&c, buf, &len) == RR_OK);
 
 	/* A promote or a remove has no address and no flag. */

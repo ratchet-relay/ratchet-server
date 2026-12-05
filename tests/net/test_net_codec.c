@@ -564,14 +564,14 @@ static int test_client_frames(void)
 	CHECK(rr_net_redirect_decode(b, len - 1, &r2) == RR_ERR_CORRUPT);
 	CHECK(rr_net_redirect_decode(b, len + 1, &r2) == RR_ERR_CORRUPT);
 	CHECK(rr_net_redirect_decode(b, RR_NET_REDIRECT_FIXED - 1, &r2) == RR_ERR_CORRUPT);
-	b[14] = RR_NET_REDIRECT_HOST_MAX + 1;
+	b[14] = RR_NET_HOST_MAX + 1;
 	CHECK(rr_net_redirect_decode(b, RR_NET_REDIRECT_FIXED + b[14], &r2) == RR_ERR_CORRUPT);
 	memset(r.host, 'h', sizeof(r.host) - 1);
 	r.host[sizeof(r.host) - 1] = '\0';
-	memset(r.host, 'h', RR_NET_REDIRECT_HOST_MAX);
+	memset(r.host, 'h', RR_NET_HOST_MAX);
 	CHECK(rr_net_redirect_encode(&r, b, &len) == RR_OK &&
-	      len == RR_NET_REDIRECT_FIXED + RR_NET_REDIRECT_HOST_MAX);
-	r.host[RR_NET_REDIRECT_HOST_MAX] = 'h';
+	      len == RR_NET_REDIRECT_FIXED + RR_NET_HOST_MAX);
+	r.host[RR_NET_HOST_MAX] = 'h';
 	CHECK(rr_net_redirect_encode(&r, b, &len) == RR_ERR_INVALID);
 
 	rr_net_topic_create_t t = {3,        4,          1u << 30, 1u << 20, 86400000u, RR_NET_ENC_OFF,
@@ -1681,7 +1681,7 @@ static int test_node_list_frames(void)
 	m.rows[0].flags = 16;
 	CHECK(rr_net_node_list_ok_encode(&m, b, &len) == RR_ERR_INVALID);
 	m.rows[0].flags = 0;
-	memset(m.rows[0].host, 'h', RR_NET_NODE_HOST_MAX + 1u);
+	memset(m.rows[0].host, 'h', RR_NET_HOST_MAX + 1u);
 	CHECK(rr_net_node_list_ok_encode(&m, b, &len) == RR_ERR_INVALID);
 	m.count = RR_NET_NODES_MAX + 1u;
 	CHECK(rr_net_node_list_ok_encode(&m, b, &len) == RR_ERR_INVALID);
@@ -1931,8 +1931,8 @@ static int test_found_frames(void)
 	found_list(&m, 5, RR_NET_FOUND_NODES_MAX);
 
 	for (size_t i = 0; i < m.count; i++) {
-		memset(m.nodes[i].host, 'a', RR_NET_MEMBER_HOST_MAX);
-		m.nodes[i].host[RR_NET_MEMBER_HOST_MAX] = '\0';
+		memset(m.nodes[i].host, 'a', RR_NET_HOST_MAX);
+		m.nodes[i].host[RR_NET_HOST_MAX] = '\0';
 		m.nodes[i].host[0] = (char) ('a' + i);
 	}
 
@@ -1988,7 +1988,7 @@ static int test_found_frames(void)
 	c[RR_NET_FOUND_PREPARE_FIXED + RR_NET_SETTINGS_BYTES + RR_NET_FOUND_NODE_FIXED + 3] = 0;
 	CHECK(rr_net_found_prepare_decode(c, len, &m2) == RR_ERR_CORRUPT);
 	memcpy(c, b, len);
-	c[RR_NET_FOUND_PREPARE_FIXED + RR_NET_SETTINGS_BYTES + 2] = RR_NET_MEMBER_HOST_MAX + 1u;
+	c[RR_NET_FOUND_PREPARE_FIXED + RR_NET_SETTINGS_BYTES + 2] = RR_NET_HOST_MAX + 1u;
 	CHECK(rr_net_found_prepare_decode(c, len, &m2) == RR_ERR_CORRUPT);
 
 	/* A joiner list may carry fewer voters than min_voters; the digest follows the settings. */
@@ -2031,7 +2031,7 @@ static int test_found_frames(void)
 
 static int test_member_frames(void)
 {
-	uint8_t b[RR_NET_MEMBER_ADD_FIXED + RR_NET_MEMBER_HOST_MAX + 1];
+	uint8_t b[RR_NET_MEMBER_ADD_FIXED + RR_NET_HOST_MAX + 1];
 	rr_net_member_add_t m = {.request_id = 7,
 	                         .port = 7443,
 	                         .flags = RR_NET_MEMBER_READ_ONLY,
@@ -2071,9 +2071,9 @@ static int test_member_frames(void)
 	CHECK(rr_net_member_add_decode(c, RR_NET_MEMBER_ADD_FIXED, &m2) == RR_ERR_CORRUPT);
 	memset(c, 0, sizeof(c));
 	memcpy(c, b, RR_NET_MEMBER_ADD_FIXED);
-	c[7] = RR_NET_MEMBER_HOST_MAX + 1u;
-	memset(c + RR_NET_MEMBER_ADD_FIXED, 'h', RR_NET_MEMBER_HOST_MAX + 1u);
-	CHECK(rr_net_member_add_decode(c, RR_NET_MEMBER_ADD_FIXED + RR_NET_MEMBER_HOST_MAX + 1u, &m2) ==
+	c[7] = RR_NET_HOST_MAX + 1u;
+	memset(c + RR_NET_MEMBER_ADD_FIXED, 'h', RR_NET_HOST_MAX + 1u);
+	CHECK(rr_net_member_add_decode(c, RR_NET_MEMBER_ADD_FIXED + RR_NET_HOST_MAX + 1u, &m2) ==
 	      RR_ERR_CORRUPT);
 
 	m.flags = 2;
@@ -2090,12 +2090,12 @@ static int test_member_frames(void)
 	CHECK(rr_net_member_add_encode(&m, b, &len) == RR_ERR_INVALID);
 	snprintf(m.host, sizeof(m.host), "::1");
 	CHECK(rr_net_member_add_encode(&m, b, &len) == RR_OK);
-	memset(m.host, 'a', RR_NET_MEMBER_HOST_MAX);
-	m.host[RR_NET_MEMBER_HOST_MAX] = '\0';
+	memset(m.host, 'a', RR_NET_HOST_MAX);
+	m.host[RR_NET_HOST_MAX] = '\0';
 	CHECK(rr_net_member_add_encode(&m, b, &len) == RR_OK &&
-	      len == RR_NET_MEMBER_ADD_FIXED + RR_NET_MEMBER_HOST_MAX);
+	      len == RR_NET_MEMBER_ADD_FIXED + RR_NET_HOST_MAX);
 
-	uint8_t d[RR_NET_MEMBER_CHANGE_FIXED + RR_NET_MEMBER_HOST_MAX + 1];
+	uint8_t d[RR_NET_MEMBER_CHANGE_FIXED + RR_NET_HOST_MAX + 1];
 	rr_net_member_change_t ch = {.request_id = 9, .port = 7444, .host = "node5.example.org"};
 	rr_net_member_change_t ch2;
 	size_t dlen = 0;

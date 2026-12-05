@@ -224,7 +224,7 @@ rr_status_t rr_consensus_member_add(rr_consensus_t *c, int32_t id, const char *h
 	ch.port = port;
 	ch.read_only = read_only;
 
-	if (host == NULL || strlen(host) > RR_CONFIG_HOST_MAX) {
+	if (host == NULL || strlen(host) > RR_NODE_HOST_MAX) {
 		return RR_ERR_INVALID;
 	}
 

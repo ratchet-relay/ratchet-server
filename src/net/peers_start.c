@@ -29,7 +29,7 @@ static rr_status_t validate(const rr_net_peers_config_t *cfg)
 		const rr_net_peer_t *a = &cfg->peers[i];
 
 		if (a->id <= 0 || a->id == cfg->node_id || a->host == NULL || a->host[0] == '\0' ||
-		    strlen(a->host) >= RR_NET_HOST_MAX || a->port == 0) {
+		    strlen(a->host) > RR_NODE_HOST_MAX || a->port == 0) {
 			return RR_ERR_INVALID;
 		}
 

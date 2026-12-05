@@ -14,7 +14,7 @@ static int valid(const rr_config_change_t *c)
 	size_t host_len = strnlen(c->host, sizeof(c->host));
 
 	if (c->node_id <= 0 || c->op < RR_CONFIG_ADD_NONVOTING || c->op > RR_CONFIG_REMOVE ||
-	    host_len > RR_CONFIG_HOST_MAX) {
+	    host_len > RR_NODE_HOST_MAX) {
 		return 0;
 	}
 
@@ -67,8 +67,8 @@ rr_status_t rr_config_payload_decode(const uint8_t *in, size_t len, rr_config_ch
 	size_t host_len = in[10];
 	uint32_t id = rr_get_le32(in + 4);
 
-	if (len != RR_CONFIG_PAYLOAD_FIXED_BYTES + host_len || host_len > RR_CONFIG_HOST_MAX ||
-	    id == 0 || id > (uint32_t) INT32_MAX) {
+	if (len != RR_CONFIG_PAYLOAD_FIXED_BYTES + host_len || host_len > RR_NODE_HOST_MAX || id == 0 ||
+	    id > (uint32_t) INT32_MAX) {
 		return RR_ERR_CORRUPT;
 	}
 

@@ -57,7 +57,7 @@ static rr_net_link_t *free_slot(rr_net_peers_t *p)
 rr_status_t rr_net_peers_add(rr_net_peers_t *p, const rr_net_peer_t *peer)
 {
 	if (peer->id <= 0 || peer->id == p->node_id || peer->host == NULL || peer->host[0] == '\0' ||
-	    strlen(peer->host) >= RR_NET_HOST_MAX || peer->port == 0) {
+	    strlen(peer->host) > RR_NODE_HOST_MAX || peer->port == 0) {
 		return RR_ERR_INVALID;
 	}
 

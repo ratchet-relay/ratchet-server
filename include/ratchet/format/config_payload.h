@@ -18,11 +18,10 @@
 
 #define RR_CONFIG_PAYLOAD_VERSION 1u
 #define RR_CONFIG_PAYLOAD_FIXED_BYTES 19u
-#define RR_CONFIG_HOST_MAX RR_NODE_HOST_MAX
 
 /* A read-only node stays non-voting until a promote. Add only. */
 #define RR_CONFIG_FLAG_READ_ONLY 1u
-#define RR_CONFIG_PAYLOAD_MAX_BYTES (RR_CONFIG_PAYLOAD_FIXED_BYTES + RR_CONFIG_HOST_MAX)
+#define RR_CONFIG_PAYLOAD_MAX_BYTES (RR_CONFIG_PAYLOAD_FIXED_BYTES + RR_NODE_HOST_MAX)
 
 typedef enum rr_config_op {
 	RR_CONFIG_ADD_NONVOTING = 1,
@@ -32,10 +31,10 @@ typedef enum rr_config_op {
 
 typedef struct rr_config_change {
 	rr_config_op_t op;
-	int32_t node_id;                   /* 1 to INT32_MAX */
-	uint16_t port;                     /* add only */
-	char host[RR_CONFIG_HOST_MAX + 1]; /* add only: letters, digits and . - : [ ] _ */
-	bool read_only;                    /* add only: RR_CONFIG_FLAG_READ_ONLY */
+	int32_t node_id;                 /* 1 to INT32_MAX */
+	uint16_t port;                   /* add only */
+	char host[RR_NODE_HOST_MAX + 1]; /* add only: letters, digits and . - : [ ] _ */
+	bool read_only;                  /* add only: RR_CONFIG_FLAG_READ_ONLY */
 	uint64_t follows; /* log index of the member list of another group it follows, or 0 */
 } rr_config_change_t;
 

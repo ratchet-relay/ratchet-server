@@ -76,7 +76,7 @@ typedef struct rr_global_config {
 	uint32_t extension_count;         /* 0 to RR_EXTENSIONS_MAX */
 	char extension_path[RR_PATH_MAX]; /* folder of the extensions that have a file name only */
 
-	char listen_addr[64];
+	char listen_addr[RR_NODE_HOST_MAX + 1u];
 	uint16_t listen_port;
 	bool accept_clients; /* false: only admin and monitor principals may connect as clients */
 	char tls_cert_path[RR_PATH_MAX];

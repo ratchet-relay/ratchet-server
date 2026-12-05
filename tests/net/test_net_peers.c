@@ -4,6 +4,7 @@
 #include <time.h>
 
 #include "ratchet/core/endian.h"
+#include "ratchet/core/limits.h"
 #include "ratchet/core/log.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/net/peers.h"
@@ -325,6 +326,16 @@ static int test_remove_and_add(node_t *n)
 	for (size_t i = 0; i < 4; i++) {
 		CHECK(rr_net_peers_add(n[0].p, &bad[i]) == RR_ERR_INVALID);
 	}
+
+	char longest[RR_NODE_HOST_MAX + 2];
+	rr_net_peer_t far = {.id = 5, .host = longest, .port = 1};
+
+	memset(longest, 'h', sizeof(longest) - 1u);
+	longest[sizeof(longest) - 1u] = '\0';
+	CHECK(rr_net_peers_add(n[0].p, &far) == RR_ERR_INVALID);
+	longest[RR_NODE_HOST_MAX] = '\0';
+	CHECK(rr_net_peers_add(n[0].p, &far) == RR_OK);
+	CHECK(rr_net_peers_remove(n[0].p, 5) == RR_OK);
 
 	CHECK(rr_net_peers_add(n[0].p, &peer) == RR_OK);
 	CHECK(rr_net_peers_add(n[0].p, &peer) == RR_OK);
@@ -708,6 +719,18 @@ static int test_bad_config(void)
 
 	cfg.peer_count = 0;
 	cfg.cert_path = DIR_NAME "/missing.crt";
+	CHECK(rr_net_peers_start(&cfg, &p) == RR_ERR_CRYPTO);
+
+	/* The host check comes before the certificate is read: CRYPTO means the host passed. */
+	char longest[RR_NODE_HOST_MAX + 2];
+
+	memset(longest, 'h', sizeof(longest) - 1u);
+	longest[sizeof(longest) - 1u] = '\0';
+	peers[0].id = 2;
+	peers[0].host = longest;
+	cfg.peer_count = 1;
+	CHECK(rr_net_peers_start(&cfg, &p) == RR_ERR_INVALID);
+	longest[RR_NODE_HOST_MAX] = '\0';
 	CHECK(rr_net_peers_start(&cfg, &p) == RR_ERR_CRYPTO);
 	return 0;
 }

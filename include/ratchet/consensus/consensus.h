@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "ratchet/core/limits.h"
 #include "ratchet/core/status.h"
 
 /*
@@ -86,7 +87,6 @@ typedef rr_status_t (*rr_consensus_read_fn)(void *ctx, const rr_consensus_entry_
 
 /* The most unanswered AppendEntries per peer that max_inflight can ask for. */
 #define RR_CONSENSUS_INFLIGHT_MAX 1024u
-#define RR_CONSENSUS_HOST_MAX 64u
 
 /* A node of the group. This node has no address (port 0): it is not dialed by itself. */
 typedef struct rr_consensus_member {
@@ -94,7 +94,7 @@ typedef struct rr_consensus_member {
 	uint8_t voting;    /* 0 for a non-voting member */
 	uint8_t read_only; /* 1: stays non-voting until a promote. Never set with voting */
 	uint16_t port;
-	char host[RR_CONSENSUS_HOST_MAX];
+	char host[RR_NODE_HOST_MAX + 1];
 } rr_consensus_member_t;
 
 typedef struct rr_consensus_ops {

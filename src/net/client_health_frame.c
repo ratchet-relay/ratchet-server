@@ -92,7 +92,7 @@ static bool row_valid(const rr_net_node_row_t *r, size_t host_len)
 	bool state_ok =
 	    r->state <= RR_NET_HEALTH_STATE_UNHEALTHY || r->state == RR_NET_NODE_STATE_UNKNOWN;
 
-	return state_ok && host_len <= RR_NET_NODE_HOST_MAX &&
+	return state_ok && host_len <= RR_NET_HOST_MAX &&
 	       (r->flags & ~(RR_NET_NODE_VOTING | RR_NET_NODE_LEADER | RR_NET_NODE_SELF |
 	                     RR_NET_NODE_READ_ONLY)) == 0;
 }
@@ -116,7 +116,7 @@ rr_status_t rr_net_node_list_ok_encode(const rr_net_node_list_ok_t *m, uint8_t *
 
 	for (uint32_t i = 0; i < m->count; i++) {
 		const rr_net_node_row_t *r = &m->rows[i];
-		size_t hn = strnlen(r->host, RR_NET_NODE_HOST_MAX + 1u);
+		size_t hn = strnlen(r->host, RR_NET_HOST_MAX + 1u);
 
 		if (!row_valid(r, hn)) {
 			return RR_ERR_INVALID;

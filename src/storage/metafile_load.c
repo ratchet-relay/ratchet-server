@@ -39,7 +39,7 @@ static rr_status_t decode_members(const uint8_t *buf, size_t body, size_t pos, r
 		pos += RR_META_MEMBER_BYTES;
 
 		if (mb->id == 0 || (flags & ~RR_META_MEMBER_FLAGS) != 0 || (mb->voting && mb->read_only) ||
-		    host_len >= RR_META_HOST_MAX || body - pos < host_len) {
+		    host_len > RR_NODE_HOST_MAX || body - pos < host_len) {
 			return RR_ERR_CORRUPT;
 		}
 

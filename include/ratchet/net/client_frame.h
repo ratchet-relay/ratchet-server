@@ -25,7 +25,7 @@
 #define RR_NET_CLIENT_REPLY_MAX                                                                    \
 	(RR_NET_ACL_RULE_FIXED + RR_NET_ACL_PRINCIPAL_MAX + RR_NET_ACL_TOPIC_MAX)
 
-_Static_assert(RR_NET_CLIENT_REPLY_MAX >= RR_NET_REDIRECT_FIXED + RR_NET_REDIRECT_HOST_MAX,
+_Static_assert(RR_NET_CLIENT_REPLY_MAX >= RR_NET_REDIRECT_FIXED + RR_NET_HOST_MAX,
                "a redirect fits in a reply");
 _Static_assert(RR_NET_CLIENT_REPLY_MAX >= RR_NET_PUBLISH_OK_FIXED + RR_NET_PUBLISH_COUNT_MAX,
                "a publish reply fits in a reply");
@@ -61,7 +61,7 @@ typedef struct rr_net_redirect {
 	uint32_t request_id;
 	uint64_t term;
 	uint16_t port;
-	char host[RR_NET_REDIRECT_HOST_MAX + 1];
+	char host[RR_NET_HOST_MAX + 1];
 } rr_net_redirect_t;
 
 /* A list of extension names, at most RR_NET_EXTS_MAX, each a valid extension name and unique. */
@@ -307,7 +307,7 @@ rr_status_t rr_net_server_hello_decode(const uint8_t *body, size_t len, rr_net_s
 void rr_net_error_encode(const rr_net_error_t *m, uint8_t *out);
 rr_status_t rr_net_error_decode(const uint8_t *body, size_t len, rr_net_error_t *out);
 
-/* RR_ERR_INVALID when the host is longer than RR_NET_REDIRECT_HOST_MAX. */
+/* RR_ERR_INVALID when the host is longer than RR_NET_HOST_MAX. */
 rr_status_t rr_net_redirect_encode(const rr_net_redirect_t *m, uint8_t *out, size_t *len);
 rr_status_t rr_net_redirect_decode(const uint8_t *body, size_t len, rr_net_redirect_t *out);
 
@@ -503,7 +503,7 @@ typedef struct rr_net_node_row {
 	uint16_t port;
 	uint32_t reasons;
 	uint32_t age_ms; /* RR_NET_NODE_AGE_NONE for no report */
-	char host[RR_NET_NODE_HOST_MAX + 1];
+	char host[RR_NET_HOST_MAX + 1];
 } rr_net_node_row_t;
 
 typedef struct rr_net_node_list_ok {
@@ -521,7 +521,7 @@ rr_status_t rr_net_node_list_decode(const uint8_t *body, size_t len, uint32_t *r
 
 /*
  * NODE_LIST_OK. out has RR_NET_NODE_LIST_OK_MAX bytes. RR_ERR_INVALID for too many rows, a state
- * that is not known, a host above 63 bytes or a row with unknown flag bits.
+ * that is not known, a host above RR_NET_HOST_MAX bytes or a row with unknown flag bits.
  */
 rr_status_t rr_net_node_list_ok_encode(const rr_net_node_list_ok_t *m, uint8_t *out, size_t *len);
 
@@ -578,18 +578,18 @@ typedef struct rr_net_member_add {
 	uint32_t request_id;
 	uint16_t port; /* not 0 */
 	uint8_t flags; /* RR_NET_MEMBER_READ_ONLY */
-	char host[RR_NET_MEMBER_HOST_MAX + 1];
+	char host[RR_NET_HOST_MAX + 1];
 } rr_net_member_add_t;
 
 /* MEMBER_PROMOTE and MEMBER_REMOVE share this body: the address of the member. */
 typedef struct rr_net_member_change {
 	uint32_t request_id;
 	uint16_t port; /* not 0 */
-	char host[RR_NET_MEMBER_HOST_MAX + 1];
+	char host[RR_NET_HOST_MAX + 1];
 } rr_net_member_change_t;
 
 /*
- * MEMBER_ADD. out has RR_NET_MEMBER_ADD_FIXED + RR_NET_MEMBER_HOST_MAX bytes. RR_ERR_INVALID for
+ * MEMBER_ADD. out has RR_NET_MEMBER_ADD_FIXED + RR_NET_HOST_MAX bytes. RR_ERR_INVALID for
  * port 0, an unknown flag, or an empty, long or badly spelled host (no brackets).
  */
 rr_status_t rr_net_member_add_encode(const rr_net_member_add_t *m, uint8_t *out, size_t *len);
@@ -598,7 +598,7 @@ rr_status_t rr_net_member_add_encode(const rr_net_member_add_t *m, uint8_t *out,
 rr_status_t rr_net_member_add_decode(const uint8_t *body, size_t len, rr_net_member_add_t *out);
 
 /*
- * out has RR_NET_MEMBER_CHANGE_FIXED + RR_NET_MEMBER_HOST_MAX bytes. RR_ERR_INVALID for port 0 or
+ * out has RR_NET_MEMBER_CHANGE_FIXED + RR_NET_HOST_MAX bytes. RR_ERR_INVALID for port 0 or
  * an empty, long or badly spelled host.
  */
 rr_status_t rr_net_member_change_encode(const rr_net_member_change_t *m, uint8_t *out, size_t *len);
@@ -617,7 +617,7 @@ rr_status_t rr_net_member_ok_decode(const uint8_t *body, size_t len, uint32_t *r
 
 typedef struct rr_net_found_node {
 	uint16_t port; /* not 0 */
-	char host[RR_NET_MEMBER_HOST_MAX + 1];
+	char host[RR_NET_HOST_MAX + 1];
 } rr_net_found_node_t;
 
 typedef struct rr_net_found_prepare {
@@ -631,7 +631,7 @@ typedef struct rr_net_found_prepare {
 /* Most bytes of a FOUND_PREPARE body. */
 #define RR_NET_FOUND_PREPARE_MAX                                                                   \
 	(RR_NET_FOUND_PREPARE_FIXED + RR_NET_SETTINGS_BYTES +                                          \
-	 RR_NET_FOUND_NODES_MAX * (RR_NET_FOUND_NODE_FIXED + RR_NET_MEMBER_HOST_MAX))
+	 RR_NET_FOUND_NODES_MAX * (RR_NET_FOUND_NODE_FIXED + RR_NET_HOST_MAX))
 
 /*
  * FOUND_PREPARE. out has RR_NET_FOUND_PREPARE_MAX bytes. RR_ERR_INVALID for a voter count

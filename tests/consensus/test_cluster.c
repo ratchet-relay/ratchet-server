@@ -5,6 +5,7 @@
 #include "ratchet/consensus/consensus.h"
 #include "ratchet/core/macros.h"
 #include "ratchet/core/mem.h"
+#include "ratchet/format/config_payload.h"
 #include "ratchet/format/txlog_entry.h"
 
 #define CHECK(c)                                                                                   \
@@ -20,6 +21,7 @@
 #define MAX_LOG 512
 #define MAX_MSGS 4096
 #define PAYLOAD 40u
+#define ENTRY_MAX RR_CONFIG_PAYLOAD_MAX_BYTES /* a CONFIG entry with the longest host */
 #define STEP_US 10000u
 #define LATENCY_US 20000u
 
@@ -31,8 +33,10 @@ typedef struct log_entry {
 	uint8_t kind;
 	uint8_t tag;
 	uint32_t len;
-	uint8_t data[PAYLOAD];
+	uint8_t data[ENTRY_MAX];
 } log_entry_t;
+
+_Static_assert(ENTRY_MAX >= PAYLOAD, "a test entry fits the log");
 
 typedef struct applied_entry {
 	uint64_t index;
@@ -63,7 +67,7 @@ typedef struct node {
 		int added;
 		int32_t id;
 		uint16_t port;
-		char host[RR_CONSENSUS_HOST_MAX];
+		char host[RR_NODE_HOST_MAX + 1];
 	} ev[8];
 	size_t snap_calls[MAXN + 1]; /* snapshot_chunk calls, by target node */
 	uint64_t snap_index;         /* the snapshot index of the last call */
@@ -142,7 +146,7 @@ static rr_status_t op_write(void *ctx, const rr_consensus_entry_t *e)
 {
 	node_t *n = ctx;
 
-	if (e->index != n->log_n + 1 || n->log_n == MAX_LOG || e->payload_len > PAYLOAD) {
+	if (e->index != n->log_n + 1 || n->log_n == MAX_LOG || e->payload_len > ENTRY_MAX) {
 		return RR_ERR_INVALID;
 	}
 
@@ -1718,15 +1722,23 @@ static int test_membership(void)
 	CHECK(rr_consensus_member_promote(l->c, 4, 0) == RR_ERR_NOT_FOUND);
 	CHECK(rr_consensus_member_add(l->c, 1, "x", 1, false, 0) == RR_ERR_EXISTS);
 	CHECK(rr_consensus_member_add(l->c, 4, "bad host", 7443, false, 0) == RR_ERR_INVALID);
-	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443, true, 0) == RR_OK);
-	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443, false, 0) == RR_ERR_EXISTS);
+
+	/* The longest host is the DNS limit: one byte more is refused. */
+	char n4[RR_NODE_HOST_MAX + 2];
+
+	memset(n4, 'n', sizeof(n4) - 1u);
+	n4[sizeof(n4) - 1u] = '\0';
+	CHECK(rr_consensus_member_add(l->c, 4, n4, 7443, false, 0) == RR_ERR_INVALID);
+	n4[RR_NODE_HOST_MAX] = '\0';
+	CHECK(rr_consensus_member_add(l->c, 4, n4, 7443, true, 0) == RR_OK);
+	CHECK(rr_consensus_member_add(l->c, 4, n4, 7443, false, 0) == RR_ERR_EXISTS);
 	CHECK(rr_consensus_member_promote(l->c, 4, 0) == RR_ERR_INVALID);
 
 	/* The node catches up from the start of the log. */
 	CHECK(sim_run(s, 3000) == 0);
 	CHECK(j->log_n == l->log_n && same_applied(s, l, j) == 0);
 	CHECK(rr_consensus_member_caught_up(l->c, 4));
-	CHECK(has_event(l, 1, 4, 7443, "n4.example") && has_event(f, 1, 4, 7443, "n4.example"));
+	CHECK(has_event(l, 1, 4, 7443, n4) && has_event(f, 1, 4, 7443, n4));
 	CHECK(voting_in_table(l, 4, &n_members) == 0 && n_members == 4);
 	CHECK(voting_in_table(j, 4, &n_members) == 0);
 	CHECK(read_only_in_table(l, 4) == 1 && read_only_in_table(f, 4) == 1 &&

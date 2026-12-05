@@ -10,7 +10,8 @@
  * "host:port", read as little endian, with the top bit cleared; 0 becomes 1. The host is as
  * written (no brackets around an IPv6 address, no case change) and the port is in decimal. The
  * result is 1 to INT32_MAX. This function is part of the compatibility contract: a change would
- * give every node a new id. RR_ERR_INVALID for an empty host, a host over 63 bytes or port 0.
+ * give every node a new id. RR_ERR_INVALID for an empty host, a host over RR_NODE_HOST_MAX
+ * bytes or port 0.
  */
 rr_status_t rr_crypto_node_id(const char *host, uint16_t port, int32_t *id);
 

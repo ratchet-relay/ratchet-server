@@ -7,7 +7,7 @@ static unsigned check_clustered(const struct rr_server *srv)
 {
 	const rr_global_config_t *g = &srv->cfg.global;
 	unsigned problems = 0;
-	char host[RR_NODE_ADDRESS_HOST_MAX + 1];
+	char host[RR_NODE_HOST_MAX + 1];
 	uint16_t port;
 
 	if (g->tls_cert_path[0] == '\0') {

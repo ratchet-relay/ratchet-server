@@ -13,7 +13,7 @@ static bool host_char_ok(char ch)
 
 static bool address_valid(const char *host, size_t host_len, uint16_t port)
 {
-	if (port == 0 || host_len == 0 || host_len > RR_NET_MEMBER_HOST_MAX) {
+	if (port == 0 || host_len == 0 || host_len > RR_NET_HOST_MAX) {
 		return false;
 	}
 
@@ -111,7 +111,7 @@ rr_status_t rr_net_found_prepare_decode(const uint8_t *body, size_t len,
 
 		size_t host_len = body[used + 2];
 
-		if (host_len > RR_NET_MEMBER_HOST_MAX || len - used - RR_NET_FOUND_NODE_FIXED < host_len) {
+		if (host_len > RR_NET_HOST_MAX || len - used - RR_NET_FOUND_NODE_FIXED < host_len) {
 			return RR_ERR_CORRUPT;
 		}
 

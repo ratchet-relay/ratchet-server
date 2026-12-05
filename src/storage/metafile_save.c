@@ -103,9 +103,9 @@ static rr_status_t encoded_size(const rr_meta_t *m, size_t *out)
 	}
 
 	for (size_t i = 0; i < m->member_count; i++) {
-		size_t host_len = strnlen(m->members[i].host, RR_META_HOST_MAX);
+		size_t host_len = strnlen(m->members[i].host, RR_NODE_HOST_MAX + 1u);
 
-		if (host_len >= RR_META_HOST_MAX || m->members[i].id == 0 ||
+		if (host_len > RR_NODE_HOST_MAX || m->members[i].id == 0 ||
 		    (m->members[i].voting && m->members[i].read_only)) {
 			return RR_ERR_INVALID;
 		}

@@ -217,9 +217,8 @@ struct rr_server {
 	uint8_t extl_sent_n[2];                     /* the number of names in it */
 	rr_heard_t heard[RR_CONSENSUS_MEMBERS_MAX]; /* last message from each peer */
 	size_t heard_count;
-	char self_host[RR_NODE_ADDRESS_HOST_MAX +
-	               1];    /* this node address from tls_cert, "" without a cert */
-	uint16_t self_port;   /* 0 without a cert */
+	char self_host[RR_NODE_HOST_MAX + 1]; /* this node address from tls_cert, "" without a cert */
+	uint16_t self_port;                   /* 0 without a cert */
 	int32_t promoting_id; /* Raft thread: a node whose promotion is proposed, 0 for none */
 	bool joiner_mode;     /* started with no saved member list and bootstrap = false */
 	bool fresh_sent;      /* the HELLO of this node says it has applied nothing */

@@ -5858,7 +5858,7 @@ static int member_add_for(rrt_client_t *c, uint32_t rid, const char *host, uint1
                           uint8_t flags, reply_t *r)
 {
 	rr_net_member_add_t m = {.request_id = rid, .port = port, .flags = flags};
-	uint8_t body[RR_NET_MEMBER_ADD_FIXED + RR_NET_MEMBER_HOST_MAX];
+	uint8_t body[RR_NET_MEMBER_ADD_FIXED + RR_NET_HOST_MAX];
 	size_t len = 0;
 
 	snprintf(m.host, sizeof(m.host), "%s", host);
@@ -5871,7 +5871,7 @@ static int member_change_for(rrt_client_t *c, uint8_t type, uint32_t rid, const 
                              uint16_t port, reply_t *r)
 {
 	rr_net_member_change_t m = {.request_id = rid, .port = port};
-	uint8_t body[RR_NET_MEMBER_CHANGE_FIXED + RR_NET_MEMBER_HOST_MAX];
+	uint8_t body[RR_NET_MEMBER_CHANGE_FIXED + RR_NET_HOST_MAX];
 	size_t len = 0;
 
 	snprintf(m.host, sizeof(m.host), "%s", host);
@@ -6150,6 +6150,18 @@ static int test_members(void)
 	CHECK(member_change_retry(&admin, RR_NET_FRAME_MEMBER_REMOVE, 25, h1, 7000, &r) == 0 &&
 	      is_member_ok(&r, 25, h1, 7000));
 	CHECK(wait_members(&admin, NODES, h1, 7000, -1) == 0);
+
+	/* The longest host, the DNS limit, goes through the frame, the log and the node list. */
+	char longest[RR_NODE_HOST_MAX + 1];
+
+	memset(longest, 'h', RR_NODE_HOST_MAX);
+	longest[RR_NODE_HOST_MAX] = '\0';
+	CHECK(member_add_for(&admin, 40, longest, 7000, 0, &r) == 0 &&
+	      is_member_ok(&r, 40, longest, 7000));
+	CHECK(wait_members(&admin, NODES + 1, longest, 7000, 0) == 0);
+	CHECK(member_change_retry(&admin, RR_NET_FRAME_MEMBER_REMOVE, 41, longest, 7000, &r) == 0 &&
+	      is_member_ok(&r, 41, longest, 7000));
+	CHECK(wait_members(&admin, NODES, longest, 7000, -1) == 0);
 
 	/* A full table is refused with LIMIT. */
 	for (uint16_t n = 30; n < 30 + (uint16_t) (RR_CONSENSUS_MEMBERS_MAX - NODES); n++) {

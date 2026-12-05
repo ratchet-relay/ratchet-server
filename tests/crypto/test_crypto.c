@@ -2,6 +2,7 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#include "ratchet/core/limits.h"
 #include "ratchet/crypto/crypto.h"
 #include "ratchet/crypto/node_id.h"
 #include "ratchet/platform/file.h"
@@ -294,18 +295,18 @@ static int test_node_id(void)
 	CHECK(rr_crypto_node_id("Localhost", 7443, &other) == RR_OK && other != 1819152922);
 	CHECK(rr_crypto_node_id("localhost", 7444, &other) == RR_OK && other != 1819152922);
 
-	char longest[64];
+	char longest[RR_NODE_HOST_MAX + 1];
 
-	memset(longest, 'h', 63);
-	longest[63] = '\0';
+	memset(longest, 'h', RR_NODE_HOST_MAX);
+	longest[RR_NODE_HOST_MAX] = '\0';
 	CHECK(rr_crypto_node_id(longest, 80, &id) == RR_OK && id > 0);
 	CHECK(rr_crypto_node_id("", 80, &id) == RR_ERR_INVALID);
 	CHECK(rr_crypto_node_id(NULL, 80, &id) == RR_ERR_INVALID);
 	CHECK(rr_crypto_node_id("h", 0, &id) == RR_ERR_INVALID);
-	char too_long[65];
+	char too_long[RR_NODE_HOST_MAX + 2];
 
-	memset(too_long, 'h', 64);
-	too_long[64] = '\0';
+	memset(too_long, 'h', RR_NODE_HOST_MAX + 1);
+	too_long[RR_NODE_HOST_MAX + 1] = '\0';
 	CHECK(rr_crypto_node_id(too_long, 80, &id) == RR_ERR_INVALID);
 
 	/* Every id is in range, over a spread of addresses. */

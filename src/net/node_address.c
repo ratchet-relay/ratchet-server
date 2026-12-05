@@ -10,8 +10,6 @@
 #include "ratchet/core/limits.h"
 #include "ratchet/format/config_payload.h"
 
-_Static_assert(RR_NODE_ADDRESS_HOST_MAX == RR_CONFIG_HOST_MAX, "one host limit for all layers");
-
 static bool is_digit(char ch)
 {
 	return ch >= '0' && ch <= '9';
@@ -41,7 +39,7 @@ static bool name_host_ok(const char *s, size_t len)
 		}
 	}
 
-	return len > 0 && len <= RR_NODE_ADDRESS_HOST_MAX && !(len == 7 && memcmp(s, "0.0.0.0", 7) == 0);
+	return len > 0 && len <= RR_NODE_HOST_MAX && !(len == 7 && memcmp(s, "0.0.0.0", 7) == 0);
 }
 
 static bool v6_host_ok(const char *s, size_t len)
@@ -58,7 +56,7 @@ static bool v6_host_ok(const char *s, size_t len)
 		}
 	}
 
-	return colon && len <= RR_NODE_ADDRESS_HOST_MAX && !(len == 2 && memcmp(s, "::", 2) == 0);
+	return colon && len <= RR_NODE_HOST_MAX && !(len == 2 && memcmp(s, "::", 2) == 0);
 }
 
 static bool port_ok(const char *s, size_t len, uint16_t *port)
@@ -180,7 +178,7 @@ rr_status_t rr_net_x509_node_address(X509 *cert, char *host, uint16_t *port)
 
 		unsigned char *utf8 = NULL;
 		int n = ASN1_STRING_to_UTF8(&utf8, g->d.uniformResourceIdentifier);
-		char h[RR_NODE_ADDRESS_HOST_MAX + 1];
+		char h[RR_NODE_HOST_MAX + 1];
 		uint16_t p = 0;
 
 		if (n > 0 && rr_net_node_uri_parse((const char *) utf8, (size_t) n, h, &p)) {

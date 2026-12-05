@@ -3,17 +3,16 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "ratchet/core/limits.h"
 #include "ratchet/crypto/crypto.h"
-
-#define NODE_ID_HOST_MAX 63u
 
 rr_status_t rr_crypto_node_id(const char *host, uint16_t port, int32_t *id)
 {
-	char text[NODE_ID_HOST_MAX + 8];
+	char text[RR_NODE_HOST_MAX + 8];
 	uint8_t digest[RR_SHA256_BYTES];
 	size_t len = host != NULL ? strlen(host) : 0;
 
-	if (len == 0 || len > NODE_ID_HOST_MAX || port == 0) {
+	if (len == 0 || len > RR_NODE_HOST_MAX || port == 0) {
 		return RR_ERR_INVALID;
 	}
 

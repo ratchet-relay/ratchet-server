@@ -5,7 +5,7 @@
 #include "ratchet/net/client_frame.h"
 
 _Static_assert(RRC_HEALTH_UNKNOWN == (int) RR_NET_NODE_STATE_UNKNOWN &&
-                   RRC_NODE_HOST_MAX == RR_NET_NODE_HOST_MAX &&
+                   RRC_NODE_HOST_MAX == RR_NET_HOST_MAX &&
                    RRC_NODE_REPORT_NONE == RR_NET_NODE_AGE_NONE,
                "the public node values are the wire values");
 

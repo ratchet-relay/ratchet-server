@@ -86,9 +86,9 @@ rr_status_t rr_net_error_decode(const uint8_t *body, size_t len, rr_net_error_t 
 
 rr_status_t rr_net_redirect_encode(const rr_net_redirect_t *m, uint8_t *out, size_t *len)
 {
-	size_t host_len = strnlen(m->host, RR_NET_REDIRECT_HOST_MAX + 1u);
+	size_t host_len = strnlen(m->host, RR_NET_HOST_MAX + 1u);
 
-	if (host_len > RR_NET_REDIRECT_HOST_MAX) {
+	if (host_len > RR_NET_HOST_MAX) {
 		return RR_ERR_INVALID;
 	}
 
@@ -109,7 +109,7 @@ rr_status_t rr_net_redirect_decode(const uint8_t *body, size_t len, rr_net_redir
 
 	size_t host_len = body[14];
 
-	if (host_len > RR_NET_REDIRECT_HOST_MAX || len != RR_NET_REDIRECT_FIXED + host_len) {
+	if (host_len > RR_NET_HOST_MAX || len != RR_NET_REDIRECT_FIXED + host_len) {
 		return RR_ERR_CORRUPT;
 	}
 

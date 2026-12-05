@@ -12,7 +12,7 @@ static bool host_char_ok(char ch)
 
 static bool address_valid(const char *host, size_t host_len, uint16_t port)
 {
-	if (port == 0 || host_len == 0 || host_len > RR_NET_MEMBER_HOST_MAX) {
+	if (port == 0 || host_len == 0 || host_len > RR_NET_HOST_MAX) {
 		return false;
 	}
 
@@ -44,7 +44,7 @@ rr_status_t rr_net_member_add_encode(const rr_net_member_add_t *m, uint8_t *out,
 
 rr_status_t rr_net_member_add_decode(const uint8_t *body, size_t len, rr_net_member_add_t *out)
 {
-	if (len < RR_NET_MEMBER_ADD_FIXED || body[7] > RR_NET_MEMBER_HOST_MAX ||
+	if (len < RR_NET_MEMBER_ADD_FIXED || body[7] > RR_NET_HOST_MAX ||
 	    len != RR_NET_MEMBER_ADD_FIXED + body[7]) {
 		return RR_ERR_CORRUPT;
 	}
@@ -83,7 +83,7 @@ rr_status_t rr_net_member_change_encode(const rr_net_member_change_t *m, uint8_t
 rr_status_t rr_net_member_change_decode(const uint8_t *body, size_t len,
                                         rr_net_member_change_t *out)
 {
-	if (len < RR_NET_MEMBER_CHANGE_FIXED || body[6] > RR_NET_MEMBER_HOST_MAX ||
+	if (len < RR_NET_MEMBER_CHANGE_FIXED || body[6] > RR_NET_HOST_MAX ||
 	    len != RR_NET_MEMBER_CHANGE_FIXED + body[6]) {
 		return RR_ERR_CORRUPT;
 	}

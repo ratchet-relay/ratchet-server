@@ -218,9 +218,6 @@ int rr_server_node_health(rr_server_t *srv, int32_t node, uint8_t *state, uint32
 }
 
 _Static_assert(RR_NET_NODES_MAX == RR_CONSENSUS_MEMBERS_MAX, "the wire limit is the member limit");
-_Static_assert(RR_NET_NODE_HOST_MAX + 1u == RR_CONSENSUS_HOST_MAX,
-               "the wire host is the member host");
-
 static void fill_row(struct rr_server *srv, const rr_consensus_member_t *m, int32_t leader,
                      rr_net_node_row_t *r)
 {

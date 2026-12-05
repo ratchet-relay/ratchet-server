@@ -45,10 +45,10 @@ rrc_status_t rrc_node_add(rrc_conn_t *c, const char *host, uint16_t port, int re
                           int32_t *node_id)
 {
 	rr_net_member_add_t m = {0};
-	uint8_t body[RR_NET_MEMBER_ADD_FIXED + RR_NET_MEMBER_HOST_MAX];
+	uint8_t body[RR_NET_MEMBER_ADD_FIXED + RR_NET_HOST_MAX];
 	size_t len = 0;
 
-	if (c == NULL || host == NULL || strlen(host) > RR_NET_MEMBER_HOST_MAX) {
+	if (c == NULL || host == NULL || strlen(host) > RR_NET_HOST_MAX) {
 		return RRC_ERR_ARG;
 	}
 
@@ -68,10 +68,10 @@ static rrc_status_t member_change(rrc_conn_t *c, uint8_t type, const char *host,
                                   int32_t *node_id)
 {
 	rr_net_member_change_t m = {0};
-	uint8_t body[RR_NET_MEMBER_CHANGE_FIXED + RR_NET_MEMBER_HOST_MAX];
+	uint8_t body[RR_NET_MEMBER_CHANGE_FIXED + RR_NET_HOST_MAX];
 	size_t len = 0;
 
-	if (c == NULL || host == NULL || strlen(host) > RR_NET_MEMBER_HOST_MAX) {
+	if (c == NULL || host == NULL || strlen(host) > RR_NET_HOST_MAX) {
 		return RRC_ERR_ARG;
 	}
 

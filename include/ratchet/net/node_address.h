@@ -11,14 +11,12 @@
 /*
  * The address of a node is the host and port in the URI SAN of its certificate:
  * spiffe://<domain>/node/<host>:<port>. The domain is not checked. A host is 1 to
- * RR_NODE_ADDRESS_HOST_MAX bytes of letters, digits, '.', '-' and '_', or an IPv6 address in brackets.
+ * RR_NODE_HOST_MAX bytes of letters, digits, '.', '-' and '_', or an IPv6 address in brackets.
  * The brackets are not kept in host. A port is 1 to 65535 with no leading zero. The addresses
  * 0.0.0.0 and :: are refused. SPIFFE allows no longer URI than RR_SPIFFE_ID_MAX bytes.
  */
 
-#define RR_NODE_ADDRESS_HOST_MAX RR_NODE_HOST_MAX
-
-/* True when uri is a node name. host has RR_NODE_ADDRESS_HOST_MAX + 1 bytes. */
+/* True when uri is a node name. host has RR_NODE_HOST_MAX + 1 bytes. */
 bool rr_net_node_uri_parse(const char *uri, size_t len, char *host, uint16_t *port);
 
 /*

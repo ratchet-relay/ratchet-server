@@ -9,6 +9,8 @@
 #include "ratchet/core/status.h"
 #include "ratchet/net/protocol.h"
 
+_Static_assert(RR_NET_HOST_MAX == RR_NODE_HOST_MAX, "one node host limit on the wire and in core");
+
 /*
  * A frame is a 16-byte header and a body. Header: version (1), type (1), reserved (2, zero), group
  * id (4), body length (4), CRC32C (4) over the first 12 header bytes and the body. All integers are

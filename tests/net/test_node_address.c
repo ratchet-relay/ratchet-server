@@ -22,7 +22,7 @@ static bool parse(const char *uri, char *host, uint16_t *port)
 
 static int test_parse(void)
 {
-	char host[RR_NODE_ADDRESS_HOST_MAX + 1];
+	char host[RR_NODE_HOST_MAX + 1];
 	uint16_t port = 0;
 
 	CHECK(parse("spiffe://rr.test/node/db2.internal:7443", host, &port));
@@ -37,15 +37,16 @@ static int test_parse(void)
 	CHECK(parse("spiffe://a/node/[::1]:9000", host, &port));
 	CHECK(strcmp(host, "::1") == 0 && port == 9000);
 
-	char longest[160];
+	char hs[RR_NODE_HOST_MAX + 2];
+	char longest[RR_NODE_HOST_MAX + 32];
 
+	memset(hs, 'h', sizeof(hs) - 1);
+	hs[sizeof(hs) - 1] = '\0';
 	memset(host, 'x', sizeof(host));
-	snprintf(longest, sizeof(longest), "spiffe://a/node/%.*s:80", (int) RR_NODE_ADDRESS_HOST_MAX,
-	         "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh");
-	CHECK(parse(longest, host, &port) && strlen(host) == RR_NODE_ADDRESS_HOST_MAX);
+	snprintf(longest, sizeof(longest), "spiffe://a/node/%.*s:80", (int) RR_NODE_HOST_MAX, hs);
+	CHECK(parse(longest, host, &port) && strlen(host) == RR_NODE_HOST_MAX);
 
-	snprintf(longest, sizeof(longest), "spiffe://a/node/%.*s:80", (int) RR_NODE_ADDRESS_HOST_MAX + 1,
-	         "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh");
+	snprintf(longest, sizeof(longest), "spiffe://a/node/%s:80", hs);
 	CHECK(!parse(longest, host, &port));
 
 	const char *bad[] = {"",
@@ -92,7 +93,7 @@ static int test_parse(void)
 static int test_cert(void)
 {
 	rrt_ca_t ca;
-	char host[RR_NODE_ADDRESS_HOST_MAX + 1];
+	char host[RR_NODE_HOST_MAX + 1];
 	uint16_t port = 0;
 
 	rr_dir_create(DIR_NAME);

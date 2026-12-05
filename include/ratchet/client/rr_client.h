@@ -379,7 +379,7 @@ rrc_status_t rrc_health(rrc_conn_t *conn, int *state, uint32_t *reasons);
 /* The state of a node that the answering node holds no recent report of. */
 #define RRC_HEALTH_UNKNOWN 255
 
-#define RRC_NODE_HOST_MAX 63u
+#define RRC_NODE_HOST_MAX 253u /* the DNS limit of a host name */
 #define RRC_NODE_REPORT_NONE 0xFFFFFFFFu
 
 typedef struct rrc_node {

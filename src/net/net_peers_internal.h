@@ -24,7 +24,6 @@
 #define RR_NET_RETRY_MS 500u
 #define RR_NET_IDLE_MS 30000u
 #define RR_NET_POLL_MS 100u
-#define RR_NET_HOST_MAX 64
 #define RR_NET_LINKS_MAX 16u /* slots for the links to other nodes */
 
 /*
@@ -62,7 +61,7 @@ typedef struct rr_net_link {
 	_Atomic bool done;      /* the thread has ended and can be joined */
 	uint64_t frag_reported; /* frag_seen as of the last rr_net_peers_take_progress */
 	int32_t id;
-	char host[RR_NET_HOST_MAX];
+	char host[RR_NODE_HOST_MAX + 1];
 	uint16_t port;
 	bool dial; /* this node connects to the peer */
 	rr_thread_t thread;
@@ -101,8 +100,8 @@ struct rr_net_peers {
 	rr_mutex_t tls_mu;
 	bool tls_mu_ready;
 	_Atomic uint64_t tls_loads; /* TLS contexts built: 1 at start, one more for each reload */
-	char self_host[RR_NODE_ADDRESS_HOST_MAX + 1]; /* node address of the first certificate */
-	uint16_t self_port;                           /* 0 when that certificate has none */
+	char self_host[RR_NODE_HOST_MAX + 1]; /* node address of the first certificate */
+	uint16_t self_port;                   /* 0 when that certificate has none */
 
 	rr_net_link_t *links; /* RR_NET_LINKS_MAX slots */
 	size_t link_count;    /* slots in use or used before */
