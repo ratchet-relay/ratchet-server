@@ -1,12 +1,19 @@
 #include <stdio.h>
+#include <string.h>
 
 #include "cli_common.h"
+#include "rr_bench.h"
 
 static void usage(FILE *out)
 {
-	fprintf(out, "usage: rr_bench [options]\n"
+	fprintf(out, "usage: rr_bench COMMAND [options]\n"
 	             "\n"
 	             "Measures the code of the Ratchet Relay server. For developers.\n"
+	             "\n"
+	             "Commands:\n"
+	             "  make-fixture   build a data folder for the other benchmarks\n"
+	             "\n"
+	             "rr_bench COMMAND --help shows the options of a command.\n"
 	             "\n"
 	             "  -h, --help     show this help\n"
 	             "  -v, --version  show the version\n");
@@ -17,6 +24,10 @@ int main(int argc, char **argv)
 	static const struct option longopts[] = {{"help", no_argument, NULL, 'h'},
 	                                         {"version", no_argument, NULL, CLI_OPT_VERSION},
 	                                         {NULL, 0, NULL, 0}};
+
+	if (argc >= 2 && strcmp(argv[1], "make-fixture") == 0) {
+		return bench_make_fixture(argc - 1, argv + 1);
+	}
 
 	if (cli_args_check("rr_bench", argc, argv, longopts) != CLI_EXIT_OK) {
 		return CLI_EXIT_USAGE;
