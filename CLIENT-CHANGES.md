@@ -29,14 +29,14 @@ entry names the frames and points there; it does not copy the layout.
 
 ## Baseline
 
-Before the first entry below, the reference is `protocol.h` and `rr_client.h` at commit `e96b391`
+Before the first entry below, the reference is `protocol.h` and `rr_client.h` at commit `b4001d7`
 (2026-12-05). Changes before that commit are not listed.
 
 ## Changes
 
 Newest first.
 
-### 2026-12-05 · a2e9576 · Server behavior: `MEMBER_REMOVE` of a data group leader
+### 2026-12-05 · 50fb722 · Server behavior: `MEMBER_REMOVE` of a data group leader
 
 - `MEMBER_REMOVE` (`rr_cluster drop-node`, `rrc_node_drop`) is now refused with
   `MEMBER_IS_LEADER` (30) when the node leads any data group, not only the default group. Before,
@@ -50,7 +50,7 @@ Newest first.
 - Impact: optional. An SDK that drops nodes treats code 30 as "move the leader of a group first"
   for every group. It may list the groups (`GROUP_LIST`) to name them, as the tool does.
 
-### 2026-12-05 · 3663a70 · Server behavior: `ACL_CHANGE` for topic admins
+### 2026-12-05 · bfa15cc · Server behavior: `ACL_CHANGE` for topic admins
 
 - `ACL_CHANGE` no longer needs admin on `*`. A caller with admin on `*` is unchanged. Any other
   caller may change rules in its scope: the topic patterns of the ACL table rules that give it
@@ -72,7 +72,7 @@ Newest first.
   SDK's `acls().change()`) updates its docs. A client that took `DENIED` from a follower as the
   final answer now follows a redirect, as for any other request.
 
-### 2026-12-05 · c1ddebc · Protocol, C API: the group of a topic in `TOPIC_INFO`
+### 2026-12-05 · ec21aa7 · Protocol, C API: the group of a topic in `TOPIC_INFO`
 
 - `TOPIC_INFO` gains the name of the topic's data group. The fixed part grows from 60 to 62
   bytes: a group name length (2) follows the extension version, and the group name bytes follow
@@ -83,7 +83,7 @@ Newest first.
 - Impact: required. A decoder of the old 60-byte layout reads the group length as the start of
   the topic name and fails on every reply.
 
-### 2026-12-05 · c1ddebc · Server behavior: `ACL_LIST` for every certificate
+### 2026-12-05 · ec21aa7 · Server behavior: `ACL_LIST` for every certificate
 
 - `ACL_LIST` no longer needs admin on `*`. A caller with admin on `*` sees every rule, as
   before. Any other caller sees two kinds of rules, each rule once, in table order:
@@ -104,7 +104,7 @@ Newest first.
 - Impact: optional. An SDK can show every caller its own rights, and a topic admin the rules it
   is responsible for.
 
-### 2026-12-05 · d60fd92 · Server behavior: the group leader in `GROUP_INFO`
+### 2026-12-05 · a3d9cfb · Server behavior: the group leader in `GROUP_INFO`
 
 - The leader in `GROUP_INFO` (and the leader flag of its member row) now comes from two sources:
   the answering node's own view of the group, and the health reports of the other nodes, which
@@ -118,7 +118,7 @@ Newest first.
 - Impact: none. Today every node runs every group, so the answer only differs while a node is cut
   off from a group.
 
-### 2026-12-05 · 07165a4 · Server behavior: writes refused during a leader transfer (bug B19)
+### 2026-12-05 · f310652 · Server behavior: writes refused during a leader transfer (bug B19)
 
 - While a leader transfer runs, the leader refuses new writes for at most one election timeout.
   A single publish, a `COMMIT`, a `PREPARE` and a `COMMIT` or `ROLLBACK` of a prepared
@@ -139,7 +139,7 @@ Newest first.
   on `BUSY` must still handle `TXN_ABORTED`, `TXN_UNKNOWN` or a `REDIRECT` by starting the
   transaction again.
 
-### 2026-12-05 · b7d2898 · Protocol, C API, server behavior: leader transfer
+### 2026-12-05 · 3e539e9 · Protocol, C API, server behavior: leader transfer
 
 - New frames `LEADER_TRANSFER` (75) and `LEADER_TRANSFER_OK` (76). A request names the group
   (`cluster` for the cluster group) and optionally a target node by host and port. With no target
@@ -167,14 +167,14 @@ Newest first.
   `COMMIT`.
 - Fixed: both known issues, in the entry "writes refused during a leader transfer" above.
 
-### 2026-12-05 · 472f6ae · C API: one call frees the group list
+### 2026-12-05 · 03ca205 · C API: one call frees the group list
 
 - `rrc_group_free(rrc_group_t *groups)` loses its count argument. The groups and the member rows of
   every group are in one block. `rrc_group_t.members` points into that block.
-- Impact: required for an SDK that wraps the C API and used the two-argument form from 35cbdf2.
+- Impact: required for an SDK that wraps the C API and used the two-argument form from bfddd32.
   That form was in no release.
 
-### 2026-12-05 · 35cbdf2 · C API: group list
+### 2026-12-05 · bfddd32 · C API: group list
 
 - New: `rrc_group_list`, `rrc_group_free`, `rrc_group_t`, `RRC_GROUP_CLUSTER_NAME` (`"cluster"`),
   `RRC_GROUP_DEFAULT_NAME` (`"default"`), and `RRC_ZONE_MAX`, `RRC_TAGS_MAX`, `RRC_TAG_MAX`.
@@ -183,7 +183,7 @@ Newest first.
   returns `RRC_ERR_SERVER` with `RRC_SRV_BUSY` when it keeps changing.
 - Impact: optional (new admin call).
 
-### 2026-12-05 · 212a129 · Protocol, server behavior: GROUP_LIST
+### 2026-12-05 · 4a87854 · Protocol, server behavior: GROUP_LIST
 
 - New frames `GROUP_LIST` (73) and `GROUP_INFO` (74). One group per request, by index: 0 is the
   cluster group, 1 the default group, then the others in id order. An index past the end gets a
