@@ -207,6 +207,11 @@ typedef struct rr_consensus_config {
 	/* 0 means the library default (1000 ms and 200 ms). */
 	uint32_t election_timeout_ms;
 	uint32_t request_timeout_ms;
+	/*
+	 * Seeds the random election timeout; the node id is mixed in. Pass random bytes: nodes that
+	 * draw the same timeouts and start together split every vote.
+	 */
+	uint64_t random_seed;
 	rr_consensus_ops_t ops;
 } rr_consensus_config_t;
 
@@ -349,6 +354,8 @@ int rr_consensus_is_leader(const rr_consensus_t *c);
 /* The id of the node that this node believes leads the group, or -1 when it knows none. */
 int32_t rr_consensus_leader_id(const rr_consensus_t *c);
 uint64_t rr_consensus_term(const rr_consensus_t *c);
+/* The election timeout drawn last: from election_timeout_ms up to twice that. */
+uint64_t rr_consensus_election_timer_ms(const rr_consensus_t *c);
 uint64_t rr_consensus_commit_index(const rr_consensus_t *c);
 uint64_t rr_consensus_applied_index(const rr_consensus_t *c);
 /* 0 before the first entry */

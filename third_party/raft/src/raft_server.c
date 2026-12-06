@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <assert.h>
 #include <stdint.h>
+#include <stdatomic.h>
 #include <stdarg.h>
 #include <limits.h>
 
@@ -69,9 +70,26 @@ static void raft_log(raft_server_t *me, const char *fmt, ...)
     me->cb.log(me, me->udata, buf);
 }
 
+/* splitmix64 per server: servers that start together must not draw the same timeouts. */
+static uint64_t next_random(raft_server_t *me)
+{
+    uint64_t z = (me->rand_state += 0x9E3779B97F4A7C15ull);
+
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    return z ^ (z >> 31);
+}
+
+void raft_set_random_seed(raft_server_t *me, uint64_t seed)
+{
+    me->rand_state = seed;
+    raft_randomize_election_timeout(me);
+}
+
 void raft_randomize_election_timeout(raft_server_t *me)
 {
-    raft_time_t random = (rand() % me->election_timeout);
+    raft_time_t random =
+        (raft_time_t) (next_random(me) % (uint64_t) me->election_timeout);
 
     /* [election_timeout, 2 * election_timeout) */
     me->election_timeout_rand = me->election_timeout + random;
@@ -2066,7 +2084,9 @@ raft_entry_t *raft_entry_new(raft_size_t data_len)
     raft_entry_t *ety = raft_calloc(1, sizeof(raft_entry_t) + data_len);
     ety->data_len = data_len;
     ety->refs = 1;
-    ety->id = rand();
+    static _Atomic raft_entry_id_t next_id;
+
+    ety->id = atomic_fetch_add_explicit(&next_id, 1, memory_order_relaxed);
 
     return ety;
 }

@@ -129,6 +129,7 @@ struct raft_server {
     raft_index_t next_sync_index;
 
     raft_time_t election_timeout_rand;
+    uint64_t rand_state; /* splitmix64 state of this server's election timer */
 
     /* Configuration parameters */
 

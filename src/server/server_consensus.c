@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include "ratchet/core/log.h"
+#include "ratchet/crypto/crypto.h"
 #include "ratchet/format/txn_payload.h"
 #include "server_state_internal.h"
 
@@ -247,7 +248,11 @@ static rr_status_t start_group(rr_server_group_t *g, const rr_consensus_member_t
 	ccfg.vote = g->replay.meta.voted_for == 0 ? -1 : (int32_t) g->replay.meta.voted_for;
 	rr_server_make_ops(g, &ccfg.ops);
 
-	rr_status_t st = applied_term(g, applied, &ccfg.applied_term);
+	rr_status_t st = rr_crypto_random(&ccfg.random_seed, sizeof(ccfg.random_seed));
+
+	if (st == RR_OK) {
+		st = applied_term(g, applied, &ccfg.applied_term);
+	}
 
 	if (st == RR_OK) {
 		rr_consensus_init();

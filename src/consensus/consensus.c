@@ -183,6 +183,8 @@ rr_status_t rr_consensus_create(const rr_consensus_config_t *cfg, rr_consensus_t
 
 	rr_cons_callbacks(&cbs, cfg->ops.send != NULL);
 	raft_set_callbacks(c->raft, &cbs, c);
+	raft_set_random_seed(c->raft, cfg->random_seed ^
+	                                  ((uint64_t) (uint32_t) cfg->node_id * 0x9E3779B97F4A7C15ull));
 
 	c->self_id = cfg->node_id;
 	c->inflight_timeout_us =
@@ -461,6 +463,11 @@ int32_t rr_consensus_leader_id(const rr_consensus_t *c)
 uint64_t rr_consensus_term(const rr_consensus_t *c)
 {
 	return (uint64_t) raft_get_current_term(c->raft);
+}
+
+uint64_t rr_consensus_election_timer_ms(const rr_consensus_t *c)
+{
+	return (uint64_t) c->raft->election_timeout_rand;
 }
 
 uint64_t rr_consensus_commit_index(const rr_consensus_t *c)

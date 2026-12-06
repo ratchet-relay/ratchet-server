@@ -134,7 +134,8 @@ struct sim {
 	size_t append_msgs;
 	size_t append_tries[MAXN + 1]; /* AppendEntries with entries, by target, even if lost */
 	snap_rx_t rx;
-	int joiner_rx; /* a joiner starts with the receiving ops */
+	int joiner_rx;     /* a joiner starts with the receiving ops */
+	int32_t snap_drop; /* the voter that a loaded snapshot's group leaves out, 0 for node 3 */
 };
 
 static node_t *node_by_id(sim_t *s, int32_t id)
@@ -370,8 +371,7 @@ static void op_snapshot_clear(void *ctx)
 	n->jrx_next = 0;
 }
 
-/* The new state: the log holds index entries, and the group is nodes 1 and 2 (not 3, not this one).
- */
+/* The new state: the log holds index entries, and the group is the voters but snap_drop. */
 static rr_status_t op_snapshot_load(void *ctx, uint64_t index, uint64_t term,
                                     rr_consensus_member_t *members, size_t max, size_t *count)
 {
@@ -402,12 +402,19 @@ static rr_status_t op_snapshot_load(void *ctx, uint64_t index, uint64_t term,
 	n->log_n = index;
 	n->synced = index;
 	n->loaded_index = index;
+	int32_t drop = n->sim->snap_drop != 0 ? n->sim->snap_drop : 3;
+	size_t kept = 0;
+
 	memset(members, 0, 2 * sizeof(*members));
-	members[0].id = 1;
-	members[0].voting = 1;
-	members[1].id = 2;
-	members[1].voting = 1;
-	*count = 2;
+
+	for (int32_t id = 1; id <= NODES; id++) {
+		if (id != drop) {
+			members[kept].id = id;
+			members[kept++].voting = 1;
+		}
+	}
+
+	*count = kept;
 
 	return RR_OK;
 }
@@ -1170,6 +1177,12 @@ static int test_snapshot_install(void)
 
 	CHECK(l != NULL);
 
+	/* The snapshot's group leaves out a voter, never the leader that sends it. */
+	s->snap_drop = l->id == 3 ? 1 : 3;
+
+	int32_t keep_a = s->snap_drop == 1 ? 2 : 1;
+	int32_t keep_b = 6 - s->snap_drop - keep_a;
+
 	for (uint8_t t = 1; t <= 30; t++) {
 		CHECK(propose_tag(l, t) == 0);
 	}
@@ -1209,9 +1222,11 @@ static int test_snapshot_install(void)
 	CHECK(j->loaded_index == x && rr_consensus_applied_index(j->c) >= x);
 
 	/* The group of the snapshot replaced the old one; this node stays, without a vote. */
-	CHECK(has_event(j, 0, 3, 0, "") && has_event(j, 1, 1, 0, "") && has_event(j, 1, 2, 0, ""));
-	CHECK(!has_event(j, 0, 1, 0, "") && !has_event(j, 0, 2, 0, ""));
-	CHECK(voting_in_table(j, 3, &members) == -1 && voting_in_table(j, 1, &members) == 1);
+	CHECK(has_event(j, 0, s->snap_drop, 0, "") && has_event(j, 1, keep_a, 0, "") &&
+	      has_event(j, 1, keep_b, 0, ""));
+	CHECK(!has_event(j, 0, keep_a, 0, "") && !has_event(j, 0, keep_b, 0, ""));
+	CHECK(voting_in_table(j, s->snap_drop, &members) == -1 &&
+	      voting_in_table(j, keep_a, &members) == 1 && voting_in_table(j, keep_b, &members) == 1);
 	CHECK(voting_in_table(j, 4, &members) == 0);
 
 	/* The log goes on after the snapshot. */

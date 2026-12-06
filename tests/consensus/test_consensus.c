@@ -400,6 +400,49 @@ static uint64_t group_bytes(size_t peers)
 }
 
 /* A group pays for the peers it has: 8 bytes for each message that a peer may leave unanswered. */
+/* The election timer that a node draws from seed. 0 when the group cannot be made. */
+static uint64_t timer_of(int32_t node_id, uint64_t seed)
+{
+	fake_t f;
+	rr_consensus_config_t cfg;
+	rr_consensus_t *c = NULL;
+
+	fake_config(&f, &cfg);
+	cfg.node_id = node_id;
+	cfg.random_seed = seed;
+	cfg.election_timeout_ms = 1000;
+
+	if (rr_consensus_create(&cfg, &c) != RR_OK) {
+		return 0;
+	}
+
+	uint64_t ms = rr_consensus_election_timer_ms(c);
+
+	rr_consensus_destroy(c);
+	return ms;
+}
+
+/* Nodes that start together must not time out together, or every vote splits. */
+static int test_election_timer(void)
+{
+	uint64_t by_node[3];
+	uint64_t by_seed[3];
+
+	for (int i = 0; i < 3; i++) {
+		by_node[i] = timer_of(i + 1, 42);
+		by_seed[i] = timer_of(1, (uint64_t) i + 7u);
+		CHECK(by_node[i] >= 1000 && by_node[i] < 2000);
+		CHECK(by_seed[i] >= 1000 && by_seed[i] < 2000);
+	}
+
+	/* One seed on every node still gives each node its own timer. */
+	CHECK(by_node[0] != by_node[1] && by_node[0] != by_node[2] && by_node[1] != by_node[2]);
+	CHECK(by_seed[0] != by_seed[1] && by_seed[0] != by_seed[2] && by_seed[1] != by_seed[2]);
+	CHECK(timer_of(2, 42) == by_node[1]);
+
+	return mem_clean();
+}
+
 static int test_memory_per_peer(void)
 {
 	const uint64_t ring = RR_CONSENSUS_INFLIGHT_MAX * sizeof(uint64_t);
@@ -418,7 +461,7 @@ static int test_memory_per_peer(void)
 int main(void)
 {
 	int rc = test_create_rules() | test_single_voter() | test_group_commit() | test_restart() |
-	         test_write_failure() | test_memory_per_peer();
+	         test_write_failure() | test_election_timer() | test_memory_per_peer();
 
 	if (rc == 0) {
 		puts("consensus ok");

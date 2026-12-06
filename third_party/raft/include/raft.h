@@ -11,6 +11,7 @@
 #define RAFT_H_
 
 #include <stddef.h>
+#include <stdint.h>
 
 #include "raft_types.h"
 
@@ -980,6 +981,11 @@ int raft_restore_metadata(raft_server_t *me,
  * @param[in] funcs Callbacks
  * @param[in] user_data "User data" - user's context that's included in a callback */
 void raft_set_callbacks(raft_server_t* me, raft_cbs_t* funcs, void* user_data);
+
+/** Seed the random election timeout of this server and draw a new timeout.
+ * Give each server its own seed: servers that draw the same timeouts and
+ * start together split every vote. */
+void raft_set_random_seed(raft_server_t *me, uint64_t seed);
 
 /** Add node.
  *
