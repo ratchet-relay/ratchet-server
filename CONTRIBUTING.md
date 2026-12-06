@@ -10,11 +10,19 @@ with GitHub, once, and the check passes. The agreement lets the project keep its
 open, for example to offer the server under another license later. You keep the copyright in
 your work.
 
+## Checks
+
+Every push to a pull request builds on Linux (GCC, GCC with ASan and UBSan, GCC with TSan, Clang)
+and macOS, runs the tests without the label `slow`, checks the formatting of every file and runs
+clang-tidy on the lines it changes. A new push cancels the run still in progress. When you merge,
+the merge queue runs the full test suite on the merged result before `main` moves.
+
 ## Before you open a pull request
 
 - Discuss a new API, wire frame, file format or larger design in an issue first.
-- Follow the code conventions in `CLAUDE.md` ("Code Conventions") and format with `clang-format`
-  (`.clang-format`).
+- Follow the code conventions in `CLAUDE.md` ("Code Conventions") and format with clang-format
+  23.1.5, the version CI checks: `pipx install clang-format==23.1.5`. Other versions format
+  differently.
 - Start every new source file with its license tag, as the files next to it do:
   `/* SPDX-License-Identifier: AGPL-3.0-only */`, or `Apache-2.0` in the folders that
   `LICENSING.md` lists. The `license_map` test checks it.
