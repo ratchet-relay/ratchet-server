@@ -21,7 +21,7 @@ struct rr_ext_version {
 	uint32_t file_version; /* the version of the replicated file that this data is, 0 for none */
 	bool absent;           /* the file is not there: data is empty */
 	atomic_size_t pins;    /* the pins, plus one while the cell holds this version as current */
-	bool current;       /* guarded by the mutex of the cell */
+	bool current;          /* guarded by the mutex of the cell */
 	uint32_t magic;
 };
 

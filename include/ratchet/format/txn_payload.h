@@ -22,7 +22,8 @@
  * Flags (bit set in the flags byte). DECISION: a COMMIT or ABORT entry for a prepared transaction.
  * It has no messages and 8 more bytes after the fixed part: the log index of the PREPARE entry,
  * which is the transaction id. OWNER: a PREPARE entry has the owner between the fixed part
- * and the messages: the 32-byte principal hash of the preparing client (rr_principal_hash). Both flags together are invalid.
+ * and the messages: the 32-byte principal hash of the preparing client (rr_principal_hash). Both
+ * flags together are invalid.
  */
 #define RR_TXN_FLAG_DECISION 1u
 #define RR_TXN_FLAG_OWNER 2u
@@ -74,9 +75,9 @@ typedef struct rr_txn_reader {
 	uint64_t txn_seq;
 	uint64_t commit_ts_us;
 	uint32_t msg_count;
-	int decision;             /* nonzero for a decision payload */
-	uint64_t prepare_index;   /* the transaction id, set for a decision */
-	const uint8_t *owner; /* RR_PRINCIPAL_HASH_BYTES bytes, NULL when the payload has none */
+	int decision;           /* nonzero for a decision payload */
+	uint64_t prepare_index; /* the transaction id, set for a decision */
+	const uint8_t *owner;   /* RR_PRINCIPAL_HASH_BYTES bytes, NULL when the payload has none */
 	const uint8_t *in;
 	size_t avail;
 	size_t pos;

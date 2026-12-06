@@ -17,21 +17,23 @@ typedef struct alter_ctx {
 
 static void usage(FILE *to)
 {
-	fputs("Usage: rr_acl alter-principal [options] PRINCIPAL\n\n"
-	      "Add and take away rules of a principal in one change: all of it happens or none of it.\n"
-	      "Needs admin on '*', or admin on a topic pattern that covers each TOPIC.\n"
-	      "Shows the rules of the principal before and after.\n\n"
-	      "Options (at least one --grant or --revoke):\n"
-	      "  --grant TOPIC:ACTIONS   add actions on a topic name or a prefix that ends in '*';\n"
-	      "                          actions are publish, consume, admin, monitor or all (all has no\n"
-	      "                          monitor), comma separated\n"
-	      "  --revoke TOPIC:ACTIONS  take actions away; the rule must exist\n"
-	      "  --force                 allow the change to remove the last rule that gives full admin\n"
-	      "  -h, --help              show this text\n\n"
-	      "The options apply in the order given. It refuses a change that removes the last rule\n"
-	      "that gives full admin (admin on '*') unless --force is given. Then only the\n"
-	      "[security] admin_principal of the servers can administer.\n\n",
-	      to);
+	fputs(
+	    "Usage: rr_acl alter-principal [options] PRINCIPAL\n\n"
+	    "Add and take away rules of a principal in one change: all of it happens or none of it.\n"
+	    "Needs admin on '*', or admin on a topic pattern that covers each TOPIC.\n"
+	    "Shows the rules of the principal before and after.\n\n"
+	    "Options (at least one --grant or --revoke):\n"
+	    "  --grant TOPIC:ACTIONS   add actions on a topic name or a prefix that ends in '*';\n"
+	    "                          actions are publish, consume, admin, monitor or all (all has "
+	    "no\n"
+	    "                          monitor), comma separated\n"
+	    "  --revoke TOPIC:ACTIONS  take actions away; the rule must exist\n"
+	    "  --force                 allow the change to remove the last rule that gives full admin\n"
+	    "  -h, --help              show this text\n\n"
+	    "The options apply in the order given. It refuses a change that removes the last rule\n"
+	    "that gives full admin (admin on '*') unless --force is given. Then only the\n"
+	    "[security] admin_principal of the servers can administer.\n\n",
+	    to);
 
 	if (to == stderr) {
 		cli_conn_opts_usage();
@@ -109,10 +111,11 @@ static int plan_alter(void *ctx, const rrc_acl_rule_t *rules, size_t count, rrc_
 	}
 
 	if (!a->force) {
-		fprintf(stderr,
-		        "rr_acl: this change removes the last rule that gives full admin: nobody could "
-		        "change the rules after it\nrr_acl: use --force to allow it; then only the bootstrap "
-		        "admin_principal can administer\n");
+		fprintf(
+		    stderr,
+		    "rr_acl: this change removes the last rule that gives full admin: nobody could "
+		    "change the rules after it\nrr_acl: use --force to allow it; then only the bootstrap "
+		    "admin_principal can administer\n");
 		return CLI_EXIT_FAIL;
 	}
 
@@ -197,14 +200,14 @@ int acl_alter(int argc, char **argv)
 	rc = acl_apply("rr_acl", c, NULL, plan_alter, &plan, &done, &before, &before_n);
 
 	if (rc == CLI_EXIT_OK) {
-		rrc_status_t st = done.log_index == 0 ? RRC_OK
-		                                      : rrc_acl_list(c, principal, &after, &after_n, &version);
+		rrc_status_t st =
+		    done.log_index == 0 ? RRC_OK : rrc_acl_list(c, principal, &after, &after_n, &version);
 
 		if (st == RRC_ERR_SERVER && rrc_last_server_error(c) == RRC_SRV_DENIED) {
 			printf("rules of %s before:\n", principal);
 			acl_print_principal(stdout, before, before_n, principal);
-			printf("changed (ACL version %llu, log index %llu)\n", (unsigned long long) done.version,
-			       (unsigned long long) done.log_index);
+			printf("changed (ACL version %llu, log index %llu)\n",
+			       (unsigned long long) done.version, (unsigned long long) done.log_index);
 			fputs("note: this certificate cannot read the rules after the change: it has no admin "
 			      "right left\n",
 			      stderr);

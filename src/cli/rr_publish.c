@@ -15,18 +15,19 @@ static uint8_t value_buf[VALUE_MAX + 1u];
 
 static void usage(FILE *to)
 {
-	fputs("Usage: rr_publish --id UUID [options] TOPIC\n\n"
-	      "Publish one message to a topic and wait until it is committed. Needs publish on the\n"
-	      "topic. The value is read from --value, from --value-file, or from standard input. It is\n"
-	      "sent as it is: a trailing newline is part of the value.\n\n"
-	      "Options:\n"
-	      "  --id UUID             message id, required: 32 hex digits, dashes allowed. Publishing\n"
-	      "                        the same id again is safe: the first message stays\n"
-	      "  --message-key TEXT    key of the message (default: empty)\n"
-	      "  --value TEXT          value of the message\n"
-	      "  --value-file FILE     read the value from this file\n"
-	      "  -h, --help            show this text\n\n",
-	      to);
+	fputs(
+	    "Usage: rr_publish --id UUID [options] TOPIC\n\n"
+	    "Publish one message to a topic and wait until it is committed. Needs publish on the\n"
+	    "topic. The value is read from --value, from --value-file, or from standard input. It is\n"
+	    "sent as it is: a trailing newline is part of the value.\n\n"
+	    "Options:\n"
+	    "  --id UUID             message id, required: 32 hex digits, dashes allowed. Publishing\n"
+	    "                        the same id again is safe: the first message stays\n"
+	    "  --message-key TEXT    key of the message (default: empty)\n"
+	    "  --value TEXT          value of the message\n"
+	    "  --value-file FILE     read the value from this file\n"
+	    "  -h, --help            show this text\n\n",
+	    to);
 
 	if (to == stderr) {
 		cli_conn_opts_usage();
@@ -221,8 +222,8 @@ int main(int argc, char **argv)
 	}
 
 	int result = RRC_PUBLISH_OK;
-	rrc_status_t st = rrc_publish(c, argv[optind], id, message_key, key_len, value_buf, value_len,
-	                              &result);
+	rrc_status_t st =
+	    rrc_publish(c, argv[optind], id, message_key, key_len, value_buf, value_len, &result);
 
 	if (st != RRC_OK) {
 		rc = cli_report("rr_publish", c, st);

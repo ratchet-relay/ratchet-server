@@ -28,16 +28,11 @@ rr_status_t rr_config_resolve_paths(rr_config_t *cfg, const char *base, char *er
 	struct {
 		const char *name;
 		char *path;
-	} paths[] = {{"tls_cert", g->tls_cert_path},
-	             {"tls_key", g->tls_key_path},
-	             {"tls_ca", g->tls_ca_path},
-	             {"peer_tls_ca", g->peer_tls_ca_path},
-	             {"data_dir", g->data_dir},
-	             {"txlog_dir", g->txlog_dir},
-	             {"kek_path", g->kek_path},
-	             {"pid_file", g->pid_file},
-	             {"file", g->log_file},
-	             {"extension_path", g->extension_path}};
+	} paths[] = {{"tls_cert", g->tls_cert_path}, {"tls_key", g->tls_key_path},
+	             {"tls_ca", g->tls_ca_path},     {"peer_tls_ca", g->peer_tls_ca_path},
+	             {"data_dir", g->data_dir},      {"txlog_dir", g->txlog_dir},
+	             {"kek_path", g->kek_path},      {"pid_file", g->pid_file},
+	             {"file", g->log_file},          {"extension_path", g->extension_path}};
 
 	for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
 		if (paths[i].path == g->log_file && strcmp(g->log_file, RR_LOG_FILE_STDERR) == 0) {

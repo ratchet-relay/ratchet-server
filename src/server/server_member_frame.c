@@ -58,8 +58,8 @@ static void reply_result(struct rr_server *srv, client_req_t *req, uint32_t requ
 }
 
 /* An id that another address already holds: the two addresses hash to the same node id. */
-static void reply_conflict(client_req_t *req, uint32_t request_id, const rr_consensus_member_t *held,
-                           const char *host, uint16_t port)
+static void reply_conflict(client_req_t *req, uint32_t request_id,
+                           const rr_consensus_member_t *held, const char *host, uint16_t port)
 {
 	RR_LOG_WARN("membership change refused: node id %d of %s:%u is held by %s:%u, change a host or "
 	            "a port",

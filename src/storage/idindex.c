@@ -49,7 +49,7 @@ struct rr_idindex {
 	uint32_t bloom_k;
 	uint8_t *fences; /* the first id of each page */
 	uint8_t *bloom;
-	uint8_t *page; /* PAGE_STORED bytes to read into */
+	uint8_t *page;  /* PAGE_STORED bytes to read into */
 	uint8_t *plain; /* PAGE_DATA bytes opened */
 };
 
@@ -219,7 +219,8 @@ static rr_status_t write_pages(const rr_file_t *f, rr_aead_t *aead, const rr_idi
 		rr_status_t st = seal_unit(aead, KIND_PAGE, p, plain, sizeof(plain), stored);
 
 		if (st == RR_OK) {
-			st = rr_file_pwrite(f, stored, sizeof(stored), PAYLOAD_OFF + (uint64_t) p * PAGE_STORED);
+			st =
+			    rr_file_pwrite(f, stored, sizeof(stored), PAYLOAD_OFF + (uint64_t) p * PAGE_STORED);
 		}
 
 		if (st != RR_OK) {
@@ -236,8 +237,8 @@ static rr_status_t write_tail(const rr_file_t *f, rr_aead_t *aead, uint32_t page
 {
 	size_t fence_len = (size_t) pages * RR_IDEM_KEY_BYTES;
 	uint64_t off = PAYLOAD_OFF + (uint64_t) pages * PAGE_STORED;
-	uint8_t *buf = rr_alloc(RR_MEM_INDEX, (fence_len > bloom_bytes ? fence_len : bloom_bytes) +
-	                                          UNIT_OVER);
+	uint8_t *buf =
+	    rr_alloc(RR_MEM_INDEX, (fence_len > bloom_bytes ? fence_len : bloom_bytes) + UNIT_OVER);
 	rr_status_t st = buf == NULL ? RR_ERR_NOMEM : RR_OK;
 
 	if (st == RR_OK && fence_len > 0) {
@@ -511,8 +512,9 @@ rr_status_t rr_idindex_open(const char *path, const uint8_t *kek, rr_idindex_t *
 	}
 
 	if (st == RR_OK) {
-		st = read_blob(ix, &file, KIND_BLOOM, fence_off + (ix->pages > 0 ? fence_len + UNIT_OVER : 0),
-		               ix->bloom_bytes, ix->bloom);
+		st = read_blob(ix, &file, KIND_BLOOM,
+		               fence_off + (ix->pages > 0 ? fence_len + UNIT_OVER : 0), ix->bloom_bytes,
+		               ix->bloom);
 	}
 
 	if (file.fd >= 0) {
@@ -532,7 +534,8 @@ rr_status_t rr_idindex_find(rr_idindex_t *ix, const uint8_t *id, uint64_t *seq, 
 {
 	*found = false;
 
-	if (ix->count == 0 || !bloom_test(ix->bloom, (uint64_t) ix->bloom_bytes * 8u, ix->bloom_k, id)) {
+	if (ix->count == 0 ||
+	    !bloom_test(ix->bloom, (uint64_t) ix->bloom_bytes * 8u, ix->bloom_k, id)) {
 		return RR_OK;
 	}
 
@@ -577,8 +580,8 @@ rr_status_t rr_idindex_find(rr_idindex_t *ix, const uint8_t *id, uint64_t *seq, 
 	}
 
 	uint64_t first = (uint64_t) lo * RR_IDINDEX_PAGE_ENTRIES;
-	uint64_t cnt = ix->count - first < RR_IDINDEX_PAGE_ENTRIES ? ix->count - first
-	                                                           : RR_IDINDEX_PAGE_ENTRIES;
+	uint64_t cnt =
+	    ix->count - first < RR_IDINDEX_PAGE_ENTRIES ? ix->count - first : RR_IDINDEX_PAGE_ENTRIES;
 	uint64_t a = 0;
 	uint64_t b = cnt;
 

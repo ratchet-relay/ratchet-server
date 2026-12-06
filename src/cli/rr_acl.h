@@ -25,8 +25,8 @@ typedef struct acl_grant {
 } acl_grant_t;
 
 /*
- * Parse "TOPIC:ACTIONS". ACTIONS is a comma separated list of publish, consume, admin, monitor, or all (all has no monitor).
- * Returns 0 on success, -1 on a bad value.
+ * Parse "TOPIC:ACTIONS". ACTIONS is a comma separated list of publish, consume, admin, monitor, or
+ * all (all has no monitor). Returns 0 on success, -1 on a bad value.
  */
 int acl_parse_grant(const char *spec, uint8_t op, acl_grant_t *out);
 

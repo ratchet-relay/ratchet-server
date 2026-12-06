@@ -56,8 +56,8 @@ rr_status_t rr_topic_exts_check(const rr_topic_ext_t *exts, size_t count);
 #define RR_EXT_ROW_BYTES 8u
 
 typedef struct rr_ext_row {
-	rr_topic_ext_t ext;      /* flags may also hold RR_TOPIC_EXT_KEEP_BLOB */
-	const uint8_t *blob;     /* NULL when blob_len is 0. After a decode it points into the input */
+	rr_topic_ext_t ext;  /* flags may also hold RR_TOPIC_EXT_KEEP_BLOB */
+	const uint8_t *blob; /* NULL when blob_len is 0. After a decode it points into the input */
 	uint32_t blob_len;
 } rr_ext_row_t;
 

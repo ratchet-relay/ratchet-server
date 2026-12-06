@@ -85,16 +85,16 @@ rr_status_t rr_segment_seek_entry(const char *dir, uint32_t part, uint64_t base,
 
 /*
  * A sequence from which a read finds every message of the partition with a commit time at or above
- * ts_us: no such message has a lower sequence. It uses the first block of each file and the sequence
- * index of the chosen file. *has is false when the partition has no message.
+ * ts_us: no such message has a lower sequence. It uses the first block of each file and the
+ * sequence index of the chosen file. *has is false when the partition has no message.
  */
 rr_status_t rr_segment_time_hint(const char *dir, uint32_t part, uint64_t ts_us, uint64_t *seq,
                                  bool *has);
 
 /*
  * Make the sequence index of every sealed file of the partition that has none (the newest file is
- * not sealed), or whose index does not fit its file. A failure is logged by the caller: the index is
- * only a speed-up.
+ * not sealed), or whose index does not fit its file. A failure is logged by the caller: the index
+ * is only a speed-up.
  */
 rr_status_t rr_segment_seal_indexes(const char *dir, uint32_t part, uint32_t *built);
 

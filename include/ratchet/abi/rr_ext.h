@@ -413,9 +413,9 @@ typedef struct rr_ext_host {
 
 #define RR_EXT_FILE_NAME_MAX 64u
 #define RR_EXT_FILE_NOT_FOUND (-1)
-#define RR_EXT_FILE_INVALID (-2) /* a bad name or argument, or a file that is not a plain file */
-#define RR_EXT_FILE_QUOTA (-3)   /* no disk setting, or the write would pass the quota */
-#define RR_EXT_FILE_IO (-4)      /* includes a file that is too big to load (64 MB) */
+#define RR_EXT_FILE_INVALID (-2)    /* a bad name or argument, or a file that is not a plain file */
+#define RR_EXT_FILE_QUOTA (-3)      /* no disk setting, or the write would pass the quota */
+#define RR_EXT_FILE_IO (-4)         /* includes a file that is too big to load (64 MB) */
 #define RR_EXT_FILE_NOT_LEADER (-5) /* a global write on a node that does not lead */
 #define RR_EXT_FILE_CONFLICT (-6)   /* the version of the file is not the expected one */
 #define RR_EXT_FILE_CONTEXT (-7)    /* a global call outside a command handler or a host thread */

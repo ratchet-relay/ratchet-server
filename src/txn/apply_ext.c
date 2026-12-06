@@ -263,8 +263,9 @@ rr_status_t rr_apply_ext_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 		rr_apply_ext_failed_store(a, c.topic_id, failed);
 	}
 
-	RR_LOG_INFO("topic extensions changed at log index %llu (topic_id = %u, extension version = %u)",
-	            (unsigned long long) e->index, (unsigned) c.topic_id, (unsigned) next.ext_version);
+	RR_LOG_INFO(
+	    "topic extensions changed at log index %llu (topic_id = %u, extension version = %u)",
+	    (unsigned long long) e->index, (unsigned) c.topic_id, (unsigned) next.ext_version);
 	return RR_OK;
 }
 

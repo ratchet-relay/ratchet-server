@@ -52,7 +52,7 @@ typedef struct node {
 
 static rrt_ca_t ca;
 static rrt_ca_t other_ca;
-static bool start_fresh; /* the nodes that start next say they are fresh in the HELLO */
+static bool start_fresh;        /* the nodes that start next say they are fresh in the HELLO */
 static uint64_t queue_override; /* queue_bytes of the nodes that start next, 0 for the default */
 
 static uint64_t now_ms(void)
@@ -142,7 +142,8 @@ static int start_node(node_t *n, int32_t id, uint16_t port, const int32_t *peer_
 	snprintf(cert, sizeof(cert), DIR_NAME "/%s.crt", cert_name);
 	snprintf(key, sizeof(key), DIR_NAME "/%s.key", cert_name);
 
-	/* The certificate names this node address. A rogue one names another address or has another CA. */
+	/* The certificate names this node address. A rogue one names another address or has another CA.
+	 */
 	const rrt_ca_t *issuer = strcmp(cert_name, "rogue-ca") == 0 ? &other_ca : &ca;
 	uint16_t cert_port = strcmp(cert_name, "rogue-name") == 0 ? 1 : port;
 
@@ -637,7 +638,8 @@ static int test_fresh(void)
 	CHECK(p1 != 0 && p2 != 0);
 	memset(n, 0, sizeof(n));
 
-	/* Node 2 is fresh and is dialed by node 1: node 1 learns it from the HELLO that node 2 answers. */
+	/* Node 2 is fresh and is dialed by node 1: node 1 learns it from the HELLO that node 2 answers.
+	 */
 	start_fresh = true;
 	CHECK(start_node(&n[1], 2, p2, pid2, pport2, 1, "node2", DIR_NAME "/ca.crt") == 0);
 	start_fresh = false;
@@ -762,9 +764,9 @@ int main(void)
 	rr_log_set_level(RR_LOG_ERROR);
 	clean();
 
-	rc = make_pki() != 0 || test_bad_config() != 0 || test_dial_address() != 0 || test_fresh() != 0 || test_cluster(nodes) != 0 ||
-	     test_order_and_size(nodes) != 0 || test_remove_and_add(nodes) != 0 ||
-	     test_unknown_peer_and_bad_message(nodes) != 0 ||
+	rc = make_pki() != 0 || test_bad_config() != 0 || test_dial_address() != 0 ||
+	     test_fresh() != 0 || test_cluster(nodes) != 0 || test_order_and_size(nodes) != 0 ||
+	     test_remove_and_add(nodes) != 0 || test_unknown_peer_and_bad_message(nodes) != 0 ||
 	     test_refused_message_closes_link(nodes) != 0 || test_restart(nodes) != 0 ||
 	     test_tls_reload(nodes) != 0 || test_aux_queue_full(nodes) != 0 || test_impostors() != 0;
 
