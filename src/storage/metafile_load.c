@@ -2,6 +2,7 @@
 
 #include "ratchet/core/endian.h"
 #include "ratchet/core/mem.h"
+#include "ratchet/format/cert_payload.h"
 #include "ratchet/format/crc32c.h"
 #include "ratchet/platform/file.h"
 #include "ratchet/storage/metafile.h"
@@ -539,6 +540,49 @@ static rr_status_t decode_groups(const uint8_t *buf, size_t body, size_t pos, rr
 	return st == RR_ERR_INVALID ? RR_ERR_CORRUPT : st;
 }
 
+/* The certificate table, after the applied members. */
+static rr_status_t decode_certs(const uint8_t *buf, size_t body, size_t pos, rr_meta_t *out,
+                                size_t *end)
+{
+	if (body - pos < RR_META_CERTS_HEAD_BYTES) {
+		return RR_ERR_CORRUPT;
+	}
+
+	uint64_t version = rr_get_le64(buf + pos);
+	uint32_t count = rr_get_le32(buf + pos + 8);
+	rr_cert_row_t *rows = NULL;
+	rr_status_t st = RR_OK;
+
+	pos += RR_META_CERTS_HEAD_BYTES;
+
+	if (count > RR_CERT_ROWS_MAX) {
+		return RR_ERR_CORRUPT;
+	}
+
+	if (count > 0) {
+		rows = rr_alloc(RR_MEM_TXLOG, count * sizeof(*rows));
+
+		if (rows == NULL) {
+			return RR_ERR_NOMEM;
+		}
+	}
+
+	for (uint32_t i = 0; i < count && st == RR_OK; i++) {
+		size_t used = 0;
+
+		st = rr_cert_row_decode(buf + pos, body - pos, &rows[i], &used);
+		pos += used;
+	}
+
+	if (st == RR_OK) {
+		st = rr_meta_set_certs(out, version, rows, count);
+	}
+
+	rr_free(rows);
+	*end = pos;
+	return st == RR_ERR_INVALID ? RR_ERR_CORRUPT : st;
+}
+
 static rr_status_t decode(const uint8_t *buf, size_t size, uint32_t group_id, rr_meta_t *out)
 {
 	if (size < RR_META_FIXED_BYTES + RR_META_CRC_BYTES) {
@@ -670,6 +714,10 @@ static rr_status_t decode(const uint8_t *buf, size_t size, uint32_t group_id, rr
 
 	if (st == RR_OK) {
 		st = decode_groups(buf, body, pos, out, &pos);
+	}
+
+	if (st == RR_OK) {
+		st = decode_certs(buf, body, pos, out, &pos);
 	}
 
 	if (st == RR_OK && pos != body) {

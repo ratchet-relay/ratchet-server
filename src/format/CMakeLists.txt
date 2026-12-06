@@ -4,6 +4,7 @@ add_library(rr_format STATIC
 	alter_payload.c
 	block_header.c
 	block_seal.c
+	cert_payload.c
 	config_payload.c
 	crc32c.c
 	detach_payload.c

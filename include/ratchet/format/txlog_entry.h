@@ -37,7 +37,8 @@ typedef enum rr_txlog_kind {
 	RR_TXLOG_TOPIC_ATTACH = 16, /* a new or altered topic: format/topic_payload.h */
 	RR_TXLOG_TOPIC_DETACH = 17, /* a dropped topic: format/drop_payload.h */
 	/* Cluster group only. */
-	RR_TXLOG_GROUP_SET = 18 /* the members and placement of a group: format/group_payload.h */
+	RR_TXLOG_GROUP_SET = 18, /* the members and placement of a group: format/group_payload.h */
+	RR_TXLOG_CERT_SEEN = 19  /* client certificates seen: format/cert_payload.h */
 } rr_txlog_kind_t;
 
 typedef struct rr_txlog_entry {

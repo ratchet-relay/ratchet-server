@@ -2,6 +2,7 @@
 
 #include "ratchet/core/endian.h"
 #include "ratchet/core/mem.h"
+#include "ratchet/format/cert_payload.h"
 #include "ratchet/format/crc32c.h"
 #include "ratchet/format/file_header.h"
 #include "ratchet/platform/dir.h"
@@ -219,6 +220,15 @@ static rr_status_t encoded_size(const rr_meta_t *m, size_t *out)
 	}
 
 	total += 1u + (uint64_t) m->applied_members.count * RR_GROUP_MEMBER_BYTES;
+	total += RR_META_CERTS_HEAD_BYTES;
+
+	if (m->cert_count > RR_CERT_ROWS_MAX || (m->cert_count > 0 && m->certs == NULL)) {
+		return RR_ERR_INVALID;
+	}
+
+	for (size_t i = 0; i < m->cert_count; i++) {
+		total += rr_cert_row_size(&m->certs[i]);
+	}
 
 	if (total > RR_META_MAX_BYTES) {
 		return RR_ERR_INVALID;
@@ -395,6 +405,15 @@ static void encode(const rr_meta_t *m, uint8_t *buf, size_t size)
 	p[0] = m->applied_members.count;
 	rr_group_members_encode(&m->applied_members, p + 1);
 	p += 1u + (size_t) m->applied_members.count * RR_GROUP_MEMBER_BYTES;
+
+	rr_put_le64(p, m->cert_version);
+	rr_put_le32(p + 8, (uint32_t) m->cert_count);
+	p += RR_META_CERTS_HEAD_BYTES;
+
+	for (size_t i = 0; i < m->cert_count; i++) {
+		rr_cert_row_encode(&m->certs[i], p);
+		p += rr_cert_row_size(&m->certs[i]);
+	}
 
 	rr_put_le32(p, rr_crc32c(buf, size - RR_META_CRC_BYTES));
 }
