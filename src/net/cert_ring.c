@@ -83,6 +83,12 @@ rr_status_t rr_net_cert_ring_put(rr_net_cert_ring_t *r, const uint8_t *rec, size
 	return RR_OK;
 }
 
+bool rr_net_cert_ring_waiting(rr_net_cert_ring_t *r)
+{
+	return atomic_load_explicit(&r->head, memory_order_relaxed) !=
+	       atomic_load_explicit(&r->tail, memory_order_acquire);
+}
+
 bool rr_net_cert_ring_take(rr_net_cert_ring_t *r, uint8_t *out, size_t *len)
 {
 	uint64_t head = atomic_load_explicit(&r->head, memory_order_relaxed);

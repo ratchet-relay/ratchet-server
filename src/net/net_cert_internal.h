@@ -117,4 +117,7 @@ void rr_net_cert_seen_chain(rr_net_cert_seen_t *s, const STACK_OF(X509) * chain,
 /* rr_net_peers_take_certs on the ring of s. */
 rr_status_t rr_net_cert_seen_take(rr_net_cert_seen_t *s, size_t max, rr_net_cert_fn fn, void *ctx);
 
+/* rr_net_peers_certs_waiting on the ring of s. */
+bool rr_net_cert_seen_waiting(rr_net_cert_seen_t *s);
+
 #endif

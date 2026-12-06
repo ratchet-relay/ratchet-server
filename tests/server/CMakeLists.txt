@@ -5,6 +5,14 @@ target_compile_definitions(test_server PRIVATE EXT_LEADER="$<TARGET_FILE:ext_tes
 add_dependencies(test_server ext_test_leader ext_test_settings)
 add_test(NAME server COMMAND test_server)
 
+add_executable(test_cert_set test_cert_set.c)
+target_link_libraries(test_cert_set PRIVATE rr_server)
+add_test(NAME cert_set COMMAND test_cert_set)
+
+add_executable(test_cert_rules test_cert_rules.c)
+target_link_libraries(test_cert_rules PRIVATE rr_server)
+add_test(NAME cert_rules COMMAND test_cert_rules)
+
 add_executable(test_server_cluster test_server_cluster.c ../net/testpki.c ../net/testfound.c)
 target_include_directories(test_server_cluster PRIVATE ../net)
 target_link_libraries(test_server_cluster PRIVATE rr_server rr_client)

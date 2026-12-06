@@ -360,6 +360,7 @@ void rr_server_destroy(rr_server_t *srv)
 
 	rr_srvhealth_destroy(srv);
 	rr_srvextl_destroy(srv);
+	rr_srvcert_destroy(srv);
 	rr_srvsub_destroy(srv);
 
 	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {

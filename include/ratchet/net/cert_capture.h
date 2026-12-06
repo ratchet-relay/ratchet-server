@@ -104,4 +104,7 @@ rr_status_t rr_net_cert_ring_put(rr_net_cert_ring_t *r, const uint8_t *rec, size
 /* The reader: move the oldest record into out (RR_NET_CERT_RECORD_MAX bytes). False when empty. */
 bool rr_net_cert_ring_take(rr_net_cert_ring_t *r, uint8_t *out, size_t *len);
 
+/* The reader: true when a record waits. */
+bool rr_net_cert_ring_waiting(rr_net_cert_ring_t *r);
+
 #endif

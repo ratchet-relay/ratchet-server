@@ -7309,6 +7309,31 @@ static int test_sample(void)
 	return 0;
 }
 
+/*
+ * A client connect reaches the Raft thread: the leaf of a single node's client lands in its pending
+ * set and, as the node leads the cluster group, in its merge set. Read after the Raft thread ends.
+ */
+static int test_cert_sighting(void)
+{
+	rrt_client_t user;
+	size_t pending = 0;
+	size_t merge = 0;
+
+	clean_nodes();
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	sleep_ms(1000);
+	rrt_client_close(&user);
+	rr_server_stop(srv[0]);
+	rr_thread_join(&threads[0], NULL);
+	rr_server_test_cert_counts(srv[0], &pending, &merge);
+	rr_server_destroy(srv[0]);
+	srv[0] = NULL;
+	keep_ports = 1;
+	CHECK(pending == 1 && merge == 1);
+	return 0;
+}
+
 int main(void)
 {
 	rrt_ca_t ca;
@@ -7320,6 +7345,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_single_node();
+	}
+
+	if (rc == 0) {
+		rc = test_cert_sighting();
 	}
 
 	if (rc == 0) {

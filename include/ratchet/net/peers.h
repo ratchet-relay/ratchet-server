@@ -182,4 +182,7 @@ typedef rr_status_t (*rr_net_cert_fn)(void *ctx, const uint8_t *rec, size_t len)
 
 rr_status_t rr_net_peers_take_certs(rr_net_peers_t *p, size_t max, rr_net_cert_fn fn, void *ctx);
 
+/* True when rr_net_peers_take_certs has a record to give. The thread of rr_net_peers_take_certs. */
+bool rr_net_peers_certs_waiting(rr_net_peers_t *p);
+
 #endif

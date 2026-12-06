@@ -145,6 +145,10 @@ static rr_status_t aux_frame(void *ctx, uint32_t group_id, int32_t from, uint8_t
 		return rr_srvhealth_on_frame(srv, group_id, from, body, len);
 	}
 
+	if (type == RR_NET_FRAME_CERT_SIGHTING) {
+		return rr_srvcert_on_frame(srv, group_id, from, body, len);
+	}
+
 	rr_server_group_t *g = group_of(srv, group_id, from);
 
 	if (g == NULL) {
@@ -175,6 +179,12 @@ rr_status_t rr_server_test_health_frame(rr_server_t *srv, uint32_t group_id, int
                                         const uint8_t *body, size_t len)
 {
 	return aux_frame(srv, group_id, from, RR_NET_FRAME_NODE_HEALTH, body, len);
+}
+
+rr_status_t rr_server_test_cert_frame(rr_server_t *srv, uint32_t group_id, int32_t from,
+                                      const uint8_t *body, size_t len)
+{
+	return aux_frame(srv, group_id, from, RR_NET_FRAME_CERT_SIGHTING, body, len);
 }
 #endif
 

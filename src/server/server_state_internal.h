@@ -17,6 +17,7 @@
 #include "ratchet/net/peers.h"
 #include "ratchet/platform/cond.h"
 #include "ratchet/platform/mutex.h"
+#include "ratchet/server/cert_set.h"
 #include "ratchet/storage/segment.h"
 #include "ratchet/storage/txlog.h"
 #include "ratchet/txn/cursor.h"
@@ -253,6 +254,16 @@ struct rr_server {
 		uint64_t us;
 	} fresh_warn[RR_CONSENSUS_MEMBERS_MAX]; /* Raft thread: when each fresh voter was logged */
 	rr_net_peers_t *net; /* NULL for a single voting node. Started after consensus */
+
+	/* Client certificate sightings (server_certs.c). Raft thread. A set is NULL until first use. */
+	rr_cert_set_t *cert_pending; /* rows this node saw that the applied table lacks */
+	rr_cert_set_t *cert_merge;   /* cluster leader: rows from every node, for CERT_SEEN */
+	uint64_t cert_sent_us;       /* monotonic time of the last send of cert_pending, 0 for none */
+	uint64_t cert_warn_us;       /* when a sighting WARN was last logged */
+	uint64_t cert_send_us;       /* least time between sends of new rows, 0 for the default */
+	uint64_t cert_resend_us;     /* resend time of unchanged rows, 0 for the default */
+	int32_t cert_sent_to;        /* the leader it went to, this node included; 0 for none */
+	bool cert_dirty;             /* cert_pending gained rows since that send */
 
 	/*
 	 * Client requests. Client threads queue them under cl_mu and wait. The Raft thread answers
@@ -651,6 +662,17 @@ void rr_srvextl_destroy(struct rr_server *srv);
  * forgets the reports it holds.
  */
 void rr_srvextl_tick(struct rr_server *srv);
+
+/*
+ * Client certificate sightings: server_certs.c. Every tick takes the records of the client listener
+ * into cert_pending, drops the rows the applied cluster table holds, and sends the rest to the
+ * cluster leader in a CERT_SIGHTING (the leader merges its own rows without a frame). The leader
+ * merges what it gets into cert_merge and clears it when it loses the role. Raft thread.
+ */
+void rr_srvcert_tick(struct rr_server *srv);
+void rr_srvcert_destroy(struct rr_server *srv);
+rr_status_t rr_srvcert_on_frame(struct rr_server *srv, uint32_t group_id, int32_t from,
+                                const uint8_t *body, size_t len);
 
 /* The handler for EXT_LOADED: a leader keeps the list, another node drops the frame. */
 rr_status_t rr_srvextl_on_frame(void *ctx, int32_t from, uint8_t type, const uint8_t *body,

@@ -50,6 +50,11 @@
  * each at most RR_NET_MAX_GROUPS_MAX. An empty zone means the node's host. It describes the node,
  * not one group, so its group id is 0, the cluster group that every node is in. A node sends it
  * to every peer when it changes and every few seconds. It has no reply.
+ * CERT_SIGHTING: the body is the payload of a CERT_SEEN log entry (format/cert_payload.h) with a
+ * delete count of 0, at most 49,152 bytes. A node sends the client certificates it saw that the
+ * applied table lacks to the leader of the cluster group, so its group id is 0. The leader merges
+ * them and writes CERT_SEEN entries. It has no reply; the sender sends the rows again until the
+ * applied table shows them.
  */
 #define RR_NET_AUX_BODY_MAX (64u * 1024u)
 
@@ -536,6 +541,7 @@ typedef enum rr_net_frame_type {
 	RR_NET_FRAME_LEASE_RELEASE = 6, /* a consumer of a node that gives the active role up */
 	RR_NET_FRAME_EXT_LOADED = 7,    /* a node's loaded extension names for the leader */
 	RR_NET_FRAME_NODE_HEALTH = 8,   /* a node's health state for its peers */
+	RR_NET_FRAME_CERT_SIGHTING = 9, /* client certificates a node saw, for the cluster leader */
 
 	RR_NET_FRAME_CLIENT_HELLO = 16,    /* the first frame of a client connection */
 	RR_NET_FRAME_SERVER_HELLO = 17,    /* the reply to CLIENT_HELLO */

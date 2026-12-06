@@ -62,7 +62,12 @@ static int test_full_and_wrap(void)
 	size_t len = 0;
 
 	CHECK(rr_net_cert_ring_create(SMALL, &r) == RR_OK);
-	CHECK(!rr_net_cert_ring_take(r, out, &len));
+	CHECK(!rr_net_cert_ring_waiting(r) && !rr_net_cert_ring_take(r, out, &len));
+	fill(in, 0, 1);
+	CHECK(rr_net_cert_ring_put(r, in, 1) == RR_OK && rr_net_cert_ring_waiting(r));
+	CHECK(rr_net_cert_ring_take(r, out, &len) && !rr_net_cert_ring_waiting(r));
+	rr_net_cert_ring_destroy(r);
+	CHECK(rr_net_cert_ring_create(SMALL, &r) == RR_OK);
 
 	/* 16 records of 1,022 bytes and their lengths fill 16,384 bytes exactly. */
 	for (uint32_t k = 0; k < 16; k++) {

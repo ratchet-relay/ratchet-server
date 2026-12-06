@@ -105,6 +105,11 @@ void rr_net_cert_seen_chain(rr_net_cert_seen_t *s, const STACK_OF(X509) * chain,
 	}
 }
 
+bool rr_net_cert_seen_waiting(rr_net_cert_seen_t *s)
+{
+	return rr_net_cert_ring_waiting(s->ring);
+}
+
 rr_status_t rr_net_cert_seen_take(rr_net_cert_seen_t *s, size_t max, rr_net_cert_fn fn, void *ctx)
 {
 	size_t len = 0;
