@@ -88,12 +88,13 @@ your build links without it.
 | `-DRR_KEYS_NODE_PORT=<n>` | 7443 | Node port in that certificate. Match `listen_port`. |
 | `-DRR_KEYS_DOMAIN=<domain>` | `example.org` | Trust domain of that certificate: `spiffe://<domain>/node/<host>:<port>`. |
 | `-DRR_KEYS_DAYS=<n>` | 365 | Certificate validity in days. |
-| `-DRR_INSTALL_{BIN,SBIN,SYSCONF,LIB,INCLUDE,DATA,LOG,RUN,EXT}DIR=<dir>` | see below | Folder inside the prefix. |
+| `-DRR_INSTALL_{BIN,SBIN,SYSCONF,LIB,INCLUDE,DATA,LOG,RUN,EXT,DOC}DIR=<dir>` | see below | Folder inside the prefix. |
 
 Install layout. With a prefix that you give (other than `/`), the layout is flat: `bin/rrd`,
 `etc/` (`rr.conf.example`, keys, TLS files), `var/data/`, `var/` (log and pid file),
-`lib/extensions/`, `lib/` and `include/`. With the default prefix or `/`, it is the system layout:
-`etc/ratchet/`, `var/lib/ratchet/`, `var/log/ratchet/` and `var/run/ratchet/`.
+`lib/extensions/`, `lib/`, `include/` and `share/doc/ratchet/` (`LICENSE`, `NOTICE` and
+`LICENSE.raft`). With the default prefix or `/`, it is the system layout: `etc/ratchet/`,
+`var/lib/ratchet/`, `var/log/ratchet/` and `var/run/ratchet/`.
 
 The layout and the default paths built into `rrd` come from the prefix at configure time. A
 build folder that you configure again with another prefix chooses the layout again; a folder that

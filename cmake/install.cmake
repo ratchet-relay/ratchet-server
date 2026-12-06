@@ -14,6 +14,12 @@ install(CODE "
 
 install(TARGETS rrd RUNTIME DESTINATION ${RR_INSTALL_BINDIR})
 
+# The BSD license of the vendored Raft library asks that binaries carry its notice.
+install(FILES ${PROJECT_SOURCE_DIR}/LICENSE ${PROJECT_SOURCE_DIR}/NOTICE
+	DESTINATION ${RR_INSTALL_DOCDIR})
+install(FILES ${PROJECT_SOURCE_DIR}/third_party/raft/LICENSE DESTINATION ${RR_INSTALL_DOCDIR}
+	RENAME LICENSE.raft)
+
 install(TARGETS rr_client LIBRARY DESTINATION ${RR_INSTALL_LIBDIR})
 install(FILES ${PROJECT_SOURCE_DIR}/include/ratchet/client/rr_client.h
 	DESTINATION ${RR_INSTALL_INCLUDEDIR}/ratchet/client COMPONENT devel)
