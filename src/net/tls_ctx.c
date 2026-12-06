@@ -7,8 +7,6 @@
 #include "net_conn_internal.h"
 #include "ratchet/core/log.h"
 
-#define VERIFY_DEPTH 4
-
 static X509_STORE *load_store(const char *ca)
 {
 	X509_STORE *store = X509_STORE_new();
@@ -78,7 +76,7 @@ rr_status_t rr_net_tls_create(const char *cert, const char *key, const char *ca,
 	}
 
 	SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, NULL);
-	SSL_CTX_set_verify_depth(ctx, VERIFY_DEPTH);
+	SSL_CTX_set_verify_depth(ctx, RR_NET_VERIFY_DEPTH);
 
 	out->ctx = ctx;
 	out->separate_node_ca = out->node_store != NULL;
@@ -107,7 +105,7 @@ rr_status_t rr_net_tls_check_chain(const rr_net_tls_t *t, const SSL *ssl, rr_net
 	if (cert != NULL && sc != NULL &&
 	    X509_STORE_CTX_init(sc, store, cert, SSL_get_peer_cert_chain(ssl)) == 1 &&
 	    X509_STORE_CTX_set_default(sc, peer_is_server ? "ssl_server" : "ssl_client") == 1) {
-		X509_STORE_CTX_set_depth(sc, VERIFY_DEPTH);
+		X509_STORE_CTX_set_depth(sc, RR_NET_VERIFY_DEPTH);
 		st = X509_verify_cert(sc) == 1 ? RR_OK : RR_ERR_DENIED;
 	}
 

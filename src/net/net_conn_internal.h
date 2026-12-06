@@ -8,10 +8,13 @@
 #include <stdint.h>
 
 #include "ratchet/core/status.h"
-#include "ratchet/net/node_address.h"
 #include "ratchet/net/client.h"
 #include "ratchet/net/client_frame.h"
+#include "ratchet/net/node_address.h"
 #include "ratchet/platform/socket.h"
+
+/* Most intermediate CAs between a peer leaf and its trust anchor (OpenSSL verify depth). */
+#define RR_NET_VERIFY_DEPTH 4
 
 /* TLS settings shared by every link of a node. Read only after create. */
 typedef struct rr_net_tls {
