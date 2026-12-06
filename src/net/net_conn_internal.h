@@ -30,6 +30,9 @@ typedef struct rr_net_tls_ref {
 	_Atomic uint32_t refs;
 } rr_net_tls_ref_t;
 
+/* Certificate capture of a client listener (net_cert_internal.h). */
+struct rr_net_cert_seen;
+
 /* The CA that must have signed the certificate of a peer. */
 typedef enum rr_net_ca { RR_NET_CA_NODE = 1, RR_NET_CA_CLIENT = 2 } rr_net_ca_t;
 
@@ -45,10 +48,12 @@ void rr_net_tls_destroy(rr_net_tls_t *t);
 /*
  * Check that the peer certificate of a finished handshake chains to the CA for that kind of peer.
  * The handshake alone accepts either CA. RR_ERR_DENIED when it does not chain. peer_is_server is
- * true when this side dialed and the peer acts as the TLS server.
+ * true when this side dialed and the peer acts as the TLS server. With seen, a chain that verifies
+ * is captured for principal (it never changes the result).
  */
 rr_status_t rr_net_tls_check_chain(const rr_net_tls_t *t, const SSL *ssl, rr_net_ca_t ca,
-                                   bool peer_is_server);
+                                   bool peer_is_server, struct rr_net_cert_seen *seen,
+                                   const char *principal);
 
 /*
  * The node address in a certificate (see net/node_address.h). RR_ERR_NOT_FOUND when it has none,
@@ -96,11 +101,12 @@ typedef struct rr_net_accepted {
  * HELLO (my_id, my_fresh). The caller checks the address against the peer that has that id. A
  * CLIENT_HELLO is a client, accepted only when allow_clients is set: the certificate must carry a
  * SPIFFE ID, which becomes the principal. Any other first frame, or a body above
- * RR_NET_CLIENT_PREAUTH_MAX, is refused. The link is non-blocking when this returns.
+ * RR_NET_CLIENT_PREAUTH_MAX, is refused. The link is non-blocking when this returns. A client chain
+ * is captured into seen when it is not NULL.
  */
 rr_status_t rr_net_conn_accept(const rr_net_tls_t *t, rr_socket_t sock, uint32_t my_id,
                                bool my_fresh, bool allow_clients, uint32_t timeout_ms,
-                               rr_net_accepted_t *out);
+                               struct rr_net_cert_seen *seen, rr_net_accepted_t *out);
 
 void rr_net_conn_free(rr_net_conn_t *c);
 

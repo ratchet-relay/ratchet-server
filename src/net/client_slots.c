@@ -1,6 +1,7 @@
 #include <openssl/rand.h>
 #include <string.h>
 
+#include "net_cert_internal.h"
 #include "net_client_internal.h"
 #include "ratchet/abi/hooks.h"
 #include "ratchet/core/log.h"
@@ -50,7 +51,16 @@ rr_net_clients_t *rr_net_clients_create(const rr_net_client_hooks_t *hooks,
 	cl->slots = rr_zalloc(RR_MEM_NET, cl->cap, sizeof(*cl->slots));
 	cl->wakes = rr_zalloc(RR_MEM_NET, cl->cap, sizeof(*cl->wakes));
 
-	if (cl->slots == NULL || cl->wakes == NULL || rr_mutex_init(&cl->wake_mu) != RR_OK) {
+	if (cl->slots == NULL || cl->wakes == NULL || rr_net_cert_seen_create(&cl->certs) != RR_OK) {
+		rr_net_cert_seen_destroy(cl->certs);
+		rr_free(cl->slots);
+		rr_free(cl->wakes);
+		rr_free(cl);
+		return NULL;
+	}
+
+	if (rr_mutex_init(&cl->wake_mu) != RR_OK) {
+		rr_net_cert_seen_destroy(cl->certs);
 		rr_free(cl->slots);
 		rr_free(cl->wakes);
 		rr_free(cl);
@@ -73,10 +83,10 @@ void rr_net_clients_set_limits(rr_net_clients_t *cl, const rr_net_client_limits_
 	atomic_store(&cl->limits[RR_NET_POOL_MONITOR],
 	             lim->reserved_monitor > cl->caps[RR_NET_POOL_MONITOR]
 	                 ? cl->caps[RR_NET_POOL_MONITOR]
-	                 : lim->reserved_monitor);
+					 : lim->reserved_monitor);
 	atomic_store(&cl->limits[RR_NET_POOL_ADMIN], lim->reserved_admin > cl->caps[RR_NET_POOL_ADMIN]
 	                                                 ? cl->caps[RR_NET_POOL_ADMIN]
-	                                                 : lim->reserved_admin);
+													 : lim->reserved_admin);
 	atomic_store(&cl->txn_max_bytes, lim->txn_max_bytes);
 	atomic_store(&cl->txn_max_messages, lim->txn_max_messages);
 	atomic_store(&cl->txn_timeout_ms, lim->txn_timeout_ms);
@@ -239,6 +249,7 @@ void rr_net_clients_destroy(rr_net_clients_t *cl)
 	}
 
 	rr_mutex_destroy(&cl->wake_mu);
+	rr_net_cert_seen_destroy(cl->certs);
 	rr_free(cl->wakes);
 	rr_free(cl->slots);
 	rr_free(cl);

@@ -10,6 +10,7 @@
 #include "ratchet/core/status.h"
 #include "ratchet/format/cert_payload.h"
 #include "ratchet/net/cert_capture.h"
+#include "ratchet/net/peers.h"
 
 _Static_assert(RR_NET_CERT_CHAIN_MAX == RR_NET_VERIFY_DEPTH + 2u, "leaf, depth, anchor");
 _Static_assert(RR_NET_CERT_CHAIN_MAX - 1u <= 8u, "a keep mask of 8 bits covers every row");
@@ -70,5 +71,33 @@ void rr_net_cert_cache_pend(rr_net_cert_cache_t *c, const uint8_t *fp);
 rr_status_t rr_net_cert_capture(rr_net_cert_cache_t *c, const STACK_OF(X509) * chain,
                                 const char *principal, int64_t now_s, uint8_t *out,
                                 rr_net_cert_capture_t *res);
+
+/*
+ * Certificate capture of one client listener. The accept thread captures into cache, rec and the
+ * counters, and writes the ring. One other thread (the Raft thread) reads the ring into taken.
+ */
+typedef struct rr_net_cert_seen {
+	rr_net_cert_cache_t *cache;
+	rr_net_cert_ring_t *ring;
+	uint8_t *rec;          /* RR_NET_CERT_RECORD_MAX bytes, accept thread */
+	uint8_t *taken;        /* RR_NET_CERT_RECORD_MAX bytes, reader */
+	uint64_t dropped;      /* records the full ring refused since the last WARN */
+	uint64_t failed;       /* chains that gave no record since the last WARN */
+	uint64_t drop_warn_us; /* monotonic time of the last WARN of each kind */
+	uint64_t fail_warn_us;
+} rr_net_cert_seen_t;
+
+rr_status_t rr_net_cert_seen_create(rr_net_cert_seen_t **out);
+void rr_net_cert_seen_destroy(rr_net_cert_seen_t *s);
+
+/*
+ * Capture a verified client chain at the wall-clock time and hand its record on. A failure or a
+ * full ring logs a WARN at most once a minute and never fails the connection. Accept thread.
+ */
+void rr_net_cert_seen_chain(rr_net_cert_seen_t *s, const STACK_OF(X509) * chain,
+                            const char *principal);
+
+/* rr_net_peers_take_certs on the ring of s. */
+rr_status_t rr_net_cert_seen_take(rr_net_cert_seen_t *s, size_t max, rr_net_cert_fn fn, void *ctx);
 
 #endif

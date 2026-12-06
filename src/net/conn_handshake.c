@@ -265,7 +265,8 @@ rr_status_t rr_net_conn_dial(const rr_net_tls_t *t, const char *host, uint16_t p
 		}
 	}
 
-	if (st == RR_OK && rr_net_tls_check_chain(t, c->ssl, RR_NET_CA_NODE, true) != RR_OK) {
+	if (st == RR_OK &&
+	    rr_net_tls_check_chain(t, c->ssl, RR_NET_CA_NODE, true, NULL, NULL) != RR_OK) {
 		RR_LOG_WARN("the certificate of node %d is not from the node CA", (int) expect_id);
 		st = RR_ERR_DENIED;
 	}
@@ -316,7 +317,8 @@ static rr_status_t accept_node(const rr_net_tls_t *t, rr_net_conn_t *c, const ui
 		st = RR_ERR_INVALID;
 	}
 
-	if (st == RR_OK && rr_net_tls_check_chain(t, c->ssl, RR_NET_CA_NODE, false) != RR_OK) {
+	if (st == RR_OK &&
+	    rr_net_tls_check_chain(t, c->ssl, RR_NET_CA_NODE, false, NULL, NULL) != RR_OK) {
 		RR_LOG_WARN("a link claims to be node %u but its certificate is not from the node CA",
 		            (unsigned) h.node_id);
 		st = RR_ERR_DENIED;
@@ -339,7 +341,7 @@ static rr_status_t accept_node(const rr_net_tls_t *t, rr_net_conn_t *c, const ui
 
 rr_status_t rr_net_conn_accept(const rr_net_tls_t *t, rr_socket_t sock, uint32_t my_id,
                                bool my_fresh, bool allow_clients, uint32_t timeout_ms,
-                               rr_net_accepted_t *out)
+                               struct rr_net_cert_seen *seen, rr_net_accepted_t *out)
 {
 	rr_net_conn_t *c = conn_new(t, sock);
 	rr_net_frame_header_t fh = {0, 0, 0, 0};
@@ -382,11 +384,11 @@ rr_status_t rr_net_conn_accept(const rr_net_tls_t *t, rr_socket_t sock, uint32_t
 		                                &out->client);
 
 		if (st == RR_OK) {
-			st = rr_net_tls_check_chain(t, c->ssl, RR_NET_CA_CLIENT, false);
+			st = client_principal(c->ssl, out->principal, sizeof(out->principal));
 		}
 
 		if (st == RR_OK) {
-			st = client_principal(c->ssl, out->principal, sizeof(out->principal));
+			st = rr_net_tls_check_chain(t, c->ssl, RR_NET_CA_CLIENT, false, seen, out->principal);
 		}
 	}
 

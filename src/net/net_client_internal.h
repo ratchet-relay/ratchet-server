@@ -50,10 +50,11 @@ typedef struct rr_net_clients {
 	_Atomic uint32_t txn_max_messages;
 	_Atomic uint32_t txn_timeout_ms;
 	_Atomic bool restricted;
-	const _Atomic bool *stopping; /* the owner of the listener is stopping */
-	uint64_t next_session;        /* accept thread */
-	uint64_t refused;             /* accept thread: connections refused since the last warning */
-	uint64_t last_warn_us;        /* accept thread */
+	const _Atomic bool *stopping;   /* the owner of the listener is stopping */
+	uint64_t next_session;          /* accept thread */
+	uint64_t refused;               /* accept thread: connections refused since the last warning */
+	uint64_t last_warn_us;          /* accept thread */
+	struct rr_net_cert_seen *certs; /* capture: the accept thread writes, the Raft thread reads */
 
 	/* The wake-ups of the connections that have feeds, under wake_mu. cap entries. */
 	rr_mutex_t wake_mu;

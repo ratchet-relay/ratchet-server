@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "net_cert_internal.h"
 #include "net_conn_internal.h"
 #include "ratchet/core/log.h"
 
@@ -94,7 +95,8 @@ void rr_net_tls_destroy(rr_net_tls_t *t)
 }
 
 rr_status_t rr_net_tls_check_chain(const rr_net_tls_t *t, const SSL *ssl, rr_net_ca_t ca,
-                                   bool peer_is_server)
+                                   bool peer_is_server, struct rr_net_cert_seen *seen,
+                                   const char *principal)
 {
 	X509_STORE *store =
 	    ca == RR_NET_CA_NODE && t->node_store != NULL ? t->node_store : t->client_store;
@@ -107,6 +109,10 @@ rr_status_t rr_net_tls_check_chain(const rr_net_tls_t *t, const SSL *ssl, rr_net
 	    X509_STORE_CTX_set_default(sc, peer_is_server ? "ssl_server" : "ssl_client") == 1) {
 		X509_STORE_CTX_set_depth(sc, RR_NET_VERIFY_DEPTH);
 		st = X509_verify_cert(sc) == 1 ? RR_OK : RR_ERR_DENIED;
+	}
+
+	if (st == RR_OK && seen != NULL) {
+		rr_net_cert_seen_chain(seen, X509_STORE_CTX_get0_chain(sc), principal);
 	}
 
 	ERR_clear_error();
