@@ -119,8 +119,7 @@ void acl_print_rules(FILE *to, const rrc_acl_rule_t *rules, size_t count)
 	}
 }
 
-void acl_print_principal(FILE *to, const rrc_acl_rule_t *rules, size_t count,
-                         const char *principal)
+void acl_print_principal(FILE *to, const rrc_acl_rule_t *rules, size_t count, const char *principal)
 {
 	size_t shown = 0;
 

@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
+cmake_minimum_required(VERSION 3.20)
+
 # Checks that the install layout gives clean absolute folders for several prefixes.
 # Input: SRC_DIR.
 

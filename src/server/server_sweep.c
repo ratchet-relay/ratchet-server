@@ -43,7 +43,8 @@ static rr_status_t visit_file(const char *name, void *ctx)
 	char seg_name[RR_SEGMENT_NAME_BYTES];
 	size_t len = strlen(name);
 
-	/* An index file is <base>.idx or <base>.sqx: it is as dead as the segment with the same name. */
+	/* An index file is <base>.idx or <base>.sqx: it is as dead as the segment with the same name.
+	 */
 	if (len >= 4u && len < sizeof(seg_name) &&
 	    (strcmp(name + len - 4u, ".idx") == 0 || strcmp(name + len - 4u, ".sqx") == 0)) {
 		memcpy(seg_name, name, len + 1u);

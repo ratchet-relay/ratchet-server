@@ -27,8 +27,8 @@ static bool id_is_zero(const uint8_t *id)
 rrc_status_t rrc_publish(rrc_conn_t *c, const char *topic, const uint8_t *id, const void *key,
                          size_t key_len, const void *value, size_t value_len, int *result)
 {
-	if (c == NULL || topic == NULL || !rr_topic_name_valid(topic) || id == NULL ||
-	    id_is_zero(id) || (key == NULL && key_len != 0) || (value == NULL && value_len != 0) ||
+	if (c == NULL || topic == NULL || !rr_topic_name_valid(topic) || id == NULL || id_is_zero(id) ||
+	    (key == NULL && key_len != 0) || (value == NULL && value_len != 0) ||
 	    key_len > UINT32_MAX || value_len > UINT32_MAX) {
 		return RRC_ERR_ARG;
 	}

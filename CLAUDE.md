@@ -178,7 +178,7 @@ The server uses POSIX.1-2008 for these. The build defines `_POSIX_C_SOURCE=20080
 
 ### Style
 
-- Format with `clang-format` (`.clang-format`). 100-column limit.
+- Format with `clang-format` 23.1.5 (`.clang-format`), the version CI pins (`pipx install clang-format==23.1.5`); other versions format differently. 100-column limit.
 - Brace style is K&R. The opening brace of a control statement (`if`, `else`, `for`, `while`, `switch`, `do`) goes on the same line. The opening brace of a function definition goes on a new line. `else` follows the closing brace on the same line.
 - Indent with tabs. A tab displays as 4 spaces. Do not indent with spaces. Align continuation lines with tabs for the indent and spaces for the remainder.
 - Start every preprocessor directive (`#if`, `#ifdef`, `#ifndef`, `#else`, `#endif`, `#define`, `#include`) at column one. Do not indent directives.

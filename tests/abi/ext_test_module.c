@@ -265,7 +265,8 @@ static void after_alter(void *ext_ctx, const rr_ext_alter_event_t *ev, int resul
 
 static _Atomic int g_sample[3]; /* count, last sequence, last value size */
 
-static void after_sample(void *ext_ctx, const rr_ext_sample_event_t *ev, int result, uint64_t end_us)
+static void after_sample(void *ext_ctx, const rr_ext_sample_event_t *ev, int result,
+                         uint64_t end_us)
 {
 	(void) ext_ctx;
 	(void) result;
@@ -499,8 +500,8 @@ int rr_test_ext_log_macros(int which)
  * 16 last commit index set, 17 last event timing sane, 18 to 21 counts of flush, apply, checkpoint
  * and compact, 22 last flush sane, 23 last apply kind, 24 last apply messages, 25 last compact
  * floor, 26 and 27 counts of roll and detach, 28 base offset of the last roll, 29 files deleted, 30
- * count of drop, 31 files deleted by drop, 32 count of alter, 33 settings version of the last alter,
- * 39 count of sample, 40 sequence of the last sample, 41 value size of the last sample
+ * count of drop, 31 files deleted by drop, 32 count of alter, 33 settings version of the last
+ * alter, 39 count of sample, 40 sequence of the last sample, 41 value size of the last sample
  */
 int rr_test_ext_hook_count(int which)
 {
@@ -1021,7 +1022,7 @@ static int declare(const rr_ext_host_t *h)
 	    RR_EXT_SECRET("token", "default-token", 0),
 	    RR_EXT_SETTING_ENTRY(RR_EXT_SETTING_U32, RR_EXT_SETTING_LIVE, "lcount", "5", 1, 100, NULL),
 	    RR_EXT_SETTING_ENTRY(RR_EXT_SETTING_ENUM, RR_EXT_SETTING_LIVE, "lmode", "fast", 0, 0,
-	                         "off,fast,full"),
+		                     "off,fast,full"),
 	};
 #else
 	rr_ext_setting_def_t count = {sizeof(count), RR_EXT_SETTING_U32, 0, "count", "5", 1, 100, NULL};

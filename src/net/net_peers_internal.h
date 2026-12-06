@@ -83,7 +83,7 @@ typedef struct rr_net_link {
 	_Atomic bool peer_fresh;       /* the live link: the peer said it has applied nothing */
 	_Atomic bool fresh_unreported; /* peer_fresh is new since rr_net_peers_take_fresh */
 	_Atomic bool kill;             /* close the live link */
-	_Atomic uint64_t frag_seen; /* FRAGMENT frames received on this link */
+	_Atomic uint64_t frag_seen;    /* FRAGMENT frames received on this link */
 } rr_net_link_t;
 
 /* The current TLS objects, with a reference that the caller gives back with _release. */

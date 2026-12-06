@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 static volatile sig_atomic_t g_stop;
@@ -114,7 +115,9 @@ int main(int argc, char **argv)
 			append("events", "hup\n");
 		}
 
-		usleep(20000);
+		struct timespec pause = {0, 20000000L};
+
+		nanosleep(&pause, NULL);
 	}
 
 	unlink(path);

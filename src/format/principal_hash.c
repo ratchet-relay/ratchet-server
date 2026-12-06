@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
-#include "ratchet/crypto/crypto.h"
 #include "ratchet/format/principal_hash.h"
+#include "ratchet/crypto/crypto.h"
 
 _Static_assert(RR_PRINCIPAL_HASH_BYTES == RR_SHA256_BYTES, "the owner is the whole digest");
 

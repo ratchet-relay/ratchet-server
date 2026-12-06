@@ -40,8 +40,8 @@ static rrc_status_t read_rule(rrc_conn_t *c, const char *principal, uint32_t ind
 		return RRC_ERR_ARG;
 	}
 
-	rrc_status_t rc = rrci_request(c, RR_NET_FRAME_ACL_LIST, body, len, RR_NET_FRAME_ACL_RULE, reply,
-	                               sizeof(reply), &rlen);
+	rrc_status_t rc = rrci_request(c, RR_NET_FRAME_ACL_LIST, body, len, RR_NET_FRAME_ACL_RULE,
+	                               reply, sizeof(reply), &rlen);
 
 	if (rc != RRC_OK) {
 		return rc;

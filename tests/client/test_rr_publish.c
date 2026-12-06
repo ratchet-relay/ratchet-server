@@ -228,8 +228,9 @@ static int test_publish(void)
 	CHECK(run_text("user", tc_ports[leader], "--id " ID1 " --value hello pub_orders", text,
 	               sizeof(text)) == 0);
 	CHECK(strstr(text, "conflict") != NULL);
-	CHECK(run_text("user", tc_ports[follower], "--id 000000000000000000000000000000aa --value x "
-	                                            "--server-id '" TC_NODE_PREFIX "*' pub_orders",
+	CHECK(run_text("user", tc_ports[follower],
+	               "--id 000000000000000000000000000000aa --value x "
+	               "--server-id '" TC_NODE_PREFIX "*' pub_orders",
 	               text, sizeof(text)) == 0);
 	CHECK(strstr(text, "published") != NULL);
 
@@ -246,7 +247,8 @@ static int test_publish(void)
 	/* The tool checks the topic limit before it sends: key and value above 16 bytes. */
 	CHECK(run("user", tc_ports[leader], "",
 	          "--id " ID1 " --message-key k --value-file " VALUE_FILE " pub_tiny") == 1);
-	CHECK(run("user", tc_ports[leader], "", "--id " ID1 " --message-key k --value ab pub_tiny") == 0);
+	CHECK(run("user", tc_ports[leader], "", "--id " ID1 " --message-key k --value ab pub_tiny") ==
+	      0);
 
 	/* A wrong server id is refused before any request. */
 	CHECK(run("user", tc_ports[leader], "",

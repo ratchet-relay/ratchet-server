@@ -41,8 +41,8 @@ static void undo(rr_apply_t *a, rr_txn_reader_t r, uint32_t count, uint64_t owne
 	}
 }
 
-rr_status_t rr_apply_ids_reserve(rr_apply_t *a, const uint8_t *payload, size_t len,
-                                 uint64_t owner, bool *conflict)
+rr_status_t rr_apply_ids_reserve(rr_apply_t *a, const uint8_t *payload, size_t len, uint64_t owner,
+                                 bool *conflict)
 {
 	rr_txn_reader_t r;
 
@@ -88,8 +88,7 @@ rr_status_t rr_apply_ids_reserve(rr_apply_t *a, const uint8_t *payload, size_t l
 	return RR_OK;
 }
 
-rr_status_t rr_apply_ids_release(rr_apply_t *a, const uint8_t *payload, size_t len,
-                                 uint64_t owner)
+rr_status_t rr_apply_ids_release(rr_apply_t *a, const uint8_t *payload, size_t len, uint64_t owner)
 {
 	rr_txn_reader_t r;
 
@@ -362,8 +361,8 @@ void rr_apply_seal_ids(rr_apply_t *a, apply_topic_t *t, uint32_t part, uint64_t 
 	rr_status_t st = rr_idset_collect(t->ids, pick_old_file, &pick, &list, &n);
 
 	if (st == RR_OK && n > 0) {
-		st = a->topic_ops.write_id_index(a->topic_ops.ctx, &t->def, part, base_offset, list, n,
-		                                 &ix);
+		st =
+		    a->topic_ops.write_id_index(a->topic_ops.ctx, &t->def, part, base_offset, list, n, &ix);
 
 		if (st == RR_OK && rr_apply_topic_add_sealed(t, ix) != RR_OK) {
 			rr_idindex_close(ix);

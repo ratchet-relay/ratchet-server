@@ -545,8 +545,9 @@ rr_status_t rr_apply_decision_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 	memcpy(owner, a->prepared[at].owner, sizeof(owner));
 	remove_prepared(a, at);
 
-	rr_status_t st = rr_apply_decided_add(a, d.prepare_index, d.commit_ts_us,
-	                          commit ? RR_TXN_OUTCOME_COMMITTED : RR_TXN_OUTCOME_ABORTED, owner);
+	rr_status_t st =
+	    rr_apply_decided_add(a, d.prepare_index, d.commit_ts_us,
+		                     commit ? RR_TXN_OUTCOME_COMMITTED : RR_TXN_OUTCOME_ABORTED, owner);
 
 	if (st != RR_OK) {
 		return st;

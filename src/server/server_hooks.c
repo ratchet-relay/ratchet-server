@@ -27,8 +27,8 @@ static uint32_t topic_mask(struct rr_server *srv, uint32_t topic_id, const char 
 }
 
 uint16_t rr_srvhook_publish_before(struct rr_server *srv, const client_req_t *req,
-                                   const rr_net_publish_msg_t *m,
-                                   bool in_txn, rr_ext_publish_event_t *ev)
+                                   const rr_net_publish_msg_t *m, bool in_txn,
+                                   rr_ext_publish_event_t *ev)
 {
 	memset(ev, 0, sizeof(*ev));
 
@@ -44,7 +44,9 @@ uint16_t rr_srvhook_publish_before(struct rr_server *srv, const client_req_t *re
 	ev->principal = req->principal;
 	ev->topic = m->topic;
 
-	return rr_hooks_before_publish(ev, topic_mask(srv, 0, m->topic)) == RR_EXT_REJECT ? (uint16_t) RR_NET_ERR_DENIED : 0u;
+	return rr_hooks_before_publish(ev, topic_mask(srv, 0, m->topic)) == RR_EXT_REJECT
+	           ? (uint16_t) RR_NET_ERR_DENIED
+			   : 0u;
 }
 
 void rr_srvhook_publish_after(struct rr_server *srv, rr_ext_publish_event_t *ev, uint32_t topic_id,

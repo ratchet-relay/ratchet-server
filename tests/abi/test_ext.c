@@ -321,9 +321,9 @@ static int test_setting_check(void)
 	    RR_EXT_SETTING_ENTRY(RR_EXT_SETTING_U32, RR_EXT_SETTING_LIVE, "n", "5", 1, 100, NULL),
 	    RR_EXT_SETTING_ENTRY(RR_EXT_SETTING_SIZE, RR_EXT_SETTING_LIVE, "s", "1MB", 0, 0, NULL),
 	    RR_EXT_SETTING_ENTRY(RR_EXT_SETTING_SIZE, RR_EXT_SETTING_LIVE | RR_EXT_SETTING_DISK, "d",
-	                         "1MB", 0, 0, NULL),
+		                     "1MB", 0, 0, NULL),
 	    RR_EXT_SETTING_ENTRY(RR_EXT_SETTING_SIZE, RR_EXT_SETTING_LIVE | RR_EXT_SETTING_DISK_GLOBAL,
-	                         "g", "1MB", 0, 0, NULL),
+		                     "g", "1MB", 0, 0, NULL),
 	};
 
 	CHECK(rr_ext_setting_check(&live[0], "5", "/d") && rr_ext_setting_check(&live[1], "2MB", "/d"));
@@ -528,7 +528,7 @@ static const char *call_text(const rr_dl_t *dl, int idx)
 		return "";
 	}
 
-	return ((const char *(*) (int) ) fn)(idx);
+	return ((const char *(*)(int) ) fn)(idx);
 }
 
 static int settings_values(const char *path)
@@ -1500,7 +1500,7 @@ static void count_memory_lines(void *ctx, rr_log_level_t level, const char *line
 	g_high_warns += level == RR_LOG_WARN && contains(line, len, "the extension pool is") &&
 	                        contains(line, len, "test_groups")
 	                    ? 1
-	                    : 0;
+						: 0;
 }
 
 static uint64_t ext_used(void)

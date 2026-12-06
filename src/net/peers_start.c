@@ -22,8 +22,8 @@ rr_net_link_t *rr_net_find_link(rr_net_peers_t *p, int32_t id)
 static rr_status_t validate(const rr_net_peers_config_t *cfg)
 {
 	if (cfg->node_id <= 0 || cfg->cert_path == NULL || cfg->key_path == NULL ||
-	    cfg->ca_path == NULL || cfg->listen_addr == NULL ||
-	    cfg->peer_count > RR_NET_LINKS_MAX || (cfg->peer_count > 0 && cfg->peers == NULL)) {
+	    cfg->ca_path == NULL || cfg->listen_addr == NULL || cfg->peer_count > RR_NET_LINKS_MAX ||
+	    (cfg->peer_count > 0 && cfg->peers == NULL)) {
 		return RR_ERR_INVALID;
 	}
 

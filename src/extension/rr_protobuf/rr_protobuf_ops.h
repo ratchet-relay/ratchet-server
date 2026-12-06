@@ -47,8 +47,9 @@ typedef struct rr_pb_backend {
 #define RR_PB_OP_OK 0
 #define RR_PB_OP_BAD_REQUEST 1 /* the request does not decode */
 #define RR_PB_OP_NO_VERSION 2  /* no such version */
-#define RR_PB_OP_REFUSED 3  /* the schema does not compile, breaks a rule, or the state forbids it \
-                             */
+#define RR_PB_OP_REFUSED                                                                           \
+	3                       /* the schema does not compile, breaks a rule, or the state forbids it \
+	                         */
 #define RR_PB_OP_CONFLICT 4 /* another change came first: the caller may retry */
 #define RR_PB_OP_LIMIT 5    /* over a limit of the blob */
 #define RR_PB_OP_INTERNAL 6 /* out of memory, or a failure of the host */

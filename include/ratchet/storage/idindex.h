@@ -24,9 +24,9 @@
  * zero and the tag holds the CRC32C of the data. The fence blob holds the first id of each page and
  * the Bloom blob a Bloom filter of all ids. Both are read into memory at open.
  *
- * A find costs a Bloom test, a search of the fences in memory and, when the Bloom filter says maybe,
- * one page read. A handle holds no file descriptor: a page read opens the file and closes it.
- * Owner: one thread per handle.
+ * A find costs a Bloom test, a search of the fences in memory and, when the Bloom filter says
+ * maybe, one page read. A handle holds no file descriptor: a page read opens the file and closes
+ * it. Owner: one thread per handle.
  */
 #define RR_IDINDEX_PAGE_ENTRIES 128u
 
@@ -38,7 +38,7 @@ typedef struct rr_idindex_entry {
 } rr_idindex_entry_t;
 
 typedef struct rr_idindex_config {
-	const char *path;    /* the file is written there, through a temporary file and a rename */
+	const char *path; /* the file is written there, through a temporary file and a rename */
 	uint32_t group_id;
 	uint32_t topic_id;
 	uint32_t partition;
@@ -50,8 +50,7 @@ typedef struct rr_idindex_config {
  * Write the index of n entries. The entries are sorted in place. A repeated id is
  * RR_ERR_INVALID. n may be 0. The file is synced before the rename. The caller syncs the folder.
  */
-rr_status_t rr_idindex_write(const rr_idindex_config_t *cfg, rr_idindex_entry_t *entries,
-                             size_t n);
+rr_status_t rr_idindex_write(const rr_idindex_config_t *cfg, rr_idindex_entry_t *entries, size_t n);
 
 /*
  * Open an index. RR_ERR_NOT_FOUND when the file is absent. RR_ERR_CORRUPT for a bad header, meta,

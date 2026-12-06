@@ -398,7 +398,8 @@ rr_status_t rr_segment_time_hint(const char *dir, uint32_t part, uint64_t ts_us,
 
 	*has = false;
 
-	/* The files before lo start below ts_us, the files from hi on start at or above it or are empty. */
+	/* The files before lo start below ts_us, the files from hi on start at or above it or are
+	 * empty. */
 	size_t lo = 0;
 	size_t hi = count;
 

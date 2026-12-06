@@ -2473,6 +2473,7 @@ static int test_retention(void)
 
 	retention_check_ms = 0;
 	CHECK(0);
+	return 1;
 }
 
 static rr_status_t nop_visit(const char *name, void *ctx)

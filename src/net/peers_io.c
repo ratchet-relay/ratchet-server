@@ -92,7 +92,7 @@ static void begin_frame(io_t *io)
 	io->chunk = left < io->p->frame_bytes ? left : io->p->frame_bytes;
 	prefix[0] =
 	    (uint8_t) (io->frag_pos == 0 ? RR_NET_FRAG_FIRST
-	                                 : (io->chunk == left ? RR_NET_FRAG_LAST : RR_NET_FRAG_MORE));
+		                             : (io->chunk == left ? RR_NET_FRAG_LAST : RR_NET_FRAG_MORE));
 
 	if (io->frag_pos == 0) {
 		rr_put_le32(prefix + 1, (uint32_t) o->len);

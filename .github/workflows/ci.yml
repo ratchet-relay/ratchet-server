@@ -1,0 +1,186 @@
+name: CI
+
+# Pull requests run the fast set: every build, the tests without the label "slow", the format
+# check and clang-tidy on the changed lines. The merge queue runs the full suite on the merged
+# result before main moves. A new push to a pull request cancels its run still in progress.
+on:
+  pull_request:
+  merge_group:
+    types: [checks_requested]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CLANG_FORMAT_VERSION: 23.1.5
+  LLVM_MAJOR: 23
+
+jobs:
+  format:
+    name: format
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install clang-format
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet "clang-format==$CLANG_FORMAT_VERSION"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+
+      # protocol.h keeps its hand-laid frame comment block; third_party is vendored.
+      - name: Check formatting
+        run: |
+          clang-format --version
+          git ls-files '*.c' '*.h' | grep -v '^third_party/' \
+            | grep -v '^include/ratchet/net/protocol\.h$' > "$RUNNER_TEMP/files"
+          if ! xargs clang-format --dry-run --Werror < "$RUNNER_TEMP/files"; then
+            echo "::error::Run clang-format $CLANG_FORMAT_VERSION -i on these files, then push."
+            exit 1
+          fi
+
+  tidy:
+    name: tidy
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container:
+      image: debian:trixie-slim
+    steps:
+      - name: Install packages
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build libssl-dev openssl ca-certificates git curl gnupg \
+            python3
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
+            | gpg --dearmor -o /usr/share/keyrings/llvm.gpg
+          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/trixie/" \
+            "llvm-toolchain-trixie-$LLVM_MAJOR main" > /etc/apt/sources.list.d/llvm.list
+          apt-get update
+          apt-get install -y --no-install-recommends "clang-tidy-$LLVM_MAJOR"
+
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configure CMake
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
+
+      # Only the lines a change adds or edits are checked; existing warnings elsewhere do not fail.
+      - name: clang-tidy on the changed lines
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          git config --global --add safe.directory "$PWD"
+          if [ -z "$BASE" ]; then
+            echo "No base commit (manual run): nothing to check."
+            exit 0
+          fi
+          git diff -U0 "$BASE"...HEAD -- '*.c' ':!third_party' > "$RUNNER_TEMP/diff"
+          "/usr/bin/clang-tidy-diff-$LLVM_MAJOR.py" -p1 -path build -quiet -regex '.*\.c' \
+            -clang-tidy-binary "/usr/bin/clang-tidy-$LLVM_MAJOR" -j "$(nproc)" \
+            < "$RUNNER_TEMP/diff" | tee "$RUNNER_TEMP/tidy.log"
+          if grep -E '(warning|error):' "$RUNNER_TEMP/tidy.log"; then
+            echo "::error::clang-tidy found problems on changed lines."
+            exit 1
+          fi
+
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    # --init reaps orphaned processes, as init does on a host; rr_ctl waits for rrd to be gone.
+    container: ${{ matrix.container }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-gcc
+            os: ubuntu-latest
+            container: {image: "debian:trixie-slim", options: --init}
+            cc: gcc
+            build_type: Release
+          - name: linux-gcc-asan
+            os: ubuntu-latest
+            container: {image: "debian:trixie-slim", options: --init}
+            cc: gcc
+            build_type: Debug
+            cmake_args: -DRR_SANITIZE=ON
+          - name: linux-gcc-tsan
+            os: ubuntu-latest
+            # Writing vm.mmap_rnd_bits needs a privileged container.
+            container: {image: "debian:trixie-slim", options: --privileged --init}
+            cc: gcc
+            build_type: Debug
+            cflags: -fsanitize=thread -g
+            ldflags: -fsanitize=thread
+          - name: linux-clang
+            os: ubuntu-latest
+            container: {image: "debian:trixie-slim", options: --init}
+            cc: clang
+            build_type: Release
+          - name: macos
+            os: macos-latest
+            cc: clang
+            build_type: Release
+    steps:
+      # The runner kernel uses 32 random mmap bits; GCC 14's TSan aborts with "unexpected memory
+      # mapping" above 28. The setting is the host's, so it lasts only for this runner.
+      - name: Limit address randomization for TSan
+        if: matrix.name == 'linux-gcc-tsan'
+        run: echo 28 > /proc/sys/vm/mmap_rnd_bits
+
+      - name: Install packages (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential clang cmake ninja-build libssl-dev openssl ca-certificates git perl
+
+      - name: Install packages (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install ninja openssl@3
+          echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
+
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure CMake
+        env:
+          CC: ${{ matrix.cc }}
+          CFLAGS: ${{ matrix.cflags }}
+          LDFLAGS: ${{ matrix.ldflags }}
+        run: >-
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+          ${{ matrix.cmake_args }}
+
+      # Keep going past a failure so that one run shows every error.
+      - name: Build
+        run: cmake --build build -- -k 0
+
+      # A server never runs as root (rr_ctl refuses it), so the tests do not either.
+      - name: Make a test user (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          useradd --create-home rrtest
+          chown -R rrtest "$GITHUB_WORKSPACE"
+
+      # Pull requests skip the tests labeled "slow"; the merge queue and manual runs run them all.
+      - name: Run CTest
+        env:
+          LABELS: ${{ github.event_name == 'pull_request' && '-LE slow' || '' }}
+        run: |
+          if [ "$(id -u)" = 0 ]; then
+            runuser -u rrtest -- ctest --test-dir build --output-on-failure $LABELS
+          else
+            ctest --test-dir build --output-on-failure $LABELS
+          fi

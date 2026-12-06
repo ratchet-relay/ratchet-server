@@ -254,7 +254,8 @@ typedef struct rr_ext_sample_event {
  * One extension of one topic changed: it was enabled, disabled, or got a new blob or flags. Runs on
  * every node when it applies the entry, after the topic state changed, and only for the extension
  * named in ext. A topic that is created with extensions gives one event each, with old_version 0.
- * blob is set only when blob_changed is 1 and the new state is enabled; it is valid during the call.
+ * blob is set only when blob_changed is 1 and the new state is enabled; it is valid during the
+ * call.
  */
 typedef struct rr_ext_topic_change_event {
 	uint32_t size;

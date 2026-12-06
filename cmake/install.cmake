@@ -3,6 +3,7 @@
 # The layout and the built-in paths of rrd come from the configure-time prefix: warn when
 # cmake --install --prefix gives another one.
 install(CODE "
+	cmake_policy(VERSION 3.20)
 	set(_rr_install_prefix \"\${CMAKE_INSTALL_PREFIX}\")
 	cmake_path(NORMAL_PATH _rr_install_prefix)
 
@@ -42,6 +43,7 @@ install(DIRECTORY DESTINATION ${RR_INSTALL_EXTDIR})
 # takes the prefix given to cmake --install.
 configure_file(${PROJECT_SOURCE_DIR}/conf/rr.conf ${PROJECT_BINARY_DIR}/conf/rr.conf.example @ONLY)
 install(CODE "
+	cmake_policy(VERSION 3.20)
 	set(RR_SYSCONFDIR \"\${CMAKE_INSTALL_PREFIX}\")
 	cmake_path(APPEND RR_SYSCONFDIR \"${RR_INSTALL_SYSCONFDIR}\")
 	cmake_path(NORMAL_PATH RR_SYSCONFDIR)
@@ -82,6 +84,7 @@ if(RR_INSTALL_KEYS)
 
 	find_program(RR_KEYS_OPENSSL openssl)
 	install(CODE "
+		cmake_policy(VERSION 3.20)
 		set(RR_KEYS_ETC \"${RR_INSTALL_SYSCONFDIR}\")
 		set(RR_KEYS_NODE_HOST \"${RR_KEYS_NODE_HOST}\")
 		set(RR_KEYS_NODE_PORT \"${RR_KEYS_NODE_PORT}\")

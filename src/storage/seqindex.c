@@ -16,7 +16,8 @@
 #define META_BYTES 32u
 #define PAYLOAD_OFF (RR_FILE_HEADER_BYTES + META_BYTES)
 
-/* Meta, little endian: count, spacing, segment size, reserved, CRC of the entries, CRC of the meta. */
+/* Meta, little endian: count, spacing, segment size, reserved, CRC of the entries, CRC of the meta.
+ */
 #define M_COUNT 0
 #define M_SPACING 4
 #define M_SEG_SIZE 8

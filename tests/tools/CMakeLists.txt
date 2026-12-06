@@ -28,6 +28,7 @@ if(RR_TEST_BASH AND RR_TEST_OPENSSL)
 endif()
 
 add_executable(fake_rrd fake_rrd.c)
+target_link_libraries(fake_rrd PRIVATE rr_flags)
 set_target_properties(fake_rrd PROPERTIES OUTPUT_NAME rrd
 	RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/fake)
 

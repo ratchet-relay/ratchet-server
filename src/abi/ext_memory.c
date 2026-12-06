@@ -102,7 +102,7 @@ static void warn_pool_high(const ext_slot_t *s)
 	fmt_size(limit, sizeof(limit), e.limit_bytes);
 	pos =
 	    (size_t) snprintf(line, sizeof(line), "the extension pool is %llu%% used, %s of %s:",
-	                      (unsigned long long) (e.used_bytes * 100u / e.limit_bytes), used, limit);
+		                  (unsigned long long) (e.used_bytes * 100u / e.limit_bytes), used, limit);
 
 	for (size_t i = 0; i <= n && pos < sizeof(line); i++) {
 		const ext_slot_t *x = i < n ? &m->slots[i] : s;

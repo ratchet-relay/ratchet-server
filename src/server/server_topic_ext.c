@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "ratchet/abi/hooks.h"
+#include "ratchet/core/log.h"
 #include "ratchet/core/topic_name.h"
 #include "ratchet/format/ext_payload.h"
 #include "ratchet/format/txlog_entry.h"
@@ -34,6 +35,8 @@ rr_status_t rr_server_ext_row(const char *name, rr_topic_ext_t *out)
 	out->flags = hooks ? RR_TOPIC_EXT_APPLY_HOOKS : 0;
 	return RR_OK;
 }
+
+_Static_assert(RR_TOPIC_EXTS_MAX <= 32, "the disabled extensions fit a 32-bit mask");
 
 static bool in_list(const char *const *list, size_t count, const char *name)
 {
@@ -84,6 +87,12 @@ static rr_status_t check(rr_server_t *srv, const rr_server_ext_spec_t *spec,
 		return RR_ERR_NOT_FOUND;
 	}
 
+	if (def.ext_count > RR_TOPIC_EXTS_MAX) {
+		RR_LOG_ERROR("topic %u lists %u extensions, more than the %u a topic can have", topic_id,
+		             def.ext_count, (unsigned) RR_TOPIC_EXTS_MAX);
+		return RR_ERR_CORRUPT;
+	}
+
 	for (size_t i = 0; i < spec->enable_count; i++) {
 		if (spec->enable[i] == NULL || !rr_ext_name_valid(spec->enable[i]) ||
 		    in_list(spec->disable, spec->disable_count, spec->enable[i])) {
@@ -107,14 +116,20 @@ static rr_status_t check(rr_server_t *srv, const rr_server_ext_spec_t *spec,
 	out->topic_id = topic_id;
 	out->ext_version = def.ext_version;
 
+	uint32_t drop = 0; /* bit i: def.exts[i] is disabled */
+
 	for (size_t i = 0; i < spec->disable_count; i++) {
-		if (spec->disable[i] == NULL || find_name(&def, spec->disable[i]) < 0) {
+		int at = spec->disable[i] == NULL ? -1 : find_name(&def, spec->disable[i]);
+
+		if (at < 0) {
 			return RR_ERR_NOT_FOUND;
 		}
+
+		drop |= 1u << (unsigned) at;
 	}
 
 	for (uint32_t i = 0; i < def.ext_count; i++) {
-		if (in_list(spec->disable, spec->disable_count, def.exts[i].name)) {
+		if ((drop >> i) & 1u) {
 			out->removed++;
 			continue;
 		}
