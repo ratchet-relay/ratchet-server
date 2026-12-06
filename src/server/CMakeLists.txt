@@ -1,9 +1,6 @@
 add_library(rr_server STATIC
 	server.c
 	server_acl.c
-	server_cert_rules.c
-	server_certs.c
-	server_certset.c
 	server_cursor.c
 	server_deliver.c
 	server_alter.c

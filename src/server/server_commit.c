@@ -277,7 +277,6 @@ rr_status_t rr_server_tick(rr_server_t *srv)
 		}
 
 		rr_srvextl_tick(srv);
-		rr_srvcert_tick(srv);
 		rr_srvhealth_report_tick(srv);
 		rr_srvmember_tick(srv);
 

@@ -187,12 +187,6 @@ rr_status_t rr_apply_checkpoint(rr_apply_t *a, rr_meta_t *m)
 
 	m->applied_members = a->members;
 
-	st = rr_meta_set_certs(m, a->cert_version, a->certs, a->cert_count);
-
-	if (st != RR_OK) {
-		return st;
-	}
-
 	st = record_prepared(a, m);
 
 	if (st != RR_OK) {

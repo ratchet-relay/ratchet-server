@@ -173,16 +173,4 @@ void rr_net_peers_wake_clients(rr_net_peers_t *p);
  * thread. */
 void rr_net_peers_set_client_limits(rr_net_peers_t *p, const rr_net_client_limits_t *lim);
 
-/*
- * Certificate sighting records from the client listener (see net/cert_capture.h), oldest first.
- * Call fn for up to max of them; the record is valid only during the call. An error from fn stops
- * and is returned, and that record is gone. Nothing without a client listener. One thread only.
- */
-typedef rr_status_t (*rr_net_cert_fn)(void *ctx, const uint8_t *rec, size_t len);
-
-rr_status_t rr_net_peers_take_certs(rr_net_peers_t *p, size_t max, rr_net_cert_fn fn, void *ctx);
-
-/* True when rr_net_peers_take_certs has a record to give. The thread of rr_net_peers_take_certs. */
-bool rr_net_peers_certs_waiting(rr_net_peers_t *p);
-
 #endif

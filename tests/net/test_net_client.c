@@ -6,10 +6,7 @@
 #include "ratchet/abi/rr_ext_hooks.h"
 #include "ratchet/core/endian.h"
 #include "ratchet/core/log.h"
-#include "ratchet/core/macros.h"
 #include "ratchet/crypto/crypto.h"
-#include "ratchet/format/cert_payload.h"
-#include "ratchet/net/cert_capture.h"
 #include "ratchet/net/client_frame.h"
 #include "ratchet/net/frame.h"
 #include "ratchet/net/peers.h"
@@ -365,213 +362,6 @@ static int test_intermediate_client(uint16_t port)
 	return 0;
 }
 
-#define SEEN_MAX 64
-
-/* The rows of every certificate sighting record taken from the listener. */
-typedef struct seen_rows {
-	rr_cert_row_t rows[SEEN_MAX];
-	char names[SEEN_MAX][RR_CERT_NAME_MAX + 1];
-	size_t count;
-	size_t records;
-} seen_rows_t;
-
-static rr_status_t collect(void *ctx, const uint8_t *rec, size_t len)
-{
-	seen_rows_t *s = ctx;
-	size_t at = 1;
-
-	s->records++;
-
-	for (uint8_t i = 0; i < rec[0]; i++) {
-		size_t used = 0;
-
-		if (s->count == SEEN_MAX ||
-		    rr_cert_row_decode(rec + at, len - at, &s->rows[s->count], &used) != RR_OK) {
-			return RR_ERR_CORRUPT;
-		}
-
-		rr_cert_row_t *r = &s->rows[s->count];
-
-		memcpy(s->names[s->count], r->name, r->name_len);
-		s->names[s->count][r->name_len] = '\0';
-		r->name = s->names[s->count];
-		s->count++;
-		at += used;
-	}
-
-	return at == len ? RR_OK : RR_ERR_CORRUPT;
-}
-
-static rr_status_t collect_records(void *ctx, const uint8_t *rec, size_t len)
-{
-	seen_rows_t *s = ctx;
-
-	RR_UNUSED(rec);
-	RR_UNUSED(len);
-	s->records++;
-	return RR_OK;
-}
-
-static rr_status_t refuse_record(void *ctx, const uint8_t *rec, size_t len)
-{
-	RR_UNUSED(ctx);
-	RR_UNUSED(rec);
-	RR_UNUSED(len);
-	return RR_ERR_IO;
-}
-
-static const rr_cert_row_t *find_row(const seen_rows_t *s, uint8_t kind, const char *name)
-{
-	for (size_t i = 0; i < s->count; i++) {
-		if (s->rows[i].kind == kind && strcmp(s->rows[i].name, name) == 0) {
-			return &s->rows[i];
-		}
-	}
-
-	return NULL;
-}
-
-/*
- * After the connections of the tests before: each accepted chain gave its rows once, refused
- * chains gave none, and connecting again today sends nothing.
- */
-static int test_cert_sightings(rr_net_peers_t *p, uint16_t port)
-{
-	static seen_rows_t s;
-	uint8_t zero[RR_CERT_FP_BYTES];
-
-	memset(&s, 0, sizeof(s));
-	memset(zero, 0, sizeof(zero));
-	CHECK(rr_net_peers_take_certs(p, 1000, collect, &s) == RR_OK);
-
-	const rr_cert_row_t *client = find_row(&s, RR_CERT_KIND_LEAF, PRINCIPAL);
-	const rr_cert_row_t *alice = find_row(&s, RR_CERT_KIND_LEAF, "spiffe://rr.test/ui/alice");
-	const rr_cert_row_t *mid = find_row(&s, RR_CERT_KIND_CA, "CN=ui intermediate");
-
-	CHECK(client != NULL && alice != NULL && mid != NULL);
-
-	uint8_t client_fp[RR_CERT_FP_BYTES];
-
-	memcpy(client_fp, client->fp, sizeof(client_fp));
-	CHECK(memcmp(alice->issuer, mid->fp, RR_CERT_FP_BYTES) == 0);
-	CHECK(memcmp(mid->issuer, zero, RR_CERT_FP_BYTES) != 0);
-	CHECK(find_row(&s, RR_CERT_KIND_CA, "CN=ui scoped") != NULL);
-	CHECK(find_row(&s, RR_CERT_KIND_LEAF, "spiffe://rr.test/ui/bob") != NULL);
-
-	/* The trust anchor and refused chains give no row. */
-	CHECK(find_row(&s, RR_CERT_KIND_CA, "CN=rr test ca") == NULL);
-	CHECK(find_row(&s, RR_CERT_KIND_LEAF, "spiffe://rr.test/ui/lone") == NULL);
-	CHECK(find_row(&s, RR_CERT_KIND_CA, "CN=second level") == NULL);
-	CHECK(find_row(&s, RR_CERT_KIND_LEAF, "spiffe://other.test/ui/eve") == NULL);
-
-	for (size_t i = 0; i < s.count; i++) {
-		CHECK(strncmp(s.rows[i].name, PREFIX, strlen(PREFIX)) != 0);
-	}
-
-	/* The same certificates again today: nothing new. */
-	memset(&s, 0, sizeof(s));
-	CHECK(connects_as(port, "client", PRINCIPAL) == 0);
-	CHECK(connects_as(port, "alice", "spiffe://rr.test/ui/alice") == 0);
-	CHECK(rr_net_peers_take_certs(p, 1000, collect, &s) == RR_OK);
-	CHECK(s.records == 0);
-
-	/* A new certificate of a known principal: one record, one leaf row. */
-	CHECK(rrt_issue(&ca, PRINCIPAL, DIR_NAME "/client2.crt", DIR_NAME "/client2.key") == 0);
-	CHECK(connects_as(port, "client2", PRINCIPAL) == 0);
-	CHECK(rr_net_peers_take_certs(p, 1000, collect, &s) == RR_OK);
-	CHECK(s.records == 1 && s.count == 1 && s.rows[0].kind == RR_CERT_KIND_LEAF);
-	CHECK(memcmp(s.rows[0].fp, client_fp, RR_CERT_FP_BYTES) != 0);
-
-	/* The reader takes at most max records, and an error from fn stops it with that record gone. */
-	CHECK(rrt_issue(&ca, PRINCIPAL, DIR_NAME "/client3.crt", DIR_NAME "/client3.key") == 0);
-	CHECK(rrt_issue(&ca, PRINCIPAL, DIR_NAME "/client4.crt", DIR_NAME "/client4.key") == 0);
-	CHECK(rrt_issue(&ca, PRINCIPAL, DIR_NAME "/client5.crt", DIR_NAME "/client5.key") == 0);
-	CHECK(connects_as(port, "client3", PRINCIPAL) == 0);
-	CHECK(connects_as(port, "client4", PRINCIPAL) == 0);
-	CHECK(connects_as(port, "client5", PRINCIPAL) == 0);
-	memset(&s, 0, sizeof(s));
-	CHECK(rr_net_peers_take_certs(p, 1, collect, &s) == RR_OK && s.records == 1);
-	CHECK(rr_net_peers_take_certs(p, 1000, refuse_record, NULL) == RR_ERR_IO);
-	CHECK(rr_net_peers_take_certs(p, 1000, collect, &s) == RR_OK && s.records == 2);
-	CHECK(rr_net_peers_take_certs(p, 1000, collect, &s) == RR_OK && s.records == 2);
-	return 0;
-}
-
-/* A CA under parent whose subject is cut at RR_CERT_NAME_MAX: 40 OUs of 60 bytes. */
-static int long_ca(rrt_ca_t *sub, const rrt_ca_t *parent, int tag)
-{
-	char unit[61];
-	X509_NAME *name = X509_NAME_new();
-
-	CHECK(name != NULL && rrt_ca_create_sub(sub, parent, "long", -1, NULL) == 0);
-	snprintf(unit, sizeof(unit), "%05d", tag);
-	memset(unit + 5, 'u', sizeof(unit) - 6);
-	unit[sizeof(unit) - 1] = '\0';
-
-	for (int i = 0; i < 40; i++) {
-		CHECK(X509_NAME_add_entry_by_txt(name, "OU", MBSTRING_ASC, (const unsigned char *) unit, -1,
-		                                 -1, 0) == 1);
-	}
-
-	CHECK(X509_set_subject_name(sub->cert, name) == 1);
-	CHECK(X509_sign(sub->cert, parent->key, EVP_sha256()) > 0);
-	X509_NAME_free(name);
-	return 0;
-}
-
-#define FILL_CONNECTS 10
-
-/*
- * Records of about 8.6 KB (four intermediates with cut subjects) overflow the ring. A dropped
- * record is not marked sent: its chain comes again at the next connect; a delivered one does not.
- */
-static int test_cert_ring_full(rr_net_peers_t *p, uint16_t port)
-{
-	static seen_rows_t s;
-	rrt_ca_t cas[FILL_CONNECTS][4];
-	char name[32];
-	char uri[64];
-
-	for (int k = 0; k < FILL_CONNECTS; k++) {
-		const rrt_ca_t *chain[4];
-
-		for (int j = 0; j < 4; j++) {
-			CHECK(long_ca(&cas[k][j], j == 0 ? &ca : &cas[k][j - 1], k * 4 + j) == 0);
-			chain[3 - j] = &cas[k][j];
-		}
-
-		snprintf(name, sizeof(name), "fill%d", k);
-		snprintf(uri, sizeof(uri), "spiffe://rr.test/fill/%d", k);
-		CHECK(issue_chain(&cas[k][3], chain, 4, uri, name) == 0);
-		CHECK(connects_as(port, name, uri) == 0);
-	}
-
-	memset(&s, 0, sizeof(s));
-	CHECK(rr_net_peers_take_certs(p, 1000, collect_records, &s) == RR_OK);
-
-	size_t kept = s.records;
-
-	CHECK(kept >= 1 && kept < FILL_CONNECTS);
-
-	for (int k = 0; k < FILL_CONNECTS; k++) {
-		snprintf(name, sizeof(name), "fill%d", k);
-		snprintf(uri, sizeof(uri), "spiffe://rr.test/fill/%d", k);
-		CHECK(connects_as(port, name, uri) == 0);
-	}
-
-	memset(&s, 0, sizeof(s));
-	CHECK(rr_net_peers_take_certs(p, 1000, collect_records, &s) == RR_OK);
-	CHECK(s.records == FILL_CONNECTS - kept);
-
-	for (int k = 0; k < FILL_CONNECTS; k++) {
-		for (int j = 0; j < 4; j++) {
-			rrt_ca_free(&cas[k][j]);
-		}
-	}
-
-	return 0;
-}
-
 static int test_live_limits(void)
 {
 	rr_net_client_hooks_t hooks = {.handle = handle,
@@ -845,13 +635,6 @@ static int test_separate_cas(void)
 	CHECK(expect_closed(&c) == 0);
 	rrt_client_close(&c);
 
-	/* Only the chain that verified against the client CA was recorded. */
-	static seen_rows_t seen;
-
-	memset(&seen, 0, sizeof(seen));
-	CHECK(rr_net_peers_take_certs(p, 1000, collect, &seen) == RR_OK);
-	CHECK(seen.records == 1);
-
 	/* A certificate from the client CA with the right node name cannot take the node path. */
 	CHECK(open_with(&c, port, "n2bad") == 0 && send_node_hello(&c) == 0);
 	CHECK(expect_closed(&c) == 0);
@@ -1124,9 +907,8 @@ int main(void)
 		return 1;
 	}
 
-	int rc = test_handshake_and_request(port) || test_refusals(port) ||
-	         test_intermediate_client(port) || test_cert_sightings(p, port) ||
-	         test_cert_ring_full(p, port);
+	int rc =
+	    test_handshake_and_request(port) || test_refusals(port) || test_intermediate_client(port);
 
 	rr_net_peers_stop(p);
 

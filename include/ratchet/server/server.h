@@ -163,22 +163,6 @@ void rr_server_test_health_period(rr_server_t *srv, uint64_t us);
 rr_status_t rr_server_test_health_frame(rr_server_t *srv, uint32_t group_id, int32_t from,
                                         const uint8_t *body, size_t len);
 
-/* Tests only: take a CERT_SIGHTING body as rr_server_test_health_frame takes a NODE_HEALTH. */
-rr_status_t rr_server_test_cert_frame(rr_server_t *srv, uint32_t group_id, int32_t from,
-                                      const uint8_t *body, size_t len);
-
-/* Tests only: the least time between sends of new sightings and the resend time. 0: default. */
-void rr_server_test_cert_periods(rr_server_t *srv, uint64_t send_us, uint64_t resend_us);
-
-/*
- * Tests only: take a sighting record (net/cert_capture.h) as if from the client listener.
- * RR_ERR_LIMIT when the pending set has no room for a largest record, as the ring keeps it.
- */
-rr_status_t rr_server_test_cert_record(rr_server_t *srv, const uint8_t *rec, size_t len);
-
-/* Tests only: the rows in the pending set and in the leader's merge set. */
-void rr_server_test_cert_counts(const rr_server_t *srv, size_t *pending, size_t *merge);
-
 typedef struct rr_server_test_report {
 	uint64_t age_us;
 	size_t stored;  /* peer reports this node keeps */

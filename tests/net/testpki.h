@@ -29,12 +29,6 @@ int rrt_ca_append(const rrt_ca_t *ca, const char *cert_path);
 /* A leaf certificate and key, with one URI SAN, written as PEM files. */
 int rrt_issue(const rrt_ca_t *ca, const char *uri, const char *cert_path, const char *key_path);
 
-/*
- * A leaf certificate in memory with one URI SAN, valid from now + not_before_s to now +
- * not_after_s. NULL on a failure.
- */
-X509 *rrt_issue_x509(const rrt_ca_t *ca, const char *uri, long not_before_s, long not_after_s);
-
 /* A leaf certificate with the node address host:port: spiffe://rr.test/node/<host>:<port>. */
 int rrt_issue_node(const rrt_ca_t *ca, const char *host, uint16_t port, const char *cert_path,
                    const char *key_path);

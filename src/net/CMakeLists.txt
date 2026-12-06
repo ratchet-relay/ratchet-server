@@ -17,10 +17,6 @@ add_library(rr_net STATIC
 	client_slots.c
 	client_txn_frame.c
 	client_wake.c
-	cert_cache.c
-	cert_capture.c
-	cert_seen.c
-	cert_ring.c
 	conn_handshake.c
 	conn_io.c
 	frame.c

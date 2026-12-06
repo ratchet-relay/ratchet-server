@@ -43,7 +43,3 @@ add_test(NAME standby COMMAND test_standby)
 add_executable(test_idset test_idset.c)
 target_link_libraries(test_idset PRIVATE rr_txn)
 add_test(NAME idset COMMAND test_idset)
-
-add_executable(test_apply_certs test_apply_certs.c)
-target_link_libraries(test_apply_certs PRIVATE rr_txn)
-add_test(NAME apply_certs COMMAND test_apply_certs)

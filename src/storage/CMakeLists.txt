@@ -6,7 +6,6 @@ add_library(rr_storage STATIC
 	idindex.c
 	seqindex.c
 	index.c
-	metafile_certs.c
 	metafile_load.c
 	metafile_path.c
 	metafile_save.c

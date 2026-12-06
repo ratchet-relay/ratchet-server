@@ -9,7 +9,6 @@
 #include "ratchet/core/status.h"
 #include "ratchet/core/topic_name.h"
 #include "ratchet/format/acl.h"
-#include "ratchet/format/cert_payload.h"
 #include "ratchet/format/group_payload.h"
 #include "ratchet/format/principal_hash.h"
 #include "ratchet/format/topic_payload.h"
@@ -29,11 +28,7 @@
  * no vote.
  */
 
-/*
- * A guess with room: the cluster group holds a full ACL table (about 9.5 MB) and a full certificate
- * table (about 8.8 MB).
- */
-#define RR_META_MAX_BYTES (32u * 1024u * 1024u)
+#define RR_META_MAX_BYTES (16u * 1024u * 1024u)
 
 typedef struct rr_meta_topic {
 	uint32_t topic_id;
@@ -179,14 +174,6 @@ typedef struct rr_meta {
 	size_t group_count;
 	uint32_t group_id_hwm; /* the highest group id ever used, never lowered. At least 1 */
 	/*
-	 * Cluster group only: the client certificates seen, sorted by rr_meta_cert_cmp. Each name
-	 * points into cert_names. cert_version is the log index of the last CERT_SEEN applied.
-	 */
-	uint64_t cert_version;
-	rr_cert_row_t *certs;
-	size_t cert_count;
-	char *cert_names;
-	/*
 	 * Local state: the log was committed up to here when this node joined the group. 0 for a
 	 * founder, UINT64_MAX while it is not known yet.
 	 */
@@ -263,18 +250,6 @@ rr_status_t rr_meta_set_leases(rr_meta_t *m, const rr_meta_lease_t *rows, size_t
  */
 rr_status_t rr_meta_set_groups(rr_meta_t *m, uint32_t hwm, const rr_meta_group_t *rows,
                                size_t count);
-
-/* Below 0, 0 or above 0 as row a orders before b: by kind, then name bytes, then fingerprint. */
-int rr_meta_cert_cmp(const rr_cert_row_t *a, const rr_cert_row_t *b);
-
-/*
- * Replace the certificate table: copies the rows and their names. RR_ERR_INVALID for more than
- * RR_CERT_ROWS_MAX rows, a row that rr_cert_row_valid refuses, rows not strictly ascending by
- * rr_meta_cert_cmp, two rows with one kind and fingerprint, or more than RR_CERT_PER_PRINCIPAL_MAX
- * leaf rows of one principal.
- */
-rr_status_t rr_meta_set_certs(rr_meta_t *m, uint64_t version, const rr_cert_row_t *rows,
-                              size_t count);
 
 /* RR_ERR_NOT_FOUND for an unknown topic, RR_ERR_INVALID for a first sequence of 0. */
 rr_status_t rr_meta_set_topic_first_seq(rr_meta_t *m, uint32_t topic_id, uint64_t first_seq);

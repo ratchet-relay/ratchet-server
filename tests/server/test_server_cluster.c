@@ -12,7 +12,6 @@
 #include "ratchet/crypto/node_id.h"
 #include "ratchet/format/acl.h"
 #include "ratchet/format/block.h"
-#include "ratchet/format/cert_payload.h"
 #include "ratchet/format/file_header.h"
 #include "ratchet/format/group_payload.h"
 #include "ratchet/format/setting_payload.h"
@@ -5123,133 +5122,6 @@ static int test_drop_data_leader(void)
 }
 #endif
 
-static size_t cert_record(const rr_cert_row_t *rows, size_t n, uint8_t *out)
-{
-	size_t pos = 1;
-
-	out[0] = (uint8_t) n;
-
-	for (size_t i = 0; i < n; i++) {
-		rr_cert_row_encode(&rows[i], out + pos);
-		pos += rr_cert_row_size(&rows[i]);
-	}
-
-	return pos;
-}
-
-static rr_cert_row_t cert_row(uint8_t kind, uint8_t id, const char *name)
-{
-	rr_cert_row_t r = {.kind = kind, .last_day = 20000, .not_before = 100, .not_after = 200};
-
-	r.name = name;
-	r.name_len = (uint16_t) strlen(name);
-	memset(r.fp, id, sizeof(r.fp));
-	return r;
-}
-
-static size_t merge_of(int i)
-{
-	size_t pending = 0;
-	size_t merge = 0;
-
-	rr_server_test_cert_counts(srv[i], &pending, &merge);
-	return merge;
-}
-
-static size_t pending_of(int i)
-{
-	size_t pending = 0;
-	size_t merge = 0;
-
-	rr_server_test_cert_counts(srv[i], &pending, &merge);
-	return pending;
-}
-
-/* Tick until node i holds want rows in its merge set. */
-static int wait_merge(int i, size_t want, long ms)
-{
-	uint64_t end = now_ms() + (uint64_t) ms;
-
-	while (now_ms() < end) {
-		CHECK(tick_all() == 0);
-
-		if (merge_of(i) == want) {
-			return 0;
-		}
-
-		sleep_ms(1);
-	}
-
-	fprintf(stderr, "node %d merge set holds %zu rows, want %zu\n", i + 1, merge_of(i), want);
-	return 1;
-}
-
-/*
- * Sightings of two followers reach the cluster leader as CERT_SIGHTING frames and merge by key.
- * After a leader change the followers send them to the new leader at once (the resend time is an
- * hour), and the old leader clears its merge set when it learns it lost the role.
- */
-static int test_cert_relay(void)
-{
-	static uint8_t rec[1 + 2 * RR_CERT_ROW_MAX];
-	rr_cert_row_t ca = cert_row(RR_CERT_KIND_CA, 9, "CN=Issuing CA");
-	rr_cert_row_t a[2] = {cert_row(RR_CERT_KIND_LEAF, 1, "spiffe://rr.test/a"), ca};
-	rr_cert_row_t b[2] = {cert_row(RR_CERT_KIND_LEAF, 2, "spiffe://rr.test/b"), ca};
-
-	CHECK(start_all() == 0);
-
-	int cl = cluster_leader();
-
-	CHECK(cl >= 0);
-
-	int f1 = (cl + 1) % NODES;
-	int f2 = (cl + 2) % NODES;
-
-	for (int i = 0; i < NODES; i++) {
-		rr_server_test_cert_periods(srv[i], 1000, 3600000000ull);
-	}
-
-	CHECK(rr_server_test_cert_record(srv[f1], rec, cert_record(a, 2, rec)) == RR_OK);
-	CHECK(rr_server_test_cert_record(srv[f2], rec, cert_record(b, 2, rec)) == RR_OK);
-	CHECK(wait_merge(cl, 3, 10000) == 0);
-	CHECK(merge_of(f1) == 0 && merge_of(f2) == 0);
-
-	/* Nothing applies the rows yet, so the followers keep them. */
-	CHECK(pending_of(f1) == 2 && pending_of(f2) == 2);
-
-	/* A follower drops a frame: only the leader merges. */
-	static uint8_t body[RR_CERT_SEEN_MAX_BYTES];
-	rr_cert_seen_t seen = {.puts = a, .put_count = 1};
-	size_t len = 0;
-
-	CHECK(rr_cert_seen_encode(&seen, body, sizeof(body), &len) == RR_OK);
-	CHECK(rr_server_test_cert_frame(srv[f1], 0, node_id_of(f2), body, len) == RR_OK);
-	CHECK(merge_of(f1) == 0);
-
-	/* The leader's cluster group goes silent: a follower takes over and gets the rows again. */
-	rr_server_test_cut_group(srv[cl], 0, true);
-
-	int next = -1;
-	uint64_t end = now_ms() + 30000;
-
-	while (next < 0 && now_ms() < end) {
-		CHECK(tick_all() == 0);
-		next = rr_server_cluster_is_leader(srv[f1])   ? f1
-		       : rr_server_cluster_is_leader(srv[f2]) ? f2
-		                                              : -1;
-		sleep_ms(1);
-	}
-
-	CHECK(next >= 0);
-	CHECK(wait_merge(next, 3, 10000) == 0);
-
-	/* The old leader hears of the new term and lets its rows go. */
-	rr_server_test_cut_group(srv[cl], 0, false);
-	CHECK(wait_merge(cl, 0, 30000) == 0);
-	CHECK(!rr_server_cluster_is_leader(srv[cl]));
-	return 0;
-}
-
 int main(void)
 {
 	rrt_ca_t ca;
@@ -5664,16 +5536,6 @@ int main(void)
 
 			clean_nodes();
 			rc = test_join_keys();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_cert_relay();
 		}
 
 		rrt_ca_free(&ca);

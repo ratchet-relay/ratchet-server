@@ -1,4 +1,3 @@
-#include "net_cert_internal.h"
 #include "net_client_internal.h"
 #include "net_peers_internal.h"
 #include "ratchet/core/macros.h"
@@ -68,18 +67,4 @@ void rr_net_peers_set_client_limits(rr_net_peers_t *p, const rr_net_client_limit
 	if (p != NULL && p->clients != NULL) {
 		rr_net_clients_set_limits(p->clients, lim);
 	}
-}
-
-bool rr_net_peers_certs_waiting(rr_net_peers_t *p)
-{
-	return p != NULL && p->clients != NULL && rr_net_cert_seen_waiting(p->clients->certs);
-}
-
-rr_status_t rr_net_peers_take_certs(rr_net_peers_t *p, size_t max, rr_net_cert_fn fn, void *ctx)
-{
-	if (p == NULL || p->clients == NULL || fn == NULL) {
-		return RR_OK;
-	}
-
-	return rr_net_cert_seen_take(p->clients->certs, max, fn, ctx);
 }

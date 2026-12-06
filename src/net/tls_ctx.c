@@ -4,9 +4,10 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "net_cert_internal.h"
 #include "net_conn_internal.h"
 #include "ratchet/core/log.h"
+
+#define VERIFY_DEPTH 4
 
 static X509_STORE *load_store(const char *ca)
 {
@@ -77,7 +78,7 @@ rr_status_t rr_net_tls_create(const char *cert, const char *key, const char *ca,
 	}
 
 	SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, NULL);
-	SSL_CTX_set_verify_depth(ctx, RR_NET_VERIFY_DEPTH);
+	SSL_CTX_set_verify_depth(ctx, VERIFY_DEPTH);
 
 	out->ctx = ctx;
 	out->separate_node_ca = out->node_store != NULL;
@@ -95,8 +96,7 @@ void rr_net_tls_destroy(rr_net_tls_t *t)
 }
 
 rr_status_t rr_net_tls_check_chain(const rr_net_tls_t *t, const SSL *ssl, rr_net_ca_t ca,
-                                   bool peer_is_server, struct rr_net_cert_seen *seen,
-                                   const char *principal)
+                                   bool peer_is_server)
 {
 	X509_STORE *store =
 	    ca == RR_NET_CA_NODE && t->node_store != NULL ? t->node_store : t->client_store;
@@ -107,12 +107,8 @@ rr_status_t rr_net_tls_check_chain(const rr_net_tls_t *t, const SSL *ssl, rr_net
 	if (cert != NULL && sc != NULL &&
 	    X509_STORE_CTX_init(sc, store, cert, SSL_get_peer_cert_chain(ssl)) == 1 &&
 	    X509_STORE_CTX_set_default(sc, peer_is_server ? "ssl_server" : "ssl_client") == 1) {
-		X509_STORE_CTX_set_depth(sc, RR_NET_VERIFY_DEPTH);
+		X509_STORE_CTX_set_depth(sc, VERIFY_DEPTH);
 		st = X509_verify_cert(sc) == 1 ? RR_OK : RR_ERR_DENIED;
-	}
-
-	if (st == RR_OK && seen != NULL) {
-		rr_net_cert_seen_chain(seen, X509_STORE_CTX_get0_chain(sc), principal);
 	}
 
 	ERR_clear_error();

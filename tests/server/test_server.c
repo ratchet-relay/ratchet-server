@@ -13,7 +13,6 @@
 #include "ratchet/crypto/crypto.h"
 #include "ratchet/format/acl.h"
 #include "ratchet/format/block.h"
-#include "ratchet/format/cert_payload.h"
 #include "ratchet/format/crc32c.h"
 #include "ratchet/format/drop_payload.h"
 #include "ratchet/format/ext_payload.h"
@@ -371,32 +370,6 @@ static int refuses(uint32_t group, uint8_t kind, const uint8_t *payload, size_t 
 	return 0;
 }
 
-/* The group applies the entry and goes on. */
-static int applies(uint32_t group, uint8_t kind, const uint8_t *payload, size_t len)
-{
-	static rr_config_t cfg;
-	rr_server_t *srv = NULL;
-	rr_status_t st = RR_OK;
-	uint64_t index = 0;
-	uint64_t applied = 0;
-
-	clean();
-	CHECK(rr_dir_create(ROOT) == RR_OK);
-	make_config(&cfg, false);
-	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
-	CHECK(rr_server_test_propose(srv, group, kind, payload, len, &index) == RR_OK);
-
-	for (int t = 0; t < 5000 && st == RR_OK && applied < index; t++) {
-		st = rr_server_tick(srv);
-		applied = group == 0 ? rr_server_cluster_applied_index(srv) : rr_server_applied_index(srv);
-		rr_clock_sleep_ms(1);
-	}
-
-	CHECK(st == RR_OK && applied >= index);
-	rr_server_destroy(srv);
-	return 0;
-}
-
 /* The cluster group holds no message state, and the data group holds no ACLs or topic changes. */
 static int groups_refuse_kinds(void)
 {
@@ -422,14 +395,6 @@ static int groups_refuse_kinds(void)
 	snprintf(change.rows[0].rule.topic, sizeof(change.rows[0].rule.topic), "orders");
 	CHECK(rr_acl_payload_encode(&change, acl, &len) == RR_OK);
 	CHECK(refuses(1, RR_TXLOG_ACL, acl, len) == 0);
-
-	rr_cert_row_t row = {.kind = RR_CERT_KIND_LEAF, .name_len = 12, .name = "spiffe://a/b"};
-	rr_cert_seen_t seen = {.puts = &row, .put_count = 1};
-	uint8_t cert[RR_CERT_SEEN_FIXED + RR_CERT_ROW_MAX];
-
-	CHECK(rr_cert_seen_encode(&seen, cert, sizeof(cert), &len) == RR_OK);
-	CHECK(refuses(1, RR_TXLOG_CERT_SEEN, cert, len) == 0);
-	CHECK(applies(0, RR_TXLOG_CERT_SEEN, cert, len) == 0);
 	return 0;
 }
 
@@ -3364,163 +3329,6 @@ static int test_snapshot_swap(bool encrypted)
 	return 0;
 }
 
-/* A sighting record of rows: a row count, then the rows. */
-static size_t cert_record(const rr_cert_row_t *rows, size_t n, uint8_t *out)
-{
-	size_t pos = 1;
-
-	out[0] = (uint8_t) n;
-
-	for (size_t i = 0; i < n; i++) {
-		rr_cert_row_encode(&rows[i], out + pos);
-		pos += rr_cert_row_size(&rows[i]);
-	}
-
-	return pos;
-}
-
-static rr_cert_row_t cert_row(uint8_t kind, uint8_t id, const char *name, uint32_t day)
-{
-	rr_cert_row_t r = {.kind = kind, .last_day = day, .not_before = 100, .not_after = 200};
-
-	r.name = name;
-	r.name_len = (uint16_t) strlen(name);
-	memset(r.fp, id, sizeof(r.fp));
-	return r;
-}
-
-static int cert_counts(rr_server_t *srv, size_t pending, size_t merge)
-{
-	size_t p = 0;
-	size_t m = 0;
-
-	rr_server_test_cert_counts(srv, &p, &m);
-
-	if (p != pending || m != merge) {
-		fprintf(stderr, "cert counts: pending %zu (want %zu), merge %zu (want %zu)\n", p, pending,
-		        m, merge);
-		return 1;
-	}
-
-	return 0;
-}
-
-/*
- * A single node leads the cluster group: its sightings go to its own merge set without a frame and
- * stay pending until the applied table shows them. Rows the table holds are not taken again.
- */
-static int test_cert_sightings(void)
-{
-	static rr_config_t cfg;
-	static uint8_t rec[1 + 5 * RR_CERT_ROW_MAX];
-	static uint8_t body[RR_CERT_SEEN_MAX_BYTES];
-	rr_server_t *srv = NULL;
-	rr_cert_row_t rows[2] = {cert_row(RR_CERT_KIND_LEAF, 1, "spiffe://a/b", 20000),
-	                         cert_row(RR_CERT_KIND_CA, 2, "CN=Issuing CA", 20000)};
-	uint64_t index = 0;
-	size_t len = 0;
-
-	clean();
-	CHECK(rr_dir_create(ROOT) == RR_OK);
-	make_config(&cfg, false);
-	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
-	rr_server_test_cert_periods(srv, 1, 1);
-	CHECK(cert_counts(srv, 0, 0) == 0);
-
-	len = cert_record(rows, 2, rec);
-	CHECK(rr_server_test_cert_record(srv, rec, len) == RR_OK);
-	CHECK(cert_counts(srv, 2, 0) == 0);
-	CHECK(rr_server_tick(srv) == RR_OK);
-	CHECK(cert_counts(srv, 2, 2) == 0);
-
-	/* The same day again adds nothing; a bad record adds nothing, not even its good rows. */
-	CHECK(rr_server_test_cert_record(srv, rec, len) == RR_OK);
-	CHECK(cert_counts(srv, 2, 2) == 0);
-
-	rr_cert_row_t fresh = cert_row(RR_CERT_KIND_LEAF, 5, "spiffe://a/e", 20000);
-
-	len = cert_record(&fresh, 1, rec);
-	rec[len] = 0;
-	CHECK(rr_server_test_cert_record(srv, rec, len + 1) == RR_OK);
-	CHECK(rr_server_test_cert_record(srv, rec, len - 1) == RR_OK);
-	rec[0] = 0;
-	CHECK(rr_server_test_cert_record(srv, rec, len) == RR_OK);
-	CHECK(rr_server_test_cert_record(srv, rec, 0) == RR_OK);
-	CHECK(cert_counts(srv, 2, 2) == 0);
-
-	/* Once the table holds the rows, the pending set lets them go. x is applied, never sighted. */
-	rr_cert_row_t x = cert_row(RR_CERT_KIND_LEAF, 4, "spiffe://a/x", 20000);
-	rr_cert_row_t applied[3] = {rows[0], x, rows[1]};
-	rr_cert_seen_t seen = {.puts = applied, .put_count = 3};
-
-	CHECK(rr_cert_seen_encode(&seen, body, sizeof(body), &len) == RR_OK);
-	CHECK(rr_server_test_propose(srv, 0, RR_TXLOG_CERT_SEEN, body, len, &index) == RR_OK);
-
-	for (int t = 0; t < 5000 && rr_server_cluster_applied_index(srv) < index; t++) {
-		CHECK(rr_server_tick(srv) == RR_OK);
-		rr_clock_sleep_ms(1);
-	}
-
-	CHECK(rr_server_cluster_applied_index(srv) >= index);
-	rr_clock_sleep_ms(2);
-	CHECK(rr_server_tick(srv) == RR_OK);
-	CHECK(cert_counts(srv, 0, 2) == 0);
-
-	/* A row the table holds for that day is not taken; a later day is. */
-	len = cert_record(rows, 2, rec);
-	CHECK(rr_server_test_cert_record(srv, rec, len) == RR_OK);
-	CHECK(cert_counts(srv, 0, 2) == 0);
-	rows[0].last_day++;
-	len = cert_record(rows, 2, rec);
-	CHECK(rr_server_test_cert_record(srv, rec, len) == RR_OK);
-	CHECK(cert_counts(srv, 1, 2) == 0);
-
-	/* A frame: rows the table holds are not merged, others are. */
-	rr_cert_row_t other = cert_row(RR_CERT_KIND_LEAF, 3, "spiffe://a/c", 20000);
-	rr_cert_row_t three[3] = {other, x, rows[1]};
-
-	seen.puts = three;
-	CHECK(rr_cert_seen_encode(&seen, body, sizeof(body), &len) == RR_OK);
-	CHECK(rr_server_test_cert_frame(srv, 0, 2, body, len) == RR_OK);
-	CHECK(cert_counts(srv, 1, 3) == 0);
-
-	/* A bad frame closes the link: a data group, deletes, bytes that do not decode. */
-	CHECK(rr_server_test_cert_frame(srv, 1, 2, body, len) == RR_ERR_INVALID);
-	CHECK(rr_server_test_cert_frame(srv, 0, 2, body, len - 1) == RR_ERR_INVALID);
-
-	rr_cert_del_t del = {.kind = RR_CERT_KIND_LEAF};
-
-	memset(del.fp, 9, sizeof(del.fp));
-	seen.dels = &del;
-	seen.del_count = 1;
-	CHECK(rr_cert_seen_encode(&seen, body, sizeof(body), &len) == RR_OK);
-	CHECK(rr_server_test_cert_frame(srv, 0, 2, body, len) == RR_ERR_INVALID);
-	CHECK(cert_counts(srv, 1, 3) == 0);
-
-	/* The pending set takes a record only while a largest one fits, as the ring would wait. */
-	size_t taken = 1;
-	rr_status_t st = RR_OK;
-
-	for (uint32_t id = 0; st == RR_OK && id < 300; id++) {
-		char name[32];
-
-		snprintf(name, sizeof(name), "spiffe://a/n%u", (unsigned) id);
-
-		rr_cert_row_t r = cert_row(RR_CERT_KIND_LEAF, 0, name, 20000);
-
-		r.fp[0] = (uint8_t) (id >> 8);
-		r.fp[1] = (uint8_t) id;
-		len = cert_record(&r, 1, rec);
-		st = rr_server_test_cert_record(srv, rec, len);
-		taken += st == RR_OK ? 1u : 0u;
-	}
-
-	CHECK(st == RR_ERR_LIMIT && taken == 252);
-	CHECK(cert_counts(srv, 252, 3) == 0);
-	rr_server_destroy(srv);
-	return 0;
-}
-
 int main(void)
 {
 	if (test_snapshot_recv(false) != 0 || test_snapshot_recv(true) != 0 ||
@@ -3536,8 +3344,7 @@ int main(void)
 	    test_compaction(1u << 20, 0) != 0 || test_reload() != 0 || test_reload_table() != 0 ||
 	    test_reload_extensions() != 0 || test_reload_ext_settings() != 0 || test_topic_ext() != 0 ||
 	    test_ext_restore() != 0 || test_ext_missing() != 0 || test_standalone_new_group() != 0 ||
-	    test_group_delete() != 0 || test_ext_file() != 0 || test_run_and_stop() != 0 ||
-	    test_cert_sightings() != 0) {
+	    test_group_delete() != 0 || test_ext_file() != 0 || test_run_and_stop() != 0) {
 		clean();
 		return 1;
 	}

@@ -27,8 +27,6 @@ void rr_meta_free(rr_meta_t *m)
 	rr_free(m->local_cursors);
 	rr_free(m->leases);
 	rr_free(m->groups);
-	rr_free(m->certs);
-	rr_free(m->cert_names);
 	rr_meta_init(m, m->group_id);
 }
 

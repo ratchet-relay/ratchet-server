@@ -7,11 +7,9 @@
 
 #include "ratchet/core/limits.h"
 #include "ratchet/core/status.h"
-#include "ratchet/format/cert_payload.h"
 #include "ratchet/net/protocol.h"
 
 _Static_assert(RR_NET_HOST_MAX == RR_NODE_HOST_MAX, "one node host limit on the wire and in core");
-_Static_assert(RR_CERT_SEEN_MAX_BYTES <= RR_NET_AUX_BODY_MAX, "a CERT_SIGHTING body is one frame");
 
 /*
  * A frame is a 16-byte header and a body. Header: version (1), type (1), reserved (2, zero), group
@@ -65,10 +63,8 @@ void rr_net_frame_header_encode2(uint8_t *out, uint32_t group_id, uint8_t type,
  */
 rr_status_t rr_net_frame_header_decode(const uint8_t *hdr, rr_net_frame_header_t *out);
 
-/*
- * True for the auxiliary node frames: CURSOR_UPDATE, LEASE_REQUEST, LEASE_RELEASE, EXT_LOADED,
- * NODE_HEALTH and CERT_SIGHTING.
- */
+/* True for the auxiliary node frames: CURSOR_UPDATE, LEASE_REQUEST, LEASE_RELEASE, EXT_LOADED,
+ * NODE_HEALTH. */
 bool rr_net_frame_is_aux(uint8_t type);
 
 /* True for a frame that carries a group id: CONSENSUS, FRAGMENT and the auxiliary frames. */

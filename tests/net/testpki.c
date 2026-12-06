@@ -213,23 +213,3 @@ uint16_t rrt_free_port(void)
 
 	return port;
 }
-
-X509 *rrt_issue_x509(const rrt_ca_t *ca, const char *uri, long not_before_s, long not_after_s)
-{
-	EVP_PKEY *key = new_key();
-	X509 *x = X509_new();
-	bool ok = key != NULL && x != NULL && fill_common(x, key, "leaf") &&
-	          X509_gmtime_adj(X509_getm_notBefore(x), not_before_s) != NULL &&
-	          X509_gmtime_adj(X509_getm_notAfter(x), not_after_s) != NULL &&
-	          X509_set_issuer_name(x, X509_get_subject_name(ca->cert)) == 1 &&
-	          add_uri_san(x, uri) && X509_sign(x, ca->key, EVP_sha256()) > 0;
-
-	EVP_PKEY_free(key);
-
-	if (!ok) {
-		X509_free(x);
-		return NULL;
-	}
-
-	return x;
-}

@@ -23,7 +23,6 @@
 #define RR_META_FIXED_BYTES_TEST 60u   /* up to the member count when there is no topic */
 #define RR_META_CRC_BYTES_TEST 4u      /* the CRC32C at the end of the file */
 #define RR_META_SETTING_BYTES_TEST 10u /* one saved setting: key (2), value (8) */
-#define RR_META_CERTS_HEAD_TEST 12u    /* certificate table version (8), row count (4) */
 
 static void clean(void)
 {
@@ -807,8 +806,7 @@ static int test_retention(void)
 
 	/* A first sequence past the next sequence is damage, even with a good CRC. */
 	CHECK(write_all(FILE_PATH, buf, len) == 0);
-	rr_put_le64(buf + len - RR_META_CRC_BYTES_TEST - RR_META_CERTS_HEAD_TEST - 1u - 16u -
-	                24u * (size_t) m.topic_count,
+	rr_put_le64(buf + len - RR_META_CRC_BYTES_TEST - 1u - 16u - 24u * (size_t) m.topic_count,
 	            1ull << 60);
 	rr_put_le32(buf + len - RR_META_CRC_BYTES_TEST, rr_crc32c(buf, len - RR_META_CRC_BYTES_TEST));
 	CHECK(write_all(FILE_PATH, buf, len) == 0);
@@ -1011,21 +1009,20 @@ static int test_group_rows(void)
 	CHECK(rr_meta_save(DIR, &m) == RR_OK);
 	CHECK(read_all(FILE_PATH, buf, sizeof(buf), &len) == 0);
 
-	size_t tail = RR_META_CRC_BYTES_TEST + RR_META_CERTS_HEAD_TEST;
-	size_t at = len - tail - 11u - 687u;
+	size_t at = len - RR_META_CRC_BYTES_TEST - 11u - 687u;
 	size_t member = at + 24u + 255u;
 	size_t damage[][2] = {
-	    {at + 9, 1},           /* reserved */
-	    {at + 5, 2},           /* unknown flag */
-	    {at + 6, 17},          /* member count */
-	    {at + 7, 65},          /* zone length */
-	    {at + 8, 9},           /* tag count */
-	    {member + 4, 2},       /* member flag */
-	    {member + 5, 0xf0},    /* the second id below the first */
-	    {member + 80, '/'},    /* zone byte */
-	    {member + 144, 0},     /* tag length */
-	    {len - tail - 11, 17}, /* applied member count */
-	    {len - tail - 1, 2},   /* applied member flag */
+	    {at + 9, 1},        /* reserved */
+	    {at + 5, 2},        /* unknown flag */
+	    {at + 6, 17},       /* member count */
+	    {at + 7, 65},       /* zone length */
+	    {at + 8, 9},        /* tag count */
+	    {member + 4, 2},    /* member flag */
+	    {member + 5, 0xf0}, /* the second id below the first */
+	    {member + 80, '/'}, /* zone byte */
+	    {member + 144, 0},  /* tag length */
+	    {len - 4 - 11, 17}, /* applied member count */
+	    {len - 4 - 1, 2},   /* applied member flag */
 	};
 
 	for (size_t i = 0; i < sizeof(damage) / sizeof(damage[0]); i++) {
@@ -1048,235 +1045,6 @@ static int test_group_rows(void)
 	return 0;
 }
 
-static char names[RR_CERT_ROWS_MAX + 1u][RR_CERT_NAME_MAX];
-
-static rr_cert_row_t cert(uint8_t kind, const char *name, uint8_t fp0)
-{
-	rr_cert_row_t r;
-
-	memset(&r, 0, sizeof(r));
-	r.kind = kind;
-	r.name = name;
-	r.name_len = (uint16_t) strlen(name);
-	r.last_day = 20427;
-	r.not_before = -5;
-	r.not_after = 1893456000;
-	r.fp[0] = fp0;
-	r.issuer[31] = 0x42;
-	return r;
-}
-
-static int same_cert(const rr_cert_row_t *a, const rr_cert_row_t *b)
-{
-	return a->kind == b->kind && a->flags == b->flags && a->name_len == b->name_len &&
-	       memcmp(a->name, b->name, a->name_len) == 0 && a->last_day == b->last_day &&
-	       a->not_before == b->not_before && a->not_after == b->not_after &&
-	       memcmp(a->fp, b->fp, RR_CERT_FP_BYTES) == 0 &&
-	       memcmp(a->issuer, b->issuer, RR_CERT_FP_BYTES) == 0;
-}
-
-static int test_certs(void)
-{
-	rr_cert_row_t rows[6] = {
-	    cert(RR_CERT_KIND_LEAF, "spiffe://x/a", 9), cert(RR_CERT_KIND_LEAF, "spiffe://x/a", 10),
-	    cert(RR_CERT_KIND_LEAF, "spiffe://x/ab", 1), cert(RR_CERT_KIND_CA, "CN=Issuing, O=X", 7)};
-	rr_meta_t m;
-	rr_meta_t in;
-
-	rows[3].flags = RR_CERT_FLAG_NAME_CUT;
-	clean();
-	CHECK(rr_dir_create(DIR) == RR_OK);
-	rr_meta_init(&m, GROUP);
-	CHECK(rr_meta_save(DIR, &m) == RR_OK);
-	CHECK(rr_meta_load(DIR, GROUP, &in) == RR_OK);
-	CHECK(in.cert_count == 0 && in.cert_version == 0 && in.certs == NULL);
-	rr_meta_free(&in);
-
-	CHECK(rr_meta_set_certs(&m, 77, rows, 4) == RR_OK);
-	CHECK(m.certs[0].name != rows[0].name && m.cert_version == 77);
-	CHECK(rr_meta_save(DIR, &m) == RR_OK);
-	CHECK(rr_meta_load(DIR, GROUP, &in) == RR_OK);
-	CHECK(in.cert_count == 4 && in.cert_version == 77);
-
-	for (size_t i = 0; i < 4; i++) {
-		CHECK(same_cert(&in.certs[i], &rows[i]));
-	}
-
-	rr_meta_free(&in);
-
-	/* Order: by kind, then name (a prefix first), then fingerprint. */
-	CHECK(rr_meta_cert_cmp(&rows[0], &rows[1]) < 0 && rr_meta_cert_cmp(&rows[1], &rows[2]) < 0);
-	CHECK(rr_meta_cert_cmp(&rows[2], &rows[3]) < 0 && rr_meta_cert_cmp(&rows[1], &rows[1]) == 0);
-	CHECK(rr_meta_set_certs(&m, 78, rows + 1, 1) == RR_OK && m.cert_count == 1);
-
-	rr_cert_row_t bad[2] = {rows[1], rows[0]};
-
-	CHECK(rr_meta_set_certs(&m, 79, bad, 2) == RR_ERR_INVALID);
-	bad[1] = rows[1];
-	CHECK(rr_meta_set_certs(&m, 79, bad, 2) == RR_ERR_INVALID);
-
-	/* One fingerprint under two names. */
-	bad[0] = rows[0];
-	bad[1] = rows[2];
-	bad[1].fp[0] = 9;
-	CHECK(rr_meta_set_certs(&m, 79, bad, 2) == RR_ERR_INVALID);
-	bad[1].kind = RR_CERT_KIND_CA;
-	CHECK(rr_meta_set_certs(&m, 79, bad, 2) == RR_OK);
-	bad[1].not_after = bad[1].not_before - 1;
-	CHECK(rr_meta_set_certs(&m, 79, bad, 2) == RR_ERR_INVALID);
-	CHECK(m.cert_version == 79 && m.cert_count == 2);
-
-	/* Four leaf rows of one principal, not five; five CA rows of one subject are fine. */
-	for (uint8_t i = 0; i < 5; i++) {
-		rows[i] = cert(RR_CERT_KIND_LEAF, "spiffe://x/a", (uint8_t) (i + 1));
-	}
-
-	CHECK(rr_meta_set_certs(&m, 80, rows, 4) == RR_OK);
-	CHECK(rr_meta_set_certs(&m, 81, rows, 5) == RR_ERR_INVALID);
-	rows[5] = cert(RR_CERT_KIND_LEAF, "spiffe://x/b", 9);
-	rows[4] = rows[5];
-	CHECK(rr_meta_set_certs(&m, 81, rows, 5) == RR_OK);
-
-	for (uint8_t i = 0; i < 5; i++) {
-		rows[i] = cert(RR_CERT_KIND_CA, "CN=A", (uint8_t) (i + 1));
-	}
-
-	CHECK(rr_meta_set_certs(&m, 82, rows, 5) == RR_OK);
-	CHECK(rr_meta_set_certs(&m, 83, NULL, RR_CERT_ROWS_MAX + 1) == RR_ERR_INVALID);
-	CHECK(m.cert_version == 82);
-	rr_meta_free(&m);
-	clean();
-	return 0;
-}
-
-/* A file whose certificate rows break a rule, sealed with a good CRC, does not load. */
-static int test_cert_damage(void)
-{
-	rr_cert_row_t rows[2] = {cert(RR_CERT_KIND_LEAF, "spiffe://x/a", 1),
-	                         cert(RR_CERT_KIND_LEAF, "spiffe://x/a", 2)};
-	static uint8_t buf[4096];
-	static uint8_t copy[4096];
-	size_t len = 0;
-	rr_meta_t m;
-	rr_meta_t in;
-
-	clean();
-	CHECK(rr_dir_create(DIR) == RR_OK);
-	rr_meta_init(&m, GROUP);
-	CHECK(rr_meta_set_certs(&m, 5, rows, 2) == RR_OK);
-	CHECK(rr_meta_save(DIR, &m) == RR_OK);
-	CHECK(read_all(FILE_PATH, buf, sizeof(buf), &len) == 0);
-
-	size_t second = len - RR_META_CRC_BYTES_TEST - (RR_CERT_ROW_FIXED + 12u);
-	size_t head = second - (RR_CERT_ROW_FIXED + 12u) - RR_META_CERTS_HEAD_TEST;
-	size_t damage[][2] = {
-	    {head + 8, 3},      /* a row count above the rows */
-	    {head + 9, 0x10},   /* a row count above the table bound */
-	    {second, 3},        /* kind */
-	    {second + 1, 1},    /* a flag on a leaf */
-	    {second + 24, 1},   /* the same key as the first row */
-	    {second + 24, 0},   /* below the first row */
-	    {second + 88, ' '}, /* a name byte */
-	    {second + 2, 13},   /* a name longer than the bytes left */
-	};
-
-	CHECK(buf[head + 8] == 2 && buf[second + 24] == 2);
-
-	for (size_t i = 0; i < sizeof(damage) / sizeof(damage[0]); i++) {
-		memcpy(copy, buf, len);
-		copy[damage[i][0]] = (uint8_t) damage[i][1];
-		rr_put_le32(copy + len - RR_META_CRC_BYTES_TEST,
-		            rr_crc32c(copy, len - RR_META_CRC_BYTES_TEST));
-		CHECK(write_all(FILE_PATH, copy, len) == 0);
-		CHECK(rr_meta_load(DIR, GROUP, &in) == RR_ERR_CORRUPT);
-		rr_meta_free(&in);
-	}
-
-	/* A row count far past the bound is refused before the rows are read. */
-	memcpy(copy, buf, len);
-	rr_put_le32(copy + head + 8, 0xFFFFFFFFu);
-	rr_put_le32(copy + len - RR_META_CRC_BYTES_TEST, rr_crc32c(copy, len - RR_META_CRC_BYTES_TEST));
-	CHECK(write_all(FILE_PATH, copy, len) == 0);
-	rr_mem_set_limit(64u * 1024u * 1024u);
-	CHECK(rr_meta_load(DIR, GROUP, &in) == RR_ERR_CORRUPT);
-	rr_mem_set_limit(0);
-	rr_meta_free(&in);
-
-	/* A short table: one row cut from the end. */
-	memcpy(copy, buf, len);
-	copy[head + 8] = 1;
-	memcpy(copy + second, buf + len - RR_META_CRC_BYTES_TEST, RR_META_CRC_BYTES_TEST);
-	rr_put_le32(copy + second, rr_crc32c(copy, second));
-	CHECK(write_all(FILE_PATH, copy, second + RR_META_CRC_BYTES_TEST) == 0);
-	CHECK(rr_meta_load(DIR, GROUP, &in) == RR_OK && in.cert_count == 1);
-	rr_meta_free(&in);
-	copy[head + 8] = 2;
-	rr_put_le32(copy + second, rr_crc32c(copy, second));
-	CHECK(write_all(FILE_PATH, copy, second + RR_META_CRC_BYTES_TEST) == 0);
-	CHECK(rr_meta_load(DIR, GROUP, &in) == RR_ERR_CORRUPT);
-	rr_meta_free(&in);
-
-	CHECK(write_all(FILE_PATH, buf, len) == 0);
-	CHECK(rr_meta_load(DIR, GROUP, &in) == RR_OK && in.cert_count == 2);
-	rr_meta_free(&in);
-	rr_meta_free(&m);
-	clean();
-	return 0;
-}
-
-/* A full ACL table and a full certificate table, both at their largest rows: above 16 MiB. */
-static int test_full_tables(void)
-{
-	static rr_acl_rule_t rules[RR_ACL_RULES_MAX];
-	static rr_cert_row_t rows[RR_CERT_ROWS_MAX + 1u];
-	rr_meta_t m;
-	rr_meta_t in;
-
-	for (size_t i = 0; i < RR_ACL_RULES_MAX; i++) {
-		int n = snprintf(rules[i].principal, sizeof(rules[i].principal), "spiffe://x/%04zu", i);
-
-		memset(rules[i].principal + n, 'p', RR_ACL_PRINCIPAL_MAX - (size_t) n);
-		rules[i].principal[RR_ACL_PRINCIPAL_MAX] = '\0';
-		memset(rules[i].topic, 't', RR_ACL_TOPIC_MAX);
-		rules[i].topic[RR_ACL_TOPIC_MAX] = '\0';
-		rules[i].actions = RR_ACL_PUBLISH;
-	}
-
-	for (size_t i = 0; i <= RR_CERT_ROWS_MAX; i++) {
-		int n = snprintf(names[i], sizeof(names[i]), "spiffe://x/%04zu", i);
-
-		memset(names[i] + n, 'n', RR_CERT_NAME_MAX - (size_t) n);
-		rows[i] = cert(RR_CERT_KIND_LEAF, "x", 1);
-		rows[i].name = names[i];
-		rows[i].name_len = RR_CERT_NAME_MAX;
-		rows[i].fp[0] = (uint8_t) i;
-		rows[i].fp[1] = (uint8_t) (i >> 8);
-	}
-
-	clean();
-	CHECK(rr_dir_create(DIR) == RR_OK);
-	rr_meta_init(&m, GROUP);
-	CHECK(rr_meta_set_acl(&m, 3, rules, RR_ACL_RULES_MAX) == RR_OK);
-	CHECK(rr_meta_set_certs(&m, 4, rows, RR_CERT_ROWS_MAX + 1u) == RR_ERR_INVALID);
-	CHECK(rr_meta_set_certs(&m, 4, rows, RR_CERT_ROWS_MAX) == RR_OK);
-	CHECK(rr_meta_save(DIR, &m) == RR_OK);
-
-	rr_file_t f = {.fd = -1};
-	uint64_t size = 0;
-
-	CHECK(rr_file_open(FILE_PATH, RR_FILE_READ, &f) == RR_OK);
-	CHECK(rr_file_size(&f, &size) == RR_OK);
-	rr_file_close(&f);
-	CHECK(size > 16u * 1024u * 1024u && size <= RR_META_MAX_BYTES);
-	CHECK(rr_meta_load(DIR, GROUP, &in) == RR_OK);
-	CHECK(in.cert_count == RR_CERT_ROWS_MAX && in.acl_count == RR_ACL_RULES_MAX);
-	CHECK(same_cert(&in.certs[RR_CERT_ROWS_MAX - 1], &rows[RR_CERT_ROWS_MAX - 1]));
-	rr_meta_free(&in);
-	rr_meta_free(&m);
-	clean();
-	return 0;
-}
-
 int main(void)
 {
 	if (test_roundtrip() != 0 || test_invalid() != 0 || test_stale_tmp() != 0 ||
@@ -1284,8 +1052,7 @@ int main(void)
 	    test_topic_def() != 0 || test_member_limits() != 0 || test_member_host_max() != 0 ||
 	    test_settings() != 0 || test_prepared() != 0 || test_local_cursors() != 0 ||
 	    test_leases() != 0 || test_retention() != 0 || test_topic_exts() != 0 ||
-	    test_groups() != 0 || test_group_rows() != 0 || test_certs() != 0 ||
-	    test_cert_damage() != 0 || test_full_tables() != 0) {
+	    test_groups() != 0 || test_group_rows() != 0) {
 		clean();
 		return 1;
 	}

@@ -46,7 +46,7 @@ bool rr_net_frame_is_aux(uint8_t type)
 {
 	return type == RR_NET_FRAME_CURSOR_UPDATE || type == RR_NET_FRAME_LEASE_REQUEST ||
 	       type == RR_NET_FRAME_LEASE_RELEASE || type == RR_NET_FRAME_EXT_LOADED ||
-	       type == RR_NET_FRAME_NODE_HEALTH || type == RR_NET_FRAME_CERT_SIGHTING;
+	       type == RR_NET_FRAME_NODE_HEALTH;
 }
 
 bool rr_net_frame_has_group(uint8_t type)

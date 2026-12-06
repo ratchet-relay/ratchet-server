@@ -2,7 +2,6 @@ add_library(rr_txn STATIC
 	acl_table.c
 	apply_acl.c
 	apply_alter.c
-	apply_certs.c
 	apply_ext.c
 	apply_extcheck.c
 	apply_extfile.c

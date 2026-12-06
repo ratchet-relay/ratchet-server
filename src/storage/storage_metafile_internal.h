@@ -65,11 +65,6 @@
  * format/group_payload.h. At the end: the applied member count (1) and the members (5 each).
  */
 #define RR_META_GROUPS_HEAD_BYTES 16u
-/*
- * After the applied members: certificate table version (8), row count (4), then each row in the
- * layout of format/cert_payload.h.
- */
-#define RR_META_CERTS_HEAD_BYTES 12u
 #define RR_META_GROUP_BYTES 24u
 #define RR_META_GROUP_MAX_BYTES                                                                    \
 	(RR_META_GROUP_BYTES + RR_TOPIC_NAME_MAX - 1u + RR_GROUP_TAIL_MAX_BYTES)

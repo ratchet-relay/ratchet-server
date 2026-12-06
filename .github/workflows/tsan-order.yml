@@ -1,8 +1,7 @@
 name: TSan memory order
 
 # Checks that the Linux TSan build reports memory-order bugs (tools/test_tsan_order.sh): the
-# canary race and the ring mutants. TSan on macOS reports none of them. Also runs the capture
-# cost test, whose zero-allocation assert depends on the OpenSSL version. A pull request runs it
+# canary race and the handoff mutants. TSan on macOS reports none of them. A pull request runs it
 # only when it touches one of these paths; a new release/acquire pair adds its file here.
 on:
   workflow_dispatch:
@@ -11,11 +10,8 @@ on:
       - "tsan-order/**"
   pull_request:
     paths:
-      - "src/net/cert_ring.c"
-      - "src/net/cert_capture.c"
-      - "src/net/cert_cache.c"
-      - "tests/net/test_cert_ring.c"
-      - "tests/net/test_cert_cost.c"
+      - "src/core/pool.c"
+      - "tests/core/test_pool.c"
       - "tests/platform/test_tsan_canary.c"
       - "tools/test_tsan_order.sh"
       - ".github/workflows/tsan-order.yml"
@@ -52,11 +48,11 @@ jobs:
           LDFLAGS: -fsanitize=thread
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
 
-      - name: Build the canary and the cost test
-        run: cmake --build build --target test_tsan_canary test_cert_cost
+      - name: Build the canary
+        run: cmake --build build --target test_tsan_canary
 
-      - name: Run the canary and the cost test
-        run: ctest --test-dir build -R "^(tsan_canary|net_cert_cost)$" --output-on-failure
+      - name: Run the canary
+        run: ctest --test-dir build -R "^tsan_canary$" --output-on-failure
 
       - name: Check memory order
         run: tools/test_tsan_order.sh "$PWD" "$PWD/build"

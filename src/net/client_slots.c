@@ -1,7 +1,6 @@
 #include <openssl/rand.h>
 #include <string.h>
 
-#include "net_cert_internal.h"
 #include "net_client_internal.h"
 #include "ratchet/abi/hooks.h"
 #include "ratchet/core/log.h"
@@ -51,16 +50,7 @@ rr_net_clients_t *rr_net_clients_create(const rr_net_client_hooks_t *hooks,
 	cl->slots = rr_zalloc(RR_MEM_NET, cl->cap, sizeof(*cl->slots));
 	cl->wakes = rr_zalloc(RR_MEM_NET, cl->cap, sizeof(*cl->wakes));
 
-	if (cl->slots == NULL || cl->wakes == NULL || rr_net_cert_seen_create(&cl->certs) != RR_OK) {
-		rr_net_cert_seen_destroy(cl->certs);
-		rr_free(cl->slots);
-		rr_free(cl->wakes);
-		rr_free(cl);
-		return NULL;
-	}
-
-	if (rr_mutex_init(&cl->wake_mu) != RR_OK) {
-		rr_net_cert_seen_destroy(cl->certs);
+	if (cl->slots == NULL || cl->wakes == NULL || rr_mutex_init(&cl->wake_mu) != RR_OK) {
 		rr_free(cl->slots);
 		rr_free(cl->wakes);
 		rr_free(cl);
@@ -249,7 +239,6 @@ void rr_net_clients_destroy(rr_net_clients_t *cl)
 	}
 
 	rr_mutex_destroy(&cl->wake_mu);
-	rr_net_cert_seen_destroy(cl->certs);
 	rr_free(cl->wakes);
 	rr_free(cl->slots);
 	rr_free(cl);

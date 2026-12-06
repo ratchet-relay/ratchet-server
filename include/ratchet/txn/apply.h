@@ -340,22 +340,6 @@ rr_status_t rr_apply_acl_load(rr_apply_t *a, uint64_t version, const rr_acl_rule
 uint64_t rr_apply_acl_result(const rr_apply_t *a, rr_status_t *status);
 
 /*
- * CERT_SEEN entries change the table of client certificates seen (cluster group only): a put adds
- * a row or replaces the row of its key, a delete removes one. The rules are checked for the whole
- * entry first: one that deletes a missing row, or leaves more than RR_CERT_PER_PRINCIPAL_MAX leaf
- * rows of a principal or more than RR_CERT_ROWS_MAX rows, changes nothing and logs an ERROR, the
- * same on every node; rr_apply_cert_result tells which. A bad payload returns RR_ERR_CORRUPT.
- * The rows are sorted by rr_meta_cert_cmp and valid until the next CERT_SEEN. Apply thread only.
- */
-const rr_cert_row_t *rr_apply_certs(const rr_apply_t *a, size_t *count, uint64_t *version);
-
-/* Seed the table from the checkpoint, before the first rr_apply_entry. */
-rr_status_t rr_apply_certs_load(rr_apply_t *a, const rr_meta_t *m);
-
-/* RR_ERR_INVALID for an ignored CERT_SEEN, and its log index. Index 0 means none yet. */
-uint64_t rr_apply_cert_result(const rr_apply_t *a, rr_status_t *status);
-
-/*
  * CURSOR entries change the cursor table (txn/cursor.h). An UPDATE row merges by generation: a
  * stale row is dropped without a warning, because acks race with a SEEK. A row for an unknown
  * topic, or with a value at or above the next sequence of its topic, is dropped with a warning. A
