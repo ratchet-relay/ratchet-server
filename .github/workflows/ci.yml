@@ -97,6 +97,7 @@ jobs:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    # --init reaps orphaned processes, as init does on a host; rr_ctl waits for rrd to be gone.
     container: ${{ matrix.container }}
     strategy:
       fail-fast: false
@@ -104,26 +105,26 @@ jobs:
         include:
           - name: linux-gcc
             os: ubuntu-latest
-            container: {image: "debian:trixie-slim"}
+            container: {image: "debian:trixie-slim", options: --init}
             cc: gcc
             build_type: Release
           - name: linux-gcc-asan
             os: ubuntu-latest
-            container: {image: "debian:trixie-slim"}
+            container: {image: "debian:trixie-slim", options: --init}
             cc: gcc
             build_type: Debug
             cmake_args: -DRR_SANITIZE=ON
           - name: linux-gcc-tsan
             os: ubuntu-latest
             # Writing vm.mmap_rnd_bits needs a privileged container.
-            container: {image: "debian:trixie-slim", options: --privileged}
+            container: {image: "debian:trixie-slim", options: --privileged --init}
             cc: gcc
             build_type: Debug
             cflags: -fsanitize=thread -g
             ldflags: -fsanitize=thread
           - name: linux-clang
             os: ubuntu-latest
-            container: {image: "debian:trixie-slim"}
+            container: {image: "debian:trixie-slim", options: --init}
             cc: clang
             build_type: Release
           - name: macos
