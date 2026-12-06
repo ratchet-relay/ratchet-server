@@ -221,7 +221,7 @@ The server uses POSIX.1-2008 for these. The build defines `_POSIX_C_SOURCE=20080
 - Each piece of mutable data has one owner thread. Document the owner in the header.
 - Share data between threads with SPSC ring buffers or atomics. Avoid locks on the write path.
 - Use `memory_order_relaxed` only for statistics. Use release and acquire for published state.
-- TSan on macOS does not report a memory-order bug (a handoff with relaxed instead of release and acquire), so a Mac TSan pass does not cover memory order. Check each release/acquire pair in review, and when you add or change one, run `tools/test_tsan_order.sh` on Linux (the `TSan memory order` workflow; add a mutant of the new pair to the script). On Linux the `tsan_canary` test checks that TSan still reports such a bug.
+- TSan on macOS does not report a memory-order bug (a handoff with relaxed instead of release and acquire), so a Mac TSan pass does not cover memory order. Check each release/acquire pair in review, and when you add or change one, run `tools/test_tsan_order.sh` on Linux (the `TSan memory order` workflow; add a mutant of the new pair to the script and its file to the workflow's `pull_request` paths). On Linux the `tsan_canary` test checks that TSan still reports such a bug.
 - Pad shared per-thread data to `RR_CACHELINE`.
 
 ### On-disk and wire formats
