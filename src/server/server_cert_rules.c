@@ -1,7 +1,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "ratchet/core/assert.h"
+#include "ratchet/core/log.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/server/cert_rules.h"
 #include "ratchet/storage/metafile.h"
@@ -34,6 +34,9 @@ struct rr_cert_rules {
 	uint16_t settled[RR_CERT_RULES_MERGE_MAX];
 	rr_cert_row_t puts[PUT_MAX];
 	rr_cert_del_t dels[DEL_MAX];
+#ifdef RR_TEST_HOOKS
+	bool test_lose_evictions;
+#endif
 };
 
 rr_status_t rr_cert_rules_create(rr_cert_rules_t **out)
@@ -46,6 +49,13 @@ void rr_cert_rules_destroy(rr_cert_rules_t *w)
 {
 	rr_free(w);
 }
+
+#ifdef RR_TEST_HOOKS
+void rr_cert_rules_test_lose_evictions(rr_cert_rules_t *w)
+{
+	w->test_lose_evictions = true;
+}
+#endif
 
 typedef int (*index_cmp_fn)(const void *ctx, uint16_t a, uint16_t b);
 
@@ -342,20 +352,26 @@ typedef struct cut {
 	size_t bytes;
 	size_t puts;
 	size_t dels;
-	size_t table_rows; /* the rows after the entry so far */
-	size_t evict_at;   /* the next place in order to look for a table eviction */
+	size_t table_rows;  /* the rows after the entry so far */
+	size_t evict_at;    /* the next place in order to look for a table eviction */
+	const char *broken; /* a rule the cut broke, for the ERROR line; NULL while it holds */
 } cut_t;
 
-static void add_del(rr_cert_rules_t *w, cut_t *c, const rr_cert_row_t *r)
+static bool add_del(rr_cert_rules_t *w, cut_t *c, const rr_cert_row_t *r)
 {
-	RR_ASSERT(c->dels < DEL_MAX);
+	if (c->dels >= DEL_MAX) {
+		c->broken = "more deletes than an entry holds";
+		return false;
+	}
+
 	w->dels[c->dels].kind = r->kind;
 	memcpy(w->dels[c->dels].fp, r->fp, RR_CERT_FP_BYTES);
 	c->dels++;
 	c->bytes += RR_CERT_DELETE_BYTES;
+	return true;
 }
 
-/* The age and renewal deletes in key order while they fit. False when one did not fit. */
+/* The age and renewal deletes in key order while they fit. False when one did not or broke. */
 static bool take_rule_deletes(rr_cert_rules_t *w, size_t n, cut_t *c)
 {
 	size_t count = 0;
@@ -375,7 +391,10 @@ static bool take_rule_deletes(rr_cert_rules_t *w, size_t n, cut_t *c)
 
 		work_row_t *r = &w->work[w->scratch[i]];
 
-		add_del(w, c, r->row);
+		if (!add_del(w, c, r->row)) {
+			return false;
+		}
+
 		w->count[r->group] = (uint16_t) (w->count[r->group] - 1u);
 		c->table_rows--;
 	}
@@ -394,7 +413,8 @@ static size_t next_table_eviction(const rr_cert_rules_t *w, size_t n, size_t at)
 	return at;
 }
 
-/* The puts in key order, each with the evictions its caps need, until one does not fit. */
+/* The puts in key order, each with the evictions its caps need, until one does not fit or breaks.
+ */
 static bool take_puts(rr_cert_rules_t *w, size_t n, size_t merge_count, cut_t *c, size_t *settled)
 {
 	for (size_t j = 0; j < merge_count; j++) {
@@ -424,19 +444,38 @@ static bool take_puts(rr_cert_rules_t *w, size_t n, size_t merge_count, cut_t *c
 			return false;
 		}
 
+		if (c->puts >= PUT_MAX) {
+			c->broken = "more puts than an entry holds";
+			return false;
+		}
+
 		if (principal) {
 			uint16_t e = w->head[r->group];
 
-			RR_ASSERT(e != NONE);
+			if (e == NONE) {
+				c->broken = "a put found no principal eviction";
+				return false;
+			}
+
 			w->head[r->group] = w->work[e].next;
-			add_del(w, c, w->work[e].row);
+
+			if (!add_del(w, c, w->work[e].row)) {
+				return false;
+			}
 		} else if (table) {
 			c->evict_at = next_table_eviction(w, n, c->evict_at);
-			RR_ASSERT(c->evict_at < n);
+
+			if (c->evict_at >= n) {
+				c->broken = "a put found no table eviction";
+				return false;
+			}
 
 			work_row_t *e = &w->work[w->order[c->evict_at++]];
 
-			add_del(w, c, e->row);
+			if (!add_del(w, c, e->row)) {
+				return false;
+			}
+
 			w->count[e->group] = (uint16_t) (w->count[e->group] - 1u);
 			w->count[r->group]++;
 		} else if (!r->in_table) {
@@ -444,7 +483,6 @@ static bool take_puts(rr_cert_rules_t *w, size_t n, size_t merge_count, cut_t *c
 			c->table_rows++;
 		}
 
-		RR_ASSERT(c->puts < PUT_MAX);
 		w->puts[c->puts++] = *r->row;
 		c->bytes += rr_cert_row_size(r->row);
 		w->settled[(*settled)++] = (uint16_t) j;
@@ -492,8 +530,27 @@ rr_status_t rr_cert_rules_build(rr_cert_rules_t *w, const rr_cert_row_t *table, 
 		}
 	}
 
-	cut_t c = {RR_CERT_SEEN_FIXED, 0, 0, table_count, 0};
+	cut_t c = {RR_CERT_SEEN_FIXED, 0, 0, table_count, 0, NULL};
+
+#ifdef RR_TEST_HOOKS
+	if (w->test_lose_evictions) {
+		w->test_lose_evictions = false;
+		c.evict_at = n;
+
+		for (size_t g = 0; g < groups; g++) {
+			w->head[g] = NONE;
+		}
+	}
+#endif
+
 	bool done = take_rule_deletes(w, n, &c) && take_puts(w, n, merge_count, &c, &settled);
+
+	if (c.broken != NULL) {
+		RR_LOG_ERROR("certificate rules failed: %s (rows = %zu, merge rows = %zu, puts = %zu, "
+		             "deletes = %zu)",
+		             c.broken, table_count, merge_count, c.puts, c.dels);
+		return RR_ERR_CORRUPT;
+	}
 
 	qsort(w->dels, c.dels, sizeof(w->dels[0]), del_cmp);
 	out->entry.puts = w->puts;

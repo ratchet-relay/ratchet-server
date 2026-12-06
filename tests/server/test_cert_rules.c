@@ -447,6 +447,49 @@ static int test_table_cap(void)
 	return 0;
 }
 
+#ifdef RR_TEST_HOOKS
+static int empty_out(const rr_cert_rules_out_t *o)
+{
+	CHECK(o->bytes == 0 && o->entry.put_count == 0 && o->entry.del_count == 0);
+	CHECK(o->settled_count == 0 && !o->more);
+	return 0;
+}
+
+/* A cut that finds no eviction for a put fails with an error and proposes nothing. */
+static int test_broken_cut(void)
+{
+	rr_cert_rules_out_t o;
+
+	for (uint32_t i = 0; i < 4; i++) {
+		table[i] = leaf(i + 1, "spiffe://t/p", TODAY, 2001);
+	}
+
+	merge[0] = leaf(5, "spiffe://t/p", TODAY, 2001);
+	rr_cert_rules_test_lose_evictions(rules);
+	CHECK(rr_cert_rules_build(rules, table, 4, merge, 1, TODAY, &o) == RR_ERR_CORRUPT);
+	CHECK(empty_out(&o) == 0);
+
+	/* The switch lasts one build. */
+	CHECK(build(4, 1, TODAY, &o) == 0);
+	CHECK(o.entry.put_count == 1 && o.entry.del_count == 1 && is_del(&o, 1));
+
+	full_table(TODAY);
+	merge[0] = leaf(90000, "spiffe://t/new", TODAY, 2000);
+	rr_cert_rules_test_lose_evictions(rules);
+	CHECK(rr_cert_rules_build(rules, table, RR_CERT_ROWS_MAX, merge, 1, TODAY, &o) ==
+	      RR_ERR_CORRUPT);
+	CHECK(empty_out(&o) == 0);
+	CHECK(build(RR_CERT_ROWS_MAX, 1, TODAY, &o) == 0);
+	CHECK(o.entry.put_count == 1 && o.entry.del_count == 1);
+	return 0;
+}
+#else
+static int test_broken_cut(void)
+{
+	return 0;
+}
+#endif
+
 static int test_cut(void)
 {
 	rr_cert_rules_out_t o;
@@ -699,8 +742,9 @@ int main(void)
 	}
 
 	int rc = test_input() || test_puts() || test_age() || test_renewal() || test_principal_cap() ||
-	         test_table_cap() || test_cut() || test_random(0x9E3779B97F4A7C15ull) ||
-	         test_random(0x2545F4914F6CDD1Dull) || test_random(0xD1B54A32D192ED03ull);
+	         test_table_cap() || test_cut() || test_broken_cut() ||
+	         test_random(0x9E3779B97F4A7C15ull) || test_random(0x2545F4914F6CDD1Dull) ||
+	         test_random(0xD1B54A32D192ED03ull);
 
 	rr_cert_rules_destroy(rules);
 

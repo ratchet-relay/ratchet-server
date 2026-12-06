@@ -48,10 +48,16 @@ void rr_cert_rules_destroy(rr_cert_rules_t *w);
  * table: the applied table, as rr_apply_certs gives it. merge: at most RR_CERT_RULES_MERGE_MAX
  * valid rows in strict key order. today: UTC days since 1970-01-01. The output points into w, table
  * and merge; it is valid until the next build or a change of one of them. RR_ERR_INVALID for a
- * table or merge that breaks its order or bounds.
+ * table or merge that breaks its order or bounds. RR_ERR_CORRUPT, with one ERROR line, when the
+ * cut cannot keep a rule; the output is then empty.
  */
 rr_status_t rr_cert_rules_build(rr_cert_rules_t *w, const rr_cert_row_t *table, size_t table_count,
                                 const rr_cert_row_t *merge, size_t merge_count, uint32_t today,
                                 rr_cert_rules_out_t *out);
+
+#ifdef RR_TEST_HOOKS
+/* Tests only: the next build loses its eviction lists, as a counting bug in the cut would. */
+void rr_cert_rules_test_lose_evictions(rr_cert_rules_t *w);
+#endif
 
 #endif
