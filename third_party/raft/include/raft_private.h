@@ -101,6 +101,11 @@ struct raft_server {
      * at or below it needs a snapshot, because the term before its next entry is gone. */
     raft_index_t log_floor;
 
+    /* A node table from a starting member list can be ahead of an empty log: the log may add its
+     * nodes again up to seed_floor, the commit index of the first leader message. */
+    int seed_open;
+    raft_index_t seed_floor;
+
     /* Next index/term values stored during snapshot */
     raft_index_t next_snapshot_last_idx;
     raft_term_t next_snapshot_last_term;

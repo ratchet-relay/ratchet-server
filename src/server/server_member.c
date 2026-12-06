@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "ratchet/core/log.h"
+#include "ratchet/platform/clock.h"
 #include "ratchet/server/server.h"
 #include "ratchet/txn/apply.h"
 #include "server_state_internal.h"
@@ -104,6 +105,50 @@ rr_status_t rr_server_test_group(rr_server_t *srv, uint32_t group_id, rr_server_
 	}
 
 	return RR_OK;
+}
+
+void rr_server_test_probe_answer(struct rr_server *srv)
+{
+	uint32_t req = atomic_exchange_explicit(&srv->test_probe_req, 0u, memory_order_acquire);
+
+	if (req == 0) {
+		return;
+	}
+
+	srv->test_probe_st = rr_server_test_group(srv, req - 1u, &srv->test_probe_out);
+	atomic_fetch_add_explicit(&srv->test_probe_seq, 1u, memory_order_release);
+}
+
+rr_status_t rr_server_test_probe(rr_server_t *srv, uint32_t group_id, rr_server_test_group_t *out,
+                                 uint32_t timeout_ms)
+{
+	uint64_t seq = atomic_load_explicit(&srv->test_probe_seq, memory_order_acquire);
+	uint64_t now = 0;
+	bool taken = false;
+
+	if (group_id == UINT32_MAX || rr_clock_monotonic_us(&now) != RR_OK) {
+		return RR_ERR_INVALID;
+	}
+
+	uint64_t end = now + (uint64_t) timeout_ms * 1000u;
+
+	atomic_store_explicit(&srv->test_probe_req, group_id + 1u, memory_order_release);
+
+	while (atomic_load_explicit(&srv->test_probe_seq, memory_order_acquire) == seq) {
+		if (!taken && (rr_clock_monotonic_us(&now) != RR_OK || now >= end)) {
+			/* A tick that took the request is writing its answer: wait for it. */
+			if (atomic_exchange_explicit(&srv->test_probe_req, 0u, memory_order_acq_rel) != 0) {
+				return RR_ERR_TIMEOUT;
+			}
+
+			taken = true;
+		}
+
+		rr_clock_sleep_ms(1);
+	}
+
+	*out = srv->test_probe_out;
+	return srv->test_probe_st;
 }
 #endif
 

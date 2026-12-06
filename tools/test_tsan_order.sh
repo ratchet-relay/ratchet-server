@@ -5,7 +5,7 @@
 # Run it on Linux: TSan on macOS reports none of them.
 set -u
 
-VERSION=2
+VERSION=3
 
 usage() {
 	cat <<'USAGE'
@@ -129,6 +129,13 @@ check src/core/pool.c test_pool tests/core/test_pool \
 	"memory_order_relaxed, memory_order_relaxed));" \
 	"owner takes the remote list relaxed" \
 	"remote_head, NULL, memory_order_acquire" "remote_head, NULL, memory_order_relaxed"
+
+check src/server/server_member.c test_server_probe tests/server/test_server_probe \
+	"probe answer published relaxed" \
+	"test_probe_seq, 1u, memory_order_release" "test_probe_seq, 1u, memory_order_relaxed" \
+	"probe wait reads the answer relaxed" \
+	"while (atomic_load_explicit(&srv->test_probe_seq, memory_order_acquire) == seq)" \
+	"while (atomic_load_explicit(&srv->test_probe_seq, memory_order_relaxed) == seq)"
 
 if [ "$FAILS" -ne 0 ]; then
 	echo "$FAILS checks failed" >&2

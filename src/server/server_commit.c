@@ -236,6 +236,10 @@ rr_status_t rr_server_decide(rr_server_t *srv, bool commit, uint64_t prepare_ind
 
 rr_status_t rr_server_tick(rr_server_t *srv)
 {
+#ifdef RR_TEST_HOOKS
+	rr_server_test_probe_answer(srv);
+#endif
+
 	rr_srvhealth_tick(srv);
 
 	rr_status_t st = rr_server_net_pump(srv);

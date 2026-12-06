@@ -1687,4 +1687,12 @@ int raft_pending_operations(raft_server_t *me);
  */
 int raft_restore_log(raft_server_t *me);
 
+/** Tell the server that its node table comes from a starting member list and its log is empty.
+ * The log may add a node of that list again up to the commit index of the first leader message.
+ * A snapshot load ends it.
+ *
+ *  @param[in] raft The Raft server
+ */
+void raft_open_seed(raft_server_t *me);
+
 #endif /* RAFT_H_ */

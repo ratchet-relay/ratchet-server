@@ -1,8 +1,12 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include "ratchet/consensus/consensus.h"
 #include "ratchet/core/macros.h"
@@ -19,7 +23,7 @@
 	} while (0)
 
 #define NODES 3 /* the nodes that start together */
-#define MAXN 4  /* room for one node that joins */
+#define MAXN 5  /* room for two nodes that join */
 #define MAX_LOG 512
 #define MAX_MSGS 4096
 #define PAYLOAD 40u
@@ -628,8 +632,8 @@ static int node_start(sim_t *s, int32_t id, uint64_t window_bytes, uint32_t appe
 	return 0;
 }
 
-/* A node that joins a running group: it knows the others and itself, without a vote. */
-static int node_start_joiner(sim_t *s, int32_t id)
+/* A node that joins a running group: it knows voters 1 to last and itself, without a vote. */
+static int node_start_seeded(sim_t *s, int32_t id, int32_t last)
 {
 	node_t *n = node_by_id(s, id);
 	rr_consensus_member_t members[MAXN];
@@ -641,7 +645,7 @@ static int node_start_joiner(sim_t *s, int32_t id)
 	n->vote = -1;
 	memset(members, 0, sizeof(members));
 
-	for (int32_t p = 1; p <= NODES; p++) {
+	for (int32_t p = 1; p <= last; p++) {
 		members[mc].id = p;
 		members[mc++].voting = 1;
 	}
@@ -676,6 +680,11 @@ static int node_start_joiner(sim_t *s, int32_t id)
 	s->count = id;
 
 	return 0;
+}
+
+static int node_start_joiner(sim_t *s, int32_t id)
+{
+	return node_start_seeded(s, id, NODES);
 }
 
 static int sim_step(sim_t *s)
@@ -1294,7 +1303,7 @@ static int test_snapshot_load_stops(void)
 	return mem_clean();
 }
 
-/* A node that was dropped and is added again replays its own removal from the log: it goes on. */
+/* A node that was dropped and is added again replays its own removal and return: it goes on. */
 static int test_readd_replays_removal(void)
 {
 	sim_t *s = &g_sim;
@@ -1338,6 +1347,13 @@ static int test_readd_replays_removal(void)
 
 	CHECK(j->log_n == l->log_n && tag_applied(j, 12));
 	CHECK(voting_in_table(j, 4, &members) >= 0);
+
+	/* Promoted, it counts its own vote again: it can take over the group. */
+	CHECK(rr_consensus_member_promote(l->c, 4, 0) == RR_OK);
+	CHECK(sim_run(s, 2000) == 0);
+	CHECK(rr_consensus_transfer_leader(l->c, 4) == RR_OK);
+	CHECK(sim_run(s, 1000) == 0);
+	CHECK(leader_of(s) == j && propose_tag(j, 13) == 0);
 
 	sim_free(s);
 
@@ -1389,6 +1405,128 @@ static int test_readd_reaches_lagging_follower(void)
 	sim_free(s);
 
 	return mem_clean();
+}
+
+/*
+ * A joiner starts from today's member list and gets the log from index 1: the add and the promotion
+ * of a node that it already lists as a voter come again.
+ */
+static int test_seeded_voter_replays_its_add(void)
+{
+	sim_t *s = &g_sim;
+	size_t members = 0;
+
+	memset(s, 0, sizeof(*s));
+
+	for (int32_t id = 1; id <= NODES; id++) {
+		CHECK(node_start(s, id, 0, 0) == 0);
+	}
+
+	CHECK(sim_run(s, 10000) == 0);
+
+	node_t *l = leader_of(s);
+
+	CHECK(l != NULL);
+	CHECK(node_start_joiner(s, 4) == 0);
+	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443, false, 0) == RR_OK);
+	CHECK(sim_run(s, 4000) == 0);
+	CHECK(rr_consensus_member_promote(l->c, 4, 0) == RR_OK);
+	CHECK(sim_run(s, 2000) == 0);
+	CHECK(voting_in_table(l, 4, &members) == 1);
+
+	CHECK(node_start_seeded(s, 5, 4) == 0);
+	CHECK(rr_consensus_member_add(l->c, 5, "n5.example", 7443, false, 0) == RR_OK);
+	CHECK(sim_run(s, 4000) == 0);
+
+	node_t *j = node_by_id(s, 5);
+
+	CHECK(j->log_n == l->log_n);
+	CHECK(voting_in_table(j, 4, &members) == 1 && members == 5);
+	CHECK(voting_in_table(j, 5, &members) == 0);
+	CHECK(propose_tag(l, 30) == 0);
+	CHECK(sim_run(s, 2000) == 0);
+	CHECK(tag_applied(j, 30));
+
+	sim_free(s);
+
+	return mem_clean();
+}
+
+#ifndef NDEBUG
+/* Node 5 lists node 4 as a voter that the group never added. Runs in a child: 0 if it went on. */
+static int add_above_seed_floor(void)
+{
+	sim_t *s = &g_sim;
+	uint8_t buf[ENTRY_MAX];
+	rr_consensus_entry_t e;
+	rr_consensus_msg_t m;
+	rr_config_change_t ch;
+	size_t len = 0;
+
+	memset(s, 0, sizeof(*s));
+
+	for (int32_t id = 1; id <= NODES; id++) {
+		CHECK(node_start(s, id, 0, 0) == 0);
+	}
+
+	CHECK(sim_run(s, 10000) == 0);
+
+	node_t *l = leader_of(s);
+
+	CHECK(l != NULL);
+	node_by_id(s, 4)->down = 1;
+	CHECK(node_start_seeded(s, 5, 4) == 0);
+	CHECK(rr_consensus_member_add(l->c, 5, "n5.example", 7443, false, 0) == RR_OK);
+	CHECK(sim_run(s, 4000) == 0);
+
+	node_t *j = node_by_id(s, 5);
+
+	CHECK(j->log_n == l->log_n);
+	memset(&ch, 0, sizeof(ch));
+	ch.op = RR_CONFIG_ADD_NONVOTING;
+	ch.node_id = 4;
+	ch.port = 7443;
+	snprintf(ch.host, sizeof(ch.host), "n4.example");
+	CHECK(rr_config_payload_encode(&ch, buf, &len) == RR_OK);
+	memset(&e, 0, sizeof(e));
+	e.term = rr_consensus_term(l->c);
+	e.kind = RR_TXLOG_CONFIG;
+	e.payload = buf;
+	e.payload_len = (uint32_t) len;
+	memset(&m, 0, sizeof(m));
+	m.type = RR_CONSENSUS_APPEND_REQ;
+	m.term = rr_consensus_term(l->c);
+	m.leader_id = l->id;
+	m.prev_log_idx = j->log_n;
+	m.prev_log_term = j->log[j->log_n - 1].term;
+	m.leader_commit = j->log_n;
+	m.entries = &e;
+	m.entry_count = 1;
+	CHECK(rr_consensus_recv(j->c, l->id, &m) == RR_OK);
+	return 0;
+}
+#endif
+
+/* Past the commit index of its first leader message, the log may not add a voter of the list. */
+static int test_seed_floor_ends(void)
+{
+#ifndef NDEBUG
+	int status = 0;
+
+	fflush(NULL);
+
+	pid_t pid = fork();
+
+	CHECK(pid >= 0);
+
+	if (pid == 0) {
+		_exit(add_above_seed_floor());
+	}
+
+	CHECK(waitpid(pid, &status, 0) == pid);
+	CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
+#endif
+	return 0;
 }
 
 /*
@@ -2083,6 +2221,7 @@ int main(void)
 	         test_lagging_follower_reads_the_log() | test_log_floor_needs_snapshot() |
 	         test_snapshot_transfer() | test_snapshot_install() | test_snapshot_load_stops() |
 	         test_readd_replays_removal() | test_readd_reaches_lagging_follower() |
+	         test_seeded_voter_replays_its_add() | test_seed_floor_ends() |
 	         test_genuine_removal_stops() | test_inflight_limit() | test_inflight_limit_changes() |
 	         test_leader_alive_holds_off_election() | test_follower_replies_after_sync() |
 	         test_membership() | test_not_electable() | test_learner_never_leads() |
