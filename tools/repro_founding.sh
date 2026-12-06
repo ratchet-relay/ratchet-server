@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Found a cluster of three real rrd processes again and again, and stop at the first founding
 # whose default group gets no leader in time. The logs of that run are kept.
 set -u

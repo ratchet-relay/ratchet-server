@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #include "consensus_internal.h"
 #include "ratchet/core/log.h"
 #include "ratchet/core/mem.h"

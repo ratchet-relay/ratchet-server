@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 /* One source, built several ways. The variant macros pick what the module gets wrong. */
 #include <stdatomic.h>
 #include <stdint.h>

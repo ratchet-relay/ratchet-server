@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #include "net_peers_internal.h"
 #include "ratchet/core/log.h"
 #include "ratchet/core/macros.h"

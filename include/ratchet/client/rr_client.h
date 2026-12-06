@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
 #ifndef RRC_CLIENT_H
 #define RRC_CLIENT_H
 

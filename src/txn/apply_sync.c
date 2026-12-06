@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #include "txn_apply_internal.h"
 
 rr_status_t rr_apply_sync(rr_apply_t *a, uint64_t *synced_index)

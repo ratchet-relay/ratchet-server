@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
 #ifndef RR_FD_LIMIT_H
 #define RR_FD_LIMIT_H
 

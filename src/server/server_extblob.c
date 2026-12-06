@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #include "ratchet/server/server.h"
 #include "ratchet/storage/extblob.h"
 #include "server_state_internal.h"

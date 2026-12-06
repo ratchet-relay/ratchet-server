@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #ifndef RR_TOPIC_READER_H
 #define RR_TOPIC_READER_H
 

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
 #ifndef RR_CRYPTO_NODE_ID_H
 #define RR_CRYPTO_NODE_ID_H
 

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
 #include "client_conn_internal.h"
 #include "ratchet/net/client_frame.h"
 

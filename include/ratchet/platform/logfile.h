@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
 #ifndef RR_LOGFILE_H
 #define RR_LOGFILE_H
 

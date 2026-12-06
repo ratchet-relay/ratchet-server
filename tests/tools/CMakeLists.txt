@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
 add_executable(test_ratchetize_load test_ratchetize_load.c)
 target_link_libraries(test_ratchetize_load PRIVATE rr_abi)
 

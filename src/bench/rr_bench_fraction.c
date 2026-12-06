@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #include "rr_bench.h"
 
 bool bench_frac_le(uint64_t a, uint64_t b, uint64_t c, uint64_t d)

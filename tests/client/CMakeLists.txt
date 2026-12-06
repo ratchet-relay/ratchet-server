@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
 add_library(rr_testcluster STATIC testcluster.c ../net/testpki.c ../net/testfound.c)
 target_include_directories(rr_testcluster PUBLIC ../net ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(rr_testcluster PUBLIC rr_server rr_client)

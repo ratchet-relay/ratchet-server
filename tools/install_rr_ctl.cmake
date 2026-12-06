@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
 foreach(_name BINDIR SYSCONFDIR)
 	set(_value "${RR_CTL_${_name}}")
 	set(_base "${CMAKE_INSTALL_PREFIX}")

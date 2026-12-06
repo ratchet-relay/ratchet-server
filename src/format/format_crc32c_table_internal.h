@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
 #ifndef RR_FORMAT_CRC32C_TABLE_INTERNAL_H
 #define RR_FORMAT_CRC32C_TABLE_INTERNAL_H
 

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
 #include "ratchet/core/label.h"
 
 bool rr_label_valid(const char *s, size_t len, size_t max)

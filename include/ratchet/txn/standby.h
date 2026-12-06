@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #ifndef RR_TXN_STANDBY_H
 #define RR_TXN_STANDBY_H
 

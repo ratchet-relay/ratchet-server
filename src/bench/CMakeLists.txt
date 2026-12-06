@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
 add_library(rr_bench_fixture STATIC
 	rr_bench_apply.c
 	rr_bench_budget.c

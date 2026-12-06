@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
 include(CMakePackageConfigHelpers)
 
 set(RR_EXT_PKG_DIR ${RR_INSTALL_LIBDIR}/cmake/RatchetExt)

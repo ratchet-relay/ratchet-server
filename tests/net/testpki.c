@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #include <openssl/asn1.h>
 #include <openssl/bio.h>
 #include <openssl/pem.h>

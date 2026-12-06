@@ -92,8 +92,8 @@ your build links without it.
 
 Install layout. With a prefix that you give (other than `/`), the layout is flat: `bin/rrd`,
 `etc/` (`rr.conf.example`, keys, TLS files), `var/data/`, `var/` (log and pid file),
-`lib/extensions/`, `lib/`, `include/` and `share/doc/ratchet/` (`LICENSE`, `NOTICE` and
-`LICENSE.raft`). With the default prefix or `/`, it is the system layout: `etc/ratchet/`,
+`lib/extensions/`, `lib/`, `include/` and `share/doc/ratchet/` (`LICENSE`, `LICENSE.Apache-2.0`,
+`LICENSING.md`, `NOTICE` and `LICENSE.raft`). With the default prefix or `/`, it is the system layout: `etc/ratchet/`,
 `var/lib/ratchet/`, `var/log/ratchet/` and `var/run/ratchet/`.
 
 The layout and the default paths built into `rrd` come from the prefix at configure time. A
@@ -365,3 +365,14 @@ refuses when it finds neither: on an admin host with no node config, pass a copy
 Warning: whoever holds the intermediate key can make any client ID that its constraint allows,
 admin IDs included, and the intermediate stays valid until it expires: there is no revocation yet.
 Keep `--days` short and the key in a key store.
+
+## License
+
+The server (`rrd`, the tools and everything not listed below) is under the GNU Affero General
+Public License v3.0 only (`LICENSE`). The client library and the code compiled into it, and the
+extension API headers, are under the Apache License 2.0 (`LICENSES/Apache-2.0.txt`). An
+extension that uses only the extension API headers may have any license. `LICENSING.md` lists
+which files have which license, and each source file names its license in its first line.
+
+Contributions need a signed Contributor License Agreement: see `CONTRIBUTING.md`.
+Ratchet Relay™ is a trademark of Will Fitch: see `TRADEMARKS.md`.

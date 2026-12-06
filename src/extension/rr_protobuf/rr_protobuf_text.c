@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #include "rr_protobuf_text.h"
 
 void rr_pb_text_init(rr_pb_text_t *t, char *out, size_t cap)

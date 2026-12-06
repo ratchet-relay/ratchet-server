@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #ifndef RR_BENCH_TOOL_H
 #define RR_BENCH_TOOL_H
 

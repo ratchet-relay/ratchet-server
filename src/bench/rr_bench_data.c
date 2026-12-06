@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #include "ratchet/core/endian.h"
 #include "rr_bench.h"
 

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #include "ratchet/consensus/consensus.h"
 #include "ratchet/platform/clock.h"
 #include "ratchet/platform/mutex.h"

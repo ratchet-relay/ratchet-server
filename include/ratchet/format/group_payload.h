@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
 #ifndef RR_GROUP_PAYLOAD_H
 #define RR_GROUP_PAYLOAD_H
 

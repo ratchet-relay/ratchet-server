@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
 add_library(rr_storage STATIC
 	block_header_load.c
 	block_scan.c

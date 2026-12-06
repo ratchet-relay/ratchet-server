@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
 # The URI name of a node certificate, spiffe://<domain>/node/<host>:<port>, with the rules of
 # rr_certgen node. rr_node_uri sets out to the URI, or err to a message that names the bad value.
 function(rr_node_uri host port domain out err)

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
 add_library(RatchetExt::abi INTERFACE IMPORTED)
 set_target_properties(RatchetExt::abi PROPERTIES
 	INTERFACE_INCLUDE_DIRECTORIES "${PROJECT_SOURCE_DIR}/include")

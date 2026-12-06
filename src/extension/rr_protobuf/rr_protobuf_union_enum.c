@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #include "rr_protobuf_union_internal.h"
 
 /* The index of number in the sorted numbers of the union enum, or the place to insert it. */

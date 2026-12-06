@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
 add_executable(test_ext_protobuf_load test_load.c)
 target_link_libraries(test_ext_protobuf_load PRIVATE rr_abi)
 target_compile_definitions(test_ext_protobuf_load PRIVATE

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 /*
  * A stand-in for rrd that rr_ctl tests run. It reads FAKE_RRD_DIR (where its files go) and
  * FAKE_RRD_MODE: normal, crash (exit 1 before the pid file), stuck (ignores SIGTERM) or badconfig

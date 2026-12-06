@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #ifndef RR_EXT_MANAGER_INTERNAL_H
 #define RR_EXT_MANAGER_INTERNAL_H
 

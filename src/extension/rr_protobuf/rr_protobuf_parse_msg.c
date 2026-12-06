@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #include "rr_protobuf_parse_internal.h"
 
 typedef struct {

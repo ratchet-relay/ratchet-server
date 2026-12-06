@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
 #include "ratchet/platform/fd_limit.h"
 
 #include <sys/resource.h>

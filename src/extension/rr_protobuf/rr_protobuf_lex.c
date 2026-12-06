@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #include "rr_protobuf_lex.h"
 
 void rr_pb_lex_init(rr_pb_lex_t *lex, const char *src, size_t len)

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
 add_executable(test_stats test_stats.c)
 target_link_libraries(test_stats PRIVATE rr_core)
 add_test(NAME stats COMMAND test_stats)

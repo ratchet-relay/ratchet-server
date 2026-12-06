@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
 #include "ratchet/client/rr_client.h"
 
 const char *rrc_strerror(rrc_status_t status)

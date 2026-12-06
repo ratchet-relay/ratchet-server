@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #ifndef RR_REPLAY_H
 #define RR_REPLAY_H
 

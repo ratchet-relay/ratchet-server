@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
 set(RR_INSTALL_BINDIR bin CACHE STRING "Executables, relative to the install prefix")
 set(RR_INSTALL_SBINDIR sbin CACHE STRING "Admin binaries, relative to the install prefix")
 # An explicit prefix other than "/" gets a flat layout (etc, var, var/data). The default prefix and

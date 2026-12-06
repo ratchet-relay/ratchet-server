@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #include "ratchet/config/config_memory.h"
 
 #include <stdarg.h>

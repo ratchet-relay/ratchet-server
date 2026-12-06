@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Check that ThreadSanitizer finds memory-order bugs: the canary must report its race, and each
 # mutant that weakens a release or an acquire of a handoff must make its test fail.
 # Run it on Linux: TSan on macOS reports none of them.

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
 file(GLOB_RECURSE internals "${SRC_DIR}/src/*_internal.h")
 file(GLOB_RECURSE users
   "${SRC_DIR}/src/*.c"

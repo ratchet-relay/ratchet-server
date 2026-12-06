@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #ifndef RR_SERVER_STATE_INTERNAL_H
 #define RR_SERVER_STATE_INTERNAL_H
 

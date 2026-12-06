@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
 #include "ratchet/format/crc32c.h"
 
 #include "format_crc32c_table_internal.h"

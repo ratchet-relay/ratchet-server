@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #include "net_client_internal.h"
 
 static bool take(rr_net_clients_t *cl, int pool)

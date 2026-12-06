@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
 add_subdirectory(core)
 add_subdirectory(platform)
 add_subdirectory(crypto)
@@ -17,7 +19,8 @@ if(RR_BENCH)
   add_subdirectory(bench)
 endif()
 
-foreach(check no_raw_alloc layering private_headers raft_include layout host_limit node_uri)
+foreach(check no_raw_alloc layering private_headers raft_include layout host_limit node_uri
+    license_map)
   add_test(NAME ${check}
     COMMAND ${CMAKE_COMMAND} -DSRC_DIR=${PROJECT_SOURCE_DIR}
       -P ${CMAKE_CURRENT_SOURCE_DIR}/checks/check_${check}.cmake)

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #include "storage_txlog_internal.h"
 
 static uint64_t bytes_after_first(const rr_txlog_t *log)

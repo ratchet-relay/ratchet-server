@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #include "storage_segment_internal.h"
 
 rr_status_t rr_segment_sync(rr_segment_t *seg)

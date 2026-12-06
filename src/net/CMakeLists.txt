@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
 add_library(rr_net STATIC
 	client_alter_frame.c
 	client_consume_frame.c

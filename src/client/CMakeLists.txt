@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+
 # The frame codecs of the server are compiled in, so the library links nothing else of it.
 add_library(rr_client SHARED
 	client_acl.c

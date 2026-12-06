@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
 # Checks that the install layout gives clean absolute folders for several prefixes.
 # Input: SRC_DIR.
 

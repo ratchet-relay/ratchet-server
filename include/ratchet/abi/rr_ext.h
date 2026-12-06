@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
 #ifndef RR_EXT_API_H
 #define RR_EXT_API_H
 
@@ -6,6 +8,8 @@
  * rr_ext_abi_version, rr_ext_init and rr_ext_shutdown. The server loads it at startup from the
  * [extensions] section of rr.conf. This header includes nothing of the server: extension code must
  * not use any other header of the server.
+ *
+ * An extension that uses only this header and rr_ext_hooks.h may have any license (LICENSING.md).
  *
  * The API is unstable until 1.0. An extension is trusted code: it runs with the privileges of the
  * server and can read payloads. Hooks run on server threads and must not block for long. A hook

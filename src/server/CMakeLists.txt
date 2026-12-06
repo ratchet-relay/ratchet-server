@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
 add_library(rr_server STATIC
 	server.c
 	server_acl.c

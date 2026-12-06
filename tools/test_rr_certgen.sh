@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Usage: test_rr_certgen.sh <rr_certgen> <work dir> <rr_topic>
 set -u
 

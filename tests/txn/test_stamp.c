@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #include <stdio.h>
 
 #include "ratchet/platform/clock.h"

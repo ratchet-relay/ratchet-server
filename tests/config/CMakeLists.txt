@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
 add_executable(test_config test_config.c)
 target_link_libraries(test_config PRIVATE rr_config)
 target_compile_definitions(test_config PRIVATE

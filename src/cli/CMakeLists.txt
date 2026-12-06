@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
 add_library(rr_cli_common STATIC cli_args.c cli_common.c cli_parse.c cli_profile.c)
 target_link_libraries(rr_cli_common PUBLIC rr_client rr_flags)
 target_compile_definitions(rr_cli_common PRIVATE RR_CLI_VERSION="${PROJECT_VERSION}")

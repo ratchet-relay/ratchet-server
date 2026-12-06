@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
 #ifndef RR_IO_STATS_H
 #define RR_IO_STATS_H
 

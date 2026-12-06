@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #include "rr_protobuf_compile_internal.h"
 
 static const rr_pbc_wellknown_t files[RR_PBC_WELLKNOWN_MAX] = {

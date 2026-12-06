@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #include "storage_scan_internal.h"
 
 rr_status_t rr_block_load_header(const rr_file_t *file, const uint8_t *kek, rr_file_header_t *hdr,

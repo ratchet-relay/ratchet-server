@@ -1,7 +1,13 @@
-Ratchet Server
+Ratchet Relay Server
 Copyright 2026 Will Fitch
 
-This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+The server is licensed under the GNU Affero General Public License, version 3 only
+(see LICENSE). The client library, the code compiled into it and the extension API
+headers are licensed under the Apache License, Version 2.0 (see
+LICENSES/Apache-2.0.txt, installed as LICENSE.Apache-2.0). LICENSING.md lists which
+files have which license.
 
 This product includes the Raft library by Willem-Hendrik Thiart, under a BSD
 license (see third_party/raft/LICENSE, installed as LICENSE.raft).
+
+Ratchet Relay is a trademark of Will Fitch (see TRADEMARKS.md).

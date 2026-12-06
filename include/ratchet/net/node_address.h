@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #ifndef RR_NET_NODE_ADDRESS_H
 #define RR_NET_NODE_ADDRESS_H
 

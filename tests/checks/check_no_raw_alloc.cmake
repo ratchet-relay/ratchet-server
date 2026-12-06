@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
 file(GLOB_RECURSE sources "${SRC_DIR}/src/*.c" "${SRC_DIR}/include/*.h")
 list(FILTER sources EXCLUDE REGEX "/src/core/mem\\.c$")
 set(bad "")

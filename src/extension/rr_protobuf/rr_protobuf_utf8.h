@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #ifndef RR_PROTOBUF_UTF8_H
 #define RR_PROTOBUF_UTF8_H
 

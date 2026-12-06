@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
 foreach(_name BINDIR SYSCONFDIR)
 	set(_value "${RR_CERTGEN_${_name}}")
 

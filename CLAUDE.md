@@ -139,7 +139,8 @@ Example: `rr_protobuf` supports a strict subset of Protobuf. It accepts proto3 o
 - Keep each `.c` file on one concern. All its public functions share one prefix, as in `rr_segment_append_*` in `segment_append.c`. Prefer more small files to a large one. There is no size limit.
 - A private header is `src/<module>/<module>_<name>_internal.h`. Only files in the same folder include it.
 - Modules, lowest layer first: `core`, `platform`, `crypto`, `format`, `storage`, `schema`, `consensus`, `txn`, `meta`, `delivery`, `net`, `abi`, `server`. A module includes and links only the modules in its rule in `tests/checks/check_layering.cmake`. A new module needs a rule there.
-- Checks that run in `ctest`: `no_raw_alloc`, `layering`, `private_headers` and `raft_include` (only `src/consensus/` includes `raft.h`).
+- Checks that run in `ctest`: `no_raw_alloc`, `layering`, `private_headers`, `raft_include` (only `src/consensus/` includes `raft.h`) and `license_map`.
+- Every source file starts with its license tag (`/* SPDX-License-Identifier: AGPL-3.0-only */`, or `Apache-2.0` for the files `LICENSING.md` lists; `#` comments in CMake and shell files, after a shebang). Code compiled into `rr_client` is Apache-2.0, and an Apache-2.0 file includes only Apache-2.0 files.
 - `third_party/` is vendored code. It does not follow our style rules and builds without `-Werror`.
 - Admin tools have singular names: `rr_topic`, `rr_acl`, `rr_certgen`. File extensions: `.prt` partitions, `.idx` id index, `.bin` txlog, `.mta` meta.
 

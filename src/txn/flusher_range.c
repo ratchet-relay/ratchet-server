@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #include <string.h>
 
 #include "txn_flusher_internal.h"

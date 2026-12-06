@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
 add_library(rr_config STATIC
 	config_defaults.c
 	config_diff.c

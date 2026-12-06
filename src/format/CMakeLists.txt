@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+
 add_library(rr_format STATIC
 	acl_pattern.c
 	acl_payload.c

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
 #include "ratchet/core/pool.h"
 
 #include <stdatomic.h>

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #include <openssl/err.h>
 #include <openssl/x509v3.h>
 #include <stdio.h>

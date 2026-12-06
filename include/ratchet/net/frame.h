@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
 #ifndef RR_NET_FRAME_H
 #define RR_NET_FRAME_H
 

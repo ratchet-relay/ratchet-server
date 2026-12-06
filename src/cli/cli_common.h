@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #ifndef RR_CLI_COMMON_H
 #define RR_CLI_COMMON_H
 

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #include "storage_segment_internal.h"
 
 rr_status_t rr_segment_open(const char *path, uint32_t block_bytes, const uint8_t *kek,

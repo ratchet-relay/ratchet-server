@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
 # The layout and the built-in paths of rrd come from the configure-time prefix: warn when
 # cmake --install --prefix gives another one.
 install(CODE "
@@ -16,7 +18,9 @@ install(TARGETS rrd RUNTIME DESTINATION ${RR_INSTALL_BINDIR})
 
 # The BSD license of the vendored Raft library asks that binaries carry its notice.
 install(FILES ${PROJECT_SOURCE_DIR}/LICENSE ${PROJECT_SOURCE_DIR}/NOTICE
-	DESTINATION ${RR_INSTALL_DOCDIR})
+	${PROJECT_SOURCE_DIR}/LICENSING.md DESTINATION ${RR_INSTALL_DOCDIR})
+install(FILES ${PROJECT_SOURCE_DIR}/LICENSES/Apache-2.0.txt DESTINATION ${RR_INSTALL_DOCDIR}
+	RENAME LICENSE.Apache-2.0)
 install(FILES ${PROJECT_SOURCE_DIR}/third_party/raft/LICENSE DESTINATION ${RR_INSTALL_DOCDIR}
 	RENAME LICENSE.raft)
 

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
 foreach(_name BINDIR PKGDIR EXTDIR SYSCONFDIR)
 	set(_value "${RR_TOOLS_${_name}}")
 

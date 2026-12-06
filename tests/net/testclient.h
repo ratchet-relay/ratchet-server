@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #ifndef RRT_TESTCLIENT_H
 #define RRT_TESTCLIENT_H
 

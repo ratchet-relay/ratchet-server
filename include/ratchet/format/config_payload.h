@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
 #ifndef RR_CONFIG_PAYLOAD_H
 #define RR_CONFIG_PAYLOAD_H
 

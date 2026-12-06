@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #ifndef RR_STORAGE_TXLOG_INTERNAL_H
 #define RR_STORAGE_TXLOG_INTERNAL_H
 

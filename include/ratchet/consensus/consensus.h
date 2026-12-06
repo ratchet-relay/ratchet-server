@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #ifndef RR_CONSENSUS_H
 #define RR_CONSENSUS_H
 

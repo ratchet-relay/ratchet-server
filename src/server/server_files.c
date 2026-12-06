@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #include "ratchet/core/log.h"
 #include "ratchet/storage/txlog.h"
 #include "server_state_internal.h"

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
 #ifndef RR_FILE_HEADER_H
 #define RR_FILE_HEADER_H
 

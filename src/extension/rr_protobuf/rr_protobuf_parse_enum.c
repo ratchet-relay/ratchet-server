@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #include "rr_protobuf_parse_internal.h"
 
 static rr_pb_perr_t parse_value(rr_pb_parser_t *p, rr_pb_enum_t *e)

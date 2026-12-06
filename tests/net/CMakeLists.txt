@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
 add_executable(test_net_codec test_net_codec.c)
 target_link_libraries(test_net_codec PRIVATE rr_net)
 add_test(NAME net_codec COMMAND test_net_codec)

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
 #include "ratchet/platform/mutex.h"
 
 rr_status_t rr_mutex_init(rr_mutex_t *m)

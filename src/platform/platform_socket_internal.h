@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
 #ifndef RR_PLATFORM_SOCKET_INTERNAL_H
 #define RR_PLATFORM_SOCKET_INTERNAL_H
 

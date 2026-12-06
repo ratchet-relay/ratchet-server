@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #include "rr_protobuf_union.h"
 
 rr_pb_perr_t rr_pb_vtable_build(const rr_pb_alloc_t *alloc, const rr_pb_alloc_t *scratch,

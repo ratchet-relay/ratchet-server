@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
 add_executable(test_acl test_acl.c)
 target_link_libraries(test_acl PRIVATE rr_txn)
 add_test(NAME acl COMMAND test_acl)

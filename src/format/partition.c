@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
 #include "ratchet/format/partition.h"
 
 #define FNV_OFFSET 0xcbf29ce484222325ull

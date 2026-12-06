@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #ifndef RR_EXTFILE_H
 #define RR_EXTFILE_H
 

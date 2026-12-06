@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #ifndef RRT_TESTPKI_H
 #define RRT_TESTPKI_H
 

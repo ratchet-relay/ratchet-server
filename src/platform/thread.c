@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
 #include "ratchet/platform/thread.h"
 
 rr_status_t rr_thread_create(rr_thread_t *t, rr_thread_fn_t fn, void *arg)

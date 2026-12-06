@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
 # Run by the build of an extension: cmake -DMODULE=<file> [-DNM=<nm>] -P rr_ext_symcheck.cmake
 # Stops with an error when the module calls a raw system function that the host table replaces.
 

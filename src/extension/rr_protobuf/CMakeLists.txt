@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
 add_library(rr_protobuf_lib STATIC
 	rr_protobuf_blob.c
 	rr_protobuf_compile.c

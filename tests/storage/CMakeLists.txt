@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
 add_executable(test_extblob test_extblob.c)
 target_link_libraries(test_extblob PRIVATE rr_storage)
 add_test(NAME extblob COMMAND test_extblob)

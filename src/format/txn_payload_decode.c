@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
 #include "ratchet/core/endian.h"
 #include "ratchet/core/limits.h"
 #include "ratchet/format/txn_payload.h"

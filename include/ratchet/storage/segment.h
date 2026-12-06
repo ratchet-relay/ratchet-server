@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #ifndef RR_SEGMENT_H
 #define RR_SEGMENT_H
 

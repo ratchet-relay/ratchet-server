@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #include <string.h>
 
 #include "rr_protobuf_compile_internal.h"

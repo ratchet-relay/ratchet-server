@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>

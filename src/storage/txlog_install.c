@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #include "storage_txlog_internal.h"
 
 rr_status_t rr_txlog_install(const rr_txlog_config_t *cfg, uint64_t index, uint64_t term)

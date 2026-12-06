@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
 #include "storage_txlog_internal.h"
 
 /* Cut the active file so it holds only the entries below from. */

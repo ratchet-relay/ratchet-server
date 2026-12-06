@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+
 add_library(rr_crypto STATIC
 	crypto_aead.c
 	crypto_kek.c

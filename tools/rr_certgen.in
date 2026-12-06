@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Sign a client certificate with the client CA of this install. Local only: it calls no node.
 set -eu
 umask 077
