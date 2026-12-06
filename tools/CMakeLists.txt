@@ -42,6 +42,7 @@ install(FILES
 
 # The script takes the install prefix, so it is made at install time, as rr.conf.example is.
 install(CODE "
+	cmake_policy(VERSION 3.20)
 	set(RR_TOOLS_BINDIR \"${RR_INSTALL_BINDIR}\")
 	set(RR_TOOLS_PKGDIR \"${RR_EXT_PKG_DIR}\")
 	set(RR_TOOLS_EXTDIR \"${RR_INSTALL_EXTDIR}\")
@@ -71,6 +72,7 @@ configure_file(${CMAKE_CURRENT_SOURCE_DIR}/rr_certgen.in ${CMAKE_CURRENT_BINARY_
 		WORLD_READ WORLD_EXECUTE)
 
 install(CODE "
+	cmake_policy(VERSION 3.20)
 	set(RR_CERTGEN_BINDIR \"${RR_INSTALL_BINDIR}\")
 	set(RR_CERTGEN_SYSCONFDIR \"${RR_INSTALL_SYSCONFDIR}\")
 	set(RR_CERTGEN_VERSION \"${PROJECT_VERSION}\")
@@ -87,6 +89,7 @@ configure_file(${CMAKE_CURRENT_SOURCE_DIR}/rr_ctl.in ${CMAKE_CURRENT_BINARY_DIR}
 		WORLD_READ WORLD_EXECUTE)
 
 install(CODE "
+	cmake_policy(VERSION 3.20)
 	set(RR_CTL_BINDIR \"${RR_INSTALL_BINDIR}\")
 	set(RR_CTL_SYSCONFDIR \"${RR_INSTALL_SYSCONFDIR}\")
 	set(RR_CTL_VERSION \"${PROJECT_VERSION}\")

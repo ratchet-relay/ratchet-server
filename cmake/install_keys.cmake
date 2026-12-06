@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
+cmake_policy(VERSION 3.20)
+
 # Runs at install time (cmake -P semantics inside install(CODE)). Creates a KEK and the mTLS files
 # under <sysconfdir>/keys and <sysconfdir>/tls. It never overwrites a file that exists.
 # Input: RR_KEYS_ETC (relative to the prefix), RR_KEYS_NODE_HOST, RR_KEYS_NODE_PORT,

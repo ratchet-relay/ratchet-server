@@ -166,8 +166,20 @@ jobs:
       - name: Build
         run: cmake --build build -- -k 0
 
+      # A server never runs as root (rr_ctl refuses it), so the tests do not either.
+      - name: Make a test user (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          useradd --create-home rrtest
+          chown -R rrtest "$GITHUB_WORKSPACE"
+
       # Pull requests skip the tests labeled "slow"; the merge queue and manual runs run them all.
       - name: Run CTest
         env:
           LABELS: ${{ github.event_name == 'pull_request' && '-LE slow' || '' }}
-        run: ctest --test-dir build --output-on-failure $LABELS
+        run: |
+          if [ "$(id -u)" = 0 ]; then
+            runuser -u rrtest -- ctest --test-dir build --output-on-failure $LABELS
+          else
+            ctest --test-dir build --output-on-failure $LABELS
+          fi

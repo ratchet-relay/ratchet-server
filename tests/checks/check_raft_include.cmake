@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
+cmake_minimum_required(VERSION 3.20)
+
 file(GLOB_RECURSE users
   "${SRC_DIR}/src/*.c"
   "${SRC_DIR}/src/*.h"

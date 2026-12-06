@@ -151,8 +151,11 @@ rr_status_t rr_txlog_open(const rr_txlog_config_t *cfg, rr_txlog_t **out)
 		st = rr_dir_list(log->dir, collect, &names);
 	}
 
-	if (st == RR_OK) {
+	if (st == RR_OK && names.n > 0) {
 		qsort(names.v, names.n, sizeof(uint64_t), compare_u64);
+	}
+
+	if (st == RR_OK) {
 		st = load_all(log, names.v, names.n);
 	}
 

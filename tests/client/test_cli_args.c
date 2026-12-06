@@ -195,8 +195,9 @@ static int write_profile(const char *root, const char *name, const char *text)
 /* Parse the arguments as a tool does, then resolve. Returns the resolve result, or 100 + n. */
 static int parse_resolve(const char *const *args, cli_conn_opts_t *o)
 {
-	char *argv[MAXARGS + 2];
-	char store[MAXARGS + 1][64];
+	/* The parsed options point into these, so they outlive the call. */
+	static char *argv[MAXARGS + 2];
+	static char store[MAXARGS + 1][64];
 	int argc = 0;
 	int code;
 

@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "ratchet/abi/hooks.h"
+#include "ratchet/core/log.h"
 #include "ratchet/core/topic_name.h"
 #include "ratchet/format/ext_payload.h"
 #include "ratchet/format/txlog_entry.h"
@@ -37,10 +38,6 @@ rr_status_t rr_server_ext_row(const char *name, rr_topic_ext_t *out)
 
 static bool in_list(const char *const *list, size_t count, const char *name)
 {
-	if (list == NULL) {
-		return false;
-	}
-
 	for (size_t i = 0; i < count; i++) {
 		if (list[i] != NULL && strcmp(list[i], name) == 0) {
 			return true;
@@ -86,6 +83,12 @@ static rr_status_t check(rr_server_t *srv, const rr_server_ext_spec_t *spec,
 	if (rr_apply_find_topic_name(a, spec->name, &topic_id) != RR_OK ||
 	    rr_apply_topic_def(a, topic_id, &def) != RR_OK) {
 		return RR_ERR_NOT_FOUND;
+	}
+
+	if (def.ext_count > RR_TOPIC_EXTS_MAX) {
+		RR_LOG_ERROR("topic %u lists %u extensions, more than the %u a topic can have", topic_id,
+		             def.ext_count, (unsigned) RR_TOPIC_EXTS_MAX);
+		return RR_ERR_CORRUPT;
 	}
 
 	for (size_t i = 0; i < spec->enable_count; i++) {

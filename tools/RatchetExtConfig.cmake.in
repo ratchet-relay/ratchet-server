@@ -56,6 +56,7 @@ function(rr_add_extension name)
 	# In the standard folder, rr.conf follows the extension. The check runs before the copy, so a
 	# setting that does not fit stops the install with nothing written.
 	install(CODE "
+		cmake_policy(VERSION 3.20)
 		if(${_rr_by_name} AND EXISTS \"${_rr_tool}\" AND \"\$ENV{DESTDIR}\" STREQUAL \"\")
 			execute_process(COMMAND \"${_rr_tool}\" --register --check \"$<TARGET_FILE:${name}>\"
 				RESULT_VARIABLE _rr_rc)
@@ -69,6 +70,7 @@ function(rr_add_extension name)
 	install(TARGETS ${name} LIBRARY DESTINATION "${RR_EXTENSION_DIR}")
 
 	install(CODE "
+		cmake_policy(VERSION 3.20)
 		set(_rr_name \"$<TARGET_FILE_NAME:${name}>\")
 		set(_rr_done FALSE)
 
