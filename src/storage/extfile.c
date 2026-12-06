@@ -30,6 +30,12 @@ typedef struct paths {
 	char tmp[PATH_BYTES];
 } paths_t;
 
+/* True when snprintf wrote n bytes and they fit in cap. */
+static bool fits(int n, size_t cap)
+{
+	return n >= 0 && (size_t) n < cap;
+}
+
 static rr_status_t make_paths(paths_t *p, const char *base, const char *ext, const char *name)
 {
 	if (strlen(base) > RR_EXTFILE_PATH_MAX || !rr_ext_name_valid(ext) ||
@@ -37,10 +43,17 @@ static rr_status_t make_paths(paths_t *p, const char *base, const char *ext, con
 		return RR_ERR_INVALID;
 	}
 
-	snprintf(p->dir, sizeof(p->dir), "%s/extensions/%s/global", base, ext);
-	snprintf(p->file, sizeof(p->file), "%s/%s", p->dir, name != NULL ? name : "");
-	snprintf(p->tomb, sizeof(p->tomb), "%s/" TOMB_PREFIX "%s", p->dir, name != NULL ? name : "");
-	snprintf(p->tmp, sizeof(p->tmp), "%s/%s", p->dir, TMP_NAME);
+	const char *n = name != NULL ? name : "";
+
+	if (!fits(snprintf(p->dir, sizeof(p->dir), "%s/extensions/%s/global", base, ext),
+	          sizeof(p->dir)) ||
+	    !fits(snprintf(p->file, sizeof(p->file), "%s/%s", p->dir, n), sizeof(p->file)) ||
+	    !fits(snprintf(p->tomb, sizeof(p->tomb), "%s/" TOMB_PREFIX "%s", p->dir, n),
+	          sizeof(p->tomb)) ||
+	    !fits(snprintf(p->tmp, sizeof(p->tmp), "%s/%s", p->dir, TMP_NAME), sizeof(p->tmp))) {
+		return RR_ERR_INVALID;
+	}
+
 	return RR_OK;
 }
 

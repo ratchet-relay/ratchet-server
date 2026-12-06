@@ -348,8 +348,8 @@ static rr_pb_vcode_t report(const state_t *s, rr_pb_vcode_t code, rr_pb_verdict_
 	v->version = 0;
 	v->depth = (uint8_t) s->sp;
 
-	for (size_t i = 1; i <= s->sp; i++) {
-		v->path[i - 1] = s->frames[i].via;
+	for (size_t i = 0; i < s->sp; i++) {
+		v->path[i] = s->frames[i + 1].via;
 	}
 
 	if (code == RR_PB_V_OK) {

@@ -224,9 +224,8 @@ static rr_status_t count_segment(const char *name, void *ctx)
 		return RR_OK;
 	}
 
-	snprintf(path, sizeof(path), "%s/%s", cur_part_dir, name);
-
-	if (rr_segment_reader_open(path, NULL, &r) != RR_OK) {
+	if (snprintf(path, sizeof(path), "%s/%s", cur_part_dir, name) >= (int) sizeof(path) ||
+	    rr_segment_reader_open(path, NULL, &r) != RR_OK) {
 		c->bad = 1;
 		return RR_OK;
 	}

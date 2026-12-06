@@ -175,7 +175,7 @@ rr_status_t rr_net_node_health_decode(const uint8_t *body, size_t len, rr_net_no
 
 		memcpy(out->tags[i], body + p + 1, body[p]);
 
-		if (tag_seen(out->tags, i, out->tags[i])) {
+		if (tag_seen((const char (*)[RR_NET_TAG_MAX + 1]) out->tags, i, out->tags[i])) {
 			return RR_ERR_CORRUPT;
 		}
 

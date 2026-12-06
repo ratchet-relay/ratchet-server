@@ -24,16 +24,28 @@ typedef struct paths {
 	char ext_dir[PATH_BYTES];
 } paths_t;
 
+/* True when snprintf wrote n bytes and they fit in cap. */
+static bool fits(int n, size_t cap)
+{
+	return n >= 0 && (size_t) n < cap;
+}
+
 static rr_status_t make_paths(paths_t *p, const char *base, uint32_t topic_id, const char *ext)
 {
 	if (strlen(base) > RR_EXTBLOB_PATH_MAX || !rr_ext_name_valid(ext) || topic_id == 0) {
 		return RR_ERR_INVALID;
 	}
 
-	snprintf(p->ext_dir, sizeof(p->ext_dir), "%s/extensions/%s", base, ext);
-	snprintf(p->topic_dir, sizeof(p->topic_dir), "%s/topics/%u", p->ext_dir, (unsigned) topic_id);
-	snprintf(p->file, sizeof(p->file), "%s/state.ext", p->topic_dir);
-	snprintf(p->tmp, sizeof(p->tmp), "%s/state.ext.tmp", p->topic_dir);
+	if (!fits(snprintf(p->ext_dir, sizeof(p->ext_dir), "%s/extensions/%s", base, ext),
+	          sizeof(p->ext_dir)) ||
+	    !fits(snprintf(p->topic_dir, sizeof(p->topic_dir), "%s/topics/%u", p->ext_dir,
+	                   (unsigned) topic_id),
+	          sizeof(p->topic_dir)) ||
+	    !fits(snprintf(p->file, sizeof(p->file), "%s/state.ext", p->topic_dir), sizeof(p->file)) ||
+	    !fits(snprintf(p->tmp, sizeof(p->tmp), "%s/state.ext.tmp", p->topic_dir), sizeof(p->tmp))) {
+		return RR_ERR_INVALID;
+	}
+
 	return RR_OK;
 }
 
@@ -116,8 +128,10 @@ rr_status_t rr_extblob_write(const char *base, uint32_t topic_id, const char *ex
 	if (st == RR_OK) {
 		char topics_dir[PATH_BYTES];
 
-		snprintf(topics_dir, sizeof(topics_dir), "%s/topics", p.ext_dir);
-		st = rr_dir_sync(topics_dir);
+		st = fits(snprintf(topics_dir, sizeof(topics_dir), "%s/topics", p.ext_dir),
+		          sizeof(topics_dir))
+		         ? rr_dir_sync(topics_dir)
+		         : RR_ERR_INVALID;
 	}
 
 	if (st != RR_OK && made_dir) {
@@ -357,7 +371,10 @@ rr_status_t rr_extblob_remove(const char *base, uint32_t topic_id, const char *e
 	if (st == RR_OK) {
 		char topics_dir[PATH_BYTES];
 
-		snprintf(topics_dir, sizeof(topics_dir), "%s/topics", p.ext_dir);
+		if (!fits(snprintf(topics_dir, sizeof(topics_dir), "%s/topics", p.ext_dir),
+		          sizeof(topics_dir))) {
+			return RR_ERR_INVALID;
+		}
 
 		/* A folder that still holds something stays: the removal fails and is not an error. */
 		if (rr_dir_remove(p.topic_dir) == RR_OK) {

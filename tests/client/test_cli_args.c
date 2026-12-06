@@ -182,7 +182,7 @@ static int write_profile(const char *root, const char *name, const char *text)
 
 	snprintf(dir, sizeof(dir), "%s/ratchet/profiles/%s", root, name);
 	CHECK(make_dirs(dir) == 0);
-	snprintf(path, sizeof(path), "%s/profile.conf", dir);
+	CHECK(snprintf(path, sizeof(path), "%s/profile.conf", dir) < (int) sizeof(path));
 
 	FILE *f = fopen(path, "w");
 
@@ -250,7 +250,8 @@ static int profile_child(int which)
 			const char *args[] = {"--profile=dev", NULL};
 
 			CHECK(parse_resolve(args, &o) == CLI_EXIT_OK);
-			snprintf(want, sizeof(want), "%s/ratchet/profiles/dev/me.crt", xdg);
+			CHECK(snprintf(want, sizeof(want), "%s/ratchet/profiles/dev/me.crt", xdg) <
+			      (int) sizeof(want));
 			CHECK(strcmp(o.host, "dev.example") == 0 && o.port == 7444);
 			CHECK(strcmp(o.cert, want) == 0 && strcmp(o.key, "/abs/me.key") == 0);
 			CHECK(ends_with(o.ca, "/ratchet/profiles/dev/sub/ca.crt"));
@@ -322,7 +323,7 @@ static int profile_child(int which)
 			const char *named[] = {"--profile=dev", NULL};
 			char home[PATH_MAX];
 
-			snprintf(home, sizeof(home), "%s/home", xdg);
+			CHECK(snprintf(home, sizeof(home), "%s/home", xdg) < (int) sizeof(home));
 			setenv("HOME", home, 1);
 			setenv("XDG_CONFIG_HOME", "relative", 1);
 			CHECK(parse_resolve(named, &o) == CLI_EXIT_OK && strcmp(o.host, "home.example") == 0);
@@ -386,7 +387,7 @@ static int test_profiles(void)
 
 	char home_cfg[PATH_MAX];
 
-	snprintf(home_cfg, sizeof(home_cfg), "%s/home/.config", xdg);
+	CHECK(snprintf(home_cfg, sizeof(home_cfg), "%s/home/.config", xdg) < (int) sizeof(home_cfg));
 	CHECK(write_profile(home_cfg, "dev", "host = home.example\n") == 0);
 
 	for (int which = 0; which < 8; which++) {
