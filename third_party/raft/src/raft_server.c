@@ -318,12 +318,21 @@ void raft_handle_append_cfg_change(raft_server_t* me, raft_entry_t* ety, raft_in
     switch (ety->type)
     {
         case RAFT_LOGTYPE_ADD_NODE:
+            /* A starting list ahead of the log already holds the promotion. */
+            if (node && idx <= me->seed_floor && raft_node_is_voting(node))
+                break;
             node = raft_add_node_internal(me, ety, NULL, node_id, is_self, 1);
             assert(node);
             assert(raft_node_is_voting(node));
             break;
 
         case RAFT_LOGTYPE_ADD_NONVOTING_NODE:
+            /* The own node is never freed: its return undoes a removal that came before. */
+            if (is_self && node && !raft_node_is_active(node))
+            {
+                raft_node_set_active(node, 1);
+                raft_node_set_voting(node, 0);
+            }
             if (!is_self)
             {
                 /* A removal that is not applied yet is followed by the return of the node: it
@@ -333,7 +342,7 @@ void raft_handle_append_cfg_change(raft_server_t* me, raft_entry_t* ety, raft_in
                     raft_remove_node(me, node);
                     node = NULL;
                 }
-                assert(!node || !raft_node_is_voting(node));
+                assert(!node || !raft_node_is_voting(node) || idx <= me->seed_floor);
                 if (!node)
                 {
                     node = raft_add_node_internal(me, ety, NULL, node_id, is_self, 0);
@@ -906,6 +915,11 @@ int raft_recv_appendentries(raft_server_t *me,
 
     /* update current leader because ae->term is up to date */
     raft_accept_leader(me, req->leader_id);
+
+    if (me->seed_open) {
+        me->seed_open = 0;
+        me->seed_floor = req->leader_commit;
+    }
 
     if (req->prev_log_idx == me->snapshot_last_idx) {
         if (req->prev_log_term != me->snapshot_last_term) {
@@ -2013,6 +2027,9 @@ int raft_begin_load_snapshot(raft_server_t *me,
         return RAFT_ERR_SNAPSHOT_ALREADY_LOADED;
     }
 
+    me->seed_open = 0;
+    me->seed_floor = 0;
+
     if (last_included_term > me->current_term) {
         int e = raft_set_current_term(me, last_included_term);
         if (e != 0) {
@@ -2468,6 +2485,12 @@ out:
     me->exec_deadline = LLONG_MAX;
 
     return e;
+}
+
+void raft_open_seed(raft_server_t *me)
+{
+    me->seed_open = 1;
+    me->seed_floor = 0;
 }
 
 int raft_restore_log(raft_server_t *me)

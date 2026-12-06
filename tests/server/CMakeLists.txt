@@ -14,6 +14,10 @@ target_compile_definitions(test_server_cluster PRIVATE EXT_LEADER="$<TARGET_FILE
 add_dependencies(test_server_cluster ext_test_leader)
 add_test(NAME server_cluster COMMAND test_server_cluster)
 
+add_executable(test_server_probe test_server_probe.c)
+target_link_libraries(test_server_probe PRIVATE rr_server)
+add_test(NAME server_probe COMMAND test_server_probe)
+
 add_executable(test_server_crash test_server_crash.c)
 target_link_libraries(test_server_crash PRIVATE rr_server)
 add_test(NAME server_crash COMMAND test_server_crash)

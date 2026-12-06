@@ -152,8 +152,19 @@ typedef struct rr_server_test_group {
 	rr_group_place_t row;
 } rr_server_test_group_t;
 
-/* Tests only: the state of one group on this node. RR_ERR_NOT_FOUND when it is not open. */
+/*
+ * Tests only: the state of one group on this node. RR_ERR_NOT_FOUND when it is not open. Call it on
+ * the thread that ticks the server; other threads use rr_server_test_probe.
+ */
 rr_status_t rr_server_test_group(rr_server_t *srv, uint32_t group_id, rr_server_test_group_t *out);
+
+/*
+ * Tests only: rr_server_test_group answered by the thread that runs rr_server_run, at its next
+ * tick. Group 0 is the cluster group. RR_ERR_TIMEOUT when no tick took the request in time. One
+ * caller at a time per server; never from the thread that ticks it.
+ */
+rr_status_t rr_server_test_probe(rr_server_t *srv, uint32_t group_id, rr_server_test_group_t *out,
+                                 uint32_t timeout_ms);
 
 /* Tests only: resend an unchanged NODE_HEALTH after us microseconds. 0 restores the default. */
 void rr_server_test_health_period(rr_server_t *srv, uint64_t us);

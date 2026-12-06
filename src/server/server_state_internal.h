@@ -19,6 +19,7 @@
 #include "ratchet/net/peers.h"
 #include "ratchet/platform/cond.h"
 #include "ratchet/platform/mutex.h"
+#include "ratchet/server/server.h"
 #include "ratchet/storage/segment.h"
 #include "ratchet/storage/txlog.h"
 #include "ratchet/txn/cursor.h"
@@ -246,6 +247,10 @@ struct rr_server {
 	_Atomic uint32_t test_cut;   /* group id + 1 whose consensus frames are dropped, 0 for none */
 	_Atomic uint32_t test_close; /* the data group to close at the next tick, 0 for none */
 	_Atomic uint64_t test_checkpoint_budget; /* checkpoint budget in us + 1, 0 for the default */
+	_Atomic uint32_t test_probe_req; /* group id + 1 that a test thread asks about, 0 for none */
+	_Atomic uint64_t test_probe_seq; /* Raft thread: raised with release once the answer is set */
+	rr_status_t test_probe_st;       /* the answer: written only between a request and its seq */
+	rr_server_test_group_t test_probe_out;
 #endif
 	bool forming; /* Raft thread: clustered with no member list, waits for FOUND_COMMIT */
 	rr_net_found_prepare_t *found_hold; /* Raft thread: the list of FOUND_PREPARE, or NULL */
@@ -903,5 +908,10 @@ void rr_server_clients_close(struct rr_server *srv);
 
 /* Free the lock. Call after the network has stopped. */
 void rr_server_clients_destroy(struct rr_server *srv);
+
+#ifdef RR_TEST_HOOKS
+/* Raft thread, at each tick: answer a waiting rr_server_test_probe. */
+void rr_server_test_probe_answer(struct rr_server *srv);
+#endif
 
 #endif

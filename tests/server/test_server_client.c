@@ -50,6 +50,7 @@
 #define USER "spiffe://rr.test/user"
 #define OTHER "spiffe://rr.test/other"
 #define NODES 3
+#define PROBE_MS 5000u /* a running node answers a probe at its next tick */
 
 static rr_config_t cfgs[NODES];
 static rr_server_t *srv[NODES];
@@ -6629,6 +6630,14 @@ static bool self_marked(const rr_net_node_row_t *rows, size_t n)
 	return false;
 }
 
+/* Node k leads the cluster group, as its own ticking thread sees it. */
+static bool cluster_leads(int k)
+{
+	rr_server_test_group_t tg;
+
+	return rr_server_test_probe(srv[k], 0, &tg, PROBE_MS) == RR_OK && tg.leader;
+}
+
 /* One group as node k sees it matches its own state: name, flags, topics, members and leader. */
 static bool group_matches(int k, const rr_net_group_info_t *g, uint32_t index)
 {
@@ -6637,8 +6646,7 @@ static bool group_matches(int k, const rr_net_group_info_t *g, uint32_t index)
 	static const uint32_t topics[] = {0, 1, 1};
 	static const uint8_t kinds[] = {RR_NET_GROUP_CLUSTER, RR_NET_GROUP_DEFAULT, 0};
 	rr_server_test_group_t tg;
-	bool leads = index == 0 ? rr_server_cluster_is_leader(srv[k]) != 0
-	                        : rr_server_test_group(srv[k], ids[index], &tg) == RR_OK && tg.leader;
+	bool leads = rr_server_test_probe(srv[k], ids[index], &tg, PROBE_MS) == RR_OK && tg.leader;
 
 	return g->count == 3 && g->index == index && strcmp(g->name, names[index]) == 0 &&
 	       g->flags == (kinds[index] | RR_NET_GROUP_HOSTED) && g->topic_count == topics[index] &&
@@ -6696,7 +6704,7 @@ static int node_list_marks_cluster_leader(void)
 			CHECK(connect_as(&c, ports[k], "admin") == 0);
 			CHECK(node_list_for(&c, 30, &r) == 0 && r.type == RR_NET_FRAME_NODE_LIST_OK);
 			CHECK(rr_net_node_list_ok_decode(r.body, r.len, &nl) == RR_OK);
-			ok = self_marked(nl.rows, nl.count) == (rr_server_cluster_is_leader(srv[k]) != 0);
+			ok = self_marked(nl.rows, nl.count) == cluster_leads(k);
 			rrt_client_close(&c);
 		}
 
@@ -6773,7 +6781,7 @@ static int test_group_list(void)
 
 	for (int t = 0; t < 600 && c < 0; t++) {
 		for (int k = 0; k < NODES; k++) {
-			c = rr_server_cluster_is_leader(srv[k]) ? k : c;
+			c = cluster_leads(k) ? k : c;
 		}
 
 		sleep_ms(c < 0 ? 50 : 0);
@@ -6782,12 +6790,12 @@ static int test_group_list(void)
 	CHECK(c >= 0);
 	rr_server_test_group_t tg;
 
-	if (rr_server_test_group(srv[c], 1, &tg) == RR_OK && tg.leader) {
+	if (rr_server_test_probe(srv[c], 1, &tg, PROBE_MS) == RR_OK && tg.leader) {
 		rr_server_test_cut_group(srv[c], 1, true);
 
 		for (int t = 0; t < 400 && tg.leader; t++) {
 			sleep_ms(50);
-			CHECK(rr_server_test_group(srv[c], 1, &tg) == RR_OK);
+			CHECK(rr_server_test_probe(srv[c], 1, &tg, PROBE_MS) == RR_OK);
 		}
 
 		rr_server_test_cut_group(srv[c], 1, false);

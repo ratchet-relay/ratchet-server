@@ -264,9 +264,25 @@ rr_status_t rr_consensus_load(rr_consensus_t *c, const rr_consensus_entry_t *e)
 	return st;
 }
 
+static bool joins(const rr_consensus_t *c)
+{
+	for (size_t i = 0; i < c->member_count; i++) {
+		if (c->members[i].id == c->self_id) {
+			return c->member_count > 1 && !c->members[i].voting;
+		}
+	}
+
+	return false;
+}
+
 rr_status_t rr_consensus_start(rr_consensus_t *c)
 {
 	int e = raft_restore_log(c->raft);
+
+	/* A node that joins starts without a vote; founders keep every check. */
+	if (e == 0 && joins(c) && raft_get_current_idx(c->raft) == 0) {
+		raft_open_seed(c->raft);
+	}
 
 	return e == 0 ? RR_OK : rr_cons_map_error(e);
 }
