@@ -13,6 +13,7 @@
 #include "ratchet/crypto/crypto.h"
 #include "ratchet/format/acl.h"
 #include "ratchet/format/block.h"
+#include "ratchet/format/cert_payload.h"
 #include "ratchet/format/crc32c.h"
 #include "ratchet/format/drop_payload.h"
 #include "ratchet/format/ext_payload.h"
@@ -370,6 +371,32 @@ static int refuses(uint32_t group, uint8_t kind, const uint8_t *payload, size_t 
 	return 0;
 }
 
+/* The group applies the entry and goes on. */
+static int applies(uint32_t group, uint8_t kind, const uint8_t *payload, size_t len)
+{
+	static rr_config_t cfg;
+	rr_server_t *srv = NULL;
+	rr_status_t st = RR_OK;
+	uint64_t index = 0;
+	uint64_t applied = 0;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(&cfg, false);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(rr_server_test_propose(srv, group, kind, payload, len, &index) == RR_OK);
+
+	for (int t = 0; t < 5000 && st == RR_OK && applied < index; t++) {
+		st = rr_server_tick(srv);
+		applied = group == 0 ? rr_server_cluster_applied_index(srv) : rr_server_applied_index(srv);
+		rr_clock_sleep_ms(1);
+	}
+
+	CHECK(st == RR_OK && applied >= index);
+	rr_server_destroy(srv);
+	return 0;
+}
+
 /* The cluster group holds no message state, and the data group holds no ACLs or topic changes. */
 static int groups_refuse_kinds(void)
 {
@@ -395,6 +422,14 @@ static int groups_refuse_kinds(void)
 	snprintf(change.rows[0].rule.topic, sizeof(change.rows[0].rule.topic), "orders");
 	CHECK(rr_acl_payload_encode(&change, acl, &len) == RR_OK);
 	CHECK(refuses(1, RR_TXLOG_ACL, acl, len) == 0);
+
+	rr_cert_row_t row = {.kind = RR_CERT_KIND_LEAF, .name_len = 12, .name = "spiffe://a/b"};
+	rr_cert_seen_t seen = {.puts = &row, .put_count = 1};
+	uint8_t cert[RR_CERT_SEEN_FIXED + RR_CERT_ROW_MAX];
+
+	CHECK(rr_cert_seen_encode(&seen, cert, sizeof(cert), &len) == RR_OK);
+	CHECK(refuses(1, RR_TXLOG_CERT_SEEN, cert, len) == 0);
+	CHECK(applies(0, RR_TXLOG_CERT_SEEN, cert, len) == 0);
 	return 0;
 }
 

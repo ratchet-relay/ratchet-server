@@ -319,6 +319,10 @@ rr_status_t rr_replay_open(const rr_replay_config_t *cfg, rr_replay_result_t *ou
 	}
 
 	if (st == RR_OK) {
+		st = rr_apply_certs_load(out->apply, &out->meta);
+	}
+
+	if (st == RR_OK) {
 		st = seed_cursors(out->apply, &out->meta);
 	}
 

@@ -53,6 +53,7 @@ void rr_apply_destroy(rr_apply_t *a)
 
 	rr_free(a->results);
 	rr_apply_prepared_free(a);
+	rr_apply_certs_free(a);
 	rr_acl_table_destroy(a->acl);
 	rr_cursor_table_destroy(a->cursors);
 	rr_lease_table_destroy(a->leases);

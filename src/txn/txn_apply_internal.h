@@ -91,6 +91,12 @@ struct rr_apply {
 	rr_cursor_table_t *cursors;
 	uint64_t cursor_result_index; /* log index of the last CURSOR SET applied, 0 for none */
 	rr_status_t cursor_result;
+	rr_cert_row_t *certs; /* sorted by rr_meta_cert_cmp, each name points into cert_names */
+	char *cert_names;
+	size_t cert_count;
+	uint64_t cert_version;      /* log index of the last CERT_SEEN applied, 0 for none */
+	uint64_t cert_result_index; /* log index of the last CERT_SEEN applied or ignored */
+	rr_status_t cert_result;
 	rr_lease_table_t *leases;
 	uint64_t lease_epoch; /* counts the LEASE entries applied. The apply thread writes it */
 	rr_apply_log_ops_t log_ops;
@@ -173,6 +179,11 @@ rr_status_t rr_apply_prepared_abort_topic(rr_apply_t *a, uint32_t topic_id, uint
 
 /* Apply an ACL entry. See rr_apply_entry. */
 rr_status_t rr_apply_acl_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
+
+/* Apply a CERT_SEEN entry. See rr_apply_certs. */
+rr_status_t rr_apply_cert_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
+
+void rr_apply_certs_free(rr_apply_t *a);
 
 /* Apply a CURSOR entry. See rr_apply_entry. */
 rr_status_t rr_apply_cursor_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
