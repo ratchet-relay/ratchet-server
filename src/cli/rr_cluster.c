@@ -352,6 +352,33 @@ static int list_nodes(rrc_conn_t *c)
 	return exit_code;
 }
 
+/* Name each group that the node leads; the cluster group when the list names none. */
+static void hint_led_groups(rrc_conn_t *c, const char *host, uint16_t port)
+{
+	rrc_group_t *groups = NULL;
+	size_t count = 0;
+	size_t named = 0;
+
+	if (rrc_group_list(c, &groups, &count) == RRC_OK) {
+		for (size_t i = 0; i < count; i++) {
+			if (groups[i].leader_port == port && strcmp(groups[i].leader_host, host) == 0) {
+				fprintf(stderr,
+				        "rr_cluster: move the leader first: rr_cluster transfer-leader "
+				        "--group=%s\n",
+				        groups[i].name);
+				named++;
+			}
+		}
+	}
+
+	rrc_group_free(groups);
+
+	if (named == 0) {
+		fprintf(stderr, "rr_cluster: move the leader first: rr_cluster transfer-leader "
+		                "--group=cluster\n");
+	}
+}
+
 static int change_node(rrc_conn_t *c, command_t cmd, const char *host, uint16_t port, int read_only)
 {
 	int32_t node_id = 0;
@@ -381,8 +408,7 @@ static int change_node(rrc_conn_t *c, command_t cmd, const char *host, uint16_t 
 		cli_report("rr_cluster", c, st);
 
 		if (st == RRC_ERR_SERVER && rrc_last_server_error(c) == RRC_SRV_MEMBER_IS_LEADER) {
-			fprintf(stderr, "rr_cluster: move the leader first: rr_cluster transfer-leader "
-			                "--group=cluster\n");
+			hint_led_groups(c, host, port);
 		}
 
 		return CLUSTER_EXIT_FAILED;

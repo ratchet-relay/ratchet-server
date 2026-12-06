@@ -766,6 +766,8 @@ static bool has_rule(rrt_client_t *admin, uint32_t rid, uint8_t actions, const c
 }
 
 /* A topic admin changes the rules of the patterns that its admin patterns cover, and no others. */
+static int wait_member_leader(void);
+
 static int test_acl_scoped(void)
 {
 	static rr_net_acl_change_t m;
@@ -874,28 +876,29 @@ static int test_acl_scoped(void)
 	clean_nodes();
 	CHECK(start_nodes(NODES, ADMIN) == 0);
 
-	int lead = -1;
+	int behind = -1;
 
-	for (int t = 0; t < 600 && lead < 0; t++) {
-		for (int k = 0; k < NODES; k++) {
-			lead = lead < 0 && rr_server_cluster_is_leader(srv[k]) ? k : lead;
+	/* A new leader answers BUSY until it has applied an entry of its term. */
+	for (int t = 0; t < 200; t++) {
+		int lead = wait_member_leader();
+
+		CHECK(lead >= 0);
+		behind = (lead + 1) % NODES;
+		rr_server_test_cut_group(srv[behind], 0, true);
+		CHECK(connect_as(&admin, ports[lead], "admin") == 0);
+		CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 30, 0, RR_NET_ACL_ADMIN, USER, "orders.*",
+		                 &r) == 0);
+		rrt_client_close(&admin);
+
+		if (!is_error(&r, 30, RR_NET_ERR_BUSY) && r.type != RR_NET_FRAME_REDIRECT) {
+			break;
 		}
 
-		if (lead < 0) {
-			sleep_ms(50);
-		}
+		rr_server_test_cut_group(srv[behind], 0, false);
+		sleep_ms(50);
 	}
 
-	CHECK(lead >= 0);
-
-	int behind = (lead + 1) % NODES;
-
-	rr_server_test_cut_group(srv[behind], 0, true);
-	CHECK(connect_as(&admin, ports[lead], "admin") == 0);
-	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 30, 0, RR_NET_ACL_ADMIN, USER, "orders.*", &r) ==
-	      0);
 	CHECK(is_acl_ok(&r, 30, 1));
-	rrt_client_close(&admin);
 	CHECK(connect_as(&user, ports[behind], "user") == 0);
 	CHECK(acl_change(&user, RR_NET_ACL_OP_ADD, 31, 1, RR_NET_ACL_PUBLISH, OTHER, "orders.eu", &r) ==
 	      0);
@@ -6816,6 +6819,113 @@ static int test_group_list(void)
 	return 0;
 }
 
+/* The leader of the group at that list index as the asked node sees it, 0 when unknown. */
+static int32_t listed_leader(uint16_t port, uint32_t index)
+{
+	static rr_net_group_info_t g;
+	rrt_client_t c;
+	reply_t r;
+	int32_t leader = 0;
+
+	if (connect_as(&c, port, "admin") != 0) {
+		return 0;
+	}
+
+	if (group_list_for(&c, 60, index, &r) == 0 && r.type == RR_NET_FRAME_GROUP_INFO &&
+	    rr_net_group_info_decode(r.body, r.len, &g) == RR_OK) {
+		leader = g.leader;
+	}
+
+	rrt_client_close(&c);
+	return leader;
+}
+
+/* Move the leader of billing (list index 2) to the target, until the asked node sees it there. */
+static int move_billing(uint16_t asked, int target)
+{
+	rr_net_leader_transfer_t m = {.request_id = 61, .port = ports[target]};
+	uint8_t body[RR_NET_LEADER_TRANSFER_FIXED + RR_NET_HOST_MAX + RR_NET_TOPIC_NAME_BYTES];
+	int32_t want = id_of("127.0.0.1", ports[target]);
+	size_t len = 0;
+
+	snprintf(m.host, sizeof(m.host), "127.0.0.1");
+	snprintf(m.group, sizeof(m.group), "billing");
+	CHECK(rr_net_leader_transfer_encode(&m, body, &len) == RR_OK);
+
+	for (int t = 0; t < 600; t++) {
+		rrt_client_t c;
+		reply_t r;
+
+		if (listed_leader(asked, 2) == want) {
+			return 0;
+		}
+
+		CHECK(connect_as(&c, ports[t % NODES], "admin") == 0);
+		CHECK(rrt_client_send_frame(&c, RR_NET_FRAME_LEADER_TRANSFER, body, len) == 0);
+		CHECK(recv_reply(&c, &r) == 0);
+		rrt_client_close(&c);
+		sleep_ms(50);
+	}
+
+	return 1;
+}
+
+/* MEMBER_REMOVE of a node that leads a data group is refused, until another node leads it. */
+static int test_drop_group_leader(void)
+{
+	rrt_client_t admin;
+	reply_t r;
+
+	clean_nodes();
+	CHECK(start_nodes(NODES, ADMIN) == 0);
+	CHECK(create_in_group("events2", "billing", true, &r) == 0 &&
+	      r.type == RR_NET_FRAME_TOPIC_CREATE_OK);
+
+	int cl = wait_member_leader();
+
+	CHECK(cl >= 0);
+
+	int32_t default_leader = 0;
+
+	for (int t = 0; t < 600 && default_leader == 0; t++) {
+		default_leader = listed_leader(ports[cl], 1);
+		sleep_ms(default_leader == 0 ? 50 : 0);
+	}
+
+	int x = -1;
+
+	for (int i = 0; i < NODES && x < 0; i++) {
+		if (i != cl && id_of("127.0.0.1", ports[i]) != default_leader) {
+			x = i;
+		}
+	}
+
+	CHECK(x >= 0 && move_billing(ports[cl], x) == 0);
+	CHECK(connect_as(&admin, ports[cl], "admin") == 0);
+	CHECK(set_min_voters(&admin, 62, 2) == 0);
+
+	/* The lower floor is live once its entry is applied. */
+	for (int t = 0; t < 200; t++) {
+		CHECK(member_change_retry(&admin, RR_NET_FRAME_MEMBER_REMOVE, 63, "127.0.0.1", ports[x],
+		                          &r) == 0);
+
+		if (!is_error(&r, 63, RR_NET_ERR_MIN_VOTERS_FLOOR)) {
+			break;
+		}
+
+		sleep_ms(50);
+	}
+
+	CHECK(is_error(&r, 63, RR_NET_ERR_MEMBER_IS_LEADER));
+	CHECK(move_billing(ports[cl], cl) == 0);
+	CHECK(member_change_retry(&admin, RR_NET_FRAME_MEMBER_REMOVE, 64, "127.0.0.1", ports[x], &r) ==
+	          0 &&
+	      is_member_ok(&r, 64, "127.0.0.1", ports[x]));
+	rrt_client_close(&admin);
+	stop_nodes(NODES);
+	return 0;
+}
+
 /* Cut the target off from the default group, then move its leader there: the transfer hangs. */
 static int start_stuck_transfer(uint16_t port, int target)
 {
@@ -7391,6 +7501,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_group_list();
+	}
+
+	if (rc == 0) {
+		rc = test_drop_group_leader();
 	}
 
 	if (rc == 0) {

@@ -229,7 +229,7 @@
  *                    a member that has caught up a voter and clears its read-only flag. A voter gets
  *                    MEMBER_OK.
  *   MEMBER_REMOVE:   request id (4), port (2), host length (1), host. Admin on "*", leader only. The
- *                    leader cannot be removed.
+ *                    leader cannot be removed, nor the leader of any data group: MEMBER_IS_LEADER.
  *   MEMBER_OK:       request id (4), node id (4). The reply to all three, sent when the leader has
  *                    accepted the change, not when it is committed: NODE_LIST shows the result. The
  *                    node id is the one that the leader derived from the address.

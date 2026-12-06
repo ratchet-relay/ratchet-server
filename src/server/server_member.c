@@ -2,6 +2,7 @@
 
 #include "ratchet/core/log.h"
 #include "ratchet/server/server.h"
+#include "ratchet/txn/apply.h"
 #include "server_state_internal.h"
 
 rr_status_t rr_server_member_add(rr_server_t *srv, int32_t id, const char *host, uint16_t port,
@@ -18,6 +19,27 @@ rr_status_t rr_server_member_promote(rr_server_t *srv, int32_t id)
 rr_status_t rr_server_member_remove(rr_server_t *srv, int32_t id)
 {
 	return rr_consensus_member_remove(srv->cluster.consensus, id, 0);
+}
+
+bool rr_server_member_leads_group(rr_server_t *srv, int32_t id, uint32_t *group_id)
+{
+	const rr_apply_t *apply = srv->cluster.replay.apply;
+	size_t count = rr_apply_group_count(apply);
+
+	for (size_t i = 0; i < count; i++) {
+		const rr_meta_group_t *row = rr_apply_group_at(apply, i);
+		int32_t leader = 0;
+		uint64_t term = 0;
+		uint64_t age_us = 0;
+
+		if (row != NULL && rr_srvhealth_group_leader(srv, row->id, &leader, &term, &age_us) &&
+		    leader == id) {
+			*group_id = row->id;
+			return true;
+		}
+	}
+
+	return false;
 }
 
 int rr_server_member_caught_up(const rr_server_t *srv, int32_t id)

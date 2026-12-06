@@ -4928,6 +4928,136 @@ static int test_checkpoint_spread(void)
 	CHECK(now_ms() - start < 1000 && saved_of(x, 4) >= at[4]);
 	return 0;
 }
+
+/* The node that leads data group 2, or -1 while none or more than one does. */
+static int group2_leader(void)
+{
+	static rr_server_test_group_t t;
+	int found = -1;
+
+	for (int i = 0; i < NODES; i++) {
+		if (srv[i] != NULL && rr_server_test_group(srv[i], 2, &t) == RR_OK && t.leader) {
+			if (found >= 0) {
+				return -1;
+			}
+
+			found = i;
+		}
+	}
+
+	return found;
+}
+
+/* Cut group 2 on its leader until another node leads it. */
+static int move_group2(int from, int *to)
+{
+	static rr_server_test_group_t t;
+	uint64_t end = now_ms() + 30000;
+
+	rr_server_test_cut_group(srv[from], 2, true);
+	*to = -1;
+
+	while (*to < 0 || *to == from) {
+		CHECK(now_ms() < end);
+		tick_for(20);
+		*to = -1;
+
+		for (int i = 0; i < NODES; i++) {
+			if (i != from && rr_server_test_group(srv[i], 2, &t) == RR_OK && t.leader) {
+				*to = i;
+			}
+		}
+	}
+
+	rr_server_test_cut_group(srv[from], 2, false);
+
+	while (group2_leader() != *to) {
+		CHECK(now_ms() < end);
+		tick_for(20);
+	}
+
+	return 0;
+}
+
+/* Until the cluster leader sees whether the node leads group 2. */
+static int wait_leads(int cl, int node, bool leads)
+{
+	uint64_t end = now_ms() + 30000;
+	uint32_t group = 0;
+
+	while (rr_server_member_leads_group(srv[cl], node_id_of(node), &group) != leads) {
+		CHECK(now_ms() < end);
+		tick_for(20);
+	}
+
+	CHECK(!leads || group == 2);
+	return 0;
+}
+
+/*
+ * A dropped node never applies its own removal, so it would keep leading a data group: the cluster
+ * leader sees the data leader, and it can drop the node once another node leads.
+ */
+static int test_drop_data_leader(void)
+{
+	static rr_server_test_group_t t;
+	rr_server_topic_spec_t spec = {
+	    .name = "bills", .partition_count = 1, .group = "billing", .create_group = true};
+	uint64_t index = 0;
+	uint32_t bills = 0;
+	int leader = -1;
+	int x = -1;
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+	CHECK(new_topic(&spec, &bills, &index) == 0);
+	CHECK(wait_group(1, NODES, &x) == 0);
+
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0);
+
+	if (x == cl) {
+		CHECK(move_group2(cl, &x) == 0);
+	}
+
+	CHECK(wait_leads(cl, x, true) == 0);
+	CHECK(wait_leads(cl, cl, false) == 0);
+
+	int y = -1;
+
+	CHECK(move_group2(x, &y) == 0);
+	CHECK(wait_leads(cl, x, false) == 0 && wait_leads(cl, y, true) == 0);
+	CHECK(cluster_leader() == cl && rr_server_member_remove(srv[cl], node_id_of(x)) == RR_OK);
+
+	/* The group's leader follows the removal. The dropped node never hears of it. */
+	uint64_t end = now_ms() + 30000;
+	int left = 0;
+
+	while (left < NODES - 1) {
+		CHECK(now_ms() < end);
+		tick_for(20);
+		left = 0;
+
+		for (int i = 0; i < NODES; i++) {
+			if (i != x && rr_server_test_group(srv[i], 2, &t) == RR_OK &&
+			    t.member_count == NODES - 1) {
+				left++;
+			}
+		}
+	}
+
+	rr_server_destroy(srv[x]);
+	srv[x] = NULL;
+
+	int g2 = -1;
+
+	while ((g2 = group2_leader()) < 0) {
+		CHECK(now_ms() < end);
+		tick_for(20);
+	}
+
+	return commit_in(g2, 2, bills, 1, &index);
+}
 #endif
 
 int main(void)
@@ -4981,6 +5111,16 @@ int main(void)
 
 			clean_nodes();
 			rc = test_group_members();
+		}
+
+		if (rc == 0) {
+			for (int i = 0; i < SLOTS; i++) {
+				rr_server_destroy(srv[i]);
+				srv[i] = NULL;
+			}
+
+			clean_nodes();
+			rc = test_drop_data_leader();
 		}
 #endif
 

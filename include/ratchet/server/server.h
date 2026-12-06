@@ -116,6 +116,12 @@ rr_status_t rr_server_member_promote(rr_server_t *srv, int32_t id);
 rr_status_t rr_server_member_remove(rr_server_t *srv, int32_t id);
 int rr_server_member_caught_up(const rr_server_t *srv, int32_t id);
 
+/*
+ * True when the node leads a data group besides the default one, by this node's view and the
+ * health reports; *group_id is the first such group. Raft thread.
+ */
+bool rr_server_member_leads_group(rr_server_t *srv, int32_t id, uint32_t *group_id);
+
 /* The members of the group as of the applied index. Returns the count, at most max are copied. */
 size_t rr_server_members(const rr_server_t *srv, rr_consensus_member_t *out, size_t max);
 

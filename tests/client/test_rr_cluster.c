@@ -332,11 +332,39 @@ static int drop_until_ok(int slot)
 			return 0;
 		}
 
-		CHECK(rc == 3 && (output_has("busy") || output_has("min_voters")));
+		CHECK(rc == 3 && (output_has("busy") || output_has("min_voters") ||
+		                  output_has("leader cannot be removed")));
 		rr_clock_sleep_ms(100);
 	}
 
 	return 1;
+}
+
+/* The victim leads billing: drop-node is refused and names the group, until another leads it. */
+static int drop_billing_leader(int victim)
+{
+	char args[128];
+	int rc = -1;
+
+	snprintf(args, sizeof(args), "transfer-leader --group=billing --node=127.0.0.1:%u",
+	         (unsigned) tc_ports[victim]);
+	CHECK(run_admin(args) == 0 && output_has("leads group billing"));
+	snprintf(args, sizeof(args), "drop-node --node=127.0.0.1:%u", (unsigned) tc_ports[victim]);
+
+	for (int t = 0; t < 150; t++) {
+		rc = run_admin(args);
+
+		if (rc != 3 || (!output_has("busy") && !output_has("min_voters"))) {
+			break;
+		}
+
+		rr_clock_sleep_ms(100);
+	}
+
+	CHECK(rc == 3 && output_has("leader cannot be removed") &&
+	      output_has("transfer-leader --group=billing"));
+	CHECK(run_admin("transfer-leader --group=billing") == 0 && output_has("leads group billing"));
+	return drop_until_ok(victim);
 }
 
 /* Three voters, min_voters 3: drop-node and a higher floor are refused; a lower floor frees it. */
@@ -360,7 +388,7 @@ static int floor_phase(void)
 	CHECK(run_admin(args) == 3 && output_has("min_voters = 3") && output_has("add-node"));
 	CHECK(run_admin("set-setting --min-voters=4") == 3 && output_has("add-node first"));
 	CHECK(run_admin("set-setting --min-voters=2") == 0);
-	CHECK(drop_until_ok(victim) == 0);
+	CHECK(drop_billing_leader(victim) == 0);
 
 	for (int t = 0; t < 150; t++) {
 		(void) run("admin", tc_ports[other], "list-nodes");
@@ -432,7 +460,7 @@ static int membership(void)
 	snprintf(leader_args, sizeof(leader_args), "drop-node --node=127.0.0.1:%u",
 	         (unsigned) tc_ports[leader]);
 	CHECK(run_admin(leader_args) == 3 && output_has("leader cannot be removed") &&
-	      output_has("transfer-leader --group=cluster"));
+	      output_has("transfer-leader --group=default"));
 	snprintf(args, sizeof(args), "drop-node --node=127.0.0.1:%u", (unsigned) tc_ports[3]);
 
 	for (int t = 0; t < 150; t++) {

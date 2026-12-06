@@ -36,7 +36,21 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
-### 2026-12-05 · (this commit) · Server behavior: `ACL_CHANGE` for topic admins
+### 2026-12-05 · (this commit) · Server behavior: `MEMBER_REMOVE` of a data group leader
+
+- `MEMBER_REMOVE` (`rr_cluster drop-node`, `rrc_node_drop`) is now refused with
+  `MEMBER_IS_LEADER` (30) when the node leads any data group, not only the default group. Before,
+  the cluster leader accepted it, and the dropped node kept leading that group: it never applies
+  its own removal.
+- The cluster leader learns a group's leader from its own view and from the node health reports.
+  Move the leader with `LEADER_TRANSFER` (`rr_cluster transfer-leader --group=NAME`), then send
+  the remove again.
+- `rr_cluster drop-node` now names each group that the node leads in its hint
+  (`transfer-leader --group=NAME`); it said `--group=cluster` before.
+- Impact: optional. An SDK that drops nodes treats code 30 as "move the leader of a group first"
+  for every group. It may list the groups (`GROUP_LIST`) to name them, as the tool does.
+
+### 2026-12-05 · 3663a70 · Server behavior: `ACL_CHANGE` for topic admins
 
 - `ACL_CHANGE` no longer needs admin on `*`. A caller with admin on `*` is unchanged. Any other
   caller may change rules in its scope: the topic patterns of the ACL table rules that give it

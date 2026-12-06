@@ -147,6 +147,7 @@ static void member_remove(struct rr_server *srv, client_req_t *req,
 	}
 
 	size_t voters = rr_server_voter_count(table, count);
+	uint32_t group_id = 0;
 
 	if (found->voting && voters <= srv->cfg.global.min_voters) {
 		RR_LOG_WARN(
@@ -156,6 +157,11 @@ static void member_remove(struct rr_server *srv, client_req_t *req,
 	} else if (id == (int32_t) srv->cfg.global.node_id ||
 	           id == rr_consensus_leader_id(srv->data.consensus)) {
 		/* The data group follows the change and cannot remove its own leader. */
+		rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_MEMBER_IS_LEADER);
+	} else if (rr_server_member_leads_group(srv, id, &group_id)) {
+		/* A dropped node never applies its removal, so it would keep leading the group. */
+		RR_LOG_WARN("membership change refused: node %d leads data group %u", (int) id,
+		            (unsigned) group_id);
 		rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_MEMBER_IS_LEADER);
 	} else {
 		reply_result(srv, req, m.request_id, rr_server_member_remove(srv, id), "remove", id);

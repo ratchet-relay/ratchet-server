@@ -470,7 +470,8 @@ rrc_status_t rrc_group_wait_leader(rrc_conn_t *conn, const char *group, int32_t 
  * leader accepted the change, not that it is applied: read rrc_node_list to see the result.
  * Server errors: RRC_SRV_BUSY (a change is in progress: retry), RRC_SRV_MEMBER_EXISTS,
  * RRC_SRV_NOT_MEMBER, RRC_SRV_NOT_CAUGHT_UP, RRC_SRV_MEMBER_IS_LEADER, RRC_SRV_LIMIT,
- * RRC_SRV_MEMBER_ID_CONFLICT, RRC_SRV_MIN_VOTERS_FLOOR (drop-node only).
+ * RRC_SRV_MEMBER_ID_CONFLICT, RRC_SRV_MIN_VOTERS_FLOOR (drop-node only). drop-node gives
+ * RRC_SRV_MEMBER_IS_LEADER while the node leads any group: rrc_leader_transfer moves it first.
  *
  * A node is named by its address, as written in its certificate and in the peer lines: the host
  * (up to RRC_NODE_HOST_MAX bytes, an IPv6 address without brackets) and the port (not 0). The
