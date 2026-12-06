@@ -1,0 +1,7 @@
+Ratchet Server
+Copyright 2026 Will Fitch
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product includes the Raft library by Willem-Hendrik Thiart, maintained by
+Redis Ltd., under a BSD license (see third_party/raft/LICENSE).
