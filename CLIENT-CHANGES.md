@@ -36,7 +36,7 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
-### 2026-12-05 · (this commit) · Server behavior: `MEMBER_REMOVE` of a data group leader
+### 2026-12-05 · a2e9576 · Server behavior: `MEMBER_REMOVE` of a data group leader
 
 - `MEMBER_REMOVE` (`rr_cluster drop-node`, `rrc_node_drop`) is now refused with
   `MEMBER_IS_LEADER` (30) when the node leads any data group, not only the default group. Before,
