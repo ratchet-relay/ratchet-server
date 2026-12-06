@@ -77,4 +77,28 @@ rr_status_t rr_net_cert_der_capture(rr_net_cert_cache_t *c, const uint8_t *const
                                     const size_t *der_len, size_t count, const char *principal,
                                     int64_t now_s, uint8_t *out, rr_net_cert_capture_t *res);
 
+/*
+ * The ring that hands records from the accept thread to the Raft thread: one writer, one reader,
+ * each record a length (2, little endian) and its bytes. A guess at scale: 64 KiB holds 6 records
+ * of the largest size and about 250 of a typical one (a leaf and one CA).
+ */
+#define RR_NET_CERT_RING_BYTES 65536u
+
+_Static_assert(RR_NET_CERT_RING_BYTES >= 2u * (2u + RR_NET_CERT_RECORD_MAX), "two records fit");
+
+typedef struct rr_net_cert_ring rr_net_cert_ring_t;
+
+/* cap is a power of two of at least 2 + RR_NET_CERT_RECORD_MAX bytes. */
+rr_status_t rr_net_cert_ring_create(size_t cap, rr_net_cert_ring_t **out);
+void rr_net_cert_ring_destroy(rr_net_cert_ring_t *r);
+
+/*
+ * The writer: add one record of 1 to RR_NET_CERT_RECORD_MAX bytes. RR_ERR_LIMIT when it does not
+ * fit now; nothing is written.
+ */
+rr_status_t rr_net_cert_ring_put(rr_net_cert_ring_t *r, const uint8_t *rec, size_t len);
+
+/* The reader: move the oldest record into out (RR_NET_CERT_RECORD_MAX bytes). False when empty. */
+bool rr_net_cert_ring_take(rr_net_cert_ring_t *r, uint8_t *out, size_t *len);
+
 #endif

@@ -21,3 +21,7 @@ add_test(NAME node_address COMMAND test_node_address)
 add_executable(test_cert_capture test_cert_capture.c testpki.c)
 target_link_libraries(test_cert_capture PRIVATE rr_net)
 add_test(NAME net_cert_capture COMMAND test_cert_capture)
+
+add_executable(test_cert_ring test_cert_ring.c)
+target_link_libraries(test_cert_ring PRIVATE rr_net)
+add_test(NAME net_cert_ring COMMAND test_cert_ring)
