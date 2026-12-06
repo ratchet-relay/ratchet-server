@@ -115,7 +115,7 @@ rr_status_t rr_server_group_found(struct rr_server *srv, uint32_t id, uint64_t i
 		rr_meta_member_t *out = &m.members[m.member_count++];
 
 		rr_server_member_to_meta(&live[i], out);
-		out->voting = (uint8_t) ((want.voters >> at) & 1u);
+		out->voting = (uint8_t) (((uint32_t) want.voters >> (uint32_t) at) & 1u);
 		out->read_only = out->voting != 0 ? 0 : 1;
 	}
 

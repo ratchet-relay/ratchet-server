@@ -3966,6 +3966,7 @@ static int wait_cut(void)
 	}
 
 	CHECK(0);
+	return 1;
 }
 
 /* Read frames until the ERROR frame that closes a subscription. 0 when its code matches. */
@@ -3986,6 +3987,7 @@ static int read_closing_error(rrt_client_t *c, uint16_t code)
 	}
 
 	CHECK(0);
+	return 1;
 }
 
 /* Retention cuts the old end of a topic. A consumer that has not taken the cut messages starts at

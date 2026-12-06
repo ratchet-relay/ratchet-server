@@ -37,6 +37,10 @@ rr_status_t rr_server_ext_row(const char *name, rr_topic_ext_t *out)
 
 static bool in_list(const char *const *list, size_t count, const char *name)
 {
+	if (list == NULL) {
+		return false;
+	}
+
 	for (size_t i = 0; i < count; i++) {
 		if (list[i] != NULL && strcmp(list[i], name) == 0) {
 			return true;

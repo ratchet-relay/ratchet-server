@@ -162,8 +162,9 @@ jobs:
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
           ${{ matrix.cmake_args }}
 
+      # Keep going past a failure so that one run shows every error.
       - name: Build
-        run: cmake --build build
+        run: cmake --build build -- -k 0
 
       # Pull requests skip the tests labeled "slow"; the merge queue and manual runs run them all.
       - name: Run CTest
