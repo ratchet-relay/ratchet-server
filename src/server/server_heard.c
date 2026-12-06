@@ -120,10 +120,16 @@ void rr_srvlease_fence_check(rr_server_group_t *g)
 		            "(owner_timeout = %llu ms)",
 		            (unsigned long long) g->srv->cfg.global.owner_timeout_ms);
 	} else if (fenced) {
-		RR_LOG_WARN("no contact with the group, consumers stop (owner_timeout = %llu ms)",
+		RR_LOG_WARN("no contact with group %s, consumers stop (term %llu, leader %d, "
+		            "owner_timeout = %llu ms)",
+		            rr_server_group_name(g->srv, g->id),
+		            (unsigned long long) rr_consensus_term(g->consensus),
+		            (int) rr_consensus_leader_id(g->consensus),
 		            (unsigned long long) g->srv->cfg.global.owner_timeout_ms);
 	} else {
 		g->lease_flush_us = 0;
-		RR_LOG_INFO("contact with the group is back, consumers may start again");
+		RR_LOG_INFO("contact with group %s is back, consumers may start again (term %llu)",
+		            rr_server_group_name(g->srv, g->id),
+		            (unsigned long long) rr_consensus_term(g->consensus));
 	}
 }

@@ -3,8 +3,10 @@
 
 #include "ratchet/core/log.h"
 #include "ratchet/core/mem.h"
+#include "ratchet/format/topic_payload.h"
 #include "ratchet/platform/clock.h"
 #include "ratchet/platform/dir.h"
+#include "ratchet/txn/apply.h"
 #include "server_client_internal.h"
 #include "server_snapshot_internal.h"
 #include "server_state_internal.h"
@@ -49,6 +51,21 @@ rr_server_group_t *rr_server_group_find_data(struct rr_server *srv, uint32_t id)
 rr_server_group_t *rr_server_group_find(struct rr_server *srv, uint32_t id)
 {
 	return id == RR_SERVER_CLUSTER_GROUP_ID ? &srv->cluster : rr_server_group_find_data(srv, id);
+}
+
+const char *rr_server_group_name(const struct rr_server *srv, uint32_t id)
+{
+	if (id == RR_SERVER_CLUSTER_GROUP_ID) {
+		return RR_GROUP_CLUSTER_NAME;
+	}
+
+	if (id == RR_GROUP_DEFAULT_ID) {
+		return RR_GROUP_DEFAULT_NAME;
+	}
+
+	const rr_meta_group_t *row = rr_apply_group_row(srv->cluster.replay.apply, id);
+
+	return row != NULL ? row->name : "";
 }
 
 rr_status_t rr_server_group_found(struct rr_server *srv, uint32_t id, uint64_t index)

@@ -1,3 +1,4 @@
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -689,6 +690,45 @@ static int test_unknown_group(void)
 	return 0;
 }
 
+/* The log lines of leaders and of contact that the tests wait for. */
+static const char *const watch_needles[] = {
+    "group cluster is led by node", "group default is led by node", "group default lost its leader",
+    "no contact with group default, consumers stop (term ", "contact with group default is back"};
+#define WATCH_NEEDLES (sizeof(watch_needles) / sizeof(watch_needles[0]))
+static _Atomic int watch_seen[WATCH_NEEDLES];
+
+static void watch_sink(void *ctx, rr_log_level_t level, const char *line, size_t len)
+{
+	char buf[RR_LOG_LINE_MAX + 1];
+
+	RR_UNUSED(ctx);
+	RR_UNUSED(level);
+	memcpy(buf, line, len);
+	buf[len] = '\0';
+
+	for (size_t i = 0; i < WATCH_NEEDLES; i++) {
+		if (strstr(buf, watch_needles[i]) != NULL) {
+			atomic_fetch_add(&watch_seen[i], 1);
+		}
+	}
+}
+
+static void watch_start(void)
+{
+	for (size_t i = 0; i < WATCH_NEEDLES; i++) {
+		atomic_store(&watch_seen[i], 0);
+	}
+
+	rr_log_set_level(RR_LOG_INFO);
+	rr_log_set_sink(watch_sink, NULL);
+}
+
+static void watch_stop(void)
+{
+	rr_log_set_sink(NULL, NULL);
+	rr_log_set_level(RR_LOG_ERROR);
+}
+
 static int test_cluster(void)
 {
 	int leader = -1;
@@ -709,9 +749,14 @@ static int test_cluster(void)
 		CHECK(rr_server_create(&cfgs[i], &srv[i]) == RR_OK);
 	}
 
+	watch_start();
 	CHECK(found_cluster(NODES) == 0);
 	CHECK(wait_leader(&leader) == 0);
 	CHECK(cluster_leader() >= 0);
+	watch_stop();
+
+	/* Every founder names the first leader of each group. */
+	CHECK(atomic_load(&watch_seen[0]) >= NODES && atomic_load(&watch_seen[1]) >= NODES);
 	CHECK(commit_n(leader, 1, 25, &last) == 0);
 	CHECK(wait_applied(last, 15000) == 0);
 
@@ -724,9 +769,22 @@ static int test_cluster(void)
 
 	/* Lose the leader: the other two elect a new one and keep committing. */
 	old = leader;
+	watch_start();
 	rr_server_destroy(srv[old]);
 	srv[old] = NULL;
 	CHECK(wait_leader(&leader) == 0 && leader != old);
+
+	/* Both survivors name the new leader; the one that started the election dropped the old. */
+	uint64_t end = now_ms() + 15000u;
+
+	while (now_ms() < end && atomic_load(&watch_seen[1]) < NODES - 1) {
+		CHECK(tick_all() == 0);
+		sleep_ms(1);
+	}
+
+	watch_stop();
+	CHECK(atomic_load(&watch_seen[1]) >= NODES - 1);
+	CHECK(atomic_load(&watch_seen[2]) >= 1);
 	CHECK(commit_n(leader, 100, 10, &last) == 0);
 	CHECK(wait_applied(last, 15000) == 0);
 
@@ -2219,8 +2277,10 @@ static int test_lease_self_fence(void)
 	CHECK(rr_server_lease_fenced(srv[f1]) == 0);
 
 	/* Only this node runs: the leader and the other follower say nothing. */
+	watch_start();
 	CHECK(tick_one(f1, 600) == 0);
 	CHECK(rr_server_lease_fenced(srv[f1]) == 1);
+	CHECK(atomic_load(&watch_seen[3]) == 1);
 
 	/* The group runs again and the node hears the leader: it is free to deliver. */
 	uint64_t end = now_ms() + 15000u;
@@ -2231,6 +2291,8 @@ static int test_lease_self_fence(void)
 	}
 
 	CHECK(rr_server_lease_fenced(srv[f1]) == 0);
+	watch_stop();
+	CHECK(atomic_load(&watch_seen[4]) >= 1);
 	limit_owner_ms = 0;
 	return 0;
 }

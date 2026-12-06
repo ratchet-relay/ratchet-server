@@ -249,6 +249,14 @@ rr_status_t rr_server_tick(rr_server_t *srv)
 	}
 
 	if (st == RR_OK) {
+		for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+			rr_srvleader_watch(g);
+		}
+
+		rr_srvleader_watch(&srv->cluster);
+	}
+
+	if (st == RR_OK) {
 		st = rr_server_acl_save(srv);
 	}
 

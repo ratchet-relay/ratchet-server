@@ -179,7 +179,9 @@ typedef struct rr_server_group {
 	rr_standby_list_t
 	    *lease_released;      /* leader: owners that sent a release, until the lease moves */
 	bool lease_fenced;        /* owner timeout: this node delivers for no subscription */
+	int32_t leader_seen;      /* the leader at the last tick, 0 for none */
 	uint64_t leader_heard_us; /* last message from the leader, 0 until the first tick */
+	uint64_t term_seen;       /* the term at the last tick */
 	uint64_t feed_epoch;      /* visible epoch at the last wake of the client threads */
 	uint64_t sub_lease_epoch; /* lease epoch at the last reconcile of the subscriptions */
 	bool sub_reconcile;       /* a subscription was added since the last reconcile */
@@ -373,6 +375,9 @@ rr_server_group_t *rr_server_group_find(struct rr_server *srv, uint32_t id);
 
 /* The data group of an id, or NULL. */
 rr_server_group_t *rr_server_group_find_data(struct rr_server *srv, uint32_t id);
+
+/* The name of a group id, the cluster group included, or "" for an unknown id. */
+const char *rr_server_group_name(const struct rr_server *srv, uint32_t id);
 
 /*
  * Open the log and the saved state, and create the apply step at the checkpoint. It applies
@@ -625,6 +630,9 @@ void rr_srvheard_note(struct rr_server *srv, int32_t from);
  * that time. A fenced node delivers nothing and stops refreshing its consumers.
  */
 void rr_srvlease_fence_check(rr_server_group_t *g);
+
+/* Raft thread, each tick after consensus ticked: logs a new leader, a lost one and a new term. */
+void rr_srvleader_watch(rr_server_group_t *g);
 
 /* Make the lease lists and the buffer. Call before the network starts. */
 rr_status_t rr_srvlease_init(rr_server_group_t *g);
