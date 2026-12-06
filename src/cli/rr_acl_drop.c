@@ -14,7 +14,8 @@ static void usage(FILE *to)
 {
 	fputs("Usage: rr_acl drop-principal [options] PRINCIPAL\n\n"
 	      "Remove every rule of a principal in one change. PRINCIPAL is the exact pattern of the\n"
-	      "rules, as 'rr_acl' shows it. Needs admin on '*'.\n\n"
+	      "rules, as 'rr_acl' shows it. Needs admin on '*', or admin on topic patterns that\n"
+	      "cover every rule of the principal.\n\n"
 	      "It refuses to remove the last rule that gives full admin (admin on '*'). Then only the\n"
 	      "[security] admin_principal of the servers can administer.\n\n"
 	      "Options:\n"

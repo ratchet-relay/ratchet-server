@@ -9,7 +9,8 @@ static void usage(FILE *to)
 {
 	fputs("Usage: rr_acl create-principal [options] --grant TOPIC:ACTIONS PRINCIPAL\n\n"
 	      "Give a principal access to topics. PRINCIPAL is a SPIFFE ID or a prefix that ends in '*'.\n"
-	      "Needs admin on '*'. Safe to run again: rules that exist are left as they are.\n\n"
+	      "Needs admin on '*', or admin on a topic pattern that covers each TOPIC.\n"
+	      "Safe to run again: rules that exist are left as they are.\n\n"
 	      "Options:\n"
 	      "  --grant TOPIC:ACTIONS   a topic name or a prefix that ends in '*', and publish,\n"
 	      "                          consume, admin or all, comma separated; repeat for more\n"

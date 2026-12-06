@@ -256,6 +256,38 @@ static int test_drop(void)
 	return 0;
 }
 
+/* A topic admin uses the same commands inside its scope; the server refuses the rest. */
+static int test_scoped(void)
+{
+	CHECK(wait_leader() == 0);
+
+	int leader = tc_cluster_leader();
+	uint16_t port = tc_ports[leader];
+
+	CHECK(run("admin", port, "create-principal --grant 'orders.*:admin' '" TC_USER "'") == 0);
+	CHECK(tc_acl_version(leader) == 1);
+	CHECK(run("user", port, "create-principal --grant orders.eu:publish '" SVC_A "'") == 0);
+	CHECK(tc_acl_version(leader) == 2 && allowed(leader, SVC_A, "orders.eu", PUB));
+	CHECK(run("user", port,
+	          "alter-principal --grant orders.us:consume --revoke orders.eu:publish '" SVC_A
+	          "'") == 0);
+	CHECK(tc_acl_version(leader) == 3 && allowed(leader, SVC_A, "orders.us", CON));
+	CHECK(!allowed(leader, SVC_A, "orders.eu", PUB));
+	CHECK(run("user", port, "create-principal --grant '*:publish' '" OPS "'") == 1);
+	CHECK(tc_acl_version(leader) == 3);
+	CHECK(run("user", port, "drop-principal '" SVC_A "'") == 0);
+	CHECK(tc_acl_version(leader) == 4 && !allowed(leader, SVC_A, "orders.us", CON));
+
+	/* A principal with a rule outside the scope is not dropped. */
+	CHECK(run("admin", port,
+	          "create-principal --grant payments:publish --grant orders.eu:publish '" OPS
+	          "'") == 0);
+	CHECK(tc_acl_version(leader) == 5);
+	CHECK(run("user", port, "drop-principal '" OPS "'") == 1);
+	CHECK(tc_acl_version(leader) == 5 && allowed(leader, OPS, "payments", PUB));
+	return 0;
+}
+
 int main(void)
 {
 	int rc;
@@ -281,6 +313,20 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_drop();
+	}
+
+	tc_stop();
+
+	if (rc == 0) {
+		rc = tc_setup(ROOT);
+	}
+
+	if (rc == 0) {
+		rc = tc_start();
+	}
+
+	if (rc == 0) {
+		rc = test_scoped();
 	}
 
 	tc_stop();

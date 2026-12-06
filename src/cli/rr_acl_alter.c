@@ -17,7 +17,8 @@ static void usage(FILE *to)
 {
 	fputs("Usage: rr_acl alter-principal [options] PRINCIPAL\n\n"
 	      "Add and take away rules of a principal in one change: all of it happens or none of it.\n"
-	      "Needs admin on '*'. Shows the rules of the principal before and after.\n\n"
+	      "Needs admin on '*', or admin on a topic pattern that covers each TOPIC.\n"
+	      "Shows the rules of the principal before and after.\n\n"
 	      "Options (at least one --grant or --revoke):\n"
 	      "  --grant TOPIC:ACTIONS   add actions on a topic name or a prefix that ends in '*';\n"
 	      "                          actions are publish, consume, admin, monitor or all (all has no\n"

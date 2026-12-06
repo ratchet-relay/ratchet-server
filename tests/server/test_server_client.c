@@ -744,6 +744,168 @@ static int test_acl_batch(void)
 	return 0;
 }
 
+/* The table has the rule: a list filtered by its principal finds it. */
+static bool has_rule(rrt_client_t *admin, uint32_t rid, uint8_t actions, const char *principal,
+                     const char *topic)
+{
+	for (uint32_t i = 0; i < 16; i++) {
+		rr_net_acl_rule_t rule;
+		reply_t r;
+
+		if (acl_list_for(admin, rid, i, principal, &r) != 0 || r.type != RR_NET_FRAME_ACL_RULE ||
+		    rr_net_acl_rule_decode(r.body, r.len, &rule) != RR_OK || rule.actions == 0) {
+			return false;
+		}
+
+		if (rule.actions == actions && strcmp(rule.topic, topic) == 0) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/* A topic admin changes the rules of the patterns that its admin patterns cover, and no others. */
+static int test_acl_scoped(void)
+{
+	static rr_net_acl_change_t m;
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	const char *peer = "spiffe://rr.test/peer";
+	const char *team = "spiffe://rr.test/team";
+
+	clean_nodes();
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+
+	/* Without an admin rule nothing is in scope. */
+	CHECK(acl_change(&user, RR_NET_ACL_OP_ADD, 1, 0, RR_NET_ACL_PUBLISH, OTHER, "orders.eu", &r) ==
+	      0);
+	CHECK(is_error(&r, 1, RR_NET_ERR_DENIED));
+
+	batch_init(&m, 2, 0);
+	batch_row(&m, RR_NET_ACL_OP_ADD, RR_NET_ACL_ADMIN, USER, "orders.*");
+	batch_row(&m, RR_NET_ACL_OP_ADD, RR_NET_ACL_ADMIN, peer, "orders.*");
+	batch_row(&m, RR_NET_ACL_OP_ADD, RR_NET_ACL_PUBLISH, OTHER, "payments");
+	batch_row(&m, RR_NET_ACL_OP_ADD, RR_NET_ACL_PUBLISH, team, "orders.eu");
+	CHECK(acl_send_batch(&admin, &m, &r) == 0 && is_acl_ok(&r, 2, 1));
+
+	/* In scope: any action on a covered pattern, admin on a narrower one included. */
+	batch_init(&m, 3, 1);
+	batch_row(&m, RR_NET_ACL_OP_ADD, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, OTHER, "orders.eu");
+	batch_row(&m, RR_NET_ACL_OP_ADD, RR_NET_ACL_ADMIN, team, "orders.eu.*");
+	CHECK(acl_send_batch(&user, &m, &r) == 0 && is_acl_ok(&r, 3, 2));
+	CHECK(has_rule(&admin, 4, RR_NET_ACL_ADMIN, team, "orders.eu.*"));
+
+	/* One row out of scope refuses the batch: nothing of it applies. */
+	batch_init(&m, 5, 2);
+	batch_row(&m, RR_NET_ACL_OP_ADD, RR_NET_ACL_CONSUME, OTHER, "orders.us");
+	batch_row(&m, RR_NET_ACL_OP_REMOVE, RR_NET_ACL_PUBLISH, OTHER, "payments");
+	CHECK(acl_send_batch(&user, &m, &r) == 0 && is_error(&r, 5, RR_NET_ERR_DENIED));
+	CHECK(!has_rule(&admin, 6, RR_NET_ACL_CONSUME, OTHER, "orders.us"));
+	CHECK(has_rule(&admin, 7, RR_NET_ACL_PUBLISH, OTHER, "payments"));
+
+	/* Never "*", never a pattern wider than its own. */
+	CHECK(acl_change(&user, RR_NET_ACL_OP_ADD, 8, 2, RR_NET_ACL_PUBLISH, OTHER, "*", &r) == 0);
+	CHECK(is_error(&r, 8, RR_NET_ERR_DENIED));
+	CHECK(acl_change(&user, RR_NET_ACL_OP_ADD, 9, 2, RR_NET_ACL_ADMIN, OTHER, "orders*", &r) == 0);
+	CHECK(is_error(&r, 9, RR_NET_ERR_DENIED));
+
+	/* An out-of-scope row that would change nothing is refused too. */
+	CHECK(acl_change(&user, RR_NET_ACL_OP_ADD, 10, 2, RR_NET_ACL_PUBLISH, OTHER, "payments", &r) ==
+	      0);
+	CHECK(is_error(&r, 10, RR_NET_ERR_DENIED));
+
+	/* monitor means something only on "*": a topic admin cannot grant it, but can clean it up. */
+	CHECK(acl_change(&user, RR_NET_ACL_OP_ADD, 11, 2, RR_NET_ACL_MONITOR, OTHER, "orders.eu", &r) ==
+	      0);
+	CHECK(is_error(&r, 11, RR_NET_ERR_BAD_REQUEST));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 12, 2, RR_NET_ACL_MONITOR, OTHER, "orders.ca",
+	                 &r) == 0);
+	CHECK(is_acl_ok(&r, 12, 3));
+	CHECK(acl_change(&user, RR_NET_ACL_OP_REMOVE, 13, 3, RR_NET_ACL_MONITOR, OTHER, "orders.ca",
+	                 &r) == 0);
+	CHECK(is_acl_ok(&r, 13, 4));
+
+	/* A stale version is refused as for a full admin. */
+	CHECK(acl_change(&user, RR_NET_ACL_OP_ADD, 14, 3, RR_NET_ACL_CONSUME, OTHER, "orders.us", &r) ==
+	      0);
+	CHECK(is_error(&r, 14, RR_NET_ERR_ACL_VERSION));
+
+	/* A peer with admin on the same pattern can be removed. */
+	CHECK(acl_change(&user, RR_NET_ACL_OP_REMOVE, 15, 4, RR_NET_ACL_ADMIN, peer, "orders.*", &r) ==
+	      0);
+	CHECK(is_acl_ok(&r, 15, 5));
+
+	/* Remove a principal: allowed only when every rule of it is in scope. */
+	batch_init(&m, 16, 5);
+	batch_row(&m, RR_NET_ACL_OP_REMOVE_PRINCIPAL, 0, OTHER, "");
+	CHECK(acl_send_batch(&user, &m, &r) == 0 && is_error(&r, 16, RR_NET_ERR_DENIED));
+	batch_init(&m, 17, 5);
+	batch_row(&m, RR_NET_ACL_OP_REMOVE_PRINCIPAL, 0, team, "");
+	CHECK(acl_send_batch(&user, &m, &r) == 0 && is_acl_ok(&r, 17, 6));
+	CHECK(!has_rule(&admin, 18, RR_NET_ACL_ADMIN, team, "orders.eu.*"));
+
+	/* Its own last admin rule may go; then nothing is in scope. */
+	CHECK(acl_change(&user, RR_NET_ACL_OP_REMOVE, 19, 6, RR_NET_ACL_ADMIN, USER, "orders.*", &r) ==
+	      0);
+	CHECK(is_acl_ok(&r, 19, 7));
+	CHECK(acl_change(&user, RR_NET_ACL_OP_ADD, 20, 7, RR_NET_ACL_PUBLISH, OTHER, "orders.eu", &r) ==
+	      0);
+	CHECK(is_error(&r, 20, RR_NET_ERR_DENIED));
+
+	/* A scope taken away by a full admin is gone at once. */
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 21, 7, RR_NET_ACL_ADMIN, USER, "orders.*", &r) ==
+	      0);
+	CHECK(is_acl_ok(&r, 21, 8));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_REMOVE, 22, 8, RR_NET_ACL_ADMIN, USER, "orders.*", &r) ==
+	      0);
+	CHECK(is_acl_ok(&r, 22, 9));
+	CHECK(acl_change(&user, RR_NET_ACL_OP_ADD, 23, 9, RR_NET_ACL_CONSUME, OTHER, "orders.eu", &r) ==
+	      0);
+	CHECK(is_error(&r, 23, RR_NET_ERR_DENIED));
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+
+	/* A follower with an old table sends the topic admin to the leader, not a DENIED. */
+	clean_nodes();
+	CHECK(start_nodes(NODES, ADMIN) == 0);
+
+	int lead = -1;
+
+	for (int t = 0; t < 600 && lead < 0; t++) {
+		for (int k = 0; k < NODES; k++) {
+			lead = lead < 0 && rr_server_cluster_is_leader(srv[k]) ? k : lead;
+		}
+
+		if (lead < 0) {
+			sleep_ms(50);
+		}
+	}
+
+	CHECK(lead >= 0);
+
+	int behind = (lead + 1) % NODES;
+
+	rr_server_test_cut_group(srv[behind], 0, true);
+	CHECK(connect_as(&admin, ports[lead], "admin") == 0);
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 30, 0, RR_NET_ACL_ADMIN, USER, "orders.*", &r) ==
+	      0);
+	CHECK(is_acl_ok(&r, 30, 1));
+	rrt_client_close(&admin);
+	CHECK(connect_as(&user, ports[behind], "user") == 0);
+	CHECK(acl_change(&user, RR_NET_ACL_OP_ADD, 31, 1, RR_NET_ACL_PUBLISH, OTHER, "orders.eu", &r) ==
+	      0);
+	CHECK(r.type == RR_NET_FRAME_REDIRECT || is_error(&r, 31, RR_NET_ERR_NO_LEADER));
+	rrt_client_close(&user);
+	rr_server_test_cut_group(srv[behind], 0, false);
+	stop_nodes(NODES);
+	return 0;
+}
+
 static int test_acl_admin(void)
 {
 	rrt_client_t admin;
@@ -7056,6 +7218,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_acl_batch();
+	}
+
+	if (rc == 0) {
+		rc = test_acl_scoped();
 	}
 
 	if (rc == 0) {

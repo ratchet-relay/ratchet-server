@@ -371,6 +371,52 @@ static void check_pending(struct rr_server *srv)
 }
 
 /* Raft thread. An ACL batch: admin on "*" is needed. Waits in cl_pending like a create. */
+/*
+ * Raft thread. A caller without full admin changes only rules in the scope of its admin rules, as
+ * the leader's table has them. False with the reply set when the change may not go ahead.
+ */
+static bool acl_change_scoped(struct rr_server *srv, client_req_t *req,
+                              const rr_net_acl_change_t *m)
+{
+	uint32_t row = 0;
+
+	if (!rr_consensus_is_leader(srv->cluster.consensus)) {
+		rr_srvcl_redirect_group(&srv->cluster, m->request_id, req->reply);
+		return false;
+	}
+
+	rr_status_t st = rr_srvacl_change_in_scope(srv, req->principal, &m->change, &row);
+	const rr_acl_rule_t *rule = &m->change.rows[row].rule;
+
+	if (st == RR_ERR_DENIED) {
+		RR_LOG_WARN("a client was denied an ACL change: row %u (%s) is outside the topic patterns "
+		            "it has admin on",
+		            (unsigned) row + 1u, rule->topic[0] != '\0' ? rule->topic : "remove principal");
+		rr_srvcl_set_error(req->reply, m->request_id, RR_NET_ERR_DENIED);
+		return false;
+	}
+
+	if (st == RR_ERR_INVALID) {
+		RR_LOG_WARN("an ACL change was refused: row %u (%s) grants monitor, which only a full "
+		            "admin grants, on \"*\"",
+		            (unsigned) row + 1u, rule->topic);
+		rr_srvcl_set_error(req->reply, m->request_id, RR_NET_ERR_BAD_REQUEST);
+		return false;
+	}
+
+	if (st != RR_OK) {
+		rr_srvcl_set_error(req->reply, m->request_id, RR_NET_ERR_BUSY);
+		return false;
+	}
+
+	if (rr_srvacl_drops_own_admin(srv, req->principal, &m->change)) {
+		RR_LOG_WARN("an ACL change removes every rule that gives its caller admin: only a full "
+		            "admin can give it back");
+	}
+
+	return true;
+}
+
 static void handle_acl_change(struct rr_server *srv, client_req_t *req)
 {
 	rr_net_acl_change_t m;
@@ -387,9 +433,8 @@ static void handle_acl_change(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	if (!rr_server_authorize(srv, req->principal, "*", RR_ACL_ADMIN)) {
-		RR_LOG_WARN("a client was denied an ACL change: no ACL rule gives it full admin");
-		rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_DENIED);
+	if (!rr_server_authorize(srv, req->principal, "*", RR_ACL_ADMIN) &&
+	    !acl_change_scoped(srv, req, &m)) {
 		rr_srvcl_complete(srv, req);
 		return;
 	}
@@ -791,64 +836,15 @@ static void answer_ext(struct rr_server *srv, client_req_t *req)
 	}
 }
 
-/* Raft thread. Read one rule of the applied table, filtered by principal when one is given. */
-/*
- * The topic patterns that rules of the table give the principal admin on: its read scope. Only
- * table rules count, never admin_principal. *scope is NULL when there is none; rr_free it.
- */
-static rr_status_t admin_scope(const rr_acl_table_t *t, const char *principal, const char ***scope,
-                               size_t *count)
-{
-	size_t n = 0;
-
-	*scope = NULL;
-	*count = 0;
-
-	for (size_t i = 0; i < rr_acl_table_count(t); i++) {
-		const rr_acl_rule_t *r = rr_acl_table_rule(t, i);
-
-		n += (r->actions & RR_ACL_ADMIN) != 0 && rr_acl_pattern_match(r->principal, principal) ? 1u
-		                                                                                       : 0u;
-	}
-
-	if (n == 0) {
-		return RR_OK;
-	}
-
-	*scope = rr_alloc(RR_MEM_MISC, n * sizeof(**scope));
-
-	if (*scope == NULL) {
-		return RR_ERR_NOMEM;
-	}
-
-	for (size_t i = 0; i < rr_acl_table_count(t); i++) {
-		const rr_acl_rule_t *r = rr_acl_table_rule(t, i);
-
-		if ((r->actions & RR_ACL_ADMIN) != 0 && rr_acl_pattern_match(r->principal, principal)) {
-			(*scope)[(*count)++] = r->topic;
-		}
-	}
-
-	return RR_OK;
-}
-
 /* A caller without full admin sees the rules that apply to it and the rules in its scope. */
 static bool acl_visible(const rr_acl_rule_t *r, const char *principal, const char **scope,
                         size_t count)
 {
-	if (rr_acl_pattern_match(r->principal, principal)) {
-		return true;
-	}
-
-	for (size_t i = 0; i < count; i++) {
-		if (rr_acl_pattern_covers(scope[i], r->topic)) {
-			return true;
-		}
-	}
-
-	return false;
+	return rr_acl_pattern_match(r->principal, principal) ||
+	       rr_srvacl_in_scope(scope, count, r->topic);
 }
 
+/* Raft thread. Read one rule of the applied table, filtered by principal when one is given. */
 static void handle_acl_list(struct rr_server *srv, client_req_t *req)
 {
 	rr_net_acl_list_t m;
@@ -867,7 +863,7 @@ static void handle_acl_list(struct rr_server *srv, client_req_t *req)
 	const rr_acl_table_t *t = rr_apply_acl(srv->cluster.replay.apply);
 	bool all = rr_server_authorize(srv, req->principal, "*", RR_ACL_ADMIN) != 0;
 
-	if (!all && admin_scope(t, req->principal, &scope, &scope_count) != RR_OK) {
+	if (!all && rr_srvacl_admin_scope(t, req->principal, &scope, &scope_count) != RR_OK) {
 		RR_LOG_WARN("an ACL read failed: no memory for the admin scope of the caller");
 		rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_BUSY);
 		rr_srvcl_complete(srv, req);

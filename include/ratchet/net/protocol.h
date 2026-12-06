@@ -82,7 +82,11 @@
  *   ACL_CHANGE:      request id (4), expected ACL version (8), row count (2, 1 to 64), reserved
  *                    (2), then each row: operation (1: 1 add, 2 remove, 3 remove principal),
  *                    actions (1), principal length (2), topic length (2), principal, topic. A
- *                    remove principal row has actions 0 and no topic.
+ *                    remove principal row has actions 0 and no topic. A caller without admin on
+ *                    "*" may change only rules whose topic pattern is covered by a topic pattern
+ *                    it has admin on (table rules only, as for ACL_LIST); a remove principal row
+ *                    needs every rule of that principal covered; else the batch is DENIED. An add
+ *                    row with monitor from such a caller is BAD_REQUEST. It goes to the leader.
  *   ACL_OK:          request id (4), ACL version (8), log index (8)
  *   ACL_LIST:        request id (4), rule index (4), principal length (2), reserved (2), principal.
  *                    A principal length of 0 lists every rule, else only the rules whose principal

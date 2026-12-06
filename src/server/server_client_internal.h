@@ -7,8 +7,10 @@
 
 #include "ratchet/abi/rr_ext_hooks.h"
 #include "ratchet/core/topic_name.h"
+#include "ratchet/format/acl.h"
 #include "ratchet/net/client.h"
 #include "ratchet/server/server.h"
+#include "ratchet/txn/acl.h"
 #include "server_state_internal.h"
 
 /*
@@ -249,6 +251,29 @@ void rr_srvtxn_reply_error(struct rr_server *srv, client_req_t *req, uint32_t re
  */
 uint16_t rr_srvcl_topic_access(struct rr_server *srv, const char *principal, const char *topic,
                                uint8_t action, uint32_t *topic_id, rr_server_group_t **group);
+
+/*
+ * The topic patterns that rules of the table give the principal admin on: its scope. Only table
+ * rules count, never admin_principal. *scope is NULL when there is none; rr_free it.
+ */
+rr_status_t rr_srvacl_admin_scope(const rr_acl_table_t *t, const char *principal,
+                                  const char ***scope, size_t *count);
+
+/* True when a pattern of the scope covers the topic pattern. */
+bool rr_srvacl_in_scope(const char *const *scope, size_t count, const char *topic);
+
+/*
+ * Raft thread, for a caller without admin on "*". RR_OK when every row of the change is in the
+ * caller's scope. RR_ERR_DENIED when row *row is not: an ADD or REMOVE row whose topic pattern no
+ * scope pattern covers, or a REMOVE_PRINCIPAL row for a principal with a rule outside the scope.
+ * RR_ERR_INVALID when ADD row *row grants monitor, which means something only on "*".
+ */
+rr_status_t rr_srvacl_change_in_scope(const struct rr_server *srv, const char *principal,
+                                      const rr_acl_change_t *c, uint32_t *row);
+
+/* True when the change removes every table rule that gives the principal admin and adds none. */
+bool rr_srvacl_drops_own_admin(const struct rr_server *srv, const char *principal,
+                               const rr_acl_change_t *c);
 
 /* Raft thread: COMMIT (commit true) or ROLLBACK of a prepared transaction by id. */
 void rr_srvdecide_handle(struct rr_server *srv, client_req_t *req, bool commit,

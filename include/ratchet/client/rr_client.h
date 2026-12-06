@@ -712,8 +712,12 @@ void rrc_acl_free(rrc_acl_rule_t *rules);
  * Change the ACL rules with a batch of 1 to RRC_ACL_BATCH_MAX rows. The rows apply in order and all
  * or none take effect. expected_version is the version from rrc_acl_list: the server refuses with
  * RRC_SRV_ACL_VERSION when the table has changed since. A missing rule in a REMOVE row fails the
- * batch with RRC_SRV_NOT_FOUND. Needs admin on "*". out may be NULL. Each node applies the change a
- * moment apart: right after a grant, a publish can still be RRC_SRV_DENIED.
+ * batch with RRC_SRV_NOT_FOUND. With admin on "*" any rule may change. Without it, every row needs
+ * a topic pattern covered by a topic pattern the caller has admin on (as rrc_acl_list explains),
+ * and a REMOVE_PRINCIPAL row needs every rule of that principal covered: else RRC_SRV_DENIED for
+ * the whole batch. Such a caller cannot grant monitor (RRC_SRV_BAD_REQUEST). out may be NULL. Each
+ * node applies the change a moment apart: right after a grant, a publish can still be
+ * RRC_SRV_DENIED.
  */
 rrc_status_t rrc_acl_change(rrc_conn_t *conn, uint64_t expected_version, const rrc_acl_row_t *rows,
                             size_t count, rrc_acl_changed_t *out);

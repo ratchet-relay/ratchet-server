@@ -20,6 +20,151 @@ static rr_status_t fill_payload(void *ctx, uint8_t *out, size_t len)
 	return st == RR_OK && written != len ? RR_ERR_INVALID : st;
 }
 
+rr_status_t rr_srvacl_admin_scope(const rr_acl_table_t *t, const char *principal,
+                                  const char ***scope, size_t *count)
+{
+	size_t n = 0;
+
+	*scope = NULL;
+	*count = 0;
+
+	for (size_t i = 0; i < rr_acl_table_count(t); i++) {
+		const rr_acl_rule_t *r = rr_acl_table_rule(t, i);
+
+		n += (r->actions & RR_ACL_ADMIN) != 0 && rr_acl_pattern_match(r->principal, principal) ? 1u
+		                                                                                       : 0u;
+	}
+
+	if (n == 0) {
+		return RR_OK;
+	}
+
+	*scope = rr_alloc(RR_MEM_MISC, n * sizeof(**scope));
+
+	if (*scope == NULL) {
+		return RR_ERR_NOMEM;
+	}
+
+	for (size_t i = 0; i < rr_acl_table_count(t); i++) {
+		const rr_acl_rule_t *r = rr_acl_table_rule(t, i);
+
+		if ((r->actions & RR_ACL_ADMIN) != 0 && rr_acl_pattern_match(r->principal, principal)) {
+			(*scope)[(*count)++] = r->topic;
+		}
+	}
+
+	return RR_OK;
+}
+
+bool rr_srvacl_in_scope(const char *const *scope, size_t count, const char *topic)
+{
+	for (size_t i = 0; i < count; i++) {
+		if (rr_acl_pattern_covers(scope[i], topic)) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/* Every table rule of exactly this principal is in the scope. */
+static bool principal_in_scope(const rr_acl_table_t *t, const char *const *scope, size_t count,
+                               const char *principal)
+{
+	for (size_t i = 0; i < rr_acl_table_count(t); i++) {
+		const rr_acl_rule_t *r = rr_acl_table_rule(t, i);
+
+		if (strcmp(r->principal, principal) == 0 && !rr_srvacl_in_scope(scope, count, r->topic)) {
+			return false;
+		}
+	}
+
+	return true;
+}
+
+static bool row_in_scope(const rr_acl_table_t *t, const char *const *scope, size_t count,
+                         const rr_acl_row_t *row)
+{
+	if (row->op == RR_ACL_OP_REMOVE_PRINCIPAL) {
+		return principal_in_scope(t, scope, count, row->rule.principal);
+	}
+
+	return rr_srvacl_in_scope(scope, count, row->rule.topic);
+}
+
+rr_status_t rr_srvacl_change_in_scope(const struct rr_server *srv, const char *principal,
+                                      const rr_acl_change_t *c, uint32_t *row)
+{
+	const rr_acl_table_t *t = table(srv);
+	const char **scope = NULL;
+	size_t count = 0;
+	rr_status_t st = rr_srvacl_admin_scope(t, principal, &scope, &count);
+
+	for (uint32_t i = 0; st == RR_OK && i < c->count; i++) {
+		const rr_acl_row_t *r = &c->rows[i];
+
+		*row = i;
+
+		if (!row_in_scope(t, scope, count, r)) {
+			st = RR_ERR_DENIED;
+		} else if (r->op == RR_ACL_OP_ADD && (r->rule.actions & RR_ACL_MONITOR) != 0) {
+			st = RR_ERR_INVALID;
+		}
+	}
+
+	rr_free(scope);
+	return st;
+}
+
+/* A row of the change takes admin away from the rule. */
+static bool removes_admin(const rr_acl_change_t *c, const rr_acl_rule_t *rule)
+{
+	for (uint32_t i = 0; i < c->count; i++) {
+		const rr_acl_row_t *r = &c->rows[i];
+		bool same = strcmp(r->rule.principal, rule->principal) == 0;
+
+		if ((r->op == RR_ACL_OP_REMOVE_PRINCIPAL && same) ||
+		    (r->op == RR_ACL_OP_REMOVE && same && (r->rule.actions & RR_ACL_ADMIN) != 0 &&
+		     strcmp(r->rule.topic, rule->topic) == 0)) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+bool rr_srvacl_drops_own_admin(const struct rr_server *srv, const char *principal,
+                               const rr_acl_change_t *c)
+{
+	const rr_acl_table_t *t = table(srv);
+	bool had = false;
+
+	for (size_t i = 0; i < rr_acl_table_count(t); i++) {
+		const rr_acl_rule_t *r = rr_acl_table_rule(t, i);
+
+		if ((r->actions & RR_ACL_ADMIN) == 0 || !rr_acl_pattern_match(r->principal, principal)) {
+			continue;
+		}
+
+		if (!removes_admin(c, r)) {
+			return false;
+		}
+
+		had = true;
+	}
+
+	for (uint32_t i = 0; had && i < c->count; i++) {
+		const rr_acl_row_t *r = &c->rows[i];
+
+		if (r->op == RR_ACL_OP_ADD && (r->rule.actions & RR_ACL_ADMIN) != 0 &&
+		    rr_acl_pattern_match(r->rule.principal, principal)) {
+			return false;
+		}
+	}
+
+	return had;
+}
+
 rr_status_t rr_server_acl_change(rr_server_t *srv, const rr_acl_change_t *c, uint64_t *index)
 {
 	if (!rr_consensus_is_leader(srv->cluster.consensus)) {

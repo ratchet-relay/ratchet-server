@@ -36,6 +36,28 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-05 · (this commit) · Server behavior: `ACL_CHANGE` for topic admins
+
+- `ACL_CHANGE` no longer needs admin on `*`. A caller with admin on `*` is unchanged. Any other
+  caller may change rules in its scope: the topic patterns of the ACL table rules that give it
+  admin (never the bootstrap `admin_principal`). The cover rule is the one `ACL_LIST` uses: `P`
+  ending in `*` covers every pattern or name that starts with `P` without the `*`; any other `P`
+  covers only itself.
+- The batch stays all or nothing. Every `ADD` and `REMOVE` row needs a topic pattern in the
+  scope, and a remove-principal row needs every rule of that principal in the scope. Else the
+  whole batch is `DENIED`. So a topic admin never changes a rule on `*` and never grants admin on
+  a pattern wider than its own; it may remove a peer's rule on its own pattern, and its own last
+  admin rule.
+- An `ADD` row with `monitor` from a topic admin is `BAD_REQUEST`: the server checks `monitor`
+  only on `*`. Removing a `monitor` bit in scope is allowed.
+- A caller without admin on `*` that sends `ACL_CHANGE` to a node that does not lead the cluster
+  group gets `REDIRECT` (or `NO_LEADER`), and the leader decides. Before, that node answered
+  `DENIED` at once. The scope check runs before the check for a batch that changes nothing, so a
+  no-op batch out of scope is `DENIED`, not `ACL_OK`.
+- Impact: none for the wire. An SDK that documents `ACL_CHANGE` as full-admin only (the Java
+  SDK's `acls().change()`) updates its docs. A client that took `DENIED` from a follower as the
+  final answer now follows a redirect, as for any other request.
+
 ### 2026-12-05 · c1ddebc · Protocol, C API: the group of a topic in `TOPIC_INFO`
 
 - `TOPIC_INFO` gains the name of the topic's data group. The fixed part grows from 60 to 62
