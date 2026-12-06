@@ -27,8 +27,16 @@ jobs:
   tsan-order:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    container: debian:trixie-slim
+    # Writing vm.mmap_rnd_bits needs a privileged container.
+    container:
+      image: debian:trixie-slim
+      options: --privileged
     steps:
+      # The runner kernel uses 32 random mmap bits; GCC 14's TSan aborts with "unexpected memory
+      # mapping" above 28. The setting is the host's, so it lasts only for this runner.
+      - name: Limit address randomization for TSan
+        run: echo 28 > /proc/sys/vm/mmap_rnd_bits
+
       - name: Install packages
         run: |
           apt-get update
