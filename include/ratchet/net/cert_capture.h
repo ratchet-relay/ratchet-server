@@ -57,7 +57,10 @@ typedef struct rr_net_cert_capture {
 	bool warned; /* the leaf expires soon and this capture logged the WARN */
 } rr_net_cert_capture_t;
 
-/* RR_ERR_NOMEM when the allocation fails. */
+/*
+ * RR_ERR_NOMEM when the allocation fails, RR_ERR_CRYPTO when OpenSSL cannot make the SHA-256
+ * context the cache keeps for its thread.
+ */
 rr_status_t rr_net_cert_cache_create(rr_net_cert_cache_t **out);
 void rr_net_cert_cache_destroy(rr_net_cert_cache_t *c);
 

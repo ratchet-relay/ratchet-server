@@ -592,10 +592,68 @@ static int test_evict(void)
 	return 0;
 }
 
+/* The capture's fingerprint is the SHA-256 of the DER, below and above the 4 KiB stack buffer. */
+static int test_digest_paths(void)
+{
+	rrt_ca_t ca;
+	rr_net_cert_cache_t *cache = NULL;
+	chain_t small;
+	chain_t big;
+	rr_cert_row_t rows[RR_NET_CERT_CHAIN_MAX];
+	uint8_t want[RR_CERT_FP_BYTES];
+	char unit[61];
+
+	memset(&small, 0, sizeof(small));
+	memset(&big, 0, sizeof(big));
+	memset(unit, 'u', sizeof(unit) - 1);
+	unit[sizeof(unit) - 1] = '\0';
+	CHECK(rrt_ca_create(&ca, "Digest") == 0);
+	CHECK(rr_net_cert_cache_create(&cache) == RR_OK);
+
+	X509 *a = rrt_issue_x509(&ca, PRINCIPAL, -60, 90 * 86400);
+	X509 *b = rrt_issue_x509(&ca, PRINCIPAL, -60, 90 * 86400);
+	X509_NAME *name = X509_NAME_new();
+
+	CHECK(a != NULL && b != NULL && name != NULL);
+
+	for (int i = 0; i < 80; i++) {
+		CHECK(X509_NAME_add_entry_by_txt(name, "OU", MBSTRING_ASC, (const unsigned char *) unit, -1,
+		                                 -1, 0) == 1);
+	}
+
+	CHECK(X509_set_subject_name(b, name) == 1 && X509_sign(b, ca.key, EVP_sha256()) > 0);
+	X509_NAME_free(name);
+	CHECK(add(&small, a) == 0 && add(&small, ca.cert) == 0);
+	CHECK(add(&big, b) == 0 && add(&big, ca.cert) == 0);
+	CHECK(small.len[0] <= 4096 && big.len[0] > 4096);
+
+	int64_t now = next_day(&small, 0);
+	const chain_t *chains[2] = {&small, &big};
+
+	for (size_t i = 0; i < 2; i++) {
+		rr_net_cert_capture_t res;
+
+		CHECK(rr_net_cert_der_capture(cache, (const uint8_t *const *) chains[i]->der,
+		                              chains[i]->len, 2, PRINCIPAL, now, rec, &res) == RR_OK);
+		CHECK(rows_of(res.len, rows, RR_NET_CERT_CHAIN_MAX) == 1);
+		CHECK(sha256(chains[i], 0, want) == 0);
+		CHECK(memcmp(rows[0].fp, want, RR_CERT_FP_BYTES) == 0);
+	}
+
+	chain_free(&small);
+	chain_free(&big);
+	X509_free(a);
+	X509_free(b);
+	rr_net_cert_cache_destroy(cache);
+	rrt_ca_free(&ca);
+	return 0;
+}
+
 int main(void)
 {
 	if (test_times() != 0 || test_chain() != 0 || test_chain_max() != 0 || test_names() != 0 ||
-	    test_cache() != 0 || test_short_bound() != 0 || test_warn() != 0 || test_evict() != 0) {
+	    test_cache() != 0 || test_short_bound() != 0 || test_warn() != 0 || test_evict() != 0 ||
+	    test_digest_paths() != 0) {
 		return 1;
 	}
 

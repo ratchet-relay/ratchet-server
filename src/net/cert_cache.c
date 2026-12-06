@@ -13,6 +13,7 @@ struct rr_net_cert_cache {
 	uint8_t pending[RR_NET_CERT_CHAIN_MAX - 1u][RR_CERT_FP_BYTES];
 	size_t pending_count;
 	uint32_t pending_day;
+	rr_net_cert_digest_t digest;
 	rr_net_cert_entry_t entries[]; /* CACHE_ENTRIES */
 };
 
@@ -25,13 +26,27 @@ rr_status_t rr_net_cert_cache_create(rr_net_cert_cache_t **out)
 		return RR_ERR_NOMEM;
 	}
 
+	if (rr_net_cert_digest_init(&c->digest) != RR_OK) {
+		rr_free(c);
+		return RR_ERR_CRYPTO;
+	}
+
 	*out = c;
 	return RR_OK;
 }
 
 void rr_net_cert_cache_destroy(rr_net_cert_cache_t *c)
 {
+	if (c != NULL) {
+		rr_net_cert_digest_free(&c->digest);
+	}
+
 	rr_free(c);
+}
+
+rr_net_cert_digest_t *rr_net_cert_cache_digest(rr_net_cert_cache_t *c)
+{
+	return &c->digest;
 }
 
 /* A fingerprint is a SHA-256: its first bytes are spread evenly. */

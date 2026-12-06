@@ -1,6 +1,7 @@
 #ifndef RR_NET_CERT_INTERNAL_H
 #define RR_NET_CERT_INTERNAL_H
 
+#include <openssl/evp.h>
 #include <openssl/x509.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -25,11 +26,24 @@ typedef struct rr_net_cert_id {
 /* The validity of x as Unix seconds. RR_ERR_INVALID when a time does not parse. */
 rr_status_t rr_net_cert_times(const X509 *x, rr_net_cert_id_t *out);
 
-/* The SHA-256 fingerprint of x. RR_ERR_CRYPTO when OpenSSL fails. */
-rr_status_t rr_net_cert_fingerprint(const X509 *x, rr_net_cert_id_t *out);
+/* A SHA-256 fetched once and a context reused for every digest of one thread. */
+typedef struct rr_net_cert_digest {
+	EVP_MD *md;
+	EVP_MD_CTX *ctx;
+} rr_net_cert_digest_t;
+
+/* RR_ERR_CRYPTO when OpenSSL cannot make them. */
+rr_status_t rr_net_cert_digest_init(rr_net_cert_digest_t *d);
+void rr_net_cert_digest_free(rr_net_cert_digest_t *d);
+
+/*
+ * The SHA-256 fingerprint of x, with d when it is not NULL (no allocation for a DER of up to 4 KiB)
+ * or a one-off digest. RR_ERR_CRYPTO when OpenSSL fails.
+ */
+rr_status_t rr_net_cert_fingerprint(rr_net_cert_digest_t *d, const X509 *x, rr_net_cert_id_t *out);
 
 /* Both of the above. */
-rr_status_t rr_net_cert_id_read(const X509 *x, rr_net_cert_id_t *out);
+rr_status_t rr_net_cert_id_read(rr_net_cert_digest_t *d, const X509 *x, rr_net_cert_id_t *out);
 
 /* True when the certificate lives less than RR_NET_CERT_SHORT_SECONDS. */
 bool rr_net_cert_short_lived(const rr_net_cert_id_t *id);
@@ -60,6 +74,9 @@ rr_net_cert_entry_t *rr_net_cert_cache_find(rr_net_cert_cache_t *c, const uint8_
 
 /* The entry of fp, made when missing in place of the entry of its set sent longest ago. */
 rr_net_cert_entry_t *rr_net_cert_cache_take(rr_net_cert_cache_t *c, const uint8_t *fp);
+
+/* The digest context of the cache's thread. */
+rr_net_cert_digest_t *rr_net_cert_cache_digest(rr_net_cert_cache_t *c);
 
 /* Start a capture on day: forget the rows of the last one. */
 void rr_net_cert_cache_begin(rr_net_cert_cache_t *c, uint32_t day);

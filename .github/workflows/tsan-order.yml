@@ -1,0 +1,36 @@
+name: TSan memory order
+
+# Checks that the Linux TSan build reports memory-order bugs (tools/test_tsan_order.sh): the
+# canary race and the ring mutants. TSan on macOS reports none of them.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "tsan-order/**"
+
+permissions:
+  contents: read
+
+jobs:
+  tsan-order:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container: debian:trixie-slim
+    steps:
+      - name: Install packages
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build libssl-dev openssl ca-certificates git perl
+
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure CMake
+        env:
+          CFLAGS: -fsanitize=thread -g
+          LDFLAGS: -fsanitize=thread
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
+
+      - name: Check memory order
+        run: tools/test_tsan_order.sh "$PWD" "$PWD/build"

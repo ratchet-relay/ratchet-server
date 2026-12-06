@@ -23,3 +23,12 @@ if(RR_BENCH)
 	target_link_libraries(test_io_stats PRIVATE rr_platform)
 	add_test(NAME io_stats COMMAND test_io_stats)
 endif()
+
+# Linux only: TSan on macOS does not report this race (Apple clang 21, Homebrew LLVM).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_FLAGS MATCHES "-fsanitize=thread")
+	add_executable(test_tsan_canary test_tsan_canary.c)
+	target_link_libraries(test_tsan_canary PRIVATE rr_platform rr_core)
+	add_test(NAME tsan_canary COMMAND test_tsan_canary)
+	set_tests_properties(tsan_canary PROPERTIES PASS_REGULAR_EXPRESSION
+		"ThreadSanitizer: data race")
+endif()

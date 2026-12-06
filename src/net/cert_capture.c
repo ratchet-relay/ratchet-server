@@ -48,8 +48,66 @@ rr_status_t rr_net_cert_times(const X509 *x, rr_net_cert_id_t *out)
 	return st == RR_OK ? unix_seconds(X509_get0_notAfter(x), &out->not_after) : st;
 }
 
-rr_status_t rr_net_cert_fingerprint(const X509 *x, rr_net_cert_id_t *out)
+rr_status_t rr_net_cert_digest_init(rr_net_cert_digest_t *d)
 {
+	d->md = EVP_MD_fetch(NULL, "SHA256", NULL);
+	d->ctx = EVP_MD_CTX_new();
+
+	if (d->md == NULL || d->ctx == NULL) {
+		ERR_clear_error();
+		rr_net_cert_digest_free(d);
+		return RR_ERR_CRYPTO;
+	}
+
+	return RR_OK;
+}
+
+void rr_net_cert_digest_free(rr_net_cert_digest_t *d)
+{
+	EVP_MD_CTX_free(d->ctx);
+	EVP_MD_free(d->md);
+	d->ctx = NULL;
+	d->md = NULL;
+}
+
+/* A leaf DER above this takes the one-off digest, which allocates. */
+#define DER_STACK_BYTES 4096
+
+static rr_status_t reused_digest(rr_net_cert_digest_t *d, const X509 *x, uint8_t *fp, bool *done)
+{
+	unsigned char der[DER_STACK_BYTES];
+	unsigned char *p = der;
+	unsigned int n = 0;
+	int len = i2d_X509(x, NULL);
+
+	*done = len > 0 && len <= DER_STACK_BYTES;
+
+	if (!*done) {
+		return RR_OK;
+	}
+
+	if (i2d_X509(x, &p) != len || EVP_DigestInit_ex2(d->ctx, d->md, NULL) != 1 ||
+	    EVP_DigestUpdate(d->ctx, der, (size_t) len) != 1 ||
+	    EVP_DigestFinal_ex(d->ctx, fp, &n) != 1 || n != RR_CERT_FP_BYTES) {
+		ERR_clear_error();
+		return RR_ERR_CRYPTO;
+	}
+
+	return RR_OK;
+}
+
+rr_status_t rr_net_cert_fingerprint(rr_net_cert_digest_t *d, const X509 *x, rr_net_cert_id_t *out)
+{
+	bool done = false;
+
+	if (d != NULL) {
+		rr_status_t st = reused_digest(d, x, out->fp, &done);
+
+		if (st != RR_OK || done) {
+			return st;
+		}
+	}
+
 	unsigned int n = 0;
 
 	if (X509_digest(x, EVP_sha256(), out->fp, &n) != 1 || n != RR_CERT_FP_BYTES) {
@@ -60,11 +118,11 @@ rr_status_t rr_net_cert_fingerprint(const X509 *x, rr_net_cert_id_t *out)
 	return RR_OK;
 }
 
-rr_status_t rr_net_cert_id_read(const X509 *x, rr_net_cert_id_t *out)
+rr_status_t rr_net_cert_id_read(rr_net_cert_digest_t *d, const X509 *x, rr_net_cert_id_t *out)
 {
 	rr_status_t st = rr_net_cert_times(x, out);
 
-	return st == RR_OK ? rr_net_cert_fingerprint(x, out) : st;
+	return st == RR_OK ? rr_net_cert_fingerprint(d, x, out) : st;
 }
 
 bool rr_net_cert_short_lived(const rr_net_cert_id_t *id)
@@ -169,7 +227,7 @@ rr_status_t rr_net_cert_der_id(const uint8_t *der, size_t len, int64_t *not_befo
 	const unsigned char *p = der;
 	X509 *x = len <= LONG_MAX ? d2i_X509(NULL, &p, (long) len) : NULL;
 	rr_net_cert_id_t id;
-	rr_status_t st = x != NULL ? rr_net_cert_id_read(x, &id) : RR_ERR_INVALID;
+	rr_status_t st = x != NULL ? rr_net_cert_id_read(NULL, x, &id) : RR_ERR_INVALID;
 
 	ERR_clear_error();
 	X509_free(x);
@@ -226,7 +284,7 @@ rr_status_t rr_net_cert_der_record(const uint8_t *const *der, const size_t *der_
 	rr_status_t st = der_chain(der, der_len, count, &chain);
 
 	for (size_t i = 0; i < count && st == RR_OK; i++) {
-		st = rr_net_cert_id_read(sk_X509_value(chain, (int) i), &ids[i]);
+		st = rr_net_cert_id_read(NULL, sk_X509_value(chain, (int) i), &ids[i]);
 	}
 
 	if (st == RR_OK) {
@@ -281,7 +339,7 @@ static bool leaf_wanted(rr_net_cert_cache_t *c, rr_net_cert_id_t *leaf, const X5
                         const char *principal, int64_t now_s, uint32_t day,
                         rr_net_cert_capture_t *res, rr_status_t *st)
 {
-	*st = rr_net_cert_fingerprint(x, leaf);
+	*st = rr_net_cert_fingerprint(rr_net_cert_cache_digest(c), x, leaf);
 
 	if (*st != RR_OK) {
 		return false;
@@ -330,7 +388,8 @@ rr_status_t rr_net_cert_capture(rr_net_cert_cache_t *c, const STACK_OF(X509) * c
 	}
 
 	for (size_t i = 1; i < count && st == RR_OK; i++) {
-		st = rr_net_cert_id_read(sk_X509_value(chain, (int) i), &ids[i]);
+		st = rr_net_cert_id_read(rr_net_cert_cache_digest(c), sk_X509_value(chain, (int) i),
+		                         &ids[i]);
 	}
 
 	for (size_t i = 1; i + 1 < count && st == RR_OK; i++) {
