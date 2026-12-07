@@ -13,6 +13,10 @@ name: CI
 #
 # Linux is the supported platform. macOS is for local development only, so it never gates a merge
 # here: flake-hunt.yml builds it every night.
+#
+# A run whose changes are all documentation (*.md, docs/, LICENSE*) or under .github/ skips format,
+# tidy and the builds. They still report, as skipped or as passed with no steps, so the required
+# checks are met. If "changes" fails, everything runs. Manual runs always run everything.
 on:
   pull_request:
   merge_group:
@@ -31,8 +35,46 @@ env:
   LLVM_MAJOR: 23
 
 jobs:
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Look for changes outside documentation and .github
+        id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          if [ -z "$BASE" ]; then
+            echo "No base commit (manual run): run everything."
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git diff --name-only "$BASE"...HEAD > "$RUNNER_TEMP/files"
+          grep -vE '^(\.github|docs)/|\.md$|^LICENSE' "$RUNNER_TEMP/files" \
+            > "$RUNNER_TEMP/code" || true
+
+          if [ -s "$RUNNER_TEMP/code" ]; then
+            echo "Changes outside documentation and .github:"
+            cat "$RUNNER_TEMP/code"
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Only documentation and .github changed: the builds and tests are skipped."
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
+
   format:
     name: format
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -58,6 +100,8 @@ jobs:
 
   tidy:
     name: tidy
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     container:
@@ -103,8 +147,11 @@ jobs:
             exit 1
           fi
 
+  # A matrix job skipped as a whole reports under its unexpanded name, so each step skips instead.
   build:
     name: ${{ matrix.name }}
+    needs: changes
+    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     # --init reaps orphaned processes, as init does on a host; rr_ctl waits for rrd to be gone.
@@ -143,20 +190,22 @@ jobs:
       # The runner kernel uses 32 random mmap bits; GCC 14's TSan aborts with "unexpected memory
       # mapping" above 28. The setting is the host's, so it lasts only for this runner.
       - name: Limit address randomization for TSan
-        if: matrix.name == 'linux-gcc-tsan'
+        if: needs.changes.outputs.code != 'false' && matrix.name == 'linux-gcc-tsan'
         run: echo 28 > /proc/sys/vm/mmap_rnd_bits
 
       - name: Install packages (Linux)
-        if: runner.os == 'Linux'
+        if: needs.changes.outputs.code != 'false' && runner.os == 'Linux'
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
             build-essential clang cmake ninja-build libssl-dev openssl ca-certificates git perl
 
       - name: Checkout code
+        if: needs.changes.outputs.code != 'false'
         uses: actions/checkout@v4
 
       - name: Configure CMake
+        if: needs.changes.outputs.code != 'false'
         env:
           CC: ${{ matrix.cc }}
           CFLAGS: ${{ matrix.cflags }}
@@ -167,11 +216,12 @@ jobs:
 
       # Keep going past a failure so that one run shows every error.
       - name: Build
+        if: needs.changes.outputs.code != 'false'
         run: cmake --build build -- -k 0
 
       # A server never runs as root (rr_ctl refuses it), so the tests do not either.
       - name: Make a test user (Linux)
-        if: runner.os == 'Linux'
+        if: needs.changes.outputs.code != 'false' && runner.os == 'Linux'
         run: |
           useradd --create-home rrtest
           chown -R rrtest "$GITHUB_WORKSPACE"
@@ -179,6 +229,7 @@ jobs:
       # Pull requests skip the tests labeled "slow"; the merge queue and manual runs run them too.
       # RR_TEST_TIME_SCALE lengthens how long tests wait, for the slower sanitizer builds.
       - name: Run CTest
+        if: needs.changes.outputs.code != 'false'
         env:
           LABELS: ${{ github.event_name == 'pull_request' && '-LE slow|quarantine' || '-LE quarantine' }}
           SCALE: ${{ matrix.time_scale || 1 }}
@@ -192,7 +243,7 @@ jobs:
 
   report:
     name: report the failure on the pull request
-    needs: [format, tidy, build]
+    needs: [changes, format, tidy, build]
     if: >-
       ${{ always() && github.event_name == 'merge_group'
       && contains(needs.*.result, 'failure') }}
@@ -209,6 +260,7 @@ jobs:
           HEAD_REF: ${{ github.event.merge_group.head_ref }}
           HEAD_SHA: ${{ github.event.merge_group.head_sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          CHANGES: ${{ needs.changes.result }}
           FORMAT: ${{ needs.format.result }}
           TIDY: ${{ needs.tidy.result }}
           BUILD: ${{ needs.build.result }}
@@ -227,7 +279,7 @@ jobs:
             echo
             echo "Failed:"
 
-            for job in "format=$FORMAT" "tidy=$TIDY" "build=$BUILD"; do
+            for job in "changes=$CHANGES" "format=$FORMAT" "tidy=$TIDY" "build=$BUILD"; do
               if [ "${job#*=}" = failure ]; then
                 echo "- ${job%=*}"
               fi

@@ -16,7 +16,9 @@ Every push to a pull request builds on Linux (GCC, GCC with ASan and UBSan, GCC 
 runs the tests without the label `slow`, checks the formatting of every file and runs clang-tidy
 on the lines it changes. macOS is for local development only: it is built every night, not on a
 pull request. A new push cancels the run still in progress. When you merge,
-the merge queue runs the full test suite on the merged result before `main` moves.
+the merge queue runs the full test suite on the merged result before `main` moves. A change that
+touches only documentation (`*.md`, `docs/`, `LICENSE*`) or `.github/` skips the builds and
+tests: the checks still report and pass.
 
 ## Before you open a pull request
 
