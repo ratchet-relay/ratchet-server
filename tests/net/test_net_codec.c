@@ -1223,7 +1223,10 @@ static int test_topic_drop_frames(void)
 	b[6] = 1;
 	CHECK(rr_net_topic_drop_ok_decode(b, len, &ok2) == RR_ERR_CORRUPT);
 	b[6] = 0;
-	b[4] = 2;
+	b[4] = RR_NET_DROP_NOT_HOSTED;
+	CHECK(rr_net_topic_drop_ok_decode(b, len, &ok2) == RR_OK &&
+	      ok2.flags == RR_NET_DROP_NOT_HOSTED);
+	b[4] = (uint8_t) (RR_NET_DROP_NOT_HOSTED << 1);
 	CHECK(rr_net_topic_drop_ok_decode(b, len, &ok2) == RR_ERR_CORRUPT);
 	b[4] = 0;
 	b[RR_NET_TOPIC_DROP_OK_FIXED + 2] = '/';
@@ -1334,8 +1337,13 @@ static int test_topic_alter_frames(void)
 	b[76] = 1;
 	CHECK(rr_net_topic_alter_ok_decode(b, RR_NET_TOPIC_ALTER_OK_BYTES, &ok2) == RR_ERR_CORRUPT);
 	b[76] = 0;
-	b[4] = 2;
+	b[4] = RR_NET_ALTER_CONFIRM_REDUCTION;
 	CHECK(rr_net_topic_alter_ok_decode(b, RR_NET_TOPIC_ALTER_OK_BYTES, &ok2) == RR_ERR_CORRUPT);
+	b[4] = (uint8_t) (RR_NET_ALTER_NOT_HOSTED << 1);
+	CHECK(rr_net_topic_alter_ok_decode(b, RR_NET_TOPIC_ALTER_OK_BYTES, &ok2) == RR_ERR_CORRUPT);
+	b[4] = RR_NET_ALTER_DRY_RUN | RR_NET_ALTER_NOT_HOSTED;
+	CHECK(rr_net_topic_alter_ok_decode(b, RR_NET_TOPIC_ALTER_OK_BYTES, &ok2) == RR_OK);
+	CHECK(ok2.flags == (RR_NET_ALTER_DRY_RUN | RR_NET_ALTER_NOT_HOSTED));
 	b[4] = 1;
 	b[24] = 8;
 	CHECK(rr_net_topic_alter_ok_decode(b, RR_NET_TOPIC_ALTER_OK_BYTES, &ok2) == RR_ERR_CORRUPT);

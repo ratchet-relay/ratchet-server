@@ -284,6 +284,7 @@ rrc_status_t rrc_topic_drop(rrc_conn_t *c, const char *name, int dry_run,
 		out->log_index = ok.index;
 		out->group_bytes = ok.group_bytes;
 		memcpy(out->group, ok.group, sizeof(out->group));
+		out->not_hosted = (ok.flags & RR_NET_DROP_NOT_HOSTED) != 0;
 	}
 
 	return RRC_OK;
@@ -355,6 +356,7 @@ rrc_status_t rrc_topic_alter(rrc_conn_t *c, const char *name, const rrc_topic_ch
 		out->detach_bytes = ok.detach_bytes;
 		out->detach_messages = ok.detach_messages;
 		out->log_index = ok.index;
+		out->not_hosted = (ok.flags & RR_NET_ALTER_NOT_HOSTED) != 0;
 	}
 
 	return RRC_OK;

@@ -98,7 +98,8 @@ rr_status_t rr_net_topic_alter_ok_decode(const uint8_t *body, size_t len,
                                          rr_net_topic_alter_ok_t *out)
 {
 	if (len != RR_NET_TOPIC_ALTER_OK_BYTES || rr_get_le16(body + 6) != 0 ||
-	    rr_get_le32(body + 76) != 0 || (rr_get_le16(body + 4) & ~RR_NET_ALTER_DRY_RUN) != 0 ||
+	    rr_get_le32(body + 76) != 0 ||
+	    (rr_get_le16(body + 4) & ~(RR_NET_ALTER_DRY_RUN | RR_NET_ALTER_NOT_HOSTED)) != 0 ||
 	    (rr_get_le32(body + 24) & ~ALTER_MASK_ALL) != 0 ||
 	    (rr_get_le32(body + 28) & ~ALTER_MASK_ALL) != 0) {
 		return RR_ERR_CORRUPT;

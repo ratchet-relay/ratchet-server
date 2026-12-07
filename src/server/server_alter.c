@@ -138,11 +138,24 @@ rr_status_t rr_server_topic_alter_impact(rr_server_t *srv, const rr_server_alter
 
 	rr_status_t st = check(srv, spec, &alter, &def, out);
 
-	if (st != RR_OK || (out->reductions & RR_SERVER_ALTER_RETENTION) == 0) {
+	if (st != RR_OK) {
 		return st;
 	}
 
+	const rr_apply_t *cl = srv->cluster.replay.apply;
 	rr_server_group_t *g = rr_srvtopic_group(srv, alter.topic_id);
+	uint32_t group_id = 0;
+
+	if (g == NULL && rr_apply_topic_group(cl, alter.topic_id, &group_id) == RR_OK &&
+	    rr_srvmember_elsewhere(srv, group_id)) {
+		out->not_hosted = true;
+		return RR_OK;
+	}
+
+	if ((out->reductions & RR_SERVER_ALTER_RETENTION) == 0) {
+		return RR_OK;
+	}
+
 	const _Atomic uint64_t *first =
 	    g != NULL ? rr_apply_topic_first(g->replay.apply, alter.topic_id) : NULL;
 	rr_srvret_preview_t pv;

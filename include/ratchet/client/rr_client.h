@@ -253,6 +253,7 @@ typedef struct rrc_topic_drop_info {
 	uint64_t log_index;   /* the entry of a drop, 0 for a dry run */
 	char group[256];      /* the data group that goes with its last topic, "" when it stays */
 	uint64_t group_bytes; /* all files of that group on the node that answered */
+	int not_hosted;       /* that node does not run the group: the counts above are 0, not read */
 } rrc_topic_drop_info_t;
 
 /*
@@ -322,6 +323,7 @@ typedef struct rrc_topic_alter_info {
 	uint64_t detach_bytes;
 	uint64_t detach_messages;
 	uint64_t log_index;
+	int not_hosted; /* the node that answered does not run the group: detach_* are 0, not read */
 } rrc_topic_alter_info_t;
 
 /*

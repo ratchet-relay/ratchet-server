@@ -283,13 +283,15 @@ typedef struct rr_server_drop_impact {
 	uint32_t prepared_txns;
 	char group[RR_TOPIC_NAME_MAX]; /* the group that the drop deletes, "" when it stays */
 	uint64_t group_bytes;          /* all files of that group on this node */
+	bool not_hosted;               /* this node does not run the group: only the table is read */
 } rr_server_drop_impact_t;
 
 /*
  * Raft thread, on the leader of the data group or the cluster group. staged_txns is right only on
- * the data leader. RR_ERR_DENIED on any other node, RR_ERR_INVALID for a bad name, RR_ERR_NOT_FOUND
- * for an unknown topic, RR_ERR_TIMEOUT while the topic is being dropped or attached. The caller
- * checks the right to drop before it calls this.
+ * the data leader. On a node that does not run the topic's group, only the topic id, partitions,
+ * ACL rules and the group name are filled, and not_hosted is set. RR_ERR_DENIED on any other node,
+ * RR_ERR_INVALID for a bad name, RR_ERR_NOT_FOUND for an unknown topic, RR_ERR_TIMEOUT while the
+ * topic is being dropped or attached. The caller checks the right to drop before it calls this.
  */
 rr_status_t rr_server_topic_drop_impact(rr_server_t *srv, const char *name,
                                         rr_server_drop_impact_t *out);
@@ -355,6 +357,7 @@ typedef struct rr_server_alter_impact {
 	uint32_t detach_files;
 	uint64_t detach_bytes;
 	uint64_t detach_messages;
+	bool not_hosted; /* this node does not run the group: the detach counts are 0, not read */
 } rr_server_alter_impact_t;
 
 /*
