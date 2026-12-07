@@ -1,5 +1,10 @@
 # Ratchet Relay Server
 
+> [!WARNING]
+> **Not production ready.** Ratchet Relay is under heavy development. The wire protocol, the
+> client API, the config and the on-disk formats change without notice, and a new version may need
+> a wiped data folder. Do not use it for data you cannot lose.
+
 [![Flake hunt](https://github.com/ratchet-relay/ratchet-server/actions/workflows/flake-hunt.yml/badge.svg?branch=main)](https://github.com/ratchet-relay/ratchet-server/actions/workflows/flake-hunt.yml)
 
 ## What is Ratchet Relay Server?
