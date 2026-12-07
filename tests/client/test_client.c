@@ -649,7 +649,16 @@ static int test_sample(void)
 	rrc_sample_free(&s);
 
 	/* No message is not an error. */
-	CHECK(rrc_sample(u, "pt_empty", 0, &s) == RRC_OK && !s.found);
+	memset(&s, 0, sizeof(s));
+
+	rrc_status_t rc = rrc_sample(u, "pt_empty", 0, &s);
+
+	if (rc != RRC_OK || s.found) {
+		fprintf(stderr, "sample pt_empty: rc %d, server error %d, found %d\n", (int) rc,
+		        (int) rrc_last_server_error(u), s.found);
+	}
+
+	CHECK(rc == RRC_OK && !s.found);
 	rrc_sample_free(&s);
 
 	CHECK(rrc_sample(u, "pt_missing", 0, &s) == RRC_ERR_SERVER);
