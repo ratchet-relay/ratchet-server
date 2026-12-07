@@ -376,6 +376,7 @@ openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$I/
 chmod 600 "$I/ui.key"
 expect_ok "help names intermediate" "$CERTGEN" --help
 grep -q "Command intermediate" "$WORK/out.log" || fail "the help has no intermediate section"
+grep -q "refuses a client CA with pathlen:0" "$WORK/out.log" || fail "the help has no pathlen rule"
 expect_ok "intermediate" irun --csr="$I/ui.csr" --name=ui-int --domain=rr.test --days=20 \
 	--out-dir="$I"
 grep -q "admin IDs included" "$WORK/out.log" || fail "intermediate: no warning on what it can sign"
@@ -446,6 +447,27 @@ expect_exit "intermediate missing config" 1 "config file is not found" "$CERTGEN
 	--ca-cert="$ETC/tls/clients-ca.crt" --ca-key="$ETC/tls/ca/clients-ca.key" \
 	--config="$I/absent.conf" --csr="$I/ui.csr" --name=absent --out-dir="$I"
 [ ! -e "$I/nokey.crt" ] && [ ! -e "$I/absent.crt" ] || fail "intermediate: signed without a check"
+
+# A client CA with pathlen:0 allows no intermediate below it; pathlen:10 does.
+for n in 0 10; do
+	openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=len$n ca" \
+		-keyout "$I/len$n.key" -out "$I/len$n.crt" -days 30 \
+		-addext "basicConstraints=critical,CA:TRUE,pathlen:$n" \
+		-addext "keyUsage=critical,keyCertSign" 2> /dev/null
+	chmod 600 "$I/len$n.key"
+done
+expect_exit "intermediate pathlen:0 CA" 1 \
+	"this CA allows no intermediate below it (pathlen:0): make a client CA without pathlen" \
+	"$CERTGEN" intermediate --ca-cert="$I/len0.crt" --ca-key="$I/len0.key" \
+	--config="$ETC/rr.conf" --csr="$I/ui.csr" --name=len0int --days=20 --out-dir="$I"
+grep -q -- "--ca-cert = $I/len0.crt" "$WORK/out.log" || fail "pathlen:0: the CA is not named"
+[ ! -e "$I/len0int.crt" ] || fail "intermediate: signed under a pathlen:0 CA"
+expect_ok "intermediate pathlen:10 CA" "$CERTGEN" intermediate --ca-cert="$I/len10.crt" \
+	--ca-key="$I/len10.key" --config="$ETC/rr.conf" --csr="$I/ui.csr" --name=len10int --days=20 \
+	--out-dir="$I"
+expect_ok "client under a pathlen:0 CA" "$CERTGEN" --ca-cert="$I/len0.crt" --ca-key="$I/len0.key" \
+	--server-ca="$ETC/tls/nodes-ca.crt" --config="$ETC/rr.conf" --spiffe-id="$ID" \
+	--csr="$WORK/svc.csr" --out-dir="$I/len0cl"
 expect_exit "client missing config" 0 "peer_tls_ca was not checked" "$CERTGEN" \
 	--ca-cert="$ETC/tls/clients-ca.crt" --ca-key="$ETC/tls/ca/clients-ca.key" \
 	--server-ca="$ETC/tls/nodes-ca.crt" --config="$I/absent.conf" --spiffe-id="$ID" \

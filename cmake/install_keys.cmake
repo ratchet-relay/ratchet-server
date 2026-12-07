@@ -31,19 +31,41 @@ function(rr_openssl)
 	endif()
 endfunction()
 
-# A self-signed CA: rr_make_ca(<name> <common name>) writes ca/<name>.key and <name>.pem.
-function(rr_make_ca name cn)
+# rr_make_ca(<name> <cn> <intermediates allowed below it>) writes ca/<name>.key and <name>.pem.
+function(rr_make_ca name cn pathlen)
 	if(EXISTS "${_tls}/${name}.pem" OR EXISTS "${_ca}/${name}.key")
 		message(STATUS "Keeping existing CA ${name}")
+		rr_check_ca_pathlen("${name}" "${pathlen}")
 		return()
 	endif()
 
 	rr_openssl(req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes
 		-keyout "${_ca}/${name}.key" -out "${_tls}/${name}.pem" -subj "/CN=${cn}"
-		-days "${RR_KEYS_DAYS}" -addext "basicConstraints=critical,CA:TRUE,pathlen:0"
+		-days "${RR_KEYS_DAYS}" -addext "basicConstraints=critical,CA:TRUE,pathlen:${pathlen}"
 		-addext "keyUsage=critical,keyCertSign,cRLSign")
 	file(CHMOD "${_ca}/${name}.key" PERMISSIONS OWNER_READ OWNER_WRITE)
 	message(STATUS "Created CA ${_tls}/${name}.pem")
+endfunction()
+
+# Warns when a kept CA allows fewer intermediates below it than a new one would.
+function(rr_check_ca_pathlen name pathlen)
+	if(NOT EXISTS "${_tls}/${name}.pem")
+		return()
+	endif()
+
+	execute_process(COMMAND "${RR_KEYS_OPENSSL}" x509 -in "${_tls}/${name}.pem" -noout
+		-ext basicConstraints RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_QUIET)
+
+	if(NOT rc EQUAL 0 OR NOT out MATCHES "pathlen:([0-9]+)")
+		return()
+	endif()
+
+	if(CMAKE_MATCH_1 LESS pathlen)
+		message(WARNING "The kept CA ${_tls}/${name}.pem has pathlen:${CMAKE_MATCH_1}, and a new "
+			"one would have pathlen:${pathlen}: it allows fewer intermediate CAs below it, so "
+			"rr_certgen intermediate refuses it. To replace it, see \"Replace a client CA that "
+			"allows no intermediate\" in the README.")
+	endif()
 endfunction()
 
 if(NOT RR_KEYS_OPENSSL)
@@ -64,8 +86,9 @@ else()
 	message(STATUS "Created ${_keys}/kek.bin")
 endif()
 
-rr_make_ca(nodes-ca "rr node ca")
-rr_make_ca(clients-ca "rr client ca")
+# The client CA allows one intermediate, for rr_certgen intermediate; the node CA allows none.
+rr_make_ca(nodes-ca "rr node ca" 0)
+rr_make_ca(clients-ca "rr client ca" 1)
 
 # The certificate of this node, signed by the node CA, named by its address.
 rr_node_uri("${RR_KEYS_NODE_HOST}" "${RR_KEYS_NODE_PORT}" "${RR_KEYS_DOMAIN}" _uri _err)
