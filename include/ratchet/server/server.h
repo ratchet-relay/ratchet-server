@@ -145,6 +145,9 @@ void rr_server_test_hold_founding(bool hold);
 /* Tests only: the save time of a checkpoint round in one tick. 0 saves one group a tick. */
 void rr_server_test_checkpoint_budget(rr_server_t *srv, uint64_t us);
 
+/* Tests only: the flusher waits ms before it reports a finished log compaction. 0 for no wait. */
+void rr_server_test_compact_delay(rr_server_t *srv, uint32_t ms);
+
 typedef struct rr_server_test_group {
 	bool leader;
 	uint64_t term;

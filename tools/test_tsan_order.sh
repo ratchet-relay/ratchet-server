@@ -5,7 +5,7 @@
 # Run it on Linux: TSan on macOS reports none of them.
 set -u
 
-VERSION=3
+VERSION=4
 
 usage() {
 	cat <<'USAGE'
@@ -129,6 +129,11 @@ check src/core/pool.c test_pool tests/core/test_pool \
 	"memory_order_relaxed, memory_order_relaxed));" \
 	"owner takes the remote list relaxed" \
 	"remote_head, NULL, memory_order_acquire" "remote_head, NULL, memory_order_relaxed"
+
+check src/core/log.c test_log_sink tests/core/test_log_sink \
+	"a logging thread leaves its sink relaxed" \
+	"g_sink_users[epoch & 1u], 1u, memory_order_release" \
+	"g_sink_users[epoch & 1u], 1u, memory_order_relaxed"
 
 check src/server/server_member.c test_server_probe tests/server/test_server_probe \
 	"probe answer published relaxed" \

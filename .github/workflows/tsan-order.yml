@@ -12,6 +12,8 @@ on:
     paths:
       - "src/core/pool.c"
       - "tests/core/test_pool.c"
+      - "src/core/log.c"
+      - "tests/core/test_log_sink.c"
       - "src/server/server_member.c"
       - "tests/server/test_server_probe.c"
       - "tests/platform/test_tsan_canary.c"
