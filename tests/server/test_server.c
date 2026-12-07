@@ -35,6 +35,7 @@
 #include "ratchet/storage/metafile.h"
 #include "ratchet/storage/segment_files.h"
 #include "ratchet/storage/txlog.h"
+#include "testtime.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \
@@ -1070,6 +1071,40 @@ static int tick_for(rr_server_t *srv, uint64_t ms)
 	return 0;
 }
 
+/* One slow save can use up a fixed window, so wait for the data group's save after it. */
+static int tick_checkpoint(rr_server_t *srv, uint64_t ms)
+{
+	uint64_t start = 0;
+	uint64_t now = 0;
+
+	CHECK(tick_for(srv, ms) == 0);
+	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
+
+	while (rr_server_checkpoint_index(srv) != rr_server_applied_index(srv) ||
+	       rr_server_snapshot_index(srv) != rr_server_applied_index(srv)) {
+		CHECK(rr_server_tick(srv) == RR_OK);
+		CHECK(rr_clock_monotonic_us(&now) == RR_OK && now - start < rrt_ms(5000) * 1000u);
+	}
+
+	return 0;
+}
+
+/* Tick until the flusher has deleted log files and the node has taken the new floor. */
+static int run_floor(rr_server_t *srv)
+{
+	uint64_t start = 0;
+	uint64_t now = 0;
+
+	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
+
+	while (rr_server_log_floor(srv) <= 1) {
+		CHECK(rr_server_tick(srv) == RR_OK);
+		CHECK(rr_clock_monotonic_us(&now) == RR_OK && now - start < rrt_ms(5000) * 1000u);
+	}
+
+	return 0;
+}
+
 static int test_compaction(uint64_t retain, int expect_delete)
 {
 	static rr_config_t cfg;
@@ -1089,8 +1124,12 @@ static int test_compaction(uint64_t retain, int expect_delete)
 		CHECK(run_to(srv, index) == 0);
 	}
 
-	CHECK(tick_for(srv, 400) == 0);
+	CHECK(tick_checkpoint(srv, 400) == 0);
 	CHECK(rr_server_checkpoint_index(srv) == index);
+
+	if (expect_delete) {
+		CHECK(run_floor(srv) == 0);
+	}
 
 	logfiles_t after = log_files();
 
@@ -2221,7 +2260,7 @@ static int test_snapshot(bool encrypted)
 		CHECK(commit_to_topic(srv, id, k, k) == 0);
 	}
 
-	CHECK(tick_for(srv, 300) == 0);
+	CHECK(tick_checkpoint(srv, 300) == 0);
 	CHECK(rr_server_snapshot_index(srv) == rr_server_applied_index(srv));
 	CHECK(rr_server_checkpoint_index(srv) == rr_server_applied_index(srv));
 
@@ -2407,7 +2446,7 @@ static int snap_server(rr_config_t *cfg, bool encrypted, rr_server_t **srv, uint
 		CHECK(commit_to_topic(*srv, *id, k, k) == 0);
 	}
 
-	CHECK(tick_for(*srv, 300) == 0);
+	CHECK(tick_checkpoint(*srv, 300) == 0);
 	return 0;
 }
 
@@ -2441,7 +2480,7 @@ static int test_snapshot_stream(bool encrypted)
 	/* A newer checkpoint gives a new manifest. */
 	uint64_t old_index = s->index;
 
-	CHECK(commit_to_topic(srv, id, 100, 100) == 0 && tick_for(srv, 300) == 0);
+	CHECK(commit_to_topic(srv, id, 100, 100) == 0 && tick_checkpoint(srv, 300) == 0);
 	CHECK(rr_snapshot_acquire(srv, &s) == RR_OK);
 	CHECK(s->index > old_index && s->index == rr_server_snapshot_index(srv));
 	CHECK(read_stream(srv, s, 1000) == 0 && stream_verify(s) == 0);
@@ -2610,7 +2649,7 @@ static int test_snapshot_stage(void)
 	                       (const uint8_t *) "alpha-file", 10) == RR_OK);
 	CHECK(rr_dir_create_all(ROOT "/groups/1/extensions/" STAGE_EXT "/local") == RR_OK);
 	CHECK(write_at(ROOT "/groups/1/extensions/" STAGE_EXT "/local/x", "local-bytes", 11, 0) == 0);
-	CHECK(commit_to_topic(srv, id, 100, 100) == 0 && tick_for(srv, 300) == 0);
+	CHECK(commit_to_topic(srv, id, 100, 100) == 0 && tick_checkpoint(srv, 300) == 0);
 	CHECK(rr_server_snapshot_index(srv) == rr_server_applied_index(srv));
 
 	snprintf(blob_name, sizeof(blob_name), "extensions/" STAGE_EXT "/topics/%u/state.ext",
@@ -2639,7 +2678,7 @@ static int test_snapshot_stage(void)
 	CHECK(!contains(g_stream, (size_t) s->stream_len, (const uint8_t *) "local-bytes", 11));
 
 	/* A later checkpoint stages the new files, and the held manifest keeps its own stage. */
-	CHECK(commit_to_topic(srv, id, 101, 101) == 0 && tick_for(srv, 300) == 0);
+	CHECK(commit_to_topic(srv, id, 101, 101) == 0 && tick_checkpoint(srv, 300) == 0);
 	CHECK(rr_server_snapshot_index(srv) > s->index);
 	CHECK(stage_dirs() == 2);
 	CHECK(read_stream(srv, s, 777) == 0 && stream_verify(s) == 0);
@@ -2700,7 +2739,7 @@ static int test_snapshot_stage_sealed(void)
 	                       (const uint8_t *) "alpha-file", 10) == RR_OK);
 	CHECK(rr_extfile_write(ROOT "/groups/1", STAGE_EXT, "f2", 1, NULL, (const uint8_t *) "plain",
 	                       5) == RR_OK);
-	CHECK(commit_to_topic(srv, id, 100, 100) == 0 && tick_for(srv, 300) == 0);
+	CHECK(commit_to_topic(srv, id, 100, 100) == 0 && tick_checkpoint(srv, 300) == 0);
 	CHECK(rr_snapshot_acquire(srv, &s) == RR_OK && staged_count(s) == 3);
 
 	/* A sealed file has both flags and the key; a plain file has the staged flag only. */
@@ -3033,7 +3072,7 @@ static int test_snapshot_recv(bool encrypted)
 	                       (const uint8_t *) "alpha-file", 10) == RR_OK);
 	CHECK(rr_extfile_write(ROOT "/groups/1", STAGE_EXT, "f2", 1, NULL, (const uint8_t *) "plain",
 	                       5) == RR_OK);
-	CHECK(commit_to_topic(srv, id, 100, 100) == 0 && tick_for(srv, 300) == 0);
+	CHECK(commit_to_topic(srv, id, 100, 100) == 0 && tick_checkpoint(srv, 300) == 0);
 	CHECK(rr_snapshot_acquire(srv, &s) == RR_OK && staged_count(s) == 3);
 	CHECK(read_stream(srv, s, 1u << 20) == 0 && stream_verify(s) == 0);
 	len = (size_t) s->stream_len;

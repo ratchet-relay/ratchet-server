@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
 add_executable(test_server test_server.c)
-target_link_libraries(test_server PRIVATE rr_server)
+target_link_libraries(test_server PRIVATE rr_server rr_testcommon)
 target_compile_definitions(test_server PRIVATE EXT_LEADER="$<TARGET_FILE:ext_test_leader>"
 	EXT_SETTINGS="$<TARGET_FILE:ext_test_settings>")
 add_dependencies(test_server ext_test_leader ext_test_settings)
