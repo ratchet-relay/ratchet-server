@@ -118,6 +118,74 @@ rr_status_t rr_server_group_delete_dead(struct rr_server *srv)
 	return st;
 }
 
+/* A removed node never applies its own removal, so its Raft view can keep it a voter for good. */
+static bool votes_here(const rr_server_group_t *g)
+{
+	rr_consensus_member_t m[RR_CONSENSUS_MEMBERS_MAX];
+	int32_t self = (int32_t) g->srv->cfg.global.node_id;
+
+	if (rr_consensus_is_leader(g->consensus)) {
+		return true;
+	}
+
+	size_t n = rr_consensus_members(g->consensus, m, RR_CONSENSUS_MEMBERS_MAX);
+
+	n = n > RR_CONSENSUS_MEMBERS_MAX ? RR_CONSENSUS_MEMBERS_MAX : n;
+
+	for (size_t i = 0; i < n; i++) {
+		if (m[i].id == self) {
+			return m[i].voting != 0;
+		}
+	}
+
+	return false;
+}
+
+rr_status_t rr_server_group_delete_unlisted(struct rr_server *srv)
+{
+	const rr_consensus_t *cl = srv->cluster.consensus;
+	uint64_t applied = cl != NULL ? rr_consensus_applied_index(cl) : 0;
+
+	if (!rr_srvfounding_applied(srv) || (applied == srv->unlist_seen && !srv->unlist_held)) {
+		return RR_OK;
+	}
+
+	rr_server_group_t *g = srv->groups;
+	rr_status_t st = RR_OK;
+	bool held = false;
+
+	while (g != NULL && st == RR_OK) {
+		rr_server_group_t *next = g->next;
+
+		if (g->id == RR_GROUP_DEFAULT_ID ||
+		    rr_srvmember_listed(srv, g->id, srv->cfg.global.node_id)) {
+			g->unlist_warned = false;
+		} else if (votes_here(g)) {
+			if (!g->unlist_warned) {
+				RR_LOG_WARN("the row no longer lists this node, but it is a voter or the leader "
+				            "of the group: the copy is kept (group = %u)",
+				            (unsigned) g->id);
+				g->unlist_warned = true;
+			}
+
+			held = true;
+		} else {
+			RR_LOG_INFO("the row no longer lists this node: its copy is deleted (group = %u)",
+			            (unsigned) g->id);
+			st = delete_group(srv, g->id);
+		}
+
+		g = next;
+	}
+
+	if (st == RR_OK) {
+		srv->unlist_seen = applied;
+		srv->unlist_held = held;
+	}
+
+	return st;
+}
+
 static rr_status_t visit_log_folder(const char *name, void *ctx)
 {
 	struct rr_server *srv = ctx;

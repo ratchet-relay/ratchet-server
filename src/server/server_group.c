@@ -274,6 +274,10 @@ rr_status_t rr_server_group_tick(struct rr_server *srv)
 	rr_status_t st = rr_server_group_delete_dead(srv);
 
 	if (st == RR_OK) {
+		st = rr_server_group_delete_unlisted(srv);
+	}
+
+	if (st == RR_OK) {
 		st = rr_server_group_open_all(srv);
 	}
 

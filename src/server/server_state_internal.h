@@ -126,6 +126,7 @@ typedef struct rr_server_group {
 	rr_consensus_t *consensus;
 	uint64_t members_index;   /* cluster log index of the member list. Raft thread */
 	int32_t reconcile_warned; /* the last listed node skipped with a WARN. Raft thread */
+	bool unlist_warned;       /* kept while unlisted, with a WARN. Raft thread */
 
 	/* The Raft thread sets these. compact_req is the one compaction request, owned by the flusher
 	 * while compact_busy is set. */
@@ -308,6 +309,7 @@ struct rr_server {
 	uint64_t checkpoint_pos;     /* Raft thread: 0 between rounds, else 1 + the next group id */
 	uint64_t group_retry_us;     /* Raft thread: no group is opened before this time */
 	uint64_t founding_proposed; /* Raft thread: the FOUNDING_LIST index proposed here, 0 for none */
+	uint64_t unlist_seen; /* Raft thread: the cluster applied index of the last unlisted check */
 
 	/* The Raft loop sleeps on wake_cv. The flusher done callback and stop signal it. */
 	rr_mutex_t wake_mu;
@@ -324,6 +326,7 @@ struct rr_server {
 	uint64_t ext_warn_us;          /* when the unhealthy WARN was last logged */
 	_Atomic uint64_t tick_us;      /* when the Raft thread last ticked, 0 before the first tick */
 	bool wake_ready;
+	bool unlist_held; /* Raft thread: a copy that its row does not list was kept */
 };
 
 /* Set the id and the folders of a zeroed data group. Opens nothing. */
@@ -345,6 +348,14 @@ rr_status_t rr_server_group_close(rr_server_group_t *g);
  * checkpoint is saved first: when that fails nothing is deleted. Raft thread, as for close.
  */
 rr_status_t rr_server_group_delete_dead(struct rr_server *srv);
+
+/*
+ * Delete the open data groups whose row no longer lists this node, with their files, as for
+ * delete_dead. A group that this node leads, or holds as a voter in its own Raft view, is kept with
+ * a WARN and checked again each tick. Otherwise it runs only when the cluster group applied more.
+ * Nothing before FOUNDING_LIST is applied. Raft thread.
+ */
+rr_status_t rr_server_group_delete_unlisted(struct rr_server *srv);
 
 /* At start: delete what is left of deleted groups in the folders of this node. */
 rr_status_t rr_server_group_sweep(struct rr_server *srv);
