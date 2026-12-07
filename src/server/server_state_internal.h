@@ -246,6 +246,7 @@ struct rr_server {
 #ifdef RR_TEST_HOOKS
 	_Atomic uint32_t test_cut;   /* group id + 1 whose consensus frames are dropped, 0 for none */
 	_Atomic uint32_t test_close; /* the data group to close at the next tick, 0 for none */
+	_Atomic uint32_t test_hold;  /* the data group not to open, 0 for none */
 	_Atomic uint64_t test_checkpoint_budget; /* checkpoint budget in us + 1, 0 for the default */
 	_Atomic uint32_t test_probe_req; /* group id + 1 that a test thread asks about, 0 for none */
 	_Atomic uint64_t test_probe_seq; /* Raft thread: raised with release once the answer is set */
@@ -853,11 +854,17 @@ void rr_srvmember_tick(struct rr_server *srv);
  * default group, which has none. NULL for a group that is not in the table. *changed_index is the
  * cluster log index that wrote the row, 0 without one. Raft thread.
  */
-const rr_group_place_t *rr_srvmember_place(struct rr_server *srv, uint32_t group_id,
+const rr_group_place_t *rr_srvmember_place(const struct rr_server *srv, uint32_t group_id,
                                            uint64_t *changed_index);
 
 /* True when the group's members, as the cluster group applied them, include the node. */
-bool rr_srvmember_listed(struct rr_server *srv, uint32_t group_id, uint32_t node_id);
+bool rr_srvmember_listed(const struct rr_server *srv, uint32_t group_id, uint32_t node_id);
+
+/*
+ * True when the cluster table has the group and this node does not run it: it is not open here
+ * and its members do not include this node. A listed group that is not open yet is not elsewhere.
+ */
+bool rr_srvmember_elsewhere(const struct rr_server *srv, uint32_t group_id);
 
 /* The data-group leader makes the data group's members match its row in the cluster table. */
 void rr_srvmember_reconcile_tick(rr_server_group_t *g);

@@ -66,6 +66,11 @@ void rr_server_test_close_group(rr_server_t *srv, uint32_t group_id)
 	atomic_store(&srv->test_close, group_id);
 }
 
+void rr_server_test_hold_group(rr_server_t *srv, uint32_t group_id)
+{
+	atomic_store(&srv->test_hold, group_id);
+}
+
 static rr_status_t fill_copy(void *ctx, uint8_t *out, size_t len)
 {
 	memcpy(out, *(const uint8_t *const *) ctx, len);
@@ -96,6 +101,7 @@ rr_status_t rr_server_test_group(rr_server_t *srv, uint32_t group_id, rr_server_
 	}
 
 	out->leader = rr_consensus_is_leader(g->consensus) != 0;
+	out->term = rr_consensus_term(g->consensus);
 	out->applied = rr_consensus_applied_index(g->consensus);
 	out->checkpoint_index = g->replay.meta.applied_index;
 	out->topics = rr_apply_topic_count(g->replay.apply);

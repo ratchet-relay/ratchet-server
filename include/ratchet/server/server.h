@@ -133,6 +133,8 @@ void rr_server_test_cut_group(rr_server_t *srv, uint32_t group_id, bool cut);
 /* Tests only: the next tick closes a data group of this node, then opens it again from its files.
  */
 void rr_server_test_close_group(rr_server_t *srv, uint32_t group_id);
+/* Tests only: this node does not open the data group while it is held. 0 holds none. */
+void rr_server_test_hold_group(rr_server_t *srv, uint32_t group_id);
 /* Tests only: propose an entry of any kind in a group (0 = cluster). The payload is not checked. */
 rr_status_t rr_server_test_propose(rr_server_t *srv, uint32_t group_id, uint8_t kind,
                                    const uint8_t *payload, size_t len, uint64_t *index);
@@ -142,6 +144,7 @@ void rr_server_test_checkpoint_budget(rr_server_t *srv, uint64_t us);
 
 typedef struct rr_server_test_group {
 	bool leader;
+	uint64_t term;
 	uint64_t applied;
 	uint64_t checkpoint_index; /* the applied index of the saved checkpoint */
 	size_t topics;

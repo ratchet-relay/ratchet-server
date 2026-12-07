@@ -26,6 +26,7 @@
 #include "ratchet/platform/dl.h"
 #include "ratchet/platform/file.h"
 #include "ratchet/platform/socket.h"
+#include "ratchet/platform/thread.h"
 #include "ratchet/server/server.h"
 #include "ratchet/server/snapshot.h"
 #include "ratchet/storage/metafile.h"
@@ -33,6 +34,7 @@
 #include "ratchet/storage/segment_files.h"
 #include "ratchet/txn/apply.h"
 #include "testcase.h"
+#include "testclient.h"
 #include "testfound.h"
 #include "testpki.h"
 #include "testport.h"
@@ -5023,6 +5025,584 @@ static int test_group_members(void)
 	return 0;
 }
 
+/* One client request, sent from its own thread while the test thread ticks the nodes. */
+typedef struct ask {
+	char cert[64];
+	char key[64];
+	uint16_t port;
+	uint8_t type;
+	uint8_t body[1024];
+	size_t len;
+	uint8_t reply_type;
+	uint8_t reply[1024];
+	size_t reply_len;
+	atomic_int done;
+	int rc;
+} ask_t;
+
+static void *ask_run(void *arg)
+{
+	ask_t *a = arg;
+	rrt_client_t c;
+	uint8_t hello[RR_NET_CLIENT_HELLO_BYTES];
+	rr_net_client_hello_t h = {RR_NET_CLIENT_VERSION, 0};
+	uint8_t type = 0;
+	size_t len = 0;
+
+	a->rc = 1;
+
+	if (rrt_client_open(&c, a->port, a->cert, a->key, ROOT "/ca.crt") == 0) {
+		rr_net_client_hello_encode(&h, hello);
+
+		bool sent =
+		    rrt_client_send_frame(&c, RR_NET_FRAME_CLIENT_HELLO, hello, sizeof(hello)) == 0 &&
+		    rrt_client_recv_frame(&c, &type, a->reply, sizeof(a->reply), &len) == 0 &&
+		    type == RR_NET_FRAME_SERVER_HELLO &&
+		    rrt_client_send_frame(&c, a->type, a->body, a->len) == 0;
+
+		if (sent && rrt_client_recv_frame(&c, &type, a->reply, sizeof(a->reply), &len) == 0) {
+			a->reply_type = type;
+			a->reply_len = len;
+			a->rc = 0;
+		}
+
+		rrt_client_close(&c);
+	}
+
+	atomic_store(&a->done, 1);
+	return NULL;
+}
+
+/* Send the frame in a to node i as who (a certificate in ROOT) and tick until the reply comes. */
+static int ask(int i, const char *who, ask_t *a)
+{
+	rr_thread_t t;
+	uint64_t end = now_ms() + rrt_ms(20000);
+	int ticked = 0;
+
+	snprintf(a->cert, sizeof(a->cert), ROOT "/%s.crt", who);
+	snprintf(a->key, sizeof(a->key), ROOT "/%s.key", who);
+	a->port = ports[i];
+	a->reply_type = 0;
+	a->reply_len = 0;
+	atomic_store(&a->done, 0);
+	CHECK(rr_thread_create(&t, ask_run, a) == RR_OK);
+
+	while (atomic_load(&a->done) == 0 && now_ms() < end) {
+		ticked |= tick_all();
+		sleep_ms(1);
+	}
+
+	CHECK(rr_thread_join(&t, NULL) == RR_OK);
+	CHECK(ticked == 0 && a->rc == 0);
+	return 0;
+}
+
+static int ask_begin(ask_t *a, uint32_t rid, const char *topic)
+{
+	rr_net_begin_t m = {.request_id = rid};
+
+	snprintf(m.topic, sizeof(m.topic), "%s", topic);
+	a->type = RR_NET_FRAME_BEGIN;
+	CHECK(rr_net_begin_encode(&m, a->body, &a->len) == RR_OK);
+	return 0;
+}
+
+/* A message alone, answered once committed. */
+static int ask_publish(ask_t *a, uint32_t rid, const char *topic, uint8_t key)
+{
+	static const uint8_t value[1] = {7};
+	rr_net_publish_t head = {rid, RR_NET_PUBLISH_ALONE, RR_NET_ACK_COMMIT, 1};
+	rr_record_t rec = {0};
+	size_t n = 0;
+
+	memset(rec.idem_key, key, RR_IDEM_KEY_BYTES);
+	rec.value = value;
+	rec.value_len = 1;
+	rr_net_publish_head_encode(&head, a->body);
+	CHECK(rr_net_publish_msg_encode(topic, &rec, a->body + RR_NET_PUBLISH_FIXED,
+	                                sizeof(a->body) - RR_NET_PUBLISH_FIXED, &n) == RR_OK);
+	a->type = RR_NET_FRAME_PUBLISH;
+	a->len = RR_NET_PUBLISH_FIXED + n;
+	return 0;
+}
+
+/* The error code of the reply to rid, or -1 when it is not an error frame for rid. */
+static int error_of(const ask_t *a, uint32_t rid)
+{
+	rr_net_error_t e;
+
+	if (a->reply_type != RR_NET_FRAME_ERROR ||
+	    rr_net_error_decode(a->reply, a->reply_len, &e) != RR_OK || e.request_id != rid) {
+		return -1;
+	}
+
+	return e.code;
+}
+
+/* True when the reply to rid is a REDIRECT to node i in term. */
+static bool redirected_to(const ask_t *a, uint32_t rid, int i, uint64_t term)
+{
+	rr_net_redirect_t r;
+
+	return a->reply_type == RR_NET_FRAME_REDIRECT &&
+	       rr_net_redirect_decode(a->reply, a->reply_len, &r) == RR_OK && r.request_id == rid &&
+	       r.port == ports[i] && strcmp(r.host, "127.0.0.1") == 0 && r.term == term;
+}
+
+/* The founder that leads group 2, and its term in the report of it that node 4 keeps. */
+static int g2_reported(int *leader, uint64_t *term)
+{
+	static rr_server_test_report_t r;
+	static rr_server_test_group_t t;
+
+	*leader = -1;
+
+	for (int i = 0; i < NODES; i++) {
+		if (rr_server_test_group(srv[i], 2, &t) == RR_OK && t.leader) {
+			*leader = i;
+		}
+	}
+
+	if (*leader < 0 || rr_server_test_peer_report(srv[3], node_id_of(*leader), &r) != RR_OK) {
+		return -1;
+	}
+
+	for (uint16_t i = 0; i < r.health.led_count; i++) {
+		if (r.led[i].group_id == 2) {
+			*term = r.led[i].term;
+			return 0;
+		}
+	}
+
+	return -1;
+}
+
+/* Node to leads data group id, named name, by LEADER_TRANSFER sent to the current leader. */
+static int transfer_group(uint32_t id, const char *name, int to)
+{
+	static rr_server_test_group_t t;
+	static ask_t a;
+	rr_net_leader_transfer_t m = {.request_id = 90, .port = ports[to]};
+	uint64_t end = now_ms() + rrt_ms(30000);
+
+	snprintf(m.host, sizeof(m.host), "127.0.0.1");
+	snprintf(m.group, sizeof(m.group), "%s", name);
+	a.type = RR_NET_FRAME_LEADER_TRANSFER;
+	CHECK(rr_net_leader_transfer_encode(&m, a.body, &a.len) == RR_OK);
+
+	while (rr_server_test_group(srv[to], id, &t) != RR_OK || !t.leader) {
+		int leader = -1;
+
+		CHECK(now_ms() < end);
+
+		for (int i = 0; i < SLOTS; i++) {
+			if (srv[i] != NULL && rr_server_test_group(srv[i], id, &t) == RR_OK && t.leader) {
+				leader = i;
+			}
+		}
+
+		if (leader >= 0) {
+			CHECK(ask(leader, "admin", &a) == 0);
+		}
+
+		tick_for(100);
+	}
+
+	return 0;
+}
+
+static int transfer_default(int to)
+{
+	return transfer_group(1, "default", to);
+}
+
+/* Give the admin certificate publish and consume on name, through the cluster leader. */
+static int allow_admin(const char *name)
+{
+	rr_acl_change_t acl = {
+	    .count = 1,
+	    .rows = {{.op = RR_ACL_OP_ADD,
+		          .rule = {.principal = ADMIN, .actions = RR_ACL_PUBLISH | RR_ACL_CONSUME}}}};
+	uint64_t end = now_ms() + rrt_ms(20000);
+	uint64_t index = 0;
+	rr_status_t st = RR_ERR_TIMEOUT;
+
+	snprintf(acl.rows[0].rule.topic, sizeof(acl.rows[0].rule.topic), "%s", name);
+
+	while (st != RR_OK) {
+		int cl = cluster_leader();
+
+		CHECK(now_ms() < end);
+		st = cl >= 0 ? rr_server_acl_change(srv[cl], &acl, &index) : RR_ERR_TIMEOUT;
+		CHECK(st == RR_OK || st == RR_ERR_TIMEOUT || st == RR_ERR_DENIED);
+		tick_for(20);
+	}
+
+	return 0;
+}
+
+/* Node k keeps a report from node from that leads no group. */
+static int inject_no_led(int k, int32_t from)
+{
+	rr_net_node_health_t m = {.state = RR_NET_HEALTH_STATE_OK, .hosted = 2};
+	rr_net_node_led_t none[1] = {{0}};
+	uint8_t body[RR_NET_NODE_HEALTH_MAX];
+	size_t len = 0;
+
+	CHECK(rr_net_node_health_encode(&m, none, body, &len) == RR_OK);
+	CHECK(rr_server_test_health_frame(srv[k], 0, from, body, len) == RR_OK);
+	return 0;
+}
+
+/* The topic "bills" in group 2, listed as the three founders, and node 4 in the cluster only. */
+static int elsewhere_setup(uint64_t *at)
+{
+	static rr_server_test_group_t t;
+	rr_server_topic_spec_t spec = {
+	    .name = "bills", .partition_count = 1, .group = "billing", .create_group = true};
+	uint64_t created = 0;
+	uint32_t bills = 0;
+	int leader = -1;
+	int g2 = -1;
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+	CHECK(new_topic(&spec, &bills, &created) == 0);
+	CHECK(wait_group(1, NODES, &g2) == 0);
+	CHECK(allow_admin("bills") == 0);
+	CHECK(rr_server_test_group(srv[0], 2, &t) == RR_OK);
+	CHECK(set_group2(t.row_changed, "123", "VVV", at) == 0);
+	CHECK(wait_leader(&leader) == 0 && make_joiner() == 0 && join_and_promote(leader) == 0);
+	return 0;
+}
+
+/*
+ * Node 4 is a cluster member that group 2 does not list. A write sent to it goes to the group's
+ * leader named by the health reports, NO_LEADER when no report names one, DENIED without the
+ * right. Once the row lists node 4, the group answers BUSY until node 4 opens it.
+ */
+static int test_group_elsewhere(void)
+{
+	static rr_server_test_group_t t;
+	static ask_t a;
+	uint64_t at = 0;
+	uint64_t term = 0;
+	int g2 = -1;
+
+	CHECK(elsewhere_setup(&at) == 0);
+	CHECK(rrt_issue(pki_ca, "spiffe://rr.test/user", ROOT "/user.crt", ROOT "/user.key") == 0);
+
+	/* Node 4 leads the default group, so a refused request is answered there, not redirected. */
+	CHECK(transfer_default(3) == 0);
+
+	/* The redirect carries the term of group 2, so move its leader until the cluster's differs. */
+	for (uint64_t end = now_ms() + rrt_ms(60000);; tick_for(20)) {
+		CHECK(now_ms() < end);
+		CHECK(ask_publish(&a, 1, "bills", 1) == 0 && ask(3, "admin", &a) == 0);
+
+		if (g2_reported(&g2, &term) != 0 || !redirected_to(&a, 1, g2, term)) {
+			continue;
+		}
+
+		CHECK(rr_server_test_group(srv[3], 0, &t) == RR_OK);
+
+		if (t.term != term) {
+			break;
+		}
+
+		CHECK(transfer_group(2, "billing", (g2 + 1) % NODES) == 0);
+	}
+
+	CHECK(term > 0 && rr_server_test_group(srv[3], 2, &t) == RR_ERR_NOT_FOUND);
+	CHECK(ask_begin(&a, 2, "bills") == 0 && ask(3, "admin", &a) == 0);
+	CHECK(redirected_to(&a, 2, g2, term));
+	CHECK(ask_publish(&a, 3, "bills", 3) == 0 && ask(g2, "admin", &a) == 0);
+	CHECK(a.reply_type == RR_NET_FRAME_PUBLISH_OK);
+
+	/* Without the right: DENIED, as for a topic that does not exist. */
+	CHECK(ask_begin(&a, 4, "bills") == 0 && ask(3, "user", &a) == 0);
+	CHECK(error_of(&a, 4) == RR_NET_ERR_DENIED);
+	CHECK(ask_publish(&a, 5, "bills", 5) == 0 && ask(3, "user", &a) == 0);
+	CHECK(error_of(&a, 5) == RR_NET_ERR_DENIED);
+
+	/* No report names a leader. Resends wait an hour, so the injected report stays. */
+	for (int i = 0; i < SLOTS; i++) {
+		rr_server_test_health_period(srv[i], 3600ull * 1000000ull);
+	}
+
+	CHECK(inject_no_led(3, node_id_of(g2)) == 0);
+	CHECK(ask_begin(&a, 6, "bills") == 0 && ask(3, "admin", &a) == 0);
+	CHECK(error_of(&a, 6) == RR_NET_ERR_NO_LEADER);
+	CHECK(ask_publish(&a, 7, "bills", 7) == 0 && ask(3, "admin", &a) == 0);
+	CHECK(error_of(&a, 7) == RR_NET_ERR_NO_LEADER);
+
+	for (int i = 0; i < SLOTS; i++) {
+		rr_server_test_health_period(srv[i], 0);
+	}
+
+	/* Listed, but not open yet: BUSY. */
+	rr_server_test_hold_group(srv[3], 2);
+	CHECK(set_group2(at, "1234", "VVV-", &at) == 0);
+	CHECK(ask_begin(&a, 8, "bills") == 0 && ask(3, "admin", &a) == 0);
+	CHECK(error_of(&a, 8) == RR_NET_ERR_BUSY);
+	CHECK(ask_publish(&a, 9, "bills", 9) == 0 && ask(3, "admin", &a) == 0);
+	CHECK(error_of(&a, 9) == RR_NET_ERR_BUSY);
+	rr_server_test_hold_group(srv[3], 0);
+	CHECK(wait_group2_members(NODES + 1, JOINER_LEARNER) == 0);
+	return 0;
+}
+
+static int ask_subscribe(ask_t *a, uint32_t rid, const char *topic)
+{
+	rr_net_subscribe_t m = {.request_id = rid, .form = RR_NET_SUB_MESSAGE};
+
+	snprintf(m.name, sizeof(m.name), "s%u", (unsigned) rid);
+	snprintf(m.topic, sizeof(m.topic), "%s", topic);
+	a->type = RR_NET_FRAME_SUBSCRIBE;
+	CHECK(rr_net_subscribe_encode(&m, a->body, &a->len) == RR_OK);
+	return 0;
+}
+
+static int ask_sample(ask_t *a, uint32_t rid, const char *topic)
+{
+	rr_net_sample_t m = {.request_id = rid};
+
+	snprintf(m.name, sizeof(m.name), "%s", topic);
+	a->type = RR_NET_FRAME_SAMPLE;
+	CHECK(rr_net_sample_encode(&m, a->body, &a->len) == RR_OK);
+	return 0;
+}
+
+/* The founder that a REDIRECT for rid points to, with its term; -1 for any other reply. */
+static int redirect_target(const ask_t *a, uint32_t rid, uint64_t *term)
+{
+	rr_net_redirect_t r;
+
+	if (a->reply_type != RR_NET_FRAME_REDIRECT ||
+	    rr_net_redirect_decode(a->reply, a->reply_len, &r) != RR_OK || r.request_id != rid ||
+	    strcmp(r.host, "127.0.0.1") != 0) {
+		return -1;
+	}
+
+	for (int i = 0; i < NODES; i++) {
+		if (r.port == ports[i]) {
+			*term = r.term;
+			return i;
+		}
+	}
+
+	return -1;
+}
+
+/* Node 4 keeps a report of founder from in this state, leading group 2 in term when not 0. */
+static int inject_state(int from, uint8_t state, uint64_t term)
+{
+	rr_net_node_health_t m = {.state = state, .hosted = 2, .led_count = term != 0 ? 1 : 0};
+	rr_net_node_led_t led[1] = {{.group_id = 2, .term = term}};
+	uint8_t body[RR_NET_NODE_HEALTH_MAX];
+	size_t len = 0;
+
+	if (state == RR_NET_HEALTH_STATE_UNHEALTHY) {
+		m.reasons = RR_NET_HEALTH_APPLY_STOPPED;
+	}
+
+	CHECK(rr_net_node_health_encode(&m, led, body, &len) == RR_OK);
+	CHECK(rr_server_test_health_frame(srv[3], 0, node_id_of(from), body, len) == RR_OK);
+	return 0;
+}
+
+/*
+ * Subscriptions and samples sent to node 4 for group 2, which does not list it, go to a member with
+ * a fresh report that is not unhealthy, in turn. With none, to the leader; with no leader either,
+ * NO_LEADER.
+ */
+static int test_group_elsewhere_read(void)
+{
+	static ask_t a;
+	uint64_t at = 0;
+	uint64_t term = 0;
+	uint64_t got = 0;
+	uint32_t rid = 1;
+	int g2 = -1;
+	int seen[NODES] = {0};
+
+	CHECK(elsewhere_setup(&at) == 0);
+
+	/* Wait until node 4 has the row and a fresh report of each founder. */
+	for (uint64_t end = now_ms() + rrt_ms(30000);; tick_for(20)) {
+		int n = 0;
+
+		CHECK(now_ms() < end);
+
+		for (int i = 0; i < NODES; i++) {
+			uint8_t state = 0;
+			uint32_t reasons = 0;
+
+			n += rr_server_node_health(srv[3], node_id_of(i), &state, &reasons) != 0 ? 1 : 0;
+		}
+
+		CHECK(ask_subscribe(&a, rid, "bills") == 0 && ask(3, "admin", &a) == 0);
+
+		if (n == NODES && g2_reported(&g2, &term) == 0 && redirect_target(&a, rid++, &got) >= 0) {
+			break;
+		}
+	}
+
+	/* The reports stay as injected from here: an unchanged report is not sent again. */
+	for (int i = 0; i < SLOTS; i++) {
+		rr_server_test_health_period(srv[i], 3600ull * 1000000ull);
+	}
+
+	for (int k = 0; k < 6; k++, rid++) {
+		CHECK(ask_subscribe(&a, rid, "bills") == 0 && ask(3, "admin", &a) == 0);
+
+		int to = redirect_target(&a, rid, &got);
+
+		CHECK(to >= 0 && got == term);
+		seen[to]++;
+	}
+
+	CHECK(seen[0] > 0 && seen[1] > 0 && seen[2] > 0);
+	CHECK(ask_sample(&a, rid, "bills") == 0 && ask(3, "admin", &a) == 0);
+	CHECK(redirect_target(&a, rid++, &got) >= 0 && got == term);
+
+	/* An unhealthy member is never picked. */
+	int sick = (g2 + 1) % NODES;
+
+	CHECK(inject_state(sick, RR_NET_HEALTH_STATE_UNHEALTHY, 0) == 0);
+
+	for (int k = 0; k < 16; k++, rid++) {
+		CHECK(ask_subscribe(&a, rid, "bills") == 0 && ask(3, "admin", &a) == 0);
+
+		int to = redirect_target(&a, rid, &got);
+
+		CHECK(to >= 0 && to != sick);
+	}
+
+	/* No healthy member: the leader. */
+	for (int i = 0; i < NODES; i++) {
+		CHECK(inject_state(i, RR_NET_HEALTH_STATE_UNHEALTHY, i == g2 ? term : 0) == 0);
+	}
+
+	CHECK(ask_subscribe(&a, rid, "bills") == 0 && ask(3, "admin", &a) == 0);
+	CHECK(redirected_to(&a, rid++, g2, term));
+	CHECK(ask_sample(&a, rid, "bills") == 0 && ask(3, "admin", &a) == 0);
+	CHECK(redirected_to(&a, rid++, g2, term));
+
+	/* No leader either: NO_LEADER. */
+	CHECK(inject_state(g2, RR_NET_HEALTH_STATE_UNHEALTHY, 0) == 0);
+	CHECK(ask_subscribe(&a, rid, "bills") == 0 && ask(3, "admin", &a) == 0);
+	CHECK(error_of(&a, rid++) == RR_NET_ERR_NO_LEADER);
+	CHECK(ask_sample(&a, rid, "bills") == 0 && ask(3, "admin", &a) == 0);
+	CHECK(error_of(&a, rid++) == RR_NET_ERR_NO_LEADER);
+	return 0;
+}
+
+/* TOPIC_LIST on node i for the entry at index; the reply is in *info. */
+static int list_at(int i, uint32_t index, rr_net_topic_info_t *info)
+{
+	static ask_t a;
+	rr_net_topic_list_t m = {.request_id = 70, .index = index};
+
+	a.type = RR_NET_FRAME_TOPIC_LIST;
+	CHECK(rr_net_topic_list_encode(&m, a.body, &a.len) == RR_OK);
+	CHECK(ask(i, "admin", &a) == 0 && a.reply_type == RR_NET_FRAME_TOPIC_INFO);
+	CHECK(rr_net_topic_info_decode(a.reply, a.reply_len, info) == RR_OK && info->request_id == 70);
+	return 0;
+}
+
+/*
+ * Node 4, which group 2 does not list, lists the group's topics from the cluster table with 0
+ * messages. As the cluster leader it creates a topic in group 2 and alters and extends one, and
+ * each answer comes once its cluster entry is applied, not at the deadline.
+ */
+static int test_group_elsewhere_admin(void)
+{
+	static rr_net_topic_info_t info;
+	static ask_t a;
+	rr_ext_spec_t xs = {.path = EXT_LEADER};
+	rr_ext_manager_t *ext = NULL;
+	uint64_t at = 0;
+
+	CHECK(rr_ext_load(&xs, 1, NULL, &ext) == RR_OK);
+	CHECK(elsewhere_setup(&at) == 0);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000);; tick_for(20)) {
+		CHECK(now_ms() < end);
+		CHECK(list_at(3, 0, &info) == 0);
+
+		if (info.total == 1) {
+			break;
+		}
+	}
+
+	CHECK(strcmp(info.name, "bills") == 0 && strcmp(info.group, "billing") == 0);
+	CHECK(info.partition_count == 1 && info.messages == 0 && info.settings_version > 0);
+
+	CHECK(transfer_group(0, RR_GROUP_CLUSTER_NAME, 3) == 0);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000); !rr_server_test_admin_ready(srv[3]);
+	     tick_for(20)) {
+		CHECK(now_ms() < end);
+	}
+
+	rr_net_topic_create_t c = {.request_id = 71, .partition_count = 1};
+	rr_net_topic_create_ok_t cok;
+
+	snprintf(c.name, sizeof(c.name), "bills2");
+	snprintf(c.group, sizeof(c.group), "billing");
+	a.type = RR_NET_FRAME_TOPIC_CREATE;
+	CHECK(rr_net_topic_create_encode(&c, a.body, &a.len) == RR_OK && ask(3, "admin", &a) == 0);
+	CHECK(a.reply_type == RR_NET_FRAME_TOPIC_CREATE_OK);
+	CHECK(rr_net_topic_create_ok_decode(a.reply, a.reply_len, &cok) == RR_OK && cok.topic_id > 0);
+
+	rr_net_topic_alter_t al = {.request_id = 72,
+	                           .flags = RR_NET_ALTER_CONFIRM_REDUCTION,
+	                           .mask = RR_NET_ALTER_MAX_MESSAGE,
+	                           .expected_version = info.settings_version,
+	                           .max_message_bytes = info.max_message_bytes / 2u};
+	rr_net_topic_alter_ok_t aok;
+
+	snprintf(al.name, sizeof(al.name), "bills");
+	a.type = RR_NET_FRAME_TOPIC_ALTER;
+	CHECK(rr_net_topic_alter_encode(&al, a.body, &a.len) == RR_OK && ask(3, "admin", &a) == 0);
+	CHECK(a.reply_type == RR_NET_FRAME_TOPIC_ALTER_OK);
+	CHECK(rr_net_topic_alter_ok_decode(a.reply, a.reply_len, &aok) == RR_OK);
+	CHECK(aok.settings_version == info.settings_version + 1u && aok.index > 0);
+
+	rr_net_topic_ext_t ex = {.request_id = 73, .expected_version = info.ext_version};
+	rr_net_topic_ext_ok_t eok;
+
+	snprintf(ex.name, sizeof(ex.name), "bills");
+	snprintf(ex.enable.name[0], sizeof(ex.enable.name[0]), "test_leader");
+	ex.enable.count = 1;
+	a.type = RR_NET_FRAME_TOPIC_EXT;
+	CHECK(rr_net_topic_ext_encode(&ex, a.body, &a.len) == RR_OK && ask(3, "admin", &a) == 0);
+	CHECK(a.reply_type == RR_NET_FRAME_TOPIC_EXT_OK);
+	CHECK(rr_net_topic_ext_ok_decode(a.reply, a.reply_len, &eok) == RR_OK);
+	CHECK(eok.added == 1 && eok.ext_version == info.ext_version + 1u);
+
+	/* The list on node 4 follows: both topics, the new settings. */
+	CHECK(list_at(3, 0, &info) == 0 && info.total == 2 && strcmp(info.name, "bills") == 0);
+	CHECK(info.settings_version == aok.settings_version && info.exts.count == 1);
+	CHECK(list_at(3, 1, &info) == 0 && strcmp(info.name, "bills2") == 0);
+	CHECK(strcmp(info.group, "billing") == 0 && info.messages == 0);
+
+	/* Listed but not open yet: its topics are not shown until the group opens. */
+	rr_server_test_hold_group(srv[3], 2);
+	CHECK(set_group2(at, "1234", "VVV-", &at) == 0);
+	CHECK(list_at(3, 0, &info) == 0 && info.total == 0);
+	rr_server_test_hold_group(srv[3], 0);
+
+	for (int i = 0; i < SLOTS; i++) {
+		rr_server_destroy(srv[i]);
+		srv[i] = NULL;
+	}
+
+	rr_ext_unload(ext);
+	return 0;
+}
+
 /* A checkpoint round saves one group a tick with no budget, in id order, the cluster group first.
  */
 static int test_checkpoint_spread(void)
@@ -5226,6 +5806,9 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(group_delete),
     RRT_HOOK_CASE(checkpoint_spread),
     RRT_HOOK_CASE(group_members),
+    RRT_HOOK_CASE(group_elsewhere),
+    RRT_HOOK_CASE(group_elsewhere_read),
+    RRT_HOOK_CASE(group_elsewhere_admin),
     RRT_HOOK_CASE(drop_data_leader),
     RRT_CASE(pinning),
     RRT_CASE(small_pool),
