@@ -36,7 +36,7 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
-### 2026-12-07 · (this commit) · Protocol, C API: flag `NOT_HOSTED` in drop and alter replies
+### 2026-12-07 · c3fc2e6 · Protocol, C API: flag `NOT_HOSTED` in drop and alter replies
 
 - New reply flag bits: `RR_NET_DROP_NOT_HOSTED = 2` in `TOPIC_DROP_OK` and
   `RR_NET_ALTER_NOT_HOSTED = 4` in `TOPIC_ALTER_OK` (bit 1 stays `CONFIRM_REDUCTION`, a request
