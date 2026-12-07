@@ -5969,6 +5969,82 @@ static int test_checkpoint_spread(void)
 	return 0;
 }
 
+/* True when every peer keeps a report of node x whose led list holds groups 2 and 3 in order. */
+static bool peers_see_led_order(int x)
+{
+	static rr_server_test_report_t r;
+
+	for (int i = 0; i < NODES; i++) {
+		if (i == x) {
+			continue;
+		}
+
+		if (rr_server_test_peer_report(srv[i], node_id_of(x), &r) != RR_OK) {
+			return false;
+		}
+
+		int at2 = -1;
+		int at3 = -1;
+
+		for (uint16_t j = 0; j < r.health.led_count; j++) {
+			if (r.led[j].group_id == 2) {
+				at2 = j;
+			} else if (r.led[j].group_id == 3) {
+				at3 = j;
+			}
+		}
+
+		if (at2 < 0 || at3 < at2) {
+			return false;
+		}
+	}
+
+	return true;
+}
+
+/* A node that opens group 3 before group 2 still reports the groups it leads in id order. */
+static int test_led_order(void)
+{
+	static rr_server_test_group_t t;
+	rr_server_topic_spec_t bills = {
+	    .name = "bills", .partition_count = 1, .group = "billing", .create_group = true};
+	rr_server_topic_spec_t audits = {
+	    .name = "audits", .partition_count = 1, .group = "audit", .create_group = true};
+	uint64_t index = 0;
+	uint32_t id = 0;
+	int leader = -1;
+	const int x = 0;
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+	rr_server_test_hold_group(srv[x], 2);
+
+	/* Node x holds group 2, so only the second create can wait for every founder. */
+	for (rr_status_t st = RR_ERR_EXT_MISSING; st != RR_OK; tick_for(20)) {
+		int cl = cluster_leader();
+
+		CHECK(cl >= 0);
+		st = rr_server_topic_create(srv[cl], &bills, &id, &index);
+		CHECK(st == RR_OK || st == RR_ERR_EXT_MISSING);
+	}
+
+	CHECK(new_topic(&audits, &id, &index) == 0);
+
+	for (uint64_t end = now_ms() + rrt_ms(30000); rr_server_test_group(srv[x], 3, &t) != RR_OK ||
+	                                              rr_server_test_group(srv[x], 2, &t) == RR_OK;
+	     tick_for(20)) {
+		CHECK(now_ms() < end);
+	}
+
+	rr_server_test_hold_group(srv[x], 0);
+	CHECK(transfer_group(2, "billing", x) == 0 && transfer_group(3, "audit", x) == 0);
+
+	for (uint64_t end = now_ms() + rrt_ms(30000); !peers_see_led_order(x); tick_for(20)) {
+		CHECK(now_ms() < end);
+	}
+
+	return 0;
+}
+
 /* The node that leads data group 2, or -1 while none or more than one does. */
 static int group2_leader(void)
 {
@@ -6111,6 +6187,7 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(group_elsewhere_read),
     RRT_HOOK_CASE(group_elsewhere_admin),
     RRT_HOOK_CASE(group_elsewhere_dry),
+    RRT_HOOK_CASE(led_order),
     RRT_HOOK_CASE(drop_data_leader),
     RRT_CASE(pinning),
     RRT_CASE(small_pool),
