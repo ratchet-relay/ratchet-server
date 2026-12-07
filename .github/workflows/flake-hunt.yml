@@ -1,4 +1,4 @@
-name: Flake hunt
+name: Nightly tests
 
 # Every night on main, and by hand on any branch: the tests labeled "slow" or "quarantine" run
 # repeat times on every build, serial and in parallel, with a failure count per test in the
