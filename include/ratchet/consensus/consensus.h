@@ -315,6 +315,15 @@ rr_status_t rr_consensus_member_remove(rr_consensus_t *c, int32_t id, uint64_t f
  */
 size_t rr_consensus_members(const rr_consensus_t *c, rr_consensus_member_t *out, size_t max);
 
+/*
+ * Read the local log from index from to its end for CONFIG entries about this node, which
+ * rr_consensus_members shows only once applied: a node that the leader removed never applies them.
+ * *vote is 1 when the last one makes it a voter, 0 when not, -1 for none. *next is the index after
+ * the last one read. RR_ERR_IO for an entry that cannot be read.
+ */
+rr_status_t rr_consensus_member_log_vote(rr_consensus_t *c, uint64_t from, uint64_t *next,
+                                         int *vote);
+
 /* True when the node with this id has the log it needs for a promotion. Leader only. */
 int rr_consensus_member_caught_up(const rr_consensus_t *c, int32_t id);
 

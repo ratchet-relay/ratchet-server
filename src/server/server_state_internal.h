@@ -127,6 +127,9 @@ typedef struct rr_server_group {
 	uint64_t members_index;   /* cluster log index of the member list. Raft thread */
 	int32_t reconcile_warned; /* the last listed node skipped with a WARN. Raft thread */
 	bool unlist_warned;       /* kept while unlisted, with a WARN. Raft thread */
+	bool tail_votes;          /* the log above tail_from makes this node a voter. Raft thread */
+	uint64_t tail_from;       /* the applied index + 1 when the log scan started, 0 for none */
+	uint64_t tail_next;       /* the next log index to scan */
 
 	/* The Raft thread sets these. compact_req is the one compaction request, owned by the flusher
 	 * while compact_busy is set. */
@@ -357,8 +360,11 @@ rr_status_t rr_server_group_delete_dead(struct rr_server *srv);
  */
 rr_status_t rr_server_group_delete_unlisted(struct rr_server *srv);
 
-/* At start: delete what is left of deleted groups in the folders of this node. */
+/* At start: delete what is left of deleted groups, and finish a marked delete. */
 rr_status_t rr_server_group_sweep(struct rr_server *srv);
+
+/* True when this node has the log folder of the group and no delete marker for it. */
+bool rr_server_group_has_copy(const struct rr_server *srv, uint32_t id);
 
 /* Free the groups that rr_server_group_open_all made. Call when everything in them is closed. */
 void rr_server_group_free_all(struct rr_server *srv);
@@ -371,7 +377,8 @@ void rr_server_group_free_all(struct rr_server *srv);
 rr_status_t rr_server_group_found(struct rr_server *srv, uint32_t id, uint64_t index);
 
 /*
- * Open and start every group of the group table that lists this node and is not open. The first
+ * Open and start every group of the group table that lists this node, or of which it has a copy,
+ * and is not open. The first
  * failure is returned. Raft thread, or before the server runs.
  */
 rr_status_t rr_server_group_open_all(struct rr_server *srv);

@@ -689,7 +689,7 @@ static const char *const watch_needles[] = {
     "group cluster is led by node",       "group default is led by node",
     "group default lost its leader",      "no contact with group default, consumers stop (term ",
     "contact with group default is back", "its copy is deleted (group = 2)",
-    "the copy is kept (group = 2)"};
+    "the copy is kept (group = 2)",       "cut short is finished (group = 2)"};
 #define WATCH_NEEDLES (sizeof(watch_needles) / sizeof(watch_needles[0]))
 static _Atomic int watch_seen[WATCH_NEEDLES];
 static atomic_bool watching;
@@ -6247,6 +6247,30 @@ static int wait_joiner_g2(uint64_t index)
 	}
 }
 
+/* Group 2 lists the founders as voters and node 4 as a learner that has caught up. */
+static int unlist_setup(uint32_t *bills, uint64_t *row)
+{
+	static rr_server_test_group_t t;
+	rr_server_topic_spec_t spec = {
+	    .name = "bills", .partition_count = 1, .group = "billing", .create_group = true};
+	uint64_t at = 0;
+	int leader = -1;
+	int g2 = -1;
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+	CHECK(new_topic(&spec, bills, &at) == 0);
+	CHECK(wait_group(1, NODES, &g2) == 0);
+	CHECK(allow_admin("bills") == 0);
+	CHECK(rr_server_test_group(srv[0], 2, &t) == RR_OK);
+	CHECK(set_group2(t.row_changed, "123", "VVV", row) == 0);
+	CHECK(wait_leader(&leader) == 0 && make_joiner() == 0 && join_and_promote(leader) == 0);
+	CHECK(set_group2(*row, "1234", "VVV-", row) == 0);
+	CHECK(wait_group2_members(NODES + 1, JOINER_LEARNER) == 0);
+	CHECK(wait_group(1, NODES + 1, &g2) == 0);
+	CHECK(commit_in(g2, 2, *bills, 1, &at) == 0);
+	return 0;
+}
+
 /*
  * Node 4, unlisted by group 2, closes and deletes its copy; the founders go on. Listed again, it
  * copies the group again. A voter in its own Raft view keeps its copy when unlisted.
@@ -6255,26 +6279,13 @@ static int test_group_unlist(void)
 {
 	static rr_server_test_group_t t;
 	static ask_t a;
-	rr_server_topic_spec_t spec = {
-	    .name = "bills", .partition_count = 1, .group = "billing", .create_group = true};
 	uint64_t row = 0;
 	uint64_t at = 0;
 	uint64_t term = 0;
 	uint32_t bills = 0;
-	int leader = -1;
 	int g2 = -1;
 
-	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
-	CHECK(new_topic(&spec, &bills, &at) == 0);
-	CHECK(wait_group(1, NODES, &g2) == 0);
-	CHECK(allow_admin("bills") == 0);
-	CHECK(rr_server_test_group(srv[0], 2, &t) == RR_OK);
-	CHECK(set_group2(t.row_changed, "123", "VVV", &row) == 0);
-	CHECK(wait_leader(&leader) == 0 && make_joiner() == 0 && join_and_promote(leader) == 0);
-	CHECK(set_group2(row, "1234", "VVV-", &row) == 0);
-	CHECK(wait_group2_members(NODES + 1, JOINER_LEARNER) == 0);
-	CHECK(wait_group(1, NODES + 1, &g2) == 0);
-	CHECK(commit_in(g2, 2, bills, 1, &at) == 0);
+	CHECK(unlist_setup(&bills, &row) == 0);
 
 	/* A cluster change that still lists it: it keeps its copy. */
 	CHECK(set_group2(row, "1234", "VVV-", &row) == 0);
@@ -6319,6 +6330,133 @@ static int test_group_unlist(void)
 	return 0;
 }
 
+#define G2_META ROOT "/n4/txlog/2/meta.mta"
+#define G2_MARKER ROOT "/n4/txlog/2.deleting"
+
+/* Node 4 stops and starts again. */
+static int restart_joiner(void)
+{
+	rr_server_destroy(srv[3]);
+	srv[3] = NULL;
+	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
+	return 0;
+}
+
+/* 1 when node 4's Raft view of group 2 has it as a voter. */
+static int joiner_votes_g2(void)
+{
+	static rr_server_test_group_t t;
+
+	if (rr_server_test_group(srv[3], 2, &t) != RR_OK) {
+		return 0;
+	}
+
+	for (size_t i = 0; i < t.member_count; i++) {
+		if (t.members[i].id == node_id_of(3)) {
+			return t.members[i].voting != 0;
+		}
+	}
+
+	return 0;
+}
+
+static int copy_file(const char *from, const char *to)
+{
+	static uint8_t buf[64u * 1024u];
+	size_t len = 0;
+	rr_file_t f;
+
+	CHECK(read_all(from, buf, sizeof(buf), &len) == 0);
+	CHECK(rr_file_open(to, RR_FILE_WRITE | RR_FILE_CREATE, &f) == RR_OK);
+
+	rr_status_t st = rr_file_truncate(&f, 0);
+
+	if (st == RR_OK) {
+		st = rr_file_pwrite(&f, buf, len, 0);
+	}
+
+	if (st == RR_OK) {
+		st = rr_file_sync(&f);
+	}
+
+	rr_file_close(&f);
+	CHECK(st == RR_OK);
+	return 0;
+}
+
+static int marker_gone(void)
+{
+	rr_path_kind_t kind;
+
+	return rr_path_kind(G2_MARKER, &kind) == RR_ERR_NOT_FOUND;
+}
+
+/*
+ * A copy that its row does not list is opened at start, so the tick decides with the Raft view that
+ * its log replays, not with a saved one that a crash left behind. A marked delete is finished. A
+ * held group stands in for a node that stopped after it applied the row and before its tick.
+ */
+static int test_group_unlist_start(void)
+{
+	static rr_server_test_group_t t;
+	uint64_t row = 0;
+	uint64_t at = 0;
+	uint32_t bills = 0;
+	rr_file_t f;
+
+	CHECK(unlist_setup(&bills, &row) == 0);
+	watch_start();
+	rr_server_test_hold_group(srv[3], 2);
+	CHECK(set_group2(row, "123", "VVV", &row) == 0);
+	tick_for(500);
+	CHECK(rr_server_test_group(srv[3], 2, &t) == RR_OK && !copy_gone(3));
+	CHECK(restart_joiner() == 0);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000); !copy_gone(3); sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	CHECK(marker_gone() && atomic_load(&watch_seen[5]) == 1);
+
+	/* Listed again, its saved view says learner. Made a voter, it stops with the old file back. */
+	CHECK(set_group2(row, "1234", "VVV-", &row) == 0);
+	CHECK(wait_group2_members(NODES + 1, JOINER_LEARNER) == 0);
+	CHECK(wait_joiner_g2(0) == 0);
+	CHECK(copy_file(G2_META, ROOT "/learner.mta") == 0);
+	CHECK(set_group2(row, "1234", "VVVV", &row) == 0);
+	CHECK(wait_group2_members(NODES + 1, JOINER_VOTER) == 0);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000); !joiner_votes_g2(); sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	CHECK(set_group2(row, "1234", "VVV-", &row) == 0);
+	rr_server_test_hold_group(srv[3], 2);
+	CHECK(set_group2(row, "123", "VVV", &row) == 0);
+	rr_server_destroy(srv[3]);
+	srv[3] = NULL;
+	CHECK(copy_file(ROOT "/learner.mta", G2_META) == 0);
+	CHECK(rr_file_unlink(ROOT "/learner.mta") == RR_OK);
+	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
+	tick_for(2000);
+
+	/* Its applied view still says learner: only its own log has the promotion. */
+	CHECK(!copy_gone(3) && rr_server_test_group(srv[3], 2, &t) == RR_OK && !joiner_votes_g2());
+	CHECK(atomic_load(&watch_seen[6]) == 1 && atomic_load(&watch_seen[5]) == 1);
+
+	/* With the marker, the start finishes the delete and opens nothing of it. */
+	rr_server_destroy(srv[3]);
+	srv[3] = NULL;
+	CHECK(rr_file_open(G2_MARKER, RR_FILE_WRITE | RR_FILE_CREATE, &f) == RR_OK);
+	rr_file_close(&f);
+	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
+	CHECK(copy_gone(3) && marker_gone() && atomic_load(&watch_seen[7]) == 1);
+	CHECK(rr_server_test_group(srv[3], 2, &t) == RR_ERR_NOT_FOUND);
+	watch_stop();
+	CHECK(commit_founders(bills, 3, &at) == 0);
+	return 0;
+}
+
 static const rrt_case_t cases[] = {
     RRT_CASE(cluster),
     RRT_HOOK_CASE(second_group),
@@ -6332,6 +6470,7 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(led_order),
     RRT_HOOK_CASE(drop_data_leader),
     RRT_HOOK_CASE(group_unlist),
+    RRT_HOOK_CASE(group_unlist_start),
     RRT_CASE(pinning),
     RRT_CASE(small_pool),
     RRT_CASE(membership),
