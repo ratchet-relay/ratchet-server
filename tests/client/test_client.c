@@ -648,10 +648,19 @@ static int test_sample(void)
 	CHECK(s.key_len == 1);
 	rrc_sample_free(&s);
 
-	/* No message is not an error. */
-	memset(&s, 0, sizeof(s));
+	/* No message is not an error. The follower answers BUSY until its data group has the topic. */
+	rrc_status_t rc = RRC_ERR_SERVER;
 
-	rrc_status_t rc = rrc_sample(u, "pt_empty", 0, &s);
+	for (int t = 0; t < 50; t++) {
+		memset(&s, 0, sizeof(s));
+		rc = rrc_sample(u, "pt_empty", 0, &s);
+
+		if (rc != RRC_ERR_SERVER || rrc_last_server_error(u) != RRC_SRV_BUSY) {
+			break;
+		}
+
+		rr_clock_sleep_ms(100);
+	}
 
 	if (rc != RRC_OK || s.found) {
 		fprintf(stderr, "sample pt_empty: rc %d, server error %d, found %d\n", (int) rc,
