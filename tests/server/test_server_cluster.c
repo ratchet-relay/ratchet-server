@@ -31,6 +31,7 @@
 #include "ratchet/storage/segment.h"
 #include "ratchet/storage/segment_files.h"
 #include "ratchet/txn/apply.h"
+#include "testcase.h"
 #include "testfound.h"
 #include "testpki.h"
 
@@ -5129,424 +5130,91 @@ static int test_drop_data_leader(void)
 }
 #endif
 
-int main(void)
+/* One ctest per entry: rr_add_case_tests in tests/server/CMakeLists.txt reads the names. */
+static const rrt_case_t cases[] = {
+    RRT_CASE(cluster),
+    RRT_HOOK_CASE(second_group),
+    RRT_HOOK_CASE(group_delete),
+    RRT_HOOK_CASE(checkpoint_spread),
+    RRT_HOOK_CASE(group_members),
+    RRT_HOOK_CASE(drop_data_leader),
+    RRT_CASE(pinning),
+    RRT_CASE(small_pool),
+    RRT_CASE(membership),
+    RRT_CASE(wiped_voter),
+    RRT_CASE(auto_promote),
+    RRT_CASE(follow_crash),
+    RRT_HOOK_CASE(cluster_cut),
+    RRT_HOOK_CASE(stale_topic_table),
+    RRT_HOOK_CASE(join_cluster_snapshot),
+    RRT_HOOK_CASE(fragments_hold_election),
+    RRT_HOOK_CASE(stale_member_table),
+    RRT_HOOK_CASE(stale_member_backlog),
+    RRT_CASE(join_snapshot),
+    RRT_CASE(cursors),
+    RRT_CASE(local_cursor_restart),
+    RRT_CASE(cursor_frame_dropped),
+    RRT_CASE(lease_handoff),
+    RRT_CASE(lease_owner_death),
+    RRT_CASE(lease_self_fence),
+    RRT_CASE(lease_seek_race),
+    RRT_CASE(lease_leader_owner_death),
+    RRT_CASE(prepare_failover),
+    RRT_CASE(retention),
+    RRT_CASE(topic_drop),
+    RRT_CASE(topic_alter),
+    RRT_CASE(topic_ext),
+    RRT_CASE(ext_loaded),
+    RRT_CASE(node_health),
+    RRT_CASE(node_reports),
+    RRT_CASE(ext_precheck),
+    RRT_CASE(join_state),
+    RRT_CASE(join_restart),
+    RRT_CASE(join_interrupted),
+    RRT_CASE(join_retention),
+    RRT_CASE(join_keys),
+};
+
+/* A case run alone gets the ports that test_cluster would have left for the cases after it. */
+static int pick_ports(void)
 {
+	for (int i = 0; i < NODES; i++) {
+		ports[i] = free_port();
+		CHECK(ports[i] != 0);
+	}
+
+	return 0;
+}
+
+static void reset_nodes(void)
+{
+	for (int i = 0; i < SLOTS; i++) {
+		rr_server_destroy(srv[i]);
+		srv[i] = NULL;
+	}
+
+	clean_nodes();
+}
+
+int main(int argc, char **argv)
+{
+	size_t count = sizeof(cases) / sizeof(cases[0]);
+	size_t selected;
 	rrt_ca_t ca;
-	int rc;
+	int rc = rrt_cases_select(cases, count, argc, argv, &selected);
+
+	if (rc >= 0) {
+		return rc;
+	}
 
 	rr_log_set_level(RR_LOG_ERROR);
 	/* Set once before any node thread: the sink may not change while threads log. */
 	rr_log_set_sink(watch_sink, NULL);
 	clean();
-	rc = make_pki(&ca);
+	rc = make_pki(&ca) || pick_ports();
 
 	if (rc == 0) {
-		rc = test_cluster();
-
-#ifdef RR_TEST_HOOKS
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_second_group();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_group_delete();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_checkpoint_spread();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_group_members();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_drop_data_leader();
-		}
-#endif
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_pinning();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_small_pool();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_membership();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_wiped_voter();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_auto_promote();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_follow_crash();
-		}
-
-#ifdef RR_TEST_HOOKS
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_cluster_cut();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_stale_topic_table();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_join_cluster_snapshot();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_fragments_hold_election();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_stale_member_table();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_stale_member_backlog();
-		}
-#endif
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_join_snapshot();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_cursors();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_local_cursor_restart();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_cursor_frame_dropped();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_lease_handoff();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_lease_owner_death();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_lease_self_fence();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_lease_seek_race();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_lease_leader_owner_death();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_prepare_failover();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_retention();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_topic_drop();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_topic_alter();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_topic_ext();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_ext_loaded();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_node_health();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_node_reports();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_ext_precheck();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_join_state();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_join_restart();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_join_interrupted();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_join_retention();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_join_keys();
-		}
-
+		rc = rrt_cases_run(cases, count, selected, reset_nodes);
 		rrt_ca_free(&ca);
 	}
 

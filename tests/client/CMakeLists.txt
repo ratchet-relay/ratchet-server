@@ -2,7 +2,7 @@
 
 add_library(rr_testcluster STATIC testcluster.c ../net/testpki.c ../net/testfound.c)
 target_include_directories(rr_testcluster PUBLIC ../net ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(rr_testcluster PUBLIC rr_server rr_client)
+target_link_libraries(rr_testcluster PUBLIC rr_server rr_client rr_testcommon)
 
 add_executable(test_client test_client.c)
 target_compile_definitions(test_client PRIVATE EXT_COMMANDS="$<TARGET_FILE:ext_test_commands>"

@@ -1,5 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
+include(common/test_cases.cmake)
+
+add_subdirectory(common)
+
 add_subdirectory(core)
 add_subdirectory(platform)
 add_subdirectory(crypto)

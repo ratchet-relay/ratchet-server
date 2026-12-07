@@ -33,6 +33,7 @@
 #include "ratchet/storage/segment_files.h"
 #include "ratchet/storage/seqindex.h"
 #include "ratchet/storage/topic_reader.h"
+#include "testcase.h"
 #include "testclient.h"
 #include "testfound.h"
 #include "testpki.h"
@@ -7346,239 +7347,100 @@ static int test_sample(void)
 	return 0;
 }
 
-int main(void)
+static int test_large_publish_plain(void)
 {
+	return test_large_publish(false);
+}
+
+static int test_large_publish_encrypted(void)
+{
+	return test_large_publish(true);
+}
+
+static void reset_nodes(void)
+{
+	stop_nodes(NODES);
+	clean_nodes();
+}
+
+/* One ctest per entry: rr_add_case_tests in tests/server/CMakeLists.txt reads the names. */
+static const rrt_case_t cases[] = {
+    RRT_CASE(single_node),
+    RRT_CASE(acl_admin),
+    RRT_CASE(acl_batch),
+    RRT_CASE(acl_scoped),
+    RRT_CASE(topic_list),
+    RRT_CASE(publish),
+    RRT_CASE(publish_limit),
+    RRT_CASE(large_publish_plain),
+    RRT_CASE(large_publish_encrypted),
+    RRT_CASE(reload_limits),
+    RRT_CASE(ext_hooks),
+    RRT_CASE(topic_ext),
+    RRT_CASE(topic_ext_force),
+    RRT_CASE(ext_failed),
+    RRT_CASE(health),
+    RRT_CASE(members),
+    RRT_CASE(found),
+    RRT_CASE(sample),
+    RRT_CASE(accept_clients),
+    RRT_CASE(reserved_connections),
+    RRT_CASE(ext_command),
+    RRT_CASE(ext_sealed),
+    RRT_CASE(validate),
+    RRT_CASE(protobuf),
+    RRT_CASE(subscribe),
+    RRT_CASE(consume),
+    RRT_CASE(read_error),
+    RRT_CASE(kill_during_consume),
+    RRT_CASE(consume_across_rolls),
+    RRT_CASE(retention),
+    RRT_CASE(topic_drop),
+    RRT_CASE(topic_drop_prepared),
+    RRT_CASE(seek),
+    RRT_CASE(seek_follower),
+    RRT_CASE(seek_leader_change),
+    RRT_CASE(flush_on_disconnect),
+    RRT_CASE(keepalive),
+    RRT_CASE(window_and_batch),
+    RRT_CASE(consumer_moves),
+    RRT_CASE(one_consumer),
+    RRT_CASE(owner_node_stop),
+    RRT_CASE(prepare),
+    RRT_CASE(duplicate_ids),
+    RRT_CASE(duplicate_ids_across_rolls),
+    RRT_HOOK_CASE(prepare_timeout),
+    RRT_HOOK_CASE(second_group),
+    RRT_HOOK_CASE(group_list),
+    RRT_HOOK_CASE(drop_group_leader),
+    RRT_HOOK_CASE(close_group),
+    RRT_HOOK_CASE(deposed_leader),
+    RRT_HOOK_CASE(deposed_cluster_leader),
+    RRT_HOOK_CASE(transfer_refusal),
+    RRT_HOOK_CASE(leader_reports),
+    RRT_CASE(prepared_age),
+    RRT_CASE(prepared_pins_log),
+    RRT_CASE(no_admin_configured),
+    RRT_CASE(redirect),
+};
+
+int main(int argc, char **argv)
+{
+	size_t count = sizeof(cases) / sizeof(cases[0]);
+	size_t selected;
 	rrt_ca_t ca;
-	int rc;
+	int rc = rrt_cases_select(cases, count, argc, argv, &selected);
+
+	if (rc >= 0) {
+		return rc;
+	}
 
 	rr_log_set_level(RR_LOG_ERROR);
 	rm_tree(ROOT);
 	rc = make_pki(&ca);
 
 	if (rc == 0) {
-		rc = test_single_node();
-	}
-
-	if (rc == 0) {
-		rc = test_acl_admin();
-	}
-
-	if (rc == 0) {
-		rc = test_acl_batch();
-	}
-
-	if (rc == 0) {
-		rc = test_acl_scoped();
-	}
-
-	if (rc == 0) {
-		rc = test_topic_list();
-	}
-
-	if (rc == 0) {
-		rc = test_publish();
-	}
-
-	if (rc == 0) {
-		rc = test_publish_limit();
-	}
-
-	if (rc == 0) {
-		rc = test_large_publish(false);
-	}
-
-	if (rc == 0) {
-		rc = test_large_publish(true);
-	}
-
-	if (rc == 0) {
-		rc = test_reload_limits();
-	}
-
-	if (rc == 0) {
-		rc = test_ext_hooks();
-	}
-
-	if (rc == 0) {
-		rc = test_topic_ext();
-	}
-
-	if (rc == 0) {
-		rc = test_topic_ext_force();
-	}
-
-	if (rc == 0) {
-		rc = test_ext_failed();
-	}
-
-	if (rc == 0) {
-		rc = test_health();
-	}
-
-	if (rc == 0) {
-		rc = test_members();
-	}
-
-	if (rc == 0) {
-		rc = test_found();
-	}
-
-	if (rc == 0) {
-		rc = test_sample();
-	}
-
-	if (rc == 0) {
-		rc = test_accept_clients() || test_reserved_connections();
-	}
-
-	if (rc == 0) {
-		rc = test_ext_command();
-	}
-
-	if (rc == 0) {
-		rc = test_ext_sealed();
-	}
-
-	if (rc == 0) {
-		rc = test_validate();
-	}
-
-	if (rc == 0) {
-		rc = test_protobuf();
-	}
-
-	if (rc == 0) {
-		rc = test_subscribe();
-	}
-
-	if (rc == 0) {
-		rc = test_consume();
-	}
-
-	if (rc == 0) {
-		rc = test_read_error();
-	}
-
-	if (rc == 0) {
-		rc = test_kill_during_consume();
-	}
-
-	if (rc == 0) {
-		rc = test_consume_across_rolls();
-	}
-
-	if (rc == 0) {
-		rc = test_retention();
-	}
-
-	if (rc == 0) {
-		rc = test_topic_drop();
-	}
-
-	if (rc == 0) {
-		rc = test_topic_drop_prepared();
-	}
-
-	if (rc == 0) {
-		rc = test_seek();
-	}
-
-	if (rc == 0) {
-		rc = test_seek_follower();
-	}
-
-	if (rc == 0) {
-		rc = test_seek_leader_change();
-	}
-
-	if (rc == 0) {
-		rc = test_flush_on_disconnect();
-	}
-
-	if (rc == 0) {
-		rc = test_keepalive();
-	}
-
-	if (rc == 0) {
-		rc = test_window_and_batch();
-	}
-
-	if (rc == 0) {
-		rc = test_consumer_moves();
-	}
-
-	if (rc == 0) {
-		rc = test_one_consumer();
-	}
-
-	if (rc == 0) {
-		rc = test_owner_node_stop();
-	}
-
-	if (rc == 0) {
-		rc = test_prepare();
-	}
-
-	if (rc == 0) {
-		rc = test_duplicate_ids();
-	}
-
-	if (rc == 0) {
-		rc = test_duplicate_ids_across_rolls();
-	}
-
-#ifdef RR_TEST_HOOKS
-	if (rc == 0) {
-		rc = test_prepare_timeout();
-	}
-
-	if (rc == 0) {
-		rc = test_second_group();
-	}
-
-	if (rc == 0) {
-		rc = test_group_list();
-	}
-
-	if (rc == 0) {
-		rc = test_drop_group_leader();
-	}
-
-	if (rc == 0) {
-		rc = test_close_group();
-	}
-
-	if (rc == 0) {
-		rc = test_deposed_leader();
-	}
-
-	if (rc == 0) {
-		rc = test_deposed_cluster_leader();
-	}
-
-	if (rc == 0) {
-		rc = test_transfer_refusal();
-	}
-
-	if (rc == 0) {
-		rc = test_leader_reports();
-	}
-#endif
-
-	if (rc == 0) {
-		rc = test_prepared_age();
-	}
-
-	if (rc == 0) {
-		rc = test_prepared_pins_log();
-	}
-
-	if (rc == 0) {
-		rc = test_no_admin_configured();
-	}
-
-	if (rc == 0) {
-		rc = test_redirect();
+		rc = rrt_cases_run(cases, count, selected, reset_nodes);
 	}
 
 	stop_nodes(NODES);
