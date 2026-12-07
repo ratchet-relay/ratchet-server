@@ -1,7 +1,8 @@
 name: Suite
 
-# The builds of ci.yml, called by flake-hunt.yml and release.yml. Keep the matrix and the setup
-# steps in step with ci.yml; ci.yml keeps its own jobs so that the required check names stay.
+# The builds of ci.yml plus macos, called by flake-hunt.yml and release.yml. Keep the matrix and
+# the setup steps in step with ci.yml; ci.yml keeps its own jobs so that the required check names
+# stay. macOS is for local development: it runs here, never in the checks that gate a merge.
 #   flake-hunt: the tests labeled "slow" or "quarantine", repeat times, serial or in parallel,
 #               and in the serial job one run of each large test binary with every case in one
 #               process. A failure turns the run red and never blocks a merge.

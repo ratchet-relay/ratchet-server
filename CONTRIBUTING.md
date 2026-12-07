@@ -12,9 +12,10 @@ your work.
 
 ## Checks
 
-Every push to a pull request builds on Linux (GCC, GCC with ASan and UBSan, GCC with TSan, Clang)
-and macOS, runs the tests without the label `slow`, checks the formatting of every file and runs
-clang-tidy on the lines it changes. A new push cancels the run still in progress. When you merge,
+Every push to a pull request builds on Linux (GCC, GCC with ASan and UBSan, GCC with TSan, Clang),
+runs the tests without the label `slow`, checks the formatting of every file and runs clang-tidy
+on the lines it changes. macOS is for local development only: it is built every night, not on a
+pull request. A new push cancels the run still in progress. When you merge,
 the merge queue runs the full test suite on the merged result before `main` moves.
 
 ## Before you open a pull request
