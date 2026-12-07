@@ -12,8 +12,13 @@
 
 static _Atomic int g_level = RR_LOG_INFO;
 static _Atomic int g_format = RR_LOG_FORMAT_TEXT;
-static rr_log_sink_fn g_sink;
-static void *g_sink_ctx;
+/* The pair of each epoch parity. A pair changes only while its count is zero. */
+static _Atomic(rr_log_sink_fn) g_sink[2];
+static _Atomic(void *) g_sink_ctx[2];
+static atomic_uint g_sink_epoch;
+/* Threads between taking the pair of a parity and the return of its sink. */
+static atomic_uint g_sink_users[2];
+static atomic_flag g_sink_lock = ATOMIC_FLAG_INIT;
 
 /* The message needs room for the "(bad log format)" text and for the "..." of a cut. */
 #define MIN_ROOM 32u
@@ -85,8 +90,49 @@ rr_status_t rr_log_format_parse(const char *name, rr_log_format_t *out)
 
 void rr_log_set_sink(rr_log_sink_fn fn, void *ctx)
 {
-	g_sink = fn;
-	g_sink_ctx = ctx;
+	while (atomic_flag_test_and_set(&g_sink_lock)) {
+	}
+
+	unsigned old = atomic_load(&g_sink_epoch);
+	unsigned next = old + 1u;
+
+	atomic_store_explicit(&g_sink[next & 1u], fn, memory_order_release);
+	atomic_store_explicit(&g_sink_ctx[next & 1u], ctx, memory_order_release);
+	atomic_store(&g_sink_epoch, next);
+
+	/* A logging thread counts itself before it checks the epoch: at zero, the old pair is unused.
+	 */
+	while (atomic_load(&g_sink_users[old & 1u]) != 0) {
+	}
+
+	atomic_flag_clear(&g_sink_lock);
+}
+
+/* One line to the sink. The count comes before the epoch check: rr_log_set_sink waits for it. */
+static void emit(rr_log_level_t level, const char *line, size_t len)
+{
+	unsigned epoch;
+
+	for (;;) {
+		epoch = atomic_load(&g_sink_epoch);
+		atomic_fetch_add(&g_sink_users[epoch & 1u], 1u);
+
+		if (atomic_load(&g_sink_epoch) == epoch) {
+			break;
+		}
+
+		atomic_fetch_sub(&g_sink_users[epoch & 1u], 1u);
+	}
+
+	rr_log_sink_fn fn = atomic_load_explicit(&g_sink[epoch & 1u], memory_order_acquire);
+	void *ctx = atomic_load_explicit(&g_sink_ctx[epoch & 1u], memory_order_acquire);
+
+	if (fn == NULL) {
+		fn = rr_log_stderr_sink;
+	}
+
+	fn(ctx, level, line, len);
+	atomic_fetch_sub_explicit(&g_sink_users[epoch & 1u], 1u, memory_order_release);
 }
 
 void rr_log_stderr_sink(void *ctx, rr_log_level_t level, const char *line, size_t len)
@@ -163,9 +209,7 @@ static void log_va(rr_log_level_t level, const char *name, int line, const char 
 		    rr_log_json_build(buf, sizeof(buf), now, rr_log_level_name(level), name, line, fmt, ap);
 
 		if (jlen > 0) {
-			rr_log_sink_fn jsink = g_sink != NULL ? g_sink : rr_log_stderr_sink;
-
-			jsink(g_sink_ctx, level, buf, jlen);
+			emit(level, buf, jlen);
 		}
 
 		return;
@@ -202,10 +246,7 @@ static void log_va(rr_log_level_t level, const char *name, int line, const char 
 	}
 
 	buf[start + len] = '\n';
-
-	rr_log_sink_fn sink = g_sink != NULL ? g_sink : rr_log_stderr_sink;
-
-	sink(g_sink_ctx, level, buf, start + len + 1);
+	emit(level, buf, start + len + 1);
 }
 
 void rr_log_write(rr_log_level_t level, const char *file, int line, const char *fmt, ...)

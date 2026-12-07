@@ -106,6 +106,41 @@ static int test_sink_that_logs(void)
 	return 0;
 }
 
+static void *log_main(void *arg)
+{
+	atomic_bool *stop = arg;
+
+	while (!atomic_load(stop)) {
+		RR_LOG_WARN("a line while the extensions change");
+	}
+
+	return NULL;
+}
+
+/* A thread logs while the sink of an extension comes and goes: no line runs in an unloaded one. */
+static int test_unload_while_logging(void)
+{
+	atomic_bool stop = false;
+	rr_thread_t logger;
+	void *result = NULL;
+	rr_dl_t dl;
+
+	CHECK(rr_dl_open(EXT_GOOD, &dl) == RR_OK);
+	CHECK(rr_thread_create(&logger, log_main, &stop) == RR_OK);
+
+	for (int i = 0; i < 50; i++) {
+		rr_ext_manager_t *m = NULL;
+
+		CHECK(load_path(EXT_GOOD, &m) == RR_OK && m != NULL);
+		rr_ext_unload(m);
+	}
+
+	atomic_store(&stop, true);
+	CHECK(rr_thread_join(&logger, &result) == RR_OK && result == NULL);
+	rr_dl_close(&dl);
+	return 0;
+}
+
 static int test_refusals(void)
 {
 	rr_ext_manager_t *m = NULL;
@@ -1922,10 +1957,10 @@ static int test_load_check(void)
 
 int main(void)
 {
-	if (test_good() != 0 || test_sink_that_logs() != 0 || test_refusals() != 0 ||
-	    test_file_mode() != 0 || test_hooks() != 0 || test_hook_chain() != 0 ||
-	    test_name_repeated() != 0 || test_log_macros() != 0 || test_setting_check() != 0 ||
-	    test_settings_values() != 0 || test_settings_refused() != 0 ||
+	if (test_good() != 0 || test_sink_that_logs() != 0 || test_unload_while_logging() != 0 ||
+	    test_refusals() != 0 || test_file_mode() != 0 || test_hooks() != 0 ||
+	    test_hook_chain() != 0 || test_name_repeated() != 0 || test_log_macros() != 0 ||
+	    test_setting_check() != 0 || test_settings_values() != 0 || test_settings_refused() != 0 ||
 	    test_settings_required() != 0 || test_leader_role() != 0 || test_add_late() != 0 ||
 	    test_add_during_dispatch() != 0 || test_scope() != 0 || test_local_files() != 0 ||
 	    test_sealed_files() != 0 || test_commands() != 0 || test_validate() != 0 ||

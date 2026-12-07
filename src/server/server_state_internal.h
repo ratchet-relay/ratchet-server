@@ -252,6 +252,7 @@ struct rr_server {
 	_Atomic uint32_t test_close; /* the data group to close at the next tick, 0 for none */
 	_Atomic uint32_t test_hold;  /* the data group not to open, 0 for none */
 	_Atomic uint64_t test_checkpoint_budget; /* checkpoint budget in us + 1, 0 for the default */
+	_Atomic uint32_t test_compact_delay_ms; /* the flusher waits this long to report a compaction */
 	_Atomic uint32_t test_probe_req; /* group id + 1 that a test thread asks about, 0 for none */
 	_Atomic uint64_t test_probe_seq; /* Raft thread: raised with release once the answer is set */
 	rr_status_t test_probe_st;       /* the answer: written only between a request and its seq */

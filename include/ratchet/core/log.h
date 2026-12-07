@@ -51,7 +51,11 @@ typedef void (*rr_log_sink_fn)(void *ctx, rr_log_level_t level, const char *line
 /* The default sink. A sink of an extension may call it to keep the lines on stderr. */
 void rr_log_stderr_sink(void *ctx, rr_log_level_t level, const char *line, size_t len);
 
-/* NULL restores stderr. Call it before other threads log. */
+/*
+ * NULL restores stderr. Any thread, also while other threads log: when it returns, no thread is in
+ * the old sink, so the old ctx can be freed. It spins until they left it: never call it from a
+ * sink. Threads that log to the new sink do not hold it up.
+ */
 void rr_log_set_sink(rr_log_sink_fn fn, void *ctx);
 
 /* Unix time in milliseconds to "YYYY-MM-DDTHH:MM:SS.mmmZ". */

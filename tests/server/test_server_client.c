@@ -1283,6 +1283,7 @@ static int is_health(const reply_t *r, uint32_t rid, uint8_t state, uint32_t rea
 }
 
 static int reload_accept = 1;
+static const char *reload_retain; /* when set, the reload file has this txlog_retain_bytes */
 
 /* Write a config that matches the running node except for the transaction message limit. */
 static int write_reload_conf(uint32_t txn_messages)
@@ -1299,6 +1300,11 @@ static int write_reload_conf(uint32_t txn_messages)
 	        "txn_max_messages = %u\n",
 	        reload_accept ? "true" : "false", (unsigned) ports[0], ROOT, ROOT, ROOT, ADMIN,
 	        (unsigned) txn_messages);
+
+	if (reload_retain != NULL) {
+		fprintf(f, "\n[storage]\ntxlog_retain_bytes = %s\n", reload_retain);
+	}
+
 	fclose(f);
 	return 0;
 }
@@ -1409,6 +1415,47 @@ static int test_reserved_connections(void)
 	rrt_client_close(&first);
 	stop_nodes(1);
 	conn_max = 0;
+	return 0;
+}
+
+/*
+ * The flusher is held between a compaction and its report while a reload sets txlog_retain_bytes:
+ * TSan reports a report that reads the setting.
+ */
+static int test_reload_retain(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint32_t id = 0;
+
+	clean_nodes();
+	reload_conf = ROOT "/reload.conf";
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "orders", 2, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 1, &id));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH, USER, "orders*", &r) ==
+	      0);
+	rr_server_test_compact_delay(srv[0], 400);
+	CHECK(simple(&user, RR_NET_FRAME_BEGIN, 3, &r) == 0);
+	CHECK(publish_two(&user, 4, "orders", 1, 2, &r) == 0);
+	CHECK(simple(&user, RR_NET_FRAME_COMMIT, 5, &r) == 0);
+	CHECK(is_commit_ok(&r, 5));
+
+	/* The checkpoint interval is 50 ms: the compaction of the commit is in its wait by now. */
+	sleep_ms(200);
+	reload_retain = "64MB";
+	CHECK(write_reload_conf(3) == 0);
+	rr_server_request_reload(srv[0]);
+	sleep_ms(400);
+	rr_server_test_compact_delay(srv[0], 0);
+
+	rrt_client_close(&user);
+	rrt_client_close(&admin);
+	stop_nodes(1);
+	reload_conf = NULL;
+	reload_retain = NULL;
 	return 0;
 }
 
@@ -7380,6 +7427,7 @@ static const rrt_case_t cases[] = {
     RRT_CASE(found),
     RRT_CASE(sample),
     RRT_CASE(accept_clients),
+    RRT_CASE(reload_retain),
     RRT_CASE(reserved_connections),
     RRT_CASE(ext_command),
     RRT_CASE(ext_sealed),

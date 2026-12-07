@@ -64,8 +64,13 @@ rr_status_t rr_server_save_checkpoint(rr_server_group_t *g)
 static void on_compacted(rr_flush_req_t *req, rr_status_t st)
 {
 	rr_server_group_t *g = req->ctx;
-	const struct rr_server *srv = g->srv;
-	uint64_t retain = srv->cfg.global.txlog_retain_bytes;
+
+#ifdef RR_TEST_HOOKS
+	rr_clock_sleep_ms(atomic_load(&g->srv->test_compact_delay_ms));
+#endif
+
+	/* Not the setting: a reload writes that on the Raft thread while this runs. */
+	uint64_t retain = req->retain_bytes;
 
 	if (st != RR_OK) {
 		RR_LOG_ERROR("log compaction failed, status %d", (int) st);
@@ -279,6 +284,11 @@ rr_status_t rr_server_checkpoint_tick(struct rr_server *srv)
 void rr_server_test_checkpoint_budget(rr_server_t *srv, uint64_t us)
 {
 	atomic_store(&srv->test_checkpoint_budget, us + 1u);
+}
+
+void rr_server_test_compact_delay(rr_server_t *srv, uint32_t ms)
+{
+	atomic_store(&srv->test_compact_delay_ms, ms);
 }
 #endif
 

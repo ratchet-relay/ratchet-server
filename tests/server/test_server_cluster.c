@@ -6457,6 +6457,79 @@ static int test_group_unlist_start(void)
 	return 0;
 }
 
+/* 1 when node i's Raft view of group 2 has count members, node 4 among them as state says. */
+static int g2_view(int i, size_t count, int state)
+{
+	static rr_server_test_group_t t;
+	int now = JOINER_OUT;
+
+	if (rr_server_test_group(srv[i], 2, &t) != RR_OK || t.member_count != count) {
+		return 0;
+	}
+
+	for (size_t j = 0; j < t.member_count; j++) {
+		if (t.members[j].id == node_id_of(3)) {
+			now = t.members[j].voting ? JOINER_VOTER : JOINER_LEARNER;
+		}
+	}
+
+	return now == state;
+}
+
+/* Node 3 stops, loses its copy of group 2 and starts: it opens the group with no saved state. */
+static int reopen_g2_fresh(void)
+{
+	static rr_server_test_group_t t;
+	rr_file_t f;
+
+	rr_server_destroy(srv[2]);
+	srv[2] = NULL;
+	CHECK(rr_file_open(ROOT "/n3/txlog/2.deleting", RR_FILE_WRITE | RR_FILE_CREATE, &f) == RR_OK);
+	rr_file_close(&f);
+	CHECK(rr_server_create(&cfgs[2], &srv[2]) == RR_OK);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000);
+	     rr_server_test_group(srv[2], 2, &t) != RR_OK || t.member_count == 0; sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	tick_for(1000);
+	return 0;
+}
+
+/*
+ * A node that opens a group with no saved state takes the group's nodes and votes from the row:
+ * not node 4 while it is in the cluster only, and node 4 without a vote once the row lists it so.
+ */
+static int test_group_fresh_members(void)
+{
+	static rr_server_test_group_t t;
+	rr_server_topic_spec_t spec = {
+	    .name = "bills", .partition_count = 1, .group = "billing", .create_group = true};
+	uint64_t row = 0;
+	uint64_t at = 0;
+	uint32_t bills = 0;
+	int leader = -1;
+	int g2 = -1;
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+	CHECK(new_topic(&spec, &bills, &at) == 0);
+	CHECK(wait_group(1, NODES, &g2) == 0);
+	CHECK(rr_server_test_group(srv[0], 2, &t) == RR_OK);
+	CHECK(set_group2(t.row_changed, "123", "VVV", &row) == 0);
+	CHECK(wait_leader(&leader) == 0 && make_joiner() == 0 && join_and_promote(leader) == 0);
+	CHECK(transfer_group(2, "billing", 0) == 0 && transfer_group(0, RR_GROUP_CLUSTER_NAME, 0) == 0);
+	CHECK(reopen_g2_fresh() == 0);
+	CHECK(g2_view(0, 3, JOINER_OUT) && g2_view(2, 3, JOINER_OUT));
+
+	CHECK(set_group2(row, "1234", "VVV-", &row) == 0);
+	CHECK(wait_group2_members(NODES + 1, JOINER_LEARNER) == 0);
+	CHECK(transfer_group(2, "billing", 0) == 0 && transfer_group(0, RR_GROUP_CLUSTER_NAME, 0) == 0);
+	CHECK(reopen_g2_fresh() == 0);
+	CHECK(g2_view(0, 4, JOINER_LEARNER) && g2_view(2, 4, JOINER_LEARNER));
+	return 0;
+}
+
 static const rrt_case_t cases[] = {
     RRT_CASE(cluster),
     RRT_HOOK_CASE(second_group),
@@ -6471,6 +6544,7 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(drop_data_leader),
     RRT_HOOK_CASE(group_unlist),
     RRT_HOOK_CASE(group_unlist_start),
+    RRT_HOOK_CASE(group_fresh_members),
     RRT_CASE(pinning),
     RRT_CASE(small_pool),
     RRT_CASE(membership),

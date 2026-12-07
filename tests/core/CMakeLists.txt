@@ -8,6 +8,10 @@ add_executable(test_log test_log.c)
 target_link_libraries(test_log PRIVATE rr_core)
 add_test(NAME log COMMAND test_log)
 
+add_executable(test_log_sink test_log_sink.c)
+target_link_libraries(test_log_sink PRIVATE rr_core)
+add_test(NAME log_sink COMMAND test_log_sink)
+
 add_executable(test_mem test_mem.c)
 target_link_libraries(test_mem PRIVATE rr_core)
 add_test(NAME mem COMMAND test_mem)

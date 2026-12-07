@@ -155,22 +155,37 @@ static rr_status_t build_members(rr_server_group_t *grp, rr_consensus_member_t *
 	snprintf(out[0].host, sizeof(out[0].host), "%s", srv->self_host);
 	*count = 1;
 
-	/* Only the create entry makes voters. The group has the members of the cluster group. */
+	/* Only the create entry makes voters. The group has the nodes that its row lists. */
 	if (grp != &srv->data) {
-		size_t n = rr_consensus_members(srv->cluster.consensus, out, RR_CONSENSUS_MEMBERS_MAX);
-		size_t self = 0;
+		rr_consensus_member_t live[RR_CONSENSUS_MEMBERS_MAX];
+		size_t n = rr_consensus_members(srv->cluster.consensus, live, RR_CONSENSUS_MEMBERS_MAX);
+		uint64_t changed = 0;
+		const rr_group_place_t *place = rr_srvmember_place(srv, grp->id, &changed);
+		rr_group_members_t want = {0};
 
-		while (self < n && out[self].id != (int32_t) g->node_id) {
-			self++;
+		if (place != NULL) {
+			rr_group_place_effective(place, rr_apply_members(srv->cluster.replay.apply), &want);
 		}
 
-		if (self >= RR_CONSENSUS_MEMBERS_MAX) {
-			return RR_ERR_LIMIT;
+		/* The addresses come from the cluster member list. */
+		for (size_t i = 0; i < n && i < RR_CONSENSUS_MEMBERS_MAX; i++) {
+			int at = rr_group_members_find(&want, (uint32_t) live[i].id);
+
+			if (at < 0 || live[i].id == (int32_t) g->node_id) {
+				continue;
+			}
+
+			if (*count == RR_CONSENSUS_MEMBERS_MAX) {
+				return RR_ERR_LIMIT;
+			}
+
+			rr_consensus_member_t *m = &out[(*count)++];
+
+			*m = live[i];
+			m->voting = (uint8_t) (((uint32_t) want.voters >> (uint32_t) at) & 1u);
+			m->read_only = m->voting != 0 ? 0 : 1;
 		}
 
-		out[self].id = (int32_t) g->node_id;
-		out[self].voting = 0;
-		*count = self == n ? n + 1 : n;
 		grp->replay.meta.join_floor = UINT64_MAX;
 		RR_LOG_WARN("no saved state of a group: this node joins it without a vote (group = %u)",
 		            (unsigned) grp->id);
