@@ -315,8 +315,11 @@ static int refused(uint16_t port, const char *name)
 	unsigned before = handled;
 
 	if (open_client(&c, port, name) == 0) {
-		CHECK(send_hello(&c, RR_NET_CLIENT_VERSION) == 0);
-		CHECK(expect_closed(&c) == 0);
+		/* TLS 1.3 checks the client certificate late, so the hello write can fail. */
+		if (send_hello(&c, RR_NET_CLIENT_VERSION) == 0) {
+			CHECK(expect_closed(&c) == 0);
+		}
+
 		rrt_client_close(&c);
 	}
 
