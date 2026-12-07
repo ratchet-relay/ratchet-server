@@ -1,0 +1,215 @@
+name: Suite
+
+# The builds of ci.yml, called by flake-hunt.yml and release.yml. Keep the matrix and the setup
+# steps in step with ci.yml; ci.yml keeps its own jobs so that the required check names stay.
+#   flake-hunt: the tests labeled "slow" or "quarantine", repeat times, serial or in parallel,
+#               and in the serial job one run of each large test binary with every case in one
+#               process. A failure turns the run red and never blocks a merge.
+#   release:    the full suite without "quarantine", serial, and the same one-process runs.
+on:
+  workflow_call:
+    inputs:
+      mode:
+        type: string
+        required: true
+      ref:
+        type: string
+        required: true
+      repeat:
+        type: number
+        default: 10
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.name }} ${{ matrix.run }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 300
+    container: ${{ matrix.container }}
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [linux-gcc, linux-gcc-asan, linux-gcc-tsan, linux-clang, macos]
+        run: ${{ fromJSON(inputs.mode == 'flake-hunt' && '["serial", "parallel"]' || '["serial"]') }}
+        include:
+          - name: linux-gcc
+            os: ubuntu-latest
+            container: {image: "debian:trixie-slim", options: --init}
+            cc: gcc
+            build_type: Release
+            jobs: 4
+          - name: linux-gcc-asan
+            os: ubuntu-latest
+            container: {image: "debian:trixie-slim", options: --init}
+            cc: gcc
+            build_type: Debug
+            cmake_args: -DRR_SANITIZE=ON
+            time_scale: 3
+            jobs: 2
+          - name: linux-gcc-tsan
+            os: ubuntu-latest
+            container: {image: "debian:trixie-slim", options: --privileged --init}
+            cc: gcc
+            build_type: Debug
+            cflags: -fsanitize=thread -g
+            ldflags: -fsanitize=thread
+            time_scale: 3
+            jobs: 2
+          - name: linux-clang
+            os: ubuntu-latest
+            container: {image: "debian:trixie-slim", options: --init}
+            cc: clang
+            build_type: Release
+            jobs: 4
+          - name: macos
+            os: macos-latest
+            cc: clang
+            build_type: Release
+            jobs: 3
+    steps:
+      - name: Limit address randomization for TSan
+        if: matrix.name == 'linux-gcc-tsan'
+        run: echo 28 > /proc/sys/vm/mmap_rnd_bits
+
+      - name: Install packages (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential clang cmake ninja-build libssl-dev openssl ca-certificates git perl
+
+      - name: Install packages (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install ninja openssl@3
+          echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
+
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Configure CMake
+        env:
+          CC: ${{ matrix.cc }}
+          CFLAGS: ${{ matrix.cflags }}
+          LDFLAGS: ${{ matrix.ldflags }}
+        run: >-
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+          ${{ matrix.cmake_args }}
+
+      - name: Build
+        run: cmake --build build -- -k 0
+
+      - name: Make a test user (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          useradd --create-home rrtest
+          chown -R rrtest "$GITHUB_WORKSPACE"
+
+      # Each pass appends the names of its failed tests to failed.txt: one line per failure.
+      - name: Run the tests
+        id: tests
+        shell: bash
+        env:
+          SCALE: ${{ matrix.time_scale || 1 }}
+          JOBS: ${{ matrix.run == 'parallel' && matrix.jobs || 1 }}
+          PASSES: ${{ inputs.mode == 'flake-hunt' && inputs.repeat || 1 }}
+          LABELS: ${{ inputs.mode == 'flake-hunt' && '-L slow|quarantine' || '-LE quarantine' }}
+        run: |
+          as_user() {
+            if [ "$(id -u)" = 0 ]; then runuser -u rrtest -- "$@"; else "$@"; fi
+          }
+          : > failed.txt
+          for pass in $(seq 1 "$PASSES"); do
+            echo "::group::pass $pass of $PASSES"
+            as_user env RR_TEST_TIME_SCALE="$SCALE" ctest --test-dir build --output-on-failure \
+              --timeout 300 -j "$JOBS" $LABELS || true
+            echo "::endgroup::"
+            log=build/Testing/Temporary/LastTestsFailed.log
+            if [ -f "$log" ]; then
+              cut -d: -f2- "$log" >> failed.txt
+              rm -f "$log"
+            fi
+          done
+          echo "passes=$PASSES" >> "$GITHUB_OUTPUT"
+
+      # Every case in one process, in case order: a case that leaves state behind fails a later one.
+      - name: Run each large test binary whole
+        id: whole
+        if: matrix.run == 'serial'
+        shell: bash
+        env:
+          SCALE: ${{ matrix.time_scale || 1 }}
+        run: |
+          as_user() {
+            if [ "$(id -u)" = 0 ]; then runuser -u rrtest -- "$@"; else "$@"; fi
+          }
+          for bin in test_server_cluster test_server_client; do
+            dir="build/tests/server/whole.$bin"
+            mkdir -p "$dir"
+            [ "$(id -u)" = 0 ] && chown rrtest "$dir"
+            if ! (cd "$dir" && as_user env RR_TEST_TIME_SCALE="$SCALE" "../$bin"); then
+              echo "$bin (whole)" >> failed.txt
+            fi
+          done
+
+      - name: Report
+        if: always()
+        shell: bash
+        env:
+          PASSES: ${{ steps.tests.outputs.passes || 1 }}
+          JOB: ${{ matrix.name }} ${{ matrix.run }}
+        run: |
+          touch failed.txt
+          sort failed.txt | uniq -c | sort -rn \
+            | sed -E "s|^ *([0-9]+) (.*)\$|$JOB\t\2\t\1/$PASSES|" > report.tsv
+          {
+            echo "### $JOB: $PASSES pass(es)"
+            if [ -s report.tsv ]; then
+              echo "| test | failed |"
+              echo "|---|---|"
+              awk -F '\t' '{ print "| " $2 " | " $3 " |" }' report.tsv
+            else
+              echo "No failures."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          [ ! -s report.tsv ]
+
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: report-${{ matrix.name }}-${{ matrix.run }}
+          path: report.tsv
+          if-no-files-found: ignore
+
+  summary:
+    name: summary
+    needs: test
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: report-*
+          merge-multiple: false
+          path: reports
+
+      - name: One table for every build
+        shell: bash
+        run: |
+          cat reports/*/report.tsv 2>/dev/null | sort -t "$(printf '\t')" -k2,2 -k1,1 > all.tsv || true
+          {
+            echo "## Failures across builds"
+            if [ -s all.tsv ]; then
+              echo "| test | build | failed |"
+              echo "|---|---|---|"
+              awk -F '\t' '{ print "| " $2 " | " $1 " | " $3 " |" }' all.tsv
+            else
+              echo "No failures in any build."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

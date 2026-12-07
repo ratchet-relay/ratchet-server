@@ -20,6 +20,7 @@
 #include "ratchet/storage/metafile.h"
 #include "testfound.h"
 #include "testpki.h"
+#include "testport.h"
 
 /*
  * Group cost: tick time, CPU, memory and files of idle groups, and the time until every group has
@@ -91,19 +92,6 @@ static void sleep_ms(long ms)
 	struct timespec ts = {ms / 1000, (ms % 1000) * 1000000L};
 
 	nanosleep(&ts, NULL);
-}
-
-static uint16_t free_port(void)
-{
-	rr_socket_t s;
-	uint16_t port = 0;
-
-	if (rr_socket_listen("127.0.0.1", 0, &s) == RR_OK) {
-		rr_socket_port(&s, &port);
-		rr_socket_close(&s);
-	}
-
-	return port;
 }
 
 static rr_status_t rm_visit(const char *name, void *ctx)
@@ -629,7 +617,7 @@ static int run(uint32_t groups, uint64_t idle_ms, int rounds)
 		for (int i = 0; i < NODES && rc == 0; i++) {
 			char dir[64];
 
-			ports[i] = free_port();
+			ports[i] = rrt_port_reserve();
 			snprintf(dir, sizeof(dir), ROOT "/n%d", i + 1);
 			rc = ports[i] != 0 && rr_dir_create(dir) == RR_OK ? make_config(&ca, i) : 1;
 		}

@@ -15,6 +15,7 @@
 #include "ratchet/platform/dir.h"
 #include "testclient.h"
 #include "testcluster.h"
+#include "testtime.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \
@@ -146,7 +147,7 @@ static int segment_files(int node, const char *topic)
 
 static int wait_leader(void)
 {
-	for (int i = 0; i < 600; i++) {
+	for (int i = 0; i < rrt_tries(600); i++) {
 		if (tc_leader() >= 0) {
 			return 0;
 		}
@@ -237,19 +238,21 @@ static int test_list(void)
 	CHECK(strstr(out, "orders") != NULL && strstr(out, "a1") == NULL &&
 	      strstr(out, "payments") == NULL);
 
-	/* A follower applies the entries a little later than the leader. */
-	for (int i = 0; i < 100; i++) {
-		CHECK(run_out("admin", tc_ports[(leader + 1) % TC_NODES],
-		              "list-topics --server-id '" TC_NODE_PREFIX "*' '*'", out, sizeof(out)) == 0);
+	/* A follower applies the entries later than the leader and answers BUSY until then. */
+	int rc = 1;
 
-		if (strstr(out, "payments") != NULL) {
+	for (int i = 0; i < 100; i++) {
+		rc = run_out("admin", tc_ports[(leader + 1) % TC_NODES],
+		             "list-topics --server-id '" TC_NODE_PREFIX "*' '*'", out, sizeof(out));
+
+		if (rc == 0 && strstr(out, "payments") != NULL) {
 			break;
 		}
 
 		rr_clock_sleep_ms(50);
 	}
 
-	CHECK(strstr(out, "payments") != NULL);
+	CHECK(rc == 0 && strstr(out, "payments") != NULL);
 
 	/* A principal with no rule sees no topic. */
 	CHECK(run_out("user", port, "list-topics", out, sizeof(out)) == 0);

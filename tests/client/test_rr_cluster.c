@@ -12,6 +12,7 @@
 #include "ratchet/platform/clock.h"
 #include "testclient.h"
 #include "testcluster.h"
+#include "testport.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \
@@ -453,7 +454,7 @@ static int membership(void)
 	/* With 4 voters add-node still gives the new node a member list: it only fails to connect. */
 	char other[128];
 
-	snprintf(other, sizeof(other), "add-node --node=127.0.0.1:%u", (unsigned) tc_free_port());
+	snprintf(other, sizeof(other), "add-node --node=127.0.0.1:%u", (unsigned) rrt_port_reserve());
 	CHECK(run_admin(other) == 3 && !output_has("voters (it has"));
 
 	/* The leader cannot be removed. Another member can. */
@@ -806,7 +807,7 @@ static int found_phase(void)
 
 	CHECK(tc_start_forming(6) == 0);
 	node_args(args, sizeof(args), dead_slots, 2);
-	snprintf(extra, sizeof(extra), " --node=127.0.0.1:%u", (unsigned) tc_free_port());
+	snprintf(extra, sizeof(extra), " --node=127.0.0.1:%u", (unsigned) rrt_port_reserve());
 	strncat(args, extra, sizeof(args) - strlen(args) - 1);
 	CHECK(run_start("admin", args) == 3 && output_has("cannot connect") &&
 	      output_has("no node was changed"));

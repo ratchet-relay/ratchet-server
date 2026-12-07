@@ -45,3 +45,5 @@ add_test(NAME standby COMMAND test_standby)
 add_executable(test_idset test_idset.c)
 target_link_libraries(test_idset PRIVATE rr_txn)
 add_test(NAME idset COMMAND test_idset)
+
+rr_apply_quarantine()

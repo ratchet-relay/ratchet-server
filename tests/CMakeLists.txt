@@ -1,5 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
+include(common/test_cases.cmake)
+include(quarantine.cmake)
+
+add_subdirectory(common)
+
 add_subdirectory(core)
 add_subdirectory(platform)
 add_subdirectory(crypto)
@@ -25,3 +30,6 @@ foreach(check no_raw_alloc layering private_headers raft_include layout host_lim
     COMMAND ${CMAKE_COMMAND} -DSRC_DIR=${PROJECT_SOURCE_DIR}
       -P ${CMAKE_CURRENT_SOURCE_DIR}/checks/check_${check}.cmake)
 endforeach()
+
+rr_apply_quarantine()
+rr_check_quarantine()

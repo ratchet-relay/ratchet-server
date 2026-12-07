@@ -33,9 +33,12 @@
 #include "ratchet/storage/segment_files.h"
 #include "ratchet/storage/seqindex.h"
 #include "ratchet/storage/topic_reader.h"
+#include "testcase.h"
 #include "testclient.h"
 #include "testfound.h"
 #include "testpki.h"
+#include "testport.h"
+#include "testtime.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \
@@ -68,19 +71,6 @@ static void sleep_ms(long ms)
 	struct timespec ts = {ms / 1000, (ms % 1000) * 1000000L};
 
 	nanosleep(&ts, NULL);
-}
-
-static uint16_t free_port(void)
-{
-	rr_socket_t s;
-	uint16_t port = 0;
-
-	if (rr_socket_listen("127.0.0.1", 0, &s) == RR_OK) {
-		rr_socket_port(&s, &port);
-		rr_socket_close(&s);
-	}
-
-	return port;
 }
 
 static rr_status_t rm_visit(const char *name, void *ctx)
@@ -335,7 +325,8 @@ static int start_nodes(int nodes, const char *admin)
 {
 	for (int i = 0; i < nodes; i++) {
 		if (!keep_ports) {
-			ports[i] = i == 0 && fixed_port != 0 ? fixed_port : free_port();
+			ports[i] = i == 0 && fixed_port != 0 ? fixed_port : rrt_port_reserve();
+			CHECK(ports[i] != 0);
 		}
 	}
 
@@ -3723,6 +3714,8 @@ static int test_read_error(void)
 
 #define KILL_ROUNDS 8
 #define KILL_MESSAGES 120
+#define KILL_FLUSH_MS 50
+/* An ack is durable within two flushes and a commit: one cursor entry is in flight at a time. */
 #define KILL_SETTLE_MS 700
 
 /* The child is a whole server. The parent drives it as a client and ends it with SIGKILL. */
@@ -3799,9 +3792,9 @@ static int consume_to(rrt_client_t *c, const rr_net_subscribe_ok_t *ok, uint64_t
 /* SIGKILL while a consumer reads and acks, with the kill at different times after the last ack,
  * some before and some after the cursor flush. A restart must never lose a message and never put
  * the cursor ahead of an ack. A cursor that had time to flush must survive. */
-static int test_kill_during_consume(void)
+static int kill_rounds(pid_t *pid_out)
 {
-	static const long jitter_ms[KILL_ROUNDS] = {0, 0, 60, 0, 130, 0, 190, 0};
+	static const long jitter_ms[KILL_ROUNDS] = {0, 0, 15, 0, 33, 0, 48, 0};
 	uint64_t prev_acked = 0;
 	int prev_settled = 0;
 	rr_net_subscribe_ok_t ok;
@@ -3814,9 +3807,11 @@ static int test_kill_during_consume(void)
 	clean_nodes();
 	limit_window = 16;
 	limit_batch = 8;
+	limit_flush_ms = KILL_FLUSH_MS;
 
 	for (int round = 0; round <= KILL_ROUNDS; round++) {
-		uint16_t port = round == 0 ? free_port() : ports[0]; /* the address is the node identity */
+		uint16_t port =
+		    round == 0 ? rrt_port_reserve() : ports[0]; /* the address is the node identity */
 		pid_t pid;
 		uint64_t acked = 0;
 		int settled = round % 3 == 0;
@@ -3824,6 +3819,7 @@ static int test_kill_during_consume(void)
 		CHECK(port != 0);
 		pid = spawn_server(port);
 		CHECK(pid > 0);
+		*pid_out = pid;
 		ports[0] = port;
 
 		if (round == 0) {
@@ -3849,6 +3845,11 @@ static int test_kill_during_consume(void)
 		CHECK(subscribe_ok(&c, 500u + (uint32_t) round, RR_NET_SUB_BATCH, "app", &ok) == 0);
 
 		/* Never ahead of an ack. After a flush interval it is not behind one either. */
+		if (ok.cursor > prev_acked || (prev_settled && ok.cursor != prev_acked)) {
+			fprintf(stderr, "round %d: cursor %llu, last ack %llu, settled %d\n", round,
+			        (unsigned long long) ok.cursor, (unsigned long long) prev_acked, prev_settled);
+		}
+
 		CHECK(ok.cursor <= prev_acked);
 		CHECK(!prev_settled || ok.cursor == prev_acked);
 
@@ -3861,18 +3862,34 @@ static int test_kill_during_consume(void)
 			target = target > KILL_MESSAGES ? KILL_MESSAGES : target;
 
 			CHECK(consume_to(&c, &ok, target, &acked) == 0);
-			sleep_ms(settled ? KILL_SETTLE_MS : jitter_ms[round]);
+			sleep_ms(settled ? (long) rrt_ms(KILL_SETTLE_MS) : jitter_ms[round]);
 		}
 
 		rrt_client_close(&c);
+		*pid_out = 0;
 		CHECK(kill_server(pid) == 0);
 		prev_acked = acked;
 		prev_settled = settled;
 	}
 
+	return 0;
+}
+
+/* A failed round leaves its server child running, which would hold the output of ctest open. */
+static int test_kill_during_consume(void)
+{
+	pid_t pid = 0;
+	int rc = kill_rounds(&pid);
+
+	if (pid > 0 && (kill(pid, SIGKILL) != 0 || waitpid(pid, NULL, 0) != pid)) {
+		fprintf(stderr, "cannot end the server child %d\n", (int) pid);
+		rc = 1;
+	}
+
 	limit_window = 0;
 	limit_batch = 0;
-	return 0;
+	limit_flush_ms = 0;
+	return rc;
 }
 
 /* A tiny segment_bytes rolls each partition many times. A consumer still gets every message in
@@ -5360,6 +5377,7 @@ static int test_seek_follower(void)
 }
 
 /* Ask node port for the cursor of subscription name until it is want, for at most ms. */
+/* Never scaled by rrt_ms: test_flush_on_disconnect needs the wait below its 30 s flush interval. */
 static int wait_cursor_on(uint16_t port, const char *name, uint64_t want, long ms)
 {
 	uint64_t t0 = 0;
@@ -6483,7 +6501,7 @@ static int is_found_ok(const reply_t *r, uint32_t rid)
 static int start_forming(int n)
 {
 	for (int i = 0; i < n; i++) {
-		ports[i] = free_port();
+		ports[i] = rrt_port_reserve();
 	}
 
 	for (int i = 0; i < n; i++) {
@@ -7321,239 +7339,102 @@ static int test_sample(void)
 	return 0;
 }
 
-int main(void)
+static int test_large_publish_plain(void)
 {
+	return test_large_publish(false);
+}
+
+static int test_large_publish_encrypted(void)
+{
+	return test_large_publish(true);
+}
+
+static void reset_nodes(void)
+{
+	stop_nodes(NODES);
+	clean_nodes();
+	/* The ports a case took go back to the port helper, so no case may keep one. */
+	memset(ports, 0, sizeof(ports));
+}
+
+/* One ctest per entry: rr_add_case_tests in tests/server/CMakeLists.txt reads the names. */
+static const rrt_case_t cases[] = {
+    RRT_CASE(single_node),
+    RRT_CASE(acl_admin),
+    RRT_CASE(acl_batch),
+    RRT_CASE(acl_scoped),
+    RRT_CASE(topic_list),
+    RRT_CASE(publish),
+    RRT_CASE(publish_limit),
+    RRT_CASE(large_publish_plain),
+    RRT_CASE(large_publish_encrypted),
+    RRT_CASE(reload_limits),
+    RRT_CASE(ext_hooks),
+    RRT_CASE(topic_ext),
+    RRT_CASE(topic_ext_force),
+    RRT_CASE(ext_failed),
+    RRT_CASE(health),
+    RRT_CASE(members),
+    RRT_CASE(found),
+    RRT_CASE(sample),
+    RRT_CASE(accept_clients),
+    RRT_CASE(reserved_connections),
+    RRT_CASE(ext_command),
+    RRT_CASE(ext_sealed),
+    RRT_CASE(validate),
+    RRT_CASE(protobuf),
+    RRT_CASE(subscribe),
+    RRT_CASE(consume),
+    RRT_CASE(read_error),
+    RRT_CASE(kill_during_consume),
+    RRT_CASE(consume_across_rolls),
+    RRT_CASE(retention),
+    RRT_CASE(topic_drop),
+    RRT_CASE(topic_drop_prepared),
+    RRT_CASE(seek),
+    RRT_CASE(seek_follower),
+    RRT_CASE(seek_leader_change),
+    RRT_CASE(flush_on_disconnect),
+    RRT_CASE(keepalive),
+    RRT_CASE(window_and_batch),
+    RRT_CASE(consumer_moves),
+    RRT_CASE(one_consumer),
+    RRT_CASE(owner_node_stop),
+    RRT_CASE(prepare),
+    RRT_CASE(duplicate_ids),
+    RRT_CASE(duplicate_ids_across_rolls),
+    RRT_HOOK_CASE(prepare_timeout),
+    RRT_HOOK_CASE(second_group),
+    RRT_HOOK_CASE(group_list),
+    RRT_HOOK_CASE(drop_group_leader),
+    RRT_HOOK_CASE(close_group),
+    RRT_HOOK_CASE(deposed_leader),
+    RRT_HOOK_CASE(deposed_cluster_leader),
+    RRT_HOOK_CASE(transfer_refusal),
+    RRT_HOOK_CASE(leader_reports),
+    RRT_CASE(prepared_age),
+    RRT_CASE(prepared_pins_log),
+    RRT_CASE(no_admin_configured),
+    RRT_CASE(redirect),
+};
+
+int main(int argc, char **argv)
+{
+	size_t count = sizeof(cases) / sizeof(cases[0]);
+	size_t selected;
 	rrt_ca_t ca;
-	int rc;
+	int rc = rrt_cases_select(cases, count, argc, argv, &selected);
+
+	if (rc >= 0) {
+		return rc;
+	}
 
 	rr_log_set_level(RR_LOG_ERROR);
 	rm_tree(ROOT);
 	rc = make_pki(&ca);
 
 	if (rc == 0) {
-		rc = test_single_node();
-	}
-
-	if (rc == 0) {
-		rc = test_acl_admin();
-	}
-
-	if (rc == 0) {
-		rc = test_acl_batch();
-	}
-
-	if (rc == 0) {
-		rc = test_acl_scoped();
-	}
-
-	if (rc == 0) {
-		rc = test_topic_list();
-	}
-
-	if (rc == 0) {
-		rc = test_publish();
-	}
-
-	if (rc == 0) {
-		rc = test_publish_limit();
-	}
-
-	if (rc == 0) {
-		rc = test_large_publish(false);
-	}
-
-	if (rc == 0) {
-		rc = test_large_publish(true);
-	}
-
-	if (rc == 0) {
-		rc = test_reload_limits();
-	}
-
-	if (rc == 0) {
-		rc = test_ext_hooks();
-	}
-
-	if (rc == 0) {
-		rc = test_topic_ext();
-	}
-
-	if (rc == 0) {
-		rc = test_topic_ext_force();
-	}
-
-	if (rc == 0) {
-		rc = test_ext_failed();
-	}
-
-	if (rc == 0) {
-		rc = test_health();
-	}
-
-	if (rc == 0) {
-		rc = test_members();
-	}
-
-	if (rc == 0) {
-		rc = test_found();
-	}
-
-	if (rc == 0) {
-		rc = test_sample();
-	}
-
-	if (rc == 0) {
-		rc = test_accept_clients() || test_reserved_connections();
-	}
-
-	if (rc == 0) {
-		rc = test_ext_command();
-	}
-
-	if (rc == 0) {
-		rc = test_ext_sealed();
-	}
-
-	if (rc == 0) {
-		rc = test_validate();
-	}
-
-	if (rc == 0) {
-		rc = test_protobuf();
-	}
-
-	if (rc == 0) {
-		rc = test_subscribe();
-	}
-
-	if (rc == 0) {
-		rc = test_consume();
-	}
-
-	if (rc == 0) {
-		rc = test_read_error();
-	}
-
-	if (rc == 0) {
-		rc = test_kill_during_consume();
-	}
-
-	if (rc == 0) {
-		rc = test_consume_across_rolls();
-	}
-
-	if (rc == 0) {
-		rc = test_retention();
-	}
-
-	if (rc == 0) {
-		rc = test_topic_drop();
-	}
-
-	if (rc == 0) {
-		rc = test_topic_drop_prepared();
-	}
-
-	if (rc == 0) {
-		rc = test_seek();
-	}
-
-	if (rc == 0) {
-		rc = test_seek_follower();
-	}
-
-	if (rc == 0) {
-		rc = test_seek_leader_change();
-	}
-
-	if (rc == 0) {
-		rc = test_flush_on_disconnect();
-	}
-
-	if (rc == 0) {
-		rc = test_keepalive();
-	}
-
-	if (rc == 0) {
-		rc = test_window_and_batch();
-	}
-
-	if (rc == 0) {
-		rc = test_consumer_moves();
-	}
-
-	if (rc == 0) {
-		rc = test_one_consumer();
-	}
-
-	if (rc == 0) {
-		rc = test_owner_node_stop();
-	}
-
-	if (rc == 0) {
-		rc = test_prepare();
-	}
-
-	if (rc == 0) {
-		rc = test_duplicate_ids();
-	}
-
-	if (rc == 0) {
-		rc = test_duplicate_ids_across_rolls();
-	}
-
-#ifdef RR_TEST_HOOKS
-	if (rc == 0) {
-		rc = test_prepare_timeout();
-	}
-
-	if (rc == 0) {
-		rc = test_second_group();
-	}
-
-	if (rc == 0) {
-		rc = test_group_list();
-	}
-
-	if (rc == 0) {
-		rc = test_drop_group_leader();
-	}
-
-	if (rc == 0) {
-		rc = test_close_group();
-	}
-
-	if (rc == 0) {
-		rc = test_deposed_leader();
-	}
-
-	if (rc == 0) {
-		rc = test_deposed_cluster_leader();
-	}
-
-	if (rc == 0) {
-		rc = test_transfer_refusal();
-	}
-
-	if (rc == 0) {
-		rc = test_leader_reports();
-	}
-#endif
-
-	if (rc == 0) {
-		rc = test_prepared_age();
-	}
-
-	if (rc == 0) {
-		rc = test_prepared_pins_log();
-	}
-
-	if (rc == 0) {
-		rc = test_no_admin_configured();
-	}
-
-	if (rc == 0) {
-		rc = test_redirect();
+		rc = rrt_cases_run(cases, count, selected, reset_nodes);
 	}
 
 	stop_nodes(NODES);

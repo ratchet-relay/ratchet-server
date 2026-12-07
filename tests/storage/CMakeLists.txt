@@ -31,3 +31,5 @@ add_test(NAME idindex COMMAND test_idindex)
 add_executable(test_seqindex test_seqindex.c)
 target_link_libraries(test_seqindex PRIVATE rr_storage)
 add_test(NAME seqindex COMMAND test_seqindex)
+
+rr_apply_quarantine()

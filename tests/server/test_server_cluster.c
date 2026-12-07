@@ -31,8 +31,11 @@
 #include "ratchet/storage/segment.h"
 #include "ratchet/storage/segment_files.h"
 #include "ratchet/txn/apply.h"
+#include "testcase.h"
 #include "testfound.h"
 #include "testpki.h"
+#include "testport.h"
+#include "testtime.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \
@@ -71,19 +74,6 @@ static void sleep_ms(long ms)
 	struct timespec ts = {ms / 1000, (ms % 1000) * 1000000L};
 
 	nanosleep(&ts, NULL);
-}
-
-static uint16_t free_port(void)
-{
-	rr_socket_t s;
-	uint16_t port = 0;
-
-	if (rr_socket_listen("127.0.0.1", 0, &s) == RR_OK) {
-		rr_socket_port(&s, &port);
-		rr_socket_close(&s);
-	}
-
-	return port;
 }
 
 static rr_status_t rm_visit(const char *name, void *ctx)
@@ -289,7 +279,7 @@ static int leader_count(int *which)
 /* Tick every node until exactly one is the leader and it has applied an entry of its own term. */
 static int wait_leader(int *which)
 {
-	uint64_t end = now_ms() + 30000;
+	uint64_t end = now_ms() + rrt_ms(30000);
 
 	while (now_ms() < end) {
 		CHECK(tick_all() == 0);
@@ -309,7 +299,7 @@ static int wait_cluster_leader(int *which)
 {
 	const rr_server_alter_spec_t none = {.name = "nothing", .mask = RR_SERVER_ALTER_RETENTION};
 	rr_server_alter_impact_t im;
-	uint64_t end = now_ms() + 30000;
+	uint64_t end = now_ms() + rrt_ms(30000);
 
 	while (now_ms() < end) {
 		int n = 0;
@@ -343,7 +333,7 @@ static int cluster_leader(void)
 
 static int wait_applied(uint64_t index, long timeout_ms)
 {
-	uint64_t end = now_ms() + (uint64_t) timeout_ms;
+	uint64_t end = now_ms() + rrt_ms((uint64_t) timeout_ms);
 
 	while (now_ms() < end) {
 		int all = 1;
@@ -385,7 +375,7 @@ static int commit_ticking(int leader, uint64_t first_seq, uint64_t n, uint64_t *
 	for (uint64_t i = 0; i < n; i++) {
 		rr_txn_payload_t p = {0};
 		rr_status_t st = RR_ERR_NOMEM;
-		uint64_t end = now_ms() + 15000;
+		uint64_t end = now_ms() + rrt_ms(15000);
 
 		p.producer_id = 1;
 		p.txn_seq = first_seq + i;
@@ -411,7 +401,7 @@ static int commit_ticking(int leader, uint64_t first_seq, uint64_t n, uint64_t *
  */
 static int wait_topic(uint32_t id, uint64_t *index)
 {
-	uint64_t end = now_ms() + 20000;
+	uint64_t end = now_ms() + rrt_ms(20000);
 	uint64_t last = 0;
 	int all = 0;
 
@@ -442,7 +432,7 @@ static int wait_topic(uint32_t id, uint64_t *index)
 /* Create on the leader of the cluster group and wait until every running founder has the topic. */
 static int new_topic(const rr_server_topic_spec_t *spec, uint32_t *id, uint64_t *index)
 {
-	uint64_t end = now_ms() + 10000;
+	uint64_t end = now_ms() + rrt_ms(10000);
 	rr_status_t st = RR_ERR_EXT_MISSING;
 
 	/* A new leader waits for the nodes to report their extensions. */
@@ -482,7 +472,7 @@ static int change_ext(const rr_server_ext_spec_t *es, uint32_t id, uint64_t *ind
 static int put_file(const rr_server_extfile_spec_t *fs)
 {
 	int cl = cluster_leader();
-	uint64_t end = now_ms() + 20000;
+	uint64_t end = now_ms() + rrt_ms(20000);
 	uint64_t index = 0;
 
 	CHECK(cl >= 0);
@@ -555,7 +545,7 @@ static int pending_restarts(void)
 /* Tick until the founding work ends and every founded node has restarted as a member. */
 static int finish_found(rrt_found_t *f)
 {
-	uint64_t end = now_ms() + 30000;
+	uint64_t end = now_ms() + rrt_ms(30000);
 	int done = 0;
 	int rc = 1;
 
@@ -599,7 +589,7 @@ static int join_forming(int slot)
 /* A new node 4 with no saved list: it is forming until join_forming gives it one. */
 static int make_joiner(void)
 {
-	ports[3] = free_port();
+	ports[3] = rrt_port_reserve();
 	CHECK(ports[3] != 0);
 	CHECK(rr_dir_create(ROOT "/n4") == RR_OK);
 	make_config(3);
@@ -697,13 +687,17 @@ static const char *const watch_needles[] = {
     "no contact with group default, consumers stop (term ", "contact with group default is back"};
 #define WATCH_NEEDLES (sizeof(watch_needles) / sizeof(watch_needles[0]))
 static _Atomic int watch_seen[WATCH_NEEDLES];
+static atomic_bool watching;
 
 static void watch_sink(void *ctx, rr_log_level_t level, const char *line, size_t len)
 {
 	char buf[RR_LOG_LINE_MAX + 1];
 
-	RR_UNUSED(ctx);
-	RR_UNUSED(level);
+	if (!atomic_load(&watching)) {
+		rr_log_stderr_sink(ctx, level, line, len);
+		return;
+	}
+
 	memcpy(buf, line, len);
 	buf[len] = '\0';
 
@@ -721,12 +715,12 @@ static void watch_start(void)
 	}
 
 	rr_log_set_level(RR_LOG_INFO);
-	rr_log_set_sink(watch_sink, NULL);
+	atomic_store(&watching, true);
 }
 
 static void watch_stop(void)
 {
-	rr_log_set_sink(NULL, NULL);
+	atomic_store(&watching, false);
 	rr_log_set_level(RR_LOG_ERROR);
 }
 
@@ -737,7 +731,7 @@ static int test_cluster(void)
 	uint64_t last = 0;
 
 	for (int i = 0; i < NODES; i++) {
-		ports[i] = free_port();
+		ports[i] = rrt_port_reserve();
 		CHECK(ports[i] != 0);
 	}
 
@@ -776,7 +770,7 @@ static int test_cluster(void)
 	CHECK(wait_leader(&leader) == 0 && leader != old);
 
 	/* Both survivors name the new leader; the one that started the election dropped the old. */
-	uint64_t end = now_ms() + 15000u;
+	uint64_t end = now_ms() + rrt_ms(15000u);
 
 	while (now_ms() < end && atomic_load(&watch_seen[1]) < NODES - 1) {
 		CHECK(tick_all() == 0);
@@ -983,7 +977,7 @@ static int read_only_of(int idx, int32_t id)
 /* Tick until the leader's table has n members. */
 static int wait_member_count(int leader, size_t n, long timeout_ms)
 {
-	uint64_t end = now_ms() + (uint64_t) timeout_ms;
+	uint64_t end = now_ms() + rrt_ms((uint64_t) timeout_ms);
 	size_t count = 0;
 
 	while (now_ms() < end) {
@@ -1032,7 +1026,7 @@ static int test_membership(void)
 	/* It gets the whole log, and the leader sees that it has caught up. */
 	CHECK(wait_applied(rr_server_applied_index(srv[leader]), 30000) == 0);
 
-	uint64_t end = now_ms() + 30000;
+	uint64_t end = now_ms() + rrt_ms(30000);
 
 	while (now_ms() < end && !rr_server_member_caught_up(srv[cl], node_id_of(3))) {
 		CHECK(tick_all() == 0);
@@ -1044,7 +1038,7 @@ static int test_membership(void)
 	CHECK(read_only_of(leader, node_id_of(3)) == 1);
 
 	/* The joiner applies the entry a little after the leader sees it caught up. */
-	end = now_ms() + 10000;
+	end = now_ms() + rrt_ms(10000);
 
 	while (now_ms() < end && read_only_of(3, node_id_of(3)) != 1) {
 		CHECK(tick_all() == 0);
@@ -1069,7 +1063,7 @@ static int test_membership(void)
 	CHECK(wait_applied(last, 30000) == 0);
 
 	/* Each node applies the cluster entry on its own time. */
-	end = now_ms() + 30000;
+	end = now_ms() + rrt_ms(30000);
 
 	while (now_ms() < end && (voting_of(leader, node_id_of(3), &count) != 1 ||
 	                          voting_of(3, node_id_of(3), &count) != 1)) {
@@ -1130,7 +1124,7 @@ static int test_auto_promote(void)
 	CHECK(cl >= 0);
 	CHECK(rr_server_member_add(srv[cl], node_id_of(3), "127.0.0.1", ports[3], false) == RR_OK);
 
-	uint64_t end = now_ms() + 30000;
+	uint64_t end = now_ms() + rrt_ms(30000);
 
 	while (now_ms() < end && voting_of(leader, node_id_of(3), &count) != 1) {
 		CHECK(tick_all() == 0);
@@ -1141,7 +1135,7 @@ static int test_auto_promote(void)
 	      read_only_of(leader, node_id_of(3)) == 0);
 	CHECK(commit_n(leader, 100, 5, &last) == 0);
 	CHECK(wait_applied(last, 30000) == 0);
-	end = now_ms() + 30000;
+	end = now_ms() + rrt_ms(30000);
 
 	while (now_ms() < end && voting_of(3, node_id_of(3), &count) != 1) {
 		CHECK(tick_all() == 0);
@@ -1170,7 +1164,7 @@ static int data_voter_of(int idx, int32_t id, size_t count)
 /* 0 when every running node has the same four voters in both groups within 30 s. */
 static int wait_both_groups(int32_t id)
 {
-	uint64_t end = now_ms() + 30000;
+	uint64_t end = now_ms() + rrt_ms(30000);
 
 	while (now_ms() < end) {
 		int ok = 1;
@@ -1219,7 +1213,7 @@ static int test_follow_crash(void)
 	if (cl == leader) {
 		int other = (cl + 1) % NODES;
 		size_t count = 0;
-		uint64_t end = now_ms() + 30000;
+		uint64_t end = now_ms() + rrt_ms(30000);
 
 		while (now_ms() < end && voting_of(other, node_id_of(3), &count) == -1) {
 			CHECK(tick_all() == 0);
@@ -1269,7 +1263,7 @@ static size_t table_size(int idx, int cluster)
 /* 0 when the founders have applied index within timeout_ms; the joiner is not waited for. */
 static int wait_founders_applied(uint64_t index, long timeout_ms)
 {
-	uint64_t end = now_ms() + (uint64_t) timeout_ms;
+	uint64_t end = now_ms() + rrt_ms((uint64_t) timeout_ms);
 
 	while (now_ms() < end) {
 		int all = 1;
@@ -1326,7 +1320,7 @@ static int test_cluster_cut(void)
 
 	size_t count = 0;
 	int other = 3 - cl - cut;
-	uint64_t end = now_ms() + 30000;
+	uint64_t end = now_ms() + rrt_ms(30000);
 
 	while (now_ms() < end && voting_of(other, node_id_of(3), &count) == -1) {
 		CHECK(tick_all() == 0);
@@ -1339,7 +1333,7 @@ static int test_cluster_cut(void)
 	CHECK(table_size(cut, 1) == 3);
 
 	/* The data group follows the change, and the cut node gets it from there. */
-	end = now_ms() + 30000;
+	end = now_ms() + rrt_ms(30000);
 
 	while (now_ms() < end && table_size(cut, 0) != 4) {
 		CHECK(tick_all() == 0);
@@ -1350,7 +1344,7 @@ static int test_cluster_cut(void)
 
 	/* The cut ends and the cluster group catches the node up. */
 	rr_server_test_cut_group(srv[cut], 0, false);
-	end = now_ms() + 30000;
+	end = now_ms() + rrt_ms(30000);
 
 	while (now_ms() < end && table_size(cut, 1) != 4) {
 		CHECK(tick_all() == 0);
@@ -1394,7 +1388,7 @@ static int test_small_pool(void)
 /* Tick until every running node has this replicated cursor. */
 static int wait_cursor(uint32_t topic, const char *name, uint32_t gen, uint64_t value, long ms)
 {
-	uint64_t end = now_ms() + (uint64_t) ms;
+	uint64_t end = now_ms() + rrt_ms((uint64_t) ms);
 
 	while (now_ms() < end) {
 		int all = 1;
@@ -1559,9 +1553,12 @@ static int test_join_snapshot(void)
 	CHECK(cl >= 0);
 	CHECK(rr_server_member_add(srv[cl], node_id_of(3), "127.0.0.1", ports[3], false) == RR_OK);
 
-	uint64_t end = now_ms() + 60000;
+	uint64_t end = now_ms() + rrt_ms(60000);
+	uint32_t id4 = 0;
 
-	while (now_ms() < end && voting_of(leader, node_id_of(3), &count) != 1) {
+	/* The joiner votes in the cluster group before its data group snapshot is installed. */
+	while (now_ms() < end && (voting_of(leader, node_id_of(3), &count) != 1 ||
+	                          rr_server_topic_find(srv[3], "orders", &id4) != RR_OK)) {
 		CHECK(tick_all() == 0);
 		sleep_ms(1);
 	}
@@ -1569,8 +1566,6 @@ static int test_join_snapshot(void)
 	CHECK(voting_of(leader, node_id_of(3), &count) == 1);
 
 	/* The joiner has the topic with the same id, and it follows new entries. */
-	uint32_t id4 = 0;
-
 	CHECK(rr_server_topic_find(srv[3], "orders", &id4) == RR_OK && id4 == topic_id);
 	CHECK(first_log_index(3) > 1);
 	CHECK(commit_msg(leader, topic_id, 100, 100, &last) == 0);
@@ -1752,7 +1747,7 @@ static int test_cursor_frame_dropped(void)
 /* Tick until every running node has this owner for the subscription (node 0: no owner). */
 static int wait_owner(uint32_t topic, const char *name, uint32_t node, uint64_t session, long ms)
 {
-	uint64_t end = now_ms() + (uint64_t) ms;
+	uint64_t end = now_ms() + rrt_ms((uint64_t) ms);
 
 	while (now_ms() < end) {
 		int all = 1;
@@ -1787,7 +1782,7 @@ static int wait_owner(uint32_t topic, const char *name, uint32_t node, uint64_t 
 /* Tick until the leader holds this many consumers in memory. */
 static int wait_standbys(size_t want, long ms)
 {
-	uint64_t end = now_ms() + (uint64_t) ms;
+	uint64_t end = now_ms() + rrt_ms((uint64_t) ms);
 	int leader = -1;
 
 	while (now_ms() < end) {
@@ -1878,7 +1873,7 @@ static int test_node_reports(void)
 	CHECK(start_all() == 0);
 	place_labels = false;
 	CHECK(wait_leader(&leader) == 0);
-	end = now_ms() + 30000;
+	end = now_ms() + rrt_ms(30000);
 
 	while (!reports_agree(leader, &term)) {
 		CHECK(now_ms() < end);
@@ -1916,7 +1911,7 @@ static int test_node_reports(void)
 	rr_server_destroy(srv[leader]);
 	srv[leader] = NULL;
 	CHECK(wait_leader(&fresh) == 0 && fresh != leader);
-	end = now_ms() + 10000;
+	end = now_ms() + rrt_ms(10000);
 
 	while (!reports_agree(fresh, &term2) || term2 <= term) {
 		CHECK(now_ms() < end);
@@ -1926,7 +1921,7 @@ static int test_node_reports(void)
 	int cl = cluster_leader();
 
 	CHECK(cl >= 0 && rr_server_member_remove(srv[cl], node_id_of(leader)) == RR_OK);
-	end = now_ms() + 30000;
+	end = now_ms() + rrt_ms(30000);
 
 	for (int at = 0; at < NODES; at++) {
 		while (srv[at] != NULL &&
@@ -2142,7 +2137,7 @@ static int test_lease_leader_owner_death(void)
 /* Both nodes hold the same replicated cursor. Poll for it, then fill g and v. */
 static int cursor_agreed(int a, int b, const char *name, uint32_t *g, uint64_t *v, long ms)
 {
-	uint64_t end = now_ms() + (uint64_t) ms;
+	uint64_t end = now_ms() + rrt_ms((uint64_t) ms);
 
 	while (now_ms() < end) {
 		uint32_t ga = 0;
@@ -2284,7 +2279,7 @@ static int test_lease_self_fence(void)
 	CHECK(atomic_load(&watch_seen[3]) == 1);
 
 	/* The group runs again and the node hears the leader: it is free to deliver. */
-	uint64_t end = now_ms() + 15000u;
+	uint64_t end = now_ms() + rrt_ms(15000u);
 
 	while (now_ms() < end && rr_server_lease_fenced(srv[f1]) != 0) {
 		CHECK(tick_all() == 0);
@@ -2432,7 +2427,7 @@ static int test_retention(void)
 	retention_check_ms = 1000;
 
 	for (int i = 0; i < NODES; i++) {
-		ports[i] = free_port();
+		ports[i] = rrt_port_reserve();
 		CHECK(ports[i] != 0);
 	}
 
@@ -2494,7 +2489,7 @@ static int folder_gone(int i, const char *name)
 /* Tick until every running node has deleted the folder of the topic. */
 static int wait_folder_gone(const char *name, long ms)
 {
-	uint64_t end = now_ms() + (uint64_t) ms;
+	uint64_t end = now_ms() + rrt_ms((uint64_t) ms);
 
 	while (now_ms() < end) {
 		int all = 1;
@@ -3312,7 +3307,7 @@ static int same_blob(int a, int b, uint32_t topic_id)
 /* Tick until the three founders have applied the index; a node that is not yet a member waits. */
 static int wait_founders(uint64_t index, long timeout_ms)
 {
-	uint64_t end = now_ms() + (uint64_t) timeout_ms;
+	uint64_t end = now_ms() + rrt_ms((uint64_t) timeout_ms);
 
 	while (now_ms() < end) {
 		int all = 1;
@@ -3338,7 +3333,7 @@ static int wait_founders(uint64_t index, long timeout_ms)
 static int new_ports(void)
 {
 	for (int i = 0; i < NODES; i++) {
-		ports[i] = free_port();
+		ports[i] = rrt_port_reserve();
 		CHECK(ports[i] != 0);
 	}
 
@@ -3361,7 +3356,7 @@ static int join_and_promote(int leader)
 	uint64_t end;
 
 	CHECK(join_forming(3) == 0);
-	end = now_ms() + 60000;
+	end = now_ms() + rrt_ms(60000);
 
 	int cl = cluster_leader();
 
@@ -3620,7 +3615,7 @@ static int joiner_saved_itself(uint32_t group)
 /* Tick until every running founder has the topic in its data group. */
 static int wait_find(const char *name)
 {
-	uint64_t end = now_ms() + 20000;
+	uint64_t end = now_ms() + rrt_ms(20000);
 	int all = 0;
 
 	while (!all) {
@@ -3691,7 +3686,7 @@ static int test_stale_topic_table(void)
 
 	/* A leader that has not applied an entry of its term refuses topic changes: try again. */
 	int fresh = -1;
-	uint64_t end = now_ms() + 30000;
+	uint64_t end = now_ms() + rrt_ms(30000);
 
 	while (fresh < 0 && now_ms() < end) {
 		CHECK(tick_all() == 0);
@@ -3772,7 +3767,7 @@ static int test_stale_member_table(void)
 	rr_server_test_cut_group(srv[cut], 0, true);
 	CHECK(rr_server_member_add(srv[cl], node_id_of(3), "127.0.0.1", ports[3], true) == RR_OK);
 
-	uint64_t end = now_ms() + 30000;
+	uint64_t end = now_ms() + rrt_ms(30000);
 
 	while (now_ms() < end && table_size(cut, 0) != 4) {
 		CHECK(tick_all() == 0);
@@ -3797,7 +3792,7 @@ static int test_stale_member_table(void)
 	/* The node hears from the cluster group again: the data group follows its changes. */
 	rr_server_test_cut_group(srv[cut], 0, false);
 	CHECK(rr_server_create(&cfgs[leader], &srv[leader]) == RR_OK);
-	end = now_ms() + 30000;
+	end = now_ms() + rrt_ms(30000);
 
 	rr_status_t st = RR_ERR_INVALID;
 
@@ -3880,13 +3875,13 @@ static int test_stale_member_backlog(void)
 	rr_server_test_cut_group(srv[cut], 0, true);
 
 	/* The new node never runs: only the entry matters. */
-	ports[3] = free_port();
+	ports[3] = rrt_port_reserve();
 	CHECK(ports[3] != 0);
 	cl = cluster_leader();
 	CHECK(cl >= 0);
 	CHECK(rr_server_member_add(srv[cl], node_id_of(3), "127.0.0.1", ports[3], true) == RR_OK);
 
-	uint64_t end = now_ms() + 30000;
+	uint64_t end = now_ms() + rrt_ms(30000);
 
 	while (now_ms() < end && table_size(cut, 0) != NODES + 1) {
 		CHECK(tick_all() == 0);
@@ -4001,7 +3996,7 @@ static int test_fragments_hold_election(void)
 	CHECK(stream_large(leader, id, 5000) == 0);
 	CHECK(rr_server_cluster_term(srv[other]) == term);
 
-	uint64_t end = now_ms() + 15000;
+	uint64_t end = now_ms() + rrt_ms(15000);
 
 	while (now_ms() < end && rr_server_cluster_term(srv[other]) == term) {
 		CHECK(tick_all() == 0);
@@ -4029,7 +4024,7 @@ static int set_inflight(int cl, uint64_t n, uint64_t last)
 		CHECK(tick_all() == 0);
 	}
 
-	uint64_t end = now_ms() + 15000;
+	uint64_t end = now_ms() + rrt_ms(15000);
 
 	while (now_ms() < end && rr_server_cluster_applied_index(srv[cl]) < index) {
 		CHECK(tick_all() == 0);
@@ -4082,7 +4077,7 @@ static int test_join_cluster_snapshot(void)
 	CHECK(put_file(&fs) == 0);
 	CHECK(set_inflight(cl, 200, 20) == 0);
 
-	uint64_t end = now_ms() + 20000;
+	uint64_t end = now_ms() + rrt_ms(20000);
 
 	while (now_ms() < end && first_group_index(cl, 0) <= 1) {
 		CHECK(tick_all() == 0);
@@ -4092,7 +4087,7 @@ static int test_join_cluster_snapshot(void)
 	/* The checkpoint is fresh, so the snapshot is older than the entry that adds node 4. */
 	CHECK(first_group_index(cl, 0) > 1);
 	CHECK(rr_server_member_add(srv[cl], node_id_of(3), "127.0.0.1", ports[3], true) == RR_OK);
-	end = now_ms() + 30000;
+	end = now_ms() + rrt_ms(30000);
 
 	while (now_ms() < end &&
 	       (rr_server_cluster_applied_index(srv[3]) == 0 || rr_server_applied_index(srv[3]) == 0)) {
@@ -4108,7 +4103,7 @@ static int test_join_cluster_snapshot(void)
 	/* It follows the log after the snapshot, and keeps the state after a restart of every node. */
 	CHECK(set_inflight(cl, 1, 33) == 0);
 	last = rr_server_cluster_applied_index(srv[cl]);
-	end = now_ms() + 30000;
+	end = now_ms() + rrt_ms(30000);
 
 	for (int i = 0; i < SLOTS; i++) {
 		while (now_ms() < end && rr_server_cluster_applied_index(srv[i]) < last) {
@@ -4155,7 +4150,7 @@ static int test_join_cluster_snapshot(void)
 	CHECK(rr_server_cluster_applied_index(srv[3]) == 0);
 	CHECK(same_topic_files(0, 3, "orders") == 0);
 	CHECK(all_have_topic("orders", 1) == 0);
-	end = now_ms() + 30000;
+	end = now_ms() + rrt_ms(30000);
 
 	while (now_ms() < end && rr_server_cluster_applied_index(srv[3]) < last) {
 		CHECK(tick_all() == 0);
@@ -4388,7 +4383,7 @@ static int test_join_keys(void)
 
 	/* A node with no KEK. */
 	CHECK(rr_dir_create(ROOT "/n4") == RR_OK);
-	ports[3] = free_port();
+	ports[3] = rrt_port_reserve();
 	make_config(3);
 	cfgs[3].global.encryption_enabled = false;
 	cfgs[3].global.kek_path[0] = '\0';
@@ -4419,7 +4414,7 @@ static int test_join_keys(void)
 /* Tick until every running node has group 2 with these topics, and one leader of it. */
 static int wait_group(size_t topics, size_t members, int *leader)
 {
-	uint64_t end = now_ms() + 30000;
+	uint64_t end = now_ms() + rrt_ms(30000);
 	int all = 0;
 
 	while (!all) {
@@ -4457,7 +4452,7 @@ static int commit_in(int leader, uint32_t group, uint32_t topic_id, uint8_t key,
 	uint8_t buf[256];
 	rr_txn_msg_t m = {.topic_id = topic_id};
 	rr_txn_payload_t p = {1, key, 1000u * key, &m, 1};
-	uint64_t end = now_ms() + 20000;
+	uint64_t end = now_ms() + rrt_ms(20000);
 	uint64_t index = 0;
 	size_t len = 0;
 	int all = 0;
@@ -4523,7 +4518,7 @@ static int readd_founder(uint32_t topic_id)
 
 	/* The joiner takes its member list from one of these nodes: none may still list it. */
 	for (int i = 0; i < SLOTS; i++) {
-		uint64_t limit = now_ms() + 30000;
+		uint64_t limit = now_ms() + rrt_ms(30000);
 
 		while (srv[i] != NULL &&
 		       (rr_server_test_group(srv[i], 0, &t) != RR_OK || t.member_count != NODES)) {
@@ -4543,7 +4538,7 @@ static int readd_founder(uint32_t topic_id)
 	CHECK(rr_server_member_add(srv[cl], node_id_of(gone), "127.0.0.1", ports[gone], false) ==
 	      RR_OK);
 
-	uint64_t end = now_ms() + 30000;
+	uint64_t end = now_ms() + rrt_ms(30000);
 
 	while (rr_server_test_group(srv[gone], 2, &t) != RR_OK) {
 		CHECK(now_ms() < end);
@@ -4697,7 +4692,7 @@ static int test_group_delete(void)
 
 	CHECK(rr_server_create(&cfgs[down], &srv[down]) == RR_OK);
 
-	for (uint64_t end = now_ms() + 20000; group_files(down); sleep_ms(1)) {
+	for (uint64_t end = now_ms() + rrt_ms(20000); group_files(down); sleep_ms(1)) {
 		CHECK(now_ms() < end && tick_all() == 0);
 	}
 
@@ -4733,7 +4728,7 @@ static uint64_t applied_of(int i, uint32_t group)
 static int commit_on(uint32_t group, uint32_t topic_id, uint8_t key, uint64_t *at)
 {
 	static rr_server_test_group_t t;
-	uint64_t end = now_ms() + 20000;
+	uint64_t end = now_ms() + rrt_ms(20000);
 
 	for (;;) {
 		for (int i = 0; i < NODES; i++) {
@@ -4772,7 +4767,7 @@ static int tick_saved(int i, int *saved)
 
 static int next_saved(int i, int *saved)
 {
-	uint64_t end = now_ms() + 10000;
+	uint64_t end = now_ms() + rrt_ms(10000);
 
 	do {
 		CHECK(now_ms() < end && tick_saved(i, saved) == 0);
@@ -4785,7 +4780,7 @@ static int next_saved(int i, int *saved)
 static int round_started(int i, uint32_t topic_id, uint8_t key)
 {
 	uint64_t at = 0;
-	uint64_t end = now_ms() + 10000;
+	uint64_t end = now_ms() + rrt_ms(10000);
 
 	CHECK(commit_on(2, topic_id, key, &at) == 0);
 
@@ -4817,7 +4812,7 @@ static int set_group2(uint64_t base, const char *ids, const char *votes, uint64_
 	CHECK(cl >= 0 && rr_group_set_encode(&gs, buf, &len) == RR_OK);
 	CHECK(rr_server_test_propose(srv[cl], 0, RR_TXLOG_GROUP_SET, buf, len, at) == RR_OK);
 
-	for (uint64_t end = now_ms() + 20000;; sleep_ms(1)) {
+	for (uint64_t end = now_ms() + rrt_ms(20000);; sleep_ms(1)) {
 		int all = 1;
 
 		CHECK(now_ms() < end && tick_all() == 0);
@@ -4840,7 +4835,7 @@ enum { JOINER_OUT, JOINER_LEARNER, JOINER_VOTER };
 
 static int wait_group2_members(size_t count, int state)
 {
-	for (uint64_t end = now_ms() + 30000;; sleep_ms(1)) {
+	for (uint64_t end = now_ms() + rrt_ms(30000);; sleep_ms(1)) {
 		CHECK(now_ms() < end && tick_all() == 0);
 
 		for (int i = 0; i < NODES; i++) {
@@ -5017,7 +5012,7 @@ static int group2_leader(void)
 static int move_group2(int from, int *to)
 {
 	static rr_server_test_group_t t;
-	uint64_t end = now_ms() + 30000;
+	uint64_t end = now_ms() + rrt_ms(30000);
 
 	rr_server_test_cut_group(srv[from], 2, true);
 	*to = -1;
@@ -5047,7 +5042,7 @@ static int move_group2(int from, int *to)
 /* Until the cluster leader sees whether the node leads group 2. */
 static int wait_leads(int cl, int node, bool leads)
 {
-	uint64_t end = now_ms() + 30000;
+	uint64_t end = now_ms() + rrt_ms(30000);
 	uint32_t group = 0;
 
 	while (rr_server_member_leads_group(srv[cl], node_id_of(node), &group) != leads) {
@@ -5095,7 +5090,7 @@ static int test_drop_data_leader(void)
 	CHECK(cluster_leader() == cl && rr_server_member_remove(srv[cl], node_id_of(x)) == RR_OK);
 
 	/* The group's leader follows the removal. The dropped node never hears of it. */
-	uint64_t end = now_ms() + 30000;
+	uint64_t end = now_ms() + rrt_ms(30000);
 	int left = 0;
 
 	while (left < NODES - 1) {
@@ -5125,422 +5120,102 @@ static int test_drop_data_leader(void)
 }
 #endif
 
-int main(void)
+/* One ctest per entry: rr_add_case_tests in tests/server/CMakeLists.txt reads the names. */
+static const rrt_case_t cases[] = {
+    RRT_CASE(cluster),
+    RRT_HOOK_CASE(second_group),
+    RRT_HOOK_CASE(group_delete),
+    RRT_HOOK_CASE(checkpoint_spread),
+    RRT_HOOK_CASE(group_members),
+    RRT_HOOK_CASE(drop_data_leader),
+    RRT_CASE(pinning),
+    RRT_CASE(small_pool),
+    RRT_CASE(membership),
+    RRT_CASE(wiped_voter),
+    RRT_CASE(auto_promote),
+    RRT_CASE(follow_crash),
+    RRT_HOOK_CASE(cluster_cut),
+    RRT_HOOK_CASE(stale_topic_table),
+    RRT_HOOK_CASE(join_cluster_snapshot),
+    RRT_HOOK_CASE(fragments_hold_election),
+    RRT_HOOK_CASE(stale_member_table),
+    RRT_HOOK_CASE(stale_member_backlog),
+    RRT_CASE(join_snapshot),
+    RRT_CASE(cursors),
+    RRT_CASE(local_cursor_restart),
+    RRT_CASE(cursor_frame_dropped),
+    RRT_CASE(lease_handoff),
+    RRT_CASE(lease_owner_death),
+    RRT_CASE(lease_self_fence),
+    RRT_CASE(lease_seek_race),
+    RRT_CASE(lease_leader_owner_death),
+    RRT_CASE(prepare_failover),
+    RRT_CASE(retention),
+    RRT_CASE(topic_drop),
+    RRT_CASE(topic_alter),
+    RRT_CASE(topic_ext),
+    RRT_CASE(ext_loaded),
+    RRT_CASE(node_health),
+    RRT_CASE(node_reports),
+    RRT_CASE(ext_precheck),
+    RRT_CASE(join_state),
+    RRT_CASE(join_restart),
+    RRT_CASE(join_interrupted),
+    RRT_CASE(join_retention),
+    RRT_CASE(join_keys),
+};
+
+/* Every case starts on these, as test_cluster would have left them for the cases after it. */
+static uint16_t first_ports[NODES];
+
+static int pick_ports(void)
 {
+	for (int i = 0; i < NODES; i++) {
+		first_ports[i] = rrt_port_reserve();
+		CHECK(first_ports[i] != 0);
+	}
+
+	return 0;
+}
+
+/* The ports a case took go back to the port helper, so no case may keep one. */
+static void reset_ports(void)
+{
+	memset(ports, 0, sizeof(ports));
+	memcpy(ports, first_ports, sizeof(first_ports));
+}
+
+static void reset_nodes(void)
+{
+	for (int i = 0; i < SLOTS; i++) {
+		rr_server_destroy(srv[i]);
+		srv[i] = NULL;
+	}
+
+	clean_nodes();
+	reset_ports();
+}
+
+int main(int argc, char **argv)
+{
+	size_t count = sizeof(cases) / sizeof(cases[0]);
+	size_t selected;
 	rrt_ca_t ca;
-	int rc;
+	int rc = rrt_cases_select(cases, count, argc, argv, &selected);
+
+	if (rc >= 0) {
+		return rc;
+	}
 
 	rr_log_set_level(RR_LOG_ERROR);
+	/* Set once before any node thread: the sink may not change while threads log. */
+	rr_log_set_sink(watch_sink, NULL);
 	clean();
-	rc = make_pki(&ca);
+	rc = make_pki(&ca) || pick_ports();
+	reset_ports();
 
 	if (rc == 0) {
-		rc = test_cluster();
-
-#ifdef RR_TEST_HOOKS
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_second_group();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_group_delete();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_checkpoint_spread();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_group_members();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_drop_data_leader();
-		}
-#endif
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_pinning();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_small_pool();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_membership();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_wiped_voter();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_auto_promote();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_follow_crash();
-		}
-
-#ifdef RR_TEST_HOOKS
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_cluster_cut();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_stale_topic_table();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_join_cluster_snapshot();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_fragments_hold_election();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_stale_member_table();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_stale_member_backlog();
-		}
-#endif
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_join_snapshot();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_cursors();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_local_cursor_restart();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_cursor_frame_dropped();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_lease_handoff();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_lease_owner_death();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_lease_self_fence();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_lease_seek_race();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_lease_leader_owner_death();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_prepare_failover();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_retention();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_topic_drop();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_topic_alter();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_topic_ext();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_ext_loaded();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_node_health();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_node_reports();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_ext_precheck();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_join_state();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_join_restart();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_join_interrupted();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_join_retention();
-		}
-
-		if (rc == 0) {
-			for (int i = 0; i < SLOTS; i++) {
-				rr_server_destroy(srv[i]);
-				srv[i] = NULL;
-			}
-
-			clean_nodes();
-			rc = test_join_keys();
-		}
-
+		rc = rrt_cases_run(cases, count, selected, reset_nodes);
 		rrt_ca_free(&ca);
 	}
 

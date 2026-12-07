@@ -1,0 +1,29 @@
+name: Flake hunt
+
+# Every night on main, and by hand on any branch: the tests labeled "slow" or "quarantine" run
+# repeat times on every build, serial and in parallel, with a failure count per test in the
+# summary. It never gates a merge. Gating CI moves to ctest -j only after these runs show it is safe.
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+    inputs:
+      repeat:
+        description: Passes over the tests on each build
+        type: number
+        default: 10
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  hunt:
+    uses: ./.github/workflows/suite.yml
+    with:
+      mode: flake-hunt
+      ref: ${{ github.sha }}
+      repeat: ${{ inputs.repeat || 10 }}
