@@ -50,10 +50,13 @@ typedef struct node {
 	uint64_t aux_bad;     /* frames out of order or of the wrong size */
 	uint32_t aux_group;   /* group id of the last auxiliary frame */
 	uint64_t bad_group;   /* consensus messages that did not carry GROUP */
+	uint64_t newest_tag;  /* newest deliver() tag received */
+	uint64_t dups;        /* resent copies of a tag already received, dropped */
 } node_t;
 
 static rrt_ca_t ca;
 static rrt_ca_t other_ca;
+static uint64_t last_tag;       /* the tag of the last deliver() call */
 static bool start_fresh;        /* the nodes that start next say they are fresh in the HELLO */
 static uint64_t queue_override; /* queue_bytes of the nodes that start next, 0 for the default */
 
@@ -72,6 +75,20 @@ static void sleep_ms(long ms)
 	nanosleep(&ts, NULL);
 }
 
+/* deliver() stamps a field that only this test reads; 0 is an untagged message. */
+static uint64_t msg_tag(const rr_consensus_msg_t *m)
+{
+	if (m->type == RR_CONSENSUS_VOTE_REQ) {
+		return m->last_log_idx;
+	}
+
+	if (m->type == RR_CONSENSUS_APPEND_REQ) {
+		return m->msg_id;
+	}
+
+	return 0;
+}
+
 static rr_status_t on_recv(void *ctx, uint32_t group_id, int32_t from, const rr_consensus_msg_t *m)
 {
 	node_t *n = ctx;
@@ -84,6 +101,17 @@ static rr_status_t on_recv(void *ctx, uint32_t group_id, int32_t from, const rr_
 
 	if (m->term == n->refuse_term && n->refuse_term != 0) {
 		return RR_ERR_INVALID;
+	}
+
+	uint64_t tag = msg_tag(m);
+
+	if (tag != 0 && tag <= n->newest_tag) {
+		n->dups++;
+		return RR_OK;
+	}
+
+	if (tag != 0) {
+		n->newest_tag = tag;
 	}
 
 	if (m->type == RR_CONSENSUS_APPEND_RESP) {
@@ -195,12 +223,21 @@ static rr_consensus_msg_t vote(uint64_t term)
 	return m;
 }
 
-/* Send once per 50 ms until the receiver counts a new message. 0 on success. */
+/* Send once per 50 ms until the receiver has this message's tag. 0 on success. */
 static int deliver(node_t *all, size_t count, node_t *from, node_t *to, rr_consensus_msg_t m,
                    long timeout_ms)
 {
-	uint64_t before = to->got;
+	uint64_t tag = ++last_tag;
 	uint64_t end = now_ms() + rrt_ms((uint64_t) timeout_ms);
+
+	if (m.type == RR_CONSENSUS_VOTE_REQ) {
+		m.last_log_idx = tag;
+	} else if (m.type == RR_CONSENSUS_APPEND_REQ) {
+		m.msg_id = tag;
+	} else {
+		fprintf(stderr, "deliver: message type %u carries no tag\n", (unsigned) m.type);
+		return 1;
+	}
 
 	while (now_ms() < end) {
 		if (rr_net_peers_send(from->p, GROUP, to->id, &m) != RR_OK) {
@@ -209,7 +246,7 @@ static int deliver(node_t *all, size_t count, node_t *from, node_t *to, rr_conse
 
 		pump(all, count, 50);
 
-		if (to->got > before) {
+		if (to->newest_tag >= tag) {
 			return 0;
 		}
 	}
@@ -296,6 +333,12 @@ static int test_order_and_size(node_t *n)
 	uint64_t frags = rr_net_peers_progress(n[0].p, 3);
 
 	CHECK(deliver(n, NODES, &n[2], &n[0], m, 10000) == 0);
+
+	if (n[0].last_entry_len != sizeof(big) || n[0].big_ok != 1) {
+		fprintf(stderr, "big entry: expected length %zu, received %u, big_ok %d\n", sizeof(big),
+		        n[0].last_entry_len, n[0].big_ok);
+	}
+
 	CHECK(n[0].last_entry_len == sizeof(big) && n[0].big_ok == 1);
 	CHECK(rr_net_peers_progress(n[0].p, 3) >= frags + sizeof(big) / (64u * 1024u));
 
@@ -305,6 +348,12 @@ static int test_order_and_size(node_t *n)
 	for (size_t k = 0; k < sizeof(sizes) / sizeof(sizes[0]); k++) {
 		e.payload_len = (uint32_t) sizes[k];
 		CHECK(deliver(n, NODES, &n[2], &n[0], m, 10000) == 0);
+
+		if (n[0].last_entry_len != sizes[k] || n[0].big_ok != 1) {
+			fprintf(stderr, "size %zu: expected length %zu, received %u, big_ok %d\n", k, sizes[k],
+			        n[0].last_entry_len, n[0].big_ok);
+		}
+
 		CHECK(n[0].last_entry_len == sizes[k] && n[0].big_ok == 1);
 	}
 

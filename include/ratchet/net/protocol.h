@@ -126,12 +126,14 @@
  *                    has the sequence cursor + 1.
  *   MESSAGE:         subscription id (4), generation (4), flags (1), reserved (1), delivery count
  *                    (2), topic sequence (8), commit time (8), record (format/record.h, zero
- * deltas) BATCH:           subscription id (4), generation (4), flags (1), reserved (1), delivery
- * count (2), first topic sequence (8), count (4), then count entries: topic sequence (8), commit
- * time (8), flags (1), reserved (1), record (zero deltas) ACK:             request id (4),
- * subscription id (4), generation (4), topic sequence (8). Cumulative, no reply. An ack with an old
- * generation is dropped. SEEK:            request id (4), subscription id (4), kind (1), reserved
- * (3), value (8): a sequence for SEQUENCE, a commit time in microseconds for TIME, else ignored
+ *                    deltas)
+ *   BATCH:           subscription id (4), generation (4), flags (1), reserved (1), delivery
+ *                    count (2), first topic sequence (8), count (4), then count entries: topic
+ *                    sequence (8), commit time (8), flags (1), reserved (1), record (zero deltas)
+ *   ACK:             request id (4), subscription id (4), generation (4), topic sequence (8).
+ *                    Cumulative, no reply. An ack with an old generation is dropped.
+ *   SEEK:            request id (4), subscription id (4), kind (1), reserved (3), value (8): a
+ *                    sequence for SEQUENCE, a commit time in microseconds for TIME, else ignored
  *   SEEK_OK:         request id (4), generation (4), cursor (8)
  *   PING:            token (8). Either side sends it at any time, also between the frames of a
  *                    subscription. The receiver answers PONG at once with the same token.
