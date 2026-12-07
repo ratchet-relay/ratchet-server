@@ -5399,6 +5399,11 @@ static int allow_admin(const char *name)
 		int cl = cluster_leader();
 
 		CHECK(now_ms() < end);
+
+		if (cl >= 0) {
+			acl.expected_version = rr_server_acl_version(srv[cl]);
+		}
+
 		st = cl >= 0 ? rr_server_acl_change(srv[cl], &acl, &index) : RR_ERR_TIMEOUT;
 		CHECK(st == RR_OK || st == RR_ERR_TIMEOUT || st == RR_ERR_DENIED);
 		tick_for(20);
@@ -5734,6 +5739,22 @@ static int test_group_elsewhere_admin(void)
 	CHECK(a.reply_type == RR_NET_FRAME_TOPIC_ALTER_OK);
 	CHECK(rr_net_topic_alter_ok_decode(a.reply, a.reply_len, &aok) == RR_OK);
 	CHECK(aok.settings_version == info.settings_version + 1u && aok.index > 0);
+	CHECK(aok.flags == RR_NET_ALTER_NOT_HOSTED);
+
+	/* A retention cut needs the group's files for its preview: here they are not read. */
+	rr_net_topic_alter_t cut = {.request_id = 74,
+	                            .flags = RR_NET_ALTER_CONFIRM_REDUCTION,
+	                            .mask = RR_NET_ALTER_RETENTION,
+	                            .expected_version = aok.settings_version,
+	                            .retention_ms = 3600000};
+
+	snprintf(cut.name, sizeof(cut.name), "bills");
+	CHECK(rr_net_topic_alter_encode(&cut, a.body, &a.len) == RR_OK && ask(3, "admin", &a) == 0);
+	CHECK(a.reply_type == RR_NET_FRAME_TOPIC_ALTER_OK);
+	CHECK(rr_net_topic_alter_ok_decode(a.reply, a.reply_len, &aok) == RR_OK);
+	CHECK(aok.flags == RR_NET_ALTER_NOT_HOSTED && aok.index > 0);
+	CHECK(aok.reductions == RR_NET_ALTER_RETENTION && aok.new_retention_ms == 3600000);
+	CHECK(aok.detach_files == 0 && aok.detach_bytes == 0 && aok.detach_messages == 0);
 
 	rr_net_topic_ext_t ex = {.request_id = 73, .expected_version = info.ext_version};
 	rr_net_topic_ext_ok_t eok;
@@ -5753,10 +5774,31 @@ static int test_group_elsewhere_admin(void)
 	CHECK(list_at(3, 1, &info) == 0 && strcmp(info.name, "bills2") == 0);
 	CHECK(strcmp(info.group, "billing") == 0 && info.messages == 0);
 
-	/* Listed but not open yet: its topics are not shown until the group opens. */
+	/* A real drop is made, with the counts from the table only; the group keeps "bills". */
+	rr_net_topic_drop_t dr = {.request_id = 75};
+	rr_net_topic_drop_ok_t dok;
+
+	CHECK(allow_admin("bills2") == 0);
+
+	snprintf(dr.name, sizeof(dr.name), "bills2");
+	a.type = RR_NET_FRAME_TOPIC_DROP;
+	CHECK(rr_net_topic_drop_encode(&dr, a.body, &a.len) == RR_OK && ask(3, "admin", &a) == 0);
+	CHECK(a.reply_type == RR_NET_FRAME_TOPIC_DROP_OK);
+	CHECK(rr_net_topic_drop_ok_decode(a.reply, a.reply_len, &dok) == RR_OK);
+	CHECK(dok.flags == RR_NET_DROP_NOT_HOSTED && dok.index > 0 && dok.topic_id == cok.topic_id);
+	CHECK(dok.partitions == 1 && dok.messages == 0 && dok.bytes == 0 && dok.group[0] == '\0');
+	CHECK(dok.acl_rules == 1);
+	CHECK(list_at(3, 0, &info) == 0 && info.total == 1 && strcmp(info.name, "bills") == 0);
+
+	/* Listed but not open yet: its topics are not shown, and a drop waits, until the group opens.
+	 */
 	rr_server_test_hold_group(srv[3], 2);
 	CHECK(set_group2(at, "1234", "VVV-", &at) == 0);
 	CHECK(list_at(3, 0, &info) == 0 && info.total == 0);
+	dr.request_id = 76;
+	snprintf(dr.name, sizeof(dr.name), "bills");
+	CHECK(rr_net_topic_drop_encode(&dr, a.body, &a.len) == RR_OK && ask(3, "admin", &a) == 0);
+	CHECK(error_of(&a, 76) == RR_NET_ERR_BUSY);
 	rr_server_test_hold_group(srv[3], 0);
 
 	for (int i = 0; i < SLOTS; i++) {

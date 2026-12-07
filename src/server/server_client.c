@@ -565,8 +565,9 @@ static void handle_acl_change(struct rr_server *srv, client_req_t *req)
 static void drop_reply(rr_net_client_reply_t *reply, uint32_t request_id, uint16_t flags,
                        uint64_t index, const rr_server_drop_impact_t *im)
 {
+	uint16_t all = (uint16_t) (flags | (im->not_hosted ? RR_NET_DROP_NOT_HOSTED : 0u));
 	rr_net_topic_drop_ok_t ok = {.request_id = request_id,
-	                             .flags = flags,
+	                             .flags = all,
 	                             .index = index,
 	                             .topic_id = im->topic_id,
 	                             .partitions = im->partitions,
@@ -722,8 +723,9 @@ _Static_assert(RR_NET_ALTER_RETENTION == RR_SERVER_ALTER_RETENTION &&
 static void alter_reply(rr_net_client_reply_t *reply, uint32_t request_id, uint16_t flags,
                         uint64_t index, uint32_t version, const rr_server_alter_impact_t *im)
 {
+	uint16_t all = (uint16_t) (flags | (im->not_hosted ? RR_NET_ALTER_NOT_HOSTED : 0u));
 	rr_net_topic_alter_ok_t ok = {.request_id = request_id,
-	                              .flags = flags,
+	                              .flags = all,
 	                              .index = index,
 	                              .topic_id = im->topic_id,
 	                              .settings_version = version,

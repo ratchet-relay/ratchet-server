@@ -236,6 +236,37 @@ static rr_status_t group_impact(const rr_server_group_t *g, uint32_t topic_id,
 	return RR_OK;
 }
 
+/* A group not run here: what the cluster table knows, RR_ERR_NOT_FOUND for a group run here. */
+static rr_status_t not_hosted_impact(const rr_server_t *srv, const char *name, uint32_t id,
+                                     rr_server_drop_impact_t *out)
+{
+	const rr_apply_t *cl = srv->cluster.replay.apply;
+	const rr_meta_group_t *row = rr_apply_group_emptied(cl, id);
+	uint32_t group_id = 0;
+	rr_topic_def_t def;
+
+	if (rr_apply_topic_group(cl, id, &group_id) != RR_OK ||
+	    !rr_srvmember_elsewhere(srv, group_id)) {
+		return RR_ERR_NOT_FOUND;
+	}
+
+	if (rr_apply_topic_def(cl, id, &def) != RR_OK) {
+		return RR_ERR_TIMEOUT;
+	}
+
+	memset(out, 0, sizeof(*out));
+	out->topic_id = id;
+	out->partitions = def.partition_count;
+	out->acl_rules = (uint32_t) rr_acl_table_count_topic(rr_apply_acl(cl), name);
+	out->not_hosted = true;
+
+	if (row != NULL) {
+		memcpy(out->group, row->name, sizeof(out->group));
+	}
+
+	return RR_OK;
+}
+
 rr_status_t rr_server_topic_drop_impact(rr_server_t *srv, const char *name,
                                         rr_server_drop_impact_t *out)
 {
@@ -255,6 +286,14 @@ rr_status_t rr_server_topic_drop_impact(rr_server_t *srv, const char *name,
 
 	if (rr_apply_find_topic_name(srv->cluster.replay.apply, name, &id) != RR_OK) {
 		return RR_ERR_NOT_FOUND;
+	}
+
+	if (g == NULL) {
+		rr_status_t st = not_hosted_impact(srv, name, id, out);
+
+		if (st != RR_ERR_NOT_FOUND) {
+			return st;
+		}
 	}
 
 	/* The topic is going, or it is not attached to its group on this node yet. */

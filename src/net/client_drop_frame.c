@@ -88,7 +88,8 @@ rr_status_t rr_net_topic_drop_ok_decode(const uint8_t *body, size_t len,
 	char group[RR_NET_TOPIC_NAME_BYTES + 1] = {0};
 
 	if (glen > RR_NET_TOPIC_NAME_BYTES || len != RR_NET_TOPIC_DROP_OK_FIXED + glen ||
-	    rr_get_le16(body + 6) != 0 || (flags & ~RR_NET_DROP_DRY_RUN) != 0) {
+	    rr_get_le16(body + 6) != 0 ||
+	    (flags & ~(RR_NET_DROP_DRY_RUN | RR_NET_DROP_NOT_HOSTED)) != 0) {
 		return RR_ERR_CORRUPT;
 	}
 

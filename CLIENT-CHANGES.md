@@ -36,7 +36,25 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
-### 2026-12-07 · (this commit) · Server behavior: dry runs of `TOPIC_DROP` and `TOPIC_ALTER`
+### 2026-12-07 · (this commit) · Protocol, C API: flag `NOT_HOSTED` in drop and alter replies
+
+- New reply flag bits: `RR_NET_DROP_NOT_HOSTED = 2` in `TOPIC_DROP_OK` and
+  `RR_NET_ALTER_NOT_HOSTED = 4` in `TOPIC_ALTER_OK` (bit 1 stays `CONFIRM_REDUCTION`, a request
+  bit only). The answering node, the cluster leader, does not run the topic's group, so it did not
+  read the group's files: in a drop, messages, bytes, consumers, cursors, transactions and group
+  bytes are 0; in an alter, `detach_*` are 0. The topic id, partitions, ACL rules and the group
+  name are filled.
+- Before, such a drop, and an alter that cuts retention, answered `BUSY` at the deadline though
+  the cluster had made the change. Other alters answered `OK` without the flag.
+- Dry runs never carry the bit: they go to the group's leader (see the dry run entry below).
+- C API: `rrc_topic_drop_info_t` and `rrc_topic_alter_info_t` gain `int not_hosted`. `rr_topic
+  drop-topic` then prints the message count of its dry run.
+- Decoders refuse unknown flag bits, so a client that knows only bit 0 refuses these replies: SDK
+  0.1.0, SDK main, the UI and older C clients. Accepted before 0.1.
+- Impact: required. An SDK must accept the bits, and should show that the counts were not read.
+  Only the test hook makes groups that leave out the cluster leader today.
+
+### 2026-12-07 · a38721f · Server behavior: dry runs of `TOPIC_DROP` and `TOPIC_ALTER`
 
 - A dry run of `TOPIC_ALTER` is now answered by the leader of the topic's group, as a dry run of
   `TOPIC_DROP` already was. Another node answers `REDIRECT` to that leader. Before, the cluster

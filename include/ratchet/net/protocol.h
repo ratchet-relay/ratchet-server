@@ -160,7 +160,9 @@
  *                    is the one that the drop deletes, because the topic is its last one: no name
  *                    and 0 bytes when the group stays. Its bytes are all its files on the serving
  *                    node. The counts are measured just before the drop is proposed. The reply of a
- *                    drop comes after the serving node has applied the entry.
+ *                    drop comes after the serving node has applied the entry. Flag bit 1 is
+ *                    NOT_HOSTED: the serving node does not run the topic's group, so messages, bytes,
+ *                    consumers, cursors, transactions and group bytes are 0, not measured.
  *   TOPIC_ALTER:     request id (4), flags (2), name length (2), field mask (4), expected settings
  *                    version (4), max message bytes (4), segment bytes (8), retention ms (8, 0 keeps
  *                    for ever), name. Flags: bit 0 is DRY_RUN, bit 1 is CONFIRM_REDUCTION, the others
@@ -178,7 +180,8 @@
  *                    segment bytes (8), new segment bytes (8), files a retention pass would remove
  *                    (4), reserved (4), their bytes (8), their messages (8). The last three are 0
  *                    unless the retention is cut. The reply of a change comes after the serving node
- *                    has applied the entry.
+ *                    has applied the entry. Flag bit 2 is NOT_HOSTED: the serving node does not run
+ *                    the topic's group, so the last three are 0, not measured.
  *   TOPIC_EXT:       request id (4), flags (2, bit 0 is DRY_RUN, the others must be zero), name length
  *                    (2), expected extension version (4), enable count (1), disable count (1),
  *                    reserved (2), topic name, then the names to enable and the names to disable,
@@ -443,12 +446,14 @@
 /* Flag bit of TOPIC_CREATE, next to FORCE. */
 #define RR_NET_TOPIC_NEW_GROUP 4u
 
-/* Flag bits of TOPIC_DROP and TOPIC_DROP_OK. */
+/* Flag bits of TOPIC_DROP and TOPIC_DROP_OK; NOT_HOSTED only in TOPIC_DROP_OK. */
 #define RR_NET_DROP_DRY_RUN 1u
+#define RR_NET_DROP_NOT_HOSTED 2u /* the answering node does not run the group: counts not read */
 
-/* Flag bits of TOPIC_ALTER, and of TOPIC_ALTER_OK for the first. */
+/* Flag bits of TOPIC_ALTER, and of TOPIC_ALTER_OK for the first; NOT_HOSTED only in the OK. */
 #define RR_NET_ALTER_DRY_RUN 1u
 #define RR_NET_ALTER_CONFIRM_REDUCTION 2u
+#define RR_NET_ALTER_NOT_HOSTED 4u /* the answering node does not run the group: no detach_* */
 
 /* Mask bits of TOPIC_ALTER and TOPIC_ALTER_OK. */
 #define RR_NET_ALTER_RETENTION 1u

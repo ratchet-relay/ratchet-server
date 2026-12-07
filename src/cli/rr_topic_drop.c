@@ -178,8 +178,14 @@ int topic_drop(int argc, char **argv)
 
 	printf("dropped topic %s (id %u, log index %llu)\n", name, (unsigned) done.topic_id,
 	       (unsigned long long) done.log_index);
-	printf("removed %u ACL rules, %llu messages\n", (unsigned) done.acl_rules,
-	       (unsigned long long) done.messages);
+	if (done.not_hosted) {
+		printf("removed %u ACL rules, %llu messages (counted by the dry run: the node that "
+		       "answered does not run the group)\n",
+		       (unsigned) done.acl_rules, (unsigned long long) plan.messages);
+	} else {
+		printf("removed %u ACL rules, %llu messages\n", (unsigned) done.acl_rules,
+		       (unsigned long long) done.messages);
+	}
 
 out:
 	rrc_close(c);
