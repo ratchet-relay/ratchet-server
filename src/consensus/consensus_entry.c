@@ -28,7 +28,8 @@ bool rr_cons_entry_view(const raft_entry_t *e, uint64_t index, rr_consensus_entr
 	    kind != RR_TXLOG_LEASE && kind != RR_TXLOG_DETACH && kind != RR_TXLOG_TOPIC_DROP &&
 	    kind != RR_TXLOG_TOPIC_ALTER && kind != RR_TXLOG_TOPIC_EXT && kind != RR_TXLOG_EXT_FILE &&
 	    kind != RR_TXLOG_SETTING && kind != RR_TXLOG_TOPIC_ATTACH &&
-	    kind != RR_TXLOG_TOPIC_DETACH && kind != RR_TXLOG_GROUP_SET) {
+	    kind != RR_TXLOG_TOPIC_DETACH && kind != RR_TXLOG_GROUP_SET &&
+	    kind != RR_TXLOG_FOUNDING_LIST) {
 		return false;
 	}
 
@@ -44,7 +45,8 @@ int rr_cons_type_for_kind(uint8_t kind)
 	    kind != RR_TXLOG_LEASE && kind != RR_TXLOG_DETACH && kind != RR_TXLOG_TOPIC_DROP &&
 	    kind != RR_TXLOG_TOPIC_ALTER && kind != RR_TXLOG_TOPIC_EXT && kind != RR_TXLOG_EXT_FILE &&
 	    kind != RR_TXLOG_SETTING && kind != RR_TXLOG_TOPIC_ATTACH &&
-	    kind != RR_TXLOG_TOPIC_DETACH && kind != RR_TXLOG_GROUP_SET) {
+	    kind != RR_TXLOG_TOPIC_DETACH && kind != RR_TXLOG_GROUP_SET &&
+	    kind != RR_TXLOG_FOUNDING_LIST) {
 		return -1;
 	}
 

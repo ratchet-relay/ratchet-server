@@ -808,7 +808,7 @@ static int test_retention(void)
 
 	/* A first sequence past the next sequence is damage, even with a good CRC. */
 	CHECK(write_all(FILE_PATH, buf, len) == 0);
-	rr_put_le64(buf + len - RR_META_CRC_BYTES_TEST - 1u - 16u - 24u * (size_t) m.topic_count,
+	rr_put_le64(buf + len - RR_META_CRC_BYTES_TEST - 16u - 1u - 16u - 24u * (size_t) m.topic_count,
 	            1ull << 60);
 	rr_put_le32(buf + len - RR_META_CRC_BYTES_TEST, rr_crc32c(buf, len - RR_META_CRC_BYTES_TEST));
 	CHECK(write_all(FILE_PATH, buf, len) == 0);
@@ -970,6 +970,8 @@ static int test_group_rows(void)
 	CHECK(rr_meta_set_groups(&m, 9, &row, 1) == RR_OK);
 	CHECK(rr_group_members_put(&m.applied_members, 4, true) == RR_OK);
 	CHECK(rr_group_members_put(&m.applied_members, 2, false) == RR_OK);
+	m.founded_index = 0x0102030405060708ull;
+	m.members_changed_index = 0x1112131415161718ull;
 	CHECK(rr_meta_save(DIR, &m) == RR_OK);
 	CHECK(read_all(FILE_PATH, buf, sizeof(buf), &len) == 0);
 	CHECK(len == len_small + 687u + 2u * 5u);
@@ -977,6 +979,8 @@ static int test_group_rows(void)
 	CHECK(in.group_count == 1 && same_row(&in.groups[0], &row));
 	CHECK(in.applied_members.count == 2 && in.applied_members.ids[0] == 2 &&
 	      in.applied_members.ids[1] == 4 && in.applied_members.voters == 2);
+	CHECK(in.founded_index == 0x0102030405060708ull &&
+	      in.members_changed_index == 0x1112131415161718ull);
 	rr_meta_free(&in);
 
 	/* Each placement rule refuses the row, through the setter and on save. */
@@ -1011,20 +1015,20 @@ static int test_group_rows(void)
 	CHECK(rr_meta_save(DIR, &m) == RR_OK);
 	CHECK(read_all(FILE_PATH, buf, sizeof(buf), &len) == 0);
 
-	size_t at = len - RR_META_CRC_BYTES_TEST - 11u - 687u;
+	size_t at = len - RR_META_CRC_BYTES_TEST - 16u - 11u - 687u;
 	size_t member = at + 24u + 255u;
 	size_t damage[][2] = {
-	    {at + 9, 1},        /* reserved */
-	    {at + 5, 2},        /* unknown flag */
-	    {at + 6, 17},       /* member count */
-	    {at + 7, 65},       /* zone length */
-	    {at + 8, 9},        /* tag count */
-	    {member + 4, 2},    /* member flag */
-	    {member + 5, 0xf0}, /* the second id below the first */
-	    {member + 80, '/'}, /* zone byte */
-	    {member + 144, 0},  /* tag length */
-	    {len - 4 - 11, 17}, /* applied member count */
-	    {len - 4 - 1, 2},   /* applied member flag */
+	    {at + 9, 1},             /* reserved */
+	    {at + 5, 2},             /* unknown flag */
+	    {at + 6, 17},            /* member count */
+	    {at + 7, 65},            /* zone length */
+	    {at + 8, 9},             /* tag count */
+	    {member + 4, 2},         /* member flag */
+	    {member + 5, 0xf0},      /* the second id below the first */
+	    {member + 80, '/'},      /* zone byte */
+	    {member + 144, 0},       /* tag length */
+	    {len - 4 - 16 - 11, 17}, /* applied member count */
+	    {len - 4 - 16 - 1, 2},   /* applied member flag */
 	};
 
 	for (size_t i = 0; i < sizeof(damage) / sizeof(damage[0]); i++) {

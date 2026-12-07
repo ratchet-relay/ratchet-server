@@ -81,7 +81,9 @@ rr_status_t rr_apply_group_set_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 	}
 
 	rr_meta_group_t *row = find_row(a, s.group_id);
-	const char *why = row == NULL ? "no such group" : refusal(a, row, &s);
+	const char *why = a->founded_index == 0 ? "the founding list is not applied"
+	                  : row == NULL         ? "no such group"
+	                                        : refusal(a, row, &s);
 
 	if (why != NULL) {
 		RR_LOG_WARN("group set at log index %llu ignored: %s (group = %u)",

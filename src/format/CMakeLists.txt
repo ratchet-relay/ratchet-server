@@ -14,6 +14,7 @@ add_library(rr_format STATIC
 	extfile_payload.c
 	cursor_payload.c
 	file_header.c
+	founding_payload.c
 	group_payload.c
 	hdrblock.c
 	lease_payload.c

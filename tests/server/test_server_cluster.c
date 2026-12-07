@@ -3843,6 +3843,146 @@ static int test_join_after_pending_drop(void)
 	return wait_cluster_members(3, NODES + 1);
 }
 
+static int wait_group(size_t topics, size_t members, int *leader);
+
+/* Tick until the first n slots applied a FOUNDING_LIST; *index is the one of the first. */
+static int wait_founded(int n, uint64_t *index)
+{
+	static rr_server_test_group_t t;
+	uint64_t end = now_ms() + rrt_ms(30000);
+
+	for (int i = 0; i < n; i++) {
+		while (srv[i] != NULL && (rr_server_test_group(srv[i], 0, &t) != RR_OK || t.founded == 0)) {
+			CHECK(now_ms() < end);
+			CHECK(tick_all() == 0);
+			sleep_ms(1);
+		}
+
+		*index = i == 0 ? t.founded : *index;
+		CHECK(srv[i] == NULL || t.founded == *index);
+	}
+
+	return 0;
+}
+
+static int same_members(const rr_group_members_t *a, const rr_group_members_t *b)
+{
+	return a->count == b->count && a->voters == b->voters &&
+	       memcmp(a->ids, b->ids, sizeof(a->ids)) == 0;
+}
+
+/*
+ * The first cluster leader commits the founding list once, at one index on every node. A joiner
+ * applies the same entry and ends with the list the founders have.
+ */
+static int test_founding_list(void)
+{
+	static rr_server_test_group_t t;
+	static rr_server_test_group_t lead;
+	uint64_t founded = 0;
+	uint64_t again = 0;
+
+	CHECK(start_all() == 0 && wait_founded(NODES, &founded) == 0);
+	/* No second list follows: an idle cluster log gains at most a new leader's NOOP. */
+	for (uint64_t end = now_ms() + 500; now_ms() < end; sleep_ms(1)) {
+		CHECK(tick_all() == 0);
+	}
+
+	for (int i = 0; i < NODES; i++) {
+		CHECK(rr_server_test_group(srv[i], 0, &t) == RR_OK && t.applied < founded + 2u);
+	}
+
+	for (int i = 0; i < NODES; i++) {
+		CHECK(rr_server_test_group(srv[i], 0, &t) == RR_OK);
+		CHECK(t.cluster_members.count == NODES && t.cluster_members.voters == 7u);
+		CHECK(rr_group_members_find(&t.cluster_members, (uint32_t) node_id_of(i)) >= 0);
+	}
+
+	CHECK(make_joiner() == 0 && join_forming(3) == 0);
+
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0);
+	CHECK(rr_server_member_add(srv[cl], node_id_of(3), "127.0.0.1", ports[3], true) == RR_OK);
+	CHECK(wait_cluster_members(3, NODES + 1) == 0 && wait_founded(NODES + 1, &again) == 0);
+	CHECK(again == founded);
+
+	uint64_t end = now_ms() + rrt_ms(30000);
+
+	for (;; sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+		CHECK(rr_server_test_group(srv[cl], 0, &lead) == RR_OK);
+		CHECK(rr_server_test_group(srv[3], 0, &t) == RR_OK);
+
+		if (t.applied >= lead.applied && same_members(&t.cluster_members, &lead.cluster_members)) {
+			break;
+		}
+	}
+
+	CHECK(t.cluster_members.count == NODES + 1);
+	CHECK(rr_group_members_voter_count(&t.cluster_members) == NODES);
+	CHECK(!rr_group_members_votes(&t.cluster_members, (uint32_t) node_id_of(3)));
+	return 0;
+}
+
+/*
+ * Until the founding list is applied, MEMBER_ADD answers BUSY and no data group opens beyond the
+ * default one. Released, the list applies and the held group opens.
+ */
+static int test_founding_held(void)
+{
+	static rr_server_test_group_t t;
+	rr_server_topic_spec_t spec = {
+	    .name = "held", .partition_count = 1, .group = "billing", .create_group = true};
+	rrt_found_t *f = NULL;
+	uint32_t id = 0;
+	uint64_t index = 0;
+	int st = 0;
+	int err = 0;
+	int rc = 1;
+
+	rr_server_test_hold_founding(true);
+	CHECK(start_all() == 0);
+
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0 && make_joiner() == 0 && join_forming(3) == 0);
+	CHECK(rr_server_topic_create(srv[cl], &spec, &id, &index) == RR_OK);
+	CHECK(rrt_add_start(ROOT "/admin.crt", ROOT "/admin.key", ROOT "/ca.crt", ports[cl], ports[3],
+	                    &f) == 0);
+
+	for (uint64_t end = now_ms() + rrt_ms(30000); !rrt_found_poll(f, &rc); sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	rrt_join_result(f, &st, &err);
+	rrt_found_free(f);
+	CHECK(st == RRC_ERR_SERVER && err == RRC_SRV_BUSY);
+	rr_server_destroy(srv[3]);
+	srv[3] = NULL;
+
+	for (uint64_t end = now_ms() + 1000; now_ms() < end; sleep_ms(1)) {
+		CHECK(tick_all() == 0);
+	}
+
+	for (int i = 0; i < NODES; i++) {
+		CHECK(rr_server_test_group(srv[i], 0, &t) == RR_OK && t.founded == 0);
+		CHECK(t.applied >= index && t.member_count == NODES);
+		CHECK(rr_server_test_group(srv[i], 2, &t) == RR_ERR_NOT_FOUND);
+	}
+
+	uint64_t released = now_ms();
+	uint64_t founded = 0;
+	int g2 = -1;
+
+	rr_server_test_hold_founding(false);
+	CHECK(wait_founded(NODES, &founded) == 0);
+	printf("founding_held: list applied on every node %llu ms after the release\n",
+	       (unsigned long long) (now_ms() - released));
+	CHECK(wait_group(1, NODES, &g2) == 0);
+	return 0;
+}
+
 /*
  * A node that the cluster group cannot reach becomes the data leader. Its member list lacks the
  * newest node, and it must not remove that node from the data group.
@@ -5822,6 +5962,8 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(fragments_hold_election),
     RRT_HOOK_CASE(stale_member_table),
     RRT_HOOK_CASE(join_after_pending_drop),
+    RRT_HOOK_CASE(founding_list),
+    RRT_HOOK_CASE(founding_held),
     RRT_HOOK_CASE(stale_member_backlog),
     RRT_CASE(join_snapshot),
     RRT_CASE(cursors),
@@ -5870,6 +6012,10 @@ static void reset_ports(void)
 
 static void reset_nodes(void)
 {
+#ifdef RR_TEST_HOOKS
+	rr_server_test_hold_founding(false);
+#endif
+
 	for (int i = 0; i < SLOTS; i++) {
 		rr_server_destroy(srv[i]);
 		srv[i] = NULL;

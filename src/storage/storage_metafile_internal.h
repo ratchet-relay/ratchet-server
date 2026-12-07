@@ -64,7 +64,8 @@
  * After the retention rows: join floor (8), group id mark (4), group count (4), then each group:
  * id (4), name length (1), flags (1), member count (1), zone length (1), tag count (1), reserved
  * (3), preferred leader (4), changed index (8), the name bytes, then the tail of
- * format/group_payload.h. At the end: the applied member count (1) and the members (5 each).
+ * format/group_payload.h. At the end: the applied member count (1), the members (5 each), the
+ * founded index (8) and the members changed index (8).
  */
 #define RR_META_GROUPS_HEAD_BYTES 16u
 #define RR_META_GROUP_BYTES 24u

@@ -13,6 +13,7 @@
 #include "ratchet/format/ext_payload.h"
 #include "ratchet/format/extfile_payload.h"
 #include "ratchet/format/file_header.h"
+#include "ratchet/format/founding_payload.h"
 #include "ratchet/format/group_payload.h"
 #include "ratchet/format/topic_payload.h"
 #include "ratchet/format/txn_payload.h"
@@ -2448,6 +2449,97 @@ static int apply_set(rr_apply_t *a, uint64_t index, rr_group_set_t s)
 	return 0;
 }
 
+/* A FOUNDING_LIST entry of ids with votes ('V' votes), as group_set builds its members. */
+static rr_txlog_entry_t founding_entry(uint64_t index, uint64_t base, const char *ids,
+                                       const char *votes)
+{
+	rr_txlog_entry_t e = {
+	    .index = index, .term = 1, .kind = RR_TXLOG_FOUNDING_LIST, .group_id = GROUP};
+	rr_founding_t f = {.base_index = base, .members = group_set(2, 0, 0, ids, votes).place.members};
+	size_t len = 0;
+
+	if (rr_founding_encode(&f, entry_buf, &len) != RR_OK) {
+		len = 0;
+	}
+
+	e.payload = entry_buf;
+	e.payload_len = (uint32_t) len;
+	return e;
+}
+
+static int members_are(const rr_apply_t *a, const char *ids, const char *votes)
+{
+	const rr_group_members_t *c = rr_apply_members(a);
+	rr_group_members_t want = group_set(2, 0, 0, ids, votes).place.members;
+
+	return c->count == want.count && c->voters == want.voters &&
+	       memcmp(c->ids, want.ids, sizeof(want.ids)) == 0;
+}
+
+/*
+ * A joiner starts from its join-time list, itself included, and the FOUNDING_LIST entry sets the
+ * true list. A stale base, a second list and a payload that does not decode are each refused.
+ */
+static int test_founding_list(void)
+{
+	rr_apply_t *a;
+	rr_meta_t m;
+
+	CHECK(new_apply(&a, 1) == 0);
+	rr_meta_init(&m, GROUP);
+	m.member_count = 4;
+
+	for (uint32_t k = 0; k < 4; k++) {
+		m.members[k].id = k + 1;
+		m.members[k].voting = k < 3;
+	}
+
+	CHECK(rr_apply_group_load(a, &m) == RR_OK);
+	CHECK(rr_apply_founded_index(a) == 0 && rr_apply_members_changed_index(a) == 0);
+	CHECK(members_are(a, "1234", "VVV-"));
+
+	/* Index 1: a stale base is refused and changes nothing. */
+	rr_txlog_entry_t e = founding_entry(1, 7, "123", "VVV");
+
+	CHECK(e.payload_len > 0 && rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_founded_index(a) == 0 && members_are(a, "1234", "VVV-"));
+
+	e = founding_entry(2, 0, "123", "VVV");
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_founded_index(a) == 2 && members_are(a, "123", "VVV"));
+
+	/* The CONFIG that adds the joiner moves the changed index; a second list is refused. */
+	e = config_entry(3, RR_CONFIG_ADD_NONVOTING, 4);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_members_changed_index(a) == 3);
+	CHECK(members_are(a, "1234", "VVV-"));
+	e = founding_entry(4, 3, "12", "VV");
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_founded_index(a) == 2 && members_are(a, "1234", "VVV-"));
+
+	/* Both indexes survive the checkpoint and a later load. */
+	CHECK(rr_apply_checkpoint(a, &m) == RR_OK);
+	CHECK(m.founded_index == 2 && m.members_changed_index == 3);
+
+	rr_apply_t *b;
+
+	CHECK(rr_apply_create(m.applied_index, segment_buf, &b) == RR_OK);
+	CHECK(rr_apply_group_load(b, &m) == RR_OK);
+	CHECK(rr_apply_founded_index(b) == 2 && rr_apply_members_changed_index(b) == 3);
+	CHECK(members_are(b, "1234", "VVV-"));
+	rr_apply_destroy(b);
+
+	/* A length that does not match the count stops the apply. */
+	rr_txlog_entry_t bad = founding_entry(5, 3, "123", "VVV");
+
+	bad.payload_len = RR_FOUNDING_FIXED_BYTES;
+	CHECK(rr_apply_entry(a, &bad) == RR_ERR_CORRUPT);
+
+	rr_meta_free(&m);
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
 /* The member list follows the CONFIG entries, from the founding list of a new log. */
 static int test_members_follow_config(void)
 {
@@ -2524,7 +2616,15 @@ static int test_group_set(void)
 	CHECK(rr_apply_entry(a, &e) == RR_OK);
 	CHECK(row_is(a, 1, RR_GROUP_FLAG_ALL_NODES, "", ""));
 
+	/* Refused before the founding list is applied. */
+	CHECK(apply_set(a, i++, group_set(2, 1, 0, "123", "VVV")) == 0);
+	CHECK(row_is(a, 1, RR_GROUP_FLAG_ALL_NODES, "", ""));
+	e = founding_entry(i++, 0, "123", "VVV");
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_founded_index(a) == i - 1);
+
 	/* The same nodes made explicit: no node changes. */
+	uint64_t first = i;
+
 	CHECK(apply_set(a, i, group_set(2, 1, 0, "123", "VVV")) == 0);
 	CHECK(row_is(a, i++, 0, "123", "VVV"));
 
@@ -2535,23 +2635,23 @@ static int test_group_set(void)
 	/* Refused: stale base, no row, the default group, a non-member, two changes, a voter out. */
 	rr_group_set_t refused[] = {
 	    group_set(2, 1, 0, "1234", "VVV-"),
-	    group_set(9, 2, 0, "1234", "VVV-"),
-	    group_set(1, 2, 0, "1234", "VVV-"),
-	    group_set(2, 2, 0, "1235", "VVV-"),
-	    group_set(2, 2, 0, "1234", "VV--"),
-	    group_set(2, 2, 0, "12", "VV"),
-	    group_set(2, 2, RR_GROUP_FLAG_ALL_NODES, "", ""),
+	    group_set(9, first, 0, "1234", "VVV-"),
+	    group_set(1, first, 0, "1234", "VVV-"),
+	    group_set(2, first, 0, "1235", "VVV-"),
+	    group_set(2, first, 0, "1234", "VV--"),
+	    group_set(2, first, 0, "12", "VV"),
+	    group_set(2, first, RR_GROUP_FLAG_ALL_NODES, "", ""),
 	};
 
 	refused[6].place.preferred_leader = 4;
 
 	for (size_t k = 0; k < sizeof(refused) / sizeof(refused[0]); k++) {
 		CHECK(apply_set(a, i++, refused[k]) == 0);
-		CHECK(row_is(a, 2, 0, "123", "VVV"));
+		CHECK(row_is(a, first, 0, "123", "VVV"));
 	}
 
 	/* Add a learner, promote it, demote it, take it out: one node each time. */
-	CHECK(apply_set(a, i, group_set(2, 2, 0, "1234", "VVV-")) == 0);
+	CHECK(apply_set(a, i, group_set(2, first, 0, "1234", "VVV-")) == 0);
 	CHECK(row_is(a, i, 0, "1234", "VVV-"));
 
 	uint64_t base = i++;
@@ -2600,18 +2700,18 @@ static int test_group_set(void)
 
 int main(void)
 {
-	if (test_members_follow_config() != 0 || test_group_set() != 0 || test_groups() != 0 ||
-	    test_ext_hook() != 0 || test_ext_failed() != 0 || test_ext_restore() != 0 ||
-	    test_ext() != 0 || test_ext_follow() != 0 || test_ext_bad_payload() != 0 ||
-	    test_ext_check() != 0 || test_ext_file() != 0 || test_ext_file_edges() != 0 ||
-	    test_alter() != 0 || test_attach() != 0 || test_definitions_only() != 0 ||
-	    test_alter_bad_payload() != 0 || test_alter_segment_bytes() != 0 ||
-	    test_create_and_commit() != 0 || test_duplicates() != 0 || test_duplicate_ids() != 0 ||
-	    test_window_follows_detach() != 0 || test_id_mark() != 0 ||
-	    test_checkpoint_keeps_config() != 0 || test_apply_again_after_crash() != 0 ||
-	    test_failures() != 0 || test_roll() != 0 || test_checkpoint_active_bytes() != 0 ||
-	    test_roll_failure() != 0 || test_detach() != 0 || test_drop() != 0 ||
-	    test_drop_then_commit() != 0 || test_drop_delete_fails() != 0) {
+	if (test_members_follow_config() != 0 || test_founding_list() != 0 || test_group_set() != 0 ||
+	    test_groups() != 0 || test_ext_hook() != 0 || test_ext_failed() != 0 ||
+	    test_ext_restore() != 0 || test_ext() != 0 || test_ext_follow() != 0 ||
+	    test_ext_bad_payload() != 0 || test_ext_check() != 0 || test_ext_file() != 0 ||
+	    test_ext_file_edges() != 0 || test_alter() != 0 || test_attach() != 0 ||
+	    test_definitions_only() != 0 || test_alter_bad_payload() != 0 ||
+	    test_alter_segment_bytes() != 0 || test_create_and_commit() != 0 ||
+	    test_duplicates() != 0 || test_duplicate_ids() != 0 || test_window_follows_detach() != 0 ||
+	    test_id_mark() != 0 || test_checkpoint_keeps_config() != 0 ||
+	    test_apply_again_after_crash() != 0 || test_failures() != 0 || test_roll() != 0 ||
+	    test_checkpoint_active_bytes() != 0 || test_roll_failure() != 0 || test_detach() != 0 ||
+	    test_drop() != 0 || test_drop_then_commit() != 0 || test_drop_delete_fails() != 0) {
 		clean();
 		return 1;
 	}

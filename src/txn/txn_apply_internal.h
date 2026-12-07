@@ -82,8 +82,10 @@ struct rr_apply {
 	uint64_t topics_epoch;   /* counts the changes of the topic definitions */
 	rr_meta_group_t *groups; /* sorted by id */
 	size_t group_count;
-	uint32_t group_id_hwm;      /* the highest group id ever used */
-	rr_group_members_t members; /* as of applied_index, from the CONFIG entries */
+	uint32_t group_id_hwm;          /* the highest group id ever used */
+	rr_group_members_t members;     /* as of applied_index, from FOUNDING_LIST and CONFIG entries */
+	uint64_t founded_index;         /* the FOUNDING_LIST entry applied, 0 before it */
+	uint64_t members_changed_index; /* the last CONFIG entry applied, 0 for none */
 	apply_slot_t *slots;
 	rr_message_view_t *views;
 	size_t scratch_cap; /* messages that slots and views can hold */
@@ -129,6 +131,9 @@ rr_status_t rr_apply_group_add(rr_apply_t *a, const rr_meta_group_t *row);
 
 /* Apply a CONFIG entry to the member list. RR_ERR_CORRUPT for a payload that is not valid. */
 rr_status_t rr_apply_members_config_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
+
+/* Apply a FOUNDING_LIST entry. A refused list logs a WARN: not an error. */
+rr_status_t rr_apply_members_founding_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
 
 /* Apply a GROUP_SET entry. A row that breaks a rule is refused with a WARN: not an error. */
 rr_status_t rr_apply_group_set_entry(rr_apply_t *a, const rr_txlog_entry_t *e);

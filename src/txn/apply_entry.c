@@ -414,9 +414,11 @@ rr_status_t rr_apply_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 			a->broken = true;
 			return RR_ERR_CORRUPT;
 		}
-	} else if (e->kind == RR_TXLOG_CONFIG || e->kind == RR_TXLOG_GROUP_SET) {
-		rr_status_t st = e->kind == RR_TXLOG_CONFIG ? rr_apply_members_config_entry(a, e)
-		                                            : rr_apply_group_set_entry(a, e);
+	} else if (e->kind == RR_TXLOG_CONFIG || e->kind == RR_TXLOG_GROUP_SET ||
+	           e->kind == RR_TXLOG_FOUNDING_LIST) {
+		rr_status_t st = e->kind == RR_TXLOG_CONFIG      ? rr_apply_members_config_entry(a, e)
+		                 : e->kind == RR_TXLOG_GROUP_SET ? rr_apply_group_set_entry(a, e)
+		                                                 : rr_apply_members_founding_entry(a, e);
 
 		if (st != RR_OK) {
 			RR_LOG_ERROR("apply of log index %llu failed, status %d, apply stopped",

@@ -527,13 +527,16 @@ static rr_status_t decode_groups(const uint8_t *buf, size_t body, size_t pos, rr
 	}
 
 	if (st == RR_OK &&
-	    (body - pos < 1u || body - pos - 1u < (size_t) buf[pos] * RR_GROUP_MEMBER_BYTES)) {
+	    (body - pos < 1u || body - pos - 1u < (size_t) buf[pos] * RR_GROUP_MEMBER_BYTES + 16u)) {
 		st = RR_ERR_CORRUPT;
 	}
 
 	if (st == RR_OK) {
 		st = rr_group_members_decode(buf + pos + 1, buf[pos], &out->applied_members);
 		pos += 1u + (size_t) buf[pos] * RR_GROUP_MEMBER_BYTES;
+		out->founded_index = rr_get_le64(buf + pos);
+		out->members_changed_index = rr_get_le64(buf + pos + 8);
+		pos += 16;
 	}
 
 	rr_free(rows);

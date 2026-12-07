@@ -220,7 +220,7 @@ static rr_status_t encoded_size(const rr_meta_t *m, size_t *out)
 		return RR_ERR_INVALID;
 	}
 
-	total += 1u + (uint64_t) m->applied_members.count * RR_GROUP_MEMBER_BYTES;
+	total += 1u + (uint64_t) m->applied_members.count * RR_GROUP_MEMBER_BYTES + 16u;
 
 	if (total > RR_META_MAX_BYTES) {
 		return RR_ERR_INVALID;
@@ -397,6 +397,9 @@ static void encode(const rr_meta_t *m, uint8_t *buf, size_t size)
 	p[0] = m->applied_members.count;
 	rr_group_members_encode(&m->applied_members, p + 1);
 	p += 1u + (size_t) m->applied_members.count * RR_GROUP_MEMBER_BYTES;
+	rr_put_le64(p, m->founded_index);
+	rr_put_le64(p + 8, m->members_changed_index);
+	p += 16;
 
 	rr_put_le32(p, rr_crc32c(buf, size - RR_META_CRC_BYTES));
 }

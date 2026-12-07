@@ -285,6 +285,7 @@ rr_status_t rr_server_tick(rr_server_t *srv)
 		rr_srvextl_tick(srv);
 		rr_srvhealth_report_tick(srv);
 		rr_srvmember_tick(srv);
+		rr_srvfounding_tick(srv);
 
 		for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
 			rr_srvmember_reconcile_tick(g);
