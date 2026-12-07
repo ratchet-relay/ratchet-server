@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "testport.h"
 #include "teststate.h"
 
 /* A passed case is followed by reset, and then the shared state must be as before the case. */
@@ -23,6 +24,10 @@ static int run_one(const rrt_case_t *c, void (*reset)(void))
 
 	if (rc == 0 && reset != NULL) {
 		reset();
+	}
+
+	if (rc == 0) {
+		rrt_port_rewind();
 	}
 
 	if (rc == 0) {
@@ -70,6 +75,8 @@ int rrt_cases_select(const rrt_case_t *cases, size_t count, int argc, char **arg
 
 int rrt_cases_run(const rrt_case_t *cases, size_t count, size_t selected, void (*reset)(void))
 {
+	rrt_port_mark();
+
 	if (selected != RRT_CASES_ALL) {
 		return run_one(&cases[selected], reset);
 	}

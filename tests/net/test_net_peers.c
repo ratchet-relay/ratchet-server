@@ -16,6 +16,7 @@
 #include "ratchet/platform/file.h"
 #include "ratchet/platform/socket.h"
 #include "testpki.h"
+#include "testport.h"
 
 #define RR_PEERS_MAX_TEST 16u
 
@@ -221,7 +222,7 @@ static int test_cluster(node_t *n)
 	uint16_t ports[NODES];
 
 	for (int i = 0; i < NODES; i++) {
-		ports[i] = rrt_free_port();
+		ports[i] = rrt_port_reserve();
 		CHECK(ports[i] != 0);
 	}
 
@@ -526,8 +527,8 @@ static int test_impostors(void)
 	node_t rogue;
 	int32_t pid3[1] = {2};
 	int32_t pid2[1] = {3};
-	uint16_t p3 = rrt_free_port();
-	uint16_t p2 = rrt_free_port();
+	uint16_t p3 = rrt_port_reserve();
+	uint16_t p2 = rrt_port_reserve();
 	uint16_t pport3[1];
 	uint16_t pport2[1];
 
@@ -630,8 +631,8 @@ static int test_fresh(void)
 	node_t n[2];
 	int32_t pid1[1] = {2};
 	int32_t pid2[1] = {1};
-	uint16_t p1 = rrt_free_port();
-	uint16_t p2 = rrt_free_port();
+	uint16_t p1 = rrt_port_reserve();
+	uint16_t p2 = rrt_port_reserve();
 	uint16_t pport1[1] = {p2};
 	uint16_t pport2[1] = {p1};
 
@@ -679,8 +680,8 @@ static int test_dial_address(void)
 	node_t n3;
 	int32_t pid2[1] = {3};
 	int32_t pid3[1] = {2};
-	uint16_t p2 = rrt_free_port();
-	uint16_t p3 = rrt_free_port();
+	uint16_t p2 = rrt_port_reserve();
+	uint16_t p3 = rrt_port_reserve();
 	uint16_t pport2[1] = {p3};
 	uint16_t pport3[1] = {p2};
 

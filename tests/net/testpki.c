@@ -200,18 +200,3 @@ int rrt_issue_node(const rrt_ca_t *ca, const char *host, uint16_t port, const ch
 	rrt_node_uri(uri, sizeof(uri), host, port);
 	return rrt_issue(ca, uri, cert_path, key_path);
 }
-
-uint16_t rrt_free_port(void)
-{
-	rr_socket_t s;
-	uint16_t port = 0;
-
-	rr_socket_init();
-
-	if (rr_socket_listen("127.0.0.1", 0, &s) == RR_OK) {
-		rr_socket_port(&s, &port);
-		rr_socket_close(&s);
-	}
-
-	return port;
-}

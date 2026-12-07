@@ -34,6 +34,7 @@
 #include "testcase.h"
 #include "testfound.h"
 #include "testpki.h"
+#include "testport.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \
@@ -72,19 +73,6 @@ static void sleep_ms(long ms)
 	struct timespec ts = {ms / 1000, (ms % 1000) * 1000000L};
 
 	nanosleep(&ts, NULL);
-}
-
-static uint16_t free_port(void)
-{
-	rr_socket_t s;
-	uint16_t port = 0;
-
-	if (rr_socket_listen("127.0.0.1", 0, &s) == RR_OK) {
-		rr_socket_port(&s, &port);
-		rr_socket_close(&s);
-	}
-
-	return port;
 }
 
 static rr_status_t rm_visit(const char *name, void *ctx)
@@ -600,7 +588,7 @@ static int join_forming(int slot)
 /* A new node 4 with no saved list: it is forming until join_forming gives it one. */
 static int make_joiner(void)
 {
-	ports[3] = free_port();
+	ports[3] = rrt_port_reserve();
 	CHECK(ports[3] != 0);
 	CHECK(rr_dir_create(ROOT "/n4") == RR_OK);
 	make_config(3);
@@ -742,7 +730,7 @@ static int test_cluster(void)
 	uint64_t last = 0;
 
 	for (int i = 0; i < NODES; i++) {
-		ports[i] = free_port();
+		ports[i] = rrt_port_reserve();
 		CHECK(ports[i] != 0);
 	}
 
@@ -2437,7 +2425,7 @@ static int test_retention(void)
 	retention_check_ms = 1000;
 
 	for (int i = 0; i < NODES; i++) {
-		ports[i] = free_port();
+		ports[i] = rrt_port_reserve();
 		CHECK(ports[i] != 0);
 	}
 
@@ -3343,7 +3331,7 @@ static int wait_founders(uint64_t index, long timeout_ms)
 static int new_ports(void)
 {
 	for (int i = 0; i < NODES; i++) {
-		ports[i] = free_port();
+		ports[i] = rrt_port_reserve();
 		CHECK(ports[i] != 0);
 	}
 
@@ -3885,7 +3873,7 @@ static int test_stale_member_backlog(void)
 	rr_server_test_cut_group(srv[cut], 0, true);
 
 	/* The new node never runs: only the entry matters. */
-	ports[3] = free_port();
+	ports[3] = rrt_port_reserve();
 	CHECK(ports[3] != 0);
 	cl = cluster_leader();
 	CHECK(cl >= 0);
@@ -4393,7 +4381,7 @@ static int test_join_keys(void)
 
 	/* A node with no KEK. */
 	CHECK(rr_dir_create(ROOT "/n4") == RR_OK);
-	ports[3] = free_port();
+	ports[3] = rrt_port_reserve();
 	make_config(3);
 	cfgs[3].global.encryption_enabled = false;
 	cfgs[3].global.kek_path[0] = '\0';
@@ -5175,15 +5163,24 @@ static const rrt_case_t cases[] = {
     RRT_CASE(join_keys),
 };
 
-/* A case run alone gets the ports that test_cluster would have left for the cases after it. */
+/* Every case starts on these, as test_cluster would have left them for the cases after it. */
+static uint16_t first_ports[NODES];
+
 static int pick_ports(void)
 {
 	for (int i = 0; i < NODES; i++) {
-		ports[i] = free_port();
-		CHECK(ports[i] != 0);
+		first_ports[i] = rrt_port_reserve();
+		CHECK(first_ports[i] != 0);
 	}
 
 	return 0;
+}
+
+/* The ports a case took go back to the port helper, so no case may keep one. */
+static void reset_ports(void)
+{
+	memset(ports, 0, sizeof(ports));
+	memcpy(ports, first_ports, sizeof(first_ports));
 }
 
 static void reset_nodes(void)
@@ -5194,6 +5191,7 @@ static void reset_nodes(void)
 	}
 
 	clean_nodes();
+	reset_ports();
 }
 
 int main(int argc, char **argv)
@@ -5212,6 +5210,7 @@ int main(int argc, char **argv)
 	rr_log_set_sink(watch_sink, NULL);
 	clean();
 	rc = make_pki(&ca) || pick_ports();
+	reset_ports();
 
 	if (rc == 0) {
 		rc = rrt_cases_run(cases, count, selected, reset_nodes);

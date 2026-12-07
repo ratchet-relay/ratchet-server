@@ -37,6 +37,7 @@
 #include "testclient.h"
 #include "testfound.h"
 #include "testpki.h"
+#include "testport.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \
@@ -69,19 +70,6 @@ static void sleep_ms(long ms)
 	struct timespec ts = {ms / 1000, (ms % 1000) * 1000000L};
 
 	nanosleep(&ts, NULL);
-}
-
-static uint16_t free_port(void)
-{
-	rr_socket_t s;
-	uint16_t port = 0;
-
-	if (rr_socket_listen("127.0.0.1", 0, &s) == RR_OK) {
-		rr_socket_port(&s, &port);
-		rr_socket_close(&s);
-	}
-
-	return port;
 }
 
 static rr_status_t rm_visit(const char *name, void *ctx)
@@ -336,7 +324,8 @@ static int start_nodes(int nodes, const char *admin)
 {
 	for (int i = 0; i < nodes; i++) {
 		if (!keep_ports) {
-			ports[i] = i == 0 && fixed_port != 0 ? fixed_port : free_port();
+			ports[i] = i == 0 && fixed_port != 0 ? fixed_port : rrt_port_reserve();
+			CHECK(ports[i] != 0);
 		}
 	}
 
@@ -3820,7 +3809,8 @@ static int kill_rounds(pid_t *pid_out)
 	limit_flush_ms = KILL_FLUSH_MS;
 
 	for (int round = 0; round <= KILL_ROUNDS; round++) {
-		uint16_t port = round == 0 ? free_port() : ports[0]; /* the address is the node identity */
+		uint16_t port =
+		    round == 0 ? rrt_port_reserve() : ports[0]; /* the address is the node identity */
 		pid_t pid;
 		uint64_t acked = 0;
 		int settled = round % 3 == 0;
@@ -6509,7 +6499,7 @@ static int is_found_ok(const reply_t *r, uint32_t rid)
 static int start_forming(int n)
 {
 	for (int i = 0; i < n; i++) {
-		ports[i] = free_port();
+		ports[i] = rrt_port_reserve();
 	}
 
 	for (int i = 0; i < n; i++) {
@@ -7361,6 +7351,8 @@ static void reset_nodes(void)
 {
 	stop_nodes(NODES);
 	clean_nodes();
+	/* The ports a case took go back to the port helper, so no case may keep one. */
+	memset(ports, 0, sizeof(ports));
 }
 
 /* One ctest per entry: rr_add_case_tests in tests/server/CMakeLists.txt reads the names. */

@@ -13,6 +13,7 @@
 #include "ratchet/platform/socket.h"
 #include "ratchet/platform/thread.h"
 #include "testfound.h"
+#include "testport.h"
 
 #define ALL_NODES TC_SLOTS
 #define FOUND_RESTART_US 300000ull
@@ -30,19 +31,6 @@ static atomic_bool stopping;
 static atomic_bool node_stopping[ALL_NODES];
 static rrt_ca_t pki_ca;
 static bool pki_ready;
-
-uint16_t tc_free_port(void)
-{
-	rr_socket_t s;
-	uint16_t port = 0;
-
-	if (rr_socket_listen("127.0.0.1", 0, &s) == RR_OK) {
-		rr_socket_port(&s, &port);
-		rr_socket_close(&s);
-	}
-
-	return port;
-}
 
 static void rm_tree(const char *path);
 
@@ -221,7 +209,7 @@ static int start_nodes(int count)
 	}
 
 	for (int i = 0; i < count; i++) {
-		tc_ports[i] = tc_free_port();
+		tc_ports[i] = rrt_port_reserve();
 		slot_index[i] = i;
 		atomic_store(&node_stopping[i], false);
 
@@ -314,7 +302,7 @@ int tc_start_joiner(void)
 
 	slot_index[i] = i;
 	atomic_store(&node_stopping[i], false);
-	tc_ports[i] = tc_free_port();
+	tc_ports[i] = rrt_port_reserve();
 
 	if (issue_node(i) != 0) {
 		return 1;
