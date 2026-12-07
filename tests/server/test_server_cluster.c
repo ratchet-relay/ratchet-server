@@ -697,13 +697,17 @@ static const char *const watch_needles[] = {
     "no contact with group default, consumers stop (term ", "contact with group default is back"};
 #define WATCH_NEEDLES (sizeof(watch_needles) / sizeof(watch_needles[0]))
 static _Atomic int watch_seen[WATCH_NEEDLES];
+static atomic_bool watching;
 
 static void watch_sink(void *ctx, rr_log_level_t level, const char *line, size_t len)
 {
 	char buf[RR_LOG_LINE_MAX + 1];
 
-	RR_UNUSED(ctx);
-	RR_UNUSED(level);
+	if (!atomic_load(&watching)) {
+		rr_log_stderr_sink(ctx, level, line, len);
+		return;
+	}
+
 	memcpy(buf, line, len);
 	buf[len] = '\0';
 
@@ -721,12 +725,12 @@ static void watch_start(void)
 	}
 
 	rr_log_set_level(RR_LOG_INFO);
-	rr_log_set_sink(watch_sink, NULL);
+	atomic_store(&watching, true);
 }
 
 static void watch_stop(void)
 {
-	rr_log_set_sink(NULL, NULL);
+	atomic_store(&watching, false);
 	rr_log_set_level(RR_LOG_ERROR);
 }
 
@@ -5131,6 +5135,8 @@ int main(void)
 	int rc;
 
 	rr_log_set_level(RR_LOG_ERROR);
+	/* Set once before any node thread: the sink may not change while threads log. */
+	rr_log_set_sink(watch_sink, NULL);
 	clean();
 	rc = make_pki(&ca);
 

@@ -166,6 +166,12 @@ rr_status_t rr_server_test_group(rr_server_t *srv, uint32_t group_id, rr_server_
 rr_status_t rr_server_test_probe(rr_server_t *srv, uint32_t group_id, rr_server_test_group_t *out,
                                  uint32_t timeout_ms);
 
+/*
+ * Tests only: true when this node leads the cluster group and has applied an entry of its term, so
+ * an admin request gets no BUSY for a new leader. Call it on the thread that ticks the server.
+ */
+bool rr_server_test_admin_ready(const rr_server_t *srv);
+
 /* Tests only: resend an unchanged NODE_HEALTH after us microseconds. 0 restores the default. */
 void rr_server_test_health_period(rr_server_t *srv, uint64_t us);
 

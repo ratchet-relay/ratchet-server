@@ -261,21 +261,30 @@ static int found_nodes(int count)
 	return rrt_found_run(cert, key, ca, tc_ports, count, (unsigned) count);
 }
 
-/* True when every node has restarted as a member and a leader is elected, within about 30 s. */
+/*
+ * True when every node has restarted as a member, a leader is elected and the cluster leader takes
+ * admin requests, within about 30 s.
+ */
 static int wait_founded(int count)
 {
 	for (int t = 0; t < 600; t++) {
 		int restarted = 0;
+		bool ready = false;
 
 		rr_mutex_lock(&state_mu);
 
 		for (int i = 0; i < count; i++) {
 			restarted += tc_srv[i] != NULL && !rr_server_founded(tc_srv[i]);
+#ifdef RR_TEST_HOOKS
+			ready = ready || (tc_srv[i] != NULL && rr_server_test_admin_ready(tc_srv[i]));
+#else
+			ready = true;
+#endif
 		}
 
 		rr_mutex_unlock(&state_mu);
 
-		if (restarted == count && tc_leader() >= 0) {
+		if (restarted == count && ready && tc_leader() >= 0) {
 			return 0;
 		}
 

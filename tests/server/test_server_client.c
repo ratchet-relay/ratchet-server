@@ -3723,6 +3723,8 @@ static int test_read_error(void)
 
 #define KILL_ROUNDS 8
 #define KILL_MESSAGES 120
+#define KILL_FLUSH_MS 50
+/* An ack is durable within two flushes and a commit: one cursor entry is in flight at a time. */
 #define KILL_SETTLE_MS 700
 
 /* The child is a whole server. The parent drives it as a client and ends it with SIGKILL. */
@@ -3799,9 +3801,9 @@ static int consume_to(rrt_client_t *c, const rr_net_subscribe_ok_t *ok, uint64_t
 /* SIGKILL while a consumer reads and acks, with the kill at different times after the last ack,
  * some before and some after the cursor flush. A restart must never lose a message and never put
  * the cursor ahead of an ack. A cursor that had time to flush must survive. */
-static int test_kill_during_consume(void)
+static int kill_rounds(pid_t *pid_out)
 {
-	static const long jitter_ms[KILL_ROUNDS] = {0, 0, 60, 0, 130, 0, 190, 0};
+	static const long jitter_ms[KILL_ROUNDS] = {0, 0, 15, 0, 33, 0, 48, 0};
 	uint64_t prev_acked = 0;
 	int prev_settled = 0;
 	rr_net_subscribe_ok_t ok;
@@ -3814,6 +3816,7 @@ static int test_kill_during_consume(void)
 	clean_nodes();
 	limit_window = 16;
 	limit_batch = 8;
+	limit_flush_ms = KILL_FLUSH_MS;
 
 	for (int round = 0; round <= KILL_ROUNDS; round++) {
 		uint16_t port = round == 0 ? free_port() : ports[0]; /* the address is the node identity */
@@ -3824,6 +3827,7 @@ static int test_kill_during_consume(void)
 		CHECK(port != 0);
 		pid = spawn_server(port);
 		CHECK(pid > 0);
+		*pid_out = pid;
 		ports[0] = port;
 
 		if (round == 0) {
@@ -3849,6 +3853,11 @@ static int test_kill_during_consume(void)
 		CHECK(subscribe_ok(&c, 500u + (uint32_t) round, RR_NET_SUB_BATCH, "app", &ok) == 0);
 
 		/* Never ahead of an ack. After a flush interval it is not behind one either. */
+		if (ok.cursor > prev_acked || (prev_settled && ok.cursor != prev_acked)) {
+			fprintf(stderr, "round %d: cursor %llu, last ack %llu, settled %d\n", round,
+			        (unsigned long long) ok.cursor, (unsigned long long) prev_acked, prev_settled);
+		}
+
 		CHECK(ok.cursor <= prev_acked);
 		CHECK(!prev_settled || ok.cursor == prev_acked);
 
@@ -3865,14 +3874,30 @@ static int test_kill_during_consume(void)
 		}
 
 		rrt_client_close(&c);
+		*pid_out = 0;
 		CHECK(kill_server(pid) == 0);
 		prev_acked = acked;
 		prev_settled = settled;
 	}
 
+	return 0;
+}
+
+/* A failed round leaves its server child running, which would hold the output of ctest open. */
+static int test_kill_during_consume(void)
+{
+	pid_t pid = 0;
+	int rc = kill_rounds(&pid);
+
+	if (pid > 0 && (kill(pid, SIGKILL) != 0 || waitpid(pid, NULL, 0) != pid)) {
+		fprintf(stderr, "cannot end the server child %d\n", (int) pid);
+		rc = 1;
+	}
+
 	limit_window = 0;
 	limit_batch = 0;
-	return 0;
+	limit_flush_ms = 0;
+	return rc;
 }
 
 /* A tiny segment_bytes rolls each partition many times. A consumer still gets every message in
