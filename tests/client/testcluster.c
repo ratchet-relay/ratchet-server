@@ -14,6 +14,7 @@
 #include "ratchet/platform/thread.h"
 #include "testfound.h"
 #include "testport.h"
+#include "testtime.h"
 
 #define ALL_NODES TC_SLOTS
 #define FOUND_RESTART_US 300000ull
@@ -255,7 +256,7 @@ static int found_nodes(int count)
  */
 static int wait_founded(int count)
 {
-	for (int t = 0; t < 600; t++) {
+	for (int t = 0; t < rrt_tries(600); t++) {
 		int restarted = 0;
 		bool ready = false;
 
@@ -442,7 +443,7 @@ int tc_authorize(int node, const char *principal, const char *topic, uint8_t act
 
 int tc_wait_allowed(const char *principal, const char *topic, uint8_t action)
 {
-	for (int t = 0; t < 600; t++) {
+	for (int t = 0; t < rrt_tries(600); t++) {
 		int ok = 0;
 
 		for (int i = 0; i < active_nodes; i++) {

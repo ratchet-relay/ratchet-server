@@ -96,7 +96,7 @@ jobs:
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 30
     # --init reaps orphaned processes, as init does on a host; rr_ctl waits for rrd to be gone.
     container: ${{ matrix.container }}
     strategy:
@@ -114,6 +114,7 @@ jobs:
             cc: gcc
             build_type: Debug
             cmake_args: -DRR_SANITIZE=ON
+            time_scale: 3
           - name: linux-gcc-tsan
             os: ubuntu-latest
             # Writing vm.mmap_rnd_bits needs a privileged container.
@@ -122,6 +123,7 @@ jobs:
             build_type: Debug
             cflags: -fsanitize=thread -g
             ldflags: -fsanitize=thread
+            time_scale: 3
           - name: linux-clang
             os: ubuntu-latest
             container: {image: "debian:trixie-slim", options: --init}
@@ -175,12 +177,15 @@ jobs:
           chown -R rrtest "$GITHUB_WORKSPACE"
 
       # Pull requests skip the tests labeled "slow"; the merge queue and manual runs run them all.
+      # RR_TEST_TIME_SCALE lengthens how long tests wait, for the slower sanitizer builds.
       - name: Run CTest
         env:
           LABELS: ${{ github.event_name == 'pull_request' && '-LE slow' || '' }}
+          SCALE: ${{ matrix.time_scale || 1 }}
         run: |
+          CTEST="env RR_TEST_TIME_SCALE=$SCALE ctest --test-dir build --output-on-failure --timeout 300"
           if [ "$(id -u)" = 0 ]; then
-            runuser -u rrtest -- ctest --test-dir build --output-on-failure $LABELS
+            runuser -u rrtest -- $CTEST $LABELS
           else
-            ctest --test-dir build --output-on-failure $LABELS
+            $CTEST $LABELS
           fi

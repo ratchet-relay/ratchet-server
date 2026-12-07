@@ -38,6 +38,7 @@
 #include "testfound.h"
 #include "testpki.h"
 #include "testport.h"
+#include "testtime.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \
@@ -3861,7 +3862,7 @@ static int kill_rounds(pid_t *pid_out)
 			target = target > KILL_MESSAGES ? KILL_MESSAGES : target;
 
 			CHECK(consume_to(&c, &ok, target, &acked) == 0);
-			sleep_ms(settled ? KILL_SETTLE_MS : jitter_ms[round]);
+			sleep_ms(settled ? (long) rrt_ms(KILL_SETTLE_MS) : jitter_ms[round]);
 		}
 
 		rrt_client_close(&c);
@@ -5376,6 +5377,7 @@ static int test_seek_follower(void)
 }
 
 /* Ask node port for the cursor of subscription name until it is want, for at most ms. */
+/* Never scaled by rrt_ms: test_flush_on_disconnect needs the wait below its 30 s flush interval. */
 static int wait_cursor_on(uint16_t port, const char *name, uint64_t want, long ms)
 {
 	uint64_t t0 = 0;

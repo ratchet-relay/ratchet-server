@@ -15,6 +15,7 @@
 #include "ratchet/platform/dir.h"
 #include "testclient.h"
 #include "testcluster.h"
+#include "testtime.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \
@@ -146,7 +147,7 @@ static int segment_files(int node, const char *topic)
 
 static int wait_leader(void)
 {
-	for (int i = 0; i < 600; i++) {
+	for (int i = 0; i < rrt_tries(600); i++) {
 		if (tc_leader() >= 0) {
 			return 0;
 		}

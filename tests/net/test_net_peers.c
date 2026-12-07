@@ -17,6 +17,7 @@
 #include "ratchet/platform/socket.h"
 #include "testpki.h"
 #include "testport.h"
+#include "testtime.h"
 
 #define RR_PEERS_MAX_TEST 16u
 
@@ -199,7 +200,7 @@ static int deliver(node_t *all, size_t count, node_t *from, node_t *to, rr_conse
                    long timeout_ms)
 {
 	uint64_t before = to->got;
-	uint64_t end = now_ms() + (uint64_t) timeout_ms;
+	uint64_t end = now_ms() + rrt_ms((uint64_t) timeout_ms);
 
 	while (now_ms() < end) {
 		if (rr_net_peers_send(from->p, GROUP, to->id, &m) != RR_OK) {
@@ -443,7 +444,7 @@ static rr_status_t on_aux(void *ctx, uint32_t group_id, int32_t from, uint8_t ty
 /* Wait until node n has drained at least want auxiliary frames in total. */
 static int wait_aux(node_t *nodes, node_t *n, uint64_t want, long ms)
 {
-	uint64_t end = now_ms() + (uint64_t) ms;
+	uint64_t end = now_ms() + rrt_ms((uint64_t) ms);
 
 	while (now_ms() < end) {
 		pump(nodes, NODES, 20);
@@ -586,7 +587,7 @@ static int test_impostors(void)
 /* Wait up to 15 s for take_fresh on a node to report the id. 0 when it did. */
 static int wait_fresh(node_t *all, size_t count, node_t *on, int32_t want)
 {
-	uint64_t end = now_ms() + 15000u;
+	uint64_t end = now_ms() + rrt_ms(15000u);
 
 	while (now_ms() < end) {
 		int32_t ids[RR_PEERS_MAX_TEST];

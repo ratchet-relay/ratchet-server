@@ -18,6 +18,7 @@
 #include "ratchet/storage/metafile.h"
 #include "testpki.h"
 #include "testport.h"
+#include "testtime.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \
@@ -143,7 +144,7 @@ static int log_has(const char *text)
 
 static int wait_log(const char *text, long ms)
 {
-	for (long waited = 0; waited < ms; waited += 20) {
+	for (long waited = 0; waited < (long) rrt_ms((uint64_t) ms); waited += 20) {
 		if (log_has(text)) {
 			return 0;
 		}
@@ -212,7 +213,7 @@ static int pidfile_is(pid_t pid)
 /* The exit status of the child within ms, or -1 when it still runs. */
 static int wait_exit(pid_t pid, long ms)
 {
-	for (long waited = 0; waited < ms; waited += 20) {
+	for (long waited = 0; waited < (long) rrt_ms((uint64_t) ms); waited += 20) {
 		int status = 0;
 		pid_t r = waitpid(pid, &status, WNOHANG);
 
@@ -446,7 +447,7 @@ static int text_has(const char *path, const char *text)
 
 static int wait_text(const char *path, const char *text, long ms)
 {
-	for (long waited = 0; waited < ms; waited += 20) {
+	for (long waited = 0; waited < (long) rrt_ms((uint64_t) ms); waited += 20) {
 		if (text_has(path, text)) {
 			return 1;
 		}
