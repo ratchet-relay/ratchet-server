@@ -113,6 +113,8 @@ const char *rrc_server_strerror(int code)
 			return "the node is not a voter of the group";
 		case RRC_SRV_NO_CANDIDATE:
 			return "no other voter of the group is healthy and caught up";
+		case RRC_SRV_FOUNDED:
+			return "the node saved its member list and restarts: try again later";
 		default:
 			return "unknown server error";
 	}

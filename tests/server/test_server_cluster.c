@@ -7,6 +7,7 @@
 #include <time.h>
 
 #include "ratchet/abi/ext.h"
+#include "ratchet/client/rr_client.h"
 #include "ratchet/consensus/consensus.h"
 #include "ratchet/core/log.h"
 #include "ratchet/core/mem.h"
@@ -3742,6 +3743,98 @@ static int test_stale_topic_table(void)
 	return 0;
 }
 
+/* Wait until node i lists n members in the cluster group. */
+static int wait_cluster_members(int i, size_t n)
+{
+	static rr_server_test_group_t t;
+	uint64_t end = now_ms() + rrt_ms(30000);
+
+	while (rr_server_test_group(srv[i], 0, &t) != RR_OK || t.member_count != n) {
+		CHECK(now_ms() < end);
+		CHECK(tick_all() == 0);
+		sleep_ms(1);
+	}
+
+	return 0;
+}
+
+/* Run rrc_found_joiner through node via for the node in slot. */
+static int join_result(int via, int slot, int *status, int *server_error)
+{
+	rrt_found_t *f = NULL;
+	uint64_t end = now_ms() + rrt_ms(30000);
+	int done = 0;
+	int rc = 1;
+
+	CHECK(rrt_join_start(ROOT "/admin.crt", ROOT "/admin.key", ROOT "/ca.crt", ports[via],
+	                     ports[slot], &f) == 0);
+
+	while (now_ms() < end && !done) {
+		CHECK(tick_all() == 0);
+		done = rrt_found_poll(f, &rc);
+		sleep_ms(1);
+	}
+
+	rrt_join_result(f, status, server_error);
+	rrt_found_free(f);
+	CHECK(done);
+	return 0;
+}
+
+/* A member that still lists a dropped address sends no list to that node while it is forming. */
+static int test_join_after_pending_drop(void)
+{
+	char dir[64];
+	int leader = -1;
+	int st = 0;
+	int err = 0;
+
+	CHECK(start_all() == 0 && wait_leader(&leader) == 0);
+	CHECK(make_joiner() == 0 && join_forming(3) == 0);
+
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0);
+	CHECK(rr_server_member_add(srv[cl], node_id_of(3), "127.0.0.1", ports[3], true) == RR_OK);
+
+	int via = bystander(cl, cl);
+	int other = bystander(cl, via);
+
+	CHECK(wait_cluster_members(cl, NODES + 1) == 0 && wait_cluster_members(via, NODES + 1) == 0);
+
+	/* via hears nothing of the cluster group, so it keeps listing the dropped node. */
+	rr_server_test_cut_group(srv[via], 0, true);
+	CHECK(rr_server_member_remove(srv[cl], node_id_of(3)) == RR_OK);
+	CHECK(wait_cluster_members(cl, NODES) == 0);
+	rr_server_destroy(srv[3]);
+	srv[3] = NULL;
+
+	/* Listed and down: the call cannot ask it, and says so. */
+	CHECK(join_result(via, 3, &st, &err) == 0);
+	CHECK(st != RRC_OK && st != RRC_ERR_SERVER);
+
+	/* Listed and forming again: BUSY, and the node gets no list. */
+	snprintf(dir, sizeof(dir), ROOT "/n4");
+	rm_tree(dir);
+	CHECK(rr_dir_create(dir) == RR_OK);
+	make_config(3);
+	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
+	CHECK(join_result(via, 3, &st, &err) == 0);
+	CHECK(st == RRC_ERR_SERVER && err == RRC_SRV_BUSY);
+
+	/* A listed member answers: nothing to do. */
+	CHECK(join_result(via, other, &st, &err) == 0 && st == RRC_OK);
+
+	/* Once via applied the removal, the node gets the list and joins. */
+	rr_server_test_cut_group(srv[via], 0, false);
+	CHECK(wait_cluster_members(via, NODES) == 0);
+	CHECK(join_result(via, 3, &st, &err) == 0 && st == RRC_OK);
+	cl = cluster_leader();
+	CHECK(cl >= 0);
+	CHECK(rr_server_member_add(srv[cl], node_id_of(3), "127.0.0.1", ports[3], true) == RR_OK);
+	return wait_cluster_members(3, NODES + 1);
+}
+
 /*
  * A node that the cluster group cannot reach becomes the data leader. Its member list lacks the
  * newest node, and it must not remove that node from the data group.
@@ -5139,6 +5232,7 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(join_cluster_snapshot),
     RRT_HOOK_CASE(fragments_hold_election),
     RRT_HOOK_CASE(stale_member_table),
+    RRT_HOOK_CASE(join_after_pending_drop),
     RRT_HOOK_CASE(stale_member_backlog),
     RRT_CASE(join_snapshot),
     RRT_CASE(cursors),

@@ -24,6 +24,9 @@ int rrt_join_start(const char *cert, const char *key, const char *ca, uint16_t c
 /* 1 when the work ended: *rc is 0 when it went through. 0 while it runs. */
 int rrt_found_poll(rrt_found_t *f, int *rc);
 
+/* After a join ended: the status of rrc_found_joiner and its out->server_error. */
+void rrt_join_result(const rrt_found_t *f, int *status, int *server_error);
+
 /* Waits for the work if it still runs, then frees it. */
 void rrt_found_free(rrt_found_t *f);
 
