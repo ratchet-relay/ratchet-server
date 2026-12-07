@@ -1688,13 +1688,13 @@ static int test_node_list_frames(void)
 	m.settings.min_voters = 2;
 	m.request_id = 5;
 	m.count = 2;
-	m.rows[0] =
-	    (rr_net_node_row_t) {.id = 1,
-		                     .flags = RR_NET_NODE_VOTING | RR_NET_NODE_SELF | RR_NET_NODE_READ_ONLY,
-		                     .state = RR_NET_HEALTH_STATE_OK,
-		                     .port = 7000,
-		                     .age_ms = 0,
-		                     .host = "node-a"};
+	m.rows[0] = (rr_net_node_row_t) {.id = 1,
+	                                 .flags = RR_NET_NODE_VOTING | RR_NET_NODE_SELF |
+	                                          RR_NET_NODE_READ_ONLY | RR_NET_NODE_FOUNDED,
+	                                 .state = RR_NET_HEALTH_STATE_OK,
+	                                 .port = 7000,
+	                                 .age_ms = 0,
+	                                 .host = "node-a"};
 	m.rows[1] = (rr_net_node_row_t) {.id = 2,
 	                                 .flags = RR_NET_NODE_LEADER,
 	                                 .state = RR_NET_NODE_STATE_UNKNOWN,
@@ -1710,7 +1710,8 @@ static int test_node_list_frames(void)
 	CHECK(m2.settings.max_frame_bytes == RR_NET_MAX_FRAME_BYTES_MAX && m2.settings.min_voters == 2);
 	CHECK(m2.settings.max_inflight_appends == RR_NET_MAX_INFLIGHT_APPENDS_DEFAULT);
 	CHECK(strcmp(m2.rows[0].host, "node-a") == 0 && m2.rows[1].host[0] == '\0');
-	CHECK(m2.rows[0].flags == (RR_NET_NODE_VOTING | RR_NET_NODE_SELF | RR_NET_NODE_READ_ONLY));
+	CHECK(m2.rows[0].flags ==
+	      (RR_NET_NODE_VOTING | RR_NET_NODE_SELF | RR_NET_NODE_READ_ONLY | RR_NET_NODE_FOUNDED));
 	CHECK(m2.rows[1].state == RR_NET_NODE_STATE_UNKNOWN &&
 	      m2.rows[1].age_ms == RR_NET_NODE_AGE_NONE);
 
@@ -1729,6 +1730,13 @@ static int test_node_list_frames(void)
 	CHECK(rr_net_node_list_ok_decode(b, len, &m2) == RR_ERR_CORRUPT);
 	b[RR_NET_NODE_LIST_OK_FIXED + RR_NET_SETTINGS_BYTES + 5] = RR_NET_HEALTH_STATE_OK;
 
+	uint8_t row_flags = b[RR_NET_NODE_LIST_OK_FIXED + RR_NET_SETTINGS_BYTES + 4];
+
+	b[RR_NET_NODE_LIST_OK_FIXED + RR_NET_SETTINGS_BYTES + 4] = (uint8_t) (RR_NET_NODE_FOUNDED << 1);
+	CHECK(rr_net_node_list_ok_decode(b, len, &m2) == RR_ERR_CORRUPT);
+	b[RR_NET_NODE_LIST_OK_FIXED + RR_NET_SETTINGS_BYTES + 4] = row_flags;
+	CHECK(rr_net_node_list_ok_decode(b, len, &m2) == RR_OK);
+
 	/* A setting out of its range is refused on both sides. */
 	rr_put_le64(b + RR_NET_NODE_LIST_OK_FIXED + 1 + 2, 1);
 	CHECK(rr_net_node_list_ok_decode(b, len, &m2) == RR_ERR_CORRUPT);
@@ -1739,7 +1747,7 @@ static int test_node_list_frames(void)
 	m.rows[0].state = 3;
 	CHECK(rr_net_node_list_ok_encode(&m, b, &len) == RR_ERR_INVALID);
 	m.rows[0].state = RR_NET_HEALTH_STATE_OK;
-	m.rows[0].flags = 16;
+	m.rows[0].flags = (uint8_t) (RR_NET_NODE_FOUNDED << 1);
 	CHECK(rr_net_node_list_ok_encode(&m, b, &len) == RR_ERR_INVALID);
 	m.rows[0].flags = 0;
 	memset(m.rows[0].host, 'h', RR_NET_HOST_MAX + 1u);

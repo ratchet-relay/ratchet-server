@@ -3925,9 +3925,35 @@ static int test_founding_list(void)
 	return 0;
 }
 
+/* rrc_found_wait on the founding nodes, ticked here: 0 when it ended as status with founded. */
+static int found_wait_is(uint32_t wait_ms, int status, int founded)
+{
+	rrt_found_t *f = NULL;
+	int rc = 1;
+	int st = 0;
+	int view = 0;
+	int seen = 0;
+
+	CHECK(rrt_found_wait_start(ROOT "/admin.crt", ROOT "/admin.key", ROOT "/ca.crt", ports, NODES,
+	                           wait_ms, &f) == 0);
+
+	for (uint64_t end = now_ms() + wait_ms + rrt_ms(30000); !rrt_found_poll(f, &rc); sleep_ms(1)) {
+		if (now_ms() >= end || tick_all() != 0) {
+			rrt_found_free(f);
+			return 1;
+		}
+	}
+
+	rrt_found_wait_result(f, &st, &view, &seen);
+	rrt_found_free(f);
+	CHECK(st == status && view == 1 && seen == founded);
+	return 0;
+}
+
 /*
  * Until the founding list is applied, MEMBER_ADD answers BUSY and no data group opens beyond the
- * default one. Released, the list applies and the held group opens.
+ * default one, and rrc_found_wait does not finish. Released, the list applies, the held group opens
+ * and the wait finishes.
  */
 static int test_founding_held(void)
 {
@@ -3961,9 +3987,7 @@ static int test_founding_held(void)
 	rr_server_destroy(srv[3]);
 	srv[3] = NULL;
 
-	for (uint64_t end = now_ms() + 1000; now_ms() < end; sleep_ms(1)) {
-		CHECK(tick_all() == 0);
-	}
+	CHECK(found_wait_is(1500, RRC_ERR_TIMEOUT, 0) == 0);
 
 	for (int i = 0; i < NODES; i++) {
 		CHECK(rr_server_test_group(srv[i], 0, &t) == RR_OK && t.founded == 0);
@@ -3980,6 +4004,7 @@ static int test_founding_held(void)
 	printf("founding_held: list applied on every node %llu ms after the release\n",
 	       (unsigned long long) (now_ms() - released));
 	CHECK(wait_group(1, NODES, &g2) == 0);
+	CHECK(found_wait_is((uint32_t) rrt_ms(10000), RRC_OK, 1) == 0);
 	return 0;
 }
 

@@ -7224,14 +7224,15 @@ static int test_health(void)
 	CHECK(health_for(&admin, 5, &r) == 0);
 	CHECK(is_health(&r, 5, RR_NET_HEALTH_STATE_OK, 0));
 
-	/* The node list holds this node as voting leader, ok, with a live report. */
+	/* The node list holds this node as founded voting leader, ok, with a live report. */
 	rr_net_node_list_ok_t nl;
 
 	CHECK(node_list_for(&user, 6, &r) == 0);
 	CHECK(r.type == RR_NET_FRAME_NODE_LIST_OK);
 	CHECK(rr_net_node_list_ok_decode(r.body, r.len, &nl) == RR_OK);
 	CHECK(nl.request_id == 6 && nl.count == 1);
-	CHECK(nl.rows[0].flags == (RR_NET_NODE_VOTING | RR_NET_NODE_LEADER | RR_NET_NODE_SELF));
+	CHECK(nl.rows[0].flags ==
+	      (RR_NET_NODE_VOTING | RR_NET_NODE_LEADER | RR_NET_NODE_SELF | RR_NET_NODE_FOUNDED));
 	CHECK(nl.rows[0].state == RR_NET_HEALTH_STATE_OK && nl.rows[0].age_ms == 0);
 
 	/* A body of the wrong size is refused. */

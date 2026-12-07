@@ -737,21 +737,26 @@ static int test_health(void)
 	CHECK(rrc_last_server_error(c) == RRC_SRV_DENIED);
 	rrc_close(c);
 
-	/* Any node answers with every member. Peers show up once their reports arrive. */
+	/*
+	 * Any node answers with every member, founded on its own row only. Peers show up once their
+	 * reports arrive.
+	 */
 	for (int n = 0; n < TC_NODES; n++) {
 		o = options(tc_ports[n], "admin");
 		CHECK(rrc_connect(&o, &c) == RRC_OK);
 
 		for (int t = 0; t < 150; t++) {
 			int ok = 0;
+			int founded = 0;
 
 			CHECK(rrc_node_list(c, &nodes, &count) == RRC_OK);
 
 			for (size_t i = 0; i < count; i++) {
 				ok += nodes[i].state == RRC_HEALTH_OK;
+				founded += nodes[i].founded;
 			}
 
-			if (ok == TC_NODES) {
+			if (ok == TC_NODES && founded == 1) {
 				break;
 			}
 
@@ -769,6 +774,7 @@ static int test_health(void)
 			leaders += nodes[i].leader;
 			selves += nodes[i].self;
 			CHECK(nodes[i].voting && nodes[i].state == RRC_HEALTH_OK && nodes[i].reasons == 0);
+			CHECK(nodes[i].founded == nodes[i].self);
 		}
 
 		CHECK(leaders == 1 && selves == 1);

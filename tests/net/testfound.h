@@ -25,6 +25,13 @@ int rrt_join_start(const char *cert, const char *key, const char *ca, uint16_t c
 int rrt_add_start(const char *cert, const char *key, const char *ca, uint16_t cluster_port,
                   uint16_t add_port, rrt_found_t **out);
 
+/* rrc_found_wait on count nodes (127.0.0.1 and ports) for at most wait_ms. */
+int rrt_found_wait_start(const char *cert, const char *key, const char *ca, const uint16_t *ports,
+                         int count, uint32_t wait_ms, rrt_found_t **out);
+
+/* After a found wait ended: its status and whether the leader answered and was founded. */
+void rrt_found_wait_result(const rrt_found_t *f, int *status, int *leader_view, int *founded);
+
 /* 1 when the work ended: *rc is 0 when it went through. 0 while it runs. */
 int rrt_found_poll(rrt_found_t *f, int *rc);
 

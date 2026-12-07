@@ -209,7 +209,7 @@ static bool row_valid(const rr_net_node_row_t *r, size_t host_len)
 
 	return state_ok && host_len <= RR_NET_HOST_MAX &&
 	       (r->flags & ~(RR_NET_NODE_VOTING | RR_NET_NODE_LEADER | RR_NET_NODE_SELF |
-	                     RR_NET_NODE_READ_ONLY)) == 0;
+	                     RR_NET_NODE_READ_ONLY | RR_NET_NODE_FOUNDED)) == 0;
 }
 
 rr_status_t rr_net_node_row_put(const rr_net_node_row_t *r, uint8_t *out, size_t *used)

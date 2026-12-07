@@ -21,6 +21,8 @@ struct rrt_found {
 	unsigned voters;
 	uint16_t join_port; /* 0 for a founding */
 	int add;            /* rrc_node_add of join_port in place of rrc_found_joiner */
+	uint32_t wait_ms;   /* rrc_found_wait on ports when not 0 */
+	rrc_found_wait_t seen;
 	rr_thread_t thread;
 	atomic_int done;
 	int rc;
@@ -111,11 +113,29 @@ static int add_one(rrt_found_t *f)
 	return f->join_status != RRC_OK;
 }
 
+static int wait_all(rrt_found_t *f)
+{
+	rrc_found_node_t list[PORTS_MAX];
+	rrc_options_t o;
+
+	for (int i = 0; i < f->count; i++) {
+		list[i].port = f->ports[i];
+		snprintf(list[i].host, sizeof(list[i].host), "127.0.0.1");
+	}
+
+	options(f, f->ports[0], &o);
+	f->join_status = rrc_found_wait(&o, list, (size_t) f->count, f->wait_ms, &f->seen);
+	return f->join_status != RRC_OK;
+}
+
 static void *work(void *arg)
 {
 	rrt_found_t *f = arg;
 
-	f->rc = f->add ? add_one(f) : f->join_port != 0 ? join_one(f) : found_all(f);
+	f->rc = f->wait_ms != 0     ? wait_all(f)
+	        : f->add            ? add_one(f)
+	        : f->join_port != 0 ? join_one(f)
+	                            : found_all(f);
 	atomic_store(&f->done, 1);
 	return NULL;
 }
@@ -190,6 +210,29 @@ int rrt_add_start(const char *cert, const char *key, const char *ca, uint16_t cl
 	f->add = 1;
 	*out = f;
 	return start(f);
+}
+
+int rrt_found_wait_start(const char *cert, const char *key, const char *ca, const uint16_t *ports,
+                         int count, uint32_t wait_ms, rrt_found_t **out)
+{
+	rrt_found_t *f = count > PORTS_MAX || wait_ms == 0 ? NULL : make(cert, key, ca);
+
+	if (f == NULL) {
+		return 1;
+	}
+
+	memcpy(f->ports, ports, (size_t) count * sizeof(ports[0]));
+	f->count = count;
+	f->wait_ms = wait_ms;
+	*out = f;
+	return start(f);
+}
+
+void rrt_found_wait_result(const rrt_found_t *f, int *status, int *leader_view, int *founded)
+{
+	*status = f->join_status;
+	*leader_view = f->seen.leader_view;
+	*founded = f->seen.founded;
 }
 
 int rrt_found_poll(rrt_found_t *f, int *rc)

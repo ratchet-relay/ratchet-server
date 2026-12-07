@@ -36,7 +36,31 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
-### 2026-12-07 · (this commit) · Server behavior: `MEMBER_ADD` before the founding list
+### 2026-12-07 · (this commit) · Protocol: row flag `FOUNDED` (bit 4) in `NODE_LIST_OK`
+
+- New row flag `RR_NET_NODE_FOUNDED = 16` (bit 4). A node sets it on its own row (the one with
+  `SELF`) in `NODE_LIST_OK` once it has applied the founding member list, the entry the
+  `MEMBER_ADD` entry below describes. It is never set on another row, nor on a `GROUP_INFO` member
+  row, though `GROUP_INFO` rows share the row check and accept it.
+- Decoders still refuse a row with an unknown flag bit. A decoder that knows only bits 0 to 3
+  refuses every `NODE_LIST_OK` from a node that applied the list, which is every node of a running
+  cluster: SDK 0.1.0, SDK main, the UI and older C clients.
+- Impact: required. An SDK must accept bit 4 on a node row. To know when `MEMBER_ADD` stops
+  answering `BUSY` after a founding, wait until the leader's own row has the flag.
+
+### 2026-12-07 · (this commit) · C API: `founded` in `rrc_node_t` and `rrc_found_wait_t`
+
+- `rrc_node_t` gains `int founded`, set from the flag above (`rrc_node_list` self row only).
+- `rrc_found_wait_t` gains `int founded`: the leader answered and its own row has the flag.
+  `rrc_found_wait` now returns `RRC_OK` only once it is set, so `rrc_node_add` right after it
+  does not get `BUSY` for the founding list. Before, it could return while the leader still
+  answered `MEMBER_ADD` with `BUSY` (about one commit round after the first election).
+- `rr_cluster start-cluster` waits for the flag too, and on a timeout says "the leader has not
+  applied the founding member list".
+- Impact: required for a C client that copies these structs by layout (both grow); none for one
+  that rebuilds against the header.
+
+### 2026-12-07 · 20bac5d · Server behavior: `MEMBER_ADD` before the founding list
 
 - The first cluster leader now writes the founding member list into the cluster log, once,
   right after it takes over. Until the cluster leader has applied that entry, it answers

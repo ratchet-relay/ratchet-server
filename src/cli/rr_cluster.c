@@ -490,6 +490,8 @@ static int report_wait(const rrc_found_node_t *nodes, size_t count, uint32_t wai
 		fprintf(stderr, "  no node knows a leader\n");
 	} else if (!w->leader_view) {
 		fprintf(stderr, "  a leader is known but did not answer\n");
+	} else if (!w->founded) {
+		fprintf(stderr, "  the leader has not applied the founding member list\n");
 	}
 
 	for (size_t i = 0; i < count; i++) {
