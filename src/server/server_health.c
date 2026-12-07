@@ -475,6 +475,10 @@ void rr_srvhealth_node_list(struct rr_server *srv, client_req_t *req)
 
 		for (uint32_t i = 0; i < ok->count; i++) {
 			rr_srvhealth_fill_row(srv, &members[i], leader, &ok->rows[i]);
+
+			if ((ok->rows[i].flags & RR_NET_NODE_SELF) != 0 && rr_srvfounding_applied(srv)) {
+				ok->rows[i].flags |= RR_NET_NODE_FOUNDED;
+			}
 		}
 
 		if (rr_net_node_list_ok_encode(ok, buf, &len) == RR_OK) {

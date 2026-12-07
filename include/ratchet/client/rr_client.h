@@ -396,6 +396,7 @@ typedef struct rrc_node {
 	int leader;
 	int self;      /* the node of this connection */
 	int read_only; /* stays non-voting until a promote */
+	int founded;   /* rrc_node_list self row only: the node applied the founding member list */
 	int state;     /* RRC_HEALTH_OK, _DEGRADED, _UNHEALTHY or RRC_HEALTH_UNKNOWN */
 	uint32_t reasons;
 	uint32_t report_age_ms; /* RRC_NODE_REPORT_NONE when the node never reported */
@@ -614,7 +615,8 @@ rrc_status_t rrc_found_joiner(rrc_conn_t *cluster, const rrc_options_t *base, co
 /* What rrc_found_wait saw on the last pass, one entry per named node in the order given. */
 typedef struct rrc_found_wait {
 	int leader_known; /* a node reported a leader */
-	int leader_view;  /* the leader itself answered: the three flags below come from its list */
+	int leader_view;  /* the leader itself answered: founded and the flags below come from it */
+	int founded;      /* the leader applied the founding member list */
 	struct {
 		int answered; /* a connection to the node and a node list succeeded */
 		int listed;   /* the leader lists the node */
@@ -626,8 +628,10 @@ typedef struct rrc_found_wait {
  * Wait for a founding to finish. base gives the files and the options of the connection (its host
  * and port are ignored). Each pass connects to every named node and reads its node list, and it
  * repeats about every 500 ms until wait_ms passes. A connect in a pass takes at most 2 s. RRC_OK
- * when the leader lists every named node and holds a health report of each. RRC_ERR_TIMEOUT when
- * wait_ms passed first: *out shows what was missing. RRC_ERR_ARG for a bad list.
+ * when the leader applied the founding member list, lists every named node and holds a health
+ * report of each. Until the list is applied the leader answers MEMBER_ADD with RRC_SRV_BUSY.
+ * RRC_ERR_TIMEOUT when wait_ms passed first: *out shows what was missing. RRC_ERR_ARG for a bad
+ * list.
  */
 rrc_status_t rrc_found_wait(const rrc_options_t *base, const rrc_found_node_t *nodes, size_t count,
                             uint32_t wait_ms, rrc_found_wait_t *out);

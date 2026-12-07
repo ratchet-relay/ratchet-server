@@ -36,6 +36,12 @@ static void read_view(const rrc_node_t *rows, size_t row_count, const rrc_found_
 
 	out->leader_view = 1;
 
+	for (size_t r = 0; r < row_count; r++) {
+		if (rows[r].self) {
+			out->founded = rows[r].founded;
+		}
+	}
+
 	for (size_t j = 0; j < count; j++) {
 		for (size_t r = 0; r < row_count; r++) {
 			if (row_is_node(&rows[r], &nodes[j], j == from)) {
@@ -74,7 +80,7 @@ static void ask_node(const rrc_options_t *base, const rrc_found_node_t *nodes, s
 
 static int is_healthy(const rrc_found_wait_t *w, size_t count)
 {
-	if (!w->leader_view) {
+	if (!w->leader_view || !w->founded) {
 		return 0;
 	}
 

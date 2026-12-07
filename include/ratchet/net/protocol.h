@@ -423,6 +423,7 @@
 #define RR_NET_NODE_LEADER 2u
 #define RR_NET_NODE_SELF 4u
 #define RR_NET_NODE_READ_ONLY 8u
+#define RR_NET_NODE_FOUNDED 16u /* NODE_LIST_OK SELF row only: the founding list is applied */
 #define RR_NET_NODE_STATE_UNKNOWN 255u
 #define RR_NET_NODE_AGE_NONE 0xFFFFFFFFu
 
