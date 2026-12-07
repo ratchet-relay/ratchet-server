@@ -20,6 +20,7 @@ struct rrt_found {
 	int count;
 	unsigned voters;
 	uint16_t join_port; /* 0 for a founding */
+	int add;            /* rrc_node_add of join_port in place of rrc_found_joiner */
 	rr_thread_t thread;
 	atomic_int done;
 	int rc;
@@ -92,11 +93,29 @@ static int join_one(rrt_found_t *f)
 	return rc;
 }
 
+static int add_one(rrt_found_t *f)
+{
+	rrc_options_t o;
+	rrc_conn_t *c = NULL;
+	int32_t id = 0;
+
+	options(f, f->ports[0], &o);
+	f->join_status = rrc_connect(&o, &c);
+
+	if (f->join_status == RRC_OK) {
+		f->join_status = rrc_node_add(c, "127.0.0.1", f->join_port, 0, &id);
+		f->join_server_error = rrc_last_server_error(c);
+		rrc_close(c);
+	}
+
+	return f->join_status != RRC_OK;
+}
+
 static void *work(void *arg)
 {
 	rrt_found_t *f = arg;
 
-	f->rc = f->join_port != 0 ? join_one(f) : found_all(f);
+	f->rc = f->add ? add_one(f) : f->join_port != 0 ? join_one(f) : found_all(f);
 	atomic_store(&f->done, 1);
 	return NULL;
 }
@@ -152,6 +171,23 @@ int rrt_join_start(const char *cert, const char *key, const char *ca, uint16_t c
 	f->ports[0] = cluster_port;
 	f->count = 1;
 	f->join_port = join_port;
+	*out = f;
+	return start(f);
+}
+
+int rrt_add_start(const char *cert, const char *key, const char *ca, uint16_t cluster_port,
+                  uint16_t add_port, rrt_found_t **out)
+{
+	rrt_found_t *f = make(cert, key, ca);
+
+	if (f == NULL) {
+		return 1;
+	}
+
+	f->ports[0] = cluster_port;
+	f->count = 1;
+	f->join_port = add_port;
+	f->add = 1;
 	*out = f;
 	return start(f);
 }

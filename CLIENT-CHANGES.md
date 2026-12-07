@@ -36,7 +36,21 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
-### 2026-12-07 · (this commit) · Server behavior: requests for a group this node does not run
+### 2026-12-07 · (this commit) · Server behavior: `MEMBER_ADD` before the founding list
+
+- The first cluster leader now writes the founding member list into the cluster log, once,
+  right after it takes over. Until the cluster leader has applied that entry, it answers
+  `MEMBER_ADD` with `BUSY`. Before, it took the add at once. `MEMBER_PROMOTE` and
+  `MEMBER_REMOVE` do not change.
+- The window opens when the first cluster leader is elected and closes about one commit round
+  later: in the in-process test cluster the list applied on every node 94 to 98 ms after the
+  leader was free to write it (5 runs). A real cluster's round trip adds to that.
+- `rr_cluster add-node` reports the `BUSY` and exits 3, as for any other refusal; it does not
+  retry.
+- Impact: required. An SDK that adds a node right after a founding must retry `BUSY` on
+  `MEMBER_ADD`. A later change will let a client see that the list is applied.
+
+### 2026-12-07 · ef2e5b6 · Server behavior: requests for a group this node does not run
 
 - A group may leave cluster members out of its member list. On such a node, a request for a topic
   of that group now gets `REDIRECT`. Before, the answer was `BUSY`, or a `REDIRECT` to the default

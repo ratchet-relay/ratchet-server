@@ -228,13 +228,19 @@ const rr_meta_group_t *rr_apply_group_row(const rr_apply_t *a, uint32_t id);
 rr_status_t rr_apply_group_load(rr_apply_t *a, const rr_meta_t *m);
 
 /*
- * The members of this group as of the applied index, changed only by CONFIG entries in log order,
- * so every node has the same list at the same index. A new log (applied index 0) starts from the
- * founding members of the checkpoint, a later one from its applied members. RR_ERR_CORRUPT for a
- * founding list that does not fit. Apply thread only.
+ * The members of this group as of the applied index, changed only by FOUNDING_LIST and CONFIG
+ * entries in log order, so every node has the same list at the same index. A new log (applied
+ * index 0) starts from the members of the checkpoint, a later one from its applied members.
+ * RR_ERR_CORRUPT for a list that does not fit. Apply thread only.
  */
 const rr_group_members_t *rr_apply_members(const rr_apply_t *a);
 rr_status_t rr_apply_members_load(rr_apply_t *a, const rr_meta_t *m);
+
+/* The log index of the applied FOUNDING_LIST entry, 0 before it. Apply thread only. */
+uint64_t rr_apply_founded_index(const rr_apply_t *a);
+
+/* The log index of the last CONFIG entry applied, 0 for none: a FOUNDING_LIST base index. */
+uint64_t rr_apply_members_changed_index(const rr_apply_t *a);
 
 /* Counts the changes of the topic definitions. Starts at 0 in a new apply. Apply thread only. */
 uint64_t rr_apply_topics_epoch(const rr_apply_t *a);

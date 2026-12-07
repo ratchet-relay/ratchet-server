@@ -227,6 +227,11 @@ rr_status_t rr_server_group_open_all(struct rr_server *srv)
 {
 	const rr_apply_t *cl = srv->cluster.replay.apply;
 
+	/* Before it, a joiner's member list is its join-time list, so a row can name it wrongly. */
+	if (!rr_srvfounding_applied(srv)) {
+		return RR_OK;
+	}
+
 	for (size_t i = 0; i < rr_apply_group_count(cl); i++) {
 		uint32_t id = rr_apply_group_at(cl, i)->id;
 		bool open = rr_server_group_find_data(srv, id) != NULL ||

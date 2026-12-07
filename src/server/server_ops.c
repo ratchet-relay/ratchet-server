@@ -110,7 +110,7 @@ static bool cluster_only_kind(int kind)
 {
 	return kind == RR_TXLOG_TOPIC_CREATE || kind == RR_TXLOG_TOPIC_ALTER ||
 	       kind == RR_TXLOG_TOPIC_DROP || kind == RR_TXLOG_EXT_FILE || kind == RR_TXLOG_ACL ||
-	       kind == RR_TXLOG_GROUP_SET;
+	       kind == RR_TXLOG_GROUP_SET || kind == RR_TXLOG_FOUNDING_LIST;
 }
 
 static rr_status_t ops_apply(void *ctx, const rr_consensus_entry_t *e)

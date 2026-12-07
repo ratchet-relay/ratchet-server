@@ -145,10 +145,13 @@ typedef struct rr_meta {
 	size_t member_count;
 	uint64_t members_index; /* cluster log index of the member list, 0 as founded */
 	/*
-	 * The members as of applied_index, changed only by CONFIG entries in log order: the same on
-	 * every node at the same index. members above is the Raft view, which can be ahead of it.
+	 * The members as of applied_index, changed only by FOUNDING_LIST and CONFIG entries in log
+	 * order: the same on every node at the same index. members above is the Raft view, which can
+	 * be ahead of it.
 	 */
 	rr_group_members_t applied_members;
+	uint64_t founded_index;         /* the FOUNDING_LIST entry applied, 0 before it */
+	uint64_t members_changed_index; /* the last CONFIG entry applied, 0 for none */
 	/* The cluster-wide settings. Empty for a node that never saved any. */
 	rr_meta_setting_t settings[RR_META_SETTINGS_MAX];
 	size_t setting_count;

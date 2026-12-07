@@ -139,6 +139,9 @@ void rr_server_test_hold_group(rr_server_t *srv, uint32_t group_id);
 rr_status_t rr_server_test_propose(rr_server_t *srv, uint32_t group_id, uint8_t kind,
                                    const uint8_t *payload, size_t len, uint64_t *index);
 
+/* Tests only, every server of the process: no cluster leader proposes FOUNDING_LIST while held. */
+void rr_server_test_hold_founding(bool hold);
+
 /* Tests only: the save time of a checkpoint round in one tick. 0 saves one group a tick. */
 void rr_server_test_checkpoint_budget(rr_server_t *srv, uint64_t us);
 
@@ -153,6 +156,9 @@ typedef struct rr_server_test_group {
 	/* The group's row in this node's cluster table. changed 0: no row. */
 	uint64_t row_changed;
 	rr_group_place_t row;
+	/* This node's cluster apply: its FOUNDING_LIST index (0 before it) and its member list. */
+	uint64_t founded;
+	rr_group_members_t cluster_members;
 } rr_server_test_group_t;
 
 /*

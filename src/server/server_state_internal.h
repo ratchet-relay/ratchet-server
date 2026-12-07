@@ -307,6 +307,7 @@ struct rr_server {
 	uint64_t last_checkpoint_us; /* Raft thread: start of the last round. 0 until the first tick */
 	uint64_t checkpoint_pos;     /* Raft thread: 0 between rounds, else 1 + the next group id */
 	uint64_t group_retry_us;     /* Raft thread: no group is opened before this time */
+	uint64_t founding_proposed; /* Raft thread: the FOUNDING_LIST index proposed here, 0 for none */
 
 	/* The Raft loop sleeps on wake_cv. The flusher done callback and stop signal it. */
 	rr_mutex_t wake_mu;
@@ -848,6 +849,12 @@ bool rr_srvhealth_group_leader(struct rr_server *srv, uint32_t group_id, int32_t
 
 /* Raft thread. The leader promotes a caught-up non-voting member that is not read-only. */
 void rr_srvmember_tick(struct rr_server *srv);
+
+/* Raft thread. The cluster leader proposes FOUNDING_LIST from its applied members until applied. */
+void rr_srvfounding_tick(struct rr_server *srv);
+
+/* Raft thread. True once the cluster group applied its FOUNDING_LIST entry. */
+bool rr_srvfounding_applied(const struct rr_server *srv);
 
 /*
  * The placement of a data group from the cluster group's table: the row, or all_nodes for the

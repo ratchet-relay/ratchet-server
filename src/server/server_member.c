@@ -116,6 +116,8 @@ rr_status_t rr_server_test_group(rr_server_t *srv, uint32_t group_id, rr_server_
 		out->row = row->place;
 	}
 
+	out->founded = rr_apply_founded_index(srv->cluster.replay.apply);
+	out->cluster_members = *rr_apply_members(srv->cluster.replay.apply);
 	return RR_OK;
 }
 

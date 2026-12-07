@@ -68,4 +68,8 @@ add_executable(test_group_payload test_group_payload.c)
 target_link_libraries(test_group_payload PRIVATE rr_format)
 add_test(NAME group_payload COMMAND test_group_payload)
 
+add_executable(test_founding_payload test_founding_payload.c)
+target_link_libraries(test_founding_payload PRIVATE rr_format)
+add_test(NAME founding_payload COMMAND test_founding_payload)
+
 rr_apply_quarantine()

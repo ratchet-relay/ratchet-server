@@ -21,10 +21,14 @@ int rrt_found_start(const char *cert, const char *key, const char *ca, const uin
 int rrt_join_start(const char *cert, const char *key, const char *ca, uint16_t cluster_port,
                    uint16_t join_port, rrt_found_t **out);
 
+/* rrc_node_add of the node at add_port through the node at cluster_port (not read-only). */
+int rrt_add_start(const char *cert, const char *key, const char *ca, uint16_t cluster_port,
+                  uint16_t add_port, rrt_found_t **out);
+
 /* 1 when the work ended: *rc is 0 when it went through. 0 while it runs. */
 int rrt_found_poll(rrt_found_t *f, int *rc);
 
-/* After a join ended: the status of rrc_found_joiner and its out->server_error. */
+/* After a join or an add ended: the status of the call and the RRC_SRV_* error it saw. */
 void rrt_join_result(const rrt_found_t *f, int *status, int *server_error);
 
 /* Waits for the work if it still runs, then frees it. */

@@ -22,6 +22,7 @@ add_library(rr_server STATIC
 	server_health_leader.c
 	server_files.c
 	server_found.c
+	server_founding.c
 	server_group.c
 	server_group_delete.c
 	server_group_list.c

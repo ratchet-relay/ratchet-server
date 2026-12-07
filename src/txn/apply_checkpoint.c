@@ -188,6 +188,8 @@ rr_status_t rr_apply_checkpoint(rr_apply_t *a, rr_meta_t *m)
 	}
 
 	m->applied_members = a->members;
+	m->founded_index = a->founded_index;
+	m->members_changed_index = a->members_changed_index;
 
 	st = record_prepared(a, m);
 

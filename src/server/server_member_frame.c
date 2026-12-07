@@ -185,7 +185,9 @@ void rr_srvmember_handle(struct rr_server *srv, client_req_t *req)
 
 		rr_server_floor_warn(srv->cfg.global.min_voters, rr_server_voter_count(table, count));
 
-		if (req->type == RR_NET_FRAME_MEMBER_ADD) {
+		if (req->type == RR_NET_FRAME_MEMBER_ADD && !rr_srvfounding_applied(srv)) {
+			rr_srvcl_set_error(req->reply, request_id, RR_NET_ERR_BUSY);
+		} else if (req->type == RR_NET_FRAME_MEMBER_ADD) {
 			member_add(srv, req, table, count);
 		} else if (req->type == RR_NET_FRAME_MEMBER_PROMOTE) {
 			member_promote(srv, req, table, count);
