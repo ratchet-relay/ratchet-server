@@ -311,20 +311,11 @@ static int run_typed(uint16_t port, const char *line, const char *args)
 	tc_cert_path("admin", cert, sizeof(cert));
 	tc_key_path("admin", key, sizeof(key));
 	tc_ca_path(ca, sizeof(ca));
-#ifdef __linux__
-#define PTY_PREFIX                                                                                 \
-	"script -qec \"%s %s --host 127.0.0.1 --port %u --cert %s --key %s --ca %s --timeout 20\" "    \
-	"/dev/null"
 	snprintf(cmd, sizeof(cmd),
-	         "(sleep 1; printf '%%s\\n' '%s') | " PTY_PREFIX " >" OUT_FILE " 2>&1", line,
-	         RR_TOPIC_PATH, args, (unsigned) port, cert, key, ca);
-#else
-	snprintf(cmd, sizeof(cmd),
-	         "(sleep 1; printf '%%s\\n' '%s') | script -q /dev/null %s %s --host 127.0.0.1 --port "
-	         "%u --cert %s "
-	         "--key %s --ca %s --timeout 20 >" OUT_FILE " 2>&1",
+	         PTY_TYPE_PATH
+	         " 'to confirm: ' '%s' %s %s --host 127.0.0.1 --port %u --cert %s --key %s "
+	         "--ca %s --timeout 20 >" OUT_FILE " 2>&1",
 	         line, RR_TOPIC_PATH, args, (unsigned) port, cert, key, ca);
-#endif
 	st = system(cmd);
 	return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
 }
@@ -355,15 +346,9 @@ static int typed_is(uint16_t port, const char *line, const char *args, int code,
 /* A sandbox may refuse a pseudo terminal. */
 static int pty_works(void)
 {
-	char cmd[128];
-	int st;
+	/* NOLINTNEXTLINE(bugprone-command-processor): a fixed command line, as in the other runs. */
+	int st = system(PTY_TYPE_PATH " - - test -t 0 >/dev/null 2>&1");
 
-#ifdef __linux__
-	snprintf(cmd, sizeof(cmd), "script -qec 'test -t 0' /dev/null </dev/null >/dev/null 2>&1");
-#else
-	snprintf(cmd, sizeof(cmd), "script -q /dev/null test -t 0 </dev/null >/dev/null 2>&1");
-#endif
-	st = system(cmd);
 	return WIFEXITED(st) && WEXITSTATUS(st) == 0;
 }
 
