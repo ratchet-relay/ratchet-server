@@ -17,6 +17,22 @@ install(CODE "
 
 install(TARGETS rrd RUNTIME DESTINATION ${RR_INSTALL_BINDIR})
 
+# install_name_tool refuses to rewrite the rpath of an up-to-date copy again, so copy it fresh.
+function(rr_install_tools)
+	if(APPLE)
+		foreach(tool ${ARGN})
+			install(CODE "
+				cmake_policy(VERSION 3.20)
+				set(_rr_tool \"\${CMAKE_INSTALL_PREFIX}\")
+				cmake_path(APPEND _rr_tool \"${RR_INSTALL_BINDIR}\" \"$<TARGET_FILE_NAME:${tool}>\")
+				file(REMOVE \"\$ENV{DESTDIR}\${_rr_tool}\")
+			")
+		endforeach()
+	endif()
+
+	install(TARGETS ${ARGN} RUNTIME DESTINATION ${RR_INSTALL_BINDIR})
+endfunction()
+
 # The BSD license of the vendored Raft library asks that binaries carry its notice.
 install(FILES ${PROJECT_SOURCE_DIR}/LICENSE ${PROJECT_SOURCE_DIR}/NOTICE
 	${PROJECT_SOURCE_DIR}/LICENSING.md DESTINATION ${RR_INSTALL_DOCDIR})

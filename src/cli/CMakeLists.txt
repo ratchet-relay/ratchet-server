@@ -32,4 +32,4 @@ foreach(tool rr_topic rr_acl rr_publish rr_health rr_cluster rr_protobuf_tool)
 	endif()
 endforeach()
 
-install(TARGETS rr_topic rr_acl rr_publish rr_health rr_cluster rr_protobuf_tool RUNTIME DESTINATION ${RR_INSTALL_BINDIR})
+rr_install_tools(rr_topic rr_acl rr_publish rr_health rr_cluster rr_protobuf_tool)
