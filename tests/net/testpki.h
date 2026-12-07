@@ -38,7 +38,4 @@ int rrt_issue_node(const rrt_ca_t *ca, const char *host, uint16_t port, const ch
 /* The URI of that node name, for tests that build a certificate by hand. */
 void rrt_node_uri(char *out, size_t cap, const char *host, uint16_t port);
 
-/* A TCP port on 127.0.0.1 that was free a moment ago, or 0. */
-uint16_t rrt_free_port(void);
-
 #endif

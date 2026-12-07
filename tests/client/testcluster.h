@@ -64,8 +64,6 @@ int tc_authorize(int node, const char *principal, const char *topic, uint8_t act
 /* Wait until every started node applied the rule that allows this. Returns 0 on success. */
 int tc_wait_allowed(const char *principal, const char *topic, uint8_t action);
 
-uint16_t tc_free_port(void);
-
 /* The node name in the certificate of node i (0 based): the --server-id of a client that checks it.
  */
 void tc_node_uri(int i, char *out, size_t cap);

@@ -6,3 +6,5 @@ target_compile_definitions(test_config PRIVATE
 	RR_EXAMPLE_CONF="${PROJECT_BINARY_DIR}/conf/rr.conf.example"
 	RR_EXAMPLE_ETC="${RR_SYSCONFDIR}")
 add_test(NAME config COMMAND test_config)
+
+rr_apply_quarantine()

@@ -34,3 +34,5 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_FLAGS MATCHES "-fsanitize=thre
 	set_tests_properties(tsan_canary PROPERTIES PASS_REGULAR_EXPRESSION
 		"ThreadSanitizer: data race")
 endif()
+
+rr_apply_quarantine()

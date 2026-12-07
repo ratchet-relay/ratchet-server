@@ -18,6 +18,7 @@
 #include "ratchet/platform/file.h"
 #include "testclient.h"
 #include "testpki.h"
+#include "testport.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \
@@ -719,7 +720,7 @@ static int dial_count(const rrt_ca_t *issuer, unsigned *received)
 	rr_net_peer_t peer = {2, "127.0.0.1", 0};
 	rr_net_peer_t back = {1, "127.0.0.1", 1};
 	rr_consensus_msg_t m = {0};
-	uint16_t port = rrt_free_port();
+	uint16_t port = rrt_port_reserve();
 
 	CHECK(port != 0);
 	CHECK(rrt_issue_node(issuer, "127.0.0.1", port, DIR_NAME "/dial2.crt", DIR_NAME "/dial2.key") ==

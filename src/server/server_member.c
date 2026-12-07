@@ -81,6 +81,12 @@ rr_status_t rr_server_test_propose(rr_server_t *srv, uint32_t group_id, uint8_t 
 	                 : rr_consensus_propose(g->consensus, kind, len, fill_copy, &payload, index);
 }
 
+bool rr_server_test_admin_ready(const rr_server_t *srv)
+{
+	return srv->cluster.consensus != NULL && rr_server_cluster_is_leader(srv) &&
+	       rr_srvtopic_table_ready(srv);
+}
+
 rr_status_t rr_server_test_group(rr_server_t *srv, uint32_t group_id, rr_server_test_group_t *out)
 {
 	const rr_server_group_t *g = rr_server_group_find(srv, group_id);

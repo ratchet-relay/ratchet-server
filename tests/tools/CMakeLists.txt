@@ -47,3 +47,5 @@ if(RR_TEST_BASH)
 			${CMAKE_CURRENT_BINARY_DIR}/testdata/ctl)
 	set_tests_properties(rr_ctl PROPERTIES TIMEOUT 120)
 endif()
+
+rr_apply_quarantine()

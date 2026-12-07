@@ -9,6 +9,7 @@
 #include "ratchet/crypto/node_id.h"
 #include "ratchet/platform/clock.h"
 #include "testcluster.h"
+#include "testport.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \
@@ -59,7 +60,7 @@ static int test_library_basics(void)
 	CHECK(rrc_connect(&bad, &c) == RRC_ERR_TLS && c == NULL);
 
 	bad = o;
-	bad.port = tc_free_port();
+	bad.port = rrt_port_reserve();
 	CHECK(rrc_connect(&bad, &c) == RRC_ERR_IO && c == NULL);
 
 	bad = o;

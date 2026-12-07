@@ -72,3 +72,5 @@ add_dependencies(test_ext
 	ext_test_settings ext_test_settings_req ext_test_settings_table ext_test_files ext_test_commands
 	ext_test_validate ext_test_validate_b ext_test_groups ext_test_threads ext_test_cells ext_test_check)
 add_test(NAME abi COMMAND test_ext)
+
+rr_apply_quarantine()

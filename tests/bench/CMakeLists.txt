@@ -29,3 +29,5 @@ add_executable(test_profile test_profile.c ${PROJECT_SOURCE_DIR}/src/bench/rr_be
 target_include_directories(test_profile PRIVATE ${PROJECT_SOURCE_DIR}/src/cli)
 target_link_libraries(test_profile PRIVATE rr_bench_fixture rr_cli_common)
 add_test(NAME profile COMMAND test_profile)
+
+rr_apply_quarantine()

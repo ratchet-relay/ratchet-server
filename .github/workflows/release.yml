@@ -1,0 +1,113 @@
+name: Release
+
+# Started by hand with a version and a commit: the full suite and one run of each large test binary
+# with every case in one process, on every build. The tag is made only when all of them pass, so a
+# version tag always names a tested commit. A commit with quarantined tests is refused unless
+# allow_quarantined is set; then the tag message names the tests that did not run.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Tag to make, as v0.1.0
+        type: string
+        required: true
+      commit:
+        description: Commit to test and tag (a SHA or a branch)
+        type: string
+        default: main
+      allow_quarantined:
+        description: Release even though tests are quarantined (they do not run)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: check the version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+      quarantined: ${{ steps.quarantine.outputs.list }}
+    steps:
+      - name: Resolve the commit and refuse a used tag
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          if ! printf '%s' "$VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+            echo "::error::version must look like v0.1.0 or v0.1.0-rc.1, not '$VERSION'"
+            exit 1
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$VERSION" > /dev/null 2>&1; then
+            echo "::error::tag $VERSION exists already"
+            exit 1
+          fi
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$COMMIT" --jq .sha)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Testing $sha for $VERSION" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.resolve.outputs.sha }}
+          sparse-checkout: tests/quarantine.cmake
+          sparse-checkout-cone-mode: false
+
+      - name: Refuse quarantined tests unless allowed
+        id: quarantine
+        env:
+          ALLOW: ${{ inputs.allow_quarantined }}
+        run: |
+          list=$(sed -nE 's/^[[:space:]]*rr_quarantine\(([^ )]+)[[:space:]]+([^ )]+)\).*/\1 (\2)/p' \
+            tests/quarantine.cmake | paste -sd ',' - | sed 's/,/, /g')
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+          if [ -z "$list" ]; then
+            exit 0
+          fi
+          if [ "$ALLOW" != true ]; then
+            echo "::error::quarantined tests at this commit: $list. Fix them, or rerun with allow_quarantined."
+            exit 1
+          fi
+          echo "Released without the quarantined tests: $list" >> "$GITHUB_STEP_SUMMARY"
+
+  suite:
+    needs: check
+    uses: ./.github/workflows/suite.yml
+    with:
+      mode: release
+      ref: ${{ needs.check.outputs.sha }}
+
+  tag:
+    name: make the tag
+    needs: [check, suite]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Make the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          SHA: ${{ needs.check.outputs.sha }}
+          QUARANTINED: ${{ needs.check.outputs.quarantined }}
+        run: |
+          msg="Ratchet Relay Server $VERSION"
+          if [ -n "$QUARANTINED" ]; then
+            msg="$msg
+
+          Released with quarantined tests that did not run: $QUARANTINED"
+          fi
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/git/tags" -f tag="$VERSION" -f message="$msg" \
+            -f object="$SHA" -f type=commit --jq .sha)
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$VERSION" -f sha="$tag"
+          echo "Tagged $SHA as $VERSION" >> "$GITHUB_STEP_SUMMARY"
