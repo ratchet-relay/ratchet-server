@@ -234,8 +234,10 @@ rr_status_t rr_server_group_open_all(struct rr_server *srv)
 
 	for (size_t i = 0; i < rr_apply_group_count(cl); i++) {
 		uint32_t id = rr_apply_group_at(cl, i)->id;
+		/* A copy that is not listed opens too: the tick decides with its replayed Raft view. */
 		bool open = rr_server_group_find_data(srv, id) != NULL ||
-		            !rr_srvmember_listed(srv, id, srv->cfg.global.node_id);
+		            (!rr_srvmember_listed(srv, id, srv->cfg.global.node_id) &&
+		             !rr_server_group_has_copy(srv, id));
 
 #ifdef RR_TEST_HOOKS
 		open = open || id == atomic_load(&srv->test_hold);

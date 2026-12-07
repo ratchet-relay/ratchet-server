@@ -7,6 +7,8 @@
 #include "raft_private.h"
 #include "ratchet/core/log.h"
 #include "ratchet/core/mem.h"
+#include "ratchet/format/config_payload.h"
+#include "ratchet/format/txlog_entry.h"
 
 static int peer_index(const rr_consensus_t *c, int32_t id)
 {
@@ -151,6 +153,43 @@ size_t rr_consensus_members(const rr_consensus_t *c, rr_consensus_member_t *out,
 	memcpy(out, c->members, n * sizeof(*out));
 
 	return c->member_count;
+}
+
+rr_status_t rr_consensus_member_log_vote(rr_consensus_t *c, uint64_t from, uint64_t *next,
+                                         int *vote)
+{
+	uint64_t last = (uint64_t) raft_get_current_idx(c->raft);
+
+	*vote = -1;
+	*next = from;
+
+	for (uint64_t i = from; i <= last; i++) {
+		raft_entry_t *e = rr_cons_get(c, i);
+		rr_consensus_entry_t view;
+		rr_config_change_t ch;
+
+		if (e == NULL) {
+			return RR_ERR_IO;
+		}
+
+		bool config = rr_cons_entry_view(e, i, &view) && view.kind == RR_TXLOG_CONFIG;
+		rr_status_t st =
+		    config ? rr_config_payload_decode(view.payload, view.payload_len, &ch) : RR_OK;
+
+		raft_entry_release(e);
+
+		if (st != RR_OK) {
+			return st;
+		}
+
+		if (config && ch.node_id == c->self_id) {
+			*vote = ch.op == RR_CONFIG_PROMOTE ? 1 : 0;
+		}
+
+		*next = i + 1;
+	}
+
+	return RR_OK;
 }
 
 int rr_consensus_member_caught_up(const rr_consensus_t *c, int32_t id)

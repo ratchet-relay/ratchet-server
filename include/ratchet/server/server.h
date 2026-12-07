@@ -133,7 +133,7 @@ void rr_server_test_cut_group(rr_server_t *srv, uint32_t group_id, bool cut);
 /* Tests only: the next tick closes a data group of this node, then opens it again from its files.
  */
 void rr_server_test_close_group(rr_server_t *srv, uint32_t group_id);
-/* Tests only: this node does not open the data group while it is held. 0 holds none. */
+/* Tests only: this node neither opens nor unlist-deletes the data group while held. 0: none. */
 void rr_server_test_hold_group(rr_server_t *srv, uint32_t group_id);
 /* Tests only: propose an entry of any kind in a group (0 = cluster). The payload is not checked. */
 rr_status_t rr_server_test_propose(rr_server_t *srv, uint32_t group_id, uint8_t kind,
