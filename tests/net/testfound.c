@@ -23,6 +23,8 @@ struct rrt_found {
 	rr_thread_t thread;
 	atomic_int done;
 	int rc;
+	int join_status;       /* the rrc_status_t of rrc_found_joiner */
+	int join_server_error; /* its out->server_error */
 };
 
 static void options(const rrt_found_t *f, uint16_t port, rrc_options_t *o)
@@ -78,9 +80,12 @@ static int join_one(rrt_found_t *f)
 	int rc = 1;
 
 	options(f, f->ports[0], &o);
+	f->join_status = rrc_connect(&o, &c);
 
-	if (rrc_connect(&o, &c) == RRC_OK) {
-		rc = rrc_found_joiner(c, &o, "127.0.0.1", f->join_port, &j) != RRC_OK;
+	if (f->join_status == RRC_OK) {
+		f->join_status = rrc_found_joiner(c, &o, "127.0.0.1", f->join_port, &j);
+		f->join_server_error = j.server_error;
+		rc = f->join_status != RRC_OK;
 		rrc_close(c);
 	}
 
@@ -159,6 +164,12 @@ int rrt_found_poll(rrt_found_t *f, int *rc)
 
 	*rc = f->rc;
 	return 1;
+}
+
+void rrt_join_result(const rrt_found_t *f, int *status, int *server_error)
+{
+	*status = f->join_status;
+	*server_error = f->join_server_error;
 }
 
 void rrt_found_free(rrt_found_t *f)

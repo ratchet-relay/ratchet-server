@@ -36,6 +36,33 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-07 · (this commit) · Protocol: error code `FOUNDED` (42)
+
+- New error code `RR_NET_ERR_FOUNDED = 42` (`RRC_SRV_FOUNDED` in `rr_client.h`): "retry later: the
+  node saved its member list and restarts as a member". A node answers it, in place of `FORMING`,
+  to every request other than `FOUND_*` between its `FOUND_COMMIT` and its restart as a member
+  (the grace time, 300 ms, then the restart under `rrd`). Before, it answered `FORMING` there too.
+  `FORMING` now means only that the node has no saved member list.
+- Impact: required. An SDK that waits on `FORMING` (for example while a founding or a join
+  restarts its nodes) must treat 42 the same way, as "retry later"; else it sees an unknown error
+  code in that window.
+
+### 2026-12-07 · (this commit) · C API: `rrc_found_joiner` asks a node the cluster lists
+
+- Before, `rrc_found_joiner` returned `RRC_OK` and did nothing when the cluster already listed the
+  new node's address. Right after `rrc_node_drop` of that address every node, the leader too,
+  still lists it until the removal is committed and applied: a node started again as forming got
+  no member list and stayed forming.
+- Now, when the cluster lists the address, the call connects to that node and sends `NODE_LIST`,
+  which changes nothing there. A member answers it, or the node answers `FOUNDED`: `RRC_OK`, as
+  before. The node answers `FORMING`: the call returns `RRC_ERR_SERVER` with `out->server_error`
+  set to `RRC_SRV_BUSY`; call again once the removal applied. Any other failure of that
+  connection or request is returned; before, a listed node that could not be reached gave
+  `RRC_OK`.
+- `rr_cluster add-node` says the drop has not applied yet and exits 3; it does not retry.
+- Impact: required for an SDK that has its own copy of this step: without it, adding a node again
+  right after dropping it can leave the node forming.
+
 ### 2026-12-06 · b1ee444 · Server behavior: client certificates under an intermediate CA
 
 - `cmake --install` now makes `etc/tls/clients-ca.pem` with `pathlen:1`, so it allows one

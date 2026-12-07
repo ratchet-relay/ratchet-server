@@ -42,6 +42,9 @@ int tc_start_forming(int nodes);
  */
 int tc_start_joiner(void);
 
+/* Stop the joiner, wipe its data and start it again on the same port, forming. 0 on success. */
+int tc_restart_joiner(void);
+
 void tc_stop(void);
 
 /* Stop and destroy one node. The others keep running. */

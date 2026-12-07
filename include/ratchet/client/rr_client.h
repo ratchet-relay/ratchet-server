@@ -77,7 +77,8 @@ typedef enum rrc_server_error {
 	RRC_SRV_TXN_GROUPS = 38,         /* the topics of a transaction are in two groups */
 	RRC_SRV_GROUP_EXISTS = 39,       /* the name of a new group is taken */
 	RRC_SRV_NOT_VOTER = 40,          /* the node is a member of the group without a vote */
-	RRC_SRV_NO_CANDIDATE = 41        /* no other voter of the group is healthy and caught up */
+	RRC_SRV_NO_CANDIDATE = 41,       /* no other voter of the group is healthy and caught up */
+	RRC_SRV_FOUNDED = 42             /* retry later: the node saved its member list and restarts */
 } rrc_server_error_t;
 
 typedef struct rrc_conn rrc_conn_t;
@@ -598,10 +599,14 @@ typedef struct rrc_found_joiner {
  * of the cluster and its settings, with itself as a learner, and tell it to save both and start as
  * a member.
  * cluster is a connection to a member, and base gives the files and options for the connection to
- * the new node (base host and port name the node of cluster). Needs admin on "*". Nothing happens
- * and RRC_OK comes back when the cluster already lists the address. RRC_ERR_ARG when the cluster
- * has no 3 or 5 voters (see out->voters). After this, call rrc_node_add. A node that saved the list
- * and was then not added keeps the list: wipe its data folder to start it again.
+ * the new node (base host and port name the node of cluster). Needs admin on "*". When the cluster
+ * already lists the address, the call asks that node for its node list and changes nothing: RRC_OK
+ * when it is a member or answers RRC_SRV_FOUNDED, RRC_ERR_SERVER with out->server_error
+ * RRC_SRV_BUSY when it answers RRC_SRV_FORMING (a removal of the address has not applied yet: call
+ * again later), else the error of that connection or request.
+ * RRC_ERR_ARG when the cluster has no 3 or 5 voters (see out->voters). After this, call
+ * rrc_node_add. A node that saved the list and was then not added keeps the list: wipe its data
+ * folder to start it again.
  */
 rrc_status_t rrc_found_joiner(rrc_conn_t *cluster, const rrc_options_t *base, const char *host,
                               uint16_t port, rrc_found_joiner_t *out);

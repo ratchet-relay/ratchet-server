@@ -297,6 +297,21 @@ int tc_start_forming(int nodes)
 	return start_nodes(nodes);
 }
 
+/* Start the server of slot i with no saved state, on its port. */
+static int start_slot(int i)
+{
+	make_config(i);
+
+	if (rr_dir_create_all(cfgs[i].global.txlog_dir) != RR_OK ||
+	    rr_dir_create_all(cfgs[i].global.data_dir) != RR_OK ||
+	    rr_server_create(&cfgs[i], &tc_srv[i]) != RR_OK ||
+	    rr_thread_create(&threads[i], run_main, &slot_index[i]) != RR_OK) {
+		return 1;
+	}
+
+	return 0;
+}
+
 int tc_start_joiner(void)
 {
 	int i = TC_NODES;
@@ -309,16 +324,19 @@ int tc_start_joiner(void)
 		return 1;
 	}
 
-	make_config(i);
+	return start_slot(i);
+}
 
-	if (rr_dir_create_all(cfgs[i].global.txlog_dir) != RR_OK ||
-	    rr_dir_create_all(cfgs[i].global.data_dir) != RR_OK ||
-	    rr_server_create(&cfgs[i], &tc_srv[i]) != RR_OK ||
-	    rr_thread_create(&threads[i], run_main, &slot_index[i]) != RR_OK) {
-		return 1;
-	}
+int tc_restart_joiner(void)
+{
+	int i = TC_NODES;
+	char dir[160];
 
-	return 0;
+	tc_stop_node(i);
+	snprintf(dir, sizeof(dir), "%s/n%d", root, i + 1);
+	rm_tree(dir);
+	atomic_store(&node_stopping[i], false);
+	return start_slot(i);
 }
 
 void tc_stop(void)

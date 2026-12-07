@@ -8,6 +8,7 @@
 
 _Static_assert((int) RRC_SRV_FORMING == (int) RR_NET_ERR_FORMING &&
                    (int) RRC_SRV_NOT_FORMING == (int) RR_NET_ERR_NOT_FORMING &&
+                   (int) RRC_SRV_FOUNDED == (int) RR_NET_ERR_FOUNDED &&
                    (int) RRC_SRV_SELF_NOT_IN_LIST == (int) RR_NET_ERR_SELF_NOT_IN_LIST &&
                    (int) RRC_SRV_FOUND_MISMATCH == (int) RR_NET_ERR_FOUND_MISMATCH &&
                    RRC_FOUND_NODES_MIN == RR_NET_FOUND_NODES_MIN &&

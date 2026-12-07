@@ -1038,7 +1038,7 @@ static void dispatch(struct rr_server *srv, client_req_t *req)
 {
 	if (srv->forming && !forming_allows(req->type)) {
 		rr_srvcl_set_error(req->reply, rr_srvcl_request_id(req->body, req->len),
-		                   RR_NET_ERR_FORMING);
+		                   srv->found_exit_us != 0 ? RR_NET_ERR_FOUNDED : RR_NET_ERR_FORMING);
 		rr_srvcl_complete(srv, req);
 		return;
 	}

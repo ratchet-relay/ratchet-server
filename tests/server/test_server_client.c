@@ -6585,6 +6585,7 @@ static int test_found(void)
 		CHECK(found_prepare(&admin, &m, &digest, &r) == 0 && is_found_ok(&r, 20));
 		CHECK(found_commit(&admin, 21, digest, &r) == 0 && is_found_ok(&r, 21));
 		CHECK(found_commit(&admin, 22, digest, &r) == 0 && is_found_ok(&r, 22));
+		CHECK(node_list_for(&admin, 24, &r) == 0 && is_error(&r, 24, RR_NET_ERR_FOUNDED));
 		found_list(&m, 23, 3, N);
 		CHECK(found_prepare(&admin, &m, NULL, &r) == 0 && is_error(&r, 23, RR_NET_ERR_NOT_FORMING));
 		rrt_client_close(&admin);

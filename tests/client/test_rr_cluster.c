@@ -464,6 +464,14 @@ static int membership(void)
 	         (unsigned) tc_ports[leader]);
 	CHECK(run_admin(leader_args) == 3 && output_has("leader cannot be removed") &&
 	      output_has("transfer-leader --group=default"));
+#ifdef RR_TEST_HOOKS
+	/* via hears nothing of the cluster group, so it still lists node 4 after the drop. */
+	int cl = tc_cluster_leader();
+	int via = cl == 0 ? 2 : 0;
+
+	CHECK(cl >= 0);
+	rr_server_test_cut_group(tc_srv[via], 0, true);
+#endif
 	snprintf(args, sizeof(args), "drop-node --node=127.0.0.1:%u", (unsigned) tc_ports[3]);
 
 	for (int t = 0; t < 150; t++) {
@@ -476,6 +484,15 @@ static int membership(void)
 		CHECK(rc == 3 && output_has("busy"));
 		rr_clock_sleep_ms(100);
 	}
+
+#ifdef RR_TEST_HOOKS
+	/* Node 4 starts again forming: add-node through via says the drop has not applied yet. */
+	CHECK(tc_restart_joiner() == 0);
+	snprintf(args, sizeof(args), "add-node --node=127.0.0.1:%u", (unsigned) tc_ports[3]);
+	CHECK(run("admin", tc_ports[via], args) == 3 && output_has("has not applied yet") &&
+	      output_has("Nothing was changed"));
+	rr_server_test_cut_group(tc_srv[via], 0, false);
+#endif
 
 	for (int t = 0; t < 150; t++) {
 		(void) run_admin("list-nodes");

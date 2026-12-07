@@ -534,6 +534,15 @@ static int join_step(const cli_conn_opts_t *conn, rrc_conn_t *c, const char *hos
 		return CLUSTER_EXIT_FAILED;
 	}
 
+	if (st == RRC_ERR_SERVER && j.server_error == RRC_SRV_BUSY) {
+		fprintf(stderr,
+		        "rr_cluster: the cluster still lists %s:%u while the node is forming: its "
+		        "drop-node has not applied yet. Nothing was changed: run add-node again in a "
+		        "moment\n",
+		        host, (unsigned) port);
+		return CLUSTER_EXIT_FAILED;
+	}
+
 	if (st != RRC_OK) {
 		print_refusal("the member list", &node, st, j.server_error);
 		fprintf(stderr, "  the node %s:%u was not added\n", host, (unsigned) port);

@@ -51,6 +51,42 @@ static size_t build_list(const rrc_node_t *rows, size_t n, const rrc_options_t *
 	return count + 1;
 }
 
+/* A node that answers FORMING has no saved list: only a removal that has not applied lists it. */
+static rrc_status_t check_listed(const rrc_options_t *base, const char *host, uint16_t port,
+                                 rrc_found_joiner_t *out)
+{
+	rrc_options_t o = *base;
+	rrc_conn_t *c = NULL;
+	rrc_node_t *rows = NULL;
+	size_t n = 0;
+
+	o.host = host;
+	o.port = port;
+
+	rrc_status_t st = rrc_connect(&o, &c);
+
+	if (st != RRC_OK) {
+		return st;
+	}
+
+	st = rrc_node_list(c, &rows, &n);
+
+	int error = st == RRC_ERR_SERVER ? rrc_last_server_error(c) : RRC_SRV_NONE;
+
+	if (st == RRC_OK) {
+		rrc_node_free(rows);
+	} else if (error == RRC_SRV_FOUNDED) {
+		st = RRC_OK;
+	} else if (error == RRC_SRV_FORMING) {
+		out->server_error = RRC_SRV_BUSY;
+	} else {
+		out->server_error = error;
+	}
+
+	rrc_close(c);
+	return st;
+}
+
 rrc_status_t rrc_found_joiner(rrc_conn_t *cluster, const rrc_options_t *base, const char *host,
                               uint16_t port, rrc_found_joiner_t *out)
 {
@@ -82,7 +118,7 @@ rrc_status_t rrc_found_joiner(rrc_conn_t *cluster, const rrc_options_t *base, co
 	for (size_t i = 0; i < n; i++) {
 		if (same_address(&rows[i], base, host, port)) {
 			rrc_node_free(rows);
-			return RRC_OK;
+			return check_listed(base, host, port, out);
 		}
 	}
 

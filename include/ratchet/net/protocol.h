@@ -274,7 +274,9 @@
  *                    prepare_hold_timeout passes.
  *   FOUND_COMMIT:    request id (4), digest (4: CRC32C of FOUND_PREPARE after its request id). The
  *                    node saves the held list and starts as a member. No held list, or another
- *                    digest, gives FOUND_MISMATCH.
+ *                    digest, gives FOUND_MISMATCH. Until it restarts as a member it answers FOUNDED
+ *                    to requests other than FOUND_*; before the commit a forming node answers
+ *                    FORMING.
  *   FOUND_ABORT:     request id (4). The node drops a held list and stays forming. Always accepted
  *                    by a forming node.
  *   FOUND_OK:        request id (4). The reply to the three FOUND requests.
@@ -644,7 +646,8 @@ typedef enum rr_net_error_code {
 	RR_NET_ERR_TXN_GROUPS = 38,         /* the topics of a transaction are in two groups */
 	RR_NET_ERR_GROUP_EXISTS = 39,       /* TOPIC_CREATE with NEW_GROUP: the group name is taken */
 	RR_NET_ERR_NOT_VOTER = 40,          /* the node is a member of the group without a vote */
-	RR_NET_ERR_NO_CANDIDATE = 41        /* no other voter is healthy and caught up */
+	RR_NET_ERR_NO_CANDIDATE = 41,       /* no other voter is healthy and caught up */
+	RR_NET_ERR_FOUNDED = 42             /* retry later: this node saved its list and restarts */
 } rr_net_error_code_t;
 
 #endif
