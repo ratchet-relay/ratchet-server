@@ -58,4 +58,4 @@ else()
 	set_target_properties(rr_bench PROPERTIES INSTALL_RPATH "$ORIGIN/../${RR_INSTALL_LIBDIR}")
 endif()
 
-install(TARGETS rr_bench RUNTIME DESTINATION ${RR_INSTALL_BINDIR})
+rr_install_tools(rr_bench)

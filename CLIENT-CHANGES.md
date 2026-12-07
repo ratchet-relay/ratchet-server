@@ -36,7 +36,7 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
-### 2026-12-06 · (this commit) · Server behavior: client certificates under an intermediate CA
+### 2026-12-06 · b1ee444 · Server behavior: client certificates under an intermediate CA
 
 - `cmake --install` now makes `etc/tls/clients-ca.pem` with `pathlen:1`, so it allows one
   intermediate CA below it. Before, it had `pathlen:0`, and a client certificate under an
