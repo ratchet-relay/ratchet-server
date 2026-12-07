@@ -684,10 +684,12 @@ static int test_unknown_group(void)
 	return 0;
 }
 
-/* The log lines of leaders and of contact that the tests wait for. */
+/* The log lines of leaders, of contact and of group copies that the tests wait for. */
 static const char *const watch_needles[] = {
-    "group cluster is led by node", "group default is led by node", "group default lost its leader",
-    "no contact with group default, consumers stop (term ", "contact with group default is back"};
+    "group cluster is led by node",       "group default is led by node",
+    "group default lost its leader",      "no contact with group default, consumers stop (term ",
+    "contact with group default is back", "its copy is deleted (group = 2)",
+    "the copy is kept (group = 2)"};
 #define WATCH_NEEDLES (sizeof(watch_needles) / sizeof(watch_needles[0]))
 static _Atomic int watch_seen[WATCH_NEEDLES];
 static atomic_bool watching;
@@ -6177,6 +6179,146 @@ static int test_drop_data_leader(void)
 #endif
 
 /* One ctest per entry: rr_add_case_tests in tests/server/CMakeLists.txt reads the names. */
+/* 1 when node i has no folder of group 2 left. */
+static int copy_gone(int i)
+{
+	static const char *const dirs[] = {"txlog/2", "topics/2", "groups/2", "snapshot-in-2"};
+	rr_path_kind_t kind;
+	char path[96];
+
+	for (size_t k = 0; k < sizeof(dirs) / sizeof(dirs[0]); k++) {
+		snprintf(path, sizeof(path), ROOT "/n%d/%s", i + 1, dirs[k]);
+
+		if (rr_path_kind(path, &kind) != RR_ERR_NOT_FOUND) {
+			return 0;
+		}
+	}
+
+	return 1;
+}
+
+/* Commit one message in group 2 and wait until the founders have applied it. */
+static int commit_founders(uint32_t topic_id, uint8_t key, uint64_t *at)
+{
+	static const uint8_t value[1] = {7};
+	uint8_t buf[256];
+	rr_txn_msg_t m = {.topic_id = topic_id};
+	rr_txn_payload_t p = {1, key, 1000u * key, &m, 1};
+	size_t len = 0;
+	int g2 = -1;
+
+	for (uint64_t end = now_ms() + rrt_ms(20000); (g2 = group2_leader()) < 0; sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	memset(m.rec.idem_key, key, RR_IDEM_KEY_BYTES);
+	m.rec.value = value;
+	m.rec.value_len = 1;
+	CHECK(rr_txn_payload_encode(&p, buf, sizeof(buf), &len) == RR_OK);
+	CHECK(rr_server_test_propose(srv[g2], 2, RR_TXLOG_COMMIT, buf, len, at) == RR_OK);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000);; sleep_ms(1)) {
+		static rr_server_test_group_t t;
+		int all = 1;
+
+		CHECK(now_ms() < end && tick_all() == 0);
+
+		for (int i = 0; i < NODES; i++) {
+			all = all && rr_server_test_group(srv[i], 2, &t) == RR_OK && t.applied >= *at;
+		}
+
+		if (all) {
+			return 0;
+		}
+	}
+}
+
+/* Tick until node 4 has applied index in group 2. */
+static int wait_joiner_g2(uint64_t index)
+{
+	static rr_server_test_group_t t;
+
+	for (uint64_t end = now_ms() + rrt_ms(30000);; sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+
+		if (rr_server_test_group(srv[3], 2, &t) == RR_OK && t.applied >= index) {
+			return 0;
+		}
+	}
+}
+
+/*
+ * Node 4, unlisted by group 2, closes and deletes its copy; the founders go on. Listed again, it
+ * copies the group again. A voter in its own Raft view keeps its copy when unlisted.
+ */
+static int test_group_unlist(void)
+{
+	static rr_server_test_group_t t;
+	static ask_t a;
+	rr_server_topic_spec_t spec = {
+	    .name = "bills", .partition_count = 1, .group = "billing", .create_group = true};
+	uint64_t row = 0;
+	uint64_t at = 0;
+	uint64_t term = 0;
+	uint32_t bills = 0;
+	int leader = -1;
+	int g2 = -1;
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+	CHECK(new_topic(&spec, &bills, &at) == 0);
+	CHECK(wait_group(1, NODES, &g2) == 0);
+	CHECK(allow_admin("bills") == 0);
+	CHECK(rr_server_test_group(srv[0], 2, &t) == RR_OK);
+	CHECK(set_group2(t.row_changed, "123", "VVV", &row) == 0);
+	CHECK(wait_leader(&leader) == 0 && make_joiner() == 0 && join_and_promote(leader) == 0);
+	CHECK(set_group2(row, "1234", "VVV-", &row) == 0);
+	CHECK(wait_group2_members(NODES + 1, JOINER_LEARNER) == 0);
+	CHECK(wait_group(1, NODES + 1, &g2) == 0);
+	CHECK(commit_in(g2, 2, bills, 1, &at) == 0);
+
+	/* A cluster change that still lists it: it keeps its copy. */
+	CHECK(set_group2(row, "1234", "VVV-", &row) == 0);
+	tick_for(500);
+	CHECK(rr_server_test_group(srv[3], 2, &t) == RR_OK && !copy_gone(3));
+
+	watch_start();
+	CHECK(set_group2(row, "123", "VVV", &row) == 0);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000);
+	     rr_server_test_group(srv[3], 2, &t) != RR_ERR_NOT_FOUND || !copy_gone(3); sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	CHECK(atomic_load(&watch_seen[5]) == 1 && atomic_load(&watch_seen[6]) == 0);
+	CHECK(commit_founders(bills, 2, &at) == 0);
+
+	/* A request to node 4 goes to the leader of group 2. */
+	for (uint64_t end = now_ms() + rrt_ms(20000);; tick_for(20)) {
+		CHECK(now_ms() < end);
+		CHECK(ask_begin(&a, 1, "bills") == 0 && ask(3, "admin", &a) == 0);
+
+		if (g2_reported(&g2, &term) == 0 && redirected_to(&a, 1, g2, term)) {
+			break;
+		}
+	}
+
+	/* Listed again, it copies the group, with the message it missed. */
+	CHECK(set_group2(row, "1234", "VVV-", &row) == 0);
+	CHECK(wait_group2_members(NODES + 1, JOINER_LEARNER) == 0);
+	CHECK(wait_joiner_g2(at) == 0);
+
+	/* A row cannot take its vote back yet, so it stays a voter in Raft and keeps its copy. */
+	CHECK(set_group2(row, "1234", "VVVV", &row) == 0);
+	CHECK(wait_group2_members(NODES + 1, JOINER_VOTER) == 0);
+	CHECK(set_group2(row, "1234", "VVV-", &row) == 0);
+	CHECK(set_group2(row, "123", "VVV", &row) == 0);
+	tick_for(2000);
+	CHECK(rr_server_test_group(srv[3], 2, &t) == RR_OK && !copy_gone(3));
+	CHECK(atomic_load(&watch_seen[5]) == 1 && atomic_load(&watch_seen[6]) == 1);
+	watch_stop();
+	return 0;
+}
+
 static const rrt_case_t cases[] = {
     RRT_CASE(cluster),
     RRT_HOOK_CASE(second_group),
@@ -6189,6 +6331,7 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(group_elsewhere_dry),
     RRT_HOOK_CASE(led_order),
     RRT_HOOK_CASE(drop_data_leader),
+    RRT_HOOK_CASE(group_unlist),
     RRT_CASE(pinning),
     RRT_CASE(small_pool),
     RRT_CASE(membership),
