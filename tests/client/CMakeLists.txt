@@ -24,10 +24,14 @@ target_include_directories(test_cli_args PRIVATE ${CMAKE_SOURCE_DIR}/src/cli)
 target_link_libraries(test_cli_args PRIVATE rr_cli_common)
 add_test(NAME cli_args COMMAND test_cli_args)
 
+add_executable(pty_type pty_type.c)
+target_link_libraries(pty_type PRIVATE rr_flags)
+
 add_executable(test_rr_topic test_rr_topic.c ../net/testclient.c)
-target_compile_definitions(test_rr_topic PRIVATE RR_TOPIC_PATH="$<TARGET_FILE:rr_topic>")
+target_compile_definitions(test_rr_topic PRIVATE RR_TOPIC_PATH="$<TARGET_FILE:rr_topic>"
+	PTY_TYPE_PATH="$<TARGET_FILE:pty_type>")
 target_link_libraries(test_rr_topic PRIVATE rr_testcluster rr_client)
-add_dependencies(test_rr_topic rr_topic)
+add_dependencies(test_rr_topic rr_topic pty_type)
 add_test(NAME rr_topic COMMAND test_rr_topic)
 set_tests_properties(rr_topic PROPERTIES TIMEOUT 180)
 

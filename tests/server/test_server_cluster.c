@@ -2244,6 +2244,12 @@ static int test_lease_seek_race(void)
 		/* Stays put: no entry is left that moves it again. */
 		tick_for(200);
 		CHECK(cursor_agreed(leader, f2, names[k], &g, &v, 15000) == 0);
+
+		if (!((g == 2 && v == 1) || (g == 1 && v == 3))) {
+			fprintf(stderr, "seek race: stream %s ended at gen %u, value %llu\n", names[k],
+			        (unsigned) g, (unsigned long long) v);
+		}
+
 		CHECK((g == 2 && v == 1) || (g == 1 && v == 3));
 		seek_won += g == 2 ? 1 : 0;
 	}
