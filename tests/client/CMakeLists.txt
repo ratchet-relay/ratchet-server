@@ -57,7 +57,7 @@ target_compile_definitions(test_rr_cluster PRIVATE RR_CLUSTER_PATH="$<TARGET_FIL
 target_link_libraries(test_rr_cluster PRIVATE rr_testcluster rr_client)
 add_dependencies(test_rr_cluster rr_cluster)
 add_test(NAME rr_cluster COMMAND test_rr_cluster)
-set_tests_properties(rr_cluster PROPERTIES TIMEOUT 300)
+set_tests_properties(rr_cluster PROPERTIES TIMEOUT 300 LABELS slow)
 
 add_executable(test_rr_protobuf test_rr_protobuf.c)
 target_compile_definitions(test_rr_protobuf PRIVATE
@@ -70,3 +70,5 @@ set_tests_properties(rr_protobuf_tool PROPERTIES TIMEOUT 180)
 # The tools must not read a profile of the user who runs the tests.
 set_tests_properties(rr_topic rr_acl rr_publish rr_health rr_cluster rr_protobuf_tool PROPERTIES
 	ENVIRONMENT "XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/testdata/no-profiles;RR_PROFILE=")
+
+rr_apply_quarantine()

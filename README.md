@@ -1,5 +1,7 @@
 # Ratchet Relay Server
 
+[![Flake hunt](https://github.com/ratchet-relay/ratchet-server/actions/workflows/flake-hunt.yml/badge.svg?branch=main)](https://github.com/ratchet-relay/ratchet-server/actions/workflows/flake-hunt.yml)
+
 ## What is Ratchet Relay Server?
 
 Ratchet Relay Server is a transactional event broker written in C11. It gives you the guarantees of a

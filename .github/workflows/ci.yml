@@ -2,7 +2,8 @@ name: CI
 
 # Pull requests run the fast set: every build, the tests without the label "slow", the format
 # check and clang-tidy on the changed lines. The merge queue runs the full suite on the merged
-# result before main moves. A new push to a pull request cancels its run still in progress.
+# result before main moves. No gating run includes the tests labeled "quarantine" (see
+# tests/quarantine.cmake); flake-hunt.yml runs them every night. A new push to a pull request cancels its run still in progress.
 on:
   pull_request:
   merge_group:
@@ -176,11 +177,11 @@ jobs:
           useradd --create-home rrtest
           chown -R rrtest "$GITHUB_WORKSPACE"
 
-      # Pull requests skip the tests labeled "slow"; the merge queue and manual runs run them all.
+      # Pull requests skip the tests labeled "slow"; the merge queue and manual runs run them too.
       # RR_TEST_TIME_SCALE lengthens how long tests wait, for the slower sanitizer builds.
       - name: Run CTest
         env:
-          LABELS: ${{ github.event_name == 'pull_request' && '-LE slow' || '' }}
+          LABELS: ${{ github.event_name == 'pull_request' && '-LE slow|quarantine' || '-LE quarantine' }}
           SCALE: ${{ matrix.time_scale || 1 }}
         run: |
           CTEST="env RR_TEST_TIME_SCALE=$SCALE ctest --test-dir build --output-on-failure --timeout 300"

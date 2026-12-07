@@ -7,3 +7,5 @@ target_link_libraries(rr_testcommon PUBLIC rr_platform rr_abi)
 add_executable(test_testport test_testport.c)
 target_link_libraries(test_testport PRIVATE rr_testcommon)
 add_test(NAME testport COMMAND test_testport)
+
+rr_apply_quarantine()

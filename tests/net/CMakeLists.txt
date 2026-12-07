@@ -19,3 +19,5 @@ add_test(NAME net_peers COMMAND test_net_peers)
 add_executable(test_node_address test_node_address.c testpki.c)
 target_link_libraries(test_node_address PRIVATE rr_net rr_testcommon)
 add_test(NAME node_address COMMAND test_node_address)
+
+rr_apply_quarantine()

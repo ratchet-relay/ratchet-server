@@ -53,3 +53,5 @@ target_link_libraries(test_ext_protobuf_golden PRIVATE rr_protobuf_lib rr_flags)
 target_compile_definitions(test_ext_protobuf_golden PRIVATE
 	EXT_PB_TESTDATA="${CMAKE_CURRENT_SOURCE_DIR}/testdata")
 add_test(NAME ext_protobuf_golden COMMAND test_ext_protobuf_golden)
+
+rr_apply_quarantine()

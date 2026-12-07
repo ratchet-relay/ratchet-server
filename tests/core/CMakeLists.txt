@@ -27,3 +27,5 @@ add_test(NAME label COMMAND test_label)
 add_executable(test_topic_name test_topic_name.c)
 target_link_libraries(test_topic_name PRIVATE rr_core)
 add_test(NAME topic_name COMMAND test_topic_name)
+
+rr_apply_quarantine()
