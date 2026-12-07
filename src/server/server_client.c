@@ -13,6 +13,7 @@
 #include "ratchet/net/client.h"
 #include "ratchet/platform/clock.h"
 #include "ratchet/server/server.h"
+#include "ratchet/txn/apply.h"
 #include "server_client_internal.h"
 
 _Static_assert(RR_NET_PRINCIPAL_MAX == RR_PRINCIPAL_MAX, "one principal size on both sides");
@@ -599,6 +600,47 @@ static void drop_status(struct rr_server *srv, rr_status_t st, uint32_t request_
 }
 
 /*
+ * Raft thread. A dry run counts what only the leader of the topic's group knows. True when this
+ * node answered with a REDIRECT or BUSY: the group is not run here, not open here yet, or led
+ * elsewhere. An unknown topic goes to the default group, so a redirect does not show which topics
+ * exist.
+ */
+static bool dry_run_routed(struct rr_server *srv, const char *name, uint32_t request_id,
+                           rr_net_client_reply_t *reply)
+{
+	const rr_apply_t *cl = srv->cluster.replay.apply;
+	uint32_t id = 0;
+	uint32_t group_id = 0;
+	rr_server_group_t *g = rr_srvtopic_group_named(srv, name, &id);
+
+	if (g == NULL && rr_apply_find_topic_name(cl, name, &id) == RR_OK &&
+	    rr_apply_topic_group(cl, id, &group_id) == RR_OK) {
+		g = rr_server_group_find_data(srv, group_id);
+
+		if (g == NULL && rr_srvmember_elsewhere(srv, group_id)) {
+			rr_srvcl_redirect_elsewhere(srv, group_id, request_id, reply);
+			return true;
+		}
+
+		if (g == NULL) {
+			rr_srvcl_set_error(reply, request_id, RR_NET_ERR_BUSY);
+			return true;
+		}
+	}
+
+	if (g == NULL) {
+		g = &srv->data;
+	}
+
+	if (!rr_consensus_is_leader(g->consensus)) {
+		rr_srvcl_redirect_group(g, request_id, reply);
+		return true;
+	}
+
+	return false;
+}
+
+/*
  * Raft thread. A dry run answers at once. A drop waits in cl_pending like a create, and its answer
  * carries the counts that were measured just before the entry was proposed.
  */
@@ -629,16 +671,7 @@ static void handle_topic_drop(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	uint32_t id = 0;
-	rr_server_group_t *g = rr_srvtopic_group_named(srv, m.name, &id);
-
-	if (g == NULL) {
-		g = &srv->data;
-	}
-
-	/* Only the leader of its group knows the staged transactions that a dry run counts. */
-	if (dry && !rr_consensus_is_leader(g->consensus)) {
-		rr_srvcl_redirect_group(g, m.request_id, req->reply);
+	if (dry && dry_run_routed(srv, m.name, m.request_id, req->reply)) {
 		rr_srvcl_complete(srv, req);
 		return;
 	}
@@ -752,6 +785,11 @@ static void handle_topic_alter(struct rr_server *srv, client_req_t *req)
 	if (!rr_server_authorize(srv, req->principal, m.name, RR_ACL_ADMIN)) {
 		RR_LOG_WARN("a client was denied a topic alter: no ACL rule gives it admin on the topic");
 		rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_DENIED);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
+	if (dry && dry_run_routed(srv, m.name, m.request_id, req->reply)) {
 		rr_srvcl_complete(srv, req);
 		return;
 	}

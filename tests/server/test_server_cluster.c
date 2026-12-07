@@ -5768,6 +5768,100 @@ static int test_group_elsewhere_admin(void)
 	return 0;
 }
 
+static int ask_drop_dry(ask_t *a, uint32_t rid, const char *topic)
+{
+	rr_net_topic_drop_t m = {.request_id = rid, .flags = RR_NET_DROP_DRY_RUN};
+
+	snprintf(m.name, sizeof(m.name), "%s", topic);
+	a->type = RR_NET_FRAME_TOPIC_DROP;
+	CHECK(rr_net_topic_drop_encode(&m, a->body, &a->len) == RR_OK);
+	return 0;
+}
+
+static int ask_alter_dry(ask_t *a, uint32_t rid, const rr_net_topic_info_t *info)
+{
+	rr_net_topic_alter_t m = {.request_id = rid,
+	                          .flags = RR_NET_ALTER_DRY_RUN,
+	                          .mask = RR_NET_ALTER_MAX_MESSAGE,
+	                          .expected_version = info->settings_version,
+	                          .max_message_bytes = info->max_message_bytes + 1u};
+
+	snprintf(m.name, sizeof(m.name), "%s", info->name);
+	a->type = RR_NET_FRAME_TOPIC_ALTER;
+	CHECK(rr_net_topic_alter_encode(&m, a->body, &a->len) == RR_OK);
+	return 0;
+}
+
+/*
+ * Dry runs of a drop and an alter are answered by the leader of the topic's group. Node 4, outside
+ * group 2, and a follower of group 2 redirect them to that leader. A group listed on node 4 but not
+ * open there yet answers BUSY.
+ */
+static int test_group_elsewhere_dry(void)
+{
+	static rr_net_topic_info_t info;
+	static ask_t a;
+	rr_net_topic_drop_ok_t dok;
+	rr_net_topic_alter_ok_t aok;
+	uint64_t at = 0;
+	uint64_t term = 0;
+	uint64_t seen = 0;
+	int g2 = -1;
+
+	CHECK(elsewhere_setup(&at) == 0);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000);; tick_for(20)) {
+		CHECK(now_ms() < end);
+		CHECK(list_at(3, 0, &info) == 0);
+
+		if (info.total == 1) {
+			break;
+		}
+	}
+
+	/* Node 4 leads the cluster group, so a redirect to it is never one to the group 2 leader. */
+	CHECK(transfer_group(0, RR_GROUP_CLUSTER_NAME, 3) == 0);
+
+	for (uint64_t end = now_ms() + rrt_ms(30000);; tick_for(20)) {
+		CHECK(now_ms() < end);
+		CHECK(ask_drop_dry(&a, 81, "bills") == 0 && ask(3, "admin", &a) == 0);
+
+		if (g2_reported(&g2, &term) == 0 && redirected_to(&a, 81, g2, term)) {
+			break;
+		}
+	}
+
+	CHECK(ask_alter_dry(&a, 82, &info) == 0 && ask(3, "admin", &a) == 0);
+	CHECK(redirected_to(&a, 82, g2, term));
+
+	int follower = (g2 + 1) % NODES;
+
+	CHECK(ask_alter_dry(&a, 83, &info) == 0 && ask(follower, "admin", &a) == 0);
+	CHECK(redirect_target(&a, 83, &seen) == g2);
+	CHECK(ask_drop_dry(&a, 84, "bills") == 0 && ask(follower, "admin", &a) == 0);
+	CHECK(redirect_target(&a, 84, &seen) == g2);
+
+	/* Node g2 follows the cluster group: it answers from its table, though the term just moved. */
+	CHECK(ask_alter_dry(&a, 85, &info) == 0 && ask(g2, "admin", &a) == 0);
+	CHECK(a.reply_type == RR_NET_FRAME_TOPIC_ALTER_OK);
+	CHECK(rr_net_topic_alter_ok_decode(a.reply, a.reply_len, &aok) == RR_OK);
+	CHECK(aok.flags == RR_NET_ALTER_DRY_RUN && aok.index == 0 &&
+	      aok.settings_version == info.settings_version);
+	CHECK(ask_drop_dry(&a, 86, "bills") == 0 && ask(g2, "admin", &a) == 0);
+	CHECK(a.reply_type == RR_NET_FRAME_TOPIC_DROP_OK);
+	CHECK(rr_net_topic_drop_ok_decode(a.reply, a.reply_len, &dok) == RR_OK);
+	CHECK(dok.flags == RR_NET_DROP_DRY_RUN && dok.index == 0 && strcmp(dok.group, "billing") == 0);
+
+	rr_server_test_hold_group(srv[3], 2);
+	CHECK(set_group2(at, "1234", "VVV-", &at) == 0);
+	CHECK(ask_drop_dry(&a, 87, "bills") == 0 && ask(3, "admin", &a) == 0);
+	CHECK(error_of(&a, 87) == RR_NET_ERR_BUSY);
+	CHECK(ask_alter_dry(&a, 88, &info) == 0 && ask(3, "admin", &a) == 0);
+	CHECK(error_of(&a, 88) == RR_NET_ERR_BUSY);
+	rr_server_test_hold_group(srv[3], 0);
+	return 0;
+}
+
 /* A checkpoint round saves one group a tick with no budget, in id order, the cluster group first.
  */
 static int test_checkpoint_spread(void)
@@ -5974,6 +6068,7 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(group_elsewhere),
     RRT_HOOK_CASE(group_elsewhere_read),
     RRT_HOOK_CASE(group_elsewhere_admin),
+    RRT_HOOK_CASE(group_elsewhere_dry),
     RRT_HOOK_CASE(drop_data_leader),
     RRT_CASE(pinning),
     RRT_CASE(small_pool),

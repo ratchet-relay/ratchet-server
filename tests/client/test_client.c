@@ -221,13 +221,13 @@ static int test_alter(void)
 	CHECK(rrc_connect(&o, &f) == RRC_OK);
 	CHECK(read_topic(f, "orders", &t) == 0 && t.settings_version == 1 && t.retention_ms == 0);
 
-	/* A dry run reports the change and keeps the topic as it is. */
+	/* A dry run, answered by the leader of the topic's group, reports the change and keeps it. */
 	CHECK(rrc_topic_alter(f, "orders", &ch, 1, 0, &info) == RRC_OK);
 	CHECK(info.topic_id == t.topic_id && info.settings_version == 1 && info.log_index == 0);
 	CHECK(info.changed == RRC_ALTER_RETENTION && info.reductions == RRC_ALTER_RETENTION);
 	CHECK(info.old_retention_ms == 0 && info.new_retention_ms == 3600000);
 	CHECK(info.old_segment_bytes == t.segment_bytes && info.new_segment_bytes == t.segment_bytes);
-	CHECK(rrc_peer_port(f) == tc_ports[tc_cluster_leader()]);
+	CHECK(rrc_peer_port(f) == tc_ports[tc_leader()]);
 	CHECK(read_topic(f, "orders", &t) == 0 && t.settings_version == 1 && t.retention_ms == 0);
 
 	/* A reduction without the confirmation is refused, with it the change is made. */

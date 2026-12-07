@@ -10,6 +10,9 @@ name: CI
 # job comments there with the jobs that failed and a link to the run. Cancelled runs (the queue
 # rebuilds when a pull request ahead fails) are not reported. "report" is not a required check,
 # so a failed comment cannot block a merge.
+#
+# Linux is the supported platform. macOS is for local development only, so it never gates a merge
+# here: flake-hunt.yml builds it every night.
 on:
   pull_request:
   merge_group:
@@ -136,10 +139,6 @@ jobs:
             container: {image: "debian:trixie-slim", options: --init}
             cc: clang
             build_type: Release
-          - name: macos
-            os: macos-latest
-            cc: clang
-            build_type: Release
     steps:
       # The runner kernel uses 32 random mmap bits; GCC 14's TSan aborts with "unexpected memory
       # mapping" above 28. The setting is the host's, so it lasts only for this runner.
@@ -153,12 +152,6 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends \
             build-essential clang cmake ninja-build libssl-dev openssl ca-certificates git perl
-
-      - name: Install packages (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          brew install ninja openssl@3
-          echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
 
       - name: Checkout code
         uses: actions/checkout@v4
