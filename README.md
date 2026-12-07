@@ -121,7 +121,11 @@ node on your own machine, see [Local development](#local-development).
 - `etc/rr.conf.example`: the sample config, with paths already set to your prefix.
 - `etc/keys/kek.bin`: the key-encryption key. It is 32 random bytes with mode 0600.
 - `etc/tls/nodes-ca.pem` and `etc/tls/clients-ca.pem`: one CA for nodes and one for clients. The CA
-  private keys are in `etc/tls/ca/`. Keep them private, or move them off the host.
+  private keys are in `etc/tls/ca/`. Keep them private, or move them off the host. The client CA
+  allows one intermediate CA below it (`pathlen:1`, for `rr_certgen intermediate`); the node CA
+  allows none (`pathlen:0`). An install keeps a CA that exists, and warns when the kept client CA
+  allows no intermediate: see [Replace a client CA that allows no
+  intermediate](#replace-a-client-ca-that-allows-no-intermediate).
 - `etc/tls/server.pem` and `server.key`: the certificate of this node, for the address
   `-DRR_KEYS_NODE_HOST`:`-DRR_KEYS_NODE_PORT` (default `localhost:7443`).
 
@@ -365,6 +369,42 @@ refuses when it finds neither: on an admin host with no node config, pass a copy
 Warning: whoever holds the intermediate key can make any client ID that its constraint allows,
 admin IDs included, and the intermediate stays valid until it expires: there is no revocation yet.
 Keep `--days` short and the key in a key store.
+
+`rr_certgen intermediate` refuses a client CA with `pathlen:0`, because a client certificate under
+the intermediate would then fail with "path length constraint exceeded". Show the limit of your
+client CA with:
+
+```sh
+openssl x509 -in /opt/ratchet-server/etc/tls/clients-ca.pem -noout -ext basicConstraints
+```
+
+### Replace a client CA that allows no intermediate
+
+`cmake --install` keeps a client CA that exists. When that CA shows `pathlen:0`, replace it as
+below. Nodes trust the old and the new CA during the move, so clients keep working while you reissue
+their certificates. In a cluster, give every node the same CA files and `tls_ca`.
+
+1. Keep the old CA under another name, and make the new one. Give it another CN than the old CA:
+   with two CAs of one name in a file, a node can check a certificate against the wrong one and
+   refuse it.
+
+   ```sh
+   cd /opt/ratchet-server/etc/tls
+   mv clients-ca.pem clients-ca-old.pem
+   mv ca/clients-ca.key ca/clients-ca-old.key
+   (umask 077 && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+     -keyout ca/clients-ca.key -out clients-ca.pem -subj "/CN=rr client ca 2" -days 365 \
+     -addext "basicConstraints=critical,CA:TRUE,pathlen:1" \
+     -addext "keyUsage=critical,keyCertSign,cRLSign")
+   cat clients-ca.pem clients-ca-old.pem > clients-ca-both.pem
+   ```
+
+2. Set `tls_ca = /opt/ratchet-server/etc/tls/clients-ca-both.pem` in `rr.conf` and run
+   `rr_ctl reload`.
+3. Make each client certificate again with `rr_certgen ... --force`: it signs with the new CA.
+4. When every client has its new certificate, set `tls_ca` back to `clients-ca.pem`, run
+   `rr_ctl reload`, and delete `clients-ca-old.pem`, `ca/clients-ca-old.key` and
+   `clients-ca-both.pem`. A certificate from the old CA no longer connects.
 
 ## License
 

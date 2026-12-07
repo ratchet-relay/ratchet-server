@@ -36,6 +36,20 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-06 · (this commit) · Server behavior: client certificates under an intermediate CA
+
+- `cmake --install` now makes `etc/tls/clients-ca.pem` with `pathlen:1`, so it allows one
+  intermediate CA below it. Before, it had `pathlen:0`, and a client certificate under an
+  intermediate made by `rr_certgen intermediate` was refused in the TLS handshake ("path length
+  constraint exceeded"): the client saw the connection close. The node CA keeps `pathlen:0`.
+- An install keeps a client CA that exists and warns when it has `pathlen:0`. `rr_certgen
+  intermediate` refuses such a CA. The README section "Replace a client CA that allows no
+  intermediate" gives the steps.
+- No wire change. A client that presents a leaf certificate followed by its intermediate in its
+  certificate file now connects to a node whose client CA was made by the install.
+- Impact: optional. An SDK or service that issues client certificates under an intermediate (the
+  Ratchet UI) needs a client CA with `pathlen:1` or no `pathlen`; an old install replaces its CA.
+
 ### 2026-12-05 · 50fb722 · Server behavior: `MEMBER_REMOVE` of a data group leader
 
 - `MEMBER_REMOVE` (`rr_cluster drop-node`, `rrc_node_drop`) is now refused with

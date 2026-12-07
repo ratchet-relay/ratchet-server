@@ -25,6 +25,14 @@ if(RR_TEST_BASH AND RR_TEST_OPENSSL)
 		COMMAND ${RR_TEST_BASH} ${PROJECT_SOURCE_DIR}/tools/test_rr_certgen.sh
 			${PROJECT_BINARY_DIR}/tools/rr_certgen ${CMAKE_CURRENT_BINARY_DIR}/testdata/certgen
 			$<TARGET_FILE:rr_topic>)
+
+	if(RR_INSTALL_KEYS)
+		add_test(NAME install_ca_chain
+			COMMAND ${RR_TEST_BASH} ${PROJECT_SOURCE_DIR}/tools/test_install_ca_chain.sh
+				${CMAKE_COMMAND} ${PROJECT_BINARY_DIR} ${CMAKE_CURRENT_BINARY_DIR}/testdata/ca_chain
+				/opt/rr-ca-chain ${RR_INSTALL_SYSCONFDIR} $<TARGET_FILE:rrd>
+				${PROJECT_BINARY_DIR}/tools/rr_certgen $<TARGET_FILE:rr_topic>)
+	endif()
 endif()
 
 add_executable(fake_rrd fake_rrd.c)
