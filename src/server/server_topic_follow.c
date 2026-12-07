@@ -305,6 +305,6 @@ bool rr_server_topic_settled(const rr_server_t *srv, uint64_t index, uint32_t to
 		}
 	}
 
-	/* The group of a listed topic is not open on this node yet. */
-	return !listed;
+	/* The group of a listed topic is not open on this node yet, or this node does not run it. */
+	return !listed || rr_srvmember_elsewhere(srv, want.group_id);
 }

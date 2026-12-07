@@ -49,7 +49,7 @@ void rr_srvcl_complete(struct rr_server *srv, client_req_t *req)
 }
 
 /* Fill reply with a REDIRECT to the member. False when it has no usable address. */
-static bool redirect_frame(rr_server_group_t *g, uint32_t request_id, rr_net_client_reply_t *reply,
+static bool redirect_frame(uint64_t term, uint32_t request_id, rr_net_client_reply_t *reply,
                            const rr_consensus_member_t *m)
 {
 	rr_net_redirect_t r = {0};
@@ -60,7 +60,7 @@ static bool redirect_frame(rr_server_group_t *g, uint32_t request_id, rr_net_cli
 	}
 
 	r.request_id = request_id;
-	r.term = rr_consensus_term(g->consensus);
+	r.term = term;
 	r.port = m->port;
 	memcpy(r.host, m->host, strlen(m->host));
 
@@ -82,12 +82,75 @@ void rr_srvcl_redirect_group(rr_server_group_t *g, uint32_t request_id,
 	size_t count = rr_consensus_members(g->consensus, members, RR_CONSENSUS_MEMBERS_MAX);
 
 	for (size_t i = 0; leader >= 0 && i < count && i < RR_CONSENSUS_MEMBERS_MAX; i++) {
-		if (members[i].id == leader && redirect_frame(g, request_id, reply, &members[i])) {
+		if (members[i].id == leader &&
+		    redirect_frame(rr_consensus_term(g->consensus), request_id, reply, &members[i])) {
 			return;
 		}
 	}
 
 	rr_srvcl_set_error(reply, request_id, RR_NET_ERR_NO_LEADER);
+}
+
+void rr_srvcl_redirect_elsewhere(struct rr_server *srv, uint32_t group_id, uint32_t request_id,
+                                 rr_net_client_reply_t *reply)
+{
+	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
+	int32_t leader = 0;
+	uint64_t term = 0;
+	uint64_t age_us = 0;
+	size_t count = 0;
+
+	if (rr_srvhealth_group_leader(srv, group_id, &leader, &term, &age_us)) {
+		count = rr_consensus_members(srv->cluster.consensus, members, RR_CONSENSUS_MEMBERS_MAX);
+	}
+
+	for (size_t i = 0; i < count && i < RR_CONSENSUS_MEMBERS_MAX; i++) {
+		if (members[i].id == leader && redirect_frame(term, request_id, reply, &members[i])) {
+			return;
+		}
+	}
+
+	rr_srvcl_set_error(reply, request_id, RR_NET_ERR_NO_LEADER);
+}
+
+void rr_srvcl_redirect_member(struct rr_server *srv, uint32_t group_id, uint32_t request_id,
+                              rr_net_client_reply_t *reply)
+{
+	static uint32_t next; /* Raft thread only */
+	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
+	size_t pick[RR_CONSENSUS_MEMBERS_MAX];
+	rr_group_members_t want = {0};
+	uint64_t changed = 0;
+	int32_t leader = 0;
+	uint64_t term = 0;
+	uint64_t age_us = 0;
+	size_t found = 0;
+	const rr_group_place_t *place = rr_srvmember_place(srv, group_id, &changed);
+	size_t count = rr_consensus_members(srv->cluster.consensus, members, RR_CONSENSUS_MEMBERS_MAX);
+
+	if (place != NULL) {
+		rr_group_place_effective(place, rr_apply_members(srv->cluster.replay.apply), &want);
+	}
+
+	for (size_t i = 0; i < count && i < RR_CONSENSUS_MEMBERS_MAX; i++) {
+		uint8_t state = 0;
+		uint32_t reasons = 0;
+
+		if (rr_group_members_find(&want, (uint32_t) members[i].id) >= 0 && members[i].port != 0 &&
+		    strlen(members[i].host) <= RR_NET_HOST_MAX &&
+		    rr_server_node_health(srv, members[i].id, &state, &reasons) != 0 &&
+		    state != RR_NET_HEALTH_STATE_UNHEALTHY) {
+			pick[found++] = i;
+		}
+	}
+
+	if (!rr_srvhealth_group_leader(srv, group_id, &leader, &term, &age_us)) {
+		term = 0;
+	}
+
+	if (found == 0 || !redirect_frame(term, request_id, reply, &members[pick[next++ % found]])) {
+		rr_srvcl_redirect_elsewhere(srv, group_id, request_id, reply);
+	}
 }
 
 void rr_srvcl_redirect(struct rr_server *srv, uint32_t request_id, rr_net_client_reply_t *reply)
@@ -129,7 +192,8 @@ bool rr_srvcl_consumer_redirect(rr_server_group_t *g, uint32_t request_id,
 		return false;
 	}
 
-	return redirect_frame(g, request_id, reply, &members[pick[next++ % found]]);
+	return redirect_frame(rr_consensus_term(g->consensus), request_id, reply,
+	                      &members[pick[next++ % found]]);
 }
 
 void rr_srvcl_reply_status(struct rr_server *srv, rr_status_t st, uint32_t request_id,
@@ -280,10 +344,37 @@ static void answer_acl(struct rr_server *srv, client_req_t *req)
 }
 
 /* Raft thread. The topic create is applied: tell the client whether its topic exists. */
+/*
+ * The definition of a topic: from its group on this node, or from the cluster table when this node
+ * does not run the group. *group is the apply of that group, NULL then.
+ */
+static bool topic_def(const struct rr_server *srv, uint32_t topic_id, rr_topic_def_t *def,
+                      const rr_apply_t **group)
+{
+	const rr_server_group_t *g = rr_srvtopic_group(srv, topic_id);
+
+	*group = g != NULL ? g->replay.apply : NULL;
+
+	if (g != NULL) {
+		return rr_apply_topic_def(g->replay.apply, topic_id, def) == RR_OK;
+	}
+
+	return rr_apply_topic_def(srv->cluster.replay.apply, topic_id, def) == RR_OK &&
+	       rr_srvmember_elsewhere(srv, def->group_id);
+}
+
 static void answer_topic(struct rr_server *srv, client_req_t *req)
 {
 	uint32_t found = 0;
 	rr_status_t st = rr_server_topic_find(srv, req->name, &found);
+	const rr_apply_t *group = NULL;
+	rr_topic_def_t def;
+
+	if (st == RR_ERR_NOT_FOUND &&
+	    rr_apply_find_topic_name(srv->cluster.replay.apply, req->name, &found) == RR_OK &&
+	    topic_def(srv, found, &def, &group)) {
+		st = RR_OK;
+	}
 
 	if (st == RR_OK && found == req->topic_id) {
 		rr_net_topic_create_ok_t ok = {req->request_id, found, req->index};
@@ -714,10 +805,10 @@ static void handle_topic_alter(struct rr_server *srv, client_req_t *req)
 /* Raft thread. The alter is applied: tell the client whether the settings changed. */
 static void answer_alter(struct rr_server *srv, client_req_t *req)
 {
-	const rr_server_group_t *g = rr_srvtopic_group(srv, req->topic_id);
+	const rr_apply_t *group = NULL;
 	rr_topic_def_t def;
 
-	if (g == NULL || rr_apply_topic_def(g->replay.apply, req->topic_id, &def) != RR_OK) {
+	if (!topic_def(srv, req->topic_id, &def, &group)) {
 		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_UNKNOWN_TOPIC);
 	} else if (def.settings_version > req->alter_impact.settings_version) {
 		alter_reply(req->reply, req->request_id, 0, req->index, def.settings_version,
@@ -826,10 +917,10 @@ static void handle_topic_ext(struct rr_server *srv, client_req_t *req)
 /* Raft thread. The change is applied: tell the client whether the extension version moved. */
 static void answer_ext(struct rr_server *srv, client_req_t *req)
 {
-	const rr_server_group_t *g = rr_srvtopic_group(srv, req->topic_id);
+	const rr_apply_t *group = NULL;
 	rr_topic_def_t def;
 
-	if (g == NULL || rr_apply_topic_def(g->replay.apply, req->topic_id, &def) != RR_OK) {
+	if (!topic_def(srv, req->topic_id, &def, &group)) {
 		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_UNKNOWN_TOPIC);
 	} else if (def.ext_version > req->ext_impact.ext_version) {
 		ext_reply(req->reply, req->request_id, 0, req->index, def.ext_version, &req->ext_impact);
@@ -965,17 +1056,17 @@ static void handle_topic_list(struct rr_server *srv, client_req_t *req)
 
 	for (size_t i = 0; i < rr_apply_topic_count(cl); i++) {
 		uint32_t id = rr_apply_topic_id_at(cl, i);
-		const rr_server_group_t *g = rr_srvtopic_group(srv, id);
+		const rr_apply_t *group = NULL;
 		rr_topic_def_t def;
 
-		if (g == NULL || rr_apply_topic_def(g->replay.apply, id, &def) != RR_OK ||
+		if (!topic_def(srv, id, &def, &group) ||
 		    (m.pattern[0] != '\0' && !rr_acl_pattern_match(m.pattern, def.name)) ||
 		    !rr_server_topic_visible(srv, req->principal, def.name)) {
 			continue;
 		}
 
 		if (total == m.index) {
-			a = g->replay.apply;
+			a = group;
 			found = def;
 			have = true;
 		}
@@ -994,8 +1085,8 @@ static void handle_topic_list(struct rr_server *srv, client_req_t *req)
 	r.index = m.index;
 
 	if (have) {
-		const _Atomic uint64_t *next = rr_apply_topic_visible(a, found.topic_id);
-		const _Atomic uint64_t *first = rr_apply_topic_first(a, found.topic_id);
+		const _Atomic uint64_t *next = a != NULL ? rr_apply_topic_visible(a, found.topic_id) : NULL;
+		const _Atomic uint64_t *first = a != NULL ? rr_apply_topic_first(a, found.topic_id) : NULL;
 		uint64_t n = next != NULL ? atomic_load_explicit(next, memory_order_acquire) : 0;
 		uint64_t f = first != NULL ? atomic_load_explicit(first, memory_order_acquire) : 0;
 

@@ -36,7 +36,32 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
-### 2026-12-07 · (this commit) · Protocol: error code `FOUNDED` (42)
+### 2026-12-07 · (this commit) · Server behavior: requests for a group this node does not run
+
+- A group may leave cluster members out of its member list. On such a node, a request for a topic
+  of that group now gets `REDIRECT`. Before, the answer was `BUSY`, or a `REDIRECT` to the default
+  group's leader, which answered `BUSY` again. The nodes send each other health reports, and the
+  target comes from them:
+  - `BEGIN` and `PUBLISH` outside a transaction go to the group's leader, with the group's term.
+    When no report names a leader, the answer is `NO_LEADER`.
+  - `SUBSCRIBE` and `SAMPLE` go to a member of the group whose report is fresh and not
+    unhealthy, a different one each time in turn, with the group's term (0 when no report names
+    a leader). With no such member they go to the leader, and with no leader the answer is
+    `NO_LEADER`.
+- `TOPIC_LIST` on such a node now lists the topics of that group, read from the cluster table,
+  with `messages` 0: the node holds none of their messages. Before, it left them out. Ask a member
+  of the group for the count.
+- `TOPIC_CREATE` into that group, and `TOPIC_ALTER` and `TOPIC_EXT` of its topics, sent to a
+  cluster leader that is such a node, now answer once the cluster entry is applied. Before, they
+  waited until the deadline and answered `BUSY`, though the change was made.
+- A principal without the right on that topic now gets `DENIED`, as for any topic. Before, it
+  could get `BUSY`.
+- A group whose member list names the node but that the node has not opened yet still answers
+  `BUSY`.
+- Impact: none for a client that follows `REDIRECT` and retries `NO_LEADER` and `BUSY`. Only a
+  test hook makes such groups today; placement in a later release will make them for real.
+
+### 2026-12-07 · a7d0d51 · Protocol: error code `FOUNDED` (42)
 
 - New error code `RR_NET_ERR_FOUNDED = 42` (`RRC_SRV_FOUNDED` in `rr_client.h`): "retry later: the
   node saved its member list and restarts as a member". A node answers it, in place of `FORMING`,
@@ -47,7 +72,7 @@ Newest first.
   restarts its nodes) must treat 42 the same way, as "retry later"; else it sees an unknown error
   code in that window.
 
-### 2026-12-07 · (this commit) · C API: `rrc_found_joiner` asks a node the cluster lists
+### 2026-12-07 · a7d0d51 · C API: `rrc_found_joiner` asks a node the cluster lists
 
 - Before, `rrc_found_joiner` returned `RRC_OK` and did nothing when the cluster already listed the
   new node's address. Right after `rrc_node_drop` of that address every node, the leader too,

@@ -7,7 +7,8 @@ target_compile_definitions(test_server PRIVATE EXT_LEADER="$<TARGET_FILE:ext_tes
 add_dependencies(test_server ext_test_leader ext_test_settings)
 add_test(NAME server COMMAND test_server)
 
-add_executable(test_server_cluster test_server_cluster.c ../net/testpki.c ../net/testfound.c)
+add_executable(test_server_cluster test_server_cluster.c ../net/testpki.c ../net/testfound.c
+	../net/testclient.c)
 target_include_directories(test_server_cluster PRIVATE ../net)
 target_link_libraries(test_server_cluster PRIVATE rr_server rr_client rr_testcommon)
 target_compile_definitions(test_server_cluster PRIVATE EXT_LEADER="$<TARGET_FILE:ext_test_leader>")

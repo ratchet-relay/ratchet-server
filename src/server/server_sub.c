@@ -350,6 +350,7 @@ void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req)
 	rr_net_subscribe_t m;
 	uint32_t rid = rr_srvcl_request_id(req->body, req->len);
 	uint32_t topic_id = 0;
+	uint32_t elsewhere = 0;
 	rr_server_group_t *g = NULL;
 
 	if (rr_net_subscribe_decode(req->body, req->len, &m) != RR_OK || !rr_topic_name_valid(m.name) ||
@@ -359,8 +360,14 @@ void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req)
 	}
 
 	/* Check the right before the lookup, so a client cannot find out which topics exist. */
-	uint16_t code =
-	    rr_srvcl_topic_access(srv, req->principal, m.topic, RR_ACL_CONSUME, &topic_id, &g);
+	uint16_t code = rr_srvcl_topic_route(srv, req->principal, m.topic, RR_ACL_CONSUME, &topic_id,
+	                                     &g, &elsewhere);
+
+	if (elsewhere != 0) {
+		rr_srvcl_redirect_member(srv, elsewhere, rid, req->reply);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
 
 	if (code != 0) {
 		if (code == RR_NET_ERR_DENIED) {

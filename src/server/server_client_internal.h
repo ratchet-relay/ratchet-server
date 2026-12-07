@@ -255,6 +255,26 @@ uint16_t rr_srvcl_topic_access(struct rr_server *srv, const char *principal, con
                                uint8_t action, uint32_t *topic_id, rr_server_group_t **group);
 
 /*
+ * rr_srvcl_topic_access, and *elsewhere is the group of a topic that this node does not run: the
+ * cluster table has it and the group's row does not list this node. The answer is BUSY then, or
+ * DENIED without the right. 0 for any other topic.
+ */
+uint16_t rr_srvcl_topic_route(struct rr_server *srv, const char *principal, const char *topic,
+                              uint8_t action, uint32_t *topic_id, rr_server_group_t **group,
+                              uint32_t *elsewhere);
+
+/* Raft thread: REDIRECT to the leader of a group not run here, from the health reports. */
+void rr_srvcl_redirect_elsewhere(struct rr_server *srv, uint32_t group_id, uint32_t request_id,
+                                 rr_net_client_reply_t *reply);
+
+/*
+ * Raft thread: REDIRECT a reader of a group not run here to a member with a fresh report that is
+ * not unhealthy, round robin over such members; with none, as rr_srvcl_redirect_elsewhere.
+ */
+void rr_srvcl_redirect_member(struct rr_server *srv, uint32_t group_id, uint32_t request_id,
+                              rr_net_client_reply_t *reply);
+
+/*
  * The topic patterns that rules of the table give the principal admin on: its scope. Only table
  * rules count, never admin_principal. *scope is NULL when there is none; rr_free it.
  */

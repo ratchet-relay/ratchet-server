@@ -216,8 +216,15 @@ static void handle_begin(struct rr_server *srv, client_req_t *req)
 	}
 
 	uint32_t rid = m.request_id;
-	uint16_t code =
-	    rr_srvcl_topic_access(srv, req->principal, m.topic, RR_ACL_PUBLISH, &topic_id, &g);
+	uint32_t elsewhere = 0;
+	uint16_t code = rr_srvcl_topic_route(srv, req->principal, m.topic, RR_ACL_PUBLISH, &topic_id,
+	                                     &g, &elsewhere);
+
+	if (elsewhere != 0) {
+		rr_srvcl_redirect_elsewhere(srv, elsewhere, rid, req->reply);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
 
 	if (!rr_consensus_is_leader(g->consensus)) {
 		rr_srvcl_redirect_group(g, rid, req->reply);
@@ -653,6 +660,7 @@ static void publish_alone(struct rr_server *srv, client_req_t *req, const rr_net
 	rr_server_group_t *g = &srv->data;
 	rr_net_publish_msg_t m;
 	uint32_t topic_id = 0;
+	uint32_t elsewhere = 0;
 	uint16_t access = 0;
 	bool reply = head->ack == RR_NET_ACK_COMMIT;
 	uint16_t code = head->count != 1 ? RR_NET_ERR_BAD_REQUEST : 0;
@@ -667,7 +675,14 @@ static void publish_alone(struct rr_server *srv, client_req_t *req, const rr_net
 	}
 
 	if (code == 0) {
-		access = rr_srvcl_topic_access(srv, req->principal, m.topic, RR_ACL_PUBLISH, &topic_id, &g);
+		access = rr_srvcl_topic_route(srv, req->principal, m.topic, RR_ACL_PUBLISH, &topic_id, &g,
+		                              &elsewhere);
+	}
+
+	if (elsewhere != 0) {
+		rr_srvcl_redirect_elsewhere(srv, elsewhere, head->request_id, req->reply);
+		rr_srvcl_complete(srv, req);
+		return;
 	}
 
 	if (!rr_consensus_is_leader(g->consensus)) {

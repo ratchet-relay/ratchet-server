@@ -231,6 +231,11 @@ rr_status_t rr_server_group_open_all(struct rr_server *srv)
 		uint32_t id = rr_apply_group_at(cl, i)->id;
 		bool open = rr_server_group_find_data(srv, id) != NULL ||
 		            !rr_srvmember_listed(srv, id, srv->cfg.global.node_id);
+
+#ifdef RR_TEST_HOOKS
+		open = open || id == atomic_load(&srv->test_hold);
+#endif
+
 		rr_status_t st = open ? RR_OK : open_group(srv, id);
 
 		if (st != RR_OK) {

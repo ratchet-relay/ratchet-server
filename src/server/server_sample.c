@@ -26,6 +26,7 @@ void rr_srvsample_check(struct rr_server *srv, client_req_t *req)
 	rr_server_group_t *grp = NULL;
 	rr_topic_def_t def;
 	uint32_t topic_id = 0;
+	uint32_t elsewhere = 0;
 
 	if (rr_net_sample_decode(req->body, req->len, &m) != RR_OK) {
 		fail(req, rr_srvcl_request_id(req->body, req->len), RR_NET_ERR_BAD_REQUEST);
@@ -33,11 +34,13 @@ void rr_srvsample_check(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	uint16_t code =
-	    rr_srvcl_topic_access(srv, req->principal, m.name, RR_ACL_CONSUME, &topic_id, &grp);
+	uint16_t code = rr_srvcl_topic_route(srv, req->principal, m.name, RR_ACL_CONSUME, &topic_id,
+	                                     &grp, &elsewhere);
 	rr_apply_t *a = grp->replay.apply;
 
-	if (code != 0) {
+	if (elsewhere != 0) {
+		rr_srvcl_redirect_member(srv, elsewhere, m.request_id, req->reply);
+	} else if (code != 0) {
 		if (code == RR_NET_ERR_DENIED) {
 			RR_LOG_WARN("a client was denied a sample: no ACL rule gives it consume on the topic");
 		}

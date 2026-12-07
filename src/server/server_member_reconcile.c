@@ -23,7 +23,7 @@ static void log_refused(const char *action, int32_t id, rr_status_t st)
 	}
 }
 
-const rr_group_place_t *rr_srvmember_place(struct rr_server *srv, uint32_t group_id,
+const rr_group_place_t *rr_srvmember_place(const struct rr_server *srv, uint32_t group_id,
                                            uint64_t *changed_index)
 {
 	const rr_meta_group_t *row = rr_apply_group_row(srv->cluster.replay.apply, group_id);
@@ -37,7 +37,7 @@ const rr_group_place_t *rr_srvmember_place(struct rr_server *srv, uint32_t group
 	return group_id == RR_GROUP_DEFAULT_ID ? &ALL_NODES : NULL;
 }
 
-bool rr_srvmember_listed(struct rr_server *srv, uint32_t group_id, uint32_t node_id)
+bool rr_srvmember_listed(const struct rr_server *srv, uint32_t group_id, uint32_t node_id)
 {
 	uint64_t changed = 0;
 	const rr_group_place_t *place = rr_srvmember_place(srv, group_id, &changed);
@@ -49,6 +49,20 @@ bool rr_srvmember_listed(struct rr_server *srv, uint32_t group_id, uint32_t node
 
 	rr_group_place_effective(place, rr_apply_members(srv->cluster.replay.apply), &want);
 	return rr_group_members_find(&want, node_id) >= 0;
+}
+
+bool rr_srvmember_elsewhere(const struct rr_server *srv, uint32_t group_id)
+{
+	uint64_t changed = 0;
+
+	for (const rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+		if (g->id == group_id) {
+			return false;
+		}
+	}
+
+	return rr_srvmember_place(srv, group_id, &changed) != NULL &&
+	       !rr_srvmember_listed(srv, group_id, srv->cfg.global.node_id);
 }
 
 /* Add a listed node that is not in the data group. True when it tried, or the node is skipped. */
