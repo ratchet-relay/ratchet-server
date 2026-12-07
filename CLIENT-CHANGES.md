@@ -51,7 +51,7 @@ Newest first.
 - Impact: none for a client that follows `REDIRECT`. A client that checks which node answered a
   dry run of an alter sees the group leader now.
 
-### 2026-12-07 · (this commit) · Protocol: row flag `FOUNDED` (bit 4) in `NODE_LIST_OK`
+### 2026-12-07 · 9793ce7 · Protocol: row flag `FOUNDED` (bit 4) in `NODE_LIST_OK`
 
 - New row flag `RR_NET_NODE_FOUNDED = 16` (bit 4). A node sets it on its own row (the one with
   `SELF`) in `NODE_LIST_OK` once it has applied the founding member list, the entry the
@@ -63,7 +63,7 @@ Newest first.
 - Impact: required. An SDK must accept bit 4 on a node row. To know when `MEMBER_ADD` stops
   answering `BUSY` after a founding, wait until the leader's own row has the flag.
 
-### 2026-12-07 · (this commit) · C API: `founded` in `rrc_node_t` and `rrc_found_wait_t`
+### 2026-12-07 · 9793ce7 · C API: `founded` in `rrc_node_t` and `rrc_found_wait_t`
 
 - `rrc_node_t` gains `int founded`, set from the flag above (`rrc_node_list` self row only).
 - `rrc_found_wait_t` gains `int founded`: the leader answered and its own row has the flag.
