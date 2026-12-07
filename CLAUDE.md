@@ -36,7 +36,7 @@ This document provides guidance for generating and reviewing code in the Ratchet
 
 **Edge Cases and Failure Modes:** Tests should explicitly cover edge cases, boundary conditions, and potential failure scenarios. This is especially important for changes affecting the log, the apply step, checkpoint and recovery, segment roll and retention, and log compaction.
 
-**Platform-Specific Testing:** Ratchet Relay supports Linux, with GCC and Clang. macOS is for local development only: pull request CI does not build it, and the nightly flake hunt does. Keep macOS building, and test a change on it when it touches platform-specific code (`src/platform/`, kqueue) or compiler-specific features.
+**Platform-Specific Testing:** Ratchet Relay supports Linux, with GCC and Clang. macOS is for local development only: pull request CI does not build it, and the nightly tests (`flake-hunt.yml`) do. Keep macOS building, and test a change on it when it touches platform-specific code (`src/platform/`, kqueue) or compiler-specific features.
 
 ### Performance Considerations
 
