@@ -1554,8 +1554,11 @@ static int test_join_snapshot(void)
 	CHECK(rr_server_member_add(srv[cl], node_id_of(3), "127.0.0.1", ports[3], false) == RR_OK);
 
 	uint64_t end = now_ms() + rrt_ms(60000);
+	uint32_t id4 = 0;
 
-	while (now_ms() < end && voting_of(leader, node_id_of(3), &count) != 1) {
+	/* The joiner votes in the cluster group before its data group snapshot is installed. */
+	while (now_ms() < end && (voting_of(leader, node_id_of(3), &count) != 1 ||
+	                          rr_server_topic_find(srv[3], "orders", &id4) != RR_OK)) {
 		CHECK(tick_all() == 0);
 		sleep_ms(1);
 	}
@@ -1563,8 +1566,6 @@ static int test_join_snapshot(void)
 	CHECK(voting_of(leader, node_id_of(3), &count) == 1);
 
 	/* The joiner has the topic with the same id, and it follows new entries. */
-	uint32_t id4 = 0;
-
 	CHECK(rr_server_topic_find(srv[3], "orders", &id4) == RR_OK && id4 == topic_id);
 	CHECK(first_log_index(3) > 1);
 	CHECK(commit_msg(leader, topic_id, 100, 100, &last) == 0);
