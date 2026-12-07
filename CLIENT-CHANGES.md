@@ -36,6 +36,21 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-07 · (this commit) · Server behavior: dry runs of `TOPIC_DROP` and `TOPIC_ALTER`
+
+- A dry run of `TOPIC_ALTER` is now answered by the leader of the topic's group, as a dry run of
+  `TOPIC_DROP` already was. Another node answers `REDIRECT` to that leader. Before, the cluster
+  leader answered it.
+- A dry run of either, for a topic of a group this node does not run, now gets `REDIRECT` to the
+  group's leader, from the health reports (`NO_LEADER` when no report names one). Before, it got
+  `BUSY`, or a `REDIRECT` to the default group's leader. A group that lists this node but is not
+  open here yet answers `BUSY`.
+- A group leader that is not the cluster leader answers from the topic table it has applied, so
+  right after an alter it may answer `TOPIC_VERSION`: read the topic from that node and try again.
+- A real drop or alter still goes to the cluster leader. Nothing else changes.
+- Impact: none for a client that follows `REDIRECT`. A client that checks which node answered a
+  dry run of an alter sees the group leader now.
+
 ### 2026-12-07 · (this commit) · Protocol: row flag `FOUNDED` (bit 4) in `NODE_LIST_OK`
 
 - New row flag `RR_NET_NODE_FOUNDED = 16` (bit 4). A node sets it on its own row (the one with

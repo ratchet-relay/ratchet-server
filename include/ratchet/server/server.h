@@ -358,7 +358,8 @@ typedef struct rr_server_alter_impact {
 } rr_server_alter_impact_t;
 
 /*
- * Raft thread, on the leader. RR_ERR_DENIED on a node that is not the leader, RR_ERR_INVALID for a
+ * Raft thread, on the leader of the topic's data group or of the cluster group: the retention
+ * preview is right only on the data leader. RR_ERR_DENIED on any other node, RR_ERR_INVALID for a
  * bad name, mask or value, RR_ERR_NOT_FOUND for an unknown topic, RR_ERR_CONFLICT when the topic
  * has another settings version, RR_ERR_TIMEOUT while a drop or an alter of this topic is proposed
  * and not applied. The caller checks the right to alter before it calls this.

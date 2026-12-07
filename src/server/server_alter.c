@@ -24,10 +24,6 @@ static bool alter_pending(const struct rr_server *srv, uint32_t topic_id)
 static rr_status_t check(rr_server_t *srv, const rr_server_alter_spec_t *spec, rr_alter_t *alter,
                          rr_topic_def_t *def, rr_server_alter_impact_t *out)
 {
-	if (!rr_consensus_is_leader(srv->cluster.consensus)) {
-		return RR_ERR_DENIED;
-	}
-
 	if (spec == NULL || spec->name == NULL || !rr_topic_name_valid(spec->name)) {
 		return RR_ERR_INVALID;
 	}
@@ -50,7 +46,8 @@ static rr_status_t check(rr_server_t *srv, const rr_server_alter_spec_t *spec, r
 
 	memcpy(alter->name, spec->name, strlen(spec->name));
 
-	if (!rr_srvtopic_table_ready(srv)) {
+	/* A follower answers from the table it applied; only a new leader must catch up first. */
+	if (rr_consensus_is_leader(srv->cluster.consensus) && !rr_srvtopic_table_ready(srv)) {
 		return RR_ERR_TIMEOUT;
 	}
 
@@ -130,6 +127,15 @@ rr_status_t rr_server_topic_alter_impact(rr_server_t *srv, const rr_server_alter
 {
 	rr_alter_t alter;
 	rr_topic_def_t def;
+	uint32_t id = 0;
+	rr_server_group_t *own =
+	    spec != NULL && spec->name != NULL ? rr_srvtopic_group_named(srv, spec->name, &id) : NULL;
+
+	if (!rr_consensus_is_leader((own != NULL ? own : &srv->data)->consensus) &&
+	    !rr_consensus_is_leader(srv->cluster.consensus)) {
+		return RR_ERR_DENIED;
+	}
+
 	rr_status_t st = check(srv, spec, &alter, &def, out);
 
 	if (st != RR_OK || (out->reductions & RR_SERVER_ALTER_RETENTION) == 0) {
@@ -174,9 +180,14 @@ rr_status_t rr_server_topic_alter(rr_server_t *srv, const rr_server_alter_spec_t
 	rr_alter_t alter;
 	rr_topic_def_t def;
 	rr_server_alter_impact_t impact;
-	rr_status_t st = check(srv, spec, &alter, &def, &impact);
 
 	*index = 0;
+
+	if (!rr_consensus_is_leader(srv->cluster.consensus)) {
+		return RR_ERR_DENIED;
+	}
+
+	rr_status_t st = check(srv, spec, &alter, &def, &impact);
 
 	if (st != RR_OK) {
 		return st;
