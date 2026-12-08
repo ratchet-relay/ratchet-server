@@ -317,7 +317,13 @@ rr_status_t rr_server_start_group(rr_server_group_t *g)
 		rr_server_floor_warn(g->srv->cfg.global.min_voters, rr_server_voter_count(members, count));
 	}
 
-	return start_group(g, members, count);
+	st = start_group(g, members, count);
+
+	if (st == RR_OK) {
+		rr_srvheld_note(g);
+	}
+
+	return st;
 }
 
 rr_status_t rr_server_start_consensus(struct rr_server *srv)

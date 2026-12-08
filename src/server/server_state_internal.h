@@ -135,6 +135,7 @@ typedef struct rr_server_group {
 	int32_t reconcile_warned; /* the last listed node skipped with a WARN. Raft thread */
 	bool unlist_warned;       /* kept while unlisted, with a WARN. Raft thread */
 	bool tail_votes;          /* the log above tail_from makes this node a voter. Raft thread */
+	bool held_mark;           /* the held mark of this copy is on disk. Raft thread */
 	uint64_t tail_from;       /* the applied index + 1 when the log scan started, 0 for none */
 	uint64_t tail_next;       /* the next log index to scan */
 
@@ -385,6 +386,24 @@ rr_status_t rr_server_group_sweep(struct rr_server *srv);
 /* True when this node has the log folder of the group and no delete marker for it. */
 bool rr_server_group_has_copy(const struct rr_server *srv, uint32_t id);
 
+#define RR_SERVER_HELD_SUFFIX ".held"
+
+/*
+ * The held mark <txlog_dir>/<group id>.held says that this node saved a member list of the group.
+ * It outlives the group's folders, and goes only when the copy is deleted on purpose. Raft thread.
+ */
+
+/* Write the mark once the saved state of the group has members. A failure is tried again. */
+void rr_srvheld_note(rr_server_group_t *g);
+
+bool rr_srvheld_present(const struct rr_server *srv, uint32_t id);
+
+/* True when the mark is there and the saved state of the group has no member list. */
+bool rr_srvheld_lost(const struct rr_server *srv, uint32_t id);
+
+/* Durable when this returns RR_OK. A mark that is not there is RR_OK. */
+rr_status_t rr_srvheld_remove(const struct rr_server *srv, uint32_t id);
+
 /* Free the groups that rr_server_group_open_all made. Call when everything in them is closed. */
 void rr_server_group_free_all(struct rr_server *srv);
 
@@ -397,8 +416,9 @@ rr_status_t rr_server_group_found(struct rr_server *srv, uint32_t id, uint64_t i
 
 /*
  * Open and start every group of the group table that lists this node, or of which it has a copy,
- * and is not open. The first
- * failure is returned. Raft thread, or before the server runs.
+ * and is not open. The first failure is returned. A group whose copy is lost (rr_srvheld_lost) is
+ * not opened and is not a failure: it is logged, the others open, and the next try waits. Raft
+ * thread, or before the server runs.
  */
 rr_status_t rr_server_group_open_all(struct rr_server *srv);
 

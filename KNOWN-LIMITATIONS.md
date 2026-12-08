@@ -31,10 +31,58 @@ on this node until its add arrives (a Debug build stops on a Raft assert there),
 was dropped from the cluster but is still in the group is missing until its removal arrives.
 
 Who is affected: a cluster that changes a group's row, or drops a node, while another node opens
-that group for the first time or after it lost its copy. The window closes when the group's log
-reaches the node.
+that group for the first time. The window closes when the group's log reaches the node.
 
 What to do: let one membership change finish before the next one starts.
 
 Fix planned: yes. The leader of the group sends its member list to a node that joins, so the node
 never starts from the row.
+
+
+## A node that lost its copy of a group is repaired by hand
+
+What happens: a node that held a copy of a data group and starts without the group's saved state
+does not open that group. It logs an ERROR every 5 seconds that names the group and the folders,
+and its other groups run. The other nodes still count it as a member of the group, so the group
+has one voter less until the repair. While a group is refused, the node looks for groups to open
+or delete every 5 seconds, not at once.
+
+Who is affected: an operator whose node lost `<txlog_dir>/<group id>`. A crash while the node
+installs a snapshot of a group that it held before leaves the same state.
+
+What to do: run `rr_cluster drop-node` for the node, stop it, delete its `txlog_dir`, `data_dir`
+and `datadir` folders, start it and run `rr_cluster add-node`. This repairs every group of the
+node at once: there is no repair of one group yet.
+
+Fix planned: yes. The per-group member commands of V5-5 repair one group, and a copy id lets the
+cluster repair a lost copy on its own.
+
+
+## A copy lost together with its held mark is not noticed
+
+What happens: the mark `<txlog_dir>/<group id>.held` is how a node knows that it held a copy. If
+the mark is lost with the copy while the node's cluster state survives, the node takes the group
+for a new one and joins it without a vote, while the other nodes still count it as a voter. It
+then never asks for votes in that group.
+
+Who is affected: an operator who deletes files inside `txlog_dir` by hand. A lost `txlog_dir` as
+a whole is not affected: the node then has no cluster state and must be added again.
+
+What to do: repair the node as in the entry above.
+
+Fix planned: yes. A copy id in the group's member rows, planned with V5-5.
+
+
+## The default group does not follow the lost-copy rule yet
+
+What happens: a clustered node that lost the saved state of the default group, and kept its
+cluster state, starts as a forming node and tells the operator to run `rr_cluster start-cluster`.
+The other nodes refuse its link and ask for `rr_cluster drop-node`, which is the right repair.
+A standalone node starts with an empty default group.
+
+Who is affected: an operator whose node lost `<txlog_dir>/1`.
+
+What to do: follow the other nodes' message: drop the node, delete its folders and add it again.
+Do not run `rr_cluster start-cluster` on it.
+
+Fix planned: yes. The default group gets the same refusal as every other group.
