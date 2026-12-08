@@ -36,7 +36,7 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
-### 2026-12-07 · (this commit) · Server behavior: `SUBSCRIBE` is answered from current state
+### 2026-12-07 · dc76f85 · Server behavior: `SUBSCRIBE` is answered from current state
 
 - A node now answers `SUBSCRIBE` only after it has applied everything that the group had committed
   when the request came in. Before, a follower that was behind filled `generation` and `cursor`

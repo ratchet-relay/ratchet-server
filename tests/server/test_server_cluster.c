@@ -438,12 +438,26 @@ static int new_topic(const rr_server_topic_spec_t *spec, uint32_t *id, uint64_t 
 	uint64_t end = now_ms() + rrt_ms(10000);
 	rr_status_t st = RR_ERR_EXT_MISSING;
 
-	/* A new leader waits for the nodes to report their extensions. */
-	while (st == RR_ERR_EXT_MISSING && now_ms() < end) {
+	/*
+	 * A new leader waits for the nodes to report their extensions, and a create is refused with a
+	 * timeout until the leader has applied the create before it.
+	 */
+	for (;;) {
 		int cl = cluster_leader();
 
 		CHECK(cl >= 0);
 		st = rr_server_topic_create(srv[cl], spec, id, index);
+
+		if ((st != RR_ERR_EXT_MISSING && st != RR_ERR_TIMEOUT) || now_ms() >= end) {
+			break;
+		}
+
+		CHECK(tick_all() == 0);
+		sleep_ms(1);
+	}
+
+	if (st != RR_OK) {
+		fprintf(stderr, "new_topic: the create ended with status %d\n", (int) st);
 	}
 
 	CHECK(st == RR_OK);
@@ -5518,6 +5532,25 @@ static int allow_admin(const char *name)
 	return 0;
 }
 
+/* allow_admin returns once the leader took the change: wait until every node has applied it. */
+static int wait_allowed(const char *name)
+{
+	for (uint64_t end = now_ms() + rrt_ms(20000);; tick_for(20)) {
+		int all = 1;
+
+		CHECK(now_ms() < end);
+
+		for (int i = 0; i < SLOTS; i++) {
+			all = all &&
+			      (srv[i] == NULL || rr_server_authorize(srv[i], ADMIN, name, RR_ACL_CONSUME) != 0);
+		}
+
+		if (all) {
+			return 0;
+		}
+	}
+}
+
 /* Node k keeps a report from node from that leads no group. */
 static int inject_no_led(int k, int32_t from)
 {
@@ -5801,6 +5834,8 @@ static int behind_setup(int *leader)
 
 	CHECK(wait_applied(last, 15000) == 0);
 	CHECK(allow_admin("orders") == 0);
+	CHECK(wait_allowed("orders") == 0);
+
 	CHECK(rr_server_cursor_seek(srv[*leader], 1, "s7", 0, 2) == RR_OK);
 	CHECK(wait_cursor(1, "s7", 1, 2, 15000) == 0);
 	return 0;
@@ -6020,6 +6055,7 @@ static int test_group_elsewhere_admin(void)
 	rr_net_topic_drop_ok_t dok;
 
 	CHECK(allow_admin("bills2") == 0);
+	CHECK(wait_allowed("bills2") == 0);
 
 	snprintf(dr.name, sizeof(dr.name), "bills2");
 	a.type = RR_NET_FRAME_TOPIC_DROP;
