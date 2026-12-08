@@ -78,7 +78,7 @@ static rr_status_t note_join(rr_server_group_t *g, const rr_consensus_msg_t *msg
  */
 static bool vote_blocked(const rr_server_group_t *g, const rr_consensus_msg_t *msg)
 {
-	return msg->type == RR_CONSENSUS_VOTE_REQ && g != &g->srv->cluster &&
+	return msg->type == RR_CONSENSUS_VOTE_REQ &&
 	       rr_consensus_applied_index(g->consensus) < g->replay.meta.join_floor;
 }
 

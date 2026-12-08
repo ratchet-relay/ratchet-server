@@ -712,7 +712,8 @@ static const char *const watch_needles[] = {"group cluster is led by node",
                                             "forming: run rr_cluster start-cluster",
                                             "has no state but is a voting member",
                                             "holding a member list of",
-                                            "joins it without a vote (group = 1)"};
+                                            "joins it without a vote (group = 1)",
+                                            "joins it without a vote (group = 0)"};
 #define WATCH_NEEDLES (sizeof(watch_needles) / sizeof(watch_needles[0]))
 static _Atomic int watch_seen[WATCH_NEEDLES];
 static atomic_bool watching;
@@ -4422,6 +4423,8 @@ static int set_inflight(int cl, uint64_t n, uint64_t last)
 	return 0;
 }
 
+static int held(int i, unsigned group);
+
 /*
  * A node joins after the cluster group deleted its old log: it gets the state by snapshot. What it
  * saved before its first own checkpoint is enough to start again after a crash.
@@ -4528,12 +4531,14 @@ static int test_join_cluster_snapshot(void)
 	}
 
 	/* A cut-short install of the cluster group wipes that group only: the topics stay. */
-	CHECK(plant_marker(0) == 0);
+	CHECK(held(3, 0) && plant_marker(0) == 0);
 
 	for (int i = 0; i < SLOTS; i++) {
 		CHECK(rr_server_create(&cfgs[i], &srv[i]) == RR_OK);
 	}
 
+	/* Its mark went with it: the copy is a new one, not a lost one. */
+	CHECK(!held(3, 0));
 	CHECK(rr_server_cluster_applied_index(srv[3]) == 0);
 	CHECK(same_topic_files(0, 3, "orders") == 0);
 	CHECK(all_have_topic("orders", 1) == 0);
@@ -5474,6 +5479,151 @@ static int test_found_commit_cut(void)
 	CHECK(commit_msg(leader, 1, 1, 1, &last) == 0 && wait_applied(last, 30000) == 0);
 	CHECK(rr_server_applied_index(srv[3]) >= last);
 	return 0;
+}
+
+/* 1 when node i runs the cluster group as an empty copy that takes no part. */
+static int cluster_held_out(int i)
+{
+	static rr_server_test_group_t t;
+
+	return rr_server_test_group(srv[i], 0, &t) == RR_OK && t.member_count == 1 &&
+	       !t.members[0].voting && t.applied == 0 && !t.leader && held(i, 0);
+}
+
+/* The number of topics in node i's cluster table. */
+static size_t cluster_topics(int i)
+{
+	static rr_server_test_group_t t;
+
+	return rr_server_test_group(srv[i], 0, &t) == RR_OK ? t.topics : 0;
+}
+
+/*
+ * A cluster voter that lost the cluster group's folder holds the group out and gives no vote. Voter
+ * x is down while the leader y and voter l commit the topic "audit". Then l loses the folder, y
+ * goes and x returns: x lacks the entry and must not be elected with l's vote. When y is back, the
+ * entry is still there. With the held mark lost too, the node is not held out: it joins the group
+ * again without a vote, and gives none before it has the log.
+ */
+static int lost_cluster(bool mark)
+{
+	rr_server_topic_spec_t audit = {.name = "audit", .partition_count = 2};
+	rr_server_topic_spec_t third = {.name = "third", .partition_count = 1};
+	uint64_t last = 0;
+	uint64_t index = 0;
+	uint32_t id = 0;
+	uint32_t third_id = 0;
+	size_t count = 0;
+	int leader = -1;
+	char path[96];
+
+	/* No checkpoint runs: the mark of the cluster group is there from the start as a member. */
+	checkpoint_ms = 3600000;
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+
+	for (int i = 0; i < NODES; i++) {
+		CHECK(held(i, 0));
+	}
+
+	/* A start from a saved member list writes the mark, with no checkpoint. */
+	rr_server_destroy(srv[0]);
+	srv[0] = NULL;
+	CHECK(rr_file_unlink(ROOT "/n1/txlog/0.held") == RR_OK);
+	CHECK(rr_server_create(&cfgs[0], &srv[0]) == RR_OK && held(0, 0));
+	CHECK(wait_leader(&leader) == 0);
+	checkpoint_ms = 0;
+	CHECK(create_topic("orders", &last) == 0);
+
+	int y = cluster_leader();
+
+	CHECK(y >= 0);
+
+	int x = bystander(y, y);
+	int l = bystander(y, x);
+
+	rr_server_destroy(srv[x]);
+	srv[x] = NULL;
+	CHECK(new_topic(&audit, &id, &index) == 0 && id == 2);
+	CHECK(cluster_topics(y) == 2 && cluster_topics(l) == 2);
+	rr_server_destroy(srv[l]);
+	srv[l] = NULL;
+	snprintf(path, sizeof(path), ROOT "/n%d/txlog/0", l + 1);
+	rm_tree(path);
+
+	if (!mark) {
+		snprintf(path, sizeof(path), ROOT "/n%d/txlog/0.held", l + 1);
+		CHECK(rr_file_unlink(path) == RR_OK);
+	}
+
+	rr_server_destroy(srv[y]);
+	srv[y] = NULL;
+
+	watch_start();
+	CHECK(rr_server_create(&cfgs[x], &srv[x]) == RR_OK);
+	CHECK(rr_server_create(&cfgs[l], &srv[l]) == RR_OK);
+
+	if (mark) {
+		CHECK(cluster_held_out(l) && atomic_load(&watch_seen[8]) == 1);
+	} else {
+		CHECK(voting_of(l, node_id_of(l), &count) == 0 && count == NODES);
+		CHECK(atomic_load(&watch_seen[14]) == 1 && atomic_load(&watch_seen[8]) == 0);
+	}
+
+	/* Two of three voters are up, and no leader comes: the only copy with the entry is down. */
+	for (uint64_t end = now_ms() + rrt_ms(8000); now_ms() < end; sleep_ms(1)) {
+		CHECK(tick_all() == 0);
+		CHECK(!rr_server_cluster_is_leader(srv[x]) && !rr_server_cluster_is_leader(srv[l]));
+	}
+
+	watch_stop();
+	CHECK(atomic_load(&watch_seen[9]) == 0 && cluster_topics(x) == 1);
+
+	if (mark) {
+		CHECK(cluster_held_out(l) && atomic_load(&watch_seen[8]) >= 2);
+
+		/* A clean stop leaves the copy lost: the next start holds it out again. */
+		rr_server_destroy(srv[l]);
+		srv[l] = NULL;
+		CHECK(rr_server_create(&cfgs[l], &srv[l]) == RR_OK);
+		CHECK(cluster_held_out(l));
+	}
+
+	/* y is back: the entry is kept, and the next topic takes the next id. */
+	CHECK(rr_server_create(&cfgs[y], &srv[y]) == RR_OK);
+
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0 && cl != l);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000);
+	     cluster_topics(x) != 2 || cluster_topics(y) != 2 || (!mark && cluster_topics(l) != 2);
+	     sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	rr_status_t st = RR_ERR_TIMEOUT;
+
+	for (uint64_t end = now_ms() + rrt_ms(10000); st == RR_ERR_TIMEOUT || st == RR_ERR_EXT_MISSING;
+	     sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+		cl = cluster_leader();
+		CHECK(cl >= 0);
+		st = rr_server_topic_create(srv[cl], &third, &third_id, &index);
+	}
+
+	CHECK(st == RR_OK && third_id == 3);
+	CHECK(mark ? cluster_held_out(l) : voting_of(l, node_id_of(l), &count) == 0);
+	return 0;
+}
+
+static int test_lost_cluster_group(void)
+{
+	return lost_cluster(true);
+}
+
+static int test_lost_cluster_no_mark(void)
+{
+	return lost_cluster(false);
 }
 
 /*
@@ -7516,6 +7666,8 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(lost_default_group),
     RRT_HOOK_CASE(lost_default_no_mark),
     RRT_HOOK_CASE(found_commit_cut),
+    RRT_HOOK_CASE(lost_cluster_group),
+    RRT_HOOK_CASE(lost_cluster_no_mark),
     RRT_HOOK_CASE(group_delete),
     RRT_HOOK_CASE(checkpoint_spread),
     RRT_HOOK_CASE(group_members),

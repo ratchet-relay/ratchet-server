@@ -58,12 +58,33 @@ Fix planned: yes. The per-group member commands of V5-5 repair one group, and a 
 cluster repair a lost copy on its own.
 
 
+## A node that lost its cluster group serves nothing until it is repaired
+
+What happens: a node that held a copy of the cluster group and starts without its saved state
+(`<txlog_dir>/0`), while the held mark `<txlog_dir>/0.held` is still there, stays up and holds the
+cluster group out: it gives no vote and takes no log and no snapshot of it. It logs an ERROR every
+5 seconds. Without the cluster group the node has no topic table, no ACL rules and no member
+list: it opens only its default group, which keeps its vote there. The other nodes still count it
+as a cluster voter, so the cluster group has one voter less until the repair.
+
+Who is affected: an operator whose node lost `<txlog_dir>/0`.
+
+What to do, clustered: run `rr_cluster drop-node` for the node, stop it, delete its `txlog_dir`,
+`data_dir` and `datadir` folders, start it and run `rr_cluster add-node`. What to do, standalone:
+restore `<txlog_dir>/0` from a backup. There is no way to accept the loss of the cluster group of
+a standalone node yet.
+
+Fix planned: yes. Automatic repair of a lost copy, planned with the copy id, covers the cluster
+group too.
+
+
 ## A copy lost together with its held mark is not noticed
 
 What happens: the mark `<txlog_dir>/<group id>.held` is how a node knows that it held a copy. If
 the mark is lost with the copy while the node's cluster state survives, the node takes the group
 for a new one and joins it without a vote, while the other nodes still count it as a voter. It
-then never asks for votes in that group. This holds for the default group too. The same path is
+then never asks for votes in that group. This holds for the default group and for the cluster
+group too. The node gives no vote in the group before it has the log again. The same path is
 right for a copy that held nothing: a snapshot install that a crash cut short.
 
 Who is affected: an operator who deletes files inside `txlog_dir` by hand. A lost `txlog_dir` as

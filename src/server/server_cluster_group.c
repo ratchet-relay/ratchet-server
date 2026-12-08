@@ -34,6 +34,12 @@ rr_status_t rr_server_cluster_open(struct rr_server *srv)
 	bool wiped = false;
 	rr_status_t st = rr_srvsnap_install_cfg(g, &icfg, staging, sizeof(staging));
 
+	/* The mark goes first: a crash after the wipe must not leave a mark with no saved state. */
+	if (st == RR_OK && rr_snapshot_install_pending(&icfg)) {
+		st = rr_srvheld_remove(srv, g->id);
+		g->held_mark = false;
+	}
+
 	if (st == RR_OK) {
 		st = rr_snapshot_install_recover(&icfg, &wiped);
 	}
@@ -173,6 +179,8 @@ rr_status_t rr_server_cluster_checkpoint(struct rr_server *srv)
 
 		return st;
 	}
+
+	rr_srvheld_note(g);
 
 	uint64_t index = g->replay.meta.applied_index;
 
