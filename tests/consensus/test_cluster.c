@@ -1061,6 +1061,88 @@ static int test_lagging_follower_reads_the_log(void)
 	return mem_clean();
 }
 
+/* A voter starts again with nothing: it knows the other voters and has no vote of its own. */
+static int node_restart_empty(sim_t *s, int32_t id)
+{
+	node_t *n = node_by_id(s, id);
+	rr_consensus_member_t members[NODES];
+	rr_consensus_config_t cfg = {0};
+
+	rr_consensus_destroy(n->c);
+	memset(n, 0, sizeof(*n));
+	n->sim = s;
+	n->id = id;
+	n->vote = -1;
+	memset(members, 0, sizeof(members));
+
+	for (int32_t p = 1; p <= NODES; p++) {
+		members[p - 1].id = p;
+		members[p - 1].voting = p != id;
+	}
+
+	cfg.node_id = id;
+	cfg.vote = -1;
+	cfg.members = members;
+	cfg.member_count = NODES;
+	cfg.ops.write = op_write;
+	cfg.ops.wait_synced = op_wait_synced;
+	cfg.ops.synced_index = op_synced_index;
+	cfg.ops.apply = op_apply;
+	cfg.ops.persist = op_persist;
+	cfg.ops.monotonic_us = op_clock;
+	cfg.ops.truncate = op_truncate;
+	cfg.ops.read = op_read;
+	cfg.ops.send = op_send;
+	cfg.ops.member_event = op_member_event;
+	cfg.ops.ctx = n;
+	CHECK(rr_consensus_create(&cfg, &n->c) == RR_OK);
+	CHECK(rr_consensus_start(n->c) == RR_OK);
+
+	return 0;
+}
+
+/* The leader remembers what a voter acknowledged. The voter loses its log: it gets it again. */
+static int test_voter_that_lost_its_log_is_sent_it_again(void)
+{
+	sim_t *s = &g_sim;
+
+	memset(s, 0, sizeof(*s));
+
+	for (int32_t id = 1; id <= NODES; id++) {
+		CHECK(node_start(s, id, 0, 0) == 0);
+	}
+
+	CHECK(sim_run(s, 10000) == 0);
+
+	node_t *l = leader_of(s);
+
+	CHECK(l != NULL);
+
+	node_t *lost = &s->nodes[l->id % NODES];
+	uint64_t term = rr_consensus_term(l->c);
+
+	for (uint8_t t = 1; t <= 5; t++) {
+		CHECK(propose_tag(l, t) == 0);
+	}
+
+	CHECK(sim_run(s, 2000) == 0);
+	CHECK(tag_applied(lost, 5));
+
+	CHECK(node_restart_empty(s, lost->id) == 0);
+	CHECK(lost->log_n == 0);
+	CHECK(sim_run(s, 4000) == 0);
+
+	CHECK(leader_of(s) == l && rr_consensus_term(l->c) == term);
+	CHECK(lost->log_n == l->log_n);
+	CHECK(same_applied(s, l, lost) == 0);
+	CHECK(propose_tag(l, 6) == 0 && sim_run(s, 2000) == 0);
+	CHECK(tag_applied(lost, 6));
+
+	sim_free(s);
+
+	return mem_clean();
+}
+
 /* The log files are deleted before consensus knows the new floor: the leader goes on. */
 static int test_deleted_entry_is_not_sent(void)
 {
@@ -2294,8 +2376,9 @@ int main(void)
 	         test_seeded_voter_replays_its_add() | test_seed_floor_ends() |
 	         test_genuine_removal_stops() | test_inflight_limit() | test_inflight_limit_changes() |
 	         test_leader_alive_holds_off_election() | test_follower_replies_after_sync() |
-	         test_membership() | test_not_electable() | test_learner_never_leads() |
-	         test_apply_disabled() | test_deleted_entry_is_not_sent() | test_transfer_to_voter() |
+	         test_membership() | test_voter_that_lost_its_log_is_sent_it_again() |
+	         test_not_electable() | test_learner_never_leads() | test_apply_disabled() |
+	         test_deleted_entry_is_not_sent() | test_transfer_to_voter() |
 	         test_transfer_refuses_learner() | test_transfer_times_out() |
 	         test_timeout_now_from_follower_dropped() | test_read_confirm();
 
