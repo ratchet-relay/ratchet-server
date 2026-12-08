@@ -162,6 +162,8 @@ typedef struct rr_server_test_group {
 	/* This node's cluster apply: its FOUNDING_LIST index (0 before it) and its member list. */
 	uint64_t founded;
 	rr_group_members_t cluster_members;
+	/* The highest value in the group's replicated cursor table: it is in the synced log. */
+	uint64_t cursor_max;
 } rr_server_test_group_t;
 
 /*

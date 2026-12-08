@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
@@ -3762,15 +3763,27 @@ static int test_read_error(void)
 #define KILL_ROUNDS 8
 #define KILL_MESSAGES 120
 #define KILL_FLUSH_MS 50
-/* An ack is durable within two flushes and a commit: one cursor entry is in flight at a time. */
-#define KILL_SETTLE_MS 700
+/* Loose: an ack is in the log within two flushes and a write. A slow flush must still fail. */
+#define KILL_REPLICATED_MS 5000
 
-/* The child is a whole server. The parent drives it as a client and ends it with SIGKILL. */
-static pid_t spawn_server(uint16_t port)
+/*
+ * The child is a whole server. The parent drives it as a client and ends it with SIGKILL. The child
+ * writes its replicated cursor to *cursor_fd each time it moves: what it reports is in the log.
+ */
+static pid_t spawn_server(uint16_t port, int *cursor_fd)
 {
+	int fds[2];
+
+	if (pipe(fds) != 0) {
+		return -1;
+	}
+
 	pid_t pid = fork();
 
 	if (pid == 0) {
+		uint64_t last = 0;
+
+		close(fds[0]);
 		fixed_port = port;
 
 		if (start_nodes(1, ADMIN) != 0) {
@@ -3778,11 +3791,54 @@ static pid_t spawn_server(uint16_t port)
 		}
 
 		for (;;) {
-			pause();
+			rr_server_test_group_t tg;
+
+			if (rr_server_test_probe(srv[0], 1, &tg, PROBE_MS) == RR_OK && tg.cursor_max != last) {
+				last = tg.cursor_max;
+
+				if (write(fds[1], &last, sizeof(last)) != (ssize_t) sizeof(last)) {
+					_exit(3);
+				}
+			}
+
+			sleep_ms(2);
 		}
 	}
 
+	close(fds[1]);
+
+	if (pid < 0) {
+		close(fds[0]);
+	} else {
+		*cursor_fd = fds[0];
+	}
+
 	return pid;
+}
+
+/* Wait until the server child reports that its replicated cursor is at want. */
+static int wait_replicated(int fd, uint64_t want, long ms)
+{
+	uint64_t now = 0;
+	uint64_t value = 0;
+
+	CHECK(rr_clock_monotonic_us(&now) == RR_OK);
+
+	uint64_t start = now;
+	uint64_t end = now + rrt_ms((uint64_t) ms) * 1000u;
+
+	while (value < want) {
+		struct pollfd p = {.fd = fd, .events = POLLIN};
+
+		CHECK(rr_clock_monotonic_us(&now) == RR_OK && now < end);
+		CHECK(poll(&p, 1, (int) ((end - now) / 1000u) + 1) == 1);
+		CHECK(read(fd, &value, sizeof(value)) == (ssize_t) sizeof(value));
+	}
+
+	CHECK(value == want);
+	CHECK(rr_clock_monotonic_us(&now) == RR_OK);
+	printf("ack to replicated cursor: %llu ms\n", (unsigned long long) ((now - start) / 1000u));
+	return 0;
 }
 
 static int connect_retry(rrt_client_t *c, uint16_t port, const char *who)
@@ -3836,9 +3892,10 @@ static int consume_to(rrt_client_t *c, const rr_net_subscribe_ok_t *ok, uint64_t
 	return 0;
 }
 
-/* SIGKILL while a consumer reads and acks, with the kill at different times after the last ack,
- * some before and some after the cursor flush. A restart must never lose a message and never put
- * the cursor ahead of an ack. A cursor that had time to flush must survive. */
+/* SIGKILL while a consumer reads and acks. Some rounds kill a short time after the last ack, before
+ * or after the cursor flush. The others kill as soon as the server reports the ack in its
+ * replicated cursor. A restart must never lose a message and never put the cursor ahead of an ack.
+ * A cursor that the server reported must survive. */
 static int kill_rounds(pid_t *pid_out)
 {
 	static const long jitter_ms[KILL_ROUNDS] = {0, 0, 15, 0, 33, 0, 48, 0};
@@ -3862,9 +3919,10 @@ static int kill_rounds(pid_t *pid_out)
 		pid_t pid;
 		uint64_t acked = 0;
 		int settled = round % 3 == 0;
+		int cursor_fd = -1;
 
 		CHECK(port != 0);
-		pid = spawn_server(port);
+		pid = spawn_server(port, &cursor_fd);
 		CHECK(pid > 0);
 		*pid_out = pid;
 		ports[0] = port;
@@ -3891,7 +3949,7 @@ static int kill_rounds(pid_t *pid_out)
 		CHECK(connect_retry(&c, port, "user") == 0);
 		CHECK(subscribe_ok(&c, 500u + (uint32_t) round, RR_NET_SUB_BATCH, "app", &ok) == 0);
 
-		/* Never ahead of an ack. After a flush interval it is not behind one either. */
+		/* Never ahead of an ack. One that the server reported is not behind one either. */
 		if (ok.cursor > prev_acked || (prev_settled && ok.cursor != prev_acked)) {
 			fprintf(stderr, "round %d: cursor %llu, last ack %llu, settled %d\n", round,
 			        (unsigned long long) ok.cursor, (unsigned long long) prev_acked, prev_settled);
@@ -3909,12 +3967,18 @@ static int kill_rounds(pid_t *pid_out)
 			target = target > KILL_MESSAGES ? KILL_MESSAGES : target;
 
 			CHECK(consume_to(&c, &ok, target, &acked) == 0);
-			sleep_ms(settled ? (long) rrt_ms(KILL_SETTLE_MS) : jitter_ms[round]);
+
+			if (settled) {
+				CHECK(wait_replicated(cursor_fd, acked, KILL_REPLICATED_MS) == 0);
+			} else {
+				sleep_ms(jitter_ms[round]);
+			}
 		}
 
 		rrt_client_close(&c);
 		*pid_out = 0;
 		CHECK(kill_server(pid) == 0);
+		close(cursor_fd);
 		prev_acked = acked;
 		prev_settled = settled;
 	}
