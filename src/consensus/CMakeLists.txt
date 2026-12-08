@@ -8,6 +8,7 @@ add_library(rr_consensus STATIC
 	consensus_inflight.c
 	consensus_log.c
 	consensus_member.c
+	consensus_read.c
 	consensus_recv.c
 	consensus_reply.c
 	consensus_snapshot.c

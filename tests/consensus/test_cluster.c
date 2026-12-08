@@ -944,6 +944,76 @@ static int test_failover_truncates_stale_tail(void)
 	return mem_clean();
 }
 
+typedef struct confirm {
+	int calls;
+	int ok;
+} confirm_t;
+
+static void on_confirm(void *ctx, bool ok)
+{
+	confirm_t *k = ctx;
+
+	k->calls++;
+	k->ok += ok ? 1 : 0;
+}
+
+/* A leader confirms with a quorum. One that is cut off never confirms, and learns it lost. */
+static int test_read_confirm(void)
+{
+	sim_t *s = &g_sim;
+	confirm_t k = {0, 0};
+
+	memset(s, 0, sizeof(*s));
+
+	for (int32_t id = 1; id <= NODES; id++) {
+		CHECK(node_start(s, id, 0, 0) == 0);
+	}
+
+	CHECK(sim_run(s, 10000) == 0);
+
+	node_t *old = leader_of(s);
+
+	CHECK(old != NULL);
+
+	for (int i = 0; i < NODES; i++) {
+		if (&s->nodes[i] != old) {
+			CHECK(rr_consensus_read_confirm(s->nodes[i].c, on_confirm, &k) == RR_ERR_DENIED);
+		}
+	}
+
+	CHECK(rr_consensus_read_confirm(old->c, NULL, &k) == RR_ERR_INVALID);
+	CHECK(propose_tag(old, 1) == 0);
+
+	uint64_t last = rr_consensus_applied_index(old->c) + 1u;
+
+	CHECK(rr_consensus_read_confirm(old->c, on_confirm, &k) == RR_OK);
+	CHECK(rr_consensus_read_confirm(old->c, on_confirm, &k) == RR_ERR_LIMIT);
+	CHECK(k.calls == 0);
+	CHECK(sim_run(s, 2000) == 0);
+	CHECK(k.calls == 1 && k.ok == 1 && rr_consensus_applied_index(old->c) >= last);
+
+	for (int32_t id = 1; id <= NODES; id++) {
+		s->cut[old->id][id] = 1;
+		s->cut[id][old->id] = 1;
+	}
+
+	CHECK(rr_consensus_read_confirm(old->c, on_confirm, &k) == RR_OK);
+	CHECK(sim_run(s, 6000) == 0);
+	CHECK(k.ok == 1);
+
+	memset(s->cut, 0, sizeof(s->cut));
+	CHECK(sim_run(s, 6000) == 0);
+	CHECK(!rr_consensus_is_leader(old->c) && k.calls == 2 && k.ok == 1);
+
+	/* A confirmation that still waits when the node is destroyed is not reported. */
+	node_t *now = leader_of(s);
+
+	CHECK(now != NULL && rr_consensus_read_confirm(now->c, on_confirm, &k) == RR_OK);
+	sim_free(s);
+	CHECK(k.calls == 2);
+	return mem_clean();
+}
+
 static int test_lagging_follower_reads_the_log(void)
 {
 	sim_t *s = &g_sim;
@@ -2227,7 +2297,7 @@ int main(void)
 	         test_membership() | test_not_electable() | test_learner_never_leads() |
 	         test_apply_disabled() | test_deleted_entry_is_not_sent() | test_transfer_to_voter() |
 	         test_transfer_refuses_learner() | test_transfer_times_out() |
-	         test_timeout_now_from_follower_dropped();
+	         test_timeout_now_from_follower_dropped() | test_read_confirm();
 
 	if (rc == 0) {
 		puts("cluster ok");

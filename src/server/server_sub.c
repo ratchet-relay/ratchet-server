@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include "ratchet/consensus/consensus.h"
 #include "ratchet/core/limits.h"
 #include "ratchet/core/log.h"
 #include "ratchet/core/macros.h"
@@ -9,6 +10,9 @@
 #include "ratchet/platform/clock.h"
 #include "ratchet/server/server.h"
 #include "server_client_internal.h"
+
+/* A SUBSCRIBE waits this many election timers for current state, then it is refused. */
+#define SUB_WAIT_ELECTIONS 2ull
 
 _Static_assert(RR_CONFIG_BATCH_MESSAGES_MAX == RR_NET_BATCH_COUNT_MAX,
                "batch_max_messages must match the protocol limit");
@@ -234,8 +238,25 @@ size_t rr_srvsub_drop_topic(struct rr_server *srv, uint32_t topic_id)
 	return ended;
 }
 
+static void drop_waits(rr_server_group_t *g)
+{
+	while (g->sub_wait_head != NULL) {
+		client_req_t *req = g->sub_wait_head;
+
+		g->sub_wait_head = req->wait_next;
+		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_BUSY);
+		rr_srvcl_complete(g->srv, req);
+	}
+
+	g->sub_wait_tail = NULL;
+}
+
 void rr_srvsub_close_all(struct rr_server *srv)
 {
+	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+		drop_waits(g);
+	}
+
 	while (srv->subs != NULL) {
 		free_sub(srv, &srv->subs);
 	}
@@ -252,6 +273,8 @@ void rr_srvsub_close_group(rr_server_group_t *g)
 		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_BUSY);
 		rr_srvcl_complete(srv, req);
 	}
+
+	drop_waits(g);
 
 	while (*link != NULL) {
 		if ((*link)->group == g) {
@@ -345,28 +368,28 @@ static size_t session_subs(const struct rr_server *srv, uint64_t session_id)
 	return n;
 }
 
-void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req)
+/* True when this node serves the request. Otherwise the request is answered. */
+static bool route(struct rr_server *srv, client_req_t *req, rr_net_subscribe_t *m,
+                  uint32_t *topic_id, rr_server_group_t **group)
 {
-	rr_net_subscribe_t m;
 	uint32_t rid = rr_srvcl_request_id(req->body, req->len);
-	uint32_t topic_id = 0;
 	uint32_t elsewhere = 0;
 	rr_server_group_t *g = NULL;
 
-	if (rr_net_subscribe_decode(req->body, req->len, &m) != RR_OK || !rr_topic_name_valid(m.name) ||
-	    !rr_topic_name_valid(m.topic)) {
+	if (rr_net_subscribe_decode(req->body, req->len, m) != RR_OK || !rr_topic_name_valid(m->name) ||
+	    !rr_topic_name_valid(m->topic)) {
 		fail(srv, req, rid, RR_NET_ERR_BAD_REQUEST);
-		return;
+		return false;
 	}
 
 	/* Check the right before the lookup, so a client cannot find out which topics exist. */
-	uint16_t code = rr_srvcl_topic_route(srv, req->principal, m.topic, RR_ACL_CONSUME, &topic_id,
+	uint16_t code = rr_srvcl_topic_route(srv, req->principal, m->topic, RR_ACL_CONSUME, topic_id,
 	                                     &g, &elsewhere);
 
 	if (elsewhere != 0) {
 		rr_srvcl_redirect_member(srv, elsewhere, rid, req->reply);
 		rr_srvcl_complete(srv, req);
-		return;
+		return false;
 	}
 
 	if (code != 0) {
@@ -376,19 +399,36 @@ void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req)
 		}
 
 		fail(srv, req, rid, code);
-		return;
+		return false;
 	}
 
 	if (rr_srvcl_consumer_redirect(g, rid, req->reply)) {
 		RR_LOG_DEBUG("a subscription on the leader was redirected to another node");
 		rr_srvcl_complete(srv, req);
+		return false;
+	}
+
+	if (*topic_id == 0 || rr_server_topic_dropping(g, *topic_id)) {
+		fail(srv, req, rid, RR_NET_ERR_UNKNOWN_TOPIC);
+		return false;
+	}
+
+	*group = g;
+	return true;
+}
+
+/* The node has current state: check the start, open the subscription and answer. */
+static void subscribe_now(struct rr_server *srv, client_req_t *req)
+{
+	rr_net_subscribe_t m;
+	uint32_t topic_id = 0;
+	rr_server_group_t *g = NULL;
+
+	if (!route(srv, req, &m, &topic_id, &g)) {
 		return;
 	}
 
-	if (topic_id == 0 || rr_server_topic_dropping(g, topic_id)) {
-		fail(srv, req, rid, RR_NET_ERR_UNKNOWN_TOPIC);
-		return;
-	}
+	uint32_t rid = m.request_id;
 
 	uint16_t start_error = check_start(g, &m, topic_id);
 
@@ -488,6 +528,83 @@ void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req)
 	rr_delivery_retain(s->delivery);
 	req->reply->feed = s->delivery;
 	rr_srvcl_complete(srv, req);
+}
+
+/*
+ * The cursor and the generation that SUBSCRIBE_OK carries, and the start check, need state that is
+ * no older than the request: the request waits until this node has applied a read index.
+ */
+void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req)
+{
+	rr_net_subscribe_t m;
+	uint32_t topic_id = 0;
+	rr_server_group_t *g = NULL;
+	uint64_t now = 0;
+
+	if (!route(srv, req, &m, &topic_id, &g)) {
+		return;
+	}
+
+	if (rr_clock_monotonic_us(&now) != RR_OK || rr_srvread_ask(g, &req->index) != RR_OK) {
+		fail(srv, req, m.request_id, RR_NET_ERR_INTERNAL);
+		return;
+	}
+
+	req->request_id = m.request_id;
+	req->group = g;
+	req->deadline_us =
+	    now + SUB_WAIT_ELECTIONS * rr_consensus_election_timer_ms(g->consensus) * 1000ull;
+	req->wait_next = NULL;
+
+	if (g->sub_wait_tail != NULL) {
+		g->sub_wait_tail->wait_next = req;
+	} else {
+		g->sub_wait_head = req;
+	}
+
+	g->sub_wait_tail = req;
+}
+
+void rr_srvsub_wait_tick(rr_server_group_t *g)
+{
+	client_req_t **link = &g->sub_wait_head;
+	client_req_t *tail = NULL;
+	uint64_t now = 0;
+
+	if (*link == NULL || rr_clock_monotonic_us(&now) != RR_OK) {
+		return;
+	}
+
+	while (*link != NULL) {
+		client_req_t *req = *link;
+		bool current = rr_srvread_current(g, req->index);
+
+		if (!current && now < req->deadline_us) {
+			tail = req;
+			link = &req->wait_next;
+			continue;
+		}
+
+		*link = req->wait_next;
+
+		if (*link == NULL) {
+			g->sub_wait_tail = tail;
+		}
+
+		if (current) {
+			subscribe_now(g->srv, req);
+		} else if (rr_srvread_answered(g, req->index)) {
+			RR_LOG_WARN("a subscription was refused: this node did not apply the read index in "
+			            "time (group = %u)",
+			            (unsigned) g->id);
+			fail(g->srv, req, req->request_id, RR_NET_ERR_BUSY);
+		} else {
+			RR_LOG_WARN("a subscription was refused: no leader confirmed a read index in time "
+			            "(group = %u)",
+			            (unsigned) g->id);
+			fail(g->srv, req, req->request_id, RR_NET_ERR_NO_LEADER);
+		}
+	}
 }
 
 /* ACK has no reply. A frame that does not pass is dropped: it is stale, or the client is wrong. */

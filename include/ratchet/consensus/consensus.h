@@ -337,6 +337,18 @@ int rr_consensus_member_caught_up(const rr_consensus_t *c, int32_t id);
  */
 rr_status_t rr_consensus_transfer_leader(rr_consensus_t *c, int32_t id);
 
+typedef void (*rr_consensus_confirm_fn)(void *ctx, bool ok);
+
+/*
+ * Leader only: confirm with a quorum that this node still leads (RR_ERR_DENIED on another node).
+ * done runs once, from a later rr_consensus_tick or message: with ok, this node led after the call
+ * and has applied every entry that was committed before it, so rr_consensus_applied_index is then
+ * an index that a reader on any node may wait for. Without ok the node stopped leading. One
+ * confirmation runs at a time: RR_ERR_LIMIT for a second one. done is not called by
+ * rr_consensus_destroy. Call it on the thread that ticks.
+ */
+rr_status_t rr_consensus_read_confirm(rr_consensus_t *c, rr_consensus_confirm_fn done, void *ctx);
+
 /* The voter that a running transfer goes to, or -1 when none runs. */
 int32_t rr_consensus_transfer_target(const rr_consensus_t *c);
 

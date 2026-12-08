@@ -82,8 +82,10 @@ struct rr_consensus {
 	raft_entry_t **msg_raft_entries;
 	size_t msg_raft_entries_cap;
 	/* Made on the first snapshot chunk: nothing is allocated by a group that never sends one. */
-	rr_cons_snap_peer_t *snap_peers; /* RR_CONSENSUS_PEERS_MAX slots */
-	uint8_t *snap_buf;               /* RR_CONSENSUS_SNAPSHOT_CHUNK_MAX bytes */
+	rr_cons_snap_peer_t *snap_peers;   /* RR_CONSENSUS_PEERS_MAX slots */
+	uint8_t *snap_buf;                 /* RR_CONSENSUS_SNAPSHOT_CHUNK_MAX bytes */
+	rr_consensus_confirm_fn read_done; /* the confirmation that runs, NULL for none */
+	void *read_ctx;
 };
 
 /* Library callbacks and message handlers of the snapshot transfer (consensus_snapshot.c). */

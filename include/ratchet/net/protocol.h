@@ -52,8 +52,15 @@
  * each at most RR_NET_MAX_GROUPS_MAX. An empty zone means the node's host. It describes the node,
  * not one group, so its group id is 0, the cluster group that every node is in. A node sends it
  * to every peer when it changes and every few seconds. It has no reply.
+ * READ_INDEX: the body is a token (8) that the sender made. A node that must answer a client from
+ * state no older than the request sends it to the leader of the group, and sends it again until
+ * the answer comes. READ_INDEX_OK: the body is the token (8) and a log index (8). The leader sends
+ * it after a quorum confirmed that it still led after the READ_INDEX came in. The asking node has
+ * current state once it has applied the index. A node that does not lead sends no answer.
  */
 #define RR_NET_AUX_BODY_MAX (64u * 1024u)
+#define RR_NET_READ_INDEX_BYTES 8u
+#define RR_NET_READ_INDEX_OK_BYTES 16u
 
 /*
  * Body of a HELLO frame: node id (4), reserved (4, zero). Both sides of a node link send one. Bit 31
@@ -548,6 +555,8 @@ typedef enum rr_net_frame_type {
 	RR_NET_FRAME_LEASE_RELEASE = 6, /* a consumer of a node that gives the active role up */
 	RR_NET_FRAME_EXT_LOADED = 7,    /* a node's loaded extension names for the leader */
 	RR_NET_FRAME_NODE_HEALTH = 8,   /* a node's health state for its peers */
+	RR_NET_FRAME_READ_INDEX = 9,    /* a node asks the leader for an index to wait for */
+	RR_NET_FRAME_READ_INDEX_OK = 10, /* the leader's index, after a quorum confirmed it */
 
 	RR_NET_FRAME_CLIENT_HELLO = 16,    /* the first frame of a client connection */
 	RR_NET_FRAME_SERVER_HELLO = 17,    /* the reply to CLIENT_HELLO */

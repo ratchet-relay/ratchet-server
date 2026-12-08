@@ -5332,28 +5332,41 @@ static void *ask_run(void *arg)
 }
 
 /* Send the frame in a to node i as who (a certificate in ROOT) and tick until the reply comes. */
-static int ask(int i, const char *who, ask_t *a)
+static int ask_start(int i, const char *who, ask_t *a, rr_thread_t *t)
 {
-	rr_thread_t t;
-	uint64_t end = now_ms() + rrt_ms(20000);
-	int ticked = 0;
-
+	CHECK(i >= 0 && i < SLOTS);
 	snprintf(a->cert, sizeof(a->cert), ROOT "/%s.crt", who);
 	snprintf(a->key, sizeof(a->key), ROOT "/%s.key", who);
 	a->port = ports[i];
 	a->reply_type = 0;
 	a->reply_len = 0;
 	atomic_store(&a->done, 0);
-	CHECK(rr_thread_create(&t, ask_run, a) == RR_OK);
+	CHECK(rr_thread_create(t, ask_run, a) == RR_OK);
+	return 0;
+}
+
+/* Tick until the reply of a started request comes. */
+static int ask_end(ask_t *a, rr_thread_t *t)
+{
+	uint64_t end = now_ms() + rrt_ms(20000);
+	int ticked = 0;
 
 	while (atomic_load(&a->done) == 0 && now_ms() < end) {
 		ticked |= tick_all();
 		sleep_ms(1);
 	}
 
-	CHECK(rr_thread_join(&t, NULL) == RR_OK);
+	CHECK(rr_thread_join(t, NULL) == RR_OK);
 	CHECK(ticked == 0 && a->rc == 0);
 	return 0;
+}
+
+static int ask(int i, const char *who, ask_t *a)
+{
+	rr_thread_t t;
+
+	CHECK(ask_start(i, who, a, &t) == 0);
+	return ask_end(a, &t);
 }
 
 static int ask_begin(ask_t *a, uint32_t rid, const char *topic)
@@ -5771,6 +5784,141 @@ static int list_at(int i, uint32_t index, rr_net_topic_info_t *info)
 	CHECK(rr_net_topic_list_encode(&m, a.body, &a.len) == RR_OK);
 	CHECK(ask(i, "admin", &a) == 0 && a.reply_type == RR_NET_FRAME_TOPIC_INFO);
 	CHECK(rr_net_topic_info_decode(a.reply, a.reply_len, info) == RR_OK && info->request_id == 70);
+	return 0;
+}
+
+/* Group 1 with a topic, five messages and the subscription s7 at generation 1, cursor 2. */
+static int behind_setup(int *leader)
+{
+	uint64_t last = 0;
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(leader) == 0);
+	CHECK(create_topic("orders", &last) == 0);
+
+	for (uint8_t k = 1; k <= 5; k++) {
+		CHECK(commit_msg(*leader, 1, k, k, &last) == 0);
+	}
+
+	CHECK(wait_applied(last, 15000) == 0);
+	CHECK(allow_admin("orders") == 0);
+	CHECK(rr_server_cursor_seek(srv[*leader], 1, "s7", 0, 2) == RR_OK);
+	CHECK(wait_cursor(1, "s7", 1, 2, 15000) == 0);
+	return 0;
+}
+
+/* SEEK on the leader, and tick until the leader has applied it. */
+static int seek_on_leader(int leader, uint32_t gen, uint64_t value)
+{
+	CHECK(rr_server_cursor_seek(srv[leader], 1, "s7", gen, value) == RR_OK);
+
+	for (uint64_t end = now_ms() + rrt_ms(15000);; sleep_ms(1)) {
+		uint32_t g = 0;
+		uint64_t v = 0;
+
+		CHECK(now_ms() < end && tick_all() == 0);
+		rr_server_cursor_get(srv[leader], 1, "s7", 1, &g, &v);
+
+		if (g == gen + 1u && v == value) {
+			return 0;
+		}
+	}
+}
+
+/*
+ * A follower that missed a SEEK does not answer SUBSCRIBE from its old cursor table. It answers
+ * once it has caught up, with the generation and the cursor of the SEEK.
+ */
+static int test_subscribe_behind(void)
+{
+	static ask_t a;
+	rr_net_subscribe_ok_t ok;
+	rr_thread_t t;
+	int leader = -1;
+
+	CHECK(behind_setup(&leader) == 0);
+
+	int f = (leader + 1) % NODES;
+
+	rr_server_test_cut_group(srv[f], 1, true);
+	CHECK(seek_on_leader(leader, 1, 4) == 0);
+	CHECK(ask_subscribe(&a, 7, "orders") == 0 && ask_start(f, "admin", &a, &t) == 0);
+
+	for (uint64_t end = now_ms() + 100u; now_ms() < end; sleep_ms(1)) {
+		CHECK(tick_all() == 0);
+	}
+
+	CHECK(atomic_load(&a.done) == 0);
+	rr_server_test_cut_group(srv[f], 1, false);
+	CHECK(ask_end(&a, &t) == 0);
+	CHECK(a.reply_type == RR_NET_FRAME_SUBSCRIBE_OK);
+	CHECK(rr_net_subscribe_ok_decode(a.reply, a.reply_len, &ok) == RR_OK);
+	CHECK(ok.generation == 2 && ok.cursor == 4);
+	return 0;
+}
+
+/*
+ * The hook cuts consensus frames only, so the leader still answers with its index. A follower that
+ * cannot reach that index refuses SUBSCRIBE with BUSY and never answers from its old table.
+ */
+static int test_subscribe_cut(void)
+{
+	static ask_t a;
+	int leader = -1;
+
+	CHECK(behind_setup(&leader) == 0);
+
+	int f = (leader + 1) % NODES;
+
+	rr_server_test_cut_group(srv[f], 1, true);
+	CHECK(seek_on_leader(leader, 1, 4) == 0);
+	CHECK(ask_subscribe(&a, 7, "orders") == 0 && ask(f, "admin", &a) == 0);
+	CHECK(error_of(&a, 7) == RR_NET_ERR_BUSY);
+	rr_server_test_cut_group(srv[f], 1, false);
+	return 0;
+}
+
+/* A node whose peers are gone refuses SUBSCRIBE: no leader confirms a read index. */
+static int test_subscribe_alone(void)
+{
+	static ask_t a;
+	int leader = -1;
+
+	CHECK(behind_setup(&leader) == 0);
+
+	int f = (leader + 1) % NODES;
+
+	for (int i = 0; i < NODES; i++) {
+		if (i != f) {
+			rr_server_destroy(srv[i]);
+			srv[i] = NULL;
+		}
+	}
+
+	CHECK(ask_subscribe(&a, 7, "orders") == 0 && ask(f, "admin", &a) == 0);
+	CHECK(error_of(&a, 7) == RR_NET_ERR_NO_LEADER);
+	return 0;
+}
+
+/* A SUBSCRIBE sent to a follower right after the leader applied a SEEK sees that SEEK. */
+static int test_subscribe_after_seek(void)
+{
+	static ask_t a;
+	int leader = -1;
+
+	CHECK(behind_setup(&leader) == 0);
+
+	int f = (leader + 1) % NODES;
+
+	for (uint32_t gen = 1; gen <= 12; gen++) {
+		rr_net_subscribe_ok_t ok;
+
+		CHECK(seek_on_leader(leader, gen, 1u + gen % 4u) == 0);
+		CHECK(ask_subscribe(&a, 7, "orders") == 0 && ask(f, "admin", &a) == 0);
+		CHECK(a.reply_type == RR_NET_FRAME_SUBSCRIBE_OK);
+		CHECK(rr_net_subscribe_ok_decode(a.reply, a.reply_len, &ok) == RR_OK);
+		CHECK(ok.generation == gen + 1u && ok.cursor == 1u + gen % 4u);
+	}
+
 	return 0;
 }
 
@@ -6629,6 +6777,10 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(group_members),
     RRT_HOOK_CASE(group_elsewhere),
     RRT_HOOK_CASE(group_elsewhere_read),
+    RRT_HOOK_CASE(subscribe_behind),
+    RRT_HOOK_CASE(subscribe_cut),
+    RRT_HOOK_CASE(subscribe_alone),
+    RRT_HOOK_CASE(subscribe_after_seek),
     RRT_HOOK_CASE(group_elsewhere_admin),
     RRT_HOOK_CASE(group_elsewhere_dry),
     RRT_HOOK_CASE(led_order),
