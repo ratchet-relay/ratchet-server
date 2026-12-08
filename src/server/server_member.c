@@ -118,6 +118,16 @@ rr_status_t rr_server_test_group(rr_server_t *srv, uint32_t group_id, rr_server_
 
 	out->founded = rr_apply_founded_index(srv->cluster.replay.apply);
 	out->cluster_members = *rr_apply_members(srv->cluster.replay.apply);
+	out->cursor_max = 0;
+
+	const rr_cursor_table_t *cursors = rr_apply_cursors(g->replay.apply);
+
+	for (size_t i = 0; i < rr_cursor_table_count(cursors); i++) {
+		uint64_t value = rr_cursor_table_row(cursors, i)->value;
+
+		out->cursor_max = value > out->cursor_max ? value : out->cursor_max;
+	}
+
 	return RR_OK;
 }
 
