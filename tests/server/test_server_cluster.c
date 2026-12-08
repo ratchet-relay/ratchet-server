@@ -5334,6 +5334,7 @@ static void *ask_run(void *arg)
 /* Send the frame in a to node i as who (a certificate in ROOT) and tick until the reply comes. */
 static int ask_start(int i, const char *who, ask_t *a, rr_thread_t *t)
 {
+	CHECK(i >= 0 && i < SLOTS);
 	snprintf(a->cert, sizeof(a->cert), ROOT "/%s.crt", who);
 	snprintf(a->key, sizeof(a->key), ROOT "/%s.key", who);
 	a->port = ports[i];
