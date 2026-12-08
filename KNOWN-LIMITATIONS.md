@@ -47,8 +47,8 @@ and its other groups run. The other nodes still count it as a member of the grou
 has one voter less until the repair. While a group is refused, the node looks for groups to open
 or delete every 5 seconds, not at once.
 
-Who is affected: an operator whose node lost `<txlog_dir>/<group id>`. A crash while the node
-installs a snapshot of a group that it held before leaves the same state.
+Who is affected: an operator whose node lost `<txlog_dir>/<group id>`. A crash while a node
+installs a snapshot is not affected: that copy held nothing, and the node takes the snapshot again.
 
 What to do: run `rr_cluster drop-node` for the node, stop it, delete its `txlog_dir`, `data_dir`
 and `datadir` folders, start it and run `rr_cluster add-node`. This repairs every group of the

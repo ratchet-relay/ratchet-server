@@ -5,6 +5,7 @@
 #include "ratchet/core/log.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/file.h"
+#include "ratchet/server/snapshot_install.h"
 #include "ratchet/storage/metafile.h"
 #include "server_state_internal.h"
 
@@ -40,6 +41,13 @@ bool rr_srvheld_lost(const struct rr_server *srv, uint32_t id)
 	int n = snprintf(dir, sizeof(dir), "%s/%u", srv->cfg.global.txlog_dir, (unsigned) id);
 
 	if (n < 0 || (size_t) n >= sizeof(dir)) {
+		return false;
+	}
+
+	rr_snapshot_install_cfg_t ic = {.group_dir = dir};
+
+	/* An install runs only on a copy that held nothing: its recovery makes it a new copy. */
+	if (rr_snapshot_install_pending(&ic)) {
 		return false;
 	}
 

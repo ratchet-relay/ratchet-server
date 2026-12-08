@@ -7171,6 +7171,13 @@ static int test_group_held_mark(void)
 	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
 	CHECK(rr_server_test_group(srv[3], 2, &t) == RR_OK && !held(3, 2));
 
+	/* A snapshot install that was cut short is wiped with its mark: the group opens as new. */
+	rr_server_destroy(srv[3]);
+	srv[3] = NULL;
+	CHECK(plant(G2_HELD) == 0 && rr_file_unlink(G2_META) == RR_OK && plant_marker(2) == 0);
+	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
+	CHECK(rr_server_test_group(srv[3], 2, &t) == RR_OK && t.applied == 0 && !held(3, 2));
+
 	/* Unlisted, node 4 deletes its copy and the mark. */
 	CHECK(set_group2(row, "123", "VVV", &row) == 0);
 
