@@ -42,7 +42,7 @@ static rr_status_t read_self_address(struct rr_server *srv)
 	const char *cert = g->tls_cert_path;
 
 	/* A node that never opens the network needs no address. */
-	if (cert[0] == '\0' || (!g->listener && srv->data.replay.meta.member_count < 2)) {
+	if (cert[0] == '\0' || (!g->listener && srv->cluster.replay.meta.member_count < 2)) {
 		return RR_OK;
 	}
 
@@ -168,6 +168,8 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 
 	if (st == RR_OK) {
 		for (rr_server_group_t *g = srv->groups; g != NULL && st == RR_OK; g = g->next) {
+			/* Before the recovery makes the folders of the group again. */
+			g->held_out = rr_srvheld_lost(srv, g->id);
 			st = rr_server_recover(g);
 		}
 	}

@@ -155,6 +155,10 @@ static rr_status_t build_members(rr_server_group_t *grp, rr_consensus_member_t *
 	snprintf(out[0].host, sizeof(out[0].host), "%s", srv->self_host);
 	*count = 1;
 
+	if (grp->held_out) {
+		return RR_OK;
+	}
+
 	/* Only the create entry makes voters. The group has the nodes that its row lists. */
 	if (grp != &srv->data) {
 		rr_consensus_member_t live[RR_CONSENSUS_MEMBERS_MAX];
@@ -218,7 +222,8 @@ void rr_server_member_to_meta(const rr_consensus_member_t *in, rr_meta_member_t 
 
 void rr_server_capture_group(rr_server_group_t *g)
 {
-	if (g->consensus == NULL || g->srv->forming) {
+	/* A held-out group saves no member list: its copy must read as lost at the next start. */
+	if (g->consensus == NULL || g->srv->forming || g->held_out) {
 		return;
 	}
 
@@ -313,10 +318,6 @@ rr_status_t rr_server_start_group(rr_server_group_t *g)
 		return st;
 	}
 
-	if (g == &g->srv->data) {
-		rr_server_floor_warn(g->srv->cfg.global.min_voters, rr_server_voter_count(members, count));
-	}
-
 	st = start_group(g, members, count);
 
 	if (st == RR_OK) {
@@ -369,6 +370,8 @@ rr_status_t rr_server_start_cluster_group(struct rr_server *srv)
 			return st;
 		}
 	}
+
+	rr_server_floor_warn(srv->cfg.global.min_voters, rr_server_voter_count(members, n));
 
 	return start_group(&srv->cluster, members, n);
 }

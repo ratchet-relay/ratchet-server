@@ -36,6 +36,20 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-08 · (this commit) · Server behavior: a node that lost its default group answers requests
+
+- A clustered node that lost the saved state of the default group and kept its held mark is no
+  longer forming. Before, it answered `FORMING` to every request except the founding frames, and
+  it accepted `FOUND_PREPARE`.
+- What a client sees now: the node answers requests as a member. Requests for its other groups
+  and for the cluster group work. `FOUND_PREPARE`, `FOUND_COMMIT` and `FOUND_ABORT` get
+  `NOT_FORMING`.
+- Requests for a topic of the default group are answered from an empty copy that has no leader
+  on this node: expect a redirect or `NO_LEADER`, as from any node that is not the leader. The
+  exact answers were not tested per frame.
+- No wire change for clients.
+- Impact: none for an SDK that follows redirects.
+
 ### 2026-12-07 · dc76f85 · Server behavior: `SUBSCRIBE` is answered from current state
 
 - A node now answers `SUBSCRIBE` only after it has applied everything that the group had committed

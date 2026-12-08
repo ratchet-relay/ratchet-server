@@ -234,6 +234,18 @@ static int copy_file(const char *from, const char *to)
 	return ok;
 }
 
+/* Put an older saved state back, as a crash before the next checkpoint leaves it. */
+static int old_meta(const char *from)
+{
+	CHECK(copy_file(from, META) == 1);
+
+	/* A state from before the first saved member list is from before the held mark too. */
+	rr_status_t st = rr_file_unlink(TXLOG "/1.held");
+
+	CHECK(st == RR_OK || st == RR_ERR_NOT_FOUND);
+	return 0;
+}
+
 /* Tick until the node has applied index. The test thread is the Raft thread. */
 static int run_to(rr_server_t *srv, uint64_t index)
 {
@@ -322,7 +334,7 @@ static int test_commit_and_restart(void)
 	rr_server_destroy(srv);
 
 	/* A crash before any checkpoint: the old file, the whole log replays through consensus. */
-	CHECK(copy_file(ROOT "/meta.old", META) == 1);
+	CHECK(old_meta(ROOT "/meta.old") == 0);
 	srv = NULL;
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
 	CHECK(rr_server_term(srv) == 3 && rr_server_applied_index(srv) == 28);
@@ -869,7 +881,7 @@ static int test_topics(bool encrypted)
 	rm_dir(TOPICS "/1/audit-2");
 
 	/* A crash before any checkpoint: the log creates the topics again over the files. */
-	CHECK(copy_file(ROOT "/meta.old", META) == 1);
+	CHECK(old_meta(ROOT "/meta.old") == 0);
 	srv = NULL;
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
 	CHECK(rr_server_topic_find(srv, "orders", &id) == RR_OK && id == 1);
@@ -934,7 +946,7 @@ static int test_topic_settings_frozen(void)
 
 	/* The default shrinks to 1, and a replay from the old checkpoint still uses the log. */
 	cfg.topic_defaults.partitions = 1;
-	CHECK(copy_file(ROOT "/meta.old", META) == 1);
+	CHECK(old_meta(ROOT "/meta.old") == 0);
 	srv = NULL;
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
 	CHECK(rr_server_topic_find(srv, "payments", &id) == RR_OK && id == 2);
@@ -982,7 +994,7 @@ static int test_topic_drop_crash(void)
 	rr_server_destroy(srv);
 
 	/* The old checkpoint and the files are back: the entry in the log removes the topic again. */
-	CHECK(copy_file(ROOT "/meta.pre", META) == 1);
+	CHECK(old_meta(ROOT "/meta.pre") == 0);
 	CHECK(put_back_files() == 0);
 	srv = NULL;
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
@@ -1832,6 +1844,81 @@ static int test_standalone_new_group(void)
 	CHECK(run_topic(srv, index, id) == 0 && tick_for(srv, 50) == 0);
 	CHECK(rr_server_topic_find(srv, "bills", &found) == RR_ERR_NOT_FOUND && group_gone(2));
 	rr_server_destroy(srv);
+	return 0;
+}
+
+#ifdef RR_TEST_HOOKS
+/* 0 when the group is open with the node as its only voter and leader, or (out) takes no part. */
+static int standalone_group(rr_server_t *srv, uint32_t id, bool out)
+{
+	static rr_server_test_group_t tg;
+
+	CHECK(rr_server_test_group(srv, id, &tg) == RR_OK && tg.member_count == 1);
+	CHECK(out ? !tg.leader && !tg.members[0].voting && tg.applied == 0
+	          : tg.leader && tg.members[0].voting);
+	return 0;
+}
+#endif
+
+/*
+ * A standalone node that lost the folders of a group and kept the held mark stays up and holds the
+ * group out, and its other group runs. With the mark removed it starts the group empty.
+ */
+static int test_standalone_lost_group(void)
+{
+#ifdef RR_TEST_HOOKS
+	static rr_server_test_group_t tg;
+	static rr_config_t cfg;
+	rr_server_t *srv = NULL;
+	rr_server_topic_spec_t spec = {.name = "bills", .group = "billing", .create_group = true};
+	rr_path_kind_t kind;
+	uint32_t id = 0;
+	uint64_t index = 0;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(&cfg, false);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(rr_server_topic_create(srv, &spec, &id, &index) == RR_OK);
+	CHECK(run_topic(srv, index, id) == 0);
+	rr_server_destroy(srv);
+
+	/* A start from saved member lists writes the marks. */
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(tick_for(srv, 100) == 0);
+	rr_server_destroy(srv);
+	CHECK(rr_path_kind(TXLOG "/1.held", &kind) == RR_OK);
+	CHECK(rr_path_kind(TXLOG "/2.held", &kind) == RR_OK);
+
+	/* The default group is lost: held out, and group 2 runs. */
+	rm_dir(TXLOG "/1");
+	rm_dir(TOPICS "/1");
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(standalone_group(srv, 1, true) == 0 && standalone_runs(srv, 2) == 0);
+	rr_server_destroy(srv);
+
+	/* Still lost after a clean stop. The admin accepts the loss: the group starts empty. */
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(standalone_group(srv, 1, true) == 0);
+	rr_server_destroy(srv);
+	CHECK(rr_file_unlink(TXLOG "/1.held") == RR_OK);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(standalone_group(srv, 1, false) == 0 && standalone_runs(srv, 2) == 0);
+	rr_server_destroy(srv);
+
+	/* Group 2 is lost: not opened, and the default group runs. */
+	rm_dir(TXLOG "/2");
+	rm_dir(TOPICS "/2");
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(rr_server_test_group(srv, 2, &tg) == RR_ERR_NOT_FOUND);
+	CHECK(standalone_group(srv, 1, false) == 0);
+	rr_server_destroy(srv);
+#endif
 	return 0;
 }
 
@@ -3385,7 +3472,8 @@ int main(void)
 	    test_compaction(1u << 20, 0) != 0 || test_reload() != 0 || test_reload_table() != 0 ||
 	    test_reload_extensions() != 0 || test_reload_ext_settings() != 0 || test_topic_ext() != 0 ||
 	    test_ext_restore() != 0 || test_ext_missing() != 0 || test_standalone_new_group() != 0 ||
-	    test_group_delete() != 0 || test_ext_file() != 0 || test_run_and_stop() != 0) {
+	    test_standalone_lost_group() != 0 || test_group_delete() != 0 || test_ext_file() != 0 ||
+	    test_run_and_stop() != 0) {
 		clean();
 		return 1;
 	}
