@@ -134,6 +134,15 @@ static rr_status_t members_from_meta(struct rr_server *srv, const rr_meta_t *m,
 	return RR_OK;
 }
 
+/* A member list was saved and the cluster log was written to: a founding or a join went through. */
+static bool cluster_member(const struct rr_server *srv)
+{
+	const rr_server_group_t *cl = &srv->cluster;
+
+	return srv->cfg.global.server_role != RR_ROLE_STANDALONE && cl->replay.meta.member_count > 0 &&
+	       (cl->replay.meta.applied_index > 0 || rr_txlog_last_term(cl->log) > 0);
+}
+
 /*
  * The group as this node starts. A saved member list is used when there is one. A new standalone
  * node is its own only voter. A new clustered node is forming: it waits for a founding or a join.
@@ -160,10 +169,22 @@ static rr_status_t build_members(rr_server_group_t *grp, rr_consensus_member_t *
 	}
 
 	/* Only the create entry makes voters. The group has the nodes that its row lists. */
-	if (grp != &srv->data) {
+	if (grp != &srv->data || cluster_member(srv)) {
 		rr_consensus_member_t live[RR_CONSENSUS_MEMBERS_MAX];
-		size_t n = rr_consensus_members(srv->cluster.consensus, live, RR_CONSENSUS_MEMBERS_MAX);
+		size_t n = 0;
 		uint64_t changed = 0;
+
+		/* The default group starts before the cluster group does. */
+		if (srv->cluster.consensus != NULL) {
+			n = rr_consensus_members(srv->cluster.consensus, live, RR_CONSENSUS_MEMBERS_MAX);
+		} else {
+			rr_status_t st = members_from_meta(srv, &srv->cluster.replay.meta, live, &n);
+
+			if (st != RR_OK) {
+				return st;
+			}
+		}
+
 		const rr_group_place_t *place = rr_srvmember_place(srv, grp->id, &changed);
 		rr_group_members_t want = {0};
 

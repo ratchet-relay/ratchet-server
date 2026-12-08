@@ -36,7 +36,19 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
-### 2026-12-08 · (this commit) · Server behavior: a node that lost its default group answers requests
+### 2026-12-08 · (this commit) · Server behavior: a member with no default group is not forming
+
+- A clustered node that kept its cluster state and has no saved state of the default group and
+  no held mark took itself for a new node: it answered `FORMING` to every request and accepted
+  `FOUND_PREPARE` and `FOUND_COMMIT`. A commit would have replaced its cluster member list.
+- What a client sees now: the node answers as a member and joins the default group again from
+  the other nodes. The founding frames get `NOT_FORMING`.
+- A node whose founding commit was cut short (its member list is saved and its cluster group
+  never received anything) is still forming, so the commit can be sent again.
+- No wire change for clients.
+- Impact: none.
+
+### 2026-12-08 · d7a5f67 · Server behavior: a node that lost its default group answers requests
 
 - A clustered node that lost the saved state of the default group and kept its held mark is no
   longer forming. Before, it answered `FORMING` to every request except the founding frames, and

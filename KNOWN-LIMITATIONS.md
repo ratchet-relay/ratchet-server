@@ -63,7 +63,8 @@ cluster repair a lost copy on its own.
 What happens: the mark `<txlog_dir>/<group id>.held` is how a node knows that it held a copy. If
 the mark is lost with the copy while the node's cluster state survives, the node takes the group
 for a new one and joins it without a vote, while the other nodes still count it as a voter. It
-then never asks for votes in that group.
+then never asks for votes in that group. This holds for the default group too. The same path is
+right for a copy that held nothing: a snapshot install that a crash cut short.
 
 Who is affected: an operator who deletes files inside `txlog_dir` by hand. A lost `txlog_dir` as
 a whole is not affected: the node then has no cluster state and must be added again.
@@ -90,11 +91,9 @@ from a backup. To start the default group empty and accept the loss, stop the no
 file `<txlog_dir>/1.held` and start it. For another group of a standalone node there is no way to
 accept the loss yet: without its mark the group opens with no voter and never gets a leader.
 
-Not covered yet: a node that lost `<txlog_dir>/1` together with the mark, and kept its cluster
-state, still starts as a forming node, tells the operator to run `rr_cluster start-cluster` and
-accepts a founding. Do not run `rr_cluster start-cluster` on it: drop the node, delete its folders
-and add it again.
+A node that lost `<txlog_dir>/1` together with the mark is not held out: see "A copy lost
+together with its held mark is not noticed". It is not forming and takes no founding.
 
 Fix planned: yes. The default group becomes a group like every other, which removes the empty
-copy, and a node that has cluster state is never forming.
+copy.
 
