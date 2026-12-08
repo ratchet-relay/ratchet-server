@@ -4784,6 +4784,40 @@ static int test_join_keys(void)
 }
 
 #ifdef RR_TEST_HOOKS
+/* What each running node holds of group 2, for a wait that ran out. */
+static void print_group(size_t topics, size_t members)
+{
+	fprintf(stderr, "group 2: waited for %zu topics, %zu members and one leader\n", topics,
+	        members);
+
+	for (int i = 0; i < SLOTS; i++) {
+		static rr_server_test_group_t t;
+
+		if (srv[i] == NULL) {
+			continue;
+		}
+
+		rr_status_t st = rr_server_test_group(srv[i], 2, &t);
+
+		if (st != RR_OK) {
+			fprintf(stderr, "  node %d (id %d): no group 2, status %d\n", i + 1,
+			        (int) node_id_of(i), (int) st);
+			continue;
+		}
+
+		fprintf(stderr,
+		        "  node %d (id %d): leader %d, term %llu, applied %llu, topics %zu, members", i + 1,
+		        (int) node_id_of(i), (int) t.leader, (unsigned long long) t.term,
+		        (unsigned long long) t.applied, t.topics);
+
+		for (size_t j = 0; j < t.member_count; j++) {
+			fprintf(stderr, " %d%s", (int) t.members[j].id, t.members[j].voting ? "v" : "n");
+		}
+
+		fprintf(stderr, "\n");
+	}
+}
+
 /* Tick until every running node has group 2 with these topics, and one leader of it. */
 static int wait_group(size_t topics, size_t members, int *leader)
 {
@@ -4791,7 +4825,13 @@ static int wait_group(size_t topics, size_t members, int *leader)
 	int all = 0;
 
 	while (!all) {
-		CHECK(now_ms() < end);
+		bool late = now_ms() >= end;
+
+		if (late) {
+			print_group(topics, members);
+		}
+
+		CHECK(!late);
 		CHECK(tick_all() == 0);
 		all = 1;
 		*leader = -1;
