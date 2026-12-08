@@ -817,9 +817,10 @@ int raft_recv_appendentries_response(raft_server_t *me,
     }
 
     if (resp->success == 0) {
-        /* Stale response -- ignore */
+        /* An older answer was dropped above by its message id: this node no
+         * longer holds entries that it had acknowledged. */
         if (resp->current_idx < raft_node_get_match_idx(node)) {
-            return 0;
+            raft_node_set_match_idx(node, resp->current_idx);
         }
 
         raft_index_t current_idx = raft_get_current_idx(me);

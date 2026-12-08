@@ -5,6 +5,7 @@
 #include "consensus_internal.h"
 #include "raft_private.h"
 #include "ratchet/consensus/consensus.h"
+#include "ratchet/core/log.h"
 #include "ratchet/core/macros.h"
 #include "ratchet/core/mem.h"
 
@@ -155,7 +156,18 @@ static rr_status_t recv_append_resp(rr_consensus_t *c, raft_node_t *node,
 	rr_cons_inflight_ack(c, (int32_t) raft_node_get_id(node), m->msg_id,
 	                     c->ops.monotonic_us(c->ops.ctx));
 
-	return raft_recv_appendentries_response(c->raft, node, &resp) == 0 ? RR_OK : RR_ERR_IO;
+	uint64_t held = (uint64_t) raft_node_get_match_idx(node);
+	int e = raft_recv_appendentries_response(c->raft, node, &resp);
+	uint64_t holds = (uint64_t) raft_node_get_match_idx(node);
+
+	if (holds < held) {
+		RR_LOG_ERROR("node %d lost log entries that it had acknowledged: it holds up to index "
+		             "%llu, not %llu, and the leader sends them again",
+		             (int) raft_node_get_id(node), (unsigned long long) holds,
+		             (unsigned long long) held);
+	}
+
+	return e == 0 ? RR_OK : RR_ERR_IO;
 }
 
 void rr_consensus_leader_alive(rr_consensus_t *c, int32_t peer)
