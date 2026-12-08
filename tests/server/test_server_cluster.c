@@ -699,12 +699,19 @@ static int test_unknown_group(void)
 }
 
 /* The log lines of leaders, of contact and of group copies that the tests wait for. */
-static const char *const watch_needles[] = {
-    "group cluster is led by node",       "group default is led by node",
-    "group default lost its leader",      "no contact with group default, consumers stop (term ",
-    "contact with group default is back", "its copy is deleted (group = 2)",
-    "the copy is kept (group = 2)",       "cut short is finished (group = 2)",
-    "so the group is not opened here"};
+static const char *const watch_needles[] = {"group cluster is led by node",
+                                            "group default is led by node",
+                                            "group default lost its leader",
+                                            "no contact with group default, consumers stop (term ",
+                                            "contact with group default is back",
+                                            "its copy is deleted (group = 2)",
+                                            "the copy is kept (group = 2)",
+                                            "cut short is finished (group = 2)",
+                                            "so the group is not opened here",
+                                            "forming: no member list yet",
+                                            "forming: run rr_cluster start-cluster",
+                                            "has no state but is a voting member",
+                                            "holding a member list of"};
 #define WATCH_NEEDLES (sizeof(watch_needles) / sizeof(watch_needles[0]))
 static _Atomic int watch_seen[WATCH_NEEDLES];
 static atomic_bool watching;
@@ -809,6 +816,11 @@ static int test_cluster(void)
 	CHECK(all_have_topic("audit", 2) == 0);
 	CHECK(commit_msg(leader, 2, 2, 60, &last) == 0);
 	CHECK(wait_applied(last, 15000) == 0);
+
+	/* The saved state of a cluster member does not start as a standalone node. */
+	cfgs[old].global.server_role = RR_ROLE_STANDALONE;
+	CHECK(rr_server_create(&cfgs[old], &srv[old]) == RR_ERR_INVALID && srv[old] == NULL);
+	cfgs[old].global.server_role = RR_ROLE_CLUSTERED;
 
 	/* The old leader comes back as a follower and catches up from the log on disk. */
 	CHECK(rr_server_create(&cfgs[old], &srv[old]) == RR_OK);
@@ -5198,6 +5210,163 @@ static int old_cluster_state(int i)
 	return same ? copy_file(file, now) : 0;
 }
 
+/* 1 when node i runs the default group as an empty copy that takes no part. */
+static int held_out(int i)
+{
+	static rr_server_test_group_t t;
+
+	return rr_server_test_group(srv[i], 1, &t) == RR_OK && t.member_count == 1 &&
+	       !t.members[0].voting && t.applied == 0 && !t.leader && held(i, 1);
+}
+
+/* 1 when node i's saved state of the default group still reads as a lost copy. */
+static int default_lost(int i)
+{
+	char dir[96];
+	rr_meta_t m;
+
+	snprintf(dir, sizeof(dir), ROOT "/n%d/txlog/1", i + 1);
+
+	rr_status_t st = rr_meta_load(dir, 1, &m);
+	int lost = st == RR_ERR_NOT_FOUND || (st == RR_OK && m.member_count == 0);
+
+	rr_meta_free(&m);
+	return lost && held(i, 1);
+}
+
+/*
+ * A voter that lost the default group's folders stays up and holds the group out: it is not
+ * forming, takes no founding and nothing of the group from the others, and says how to repair it.
+ * Its other group and its cluster vote go on. Dropped, wiped and added again, it is a member.
+ */
+static int test_lost_default_group(void)
+{
+	static rr_server_test_group_t t;
+	rr_server_topic_spec_t spec = {
+	    .name = "bills", .partition_count = 1, .group = "billing", .create_group = true};
+	rr_server_topic_spec_t audit = {.name = "audit", .partition_count = 2};
+	uint64_t index = 0;
+	uint64_t last = 0;
+	uint64_t at = 0;
+	uint32_t bills = 0;
+	uint32_t audit_id = 0;
+	size_t count = 0;
+	int leader = -1;
+	int y = -1;
+	char path[96];
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+	CHECK(create_topic("orders", &last) == 0);
+	CHECK(commit_msg(leader, 1, 1, 1, &last) == 0 && wait_applied(last, 15000) == 0);
+	CHECK(new_topic(&spec, &bills, &index) == 0);
+	CHECK(wait_group(1, NODES, &y) == 0);
+	CHECK(wait_leader(&leader) == 0 && make_joiner() == 0 && join_and_promote(leader) == 0);
+	CHECK(wait_group(1, NODES + 1, &y) == 0);
+	CHECK(commit_group(y, bills, 1) == 0);
+	CHECK(wait_leader(&leader) == 0);
+
+	int l = bystander(leader, y);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000); !held(l, 1); sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	rr_server_destroy(srv[l]);
+	srv[l] = NULL;
+	snprintf(path, sizeof(path), ROOT "/n%d/txlog/1", l + 1);
+	rm_tree(path);
+	snprintf(path, sizeof(path), ROOT "/n%d/topics/1", l + 1);
+	rm_tree(path);
+	watch_start();
+	CHECK(rr_server_create(&cfgs[l], &srv[l]) == RR_OK);
+	CHECK(held_out(l) && atomic_load(&watch_seen[8]) == 1);
+
+	/* A later try says it again. The node is not forming and the others keep its link. */
+	tick_for(6000);
+	CHECK(held_out(l) && atomic_load(&watch_seen[8]) >= 2 && atomic_load(&watch_seen[8]) <= 4);
+	CHECK(atomic_load(&watch_seen[9]) == 0 && atomic_load(&watch_seen[10]) == 0);
+	CHECK(atomic_load(&watch_seen[11]) == 0);
+
+	/* A founding that names it is refused: it holds no list. */
+	rrt_found_t *f = NULL;
+	uint16_t list[NODES] = {ports[l], ports[(l + 1) % NODES], ports[(l + 2) % NODES]};
+	int rc = 0;
+	int done = 0;
+
+	CHECK(rrt_found_start(ROOT "/admin.crt", ROOT "/admin.key", ROOT "/ca.crt", list, NODES, 3,
+	                      &f) == 0);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000); !done; sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+		done = rrt_found_poll(f, &rc);
+	}
+
+	rrt_found_free(f);
+	watch_stop();
+	CHECK(rc != 0 && atomic_load(&watch_seen[12]) == 0);
+
+	/* It takes no snapshot of the group either. */
+	static const uint8_t chunk[100];
+
+	CHECK(rr_server_snapshot_store(srv[l], 1, 0, chunk, sizeof(chunk), false) == RR_ERR_CONFLICT);
+
+	/* The others still count it as a voter of the default group, and commit without it. */
+	CHECK(wait_leader(&leader) == 0 && leader != l);
+	CHECK(rr_server_test_group(srv[leader], 1, &t) == RR_OK && t.member_count == NODES + 1);
+
+	for (size_t j = 0; j < t.member_count; j++) {
+		CHECK(t.members[j].id != node_id_of(l) || t.members[j].voting);
+	}
+
+	CHECK(commit_msg(leader, 1, 2, 2, &at) == 0);
+
+	for (int i = 0; i < SLOTS; i++) {
+		for (uint64_t end = now_ms() + rrt_ms(20000);
+		     i != l && rr_server_applied_index(srv[i]) < at; sleep_ms(1)) {
+			CHECK(now_ms() < end && tick_all() == 0);
+		}
+	}
+
+	CHECK(held_out(l));
+
+	/* Its cluster group follows, and its other group follows, votes and can lead. */
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0 && rr_server_topic_create(srv[cl], &audit, &audit_id, &index) == RR_OK);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000); rr_server_cluster_applied_index(srv[l]) < index;
+	     sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	CHECK(voting_of(l, node_id_of(l), &count) == 1);
+	CHECK(commit_group(y, bills, 2) == 0);
+	CHECK(own_vote(l) == 1 && transfer_group(2, "billing", l) == 0);
+	CHECK(commit_group(l, bills, 3) == 0);
+	CHECK(transfer_group(2, "billing", y) == 0);
+
+	/* A clean stop leaves the copy lost: the next start holds it out again. */
+	rr_server_destroy(srv[l]);
+	srv[l] = NULL;
+	CHECK(default_lost(l));
+	CHECK(rr_server_create(&cfgs[l], &srv[l]) == RR_OK);
+	CHECK(held_out(l));
+	tick_for(1000);
+	CHECK(held_out(l));
+
+	/* The repair. */
+	CHECK(readd_node(l, 1, bills) == 0);
+
+	for (uint64_t end = now_ms() + rrt_ms(30000);
+	     rr_server_test_group(srv[l], 1, &t) != RR_OK || t.member_count != NODES + 1 ||
+	     t.applied < at || !held(l, 1);
+	     sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	return 0;
+}
+
 /*
  * A voter of group 2 that lost the group's folders does not open the group, also when its start
  * applies the entry that made the group again. The other voters go on without it. Dropped, wiped
@@ -7235,6 +7404,7 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(second_group),
     RRT_HOOK_CASE(kept_group_vote),
     RRT_HOOK_CASE(lost_group_vote),
+    RRT_HOOK_CASE(lost_default_group),
     RRT_HOOK_CASE(group_delete),
     RRT_HOOK_CASE(checkpoint_spread),
     RRT_HOOK_CASE(group_members),

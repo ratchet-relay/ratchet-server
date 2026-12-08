@@ -35,10 +35,10 @@ rr_status_t rr_server_check_role(struct rr_server *srv)
 
 	switch (g->server_role) {
 		case RR_ROLE_STANDALONE:
-			if (srv->data.replay.meta.member_count > 1) {
+			if (srv->cluster.replay.meta.member_count > 1) {
 				RR_LOG_ERROR("the saved state is a cluster of %u nodes, but this node is "
 				             "standalone (server_role = %s)",
-				             (unsigned) srv->data.replay.meta.member_count,
+				             (unsigned) srv->cluster.replay.meta.member_count,
 				             rr_server_role_name(g->server_role));
 				return RR_ERR_INVALID;
 			}

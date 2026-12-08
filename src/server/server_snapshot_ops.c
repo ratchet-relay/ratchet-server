@@ -56,6 +56,12 @@ rr_status_t rr_srvsnap_store(rr_server_group_t *g, uint64_t index, uint64_t offs
 		rr_snapshot_install_cfg_t ic;
 		char staging[1024];
 
+		if (g->held_out) {
+			log_refusal(g, "this node lost its copy of the group: wipe it and let it join again");
+
+			return RR_ERR_CONFLICT;
+		}
+
 		if (!group_is_empty(g)) {
 			log_refusal(g, "this node holds data: wipe it and let it join again");
 

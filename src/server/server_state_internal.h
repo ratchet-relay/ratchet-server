@@ -136,6 +136,7 @@ typedef struct rr_server_group {
 	bool unlist_warned;       /* kept while unlisted, with a WARN. Raft thread */
 	bool tail_votes;          /* the log above tail_from makes this node a voter. Raft thread */
 	bool held_mark;           /* the held mark of this copy is on disk. Raft thread */
+	bool held_out;            /* this node lost the copy: the group takes no part. Set at start */
 	uint64_t tail_from;       /* the applied index + 1 when the log scan started, 0 for none */
 	uint64_t tail_next;       /* the next log index to scan */
 

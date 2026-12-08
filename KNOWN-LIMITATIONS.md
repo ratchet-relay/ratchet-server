@@ -73,16 +73,28 @@ What to do: repair the node as in the entry above.
 Fix planned: yes. A copy id in the group's member rows, planned with V5-5.
 
 
-## The default group does not follow the lost-copy rule yet
+## A lost default group takes no part until the node is repaired
 
-What happens: a clustered node that lost the saved state of the default group, and kept its
-cluster state, starts as a forming node and tells the operator to run `rr_cluster start-cluster`.
-The other nodes refuse its link and ask for `rr_cluster drop-node`, which is the right repair.
-A standalone node starts with an empty default group.
+What happens: a node that held a copy of the default group and starts without its saved state
+(`<txlog_dir>/1`), while the held mark `<txlog_dir>/1.held` is still there, stays up and holds the
+group out: it runs an empty copy that takes nothing from the other nodes, gives no vote and takes
+no snapshot. It logs the same ERROR every 5 seconds as for any other group. Its other groups and
+its vote in the cluster group go on. The other nodes still count it as a voter of the default
+group, so that group has one voter less until the repair.
 
 Who is affected: an operator whose node lost `<txlog_dir>/1`.
 
-What to do: follow the other nodes' message: drop the node, delete its folders and add it again.
-Do not run `rr_cluster start-cluster` on it.
+What to do, clustered: repair the node as in "A node that lost its copy of a group is repaired by
+hand". What to do, standalone: there is no other copy. Restore `<txlog_dir>/1` and `<data_dir>/1`
+from a backup. To start the default group empty and accept the loss, stop the node, delete the
+file `<txlog_dir>/1.held` and start it. For another group of a standalone node there is no way to
+accept the loss yet: without its mark the group opens with no voter and never gets a leader.
 
-Fix planned: yes. The default group gets the same refusal as every other group.
+Not covered yet: a node that lost `<txlog_dir>/1` together with the mark, and kept its cluster
+state, still starts as a forming node, tells the operator to run `rr_cluster start-cluster` and
+accepts a founding. Do not run `rr_cluster start-cluster` on it: drop the node, delete its folders
+and add it again.
+
+Fix planned: yes. The default group becomes a group like every other, which removes the empty
+copy, and a node that has cluster state is never forming.
+

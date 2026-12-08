@@ -229,17 +229,32 @@ static void refuse_lost(struct rr_server *srv, uint32_t id)
 	const rr_global_config_t *c = &srv->cfg.global;
 	uint64_t now = 0;
 
-	RR_LOG_ERROR("this node held a copy of a group and its saved state is gone, so the group is "
-	             "not opened here: run rr_cluster drop-node for this node, remove its txlog_dir, "
-	             "data_dir and datadir, then add it again (group = %u, txlog_dir = %s, data_dir = "
-	             "%s, datadir = %s)",
-	             (unsigned) id, c->txlog_dir, c->data_dir, c->datadir);
+	if (c->server_role == RR_ROLE_STANDALONE) {
+		RR_LOG_ERROR("this node held a copy of a group and its saved state is gone, so the group "
+		             "is not opened here: a standalone node has no other copy, restore the "
+		             "folders of the group from a backup (group = %u, txlog_dir = %s, data_dir = "
+		             "%s, datadir = %s)",
+		             (unsigned) id, c->txlog_dir, c->data_dir, c->datadir);
+	} else {
+		RR_LOG_ERROR("this node held a copy of a group and its saved state is gone, so the group "
+		             "is not opened here: run rr_cluster drop-node for this node, remove its "
+		             "txlog_dir, data_dir and datadir, then add it again (group = %u, txlog_dir = "
+		             "%s, data_dir = %s, datadir = %s)",
+		             (unsigned) id, c->txlog_dir, c->data_dir, c->datadir);
+	}
+
 	srv->group_retry_us = rr_clock_monotonic_us(&now) == RR_OK ? now + OPEN_RETRY_US : 0;
 }
 
 rr_status_t rr_server_group_open_all(struct rr_server *srv)
 {
 	const rr_apply_t *cl = srv->cluster.replay.apply;
+
+	for (const rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+		if (g->held_out) {
+			refuse_lost(srv, g->id);
+		}
+	}
 
 	/* Before it, a joiner's member list is its join-time list, so a row can name it wrongly. */
 	if (!rr_srvfounding_applied(srv)) {
