@@ -711,7 +711,8 @@ static const char *const watch_needles[] = {"group cluster is led by node",
                                             "forming: no member list yet",
                                             "forming: run rr_cluster start-cluster",
                                             "has no state but is a voting member",
-                                            "holding a member list of"};
+                                            "holding a member list of",
+                                            "joins it without a vote (group = 1)"};
 #define WATCH_NEEDLES (sizeof(watch_needles) / sizeof(watch_needles[0]))
 static _Atomic int watch_seen[WATCH_NEEDLES];
 static atomic_bool watching;
@@ -5368,6 +5369,114 @@ static int test_lost_default_group(void)
 }
 
 /*
+ * A member that lost the default group's folders together with the held mark takes the group for a
+ * new copy: it is not forming, takes no founding, and joins the group again from the others.
+ */
+static int test_lost_default_no_mark(void)
+{
+	uint64_t last = 0;
+	int leader = -1;
+	char path[96];
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+	CHECK(create_topic("orders", &last) == 0);
+	CHECK(commit_msg(leader, 1, 1, 1, &last) == 0 && wait_applied(last, 15000) == 0);
+
+	int l = bystander(leader, leader);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000); !held(l, 1); sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	rr_server_destroy(srv[l]);
+	srv[l] = NULL;
+	snprintf(path, sizeof(path), ROOT "/n%d/txlog/1", l + 1);
+	rm_tree(path);
+	snprintf(path, sizeof(path), ROOT "/n%d/topics/1", l + 1);
+	rm_tree(path);
+	snprintf(path, sizeof(path), ROOT "/n%d/txlog/1.held", l + 1);
+	CHECK(rr_file_unlink(path) == RR_OK);
+	watch_start();
+	CHECK(rr_server_create(&cfgs[l], &srv[l]) == RR_OK);
+	tick_for(2000);
+	CHECK(atomic_load(&watch_seen[13]) == 1 && atomic_load(&watch_seen[8]) == 0);
+	CHECK(atomic_load(&watch_seen[9]) == 0 && atomic_load(&watch_seen[10]) == 0);
+	CHECK(atomic_load(&watch_seen[11]) == 0);
+
+	/* A founding that names it is refused: it holds no list. */
+	rrt_found_t *f = NULL;
+	uint16_t list[NODES] = {ports[l], ports[(l + 1) % NODES], ports[(l + 2) % NODES]};
+	int rc = 0;
+	int done = 0;
+
+	CHECK(rrt_found_start(ROOT "/admin.crt", ROOT "/admin.key", ROOT "/ca.crt", list, NODES, 3,
+	                      &f) == 0);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000); !done; sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+		done = rrt_found_poll(f, &rc);
+	}
+
+	rrt_found_free(f);
+	watch_stop();
+	CHECK(rc != 0 && atomic_load(&watch_seen[12]) == 0);
+
+	/* It has the group's log again, and the mark of its new copy. */
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(commit_msg(leader, 1, 2, 2, &last) == 0 && wait_applied(last, 30000) == 0);
+	CHECK(rr_server_applied_index(srv[l]) >= last);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000); !held(l, 1); sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	return 0;
+}
+
+/*
+ * A crash inside a founding commit leaves the cluster member list saved and nothing else: the node
+ * is still forming, so the commit can be sent again.
+ */
+static int test_found_commit_cut(void)
+{
+	rr_meta_t m;
+	uint64_t last = 0;
+	int leader = -1;
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+	CHECK(create_topic("orders", &last) == 0);
+	CHECK(make_joiner() == 0);
+	stop_joiner();
+
+	rr_meta_init(&m, 0);
+	m.member_count = NODES + 1;
+
+	for (int i = 0; i <= NODES; i++) {
+		m.members[i].id = (uint32_t) node_id_of(i);
+		m.members[i].voting = i < NODES ? 1 : 0;
+		m.members[i].read_only = i < NODES ? 0 : 1;
+		m.members[i].port = ports[i];
+		snprintf(m.members[i].host, sizeof(m.members[i].host), "127.0.0.1");
+	}
+
+	rr_status_t st = rr_meta_save(ROOT "/n4/txlog/0", &m);
+
+	rr_meta_free(&m);
+	CHECK(st == RR_OK);
+	watch_start();
+	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
+	tick_for(1000);
+	watch_stop();
+	CHECK(atomic_load(&watch_seen[9]) == 1 && atomic_load(&watch_seen[13]) == 0);
+
+	CHECK(wait_leader(&leader) == 0 && join_and_promote(leader) == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(commit_msg(leader, 1, 1, 1, &last) == 0 && wait_applied(last, 30000) == 0);
+	CHECK(rr_server_applied_index(srv[3]) >= last);
+	return 0;
+}
+
+/*
  * A voter of group 2 that lost the group's folders does not open the group, also when its start
  * applies the entry that made the group again. The other voters go on without it. Dropped, wiped
  * and added again, it is a member that votes and can lead.
@@ -7405,6 +7514,8 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(kept_group_vote),
     RRT_HOOK_CASE(lost_group_vote),
     RRT_HOOK_CASE(lost_default_group),
+    RRT_HOOK_CASE(lost_default_no_mark),
+    RRT_HOOK_CASE(found_commit_cut),
     RRT_HOOK_CASE(group_delete),
     RRT_HOOK_CASE(checkpoint_spread),
     RRT_HOOK_CASE(group_members),
