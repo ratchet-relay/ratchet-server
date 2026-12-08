@@ -36,7 +36,20 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
-### 2026-12-07 · (this commit) · Server behavior: a silent owner is fenced even with no standby
+### 2026-12-07 · (this commit) · Server behavior: `SUBSCRIBE` is answered from current state
+
+- A node now answers `SUBSCRIBE` only after it has applied everything that the group had committed
+  when the request came in. Before, a follower that was behind filled `generation` and `cursor`
+  of `SUBSCRIBE_OK` from its own older table, and checked the start (`EARLIEST`, retention)
+  against it.
+- What a client sees: a `SEEK_OK` or a takeover that came before the `SUBSCRIBE` is always in the
+  `SUBSCRIBE_OK` that follows, on any node. The answer takes one round trip between nodes longer.
+- New refusals of `SUBSCRIBE`, both safe to retry: `NO_LEADER` when no leader of the group
+  confirmed in time, `BUSY` when the node could not catch up in time. The wait is two election
+  timers.
+- No wire change for clients.
+
+### 2026-12-07 · 384eaf7 · Server behavior: a silent owner is fenced even with no standby
 
 - A subscription whose owner node goes silent for `owner_timeout` (plus two refresh intervals)
   loses the active role. With no standby consumer waiting, the role was cleared and the generation

@@ -225,6 +225,8 @@ void rr_consensus_destroy(rr_consensus_t *c)
 		return;
 	}
 
+	/* The library ends a queued confirmation here: its owner may be gone already. */
+	c->read_done = NULL;
 	raft_destroy(c->raft);
 	rr_free(c->peers);
 	rr_cons_inflight_free(c);

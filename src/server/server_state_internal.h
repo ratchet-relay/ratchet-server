@@ -110,6 +110,13 @@ typedef struct rr_srv_extfile_slot {
 	uint64_t index;
 } rr_srv_extfile_slot_t;
 
+/* A node that waits for a read index of the group that this node leads. */
+typedef struct rr_srvread_peer {
+	int32_t node;   /* 0: a free slot */
+	uint64_t want;  /* its newest token */
+	uint64_t asked; /* its token in the confirmation that runs, 0 for none */
+} rr_srvread_peer_t;
+
 /* The state of one consensus group. The Raft thread owns the replay result. */
 typedef struct rr_server_group {
 	struct rr_server *srv;        /* the server that owns this group */
@@ -191,6 +198,17 @@ typedef struct rr_server_group {
 	uint64_t feed_epoch;      /* visible epoch at the last wake of the client threads */
 	uint64_t sub_lease_epoch; /* lease epoch at the last reconcile of the subscriptions */
 	bool sub_reconcile;       /* a subscription was added since the last reconcile */
+
+	/* Read index (server_read.c) and the SUBSCRIBE requests that wait for it. Raft thread. */
+	uint64_t rd_token;   /* the last token this node made: a random upper half, then a count */
+	uint64_t rd_done;    /* the highest token that a leader answered */
+	uint64_t rd_index;   /* the highest index of the answers */
+	uint64_t rd_sent_us; /* monotonic time of the last ask */
+	rr_srvread_peer_t
+	    rd_peers[RR_CONSENSUS_MEMBERS_MAX]; /* leader: nodes that wait, 24 bytes each */
+	uint8_t rd_state;                       /* leader: the confirmation that runs */
+	struct client_req *sub_wait_head;       /* SUBSCRIBE requests, oldest first */
+	struct client_req *sub_wait_tail;
 
 	/* Transactions (server_txn.c, server_txn_decide.c). The Raft thread owns all of these. */
 	struct client_req *cl_wait_head; /* commits that wait for their entry to be applied */
@@ -582,6 +600,29 @@ void rr_srvsub_destroy(struct rr_server *srv);
  * has published new messages, an ack has opened a window, or a subscription has started.
  */
 void rr_srvsub_wake(rr_server_group_t *g);
+
+/* Raft thread, each tick: answer the SUBSCRIBE requests whose wait for current state has ended. */
+void rr_srvsub_wait_tick(rr_server_group_t *g);
+
+/*
+ * Read index (server_read.c), Raft thread. rr_srvread_ask makes a token and asks the leader of the
+ * group, which may be this node, for an index. State that has the index applied is no older than
+ * the ask.
+ */
+rr_status_t rr_srvread_ask(rr_server_group_t *g, uint64_t *token);
+
+/* True when a leader answered the token, or a later one. */
+bool rr_srvread_answered(const rr_server_group_t *g, uint64_t token);
+
+/* True when the token is answered and this node has applied the index of the answer. */
+bool rr_srvread_current(const rr_server_group_t *g, uint64_t token);
+
+/* Each tick. waiting: an asker still waits, so an ask with no answer goes out again. */
+void rr_srvread_tick(rr_server_group_t *g, bool waiting);
+
+/* The handler for READ_INDEX and READ_INDEX_OK. */
+void rr_srvread_on_frame(rr_server_group_t *g, int32_t from, uint8_t type, const uint8_t *body,
+                         size_t len);
 
 /* Raft thread, each tick: start the subscriptions that the lease names, stop the others. */
 void rr_srvsub_reconcile(rr_server_group_t *g);

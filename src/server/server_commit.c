@@ -276,6 +276,8 @@ rr_status_t rr_server_tick(rr_server_t *srv)
 
 		for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
 			rr_srvlease_fence_check(g);
+			rr_srvread_tick(g, g->sub_wait_head != NULL);
+			rr_srvsub_wait_tick(g);
 			rr_srvsub_reconcile(g);
 			rr_srvsub_wake(g);
 			rr_srvcur_tick(g);

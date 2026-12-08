@@ -169,6 +169,11 @@ static rr_status_t aux_frame(void *ctx, uint32_t group_id, int32_t from, uint8_t
 		return rr_srvextl_on_frame(ctx, from, type, body, len);
 	}
 
+	if (type == RR_NET_FRAME_READ_INDEX || type == RR_NET_FRAME_READ_INDEX_OK) {
+		rr_srvread_on_frame(g, from, type, body, len);
+		return RR_OK;
+	}
+
 	return rr_srvlease_on_frame(g, from, type, body, len);
 }
 
