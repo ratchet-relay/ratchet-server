@@ -36,6 +36,20 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-07 · (this commit) · Server behavior: a silent owner is fenced even with no standby
+
+- A subscription whose owner node goes silent for `owner_timeout` (plus two refresh intervals)
+  loses the active role. With no standby consumer waiting, the role was cleared and the generation
+  stayed the same. Now the generation goes up by one, as it already did when a standby took over.
+- What a client sees: the next `SUBSCRIBE_OK` for that subscription carries the higher generation.
+  An `ACK` that the old owner's node still forwards with the old generation is dropped, so those
+  messages are delivered again. Nothing is lost.
+- This also holds for a consumer whose node is only cut off from the group leader for that long
+  and then comes back: its role is given again at the higher generation, and what it had not
+  acked through to the leader is redelivered. Before, such a lone consumer kept its generation.
+- An owner that unsubscribes or disconnects cleanly is not fenced: no change there.
+- No wire change. Impact: none for a client that handles redelivery (delivery is at least once).
+
 ### 2026-12-07 · c3fc2e6 · Protocol, C API: flag `NOT_HOSTED` in drop and alter replies
 
 - New reply flag bits: `RR_NET_DROP_NOT_HOSTED = 2` in `TOPIC_DROP_OK` and

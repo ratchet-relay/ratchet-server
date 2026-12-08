@@ -87,6 +87,15 @@ static int test_round_trip(void)
 	CHECK(len > 0);
 	CHECK(rr_lease_reader_open(buf, len, &r) == RR_OK && r.op == RR_LEASE_OP_RELEASE);
 	CHECK(rr_lease_reader_next(&r, &out) == RR_OK && out.owner_session == 12);
+	CHECK(out.fence == 0 && out.expected_generation == 0);
+	CHECK(rr_lease_reader_finish(&r) == RR_OK);
+
+	rel = frow(4, "etl", 6, 3, 12);
+	len = build(RR_LEASE_OP_RELEASE, &rel, 1, buf, sizeof(buf));
+	CHECK(len > 0);
+	CHECK(rr_lease_reader_open(buf, len, &r) == RR_OK && r.op == RR_LEASE_OP_RELEASE);
+	CHECK(rr_lease_reader_next(&r, &out) == RR_OK && out.owner_session == 12);
+	CHECK(out.fence == 1 && out.expected_generation == 6);
 	CHECK(rr_lease_reader_finish(&r) == RR_OK);
 	return 0;
 }
@@ -129,6 +138,8 @@ static int test_encode_rejects(void)
 	r = row(1, "ok", 3, 1, 1);
 	CHECK(rr_lease_row_encode(RR_LEASE_OP_ASSIGN, &r, buf, sizeof(buf), &n) == RR_ERR_INVALID);
 	r = frow(1, "ok", 0, 1, 1);
+	CHECK(rr_lease_row_encode(RR_LEASE_OP_RELEASE, &r, buf, sizeof(buf), &n) == RR_OK);
+	r = frow(1, "ok", UINT32_MAX, 1, 1);
 	CHECK(rr_lease_row_encode(RR_LEASE_OP_RELEASE, &r, buf, sizeof(buf), &n) == RR_ERR_INVALID);
 	r = row(1, "ok", 0, 1, 1);
 	r.fence = 2;
@@ -219,7 +230,7 @@ static int test_malformed(void)
 		CHECK(rr_lease_reader_next(&r, &out) == RR_ERR_CORRUPT);
 	}
 
-	/* A RELEASE row with an expected generation. */
+	/* A RELEASE row with an expected generation and no fence. */
 	rr_lease_row_t rel = row(4, "etl", 0, 3, 12);
 
 	len = build(RR_LEASE_OP_RELEASE, &rel, 1, buf, sizeof(buf));

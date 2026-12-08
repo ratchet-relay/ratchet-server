@@ -5,7 +5,7 @@
 #include "ratchet/core/endian.h"
 #include "ratchet/format/lease.h"
 
-static int row_ok(uint8_t op, const rr_lease_row_t *r)
+static int row_ok(const rr_lease_row_t *r)
 {
 	if (r->topic_id == 0 || !rr_topic_name_valid(r->name) || r->owner_node == 0 ||
 	    r->owner_node > INT32_MAX || r->owner_session == 0) {
@@ -14,10 +14,6 @@ static int row_ok(uint8_t op, const rr_lease_row_t *r)
 
 	if (r->fence > 1u) {
 		return 0;
-	}
-
-	if (op == RR_LEASE_OP_RELEASE) {
-		return r->expected_generation == 0 && r->fence == 0;
 	}
 
 	return r->fence != 0 ? r->expected_generation != UINT32_MAX : r->expected_generation == 0;
@@ -46,7 +42,7 @@ rr_status_t rr_lease_row_encode(uint8_t op, const rr_lease_row_t *r, uint8_t *ou
 {
 	size_t name_len = strnlen(r->name, RR_TOPIC_NAME_MAX);
 
-	if (!op_ok(op) || !row_ok(op, r) || name_len >= RR_TOPIC_NAME_MAX ||
+	if (!op_ok(op) || !row_ok(r) || name_len >= RR_TOPIC_NAME_MAX ||
 	    cap < RR_LEASE_ROW_FIXED_BYTES + name_len) {
 		return RR_ERR_INVALID;
 	}
@@ -109,7 +105,7 @@ rr_status_t rr_lease_reader_next(rr_lease_reader_t *r, rr_lease_row_t *out)
 	row.fence = p[13];
 	memcpy(row.name, p + RR_LEASE_ROW_FIXED_BYTES, name_len);
 
-	if (!row_ok(r->op, &row)) {
+	if (!row_ok(&row)) {
 		return RR_ERR_CORRUPT;
 	}
 

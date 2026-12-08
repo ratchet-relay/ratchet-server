@@ -308,6 +308,14 @@ static void e_propose(entry_builder_t *e)
 	g->lease_dirty = true;
 }
 
+/* An owner on another node that did not release may still send acks: its hand-off fences them. */
+static bool unreleased_elsewhere(const rr_server_group_t *g, const rr_lease_t *owner)
+{
+	return owner->owner_node != self_id(g) &&
+	       !rr_standby_contains(g->lease_released, owner->topic_id, owner->name, owner->owner_node,
+	                            owner->owner_session);
+}
+
 /* The ASSIGN rows: a subscription with no owner, or whose owner left, goes to its oldest standby.
  */
 static void assign_rows(rr_server_group_t *g, bool grace)
@@ -342,10 +350,7 @@ static void assign_rows(rr_server_group_t *g, bool grace)
 			row.owner_session = first->session;
 			memcpy(row.name, name, strnlen(name, RR_TOPIC_NAME_MAX - 1));
 
-			/* An owner on another node that did not release may still send acks: fence them out. */
-			if (owner != NULL && owner->owner_node != self_id(g) &&
-			    !rr_standby_contains(g->lease_released, topic_id, name, owner->owner_node,
-			                         owner->owner_session)) {
+			if (owner != NULL && unreleased_elsewhere(g, owner)) {
 				uint64_t value = 0;
 
 				row.fence = 1;
@@ -388,6 +393,13 @@ static void release_rows(rr_server_group_t *g)
 		row.owner_node = l->owner_node;
 		row.owner_session = l->owner_session;
 		memcpy(row.name, l->name, strnlen(l->name, RR_TOPIC_NAME_MAX - 1));
+
+		if (unreleased_elsewhere(g, l)) {
+			uint64_t value = 0;
+
+			row.fence = 1;
+			rr_srvcur_get(g, l->topic_id, l->name, 1, &row.expected_generation, &value);
+		}
 
 		if (!e_add(&e, &row)) {
 			break;

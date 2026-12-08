@@ -14,10 +14,10 @@
  * row count (4), then each row: topic id (4), expected generation (4), owner node (4), name length
  * (1), flags (1), reserved (2, zero), owner session (8), name bytes. A subscription is a topic id
  * and a name. ASSIGN gives the active role to a node and its connection (the session), replacing
- * any owner. Flag 1 (fence) is for an owner that did not leave: the cursor table must hold the
- * expected generation and the apply step bumps it, so the old owner's acks are dropped. Without the
- * flag the expected generation is 0 and the generation does not change. RELEASE clears the role
- * when the owner is still the one named. Its expected generation is 0 and it has no flags.
+ * any owner. RELEASE clears the role when the owner is still the one named. Flag 1 (fence), on
+ * either operation, is for an owner that did not leave: the cursor table must hold the expected
+ * generation and the apply step bumps it, so the old owner's acks are dropped. Without the flag the
+ * expected generation is 0 and the generation does not change.
  */
 
 #define RR_LEASE_PAYLOAD_VERSION 1u
@@ -39,7 +39,7 @@ typedef struct rr_lease_row {
 	uint32_t expected_generation;
 	uint32_t owner_node; /* a node id, 1 to 2147483647 */
 	uint64_t owner_session;
-	uint8_t fence; /* 0 or 1: an ASSIGN that bumps the generation */
+	uint8_t fence; /* 0 or 1: the row bumps the generation */
 	char name[RR_TOPIC_NAME_MAX];
 } rr_lease_row_t;
 

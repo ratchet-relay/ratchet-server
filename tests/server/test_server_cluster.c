@@ -2137,6 +2137,97 @@ static int test_lease_leader_owner_death(void)
 	return 0;
 }
 
+/*
+ * The only consumer's node dies and no standby waits. The leader clears the role with a fenced
+ * RELEASE: the generation goes up, so the next consumer is not mixed up with the dead owner.
+ */
+static int test_lease_lone_owner_death(void)
+{
+	int leader = -1;
+	uint64_t last = 0;
+	uint32_t g = 0;
+	uint64_t v = 0;
+
+	limit_owner_ms = 300;
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(create_topic("orders", &last) == 0);
+
+	for (uint8_t k = 1; k <= 5; k++) {
+		CHECK(commit_msg(leader, 1, k, k, &last) == 0);
+	}
+
+	CHECK(wait_applied(last, 15000) == 0);
+
+	int f1 = (leader + 1) % NODES;
+	int f2 = (leader + 2) % NODES;
+	uint32_t n1 = (uint32_t) node_id_of(f1);
+	uint32_t n2 = (uint32_t) node_id_of(f2);
+
+	CHECK(rr_server_lease_request(srv[f1], 1, "g", 101) == RR_OK);
+	CHECK(wait_owner(1, "g", n1, 101, 15000) == 0);
+	CHECK(rr_server_cursor_ack(srv[f1], 1, "g", 0, 3) == RR_OK);
+	CHECK(wait_cursor(1, "g", 0, 3, 15000) == 0);
+
+	rr_server_destroy(srv[f1]);
+	srv[f1] = NULL;
+	CHECK(wait_owner(1, "g", 0, 0, 15000) == 0);
+	CHECK(wait_cursor(1, "g", 1, 3, 15000) == 0);
+
+	/* The next consumer takes a role that nobody holds: no second bump. */
+	CHECK(rr_server_lease_request(srv[f2], 1, "g", 102) == RR_OK);
+	CHECK(wait_owner(1, "g", n2, 102, 15000) == 0);
+	tick_for(200);
+	rr_server_cursor_get(srv[leader], 1, "g", 1, &g, &v);
+	CHECK(g == 1 && v == 3);
+	limit_owner_ms = 0;
+	return 0;
+}
+
+/*
+ * The owner node dies and the test thread stalls past owner_timeout, so the leader drops the dead
+ * owner and the live standby in the same tick. The role is cleared and given again, and the dead
+ * owner is still fenced.
+ */
+static int test_lease_stall_handoff(void)
+{
+	int leader = -1;
+	uint64_t last = 0;
+
+	limit_owner_ms = 300;
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(create_topic("orders", &last) == 0);
+
+	for (uint8_t k = 1; k <= 5; k++) {
+		CHECK(commit_msg(leader, 1, k, k, &last) == 0);
+	}
+
+	CHECK(wait_applied(last, 15000) == 0);
+
+	int f1 = (leader + 1) % NODES;
+	int f2 = (leader + 2) % NODES;
+	uint32_t n1 = (uint32_t) node_id_of(f1);
+	uint32_t n2 = (uint32_t) node_id_of(f2);
+
+	CHECK(rr_server_lease_request(srv[f1], 1, "g", 101) == RR_OK);
+	CHECK(wait_owner(1, "g", n1, 101, 15000) == 0);
+	CHECK(rr_server_lease_request(srv[f2], 1, "g", 102) == RR_OK);
+	CHECK(wait_standbys(2, 15000) == 0);
+	CHECK(rr_server_cursor_ack(srv[f1], 1, "g", 0, 3) == RR_OK);
+	CHECK(wait_cursor(1, "g", 0, 3, 15000) == 0);
+
+	rr_server_destroy(srv[f1]);
+	srv[f1] = NULL;
+
+	/* No node ticks: owner_timeout and its margin (340 ms) pass for the standby as well. */
+	sleep_ms(450);
+	CHECK(wait_owner(1, "g", n2, 102, 15000) == 0);
+	CHECK(wait_cursor(1, "g", 1, 3, 15000) == 0);
+	limit_owner_ms = 0;
+	return 0;
+}
+
 #define RACE_STREAMS 5
 
 /* Both nodes hold the same replicated cursor. Poll for it, then fill g and v. */
@@ -6569,6 +6660,8 @@ static const rrt_case_t cases[] = {
     RRT_CASE(lease_self_fence),
     RRT_CASE(lease_seek_race),
     RRT_CASE(lease_leader_owner_death),
+    RRT_CASE(lease_lone_owner_death),
+    RRT_CASE(lease_stall_handoff),
     RRT_CASE(prepare_failover),
     RRT_CASE(retention),
     RRT_CASE(topic_drop),

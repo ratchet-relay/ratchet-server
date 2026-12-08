@@ -26,4 +26,5 @@ jobs:
     with:
       mode: flake-hunt
       ref: ${{ github.sha }}
-      repeat: ${{ inputs.repeat || 10 }}
+      # A manual start passes the input as text, and the called workflow takes a number.
+      repeat: ${{ fromJSON(inputs.repeat || '10') }}

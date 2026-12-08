@@ -42,18 +42,32 @@ static rr_status_t assign_row(rr_apply_t *a, const rr_lease_row_t *row)
 	                             row->owner_session);
 }
 
+static rr_status_t release_row(rr_apply_t *a, const rr_lease_row_t *row)
+{
+	const rr_lease_t *old = rr_lease_table_find(a->leases, row->topic_id, row->name);
+
+	/* Only a release that will clear the role may fence: another owner keeps its generation. */
+	if (row->fence && old != NULL && old->owner_node == row->owner_node &&
+	    old->owner_session == row->owner_session) {
+		rr_status_t st =
+		    rr_cursor_table_bump(a->cursors, row->topic_id, row->name, row->expected_generation);
+
+		if (st != RR_OK) {
+			return st;
+		}
+	}
+
+	return rr_lease_table_release(a->leases, row->topic_id, row->name, row->owner_node,
+	                              row->owner_session);
+}
+
 static rr_status_t apply_row(rr_apply_t *a, uint8_t op, const rr_lease_row_t *row)
 {
 	if (rr_apply_find_topic(a, row->topic_id) == SIZE_MAX) {
 		return RR_ERR_NOT_FOUND;
 	}
 
-	if (op == RR_LEASE_OP_ASSIGN) {
-		return assign_row(a, row);
-	}
-
-	return rr_lease_table_release(a->leases, row->topic_id, row->name, row->owner_node,
-	                              row->owner_session);
+	return op == RR_LEASE_OP_ASSIGN ? assign_row(a, row) : release_row(a, row);
 }
 
 rr_status_t rr_apply_lease_entry(rr_apply_t *a, const rr_txlog_entry_t *e)

@@ -234,7 +234,7 @@ static rr_txlog_entry_t cursor_entry(uint64_t index, uint32_t gen, uint64_t valu
 	return e;
 }
 
-/* An ASSIGN row with the fence flag, which names the generation that it bumps. */
+/* A row with the fence flag, which names the generation that it bumps. */
 static rr_lease_row_t frow(uint32_t topic, const char *name, uint32_t expected, uint32_t node,
                            uint64_t session)
 {
@@ -327,9 +327,46 @@ static int test_apply_rules(void)
 	CHECK(rr_apply_entry(a, &e) == RR_OK);
 	CHECK(rr_apply_lease_epoch(a) == 9);
 
+	/* A fenced RELEASE by someone who is not the owner changes nothing, the generation included. */
+	rows[0] = row(TOPIC, "a", 0, 7, 80);
+	e = lease_entry(12, RR_LEASE_OP_ASSIGN, rows, 1);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	rows[0] = frow(TOPIC, "a", 1, 2, 40);
+	e = lease_entry(13, RR_LEASE_OP_RELEASE, rows, 1);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_lease_table_find(rr_apply_leases(a), TOPIC, "a")->owner_node == 7);
+	CHECK(rr_cursor_table_find(rr_apply_cursors(a), TOPIC, "a")->generation == 1);
+
+	/* The owner's node with another session is not the owner either. */
+	rows[0] = frow(TOPIC, "a", 1, 7, 81);
+	e = lease_entry(14, RR_LEASE_OP_RELEASE, rows, 1);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_lease_table_find(rr_apply_leases(a), TOPIC, "a")->owner_session == 80);
+	CHECK(rr_cursor_table_find(rr_apply_cursors(a), TOPIC, "a")->generation == 1);
+
+	/* With a stale expected generation the owner keeps the role. */
+	rows[0] = frow(TOPIC, "a", 0, 7, 80);
+	e = lease_entry(15, RR_LEASE_OP_RELEASE, rows, 1);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_lease_table_find(rr_apply_leases(a), TOPIC, "a") != NULL);
+	CHECK(rr_cursor_table_find(rr_apply_cursors(a), TOPIC, "a")->generation == 1);
+
+	/* A fenced RELEASE by the owner clears the role, bumps the generation and keeps the value. */
+	rows[0] = frow(TOPIC, "a", 1, 7, 80);
+	e = lease_entry(16, RR_LEASE_OP_RELEASE, rows, 1);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_lease_table_find(rr_apply_leases(a), TOPIC, "a") == NULL);
+	c = rr_cursor_table_find(rr_apply_cursors(a), TOPIC, "a");
+	CHECK(c->generation == 2 && c->value == 6);
+
+	/* The released owner's ack at generation 1 is dropped: it is fenced. */
+	e = cursor_entry(17, 1, 9);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_cursor_table_find(rr_apply_cursors(a), TOPIC, "a")->value == 6);
+
 	/* A bad payload stops the apply for good. */
 	rows[0] = row(TOPIC, "a", 0, 4, 50);
-	e = lease_entry(12, RR_LEASE_OP_ASSIGN, rows, 1);
+	e = lease_entry(18, RR_LEASE_OP_ASSIGN, rows, 1);
 	e.payload_len--;
 	CHECK(rr_apply_entry(a, &e) == RR_ERR_CORRUPT);
 	CHECK(rr_apply_entry(a, &e) == RR_ERR_IO);
