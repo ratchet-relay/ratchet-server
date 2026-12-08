@@ -42,7 +42,7 @@ static rr_status_t remove_folder(const char *base, const char *prefix, uint32_t 
 }
 
 /* The log folder goes last: the sweep at start finds a delete that was cut short by it. */
-static void remove_files(const struct rr_server *srv, uint32_t id)
+static rr_status_t remove_files(const struct rr_server *srv, uint32_t id)
 {
 	const rr_global_config_t *c = &srv->cfg.global;
 	rr_status_t st = remove_folder(c->data_dir, "", id);
@@ -63,10 +63,11 @@ static void remove_files(const struct rr_server *srv, uint32_t id)
 		RR_LOG_ERROR("cannot remove the files of a deleted group, status %d: the next start tries "
 		             "again (group = %u, data_dir = %s, datadir = %s, txlog_dir = %s)",
 		             (int) st, (unsigned) id, c->data_dir, c->datadir, c->txlog_dir);
-		return;
+		return st;
 	}
 
 	RR_LOG_INFO("group deleted (group = %u)", (unsigned) id);
+	return rr_srvheld_remove(srv, id);
 }
 
 static rr_status_t delete_group(struct rr_server *srv, uint32_t id)
@@ -95,8 +96,9 @@ static rr_status_t delete_group(struct rr_server *srv, uint32_t id)
 		st = rr_server_group_close(g);
 	}
 
-	if (st == RR_OK) {
-		remove_files(srv, id);
+	/* What is left is logged and tried again at the next start. */
+	if (st == RR_OK && remove_files(srv, id) != RR_OK) {
+		return RR_OK;
 	}
 
 	return st;
@@ -148,8 +150,9 @@ static rr_status_t delete_marked(struct rr_server *srv, uint32_t id)
 		st = delete_group(srv, id);
 	}
 
-	/* A folder that is left is logged by the delete and tried again at the next start. */
-	if (st != RR_OK || rr_path_kind(dir, &kind) != RR_ERR_NOT_FOUND) {
+	/* A folder or a held mark that is left is logged and tried again at the next start. */
+	if (st != RR_OK || rr_path_kind(dir, &kind) != RR_ERR_NOT_FOUND ||
+	    rr_srvheld_present(srv, id)) {
 		return st;
 	}
 
@@ -332,6 +335,18 @@ static rr_status_t visit_log_folder(const char *name, void *ctx)
 	if (id != 0) {
 		RR_LOG_INFO("a delete that was cut short is finished (group = %u)", (unsigned) id);
 		return delete_marked(srv, id);
+	}
+
+	id = id_of(name, RR_SERVER_HELD_SUFFIX);
+
+	if (id != 0) {
+		rr_status_t st = RR_OK;
+
+		if (rr_apply_group_deleted(srv->cluster.replay.apply, id)) {
+			st = rr_srvheld_remove(srv, id);
+		}
+
+		return st == RR_OK || st == RR_ERR_IO ? RR_OK : st;
 	}
 
 	id = id_of(name, "");

@@ -31,6 +31,7 @@ add_library(rr_server STATIC
 	server_fresh.c
 	server_role.c
 	server_heard.c
+	server_held.c
 	server_hooks.c
 	server_lease.c
 	server_read.c

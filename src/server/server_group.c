@@ -98,10 +98,10 @@ rr_status_t rr_server_group_found(struct rr_server *srv, uint32_t id, uint64_t i
 
 	rr_status_t st = rr_meta_load(dir, id, &m);
 
-	/* A restart applies the entry again: the group keeps the state it has. */
-	if (st != RR_ERR_NOT_FOUND) {
+	/* A restart applies the entry again: the group keeps the state it has, or has lost. */
+	if (st != RR_ERR_NOT_FOUND || rr_srvheld_present(srv, id)) {
 		rr_meta_free(&m);
-		return st;
+		return st == RR_ERR_NOT_FOUND ? RR_OK : st;
 	}
 
 	/* The addresses come from the cluster member list. */
@@ -223,6 +223,20 @@ static rr_status_t open_group(struct rr_server *srv, uint32_t id)
 	return RR_OK;
 }
 
+/* The copy is not rebuilt from the others: its vote and what it acknowledged are gone with it. */
+static void refuse_lost(struct rr_server *srv, uint32_t id)
+{
+	const rr_global_config_t *c = &srv->cfg.global;
+	uint64_t now = 0;
+
+	RR_LOG_ERROR("this node held a copy of a group and its saved state is gone, so the group is "
+	             "not opened here: run rr_cluster drop-node for this node, remove its txlog_dir, "
+	             "data_dir and datadir, then add it again (group = %u, txlog_dir = %s, data_dir = "
+	             "%s, datadir = %s)",
+	             (unsigned) id, c->txlog_dir, c->data_dir, c->datadir);
+	srv->group_retry_us = rr_clock_monotonic_us(&now) == RR_OK ? now + OPEN_RETRY_US : 0;
+}
+
 rr_status_t rr_server_group_open_all(struct rr_server *srv)
 {
 	const rr_apply_t *cl = srv->cluster.replay.apply;
@@ -243,7 +257,16 @@ rr_status_t rr_server_group_open_all(struct rr_server *srv)
 		open = open || id == atomic_load(&srv->test_hold);
 #endif
 
-		rr_status_t st = open ? RR_OK : open_group(srv, id);
+		if (open) {
+			continue;
+		}
+
+		if (rr_srvheld_lost(srv, id)) {
+			refuse_lost(srv, id);
+			continue;
+		}
+
+		rr_status_t st = open_group(srv, id);
 
 		if (st != RR_OK) {
 			return st;

@@ -703,7 +703,8 @@ static const char *const watch_needles[] = {
     "group cluster is led by node",       "group default is led by node",
     "group default lost its leader",      "no contact with group default, consumers stop (term ",
     "contact with group default is back", "its copy is deleted (group = 2)",
-    "the copy is kept (group = 2)",       "cut short is finished (group = 2)"};
+    "the copy is kept (group = 2)",       "cut short is finished (group = 2)",
+    "so the group is not opened here"};
 #define WATCH_NEEDLES (sizeof(watch_needles) / sizeof(watch_needles[0]))
 static _Atomic int watch_seen[WATCH_NEEDLES];
 static atomic_bool watching;
@@ -4858,8 +4859,9 @@ static int wait_group(size_t topics, size_t members, int *leader)
 	return 0;
 }
 
-/* Commit one message in a data group and wait until every running node has applied it. */
-static int commit_in(int leader, uint32_t group, uint32_t topic_id, uint8_t key, uint64_t *at)
+/* Commit one message in a data group and wait until every running node but skip has applied it. */
+static int commit_except(int leader, uint32_t group, uint32_t topic_id, uint8_t key, int skip,
+                         uint64_t *at)
 {
 	static const uint8_t value[1] = {7};
 	uint8_t buf[256];
@@ -4884,7 +4886,7 @@ static int commit_in(int leader, uint32_t group, uint32_t topic_id, uint8_t key,
 		for (int i = 0; i < SLOTS; i++) {
 			static rr_server_test_group_t t;
 
-			if (srv[i] != NULL &&
+			if (srv[i] != NULL && i != skip &&
 			    (rr_server_test_group(srv[i], group, &t) != RR_OK || t.applied < index)) {
 				all = 0;
 			}
@@ -4897,6 +4899,12 @@ static int commit_in(int leader, uint32_t group, uint32_t topic_id, uint8_t key,
 	return 0;
 }
 
+/* Commit one message in a data group and wait until every running node has applied it. */
+static int commit_in(int leader, uint32_t group, uint32_t topic_id, uint8_t key, uint64_t *at)
+{
+	return commit_except(leader, group, topic_id, key, -1, at);
+}
+
 /* Commit one message in group 2 and wait until every running node has applied it. */
 static int commit_group(int leader, uint32_t topic_id, uint8_t key)
 {
@@ -4906,27 +4914,23 @@ static int commit_group(int leader, uint32_t topic_id, uint8_t key)
 }
 
 /*
- * A founder is dropped, loses its disk and is added again. The old cluster entry that made group 2
- * lists it as a voter, but it must join the group, not found it.
+ * A founder of a cluster of four is dropped, loses its disk and is added again. The old cluster
+ * entry that made group 2 lists it as a voter, but it must join the group, not found it.
  */
-static int readd_founder(uint32_t topic_id)
+static int readd_node(int gone, size_t topics, uint32_t topic_id)
 {
 	static rr_server_test_group_t t;
 	char dir[64];
-	int cl = cluster_leader();
+	int cl = -1;
 	int leader = -1;
 	int g2 = -1;
 
-	CHECK(cl >= 0);
-
-	int gone = bystander(cl, cl);
-
 	rr_server_destroy(srv[gone]);
 	srv[gone] = NULL;
-	CHECK(wait_leader(&leader) == 0 && wait_group(2, NODES + 1, &g2) == 0);
+	CHECK(wait_leader(&leader) == 0 && wait_group(topics, NODES + 1, &g2) == 0);
 	cl = cluster_leader();
 	CHECK(cl >= 0 && rr_server_member_remove(srv[cl], node_id_of(gone)) == RR_OK);
-	CHECK(wait_group(2, NODES, &g2) == 0);
+	CHECK(wait_group(topics, NODES, &g2) == 0);
 	CHECK(wait_member_count(leader, NODES, 30000) == 0);
 
 	/* The joiner takes its member list from one of these nodes: none may still list it. */
@@ -4969,8 +4973,16 @@ static int readd_founder(uint32_t topic_id)
 	CHECK(rr_meta_load(dir, 2, &m) == RR_OK && m.join_floor != 0);
 	rr_meta_free(&m);
 
-	CHECK(wait_group(2, NODES + 1, &g2) == 0);
+	CHECK(wait_group(topics, NODES + 1, &g2) == 0);
 	return commit_group(g2, topic_id, 5);
+}
+
+static int readd_founder(uint32_t topic_id)
+{
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0);
+	return readd_node(bystander(cl, cl), 2, topic_id);
 }
 
 /* A second data group starts on every node, survives a restart, and reaches a node that joins. */
@@ -5020,47 +5032,92 @@ static int test_second_group(void)
 	CHECK(wait_group(2, NODES, &g2) == 0);
 	CHECK(commit_group(g2, bills, 2) == 0);
 
-	/* A node that lost the folders of the group takes it from the others, without a vote. */
-	int lost = bystander(g2, g2);
-	char path[96];
-
-	rr_server_destroy(srv[lost]);
-	srv[lost] = NULL;
-	snprintf(path, sizeof(path), ROOT "/n%d/txlog/2", lost + 1);
-	rm_tree(path);
-	snprintf(path, sizeof(path), ROOT "/n%d/topics/2", lost + 1);
-	rm_tree(path);
-	CHECK(rr_server_create(&cfgs[lost], &srv[lost]) == RR_OK);
-	CHECK(rr_server_test_group(srv[lost], 2, &t) == RR_OK && t.applied == 0);
-
-	for (size_t j = 0; j < t.member_count; j++) {
-		CHECK(t.members[j].voting == (t.members[j].id != node_id_of(lost)));
-	}
-
-	/* Without the leader it must not elect the third node: it may have acknowledged more. */
-	int down = g2;
-
-	rr_server_destroy(srv[down]);
-	srv[down] = NULL;
-
-	for (uint64_t end = now_ms() + 4000; now_ms() < end; sleep_ms(1)) {
-		CHECK(tick_all() == 0);
-
-		for (int i = 0; i < NODES; i++) {
-			CHECK(srv[i] == NULL || (rr_server_test_group(srv[i], 2, &t) == RR_OK && !t.leader));
-		}
-	}
-
-	/* A new leader sends it the whole log. */
-	CHECK(rr_server_create(&cfgs[down], &srv[down]) == RR_OK);
-	CHECK(wait_group(2, NODES, &g2) == 0);
-	CHECK(commit_group(g2, bills, 3) == 0);
-
 	/* A node that joins gets the group too. */
 	CHECK(wait_leader(&leader) == 0 && make_joiner() == 0 && join_and_promote(leader) == 0);
 	CHECK(wait_group(2, NODES + 1, &g2) == 0);
 	CHECK(commit_group(g2, bills, 4) == 0);
 	return readd_founder(bills);
+}
+
+static int transfer_group(uint32_t id, const char *name, int to);
+static int copy_file(const char *from, const char *to);
+
+/* How node i lists itself in group 2: 1 voting, 0 not, -1 no row. */
+static int own_vote(int i)
+{
+	static rr_server_test_group_t t;
+
+	if (rr_server_test_group(srv[i], 2, &t) != RR_OK) {
+		return -1;
+	}
+
+	for (size_t j = 0; j < t.member_count; j++) {
+		if (t.members[j].id == node_id_of(i)) {
+			return t.members[j].voting ? 1 : 0;
+		}
+	}
+
+	return -1;
+}
+
+/*
+ * A voter of group 2 restarts and catches up. Then it is the only node with the whole log: with one
+ * other voter up, it must be elected.
+ */
+static int test_kept_group_vote(void)
+{
+	static rr_server_test_group_t t;
+	rr_server_topic_spec_t spec = {
+	    .name = "bills", .partition_count = 1, .group = "billing", .create_group = true};
+	uint64_t index = 0;
+	uint32_t bills = 0;
+	int leader = -1;
+	int y = -1;
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+	CHECK(new_topic(&spec, &bills, &index) == 0);
+	CHECK(wait_group(1, NODES, &y) == 0);
+	CHECK(commit_group(y, bills, 1) == 0);
+
+	int l = bystander(y, y);
+
+	rr_server_destroy(srv[l]);
+	srv[l] = NULL;
+	CHECK(rr_server_create(&cfgs[l], &srv[l]) == RR_OK);
+	CHECK(wait_group(1, NODES, &y) == 0);
+
+	if (y == l) {
+		y = bystander(l, l);
+		CHECK(transfer_group(2, "billing", y) == 0);
+	}
+
+	int x = bystander(y, l);
+
+	CHECK(commit_group(y, bills, 2) == 0);
+	CHECK(own_vote(l) == 1);
+
+	/* x misses entries that the leader and the restarted node commit: two of three voters. */
+	rr_server_destroy(srv[x]);
+	srv[x] = NULL;
+	CHECK(commit_group(y, bills, 3) == 0);
+	CHECK(commit_group(y, bills, 4) == 0);
+
+	/* The leader goes, x returns: x and the restarted node are a majority. */
+	rr_server_destroy(srv[y]);
+	srv[y] = NULL;
+	CHECK(rr_server_create(&cfgs[x], &srv[x]) == RR_OK);
+
+	uint64_t end = now_ms() + rrt_ms(30000);
+	int led = 0;
+
+	while (!led && now_ms() < end) {
+		CHECK(tick_all() == 0);
+		led = rr_server_test_group(srv[l], 2, &t) == RR_OK && t.leader;
+		sleep_ms(1);
+	}
+
+	CHECK(led);
+	return commit_group(l, bills, 5);
 }
 
 static int group_files(int i)
@@ -5070,6 +5127,174 @@ static int group_files(int i)
 
 	snprintf(path, sizeof(path), ROOT "/n%d/txlog/2", i + 1);
 	return rr_path_kind(path, &kind) == RR_OK;
+}
+
+/* 1 when node i has the held mark of the group. */
+static int held(int i, unsigned group)
+{
+	rr_path_kind_t kind;
+	char path[96];
+
+	snprintf(path, sizeof(path), ROOT "/n%d/txlog/%u.held", i + 1, group);
+	return rr_path_kind(path, &kind) == RR_OK;
+}
+
+/* 1 when every running node has group 3 open. */
+static int has_group3(void)
+{
+	static rr_server_test_group_t t;
+
+	for (int i = 0; i < SLOTS; i++) {
+		if (srv[i] != NULL && rr_server_test_group(srv[i], 3, &t) != RR_OK) {
+			return 0;
+		}
+	}
+
+	return 1;
+}
+
+/* 1 when node i has its mark of group 2, and neither the group open nor its log folder. */
+static int refused(int i)
+{
+	static rr_server_test_group_t t;
+
+	return rr_server_test_group(srv[i], 2, &t) == RR_ERR_NOT_FOUND && held(i, 2) && !group_files(i);
+}
+
+/* Keep node i's saved cluster state of this moment aside. */
+static int keep_cluster_state(int i)
+{
+	char from[96];
+	char to[96];
+
+	snprintf(from, sizeof(from), ROOT "/n%d/txlog/0/meta.mta", i + 1);
+	snprintf(to, sizeof(to), ROOT "/c%d", i + 1);
+	CHECK(rr_dir_create(to) == RR_OK);
+	snprintf(to, sizeof(to), ROOT "/c%d/meta.mta", i + 1);
+	return copy_file(from, to);
+}
+
+/* Put it back, as a crash before the next checkpoint leaves it. Not after a newer vote. */
+static int old_cluster_state(int i)
+{
+	char now[96];
+	char old[96];
+	char file[96];
+	rr_meta_t a;
+	rr_meta_t b;
+
+	snprintf(now, sizeof(now), ROOT "/n%d/txlog/0", i + 1);
+	snprintf(old, sizeof(old), ROOT "/c%d", i + 1);
+	CHECK(rr_meta_load(now, 0, &a) == RR_OK);
+
+	rr_status_t st = rr_meta_load(old, 0, &b);
+	bool same = st == RR_OK && a.term == b.term && a.voted_for == b.voted_for;
+
+	rr_meta_free(&a);
+	rr_meta_free(&b);
+	CHECK(st == RR_OK);
+	snprintf(now, sizeof(now), ROOT "/n%d/txlog/0/meta.mta", i + 1);
+	snprintf(file, sizeof(file), ROOT "/c%d/meta.mta", i + 1);
+	return same ? copy_file(file, now) : 0;
+}
+
+/*
+ * A voter of group 2 that lost the group's folders does not open the group, also when its start
+ * applies the entry that made the group again. The other voters go on without it. Dropped, wiped
+ * and added again, it is a member that votes and can lead.
+ */
+static int test_lost_group_vote(void)
+{
+	static rr_server_test_group_t t;
+	rr_server_topic_spec_t spec = {
+	    .name = "bills", .partition_count = 1, .group = "billing", .create_group = true};
+	rr_server_topic_spec_t other = {
+	    .name = "pay", .partition_count = 1, .group = "payments", .create_group = true};
+	uint64_t index = 0;
+	uint64_t at = 0;
+	uint32_t bills = 0;
+	uint32_t pay = 0;
+	int leader = -1;
+	int y = -1;
+	char path[96];
+
+	/* The founders save no checkpoint: a start applies the entries that made the groups again. */
+	checkpoint_ms = 3600000;
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+	checkpoint_ms = 0;
+
+	for (int i = 0; i < NODES; i++) {
+		CHECK(keep_cluster_state(i) == 0);
+	}
+
+	CHECK(new_topic(&spec, &bills, &index) == 0);
+	CHECK(wait_group(1, NODES, &y) == 0);
+	CHECK(new_topic(&other, &pay, &index) == 0);
+	CHECK(wait_leader(&leader) == 0 && make_joiner() == 0 && join_and_promote(leader) == 0);
+	CHECK(wait_group(1, NODES + 1, &y) == 0);
+	CHECK(commit_group(y, bills, 1) == 0);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000); !has_group3(); sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	int l = bystander(y, 3);
+
+	rr_server_destroy(srv[l]);
+	srv[l] = NULL;
+	snprintf(path, sizeof(path), ROOT "/n%d/txlog/2", l + 1);
+	rm_tree(path);
+	snprintf(path, sizeof(path), ROOT "/n%d/topics/2", l + 1);
+	rm_tree(path);
+	CHECK(old_cluster_state(l) == 0);
+	watch_start();
+	CHECK(rr_server_create(&cfgs[l], &srv[l]) == RR_OK);
+
+	/* Its later group opens. */
+	for (uint64_t end = now_ms() + rrt_ms(20000); rr_server_test_group(srv[l], 3, &t) != RR_OK;
+	     sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	CHECK(refused(l) && atomic_load(&watch_seen[8]) >= 1);
+
+	/* A later try refuses the group again, and no folder is made. */
+	tick_for(6000);
+	watch_stop();
+	CHECK(refused(l) && atomic_load(&watch_seen[8]) >= 2 && atomic_load(&watch_seen[8]) <= 4);
+
+	/* The others still count it as a voter, and commit without it. */
+	y = -1;
+
+	for (uint64_t end = now_ms() + rrt_ms(20000); y < 0; sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+
+		for (int i = 0; i < SLOTS; i++) {
+			if (i != l && rr_server_test_group(srv[i], 2, &t) == RR_OK && t.leader) {
+				y = i;
+			}
+		}
+	}
+
+	CHECK(rr_server_test_group(srv[y], 2, &t) == RR_OK && t.member_count == NODES + 1);
+
+	for (size_t j = 0; j < t.member_count; j++) {
+		CHECK(t.members[j].id != node_id_of(l) || t.members[j].voting);
+	}
+
+	CHECK(commit_except(y, 2, bills, 2, l, &at) == 0);
+	CHECK(refused(l));
+
+	/* The repair. */
+	CHECK(readd_node(l, 1, bills) == 0);
+
+	for (uint64_t end = now_ms() + rrt_ms(30000); own_vote(l) != 1; sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	CHECK(held(l, 2));
+	CHECK(transfer_group(2, "billing", l) == 0);
+	return commit_group(l, bills, 6);
 }
 
 /* Every running node deletes an empty group. A node that was down does it when it is back. */
@@ -6699,6 +6924,21 @@ static int copy_file(const char *from, const char *to)
 	return 0;
 }
 
+/* 1 when the saved state of node 4's group 2 has a member list. */
+static int g2_members_saved(void)
+{
+	rr_meta_t m;
+
+	if (rr_meta_load(ROOT "/n4/txlog/2", 2, &m) != RR_OK) {
+		return 0;
+	}
+
+	size_t count = m.member_count;
+
+	rr_meta_free(&m);
+	return count > 0;
+}
+
 static int marker_gone(void)
 {
 	rr_path_kind_t kind;
@@ -6737,6 +6977,11 @@ static int test_group_unlist_start(void)
 	CHECK(set_group2(row, "1234", "VVV-", &row) == 0);
 	CHECK(wait_group2_members(NODES + 1, JOINER_LEARNER) == 0);
 	CHECK(wait_joiner_g2(0) == 0);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000); !g2_members_saved(); sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
 	CHECK(copy_file(G2_META, ROOT "/learner.mta") == 0);
 	CHECK(set_group2(row, "1234", "VVVV", &row) == 0);
 	CHECK(wait_group2_members(NODES + 1, JOINER_VOTER) == 0);
@@ -6845,9 +7090,144 @@ static int test_group_fresh_members(void)
 	return 0;
 }
 
+static int plant(const char *path)
+{
+	rr_file_t f;
+
+	CHECK(rr_file_open(path, RR_FILE_WRITE | RR_FILE_CREATE, &f) == RR_OK);
+	rr_file_close(&f);
+	return 0;
+}
+
+#define G2_HELD ROOT "/n4/txlog/2.held"
+
+/*
+ * A node that saved a member list of a group has its held mark, also after it lost the folders.
+ * The mark goes with a copy that is deleted, and a start finishes a removal that was cut short.
+ */
+static int test_group_held_mark(void)
+{
+	static rr_server_test_group_t t;
+	uint64_t row = 0;
+	uint64_t index = 0;
+	uint32_t bills = 0;
+	rr_meta_t m;
+
+	CHECK(unlist_setup(&bills, &row) == 0);
+
+	for (int i = 0; i < NODES; i++) {
+		CHECK(held(i, 1) && held(i, 2));
+	}
+
+	/* Node 4 opened the group with no saved state: its first checkpoint with members marks it. */
+	for (uint64_t end = now_ms() + rrt_ms(20000); !held(3, 2); sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	CHECK(rr_meta_load(ROOT "/n4/txlog/2", 2, &m) == RR_OK);
+
+	size_t saved = m.member_count;
+
+	rr_meta_free(&m);
+	CHECK(saved > 0);
+
+	/* A copy with no mark gets it at the start, before any checkpoint. */
+	rr_server_destroy(srv[3]);
+	srv[3] = NULL;
+	CHECK(rr_file_unlink(G2_HELD) == RR_OK);
+	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
+	CHECK(held(3, 2));
+
+	/* The mark outlives the folders, and the group is then not opened. */
+	rr_server_destroy(srv[3]);
+	srv[3] = NULL;
+	rm_tree(ROOT "/n4/txlog/2");
+	rm_tree(ROOT "/n4/topics/2");
+	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
+	CHECK(refused(3));
+
+	/* A group with no saved state and no mark is a new copy: the start does not mark it. */
+	rr_server_destroy(srv[3]);
+	srv[3] = NULL;
+	CHECK(rr_file_unlink(G2_HELD) == RR_OK);
+	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
+	CHECK(!held(3, 2));
+
+	/* A saved state with no member list is as lost as none. */
+	rr_server_destroy(srv[3]);
+	srv[3] = NULL;
+	CHECK(rr_meta_load(ROOT "/n4/txlog/2", 2, &m) == RR_OK);
+	m.member_count = 0;
+
+	rr_status_t st = rr_meta_save(ROOT "/n4/txlog/2", &m);
+
+	rr_meta_free(&m);
+	CHECK(st == RR_OK && plant(G2_HELD) == 0);
+	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
+	CHECK(rr_server_test_group(srv[3], 2, &t) == RR_ERR_NOT_FOUND && held(3, 2));
+	rr_server_destroy(srv[3]);
+	srv[3] = NULL;
+	CHECK(rr_file_unlink(G2_HELD) == RR_OK);
+	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
+	CHECK(rr_server_test_group(srv[3], 2, &t) == RR_OK && !held(3, 2));
+
+	/* Unlisted, node 4 deletes its copy and the mark. */
+	CHECK(set_group2(row, "123", "VVV", &row) == 0);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000); !copy_gone(3) || held(3, 2); sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	/* A mark that cannot be removed keeps the delete marker, so the next start tries again. */
+	rr_server_destroy(srv[3]);
+	srv[3] = NULL;
+	CHECK(plant(G2_MARKER) == 0 && rr_dir_create(G2_HELD) == RR_OK);
+	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
+	CHECK(!marker_gone() && held(3, 2));
+
+	/* A delete that stopped after the folders and before the mark is finished at the start. */
+	rr_server_destroy(srv[3]);
+	srv[3] = NULL;
+	CHECK(rr_dir_remove(G2_HELD) == RR_OK && plant(G2_HELD) == 0);
+	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
+	CHECK(marker_gone() && !held(3, 2));
+
+	/* Listed again, it is a new copy, marked once it has saved its members. */
+	CHECK(set_group2(row, "1234", "VVV-", &row) == 0);
+	CHECK(wait_group2_members(NODES + 1, JOINER_LEARNER) == 0);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000); !held(3, 2); sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	/* A deleted group leaves no mark, and a start removes one that a cut-short delete left. */
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0 && rr_server_topic_drop(srv[cl], "bills", &index) == RR_OK);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000);
+	     held(0, 2) || held(1, 2) || held(2, 2) || held(3, 2); sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	rr_server_destroy(srv[3]);
+	srv[3] = NULL;
+	CHECK(plant(G2_HELD) == 0);
+	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
+	CHECK(!held(3, 2));
+
+	for (int i = 0; i < SLOTS; i++) {
+		CHECK(held(i, 1));
+	}
+
+	return 0;
+}
+
 static const rrt_case_t cases[] = {
     RRT_CASE(cluster),
     RRT_HOOK_CASE(second_group),
+    RRT_HOOK_CASE(kept_group_vote),
+    RRT_HOOK_CASE(lost_group_vote),
     RRT_HOOK_CASE(group_delete),
     RRT_HOOK_CASE(checkpoint_spread),
     RRT_HOOK_CASE(group_members),
@@ -6864,6 +7244,7 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(group_unlist),
     RRT_HOOK_CASE(group_unlist_start),
     RRT_HOOK_CASE(group_fresh_members),
+    RRT_HOOK_CASE(group_held_mark),
     RRT_CASE(pinning),
     RRT_CASE(small_pool),
     RRT_CASE(membership),

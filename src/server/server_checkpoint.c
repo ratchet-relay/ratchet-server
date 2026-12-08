@@ -25,6 +25,7 @@ rr_status_t rr_server_save_checkpoint(rr_server_group_t *g)
 
 	if (st == RR_OK) {
 		g->cur_dirty = false;
+		rr_srvheld_note(g);
 	}
 
 	/* The checkpoint is the state that a snapshot carries. */
