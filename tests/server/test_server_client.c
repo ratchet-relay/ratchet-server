@@ -6414,6 +6414,25 @@ static int set_min_voters(rrt_client_t *c, uint32_t rid, uint64_t value)
 	return 0;
 }
 
+/* A leader answers BUSY to MEMBER_ADD until the founding is applied: wait with its own row. */
+static int wait_add_ready(rrt_client_t *c, uint16_t port)
+{
+	reply_t r;
+
+	for (int t = 0; t < 600; t++) {
+		CHECK(member_add_for(c, 5, "127.0.0.1", port, 0, &r) == 0);
+
+		if (!is_error(&r, 5, RR_NET_ERR_BUSY)) {
+			break;
+		}
+
+		sleep_ms(50);
+	}
+
+	CHECK(is_error(&r, 5, RR_NET_ERR_MEMBER_EXISTS));
+	return 0;
+}
+
 /* MEMBER_ADD, MEMBER_PROMOTE and MEMBER_REMOVE: rights, redirect, and each refusal. */
 static int test_members(void)
 {
@@ -6442,6 +6461,7 @@ static int test_members(void)
 	CHECK(connect_as(&admin, leader_port, "admin") == 0);
 	CHECK(connect_as(&user, leader_port, "user") == 0);
 	CHECK(connect_as(&fol, fol_port, "admin") == 0);
+	CHECK(wait_add_ready(&admin, leader_port) == 0);
 
 	/* Without admin on "*" the request is denied, and a follower points at the leader. */
 	CHECK(member_add_for(&user, 1, "127.0.0.1", 9, 0, &r) == 0 &&
