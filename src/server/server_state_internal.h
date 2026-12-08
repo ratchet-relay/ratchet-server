@@ -390,7 +390,8 @@ bool rr_server_group_has_copy(const struct rr_server *srv, uint32_t id);
 
 /*
  * The held mark <txlog_dir>/<group id>.held says that this node saved a member list of the group.
- * It outlives the group's folders, and goes only when the copy is deleted on purpose. Raft thread.
+ * It outlives the group's folders, and goes only when the copy is deleted on purpose or when a
+ * snapshot install that was cut short is wiped. Raft thread.
  */
 
 /* Write the mark once the saved state of the group has members. A failure is tried again. */
@@ -398,7 +399,10 @@ void rr_srvheld_note(rr_server_group_t *g);
 
 bool rr_srvheld_present(const struct rr_server *srv, uint32_t id);
 
-/* True when the mark is there and the saved state of the group has no member list. */
+/*
+ * True when the mark is there and the saved state of the group has no member list. Not while a
+ * snapshot install that was cut short waits for its recovery.
+ */
 bool rr_srvheld_lost(const struct rr_server *srv, uint32_t id);
 
 /* Durable when this returns RR_OK. A mark that is not there is RR_OK. */

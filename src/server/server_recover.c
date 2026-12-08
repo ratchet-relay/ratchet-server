@@ -84,6 +84,12 @@ rr_status_t rr_server_recover(rr_server_group_t *g)
 
 	st = rr_srvsnap_install_cfg(g, &icfg, staging, sizeof(staging));
 
+	/* The mark goes first: a crash after the wipe must not leave a mark with no saved state. */
+	if (st == RR_OK && rr_snapshot_install_pending(&icfg)) {
+		st = rr_srvheld_remove(srv, g->id);
+		g->held_mark = false;
+	}
+
 	if (st == RR_OK) {
 		st = rr_snapshot_install_recover(&icfg, &wiped);
 	}
