@@ -4,9 +4,9 @@
 #include <string.h>
 
 #include "ratchet/core/log.h"
-#include "ratchet/platform/clock.h"
 #include "ratchet/server/server.h"
 #include "ratchet/txn/apply.h"
+#include "server_clock_internal.h"
 #include "server_state_internal.h"
 
 #define WARN_EVERY_US 1000000u
@@ -59,7 +59,7 @@ void rr_server_ext_state_cb(void *ctx, rr_apply_ext_state_t state, const char *e
 
 	if (state != RR_APPLY_EXT_OK) {
 		warn_state(g);
-		rr_clock_monotonic_us(&srv->ext_warn_us);
+		rr_srvclock_us(&srv->ext_warn_us);
 	} else if (worst == RR_APPLY_EXT_OK) {
 		RR_LOG_INFO("every enabled extension is loaded: this node is healthy again");
 	}
@@ -77,7 +77,7 @@ void rr_srvext_state_tick(struct rr_server *srv)
 {
 	uint64_t now = 0;
 
-	if (rr_server_ext_health(srv) == RR_APPLY_EXT_OK || rr_clock_monotonic_us(&now) != RR_OK ||
+	if (rr_server_ext_health(srv) == RR_APPLY_EXT_OK || rr_srvclock_us(&now) != RR_OK ||
 	    now - srv->ext_warn_us < WARN_EVERY_US) {
 		return;
 	}

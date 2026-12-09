@@ -6,10 +6,10 @@
 #include "ratchet/core/log.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/format/topic_payload.h"
-#include "ratchet/platform/clock.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/txn/apply.h"
 #include "server_client_internal.h"
+#include "server_clock_internal.h"
 #include "server_snapshot_internal.h"
 #include "server_state_internal.h"
 
@@ -243,7 +243,7 @@ static void refuse_lost(struct rr_server *srv, uint32_t id)
 		             (unsigned) id, c->txlog_dir, c->data_dir, c->datadir);
 	}
 
-	srv->group_retry_us = rr_clock_monotonic_us(&now) == RR_OK ? now + OPEN_RETRY_US : 0;
+	srv->group_retry_us = rr_srvclock_us(&now) == RR_OK ? now + OPEN_RETRY_US : 0;
 }
 
 rr_status_t rr_server_group_open_all(struct rr_server *srv)
@@ -308,8 +308,7 @@ rr_status_t rr_server_group_tick(struct rr_server *srv)
 	}
 #endif
 
-	if (srv->group_retry_us != 0 &&
-	    (rr_clock_monotonic_us(&now) != RR_OK || now < srv->group_retry_us)) {
+	if (srv->group_retry_us != 0 && (rr_srvclock_us(&now) != RR_OK || now < srv->group_retry_us)) {
 		return RR_OK;
 	}
 
@@ -329,7 +328,7 @@ rr_status_t rr_server_group_tick(struct rr_server *srv)
 		return st;
 	}
 
-	srv->group_retry_us = rr_clock_monotonic_us(&now) == RR_OK ? now + OPEN_RETRY_US : 0;
+	srv->group_retry_us = rr_srvclock_us(&now) == RR_OK ? now + OPEN_RETRY_US : 0;
 	return RR_OK;
 }
 

@@ -6,6 +6,7 @@
 #include "ratchet/core/log.h"
 #include "ratchet/platform/clock.h"
 #include "ratchet/server/server.h"
+#include "server_clock_internal.h"
 #include "server_snapshot_internal.h"
 #include "server_state_internal.h"
 
@@ -227,9 +228,15 @@ static bool visit(struct rr_server *srv, rr_server_group_t *g)
 }
 
 /* Visits groups in id order, the cluster group first, until a save passes the budget. */
-static void checkpoint_round(struct rr_server *srv, uint64_t start)
+static void checkpoint_round(struct rr_server *srv)
 {
 	uint64_t budget = checkpoint_budget(srv);
+	uint64_t start = 0;
+
+	/* The budget counts real save time, so it does not follow the server timers. */
+	if (srv->checkpoint_pos == 0 || rr_clock_monotonic_us(&start) != RR_OK) {
+		return;
+	}
 
 	while (srv->checkpoint_pos != 0) {
 		rr_server_group_t *g = group_from(srv, srv->checkpoint_pos - 1);
@@ -253,7 +260,7 @@ rr_status_t rr_server_checkpoint_tick(struct rr_server *srv)
 {
 	uint64_t now = 0;
 
-	if (rr_clock_monotonic_us(&now) != RR_OK) {
+	if (rr_srvclock_us(&now) != RR_OK) {
 		return RR_OK;
 	}
 
@@ -277,7 +284,7 @@ rr_status_t rr_server_checkpoint_tick(struct rr_server *srv)
 		srv->checkpoint_pos = 1;
 	}
 
-	checkpoint_round(srv, now);
+	checkpoint_round(srv);
 	return RR_OK;
 }
 

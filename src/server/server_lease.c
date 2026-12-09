@@ -9,8 +9,8 @@
 #include "ratchet/format/lease.h"
 #include "ratchet/format/txlog_entry.h"
 #include "ratchet/net/protocol.h"
-#include "ratchet/platform/clock.h"
 #include "ratchet/server/server.h"
+#include "server_clock_internal.h"
 #include "server_state_internal.h"
 
 #define LEASE_BUF_BYTES RR_NET_AUX_BODY_MAX
@@ -554,7 +554,7 @@ void rr_srvlease_tick(rr_server_group_t *g)
 {
 	uint64_t now = 0;
 
-	if (rr_clock_monotonic_us(&now) != RR_OK) {
+	if (rr_srvclock_us(&now) != RR_OK) {
 		return;
 	}
 
@@ -635,7 +635,7 @@ rr_status_t rr_srvlease_on_frame(void *ctx, int32_t from, uint8_t type, const ui
 
 			uint64_t now = 0;
 
-			if (rr_clock_monotonic_us(&now) == RR_OK) {
+			if (rr_srvclock_us(&now) == RR_OK) {
 				st = rr_standby_touch(g->lease_registry, row.topic_id, row.name, row.owner_node,
 				                      row.owner_session, now);
 				RR_UNUSED(st);

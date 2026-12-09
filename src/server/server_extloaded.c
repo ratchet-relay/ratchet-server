@@ -6,8 +6,8 @@
 #include "ratchet/abi/hooks.h"
 #include "ratchet/core/log.h"
 #include "ratchet/net/protocol.h"
-#include "ratchet/platform/clock.h"
 #include "ratchet/server/server.h"
+#include "server_clock_internal.h"
 #include "server_state_internal.h"
 
 static bool has_name(const rr_net_ext_names_t *n, const char *name)
@@ -126,7 +126,7 @@ void rr_srvextl_tick(struct rr_server *srv)
 		rr_mutex_unlock(&srv->extl_mu);
 	}
 
-	if (rr_clock_monotonic_us(&now) != RR_OK) {
+	if (rr_srvclock_us(&now) != RR_OK) {
 		return;
 	}
 
@@ -153,7 +153,7 @@ rr_status_t rr_srvextl_on_frame(void *ctx, int32_t from, uint8_t type, const uin
 		return RR_ERR_INVALID;
 	}
 
-	if (!leads_any(srv) || rr_clock_monotonic_us(&now) != RR_OK) {
+	if (!leads_any(srv) || rr_srvclock_us(&now) != RR_OK) {
 		return RR_OK;
 	}
 
@@ -190,7 +190,7 @@ rr_extl_state_t rr_srvextl_state(struct rr_server *srv, int32_t node, const char
 
 	size_t i = find(srv, node);
 
-	if (i < srv->extl_count && rr_clock_monotonic_us(&now) == RR_OK &&
+	if (i < srv->extl_count && rr_srvclock_us(&now) == RR_OK &&
 	    now - srv->extl[i].us <= RR_SRVEXTL_STALE_US) {
 		state = has_name(&srv->extl[i].names, name) ? RR_EXTL_HAS : RR_EXTL_LACKS;
 	}

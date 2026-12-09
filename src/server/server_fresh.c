@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 
 #include "ratchet/core/log.h"
-#include "ratchet/platform/clock.h"
+#include "server_clock_internal.h"
 #include "server_state_internal.h"
 
 #define FRESH_WARN_US (30ull * 1000000ull)
@@ -59,7 +59,7 @@ void rr_srvfresh_tick(struct rr_server *srv)
 	size_t total = rr_consensus_members(srv->data.consensus, members, RR_CONSENSUS_MEMBERS_MAX);
 	uint64_t now = 0;
 
-	if (rr_clock_monotonic_us(&now) != RR_OK) {
+	if (rr_srvclock_us(&now) != RR_OK) {
 		return;
 	}
 

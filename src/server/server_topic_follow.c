@@ -8,10 +8,10 @@
 #include "ratchet/format/ext_payload.h"
 #include "ratchet/format/topic_payload.h"
 #include "ratchet/format/txlog_entry.h"
-#include "ratchet/platform/clock.h"
 #include "ratchet/server/server.h"
 #include "ratchet/storage/extblob.h"
 #include "server_client_internal.h"
+#include "server_clock_internal.h"
 #include "server_state_internal.h"
 
 static rr_status_t fill_attach(void *ctx, uint8_t *out, size_t len)
@@ -232,7 +232,7 @@ static rr_status_t follow_one(rr_server_group_t *g, bool *same)
 	if (failed != RR_OK) {
 		uint64_t now = 0;
 
-		g->follow_retry_us = rr_clock_monotonic_us(&now) == RR_OK ? now + BLOB_RETRY_US : 0;
+		g->follow_retry_us = rr_srvclock_us(&now) == RR_OK ? now + BLOB_RETRY_US : 0;
 		return failed;
 	}
 
@@ -265,7 +265,7 @@ void rr_srvtopic_follow_tick(rr_server_group_t *g)
 	if (g->follow_retry_us != 0) {
 		uint64_t now = 0;
 
-		if (rr_clock_monotonic_us(&now) == RR_OK && now < g->follow_retry_us) {
+		if (rr_srvclock_us(&now) == RR_OK && now < g->follow_retry_us) {
 			return;
 		}
 

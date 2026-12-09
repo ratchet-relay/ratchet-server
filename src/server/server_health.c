@@ -15,6 +15,7 @@
 #include "ratchet/storage/metafile.h"
 #include "ratchet/txn/apply.h"
 #include "server_client_internal.h"
+#include "server_clock_internal.h"
 #include "server_state_internal.h"
 
 /* A Raft thread that has not ticked for this long is stuck. */
@@ -199,7 +200,7 @@ void rr_srvhealth_report_tick(struct rr_server *srv)
 {
 	uint64_t now = 0;
 
-	if (srv->net == NULL || srv->hbody == NULL || rr_clock_monotonic_us(&now) != RR_OK) {
+	if (srv->net == NULL || srv->hbody == NULL || rr_srvclock_us(&now) != RR_OK) {
 		return;
 	}
 
@@ -327,7 +328,7 @@ rr_status_t rr_srvhealth_on_frame(struct rr_server *srv, uint32_t group_id, int3
 		return RR_OK;
 	}
 
-	if (rr_clock_monotonic_us(&now) != RR_OK) {
+	if (rr_srvclock_us(&now) != RR_OK) {
 		return RR_OK;
 	}
 
@@ -380,7 +381,7 @@ static int peer_report(struct rr_server *srv, int32_t node, uint8_t *state, uint
 
 	size_t i = find(srv, node);
 
-	if (i < srv->hnode_count && rr_clock_monotonic_us(&now) == RR_OK && now >= srv->hnodes[i].us) {
+	if (i < srv->hnode_count && rr_srvclock_us(&now) == RR_OK && now >= srv->hnodes[i].us) {
 		*state = srv->hnodes[i].state;
 		*reasons = srv->hnodes[i].reasons;
 		*age_us = now - srv->hnodes[i].us;
@@ -405,7 +406,7 @@ int rr_server_node_health(rr_server_t *srv, int32_t node, uint8_t *state, uint32
 
 	size_t i = find(srv, node);
 
-	if (i < srv->hnode_count && rr_clock_monotonic_us(&now) == RR_OK &&
+	if (i < srv->hnode_count && rr_srvclock_us(&now) == RR_OK &&
 	    now - srv->hnodes[i].us <= RR_SRVHEALTH_STALE_US) {
 		*state = srv->hnodes[i].state;
 		*reasons = srv->hnodes[i].reasons;
@@ -509,7 +510,7 @@ rr_status_t rr_server_test_peer_report(rr_server_t *srv, int32_t node, rr_server
 
 	memset(out, 0, sizeof(*out));
 
-	if (rr_clock_monotonic_us(&now) != RR_OK) {
+	if (rr_srvclock_us(&now) != RR_OK) {
 		return RR_ERR_IO;
 	}
 

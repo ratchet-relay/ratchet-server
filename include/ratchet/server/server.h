@@ -211,6 +211,20 @@ typedef struct rr_server_test_report {
  */
 rr_status_t rr_server_test_peer_report(rr_server_t *srv, int32_t node,
                                        rr_server_test_report_t *out);
+
+/*
+ * Tests only, every server of the process: on stops the servers' own timers (leases, retries,
+ * intervals, request deadlines, Raft elections) at the current time; off lets them follow the
+ * monotonic clock again, from the held time on. Files, sockets and the flusher stay on real time.
+ * One thread holds, advances and releases.
+ */
+void rr_server_test_clock_hold(bool on);
+
+/* Tests only: move the held timers forward by us microseconds. No effect while not held. */
+void rr_server_test_clock_advance(uint64_t us);
+
+/* Tests only: the time the servers' timers read, in microseconds. Safe from any thread. */
+rr_status_t rr_server_test_clock_us(uint64_t *us);
 #endif
 
 /* The same for the data group, which follows the cluster group. For tests. */

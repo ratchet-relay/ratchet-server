@@ -6,12 +6,12 @@
 #include "ratchet/core/log.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/format/file_header.h"
-#include "ratchet/platform/clock.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/file.h"
 #include "ratchet/server/snapshot.h"
 #include "ratchet/storage/metafile.h"
 #include "ratchet/storage/segment_files.h"
+#include "server_clock_internal.h"
 #include "server_snapshot_internal.h"
 #include "server_state_internal.h"
 
@@ -388,7 +388,7 @@ rr_status_t rr_srvsnap_acquire(rr_server_group_t *g, const rr_snapshot_t **out)
 {
 	uint64_t now = 0;
 
-	if (rr_clock_monotonic_us(&now) == RR_OK) {
+	if (rr_srvclock_us(&now) == RR_OK) {
 		g->snap_used_us = now;
 	}
 

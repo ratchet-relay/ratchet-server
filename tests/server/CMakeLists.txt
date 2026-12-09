@@ -86,6 +86,12 @@ target_link_libraries(test_snapshot_install PRIVATE rr_server)
 add_test(NAME snapshot_install COMMAND test_snapshot_install)
 
 if(RR_TEST_HOOKS)
+	add_executable(test_server_clock test_server_clock.c)
+	target_link_libraries(test_server_clock PRIVATE rr_server)
+	add_test(NAME server_clock COMMAND test_server_clock)
+endif()
+
+if(RR_TEST_HOOKS)
 	add_executable(test_server_health test_server_health.c)
 	target_link_libraries(test_server_health PRIVATE rr_server)
 	add_test(NAME server_health COMMAND test_server_health)
