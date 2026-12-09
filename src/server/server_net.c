@@ -88,7 +88,8 @@ static rr_status_t net_recv(void *ctx, uint32_t group_id, int32_t from,
 	struct rr_server *srv = ctx;
 	rr_server_group_t *g = group_of(srv, group_id, from);
 
-	if (g == NULL) {
+	/* A refusal would close the link, which the other groups of the node share. */
+	if (g == NULL || g->held_out) {
 		return RR_OK;
 	}
 
