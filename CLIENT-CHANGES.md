@@ -36,7 +36,7 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
-### 2026-12-08 · (this commit) · Server behavior: a node that lost its cluster group
+### 2026-12-08 · 5b1ae23 · Server behavior: a node that lost its cluster group
 
 - A node that lost the saved state of the cluster group and kept its held mark took a member
   list from the default group and went on as a cluster voter with an empty cluster log. It could
