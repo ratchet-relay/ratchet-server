@@ -5,7 +5,7 @@ project(ratchet_relay VERSION 0.1.0 LANGUAGES C)
 
 option(RR_BUILD_TESTS "Build the unit tests" ON)
 option(RR_WERROR "Treat warnings as errors" ON)
-option(RR_TEST_HOOKS "Compile the test-only switches of the server" ON)
+option(RR_TEST_HOOKS "Compile the test-only switches of the server. Never for production" OFF)
 option(RR_BENCH "Build rr_bench and the counters it reads" OFF)
 option(RR_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 
@@ -68,6 +68,11 @@ target_compile_definitions(rr_flags INTERFACE _POSIX_C_SOURCE=200809L)
 
 if(RR_TEST_HOOKS)
 	target_compile_definitions(rr_flags INTERFACE RR_TEST_HOOKS=1)
+elseif(RR_BUILD_TESTS)
+	message(WARNING
+		"RR_TEST_HOOKS is OFF: the tests that need the test-only switches of the server are not "
+		"built or are skipped. To run every test, configure a build folder of its own with "
+		"-DRR_TEST_HOOKS=ON. Never install a build that has RR_TEST_HOOKS=ON.")
 endif()
 
 if(RR_BENCH)

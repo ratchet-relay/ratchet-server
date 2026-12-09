@@ -126,7 +126,7 @@ jobs:
           fetch-depth: 0
 
       - name: Configure CMake
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DRR_TEST_HOOKS=ON
 
       # Only the lines a change adds or edits are checked; existing warnings elsewhere do not fail.
       - name: clang-tidy on the changed lines
@@ -186,6 +186,13 @@ jobs:
             container: {image: "debian:trixie-slim", options: --init}
             cc: clang
             build_type: Release
+          # The production configuration: the default build has no test-only switches.
+          - name: linux-gcc-no-test-hooks
+            os: ubuntu-latest
+            container: {image: "debian:trixie-slim", options: --init}
+            cc: gcc
+            build_type: Release
+            cmake_args: -DRR_TEST_HOOKS=OFF
     steps:
       # The runner kernel uses 32 random mmap bits; GCC 14's TSan aborts with "unexpected memory
       # mapping" above 28. The setting is the host's, so it lasts only for this runner.
@@ -212,12 +219,20 @@ jobs:
           LDFLAGS: ${{ matrix.ldflags }}
         run: >-
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
-          ${{ matrix.cmake_args }}
+          -DRR_TEST_HOOKS=ON ${{ matrix.cmake_args }}
 
       # Keep going past a failure so that one run shows every error.
       - name: Build
         if: needs.changes.outputs.code != 'false'
         run: cmake --build build -- -k 0
+
+      - name: Check that rrd has no test-only function
+        if: needs.changes.outputs.code != 'false' && matrix.name == 'linux-gcc-no-test-hooks'
+        run: |
+          if nm build/rrd | grep rr_server_test_; then
+            echo "::error::rrd built without RR_TEST_HOOKS has a test-only function."
+            exit 1
+          fi
 
       # A server never runs as root (rr_ctl refuses it), so the tests do not either.
       - name: Make a test user (Linux)

@@ -31,5 +31,8 @@ tests: the checks still report and pass.
   `LICENSING.md` lists. The `license_map` test checks it.
 - Add tests, and run the tests your change touches, the sanitizer build (`-DRR_SANITIZE=ON`) and,
   for threaded code, the ThreadSanitizer build.
+- Configure every build that runs tests with `-DRR_TEST_HOOKS=ON`. It is off by default so that a
+  production build has no test-only code, and most server tests are not built without it. Put a
+  test-only switch of the server behind `#ifdef RR_TEST_HOOKS`.
 - A change that a client can see adds an entry to `CLIENT-CHANGES.md`.
 - Keep a pull request to one change. A commit subject line is at most 50 characters.
