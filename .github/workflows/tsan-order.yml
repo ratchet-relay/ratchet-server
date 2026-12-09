@@ -50,7 +50,7 @@ jobs:
         env:
           CFLAGS: -fsanitize=thread -g
           LDFLAGS: -fsanitize=thread
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DRR_TEST_HOOKS=ON
 
       - name: Build the canary
         run: cmake --build build --target test_tsan_canary

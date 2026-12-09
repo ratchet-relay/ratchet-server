@@ -7,19 +7,25 @@ target_compile_definitions(test_server PRIVATE EXT_LEADER="$<TARGET_FILE:ext_tes
 add_dependencies(test_server ext_test_leader ext_test_settings)
 add_test(NAME server COMMAND test_server)
 
-add_executable(test_server_cluster test_server_cluster.c ../net/testpki.c ../net/testfound.c
-	../net/testclient.c)
-target_include_directories(test_server_cluster PRIVATE ../net)
-target_link_libraries(test_server_cluster PRIVATE rr_server rr_client rr_testcommon)
-target_compile_definitions(test_server_cluster PRIVATE EXT_LEADER="$<TARGET_FILE:ext_test_leader>")
-add_dependencies(test_server_cluster ext_test_leader)
-rr_add_case_tests(server_cluster test_server_cluster ${CMAKE_CURRENT_SOURCE_DIR}/test_server_cluster.c)
-# Each case runs a 3-node cluster: PROCESSORS makes ctest -j count it as three.
-set_tests_properties(${server_cluster_CASE_TESTS} PROPERTIES TIMEOUT 300 LABELS slow PROCESSORS 3)
+# These three test files call the test-only switches of the server in most of their cases.
+if(RR_TEST_HOOKS)
+	add_executable(test_server_cluster test_server_cluster.c ../net/testpki.c ../net/testfound.c
+		../net/testclient.c)
+	target_include_directories(test_server_cluster PRIVATE ../net)
+	target_link_libraries(test_server_cluster PRIVATE rr_server rr_client rr_testcommon)
+	target_compile_definitions(test_server_cluster PRIVATE EXT_LEADER="$<TARGET_FILE:ext_test_leader>")
+	add_dependencies(test_server_cluster ext_test_leader)
+	rr_add_case_tests(server_cluster test_server_cluster
+		${CMAKE_CURRENT_SOURCE_DIR}/test_server_cluster.c)
+	# Each case runs a 3-node cluster: PROCESSORS makes ctest -j count it as three.
+	set_tests_properties(${server_cluster_CASE_TESTS} PROPERTIES TIMEOUT 300 LABELS slow PROCESSORS 3)
+endif()
 
-add_executable(test_server_probe test_server_probe.c)
-target_link_libraries(test_server_probe PRIVATE rr_server)
-add_test(NAME server_probe COMMAND test_server_probe)
+if(RR_TEST_HOOKS)
+	add_executable(test_server_probe test_server_probe.c)
+	target_link_libraries(test_server_probe PRIVATE rr_server)
+	add_test(NAME server_probe COMMAND test_server_probe)
+endif()
 
 add_executable(test_server_crash test_server_crash.c)
 target_link_libraries(test_server_crash PRIVATE rr_server)
@@ -49,19 +55,22 @@ add_dependencies(test_rrd_signal rrd)
 add_test(NAME rrd_signal COMMAND test_rrd_signal)
 set_tests_properties(rrd_signal PROPERTIES TIMEOUT 300)
 
-add_executable(test_server_client test_server_client.c ../net/testpki.c ../net/testclient.c
-	../net/testfound.c)
-target_include_directories(test_server_client PRIVATE ../net)
-target_link_libraries(test_server_client PRIVATE rr_server rr_client rr_testcommon)
-target_compile_definitions(test_server_client PRIVATE EXT_VETO="$<TARGET_FILE:ext_test_veto>"
-	EXT_COMMANDS="$<TARGET_FILE:ext_test_commands>"
-	EXT_VALIDATE="$<TARGET_FILE:ext_test_validate>"
-	EXT_VALIDATE_B="$<TARGET_FILE:ext_test_validate_b>"
-	EXT_PROTOBUF="$<TARGET_FILE:rr_protobuf>")
-add_dependencies(test_server_client ext_test_veto ext_test_commands ext_test_validate
-	ext_test_validate_b rr_protobuf)
-rr_add_case_tests(server_client test_server_client ${CMAKE_CURRENT_SOURCE_DIR}/test_server_client.c)
-set_tests_properties(${server_client_CASE_TESTS} PROPERTIES TIMEOUT 300 LABELS slow)
+if(RR_TEST_HOOKS)
+	add_executable(test_server_client test_server_client.c ../net/testpki.c ../net/testclient.c
+		../net/testfound.c)
+	target_include_directories(test_server_client PRIVATE ../net)
+	target_link_libraries(test_server_client PRIVATE rr_server rr_client rr_testcommon)
+	target_compile_definitions(test_server_client PRIVATE EXT_VETO="$<TARGET_FILE:ext_test_veto>"
+		EXT_COMMANDS="$<TARGET_FILE:ext_test_commands>"
+		EXT_VALIDATE="$<TARGET_FILE:ext_test_validate>"
+		EXT_VALIDATE_B="$<TARGET_FILE:ext_test_validate_b>"
+		EXT_PROTOBUF="$<TARGET_FILE:rr_protobuf>")
+	add_dependencies(test_server_client ext_test_veto ext_test_commands ext_test_validate
+		ext_test_validate_b rr_protobuf)
+	rr_add_case_tests(server_client test_server_client
+		${CMAKE_CURRENT_SOURCE_DIR}/test_server_client.c)
+	set_tests_properties(${server_client_CASE_TESTS} PROPERTIES TIMEOUT 300 LABELS slow)
+endif()
 
 add_executable(test_consensus_flusher test_consensus_flusher.c)
 target_link_libraries(test_consensus_flusher PRIVATE rr_server)

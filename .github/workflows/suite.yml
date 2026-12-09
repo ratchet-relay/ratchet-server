@@ -99,7 +99,7 @@ jobs:
           LDFLAGS: ${{ matrix.ldflags }}
         run: >-
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
-          ${{ matrix.cmake_args }}
+          -DRR_TEST_HOOKS=ON ${{ matrix.cmake_args }}
 
       - name: Build
         run: cmake --build build -- -k 0

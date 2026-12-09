@@ -88,6 +88,7 @@ your build links without it.
 | `-DCMAKE_INSTALL_PREFIX=<dir>` | system default | Install base folder. Set it here, not with `cmake --install --prefix`: see below. |
 | `-DRR_BUILD_TESTS=ON\|OFF` | ON | Build the unit tests. |
 | `-DRR_WERROR=ON\|OFF` | ON | Treat warnings as errors. |
+| `-DRR_TEST_HOOKS=ON` | OFF | Compile the test-only switches of the server, which most server tests need. For test builds only: see [Test builds](#test-builds). |
 | `-DRR_BENCH=ON` | OFF | Build `rr_bench` and the counters it reads. For developers. |
 | `-DRR_SANITIZE=ON` | OFF | Build with ASan and UBSan. |
 | `-DRR_INSTALL_KEYS=ON\|OFF` | ON | Make a KEK, two CAs and a node certificate on install. |
@@ -108,11 +109,31 @@ build folder that you configure again with another prefix chooses the layout aga
 you set with `-DRR_INSTALL_...DIR` keeps its value. `cmake --install --prefix` with another prefix
 installs the configured layout under it, and the install warns.
 
-Sanitizer and thread-sanitizer builds:
+### Test builds
+
+The build above is the production build. It has no test-only code: `RR_TEST_HOOKS` is off by
+default. Some tests reach into the server through test-only switches (cut a link, shorten a
+timeout, read internal state), and those switches are compiled only with `-DRR_TEST_HOOKS=ON`.
+
+- Without the option, the tests that need the switches are not built or are skipped, and CMake
+  prints a warning that says so. This leaves out most tests of the server: the cluster cases
+  (`server_cluster`), the client cases (`server_client`), `server_probe`, `server_health`,
+  `acl_groups` and `bench_groups_smoke`.
+- To run every test, use a build folder of its own with the option on:
 
 ```sh
-cmake -B build-san -DRR_SANITIZE=ON && cmake --build build-san && ctest --test-dir build-san
-cmake -B build-tsan -DCMAKE_C_FLAGS="-fsanitize=thread -g" \
+cmake -B build-test -DRR_TEST_HOOKS=ON && cmake --build build-test -j
+ctest --test-dir build-test --output-on-failure
+```
+
+- Never install or run in production a build that has `RR_TEST_HOOKS=ON`.
+
+Sanitizer and thread-sanitizer builds are test builds too:
+
+```sh
+cmake -B build-san -DRR_TEST_HOOKS=ON -DRR_SANITIZE=ON && cmake --build build-san && \
+	ctest --test-dir build-san
+cmake -B build-tsan -DRR_TEST_HOOKS=ON -DCMAKE_C_FLAGS="-fsanitize=thread -g" \
 	-DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" && cmake --build build-tsan
 ```
 
