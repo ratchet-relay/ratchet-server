@@ -2300,7 +2300,6 @@ static int test_lease_seek_race(void)
 	uint64_t last = 0;
 	int seek_won = 0;
 
-	limit_owner_ms = 300;
 	CHECK(start_all() == 0);
 	CHECK(wait_leader(&leader) == 0);
 	CHECK(create_topic("orders", &last) == 0);
@@ -2329,8 +2328,19 @@ static int test_lease_seek_race(void)
 	CHECK(wait_standbys(2 * RACE_STREAMS, 15000) == 0);
 
 	for (int k = 0; k < RACE_STREAMS; k++) {
-		CHECK(rr_server_cursor_ack(srv[f1], 1, names[k], 0, 3) == RR_OK);
+		rr_status_t st = rr_server_cursor_ack(srv[f1], 1, names[k], 0, 3);
+
+		if (st != RR_OK) {
+			fprintf(stderr, "seek race: the ack of stream %s has status %d\n", names[k], (int) st);
+		}
+
+		CHECK(st == RR_OK);
 		CHECK(wait_cursor(1, names[k], 0, 3, 15000) == 0);
+	}
+
+	/* The short timeout starts here: a stall during the setup must not drop the live owner. */
+	for (int i = 0; i < NODES; i++) {
+		rr_server_test_owner_timeout(srv[i], 300);
 	}
 
 	/* The owner node dies. The leader drops it about owner_timeout plus the margin later. */
@@ -2379,7 +2389,6 @@ static int test_lease_seek_race(void)
 	}
 
 	fprintf(stderr, "seek race: the SEEK won on %d of %d streams\n", seek_won, RACE_STREAMS);
-	limit_owner_ms = 0;
 	return 0;
 }
 

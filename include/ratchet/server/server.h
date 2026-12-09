@@ -186,6 +186,9 @@ rr_status_t rr_server_test_probe(rr_server_t *srv, uint32_t group_id, rr_server_
  */
 bool rr_server_test_admin_ready(const rr_server_t *srv);
 
+/* Tests only: sets [consume] owner_timeout with no range check. Call it on the ticking thread. */
+void rr_server_test_owner_timeout(rr_server_t *srv, uint64_t ms);
+
 /* Tests only: resend an unchanged NODE_HEALTH after us microseconds. 0 restores the default. */
 void rr_server_test_health_period(rr_server_t *srv, uint64_t us);
 
