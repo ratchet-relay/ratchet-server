@@ -150,7 +150,11 @@ is_rrd() {
 		return 0
 	fi
 	[ "$rc" -eq 0 ] || return 1
-	[ "${name##*/}" = rrd ]
+	# macOS ps prints a process that is still exiting as "(rrd)".
+	name=${name##*/}
+	name=${name#\(}
+	name=${name%\)}
+	[ "$name" = rrd ]
 }
 
 # Print the pid in the pid file when it names a running rrd. Return 1 otherwise.

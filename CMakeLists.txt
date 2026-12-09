@@ -47,7 +47,9 @@ endif()
 set(RR_SANITIZE_FLAGS "")
 
 if(RR_SANITIZE)
-	set(RR_SANITIZE_FLAGS -fsanitize=address,undefined -fno-omit-frame-pointer)
+	# UBSan goes on after a finding by default, and the test would pass.
+	set(RR_SANITIZE_FLAGS -fsanitize=address,undefined -fno-sanitize-recover=undefined
+		-fno-omit-frame-pointer)
 endif()
 
 add_library(raft_vendored STATIC
