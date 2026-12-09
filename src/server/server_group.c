@@ -250,6 +250,10 @@ rr_status_t rr_server_group_open_all(struct rr_server *srv)
 {
 	const rr_apply_t *cl = srv->cluster.replay.apply;
 
+	if (srv->cluster.held_out) {
+		refuse_lost(srv, srv->cluster.id);
+	}
+
 	for (const rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
 		if (g->held_out) {
 			refuse_lost(srv, g->id);

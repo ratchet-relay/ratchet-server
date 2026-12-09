@@ -36,7 +36,19 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
-### 2026-12-08 · (this commit) · Server behavior: a member with no default group is not forming
+### 2026-12-08 · (this commit) · Server behavior: a node that lost its cluster group
+
+- A node that lost the saved state of the cluster group and kept its held mark took a member
+  list from the default group and went on as a cluster voter with an empty cluster log. It could
+  help elect a leader that lacked committed entries.
+- What a client sees now: the node stays up and takes no part in the cluster group. It has no
+  topic table, ACL rules or member list, so it opens only its default group. Admin requests and
+  requests for topics get `NO_LEADER`, a redirect or `NOT_FOUND` from it. The exact answers were
+  not tested per frame.
+- No wire change for clients.
+- Impact: none for an SDK that tries another node on these answers.
+
+### 2026-12-08 · 31755fc · Server behavior: a member with no default group is not forming
 
 - A clustered node that kept its cluster state and has no saved state of the default group and
   no held mark took itself for a new node: it answered `FORMING` to every request and accepted

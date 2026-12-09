@@ -78,7 +78,7 @@ static rr_status_t note_join(rr_server_group_t *g, const rr_consensus_msg_t *msg
  */
 static bool vote_blocked(const rr_server_group_t *g, const rr_consensus_msg_t *msg)
 {
-	return msg->type == RR_CONSENSUS_VOTE_REQ && g != &g->srv->cluster &&
+	return msg->type == RR_CONSENSUS_VOTE_REQ &&
 	       rr_consensus_applied_index(g->consensus) < g->replay.meta.join_floor;
 }
 
@@ -88,7 +88,8 @@ static rr_status_t net_recv(void *ctx, uint32_t group_id, int32_t from,
 	struct rr_server *srv = ctx;
 	rr_server_group_t *g = group_of(srv, group_id, from);
 
-	if (g == NULL) {
+	/* A refusal would close the link, which the other groups of the node share. */
+	if (g == NULL || g->held_out) {
 		return RR_OK;
 	}
 

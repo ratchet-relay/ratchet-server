@@ -1884,6 +1884,9 @@ static int test_standalone_lost_group(void)
 	CHECK(run_topic(srv, index, id) == 0);
 	rr_server_destroy(srv);
 
+	/* The first saved member list of the cluster group brings its mark. */
+	CHECK(rr_path_kind(TXLOG "/0.held", &kind) == RR_OK);
+
 	/* A start from saved member lists writes the marks. */
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
 	CHECK(tick_for(srv, 100) == 0);
@@ -1917,6 +1920,13 @@ static int test_standalone_lost_group(void)
 	CHECK(tick_for(srv, 100) == 0);
 	CHECK(rr_server_test_group(srv, 2, &tg) == RR_ERR_NOT_FOUND);
 	CHECK(standalone_group(srv, 1, false) == 0);
+	rr_server_destroy(srv);
+
+	/* The cluster group is lost: held out, and the node stays up. */
+	rm_dir(TXLOG "/0");
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(standalone_group(srv, 0, true) == 0);
 	rr_server_destroy(srv);
 #endif
 	return 0;

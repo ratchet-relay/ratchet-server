@@ -175,6 +175,8 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 	}
 
 	if (st == RR_OK) {
+		/* Before the open makes the folder of the group again. */
+		srv->cluster.held_out = rr_srvheld_lost(srv, RR_SERVER_CLUSTER_GROUP_ID);
 		st = rr_server_cluster_open(srv);
 	}
 

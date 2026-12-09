@@ -134,6 +134,16 @@ static rr_status_t members_from_meta(struct rr_server *srv, const rr_meta_t *m,
 	return RR_OK;
 }
 
+/* This node alone, without a vote. */
+static void only_self(const struct rr_server *srv, rr_consensus_member_t *out, size_t *count)
+{
+	memset(out, 0, RR_CONSENSUS_MEMBERS_MAX * sizeof(*out));
+	out[0].id = (int32_t) srv->cfg.global.node_id;
+	out[0].port = srv->self_port;
+	snprintf(out[0].host, sizeof(out[0].host), "%s", srv->self_host);
+	*count = 1;
+}
+
 /* A member list was saved and the cluster log was written to: a founding or a join went through. */
 static bool cluster_member(const struct rr_server *srv)
 {
@@ -158,11 +168,7 @@ static rr_status_t build_members(rr_server_group_t *grp, rr_consensus_member_t *
 		return members_from_meta(srv, &grp->replay.meta, out, count);
 	}
 
-	memset(out, 0, RR_CONSENSUS_MEMBERS_MAX * sizeof(*out));
-	out[0].id = (int32_t) g->node_id;
-	out[0].port = srv->self_port;
-	snprintf(out[0].host, sizeof(out[0].host), "%s", srv->self_host);
-	*count = 1;
+	only_self(srv, out, count);
 
 	if (grp->held_out) {
 		return RR_OK;
@@ -374,9 +380,16 @@ static rr_status_t seed_applied_members(struct rr_server *srv, const rr_consensu
 rr_status_t rr_server_start_cluster_group(struct rr_server *srv)
 {
 	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
+	bool saved = srv->cluster.replay.meta.member_count > 0;
 	size_t n = 0;
 
-	if (srv->cluster.replay.meta.member_count > 0) {
+	if (srv->cluster.held_out) {
+		only_self(srv, members, &n);
+
+		return start_group(&srv->cluster, members, n);
+	}
+
+	if (saved) {
 		rr_status_t st = members_from_meta(srv, &srv->cluster.replay.meta, members, &n);
 
 		if (st != RR_OK) {
@@ -384,6 +397,19 @@ rr_status_t rr_server_start_cluster_group(struct rr_server *srv)
 		}
 	} else {
 		n = rr_consensus_members(srv->data.consensus, members, RR_CONSENSUS_MEMBERS_MAX);
+
+		/* A member with no cluster state may have lost a log that it had acknowledged. */
+		if (srv->cfg.global.server_role != RR_ROLE_STANDALONE && !srv->forming) {
+			for (size_t i = 0; i < n && i < RR_CONSENSUS_MEMBERS_MAX; i++) {
+				if (members[i].id == (int32_t) srv->cfg.global.node_id) {
+					members[i].voting = 0;
+				}
+			}
+
+			srv->cluster.replay.meta.join_floor = UINT64_MAX;
+			RR_LOG_WARN("no saved state of a group: this node joins it without a vote (group = %u)",
+			            (unsigned) srv->cluster.id);
+		}
 
 		rr_status_t st = seed_applied_members(srv, members, n);
 
@@ -394,7 +420,14 @@ rr_status_t rr_server_start_cluster_group(struct rr_server *srv)
 
 	rr_server_floor_warn(srv->cfg.global.min_voters, rr_server_voter_count(members, n));
 
-	return start_group(&srv->cluster, members, n);
+	rr_status_t st = start_group(&srv->cluster, members, n);
+
+	/* A list that was seeded just now is not saved yet: its mark comes with the checkpoint. */
+	if (st == RR_OK && saved) {
+		rr_srvheld_note(&srv->cluster);
+	}
+
+	return st;
 }
 
 uint64_t rr_server_queue_room(const struct rr_server *srv)
