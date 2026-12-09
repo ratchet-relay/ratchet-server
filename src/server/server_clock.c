@@ -56,3 +56,8 @@ void rr_server_test_clock_advance(uint64_t us)
 		atomic_store(&g_held_us, held + us);
 	}
 }
+
+rr_status_t rr_server_test_clock_us(uint64_t *us)
+{
+	return rr_srvclock_us(us);
+}

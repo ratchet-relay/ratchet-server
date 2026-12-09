@@ -222,6 +222,9 @@ void rr_server_test_clock_hold(bool on);
 
 /* Tests only: move the held timers forward by us microseconds. No effect while not held. */
 void rr_server_test_clock_advance(uint64_t us);
+
+/* Tests only: the time the servers' timers read, in microseconds. Safe from any thread. */
+rr_status_t rr_server_test_clock_us(uint64_t *us);
 #endif
 
 /* The same for the data group, which follows the cluster group. For tests. */

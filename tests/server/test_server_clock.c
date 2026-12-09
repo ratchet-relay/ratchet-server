@@ -118,17 +118,6 @@ static int wait_saved(rr_server_t *srv)
 	return 0;
 }
 
-/* A few ticks, far less real time than one interval: the entry is still not saved. */
-static int not_saved_yet(rr_server_t *srv)
-{
-	for (int i = 0; i < 3; i++) {
-		CHECK(rr_server_tick(srv) == RR_OK);
-	}
-
-	CHECK(!saved(srv));
-	return 0;
-}
-
 /*
  * One checkpoint interval on a held clock: no real time ends it, the advance that completes it
  * does, and one microsecond less does not.
@@ -147,7 +136,59 @@ static int held_interval(rr_server_t *srv, uint64_t seq)
 	return 0;
 }
 
-static int test_clock(void)
+#define HOUR_US (3600ull * 1000000ull)
+
+/* The clock by itself: held, advanced, released ahead of real time, and held again. */
+static int test_clock_values(void)
+{
+	uint64_t t0 = 0;
+	uint64_t t = 0;
+	uint64_t prev = 0;
+
+	/* Not held: it runs, and an advance or a release does nothing. */
+	CHECK(rr_server_test_clock_us(&prev) == RR_OK);
+	rr_server_test_clock_advance(1);
+	rr_clock_sleep_ms(20);
+	CHECK(rr_server_test_clock_us(&t) == RR_OK && t > prev && t - prev < HOUR_US);
+	prev = t;
+	rr_server_test_clock_hold(false);
+	CHECK(rr_server_test_clock_us(&t) == RR_OK && t >= prev && t - prev < HOUR_US);
+
+	/* Held: real time does not move it, an advance moves it by exactly that much. */
+	rr_server_test_clock_hold(true);
+	CHECK(rr_server_test_clock_us(&t0) == RR_OK && t0 >= t);
+	rr_clock_sleep_ms(20);
+	CHECK(rr_server_test_clock_us(&t) == RR_OK && t == t0);
+	rr_server_test_clock_advance(7);
+	CHECK(rr_server_test_clock_us(&t) == RR_OK && t == t0 + 7);
+
+	/* A second hold keeps the held time. */
+	rr_server_test_clock_hold(true);
+	CHECK(rr_server_test_clock_us(&t) == RR_OK && t == t0 + 7);
+
+	/* Released an hour ahead of real time: it goes on from there, and it runs again. */
+	rr_server_test_clock_advance(HOUR_US);
+	rr_server_test_clock_hold(false);
+	CHECK(rr_server_test_clock_us(&prev) == RR_OK && prev >= t0 + 7 + HOUR_US);
+	rr_clock_sleep_ms(20);
+	CHECK(rr_server_test_clock_us(&t) == RR_OK && t > prev && t - prev < HOUR_US);
+
+	/* Not held, after it ran ahead: an advance still does nothing. */
+	prev = t;
+	rr_server_test_clock_advance(1);
+	CHECK(rr_server_test_clock_us(&t) == RR_OK && t >= prev && t - prev < HOUR_US);
+
+	/* Held again: it stops at the time it had reached. */
+	rr_server_test_clock_hold(true);
+	CHECK(rr_server_test_clock_us(&t0) == RR_OK && t0 >= t);
+	rr_clock_sleep_ms(20);
+	CHECK(rr_server_test_clock_us(&t) == RR_OK && t == t0);
+	rr_server_test_clock_hold(false);
+	return 0;
+}
+
+/* A server timer follows the clock: the checkpoint interval, held and then released. */
+static int test_clock_server(void)
 {
 	rr_config_t cfg;
 	rr_server_t *srv = NULL;
@@ -162,29 +203,10 @@ static int test_clock(void)
 	CHECK(rr_server_tick(srv) == RR_OK);
 	CHECK(held_interval(srv, 1) == 0);
 
-	/* The held time runs an hour ahead of real time and starts a new interval there. */
-	rr_server_test_clock_advance(3600ull * 1000000ull);
-	CHECK(rr_server_tick(srv) == RR_OK);
+	/* Released: the interval ends in real time again. */
 	CHECK(new_entry(srv, 2) == 0);
-
-	/* Released: the timers go on from the held time, not back, and follow real time again. */
 	rr_server_test_clock_hold(false);
-	CHECK(not_saved_yet(srv) == 0);
 	CHECK(wait_saved(srv) == 0);
-
-	/* Not held: an advance does nothing, and a second release does nothing. */
-	CHECK(new_entry(srv, 3) == 0);
-	rr_server_test_clock_advance(1);
-	CHECK(not_saved_yet(srv) == 0);
-	rr_server_test_clock_hold(false);
-	CHECK(not_saved_yet(srv) == 0);
-
-	/* Held again after the timers ran ahead: the same interval, to the microsecond. */
-	rr_server_test_clock_hold(true);
-	rr_server_test_clock_advance(INTERVAL_MS * 1000u);
-	CHECK(wait_saved(srv) == 0);
-	CHECK(held_interval(srv, 4) == 0);
-	rr_server_test_clock_hold(false);
 
 	rr_server_destroy(srv);
 	clean();
@@ -195,7 +217,11 @@ int main(void)
 {
 	rr_log_set_level(RR_LOG_ERROR);
 
-	int rc = test_clock();
+	int rc = test_clock_values();
+
+	if (rc == 0) {
+		rc = test_clock_server();
+	}
 
 	rr_server_test_clock_hold(false);
 
