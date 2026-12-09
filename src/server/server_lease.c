@@ -680,3 +680,10 @@ int rr_server_lease_fenced(const rr_server_t *srv)
 {
 	return srv->data.lease_fenced ? 1 : 0;
 }
+
+#ifdef RR_TEST_HOOKS
+void rr_server_test_owner_timeout(rr_server_t *srv, uint64_t ms)
+{
+	srv->cfg.global.owner_timeout_ms = ms;
+}
+#endif
