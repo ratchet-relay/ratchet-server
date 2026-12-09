@@ -59,7 +59,12 @@ rr_status_t rr_hdrblock_encode(const rr_header_t *hdrs, size_t count, uint8_t *o
 		memcpy(out + pos + 2, h->name, h->name_len);
 		pos += 2u + h->name_len;
 		rr_put_le16(out + pos, h->value_len);
-		memcpy(out + pos + 2, h->value, h->value_len);
+
+		/* An empty value may have a null pointer, which memcpy must not get. */
+		if (h->value_len > 0) {
+			memcpy(out + pos + 2, h->value, h->value_len);
+		}
+
 		pos += 2u + h->value_len;
 	}
 
