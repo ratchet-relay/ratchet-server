@@ -5,8 +5,8 @@
 
 #include "ratchet/abi/hooks.h"
 #include "ratchet/core/log.h"
-#include "ratchet/platform/clock.h"
 #include "server_client_internal.h"
+#include "server_clock_internal.h"
 
 /* The scope mask of a topic for a hook of one topic. A lookup costs a copy of the definition. */
 static uint32_t topic_mask(struct rr_server *srv, uint32_t topic_id, const char *name)
@@ -72,7 +72,7 @@ static void warn_reject(const rr_ext_verdict_t *v)
 
 	g_reject_count++;
 
-	if (rr_clock_monotonic_us(&now) != RR_OK || now - g_reject_warn_us < REJECT_WARN_US) {
+	if (rr_srvclock_us(&now) != RR_OK || now - g_reject_warn_us < REJECT_WARN_US) {
 		return;
 	}
 

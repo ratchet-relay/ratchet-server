@@ -5,11 +5,11 @@
 #include "ratchet/core/macros.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/format/config_payload.h"
-#include "ratchet/platform/clock.h"
 #include "ratchet/platform/cond.h"
 #include "ratchet/platform/mutex.h"
 #include "ratchet/server/snapshot.h"
 #include "server_client_internal.h"
+#include "server_clock_internal.h"
 #include "server_snapshot_internal.h"
 #include "server_state_internal.h"
 
@@ -393,7 +393,7 @@ static rr_status_t ops_snapshot_chunk(void *ctx, int32_t to, uint64_t index, uin
 	rr_server_group_t *g = ctx;
 	const rr_snapshot_t *s = NULL;
 	uint64_t now = 0;
-	rr_status_t st = rr_clock_monotonic_us(&now);
+	rr_status_t st = rr_srvclock_us(&now);
 
 	if (st != RR_OK || (g->snap_retry_us != 0 && now < g->snap_retry_us)) {
 		return RR_ERR_TIMEOUT;
@@ -438,7 +438,7 @@ static uint64_t ops_monotonic_us(void *ctx)
 
 	RR_UNUSED(ctx);
 
-	if (rr_clock_monotonic_us(&now) != RR_OK) {
+	if (rr_srvclock_us(&now) != RR_OK) {
 		RR_LOG_ERROR("the monotonic clock failed");
 	}
 

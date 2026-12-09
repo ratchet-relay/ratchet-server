@@ -7,9 +7,9 @@
 #include "ratchet/core/log.h"
 #include "ratchet/core/macros.h"
 #include "ratchet/core/mem.h"
-#include "ratchet/platform/clock.h"
 #include "ratchet/server/server.h"
 #include "server_client_internal.h"
+#include "server_clock_internal.h"
 
 /* A SUBSCRIBE waits this many election timers for current state, then it is refused. */
 #define SUB_WAIT_ELECTIONS 2ull
@@ -545,7 +545,7 @@ void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	if (rr_clock_monotonic_us(&now) != RR_OK || rr_srvread_ask(g, &req->index) != RR_OK) {
+	if (rr_srvclock_us(&now) != RR_OK || rr_srvread_ask(g, &req->index) != RR_OK) {
 		fail(srv, req, m.request_id, RR_NET_ERR_INTERNAL);
 		return;
 	}
@@ -571,7 +571,7 @@ void rr_srvsub_wait_tick(rr_server_group_t *g)
 	client_req_t *tail = NULL;
 	uint64_t now = 0;
 
-	if (*link == NULL || rr_clock_monotonic_us(&now) != RR_OK) {
+	if (*link == NULL || rr_srvclock_us(&now) != RR_OK) {
 		return;
 	}
 
@@ -733,7 +733,7 @@ void rr_srvsub_seek(struct rr_server *srv, client_req_t *req)
 
 	rr_status_t st = rr_srvcur_seek(s->group, s->topic_id, s->name, gen, cursor);
 
-	if (st != RR_OK || rr_clock_monotonic_us(&now) != RR_OK) {
+	if (st != RR_OK || rr_srvclock_us(&now) != RR_OK) {
 		if (st == RR_ERR_DENIED) {
 			rr_srvcl_set_error(req->reply, rid, RR_NET_ERR_NO_LEADER);
 			rr_srvcl_complete(srv, req);
@@ -764,7 +764,7 @@ bool rr_srvsub_seek_answer(struct rr_server *srv, client_req_t *req)
 	uint64_t now = 0;
 
 	if (gen < req->seek_gen) {
-		if (rr_clock_monotonic_us(&now) == RR_OK && now <= req->deadline_us) {
+		if (rr_srvclock_us(&now) == RR_OK && now <= req->deadline_us) {
 			return false;
 		}
 

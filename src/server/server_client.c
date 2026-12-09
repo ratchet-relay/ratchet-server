@@ -11,10 +11,10 @@
 #include "ratchet/core/mem.h"
 #include "ratchet/core/topic_name.h"
 #include "ratchet/net/client.h"
-#include "ratchet/platform/clock.h"
 #include "ratchet/server/server.h"
 #include "ratchet/txn/apply.h"
 #include "server_client_internal.h"
+#include "server_clock_internal.h"
 
 _Static_assert(RR_NET_PRINCIPAL_MAX == RR_PRINCIPAL_MAX, "one principal size on both sides");
 
@@ -314,7 +314,7 @@ static void handle_topic_create(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	if (st != RR_OK || rr_clock_monotonic_us(&now) != RR_OK) {
+	if (st != RR_OK || rr_srvclock_us(&now) != RR_OK) {
 		rr_srvcl_reply_status(srv, st != RR_OK ? st : RR_ERR_IO, m.request_id, req->reply);
 		rr_srvcl_complete(srv, req);
 		return;
@@ -454,7 +454,7 @@ static void check_pending(struct rr_server *srv)
 		} else {
 			answer_acl(srv, req);
 		}
-	} else if (!req->lost && rr_clock_monotonic_us(&now) == RR_OK && now <= req->deadline_us) {
+	} else if (!req->lost && rr_srvclock_us(&now) == RR_OK && now <= req->deadline_us) {
 		return;
 	} else {
 		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_BUSY);
@@ -551,7 +551,7 @@ static void handle_acl_change(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	if (st != RR_OK || rr_clock_monotonic_us(&now) != RR_OK) {
+	if (st != RR_OK || rr_srvclock_us(&now) != RR_OK) {
 		rr_srvcl_reply_status(srv, st != RR_OK ? st : RR_ERR_IO, m.request_id, req->reply);
 		rr_srvcl_complete(srv, req);
 		return;
@@ -689,7 +689,7 @@ static void handle_topic_drop(struct rr_server *srv, client_req_t *req)
 		st = rr_server_topic_drop(srv, m.name, &req->index);
 	}
 
-	if (st != RR_OK || rr_clock_monotonic_us(&now) != RR_OK) {
+	if (st != RR_OK || rr_srvclock_us(&now) != RR_OK) {
 		drop_status(srv, st != RR_OK ? st : RR_ERR_IO, m.request_id, req->reply);
 		rr_srvcl_complete(srv, req);
 		return;
@@ -830,7 +830,7 @@ static void handle_topic_alter(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	if (st != RR_OK || rr_clock_monotonic_us(&now) != RR_OK) {
+	if (st != RR_OK || rr_srvclock_us(&now) != RR_OK) {
 		alter_status(srv, st != RR_OK ? st : RR_ERR_IO, m.request_id, req->reply);
 		rr_srvcl_complete(srv, req);
 		return;
@@ -942,7 +942,7 @@ static void handle_topic_ext(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	if (st != RR_OK || rr_clock_monotonic_us(&now) != RR_OK) {
+	if (st != RR_OK || rr_srvclock_us(&now) != RR_OK) {
 		alter_status(srv, st != RR_OK ? st : RR_ERR_IO, m.request_id, req->reply);
 		rr_srvcl_complete(srv, req);
 		return;

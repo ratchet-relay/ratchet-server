@@ -8,13 +8,13 @@
 #include "ratchet/core/mem.h"
 #include "ratchet/format/detach_payload.h"
 #include "ratchet/format/txlog_entry.h"
-#include "ratchet/platform/clock.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/file.h"
 #include "ratchet/server/server.h"
 #include "ratchet/storage/idindex.h"
 #include "ratchet/storage/segment_files.h"
 #include "ratchet/storage/seqindex.h"
+#include "server_clock_internal.h"
 #include "server_snapshot_internal.h"
 #include "server_state_internal.h"
 
@@ -314,7 +314,7 @@ void rr_srvret_tick(rr_server_group_t *g)
 	struct rr_server *srv = g->srv;
 	uint64_t now = 0;
 
-	if (!rr_consensus_is_leader(g->consensus) || rr_clock_monotonic_us(&now) != RR_OK) {
+	if (!rr_consensus_is_leader(g->consensus) || rr_srvclock_us(&now) != RR_OK) {
 		return;
 	}
 

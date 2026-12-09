@@ -5,9 +5,9 @@
 #include "ratchet/abi/hooks.h"
 #include "ratchet/core/log.h"
 #include "ratchet/core/mem.h"
-#include "ratchet/platform/clock.h"
 #include "ratchet/storage/extfile.h"
 #include "server_client_internal.h"
+#include "server_clock_internal.h"
 
 static int file_code(rr_status_t st)
 {
@@ -82,7 +82,7 @@ void rr_srvextfile_propose(struct rr_server *srv, client_req_t *req)
 		st = rr_server_ext_file_propose(srv, &spec, &req->index);
 	}
 
-	if (st == RR_OK && rr_clock_monotonic_us(&now) != RR_OK) {
+	if (st == RR_OK && rr_srvclock_us(&now) != RR_OK) {
 		st = RR_ERR_IO;
 	}
 

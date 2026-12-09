@@ -11,6 +11,7 @@
 #include "ratchet/server/server.h"
 #include "ratchet/storage/metafile.h"
 #include "server_client_internal.h"
+#include "server_clock_internal.h"
 #include "server_state_internal.h"
 
 /* After FOUND_OK the reply must reach the tool before the node restarts. */
@@ -63,7 +64,7 @@ static void do_prepare(struct rr_server *srv, client_req_t *req, uint32_t reques
 	uint64_t now = 0;
 
 	if (rr_net_found_prepare_decode(req->body, req->len, &m) != RR_OK ||
-	    rr_clock_monotonic_us(&now) != RR_OK) {
+	    rr_srvclock_us(&now) != RR_OK) {
 		rr_srvcl_set_error(req->reply, request_id, RR_NET_ERR_BAD_REQUEST);
 		return;
 	}
@@ -194,8 +195,7 @@ void rr_srvfound_tick(struct rr_server *srv)
 {
 	uint64_t now = 0;
 
-	if (srv->found_hold == NULL || rr_clock_monotonic_us(&now) != RR_OK ||
-	    now < srv->found_deadline_us) {
+	if (srv->found_hold == NULL || rr_srvclock_us(&now) != RR_OK || now < srv->found_deadline_us) {
 		return;
 	}
 

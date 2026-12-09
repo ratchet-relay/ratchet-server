@@ -302,6 +302,13 @@ The server uses POSIX.1-2008 for these. The build defines `_POSIX_C_SOURCE=20080
 - Cluster tests tick servers by hand. A plain sleep ticks nothing and freezes the timers.
 - A node that cannot apply an entry must stop apply and stay out of elections. Never skip an entry.
 
+### Server timers
+
+- A timer of the server (an interval, a retry, a deadline, the age of what a peer said) reads `rr_srvclock_us` from `src/server/server_clock_internal.h`, never `rr_clock_monotonic_us`. A test can hold and advance that clock (`rr_server_test_clock_hold`, `rr_server_test_clock_advance`); without `RR_TEST_HOOKS` it is the monotonic clock, at no cost.
+- Read `rr_clock_monotonic_us` in `src/server` only for a time that must stay real: how long real work took (the checkpoint budget), whether a thread is alive (a watchdog), a wait for real I/O, or a wait by a thread other than the Raft thread. Say which in a comment.
+- Two sites that write and read the same stored time use the same clock.
+- The clock never goes back. Compare times as `now - start >= interval`: on unsigned values a step back would fire the timer at once.
+
 ### ABI and extension host
 
 - `abi` must not include `storage` or `format`. Pass what it needs through the host table.

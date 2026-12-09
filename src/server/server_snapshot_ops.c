@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 
 #include "ratchet/core/log.h"
-#include "ratchet/platform/clock.h"
 #include "ratchet/server/server.h"
 #include "ratchet/server/snapshot_install.h"
 #include "ratchet/server/snapshot_recv.h"
+#include "server_clock_internal.h"
 #include "server_snapshot_internal.h"
 #include "server_state_internal.h"
 
@@ -16,7 +16,7 @@ static void log_refusal(rr_server_group_t *g, const char *why)
 	const struct rr_server *srv = g->srv;
 	uint64_t now = 0;
 
-	if (rr_clock_monotonic_us(&now) != RR_OK ||
+	if (rr_srvclock_us(&now) != RR_OK ||
 	    (g->snap_refuse_us != 0 && now - g->snap_refuse_us < REFUSE_LOG_US)) {
 		return;
 	}

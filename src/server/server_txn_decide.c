@@ -6,6 +6,7 @@
 #include "ratchet/platform/clock.h"
 #include "ratchet/server/server.h"
 #include "server_client_internal.h"
+#include "server_clock_internal.h"
 
 /* The age scan and the warning run at most once per this many microseconds. */
 #define SCAN_US 1000000ull
@@ -202,7 +203,7 @@ void rr_srvprepared_tick(rr_server_group_t *g)
 	uint64_t now = 0;
 	rr_prepared_info_t info;
 
-	if (rr_clock_monotonic_us(&now) != RR_OK || now - g->prepared_scan_us < SCAN_US ||
+	if (rr_srvclock_us(&now) != RR_OK || now - g->prepared_scan_us < SCAN_US ||
 	    rr_apply_prepared_count(g->replay.apply) == 0) {
 		return;
 	}

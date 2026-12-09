@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 
 #include "ratchet/consensus/consensus.h"
-#include "ratchet/platform/clock.h"
 #include "ratchet/platform/mutex.h"
+#include "server_clock_internal.h"
 #include "server_state_internal.h"
 
 /* The led entry of a group in a report; the led list is ascending by group id. */
@@ -45,7 +45,7 @@ bool rr_srvhealth_group_leader(struct rr_server *srv, uint32_t group_id, int32_t
 		found = true;
 	}
 
-	if (rr_clock_monotonic_us(&now) != RR_OK) {
+	if (rr_srvclock_us(&now) != RR_OK) {
 		return found;
 	}
 

@@ -8,7 +8,7 @@
 #include "ratchet/crypto/crypto.h"
 #include "ratchet/net/peers.h"
 #include "ratchet/net/protocol.h"
-#include "ratchet/platform/clock.h"
+#include "server_clock_internal.h"
 #include "server_state_internal.h"
 
 /* An ask that got no answer goes out again after this long. */
@@ -60,7 +60,7 @@ static void send_ask(rr_server_group_t *g)
 {
 	uint64_t now = 0;
 
-	if (rr_clock_monotonic_us(&now) == RR_OK) {
+	if (rr_srvclock_us(&now) == RR_OK) {
 		g->rd_sent_us = now;
 	}
 
@@ -203,7 +203,7 @@ void rr_srvread_tick(rr_server_group_t *g, bool waiting)
 
 	serve(g);
 
-	if (waiting && g->rd_done < g->rd_token && rr_clock_monotonic_us(&now) == RR_OK &&
+	if (waiting && g->rd_done < g->rd_token && rr_srvclock_us(&now) == RR_OK &&
 	    now >= g->rd_sent_us + READ_RESEND_US) {
 		send_ask(g);
 	}

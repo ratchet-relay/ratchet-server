@@ -7,9 +7,9 @@
 #include "ratchet/core/limits.h"
 #include "ratchet/core/log.h"
 #include "ratchet/core/mem.h"
-#include "ratchet/platform/clock.h"
 #include "ratchet/server/server.h"
 #include "server_client_internal.h"
+#include "server_clock_internal.h"
 #include "server_txn_internal.h"
 
 /* A commit that is not applied by then is answered BUSY: the outcome is unknown. */
@@ -117,7 +117,7 @@ static uint64_t now_us(void)
 {
 	uint64_t now = 0;
 
-	return rr_clock_monotonic_us(&now) == RR_OK ? now : 0;
+	return rr_srvclock_us(&now) == RR_OK ? now : 0;
 }
 
 /* A publish with ack mode NONE that is refused has no reply: count it, log it at a low rate. */

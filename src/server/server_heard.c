@@ -3,14 +3,14 @@
 #include <stdbool.h>
 
 #include "ratchet/core/log.h"
-#include "ratchet/platform/clock.h"
+#include "server_clock_internal.h"
 #include "server_state_internal.h"
 
 void rr_srvheard_note(struct rr_server *srv, int32_t from)
 {
 	uint64_t now = 0;
 
-	if (rr_clock_monotonic_us(&now) != RR_OK) {
+	if (rr_srvclock_us(&now) != RR_OK) {
 		return;
 	}
 
@@ -88,7 +88,7 @@ void rr_srvlease_fence_check(rr_server_group_t *g)
 {
 	uint64_t now = 0;
 
-	if (rr_clock_monotonic_us(&now) != RR_OK) {
+	if (rr_srvclock_us(&now) != RR_OK) {
 		return;
 	}
 

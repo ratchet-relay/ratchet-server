@@ -7,9 +7,9 @@
 #include "ratchet/core/mem.h"
 #include "ratchet/format/acl.h"
 #include "ratchet/format/ext_payload.h"
-#include "ratchet/platform/clock.h"
 #include "ratchet/storage/extblob.h"
 #include "server_client_internal.h"
+#include "server_clock_internal.h"
 
 _Static_assert(RR_EXT_ACTION_CONSUME == RR_ACL_CONSUME, "the API action is the ACL action");
 _Static_assert(RR_EXT_ACTION_ADMIN == RR_ACL_ADMIN, "the API action is the ACL action");
@@ -113,7 +113,7 @@ void rr_srvextcmd_propose(struct rr_server *srv, client_req_t *req)
 	rr_status_t st = rr_server_topic_ext_blob(srv, p->ext, p->topic, p->expected_version, p->blob,
 	                                          p->len, &req->index, &req->topic_id);
 
-	if (st == RR_OK && rr_clock_monotonic_us(&now) != RR_OK) {
+	if (st == RR_OK && rr_srvclock_us(&now) != RR_OK) {
 		st = RR_ERR_IO;
 	}
 

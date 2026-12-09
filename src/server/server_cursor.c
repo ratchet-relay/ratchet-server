@@ -9,8 +9,8 @@
 #include "ratchet/format/cursor.h"
 #include "ratchet/format/txlog_entry.h"
 #include "ratchet/net/protocol.h"
-#include "ratchet/platform/clock.h"
 #include "ratchet/server/server.h"
+#include "server_clock_internal.h"
 #include "server_state_internal.h"
 
 #define CUR_BUF_BYTES RR_NET_AUX_BODY_MAX
@@ -330,7 +330,7 @@ void rr_srvcur_tick(rr_server_group_t *g)
 {
 	uint64_t now = 0;
 
-	if (rr_clock_monotonic_us(&now) != RR_OK ||
+	if (rr_srvclock_us(&now) != RR_OK ||
 	    now - g->cur_flush_us < g->srv->cfg.global.ack_flush_interval_ms * 1000ull) {
 		return;
 	}

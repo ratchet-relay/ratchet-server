@@ -69,4 +69,8 @@ add_library(rr_server STATIC
 	server_txn_decide.c
 	server_txn_ids.c)
 
+if(RR_TEST_HOOKS)
+	target_sources(rr_server PRIVATE server_clock.c)
+endif()
+
 target_link_libraries(rr_server PUBLIC rr_core rr_platform rr_config rr_crypto rr_format rr_storage rr_txn rr_consensus rr_net rr_abi)
