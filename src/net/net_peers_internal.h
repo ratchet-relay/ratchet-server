@@ -142,8 +142,8 @@ rr_net_link_t *rr_net_find_link(rr_net_peers_t *p, int32_t id);
 /* The thread of a link: dial or wait, then serve until the link fails. */
 void *rr_net_link_main(void *arg);
 
-/* Serve one live link until it fails, the node stops or the link is killed. Owns conn. */
-void rr_net_link_serve(rr_net_link_t *l, rr_net_conn_t *conn);
+/* Serve one live link until it ends. Owns conn. Returns true when the link received data. */
+bool rr_net_link_serve(rr_net_link_t *l, rr_net_conn_t *conn);
 
 /* The thread that accepts links from peers with a lower id. */
 void *rr_net_accept_main(void *arg);

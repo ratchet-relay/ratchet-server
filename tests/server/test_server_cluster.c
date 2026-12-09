@@ -714,7 +714,8 @@ static const char *const watch_needles[] = {"group cluster is led by node",
                                             "holding a member list of",
                                             "joins it without a vote (group = 1)",
                                             "joins it without a vote (group = 0)",
-                                            "it sent a message that was refused"};
+                                            "it sent a message that was refused",
+                                            "it is not a peer that dials this node"};
 #define WATCH_NEEDLES (sizeof(watch_needles) / sizeof(watch_needles[0]))
 static _Atomic int watch_seen[WATCH_NEEDLES];
 static atomic_bool watching;
@@ -5554,6 +5555,14 @@ static int lost_cluster(bool mark)
 	int x = bystander(y, y);
 	int l = bystander(y, x);
 
+	/* The node with the lower id dials: x dials l, which refuses its links once it is held out. */
+	if (node_id_of(x) > node_id_of(l)) {
+		int t = x;
+
+		x = l;
+		l = t;
+	}
+
 	rr_server_destroy(srv[x]);
 	srv[x] = NULL;
 	CHECK(new_topic(&audit, &id, &index) == 0 && id == 2);
@@ -5590,16 +5599,21 @@ static int lost_cluster(bool mark)
 
 	watch_stop();
 	CHECK(atomic_load(&watch_seen[9]) == 0 && cluster_topics(x) == 1);
-	CHECK(atomic_load(&watch_seen[15]) == 0);
 
 	if (mark) {
 		CHECK(cluster_held_out(l) && atomic_load(&watch_seen[8]) >= 2);
+
+		/* x rests before each new dial: l refuses a few links, not thousands. */
+		CHECK(atomic_load(&watch_seen[16]) >= 1);
+		CHECK((uint64_t) atomic_load(&watch_seen[16]) <= rrt_ms(8000) / 50);
 
 		/* A clean stop leaves the copy lost: the next start holds it out again. */
 		rr_server_destroy(srv[l]);
 		srv[l] = NULL;
 		CHECK(rr_server_create(&cfgs[l], &srv[l]) == RR_OK);
 		CHECK(cluster_held_out(l));
+	} else {
+		CHECK(atomic_load(&watch_seen[15]) == 0);
 	}
 
 	/* y is back: the entry is kept, and the next topic takes the next id. */
