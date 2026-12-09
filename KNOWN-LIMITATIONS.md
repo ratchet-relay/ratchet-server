@@ -64,8 +64,10 @@ What happens: a node that held a copy of the cluster group and starts without it
 (`<txlog_dir>/0`), while the held mark `<txlog_dir>/0.held` is still there, stays up and holds the
 cluster group out: it gives no vote and takes no log and no snapshot of it. It logs an ERROR every
 5 seconds. Without the cluster group the node has no topic table, no ACL rules and no member
-list: it opens only its default group, which keeps its vote there. The other nodes still count it
-as a cluster voter, so the cluster group has one voter less until the repair.
+list. It opens only its default group, and with no member list it links to no other node and
+refuses their links: that copy gets no message of the group and gives no vote. The other nodes
+still count it as a voter of the cluster group and of the default group, so each has one voter
+less until the repair. They keep dialing the node, and it logs a WARN for each link it refuses.
 
 Who is affected: an operator whose node lost `<txlog_dir>/0`.
 
