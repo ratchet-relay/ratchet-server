@@ -82,8 +82,9 @@ void *rr_net_link_main(void *arg)
 			}
 		}
 
-		if (c != NULL) {
-			rr_net_link_serve(l, c);
+		/* A peer that closes each link at once must not be dialed in a tight loop. */
+		if (c != NULL && !rr_net_link_serve(l, c)) {
+			rest(l, RR_NET_RETRY_MS);
 		}
 	}
 

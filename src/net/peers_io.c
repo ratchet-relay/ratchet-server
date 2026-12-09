@@ -43,7 +43,8 @@ typedef struct io {
 	uint64_t last_rx_us;
 	bool want_r;
 	bool want_w;
-	bool more; /* a budget ran out: poll without waiting */
+	bool more;  /* a budget ran out: poll without waiting */
+	bool heard; /* the link received data */
 } io_t;
 
 static rr_net_out_t *pop_out(rr_net_link_t *l)
@@ -310,8 +311,12 @@ static int read_step(io_t *io)
 		return 0;
 	}
 
-	if (n > 0 && rr_clock_monotonic_us(&io->last_rx_us) != RR_OK) {
-		return -1;
+	if (n > 0) {
+		io->heard = true;
+
+		if (rr_clock_monotonic_us(&io->last_rx_us) != RR_OK) {
+			return -1;
+		}
 	}
 
 	if (io->have_hdr) {
@@ -387,7 +392,7 @@ static bool idle_too_long(const io_t *io)
 	return now - io->last_rx_us > (uint64_t) RR_NET_IDLE_MS * 1000u;
 }
 
-void rr_net_link_serve(rr_net_link_t *l, rr_net_conn_t *conn)
+bool rr_net_link_serve(rr_net_link_t *l, rr_net_conn_t *conn)
 {
 	io_t io;
 
@@ -398,7 +403,7 @@ void rr_net_link_serve(rr_net_link_t *l, rr_net_conn_t *conn)
 
 	if (rr_clock_monotonic_us(&io.last_rx_us) != RR_OK) {
 		rr_net_conn_free(conn);
-		return;
+		return false;
 	}
 
 	atomic_store(&l->kill, false);
@@ -451,4 +456,5 @@ void rr_net_link_serve(rr_net_link_t *l, rr_net_conn_t *conn)
 	rr_net_in_free(io.in);
 	rr_net_in_free(io.ready);
 	rr_net_conn_free(conn);
+	return io.heard;
 }
