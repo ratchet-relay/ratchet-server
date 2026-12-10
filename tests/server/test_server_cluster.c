@@ -265,6 +265,122 @@ static int tick_all(void)
 	return 0;
 }
 
+/* The case holds the server clock: each step advances it by 1 ms. */
+static bool clock_held;
+static bool real_clock; /* RR_TEST_REAL_CLOCK: hold_clock does nothing */
+static bool stalling;   /* RR_TEST_STALL is set */
+static rrt_stall_t stall;
+static uint64_t steps;   /* steps of the case so far */
+static unsigned stalls;  /* stalls injected so far */
+static bool stall_fault; /* a led group lost its leader in a held case under stalls */
+/* A held case under stalls counts the log lines of a node that lost the default group's leader. */
+static atomic_bool lost_watch;
+static _Atomic int leader_lost;
+
+/* The timers of every server stop here and move only with step, tick_for and stall_for. */
+static void hold_clock(void)
+{
+	if (real_clock) {
+		return;
+	}
+
+	rr_server_test_clock_hold(true);
+	clock_held = true;
+
+	if (stalling) {
+		atomic_store(&lost_watch, true);
+		rr_log_set_level(RR_LOG_INFO);
+	}
+}
+
+/* The highest term of the default group on a running node. *led: a running node leads it. */
+static uint64_t top_term(bool *led)
+{
+	uint64_t term = 0;
+
+	*led = false;
+
+	for (int i = 0; i < SLOTS; i++) {
+		if (srv[i] != NULL) {
+			uint64_t t = rr_server_term(srv[i]);
+
+			term = t > term ? t : term;
+			*led = *led || rr_server_is_leader(srv[i]);
+		}
+	}
+
+	return term;
+}
+
+/* Sleeps the injected stall when this step has one. */
+static void step_stall(void)
+{
+	if (stalling && rrt_stall_due(&stall)) {
+		stalls++;
+		sleep_ms((long) stall.ms);
+	}
+}
+
+/* One millisecond for the servers: the held clock moves 1 ms, every node ticks, 1 ms passes. */
+static int step(void)
+{
+	bool led = false;
+	bool led_now = false;
+
+	step_stall();
+
+	uint64_t term = top_term(&led);
+	int lost = atomic_load(&leader_lost);
+
+	steps++;
+
+	if (clock_held) {
+		rr_server_test_clock_advance(1000);
+	}
+
+	int rc = tick_all();
+
+	/* A held clock shows the servers no time in a stall, so no node loses a leader that runs. */
+	if (stalling && clock_held && led &&
+	    (top_term(&led_now) > term || atomic_load(&leader_lost) > lost)) {
+		fprintf(stderr, "a node lost the leader of term %llu under stalls of %llu ms (step %llu)\n",
+		        (unsigned long long) term, (unsigned long long) stall.ms,
+		        (unsigned long long) steps);
+		stall_fault = true;
+	}
+
+	sleep_ms(1);
+	return rc != 0 || stall_fault;
+}
+
+/*
+ * The time a wait counts its limit in. A held case counts steps, so a slow or stalled runner cannot
+ * use the limit up; the ctest timeout ends a case that hangs. Other cases count real ms.
+ */
+static uint64_t guard_ms(void)
+{
+	return clock_held ? steps : now_ms();
+}
+
+/* The test thread stalls: time passes for the servers and no node ticks. */
+static void stall_for(long ms)
+{
+	if (clock_held) {
+		rr_server_test_clock_advance((uint64_t) ms * 1000);
+	} else {
+		sleep_ms(ms);
+	}
+}
+
+/* The server clock in ms: the held clock of the case, or the real clock. */
+static uint64_t clock_ms(void)
+{
+	uint64_t us = 0;
+
+	rr_server_test_clock_us(&us);
+	return us / 1000;
+}
+
 static int leader_count(int *which)
 {
 	int n = 0;
@@ -282,16 +398,14 @@ static int leader_count(int *which)
 /* Tick every node until exactly one is the leader and it has applied an entry of its own term. */
 static int wait_leader(int *which)
 {
-	uint64_t end = now_ms() + rrt_ms(30000);
+	uint64_t end = guard_ms() + rrt_ms(30000);
 
-	while (now_ms() < end) {
-		CHECK(tick_all() == 0);
+	while (guard_ms() < end) {
+		CHECK(step() == 0);
 
 		if (leader_count(which) == 1 && rr_server_applied_index(srv[*which]) > 0) {
 			return 0;
 		}
-
-		sleep_ms(1);
 	}
 
 	return 1;
@@ -302,12 +416,12 @@ static int wait_cluster_leader(int *which)
 {
 	const rr_server_alter_spec_t none = {.name = "nothing", .mask = RR_SERVER_ALTER_RETENTION};
 	rr_server_alter_impact_t im;
-	uint64_t end = now_ms() + rrt_ms(30000);
+	uint64_t end = guard_ms() + rrt_ms(30000);
 
-	while (now_ms() < end) {
+	while (guard_ms() < end) {
 		int n = 0;
 
-		CHECK(tick_all() == 0);
+		CHECK(step() == 0);
 
 		for (int i = 0; i < SLOTS; i++) {
 			if (srv[i] != NULL && rr_server_cluster_is_leader(srv[i])) {
@@ -319,8 +433,6 @@ static int wait_cluster_leader(int *which)
 		if (n == 1 && rr_server_topic_alter_impact(srv[*which], &none, &im) == RR_ERR_NOT_FOUND) {
 			return 0;
 		}
-
-		sleep_ms(1);
 	}
 
 	return 1;
@@ -336,12 +448,12 @@ static int cluster_leader(void)
 
 static int wait_applied(uint64_t index, long timeout_ms)
 {
-	uint64_t end = now_ms() + rrt_ms((uint64_t) timeout_ms);
+	uint64_t end = guard_ms() + rrt_ms((uint64_t) timeout_ms);
 
-	while (now_ms() < end) {
+	while (guard_ms() < end) {
 		int all = 1;
 
-		CHECK(tick_all() == 0);
+		CHECK(step() == 0);
 
 		for (int i = 0; i < SLOTS; i++) {
 			if (srv[i] != NULL && rr_server_applied_index(srv[i]) < index) {
@@ -352,8 +464,6 @@ static int wait_applied(uint64_t index, long timeout_ms)
 		if (all) {
 			return 0;
 		}
-
-		sleep_ms(1);
 	}
 
 	return 1;
@@ -404,13 +514,13 @@ static int commit_ticking(int leader, uint64_t first_seq, uint64_t n, uint64_t *
  */
 static int wait_topic(uint32_t id, uint64_t *index)
 {
-	uint64_t end = now_ms() + rrt_ms(20000);
+	uint64_t end = guard_ms() + rrt_ms(20000);
 	uint64_t last = 0;
 	int all = 0;
 
 	while (!all) {
-		CHECK(now_ms() < end);
-		CHECK(tick_all() == 0);
+		CHECK(guard_ms() < end);
+		CHECK(step() == 0);
 		all = 1;
 
 		for (int i = 0; i < NODES; i++) {
@@ -418,8 +528,6 @@ static int wait_topic(uint32_t id, uint64_t *index)
 				all = 0;
 			}
 		}
-
-		sleep_ms(1);
 	}
 
 	for (int i = 0; i < NODES; i++) {
@@ -435,7 +543,7 @@ static int wait_topic(uint32_t id, uint64_t *index)
 /* Create on the leader of the cluster group and wait until every running founder has the topic. */
 static int new_topic(const rr_server_topic_spec_t *spec, uint32_t *id, uint64_t *index)
 {
-	uint64_t end = now_ms() + rrt_ms(10000);
+	uint64_t end = guard_ms() + rrt_ms(10000);
 	rr_status_t st = RR_ERR_EXT_MISSING;
 
 	/*
@@ -448,12 +556,11 @@ static int new_topic(const rr_server_topic_spec_t *spec, uint32_t *id, uint64_t 
 		CHECK(cl >= 0);
 		st = rr_server_topic_create(srv[cl], spec, id, index);
 
-		if ((st != RR_ERR_EXT_MISSING && st != RR_ERR_TIMEOUT) || now_ms() >= end) {
+		if ((st != RR_ERR_EXT_MISSING && st != RR_ERR_TIMEOUT) || guard_ms() >= end) {
 			break;
 		}
 
-		CHECK(tick_all() == 0);
-		sleep_ms(1);
+		CHECK(step() == 0);
 	}
 
 	if (st != RR_OK) {
@@ -562,14 +669,13 @@ static int pending_restarts(void)
 /* Tick until the founding work ends and every founded node has restarted as a member. */
 static int finish_found(rrt_found_t *f)
 {
-	uint64_t end = now_ms() + rrt_ms(30000);
+	uint64_t end = guard_ms() + rrt_ms(30000);
 	int done = 0;
 	int rc = 1;
 
-	while (now_ms() < end && !(done && pending_restarts() == 0)) {
-		CHECK(tick_all() == 0);
+	while (guard_ms() < end && !(done && pending_restarts() == 0)) {
+		CHECK(step() == 0);
 		done = done || rrt_found_poll(f, &rc);
-		sleep_ms(1);
 	}
 
 	rrt_found_free(f);
@@ -723,14 +829,22 @@ static atomic_bool watching;
 static void watch_sink(void *ctx, rr_log_level_t level, const char *line, size_t len)
 {
 	char buf[RR_LOG_LINE_MAX + 1];
-
-	if (!atomic_load(&watching)) {
-		rr_log_stderr_sink(ctx, level, line, len);
-		return;
-	}
+	bool lost = atomic_load(&lost_watch);
 
 	memcpy(buf, line, len);
 	buf[len] = '\0';
+
+	if (lost && strstr(buf, "group default lost its leader") != NULL) {
+		atomic_fetch_add(&leader_lost, 1);
+	}
+
+	if (!atomic_load(&watching)) {
+		if (!lost || level >= RR_LOG_ERROR) {
+			rr_log_stderr_sink(ctx, level, line, len);
+		}
+
+		return;
+	}
 
 	for (size_t i = 0; i < WATCH_NEEDLES; i++) {
 		if (strstr(buf, watch_needles[i]) != NULL) {
@@ -752,7 +866,7 @@ static void watch_start(void)
 static void watch_stop(void)
 {
 	atomic_store(&watching, false);
-	rr_log_set_level(RR_LOG_ERROR);
+	rr_log_set_level(atomic_load(&lost_watch) ? RR_LOG_INFO : RR_LOG_ERROR);
 }
 
 static int test_cluster(void)
@@ -1424,12 +1538,12 @@ static int test_small_pool(void)
 /* Tick until every running node has this replicated cursor. */
 static int wait_cursor(uint32_t topic, const char *name, uint32_t gen, uint64_t value, long ms)
 {
-	uint64_t end = now_ms() + rrt_ms((uint64_t) ms);
+	uint64_t end = guard_ms() + rrt_ms((uint64_t) ms);
 
-	while (now_ms() < end) {
+	while (guard_ms() < end) {
 		int all = 1;
 
-		CHECK(tick_all() == 0);
+		CHECK(step() == 0);
 
 		for (int i = 0; i < SLOTS; i++) {
 			uint32_t g = 0;
@@ -1447,8 +1561,6 @@ static int wait_cursor(uint32_t topic, const char *name, uint32_t gen, uint64_t 
 		if (all) {
 			return 0;
 		}
-
-		sleep_ms(1);
 	}
 
 	return 1;
@@ -1726,7 +1838,14 @@ static int tick_one(int i, long ms)
 {
 	uint64_t end = now_ms() + (uint64_t) ms;
 
-	while (now_ms() < end) {
+	/* On a held clock the node sees exactly ms, however long the steps take. */
+	for (long n = 0; clock_held ? n < ms : now_ms() < end; n++) {
+		step_stall();
+
+		if (clock_held) {
+			rr_server_test_clock_advance(1000);
+		}
+
 		CHECK(rr_server_tick(srv[i]) == RR_OK);
 		sleep_ms(1);
 	}
@@ -1783,12 +1902,12 @@ static int test_cursor_frame_dropped(void)
 /* Tick until every running node has this owner for the subscription (node 0: no owner). */
 static int wait_owner(uint32_t topic, const char *name, uint32_t node, uint64_t session, long ms)
 {
-	uint64_t end = now_ms() + rrt_ms((uint64_t) ms);
+	uint64_t end = guard_ms() + rrt_ms((uint64_t) ms);
 
-	while (now_ms() < end) {
+	while (guard_ms() < end) {
 		int all = 1;
 
-		CHECK(tick_all() == 0);
+		CHECK(step() == 0);
 
 		for (int i = 0; i < SLOTS; i++) {
 			uint32_t n = 0;
@@ -1808,8 +1927,6 @@ static int wait_owner(uint32_t topic, const char *name, uint32_t node, uint64_t 
 		if (all) {
 			return 0;
 		}
-
-		sleep_ms(1);
 	}
 
 	return 1;
@@ -1818,17 +1935,15 @@ static int wait_owner(uint32_t topic, const char *name, uint32_t node, uint64_t 
 /* Tick until the leader holds this many consumers in memory. */
 static int wait_standbys(size_t want, long ms)
 {
-	uint64_t end = now_ms() + rrt_ms((uint64_t) ms);
+	uint64_t end = guard_ms() + rrt_ms((uint64_t) ms);
 	int leader = -1;
 
-	while (now_ms() < end) {
-		CHECK(tick_all() == 0);
+	while (guard_ms() < end) {
+		CHECK(step() == 0);
 
 		if (leader_count(&leader) == 1 && rr_server_lease_standbys(srv[leader]) == want) {
 			return 0;
 		}
-
-		sleep_ms(1);
 	}
 
 	return 1;
@@ -1838,8 +1953,11 @@ static void tick_for(long ms)
 {
 	uint64_t end = now_ms() + (uint64_t) ms;
 
-	while (now_ms() < end && tick_all() == 0) {
-		sleep_ms(1);
+	/* On a held clock the servers see exactly ms, however long the steps take. */
+	long n = 0;
+
+	while ((clock_held ? n < ms : now_ms() < end) && step() == 0) {
+		n++;
 	}
 }
 
@@ -1990,6 +2108,7 @@ static int test_lease_handoff(void)
 	int leader = -1;
 	uint64_t last = 0;
 
+	hold_clock();
 	CHECK(start_all() == 0);
 	CHECK(wait_leader(&leader) == 0);
 	CHECK(create_topic("orders", &last) == 0);
@@ -2074,6 +2193,7 @@ static int test_lease_owner_death(void)
 	uint32_t g = 0;
 	uint64_t v = 0;
 
+	hold_clock();
 	limit_owner_ms = 300;
 	CHECK(start_all() == 0);
 	CHECK(wait_leader(&leader) == 0);
@@ -2103,7 +2223,12 @@ static int test_lease_owner_death(void)
 	CHECK(wait_owner(1, "g", n2, 102, 15000) == 0);
 
 	/* The forced hand-off bumped the generation and kept the cursor. */
-	CHECK(wait_cursor(1, "g", 1, 3, 15000) == 0);
+	if (wait_cursor(1, "g", 1, 3, 15000) != 0) {
+		rr_server_cursor_get(srv[leader], 1, "g", 1, &g, &v);
+		fprintf(stderr, "owner death: the leader's cursor is at gen %u, value %llu\n", (unsigned) g,
+		        (unsigned long long) v);
+		CHECK(0);
+	}
 
 	/* A late ack of the dead owner carries the old generation and is dropped. */
 	rr_server_cursor_ack(srv[f2], 1, "g", 0, 5);
@@ -2128,6 +2253,7 @@ static int test_lease_leader_owner_death(void)
 	uint32_t g = 0;
 	uint64_t v = 0;
 
+	hold_clock();
 	limit_owner_ms = 300;
 	CHECK(start_all() == 0);
 	CHECK(wait_leader(&leader) == 0);
@@ -2179,6 +2305,7 @@ static int test_lease_lone_owner_death(void)
 	uint32_t g = 0;
 	uint64_t v = 0;
 
+	hold_clock();
 	limit_owner_ms = 300;
 	CHECK(start_all() == 0);
 	CHECK(wait_leader(&leader) == 0);
@@ -2210,6 +2337,12 @@ static int test_lease_lone_owner_death(void)
 	CHECK(wait_owner(1, "g", n2, 102, 15000) == 0);
 	tick_for(200);
 	rr_server_cursor_get(srv[leader], 1, "g", 1, &g, &v);
+
+	if (g != 1 || v != 3) {
+		fprintf(stderr, "lone owner death: the leader's cursor is at gen %u, value %llu\n",
+		        (unsigned) g, (unsigned long long) v);
+	}
+
 	CHECK(g == 1 && v == 3);
 	limit_owner_ms = 0;
 	return 0;
@@ -2225,6 +2358,7 @@ static int test_lease_stall_handoff(void)
 	int leader = -1;
 	uint64_t last = 0;
 
+	hold_clock();
 	limit_owner_ms = 300;
 	CHECK(start_all() == 0);
 	CHECK(wait_leader(&leader) == 0);
@@ -2252,7 +2386,7 @@ static int test_lease_stall_handoff(void)
 	srv[f1] = NULL;
 
 	/* No node ticks: owner_timeout and its margin (340 ms) pass for the standby as well. */
-	sleep_ms(450);
+	stall_for(450);
 	CHECK(wait_owner(1, "g", n2, 102, 15000) == 0);
 	CHECK(wait_cursor(1, "g", 1, 3, 15000) == 0);
 	limit_owner_ms = 0;
@@ -2264,15 +2398,15 @@ static int test_lease_stall_handoff(void)
 /* Both nodes hold the same replicated cursor. Poll for it, then fill g and v. */
 static int cursor_agreed(int a, int b, const char *name, uint32_t *g, uint64_t *v, long ms)
 {
-	uint64_t end = now_ms() + rrt_ms((uint64_t) ms);
+	uint64_t end = guard_ms() + rrt_ms((uint64_t) ms);
 
-	while (now_ms() < end) {
+	while (guard_ms() < end) {
 		uint32_t ga = 0;
 		uint32_t gb = 0;
 		uint64_t va = 0;
 		uint64_t vb = 0;
 
-		CHECK(tick_all() == 0);
+		CHECK(step() == 0);
 		rr_server_cursor_get(srv[a], 1, name, 1, &ga, &va);
 		rr_server_cursor_get(srv[b], 1, name, 1, &gb, &vb);
 
@@ -2281,8 +2415,6 @@ static int cursor_agreed(int a, int b, const char *name, uint32_t *g, uint64_t *
 			*v = va;
 			return 0;
 		}
-
-		sleep_ms(1);
 	}
 
 	return 1;
@@ -2303,6 +2435,7 @@ static int test_lease_seek_race(void)
 	uint64_t last = 0;
 	int seek_won = 0;
 
+	hold_clock();
 	CHECK(start_all() == 0);
 	CHECK(wait_leader(&leader) == 0);
 	CHECK(create_topic("orders", &last) == 0);
@@ -2350,23 +2483,22 @@ static int test_lease_seek_race(void)
 	rr_server_destroy(srv[f1]);
 	srv[f1] = NULL;
 
-	uint64_t t0 = now_ms();
+	uint64_t end = guard_ms() + rrt_ms(15000);
+	uint64_t t0 = clock_ms();
 	int done = 0;
 
-	while (!done && now_ms() < t0 + 15000u) {
-		CHECK(tick_all() == 0);
+	while (!done && guard_ms() < end) {
+		CHECK(step() == 0);
 		done = 1;
 
 		for (int k = 0; k < RACE_STREAMS; k++) {
-			if (!seeked[k] && now_ms() >= t0 + 200u + 40u * (uint64_t) k) {
+			if (!seeked[k] && clock_ms() >= t0 + 200u + 40u * (uint64_t) k) {
 				CHECK(rr_server_cursor_seek(srv[leader], 1, names[k], 0, 1) == RR_OK);
 				seeked[k] = 1;
 			}
 
 			done = done && seeked[k];
 		}
-
-		sleep_ms(1);
 	}
 
 	CHECK(done);
@@ -2401,6 +2533,7 @@ static int test_lease_self_fence(void)
 	int leader = -1;
 	uint64_t last = 0;
 
+	hold_clock();
 	limit_owner_ms = 300;
 	CHECK(start_all() == 0);
 	CHECK(wait_leader(&leader) == 0);
@@ -2421,11 +2554,10 @@ static int test_lease_self_fence(void)
 	CHECK(atomic_load(&watch_seen[3]) == 1);
 
 	/* The group runs again and the node hears the leader: it is free to deliver. */
-	uint64_t end = now_ms() + rrt_ms(15000u);
+	uint64_t end = guard_ms() + rrt_ms(15000u);
 
-	while (now_ms() < end && rr_server_lease_fenced(srv[f1]) != 0) {
-		CHECK(tick_all() == 0);
-		sleep_ms(1);
+	while (guard_ms() < end && rr_server_lease_fenced(srv[f1]) != 0) {
+		CHECK(step() == 0);
 	}
 
 	CHECK(rr_server_lease_fenced(srv[f1]) == 0);
@@ -7775,11 +7907,35 @@ static void reset_ports(void)
 	memcpy(ports, first_ports, sizeof(first_ports));
 }
 
-static void reset_nodes(void)
+/* 1 when the server clock stands still: a case left it held for the cases after it. */
+static int clock_left_held(void)
+{
+	uint64_t before = 0;
+	uint64_t after = 0;
+
+	CHECK(rr_server_test_clock_us(&before) == RR_OK);
+	sleep_ms(2);
+	CHECK(rr_server_test_clock_us(&after) == RR_OK);
+
+	if (after == before) {
+		fprintf(stderr, "the case left the server clock held\n");
+	}
+
+	CHECK(after != before);
+	return 0;
+}
+
+static int reset_nodes(void)
 {
 #ifdef RR_TEST_HOOKS
 	rr_server_test_hold_founding(false);
 #endif
+	rr_server_test_clock_hold(false);
+	clock_held = false;
+
+	if (atomic_exchange(&lost_watch, false)) {
+		rr_log_set_level(RR_LOG_ERROR);
+	}
 
 	for (int i = 0; i < SLOTS; i++) {
 		rr_server_destroy(srv[i]);
@@ -7788,6 +7944,7 @@ static void reset_nodes(void)
 
 	clean_nodes();
 	reset_ports();
+	return clock_left_held() || stall_fault;
 }
 
 int main(int argc, char **argv)
@@ -7804,6 +7961,8 @@ int main(int argc, char **argv)
 	rr_log_set_level(RR_LOG_ERROR);
 	/* Set once before any node thread: the sink may not change while threads log. */
 	rr_log_set_sink(watch_sink, NULL);
+	real_clock = rrt_real_clock();
+	stalling = rrt_stall(&stall);
 	clean();
 	rc = make_pki(&ca) || pick_ports();
 	reset_ports();
@@ -7829,6 +7988,10 @@ int main(int argc, char **argv)
 
 		rr_file_unlink(ROOT "/ca.crt");
 		clean();
+	}
+
+	if (stalling) {
+		fprintf(stderr, "stalls injected: %u of %llu ms\n", stalls, (unsigned long long) stall.ms);
 	}
 
 	if (rc == 0) {

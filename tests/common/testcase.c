@@ -9,7 +9,7 @@
 #include "teststate.h"
 
 /* A passed case is followed by reset, and then the shared state must be as before the case. */
-static int run_one(const rrt_case_t *c, void (*reset)(void))
+static int run_one(const rrt_case_t *c, int (*reset)(void))
 {
 	rrt_state_t before;
 
@@ -23,7 +23,7 @@ static int run_one(const rrt_case_t *c, void (*reset)(void))
 	int rc = c->run();
 
 	if (rc == 0 && reset != NULL) {
-		reset();
+		rc = reset();
 	}
 
 	if (rc == 0) {
@@ -73,7 +73,7 @@ int rrt_cases_select(const rrt_case_t *cases, size_t count, int argc, char **arg
 	return 2;
 }
 
-int rrt_cases_run(const rrt_case_t *cases, size_t count, size_t selected, void (*reset)(void))
+int rrt_cases_run(const rrt_case_t *cases, size_t count, size_t selected, int (*reset)(void))
 {
 	rrt_port_mark();
 

@@ -7482,12 +7482,13 @@ static int test_large_publish_encrypted(void)
 	return test_large_publish(true);
 }
 
-static void reset_nodes(void)
+static int reset_nodes(void)
 {
 	stop_nodes(NODES);
 	clean_nodes();
 	/* The ports a case took go back to the port helper, so no case may keep one. */
 	memset(ports, 0, sizeof(ports));
+	return 0;
 }
 
 /* One ctest per entry: rr_add_case_tests in tests/server/CMakeLists.txt reads the names. */

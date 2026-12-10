@@ -1,11 +1,15 @@
 name: Suite
 
-# The builds of ci.yml plus macos, called by flake-hunt.yml and release.yml. Keep the matrix and
-# the setup steps in step with ci.yml; ci.yml keeps its own jobs so that the required check names
-# stay. macOS is for local development: it runs here, never in the checks that gate a merge.
+# The builds of ci.yml plus macos, called by flake-hunt.yml, real-clock.yml and release.yml. Keep
+# the matrix and the setup steps in step with ci.yml; ci.yml keeps its own jobs so that the
+# required check names stay. macOS is for local development: it runs here, never in the checks
+# that gate a merge.
 #   flake-hunt: the tests labeled "slow" or "quarantine", repeat times, serial or in parallel,
 #               and in the serial job one run of each large test binary with every case in one
 #               process. A failure turns the run red and never blocks a merge.
+#   real-clock: the tests labeled "real_clock" (cases that hold the server clock), repeat times,
+#               serial or in parallel, with RR_TEST_REAL_CLOCK=1 so they run on the real clock.
+#               A failure turns the run red and never blocks a merge.
 #   release:    the full suite without "quarantine", serial, and the same one-process runs.
 on:
   workflow_call:
@@ -33,7 +37,7 @@ jobs:
       fail-fast: false
       matrix:
         name: [linux-gcc, linux-gcc-asan, linux-gcc-tsan, linux-clang, macos]
-        run: ${{ fromJSON(inputs.mode == 'flake-hunt' && '["serial", "parallel"]' || '["serial"]') }}
+        run: ${{ fromJSON(inputs.mode != 'release' && '["serial", "parallel"]' || '["serial"]') }}
         include:
           - name: linux-gcc
             os: ubuntu-latest
@@ -117,8 +121,11 @@ jobs:
         env:
           SCALE: ${{ matrix.time_scale || 1 }}
           JOBS: ${{ matrix.run == 'parallel' && matrix.jobs || 1 }}
-          PASSES: ${{ inputs.mode == 'flake-hunt' && inputs.repeat || 1 }}
-          LABELS: ${{ inputs.mode == 'flake-hunt' && '-L slow|quarantine' || '-LE quarantine' }}
+          PASSES: ${{ inputs.mode != 'release' && inputs.repeat || 1 }}
+          LABELS: >-
+            ${{ inputs.mode == 'flake-hunt' && '-L slow|quarantine'
+            || inputs.mode == 'real-clock' && '-L real_clock' || '-LE quarantine' }}
+          REAL_CLOCK: ${{ inputs.mode == 'real-clock' && '1' || '0' }}
         run: |
           as_user() {
             if [ "$(id -u)" = 0 ]; then runuser -u rrtest -- "$@"; else "$@"; fi
@@ -126,8 +133,8 @@ jobs:
           : > failed.txt
           for pass in $(seq 1 "$PASSES"); do
             echo "::group::pass $pass of $PASSES"
-            as_user env RR_TEST_TIME_SCALE="$SCALE" ctest --test-dir build --output-on-failure \
-              --timeout 300 -j "$JOBS" $LABELS || true
+            as_user env RR_TEST_TIME_SCALE="$SCALE" RR_TEST_REAL_CLOCK="$REAL_CLOCK" \
+              ctest --test-dir build --output-on-failure --timeout 300 -j "$JOBS" $LABELS || true
             echo "::endgroup::"
             log=build/Testing/Temporary/LastTestsFailed.log
             if [ -f "$log" ]; then
@@ -140,7 +147,7 @@ jobs:
       # Every case in one process, in case order: a case that leaves state behind fails a later one.
       - name: Run each large test binary whole
         id: whole
-        if: matrix.run == 'serial'
+        if: matrix.run == 'serial' && inputs.mode != 'real-clock'
         shell: bash
         env:
           SCALE: ${{ matrix.time_scale || 1 }}
