@@ -7,13 +7,14 @@ Ratchet Relay Server has two licenses. Each source file names its license in its
 
 Everything not listed below: the server `rrd`, its modules (`storage`, `schema`, `consensus`,
 `txn`, `meta`, `delivery`, `net` apart from the client frames, `abi` apart from the extension API
-headers, `server`, `config`), the shipped extensions, the admin tools, the tests, the build files,
+headers, `server`, `config`), the admin tools, the tests, the build files,
 the configuration example and the documents. Text: `LICENSE` (also `LICENSES/AGPL-3.0-only.txt`).
 
 ## Apache License 2.0
 
 The client library `rr_client` and all code compiled into it, so that applications may link it
-under any license, and the files an extension builds against. Text: `LICENSES/Apache-2.0.txt`.
+under any license, the files an extension builds against, and the shipped extension
+`rr_protobuf`. Text: `LICENSES/Apache-2.0.txt`.
 
 - `src/core/`, `src/platform/`, `src/crypto/`, `src/format/`, `src/client/`
 - `include/ratchet/core/`, `include/ratchet/platform/`, `include/ratchet/crypto/`,
@@ -23,6 +24,8 @@ under any license, and the files an extension builds against. Text: `LICENSES/Ap
 - `include/ratchet/net/protocol.h`, `include/ratchet/net/frame.h`,
   `include/ratchet/net/client_frame.h`
 - The extension API: `include/ratchet/abi/rr_ext.h`, `include/ratchet/abi/rr_ext_hooks.h`
+- The shipped extension `rr_protobuf`: `src/extension/rr_protobuf/` (the module that `rrd` loads
+  and the `rr_protobuf` library). Its tests and the `rr_protobuf` admin tool are not part of it.
 - The extension kit: `tools/ratchetize.in`, `tools/RatchetExtConfig.cmake.in`. The files that
   `ratchetize` makes for a new extension belong to whoever runs it.
 

@@ -55,3 +55,8 @@ target_compile_definitions(test_ext_protobuf_golden PRIVATE
 add_test(NAME ext_protobuf_golden COMMAND test_ext_protobuf_golden)
 
 rr_apply_quarantine()
+
+add_test(NAME ext_protobuf_exports
+	COMMAND ${CMAKE_COMMAND} -DSRC_DIR=${PROJECT_SOURCE_DIR} -DNM=${CMAKE_NM}
+		-DLIB=$<TARGET_FILE:rr_protobuf_lib>
+		-P ${PROJECT_SOURCE_DIR}/tests/checks/check_protobuf_exports.cmake)

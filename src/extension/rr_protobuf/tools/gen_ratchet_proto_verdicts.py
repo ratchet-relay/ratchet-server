@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: Apache-2.0
 """Writes the golden files of the rr_protobuf validator into tests/ext_protobuf/testdata/.
 
 Run by hand: python3 -I gen_ratchet_proto_verdicts.py [--no-official]

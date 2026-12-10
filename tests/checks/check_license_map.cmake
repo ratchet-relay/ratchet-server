@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
 # Every source file names its license in its first lines (LICENSING.md). Everything compiled into
-# rr_client is Apache-2.0, and an Apache-2.0 file includes only Apache-2.0 files.
+# rr_client is Apache-2.0, so is the rr_protobuf extension, and an Apache-2.0 file includes only
+# Apache-2.0 files.
 cmake_minimum_required(VERSION 3.20)
 
 set(apache_modules core platform crypto format client)
@@ -49,6 +50,20 @@ foreach(m IN LISTS apache_modules)
       endif()
     endif()
   endforeach()
+endforeach()
+
+file(GLOB_RECURSE files "${SRC_DIR}/src/extension/rr_protobuf/*")
+
+foreach(f IN LISTS files)
+  if(NOT f MATCHES "\\.(c|h|py)$" AND NOT f MATCHES "CMakeLists\\.txt$")
+    continue()
+  endif()
+
+  license_of("${f}" lic)
+
+  if(NOT lic STREQUAL "Apache-2.0")
+    list(APPEND bad "${f}: the rr_protobuf extension must be Apache-2.0")
+  endif()
 endforeach()
 
 file(READ "${SRC_DIR}/src/client/CMakeLists.txt" client_cmake)
