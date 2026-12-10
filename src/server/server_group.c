@@ -61,10 +61,6 @@ const char *rr_server_group_name(const struct rr_server *srv, uint32_t id)
 		return RR_GROUP_CLUSTER_NAME;
 	}
 
-	if (id == RR_GROUP_DEFAULT_ID) {
-		return RR_GROUP_DEFAULT_NAME;
-	}
-
 	const rr_meta_group_t *row = rr_apply_group_row(srv->cluster.replay.apply, id);
 
 	return row != NULL ? row->name : "";

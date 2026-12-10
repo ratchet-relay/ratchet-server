@@ -80,6 +80,7 @@ rr_status_t rr_server_cluster_open(struct rr_server *srv)
 	rcfg.meta_dir = g->dir;
 	rcfg.group_id = g->id;
 	rcfg.topic_ops = &topic_ops;
+	rcfg.default_group_row = true;
 	st = rr_replay_open(&rcfg, &g->replay);
 
 	if (st != RR_OK) {

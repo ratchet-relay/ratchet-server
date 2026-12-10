@@ -199,10 +199,9 @@ void rr_apply_ext_retry(rr_apply_t *a);
 bool rr_apply_topic_closed(const rr_apply_t *a, uint32_t topic_id);
 
 /*
- * The data groups besides the default one, from the TOPIC_CREATE entries. at gives row i in id
- * order, or NULL. find gives the id of a name, the default group included, or RR_ERR_NOT_FOUND.
- * next_id is the id for a new group, 0 when there is none left or the table is full. Apply thread
- * only.
+ * The data groups: the default one once it is seeded, and those from the TOPIC_CREATE entries. at
+ * gives row i in id order, or NULL. find gives the id of a name, or RR_ERR_NOT_FOUND. next_id is
+ * the id for a new group, 0 when there is none left or the table is full. Apply thread only.
  */
 size_t rr_apply_group_count(const rr_apply_t *a);
 const rr_meta_group_t *rr_apply_group_at(const rr_apply_t *a, size_t i);
@@ -221,8 +220,14 @@ const rr_meta_group_t *rr_apply_group_emptied(const rr_apply_t *a, uint32_t topi
  */
 bool rr_apply_group_deleted(const rr_apply_t *a, uint32_t id);
 
-/* The row of a group, or NULL: the default group has none. Valid until the table changes. */
+/* The row of a group, or NULL. Valid until the table changes. */
 const rr_meta_group_t *rr_apply_group_row(const rr_apply_t *a, uint32_t id);
+
+/*
+ * Add the row of the default group when the table has none: its name, every node, no voters of its
+ * own, changed index 0. Every node adds the same row, so it is not a log entry. Apply thread only.
+ */
+rr_status_t rr_apply_group_seed_default(rr_apply_t *a);
 
 /* Take the group table and the member list of a checkpoint (rr_apply_members_load). */
 rr_status_t rr_apply_group_load(rr_apply_t *a, const rr_meta_t *m);

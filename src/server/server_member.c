@@ -35,8 +35,8 @@ bool rr_server_member_leads_group(rr_server_t *srv, int32_t id, uint32_t *group_
 		uint64_t term = 0;
 		uint64_t age_us = 0;
 
-		if (row != NULL && rr_srvhealth_group_leader(srv, row->id, &leader, &term, &age_us) &&
-		    leader == id) {
+		if (row != NULL && row->id != RR_GROUP_DEFAULT_ID &&
+		    rr_srvhealth_group_leader(srv, row->id, &leader, &term, &age_us) && leader == id) {
 			*group_id = row->id;
 			return true;
 		}

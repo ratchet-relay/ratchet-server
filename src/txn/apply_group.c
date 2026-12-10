@@ -17,11 +17,6 @@ const rr_meta_group_t *rr_apply_group_at(const rr_apply_t *a, size_t i)
 
 rr_status_t rr_apply_group_find(const rr_apply_t *a, const char *name, uint32_t *id)
 {
-	if (strcmp(name, RR_GROUP_DEFAULT_NAME) == 0) {
-		*id = RR_GROUP_DEFAULT_ID;
-		return RR_OK;
-	}
-
 	for (size_t i = 0; i < a->group_count; i++) {
 		if (strcmp(a->groups[i].name, name) == 0) {
 			*id = a->groups[i].id;
@@ -57,6 +52,30 @@ bool rr_apply_group_fits(const rr_apply_t *a, uint32_t id, const char *new_name)
 	return id == RR_GROUP_DEFAULT_ID;
 }
 
+rr_status_t rr_apply_group_seed_default(rr_apply_t *a)
+{
+	if (rr_apply_group_row(a, RR_GROUP_DEFAULT_ID) != NULL) {
+		return RR_OK;
+	}
+
+	rr_meta_group_t *g =
+	    rr_realloc(RR_MEM_TXN, a->groups, (a->group_count + 1) * sizeof(*a->groups));
+
+	if (g == NULL) {
+		return RR_ERR_NOMEM;
+	}
+
+	/* The rows are in id order and the default group has the lowest id. */
+	memmove(&g[1], &g[0], a->group_count * sizeof(*g));
+	memset(&g[0], 0, sizeof(g[0]));
+	g[0].id = RR_GROUP_DEFAULT_ID;
+	g[0].place.flags = RR_GROUP_FLAG_ALL_NODES;
+	memcpy(g[0].name, RR_GROUP_DEFAULT_NAME, sizeof(RR_GROUP_DEFAULT_NAME));
+	a->groups = g;
+	a->group_count++;
+	return RR_OK;
+}
+
 rr_status_t rr_apply_group_add(rr_apply_t *a, const rr_meta_group_t *row)
 {
 	rr_meta_group_t *g =
@@ -88,7 +107,7 @@ const rr_meta_group_t *rr_apply_group_emptied(const rr_apply_t *a, uint32_t topi
 	const rr_meta_group_t *found = NULL;
 	uint32_t id = 0;
 
-	if (rr_apply_topic_group(a, topic_id, &id) != RR_OK) {
+	if (rr_apply_topic_group(a, topic_id, &id) != RR_OK || id == RR_GROUP_DEFAULT_ID) {
 		return NULL;
 	}
 
