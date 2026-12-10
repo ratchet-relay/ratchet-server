@@ -15,7 +15,8 @@
 #define RR_GROUP_DEFAULT_ID 1u
 #define RR_GROUP_DEFAULT_NAME "default"
 
-/* The name of the cluster group. It is reserved: no data group can take it. */
+/* The cluster group holds membership and cluster-wide settings, no topics. Its name is reserved. */
+#define RR_GROUP_CLUSTER_ID 0u
 #define RR_GROUP_CLUSTER_NAME "cluster"
 
 /*

@@ -14,6 +14,7 @@
 #include "ratchet/core/pool.h"
 #include "ratchet/core/topic_name.h"
 #include "ratchet/crypto/crypto.h"
+#include "ratchet/format/topic_payload.h"
 #include "ratchet/net/client_frame.h"
 #include "ratchet/net/node_address.h"
 #include "ratchet/net/peers.h"
@@ -28,9 +29,6 @@
 #include "ratchet/txn/stamp.h"
 #include "ratchet/txn/standby.h"
 #include "server_deliver_internal.h"
-
-/* The cluster group holds membership and cluster-wide settings, no topics. */
-#define RR_SERVER_CLUSTER_GROUP_ID 0u
 
 /* Longest sleep of the Raft loop. A timer or a lost wake-up waits at most this long. */
 #define RR_SERVER_TICK_MAX_MS 10u

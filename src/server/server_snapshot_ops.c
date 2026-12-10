@@ -117,7 +117,7 @@ static rr_status_t keep_own_state(const rr_server_group_t *g, const char *stagin
 	m.term = g->replay.meta.term;
 	m.voted_for = g->replay.meta.voted_for;
 	/* The next append says how far the log was committed. Until then no group is founded here. */
-	m.join_floor = g->id == RR_SERVER_CLUSTER_GROUP_ID ? UINT64_MAX : g->replay.meta.join_floor;
+	m.join_floor = g->id == RR_GROUP_CLUSTER_ID ? UINT64_MAX : g->replay.meta.join_floor;
 
 	for (size_t i = 0; i < m.member_count; i++) {
 		listed = listed || m.members[i].id == self;
@@ -154,7 +154,7 @@ rr_status_t rr_srvsnap_load(rr_server_group_t *g, uint64_t index, uint64_t term,
 	}
 
 	/* The topics of the cluster group are definitions: there are no files to check. */
-	rr_status_t st = g->id == RR_SERVER_CLUSTER_GROUP_ID
+	rr_status_t st = g->id == RR_GROUP_CLUSTER_ID
 	                     ? RR_OK
 	                     : rr_snapshot_verify(staging, rr_snapshot_recv_meta(g->snap_recv),
 	                                          srv->has_kek ? srv->kek : NULL);
@@ -173,7 +173,7 @@ rr_status_t rr_srvsnap_load(rr_server_group_t *g, uint64_t index, uint64_t term,
 		return st;
 	}
 
-	st = g->id == RR_SERVER_CLUSTER_GROUP_ID
+	st = g->id == RR_GROUP_CLUSTER_ID
 	         ? rr_server_cluster_install(srv, staging, index, term, members, max, count)
 	         : rr_srvsnap_install(g, staging, index, term, members, max, count);
 

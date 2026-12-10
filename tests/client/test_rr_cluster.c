@@ -8,6 +8,7 @@
 #include "ratchet/client/rr_client.h"
 #include "ratchet/core/endian.h"
 #include "ratchet/core/log.h"
+#include "ratchet/format/topic_payload.h"
 #include "ratchet/net/client_frame.h"
 #include "ratchet/platform/clock.h"
 #include "testclient.h"
@@ -470,7 +471,7 @@ static int membership(void)
 	int via = cl == 0 ? 2 : 0;
 
 	CHECK(cl >= 0);
-	rr_server_test_cut_group(tc_srv[via], 0, true);
+	rr_server_test_cut_group(tc_srv[via], RR_GROUP_CLUSTER_ID, true);
 #endif
 	snprintf(args, sizeof(args), "drop-node --node=127.0.0.1:%u", (unsigned) tc_ports[3]);
 
@@ -491,7 +492,7 @@ static int membership(void)
 	snprintf(args, sizeof(args), "add-node --node=127.0.0.1:%u", (unsigned) tc_ports[3]);
 	CHECK(run("admin", tc_ports[via], args) == 3 && output_has("has not applied yet") &&
 	      output_has("Nothing was changed"));
-	rr_server_test_cut_group(tc_srv[via], 0, false);
+	rr_server_test_cut_group(tc_srv[via], RR_GROUP_CLUSTER_ID, false);
 #endif
 
 	for (int t = 0; t < 150; t++) {

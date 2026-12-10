@@ -83,7 +83,7 @@ rr_status_t rr_server_test_propose(rr_server_t *srv, uint32_t group_id, uint8_t 
 
 bool rr_server_test_admin_ready(const rr_server_t *srv)
 {
-	return srv->cluster.consensus != NULL && rr_server_is_leader(srv, RR_SERVER_CLUSTER_GROUP_ID) &&
+	return srv->cluster.consensus != NULL && rr_server_is_leader(srv, RR_GROUP_CLUSTER_ID) &&
 	       rr_srvtopic_table_ready(srv);
 }
 

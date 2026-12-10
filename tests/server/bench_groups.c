@@ -9,6 +9,7 @@
 #include "ratchet/core/log.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/format/setting_payload.h"
+#include "ratchet/format/topic_payload.h"
 #include "ratchet/format/txlog_entry.h"
 #include "ratchet/net/protocol.h"
 #include "ratchet/platform/clock.h"
@@ -233,7 +234,7 @@ static int found(void)
 static int cluster_leader(void)
 {
 	for (int i = 0; i < NODES; i++) {
-		if (srv[i] != NULL && rr_server_is_leader(srv[i], 0)) {
+		if (srv[i] != NULL && rr_server_is_leader(srv[i], RR_GROUP_CLUSTER_ID)) {
 			return i;
 		}
 	}
@@ -301,9 +302,10 @@ static int set_max_groups(uint64_t value)
 
 	CHECK(cl >= 0);
 	CHECK(rr_setting_encode(&c, buf) == RR_OK);
-	CHECK(rr_server_test_propose(srv[cl], 0, RR_TXLOG_SETTING, buf, sizeof(buf), &index) == RR_OK);
+	CHECK(rr_server_test_propose(srv[cl], RR_GROUP_CLUSTER_ID, RR_TXLOG_SETTING, buf, sizeof(buf),
+	                             &index) == RR_OK);
 
-	while (rr_server_applied_index(srv[cl], 0) < index) {
+	while (rr_server_applied_index(srv[cl], RR_GROUP_CLUSTER_ID) < index) {
 		CHECK(now_ms() < end);
 		CHECK(tick_all() == 0);
 	}

@@ -19,11 +19,11 @@ static rr_status_t drop_blobs(void *ctx, const rr_topic_def_t *def, rr_segment_t
 rr_status_t rr_server_cluster_open(struct rr_server *srv)
 {
 	rr_server_group_t *g = &srv->cluster;
-	int n = snprintf(g->dir, sizeof(g->dir), "%s/%u", srv->cfg.global.txlog_dir,
-	                 RR_SERVER_CLUSTER_GROUP_ID);
+	int n =
+	    snprintf(g->dir, sizeof(g->dir), "%s/%u", srv->cfg.global.txlog_dir, RR_GROUP_CLUSTER_ID);
 
 	g->srv = srv;
-	g->id = RR_SERVER_CLUSTER_GROUP_ID;
+	g->id = RR_GROUP_CLUSTER_ID;
 
 	if (n < 0 || (size_t) n >= sizeof(g->dir)) {
 		return RR_ERR_INVALID;

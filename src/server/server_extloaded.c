@@ -91,7 +91,7 @@ static void report_to(struct rr_server *srv, int32_t leader, uint64_t now)
 		return;
 	}
 
-	rr_status_t st = rr_net_peers_send_aux(srv->net, RR_SERVER_CLUSTER_GROUP_ID, leader,
+	rr_status_t st = rr_net_peers_send_aux(srv->net, RR_GROUP_CLUSTER_ID, leader,
 	                                       RR_NET_FRAME_EXT_LOADED, body, len);
 
 	if (st != RR_OK) {
@@ -232,7 +232,7 @@ rr_status_t rr_srvextl_precheck(struct rr_server *srv, const char *const *names,
 	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
 	int32_t nodes[RR_CONSENSUS_MEMBERS_MAX];
 	size_t total =
-	    rr_server_group_members(srv, RR_SERVER_CLUSTER_GROUP_ID, members, RR_CONSENSUS_MEMBERS_MAX);
+	    rr_server_group_members(srv, RR_GROUP_CLUSTER_ID, members, RR_CONSENSUS_MEMBERS_MAX);
 	rr_server_ext_gap_t gap = {0};
 
 	if (total > RR_CONSENSUS_MEMBERS_MAX) {

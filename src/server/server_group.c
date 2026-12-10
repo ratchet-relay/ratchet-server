@@ -64,18 +64,17 @@ const rr_server_group_t *rr_server_group_find_data_const(const struct rr_server 
 
 const rr_server_group_t *rr_server_group_find_const(const struct rr_server *srv, uint32_t id)
 {
-	return id == RR_SERVER_CLUSTER_GROUP_ID ? &srv->cluster
-	                                        : rr_server_group_find_data_const(srv, id);
+	return id == RR_GROUP_CLUSTER_ID ? &srv->cluster : rr_server_group_find_data_const(srv, id);
 }
 
 rr_server_group_t *rr_server_group_find(struct rr_server *srv, uint32_t id)
 {
-	return id == RR_SERVER_CLUSTER_GROUP_ID ? &srv->cluster : rr_server_group_find_data(srv, id);
+	return id == RR_GROUP_CLUSTER_ID ? &srv->cluster : rr_server_group_find_data(srv, id);
 }
 
 const char *rr_server_group_name(const struct rr_server *srv, uint32_t id)
 {
-	if (id == RR_SERVER_CLUSTER_GROUP_ID) {
+	if (id == RR_GROUP_CLUSTER_ID) {
 		return RR_GROUP_CLUSTER_NAME;
 	}
 
