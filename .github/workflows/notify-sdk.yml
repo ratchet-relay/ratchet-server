@@ -1,26 +1,34 @@
-# Tells the Java SDK that main moved: its "Bump ratchet-server" workflow opens a pull request that
-# builds its integration tests against the new commit.
-name: Notify the Java SDK
+# Tells the clients that main moved: the "Bump ratchet-server" workflow of each opens a pull
+# request that builds and tests it against the new commit. The clients are the Java SDK
+# (ratchet-sdk-java) and the PHP extension (ratchet-php-extension).
+#
+# One job per client, so that a client that cannot be reached does not stop the other from
+# hearing. A run started by hand sends the commit it was started on.
+name: Notify the clients
 
-# Disabled until the repositories are public (merge queue). To turn back on, restore the
-# commented triggers below and drop the workflow_dispatch line.
-on: workflow_dispatch
-# on:
-#   push:
-#     branches: [main]
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
 
 permissions: {}
 
 jobs:
   dispatch:
+    name: tell ${{ matrix.repo }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        repo: [ratchet-sdk-java, ratchet-php-extension]
     steps:
-      - name: Send repository_dispatch to ratchet-sdk-java
+      - name: Send repository_dispatch
         env:
-          # Contents: read and write on ratchet-relay/ratchet-sdk-java (what repository_dispatch needs).
+          # Contents: read and write on each client repository (what repository_dispatch needs).
           GH_TOKEN: ${{ secrets.SDK_DISPATCH_TOKEN }}
+          REPO: ${{ matrix.repo }}
         run: >-
-          gh api repos/ratchet-relay/ratchet-sdk-java/dispatches
+          gh api "repos/ratchet-relay/$REPO/dispatches"
           -f event_type=ratchet-server-pushed
           -f "client_payload[sha]=$GITHUB_SHA"
