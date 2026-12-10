@@ -30,13 +30,14 @@ void rr_server_group_init(struct rr_server *srv, rr_server_group_t *g, uint32_t 
 
 void rr_server_group_link(struct rr_server *srv, rr_server_group_t *g)
 {
-	rr_server_group_t **tail = &srv->groups;
+	rr_server_group_t **at = &srv->groups;
 
-	while (*tail != NULL) {
-		tail = &(*tail)->next;
+	while (*at != NULL && (*at)->id < g->id) {
+		at = &(*at)->next;
 	}
 
-	*tail = g;
+	g->next = *at;
+	*at = g;
 }
 
 rr_server_group_t *rr_server_group_find_data(struct rr_server *srv, uint32_t id)
@@ -179,7 +180,7 @@ rr_status_t rr_server_group_close(rr_server_group_t *g)
 	rr_server_group_t **link = &srv->groups;
 	uint32_t id = g->id;
 
-	if (g == &srv->data || g == &srv->cluster) {
+	if (g == &srv->cluster) {
 		return RR_ERR_INVALID;
 	}
 
@@ -347,7 +348,7 @@ rr_status_t rr_server_group_tick(struct rr_server *srv)
 
 void rr_server_group_free_all(struct rr_server *srv)
 {
-	rr_server_group_t *g = srv->data.next;
+	rr_server_group_t *g = srv->groups;
 
 	while (g != NULL) {
 		rr_server_group_t *next = g->next;
@@ -356,5 +357,5 @@ void rr_server_group_free_all(struct rr_server *srv)
 		g = next;
 	}
 
-	srv->data.next = NULL;
+	srv->groups = NULL;
 }

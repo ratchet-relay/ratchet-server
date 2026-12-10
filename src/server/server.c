@@ -98,9 +98,16 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 		return RR_ERR_IO;
 	}
 
+	rr_server_group_t *def = RR_NEW(RR_MEM_MISC, rr_server_group_t);
+
+	if (def == NULL) {
+		rr_free(srv);
+		return RR_ERR_NOMEM;
+	}
+
 	srv->cfg = *cfg;
-	rr_server_group_init(srv, &srv->data, RR_SERVER_GROUP_ID);
-	rr_server_group_link(srv, &srv->data);
+	rr_server_group_init(srv, def, RR_GROUP_DEFAULT_ID);
+	rr_server_group_link(srv, def);
 	srv->cluster.srv = srv;
 	srv->cluster.id = RR_SERVER_CLUSTER_GROUP_ID;
 
@@ -109,12 +116,13 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 		         cfg->global.datadir);
 	}
 
-	rr_srvsnap_stage_wipe(&srv->data);
+	rr_srvsnap_stage_wipe(def);
 	rr_srvsnap_stage_wipe(&srv->cluster);
 
 	rr_status_t st = init_wake(srv);
 
 	if (st != RR_OK) {
+		rr_server_group_free_all(srv);
 		rr_free(srv);
 		return st;
 	}
@@ -124,6 +132,7 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 	if (st != RR_OK) {
 		rr_cond_destroy(&srv->wake_cv);
 		rr_mutex_destroy(&srv->wake_mu);
+		rr_server_group_free_all(srv);
 		rr_free(srv);
 		return st;
 	}

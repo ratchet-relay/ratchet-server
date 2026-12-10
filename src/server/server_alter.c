@@ -131,7 +131,11 @@ rr_status_t rr_server_topic_alter_impact(rr_server_t *srv, const rr_server_alter
 	rr_server_group_t *own =
 	    spec != NULL && spec->name != NULL ? rr_srvtopic_group_named(srv, spec->name, &id) : NULL;
 
-	if (!rr_consensus_is_leader((own != NULL ? own : &srv->data)->consensus) &&
+	if (own == NULL) {
+		own = rr_server_group_find_data(srv, RR_GROUP_DEFAULT_ID);
+	}
+
+	if ((own == NULL || !rr_consensus_is_leader(own->consensus)) &&
 	    !rr_consensus_is_leader(srv->cluster.consensus)) {
 		return RR_ERR_DENIED;
 	}

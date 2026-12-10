@@ -92,6 +92,72 @@ void rr_srvcl_redirect_group(rr_server_group_t *g, uint32_t request_id,
 	rr_srvcl_set_error(reply, request_id, RR_NET_ERR_NO_LEADER);
 }
 
+/* A node that a client can be sent to: it has an address and a recent report, not unhealthy. */
+static bool usable(struct rr_server *srv, const rr_consensus_member_t *m)
+{
+	uint8_t state = 0;
+	uint32_t reasons = 0;
+
+	return m->port != 0 && strlen(m->host) <= RR_NET_HOST_MAX &&
+	       rr_server_node_health(srv, m->id, &state, &reasons) != 0 &&
+	       state != RR_NET_HEALTH_STATE_UNHEALTHY;
+}
+
+/*
+ * The group lists this node and is not open here. A writer goes to the reported leader, else to
+ * another usable member; a reader to a usable member that does not lead, else to the leader. BUSY
+ * with none, not NO_LEADER: the state can last, and a client must not wait on this node for it.
+ */
+static void redirect_closed(struct rr_server *srv, uint32_t group_id, bool reader,
+                            uint32_t request_id, rr_net_client_reply_t *reply)
+{
+	static uint32_t next; /* Raft thread only */
+	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
+	size_t pick[RR_CONSENSUS_MEMBERS_MAX];
+	rr_group_members_t want = {0};
+	uint64_t changed = 0;
+	int32_t leader = 0;
+	uint64_t term = 0;
+	uint64_t age_us = 0;
+	size_t found = 0;
+	size_t lead_at = RR_CONSENSUS_MEMBERS_MAX;
+	const rr_group_place_t *place = rr_srvmember_place(srv, group_id, &changed);
+	size_t count = rr_consensus_members(srv->cluster.consensus, members, RR_CONSENSUS_MEMBERS_MAX);
+
+	if (place != NULL) {
+		rr_group_place_effective(place, rr_apply_members(srv->cluster.replay.apply), &want);
+	}
+
+	if (!rr_srvhealth_group_leader(srv, group_id, &leader, &term, &age_us)) {
+		leader = -1;
+		term = 0;
+	}
+
+	for (size_t i = 0; i < count && i < RR_CONSENSUS_MEMBERS_MAX; i++) {
+		if (rr_group_members_find(&want, (uint32_t) members[i].id) < 0 ||
+		    members[i].id == (int32_t) srv->cfg.global.node_id) {
+			continue;
+		}
+
+		if (members[i].id == leader) {
+			lead_at = i;
+		} else if (usable(srv, &members[i])) {
+			pick[found++] = i;
+		}
+	}
+
+	bool to_leader = lead_at < RR_CONSENSUS_MEMBERS_MAX &&
+	                 (!reader || (found == 0 && usable(srv, &members[lead_at])));
+
+	if (to_leader && redirect_frame(term, request_id, reply, &members[lead_at])) {
+		return;
+	}
+
+	if (found == 0 || !redirect_frame(term, request_id, reply, &members[pick[next++ % found]])) {
+		rr_srvcl_set_error(reply, request_id, RR_NET_ERR_BUSY);
+	}
+}
+
 void rr_srvcl_redirect_elsewhere(struct rr_server *srv, uint32_t group_id, uint32_t request_id,
                                  rr_net_client_reply_t *reply)
 {
@@ -100,6 +166,11 @@ void rr_srvcl_redirect_elsewhere(struct rr_server *srv, uint32_t group_id, uint3
 	uint64_t term = 0;
 	uint64_t age_us = 0;
 	size_t count = 0;
+
+	if (rr_srvmember_listed(srv, group_id, srv->cfg.global.node_id)) {
+		redirect_closed(srv, group_id, false, request_id, reply);
+		return;
+	}
 
 	if (rr_srvhealth_group_leader(srv, group_id, &leader, &term, &age_us)) {
 		count = rr_consensus_members(srv->cluster.consensus, members, RR_CONSENSUS_MEMBERS_MAX);
@@ -129,18 +200,18 @@ void rr_srvcl_redirect_member(struct rr_server *srv, uint32_t group_id, uint32_t
 	const rr_group_place_t *place = rr_srvmember_place(srv, group_id, &changed);
 	size_t count = rr_consensus_members(srv->cluster.consensus, members, RR_CONSENSUS_MEMBERS_MAX);
 
+	if (rr_srvmember_listed(srv, group_id, srv->cfg.global.node_id)) {
+		redirect_closed(srv, group_id, true, request_id, reply);
+		return;
+	}
+
 	if (place != NULL) {
 		rr_group_place_effective(place, rr_apply_members(srv->cluster.replay.apply), &want);
 	}
 
 	for (size_t i = 0; i < count && i < RR_CONSENSUS_MEMBERS_MAX; i++) {
-		uint8_t state = 0;
-		uint32_t reasons = 0;
-
-		if (rr_group_members_find(&want, (uint32_t) members[i].id) >= 0 && members[i].port != 0 &&
-		    strlen(members[i].host) <= RR_NET_HOST_MAX &&
-		    rr_server_node_health(srv, members[i].id, &state, &reasons) != 0 &&
-		    state != RR_NET_HEALTH_STATE_UNHEALTHY) {
+		if (rr_group_members_find(&want, (uint32_t) members[i].id) >= 0 &&
+		    usable(srv, &members[i])) {
 			pick[found++] = i;
 		}
 	}
@@ -152,11 +223,6 @@ void rr_srvcl_redirect_member(struct rr_server *srv, uint32_t group_id, uint32_t
 	if (found == 0 || !redirect_frame(term, request_id, reply, &members[pick[next++ % found]])) {
 		rr_srvcl_redirect_elsewhere(srv, group_id, request_id, reply);
 	}
-}
-
-void rr_srvcl_redirect(struct rr_server *srv, uint32_t request_id, rr_net_client_reply_t *reply)
-{
-	rr_srvcl_redirect_group(&srv->data, request_id, reply);
 }
 
 bool rr_srvcl_consumer_redirect(rr_server_group_t *g, uint32_t request_id,
@@ -178,13 +244,7 @@ bool rr_srvcl_consumer_redirect(rr_server_group_t *g, uint32_t request_id,
 	for (size_t i = 0; i < count && i < RR_CONSENSUS_MEMBERS_MAX; i++) {
 		voting += members[i].voting != 0 ? 1u : 0u;
 
-		uint8_t state = 0;
-		uint32_t reasons = 0;
-
-		if (members[i].id != leader && members[i].port != 0 &&
-		    strlen(members[i].host) <= RR_NET_HOST_MAX &&
-		    rr_server_node_health(g->srv, members[i].id, &state, &reasons) != 0 &&
-		    state != RR_NET_HEALTH_STATE_UNHEALTHY) {
+		if (members[i].id != leader && usable(g->srv, &members[i])) {
 			pick[found++] = i;
 		}
 	}
@@ -220,7 +280,7 @@ void rr_srvcl_reply_status(struct rr_server *srv, rr_status_t st, uint32_t reque
 			rr_srvcl_set_error(reply, request_id, RR_NET_ERR_EXT_MISSING);
 			break;
 		case RR_ERR_DENIED:
-			rr_srvcl_redirect(srv, request_id, reply);
+			rr_srvcl_redirect_group(&srv->cluster, request_id, reply);
 			break;
 		case RR_ERR_TIMEOUT:
 		case RR_ERR_NOMEM:
@@ -403,11 +463,7 @@ static bool pending_applied(const struct rr_server *srv, const client_req_t *req
 		return rr_server_topic_settled(srv, req->index, req->topic_id);
 	}
 
-	if (req->type == RR_SRVCL_EXT_FILE || req->type == RR_NET_FRAME_ACL_CHANGE) {
-		return rr_consensus_applied_index(srv->cluster.consensus) >= req->index;
-	}
-
-	return rr_consensus_applied_index(srv->data.consensus) >= req->index;
+	return rr_consensus_applied_index(srv->cluster.consensus) >= req->index;
 }
 
 void rr_srvcl_log_cut(rr_server_group_t *g, uint64_t from_index)
@@ -602,7 +658,7 @@ static void drop_status(struct rr_server *srv, rr_status_t st, uint32_t request_
 
 /*
  * Raft thread. A dry run counts what only the leader of the topic's group knows. True when this
- * node answered with a REDIRECT or BUSY: the group is not run here, not open here yet, or led
+ * node answered with a REDIRECT or BUSY: the group is not run here, not open here, or led
  * elsewhere. An unknown topic goes to the default group, so a redirect does not show which topics
  * exist.
  */
@@ -612,13 +668,14 @@ static bool dry_run_routed(struct rr_server *srv, const char *name, uint32_t req
 	const rr_apply_t *cl = srv->cluster.replay.apply;
 	uint32_t id = 0;
 	uint32_t group_id = 0;
+	uint64_t changed = 0;
 	rr_server_group_t *g = rr_srvtopic_group_named(srv, name, &id);
 
 	if (g == NULL && rr_apply_find_topic_name(cl, name, &id) == RR_OK &&
 	    rr_apply_topic_group(cl, id, &group_id) == RR_OK) {
 		g = rr_server_group_find_data(srv, group_id);
 
-		if (g == NULL && rr_srvmember_elsewhere(srv, group_id)) {
+		if (g == NULL && rr_srvmember_place(srv, group_id, &changed) != NULL) {
 			rr_srvcl_redirect_elsewhere(srv, group_id, request_id, reply);
 			return true;
 		}
@@ -630,7 +687,12 @@ static bool dry_run_routed(struct rr_server *srv, const char *name, uint32_t req
 	}
 
 	if (g == NULL) {
-		g = &srv->data;
+		g = rr_server_group_find_data(srv, RR_GROUP_DEFAULT_ID);
+	}
+
+	if (g == NULL) {
+		rr_srvcl_redirect_elsewhere(srv, RR_GROUP_DEFAULT_ID, request_id, reply);
+		return true;
 	}
 
 	if (!rr_consensus_is_leader(g->consensus)) {

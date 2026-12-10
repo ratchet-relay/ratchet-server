@@ -153,10 +153,14 @@ static bool cluster_member(const struct rr_server *srv)
 	       (cl->replay.meta.applied_index > 0 || rr_txlog_last_term(cl->log) > 0);
 }
 
-/* No list of the default group and no cluster log: a new node, or one whose founding was cut. */
-static bool node_is_new(const struct rr_server *srv)
+/*
+ * No list of the default group and no cluster log: a new node, or one whose founding was cut. def
+ * is the default group, which is not in srv->groups yet while it opens.
+ */
+static bool node_is_new(const struct rr_server *srv, const rr_server_group_t *def)
 {
-	return srv->data.replay.meta.member_count == 0 && !srv->data.held_out && !cluster_member(srv);
+	return def != NULL && def->replay.meta.member_count == 0 && !def->held_out &&
+	       !cluster_member(srv);
 }
 
 /*
@@ -180,7 +184,7 @@ static rr_status_t build_members(rr_server_group_t *grp, rr_consensus_member_t *
 		return RR_OK;
 	}
 
-	if (grp == &srv->data && node_is_new(srv)) {
+	if (grp->id == RR_GROUP_DEFAULT_ID && node_is_new(srv, grp)) {
 		out[0].voting = g->server_role == RR_ROLE_STANDALONE ? 1 : 0;
 		return RR_OK;
 	}
@@ -358,6 +362,7 @@ static rr_status_t first_cluster_members(struct rr_server *srv, rr_consensus_mem
                                          size_t *count)
 {
 	const rr_global_config_t *g = &srv->cfg.global;
+	const rr_server_group_t *def = rr_server_group_find_data_const(srv, RR_GROUP_DEFAULT_ID);
 
 	only_self(srv, out, count);
 
@@ -370,8 +375,8 @@ static rr_status_t first_cluster_members(struct rr_server *srv, rr_consensus_mem
 		return RR_OK;
 	}
 
-	if (srv->data.replay.meta.member_count > 0) {
-		rr_status_t st = members_from_meta(srv, &srv->data.replay.meta, out, count);
+	if (def != NULL && def->replay.meta.member_count > 0) {
+		rr_status_t st = members_from_meta(srv, &def->replay.meta, out, count);
 
 		if (st != RR_OK) {
 			return st;
@@ -396,12 +401,13 @@ static rr_status_t start_cluster_group(struct rr_server *srv)
 	const rr_global_config_t *g = &srv->cfg.global;
 	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
 	bool saved = srv->cluster.replay.meta.member_count > 0;
+	bool is_new = node_is_new(srv, rr_server_group_find_data_const(srv, RR_GROUP_DEFAULT_ID));
 	size_t n = 0;
 
-	if (node_is_new(srv) && g->server_role == RR_ROLE_STANDALONE) {
+	if (is_new && g->server_role == RR_ROLE_STANDALONE) {
 		RR_LOG_INFO("starting a new standalone node as the only voter (server_role = %s)",
 		            rr_server_role_name(g->server_role));
-	} else if (node_is_new(srv)) {
+	} else if (is_new) {
 		srv->forming = true;
 		srv->joiner_mode = true;
 		RR_LOG_INFO("forming: no member list yet, waiting for rr_cluster start-cluster or add-node "
@@ -446,7 +452,11 @@ rr_status_t rr_server_start_consensus(struct rr_server *srv)
 		st = start_cluster_group(srv);
 	}
 
-	return st == RR_OK ? rr_server_start_group(&srv->data) : st;
+	for (rr_server_group_t *g = srv->groups; g != NULL && st == RR_OK; g = g->next) {
+		st = rr_server_start_group(g);
+	}
+
+	return st;
 }
 
 uint64_t rr_server_queue_room(const struct rr_server *srv)
