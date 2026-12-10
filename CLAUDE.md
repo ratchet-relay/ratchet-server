@@ -102,7 +102,7 @@ failures fail closed.
 
 **Behavioral Compatibility:** Behavior changes are human judgment calls that must be intentional, well-documented (in the commit message), and well researched for potential downstream production impact. Agents and reviewers must call out potential gaps, ambiguity, or adverse impacts in intentionality, documentation, and production impact. For an existing accepted input—including an undocumented, discouraged, or historically ignored value—the analysis should compare old and new observable behavior, including performance and resource impact, identify known direct callers and stored configurations, and add or update regression coverage as appropriate.
 
-**File Format and Protocol Changes:** Until 0.1 all formats stay at version 1: no bumps and no old-layout decoders.
+**Versions:** Until 0.1.0 every version stays at 1: file formats, the wire protocol and the extension interface (`RR_EXT_ABI_VERSION`). No bumps and no old-layout decoders.
 
 **Standards and Their Limits:** When Ratchet Relay implements or accepts an external standard (SPIFFE, X.509, Protobuf, TLS, and so on), it supports the standard's limits, or it states loudly where it supports less. A size, depth or feature limit that is tighter than the standard is a deliberate choice, never a default that nobody checked. For every such limit:
 - Give the standard's own limit in the comment next to the constant, and say why ours is lower.
@@ -313,7 +313,7 @@ The server uses POSIX.1-2008 for these. The build defines `_POSIX_C_SOURCE=20080
 ### ABI and extension host
 
 - `abi` must not include `storage` or `format`. Pass what it needs through the host table.
-- The hook table `rr_ext_hooks_t` only grows at the end. A change to a hook signature needs an ABI version bump.
+- The hook table `rr_ext_hooks_t` only grows at the end. From 0.1.0, a change to a hook signature needs an ABI version bump; until then the ABI version stays 1.
 - The ACL and topic tables are safe to read only on the Raft thread. Client-thread handlers run after the Raft thread passed the checks.
 - Extension memory is disjoint from the global counter (`RR_MEM_EXT`). An extension allocates only through the host group allocator and never calls `malloc` or `free`. The build-time symbol scan enforces it.
 
