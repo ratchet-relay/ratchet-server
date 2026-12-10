@@ -154,20 +154,20 @@ static rr_status_t aux_frame(void *ctx, uint32_t group_id, int32_t from, uint8_t
 		return RR_OK;
 	}
 
-	if (g == &srv->cluster) {
-		RR_LOG_WARN(
-		    "an auxiliary frame of the cluster group is dropped (type = %u, from node = %d)",
-		    (unsigned) type, (int) from);
+	if (g == &srv->cluster && type == RR_NET_FRAME_EXT_LOADED) {
+		return rr_srvextl_on_frame(ctx, from, type, body, len);
+	}
+
+	if (g == &srv->cluster || type == RR_NET_FRAME_EXT_LOADED) {
+		RR_LOG_WARN("an auxiliary frame of the wrong group is dropped (type = %u, group = %u, "
+		            "from node = %d)",
+		            (unsigned) type, (unsigned) group_id, (int) from);
 
 		return RR_OK;
 	}
 
 	if (type == RR_NET_FRAME_CURSOR_UPDATE) {
 		return rr_srvcur_on_frame(g, from, type, body, len);
-	}
-
-	if (type == RR_NET_FRAME_EXT_LOADED) {
-		return rr_srvextl_on_frame(ctx, from, type, body, len);
 	}
 
 	if (type == RR_NET_FRAME_READ_INDEX || type == RR_NET_FRAME_READ_INDEX_OK) {
@@ -202,7 +202,7 @@ rr_status_t rr_server_net_ensure(struct rr_server *srv)
 	ncfg.key_path = g->tls_key_path;
 	ncfg.ca_path = g->tls_ca_path;
 	ncfg.peer_ca_path = g->peer_tls_ca_path;
-	ncfg.fresh = srv->joiner_mode && rr_consensus_applied_index(srv->data.consensus) == 0;
+	ncfg.fresh = srv->joiner_mode && rr_consensus_applied_index(srv->cluster.consensus) == 0;
 	srv->fresh_sent = ncfg.fresh;
 	ncfg.queue_bytes = g->peer_queue_bytes;
 	ncfg.frame_bytes = (uint32_t) g->max_frame_bytes;

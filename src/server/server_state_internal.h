@@ -256,10 +256,10 @@ struct rr_server {
 	size_t hbody_len; /* its length */
 	uint64_t hsent_us;   /* monotonic time of the last NODE_HEALTH broadcast, 0 for none */
 	uint64_t hperiod_us; /* resend time of an unchanged report, 0 for RR_SRVHEALTH_SEND_US */
-	/* The last EXT_LOADED to the leader of the data group and of the cluster group. */
-	uint64_t extl_sent_us[2];                   /* monotonic time, 0 for none */
-	int32_t extl_sent_to[2];                    /* the leader that frame went to */
-	uint8_t extl_sent_n[2];                     /* the number of names in it */
+	/* The last EXT_LOADED to the leader of the cluster group. */
+	uint64_t extl_sent_us;                      /* monotonic time, 0 for none */
+	int32_t extl_sent_to;                       /* the leader that frame went to */
+	uint8_t extl_sent_n;                        /* the number of names in it */
 	rr_heard_t heard[RR_CONSENSUS_MEMBERS_MAX]; /* last message from each peer */
 	size_t heard_count;
 	char self_host[RR_NODE_HOST_MAX + 1]; /* this node address from tls_cert, "" without a cert */
@@ -484,8 +484,8 @@ uint32_t rr_server_sweep_dead_topics(rr_server_group_t *g);
 void rr_server_close_segments(rr_server_group_t *g);
 
 /*
- * Create consensus at the checkpoint and load the log entries after it, then start the flusher.
- * The log belongs to the flusher until it stops.
+ * Start the cluster group, then the default group: create consensus at the checkpoint, load the
+ * log entries after it and start the flusher. A log belongs to its flusher until it stops.
  */
 rr_status_t rr_server_start_consensus(struct rr_server *srv);
 
@@ -546,9 +546,6 @@ void rr_server_make_ops(rr_server_group_t *g, rr_consensus_ops_t *ops);
 
 /* Open the log and saved state of the cluster group. Call after rr_server_recover. */
 rr_status_t rr_server_cluster_open(struct rr_server *srv);
-
-/* Start the consensus of the cluster group with the members of the data group. */
-rr_status_t rr_server_start_cluster_group(struct rr_server *srv);
 
 /* rr_server_snapshot_install for the cluster group: only its log and meta.mta are replaced. */
 rr_status_t rr_server_cluster_install(struct rr_server *srv, const char *staging, uint64_t index,
@@ -748,19 +745,20 @@ rr_status_t rr_srvextl_init(struct rr_server *srv);
 void rr_srvextl_destroy(struct rr_server *srv);
 
 /*
- * Raft thread, every tick: a follower sends the names of its loaded extensions to the leader once a
- * second, and at once when the leader or the number of names changes. A node that is not leader
- * forgets the reports it holds.
+ * Raft thread, every tick: a node sends the names of its loaded extensions to the leader of the
+ * cluster group once a second, and at once when that leader or the number of names changes. A node
+ * that does not lead the cluster group forgets the reports it holds.
  */
 void rr_srvextl_tick(struct rr_server *srv);
 
-/* The handler for EXT_LOADED: a leader keeps the list, another node drops the frame. */
+/* The handler for EXT_LOADED: the cluster leader keeps the list, another node drops the frame. */
 rr_status_t rr_srvextl_on_frame(void *ctx, int32_t from, uint8_t type, const uint8_t *body,
                                 size_t len);
 
 /*
- * Leader: does node have the extension? This node answers from its own table. For a peer the answer
- * is RR_EXTL_UNKNOWN until its report comes in, and on a node that is not the leader. Any thread.
+ * Cluster leader: does node have the extension? This node answers from its own table. For a peer
+ * the answer is RR_EXTL_UNKNOWN until its report comes in, and on a node that does not lead the
+ * cluster group. Any thread.
  */
 rr_extl_state_t rr_srvextl_state(struct rr_server *srv, int32_t node, const char *name);
 

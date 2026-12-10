@@ -44,7 +44,8 @@
  * arrival and writes the lease entries. Like CURSOR_UPDATE they have no reply, and the sender sends
  * them again.
  * EXT_LOADED: the body is a count (1) and that many names, each length (1) and bytes. A node sends
- * the full list of its loaded extensions to the leader and sends it again. It has no reply.
+ * the full list of its loaded extensions to the leader of the cluster group, with group id 0, and
+ * sends it again. It has no reply.
  * NODE_HEALTH: the body is state (1), reserved (3, zero) and reasons (4), as in HEALTH_OK, then
  * groups hosted (2), led count (2), zone length (1), tag count (1), reserved (2, zero), then per
  * led group a group id (4) and its term (8) in ascending group id order, then the zone, then per
