@@ -226,6 +226,11 @@ static void handle_begin(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
+	if (g == NULL) {
+		reply_error(srv, req, rid, code);
+		return;
+	}
+
 	if (!rr_consensus_is_leader(g->consensus)) {
 		rr_srvcl_redirect_group(g, rid, req->reply);
 		rr_srvcl_complete(srv, req);
@@ -441,11 +446,18 @@ static bool repeats_prepare(const rr_server_group_t *g, const client_req_t *req,
 static void handle_prepare(struct rr_server *srv, client_req_t *req)
 {
 	txn_session_t *s = find(srv, req->session_id);
-	rr_server_group_t *g = s != NULL ? s->group : &srv->data;
+	rr_server_group_t *g =
+	    s != NULL ? s->group : rr_server_group_find_data(srv, RR_GROUP_DEFAULT_ID);
 	uint32_t rid = 0;
 
 	if (rr_net_prepare_decode(req->body, req->len, &rid) != RR_OK) {
 		reply_error(srv, req, rr_srvcl_request_id(req->body, req->len), RR_NET_ERR_BAD_REQUEST);
+		return;
+	}
+
+	if (s == NULL && g == NULL) {
+		rr_srvcl_redirect_elsewhere(srv, RR_GROUP_DEFAULT_ID, rid, req->reply);
+		rr_srvcl_complete(srv, req);
 		return;
 	}
 
@@ -460,7 +472,7 @@ static void handle_prepare(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	if (s->aborted) {
+	if (s->aborted || g == NULL) {
 		drop_session(srv, s);
 		reply_error(srv, req, rid, RR_NET_ERR_TXN_ABORTED);
 		return;
@@ -559,11 +571,18 @@ static void publish_in_txn(struct rr_server *srv, client_req_t *req, const rr_ne
                            rr_net_publish_iter_t *it)
 {
 	txn_session_t *s = find(srv, req->session_id);
-	rr_server_group_t *group = s != NULL ? s->group : &srv->data;
+	rr_server_group_t *group =
+	    s != NULL ? s->group : rr_server_group_find_data(srv, RR_GROUP_DEFAULT_ID);
 	uint8_t statuses[RR_NET_PUBLISH_COUNT_MAX];
 	uint16_t code = 0;
 	rr_ext_verdict_t verdict;
 	bool rejected = false;
+
+	if (s == NULL && group == NULL) {
+		rr_srvcl_redirect_elsewhere(srv, RR_GROUP_DEFAULT_ID, head->request_id, req->reply);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
 
 	if (group != NULL && !rr_consensus_is_leader(group->consensus)) {
 		rr_srvcl_redirect_group(group, head->request_id, req->reply);
@@ -576,7 +595,7 @@ static void publish_in_txn(struct rr_server *srv, client_req_t *req, const rr_ne
 		return;
 	}
 
-	if (s->aborted) {
+	if (s->aborted || group == NULL) {
 		reply_error(srv, req, head->request_id, RR_NET_ERR_TXN_ABORTED);
 		return;
 	}
@@ -657,7 +676,7 @@ static void publish_in_txn(struct rr_server *srv, client_req_t *req, const rr_ne
 static void publish_alone(struct rr_server *srv, client_req_t *req, const rr_net_publish_t *head,
                           rr_net_publish_iter_t *it)
 {
-	rr_server_group_t *g = &srv->data;
+	rr_server_group_t *g = NULL;
 	rr_net_publish_msg_t m;
 	uint32_t topic_id = 0;
 	uint32_t elsewhere = 0;
@@ -677,6 +696,9 @@ static void publish_alone(struct rr_server *srv, client_req_t *req, const rr_net
 	if (code == 0) {
 		access = rr_srvcl_topic_route(srv, req->principal, m.topic, RR_ACL_PUBLISH, &topic_id, &g,
 		                              &elsewhere);
+	} else {
+		g = rr_server_group_find_data(srv, RR_GROUP_DEFAULT_ID);
+		elsewhere = g == NULL ? RR_GROUP_DEFAULT_ID : 0;
 	}
 
 	if (elsewhere != 0) {
@@ -685,7 +707,7 @@ static void publish_alone(struct rr_server *srv, client_req_t *req, const rr_net
 		return;
 	}
 
-	if (!rr_consensus_is_leader(g->consensus)) {
+	if (g != NULL && !rr_consensus_is_leader(g->consensus)) {
 		rr_srvcl_redirect_group(g, head->request_id, req->reply);
 		rr_srvcl_complete(srv, req);
 		return;
@@ -696,7 +718,11 @@ static void publish_alone(struct rr_server *srv, client_req_t *req, const rr_net
 	}
 
 	if (code == 0) {
-		code = access != 0 ? access : check_message(g, &m, topic_id);
+		code = access;
+	}
+
+	if (code == 0) {
+		code = g != NULL ? check_message(g, &m, topic_id) : RR_NET_ERR_INTERNAL;
 	}
 
 	if (code == 0 && rr_srvhook_validate(srv, req, &m, false, topic_id, &verdict, &tag)) {

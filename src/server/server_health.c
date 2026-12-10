@@ -157,7 +157,7 @@ static void prune(struct rr_server *srv, const rr_consensus_member_t *members, s
 	rr_mutex_unlock(&srv->extl_mu);
 }
 
-/* The data groups open here, and the ones this node leads in ascending id order. */
+/* The data groups open here, and the ones this node leads: srv->groups is in id order. */
 static void fill_groups(struct rr_server *srv, rr_net_node_health_t *m, rr_net_node_led_t *led)
 {
 	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
@@ -168,15 +168,8 @@ static void fill_groups(struct rr_server *srv, rr_net_node_health_t *m, rr_net_n
 			continue;
 		}
 
-		rr_net_node_led_t e = {.term = rr_consensus_term(g->consensus), .group_id = g->id};
-		size_t j = m->led_count;
-
-		while (j > 0 && led[j - 1].group_id > e.group_id) {
-			led[j] = led[j - 1];
-			j--;
-		}
-
-		led[j] = e;
+		led[m->led_count].term = rr_consensus_term(g->consensus);
+		led[m->led_count].group_id = g->id;
 		m->led_count++;
 	}
 }

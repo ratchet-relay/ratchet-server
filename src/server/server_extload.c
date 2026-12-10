@@ -111,7 +111,8 @@ int rr_srvext_reload(struct rr_server *srv, const rr_config_t *cand)
 
 void rr_srvext_role_tick(struct rr_server *srv)
 {
-	bool lead = rr_consensus_is_leader(srv->data.consensus) != 0;
+	const rr_server_group_t *def = rr_server_group_find_data_const(srv, RR_GROUP_DEFAULT_ID);
+	bool lead = def != NULL && rr_consensus_is_leader(def->consensus) != 0;
 
 	if (lead != srv->hooks_leader) {
 		srv->hooks_leader = lead;

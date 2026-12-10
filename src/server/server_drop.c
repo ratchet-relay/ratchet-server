@@ -279,7 +279,10 @@ rr_status_t rr_server_topic_drop_impact(rr_server_t *srv, const char *name,
 
 	rr_server_group_t *g = rr_srvtopic_group_named(srv, name, &id);
 
-	if (!rr_consensus_is_leader((g != NULL ? g : &srv->data)->consensus) &&
+	const rr_server_group_t *own =
+	    g != NULL ? g : rr_server_group_find_data_const(srv, RR_GROUP_DEFAULT_ID);
+
+	if ((own == NULL || !rr_consensus_is_leader(own->consensus)) &&
 	    !rr_consensus_is_leader(srv->cluster.consensus)) {
 		return RR_ERR_DENIED;
 	}

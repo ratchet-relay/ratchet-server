@@ -220,8 +220,7 @@ void rr_srvextcmd_blob(struct rr_server *srv, client_req_t *req);
 /* Client thread. Queue the request and block until the Raft thread has answered it. */
 void rr_srvcl_submit(struct rr_server *srv, client_req_t *req, uint32_t rid);
 
-/* Point the client at the leader, or tell it that no leader is known. */
-void rr_srvcl_redirect(struct rr_server *srv, uint32_t request_id, rr_net_client_reply_t *reply);
+/* Point the client at the leader of the group, or tell it that no leader is known. */
 void rr_srvcl_redirect_group(rr_server_group_t *g, uint32_t request_id,
                              rr_net_client_reply_t *reply);
 
@@ -233,7 +232,8 @@ void rr_srvcl_redirect_group(rr_server_group_t *g, uint32_t request_id,
 bool rr_srvcl_consumer_redirect(rr_server_group_t *g, uint32_t request_id,
                                 rr_net_client_reply_t *reply);
 
-/* Map a status of the server to an error frame. RR_ERR_DENIED becomes a redirect. */
+/* Map a status to an error frame. RR_ERR_DENIED becomes a redirect to the cluster group's leader.
+ */
 void rr_srvcl_reply_status(struct rr_server *srv, rr_status_t st, uint32_t request_id,
                            rr_net_client_reply_t *reply);
 
@@ -249,27 +249,34 @@ void rr_srvtxn_reply_error(struct rr_server *srv, client_req_t *req, uint32_t re
  * is 0 when no data group has a topic with this name. Rules match by name, so the answer is BUSY
  * while the cluster group and the group of the topic have different topics under it. *group is the
  * group of the topic. It is the default group when the topic is unknown or the principal may not
- * use it, so a redirect does not show which topics exist.
+ * use it, so a redirect does not show which topics exist. *group is NULL when that group is not
+ * open on this node: the answer is then BUSY, or DENIED without the right.
  */
 uint16_t rr_srvcl_topic_access(struct rr_server *srv, const char *principal, const char *topic,
                                uint8_t action, uint32_t *topic_id, rr_server_group_t **group);
 
 /*
- * rr_srvcl_topic_access, and *elsewhere is the group of a topic that this node does not run: the
- * cluster table has it and the group's row does not list this node. The answer is BUSY then, or
- * DENIED without the right. 0 for any other topic.
+ * rr_srvcl_topic_access, and *elsewhere is the group to send the client to when *group is NULL
+ * and the principal has the right: a group that does not list this node, or one that lists it and
+ * is not open here. 0 for any other topic.
  */
 uint16_t rr_srvcl_topic_route(struct rr_server *srv, const char *principal, const char *topic,
                               uint8_t action, uint32_t *topic_id, rr_server_group_t **group,
                               uint32_t *elsewhere);
 
-/* Raft thread: REDIRECT to the leader of a group not run here, from the health reports. */
+/*
+ * Raft thread, for a group that is not open here. One that does not list this node: REDIRECT to
+ * its leader from the health reports, else NO_LEADER. One that lists it: REDIRECT to that leader,
+ * else to another member with a fresh report that is not unhealthy, else BUSY.
+ */
 void rr_srvcl_redirect_elsewhere(struct rr_server *srv, uint32_t group_id, uint32_t request_id,
                                  rr_net_client_reply_t *reply);
 
 /*
- * Raft thread: REDIRECT a reader of a group not run here to a member with a fresh report that is
- * not unhealthy, round robin over such members; with none, as rr_srvcl_redirect_elsewhere.
+ * Raft thread, for a reader of a group that is not open here. One that does not list this node:
+ * REDIRECT to a member with a fresh report that is not unhealthy, round robin over such members;
+ * with none, as rr_srvcl_redirect_elsewhere. One that lists it: such a member other than this node
+ * and the leader, else the leader, else BUSY.
  */
 void rr_srvcl_redirect_member(struct rr_server *srv, uint32_t group_id, uint32_t request_id,
                               rr_net_client_reply_t *reply);

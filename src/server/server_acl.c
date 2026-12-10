@@ -246,10 +246,11 @@ uint16_t rr_srvcl_topic_route(struct rr_server *srv, const char *principal, cons
 	rr_server_group_t *g = NULL;
 	uint32_t group_id = 0;
 	uint32_t id = 0;
+	uint64_t changed = 0;
 	bool same = false;
 
 	*topic_id = 0;
-	*group = &srv->data;
+	*group = NULL;
 	*elsewhere = 0;
 
 	if (rr_apply_find_topic_name(cl, topic, &id) == RR_OK) {
@@ -263,17 +264,24 @@ uint16_t rr_srvcl_topic_route(struct rr_server *srv, const char *principal, cons
 	}
 
 	bool allowed = rr_server_authorize(srv, principal, topic, action) != 0;
+	uint32_t away = 0;
 
-	if (allowed && g != NULL) {
-		*group = g;
+	if (!same && g == NULL && rr_srvmember_place(srv, group_id, &changed) != NULL) {
+		away = group_id;
+	} else {
+		*group = allowed && g != NULL ? g : rr_server_group_find_data(srv, RR_GROUP_DEFAULT_ID);
+		away = *group == NULL ? RR_GROUP_DEFAULT_ID : 0;
 	}
 
-	if (!same && g == NULL && rr_srvmember_elsewhere(srv, group_id)) {
+	if (away != 0) {
+		*group = NULL;
+
 		if (!allowed) {
 			return RR_NET_ERR_DENIED;
 		}
 
-		*elsewhere = group_id;
+		*elsewhere = away;
+		return RR_NET_ERR_BUSY;
 	}
 
 	if (!same) {

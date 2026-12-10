@@ -29,9 +29,6 @@
 #include "ratchet/txn/standby.h"
 #include "server_deliver_internal.h"
 
-/* The default data group. Every file header and log record carries the id of its group. */
-#define RR_SERVER_GROUP_ID RR_GROUP_DEFAULT_ID
-
 /* The cluster group holds membership and cluster-wide settings, no topics. */
 #define RR_SERVER_CLUSTER_GROUP_ID 0u
 
@@ -232,8 +229,7 @@ struct rr_server {
 	rr_config_t cfg;
 	uint8_t kek[RR_KEY_BYTES];
 	bool has_kek;
-	rr_server_group_t data;    /* the default data group */
-	rr_server_group_t *groups; /* every data group, the default one first. Raft thread */
+	rr_server_group_t *groups; /* the open data groups in id order, or NULL. Raft thread */
 	rr_server_group_t cluster; /* the cluster group. Raft thread */
 	/* Cluster log indexes of the last topic changes proposed here, 0 for none. */
 	uint64_t topic_create_index;
@@ -356,7 +352,7 @@ struct rr_server {
 /* Set the id and the folders of a zeroed data group. Opens nothing. */
 void rr_server_group_init(struct rr_server *srv, rr_server_group_t *g, uint32_t id);
 
-/* Add a data group to the end of srv->groups. It stays at its address until it is closed. */
+/* Add a data group to srv->groups, in id order. It stays at its address until it is closed. */
 void rr_server_group_link(struct rr_server *srv, rr_server_group_t *g);
 
 /*
@@ -409,7 +405,7 @@ bool rr_srvheld_lost(const struct rr_server *srv, uint32_t id);
 /* Durable when this returns RR_OK. A mark that is not there is RR_OK. */
 rr_status_t rr_srvheld_remove(const struct rr_server *srv, uint32_t id);
 
-/* Free the groups that rr_server_group_open_all made. Call when everything in them is closed. */
+/* Free every data group. Call when everything in them is closed. */
 void rr_server_group_free_all(struct rr_server *srv);
 
 /*

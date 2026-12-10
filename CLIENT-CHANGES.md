@@ -36,6 +36,36 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-10 · (this commit) · Server behavior: a group that is not open on the node asked
+
+- The case: the group of the topic lists the node that the client asked, and the node does not
+  have the group open. It has not opened it yet, the open failed, or its copy is lost.
+- Before: `PUBLISH`, `BEGIN`, `SUBSCRIBE` and `SAMPLE` were handled as requests for the default
+  group. A node that did not lead the default group answered `REDIRECT` to the default group's
+  leader, which is the wrong group; the default group's leader answered `BUSY`. A dry run of
+  `TOPIC_DROP` or `TOPIC_ALTER` got `BUSY`.
+- Now, for `PUBLISH`, `BEGIN` and the two dry runs: `REDIRECT` to the leader of the topic's own
+  group when a health report names one. With none, `REDIRECT` to another member of the group that
+  has a fresh report and is not unhealthy; that member is not the leader, so expect a second
+  `REDIRECT` from it.
+- Now, for `SUBSCRIBE` and `SAMPLE`: `REDIRECT` to such a member that does not lead the group.
+  With none, to the leader, when its report is fresh and not unhealthy.
+- With no node to name, the answer is `BUSY`, never `NO_LEADER`. The state can last until an
+  admin repairs the node, so do not wait on this node: try another node, or report the error.
+- The same holds when the default group itself is not open on the node. This covers a name in no
+  topic table, a `PREPARE` and a `PUBLISH` inside a transaction with no open transaction: they
+  need the default group and get the answers above, where a node that does not lead it answered
+  `REDIRECT` to its leader before. Without the right on the topic the answer is `DENIED`.
+- Not changed: a group that does not list the node still answers `REDIRECT` to its leader, or
+  `NO_LEADER` when no report names one. A request that waits in a group while it closes still
+  gets `BUSY`.
+- Not covered yet: a node that lost its copy of the default group still answers as the
+  2026-12-08 entry d7a5f67 says. A later change gives it the answers above.
+- No wire change for clients.
+- Impact: Required. Follow a `REDIRECT` to a node that is not the leader, and a second one after
+  it. Treat `BUSY` on `PUBLISH`, `BEGIN`, `SUBSCRIBE` and `SAMPLE` as "try another node or try
+  later", not as a failure of the request.
+
 ### 2026-12-08 · 5b1ae23 · Server behavior: a node that lost its cluster group
 
 - A node that lost the saved state of the cluster group and kept its held mark took a member

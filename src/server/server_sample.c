@@ -36,7 +36,7 @@ void rr_srvsample_check(struct rr_server *srv, client_req_t *req)
 
 	uint16_t code = rr_srvcl_topic_route(srv, req->principal, m.name, RR_ACL_CONSUME, &topic_id,
 	                                     &grp, &elsewhere);
-	rr_apply_t *a = grp->replay.apply;
+	rr_apply_t *a = grp != NULL ? grp->replay.apply : NULL;
 
 	if (elsewhere != 0) {
 		rr_srvcl_redirect_member(srv, elsewhere, m.request_id, req->reply);

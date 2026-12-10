@@ -5881,6 +5881,8 @@ static int test_lost_cluster_no_mark(void)
  * applies the entry that made the group again. The other voters go on without it. Dropped, wiped
  * and added again, it is a member that votes and can lead.
  */
+static int lost_copy_redirects(int l, int y);
+
 static int test_lost_group_vote(void)
 {
 	static rr_server_test_group_t t;
@@ -5962,6 +5964,7 @@ static int test_lost_group_vote(void)
 
 	CHECK(commit_except(y, 2, bills, 2, l, &at) == 0);
 	CHECK(refused(l));
+	CHECK(lost_copy_redirects(l, y) == 0);
 
 	/* The repair. */
 	CHECK(readd_node(l, 1, bills) == 0);
@@ -6507,6 +6510,9 @@ static int inject_no_led(int k, int32_t from)
 	return 0;
 }
 
+static int redirect_target(const ask_t *a, uint32_t rid, uint64_t *term);
+static int inject_state(int from, uint8_t state, uint64_t term);
+
 /* The topic "bills" in group 2, listed as the three founders, and node 4 in the cluster only. */
 static int elsewhere_setup(uint64_t *at)
 {
@@ -6531,7 +6537,8 @@ static int elsewhere_setup(uint64_t *at)
 /*
  * Node 4 is a cluster member that group 2 does not list. A write sent to it goes to the group's
  * leader named by the health reports, NO_LEADER when no report names one, DENIED without the
- * right. Once the row lists node 4, the group answers BUSY until node 4 opens it.
+ * right. Once the row lists node 4 and until node 4 opens the group, a write goes to that leader,
+ * with none to another member that is not unhealthy, and with none of those it gets BUSY.
  */
 static int test_group_elsewhere(void)
 {
@@ -6592,15 +6599,102 @@ static int test_group_elsewhere(void)
 		rr_server_test_health_period(srv[i], 0);
 	}
 
-	/* Listed, but not open yet: BUSY. */
+	/* Listed, but not open yet: the leader that the reports name. */
 	rr_server_test_hold_group(srv[3], 2);
 	CHECK(set_group2(at, "1234", "VVV-", &at) == 0);
-	CHECK(ask_begin(&a, 8, "bills") == 0 && ask(3, "admin", &a) == 0);
-	CHECK(error_of(&a, 8) == RR_NET_ERR_BUSY);
+
+	for (uint64_t end = now_ms() + rrt_ms(30000);; tick_for(20)) {
+		CHECK(now_ms() < end);
+		CHECK(ask_begin(&a, 8, "bills") == 0 && ask(3, "admin", &a) == 0);
+
+		if (g2_reported(&g2, &term) == 0 && redirected_to(&a, 8, g2, term)) {
+			break;
+		}
+	}
+
+	CHECK(rr_server_test_group(srv[3], 2, &t) == RR_ERR_NOT_FOUND);
 	CHECK(ask_publish(&a, 9, "bills", 9) == 0 && ask(3, "admin", &a) == 0);
-	CHECK(error_of(&a, 9) == RR_NET_ERR_BUSY);
+	CHECK(redirected_to(&a, 9, g2, term));
+	CHECK(ask_begin(&a, 10, "bills") == 0 && ask(3, "user", &a) == 0);
+	CHECK(error_of(&a, 10) == RR_NET_ERR_DENIED);
+
+	for (int i = 0; i < SLOTS; i++) {
+		rr_server_test_health_period(srv[i], 3600ull * 1000000ull);
+	}
+
+	/* No report names a leader: the other members in turn, never node 4 itself. */
+	int seen[NODES] = {0};
+	uint32_t rid = 20;
+
+	CHECK(inject_no_led(3, node_id_of(g2)) == 0);
+
+	for (int k = 0; k < 6; k++, rid++) {
+		uint64_t got = 0;
+
+		CHECK(ask_publish(&a, rid, "bills", 9) == 0 && ask(3, "admin", &a) == 0);
+
+		int to = redirect_target(&a, rid, &got);
+
+		CHECK(to >= 0 && got == 0);
+		seen[to]++;
+	}
+
+	CHECK(seen[0] > 0 && seen[1] > 0 && seen[2] > 0);
+
+	/* A member that is unhealthy is not named. With no other member: BUSY. */
+	int sick = (g2 + 1) % NODES;
+
+	CHECK(inject_state(sick, RR_NET_HEALTH_STATE_UNHEALTHY, 0) == 0);
+
+	for (int k = 0; k < 6; k++, rid++) {
+		uint64_t got = 0;
+
+		CHECK(ask_begin(&a, rid, "bills") == 0 && ask(3, "admin", &a) == 0);
+
+		int to = redirect_target(&a, rid, &got);
+
+		CHECK(to >= 0 && to != sick);
+	}
+
+	for (int i = 0; i < NODES; i++) {
+		CHECK(inject_state(i, RR_NET_HEALTH_STATE_UNHEALTHY, 0) == 0);
+	}
+
+	CHECK(ask_begin(&a, rid, "bills") == 0 && ask(3, "admin", &a) == 0);
+	CHECK(error_of(&a, rid++) == RR_NET_ERR_BUSY);
+	CHECK(ask_publish(&a, rid, "bills", 9) == 0 && ask(3, "admin", &a) == 0);
+	CHECK(error_of(&a, rid++) == RR_NET_ERR_BUSY);
+
+	for (int i = 0; i < SLOTS; i++) {
+		rr_server_test_health_period(srv[i], 0);
+	}
+
 	rr_server_test_hold_group(srv[3], 0);
 	CHECK(wait_group2_members(NODES + 1, JOINER_LEARNER) == 0);
+	return 0;
+}
+
+/* Node l lost its copy of group 2, which y leads: a write for the group is sent on to y. */
+static int lost_copy_redirects(int l, int y)
+{
+	static ask_t a;
+	rr_net_redirect_t r = {0};
+
+	CHECK(allow_admin("bills") == 0 && wait_allowed("bills") == 0);
+
+	for (uint64_t end = now_ms() + rrt_ms(30000); r.port != ports[y]; tick_for(20)) {
+		CHECK(now_ms() < end);
+		CHECK(ask_publish(&a, 1, "bills", 9) == 0 && ask(l, "admin", &a) == 0);
+
+		if (a.reply_type != RR_NET_FRAME_REDIRECT ||
+		    rr_net_redirect_decode(a.reply, a.reply_len, &r) != RR_OK) {
+			r.port = 0;
+		}
+	}
+
+	CHECK(ask_begin(&a, 2, "bills") == 0 && ask(l, "admin", &a) == 0);
+	CHECK(a.reply_type == RR_NET_FRAME_REDIRECT);
+	CHECK(rr_net_redirect_decode(a.reply, a.reply_len, &r) == RR_OK && r.port == ports[y]);
 	return 0;
 }
 
@@ -6666,7 +6760,8 @@ static int inject_state(int from, uint8_t state, uint64_t term)
 /*
  * Subscriptions and samples sent to node 4 for group 2, which does not list it, go to a member with
  * a fresh report that is not unhealthy, in turn. With none, to the leader; with no leader either,
- * NO_LEADER.
+ * NO_LEADER. Once the row lists node 4 and until node 4 opens the group, they go to such a member
+ * that does not lead, with none to the leader, and with an unhealthy leader they get BUSY.
  */
 static int test_group_elsewhere_read(void)
 {
@@ -6747,6 +6842,77 @@ static int test_group_elsewhere_read(void)
 	CHECK(error_of(&a, rid++) == RR_NET_ERR_NO_LEADER);
 	CHECK(ask_sample(&a, rid, "bills") == 0 && ask(3, "admin", &a) == 0);
 	CHECK(error_of(&a, rid++) == RR_NET_ERR_NO_LEADER);
+
+	/* Listed, but not open yet. */
+	for (int i = 0; i < SLOTS; i++) {
+		rr_server_test_health_period(srv[i], 0);
+	}
+
+	rr_server_test_hold_group(srv[3], 2);
+	CHECK(set_group2(at, "1234", "VVV-", &at) == 0);
+
+	for (uint64_t end = now_ms() + rrt_ms(30000);; tick_for(20)) {
+		int n = 0;
+
+		CHECK(now_ms() < end);
+
+		for (int i = 0; i < NODES; i++) {
+			uint8_t state = 0;
+			uint32_t reasons = 0;
+
+			n += rr_server_node_health(srv[3], node_id_of(i), &state, &reasons) != 0 &&
+			     state == RR_NET_HEALTH_STATE_OK;
+		}
+
+		if (n == NODES && g2_reported(&g2, &term) == 0) {
+			break;
+		}
+	}
+
+	for (int i = 0; i < SLOTS; i++) {
+		rr_server_test_health_period(srv[i], 3600ull * 1000000ull);
+	}
+
+	memset(seen, 0, sizeof(seen));
+
+	for (int k = 0; k < 8; k++, rid++) {
+		CHECK((k % 2 == 0 ? ask_subscribe(&a, rid, "bills") : ask_sample(&a, rid, "bills")) == 0);
+		CHECK(ask(3, "admin", &a) == 0);
+
+		int to = redirect_target(&a, rid, &got);
+
+		CHECK(to >= 0 && got == term);
+		seen[to]++;
+	}
+
+	CHECK(seen[g2] == 0 && seen[(g2 + 1) % NODES] > 0 && seen[(g2 + 2) % NODES] > 0);
+	sick = (g2 + 1) % NODES;
+	CHECK(inject_state(sick, RR_NET_HEALTH_STATE_UNHEALTHY, 0) == 0);
+
+	for (int k = 0; k < 4; k++, rid++) {
+		CHECK(ask_subscribe(&a, rid, "bills") == 0 && ask(3, "admin", &a) == 0);
+		CHECK(redirect_target(&a, rid, &got) == (g2 + 2) % NODES);
+	}
+
+	/* No other member: the leader. */
+	CHECK(inject_state((g2 + 2) % NODES, RR_NET_HEALTH_STATE_UNHEALTHY, 0) == 0);
+	CHECK(ask_subscribe(&a, rid, "bills") == 0 && ask(3, "admin", &a) == 0);
+	CHECK(redirected_to(&a, rid++, g2, term));
+	CHECK(ask_sample(&a, rid, "bills") == 0 && ask(3, "admin", &a) == 0);
+	CHECK(redirected_to(&a, rid++, g2, term));
+
+	/* The leader is unhealthy too: BUSY. */
+	CHECK(inject_state(g2, RR_NET_HEALTH_STATE_UNHEALTHY, term) == 0);
+	CHECK(ask_subscribe(&a, rid, "bills") == 0 && ask(3, "admin", &a) == 0);
+	CHECK(error_of(&a, rid++) == RR_NET_ERR_BUSY);
+	CHECK(ask_sample(&a, rid, "bills") == 0 && ask(3, "admin", &a) == 0);
+	CHECK(error_of(&a, rid++) == RR_NET_ERR_BUSY);
+
+	for (int i = 0; i < SLOTS; i++) {
+		rr_server_test_health_period(srv[i], 0);
+	}
+
+	rr_server_test_hold_group(srv[3], 0);
 	return 0;
 }
 
@@ -7056,8 +7222,8 @@ static int ask_alter_dry(ask_t *a, uint32_t rid, const rr_net_topic_info_t *info
 
 /*
  * Dry runs of a drop and an alter are answered by the leader of the topic's group. Node 4, outside
- * group 2, and a follower of group 2 redirect them to that leader. A group listed on node 4 but not
- * open there yet answers BUSY.
+ * group 2, and a follower of group 2 redirect them to that leader. So does node 4 once the row
+ * lists it, until it opens the group.
  */
 static int test_group_elsewhere_dry(void)
 {
@@ -7116,11 +7282,254 @@ static int test_group_elsewhere_dry(void)
 
 	rr_server_test_hold_group(srv[3], 2);
 	CHECK(set_group2(at, "1234", "VVV-", &at) == 0);
-	CHECK(ask_drop_dry(&a, 87, "bills") == 0 && ask(3, "admin", &a) == 0);
-	CHECK(error_of(&a, 87) == RR_NET_ERR_BUSY);
+
+	for (uint64_t end = now_ms() + rrt_ms(30000);; tick_for(20)) {
+		CHECK(now_ms() < end);
+		CHECK(ask_drop_dry(&a, 87, "bills") == 0 && ask(3, "admin", &a) == 0);
+
+		if (g2_reported(&g2, &term) == 0 && redirected_to(&a, 87, g2, term)) {
+			break;
+		}
+	}
+
 	CHECK(ask_alter_dry(&a, 88, &info) == 0 && ask(3, "admin", &a) == 0);
-	CHECK(error_of(&a, 88) == RR_NET_ERR_BUSY);
+	CHECK(redirected_to(&a, 88, g2, term));
 	rr_server_test_hold_group(srv[3], 0);
+	return 0;
+}
+
+/* The term in which founder from leads the default group, in the report of it that node at keeps.
+ */
+static int default_reported(int at, int from, uint64_t *term)
+{
+	static rr_server_test_report_t r;
+
+	if (rr_server_test_peer_report(srv[at], node_id_of(from), &r) != RR_OK) {
+		return -1;
+	}
+
+	for (uint16_t i = 0; i < r.health.led_count; i++) {
+		if (r.led[i].group_id == RR_GROUP_DEFAULT_ID) {
+			*term = r.led[i].term;
+			return 0;
+		}
+	}
+
+	return -1;
+}
+
+/* Node at keeps a report of founder from in this state, leading the default group when term != 0.
+ */
+static int inject_default(int at, int from, uint8_t state, uint64_t term)
+{
+	rr_net_node_health_t m = {.state = state, .hosted = 1, .led_count = term != 0 ? 1 : 0};
+	rr_net_node_led_t led[1] = {{.group_id = RR_GROUP_DEFAULT_ID, .term = term}};
+	uint8_t body[RR_NET_NODE_HEALTH_MAX];
+	size_t len = 0;
+
+	if (state == RR_NET_HEALTH_STATE_UNHEALTHY) {
+		m.reasons = RR_NET_HEALTH_APPLY_STOPPED;
+	}
+
+	CHECK(rr_net_node_health_encode(&m, led, body, &len) == RR_OK);
+	CHECK(rr_server_test_health_frame(srv[at], 0, node_id_of(from), body, len) == RR_OK);
+	return 0;
+}
+
+/* One of the eight requests that need the default group when it is asked for the topic. */
+static int ask_kind(ask_t *a, int kind, uint32_t rid, const char *topic,
+                    const rr_net_topic_info_t *info)
+{
+	rr_net_publish_t in_txn = {rid, RR_NET_PUBLISH_IN_TXN, RR_NET_ACK_COMMIT, 1};
+	rr_net_topic_info_t named = *info;
+
+	snprintf(named.name, sizeof(named.name), "%s", topic);
+
+	switch (kind) {
+		case 0:
+			return ask_publish(a, rid, topic, 9);
+		case 1:
+			return ask_begin(a, rid, topic);
+		case 2:
+			CHECK(ask_publish(a, rid, topic, 9) == 0);
+			rr_net_publish_head_encode(&in_txn, a->body);
+			return 0;
+		case 3:
+			a->type = RR_NET_FRAME_PREPARE;
+			a->len = RR_NET_PREPARE_BYTES;
+			rr_net_prepare_encode(rid, a->body);
+			return 0;
+		case 4:
+			return ask_drop_dry(a, rid, topic);
+		case 5:
+			return ask_alter_dry(a, rid, &named);
+		case 6:
+			return ask_subscribe(a, rid, topic);
+		default:
+			return ask_sample(a, rid, topic);
+	}
+}
+
+#define KIND_WRITES 6 /* kinds 0 to 5 go to the leader, 6 and 7 are a reader's */
+#define KINDS 8
+
+/*
+ * A node that the default group lists and that does not have it open, as after a failed open. A
+ * request that needs the group, for a topic of it or for a name in no table, is sent to another
+ * member: a write to the leader that the reports name, a reader to the member that does not lead.
+ * With no member to name the answer is BUSY. Without the right it is DENIED. The other group of
+ * the node is served, and the default group opens again from its files.
+ */
+static int test_default_group_closed(void)
+{
+	static rr_server_test_group_t t;
+	static rr_net_topic_info_t info;
+	static ask_t a;
+	rr_server_topic_spec_t spec = {
+	    .name = "bills", .partition_count = 1, .group = "billing", .create_group = true};
+	const char *names[2] = {"orders", "nothing"};
+	uint64_t last = 0;
+	uint64_t term = 0;
+	uint64_t got = 0;
+	uint32_t bills = 0;
+	uint32_t rid = 1;
+	int leader = -1;
+	int g2 = -1;
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+	CHECK(create_topic("orders", &last) == 0 && wait_applied(last, 15000) == 0);
+	CHECK(new_topic(&spec, &bills, &last) == 0 && wait_group(1, NODES, &g2) == 0);
+	CHECK(allow_admin("orders") == 0 && wait_allowed("orders") == 0);
+	CHECK(allow_admin("bills") == 0 && wait_allowed("bills") == 0);
+	CHECK(allow_admin("nothing") == 0 && wait_allowed("nothing") == 0);
+	CHECK(rrt_issue(pki_ca, "spiffe://rr.test/user", ROOT "/user.crt", ROOT "/user.key") == 0);
+	CHECK(wait_leader(&leader) == 0 && list_at(leader, 0, &info) == 0);
+	CHECK(strcmp(info.name, "orders") == 0);
+
+	int x = (leader + 1) % NODES;
+	int other = (leader + 2) % NODES;
+
+	rr_server_test_hold_group(srv[x], RR_GROUP_DEFAULT_ID);
+	rr_server_test_close_group(srv[x], RR_GROUP_DEFAULT_ID);
+
+	for (uint64_t end = now_ms() + rrt_ms(30000);; tick_for(20)) {
+		uint8_t state = 0;
+		uint32_t reasons = 0;
+
+		CHECK(now_ms() < end);
+
+		if (rr_server_test_group(srv[x], RR_GROUP_DEFAULT_ID, &t) == RR_ERR_NOT_FOUND &&
+		    rr_server_test_group(srv[leader], RR_GROUP_DEFAULT_ID, &t) == RR_OK && t.leader &&
+		    default_reported(x, leader, &term) == 0 && term == t.term &&
+		    rr_server_node_health(srv[x], node_id_of(other), &state, &reasons) != 0) {
+			break;
+		}
+	}
+
+	for (int i = 0; i < NODES; i++) {
+		rr_server_test_health_period(srv[i], 3600ull * 1000000ull);
+	}
+
+	CHECK(rr_server_is_leader(srv[x], RR_GROUP_DEFAULT_ID) == 0);
+	CHECK(rr_server_test_group(srv[x], 2, &t) == RR_OK);
+
+	/* A topic of the group and a name in no table get the same answer. */
+	for (int n = 0; n < 2; n++) {
+		for (int kind = 0; kind < KINDS; kind++, rid++) {
+			CHECK(ask_kind(&a, kind, rid, names[n], &info) == 0 && ask(x, "admin", &a) == 0);
+			CHECK(redirected_to(&a, rid, kind < KIND_WRITES ? leader : other, term));
+		}
+	}
+
+	/* A publish that is refused as malformed on the leader is sent there too. */
+	rr_net_publish_t two = {rid, RR_NET_PUBLISH_ALONE, RR_NET_ACK_COMMIT, 2};
+
+	CHECK(ask_publish(&a, rid, "orders", 9) == 0);
+	rr_net_publish_head_encode(&two, a.body);
+	CHECK(ask(x, "admin", &a) == 0 && redirected_to(&a, rid++, leader, term));
+
+	/* A real drop or alter of a name in no table is the cluster leader's to refuse. */
+	rr_net_topic_drop_t dr = {.request_id = rid};
+	rr_net_topic_alter_t al = {.request_id = rid + 1u,
+	                           .mask = RR_NET_ALTER_MAX_MESSAGE,
+	                           .max_message_bytes = info.max_message_bytes + 1u};
+	bool leads = rr_server_is_leader(srv[x], 0) != 0;
+
+	snprintf(dr.name, sizeof(dr.name), "nothing");
+	snprintf(al.name, sizeof(al.name), "nothing");
+	a.type = RR_NET_FRAME_TOPIC_DROP;
+	CHECK(rr_net_topic_drop_encode(&dr, a.body, &a.len) == RR_OK && ask(x, "admin", &a) == 0);
+	CHECK(leads ? error_of(&a, rid) == RR_NET_ERR_UNKNOWN_TOPIC
+	            : a.reply_type == RR_NET_FRAME_REDIRECT);
+	a.type = RR_NET_FRAME_TOPIC_ALTER;
+	CHECK(rr_net_topic_alter_encode(&al, a.body, &a.len) == RR_OK && ask(x, "admin", &a) == 0);
+	CHECK(leads ? error_of(&a, rid + 1u) == RR_NET_ERR_UNKNOWN_TOPIC
+	            : a.reply_type == RR_NET_FRAME_REDIRECT);
+	rid += 2;
+
+	/* Twice more for a reader: the turn never comes to this node or to the leader. */
+	for (int k = 0; k < 4; k++, rid++) {
+		CHECK(ask_kind(&a, 6 + k % 2, rid, "orders", &info) == 0 && ask(x, "admin", &a) == 0);
+		CHECK(redirected_to(&a, rid, other, term));
+	}
+
+	/* Without the right: DENIED, whether the topic exists or not. */
+	const int by_right[4] = {0, 1, 6, 7};
+
+	for (int n = 0; n < 2; n++) {
+		for (int k = 0; k < 4; k++, rid++) {
+			CHECK(ask_kind(&a, by_right[k], rid, names[n], &info) == 0);
+			CHECK(ask(x, "user", &a) == 0 && error_of(&a, rid) == RR_NET_ERR_DENIED);
+		}
+	}
+
+	/* The other group of the node is not touched. */
+	CHECK(ask_subscribe(&a, rid, "bills") == 0 && ask(x, "admin", &a) == 0);
+	CHECK(a.reply_type == RR_NET_FRAME_SUBSCRIBE_OK || redirect_target(&a, rid, &got) >= 0);
+	rid++;
+
+	/* The member that does not lead is unhealthy: a reader goes to the leader. */
+	CHECK(inject_default(x, other, RR_NET_HEALTH_STATE_UNHEALTHY, 0) == 0);
+
+	for (int kind = 0; kind < KINDS; kind++, rid++) {
+		CHECK(ask_kind(&a, kind, rid, "orders", &info) == 0 && ask(x, "admin", &a) == 0);
+		CHECK(redirected_to(&a, rid, leader, term));
+	}
+
+	/* No report names a leader: a write goes to the member that is left, the healthy one. */
+	CHECK(inject_default(x, leader, RR_NET_HEALTH_STATE_OK, 0) == 0);
+
+	for (int kind = 0; kind < KINDS; kind++, rid++) {
+		CHECK(ask_kind(&a, kind, rid, "orders", &info) == 0 && ask(x, "admin", &a) == 0);
+		CHECK(redirected_to(&a, rid, leader, 0));
+	}
+
+	/* No member to name: BUSY from every request. */
+	CHECK(inject_default(x, leader, RR_NET_HEALTH_STATE_UNHEALTHY, 0) == 0);
+
+	for (int n = 0; n < 2; n++) {
+		for (int kind = 0; kind < KINDS; kind++, rid++) {
+			CHECK(ask_kind(&a, kind, rid, names[n], &info) == 0 && ask(x, "admin", &a) == 0);
+			CHECK(error_of(&a, rid) == RR_NET_ERR_BUSY);
+		}
+	}
+
+	for (int i = 0; i < NODES; i++) {
+		rr_server_test_health_period(srv[i], 0);
+	}
+
+	/* The group opens again from its files and follows the leader. */
+	rr_server_test_hold_group(srv[x], 0);
+	CHECK(wait_leader(&leader) == 0 && commit_msg(leader, 1, 1, 1, &last) == 0);
+
+	for (uint64_t end = now_ms() + rrt_ms(30000);; tick_for(20)) {
+		CHECK(now_ms() < end);
+
+		if (rr_server_test_group(srv[x], RR_GROUP_DEFAULT_ID, &t) == RR_OK && t.applied >= last) {
+			break;
+		}
+	}
+
 	return 0;
 }
 
@@ -7929,6 +8338,7 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(subscribe_after_seek),
     RRT_HOOK_CASE(group_elsewhere_admin),
     RRT_HOOK_CASE(group_elsewhere_dry),
+    RRT_HOOK_CASE(default_group_closed),
     RRT_HOOK_CASE(led_order),
     RRT_HOOK_CASE(drop_data_leader),
     RRT_HOOK_CASE(group_unlist),
