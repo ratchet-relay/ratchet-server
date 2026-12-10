@@ -3,8 +3,6 @@
 #include "ratchet/core/log.h"
 #include "server_state_internal.h"
 
-static const rr_group_place_t ALL_NODES = {.flags = RR_GROUP_FLAG_ALL_NODES};
-
 static const rr_consensus_member_t *find(const rr_consensus_member_t *t, size_t n, int32_t id)
 {
 	for (size_t i = 0; i < n; i++) {
@@ -29,12 +27,7 @@ const rr_group_place_t *rr_srvmember_place(const struct rr_server *srv, uint32_t
 	const rr_meta_group_t *row = rr_apply_group_row(srv->cluster.replay.apply, group_id);
 
 	*changed_index = row != NULL ? row->changed_index : 0;
-
-	if (row != NULL) {
-		return &row->place;
-	}
-
-	return group_id == RR_GROUP_DEFAULT_ID ? &ALL_NODES : NULL;
+	return row != NULL ? &row->place : NULL;
 }
 
 bool rr_srvmember_listed(const struct rr_server *srv, uint32_t group_id, uint32_t node_id)

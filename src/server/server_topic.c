@@ -402,10 +402,10 @@ typedef struct create_ctx {
 	const char *new_group; /* "" for a group that exists */
 } create_ctx_t;
 
-/* A lower max_groups keeps the groups that exist. The default group is not in the table. */
+/* A lower max_groups keeps the groups that exist. */
 static bool group_room(const struct rr_server *srv)
 {
-	size_t groups = rr_apply_group_count(srv->cluster.replay.apply) + 1u;
+	size_t groups = rr_apply_group_count(srv->cluster.replay.apply);
 	rr_net_settings_t s;
 
 	rr_server_settings_get(srv, &s);

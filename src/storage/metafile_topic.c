@@ -177,7 +177,7 @@ rr_status_t rr_meta_set_acl(rr_meta_t *m, uint64_t version, const rr_acl_rule_t 
 rr_status_t rr_meta_set_groups(rr_meta_t *m, uint32_t hwm, const rr_meta_group_t *rows,
                                size_t count)
 {
-	uint32_t last = RR_GROUP_DEFAULT_ID;
+	uint32_t last = RR_GROUP_DEFAULT_ID - 1u;
 
 	if (count > RR_META_GROUPS_MAX || (count > 0 && rows == NULL)) {
 		return RR_ERR_INVALID;
@@ -186,6 +186,11 @@ rr_status_t rr_meta_set_groups(rr_meta_t *m, uint32_t hwm, const rr_meta_group_t
 	for (size_t i = 0; i < count; i++) {
 		if (rows[i].id <= last || memchr(rows[i].name, '\0', sizeof(rows[i].name)) == NULL ||
 		    !rr_topic_name_valid(rows[i].name) || !rr_group_place_valid(&rows[i].place)) {
+			return RR_ERR_INVALID;
+		}
+
+		if ((rows[i].id == RR_GROUP_DEFAULT_ID) !=
+		    (strcmp(rows[i].name, RR_GROUP_DEFAULT_NAME) == 0)) {
 			return RR_ERR_INVALID;
 		}
 

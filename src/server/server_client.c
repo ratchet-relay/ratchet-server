@@ -1070,7 +1070,7 @@ static const char *group_name(const rr_apply_t *cl, uint32_t group_id)
 {
 	const rr_meta_group_t *row = rr_apply_group_row(cl, group_id);
 
-	return group_id == RR_GROUP_DEFAULT_ID ? RR_GROUP_DEFAULT_NAME : row != NULL ? row->name : "";
+	return row != NULL ? row->name : "";
 }
 
 /* Raft thread. One topic of the applied state that the principal may see, in topic id order. */

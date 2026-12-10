@@ -119,11 +119,11 @@ typedef struct rr_meta_setting {
 	uint64_t value;
 } rr_meta_setting_t;
 
-/* Data groups besides the default one. A guess until the benchmark. */
+/* Data groups, the default one included. A guess until the benchmark. */
 #define RR_META_GROUPS_MAX 256u
 
 typedef struct rr_meta_group {
-	uint32_t id; /* above RR_GROUP_DEFAULT_ID */
+	uint32_t id; /* RR_GROUP_DEFAULT_ID or above */
 	char name[RR_TOPIC_NAME_MAX];
 	uint64_t changed_index; /* the cluster log index that last wrote the row */
 	rr_group_place_t place; /* rr_group_place_valid */
@@ -250,8 +250,8 @@ rr_status_t rr_meta_set_leases(rr_meta_t *m, const rr_meta_lease_t *rows, size_t
 
 /*
  * Replace the group table: copies the rows. RR_ERR_INVALID for more than RR_META_GROUPS_MAX rows,
- * ids that do not ascend from above RR_GROUP_DEFAULT_ID up to hwm, a bad name or a placement that
- * rr_group_place_valid refuses.
+ * ids that do not ascend from RR_GROUP_DEFAULT_ID up to hwm, a bad name, the default group's name
+ * on another id or another name on its id, or a placement that rr_group_place_valid refuses.
  */
 rr_status_t rr_meta_set_groups(rr_meta_t *m, uint32_t hwm, const rr_meta_group_t *rows,
                                size_t count);

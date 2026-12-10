@@ -2310,7 +2310,15 @@ static int test_groups(void)
 
 	CHECK(new_apply(&a, 1) == 0);
 	CHECK(rr_apply_group_next_id(a) == 2);
+	CHECK(rr_apply_group_find(a, "default", &id) == RR_ERR_NOT_FOUND);
+	CHECK(rr_apply_group_seed_default(a) == RR_OK && rr_apply_group_seed_default(a) == RR_OK);
+	CHECK(rr_apply_group_count(a) == 1 && rr_apply_group_next_id(a) == 2);
 	CHECK(rr_apply_group_find(a, "default", &id) == RR_OK && id == 1);
+
+	const rr_meta_group_t *row = rr_apply_group_row(a, 1);
+
+	CHECK(row != NULL && row == rr_apply_group_at(a, 0) && row->changed_index == 0);
+	CHECK(row->place.flags == RR_GROUP_FLAG_ALL_NODES && row->place.members.count == 0);
 
 	struct {
 		uint32_t group;
@@ -2338,7 +2346,8 @@ static int test_groups(void)
 		CHECK(rr_apply_topic_count(a) == topics);
 	}
 
-	CHECK(rr_apply_group_count(a) == 1 && rr_apply_group_next_id(a) == 3);
+	CHECK(rr_apply_group_count(a) == 2 && rr_apply_group_next_id(a) == 3);
+	CHECK(rr_apply_group_at(a, 0)->id == 1 && rr_apply_group_at(a, 1)->id == 2);
 	CHECK(rr_apply_group_find(a, "billing", &id) == RR_OK && id == 2);
 
 	/* Group 2 has t1 and t5, the default group has t6. The last drop of group 2 deletes it. */
@@ -2361,11 +2370,48 @@ static int test_groups(void)
 		CHECK(rr_apply_entry(a, &e) == RR_OK);
 	}
 
-	CHECK(rr_apply_topic_count(a) == 0 && rr_apply_group_count(a) == 0);
+	CHECK(rr_apply_topic_count(a) == 0 && rr_apply_group_count(a) == 1);
+	CHECK(rr_apply_group_row(a, 1) != NULL);
 	CHECK(rr_apply_group_deleted(a, 2) && rr_apply_group_next_id(a) == 3);
 	CHECK(!rr_apply_group_deleted(a, 0) && !rr_apply_group_deleted(a, 1));
 	CHECK(!rr_apply_group_deleted(a, 3));
 	CHECK(rr_apply_group_find(a, "billing", &id) == RR_ERR_NOT_FOUND);
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
+/* The default group's row goes in front of the rows that exist and a checkpoint keeps it. */
+static int test_default_group_row(void)
+{
+	rr_apply_t *a;
+	rr_apply_t *b;
+	rr_topic_def_t d = make_def(1, 1, "t");
+	rr_txlog_entry_t e = topic_entry(1, &d);
+	size_t len = 0;
+
+	CHECK(new_apply(&a, 1) == 0);
+	d.group_id = 2;
+	CHECK(rr_topic_create_encode(&d, "billing", pay, &len) == RR_OK);
+	e.payload_len = (uint32_t) len;
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_group_count(a) == 1);
+	CHECK(rr_apply_group_seed_default(a) == RR_OK);
+	CHECK(rr_apply_group_count(a) == 2 && rr_apply_group_next_id(a) == 3);
+	CHECK(rr_apply_group_at(a, 0)->id == 1 && rr_apply_group_at(a, 1)->id == 2);
+	CHECK(strcmp(rr_apply_group_at(a, 0)->name, "default") == 0);
+	CHECK(strcmp(rr_apply_group_at(a, 1)->name, "billing") == 0);
+
+	rr_meta_t m;
+
+	rr_meta_init(&m, GROUP);
+	CHECK(rr_apply_checkpoint(a, &m) == RR_OK);
+	CHECK(m.group_count == 2 && m.groups[0].id == 1 && m.group_id_hwm == 2);
+	CHECK(rr_apply_create(1, segment_buf, &b) == RR_OK);
+	CHECK(rr_apply_group_load(b, &m) == RR_OK && rr_apply_group_count(b) == 2);
+	CHECK(rr_apply_group_seed_default(b) == RR_OK && rr_apply_group_count(b) == 2);
+	CHECK(rr_apply_group_at(b, 0)->id == 1 && rr_apply_group_next_id(b) == 3);
+	rr_meta_free(&m);
+	rr_apply_destroy(b);
 	rr_apply_destroy(a);
 	clean();
 	return 0;
@@ -2701,11 +2747,11 @@ static int test_group_set(void)
 int main(void)
 {
 	if (test_members_follow_config() != 0 || test_founding_list() != 0 || test_group_set() != 0 ||
-	    test_groups() != 0 || test_ext_hook() != 0 || test_ext_failed() != 0 ||
-	    test_ext_restore() != 0 || test_ext() != 0 || test_ext_follow() != 0 ||
-	    test_ext_bad_payload() != 0 || test_ext_check() != 0 || test_ext_file() != 0 ||
-	    test_ext_file_edges() != 0 || test_alter() != 0 || test_attach() != 0 ||
-	    test_definitions_only() != 0 || test_alter_bad_payload() != 0 ||
+	    test_groups() != 0 || test_default_group_row() != 0 || test_ext_hook() != 0 ||
+	    test_ext_failed() != 0 || test_ext_restore() != 0 || test_ext() != 0 ||
+	    test_ext_follow() != 0 || test_ext_bad_payload() != 0 || test_ext_check() != 0 ||
+	    test_ext_file() != 0 || test_ext_file_edges() != 0 || test_alter() != 0 ||
+	    test_attach() != 0 || test_definitions_only() != 0 || test_alter_bad_payload() != 0 ||
 	    test_alter_segment_bytes() != 0 || test_create_and_commit() != 0 ||
 	    test_duplicates() != 0 || test_duplicate_ids() != 0 || test_window_follows_detach() != 0 ||
 	    test_id_mark() != 0 || test_checkpoint_keeps_config() != 0 ||

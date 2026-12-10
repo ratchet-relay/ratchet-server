@@ -48,6 +48,7 @@ typedef struct rr_replay_config {
 	size_t topic_count;
 	const rr_apply_topic_ops_t *topic_ops; /* NULL: no TOPIC_CREATE entries */
 	uint8_t *segment_buf;                  /* see rr_apply_create */
+	bool default_group_row;                /* the group table always has the default group's row */
 } rr_replay_config_t;
 
 typedef struct rr_replay_result {

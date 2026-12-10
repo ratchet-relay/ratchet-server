@@ -17,7 +17,7 @@ _Static_assert(RR_NET_ZONE_MAX == RR_ZONE_MAX, "one zone limit on the wire and i
 _Static_assert(RR_NET_TAGS_MAX == RR_TAGS_MAX, "one tag count limit on the wire and in rr.conf");
 _Static_assert(RR_NET_TAG_MAX == RR_TAG_MAX, "one tag limit on the wire and in rr.conf");
 
-/* The id and name of the group at index: the cluster group, the default group, then the table. */
+/* The id and name of the group at index: the cluster group, then the table in id order. */
 static bool group_at(const rr_apply_t *a, uint32_t index, uint32_t *id, const char **name)
 {
 	if (index == 0) {
@@ -26,13 +26,7 @@ static bool group_at(const rr_apply_t *a, uint32_t index, uint32_t *id, const ch
 		return true;
 	}
 
-	if (index == 1) {
-		*id = RR_GROUP_DEFAULT_ID;
-		*name = RR_GROUP_DEFAULT_NAME;
-		return true;
-	}
-
-	const rr_meta_group_t *g = rr_apply_group_at(a, index - 2u);
+	const rr_meta_group_t *g = rr_apply_group_at(a, index - 1u);
 
 	if (g == NULL) {
 		return false;
@@ -101,7 +95,7 @@ static void fill(struct rr_server *srv, const rr_net_group_list_t *m, rr_net_gro
 	const char *name = NULL;
 
 	r->request_id = m->request_id;
-	r->count = (uint32_t) rr_apply_group_count(a) + 2u;
+	r->count = (uint32_t) rr_apply_group_count(a) + 1u;
 	r->index = m->index;
 	r->cluster_applied = rr_consensus_applied_index(srv->cluster.consensus);
 

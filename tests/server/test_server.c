@@ -1765,11 +1765,15 @@ static int test_group_delete(void)
 	CHECK(run_topic(srv, index, id) == 0);
 	CHECK(group_gone(2) && rr_server_ext_health(srv) == RR_SERVER_EXT_OK);
 
-	/* The saved table must not name the group once its files are gone. */
+	/* The saved table must not name the group once its files are gone. The default group stays. */
 	CHECK(rr_meta_load(TXLOG "/0", 0, &m) == RR_OK);
-	CHECK(m.group_count == 0 && m.group_id_hwm == 2);
+	CHECK(m.group_count == 1 && m.groups[0].id == 1 && m.group_id_hwm == 2);
 	rr_meta_free(&m);
 	rr_server_destroy(srv);
+
+	/* Only the cluster group has the table: the clean stop saved the default group's state. */
+	CHECK(rr_meta_load(TXLOG "/1", 1, &m) == RR_OK && m.group_count == 0);
+	rr_meta_free(&m);
 
 	/* The name is free, the id is not. The extension hears of the drop. */
 	CHECK(rr_ext_load(&spec, 1, &none, &ext) == RR_OK && ext != NULL);

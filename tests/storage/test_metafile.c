@@ -908,7 +908,23 @@ static int test_groups(void)
 	rows[1].id = 2;
 	CHECK(rr_meta_set_groups(&m, 7, rows, 2) == RR_ERR_INVALID);
 	rows[1].id = 5;
+
+	/* The default group's row: id 1 and its name go together. The cluster group has no row. */
 	rows[0].id = 1;
+	CHECK(rr_meta_set_groups(&m, 7, rows, 2) == RR_ERR_INVALID);
+	snprintf(rows[0].name, sizeof(rows[0].name), "default");
+	CHECK(rr_meta_set_groups(&m, 7, rows, 2) == RR_OK);
+	CHECK(rr_meta_save(DIR, &m) == RR_OK);
+	CHECK(rr_meta_load(DIR, GROUP, &in) == RR_OK);
+	CHECK(in.group_count == 2 && in.groups[0].id == 1 && in.groups[1].id == 5);
+	CHECK(strcmp(in.groups[0].name, "default") == 0);
+	CHECK(in.groups[0].place.flags == RR_GROUP_FLAG_ALL_NODES);
+	rr_meta_free(&in);
+	rows[0].id = 2;
+	CHECK(rr_meta_set_groups(&m, 7, rows, 2) == RR_ERR_INVALID);
+	snprintf(rows[0].name, sizeof(rows[0].name), "billing");
+	CHECK(rr_meta_set_groups(&m, 7, rows, 2) == RR_OK);
+	rows[0].id = 0;
 	CHECK(rr_meta_set_groups(&m, 7, rows, 2) == RR_ERR_INVALID);
 	rr_meta_free(&m);
 	clean();
