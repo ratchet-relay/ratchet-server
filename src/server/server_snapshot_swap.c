@@ -120,9 +120,15 @@ rr_status_t rr_srvsnap_install(rr_server_group_t *g, const char *staging, uint64
 	return RR_OK;
 }
 
-rr_status_t rr_server_snapshot_install(rr_server_t *srv, const char *staging, uint64_t index,
-                                       uint64_t term, rr_consensus_member_t *members, size_t max,
-                                       size_t *count)
+rr_status_t rr_server_snapshot_install(rr_server_t *srv, uint32_t group_id, const char *staging,
+                                       uint64_t index, uint64_t term,
+                                       rr_consensus_member_t *members, size_t max, size_t *count)
 {
-	return rr_srvsnap_install(&srv->data, staging, index, term, members, max, count);
+	rr_server_group_t *g = rr_server_group_find_data(srv, group_id);
+
+	if (g == NULL) {
+		return RR_ERR_NOT_FOUND;
+	}
+
+	return rr_srvsnap_install(g, staging, index, term, members, max, count);
 }

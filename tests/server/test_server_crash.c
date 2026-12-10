@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include "ratchet/core/log.h"
+#include "ratchet/format/topic_payload.h"
 #include "ratchet/platform/clock.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/file.h"
@@ -132,7 +133,7 @@ static rr_status_t commit_one(rr_server_t *srv, uint32_t topic_id, uint64_t txn_
 	p.txn_seq = txn_seq;
 	p.msgs = &m;
 	p.msg_count = 1;
-	return rr_server_commit(srv, &p, index);
+	return rr_server_commit(srv, RR_GROUP_DEFAULT_ID, &p, index);
 }
 
 /* The child: recover, then commit with a window of open commits until the parent kills it. */
@@ -184,7 +185,7 @@ static void child_main(int fd, uint32_t round)
 			_exit(5);
 		}
 
-		uint64_t applied = rr_server_applied_index(srv);
+		uint64_t applied = rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID);
 		size_t done = 0;
 
 		while (done < open && window[done] <= applied) {
@@ -299,8 +300,8 @@ static int verify(uint64_t acked_commits, uint64_t acked_index, uint64_t *total_
 
 	make_config(&cfg);
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK && srv != NULL);
-	CHECK(rr_server_is_leader(srv));
-	CHECK(rr_server_applied_index(srv) >= acked_index);
+	CHECK(rr_server_is_leader(srv, RR_GROUP_DEFAULT_ID));
+	CHECK(rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID) >= acked_index);
 
 	if (acked_commits > 0) {
 		CHECK(rr_server_topic_find(srv, TOPIC_NAME, &topic_id) == RR_OK);

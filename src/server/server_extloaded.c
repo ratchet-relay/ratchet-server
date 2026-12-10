@@ -231,7 +231,8 @@ rr_status_t rr_srvextl_precheck(struct rr_server *srv, const char *const *names,
 {
 	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
 	int32_t nodes[RR_CONSENSUS_MEMBERS_MAX];
-	size_t total = rr_server_members(srv, members, RR_CONSENSUS_MEMBERS_MAX);
+	size_t total =
+	    rr_server_group_members(srv, RR_SERVER_CLUSTER_GROUP_ID, members, RR_CONSENSUS_MEMBERS_MAX);
 	rr_server_ext_gap_t gap = {0};
 
 	if (total > RR_CONSENSUS_MEMBERS_MAX) {

@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "ratchet/core/log.h"
+#include "ratchet/format/topic_payload.h"
 #include "ratchet/format/txn_payload.h"
 #include "ratchet/platform/clock.h"
 #include "ratchet/platform/dir.h"
@@ -77,7 +78,8 @@ static int tick_real(rr_server_t *srv, uint64_t ms)
 
 static bool saved(const rr_server_t *srv)
 {
-	return rr_server_checkpoint_index(srv) == rr_server_applied_index(srv);
+	return rr_server_checkpoint_index(srv, RR_GROUP_DEFAULT_ID) ==
+	       rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID);
 }
 
 /* Commit one entry and tick until it is applied: the applied index is then past the checkpoint. */
@@ -90,10 +92,10 @@ static int new_entry(rr_server_t *srv, uint64_t seq)
 
 	p.producer_id = 1;
 	p.txn_seq = seq;
-	CHECK(rr_server_commit(srv, &p, &index) == RR_OK);
+	CHECK(rr_server_commit(srv, RR_GROUP_DEFAULT_ID, &p, &index) == RR_OK);
 	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
 
-	while (rr_server_applied_index(srv) < index) {
+	while (rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID) < index) {
 		CHECK(rr_server_tick(srv) == RR_OK);
 		CHECK(rr_clock_monotonic_us(&now) == RR_OK && now - start < GUARD_MS * 1000u);
 	}

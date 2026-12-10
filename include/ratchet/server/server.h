@@ -70,21 +70,30 @@ int rr_server_reload_handles(const char *section, const char *name);
 void rr_server_destroy(rr_server_t *srv);
 
 /*
+ * group_id, outside the rr_server_test_ functions, names a data group that is open on this node.
+ * rr_server_is_leader, rr_server_term, rr_server_applied_index, rr_server_checkpoint_index,
+ * rr_server_log_floor, rr_server_snapshot_index and rr_server_group_members also take 0, the
+ * cluster group. For another id a function returns RR_ERR_NOT_FOUND, or 0 when it returns no
+ * status (rr_server_cursor_get gives generation 0 and value 0), and a void function does nothing.
+ */
+
+/*
  * Stamp the commit time, encode the payload and propose it as a COMMIT entry. On RR_OK the entry
  * has *index and is queued. It is applied after it is durable and committed (see rr_server_tick).
  * RR_ERR_DENIED when this node is not the leader. RR_ERR_NOMEM when the flusher queue is full.
  * payload->commit_ts_us is ignored.
  */
-rr_status_t rr_server_commit(rr_server_t *srv, const rr_txn_payload_t *payload, uint64_t *index);
+rr_status_t rr_server_commit(rr_server_t *srv, uint32_t group_id, const rr_txn_payload_t *payload,
+                             uint64_t *index);
 
 /*
  * Like rr_server_commit, for messages that are already encoded: msgs is msg_count messages, each a
  * topic id (4) and one record, as in the payload of a COMMIT entry (format/txn_payload.h). The
  * caller has checked them. RR_ERR_INVALID when the entry would pass the entry maximum.
  */
-rr_status_t rr_server_commit_encoded(rr_server_t *srv, uint64_t producer_id, uint64_t txn_seq,
-                                     uint32_t msg_count, const uint8_t *msgs, size_t msgs_len,
-                                     uint64_t *index);
+rr_status_t rr_server_commit_encoded(rr_server_t *srv, uint32_t group_id, uint64_t producer_id,
+                                     uint64_t txn_seq, uint32_t msg_count, const uint8_t *msgs,
+                                     size_t msgs_len, uint64_t *index);
 
 /*
  * Propose a PREPARE entry for messages that are already encoded, as for rr_server_commit_encoded.
@@ -92,17 +101,18 @@ rr_status_t rr_server_commit_encoded(rr_server_t *srv, uint64_t producer_id, uin
  * principal or an admin may decide the transaction. The transaction id is the log index in *index.
  * The messages are written when a decision entry commits the transaction.
  */
-rr_status_t rr_server_prepare_encoded(rr_server_t *srv, const char *principal, uint64_t producer_id,
-                                      uint64_t txn_seq, uint32_t msg_count, const uint8_t *msgs,
-                                      size_t msgs_len, uint64_t *index);
+rr_status_t rr_server_prepare_encoded(rr_server_t *srv, uint32_t group_id, const char *principal,
+                                      uint64_t producer_id, uint64_t txn_seq, uint32_t msg_count,
+                                      const uint8_t *msgs, size_t msgs_len, uint64_t *index);
 
 /*
  * Propose a COMMIT (commit true) or ABORT decision for the prepared transaction whose PREPARE entry
  * is at prepare_index. The caller has checked that it is prepared and who may decide it. A decision
  * for a transaction that is no longer prepared is a no-op when it applies.
  */
-rr_status_t rr_server_decide(rr_server_t *srv, bool commit, uint64_t prepare_index,
-                             uint64_t producer_id, uint64_t txn_seq, uint64_t *index);
+rr_status_t rr_server_decide(rr_server_t *srv, uint32_t group_id, bool commit,
+                             uint64_t prepare_index, uint64_t producer_id, uint64_t txn_seq,
+                             uint64_t *index);
 
 /* Run timers, commit and apply. After an error the node must stop. */
 rr_status_t rr_server_tick(rr_server_t *srv);
@@ -124,8 +134,9 @@ int rr_server_member_caught_up(const rr_server_t *srv, int32_t id);
  */
 bool rr_server_member_leads_group(rr_server_t *srv, int32_t id, uint32_t *group_id);
 
-/* The members of the group as of the applied index. Returns the count, at most max are copied. */
-size_t rr_server_members(const rr_server_t *srv, rr_consensus_member_t *out, size_t max);
+/* The members of a group as of its applied index. Returns the count, at most max are copied. */
+size_t rr_server_group_members(const rr_server_t *srv, uint32_t group_id,
+                               rr_consensus_member_t *out, size_t max);
 
 #ifdef RR_TEST_HOOKS
 /* Tests only: drop the consensus frames of one group, sent and received, on this node. */
@@ -226,9 +237,6 @@ void rr_server_test_clock_advance(uint64_t us);
 /* Tests only: the time the servers' timers read, in microseconds. Safe from any thread. */
 rr_status_t rr_server_test_clock_us(uint64_t *us);
 #endif
-
-/* The same for the data group, which follows the cluster group. For tests. */
-size_t rr_server_data_members(const rr_server_t *srv, rr_consensus_member_t *out, size_t max);
 
 /* Encryption of a new topic. The default is [topic_defaults] encryption. */
 #define RR_SERVER_TOPIC_ENC_DEFAULT 0
@@ -556,8 +564,8 @@ int rr_server_topic_visible(const rr_server_t *srv, const char *principal, const
  * generation is older than the one the node holds (a stale ack: nothing changes), RR_ERR_LIMIT when
  * the node holds the most cursors it may.
  */
-rr_status_t rr_server_cursor_ack(rr_server_t *srv, uint32_t topic_id, const char *name,
-                                 uint32_t generation, uint64_t value);
+rr_status_t rr_server_cursor_ack(rr_server_t *srv, uint32_t group_id, uint32_t topic_id,
+                                 const char *name, uint32_t generation, uint64_t value);
 
 /*
  * Move the cursor to value with a SET entry for generation expected_generation + 1. The leader
@@ -565,16 +573,17 @@ rr_status_t rr_server_cursor_ack(rr_server_t *srv, uint32_t topic_id, const char
  * generation is no longer expected_generation, and nothing tells the caller. RR_ERR_INVALID for a
  * bad name, RR_ERR_DENIED for a follower with no leader.
  */
-rr_status_t rr_server_cursor_seek(rr_server_t *srv, uint32_t topic_id, const char *name,
-                                  uint32_t expected_generation, uint64_t value);
+rr_status_t rr_server_cursor_seek(rr_server_t *srv, uint32_t group_id, uint32_t topic_id,
+                                  const char *name, uint32_t expected_generation, uint64_t value);
 
 /*
  * Read a cursor. With replicated_only the answer is the applied table, otherwise it is the more
  * advanced of the local and the replicated cursor, which is where delivery starts. A subscription
  * with no cursor has generation 0 and value 0.
  */
-void rr_server_cursor_get(const rr_server_t *srv, uint32_t topic_id, const char *name,
-                          int replicated_only, uint32_t *generation, uint64_t *value);
+void rr_server_cursor_get(const rr_server_t *srv, uint32_t group_id, uint32_t topic_id,
+                          const char *name, int replicated_only, uint32_t *generation,
+                          uint64_t *value);
 
 /*
  * The active role of a subscription. On the Raft thread, on any node.
@@ -587,46 +596,42 @@ void rr_server_cursor_get(const rr_server_t *srv, uint32_t topic_id, const char 
  * unknown topic, or a release of a request that is not there, RR_ERR_INVALID for a bad name or a
  * session of 0, RR_ERR_LIMIT when a list is full.
  */
-rr_status_t rr_server_lease_request(rr_server_t *srv, uint32_t topic_id, const char *name,
-                                    uint64_t session);
-rr_status_t rr_server_lease_release(rr_server_t *srv, uint32_t topic_id, const char *name,
-                                    uint64_t session);
+rr_status_t rr_server_lease_request(rr_server_t *srv, uint32_t group_id, uint32_t topic_id,
+                                    const char *name, uint64_t session);
+rr_status_t rr_server_lease_release(rr_server_t *srv, uint32_t group_id, uint32_t topic_id,
+                                    const char *name, uint64_t session);
 
 /* The owner in the applied table: returns 1 and fills node and session, or 0 for no owner. */
-int rr_server_lease_owner(const rr_server_t *srv, uint32_t topic_id, const char *name,
-                          uint32_t *node, uint64_t *session);
+int rr_server_lease_owner(const rr_server_t *srv, uint32_t group_id, uint32_t topic_id,
+                          const char *name, uint32_t *node, uint64_t *session);
 
 /* On a leader, the number of consumers that it holds in memory, owners included. 0 elsewhere. */
-size_t rr_server_lease_standbys(const rr_server_t *srv);
+size_t rr_server_lease_standbys(const rr_server_t *srv, uint32_t group_id);
 
 /* 1 while this node delivers for no subscription because of owner_timeout, else 0. */
-int rr_server_lease_fenced(const rr_server_t *srv);
+int rr_server_lease_fenced(const rr_server_t *srv, uint32_t group_id);
 
-int rr_server_is_leader(const rr_server_t *srv);
+int rr_server_is_leader(const rr_server_t *srv, uint32_t group_id);
 
 /*
  * True after a FOUND_COMMIT saved the member list: rr_server_run returns shortly after, and the
  * caller destroys the server and creates it again, which starts it as a member.
  */
 bool rr_server_founded(const rr_server_t *srv);
-uint64_t rr_server_term(const rr_server_t *srv);
-uint64_t rr_server_applied_index(const rr_server_t *srv);
-/* 1 when this node leads the cluster group. Also its term and applied index. */
-int rr_server_cluster_is_leader(const rr_server_t *srv);
-uint64_t rr_server_cluster_term(const rr_server_t *srv);
-uint64_t rr_server_cluster_applied_index(const rr_server_t *srv);
+uint64_t rr_server_term(const rr_server_t *srv, uint32_t group_id);
+uint64_t rr_server_applied_index(const rr_server_t *srv, uint32_t group_id);
 /* The applied index of the last saved checkpoint. Old log files below it may be deleted. */
-uint64_t rr_server_checkpoint_index(const rr_server_t *srv);
+uint64_t rr_server_checkpoint_index(const rr_server_t *srv, uint32_t group_id);
 
 /*
  * The first log index still on disk as consensus knows it, and the index of the checkpoint that a
  * snapshot would carry. Raft thread only.
  */
-uint64_t rr_server_log_floor(const rr_server_t *srv);
+uint64_t rr_server_log_floor(const rr_server_t *srv, uint32_t group_id);
 
 /* The id of this node: a hash of its address, or 1 for a node with no network. For tests. */
 int32_t rr_server_node_id(const rr_server_t *srv);
-uint64_t rr_server_snapshot_index(const rr_server_t *srv);
+uint64_t rr_server_snapshot_index(const rr_server_t *srv, uint32_t group_id);
 
 /*
  * Replace the state of this node by the verified staging folder of a snapshot at index and term
@@ -636,23 +641,23 @@ uint64_t rr_server_snapshot_index(const rr_server_t *srv);
  * the group of the checkpoint (at most max, *count of them). After an error other than
  * RR_ERR_INVALID the old state is gone and the node cannot run: stop it.
  */
-rr_status_t rr_server_snapshot_install(rr_server_t *srv, const char *staging, uint64_t index,
-                                       uint64_t term, rr_consensus_member_t *members, size_t max,
-                                       size_t *count);
+rr_status_t rr_server_snapshot_install(rr_server_t *srv, uint32_t group_id, const char *staging,
+                                       uint64_t index, uint64_t term,
+                                       rr_consensus_member_t *members, size_t max, size_t *count);
 
 /*
- * The consensus ops of a node that takes a snapshot (ctx is the server; the group ops wrap them).
- * Raft thread only. store: take one chunk of the stream. At offset 0 it opens the receiver, and
- * refuses with RR_ERR_CONFLICT when the node holds data (log it once per 30 s: wipe the node and
- * join again). Any error drops what was received. load: after the last chunk, check the stream
- * against its checkpoint, install it with rr_server_snapshot_install and return RR_ERR_IO when the
- * node changed and failed (it must stop); any other error changed nothing. clear: drop the
- * receiver.
+ * What the consensus ops of a group do on a node that takes a snapshot. Raft thread only. store:
+ * take one chunk of the stream. At offset 0 it opens the receiver, and refuses with RR_ERR_CONFLICT
+ * when the node holds data (log it once per 30 s: wipe the node and join again). Any error drops
+ * what was received. load: after the last chunk, check the stream against its checkpoint, install
+ * it with rr_server_snapshot_install and return RR_ERR_IO when the node changed and failed (it must
+ * stop); any other error changed nothing. clear: drop the receiver.
  */
-rr_status_t rr_server_snapshot_store(void *ctx, uint64_t index, uint64_t offset,
-                                     const uint8_t *data, size_t len, bool last);
-void rr_server_snapshot_clear(void *ctx);
-rr_status_t rr_server_snapshot_load(void *ctx, uint64_t index, uint64_t term,
-                                    rr_consensus_member_t *members, size_t max, size_t *count);
+rr_status_t rr_server_snapshot_store(rr_server_t *srv, uint32_t group_id, uint64_t index,
+                                     uint64_t offset, const uint8_t *data, size_t len, bool last);
+void rr_server_snapshot_clear(rr_server_t *srv, uint32_t group_id);
+rr_status_t rr_server_snapshot_load(rr_server_t *srv, uint32_t group_id, uint64_t index,
+                                    uint64_t term, rr_consensus_member_t *members, size_t max,
+                                    size_t *count);
 
 #endif

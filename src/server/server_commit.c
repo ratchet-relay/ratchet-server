@@ -20,9 +20,16 @@ static rr_status_t fill_payload(void *ctx, uint8_t *out, size_t len)
 	return rr_txn_payload_encode(f->payload, out, len, &written);
 }
 
-rr_status_t rr_server_commit(rr_server_t *srv, const rr_txn_payload_t *payload, uint64_t *index)
+rr_status_t rr_server_commit(rr_server_t *srv, uint32_t group_id, const rr_txn_payload_t *payload,
+                             uint64_t *index)
 {
-	if (!rr_consensus_is_leader(srv->data.consensus)) {
+	rr_server_group_t *g = rr_server_group_find_data(srv, group_id);
+
+	if (g == NULL) {
+		return RR_ERR_NOT_FOUND;
+	}
+
+	if (!rr_consensus_is_leader(g->consensus)) {
 		return RR_ERR_DENIED;
 	}
 
@@ -32,7 +39,7 @@ rr_status_t rr_server_commit(rr_server_t *srv, const rr_txn_payload_t *payload, 
 
 	rr_txn_payload_t p = *payload;
 	size_t size = 0;
-	rr_status_t st = rr_txn_stamp_next(&srv->data.stamp, &p.commit_ts_us);
+	rr_status_t st = rr_txn_stamp_next(&g->stamp, &p.commit_ts_us);
 
 	if (st == RR_OK) {
 		st = rr_txn_payload_size(&p, &size);
@@ -44,8 +51,7 @@ rr_status_t rr_server_commit(rr_server_t *srv, const rr_txn_payload_t *payload, 
 
 	fill_ctx_t fc = {.payload = &p};
 
-	return rr_consensus_propose(srv->data.consensus, RR_TXLOG_COMMIT, size, fill_payload, &fc,
-	                            index);
+	return rr_consensus_propose(g->consensus, RR_TXLOG_COMMIT, size, fill_payload, &fc, index);
 }
 
 typedef struct encoded_ctx {
@@ -213,25 +219,44 @@ rr_status_t rr_srvgroup_decide(rr_server_group_t *g, bool commit, uint64_t prepa
 	                            RR_TXN_DECISION_BYTES, fill_decision, &d, index);
 }
 
-rr_status_t rr_server_commit_encoded(rr_server_t *srv, uint64_t producer_id, uint64_t txn_seq,
-                                     uint32_t msg_count, const uint8_t *msgs, size_t msgs_len,
-                                     uint64_t *index)
+rr_status_t rr_server_commit_encoded(rr_server_t *srv, uint32_t group_id, uint64_t producer_id,
+                                     uint64_t txn_seq, uint32_t msg_count, const uint8_t *msgs,
+                                     size_t msgs_len, uint64_t *index)
 {
-	return rr_srvgroup_commit(&srv->data, producer_id, txn_seq, msg_count, msgs, msgs_len, index);
+	rr_server_group_t *g = rr_server_group_find_data(srv, group_id);
+
+	if (g == NULL) {
+		return RR_ERR_NOT_FOUND;
+	}
+
+	return rr_srvgroup_commit(g, producer_id, txn_seq, msg_count, msgs, msgs_len, index);
 }
 
-rr_status_t rr_server_prepare_encoded(rr_server_t *srv, const char *principal, uint64_t producer_id,
-                                      uint64_t txn_seq, uint32_t msg_count, const uint8_t *msgs,
-                                      size_t msgs_len, uint64_t *index)
+rr_status_t rr_server_prepare_encoded(rr_server_t *srv, uint32_t group_id, const char *principal,
+                                      uint64_t producer_id, uint64_t txn_seq, uint32_t msg_count,
+                                      const uint8_t *msgs, size_t msgs_len, uint64_t *index)
 {
-	return rr_srvgroup_prepare(&srv->data, principal, producer_id, txn_seq, msg_count, msgs,
-	                           msgs_len, index);
+	rr_server_group_t *g = rr_server_group_find_data(srv, group_id);
+
+	if (g == NULL) {
+		return RR_ERR_NOT_FOUND;
+	}
+
+	return rr_srvgroup_prepare(g, principal, producer_id, txn_seq, msg_count, msgs, msgs_len,
+	                           index);
 }
 
-rr_status_t rr_server_decide(rr_server_t *srv, bool commit, uint64_t prepare_index,
-                             uint64_t producer_id, uint64_t txn_seq, uint64_t *index)
+rr_status_t rr_server_decide(rr_server_t *srv, uint32_t group_id, bool commit,
+                             uint64_t prepare_index, uint64_t producer_id, uint64_t txn_seq,
+                             uint64_t *index)
 {
-	return rr_srvgroup_decide(&srv->data, commit, prepare_index, producer_id, txn_seq, index);
+	rr_server_group_t *g = rr_server_group_find_data(srv, group_id);
+
+	if (g == NULL) {
+		return RR_ERR_NOT_FOUND;
+	}
+
+	return rr_srvgroup_decide(g, commit, prepare_index, producer_id, txn_seq, index);
 }
 
 rr_status_t rr_server_tick(rr_server_t *srv)
@@ -308,32 +333,23 @@ rr_status_t rr_server_tick(rr_server_t *srv)
 	return st;
 }
 
-int rr_server_is_leader(const rr_server_t *srv)
+int rr_server_is_leader(const rr_server_t *srv, uint32_t group_id)
 {
-	return rr_consensus_is_leader(srv->data.consensus);
+	const rr_server_group_t *g = rr_server_group_find_const(srv, group_id);
+
+	return g != NULL ? rr_consensus_is_leader(g->consensus) : 0;
 }
 
-int rr_server_cluster_is_leader(const rr_server_t *srv)
+uint64_t rr_server_term(const rr_server_t *srv, uint32_t group_id)
 {
-	return rr_consensus_is_leader(srv->cluster.consensus);
+	const rr_server_group_t *g = rr_server_group_find_const(srv, group_id);
+
+	return g != NULL ? rr_consensus_term(g->consensus) : 0;
 }
 
-uint64_t rr_server_cluster_term(const rr_server_t *srv)
+uint64_t rr_server_applied_index(const rr_server_t *srv, uint32_t group_id)
 {
-	return rr_consensus_term(srv->cluster.consensus);
-}
+	const rr_server_group_t *g = rr_server_group_find_const(srv, group_id);
 
-uint64_t rr_server_cluster_applied_index(const rr_server_t *srv)
-{
-	return rr_consensus_applied_index(srv->cluster.consensus);
-}
-
-uint64_t rr_server_term(const rr_server_t *srv)
-{
-	return rr_consensus_term(srv->data.consensus);
-}
-
-uint64_t rr_server_applied_index(const rr_server_t *srv)
-{
-	return rr_consensus_applied_index(srv->data.consensus);
+	return g != NULL ? rr_consensus_applied_index(g->consensus) : 0;
 }

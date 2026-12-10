@@ -50,11 +50,6 @@ int rr_server_member_caught_up(const rr_server_t *srv, int32_t id)
 	return rr_consensus_member_caught_up(srv->cluster.consensus, id);
 }
 
-size_t rr_server_members(const rr_server_t *srv, rr_consensus_member_t *out, size_t max)
-{
-	return rr_consensus_members(srv->cluster.consensus, out, max);
-}
-
 #ifdef RR_TEST_HOOKS
 void rr_server_test_cut_group(rr_server_t *srv, uint32_t group_id, bool cut)
 {
@@ -88,7 +83,7 @@ rr_status_t rr_server_test_propose(rr_server_t *srv, uint32_t group_id, uint8_t 
 
 bool rr_server_test_admin_ready(const rr_server_t *srv)
 {
-	return srv->cluster.consensus != NULL && rr_server_cluster_is_leader(srv) &&
+	return srv->cluster.consensus != NULL && rr_server_is_leader(srv, RR_SERVER_CLUSTER_GROUP_ID) &&
 	       rr_srvtopic_table_ready(srv);
 }
 
@@ -176,9 +171,12 @@ rr_status_t rr_server_test_probe(rr_server_t *srv, uint32_t group_id, rr_server_
 }
 #endif
 
-size_t rr_server_data_members(const rr_server_t *srv, rr_consensus_member_t *out, size_t max)
+size_t rr_server_group_members(const rr_server_t *srv, uint32_t group_id,
+                               rr_consensus_member_t *out, size_t max)
 {
-	return rr_consensus_members(srv->data.consensus, out, max);
+	const rr_server_group_t *g = rr_server_group_find_const(srv, group_id);
+
+	return g != NULL ? rr_consensus_members(g->consensus, out, max) : 0;
 }
 
 void rr_srvmember_tick(struct rr_server *srv)

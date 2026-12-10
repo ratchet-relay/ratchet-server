@@ -362,9 +362,16 @@ rr_status_t rr_srvsnap_build(rr_server_group_t *g, rr_snapshot_t *out)
 	return st;
 }
 
-rr_status_t rr_snapshot_build(rr_server_t *srv, rr_snapshot_t *out)
+rr_status_t rr_snapshot_build(rr_server_t *srv, uint32_t group_id, rr_snapshot_t *out)
 {
-	return rr_srvsnap_build(&srv->data, out);
+	rr_server_group_t *g = rr_server_group_find_data(srv, group_id);
+
+	if (g == NULL) {
+		memset(out, 0, sizeof(*out));
+		return RR_ERR_NOT_FOUND;
+	}
+
+	return rr_srvsnap_build(g, out);
 }
 
 void rr_snapshot_free(rr_snapshot_t *s)
@@ -429,14 +436,24 @@ void rr_srvsnap_release(rr_server_group_t *g)
 	}
 }
 
-rr_status_t rr_snapshot_acquire(rr_server_t *srv, const rr_snapshot_t **out)
+rr_status_t rr_snapshot_acquire(rr_server_t *srv, uint32_t group_id, const rr_snapshot_t **out)
 {
-	return rr_srvsnap_acquire(&srv->data, out);
+	rr_server_group_t *g = rr_server_group_find_data(srv, group_id);
+
+	if (g == NULL) {
+		return RR_ERR_NOT_FOUND;
+	}
+
+	return rr_srvsnap_acquire(g, out);
 }
 
-void rr_snapshot_release(rr_server_t *srv)
+void rr_snapshot_release(rr_server_t *srv, uint32_t group_id)
 {
-	rr_srvsnap_release(&srv->data);
+	rr_server_group_t *g = rr_server_group_find_data(srv, group_id);
+
+	if (g != NULL) {
+		rr_srvsnap_release(g);
+	}
 }
 
 bool rr_srvsnap_pinned(const rr_server_group_t *g, const char *topic, uint32_t part, uint64_t base)

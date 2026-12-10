@@ -300,9 +300,11 @@ void rr_server_test_compact_delay(rr_server_t *srv, uint32_t ms)
 }
 #endif
 
-uint64_t rr_server_checkpoint_index(const rr_server_t *srv)
+uint64_t rr_server_checkpoint_index(const rr_server_t *srv, uint32_t group_id)
 {
-	return srv->data.replay.meta.applied_index;
+	const rr_server_group_t *g = rr_server_group_find_const(srv, group_id);
+
+	return g != NULL ? g->replay.meta.applied_index : 0;
 }
 
 int32_t rr_server_node_id(const rr_server_t *srv)
@@ -310,12 +312,16 @@ int32_t rr_server_node_id(const rr_server_t *srv)
 	return (int32_t) srv->cfg.global.node_id;
 }
 
-uint64_t rr_server_log_floor(const rr_server_t *srv)
+uint64_t rr_server_log_floor(const rr_server_t *srv, uint32_t group_id)
 {
-	return srv->data.log_floor_set;
+	const rr_server_group_t *g = rr_server_group_find_const(srv, group_id);
+
+	return g != NULL ? g->log_floor_set : 0;
 }
 
-uint64_t rr_server_snapshot_index(const rr_server_t *srv)
+uint64_t rr_server_snapshot_index(const rr_server_t *srv, uint32_t group_id)
 {
-	return rr_consensus_snapshot_index(srv->data.consensus);
+	const rr_server_group_t *g = rr_server_group_find_const(srv, group_id);
+
+	return g != NULL ? rr_consensus_snapshot_index(g->consensus) : 0;
 }

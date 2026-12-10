@@ -46,6 +46,7 @@
 	} while (0)
 
 #define ROOT "test_server.d"
+#define SUB "sub"
 #define TXLOG ROOT "/txlog"
 #define GROUP_DIR TXLOG "/1"
 #define META GROUP_DIR "/meta.mta"
@@ -161,7 +162,7 @@ static int test_refuse_to_start(void)
 	/* A standalone node with no saved list founds itself as the only voter. */
 	make_config(&cfg, false);
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK && srv != NULL);
-	CHECK(rr_server_is_leader(srv));
+	CHECK(rr_server_is_leader(srv, RR_GROUP_DEFAULT_ID));
 	rr_server_destroy(srv);
 	srv = NULL;
 	clean();
@@ -254,7 +255,7 @@ static int run_to(rr_server_t *srv, uint64_t index)
 
 	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
 
-	while (rr_server_applied_index(srv) < index) {
+	while (rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID) < index) {
 		CHECK(rr_server_tick(srv) == RR_OK);
 		CHECK(rr_clock_monotonic_us(&now) == RR_OK && now - start < 5000000u);
 	}
@@ -270,7 +271,7 @@ static int run_cluster(rr_server_t *srv, uint64_t index)
 
 	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
 
-	while (rr_server_cluster_applied_index(srv) < index) {
+	while (rr_server_applied_index(srv, 0) < index) {
 		CHECK(rr_server_tick(srv) == RR_OK);
 		CHECK(rr_clock_monotonic_us(&now) == RR_OK && now - start < 5000000u);
 	}
@@ -301,7 +302,7 @@ static int commit_n(rr_server_t *srv, uint64_t first_seq, uint64_t n, uint64_t *
 
 		p.producer_id = 1;
 		p.txn_seq = first_seq + i;
-		CHECK(rr_server_commit(srv, &p, last_index) == RR_OK);
+		CHECK(rr_server_commit(srv, RR_GROUP_DEFAULT_ID, &p, last_index) == RR_OK);
 	}
 
 	return 0;
@@ -318,8 +319,9 @@ static int test_commit_and_restart(void)
 	make_config(&cfg, false);
 
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
-	CHECK(rr_server_is_leader(srv) && rr_server_term(srv) == 1 &&
-	      rr_server_applied_index(srv) == 1);
+	CHECK(rr_server_is_leader(srv, RR_GROUP_DEFAULT_ID) &&
+	      rr_server_term(srv, RR_GROUP_DEFAULT_ID) == 1 &&
+	      rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID) == 1);
 	CHECK(copy_file(META, ROOT "/meta.old") == 1);
 	CHECK(commit_n(srv, 1, 20, &index) == 0 && index == 21);
 	CHECK(run_to(srv, 21) == 0);
@@ -328,7 +330,8 @@ static int test_commit_and_restart(void)
 	/* A clean stop saved a checkpoint. A new term appends one no-op. */
 	srv = NULL;
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
-	CHECK(rr_server_term(srv) == 2 && rr_server_applied_index(srv) == 22);
+	CHECK(rr_server_term(srv, RR_GROUP_DEFAULT_ID) == 2 &&
+	      rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID) == 22);
 	CHECK(commit_n(srv, 21, 5, &index) == 0 && index == 27);
 	CHECK(run_to(srv, 27) == 0);
 	rr_server_destroy(srv);
@@ -337,7 +340,8 @@ static int test_commit_and_restart(void)
 	CHECK(old_meta(ROOT "/meta.old") == 0);
 	srv = NULL;
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
-	CHECK(rr_server_term(srv) == 3 && rr_server_applied_index(srv) == 28);
+	CHECK(rr_server_term(srv, RR_GROUP_DEFAULT_ID) == 3 &&
+	      rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID) == 28);
 	rr_server_destroy(srv);
 	return 0;
 }
@@ -376,7 +380,8 @@ static int refuses(uint32_t group, uint8_t kind, const uint8_t *payload, size_t 
 
 	for (int t = 0; t < 5000 && st == RR_OK && applied < index; t++) {
 		st = rr_server_tick(srv);
-		applied = group == 0 ? rr_server_cluster_applied_index(srv) : rr_server_applied_index(srv);
+		applied = group == 0 ? rr_server_applied_index(srv, 0)
+		                     : rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID);
 		rr_clock_sleep_ms(1);
 	}
 
@@ -559,7 +564,7 @@ static int follow_unreadable(void)
 		CHECK(rr_server_test_propose(srv, 0, RR_TXLOG_TOPIC_EXT, payload, len, &index) == RR_OK);
 	}
 
-	while (rr_server_cluster_applied_index(srv) < index) {
+	while (rr_server_applied_index(srv, 0) < index) {
 		CHECK(rr_server_tick(srv) == RR_OK);
 	}
 
@@ -589,12 +594,12 @@ static int set_setting(rr_server_t *srv, uint16_t key, uint64_t value)
 	CHECK(rr_server_test_propose(srv, 0, RR_TXLOG_SETTING, payload, sizeof(payload), &index) ==
 	      RR_OK);
 
-	for (int t = 0; t < 5000 && rr_server_cluster_applied_index(srv) < index; t++) {
+	for (int t = 0; t < 5000 && rr_server_applied_index(srv, 0) < index; t++) {
 		CHECK(rr_server_tick(srv) == RR_OK);
 		rr_clock_sleep_ms(1);
 	}
 
-	CHECK(rr_server_cluster_applied_index(srv) >= index);
+	CHECK(rr_server_applied_index(srv, 0) >= index);
 	return 0;
 }
 
@@ -629,7 +634,7 @@ static int change_acl(rr_server_t *srv, uint8_t op, uint64_t version)
 
 	CHECK(st == RR_OK && index > 0);
 
-	while (rr_server_cluster_applied_index(srv) < index) {
+	while (rr_server_applied_index(srv, 0) < index) {
 		CHECK(rr_server_tick(srv) == RR_OK);
 		rr_clock_sleep_ms(1);
 	}
@@ -746,12 +751,12 @@ static int test_cluster_group(void)
 	CHECK(rr_dir_create(ROOT) == RR_OK);
 	make_config(&cfg, false);
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
-	CHECK(rr_server_cluster_term(srv) == 1 && rr_server_cluster_applied_index(srv) == 1);
+	CHECK(rr_server_term(srv, 0) == 1 && rr_server_applied_index(srv, 0) == 1);
 	rr_server_destroy(srv);
 
 	srv = NULL;
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
-	CHECK(rr_server_cluster_term(srv) == 2 && rr_server_cluster_applied_index(srv) == 2);
+	CHECK(rr_server_term(srv, 0) == 2 && rr_server_applied_index(srv, 0) == 2);
 	rr_server_destroy(srv);
 #ifdef RR_TEST_HOOKS
 	CHECK(revocation_survives_crash() == 0);
@@ -789,7 +794,7 @@ static int commit_to_topic(rr_server_t *srv, uint32_t topic_id, uint8_t key, uin
 	p.txn_seq = seq;
 	p.msgs = &m;
 	p.msg_count = 1;
-	CHECK(rr_server_commit(srv, &p, &index) == RR_OK);
+	CHECK(rr_server_commit(srv, RR_GROUP_DEFAULT_ID, &p, &index) == RR_OK);
 	CHECK(run_to(srv, index) == 0);
 	return 0;
 }
@@ -1092,8 +1097,10 @@ static int tick_checkpoint(rr_server_t *srv, uint64_t ms)
 	CHECK(tick_for(srv, ms) == 0);
 	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
 
-	while (rr_server_checkpoint_index(srv) != rr_server_applied_index(srv) ||
-	       rr_server_snapshot_index(srv) != rr_server_applied_index(srv)) {
+	while (rr_server_checkpoint_index(srv, RR_GROUP_DEFAULT_ID) !=
+	           rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID) ||
+	       rr_server_snapshot_index(srv, RR_GROUP_DEFAULT_ID) !=
+	           rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID)) {
 		CHECK(rr_server_tick(srv) == RR_OK);
 		CHECK(rr_clock_monotonic_us(&now) == RR_OK && now - start < rrt_ms(5000) * 1000u);
 	}
@@ -1109,7 +1116,7 @@ static int run_floor(rr_server_t *srv)
 
 	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
 
-	while (rr_server_log_floor(srv) <= 1) {
+	while (rr_server_log_floor(srv, RR_GROUP_DEFAULT_ID) <= 1) {
 		CHECK(rr_server_tick(srv) == RR_OK);
 		CHECK(rr_clock_monotonic_us(&now) == RR_OK && now - start < rrt_ms(5000) * 1000u);
 	}
@@ -1137,7 +1144,7 @@ static int test_compaction(uint64_t retain, int expect_delete)
 	}
 
 	CHECK(tick_checkpoint(srv, 400) == 0);
-	CHECK(rr_server_checkpoint_index(srv) == index);
+	CHECK(rr_server_checkpoint_index(srv, RR_GROUP_DEFAULT_ID) == index);
 
 	if (expect_delete) {
 		CHECK(run_floor(srv) == 0);
@@ -1146,22 +1153,24 @@ static int test_compaction(uint64_t retain, int expect_delete)
 	logfiles_t after = log_files();
 
 	if (expect_delete) {
-		CHECK(after.first > 1 && after.first <= rr_server_checkpoint_index(srv));
-		CHECK(rr_server_log_floor(srv) == after.first);
+		CHECK(after.first > 1 &&
+		      after.first <= rr_server_checkpoint_index(srv, RR_GROUP_DEFAULT_ID));
+		CHECK(rr_server_log_floor(srv, RR_GROUP_DEFAULT_ID) == after.first);
 	} else {
 		CHECK(after.count >= 5 && after.first == 1);
-		CHECK(rr_server_log_floor(srv) == 1);
+		CHECK(rr_server_log_floor(srv, RR_GROUP_DEFAULT_ID) == 1);
 	}
 
-	CHECK(rr_server_snapshot_index(srv) == rr_server_checkpoint_index(srv));
+	CHECK(rr_server_snapshot_index(srv, RR_GROUP_DEFAULT_ID) ==
+	      rr_server_checkpoint_index(srv, RR_GROUP_DEFAULT_ID));
 
 	rr_server_destroy(srv);
 
 	/* The restart replays from the checkpoint, with the old files gone. */
 	srv = NULL;
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
-	CHECK(rr_server_applied_index(srv) == index + 1);
-	CHECK(rr_server_log_floor(srv) == after.first);
+	CHECK(rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID) == index + 1);
+	CHECK(rr_server_log_floor(srv, RR_GROUP_DEFAULT_ID) == after.first);
 	CHECK(commit_n(srv, 1000, 3, &index) == 0 && run_to(srv, index) == 0);
 	rr_server_destroy(srv);
 	return 0;
@@ -1679,7 +1688,7 @@ static int test_ext_missing(void)
 	/* The apply is stopped: a new entry commits but is not applied. */
 	CHECK(commit_n(srv, 1, 1, &index) == 0);
 	CHECK(tick_for(srv, 300) == 0);
-	CHECK(rr_server_applied_index(srv) < index);
+	CHECK(rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID) < index);
 
 	/* A reload that loads the extension makes the node healthy again, and the apply goes on. */
 	snprintf(text, sizeof(text), "%s2\n[logging]\nlevel = error\n[extensions]\nextension = %s\n",
@@ -2297,7 +2306,7 @@ static int snap_header_cases(rr_server_t *srv, bool encrypted, const char *apath
 	h.topic_id += 98;
 	rr_file_header_encode(&h, bad);
 	CHECK(write_at(apath, bad, sizeof(bad), 0) == 0);
-	CHECK(rr_snapshot_build(srv, &s) == RR_ERR_CORRUPT);
+	CHECK(rr_snapshot_build(srv, RR_GROUP_DEFAULT_ID, &s) == RR_ERR_CORRUPT);
 	rr_snapshot_free(&s);
 	CHECK(write_at(apath, raw, sizeof(raw), 0) == 0);
 
@@ -2313,7 +2322,7 @@ static int snap_header_cases(rr_server_t *srv, bool encrypted, const char *apath
 		CHECK(rr_crypto_wrap_key(other, dek, h.wrapped_dek) == RR_OK);
 		rr_file_header_encode(&h, bad);
 		CHECK(write_at(apath, bad, sizeof(bad), 0) == 0);
-		CHECK(rr_snapshot_build(srv, &s) == RR_ERR_CRYPTO);
+		CHECK(rr_snapshot_build(srv, RR_GROUP_DEFAULT_ID, &s) == RR_ERR_CRYPTO);
 		rr_snapshot_free(&s);
 		CHECK(write_at(apath, raw, sizeof(raw), 0) == 0);
 	}
@@ -2362,11 +2371,13 @@ static int test_snapshot(bool encrypted)
 	}
 
 	CHECK(tick_checkpoint(srv, 300) == 0);
-	CHECK(rr_server_snapshot_index(srv) == rr_server_applied_index(srv));
-	CHECK(rr_server_checkpoint_index(srv) == rr_server_applied_index(srv));
+	CHECK(rr_server_snapshot_index(srv, RR_GROUP_DEFAULT_ID) ==
+	      rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID));
+	CHECK(rr_server_checkpoint_index(srv, RR_GROUP_DEFAULT_ID) ==
+	      rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID));
 
-	CHECK(rr_snapshot_build(srv, &s) == RR_OK);
-	CHECK(s.index == rr_server_snapshot_index(srv) && s.term > 0);
+	CHECK(rr_snapshot_build(srv, RR_GROUP_DEFAULT_ID, &s) == RR_OK);
+	CHECK(s.index == rr_server_snapshot_index(srv, RR_GROUP_DEFAULT_ID) && s.term > 0);
 	fp = fopen(META, "rb");
 	CHECK(fp != NULL);
 	meta_len = fread(before, 1, sizeof(before), fp);
@@ -2394,7 +2405,7 @@ static int test_snapshot(bool encrypted)
 		CHECK(write_at(jpath, junk, sizeof(junk), 0) == 0);
 	}
 
-	CHECK(rr_snapshot_build(srv, &s2) == RR_OK && snap_same(&s, &s2) == 0);
+	CHECK(rr_snapshot_build(srv, RR_GROUP_DEFAULT_ID, &s2) == RR_OK && snap_same(&s, &s2) == 0);
 	rr_snapshot_free(&s2);
 	CHECK(rr_file_unlink(jpath) == RR_OK);
 	CHECK(rr_segment_file_path(SNAP_DIR, 0, m.topics[0].next_offsets[0], jpath, sizeof(jpath)) ==
@@ -2410,27 +2421,27 @@ static int test_snapshot(bool encrypted)
 	CHECK(rr_meta_load(GROUP_DIR, 1, &z) == RR_OK);
 	CHECK(rr_meta_set_topic_active_bytes(&z, id, zeros, 2) == RR_OK);
 	CHECK(rr_meta_save(GROUP_DIR, &z) == RR_OK);
-	CHECK(rr_snapshot_build(srv, &s2) == RR_ERR_CORRUPT);
+	CHECK(rr_snapshot_build(srv, RR_GROUP_DEFAULT_ID, &s2) == RR_ERR_CORRUPT);
 	rr_snapshot_free(&s2);
 	CHECK(rr_meta_set_topic_active_bytes(&z, id, m.topics[0].active_bytes, 2) == RR_OK);
 	z.applied_index = m.applied_index - 1;
 	CHECK(rr_meta_save(GROUP_DIR, &z) == RR_OK);
-	CHECK(rr_snapshot_build(srv, &s2) == RR_ERR_CONFLICT);
+	CHECK(rr_snapshot_build(srv, RR_GROUP_DEFAULT_ID, &s2) == RR_ERR_CONFLICT);
 	rr_snapshot_free(&s2);
 	rr_meta_free(&z);
 	CHECK(rr_meta_save(GROUP_DIR, &m) == RR_OK);
-	CHECK(rr_snapshot_build(srv, &s2) == RR_OK && snap_same(&s, &s2) == 0);
+	CHECK(rr_snapshot_build(srv, RR_GROUP_DEFAULT_ID, &s2) == RR_OK && snap_same(&s, &s2) == 0);
 	rr_snapshot_free(&s2);
 
 	/* A listed topic without a folder. */
 	CHECK(rr_file_rename(SNAP_DIR, SNAP_DIR ".x") == RR_OK);
-	CHECK(rr_snapshot_build(srv, &s2) == RR_ERR_CORRUPT);
+	CHECK(rr_snapshot_build(srv, RR_GROUP_DEFAULT_ID, &s2) == RR_ERR_CORRUPT);
 	rr_snapshot_free(&s2);
 	CHECK(rr_file_rename(SNAP_DIR ".x", SNAP_DIR) == RR_OK);
 
 	/* The open file is shorter than the checkpoint recorded. */
 	CHECK(truncate_file(apath, RR_FILE_HEADER_BYTES + 1u) == 0);
-	CHECK(rr_snapshot_build(srv, &s2) == RR_ERR_CORRUPT);
+	CHECK(rr_snapshot_build(srv, RR_GROUP_DEFAULT_ID, &s2) == RR_ERR_CORRUPT);
 	rr_snapshot_free(&s2);
 
 	rr_free(bases);
@@ -2562,9 +2573,9 @@ static int test_snapshot_stream(bool encrypted)
 	bool last = false;
 
 	CHECK(snap_server(&cfg, encrypted, &srv, &id, 0) == 0);
-	CHECK(rr_snapshot_acquire(srv, &s) == RR_OK);
-	CHECK(rr_snapshot_acquire(srv, &again) == RR_OK && again == s);
-	CHECK(s->index == rr_server_snapshot_index(srv));
+	CHECK(rr_snapshot_acquire(srv, RR_GROUP_DEFAULT_ID, &s) == RR_OK);
+	CHECK(rr_snapshot_acquire(srv, RR_GROUP_DEFAULT_ID, &again) == RR_OK && again == s);
+	CHECK(s->index == rr_server_snapshot_index(srv, RR_GROUP_DEFAULT_ID));
 
 	/* The same bytes at every chunk size, with the boundaries in the middle of parts. */
 	CHECK(read_stream(srv, s, 1u << 20) == 0 && stream_verify(s) == 0);
@@ -2582,8 +2593,8 @@ static int test_snapshot_stream(bool encrypted)
 	uint64_t old_index = s->index;
 
 	CHECK(commit_to_topic(srv, id, 100, 100) == 0 && tick_checkpoint(srv, 300) == 0);
-	CHECK(rr_snapshot_acquire(srv, &s) == RR_OK);
-	CHECK(s->index > old_index && s->index == rr_server_snapshot_index(srv));
+	CHECK(rr_snapshot_acquire(srv, RR_GROUP_DEFAULT_ID, &s) == RR_OK);
+	CHECK(s->index > old_index && s->index == rr_server_snapshot_index(srv, RR_GROUP_DEFAULT_ID));
 	CHECK(read_stream(srv, s, 1000) == 0 && stream_verify(s) == 0);
 
 	/* A listed file that is gone fails the read, loudly. */
@@ -2595,8 +2606,8 @@ static int test_snapshot_stream(bool encrypted)
 	CHECK(rr_snapshot_read(srv, s, s->files[0].stream_off + 100, g_chunk, 64, &len, &last) ==
 	      RR_ERR_CORRUPT);
 
-	rr_snapshot_release(srv);
-	rr_snapshot_release(srv);
+	rr_snapshot_release(srv, RR_GROUP_DEFAULT_ID);
+	rr_snapshot_release(srv, RR_GROUP_DEFAULT_ID);
 	rr_server_destroy(srv);
 	return 0;
 }
@@ -2631,7 +2642,7 @@ static int test_snapshot_pin(void)
 	uint32_t id = 0;
 
 	CHECK(snap_server(&cfg, false, &srv, &id, 1000) == 0);
-	CHECK(rr_snapshot_acquire(srv, &s) == RR_OK && s->file_count > 2);
+	CHECK(rr_snapshot_acquire(srv, RR_GROUP_DEFAULT_ID, &s) == RR_OK && s->file_count > 2);
 
 	/* The commit time moves on, so the old files are past retention. */
 	CHECK(tick_for(srv, 2100) == 0);
@@ -2648,7 +2659,7 @@ static int test_snapshot_pin(void)
 
 	CHECK(read_stream(srv, s, 1000) == 0 && stream_verify(s) == 0);
 	CHECK(!segments_cut());
-	rr_snapshot_release(srv);
+	rr_snapshot_release(srv, RR_GROUP_DEFAULT_ID);
 	CHECK(tick_for(srv, 3000) == 0);
 	CHECK(segments_cut());
 	rr_server_destroy(srv);
@@ -2738,11 +2749,11 @@ static int test_snapshot_stage(void)
 	CHECK(snap_server(&cfg, false, &srv, &id, 0) == 0);
 
 	/* No extension files: nothing is staged and the manifest lists none. */
-	first = rr_server_snapshot_index(srv);
+	first = rr_server_snapshot_index(srv, RR_GROUP_DEFAULT_ID);
 	snprintf(stage_path, sizeof(stage_path), "%s/%llu", STAGE_ROOT, (unsigned long long) first);
 	CHECK(rr_path_kind(stage_path, &kind) == RR_ERR_NOT_FOUND);
-	CHECK(rr_snapshot_acquire(srv, &s) == RR_OK && staged_count(s) == 0);
-	rr_snapshot_release(srv);
+	CHECK(rr_snapshot_acquire(srv, RR_GROUP_DEFAULT_ID, &s) == RR_OK && staged_count(s) == 0);
+	rr_snapshot_release(srv, RR_GROUP_DEFAULT_ID);
 
 	CHECK(rr_extblob_write(ROOT "/groups/1", id, STAGE_EXT, NULL, (const uint8_t *) "one-blob",
 	                       8) == RR_OK);
@@ -2751,11 +2762,12 @@ static int test_snapshot_stage(void)
 	CHECK(rr_dir_create_all(ROOT "/groups/1/extensions/" STAGE_EXT "/local") == RR_OK);
 	CHECK(write_at(ROOT "/groups/1/extensions/" STAGE_EXT "/local/x", "local-bytes", 11, 0) == 0);
 	CHECK(commit_to_topic(srv, id, 100, 100) == 0 && tick_checkpoint(srv, 300) == 0);
-	CHECK(rr_server_snapshot_index(srv) == rr_server_applied_index(srv));
+	CHECK(rr_server_snapshot_index(srv, RR_GROUP_DEFAULT_ID) ==
+	      rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID));
 
 	snprintf(blob_name, sizeof(blob_name), "extensions/" STAGE_EXT "/topics/%u/state.ext",
 	         (unsigned) id);
-	CHECK(rr_snapshot_acquire(srv, &s) == RR_OK);
+	CHECK(rr_snapshot_acquire(srv, RR_GROUP_DEFAULT_ID, &s) == RR_OK);
 	CHECK(staged_count(s) == 2 && has_staged(s, blob_name) &&
 	      has_staged(s, "extensions/" STAGE_EXT "/global/f1"));
 
@@ -2780,13 +2792,14 @@ static int test_snapshot_stage(void)
 
 	/* A later checkpoint stages the new files, and the held manifest keeps its own stage. */
 	CHECK(commit_to_topic(srv, id, 101, 101) == 0 && tick_checkpoint(srv, 300) == 0);
-	CHECK(rr_server_snapshot_index(srv) > s->index);
+	CHECK(rr_server_snapshot_index(srv, RR_GROUP_DEFAULT_ID) > s->index);
 	CHECK(stage_dirs() == 2);
 	CHECK(read_stream(srv, s, 777) == 0 && stream_verify(s) == 0);
 	CHECK(contains(g_stream, (size_t) s->stream_len, old_blob, old_blob_len));
 
 	/* A manifest at the new index has the new bytes, and the old stage goes with the release. */
-	CHECK(rr_snapshot_acquire(srv, &s) == RR_OK && s->index == rr_server_snapshot_index(srv));
+	CHECK(rr_snapshot_acquire(srv, RR_GROUP_DEFAULT_ID, &s) == RR_OK &&
+	      s->index == rr_server_snapshot_index(srv, RR_GROUP_DEFAULT_ID));
 	CHECK(stage_dirs() == 1);
 	CHECK(read_stream(srv, s, 4096) == 0 && stream_verify(s) == 0);
 	CHECK(!contains(g_stream, (size_t) s->stream_len, old_blob, old_blob_len));
@@ -2799,7 +2812,7 @@ static int test_snapshot_stage(void)
 	CHECK(rr_file_unlink(stage_path) == RR_OK);
 	CHECK(rr_snapshot_read(srv, s, 0, g_stream, sizeof(g_stream), &n, &last) == RR_ERR_CORRUPT);
 
-	rr_snapshot_release(srv);
+	rr_snapshot_release(srv, RR_GROUP_DEFAULT_ID);
 	rr_server_destroy(srv);
 	return 0;
 }
@@ -2841,7 +2854,7 @@ static int test_snapshot_stage_sealed(void)
 	CHECK(rr_extfile_write(ROOT "/groups/1", STAGE_EXT, "f2", 1, NULL, (const uint8_t *) "plain",
 	                       5) == RR_OK);
 	CHECK(commit_to_topic(srv, id, 100, 100) == 0 && tick_checkpoint(srv, 300) == 0);
-	CHECK(rr_snapshot_acquire(srv, &s) == RR_OK && staged_count(s) == 3);
+	CHECK(rr_snapshot_acquire(srv, RR_GROUP_DEFAULT_ID, &s) == RR_OK && staged_count(s) == 3);
 
 	/* A sealed file has both flags and the key; a plain file has the staged flag only. */
 	snprintf(blob_name, sizeof(blob_name), "extensions/" STAGE_EXT "/topics/%u/state.ext",
@@ -2872,7 +2885,7 @@ static int test_snapshot_stage_sealed(void)
 		rr_aead_destroy(aead);
 	}
 
-	rr_snapshot_release(srv);
+	rr_snapshot_release(srv, RR_GROUP_DEFAULT_ID);
 	rr_server_destroy(srv);
 	return 0;
 }
@@ -3174,7 +3187,7 @@ static int test_snapshot_recv(bool encrypted)
 	CHECK(rr_extfile_write(ROOT "/groups/1", STAGE_EXT, "f2", 1, NULL, (const uint8_t *) "plain",
 	                       5) == RR_OK);
 	CHECK(commit_to_topic(srv, id, 100, 100) == 0 && tick_checkpoint(srv, 300) == 0);
-	CHECK(rr_snapshot_acquire(srv, &s) == RR_OK && staged_count(s) == 3);
+	CHECK(rr_snapshot_acquire(srv, RR_GROUP_DEFAULT_ID, &s) == RR_OK && staged_count(s) == 3);
 	CHECK(read_stream(srv, s, 1u << 20) == 0 && stream_verify(s) == 0);
 	len = (size_t) s->stream_len;
 	CHECK(len < sizeof(stream));
@@ -3383,7 +3396,7 @@ static int test_snapshot_recv(bool encrypted)
 	rr_path_kind_t kind;
 
 	CHECK(rr_path_kind(RECV, &kind) == RR_ERR_NOT_FOUND);
-	rr_snapshot_release(srv);
+	rr_snapshot_release(srv, RR_GROUP_DEFAULT_ID);
 	rr_server_destroy(srv);
 	return 0;
 }
@@ -3407,12 +3420,13 @@ static int test_snapshot_swap(bool encrypted)
 	uint64_t term = 0;
 
 	CHECK(snap_server(&cfg, encrypted, &srv, &id, 0) == 0);
-	CHECK(rr_snapshot_acquire(srv, &s) == RR_OK && read_stream(srv, s, 1u << 20) == 0);
+	CHECK(rr_snapshot_acquire(srv, RR_GROUP_DEFAULT_ID, &s) == RR_OK &&
+	      read_stream(srv, s, 1u << 20) == 0);
 	len = (size_t) s->stream_len;
 	memcpy(stream, g_stream, len);
 	x = s->index;
 	term = s->term;
-	rr_snapshot_release(srv);
+	rr_snapshot_release(srv, RR_GROUP_DEFAULT_ID);
 	rr_server_destroy(srv);
 
 	/* The joiner: a new node with its own key, empty. */
@@ -3431,9 +3445,9 @@ static int test_snapshot_swap(bool encrypted)
 	CHECK(rr_snapshot_verify(RECV, rr_snapshot_recv_meta(r), encrypted ? kek : NULL) == RR_OK);
 	rr_snapshot_recv_close(r);
 
-	CHECK(rr_server_snapshot_install(srv, RECV, x, term, members, RR_CONSENSUS_MEMBERS_MAX,
-	                                 &count) == RR_OK);
-	CHECK(rr_server_checkpoint_index(srv) == x && count >= 1);
+	CHECK(rr_server_snapshot_install(srv, RR_GROUP_DEFAULT_ID, RECV, x, term, members,
+	                                 RR_CONSENSUS_MEMBERS_MAX, &count) == RR_OK);
+	CHECK(rr_server_checkpoint_index(srv, RR_GROUP_DEFAULT_ID) == x && count >= 1);
 
 	rr_path_kind_t kind;
 
@@ -3449,9 +3463,10 @@ static int test_snapshot_swap(bool encrypted)
 	CHECK(rr_txlog_first_index(log) == x + 1 && rr_txlog_base_term(log) == term);
 	rr_txlog_close(log);
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
-	CHECK(rr_server_checkpoint_index(srv) == x && rr_server_applied_index(srv) >= x);
+	CHECK(rr_server_checkpoint_index(srv, RR_GROUP_DEFAULT_ID) == x &&
+	      rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID) >= x);
 	CHECK(commit_to_topic(srv, id, 200, 200) == 0 && tick_for(srv, 300) == 0);
-	CHECK(rr_server_applied_index(srv) > x);
+	CHECK(rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID) > x);
 	rr_server_destroy(srv);
 
 	/* A marker at start means a cut-short install: the node is wiped and starts empty. */
@@ -3465,9 +3480,126 @@ static int test_snapshot_swap(bool encrypted)
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
 	CHECK(rr_path_kind(GROUP_DIR "/installing", &kind) == RR_ERR_NOT_FOUND);
 	CHECK(rr_path_kind(SNAP_DIR, &kind) == RR_ERR_NOT_FOUND);
-	CHECK(rr_server_checkpoint_index(srv) == 0);
+	CHECK(rr_server_checkpoint_index(srv, RR_GROUP_DEFAULT_ID) == 0);
 	rr_server_destroy(srv);
 
+	return 0;
+}
+
+/* 0 when every function that works on a data group refuses the id or answers nothing for it. */
+static int not_a_data_group(rr_server_t *srv, uint32_t no, uint32_t topic)
+{
+	static rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
+	static const uint8_t bytes[8] = {0};
+	rr_txn_payload_t p = {0};
+	rr_snapshot_t snap;
+	const rr_snapshot_t *held = NULL;
+	uint64_t index = 0;
+	uint64_t value = 5;
+	uint64_t session = 5;
+	uint32_t generation = 5;
+	uint32_t node = 5;
+	size_t count = 5;
+
+	CHECK(rr_server_commit(srv, no, &p, &index) == RR_ERR_NOT_FOUND);
+	CHECK(rr_server_commit_encoded(srv, no, 1, 1, 0, bytes, 0, &index) == RR_ERR_NOT_FOUND);
+	CHECK(rr_server_prepare_encoded(srv, no, "p", 1, 1, 0, bytes, 0, &index) == RR_ERR_NOT_FOUND);
+	CHECK(rr_server_decide(srv, no, true, 1, 1, 1, &index) == RR_ERR_NOT_FOUND && index == 0);
+
+	rr_server_cursor_get(srv, no, topic, SUB, 0, &generation, &value);
+	CHECK(generation == 0 && value == 0);
+	CHECK(rr_server_cursor_ack(srv, no, topic, SUB, 0, 4) == RR_ERR_NOT_FOUND);
+	CHECK(rr_server_cursor_seek(srv, no, topic, SUB, 0, 1) == RR_ERR_NOT_FOUND);
+	CHECK(rr_server_cursor_seek(srv, no, topic, "", 0, 1) == RR_ERR_INVALID);
+	CHECK(rr_server_lease_owner(srv, no, topic, SUB, &node, &session) == 0);
+	CHECK(rr_server_lease_request(srv, no, topic, SUB, 9) == RR_ERR_NOT_FOUND);
+	CHECK(rr_server_lease_release(srv, no, topic, SUB, 9) == RR_ERR_NOT_FOUND);
+	CHECK(rr_server_lease_standbys(srv, no) == 0 && rr_server_lease_fenced(srv, no) == 0);
+
+	CHECK(rr_server_snapshot_install(srv, no, ROOT "/none", 1, 1, members, RR_CONSENSUS_MEMBERS_MAX,
+	                                 &count) == RR_ERR_NOT_FOUND);
+	CHECK(rr_server_snapshot_store(srv, no, 1, 0, bytes, sizeof(bytes), false) == RR_ERR_NOT_FOUND);
+	rr_server_snapshot_clear(srv, no);
+	CHECK(rr_server_snapshot_load(srv, no, 1, 1, members, RR_CONSENSUS_MEMBERS_MAX, &count) ==
+	      RR_ERR_NOT_FOUND);
+	memset(&snap, 0xff, sizeof(snap));
+	CHECK(rr_snapshot_build(srv, no, &snap) == RR_ERR_NOT_FOUND && snap.files == NULL);
+	rr_snapshot_free(&snap);
+	CHECK(rr_snapshot_acquire(srv, no, &held) == RR_ERR_NOT_FOUND && held == NULL);
+	rr_snapshot_release(srv, no);
+	return 0;
+}
+
+/*
+ * A group that is not open here is "not found", or 0 where no status is returned, while the default
+ * group holds a snapshot, a cursor and a lease that the same calls would find. The cluster group is
+ * read by id 0 and is no data group.
+ */
+static int test_unknown_group(void)
+{
+	static rr_config_t cfg;
+	static rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
+	const uint32_t def = RR_GROUP_DEFAULT_ID;
+	const uint32_t no = 7;
+	rr_server_t *srv = NULL;
+	const rr_snapshot_t *held = NULL;
+	rr_mem_stats_t before;
+	rr_mem_stats_t after;
+	uint64_t value = 0;
+	uint64_t session = 0;
+	uint32_t generation = 0;
+	uint32_t node = 0;
+	uint32_t id = 0;
+
+	CHECK(snap_server(&cfg, false, &srv, &id, 0) == 0);
+	CHECK(rr_server_cursor_ack(srv, def, id, SUB, 0, 3) == RR_OK);
+	CHECK(rr_server_lease_request(srv, def, id, SUB, 9) == RR_OK);
+
+	for (int i = 0; i < 100 && !rr_server_lease_owner(srv, def, id, SUB, &node, &session); i++) {
+		CHECK(tick_for(srv, 50) == 0);
+	}
+
+	rr_server_cursor_get(srv, def, id, SUB, 0, &generation, &value);
+	CHECK(value == 3 && rr_server_lease_owner(srv, def, id, SUB, &node, &session) == 1 &&
+	      rr_server_lease_standbys(srv, def) == 1);
+	CHECK(rr_server_is_leader(srv, def) && rr_server_term(srv, def) == 1 &&
+	      rr_server_applied_index(srv, def) > 0 && rr_server_checkpoint_index(srv, def) > 0 &&
+	      rr_server_log_floor(srv, def) > 0 && rr_server_snapshot_index(srv, def) > 0);
+	CHECK(rr_server_group_members(srv, def, members, RR_CONSENSUS_MEMBERS_MAX) == 1);
+
+	CHECK(!rr_server_is_leader(srv, no) && rr_server_term(srv, no) == 0 &&
+	      rr_server_applied_index(srv, no) == 0);
+	CHECK(rr_server_checkpoint_index(srv, no) == 0 && rr_server_log_floor(srv, no) == 0 &&
+	      rr_server_snapshot_index(srv, no) == 0);
+	CHECK(rr_server_group_members(srv, no, members, RR_CONSENSUS_MEMBERS_MAX) == 0);
+	CHECK(not_a_data_group(srv, no, id) == 0);
+
+	/* The cluster group: read by id 0, refused where a data group is meant. */
+	uint64_t cluster_applied = rr_server_applied_index(srv, 0);
+
+	CHECK(rr_server_is_leader(srv, 0) && rr_server_term(srv, 0) == 1 && cluster_applied > 0 &&
+	      cluster_applied != rr_server_applied_index(srv, def));
+	CHECK(rr_server_group_members(srv, 0, members, RR_CONSENSUS_MEMBERS_MAX) == 1);
+
+	for (int i = 0; i < 100 && rr_server_snapshot_index(srv, 0) == 0; i++) {
+		CHECK(tick_for(srv, 50) == 0);
+	}
+
+	CHECK(rr_server_checkpoint_index(srv, 0) > 0 && rr_server_log_floor(srv, 0) > 0 &&
+	      rr_server_snapshot_index(srv, 0) > 0);
+	CHECK(not_a_data_group(srv, 0, id) == 0);
+	CHECK(tick_for(srv, 50) == 0 && rr_server_applied_index(srv, 0) == cluster_applied);
+
+	/* A release for another group leaves the held manifest of the default group. */
+	CHECK(rr_snapshot_acquire(srv, def, &held) == RR_OK);
+	rr_mem_get_total_stats(&before);
+	rr_snapshot_release(srv, no);
+	rr_mem_get_total_stats(&after);
+	CHECK(after.used_bytes == before.used_bytes);
+	rr_snapshot_release(srv, def);
+	rr_mem_get_total_stats(&after);
+	CHECK(after.used_bytes < before.used_bytes);
+	rr_server_destroy(srv);
 	return 0;
 }
 
@@ -3486,8 +3618,8 @@ int main(void)
 	    test_compaction(1u << 20, 0) != 0 || test_reload() != 0 || test_reload_table() != 0 ||
 	    test_reload_extensions() != 0 || test_reload_ext_settings() != 0 || test_topic_ext() != 0 ||
 	    test_ext_restore() != 0 || test_ext_missing() != 0 || test_standalone_new_group() != 0 ||
-	    test_standalone_lost_group() != 0 || test_group_delete() != 0 || test_ext_file() != 0 ||
-	    test_run_and_stop() != 0) {
+	    test_unknown_group() != 0 || test_standalone_lost_group() != 0 ||
+	    test_group_delete() != 0 || test_ext_file() != 0 || test_run_and_stop() != 0) {
 		clean();
 		return 1;
 	}

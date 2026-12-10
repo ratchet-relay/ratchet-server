@@ -18,6 +18,7 @@
 #include "ratchet/format/file_header.h"
 #include "ratchet/format/group_payload.h"
 #include "ratchet/format/setting_payload.h"
+#include "ratchet/format/topic_payload.h"
 #include "ratchet/format/txlog_entry.h"
 #include "ratchet/net/peers.h"
 #include "ratchet/net/protocol.h"
@@ -302,10 +303,10 @@ static uint64_t top_term(bool *led)
 
 	for (int i = 0; i < SLOTS; i++) {
 		if (srv[i] != NULL) {
-			uint64_t t = rr_server_term(srv[i]);
+			uint64_t t = rr_server_term(srv[i], RR_GROUP_DEFAULT_ID);
 
 			term = t > term ? t : term;
-			*led = *led || rr_server_is_leader(srv[i]);
+			*led = *led || rr_server_is_leader(srv[i], RR_GROUP_DEFAULT_ID);
 		}
 	}
 
@@ -386,7 +387,7 @@ static int leader_count(int *which)
 	int n = 0;
 
 	for (int i = 0; i < SLOTS; i++) {
-		if (srv[i] != NULL && rr_server_is_leader(srv[i])) {
+		if (srv[i] != NULL && rr_server_is_leader(srv[i], RR_GROUP_DEFAULT_ID)) {
 			n++;
 			*which = i;
 		}
@@ -403,7 +404,8 @@ static int wait_leader(int *which)
 	while (guard_ms() < end) {
 		CHECK(step() == 0);
 
-		if (leader_count(which) == 1 && rr_server_applied_index(srv[*which]) > 0) {
+		if (leader_count(which) == 1 &&
+		    rr_server_applied_index(srv[*which], RR_GROUP_DEFAULT_ID) > 0) {
 			return 0;
 		}
 	}
@@ -424,7 +426,7 @@ static int wait_cluster_leader(int *which)
 		CHECK(step() == 0);
 
 		for (int i = 0; i < SLOTS; i++) {
-			if (srv[i] != NULL && rr_server_cluster_is_leader(srv[i])) {
+			if (srv[i] != NULL && rr_server_is_leader(srv[i], 0)) {
 				n++;
 				*which = i;
 			}
@@ -456,7 +458,7 @@ static int wait_applied(uint64_t index, long timeout_ms)
 		CHECK(step() == 0);
 
 		for (int i = 0; i < SLOTS; i++) {
-			if (srv[i] != NULL && rr_server_applied_index(srv[i]) < index) {
+			if (srv[i] != NULL && rr_server_applied_index(srv[i], RR_GROUP_DEFAULT_ID) < index) {
 				all = 0;
 			}
 		}
@@ -476,7 +478,7 @@ static int commit_n(int leader, uint64_t first_seq, uint64_t n, uint64_t *last)
 
 		p.producer_id = 1;
 		p.txn_seq = first_seq + i;
-		CHECK(rr_server_commit(srv[leader], &p, last) == RR_OK);
+		CHECK(rr_server_commit(srv[leader], RR_GROUP_DEFAULT_ID, &p, last) == RR_OK);
 	}
 
 	return 0;
@@ -494,7 +496,7 @@ static int commit_ticking(int leader, uint64_t first_seq, uint64_t n, uint64_t *
 		p.txn_seq = first_seq + i;
 
 		while (st == RR_ERR_NOMEM && now_ms() < end) {
-			st = rr_server_commit(srv[leader], &p, last);
+			st = rr_server_commit(srv[leader], RR_GROUP_DEFAULT_ID, &p, last);
 
 			if (st == RR_ERR_NOMEM) {
 				CHECK(tick_all() == 0);
@@ -531,8 +533,8 @@ static int wait_topic(uint32_t id, uint64_t *index)
 	}
 
 	for (int i = 0; i < NODES; i++) {
-		if (srv[i] != NULL && rr_server_applied_index(srv[i]) > last) {
-			last = rr_server_applied_index(srv[i]);
+		if (srv[i] != NULL && rr_server_applied_index(srv[i], RR_GROUP_DEFAULT_ID) > last) {
+			last = rr_server_applied_index(srv[i], RR_GROUP_DEFAULT_ID);
 		}
 	}
 
@@ -603,7 +605,7 @@ static int put_file(const rr_server_extfile_spec_t *fs)
 	CHECK(rr_server_ext_file_propose(srv[cl], fs, &index) == RR_OK);
 
 	for (int i = 0; i < NODES; i++) {
-		while (srv[i] != NULL && rr_server_cluster_applied_index(srv[i]) < index) {
+		while (srv[i] != NULL && rr_server_applied_index(srv[i], 0) < index) {
 			CHECK(now_ms() < end);
 			CHECK(tick_all() == 0);
 			sleep_ms(1);
@@ -651,7 +653,7 @@ static int commit_msg(int leader, uint32_t topic_id, uint8_t key, uint64_t seq, 
 	p.txn_seq = seq;
 	p.msgs = &m;
 	p.msg_count = 1;
-	CHECK(rr_server_commit(srv[leader], &p, last) == RR_OK);
+	CHECK(rr_server_commit(srv[leader], RR_GROUP_DEFAULT_ID, &p, last) == RR_OK);
 	return 0;
 }
 
@@ -795,17 +797,18 @@ static int test_unknown_group(void)
 		sleep_ms(50);
 	}
 
-	uint64_t data_term = rr_server_term(srv[to]);
-	uint64_t cluster_term = rr_server_cluster_term(srv[to]);
+	uint64_t data_term = rr_server_term(srv[to], RR_GROUP_DEFAULT_ID);
+	uint64_t cluster_term = rr_server_term(srv[to], 0);
 
 	/* A group that does not exist is dropped: no term moves. */
 	CHECK(send_votes(rogue, to, 77, data_term + 1000, node_id_of(v)) == 0);
-	CHECK(rr_server_term(srv[to]) == data_term && rr_server_cluster_term(srv[to]) == cluster_term);
+	CHECK(rr_server_term(srv[to], RR_GROUP_DEFAULT_ID) == data_term &&
+	      rr_server_term(srv[to], 0) == cluster_term);
 
 	/* The same frame in group 0 reaches the cluster group, which proves the stand-in is heard. */
 	CHECK(send_votes(rogue, to, 0, cluster_term + 1000, node_id_of(v)) == 0);
-	CHECK(rr_server_cluster_term(srv[to]) > cluster_term);
-	CHECK(rr_server_term(srv[to]) == data_term);
+	CHECK(rr_server_term(srv[to], 0) > cluster_term);
+	CHECK(rr_server_term(srv[to], RR_GROUP_DEFAULT_ID) == data_term);
 
 	rr_net_peers_stop(rogue);
 	return 0;
@@ -951,7 +954,7 @@ static int test_cluster(void)
 	CHECK(rr_server_create(&cfgs[old], &srv[old]) == RR_OK);
 	CHECK(commit_n(leader, 200, 5, &last) == 0);
 	CHECK(wait_applied(last, 20000) == 0);
-	CHECK(!rr_server_is_leader(srv[old]));
+	CHECK(!rr_server_is_leader(srv[old], RR_GROUP_DEFAULT_ID));
 	CHECK(all_have_topic("orders", 1) == 0 && all_have_topic("audit", 2) == 0);
 	CHECK(test_unknown_group() == 0);
 	return 0;
@@ -1051,13 +1054,13 @@ static int test_wiped_voter(void)
 	make_config(gone);
 	CHECK(rr_server_create(&cfgs[gone], &srv[gone]) == RR_OK);
 	CHECK(tick_ms(4000) == 0);
-	CHECK(rr_server_applied_index(srv[gone]) == 0);
+	CHECK(rr_server_applied_index(srv[gone], RR_GROUP_DEFAULT_ID) == 0);
 	CHECK(wait_leader(&leader) == 0);
 	CHECK(voting_of(leader, gone_id, &count) == 1);
 	CHECK(commit_msg(leader, 1, 9, 9, &last) == 0);
 	CHECK(tick_ms(1000) == 0);
-	CHECK(rr_server_applied_index(srv[leader]) >= last);
-	CHECK(rr_server_applied_index(srv[gone]) == 0);
+	CHECK(rr_server_applied_index(srv[leader], RR_GROUP_DEFAULT_ID) >= last);
+	CHECK(rr_server_applied_index(srv[gone], RR_GROUP_DEFAULT_ID) == 0);
 	return 0;
 }
 
@@ -1077,7 +1080,7 @@ static int test_pinning(void)
 	CHECK(first_log_index(leader) > 1);
 
 	int down = (leader + 1) % NODES;
-	uint64_t at_down = rr_server_applied_index(srv[down]);
+	uint64_t at_down = rr_server_applied_index(srv[down], RR_GROUP_DEFAULT_ID);
 
 	rr_server_destroy(srv[down]);
 	srv[down] = NULL;
@@ -1087,7 +1090,7 @@ static int test_pinning(void)
 	CHECK(last > at_down + 100);
 
 	/* The checkpoint is far ahead, but the files that the down peer needs stay. */
-	CHECK(rr_server_checkpoint_index(srv[leader]) > at_down + 100);
+	CHECK(rr_server_checkpoint_index(srv[leader], RR_GROUP_DEFAULT_ID) > at_down + 100);
 	CHECK(first_log_index(leader) <= at_down + 40);
 
 	CHECK(rr_server_create(&cfgs[down], &srv[down]) == RR_OK);
@@ -1105,7 +1108,7 @@ static int voting_of(int idx, int32_t id, size_t *count)
 {
 	rr_consensus_member_t tab[RR_CONSENSUS_MEMBERS_MAX];
 
-	*count = rr_server_members(srv[idx], tab, RR_CONSENSUS_MEMBERS_MAX);
+	*count = rr_server_group_members(srv[idx], 0, tab, RR_CONSENSUS_MEMBERS_MAX);
 
 	for (size_t i = 0; i < *count; i++) {
 		if (tab[i].id == id) {
@@ -1120,7 +1123,7 @@ static int voting_of(int idx, int32_t id, size_t *count)
 static int read_only_of(int idx, int32_t id)
 {
 	rr_consensus_member_t tab[RR_CONSENSUS_MEMBERS_MAX];
-	size_t count = rr_server_members(srv[idx], tab, RR_CONSENSUS_MEMBERS_MAX);
+	size_t count = rr_server_group_members(srv[idx], 0, tab, RR_CONSENSUS_MEMBERS_MAX);
 
 	for (size_t i = 0; i < count; i++) {
 		if (tab[i].id == id) {
@@ -1168,7 +1171,7 @@ static int test_membership(void)
 
 	CHECK(make_joiner() == 0);
 	CHECK(join_forming(3) == 0);
-	CHECK(!rr_server_is_leader(srv[3]));
+	CHECK(!rr_server_is_leader(srv[3], RR_GROUP_DEFAULT_ID));
 
 	int cl = cluster_leader();
 
@@ -1181,7 +1184,7 @@ static int test_membership(void)
 	CHECK(rr_server_member_add(srv[cl], node_id_of(3), "127.0.0.1", ports[3], true) == RR_OK);
 
 	/* It gets the whole log, and the leader sees that it has caught up. */
-	CHECK(wait_applied(rr_server_applied_index(srv[leader]), 30000) == 0);
+	CHECK(wait_applied(rr_server_applied_index(srv[leader], RR_GROUP_DEFAULT_ID), 30000) == 0);
 
 	uint64_t end = now_ms() + rrt_ms(30000);
 
@@ -1307,7 +1310,8 @@ static int test_auto_promote(void)
 static int data_voter_of(int idx, int32_t id, size_t count)
 {
 	rr_consensus_member_t tab[RR_CONSENSUS_MEMBERS_MAX];
-	size_t n = rr_server_data_members(srv[idx], tab, RR_CONSENSUS_MEMBERS_MAX);
+	size_t n =
+	    rr_server_group_members(srv[idx], RR_GROUP_DEFAULT_ID, tab, RR_CONSENSUS_MEMBERS_MAX);
 
 	for (size_t i = 0; i < n; i++) {
 		if (tab[i].id == id) {
@@ -1413,8 +1417,9 @@ static size_t table_size(int idx, int cluster)
 {
 	rr_consensus_member_t tab[RR_CONSENSUS_MEMBERS_MAX];
 
-	return cluster ? rr_server_members(srv[idx], tab, RR_CONSENSUS_MEMBERS_MAX)
-	               : rr_server_data_members(srv[idx], tab, RR_CONSENSUS_MEMBERS_MAX);
+	return cluster ? rr_server_group_members(srv[idx], 0, tab, RR_CONSENSUS_MEMBERS_MAX)
+	               : rr_server_group_members(srv[idx], RR_GROUP_DEFAULT_ID, tab,
+	                                         RR_CONSENSUS_MEMBERS_MAX);
 }
 
 /* 0 when the founders have applied index within timeout_ms; the joiner is not waited for. */
@@ -1428,7 +1433,7 @@ static int wait_founders_applied(uint64_t index, long timeout_ms)
 		CHECK(tick_all() == 0);
 
 		for (int i = 0; i < NODES; i++) {
-			if (rr_server_applied_index(srv[i]) < index) {
+			if (rr_server_applied_index(srv[i], RR_GROUP_DEFAULT_ID) < index) {
 				all = 0;
 			}
 		}
@@ -1557,7 +1562,7 @@ static int wait_cursor(uint32_t topic, const char *name, uint32_t gen, uint64_t 
 			uint64_t v = 0;
 
 			if (srv[i] != NULL) {
-				rr_server_cursor_get(srv[i], topic, name, 1, &g, &v);
+				rr_server_cursor_get(srv[i], RR_GROUP_DEFAULT_ID, topic, name, 1, &g, &v);
 
 				if (g != gen || v != value) {
 					all = 0;
@@ -1584,7 +1589,7 @@ static int leader_stream(int leader, uint8_t *buf, size_t *len, uint64_t *index,
 	uint64_t off = 0;
 	bool last = false;
 
-	CHECK(rr_snapshot_acquire(srv[leader], &s) == RR_OK);
+	CHECK(rr_snapshot_acquire(srv[leader], RR_GROUP_DEFAULT_ID, &s) == RR_OK);
 	CHECK(s->stream_len <= JOIN_STREAM_MAX && (s->files[0].flags & RR_SNAPSHOT_FILE_STAGED) == 0);
 
 	while (!last) {
@@ -1598,7 +1603,7 @@ static int leader_stream(int leader, uint8_t *buf, size_t *len, uint64_t *index,
 	*index = s->index;
 	*term = s->term;
 	*first_seg = (size_t) s->files[0].stream_off + 2u + s->files[0].name_len + 8u + 1u;
-	rr_snapshot_release(srv[leader]);
+	rr_snapshot_release(srv[leader], RR_GROUP_DEFAULT_ID);
 	return 0;
 }
 
@@ -1607,7 +1612,8 @@ static rr_status_t feed_ops(rr_server_t *node, const uint8_t *buf, size_t len)
 {
 	for (size_t off = 0; off < len; off += 4096) {
 		size_t n = len - off < 4096 ? len - off : 4096;
-		rr_status_t st = rr_server_snapshot_store(node, 0, off, buf + off, n, off + n == len);
+		rr_status_t st = rr_server_snapshot_store(node, RR_GROUP_DEFAULT_ID, 0, off, buf + off, n,
+		                                          off + n == len);
 
 		if (st != RR_OK) {
 			return st;
@@ -1640,15 +1646,17 @@ static int join_refusals(int leader, int joiner)
 	CHECK(leader_stream(leader, good, &len, &index, &term, &seg) == 0);
 
 	/* A node that holds data takes no snapshot. */
-	CHECK(rr_server_snapshot_store(srv[leader], index, 0, good, 100, false) == RR_ERR_CONFLICT);
-	CHECK(rr_server_snapshot_store(srv[joiner], index, 0, good, 100, false) == RR_OK);
+	CHECK(rr_server_snapshot_store(srv[leader], RR_GROUP_DEFAULT_ID, index, 0, good, 100, false) ==
+	      RR_ERR_CONFLICT);
+	CHECK(rr_server_snapshot_store(srv[joiner], RR_GROUP_DEFAULT_ID, index, 0, good, 100, false) ==
+	      RR_OK);
 
 	/* A chunk at the wrong offset: refused, and what was received is dropped. */
-	CHECK(rr_server_snapshot_store(srv[joiner], index, 500, good + 500, 100, false) ==
-	      RR_ERR_CONFLICT);
+	CHECK(rr_server_snapshot_store(srv[joiner], RR_GROUP_DEFAULT_ID, index, 500, good + 500, 100,
+	                               false) == RR_ERR_CONFLICT);
 	CHECK(staging_gone() == 0);
-	CHECK(rr_server_snapshot_store(srv[joiner], index, 100, good + 100, 100, false) ==
-	      RR_ERR_CONFLICT);
+	CHECK(rr_server_snapshot_store(srv[joiner], RR_GROUP_DEFAULT_ID, index, 100, good + 100, 100,
+	                               false) == RR_ERR_CONFLICT);
 
 	/* A damaged head. */
 	memcpy(bad, good, len);
@@ -1659,19 +1667,25 @@ static int join_refusals(int leader, int joiner)
 	memcpy(bad, good, len);
 	bad[seg + RR_FILE_HEADER_BYTES + RR_BLOCK_HEADER_BYTES + 5] ^= 0x01;
 	CHECK(feed_ops(srv[joiner], bad, len) == RR_OK);
-	CHECK(rr_server_snapshot_load(srv[joiner], index, term, members, RR_CONSENSUS_MEMBERS_MAX,
-	                              &count) == RR_ERR_CORRUPT);
-	CHECK(staging_gone() == 0 && rr_server_checkpoint_index(srv[joiner]) == 0);
+	CHECK(rr_server_snapshot_load(srv[joiner], RR_GROUP_DEFAULT_ID, index, term, members,
+	                              RR_CONSENSUS_MEMBERS_MAX, &count) == RR_ERR_CORRUPT);
+	CHECK(staging_gone() == 0 && rr_server_checkpoint_index(srv[joiner], RR_GROUP_DEFAULT_ID) == 0);
 
 	/* A load for another index than the stream. */
 	CHECK(feed_ops(srv[joiner], good, len) == RR_OK);
-	CHECK(rr_server_snapshot_load(srv[joiner], index + 1, term, members, RR_CONSENSUS_MEMBERS_MAX,
-	                              &count) == RR_ERR_CONFLICT);
-	CHECK(staging_gone() == 0 && rr_server_checkpoint_index(srv[joiner]) == 0);
+	CHECK(rr_server_snapshot_load(srv[joiner], RR_GROUP_DEFAULT_ID, index + 1, term, members,
+	                              RR_CONSENSUS_MEMBERS_MAX, &count) == RR_ERR_CONFLICT);
+	CHECK(staging_gone() == 0 && rr_server_checkpoint_index(srv[joiner], RR_GROUP_DEFAULT_ID) == 0);
 
 	/* clear drops a stream in progress. */
-	CHECK(rr_server_snapshot_store(srv[joiner], index, 0, good, 100, false) == RR_OK);
-	rr_server_snapshot_clear(srv[joiner]);
+	CHECK(rr_server_snapshot_store(srv[joiner], RR_GROUP_DEFAULT_ID, index, 0, good, 100, false) ==
+	      RR_OK);
+
+	rr_path_kind_t kind;
+
+	rr_server_snapshot_clear(srv[joiner], 7);
+	CHECK(rr_path_kind(JOIN_STAGING, &kind) == RR_OK);
+	rr_server_snapshot_clear(srv[joiner], RR_GROUP_DEFAULT_ID);
 	CHECK(staging_gone() == 0);
 	return 0;
 }
@@ -1725,7 +1739,7 @@ static int test_join_snapshot(void)
 	CHECK(first_log_index(3) > 1);
 	CHECK(commit_msg(leader, topic_id, 100, 100, &last) == 0);
 	CHECK(wait_applied(last, 30000) == 0);
-	CHECK(rr_server_applied_index(srv[3]) >= last);
+	CHECK(rr_server_applied_index(srv[3], RR_GROUP_DEFAULT_ID) >= last);
 	return 0;
 }
 
@@ -1751,36 +1765,39 @@ static int test_cursors(void)
 	int f2 = (leader + 2) % NODES;
 
 	/* A follower acks. Only that node knows it until the flush reaches the leader and the log. */
-	CHECK(rr_server_cursor_ack(srv[f1], 1, "billing", 0, 3) == RR_OK);
-	rr_server_cursor_get(srv[f1], 1, "billing", 0, &g, &v);
+	CHECK(rr_server_cursor_ack(srv[f1], RR_GROUP_DEFAULT_ID, 1, "billing", 0, 3) == RR_OK);
+	rr_server_cursor_get(srv[f1], RR_GROUP_DEFAULT_ID, 1, "billing", 0, &g, &v);
 	CHECK(g == 0 && v == 3);
-	rr_server_cursor_get(srv[f2], 1, "billing", 0, &g, &v);
+	rr_server_cursor_get(srv[f2], RR_GROUP_DEFAULT_ID, 1, "billing", 0, &g, &v);
 	CHECK(g == 0 && v == 0);
 	CHECK(wait_cursor(1, "billing", 0, 3, 15000) == 0);
 
 	/* The leader acks for itself. A lower ack of the same generation changes nothing. */
-	CHECK(rr_server_cursor_ack(srv[leader], 1, "billing", 0, 5) == RR_OK);
-	CHECK(rr_server_cursor_ack(srv[f1], 1, "billing", 0, 2) == RR_OK);
+	CHECK(rr_server_cursor_ack(srv[leader], RR_GROUP_DEFAULT_ID, 1, "billing", 0, 5) == RR_OK);
+	CHECK(rr_server_cursor_ack(srv[f1], RR_GROUP_DEFAULT_ID, 1, "billing", 0, 2) == RR_OK);
 	CHECK(wait_cursor(1, "billing", 0, 5, 15000) == 0);
 
 	/* A higher generation replaces the cursor, even with a lower value. */
-	CHECK(rr_server_cursor_ack(srv[f2], 1, "billing", 1, 1) == RR_OK);
+	CHECK(rr_server_cursor_ack(srv[f2], RR_GROUP_DEFAULT_ID, 1, "billing", 1, 1) == RR_OK);
 	CHECK(wait_cursor(1, "billing", 1, 1, 15000) == 0);
 
 	/* An ack of the old generation is refused at once, and one that is in flight is dropped. */
-	CHECK(rr_server_cursor_ack(srv[f1], 1, "billing", 0, 4) == RR_ERR_CONFLICT);
-	CHECK(rr_server_cursor_ack(srv[f1], 1, "billing", 1, 4) == RR_OK);
+	CHECK(rr_server_cursor_ack(srv[f1], RR_GROUP_DEFAULT_ID, 1, "billing", 0, 4) ==
+	      RR_ERR_CONFLICT);
+	CHECK(rr_server_cursor_ack(srv[f1], RR_GROUP_DEFAULT_ID, 1, "billing", 1, 4) == RR_OK);
 	CHECK(wait_cursor(1, "billing", 1, 4, 15000) == 0);
 
 	/* A second subscription is its own row. */
-	CHECK(rr_server_cursor_ack(srv[f2], 1, "audit", 0, 2) == RR_OK);
+	CHECK(rr_server_cursor_ack(srv[f2], RR_GROUP_DEFAULT_ID, 1, "audit", 0, 2) == RR_OK);
 	CHECK(wait_cursor(1, "audit", 0, 2, 15000) == 0);
 	CHECK(wait_cursor(1, "billing", 1, 4, 15000) == 0);
 
 	/* A bad ack is refused on the node. */
-	CHECK(rr_server_cursor_ack(srv[f1], 9, "billing", 0, 1) == RR_ERR_NOT_FOUND);
-	CHECK(rr_server_cursor_ack(srv[f1], 1, "billing", 1, 6) == RR_ERR_INVALID);
-	CHECK(rr_server_cursor_ack(srv[f1], 1, "bad name", 1, 1) == RR_ERR_INVALID);
+	CHECK(rr_server_cursor_ack(srv[f1], RR_GROUP_DEFAULT_ID, 9, "billing", 0, 1) ==
+	      RR_ERR_NOT_FOUND);
+	CHECK(rr_server_cursor_ack(srv[f1], RR_GROUP_DEFAULT_ID, 1, "billing", 1, 6) == RR_ERR_INVALID);
+	CHECK(rr_server_cursor_ack(srv[f1], RR_GROUP_DEFAULT_ID, 1, "bad name", 1, 1) ==
+	      RR_ERR_INVALID);
 
 	/* Lose the leader: an ack on a follower reaches the new leader. */
 	rr_server_destroy(srv[leader]);
@@ -1792,7 +1809,7 @@ static int test_cursors(void)
 
 	int other = nl == f1 ? f2 : f1;
 
-	CHECK(rr_server_cursor_ack(srv[other], 1, "billing", 1, 5) == RR_OK);
+	CHECK(rr_server_cursor_ack(srv[other], RR_GROUP_DEFAULT_ID, 1, "billing", 1, 5) == RR_OK);
 	CHECK(wait_cursor(1, "billing", 1, 5, 20000) == 0);
 
 	/* The old leader comes back and learns the cursor from the log. */
@@ -1824,7 +1841,7 @@ static int test_local_cursor_restart(void)
 	int f2 = (leader + 2) % NODES;
 
 	/* No tick between the ack and the loss of the other nodes: the flush never leaves f1. */
-	CHECK(rr_server_cursor_ack(srv[f1], 1, "billing", 0, 3) == RR_OK);
+	CHECK(rr_server_cursor_ack(srv[f1], RR_GROUP_DEFAULT_ID, 1, "billing", 0, 3) == RR_OK);
 	rr_server_destroy(srv[leader]);
 	srv[leader] = NULL;
 	rr_server_destroy(srv[f2]);
@@ -1833,9 +1850,9 @@ static int test_local_cursor_restart(void)
 	srv[f1] = NULL;
 
 	CHECK(rr_server_create(&cfgs[f1], &srv[f1]) == RR_OK);
-	rr_server_cursor_get(srv[f1], 1, "billing", 1, &g, &v);
+	rr_server_cursor_get(srv[f1], RR_GROUP_DEFAULT_ID, 1, "billing", 1, &g, &v);
 	CHECK(g == 0 && v == 0);
-	rr_server_cursor_get(srv[f1], 1, "billing", 0, &g, &v);
+	rr_server_cursor_get(srv[f1], RR_GROUP_DEFAULT_ID, 1, "billing", 0, &g, &v);
 	CHECK(g == 0 && v == 3);
 	return 0;
 }
@@ -1887,11 +1904,11 @@ static int test_cursor_frame_dropped(void)
 
 	rr_server_destroy(srv[leader]);
 	srv[leader] = NULL;
-	CHECK(rr_server_cursor_ack(srv[f1], 1, "billing", 0, 3) == RR_OK);
+	CHECK(rr_server_cursor_ack(srv[f1], RR_GROUP_DEFAULT_ID, 1, "billing", 0, 3) == RR_OK);
 
 	/* About ten flush intervals, with f1 still sure that the dead node leads. */
 	CHECK(tick_one(f1, 200) == 0);
-	rr_server_cursor_get(srv[f2], 1, "billing", 0, &g, &v);
+	rr_server_cursor_get(srv[f2], RR_GROUP_DEFAULT_ID, 1, "billing", 0, &g, &v);
 	CHECK(g == 0 && v == 0);
 
 	/* The election happens and the sender sends the cursor again. */
@@ -1924,7 +1941,7 @@ static int wait_owner(uint32_t topic, const char *name, uint32_t node, uint64_t 
 				continue;
 			}
 
-			int has = rr_server_lease_owner(srv[i], topic, name, &n, &s);
+			int has = rr_server_lease_owner(srv[i], RR_GROUP_DEFAULT_ID, topic, name, &n, &s);
 
 			if (node == 0 ? has != 0 : (!has || n != node || s != session)) {
 				all = 0;
@@ -1948,7 +1965,8 @@ static int wait_standbys(size_t want, long ms)
 	while (guard_ms() < end) {
 		CHECK(step() == 0);
 
-		if (leader_count(&leader) == 1 && rr_server_lease_standbys(srv[leader]) == want) {
+		if (leader_count(&leader) == 1 &&
+		    rr_server_lease_standbys(srv[leader], RR_GROUP_DEFAULT_ID) == want) {
 			return 0;
 		}
 	}
@@ -2132,25 +2150,26 @@ static int test_lease_handoff(void)
 	uint32_t n2 = (uint32_t) node_id_of(f2);
 
 	/* A bad request is refused on the node. */
-	CHECK(rr_server_lease_request(srv[f1], 9, "g", 101) == RR_ERR_NOT_FOUND);
-	CHECK(rr_server_lease_request(srv[f1], 1, "bad name", 101) == RR_ERR_INVALID);
-	CHECK(rr_server_lease_request(srv[f1], 1, "g", 0) == RR_ERR_INVALID);
-	CHECK(rr_server_lease_release(srv[f1], 1, "g", 101) == RR_ERR_NOT_FOUND);
+	CHECK(rr_server_lease_request(srv[f1], RR_GROUP_DEFAULT_ID, 9, "g", 101) == RR_ERR_NOT_FOUND);
+	CHECK(rr_server_lease_request(srv[f1], RR_GROUP_DEFAULT_ID, 1, "bad name", 101) ==
+	      RR_ERR_INVALID);
+	CHECK(rr_server_lease_request(srv[f1], RR_GROUP_DEFAULT_ID, 1, "g", 0) == RR_ERR_INVALID);
+	CHECK(rr_server_lease_release(srv[f1], RR_GROUP_DEFAULT_ID, 1, "g", 101) == RR_ERR_NOT_FOUND);
 
 	/* The first request gets the role, on every node, and the generation stays 0. */
-	CHECK(rr_server_lease_request(srv[f1], 1, "g", 101) == RR_OK);
+	CHECK(rr_server_lease_request(srv[f1], RR_GROUP_DEFAULT_ID, 1, "g", 101) == RR_OK);
 	CHECK(wait_owner(1, "g", n1, 101, 15000) == 0);
 	CHECK(wait_cursor(1, "g", 0, 0, 15000) == 0);
 
 	/* A second request waits: the owner stays. */
-	CHECK(rr_server_lease_request(srv[f2], 1, "g", 102) == RR_OK);
+	CHECK(rr_server_lease_request(srv[f2], RR_GROUP_DEFAULT_ID, 1, "g", 102) == RR_OK);
 	CHECK(wait_standbys(2, 15000) == 0);
 	tick_for(300);
 	CHECK(wait_owner(1, "g", n1, 101, 1000) == 0);
 
 	/* The owner acks 3 and leaves. The ack reaches the log, then the role moves with the cursor. */
-	CHECK(rr_server_cursor_ack(srv[f1], 1, "g", 0, 3) == RR_OK);
-	CHECK(rr_server_lease_release(srv[f1], 1, "g", 101) == RR_OK);
+	CHECK(rr_server_cursor_ack(srv[f1], RR_GROUP_DEFAULT_ID, 1, "g", 0, 3) == RR_OK);
+	CHECK(rr_server_lease_release(srv[f1], RR_GROUP_DEFAULT_ID, 1, "g", 101) == RR_OK);
 	CHECK(wait_owner(1, "g", n2, 102, 15000) == 0);
 
 	/* The generation does not change, so the order in the log is the only fence: the new owner's
@@ -2158,12 +2177,12 @@ static int test_lease_handoff(void)
 	uint32_t g = 0;
 	uint64_t v = 0;
 
-	rr_server_cursor_get(srv[f2], 1, "g", 1, &g, &v);
+	rr_server_cursor_get(srv[f2], RR_GROUP_DEFAULT_ID, 1, "g", 1, &g, &v);
 	CHECK(g == 0 && v == 3);
 	CHECK(wait_cursor(1, "g", 0, 3, 15000) == 0);
 
 	/* A request that comes while the role is taken waits behind it. */
-	CHECK(rr_server_lease_request(srv[f1], 1, "g", 103) == RR_OK);
+	CHECK(rr_server_lease_request(srv[f1], RR_GROUP_DEFAULT_ID, 1, "g", 103) == RR_OK);
 	CHECK(wait_standbys(2, 15000) == 0);
 
 	/* The leader dies. The new leader learns the consumers from the nodes, and the owner stays. */
@@ -2177,12 +2196,12 @@ static int test_lease_handoff(void)
 	CHECK(wait_owner(1, "g", n2, 102, 1000) == 0);
 
 	/* The owner leaves: the waiting consumer gets the role, with the same generation and cursor. */
-	CHECK(rr_server_lease_release(srv[f2], 1, "g", 102) == RR_OK);
+	CHECK(rr_server_lease_release(srv[f2], RR_GROUP_DEFAULT_ID, 1, "g", 102) == RR_OK);
 	CHECK(wait_owner(1, "g", n1, 103, 15000) == 0);
 	CHECK(wait_cursor(1, "g", 0, 3, 15000) == 0);
 
 	/* The last consumer leaves: the role is free. */
-	CHECK(rr_server_lease_release(srv[f1], 1, "g", 103) == RR_OK);
+	CHECK(rr_server_lease_release(srv[f1], RR_GROUP_DEFAULT_ID, 1, "g", 103) == RR_OK);
 	CHECK(wait_owner(1, "g", 0, 0, 15000) == 0);
 	CHECK(wait_standbys(0, 15000) == 0);
 	return 0;
@@ -2217,11 +2236,11 @@ static int test_lease_owner_death(void)
 	uint32_t n1 = (uint32_t) node_id_of(f1);
 	uint32_t n2 = (uint32_t) node_id_of(f2);
 
-	CHECK(rr_server_lease_request(srv[f1], 1, "g", 101) == RR_OK);
+	CHECK(rr_server_lease_request(srv[f1], RR_GROUP_DEFAULT_ID, 1, "g", 101) == RR_OK);
 	CHECK(wait_owner(1, "g", n1, 101, 15000) == 0);
-	CHECK(rr_server_lease_request(srv[f2], 1, "g", 102) == RR_OK);
+	CHECK(rr_server_lease_request(srv[f2], RR_GROUP_DEFAULT_ID, 1, "g", 102) == RR_OK);
 	CHECK(wait_standbys(2, 15000) == 0);
-	CHECK(rr_server_cursor_ack(srv[f1], 1, "g", 0, 3) == RR_OK);
+	CHECK(rr_server_cursor_ack(srv[f1], RR_GROUP_DEFAULT_ID, 1, "g", 0, 3) == RR_OK);
 	CHECK(wait_cursor(1, "g", 0, 3, 15000) == 0);
 
 	/* The owner node dies: no release, no last flush. */
@@ -2231,18 +2250,18 @@ static int test_lease_owner_death(void)
 
 	/* The forced hand-off bumped the generation and kept the cursor. */
 	if (wait_cursor(1, "g", 1, 3, 15000) != 0) {
-		rr_server_cursor_get(srv[leader], 1, "g", 1, &g, &v);
+		rr_server_cursor_get(srv[leader], RR_GROUP_DEFAULT_ID, 1, "g", 1, &g, &v);
 		fprintf(stderr, "owner death: the leader's cursor is at gen %u, value %llu\n", (unsigned) g,
 		        (unsigned long long) v);
 		CHECK(0);
 	}
 
 	/* A late ack of the dead owner carries the old generation and is dropped. */
-	rr_server_cursor_ack(srv[f2], 1, "g", 0, 5);
+	rr_server_cursor_ack(srv[f2], RR_GROUP_DEFAULT_ID, 1, "g", 0, 5);
 	tick_for(300);
-	rr_server_cursor_get(srv[leader], 1, "g", 1, &g, &v);
+	rr_server_cursor_get(srv[leader], RR_GROUP_DEFAULT_ID, 1, "g", 1, &g, &v);
 	CHECK(g == 1 && v == 3);
-	rr_server_cursor_get(srv[f2], 1, "g", 0, &g, &v);
+	rr_server_cursor_get(srv[f2], RR_GROUP_DEFAULT_ID, 1, "g", 0, &g, &v);
 	CHECK(g == 1 && v == 3);
 	limit_owner_ms = 0;
 	return 0;
@@ -2276,11 +2295,11 @@ static int test_lease_leader_owner_death(void)
 	uint32_t n1 = (uint32_t) node_id_of(f1);
 	uint32_t nl_old = (uint32_t) node_id_of(leader);
 
-	CHECK(rr_server_lease_request(srv[leader], 1, "g", 101) == RR_OK);
+	CHECK(rr_server_lease_request(srv[leader], RR_GROUP_DEFAULT_ID, 1, "g", 101) == RR_OK);
 	CHECK(wait_owner(1, "g", nl_old, 101, 15000) == 0);
-	CHECK(rr_server_lease_request(srv[f1], 1, "g", 102) == RR_OK);
+	CHECK(rr_server_lease_request(srv[f1], RR_GROUP_DEFAULT_ID, 1, "g", 102) == RR_OK);
 	CHECK(wait_standbys(2, 15000) == 0);
-	CHECK(rr_server_cursor_ack(srv[leader], 1, "g", 0, 3) == RR_OK);
+	CHECK(rr_server_cursor_ack(srv[leader], RR_GROUP_DEFAULT_ID, 1, "g", 0, 3) == RR_OK);
 	CHECK(wait_cursor(1, "g", 0, 3, 15000) == 0);
 
 	rr_server_destroy(srv[leader]);
@@ -2293,9 +2312,9 @@ static int test_lease_leader_owner_death(void)
 	CHECK(wait_cursor(1, "g", 1, 3, 15000) == 0);
 
 	/* A late ack of the dead owner carries the old generation and is dropped. */
-	rr_server_cursor_ack(srv[f1], 1, "g", 0, 5);
+	rr_server_cursor_ack(srv[f1], RR_GROUP_DEFAULT_ID, 1, "g", 0, 5);
 	tick_for(300);
-	rr_server_cursor_get(srv[nl], 1, "g", 1, &g, &v);
+	rr_server_cursor_get(srv[nl], RR_GROUP_DEFAULT_ID, 1, "g", 1, &g, &v);
 	CHECK(g == 1 && v == 3);
 	limit_owner_ms = 0;
 	return 0;
@@ -2329,9 +2348,9 @@ static int test_lease_lone_owner_death(void)
 	uint32_t n1 = (uint32_t) node_id_of(f1);
 	uint32_t n2 = (uint32_t) node_id_of(f2);
 
-	CHECK(rr_server_lease_request(srv[f1], 1, "g", 101) == RR_OK);
+	CHECK(rr_server_lease_request(srv[f1], RR_GROUP_DEFAULT_ID, 1, "g", 101) == RR_OK);
 	CHECK(wait_owner(1, "g", n1, 101, 15000) == 0);
-	CHECK(rr_server_cursor_ack(srv[f1], 1, "g", 0, 3) == RR_OK);
+	CHECK(rr_server_cursor_ack(srv[f1], RR_GROUP_DEFAULT_ID, 1, "g", 0, 3) == RR_OK);
 	CHECK(wait_cursor(1, "g", 0, 3, 15000) == 0);
 
 	rr_server_destroy(srv[f1]);
@@ -2340,10 +2359,10 @@ static int test_lease_lone_owner_death(void)
 	CHECK(wait_cursor(1, "g", 1, 3, 15000) == 0);
 
 	/* The next consumer takes a role that nobody holds: no second bump. */
-	CHECK(rr_server_lease_request(srv[f2], 1, "g", 102) == RR_OK);
+	CHECK(rr_server_lease_request(srv[f2], RR_GROUP_DEFAULT_ID, 1, "g", 102) == RR_OK);
 	CHECK(wait_owner(1, "g", n2, 102, 15000) == 0);
 	tick_for(200);
-	rr_server_cursor_get(srv[leader], 1, "g", 1, &g, &v);
+	rr_server_cursor_get(srv[leader], RR_GROUP_DEFAULT_ID, 1, "g", 1, &g, &v);
 
 	if (g != 1 || v != 3) {
 		fprintf(stderr, "lone owner death: the leader's cursor is at gen %u, value %llu\n",
@@ -2382,11 +2401,11 @@ static int test_lease_stall_handoff(void)
 	uint32_t n1 = (uint32_t) node_id_of(f1);
 	uint32_t n2 = (uint32_t) node_id_of(f2);
 
-	CHECK(rr_server_lease_request(srv[f1], 1, "g", 101) == RR_OK);
+	CHECK(rr_server_lease_request(srv[f1], RR_GROUP_DEFAULT_ID, 1, "g", 101) == RR_OK);
 	CHECK(wait_owner(1, "g", n1, 101, 15000) == 0);
-	CHECK(rr_server_lease_request(srv[f2], 1, "g", 102) == RR_OK);
+	CHECK(rr_server_lease_request(srv[f2], RR_GROUP_DEFAULT_ID, 1, "g", 102) == RR_OK);
 	CHECK(wait_standbys(2, 15000) == 0);
-	CHECK(rr_server_cursor_ack(srv[f1], 1, "g", 0, 3) == RR_OK);
+	CHECK(rr_server_cursor_ack(srv[f1], RR_GROUP_DEFAULT_ID, 1, "g", 0, 3) == RR_OK);
 	CHECK(wait_cursor(1, "g", 0, 3, 15000) == 0);
 
 	rr_server_destroy(srv[f1]);
@@ -2414,8 +2433,8 @@ static int cursor_agreed(int a, int b, const char *name, uint32_t *g, uint64_t *
 		uint64_t vb = 0;
 
 		CHECK(step() == 0);
-		rr_server_cursor_get(srv[a], 1, name, 1, &ga, &va);
-		rr_server_cursor_get(srv[b], 1, name, 1, &gb, &vb);
+		rr_server_cursor_get(srv[a], RR_GROUP_DEFAULT_ID, 1, name, 1, &ga, &va);
+		rr_server_cursor_get(srv[b], RR_GROUP_DEFAULT_ID, 1, name, 1, &gb, &vb);
 
 		if (ga == gb && va == vb) {
 			*g = ga;
@@ -2460,18 +2479,18 @@ static int test_lease_seek_race(void)
 
 	for (int k = 0; k < RACE_STREAMS; k++) {
 		snprintf(names[k], sizeof(names[k]), "g%d", k);
-		CHECK(rr_server_lease_request(srv[f1], 1, names[k], 101) == RR_OK);
+		CHECK(rr_server_lease_request(srv[f1], RR_GROUP_DEFAULT_ID, 1, names[k], 101) == RR_OK);
 		CHECK(wait_owner(1, names[k], n1, 101, 15000) == 0);
 	}
 
 	for (int k = 0; k < RACE_STREAMS; k++) {
-		CHECK(rr_server_lease_request(srv[f2], 1, names[k], 102) == RR_OK);
+		CHECK(rr_server_lease_request(srv[f2], RR_GROUP_DEFAULT_ID, 1, names[k], 102) == RR_OK);
 	}
 
 	CHECK(wait_standbys(2 * RACE_STREAMS, 15000) == 0);
 
 	for (int k = 0; k < RACE_STREAMS; k++) {
-		rr_status_t st = rr_server_cursor_ack(srv[f1], 1, names[k], 0, 3);
+		rr_status_t st = rr_server_cursor_ack(srv[f1], RR_GROUP_DEFAULT_ID, 1, names[k], 0, 3);
 
 		if (st != RR_OK) {
 			fprintf(stderr, "seek race: the ack of stream %s has status %d\n", names[k], (int) st);
@@ -2500,7 +2519,8 @@ static int test_lease_seek_race(void)
 
 		for (int k = 0; k < RACE_STREAMS; k++) {
 			if (!seeked[k] && clock_ms() >= t0 + 200u + 40u * (uint64_t) k) {
-				CHECK(rr_server_cursor_seek(srv[leader], 1, names[k], 0, 1) == RR_OK);
+				CHECK(rr_server_cursor_seek(srv[leader], RR_GROUP_DEFAULT_ID, 1, names[k], 0, 1) ==
+				      RR_OK);
 				seeked[k] = 1;
 			}
 
@@ -2550,24 +2570,25 @@ static int test_lease_self_fence(void)
 
 	int f1 = (leader + 1) % NODES;
 
-	CHECK(rr_server_lease_request(srv[f1], 1, "g", 101) == RR_OK);
+	CHECK(rr_server_lease_request(srv[f1], RR_GROUP_DEFAULT_ID, 1, "g", 101) == RR_OK);
 	CHECK(wait_owner(1, "g", (uint32_t) node_id_of(f1), 101, 15000) == 0);
-	CHECK(rr_server_lease_fenced(srv[f1]) == 0);
+	CHECK(rr_server_lease_fenced(srv[f1], RR_GROUP_DEFAULT_ID) == 0);
 
 	/* Only this node runs: the leader and the other follower say nothing. */
 	watch_start();
 	CHECK(tick_one(f1, 600) == 0);
-	CHECK(rr_server_lease_fenced(srv[f1]) == 1);
+	CHECK(rr_server_lease_fenced(srv[f1], RR_GROUP_DEFAULT_ID) == 1 &&
+	      rr_server_lease_fenced(srv[f1], 7) == 0);
 	CHECK(atomic_load(&watch_seen[3]) == 1);
 
 	/* The group runs again and the node hears the leader: it is free to deliver. */
 	uint64_t end = guard_ms() + rrt_ms(15000u);
 
-	while (guard_ms() < end && rr_server_lease_fenced(srv[f1]) != 0) {
+	while (guard_ms() < end && rr_server_lease_fenced(srv[f1], RR_GROUP_DEFAULT_ID) != 0) {
 		CHECK(step() == 0);
 	}
 
-	CHECK(rr_server_lease_fenced(srv[f1]) == 0);
+	CHECK(rr_server_lease_fenced(srv[f1], RR_GROUP_DEFAULT_ID) == 0);
 	watch_stop();
 	CHECK(atomic_load(&watch_seen[4]) >= 1);
 	limit_owner_ms = 0;
@@ -2593,7 +2614,7 @@ static int prepare_msg(int leader, uint32_t topic_id, uint8_t key, uint64_t seq,
 	p.msgs = &m;
 	p.msg_count = 1;
 	CHECK(rr_txn_payload_encode(&p, buf, sizeof(buf), &len) == RR_OK);
-	CHECK(rr_server_prepare_encoded(srv[leader], PREPARE_PRINCIPAL, 1, seq, 1,
+	CHECK(rr_server_prepare_encoded(srv[leader], RR_GROUP_DEFAULT_ID, PREPARE_PRINCIPAL, 1, seq, 1,
 	                                buf + RR_TXN_PAYLOAD_FIXED_BYTES,
 	                                len - RR_TXN_PAYLOAD_FIXED_BYTES, index) == RR_OK);
 	return 0;
@@ -2841,7 +2862,7 @@ static int test_topic_drop(void)
 	CHECK(prepare_msg(leader, orders, 50, 300, &prep) == 0);
 	last = prep > last ? prep : last;
 	CHECK(wait_applied(last, 15000) == 0);
-	CHECK(rr_server_cursor_ack(srv[leader], orders, "sub", 0, 2) == RR_OK);
+	CHECK(rr_server_cursor_ack(srv[leader], RR_GROUP_DEFAULT_ID, orders, "sub", 0, 2) == RR_OK);
 	CHECK(wait_cursor(orders, "sub", 0, 2, 15000) == 0);
 
 	/* The dry run reports the impact and changes nothing. */
@@ -2875,7 +2896,7 @@ static int test_topic_drop(void)
 	CHECK(rr_server_topic_drop(srv[cl], "bad/name", &unused) == RR_ERR_INVALID);
 	CHECK(rr_server_topic_find(srv[leader], "orders", &g) == RR_ERR_NOT_FOUND);
 
-	rr_server_cursor_get(srv[leader], orders, "sub", 1, &g, &v);
+	rr_server_cursor_get(srv[leader], RR_GROUP_DEFAULT_ID, orders, "sub", 1, &g, &v);
 	CHECK(v == 0);
 
 	/* The other topic is untouched. */
@@ -2892,7 +2913,7 @@ static int test_topic_drop(void)
 	CHECK(rr_server_create(&cfgs[down], &srv[down]) == RR_OK);
 	CHECK(wait_applied(drop, 20000) == 0);
 	CHECK(wait_folder_gone("orders", 15000) == 0);
-	CHECK(!rr_server_is_leader(srv[down]));
+	CHECK(!rr_server_is_leader(srv[down], RR_GROUP_DEFAULT_ID));
 	CHECK(rr_server_topic_drop(srv[down], "keep", &unused) == RR_ERR_DENIED);
 
 	/* The id is never used again: the same name gets a new one. */
@@ -3090,14 +3111,14 @@ static int test_prepare_failover(void)
 	rr_server_destroy(srv[old]);
 	srv[old] = NULL;
 	CHECK(wait_leader(&leader) == 0 && leader != old);
-	CHECK(rr_server_decide(srv[leader], true, id_a, 2, 3, &last) == RR_OK);
-	CHECK(rr_server_decide(srv[leader], false, id_b, 2, 4, &last) == RR_OK);
+	CHECK(rr_server_decide(srv[leader], RR_GROUP_DEFAULT_ID, true, id_a, 2, 3, &last) == RR_OK);
+	CHECK(rr_server_decide(srv[leader], RR_GROUP_DEFAULT_ID, false, id_b, 2, 4, &last) == RR_OK);
 	CHECK(wait_applied(last, 15000) == 0);
 
 	CHECK(rr_server_create(&cfgs[old], &srv[old]) == RR_OK);
 	CHECK(commit_n(leader, 300, 1, &last) == 0);
 	CHECK(wait_applied(last, 20000) == 0);
-	CHECK(!rr_server_is_leader(srv[old]));
+	CHECK(!rr_server_is_leader(srv[old], RR_GROUP_DEFAULT_ID));
 
 	for (int i = 0; i < NODES; i++) {
 		rr_server_destroy(srv[i]);
@@ -3624,7 +3645,7 @@ static int wait_founders(uint64_t index, long timeout_ms)
 		CHECK(tick_all() == 0);
 
 		for (int i = 0; i < NODES; i++) {
-			if (rr_server_applied_index(srv[i]) < index) {
+			if (rr_server_applied_index(srv[i], RR_GROUP_DEFAULT_ID) < index) {
 				all = 0;
 			}
 		}
@@ -3715,7 +3736,7 @@ static int joiner_empty(void)
 {
 	uint32_t id = 0;
 
-	CHECK(rr_server_checkpoint_index(srv[3]) == 0);
+	CHECK(rr_server_checkpoint_index(srv[3], RR_GROUP_DEFAULT_ID) == 0);
 	CHECK(rr_server_topic_find(srv[3], "orders", &id) == RR_ERR_NOT_FOUND);
 	return 0;
 }
@@ -3762,9 +3783,9 @@ static int test_join_state(void)
 	CHECK(prepare_msg(leader, topic_id, 201, 201, &id_a) == 0);
 	CHECK(prepare_msg(leader, topic_id, 202, 202, &id_b) == 0);
 	CHECK(prepare_msg(leader, topic_id, 203, 203, &id_c) == 0);
-	CHECK(rr_server_decide(srv[leader], true, id_a, 2, 3, &last) == RR_OK);
-	CHECK(rr_server_decide(srv[leader], false, id_b, 2, 4, &last) == RR_OK);
-	CHECK(rr_server_decide(srv[leader], true, id_c, 2, 5, &last) == RR_OK);
+	CHECK(rr_server_decide(srv[leader], RR_GROUP_DEFAULT_ID, true, id_a, 2, 3, &last) == RR_OK);
+	CHECK(rr_server_decide(srv[leader], RR_GROUP_DEFAULT_ID, false, id_b, 2, 4, &last) == RR_OK);
+	CHECK(rr_server_decide(srv[leader], RR_GROUP_DEFAULT_ID, true, id_c, 2, 5, &last) == RR_OK);
 
 	for (uint8_t k = 61; k <= 120; k++) {
 		CHECK(commit_msg(leader, topic_id, k, 200u + k, &last) == 0);
@@ -3814,12 +3835,14 @@ static int test_join_state(void)
 
 	CHECK(first_log_index(3) > first);
 	CHECK(same_topic_files(leader, 3, "orders") == 0);
-	uint64_t before = rr_server_applied_index(srv[3]);
+	uint64_t before = rr_server_applied_index(srv[3], RR_GROUP_DEFAULT_ID);
 
 	stop_joiner();
 	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
-	CHECK(rr_server_applied_index(srv[3]) >= rr_server_checkpoint_index(srv[3]));
-	CHECK(rr_server_checkpoint_index(srv[3]) > 0 && rr_server_applied_index(srv[3]) <= before);
+	CHECK(rr_server_applied_index(srv[3], RR_GROUP_DEFAULT_ID) >=
+	      rr_server_checkpoint_index(srv[3], RR_GROUP_DEFAULT_ID));
+	CHECK(rr_server_checkpoint_index(srv[3], RR_GROUP_DEFAULT_ID) > 0 &&
+	      rr_server_applied_index(srv[3], RR_GROUP_DEFAULT_ID) <= before);
 	CHECK(same_topic_files(leader, 3, "orders") == 0);
 
 	for (int i = 0; i < SLOTS; i++) {
@@ -3878,7 +3901,7 @@ static int test_join_restart(void)
 	}
 
 	CHECK(wait_applied(last, 30000) == 0);
-	CHECK(rr_server_applied_index(srv[3]) >= last);
+	CHECK(rr_server_applied_index(srv[3], RR_GROUP_DEFAULT_ID) >= last);
 	CHECK(same_topic_files(leader, 3, "orders") == 0);
 	return 0;
 }
@@ -3949,7 +3972,8 @@ static int wait_find(const char *name)
 /* Make a node the data leader: the others restart, so its election timer ends first. */
 static int make_leader(int node)
 {
-	for (int round = 0; round < 15 && !rr_server_is_leader(srv[node]); round++) {
+	for (int round = 0; round < 15 && !rr_server_is_leader(srv[node], RR_GROUP_DEFAULT_ID);
+	     round++) {
 		bool up[NODES];
 
 		for (int i = 0; i < NODES; i++) {
@@ -3970,7 +3994,7 @@ static int make_leader(int node)
 		tick_for(1500);
 	}
 
-	CHECK(rr_server_is_leader(srv[node]));
+	CHECK(rr_server_is_leader(srv[node], RR_GROUP_DEFAULT_ID));
 	return 0;
 }
 
@@ -4001,7 +4025,7 @@ static int test_stale_topic_table(void)
 		CHECK(tick_all() == 0);
 
 		for (int i = 0; i < NODES; i++) {
-			fresh = srv[i] != NULL && rr_server_cluster_is_leader(srv[i]) ? i : fresh;
+			fresh = srv[i] != NULL && rr_server_is_leader(srv[i], 0) ? i : fresh;
 		}
 	}
 
@@ -4026,7 +4050,7 @@ static int test_stale_topic_table(void)
 	CHECK(wait_find("orders") == 0);
 	CHECK(rr_server_topic_drop(srv[cl], "old", &index) == RR_OK);
 	CHECK(wait_folder_gone("old", 20000) == 0);
-	CHECK(rr_server_cluster_applied_index(srv[cut]) < index);
+	CHECK(rr_server_applied_index(srv[cut], 0) < index);
 
 	rr_server_destroy(srv[leader]);
 	srv[leader] = NULL;
@@ -4034,12 +4058,13 @@ static int test_stale_topic_table(void)
 	tick_for(1000);
 
 	/* It still lists the dropped topic, and must not propose it again and again. */
-	uint64_t applied = rr_server_applied_index(srv[cut]);
+	uint64_t applied = rr_server_applied_index(srv[cut], RR_GROUP_DEFAULT_ID);
 
 	tick_for(1000);
-	CHECK(rr_server_applied_index(srv[cut]) == applied);
+	CHECK(rr_server_applied_index(srv[cut], RR_GROUP_DEFAULT_ID) == applied);
 	CHECK(rr_server_topic_find(srv[cut], "old", &old) == RR_ERR_NOT_FOUND);
-	CHECK(rr_server_is_leader(srv[cut]) && rr_server_cluster_applied_index(srv[cut]) < index);
+	CHECK(rr_server_is_leader(srv[cut], RR_GROUP_DEFAULT_ID) &&
+	      rr_server_applied_index(srv[cut], 0) < index);
 	CHECK(all_have_topic("orders", id) == 0);
 
 	/* The node hears from the cluster group again: new topics reach the data group. */
@@ -4352,7 +4377,7 @@ static int test_stale_member_table(void)
 	srv[leader] = NULL;
 	CHECK(make_leader(cut) == 0);
 	tick_for(2000);
-	CHECK(rr_server_is_leader(srv[cut]) && table_size(cut, 1) == 3);
+	CHECK(rr_server_is_leader(srv[cut], RR_GROUP_DEFAULT_ID) && table_size(cut, 1) == 3);
 	CHECK(table_size(cut, 0) == 4);
 
 	/* The node hears from the cluster group again: the data group follows its changes. */
@@ -4486,11 +4511,12 @@ static int test_stale_member_backlog(void)
 	rr_meta_free(&old);
 	CHECK(leader == cut);
 	tick_for(1500);
-	CHECK(rr_server_is_leader(srv[cut]) && table_size(cut, 1) == NODES + 1);
+	CHECK(rr_server_is_leader(srv[cut], RR_GROUP_DEFAULT_ID) && table_size(cut, 1) == NODES + 1);
 
 	/* The new node is still there, and not replaced by the one that only the old list has. */
 	rr_consensus_member_t tab[RR_CONSENSUS_MEMBERS_MAX];
-	size_t n = rr_server_data_members(srv[cut], tab, RR_CONSENSUS_MEMBERS_MAX);
+	size_t n =
+	    rr_server_group_members(srv[cut], RR_GROUP_DEFAULT_ID, tab, RR_CONSENSUS_MEMBERS_MAX);
 	int found = 0;
 
 	for (size_t i = 0; i < n; i++) {
@@ -4511,7 +4537,7 @@ static int stream_large(int leader, uint32_t topic_id, long ms)
 
 	while (now_ms() < end) {
 		/* One entry at a time: no backlog builds up. */
-		if (index == 0 || rr_server_applied_index(srv[leader]) >= index) {
+		if (index == 0 || rr_server_applied_index(srv[leader], RR_GROUP_DEFAULT_ID) >= index) {
 			rr_txn_msg_t m = {.topic_id = topic_id};
 			rr_txn_payload_t p = {.producer_id = 1, .msgs = &m, .msg_count = 1};
 
@@ -4519,7 +4545,7 @@ static int stream_large(int leader, uint32_t topic_id, long ms)
 			memcpy(m.rec.idem_key, &seq, sizeof(seq));
 			m.rec.value = big;
 			m.rec.value_len = sizeof(big);
-			CHECK(rr_server_commit(srv[leader], &p, &index) == RR_OK);
+			CHECK(rr_server_commit(srv[leader], RR_GROUP_DEFAULT_ID, &p, &index) == RR_OK);
 		}
 
 		CHECK(tick_all() == 0);
@@ -4556,20 +4582,20 @@ static int test_fragments_hold_election(void)
 	CHECK(cl >= 0 && cl == leader);
 
 	int other = (cl + 1) % NODES;
-	uint64_t term = rr_server_cluster_term(srv[other]);
+	uint64_t term = rr_server_term(srv[other], 0);
 
 	rr_server_test_cut_group(srv[cl], 0, true);
 	CHECK(stream_large(leader, id, 5000) == 0);
-	CHECK(rr_server_cluster_term(srv[other]) == term);
+	CHECK(rr_server_term(srv[other], 0) == term);
 
 	uint64_t end = now_ms() + rrt_ms(15000);
 
-	while (now_ms() < end && rr_server_cluster_term(srv[other]) == term) {
+	while (now_ms() < end && rr_server_term(srv[other], 0) == term) {
 		CHECK(tick_all() == 0);
 		sleep_ms(1);
 	}
 
-	CHECK(rr_server_cluster_term(srv[other]) > term);
+	CHECK(rr_server_term(srv[other], 0) > term);
 	rr_server_test_cut_group(srv[cl], 0, false);
 	return 0;
 }
@@ -4592,12 +4618,12 @@ static int set_inflight(int cl, uint64_t n, uint64_t last)
 
 	uint64_t end = now_ms() + rrt_ms(15000);
 
-	while (now_ms() < end && rr_server_cluster_applied_index(srv[cl]) < index) {
+	while (now_ms() < end && rr_server_applied_index(srv[cl], 0) < index) {
 		CHECK(tick_all() == 0);
 		sleep_ms(1);
 	}
 
-	CHECK(rr_server_cluster_applied_index(srv[cl]) >= index);
+	CHECK(rr_server_applied_index(srv[cl], 0) >= index);
 	return 0;
 }
 
@@ -4657,8 +4683,8 @@ static int test_join_cluster_snapshot(void)
 	CHECK(rr_server_member_add(srv[cl], node_id_of(3), "127.0.0.1", ports[3], true) == RR_OK);
 	end = now_ms() + rrt_ms(30000);
 
-	while (now_ms() < end &&
-	       (rr_server_cluster_applied_index(srv[3]) == 0 || rr_server_applied_index(srv[3]) == 0)) {
+	while (now_ms() < end && (rr_server_applied_index(srv[3], 0) == 0 ||
+	                          rr_server_applied_index(srv[3], RR_GROUP_DEFAULT_ID) == 0)) {
 		CHECK(tick_all() == 0);
 	}
 
@@ -4670,16 +4696,16 @@ static int test_join_cluster_snapshot(void)
 
 	/* It follows the log after the snapshot, and keeps the state after a restart of every node. */
 	CHECK(set_inflight(cl, 1, 33) == 0);
-	last = rr_server_cluster_applied_index(srv[cl]);
+	last = rr_server_applied_index(srv[cl], 0);
 	end = now_ms() + rrt_ms(30000);
 
 	for (int i = 0; i < SLOTS; i++) {
-		while (now_ms() < end && rr_server_cluster_applied_index(srv[i]) < last) {
+		while (now_ms() < end && rr_server_applied_index(srv[i], 0) < last) {
 			CHECK(tick_all() == 0);
 			sleep_ms(1);
 		}
 
-		CHECK(rr_server_cluster_applied_index(srv[i]) >= last);
+		CHECK(rr_server_applied_index(srv[i], 0) >= last);
 	}
 
 	CHECK(voting_of(3, node_id_of(3), &count) == 0 && count == 4);
@@ -4717,17 +4743,17 @@ static int test_join_cluster_snapshot(void)
 
 	/* Its mark went with it: the copy is a new one, not a lost one. */
 	CHECK(!held(3, 0));
-	CHECK(rr_server_cluster_applied_index(srv[3]) == 0);
+	CHECK(rr_server_applied_index(srv[3], 0) == 0);
 	CHECK(same_topic_files(0, 3, "orders") == 0);
 	CHECK(all_have_topic("orders", 1) == 0);
 	end = now_ms() + rrt_ms(30000);
 
-	while (now_ms() < end && rr_server_cluster_applied_index(srv[3]) < last) {
+	while (now_ms() < end && rr_server_applied_index(srv[3], 0) < last) {
 		CHECK(tick_all() == 0);
 		sleep_ms(1);
 	}
 
-	CHECK(rr_server_cluster_applied_index(srv[3]) >= last);
+	CHECK(rr_server_applied_index(srv[3], 0) >= last);
 	return 0;
 }
 #endif
@@ -4764,27 +4790,32 @@ static int test_join_interrupted(void)
 	CHECK(len_a > 8192);
 
 	/* The joiner is stopped in the middle of a stream. */
-	CHECK(rr_server_snapshot_store(srv[3], index_a, 0, a, 4096, false) == RR_OK);
-	CHECK(rr_server_snapshot_store(srv[3], index_a, 4096, a + 4096, 4096, false) == RR_OK);
+	CHECK(rr_server_snapshot_store(srv[3], RR_GROUP_DEFAULT_ID, index_a, 0, a, 4096, false) ==
+	      RR_OK);
+	CHECK(rr_server_snapshot_store(srv[3], RR_GROUP_DEFAULT_ID, index_a, 4096, a + 4096, 4096,
+	                               false) == RR_OK);
 	stop_joiner();
 	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
 	CHECK(joiner_empty() == 0);
 
 	/* A stream that goes on after the restart is refused. */
-	CHECK(rr_server_snapshot_store(srv[3], index_a, 8192, a + 8192, 4096, false) ==
-	      RR_ERR_CONFLICT);
+	CHECK(rr_server_snapshot_store(srv[3], RR_GROUP_DEFAULT_ID, index_a, 8192, a + 8192, 4096,
+	                               false) == RR_ERR_CONFLICT);
 
 	/* A chunk that skips bytes is refused, and the refusal drops the stream. */
-	CHECK(rr_server_snapshot_store(srv[3], index_a, 0, a, 4096, false) == RR_OK);
-	CHECK(rr_server_snapshot_store(srv[3], index_a, 8192, a + 8192, 4096, false) ==
-	      RR_ERR_CONFLICT);
-	CHECK(rr_server_snapshot_store(srv[3], index_a, 4096, a + 4096, 4096, false) ==
-	      RR_ERR_CONFLICT);
+	CHECK(rr_server_snapshot_store(srv[3], RR_GROUP_DEFAULT_ID, index_a, 0, a, 4096, false) ==
+	      RR_OK);
+	CHECK(rr_server_snapshot_store(srv[3], RR_GROUP_DEFAULT_ID, index_a, 8192, a + 8192, 4096,
+	                               false) == RR_ERR_CONFLICT);
+	CHECK(rr_server_snapshot_store(srv[3], RR_GROUP_DEFAULT_ID, index_a, 4096, a + 4096, 4096,
+	                               false) == RR_ERR_CONFLICT);
 	CHECK(staging_gone() == 0);
 
 	/* Half of stream A arrives, then the leader checkpoints newer state: stream B replaces it. */
-	CHECK(rr_server_snapshot_store(srv[3], index_a, 0, a, 4096, false) == RR_OK);
-	CHECK(rr_server_snapshot_store(srv[3], index_a, 4096, a + 4096, 4096, false) == RR_OK);
+	CHECK(rr_server_snapshot_store(srv[3], RR_GROUP_DEFAULT_ID, index_a, 0, a, 4096, false) ==
+	      RR_OK);
+	CHECK(rr_server_snapshot_store(srv[3], RR_GROUP_DEFAULT_ID, index_a, 4096, a + 4096, 4096,
+	                               false) == RR_OK);
 
 	for (uint8_t k = 1; k <= 20; k++) {
 		CHECK(commit_msg(leader, topic_id, 100u + k, 500u + k, &last) == 0);
@@ -4792,7 +4823,7 @@ static int test_join_interrupted(void)
 
 	CHECK(wait_founders(last, 15000) == 0);
 	CHECK(tick_ms(500) == 0);
-	CHECK(rr_server_snapshot_index(srv[leader]) >= last);
+	CHECK(rr_server_snapshot_index(srv[leader], RR_GROUP_DEFAULT_ID) >= last);
 	CHECK(leader_stream(leader, b, &len_b, &index_b, &term_b, &seg) == 0);
 	CHECK(index_b > index_a);
 
@@ -4800,20 +4831,21 @@ static int test_join_interrupted(void)
 	CHECK(feed_ops(srv[3], b, len_b) == RR_OK);
 
 	/* The next chunk of stream A cannot be added to stream B, and the refusal drops B. */
-	CHECK(rr_server_snapshot_store(srv[3], index_a, 8192, a + 8192, 4096, false) != RR_OK);
+	CHECK(rr_server_snapshot_store(srv[3], RR_GROUP_DEFAULT_ID, index_a, 8192, a + 8192, 4096,
+	                               false) != RR_OK);
 
 	/* A load that names another snapshot than the stream is refused. */
 	CHECK(feed_ops(srv[3], b, len_b) == RR_OK);
-	CHECK(rr_server_snapshot_load(srv[3], index_a, term_a, members, RR_CONSENSUS_MEMBERS_MAX,
-	                              &count) == RR_ERR_CONFLICT);
-	CHECK(staging_gone() == 0 && rr_server_checkpoint_index(srv[3]) == 0);
+	CHECK(rr_server_snapshot_load(srv[3], RR_GROUP_DEFAULT_ID, index_a, term_a, members,
+	                              RR_CONSENSUS_MEMBERS_MAX, &count) == RR_ERR_CONFLICT);
+	CHECK(staging_gone() == 0 && rr_server_checkpoint_index(srv[3], RR_GROUP_DEFAULT_ID) == 0);
 
 	CHECK(feed_ops(srv[3], b, len_b) == RR_OK);
-	CHECK(rr_server_snapshot_load(srv[3], index_b, term_b, members, RR_CONSENSUS_MEMBERS_MAX,
-	                              &count) == RR_OK);
+	CHECK(rr_server_snapshot_load(srv[3], RR_GROUP_DEFAULT_ID, index_b, term_b, members,
+	                              RR_CONSENSUS_MEMBERS_MAX, &count) == RR_OK);
 
 	/* The three founders of the snapshot, and the row of this node. */
-	CHECK(count == NODES + 1 && rr_server_checkpoint_index(srv[3]) == index_b);
+	CHECK(count == NODES + 1 && rr_server_checkpoint_index(srv[3], RR_GROUP_DEFAULT_ID) == index_b);
 	CHECK(joiner_saved_itself(1) == 0);
 	CHECK(node_records(3, &records) == 0 && node_records(leader, &expect) == 0);
 	CHECK(records == expect && records == 80);
@@ -4865,8 +4897,8 @@ static int test_join_retention(void)
 
 	CHECK(wait_applied(last, 15000) == 0);
 	CHECK(tick_ms(500) == 0);
-	CHECK(rr_server_snapshot_index(srv[leader]) >= last);
-	CHECK(rr_snapshot_acquire(srv[leader], &s) == RR_OK);
+	CHECK(rr_server_snapshot_index(srv[leader], RR_GROUP_DEFAULT_ID) >= last);
+	CHECK(rr_snapshot_acquire(srv[leader], RR_GROUP_DEFAULT_ID, &s) == RR_OK);
 	CHECK(s->stream_len <= JOIN_STREAM_MAX);
 
 	/* The commit time moves on, so the old files are past retention. */
@@ -4908,7 +4940,7 @@ static int test_join_retention(void)
 	}
 
 	CHECK(off == s->stream_len);
-	rr_snapshot_release(srv[leader]);
+	rr_snapshot_release(srv[leader], RR_GROUP_DEFAULT_ID);
 
 	for (int round = 0; round < 150 && !node_cut(leader); round++) {
 		tick_for(100);
@@ -5494,7 +5526,8 @@ static int test_lost_default_group(void)
 	/* It takes no snapshot of the group either. */
 	static const uint8_t chunk[100];
 
-	CHECK(rr_server_snapshot_store(srv[l], 1, 0, chunk, sizeof(chunk), false) == RR_ERR_CONFLICT);
+	CHECK(rr_server_snapshot_store(srv[l], RR_GROUP_DEFAULT_ID, 1, 0, chunk, sizeof(chunk),
+	                               false) == RR_ERR_CONFLICT);
 
 	/* The others still count it as a voter of the default group, and commit without it. */
 	CHECK(wait_leader(&leader) == 0 && leader != l);
@@ -5508,7 +5541,7 @@ static int test_lost_default_group(void)
 
 	for (int i = 0; i < SLOTS; i++) {
 		for (uint64_t end = now_ms() + rrt_ms(20000);
-		     i != l && rr_server_applied_index(srv[i]) < at; sleep_ms(1)) {
+		     i != l && rr_server_applied_index(srv[i], RR_GROUP_DEFAULT_ID) < at; sleep_ms(1)) {
 			CHECK(now_ms() < end && tick_all() == 0);
 		}
 	}
@@ -5520,7 +5553,7 @@ static int test_lost_default_group(void)
 
 	CHECK(cl >= 0 && rr_server_topic_create(srv[cl], &audit, &audit_id, &index) == RR_OK);
 
-	for (uint64_t end = now_ms() + rrt_ms(20000); rr_server_cluster_applied_index(srv[l]) < index;
+	for (uint64_t end = now_ms() + rrt_ms(20000); rr_server_applied_index(srv[l], 0) < index;
 	     sleep_ms(1)) {
 		CHECK(now_ms() < end && tick_all() == 0);
 	}
@@ -5632,7 +5665,7 @@ static int test_lost_default_no_mark(void)
 	/* It has the group's log again, and the mark of its new copy. */
 	CHECK(wait_leader(&leader) == 0);
 	CHECK(commit_msg(leader, 1, 2, 2, &last) == 0 && wait_applied(last, 30000) == 0);
-	CHECK(rr_server_applied_index(srv[l]) >= last);
+	CHECK(rr_server_applied_index(srv[l], RR_GROUP_DEFAULT_ID) >= last);
 
 	for (uint64_t end = now_ms() + rrt_ms(20000); !held(l, 1); sleep_ms(1)) {
 		CHECK(now_ms() < end && tick_all() == 0);
@@ -5680,7 +5713,7 @@ static int test_found_commit_cut(void)
 	CHECK(wait_leader(&leader) == 0 && join_and_promote(leader) == 0);
 	CHECK(wait_leader(&leader) == 0);
 	CHECK(commit_msg(leader, 1, 1, 1, &last) == 0 && wait_applied(last, 30000) == 0);
-	CHECK(rr_server_applied_index(srv[3]) >= last);
+	CHECK(rr_server_applied_index(srv[3], RR_GROUP_DEFAULT_ID) >= last);
 	return 0;
 }
 
@@ -5783,7 +5816,7 @@ static int lost_cluster(bool mark)
 	/* Two of three voters are up, and no leader comes: the only copy with the entry is down. */
 	for (uint64_t end = now_ms() + rrt_ms(8000); now_ms() < end; sleep_ms(1)) {
 		CHECK(tick_all() == 0);
-		CHECK(!rr_server_cluster_is_leader(srv[x]) && !rr_server_cluster_is_leader(srv[l]));
+		CHECK(!rr_server_is_leader(srv[x], 0) && !rr_server_is_leader(srv[l], 0));
 	}
 
 	watch_stop();
@@ -6746,7 +6779,7 @@ static int behind_setup(int *leader)
 	CHECK(allow_admin("orders") == 0);
 	CHECK(wait_allowed("orders") == 0);
 
-	CHECK(rr_server_cursor_seek(srv[*leader], 1, "s7", 0, 2) == RR_OK);
+	CHECK(rr_server_cursor_seek(srv[*leader], RR_GROUP_DEFAULT_ID, 1, "s7", 0, 2) == RR_OK);
 	CHECK(wait_cursor(1, "s7", 1, 2, 15000) == 0);
 	return 0;
 }
@@ -6754,14 +6787,14 @@ static int behind_setup(int *leader)
 /* SEEK on the leader, and tick until the leader has applied it. */
 static int seek_on_leader(int leader, uint32_t gen, uint64_t value)
 {
-	CHECK(rr_server_cursor_seek(srv[leader], 1, "s7", gen, value) == RR_OK);
+	CHECK(rr_server_cursor_seek(srv[leader], RR_GROUP_DEFAULT_ID, 1, "s7", gen, value) == RR_OK);
 
 	for (uint64_t end = now_ms() + rrt_ms(15000);; sleep_ms(1)) {
 		uint32_t g = 0;
 		uint64_t v = 0;
 
 		CHECK(now_ms() < end && tick_all() == 0);
-		rr_server_cursor_get(srv[leader], 1, "s7", 1, &g, &v);
+		rr_server_cursor_get(srv[leader], RR_GROUP_DEFAULT_ID, 1, "s7", 1, &g, &v);
 
 		if (g == gen + 1u && v == value) {
 			return 0;

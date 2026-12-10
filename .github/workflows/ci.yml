@@ -126,7 +126,7 @@ jobs:
           fetch-depth: 0
 
       - name: Configure CMake
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DRR_TEST_HOOKS=ON
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DRR_TEST_HOOKS=ON -DRR_BENCH=ON
 
       # Only the lines a change adds or edits are checked; existing warnings elsewhere do not fail.
       - name: clang-tidy on the changed lines
