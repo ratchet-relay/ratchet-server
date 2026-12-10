@@ -11,7 +11,7 @@ static void rest(rr_net_link_t *l, uint32_t ms)
 		return;
 	}
 
-	if (!atomic_load(&l->owner->stopping) && l->pending == NULL) {
+	if (!atomic_load(&l->owner->stopping) && !atomic_load(&l->removed) && l->pending == NULL) {
 		rr_status_t st = rr_cond_timedwait(&l->cv, &l->mu, ms);
 
 		RR_UNUSED(st);
@@ -68,6 +68,7 @@ static rr_net_conn_t *dial_once(rr_net_link_t *l)
 void *rr_net_link_main(void *arg)
 {
 	rr_net_link_t *l = arg;
+	uint32_t pause_ms = RR_NET_RETRY_MS;
 
 	while (!atomic_load(&l->owner->stopping) && !atomic_load(&l->removed)) {
 		rr_net_conn_t *c = NULL;
@@ -82,10 +83,18 @@ void *rr_net_link_main(void *arg)
 			}
 		}
 
-		/* A peer that closes each link at once must not be dialed in a tight loop. */
-		if (c != NULL && !rr_net_link_serve(l, c)) {
-			rest(l, RR_NET_RETRY_MS);
+		if (c == NULL) {
+			continue;
 		}
+
+		if (rr_net_link_serve(l, c)) {
+			pause_ms = RR_NET_RETRY_MS;
+			continue;
+		}
+
+		/* A peer that closes each link at once is dialed less and less often. */
+		rest(l, pause_ms);
+		pause_ms = pause_ms < RR_NET_REDIAL_MAX_MS / 2 ? pause_ms * 2 : RR_NET_REDIAL_MAX_MS;
 	}
 
 	atomic_store(&l->done, true);

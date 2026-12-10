@@ -24,6 +24,7 @@
 #define RR_NET_CONNECT_MS 2000u
 #define RR_NET_HANDSHAKE_MS 1000u
 #define RR_NET_RETRY_MS 500u
+#define RR_NET_REDIAL_MAX_MS 30000u /* a guess: the longest pause before a redial */
 #define RR_NET_IDLE_MS 30000u
 #define RR_NET_POLL_MS 100u
 #define RR_NET_LINKS_MAX 16u /* slots for the links to other nodes */

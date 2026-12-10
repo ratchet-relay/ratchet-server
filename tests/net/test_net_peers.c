@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -756,6 +757,84 @@ static int test_dial_address(void)
 	return 0;
 }
 
+#define REFUSALS_MAX 16
+
+static _Atomic int refusals;
+static _Atomic uint64_t refused_at[REFUSALS_MAX];
+
+static void refusal_sink(void *ctx, rr_log_level_t level, const char *line, size_t len)
+{
+	char buf[RR_LOG_LINE_MAX + 1];
+
+	memcpy(buf, line, len);
+	buf[len] = '\0';
+
+	if (strstr(buf, "it is not a peer that dials this node") != NULL) {
+		int i = atomic_fetch_add(&refusals, 1);
+
+		if (i < REFUSALS_MAX) {
+			atomic_store(&refused_at[i], now_ms());
+		}
+	} else if (level >= RR_LOG_ERROR) {
+		rr_log_stderr_sink(ctx, level, line, len);
+	}
+}
+
+static int wait_refusals(node_t *pair, int want)
+{
+	for (uint64_t end = now_ms() + rrt_ms(20000); atomic_load(&refusals) < want;) {
+		CHECK(now_ms() < end);
+		pump(pair, 2, 10);
+	}
+
+	return 0;
+}
+
+/* The pause before a redial doubles while node 2 refuses each link, and data received resets it. */
+static int test_redial_backoff(void)
+{
+	node_t pair[2];
+	int32_t pid1[1] = {2};
+	uint16_t p1 = rrt_port_reserve();
+	uint16_t p2 = rrt_port_reserve();
+	uint16_t pport1[1] = {p2};
+
+	memset(pair, 0, sizeof(pair));
+	CHECK(p1 != 0 && p2 != 0);
+	atomic_store(&refusals, 0);
+	rr_log_set_sink(refusal_sink, NULL);
+	rr_log_set_level(RR_LOG_WARN);
+
+	/* Node 2 has no peer: it refuses each link of node 1. */
+	CHECK(start_node(&pair[1], 2, p2, NULL, NULL, 0, "node2", DIR_NAME "/ca.crt") == 0);
+	CHECK(start_node(&pair[0], 1, p1, pid1, pport1, 1, "node1", DIR_NAME "/ca.crt") == 0);
+
+	/* Pauses of 500 and 1,000 ms lie between the first three links: a flat 500 ms gives 1,000. */
+	CHECK(wait_refusals(pair, 3) == 0);
+	CHECK(atomic_load(&refused_at[2]) - atomic_load(&refused_at[0]) >= 1400);
+
+	/* Node 1 is in a pause of 2,000 ms, and the next would be 4,000 ms. It hears node 2 first. */
+	rr_net_peer_t peer = {.id = 1, .host = "127.0.0.1", .port = p1};
+
+	CHECK(rr_net_peers_add(pair[1].p, &peer) == RR_OK);
+	CHECK(deliver(pair, 2, &pair[1], &pair[0], vote(40), 10000) == 0);
+
+	int before = atomic_load(&refusals);
+
+	CHECK(before + 2 <= REFUSALS_MAX);
+	CHECK(rr_net_peers_remove(pair[1].p, 1) == RR_OK);
+
+	/* Refused again, node 1 starts over at 500 ms. */
+	CHECK(wait_refusals(pair, before + 2) == 0);
+	CHECK(atomic_load(&refused_at[before + 1]) - atomic_load(&refused_at[before]) < 2500);
+
+	rr_net_peers_stop(pair[0].p);
+	rr_net_peers_stop(pair[1].p);
+	rr_log_set_level(RR_LOG_ERROR);
+	rr_log_set_sink(NULL, NULL);
+	return 0;
+}
+
 static int test_bad_config(void)
 {
 	rr_net_peers_t *p = NULL;
@@ -816,8 +895,9 @@ int main(void)
 	clean();
 
 	rc = make_pki() != 0 || test_bad_config() != 0 || test_dial_address() != 0 ||
-	     test_fresh() != 0 || test_cluster(nodes) != 0 || test_order_and_size(nodes) != 0 ||
-	     test_remove_and_add(nodes) != 0 || test_unknown_peer_and_bad_message(nodes) != 0 ||
+	     test_fresh() != 0 || test_redial_backoff() != 0 || test_cluster(nodes) != 0 ||
+	     test_order_and_size(nodes) != 0 || test_remove_and_add(nodes) != 0 ||
+	     test_unknown_peer_and_bad_message(nodes) != 0 ||
 	     test_refused_message_closes_link(nodes) != 0 || test_restart(nodes) != 0 ||
 	     test_tls_reload(nodes) != 0 || test_aux_queue_full(nodes) != 0 || test_impostors() != 0;
 

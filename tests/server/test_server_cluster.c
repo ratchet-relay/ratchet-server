@@ -5735,9 +5735,9 @@ static int lost_cluster(bool mark)
 	if (mark) {
 		CHECK(cluster_held_out(l) && atomic_load(&watch_seen[8]) >= 2);
 
-		/* x rests before each new dial: l refuses a few links, not thousands. */
+		/* x doubles its rest before each new dial: a flat 500 ms gives two links a second. */
 		CHECK(atomic_load(&watch_seen[16]) >= 1);
-		CHECK((uint64_t) atomic_load(&watch_seen[16]) <= rrt_ms(8000) / 50);
+		CHECK((uint64_t) atomic_load(&watch_seen[16]) <= rrt_ms(8000) / 1000);
 
 		/* A clean stop leaves the copy lost: the next start holds it out again. */
 		rr_server_destroy(srv[l]);
