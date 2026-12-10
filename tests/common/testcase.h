@@ -38,10 +38,10 @@ int rrt_cases_select(const rrt_case_t *cases, size_t count, int argc, char **arg
 
 /*
  * Runs the selected case, or every case in order until the first failure. After a case passes,
- * reset (when not NULL) ends what the case left running, and the case fails when the state shared
- * by the process (memory per tag, tag limits, extension hooks) differs from before it.
- * RRT_CASE_SKIP for a selected case that the build left out. Returns the exit code.
+ * reset (when not NULL) ends what the case left running, and the case fails when reset returns
+ * nonzero or the state shared by the process (memory per tag, tag limits, extension hooks) differs
+ * from before it. RRT_CASE_SKIP for a selected case that the build left out. Returns the exit code.
  */
-int rrt_cases_run(const rrt_case_t *cases, size_t count, size_t selected, void (*reset)(void));
+int rrt_cases_run(const rrt_case_t *cases, size_t count, size_t selected, int (*reset)(void));
 
 #endif

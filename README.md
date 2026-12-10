@@ -6,6 +6,7 @@
 > a wiped data folder. Do not use it for data you cannot lose.
 
 [![Nightly tests](https://github.com/ratchet-relay/ratchet-server/actions/workflows/flake-hunt.yml/badge.svg?branch=main)](https://github.com/ratchet-relay/ratchet-server/actions/workflows/flake-hunt.yml)
+[![Real clock tests](https://github.com/ratchet-relay/ratchet-server/actions/workflows/real-clock.yml/badge.svg?branch=main)](https://github.com/ratchet-relay/ratchet-server/actions/workflows/real-clock.yml)
 
 ## What is Ratchet Relay Server?
 

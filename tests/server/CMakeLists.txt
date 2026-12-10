@@ -19,6 +19,11 @@ if(RR_TEST_HOOKS)
 		${CMAKE_CURRENT_SOURCE_DIR}/test_server_cluster.c)
 	# Each case runs a 3-node cluster: PROCESSORS makes ctest -j count it as three.
 	set_tests_properties(${server_cluster_CASE_TESTS} PROPERTIES TIMEOUT 300 LABELS slow PROCESSORS 3)
+	# The cases that hold the server clock. The real clock tests (real-clock.yml) run them unheld.
+	set_tests_properties(server_cluster.lease_handoff server_cluster.lease_owner_death
+		server_cluster.lease_self_fence server_cluster.lease_seek_race
+		server_cluster.lease_leader_owner_death server_cluster.lease_lone_owner_death
+		server_cluster.lease_stall_handoff PROPERTIES LABELS "slow;real_clock")
 endif()
 
 if(RR_TEST_HOOKS)

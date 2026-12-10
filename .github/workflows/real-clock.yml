@@ -1,0 +1,30 @@
+name: Real clock tests
+
+# Every night on main, and by hand on any branch: the test cases that hold the server clock
+# (ctest label "real_clock") run repeat times on every build with RR_TEST_REAL_CLOCK=1, so on the
+# real clock, where a stalled runner can still find a server bug. It never gates a merge.
+on:
+  schedule:
+    - cron: "0 7 * * *"
+  workflow_dispatch:
+    inputs:
+      repeat:
+        description: Passes over the tests on each build
+        type: number
+        default: 10
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  real:
+    uses: ./.github/workflows/suite.yml
+    with:
+      mode: real-clock
+      ref: ${{ github.sha }}
+      # A manual start passes the input as text, and the called workflow takes a number.
+      repeat: ${{ fromJSON(inputs.repeat || '10') }}
