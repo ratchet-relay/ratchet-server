@@ -438,8 +438,8 @@ their certificates. In a cluster, give every node the same CA files and `tls_ca`
 ## License
 
 The server (`rrd`, the tools and everything not listed below) is under the GNU Affero General
-Public License v3.0 only (`LICENSE`). The client library and the code compiled into it, and the
-extension API headers, are under the Apache License 2.0 (`LICENSES/Apache-2.0.txt`). An
+Public License v3.0 only (`LICENSE`). The client library and the code compiled into it, the
+extension API headers and the `rr_protobuf` extension are under the Apache License 2.0 (`LICENSES/Apache-2.0.txt`). An
 extension that uses only the extension API headers may have any license. `LICENSING.md` lists
 which files have which license, and each source file names its license in its first line.
 
