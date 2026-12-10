@@ -7002,8 +7002,8 @@ static int32_t listed_leader(uint16_t port, uint32_t index)
 	return leader;
 }
 
-/* Move the leader of billing (list index 2) to the target, until the asked node sees it there. */
-static int move_billing(uint16_t asked, int target)
+/* Move the leader of a group to the target, until the asked node lists it there. */
+static int move_leader(uint16_t asked, uint32_t index, const char *group, int target)
 {
 	rr_net_leader_transfer_t m = {.request_id = 61, .port = ports[target]};
 	uint8_t body[RR_NET_LEADER_TRANSFER_FIXED + RR_NET_HOST_MAX + RR_NET_TOPIC_NAME_BYTES];
@@ -7011,14 +7011,14 @@ static int move_billing(uint16_t asked, int target)
 	size_t len = 0;
 
 	snprintf(m.host, sizeof(m.host), "127.0.0.1");
-	snprintf(m.group, sizeof(m.group), "billing");
+	snprintf(m.group, sizeof(m.group), "%s", group);
 	CHECK(rr_net_leader_transfer_encode(&m, body, &len) == RR_OK);
 
 	for (int t = 0; t < 600; t++) {
 		rrt_client_t c;
 		reply_t r;
 
-		if (listed_leader(asked, 2) == want) {
+		if (listed_leader(asked, index) == want) {
 			return 0;
 		}
 
@@ -7030,6 +7030,12 @@ static int move_billing(uint16_t asked, int target)
 	}
 
 	return 1;
+}
+
+/* Move the leader of billing (list index 2) to the target. */
+static int move_billing(uint16_t asked, int target)
+{
+	return move_leader(asked, 2, "billing", target);
 }
 
 /* MEMBER_REMOVE of a node that leads a data group is refused, until another node leads it. */
@@ -7047,22 +7053,12 @@ static int test_drop_group_leader(void)
 
 	CHECK(cl >= 0);
 
-	int32_t default_leader = 0;
+	/* Node d leads the default group and node x leads billing: neither leads the cluster group. */
+	int d = (cl + 1) % NODES;
+	int x = (cl + 2) % NODES;
 
-	for (int t = 0; t < 600 && default_leader == 0; t++) {
-		default_leader = listed_leader(ports[cl], 1);
-		sleep_ms(default_leader == 0 ? 50 : 0);
-	}
-
-	int x = -1;
-
-	for (int i = 0; i < NODES && x < 0; i++) {
-		if (i != cl && id_of("127.0.0.1", ports[i]) != default_leader) {
-			x = i;
-		}
-	}
-
-	CHECK(x >= 0 && move_billing(ports[cl], x) == 0);
+	CHECK(move_leader(ports[cl], 1, "default", d) == 0);
+	CHECK(move_billing(ports[cl], x) == 0);
 	CHECK(connect_as(&admin, ports[cl], "admin") == 0);
 	CHECK(set_min_voters(&admin, 62, 2) == 0);
 
@@ -7079,6 +7075,9 @@ static int test_drop_group_leader(void)
 	}
 
 	CHECK(is_error(&r, 63, RR_NET_ERR_MEMBER_IS_LEADER));
+	CHECK(member_change_retry(&admin, RR_NET_FRAME_MEMBER_REMOVE, 65, "127.0.0.1", ports[d], &r) ==
+	          0 &&
+	      is_error(&r, 65, RR_NET_ERR_MEMBER_IS_LEADER));
 	CHECK(move_billing(ports[cl], cl) == 0);
 	CHECK(member_change_retry(&admin, RR_NET_FRAME_MEMBER_REMOVE, 64, "127.0.0.1", ports[x], &r) ==
 	          0 &&

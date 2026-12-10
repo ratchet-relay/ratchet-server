@@ -740,20 +740,14 @@ static int send_votes(rr_net_peers_t *rogue, int to, uint32_t group, uint64_t te
 	return 0;
 }
 
-/* A member's certificate and port, held by a stand-in that sends frames of chosen groups. */
-static int test_unknown_group(void)
+/* A stand-in for the stopped node v on the peer network, with its certificate and address. */
+static int stand_in(int v, rr_net_peers_t **out)
 {
-	rr_net_peers_t *rogue = NULL;
-	rr_net_peer_t peers[2];
+	static rr_net_peer_t peers[NODES];
+	static char cert[64];
+	static char key[64];
 	rr_net_peers_config_t pc;
-	char cert[64];
-	char key[64];
-	int v = 2;
-	int to = 0;
 	size_t n = 0;
-
-	rr_server_destroy(srv[v]);
-	srv[v] = NULL;
 
 	for (int i = 0; i < NODES; i++) {
 		if (i != v) {
@@ -776,7 +770,20 @@ static int test_unknown_group(void)
 	pc.key_path = key;
 	pc.ca_path = ROOT "/ca.crt";
 	pc.frame_bytes = 64u * 1024u;
-	CHECK(rr_net_peers_start(&pc, &rogue) == RR_OK);
+	CHECK(rr_net_peers_start(&pc, out) == RR_OK);
+	return 0;
+}
+
+/* A member's certificate and port, held by a stand-in that sends frames of chosen groups. */
+static int test_unknown_group(void)
+{
+	rr_net_peers_t *rogue = NULL;
+	int v = 2;
+	int to = 0;
+
+	rr_server_destroy(srv[v]);
+	srv[v] = NULL;
+	CHECK(stand_in(v, &rogue) == 0);
 
 	/* Losing node v may cost a leader: let both groups settle before the terms are read. */
 	int settled = -1;
@@ -3266,25 +3273,27 @@ static int test_topic_ext(void)
 	return 0;
 }
 
-/* Followers report their loaded extensions to the leader. A silent node ages out. */
+static int transfer_group(uint32_t id, const char *name, int to);
+static int transfer_default(int to);
+
+/* Nodes report their loaded extensions to the cluster leader. A silent node ages out. */
 static int test_ext_loaded(void)
 {
 	rr_ext_manager_t *ext = NULL;
 	rr_ext_spec_t xs;
 	int leader = -1;
-	int other;
-	int down;
+	int cl = -1;
 
 	xs.path = EXT_LEADER;
 	CHECK(rr_ext_load(&xs, 1, NULL, &ext) == RR_OK);
 	CHECK(start_all() == 0);
-	CHECK(wait_leader(&leader) == 0);
+	CHECK(wait_leader(&leader) == 0 && wait_cluster_leader(&cl) == 0);
 
 	for (int t = 0; t < 200; t++) {
 		int known = 0;
 
 		for (int i = 0; i < NODES; i++) {
-			known += rr_server_ext_node_state(srv[leader], node_id_of(i), "test_leader") == 1;
+			known += rr_server_ext_node_state(srv[cl], node_id_of(i), "test_leader") == 1;
 		}
 
 		if (known == NODES) {
@@ -3295,23 +3304,49 @@ static int test_ext_loaded(void)
 	}
 
 	for (int i = 0; i < NODES; i++) {
-		CHECK(rr_server_ext_node_state(srv[leader], node_id_of(i), "test_leader") == 1);
-		CHECK(rr_server_ext_node_state(srv[leader], node_id_of(i), "nosuch") == 0);
+		CHECK(rr_server_ext_node_state(srv[cl], node_id_of(i), "test_leader") == 1);
+		CHECK(rr_server_ext_node_state(srv[cl], node_id_of(i), "nosuch") == 0);
 	}
 
-	int cl = cluster_leader();
+	/* Only the cluster leader holds reports: the leader of the default group gets none. */
+	int other = (cl + 1) % NODES;
+	int down = bystander(cl, other);
 
-	/* A node that leads no group holds no report of another node. */
-	CHECK(cl >= 0);
-	down = bystander(leader, cl);
-	other = NODES - leader - down;
+	CHECK(transfer_default(other) == 0);
+	tick_for(2500);
+	CHECK(cluster_leader() == cl);
+	CHECK(rr_server_ext_node_state(srv[other], node_id_of(down), "test_leader") == -1);
 	CHECK(rr_server_ext_node_state(srv[down], node_id_of(other), "test_leader") == -1);
 
 	rr_server_destroy(srv[down]);
 	srv[down] = NULL;
 	tick_for(3500);
-	CHECK(rr_server_ext_node_state(srv[leader], node_id_of(down), "test_leader") == -1);
-	CHECK(rr_server_ext_node_state(srv[leader], node_id_of(other), "test_leader") == 1);
+	CHECK(rr_server_ext_node_state(srv[cl], node_id_of(down), "test_leader") == -1);
+	CHECK(rr_server_ext_node_state(srv[cl], node_id_of(other), "test_leader") == 1);
+
+	/* A report in a data group is dropped. The same report in group 0 is kept. */
+	rr_net_peers_t *rogue = NULL;
+	rr_net_ext_names_t names = {.count = 1};
+	uint8_t body[RR_NET_EXT_LOADED_MAX_BYTES];
+	size_t len = 0;
+
+	snprintf(names.name[0], sizeof(names.name[0]), "test_leader");
+	CHECK(rr_net_ext_loaded_encode(&names, body, &len) == RR_OK);
+	CHECK(stand_in(down, &rogue) == 0);
+
+	for (uint32_t group = 1; group <= 1; group--) {
+		for (int t = 0; t < 75; t++) {
+			CHECK(rr_net_peers_send_aux(rogue, group, node_id_of(cl), RR_NET_FRAME_EXT_LOADED, body,
+			                            len) == RR_OK);
+			tick_for(20);
+		}
+
+		CHECK(cluster_leader() == cl);
+		CHECK(rr_server_ext_node_state(srv[cl], node_id_of(down), "test_leader") ==
+		      (group == 0 ? 1 : -1));
+	}
+
+	rr_net_peers_stop(rogue);
 
 	for (int i = 0; i < NODES; i++) {
 		rr_server_destroy(srv[i]);
@@ -5200,7 +5235,6 @@ static int test_second_group(void)
 	return readd_founder(bills);
 }
 
-static int transfer_group(uint32_t id, const char *name, int to);
 static int copy_file(const char *from, const char *to);
 
 /* How node i lists itself in group 2: 1 voting, 0 not, -1 no row. */
@@ -5504,6 +5538,29 @@ static int test_lost_default_group(void)
 	CHECK(rr_server_create(&cfgs[l], &srv[l]) == RR_OK);
 	CHECK(held_out(l));
 	tick_for(1000);
+	CHECK(held_out(l));
+
+	/* With its cluster copy gone too, the mark of the default group still keeps it from forming. */
+	rr_path_kind_t kind;
+	char mark[96];
+
+	rr_server_destroy(srv[l]);
+	srv[l] = NULL;
+	snprintf(path, sizeof(path), ROOT "/n%d/txlog/0", l + 1);
+	snprintf(mark, sizeof(mark), ROOT "/n%d/txlog/0.held", l + 1);
+	CHECK(rr_file_rename(path, ROOT "/away-0") == RR_OK);
+	CHECK(rr_file_rename(mark, ROOT "/away-0.held") == RR_OK);
+	watch_start();
+	CHECK(rr_server_create(&cfgs[l], &srv[l]) == RR_OK);
+	watch_stop();
+	CHECK(held_out(l) && atomic_load(&watch_seen[9]) == 0 && atomic_load(&watch_seen[14]) == 1);
+	rr_server_destroy(srv[l]);
+	srv[l] = NULL;
+	rm_tree(path);
+	CHECK(rr_path_kind(mark, &kind) == RR_ERR_NOT_FOUND || rr_file_unlink(mark) == RR_OK);
+	CHECK(rr_file_rename(ROOT "/away-0", path) == RR_OK);
+	CHECK(rr_file_rename(ROOT "/away-0.held", mark) == RR_OK);
+	CHECK(rr_server_create(&cfgs[l], &srv[l]) == RR_OK);
 	CHECK(held_out(l));
 
 	/* The repair. */
@@ -7225,18 +7282,17 @@ static int move_group2(int from, int *to)
 	return 0;
 }
 
-/* Until the cluster leader sees whether the node leads group 2. */
-static int wait_leads(int cl, int node, bool leads)
+/* Until the cluster leader sees this group as the first that the node leads; 0 for none. */
+static int wait_leads(int cl, int node, uint32_t want)
 {
 	uint64_t end = now_ms() + rrt_ms(30000);
 	uint32_t group = 0;
 
-	while (rr_server_member_leads_group(srv[cl], node_id_of(node), &group) != leads) {
+	while ((rr_server_member_leads_group(srv[cl], node_id_of(node), &group) ? group : 0) != want) {
 		CHECK(now_ms() < end);
 		tick_for(20);
 	}
 
-	CHECK(!leads || group == 2);
 	return 0;
 }
 
@@ -7260,19 +7316,20 @@ static int test_drop_data_leader(void)
 
 	int cl = cluster_leader();
 
-	CHECK(cl >= 0);
+	/* The cluster leader leads the default group, so the other nodes lead group 2 or nothing. */
+	CHECK(cl >= 0 && transfer_default(cl) == 0);
 
 	if (x == cl) {
 		CHECK(move_group2(cl, &x) == 0);
 	}
 
-	CHECK(wait_leads(cl, x, true) == 0);
-	CHECK(wait_leads(cl, cl, false) == 0);
+	CHECK(wait_leads(cl, x, 2) == 0);
+	CHECK(wait_leads(cl, cl, 1) == 0);
 
 	int y = -1;
 
 	CHECK(move_group2(x, &y) == 0);
-	CHECK(wait_leads(cl, x, false) == 0 && wait_leads(cl, y, true) == 0);
+	CHECK(wait_leads(cl, x, 0) == 0 && wait_leads(cl, y, y == cl ? 1 : 2) == 0);
 	CHECK(cluster_leader() == cl && rr_server_member_remove(srv[cl], node_id_of(x)) == RR_OK);
 
 	/* The group's leader follows the removal. The dropped node never hears of it. */

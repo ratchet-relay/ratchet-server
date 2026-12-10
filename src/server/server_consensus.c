@@ -153,9 +153,15 @@ static bool cluster_member(const struct rr_server *srv)
 	       (cl->replay.meta.applied_index > 0 || rr_txlog_last_term(cl->log) > 0);
 }
 
+/* No list of the default group and no cluster log: a new node, or one whose founding was cut. */
+static bool node_is_new(const struct rr_server *srv)
+{
+	return srv->data.replay.meta.member_count == 0 && !srv->data.held_out && !cluster_member(srv);
+}
+
 /*
- * The group as this node starts. A saved member list is used when there is one. A new standalone
- * node is its own only voter. A new clustered node is forming: it waits for a founding or a join.
+ * The data group as this node starts. A saved member list is used when there is one. On a new
+ * node the default group has this node alone, with a vote only when the node is standalone.
  */
 static rr_status_t build_members(rr_server_group_t *grp, rr_consensus_member_t *out, size_t *count)
 {
@@ -174,68 +180,45 @@ static rr_status_t build_members(rr_server_group_t *grp, rr_consensus_member_t *
 		return RR_OK;
 	}
 
-	/* Only the create entry makes voters. The group has the nodes that its row lists. */
-	if (grp != &srv->data || cluster_member(srv)) {
-		rr_consensus_member_t live[RR_CONSENSUS_MEMBERS_MAX];
-		size_t n = 0;
-		uint64_t changed = 0;
-
-		/* The default group starts before the cluster group does. */
-		if (srv->cluster.consensus != NULL) {
-			n = rr_consensus_members(srv->cluster.consensus, live, RR_CONSENSUS_MEMBERS_MAX);
-		} else {
-			rr_status_t st = members_from_meta(srv, &srv->cluster.replay.meta, live, &n);
-
-			if (st != RR_OK) {
-				return st;
-			}
-		}
-
-		const rr_group_place_t *place = rr_srvmember_place(srv, grp->id, &changed);
-		rr_group_members_t want = {0};
-
-		if (place != NULL) {
-			rr_group_place_effective(place, rr_apply_members(srv->cluster.replay.apply), &want);
-		}
-
-		/* The addresses come from the cluster member list. */
-		for (size_t i = 0; i < n && i < RR_CONSENSUS_MEMBERS_MAX; i++) {
-			int at = rr_group_members_find(&want, (uint32_t) live[i].id);
-
-			if (at < 0 || live[i].id == (int32_t) g->node_id) {
-				continue;
-			}
-
-			if (*count == RR_CONSENSUS_MEMBERS_MAX) {
-				return RR_ERR_LIMIT;
-			}
-
-			rr_consensus_member_t *m = &out[(*count)++];
-
-			*m = live[i];
-			m->voting = (uint8_t) (((uint32_t) want.voters >> (uint32_t) at) & 1u);
-			m->read_only = m->voting != 0 ? 0 : 1;
-		}
-
-		grp->replay.meta.join_floor = UINT64_MAX;
-		RR_LOG_WARN("no saved state of a group: this node joins it without a vote (group = %u)",
-		            (unsigned) grp->id);
-		return rr_meta_save(grp->dir, &grp->replay.meta);
-	}
-
-	if (g->server_role == RR_ROLE_STANDALONE) {
-		out[0].voting = 1;
-		RR_LOG_INFO("starting a new standalone node as the only voter (server_role = %s)",
-		            rr_server_role_name(g->server_role));
+	if (grp == &srv->data && node_is_new(srv)) {
+		out[0].voting = g->server_role == RR_ROLE_STANDALONE ? 1 : 0;
 		return RR_OK;
 	}
 
-	srv->forming = true;
-	srv->joiner_mode = true;
-	RR_LOG_INFO("forming: no member list yet, waiting for rr_cluster start-cluster or add-node "
-	            "(server_role = %s)",
-	            rr_server_role_name(g->server_role));
-	return RR_OK;
+	/* Only the create entry makes voters. The group has the nodes that its row lists. */
+	rr_consensus_member_t live[RR_CONSENSUS_MEMBERS_MAX];
+	size_t n = rr_consensus_members(srv->cluster.consensus, live, RR_CONSENSUS_MEMBERS_MAX);
+	uint64_t changed = 0;
+	const rr_group_place_t *place = rr_srvmember_place(srv, grp->id, &changed);
+	rr_group_members_t want = {0};
+
+	if (place != NULL) {
+		rr_group_place_effective(place, rr_apply_members(srv->cluster.replay.apply), &want);
+	}
+
+	/* The addresses come from the cluster member list. */
+	for (size_t i = 0; i < n && i < RR_CONSENSUS_MEMBERS_MAX; i++) {
+		int at = rr_group_members_find(&want, (uint32_t) live[i].id);
+
+		if (at < 0 || live[i].id == (int32_t) g->node_id) {
+			continue;
+		}
+
+		if (*count == RR_CONSENSUS_MEMBERS_MAX) {
+			return RR_ERR_LIMIT;
+		}
+
+		rr_consensus_member_t *m = &out[(*count)++];
+
+		*m = live[i];
+		m->voting = (uint8_t) (((uint32_t) want.voters >> (uint32_t) at) & 1u);
+		m->read_only = m->voting != 0 ? 0 : 1;
+	}
+
+	grp->replay.meta.join_floor = UINT64_MAX;
+	RR_LOG_WARN("no saved state of a group: this node joins it without a vote (group = %u)",
+	            (unsigned) grp->id);
+	return rr_meta_save(grp->dir, &grp->replay.meta);
 }
 
 void rr_server_member_to_meta(const rr_consensus_member_t *in, rr_meta_member_t *out)
@@ -354,14 +337,7 @@ rr_status_t rr_server_start_group(rr_server_group_t *g)
 	return st;
 }
 
-rr_status_t rr_server_start_consensus(struct rr_server *srv)
-{
-	rr_status_t st = create_pool(srv);
-
-	return st == RR_OK ? rr_server_start_group(&srv->data) : st;
-}
-
-/* A node with no saved cluster members (standalone): its first members seed the applied list. */
+/* A node with no saved cluster members: its first members seed the applied list. */
 static rr_status_t seed_applied_members(struct rr_server *srv, const rr_consensus_member_t *members,
                                         size_t n)
 {
@@ -377,11 +353,61 @@ static rr_status_t seed_applied_members(struct rr_server *srv, const rr_consensu
 	return rr_apply_members_load(srv->cluster.replay.apply, m);
 }
 
-rr_status_t rr_server_start_cluster_group(struct rr_server *srv)
+/* The first members of a cluster group that has no saved list. */
+static rr_status_t first_cluster_members(struct rr_server *srv, rr_consensus_member_t *out,
+                                         size_t *count)
 {
+	const rr_global_config_t *g = &srv->cfg.global;
+
+	only_self(srv, out, count);
+
+	if (g->server_role == RR_ROLE_STANDALONE) {
+		out[0].voting = 1;
+		return RR_OK;
+	}
+
+	if (srv->forming) {
+		return RR_OK;
+	}
+
+	if (srv->data.replay.meta.member_count > 0) {
+		rr_status_t st = members_from_meta(srv, &srv->data.replay.meta, out, count);
+
+		if (st != RR_OK) {
+			return st;
+		}
+	}
+
+	/* A member with no cluster state may have lost a log that it had acknowledged. */
+	for (size_t i = 0; i < *count; i++) {
+		if (out[i].id == (int32_t) g->node_id) {
+			out[i].voting = 0;
+		}
+	}
+
+	srv->cluster.replay.meta.join_floor = UINT64_MAX;
+	RR_LOG_WARN("no saved state of a group: this node joins it without a vote (group = %u)",
+	            (unsigned) srv->cluster.id);
+	return RR_OK;
+}
+
+static rr_status_t start_cluster_group(struct rr_server *srv)
+{
+	const rr_global_config_t *g = &srv->cfg.global;
 	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
 	bool saved = srv->cluster.replay.meta.member_count > 0;
 	size_t n = 0;
+
+	if (node_is_new(srv) && g->server_role == RR_ROLE_STANDALONE) {
+		RR_LOG_INFO("starting a new standalone node as the only voter (server_role = %s)",
+		            rr_server_role_name(g->server_role));
+	} else if (node_is_new(srv)) {
+		srv->forming = true;
+		srv->joiner_mode = true;
+		RR_LOG_INFO("forming: no member list yet, waiting for rr_cluster start-cluster or add-node "
+		            "(server_role = %s)",
+		            rr_server_role_name(g->server_role));
+	}
 
 	if (srv->cluster.held_out) {
 		only_self(srv, members, &n);
@@ -389,38 +415,19 @@ rr_status_t rr_server_start_cluster_group(struct rr_server *srv)
 		return start_group(&srv->cluster, members, n);
 	}
 
-	if (saved) {
-		rr_status_t st = members_from_meta(srv, &srv->cluster.replay.meta, members, &n);
+	rr_status_t st = saved ? members_from_meta(srv, &srv->cluster.replay.meta, members, &n)
+	                       : first_cluster_members(srv, members, &n);
 
-		if (st != RR_OK) {
-			return st;
-		}
-	} else {
-		n = rr_consensus_members(srv->data.consensus, members, RR_CONSENSUS_MEMBERS_MAX);
-
-		/* A member with no cluster state may have lost a log that it had acknowledged. */
-		if (srv->cfg.global.server_role != RR_ROLE_STANDALONE && !srv->forming) {
-			for (size_t i = 0; i < n && i < RR_CONSENSUS_MEMBERS_MAX; i++) {
-				if (members[i].id == (int32_t) srv->cfg.global.node_id) {
-					members[i].voting = 0;
-				}
-			}
-
-			srv->cluster.replay.meta.join_floor = UINT64_MAX;
-			RR_LOG_WARN("no saved state of a group: this node joins it without a vote (group = %u)",
-			            (unsigned) srv->cluster.id);
-		}
-
-		rr_status_t st = seed_applied_members(srv, members, n);
-
-		if (st != RR_OK) {
-			return st;
-		}
+	if (st == RR_OK && !saved) {
+		st = seed_applied_members(srv, members, n);
 	}
 
-	rr_server_floor_warn(srv->cfg.global.min_voters, rr_server_voter_count(members, n));
+	if (st != RR_OK) {
+		return st;
+	}
 
-	rr_status_t st = start_group(&srv->cluster, members, n);
+	rr_server_floor_warn(g->min_voters, rr_server_voter_count(members, n));
+	st = start_group(&srv->cluster, members, n);
 
 	/* A list that was seeded just now is not saved yet: its mark comes with the checkpoint. */
 	if (st == RR_OK && saved) {
@@ -428,6 +435,18 @@ rr_status_t rr_server_start_cluster_group(struct rr_server *srv)
 	}
 
 	return st;
+}
+
+/* The cluster group starts first: the member list of a new data group copy comes from it. */
+rr_status_t rr_server_start_consensus(struct rr_server *srv)
+{
+	rr_status_t st = create_pool(srv);
+
+	if (st == RR_OK) {
+		st = start_cluster_group(srv);
+	}
+
+	return st == RR_OK ? rr_server_start_group(&srv->data) : st;
 }
 
 uint64_t rr_server_queue_room(const struct rr_server *srv)

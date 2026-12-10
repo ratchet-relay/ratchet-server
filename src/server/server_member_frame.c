@@ -156,9 +156,7 @@ static void member_remove(struct rr_server *srv, client_req_t *req,
 		    "membership change refused: remove node %d would leave %u voters (min_voters = %u)",
 		    (int) id, (unsigned) (voters - 1u), (unsigned) srv->cfg.global.min_voters);
 		rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_MIN_VOTERS_FLOOR);
-	} else if (id == (int32_t) srv->cfg.global.node_id ||
-	           id == rr_consensus_leader_id(srv->data.consensus)) {
-		/* The data group follows the change and cannot remove its own leader. */
+	} else if (id == (int32_t) srv->cfg.global.node_id) {
 		rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_MEMBER_IS_LEADER);
 	} else if (rr_server_member_leads_group(srv, id, &group_id)) {
 		/* A dropped node never applies its removal, so it would keep leading the group. */

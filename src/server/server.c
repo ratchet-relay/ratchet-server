@@ -201,10 +201,6 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 	}
 
 	if (st == RR_OK) {
-		st = rr_server_start_cluster_group(srv);
-	}
-
-	if (st == RR_OK) {
 		for (rr_server_group_t *g = srv->groups; g != NULL && st == RR_OK; g = g->next) {
 			rr_apply_ext_restore(g->replay.apply);
 			rr_apply_ext_check(g->replay.apply);
@@ -245,9 +241,9 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 
 	rr_srvextfile_ops_set(srv);
 	RR_LOG_INFO("server started, term %llu, applied index %llu, leader %d",
-	            (unsigned long long) rr_consensus_term(srv->data.consensus),
-	            (unsigned long long) rr_consensus_applied_index(srv->data.consensus),
-	            rr_consensus_is_leader(srv->data.consensus));
+	            (unsigned long long) rr_consensus_term(srv->cluster.consensus),
+	            (unsigned long long) rr_consensus_applied_index(srv->cluster.consensus),
+	            rr_consensus_is_leader(srv->cluster.consensus));
 	*out = srv;
 	return RR_OK;
 }

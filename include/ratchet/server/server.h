@@ -119,8 +119,8 @@ rr_status_t rr_server_member_remove(rr_server_t *srv, int32_t id);
 int rr_server_member_caught_up(const rr_server_t *srv, int32_t id);
 
 /*
- * True when the node leads a data group besides the default one, by this node's view and the
- * health reports; *group_id is the first such group. Raft thread.
+ * True when the node leads a data group, by this node's view and the health reports; *group_id is
+ * the first such group in id order. Raft thread.
  */
 bool rr_server_member_leads_group(rr_server_t *srv, int32_t id, uint32_t *group_id);
 
@@ -432,8 +432,9 @@ typedef struct rr_server_ext_impact {
 } rr_server_ext_impact_t;
 
 /*
- * What the leader knows about an extension on a node (a node id): 1 loaded, 0 not loaded, -1 not
- * known (no report in the last 3 seconds, or this node is not the leader). Any thread.
+ * What the cluster leader knows about an extension on a node (a node id): 1 loaded, 0 not loaded,
+ * -1 not known (no report in the last 3 seconds, or this node does not lead the cluster group).
+ * Any thread.
  */
 int rr_server_ext_node_state(rr_server_t *srv, int32_t node, const char *name);
 

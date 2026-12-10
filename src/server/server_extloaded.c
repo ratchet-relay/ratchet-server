@@ -69,8 +69,8 @@ void rr_srvextl_destroy(struct rr_server *srv)
 	}
 }
 
-/* Send the names to the leader of one group when it is new, the names changed or it is time. */
-static void report_to(struct rr_server *srv, size_t slot, int32_t leader, uint64_t now)
+/* Send the names to the cluster leader when it is new, the names changed or it is time. */
+static void report_to(struct rr_server *srv, int32_t leader, uint64_t now)
 {
 	rr_net_ext_names_t n;
 	uint8_t body[RR_NET_EXT_LOADED_MAX_BYTES];
@@ -81,8 +81,8 @@ static void report_to(struct rr_server *srv, size_t slot, int32_t leader, uint64
 		return;
 	}
 
-	if (leader == srv->extl_sent_to[slot] && n.count == srv->extl_sent_n[slot] &&
-	    now - srv->extl_sent_us[slot] < RR_SRVEXTL_SEND_US) {
+	if (leader == srv->extl_sent_to && n.count == srv->extl_sent_n &&
+	    now - srv->extl_sent_us < RR_SRVEXTL_SEND_US) {
 		return;
 	}
 
@@ -91,7 +91,7 @@ static void report_to(struct rr_server *srv, size_t slot, int32_t leader, uint64
 		return;
 	}
 
-	rr_status_t st = rr_net_peers_send_aux(srv->net, RR_SERVER_GROUP_ID, leader,
+	rr_status_t st = rr_net_peers_send_aux(srv->net, RR_SERVER_CLUSTER_GROUP_ID, leader,
 	                                       RR_NET_FRAME_EXT_LOADED, body, len);
 
 	if (st != RR_OK) {
@@ -99,28 +99,22 @@ static void report_to(struct rr_server *srv, size_t slot, int32_t leader, uint64
 		             (int) st);
 	}
 
-	srv->extl_sent_to[slot] = leader;
-	srv->extl_sent_n[slot] = n.count;
-	srv->extl_sent_us[slot] = now;
-}
-
-static bool leads_any(const struct rr_server *srv)
-{
-	return rr_consensus_is_leader(srv->data.consensus) ||
-	       rr_consensus_is_leader(srv->cluster.consensus);
+	srv->extl_sent_to = leader;
+	srv->extl_sent_n = n.count;
+	srv->extl_sent_us = now;
 }
 
 void rr_srvextl_tick(struct rr_server *srv)
 {
-	const rr_consensus_t *groups[2] = {srv->data.consensus, srv->cluster.consensus};
-	int32_t leader[2];
+	const rr_consensus_t *cluster = srv->cluster.consensus;
+	bool leads = rr_consensus_is_leader(cluster);
 	uint64_t now = 0;
 
 	if (srv->net == NULL) {
 		return;
 	}
 
-	if (!leads_any(srv)) {
+	if (!leads) {
 		rr_mutex_lock(&srv->extl_mu);
 		srv->extl_count = 0;
 		rr_mutex_unlock(&srv->extl_mu);
@@ -130,14 +124,12 @@ void rr_srvextl_tick(struct rr_server *srv)
 		return;
 	}
 
-	for (size_t i = 0; i < 2; i++) {
-		leader[i] = rr_consensus_is_leader(groups[i]) ? 0 : rr_consensus_leader_id(groups[i]);
+	int32_t leader = leads ? 0 : rr_consensus_leader_id(cluster);
 
-		if (leader[i] <= 0 || (i == 1 && leader[1] == leader[0])) {
-			srv->extl_sent_to[i] = 0;
-		} else {
-			report_to(srv, i, leader[i], now);
-		}
+	if (leader <= 0) {
+		srv->extl_sent_to = 0;
+	} else {
+		report_to(srv, leader, now);
 	}
 }
 
@@ -153,7 +145,7 @@ rr_status_t rr_srvextl_on_frame(void *ctx, int32_t from, uint8_t type, const uin
 		return RR_ERR_INVALID;
 	}
 
-	if (!leads_any(srv) || rr_srvclock_us(&now) != RR_OK) {
+	if (!rr_consensus_is_leader(srv->cluster.consensus) || rr_srvclock_us(&now) != RR_OK) {
 		return RR_OK;
 	}
 
