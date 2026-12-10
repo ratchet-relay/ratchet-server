@@ -472,7 +472,7 @@ static void handle_prepare(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	if (s->aborted) {
+	if (s->aborted || g == NULL) {
 		drop_session(srv, s);
 		reply_error(srv, req, rid, RR_NET_ERR_TXN_ABORTED);
 		return;
@@ -595,7 +595,7 @@ static void publish_in_txn(struct rr_server *srv, client_req_t *req, const rr_ne
 		return;
 	}
 
-	if (s->aborted) {
+	if (s->aborted || group == NULL) {
 		reply_error(srv, req, head->request_id, RR_NET_ERR_TXN_ABORTED);
 		return;
 	}
@@ -718,7 +718,11 @@ static void publish_alone(struct rr_server *srv, client_req_t *req, const rr_net
 	}
 
 	if (code == 0) {
-		code = access != 0 ? access : check_message(g, &m, topic_id);
+		code = access;
+	}
+
+	if (code == 0) {
+		code = g != NULL ? check_message(g, &m, topic_id) : RR_NET_ERR_INTERNAL;
 	}
 
 	if (code == 0 && rr_srvhook_validate(srv, req, &m, false, topic_id, &verdict, &tag)) {
