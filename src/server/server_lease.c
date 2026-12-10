@@ -653,32 +653,50 @@ rr_status_t rr_srvlease_on_frame(void *ctx, int32_t from, uint8_t type, const ui
 	return RR_OK;
 }
 
-int rr_server_lease_owner(const rr_server_t *srv, uint32_t topic_id, const char *name,
-                          uint32_t *node, uint64_t *session)
+int rr_server_lease_owner(const rr_server_t *srv, uint32_t group_id, uint32_t topic_id,
+                          const char *name, uint32_t *node, uint64_t *session)
 {
-	return rr_srvlease_owner(&srv->data, topic_id, name, node, session);
+	const rr_server_group_t *g = rr_server_group_find_data_const(srv, group_id);
+
+	return g != NULL ? rr_srvlease_owner(g, topic_id, name, node, session) : 0;
 }
 
-rr_status_t rr_server_lease_request(rr_server_t *srv, uint32_t topic_id, const char *name,
-                                    uint64_t session)
+rr_status_t rr_server_lease_request(rr_server_t *srv, uint32_t group_id, uint32_t topic_id,
+                                    const char *name, uint64_t session)
 {
-	return rr_srvlease_request(&srv->data, topic_id, name, session);
+	rr_server_group_t *g = rr_server_group_find_data(srv, group_id);
+
+	if (g == NULL) {
+		return RR_ERR_NOT_FOUND;
+	}
+
+	return rr_srvlease_request(g, topic_id, name, session);
 }
 
-rr_status_t rr_server_lease_release(rr_server_t *srv, uint32_t topic_id, const char *name,
-                                    uint64_t session)
+rr_status_t rr_server_lease_release(rr_server_t *srv, uint32_t group_id, uint32_t topic_id,
+                                    const char *name, uint64_t session)
 {
-	return rr_srvlease_release(&srv->data, topic_id, name, session);
+	rr_server_group_t *g = rr_server_group_find_data(srv, group_id);
+
+	if (g == NULL) {
+		return RR_ERR_NOT_FOUND;
+	}
+
+	return rr_srvlease_release(g, topic_id, name, session);
 }
 
-size_t rr_server_lease_standbys(const rr_server_t *srv)
+size_t rr_server_lease_standbys(const rr_server_t *srv, uint32_t group_id)
 {
-	return rr_standby_count(srv->data.lease_registry);
+	const rr_server_group_t *g = rr_server_group_find_data_const(srv, group_id);
+
+	return g != NULL ? rr_standby_count(g->lease_registry) : 0;
 }
 
-int rr_server_lease_fenced(const rr_server_t *srv)
+int rr_server_lease_fenced(const rr_server_t *srv, uint32_t group_id)
 {
-	return srv->data.lease_fenced ? 1 : 0;
+	const rr_server_group_t *g = rr_server_group_find_data_const(srv, group_id);
+
+	return g != NULL && g->lease_fenced ? 1 : 0;
 }
 
 #ifdef RR_TEST_HOOKS

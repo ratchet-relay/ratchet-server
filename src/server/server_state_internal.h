@@ -436,6 +436,10 @@ rr_server_group_t *rr_server_group_find(struct rr_server *srv, uint32_t id);
 /* The data group of an id, or NULL. */
 rr_server_group_t *rr_server_group_find_data(struct rr_server *srv, uint32_t id);
 
+/* rr_server_group_find and rr_server_group_find_data for a caller that only reads. */
+const rr_server_group_t *rr_server_group_find_const(const struct rr_server *srv, uint32_t id);
+const rr_server_group_t *rr_server_group_find_data_const(const struct rr_server *srv, uint32_t id);
+
 /* The name of a group id, the cluster group included, or "" for an unknown id. */
 const char *rr_server_group_name(const struct rr_server *srv, uint32_t id);
 

@@ -10,6 +10,7 @@
 
 #include "ratchet/core/log.h"
 #include "ratchet/format/record.h"
+#include "ratchet/format/topic_payload.h"
 #include "ratchet/platform/clock.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/file.h"
@@ -97,7 +98,7 @@ static int run_to(rr_server_t *srv, uint64_t index)
 
 	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
 
-	while (rr_server_applied_index(srv) < index) {
+	while (rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID) < index) {
 		CHECK(rr_server_tick(srv) == RR_OK);
 		CHECK(rr_clock_monotonic_us(&now) == RR_OK && now - start < 10000000u);
 	}
@@ -151,7 +152,7 @@ static rr_status_t commit_ids(rr_server_t *srv, uint32_t topic_id, const uint64_
 	p.txn_seq = txn_seq;
 	p.msgs = msgs;
 	p.msg_count = (uint32_t) count;
-	return rr_server_commit(srv, &p, index);
+	return rr_server_commit(srv, RR_GROUP_DEFAULT_ID, &p, index);
 }
 
 /* The child: publish ids of this round one by one and report each applied one, until killed. */
@@ -310,7 +311,7 @@ static int verify(const uint32_t *acked, uint32_t rounds, uint64_t acked_total)
 
 	make_config(&cfg);
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK && srv != NULL);
-	CHECK(rr_server_is_leader(srv));
+	CHECK(rr_server_is_leader(srv, RR_GROUP_DEFAULT_ID));
 	CHECK(rr_server_topic_find(srv, TOPIC_NAME, &topic_id) == RR_OK);
 
 	CHECK(rr_dir_list(PART_DIR, list_files, &start) == RR_OK);

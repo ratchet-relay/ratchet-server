@@ -187,19 +187,36 @@ rr_status_t rr_srvsnap_load(rr_server_group_t *g, uint64_t index, uint64_t term,
 	return RR_OK;
 }
 
-rr_status_t rr_server_snapshot_store(void *ctx, uint64_t index, uint64_t offset,
-                                     const uint8_t *data, size_t len, bool last)
+rr_status_t rr_server_snapshot_store(rr_server_t *srv, uint32_t group_id, uint64_t index,
+                                     uint64_t offset, const uint8_t *data, size_t len, bool last)
 {
-	return rr_srvsnap_store(&((struct rr_server *) ctx)->data, index, offset, data, len, last);
+	rr_server_group_t *g = rr_server_group_find_data(srv, group_id);
+
+	if (g == NULL) {
+		return RR_ERR_NOT_FOUND;
+	}
+
+	return rr_srvsnap_store(g, index, offset, data, len, last);
 }
 
-void rr_server_snapshot_clear(void *ctx)
+void rr_server_snapshot_clear(rr_server_t *srv, uint32_t group_id)
 {
-	rr_srvsnap_recv_drop(&((struct rr_server *) ctx)->data);
+	rr_server_group_t *g = rr_server_group_find_data(srv, group_id);
+
+	if (g != NULL) {
+		rr_srvsnap_recv_drop(g);
+	}
 }
 
-rr_status_t rr_server_snapshot_load(void *ctx, uint64_t index, uint64_t term,
-                                    rr_consensus_member_t *members, size_t max, size_t *count)
+rr_status_t rr_server_snapshot_load(rr_server_t *srv, uint32_t group_id, uint64_t index,
+                                    uint64_t term, rr_consensus_member_t *members, size_t max,
+                                    size_t *count)
 {
-	return rr_srvsnap_load(&((struct rr_server *) ctx)->data, index, term, members, max, count);
+	rr_server_group_t *g = rr_server_group_find_data(srv, group_id);
+
+	if (g == NULL) {
+		return RR_ERR_NOT_FOUND;
+	}
+
+	return rr_srvsnap_load(g, index, term, members, max, count);
 }

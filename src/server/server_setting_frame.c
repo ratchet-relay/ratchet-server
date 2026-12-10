@@ -11,7 +11,8 @@ static size_t voters_now(struct rr_server *srv)
 {
 	rr_consensus_member_t table[RR_CONSENSUS_MEMBERS_MAX];
 
-	return rr_server_voter_count(table, rr_server_members(srv, table, RR_CONSENSUS_MEMBERS_MAX));
+	return rr_server_voter_count(table, rr_server_group_members(srv, RR_SERVER_CLUSTER_GROUP_ID,
+	                                                            table, RR_CONSENSUS_MEMBERS_MAX));
 }
 
 void rr_srvsetting_handle(struct rr_server *srv, client_req_t *req)
@@ -26,7 +27,7 @@ void rr_srvsetting_handle(struct rr_server *srv, client_req_t *req)
 	if (!rr_server_authorize(srv, req->principal, "*", RR_ACL_ADMIN)) {
 		RR_LOG_WARN("a client was denied a cluster setting change: it needs admin on all topics");
 		rr_srvcl_set_error(req->reply, request_id, RR_NET_ERR_DENIED);
-	} else if (!rr_server_cluster_is_leader(srv)) {
+	} else if (!rr_server_is_leader(srv, RR_SERVER_CLUSTER_GROUP_ID)) {
 		rr_srvcl_redirect_group(&srv->cluster, request_id, req->reply);
 	} else if (rr_net_setting_set_decode(req->body, req->len, &id, &key, &value) != RR_OK) {
 		rr_srvcl_set_error(req->reply, request_id, RR_NET_ERR_BAD_REQUEST);

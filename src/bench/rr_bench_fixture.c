@@ -7,6 +7,7 @@
 #include "ratchet/core/limits.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/crypto/crypto.h"
+#include "ratchet/format/topic_payload.h"
 #include "ratchet/format/txn_payload.h"
 #include "ratchet/platform/clock.h"
 #include "ratchet/platform/dir.h"
@@ -101,14 +102,14 @@ uint64_t bench_fixture_messages(const bench_fixture_t *f)
 
 static rr_status_t wait_applied(rr_server_t *srv, uint64_t index)
 {
-	while (rr_server_applied_index(srv) < index) {
+	while (rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID) < index) {
 		rr_status_t st = rr_server_tick(srv);
 
 		if (st != RR_OK) {
 			return st;
 		}
 
-		if (rr_server_applied_index(srv) < index) {
+		if (rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID) < index) {
 			rr_clock_sleep_ms(1);
 		}
 	}
@@ -159,7 +160,7 @@ static rr_status_t commit_all(rr_server_t *srv, const bench_fixture_t *f, uint32
 			msgs[i].rec.value_len = f->message_bytes;
 		}
 
-		st = rr_server_commit(srv, &p, &index);
+		st = rr_server_commit(srv, RR_GROUP_DEFAULT_ID, &p, &index);
 		done += n;
 
 		if (st == RR_OK && index > inflight) {

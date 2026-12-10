@@ -473,24 +473,45 @@ rr_status_t rr_srvcur_on_frame(void *ctx, int32_t from, uint8_t type, const uint
 	return RR_OK;
 }
 
-void rr_server_cursor_get(const rr_server_t *srv, uint32_t topic_id, const char *name,
-                          int replicated_only, uint32_t *generation, uint64_t *value)
+void rr_server_cursor_get(const rr_server_t *srv, uint32_t group_id, uint32_t topic_id,
+                          const char *name, int replicated_only, uint32_t *generation,
+                          uint64_t *value)
 {
-	rr_srvcur_get(&srv->data, topic_id, name, replicated_only, generation, value);
+	const rr_server_group_t *g = rr_server_group_find_data_const(srv, group_id);
+
+	if (g == NULL) {
+		*generation = 0;
+		*value = 0;
+		return;
+	}
+
+	rr_srvcur_get(g, topic_id, name, replicated_only, generation, value);
 }
 
-rr_status_t rr_server_cursor_ack(rr_server_t *srv, uint32_t topic_id, const char *name,
-                                 uint32_t generation, uint64_t value)
+rr_status_t rr_server_cursor_ack(rr_server_t *srv, uint32_t group_id, uint32_t topic_id,
+                                 const char *name, uint32_t generation, uint64_t value)
 {
-	return rr_srvcur_ack(&srv->data, topic_id, name, generation, value);
+	rr_server_group_t *g = rr_server_group_find_data(srv, group_id);
+
+	if (g == NULL) {
+		return RR_ERR_NOT_FOUND;
+	}
+
+	return rr_srvcur_ack(g, topic_id, name, generation, value);
 }
 
-rr_status_t rr_server_cursor_seek(rr_server_t *srv, uint32_t topic_id, const char *name,
-                                  uint32_t expected_generation, uint64_t value)
+rr_status_t rr_server_cursor_seek(rr_server_t *srv, uint32_t group_id, uint32_t topic_id,
+                                  const char *name, uint32_t expected_generation, uint64_t value)
 {
 	if (!rr_topic_name_valid(name) || expected_generation == UINT32_MAX) {
 		return RR_ERR_INVALID;
 	}
 
-	return rr_srvcur_seek(&srv->data, topic_id, name, expected_generation, value);
+	rr_server_group_t *g = rr_server_group_find_data(srv, group_id);
+
+	if (g == NULL) {
+		return RR_ERR_NOT_FOUND;
+	}
+
+	return rr_srvcur_seek(g, topic_id, name, expected_generation, value);
 }

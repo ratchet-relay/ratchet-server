@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "ratchet/format/topic_payload.h"
 #include "ratchet/platform/clock.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/file.h"
@@ -393,7 +394,7 @@ int tc_leader(void)
 	rr_mutex_lock(&state_mu);
 
 	for (int i = 0; i < active_nodes && found < 0; i++) {
-		if (tc_srv[i] != NULL && rr_server_is_leader(tc_srv[i])) {
+		if (tc_srv[i] != NULL && rr_server_is_leader(tc_srv[i], RR_GROUP_DEFAULT_ID)) {
 			found = i;
 		}
 	}
@@ -409,7 +410,7 @@ int tc_cluster_leader(void)
 	rr_mutex_lock(&state_mu);
 
 	for (int i = 0; i < active_nodes && found < 0; i++) {
-		if (tc_srv[i] != NULL && rr_server_cluster_is_leader(tc_srv[i])) {
+		if (tc_srv[i] != NULL && rr_server_is_leader(tc_srv[i], 0)) {
 			found = i;
 		}
 	}
@@ -423,8 +424,8 @@ int tc_leads(int node, uint32_t group_id)
 	int leads;
 
 	rr_mutex_lock(&state_mu);
-	leads = group_id == 0 ? rr_server_cluster_is_leader(tc_srv[node])
-	                      : rr_server_is_leader(tc_srv[node]);
+	leads = group_id == 0 ? rr_server_is_leader(tc_srv[node], 0)
+	                      : rr_server_is_leader(tc_srv[node], RR_GROUP_DEFAULT_ID);
 	rr_mutex_unlock(&state_mu);
 	return leads;
 }

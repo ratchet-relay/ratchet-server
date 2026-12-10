@@ -205,7 +205,8 @@ void rr_srvhealth_report_tick(struct rr_server *srv)
 	}
 
 	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
-	size_t total = rr_server_members(srv, members, RR_CONSENSUS_MEMBERS_MAX);
+	size_t total =
+	    rr_server_group_members(srv, RR_SERVER_CLUSTER_GROUP_ID, members, RR_CONSENSUS_MEMBERS_MAX);
 
 	total = total < RR_CONSENSUS_MEMBERS_MAX ? total : RR_CONSENSUS_MEMBERS_MAX;
 	prune(srv, members, total);
@@ -465,7 +466,8 @@ void rr_srvhealth_node_list(struct rr_server *srv, client_req_t *req)
 	           (buf = rr_alloc(RR_MEM_NET, RR_NET_NODE_LIST_OK_MAX)) == NULL) {
 		rr_srvcl_set_error(req->reply, request_id, RR_NET_ERR_BUSY);
 	} else {
-		size_t total = rr_server_members(srv, members, RR_CONSENSUS_MEMBERS_MAX);
+		size_t total = rr_server_group_members(srv, RR_SERVER_CLUSTER_GROUP_ID, members,
+		                                       RR_CONSENSUS_MEMBERS_MAX);
 		int32_t leader = rr_consensus_leader_id(srv->cluster.consensus);
 		size_t len = 0;
 

@@ -10,6 +10,7 @@
 
 #include "ratchet/core/log.h"
 #include "ratchet/format/principal_hash.h"
+#include "ratchet/format/topic_payload.h"
 #include "ratchet/platform/clock.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/file.h"
@@ -105,7 +106,7 @@ static int run_to(rr_server_t *srv, uint64_t index)
 
 	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
 
-	while (rr_server_applied_index(srv) < index) {
+	while (rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID) < index) {
 		CHECK(rr_server_tick(srv) == RR_OK);
 		CHECK(rr_clock_monotonic_us(&now) == RR_OK && now - start < 10000000u);
 	}
@@ -158,7 +159,7 @@ static rr_status_t prepare_one(rr_server_t *srv, uint32_t topic_id, uint64_t txn
 		return RR_ERR_INVALID;
 	}
 
-	return rr_server_prepare_encoded(srv, PRINCIPAL, 1, txn_seq, 1,
+	return rr_server_prepare_encoded(srv, RR_GROUP_DEFAULT_ID, PRINCIPAL, 1, txn_seq, 1,
 	                                 buf + RR_TXN_PAYLOAD_FIXED_BYTES,
 	                                 len - RR_TXN_PAYLOAD_FIXED_BYTES, index);
 }
@@ -211,7 +212,7 @@ static void child_main(int fd, uint32_t round)
 			_exit(5);
 		}
 
-		uint64_t applied = rr_server_applied_index(srv);
+		uint64_t applied = rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID);
 		size_t done = 0;
 
 		while (done < open && window[done] <= applied) {
@@ -327,7 +328,7 @@ static int verify_prepared(uint64_t *prepared_total)
 
 	make_config(&cfg);
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK && srv != NULL);
-	CHECK(rr_server_is_leader(srv));
+	CHECK(rr_server_is_leader(srv, RR_GROUP_DEFAULT_ID));
 	rr_server_destroy(srv);
 	CHECK(rr_meta_load(GROUP_DIR, 1, &m) == RR_OK);
 	CHECK(m.prepared_count >= acked_count);
@@ -379,7 +380,8 @@ static int decide_all(uint64_t prepared_total)
 		bool commit = (i % 2u) == 0;
 		uint64_t index = 0;
 
-		CHECK(rr_server_decide(srv, commit, m.prepared[i].index, 2, 5000000u + i, &index) == RR_OK);
+		CHECK(rr_server_decide(srv, RR_GROUP_DEFAULT_ID, commit, m.prepared[i].index, 2,
+		                       5000000u + i, &index) == RR_OK);
 		committed += commit ? 1u : 0u;
 		last = index;
 	}

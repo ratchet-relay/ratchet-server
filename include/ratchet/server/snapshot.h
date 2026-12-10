@@ -67,8 +67,9 @@ typedef struct rr_snapshot {
 } rr_snapshot_t;
 
 /*
- * Build the manifest for the checkpoint that consensus carries. Raft thread only. *out is zeroed
- * first and needs rr_snapshot_free after every call.
+ * Build the manifest for the checkpoint that consensus carries in the data group group_id (see
+ * server.h for an id that is not open here). Raft thread only. *out is zeroed first and needs
+ * rr_snapshot_free after every call.
  *
  * The path of a file is <topic>/<partition>/<base>.prt, relative to the data directory. The active
  * file of a partition is sent up to the length that the checkpoint recorded, even when it grew or
@@ -80,7 +81,7 @@ typedef struct rr_snapshot {
  * RR_ERR_LIMIT above RR_SNAPSHOT_FILES_MAX files. Every failure of the state is logged at ERROR
  * with the topic and partition.
  */
-rr_status_t rr_snapshot_build(rr_server_t *srv, rr_snapshot_t *out);
+rr_status_t rr_snapshot_build(rr_server_t *srv, uint32_t group_id, rr_snapshot_t *out);
 
 /* Zeroes every key and frees the memory. Safe on a zeroed struct. */
 void rr_snapshot_free(rr_snapshot_t *s);
@@ -105,9 +106,9 @@ rr_status_t rr_snapshot_read(rr_server_t *srv, const rr_snapshot_t *s, uint64_t 
  * not delete a file that it lists. The pointer is valid until the next acquire or release. Raft
  * thread only. Errors are those of rr_snapshot_build.
  */
-rr_status_t rr_snapshot_acquire(rr_server_t *srv, const rr_snapshot_t **out);
+rr_status_t rr_snapshot_acquire(rr_server_t *srv, uint32_t group_id, const rr_snapshot_t **out);
 
 /* Free the held manifest and lift the pin. Safe when none is held. */
-void rr_snapshot_release(rr_server_t *srv);
+void rr_snapshot_release(rr_server_t *srv, uint32_t group_id);
 
 #endif

@@ -233,7 +233,7 @@ static int found(void)
 static int cluster_leader(void)
 {
 	for (int i = 0; i < NODES; i++) {
-		if (srv[i] != NULL && rr_server_cluster_is_leader(srv[i])) {
+		if (srv[i] != NULL && rr_server_is_leader(srv[i], 0)) {
 			return i;
 		}
 	}
@@ -303,7 +303,7 @@ static int set_max_groups(uint64_t value)
 	CHECK(rr_setting_encode(&c, buf) == RR_OK);
 	CHECK(rr_server_test_propose(srv[cl], 0, RR_TXLOG_SETTING, buf, sizeof(buf), &index) == RR_OK);
 
-	while (rr_server_cluster_applied_index(srv[cl]) < index) {
+	while (rr_server_applied_index(srv[cl], 0) < index) {
 		CHECK(now_ms() < end);
 		CHECK(tick_all() == 0);
 	}
