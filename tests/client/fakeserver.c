@@ -91,6 +91,17 @@ static int expect_frame(fs_conn_t *k, uint8_t type, fs_capture_t *capture)
 	return 0;
 }
 
+static int expect_end(fs_conn_t *k)
+{
+	uint8_t byte;
+	size_t n = 0;
+
+	return k->ssl != NULL && SSL_read_ex(k->ssl, &byte, 1, &n) != 1 &&
+	               SSL_get_error(k->ssl, 0) == SSL_ERROR_ZERO_RETURN
+	           ? 0
+			   : 1;
+}
+
 static int accept_one(fs_t *fs, SSL_CTX *ctx, fs_conn_t *k)
 {
 	rr_net_server_hello_t sh = {
@@ -132,6 +143,8 @@ static int run_step(fs_t *fs, SSL_CTX *ctx, fs_conn_t *k, const fs_step_t *s)
 		case FS_CLOSE:
 			conn_close(k);
 			return 0;
+		case FS_END:
+			return expect_end(k);
 		case FS_KEYS:
 			return k->ssl != NULL && SSL_key_update(k->ssl, SSL_KEY_UPDATE_NOT_REQUESTED) == 1 &&
 			               SSL_do_handshake(k->ssl) == 1

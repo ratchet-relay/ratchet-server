@@ -44,6 +44,12 @@ char *rrci_str_copy(const char *s);
 rrc_status_t rrci_link_open(rrc_conn_t *c);
 void rrci_link_close(rrc_conn_t *c);
 
+/* How long a close waits for the server to end the connection. A guess: the server ends at once. */
+#define RRCI_END_WAIT_MS 1000u
+
+/* Close a link that works: the server gets every frame that was sent. Then as rrci_link_close. */
+void rrci_link_end(rrc_conn_t *c);
+
 /* Compare the URI names of the server certificate with c->server_id. */
 rrc_status_t rrci_link_check_identity(const rrc_conn_t *c);
 

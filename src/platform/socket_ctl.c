@@ -94,6 +94,43 @@ rr_socket_fail_t rr_socket_fail_reason(void)
 	return errno == EINTR ? RR_SOCKET_FAIL_INTERRUPTED : RR_SOCKET_FAIL_OTHER;
 }
 
+rr_status_t rr_socket_finish(const rr_socket_t *s, uint32_t timeout_ms)
+{
+	uint8_t dropped[4096];
+	uint64_t start = 0;
+	uint64_t now = 0;
+
+	if (s->fd < 0 || shutdown(s->fd, SHUT_WR) != 0 || rr_clock_monotonic_us(&start) != RR_OK) {
+		return RR_ERR_IO;
+	}
+
+	now = start;
+
+	for (;;) {
+		uint64_t spent_ms = (now - start) / 1000u;
+
+		if (spent_ms >= timeout_ms) {
+			return RR_ERR_TIMEOUT;
+		}
+
+		rr_status_t st = rr_socket_wait_readable(s, (uint32_t) (timeout_ms - spent_ms));
+
+		if (st != RR_OK) {
+			return st;
+		}
+
+		ssize_t n = recv(s->fd, dropped, sizeof(dropped), 0);
+
+		if (n == 0) {
+			return RR_OK;
+		}
+
+		if ((n < 0 && errno != EINTR) || rr_clock_monotonic_us(&now) != RR_OK) {
+			return RR_ERR_IO;
+		}
+	}
+}
+
 void rr_socket_shutdown(const rr_socket_t *s)
 {
 	if (s->fd >= 0) {

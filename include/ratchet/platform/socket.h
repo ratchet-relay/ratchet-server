@@ -52,6 +52,13 @@ typedef enum rr_socket_fail {
  */
 rr_socket_fail_t rr_socket_fail_reason(void);
 
+/*
+ * End the sending side, then read and drop what the peer sends until it closes, for up to
+ * timeout_ms. A close after it does not reset the connection, so the peer gets all that was sent.
+ * RR_ERR_TIMEOUT when the peer did not close in time. The descriptor stays open.
+ */
+rr_status_t rr_socket_finish(const rr_socket_t *s, uint32_t timeout_ms);
+
 /* Close both directions without releasing the descriptor. Safe from another thread. */
 void rr_socket_shutdown(const rr_socket_t *s);
 

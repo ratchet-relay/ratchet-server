@@ -34,7 +34,7 @@ void rrc_close(rrc_conn_t *c)
 		return;
 	}
 
-	rrci_link_close(c);
+	rrci_link_end(c);
 	SSL_CTX_free(c->ctx);
 	rr_free(c->host);
 	rr_free(c->cert_file);
