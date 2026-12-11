@@ -177,6 +177,12 @@ static rr_status_t ops_apply_cluster(void *ctx, const rr_consensus_entry_t *e)
 		    rr_server_group_found(g->srv, rr_apply_group_at(g->replay.apply, groups)->id, te.index);
 	}
 
+	/* The default group's row is there from the start: it takes its members at the founding. */
+	if (st == RR_OK && te.kind == RR_TXLOG_FOUNDING_LIST &&
+	    rr_apply_founded_index(g->replay.apply) == te.index) {
+		st = rr_server_group_found(g->srv, RR_GROUP_DEFAULT_ID, te.index);
+	}
+
 	if (st == RR_OK && te.kind == RR_TXLOG_CONFIG) {
 		g->members_index = te.index;
 	}

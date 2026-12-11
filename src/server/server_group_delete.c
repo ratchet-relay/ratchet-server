@@ -7,6 +7,7 @@
 #include "ratchet/core/log.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/file.h"
+#include "ratchet/storage/metafile.h"
 #include "server_snapshot_internal.h"
 #include "server_state_internal.h"
 
@@ -267,8 +268,7 @@ rr_status_t rr_server_group_delete_unlisted(struct rr_server *srv)
 		keep = g->id == atomic_load(&srv->test_hold);
 #endif
 
-		if (g->id == RR_GROUP_DEFAULT_ID ||
-		    rr_srvmember_listed(srv, g->id, srv->cfg.global.node_id)) {
+		if (rr_srvmember_listed(srv, g->id, srv->cfg.global.node_id)) {
 			g->unlist_warned = false;
 		} else if (keep) {
 			held = true;
@@ -325,6 +325,60 @@ bool rr_server_group_has_copy(const struct rr_server *srv, uint32_t id)
 
 	snprintf(dir, sizeof(dir), "%s/%u", srv->cfg.global.txlog_dir, (unsigned) id);
 	return rr_path_kind(dir, &kind) == RR_OK;
+}
+
+typedef struct {
+	const struct rr_server *srv;
+	uint32_t any;
+	uint32_t listed;
+} first_copy_t;
+
+static void take_lowest(uint32_t *at, uint32_t id)
+{
+	if (*at == 0 || id < *at) {
+		*at = id;
+	}
+}
+
+/* A data group copy: its held mark, or a log folder with a saved member list. */
+static rr_status_t visit_copy(const char *name, void *ctx)
+{
+	first_copy_t *fc = ctx;
+	char dir[GROUP_PATH_MAX];
+	uint32_t id = id_of(name, RR_SERVER_HELD_SUFFIX);
+
+	if (id != 0) {
+		take_lowest(&fc->any, id);
+		return RR_OK;
+	}
+
+	id = id_of(name, "");
+
+	if (id == 0 || !rr_server_group_has_copy(fc->srv, id)) {
+		return RR_OK;
+	}
+
+	rr_meta_t m;
+
+	snprintf(dir, sizeof(dir), "%s/%u", fc->srv->cfg.global.txlog_dir, (unsigned) id);
+
+	if (rr_meta_load(dir, id, &m) == RR_OK && m.member_count > 0) {
+		take_lowest(&fc->any, id);
+		take_lowest(&fc->listed, id);
+	}
+
+	rr_meta_free(&m);
+	return RR_OK;
+}
+
+rr_status_t rr_server_group_first_copy(const struct rr_server *srv, uint32_t *any, uint32_t *listed)
+{
+	first_copy_t fc = {.srv = srv, .any = 0, .listed = 0};
+	rr_status_t st = rr_dir_list(srv->cfg.global.txlog_dir, visit_copy, &fc);
+
+	*any = fc.any;
+	*listed = fc.listed;
+	return st == RR_ERR_NOT_FOUND ? RR_OK : st;
 }
 
 static rr_status_t visit_log_folder(const char *name, void *ctx)

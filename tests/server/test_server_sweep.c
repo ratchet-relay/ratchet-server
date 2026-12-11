@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include "ratchet/core/log.h"
+#include "ratchet/format/topic_payload.h"
 #include "ratchet/platform/clock.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/file.h"
@@ -232,6 +233,14 @@ static int test_wipe_one_group(void)
 	CHECK(rr_dir_create_all(DATADIR "/extensions/e/local") == RR_OK);
 
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+
+	/* The default group opens, and wipes its cut-short copy, once the founding list is applied. */
+	for (int t = 0; t < 5000 && !rr_server_is_leader(srv, RR_GROUP_DEFAULT_ID); t++) {
+		CHECK(rr_server_tick(srv) == RR_OK);
+		rr_clock_sleep_ms(1);
+	}
+
+	CHECK(rr_server_is_leader(srv, RR_GROUP_DEFAULT_ID));
 	CHECK(!exists(MINE "/half") && exists(OTHER "/whole" SEG0));
 	CHECK(!exists(DATADIR "/groups/1/extensions") && exists(DATADIR "/groups/2/extensions/e"));
 	CHECK(exists(DATADIR "/extensions/e/local"));

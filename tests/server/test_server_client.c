@@ -6775,35 +6775,6 @@ static int test_found(void)
 }
 
 #ifdef RR_TEST_HOOKS
-/* A founding saves the first members of the default group: without the group it is refused. */
-static int test_found_default_closed(void)
-{
-	static rr_server_test_group_t probe;
-	rr_net_found_prepare_t m;
-	rrt_client_t admin;
-	reply_t r;
-	uint32_t digest = 0;
-
-	clean_nodes();
-	CHECK(start_forming(NODES) == 0);
-	rr_server_test_hold_group(srv[0], 1);
-	rr_server_test_close_group(srv[0], 1);
-
-	for (int t = 0; t < 600 && rr_server_test_probe(srv[0], 1, &probe, 1000) == RR_OK; t++) {
-		sleep_ms(10);
-	}
-
-	CHECK(rr_server_test_probe(srv[0], 1, &probe, 1000) == RR_ERR_NOT_FOUND);
-	CHECK(connect_as(&admin, ports[0], "admin") == 0);
-	found_list(&m, 1, NODES, NODES);
-	CHECK(found_prepare(&admin, &m, &digest, &r) == 0 && is_found_ok(&r, 1));
-	CHECK(found_commit(&admin, 2, digest, &r) == 0 && is_error(&r, 2, RR_NET_ERR_INTERNAL));
-	CHECK(!rr_server_founded(srv[0]));
-	rrt_client_close(&admin);
-	stop_nodes(NODES);
-	return 0;
-}
-
 static int group_list_for(rrt_client_t *c, uint32_t rid, uint32_t index, reply_t *r)
 {
 	rr_net_group_list_t m = {.request_id = rid, .index = index};
@@ -7655,7 +7626,6 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(group_list),
     RRT_HOOK_CASE(drop_group_leader),
     RRT_HOOK_CASE(close_group),
-    RRT_HOOK_CASE(found_default_closed),
     RRT_HOOK_CASE(deposed_leader),
     RRT_HOOK_CASE(deposed_cluster_leader),
     RRT_HOOK_CASE(transfer_refusal),

@@ -269,12 +269,6 @@ rr_status_t rr_server_group_open_all(struct rr_server *srv)
 		refuse_lost(srv, srv->cluster.id);
 	}
 
-	for (const rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
-		if (g->held_out) {
-			refuse_lost(srv, g->id);
-		}
-	}
-
 	/* Before it, a joiner's member list is its join-time list, so a row can name it wrongly. */
 	if (!rr_srvfounding_applied(srv)) {
 		return RR_OK;
