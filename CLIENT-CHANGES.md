@@ -36,6 +36,19 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-10 · (this commit) · Server behavior: a redirect skips a node with the group not open
+
+- The case: a node reported a data group as not open on it (reason `GROUP_NOT_OPEN`), and another
+  node answers a request for that group with a `REDIRECT` to a member.
+- Before: the node was still picked as a target. It answered with a second `REDIRECT` or `BUSY`.
+- Now it is not picked for that group, while its report is recent. It stays a target for the
+  groups it has open. This holds for the three redirects that pick a member: `SUBSCRIBE` and
+  `SAMPLE` asked of a node that the group does not list, the same two asked of the group's
+  leader, and any request asked of a node that the group lists and that does not have it open.
+- With no other member to pick, the answers are as before: the leader, or `BUSY`, or the leader
+  serves the request itself.
+- Impact: none. A client sees one hop fewer.
+
 ### 2026-12-10 · (this commit) · C API and tools: `RRC_HEALTH_GROUP_NOT_OPEN`, `group_not_open`
 
 - New constant `RRC_HEALTH_GROUP_NOT_OPEN` (4): a reason bit of `rrc_health` and of the `reasons`
@@ -84,7 +97,8 @@ Newest first.
 - `LEADER_TRANSFER`: a node that is degraded only for this reason is still a target for a group
   it runs, and is refused with `NOT_CAUGHT_UP` for a group it reported as not open.
 - Redirects do not read the report yet: a node that reported a group as not open is still a
-  redirect target for that group, and it answers with a second `REDIRECT` or `BUSY`.
+  redirect target for that group, and it answers with a second `REDIRECT` or `BUSY`. The entry
+  "a redirect skips a node with the group not open" above changes this.
 - No report covers a node that holds its cluster group out; it still reports ok.
 - Impact: required for a script or SDK that reads any state other than ok as down: `rr_health`
   and `rrc_health` now can answer degraded for a node that serves its other groups.

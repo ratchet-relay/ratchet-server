@@ -6833,11 +6833,31 @@ static int inject_state(int from, uint8_t state, uint64_t term)
 	return 0;
 }
 
+/* Node k keeps a report of founder from as degraded, with that group not open on it. */
+static int inject_closed(int k, int from, uint32_t group)
+{
+	static rr_net_node_health_t m;
+	uint8_t body[RR_NET_NODE_HEALTH_MAX];
+	size_t len = 0;
+
+	memset(&m, 0, sizeof(m));
+	m.state = RR_NET_HEALTH_STATE_DEGRADED;
+	m.reasons = RR_NET_HEALTH_GROUP_NOT_OPEN;
+	m.hosted = 2;
+	m.affected_count = 1;
+	m.affected[0] = group;
+	CHECK(rr_net_node_health_encode(&m, NULL, body, &len) == RR_OK);
+	CHECK(rr_server_test_health_frame(srv[k], RR_GROUP_CLUSTER_ID, node_id_of(from), body, len) ==
+	      RR_OK);
+	return 0;
+}
+
 /*
  * Subscriptions and samples sent to node 4 for group 2, which does not list it, go to a member with
- * a fresh report that is not unhealthy, in turn. With none, to the leader; with no leader either,
- * NO_LEADER. Once the row lists node 4 and until node 4 opens the group, they go to such a member
- * that does not lead, with none to the leader, and with an unhealthy leader they get BUSY.
+ * a fresh report that is not unhealthy and has the group open, in turn. With none, to the leader;
+ * with no leader either, NO_LEADER. Once the row lists node 4 and until node 4 opens the group,
+ * they go to such a member that does not lead, with none to the leader, and with an unhealthy
+ * leader they get BUSY.
  */
 static int test_group_elsewhere_read(void)
 {
@@ -6893,6 +6913,35 @@ static int test_group_elsewhere_read(void)
 	CHECK(seen[0] > 0 && seen[1] > 0 && seen[2] > 0);
 	CHECK(ask_sample(&a, rid, "bills") == 0 && ask(3, "admin", &a) == 0);
 	CHECK(redirect_target(&a, rid++, &got) >= 0 && got == term);
+
+	/* A member that reported the group as not open is never picked; for another group it is. */
+	int shut = (g2 + 2) % NODES;
+
+	CHECK(inject_closed(3, shut, 2) == 0);
+
+	for (int k = 0; k < 16; k++, rid++) {
+		CHECK((k % 2 == 0 ? ask_subscribe(&a, rid, "bills") : ask_sample(&a, rid, "bills")) == 0);
+		CHECK(ask(3, "admin", &a) == 0);
+
+		int to = redirect_target(&a, rid, &got);
+
+		CHECK(to >= 0 && to != shut);
+	}
+
+	CHECK(inject_closed(3, shut, 9) == 0);
+	memset(seen, 0, sizeof(seen));
+
+	for (int k = 0; k < 6; k++, rid++) {
+		CHECK(ask_subscribe(&a, rid, "bills") == 0 && ask(3, "admin", &a) == 0);
+
+		int to = redirect_target(&a, rid, &got);
+
+		CHECK(to >= 0);
+		seen[to]++;
+	}
+
+	CHECK(seen[shut] > 0);
+	CHECK(inject_state(shut, RR_NET_HEALTH_STATE_OK, 0) == 0);
 
 	/* An unhealthy member is never picked. */
 	int sick = (g2 + 1) % NODES;
@@ -6967,6 +7016,25 @@ static int test_group_elsewhere_read(void)
 	}
 
 	CHECK(seen[g2] == 0 && seen[(g2 + 1) % NODES] > 0 && seen[(g2 + 2) % NODES] > 0);
+
+	/* A member with the group not open is not picked; with no other member, the leader. */
+	shut = (g2 + 1) % NODES;
+	CHECK(inject_closed(3, shut, 2) == 0);
+
+	for (int k = 0; k < 4; k++, rid++) {
+		CHECK((k % 2 == 0 ? ask_subscribe(&a, rid, "bills") : ask_sample(&a, rid, "bills")) == 0);
+		CHECK(ask(3, "admin", &a) == 0);
+		CHECK(redirect_target(&a, rid, &got) == (g2 + 2) % NODES);
+	}
+
+	CHECK(inject_closed(3, (g2 + 2) % NODES, 2) == 0);
+	CHECK(ask_subscribe(&a, rid, "bills") == 0 && ask(3, "admin", &a) == 0);
+	CHECK(redirected_to(&a, rid++, g2, term));
+	CHECK(inject_closed(3, (g2 + 2) % NODES, 9) == 0);
+	CHECK(ask_subscribe(&a, rid, "bills") == 0 && ask(3, "admin", &a) == 0);
+	CHECK(redirect_target(&a, rid++, &got) == (g2 + 2) % NODES);
+	CHECK(inject_state(shut, RR_NET_HEALTH_STATE_OK, 0) == 0);
+	CHECK(inject_state((g2 + 2) % NODES, RR_NET_HEALTH_STATE_OK, 0) == 0);
 	sick = (g2 + 1) % NODES;
 	CHECK(inject_state(sick, RR_NET_HEALTH_STATE_UNHEALTHY, 0) == 0);
 
@@ -7858,6 +7926,17 @@ static int test_group_not_open(void)
 	CHECK((info.flags & (RR_NET_GROUP_HOSTED | RR_NET_GROUP_DEGRADED)) == RR_NET_GROUP_DEGRADED);
 	CHECK(group_info(x, "audit", &info) == 0 && (info.flags & RR_NET_GROUP_DEGRADED) == 0);
 
+	/* The leader sends a reader to a member that has the group open, never to the node. */
+	uint64_t got = 0;
+
+	CHECK(allow_admin("bills") == 0 && wait_allowed("bills") == 0);
+
+	for (uint32_t rid = 100; rid < 108; rid++) {
+		CHECK((rid % 2 == 0 ? ask_subscribe(&a, rid, "bills") : ask_sample(&a, rid, "bills")) == 0);
+		CHECK(ask(0, "admin", &a) == 0);
+		CHECK(redirect_target(&a, rid, &got) == z);
+	}
+
 	/* Listed without a vote, the node does not mark the group: it is still not open on it. */
 	CHECK(rr_server_test_group(srv[0], 2, &t) == RR_OK);
 	CHECK(set_group2(t.row_changed, "123", "V-V", &index) == 0);
@@ -7882,6 +7961,24 @@ static int test_group_not_open(void)
 	m.affected[0] = 9;
 	rr_server_test_health_period(srv[z], 3600ull * 1000000ull);
 	tick_for(200);
+
+	/* With no other member to send a reader to, the leader serves it. */
+	static rr_net_node_health_t zm;
+
+	zm.state = RR_NET_HEALTH_STATE_UNHEALTHY;
+	zm.reasons = RR_NET_HEALTH_APPLY_STOPPED;
+	zm.hosted = 2;
+	CHECK(rr_net_node_health_encode(&zm, NULL, body, &len) == RR_OK);
+	CHECK(rr_server_test_health_frame(srv[0], RR_GROUP_CLUSTER_ID, node_id_of(z), body, len) ==
+	      RR_OK);
+	CHECK(ask_subscribe(&a, 110, "bills") == 0 && ask(0, "admin", &a) == 0);
+	CHECK(a.reply_type == RR_NET_FRAME_SUBSCRIBE_OK);
+	zm.state = RR_NET_HEALTH_STATE_OK;
+	zm.reasons = 0;
+	CHECK(rr_net_node_health_encode(&zm, NULL, body, &len) == RR_OK);
+	CHECK(rr_server_test_health_frame(srv[0], RR_GROUP_CLUSTER_ID, node_id_of(z), body, len) ==
+	      RR_OK);
+
 	CHECK(rr_net_node_health_encode(&m, NULL, body, &len) == RR_OK);
 	CHECK(rr_server_test_health_frame(srv[x], RR_GROUP_CLUSTER_ID, node_id_of(z), body, len) ==
 	      RR_OK);
@@ -7891,6 +7988,7 @@ static int test_group_not_open(void)
 	CHECK(rr_server_test_health_frame(srv[x], RR_GROUP_CLUSTER_ID, node_id_of(z), body, len) ==
 	      RR_OK);
 	CHECK(transfer_answer(x, "audit", z) == 0);
+
 	rr_server_test_health_period(srv[z], 0);
 
 	/* Opened again, the node and the group are ok. */
@@ -7907,6 +8005,15 @@ static int test_group_not_open(void)
 
 	CHECK(member_flags(&info, x) == RR_NET_NODE_VOTING);
 	CHECK(group_info(x, "billing", &info) == 0 && (info.flags & RR_NET_GROUP_DEGRADED) == 0);
+
+	int to_x = 0;
+
+	for (uint32_t rid = 120; rid < 126; rid++) {
+		CHECK(ask_sample(&a, rid, "bills") == 0 && ask(0, "admin", &a) == 0);
+		to_x += redirect_target(&a, rid, &got) == x ? 1 : 0;
+	}
+
+	CHECK(to_x > 0);
 
 	/* A report that went stale marks no member: the node is unknown. */
 	rr_server_test_hold_group(srv[x], 2);
