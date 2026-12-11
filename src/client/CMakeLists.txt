@@ -37,6 +37,11 @@ add_library(rr_client SHARED
 	../net/client_txn_frame.c
 	../net/frame.c)
 
+# Tests read the memory the library holds. A production build does not have the function.
+if(RR_TEST_HOOKS)
+	target_sources(rr_client PRIVATE client_test.c)
+endif()
+
 target_link_libraries(rr_client PRIVATE rr_core rr_platform rr_crypto rr_format
 	OpenSSL::SSL OpenSSL::Crypto)
 
