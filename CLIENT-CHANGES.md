@@ -36,6 +36,39 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-11 · (this commit) · C API: a consumer (`rrc_consumer_open`, `rrc_consumer_next`)
+
+- New: a consumer, one named subscription to a topic on a connection of its own. The library
+  could not consume before.
+- New functions: `rrc_consumer_open`, `rrc_consumer_close`, `rrc_consumer_next`,
+  `rrc_consumer_server_error`, `rrc_consumer_peer_host`, `rrc_consumer_peer_port`.
+- New types: `rrc_consumer_t`, `rrc_consumer_options_t` (batch size in messages and bytes),
+  `rrc_message_t`, `rrc_batch_t`. New constants: `RRC_SUB_NAME_MAX` (127),
+  `RRC_BATCH_MESSAGES_MAX` (4096).
+- New status `RRC_ERR_ENDED` (-11): the server ended the subscription for good, with
+  `TOPIC_DELETED`, `UNKNOWN_TOPIC`, `DENIED`, `CURSOR_BEHIND_RETENTION` or `BAD_REQUEST`.
+  `rrc_strerror` knows it.
+- `rrc_consumer_next` returns `RRC_OK` with `count` 0 when no batch came in the wait. It does not
+  say why: an idle topic, a standby and a full delivery window look the same.
+- Not there yet: acknowledge, seek, reconnect and headers. Until acknowledge exists a consumer
+  reads at most the delivery window (`[consume] window_messages`) and a later open starts at the
+  same message. After a failure other than `RRC_ERR_ENDED` the consumer is closed and opened again
+  by the caller.
+- The library answers a `PING` of the server only inside `rrc_consumer_next`: a caller that does
+  not call it for three times `client_keepalive_ms` loses the connection.
+- The header now states the thread rules: no thread and no shared mutable state in the library,
+  different connections and consumers on different threads, one of them moved between threads
+  with one call at a time.
+- Impact: optional.
+
+### 2026-12-11 · (this commit) · C API behavior: a signal no longer fails a call
+
+- Before: a signal that interrupted a read or a write of a connection (with a handler that does
+  not restart system calls) failed the call with `RRC_ERR_IO`.
+- Now the read or write is made again, in every function of the library. The timeout of the
+  connection starts again with it.
+- Impact: none.
+
 ### 2026-12-10 · (this commit) · Server behavior: a redirect skips a node with the group not open
 
 - The case: a node reported a data group as not open on it (reason `GROUP_NOT_OPEN`), and another

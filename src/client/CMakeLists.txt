@@ -4,6 +4,7 @@
 add_library(rr_client SHARED
 	client_acl.c
 	client_connect.c
+	client_consumer.c
 	client_error.c
 	client_ext.c
 	client_found.c

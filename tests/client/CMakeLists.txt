@@ -12,6 +12,12 @@ add_dependencies(test_client ext_test_commands ext_test_validate)
 add_test(NAME client COMMAND test_client)
 set_tests_properties(client PROPERTIES TIMEOUT 120)
 
+add_executable(test_consumer test_consumer.c fakeserver.c)
+target_link_libraries(test_consumer PRIVATE rr_testcluster rr_client OpenSSL::SSL OpenSSL::Crypto)
+rr_add_case_tests(consumer test_consumer ${CMAKE_CURRENT_SOURCE_DIR}/test_consumer.c)
+# Each cluster case runs a 3-node cluster: PROCESSORS makes ctest -j count it as three.
+set_tests_properties(${consumer_CASE_TESTS} PROPERTIES TIMEOUT 180 PROCESSORS 3)
+
 if(RR_TEST_HOOKS)
 	add_executable(test_acl_groups test_acl_groups.c)
 	target_link_libraries(test_acl_groups PRIVATE rr_testcluster rr_client)

@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
 #include <errno.h>
+#include <limits.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -10,6 +12,7 @@
 
 #include "platform_socket_internal.h"
 #include "ratchet/core/macros.h"
+#include "ratchet/platform/clock.h"
 #include "ratchet/platform/socket.h"
 
 void rr_socket_init(void)
@@ -49,6 +52,46 @@ rr_status_t rr_socket_set_timeout(const rr_socket_t *s, uint32_t timeout_ms)
 	}
 
 	return RR_OK;
+}
+
+rr_status_t rr_socket_wait_readable(const rr_socket_t *s, uint32_t timeout_ms)
+{
+	uint64_t start = 0;
+	uint64_t now = 0;
+
+	if (rr_clock_monotonic_us(&start) != RR_OK) {
+		return RR_ERR_IO;
+	}
+
+	now = start;
+
+	for (;;) {
+		uint64_t spent_ms = (now - start) / 1000u;
+		uint64_t left_ms = spent_ms < timeout_ms ? timeout_ms - spent_ms : 0;
+		struct pollfd p = {s->fd, POLLIN, 0};
+		int rc = poll(&p, 1, left_ms < INT_MAX ? (int) left_ms : INT_MAX);
+
+		if (rc > 0) {
+			return RR_OK;
+		}
+
+		if (rc == 0) {
+			return RR_ERR_TIMEOUT;
+		}
+
+		if (errno != EINTR || rr_clock_monotonic_us(&now) != RR_OK) {
+			return RR_ERR_IO;
+		}
+	}
+}
+
+rr_socket_fail_t rr_socket_fail_reason(void)
+{
+	if (errno == EAGAIN || errno == EWOULDBLOCK) {
+		return RR_SOCKET_FAIL_TIMEOUT;
+	}
+
+	return errno == EINTR ? RR_SOCKET_FAIL_INTERRUPTED : RR_SOCKET_FAIL_OTHER;
 }
 
 void rr_socket_shutdown(const rr_socket_t *s)

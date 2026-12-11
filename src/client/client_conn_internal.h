@@ -56,6 +56,30 @@ rrc_status_t rrci_link_send(rrc_conn_t *c, uint8_t type, const uint8_t *body, si
 rrc_status_t rrci_link_recv(rrc_conn_t *c, uint8_t *type, uint8_t *body, size_t cap, size_t *len);
 
 /*
+ * A receive buffer that grows in steps to the largest body read, at most RR_NET_CLIENT_BODY_MAX:
+ * the header of a larger frame does not decode. Zero the struct to start.
+ */
+typedef struct rrci_buf {
+	uint8_t *data;
+	size_t cap;
+} rrci_buf_t;
+
+#define RRCI_BUF_STEP_BYTES (64u * 1024u)
+
+/* The frame type rrci_link_recv_wait gives when no frame started in time. No frame has it. */
+#define RRCI_NO_FRAME 0u
+
+void rrci_buf_free(rrci_buf_t *b);
+
+/*
+ * Wait up to wait_ms for a frame to start, then read it whole into buf with the timeout of the
+ * connection. RRC_OK with *type RRCI_NO_FRAME when none started. A PING is answered and skipped.
+ * RRC_ERR_PROTOCOL for a bad frame or a body above the largest one, before the body is read.
+ */
+rrc_status_t rrci_link_recv_wait(rrc_conn_t *c, uint32_t wait_ms, rrci_buf_t *buf, uint8_t *type,
+                                 size_t *len);
+
+/*
  * Send a request and read its reply. A REDIRECT moves the connection to the leader and sends the
  * request again. NO_LEADER waits and tries again. Any other ERROR gives RRC_ERR_SERVER. A reply
  * that is not of reply_type is RRC_ERR_PROTOCOL. The body starts with the request id.

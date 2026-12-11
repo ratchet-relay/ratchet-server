@@ -34,6 +34,24 @@ rr_status_t rr_socket_connect(const char *host, uint16_t port, uint32_t timeout_
 /* Limit one blocking read or write. 0 means no limit. */
 rr_status_t rr_socket_set_timeout(const rr_socket_t *s, uint32_t timeout_ms);
 
+/*
+ * Wait up to timeout_ms until a read would not block: data, a close or an error. 0 does not wait.
+ * RR_ERR_TIMEOUT when nothing came. A signal does not end the wait.
+ */
+rr_status_t rr_socket_wait_readable(const rr_socket_t *s, uint32_t timeout_ms);
+
+typedef enum rr_socket_fail {
+	RR_SOCKET_FAIL_OTHER = 0,
+	RR_SOCKET_FAIL_TIMEOUT = 1,    /* the limit of rr_socket_set_timeout passed */
+	RR_SOCKET_FAIL_INTERRUPTED = 2 /* a signal came first: the call may be made again */
+} rr_socket_fail_t;
+
+/*
+ * Why the last read or write on a socket failed on this thread, also one made by a library on the
+ * descriptor. Call it before any other system call.
+ */
+rr_socket_fail_t rr_socket_fail_reason(void);
+
 /* Close both directions without releasing the descriptor. Safe from another thread. */
 void rr_socket_shutdown(const rr_socket_t *s);
 
