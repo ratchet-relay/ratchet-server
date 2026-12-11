@@ -30,14 +30,14 @@ static void print_group(rrc_group_t *g)
 		cli_format_size(g->txlog_bytes, size, sizeof(size));
 		snprintf(txlog, sizeof(txlog), "txlog %s", size);
 	} else {
-		snprintf(txlog, sizeof(txlog), "not on this node");
+		snprintf(txlog, sizeof(txlog), g->degraded ? "not open on this node" : "not on this node");
 	}
 
 	printf("group %s: leader %s%s, %s, %s%s\n", g->name, leader, topics, txlog,
 	       g->degraded ? "degraded" : "ok", g->transferring ? ", leader transfer running" : "");
 
 	if (g->member_count > 0) {
-		cluster_print_nodes(g->members, g->member_count, "  ");
+		cluster_print_nodes(g->members, g->member_count, true);
 	}
 }
 

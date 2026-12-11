@@ -879,6 +879,130 @@ static int test_group_list(void)
 	return 0;
 }
 
+#ifdef RR_TEST_HOOKS
+/* The row of the node with this id in a group, or NULL. */
+static const rrc_node_t *member_of(const rrc_group_t *g, int32_t id)
+{
+	for (size_t i = 0; i < g->member_count; i++) {
+		if (g->members[i].id == id) {
+			return &g->members[i];
+		}
+	}
+
+	return NULL;
+}
+
+/* 1 when node 1 lists billing as degraded with node id marked, and the default group without. */
+static int marked(rrc_conn_t *other, int32_t id, int want)
+{
+	rrc_group_t *groups = NULL;
+	size_t count = 0;
+	int ok = 0;
+
+	if (rrc_group_list(other, &groups, &count) != RRC_OK) {
+		return 0;
+	}
+
+	if (count == 3) {
+		const rrc_node_t *in_default = member_of(&groups[1], id);
+		const rrc_node_t *in_billing = member_of(&groups[2], id);
+		uint32_t reasons = want ? RRC_HEALTH_GROUP_NOT_OPEN : 0u;
+
+		ok = in_default != NULL && in_billing != NULL && !groups[1].degraded &&
+		     groups[2].degraded == want && groups[2].hosted && in_billing->group_not_open == want &&
+		     in_default->group_not_open == 0 && in_billing->reasons == reasons &&
+		     in_default->reasons == reasons &&
+		     in_billing->state == (want ? RRC_HEALTH_DEGRADED : RRC_HEALTH_OK);
+	}
+
+	rrc_group_free(groups);
+	return ok;
+}
+
+/* Billing (group 2) closed on node 0: its health, its group list and the rows on node 1 say so. */
+static int test_group_not_open(void)
+{
+	rrc_options_t o = options(tc_ports[0], "admin");
+	rrc_conn_t *self = NULL;
+	rrc_conn_t *other = NULL;
+	rrc_node_t *nodes = NULL;
+	rrc_group_t *groups = NULL;
+	size_t count = 0;
+	uint32_t reasons = 0;
+	int32_t id = 0;
+	int state = -1;
+	int seen = 0;
+
+	CHECK(rrc_connect(&o, &self) == RRC_OK);
+	o = options(tc_ports[1], "admin");
+	CHECK(rrc_connect(&o, &other) == RRC_OK);
+	CHECK(rrc_node_list(self, &nodes, &count) == RRC_OK);
+
+	for (size_t i = 0; i < count; i++) {
+		id = nodes[i].self ? nodes[i].id : id;
+	}
+
+	rrc_node_free(nodes);
+	CHECK(id != 0 && marked(other, id, 0));
+	rr_server_test_hold_group(tc_srv[0], 2);
+	rr_server_test_close_group(tc_srv[0], 2);
+
+	for (int t = 0; t < 300 && !seen; t++) {
+		CHECK(rrc_health(self, &state, &reasons) == RRC_OK);
+		seen = state == RRC_HEALTH_DEGRADED && reasons == RRC_HEALTH_GROUP_NOT_OPEN &&
+		       marked(other, id, 1);
+		rr_clock_sleep_ms(seen ? 0 : 100);
+	}
+
+	CHECK(seen);
+	CHECK(rrc_group_list(self, &groups, &count) == RRC_OK && count == 3);
+	CHECK(groups[2].degraded && !groups[2].hosted && groups[2].member_count == 0);
+	CHECK(!groups[1].degraded && groups[1].hosted);
+	rrc_group_free(groups);
+	CHECK(rrc_node_list(other, &nodes, &count) == RRC_OK);
+
+	for (size_t i = 0; i < count; i++) {
+		CHECK(nodes[i].group_not_open == 0);
+		CHECK(nodes[i].reasons == (nodes[i].id == id ? RRC_HEALTH_GROUP_NOT_OPEN : 0u));
+	}
+
+	rrc_node_free(nodes);
+	rr_server_test_hold_group(tc_srv[0], 0);
+	seen = 0;
+
+	for (int t = 0; t < 300 && !seen; t++) {
+		CHECK(rrc_health(self, &state, &reasons) == RRC_OK);
+		seen = state == RRC_HEALTH_OK && reasons == 0 && marked(other, id, 0);
+		rr_clock_sleep_ms(seen ? 0 : 100);
+	}
+
+	CHECK(seen);
+
+	/* Right after the reopen the nodes can name different leaders, and the old report can stand. */
+	rrc_status_t rc = RRC_ERR_SERVER;
+
+	for (int t = 0; t < 300 && rc != RRC_OK; t++) {
+		rc = rrc_leader_transfer(other, "billing", "127.0.0.1", tc_ports[0], NULL);
+		CHECK(rc == RRC_OK || rc == RRC_ERR_SERVER || rc == RRC_ERR_REDIRECTS);
+
+		if (rc != RRC_OK) {
+			int err = rrc_last_server_error(other);
+
+			CHECK(rc != RRC_ERR_SERVER || err == RRC_SRV_NOT_CAUGHT_UP || err == RRC_SRV_BUSY);
+			rr_clock_sleep_ms(100);
+		}
+	}
+
+	int32_t leader = 0;
+
+	CHECK(rc == RRC_OK && rrc_group_wait_leader(other, "billing", id, 5000, &leader) == RRC_OK);
+	CHECK(leader == id);
+	rrc_close(other);
+	rrc_close(self);
+	return 0;
+}
+#endif
+
 /* Start a transfer and wait for its end on the same connection. 0 when node leads. */
 static int transfer_and_wait(rrc_conn_t *c, const char *group, const char *host, uint16_t port,
                              int32_t *node)
@@ -1046,6 +1170,12 @@ int main(void)
 	if (rc == 0) {
 		rc = test_group_list();
 	}
+
+#ifdef RR_TEST_HOOKS
+	if (rc == 0) {
+		rc = test_group_not_open();
+	}
+#endif
 
 	if (rc == 0) {
 		rc = test_leader_transfer();

@@ -36,6 +36,59 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-10 · (this commit) · C API and tools: `RRC_HEALTH_GROUP_NOT_OPEN`, `group_not_open`
+
+- New constant `RRC_HEALTH_GROUP_NOT_OPEN` (4): a reason bit of `rrc_health` and of the `reasons`
+  of an `rrc_node_t`. A data group that lists the node is not open on it.
+- New field `group_not_open` in `rrc_node_t`. `rrc_group_list` sets it on the row of a member
+  that reported that group as not open on it. `rrc_node_list` leaves it 0. The struct grows:
+  compile again.
+- `degraded` of `rrc_group_t` is also set when a voter reported the group as not open. With
+  `hosted` 0 it means that the node that answered is a voter of the group by the cluster's table
+  and does not have it open; `member_count` is 0 then.
+- `rr_health` prints `degraded: group not open`, exits 1 as for any degraded state, and writes a
+  line to stderr that points to `rr_cluster list-groups`. It does not name the group.
+- `rr_cluster list-nodes` shows the reason `a group not open`. `rr_cluster list-groups` shows
+  `this group not open` on the member row of that group and `another group not open` on the
+  node's rows in other groups. Asked of the node itself, the group line reads
+  `not open on this node, degraded` and has no member rows.
+- Impact: optional for code that uses the C API. Required for a script that reads the text of
+  `rr_health` or `rr_cluster`, or that treats exit code 1 of `rr_health` as a failure.
+
+### 2026-12-10 · (this commit) · Protocol: reason bit and row flag `GROUP_NOT_OPEN`
+
+- New reason bit `GROUP_NOT_OPEN` (4) in the reasons of `HEALTH_OK` and of a member row: a data
+  group that lists the node as a member is not open on it. The state with it is degraded or
+  unhealthy, never ok.
+- New row flag `GROUP_NOT_OPEN` (bit 5, value 32) in a member row of `GROUP_INFO`: that member
+  reported this group as not open on it. It is never set in `NODE_LIST_OK`, and a decoder refuses
+  it there.
+- Impact: required for the row flag. A decoder that refuses unknown row bits must accept bit 5 in
+  `GROUP_INFO`, or it refuses that answer from a node that sets the bit. Optional for the reason
+  bit: an SDK that keeps unknown reason bits needs no change.
+
+### 2026-12-10 · (this commit) · Server behavior: a node reports the data groups it does not serve
+
+- A node whose copy of a data group is closed, lost or held out, while the group lists the node
+  as a member, reported its health as ok. It now reports degraded with the reason
+  `GROUP_NOT_OPEN`, in `HEALTH_OK` and in its row of `NODE_LIST_OK` and `GROUP_INFO`. The state
+  `DEGRADED` (1) was defined before and never answered. An unhealthy node stays unhealthy and
+  gets the reason bit too.
+- `GROUP_INFO` from a node that runs the group: the row of a member that reported the group as
+  not open has the flag `GROUP_NOT_OPEN`, and the group has `DEGRADED` when that member votes.
+  The flag needs a report that is not stale; a member with no recent report is unknown, as
+  before.
+- A node whose copy is closed answers `GROUP_INFO` for that group with no member rows, as before:
+  only a node that runs the group names the members. Ask another node. The group now has
+  `DEGRADED` in that answer when the cluster table lists the node as a voter of the group.
+- `LEADER_TRANSFER`: a node that is degraded only for this reason is still a target for a group
+  it runs, and is refused with `NOT_CAUGHT_UP` for a group it reported as not open.
+- Redirects do not read the report yet: a node that reported a group as not open is still a
+  redirect target for that group, and it answers with a second `REDIRECT` or `BUSY`.
+- No report covers a node that holds its cluster group out; it still reports ok.
+- Impact: required for a script or SDK that reads any state other than ok as down: `rr_health`
+  and `rrc_health` now can answer degraded for a node that serves its other groups.
+
 ### 2026-12-10 · (this commit) · Server behavior: a group that is not open on the node asked
 
 - The case: the group of the topic lists the node that the client asked, and the node does not

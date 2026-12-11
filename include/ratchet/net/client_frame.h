@@ -524,7 +524,8 @@ rr_status_t rr_net_node_list_decode(const uint8_t *body, size_t len, uint32_t *r
 
 /*
  * NODE_LIST_OK. out has RR_NET_NODE_LIST_OK_MAX bytes. RR_ERR_INVALID for too many rows, a state
- * that is not known, a host above RR_NET_HOST_MAX bytes or a row with unknown flag bits.
+ * that is not known, a host above RR_NET_HOST_MAX bytes or a row with unknown flag bits or the
+ * GROUP_NOT_OPEN bit.
  */
 rr_status_t rr_net_node_list_ok_encode(const rr_net_node_list_ok_t *m, uint8_t *out, size_t *len);
 
@@ -578,10 +579,14 @@ rr_status_t rr_net_group_info_encode(const rr_net_group_info_t *m, uint8_t *out,
 /* RR_ERR_CORRUPT for a wrong length, a reserved field that is not zero, or any rule above. */
 rr_status_t rr_net_group_info_decode(const uint8_t *body, size_t len, rr_net_group_info_t *out);
 
-/* The longest NODE_HEALTH body: every data group led, the longest zone and tags. */
+/*
+ * Room for the longest NODE_HEALTH body: every data group led, every one affected, the longest zone
+ * and tags. No body is that long: a group is led or affected, never both.
+ */
 #define RR_NET_NODE_HEALTH_MAX                                                                     \
 	(RR_NET_NODE_HEALTH_FIXED + RR_NET_MAX_GROUPS_MAX * RR_NET_NODE_HEALTH_LED_BYTES +             \
-	 RR_NET_ZONE_MAX + RR_NET_TAGS_MAX * (1u + RR_NET_TAG_MAX))
+	 RR_NET_MAX_GROUPS_MAX * RR_NET_NODE_HEALTH_AFFECTED_BYTES + RR_NET_ZONE_MAX +                 \
+	 RR_NET_TAGS_MAX * (1u + RR_NET_TAG_MAX))
 
 _Static_assert(RR_NET_NODE_HEALTH_MAX <= RR_NET_AUX_BODY_MAX, "a health report fits an aux frame");
 
@@ -592,8 +597,10 @@ typedef struct rr_net_node_led {
 
 typedef struct rr_net_node_health {
 	uint32_t reasons;
-	uint16_t hosted;    /* data groups open on the node */
-	uint16_t led_count; /* entries of the led array */
+	uint32_t affected[RR_NET_MAX_GROUPS_MAX]; /* data groups that list the node and are not open */
+	uint16_t hosted;                          /* data groups open on the node */
+	uint16_t led_count;                       /* entries of the led array */
+	uint16_t affected_count;
 	uint8_t state;
 	uint8_t tag_count;
 	char zone[RR_NET_ZONE_MAX + 1]; /* "" for the node's host */
@@ -603,7 +610,9 @@ typedef struct rr_net_node_health {
 /*
  * NODE_HEALTH. led has led_count entries. out has RR_NET_NODE_HEALTH_MAX bytes. RR_ERR_INVALID
  * for a state above unhealthy, a count above its limit, a group id that is 0 or not above the one
- * before, a term of 0, a zone or tag that is not a label, or a repeated tag.
+ * before in its list, a term of 0, an affected group that is also led, an affected list without
+ * the GROUP_NOT_OPEN reason or that reason without the list or with the ok state, a zone or tag
+ * that is not a label, or a repeated tag.
  */
 rr_status_t rr_net_node_health_encode(const rr_net_node_health_t *m, const rr_net_node_led_t *led,
                                       uint8_t *out, size_t *len);

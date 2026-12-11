@@ -35,6 +35,7 @@ void rrci_node_copy(const rr_net_node_row_t *r, rrc_node_t *out)
 	out->self = (r->flags & RR_NET_NODE_SELF) != 0;
 	out->read_only = (r->flags & RR_NET_NODE_READ_ONLY) != 0;
 	out->founded = (r->flags & RR_NET_NODE_FOUNDED) != 0;
+	out->group_not_open = (r->flags & RR_NET_NODE_GROUP_NOT_OPEN) != 0;
 	out->state = r->state;
 	out->reasons = r->reasons;
 	out->report_age_ms = r->age_ms;

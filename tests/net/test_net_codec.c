@@ -1741,7 +1741,10 @@ static int test_node_list_frames(void)
 
 	uint8_t row_flags = b[RR_NET_NODE_LIST_OK_FIXED + RR_NET_SETTINGS_BYTES + 4];
 
-	b[RR_NET_NODE_LIST_OK_FIXED + RR_NET_SETTINGS_BYTES + 4] = (uint8_t) (RR_NET_NODE_FOUNDED << 1);
+	b[RR_NET_NODE_LIST_OK_FIXED + RR_NET_SETTINGS_BYTES + 4] = RR_NET_NODE_GROUP_NOT_OPEN;
+	CHECK(rr_net_node_list_ok_decode(b, len, &m2) == RR_ERR_CORRUPT);
+	b[RR_NET_NODE_LIST_OK_FIXED + RR_NET_SETTINGS_BYTES + 4] =
+	    (uint8_t) (RR_NET_NODE_GROUP_NOT_OPEN << 1);
 	CHECK(rr_net_node_list_ok_decode(b, len, &m2) == RR_ERR_CORRUPT);
 	b[RR_NET_NODE_LIST_OK_FIXED + RR_NET_SETTINGS_BYTES + 4] = row_flags;
 	CHECK(rr_net_node_list_ok_decode(b, len, &m2) == RR_OK);
@@ -1756,7 +1759,9 @@ static int test_node_list_frames(void)
 	m.rows[0].state = 3;
 	CHECK(rr_net_node_list_ok_encode(&m, b, &len) == RR_ERR_INVALID);
 	m.rows[0].state = RR_NET_HEALTH_STATE_OK;
-	m.rows[0].flags = (uint8_t) (RR_NET_NODE_FOUNDED << 1);
+	m.rows[0].flags = RR_NET_NODE_GROUP_NOT_OPEN;
+	CHECK(rr_net_node_list_ok_encode(&m, b, &len) == RR_ERR_INVALID);
+	m.rows[0].flags = (uint8_t) (RR_NET_NODE_GROUP_NOT_OPEN << 1);
 	CHECK(rr_net_node_list_ok_encode(&m, b, &len) == RR_ERR_INVALID);
 	m.rows[0].flags = 0;
 	memset(m.rows[0].host, 'h', RR_NET_HOST_MAX + 1u);
@@ -1885,6 +1890,15 @@ static int test_group_frames(void)
 	full_group(&m);
 	m.members[3].state = 3;
 	CHECK(rr_net_group_info_encode(&m, b, &len) == RR_ERR_INVALID);
+
+	full_group(&m);
+	m.members[3].flags = RR_NET_NODE_VOTING | RR_NET_NODE_GROUP_NOT_OPEN;
+	CHECK(rr_net_group_info_encode(&m, b, &len) == RR_OK);
+	CHECK(rr_net_group_info_decode(b, len, &m2) == RR_OK);
+	CHECK(m2.members[3].flags == (RR_NET_NODE_VOTING | RR_NET_NODE_GROUP_NOT_OPEN) &&
+	      m2.members[2].flags == RR_NET_NODE_VOTING);
+	m.members[3].flags = (uint8_t) (RR_NET_NODE_GROUP_NOT_OPEN << 1);
+	CHECK(rr_net_group_info_encode(&m, b, &len) == RR_ERR_INVALID);
 	return 0;
 }
 
@@ -1921,7 +1935,7 @@ static size_t node_health_raw(uint8_t *b, uint16_t led_n, size_t zn, uint8_t tag
 {
 	memset(b, 0, RR_NET_NODE_HEALTH_FIXED);
 	b[0] = 1;
-	rr_put_le32(b + 4, 6);
+	rr_put_le32(b + 4, 3);
 	rr_put_le16(b + 8, 3);
 	rr_put_le16(b + 10, led_n);
 	b[12] = (uint8_t) zn;
@@ -1974,9 +1988,10 @@ static int test_node_health_decode_rules(void)
 	size_t n =
 	    node_health_raw(b, RR_NET_MAX_GROUPS_MAX, RR_NET_ZONE_MAX, RR_NET_TAGS_MAX, RR_NET_TAG_MAX);
 
-	CHECK(n == RR_NET_NODE_HEALTH_MAX);
+	CHECK(n == RR_NET_NODE_HEALTH_MAX - RR_NET_MAX_GROUPS_MAX * RR_NET_NODE_HEALTH_AFFECTED_BYTES);
 	CHECK(rr_net_node_health_decode(b, n, &m, led) == RR_OK);
-	CHECK(m.state == 1 && m.reasons == 6 && m.hosted == 3 && m.led_count == RR_NET_MAX_GROUPS_MAX);
+	CHECK(m.state == 1 && m.reasons == 3 && m.hosted == 3 && m.led_count == RR_NET_MAX_GROUPS_MAX);
+	CHECK(m.affected_count == 0);
 	CHECK(m.tag_count == RR_NET_TAGS_MAX && strlen(m.zone) == RR_NET_ZONE_MAX);
 	CHECK(strlen(m.tags[7]) == RR_NET_TAG_MAX && m.tags[7][0] == 'h');
 	CHECK(led[255].group_id == 256 && led[255].term == 265);
@@ -2007,7 +2022,7 @@ static int test_node_health_decode_rules(void)
 	n = node_health_raw(b, 2, 3, 2, 4);
 	CHECK(rr_net_node_health_decode(b, 8, &m, led) == RR_ERR_CORRUPT);
 
-	const size_t reserved[] = {1, 2, 3, 14, 15};
+	const size_t reserved[] = {1, 2, 3};
 
 	for (size_t i = 0; i < sizeof(reserved) / sizeof(reserved[0]); i++) {
 		b[reserved[i]] = 1;
@@ -2122,6 +2137,157 @@ static int test_node_health_encode_rules(void)
 	led[0].group_id = 3;
 	led[1].term = 0;
 	CHECK(rr_net_node_health_encode(&m, led, b, &len) == RR_ERR_INVALID);
+	return 0;
+}
+
+/* A degraded report: led groups 3 and 9, affected groups 2, 5 and 12, no zone and no tags. */
+static void affected_report(rr_net_node_health_t *m, rr_net_node_led_t *led)
+{
+	memset(m, 0, sizeof(*m));
+	m->state = RR_NET_HEALTH_STATE_DEGRADED;
+	m->reasons = RR_NET_HEALTH_GROUP_NOT_OPEN | RR_NET_HEALTH_EXT_MISSING;
+	m->hosted = 4;
+	m->led_count = 2;
+	m->affected_count = 3;
+	m->affected[0] = 2;
+	m->affected[1] = 5;
+	m->affected[2] = 12;
+	led[0] = (rr_net_node_led_t) {.group_id = 3, .term = 5};
+	led[1] = (rr_net_node_led_t) {.group_id = 9, .term = 1};
+}
+
+static int test_node_health_affected_encode(void)
+{
+	static uint8_t b[RR_NET_NODE_HEALTH_MAX];
+	static rr_net_node_led_t led[RR_NET_MAX_GROUPS_MAX];
+	static rr_net_node_led_t back[RR_NET_MAX_GROUPS_MAX];
+	static rr_net_node_health_t m;
+	static rr_net_node_health_t m2;
+	const size_t ids = RR_NET_NODE_HEALTH_FIXED + 2 * RR_NET_NODE_HEALTH_LED_BYTES;
+	size_t len = 0;
+
+	affected_report(&m, led);
+	strcpy(m.zone, "az1");
+	m.tag_count = 1;
+	strcpy(m.tags[0], "ssd");
+	CHECK(rr_net_node_health_encode(&m, led, b, &len) == RR_OK);
+	CHECK(len == ids + 3 * RR_NET_NODE_HEALTH_AFFECTED_BYTES + 3 + 4);
+	CHECK(rr_get_le16(b + 14) == 3 && rr_get_le32(b + ids) == 2 && rr_get_le32(b + ids + 4) == 5);
+	CHECK(rr_get_le32(b + ids + 8) == 12 && memcmp(b + ids + 12, "az1", 3) == 0);
+	CHECK(rr_net_node_health_decode(b, len, &m2, back) == RR_OK);
+	CHECK(m2.state == RR_NET_HEALTH_STATE_DEGRADED && m2.reasons == m.reasons && m2.hosted == 4);
+	CHECK(m2.led_count == 2 && back[1].group_id == 9 && m2.affected_count == 3);
+	CHECK(m2.affected[0] == 2 && m2.affected[1] == 5 && m2.affected[2] == 12);
+	CHECK(strcmp(m2.zone, "az1") == 0 && m2.tag_count == 1 && strcmp(m2.tags[0], "ssd") == 0);
+
+	m.state = RR_NET_HEALTH_STATE_UNHEALTHY;
+	CHECK(rr_net_node_health_encode(&m, led, b, &len) == RR_OK);
+	m.state = RR_NET_HEALTH_STATE_OK;
+	CHECK(rr_net_node_health_encode(&m, led, b, &len) == RR_ERR_INVALID);
+
+	affected_report(&m, led);
+	m.reasons = RR_NET_HEALTH_EXT_MISSING;
+	CHECK(rr_net_node_health_encode(&m, led, b, &len) == RR_ERR_INVALID);
+	affected_report(&m, led);
+	m.affected_count = 0;
+	CHECK(rr_net_node_health_encode(&m, led, b, &len) == RR_ERR_INVALID);
+
+	const uint32_t bad_second[] = {0, 2, 1, 3, 9, 12, 13};
+
+	for (size_t i = 0; i < sizeof(bad_second) / sizeof(bad_second[0]); i++) {
+		affected_report(&m, led);
+		m.affected[1] = bad_second[i];
+		CHECK(rr_net_node_health_encode(&m, led, b, &len) == RR_ERR_INVALID);
+	}
+
+	affected_report(&m, led);
+	m.affected[0] = 0;
+	CHECK(rr_net_node_health_encode(&m, led, b, &len) == RR_ERR_INVALID);
+	affected_report(&m, led);
+	m.affected[1] = 4;
+	m.affected[2] = 10;
+	CHECK(rr_net_node_health_encode(&m, led, b, &len) == RR_OK);
+
+	affected_report(&m, led);
+	m.led_count = 0;
+	m.affected_count = RR_NET_MAX_GROUPS_MAX;
+
+	for (uint32_t i = 0; i < RR_NET_MAX_GROUPS_MAX; i++) {
+		m.affected[i] = 2u * i + 1u;
+	}
+
+	CHECK(rr_net_node_health_encode(&m, led, b, &len) == RR_OK);
+	CHECK(len ==
+	      RR_NET_NODE_HEALTH_FIXED + RR_NET_MAX_GROUPS_MAX * RR_NET_NODE_HEALTH_AFFECTED_BYTES);
+	CHECK(rr_net_node_health_decode(b, len, &m2, back) == RR_OK);
+	CHECK(m2.affected_count == RR_NET_MAX_GROUPS_MAX && m2.affected[255] == 511);
+	m.affected_count = RR_NET_MAX_GROUPS_MAX + 1u;
+	CHECK(rr_net_node_health_encode(&m, led, b, &len) == RR_ERR_INVALID);
+	return 0;
+}
+
+static int test_node_health_affected_decode(void)
+{
+	static uint8_t b[RR_NET_NODE_HEALTH_MAX + 64];
+	static rr_net_node_led_t led[RR_NET_MAX_GROUPS_MAX];
+	static rr_net_node_health_t m;
+	static rr_net_node_health_t m2;
+	const size_t ids = RR_NET_NODE_HEALTH_FIXED + 2 * RR_NET_NODE_HEALTH_LED_BYTES;
+	size_t len = 0;
+
+	affected_report(&m, led);
+	CHECK(rr_net_node_health_encode(&m, led, b, &len) == RR_OK);
+	CHECK(len == ids + 3 * RR_NET_NODE_HEALTH_AFFECTED_BYTES);
+	CHECK(node_health_decode_exact(b, len) == RR_OK);
+	CHECK(node_health_decode_exact(b, len - 1) == RR_ERR_CORRUPT);
+	CHECK(node_health_decode_exact(b, len - RR_NET_NODE_HEALTH_AFFECTED_BYTES) == RR_ERR_CORRUPT);
+	b[len] = 0;
+	CHECK(rr_net_node_health_decode(b, len + 1, &m2, led) == RR_ERR_CORRUPT);
+
+	rr_put_le32(b + 4, RR_NET_HEALTH_EXT_MISSING);
+	CHECK(rr_net_node_health_decode(b, len, &m2, led) == RR_ERR_CORRUPT);
+	rr_put_le32(b + 4, m.reasons);
+	b[0] = RR_NET_HEALTH_STATE_OK;
+	CHECK(rr_net_node_health_decode(b, len, &m2, led) == RR_ERR_CORRUPT);
+	b[0] = RR_NET_HEALTH_STATE_UNHEALTHY;
+	CHECK(rr_net_node_health_decode(b, len, &m2, led) == RR_OK);
+
+	const uint32_t bad_second[] = {0, 2, 1, 3, 9, 12, 13};
+
+	for (size_t i = 0; i < sizeof(bad_second) / sizeof(bad_second[0]); i++) {
+		rr_put_le32(b + ids + 4, bad_second[i]);
+		CHECK(rr_net_node_health_decode(b, len, &m2, led) == RR_ERR_CORRUPT);
+	}
+
+	rr_put_le32(b + ids + 4, 5);
+	rr_put_le32(b + ids, 0);
+	CHECK(rr_net_node_health_decode(b, len, &m2, led) == RR_ERR_CORRUPT);
+	rr_put_le32(b + ids, 2);
+	CHECK(rr_net_node_health_decode(b, len, &m2, led) == RR_OK && m2.affected[1] == 5);
+
+	/* The reason without a list. */
+	m.affected_count = 0;
+	m.reasons = RR_NET_HEALTH_EXT_MISSING;
+	CHECK(rr_net_node_health_encode(&m, led, b, &len) == RR_OK && len == ids);
+	CHECK(rr_net_node_health_decode(b, len, &m2, led) == RR_OK && m2.affected_count == 0);
+	rr_put_le32(b + 4, RR_NET_HEALTH_GROUP_NOT_OPEN);
+	CHECK(rr_net_node_health_decode(b, len, &m2, led) == RR_ERR_CORRUPT);
+
+	/* One id more than the limit, with every byte of it present. */
+	memset(b, 0, sizeof(b));
+	b[0] = RR_NET_HEALTH_STATE_DEGRADED;
+	rr_put_le32(b + 4, RR_NET_HEALTH_GROUP_NOT_OPEN);
+	rr_put_le16(b + 14, RR_NET_MAX_GROUPS_MAX + 1u);
+
+	for (uint32_t i = 0; i <= RR_NET_MAX_GROUPS_MAX; i++) {
+		rr_put_le32(b + RR_NET_NODE_HEALTH_FIXED + i * RR_NET_NODE_HEALTH_AFFECTED_BYTES, i + 1u);
+	}
+
+	len = RR_NET_NODE_HEALTH_FIXED + RR_NET_MAX_GROUPS_MAX * RR_NET_NODE_HEALTH_AFFECTED_BYTES;
+	CHECK(rr_net_node_health_decode(b, len + RR_NET_NODE_HEALTH_AFFECTED_BYTES, &m2, led) ==
+	      RR_ERR_CORRUPT);
+	rr_put_le16(b + 14, RR_NET_MAX_GROUPS_MAX);
+	CHECK(rr_net_node_health_decode(b, len, &m2, led) == RR_OK && m2.affected[255] == 256);
 	return 0;
 }
 
@@ -2747,6 +2913,7 @@ int main(void)
 	    test_topic_drop_frames() != 0 || test_topic_alter_frames() != 0 || test_ext_frames() != 0 ||
 	    test_ext_command() != 0 || test_ext_rejected() != 0 || test_health_frames() != 0 ||
 	    test_node_health_decode_rules() != 0 || test_node_health_encode_rules() != 0 ||
+	    test_node_health_affected_encode() != 0 || test_node_health_affected_decode() != 0 ||
 	    test_node_list_frames() != 0 || test_group_frames() != 0 || test_ext_loaded() != 0 ||
 	    test_client_frames() != 0 || test_publish_frames() != 0 || test_consume_frames() != 0 ||
 	    test_vote() != 0 || test_append() != 0 || test_snapshot_msgs() != 0 ||

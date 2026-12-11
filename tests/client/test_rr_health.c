@@ -6,6 +6,7 @@
 #include <sys/wait.h>
 
 #include "ratchet/core/log.h"
+#include "ratchet/format/topic_payload.h"
 #include "ratchet/platform/clock.h"
 #include "testcluster.h"
 
@@ -79,6 +80,34 @@ static int wait_leader(void)
 	return 1;
 }
 
+#ifdef RR_TEST_HOOKS
+/* Poll rr_health on node 0 until it exits with code and prints text, up to 30 s. */
+static int wait_health(int code, const char *text)
+{
+	for (int t = 0; t < 300; t++) {
+		if (run("admin", tc_ports[0], "") == code && output_has(text)) {
+			return 0;
+		}
+
+		rr_clock_sleep_ms(100);
+	}
+
+	return 1;
+}
+
+/* The default group closed on node 0: degraded with the reason and the hint, then ok again. */
+static int not_open_phase(void)
+{
+	rr_server_test_hold_group(tc_srv[0], RR_GROUP_DEFAULT_ID);
+	rr_server_test_close_group(tc_srv[0], RR_GROUP_DEFAULT_ID);
+	CHECK(wait_health(1, "degraded: group not open\n") == 0);
+	CHECK(output_has("rr_health: rr_cluster list-groups shows the group that is not open"));
+	rr_server_test_hold_group(tc_srv[0], 0);
+	CHECK(wait_health(0, "ok\n") == 0 && !output_has("list-groups"));
+	return 0;
+}
+#endif
+
 int main(void)
 {
 	int rc;
@@ -100,6 +129,10 @@ int main(void)
 		CHECK(output_has("ok"));
 		CHECK(run("user", tc_ports[0], "") == 2);
 		CHECK(output_has("denied") || output_has("DENIED") || output_has("not allowed"));
+		CHECK(run_plain("--help") == 0 && output_has("rr_cluster list-groups shows which group"));
+#ifdef RR_TEST_HOOKS
+		rc = not_open_phase();
+#endif
 	}
 
 	tc_stop();

@@ -3297,6 +3297,8 @@ static int test_topic_ext(void)
 }
 
 static int transfer_group(uint32_t id, const char *name, int to);
+static int group_info(int i, const char *name, rr_net_group_info_t *out);
+static int member_flags(const rr_net_group_info_t *g, int x);
 static int transfer_default(int to);
 
 /* Nodes report their loaded extensions to the cluster leader. A silent node ages out. */
@@ -4287,6 +4289,7 @@ static int found_wait_is(uint32_t wait_ms, int status, int founded)
 static int test_founding_held(void)
 {
 	static rr_server_test_group_t t;
+	static rr_net_group_info_t info;
 	rr_server_topic_spec_t spec = {
 	    .name = "held", .partition_count = 1, .group = "billing", .create_group = true};
 	rrt_found_t *f = NULL;
@@ -4322,6 +4325,14 @@ static int test_founding_held(void)
 		CHECK(rr_server_test_group(srv[i], RR_GROUP_CLUSTER_ID, &t) == RR_OK && t.founded == 0);
 		CHECK(t.applied >= index && t.member_count == NODES);
 		CHECK(rr_server_test_group(srv[i], 2, &t) == RR_ERR_NOT_FOUND);
+
+		/* A group that waits for the list is not a group the node fails to open. */
+		uint8_t state = 9;
+		uint32_t reasons = 9;
+
+		CHECK(rr_server_node_health(srv[i], node_id_of(i), &state, &reasons) == 1);
+		CHECK(state == RR_NET_HEALTH_STATE_OK && reasons == 0);
+		CHECK(group_info(i, "billing", &info) == 0 && info.flags == 0 && info.member_count == 0);
 	}
 
 	uint64_t released = now_ms();
@@ -5458,6 +5469,43 @@ static int default_lost(int i)
  * forming, takes no founding and nothing of the group from the others, and says how to repair it.
  * Its other group and its cluster vote go on. Dropped, wiped and added again, it is a member.
  */
+/*
+ * Tick until node x reports itself and every other running node keeps a report of it with exactly
+ * these data groups as not open: degraded with that reason alone, or ok with none.
+ */
+static int wait_not_open(int x, const uint32_t *ids, uint16_t count)
+{
+	static rr_server_test_report_t r;
+	uint8_t want = count != 0 ? RR_NET_HEALTH_STATE_DEGRADED : RR_NET_HEALTH_STATE_OK;
+	uint32_t why = count != 0 ? RR_NET_HEALTH_GROUP_NOT_OPEN : 0u;
+
+	for (uint64_t end = now_ms() + rrt_ms(30000);; tick_for(20)) {
+		uint8_t state = 9;
+		uint32_t reasons = 9;
+		bool same = rr_server_node_health(srv[x], node_id_of(x), &state, &reasons) == 1 &&
+		            state == want && reasons == why;
+
+		CHECK(now_ms() < end);
+
+		for (int i = 0; i < SLOTS && same; i++) {
+			if (i == x || srv[i] == NULL) {
+				continue;
+			}
+
+			same = rr_server_test_peer_report(srv[i], node_id_of(x), &r) == RR_OK &&
+			       r.health.state == want && r.health.reasons == why &&
+			       r.health.affected_count == count &&
+			       memcmp(r.health.affected, ids, count * sizeof(ids[0])) == 0 &&
+			       rr_server_node_health(srv[i], node_id_of(x), &state, &reasons) == 1 &&
+			       state == want && reasons == why;
+		}
+
+		if (same) {
+			return 0;
+		}
+	}
+}
+
 static int test_lost_default_group(void)
 {
 	static rr_server_test_group_t t;
@@ -5551,6 +5599,15 @@ static int test_lost_default_group(void)
 	}
 
 	CHECK(held_out(l));
+
+	/* The held-out group is reported as not open; the node stays a target for its other group. */
+	static rr_net_group_info_t info;
+	const uint32_t lost[1] = {RR_GROUP_DEFAULT_ID};
+
+	CHECK(wait_not_open(l, lost, 1) == 0);
+	CHECK(group_info(l, "default", &info) == 0);
+	CHECK(member_flags(&info, l) >= 0 &&
+	      ((uint32_t) member_flags(&info, l) & RR_NET_NODE_GROUP_NOT_OPEN) != 0);
 
 	/* Its cluster group follows, and its other group follows, votes and can lead. */
 	int cl = cluster_leader();
@@ -5971,6 +6028,17 @@ static int test_lost_group_vote(void)
 	CHECK(refused(l));
 	CHECK(lost_copy_redirects(l, y) == 0);
 
+	const uint32_t lost[2] = {2, 3};
+
+	CHECK(wait_not_open(l, lost, 1) == 0);
+
+	/* A second group closed on it: both are named, in id order. */
+	rr_server_test_hold_group(srv[l], 3);
+	rr_server_test_close_group(srv[l], 3);
+	CHECK(wait_not_open(l, lost, 2) == 0);
+	rr_server_test_hold_group(srv[l], 0);
+	CHECK(wait_not_open(l, lost, 1) == 0);
+
 	/* The repair. */
 	CHECK(readd_node(l, 1, bills) == 0);
 
@@ -5978,7 +6046,7 @@ static int test_lost_group_vote(void)
 		CHECK(now_ms() < end && tick_all() == 0);
 	}
 
-	CHECK(held(l, 2));
+	CHECK(held(l, 2) && wait_not_open(l, lost, 0) == 0);
 	CHECK(transfer_group(2, "billing", l) == 0);
 	return commit_group(l, bills, 6);
 }
@@ -6802,6 +6870,11 @@ static int test_group_elsewhere_read(void)
 			break;
 		}
 	}
+
+	/* Node 4 is not listed for group 2 and has no copy: that is not a group it fails to open. */
+	const uint32_t none[1] = {0};
+
+	CHECK(wait_not_open(3, none, 0) == 0);
 
 	/* The reports stay as injected from here: an unchanged report is not sent again. */
 	for (int i = 0; i < SLOTS; i++) {
@@ -7683,6 +7756,172 @@ static int test_led_order(void)
 	return 0;
 }
 
+/* The GROUP_INFO of the group with that name, as node i answers it. */
+static int group_info(int i, const char *name, rr_net_group_info_t *out)
+{
+	static ask_t a;
+	rr_net_group_list_t m = {.request_id = 70};
+
+	do {
+		a.type = RR_NET_FRAME_GROUP_LIST;
+		a.len = RR_NET_GROUP_LIST_BYTES;
+		rr_net_group_list_encode(&m, a.body);
+		CHECK(ask(i, "admin", &a) == 0 && a.reply_type == RR_NET_FRAME_GROUP_INFO);
+		CHECK(rr_net_group_info_decode(a.reply, a.reply_len, out) == RR_OK);
+		CHECK(m.index < out->count);
+		m.index++;
+	} while (strcmp(out->name, name) != 0);
+
+	return 0;
+}
+
+/* The row flags of node x in a GROUP_INFO, or -1 when it has no row. */
+static int member_flags(const rr_net_group_info_t *g, int x)
+{
+	for (uint8_t i = 0; i < g->member_count; i++) {
+		if (g->members[i].id == node_id_of(x)) {
+			return g->members[i].flags;
+		}
+	}
+
+	return -1;
+}
+
+/* Ask node from to move the lead of a group to node to. The error code, or 0 when it started. */
+static int transfer_answer(int from, const char *name, int to)
+{
+	static ask_t a;
+	rr_net_leader_transfer_t m = {.request_id = 91, .port = ports[to]};
+
+	snprintf(m.host, sizeof(m.host), "127.0.0.1");
+	snprintf(m.group, sizeof(m.group), "%s", name);
+	a.type = RR_NET_FRAME_LEADER_TRANSFER;
+	CHECK(rr_net_leader_transfer_encode(&m, a.body, &a.len) == RR_OK);
+	CHECK(ask(from, "admin", &a) == 0);
+	return a.reply_type == RR_NET_FRAME_LEADER_TRANSFER_OK ? 0 : error_of(&a, 91);
+}
+
+/*
+ * A node with a data group closed reports degraded and names the group. The others mark the group
+ * and the member, refuse the node as a leader of that group, and accept it for another.
+ */
+static int test_group_not_open(void)
+{
+	static rr_server_test_group_t t;
+	static rr_net_group_info_t info;
+	static ask_t a;
+	rr_server_topic_spec_t bills = {
+	    .name = "bills", .partition_count = 1, .group = "billing", .create_group = true};
+	rr_server_topic_spec_t audits = {
+	    .name = "audits", .partition_count = 1, .group = "audit", .create_group = true};
+	rr_net_health_ok_t ok;
+	const uint32_t closed[1] = {2};
+	uint64_t index = 0;
+	uint32_t id = 0;
+	int leader = -1;
+	const int x = 1;
+	const int z = 2;
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+	CHECK(new_topic(&bills, &id, &index) == 0 && new_topic(&audits, &id, &index) == 0);
+	CHECK(transfer_group(2, "billing", 0) == 0 && transfer_group(3, "audit", 0) == 0);
+	CHECK(wait_not_open(x, closed, 0) == 0);
+	CHECK(group_info(0, "billing", &info) == 0 && (info.flags & RR_NET_GROUP_DEGRADED) == 0);
+	CHECK(member_flags(&info, x) == RR_NET_NODE_VOTING);
+
+	rr_server_test_hold_group(srv[x], 2);
+	rr_server_test_close_group(srv[x], 2);
+
+	for (uint64_t end = now_ms() + rrt_ms(30000); rr_server_test_group(srv[x], 2, &t) == RR_OK;
+	     tick_for(20)) {
+		CHECK(now_ms() < end);
+	}
+
+	CHECK(wait_not_open(x, closed, 1) == 0);
+	CHECK(wait_not_open(z, closed, 0) == 0);
+
+	a.type = RR_NET_FRAME_HEALTH;
+	a.len = RR_NET_HEALTH_BYTES;
+	rr_net_health_encode(71, a.body);
+	CHECK(ask(x, "admin", &a) == 0 && a.reply_type == RR_NET_FRAME_HEALTH_OK);
+	CHECK(rr_net_health_ok_decode(a.reply, a.reply_len, &ok) == RR_OK);
+	CHECK(ok.state == RR_NET_HEALTH_STATE_DEGRADED && ok.reasons == RR_NET_HEALTH_GROUP_NOT_OPEN);
+
+	/* A node that runs the group marks it and the member. The node itself has no rows for it. */
+	CHECK(group_info(0, "billing", &info) == 0 && (info.flags & RR_NET_GROUP_DEGRADED) != 0);
+	CHECK(member_flags(&info, x) == (RR_NET_NODE_VOTING | RR_NET_NODE_GROUP_NOT_OPEN));
+	CHECK(member_flags(&info, z) == RR_NET_NODE_VOTING);
+	CHECK(member_flags(&info, 0) == (RR_NET_NODE_VOTING | RR_NET_NODE_LEADER | RR_NET_NODE_SELF));
+	CHECK(group_info(0, "audit", &info) == 0 && (info.flags & RR_NET_GROUP_DEGRADED) == 0);
+	CHECK(member_flags(&info, x) == RR_NET_NODE_VOTING);
+	CHECK(group_info(x, "billing", &info) == 0 && info.member_count == 0);
+	CHECK((info.flags & (RR_NET_GROUP_HOSTED | RR_NET_GROUP_DEGRADED)) == RR_NET_GROUP_DEGRADED);
+	CHECK(group_info(x, "audit", &info) == 0 && (info.flags & RR_NET_GROUP_DEGRADED) == 0);
+
+	/* Listed without a vote, the node does not mark the group: it is still not open on it. */
+	CHECK(rr_server_test_group(srv[0], 2, &t) == RR_OK);
+	CHECK(set_group2(t.row_changed, "123", "V-V", &index) == 0);
+	CHECK(wait_not_open(x, closed, 1) == 0);
+	CHECK(group_info(x, "billing", &info) == 0 && info.flags == 0 && info.member_count == 0);
+	CHECK(set_group2(index, "123", "VVV", &index) == 0);
+	CHECK(group_info(x, "billing", &info) == 0 && info.flags == RR_NET_GROUP_DEGRADED);
+
+	/* Its copy held every committed entry when it closed: only the report keeps the lead away. */
+	CHECK(transfer_answer(0, "billing", x) == RR_NET_ERR_NOT_CAUGHT_UP);
+	CHECK(transfer_group(3, "audit", x) == 0);
+
+	/* Degraded for a second reason: not a target, whatever the group. */
+	static rr_net_node_health_t m;
+	uint8_t body[RR_NET_NODE_HEALTH_MAX];
+	size_t len = 0;
+
+	m.state = RR_NET_HEALTH_STATE_DEGRADED;
+	m.reasons = RR_NET_HEALTH_GROUP_NOT_OPEN | RR_NET_HEALTH_EXT_MISSING;
+	m.hosted = 2;
+	m.affected_count = 1;
+	m.affected[0] = 9;
+	rr_server_test_health_period(srv[z], 3600ull * 1000000ull);
+	tick_for(200);
+	CHECK(rr_net_node_health_encode(&m, NULL, body, &len) == RR_OK);
+	CHECK(rr_server_test_health_frame(srv[x], RR_GROUP_CLUSTER_ID, node_id_of(z), body, len) ==
+	      RR_OK);
+	CHECK(transfer_answer(x, "audit", z) == RR_NET_ERR_NOT_CAUGHT_UP);
+	m.reasons = RR_NET_HEALTH_GROUP_NOT_OPEN;
+	CHECK(rr_net_node_health_encode(&m, NULL, body, &len) == RR_OK);
+	CHECK(rr_server_test_health_frame(srv[x], RR_GROUP_CLUSTER_ID, node_id_of(z), body, len) ==
+	      RR_OK);
+	CHECK(transfer_answer(x, "audit", z) == 0);
+	rr_server_test_health_period(srv[z], 0);
+
+	/* Opened again, the node and the group are ok. */
+	rr_server_test_hold_group(srv[x], 0);
+	CHECK(wait_not_open(x, closed, 0) == 0);
+
+	for (uint64_t end = now_ms() + rrt_ms(30000);; tick_for(20)) {
+		CHECK(now_ms() < end && group_info(0, "billing", &info) == 0);
+
+		if ((info.flags & RR_NET_GROUP_DEGRADED) == 0) {
+			break;
+		}
+	}
+
+	CHECK(member_flags(&info, x) == RR_NET_NODE_VOTING);
+	CHECK(group_info(x, "billing", &info) == 0 && (info.flags & RR_NET_GROUP_DEGRADED) == 0);
+
+	/* A report that went stale marks no member: the node is unknown. */
+	rr_server_test_hold_group(srv[x], 2);
+	rr_server_test_close_group(srv[x], 2);
+	CHECK(wait_not_open(x, closed, 1) == 0);
+	CHECK(group_info(0, "billing", &info) == 0);
+	CHECK(member_flags(&info, x) == (RR_NET_NODE_VOTING | RR_NET_NODE_GROUP_NOT_OPEN));
+	rr_server_destroy(srv[x]);
+	srv[x] = NULL;
+	tick_for(15500);
+	CHECK(group_info(0, "billing", &info) == 0 && (info.flags & RR_NET_GROUP_DEGRADED) != 0);
+	CHECK(member_flags(&info, x) == RR_NET_NODE_VOTING);
+	return 0;
+}
+
 /* The node that leads data group 2, or -1 while none or more than one does. */
 static int group2_leader(void)
 {
@@ -8351,6 +8590,7 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(group_elsewhere_dry),
     RRT_HOOK_CASE(default_group_closed),
     RRT_HOOK_CASE(led_order),
+    RRT_HOOK_CASE(group_not_open),
     RRT_HOOK_CASE(drop_data_leader),
     RRT_HOOK_CASE(group_unlist),
     RRT_HOOK_CASE(group_unlist_start),

@@ -83,6 +83,9 @@ typedef struct rr_health_peer {
 	uint32_t reasons;
 	uint64_t us;
 	rr_health_place_t *place; /* RR_MEM_NET */
+	uint32_t *affected;       /* RR_MEM_NET, ascending; NULL until a report lists a group */
+	uint16_t affected_count;
+	uint16_t affected_cap;
 	uint8_t state;
 	bool nomem_warned; /* the last report did not fit and was logged */
 	bool bad_warned;   /* the last frame broke the NODE_HEALTH rules and was logged */
@@ -248,6 +251,9 @@ struct rr_server {
 	size_t hnode_count;
 	uint8_t *hbody;   /* the last NODE_HEALTH body sent, RR_NET_NODE_HEALTH_MAX bytes; NULL alone */
 	size_t hbody_len; /* its length */
+	/* Raft thread: the data groups that list this node and are not open on it, ascending. */
+	uint32_t haffected[RR_META_GROUPS_MAX];
+	uint16_t haffected_count;
 	uint64_t hsent_us;   /* monotonic time of the last NODE_HEALTH broadcast, 0 for none */
 	uint64_t hperiod_us; /* resend time of an unchanged report, 0 for RR_SRVHEALTH_SEND_US */
 	/* The last EXT_LOADED to the leader of the cluster group. */
@@ -901,8 +907,14 @@ void rr_srvext_state_tick(struct rr_server *srv);
 void rr_srvhealth_tick(struct rr_server *srv);
 bool rr_srvhealth_stale(const struct rr_server *srv);
 
-/* The health of this node: a RR_NET_HEALTH_STATE_* value, and the reason bits when not ok. */
+/* Raft thread. The health of this node: a RR_NET_HEALTH_STATE_* value, and the reason bits. */
 uint8_t rr_srvhealth_local(const struct rr_server *srv, uint32_t *reasons);
+
+/*
+ * Raft thread. True when that node says the data group lists it and is not open on it: this node
+ * from its own state, a peer from a report that is not stale.
+ */
+bool rr_srvhealth_group_not_open(struct rr_server *srv, int32_t node, uint32_t group_id);
 
 /*
  * Raft thread. Every node sends its report to every peer and keeps the last report of each peer.

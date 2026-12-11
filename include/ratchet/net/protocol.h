@@ -47,12 +47,15 @@
  * the full list of its loaded extensions to the leader of the cluster group, with group id 0, and
  * sends it again. It has no reply.
  * NODE_HEALTH: the body is state (1), reserved (3, zero) and reasons (4), as in HEALTH_OK, then
- * groups hosted (2), led count (2), zone length (1), tag count (1), reserved (2, zero), then per
- * led group a group id (4) and its term (8) in ascending group id order, then the zone, then per
- * tag a length (1, 1 to RR_NET_TAG_MAX) and its bytes. Hosted and led count data groups only,
- * each at most RR_NET_MAX_GROUPS_MAX. An empty zone means the node's host. It describes the node,
- * not one group, so its group id is 0, the cluster group that every node is in. A node sends it
- * to every peer when it changes and every few seconds. It has no reply.
+ * groups hosted (2), led count (2), zone length (1), tag count (1), affected count (2), then per
+ * led group a group id (4) and its term (8) in ascending group id order, then per affected group
+ * its id (4) in ascending order, then the zone, then per tag a length (1, 1 to RR_NET_TAG_MAX)
+ * and its bytes. Hosted, led and affected count data groups only, each at most
+ * RR_NET_MAX_GROUPS_MAX. An affected group lists the node as a member and is not open on it; a
+ * led group is never affected. The list is not empty exactly when the reasons have
+ * GROUP_NOT_OPEN, and the state is then not ok. An empty zone means the node's host. It
+ * describes the node, not one group, so its group id is 0, the cluster group that every node is
+ * in. A node sends it to every peer when it changes and every few seconds. It has no reply.
  * READ_INDEX: the body is a token (8) that the sender made. A node that must answer a client from
  * state no older than the request sends it to the leader of the group, and sends it again until
  * the answer comes. READ_INDEX_OK: the body is the token (8) and a log index (8). The leader sends
@@ -261,13 +264,15 @@
  *                    leader node id (4, 0 when unknown), topic count (4), txlog bytes (8: files
  *                    times txlog_file_bytes on the answering node, an upper bound; 0 when it does
  *                    not host the group), flags (1: bit 0 the cluster group, bit 1 the default
- *                    group, bit 2 degraded, bit 3 the answering node hosts the group), member count
+ *                    group, bit 2 degraded, also set by a listed voter that does not host the
+ *                    group, bit 3 the answering node hosts the group), member count
  *                    (1), tag count (1), zone length (1), name length (2), reserved (2, zero),
  *                    name, zone, then per tag a length (1, 1 to RR_NET_TAG_MAX) and its bytes, then
  *                    member count rows in the NODE_LIST_OK row layout, where bit 1 marks the leader
- *                    of this group. An index past the end has no name, tags or rows. Degraded: a
- *                    voter is unhealthy or has no recent report, or no leader is known. Bit 4: the
- *                    answering node leads the group and a leader transfer runs.
+ *                    of this group and bit 5 a member that reported this group as not open on it
+ *                    (never set in NODE_LIST_OK). An index past the end has no name, tags or rows.
+ *                    Degraded: a voter is unhealthy or has no recent report, or no leader is known.
+ *                    Bit 4: the answering node leads the group and a leader transfer runs.
  *   LEADER_TRANSFER: request id (4), port (2), host length (1), group name length (1, 1 to 255),
  *                    host, group name. Port 0 with no host lets the leader pick the target: the
  *                    voter with an ok report and the highest log index, ties by the lowest id.
@@ -352,6 +357,7 @@
 #define RR_NET_HEALTH_OK_BYTES 12u
 #define RR_NET_NODE_HEALTH_FIXED 16u
 #define RR_NET_NODE_HEALTH_LED_BYTES 12u
+#define RR_NET_NODE_HEALTH_AFFECTED_BYTES 4u
 #define RR_NET_NODE_LIST_BYTES 4u
 #define RR_NET_NODE_LIST_OK_FIXED 8u
 #define RR_NET_NODE_ROW_FIXED 17u
@@ -437,6 +443,7 @@
 #define RR_NET_NODE_SELF 4u
 #define RR_NET_NODE_READ_ONLY 8u
 #define RR_NET_NODE_FOUNDED 16u /* NODE_LIST_OK SELF row only: the founding list is applied */
+#define RR_NET_NODE_GROUP_NOT_OPEN 32u /* GROUP_INFO rows only: the member reported the group */
 #define RR_NET_NODE_STATE_UNKNOWN 255u
 #define RR_NET_NODE_AGE_NONE 0xFFFFFFFFu
 
@@ -448,6 +455,7 @@
 /* Reason bits of HEALTH_OK. */
 #define RR_NET_HEALTH_EXT_MISSING 1u  /* an enabled extension is not loaded */
 #define RR_NET_HEALTH_APPLY_STOPPED 2u /* the apply is stopped for that extension */
+#define RR_NET_HEALTH_GROUP_NOT_OPEN 4u /* a data group that lists the node is not open on it */
 
 /* Flag bits of TOPIC_EXT. FORCE is also byte 35 of TOPIC_CREATE. TOPIC_EXT_OK has only DRY_RUN. */
 #define RR_NET_EXT_DRY_RUN 1u
