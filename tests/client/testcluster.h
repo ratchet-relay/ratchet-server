@@ -26,6 +26,12 @@ extern rr_server_t *tc_srv[TC_SLOTS];
 /* Remove the old files under root and make the certificates. Returns 0 on success. */
 int tc_setup(const char *root);
 
+/*
+ * The [consume] window_messages of the servers that start after this call. 0 is the default of
+ * the server again.
+ */
+void tc_set_window(uint32_t messages);
+
 /* Start the servers on free ports. Returns 0 on success. */
 int tc_start(void);
 

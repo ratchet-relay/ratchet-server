@@ -203,8 +203,12 @@ static int is_message_n(const rrc_message_t *m, uint32_t n, uint8_t tag)
 	       memcmp(m->value, value, m->value_len) == 0;
 }
 
-/* Read messages first to last of publish_n, in order, in any number of batches. */
-static int read_range(rrc_consumer_t *c, uint32_t first, uint32_t last, uint8_t tag)
+/*
+ * Read messages first to last of publish_n, in order, in any number of batches. keep, when not
+ * NULL, gets the last batch.
+ */
+static int read_keep(rrc_consumer_t *c, uint32_t first, uint32_t last, uint8_t tag,
+                     rrc_batch_t *keep)
 {
 	uint32_t want = first;
 	uint64_t end = now_ms() + 20000u;
@@ -226,9 +230,18 @@ static int read_range(rrc_consumer_t *c, uint32_t first, uint32_t last, uint8_t 
 			CHECK(want <= last && is_message_n(&b.messages[i], want, tag));
 			want++;
 		}
+
+		if (keep != NULL) {
+			*keep = b;
+		}
 	}
 
 	return 0;
+}
+
+static int read_range(rrc_consumer_t *c, uint32_t first, uint32_t last, uint8_t tag)
+{
+	return read_keep(c, first, last, tag, NULL);
 }
 
 static int grant_user(rrc_conn_t *admin)
@@ -279,6 +292,8 @@ static int stop_cluster(void)
 		tc_stop();
 		cluster_up = 0;
 	}
+
+	tc_set_window(0);
 
 	return 0;
 }
@@ -540,6 +555,137 @@ static int test_topic_drop(void)
 	CHECK(b.count == 0 && b.messages == NULL);
 	CHECK(rrc_consumer_next(c, 0, &b) == RRC_ERR_ENDED);
 	CHECK(rrc_consumer_server_error(c) == RRC_SRV_TOPIC_DELETED);
+	rrc_consumer_close(c);
+
+	rrc_close(pub);
+	rrc_close(admin);
+	return 0;
+}
+
+/*
+ * Open the name again until its first batch starts at want: an acknowledgment reaches the stored
+ * place of the name a moment after it was sent. The batch goes to first.
+ */
+static int reopen_at(const rrc_options_t *o, const char *topic, uint64_t want, rrc_consumer_t **out,
+                     rrc_batch_t *first)
+{
+	rrc_consumer_options_t copts = {2, 0};
+
+	for (int attempt = 0; attempt < 100; attempt++) {
+		uint64_t end = now_ms() + 5000u;
+		int code = 0;
+
+		CHECK(open_settled(o, topic, "app", &copts, out, &code) == RRC_OK);
+		first->count = 0;
+
+		while (first->count == 0 && now_ms() < end) {
+			CHECK(rrc_consumer_next(*out, 500, first) == RRC_OK);
+		}
+
+		if (first->count != 0 && first->first_sequence == want) {
+			return 0;
+		}
+
+		CHECK(first->count == 0 || first->first_sequence < want);
+		rrc_consumer_close(*out);
+		*out = NULL;
+		rr_clock_sleep_ms(100);
+	}
+
+	return 1;
+}
+
+static int test_ack(void)
+{
+	opt_t a;
+	opt_t u;
+	rrc_conn_t *admin = NULL;
+	rrc_conn_t *pub = NULL;
+	rrc_consumer_t *c = NULL;
+	rrc_batch_t b;
+	rrc_batch_t none = {0};
+
+	CHECK(start_cluster() == 0);
+	cluster_opts(&a, tc_ports[0], "admin");
+	cluster_opts(&u, tc_ports[1], "user");
+	CHECK(rrc_connect(&a.o, &admin) == RRC_OK);
+	CHECK(create_topic(admin, "ct_ack") == 0);
+	CHECK(rrc_connect(&u.o, &pub) == RRC_OK);
+
+	for (uint32_t n = 1; n <= 6; n++) {
+		CHECK(publish_n(pub, "ct_ack", n, 0xA1) == 0);
+	}
+
+	CHECK(reopen_at(&u.o, "ct_ack", 1, &c, &b) == 0);
+	CHECK(b.count == 2 && b.last_sequence == 2);
+
+	/* Bad arguments send nothing: the place of the name does not move. */
+	CHECK(rrc_consumer_ack(NULL, &b) == RRC_ERR_ARG);
+	CHECK(rrc_consumer_ack(c, NULL) == RRC_ERR_ARG);
+	CHECK(rrc_consumer_ack(c, &none) == RRC_ERR_ARG);
+	CHECK(rrc_consumer_ack_to(c, NULL, 1) == RRC_ERR_ARG);
+	CHECK(rrc_consumer_ack_to(c, &b, 0) == RRC_ERR_ARG);
+	CHECK(rrc_consumer_ack_to(c, &b, 3) == RRC_ERR_ARG);
+
+	/* Up to a sequence inside the batch: the rest of the batch comes again. */
+	CHECK(rrc_consumer_ack_to(c, &b, 1) == RRC_OK);
+	rrc_consumer_close(c);
+	CHECK(reopen_at(&u.o, "ct_ack", 2, &c, &b) == 0);
+	CHECK(b.count == 2 && b.last_sequence == 3);
+
+	/* A whole batch, with messages that are no longer valid: the struct is enough. */
+	CHECK(read_range(c, 4, 6, 0xA1) == 0);
+	CHECK(rrc_consumer_ack(c, &b) == RRC_OK);
+	rrc_consumer_close(c);
+	CHECK(reopen_at(&u.o, "ct_ack", 4, &c, &b) == 0);
+
+	/* The last sequence of a batch through rrc_consumer_ack_to is the whole batch. */
+	CHECK(b.last_sequence == 5);
+	CHECK(rrc_consumer_ack_to(c, &b, 5) == RRC_OK);
+	rrc_consumer_close(c);
+	CHECK(reopen_at(&u.o, "ct_ack", 6, &c, &b) == 0);
+	rrc_consumer_close(c);
+
+	rrc_close(pub);
+	rrc_close(admin);
+	return 0;
+}
+
+/* The server sends no more than its window of messages that are not acknowledged. */
+static int test_window(void)
+{
+	opt_t a;
+	opt_t u;
+	rrc_conn_t *admin = NULL;
+	rrc_conn_t *pub = NULL;
+	rrc_consumer_t *c = NULL;
+	rrc_consumer_options_t one = {1, 0};
+	rrc_batch_t b;
+	rrc_batch_t last;
+	int code = 0;
+
+	tc_set_window(4);
+	CHECK(start_cluster() == 0);
+	cluster_opts(&a, tc_ports[0], "admin");
+	cluster_opts(&u, tc_ports[1], "user");
+	CHECK(rrc_connect(&a.o, &admin) == RRC_OK);
+	CHECK(create_topic(admin, "ct_window") == 0);
+	CHECK(rrc_connect(&u.o, &pub) == RRC_OK);
+
+	for (uint32_t n = 1; n <= 10; n++) {
+		CHECK(publish_n(pub, "ct_window", n, 0xA2) == 0);
+	}
+
+	CHECK(open_settled(&u.o, "ct_window", "app", &one, &c, &code) == RRC_OK);
+	CHECK(read_keep(c, 1, 4, 0xA2, &last) == 0);
+	CHECK(rrc_consumer_next(c, 700, &b) == RRC_OK && b.count == 0);
+
+	/* An acknowledgment makes room for as many messages as it covers. */
+	CHECK(last.first_sequence == 4 && rrc_consumer_ack(c, &last) == RRC_OK);
+	CHECK(read_keep(c, 5, 8, 0xA2, &last) == 0);
+	CHECK(rrc_consumer_next(c, 700, &b) == RRC_OK && b.count == 0);
+	CHECK(rrc_consumer_ack(c, &last) == RRC_OK);
+	CHECK(read_range(c, 9, 10, 0xA2) == 0);
 	rrc_consumer_close(c);
 
 	rrc_close(pub);
@@ -1191,6 +1337,84 @@ static int test_fake_waits(void)
 	return 0;
 }
 
+static int is_ack(const fs_capture_t *k, uint32_t rid, uint32_t generation, uint64_t sequence)
+{
+	rr_net_ack_t m;
+
+	return rr_net_ack_decode(k->body, k->len, &m) == RR_OK && m.request_id == rid &&
+	       m.subscription_id == SUB && m.generation == generation && m.sequence == sequence;
+}
+
+static int test_fake_ack(void)
+{
+	fake_t f;
+	rrc_batch_t b1;
+	rrc_batch_t b2;
+	rrc_batch_t other;
+	fs_capture_t ack1 = {{0}, 0};
+	fs_capture_t ack2 = {{0}, 0};
+	uint8_t first[256];
+	uint8_t second[256];
+	uint8_t newer[256];
+	uint8_t err[RR_NET_ERROR_BYTES];
+	const uint64_t two[2] = {1, 2};
+	const uint64_t next_two[2] = {3, 4};
+	const uint64_t gap[2] = {10, 14};
+	size_t first_len = batch(first, sizeof(first), SUB, 5, 1, two, 2);
+	size_t second_len = batch(second, sizeof(second), SUB, 5, 3, next_two, 2);
+	size_t newer_len = batch(newer, sizeof(newer), SUB, 6, 10, gap, 2);
+	const fs_step_t both[5] = {
+	    SEND(RR_NET_FRAME_BATCH, first, first_len), EXPECT(RR_NET_FRAME_ACK, &ack1),
+	    SEND(RR_NET_FRAME_BATCH, second, second_len), EXPECT(RR_NET_FRAME_ACK, &ack2), SLEEP(200)};
+	const fs_step_t moved[4] = {SEND(RR_NET_FRAME_BATCH, first, first_len),
+	                            SEND(RR_NET_FRAME_BATCH, newer, newer_len),
+	                            EXPECT(RR_NET_FRAME_ACK, &ack1), SLEEP(200)};
+	const fs_step_t broken[3] = {SEND(RR_NET_FRAME_BATCH, first, first_len),
+	                             SEND(RR_NET_FRAME_MESSAGE, first, first_len), SLEEP(300)};
+	const fs_step_t ended[3] = {SEND(RR_NET_FRAME_BATCH, first, first_len),
+	                            SEND(RR_NET_FRAME_ERROR, err, sizeof(err)), SLEEP(300)};
+
+	CHECK(first_len != 0 && second_len != 0 && newer_len != 0);
+	error_body(err, 0, RR_NET_ERR_TOPIC_DELETED);
+
+	/* The frames: the subscribe took request id 1, each acknowledgment takes the next one. */
+	CHECK(fake_open(&f, 5, 2, 5000, both, 5) == 0);
+	CHECK(rrc_consumer_next(f.c, 3000, &b1) == RRC_OK && b1.count == 2);
+	CHECK(rrc_consumer_ack(f.c, &b1) == RRC_OK);
+	CHECK(rrc_consumer_next(f.c, 3000, &b2) == RRC_OK && b2.count == 2);
+	CHECK(rrc_consumer_ack_to(f.c, &b2, 3) == RRC_OK);
+	CHECK(fake_close(&f) == 0);
+	CHECK(is_ack(&ack1, 2, 5, 2) && is_ack(&ack2, 3, 5, 3));
+
+	/*
+	 * A batch of a generation that the server replaced, and one of another connection of the
+	 * consumer, are not acknowledged: the first frame the server sees is for the newer batch.
+	 */
+	CHECK(fake_open(&f, 5, 2, 5000, moved, 4) == 0);
+	CHECK(rrc_consumer_next(f.c, 3000, &b1) == RRC_OK && b1.first_sequence == 1);
+	CHECK(rrc_consumer_next(f.c, 3000, &b2) == RRC_OK && b2.first_sequence == 10);
+	other = b2;
+	other.epoch_ += 1u;
+	CHECK(rrc_consumer_ack(f.c, &b1) == RRC_OK);
+	CHECK(rrc_consumer_ack(f.c, &other) == RRC_OK);
+	CHECK(rrc_consumer_ack_to(f.c, &b2, 12) == RRC_OK);
+	CHECK(fake_close(&f) == 0);
+	CHECK(is_ack(&ack1, 2, 6, 12));
+
+	/* After a failure the connection is closed; after the end the consumer stays ended. */
+	CHECK(fake_open(&f, 5, 2, 5000, broken, 3) == 0);
+	CHECK(rrc_consumer_next(f.c, 3000, &b1) == RRC_OK && b1.count == 2);
+	CHECK(rrc_consumer_next(f.c, 3000, &b2) == RRC_ERR_PROTOCOL);
+	CHECK(rrc_consumer_ack(f.c, &b1) == RRC_ERR_IO);
+	CHECK(fake_close(&f) == 0);
+	CHECK(fake_open(&f, 5, 2, 5000, ended, 3) == 0);
+	CHECK(rrc_consumer_next(f.c, 3000, &b1) == RRC_OK && b1.count == 2);
+	CHECK(rrc_consumer_next(f.c, 3000, &b2) == RRC_ERR_ENDED);
+	CHECK(rrc_consumer_ack(f.c, &b1) == RRC_ERR_ENDED);
+	CHECK(fake_close(&f) == 0);
+	return 0;
+}
+
 /* One ctest per entry: rr_add_case_tests reads the names, one entry on a line. */
 /* clang-format off */
 static const rrt_case_t cases[] = {
@@ -1199,6 +1423,8 @@ static const rrt_case_t cases[] = {
     RRT_CASE(deliver),
     RRT_CASE(big_message),
     RRT_CASE(topic_drop),
+    RRT_CASE(ack),
+    RRT_CASE(window),
     RRT_CASE(threads),
     RRT_CASE(fake_batches),
     RRT_CASE(fake_bad_frames),
@@ -1206,6 +1432,7 @@ static const rrt_case_t cases[] = {
     RRT_CASE(fake_open),
     RRT_CASE(fake_timing),
     RRT_CASE(fake_waits),
+    RRT_CASE(fake_ack),
 };
 /* clang-format on */
 

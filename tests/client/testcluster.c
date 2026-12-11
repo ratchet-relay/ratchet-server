@@ -33,6 +33,7 @@ static atomic_bool stopping;
 static atomic_bool node_stopping[ALL_NODES];
 static rrt_ca_t pki_ca;
 static bool pki_ready;
+static uint32_t window_messages;
 
 static void rm_tree(const char *path);
 
@@ -153,6 +154,15 @@ static void make_config(int i)
 	snprintf(g->datadir, sizeof(g->datadir), "%s/n%d", root, i + 1);
 
 	g->server_role = RR_ROLE_CLUSTERED;
+
+	if (window_messages != 0) {
+		g->window_messages = window_messages;
+	}
+}
+
+void tc_set_window(uint32_t messages)
+{
+	window_messages = messages;
 }
 
 /* A founded node is destroyed and created again after the grace time, as rrd does. */
