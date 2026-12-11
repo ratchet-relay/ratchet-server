@@ -3,7 +3,9 @@
 #include <stdio.h>
 
 #include "ratchet/core/log.h"
+#include "ratchet/platform/dir.h"
 #include "ratchet/storage/extblob.h"
+#include "ratchet/storage/metafile.h"
 #include "server_snapshot_internal.h"
 #include "server_state_internal.h"
 
@@ -14,6 +16,30 @@ static rr_status_t drop_blobs(void *ctx, const rr_topic_def_t *def, rr_segment_t
 	RR_UNUSED(segments);
 
 	return rr_extblob_remove_topic(srv->cluster.files_dir, def->topic_id);
+}
+
+/*
+ * The member list of a copy whose install was cut short, to save again after the wipe. The join
+ * floor marks it as a copy with no state: the node gives no vote until it has the log again.
+ */
+static rr_status_t keep_members(const rr_server_group_t *g, rr_meta_t *out)
+{
+	rr_meta_t m;
+	rr_status_t st = rr_meta_load(g->dir, g->id, &m);
+
+	if (st == RR_ERR_NOT_FOUND || st == RR_ERR_CORRUPT) {
+		rr_meta_free(&m);
+		return RR_OK;
+	}
+
+	for (size_t i = 0; st == RR_OK && i < m.member_count; i++) {
+		out->members[i] = m.members[i];
+	}
+
+	out->member_count = st == RR_OK ? m.member_count : 0;
+	out->join_floor = UINT64_MAX;
+	rr_meta_free(&m);
+	return st;
 }
 
 rr_status_t rr_server_cluster_open(struct rr_server *srv)
@@ -32,21 +58,42 @@ rr_status_t rr_server_cluster_open(struct rr_server *srv)
 	rr_snapshot_install_cfg_t icfg;
 	char staging[1024];
 	bool wiped = false;
+	rr_meta_t kept;
 	rr_status_t st = rr_srvsnap_install_cfg(g, &icfg, staging, sizeof(staging));
+
+	rr_meta_init(&kept, g->id);
 
 	/* The mark goes first: a crash after the wipe must not leave a mark with no saved state. */
 	if (st == RR_OK && rr_snapshot_install_pending(&icfg)) {
-		st = rr_srvheld_remove(srv, g->id);
-		g->held_mark = false;
+		st = keep_members(g, &kept);
+
+		if (st == RR_OK) {
+			st = rr_srvheld_remove(srv, g->id);
+			g->held_mark = false;
+		}
 	}
 
 	if (st == RR_OK) {
 		st = rr_snapshot_install_recover(&icfg, &wiped);
 	}
 
+	if (st == RR_OK && wiped && kept.member_count > 0) {
+		st = rr_meta_save(g->dir, &kept);
+	}
+
+	rr_meta_free(&kept);
+
 	if (st != RR_OK) {
 		RR_LOG_ERROR("cannot clean up a cut-short snapshot install of the cluster group, status %d "
 		             "(txlog_dir = %s)",
+		             (int) st, srv->cfg.global.txlog_dir);
+		return st;
+	}
+
+	st = rr_dir_create(srv->cfg.global.txlog_dir);
+
+	if (st != RR_OK) {
+		RR_LOG_ERROR("cannot create the transaction log folder, status %d (txlog_dir = %s)",
 		             (int) st, srv->cfg.global.txlog_dir);
 		return st;
 	}

@@ -17,6 +17,8 @@ groups stay open while it runs.
 Who is affected: an operator who removes a node from the cluster and keeps the machine.
 
 What to do: stop the removed node and delete its `txlog_dir`, `data_dir` and `datadir` folders.
+Do this before `rr_cluster add-node` brings the machine back: a node that kept its disk is not
+taken back as it is.
 
 Fix planned: yes. The two-step node drop of V5-5 first takes the node out of every group row,
 so each copy is deleted while the node still applies the cluster log, and only then removes it
@@ -52,7 +54,10 @@ installs a snapshot is not affected: that copy held nothing, and the node takes 
 
 What to do: run `rr_cluster drop-node` for the node, stop it, delete its `txlog_dir`, `data_dir`
 and `datadir` folders, start it and run `rr_cluster add-node`. This repairs every group of the
-node at once: there is no repair of one group yet.
+node at once: there is no repair of one group yet. A standalone node has no other copy: restore
+`<txlog_dir>/<group id>` and `<data_dir>/<group id>` from a backup. To accept the loss, stop it,
+delete the file `<txlog_dir>/<group id>.held` and start it: the group starts empty, with the node
+as its only voter.
 
 Fix planned: yes. The per-group member commands of V5-5 repair one group, and a copy id lets the
 cluster repair a lost copy on its own.
@@ -64,10 +69,9 @@ What happens: a node that held a copy of the cluster group and starts without it
 (`<txlog_dir>/0`), while the held mark `<txlog_dir>/0.held` is still there, stays up and holds the
 cluster group out: it gives no vote and takes no log and no snapshot of it. It logs an ERROR every
 5 seconds. Without the cluster group the node has no topic table, no ACL rules and no member
-list. It opens only its default group, and with no member list it links to no other node and
-refuses their links: that copy gets no message of the group and gives no vote. The other nodes
-still count it as a voter of the cluster group and of the default group, so each has one voter
-less until the repair. They keep dialing the node, and it logs a WARN for each link it refuses.
+list. It opens no data group, and with no member list it links to no other node and refuses
+their links. The other nodes still count it as a voter of the cluster group and of each data
+group that lists it, so each has one voter less until the repair. They keep dialing the node, and it logs a WARN for each link it refuses.
 
 Who is affected: an operator whose node lost `<txlog_dir>/0`.
 
@@ -95,28 +99,4 @@ a whole is not affected: the node then has no cluster state and must be added ag
 What to do: repair the node as in the entry above.
 
 Fix planned: yes. A copy id in the group's member rows, planned with V5-5.
-
-
-## A lost default group takes no part until the node is repaired
-
-What happens: a node that held a copy of the default group and starts without its saved state
-(`<txlog_dir>/1`), while the held mark `<txlog_dir>/1.held` is still there, stays up and holds the
-group out: it runs an empty copy that takes nothing from the other nodes, gives no vote and takes
-no snapshot. It logs the same ERROR every 5 seconds as for any other group. Its other groups and
-its vote in the cluster group go on. The other nodes still count it as a voter of the default
-group, so that group has one voter less until the repair.
-
-Who is affected: an operator whose node lost `<txlog_dir>/1`.
-
-What to do, clustered: repair the node as in "A node that lost its copy of a group is repaired by
-hand". What to do, standalone: there is no other copy. Restore `<txlog_dir>/1` and `<data_dir>/1`
-from a backup. To start the default group empty and accept the loss, stop the node, delete the
-file `<txlog_dir>/1.held` and start it. For another group of a standalone node there is no way to
-accept the loss yet: without its mark the group opens with no voter and never gets a leader.
-
-A node that lost `<txlog_dir>/1` together with the mark is not held out: see "A copy lost
-together with its held mark is not noticed". It is not forming and takes no founding.
-
-Fix planned: yes. The default group becomes a group like every other, which removes the empty
-copy.
 

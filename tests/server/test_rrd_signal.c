@@ -236,6 +236,9 @@ static int run_and_stop(int sig, const char *name)
 
 	CHECK(pid > 0);
 	CHECK(wait_log("rrd) ready", 20000) == 0);
+
+	/* The default group opens after ready, once the founding list is applied. */
+	CHECK(wait_log("group default is led by node", 20000) == 0);
 	CHECK(pidfile_is(pid));
 	CHECK(kill(pid, sig) == 0);
 	CHECK(wait_exit(pid, 30000) == 0);

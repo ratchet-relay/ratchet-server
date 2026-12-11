@@ -134,7 +134,7 @@ typedef struct rr_server_group {
 	bool unlist_warned;       /* kept while unlisted, with a WARN. Raft thread */
 	bool tail_votes;          /* the log above tail_from makes this node a voter. Raft thread */
 	bool held_mark;           /* the held mark of this copy is on disk. Raft thread */
-	bool held_out;            /* this node lost the copy: the group takes no part. Set at start */
+	bool held_out;            /* cluster group only: this node lost the copy. Set at start */
 	uint64_t tail_from;       /* the applied index + 1 when the log scan started, 0 for none */
 	uint64_t tail_next;       /* the next log index to scan */
 
@@ -386,6 +386,14 @@ rr_status_t rr_server_group_sweep(struct rr_server *srv);
 
 /* True when this node has the log folder of the group and no delete marker for it. */
 bool rr_server_group_has_copy(const struct rr_server *srv, uint32_t id);
+
+/*
+ * The lowest id of a data group copy that this node holds or lost (any: a saved member list in its
+ * log folder, or its held mark) and of one with a saved member list (listed). 0 for none. Before
+ * the server runs.
+ */
+rr_status_t rr_server_group_first_copy(const struct rr_server *srv, uint32_t *any,
+                                       uint32_t *listed);
 
 #define RR_SERVER_HELD_SUFFIX ".held"
 

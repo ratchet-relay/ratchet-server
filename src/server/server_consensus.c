@@ -144,28 +144,30 @@ static void only_self(const struct rr_server *srv, rr_consensus_member_t *out, s
 	*count = 1;
 }
 
-/* A member list was saved and the cluster log was written to: a founding or a join went through. */
-static bool cluster_member(const struct rr_server *srv)
-{
-	const rr_server_group_t *cl = &srv->cluster;
-
-	return srv->cfg.global.server_role != RR_ROLE_STANDALONE && cl->replay.meta.member_count > 0 &&
-	       (cl->replay.meta.applied_index > 0 || rr_txlog_last_term(cl->log) > 0);
-}
-
 /*
- * No list of the default group and no cluster log: a new node, or one whose founding was cut. def
- * is the default group, which is not in srv->groups yet while it opens.
+ * No cluster member list, no mark of a lost cluster copy and no data group copy: a new node, or one
+ * whose founding was cut before its list was saved.
  */
-static bool node_is_new(const struct rr_server *srv, const rr_server_group_t *def)
+static rr_status_t node_is_new(const struct rr_server *srv, bool *is_new)
 {
-	return def != NULL && def->replay.meta.member_count == 0 && !def->held_out &&
-	       !cluster_member(srv);
+	uint32_t any = 0;
+	uint32_t listed = 0;
+
+	*is_new = false;
+
+	if (srv->cluster.replay.meta.member_count > 0 || srv->cluster.held_out) {
+		return RR_OK;
+	}
+
+	rr_status_t st = rr_server_group_first_copy(srv, &any, &listed);
+
+	*is_new = st == RR_OK && any == 0;
+	return st;
 }
 
 /*
- * The data group as this node starts. A saved member list is used when there is one. On a new
- * node the default group has this node alone, with a vote only when the node is standalone.
+ * The data group as this node starts. A saved member list is used when there is one. Without one,
+ * a standalone node is the only voter and a clustered node joins without a vote.
  */
 static rr_status_t build_members(rr_server_group_t *grp, rr_consensus_member_t *out, size_t *count)
 {
@@ -180,12 +182,9 @@ static rr_status_t build_members(rr_server_group_t *grp, rr_consensus_member_t *
 
 	only_self(srv, out, count);
 
-	if (grp->held_out) {
-		return RR_OK;
-	}
-
-	if (grp->id == RR_GROUP_DEFAULT_ID && node_is_new(srv, grp)) {
-		out[0].voting = g->server_role == RR_ROLE_STANDALONE ? 1 : 0;
+	/* A standalone node has no other copy to join. A lost copy with its mark is not opened. */
+	if (g->server_role == RR_ROLE_STANDALONE) {
+		out[0].voting = 1;
 		return RR_OK;
 	}
 
@@ -362,7 +361,9 @@ static rr_status_t first_cluster_members(struct rr_server *srv, rr_consensus_mem
                                          size_t *count)
 {
 	const rr_global_config_t *g = &srv->cfg.global;
-	const rr_server_group_t *def = rr_server_group_find_data_const(srv, RR_GROUP_DEFAULT_ID);
+	char dir[RR_PATH_MAX + 16];
+	uint32_t any = 0;
+	uint32_t first = 0;
 
 	only_self(srv, out, count);
 
@@ -375,12 +376,26 @@ static rr_status_t first_cluster_members(struct rr_server *srv, rr_consensus_mem
 		return RR_OK;
 	}
 
-	if (def != NULL && def->replay.meta.member_count > 0) {
-		rr_status_t st = members_from_meta(srv, &def->replay.meta, out, count);
+	/* A node that holds a data group copy seeds from the members that copy saved. */
+	rr_status_t st = rr_server_group_first_copy(srv, &any, &first);
 
-		if (st != RR_OK) {
-			return st;
+	if (st == RR_OK && first != 0 &&
+	    snprintf(dir, sizeof(dir), "%s/%u", g->txlog_dir, (unsigned) first) < (int) sizeof(dir)) {
+		rr_meta_t m;
+
+		st = rr_meta_load(dir, first, &m);
+
+		if (st == RR_OK && m.member_count > 0) {
+			st = members_from_meta(srv, &m, out, count);
+		} else if (st == RR_ERR_NOT_FOUND) {
+			st = RR_OK;
 		}
+
+		rr_meta_free(&m);
+	}
+
+	if (st != RR_OK) {
+		return st;
 	}
 
 	/* A member with no cluster state may have lost a log that it had acknowledged. */
@@ -401,8 +416,13 @@ static rr_status_t start_cluster_group(struct rr_server *srv)
 	const rr_global_config_t *g = &srv->cfg.global;
 	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
 	bool saved = srv->cluster.replay.meta.member_count > 0;
-	bool is_new = node_is_new(srv, rr_server_group_find_data_const(srv, RR_GROUP_DEFAULT_ID));
+	bool is_new = false;
 	size_t n = 0;
+	rr_status_t st = node_is_new(srv, &is_new);
+
+	if (st != RR_OK) {
+		return st;
+	}
 
 	if (is_new && g->server_role == RR_ROLE_STANDALONE) {
 		RR_LOG_INFO("starting a new standalone node as the only voter (server_role = %s)",
@@ -421,8 +441,15 @@ static rr_status_t start_cluster_group(struct rr_server *srv)
 		return start_group(&srv->cluster, members, n);
 	}
 
-	rr_status_t st = saved ? members_from_meta(srv, &srv->cluster.replay.meta, members, &n)
-	                       : first_cluster_members(srv, members, &n);
+	st = saved ? members_from_meta(srv, &srv->cluster.replay.meta, members, &n)
+	           : first_cluster_members(srv, members, &n);
+
+	/* A saved list with no join floor yet is a copy with no state: it may have lost entries. */
+	for (size_t i = 0; saved && srv->cluster.replay.meta.join_floor == UINT64_MAX && i < n; i++) {
+		if (members[i].id == (int32_t) g->node_id) {
+			members[i].voting = 0;
+		}
+	}
 
 	if (st == RR_OK && !saved) {
 		st = seed_applied_members(srv, members, n);

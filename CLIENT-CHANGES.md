@@ -46,6 +46,27 @@ Newest first.
 - A close after a failure is immediate, as before.
 - Impact: none for callers. A close can take up to one second when the server does not answer.
 
+### 2026-12-11 · (this commit) · Server behavior: a lost default group is a group not open
+
+- The case: a node lost its copy of the default group: it starts without the group's saved state
+  and keeps the held mark. The other data groups already behaved this way.
+- Before: the node ran an empty copy of the default group with no leader. A request for the
+  default group asked of it got `NO_LEADER`. `GROUP_INFO` for `default` asked of it had
+  `HOSTED` set and one member row, the node itself, without a vote.
+- Now the node does not open the group, as for any other data group that it lost. A request for
+  it gets a `REDIRECT` to the reported leader or another member, else `BUSY`: see the entry
+  "a redirect skips a node with the group not open". `GROUP_INFO` for `default` asked of it has
+  no `HOSTED`, has `DEGRADED` when the node is a voter of the group, and has no member rows. The
+  other members show the node's row with `GROUP_NOT_OPEN`.
+- Before the cluster's founding list is applied, a request for the default group gets
+  `NO_LEADER` on every node, as before.
+- At the first start of a new standalone node, the default group opens a moment after `rrd` logs
+  that it is ready, once the node has founded itself. A request for the default group in that
+  moment gets `NO_LEADER`. Before, the node already led the group when it was ready. A restart
+  is as before: the group is open when the node is ready.
+- Impact: none. A client that follows `REDIRECT` and retries on `BUSY` and `NO_LEADER` needs no
+  change.
+
 ### 2026-12-11 · (this commit) · C API: `rrc_consumer_ack`, `rrc_consumer_ack_to`
 
 - New functions: `rrc_consumer_ack` acknowledges every message up to the last one of a batch,

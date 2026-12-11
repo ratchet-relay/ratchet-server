@@ -125,6 +125,18 @@ static int meta_exists(void)
 }
 
 /* Start, stop and start again, with and without encryption. */
+/* Tick a node until it leads the default group: it opens once the founding list is applied. */
+static int default_ready(rr_server_t *srv)
+{
+	for (int t = 0; t < 5000 && !rr_server_is_leader(srv, RR_GROUP_DEFAULT_ID); t++) {
+		CHECK(rr_server_tick(srv) == RR_OK);
+		rr_clock_sleep_ms(1);
+	}
+
+	CHECK(rr_server_is_leader(srv, RR_GROUP_DEFAULT_ID));
+	return 0;
+}
+
 static int test_start_twice(bool encrypted)
 {
 	static rr_config_t cfg;
@@ -139,7 +151,7 @@ static int test_start_twice(bool encrypted)
 	}
 
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK && srv != NULL);
-	CHECK(meta_exists());
+	CHECK(default_ready(srv) == 0 && meta_exists());
 	rr_server_destroy(srv);
 
 	srv = NULL;
@@ -163,7 +175,7 @@ static int test_refuse_to_start(void)
 	/* A standalone node with no saved list founds itself as the only voter. */
 	make_config(&cfg, false);
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK && srv != NULL);
-	CHECK(rr_server_is_leader(srv, RR_GROUP_DEFAULT_ID));
+	CHECK(default_ready(srv) == 0);
 	rr_server_destroy(srv);
 	srv = NULL;
 	clean();
@@ -171,7 +183,7 @@ static int test_refuse_to_start(void)
 
 	/* A damaged metadata file stops the start. */
 	make_config(&cfg, false);
-	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK && default_ready(srv) == 0);
 	rr_server_destroy(srv);
 
 	/* A restart uses the saved member list. */
@@ -319,7 +331,7 @@ static int test_commit_and_restart(void)
 	CHECK(rr_dir_create(ROOT) == RR_OK);
 	make_config(&cfg, false);
 
-	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK && default_ready(srv) == 0);
 	CHECK(rr_server_is_leader(srv, RR_GROUP_DEFAULT_ID) &&
 	      rr_server_term(srv, RR_GROUP_DEFAULT_ID) == 1 &&
 	      rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID) == 1);
@@ -376,7 +388,7 @@ static int refuses(uint32_t group, uint8_t kind, const uint8_t *payload, size_t 
 	clean();
 	CHECK(rr_dir_create(ROOT) == RR_OK);
 	make_config(&cfg, false);
-	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK && default_ready(srv) == 0);
 	CHECK(rr_server_test_propose(srv, group, kind, payload, len, &index) == RR_OK);
 
 	for (int t = 0; t < 5000 && st == RR_OK && applied < index; t++) {
@@ -862,7 +874,7 @@ static int test_topics(bool encrypted)
 		CHECK(rr_crypto_create_kek(KEK) == RR_OK);
 	}
 
-	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK && default_ready(srv) == 0);
 	CHECK(copy_file(META, ROOT "/meta.old") == 1);
 	CHECK(topic_rules(srv, encrypted) == 0);
 	CHECK(commit_to_topic(srv, 1, 1, 1) == 0);
@@ -937,7 +949,7 @@ static int test_topic_settings_frozen(void)
 	CHECK(rr_dir_create(ROOT) == RR_OK);
 	make_config(&cfg, false);
 	cfg.topic_defaults.partitions = 2;
-	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK && default_ready(srv) == 0);
 	CHECK(copy_file(META, ROOT "/meta.old") == 1);
 	CHECK(create_topic(srv, "orders", 0, &id) == 0 && id == 1);
 	CHECK(commit_to_topic(srv, 1, 1, 1) == 0);
@@ -1111,6 +1123,7 @@ static int tick_checkpoint(rr_server_t *srv, uint64_t ms)
 		CHECK(rr_clock_monotonic_us(&now) == RR_OK && now - start < rrt_ms(5000) * 1000u);
 	}
 
+	CHECK(rr_server_is_leader(srv, RR_GROUP_DEFAULT_ID));
 	return 0;
 }
 
@@ -1142,7 +1155,7 @@ static int test_compaction(uint64_t retain, int expect_delete)
 	cfg.global.txlog_file_bytes = 4096;
 	cfg.global.checkpoint_interval_ms = 50;
 	cfg.global.txlog_retain_bytes = retain;
-	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK && default_ready(srv) == 0);
 
 	for (int round = 0; round < 6; round++) {
 		CHECK(commit_n(srv, 1 + (uint64_t) round * 50, 50, &index) == 0);
@@ -1880,8 +1893,9 @@ static int standalone_group(rr_server_t *srv, uint32_t id, bool out)
 #endif
 
 /*
- * A standalone node that lost the folders of a group and kept the held mark stays up and holds the
- * group out, and its other group runs. With the mark removed it starts the group empty.
+ * A standalone node that lost the folders of a group and kept the held mark stays up and does not
+ * open the group, and its other group runs. With the mark removed it starts the group empty, as
+ * its only voter. The cluster group is held out instead.
  */
 static int test_standalone_lost_group(void)
 {
@@ -1913,18 +1927,18 @@ static int test_standalone_lost_group(void)
 	CHECK(rr_path_kind(TXLOG "/1.held", &kind) == RR_OK);
 	CHECK(rr_path_kind(TXLOG "/2.held", &kind) == RR_OK);
 
-	/* The default group is lost: held out, and group 2 runs. */
+	/* The default group is lost: not opened, and group 2 runs. */
 	rm_dir(TXLOG "/1");
 	rm_dir(TOPICS "/1");
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
 	CHECK(tick_for(srv, 100) == 0);
-	CHECK(standalone_group(srv, 1, true) == 0 && standalone_runs(srv, 2) == 0);
+	CHECK(rr_server_test_group(srv, 1, &tg) == RR_ERR_NOT_FOUND && standalone_runs(srv, 2) == 0);
 	rr_server_destroy(srv);
 
 	/* Still lost after a clean stop. The admin accepts the loss: the group starts empty. */
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
 	CHECK(tick_for(srv, 100) == 0);
-	CHECK(standalone_group(srv, 1, true) == 0);
+	CHECK(rr_server_test_group(srv, 1, &tg) == RR_ERR_NOT_FOUND);
 	rr_server_destroy(srv);
 	CHECK(rr_file_unlink(TXLOG "/1.held") == RR_OK);
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
@@ -1939,6 +1953,11 @@ static int test_standalone_lost_group(void)
 	CHECK(tick_for(srv, 100) == 0);
 	CHECK(rr_server_test_group(srv, 2, &tg) == RR_ERR_NOT_FOUND);
 	CHECK(standalone_group(srv, 1, false) == 0);
+	rr_server_destroy(srv);
+	CHECK(rr_file_unlink(TXLOG "/2.held") == RR_OK);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(standalone_group(srv, 2, false) == 0 && standalone_group(srv, 1, false) == 0);
 	rr_server_destroy(srv);
 
 	/* The cluster group is lost: held out, and the node stays up. */
@@ -3540,7 +3559,7 @@ static int test_snapshot_swap(bool encrypted)
 		CHECK(rr_crypto_create_kek(KEK) == RR_OK && rr_crypto_load_kek(KEK, kek) == RR_OK);
 	}
 
-	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK && default_ready(srv) == 0);
 	CHECK(rr_snapshot_recv_open(RECV, 1, encrypted ? kek : NULL, &r) == RR_OK);
 	feed_all(r, stream, len, 4096, &st);
 	CHECK(st == RR_OK && rr_snapshot_recv_done(r));
@@ -3582,7 +3601,7 @@ static int test_snapshot_swap(bool encrypted)
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
 	CHECK(rr_path_kind(GROUP_DIR "/installing", &kind) == RR_ERR_NOT_FOUND);
 	CHECK(rr_path_kind(SNAP_DIR, &kind) == RR_ERR_NOT_FOUND);
-	CHECK(rr_server_checkpoint_index(srv, RR_GROUP_DEFAULT_ID) == 0);
+	CHECK(rr_server_checkpoint_index(srv, RR_GROUP_DEFAULT_ID) == 0 && default_ready(srv) == 0);
 	rr_server_destroy(srv);
 
 	return 0;
