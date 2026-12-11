@@ -37,7 +37,7 @@ static int alarm_in(uint32_t ms)
 	memset(&it, 0, sizeof(it));
 	sa.sa_handler = on_alarm;
 	sigemptyset(&sa.sa_mask);
-	it.it_value.tv_usec = (suseconds_t) (ms * 1000u);
+	it.it_value.tv_usec = (suseconds_t) ms * 1000;
 	alarms = 0;
 	return sigaction(SIGALRM, &sa, NULL) == 0 && setitimer(ITIMER_REAL, &it, NULL) == 0 ? 0 : 1;
 }
