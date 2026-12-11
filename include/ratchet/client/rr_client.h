@@ -14,6 +14,11 @@ extern "C" {
  * The Ratchet client library (librr_client). A connection is blocking and one thread uses it at a
  * time. The library does not ignore SIGPIPE: a program that writes to a closed connection must do
  * that itself. The API is unstable until the wire format is frozen.
+ *
+ * Threads: the library starts no thread and keeps no mutable state outside a connection or a
+ * consumer, apart from atomic counters of the memory it uses. Different connections and consumers
+ * may be used from different threads at the same time. One connection or consumer may move between
+ * threads, and the caller makes sure that only one call runs on it at a time.
  */
 
 #define RRC_VERSION_MAJOR 0
@@ -30,7 +35,8 @@ typedef enum rrc_status {
 	RRC_ERR_SERVER = -7,    /* the server refused: see rrc_last_server_error */
 	RRC_ERR_REDIRECTS = -8, /* more than max_redirects redirects or leader retries */
 	RRC_ERR_IDENTITY = -9,  /* the server certificate does not carry the expected server_id */
-	RRC_ERR_REJECTED = -10  /* a validate hook of an extension rejected a publish */
+	RRC_ERR_REJECTED = -10, /* a validate hook of an extension rejected a publish */
+	RRC_ERR_ENDED = -11     /* the subscription ended for good: see rrc_consumer_server_error */
 } rrc_status_t;
 
 /* The codes of an ERROR frame. A code that is not listed here is passed through as a number. */
@@ -744,6 +750,82 @@ void rrc_acl_free(rrc_acl_rule_t *rules);
  */
 rrc_status_t rrc_acl_change(rrc_conn_t *conn, uint64_t expected_version, const rrc_acl_row_t *rows,
                             size_t count, rrc_acl_changed_t *out);
+
+/*
+ * A consumer: one named subscription to a topic on a connection of its own. Messages come in
+ * batches, in topic sequence order. The server remembers per subscription name how far the
+ * messages were acknowledged, and a consumer that opens the name again starts after that point.
+ * Until a consumer can acknowledge, it reads at most the delivery window of the server
+ * ([consume] window_messages) and a later open starts at the same message again.
+ */
+typedef struct rrc_consumer rrc_consumer_t;
+
+#define RRC_SUB_NAME_MAX 127u
+#define RRC_BATCH_MESSAGES_MAX 4096u
+
+typedef struct rrc_consumer_options {
+	uint32_t batch_max_messages; /* 0: the server default; at most RRC_BATCH_MESSAGES_MAX */
+	uint32_t batch_max_bytes;    /* 0: the server default; the server cuts it to its maximum */
+} rrc_consumer_options_t;
+
+typedef struct rrc_message {
+	uint64_t sequence; /* the place of the message in the topic, from 1 */
+	uint64_t commit_time_us;
+	uint32_t payload_tag; /* 0 for no tag */
+	uint8_t message_id[RRC_ID_BYTES];
+	const uint8_t *key; /* NULL when key_len is 0 */
+	size_t key_len;
+	const uint8_t *value; /* NULL when value_len is 0 */
+	size_t value_len;
+	int redelivered; /* this node sent the message before: it may have been processed */
+	int txn_first;   /* the first message of its transaction */
+	int txn_last;    /* the last message of its transaction */
+} rrc_message_t;
+
+typedef struct rrc_batch {
+	const rrc_message_t *messages; /* count entries in sequence order, NULL when count is 0 */
+	size_t count;
+	uint64_t first_sequence; /* 0 when count is 0 */
+	uint64_t last_sequence;
+	uint32_t generation_; /* private */
+	uint32_t epoch_;      /* private */
+} rrc_batch_t;
+
+/*
+ * Connect and subscribe to a topic under a subscription name (1 to RRC_SUB_NAME_MAX bytes). Needs
+ * consume on the topic. The request follows a redirect to the node that serves the consumer, so
+ * opts->server_id is a prefix when more than one node can answer. copts may be NULL for the
+ * defaults. A second consumer of one name stands by and gets no messages until the first is gone.
+ * RRC_ERR_ARG: a NULL or empty name, a name that is too long, or batch_max_messages above
+ * RRC_BATCH_MESSAGES_MAX. RRC_ERR_SERVER: the server refused, and *server_error (may be NULL) is
+ * the RRC_SRV_* code, for example RRC_SRV_DENIED, RRC_SRV_UNKNOWN_TOPIC,
+ * RRC_SRV_CURSOR_BEHIND_RETENTION, RRC_SRV_BUSY (try again later). Release with rrc_consumer_close.
+ */
+rrc_status_t rrc_consumer_open(const rrc_options_t *opts, const char *topic, const char *name,
+                               const rrc_consumer_options_t *copts, rrc_consumer_t **out,
+                               int *server_error);
+
+/* Safe with NULL. The server keeps the subscription name and its place. */
+void rrc_consumer_close(rrc_consumer_t *consumer);
+
+/*
+ * Wait up to timeout_ms for the next batch. 0 does not wait. RRC_OK with batch->count 0 and
+ * batch->messages NULL when none came: the topic has no new message, another consumer of the name
+ * is the active one, or the delivery window is full. The messages, keys and values belong to the
+ * consumer and stay valid until the next call of rrc_consumer_next or rrc_consumer_close on it.
+ * RRC_ERR_ENDED: the server ended the subscription for good (RRC_SRV_TOPIC_DELETED,
+ * RRC_SRV_UNKNOWN_TOPIC, RRC_SRV_DENIED, RRC_SRV_CURSOR_BEHIND_RETENTION or RRC_SRV_BAD_REQUEST in
+ * rrc_consumer_server_error); every later call returns it too. Any other failure closes the
+ * connection of the consumer, and later calls return RRC_ERR_IO: close it and open a new one.
+ */
+rrc_status_t rrc_consumer_next(rrc_consumer_t *consumer, uint32_t timeout_ms, rrc_batch_t *batch);
+
+/* The code of the last RRC_ERR_SERVER or RRC_ERR_ENDED on this consumer, else RRC_SRV_NONE. */
+int rrc_consumer_server_error(const rrc_consumer_t *consumer);
+
+/* The node that serves the consumer: the one it followed a redirect to, if any. */
+const char *rrc_consumer_peer_host(const rrc_consumer_t *consumer);
+uint16_t rrc_consumer_peer_port(const rrc_consumer_t *consumer);
 
 #ifdef __cplusplus
 }

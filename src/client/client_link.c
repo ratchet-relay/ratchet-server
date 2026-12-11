@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
-#include <errno.h>
 #include <openssl/err.h>
 #include <openssl/x509v3.h>
 #include <stdbool.h>
@@ -10,17 +9,28 @@
 #include "ratchet/core/mem.h"
 #include "ratchet/net/client_frame.h"
 #include "ratchet/net/frame.h"
+#include "ratchet/platform/clock.h"
 
-/* Map the failure of an SSL call to a status. A read or write timeout leaves EAGAIN in errno. */
+/* A frame with a body up to this size is sent from the stack. */
+#define SMALL_BODY_BYTES 64u
+
+_Static_assert(RR_NET_CLIENT_BODY_MAX % RRCI_BUF_STEP_BYTES == 0, "the buffer grows in steps");
+
+/* The status of a failed SSL call. RRC_OK when a signal interrupted it: make the call again. */
 static rrc_status_t ssl_fail(const SSL *ssl, int ret, rrc_status_t other)
 {
-	int saved = errno;
+	rr_socket_fail_t why = rr_socket_fail_reason();
 	int err = SSL_get_error(ssl, ret);
 
 	ERR_clear_error();
 
+	if ((err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) &&
+	    why == RR_SOCKET_FAIL_INTERRUPTED) {
+		return RRC_OK;
+	}
+
 	if ((err == SSL_ERROR_SYSCALL || err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) &&
-	    (saved == EAGAIN || saved == EWOULDBLOCK)) {
+	    why == RR_SOCKET_FAIL_TIMEOUT) {
 		return RRC_ERR_TIMEOUT;
 	}
 
@@ -101,10 +111,41 @@ static rrc_status_t send_all(rrc_conn_t *c, const uint8_t *data, size_t len)
 		int ret = SSL_write_ex(c->ssl, data + sent, len - sent, &n);
 
 		if (ret != 1) {
-			return ssl_fail(c->ssl, ret, RRC_ERR_IO);
+			rrc_status_t rc = ssl_fail(c->ssl, ret, RRC_ERR_IO);
+
+			if (rc != RRC_OK) {
+				return rc;
+			}
+
+			continue;
 		}
 
 		sent += n;
+	}
+
+	return RRC_OK;
+}
+
+/* *got counts the bytes read, also when the read fails. */
+static rrc_status_t read_some(rrc_conn_t *c, uint8_t *buf, size_t len, size_t *got)
+{
+	*got = 0;
+
+	while (*got < len) {
+		size_t n = 0;
+		int ret = SSL_read_ex(c->ssl, buf + *got, len - *got, &n);
+
+		if (ret != 1) {
+			rrc_status_t rc = ssl_fail(c->ssl, ret, RRC_ERR_IO);
+
+			if (rc != RRC_OK) {
+				return rc;
+			}
+
+			continue;
+		}
+
+		*got += n;
 	}
 
 	return RRC_OK;
@@ -114,27 +155,19 @@ static rrc_status_t read_all(rrc_conn_t *c, uint8_t *buf, size_t len)
 {
 	size_t got = 0;
 
-	while (got < len) {
-		size_t n = 0;
-		int ret = SSL_read_ex(c->ssl, buf + got, len - got, &n);
-
-		if (ret != 1) {
-			return ssl_fail(c->ssl, ret, RRC_ERR_IO);
-		}
-
-		got += n;
-	}
-
-	return RRC_OK;
+	return read_some(c, buf, len, &got);
 }
 
 rrc_status_t rrci_link_send(rrc_conn_t *c, uint8_t type, const uint8_t *body, size_t len)
 {
+	uint8_t small[RR_NET_FRAME_HEADER_BYTES + SMALL_BODY_BYTES];
+
 	if (len > RR_NET_CLIENT_BODY_MAX) {
 		return RRC_ERR_ARG;
 	}
 
-	uint8_t *frame = rr_alloc(RR_MEM_CLIENT, RR_NET_FRAME_HEADER_BYTES + len);
+	uint8_t *frame =
+	    len <= SMALL_BODY_BYTES ? small : rr_alloc(RR_MEM_CLIENT, RR_NET_FRAME_HEADER_BYTES + len);
 
 	if (frame == NULL) {
 		return RRC_ERR_NOMEM;
@@ -143,7 +176,10 @@ rrc_status_t rrci_link_send(rrc_conn_t *c, uint8_t type, const uint8_t *body, si
 	size_t n = rr_net_client_frame_build(frame, type, body, len);
 	rrc_status_t rc = send_all(c, frame, n);
 
-	rr_free(frame);
+	if (frame != small) {
+		rr_free(frame);
+	}
+
 	return rc;
 }
 
@@ -187,6 +223,131 @@ rrc_status_t rrci_link_recv(rrc_conn_t *c, uint8_t *type, uint8_t *body, size_t 
 
 		if (fh.type == RR_NET_FRAME_PING) {
 			rc = answer_ping(c, body, fh.body_len);
+
+			if (rc != RRC_OK) {
+				return rc;
+			}
+
+			continue;
+		}
+
+		if (fh.type == RR_NET_FRAME_PONG) {
+			continue;
+		}
+
+		*type = fh.type;
+		*len = fh.body_len;
+		return RRC_OK;
+	}
+}
+
+void rrci_buf_free(rrci_buf_t *b)
+{
+	rr_free(b->data);
+	b->data = NULL;
+	b->cap = 0;
+}
+
+/* Make room for a body of len bytes. The old content is not kept. */
+static rrc_status_t buf_fit(rrci_buf_t *b, size_t len)
+{
+	if (len <= b->cap) {
+		return RRC_OK;
+	}
+
+	/* Whole steps: the largest body is a multiple of the step, so the buffer never passes it. */
+	size_t cap = (len + RRCI_BUF_STEP_BYTES - 1u) / RRCI_BUF_STEP_BYTES * RRCI_BUF_STEP_BYTES;
+	uint8_t *data = rr_alloc(RR_MEM_CLIENT, cap);
+
+	if (data == NULL) {
+		return RRC_ERR_NOMEM;
+	}
+
+	rr_free(b->data);
+	b->data = data;
+	b->cap = cap;
+	return RRC_OK;
+}
+
+/* Wait until a frame may have started. RRC_ERR_TIMEOUT when the wait ended with nothing to read. */
+static rrc_status_t wait_start(rrc_conn_t *c, uint64_t start_us, uint32_t wait_ms)
+{
+	uint64_t now = 0;
+
+	if (SSL_has_pending(c->ssl) == 1) {
+		return RRC_OK;
+	}
+
+	if (rr_clock_monotonic_us(&now) != RR_OK) {
+		return RRC_ERR_IO;
+	}
+
+	uint64_t spent_ms = (now - start_us) / 1000u;
+	rr_status_t st =
+	    rr_socket_wait_readable(&c->sock, spent_ms < wait_ms ? (uint32_t) (wait_ms - spent_ms) : 0);
+
+	if (st == RR_ERR_TIMEOUT) {
+		return RRC_ERR_TIMEOUT;
+	}
+
+	return st == RR_OK ? RRC_OK : RRC_ERR_IO;
+}
+
+rrc_status_t rrci_link_recv_wait(rrc_conn_t *c, uint32_t wait_ms, rrci_buf_t *buf, uint8_t *type,
+                                 size_t *len)
+{
+	uint64_t start = 0;
+
+	*type = RRCI_NO_FRAME;
+	*len = 0;
+
+	if (rr_clock_monotonic_us(&start) != RR_OK) {
+		return RRC_ERR_IO;
+	}
+
+	for (;;) {
+		uint8_t hdr[RR_NET_FRAME_HEADER_BYTES];
+		rr_net_frame_header_t fh;
+		size_t got = 0;
+		rrc_status_t rc = wait_start(c, start, wait_ms);
+
+		if (rc == RRC_ERR_TIMEOUT) {
+			return RRC_OK;
+		}
+
+		if (rc == RRC_OK) {
+			rc = read_some(c, hdr, sizeof(hdr), &got);
+		}
+
+		/* What woke the wait was no frame data (a TLS record of its own): wait again. */
+		if (rc == RRC_ERR_TIMEOUT && got == 0) {
+			continue;
+		}
+
+		if (rc != RRC_OK) {
+			return rc;
+		}
+
+		if (rr_net_frame_header_decode(hdr, &fh) != RR_OK) {
+			return RRC_ERR_PROTOCOL;
+		}
+
+		rc = buf_fit(buf, fh.body_len);
+
+		if (rc == RRC_OK) {
+			rc = read_all(c, buf->data, fh.body_len);
+		}
+
+		if (rc != RRC_OK) {
+			return rc;
+		}
+
+		if (rr_net_frame_check(hdr, buf->data, fh.body_len) != RR_OK) {
+			return RRC_ERR_PROTOCOL;
+		}
+
+		if (fh.type == RR_NET_FRAME_PING) {
+			rc = answer_ping(c, buf->data, fh.body_len);
 
 			if (rc != RRC_OK) {
 				return rc;
@@ -255,10 +416,18 @@ static rrc_status_t handshake(rrc_conn_t *c)
 		return RRC_ERR_TLS;
 	}
 
-	int ret = SSL_connect(c->ssl);
+	for (;;) {
+		int ret = SSL_connect(c->ssl);
 
-	if (ret != 1) {
-		return ssl_fail(c->ssl, ret, RRC_ERR_TLS);
+		if (ret == 1) {
+			break;
+		}
+
+		rrc_status_t rc = ssl_fail(c->ssl, ret, RRC_ERR_TLS);
+
+		if (rc != RRC_OK) {
+			return rc;
+		}
 	}
 
 	if (c->server_id != NULL) {

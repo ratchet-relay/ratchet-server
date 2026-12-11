@@ -27,6 +27,8 @@ const char *rrc_strerror(rrc_status_t status)
 			return "the server certificate has another identity than expected";
 		case RRC_ERR_REJECTED:
 			return "an extension rejected the message";
+		case RRC_ERR_ENDED:
+			return "the subscription ended for good";
 	}
 
 	return "unknown status";
