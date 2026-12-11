@@ -8,6 +8,7 @@
 
 #include "fakeserver.h"
 #include "ratchet/client/rr_client.h"
+#include "ratchet/client/rr_client_test.h"
 #include "ratchet/core/endian.h"
 #include "ratchet/core/log.h"
 #include "ratchet/core/macros.h"
@@ -286,6 +287,11 @@ static int start_cluster(void)
 	return rc;
 }
 
+#ifdef RR_TEST_HOOKS
+/* What librr_client held when the cases started: it has its own copy of the memory counters. */
+static uint64_t library_bytes;
+#endif
+
 static int stop_cluster(void)
 {
 	if (cluster_up) {
@@ -294,6 +300,17 @@ static int stop_cluster(void)
 	}
 
 	tc_set_window(0);
+
+#ifdef RR_TEST_HOOKS
+	uint64_t held = rrc_test_memory_in_use();
+
+	if (held != library_bytes) {
+		fprintf(stderr, "FAIL: librr_client holds %llu bytes, %llu before the cases\n",
+		        (unsigned long long) held, (unsigned long long) library_bytes);
+		library_bytes = held;
+		return 1;
+	}
+#endif
 
 	return 0;
 }
@@ -1464,6 +1481,10 @@ int main(int argc, char **argv)
 
 	rr_log_set_level(RR_LOG_ERROR);
 	rc = make_fake_pki();
+
+#ifdef RR_TEST_HOOKS
+	library_bytes = rrc_test_memory_in_use();
+#endif
 
 	if (rc == 0) {
 		rc = rrt_cases_run(cases, count, selected, stop_cluster);
