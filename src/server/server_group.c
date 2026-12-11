@@ -262,6 +262,8 @@ static void refuse_lost(struct rr_server *srv, uint32_t id)
 rr_status_t rr_server_group_open_all(struct rr_server *srv)
 {
 	const rr_apply_t *cl = srv->cluster.replay.apply;
+	rr_status_t failed = RR_OK;
+	uint64_t now = 0;
 
 	if (srv->cluster.held_out) {
 		refuse_lost(srv, srv->cluster.id);
@@ -298,14 +300,20 @@ rr_status_t rr_server_group_open_all(struct rr_server *srv)
 			continue;
 		}
 
+		/* A group that does not open stays closed, so it holds back no other group. */
 		rr_status_t st = open_group(srv, id);
 
-		if (st != RR_OK) {
-			return st;
+		if (st == RR_ERR_CORRUPT || (st != RR_OK && failed == RR_OK)) {
+			failed = st;
 		}
 	}
 
-	return RR_OK;
+	if (failed != RR_OK && failed != RR_ERR_CORRUPT) {
+		srv->group_retry_us = rr_srvclock_us(&now) == RR_OK ? now + OPEN_RETRY_US : 0;
+		return RR_OK;
+	}
+
+	return failed;
 }
 
 rr_status_t rr_server_group_tick(struct rr_server *srv)

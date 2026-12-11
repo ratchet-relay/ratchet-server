@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -1950,6 +1951,102 @@ static int test_standalone_lost_group(void)
 	return 0;
 }
 
+#ifdef RR_TEST_HOOKS
+static int g_open_failed;
+
+static void open_failed_sink(void *ctx, rr_log_level_t level, const char *line, size_t len)
+{
+	char buf[RR_LOG_LINE_MAX + 1];
+
+	RR_UNUSED(ctx);
+	memcpy(buf, line, len);
+	buf[len] = '\0';
+	g_open_failed += level == RR_LOG_ERROR && strstr(buf, "cannot open a group") != NULL;
+}
+#endif
+
+/*
+ * A group that fails to open stays closed: the node starts, the group after it opens, and it is
+ * tried again after the retry wait, not at every tick.
+ */
+static int test_group_open_fails(void)
+{
+#ifdef RR_TEST_HOOKS
+	static rr_server_test_group_t tg;
+	static rr_config_t cfg;
+	rr_server_t *srv = NULL;
+	rr_server_topic_spec_t bills = {.name = "bills", .group = "billing", .create_group = true};
+	rr_server_topic_spec_t audit = {.name = "audit", .group = "audit", .create_group = true};
+	rr_path_kind_t kind;
+	rr_file_t f;
+	uint32_t id = 0;
+	uint64_t index = 0;
+
+	/* A failed earlier run can leave the folder unreadable, and then clean cannot remove it. */
+	if (rr_path_kind(TXLOG "/2", &kind) == RR_OK) {
+		CHECK(chmod(TXLOG "/2", 0755) == 0);
+	}
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(&cfg, false);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(rr_server_topic_create(srv, &bills, &id, &index) == RR_OK);
+	CHECK(run_topic(srv, index, id) == 0);
+	CHECK(rr_server_topic_create(srv, &audit, &id, &index) == RR_OK);
+	CHECK(run_topic(srv, index, id) == 0);
+	CHECK(standalone_runs(srv, 2) == 0 && standalone_runs(srv, 3) == 0);
+	rr_server_destroy(srv);
+
+	/* Run as root, the folder stays readable and the case proves nothing: it fails instead. */
+	CHECK(chmod(TXLOG "/2", 0) == 0);
+	CHECK(rr_file_open(TXLOG "/2/meta.mta", RR_FILE_READ, &f) != RR_OK);
+
+	g_open_failed = 0;
+	rr_log_set_sink(open_failed_sink, NULL);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(rr_server_test_group(srv, 2, &tg) == RR_ERR_NOT_FOUND);
+	CHECK(standalone_runs(srv, 3) == 0 && g_open_failed == 1);
+
+	/* The folder is readable again: the group opens at the next try, after the wait. */
+	rr_server_test_clock_hold(true);
+	CHECK(chmod(TXLOG "/2", 0755) == 0);
+	CHECK(tick_for(srv, 50) == 0);
+	CHECK(rr_server_test_group(srv, 2, &tg) == RR_ERR_NOT_FOUND);
+	rr_server_test_clock_advance(5000001u);
+	CHECK(tick_for(srv, 50) == 0);
+	rr_server_test_clock_hold(false);
+
+	/* Opened, it still needs an election: a slow build takes longer than a fixed window. */
+	uint64_t start = 0;
+	uint64_t now = 0;
+
+	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
+
+	while (rr_server_test_group(srv, 2, &tg) != RR_OK || !tg.leader) {
+		CHECK(tick_for(srv, 10) == 0);
+		CHECK(rr_clock_monotonic_us(&now) == RR_OK && now - start < rrt_ms(20000) * 1000u);
+	}
+
+	rr_log_set_sink(NULL, NULL);
+	CHECK(standalone_runs(srv, 2) == 0 && standalone_runs(srv, 3) == 0 && g_open_failed == 1);
+	rr_server_destroy(srv);
+
+	/* A damaged copy after a group that cannot open still stops the node. */
+	static const uint8_t junk[64];
+
+	CHECK(rr_file_open(TXLOG "/3/meta.mta", RR_FILE_WRITE, &f) == RR_OK);
+	CHECK(rr_file_pwrite(&f, junk, sizeof(junk), 0) == RR_OK);
+	rr_file_close(&f);
+	CHECK(chmod(TXLOG "/2", 0) == 0);
+	CHECK(rr_server_create(&cfg, &srv) == RR_ERR_CORRUPT);
+	CHECK(chmod(TXLOG "/2", 0755) == 0);
+#endif
+	return 0;
+}
+
 /* A replicated file: the leader proposes, the entry applies, a stale version is refused. */
 static int test_ext_file(void)
 {
@@ -3628,7 +3725,8 @@ int main(void)
 	    test_reload_extensions() != 0 || test_reload_ext_settings() != 0 || test_topic_ext() != 0 ||
 	    test_ext_restore() != 0 || test_ext_missing() != 0 || test_standalone_new_group() != 0 ||
 	    test_unknown_group() != 0 || test_standalone_lost_group() != 0 ||
-	    test_group_delete() != 0 || test_ext_file() != 0 || test_run_and_stop() != 0) {
+	    test_group_open_fails() != 0 || test_group_delete() != 0 || test_ext_file() != 0 ||
+	    test_run_and_stop() != 0) {
 		clean();
 		return 1;
 	}
