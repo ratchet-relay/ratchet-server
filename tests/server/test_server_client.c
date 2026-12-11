@@ -7421,6 +7421,73 @@ static int test_health(void)
 	return 0;
 }
 
+#ifdef RR_TEST_HOOKS
+/* Ask the health until it is that state with those reasons. */
+static int wait_health(rrt_client_t *c, uint32_t rid, uint8_t state, uint32_t reasons)
+{
+	reply_t r;
+
+	for (int t = 0; t < 600; t++) {
+		CHECK(health_for(c, rid, &r) == 0);
+
+		if (is_health(&r, rid, state, reasons)) {
+			return 0;
+		}
+
+		sleep_ms(50);
+	}
+
+	return 1;
+}
+
+/* A node with no peer reports degraded while a data group that lists it is closed on it. */
+static int test_health_group_closed(void)
+{
+	static rr_net_group_info_t g;
+	rrt_client_t admin;
+	reply_t r;
+	rr_net_topic_create_t m = {.request_id = 5, .partition_count = 1, .new_group = true};
+	uint8_t body[RR_NET_TOPIC_CREATE_MAX_BYTES];
+	size_t len = 0;
+
+	clean_nodes();
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	snprintf(m.name, sizeof(m.name), "bills");
+	snprintf(m.group, sizeof(m.group), "billing");
+	m.encryption = RR_NET_ENC_OFF;
+	CHECK(rr_net_topic_create_encode(&m, body, &len) == RR_OK);
+	r.type = 0;
+
+	for (int t = 0; t < 600 && r.type != RR_NET_FRAME_TOPIC_CREATE_OK; t++) {
+		CHECK(rrt_client_send_frame(&admin, RR_NET_FRAME_TOPIC_CREATE, body, len) == 0);
+		CHECK(recv_reply(&admin, &r) == 0);
+		CHECK(r.type == RR_NET_FRAME_TOPIC_CREATE_OK || is_error(&r, 5, RR_NET_ERR_BUSY) ||
+		      is_error(&r, 5, RR_NET_ERR_NO_LEADER));
+		sleep_ms(r.type == RR_NET_FRAME_TOPIC_CREATE_OK ? 0 : 50);
+	}
+
+	CHECK(r.type == RR_NET_FRAME_TOPIC_CREATE_OK);
+	CHECK(wait_health(&admin, 6, RR_NET_HEALTH_STATE_OK, 0) == 0);
+
+	rr_server_test_hold_group(srv[0], 2);
+	rr_server_test_close_group(srv[0], 2);
+	CHECK(wait_health(&admin, 7, RR_NET_HEALTH_STATE_DEGRADED, RR_NET_HEALTH_GROUP_NOT_OPEN) == 0);
+	CHECK(group_list_for(&admin, 9, 2, &r) == 0 && r.type == RR_NET_FRAME_GROUP_INFO);
+	CHECK(rr_net_group_info_decode(r.body, r.len, &g) == RR_OK && strcmp(g.name, "billing") == 0);
+	CHECK(g.flags == RR_NET_GROUP_DEGRADED && g.member_count == 0);
+
+	rr_server_test_hold_group(srv[0], 0);
+	CHECK(wait_health(&admin, 8, RR_NET_HEALTH_STATE_OK, 0) == 0);
+	CHECK(group_list_for(&admin, 10, 2, &r) == 0 && r.type == RR_NET_FRAME_GROUP_INFO);
+	CHECK(rr_net_group_info_decode(r.body, r.len, &g) == RR_OK);
+	CHECK((g.flags & (RR_NET_GROUP_HOSTED | RR_NET_GROUP_DEGRADED)) == RR_NET_GROUP_HOSTED);
+	rrt_client_close(&admin);
+	stop_nodes(1);
+	return 0;
+}
+#endif
+
 static int sample_for(rrt_client_t *c, uint32_t rid, const char *topic, uint32_t budget, reply_t *r)
 {
 	rr_net_sample_t m = {.request_id = rid, .budget = budget};
@@ -7552,6 +7619,7 @@ static const rrt_case_t cases[] = {
     RRT_CASE(topic_ext_force),
     RRT_CASE(ext_failed),
     RRT_CASE(health),
+    RRT_HOOK_CASE(health_group_closed),
     RRT_CASE(members),
     RRT_CASE(found),
     RRT_CASE(sample),

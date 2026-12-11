@@ -46,13 +46,13 @@ uint8_t rr_srvhealth_local(const struct rr_server *srv, uint32_t *reasons)
 {
 	int ext = rr_server_ext_health(srv);
 
-	*reasons = 0;
+	*reasons = srv->haffected_count != 0 ? RR_NET_HEALTH_GROUP_NOT_OPEN : 0u;
 
 	if (ext == RR_APPLY_EXT_OK) {
-		return RR_NET_HEALTH_STATE_OK;
+		return *reasons != 0 ? RR_NET_HEALTH_STATE_DEGRADED : RR_NET_HEALTH_STATE_OK;
 	}
 
-	*reasons = RR_NET_HEALTH_EXT_MISSING;
+	*reasons |= RR_NET_HEALTH_EXT_MISSING;
 
 	if (ext == RR_APPLY_EXT_STOPPED) {
 		*reasons |= RR_NET_HEALTH_APPLY_STOPPED;
@@ -113,7 +113,9 @@ void rr_srvhealth_destroy(struct rr_server *srv)
 {
 	for (size_t i = 0; i < srv->hnode_count; i++) {
 		rr_free(srv->hnodes[i].place);
+		rr_free(srv->hnodes[i].affected);
 		srv->hnodes[i].place = NULL;
+		srv->hnodes[i].affected = NULL;
 	}
 
 	srv->hnode_count = 0;
@@ -149,12 +151,53 @@ static void prune(struct rr_server *srv, const rr_consensus_member_t *members, s
 		RR_LOG_DEBUG("health report of node %d dropped: it left the member list",
 		             (int) srv->hnodes[i].id);
 		rr_free(srv->hnodes[i].place);
+		rr_free(srv->hnodes[i].affected);
 		srv->hnode_count--;
 		srv->hnodes[i] = srv->hnodes[srv->hnode_count];
 		memset(&srv->hnodes[srv->hnode_count], 0, sizeof(srv->hnodes[0]));
 	}
 
 	rr_mutex_unlock(&srv->extl_mu);
+}
+
+/* The data groups that list this node and are closed or held out here, in ascending id order. */
+static void find_affected(struct rr_server *srv)
+{
+	const rr_apply_t *cl = srv->cluster.replay.apply;
+	uint16_t was = srv->haffected_count;
+	uint16_t n = 0;
+
+	/* Before it, a joiner's member list is its join-time list, so a row can name it wrongly. */
+	size_t rows = rr_srvfounding_applied(srv) ? rr_apply_group_count(cl) : 0;
+
+	for (size_t i = 0; i < rows && n < RR_META_GROUPS_MAX; i++) {
+		uint32_t id = rr_apply_group_at(cl, i)->id;
+		const rr_server_group_t *g = rr_server_group_find_data_const(srv, id);
+
+		if ((g != NULL && !g->held_out) || !rr_srvmember_listed(srv, id, srv->cfg.global.node_id)) {
+			continue;
+		}
+
+		uint16_t j = n;
+
+		while (j > 0 && srv->haffected[j - 1] > id) {
+			srv->haffected[j] = srv->haffected[j - 1];
+			j--;
+		}
+
+		srv->haffected[j] = id;
+		n++;
+	}
+
+	srv->haffected_count = n;
+
+	if (n != 0 && was == 0) {
+		RR_LOG_WARN("%u data groups that list this node are not open on it, the first is group %u: "
+		            "the node reports degraded",
+		            (unsigned) n, (unsigned) srv->haffected[0]);
+	} else if (n == 0 && was != 0) {
+		RR_LOG_INFO("every data group that lists this node is open on it again");
+	}
 }
 
 /* The data groups open here, and the ones this node leads: srv->groups is in id order. */
@@ -180,6 +223,8 @@ static void fill_report(struct rr_server *srv, rr_net_node_health_t *m, rr_net_n
 
 	memset(m, 0, sizeof(*m));
 	m->state = rr_srvhealth_local(srv, &m->reasons);
+	m->affected_count = srv->haffected_count;
+	memcpy(m->affected, srv->haffected, (size_t) srv->haffected_count * sizeof(m->affected[0]));
 	fill_groups(srv, m, led);
 	snprintf(m->zone, sizeof(m->zone), "%s", cfg->zone);
 	m->tag_count = (uint8_t) cfg->tag_count;
@@ -192,6 +237,8 @@ static void fill_report(struct rr_server *srv, rr_net_node_health_t *m, rr_net_n
 void rr_srvhealth_report_tick(struct rr_server *srv)
 {
 	uint64_t now = 0;
+
+	find_affected(srv);
 
 	if (srv->net == NULL || srv->hbody == NULL || rr_srvclock_us(&now) != RR_OK) {
 		return;
@@ -268,6 +315,24 @@ static bool place_fit(rr_health_peer_t *p, uint16_t count)
 	return true;
 }
 
+/* Under extl_mu. Make room for count affected groups; the old report stays when it cannot. */
+static bool affected_fit(rr_health_peer_t *p, uint16_t count)
+{
+	if (p->affected_cap >= count) {
+		return true;
+	}
+
+	uint32_t *grown = rr_realloc(RR_MEM_NET, p->affected, (size_t) count * sizeof(p->affected[0]));
+
+	if (grown == NULL) {
+		return false;
+	}
+
+	p->affected = grown;
+	p->affected_cap = count;
+	return true;
+}
+
 /* Under extl_mu. The slot of a peer, a new one when there is room, or NULL. */
 static rr_health_peer_t *slot_of(struct rr_server *srv, int32_t from)
 {
@@ -333,7 +398,7 @@ rr_status_t rr_srvhealth_on_frame(struct rr_server *srv, uint32_t group_id, int3
 	if (p == NULL) {
 		RR_LOG_WARN("health report of node %d dropped: %u peer reports are kept already",
 		            (int) from, (unsigned) RR_CONSENSUS_MEMBERS_MAX);
-	} else if (!place_fit(p, report.led_count)) {
+	} else if (!place_fit(p, report.led_count) || !affected_fit(p, report.affected_count)) {
 		if (!p->nomem_warned) {
 			RR_LOG_WARN("health report of node %d dropped: out of memory, the last one stays",
 			            (int) from);
@@ -358,10 +423,49 @@ rr_status_t rr_srvhealth_on_frame(struct rr_server *srv, uint32_t group_id, int3
 		memcpy(pl->zone, report.zone, sizeof(pl->zone));
 		memcpy(pl->tags, report.tags, sizeof(pl->tags));
 		memcpy(pl->led, led, (size_t) report.led_count * sizeof(led[0]));
+		p->affected_count = report.affected_count;
+
+		if (report.affected_count != 0) {
+			memcpy(p->affected, report.affected,
+			       (size_t) report.affected_count * sizeof(report.affected[0]));
+		}
 	}
 
 	rr_mutex_unlock(&srv->extl_mu);
 	return RR_OK;
+}
+
+static bool listed(const uint32_t *ids, uint16_t count, uint32_t id)
+{
+	for (uint16_t i = 0; i < count; i++) {
+		if (ids[i] == id) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+bool rr_srvhealth_group_not_open(struct rr_server *srv, int32_t node, uint32_t group_id)
+{
+	uint64_t now = 0;
+	bool found = false;
+
+	if (node == (int32_t) srv->cfg.global.node_id) {
+		return listed(srv->haffected, srv->haffected_count, group_id);
+	}
+
+	rr_mutex_lock(&srv->extl_mu);
+
+	size_t i = find(srv, node);
+
+	if (i < srv->hnode_count && rr_srvclock_us(&now) == RR_OK &&
+	    now - srv->hnodes[i].us <= RR_SRVHEALTH_STALE_US) {
+		found = listed(srv->hnodes[i].affected, srv->hnodes[i].affected_count, group_id);
+	}
+
+	rr_mutex_unlock(&srv->extl_mu);
+	return found;
 }
 
 /* The report of a peer: 1 and the values when there is one, with its age in ms, else 0. */
@@ -528,6 +632,13 @@ rr_status_t rr_server_test_peer_report(rr_server_t *srv, int32_t node, rr_server
 		memcpy(out->health.zone, pl->zone, sizeof(pl->zone));
 		memcpy(out->health.tags, pl->tags, sizeof(pl->tags));
 		memcpy(out->led, pl->led, (size_t) pl->led_count * sizeof(pl->led[0]));
+		out->health.affected_count = p->affected_count;
+
+		if (p->affected_count != 0) {
+			memcpy(out->health.affected, p->affected,
+			       (size_t) p->affected_count * sizeof(p->affected[0]));
+		}
+
 		st = RR_OK;
 	}
 

@@ -5,6 +5,7 @@
 #include "ratchet/config/config.h"
 #include "ratchet/core/log.h"
 #include "ratchet/core/mem.h"
+#include "ratchet/format/group_payload.h"
 #include "ratchet/format/topic_payload.h"
 #include "ratchet/net/client_frame.h"
 #include "ratchet/net/protocol.h"
@@ -72,9 +73,14 @@ static void fill_hosted(struct rr_server *srv, const rr_server_group_t *g, rr_ne
 
 		rr_srvhealth_fill_row(srv, &members[i], leader, row);
 
+		if (rr_srvhealth_group_not_open(srv, row->id, g->id)) {
+			row->flags |= RR_NET_NODE_GROUP_NOT_OPEN;
+		}
+
 		if ((row->flags & RR_NET_NODE_VOTING) != 0 &&
 		    (row->state == RR_NET_HEALTH_STATE_UNHEALTHY ||
-		     row->state == RR_NET_NODE_STATE_UNKNOWN)) {
+		     row->state == RR_NET_NODE_STATE_UNKNOWN ||
+		     (row->flags & RR_NET_NODE_GROUP_NOT_OPEN) != 0)) {
 			degraded = true;
 		}
 	}
@@ -86,6 +92,27 @@ static void fill_hosted(struct rr_server *srv, const rr_server_group_t *g, rr_ne
 	if (rr_consensus_is_leader(g->consensus) && rr_consensus_transfer_target(g->consensus) >= 0) {
 		r->flags |= RR_NET_GROUP_TRANSFER;
 	}
+}
+
+/* True when this node votes in the group by the cluster table and the group is not open on it. */
+static bool closed_voter(struct rr_server *srv, uint32_t group_id)
+{
+	uint32_t self = srv->cfg.global.node_id;
+	uint64_t changed = 0;
+	rr_group_members_t want;
+
+	if (!rr_srvhealth_group_not_open(srv, (int32_t) self, group_id)) {
+		return false;
+	}
+
+	const rr_group_place_t *place = rr_srvmember_place(srv, group_id, &changed);
+
+	if (place == NULL) {
+		return false;
+	}
+
+	rr_group_place_effective(place, rr_apply_members(srv->cluster.replay.apply), &want);
+	return rr_group_members_votes(&want, self);
 }
 
 static void fill(struct rr_server *srv, const rr_net_group_list_t *m, rr_net_group_info_t *r)
@@ -116,6 +143,8 @@ static void fill(struct rr_server *srv, const rr_net_group_list_t *m, rr_net_gro
 
 	if (g != NULL && g->consensus != NULL) {
 		fill_hosted(srv, g, r);
+	} else if (closed_voter(srv, id)) {
+		r->flags |= RR_NET_GROUP_DEGRADED;
 	}
 }
 

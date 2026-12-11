@@ -14,7 +14,9 @@ static void usage(FILE *to)
 	fputs("Usage: rr_health [options]\n\n"
 	      "Ask the node that you connect to for its health. You need monitor or admin on \"*\".\n"
 	      "Prints ok, degraded or unhealthy with the reasons. The exit code is 0 for ok, 1 for\n"
-	      "degraded, 2 for unhealthy or when the node gives no answer, 64 for a usage error.\n\n"
+	      "degraded, 2 for unhealthy or when the node gives no answer, 64 for a usage error.\n"
+	      "With the reason \"group not open\" the node serves its other groups: a data group that\n"
+	      "lists it is not open on it. rr_cluster list-groups shows which group.\n\n"
 	      "  -h, --help              show this text\n\n",
 	      to);
 
@@ -39,6 +41,11 @@ static void print_reasons(uint32_t reasons)
 
 	if ((reasons & RRC_HEALTH_APPLY_STOPPED) != 0) {
 		printf("%sapply stopped", sep);
+		sep = ", ";
+	}
+
+	if ((reasons & RRC_HEALTH_GROUP_NOT_OPEN) != 0) {
+		printf("%sgroup not open", sep);
 	}
 }
 
@@ -101,5 +108,10 @@ int main(int argc, char **argv)
 	fputs(state == RRC_HEALTH_DEGRADED ? "degraded" : "unhealthy", stdout);
 	print_reasons(reasons);
 	putchar('\n');
+
+	if ((reasons & RRC_HEALTH_GROUP_NOT_OPEN) != 0) {
+		fputs("rr_health: rr_cluster list-groups shows the group that is not open\n", stderr);
+	}
+
 	return state == RRC_HEALTH_DEGRADED ? 1 : HEALTH_EXIT_UNHEALTHY;
 }

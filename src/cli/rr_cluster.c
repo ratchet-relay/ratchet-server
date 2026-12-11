@@ -38,13 +38,17 @@ void cluster_usage(FILE *to)
 	    "The exit code is 0 when the cluster is healthy, 3 on a failure, 2 for a usage error.\n\n"
 	    "list-nodes lists the members of the cluster and the health of each, as the node that you\n"
 	    "connect to knows it. Any node answers. You need monitor or admin on \"*\".\n"
-	    "A node with no recent report shows as unknown. The exit code is 0 when every node is ok,\n"
-	    "1 when one is degraded or unknown, 3 when one is unhealthy or the node gives no answer,\n"
-	    "2 for a usage error. The leader role is the leader of the cluster group.\n\n"
+	    "A node with no recent report shows as unknown. A node with the reason \"a group not\n"
+	    "open\" serves its other groups: list-groups shows the group. The exit code is 0 when\n"
+	    "every node is ok, 1 when one is degraded or unknown, 3 when one is unhealthy or the node\n"
+	    "gives no answer, 2 for a usage error. The leader role is the leader of the cluster\n"
+	    "group.\n\n"
 	    "list-groups lists the groups: the cluster group, the default group, then the others\n"
 	    "in the order they were made. Each group shows its leader, its topics, the size of its\n"
 	    "log on the node that you connect to (an upper bound), and its members. A group is\n"
-	    "degraded when a voter is unhealthy or has no recent report, or no leader is known.\n"
+	    "degraded when a voter is unhealthy, has no recent report or reported the group as not\n"
+	    "open on it, or no leader is known. A node that does not have the group open shows no\n"
+	    "members for it: ask a node that does.\n"
 	    "Any node answers. You need monitor or admin on \"*\". The exit code is 0 when no group\n"
 	    "is degraded, 1 when one is, 3 when the node gives no answer, 2 for a usage error.\n\n"
 	    "show-settings prints the cluster-wide settings in use on the node that you connect to.\n"
@@ -156,7 +160,8 @@ static const char *state_name(int state)
 	}
 }
 
-static void reasons_text(uint32_t reasons, char *out, size_t cap)
+/* in_group: the row is a member of one group, and not_open says whether it is that group. */
+static void reasons_text(uint32_t reasons, bool in_group, bool not_open, char *out, size_t cap)
 {
 	size_t used = 0;
 
@@ -167,7 +172,12 @@ static void reasons_text(uint32_t reasons, char *out, size_t cap)
 	}
 
 	if ((reasons & RRC_HEALTH_APPLY_STOPPED) != 0 && used < cap) {
-		snprintf(out + used, cap - used, "%sapply stopped", used > 0 ? ", " : "");
+		used += (size_t) snprintf(out + used, cap - used, "%sapply stopped", used > 0 ? ", " : "");
+	}
+
+	if (((reasons & RRC_HEALTH_GROUP_NOT_OPEN) != 0 || not_open) && used < cap) {
+		snprintf(out + used, cap - used, "%s%s group not open", used > 0 ? ", " : "",
+		         not_open ? "this" : (in_group ? "another" : "a"));
 	}
 
 	if (out[0] == '\0') {
@@ -304,8 +314,10 @@ static int set_setting(rrc_conn_t *c, uint16_t key, const rrc_cluster_settings_t
 	return 0;
 }
 
-void cluster_print_nodes(rrc_node_t *nodes, size_t count, const char *indent)
+void cluster_print_nodes(rrc_node_t *nodes, size_t count, bool in_group)
 {
+	const char *indent = in_group ? "  " : "";
+
 	qsort(nodes, count, sizeof(*nodes), by_id);
 	printf("%s%-24s %-9s %-10s %-10s %-11s %s\n", indent, "ADDRESS", "ROLE", "VOTING", "HEALTH",
 	       "ID", "REASONS");
@@ -320,7 +332,7 @@ void cluster_print_nodes(rrc_node_t *nodes, size_t count, const char *indent)
 			snprintf(addr, sizeof(addr), "%s", nodes[i].self ? "(this node)" : "-");
 		}
 
-		reasons_text(nodes[i].reasons, why, sizeof(why));
+		reasons_text(nodes[i].reasons, in_group, nodes[i].group_not_open != 0, why, sizeof(why));
 		printf("%s%-24s %-9s %-10s %-10s %-11d %s\n", indent, addr,
 		       nodes[i].leader ? "leader" : "follower",
 		       nodes[i].voting ? "yes" : (nodes[i].read_only ? "read-only" : "no"),
@@ -340,7 +352,7 @@ static int list_nodes(rrc_conn_t *c)
 		return CLUSTER_EXIT_FAILED;
 	}
 
-	cluster_print_nodes(nodes, count, "");
+	cluster_print_nodes(nodes, count, false);
 
 	for (size_t i = 0; i < count; i++) {
 		if (nodes[i].state == RRC_HEALTH_UNHEALTHY) {

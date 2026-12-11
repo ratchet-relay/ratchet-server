@@ -61,10 +61,46 @@ static bool tag_seen(const char (*tags)[RR_NET_TAG_MAX + 1], uint8_t n, const ch
 	return false;
 }
 
-static bool counts_ok(uint8_t state, uint32_t hosted, uint32_t led_count, uint32_t tag_count)
+static bool counts_ok(const rr_net_node_health_t *m)
 {
-	return state <= RR_NET_HEALTH_STATE_UNHEALTHY && hosted <= RR_NET_MAX_GROUPS_MAX &&
-	       led_count <= RR_NET_MAX_GROUPS_MAX && tag_count <= RR_NET_TAGS_MAX;
+	return m->state <= RR_NET_HEALTH_STATE_UNHEALTHY && m->hosted <= RR_NET_MAX_GROUPS_MAX &&
+	       m->led_count <= RR_NET_MAX_GROUPS_MAX && m->affected_count <= RR_NET_MAX_GROUPS_MAX &&
+	       m->tag_count <= RR_NET_TAGS_MAX;
+}
+
+static bool reason_ok(const rr_net_node_health_t *m)
+{
+	bool not_open = (m->reasons & RR_NET_HEALTH_GROUP_NOT_OPEN) != 0;
+
+	return not_open == (m->affected_count != 0) &&
+	       (!not_open || m->state != RR_NET_HEALTH_STATE_OK);
+}
+
+/* led is in ascending group id order. */
+static bool affected_ok(const rr_net_node_health_t *m, const rr_net_node_led_t *led)
+{
+	uint32_t prev = 0;
+	uint16_t l = 0;
+
+	for (uint16_t i = 0; i < m->affected_count; i++) {
+		uint32_t id = m->affected[i];
+
+		if (id <= prev) {
+			return false;
+		}
+
+		while (l < m->led_count && led[l].group_id < id) {
+			l++;
+		}
+
+		if (l < m->led_count && led[l].group_id == id) {
+			return false;
+		}
+
+		prev = id;
+	}
+
+	return true;
 }
 
 static bool zone_ok(const char *zone, size_t len)
@@ -77,7 +113,7 @@ rr_status_t rr_net_node_health_encode(const rr_net_node_health_t *m, const rr_ne
 {
 	size_t zn = strnlen(m->zone, RR_NET_ZONE_MAX + 1u);
 
-	if (!counts_ok(m->state, m->hosted, m->led_count, m->tag_count) || !zone_ok(m->zone, zn)) {
+	if (!counts_ok(m) || !reason_ok(m) || !zone_ok(m->zone, zn)) {
 		return RR_ERR_INVALID;
 	}
 
@@ -88,7 +124,7 @@ rr_status_t rr_net_node_health_encode(const rr_net_node_health_t *m, const rr_ne
 	rr_put_le16(out + 10, m->led_count);
 	out[12] = (uint8_t) zn;
 	out[13] = m->tag_count;
-	memset(out + 14, 0, 2);
+	rr_put_le16(out + 14, m->affected_count);
 
 	size_t p = RR_NET_NODE_HEALTH_FIXED;
 	uint32_t prev = 0;
@@ -102,6 +138,15 @@ rr_status_t rr_net_node_health_encode(const rr_net_node_health_t *m, const rr_ne
 		rr_put_le64(out + p + 4, led[i].term);
 		prev = led[i].group_id;
 		p += RR_NET_NODE_HEALTH_LED_BYTES;
+	}
+
+	if (!affected_ok(m, led)) {
+		return RR_ERR_INVALID;
+	}
+
+	for (uint16_t i = 0; i < m->affected_count; i++) {
+		rr_put_le32(out + p, m->affected[i]);
+		p += RR_NET_NODE_HEALTH_AFFECTED_BYTES;
 	}
 
 	memcpy(out + p, m->zone, zn);
@@ -126,26 +171,27 @@ rr_status_t rr_net_node_health_encode(const rr_net_node_health_t *m, const rr_ne
 rr_status_t rr_net_node_health_decode(const uint8_t *body, size_t len, rr_net_node_health_t *out,
                                       rr_net_node_led_t *led)
 {
-	if (len < RR_NET_NODE_HEALTH_FIXED || body[1] != 0 || body[2] != 0 || body[3] != 0 ||
-	    body[14] != 0 || body[15] != 0) {
+	if (len < RR_NET_NODE_HEALTH_FIXED || body[1] != 0 || body[2] != 0 || body[3] != 0) {
 		return RR_ERR_CORRUPT;
 	}
 
-	uint16_t hosted = rr_get_le16(body + 8);
-	uint16_t led_count = rr_get_le16(body + 10);
 	size_t zn = body[12];
-
-	if (!counts_ok(body[0], hosted, led_count, body[13]) ||
-	    len - RR_NET_NODE_HEALTH_FIXED < (size_t) led_count * RR_NET_NODE_HEALTH_LED_BYTES + zn) {
-		return RR_ERR_CORRUPT;
-	}
 
 	memset(out, 0, sizeof(*out));
 	out->state = body[0];
 	out->reasons = rr_get_le32(body + 4);
-	out->hosted = hosted;
-	out->led_count = led_count;
+	out->hosted = rr_get_le16(body + 8);
+	out->led_count = rr_get_le16(body + 10);
 	out->tag_count = body[13];
+	out->affected_count = rr_get_le16(body + 14);
+
+	uint16_t led_count = out->led_count;
+	size_t lists = (size_t) led_count * RR_NET_NODE_HEALTH_LED_BYTES +
+	               (size_t) out->affected_count * RR_NET_NODE_HEALTH_AFFECTED_BYTES;
+
+	if (!counts_ok(out) || !reason_ok(out) || len - RR_NET_NODE_HEALTH_FIXED < lists + zn) {
+		return RR_ERR_CORRUPT;
+	}
 
 	size_t p = RR_NET_NODE_HEALTH_FIXED;
 	uint32_t prev = 0;
@@ -162,7 +208,12 @@ rr_status_t rr_net_node_health_decode(const uint8_t *body, size_t len, rr_net_no
 		p += RR_NET_NODE_HEALTH_LED_BYTES;
 	}
 
-	if (!zone_ok((const char *) (body + p), zn)) {
+	for (uint16_t i = 0; i < out->affected_count; i++) {
+		out->affected[i] = rr_get_le32(body + p);
+		p += RR_NET_NODE_HEALTH_AFFECTED_BYTES;
+	}
+
+	if (!affected_ok(out, led) || !zone_ok((const char *) (body + p), zn)) {
 		return RR_ERR_CORRUPT;
 	}
 
@@ -208,8 +259,9 @@ static bool row_valid(const rr_net_node_row_t *r, size_t host_len)
 	    r->state <= RR_NET_HEALTH_STATE_UNHEALTHY || r->state == RR_NET_NODE_STATE_UNKNOWN;
 
 	return state_ok && host_len <= RR_NET_HOST_MAX &&
-	       (r->flags & ~(RR_NET_NODE_VOTING | RR_NET_NODE_LEADER | RR_NET_NODE_SELF |
-	                     RR_NET_NODE_READ_ONLY | RR_NET_NODE_FOUNDED)) == 0;
+	       (r->flags &
+	        ~(RR_NET_NODE_VOTING | RR_NET_NODE_LEADER | RR_NET_NODE_SELF | RR_NET_NODE_READ_ONLY |
+	          RR_NET_NODE_FOUNDED | RR_NET_NODE_GROUP_NOT_OPEN)) == 0;
 }
 
 rr_status_t rr_net_node_row_put(const rr_net_node_row_t *r, uint8_t *out, size_t *used)
@@ -277,7 +329,8 @@ rr_status_t rr_net_node_list_ok_encode(const rr_net_node_list_ok_t *m, uint8_t *
 	for (uint32_t i = 0; i < m->count; i++) {
 		size_t used = 0;
 
-		if (rr_net_node_row_put(&m->rows[i], out + p, &used) != RR_OK) {
+		if ((m->rows[i].flags & RR_NET_NODE_GROUP_NOT_OPEN) != 0 ||
+		    rr_net_node_row_put(&m->rows[i], out + p, &used) != RR_OK) {
 			return RR_ERR_INVALID;
 		}
 
@@ -315,7 +368,8 @@ rr_status_t rr_net_node_list_ok_decode(const uint8_t *body, size_t len, rr_net_n
 	for (uint32_t i = 0; i < count; i++) {
 		size_t used = 0;
 
-		if (rr_net_node_row_get(body + p, len - p, &out->rows[i], &used) != RR_OK) {
+		if (rr_net_node_row_get(body + p, len - p, &out->rows[i], &used) != RR_OK ||
+		    (out->rows[i].flags & RR_NET_NODE_GROUP_NOT_OPEN) != 0) {
 			return RR_ERR_CORRUPT;
 		}
 

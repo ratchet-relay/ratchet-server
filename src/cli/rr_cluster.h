@@ -3,6 +3,7 @@
 #ifndef RR_CLI_CLUSTER_H
 #define RR_CLI_CLUSTER_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
 
@@ -14,8 +15,8 @@
 
 void cluster_usage(FILE *to);
 
-/* Sort the nodes by id and print them as a table, with indent before each line. */
-void cluster_print_nodes(rrc_node_t *nodes, size_t count, const char *indent);
+/* Sort the nodes by id and print them as a table. in_group: the members of one group, indented. */
+void cluster_print_nodes(rrc_node_t *nodes, size_t count, bool in_group);
 
 /* list-groups on an open connection. Returns an exit code. */
 int cluster_list_groups(rrc_conn_t *c);

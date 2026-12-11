@@ -567,6 +567,67 @@ static int groups_phase(void)
 	return 0;
 }
 
+#ifdef RR_TEST_HOOKS
+/* Poll a command on a node until it exits with code and prints text, up to 30 s. */
+static int wait_output(int node, const char *args, int code, const char *text)
+{
+	for (int t = 0; t < 300; t++) {
+		if (run("admin", tc_ports[node], args) == code && output_has(text)) {
+			return 0;
+		}
+
+		rr_clock_sleep_ms(100);
+	}
+
+	return 1;
+}
+
+/* Group billing (id 2) closed on node 0: the tools name the node, the group and the member. */
+static int not_open_phase(void)
+{
+	rr_server_test_hold_group(tc_srv[0], 2);
+	rr_server_test_close_group(tc_srv[0], 2);
+
+	/* A node that runs the group: the member row says this group, its other rows say another. */
+	CHECK(wait_output(1, "list-groups", 1, "this group not open") == 0);
+	CHECK(output_count("this group not open") == 1 && output_count("another group not open") == 2);
+	CHECK(output_count(", degraded") == 1 && !output_has("not open on this node"));
+
+	/* The node itself: no members for the group, and the group is degraded. */
+	CHECK(wait_output(0, "list-groups", 1, ", not open on this node, degraded") == 0);
+	CHECK(output_count(", degraded") == 1 && !output_has("this group not open"));
+	CHECK(output_count("another group not open") == 2);
+
+	CHECK(wait_output(1, "list-nodes", 1, "a group not open") == 0);
+	CHECK(row_has(0, "degraded") && row_has(0, "a group not open") && !row_has(1, "group not"));
+
+	rr_server_test_hold_group(tc_srv[0], 0);
+	CHECK(wait_output(0, "list-nodes", 0, "ok") == 0 && !output_has("not open"));
+
+	for (int n = 0; n < 2; n++) {
+		int code = -1;
+
+		for (int t = 0; t < 300 && code != 0; t++) {
+			code = run("admin", tc_ports[n], "list-groups");
+
+			if (code != 0) {
+				rr_clock_sleep_ms(100);
+			}
+		}
+
+		CHECK(code == 0 && !output_has("not open") && !output_has("degraded"));
+	}
+
+	/* Right after the reopen the nodes can name different leaders, and the old report can stand. */
+	char args[96];
+
+	snprintf(args, sizeof(args), "transfer-leader --group=billing --node=127.0.0.1:%u",
+	         (unsigned) tc_ports[0]);
+	CHECK(wait_output(1, args, 0, "leads group billing") == 0);
+	return 0;
+}
+#endif
+
 /* Move the leader of each group, by pick and by name; wait until node idx leads the cluster. */
 static int transfer_phase(void)
 {
@@ -989,6 +1050,12 @@ int main(void)
 		CHECK(run("user", tc_ports[0], "list-nodes") == 3);
 		rc = groups_phase();
 	}
+
+#ifdef RR_TEST_HOOKS
+	if (rc == 0) {
+		rc = not_open_phase();
+	}
+#endif
 
 	if (rc == 0) {
 		rc = transfer_phase();

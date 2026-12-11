@@ -378,6 +378,8 @@ rrc_status_t rrc_topic_ext(rrc_conn_t *conn, const char *name, const rrc_topic_e
 /* Reason bits of rrc_health. */
 #define RRC_HEALTH_EXT_MISSING 1u   /* an enabled extension is not loaded */
 #define RRC_HEALTH_APPLY_STOPPED 2u /* the apply is stopped for that extension */
+/* A data group that lists the node is not open on it. rrc_group_list shows which group. */
+#define RRC_HEALTH_GROUP_NOT_OPEN 4u
 
 /*
  * The health of the node of this connection, leader or not: it is not redirected. Needs monitor
@@ -399,7 +401,9 @@ typedef struct rrc_node {
 	int self;      /* the node of this connection */
 	int read_only; /* stays non-voting until a promote */
 	int founded;   /* rrc_node_list self row only: the node applied the founding member list */
-	int state;     /* RRC_HEALTH_OK, _DEGRADED, _UNHEALTHY or RRC_HEALTH_UNKNOWN */
+	/* rrc_group_list rows only: the member reported this group as not open on it. */
+	int group_not_open;
+	int state; /* RRC_HEALTH_OK, _DEGRADED, _UNHEALTHY or RRC_HEALTH_UNKNOWN */
 	uint32_t reasons;
 	uint32_t report_age_ms; /* RRC_NODE_REPORT_NONE when the node never reported */
 	uint16_t port;
@@ -429,7 +433,11 @@ typedef struct rrc_group {
 	char name[RRC_TOPIC_NAME_MAX + 1];
 	int is_cluster; /* holds the membership and the topic table, and no topic */
 	int is_default;
-	/* A voter is unhealthy or has no recent report, or no leader is known. */
+	/*
+	 * A voter is unhealthy, has no recent report or reported this group as not open on it, or no
+	 * leader is known. Without hosted: the node that answered is a voter of this group by the
+	 * cluster's table and does not have it open.
+	 */
 	int degraded;
 	/* The node that answered leads the group and moves the leader to another voter. */
 	int transferring;
@@ -507,8 +515,9 @@ typedef struct rrc_leader_transfer {
  * it runs. The group takes no publish during the transfer, at most one election timeout. A target
  * that already leads gives RRC_OK with its own id. out may be NULL. Server errors:
  * RRC_SRV_NOT_FOUND (no such group), RRC_SRV_NOT_MEMBER, RRC_SRV_NOT_VOTER, RRC_SRV_NOT_CAUGHT_UP
- * (no ok report, or it lacks committed entries), RRC_SRV_NO_CANDIDATE, RRC_SRV_BUSY (a transfer
- * runs: retry).
+ * (no report that lets it lead the group, or it lacks committed entries: a target must report ok,
+ * or degraded only with RRC_HEALTH_GROUP_NOT_OPEN for another group), RRC_SRV_NO_CANDIDATE,
+ * RRC_SRV_BUSY (a transfer runs: retry).
  */
 rrc_status_t rrc_leader_transfer(rrc_conn_t *conn, const char *group, const char *host,
                                  uint16_t port, rrc_leader_transfer_t *out);

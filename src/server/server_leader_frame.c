@@ -37,14 +37,27 @@ static rr_server_group_t *group_named(struct rr_server *srv, const char *name)
 	return g != NULL && g->consensus != NULL ? g : NULL;
 }
 
-/* A target the transfer can finish on: an ok report and every committed entry. */
+/* A report that lets the node lead this group: ok, or degraded only by other groups not open. */
+static bool healthy_for(struct rr_server *srv, const rr_server_group_t *g,
+                        const rr_net_node_row_t *row)
+{
+	if (row->state == RR_NET_HEALTH_STATE_OK) {
+		return true;
+	}
+
+	return row->state == RR_NET_HEALTH_STATE_DEGRADED &&
+	       row->reasons == RR_NET_HEALTH_GROUP_NOT_OPEN &&
+	       !rr_srvhealth_group_not_open(srv, row->id, g->id);
+}
+
+/* A target the transfer can finish on: such a report and every committed entry. */
 static bool ready(struct rr_server *srv, const rr_server_group_t *g, const rr_consensus_member_t *m)
 {
 	rr_net_node_row_t row;
 
 	rr_srvhealth_fill_row(srv, m, (int32_t) srv->cfg.global.node_id, &row);
-	return row.state == RR_NET_HEALTH_STATE_OK && rr_consensus_member_match(g->consensus, m->id) >=
-	                                                  rr_consensus_commit_index(g->consensus);
+	return healthy_for(srv, g, &row) && rr_consensus_member_match(g->consensus, m->id) >=
+	                                        rr_consensus_commit_index(g->consensus);
 }
 
 /* The ready voter with the highest log index, ties by the lowest id. NULL when there is none. */
@@ -152,8 +165,8 @@ static void transfer(struct rr_server *srv, rr_server_group_t *g, const rr_net_l
 	} else if (!t->voting) {
 		rr_srvcl_set_error(req->reply, m->request_id, RR_NET_ERR_NOT_VOTER);
 	} else if (!ready(srv, g, t)) {
-		RR_LOG_WARN("leader transfer of group %s refused: node %d has no ok report or lacks "
-		            "committed entries",
+		RR_LOG_WARN("leader transfer of group %s refused: node %d has no report that lets it lead "
+		            "the group, or lacks committed entries",
 		            m->group, (int) t->id);
 		rr_srvcl_set_error(req->reply, m->request_id, RR_NET_ERR_NOT_CAUGHT_UP);
 	} else {

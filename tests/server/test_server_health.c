@@ -9,6 +9,7 @@
 #include "ratchet/format/topic_payload.h"
 #include "ratchet/net/client_frame.h"
 #include "ratchet/net/protocol.h"
+#include "ratchet/platform/clock.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/file.h"
 #include "ratchet/server/server.h"
@@ -70,7 +71,7 @@ static int start(rr_server_t **srv)
 static size_t make_body(uint8_t *out, uint16_t led_count, const char *zone)
 {
 	static rr_net_node_led_t led[RR_NET_MAX_GROUPS_MAX];
-	rr_net_node_health_t m = {.state = 1, .reasons = 4, .hosted = 300 / 2, .tag_count = 2};
+	rr_net_node_health_t m = {.state = 1, .reasons = 2, .hosted = 300 / 2, .tag_count = 2};
 	size_t len = 0;
 
 	m.led_count = led_count;
@@ -88,7 +89,7 @@ static size_t make_body(uint8_t *out, uint16_t led_count, const char *zone)
 
 static int same_report(const rr_server_test_report_t *r, uint16_t led_count, const char *zone)
 {
-	CHECK(r->health.state == 1 && r->health.reasons == 4 && r->health.hosted == 150);
+	CHECK(r->health.state == 1 && r->health.reasons == 2 && r->health.hosted == 150);
 	CHECK(r->health.led_count == led_count && r->health.tag_count == 2);
 	CHECK(strcmp(r->health.zone, zone) == 0 && strcmp(r->health.tags[0], "ssd") == 0);
 
@@ -127,6 +128,89 @@ static int test_store_and_grow(rr_server_t *srv)
 	CHECK(rr_server_test_health_frame(srv, RR_GROUP_CLUSTER_ID, 7, body, len) == RR_OK);
 	CHECK(rr_server_test_peer_report(srv, 7, &r) == RR_OK && r.stored == 1);
 	CHECK(same_report(&r, 2, "eu-2") == 0 && r.led_cap == RR_NET_MAX_GROUPS_MAX);
+	return 0;
+}
+
+/* The groups a peer reports as not open are stored, and dropped with its next report. */
+static int test_not_open_stored(rr_server_t *srv)
+{
+	static uint8_t body[RR_NET_NODE_HEALTH_MAX];
+	static rr_server_test_report_t r;
+	static rr_net_node_health_t m;
+	size_t len = 0;
+
+	m.state = RR_NET_HEALTH_STATE_DEGRADED;
+	m.reasons = RR_NET_HEALTH_GROUP_NOT_OPEN;
+	m.affected_count = 2;
+	m.affected[0] = 3;
+	m.affected[1] = 8;
+	CHECK(rr_net_node_health_encode(&m, NULL, body, &len) == RR_OK);
+	CHECK(rr_server_test_health_frame(srv, RR_GROUP_CLUSTER_ID, 7, body, len) == RR_OK);
+	CHECK(rr_server_test_peer_report(srv, 7, &r) == RR_OK && r.stored == 1);
+	CHECK(r.health.state == RR_NET_HEALTH_STATE_DEGRADED && r.health.affected_count == 2);
+	CHECK(r.health.affected[0] == 3 && r.health.affected[1] == 8);
+
+	m.affected_count = RR_NET_MAX_GROUPS_MAX;
+
+	for (uint32_t i = 0; i < RR_NET_MAX_GROUPS_MAX; i++) {
+		m.affected[i] = i + 1u;
+	}
+
+	CHECK(rr_net_node_health_encode(&m, NULL, body, &len) == RR_OK);
+	CHECK(rr_server_test_health_frame(srv, RR_GROUP_CLUSTER_ID, 7, body, len) == RR_OK);
+	CHECK(rr_server_test_peer_report(srv, 7, &r) == RR_OK);
+	CHECK(r.health.affected_count == RR_NET_MAX_GROUPS_MAX && r.health.affected[255] == 256);
+
+	len = make_body(body, 2, "eu-2");
+	CHECK(rr_server_test_health_frame(srv, RR_GROUP_CLUSTER_ID, 7, body, len) == RR_OK);
+	CHECK(rr_server_test_peer_report(srv, 7, &r) == RR_OK && r.stored == 1);
+	CHECK(same_report(&r, 2, "eu-2") == 0 && r.health.affected_count == 0);
+	return 0;
+}
+
+/* Tick until this node reports that state with those reasons for itself. */
+static int tick_until(rr_server_t *srv, uint8_t want, uint32_t why)
+{
+	for (int t = 0; t < 5000; t++) {
+		uint8_t state = 9;
+		uint32_t reasons = 9;
+
+		CHECK(rr_server_tick(srv) == RR_OK);
+
+		if (rr_server_node_health(srv, rr_server_node_id(srv), &state, &reasons) == 1 &&
+		    state == want && reasons == why) {
+			return 0;
+		}
+
+		rr_clock_sleep_ms(1);
+	}
+
+	return 1;
+}
+
+/* A node with no peer network works out its own closed groups too. */
+static int test_own_group_closed(rr_server_t *srv)
+{
+	static rr_server_test_group_t t;
+	rr_server_topic_spec_t spec = {
+	    .name = "bills", .partition_count = 1, .group = "billing", .create_group = true};
+	uint64_t index = 0;
+	uint32_t id = 0;
+
+	CHECK(rr_server_topic_create(srv, &spec, &id, &index) == RR_OK);
+
+	for (int n = 0; n < 5000 && rr_server_test_group(srv, 2, &t) != RR_OK; n++) {
+		CHECK(rr_server_tick(srv) == RR_OK);
+		rr_clock_sleep_ms(1);
+	}
+
+	CHECK(rr_server_test_group(srv, 2, &t) == RR_OK);
+	CHECK(tick_until(srv, RR_NET_HEALTH_STATE_OK, 0) == 0);
+	rr_server_test_hold_group(srv, 2);
+	rr_server_test_close_group(srv, 2);
+	CHECK(tick_until(srv, RR_NET_HEALTH_STATE_DEGRADED, RR_NET_HEALTH_GROUP_NOT_OPEN) == 0);
+	rr_server_test_hold_group(srv, 0);
+	CHECK(tick_until(srv, RR_NET_HEALTH_STATE_OK, 0) == 0);
 	return 0;
 }
 
@@ -202,6 +286,10 @@ int main(void)
 	}
 
 	if (rc == 0) {
+		rc = test_not_open_stored(srv);
+	}
+
+	if (rc == 0) {
 		rc = test_bad_keeps_last(srv);
 	}
 
@@ -211,6 +299,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_table_full(srv);
+	}
+
+	if (rc == 0) {
+		rc = test_own_group_closed(srv);
 	}
 
 	rr_server_destroy(srv);
