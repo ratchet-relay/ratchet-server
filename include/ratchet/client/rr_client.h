@@ -755,8 +755,8 @@ rrc_status_t rrc_acl_change(rrc_conn_t *conn, uint64_t expected_version, const r
  * A consumer: one named subscription to a topic on a connection of its own. Messages come in
  * batches, in topic sequence order. The server remembers per subscription name how far the
  * messages were acknowledged, and a consumer that opens the name again starts after that point.
- * Until a consumer can acknowledge, it reads at most the delivery window of the server
- * ([consume] window_messages) and a later open starts at the same message again.
+ * The server sends at most its delivery window ([consume] window_messages) of messages that are
+ * not acknowledged, so a consumer that never acknowledges stops getting batches.
  */
 typedef struct rrc_consumer rrc_consumer_t;
 
@@ -819,6 +819,21 @@ void rrc_consumer_close(rrc_consumer_t *consumer);
  * connection of the consumer, and later calls return RRC_ERR_IO: close it and open a new one.
  */
 rrc_status_t rrc_consumer_next(rrc_consumer_t *consumer, uint32_t timeout_ms, rrc_batch_t *batch);
+
+/*
+ * Acknowledge every message up to the last one of a batch, or with rrc_consumer_ack_to up to a
+ * sequence inside the batch (first_sequence to last_sequence). Acknowledging is cumulative: it
+ * covers all earlier messages too. The caller keeps the rrc_batch_t struct for this; the messages
+ * of the batch need not be valid any more. RRC_OK means the acknowledgment was sent, not that the
+ * server stored it: after a failure of the server or the connection, messages can come again.
+ * RRC_OK without sending anything for a batch that the consumer no longer stands at, after the
+ * server moved it to another point (its messages come again). RRC_ERR_ARG: a batch with count 0,
+ * or a sequence outside the batch. RRC_ERR_ENDED as for rrc_consumer_next. A failed write closes
+ * the connection of the consumer, as in rrc_consumer_next.
+ */
+rrc_status_t rrc_consumer_ack(rrc_consumer_t *consumer, const rrc_batch_t *batch);
+rrc_status_t rrc_consumer_ack_to(rrc_consumer_t *consumer, const rrc_batch_t *batch,
+                                 uint64_t sequence);
 
 /* The code of the last RRC_ERR_SERVER or RRC_ERR_ENDED on this consumer, else RRC_SRV_NONE. */
 int rrc_consumer_server_error(const rrc_consumer_t *consumer);

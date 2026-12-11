@@ -292,6 +292,46 @@ rrc_status_t rrc_consumer_next(rrc_consumer_t *c, uint32_t timeout_ms, rrc_batch
 	return rc;
 }
 
+rrc_status_t rrc_consumer_ack_to(rrc_consumer_t *c, const rrc_batch_t *batch, uint64_t sequence)
+{
+	uint8_t body[RR_NET_ACK_BYTES];
+
+	if (c == NULL || batch == NULL || batch->count == 0 || sequence < batch->first_sequence ||
+	    sequence > batch->last_sequence) {
+		return RRC_ERR_ARG;
+	}
+
+	if (c->ended) {
+		return RRC_ERR_ENDED;
+	}
+
+	/* The server would drop it, or take it for a message of the same number sent later. */
+	if (batch->epoch_ != c->epoch || batch->generation_ != c->generation) {
+		return RRC_OK;
+	}
+
+	if (c->conn->ssl == NULL) {
+		return RRC_ERR_IO;
+	}
+
+	rr_net_ack_t m = {c->conn->next_id++, c->subscription_id, c->generation, sequence};
+
+	rr_net_ack_encode(&m, body);
+
+	rrc_status_t rc = rrci_link_send(c->conn, RR_NET_FRAME_ACK, body, sizeof(body));
+
+	if (rc != RRC_OK) {
+		rrci_link_close(c->conn);
+	}
+
+	return rc;
+}
+
+rrc_status_t rrc_consumer_ack(rrc_consumer_t *c, const rrc_batch_t *batch)
+{
+	return rrc_consumer_ack_to(c, batch, batch != NULL ? batch->last_sequence : 0);
+}
+
 int rrc_consumer_server_error(const rrc_consumer_t *c)
 {
 	return c->server_error;

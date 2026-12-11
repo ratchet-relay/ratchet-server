@@ -36,6 +36,20 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-11 · (this commit) · C API: `rrc_consumer_ack`, `rrc_consumer_ack_to`
+
+- New functions: `rrc_consumer_ack` acknowledges every message up to the last one of a batch,
+  `rrc_consumer_ack_to` up to a sequence inside the batch. Both send one `ACK` frame.
+- The caller keeps the `rrc_batch_t` struct for the call. The messages of the batch need not be
+  valid any more.
+- `RRC_OK` means the frame was sent. The server stores the place a moment later, so messages can
+  come again after a failure.
+- A batch of a generation that the server replaced is not acknowledged: the call returns `RRC_OK`
+  and sends nothing.
+- With these a consumer is no longer limited to the delivery window, and a later open of the name
+  starts after the last acknowledged message.
+- Impact: optional.
+
 ### 2026-12-11 · (this commit) · C API: a consumer (`rrc_consumer_open`, `rrc_consumer_next`)
 
 - New: a consumer, one named subscription to a topic on a connection of its own. The library
