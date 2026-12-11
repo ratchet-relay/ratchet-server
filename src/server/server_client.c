@@ -92,15 +92,17 @@ void rr_srvcl_redirect_group(rr_server_group_t *g, uint32_t request_id,
 	rr_srvcl_set_error(reply, request_id, RR_NET_ERR_NO_LEADER);
 }
 
-/* A node that a client can be sent to: it has an address and a recent report, not unhealthy. */
-static bool usable(struct rr_server *srv, const rr_consensus_member_t *m)
+/* A node to send a client to for the group: address, recent report, not unhealthy, group open. */
+static bool member_usable(struct rr_server *srv, const rr_consensus_member_t *m, uint32_t group_id)
 {
 	uint8_t state = 0;
 	uint32_t reasons = 0;
 
 	return m->port != 0 && strlen(m->host) <= RR_NET_HOST_MAX &&
 	       rr_server_node_health(srv, m->id, &state, &reasons) != 0 &&
-	       state != RR_NET_HEALTH_STATE_UNHEALTHY;
+	       state != RR_NET_HEALTH_STATE_UNHEALTHY &&
+	       ((reasons & RR_NET_HEALTH_GROUP_NOT_OPEN) == 0 ||
+	        !rr_srvhealth_group_not_open(srv, m->id, group_id));
 }
 
 /*
@@ -141,13 +143,13 @@ static void redirect_closed(struct rr_server *srv, uint32_t group_id, bool reade
 
 		if (members[i].id == leader) {
 			lead_at = i;
-		} else if (usable(srv, &members[i])) {
+		} else if (member_usable(srv, &members[i], group_id)) {
 			pick[found++] = i;
 		}
 	}
 
 	bool to_leader = lead_at < RR_CONSENSUS_MEMBERS_MAX &&
-	                 (!reader || (found == 0 && usable(srv, &members[lead_at])));
+	                 (!reader || (found == 0 && member_usable(srv, &members[lead_at], group_id)));
 
 	if (to_leader && redirect_frame(term, request_id, reply, &members[lead_at])) {
 		return;
@@ -211,7 +213,7 @@ void rr_srvcl_redirect_member(struct rr_server *srv, uint32_t group_id, uint32_t
 
 	for (size_t i = 0; i < count && i < RR_CONSENSUS_MEMBERS_MAX; i++) {
 		if (rr_group_members_find(&want, (uint32_t) members[i].id) >= 0 &&
-		    usable(srv, &members[i])) {
+		    member_usable(srv, &members[i], group_id)) {
 			pick[found++] = i;
 		}
 	}
@@ -244,7 +246,7 @@ bool rr_srvcl_consumer_redirect(rr_server_group_t *g, uint32_t request_id,
 	for (size_t i = 0; i < count && i < RR_CONSENSUS_MEMBERS_MAX; i++) {
 		voting += members[i].voting != 0 ? 1u : 0u;
 
-		if (members[i].id != leader && usable(g->srv, &members[i])) {
+		if (members[i].id != leader && member_usable(g->srv, &members[i], g->id)) {
 			pick[found++] = i;
 		}
 	}
