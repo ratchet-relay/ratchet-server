@@ -13,7 +13,7 @@ rr_status_t rr_srvsnap_install_cfg(const rr_server_group_t *g, rr_snapshot_insta
                                    char *staging, size_t cap)
 {
 	const rr_global_config_t *c = &g->srv->cfg.global;
-	bool cluster = g->id == RR_SERVER_CLUSTER_GROUP_ID;
+	bool cluster = g->id == RR_GROUP_CLUSTER_ID;
 
 	/* Groups can receive a snapshot at the same time. */
 	if (snprintf(staging, cap, "%s/snapshot-in-%u", c->datadir, (unsigned) g->id) >= (int) cap) {

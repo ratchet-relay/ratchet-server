@@ -271,7 +271,7 @@ static int run_cluster(rr_server_t *srv, uint64_t index)
 
 	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
 
-	while (rr_server_applied_index(srv, 0) < index) {
+	while (rr_server_applied_index(srv, RR_GROUP_CLUSTER_ID) < index) {
 		CHECK(rr_server_tick(srv) == RR_OK);
 		CHECK(rr_clock_monotonic_us(&now) == RR_OK && now - start < 5000000u);
 	}
@@ -380,8 +380,8 @@ static int refuses(uint32_t group, uint8_t kind, const uint8_t *payload, size_t 
 
 	for (int t = 0; t < 5000 && st == RR_OK && applied < index; t++) {
 		st = rr_server_tick(srv);
-		applied = group == 0 ? rr_server_applied_index(srv, 0)
-		                     : rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID);
+		applied = group == RR_GROUP_CLUSTER_ID ? rr_server_applied_index(srv, RR_GROUP_CLUSTER_ID)
+		                                       : rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID);
 		rr_clock_sleep_ms(1);
 	}
 
@@ -403,7 +403,7 @@ static int groups_refuse_kinds(void)
 	d.settings_version = 1;
 	d.ext_version = 1;
 	CHECK(rr_topic_attach_encode(&d, attach, &len) == RR_OK);
-	CHECK(refuses(0, RR_TXLOG_TOPIC_ATTACH, attach, len) == 0);
+	CHECK(refuses(RR_GROUP_CLUSTER_ID, RR_TXLOG_TOPIC_ATTACH, attach, len) == 0);
 
 	CHECK(rr_topic_payload_encode(&d, topic, &len) == RR_OK);
 	CHECK(refuses(1, RR_TXLOG_TOPIC_CREATE, topic, len) == 0);
@@ -442,9 +442,10 @@ static int follow_drops_first(void)
 
 	CHECK(rr_drop_encode(&old, drop, &drop_len) == RR_OK);
 	CHECK(rr_topic_create_encode(&again, "", create, &create_len) == RR_OK);
-	CHECK(rr_server_test_propose(srv, 0, RR_TXLOG_TOPIC_DROP, drop, drop_len, &index) == RR_OK);
-	CHECK(rr_server_test_propose(srv, 0, RR_TXLOG_TOPIC_CREATE, create, create_len, &index) ==
-	      RR_OK);
+	CHECK(rr_server_test_propose(srv, RR_GROUP_CLUSTER_ID, RR_TXLOG_TOPIC_DROP, drop, drop_len,
+	                             &index) == RR_OK);
+	CHECK(rr_server_test_propose(srv, RR_GROUP_CLUSTER_ID, RR_TXLOG_TOPIC_CREATE, create,
+	                             create_len, &index) == RR_OK);
 	CHECK(run_topic(srv, index, 2) == 0);
 	CHECK(rr_server_topic_find(srv, "orders", &id) == RR_OK && id == 2);
 	rr_server_destroy(srv);
@@ -499,7 +500,8 @@ static int follow_blobs(void)
 
 		CHECK(rr_ext_change_size(&c) <= sizeof(payload));
 		CHECK(rr_ext_change_encode(&c, payload, &len) == RR_OK);
-		CHECK(rr_server_test_propose(srv, 0, RR_TXLOG_TOPIC_EXT, payload, len, &index) == RR_OK);
+		CHECK(rr_server_test_propose(srv, RR_GROUP_CLUSTER_ID, RR_TXLOG_TOPIC_EXT, payload, len,
+		                             &index) == RR_OK);
 	}
 
 	CHECK(run_topic(srv, index, id) == 0);
@@ -561,10 +563,11 @@ static int follow_unreadable(void)
 
 		CHECK(rr_ext_change_size(&c) <= sizeof(payload));
 		CHECK(rr_ext_change_encode(&c, payload, &len) == RR_OK);
-		CHECK(rr_server_test_propose(srv, 0, RR_TXLOG_TOPIC_EXT, payload, len, &index) == RR_OK);
+		CHECK(rr_server_test_propose(srv, RR_GROUP_CLUSTER_ID, RR_TXLOG_TOPIC_EXT, payload, len,
+		                             &index) == RR_OK);
 	}
 
-	while (rr_server_applied_index(srv, 0) < index) {
+	while (rr_server_applied_index(srv, RR_GROUP_CLUSTER_ID) < index) {
 		CHECK(rr_server_tick(srv) == RR_OK);
 	}
 
@@ -591,15 +594,15 @@ static int set_setting(rr_server_t *srv, uint16_t key, uint64_t value)
 	uint64_t index = 0;
 
 	CHECK(rr_setting_encode(&c, payload) == RR_OK);
-	CHECK(rr_server_test_propose(srv, 0, RR_TXLOG_SETTING, payload, sizeof(payload), &index) ==
-	      RR_OK);
+	CHECK(rr_server_test_propose(srv, RR_GROUP_CLUSTER_ID, RR_TXLOG_SETTING, payload,
+	                             sizeof(payload), &index) == RR_OK);
 
-	for (int t = 0; t < 5000 && rr_server_applied_index(srv, 0) < index; t++) {
+	for (int t = 0; t < 5000 && rr_server_applied_index(srv, RR_GROUP_CLUSTER_ID) < index; t++) {
 		CHECK(rr_server_tick(srv) == RR_OK);
 		rr_clock_sleep_ms(1);
 	}
 
-	CHECK(rr_server_applied_index(srv, 0) >= index);
+	CHECK(rr_server_applied_index(srv, RR_GROUP_CLUSTER_ID) >= index);
 	return 0;
 }
 
@@ -634,7 +637,7 @@ static int change_acl(rr_server_t *srv, uint8_t op, uint64_t version)
 
 	CHECK(st == RR_OK && index > 0);
 
-	while (rr_server_applied_index(srv, 0) < index) {
+	while (rr_server_applied_index(srv, RR_GROUP_CLUSTER_ID) < index) {
 		CHECK(rr_server_tick(srv) == RR_OK);
 		rr_clock_sleep_ms(1);
 	}
@@ -751,12 +754,14 @@ static int test_cluster_group(void)
 	CHECK(rr_dir_create(ROOT) == RR_OK);
 	make_config(&cfg, false);
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
-	CHECK(rr_server_term(srv, 0) == 1 && rr_server_applied_index(srv, 0) == 1);
+	CHECK(rr_server_term(srv, RR_GROUP_CLUSTER_ID) == 1 &&
+	      rr_server_applied_index(srv, RR_GROUP_CLUSTER_ID) == 1);
 	rr_server_destroy(srv);
 
 	srv = NULL;
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
-	CHECK(rr_server_term(srv, 0) == 2 && rr_server_applied_index(srv, 0) == 2);
+	CHECK(rr_server_term(srv, RR_GROUP_CLUSTER_ID) == 2 &&
+	      rr_server_applied_index(srv, RR_GROUP_CLUSTER_ID) == 2);
 	rr_server_destroy(srv);
 #ifdef RR_TEST_HOOKS
 	CHECK(revocation_survives_crash() == 0);
@@ -1939,7 +1944,7 @@ static int test_standalone_lost_group(void)
 	rm_dir(TXLOG "/0");
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
 	CHECK(tick_for(srv, 100) == 0);
-	CHECK(standalone_group(srv, 0, true) == 0);
+	CHECK(standalone_group(srv, RR_GROUP_CLUSTER_ID, true) == 0);
 	rr_server_destroy(srv);
 #endif
 	return 0;
@@ -3575,20 +3580,24 @@ static int test_unknown_group(void)
 	CHECK(not_a_data_group(srv, no, id) == 0);
 
 	/* The cluster group: read by id 0, refused where a data group is meant. */
-	uint64_t cluster_applied = rr_server_applied_index(srv, 0);
+	uint64_t cluster_applied = rr_server_applied_index(srv, RR_GROUP_CLUSTER_ID);
 
-	CHECK(rr_server_is_leader(srv, 0) && rr_server_term(srv, 0) == 1 && cluster_applied > 0 &&
+	CHECK(rr_server_is_leader(srv, RR_GROUP_CLUSTER_ID) &&
+	      rr_server_term(srv, RR_GROUP_CLUSTER_ID) == 1 && cluster_applied > 0 &&
 	      cluster_applied != rr_server_applied_index(srv, def));
-	CHECK(rr_server_group_members(srv, 0, members, RR_CONSENSUS_MEMBERS_MAX) == 1);
+	CHECK(rr_server_group_members(srv, RR_GROUP_CLUSTER_ID, members, RR_CONSENSUS_MEMBERS_MAX) ==
+	      1);
 
-	for (int i = 0; i < 100 && rr_server_snapshot_index(srv, 0) == 0; i++) {
+	for (int i = 0; i < 100 && rr_server_snapshot_index(srv, RR_GROUP_CLUSTER_ID) == 0; i++) {
 		CHECK(tick_for(srv, 50) == 0);
 	}
 
-	CHECK(rr_server_checkpoint_index(srv, 0) > 0 && rr_server_log_floor(srv, 0) > 0 &&
-	      rr_server_snapshot_index(srv, 0) > 0);
+	CHECK(rr_server_checkpoint_index(srv, RR_GROUP_CLUSTER_ID) > 0 &&
+	      rr_server_log_floor(srv, RR_GROUP_CLUSTER_ID) > 0 &&
+	      rr_server_snapshot_index(srv, RR_GROUP_CLUSTER_ID) > 0);
 	CHECK(not_a_data_group(srv, 0, id) == 0);
-	CHECK(tick_for(srv, 50) == 0 && rr_server_applied_index(srv, 0) == cluster_applied);
+	CHECK(tick_for(srv, 50) == 0 &&
+	      rr_server_applied_index(srv, RR_GROUP_CLUSTER_ID) == cluster_applied);
 
 	/* A release for another group leaves the held manifest of the default group. */
 	CHECK(rr_snapshot_acquire(srv, def, &held) == RR_OK);

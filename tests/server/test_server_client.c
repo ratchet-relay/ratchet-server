@@ -879,7 +879,7 @@ static int test_acl_scoped(void)
 
 		CHECK(lead >= 0);
 		behind = (lead + 1) % NODES;
-		rr_server_test_cut_group(srv[behind], 0, true);
+		rr_server_test_cut_group(srv[behind], RR_GROUP_CLUSTER_ID, true);
 		CHECK(connect_as(&admin, ports[lead], "admin") == 0);
 		CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 30, 0, RR_NET_ACL_ADMIN, USER, "orders.*",
 		                 &r) == 0);
@@ -889,7 +889,7 @@ static int test_acl_scoped(void)
 			break;
 		}
 
-		rr_server_test_cut_group(srv[behind], 0, false);
+		rr_server_test_cut_group(srv[behind], RR_GROUP_CLUSTER_ID, false);
 		sleep_ms(50);
 	}
 
@@ -899,7 +899,7 @@ static int test_acl_scoped(void)
 	      0);
 	CHECK(r.type == RR_NET_FRAME_REDIRECT || is_error(&r, 31, RR_NET_ERR_NO_LEADER));
 	rrt_client_close(&user);
-	rr_server_test_cut_group(srv[behind], 0, false);
+	rr_server_test_cut_group(srv[behind], RR_GROUP_CLUSTER_ID, false);
 	stop_nodes(NODES);
 	return 0;
 }
@@ -4840,7 +4840,7 @@ static int test_deposed_cluster_leader(void)
 	}
 
 	CHECK(connect_as(&c, port, "admin") == 0 && rrt_client_set_timeout(&c, 20) == 0);
-	rr_server_test_cut_group(srv[old], 0, true);
+	rr_server_test_cut_group(srv[old], RR_GROUP_CLUSTER_ID, true);
 	CHECK(send_alter_max(&c, 40, "events", 1, 5000, RR_NET_ALTER_CONFIRM_REDUCTION) == 0);
 
 	for (int t = 0; t < 400 && !done; t++) {
@@ -4859,7 +4859,7 @@ static int test_deposed_cluster_leader(void)
 	}
 
 	CHECK(done);
-	rr_server_test_cut_group(srv[old], 0, false);
+	rr_server_test_cut_group(srv[old], RR_GROUP_CLUSTER_ID, false);
 	CHECK(recv_reply(&c, &r) == 0 && is_error(&r, 40, RR_NET_ERR_BUSY));
 	rrt_client_close(&c);
 	stop_nodes(NODES);
@@ -6830,7 +6830,7 @@ static bool cluster_leads(int k)
 {
 	rr_server_test_group_t tg;
 
-	return rr_server_test_probe(srv[k], 0, &tg, PROBE_MS) == RR_OK && tg.leader;
+	return rr_server_test_probe(srv[k], RR_GROUP_CLUSTER_ID, &tg, PROBE_MS) == RR_OK && tg.leader;
 }
 
 /* One group as node k sees it matches its own state: name, flags, topics, members and leader. */
@@ -7289,7 +7289,7 @@ static int inject_led(int k, int32_t from, uint64_t term)
 
 	m.led_count = term != 0 ? 1 : 0;
 	CHECK(rr_net_node_health_encode(&m, led, body, &len) == RR_OK);
-	CHECK(rr_server_test_health_frame(srv[k], 0, from, body, len) == RR_OK);
+	CHECK(rr_server_test_health_frame(srv[k], RR_GROUP_CLUSTER_ID, from, body, len) == RR_OK);
 	return 0;
 }
 

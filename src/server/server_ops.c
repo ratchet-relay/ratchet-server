@@ -467,7 +467,7 @@ void rr_server_make_ops(rr_server_group_t *g, rr_consensus_ops_t *ops)
 	ops->write = ops_write;
 	ops->wait_synced = ops_wait_synced;
 	ops->synced_index = ops_synced_index;
-	ops->apply = g->id == RR_SERVER_CLUSTER_GROUP_ID ? ops_apply_cluster : ops_apply;
+	ops->apply = g->id == RR_GROUP_CLUSTER_ID ? ops_apply_cluster : ops_apply;
 	ops->persist = ops_persist;
 	ops->monotonic_us = ops_monotonic_us;
 	ops->truncate = ops_truncate;

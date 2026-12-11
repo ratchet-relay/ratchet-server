@@ -175,12 +175,12 @@ void rr_srvmember_handle(struct rr_server *srv, client_req_t *req)
 	if (!rr_server_authorize(srv, req->principal, "*", RR_ACL_ADMIN)) {
 		RR_LOG_WARN("a client was denied a membership change: it needs admin on all topics");
 		rr_srvcl_set_error(req->reply, request_id, RR_NET_ERR_DENIED);
-	} else if (!rr_server_is_leader(srv, RR_SERVER_CLUSTER_GROUP_ID)) {
+	} else if (!rr_server_is_leader(srv, RR_GROUP_CLUSTER_ID)) {
 		rr_srvcl_redirect_group(&srv->cluster, request_id, req->reply);
 	} else {
 		rr_consensus_member_t table[RR_CONSENSUS_MEMBERS_MAX];
-		size_t count = rr_server_group_members(srv, RR_SERVER_CLUSTER_GROUP_ID, table,
-		                                       RR_CONSENSUS_MEMBERS_MAX);
+		size_t count =
+		    rr_server_group_members(srv, RR_GROUP_CLUSTER_ID, table, RR_CONSENSUS_MEMBERS_MAX);
 
 		rr_server_floor_warn(srv->cfg.global.min_voters, rr_server_voter_count(table, count));
 

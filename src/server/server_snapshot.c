@@ -319,7 +319,7 @@ static rr_status_t read_meta_bytes(const rr_server_group_t *g, rr_snapshot_t *s)
 
 rr_status_t rr_srvsnap_build(rr_server_group_t *g, rr_snapshot_t *out)
 {
-	bool has_files = g->id != RR_SERVER_CLUSTER_GROUP_ID;
+	bool has_files = g->id != RR_GROUP_CLUSTER_ID;
 	rr_meta_t m;
 	rr_status_t st = RR_OK;
 

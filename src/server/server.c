@@ -109,7 +109,7 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 	rr_server_group_init(srv, def, RR_GROUP_DEFAULT_ID);
 	rr_server_group_link(srv, def);
 	srv->cluster.srv = srv;
-	srv->cluster.id = RR_SERVER_CLUSTER_GROUP_ID;
+	srv->cluster.id = RR_GROUP_CLUSTER_ID;
 
 	if (cfg->global.datadir[0] != '\0') {
 		snprintf(srv->cluster.files_dir, sizeof(srv->cluster.files_dir), "%s/cluster",
@@ -185,7 +185,7 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 
 	if (st == RR_OK) {
 		/* Before the open makes the folder of the group again. */
-		srv->cluster.held_out = rr_srvheld_lost(srv, RR_SERVER_CLUSTER_GROUP_ID);
+		srv->cluster.held_out = rr_srvheld_lost(srv, RR_GROUP_CLUSTER_ID);
 		st = rr_server_cluster_open(srv);
 	}
 

@@ -107,7 +107,7 @@ static void on_compacted(rr_flush_req_t *req, rr_status_t st)
 static void submit_compaction(rr_server_group_t *g)
 {
 	struct rr_server *srv = g->srv;
-	bool cluster = g->id == RR_SERVER_CLUSTER_GROUP_ID;
+	bool cluster = g->id == RR_GROUP_CLUSTER_ID;
 
 	if (atomic_load(&g->compact_busy)) {
 		return;
@@ -193,7 +193,7 @@ static rr_server_group_t *group_from(struct rr_server *srv, uint64_t id)
 {
 	rr_server_group_t *best = NULL;
 
-	if (id == RR_SERVER_CLUSTER_GROUP_ID) {
+	if (id == RR_GROUP_CLUSTER_ID) {
 		return &srv->cluster;
 	}
 

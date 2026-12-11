@@ -21,7 +21,7 @@ _Static_assert(RR_NET_TAG_MAX == RR_TAG_MAX, "one tag limit on the wire and in r
 static bool group_at(const rr_apply_t *a, uint32_t index, uint32_t *id, const char **name)
 {
 	if (index == 0) {
-		*id = RR_SERVER_CLUSTER_GROUP_ID;
+		*id = RR_GROUP_CLUSTER_ID;
 		*name = RR_GROUP_CLUSTER_NAME;
 		return true;
 	}
@@ -105,7 +105,7 @@ static void fill(struct rr_server *srv, const rr_net_group_list_t *m, rr_net_gro
 
 	snprintf(r->name, sizeof(r->name), "%s", name);
 
-	if (id == RR_SERVER_CLUSTER_GROUP_ID) {
+	if (id == RR_GROUP_CLUSTER_ID) {
 		r->flags |= RR_NET_GROUP_CLUSTER;
 	} else {
 		r->topic_count = topic_count(a, id);

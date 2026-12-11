@@ -199,7 +199,7 @@ void rr_srvhealth_report_tick(struct rr_server *srv)
 
 	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX];
 	size_t total =
-	    rr_server_group_members(srv, RR_SERVER_CLUSTER_GROUP_ID, members, RR_CONSENSUS_MEMBERS_MAX);
+	    rr_server_group_members(srv, RR_GROUP_CLUSTER_ID, members, RR_CONSENSUS_MEMBERS_MAX);
 
 	total = total < RR_CONSENSUS_MEMBERS_MAX ? total : RR_CONSENSUS_MEMBERS_MAX;
 	prune(srv, members, total);
@@ -231,7 +231,7 @@ void rr_srvhealth_report_tick(struct rr_server *srv)
 			continue;
 		}
 
-		rr_status_t st = rr_net_peers_send_aux(srv->net, RR_SERVER_CLUSTER_GROUP_ID, members[i].id,
+		rr_status_t st = rr_net_peers_send_aux(srv->net, RR_GROUP_CLUSTER_ID, members[i].id,
 		                                       RR_NET_FRAME_NODE_HEALTH, body, body_len);
 
 		if (st != RR_OK) {
@@ -316,7 +316,7 @@ rr_status_t rr_srvhealth_on_frame(struct rr_server *srv, uint32_t group_id, int3
 	rr_net_node_led_t led[RR_NET_MAX_GROUPS_MAX];
 	uint64_t now = 0;
 
-	if (group_id != RR_SERVER_CLUSTER_GROUP_ID ||
+	if (group_id != RR_GROUP_CLUSTER_ID ||
 	    rr_net_node_health_decode(body, len, &report, led) != RR_OK) {
 		note_bad(srv, from, group_id, len);
 		return RR_OK;
@@ -459,8 +459,8 @@ void rr_srvhealth_node_list(struct rr_server *srv, client_req_t *req)
 	           (buf = rr_alloc(RR_MEM_NET, RR_NET_NODE_LIST_OK_MAX)) == NULL) {
 		rr_srvcl_set_error(req->reply, request_id, RR_NET_ERR_BUSY);
 	} else {
-		size_t total = rr_server_group_members(srv, RR_SERVER_CLUSTER_GROUP_ID, members,
-		                                       RR_CONSENSUS_MEMBERS_MAX);
+		size_t total =
+		    rr_server_group_members(srv, RR_GROUP_CLUSTER_ID, members, RR_CONSENSUS_MEMBERS_MAX);
 		int32_t leader = rr_consensus_leader_id(srv->cluster.consensus);
 		size_t len = 0;
 

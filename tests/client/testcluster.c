@@ -410,7 +410,7 @@ int tc_cluster_leader(void)
 	rr_mutex_lock(&state_mu);
 
 	for (int i = 0; i < active_nodes && found < 0; i++) {
-		if (tc_srv[i] != NULL && rr_server_is_leader(tc_srv[i], 0)) {
+		if (tc_srv[i] != NULL && rr_server_is_leader(tc_srv[i], RR_GROUP_CLUSTER_ID)) {
 			found = i;
 		}
 	}
@@ -424,8 +424,9 @@ int tc_leads(int node, uint32_t group_id)
 	int leads;
 
 	rr_mutex_lock(&state_mu);
-	leads = group_id == 0 ? rr_server_is_leader(tc_srv[node], 0)
-	                      : rr_server_is_leader(tc_srv[node], RR_GROUP_DEFAULT_ID);
+	leads = group_id == RR_GROUP_CLUSTER_ID
+	            ? rr_server_is_leader(tc_srv[node], RR_GROUP_CLUSTER_ID)
+	            : rr_server_is_leader(tc_srv[node], RR_GROUP_DEFAULT_ID);
 	rr_mutex_unlock(&state_mu);
 	return leads;
 }

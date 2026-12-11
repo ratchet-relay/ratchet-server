@@ -426,7 +426,7 @@ static int wait_cluster_leader(int *which)
 		CHECK(step() == 0);
 
 		for (int i = 0; i < SLOTS; i++) {
-			if (srv[i] != NULL && rr_server_is_leader(srv[i], 0)) {
+			if (srv[i] != NULL && rr_server_is_leader(srv[i], RR_GROUP_CLUSTER_ID)) {
 				n++;
 				*which = i;
 			}
@@ -605,7 +605,7 @@ static int put_file(const rr_server_extfile_spec_t *fs)
 	CHECK(rr_server_ext_file_propose(srv[cl], fs, &index) == RR_OK);
 
 	for (int i = 0; i < NODES; i++) {
-		while (srv[i] != NULL && rr_server_applied_index(srv[i], 0) < index) {
+		while (srv[i] != NULL && rr_server_applied_index(srv[i], RR_GROUP_CLUSTER_ID) < index) {
 			CHECK(now_ms() < end);
 			CHECK(tick_all() == 0);
 			sleep_ms(1);
@@ -798,16 +798,16 @@ static int test_unknown_group(void)
 	}
 
 	uint64_t data_term = rr_server_term(srv[to], RR_GROUP_DEFAULT_ID);
-	uint64_t cluster_term = rr_server_term(srv[to], 0);
+	uint64_t cluster_term = rr_server_term(srv[to], RR_GROUP_CLUSTER_ID);
 
 	/* A group that does not exist is dropped: no term moves. */
 	CHECK(send_votes(rogue, to, 77, data_term + 1000, node_id_of(v)) == 0);
 	CHECK(rr_server_term(srv[to], RR_GROUP_DEFAULT_ID) == data_term &&
-	      rr_server_term(srv[to], 0) == cluster_term);
+	      rr_server_term(srv[to], RR_GROUP_CLUSTER_ID) == cluster_term);
 
 	/* The same frame in group 0 reaches the cluster group, which proves the stand-in is heard. */
 	CHECK(send_votes(rogue, to, 0, cluster_term + 1000, node_id_of(v)) == 0);
-	CHECK(rr_server_term(srv[to], 0) > cluster_term);
+	CHECK(rr_server_term(srv[to], RR_GROUP_CLUSTER_ID) > cluster_term);
 	CHECK(rr_server_term(srv[to], RR_GROUP_DEFAULT_ID) == data_term);
 
 	rr_net_peers_stop(rogue);
@@ -1108,7 +1108,7 @@ static int voting_of(int idx, int32_t id, size_t *count)
 {
 	rr_consensus_member_t tab[RR_CONSENSUS_MEMBERS_MAX];
 
-	*count = rr_server_group_members(srv[idx], 0, tab, RR_CONSENSUS_MEMBERS_MAX);
+	*count = rr_server_group_members(srv[idx], RR_GROUP_CLUSTER_ID, tab, RR_CONSENSUS_MEMBERS_MAX);
 
 	for (size_t i = 0; i < *count; i++) {
 		if (tab[i].id == id) {
@@ -1123,7 +1123,8 @@ static int voting_of(int idx, int32_t id, size_t *count)
 static int read_only_of(int idx, int32_t id)
 {
 	rr_consensus_member_t tab[RR_CONSENSUS_MEMBERS_MAX];
-	size_t count = rr_server_group_members(srv[idx], 0, tab, RR_CONSENSUS_MEMBERS_MAX);
+	size_t count =
+	    rr_server_group_members(srv[idx], RR_GROUP_CLUSTER_ID, tab, RR_CONSENSUS_MEMBERS_MAX);
 
 	for (size_t i = 0; i < count; i++) {
 		if (tab[i].id == id) {
@@ -1417,7 +1418,8 @@ static size_t table_size(int idx, int cluster)
 {
 	rr_consensus_member_t tab[RR_CONSENSUS_MEMBERS_MAX];
 
-	return cluster ? rr_server_group_members(srv[idx], 0, tab, RR_CONSENSUS_MEMBERS_MAX)
+	return cluster ? rr_server_group_members(srv[idx], RR_GROUP_CLUSTER_ID, tab,
+	                                         RR_CONSENSUS_MEMBERS_MAX)
 	               : rr_server_group_members(srv[idx], RR_GROUP_DEFAULT_ID, tab,
 	                                         RR_CONSENSUS_MEMBERS_MAX);
 }
@@ -1471,7 +1473,7 @@ static int test_cluster_cut(void)
 	}
 
 	CHECK(cut < NODES);
-	rr_server_test_cut_group(srv[cut], 0, true);
+	rr_server_test_cut_group(srv[cut], RR_GROUP_CLUSTER_ID, true);
 
 	/* The data group does not notice: it commits and the cut node applies it. */
 	CHECK(commit_n(leader, 100, 5, &last) == 0);
@@ -1505,7 +1507,7 @@ static int test_cluster_cut(void)
 	CHECK(table_size(cut, 0) == 4 && table_size(cut, 1) == 3);
 
 	/* The cut ends and the cluster group catches the node up. */
-	rr_server_test_cut_group(srv[cut], 0, false);
+	rr_server_test_cut_group(srv[cut], RR_GROUP_CLUSTER_ID, false);
 	end = now_ms() + rrt_ms(30000);
 
 	while (now_ms() < end && table_size(cut, 1) != 4) {
@@ -4025,7 +4027,7 @@ static int test_stale_topic_table(void)
 		CHECK(tick_all() == 0);
 
 		for (int i = 0; i < NODES; i++) {
-			fresh = srv[i] != NULL && rr_server_is_leader(srv[i], 0) ? i : fresh;
+			fresh = srv[i] != NULL && rr_server_is_leader(srv[i], RR_GROUP_CLUSTER_ID) ? i : fresh;
 		}
 	}
 
@@ -4045,12 +4047,12 @@ static int test_stale_topic_table(void)
 
 	int cut = bystander(leader, cl);
 
-	rr_server_test_cut_group(srv[cut], 0, true);
+	rr_server_test_cut_group(srv[cut], RR_GROUP_CLUSTER_ID, true);
 	CHECK(rr_server_topic_create(srv[cl], &spec, &id, &index) == RR_OK);
 	CHECK(wait_find("orders") == 0);
 	CHECK(rr_server_topic_drop(srv[cl], "old", &index) == RR_OK);
 	CHECK(wait_folder_gone("old", 20000) == 0);
-	CHECK(rr_server_applied_index(srv[cut], 0) < index);
+	CHECK(rr_server_applied_index(srv[cut], RR_GROUP_CLUSTER_ID) < index);
 
 	rr_server_destroy(srv[leader]);
 	srv[leader] = NULL;
@@ -4064,11 +4066,11 @@ static int test_stale_topic_table(void)
 	CHECK(rr_server_applied_index(srv[cut], RR_GROUP_DEFAULT_ID) == applied);
 	CHECK(rr_server_topic_find(srv[cut], "old", &old) == RR_ERR_NOT_FOUND);
 	CHECK(rr_server_is_leader(srv[cut], RR_GROUP_DEFAULT_ID) &&
-	      rr_server_applied_index(srv[cut], 0) < index);
+	      rr_server_applied_index(srv[cut], RR_GROUP_CLUSTER_ID) < index);
 	CHECK(all_have_topic("orders", id) == 0);
 
 	/* The node hears from the cluster group again: new topics reach the data group. */
-	rr_server_test_cut_group(srv[cut], 0, false);
+	rr_server_test_cut_group(srv[cut], RR_GROUP_CLUSTER_ID, false);
 	CHECK(rr_server_create(&cfgs[leader], &srv[leader]) == RR_OK);
 	CHECK(create_topic("bills", &index) == 0);
 	CHECK(wait_applied(index, 20000) == 0);
@@ -4082,7 +4084,7 @@ static int wait_cluster_members(int i, size_t n)
 	static rr_server_test_group_t t;
 	uint64_t end = now_ms() + rrt_ms(30000);
 
-	while (rr_server_test_group(srv[i], 0, &t) != RR_OK || t.member_count != n) {
+	while (rr_server_test_group(srv[i], RR_GROUP_CLUSTER_ID, &t) != RR_OK || t.member_count != n) {
 		CHECK(now_ms() < end);
 		CHECK(tick_all() == 0);
 		sleep_ms(1);
@@ -4136,7 +4138,7 @@ static int test_join_after_pending_drop(void)
 	CHECK(wait_cluster_members(cl, NODES + 1) == 0 && wait_cluster_members(via, NODES + 1) == 0);
 
 	/* via hears nothing of the cluster group, so it keeps listing the dropped node. */
-	rr_server_test_cut_group(srv[via], 0, true);
+	rr_server_test_cut_group(srv[via], RR_GROUP_CLUSTER_ID, true);
 	CHECK(rr_server_member_remove(srv[cl], node_id_of(3)) == RR_OK);
 	CHECK(wait_cluster_members(cl, NODES) == 0);
 	rr_server_destroy(srv[3]);
@@ -4159,7 +4161,7 @@ static int test_join_after_pending_drop(void)
 	CHECK(join_result(via, other, &st, &err) == 0 && st == RRC_OK);
 
 	/* Once via applied the removal, the node gets the list and joins. */
-	rr_server_test_cut_group(srv[via], 0, false);
+	rr_server_test_cut_group(srv[via], RR_GROUP_CLUSTER_ID, false);
 	CHECK(wait_cluster_members(via, NODES) == 0);
 	CHECK(join_result(via, 3, &st, &err) == 0 && st == RRC_OK);
 	cl = cluster_leader();
@@ -4177,7 +4179,8 @@ static int wait_founded(int n, uint64_t *index)
 	uint64_t end = now_ms() + rrt_ms(30000);
 
 	for (int i = 0; i < n; i++) {
-		while (srv[i] != NULL && (rr_server_test_group(srv[i], 0, &t) != RR_OK || t.founded == 0)) {
+		while (srv[i] != NULL &&
+		       (rr_server_test_group(srv[i], RR_GROUP_CLUSTER_ID, &t) != RR_OK || t.founded == 0)) {
 			CHECK(now_ms() < end);
 			CHECK(tick_all() == 0);
 			sleep_ms(1);
@@ -4214,11 +4217,12 @@ static int test_founding_list(void)
 	}
 
 	for (int i = 0; i < NODES; i++) {
-		CHECK(rr_server_test_group(srv[i], 0, &t) == RR_OK && t.applied < founded + 2u);
+		CHECK(rr_server_test_group(srv[i], RR_GROUP_CLUSTER_ID, &t) == RR_OK &&
+		      t.applied < founded + 2u);
 	}
 
 	for (int i = 0; i < NODES; i++) {
-		CHECK(rr_server_test_group(srv[i], 0, &t) == RR_OK);
+		CHECK(rr_server_test_group(srv[i], RR_GROUP_CLUSTER_ID, &t) == RR_OK);
 		CHECK(t.cluster_members.count == NODES && t.cluster_members.voters == 7u);
 		CHECK(rr_group_members_find(&t.cluster_members, (uint32_t) node_id_of(i)) >= 0);
 	}
@@ -4236,8 +4240,8 @@ static int test_founding_list(void)
 
 	for (;; sleep_ms(1)) {
 		CHECK(now_ms() < end && tick_all() == 0);
-		CHECK(rr_server_test_group(srv[cl], 0, &lead) == RR_OK);
-		CHECK(rr_server_test_group(srv[3], 0, &t) == RR_OK);
+		CHECK(rr_server_test_group(srv[cl], RR_GROUP_CLUSTER_ID, &lead) == RR_OK);
+		CHECK(rr_server_test_group(srv[3], RR_GROUP_CLUSTER_ID, &t) == RR_OK);
 
 		if (t.applied >= lead.applied && same_members(&t.cluster_members, &lead.cluster_members)) {
 			break;
@@ -4315,7 +4319,7 @@ static int test_founding_held(void)
 	CHECK(found_wait_is(1500, RRC_ERR_TIMEOUT, 0) == 0);
 
 	for (int i = 0; i < NODES; i++) {
-		CHECK(rr_server_test_group(srv[i], 0, &t) == RR_OK && t.founded == 0);
+		CHECK(rr_server_test_group(srv[i], RR_GROUP_CLUSTER_ID, &t) == RR_OK && t.founded == 0);
 		CHECK(t.applied >= index && t.member_count == NODES);
 		CHECK(rr_server_test_group(srv[i], 2, &t) == RR_ERR_NOT_FOUND);
 	}
@@ -4355,7 +4359,7 @@ static int test_stale_member_table(void)
 
 	int cut = bystander(leader, cl);
 
-	rr_server_test_cut_group(srv[cut], 0, true);
+	rr_server_test_cut_group(srv[cut], RR_GROUP_CLUSTER_ID, true);
 	CHECK(rr_server_member_add(srv[cl], node_id_of(3), "127.0.0.1", ports[3], true) == RR_OK);
 
 	uint64_t end = now_ms() + rrt_ms(30000);
@@ -4371,7 +4375,7 @@ static int test_stale_member_table(void)
 	rr_server_destroy(srv[cut]);
 	srv[cut] = NULL;
 	CHECK(rr_server_create(&cfgs[cut], &srv[cut]) == RR_OK);
-	rr_server_test_cut_group(srv[cut], 0, true);
+	rr_server_test_cut_group(srv[cut], RR_GROUP_CLUSTER_ID, true);
 
 	rr_server_destroy(srv[leader]);
 	srv[leader] = NULL;
@@ -4381,7 +4385,7 @@ static int test_stale_member_table(void)
 	CHECK(table_size(cut, 0) == 4);
 
 	/* The node hears from the cluster group again: the data group follows its changes. */
-	rr_server_test_cut_group(srv[cut], 0, false);
+	rr_server_test_cut_group(srv[cut], RR_GROUP_CLUSTER_ID, false);
 	CHECK(rr_server_create(&cfgs[leader], &srv[leader]) == RR_OK);
 	end = now_ms() + rrt_ms(30000);
 
@@ -4463,7 +4467,7 @@ static int test_stale_member_backlog(void)
 	snprintf(dir, sizeof(dir), ROOT "/n%d/txlog/1", cut + 1);
 	CHECK(rr_meta_load(dir, 1, &old) == RR_OK && old.member_count == NODES);
 	CHECK(rr_server_create(&cfgs[cut], &srv[cut]) == RR_OK);
-	rr_server_test_cut_group(srv[cut], 0, true);
+	rr_server_test_cut_group(srv[cut], RR_GROUP_CLUSTER_ID, true);
 
 	/* The new node never runs: only the entry matters. */
 	ports[3] = rrt_port_reserve();
@@ -4490,7 +4494,7 @@ static int test_stale_member_backlog(void)
 
 		CHECK(forge_backlog(cut, &old) == 0);
 		CHECK(rr_server_create(&cfgs[cut], &srv[cut]) == RR_OK);
-		rr_server_test_cut_group(srv[cut], 0, true);
+		rr_server_test_cut_group(srv[cut], RR_GROUP_CLUSTER_ID, true);
 		CHECK(table_size(cut, 0) == NODES && table_size(cut, 1) == NODES + 1);
 		tick_for(1500);
 		CHECK(table_size(cut, 0) == NODES);
@@ -4582,21 +4586,21 @@ static int test_fragments_hold_election(void)
 	CHECK(cl >= 0 && cl == leader);
 
 	int other = (cl + 1) % NODES;
-	uint64_t term = rr_server_term(srv[other], 0);
+	uint64_t term = rr_server_term(srv[other], RR_GROUP_CLUSTER_ID);
 
-	rr_server_test_cut_group(srv[cl], 0, true);
+	rr_server_test_cut_group(srv[cl], RR_GROUP_CLUSTER_ID, true);
 	CHECK(stream_large(leader, id, 5000) == 0);
-	CHECK(rr_server_term(srv[other], 0) == term);
+	CHECK(rr_server_term(srv[other], RR_GROUP_CLUSTER_ID) == term);
 
 	uint64_t end = now_ms() + rrt_ms(15000);
 
-	while (now_ms() < end && rr_server_term(srv[other], 0) == term) {
+	while (now_ms() < end && rr_server_term(srv[other], RR_GROUP_CLUSTER_ID) == term) {
 		CHECK(tick_all() == 0);
 		sleep_ms(1);
 	}
 
-	CHECK(rr_server_term(srv[other], 0) > term);
-	rr_server_test_cut_group(srv[cl], 0, false);
+	CHECK(rr_server_term(srv[other], RR_GROUP_CLUSTER_ID) > term);
+	rr_server_test_cut_group(srv[cl], RR_GROUP_CLUSTER_ID, false);
 	return 0;
 }
 
@@ -4611,19 +4615,19 @@ static int set_inflight(int cl, uint64_t n, uint64_t last)
 		uint8_t buf[RR_SETTING_PAYLOAD_BYTES];
 
 		CHECK(rr_setting_encode(&c, buf) == RR_OK);
-		CHECK(rr_server_test_propose(srv[cl], 0, RR_TXLOG_SETTING, buf, sizeof(buf), &index) ==
-		      RR_OK);
+		CHECK(rr_server_test_propose(srv[cl], RR_GROUP_CLUSTER_ID, RR_TXLOG_SETTING, buf,
+		                             sizeof(buf), &index) == RR_OK);
 		CHECK(tick_all() == 0);
 	}
 
 	uint64_t end = now_ms() + rrt_ms(15000);
 
-	while (now_ms() < end && rr_server_applied_index(srv[cl], 0) < index) {
+	while (now_ms() < end && rr_server_applied_index(srv[cl], RR_GROUP_CLUSTER_ID) < index) {
 		CHECK(tick_all() == 0);
 		sleep_ms(1);
 	}
 
-	CHECK(rr_server_applied_index(srv[cl], 0) >= index);
+	CHECK(rr_server_applied_index(srv[cl], RR_GROUP_CLUSTER_ID) >= index);
 	return 0;
 }
 
@@ -4683,29 +4687,29 @@ static int test_join_cluster_snapshot(void)
 	CHECK(rr_server_member_add(srv[cl], node_id_of(3), "127.0.0.1", ports[3], true) == RR_OK);
 	end = now_ms() + rrt_ms(30000);
 
-	while (now_ms() < end && (rr_server_applied_index(srv[3], 0) == 0 ||
+	while (now_ms() < end && (rr_server_applied_index(srv[3], RR_GROUP_CLUSTER_ID) == 0 ||
 	                          rr_server_applied_index(srv[3], RR_GROUP_DEFAULT_ID) == 0)) {
 		CHECK(tick_all() == 0);
 	}
 
 	CHECK(first_group_index(3, 0) > 1);
-	CHECK(joiner_saved_itself(0) == 0);
+	CHECK(joiner_saved_itself(RR_GROUP_CLUSTER_ID) == 0);
 	CHECK(rr_server_ext_file_get(srv[3], "alpha", "schemas", &version, &got, &len) == RR_OK);
 	CHECK(version == 1 && len == sizeof(big) && memcmp(got, big, len) == 0);
 	rr_free(got);
 
 	/* It follows the log after the snapshot, and keeps the state after a restart of every node. */
 	CHECK(set_inflight(cl, 1, 33) == 0);
-	last = rr_server_applied_index(srv[cl], 0);
+	last = rr_server_applied_index(srv[cl], RR_GROUP_CLUSTER_ID);
 	end = now_ms() + rrt_ms(30000);
 
 	for (int i = 0; i < SLOTS; i++) {
-		while (now_ms() < end && rr_server_applied_index(srv[i], 0) < last) {
+		while (now_ms() < end && rr_server_applied_index(srv[i], RR_GROUP_CLUSTER_ID) < last) {
 			CHECK(tick_all() == 0);
 			sleep_ms(1);
 		}
 
-		CHECK(rr_server_applied_index(srv[i], 0) >= last);
+		CHECK(rr_server_applied_index(srv[i], RR_GROUP_CLUSTER_ID) >= last);
 	}
 
 	CHECK(voting_of(3, node_id_of(3), &count) == 0 && count == 4);
@@ -4743,17 +4747,17 @@ static int test_join_cluster_snapshot(void)
 
 	/* Its mark went with it: the copy is a new one, not a lost one. */
 	CHECK(!held(3, 0));
-	CHECK(rr_server_applied_index(srv[3], 0) == 0);
+	CHECK(rr_server_applied_index(srv[3], RR_GROUP_CLUSTER_ID) == 0);
 	CHECK(same_topic_files(0, 3, "orders") == 0);
 	CHECK(all_have_topic("orders", 1) == 0);
 	end = now_ms() + rrt_ms(30000);
 
-	while (now_ms() < end && rr_server_applied_index(srv[3], 0) < last) {
+	while (now_ms() < end && rr_server_applied_index(srv[3], RR_GROUP_CLUSTER_ID) < last) {
 		CHECK(tick_all() == 0);
 		sleep_ms(1);
 	}
 
-	CHECK(rr_server_applied_index(srv[3], 0) >= last);
+	CHECK(rr_server_applied_index(srv[3], RR_GROUP_CLUSTER_ID) >= last);
 	return 0;
 }
 #endif
@@ -5165,8 +5169,8 @@ static int readd_node(int gone, size_t topics, uint32_t topic_id)
 	for (int i = 0; i < SLOTS; i++) {
 		uint64_t limit = now_ms() + rrt_ms(30000);
 
-		while (srv[i] != NULL &&
-		       (rr_server_test_group(srv[i], 0, &t) != RR_OK || t.member_count != NODES)) {
+		while (srv[i] != NULL && (rr_server_test_group(srv[i], RR_GROUP_CLUSTER_ID, &t) != RR_OK ||
+		                          t.member_count != NODES)) {
 			CHECK(now_ms() < limit);
 			CHECK(tick_all() == 0);
 		}
@@ -5553,8 +5557,8 @@ static int test_lost_default_group(void)
 
 	CHECK(cl >= 0 && rr_server_topic_create(srv[cl], &audit, &audit_id, &index) == RR_OK);
 
-	for (uint64_t end = now_ms() + rrt_ms(20000); rr_server_applied_index(srv[l], 0) < index;
-	     sleep_ms(1)) {
+	for (uint64_t end = now_ms() + rrt_ms(20000);
+	     rr_server_applied_index(srv[l], RR_GROUP_CLUSTER_ID) < index; sleep_ms(1)) {
 		CHECK(now_ms() < end && tick_all() == 0);
 	}
 
@@ -5722,7 +5726,7 @@ static int cluster_held_out(int i)
 {
 	static rr_server_test_group_t t;
 
-	return rr_server_test_group(srv[i], 0, &t) == RR_OK && t.member_count == 1 &&
+	return rr_server_test_group(srv[i], RR_GROUP_CLUSTER_ID, &t) == RR_OK && t.member_count == 1 &&
 	       !t.members[0].voting && t.applied == 0 && !t.leader && held(i, 0);
 }
 
@@ -5731,7 +5735,7 @@ static size_t cluster_topics(int i)
 {
 	static rr_server_test_group_t t;
 
-	return rr_server_test_group(srv[i], 0, &t) == RR_OK ? t.topics : 0;
+	return rr_server_test_group(srv[i], RR_GROUP_CLUSTER_ID, &t) == RR_OK ? t.topics : 0;
 }
 
 /*
@@ -5816,7 +5820,8 @@ static int lost_cluster(bool mark)
 	/* Two of three voters are up, and no leader comes: the only copy with the entry is down. */
 	for (uint64_t end = now_ms() + rrt_ms(8000); now_ms() < end; sleep_ms(1)) {
 		CHECK(tick_all() == 0);
-		CHECK(!rr_server_is_leader(srv[x], 0) && !rr_server_is_leader(srv[l], 0));
+		CHECK(!rr_server_is_leader(srv[x], RR_GROUP_CLUSTER_ID) &&
+		      !rr_server_is_leader(srv[l], RR_GROUP_CLUSTER_ID));
 	}
 
 	watch_stop();
@@ -6129,7 +6134,8 @@ static int set_group2(uint64_t base, const char *ids, const char *votes, uint64_
 	}
 
 	CHECK(cl >= 0 && rr_group_set_encode(&gs, buf, &len) == RR_OK);
-	CHECK(rr_server_test_propose(srv[cl], 0, RR_TXLOG_GROUP_SET, buf, len, at) == RR_OK);
+	CHECK(rr_server_test_propose(srv[cl], RR_GROUP_CLUSTER_ID, RR_TXLOG_GROUP_SET, buf, len, at) ==
+	      RR_OK);
 
 	for (uint64_t end = now_ms() + rrt_ms(20000);; sleep_ms(1)) {
 		int all = 1;
@@ -6140,7 +6146,8 @@ static int set_group2(uint64_t base, const char *ids, const char *votes, uint64_
 			static rr_server_test_group_t t;
 
 			all = all && (srv[i] == NULL ||
-			              (rr_server_test_group(srv[i], 0, &t) == RR_OK && t.applied >= *at));
+			              (rr_server_test_group(srv[i], RR_GROUP_CLUSTER_ID, &t) == RR_OK &&
+			               t.applied >= *at));
 		}
 
 		if (all) {
@@ -6506,7 +6513,7 @@ static int inject_no_led(int k, int32_t from)
 	size_t len = 0;
 
 	CHECK(rr_net_node_health_encode(&m, none, body, &len) == RR_OK);
-	CHECK(rr_server_test_health_frame(srv[k], 0, from, body, len) == RR_OK);
+	CHECK(rr_server_test_health_frame(srv[k], RR_GROUP_CLUSTER_ID, from, body, len) == RR_OK);
 	return 0;
 }
 
@@ -6563,7 +6570,7 @@ static int test_group_elsewhere(void)
 			continue;
 		}
 
-		CHECK(rr_server_test_group(srv[3], 0, &t) == RR_OK);
+		CHECK(rr_server_test_group(srv[3], RR_GROUP_CLUSTER_ID, &t) == RR_OK);
 
 		if (t.term != term) {
 			break;
@@ -6753,7 +6760,8 @@ static int inject_state(int from, uint8_t state, uint64_t term)
 	}
 
 	CHECK(rr_net_node_health_encode(&m, led, body, &len) == RR_OK);
-	CHECK(rr_server_test_health_frame(srv[3], 0, node_id_of(from), body, len) == RR_OK);
+	CHECK(rr_server_test_health_frame(srv[3], RR_GROUP_CLUSTER_ID, node_id_of(from), body, len) ==
+	      RR_OK);
 	return 0;
 }
 
@@ -7094,7 +7102,7 @@ static int test_group_elsewhere_admin(void)
 	CHECK(strcmp(info.name, "bills") == 0 && strcmp(info.group, "billing") == 0);
 	CHECK(info.partition_count == 1 && info.messages == 0 && info.settings_version > 0);
 
-	CHECK(transfer_group(0, RR_GROUP_CLUSTER_NAME, 3) == 0);
+	CHECK(transfer_group(RR_GROUP_CLUSTER_ID, RR_GROUP_CLUSTER_NAME, 3) == 0);
 
 	for (uint64_t end = now_ms() + rrt_ms(20000); !rr_server_test_admin_ready(srv[3]);
 	     tick_for(20)) {
@@ -7248,7 +7256,7 @@ static int test_group_elsewhere_dry(void)
 	}
 
 	/* Node 4 leads the cluster group, so a redirect to it is never one to the group 2 leader. */
-	CHECK(transfer_group(0, RR_GROUP_CLUSTER_NAME, 3) == 0);
+	CHECK(transfer_group(RR_GROUP_CLUSTER_ID, RR_GROUP_CLUSTER_NAME, 3) == 0);
 
 	for (uint64_t end = now_ms() + rrt_ms(30000);; tick_for(20)) {
 		CHECK(now_ms() < end);
@@ -7332,7 +7340,8 @@ static int inject_default(int at, int from, uint8_t state, uint64_t term)
 	}
 
 	CHECK(rr_net_node_health_encode(&m, led, body, &len) == RR_OK);
-	CHECK(rr_server_test_health_frame(srv[at], 0, node_id_of(from), body, len) == RR_OK);
+	CHECK(rr_server_test_health_frame(srv[at], RR_GROUP_CLUSTER_ID, node_id_of(from), body, len) ==
+	      RR_OK);
 	return 0;
 }
 
@@ -7453,7 +7462,7 @@ static int test_default_group_closed(void)
 	rr_net_topic_alter_t al = {.request_id = rid + 1u,
 	                           .mask = RR_NET_ALTER_MAX_MESSAGE,
 	                           .max_message_bytes = info.max_message_bytes + 1u};
-	bool leads = rr_server_is_leader(srv[x], 0) != 0;
+	bool leads = rr_server_is_leader(srv[x], RR_GROUP_CLUSTER_ID) != 0;
 
 	snprintf(dr.name, sizeof(dr.name), "nothing");
 	snprintf(al.name, sizeof(al.name), "nothing");
@@ -8165,13 +8174,15 @@ static int test_group_fresh_members(void)
 	CHECK(rr_server_test_group(srv[0], 2, &t) == RR_OK);
 	CHECK(set_group2(t.row_changed, "123", "VVV", &row) == 0);
 	CHECK(wait_leader(&leader) == 0 && make_joiner() == 0 && join_and_promote(leader) == 0);
-	CHECK(transfer_group(2, "billing", 0) == 0 && transfer_group(0, RR_GROUP_CLUSTER_NAME, 0) == 0);
+	CHECK(transfer_group(2, "billing", 0) == 0 &&
+	      transfer_group(RR_GROUP_CLUSTER_ID, RR_GROUP_CLUSTER_NAME, 0) == 0);
 	CHECK(reopen_g2_fresh() == 0);
 	CHECK(g2_view(0, 3, JOINER_OUT) && g2_view(2, 3, JOINER_OUT));
 
 	CHECK(set_group2(row, "1234", "VVV-", &row) == 0);
 	CHECK(wait_group2_members(NODES + 1, JOINER_LEARNER) == 0);
-	CHECK(transfer_group(2, "billing", 0) == 0 && transfer_group(0, RR_GROUP_CLUSTER_NAME, 0) == 0);
+	CHECK(transfer_group(2, "billing", 0) == 0 &&
+	      transfer_group(RR_GROUP_CLUSTER_ID, RR_GROUP_CLUSTER_NAME, 0) == 0);
 	CHECK(reopen_g2_fresh() == 0);
 	CHECK(g2_view(0, 4, JOINER_LEARNER) && g2_view(2, 4, JOINER_LEARNER));
 	return 0;
