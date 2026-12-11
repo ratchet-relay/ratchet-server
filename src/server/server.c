@@ -98,16 +98,7 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 		return RR_ERR_IO;
 	}
 
-	rr_server_group_t *def = RR_NEW(RR_MEM_MISC, rr_server_group_t);
-
-	if (def == NULL) {
-		rr_free(srv);
-		return RR_ERR_NOMEM;
-	}
-
 	srv->cfg = *cfg;
-	rr_server_group_init(srv, def, RR_GROUP_DEFAULT_ID);
-	rr_server_group_link(srv, def);
 	srv->cluster.srv = srv;
 	srv->cluster.id = RR_GROUP_CLUSTER_ID;
 
@@ -116,13 +107,11 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 		         cfg->global.datadir);
 	}
 
-	rr_srvsnap_stage_wipe(def);
 	rr_srvsnap_stage_wipe(&srv->cluster);
 
 	rr_status_t st = init_wake(srv);
 
 	if (st != RR_OK) {
-		rr_server_group_free_all(srv);
 		rr_free(srv);
 		return st;
 	}
@@ -132,24 +121,11 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 	if (st != RR_OK) {
 		rr_cond_destroy(&srv->wake_cv);
 		rr_mutex_destroy(&srv->wake_mu);
-		rr_server_group_free_all(srv);
 		rr_free(srv);
 		return st;
 	}
 
 	st = rr_srvsub_init(srv);
-
-	if (st == RR_OK) {
-		for (rr_server_group_t *g = srv->groups; g != NULL && st == RR_OK; g = g->next) {
-			st = rr_srvcur_init(g);
-		}
-	}
-
-	if (st == RR_OK) {
-		for (rr_server_group_t *g = srv->groups; g != NULL && st == RR_OK; g = g->next) {
-			st = rr_srvlease_init(g);
-		}
-	}
 
 	if (st == RR_OK) {
 		st = rr_srvextl_init(srv);
@@ -176,14 +152,6 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 	}
 
 	if (st == RR_OK) {
-		for (rr_server_group_t *g = srv->groups; g != NULL && st == RR_OK; g = g->next) {
-			/* Before the recovery makes the folders of the group again. */
-			g->held_out = rr_srvheld_lost(srv, g->id);
-			st = rr_server_recover(g);
-		}
-	}
-
-	if (st == RR_OK) {
 		/* Before the open makes the folder of the group again. */
 		srv->cluster.held_out = rr_srvheld_lost(srv, RR_GROUP_CLUSTER_ID);
 		st = rr_server_cluster_open(srv);
@@ -202,20 +170,7 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 	}
 
 	if (st == RR_OK) {
-		for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
-			rr_server_sweep_dead_topics(g);
-		}
-
 		st = rr_server_start_consensus(srv);
-	}
-
-	if (st == RR_OK) {
-		for (rr_server_group_t *g = srv->groups; g != NULL && st == RR_OK; g = g->next) {
-			rr_apply_ext_restore(g->replay.apply);
-			rr_apply_ext_check(g->replay.apply);
-			rr_server_ext_sync(g);
-			st = rr_consensus_tick(g->consensus);
-		}
 	}
 
 	if (st == RR_OK) {
@@ -228,6 +183,10 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 
 	if (st == RR_OK) {
 		st = rr_server_group_open_all(srv);
+	}
+
+	for (rr_server_group_t *g = srv->groups; g != NULL && st == RR_OK; g = g->next) {
+		st = rr_consensus_tick(g->consensus);
 	}
 
 	if (st == RR_OK) {

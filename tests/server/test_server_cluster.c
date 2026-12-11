@@ -1015,7 +1015,7 @@ static int start_all(void)
 	/* Nodes that saved a member list in an earlier run restart as members: no founding. */
 	rr_path_kind_t kind;
 
-	return rr_path_kind(ROOT "/n1/txlog/1/meta.mta", &kind) == RR_OK ? 0 : found_cluster(NODES);
+	return rr_path_kind(ROOT "/n1/txlog/0/meta.mta", &kind) == RR_OK ? 0 : found_cluster(NODES);
 }
 
 static int voting_of(int idx, int32_t id, size_t *count);
@@ -1634,6 +1634,8 @@ static int staging_gone(void)
 }
 
 /* Bad streams and a node with data are refused and change nothing. */
+static int join_cut_default(bool kek);
+
 static int join_refusals(int leader, int joiner)
 {
 	static uint8_t good[JOIN_STREAM_MAX];
@@ -1715,14 +1717,9 @@ static int test_join_snapshot(void)
 	CHECK(tick_ms(500) == 0);
 	CHECK(first_log_index(leader) > 1);
 
-	CHECK(make_joiner() == 0);
+	CHECK(join_cut_default(true) == 0);
 	CHECK(join_refusals(leader, 3) == 0);
-	CHECK(join_forming(3) == 0);
-
-	int cl = cluster_leader();
-
-	CHECK(cl >= 0);
-	CHECK(rr_server_member_add(srv[cl], node_id_of(3), "127.0.0.1", ports[3], false) == RR_OK);
+	rr_server_test_cut_group(srv[3], RR_GROUP_DEFAULT_ID, false);
 
 	uint64_t end = now_ms() + rrt_ms(60000);
 	uint32_t id4 = 0;
@@ -3745,6 +3742,49 @@ static int joiner_empty(void)
 	return 0;
 }
 
+/* 0 when node 4 has the default group open, so the snapshot calls made by hand reach it. */
+static int joiner_default_open(void)
+{
+	static rr_server_test_group_t t;
+
+	CHECK(rr_server_test_group(srv[3], RR_GROUP_DEFAULT_ID, &t) == RR_OK);
+	return 0;
+}
+
+/*
+ * Node 4, with a KEK or none, joins with the default group's frames cut on it: its copy opens
+ * empty and stays empty, for snapshot calls made by hand.
+ */
+static int join_cut_default(bool kek)
+{
+	static rr_server_test_group_t t;
+
+	ports[3] = rrt_port_reserve();
+	CHECK(ports[3] != 0 && rr_dir_create(ROOT "/n4") == RR_OK);
+	make_config(3);
+
+	if (!kek) {
+		cfgs[3].global.encryption_enabled = false;
+		cfgs[3].global.kek_path[0] = '\0';
+	}
+
+	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK && join_forming(3) == 0);
+	rr_server_test_cut_group(srv[3], RR_GROUP_DEFAULT_ID, true);
+
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0);
+	CHECK(rr_server_member_add(srv[cl], node_id_of(3), "127.0.0.1", ports[3], false) == RR_OK);
+
+	for (uint64_t end = now_ms() + rrt_ms(30000);
+	     rr_server_test_group(srv[3], RR_GROUP_DEFAULT_ID, &t) != RR_OK; sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	CHECK(t.applied == 0 && t.topics == 0);
+	return 0;
+}
+
 /*
  * A node joins by snapshot and holds the same state as the leader: segment files byte for byte,
  * the extension blob, the replicated files with their versions, and the decided table.
@@ -3944,6 +3984,29 @@ static int joiner_saved_itself(uint32_t group)
 	CHECK(applied > 0);
 	CHECK(listed);
 	CHECK(vote == 0);
+	return 0;
+}
+
+/* Node i's saved list of a group kept its n rows after a wipe, with no join floor yet. */
+static int kept_list(int i, uint32_t group, size_t n)
+{
+	char dir[64];
+	bool own = false;
+	rr_meta_t m;
+
+	snprintf(dir, sizeof(dir), ROOT "/n%d/txlog/%u", i + 1, (unsigned) group);
+	CHECK(rr_meta_load(dir, group, &m) == RR_OK);
+
+	for (size_t k = 0; k < m.member_count; k++) {
+		own = own || m.members[k].id == (uint32_t) node_id_of(i);
+	}
+
+	size_t count = m.member_count;
+	uint64_t floor = m.join_floor;
+	uint64_t applied = m.applied_index;
+
+	rr_meta_free(&m);
+	CHECK(count == n && own && floor == UINT64_MAX && applied == 0);
 	return 0;
 }
 
@@ -4282,9 +4345,9 @@ static int found_wait_is(uint32_t wait_ms, int status, int founded)
 }
 
 /*
- * Until the founding list is applied, MEMBER_ADD answers BUSY and no data group opens beyond the
- * default one, and rrc_found_wait does not finish. Released, the list applies, the held group opens
- * and the wait finishes.
+ * Until the founding list is applied, MEMBER_ADD answers BUSY, no data group opens (the default one
+ * included), and rrc_found_wait does not finish. Released, the list applies, the groups open and
+ * the wait finishes.
  */
 static int test_founding_held(void)
 {
@@ -4325,6 +4388,7 @@ static int test_founding_held(void)
 		CHECK(rr_server_test_group(srv[i], RR_GROUP_CLUSTER_ID, &t) == RR_OK && t.founded == 0);
 		CHECK(t.applied >= index && t.member_count == NODES);
 		CHECK(rr_server_test_group(srv[i], 2, &t) == RR_ERR_NOT_FOUND);
+		CHECK(rr_server_test_group(srv[i], RR_GROUP_DEFAULT_ID, &t) == RR_ERR_NOT_FOUND);
 
 		/* A group that waits for the list is not a group the node fails to open. */
 		uint8_t state = 9;
@@ -4338,12 +4402,13 @@ static int test_founding_held(void)
 	uint64_t released = now_ms();
 	uint64_t founded = 0;
 	int g2 = -1;
+	int g1 = -1;
 
 	rr_server_test_hold_founding(false);
 	CHECK(wait_founded(NODES, &founded) == 0);
 	printf("founding_held: list applied on every node %llu ms after the release\n",
 	       (unsigned long long) (now_ms() - released));
-	CHECK(wait_group(1, NODES, &g2) == 0);
+	CHECK(wait_group(1, NODES, &g2) == 0 && wait_leader(&g1) == 0);
 	CHECK(found_wait_is((uint32_t) rrt_ms(10000), RRC_OK, 1) == 0);
 	return 0;
 }
@@ -4703,6 +4768,8 @@ static int test_join_cluster_snapshot(void)
 		CHECK(tick_all() == 0);
 	}
 
+	CHECK(rr_server_applied_index(srv[3], RR_GROUP_DEFAULT_ID) > 0);
+
 	CHECK(first_group_index(3, 0) > 1);
 	CHECK(joiner_saved_itself(RR_GROUP_CLUSTER_ID) == 0);
 	CHECK(rr_server_ext_file_get(srv[3], "alpha", "schemas", &version, &got, &len) == RR_OK);
@@ -4756,11 +4823,10 @@ static int test_join_cluster_snapshot(void)
 		CHECK(rr_server_create(&cfgs[i], &srv[i]) == RR_OK);
 	}
 
-	/* Its mark went with it: the copy is a new one, not a lost one. */
-	CHECK(!held(3, 0));
+	/* It keeps the member list, its own row without a vote, so it is a member with its mark. */
+	CHECK(held(3, 0) && kept_list(3, RR_GROUP_CLUSTER_ID, SLOTS) == 0);
 	CHECK(rr_server_applied_index(srv[3], RR_GROUP_CLUSTER_ID) == 0);
 	CHECK(same_topic_files(0, 3, "orders") == 0);
-	CHECK(all_have_topic("orders", 1) == 0);
 	end = now_ms() + rrt_ms(30000);
 
 	while (now_ms() < end && rr_server_applied_index(srv[3], RR_GROUP_CLUSTER_ID) < last) {
@@ -4769,6 +4835,69 @@ static int test_join_cluster_snapshot(void)
 	}
 
 	CHECK(rr_server_applied_index(srv[3], RR_GROUP_CLUSTER_ID) >= last);
+	uint32_t id4 = 0;
+
+	for (end = now_ms() + rrt_ms(30000); rr_server_topic_find(srv[3], "orders", &id4) != RR_OK;
+	     sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	CHECK(all_have_topic("orders", 1) == 0);
+	return 0;
+}
+
+/* 1 when node i's own row in its cluster member table votes, 0 when it does not, -1 if absent. */
+static int own_cluster_vote(int i)
+{
+	size_t count = 0;
+
+	return voting_of(i, node_id_of(i), &count);
+}
+
+/*
+ * A voter stopped in the middle of an install of the cluster group is wiped at the next start. It
+ * keeps the member list, and its own row has no vote: the wipe may have taken entries it
+ * acknowledged. It takes the log again by itself, and the others still count it as a voter.
+ */
+static int test_wiped_cluster_voter(void)
+{
+	char path[64];
+	uint64_t last = 0;
+	uint32_t id = 0;
+	size_t count = 0;
+	int leader = -1;
+	rr_file_t f;
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+	CHECK(create_topic("orders", &last) == 0 && wait_applied(last, 15000) == 0);
+
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0);
+
+	int v = (cl + 1) % NODES;
+
+	rr_server_destroy(srv[v]);
+	srv[v] = NULL;
+	snprintf(path, sizeof(path), ROOT "/n%d/txlog/0/installing", v + 1);
+	CHECK(rr_file_open(path, RR_FILE_WRITE | RR_FILE_CREATE, &f) == RR_OK);
+	CHECK(rr_file_pwrite(&f, "x", 1, 0) == RR_OK && rr_file_sync(&f) == RR_OK);
+	rr_file_close(&f);
+	CHECK(rr_server_create(&cfgs[v], &srv[v]) == RR_OK);
+	CHECK(kept_list(v, RR_GROUP_CLUSTER_ID, NODES) == 0 && own_cluster_vote(v) == 0);
+	CHECK(rr_server_applied_index(srv[v], RR_GROUP_CLUSTER_ID) == 0);
+
+	/* The others still count it as a voter. */
+	CHECK(voting_of(cl, node_id_of(v), &count) == 1);
+
+	for (uint64_t end = now_ms() + rrt_ms(30000);
+	     rr_server_applied_index(srv[v], RR_GROUP_CLUSTER_ID) < last ||
+	     rr_server_topic_find(srv[v], "orders", &id) != RR_OK;
+	     sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	CHECK(all_have_topic("orders", 1) == 0 && voting_of(cl, node_id_of(v), &count) == 1);
 	return 0;
 }
 #endif
@@ -4800,7 +4929,7 @@ static int test_join_interrupted(void)
 	int leader = -1;
 
 	CHECK(compacted_cluster(&leader, &topic_id) == 0);
-	CHECK(make_joiner() == 0);
+	CHECK(join_cut_default(true) == 0);
 	CHECK(leader_stream(leader, a, &len_a, &index_a, &term_a, &seg) == 0);
 	CHECK(len_a > 8192);
 
@@ -4811,7 +4940,8 @@ static int test_join_interrupted(void)
 	                               false) == RR_OK);
 	stop_joiner();
 	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
-	CHECK(joiner_empty() == 0);
+	rr_server_test_cut_group(srv[3], RR_GROUP_DEFAULT_ID, true);
+	CHECK(joiner_default_open() == 0 && joiner_empty() == 0);
 
 	/* A stream that goes on after the restart is refused. */
 	CHECK(rr_server_snapshot_store(srv[3], RR_GROUP_DEFAULT_ID, index_a, 8192, a + 8192, 4096,
@@ -4870,11 +5000,10 @@ static int test_join_interrupted(void)
 	stop_joiner();
 	CHECK(plant_marker(1) == 0);
 	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
-	CHECK(joiner_empty() == 0);
+	CHECK(joiner_default_open() == 0 && joiner_empty() == 0);
 	CHECK(rr_path_kind(ROOT "/n4/topics/1/orders", &kind) == RR_ERR_NOT_FOUND);
 
-	/* The wiped node joins in the normal way. */
-	CHECK(join_and_promote(leader) == 0);
+	/* The wiped copy is still a member's: it joins the group again in the normal way. */
 	CHECK(wait_leader(&leader) == 0);
 	CHECK(commit_msg(leader, topic_id, 250, 900, &last) == 0);
 	CHECK(wait_applied(last, 30000) == 0);
@@ -4992,26 +5121,36 @@ static int test_join_keys(void)
 	size_t len = 0;
 	size_t seg = 0;
 	rr_status_t st;
+	size_t count = 0;
 	int leader = -1;
 
 	use_kek = true;
 	CHECK(make_keks() == 0);
 	CHECK(compacted_cluster(&leader, &topic_id) == 0);
 
-	/* A node with no KEK. */
-	CHECK(rr_dir_create(ROOT "/n4") == RR_OK);
-	ports[3] = rrt_port_reserve();
-	make_config(3);
-	cfgs[3].global.encryption_enabled = false;
-	cfgs[3].global.kek_path[0] = '\0';
-	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
-
+	/* A node with no KEK refuses the encrypted topic of the stream. */
+	CHECK(join_cut_default(false) == 0);
 	CHECK(leader_stream(leader, stream, &len, &index, &term, &seg) == 0);
 	st = feed_ops(srv[3], stream, len);
-	CHECK(st != RR_OK);
+	CHECK(st == RR_ERR_INVALID);
 	CHECK(staging_gone() == 0 && joiner_empty() == 0);
+
+	int32_t gone = node_id_of(3);
+	int cl = -1;
+
 	stop_joiner();
 	rm_tree(ROOT "/n4");
+
+	/* The add may still be in progress: the remove is taken once it is done. */
+	for (uint64_t end = now_ms() + rrt_ms(30000);
+	     (cl = cluster_leader()) < 0 || rr_server_member_remove(srv[cl], gone) != RR_OK;
+	     sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	for (uint64_t end = now_ms() + rrt_ms(30000); voting_of(cl, gone, &count) >= 0; sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
 
 	/* A node with its own KEK joins and reads the data. */
 	CHECK(make_joiner() == 0);
@@ -5440,13 +5579,12 @@ static int old_cluster_state(int i)
 	return same ? copy_file(file, now) : 0;
 }
 
-/* 1 when node i runs the default group as an empty copy that takes no part. */
+/* 1 when node i keeps the mark of the default group and does not open it: the copy is lost. */
 static int held_out(int i)
 {
 	static rr_server_test_group_t t;
 
-	return rr_server_test_group(srv[i], 1, &t) == RR_OK && t.member_count == 1 &&
-	       !t.members[0].voting && t.applied == 0 && !t.leader && held(i, 1);
+	return rr_server_test_group(srv[i], RR_GROUP_DEFAULT_ID, &t) == RR_ERR_NOT_FOUND && held(i, 1);
 }
 
 /* 1 when node i's saved state of the default group still reads as a lost copy. */
@@ -5579,7 +5717,7 @@ static int test_lost_default_group(void)
 	static const uint8_t chunk[100];
 
 	CHECK(rr_server_snapshot_store(srv[l], RR_GROUP_DEFAULT_ID, 1, 0, chunk, sizeof(chunk),
-	                               false) == RR_ERR_CONFLICT);
+	                               false) == RR_ERR_NOT_FOUND);
 
 	/* The others still count it as a voter of the default group, and commit without it. */
 	CHECK(wait_leader(&leader) == 0 && leader != l);
@@ -5600,12 +5738,12 @@ static int test_lost_default_group(void)
 
 	CHECK(held_out(l));
 
-	/* The held-out group is reported as not open; the node stays a target for its other group. */
+	/* The lost group is reported as not open; the node stays a target for its other group. */
 	static rr_net_group_info_t info;
 	const uint32_t lost[1] = {RR_GROUP_DEFAULT_ID};
 
 	CHECK(wait_not_open(l, lost, 1) == 0);
-	CHECK(group_info(l, "default", &info) == 0);
+	CHECK(group_info(leader, "default", &info) == 0);
 	CHECK(member_flags(&info, l) >= 0 &&
 	      ((uint32_t) member_flags(&info, l) & RR_NET_NODE_GROUP_NOT_OPEN) != 0);
 
@@ -5634,16 +5772,23 @@ static int test_lost_default_group(void)
 	tick_for(1000);
 	CHECK(held_out(l));
 
-	/* With its cluster copy gone too, the mark of the default group still keeps it from forming. */
+	/*
+	 * With its cluster copy gone too, and group 2's folder, the marks of its data groups alone
+	 * still keep it from forming.
+	 */
 	rr_path_kind_t kind;
 	char mark[96];
+	char g2[96];
 
 	rr_server_destroy(srv[l]);
 	srv[l] = NULL;
 	snprintf(path, sizeof(path), ROOT "/n%d/txlog/0", l + 1);
 	snprintf(mark, sizeof(mark), ROOT "/n%d/txlog/0.held", l + 1);
+	snprintf(g2, sizeof(g2), ROOT "/n%d/txlog/2", l + 1);
+	CHECK(held(l, 2));
 	CHECK(rr_file_rename(path, ROOT "/away-0") == RR_OK);
 	CHECK(rr_file_rename(mark, ROOT "/away-0.held") == RR_OK);
+	CHECK(rr_file_rename(g2, ROOT "/away-2") == RR_OK);
 	watch_start();
 	CHECK(rr_server_create(&cfgs[l], &srv[l]) == RR_OK);
 	watch_stop();
@@ -5651,9 +5796,11 @@ static int test_lost_default_group(void)
 	rr_server_destroy(srv[l]);
 	srv[l] = NULL;
 	rm_tree(path);
+	rm_tree(g2);
 	CHECK(rr_path_kind(mark, &kind) == RR_ERR_NOT_FOUND || rr_file_unlink(mark) == RR_OK);
 	CHECK(rr_file_rename(ROOT "/away-0", path) == RR_OK);
 	CHECK(rr_file_rename(ROOT "/away-0.held", mark) == RR_OK);
+	CHECK(rr_file_rename(ROOT "/away-2", g2) == RR_OK);
 	CHECK(rr_server_create(&cfgs[l], &srv[l]) == RR_OK);
 	CHECK(held_out(l));
 
@@ -5736,8 +5883,8 @@ static int test_lost_default_no_mark(void)
 }
 
 /*
- * A crash inside a founding commit leaves the cluster member list saved and nothing else: the node
- * is still forming, so the commit can be sent again.
+ * A founding commit saves the cluster member list and nothing else: a node that stops before its
+ * restart is a member at the next start, not forming, and add-node brings it in.
  */
 static int test_found_commit_cut(void)
 {
@@ -5769,9 +5916,19 @@ static int test_found_commit_cut(void)
 	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
 	tick_for(1000);
 	watch_stop();
-	CHECK(atomic_load(&watch_seen[9]) == 1 && atomic_load(&watch_seen[13]) == 0);
+	CHECK(atomic_load(&watch_seen[9]) == 0 && atomic_load(&watch_seen[10]) == 0);
 
-	CHECK(wait_leader(&leader) == 0 && join_and_promote(leader) == 0);
+	int cl = cluster_leader();
+	size_t count = 0;
+
+	CHECK(cl >= 0);
+	CHECK(rr_server_member_add(srv[cl], node_id_of(3), "127.0.0.1", ports[3], false) == RR_OK);
+
+	for (uint64_t end = now_ms() + rrt_ms(60000);
+	     voting_of(cl, node_id_of(3), &count) != 1 && (cl = cluster_leader()) >= 0; sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
 	CHECK(wait_leader(&leader) == 0);
 	CHECK(commit_msg(leader, 1, 1, 1, &last) == 0 && wait_applied(last, 30000) == 0);
 	CHECK(rr_server_applied_index(srv[3], RR_GROUP_DEFAULT_ID) >= last);
@@ -6606,6 +6763,40 @@ static int elsewhere_setup(uint64_t *at)
 	CHECK(rr_server_test_group(srv[0], 2, &t) == RR_OK);
 	CHECK(set_group2(t.row_changed, "123", "VVV", at) == 0);
 	CHECK(wait_leader(&leader) == 0 && make_joiner() == 0 && join_and_promote(leader) == 0);
+	return 0;
+}
+
+/* A dry-run drop of a topic no node knows: it goes to the default group. */
+static int ask_unknown_drop(int i, uint32_t rid, ask_t *a)
+{
+	rr_net_topic_drop_t m = {.request_id = rid, .flags = RR_NET_DROP_DRY_RUN};
+
+	snprintf(m.name, sizeof(m.name), "nope");
+	a->type = RR_NET_FRAME_TOPIC_DROP;
+	CHECK(rr_net_topic_drop_encode(&m, a->body, &a->len) == RR_OK);
+	return ask(i, "admin", a);
+}
+
+/*
+ * Until the founding list is applied no node has the default group open, and no node leads it: a
+ * request for it gets NO_LEADER. Once it is applied, the group's leader answers it.
+ */
+static int test_founding_window(void)
+{
+	static ask_t a;
+	int leader = -1;
+
+	rr_server_test_hold_founding(true);
+	CHECK(new_ports() == 0 && start_all() == 0);
+
+	for (int i = 0; i < NODES; i++) {
+		CHECK(ask_unknown_drop(i, 80u + (uint32_t) i, &a) == 0);
+		CHECK(error_of(&a, 80u + (uint32_t) i) == RR_NET_ERR_NO_LEADER);
+	}
+
+	rr_server_test_hold_founding(false);
+	CHECK(wait_leader(&leader) == 0 && ask_unknown_drop(leader, 90, &a) == 0);
+	CHECK(error_of(&a, 90) != RR_NET_ERR_NO_LEADER && a.reply_type != RR_NET_FRAME_REDIRECT);
 	return 0;
 }
 
@@ -8688,6 +8879,7 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(checkpoint_spread),
     RRT_HOOK_CASE(group_members),
     RRT_HOOK_CASE(group_elsewhere),
+    RRT_HOOK_CASE(founding_window),
     RRT_HOOK_CASE(group_elsewhere_read),
     RRT_HOOK_CASE(subscribe_behind),
     RRT_HOOK_CASE(subscribe_cut),
@@ -8712,6 +8904,7 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(cluster_cut),
     RRT_HOOK_CASE(stale_topic_table),
     RRT_HOOK_CASE(join_cluster_snapshot),
+    RRT_HOOK_CASE(wiped_cluster_voter),
     RRT_HOOK_CASE(fragments_hold_election),
     RRT_HOOK_CASE(stale_member_table),
     RRT_HOOK_CASE(join_after_pending_drop),

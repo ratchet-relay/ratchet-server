@@ -126,6 +126,12 @@ static void redirect_closed(struct rr_server *srv, uint32_t group_id, bool reade
 	const rr_group_place_t *place = rr_srvmember_place(srv, group_id, &changed);
 	size_t count = rr_consensus_members(srv->cluster.consensus, members, RR_CONSENSUS_MEMBERS_MAX);
 
+	/* Before the founding list no node opens a data group: there is no member to send it to. */
+	if (!rr_srvfounding_applied(srv)) {
+		rr_srvcl_set_error(reply, request_id, RR_NET_ERR_NO_LEADER);
+		return;
+	}
+
 	if (place != NULL) {
 		rr_group_place_effective(place, rr_apply_members(srv->cluster.replay.apply), &want);
 	}
