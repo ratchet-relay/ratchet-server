@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "client_conn_internal.h"
+#include "ratchet/core/macros.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/net/client_frame.h"
 #include "ratchet/net/frame.h"
@@ -64,6 +65,20 @@ void rrci_link_close(rrc_conn_t *c)
 	}
 
 	rr_socket_close(&c->sock);
+}
+
+void rrci_link_end(rrc_conn_t *c)
+{
+	if (c->ssl != NULL) {
+		int rc = SSL_shutdown(c->ssl);
+		rr_status_t st = rr_socket_finish(
+		    &c->sock, c->timeout_ms < RRCI_END_WAIT_MS ? c->timeout_ms : RRCI_END_WAIT_MS);
+
+		RR_UNUSED(rc);
+		RR_UNUSED(st);
+	}
+
+	rrci_link_close(c);
 }
 
 rrc_status_t rrci_link_check_identity(const rrc_conn_t *c)

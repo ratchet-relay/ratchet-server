@@ -202,7 +202,11 @@ typedef struct rrc_acl_changed {
 /* Open a TLS 1.3 connection and do the hello. On success *out is the connection. */
 rrc_status_t rrc_connect(const rrc_options_t *opts, rrc_conn_t **out);
 
-/* Safe with NULL. */
+/*
+ * Safe with NULL. On a connection that works, the close ends the TLS session and waits until the
+ * server has ended the connection too, for at most one second (less when the timeout of the
+ * connection is shorter): the server gets every frame that was sent before the close.
+ */
 void rrc_close(rrc_conn_t *conn);
 
 const rrc_server_info_t *rrc_server_info(const rrc_conn_t *conn);
@@ -805,7 +809,10 @@ rrc_status_t rrc_consumer_open(const rrc_options_t *opts, const char *topic, con
                                const rrc_consumer_options_t *copts, rrc_consumer_t **out,
                                int *server_error);
 
-/* Safe with NULL. The server keeps the subscription name and its place. */
+/*
+ * Safe with NULL. The server keeps the subscription name and its place. Closes the connection as
+ * rrc_close does, so an acknowledgment sent just before reaches the server.
+ */
 void rrc_consumer_close(rrc_consumer_t *consumer);
 
 /*

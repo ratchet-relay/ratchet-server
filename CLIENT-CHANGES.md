@@ -36,6 +36,16 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-11 · (this commit) · C API behavior: a close no longer loses the last frame
+
+- `rrc_close` and `rrc_consumer_close` used to close the socket at once. With data from the server
+  still unread, the connection was reset, and the server could end it before it read the last
+  frame of the client: an acknowledgment sent just before `rrc_consumer_close` could be lost.
+- Now a close on a connection that works ends the TLS session, stops sending, and reads until the
+  server ends the connection, for at most one second (less when `timeout_ms` is shorter).
+- A close after a failure is immediate, as before.
+- Impact: none for callers. A close can take up to one second when the server does not answer.
+
 ### 2026-12-11 · (this commit) · Server behavior: a lost default group is a group not open
 
 - The case: a node lost its copy of the default group: it starts without the group's saved state

@@ -826,6 +826,7 @@ static int test_threads(void)
 #define RAW(data, len) {FS_RAW, 0, (data), (len), 0, NULL}
 #define SLEEP(ms) {FS_SLEEP, 0, NULL, 0, (ms), NULL}
 #define KEYS() {FS_KEYS, 0, NULL, 0, 0, NULL}
+#define END() {FS_END, 0, NULL, 0, 0, NULL}
 #define STEPS_MAX 16u
 
 static void sub_ok(uint8_t *out, uint32_t rid, uint32_t generation, uint32_t max_messages)
@@ -1432,6 +1433,54 @@ static int test_fake_ack(void)
 	return 0;
 }
 
+/*
+ * The last frame before a close arrives, although the server sent frames that were never read and
+ * writes once more before it reads: a close that resets the connection fails that write, and a
+ * server that ends on a failed write never reads the frame.
+ */
+static int test_fake_close(void)
+{
+	fake_t f;
+	rrc_batch_t b;
+	fs_capture_t ack = {{0}, 0};
+	uint8_t first[256];
+	uint8_t second[256];
+	const uint64_t two[2] = {1, 2};
+	const uint64_t next_two[2] = {3, 4};
+	size_t first_len = batch(first, sizeof(first), SUB, 5, 1, two, 2);
+	size_t second_len = batch(second, sizeof(second), SUB, 5, 3, next_two, 2);
+	const fs_step_t unread[7] = {SEND(RR_NET_FRAME_BATCH, first, first_len),
+	                             SEND(RR_NET_FRAME_BATCH, second, second_len),
+	                             SLEEP(500),
+	                             SEND(RR_NET_FRAME_BATCH, second, second_len),
+	                             SEND(RR_NET_FRAME_BATCH, second, second_len),
+	                             EXPECT(RR_NET_FRAME_ACK, &ack),
+	                             END()};
+	const fs_step_t silent[1] = {SLEEP(2000)};
+	uint64_t t0;
+
+	CHECK(first_len != 0 && second_len != 0);
+	CHECK(fake_open(&f, 5, 2, 5000, unread, 7) == 0);
+	CHECK(rrc_consumer_next(f.c, 3000, &b) == RRC_OK && b.count == 2);
+	rr_clock_sleep_ms(150);
+	CHECK(rrc_consumer_ack(f.c, &b) == RRC_OK);
+	CHECK(fake_close(&f) == 0);
+	CHECK(is_ack(&ack, 2, 5, 2));
+
+	/* A server that does not end the connection holds a close for a second, or for the timeout. */
+	CHECK(fake_open(&f, 5, 2, 5000, silent, 1) == 0);
+	t0 = now_ms();
+	rrc_consumer_close(f.c);
+	CHECK(now_ms() - t0 >= 900 && now_ms() - t0 < 1700);
+	CHECK(fs_join(&f.fs) == 0);
+	CHECK(fake_open(&f, 5, 2, 300, silent, 1) == 0);
+	t0 = now_ms();
+	rrc_consumer_close(f.c);
+	CHECK(now_ms() - t0 >= 250 && now_ms() - t0 < 800);
+	CHECK(fs_join(&f.fs) == 0);
+	return 0;
+}
+
 /* One ctest per entry: rr_add_case_tests reads the names, one entry on a line. */
 /* clang-format off */
 static const rrt_case_t cases[] = {
@@ -1450,6 +1499,7 @@ static const rrt_case_t cases[] = {
     RRT_CASE(fake_timing),
     RRT_CASE(fake_waits),
     RRT_CASE(fake_ack),
+    RRT_CASE(fake_close),
 };
 /* clang-format on */
 

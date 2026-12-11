@@ -21,7 +21,8 @@ typedef enum fs_op {
 	FS_RAW,    /* send data as it is */
 	FS_SLEEP,  /* wait ms */
 	FS_CLOSE,  /* close the connection */
-	FS_KEYS    /* send a TLS key update: a record that carries no frame data */
+	FS_KEYS,   /* send a TLS key update: a record that carries no frame data */
+	FS_END     /* the client ends the TLS session: nothing else arrives, and no bare close */
 } fs_op_t;
 
 #define FS_CAPTURE_BYTES 512u

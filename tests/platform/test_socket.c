@@ -10,6 +10,7 @@
 #include "ratchet/core/macros.h"
 #include "ratchet/platform/clock.h"
 #include "ratchet/platform/socket.h"
+#include "ratchet/platform/thread.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \
@@ -128,12 +129,114 @@ static int test_fail_reason(void)
 	return 0;
 }
 
+/* Sends without a pause for a second and a half, or until the other side is gone. */
+static void *keep_sending(void *arg)
+{
+	const rr_socket_t *s = arg;
+	static const uint8_t data[65536];
+	uint64_t end = now_ms() + 1500u;
+
+	while (now_ms() < end && write(s->fd, data, sizeof(data)) > 0) {
+	}
+
+	return NULL;
+}
+
+/* Resets the connection after 200 ms. */
+static void *reset_later(void *arg)
+{
+	rr_socket_t *s = arg;
+	const struct linger reset = {1, 0};
+
+	rr_clock_sleep_ms(200);
+
+	if (setsockopt(s->fd, SOL_SOCKET, SO_LINGER, &reset, sizeof(reset)) != 0) {
+		return arg;
+	}
+
+	rr_socket_close(s);
+	return NULL;
+}
+
+static int test_finish(void)
+{
+	rr_socket_t listener;
+	rr_socket_t near;
+	rr_socket_t far;
+	rr_socket_t closed = {-1};
+	uint8_t data[10000];
+	uint8_t got[8];
+	uint64_t t0;
+	rr_thread_t sender;
+	void *unused = NULL;
+
+	memset(data, 7, sizeof(data));
+	CHECK(rr_socket_finish(&closed, 100) == RR_ERR_IO);
+
+	/* A peer that sent data and does not close: the wait ends in time. */
+	CHECK(pair(&listener, &near, &far) == 0);
+	CHECK(write(far.fd, data, sizeof(data)) == (ssize_t) sizeof(data));
+	CHECK(write(near.fd, "x", 1) == 1);
+	t0 = now_ms();
+	CHECK(rr_socket_finish(&near, 300) == RR_ERR_TIMEOUT);
+	CHECK(now_ms() - t0 >= 280 && now_ms() - t0 < 1500);
+
+	/* The peer reads the byte and then the end, while this side is still open. */
+	CHECK(rr_socket_set_timeout(&far, 1000) == RR_OK);
+	CHECK(read(far.fd, got, sizeof(got)) == 1 && got[0] == 'x');
+	CHECK(read(far.fd, got, sizeof(got)) == 0);
+
+	/* The unread data was dropped, so the close is no reset, which a read would report. */
+	rr_socket_close(&near);
+	rr_clock_sleep_ms(100);
+	CHECK(read(far.fd, got, sizeof(got)) == 0);
+	rr_socket_close(&far);
+	rr_socket_close(&listener);
+
+	/* A peer that closes after its data: done at once. */
+	CHECK(pair(&listener, &near, &far) == 0);
+	CHECK(write(far.fd, data, sizeof(data)) == (ssize_t) sizeof(data));
+	rr_socket_close(&far);
+	t0 = now_ms();
+	CHECK(rr_socket_finish(&near, 5000) == RR_OK && now_ms() - t0 < 2000);
+	rr_socket_close(&near);
+	rr_socket_close(&listener);
+
+	/* A peer that never stops sending does not hold the caller past the limit. */
+	CHECK(pair(&listener, &near, &far) == 0);
+	CHECK(rr_thread_create(&sender, keep_sending, &far) == RR_OK);
+	t0 = now_ms();
+	CHECK(rr_socket_finish(&near, 300) == RR_ERR_TIMEOUT);
+	CHECK(now_ms() - t0 >= 280 && now_ms() - t0 < 1200);
+	rr_socket_close(&near);
+	CHECK(rr_thread_join(&sender, &unused) == RR_OK);
+	rr_socket_close(&far);
+	rr_socket_close(&listener);
+
+	/* A peer that resets the connection: an error at once, not a wait to the limit. */
+	CHECK(pair(&listener, &near, &far) == 0);
+	CHECK(rr_thread_create(&sender, reset_later, &far) == RR_OK);
+	t0 = now_ms();
+	CHECK(rr_socket_finish(&near, 3000) == RR_ERR_IO);
+	CHECK(now_ms() - t0 >= 150 && now_ms() - t0 < 1500);
+	CHECK(rr_thread_join(&sender, &unused) == RR_OK && unused == NULL);
+	rr_socket_close(&near);
+	rr_socket_close(&listener);
+	return 0;
+}
+
 int main(void)
 {
+	rr_socket_init();
+
 	int rc = test_wait_readable();
 
 	if (rc == 0) {
 		rc = test_fail_reason();
+	}
+
+	if (rc == 0) {
+		rc = test_finish();
 	}
 
 	printf(rc == 0 ? "socket: all tests passed\n" : "socket: FAILED\n");
