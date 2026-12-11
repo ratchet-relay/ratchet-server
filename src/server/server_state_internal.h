@@ -421,9 +421,10 @@ rr_status_t rr_server_group_found(struct rr_server *srv, uint32_t id, uint64_t i
 
 /*
  * Open and start every group of the group table that lists this node, or of which it has a copy,
- * and is not open. The first failure is returned. A group whose copy is lost (rr_srvheld_lost) is
- * not opened and is not a failure: it is logged, the others open, and the next try waits. Raft
- * thread, or before the server runs.
+ * and is not open. A group that fails to open stays closed and the others are tried: the next try
+ * waits. Only RR_ERR_CORRUPT is returned. A group whose copy is lost (rr_srvheld_lost) is not
+ * opened and is not a failure: it is logged, the others open, and the next try waits. Raft thread,
+ * or before the server runs.
  */
 rr_status_t rr_server_group_open_all(struct rr_server *srv);
 
