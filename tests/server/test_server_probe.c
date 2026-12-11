@@ -96,10 +96,13 @@ static int test_probe_while_running(void)
 	CHECK(probe_unticked(r.srv) == 0);
 	CHECK(rr_thread_create(&th, run_main, &r) == RR_OK);
 
+	/* The default group opens once the founding list is applied: until then it is not found. */
 	for (int i = 0; i < 2000; i++) {
-		CHECK(rr_server_test_probe(r.srv, 1, &t, PROBE_MS) == RR_OK);
+		rr_status_t st = rr_server_test_probe(r.srv, 1, &t, PROBE_MS);
 
-		if (t.leader) {
+		CHECK(st == RR_OK || st == RR_ERR_NOT_FOUND);
+
+		if (st == RR_OK && t.leader) {
 			break;
 		}
 

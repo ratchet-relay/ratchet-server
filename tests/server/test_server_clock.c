@@ -199,10 +199,16 @@ static int test_clock_server(void)
 	CHECK(rr_dir_create(ROOT) == RR_OK);
 	make_config(&cfg);
 
-	/* Held before the server exists: its first tick starts the interval at the held time. */
+	/* Held before the server exists: the first tick of the default group starts the interval. */
 	rr_server_test_clock_hold(true);
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
-	CHECK(rr_server_tick(srv) == RR_OK);
+
+	for (int t = 0; t < 5000 && !rr_server_is_leader(srv, RR_GROUP_DEFAULT_ID); t++) {
+		CHECK(rr_server_tick(srv) == RR_OK);
+		rr_clock_sleep_ms(1);
+	}
+
+	CHECK(rr_server_is_leader(srv, RR_GROUP_DEFAULT_ID));
 	CHECK(held_interval(srv, 1) == 0);
 
 	/* Released: the interval ends in real time again. */
