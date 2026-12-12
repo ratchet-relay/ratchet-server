@@ -15,15 +15,15 @@ typedef struct {
 } help_t;
 
 static const help_t helps[] = {
-    {"register-schema", "[options] --root-message NAME TOPIC FILE...", "admin on TOPIC",
+    {"register-schema", "[options] --root-message=NAME TOPIC FILE...", "admin on TOPIC",
 	 "Register a new version of the schema of TOPIC. The first FILE is the root file. The other\n"
 	 "files may be imported by it, by their file name. NAME is the full name of the root\n"
 	 "message, for example shop.Order. Prints the number of the new version.\n"},
     {"list-schemas", "[options] TOPIC", "consume on TOPIC",
 	 "List the versions of the schema of TOPIC and their states.\n"},
-    {"show-schema", "[options] [--version N] [--out DIR] TOPIC", "consume on TOPIC",
-	 "Print a version of the schema of TOPIC, the newest accepted one when --version is not\n"
-	 "given. With --out DIR each file is written to DIR instead; DIR must exist.\n"},
+    {"show-schema", "[options] [--schema-version=N] [--out=DIR] TOPIC", "consume on TOPIC",
+	 "Print a version of the schema of TOPIC, the newest accepted one when --schema-version\n"
+	 "is not given. With --out=DIR each file is written to DIR instead; DIR must exist.\n"},
     {"deprecate-schema", "[options] TOPIC VERSION", "admin on TOPIC",
 	 "Mark a version as deprecated. It still validates messages.\n"},
     {"retire-schema", "[options] TOPIC VERSION", "admin on TOPIC",
@@ -42,7 +42,10 @@ void pb_usage(FILE *to, const char *cmd)
 			fprintf(to, "  %s\n", helps[i].name);
 		}
 
-		fputs("\nRun rr_protobuf COMMAND --help for the options of a command.\n", to);
+		fputs("\nRun rr_protobuf COMMAND --help for the options of a command, and rr_protobuf "
+		      "--version\n"
+		      "for the version.\n",
+		      to);
 		return;
 	}
 
@@ -53,26 +56,19 @@ void pb_usage(FILE *to, const char *cmd)
 		}
 	}
 
-	fputs("Options:\n  -h, --help   show this text\n", to);
+	fputs("Options:\n  -h, --help     show this text\n  -v, --version  show the version\n", to);
 
 	if (strcmp(cmd, "register-schema") == 0) {
-		fputs("  --root-message NAME   the full name of the root message (required)\n", to);
+		fputs("  --root-message=NAME   the full name of the root message (required)\n", to);
 	} else if (strcmp(cmd, "show-schema") == 0) {
-		fputs("  --version N   the version to show, 0 or no option for the newest accepted\n"
-		      "  --out DIR     write the files to DIR\n",
+		fputs("  --schema-version=N   the version to show, 0 or no option for the newest accepted\n"
+		      "  --out=DIR            write the files to DIR\n",
 		      to);
 	}
 
 	fputs("\n", to);
 
-	if (to == stderr) {
-		cli_conn_opts_usage();
-	} else {
-		fputs("Connection options:\n"
-		      "  --host HOST --port PORT --cert FILE --key FILE --ca FILE\n"
-		      "  --server-id ID --timeout SECONDS --profile=NAME\n",
-		      to);
-	}
+	cli_conn_opts_usage(to);
 }
 
 int pb_parse_number(const char *s, int allow_zero, uint32_t *out)
@@ -96,7 +92,12 @@ int pb_parse_plain(const char *cmd, int argc, char **argv, cli_conn_opts_t *conn
 	cli_conn_opts_init(conn);
 	optind = 1;
 
-	while ((code = getopt_long(argc, argv, "h", longopts, NULL)) != -1) {
+	while ((code = cli_getopt(argc, argv, "", longopts)) != -1) {
+		if (code == CLI_OPT_VERSION) {
+			cli_print_version("rr_protobuf");
+			return CLI_EXIT_OK;
+		}
+
 		int taken = cli_conn_opts_take(conn, code, optarg);
 
 		if (taken < 0) {
@@ -196,6 +197,11 @@ int main(int argc, char **argv)
 
 	if (strcmp(cmd, "--help") == 0 || strcmp(cmd, "-h") == 0) {
 		pb_usage(stdout, NULL);
+		return CLI_EXIT_OK;
+	}
+
+	if (strcmp(cmd, "--version") == 0 || strcmp(cmd, "-v") == 0) {
+		cli_print_version("rr_protobuf");
 		return CLI_EXIT_OK;
 	}
 

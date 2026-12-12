@@ -16,9 +16,9 @@ static void usage(FILE *to)
 	      "setting.\n"
 	      "The partition count and the encryption never change.\n\n"
 	      "Settings:\n"
-	      "  --retention D|forever   how long messages stay, for example 7d, 12h\n"
-	      "  --max-message-bytes S   largest message (key and value), for example 1MB\n"
-	      "  --segment-bytes S       segment file roll size, at least 16MB, e.g. 1GB\n\n"
+	      "  --retention=D|forever   how long messages stay, for example 7d, 12h\n"
+	      "  --max-message-bytes=S   largest message (key and value), for example 1MB\n"
+	      "  --segment-bytes=S       segment file roll size, at least 16MB, e.g. 1GB\n\n"
 	      "A change that raises a value applies at once. A change that reduces a value (a shorter\n"
 	      "retention, a lower largest message, a smaller segment) first prints what it does. Then "
 	      "you\n"
@@ -28,17 +28,11 @@ static void usage(FILE *to)
 	      "Options:\n"
 	      "  --dry-run    print the old and new values and the effect, and change nothing\n"
 	      "  --force      skip the question for a reduction\n"
-	      "  -h, --help   show this text\n\n",
+	      "  -h, --help   show this text\n"
+	      "  -v, --version show the version\n\n",
 	      to);
 
-	if (to == stderr) {
-		cli_conn_opts_usage();
-	} else {
-		fputs("Connection options:\n"
-		      "  --host HOST --port PORT --cert FILE --key FILE --ca FILE\n"
-		      "  --server-id ID --timeout SECONDS --profile=NAME\n",
-		      to);
-	}
+	cli_conn_opts_usage(to);
 }
 
 static int bad_value(const char *option, const char *value)
@@ -154,7 +148,12 @@ static int confirmed(const char *name)
 		return 0;
 	}
 
-	line[strcspn(line, "\r\n")] = '\0';
+	char *end = strpbrk(line, "\r\n");
+
+	if (end != NULL) {
+		*end = '\0';
+	}
+
 	return strcmp(line, name) == 0;
 }
 
@@ -195,7 +194,12 @@ int topic_alter(int argc, char **argv)
 
 	cli_conn_opts_init(&conn);
 
-	while ((code = getopt_long(argc, argv, "h", longopts, NULL)) != -1) {
+	while ((code = cli_getopt(argc, argv, "", longopts)) != -1) {
+		if (code == CLI_OPT_VERSION) {
+			cli_print_version("rr_topic");
+			return CLI_EXIT_OK;
+		}
+
 		int taken = cli_conn_opts_take(&conn, code, optarg);
 
 		if (taken < 0) {

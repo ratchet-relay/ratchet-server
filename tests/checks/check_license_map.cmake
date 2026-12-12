@@ -52,6 +52,13 @@ foreach(m IN LISTS apache_modules)
   endforeach()
 endforeach()
 
+# The bash option parser is pasted into ratchetize, an Apache-2.0 file.
+license_of("${SRC_DIR}/tools/cli_common.sh" lic)
+
+if(NOT lic STREQUAL "Apache-2.0")
+  list(APPEND bad "tools/cli_common.sh: it is pasted into ratchetize, so it must be Apache-2.0")
+endif()
+
 file(GLOB_RECURSE files "${SRC_DIR}/src/extension/rr_protobuf/*")
 
 foreach(f IN LISTS files)

@@ -9,25 +9,19 @@ enum { OPT_GRANT = CLI_OPT_FIRST_FREE };
 
 static void usage(FILE *to)
 {
-	fputs("Usage: rr_acl create-principal [options] --grant TOPIC:ACTIONS PRINCIPAL\n\n"
+	fputs("Usage: rr_acl create-principal [options] --grant=TOPIC:ACTIONS PRINCIPAL\n\n"
 	      "Give a principal access to topics. PRINCIPAL is a SPIFFE ID or a prefix that ends in "
 	      "'*'.\n"
 	      "Needs admin on '*', or admin on a topic pattern that covers each TOPIC.\n"
 	      "Safe to run again: rules that exist are left as they are.\n\n"
 	      "Options:\n"
-	      "  --grant TOPIC:ACTIONS   a topic name or a prefix that ends in '*', and publish,\n"
+	      "  --grant=TOPIC:ACTIONS   a topic name or a prefix that ends in '*', and publish,\n"
 	      "                          consume, admin or all, comma separated; repeat for more\n"
-	      "  -h, --help              show this text\n\n",
+	      "  -h, --help              show this text\n"
+	      "  -v, --version           show the version\n\n",
 	      to);
 
-	if (to == stderr) {
-		cli_conn_opts_usage();
-	} else {
-		fputs("Connection options:\n"
-		      "  --host HOST --port PORT --cert FILE --key FILE --ca FILE\n"
-		      "  --server-id ID --timeout SECONDS --profile=NAME\n",
-		      to);
-	}
+	cli_conn_opts_usage(to);
 }
 
 int acl_create(int argc, char **argv)
@@ -43,7 +37,12 @@ int acl_create(int argc, char **argv)
 
 	cli_conn_opts_init(&conn);
 
-	while ((code = getopt_long(argc, argv, "h", longopts, NULL)) != -1) {
+	while ((code = cli_getopt(argc, argv, "", longopts)) != -1) {
+		if (code == CLI_OPT_VERSION) {
+			cli_print_version("rr_acl");
+			return CLI_EXIT_OK;
+		}
+
 		int taken = cli_conn_opts_take(&conn, code, optarg);
 
 		if (taken < 0) {

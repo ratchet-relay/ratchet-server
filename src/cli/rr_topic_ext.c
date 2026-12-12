@@ -33,16 +33,11 @@ static void usage(FILE *to, int enable)
 		      to);
 	}
 
-	fputs("  -h, --help   show this text\n\n", to);
+	fputs("  -h, --help   show this text\n"
+	      "  -v, --version show the version\n\n",
+	      to);
 
-	if (to == stderr) {
-		cli_conn_opts_usage();
-	} else {
-		fputs("Connection options:\n"
-		      "  --host HOST --port PORT --cert FILE --key FILE --ca FILE\n"
-		      "  --server-id ID --timeout SECONDS --profile=NAME\n",
-		      to);
-	}
+	cli_conn_opts_usage(to);
 }
 
 static int report_ext(const rrc_conn_t *c, rrc_status_t st)
@@ -84,7 +79,12 @@ static int topic_ext(int argc, char **argv, int enable)
 
 	cli_conn_opts_init(&conn);
 
-	while ((code = getopt_long(argc, argv, "h", longopts, NULL)) != -1) {
+	while ((code = cli_getopt(argc, argv, "", longopts)) != -1) {
+		if (code == CLI_OPT_VERSION) {
+			cli_print_version("rr_topic");
+			return CLI_EXIT_OK;
+		}
+
 		int taken = cli_conn_opts_take(&conn, code, optarg);
 
 		if (taken < 0) {

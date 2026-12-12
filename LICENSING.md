@@ -26,8 +26,9 @@ under any license, the files an extension builds against, and the shipped extens
 - The extension API: `include/ratchet/abi/rr_ext.h`, `include/ratchet/abi/rr_ext_hooks.h`
 - The shipped extension `rr_protobuf`: `src/extension/rr_protobuf/` (the module that `rrd` loads
   and the `rr_protobuf` library). Its tests and the `rr_protobuf` admin tool are not part of it.
-- The extension kit: `tools/ratchetize.in`, `tools/RatchetExtConfig.cmake.in`. The files that
-  `ratchetize` makes for a new extension belong to whoever runs it.
+- The extension kit: `tools/ratchetize.in`, `tools/RatchetExtConfig.cmake.in`, and
+  `tools/cli_common.sh`, the option parser pasted into `ratchetize` and the other bash tools. The
+  files that `ratchetize` makes for a new extension belong to whoever runs it.
 
 An Apache-2.0 file includes only Apache-2.0 files.
 

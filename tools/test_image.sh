@@ -93,7 +93,7 @@ in_image "set -e
 
 docker run -d --name "$RUN_ID" --network "$RUN_ID" \
 	-v "$RUN_ID-tls:/etc/ratchet/tls:ro" -v "$RUN_ID-keys:/etc/ratchet/keys:ro" \
-	-v "$RUN_ID-conf:/conf:ro" -v "$RUN_ID-data:/data" "$IMAGE" --config /conf/rr.conf -D /data \
+	-v "$RUN_ID-conf:/conf:ro" -v "$RUN_ID-data:/data" "$IMAGE" --config=/conf/rr.conf -D /data \
 	> /dev/null \
 	|| fail "could not start the server container"
 

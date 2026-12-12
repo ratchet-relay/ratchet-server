@@ -26,17 +26,11 @@ static void usage(FILE *to)
 	    "  --force      skip the question and the transaction check; the server aborts the\n"
 	    "               transactions of the topic (a prepared transaction that names other\n"
 	    "               topics too is aborted whole)\n"
-	    "  -h, --help   show this text\n\n",
+	    "  -h, --help   show this text\n"
+	    "  -v, --version show the version\n\n",
 	    to);
 
-	if (to == stderr) {
-		cli_conn_opts_usage();
-	} else {
-		fputs("Connection options:\n"
-		      "  --host HOST --port PORT --cert FILE --key FILE --ca FILE\n"
-		      "  --server-id ID --timeout SECONDS --profile=NAME\n",
-		      to);
-	}
+	cli_conn_opts_usage(to);
 }
 
 static void print_impact(const char *name, const rrc_topic_drop_info_t *i)
@@ -65,7 +59,12 @@ static int confirmed(const char *name)
 		return 0;
 	}
 
-	line[strcspn(line, "\r\n")] = '\0';
+	char *end = strpbrk(line, "\r\n");
+
+	if (end != NULL) {
+		*end = '\0';
+	}
+
 	return strcmp(line, name) == 0;
 }
 
@@ -84,7 +83,12 @@ int topic_drop(int argc, char **argv)
 
 	cli_conn_opts_init(&conn);
 
-	while ((code = getopt_long(argc, argv, "h", longopts, NULL)) != -1) {
+	while ((code = cli_getopt(argc, argv, "", longopts)) != -1) {
+		if (code == CLI_OPT_VERSION) {
+			cli_print_version("rr_topic");
+			return CLI_EXIT_OK;
+		}
+
 		int taken = cli_conn_opts_take(&conn, code, optarg);
 
 		if (taken < 0) {

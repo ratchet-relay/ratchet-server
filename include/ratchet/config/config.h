@@ -192,6 +192,14 @@ const char *rr_config_default_path(void);
  */
 rr_status_t rr_config_load(rr_config_t *cfg, const char *datadir, const char *path, char *err,
                            size_t err_len);
+
+/*
+ * Read only the [ext.<name>] section of the file that rr_config_load would read, with the same
+ * rules. Every other line is skipped, so a mistake there is not reported. Paths are not resolved.
+ * For a tool that checks one extension's settings while the rest of the file may be broken.
+ */
+rr_status_t rr_config_load_ext(rr_config_t *cfg, const char *datadir, const char *path,
+                               const char *name, char *err, size_t err_len);
 rr_status_t rr_config_validate(const rr_config_t *cfg, char *err, size_t err_len);
 
 #endif

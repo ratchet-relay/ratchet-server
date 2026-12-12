@@ -47,7 +47,12 @@ static int confirmed(const char *id)
 		return 0;
 	}
 
-	line[strcspn(line, "\r\n")] = '\0';
+	char *end = strpbrk(line, "\r\n");
+
+	if (end != NULL) {
+		*end = '\0';
+	}
+
 	return strcmp(line, id) == 0;
 }
 
@@ -96,10 +101,6 @@ int cluster_resolve_txn(int argc, char **argv)
 	int code;
 
 	cli_conn_opts_init(&conn);
-
-	if (cli_args_check("rr_cluster", argc, argv, longopts) != CLI_EXIT_OK) {
-		return CLI_EXIT_USAGE;
-	}
 
 	while ((code = cli_getopt(argc, argv, "", longopts)) != -1) {
 		int taken = cli_conn_opts_take(&conn, code, optarg);

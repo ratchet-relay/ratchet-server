@@ -67,20 +67,18 @@ const char *rr_config_default_path(void)
 	return RR_DEFAULT_CONFIG;
 }
 
-rr_status_t rr_config_load(rr_config_t *cfg, const char *datadir, const char *path, char *err,
-                           size_t err_len)
+/* The file that rr_config_load reads, and the base of relative paths, in out (RR_PATH_MAX). */
+static rr_status_t pick_files(const char *datadir, const char *path, char *conf_path, char *base,
+                              const char **out, char *err, size_t err_len)
 {
-	char conf_path[RR_PATH_MAX];
-	char base[RR_PATH_MAX];
-	char *text = NULL;
 	const bool explicit_dir = datadir != NULL && datadir[0] != '\0';
 
 	if (path == NULL && !explicit_dir) {
 		path = RR_DEFAULT_CONFIG;
 	} else if (path == NULL) {
-		int n = snprintf(conf_path, sizeof(conf_path), "%s/rr.conf", datadir);
+		int n = snprintf(conf_path, RR_PATH_MAX, "%s/rr.conf", datadir);
 
-		if (n < 0 || (size_t) n >= sizeof(conf_path)) {
+		if (n < 0 || (size_t) n >= RR_PATH_MAX) {
 			snprintf(err, err_len, "the data directory path is too long (data directory = %s)",
 			         datadir);
 			return RR_ERR_INVALID;
@@ -89,10 +87,25 @@ rr_status_t rr_config_load(rr_config_t *cfg, const char *datadir, const char *pa
 		path = conf_path;
 	}
 
-	if (snprintf(base, sizeof(base), "%s", explicit_dir ? datadir : RR_DEFAULT_DATADIR) >=
-	    (int) sizeof(base)) {
+	if (snprintf(base, RR_PATH_MAX, "%s", explicit_dir ? datadir : RR_DEFAULT_DATADIR) >=
+	    (int) RR_PATH_MAX) {
 		snprintf(err, err_len, "the data directory path is too long (data directory = %s)",
 		         explicit_dir ? datadir : RR_DEFAULT_DATADIR);
+		return RR_ERR_INVALID;
+	}
+
+	*out = path;
+	return RR_OK;
+}
+
+rr_status_t rr_config_load(rr_config_t *cfg, const char *datadir, const char *path, char *err,
+                           size_t err_len)
+{
+	char conf_path[RR_PATH_MAX];
+	char base[RR_PATH_MAX];
+	char *text = NULL;
+
+	if (pick_files(datadir, path, conf_path, base, &path, err, err_len) != RR_OK) {
 		return RR_ERR_INVALID;
 	}
 
@@ -113,4 +126,26 @@ rr_status_t rr_config_load(rr_config_t *cfg, const char *datadir, const char *pa
 	snprintf(cfg->global.config_path, sizeof(cfg->global.config_path), "%s", path);
 
 	return rr_config_resolve_paths(cfg, base, err, err_len);
+}
+
+rr_status_t rr_config_load_ext(rr_config_t *cfg, const char *datadir, const char *path,
+                               const char *name, char *err, size_t err_len)
+{
+	char conf_path[RR_PATH_MAX];
+	char base[RR_PATH_MAX];
+	char *text = NULL;
+
+	if (pick_files(datadir, path, conf_path, base, &path, err, err_len) != RR_OK) {
+		return RR_ERR_INVALID;
+	}
+
+	rr_status_t st = read_file(path, &text, err, err_len);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	st = rr_config_parse_ext_text(cfg, text, name, err, err_len);
+	rr_free(text);
+	return st;
 }

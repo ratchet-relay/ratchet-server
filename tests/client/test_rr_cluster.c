@@ -1008,8 +1008,10 @@ int main(void)
 		CHECK(run_plain("add-node --node=127.0.0.1:7 extra") == 2);
 		CHECK(run_plain("promote-node") == 2);
 		CHECK(run_plain("drop-node --read-only --node=127.0.0.1:4") == 2);
-		CHECK(run_plain("add-node --node 127.0.0.1:4") == 2 && output_has("--node takes a value"));
-		CHECK(run_plain("list-nodes --host 127.0.0.1") == 2 && output_has("--host takes a value"));
+		CHECK(run_plain("add-node --node --read-only") == 2 && output_has("--node takes a value"));
+		CHECK(run_plain("list-nodes --host -p 1") == 2 && output_has("--host takes a value"));
+		CHECK(run_plain("list-nodes -H -p 1") == 2 && output_has("-H takes a value"));
+		CHECK(run_plain("list-nodes --host 127.0.0.1") == 2 && !output_has("takes a value"));
 		CHECK(run_plain("promote-node --node=127.0.0.1:4 --host=127.0.0.1") == 2);
 		CHECK(run_plain("list-nodes --host=127.0.0.1") == 2);
 		CHECK(run_plain("list-nodes --voters=3") == 2);

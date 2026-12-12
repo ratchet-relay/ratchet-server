@@ -569,10 +569,6 @@ static int parse(const command_t *cmd, int argc, char **argv, void *opts,
 
 	*used = NULL;
 
-	if (cli_args_check("rr_bench", argc, argv, cmd->longopts) != CLI_EXIT_OK) {
-		return CLI_EXIT_USAGE;
-	}
-
 	const char *path = NULL;
 
 	if (find_profile(argc, argv, cmd, &path) != 0) {

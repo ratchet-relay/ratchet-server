@@ -7,6 +7,8 @@ umask 077
 PROG=rr_certgen
 SYSCONF_DIR='@RR_SYSCONF_DIR@'
 VERSION='@RR_VERSION@'
+
+@RR_CLI_SH@
 # RR_NODE_HOST_MAX in core/limits.h: 253, the DNS limit of a name.
 HOST_MAX=@RR_NODE_HOST_MAX@
 # The X.509 limit of a common name (RFC 5280, ub-common-name). The base name is the CN.
@@ -117,9 +119,7 @@ die() {
 
 # A wrong command line: exit 2.
 usage_error() {
-	echo "$PROG: $*" >&2
-	echo "Run '$PROG --help' for the options." >&2
-	exit 2
+	rr_usage_exit "$@"
 }
 
 cleanup() {
@@ -135,55 +135,40 @@ if [ "${1:-}" = node ] || [ "${1:-}" = intermediate ]; then
 	shift
 fi
 
-while [ $# -gt 0 ]; do
-	arg=$1
-	shift
-	case $arg in
-	--)
-		[ $# -eq 0 ] || usage_error "$PROG takes no operands: $1"
-		break
-		;;
-	-h | --help)
+LONG="spiffe-id: csr: generate-key name: out-dir: profile: node: days: ca-cert: ca-key: server-ca:
+	config: host: port: domain: force help version"
+
+opt=
+while rr_getopts "hv" "$LONG" opt "$@"; do
+	case $opt in
+	h | help)
 		usage
 		exit 0
 		;;
-	-v | --version)
+	v | version)
 		echo "$PROG $VERSION"
 		exit 0
 		;;
-	--generate-key) GENERATE=1 ;;
-	--force) FORCE=1 ;;
-	--generate-key=* | --force=* | --help=* | --version=*)
-		usage_error "${arg%%=*} takes no value"
-		;;
-	--*=*)
-		val=${arg#*=}
-		case ${arg%%=*} in
-		--spiffe-id) ID=$val ;;
-		--csr) CSR=$val ;;
-		--name) NAME=$val ;;
-		--out-dir) OUT_DIR=$val OUT_DIR_SET=1 ;;
-		--profile) PROFILE=$val PROFILE_SET=1 ;;
-		--node) NODE=$val NODE_SET=1 ;;
-		--days) DAYS=$val ;;
-		--ca-cert) CA_CERT=$val ;;
-		--ca-key) CA_KEY=$val ;;
-		--server-ca) SERVER_CA=$val SERVER_CA_SET=1 ;;
-		--config) CONFIG=$val ;;
-		--host) HOST=$val ;;
-		--port) PORT=$val ;;
-		--domain) DOMAIN=$val ;;
-		*) usage_error "unknown option: ${arg%%=*}" ;;
-		esac
-		;;
-	--spiffe-id | --csr | --name | --out-dir | --profile | --node | --days | --ca-cert | \
-		--ca-key | --server-ca | --config | --host | --port | --domain)
-		usage_error "$arg takes a value: write $arg=VALUE"
-		;;
-	-*) usage_error "unknown option: $arg" ;;
-	*) usage_error "$PROG takes no operands: $arg" ;;
+	generate-key) GENERATE=1 ;;
+	force) FORCE=1 ;;
+	spiffe-id) ID=$OPTARG ;;
+	csr) CSR=$OPTARG ;;
+	name) NAME=$OPTARG ;;
+	out-dir) OUT_DIR=$OPTARG OUT_DIR_SET=1 ;;
+	profile) PROFILE=$OPTARG PROFILE_SET=1 ;;
+	node) NODE=$OPTARG NODE_SET=1 ;;
+	days) DAYS=$OPTARG ;;
+	ca-cert) CA_CERT=$OPTARG ;;
+	ca-key) CA_KEY=$OPTARG ;;
+	server-ca) SERVER_CA=$OPTARG SERVER_CA_SET=1 ;;
+	config) CONFIG=$OPTARG ;;
+	host) HOST=$OPTARG ;;
+	port) PORT=$OPTARG ;;
+	domain) DOMAIN=$OPTARG ;;
 	esac
 done
+
+[ "${#RR_OPERANDS[@]}" -eq 0 ] || usage_error "$PROG takes no operands: ${RR_OPERANDS[0]}"
 
 if [ "$MODE" = node ]; then
 	[ -n "$CA_CERT" ] || CA_CERT="$SYSCONF_DIR/tls/nodes-ca.pem"

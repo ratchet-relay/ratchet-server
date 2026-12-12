@@ -23,26 +23,20 @@ static void usage(FILE *to)
 	    "Needs admin on '*', or admin on a topic pattern that covers each TOPIC.\n"
 	    "Shows the rules of the principal before and after.\n\n"
 	    "Options (at least one --grant or --revoke):\n"
-	    "  --grant TOPIC:ACTIONS   add actions on a topic name or a prefix that ends in '*';\n"
+	    "  --grant=TOPIC:ACTIONS   add actions on a topic name or a prefix that ends in '*';\n"
 	    "                          actions are publish, consume, admin, monitor or all (all has "
 	    "no\n"
 	    "                          monitor), comma separated\n"
-	    "  --revoke TOPIC:ACTIONS  take actions away; the rule must exist\n"
+	    "  --revoke=TOPIC:ACTIONS  take actions away; the rule must exist\n"
 	    "  --force                 allow the change to remove the last rule that gives full admin\n"
-	    "  -h, --help              show this text\n\n"
+	    "  -h, --help              show this text\n"
+	    "  -v, --version           show the version\n\n"
 	    "The options apply in the order given. It refuses a change that removes the last rule\n"
 	    "that gives full admin (admin on '*') unless --force is given. Then only the\n"
 	    "[security] admin_principal of the servers can administer.\n\n",
 	    to);
 
-	if (to == stderr) {
-		cli_conn_opts_usage();
-	} else {
-		fputs("Connection options:\n"
-		      "  --host HOST --port PORT --cert FILE --key FILE --ca FILE\n"
-		      "  --server-id ID --timeout SECONDS --profile=NAME\n",
-		      to);
-	}
+	cli_conn_opts_usage(to);
 }
 
 /* Run the rows on a copy of the rules, to see whether the last full-admin rule would go. */
@@ -139,7 +133,12 @@ int acl_alter(int argc, char **argv)
 
 	cli_conn_opts_init(&conn);
 
-	while ((code = getopt_long(argc, argv, "h", longopts, NULL)) != -1) {
+	while ((code = cli_getopt(argc, argv, "", longopts)) != -1) {
+		if (code == CLI_OPT_VERSION) {
+			cli_print_version("rr_acl");
+			return CLI_EXIT_OK;
+		}
+
 		int taken = cli_conn_opts_take(&conn, code, optarg);
 
 		if (taken < 0) {

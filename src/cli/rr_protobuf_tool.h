@@ -12,7 +12,7 @@
 #define PB_EXT "rr_protobuf"
 #define PB_PROG "rr_protobuf"
 
-enum { PB_OPT_ROOT = CLI_OPT_FIRST_FREE, PB_OPT_VERSION, PB_OPT_OUT };
+enum { PB_OPT_ROOT = CLI_OPT_FIRST_FREE, PB_OPT_SCHEMA_VERSION, PB_OPT_OUT };
 
 /* The reply codes of the ops, as in rr_protobuf_ops.h. */
 #define PB_CODE_BAD_REQUEST 1

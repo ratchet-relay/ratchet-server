@@ -16,20 +16,14 @@ static void usage(FILE *to)
 	    "command changes nothing: it has no cursor and no ack. Needs consume on the topic name\n"
 	    "(admin is not enough). A topic with no message prints that and exits with 0.\n\n"
 	    "Options:\n"
-	    "  --budget SIZE  most bytes of key, headers and value to receive (for example 64KB).\n"
+	    "  --budget=SIZE  most bytes of key, headers and value to receive (for example 64KB).\n"
 	    "                 A larger message is shown without its value. Default: the server's\n"
 	    "  --raw          write only the value to standard output, with no text around it\n"
-	    "  -h, --help     show this text\n\n",
+	    "  -h, --help     show this text\n"
+	    "  -v, --version  show the version\n\n",
 	    to);
 
-	if (to == stderr) {
-		cli_conn_opts_usage();
-	} else {
-		fputs("Connection options:\n"
-		      "  --host HOST --port PORT --cert FILE --key FILE --ca FILE\n"
-		      "  --server-id ID --timeout SECONDS --profile=NAME\n",
-		      to);
-	}
+	cli_conn_opts_usage(to);
 }
 
 static void print_hex(const uint8_t *p, size_t n)
@@ -91,7 +85,12 @@ int topic_sample(int argc, char **argv)
 
 	cli_conn_opts_init(&conn);
 
-	while ((code = getopt_long(argc, argv, "h", longopts, NULL)) != -1) {
+	while ((code = cli_getopt(argc, argv, "", longopts)) != -1) {
+		if (code == CLI_OPT_VERSION) {
+			cli_print_version("rr_topic");
+			return CLI_EXIT_OK;
+		}
+
 		int taken = cli_conn_opts_take(&conn, code, optarg);
 
 		if (taken < 0) {

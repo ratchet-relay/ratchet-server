@@ -71,6 +71,10 @@ rr_status_t rr_config_set_value(const rr_config_key_t *key, rr_config_t *cfg, co
 /* Parse the text in place. On an error err gets a line number and a short reason. */
 rr_status_t rr_config_parse_text(rr_config_t *cfg, char *text, char *err, size_t err_len);
 
+/* As rr_config_parse_text, but read only the lines of [ext.<name>]; every other line is skipped. */
+rr_status_t rr_config_parse_ext_text(rr_config_t *cfg, char *text, const char *name, char *err,
+                                     size_t err_len);
+
 /* Make every relative path absolute against base. */
 rr_status_t rr_config_resolve_paths(rr_config_t *cfg, const char *base, char *err, size_t err_len);
 

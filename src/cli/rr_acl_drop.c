@@ -22,17 +22,11 @@ static void usage(FILE *to)
 	      "[security] admin_principal of the servers can administer.\n\n"
 	      "Options:\n"
 	      "  --force      remove the last full-admin rule too\n"
-	      "  -h, --help   show this text\n\n",
+	      "  -h, --help   show this text\n"
+	      "  -v, --version show the version\n\n",
 	      to);
 
-	if (to == stderr) {
-		cli_conn_opts_usage();
-	} else {
-		fputs("Connection options:\n"
-		      "  --host HOST --port PORT --cert FILE --key FILE --ca FILE\n"
-		      "  --server-id ID --timeout SECONDS --profile=NAME\n",
-		      to);
-	}
+	cli_conn_opts_usage(to);
 }
 
 static int plan_drop(void *ctx, const rrc_acl_rule_t *rules, size_t count, rrc_acl_row_t *rows,
@@ -89,7 +83,12 @@ int acl_drop(int argc, char **argv)
 
 	cli_conn_opts_init(&conn);
 
-	while ((code = getopt_long(argc, argv, "h", longopts, NULL)) != -1) {
+	while ((code = cli_getopt(argc, argv, "", longopts)) != -1) {
+		if (code == CLI_OPT_VERSION) {
+			cli_print_version("rr_acl");
+			return CLI_EXIT_OK;
+		}
+
 		int taken = cli_conn_opts_take(&conn, code, optarg);
 
 		if (taken < 0) {

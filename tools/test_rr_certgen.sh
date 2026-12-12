@@ -70,7 +70,7 @@ expect_ok "help" "$CERTGEN" --help
 expect_ok "version" "$CERTGEN" --version
 expect_fail "no arguments" "required" "$CERTGEN"
 expect_fail "unknown option" "unknown option" run --spiffe-id="$ID" --bogus
-expect_fail "missing value" "takes a value" run --spiffe-id
+expect_fail "missing value" "needs a value" run --spiffe-id
 expect_fail "not a spiffe id" "not a SPIFFE ID" run --spiffe-id=https://example.org/a
 expect_fail "no path" "not a SPIFFE ID" run --spiffe-id=spiffe://rr.test
 expect_fail "dot part" "may not be" run --spiffe-id=spiffe://rr.test/a/../b
@@ -263,12 +263,14 @@ expect_fail "node open CA key" "must not be readable" node --host=db3 --port=744
 	--generate-key --out-dir="$WORK/nout2"
 chmod 600 "$ETC/tls/ca/nodes-ca.key"
 
-# The command line rules: --name=value only, -h and -v, exit 2 for a wrong command line.
+# The command line rules: --name=value or --name value, -h and -v, exit 2 for a wrong command line.
 expect_exit "short version" 0 "rr_certgen " "$CERTGEN" -v
 expect_exit "long version" 0 "rr_certgen " "$CERTGEN" --version
 expect_exit "short help" 0 "Usage:" "$CERTGEN" -h
-expect_exit "space form" 2 "write --spiffe-id=VALUE" run --spiffe-id "$ID"
-expect_exit "node space form" 2 "write --host=VALUE" node --host db1 --port=7443 --domain=rr.test
+expect_exit "space form" 0 "makes its own key" run --spiffe-id "$ID"
+expect_exit "an option for a value" 2 "write --spiffe-id=VALUE" run --spiffe-id --days=1
+expect_exit "node option for a value" 2 "write --host=VALUE" node --host --port=7443 --domain=rr.test
+expect_exit "ambiguous prefix" 2 "ambiguous" run --spiffe-id="$ID" --ca=x
 expect_exit "flag with a value" 2 "takes no value" run --spiffe-id="$ID" --force=yes
 expect_exit "operand" 2 "no operands" run --spiffe-id="$ID" extra
 expect_exit "operand after --" 2 "no operands" run --spiffe-id="$ID" -- extra
@@ -336,7 +338,7 @@ grep -q "enddate -in $P/api.crt" "$WORK/out.log" || fail "the hint does not name
 expect_ok "profile in home" env XDG_CONFIG_HOME=relative HOME="$WORK/home" "$CERTGEN" \
 	--ca-cert="$ETC/tls/clients-ca.crt" --ca-key="$ETC/tls/ca/clients-ca.key" \
 	--server-ca="$ETC/tls/nodes-ca.crt" --config="$ETC/rr.conf" --spiffe-id="$ID" \
-	--generate-key --profile=me2 --node=[::1]:7443
+	--generate-key --profile=me2 "--node=[::1]:7443"
 grep -q "^host = ::1$" "$WORK/home/.config/ratchet/profiles/me2/profile.conf" \
 	|| fail "no IPv6 host in the home profile"
 

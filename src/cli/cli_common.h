@@ -3,39 +3,16 @@
 #ifndef RR_CLI_COMMON_H
 #define RR_CLI_COMMON_H
 
-#include <getopt.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 
+#include "cli_args.h"
 #include "ratchet/client/rr_client.h"
-
-#define CLI_EXIT_OK 0
-#define CLI_EXIT_FAIL 1
-#define CLI_EXIT_USAGE 2
 
 #define CLI_PORT_DEFAULT 7443u
 /* The limit of the client library when -t is not given; the help says "default 10". */
 #define CLI_TIMEOUT_MS_DEFAULT 10000u
-
-/* Option codes above the range of a character. A tool must not use these for its own options. */
-enum {
-	CLI_OPT_HOST = 256,
-	CLI_OPT_PORT,
-	CLI_OPT_CERT,
-	CLI_OPT_KEY,
-	CLI_OPT_CA,
-	CLI_OPT_SERVER_ID,
-	CLI_OPT_TIMEOUT,
-	CLI_OPT_VERSION,
-	CLI_OPT_PROFILE,
-	CLI_OPT_FIRST_FREE
-};
-
-/*
- * Short letters of the common options: -h help, -v version, -H host, -p port, -t timeout, -c cert,
- * -k key, -A ca, -s server-id. A tool must not reuse them for another meaning.
- */
-#define CLI_COMMON_SHORT "hvH:p:t:c:k:A:s:"
 
 /* The connection options as long options. Put this in the long option table of a tool. */
 #define CLI_COMMON_LONG_OPTIONS                                                                    \
@@ -73,28 +50,11 @@ uint32_t cli_timeout_ms(const cli_conn_opts_t *o);
  */
 int cli_conn_opts_take(cli_conn_opts_t *o, int code, const char *arg);
 
-/*
- * Refuse the space form of a long option that takes a value. Scans argv[1..] up to "--" and
- * prints an error that shows the = form for an element like "--host" with no "=" (an unambiguous
- * prefix of a long option counts). Returns CLI_EXIT_OK or CLI_EXIT_USAGE. Call before cli_getopt.
- */
-int cli_args_check(const char *prog, int argc, char *const *argv, const struct option *opts);
-
-/*
- * getopt_long with the common short letters (CLI_COMMON_SHORT) plus extra_short. A common short
- * letter returns the code of its long option (-H gives CLI_OPT_HOST, -v gives CLI_OPT_VERSION),
- * and -h returns 'h'. Everything else is as getopt_long.
- */
-int cli_getopt(int argc, char *const *argv, const char *extra_short, const struct option *opts);
-
-/* Print "<prog> <version>" to stdout. */
-void cli_print_version(const char *prog);
-
 /* The long name of the option with this code, for an error message. */
 const char *cli_option_name(const struct option *opts, int code);
 
 /* The help text of the common options, for the usage message of a tool. */
-void cli_conn_opts_usage(void);
+void cli_conn_opts_usage(FILE *to);
 
 /*
  * Fill the options that the command line left out from a profile: --profile, else RR_PROFILE, else

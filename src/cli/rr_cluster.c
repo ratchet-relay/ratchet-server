@@ -99,8 +99,8 @@ void cluster_usage(FILE *to)
 	    "unknown or there is no answer, 2 for a usage error.\n\n",
 	    to);
 	fputs(
-	    "Options (a value is written with =, as in --host=HOST; a short letter takes a space or\n"
-	    "no space, as in -H HOST or -HHOST):\n"
+	    "Options (a value follows = or a space, as in --host=HOST or --host HOST; a short letter\n"
+	    "takes a space or no space, as in -H HOST or -HHOST):\n"
 	    "  -h, --help             show this text\n"
 	    "  -v, --version          show the version\n"
 	    "  --node=HOST:PORT       the node to add, promote, drop or make leader; for\n"
@@ -806,10 +806,6 @@ int main(int argc, char **argv)
 	argc--;
 	argv++;
 	cli_conn_opts_init(&conn);
-
-	if (cli_args_check("rr_cluster", argc, argv, longopts) != CLI_EXIT_OK) {
-		return CLI_EXIT_USAGE;
-	}
 
 	while ((code = cli_getopt(argc, argv, "", longopts)) != -1) {
 		int taken;

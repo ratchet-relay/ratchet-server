@@ -73,4 +73,4 @@ EXPOSE 7443
 # Arguments given to docker run replace CMD, so a config or data directory elsewhere needs no
 # --entrypoint.
 ENTRYPOINT ["rrd"]
-CMD ["--config", "/etc/ratchet/rr.conf", "-D", "/var/lib/ratchet"]
+CMD ["--config=/etc/ratchet/rr.conf", "-D", "/var/lib/ratchet"]
