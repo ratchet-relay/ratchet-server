@@ -10,6 +10,7 @@
 #include "ratchet/platform/clock.h"
 #include "testcluster.h"
 #include "testport.h"
+#include "testtime.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \
@@ -978,24 +979,37 @@ static int test_group_not_open(void)
 
 	CHECK(seen);
 
-	/* Right after the reopen the nodes can name different leaders, and the old report can stand. */
-	rrc_status_t rc = RRC_ERR_SERVER;
+	/* After the reopen the wait can end on an old report of another leader: transfer again. */
+	int32_t leader = 0;
+	uint64_t now = 0;
 
-	for (int t = 0; t < 300 && rc != RRC_OK; t++) {
-		rc = rrc_leader_transfer(other, "billing", "127.0.0.1", tc_ports[0], NULL);
+	CHECK(rr_clock_monotonic_us(&now) == RR_OK);
+
+	for (uint64_t end = now + rrt_ms(30000) * 1000u; leader != id && now < end;) {
+		rrc_status_t rc = rrc_leader_transfer(other, "billing", "127.0.0.1", tc_ports[0], NULL);
+
 		CHECK(rc == RRC_OK || rc == RRC_ERR_SERVER || rc == RRC_ERR_REDIRECTS);
 
-		if (rc != RRC_OK) {
+		if (rc == RRC_OK) {
+			rc = rrc_group_wait_leader(other, "billing", id, 5000, &leader);
+			CHECK(rc == RRC_OK || rc == RRC_ERR_TIMEOUT);
+		} else {
 			int err = rrc_last_server_error(other);
 
 			CHECK(rc != RRC_ERR_SERVER || err == RRC_SRV_NOT_CAUGHT_UP || err == RRC_SRV_BUSY);
+		}
+
+		if (leader != id) {
 			rr_clock_sleep_ms(100);
 		}
+
+		CHECK(rr_clock_monotonic_us(&now) == RR_OK);
 	}
 
-	int32_t leader = 0;
+	if (leader != id) {
+		fprintf(stderr, "billing: node %d leads, wanted %d\n", (int) leader, (int) id);
+	}
 
-	CHECK(rc == RRC_OK && rrc_group_wait_leader(other, "billing", id, 5000, &leader) == RRC_OK);
 	CHECK(leader == id);
 	rrc_close(other);
 	rrc_close(self);
