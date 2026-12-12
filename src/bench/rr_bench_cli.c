@@ -18,7 +18,13 @@ enum {
 	OPT_THRESHOLD,
 	OPT_DATA_SIZE,
 	OPT_PARTITIONS,
-	OPT_SEGMENT_SIZE
+	OPT_SEGMENT_SIZE,
+	OPT_CERTS,
+	OPT_PORTS,
+	OPT_FOLLOWERS,
+	OPT_INFLIGHT,
+	OPT_MAX_INFLIGHT_APPENDS,
+	OPT_MAX_FRAME_BYTES
 };
 
 /* The options that every measured command takes. */
@@ -39,6 +45,11 @@ typedef struct apply_opts {
 	bench_apply_t a;
 	run_opts_t run;
 } apply_opts_t;
+
+typedef struct replicate_opts {
+	bench_replicate_t c;
+	run_opts_t run;
+} replicate_opts_t;
 
 typedef struct compare_opts {
 	bool sel[BENCH_METRIC_COUNT];
@@ -206,6 +217,54 @@ static void apply_usage(FILE *out)
 	             "The git hash in the run record is read when CMake configures the build.\n");
 }
 
+static void replicate_usage(FILE *out)
+{
+	fprintf(out, "usage: rr_bench replicate --dir=PATH --certs=DIR --ports=LIST [options]\n"
+	             "\n"
+	             "Founds a cluster of 1 + N nodes in this process, all ticked on one thread,\n"
+	             "and commits messages on the leader of the default group until every node\n"
+	             "applied them. The node connections are real TCP and TLS on 127.0.0.1.\n"
+	             "Measures replication: frames and bytes sent between nodes, commit time on\n"
+	             "the leader, CPU of the ticking thread and of the rest of the process.\n"
+	             "\n"
+	             "  -P, --profile=FILE       read options from an INI profile; a flag\n"
+	             "                           overrides a key of it\n"
+	             "  -d, --dir=PATH           work folder for the nodes. It must be missing or\n"
+	             "                           empty\n"
+	             "      --certs=DIR          certificates made by tools/bench_certs.sh for the\n"
+	             "                           same ports\n"
+	             "      --ports=LIST         one port per node, separated by commas\n"
+	             "      --followers=N        nodes besides the leader, 2 to 4 (default 2).\n"
+	             "                           3 or 4 nodes have 3 voters, 5 nodes have 5\n"
+	             "  -n, --count=N            messages (default 10000)\n"
+	             "  -z, --message-size=SIZE  value of each message, at most 8MB (default 1KB)\n"
+	             "      --batch=N            messages per transaction, fewer when they pass\n"
+	             "                           16MB, at most 10000 (default 1)\n"
+	             "      --inflight=N         transactions proposed and not yet applied on the\n"
+	             "                           leader, 1 to 256 (default 1)\n"
+	             "      --max-inflight-appends=N\n"
+	             "                           cluster setting given at founding, 1 to 1024\n"
+	             "                           (default: the cluster default)\n"
+	             "      --max-frame-bytes=SIZE\n"
+	             "                           cluster setting given at founding, 64KB to 8MB\n"
+	             "                           (default: the cluster default)\n"
+	             "  -S, --seed=N             seed of the messages (default 1)\n"
+	             "  -o, --output=FILE        write the run record as JSON to FILE\n"
+	             "      --budget=KEY=LIMIT   fail with exit 4 when a count per message passes\n"
+	             "                           LIMIT. KEY is allocs, alloc-bytes, reads,\n"
+	             "                           read-bytes, writes, write-bytes or syncs, with\n"
+	             "                           -per-msg: --budget=allocs-per-msg=0. Repeatable\n"
+	             "  -h, --help               show this help\n"
+	             "  -v, --version            show the version\n"
+	             "\n"
+	             "Files are not encrypted. Counts are of every node in the process. Frame bytes\n"
+	             "are before TLS. Timings vary between runs.\n"
+	             "\n"
+	             "A profile is an INI file with one [replicate] section of long option names,\n"
+	             "- written as _ (message_size = 1KB), and an optional [budgets] section\n"
+	             "(allocs_per_msg = 0). Lines of at most 256 bytes, at most 16 KB in all.\n");
+}
+
 static void compare_usage(FILE *out)
 {
 	fprintf(out, "usage: rr_bench compare [options] OLD.json NEW.json\n"
@@ -217,8 +276,11 @@ static void compare_usage(FILE *out)
 	             "\n"
 	             "      --metric=LIST        metrics to compare, separated by commas: allocs,\n"
 	             "                           alloc-bytes, reads, read-bytes, writes,\n"
-	             "                           write-bytes, syncs, elapsed, user, sys (default:\n"
-	             "                           the exact counts, allocs to syncs)\n"
+	             "                           write-bytes, syncs, elapsed, user, sys, frames,\n"
+	             "                           frame-bytes, fragments, rest-cpu, queue-peak,\n"
+	             "                           commit-mean, commit-max (default: the exact\n"
+	             "                           counts, allocs to syncs). queue-peak and the\n"
+	             "                           commit times are per run, not per message\n"
 	             "      --threshold=PCT      fail with exit 4 when a metric per message rises\n"
 	             "                           by more than PCT percent, up to 2 decimals. Any\n"
 	             "                           rise from 0 fails. Timings vary between runs\n"
@@ -273,6 +335,88 @@ static int take_commit(bench_commit_t *c, int code, const char *arg)
 			return on_off(arg, &c->encryption);
 		case OPT_FSYNC:
 			return on_off(arg, &c->fsync);
+		default:
+			return -1;
+	}
+}
+
+/* "7001,7002,7003" into ports, and zero after the last. */
+static int take_ports(const char *arg, uint16_t ports[BENCH_NODES_MAX])
+{
+	char one[8];
+	size_t n = 0;
+
+	memset(ports, 0, sizeof(uint16_t) * BENCH_NODES_MAX);
+
+	for (const char *p = arg;; n++) {
+		const char *comma = strchr(p, ',');
+		size_t len = comma == NULL ? strlen(p) : (size_t) (comma - p);
+		uint64_t v = 0;
+
+		if (n == BENCH_NODES_MAX || len == 0 || len >= sizeof(one)) {
+			return -1;
+		}
+
+		memcpy(one, p, len);
+		one[len] = '\0';
+
+		if (cli_parse_u64(one, &v) != 0 || v == 0 || v > UINT16_MAX) {
+			return -1;
+		}
+
+		for (size_t i = 0; i < n; i++) {
+			if (ports[i] == v) {
+				return -1;
+			}
+		}
+
+		ports[n] = (uint16_t) v;
+
+		if (comma == NULL) {
+			return 0;
+		}
+
+		p = comma + 1;
+	}
+}
+
+static int take_replicate(bench_replicate_t *c, int code, const char *arg)
+{
+	uint64_t v = 0;
+
+	switch (code) {
+		case 'd':
+			c->dir = arg;
+			return arg[0] == '\0' ? -1 : 0;
+		case OPT_CERTS:
+			c->certs = arg;
+			return arg[0] == '\0' ? -1 : 0;
+		case OPT_PORTS:
+			return take_ports(arg, c->ports);
+		case OPT_FOLLOWERS:
+			return take_u32(cli_parse_u64, arg, &c->followers);
+		case OPT_INFLIGHT:
+			return take_u32(cli_parse_u64, arg, &c->inflight);
+		case OPT_MAX_INFLIGHT_APPENDS:
+			c->max_inflight_appends = cli_parse_u64(arg, &v) == 0 ? v : 0;
+			return v >= 1u && v <= 1024u ? 0 : -1;
+		case OPT_MAX_FRAME_BYTES:
+			c->max_frame_bytes = cli_parse_size(arg, &v) == 0 ? v : 0;
+			return v >= (64u << 10) && v <= (8u << 20) ? 0 : -1;
+		case 'n':
+			return cli_parse_u64(arg, &c->count) != 0 || c->count == 0 ? -1 : 0;
+		case 'S':
+			return cli_parse_u64(arg, &c->seed);
+		case 'z':
+			return take_u32(cli_parse_size, arg, &c->message_bytes) != 0 || c->message_bytes == 0 ||
+			               c->message_bytes > (8u << 20)
+			           ? -1
+					   : 0;
+		case OPT_BATCH:
+			return take_u32(cli_parse_u64, arg, &c->batch) != 0 || c->batch == 0 ||
+			               c->batch > 10000u
+			           ? -1
+					   : 0;
 		default:
 			return -1;
 	}
@@ -498,6 +642,14 @@ static int take_apply_any(void *opts, int code, const char *arg, bool from_profi
 	return taken != 0 ? (taken < 0 ? -1 : 0) : take_apply(&o->a, code, arg);
 }
 
+static int take_replicate_any(void *opts, int code, const char *arg, bool from_profile)
+{
+	replicate_opts_t *o = opts;
+	int taken = take_run(&o->run, code, arg, from_profile);
+
+	return taken != 0 ? (taken < 0 ? -1 : 0) : take_replicate(&o->c, code, arg);
+}
+
 static int take_compare(void *opts, int code, const char *arg, bool from_profile)
 {
 	compare_opts_t *o = opts;
@@ -663,6 +815,62 @@ int bench_apply(int argc, char **argv)
 	}
 
 	return finish("apply", "apply", argc, argv, true, &o.run, &r);
+}
+
+int bench_replicate(int argc, char **argv)
+{
+	static const struct option longopts[] = {
+	    {"help", no_argument, NULL, 'h'},
+	    {"version", no_argument, NULL, CLI_OPT_VERSION},
+	    {"profile", required_argument, NULL, 'P'},
+	    {"dir", required_argument, NULL, 'd'},
+	    {"certs", required_argument, NULL, OPT_CERTS},
+	    {"ports", required_argument, NULL, OPT_PORTS},
+	    {"followers", required_argument, NULL, OPT_FOLLOWERS},
+	    {"count", required_argument, NULL, 'n'},
+	    {"seed", required_argument, NULL, 'S'},
+	    {"message-size", required_argument, NULL, 'z'},
+	    {"batch", required_argument, NULL, OPT_BATCH},
+	    {"inflight", required_argument, NULL, OPT_INFLIGHT},
+	    {"max-inflight-appends", required_argument, NULL, OPT_MAX_INFLIGHT_APPENDS},
+	    {"max-frame-bytes", required_argument, NULL, OPT_MAX_FRAME_BYTES},
+	    {"output", required_argument, NULL, 'o'},
+	    {"budget", required_argument, NULL, OPT_BUDGET},
+	    {NULL, 0, NULL, 0}};
+	static replicate_opts_t o;
+	static const command_t cmd = {
+	    "replicate", true, "P:d:n:S:z:o:", longopts, replicate_usage, take_replicate_any, 0};
+	bench_replicate_t *c = &o.c;
+	bench_replicate_end_t end;
+	bench_report_t r;
+
+	memset(&o, 0, sizeof(o));
+	bench_replicate_defaults(c);
+
+	int code = parse(&cmd, argc, argv, &o, &o.run.profile);
+
+	if (code >= 0) {
+		return code;
+	}
+
+	if (bench_replicate_check(c) != RR_OK) {
+		replicate_usage(stderr);
+		return CLI_EXIT_USAGE;
+	}
+
+	rr_log_set_level(RR_LOG_ERROR);
+
+	rr_status_t st = bench_replicate_run(c, &r, &end);
+
+	if (st != RR_OK) {
+		fprintf(stderr, "rr_bench: replicate failed, status %d (--dir = %s, --certs = %s)\n",
+		        (int) st, c->dir, c->certs);
+		return CLI_EXIT_FAIL;
+	}
+
+	printf("cluster: %u nodes, %u voters, %u learners; every node applied index %" PRIu64 "\n",
+	       c->followers + 1u, end.voters, end.learners, end.last_index);
+	return finish("replicate", "replicate", argc, argv, true, &o.run, &r);
 }
 
 int bench_compare(int argc, char **argv)

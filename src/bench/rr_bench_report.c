@@ -57,4 +57,28 @@ void bench_report_print(FILE *out, const char *name, const bench_report_t *r)
 	count_line(out, "writes", r->io.write_calls, n);
 	count_line(out, "write bytes", r->io.write_bytes, n);
 	count_line(out, "syncs", r->io.sync_calls, n);
+
+	const bench_repl_report_t *p = &r->repl;
+
+	if (p->commits == 0) {
+		return;
+	}
+
+	uint64_t cpu = r->user_us + r->sys_us;
+
+	count_line(out, "frames", p->frames, n);
+	count_line(out, "frame bytes", p->frame_bytes, n);
+	count_line(out, "fragments", p->fragments, n);
+	time_line(out, "cpu ticking", p->bench_cpu_us, n);
+	time_line(out, "cpu rest", cpu > p->bench_cpu_us ? cpu - p->bench_cpu_us : 0, n);
+	count_line(out, "ctx vol", p->ctx_voluntary, n);
+	count_line(out, "ctx invol", p->ctx_involuntary, n);
+	fprintf(out,
+	        "  %-12s %12.3f ms mean, %.3f ms max over %" PRIu64
+	        " transactions, propose to applied on the leader (timing)\n",
+	        "commit", (double) p->commit_total_us / (double) p->commits / 1e3,
+	        (double) p->commit_max_us / 1e3, p->commits);
+	fprintf(out, "  %-12s %14" PRIu64 " bytes in one send queue at most (since the start)\n",
+	        "queue peak", p->queue_peak);
+	fprintf(out, "  %-12s %14" PRIu64 " in the process at most\n", "threads", p->threads_max);
 }

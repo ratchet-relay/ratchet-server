@@ -16,6 +16,7 @@ static void usage(FILE *out)
 	             "  make-fixture   build a data folder for the other benchmarks\n"
 	             "  commit         append transactions to a log and sync each one\n"
 	             "  apply          apply the log of a fixture to new segments\n"
+	             "  replicate      found a cluster in this process and replicate messages\n"
 	             "  compare        compare two run records\n"
 	             "\n"
 	             "rr_bench COMMAND --help shows the options of a command.\n"
@@ -40,6 +41,10 @@ int main(int argc, char **argv)
 
 	if (argc >= 2 && strcmp(argv[1], "apply") == 0) {
 		return bench_apply(argc - 1, argv + 1);
+	}
+
+	if (argc >= 2 && strcmp(argv[1], "replicate") == 0) {
+		return bench_replicate(argc - 1, argv + 1);
 	}
 
 	if (argc >= 2 && strcmp(argv[1], "compare") == 0) {

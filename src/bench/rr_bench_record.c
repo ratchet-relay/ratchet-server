@@ -92,6 +92,17 @@ static void put_counts(out_buf_t *o, const bench_report_t *r)
 	    "},\n \"timings_us\": {\"elapsed\": %" PRIu64 ", \"user\": %" PRIu64 ", \"sys\": %" PRIu64
 	    "}",
 	    r->elapsed_us, r->user_us, r->sys_us);
+
+	const bench_repl_report_t *p = &r->repl;
+
+	put(o,
+	    ",\n \"replicate\": {\"frames\": %" PRIu64 ", \"frame_bytes\": %" PRIu64
+	    ", \"fragments\": %" PRIu64 ", \"queue_peak\": %" PRIu64 ", \"bench_cpu_us\": %" PRIu64
+	    ",\n  \"commits\": %" PRIu64 ", \"commit_total_us\": %" PRIu64
+	    ", \"commit_max_us\": %" PRIu64 ", \"threads_max\": %" PRIu64
+	    ", \"ctx_voluntary\": %" PRIu64 ", \"ctx_involuntary\": %" PRIu64 "}",
+	    p->frames, p->frame_bytes, p->fragments, p->queue_peak, p->bench_cpu_us, p->commits,
+	    p->commit_total_us, p->commit_max_us, p->threads_max, p->ctx_voluntary, p->ctx_involuntary);
 }
 
 static void put_budgets(out_buf_t *o, const bench_run_t *run, const bench_report_t *r)

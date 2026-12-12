@@ -8,6 +8,7 @@
 #include "ratchet/core/macros.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/net/frame.h"
+#include "ratchet/net/net_stats.h"
 #include "ratchet/platform/clock.h"
 
 /* Frames or messages one pass handles before it polls again, so a busy link cannot starve itself.
@@ -110,6 +111,8 @@ static void begin_frame(io_t *io)
 /* The frame is written: go to the next fragment or drop the message. */
 static void end_frame(io_t *io)
 {
+	RR_NET_COUNT_FRAME(io->pre_len + io->chunk, io->cur->frag);
+
 	if (io->cur->frag && io->frag_pos + io->chunk < io->cur->len) {
 		io->frag_pos += io->chunk;
 		begin_frame(io);

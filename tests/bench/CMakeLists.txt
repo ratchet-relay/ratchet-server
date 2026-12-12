@@ -30,4 +30,19 @@ target_include_directories(test_profile PRIVATE ${PROJECT_SOURCE_DIR}/src/cli)
 target_link_libraries(test_profile PRIVATE rr_bench_fixture rr_cli_common)
 add_test(NAME profile COMMAND test_profile)
 
+add_executable(test_replicate test_replicate.c ${PROJECT_SOURCE_DIR}/tests/net/testpki.c
+	${PROJECT_SOURCE_DIR}/src/bench/rr_bench_cli.c)
+target_include_directories(test_replicate PRIVATE ${PROJECT_SOURCE_DIR}/src/cli
+	${PROJECT_SOURCE_DIR}/tests/net)
+target_link_libraries(test_replicate PRIVATE rr_bench_fixture rr_cli_common rr_testcommon
+	OpenSSL::Crypto)
+add_test(NAME replicate COMMAND test_replicate)
+set_tests_properties(replicate PROPERTIES TIMEOUT 300)
+
+# The script and the tool together. Fixed ports, so it runs alone.
+add_test(NAME bench_replicate_script COMMAND bash
+	${CMAKE_CURRENT_SOURCE_DIR}/bench_replicate_script.sh ${PROJECT_SOURCE_DIR}/tools/bench_certs.sh
+	${PROJECT_BINARY_DIR})
+set_tests_properties(bench_replicate_script PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
+
 rr_apply_quarantine()
