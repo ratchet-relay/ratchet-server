@@ -3,7 +3,8 @@ name: Release
 # Started by hand with a version and a commit: the full suite and one run of each large test binary
 # with every case in one process, on every build. The tag is made only when all of them pass, so a
 # version tag always names a tested commit. A commit with quarantined tests is refused unless
-# allow_quarantined is set; then the tag message names the tests that did not run.
+# allow_quarantined is set; then the tag message names the tests that did not run. After the tag,
+# image.yml builds the server image of the commit and pushes it to ghcr.io under the version.
 on:
   workflow_dispatch:
     inputs:
@@ -111,3 +112,13 @@ jobs:
             -f object="$SHA" -f type=commit --jq .sha)
           gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$VERSION" -f sha="$tag"
           echo "Tagged $SHA as $VERSION" >> "$GITHUB_STEP_SUMMARY"
+
+  image:
+    needs: [check, tag]
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/image.yml
+    with:
+      version: ${{ inputs.version }}
+      sha: ${{ needs.check.outputs.sha }}

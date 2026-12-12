@@ -275,6 +275,34 @@ node later, start it forming and run `rr_cluster add-node --node=HOST:PORT`: it 
 once it has caught up (`--read-only` keeps it non-voting). `rr_cluster drop-node` removes a node;
 move a leader off it first with `rr_cluster transfer-leader`.
 
+## Container image
+
+Each release pushes `ghcr.io/ratchet-relay/ratchet-server:<version>` (as `v0.1.0`) for linux/amd64
+and linux/arm64. A version tag never moves; `latest` follows the newest release that is not a
+pre-release. Pin a version or a digest.
+
+The image runs `rrd --config /etc/ratchet/rr.conf -D /var/lib/ratchet` in the foreground, as the
+user `ratchet` (UID 10001, GID 10001). It holds `rrd`, the admin tools, `rr_certgen` with
+`openssl`, the `rr_protobuf` extension and the license files in `/usr/share/doc/ratchet/`. It holds
+no keys: mount them.
+
+| Path | What |
+|------|------|
+| `/etc/ratchet/rr.conf` | Config. The built-in one is `rr.conf.example` with the log on stderr and no pid file. |
+| `/etc/ratchet/tls/` | `server.pem`, `server.key`, `clients-ca.pem`, `nodes-ca.pem` |
+| `/etc/ratchet/keys/kek.bin` | The KEK: 32 bytes, mode 0600, owned by UID 10001 |
+| `/var/lib/ratchet` | Data directory (a volume) |
+
+```sh
+docker run -d -p 7443:7443 \
+	-v ./tls:/etc/ratchet/tls:ro -v ./keys:/etc/ratchet/keys:ro \
+	-v ./rr.conf:/etc/ratchet/rr.conf:ro -v rr-data:/var/lib/ratchet \
+	ghcr.io/ratchet-relay/ratchet-server:v0.1.0
+```
+
+`tools/test_image.sh <image>` checks an image: it makes throwaway keys, starts the server and asks
+`rr_health`. Build one locally with `docker build -t rr:local .`.
+
 ## Local development
 
 One node on your machine, and client profiles so that the tools need no connection flags.
