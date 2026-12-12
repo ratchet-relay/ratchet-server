@@ -136,6 +136,89 @@ static int test_hdrblock(void)
 	return 0;
 }
 
+static int test_hdrblock_client(void)
+{
+	uint8_t buf[RR_HDRBLOCK_MAX_BYTES];
+	uint8_t val[RR_HDR_VALUE_MAX];
+	rr_header_t many[RR_HDR_CLIENT_COUNT_MAX + 1u];
+	char names[RR_HDR_CLIENT_COUNT_MAX + 1u][RR_HDR_NAME_MAX + 1u];
+	size_t len = 0;
+	size_t count = 99;
+
+	memset(val, 'v', sizeof(val));
+
+	for (size_t i = 0; i <= RR_HDR_CLIENT_COUNT_MAX; i++) {
+		memset(names[i], 'n', RR_HDR_NAME_MAX);
+		names[i][RR_HDR_NAME_MAX] = '\0';
+		many[i].name = names[i];
+		many[i].name_len = RR_HDR_NAME_MAX;
+		many[i].value = val;
+		many[i].value_len = RR_HDR_VALUE_MAX;
+	}
+
+	/* No block and an empty block have no header. */
+	CHECK(rr_hdrblock_client_check(NULL, 0, &count) == RR_OK && count == 0);
+	CHECK(rr_hdrblock_encode(NULL, 0, buf, sizeof(buf), &len) == RR_OK);
+	count = 99;
+	CHECK(rr_hdrblock_client_check(buf, len, &count) == RR_OK && count == 0);
+
+	/* The most headers of the largest size are the most bytes a client may send. */
+	CHECK(rr_hdrblock_encode(many, RR_HDR_CLIENT_COUNT_MAX, buf, sizeof(buf), &len) == RR_OK);
+	CHECK(len == RR_HDRBLOCK_MIN_BYTES + RR_HDR_CLIENT_BYTES_MAX);
+	CHECK(rr_hdrblock_client_check(buf, len, &count) == RR_OK && count == RR_HDR_CLIENT_COUNT_MAX);
+
+	/* A cut block is refused at every length, and never read past its end. */
+	for (size_t i = 0; i < len; i++) {
+		CHECK(rr_hdrblock_client_check(buf, i, &count) == RR_ERR_CORRUPT);
+	}
+
+	/* One header more is above the limit, however small the headers are. */
+	CHECK(rr_hdrblock_encode(many, RR_HDR_CLIENT_COUNT_MAX + 1u, buf, sizeof(buf), &len) == RR_OK);
+	CHECK(rr_hdrblock_client_check(buf, len, &count) == RR_ERR_LIMIT);
+	CHECK(count == RR_HDR_CLIENT_COUNT_MAX + 1u);
+
+	for (size_t i = 0; i <= RR_HDR_CLIENT_COUNT_MAX; i++) {
+		many[i].name = "n";
+		many[i].name_len = 1;
+		many[i].value_len = 0;
+	}
+
+	CHECK(rr_hdrblock_encode(many, RR_HDR_CLIENT_COUNT_MAX + 1u, buf, sizeof(buf), &len) == RR_OK);
+	CHECK(rr_hdrblock_client_check(buf, len, &count) == RR_ERR_LIMIT);
+
+	/* Names of the broker are refused in any place of the block and in any case of the letters. */
+	static const char *const taken[] = {"rr.",  "rr.x", "rr.trace.id", "Rr.x",
+	                                    "rR.x", "RR.",  "RR.x"};
+	static const char *const open[] = {"rr",   "r",    "RR",   "rrx",  "r.r",  "xrr.", "rr-x",
+	                                   "rr_x", "r2.x", "2r.x", "rq.x", "qr.x", "Rq.x", "QR.x"};
+
+	for (size_t i = 0; i < sizeof(taken) / sizeof(taken[0]); i++) {
+		for (size_t at = 0; at < RR_HDR_CLIENT_COUNT_MAX; at++) {
+			rr_header_t h[RR_HDR_CLIENT_COUNT_MAX];
+
+			memcpy(h, many, sizeof(h));
+			h[at].name = taken[i];
+			h[at].name_len = (uint16_t) strlen(taken[i]);
+			CHECK(rr_hdrblock_encode(h, RR_HDR_CLIENT_COUNT_MAX, buf, sizeof(buf), &len) == RR_OK);
+			CHECK(rr_hdrblock_client_check(buf, len, &count) == RR_ERR_DENIED);
+		}
+	}
+
+	for (size_t i = 0; i < sizeof(open) / sizeof(open[0]); i++) {
+		rr_header_t h = {open[i], (uint16_t) strlen(open[i]), NULL, 0};
+
+		CHECK(rr_hdrblock_encode(&h, 1, buf, sizeof(buf), &len) == RR_OK);
+		CHECK(rr_hdrblock_client_check(buf, len, &count) == RR_OK && count == 1);
+	}
+
+	/* A short name is not read past its end: the value length after "rr" is '.' here. */
+	rr_header_t dot = {"rr", 2, val, '.'};
+
+	CHECK(rr_hdrblock_encode(&dot, 1, buf, sizeof(buf), &len) == RR_OK && buf[6] == '.');
+	CHECK(rr_hdrblock_client_check(buf, len, &count) == RR_OK);
+	return 0;
+}
+
 static void fill_record(rr_record_t *r, uint32_t i, const uint8_t *hdr, uint32_t hdr_len,
                         const uint8_t *key, uint32_t key_len, const uint8_t *val, uint32_t val_len)
 {
@@ -316,7 +399,8 @@ static int test_block(int encrypted)
 int main(void)
 {
 	if (test_endian() != 0 || test_file_header() != 0 || test_hdrblock() != 0 ||
-	    test_record() != 0 || test_block(0) != 0 || test_block(1) != 0) {
+	    test_hdrblock_client() != 0 || test_record() != 0 || test_block(0) != 0 ||
+	    test_block(1) != 0) {
 		return 1;
 	}
 
