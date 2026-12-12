@@ -5,12 +5,16 @@
 #include <netdb.h>
 #include <poll.h>
 #include <stdio.h>
+#include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include "platform_socket_internal.h"
 #include "ratchet/core/macros.h"
 #include "ratchet/platform/socket.h"
+
+_Static_assert(sizeof(struct sockaddr_storage) <= sizeof(((rr_socket_addr_t *) 0)->bytes),
+               "rr_socket_addr_t holds any socket address");
 
 static void close_fd(int fd)
 {
@@ -19,8 +23,112 @@ static void close_fd(int fd)
 	RR_UNUSED(rc);
 }
 
-/* Wait for a non-blocking connect to finish. */
-static rr_status_t finish_connect(int fd, uint32_t timeout_ms)
+static rr_status_t set_blocking(int fd, bool on)
+{
+	int flags = fcntl(fd, F_GETFL, 0);
+
+	if (flags < 0) {
+		return RR_ERR_IO;
+	}
+
+	flags = on ? (flags & ~O_NONBLOCK) : (flags | O_NONBLOCK);
+	return fcntl(fd, F_SETFL, flags) == 0 ? RR_OK : RR_ERR_IO;
+}
+
+rr_status_t rr_socket_resolve(const char *host, uint16_t port, rr_socket_addrs_t *out)
+{
+	struct addrinfo hints = {0};
+	struct addrinfo *res = NULL;
+	char service[8];
+
+	hints.ai_family = AF_UNSPEC;
+	hints.ai_socktype = SOCK_STREAM;
+	snprintf(service, sizeof(service), "%u", (unsigned) port);
+	out->n = 0;
+
+	if (getaddrinfo(host, service, &hints, &res) != 0) {
+		return RR_ERR_IO;
+	}
+
+	for (const struct addrinfo *ai = res; ai != NULL && out->n < RR_SOCKET_ADDRS_MAX;
+	     ai = ai->ai_next) {
+		rr_socket_addr_t *a = &out->addr[out->n];
+
+		if (ai->ai_addrlen == 0 || ai->ai_addrlen > sizeof(a->bytes)) {
+			continue;
+		}
+
+		memcpy(a->bytes, ai->ai_addr, ai->ai_addrlen);
+		a->len = (uint32_t) ai->ai_addrlen;
+		out->n++;
+	}
+
+	freeaddrinfo(res);
+	return out->n > 0 ? RR_OK : RR_ERR_IO;
+}
+
+rr_status_t rr_socket_connect_start(const rr_socket_addr_t *a, rr_socket_t *out)
+{
+	struct sockaddr_storage ss;
+
+	out->fd = -1;
+
+	if (a->len == 0 || a->len > sizeof(ss)) {
+		return RR_ERR_INVALID;
+	}
+
+	memset(&ss, 0, sizeof(ss));
+	memcpy(&ss, a->bytes, a->len);
+
+	int fd = socket(ss.ss_family, SOCK_STREAM, 0);
+
+	if (fd < 0) {
+		return RR_ERR_IO;
+	}
+
+	rr_status_t st = set_blocking(fd, false);
+
+	if (st == RR_OK) {
+		st = rr_socket_tune(fd);
+	}
+
+	if (st == RR_OK && connect(fd, (const struct sockaddr *) &ss, (socklen_t) a->len) != 0 &&
+	    errno != EINPROGRESS && errno != EINTR) {
+		st = RR_ERR_IO;
+	}
+
+	if (st != RR_OK) {
+		close_fd(fd);
+		return st;
+	}
+
+	out->fd = fd;
+	return RR_OK;
+}
+
+rr_status_t rr_socket_connect_finish(const rr_socket_t *s, bool *connected)
+{
+	int err = 0;
+	socklen_t len = sizeof(err);
+
+	*connected = false;
+
+	if (getsockopt(s->fd, SOL_SOCKET, SO_ERROR, &err, &len) != 0 || err != 0) {
+		return RR_ERR_IO;
+	}
+
+	struct sockaddr_storage peer;
+	socklen_t peer_len = sizeof(peer);
+
+	if (getpeername(s->fd, (struct sockaddr *) &peer, &peer_len) == 0) {
+		*connected = true;
+		return RR_OK;
+	}
+
+	return errno == ENOTCONN ? RR_OK : RR_ERR_IO;
+}
+
+static rr_status_t wait_writable(int fd, uint32_t timeout_ms)
 {
 	struct pollfd pfd;
 
@@ -34,81 +142,66 @@ static rr_status_t finish_connect(int fd, uint32_t timeout_ms)
 		return RR_ERR_TIMEOUT;
 	}
 
-	if (n < 0) {
-		return RR_ERR_IO;
-	}
-
-	int err = 0;
-	socklen_t len = sizeof(err);
-
-	if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) != 0 || err != 0) {
-		return RR_ERR_IO;
-	}
-
-	return RR_OK;
+	return n < 0 ? RR_ERR_IO : RR_OK;
 }
 
-static rr_status_t connect_one(const struct addrinfo *ai, uint32_t timeout_ms, int *out)
+static rr_status_t connect_one(const rr_socket_addr_t *a, uint32_t timeout_ms, int *out)
 {
-	int fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
-	int flags;
-
-	if (fd < 0) {
-		return RR_ERR_IO;
-	}
-
-	flags = fcntl(fd, F_GETFL, 0);
-
-	if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0) {
-		close_fd(fd);
-		return RR_ERR_IO;
-	}
-
-	rr_status_t st = RR_OK;
-
-	if (connect(fd, ai->ai_addr, ai->ai_addrlen) != 0) {
-		st = errno == EINPROGRESS ? finish_connect(fd, timeout_ms) : RR_ERR_IO;
-	}
-
-	if (st == RR_OK && fcntl(fd, F_SETFL, flags) != 0) {
-		st = RR_ERR_IO;
-	}
-
-	if (st == RR_OK) {
-		st = rr_socket_tune(fd);
-	}
+	rr_socket_t s;
+	bool up = false;
+	rr_status_t st = rr_socket_connect_start(a, &s);
 
 	if (st != RR_OK) {
-		close_fd(fd);
 		return st;
 	}
 
-	*out = fd;
+	st = rr_socket_connect_finish(&s, &up);
+
+	if (st == RR_OK && !up) {
+		st = wait_writable(s.fd, timeout_ms);
+
+		if (st == RR_OK) {
+			st = rr_socket_connect_finish(&s, &up);
+		}
+
+		if (st == RR_OK && !up) {
+			st = RR_ERR_IO;
+		}
+	}
+
+	if (st == RR_OK) {
+		st = set_blocking(s.fd, true);
+	}
+
+	if (st != RR_OK) {
+		close_fd(s.fd);
+		return st;
+	}
+
+	*out = s.fd;
 	return RR_OK;
 }
 
 rr_status_t rr_socket_connect(const char *host, uint16_t port, uint32_t timeout_ms,
                               rr_socket_t *out)
 {
-	struct addrinfo hints = {0};
-	struct addrinfo *res = NULL;
-	char service[8];
+	rr_socket_addrs_t addrs;
 
-	hints.ai_family = AF_UNSPEC;
-	hints.ai_socktype = SOCK_STREAM;
-	snprintf(service, sizeof(service), "%u", (unsigned) port);
 	out->fd = -1;
 
-	if (getaddrinfo(host, service, &hints, &res) != 0) {
-		return RR_ERR_IO;
+	rr_status_t st = rr_socket_resolve(host, port, &addrs);
+
+	if (st != RR_OK) {
+		return st;
 	}
 
-	rr_status_t st = RR_ERR_IO;
+	for (size_t i = 0; i < addrs.n; i++) {
+		st = connect_one(&addrs.addr[i], timeout_ms, &out->fd);
 
-	for (const struct addrinfo *ai = res; ai != NULL && st != RR_OK; ai = ai->ai_next) {
-		st = connect_one(ai, timeout_ms, &out->fd);
+		if (st == RR_OK) {
+			break;
+		}
 	}
 
-	freeaddrinfo(res);
 	return st;
 }

@@ -12,6 +12,10 @@ add_executable(test_socket test_socket.c)
 target_link_libraries(test_socket PRIVATE rr_platform rr_core)
 add_test(NAME socket COMMAND test_socket)
 
+add_executable(test_evloop test_evloop.c)
+target_link_libraries(test_evloop PRIVATE rr_platform rr_core)
+add_test(NAME evloop COMMAND test_evloop)
+
 add_executable(test_region test_region.c)
 target_link_libraries(test_region PRIVATE rr_platform)
 add_test(NAME region COMMAND test_region)
