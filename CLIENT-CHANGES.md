@@ -36,6 +36,21 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-11 · (this commit) · Server behavior: PUBLISH refuses headers above the client limits
+
+- The record of a `PUBLISH` message may carry a header block (`include/ratchet/format/hdrblock.h`).
+  The server stores it and sends it back in `BATCH`, `MESSAGE` and `SAMPLE_OK`, as before.
+- Before: the server checked only the structure of the block, so a client could send more than
+  the 8 headers it is allowed, and names that start with `rr.`, which are kept for the broker.
+- Now a message is refused with `BAD_REQUEST` when its block has more than 8 headers, or a header
+  name that starts with `rr.` in any case of the letters (`rr.`, `Rr.`, `rR.`, `RR.`). Inside a
+  transaction the refusal aborts the transaction, as any refused message does.
+- Unchanged: a name has 1 to 32 bytes of `A-Z a-z 0-9 . _ -` and a value has at most 512 bytes,
+  so 8 headers take at most 4,384 bytes. Header bytes do not count toward `max_message_bytes`,
+  which limits the key and the value.
+- Impact: required for an SDK that sends headers: stay within the two rules. None for an SDK that
+  sends an empty block, as the Java SDK and `librr_client` do today.
+
 ### 2026-12-11 · (this commit) · C API behavior: a close no longer loses the last frame
 
 - `rrc_close` and `rrc_consumer_close` used to close the socket at once. With data from the server

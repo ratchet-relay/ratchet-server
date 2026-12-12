@@ -7,6 +7,7 @@
 #include "ratchet/core/limits.h"
 #include "ratchet/core/log.h"
 #include "ratchet/core/mem.h"
+#include "ratchet/format/hdrblock.h"
 #include "ratchet/server/server.h"
 #include "server_client_internal.h"
 #include "server_clock_internal.h"
@@ -135,6 +136,23 @@ static void none_reject(struct rr_server *srv, uint16_t code)
 	}
 }
 
+/* Whether the headers of a record break a rule for clients. */
+static bool headers_refused(const rr_record_t *r)
+{
+	size_t count = 0;
+	rr_status_t st = rr_hdrblock_client_check(r->hdr_block, r->hdr_block_len, &count);
+
+	if (st == RR_ERR_LIMIT) {
+		RR_LOG_DEBUG("refused a publish: %zu headers, a client may send %u", count,
+		             (unsigned) RR_HDR_CLIENT_COUNT_MAX);
+	} else if (st == RR_ERR_DENIED) {
+		RR_LOG_DEBUG("refused a publish: a header name starts with " RR_HDR_BROKER_PREFIX
+		             ", which is kept for the broker");
+	}
+
+	return st != RR_OK;
+}
+
 /*
  * The error code for a refused message, or 0 when it passes. g and topic_id are from
  * rr_srvcl_topic_access: check the right first, so a client cannot find out which topics exist.
@@ -156,6 +174,10 @@ static uint16_t check_message(rr_server_group_t *g, const rr_net_publish_msg_t *
 
 	if (r->offset_delta != 0 || r->seq_delta != 0 || r->ts_delta_us != 0 || r->payload_tag != 0 ||
 	    memcmp(r->idem_key, zero, RR_IDEM_KEY_BYTES) == 0) {
+		return RR_NET_ERR_BAD_REQUEST;
+	}
+
+	if (headers_refused(r)) {
 		return RR_NET_ERR_BAD_REQUEST;
 	}
 

@@ -18,6 +18,7 @@
 #include "ratchet/crypto/node_id.h"
 #include "ratchet/format/block.h"
 #include "ratchet/format/file_header.h"
+#include "ratchet/format/hdrblock.h"
 #include "ratchet/format/topic_payload.h"
 #include "ratchet/net/client_frame.h"
 #include "ratchet/net/frame.h"
@@ -7554,6 +7555,185 @@ static int test_sample(void)
 	return 0;
 }
 
+#define HDR_TEST_COUNT (RR_HDR_CLIENT_COUNT_MAX + 1u)
+#define HDR_TEST_BYTES                                                                             \
+	(RR_HDRBLOCK_MIN_BYTES + HDR_TEST_COUNT * (2u + RR_HDR_NAME_MAX + 2u + RR_HDR_VALUE_MAX))
+
+/* A block of count headers of the largest size. Header at, when it is one of them, gets name. */
+static int header_block(uint8_t *out, size_t count, size_t at, const char *name, size_t *len)
+{
+	uint8_t value[RR_HDR_VALUE_MAX];
+	char names[HDR_TEST_COUNT][RR_HDR_NAME_MAX + 1u];
+	rr_header_t h[HDR_TEST_COUNT];
+
+	CHECK(count <= HDR_TEST_COUNT);
+	memset(value, 'v', sizeof(value));
+
+	for (size_t i = 0; i < count; i++) {
+		memset(names[i], 'n', RR_HDR_NAME_MAX);
+		names[i][RR_HDR_NAME_MAX] = '\0';
+		names[i][0] = (char) ('a' + (int) i);
+
+		if (i == at) {
+			snprintf(names[i], sizeof(names[i]), "%s", name);
+		}
+
+		h[i].name = names[i];
+		h[i].name_len = (uint16_t) strlen(names[i]);
+		h[i].value = value;
+		h[i].value_len = RR_HDR_VALUE_MAX;
+	}
+
+	CHECK(rr_hdrblock_encode(h, count, out, HDR_TEST_BYTES, len) == RR_OK);
+	return 0;
+}
+
+/* Publish one message to "events" with a header block. */
+static int publish_headers(rrt_client_t *c, uint32_t rid, uint8_t mode, uint8_t id,
+                           const uint8_t *block, size_t len, reply_t *r)
+{
+	rr_record_t rec = {0};
+	rr_net_publish_t head = {rid, mode, RR_NET_ACK_COMMIT, 1};
+	size_t n = 0;
+
+	memset(rec.idem_key, id, RR_IDEM_KEY_BYTES);
+	rec.hdr_block = block;
+	rec.hdr_block_len = (uint32_t) len;
+	rec.value = (const uint8_t *) "body";
+	rec.value_len = 4;
+	rr_net_publish_head_encode(&head, frame_buf);
+	CHECK(rr_net_publish_msg_encode("events", &rec, frame_buf + RR_NET_PUBLISH_FIXED,
+	                                sizeof(frame_buf) - RR_NET_PUBLISH_FIXED, &n) == RR_OK);
+	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_PUBLISH, frame_buf, RR_NET_PUBLISH_FIXED + n) == 0);
+	return recv_reply(c, r);
+}
+
+/* The next BATCH holds message seq alone, with this header block. */
+static int delivered_block(rrt_client_t *c, uint64_t seq, const uint8_t *block, size_t len)
+{
+	rr_net_batch_t h;
+	rr_net_batch_iter_t it;
+	rr_net_batch_entry_t e;
+	uint8_t type = 0;
+	size_t n = 0;
+
+	CHECK(rrt_client_recv_frame(c, &type, dbuf, sizeof(dbuf), &n) == 0);
+	CHECK(type == RR_NET_FRAME_BATCH);
+	CHECK(rr_net_batch_decode(dbuf, n, &h, &it) == RR_OK && h.count == 1);
+	CHECK(rr_net_batch_next(&it, &e) == RR_OK && e.sequence == seq);
+	CHECK(e.rec.hdr_block_len == len && memcmp(e.rec.hdr_block, block, len) == 0);
+	return 0;
+}
+
+/*
+ * A client may send 8 headers and no name that starts with "rr." in any case. What it sent comes
+ * back as it was, in a batch and in a sample. A message that breaks a rule is refused and stores
+ * nothing.
+ */
+static int test_publish_headers(void)
+{
+	static const uint8_t none[RR_HDRBLOCK_MIN_BYTES] = {0, 0};
+	static uint8_t full[HDR_TEST_BYTES];
+	static uint8_t small[HDR_TEST_BYTES];
+	static uint8_t alike[HDR_TEST_BYTES];
+	static uint8_t bad[HDR_TEST_BYTES];
+	rr_net_sample_ok_t sample;
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint32_t id = 0;
+	uint8_t type = 0;
+	size_t full_len = 0;
+	size_t small_len = 0;
+	size_t alike_len = 0;
+	size_t bad_len = 0;
+	size_t n = 0;
+
+	clean_nodes();
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "events", 1, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 1, &id));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
+	                 "events*", &r) == 0);
+	CHECK(is_acl_ok(&r, 2, 1));
+
+	/* The most headers of the largest size, alone. One header in a transaction. */
+	CHECK(header_block(full, RR_HDR_CLIENT_COUNT_MAX, HDR_TEST_COUNT, NULL, &full_len) == 0);
+	CHECK(full_len == RR_HDRBLOCK_MIN_BYTES + RR_HDR_CLIENT_BYTES_MAX);
+	CHECK(publish_headers(&user, 10, RR_NET_PUBLISH_ALONE, 1, full, full_len, &r) == 0);
+	CHECK(is_publish_ok(&r, 10, 1, RR_NET_MSG_OK, 0));
+	CHECK(header_block(small, 1, 0, "trace.id", &small_len) == 0);
+	CHECK(begin_on(&user, 11, "events", &r) == 0 && r.type == RR_NET_FRAME_BEGIN_OK);
+	CHECK(publish_headers(&user, 12, RR_NET_PUBLISH_IN_TXN, 2, small, small_len, &r) == 0);
+	CHECK(is_publish_ok(&r, 12, 1, RR_NET_MSG_OK, 0));
+	CHECK(simple(&user, RR_NET_FRAME_COMMIT, 13, &r) == 0 && is_commit_ok(&r, 13));
+
+	/* A name that is shorter than the prefix of the broker, or only looks like it, is a client's.
+	 */
+	CHECK(header_block(alike, 2, 0, "rr", &alike_len) == 0);
+	CHECK(publish_headers(&user, 14, RR_NET_PUBLISH_ALONE, 3, alike, alike_len, &r) == 0);
+	CHECK(is_publish_ok(&r, 14, 1, RR_NET_MSG_OK, 0));
+
+	/* One header too many, and a name of the broker: first, in upper case, in the last place. */
+	CHECK(header_block(bad, HDR_TEST_COUNT, HDR_TEST_COUNT, NULL, &bad_len) == 0);
+	CHECK(publish_headers(&user, 20, RR_NET_PUBLISH_ALONE, 4, bad, bad_len, &r) == 0);
+	CHECK(is_error(&r, 20, RR_NET_ERR_BAD_REQUEST));
+	CHECK(header_block(bad, 1, 0, "rr.x", &bad_len) == 0);
+	CHECK(publish_headers(&user, 21, RR_NET_PUBLISH_ALONE, 5, bad, bad_len, &r) == 0);
+	CHECK(is_error(&r, 21, RR_NET_ERR_BAD_REQUEST));
+	CHECK(header_block(bad, 1, 0, "Rr.x", &bad_len) == 0);
+	CHECK(publish_headers(&user, 19, RR_NET_PUBLISH_ALONE, 5, bad, bad_len, &r) == 0);
+	CHECK(is_error(&r, 19, RR_NET_ERR_BAD_REQUEST));
+	CHECK(header_block(bad, RR_HDR_CLIENT_COUNT_MAX, RR_HDR_CLIENT_COUNT_MAX - 1u, "rr.",
+	                   &bad_len) == 0);
+	CHECK(publish_headers(&user, 22, RR_NET_PUBLISH_ALONE, 6, bad, bad_len, &r) == 0);
+	CHECK(is_error(&r, 22, RR_NET_ERR_BAD_REQUEST));
+
+	/* In a transaction the refusal aborts it: the message before it is not stored either. */
+	CHECK(begin_on(&user, 23, "events", &r) == 0 && r.type == RR_NET_FRAME_BEGIN_OK);
+	CHECK(publish_headers(&user, 24, RR_NET_PUBLISH_IN_TXN, 7, small, small_len, &r) == 0);
+	CHECK(is_publish_ok(&r, 24, 1, RR_NET_MSG_OK, 0));
+	CHECK(publish_headers(&user, 25, RR_NET_PUBLISH_IN_TXN, 8, bad, bad_len, &r) == 0);
+	CHECK(is_error(&r, 25, RR_NET_ERR_BAD_REQUEST));
+	CHECK(simple(&user, RR_NET_FRAME_COMMIT, 26, &r) == 0);
+	CHECK(is_error(&r, 26, RR_NET_ERR_TXN_ABORTED));
+	CHECK(header_block(bad, HDR_TEST_COUNT, HDR_TEST_COUNT, NULL, &bad_len) == 0);
+	CHECK(begin_on(&user, 27, "events", &r) == 0 && r.type == RR_NET_FRAME_BEGIN_OK);
+	CHECK(publish_headers(&user, 28, RR_NET_PUBLISH_IN_TXN, 9, bad, bad_len, &r) == 0);
+	CHECK(is_error(&r, 28, RR_NET_ERR_BAD_REQUEST));
+	CHECK(simple(&user, RR_NET_FRAME_COMMIT, 29, &r) == 0);
+	CHECK(is_error(&r, 29, RR_NET_ERR_TXN_ABORTED));
+
+	/* A message with no header follows the three that were stored. */
+	CHECK(publish(&user, 30, RR_NET_PUBLISH_ALONE, "events", 10, 4, &r) == 0);
+	CHECK(is_publish_ok(&r, 30, 1, RR_NET_MSG_OK, 0));
+	CHECK(subscribe(&user, 31, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 1, "app", "events", &r) == 0);
+	CHECK(r.type == RR_NET_FRAME_SUBSCRIBE_OK);
+	CHECK(delivered_block(&user, 1, full, full_len) == 0);
+	CHECK(delivered_block(&user, 2, small, small_len) == 0);
+	CHECK(delivered_block(&user, 3, alike, alike_len) == 0);
+	CHECK(delivered_block(&user, 4, none, sizeof(none)) == 0);
+
+	/* A sample has the headers too. Its reply is larger than a reply_t. */
+	rr_net_sample_t ask = {.request_id = 40};
+	uint8_t body[RR_NET_SAMPLE_FIXED + RR_NET_TOPIC_NAME_BYTES];
+
+	snprintf(ask.name, sizeof(ask.name), "events");
+	CHECK(rr_net_sample_encode(&ask, body, &n) == RR_OK);
+	CHECK(rrt_client_send_frame(&user, RR_NET_FRAME_SAMPLE, body, n) == 0);
+	CHECK(rrt_client_recv_frame(&user, &type, dbuf, sizeof(dbuf), &n) == 0);
+	CHECK(type == RR_NET_FRAME_SAMPLE_OK);
+	CHECK(rr_net_sample_ok_decode(dbuf, n, &sample) == RR_OK && sample.count == 1);
+	CHECK(sample.sequence == 1 && sample.rec.hdr_block_len == full_len);
+	CHECK(memcmp(sample.rec.hdr_block, full, full_len) == 0);
+
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	return 0;
+}
+
 static int test_large_publish_plain(void)
 {
 	return test_large_publish(false);
@@ -7594,6 +7774,7 @@ static const rrt_case_t cases[] = {
     RRT_CASE(members),
     RRT_CASE(found),
     RRT_CASE(sample),
+    RRT_CASE(publish_headers),
     RRT_CASE(accept_clients),
     RRT_CASE(reload_retain),
     RRT_CASE(reserved_connections),

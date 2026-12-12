@@ -114,3 +114,80 @@ rr_status_t rr_hdrblock_parse(const uint8_t *in, size_t avail, size_t *len)
 	*len = pos;
 	return RR_OK;
 }
+
+/* The prefix is lower case. A letter of the name matches in either case. */
+static int name_is_brokers(const uint8_t *name, size_t len)
+{
+	static const char prefix[] = RR_HDR_BROKER_PREFIX;
+
+	if (len < sizeof(prefix) - 1u) {
+		return 0;
+	}
+
+	for (size_t i = 0; i < sizeof(prefix) - 1u; i++) {
+		uint8_t c = name[i];
+
+		if (c >= 'A' && c <= 'Z') {
+			c = (uint8_t) (c - 'A' + 'a');
+		}
+
+		if (c != (uint8_t) prefix[i]) {
+			return 0;
+		}
+	}
+
+	return 1;
+}
+
+rr_status_t rr_hdrblock_client_check(const uint8_t *block, size_t len, size_t *count)
+{
+	size_t pos = RR_HDRBLOCK_MIN_BYTES;
+
+	*count = 0;
+
+	if (block == NULL) {
+		return RR_OK;
+	}
+
+	if (len < RR_HDRBLOCK_MIN_BYTES) {
+		return RR_ERR_CORRUPT;
+	}
+
+	*count = rr_get_le16(block);
+
+	if (*count > RR_HDR_CLIENT_COUNT_MAX) {
+		return RR_ERR_LIMIT;
+	}
+
+	for (size_t i = 0; i < *count; i++) {
+		if (len - pos < 2) {
+			return RR_ERR_CORRUPT;
+		}
+
+		size_t name_len = rr_get_le16(block + pos);
+
+		pos += 2;
+
+		if (len - pos < name_len + 2u) {
+			return RR_ERR_CORRUPT;
+		}
+
+		if (name_is_brokers(block + pos, name_len)) {
+			return RR_ERR_DENIED;
+		}
+
+		pos += name_len;
+
+		size_t value_len = rr_get_le16(block + pos);
+
+		pos += 2;
+
+		if (len - pos < value_len) {
+			return RR_ERR_CORRUPT;
+		}
+
+		pos += value_len;
+	}
+
+	return RR_OK;
+}
