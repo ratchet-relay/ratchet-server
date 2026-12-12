@@ -143,4 +143,8 @@ void rr_evloop_wake(const rr_evloop_t *l)
 	RR_UNUSED(rc);
 }
 
+#else
+
+_Static_assert(1, "evloop_kqueue.c is built on macOS only");
+
 #endif

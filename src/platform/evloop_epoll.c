@@ -163,4 +163,8 @@ void rr_evloop_wake(const rr_evloop_t *l)
 	RR_UNUSED(rc);
 }
 
+#else
+
+_Static_assert(1, "evloop_epoll.c is built on Linux only");
+
 #endif
