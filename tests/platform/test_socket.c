@@ -225,6 +225,16 @@ static int test_finish(void)
 	return 0;
 }
 
+static int test_resolve(void)
+{
+	rr_socket_addrs_t addrs;
+
+	CHECK(rr_socket_resolve("127.0.0.1", 9, &addrs) == RR_OK && addrs.n == 1);
+	CHECK(addrs.addr[0].len > 0 && addrs.addr[0].len <= sizeof(addrs.addr[0].bytes));
+	CHECK(rr_socket_resolve("no-such-host.invalid", 9, &addrs) == RR_ERR_IO && addrs.n == 0);
+	return 0;
+}
+
 int main(void)
 {
 	rr_socket_init();
@@ -237,6 +247,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_finish();
+	}
+
+	if (rc == 0) {
+		rc = test_resolve();
 	}
 
 	printf(rc == 0 ? "socket: all tests passed\n" : "socket: FAILED\n");

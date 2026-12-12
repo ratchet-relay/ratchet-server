@@ -3,6 +3,8 @@
 #ifndef RR_SOCKET_H
 #define RR_SOCKET_H
 
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "ratchet/core/status.h"
@@ -30,6 +32,35 @@ rr_status_t rr_socket_accept(const rr_socket_t *listener, uint32_t timeout_ms, r
 /* RR_ERR_TIMEOUT when the connection is not up in time, RR_ERR_IO when it is refused. */
 rr_status_t rr_socket_connect(const char *host, uint16_t port, uint32_t timeout_ms,
                               rr_socket_t *out);
+
+/* A guess: enough for the IPv4 and IPv6 answers of one host name. Further answers are dropped. */
+#define RR_SOCKET_ADDRS_MAX 8
+
+/* One resolved address. Holds a system socket address, so no system header is needed here. */
+typedef struct rr_socket_addr {
+	uint8_t bytes[128];
+	uint32_t len;
+} rr_socket_addr_t;
+
+typedef struct rr_socket_addrs {
+	rr_socket_addr_t addr[RR_SOCKET_ADDRS_MAX];
+	size_t n;
+} rr_socket_addrs_t;
+
+/* Look up host and port, blocking: a name may take as long as the resolver. RR_ERR_IO for none. */
+rr_status_t rr_socket_resolve(const char *host, uint16_t port, rr_socket_addrs_t *out);
+
+/*
+ * Start a connect to one address without waiting. *out is non-blocking with TCP_NODELAY on.
+ * RR_ERR_IO when the connect failed at once.
+ */
+rr_status_t rr_socket_connect_start(const rr_socket_addr_t *a, rr_socket_t *out);
+
+/*
+ * The state of a started connect: RR_OK with *connected false while it is in progress, true when it
+ * is up; RR_ERR_IO when it failed, after which the socket is only good to close.
+ */
+rr_status_t rr_socket_connect_finish(const rr_socket_t *s, bool *connected);
 
 /* Limit one blocking read or write. 0 means no limit. */
 rr_status_t rr_socket_set_timeout(const rr_socket_t *s, uint32_t timeout_ms);

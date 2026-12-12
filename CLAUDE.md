@@ -165,12 +165,12 @@ The server uses POSIX.1-2008 for these. The build defines `_POSIX_C_SOURCE=20080
 |------|-----------|-------|
 | Threads, mutexes, condition variables | pthreads | `src/platform/` wrappers |
 | Files, `fsync`, `fallocate`, `pwrite` | POSIX | `src/platform/` wrappers |
-| Event loop | epoll or io_uring (Linux), kqueue (macOS) | `src/platform/` wrappers |
+| Event loop | epoll (Linux), kqueue (macOS) | `src/platform/evloop*.c` |
 | TLS, AES-GCM | OpenSSL 3.5 LTS or newer | `src/crypto/`, `src/net/` only |
 
 - Call platform interfaces only from `src/platform/`. Other modules use the `rr_` wrappers.
 - Call OpenSSL only from the crypto and net modules.
-- Put every Linux-only call (`epoll`, `io_uring`, `fallocate`) behind `#ifdef __linux__` in `src/platform/`.
+- Put every Linux-only call (`epoll`, `eventfd`, `fallocate`) behind `#ifdef __linux__` in `src/platform/`.
 
 ### Naming
 
