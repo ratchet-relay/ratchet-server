@@ -31,11 +31,13 @@ RUN cmake -B /build -G Ninja \
 	&& cmake --build /build \
 	&& cmake --install /build --strip
 
-# The image config logs to stderr for Docker and has no pid file; mount your own over it.
+# The image config logs info to stderr for Docker and has no pid file; mount your own over it.
 RUN sed -e 's|^file = .*/rrd\.log$|file = stderr|' -e 's|^pid_file = .*|pid_file =|' \
-		/etc/ratchet/rr.conf.example > /etc/ratchet/rr.conf \
+		-e 's|^level = .*|level = info|' /etc/ratchet/rr.conf.example > /etc/ratchet/rr.conf \
 	&& grep -q '^file = stderr$' /etc/ratchet/rr.conf \
-	&& grep -q '^pid_file =$' /etc/ratchet/rr.conf
+	&& grep -q '^pid_file =$' /etc/ratchet/rr.conf \
+	&& [ "$(grep -c '^level = ' /etc/ratchet/rr.conf)" = 1 ] \
+	&& grep -q '^level = info$' /etc/ratchet/rr.conf
 
 
 FROM ${DEBIAN_IMAGE}

@@ -288,7 +288,7 @@ no keys: mount them.
 
 | Path | What |
 |------|------|
-| `/etc/ratchet/rr.conf` | Config. The built-in one is `rr.conf.example` with the log on stderr and no pid file. |
+| `/etc/ratchet/rr.conf` | Config. The built-in one is `rr.conf.example` with the log on stderr at level `info` and no pid file. |
 | `/etc/ratchet/tls/` | `server.pem`, `server.key`, `clients-ca.pem`, `nodes-ca.pem` |
 | `/etc/ratchet/keys/kek.bin` | The KEK: 32 bytes, mode 0600, owned by UID 10001 |
 | `/var/lib/ratchet` | Data directory (a volume) |

@@ -45,6 +45,9 @@ KEYS=$(docker run --rm --entrypoint find "$IMAGE" /etc/ratchet -type f \
 	\( -name '*.key' -o -name '*.pem' -o -name '*.bin' \))
 [ -z "$KEYS" ] || fail "the image holds key material: $KEYS"
 
+LEVEL=$(docker run --rm --entrypoint sed "$IMAGE" -n 's/^level = //p' /etc/ratchet/rr.conf)
+[ "$LEVEL" = info ] || fail "the built-in config logs at level '$LEVEL', not info"
+
 for f in /usr/bin/rrd /usr/bin/rr_cluster /usr/bin/rr_health /usr/bin/rr_acl /usr/bin/rr_topic \
 	/usr/bin/rr_certgen /usr/bin/openssl /usr/lib/ratchet/extensions/rr_protobuf.so \
 	/usr/share/doc/ratchet/LICENSE /usr/share/doc/ratchet/NOTICE /etc/ratchet/rr.conf; do
