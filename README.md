@@ -275,6 +275,53 @@ node later, start it forming and run `rr_cluster add-node --node=HOST:PORT`: it 
 once it has caught up (`--read-only` keeps it non-voting). `rr_cluster drop-node` removes a node;
 move a leader off it first with `rr_cluster transfer-leader`.
 
+## Container image
+
+Each release pushes `ghcr.io/ratchet-relay/ratchet-server:<version>` (as `v0.1.0`) for linux/amd64
+and linux/arm64. A version tag never moves; `latest` follows the newest release that is not a
+pre-release. Pin a version or a digest.
+
+The image runs `rrd --config /etc/ratchet/rr.conf -D /var/lib/ratchet` in the foreground
+(entrypoint `rrd`, the rest is the default command), as the user `ratchet` (UID 10001, GID 10001). It holds `rrd`, the admin tools, `rr_certgen` with
+`openssl`, the `rr_protobuf` extension and the license files in `/usr/share/doc/ratchet/`. It holds
+no keys: mount them.
+
+| Path | What |
+|------|------|
+| `/etc/ratchet/rr.conf` | Config. The built-in one is `rr.conf.example` with the log on stderr at level `info` and no pid file. |
+| `/etc/ratchet/tls/` | `server.pem`, `server.key`, `clients-ca.pem`, `nodes-ca.pem` |
+| `/etc/ratchet/keys/kek.bin` | The KEK: 32 bytes, mode 0600, owned by UID 10001 |
+| `/var/lib/ratchet` | Data directory (a volume) |
+
+```sh
+docker run -d -p 7443:7443 \
+	-v ./tls:/etc/ratchet/tls:ro -v ./keys:/etc/ratchet/keys:ro \
+	-v ./rr.conf:/etc/ratchet/rr.conf:ro -v rr-data:/var/lib/ratchet \
+	ghcr.io/ratchet-relay/ratchet-server:v0.1.0
+```
+
+### Other locations
+
+Arguments after the image name replace `--config /etc/ratchet/rr.conf -D /var/lib/ratchet`:
+`--config` names the config file and `-D` the data directory. Everything else is in the config:
+`data_dir` and `txlog_dir` (relative to the data directory), `tls_cert`, `tls_key`, `tls_ca`,
+`peer_tls_ca`, `kek_path`, `extension_path` and the log `file`.
+
+```sh
+docker run -d -p 7443:7443 \
+	-v ./rr.conf:/var/rr.conf:ro -v /srv/rr-data:/var/lib/data \
+	-v ./tls:/etc/ratchet/tls:ro -v ./keys:/etc/ratchet/keys:ro \
+	ghcr.io/ratchet-relay/ratchet-server:v0.1.0 --config /var/rr.conf -D /var/lib/data
+```
+
+The data directory must be writable by UID 10001: `chown 10001:10001 /srv/rr-data` on the host, or
+`fsGroup: 10001` in Kubernetes. A new Docker volume at a path that is not in the image belongs to
+root, and `rrd` cannot write to it. In Kubernetes, `args:` replaces the default command and keeps
+the entrypoint.
+
+`tools/test_image.sh <image>` checks an image: it makes throwaway keys, starts the server and asks
+`rr_health`. Build one locally with `docker build -t rr:local .`.
+
 ## Local development
 
 One node on your machine, and client profiles so that the tools need no connection flags.

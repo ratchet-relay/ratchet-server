@@ -3,7 +3,13 @@ name: Release
 # Started by hand with a version and a commit: the full suite and one run of each large test binary
 # with every case in one process, on every build. The tag is made only when all of them pass, so a
 # version tag always names a tested commit. A commit with quarantined tests is refused unless
-# allow_quarantined is set; then the tag message names the tests that did not run.
+# allow_quarantined is set; then the tag message names the tests that did not run. After the tag,
+# image.yml builds the server image of the commit and pushes it to ghcr.io under the version.
+#
+# The ruleset "Release Tags" lets only org admins and the GitHub App ratchet-release make v* tags;
+# GITHUB_TOKEN cannot bypass a ruleset. The tag job makes the tag with a short-lived token of that
+# app: its ID is the repository variable RELEASE_APP_ID and its key the secret
+# RELEASE_APP_PRIVATE_KEY.
 on:
   workflow_dispatch:
     inputs:
@@ -92,11 +98,19 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      contents: write
+      contents: read
     steps:
+      - name: Get a token of the release app
+        id: app
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+
       - name: Make the tag
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
           VERSION: ${{ inputs.version }}
           SHA: ${{ needs.check.outputs.sha }}
           QUARANTINED: ${{ needs.check.outputs.quarantined }}
@@ -111,3 +125,13 @@ jobs:
             -f object="$SHA" -f type=commit --jq .sha)
           gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$VERSION" -f sha="$tag"
           echo "Tagged $SHA as $VERSION" >> "$GITHUB_STEP_SUMMARY"
+
+  image:
+    needs: [check, tag]
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/image.yml
+    with:
+      version: ${{ inputs.version }}
+      sha: ${{ needs.check.outputs.sha }}

@@ -38,6 +38,12 @@ if(RR_TEST_BASH AND RR_TEST_OPENSSL)
 		COMMAND ${RR_TEST_BASH} ${PROJECT_SOURCE_DIR}/tools/test_install_twice.sh
 			${CMAKE_COMMAND} ${PROJECT_BINARY_DIR} ${CMAKE_CURRENT_BINARY_DIR}/testdata/install_twice
 			/opt/rr-install-twice ${RR_INSTALL_BINDIR} $<TARGET_FILE:rr_topic>)
+
+	add_test(NAME install_root_prefix
+		COMMAND ${RR_TEST_BASH} ${PROJECT_SOURCE_DIR}/tools/test_install_root_prefix.sh
+			${CMAKE_COMMAND} ${PROJECT_BINARY_DIR}
+			${CMAKE_CURRENT_BINARY_DIR}/testdata/install_root_prefix ${RR_INSTALL_SYSCONFDIR}
+			${RR_INSTALL_BINDIR} ${RR_INSTALL_KEYS})
 endif()
 
 add_executable(fake_rrd fake_rrd.c)

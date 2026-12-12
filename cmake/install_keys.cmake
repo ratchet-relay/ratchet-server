@@ -8,10 +8,9 @@ cmake_policy(VERSION 3.20)
 # RR_KEYS_DOMAIN, RR_KEYS_DAYS, RR_KEYS_OPENSSL.
 
 include(${CMAKE_CURRENT_LIST_DIR}/node_uri.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/install_prefix.cmake)
 
-set(_etc "${CMAKE_INSTALL_PREFIX}")
-cmake_path(APPEND _etc "${RR_KEYS_ETC}")
-cmake_path(NORMAL_PATH _etc)
+rr_install_path(_etc "${RR_KEYS_ETC}")
 set(_etc "$ENV{DESTDIR}${_etc}")
 set(_keys "${_etc}/keys")
 set(_tls "${_etc}/tls")

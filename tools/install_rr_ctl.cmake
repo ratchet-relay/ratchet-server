@@ -2,12 +2,10 @@
 
 cmake_policy(VERSION 3.20)
 
+include(${CMAKE_CURRENT_LIST_DIR}/../cmake/install_prefix.cmake)
+
 foreach(_name BINDIR SYSCONFDIR)
-	set(_value "${RR_CTL_${_name}}")
-	set(_base "${CMAKE_INSTALL_PREFIX}")
-	cmake_path(APPEND _base "${_value}")
-	cmake_path(NORMAL_PATH _base)
-	set(RR_CTL_${_name}_ABS "${_base}")
+	rr_install_path(RR_CTL_${_name}_ABS "${RR_CTL_${_name}}")
 endforeach()
 
 set(RR_SYSCONF_DIR "${RR_CTL_SYSCONFDIR_ABS}")
