@@ -36,6 +36,30 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-12 · (this commit) · C API: `rrc_consumer_seek`
+
+- New function: `rrc_consumer_seek` moves a consumer to another place in its topic with one `SEEK`
+  frame. New constants for the kind: `RRC_SEEK_SEQUENCE`, `RRC_SEEK_EARLIEST`, `RRC_SEEK_LATEST`,
+  `RRC_SEEK_TIME` (a commit time in microseconds).
+- On `RRC_OK` the server stored the new place for the subscription name, and the call gives the
+  sequence the consumer stands after. Batches that arrived before the reply are not delivered,
+  and a batch from before the seek is no longer acknowledged.
+- The messages of the last batch stay valid until the next `rrc_consumer_next`,
+  `rrc_consumer_seek` or `rrc_consumer_close`: a seek ends them too.
+- A refusal (`RRC_ERR_SERVER` with `BAD_REQUEST`, `CURSOR_BEHIND_RETENTION`, `BUSY`, `NO_LEADER`
+  or `DENIED`) keeps the subscription and the connection, so the seek can be made again.
+  `NO_LEADER` is retried inside the call first, as other requests do.
+- After a refusal the place did not move, but batches that arrived before it were read and are
+  lost to this connection, while the server counts them as sent. So the next `rrc_consumer_next`
+  after such a refusal closes the connection and returns `RRC_ERR_IO`, unless a seek succeeded
+  first. A refusal with no batch before it leaves the consumer as it was.
+- A seek on a consumer that stands by (another consumer of the name is the active one) is refused
+  with `BAD_REQUEST`, the same code as a sequence of 0 or past the end.
+- No reply within `timeout_ms` is `RRC_ERR_TIMEOUT` and closes the connection: it is not known
+  whether the place moved. `BUSY` has the same unknown outcome.
+- With this a consumer can start somewhere else than its stored place: open, then seek.
+- Impact: optional.
+
 ### 2026-12-11 · (this commit) · Server behavior: PUBLISH refuses headers above the client limits
 
 - The record of a `PUBLISH` message may carry a header block (`include/ratchet/format/hdrblock.h`).

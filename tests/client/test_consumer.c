@@ -668,6 +668,145 @@ static int test_ack(void)
 	return 0;
 }
 
+/* Seek, trying again while the group has no leader or the node is busy. */
+static rrc_status_t seek_settled(rrc_consumer_t *c, uint8_t kind, uint64_t value, uint64_t *cursor)
+{
+	rrc_status_t rc = RRC_ERR_IO;
+
+	for (int attempt = 0; attempt < 300; attempt++) {
+		rc = rrc_consumer_seek(c, kind, value, cursor);
+
+		if (!transient(rc, rrc_consumer_server_error(c))) {
+			break;
+		}
+
+		rr_clock_sleep_ms(50);
+	}
+
+	return rc;
+}
+
+#define SEEK_MESSAGES 6u
+
+/* Read messages 1 to SEEK_MESSAGES. times gets the commit time of each, by sequence. */
+static int read_times(rrc_consumer_t *c, uint8_t tag, uint64_t *times, rrc_batch_t *first)
+{
+	uint32_t want = 1;
+	uint64_t end = now_ms() + 20000u;
+
+	while (want <= SEEK_MESSAGES) {
+		rrc_batch_t b;
+
+		CHECK(now_ms() < end);
+		CHECK(rrc_consumer_next(c, 1000, &b) == RRC_OK);
+
+		if (b.count != 0 && want == 1) {
+			*first = b;
+		}
+
+		for (size_t i = 0; i < b.count; i++) {
+			CHECK(want <= SEEK_MESSAGES && is_message_n(&b.messages[i], want, tag));
+			times[want] = b.messages[i].commit_time_us;
+			want++;
+		}
+	}
+
+	return 0;
+}
+
+static int test_seek(void)
+{
+	opt_t a;
+	opt_t u;
+	rrc_conn_t *admin = NULL;
+	rrc_conn_t *pub = NULL;
+	rrc_consumer_t *c = NULL;
+	rrc_consumer_t *standby = NULL;
+	rrc_consumer_options_t copts = {2, 0};
+	rrc_batch_t first;
+	rrc_batch_t b;
+	uint64_t times[SEEK_MESSAGES + 1u] = {0};
+	uint64_t cursor = 99;
+	int code = 0;
+
+	CHECK(start_cluster() == 0);
+	cluster_opts(&a, tc_ports[0], "admin");
+	cluster_opts(&u, tc_ports[1], "user");
+	CHECK(rrc_connect(&a.o, &admin) == RRC_OK);
+	CHECK(create_topic(admin, "ct_seek") == 0);
+	CHECK(rrc_connect(&u.o, &pub) == RRC_OK);
+
+	/* The wait keeps the commit times of two messages apart. */
+	for (uint32_t n = 1; n <= SEEK_MESSAGES; n++) {
+		CHECK(publish_n(pub, "ct_seek", n, 0x5E) == 0);
+		rr_clock_sleep_ms(3);
+	}
+
+	CHECK(open_settled(&u.o, "ct_seek", "app", &copts, &c, &code) == RRC_OK);
+
+	/* Bad arguments. */
+	CHECK(rrc_consumer_seek(NULL, RRC_SEEK_LATEST, 0, &cursor) == RRC_ERR_ARG);
+	CHECK(rrc_consumer_seek(c, RRC_SEEK_TIME + 1u, 0, &cursor) == RRC_ERR_ARG);
+	CHECK(rrc_consumer_seek(c, RRC_SEEK_EARLIEST, 1, &cursor) == RRC_ERR_ARG);
+	CHECK(rrc_consumer_seek(c, RRC_SEEK_LATEST, 1, &cursor) == RRC_ERR_ARG);
+	CHECK(cursor == 99);
+	CHECK(read_times(c, 0x5E, times, &first) == 0);
+	CHECK(first.first_sequence == 1 && times[3] < times[4]);
+
+	/* To a sequence: that message is the next one. The server stored the place for the name. */
+	CHECK(seek_settled(c, RRC_SEEK_SEQUENCE, 3, &cursor) == RRC_OK && cursor == 2);
+	CHECK(read_range(c, 3, SEEK_MESSAGES, 0x5E) == 0);
+	CHECK(rrc_consumer_ack(c, &first) == RRC_OK);
+	rrc_consumer_close(c);
+	CHECK(reopen_at(&u.o, "ct_seek", 3, &c, &b) == 0);
+
+	/* To the first message, and past the last one: only a new message comes then. */
+	CHECK(seek_settled(c, RRC_SEEK_EARLIEST, 0, &cursor) == RRC_OK && cursor == 0);
+	CHECK(read_range(c, 1, SEEK_MESSAGES, 0x5E) == 0);
+	CHECK(seek_settled(c, RRC_SEEK_LATEST, 0, &cursor) == RRC_OK && cursor == SEEK_MESSAGES);
+	CHECK(rrc_consumer_next(c, 300, &b) == RRC_OK && b.count == 0);
+	CHECK(publish_n(pub, "ct_seek", SEEK_MESSAGES + 1u, 0x5E) == 0);
+	CHECK(read_range(c, SEEK_MESSAGES + 1u, SEEK_MESSAGES + 1u, 0x5E) == 0);
+
+	/* To a time: the first message committed at or after it, the last place when there is none. */
+	CHECK(seek_settled(c, RRC_SEEK_TIME, times[4], &cursor) == RRC_OK && cursor == 3);
+	CHECK(read_range(c, 4, SEEK_MESSAGES + 1u, 0x5E) == 0);
+	CHECK(seek_settled(c, RRC_SEEK_TIME, times[4] - 1u, &cursor) == RRC_OK && cursor == 3);
+	CHECK(seek_settled(c, RRC_SEEK_TIME, 1, &cursor) == RRC_OK && cursor == 0);
+	CHECK(seek_settled(c, RRC_SEEK_TIME, UINT64_MAX, &cursor) == RRC_OK);
+	CHECK(cursor == SEEK_MESSAGES + 1u);
+	CHECK(rrc_consumer_next(c, 300, &b) == RRC_OK && b.count == 0);
+
+	/* Sequence 0 and a sequence past the end are refused. One past the last message is the end. */
+	cursor = 99;
+	CHECK(seek_settled(c, RRC_SEEK_SEQUENCE, SEEK_MESSAGES + 3u, &cursor) == RRC_ERR_SERVER);
+	CHECK(rrc_consumer_server_error(c) == RRC_SRV_BAD_REQUEST && cursor == 99);
+	CHECK(seek_settled(c, RRC_SEEK_SEQUENCE, 0, &cursor) == RRC_ERR_SERVER);
+	CHECK(rrc_consumer_server_error(c) == RRC_SRV_BAD_REQUEST);
+	CHECK(seek_settled(c, RRC_SEEK_SEQUENCE, SEEK_MESSAGES + 2u, &cursor) == RRC_OK);
+	CHECK(cursor == SEEK_MESSAGES + 1u);
+
+	/* No batch arrived during the refusals, so the consumer goes on. */
+	CHECK(publish_n(pub, "ct_seek", SEEK_MESSAGES + 2u, 0x5E) == 0);
+	CHECK(read_range(c, SEEK_MESSAGES + 2u, SEEK_MESSAGES + 2u, 0x5E) == 0);
+	CHECK(seek_settled(c, RRC_SEEK_SEQUENCE, 5, NULL) == RRC_OK);
+	CHECK(read_range(c, 5, SEEK_MESSAGES + 2u, 0x5E) == 0);
+
+	/* A second consumer of the name stands by: it cannot move the place. */
+	CHECK(open_settled(&u.o, "ct_seek", "app", &copts, &standby, &code) == RRC_OK);
+	CHECK(seek_settled(standby, RRC_SEEK_EARLIEST, 0, &cursor) == RRC_ERR_SERVER);
+	CHECK(rrc_consumer_server_error(standby) == RRC_SRV_BAD_REQUEST);
+	CHECK(rrc_consumer_next(standby, 300, &b) == RRC_OK && b.count == 0);
+	CHECK(seek_settled(c, RRC_SEEK_EARLIEST, 0, &cursor) == RRC_OK && cursor == 0);
+	CHECK(read_range(c, 1, SEEK_MESSAGES + 2u, 0x5E) == 0);
+
+	rrc_consumer_close(standby);
+	rrc_consumer_close(c);
+	rrc_close(pub);
+	rrc_close(admin);
+	return 0;
+}
+
 /* The server sends no more than its window of messages that are not acknowledged. */
 static int test_window(void)
 {
@@ -1433,6 +1572,325 @@ static int test_fake_ack(void)
 	return 0;
 }
 
+static void seek_ok_body(uint8_t *out, uint32_t rid, uint32_t generation, uint64_t cursor)
+{
+	rr_net_seek_ok_t ok = {rid, generation, cursor};
+
+	rr_net_seek_ok_encode(&ok, out);
+}
+
+static int is_seek(const fs_capture_t *k, uint32_t rid, uint8_t kind, uint64_t value)
+{
+	rr_net_seek_t m;
+
+	return rr_net_seek_decode(k->body, k->len, &m) == RR_OK && m.request_id == rid &&
+	       m.subscription_id == SUB && m.kind == kind && m.value == value;
+}
+
+/*
+ * A seek, request id 2, on a consumer of generation 5 that gets an optional batch and then one
+ * frame. The seek fails with want, and unless it is a refusal the connection is closed.
+ */
+static int seek_gives(const uint8_t *pre, size_t pre_len, uint8_t type, const uint8_t *body,
+                      size_t len, rrc_status_t want, int want_code)
+{
+	fake_t f;
+	rrc_batch_t b;
+	uint64_t cursor = 99;
+	const fs_step_t with[4] = {EXPECT(RR_NET_FRAME_SEEK, NULL),
+	                           SEND(RR_NET_FRAME_BATCH, pre, pre_len), SEND(type, body, len),
+	                           SLEEP(100)};
+	const fs_step_t without[3] = {EXPECT(RR_NET_FRAME_SEEK, NULL), SEND(type, body, len),
+	                              SLEEP(100)};
+	rrc_status_t after = want == RRC_ERR_ENDED ? RRC_ERR_ENDED : RRC_ERR_IO;
+
+	CHECK(fake_open(&f, 5, 2, 5000, pre != NULL ? with : without, pre != NULL ? 4 : 3) == 0);
+	CHECK(rrc_consumer_seek(f.c, RRC_SEEK_LATEST, 0, &cursor) == want);
+	CHECK(cursor == 99 && rrc_consumer_server_error(f.c) == want_code);
+	CHECK(rrc_consumer_seek(f.c, RRC_SEEK_LATEST, 0, &cursor) == after);
+	CHECK(rrc_consumer_next(f.c, 0, &b) == after);
+	CHECK(fake_close(&f) == 0);
+	return 0;
+}
+
+static int test_fake_seek(void)
+{
+	fake_t f;
+	rrc_batch_t b1;
+	rrc_batch_t b2;
+	fs_capture_t seek1 = {{0}, 0};
+	fs_capture_t seek2 = {{0}, 0};
+	fs_capture_t pong = {{0}, 0};
+	fs_capture_t ack = {{0}, 0};
+	uint8_t ping[RR_NET_PING_BYTES];
+	uint8_t older[256];
+	uint8_t first[256];
+	uint8_t second[256];
+	uint8_t moved[256];
+	uint8_t late[256];
+	uint8_t ok6[RR_NET_SEEK_OK_BYTES];
+	uint8_t ok6_next[RR_NET_SEEK_OK_BYTES];
+	uint8_t ok7[RR_NET_SEEK_OK_BYTES];
+	uint8_t e2[RR_NET_ERROR_BYTES];
+	const uint64_t two[2] = {1, 2};
+	const uint64_t next_two[2] = {3, 4};
+	const uint64_t gap[2] = {10, 14};
+	uint64_t cursor = 99;
+	uint64_t start = 0;
+	size_t older_len = batch(older, sizeof(older), SUB, 4, 1, two, 2);
+	size_t first_len = batch(first, sizeof(first), SUB, 5, 1, two, 2);
+	size_t second_len = batch(second, sizeof(second), SUB, 5, 3, next_two, 2);
+	size_t moved_len = batch(moved, sizeof(moved), SUB, 6, 10, gap, 2);
+	size_t late_len = batch(late, sizeof(late), SUB, 7, 1, two, 2);
+	const fs_step_t moves[9] = {SEND(RR_NET_FRAME_BATCH, first, first_len),
+	                            EXPECT(RR_NET_FRAME_SEEK, &seek1),
+	                            SEND(RR_NET_FRAME_PING, ping, sizeof(ping)),
+	                            SEND(RR_NET_FRAME_BATCH, second, second_len),
+	                            EXPECT(RR_NET_FRAME_PONG, &pong),
+	                            SEND(RR_NET_FRAME_SEEK_OK, ok6, sizeof(ok6)),
+	                            SEND(RR_NET_FRAME_BATCH, moved, moved_len),
+	                            EXPECT(RR_NET_FRAME_ACK, &ack),
+	                            SLEEP(100)};
+	const fs_step_t clean[5] = {EXPECT(RR_NET_FRAME_SEEK, NULL),
+	                            SEND(RR_NET_FRAME_BATCH, older, older_len),
+	                            SEND(RR_NET_FRAME_ERROR, e2, sizeof(e2)),
+	                            SEND(RR_NET_FRAME_BATCH, first, first_len), SLEEP(100)};
+	const fs_step_t again[7] = {EXPECT(RR_NET_FRAME_SEEK, &seek1),
+	                            SEND(RR_NET_FRAME_BATCH, first, first_len),
+	                            SEND(RR_NET_FRAME_ERROR, e2, sizeof(e2)),
+	                            EXPECT(RR_NET_FRAME_SEEK, &seek2),
+	                            SEND(RR_NET_FRAME_SEEK_OK, ok6_next, sizeof(ok6_next)),
+	                            SEND(RR_NET_FRAME_BATCH, moved, moved_len),
+	                            SLEEP(100)};
+	const fs_step_t lost[5] = {EXPECT(RR_NET_FRAME_SEEK, NULL),
+	                           SEND(RR_NET_FRAME_BATCH, first, first_len),
+	                           SEND(RR_NET_FRAME_ERROR, e2, sizeof(e2)),
+	                           SEND(RR_NET_FRAME_BATCH, second, second_len), SLEEP(300)};
+	const fs_step_t between[5] = {EXPECT(RR_NET_FRAME_SEEK, NULL),
+	                              SEND(RR_NET_FRAME_BATCH, moved, moved_len),
+	                              SEND(RR_NET_FRAME_SEEK_OK, ok7, sizeof(ok7)),
+	                              SEND(RR_NET_FRAME_BATCH, late, late_len), SLEEP(100)};
+
+	CHECK(older_len != 0 && first_len != 0 && second_len != 0 && moved_len != 0 && late_len != 0);
+	rr_net_ping_encode(7, ping);
+	seek_ok_body(ok6, 2, 6, 9);
+	seek_ok_body(ok6_next, 3, 6, 9);
+	seek_ok_body(ok7, 2, 7, 0);
+
+	/*
+	 * The seek is request 2. A PING before the reply is answered, a batch before it is not
+	 * delivered, and the batch from before the seek is not acknowledged: the acknowledgment the
+	 * server sees is request 3, for the batch of the new generation.
+	 */
+	CHECK(fake_open(&f, 5, 2, 5000, moves, 9) == 0);
+	CHECK(rrc_consumer_next(f.c, 3000, &b1) == RRC_OK && b1.first_sequence == 1);
+	CHECK(rrc_consumer_seek(f.c, RRC_SEEK_TIME + 1u, 0, &cursor) == RRC_ERR_ARG);
+	CHECK(rrc_consumer_seek(f.c, RRC_SEEK_EARLIEST, 1, &cursor) == RRC_ERR_ARG);
+	CHECK(rrc_consumer_seek(f.c, RRC_SEEK_LATEST, 1, &cursor) == RRC_ERR_ARG);
+	CHECK(rrc_consumer_seek(f.c, RRC_SEEK_SEQUENCE, 10, &cursor) == RRC_OK && cursor == 9);
+	CHECK(rrc_consumer_ack(f.c, &b1) == RRC_OK);
+	CHECK(rrc_consumer_next(f.c, 3000, &b2) == RRC_OK && b2.first_sequence == 10);
+	CHECK(rrc_consumer_ack(f.c, &b2) == RRC_OK);
+	CHECK(fake_close(&f) == 0);
+	CHECK(is_seek(&seek1, 2, RR_NET_SEEK_SEQUENCE, 10) && is_ack(&ack, 3, 6, 14));
+	CHECK(pong.len == RR_NET_PING_BYTES);
+
+	/* A refusal keeps the connection. A batch of an older generation before it changes nothing. */
+	error_body(e2, 2, RR_NET_ERR_BUSY);
+	CHECK(fake_open(&f, 5, 2, 5000, clean, 5) == 0);
+	CHECK(rrc_consumer_seek(f.c, RRC_SEEK_LATEST, 0, &cursor) == RRC_ERR_SERVER);
+	CHECK(rrc_consumer_server_error(f.c) == RRC_SRV_BUSY && cursor == 9);
+	CHECK(rrc_consumer_next(f.c, 3000, &b1) == RRC_OK && b1.first_sequence == 1);
+	CHECK(fake_close(&f) == 0);
+
+	/* A batch that the consumer stood at came before the refusal: a second seek takes its place. */
+	error_body(e2, 2, RR_NET_ERR_BAD_REQUEST);
+	CHECK(fake_open(&f, 5, 2, 5000, again, 7) == 0);
+	CHECK(rrc_consumer_seek(f.c, RRC_SEEK_SEQUENCE, 99, &cursor) == RRC_ERR_SERVER);
+	CHECK(rrc_consumer_server_error(f.c) == RRC_SRV_BAD_REQUEST);
+	CHECK(rrc_consumer_seek(f.c, RRC_SEEK_TIME, 1234, &cursor) == RRC_OK && cursor == 9);
+	CHECK(rrc_consumer_next(f.c, 3000, &b1) == RRC_OK && b1.first_sequence == 10);
+	CHECK(fake_close(&f) == 0);
+	CHECK(is_seek(&seek1, 2, RR_NET_SEEK_SEQUENCE, 99) &&
+	      is_seek(&seek2, 3, RR_NET_SEEK_TIME, 1234));
+
+	/*
+	 * Without a second seek that batch is lost: the next read closes the connection at once, and
+	 * does not deliver the batch that follows the lost one.
+	 */
+	error_body(e2, 2, RR_NET_ERR_CURSOR_BEHIND_RETENTION);
+	CHECK(fake_open(&f, 5, 2, 5000, lost, 5) == 0);
+	CHECK(rrc_consumer_seek(f.c, RRC_SEEK_SEQUENCE, 1, &cursor) == RRC_ERR_SERVER);
+	CHECK(rrc_consumer_server_error(f.c) == RRC_SRV_CURSOR_BEHIND_RETENTION);
+	start = now_ms();
+	CHECK(rrc_consumer_next(f.c, 3000, &b1) == RRC_ERR_IO && b1.count == 0);
+	CHECK(now_ms() - start < 1500u);
+	CHECK(rrc_consumer_seek(f.c, RRC_SEEK_EARLIEST, 0, &cursor) == RRC_ERR_IO);
+	CHECK(fake_close(&f) == 0);
+
+	/* A batch of a generation between the old one and the one of the reply is replaced too. */
+	CHECK(fake_open(&f, 5, 2, 5000, between, 5) == 0);
+	CHECK(rrc_consumer_seek(f.c, RRC_SEEK_EARLIEST, 0, NULL) == RRC_OK);
+	CHECK(rrc_consumer_next(f.c, 3000, &b1) == RRC_OK && b1.first_sequence == 1);
+	CHECK(rrc_consumer_ack(f.c, &b1) == RRC_OK);
+	CHECK(fake_close(&f) == 0);
+	return 0;
+}
+
+/* Two batches come before a reply of generation 6: the seek fails and the connection is closed. */
+static int seek_after_two(const uint8_t *one, size_t one_len, const uint8_t *two, size_t two_len)
+{
+	fake_t f;
+	rrc_batch_t b;
+	uint8_t ok[RR_NET_SEEK_OK_BYTES];
+	const fs_step_t steps[5] = {EXPECT(RR_NET_FRAME_SEEK, NULL),
+	                            SEND(RR_NET_FRAME_BATCH, one, one_len),
+	                            SEND(RR_NET_FRAME_BATCH, two, two_len),
+	                            SEND(RR_NET_FRAME_SEEK_OK, ok, sizeof(ok)), SLEEP(100)};
+
+	seek_ok_body(ok, 2, 6, 0);
+	CHECK(fake_open(&f, 5, 2, 5000, steps, 5) == 0);
+	CHECK(rrc_consumer_seek(f.c, RRC_SEEK_LATEST, 0, NULL) == RRC_ERR_PROTOCOL);
+	CHECK(rrc_consumer_next(f.c, 0, &b) == RRC_ERR_IO);
+	CHECK(fake_close(&f) == 0);
+	return 0;
+}
+
+/* Replies to a seek that the library must not take. */
+static int test_fake_seek_bad(void)
+{
+	uint8_t current[256];
+	uint8_t body[256];
+	uint8_t ok[RR_NET_SEEK_OK_BYTES];
+	uint8_t err[RR_NET_ERROR_BYTES];
+	const uint64_t two[2] = {1, 2};
+	size_t len = 0;
+
+	/* A reply for another request, of a generation that is not newer, or of a bad length. */
+	seek_ok_body(ok, 3, 6, 0);
+	CHECK(seek_gives(NULL, 0, RR_NET_FRAME_SEEK_OK, ok, sizeof(ok), RRC_ERR_PROTOCOL, 0) == 0);
+	seek_ok_body(ok, 2, 5, 0);
+	CHECK(seek_gives(NULL, 0, RR_NET_FRAME_SEEK_OK, ok, sizeof(ok), RRC_ERR_PROTOCOL, 0) == 0);
+	seek_ok_body(ok, 2, 4, 0);
+	CHECK(seek_gives(NULL, 0, RR_NET_FRAME_SEEK_OK, ok, sizeof(ok), RRC_ERR_PROTOCOL, 0) == 0);
+	seek_ok_body(ok, 2, 6, 0);
+	CHECK(seek_gives(NULL, 0, RR_NET_FRAME_SEEK_OK, ok, sizeof(ok) - 1u, RRC_ERR_PROTOCOL, 0) == 0);
+
+	/* A batch of the generation of the reply, or of a newer one, came before the reply. */
+	len = batch(body, sizeof(body), SUB, 6, 1, two, 2);
+	CHECK(len != 0);
+	CHECK(seek_gives(body, len, RR_NET_FRAME_SEEK_OK, ok, sizeof(ok), RRC_ERR_PROTOCOL, 0) == 0);
+	len = batch(body, sizeof(body), SUB, 7, 1, two, 2);
+	CHECK(seek_gives(body, len, RR_NET_FRAME_SEEK_OK, ok, sizeof(ok), RRC_ERR_PROTOCOL, 0) == 0);
+
+	/* The newest of the batches counts, whichever came first. */
+	len = batch(body, sizeof(body), SUB, 6, 1, two, 2);
+
+	size_t current_len = batch(current, sizeof(current), SUB, 5, 1, two, 2);
+
+	CHECK(current_len != 0);
+	CHECK(seek_after_two(current, current_len, body, len) == 0);
+	CHECK(seek_after_two(body, len, current, current_len) == 0);
+
+	/* A batch of another subscription, a cut batch, and frames that a seek never gets. */
+	len = batch(body, sizeof(body), SUB + 1u, 5, 1, two, 2);
+	CHECK(seek_gives(NULL, 0, RR_NET_FRAME_BATCH, body, len, RRC_ERR_PROTOCOL, 0) == 0);
+	CHECK(seek_gives(NULL, 0, RR_NET_FRAME_BATCH, body, 4, RRC_ERR_PROTOCOL, 0) == 0);
+	CHECK(seek_gives(NULL, 0, RR_NET_FRAME_MESSAGE, body, len, RRC_ERR_PROTOCOL, 0) == 0);
+	CHECK(seek_gives(NULL, 0, RR_NET_FRAME_SUBSCRIBE_OK, body, RR_NET_SUBSCRIBE_OK_BYTES,
+	                 RRC_ERR_PROTOCOL, 0) == 0);
+
+	/* An error for another request, and a cut one. */
+	error_body(err, 9, RR_NET_ERR_BUSY);
+	CHECK(seek_gives(NULL, 0, RR_NET_FRAME_ERROR, err, sizeof(err), RRC_ERR_PROTOCOL, 0) == 0);
+	error_body(err, 2, RR_NET_ERR_BUSY);
+	CHECK(seek_gives(NULL, 0, RR_NET_FRAME_ERROR, err, sizeof(err) - 1u, RRC_ERR_PROTOCOL, 0) == 0);
+
+	/* The server ends the subscription while the seek waits: for good, or with a passing code. */
+	error_body(err, 0, RR_NET_ERR_TOPIC_DELETED);
+	CHECK(seek_gives(NULL, 0, RR_NET_FRAME_ERROR, err, sizeof(err), RRC_ERR_ENDED,
+	                 RRC_SRV_TOPIC_DELETED) == 0);
+	error_body(err, 0, RR_NET_ERR_INTERNAL);
+	CHECK(seek_gives(NULL, 0, RR_NET_FRAME_ERROR, err, sizeof(err), RRC_ERR_SERVER,
+	                 RRC_SRV_INTERNAL) == 0);
+	return 0;
+}
+
+/* The waits of a seek: no reply, and a group with no leader. */
+static int test_fake_seek_waits(void)
+{
+	fake_t f;
+	rrc_batch_t b;
+	fs_capture_t seek2 = {{0}, 0};
+	uint8_t first[256];
+	uint8_t ok[RR_NET_SEEK_OK_BYTES];
+	uint8_t err[6][RR_NET_ERROR_BYTES];
+	const uint64_t two[2] = {1, 2};
+	uint64_t cursor = 99;
+	uint64_t start = 0;
+	uint64_t spent = 0;
+	size_t first_len = batch(first, sizeof(first), SUB, 4, 1, two, 2);
+	const fs_step_t silent[11] = {EXPECT(RR_NET_FRAME_SEEK, NULL),
+	                              SEND(RR_NET_FRAME_BATCH, first, first_len),
+	                              SLEEP(150),
+	                              SEND(RR_NET_FRAME_BATCH, first, first_len),
+	                              SLEEP(150),
+	                              SEND(RR_NET_FRAME_BATCH, first, first_len),
+	                              SLEEP(150),
+	                              SEND(RR_NET_FRAME_BATCH, first, first_len),
+	                              SLEEP(150),
+	                              SEND(RR_NET_FRAME_BATCH, first, first_len),
+	                              SLEEP(150)};
+	const fs_step_t once[5] = {
+	    EXPECT(RR_NET_FRAME_SEEK, NULL), SEND(RR_NET_FRAME_ERROR, err[0], sizeof(err[0])),
+	    EXPECT(RR_NET_FRAME_SEEK, &seek2), SEND(RR_NET_FRAME_SEEK_OK, ok, sizeof(ok)), SLEEP(100)};
+	fs_step_t always[13];
+
+	CHECK(first_len != 0);
+
+	/*
+	 * No reply: the seek gives up after the timeout of the connection, counted from its start.
+	 * Batches that keep coming do not move the end. The script may stop early, on a closed link.
+	 */
+	CHECK(fake_open(&f, 5, 2, 300, silent, 11) == 0);
+	start = now_ms();
+	CHECK(rrc_consumer_seek(f.c, RRC_SEEK_LATEST, 0, &cursor) == RRC_ERR_TIMEOUT);
+	spent = now_ms() - start;
+	CHECK(spent >= 250u && spent < 900u && cursor == 99);
+	CHECK(rrc_consumer_next(f.c, 0, &b) == RRC_ERR_IO);
+	CHECK(rrc_consumer_seek(f.c, RRC_SEEK_LATEST, 0, &cursor) == RRC_ERR_IO);
+	rrc_consumer_close(f.c);
+	RR_UNUSED(fs_join(&f.fs));
+
+	/* NO_LEADER is asked again with a new request id. */
+	error_body(err[0], 2, RR_NET_ERR_NO_LEADER);
+	seek_ok_body(ok, 3, 6, 4);
+	CHECK(fake_open(&f, 5, 2, 5000, once, 5) == 0);
+	CHECK(rrc_consumer_seek(f.c, RRC_SEEK_EARLIEST, 0, &cursor) == RRC_OK && cursor == 4);
+	CHECK(fake_close(&f) == 0);
+	CHECK(is_seek(&seek2, 3, RR_NET_SEEK_EARLIEST, 0));
+
+	/* After max_redirects retries the code comes back, and the connection is still there. */
+	for (uint32_t i = 0; i < 6; i++) {
+		const fs_step_t ask = EXPECT(RR_NET_FRAME_SEEK, NULL);
+		const fs_step_t answer = SEND(RR_NET_FRAME_ERROR, err[i], sizeof(err[i]));
+
+		error_body(err[i], 2u + i, RR_NET_ERR_NO_LEADER);
+		always[2u * i] = ask;
+		always[2u * i + 1u] = answer;
+	}
+
+	always[12] = (fs_step_t) SEND(RR_NET_FRAME_BATCH, first, first_len);
+	first_len = batch(first, sizeof(first), SUB, 5, 1, two, 2);
+	always[12].len = first_len;
+	CHECK(fake_open(&f, 5, 2, 5000, always, 13) == 0);
+	CHECK(rrc_consumer_seek(f.c, RRC_SEEK_EARLIEST, 0, &cursor) == RRC_ERR_SERVER);
+	CHECK(rrc_consumer_server_error(f.c) == RRC_SRV_NO_LEADER);
+	CHECK(rrc_consumer_next(f.c, 3000, &b) == RRC_OK && b.first_sequence == 1);
+	CHECK(fake_close(&f) == 0);
+	return 0;
+}
+
 /*
  * The last frame before a close arrives, although the server sent frames that were never read and
  * writes once more before it reads: a close that resets the connection fails that write, and a
@@ -1491,6 +1949,7 @@ static const rrt_case_t cases[] = {
     RRT_CASE(topic_drop),
     RRT_CASE(ack),
     RRT_CASE(window),
+    RRT_CASE(seek),
     RRT_CASE(threads),
     RRT_CASE(fake_batches),
     RRT_CASE(fake_bad_frames),
@@ -1499,6 +1958,9 @@ static const rrt_case_t cases[] = {
     RRT_CASE(fake_timing),
     RRT_CASE(fake_waits),
     RRT_CASE(fake_ack),
+    RRT_CASE(fake_seek),
+    RRT_CASE(fake_seek_bad),
+    RRT_CASE(fake_seek_waits),
     RRT_CASE(fake_close),
 };
 /* clang-format on */
