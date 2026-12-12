@@ -819,7 +819,8 @@ void rrc_consumer_close(rrc_consumer_t *consumer);
  * Wait up to timeout_ms for the next batch. 0 does not wait. RRC_OK with batch->count 0 and
  * batch->messages NULL when none came: the topic has no new message, another consumer of the name
  * is the active one, or the delivery window is full. The messages, keys and values belong to the
- * consumer and stay valid until the next call of rrc_consumer_next or rrc_consumer_close on it.
+ * consumer and stay valid until the next call of rrc_consumer_next, rrc_consumer_seek or
+ * rrc_consumer_close on it.
  * RRC_ERR_ENDED: the server ended the subscription for good (RRC_SRV_TOPIC_DELETED,
  * RRC_SRV_UNKNOWN_TOPIC, RRC_SRV_DENIED, RRC_SRV_CURSOR_BEHIND_RETENTION or RRC_SRV_BAD_REQUEST in
  * rrc_consumer_server_error); every later call returns it too. Any other failure closes the
@@ -841,6 +842,32 @@ rrc_status_t rrc_consumer_next(rrc_consumer_t *consumer, uint32_t timeout_ms, rr
 rrc_status_t rrc_consumer_ack(rrc_consumer_t *consumer, const rrc_batch_t *batch);
 rrc_status_t rrc_consumer_ack_to(rrc_consumer_t *consumer, const rrc_batch_t *batch,
                                  uint64_t sequence);
+
+#define RRC_SEEK_SEQUENCE 0u /* value is the sequence of the next message, at most the last + 1 */
+#define RRC_SEEK_EARLIEST 1u /* the first message that the topic still has; value is 0 */
+#define RRC_SEEK_LATEST 2u   /* after the last message: only new ones come; value is 0 */
+#define RRC_SEEK_TIME 3u     /* the first message committed at or after value, in microseconds */
+
+/*
+ * Move the consumer to another place in the topic. On RRC_OK the server stored the new place for
+ * the subscription name, *cursor (may be NULL) is the sequence the consumer stands after, and
+ * rrc_consumer_next delivers from the first message after it. RRC_SEEK_TIME with no message at or
+ * after the time is RRC_SEEK_LATEST. Batches that arrive before the reply are not delivered: after
+ * RRC_OK the server sends from the new place, and a batch from before the seek is no longer
+ * acknowledged (rrc_consumer_ack returns RRC_OK and sends nothing).
+ * RRC_ERR_ARG: an unknown kind, or a value with RRC_SEEK_EARLIEST or RRC_SEEK_LATEST; nothing is
+ * sent. RRC_ERR_SERVER: the server refused, with the code in rrc_consumer_server_error:
+ * RRC_SRV_BAD_REQUEST (a sequence of 0 or past the end, or another consumer of the name is the
+ * active one), RRC_SRV_CURSOR_BEHIND_RETENTION (the sequence is no longer kept), RRC_SRV_BUSY (it
+ * is not known whether the place moved: seek again), RRC_SRV_NO_LEADER (after max_redirects
+ * retries), RRC_SRV_DENIED. A refusal keeps the subscription and the connection, so the seek can
+ * be made again. But when batches arrived before the refusal they are lost to this connection: the
+ * next rrc_consumer_next then closes it and returns RRC_ERR_IO, unless a seek succeeded first.
+ * RRC_ERR_TIMEOUT: no reply in timeout_ms; it is not known whether the place moved. That and any
+ * other failure close the connection, as in rrc_consumer_next. RRC_ERR_ENDED as there.
+ */
+rrc_status_t rrc_consumer_seek(rrc_consumer_t *consumer, uint8_t kind, uint64_t value,
+                               uint64_t *cursor);
 
 /* The code of the last RRC_ERR_SERVER or RRC_ERR_ENDED on this consumer, else RRC_SRV_NONE. */
 int rrc_consumer_server_error(const rrc_consumer_t *consumer);
