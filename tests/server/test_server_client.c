@@ -2906,6 +2906,29 @@ static int count_part_files(const char *dir, uint32_t part, const char *ext, int
 	return 0;
 }
 
+static rr_status_t print_name(const char *name, void *ctx)
+{
+	RR_UNUSED(ctx);
+	fprintf(stderr, "  %s\n", name);
+	return RR_OK;
+}
+
+/* True when every sealed segment file has a sequence index and the newest file has none. */
+static bool seq_indexes_settled(const char *dir, uint32_t parts)
+{
+	for (uint32_t p = 0; p < parts; p++) {
+		int segs = 0;
+		int idxs = 0;
+
+		if (count_part_files(dir, p, ".prt", &segs) != 0 ||
+		    count_part_files(dir, p, ".sqx", &idxs) != 0 || segs < 1 || idxs != segs - 1) {
+			return false;
+		}
+	}
+
+	return true;
+}
+
 /* Every sealed segment file has a sequence index and the newest file has none. */
 static int check_seq_indexes(const char *dir, uint32_t parts)
 {
@@ -2915,6 +2938,16 @@ static int check_seq_indexes(const char *dir, uint32_t parts)
 
 		CHECK(count_part_files(dir, p, ".prt", &segs) == 0);
 		CHECK(count_part_files(dir, p, ".sqx", &idxs) == 0);
+
+		if (segs < 1 || idxs != segs - 1) {
+			char pdir[256];
+
+			fprintf(stderr, "partition %u: %d .prt files, %d .sqx files:\n", (unsigned) p, segs,
+			        idxs);
+			CHECK(rr_segment_part_dir(dir, p, pdir, sizeof(pdir)) == RR_OK);
+			CHECK(rr_dir_list(pdir, print_name, NULL) == RR_OK);
+		}
+
 		CHECK(segs >= 1 && idxs == segs - 1);
 	}
 
@@ -4073,7 +4106,7 @@ static int test_consume_across_rolls(void)
 
 #define RET_MESSAGES 24u
 
-/* Wait until retention has deleted the oldest file of both partitions. */
+/* Wait until retention has deleted the oldest file of both partitions and the index files of it. */
 static int wait_cut(void)
 {
 	for (int i = 0; i < 100; i++) {
@@ -4088,13 +4121,14 @@ static int wait_cut(void)
 			rr_free(bases);
 		}
 
-		if (cut) {
+		if (cut && seq_indexes_settled(ROOT "/n1/topics/1/events", 2)) {
 			return 0;
 		}
 
 		sleep_ms(100);
 	}
 
+	CHECK(check_seq_indexes(ROOT "/n1/topics/1/events", 2) == 0);
 	CHECK(0);
 	return 1;
 }
