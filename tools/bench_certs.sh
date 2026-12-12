@@ -16,8 +16,8 @@ Usage: bench_certs.sh --dir=DIR --ports=LIST [options]
 
 Make the certificates that rr_bench replicate --certs=DIR reads: nodes-ca.pem and clients-ca.pem
 (keys in DIR/ca), node-PORT.crt and node-PORT.key for each port on 127.0.0.1, and admin.crt and
-admin.key. Valid for 2 days. For developers: the keys are not protected. Needs openssl and a
-built tree (rr_certgen).
+admin.key. The CAs are valid for 2 days, the certificates for 1: make them again after that. For
+developers: the keys are not protected. Needs openssl and a built tree (rr_certgen).
 
   -h, --help         show this help
   -v, --version      show the version

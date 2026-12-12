@@ -84,14 +84,6 @@ typedef struct run {
 	uint64_t threads_at_us;
 } run_t;
 
-static uint64_t now_us(void)
-{
-	uint64_t us = 0;
-
-	rr_clock_monotonic_us(&us);
-	return us;
-}
-
 /* Propose the next transaction on the leader. */
 static rr_status_t propose(run_t *x)
 {
@@ -112,9 +104,15 @@ static rr_status_t propose(run_t *x)
 
 	rr_txn_payload_t p = {
 	    .producer_id = 1, .txn_seq = ++x->txn_seq, .msgs = x->msgs, .msg_count = n};
-	uint64_t start = now_us();
+	uint64_t start = 0;
 	uint64_t index = 0;
-	rr_status_t st = rr_server_commit(x->cl->srv[x->leader], RR_GROUP_DEFAULT_ID, &p, &index);
+	rr_status_t st = rr_clock_monotonic_us(&start);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	st = rr_server_commit(x->cl->srv[x->leader], RR_GROUP_DEFAULT_ID, &p, &index);
 
 	if (st != RR_OK) {
 		fprintf(stderr, "rr_bench: the commit of transaction %" PRIu64 " failed, status %d\n",
@@ -135,13 +133,13 @@ static rr_status_t propose(run_t *x)
 }
 
 /* Time the transactions that the leader applied. */
-static void retire(run_t *x)
+static void retire(run_t *x, uint64_t now)
 {
 	uint64_t applied = rr_server_applied_index(x->cl->srv[x->leader], RR_GROUP_DEFAULT_ID);
 	bench_repl_report_t *p = &x->r->repl;
 
 	while (x->ring_len > 0 && x->ring[x->ring_head].index <= applied) {
-		uint64_t took = now_us() - x->ring[x->ring_head].start_us;
+		uint64_t took = now - x->ring[x->ring_head].start_us;
 
 		p->commits++;
 		p->commit_total_us += took;
@@ -151,10 +149,9 @@ static void retire(run_t *x)
 	}
 }
 
-static rr_status_t count_threads(run_t *x)
+static rr_status_t count_threads(run_t *x, uint64_t now)
 {
 	rr_proc_stats_t ps;
-	uint64_t now = now_us();
 
 	if (x->threads_at_us != 0 && now - x->threads_at_us < THREADS_EVERY_US) {
 		return RR_OK;
@@ -199,8 +196,8 @@ static uint64_t applied_sum(const bench_cluster_t *cl)
 static rr_status_t drive(run_t *x)
 {
 	uint64_t progress = applied_sum(x->cl);
-	uint64_t progress_us = now_us();
-	rr_status_t st = RR_OK;
+	uint64_t progress_us = 0;
+	rr_status_t st = rr_clock_monotonic_us(&progress_us);
 
 	while (st == RR_OK && (x->sent < x->c->count || applied_min(x->cl) < x->last_index)) {
 		while (st == RR_OK && x->sent < x->c->count && x->ring_len < x->c->inflight) {
@@ -211,14 +208,23 @@ static rr_status_t drive(run_t *x)
 			st = bench_cluster_tick(x->cl);
 		}
 
+		uint64_t now = 0;
+
 		if (st == RR_OK) {
-			st = count_threads(x);
+			st = rr_clock_monotonic_us(&now);
 		}
 
-		retire(x);
+		if (st == RR_OK) {
+			st = count_threads(x, now);
+		}
+
+		if (st != RR_OK) {
+			break;
+		}
+
+		retire(x, now);
 
 		uint64_t sum = applied_sum(x->cl);
-		uint64_t now = now_us();
 
 		if (sum != progress) {
 			progress = sum;

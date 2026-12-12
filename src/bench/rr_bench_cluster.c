@@ -156,14 +156,6 @@ static void *found_work(void *arg)
 	return NULL;
 }
 
-static uint64_t now_us(void)
-{
-	uint64_t us = 0;
-
-	rr_clock_monotonic_us(&us);
-	return us;
-}
-
 rr_status_t bench_cluster_tick(bench_cluster_t *cl)
 {
 	for (uint32_t i = 0; i < cl->nodes; i++) {
@@ -178,7 +170,13 @@ rr_status_t bench_cluster_tick(bench_cluster_t *cl)
 			continue;
 		}
 
-		uint64_t now = now_us();
+		uint64_t now = 0;
+
+		st = rr_clock_monotonic_us(&now);
+
+		if (st != RR_OK) {
+			return st;
+		}
 
 		if (cl->founded_us[i] == 0) {
 			cl->founded_us[i] = now;
@@ -207,14 +205,20 @@ rr_status_t bench_cluster_tick(bench_cluster_t *cl)
 /* One tick of every node, then a pause: the set-up is not measured. */
 static rr_status_t setup_step(bench_cluster_t *cl, uint64_t end, const char *waiting_for)
 {
-	if (now_us() >= end) {
+	uint64_t now = 0;
+	rr_status_t st = rr_clock_monotonic_us(&now);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	if (now >= end) {
 		fprintf(stderr, "rr_bench: gave up waiting for %s after %u s\n", waiting_for,
 		        SETUP_WAIT_US / 1000000u);
 		return RR_ERR_TIMEOUT;
 	}
 
-	rr_status_t st = bench_cluster_tick(cl);
-
+	st = bench_cluster_tick(cl);
 	rr_clock_sleep_ms(1);
 	return st;
 }
@@ -244,8 +248,14 @@ static bool founding_pending(const bench_cluster_t *cl)
 static rr_status_t found(bench_cluster_t *cl, const bench_replicate_t *c)
 {
 	static founding_t f;
-	uint64_t end = now_us() + SETUP_WAIT_US;
-	rr_status_t st = RR_OK;
+	uint64_t end = 0;
+	rr_status_t st = rr_clock_monotonic_us(&end);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	end += SETUP_WAIT_US;
 
 	memset(&f, 0, sizeof(f));
 	f.cl = cl;
@@ -268,7 +278,9 @@ static rr_status_t found(bench_cluster_t *cl, const bench_replicate_t *c)
 		st = setup_step(cl, end, "the founding requests");
 	}
 
-	rr_thread_join(&f.thread, NULL);
+	rr_status_t joined = rr_thread_join(&f.thread, NULL);
+
+	st = st == RR_OK ? joined : st;
 
 	if (st == RR_OK && f.rc != 0) {
 		st = RR_ERR_IO;
@@ -285,21 +297,31 @@ static rr_status_t found(bench_cluster_t *cl, const bench_replicate_t *c)
 static rr_status_t make_topic(bench_cluster_t *cl, uint32_t *topic_id)
 {
 	rr_server_topic_spec_t spec = {.name = BENCH_FIXTURE_TOPIC, .partition_count = 1};
-	uint64_t end = now_us() + SETUP_WAIT_US;
+	uint64_t end = 0;
 	uint64_t index = 0;
-	rr_status_t st = RR_ERR_DENIED;
+	rr_status_t st = rr_clock_monotonic_us(&end);
 
-	/* A new cluster answers EXT_MISSING or TIMEOUT until every node reported in (B82). */
-	while (st == RR_ERR_DENIED || st == RR_ERR_EXT_MISSING || st == RR_ERR_TIMEOUT) {
+	if (st != RR_OK) {
+		return st;
+	}
+
+	end += SETUP_WAIT_US;
+
+	/* A new cluster answers EXT_MISSING or TIMEOUT until every node reported in. */
+	for (;;) {
 		int leader = bench_cluster_leader(cl, RR_GROUP_CLUSTER_ID);
 
 		st = leader < 0 ? RR_ERR_DENIED
 		                : rr_server_topic_create(cl->srv[leader], &spec, topic_id, &index);
 
-		if (st != RR_OK) {
-			rr_status_t step = setup_step(cl, end, "the topic create");
+		if (st != RR_ERR_DENIED && st != RR_ERR_EXT_MISSING && st != RR_ERR_TIMEOUT) {
+			break;
+		}
 
-			st = step == RR_OK ? st : step;
+		rr_status_t step = setup_step(cl, end, "the topic create");
+
+		if (step != RR_OK) {
+			return step;
 		}
 	}
 

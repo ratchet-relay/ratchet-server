@@ -441,6 +441,7 @@ static int test_compare(void)
 	           "section not allowed for this command"));
 	CHECK(says(bench_compare, "[compare]\noutput = x\n", plain, 5, "unknown key"));
 	CHECK(says(bench_compare, "[apply]\n", plain, 5, "section of another command"));
+	CHECK(says(bench_compare, "[replicate]\n", plain, 5, "section of another command"));
 
 	char *missing[] = {"compare", "-P", PROFILE, OLD_RECORD, NULL};
 

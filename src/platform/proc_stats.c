@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
@@ -20,6 +21,7 @@ static rr_status_t thread_count(uint64_t *out)
 {
 	char text[4096];
 	size_t len = 0;
+	bool failed = false;
 	int fd = open("/proc/self/status", O_RDONLY | O_CLOEXEC);
 
 	if (fd < 0) {
@@ -34,13 +36,17 @@ static rr_status_t thread_count(uint64_t *out)
 		}
 
 		if (n <= 0) {
+			failed = n < 0;
 			break;
 		}
 
 		len += (size_t) n;
 	}
 
-	close(fd);
+	if (close(fd) != 0 || failed) {
+		return RR_ERR_IO;
+	}
+
 	text[len] = '\0';
 
 	const char *line = strstr(text, "\nThreads:");
