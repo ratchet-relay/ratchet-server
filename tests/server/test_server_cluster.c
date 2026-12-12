@@ -7406,6 +7406,26 @@ static int test_subscribe_after_seek(void)
 	return 0;
 }
 
+/* Tick until cluster leader at has a report of the extension from every node. */
+static int wait_ext_known(int at, const char *name)
+{
+	for (uint64_t end = now_ms() + rrt_ms(20000);; tick_for(20)) {
+		int running = 0;
+		int known = 0;
+
+		for (int i = 0; i < SLOTS; i++) {
+			running += srv[i] != NULL;
+			known += srv[i] != NULL && rr_server_ext_node_state(srv[at], node_id_of(i), name) == 1;
+		}
+
+		if (known == running) {
+			return 0;
+		}
+
+		CHECK(now_ms() < end);
+	}
+}
+
 /*
  * Node 4, which group 2 does not list, lists the group's topics from the cluster table with 0
  * messages. As the cluster leader it creates a topic in group 2 and alters and extends one, and
@@ -7440,6 +7460,9 @@ static int test_group_elsewhere_admin(void)
 	     tick_for(20)) {
 		CHECK(now_ms() < end);
 	}
+
+	/* A new cluster leader refuses an enable until every node reported its extensions. */
+	CHECK(wait_ext_known(3, "test_leader") == 0);
 
 	rr_net_topic_create_t c = {.request_id = 71, .partition_count = 1};
 	rr_net_topic_create_ok_t cok;
