@@ -1,0 +1,41 @@
+name: Feature or design request
+description: A new capability, or a change to an API, wire frame, file format or setting.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A new API, wire frame, file format or larger design is discussed here before any code
+        (see CONTRIBUTING.md).
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you are trying to do and what stops you today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you propose
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      multiple: true
+      options:
+        - Wire protocol or client library
+        - Storage, log or recovery
+        - Cluster and replication
+        - Security, TLS or ACLs
+        - Extensions
+        - Configuration
+        - Admin tools
+        - Container image or deployment
+        - Other
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered

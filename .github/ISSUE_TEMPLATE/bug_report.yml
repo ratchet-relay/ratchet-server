@@ -1,0 +1,74 @@
+name: Bug report
+description: Something in the server, its tools or its image does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Never paste keys, certificates with their keys, or message payloads here. A security
+        problem goes to the private report form, not a public issue.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `rrd --version`, or the commit you built.
+      placeholder: rrd 0.1.0-rc.1
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How the server runs
+      options:
+        - Container image (ghcr.io/ratchet-relay/ratchet-server)
+        - Built from source
+        - Other (say below)
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: OS and architecture
+      placeholder: Ubuntu 24.04, arm64
+    validations:
+      required: true
+  - type: dropdown
+    id: cluster
+    attributes:
+      label: Nodes
+      options:
+        - One node
+        - A cluster
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Commands, client calls or a test case.
+    validations:
+      required: true
+  - type: textarea
+    id: config
+    attributes:
+      label: Relevant rr.conf sections
+      description: Only the sections that matter. Paths are fine; keys and secrets are not.
+      render: ini
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log lines
+      description: The lines around the problem, from every node involved.
+      render: text
+  - type: checkboxes
+    id: data
+    attributes:
+      label: Data
+      options:
+        - label: Data was lost, duplicated or delivered out of order
