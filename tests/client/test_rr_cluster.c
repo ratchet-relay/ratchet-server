@@ -582,6 +582,47 @@ static int wait_output(int node, const char *args, int code, const char *text)
 	return 1;
 }
 
+static void print_output(void)
+{
+	char buf[8192];
+	FILE *f = fopen(OUT, "r");
+
+	if (f == NULL) {
+		return;
+	}
+
+	size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+
+	buf[n] = '\0';
+	fclose(f);
+	fprintf(stderr, "%s\n", buf);
+}
+
+/*
+ * Poll list-groups on a node until it holds text and the not-open and degraded row counts, up to
+ * 30 s. Each group is a separate request, so one output can mix an old and a new health report.
+ */
+static int wait_not_open(int node, const char *text, int this_rows, int another_rows, int degraded)
+{
+	for (int t = 0; t < 300; t++) {
+		if (run("admin", tc_ports[node], "list-groups") == 1 && output_has(text) &&
+		    output_count("this group not open") == this_rows &&
+		    output_count("another group not open") == another_rows &&
+		    output_count(", degraded") == degraded) {
+			return 0;
+		}
+
+		rr_clock_sleep_ms(100);
+	}
+
+	fprintf(stderr,
+	        "list-groups on node %d: %d this, %d another, %d degraded rows, want %d %d %d\n", node,
+	        output_count("this group not open"), output_count("another group not open"),
+	        output_count(", degraded"), this_rows, another_rows, degraded);
+	print_output();
+	return 1;
+}
+
 /* Group billing (id 2) closed on node 0: the tools name the node, the group and the member. */
 static int not_open_phase(void)
 {
@@ -589,14 +630,11 @@ static int not_open_phase(void)
 	rr_server_test_close_group(tc_srv[0], 2);
 
 	/* A node that runs the group: the member row says this group, its other rows say another. */
-	CHECK(wait_output(1, "list-groups", 1, "this group not open") == 0);
-	CHECK(output_count("this group not open") == 1 && output_count("another group not open") == 2);
-	CHECK(output_count(", degraded") == 1 && !output_has("not open on this node"));
+	CHECK(wait_not_open(1, "this group not open", 1, 2, 1) == 0);
+	CHECK(!output_has("not open on this node"));
 
 	/* The node itself: no members for the group, and the group is degraded. */
-	CHECK(wait_output(0, "list-groups", 1, ", not open on this node, degraded") == 0);
-	CHECK(output_count(", degraded") == 1 && !output_has("this group not open"));
-	CHECK(output_count("another group not open") == 2);
+	CHECK(wait_not_open(0, ", not open on this node, degraded", 0, 2, 1) == 0);
 
 	CHECK(wait_output(1, "list-nodes", 1, "a group not open") == 0);
 	CHECK(row_has(0, "degraded") && row_has(0, "a group not open") && !row_has(1, "group not"));
