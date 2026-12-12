@@ -47,7 +47,12 @@ static int confirmed(const char *id)
 		return 0;
 	}
 
-	line[strcspn(line, "\r\n")] = '\0';
+	char *end = strpbrk(line, "\r\n");
+
+	if (end != NULL) {
+		*end = '\0';
+	}
+
 	return strcmp(line, id) == 0;
 }
 
