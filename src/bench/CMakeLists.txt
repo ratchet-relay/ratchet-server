@@ -3,6 +3,7 @@
 add_library(rr_bench_fixture STATIC
 	rr_bench_apply.c
 	rr_bench_budget.c
+	rr_bench_cluster.c
 	rr_bench_commit.c
 	rr_bench_compare.c
 	rr_bench_data.c
@@ -12,10 +13,11 @@ add_library(rr_bench_fixture STATIC
 	rr_bench_profile.c
 	rr_bench_record.c
 	rr_bench_record_load.c
+	rr_bench_replicate.c
 	rr_bench_report.c
 	rr_bench_util.c)
 target_include_directories(rr_bench_fixture PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(rr_bench_fixture PUBLIC rr_server)
+target_link_libraries(rr_bench_fixture PUBLIC rr_server rr_client)
 
 # The facts of this build for the run record. The git hash is read when CMake configures.
 find_package(Git QUIET)

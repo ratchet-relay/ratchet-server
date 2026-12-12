@@ -37,6 +37,17 @@ static void report_fill(bench_report_t *r, uint64_t base)
 	r->io.write_calls = base + 8u;
 	r->io.write_bytes = base + 9u;
 	r->io.sync_calls = UINT64_MAX;
+	r->repl.frames = base + 10u;
+	r->repl.frame_bytes = base + 11u;
+	r->repl.fragments = base + 12u;
+	r->repl.queue_peak = base + 13u;
+	r->repl.bench_cpu_us = base + 1u;
+	r->repl.commits = 1;
+	r->repl.commit_total_us = base + 14u;
+	r->repl.commit_max_us = base + 15u;
+	r->repl.threads_max = base + 16u;
+	r->repl.ctx_voluntary = base + 17u;
+	r->repl.ctx_involuntary = base + 18u;
 }
 
 static rr_status_t write_record(const char *path, const char *arg, const bench_report_t *r)
@@ -138,6 +149,8 @@ static int test_refused(void)
 	CHECK(load_edit("{\"format\": 1,", "{\"format\": 0,") == RR_ERR_CORRUPT);
 	CHECK(load_edit("{\"format\": 1,", "{ \"format\": 2,") == RR_ERR_CORRUPT);
 	CHECK(load_edit("{\"format\": 1,", "{ \"format\": 1,") == RR_OK);
+	CHECK(load_edit("\"threads_max\"", "\"threads\"") == RR_ERR_CORRUPT);
+	CHECK(load_edit("\"fragments\": 1012, ", "") == RR_ERR_CORRUPT);
 	CHECK(load_edit("\"git_dirty\"", "\"extra\": 1, \"git_dirty\"") == RR_ERR_CORRUPT);
 	CHECK(load_edit("\"durable\"", "\"sanitizers\": true, \"durable\"") == RR_ERR_CORRUPT);
 	CHECK(load_edit(", \"build\": ", ", \"x\": ") == RR_ERR_CORRUPT);
@@ -321,6 +334,15 @@ static int test_cli(void)
 	CHECK(compare("--metric=bogus", OLD, NEW, NULL) == CLI_EXIT_USAGE);
 	CHECK(compare("--threshold", "0", OLD, NEW) == CLI_EXIT_USAGE);
 	CHECK(compare(OLD, "test_compare_missing.json", NULL, NULL) == CLI_EXIT_FAIL);
+
+	/* Half the messages and the same peak and commit times: a value per run is not divided. */
+	report_fill(&r, 1000);
+	CHECK(write_record(OLD, "--dir=x", &r) == RR_OK);
+	r.messages /= 2u;
+	CHECK(write_record(NEW, "--dir=x", &r) == RR_OK);
+	CHECK(compare("--threshold=0", "--metric=queue-peak,commit-mean,commit-max", OLD, NEW) ==
+	      CLI_EXIT_OK);
+	CHECK(compare("--threshold=0", "--metric=frames", OLD, NEW) == BENCH_EXIT_BUDGET);
 
 	CHECK(read_text(NEW, text, sizeof(text)) == 0);
 

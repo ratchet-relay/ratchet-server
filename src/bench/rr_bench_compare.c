@@ -7,16 +7,31 @@
 
 #define THRESHOLD_DECIMALS 2u
 
-static const char *const timing_names[] = {"elapsed", "user", "sys"};
+static const char *const other_names[] = {"elapsed",     "user",      "sys",      "frames",
+                                          "frame-bytes", "fragments", "rest-cpu", "queue-peak",
+                                          "commit-mean", "commit-max"};
+
+_Static_assert(sizeof(other_names) / sizeof(other_names[0]) ==
+                   BENCH_METRIC_COUNT - BENCH_METRIC_ELAPSED,
+               "a name for each metric");
 
 const char *bench_metric_name(int metric)
 {
 	return metric < BENCH_BUDGET_KEY_COUNT ? bench_budget_name((bench_budget_key_t) metric)
-	                                       : timing_names[metric - BENCH_METRIC_ELAPSED];
+	                                       : other_names[metric - BENCH_METRIC_ELAPSED];
+}
+
+bool bench_metric_per_run(int metric)
+{
+	return metric == BENCH_METRIC_QUEUE_PEAK || metric == BENCH_METRIC_COMMIT_MEAN ||
+	       metric == BENCH_METRIC_COMMIT_MAX;
 }
 
 uint64_t bench_metric_value(const bench_report_t *r, int metric)
 {
+	const bench_repl_report_t *p = &r->repl;
+	uint64_t cpu = r->user_us + r->sys_us;
+
 	switch (metric) {
 		case BENCH_METRIC_ELAPSED:
 			return r->elapsed_us;
@@ -24,6 +39,20 @@ uint64_t bench_metric_value(const bench_report_t *r, int metric)
 			return r->user_us;
 		case BENCH_METRIC_SYS:
 			return r->sys_us;
+		case BENCH_METRIC_FRAMES:
+			return p->frames;
+		case BENCH_METRIC_FRAME_BYTES:
+			return p->frame_bytes;
+		case BENCH_METRIC_FRAGMENTS:
+			return p->fragments;
+		case BENCH_METRIC_REST_CPU:
+			return cpu > p->bench_cpu_us ? cpu - p->bench_cpu_us : 0;
+		case BENCH_METRIC_QUEUE_PEAK:
+			return p->queue_peak;
+		case BENCH_METRIC_COMMIT_MEAN:
+			return p->commits == 0 ? 0 : p->commit_total_us / p->commits;
+		case BENCH_METRIC_COMMIT_MAX:
+			return p->commit_max_us;
 		default:
 			return bench_budget_count(r, (bench_budget_key_t) metric);
 	}
@@ -168,11 +197,12 @@ rr_status_t bench_compare_print(FILE *out, const bench_record_t *old_r, const be
 
 		uint64_t old_v = bench_metric_value(a, m);
 		uint64_t new_v = bench_metric_value(b, m);
+		uint64_t old_n = bench_metric_per_run(m) ? 1u : a->messages;
+		uint64_t new_n = bench_metric_per_run(m) ? 1u : b->messages;
 		bool worse = false;
 
 		if (t != NULL) {
-			rr_status_t st =
-			    bench_compare_regressed(old_v, a->messages, new_v, b->messages, t, &worse);
+			rr_status_t st = bench_compare_regressed(old_v, old_n, new_v, new_n, t, &worse);
 
 			if (st != RR_OK) {
 				fprintf(stderr, "rr_bench: %s is too large to compare exactly (--threshold = %s)\n",
@@ -181,8 +211,8 @@ rr_status_t bench_compare_print(FILE *out, const bench_record_t *old_r, const be
 			}
 		}
 
-		double old_per = (double) old_v / (double) a->messages;
-		double new_per = (double) new_v / (double) b->messages;
+		double old_per = (double) old_v / (double) old_n;
+		double new_per = (double) new_v / (double) new_n;
 		char delta[32];
 		const char *mark = "";
 
@@ -190,8 +220,16 @@ rr_status_t bench_compare_print(FILE *out, const bench_record_t *old_r, const be
 
 		if (m == BENCH_METRIC_ELAPSED && !old_r->fsync_valid) {
 			mark = "   (timing, fsync latency not valid on this platform)";
-		} else if (m >= BENCH_METRIC_ELAPSED) {
+		} else if (m == BENCH_METRIC_QUEUE_PEAK) {
+			mark = "   (bytes, per run)";
+		} else if (bench_metric_per_run(m)) {
+			mark = "   (timing, us, per run)";
+		} else if (m >= BENCH_METRIC_ELAPSED && m <= BENCH_METRIC_SYS) {
 			mark = "   (timing, us)";
+		} else if (m == BENCH_METRIC_REST_CPU) {
+			mark = "   (timing, us, threads other than the ticking one)";
+		} else if (m > BENCH_METRIC_SYS) {
+			mark = "   (count, varies with heartbeats)";
 		}
 
 		fprintf(out, "  %-12s %16.3f %16.3f %10s%s", bench_metric_name(m), old_per, new_per, delta,

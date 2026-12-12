@@ -34,5 +34,9 @@ add_library(rr_net STATIC
 	peers_tls.c
 	tls_ctx.c)
 
+if(RR_BENCH)
+	target_sources(rr_net PRIVATE net_stats.c)
+endif()
+
 target_link_libraries(rr_net PUBLIC rr_core rr_platform rr_format rr_consensus rr_abi
 	OpenSSL::SSL OpenSSL::Crypto)

@@ -316,6 +316,24 @@ static rr_status_t read_timings(reader_t *rd, void *ctx)
 	return read_object(rd, f, sizeof(f) / sizeof(f[0]));
 }
 
+static rr_status_t read_replicate(reader_t *rd, void *ctx)
+{
+	bench_repl_report_t *p = ctx;
+	field_t f[] = {u64("frames", &p->frames),
+	               u64("frame_bytes", &p->frame_bytes),
+	               u64("fragments", &p->fragments),
+	               u64("queue_peak", &p->queue_peak),
+	               u64("bench_cpu_us", &p->bench_cpu_us),
+	               u64("commits", &p->commits),
+	               u64("commit_total_us", &p->commit_total_us),
+	               u64("commit_max_us", &p->commit_max_us),
+	               u64("threads_max", &p->threads_max),
+	               u64("ctx_voluntary", &p->ctx_voluntary),
+	               u64("ctx_involuntary", &p->ctx_involuntary)};
+
+	return read_object(rd, f, sizeof(f) / sizeof(f[0]));
+}
+
 static rr_status_t read_budget(reader_t *rd)
 {
 	char key[KEY_MAX];
@@ -383,6 +401,7 @@ static rr_status_t read_record(reader_t *rd, bench_record_t *out)
 	               flag("durable", &out->durable),
 	               sub("counts", read_counts, &out->report),
 	               sub("timings_us", read_timings, &out->report),
+	               sub("replicate", read_replicate, &out->report.repl),
 	               sub("budgets", read_budgets, NULL)};
 
 	/* Another format may have other keys: name the format before they are refused. */

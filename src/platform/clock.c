@@ -57,3 +57,15 @@ rr_status_t rr_clock_cpu_us(uint64_t *user_us, uint64_t *sys_us)
 	*sys_us = tv_us(&ru.ru_stime);
 	return RR_OK;
 }
+
+rr_status_t rr_clock_thread_cpu_us(uint64_t *out)
+{
+	struct timespec ts;
+
+	if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0 || ts.tv_sec < 0) {
+		return RR_ERR_IO;
+	}
+
+	*out = (uint64_t) ts.tv_sec * 1000000u + (uint64_t) ts.tv_nsec / 1000u;
+	return RR_OK;
+}

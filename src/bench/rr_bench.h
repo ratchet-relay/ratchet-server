@@ -14,6 +14,7 @@
 #include "ratchet/format/record.h"
 #include "ratchet/platform/io_stats.h"
 #include "ratchet/platform/sysinfo.h"
+#include "ratchet/server/server.h"
 
 #define BENCH_FIXTURE_TOPIC "bench"
 #define BENCH_FIXTURE_MANIFEST "fixture.ini"
@@ -90,6 +91,21 @@ typedef struct bench_sample {
 
 rr_status_t bench_sample_take(bench_sample_t *s);
 
+/* What replicate adds to a report. Zero for the other commands. */
+typedef struct bench_repl_report {
+	uint64_t frames; /* node-connection frames sent, fragments included */
+	uint64_t frame_bytes;
+	uint64_t fragments;
+	uint64_t queue_peak;   /* the most bytes one send queue held since the process started */
+	uint64_t bench_cpu_us; /* the thread that ticks every node, its spin included */
+	uint64_t commits;      /* transactions timed from the propose until the leader applied it */
+	uint64_t commit_total_us;
+	uint64_t commit_max_us;
+	uint64_t threads_max; /* of the process while the run went on */
+	uint64_t ctx_voluntary;
+	uint64_t ctx_involuntary;
+} bench_repl_report_t;
+
 /* What a measured stage did, summed over every span from one sample to the next. */
 typedef struct bench_report {
 	uint64_t messages;
@@ -100,6 +116,7 @@ typedef struct bench_report {
 	uint64_t allocs;
 	uint64_t alloc_bytes;
 	rr_io_stats_t io;
+	bench_repl_report_t repl;
 } bench_report_t;
 
 void bench_report_add(bench_report_t *r, const bench_sample_t *before, const bench_sample_t *after);
@@ -133,6 +150,79 @@ typedef struct bench_apply {
  * sync them. Only the apply step and the final sync are measured, not the reads of the log.
  */
 rr_status_t bench_apply_run(const bench_apply_t *a, bench_report_t *r);
+
+#define BENCH_NODES_MIN 3u
+#define BENCH_NODES_MAX 5u
+#define BENCH_INFLIGHT_MAX 256u
+
+/* The identity of the admin certificate that founds the cluster. tools/bench_certs.sh makes it. */
+#define BENCH_ADMIN_ID "spiffe://rr-bench.test/admin"
+
+/*
+ * certs holds nodes-ca.pem, clients-ca.pem, admin.crt and admin.key, and node-PORT.crt and
+ * node-PORT.key for each port, as tools/bench_certs.sh makes them.
+ */
+typedef struct bench_replicate {
+	const char *dir;   /* work folder: missing or empty */
+	const char *certs; /* certificate folder */
+	uint16_t ports[BENCH_NODES_MAX];
+	uint32_t followers; /* the cluster has 1 + followers nodes */
+	uint64_t count;     /* messages */
+	uint64_t seed;
+	uint32_t message_bytes;
+	uint32_t batch;
+	uint32_t inflight;             /* transactions proposed and not yet applied on the leader */
+	uint64_t max_inflight_appends; /* cluster setting; 0 keeps its default */
+	uint64_t max_frame_bytes;      /* cluster setting; 0 keeps its default */
+} bench_replicate_t;
+
+void bench_replicate_defaults(bench_replicate_t *c);
+
+/* Prints the first bad value to stderr and returns RR_ERR_INVALID. */
+rr_status_t bench_replicate_check(const bench_replicate_t *c);
+
+/* The nodes of a cluster in this process. The bench thread owns it and ticks every node. */
+typedef struct bench_cluster {
+	rr_config_t cfgs[BENCH_NODES_MAX];
+	rr_server_t *srv[BENCH_NODES_MAX];
+	uint64_t founded_us[BENCH_NODES_MAX]; /* when a node said it was founded, 0 before */
+	uint32_t nodes;
+	uint32_t voters; /* the first voters nodes; the others are learners */
+	char admin_cert[RR_PATH_MAX];
+	char admin_key[RR_PATH_MAX];
+	char node_ca[RR_PATH_MAX];
+} bench_cluster_t;
+
+/*
+ * Make the work folder, start every node, found the cluster and create the topic of the run in the
+ * default group. Prints the reason of a failure. Stop the cluster even when this fails.
+ */
+rr_status_t bench_cluster_start(bench_cluster_t *cl, const bench_replicate_t *c,
+                                uint32_t *topic_id);
+
+/* Tick every node once. A founded node is created again after a grace. */
+rr_status_t bench_cluster_tick(bench_cluster_t *cl);
+
+/* The node that leads the group, or -1. */
+int bench_cluster_leader(const bench_cluster_t *cl, uint32_t group_id);
+
+void bench_cluster_stop(bench_cluster_t *cl);
+
+/* Where a run ended. */
+typedef struct bench_replicate_end {
+	uint64_t last_index;  /* of the default group, after the last commit */
+	uint64_t applied_min; /* the lowest applied index of the default group over every node */
+	uint32_t voters;
+	uint32_t learners;
+} bench_replicate_end_t;
+
+/*
+ * Found a cluster of 1 + c->followers nodes in this process, all ticked on the calling thread,
+ * commit c->count messages on the leader of the default group and tick until every node applied
+ * the last one. RR_ERR_TIMEOUT when a node stops making progress. Prints the reason of a failure.
+ */
+rr_status_t bench_replicate_run(const bench_replicate_t *c, bench_report_t *r,
+                                bench_replicate_end_t *end);
 
 /* a / b <= c / d, exactly, with no rounding. b and d are above 0. */
 bool bench_frac_le(uint64_t a, uint64_t b, uint64_t c, uint64_t d);
@@ -257,10 +347,20 @@ typedef enum bench_metric {
 	BENCH_METRIC_ELAPSED = BENCH_BUDGET_KEY_COUNT,
 	BENCH_METRIC_USER,
 	BENCH_METRIC_SYS,
+	BENCH_METRIC_FRAMES,
+	BENCH_METRIC_FRAME_BYTES,
+	BENCH_METRIC_FRAGMENTS,
+	BENCH_METRIC_REST_CPU,
+	BENCH_METRIC_QUEUE_PEAK,
+	BENCH_METRIC_COMMIT_MEAN,
+	BENCH_METRIC_COMMIT_MAX,
 	BENCH_METRIC_COUNT
 } bench_metric_t;
 
 const char *bench_metric_name(int metric);
+
+/* True for a metric that is a value of the whole run, not a sum: compare does not divide it. */
+bool bench_metric_per_run(int metric);
 
 uint64_t bench_metric_value(const bench_report_t *r, int metric);
 
@@ -302,6 +402,7 @@ rr_status_t bench_compare_print(FILE *out, const bench_record_t *old_r, const be
 int bench_make_fixture(int argc, char **argv);
 int bench_commit(int argc, char **argv);
 int bench_apply(int argc, char **argv);
+int bench_replicate(int argc, char **argv);
 int bench_compare(int argc, char **argv);
 
 #endif

@@ -7,6 +7,7 @@
 #include "ratchet/core/macros.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/net/frame.h"
+#include "ratchet/net/net_stats.h"
 
 void rr_net_in_free(rr_net_in_t *item)
 {
@@ -51,6 +52,7 @@ static rr_status_t enqueue(rr_net_peers_t *p, rr_net_link_t *l, rr_net_out_t *o)
 
 		l->out_tail = o;
 		l->out_bytes += o->len;
+		RR_NET_COUNT_QUEUED(l->out_bytes);
 	}
 
 	rr_status_t st = rr_mutex_unlock(&l->mu);

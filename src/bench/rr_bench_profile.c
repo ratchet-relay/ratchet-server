@@ -9,7 +9,7 @@
 
 #define BUDGETS "budgets"
 
-static const char *const commands[] = {"make_fixture", "commit", "apply", "compare"};
+static const char *const commands[] = {"make_fixture", "commit", "apply", "replicate", "compare"};
 
 typedef struct reader {
 	bench_profile_t *p;
