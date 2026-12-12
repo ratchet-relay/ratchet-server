@@ -2,15 +2,10 @@
 
 cmake_policy(VERSION 3.20)
 
+include(${CMAKE_CURRENT_LIST_DIR}/../cmake/install_prefix.cmake)
+
 foreach(_name BINDIR PKGDIR EXTDIR SYSCONFDIR)
-	set(_value "${RR_TOOLS_${_name}}")
-
-	set(_base "${CMAKE_INSTALL_PREFIX}")
-	cmake_path(APPEND _base "${_value}")
-	cmake_path(NORMAL_PATH _base)
-	set(_value "${_base}")
-
-	set(RR_TOOLS_${_name}_ABS "${_value}")
+	rr_install_path(RR_TOOLS_${_name}_ABS "${RR_TOOLS_${_name}}")
 endforeach()
 
 set(RR_EXT_CMAKE_DIR "${RR_TOOLS_PKGDIR_ABS}")

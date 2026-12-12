@@ -6,6 +6,9 @@ if(RR_EXT_PREFIX_OVERRIDE)
 	set(_rr_prefix "${RR_EXT_PREFIX_OVERRIDE}")
 endif()
 
+# Paths below are "${_rr_prefix}/<dir>": the prefix "/" would give "//<dir>", a network path.
+string(REGEX REPLACE "/+$" "" _rr_prefix "${_rr_prefix}")
+
 if(NOT TARGET RatchetExt::abi)
 	add_library(RatchetExt::abi INTERFACE IMPORTED)
 	set_target_properties(RatchetExt::abi PROPERTIES
