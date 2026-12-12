@@ -62,7 +62,7 @@ jobs:
           echo "Testing $sha for $VERSION" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ steps.resolve.outputs.sha }}
           sparse-checkout: tests/quarantine.cmake
@@ -102,7 +102,7 @@ jobs:
     steps:
       - name: Get a token of the release app
         id: app
-        uses: actions/create-github-app-token@v2
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
         with:
           app-id: ${{ vars.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}

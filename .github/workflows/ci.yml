@@ -43,7 +43,7 @@ jobs:
       code: ${{ steps.diff.outputs.code }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
@@ -79,7 +79,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install clang-format
         run: |
@@ -121,7 +121,7 @@ jobs:
           apt-get install -y --no-install-recommends "clang-tidy-$LLVM_MAJOR"
 
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
@@ -209,7 +209,7 @@ jobs:
 
       - name: Checkout code
         if: needs.changes.outputs.code != 'false'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Configure CMake
         if: needs.changes.outputs.code != 'false'
