@@ -15,6 +15,8 @@ typedef struct parser {
 	rr_config_t *cfg;
 	char section[SECTION_MAX_BYTES];
 	rr_ext_section_config_t *ext; /* the open [ext.<name>] section, or NULL */
+	const char *only_ext;         /* read only [ext.<only_ext>], or NULL for the whole file */
+	bool skip;                    /* only_ext is set and this line is outside that section */
 	bool partitions_set;
 	bool encryption_set;
 	unsigned line;
@@ -252,7 +254,45 @@ static rr_status_t parse_line(parser_t *p, char *raw)
 	return apply_setting(p, name, trim(eq + 1));
 }
 
-rr_status_t rr_config_parse_text(rr_config_t *cfg, char *text, char *err, size_t err_len)
+/* With only_ext, a line outside [ext.<only_ext>] is not read, so it cannot fail. */
+static rr_status_t parse_line_only(parser_t *p, char *raw)
+{
+	char *line = trim(raw);
+
+	if (line[0] == '[') {
+		size_t len = strlen(line);
+
+		p->ext = NULL;
+		p->skip = true;
+
+		if (line[len - 1] != ']') {
+			return RR_OK;
+		}
+
+		line[len - 1] = '\0';
+
+		char *name = trim(line + 1);
+
+		if (strncmp(name, EXT_PREFIX, EXT_PREFIX_LEN) != 0 ||
+		    strcmp(name + EXT_PREFIX_LEN, p->only_ext) != 0) {
+			return RR_OK;
+		}
+
+		rr_status_t st = open_ext_section(p, name + EXT_PREFIX_LEN);
+
+		if (st == RR_OK) {
+			snprintf(p->section, sizeof(p->section), "%s", name);
+			p->skip = false;
+		}
+
+		return st;
+	}
+
+	return p->skip ? RR_OK : parse_line(p, line);
+}
+
+static rr_status_t parse_text(rr_config_t *cfg, char *text, const char *only_ext, char *err,
+                              size_t err_len)
 {
 	parser_t p;
 
@@ -260,6 +300,8 @@ rr_status_t rr_config_parse_text(rr_config_t *cfg, char *text, char *err, size_t
 	p.cfg = cfg;
 	p.err = err;
 	p.err_len = err_len;
+	p.only_ext = only_ext;
+	p.skip = only_ext != NULL;
 
 	char *line = text;
 
@@ -272,7 +314,7 @@ rr_status_t rr_config_parse_text(rr_config_t *cfg, char *text, char *err, size_t
 
 		p.line++;
 
-		rr_status_t st = parse_line(&p, line);
+		rr_status_t st = only_ext != NULL ? parse_line_only(&p, line) : parse_line(&p, line);
 
 		if (st != RR_OK) {
 			return st;
@@ -294,4 +336,15 @@ rr_status_t rr_config_parse_text(rr_config_t *cfg, char *text, char *err, size_t
 	}
 
 	return RR_OK;
+}
+
+rr_status_t rr_config_parse_text(rr_config_t *cfg, char *text, char *err, size_t err_len)
+{
+	return parse_text(cfg, text, NULL, err, err_len);
+}
+
+rr_status_t rr_config_parse_ext_text(rr_config_t *cfg, char *text, const char *name, char *err,
+                                     size_t err_len)
+{
+	return parse_text(cfg, text, name, err, err_len);
 }

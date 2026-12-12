@@ -202,11 +202,12 @@ the system layout: `etc/ratchet/rr.conf` and `var/lib/ratchet`). `rrd` creates t
 with the transaction log (`txlog/`), the topic segments and the index folders. Other ways to start:
 
 ```sh
-rrd --config /etc/ratchet/rr.conf                      # this config file
+rrd --config=/etc/ratchet/rr.conf                      # this config file
 rrd -D /var/lib/ratchet                                # reads /var/lib/ratchet/rr.conf
 RRDATA=/var/lib/ratchet rrd                            # same, from the environment
-rrd --config /etc/ratchet/rr.conf -D /var/lib/ratchet  # config here, data there
+rrd --config=/etc/ratchet/rr.conf -D /var/lib/ratchet  # config here, data there
 rrd --check                                            # check the config and start nothing
+rrd --version                                          # print the version
 ```
 
 Rules at startup:
@@ -281,7 +282,7 @@ Each release pushes `ghcr.io/ratchet-relay/ratchet-server:<version>` (as `v0.1.0
 and linux/arm64. A version tag never moves; `latest` follows the newest release that is not a
 pre-release. Pin a version or a digest.
 
-The image runs `rrd --config /etc/ratchet/rr.conf -D /var/lib/ratchet` in the foreground
+The image runs `rrd --config=/etc/ratchet/rr.conf -D /var/lib/ratchet` in the foreground
 (entrypoint `rrd`, the rest is the default command), as the user `ratchet` (UID 10001, GID 10001). It holds `rrd`, the admin tools, `rr_certgen` with
 `openssl`, the `rr_protobuf` extension and the license files in `/usr/share/doc/ratchet/`. It holds
 no keys: mount them.
@@ -302,7 +303,7 @@ docker run -d -p 7443:7443 \
 
 ### Other locations
 
-Arguments after the image name replace `--config /etc/ratchet/rr.conf -D /var/lib/ratchet`:
+Arguments after the image name replace `--config=/etc/ratchet/rr.conf -D /var/lib/ratchet`:
 `--config` names the config file and `-D` the data directory. Everything else is in the config:
 `data_dir` and `txlog_dir` (relative to the data directory), `tls_cert`, `tls_key`, `tls_ca`,
 `peer_tls_ca`, `kek_path`, `extension_path` and the log `file`.
@@ -311,7 +312,7 @@ Arguments after the image name replace `--config /etc/ratchet/rr.conf -D /var/li
 docker run -d -p 7443:7443 \
 	-v ./rr.conf:/var/rr.conf:ro -v /srv/rr-data:/var/lib/data \
 	-v ./tls:/etc/ratchet/tls:ro -v ./keys:/etc/ratchet/keys:ro \
-	ghcr.io/ratchet-relay/ratchet-server:v0.1.0 --config /var/rr.conf -D /var/lib/data
+	ghcr.io/ratchet-relay/ratchet-server:v0.1.0 --config=/var/rr.conf -D /var/lib/data
 ```
 
 The data directory must be writable by UID 10001: `chown 10001:10001 /srv/rr-data` on the host, or

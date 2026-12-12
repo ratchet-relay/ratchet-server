@@ -16,27 +16,21 @@ static uint8_t value_buf[VALUE_MAX + 1u];
 static void usage(FILE *to)
 {
 	fputs(
-	    "Usage: rr_publish --id UUID [options] TOPIC\n\n"
+	    "Usage: rr_publish --id=UUID [options] TOPIC\n\n"
 	    "Publish one message to a topic and wait until it is committed. Needs publish on the\n"
 	    "topic. The value is read from --value, from --value-file, or from standard input. It is\n"
 	    "sent as it is: a trailing newline is part of the value.\n\n"
 	    "Options:\n"
-	    "  --id UUID             message id, required: 32 hex digits, dashes allowed. Publishing\n"
+	    "  --id=UUID             message id, required: 32 hex digits, dashes allowed. Publishing\n"
 	    "                        the same id again is safe: the first message stays\n"
-	    "  --message-key TEXT    key of the message (default: empty)\n"
-	    "  --value TEXT          value of the message\n"
-	    "  --value-file FILE     read the value from this file\n"
-	    "  -h, --help            show this text\n\n",
+	    "  --message-key=TEXT    key of the message (default: empty)\n"
+	    "  --value=TEXT          value of the message\n"
+	    "  --value-file=FILE     read the value from this file\n"
+	    "  -h, --help            show this text\n"
+	    "  -v, --version         show the version\n\n",
 	    to);
 
-	if (to == stderr) {
-		cli_conn_opts_usage();
-	} else {
-		fputs("Connection options:\n"
-		      "  --host HOST --port PORT --cert FILE --key FILE --ca FILE\n"
-		      "  --server-id ID --timeout SECONDS --profile=NAME\n",
-		      to);
-	}
+	cli_conn_opts_usage(to);
 }
 
 static int bad_value(const char *option, const char *value)
@@ -128,7 +122,12 @@ int main(int argc, char **argv)
 
 	cli_conn_opts_init(&conn);
 
-	while ((code = getopt_long(argc, argv, "h", longopts, NULL)) != -1) {
+	while ((code = cli_getopt(argc, argv, "", longopts)) != -1) {
+		if (code == CLI_OPT_VERSION) {
+			cli_print_version("rr_publish");
+			return CLI_EXIT_OK;
+		}
+
 		int taken = cli_conn_opts_take(&conn, code, optarg);
 
 		if (taken < 0) {
@@ -188,15 +187,16 @@ int main(int argc, char **argv)
 		memcpy(value_buf, value_text, value_len);
 	} else {
 		FILE *in = value_file == NULL ? stdin : fopen(value_file, "rb");
+		int read_rc = in == NULL ? -1 : read_value(in, VALUE_MAX, &value_len);
 
-		if (in == NULL || read_value(in, VALUE_MAX, &value_len) != 0) {
+		if (in != NULL && value_file != NULL) {
+			fclose(in);
+		}
+
+		if (read_rc != 0) {
 			fprintf(stderr, "rr_publish: cannot read the value from %s\n",
 			        value_file == NULL ? "standard input" : value_file);
 			return CLI_EXIT_USAGE;
-		}
-
-		if (value_file != NULL) {
-			fclose(in);
 		}
 
 		if (value_len > VALUE_MAX) {

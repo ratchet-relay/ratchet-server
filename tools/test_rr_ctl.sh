@@ -25,7 +25,7 @@ PIDFILE=$WORK/rrd.pid
 
 # ctl <args...>: run rr_ctl with the test config. The output goes to $WORK/out.log.
 ctl() {
-	"$CTL" --config "$WORK/rr.conf" "$@" > "$WORK/out.log" 2>&1
+	"$CTL" --config="$WORK/rr.conf" "$@" > "$WORK/out.log" 2>&1
 }
 
 # expect <what> <exit code> <message part> <rr_ctl args...>
@@ -52,8 +52,16 @@ pid_now() {
 # Usage errors.
 "$CTL" > /dev/null 2>&1; [ $? -eq 2 ] || fail "no command must exit 2"
 "$CTL" frobnicate > /dev/null 2>&1; [ $? -eq 2 ] || fail "unknown command must exit 2"
-"$CTL" --timeout x status > /dev/null 2>&1; [ $? -eq 2 ] || fail "bad timeout must exit 2"
+"$CTL" --stop-timeout x status > /dev/null 2>&1; [ $? -eq 2 ] || fail "bad timeout must exit 2"
 "$CTL" --help > /dev/null 2>&1 || fail "--help must exit 0"
+"$CTL" --timeout=1 status > /dev/null 2>&1; [ $? -eq 2 ] || fail "--timeout is gone: must exit 2"
+expect "status, after the command" 3 "not running" status --stop-timeout 5
+expect "--config with a space" 3 "not running" --config "$WORK/rr.conf" status
+expect "an option for a value" 2 "--config takes a value: write --config=VALUE" --config -D x status
+expect "-D with no space" 3 "not running" "-D$WORK" status
+expect "-v" 0 "rr_ctl " -v
+expect "--version" 0 "rr_ctl " --version
+expect "two commands" 2 "give one command only" status stop
 
 # Stopped.
 expect "status of a stopped server" 3 "not running" status
@@ -63,7 +71,9 @@ expect "check-config" 0 "config ok" check-config
 # Start, status, a second start.
 expect "start" 0 "started" start
 pid1=$(pid_now)
-[ -n "$pid1" ] && alive "$pid1" || fail "start left no running server"
+if [ -z "$pid1" ] || ! alive "$pid1"; then
+	fail "start left no running server"
+fi
 expect "status" 0 "running (pid $pid1)" status
 expect "second start" 0 "already running" start
 [ "$(pid_now)" = "$pid1" ] || fail "a second start changed the pid"
@@ -102,9 +112,9 @@ grep -q "fake rrd failed" "$WORK/out.log" || fail "the failure did not show the 
 # A server that ignores SIGTERM: stop waits, then fails; --force ends it.
 FAKE_RRD_MODE=stuck expect "start of a stuck server" 0 "started" start
 pid3=$(pid_now)
-expect "stop of a stuck server" 1 "still running" --timeout 1 stop
+expect "stop of a stuck server" 1 "still running" --stop-timeout 1 stop
 alive "$pid3" || fail "stop without --force killed the server"
-expect "forced stop" 0 "killed" --timeout 1 --force stop
+expect "forced stop" 0 "killed" --stop-timeout=1 --force stop
 alive "$pid3" && fail "--force left the process"
 [ ! -e "$PIDFILE" ] || fail "--force left the pid file"
 

@@ -103,7 +103,7 @@ target_link_libraries(rrcore INTERFACE
 	OpenSSL::Crypto OpenSSL::SSL)
 
 add_executable(rrd src/server/main.c src/server/extinfo.c)
-target_link_libraries(rrd PRIVATE rrcore)
+target_link_libraries(rrd PRIVATE rrcore rr_cli_args)
 
 include(cmake/install.cmake)
 add_subdirectory(src/cli)

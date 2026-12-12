@@ -260,12 +260,13 @@ The server uses POSIX.1-2008 for these. The build defines `_POSIX_C_SOURCE=20080
 
 ### Command-line tools
 
-- A long option starts with `--` and takes its value after `=`: `--host=localhost`. The space form `--host localhost` is a usage error (exit 2).
-- A short option is one letter after `-`. Its value follows after a space or is attached: `-H localhost` and `-Hlocalhost`.
+- A long option that takes a value accepts `--host=localhost` and `--host localhost`, as `getopt_long` does. A value in the next word that starts with `-` (other than `-` alone) is a usage error that shows the `=` form: `--host --port=1` must not read `--port=1` as the host. Write such a value with `=`: `--value=-5`. An option whose value is optional takes `=` only.
+- A short option is one letter after `-`. Its value follows after a space or is attached: `-H localhost` and `-Hlocalhost`. The `-` rule holds here too: `-H -p` is refused, `-H-x` is a value.
+- Help text, docs and examples write the `=` form, and show both forms of a flag with a letter: `-H, --host=HOST`. A script passes every value with `=`, since the value is data it does not control.
 - A flag with no value works in both forms: `-v` and `--version`. `--` ends option parsing.
-- Every tool, bash tools and `rrd` included, has `-h`/`--help` and `-v`/`--version`. Help text shows both forms: `-H, --host=HOST`.
-- Reserved letters: `-h` help, `-v` version, `-H` host, `-p` port, `-t` timeout, `-c` cert, `-k` key, `-A` ca, `-s` server-id. A tool does not reuse them for another meaning.
-- C tools use the shared parser in `src/cli/cli_common.c`. They do not call `getopt_long` themselves.
+- Every tool, bash tools and `rrd` included, has `-h`/`--help` and `-v`/`--version` (prints `<tool> <version>`). Both exit 0. A usage error exits 2.
+- Reserved letters: `-h` help, `-v` version, `-H` host, `-p` port, `-t` timeout, `-c` cert, `-k` key, `-A` ca, `-s` server-id. A tool does not reuse them for another meaning. A tool that connects to a node takes all seven connection letters.
+- C tools parse options only with `cli_getopt` (`src/cli/cli_args.c`), never `getopt` or `getopt_long` themselves, and never by walking `argv`. Bash tools parse only with `rr_getopts` (`tools/cli_common.sh`). The `cli_parser` check fails the build otherwise, and every tool has a row in the CLI behavior test.
 - Take each value as the shell gives it. Do not strip or unescape quotes.
 
 ### Comments

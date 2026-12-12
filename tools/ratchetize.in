@@ -10,6 +10,9 @@ extdir='@RR_EXT_DIR@'
 version='@RR_VERSION@'
 sysconfdir='@RR_SYSCONF_DIR@'
 bindir='@RR_BIN_DIR@'
+PROG=ratchetize
+
+@RR_CLI_SH@
 
 # category, hook, kind (before: may reject, after: result and end time, on: event only,
 # validate: may reject with a verdict, status: event only and returns 0 or an error code), event
@@ -42,7 +45,7 @@ usage()
 	echo "Usage: ratchetize [--hooks=<list>] <name> [path]"
 	echo "       ratchetize --clean [path]"
 	echo "       ratchetize --register [--check] <module>"
-	echo "       ratchetize --list-hooks | --help | --version"
+	echo "       ratchetize --list-hooks | -h, --help | -v, --version"
 	echo
 	echo "Makes an extension skeleton in path (default: the current directory)."
 	echo "name: lower case letters, digits and _, starts with a letter, at most 63 characters."
@@ -426,7 +429,7 @@ clean_project()
 
 	for item in $files; do
 		if [ -e "$dir/$item" ] && [ ! -L "$dir/$item" ]; then
-			rm -rf "$dir/$item"
+			rm -rf "${dir:?}/${item:?}"
 			echo "removed $dir/$item"
 			found=1
 		fi
@@ -463,7 +466,7 @@ regen_cmake()
 	fi
 
 	valid_name "$pname" || fail "cannot read the project name from $file"
-	guard="$(printf '%s' "$pname" | tr 'a-z' 'A-Z')"
+	guard="$(printf '%s' "$pname" | tr '[:lower:]' '[:upper:]')"
 	write_cmake | sed -e "s/__NAME__/$pname/g" -e "s/__GUARD__/$guard/g" >"$tmp"
 
 	if cmp -s "$tmp" "$file"; then
@@ -475,25 +478,8 @@ regen_cmake()
 	fi
 }
 
-# The awk programs of --register. The first lists the active settings of [ext.<name>] as key, value
-# and line number, separated by the control character 037.
-awk_list()
-{
-	cat <<'AWK'
-function trim(s) { sub(/^[ \t\r]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
-/^[ \t]*\[/ { insec = (trim($0) == "[ext." name "]"); next }
-insec {
-	l = trim($0)
-	if (l == "" || substr(l, 1, 1) == "#" || substr(l, 1, 1) == ";") { next }
-	eq = index(l, "=")
-	if (eq == 0) { next }
-	printf "%s\037%s\037%d\n", trim(substr(l, 1, eq - 1)), trim(substr(l, eq + 1)), NR
-}
-AWK
-}
-
-# The second writes the new config to stdout and what it did to the file "report". Exit code 3
-# means the [extensions] section is full.
+# The awk program of --register. It writes the new config to stdout and what it did to the file
+# "report". Exit code 3 means the [extensions] section is full.
 awk_edit()
 {
 	cat <<'AWK'
@@ -619,8 +605,8 @@ AWK
 register_extension()
 {
 	local check_only="$1" module="$2"
-	local rrd="${RATCHET_RRD:-$bindir/rrd}" conf="" tmp modfile name moddir stdir key value lineno
-	local rc errors=0 sep removed=0
+	local rrd="${RATCHET_RRD:-$bindir/rrd}" conf="" tmp modfile name moddir stdir line
+	local rc errors=0 removed=0
 
 	if [ ! -x "$rrd" ]; then
 		echo "ratchetize: $rrd not found: rr.conf is not checked or changed"
@@ -651,7 +637,7 @@ register_extension()
 	tmp="$(mktemp -d)"
 	modfile="$(basename "$module")"
 
-	if ! "$rrd" --extension-info "$module" >"$tmp/info" 2>"$tmp/err"; then
+	if ! "$rrd" --extension-info="$module" >"$tmp/info" 2>"$tmp/err"; then
 		cat "$tmp/err" >&2
 		drop_tmp "$tmp"
 		fail "cannot read the extension $module"
@@ -660,19 +646,15 @@ register_extension()
 	name="$(awk -F'\t' '$1 == "name" { print $2 }' "$tmp/info")"
 	[ -n "$name" ] || { drop_tmp "$tmp"; fail "the extension $module reports no name"; }
 
-	sep="$(printf '\037')"
-	awk -v name="$name" "$(awk_list)" "$conf" >"$tmp/existing"
+	rc=0
+	"$rrd" --extension-check="$module" --config="$conf" 2>"$tmp/err" || rc=$?
 
-	while IFS="$sep" read -r key value lineno; do
-		[ -n "$key" ] || continue
-		rc=0
-		"$rrd" --extension-check "$module" "$key" "$value" 2>"$tmp/err" || rc=$?
+	# On success the lines are warnings about the rest of the file; the install goes on.
+	while IFS= read -r line; do
+		echo "ratchetize: $conf $line" >&2
+	done <"$tmp/err"
 
-		if [ "$rc" = 1 ]; then
-			echo "ratchetize: $conf line $lineno: $(cat "$tmp/err")" >&2
-			errors=1
-		fi
-	done <"$tmp/existing"
+	[ "$rc" = 0 ] || errors=1
 
 	if [ "$errors" = 1 ]; then
 		drop_tmp "$tmp"
@@ -858,50 +840,29 @@ clean=0
 register=0
 check=0
 
-while [ "$#" -gt 0 ]; do
-	case "$1" in
-	--help | -h)
+opt=
+while rr_getopts "hv" "help version list-hooks clean register check hooks:" opt "$@"; do
+	case $opt in
+	h | help)
 		usage
 		exit 0
 		;;
-	--version | -v)
-		echo "ratchetize (Ratchet Relay $version)"
+	v | version)
+		echo "ratchetize $version"
 		exit 0
 		;;
-	--list-hooks)
+	list-hooks)
 		list_hooks
 		exit 0
 		;;
-	--clean)
-		clean=1
-		shift
-		;;
-	--register)
-		register=1
-		shift
-		;;
-	--check)
-		check=1
-		shift
-		;;
-	--hooks=*)
-		hooks="${1#--hooks=}"
-		shift
-		;;
-	--hooks)
-		[ "$#" -ge 2 ] || fail "--hooks needs a list"
-		hooks="$2"
-		shift 2
-		;;
-	-*)
-		usage >&2
-		exit 2
-		;;
-	*)
-		break
-		;;
+	clean) clean=1 ;;
+	register) register=1 ;;
+	check) check=1 ;;
+	hooks) hooks=$OPTARG ;;
 	esac
 done
+
+set -- ${RR_OPERANDS[@]+"${RR_OPERANDS[@]}"}
 
 if [ "$check" = 1 ] && [ "$register" = 0 ]; then
 	usage >&2
@@ -967,7 +928,7 @@ done
 
 mkdir -p "$target"
 
-guard="$(printf '%s' "$name" | tr 'a-z' 'A-Z')"
+guard="$(printf '%s' "$name" | tr '[:lower:]' '[:upper:]')"
 
 emit()
 {

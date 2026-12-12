@@ -309,7 +309,7 @@ endif()
 
 # A value that does not fit its type stops the install before the module is copied.
 file(REMOVE "${PREFIX}/lib/extensions/confext.so")
-string(REPLACE "interval_ms = 1000" "interval_ms = abc" broken "${text1}")
+string(REPLACE "\ninterval_ms = 1000\n" "\ninterval_ms = abc\n" broken "${text1}")
 file(WRITE "${conf}" "${broken}")
 run(1 "${confext}" ${CMAKE_COMMAND} --install build)
 
@@ -321,6 +321,10 @@ if(NOT RUN_OUT MATCHES "interval_ms")
 	message(FATAL_ERROR "the error does not name the setting:\n${RUN_OUT}")
 endif()
 
+if(NOT RUN_OUT MATCHES "rr\\.conf\\.example line [0-9]+: interval_ms is not a valid")
+	message(FATAL_ERROR "the error does not give the file and line:\n${RUN_OUT}")
+endif()
+
 file(READ "${conf}" still_broken)
 
 if(NOT still_broken STREQUAL broken)
@@ -328,7 +332,7 @@ if(NOT still_broken STREQUAL broken)
 endif()
 
 # A fitting value is kept. A key that the extension does not declare is removed, with a copy.
-string(REPLACE "interval_ms = abc" "interval_ms = 5000" fixed "${broken}")
+string(REPLACE "\ninterval_ms = abc\n" "\ninterval_ms = 5000\n" fixed "${broken}")
 string(REPLACE "[ext.confext]\n" "[ext.confext]\nold_key = 1\n" fixed "${fixed}")
 file(WRITE "${conf}" "${fixed}")
 run(0 "${confext}" ${CMAKE_COMMAND} --install build)
@@ -342,6 +346,48 @@ endif()
 if(NOT RUN_OUT MATCHES "removed from")
 	message(FATAL_ERROR "the removal was not reported:\n${RUN_OUT}")
 endif()
+
+# A mistake outside [ext.confext] is a warning: the section is still checked and the install goes on.
+string(REGEX REPLACE "\ntime_index_interval_ms = [^\n]*\n" "\ntime_index_interval_ms = abc\n"
+	outside "${text3}")
+
+if(outside STREQUAL text3)
+	message(FATAL_ERROR "the config has no time_index_interval_ms line to break")
+endif()
+
+file(REMOVE "${PREFIX}/lib/extensions/confext.so")
+file(WRITE "${conf}" "${outside}")
+run(0 "${confext}" ${CMAKE_COMMAND} --install build)
+
+if(NOT EXISTS "${PREFIX}/lib/extensions/confext.so")
+	message(FATAL_ERROR "a mistake outside the section stopped the install:\n${RUN_OUT}")
+endif()
+
+if(NOT RUN_OUT MATCHES "rr\\.conf\\.example line [0-9]+: invalid value for: time_index_interval_ms[^\n]*a warning")
+	message(FATAL_ERROR "the mistake outside the section was not shown as a warning:\n${RUN_OUT}")
+endif()
+
+# With a mistake outside, a bad value in the section still stops the install.
+string(REPLACE "\ninterval_ms = 5000\n" "\ninterval_ms = abc\n" both "${outside}")
+file(REMOVE "${PREFIX}/lib/extensions/confext.so")
+file(WRITE "${conf}" "${both}")
+run(1 "${confext}" ${CMAKE_COMMAND} --install build)
+
+if(EXISTS "${PREFIX}/lib/extensions/confext.so" OR NOT RUN_OUT MATCHES "interval_ms is not a valid")
+	message(FATAL_ERROR "a bad value with a mistake outside was installed:\n${RUN_OUT}")
+endif()
+
+# A section that breaks a config rule (a repeated setting) stops the install.
+string(REPLACE "\ninterval_ms = 5000\n" "\ninterval_ms = 5000\ninterval_ms = 6000\n" repeated "${text3}")
+file(WRITE "${conf}" "${repeated}")
+run(1 "${confext}" ${CMAKE_COMMAND} --install build)
+
+if(EXISTS "${PREFIX}/lib/extensions/confext.so" OR NOT RUN_OUT MATCHES "repeated setting")
+	message(FATAL_ERROR "a section with a repeated setting was installed:\n${RUN_OUT}")
+endif()
+
+file(WRITE "${conf}" "${text3}")
+run(0 "${confext}" ${CMAKE_COMMAND} --install build)
 
 # A conf that cannot be written gives the changes to make by hand, and the install goes on.
 execute_process(COMMAND id -u OUTPUT_VARIABLE uid OUTPUT_STRIP_TRAILING_WHITESPACE)

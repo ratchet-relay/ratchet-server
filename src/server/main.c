@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "cli_args.h"
 #include "ratchet/abi/ext.h"
 #include "ratchet/config/config.h"
 #include "ratchet/config/config_memory.h"
@@ -24,9 +25,32 @@
 #include "server_extload_internal.h"
 
 #define USAGE                                                                                      \
-	"usage: rrd [--config <file>] [-D <datadir>] [--check]\n"                                      \
-	"       rrd [--config <file>] [-D <datadir>] --print-pid-file | --print-log-file\n"            \
-	"       rrd --extension-info <module> | rrd --extension-check <module> <key> <value>\n"
+	"Usage: rrd [options]\n"                                                                       \
+	"       rrd --extension-info=MODULE\n"                                                         \
+	"       rrd --extension-check=MODULE [--config=FILE] [-D DIR]\n\n"                             \
+	"Run the Ratchet Relay server in the foreground.\n\n"                                          \
+	"Options:\n"                                                                                   \
+	"  --config=FILE            config file (default: DIR/rr.conf with -D or RRDATA, else\n"       \
+	"                           %s)\n"                                                             \
+	"  -D DIR                   data directory, the base of relative paths in the config\n"        \
+	"                           (default: RRDATA, else the data directory of the install)\n"       \
+	"  --check                  read and check the config file, and start nothing\n"               \
+	"  --print-pid-file         print the pid_file of the config\n"                                \
+	"  --print-log-file         print the log file of the config\n"                                \
+	"  --extension-info=MODULE  print the name and the settings of an extension file\n"            \
+	"  --extension-check=MODULE check the values in [ext.NAME] of the config against the\n"        \
+	"                           extension; a setting it does not declare is not checked\n"         \
+	"  -h, --help               show this text\n"                                                  \
+	"  -v, --version            show the version\n"
+
+enum {
+	OPT_CONFIG = CLI_OPT_FIRST_FREE,
+	OPT_CHECK,
+	OPT_PRINT_PID,
+	OPT_PRINT_LOG,
+	OPT_EXT_INFO,
+	OPT_EXT_CHECK
+};
 
 /* While a shutdown runs, the current step is logged again at this interval. */
 #define SHUTDOWN_WATCH_MS 5000u
@@ -319,29 +343,71 @@ int main(int argc, char **argv)
 	bool print_pid = false;
 	bool print_log = false;
 
-	if (argc == 3 && strcmp(argv[1], "--extension-info") == 0) {
-		return rr_extinfo_describe(argv[2]);
-	}
+	static const struct option longopts[] = {
+	    {"help", no_argument, NULL, 'h'},
+	    {"version", no_argument, NULL, CLI_OPT_VERSION},
+	    {"config", required_argument, NULL, OPT_CONFIG},
+	    {"check", no_argument, NULL, OPT_CHECK},
+	    {"print-pid-file", no_argument, NULL, OPT_PRINT_PID},
+	    {"print-log-file", no_argument, NULL, OPT_PRINT_LOG},
+	    {"extension-info", required_argument, NULL, OPT_EXT_INFO},
+	    {"extension-check", required_argument, NULL, OPT_EXT_CHECK},
+	    {NULL, 0, NULL, 0}};
+	const char *ext_info = NULL;
+	const char *ext_check = NULL;
+	bool dir_given = false;
+	int code;
 
-	if (argc == 5 && strcmp(argv[1], "--extension-check") == 0) {
-		return rr_extinfo_check(argv[2], argv[3], argv[4]);
-	}
-
-	for (int i = 1; i < argc; i++) {
-		if (strcmp(argv[i], "-D") == 0 && i + 1 < argc) {
-			datadir = argv[++i];
-		} else if (strcmp(argv[i], "--config") == 0 && i + 1 < argc) {
-			path = argv[++i];
-		} else if (strcmp(argv[i], "--check") == 0) {
-			check_only = true;
-		} else if (strcmp(argv[i], "--print-pid-file") == 0) {
-			print_pid = true;
-		} else if (strcmp(argv[i], "--print-log-file") == 0) {
-			print_log = true;
-		} else {
-			fputs(USAGE, stderr);
-			return 2;
+	while ((code = cli_getopt(argc, argv, "D:", longopts)) != -1) {
+		switch (code) {
+			case 'D':
+				datadir = optarg;
+				dir_given = true;
+				break;
+			case OPT_CONFIG:
+				path = optarg;
+				break;
+			case OPT_CHECK:
+				check_only = true;
+				break;
+			case OPT_PRINT_PID:
+				print_pid = true;
+				break;
+			case OPT_PRINT_LOG:
+				print_log = true;
+				break;
+			case OPT_EXT_INFO:
+				ext_info = optarg;
+				break;
+			case OPT_EXT_CHECK:
+				ext_check = optarg;
+				break;
+			case 'h':
+				printf(USAGE, rr_config_default_path());
+				return CLI_EXIT_OK;
+			case CLI_OPT_VERSION:
+				cli_print_version("rrd");
+				return CLI_EXIT_OK;
+			default:
+				fprintf(stderr, USAGE, rr_config_default_path());
+				return CLI_EXIT_USAGE;
 		}
+	}
+
+	int modes = (ext_info != NULL) + (ext_check != NULL) + check_only + print_pid + print_log;
+	bool info_alone = ext_info == NULL || (path == NULL && !dir_given);
+
+	if (optind != argc || modes > 1 || !info_alone) {
+		fprintf(stderr, USAGE, rr_config_default_path());
+		return CLI_EXIT_USAGE;
+	}
+
+	if (ext_info != NULL) {
+		return rr_extinfo_describe(ext_info);
+	}
+
+	if (ext_check != NULL) {
+		return rr_extinfo_check(ext_check, datadir, path);
 	}
 
 	static rr_config_t cfg;

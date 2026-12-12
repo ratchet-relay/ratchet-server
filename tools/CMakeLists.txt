@@ -52,6 +52,10 @@ install(CODE "
 " COMPONENT devel)
 install(SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/install_ratchetize.cmake COMPONENT devel)
 
+# Each bash tool gets the shared option parser pasted in at @RR_CLI_SH@.
+file(READ ${CMAKE_CURRENT_SOURCE_DIR}/cli_common.sh RR_CLI_SH)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/cli_common.sh)
+
 # rr_certgen bakes the config folder of the install. The build copy uses the configure-time prefix.
 set(RR_SYSCONF_DIR "${RR_SYSCONFDIR}")
 

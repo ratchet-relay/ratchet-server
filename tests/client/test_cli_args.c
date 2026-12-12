@@ -28,7 +28,7 @@ static const struct option longopts[] = {{"help", no_argument, NULL, 'h'},
 
 typedef struct {
 	const char *args[MAXARGS]; /* after the tool name, NULL ends the list */
-	int check;                 /* expected cli_args_check result */
+	int refused;               /* cli_getopt returns '?' for the last option */
 	int codes[MAXARGS];        /* expected option codes, 0 ends the list */
 	const char *values[MAXARGS];
 	const char *rest[MAXARGS]; /* expected operands, NULL ends the list */
@@ -52,18 +52,14 @@ static int run_child(const cli_case_t *c)
 
 	argv[argc] = NULL;
 
-	if (cli_args_check("tool", argc, argv, longopts) != c->check) {
-		return 10;
-	}
-
-	if (c->check != CLI_EXIT_OK) {
-		return 0;
-	}
-
 	int n = 0;
 	int code;
 
 	while ((code = cli_getopt(argc, argv, "n:", longopts)) != -1) {
+		if (code == '?') {
+			return c->refused && c->codes[n] == 0 ? 0 : 16;
+		}
+
 		if (c->codes[n] != code) {
 			return 11;
 		}
@@ -73,6 +69,10 @@ static int run_child(const cli_case_t *c)
 		}
 
 		n++;
+	}
+
+	if (c->refused) {
+		return 17;
 	}
 
 	if (c->codes[n] != 0) {
@@ -118,11 +118,24 @@ static int test_cases(void)
 	    {.args = {"--host=a", "--name=b"}, .codes = {CLI_OPT_HOST, 'n'}, .values = {"a", "b"}},
 	    /* An empty value after = is a value. */
 	    {.args = {"--host="}, .codes = {CLI_OPT_HOST}, .values = {""}},
-	    /* The space form is refused, also for an unambiguous prefix. */
-	    {.args = {"--host", "a"}, .check = CLI_EXIT_USAGE},
-	    {.args = {"--name", "b"}, .check = CLI_EXIT_USAGE},
-	    {.args = {"--na", "b"}, .check = CLI_EXIT_USAGE},
-	    {.args = {"--help", "--host", "a"}, .check = CLI_EXIT_USAGE},
+	    /* The space form works, also for an unambiguous prefix. */
+	    {.args = {"--host", "a"}, .codes = {CLI_OPT_HOST}, .values = {"a"}},
+	    {.args = {"--name", "b"}, .codes = {'n'}, .values = {"b"}},
+	    {.args = {"--na", "b"}, .codes = {'n'}, .values = {"b"}},
+	    {.args = {"--help", "--host", "a", "op"},
+		 .codes = {'h', CLI_OPT_HOST},
+		 .values = {NULL, "a"},
+		 .rest = {"op"}},
+	    /* A next-word value that starts with '-' is refused, long and short. */
+	    {.args = {"--host", "--port=1"}, .refused = 1},
+	    {.args = {"--host=a", "--name", "-x"}, .codes = {CLI_OPT_HOST}, .refused = 1},
+	    {.args = {"-H", "-p"}, .refused = 1},
+	    {.args = {"-n", "-5"}, .refused = 1},
+	    /* A '-' value is fine with =, attached, or as "-" alone. */
+	    {.args = {"--name=-5"}, .codes = {'n'}, .values = {"-5"}},
+	    {.args = {"-n-5"}, .codes = {'n'}, .values = {"-5"}},
+	    {.args = {"--name", "-"}, .codes = {'n'}, .values = {"-"}},
+	    {.args = {"-n", "-"}, .codes = {'n'}, .values = {"-"}},
 	    /* A short option takes its value after a space or attached. */
 	    {.args = {"-H", "a"}, .codes = {CLI_OPT_HOST}, .values = {"a"}},
 	    {.args = {"-Ha"}, .codes = {CLI_OPT_HOST}, .values = {"a"}},

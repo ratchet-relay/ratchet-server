@@ -8,6 +8,8 @@ SYSCONF_DIR='@RR_SYSCONF_DIR@'
 BIN_DIR='@RR_BIN_DIR@'
 VERSION='@RR_VERSION@'
 
+@RR_CLI_SH@
+
 # RR_CTL_RRD replaces the rrd program (tests use it).
 RRD=${RR_CTL_RRD:-$BIN_DIR/rrd}
 CONFIG="$SYSCONF_DIR/rr.conf"
@@ -33,14 +35,14 @@ Commands:
   check-config  read and check the config file, and start nothing
 
 Options:
-  --config FILE   config file (default $SYSCONF_DIR/rr.conf)
-  -D DIR          data directory (default: from rrd)
-  --timeout SECS  how long stop waits for the shutdown (default 60)
-  --force         with stop: send SIGKILL when the timeout passes. The next start recovers
-                  from the log, but a checkpoint is lost
-  --allow-root    allow start and restart as root. A server should run as its own user
-  -h, --help      show this text
-  --version       show the version
+  --config=FILE           config file (default $SYSCONF_DIR/rr.conf)
+  -D DIR                  data directory (default: from rrd)
+  --stop-timeout=SECONDS  how long stop and restart wait for the shutdown (default 60)
+  --force                 with stop: send SIGKILL when --stop-timeout passes. The next start
+                          recovers from the log, but a checkpoint is lost
+  --allow-root            allow start and restart as root. A server should run as its own user
+  -h, --help              show this text
+  -v, --version           show the version
 
 The pid file and the log file come from the config file, so each node needs its own pid_file
 when several nodes run on one host.
@@ -53,9 +55,7 @@ die() {
 }
 
 usage_error() {
-	echo "$PROG: $*" >&2
-	echo "Try '$PROG --help'." >&2
-	exit 2
+	rr_usage_exit "$@"
 }
 
 cleanup() {
@@ -65,59 +65,37 @@ cleanup() {
 }
 trap cleanup EXIT
 
-while [ $# -gt 0 ]; do
-	case $1 in
-		--config)
-			[ $# -ge 2 ] || usage_error "--config needs a file"
-			CONFIG=$2
-			shift 2
-			;;
-		-D)
-			[ $# -ge 2 ] || usage_error "-D needs a folder"
-			DATADIR=$2
-			shift 2
-			;;
-		--timeout)
-			[ $# -ge 2 ] || usage_error "--timeout needs a number of seconds"
-			TIMEOUT=$2
-			shift 2
-			;;
-		--force)
-			FORCE=1
-			shift
-			;;
-		--allow-root)
-			ALLOW_ROOT=1
-			shift
-			;;
-		-h | --help)
+opt=
+while rr_getopts "hvD:" "config: stop-timeout: force allow-root help version" opt "$@"; do
+	case $opt in
+		config) CONFIG=$OPTARG ;;
+		D) DATADIR=$OPTARG ;;
+		stop-timeout) TIMEOUT=$OPTARG ;;
+		force) FORCE=1 ;;
+		allow-root) ALLOW_ROOT=1 ;;
+		h | help)
 			usage
 			exit 0
 			;;
-		--version)
+		v | version)
 			echo "$PROG $VERSION"
 			exit 0
-			;;
-		-*)
-			usage_error "unknown option: $1"
-			;;
-		*)
-			[ -z "$COMMAND" ] || usage_error "give one command only"
-			COMMAND=$1
-			shift
 			;;
 	esac
 done
 
+[ "${#RR_OPERANDS[@]}" -le 1 ] || usage_error "give one command only"
+[ "${#RR_OPERANDS[@]}" -eq 0 ] || COMMAND=${RR_OPERANDS[0]}
+
 [ -n "$COMMAND" ] || usage_error "give a command"
 
 case $TIMEOUT in
-	'' | *[!0-9]*) usage_error "--timeout must be a whole number of seconds" ;;
+	'' | *[!0-9]*) usage_error "--stop-timeout must be a whole number of seconds" ;;
 esac
 
-RRD_ARGS=(--config "$CONFIG")
+RRD_ARGS=(--config="$CONFIG")
 if [ -n "$DATADIR" ]; then
-	RRD_ARGS+=(-D "$DATADIR")
+	RRD_ARGS+=("-D$DATADIR")
 fi
 
 [ -x "$RRD" ] || die "cannot run $RRD"
@@ -278,7 +256,7 @@ cmd_stop() {
 	fi
 
 	if [ "$FORCE" -ne 1 ]; then
-		die "rrd (pid $pid) is still running after $TIMEOUT s; it may still save its checkpoint. Wait longer with --timeout, or send SIGKILL with --force (the next start recovers from the log)"
+		die "rrd (pid $pid) is still running after $TIMEOUT s; it may still save its checkpoint. Wait longer with --stop-timeout, or send SIGKILL with --force (the next start recovers from the log)"
 	fi
 
 	kill -KILL "$pid" 2> /dev/null

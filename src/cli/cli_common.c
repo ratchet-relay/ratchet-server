@@ -89,21 +89,23 @@ const char *cli_option_name(const struct option *opts, int code)
 	return "option";
 }
 
-void cli_conn_opts_usage(void)
+void cli_conn_opts_usage(FILE *to)
 {
 	fputs(
 	    "Connection options:\n"
-	    "  --host HOST        node to call (default 127.0.0.1)\n"
-	    "  --port PORT        client port of the node (default 7443)\n"
-	    "  --cert FILE        client certificate, PEM (required)\n"
-	    "  --key FILE         key of the client certificate, PEM (required)\n"
-	    "  --ca FILE          CA that signed the server certificates, PEM (required)\n"
-	    "  --server-id ID     SPIFFE ID the server must present (default: check the chain only)\n"
-	    "  --timeout SECONDS  limit for connect, read and write (default 10)\n"
-	    "  --profile=NAME     read the options left out from a profile (default: RR_PROFILE,\n"
-	    "                     else \"default\" when it exists and no --cert, --key or --ca is\n"
-	    "                     given); a profile is ~/.config/ratchet/profiles/NAME/profile.conf\n",
-	    stderr);
+	    "  -H, --host=HOST        node to call (default 127.0.0.1)\n"
+	    "  -p, --port=PORT        client port of the node (default 7443)\n"
+	    "  -c, --cert=FILE        client certificate, PEM (required)\n"
+	    "  -k, --key=FILE         key of the client certificate, PEM (required)\n"
+	    "  -A, --ca=FILE          CA that signed the server certificates, PEM (required)\n"
+	    "  -s, --server-id=ID     SPIFFE ID the server must present (default: check the chain "
+	    "only)\n"
+	    "  -t, --timeout=SECONDS  limit for connect, read and write (default 10)\n"
+	    "      --profile=NAME     read the options left out from a profile (default: RR_PROFILE,\n"
+	    "                         else \"default\" when it exists and no --cert, --key or --ca is\n"
+	    "                         given); a profile is "
+	    "~/.config/ratchet/profiles/NAME/profile.conf\n",
+	    to);
 }
 
 static void apply(cli_conn_opts_t *o, const cli_profile_t *p)

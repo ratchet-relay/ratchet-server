@@ -117,9 +117,12 @@ int main(void)
 
 	if (rc == 0) {
 		CHECK(run_plain("--help") == 0);
-		CHECK(run_plain("--bogus") == 64);
-		CHECK(run_plain("extra") == 64);
-		CHECK(run_plain("--host 127.0.0.1") == 2);
+		CHECK(run_plain("--bogus") == 2 && output_has("Usage:"));
+		CHECK(run_plain("extra") == 2 && output_has("Usage:"));
+		CHECK(run_plain("-v") == 0 && output_has("rr_health "));
+		CHECK(run_plain("--version") == 0 && output_has("rr_health "));
+		CHECK(run_plain("--host 127.0.0.1") == 2 && !output_has("Usage:"));
+		CHECK(run_plain("--host -p 1") == 2 && output_has("--host takes a value"));
 		rc = tc_start();
 	}
 

@@ -59,4 +59,38 @@ if(RR_TEST_BASH)
 	set_tests_properties(rr_ctl PROPERTIES TIMEOUT 120)
 endif()
 
+# A build copy of ratchetize for the command-line rules; its folders are never used there.
+file(READ ${PROJECT_SOURCE_DIR}/tools/cli_common.sh RR_CLI_SH)
+set(RR_EXT_CMAKE_DIR ${CMAKE_CURRENT_BINARY_DIR}/cli_rules/none)
+set(RR_EXT_DIR ${CMAKE_CURRENT_BINARY_DIR}/cli_rules/none)
+set(RR_VERSION ${PROJECT_VERSION})
+set(RR_SYSCONF_DIR ${CMAKE_CURRENT_BINARY_DIR}/cli_rules/none)
+set(RR_BIN_DIR ${CMAKE_CURRENT_BINARY_DIR}/cli_rules/none)
+configure_file(${PROJECT_SOURCE_DIR}/tools/ratchetize.in ${CMAKE_CURRENT_BINARY_DIR}/cli_rules/ratchetize
+	@ONLY FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+
+if(RR_TEST_BASH)
+	set(cli_rules_tools
+		rrd=$<TARGET_FILE:rrd>
+		rr_ctl=${PROJECT_BINARY_DIR}/tools/rr_ctl
+		rr_certgen=${PROJECT_BINARY_DIR}/tools/rr_certgen
+		ratchetize=${CMAKE_CURRENT_BINARY_DIR}/cli_rules/ratchetize
+		rr_topic=$<TARGET_FILE:rr_topic>
+		rr_acl=$<TARGET_FILE:rr_acl>
+		rr_protobuf=$<TARGET_FILE:rr_protobuf_tool>
+		rr_publish=$<TARGET_FILE:rr_publish>
+		rr_health=$<TARGET_FILE:rr_health>
+		rr_cluster=$<TARGET_FILE:rr_cluster>)
+
+	if(RR_BENCH)
+		list(APPEND cli_rules_tools rr_bench=$<TARGET_FILE:rr_bench>)
+	endif()
+
+	add_test(NAME cli_rules
+		COMMAND ${RR_TEST_BASH} ${PROJECT_SOURCE_DIR}/tools/test_cli_rules.sh ${PROJECT_VERSION}
+			${CMAKE_CURRENT_BINARY_DIR}/testdata/cli_rules ${PROJECT_SOURCE_DIR}/conf/rr.conf
+			${cli_rules_tools})
+	set_tests_properties(cli_rules PROPERTIES TIMEOUT 120)
+endif()
+
 rr_apply_quarantine()

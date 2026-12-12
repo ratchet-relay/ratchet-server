@@ -31,7 +31,9 @@ static void usage(FILE *to)
 		fprintf(to, "  %-18s %s\n", commands[i].name, commands[i].summary);
 	}
 
-	fputs("\nRun 'rr_topic COMMAND --help' for the options of a command.\n", to);
+	fputs("\nRun 'rr_topic COMMAND --help' for the options of a command, and 'rr_topic --version'\n"
+	      "for the version.\n",
+	      to);
 }
 
 int main(int argc, char **argv)
@@ -43,6 +45,11 @@ int main(int argc, char **argv)
 
 	if (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0) {
 		usage(stdout);
+		return CLI_EXIT_OK;
+	}
+
+	if (strcmp(argv[1], "--version") == 0 || strcmp(argv[1], "-v") == 0) {
+		cli_print_version("rr_topic");
 		return CLI_EXIT_OK;
 	}
 

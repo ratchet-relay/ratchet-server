@@ -23,32 +23,26 @@ static void usage(FILE *to)
 	fputs("Usage: rr_topic create-topic [options] NAME\n\n"
 	      "Create a topic. Needs admin on the topic name.\n\n"
 	      "Topic options (a value that is left out comes from [topic_defaults] of the server):\n"
-	      "  --partitions N          number of partitions; it cannot be changed later\n"
-	      "  --max-message-bytes S   largest message (key and value), for example 1MB\n"
-	      "  --segment-bytes S       segment file roll size, at least 16MB, e.g. 1GB\n"
-	      "  --retention D|forever   how long messages stay, for example 7d, 12h; 0 uses the "
+	      "  --partitions=N          number of partitions; it cannot be changed later\n"
+	      "  --max-message-bytes=S   largest message (key and value), for example 1MB\n"
+	      "  --segment-bytes=S       segment file roll size, at least 16MB, e.g. 1GB\n"
+	      "  --retention=D|forever   how long messages stay, for example 7d, 12h; 0 uses the "
 	      "default\n"
 	      "  --no-encryption         store the topic in plain text; it cannot be turned on later\n"
-	      "  --extension NAME        enable an extension with the topic; repeat for more\n"
+	      "  --extension=NAME        enable an extension with the topic; repeat for more\n"
 	      "  --force                 with --extension: create it even when a node lacks it\n"
 	      "  --group=NAME            put the topic in a group that exists (default: the group "
 	      "default)\n"
 	      "  --create-group=NAME     make a group and put the topic in it\n"
-	      "  -h, --help              show this text\n\n"
+	      "  -h, --help              show this text\n"
+	      "  -v, --version           show the version\n\n"
 	      "A group has its own leader and log. The group of a topic cannot be changed later,\n"
 	      "and a transaction cannot span two groups. Each group costs every node a reserved log\n"
 	      "file (txlog_file_bytes, 256MB by default), open files, memory and idle work. The\n"
 	      "cluster setting max_groups limits them (rr_cluster set-setting --max-groups).\n\n",
 	      to);
 
-	if (to == stderr) {
-		cli_conn_opts_usage();
-	} else {
-		fputs("Connection options:\n"
-		      "  --host HOST --port PORT --cert FILE --key FILE --ca FILE\n"
-		      "  --server-id ID --timeout SECONDS --profile=NAME\n",
-		      to);
-	}
+	cli_conn_opts_usage(to);
 }
 
 static int bad_value(const char *option, const char *value)
@@ -126,7 +120,12 @@ int topic_create(int argc, char **argv)
 
 	cli_conn_opts_init(&conn);
 
-	while ((code = getopt_long(argc, argv, "h", longopts, NULL)) != -1) {
+	while ((code = cli_getopt(argc, argv, "", longopts)) != -1) {
+		if (code == CLI_OPT_VERSION) {
+			cli_print_version("rr_topic");
+			return CLI_EXIT_OK;
+		}
+
 		int taken = cli_conn_opts_take(&conn, code, optarg);
 
 		if (taken < 0) {

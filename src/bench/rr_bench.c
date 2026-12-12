@@ -51,10 +51,6 @@ int main(int argc, char **argv)
 		return bench_compare(argc - 1, argv + 1);
 	}
 
-	if (cli_args_check("rr_bench", argc, argv, longopts) != CLI_EXIT_OK) {
-		return CLI_EXIT_USAGE;
-	}
-
 	switch (cli_getopt(argc, argv, "", longopts)) {
 		case 'h':
 			usage(stdout);

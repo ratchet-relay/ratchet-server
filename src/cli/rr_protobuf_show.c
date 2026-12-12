@@ -141,11 +141,12 @@ static int print_reply(const uint8_t *reply, size_t len, const char *dir)
 
 int pb_cmd_show(int argc, char **argv)
 {
-	static const struct option longopts[] = {{"version", required_argument, NULL, PB_OPT_VERSION},
-	                                         {"out", required_argument, NULL, PB_OPT_OUT},
-	                                         {"help", no_argument, NULL, 'h'},
-	                                         CLI_COMMON_LONG_OPTIONS,
-	                                         {NULL, 0, NULL, 0}};
+	static const struct option longopts[] = {
+	    {"schema-version", required_argument, NULL, PB_OPT_SCHEMA_VERSION},
+	    {"out", required_argument, NULL, PB_OPT_OUT},
+	    {"help", no_argument, NULL, 'h'},
+	    CLI_COMMON_LONG_OPTIONS,
+	    {NULL, 0, NULL, 0}};
 	cli_conn_opts_t conn;
 	uint32_t number = 0;
 	const char *dir = NULL;
@@ -154,7 +155,12 @@ int pb_cmd_show(int argc, char **argv)
 	cli_conn_opts_init(&conn);
 	optind = 1;
 
-	while ((code = getopt_long(argc, argv, "h", longopts, NULL)) != -1) {
+	while ((code = cli_getopt(argc, argv, "", longopts)) != -1) {
+		if (code == CLI_OPT_VERSION) {
+			cli_print_version("rr_protobuf");
+			return CLI_EXIT_OK;
+		}
+
 		int taken = cli_conn_opts_take(&conn, code, optarg);
 
 		if (taken < 0) {
@@ -172,7 +178,7 @@ int pb_cmd_show(int argc, char **argv)
 			return CLI_EXIT_OK;
 		}
 
-		if (code == PB_OPT_VERSION) {
+		if (code == PB_OPT_SCHEMA_VERSION) {
 			if (pb_parse_number(optarg, 1, &number) != 0) {
 				fprintf(stderr, PB_PROG ": bad value for --version: %s\n", optarg);
 				return CLI_EXIT_USAGE;

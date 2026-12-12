@@ -5,6 +5,7 @@
 
 #include "ratchet/abi/ext.h"
 #include "ratchet/abi/rr_ext.h"
+#include "ratchet/config/config.h"
 #include "ratchet/platform/dl.h"
 #include "server_extinfo_internal.h"
 
@@ -119,39 +120,73 @@ int rr_extinfo_describe(const char *path)
 	return 0;
 }
 
-int rr_extinfo_check(const char *path, const char *key, const char *value)
+int rr_extinfo_check(const char *path, const char *datadir, const char *conf_path)
 {
+	static rr_config_t cfg;
+	char err[256];
 	module_t m;
-	int rc = 2;
 
 	if (open_module(path, &m) != 0) {
 		return 1;
 	}
 
-	for (size_t i = 0; i < m.count; i++) {
-		const rr_ext_setting_def_t *d = &m.defs[i];
+	rr_config_defaults(&cfg);
 
-		if (d->size < sizeof(*d) || d->key == NULL || strcmp(d->key, key) != 0) {
-			continue;
+	if (rr_config_load(&cfg, datadir, conf_path, err, sizeof(err)) != RR_OK) {
+		char outside[sizeof(err)];
+
+		memcpy(outside, err, sizeof(err));
+		rr_config_defaults(&cfg);
+
+		if (rr_config_load_ext(&cfg, datadir, conf_path, m.name, err, sizeof(err)) != RR_OK) {
+			fprintf(stderr, "%s\n", err);
+			rr_dl_close(&m.dl);
+			return 1;
 		}
 
-		if (rr_ext_setting_check(d, value, CHECK_BASE_DIR)) {
-			rc = 0;
-		} else {
-			fprintf(stderr, "%s is not a valid %s", key, type_name(d->type));
+		fprintf(stderr,
+		        "%s (a warning: the line is outside [ext.%s], which is still checked; rrd refuses "
+		        "this file until it is fixed)\n",
+		        outside, m.name);
+	}
 
-			if (d->type == RR_EXT_SETTING_ENUM && d->choices != NULL) {
-				fprintf(stderr, " (one of %s)", d->choices);
-			} else if (d->max != 0 || d->min != 0) {
-				fprintf(stderr, " (%llu to %llu)", (unsigned long long) d->min,
-				        (unsigned long long) d->max);
+	const rr_ext_section_config_t *sec = NULL;
+
+	for (uint32_t i = 0; i < cfg.ext_section_count; i++) {
+		if (strcmp(cfg.ext_sections[i].name, m.name) == 0) {
+			sec = &cfg.ext_sections[i];
+		}
+	}
+
+	int rc = 0;
+
+	for (uint32_t i = 0; sec != NULL && i < sec->count; i++) {
+		const rr_ext_item_config_t *it = &sec->items[i];
+
+		for (size_t j = 0; j < m.count; j++) {
+			const rr_ext_setting_def_t *d = &m.defs[j];
+
+			if (d->size < sizeof(*d) || d->key == NULL || strcmp(d->key, it->key) != 0) {
+				continue;
 			}
 
-			fputc('\n', stderr);
-			rc = 1;
-		}
+			if (!rr_ext_setting_check(d, it->value, CHECK_BASE_DIR)) {
+				fprintf(stderr, "line %u: %s is not a valid %s", it->line, it->key,
+				        type_name(d->type));
 
-		break;
+				if (d->type == RR_EXT_SETTING_ENUM && d->choices != NULL) {
+					fprintf(stderr, " (one of %s)", d->choices);
+				} else if (d->max != 0 || d->min != 0) {
+					fprintf(stderr, " (%llu to %llu)", (unsigned long long) d->min,
+					        (unsigned long long) d->max);
+				}
+
+				fputc('\n', stderr);
+				rc = 1;
+			}
+
+			break;
+		}
 	}
 
 	rr_dl_close(&m.dl);

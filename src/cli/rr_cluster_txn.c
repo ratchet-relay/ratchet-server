@@ -97,10 +97,6 @@ int cluster_resolve_txn(int argc, char **argv)
 
 	cli_conn_opts_init(&conn);
 
-	if (cli_args_check("rr_cluster", argc, argv, longopts) != CLI_EXIT_OK) {
-		return CLI_EXIT_USAGE;
-	}
-
 	while ((code = cli_getopt(argc, argv, "", longopts)) != -1) {
 		int taken = cli_conn_opts_take(&conn, code, optarg);
 

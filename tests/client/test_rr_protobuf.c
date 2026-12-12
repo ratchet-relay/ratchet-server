@@ -114,7 +114,7 @@ static int usage_cases(void)
 	CHECK(run_plain("retire-schema orders 0") == 2);
 	CHECK(run_plain("retire-schema orders x") == 2);
 	CHECK(run_plain("purge-schema orders 4294967296") == 2);
-	CHECK(run_plain("show-schema --version x orders") == 2);
+	CHECK(run_plain("show-schema --schema-version=x orders") == 2);
 	CHECK(run_plain("register-schema --root-message R orders " ROOT "/a.proto " ROOT "/a.proto") ==
 	      2);
 	return 0;
@@ -201,7 +201,7 @@ static int show_cases(uint16_t port)
 	CHECK(output_has("version: 2") && output_has("root: R") && output_has("// file: ab.proto") &&
 	      output_has("string b = 2;"));
 	CHECK(mkdir(FILES, 0700) == 0);
-	CHECK(run("user", port, "show-schema --version 1 --out " FILES " orders") == 0);
+	CHECK(run("user", port, "show-schema --schema-version=1 --out " FILES " orders") == 0);
 	CHECK(output_has("version: 1") && output_has("file: a.proto"));
 	f = fopen(FILES "/a.proto", "rb");
 	CHECK(f != NULL);
@@ -210,8 +210,8 @@ static int show_cases(uint16_t port)
 
 	fclose(f);
 	CHECK(got == strlen(PB_A) && strcmp(buf, PB_A) == 0);
-	CHECK(run("user", port, "show-schema --version 1 --out " FILES " orders") == 1);
-	CHECK(run("user", port, "show-schema --version 9 orders") == 1 &&
+	CHECK(run("user", port, "show-schema --schema-version=1 --out " FILES " orders") == 1);
+	CHECK(run("user", port, "show-schema --schema-version=9 orders") == 1 &&
 	      output_has("no such version"));
 	return 0;
 }
@@ -256,7 +256,7 @@ static int lifecycle(void)
 	CHECK(run("admin", port, "purge-schema orders 2") == 1 && output_has("only a retired"));
 	CHECK(run("user", port, "purge-schema orders 1") == 1 && output_has("denied"));
 	CHECK(run("admin", port, "purge-schema orders 1") == 0 && output_has("is purged"));
-	CHECK(run("admin", port, "show-schema --version 1 orders") == 1 &&
+	CHECK(run("admin", port, "show-schema --schema-version=1 orders") == 1 &&
 	      output_has("no such version"));
 	CHECK(run("admin", port, "list-schemas orders") == 0 && output_has("1        retired"));
 

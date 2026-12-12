@@ -7,27 +7,20 @@
 
 /* Exit codes follow the state, so a probe can use them: 0 ok, 1 degraded, 2 unhealthy. */
 #define HEALTH_EXIT_UNHEALTHY 2
-#define HEALTH_EXIT_USAGE 64
 
 static void usage(FILE *to)
 {
 	fputs("Usage: rr_health [options]\n\n"
 	      "Ask the node that you connect to for its health. You need monitor or admin on \"*\".\n"
 	      "Prints ok, degraded or unhealthy with the reasons. The exit code is 0 for ok, 1 for\n"
-	      "degraded, 2 for unhealthy or when the node gives no answer, 64 for a usage error.\n"
+	      "degraded, 2 for unhealthy, when the node gives no answer, or for a usage error.\n"
 	      "With the reason \"group not open\" the node serves its other groups: a data group that\n"
 	      "lists it is not open on it. rr_cluster list-groups shows which group.\n\n"
-	      "  -h, --help              show this text\n\n",
+	      "  -h, --help              show this text\n"
+	      "  -v, --version           show the version\n\n",
 	      to);
 
-	if (to == stderr) {
-		cli_conn_opts_usage();
-	} else {
-		fputs("Connection options:\n"
-		      "  --host HOST --port PORT --cert FILE --key FILE --ca FILE\n"
-		      "  --server-id ID --timeout SECONDS --profile=NAME\n",
-		      to);
-	}
+	cli_conn_opts_usage(to);
 }
 
 static void print_reasons(uint32_t reasons)
@@ -61,13 +54,18 @@ int main(int argc, char **argv)
 
 	cli_conn_opts_init(&conn);
 
-	while ((code = getopt_long(argc, argv, "h", longopts, NULL)) != -1) {
+	while ((code = cli_getopt(argc, argv, "", longopts)) != -1) {
+		if (code == CLI_OPT_VERSION) {
+			cli_print_version("rr_health");
+			return CLI_EXIT_OK;
+		}
+
 		int taken = cli_conn_opts_take(&conn, code, optarg);
 
 		if (taken < 0) {
 			fprintf(stderr, "rr_health: bad value for --%s: %s\n", cli_option_name(longopts, code),
 			        optarg);
-			return HEALTH_EXIT_USAGE;
+			return CLI_EXIT_USAGE;
 		}
 
 		if (taken == 0 && code == 'h') {
@@ -77,13 +75,13 @@ int main(int argc, char **argv)
 
 		if (taken == 0) {
 			usage(stderr);
-			return HEALTH_EXIT_USAGE;
+			return CLI_EXIT_USAGE;
 		}
 	}
 
 	if (optind != argc) {
 		usage(stderr);
-		return HEALTH_EXIT_USAGE;
+		return CLI_EXIT_USAGE;
 	}
 
 	if (cli_connect("rr_health", &conn, &c) != CLI_EXIT_OK) {

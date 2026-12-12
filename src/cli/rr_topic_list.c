@@ -41,17 +41,11 @@ static void usage_list(FILE *to)
 	      "PATTERN is an exact name or a prefix that ends in '*', for example 'orders.*'.\n"
 	      "Without a pattern every topic you may see is listed.\n"
 	      "The message count is a snapshot and is not exact.\n\n"
-	      "  -h, --help              show this text\n\n",
+	      "  -h, --help              show this text\n"
+	      "  -v, --version           show the version\n\n",
 	      to);
 
-	if (to == stderr) {
-		cli_conn_opts_usage();
-	} else {
-		fputs("Connection options:\n"
-		      "  --host HOST --port PORT --cert FILE --key FILE --ca FILE\n"
-		      "  --server-id ID --timeout SECONDS --profile=NAME\n",
-		      to);
-	}
+	cli_conn_opts_usage(to);
 }
 
 static void usage_show(FILE *to)
@@ -59,17 +53,11 @@ static void usage_show(FILE *to)
 	fputs("Usage: rr_topic list-topic [options] NAME\n\n"
 	      "Show the settings of one topic. You need publish, consume or admin on it.\n"
 	      "The message count is a snapshot and is not exact.\n\n"
-	      "  -h, --help              show this text\n\n",
+	      "  -h, --help              show this text\n"
+	      "  -v, --version           show the version\n\n",
 	      to);
 
-	if (to == stderr) {
-		cli_conn_opts_usage();
-	} else {
-		fputs("Connection options:\n"
-		      "  --host HOST --port PORT --cert FILE --key FILE --ca FILE\n"
-		      "  --server-id ID --timeout SECONDS --profile=NAME\n",
-		      to);
-	}
+	cli_conn_opts_usage(to);
 }
 
 /* Parse the options and take the one optional or required argument. Returns a CLI_EXIT_* or -1. */
@@ -82,7 +70,12 @@ static int parse(int argc, char **argv, void (*usage)(FILE *), cli_conn_opts_t *
 
 	cli_conn_opts_init(conn);
 
-	while ((code = getopt_long(argc, argv, "h", longopts, NULL)) != -1) {
+	while ((code = cli_getopt(argc, argv, "", longopts)) != -1) {
+		if (code == CLI_OPT_VERSION) {
+			cli_print_version("rr_topic");
+			return CLI_EXIT_OK;
+		}
+
 		int taken = cli_conn_opts_take(conn, code, optarg);
 
 		if (taken < 0) {

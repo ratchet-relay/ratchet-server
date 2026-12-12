@@ -1158,6 +1158,45 @@ static int test_diff(void)
 	return 0;
 }
 
+static rr_status_t load_ext(const char *text, const char *name)
+{
+	if (write_text(text, strlen(text)) != 0) {
+		return RR_ERR_IO;
+	}
+
+	rr_config_defaults(&cfg);
+	err[0] = '\0';
+	return rr_config_load_ext(&cfg, "/d", PATH, name, err, sizeof(err));
+}
+
+/* rr_config_load_ext reads [ext.<name>] with the full rules and skips every other line. */
+static int test_load_ext(void)
+{
+	static const char text[] = "junk line\n[nosuch]\nbad = 1\n[ext.a]\nk = 1\n[logging\n"
+	                           "level = nope\n[ext.b]\nx = 1\n[ext.a]\nm = 2\n";
+
+	CHECK(load(text, "/d") != RR_OK);
+	CHECK(load_ext(text, "a") == RR_OK && cfg.ext_section_count == 1);
+	CHECK(strcmp(cfg.ext_sections[0].name, "a") == 0 && cfg.ext_sections[0].count == 2);
+	CHECK(strcmp(cfg.ext_sections[0].items[0].key, "k") == 0 &&
+	      cfg.ext_sections[0].items[0].line == 5);
+	CHECK(strcmp(cfg.ext_sections[0].items[1].key, "m") == 0 &&
+	      cfg.ext_sections[0].items[1].line == 11);
+	CHECK(cfg.global.log_level != RR_LOG_TRACE);
+
+	/* A file with no such section reads as empty. */
+	CHECK(load_ext(text, "c") == RR_OK && cfg.ext_section_count == 0);
+
+	/* Inside the section every rule holds, with the line number. */
+	CHECK(load_ext("[ext.a]\nk = 1\nk = 2\n", "a") == RR_ERR_INVALID &&
+	      strstr(err, "line 3: repeated setting: k") != NULL);
+	CHECK(load_ext("[ext.a]\nno equals\n", "a") == RR_ERR_INVALID &&
+	      strstr(err, "line 2: expected name = value") != NULL);
+	CHECK(load_ext("[ext.a]\nBad = 1\n", "a") == RR_ERR_INVALID &&
+	      strstr(err, "a setting name") != NULL);
+	return 0;
+}
+
 int main(void)
 {
 	if (test_defaults_and_validate() != 0 || test_example_file() != 0 || test_values() != 0 ||
@@ -1167,7 +1206,7 @@ int main(void)
 	    test_client_settings() != 0 || test_admin_principal_limit() != 0 ||
 	    test_listen_addr_limit() != 0 || test_memory_settings() != 0 || test_memory_plan() != 0 ||
 	    test_ext_sections() != 0 || test_pid_file() != 0 || test_log_file() != 0 ||
-	    test_reload_classes() != 0 || test_diff() != 0) {
+	    test_reload_classes() != 0 || test_diff() != 0 || test_load_ext() != 0) {
 		return 1;
 	}
 
