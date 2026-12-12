@@ -70,4 +70,7 @@ WORKDIR /var/lib/ratchet
 VOLUME ["/var/lib/ratchet"]
 EXPOSE 7443
 
-ENTRYPOINT ["rrd", "--config", "/etc/ratchet/rr.conf", "-D", "/var/lib/ratchet"]
+# Arguments given to docker run replace CMD, so a config or data directory elsewhere needs no
+# --entrypoint.
+ENTRYPOINT ["rrd"]
+CMD ["--config", "/etc/ratchet/rr.conf", "-D", "/var/lib/ratchet"]

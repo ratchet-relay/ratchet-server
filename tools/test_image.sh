@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Usage: test_image.sh <image>
 # Checks a server image: it runs as UID 10001, holds no keys, carries the tools and license files,
-# refuses to start with no KEK, and with throwaway CAs, a node certificate and a KEK in volumes
-# (made by the image's own user) it starts, logs that it is ready and answers rr_health over mTLS.
+# and with no arguments uses its built-in config and data directory and refuses to start with no
+# KEK. With throwaway CAs, a node certificate and a KEK in volumes (made by the image's own user),
+# and a config and data directory at other paths given as arguments, it starts, logs that it is
+# ready and answers rr_health over mTLS.
 set -u
 
 IMAGE=$1
@@ -18,7 +20,7 @@ fail() {
 
 cleanup() {
 	docker rm -f "$RUN_ID" > /dev/null 2>&1
-	docker volume rm -f "$RUN_ID-tls" "$RUN_ID-keys" "$RUN_ID-conf" > /dev/null 2>&1
+	docker volume rm -f "$RUN_ID-tls" "$RUN_ID-keys" "$RUN_ID-conf" "$RUN_ID-data" > /dev/null 2>&1
 	docker network rm "$RUN_ID" > /dev/null 2>&1
 }
 
@@ -33,9 +35,9 @@ in_image() {
 
 docker network create "$RUN_ID" > /dev/null || exit 1
 
-# /conf is not a folder of the image, so its new volume belongs to root.
-docker run --rm --user 0 --entrypoint chown -v "$RUN_ID-conf:/conf" "$IMAGE" ratchet:ratchet /conf \
-	|| exit 1
+# /conf and /data are not folders of the image, so their new volumes belong to root.
+docker run --rm --user 0 --entrypoint chown -v "$RUN_ID-conf:/conf" -v "$RUN_ID-data:/data" \
+	"$IMAGE" ratchet:ratchet /conf /data || exit 1
 
 ID=$(docker run --rm --entrypoint id "$IMAGE")
 [ "$ID" = "uid=10001(ratchet) gid=10001(ratchet) groups=10001(ratchet)" ] \
@@ -55,6 +57,14 @@ for f in /usr/bin/rrd /usr/bin/rr_cluster /usr/bin/rr_health /usr/bin/rr_acl /us
 done
 
 OUT=$(docker run --rm "$IMAGE" 2>&1)
+case $OUT in
+	*"config file /etc/ratchet/rr.conf"*) ;;
+	*) fail "with no arguments rrd did not read /etc/ratchet/rr.conf: $OUT" ;;
+esac
+case $OUT in
+	*"data directory /var/lib/ratchet"*) ;;
+	*) fail "with no arguments the data directory is not /var/lib/ratchet: $OUT" ;;
+esac
 case $OUT in
 	*"the KEK file does not exist (kek_path = /etc/ratchet/keys/kek.bin)"*) ;;
 	*) fail "with no KEK rrd did not stop on it: $OUT" ;;
@@ -83,7 +93,8 @@ in_image "set -e
 
 docker run -d --name "$RUN_ID" --network "$RUN_ID" \
 	-v "$RUN_ID-tls:/etc/ratchet/tls:ro" -v "$RUN_ID-keys:/etc/ratchet/keys:ro" \
-	-v "$RUN_ID-conf:/conf:ro" "$IMAGE" --config /conf/rr.conf -D /var/lib/ratchet > /dev/null \
+	-v "$RUN_ID-conf:/conf:ro" -v "$RUN_ID-data:/data" "$IMAGE" --config /conf/rr.conf -D /data \
+	> /dev/null \
 	|| fail "could not start the server container"
 
 READY=0
@@ -100,6 +111,12 @@ for _ in $(seq "$READY_WAIT_S"); do
 
 	sleep 1
 done
+
+LOG=$(docker logs "$RUN_ID" 2>&1)
+case $LOG in
+	*"config file /conf/rr.conf"*"data directory /data"*) ;;
+	*) fail "the arguments did not set the config and data directory: $(echo "$LOG" | head -5)" ;;
+esac
 
 if [ "$READY" -ne 1 ]; then
 	fail "rrd did not log that it is ready within $READY_WAIT_S s: $(docker logs "$RUN_ID" 2>&1 | tail -20)"
