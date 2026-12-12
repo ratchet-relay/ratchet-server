@@ -274,6 +274,9 @@ rr_status_t rr_server_group_open_all(struct rr_server *srv)
 		return RR_OK;
 	}
 
+	bool behind =
+	    rr_consensus_applied_index(srv->cluster.consensus) < srv->cluster.replay.meta.join_floor;
+
 	for (size_t i = 0; i < rr_apply_group_count(cl); i++) {
 		uint32_t id = rr_apply_group_at(cl, i)->id;
 		/* A copy that is not listed opens too: the tick decides with its replayed Raft view. */
@@ -291,6 +294,11 @@ rr_status_t rr_server_group_open_all(struct rr_server *srv)
 
 		if (rr_srvheld_lost(srv, id)) {
 			refuse_lost(srv, id);
+			continue;
+		}
+
+		/* Below the join floor the cluster state lacks members that a new copy needs. */
+		if (behind && !rr_server_group_has_copy(srv, id)) {
 			continue;
 		}
 
