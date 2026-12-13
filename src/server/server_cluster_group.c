@@ -212,6 +212,11 @@ rr_status_t rr_server_cluster_install(struct rr_server *srv, const char *staging
 
 rr_status_t rr_server_cluster_checkpoint(struct rr_server *srv)
 {
+	/* A forming node keeps no list of its own: a restart, at any address, is still forming. */
+	if (srv->forming) {
+		return RR_OK;
+	}
+
 	rr_server_group_t *g = &srv->cluster;
 	rr_status_t st = rr_apply_checkpoint(g->replay.apply, &g->replay.meta);
 

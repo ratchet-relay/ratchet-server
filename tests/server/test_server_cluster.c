@@ -4252,6 +4252,47 @@ static int test_join_after_pending_drop(void)
 	return wait_cluster_members(3, NODES + 1);
 }
 
+/* Node 4 forms for a while and stops: it leaves no member list and no held mark behind. */
+static int stop_forming_joiner(void)
+{
+	rr_path_kind_t kind = RR_PATH_OTHER;
+	int leader = -1;
+
+	CHECK(start_all() == 0 && wait_leader(&leader) == 0);
+	CHECK(make_joiner() == 0);
+
+	for (int t = 0; t < 20; t++) {
+		CHECK(tick_all() == 0);
+		sleep_ms(20);
+	}
+
+	stop_joiner();
+	CHECK(rr_path_kind(ROOT "/n4/txlog/0/meta.mta", &kind) == RR_ERR_NOT_FOUND);
+	CHECK(rr_path_kind(ROOT "/n4/txlog/0.held", &kind) == RR_ERR_NOT_FOUND);
+	return 0;
+}
+
+/* A forming node that restarts on its address is still forming and can be given a list. */
+static int test_forming_restart(void)
+{
+	CHECK(stop_forming_joiner() == 0);
+	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
+	CHECK(join_forming(3) == 0);
+	return 0;
+}
+
+/* A forming node that restarts on a new address is still forming and can be given a list. */
+static int test_forming_moved(void)
+{
+	CHECK(stop_forming_joiner() == 0);
+	ports[3] = rrt_port_reserve();
+	CHECK(ports[3] != 0);
+	make_config(3);
+	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
+	CHECK(join_forming(3) == 0);
+	return 0;
+}
+
 static int wait_group(size_t topics, size_t members, int *leader);
 
 /* Tick until the first n slots applied a FOUNDING_LIST; *index is the one of the first. */
@@ -9155,6 +9196,8 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(fragments_hold_election),
     RRT_HOOK_CASE(stale_member_table),
     RRT_HOOK_CASE(join_after_pending_drop),
+    RRT_CASE(forming_restart),
+    RRT_CASE(forming_moved),
     RRT_HOOK_CASE(founding_list),
     RRT_HOOK_CASE(founding_held),
     RRT_HOOK_CASE(stale_member_backlog),

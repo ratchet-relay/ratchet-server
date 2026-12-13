@@ -125,8 +125,13 @@ static rr_status_t members_from_meta(struct rr_server *srv, const rr_meta_t *m,
 	}
 
 	if (!self_found) {
-		RR_LOG_ERROR("this node is not in the saved member list (this node = %s:%u, id = %u)",
-		             srv->self_host, (unsigned) srv->self_port, (unsigned) g->node_id);
+		RR_LOG_ERROR(
+		    "this node is not in the saved member list of group %u (%zu nodes): the node id "
+		    "comes from the address in tls_cert, so a node at a new address is a new "
+		    "node; drop the old address with rr_cluster drop-node, empty datadir and run "
+		    "rr_cluster add-node (this node = %s:%u, id = %u, txlog_dir = %s)",
+		    (unsigned) m->group_id, m->member_count, srv->self_host, (unsigned) srv->self_port,
+		    (unsigned) g->node_id, g->txlog_dir);
 
 		return RR_ERR_CORRUPT;
 	}
