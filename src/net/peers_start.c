@@ -5,6 +5,7 @@
 
 #include "net_peers_internal.h"
 #include "ratchet/core/log.h"
+#include "ratchet/core/macros.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/net/frame.h"
 
@@ -54,72 +55,24 @@ rr_status_t rr_net_link_init(rr_net_peers_t *p, rr_net_link_t *l, const rr_net_p
 	l->dial = peer->id > p->node_id;
 	snprintf(l->host, sizeof(l->host), "%s", peer->host);
 	atomic_init(&l->kill, false);
+	l->loop = &p->loops[0];
+	l->dial_sock.fd = -1;
 
-	rr_status_t st = rr_wakeup_create(&l->wake);
+	rr_status_t st = rr_mutex_init(&l->mu);
 
-	if (st != RR_OK) {
-		return st;
-	}
-
-	l->wake_ready = true;
-	st = rr_mutex_init(&l->mu);
-
-	if (st != RR_OK) {
-		return st;
-	}
-
-	st = rr_cond_init(&l->cv);
-
-	if (st != RR_OK) {
-		rr_mutex_destroy(&l->mu);
-		return st;
-	}
-
-	l->sync_ready = true;
-	return RR_OK;
+	l->mu_ready = st == RR_OK;
+	return st;
 }
 
 void rr_net_link_destroy(rr_net_link_t *l)
 {
 	rr_net_conn_free(l->pending);
+	l->pending = NULL;
 	rr_net_out_free_all(l);
 
-	if (l->sync_ready) {
-		rr_cond_destroy(&l->cv);
+	if (l->mu_ready) {
 		rr_mutex_destroy(&l->mu);
-	}
-
-	if (l->wake_ready) {
-		rr_wakeup_destroy(&l->wake);
-	}
-}
-
-static void wake_all(rr_net_peers_t *p)
-{
-	for (size_t i = 0; i < p->link_count; i++) {
-		rr_net_link_t *l = &p->links[i];
-
-		if (!l->in_use) {
-			continue;
-		}
-
-		if (l->sync_ready && rr_mutex_lock(&l->mu) == RR_OK) {
-			rr_status_t st = rr_cond_broadcast(&l->cv);
-
-			if (st != RR_OK) {
-				RR_LOG_ERROR("cannot wake a link thread, status %d", (int) st);
-			}
-
-			st = rr_mutex_unlock(&l->mu);
-
-			if (st != RR_OK) {
-				RR_LOG_ERROR("cannot unlock a link, status %d", (int) st);
-			}
-		}
-
-		if (l->wake_ready) {
-			rr_wakeup_signal(&l->wake);
-		}
+		l->mu_ready = false;
 	}
 }
 
@@ -130,15 +83,19 @@ void rr_net_peers_stop(rr_net_peers_t *p)
 	}
 
 	atomic_store(&p->stopping, true);
-	wake_all(p);
+	rr_net_loop_wake_all(p);
+	rr_net_resolve_stop(p);
 
-	for (size_t i = 0; i < p->link_count; i++) {
-		if (p->links[i].thread_started) {
-			rr_status_t st = rr_thread_join(&p->links[i].thread, NULL);
+	for (size_t i = 0; i < p->loop_count; i++) {
+		rr_net_loop_join(&p->loops[i]);
+	}
 
-			if (st != RR_OK) {
-				RR_LOG_ERROR("cannot join a link thread, status %d", (int) st);
-			}
+	/* The resolver may finish one lookup first, as a dial to that host did before. */
+	if (p->res_started) {
+		rr_status_t st = rr_thread_join(&p->res_thread, NULL);
+
+		if (st != RR_OK) {
+			RR_LOG_ERROR("cannot join the resolver thread, status %d", (int) st);
 		}
 	}
 
@@ -165,6 +122,15 @@ void rr_net_peers_stop(rr_net_peers_t *p)
 		rr_net_in_free(item);
 	}
 
+	for (size_t i = 0; i < p->loop_count; i++) {
+		rr_net_loop_destroy(&p->loops[i]);
+	}
+
+	if (p->res_ready) {
+		rr_cond_destroy(&p->res_cv);
+		rr_mutex_destroy(&p->res_mu);
+	}
+
 	rr_socket_close(&p->listener);
 
 	rr_net_peers_tls_free(p);
@@ -178,6 +144,7 @@ void rr_net_peers_stop(rr_net_peers_t *p)
 	}
 
 	rr_free(p->links);
+	rr_free(p->loops);
 	rr_free(p);
 }
 
@@ -185,6 +152,28 @@ void rr_net_peers_set_handshake_timeout(rr_net_peers_t *p, uint32_t ms)
 {
 	atomic_store(&p->handshake_ms, ms != 0 ? ms : RR_NET_HANDSHAKE_MS_DEFAULT);
 }
+
+#ifdef RR_TEST_HOOKS
+void rr_net_peers_test_set_idle_ms(rr_net_peers_t *p, uint32_t ms)
+{
+	atomic_store(&p->test_idle_ms, ms != 0 ? ms : RR_NET_IDLE_MS);
+
+	/* Each live link sets its deadline again from the new limit. */
+	if (rr_mutex_lock(&p->links_mu) != RR_OK) {
+		return;
+	}
+
+	for (size_t i = 0; i < p->link_count; i++) {
+		if (p->links[i].in_use && p->links[i].active) {
+			rr_net_loop_post(&p->links[i]);
+		}
+	}
+
+	rr_status_t st = rr_mutex_unlock(&p->links_mu);
+
+	RR_UNUSED(st);
+}
+#endif
 
 uint16_t rr_net_peers_port(const rr_net_peers_t *p)
 {
@@ -196,22 +185,59 @@ uint16_t rr_net_peers_port(const rr_net_peers_t *p)
 
 static rr_status_t start_threads(rr_net_peers_t *p)
 {
-	rr_status_t st = rr_thread_create(&p->accept_thread, rr_net_accept_main, p);
+	for (size_t i = 0; i < p->link_count; i++) {
+		rr_net_loop_post(&p->links[i]);
+	}
+
+	for (size_t i = 0; i < p->loop_count; i++) {
+		rr_status_t st = rr_net_loop_start(&p->loops[i]);
+
+		if (st != RR_OK) {
+			return st;
+		}
+	}
+
+	rr_status_t st = rr_thread_create(&p->res_thread, rr_net_resolve_main, p);
 
 	if (st != RR_OK) {
 		return st;
 	}
 
-	p->accept_started = true;
+	p->res_started = true;
+	st = rr_thread_create(&p->accept_thread, rr_net_accept_main, p);
+	p->accept_started = st == RR_OK;
+	return st;
+}
 
-	for (size_t i = 0; i < p->link_count; i++) {
-		st = rr_thread_create(&p->links[i].thread, rr_net_link_main, &p->links[i]);
+static rr_status_t build_loops(rr_net_peers_t *p)
+{
+	rr_status_t st = rr_mutex_init(&p->res_mu);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	st = rr_cond_init(&p->res_cv);
+
+	if (st != RR_OK) {
+		rr_mutex_destroy(&p->res_mu);
+		return st;
+	}
+
+	p->res_ready = true;
+	p->loops = rr_zalloc(RR_MEM_NET, RR_NET_LOOPS, sizeof(*p->loops));
+
+	if (p->loops == NULL) {
+		return RR_ERR_NOMEM;
+	}
+
+	for (size_t i = 0; i < RR_NET_LOOPS; i++) {
+		p->loop_count++;
+		st = rr_net_loop_init(p, &p->loops[i]);
 
 		if (st != RR_OK) {
 			return st;
 		}
-
-		p->links[i].thread_started = true;
 	}
 
 	return RR_OK;
@@ -240,6 +266,12 @@ static rr_status_t build(rr_net_peers_t *p, const rr_net_peers_config_t *cfg)
 	}
 
 	p->links_mu_ready = true;
+
+	st = build_loops(p);
+
+	if (st != RR_OK) {
+		return st;
+	}
 
 	if (cfg->clients != NULL) {
 		p->clients = rr_net_clients_create(cfg->clients, &p->stopping);
@@ -298,6 +330,9 @@ rr_status_t rr_net_peers_start(const rr_net_peers_config_t *cfg, rr_net_peers_t 
 	p->queue_bytes = cfg->queue_bytes != 0 ? cfg->queue_bytes : RR_NET_QUEUE_BYTES_DEFAULT;
 	p->frame_bytes = cfg->frame_bytes != 0 ? cfg->frame_bytes : RR_NET_FRAME_BYTES_DEFAULT;
 	rr_net_peers_set_handshake_timeout(p, cfg->handshake_timeout_ms);
+#ifdef RR_TEST_HOOKS
+	atomic_init(&p->test_idle_ms, RR_NET_IDLE_MS);
+#endif
 
 	if (p->frame_bytes > RR_NET_FRAME_CHUNK_MAX) {
 		p->frame_bytes = RR_NET_FRAME_CHUNK_MAX;

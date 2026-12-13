@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 
+#include <openssl/ssl.h>
 #include <string.h>
 
 #include "net_peers_internal.h"
@@ -9,44 +10,9 @@
 #include "ratchet/core/mem.h"
 #include "ratchet/net/frame.h"
 #include "ratchet/net/net_stats.h"
-#include "ratchet/platform/clock.h"
 
-/* Frames or messages one pass handles before it polls again, so a busy link cannot starve itself.
- */
+/* Frames or messages one pass handles before the loop serves other links. */
 #define PASS_BUDGET 64u
-#define BLOCKED_POLL_MS 5u
-
-typedef struct io {
-	rr_net_link_t *l;
-	rr_net_conn_t *c;
-	rr_net_peers_t *p;
-
-	uint8_t hdr[RR_NET_FRAME_HEADER_BYTES];
-	size_t hdr_have;
-	bool have_hdr;
-	rr_net_frame_header_t fh;
-	rr_net_in_t *in; /* the message being read */
-	size_t body_have;
-	rr_net_in_t *ready; /* a whole message that waits for room in the received queue */
-
-	rr_net_out_t *cur; /* the message being written */
-	size_t cur_off;    /* bytes of the current frame already written */
-	size_t frag_pos;   /* body bytes of cur before the current fragment */
-	size_t chunk;      /* body bytes in the current frame */
-	size_t pre_len;    /* bytes of pre to write before the chunk */
-	uint8_t pre[RR_NET_FRAME_HEADER_BYTES + RR_NET_FRAG_PREFIX_MAX];
-
-	uint8_t *assembled; /* the message that fragments are building */
-	uint32_t asm_group;
-	size_t asm_total;
-	size_t asm_have;
-
-	uint64_t last_rx_us;
-	bool want_r;
-	bool want_w;
-	bool more;  /* a budget ran out: poll without waiting */
-	bool heard; /* the link received data */
-} io_t;
 
 static rr_net_out_t *pop_out(rr_net_link_t *l)
 {
@@ -75,8 +41,10 @@ static rr_net_out_t *pop_out(rr_net_link_t *l)
 }
 
 /* Set up the frame that starts at io->frag_pos of the current message. */
-static void begin_frame(io_t *io)
+static void begin_frame(rr_net_link_t *l)
 {
+	rr_net_live_t *io = &l->live;
+
 	const rr_net_out_t *o = io->cur;
 
 	io->cur_off = 0;
@@ -91,7 +59,7 @@ static void begin_frame(io_t *io)
 	uint8_t prefix[RR_NET_FRAG_PREFIX_MAX];
 	size_t prefix_len = 1;
 
-	io->chunk = left < io->p->frame_bytes ? left : io->p->frame_bytes;
+	io->chunk = left < l->owner->frame_bytes ? left : l->owner->frame_bytes;
 	prefix[0] =
 	    (uint8_t) (io->frag_pos == 0 ? RR_NET_FRAG_FIRST
 		                             : (io->chunk == left ? RR_NET_FRAG_LAST : RR_NET_FRAG_MORE));
@@ -109,13 +77,15 @@ static void begin_frame(io_t *io)
 }
 
 /* The frame is written: go to the next fragment or drop the message. */
-static void end_frame(io_t *io)
+static void end_frame(rr_net_link_t *l)
 {
+	rr_net_live_t *io = &l->live;
+
 	RR_NET_COUNT_FRAME(io->pre_len + io->chunk, io->cur->frag);
 
 	if (io->cur->frag && io->frag_pos + io->chunk < io->cur->len) {
 		io->frag_pos += io->chunk;
-		begin_frame(io);
+		begin_frame(l);
 		return;
 	}
 
@@ -124,18 +94,20 @@ static void end_frame(io_t *io)
 }
 
 /* False when the link failed. */
-static bool pump_write(io_t *io)
+static bool pump_write(rr_net_link_t *l)
 {
+	rr_net_live_t *io = &l->live;
+
 	for (unsigned budget = 0; budget < PASS_BUDGET; budget++) {
 		if (io->cur == NULL) {
-			io->cur = pop_out(io->l);
+			io->cur = pop_out(l);
 			io->frag_pos = 0;
 
 			if (io->cur == NULL) {
 				return true;
 			}
 
-			begin_frame(io);
+			begin_frame(l);
 		}
 
 		size_t off = io->cur_off;
@@ -158,7 +130,7 @@ static bool pump_write(io_t *io)
 		io->cur_off += n;
 
 		if (io->cur_off == io->pre_len + io->chunk) {
-			end_frame(io);
+			end_frame(l);
 		}
 	}
 
@@ -166,8 +138,10 @@ static bool pump_write(io_t *io)
 	return true;
 }
 
-static bool start_body(io_t *io)
+static bool start_body(rr_net_link_t *l)
 {
+	rr_net_live_t *io = &l->live;
+
 	io->in = RR_NEW(RR_MEM_NET, rr_net_in_t);
 
 	if (io->in == NULL) {
@@ -177,27 +151,31 @@ static bool start_body(io_t *io)
 	io->in->body_len = io->fh.body_len;
 	io->in->group_id = io->fh.group_id;
 	io->in->body = rr_alloc(RR_MEM_NET, io->fh.body_len == 0 ? 1 : io->fh.body_len);
-	io->in->from = io->l->id;
+	io->in->from = l->id;
 	io->body_have = 0;
 	io->have_hdr = true;
 
 	if (io->in->body == NULL) {
-		RR_LOG_WARN("cannot buffer a message from node %d: out of memory", (int) io->l->id);
+		RR_LOG_WARN("cannot buffer a message from node %d: out of memory", (int) l->id);
 		return false;
 	}
 
 	return true;
 }
 
-static void frame_done(io_t *io)
+static void frame_done(rr_net_link_t *l)
 {
+	rr_net_live_t *io = &l->live;
+
 	io->have_hdr = false;
 	io->hdr_have = 0;
 }
 
 /* Add the chunk of one fragment. A message that is complete becomes io->ready. */
-static bool take_fragment(io_t *io)
+static bool take_fragment(rr_net_link_t *l)
 {
+	rr_net_live_t *io = &l->live;
+
 	const uint8_t *body = io->in->body;
 	size_t len = io->in->body_len;
 	size_t off = 1;
@@ -218,7 +196,7 @@ static bool take_fragment(io_t *io)
 		io->asm_have = 0;
 
 		if (io->assembled == NULL) {
-			RR_LOG_WARN("cannot buffer a message from node %d: out of memory", (int) io->l->id);
+			RR_LOG_WARN("cannot buffer a message from node %d: out of memory", (int) l->id);
 			return false;
 		}
 	} else if ((marker != RR_NET_FRAG_MORE && marker != RR_NET_FRAG_LAST) ||
@@ -232,10 +210,10 @@ static bool take_fragment(io_t *io)
 
 	memcpy(io->assembled + io->asm_have, body + off, len - off);
 	io->asm_have += len - off;
-	atomic_fetch_add(&io->l->frag_seen, 1);
+	atomic_fetch_add(&l->frag_seen, 1);
 	rr_net_in_free(io->in);
 	io->in = NULL;
-	frame_done(io);
+	frame_done(l);
 
 	if (marker != RR_NET_FRAG_LAST) {
 		return true;
@@ -251,7 +229,7 @@ static bool take_fragment(io_t *io)
 	item->group_id = io->asm_group;
 	item->body = io->assembled;
 	item->body_len = io->asm_total;
-	item->from = io->l->id;
+	item->from = l->id;
 	io->assembled = NULL;
 
 	if (rr_net_msg_decode(item->body, item->body_len, &item->decoded) != RR_OK) {
@@ -264,17 +242,19 @@ static bool take_fragment(io_t *io)
 }
 
 /* The body is complete: check it and decode it. False on a protocol violation. */
-static bool finish_frame(io_t *io)
+static bool finish_frame(rr_net_link_t *l)
 {
+	rr_net_live_t *io = &l->live;
+
 	rr_net_in_t *in = io->in;
 
 	if (rr_net_frame_check(io->hdr, in->body, in->body_len) == RR_OK &&
 	    io->fh.type == RR_NET_FRAME_FRAGMENT) {
-		if (take_fragment(io)) {
+		if (take_fragment(l)) {
 			return true;
 		}
 
-		RR_LOG_WARN("closing the link to node %d: bad fragment", (int) io->l->id);
+		RR_LOG_WARN("closing the link to node %d: bad fragment", (int) l->id);
 		return false;
 	}
 
@@ -283,7 +263,7 @@ static bool finish_frame(io_t *io)
 	if (io->assembled != NULL || rr_net_frame_check(io->hdr, in->body, in->body_len) != RR_OK ||
 	    (!aux && (io->fh.type != RR_NET_FRAME_CONSENSUS ||
 	              rr_net_msg_decode(in->body, in->body_len, &in->decoded) != RR_OK))) {
-		RR_LOG_WARN("closing the link to node %d: bad frame", (int) io->l->id);
+		RR_LOG_WARN("closing the link to node %d: bad frame", (int) l->id);
 		return false;
 	}
 
@@ -296,8 +276,10 @@ static bool finish_frame(io_t *io)
 }
 
 /* One step of the read side. Returns 0 to stop the pass, 1 to go on, -1 when the link failed. */
-static int read_step(io_t *io)
+static int read_step(rr_net_link_t *l)
 {
+	rr_net_live_t *io = &l->live;
+
 	size_t n = 0;
 	uint8_t *dst = io->have_hdr ? io->in->body + io->body_have : io->hdr + io->hdr_have;
 	size_t want =
@@ -316,15 +298,12 @@ static int read_step(io_t *io)
 
 	if (n > 0) {
 		io->heard = true;
-
-		if (rr_clock_monotonic_us(&io->last_rx_us) != RR_OK) {
-			return -1;
-		}
+		io->last_rx_us = io->now_us;
 	}
 
 	if (io->have_hdr) {
 		io->body_have += n;
-		return io->body_have == io->in->body_len ? (finish_frame(io) ? 1 : -1) : 1;
+		return io->body_have == io->in->body_len ? (finish_frame(l) ? 1 : -1) : 1;
 	}
 
 	io->hdr_have += n;
@@ -334,25 +313,27 @@ static int read_step(io_t *io)
 	}
 
 	if (rr_net_frame_header_decode(io->hdr, &io->fh) != RR_OK) {
-		RR_LOG_WARN("closing the link to node %d: bad frame header", (int) io->l->id);
+		RR_LOG_WARN("closing the link to node %d: bad frame header", (int) l->id);
 		return -1;
 	}
 
-	return start_body(io) ? 1 : -1;
+	return start_body(l) ? 1 : -1;
 }
 
-static bool pump_read(io_t *io)
+static bool pump_read(rr_net_link_t *l)
 {
+	rr_net_live_t *io = &l->live;
+
 	for (unsigned budget = 0; budget < PASS_BUDGET; budget++) {
 		if (io->ready != NULL) {
-			if (!rr_net_inbound_push(io->p, io->ready)) {
+			if (!rr_net_inbound_push(l->owner, io->ready)) {
 				return true;
 			}
 
 			io->ready = NULL;
 		}
 
-		int s = read_step(io);
+		int s = read_step(l);
 
 		if (s < 0) {
 			return false;
@@ -384,80 +365,75 @@ static void set_up(rr_net_link_t *l, bool up)
 	RR_UNUSED(st);
 }
 
-static bool idle_too_long(const io_t *io)
+uint32_t rr_net_live_idle_ms(const rr_net_peers_t *p)
 {
-	uint64_t now = 0;
-
-	if (rr_clock_monotonic_us(&now) != RR_OK) {
-		return true;
-	}
-
-	return now - io->last_rx_us > (uint64_t) RR_NET_IDLE_MS * 1000u;
+#ifdef RR_TEST_HOOKS
+	return atomic_load(&p->test_idle_ms);
+#else
+	RR_UNUSED(p);
+	return RR_NET_IDLE_MS;
+#endif
 }
 
-bool rr_net_link_serve(rr_net_link_t *l, rr_net_conn_t *conn)
+void rr_net_live_start(rr_net_link_t *l, rr_net_conn_t *c, uint64_t now)
 {
-	io_t io;
+	memset(&l->live, 0, sizeof(l->live));
+	l->live.c = c;
+	l->live.last_rx_us = now;
+	atomic_store(&l->kill, false);
+	atomic_store(&l->peer_fresh, c->peer_fresh);
+	atomic_store(&l->fresh_unreported, c->peer_fresh);
+	set_up(l, true);
+	RR_LOG_INFO("link to node %d is up", (int) l->id);
+}
 
-	memset(&io, 0, sizeof(io));
-	io.l = l;
-	io.c = conn;
-	io.p = l->owner;
+bool rr_net_live_pump(rr_net_link_t *l, uint64_t now, uint32_t events, uint32_t *interest,
+                      bool *again)
+{
+	rr_net_live_t *io = &l->live;
 
-	if (rr_clock_monotonic_us(&io.last_rx_us) != RR_OK) {
-		rr_net_conn_free(conn);
+	*interest = 0;
+	*again = false;
+
+	if ((events & RR_EVLOOP_HANGUP) != 0 && (events & RR_EVLOOP_READ) == 0) {
 		return false;
 	}
 
-	atomic_store(&l->kill, false);
-	atomic_store(&l->peer_fresh, conn->peer_fresh);
-	atomic_store(&l->fresh_unreported, conn->peer_fresh);
-	rr_wakeup_drain(&l->wake);
-	set_up(l, true);
-	RR_LOG_INFO("link to node %d is up", (int) l->id);
+	io->want_r = io->want_w = io->more = false;
+	io->now_us = now;
 
-	for (;;) {
-		rr_wait_result_t res;
-		uint32_t timeout;
-
-		if (atomic_load(&io.p->stopping) || atomic_load(&l->kill) || atomic_load(&l->removed)) {
-			break;
-		}
-
-		io.want_r = io.want_w = io.more = false;
-
-		if (!pump_write(&io) || !pump_read(&io)) {
-			break;
-		}
-
-		if (idle_too_long(&io)) {
-			RR_LOG_WARN("closing the link to node %d: nothing received for %u ms", (int) l->id,
-			            (unsigned) RR_NET_IDLE_MS);
-			break;
-		}
-
-		timeout = io.more ? 0 : (io.ready != NULL ? BLOCKED_POLL_MS : RR_NET_POLL_MS);
-
-		if (rr_socket_wait(&conn->sock, &l->wake, io.want_r && io.ready == NULL, io.want_w, timeout,
-		                   &res) != RR_OK) {
-			break;
-		}
-
-		if (res.woken) {
-			rr_wakeup_drain(&l->wake);
-		}
-
-		if (res.hangup && !res.readable) {
-			break;
-		}
+	if (!pump_write(l) || !pump_read(l)) {
+		return false;
 	}
+
+	uint32_t idle_ms = rr_net_live_idle_ms(l->owner);
+
+	if (now - io->last_rx_us > (uint64_t) idle_ms * 1000u) {
+		RR_LOG_WARN("closing the link to node %d: nothing received for %u ms", (int) l->id,
+		            (unsigned) idle_ms);
+		return false;
+	}
+
+	/* A message that waits for room stops the reads: rr_net_peers_drain wakes the loop. */
+	*interest = (io->ready == NULL ? RR_EVLOOP_READ : 0u) | (io->want_w ? RR_EVLOOP_WRITE : 0u);
+	*again = io->more || (io->ready == NULL && SSL_pending(io->c->ssl) > 0);
+	return true;
+}
+
+bool rr_net_live_end(rr_net_link_t *l)
+{
+	rr_net_live_t *io = &l->live;
 
 	set_up(l, false);
 	RR_LOG_INFO("link to node %d is down", (int) l->id);
-	rr_free(io.cur);
-	rr_free(io.assembled);
-	rr_net_in_free(io.in);
-	rr_net_in_free(io.ready);
-	rr_net_conn_free(conn);
-	return io.heard;
+	rr_free(io->cur);
+	rr_free(io->assembled);
+	rr_net_in_free(io->in);
+	rr_net_in_free(io->ready);
+	rr_net_conn_free(io->c);
+
+	bool heard = io->heard;
+
+	memset(io, 0, sizeof(*io));
+	return heard;
 }
