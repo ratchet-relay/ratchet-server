@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 
+#include <errno.h>
+#include <inttypes.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "ratchet/core/log.h"
@@ -108,7 +111,7 @@ static int test_apply(bool encryption)
 	CHECK(r.messages == 1000 && r.transactions == 10);
 	CHECK(r.io.read_calls == 0 && r.io.sync_calls == PARTS);
 	CHECK(r.io.write_calls >= r.transactions && r.io.write_bytes > r.messages * MESSAGE_BYTES);
-	CHECK(r.elapsed_us > 0);
+	CHECK(r.elapsed_us > 0 && r.latency.count == 0);
 	CHECK(read_back(1000, encryption) == 0);
 
 	/* The fixture is unchanged: a second run gives the same exact counts. */
@@ -129,8 +132,8 @@ static int test_apply(bool encryption)
 
 static int test_commit(void)
 {
+	static bench_report_t r;
 	bench_commit_t c;
-	bench_report_t r;
 	rr_txlog_t *log = NULL;
 	rr_txlog_buf_t buf = {0};
 	rr_txlog_entry_t e;
@@ -145,6 +148,8 @@ static int test_commit(void)
 	rm_dir(WORK);
 	CHECK(bench_commit_run(&c, &r) == RR_OK);
 	CHECK(r.messages == 1000 && r.transactions == 10);
+	CHECK(r.latency.count == r.transactions && r.latency.overflow == 0);
+	CHECK(r.latency.min <= r.latency.max && r.latency.sum <= r.elapsed_us);
 
 	/* One sync per transaction, and one of the new log folder with the first. */
 	CHECK(r.io.sync_calls == r.transactions + 1u && r.io.read_calls == 0);
@@ -164,6 +169,71 @@ static int test_commit(void)
 	rm_dir(WORK);
 	CHECK(bench_commit_run(&c, &r) == RR_OK && r.io.sync_calls == 0);
 	CHECK(bench_commit_run(&c, &r) == RR_ERR_EXISTS);
+	rm_dir(WORK);
+	return 0;
+}
+
+/* The number after key in line. False when there is none or it does not fit in 64 bits. */
+static bool field_u64(const char *line, const char *key, uint64_t *out)
+{
+	const char *at = strstr(line, key);
+
+	if (at == NULL) {
+		return false;
+	}
+
+	char *end = NULL;
+	const char *digits = at + strlen(key);
+
+	errno = 0;
+
+	unsigned long long v = strtoull(digits, &end, 10);
+
+	if (errno != 0 || end == digits || *digits < '0' || *digits > '9') {
+		return false;
+	}
+
+	*out = (uint64_t) v;
+	return true;
+}
+
+/* Interval lines of 1 us: nearly every transaction ends one, and their counts add up. */
+static int test_commit_interval(void)
+{
+	static bench_report_t r;
+	bench_commit_t c;
+	char line[256];
+	uint64_t last_ms = 0;
+	uint64_t total = 0;
+	int lines = 0;
+	FILE *f = tmpfile();
+
+	CHECK(f != NULL);
+	bench_commit_defaults(&c);
+	c.dir = WORK;
+	c.count = 200;
+	c.batch = 2;
+	c.encryption = false;
+	c.interval_us = 1;
+	c.interval_out = f;
+	rm_dir(WORK);
+	CHECK(bench_commit_run(&c, &r) == RR_OK && r.transactions == 100);
+	CHECK(fseek(f, 0, SEEK_SET) == 0);
+
+	while (fgets(line, sizeof(line), f) != NULL) {
+		uint64_t t_ms = 0;
+		uint64_t count = 0;
+
+		CHECK(field_u64(line, "{\"t_ms\": ", &t_ms) && field_u64(line, ", \"count\": ", &count));
+		CHECK(strstr(line, ", \"errors\": 0, ") != NULL);
+		CHECK(t_ms >= last_ms && count > 0);
+		last_ms = t_ms;
+		total += count;
+		lines++;
+	}
+
+	CHECK(lines >= 3 && total == r.transactions);
+	fclose(f);
 	rm_dir(WORK);
 	return 0;
 }
@@ -232,6 +302,7 @@ int main(void)
 {
 	rr_log_set_level(RR_LOG_ERROR);
 	CHECK(test_commit() == 0);
+	CHECK(test_commit_interval() == 0);
 	CHECK(test_apply(false) == 0);
 	CHECK(test_apply(true) == 0);
 	CHECK(test_manifest() == 0);

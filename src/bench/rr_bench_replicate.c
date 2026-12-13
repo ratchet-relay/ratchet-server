@@ -82,6 +82,7 @@ typedef struct run {
 	uint64_t txn_seq;
 	uint64_t last_index;
 	uint64_t threads_at_us;
+	bench_interval_t iv;
 } run_t;
 
 /* Propose the next transaction on the leader. */
@@ -144,6 +145,7 @@ static void retire(run_t *x, uint64_t now)
 		p->commits++;
 		p->commit_total_us += took;
 		p->commit_max_us = took > p->commit_max_us ? took : p->commit_max_us;
+		bench_report_latency(x->r, &x->iv, took);
 		x->ring_head = (x->ring_head + 1u) % BENCH_INFLIGHT_MAX;
 		x->ring_len--;
 	}
@@ -199,6 +201,8 @@ static rr_status_t drive(run_t *x)
 	uint64_t progress_us = 0;
 	rr_status_t st = rr_clock_monotonic_us(&progress_us);
 
+	bench_interval_start(&x->iv, x->c->interval_out, x->c->interval_us, progress_us);
+
 	while (st == RR_OK && (x->sent < x->c->count || applied_min(x->cl) < x->last_index)) {
 		while (st == RR_OK && x->sent < x->c->count && x->ring_len < x->c->inflight) {
 			st = propose(x);
@@ -223,6 +227,7 @@ static rr_status_t drive(run_t *x)
 		}
 
 		retire(x, now);
+		bench_interval_tick(&x->iv, now);
 
 		uint64_t sum = applied_sum(x->cl);
 
@@ -236,6 +241,13 @@ static rr_status_t drive(run_t *x)
 			        STALL_US / 1000000u, applied_min(x->cl), x->last_index);
 			st = RR_ERR_TIMEOUT;
 		}
+	}
+
+	uint64_t end_us = 0;
+
+	if (st == RR_OK) {
+		st = rr_clock_monotonic_us(&end_us);
+		bench_interval_end(&x->iv, end_us);
 	}
 
 	return st;

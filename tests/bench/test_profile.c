@@ -314,6 +314,21 @@ static int test_commit(void)
 	char *missing[] = {"commit", "--profile=test_profile.missing", "--dir=" WORK, NULL};
 
 	CHECK(commit_with(good, missing, 3) == CLI_EXIT_FAIL);
+
+	/* An interval from 100 ms to 1 h, as a duration of rr.conf. */
+	const char *iv = "[commit]\ndir = " WORK "\ncount = 100\nfsync = off\ninterval = 100ms\n";
+	char *iv_over[] = {"commit", "-P", PROFILE, "--interval=1h", NULL};
+
+	CHECK(commit_with(iv, plain, 2) == CLI_EXIT_OK);
+	CHECK(commit_with(iv, iv_over, 4) == CLI_EXIT_OK);
+	CHECK(says(bench_commit, "[commit]\ninterval = 99ms\n", plain, 2,
+	           "bad value in " PROFILE " line 2 (interval = 99ms)"));
+	CHECK(says(bench_commit, "[commit]\ninterval = 61m\n", plain, 2, "bad value"));
+	CHECK(says(bench_commit, "[commit]\ninterval = 100\n", plain, 2, "bad value"));
+
+	char *iv_bad[] = {"commit", "-P", PROFILE, "--interval=0", NULL};
+
+	CHECK(says(bench_commit, iv, iv_bad, 4, "bad value (--interval = 0)"));
 	clean();
 	return 0;
 }
@@ -451,6 +466,32 @@ static int test_compare(void)
 	return 0;
 }
 
+static int test_merge(void)
+{
+	char *plain[] = {"merge", "-P", PROFILE, OLD_RECORD, NEW_RECORD, NULL};
+	char *over[] = {"merge", "-P", PROFILE, "-o", RECORD, OLD_RECORD, NEW_RECORD, NULL};
+	bench_record_t *rec = rr_alloc(RR_MEM_MISC, sizeof(*rec));
+
+	CHECK(rec != NULL);
+	CHECK(make_records() == 0);
+	CHECK(run_with(bench_merge, "[merge]\noutput = " ERR "\n", plain, 5) == CLI_EXIT_OK);
+	CHECK(bench_record_load(ERR, rec) == RR_OK && rec->merged == 2);
+	CHECK(rec->report.messages == 200);
+	rr_file_unlink(ERR);
+	CHECK(run_with(bench_merge, "[merge]\noutput = " ERR "\n", over, 7) == CLI_EXIT_OK);
+	CHECK(bench_record_load(RECORD, rec) == RR_OK && rec->merged == 2);
+	CHECK(bench_record_load(ERR, rec) == RR_ERR_NOT_FOUND);
+	CHECK(says(bench_merge, "[merge]\nmetric = allocs\n", plain, 5, "unknown key"));
+	CHECK(says(bench_merge, "[merge]\n[budgets]\nsyncs_per_msg = 0\n", plain, 5,
+	           "section not allowed for this command"));
+	CHECK(says(bench_merge, "[compare]\n", plain, 5, "section of another command"));
+	rr_free(rec);
+	rr_file_unlink(RECORD);
+	rr_file_unlink(OLD_RECORD);
+	rr_file_unlink(NEW_RECORD);
+	return 0;
+}
+
 int main(void)
 {
 	rr_log_set_level(RR_LOG_ERROR);
@@ -463,6 +504,7 @@ int main(void)
 	CHECK(test_apply() == 0);
 	CHECK(test_make_fixture() == 0);
 	CHECK(test_compare() == 0);
+	CHECK(test_merge() == 0);
 	rr_file_unlink(PROFILE);
 	return 0;
 }

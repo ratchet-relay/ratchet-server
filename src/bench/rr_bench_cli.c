@@ -24,7 +24,8 @@ enum {
 	OPT_FOLLOWERS,
 	OPT_INFLIGHT,
 	OPT_MAX_INFLIGHT_APPENDS,
-	OPT_MAX_FRAME_BYTES
+	OPT_MAX_FRAME_BYTES,
+	OPT_INTERVAL
 };
 
 /* The options that every measured command takes. */
@@ -50,6 +51,10 @@ typedef struct replicate_opts {
 	bench_replicate_t c;
 	run_opts_t run;
 } replicate_opts_t;
+
+typedef struct merge_opts {
+	const char *output;
+} merge_opts_t;
 
 typedef struct compare_opts {
 	bool sel[BENCH_METRIC_COUNT];
@@ -126,6 +131,14 @@ static int finish(const char *title, const char *command, int argc, char **argv,
 		}
 	}
 
+	if (r->latency.overflow > 0) {
+		fprintf(stderr,
+		        "rr_bench: %" PRIu64 " transactions took %" PRIu64
+		        " us or more, beyond the latency histogram\n",
+		        r->latency.overflow, (uint64_t) BENCH_HIST_TOP);
+		return CLI_EXIT_FAIL;
+	}
+
 	return pass ? CLI_EXIT_OK : BENCH_EXIT_BUDGET;
 }
 
@@ -173,6 +186,8 @@ static void commit_usage(FILE *out)
 	             "      --encryption=on|off  encrypt the log (default on)\n"
 	             "      --fsync=on|off       sync after each transaction (default on). off is\n"
 	             "                           not durable\n"
+	             "      --interval=DURATION  print a JSON latency line for each interval of\n"
+	             "                           DURATION, 100ms to 1h (default: none)\n"
 	             "  -o, --output=FILE        write the run record as JSON to FILE\n"
 	             "      --budget=KEY=LIMIT   fail with exit 4 when a count per message passes\n"
 	             "                           LIMIT. KEY is allocs, alloc-bytes, reads,\n"
@@ -184,6 +199,12 @@ static void commit_usage(FILE *out)
 	             "A profile is an INI file with one [commit] section of long option names,\n"
 	             "- written as _ (message_size = 1KB), and an optional [budgets] section\n"
 	             "(allocs_per_msg = 0). Lines of at most 256 bytes, at most 16 KB in all.\n"
+	             "\n"
+	             "The report and the record hold the latency of each transaction: buckets of\n"
+	             "at most 1/128 of their value, up to 67 s; a longer one fails the run.\n"
+	             "Interval lines go to stdout, each one JSON object that starts with\n"
+	             "{\"t_ms\": the time since the start, then count, errors, p50_us, p99_us and\n"
+	             "max_us of that interval.\n"
 	             "\n"
 	             "The git hash in the run record is read when CMake configures the build.\n");
 }
@@ -249,6 +270,8 @@ static void replicate_usage(FILE *out)
 	             "                           cluster setting given at founding, 64KB to 8MB\n"
 	             "                           (default: the cluster default)\n"
 	             "  -S, --seed=N             seed of the messages (default 1)\n"
+	             "      --interval=DURATION  print a JSON latency line for each interval of\n"
+	             "                           DURATION, 100ms to 1h (default: none)\n"
 	             "  -o, --output=FILE        write the run record as JSON to FILE\n"
 	             "      --budget=KEY=LIMIT   fail with exit 4 when a count per message passes\n"
 	             "                           LIMIT. KEY is allocs, alloc-bytes, reads,\n"
@@ -258,7 +281,9 @@ static void replicate_usage(FILE *out)
 	             "  -v, --version            show the version\n"
 	             "\n"
 	             "Files are not encrypted. Counts are of every node in the process. Frame bytes\n"
-	             "are before TLS. Timings vary between runs.\n"
+	             "are before TLS. Timings vary between runs. The latency of a transaction is\n"
+	             "from the propose until the leader applied it; interval lines go to stdout\n"
+	             "as for rr_bench commit.\n"
 	             "\n"
 	             "A profile is an INI file with one [replicate] section of long option names,\n"
 	             "- written as _ (message_size = 1KB), and an optional [budgets] section\n"
@@ -278,9 +303,10 @@ static void compare_usage(FILE *out)
 	             "                           alloc-bytes, reads, read-bytes, writes,\n"
 	             "                           write-bytes, syncs, elapsed, user, sys, frames,\n"
 	             "                           frame-bytes, fragments, rest-cpu, queue-peak,\n"
-	             "                           commit-mean, commit-max (default: the exact\n"
-	             "                           counts, allocs to syncs). queue-peak and the\n"
-	             "                           commit times are per run, not per message\n"
+	             "                           commit-mean, commit-max, p50, p99, p999,\n"
+	             "                           latency-max (default: the exact counts, allocs\n"
+	             "                           to syncs). queue-peak, the commit times and the\n"
+	             "                           latencies are per run, not per message\n"
 	             "      --threshold=PCT      fail with exit 4 when a metric per message rises\n"
 	             "                           by more than PCT percent, up to 2 decimals. Any\n"
 	             "                           rise from 0 fails. Timings vary between runs\n"
@@ -291,6 +317,40 @@ static void compare_usage(FILE *out)
 	             "\n"
 	             "A profile is an INI file with one [compare] section of long option names\n"
 	             "(metric = allocs,syncs). Lines of at most 256 bytes, at most 16 KB in all.\n");
+}
+
+static void merge_usage(FILE *out)
+{
+	fprintf(out, "usage: rr_bench merge [options] RECORD RECORD...\n"
+	             "\n"
+	             "Merges 2 to 64 run records of runs that went on at the same time, from\n"
+	             "several processes or hosts, into one: counts, CPU and latencies add up, the\n"
+	             "elapsed time is the longest one. Refuses records of another command, git,\n"
+	             "build, compiler, sanitizers, durability, platform or machine, replicate\n"
+	             "records and records with a latency overflow. rr_bench compare reads the\n"
+	             "result.\n"
+	             "\n"
+	             "  -o, --output=FILE        write the merged record as JSON to FILE\n"
+	             "  -P, --profile=FILE       read options from an INI profile; a flag\n"
+	             "                           overrides a key of it\n"
+	             "  -h, --help               show this help\n"
+	             "  -v, --version            show the version\n"
+	             "\n"
+	             "A profile is an INI file with one [merge] section of long option names\n"
+	             "(output = all.json). Lines of at most 256 bytes, at most 16 KB in all.\n");
+}
+
+static int take_interval(const char *arg, uint64_t *out)
+{
+	uint64_t ms = 0;
+
+	if (cli_parse_duration_ms(arg, &ms) != 0 || ms < BENCH_INTERVAL_MIN_MS ||
+	    ms > BENCH_INTERVAL_MAX_MS) {
+		return -1;
+	}
+
+	*out = ms * 1000u;
+	return 0;
 }
 
 static int on_off(const char *arg, bool *out)
@@ -335,6 +395,8 @@ static int take_commit(bench_commit_t *c, int code, const char *arg)
 			return on_off(arg, &c->encryption);
 		case OPT_FSYNC:
 			return on_off(arg, &c->fsync);
+		case OPT_INTERVAL:
+			return take_interval(arg, &c->interval_us);
 		default:
 			return -1;
 	}
@@ -417,6 +479,8 @@ static int take_replicate(bench_replicate_t *c, int code, const char *arg)
 			               c->batch > 10000u
 			           ? -1
 					   : 0;
+		case OPT_INTERVAL:
+			return take_interval(arg, &c->interval_us);
 		default:
 			return -1;
 	}
@@ -477,7 +541,7 @@ typedef struct command {
 	const struct option *longopts;
 	void (*usage)(FILE *);
 	take_fn take;
-	int positional;
+	int positional; /* -1: any number, checked by the command */
 } command_t;
 
 /* One profile per process: the options point into it. */
@@ -614,7 +678,7 @@ static int parse(const command_t *cmd, int argc, char **argv, void *opts,
 		}
 	}
 
-	if (argc - optind != cmd->positional) {
+	if (cmd->positional >= 0 && argc - optind != cmd->positional) {
 		cmd->usage(stderr);
 		return CLI_EXIT_USAGE;
 	}
@@ -644,6 +708,20 @@ static int take_replicate_any(void *opts, int code, const char *arg, bool from_p
 	int taken = take_run(&o->run, code, arg, from_profile);
 
 	return taken != 0 ? (taken < 0 ? -1 : 0) : take_replicate(&o->c, code, arg);
+}
+
+static int take_merge(void *opts, int code, const char *arg, bool from_profile)
+{
+	merge_opts_t *o = opts;
+
+	RR_UNUSED(from_profile);
+
+	if (code != 'o') {
+		return -1;
+	}
+
+	o->output = arg;
+	return arg[0] == '\0' ? -1 : 0;
 }
 
 static int take_compare(void *opts, int code, const char *arg, bool from_profile)
@@ -724,6 +802,7 @@ int bench_commit(int argc, char **argv)
 	    {"batch", required_argument, NULL, OPT_BATCH},
 	    {"encryption", required_argument, NULL, OPT_ENCRYPTION},
 	    {"fsync", required_argument, NULL, OPT_FSYNC},
+	    {"interval", required_argument, NULL, OPT_INTERVAL},
 	    {"output", required_argument, NULL, 'o'},
 	    {"budget", required_argument, NULL, OPT_BUDGET},
 	    {NULL, 0, NULL, 0}};
@@ -747,6 +826,7 @@ int bench_commit(int argc, char **argv)
 		return CLI_EXIT_USAGE;
 	}
 
+	c->interval_out = stdout;
 	rr_log_set_level(RR_LOG_ERROR);
 
 	rr_status_t st = bench_commit_run(c, &r);
@@ -830,6 +910,7 @@ int bench_replicate(int argc, char **argv)
 	    {"inflight", required_argument, NULL, OPT_INFLIGHT},
 	    {"max-inflight-appends", required_argument, NULL, OPT_MAX_INFLIGHT_APPENDS},
 	    {"max-frame-bytes", required_argument, NULL, OPT_MAX_FRAME_BYTES},
+	    {"interval", required_argument, NULL, OPT_INTERVAL},
 	    {"output", required_argument, NULL, 'o'},
 	    {"budget", required_argument, NULL, OPT_BUDGET},
 	    {NULL, 0, NULL, 0}};
@@ -854,6 +935,7 @@ int bench_replicate(int argc, char **argv)
 		return CLI_EXIT_USAGE;
 	}
 
+	c->interval_out = stdout;
 	rr_log_set_level(RR_LOG_ERROR);
 
 	rr_status_t st = bench_replicate_run(c, &r, &end);
@@ -909,4 +991,64 @@ int bench_compare(int argc, char **argv)
 	}
 
 	return regressed ? BENCH_EXIT_BUDGET : CLI_EXIT_OK;
+}
+
+int bench_merge(int argc, char **argv)
+{
+	static const struct option longopts[] = {{"help", no_argument, NULL, 'h'},
+	                                         {"version", no_argument, NULL, CLI_OPT_VERSION},
+	                                         {"profile", required_argument, NULL, 'P'},
+	                                         {"output", required_argument, NULL, 'o'},
+	                                         {NULL, 0, NULL, 0}};
+	static const command_t cmd = {"merge", false, "P:o:", longopts, merge_usage, take_merge, -1};
+	static merge_opts_t o;
+	static bench_record_t acc;
+	static bench_record_t next;
+	const bench_profile_t *unused = NULL;
+
+	memset(&o, 0, sizeof(o));
+
+	int code = parse(&cmd, argc, argv, &o, &unused);
+
+	if (code >= 0) {
+		return code;
+	}
+
+	int n = argc - optind;
+
+	if (n < 2 || n > (int) BENCH_MERGE_MAX) {
+		merge_usage(stderr);
+		return CLI_EXIT_USAGE;
+	}
+
+	if (bench_record_load(argv[optind], &acc) != RR_OK ||
+	    bench_merge_check(&acc, &acc, stderr) != RR_OK) {
+		return CLI_EXIT_FAIL;
+	}
+
+	char **paths = argv + optind;
+
+	for (int i = 1; i < n; i++) {
+		if (bench_record_load(paths[i], &next) != RR_OK ||
+		    bench_merge_check(&acc, &next, stderr) != RR_OK) {
+			return CLI_EXIT_FAIL;
+		}
+
+		if (bench_merge_add(&acc, &next) != RR_OK) {
+			fprintf(stderr, "rr_bench: a sum passes 64 bits (%s)\n", paths[i]);
+			return CLI_EXIT_FAIL;
+		}
+	}
+
+	char title[64];
+
+	snprintf(title, sizeof(title), "merge of %" PRIu64 " %s runs", acc.merged, acc.command);
+	bench_report_print(stdout, title, &acc.report);
+
+	if (o.output != NULL && bench_record_save(o.output, &acc, NULL, 0) != RR_OK) {
+		fprintf(stderr, "rr_bench: cannot write the merged record (--output = %s)\n", o.output);
+		return CLI_EXIT_FAIL;
+	}
+
+	return CLI_EXIT_OK;
 }

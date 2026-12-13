@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 
+#include <errno.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -82,11 +84,63 @@ static int make_certs(void)
 }
 
 /* Three nodes, 100 messages of 1 KB: every node applied the last one and the counts add up. */
+/* The number after key in line. False when there is none or it does not fit in 64 bits. */
+static bool field_u64(const char *line, const char *key, uint64_t *out)
+{
+	const char *at = strstr(line, key);
+
+	if (at == NULL) {
+		return false;
+	}
+
+	char *end = NULL;
+	const char *digits = at + strlen(key);
+
+	errno = 0;
+
+	unsigned long long v = strtoull(digits, &end, 10);
+
+	if (errno != 0 || end == digits || *digits < '0' || *digits > '9') {
+		return false;
+	}
+
+	*out = (uint64_t) v;
+	return true;
+}
+
+/* The counts of the interval lines in f, added up, or UINT64_MAX for a line that does not parse. */
+static uint64_t interval_total(FILE *f)
+{
+	char line[256];
+	uint64_t total = 0;
+
+	if (fseek(f, 0, SEEK_SET) != 0) {
+		return UINT64_MAX;
+	}
+
+	while (fgets(line, sizeof(line), f) != NULL) {
+		uint64_t t_ms = 0;
+		uint64_t count = 0;
+
+		if (!field_u64(line, "{\"t_ms\": ", &t_ms) || !field_u64(line, ", \"count\": ", &count) ||
+		    strstr(line, ", \"errors\": 0, ") == NULL) {
+			return UINT64_MAX;
+		}
+
+		total += count;
+	}
+
+	return total;
+}
+
 static int test_run(void)
 {
+	static bench_report_t r;
 	bench_replicate_t c;
 	bench_replicate_end_t end;
-	bench_report_t r;
+	FILE *lines = tmpfile();
+
+	CHECK(lines != NULL);
 
 	rm_dir(WORK);
 	bench_replicate_defaults(&c);
@@ -95,6 +149,8 @@ static int test_run(void)
 	c.count = MESSAGES;
 	c.message_bytes = MESSAGE_BYTES;
 	c.inflight = 4;
+	c.interval_us = 1;
+	c.interval_out = lines;
 
 	for (uint32_t i = 0; i <= c.followers; i++) {
 		c.ports[i] = ports[i];
@@ -108,6 +164,10 @@ static int test_run(void)
 	CHECK(r.repl.commits == MESSAGES);
 	CHECK(r.repl.commit_max_us > 0 && r.repl.commit_total_us >= r.repl.commit_max_us);
 	CHECK(r.repl.frames > 0);
+	CHECK(r.latency.count == MESSAGES && r.latency.max == r.repl.commit_max_us);
+	CHECK(r.latency.sum == r.repl.commit_total_us && r.latency.overflow == 0);
+	CHECK(interval_total(lines) == MESSAGES);
+	fclose(lines);
 
 	/* Each follower got every value at least once. */
 	CHECK(r.repl.frame_bytes >= (uint64_t) MESSAGES * MESSAGE_BYTES * c.followers);
@@ -148,7 +208,8 @@ static int test_profile_and_record(void)
 	         "followers = 3\n"
 	         "count = 20\n"
 	         "message_size = 2KB\n"
-	         "batch = 2\n",
+	         "batch = 2\n"
+	         "interval = 100ms\n",
 	         ports_arg);
 	rm_dir(WORK_CLI);
 	CHECK(write_file(PROFILE, text) == 0);
@@ -160,6 +221,8 @@ static int test_profile_and_record(void)
 	CHECK(strcmp(rec.command, "replicate") == 0);
 	CHECK(rec.report.messages == 20 && rec.report.transactions == 10);
 	CHECK(rec.report.repl.commits == 10 && rec.report.repl.frames > 0);
+	CHECK(rec.report.latency.count == 10 &&
+	      rec.report.latency.max == rec.report.repl.commit_max_us);
 	CHECK(rec.report.repl.frame_bytes >= 20u * 2048u * 3u);
 	CHECK(rec.report.repl.threads_max > 1);
 	CHECK(strstr(rec.args, "--followers=3") != NULL);

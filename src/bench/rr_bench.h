@@ -106,6 +106,62 @@ typedef struct bench_repl_report {
 	uint64_t ctx_involuntary;
 } bench_repl_report_t;
 
+/* Below BENCH_HIST_LINEAR us each value has its own bucket; each power of two above has 128. */
+#define BENCH_HIST_SUB_BITS 7u
+#define BENCH_HIST_LINEAR (2u << BENCH_HIST_SUB_BITS)
+#define BENCH_HIST_TOP_BITS 26u
+#define BENCH_HIST_TOP (UINT64_C(1) << BENCH_HIST_TOP_BITS)
+#define BENCH_HIST_BUCKETS                                                                         \
+	(BENCH_HIST_LINEAR +                                                                           \
+	 (BENCH_HIST_TOP_BITS - BENCH_HIST_SUB_BITS - 1u) * (1u << BENCH_HIST_SUB_BITS))
+
+_Static_assert(BENCH_HIST_BUCKETS == 2560u, "256 single buckets and 18 ranges of 128");
+
+/* Latencies in us. A bucket is at most 1/128 of its lower bound wide. */
+typedef struct bench_hist {
+	uint64_t count; /* every value, the overflow included */
+	uint64_t min;
+	uint64_t max;
+	uint64_t sum;
+	uint64_t overflow; /* values of BENCH_HIST_TOP or more: they are in no bucket */
+	uint64_t buckets[BENCH_HIST_BUCKETS];
+} bench_hist_t;
+
+void bench_hist_record(bench_hist_t *h, uint64_t us);
+
+/* The bucket of a value below BENCH_HIST_TOP, and the lowest value of a bucket. */
+uint32_t bench_hist_index(uint64_t us);
+uint64_t bench_hist_lower(uint32_t index);
+
+/* Add b to a. RR_ERR_LIMIT, and a unchanged, when a sum does not fit in 64 bits. */
+rr_status_t bench_hist_add(bench_hist_t *a, const bench_hist_t *b);
+
+/*
+ * The value at or below which ppm parts per million of the values lie: the lower bound of its
+ * bucket, never below min. max for 1,000,000 or a rank in the overflow, 0 when there is no value.
+ */
+uint64_t bench_hist_percentile(const bench_hist_t *h, uint32_t ppm);
+
+/* Latency lines of one interval each, as JSON, while a run goes on. */
+typedef struct bench_interval {
+	FILE *out;         /* NULL: no lines */
+	uint64_t every_us; /* above 0 when out is set */
+	uint64_t start_us;
+	uint64_t due_us;
+	bench_hist_t hist; /* of the interval that runs */
+} bench_interval_t;
+
+#define BENCH_INTERVAL_MIN_MS 100u
+#define BENCH_INTERVAL_MAX_MS (3600u * 1000u)
+
+void bench_interval_start(bench_interval_t *iv, FILE *out, uint64_t every_us, uint64_t now_us);
+
+/* One line when an interval ended by now_us. */
+void bench_interval_tick(bench_interval_t *iv, uint64_t now_us);
+
+/* The line of the last interval, when it holds a value. */
+void bench_interval_end(bench_interval_t *iv, uint64_t now_us);
+
 /* What a measured stage did, summed over every span from one sample to the next. */
 typedef struct bench_report {
 	uint64_t messages;
@@ -117,9 +173,13 @@ typedef struct bench_report {
 	uint64_t alloc_bytes;
 	rr_io_stats_t io;
 	bench_repl_report_t repl;
+	bench_hist_t latency; /* of each transaction */
 } bench_report_t;
 
 void bench_report_add(bench_report_t *r, const bench_sample_t *before, const bench_sample_t *after);
+
+/* Record the latency of one transaction in the report and, when lines are on, in the interval. */
+void bench_report_latency(bench_report_t *r, bench_interval_t *iv, uint64_t us);
 
 /* The totals and the amounts per message. Timings are marked as such: they vary between runs. */
 void bench_report_print(FILE *out, const char *name, const bench_report_t *r);
@@ -128,6 +188,8 @@ typedef struct bench_commit {
 	const char *dir; /* work folder: missing or empty */
 	uint64_t count;  /* messages */
 	uint64_t seed;
+	uint64_t interval_us; /* 0: no interval lines */
+	FILE *interval_out;
 	uint32_t message_bytes;
 	uint32_t batch;
 	bool encryption;
@@ -174,6 +236,8 @@ typedef struct bench_replicate {
 	uint32_t inflight;             /* transactions proposed and not yet applied on the leader */
 	uint64_t max_inflight_appends; /* cluster setting; 0 keeps its default */
 	uint64_t max_frame_bytes;      /* cluster setting; 0 keeps its default */
+	uint64_t interval_us;          /* 0: no interval lines */
+	FILE *interval_out;
 } bench_replicate_t;
 
 void bench_replicate_defaults(bench_replicate_t *c);
@@ -312,7 +376,9 @@ typedef struct bench_run {
 } bench_run_t;
 
 #define BENCH_RECORD_FORMAT 1u
-#define BENCH_RECORD_MAX (16u * 1024u)
+/* A full histogram takes 2,560 bucket pairs of at most 33 bytes: 84.5 KB. */
+#define BENCH_RECORD_MAX (256u * 1024u)
+#define BENCH_ARGS_MAX (8u * 1024u)
 
 /* Write the run record as one JSON object to path, replacing the file. */
 rr_status_t bench_record_write(const char *path, const bench_run_t *run, const bench_report_t *r);
@@ -332,8 +398,13 @@ typedef struct bench_record {
 	char machine[RR_SYSINFO_FIELD_BYTES];
 	char compiler[128];
 	char build[64];
-	char args[BENCH_RECORD_MAX / 2u];
+	char args[BENCH_ARGS_MAX];
+	uint64_t merged; /* runs the record holds: 1 for a plain run */
 } bench_record_t;
+
+/* Write a record that holds rec's facts and report as they are, with these budgets. */
+rr_status_t bench_record_save(const char *path, const bench_record_t *rec,
+                              const bench_budget_t *budgets, size_t budget_count);
 
 /*
  * Read a record that bench_record_write made, and nothing else: RR_ERR_CORRUPT for another format,
@@ -354,6 +425,10 @@ typedef enum bench_metric {
 	BENCH_METRIC_QUEUE_PEAK,
 	BENCH_METRIC_COMMIT_MEAN,
 	BENCH_METRIC_COMMIT_MAX,
+	BENCH_METRIC_P50,
+	BENCH_METRIC_P99,
+	BENCH_METRIC_P999,
+	BENCH_METRIC_LATENCY_MAX,
 	BENCH_METRIC_COUNT
 } bench_metric_t;
 
@@ -398,11 +473,27 @@ rr_status_t bench_compare_print(FILE *out, const bench_record_t *old_r, const be
                                 const bool sel[BENCH_METRIC_COUNT], const bench_threshold_t *t,
                                 bool *regressed);
 
+#define BENCH_MERGE_MAX 64u
+
+/*
+ * RR_ERR_INVALID when next cannot join the runs of first: another command, git, build, compiler,
+ * sanitizers, durability, platform or machine, a replicate run, or a latency overflow. Prints the
+ * key and both values to err.
+ */
+rr_status_t bench_merge_check(const bench_record_t *first, const bench_record_t *next, FILE *err);
+
+/*
+ * Add next to acc as a run that went on at the same time: counts, CPU and latencies add up, the
+ * elapsed time is the longer one. RR_ERR_LIMIT, and acc unchanged, when a sum passes 64 bits.
+ */
+rr_status_t bench_merge_add(bench_record_t *acc, const bench_record_t *next);
+
 /* argv[0] is the name of the subcommand. Each returns a CLI_EXIT_* code. */
 int bench_make_fixture(int argc, char **argv);
 int bench_commit(int argc, char **argv);
 int bench_apply(int argc, char **argv);
 int bench_replicate(int argc, char **argv);
 int bench_compare(int argc, char **argv);
+int bench_merge(int argc, char **argv);
 
 #endif
