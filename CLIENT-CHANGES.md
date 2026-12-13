@@ -34,6 +34,16 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 ## Changes
 
+### 2026-12-13 · (this commit) · Server behavior: a transfer for a group run elsewhere redirects
+
+- `LEADER_TRANSFER` sent to a node that does not run the named group answered `ERROR NOT_FOUND`,
+  the same as for a name no group has. It now answers `REDIRECT` to the group's leader that the
+  node's health reports name; with no such report, `ERROR NO_LEADER` (retry). A node that is a
+  member of the group but has not opened it yet redirects to that leader, else to another member,
+  else answers `ERROR BUSY`. `NOT_FOUND` now means only that no group has the name.
+- `rrc_leader_transfer` and `rr_cluster transfer-leader` follow the redirect with no change.
+- Impact: None for a client that follows `REDIRECT` and retries `NO_LEADER` and `BUSY`.
+
 Newest first.
 
 ### 2026-12-13 · (this commit) · Server behavior: a revoke of consume ends open subscriptions

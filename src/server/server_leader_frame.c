@@ -20,19 +20,21 @@ static void reply_ok(client_req_t *req, uint32_t request_id, int32_t node_id, ui
 	req->reply->len = RR_NET_LEADER_TRANSFER_OK_BYTES;
 }
 
-static rr_server_group_t *group_named(struct rr_server *srv, const char *name)
+/* The group when it is open here. Else NULL, with *id the group's id, or 0 when no group has it. */
+static rr_server_group_t *group_named(struct rr_server *srv, const char *name, uint32_t *id)
 {
-	uint32_t id = 0;
+	*id = 0;
 
 	if (strcmp(name, RR_GROUP_CLUSTER_NAME) == 0) {
 		return &srv->cluster;
 	}
 
-	if (rr_apply_group_find(srv->cluster.replay.apply, name, &id) != RR_OK) {
+	if (rr_apply_group_find(srv->cluster.replay.apply, name, id) != RR_OK) {
+		*id = 0;
 		return NULL;
 	}
 
-	rr_server_group_t *g = rr_server_group_find(srv, id);
+	rr_server_group_t *g = rr_server_group_find(srv, *id);
 
 	return g != NULL && g->consensus != NULL ? g : NULL;
 }
@@ -185,10 +187,16 @@ void rr_srvleader_handle(struct rr_server *srv, client_req_t *req)
 		RR_LOG_WARN("a client was denied a leader transfer: it needs admin on all topics");
 		rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_DENIED);
 	} else {
-		rr_server_group_t *g = group_named(srv, m.group);
+		uint32_t id = 0;
+		uint64_t changed = 0;
+		rr_server_group_t *g = group_named(srv, m.group, &id);
 
-		if (g == NULL) {
+		if (g == NULL && id == 0) {
 			rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_NOT_FOUND);
+		} else if (g == NULL && rr_srvmember_place(srv, id, &changed) != NULL) {
+			rr_srvcl_redirect_elsewhere(srv, id, m.request_id, req->reply);
+		} else if (g == NULL) {
+			rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_BUSY);
 		} else if (!rr_consensus_is_leader(g->consensus)) {
 			rr_srvcl_redirect_group(g, m.request_id, req->reply);
 		} else {
