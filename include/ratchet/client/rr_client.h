@@ -127,7 +127,9 @@ typedef struct rrc_server_info {
 /*
  * A zero field takes the default of the server ([topic_defaults]). extensions lists the names of
  * extensions to enable with the topic, in one entry with the create: it is all or nothing. It may
- * be NULL when extension_count is 0.
+ * be NULL when extension_count is 0. A node that lacks one fails the create with
+ * RRC_SRV_EXT_MISSING. A node that has not reported its extensions yet to a cluster leader elected
+ * less than 3 seconds ago fails it with RRC_SRV_BUSY: retry.
  */
 typedef struct rrc_topic_options {
 	uint32_t partitions;
@@ -374,8 +376,9 @@ typedef struct rrc_topic_ext_info {
 /*
  * Enable or disable extensions on a topic, or with dry_run not 0 only check the change. Needs admin
  * on the name. The request follows a redirect to the leader. An extension that a node has not
- * loaded fails with RRC_SRV_EXT_MISSING. A stale version fails with RRC_SRV_TOPIC_VERSION. A change
- * returns after the leader has applied it. Out may be NULL.
+ * loaded fails with RRC_SRV_EXT_MISSING, and one that a node has not reported yet to a cluster
+ * leader elected less than 3 seconds ago with RRC_SRV_BUSY: retry. A stale version fails with
+ * RRC_SRV_TOPIC_VERSION. A change returns after the leader has applied it. Out may be NULL.
  */
 rrc_status_t rrc_topic_ext(rrc_conn_t *conn, const char *name, const rrc_topic_ext_change_t *change,
                            int dry_run, rrc_topic_ext_info_t *out);

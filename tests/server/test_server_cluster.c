@@ -3356,6 +3356,7 @@ static int transfer_group(uint32_t id, const char *name, int to);
 static int group_info(int i, const char *name, rr_net_group_info_t *out);
 static int member_flags(const rr_net_group_info_t *g, int x);
 static int transfer_default(int to);
+static int wait_ext_known(int at, const char *name);
 
 /* Nodes report their loaded extensions to the cluster leader. A silent node ages out. */
 static int test_ext_loaded(void)
@@ -3575,6 +3576,107 @@ static int test_ext_precheck(void)
 	/* The member that was silent catches up from the log. */
 	CHECK(rr_server_create(&cfgs[down], &srv[down]) == RR_OK);
 	CHECK(wait_applied(idx, 20000) == 0);
+
+	for (int i = 0; i < NODES; i++) {
+		rr_server_destroy(srv[i]);
+		srv[i] = NULL;
+	}
+
+	rr_ext_unload(ext);
+	return 0;
+}
+
+/* As the stopped node v, report the names to cluster leader at until it holds the report. */
+static int report_as(int v, int at, const char *name, int want)
+{
+	rr_net_peers_t *rogue = NULL;
+	rr_net_ext_names_t names = {.count = name != NULL};
+	uint8_t body[RR_NET_EXT_LOADED_MAX_BYTES];
+	size_t len = 0;
+	uint64_t end = now_ms() + rrt_ms(20000);
+
+	if (name != NULL) {
+		snprintf(names.name[0], sizeof(names.name[0]), "%s", name);
+	}
+
+	CHECK(rr_net_ext_loaded_encode(&names, body, &len) == RR_OK);
+	CHECK(stand_in(v, &rogue) == 0);
+
+	while (rr_server_ext_node_state(srv[at], node_id_of(v), "test_leader") != want) {
+		CHECK(now_ms() < end);
+		CHECK(rr_net_peers_send_aux(rogue, RR_GROUP_CLUSTER_ID, node_id_of(at),
+		                            RR_NET_FRAME_EXT_LOADED, body, len) == RR_OK);
+		tick_for(20);
+	}
+
+	rr_net_peers_stop(rogue);
+	return 0;
+}
+
+/* A new cluster leader answers busy for a node that has not reported yet, for 3 s. */
+static int test_ext_new_leader(void)
+{
+	rr_server_topic_spec_t spec = {.name = "orders", .partition_count = 1};
+	rr_server_ext_spec_t es = {.name = "orders", .expected_version = 1};
+	rr_server_ext_impact_t im;
+	rr_ext_manager_t *ext = NULL;
+	rr_ext_spec_t xs;
+	uint32_t id = 0;
+	uint64_t idx = 0;
+	uint64_t led = 0;
+	uint64_t now = 0;
+	int leader = -1;
+
+	xs.path = EXT_LEADER;
+	CHECK(rr_ext_load(&xs, 1, NULL, &ext) == RR_OK);
+	hold_clock();
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0 && wait_ext_known(cl, "test_leader") == 0);
+	CHECK(new_topic(&spec, &id, &idx) == 0);
+
+	int to = (cl + 1) % NODES;
+	int down = bystander(cl, to);
+
+	rr_server_destroy(srv[down]);
+	srv[down] = NULL;
+	CHECK(transfer_group(RR_GROUP_CLUSTER_ID, RR_GROUP_CLUSTER_NAME, to) == 0);
+	CHECK(rr_server_test_clock_us(&led) == RR_OK);
+
+	/* The stopped node has not reported to the new leader: an enable or a create is busy. */
+	es.enable[0] = "test_leader";
+	es.enable_count = 1;
+	CHECK(rr_server_topic_ext_impact(srv[to], &es, &im) == RR_ERR_TIMEOUT);
+	CHECK(rr_server_topic_ext(srv[to], &es, &idx) == RR_ERR_TIMEOUT && idx == 0);
+	spec.name = "bills";
+	spec.extensions[0] = "test_leader";
+	spec.extension_count = 1;
+	CHECK(rr_server_topic_create(srv[to], &spec, &id, &idx) == RR_ERR_TIMEOUT);
+
+	/* A node known to lack it is missing at once, inside the 3 s. */
+	CHECK(report_as(down, to, NULL, 0) == 0);
+	CHECK(rr_server_test_clock_us(&now) == RR_OK);
+	CHECK(!clock_held || now - led < 2500000);
+	CHECK(rr_server_topic_ext(srv[to], &es, &idx) == RR_ERR_EXT_MISSING);
+
+	/* Past 3 s a node with no report may be down: missing. */
+	tick_for(3500);
+	CHECK(cluster_leader() == to);
+	CHECK(rr_server_ext_node_state(srv[to], node_id_of(down), "test_leader") == -1);
+	CHECK(rr_server_topic_ext(srv[to], &es, &idx) == RR_ERR_EXT_MISSING);
+	CHECK(rr_server_topic_create(srv[to], &spec, &id, &idx) == RR_ERR_EXT_MISSING);
+
+	/* A report that has it lets the enable through. */
+	CHECK(report_as(down, to, "test_leader", 1) == 0);
+	CHECK(rr_server_topic_find(srv[to], "orders", &id) == RR_OK);
+	CHECK(change_ext(&es, id, &idx) == 0);
+
+	/* A node that leads again starts a new window. */
+	CHECK(transfer_group(RR_GROUP_CLUSTER_ID, RR_GROUP_CLUSTER_NAME, cl) == 0);
+	CHECK(rr_server_topic_create(srv[cl], &spec, &id, &idx) == RR_ERR_TIMEOUT);
 
 	for (int i = 0; i < NODES; i++) {
 		rr_server_destroy(srv[i]);
@@ -8317,11 +8419,6 @@ static int wait_ext_known(int at, const char *name)
 	}
 }
 
-/*
- * Node 4, which group 2 does not list, lists the group's topics from the cluster table with 0
- * messages. As the cluster leader it creates a topic in group 2 and alters and extends one, and
- * each answer comes once its cluster entry is applied, not at the deadline.
- */
 static int ask_transfer(ask_t *a, uint32_t rid, const char *group)
 {
 	rr_net_leader_transfer_t m = {.request_id = rid};
@@ -8349,6 +8446,11 @@ static int transfer_elsewhere(uint32_t rid)
 	}
 }
 
+/*
+ * Node 4, which group 2 does not list, lists the group's topics from the cluster table with 0
+ * messages. As the cluster leader it creates a topic in group 2 and alters and extends one, and
+ * each answer comes once its cluster entry is applied, not at the deadline.
+ */
 static int test_group_elsewhere_admin(void)
 {
 	static rr_net_topic_info_t info;
@@ -9996,6 +10098,7 @@ static const rrt_case_t cases[] = {
     RRT_CASE(node_health),
     RRT_CASE(node_reports),
     RRT_CASE(ext_precheck),
+    RRT_CASE(ext_new_leader),
     RRT_CASE(join_state),
     RRT_CASE(join_restart),
     RRT_CASE(join_interrupted),
