@@ -276,6 +276,11 @@ node later, start it forming and run `rr_cluster add-node --node=HOST:PORT`: it 
 once it has caught up (`--read-only` keeps it non-voting). `rr_cluster drop-node` removes a node;
 move a leader off it first with `rr_cluster transfer-leader`.
 
+A forming node may be stopped and started again, also with a certificate for a new address: it
+keeps waiting. A member's id comes from the address in its certificate, so a member that moves is a
+new node: drop the old address with `rr_cluster drop-node`, empty its data folder, start it with the
+new certificate and run `rr_cluster add-node` for the new address.
+
 ## Container image
 
 Each release pushes `ghcr.io/ratchet-relay/ratchet-server:<version>` (as `v0.1.0`) for linux/amd64
