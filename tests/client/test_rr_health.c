@@ -5,10 +5,15 @@
 #include <string.h>
 #include <sys/wait.h>
 
+#include "fakeserver.h"
 #include "ratchet/core/log.h"
 #include "ratchet/format/topic_payload.h"
+#include "ratchet/net/protocol.h"
 #include "ratchet/platform/clock.h"
+#include "ratchet/platform/dir.h"
 #include "testcluster.h"
+#include "testpki.h"
+#include "testport.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \
@@ -100,13 +105,54 @@ static int not_open_phase(void)
 {
 	rr_server_test_hold_group(tc_srv[0], RR_GROUP_DEFAULT_ID);
 	rr_server_test_close_group(tc_srv[0], RR_GROUP_DEFAULT_ID);
-	CHECK(wait_health(1, "degraded: group not open\n") == 0);
+	CHECK(wait_health(6, "degraded: group not open\n") == 0);
 	CHECK(output_has("rr_health: rr_cluster list-groups shows the group that is not open"));
 	rr_server_test_hold_group(tc_srv[0], 0);
 	CHECK(wait_health(0, "ok\n") == 0 && !output_has("list-groups"));
 	return 0;
 }
 #endif
+
+#define FAKE ROOT "/fake"
+
+/* A node that takes the request and never answers: exit 3, after the connection. */
+static int silent_phase(void)
+{
+	rrt_ca_t ca;
+	fs_t fs = {0};
+	char cmd[1024];
+	int rc = 1;
+
+	if (rr_dir_create_all(FAKE) == RR_OK && rrt_ca_create(&ca, "rr_health test ca") == 0) {
+		rc = rrt_ca_write(&ca, FAKE "/ca.crt");
+		rc |= rrt_issue(&ca, TC_USER, FAKE "/user.crt", FAKE "/user.key");
+		rc |= rrt_issue(&ca, TC_NODE_PREFIX "fake", FAKE "/server.crt", FAKE "/server.key");
+		rrt_ca_free(&ca);
+	}
+
+	CHECK(rc == 0);
+
+	static const fs_step_t steps[] = {
+	    {.op = FS_ACCEPT},
+	    {.op = FS_EXPECT, .type = RR_NET_FRAME_HEALTH},
+	    {.op = FS_SLEEP, .ms = 3000},
+	    {.op = FS_CLOSE},
+	};
+
+	CHECK(fs_listen(&fs) == 0);
+	CHECK(fs_start(&fs, FAKE "/server.crt", FAKE "/server.key", FAKE "/ca.crt", steps,
+	               sizeof(steps) / sizeof(steps[0])) == 0);
+	snprintf(cmd, sizeof(cmd),
+	         "%s --host=127.0.0.1 --port=%u --cert=" FAKE "/user.crt --key=" FAKE
+	         "/user.key --ca=" FAKE "/ca.crt --timeout=1 >" OUT " 2>&1",
+	         RR_HEALTH_PATH, (unsigned) fs.port);
+
+	int st = system(cmd);
+
+	CHECK(fs_join(&fs) == 0);
+	CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 3 && !output_has("cannot connect"));
+	return 0;
+}
 
 int main(void)
 {
@@ -123,6 +169,9 @@ int main(void)
 		CHECK(run_plain("--version") == 0 && output_has("rr_health "));
 		CHECK(run_plain("--host 127.0.0.1") == 2 && !output_has("Usage:"));
 		CHECK(run_plain("--host -p 1") == 2 && output_has("--host takes a value"));
+		CHECK(silent_phase() == 0);
+		CHECK(run_plain("--cert=none.crt --key=none.key --ca=none.crt") == 1 &&
+		      output_has("cannot read the file (--cert = none.crt)"));
 		rc = tc_start();
 	}
 
@@ -130,7 +179,8 @@ int main(void)
 		CHECK(wait_leader() == 0);
 		CHECK(run("admin", tc_ports[0], "") == 0);
 		CHECK(output_has("ok"));
-		CHECK(run("user", tc_ports[0], "") == 2);
+		CHECK(run("admin", rrt_port_reserve(), "") == 3 && output_has("cannot connect"));
+		CHECK(run("user", tc_ports[0], "") == 1);
 		CHECK(output_has("denied") || output_has("DENIED") || output_has("not allowed"));
 		CHECK(run_plain("--help") == 0 && output_has("rr_cluster list-groups shows which group"));
 #ifdef RR_TEST_HOOKS

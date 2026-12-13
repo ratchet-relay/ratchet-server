@@ -9,10 +9,6 @@
 
 #include "ratchet/client/rr_client.h"
 
-/* Exit codes: 0 ok, 1 degraded or unknown, 2 usage error, 3 unhealthy, refused or no answer. */
-#define CLUSTER_EXIT_DEGRADED 1
-#define CLUSTER_EXIT_FAILED 3
-
 void cluster_usage(FILE *to);
 
 /* Sort the nodes by id and print them as a table. in_group: the members of one group, indented. */

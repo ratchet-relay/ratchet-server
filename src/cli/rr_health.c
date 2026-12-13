@@ -5,15 +5,13 @@
 
 #include "cli_common.h"
 
-/* Exit codes follow the state, so a probe can use them: 0 ok, 1 degraded, 2 unhealthy. */
-#define HEALTH_EXIT_UNHEALTHY 2
-
 static void usage(FILE *to)
 {
 	fputs("Usage: rr_health [options]\n\n"
 	      "Ask the node that you connect to for its health. You need monitor or admin on \"*\".\n"
-	      "Prints ok, degraded or unhealthy with the reasons. The exit code is 0 for ok, 1 for\n"
-	      "degraded, 2 for unhealthy, when the node gives no answer, or for a usage error.\n"
+	      "Prints ok, degraded or unhealthy with the reasons. The exit code is 0 for ok, 6 for\n"
+	      "degraded, 7 for unhealthy, 3 when the node gives no answer, 1 when it refuses (or a\n"
+	      "TLS file cannot be read), 2 for a usage error.\n"
 	      "With the reason \"group not open\" the node serves its other groups: a data group that\n"
 	      "lists it is not open on it. rr_cluster list-groups shows which group.\n\n"
 	      "  -h, --help              show this text\n"
@@ -84,16 +82,18 @@ int main(int argc, char **argv)
 		return CLI_EXIT_USAGE;
 	}
 
-	if (cli_connect("rr_health", &conn, &c) != CLI_EXIT_OK) {
-		return HEALTH_EXIT_UNHEALTHY;
+	int rc = cli_connect("rr_health", &conn, &c);
+
+	if (rc != CLI_EXIT_OK) {
+		return rc;
 	}
 
 	rrc_status_t st = rrc_health(c, &state, &reasons);
 
 	if (st != RRC_OK) {
-		cli_report("rr_health", c, st);
+		rc = cli_report("rr_health", c, st);
 		rrc_close(c);
-		return HEALTH_EXIT_UNHEALTHY;
+		return rc;
 	}
 
 	rrc_close(c);
@@ -111,5 +111,5 @@ int main(int argc, char **argv)
 		fputs("rr_health: rr_cluster list-groups shows the group that is not open\n", stderr);
 	}
 
-	return state == RRC_HEALTH_DEGRADED ? 1 : HEALTH_EXIT_UNHEALTHY;
+	return cli_health_exit(state);
 }

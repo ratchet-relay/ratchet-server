@@ -34,6 +34,9 @@ Commands:
   status        print the state. Exit 0 when rrd runs, 3 when it does not
   check-config  read and check the config file, and start nothing
 
+Exit codes: 0 done, 1 failed, 2 usage error, 3 rrd is not running (status), 4 stop or restart
+waited --stop-timeout and rrd still shuts down.
+
 Options:
   --config=FILE           config file (default $SYSCONF_DIR/rr.conf)
   -D DIR                  data directory (default: from rrd)
@@ -256,7 +259,8 @@ cmd_stop() {
 	fi
 
 	if [ "$FORCE" -ne 1 ]; then
-		die "rrd (pid $pid) is still running after $TIMEOUT s; it may still save its checkpoint. Wait longer with --stop-timeout, or send SIGKILL with --force (the next start recovers from the log)"
+		echo "$PROG: rrd (pid $pid) is still running after $TIMEOUT s; it may still save its checkpoint. Wait longer with --stop-timeout, or send SIGKILL with --force (the next start recovers from the log)" >&2
+		exit 4
 	fi
 
 	kill -KILL "$pid" 2> /dev/null

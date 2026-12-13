@@ -7,9 +7,16 @@
 
 /* The option parser of every C tool, rrd included. It has no client library dependency. */
 
-#define CLI_EXIT_OK 0
-#define CLI_EXIT_FAIL 1
-#define CLI_EXIT_USAGE 2
+/* The exit codes of every tool, one meaning each. tools/cli_common.sh has the same table. */
+#define CLI_EXIT_OK 0        /* done, or the state is ok */
+#define CLI_EXIT_FAIL 1      /* refused, bad input or a local error: the same call fails again */
+#define CLI_EXIT_USAGE 2     /* the command line is wrong */
+#define CLI_EXIT_NO_ANSWER 3 /* no connection or no reply: a sent change may or may not be done */
+#define CLI_EXIT_NOT_FINISHED 4 /* committed and stays, but did not finish within the wait */
+#define CLI_EXIT_DRY_RUN 5      /* nothing changed: run it again with --force */
+#define CLI_EXIT_DEGRADED 6     /* works, but not fully: degraded, no report, over a budget */
+#define CLI_EXIT_UNHEALTHY 7    /* unhealthy */
+#define CLI_EXIT_SKIPPED 10     /* nothing was looked at (ratchetize --register) */
 
 /* Option codes above the range of a character. A tool must not use these for its own options. */
 enum {

@@ -25,7 +25,7 @@ developers: the keys are not protected. Needs openssl and a built tree (rr_certg
   --ports=LIST       the ports of the nodes, separated by commas, as rr_bench --ports
   --build=DIR        the build folder (default: build)
 
-The exit code is 0 when every file was made, 2 for a usage error and 3 when a step failed.
+The exit code is 0 when every file was made, 2 for a usage error and 1 when a step failed.
 EOF
 }
 
@@ -77,17 +77,17 @@ for p in "${PORT_LIST[@]}"; do
 done
 
 CERTGEN=$BUILD/tools/rr_certgen
-[ -x "$CERTGEN" ] || { echo "bench_certs.sh: $CERTGEN is not built (--build = $BUILD)" >&2; exit 3; }
+[ -x "$CERTGEN" ] || { echo "bench_certs.sh: $CERTGEN is not built (--build = $BUILD)" >&2; exit 1; }
 
 if [ -e "$DIR" ] && [ -n "$(ls -A "$DIR")" ]; then
 	echo "bench_certs.sh: the folder is not empty (--dir = $DIR)" >&2
-	exit 3
+	exit 1
 fi
 
-mkdir -p "$DIR/ca" || exit 3
+mkdir -p "$DIR/ca" || exit 1
 
 run_quiet() {
-	"$@" > "$DIR/cmd.out" 2>&1 || { echo "bench_certs.sh: failed: $*" >&2; cat "$DIR/cmd.out" >&2; exit 3; }
+	"$@" > "$DIR/cmd.out" 2>&1 || { echo "bench_certs.sh: failed: $*" >&2; cat "$DIR/cmd.out" >&2; exit 1; }
 }
 
 make_ca() {

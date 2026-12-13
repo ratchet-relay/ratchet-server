@@ -420,7 +420,7 @@ static int test_cli(void)
 	CHECK(write_record(NEW, "--dir=y", &r) == RR_OK);
 
 	CHECK(compare(OLD, NEW, NULL, NULL) == CLI_EXIT_OK);
-	CHECK(compare("--threshold=0", OLD, NEW, NULL) == BENCH_EXIT_BUDGET);
+	CHECK(compare("--threshold=0", OLD, NEW, NULL) == CLI_EXIT_DEGRADED);
 	CHECK(compare("--threshold=0", NEW, OLD, NULL) == CLI_EXIT_OK);
 	CHECK(compare("--threshold=0", "--metric=syncs,elapsed", OLD, NEW) == CLI_EXIT_OK);
 	CHECK(compare("--threshold=0.1", OLD, NEW, NULL) == CLI_EXIT_OK);
@@ -428,7 +428,7 @@ static int test_cli(void)
 	CHECK(compare(OLD, NEW, NEW, NULL) == CLI_EXIT_USAGE);
 	CHECK(compare("--threshold=x", OLD, NEW, NULL) == CLI_EXIT_USAGE);
 	CHECK(compare("--metric=bogus", OLD, NEW, NULL) == CLI_EXIT_USAGE);
-	CHECK(compare("--threshold", "0", OLD, NEW) == BENCH_EXIT_BUDGET);
+	CHECK(compare("--threshold", "0", OLD, NEW) == CLI_EXIT_DEGRADED);
 	CHECK(compare("--threshold", "-1", OLD, NEW) == CLI_EXIT_USAGE);
 	CHECK(compare(OLD, "test_compare_missing.json", NULL, NULL) == CLI_EXIT_FAIL);
 
@@ -439,12 +439,12 @@ static int test_cli(void)
 	CHECK(write_record(NEW, "--dir=x", &r) == RR_OK);
 	CHECK(compare("--threshold=0", "--metric=queue-peak,commit-mean,commit-max", OLD, NEW) ==
 	      CLI_EXIT_OK);
-	CHECK(compare("--threshold=0", "--metric=frames", OLD, NEW) == BENCH_EXIT_BUDGET);
+	CHECK(compare("--threshold=0", "--metric=frames", OLD, NEW) == CLI_EXIT_DEGRADED);
 	CHECK(compare("--threshold=0", "--metric=p50,p99,p999,latency-max", OLD, NEW) == CLI_EXIT_OK);
 	bench_hist_record(&r.latency, 4980736u);
 	bench_hist_record(&r.latency, 4980736u);
 	CHECK(write_record(NEW, "--dir=x", &r) == RR_OK);
-	CHECK(compare("--threshold=0", "--metric=p50", OLD, NEW) == BENCH_EXIT_BUDGET);
+	CHECK(compare("--threshold=0", "--metric=p50", OLD, NEW) == CLI_EXIT_DEGRADED);
 	CHECK(compare("--threshold=0", "--metric=p99,p999,latency-max", OLD, NEW) == CLI_EXIT_OK);
 
 	CHECK(read_text(NEW, text, sizeof(text)) == 0);

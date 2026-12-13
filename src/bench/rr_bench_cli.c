@@ -139,7 +139,7 @@ static int finish(const char *title, const char *command, int argc, char **argv,
 		return CLI_EXIT_FAIL;
 	}
 
-	return pass ? CLI_EXIT_OK : BENCH_EXIT_BUDGET;
+	return pass ? CLI_EXIT_OK : CLI_EXIT_DEGRADED;
 }
 
 static void fixture_usage(FILE *out)
@@ -189,7 +189,7 @@ static void commit_usage(FILE *out)
 	             "      --interval=DURATION  print a JSON latency line for each interval of\n"
 	             "                           DURATION, 100ms to 1h (default: none)\n"
 	             "  -o, --output=FILE        write the run record as JSON to FILE\n"
-	             "      --budget=KEY=LIMIT   fail with exit 4 when a count per message passes\n"
+	             "      --budget=KEY=LIMIT   fail with exit 6 when a count per message passes\n"
 	             "                           LIMIT. KEY is allocs, alloc-bytes, reads,\n"
 	             "                           read-bytes, writes, write-bytes or syncs, with\n"
 	             "                           -per-msg: --budget=allocs-per-msg=0. Repeatable\n"
@@ -224,7 +224,7 @@ static void apply_usage(FILE *out)
 	             "  -n, --count=N            messages, rounded up to whole transactions\n"
 	             "                           (default all)\n"
 	             "  -o, --output=FILE        write the run record as JSON to FILE\n"
-	             "      --budget=KEY=LIMIT   fail with exit 4 when a count per message passes\n"
+	             "      --budget=KEY=LIMIT   fail with exit 6 when a count per message passes\n"
 	             "                           LIMIT. KEY is allocs, alloc-bytes, reads,\n"
 	             "                           read-bytes, writes, write-bytes or syncs, with\n"
 	             "                           -per-msg: --budget=allocs-per-msg=0. Repeatable\n"
@@ -273,7 +273,7 @@ static void replicate_usage(FILE *out)
 	             "      --interval=DURATION  print a JSON latency line for each interval of\n"
 	             "                           DURATION, 100ms to 1h (default: none)\n"
 	             "  -o, --output=FILE        write the run record as JSON to FILE\n"
-	             "      --budget=KEY=LIMIT   fail with exit 4 when a count per message passes\n"
+	             "      --budget=KEY=LIMIT   fail with exit 6 when a count per message passes\n"
 	             "                           LIMIT. KEY is allocs, alloc-bytes, reads,\n"
 	             "                           read-bytes, writes, write-bytes or syncs, with\n"
 	             "                           -per-msg: --budget=allocs-per-msg=0. Repeatable\n"
@@ -307,7 +307,7 @@ static void compare_usage(FILE *out)
 	             "                           latency-max (default: the exact counts, allocs\n"
 	             "                           to syncs). queue-peak, the commit times and the\n"
 	             "                           latencies are per run, not per message\n"
-	             "      --threshold=PCT      fail with exit 4 when a metric per message rises\n"
+	             "      --threshold=PCT      fail with exit 6 when a metric per message rises\n"
 	             "                           by more than PCT percent, up to 2 decimals. Any\n"
 	             "                           rise from 0 fails. Timings vary between runs\n"
 	             "  -P, --profile=FILE       read options from an INI profile; a flag\n"
@@ -990,7 +990,7 @@ int bench_compare(int argc, char **argv)
 		return CLI_EXIT_FAIL;
 	}
 
-	return regressed ? BENCH_EXIT_BUDGET : CLI_EXIT_OK;
+	return regressed ? CLI_EXIT_DEGRADED : CLI_EXIT_OK;
 }
 
 int bench_merge(int argc, char **argv)

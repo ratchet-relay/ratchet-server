@@ -14,10 +14,10 @@ static int report_refusal(rrc_conn_t *c, rrc_status_t st, const char *group)
 		        "rr_cluster: transfer-leader refused: the node has no ok health report or lacks "
 		        "committed entries; run list-groups and ask again later\n");
 	} else {
-		cli_report("rr_cluster", c, st);
+		return cli_report("rr_cluster", c, st);
 	}
 
-	return CLUSTER_EXIT_FAILED;
+	return CLI_EXIT_FAIL;
 }
 
 int cluster_transfer_leader(rrc_conn_t *c, const char *group, const char *host, uint16_t port,
@@ -39,12 +39,11 @@ int cluster_transfer_leader(rrc_conn_t *c, const char *group, const char *host, 
 		        "rr_cluster: no new leader of group %s within %u ms (-t); run list-groups to see "
 		        "it\n",
 		        group, (unsigned) timeout_ms);
-		return CLUSTER_EXIT_FAILED;
+		return CLI_EXIT_NOT_FINISHED;
 	}
 
 	if (st != RRC_OK) {
-		cli_report("rr_cluster", c, st);
-		return CLUSTER_EXIT_FAILED;
+		return cli_report("rr_cluster", c, st);
 	}
 
 	if (leader != t.node_id) {
@@ -52,7 +51,7 @@ int cluster_transfer_leader(rrc_conn_t *c, const char *group, const char *host, 
 		        "rr_cluster: the transfer of group %s did not finish: node id %d leads; ask "
 		        "again\n",
 		        group, (int) leader);
-		return CLUSTER_EXIT_FAILED;
+		return CLI_EXIT_FAIL;
 	}
 
 	printf("rr_cluster: node id %d leads group %s\n", (int) leader, group);

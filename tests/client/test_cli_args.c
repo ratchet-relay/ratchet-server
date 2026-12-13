@@ -445,9 +445,37 @@ static int test_profiles(void)
 	return 0;
 }
 
+/* The table is a contract: scripts, probes and RatchetExtConfig.cmake read these numbers. */
+_Static_assert(CLI_EXIT_OK == 0 && CLI_EXIT_FAIL == 1 && CLI_EXIT_USAGE == 2, "exit table");
+_Static_assert(CLI_EXIT_NO_ANSWER == 3 && CLI_EXIT_NOT_FINISHED == 4 && CLI_EXIT_DRY_RUN == 5,
+               "exit table");
+_Static_assert(CLI_EXIT_DEGRADED == 6 && CLI_EXIT_UNHEALTHY == 7 && CLI_EXIT_SKIPPED == 10,
+               "exit table");
+
+static int test_exit_codes(void)
+{
+	CHECK(cli_status_exit(RRC_OK) == CLI_EXIT_OK);
+	CHECK(cli_status_exit(RRC_ERR_IO) == CLI_EXIT_NO_ANSWER);
+	CHECK(cli_status_exit(RRC_ERR_TIMEOUT) == CLI_EXIT_NO_ANSWER);
+	CHECK(cli_status_exit(RRC_ERR_TLS) == CLI_EXIT_NO_ANSWER);
+	CHECK(cli_status_exit(RRC_ERR_REDIRECTS) == CLI_EXIT_NO_ANSWER);
+	CHECK(cli_status_exit(RRC_ERR_ARG) == CLI_EXIT_FAIL);
+	CHECK(cli_status_exit(RRC_ERR_NOMEM) == CLI_EXIT_FAIL);
+	CHECK(cli_status_exit(RRC_ERR_PROTOCOL) == CLI_EXIT_FAIL);
+	CHECK(cli_status_exit(RRC_ERR_SERVER) == CLI_EXIT_FAIL);
+	CHECK(cli_status_exit(RRC_ERR_IDENTITY) == CLI_EXIT_FAIL);
+	CHECK(cli_status_exit(RRC_ERR_REJECTED) == CLI_EXIT_FAIL);
+	CHECK(cli_status_exit(RRC_ERR_ENDED) == CLI_EXIT_FAIL);
+	CHECK(cli_health_exit(RRC_HEALTH_OK) == CLI_EXIT_OK);
+	CHECK(cli_health_exit(RRC_HEALTH_DEGRADED) == CLI_EXIT_DEGRADED);
+	CHECK(cli_health_exit(RRC_HEALTH_UNKNOWN) == CLI_EXIT_DEGRADED);
+	CHECK(cli_health_exit(RRC_HEALTH_UNHEALTHY) == CLI_EXIT_UNHEALTHY);
+	return 0;
+}
+
 int main(void)
 {
-	if (test_cases() != 0 || test_profiles() != 0) {
+	if (test_cases() != 0 || test_profiles() != 0 || test_exit_codes() != 0) {
 		return 1;
 	}
 

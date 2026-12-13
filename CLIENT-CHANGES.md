@@ -36,6 +36,32 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-13 · (this commit) · Tools: one exit-code table for every tool
+
+- Every tool gives each exit code one meaning: 0 done or ok, 1 failed (refused, bad input, a
+  local error), 2 usage error, 3 no answer (no connection, TLS handshake, timeout; a change that
+  was sent may be done), 4 committed but not finished within the wait, 5 dry run (nothing
+  changed: run it again with `--force`), 6 degraded, 7 unhealthy, 10 skipped (`ratchetize
+  --register` only). The table is `CLI_EXIT_*` in `src/cli/cli_args.h`.
+- `rr_topic`, `rr_acl`, `rr_publish`, `rr_protobuf`: no answer was 1, now 3. A `--cert`, `--key`
+  or `--ca` that cannot be read is 1, checked before connecting. `drop-topic` and an
+  `alter-topic` reduction without `--force` were 1, now 5. `alter-topic --dry-run` stays 0.
+- `rr_cluster`: a refusal was 3, now 1; no answer stays 3. `list-nodes`: degraded or unknown was
+  1, now 6; unhealthy was 3, now 7. `list-groups`: degraded was 1, now 6. `resolve-txn` without
+  `--force` was 3, now 5. `start-cluster`: a node that refused was 3, now 1; a wait for health
+  that ends after the commit was 3, now 4; some nodes committed and others not was 3, now 1.
+  `transfer-leader`: refused, timed out or won by another voter was 3, now 1; `-t` passed
+  before the new leader showed was 3, now 4.
+- `rr_health`: degraded was 1, now 6; unhealthy was 2, now 7; no answer was 2, now 3; a refusal
+  was 2, now 1. A usage error stays 2.
+- `rr_ctl stop` and `restart` past `--stop-timeout` without `--force` were 1, now 4. `rr_bench`
+  over a budget or a `compare` threshold was 4, now 6. `tools/bench_certs.sh` failed steps were
+  3, now 1. `rrd`, `rr_certgen` and `ratchetize` keep their codes.
+- Known gap: a `--cert` or `--key` that can be read but is not a usable certificate or key fails
+  in `rrc_connect` as `RRC_ERR_TLS`, the same status as a failed handshake, so it exits 3.
+- Impact: required for a script or monitor that reads a tool's exit code by number. A probe that
+  only tests for non-zero (a Kubernetes exec probe, a Docker `HEALTHCHECK`) sees no change.
+
 ### 2026-12-13 · 203f805 · Server behavior: a forming node that restarts is still forming
 
 - Before: a node that was never founded or added saved a member list of itself when it stopped.

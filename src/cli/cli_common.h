@@ -66,10 +66,23 @@ void cli_conn_opts_usage(FILE *to);
  */
 int cli_conn_opts_resolve(const char *prog, cli_conn_opts_t *o);
 
-/* Connect with the profile applied. Prints why it failed to stderr. Returns a CLI_EXIT_* code. */
+/*
+ * Connect with the profile applied. Prints why it failed to stderr. Returns a CLI_EXIT_* code: an
+ * unreadable --cert, --key or --ca is CLI_EXIT_FAIL, so CLI_EXIT_NO_ANSWER means only the node.
+ */
 int cli_connect(const char *prog, const cli_conn_opts_t *in, rrc_conn_t **out);
 
-/* Print the failure of a request to stderr and return CLI_EXIT_FAIL. */
+/* CLI_EXIT_FAIL, after a line on stderr, when --cert, --key or --ca cannot be read. */
+int cli_tls_files_check(const char *prog, const cli_conn_opts_t *o);
+
+/* The exit code of a client status: CLI_EXIT_NO_ANSWER when no reply came, else CLI_EXIT_FAIL. */
+int cli_status_exit(rrc_status_t st);
+
+/* The exit code of a health state: 0 ok, CLI_EXIT_DEGRADED, CLI_EXIT_UNHEALTHY; unknown is
+ * degraded. */
+int cli_health_exit(int state);
+
+/* Print the failure of a request to stderr and return its exit code (cli_status_exit). */
 int cli_report(const char *prog, const rrc_conn_t *c, rrc_status_t st);
 
 /* Plain decimal. Returns 0 on success, -1 on a bad or too large value. */

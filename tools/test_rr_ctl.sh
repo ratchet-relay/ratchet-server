@@ -112,7 +112,7 @@ grep -q "fake rrd failed" "$WORK/out.log" || fail "the failure did not show the 
 # A server that ignores SIGTERM: stop waits, then fails; --force ends it.
 FAKE_RRD_MODE=stuck expect "start of a stuck server" 0 "started" start
 pid3=$(pid_now)
-expect "stop of a stuck server" 1 "still running" --stop-timeout 1 stop
+expect "stop of a stuck server" 4 "still running" --stop-timeout 1 stop
 alive "$pid3" || fail "stop without --force killed the server"
 expect "forced stop" 0 "killed" --stop-timeout=1 --force stop
 alive "$pid3" && fail "--force left the process"

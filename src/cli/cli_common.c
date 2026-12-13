@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -104,7 +105,9 @@ void cli_conn_opts_usage(FILE *to)
 	    "      --profile=NAME     read the options left out from a profile (default: RR_PROFILE,\n"
 	    "                         else \"default\" when it exists and no --cert, --key or --ca is\n"
 	    "                         given); a profile is "
-	    "~/.config/ratchet/profiles/NAME/profile.conf\n",
+	    "~/.config/ratchet/profiles/NAME/profile.conf\n\n"
+	    "Exit codes: 0 done, 1 failed or refused, 2 usage error, 3 no answer from the node (a\n"
+	    "change that was sent may be done: look before you run it again).\n",
 	    to);
 }
 
@@ -218,6 +221,56 @@ static void connect_hint(const char *prog, const cli_conn_opts_t *o, rrc_status_
 	}
 }
 
+static bool readable(const char *prog, const char *option, const char *path)
+{
+	FILE *f = fopen(path, "rb");
+
+	if (f == NULL) {
+		fprintf(stderr, "%s: cannot read the file (%s = %s)\n", prog, option, path);
+		return false;
+	}
+
+	fclose(f);
+	return true;
+}
+
+int cli_tls_files_check(const char *prog, const cli_conn_opts_t *o)
+{
+	if (!readable(prog, "--cert", o->cert) || !readable(prog, "--key", o->key) ||
+	    !readable(prog, "--ca", o->ca)) {
+		return CLI_EXIT_FAIL;
+	}
+
+	return CLI_EXIT_OK;
+}
+
+int cli_status_exit(rrc_status_t st)
+{
+	switch (st) {
+		case RRC_OK:
+			return CLI_EXIT_OK;
+		case RRC_ERR_IO:
+		case RRC_ERR_TIMEOUT:
+		case RRC_ERR_TLS:
+		case RRC_ERR_REDIRECTS:
+			return CLI_EXIT_NO_ANSWER;
+		default:
+			return CLI_EXIT_FAIL;
+	}
+}
+
+int cli_health_exit(int state)
+{
+	switch (state) {
+		case RRC_HEALTH_OK:
+			return CLI_EXIT_OK;
+		case RRC_HEALTH_UNHEALTHY:
+			return CLI_EXIT_UNHEALTHY;
+		default:
+			return CLI_EXIT_DEGRADED;
+	}
+}
+
 int cli_connect(const char *prog, const cli_conn_opts_t *in, rrc_conn_t **out)
 {
 	rrc_options_t opts = {0};
@@ -236,6 +289,12 @@ int cli_connect(const char *prog, const cli_conn_opts_t *in, rrc_conn_t **out)
 		return CLI_EXIT_USAGE;
 	}
 
+	rc = cli_tls_files_check(prog, o);
+
+	if (rc != CLI_EXIT_OK) {
+		return rc;
+	}
+
 	opts.host = o->host;
 	opts.port = o->port;
 	opts.cert_file = o->cert;
@@ -249,7 +308,7 @@ int cli_connect(const char *prog, const cli_conn_opts_t *in, rrc_conn_t **out)
 		fprintf(stderr, "%s: cannot connect to %s:%u: %s\n", prog, o->host, (unsigned) o->port,
 		        rrc_strerror(st));
 		connect_hint(prog, o, st);
-		return CLI_EXIT_FAIL;
+		return cli_status_exit(st);
 	}
 
 	return CLI_EXIT_OK;
@@ -269,5 +328,5 @@ int cli_report(const char *prog, const rrc_conn_t *c, rrc_status_t st)
 		fprintf(stderr, "%s: %s\n", prog, rrc_strerror(st));
 	}
 
-	return CLI_EXIT_FAIL;
+	return cli_status_exit(st);
 }

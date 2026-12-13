@@ -303,7 +303,7 @@ static int resolve_txn(void)
 
 	snprintf(args, sizeof(args), "resolve-txn --id=1:%llu --abort </dev/null",
 	         (unsigned long long) stuck);
-	CHECK(run("admin", follower, args) == 3 && output_has("run again with --force"));
+	CHECK(run("admin", follower, args) == 5 && output_has("run again with --force"));
 	snprintf(args, sizeof(args), "resolve-txn --id=1:%llu --abort --force",
 	         (unsigned long long) stuck);
 	CHECK(run("admin", follower, args) == 0 && output_has("rolled back transaction 1:"));
@@ -315,8 +315,8 @@ static int resolve_txn(void)
 	/* A committed transaction and an id that was never prepared. */
 	snprintf(args, sizeof(args), "resolve-txn --id=1:%llu --abort --force",
 	         (unsigned long long) done);
-	CHECK(run("admin", follower, args) == 3 && output_has("already committed"));
-	CHECK(run("admin", follower, "resolve-txn --id=1:999999 --abort --force") == 3 &&
+	CHECK(run("admin", follower, args) == 1 && output_has("already committed"));
+	CHECK(run("admin", follower, "resolve-txn --id=1:999999 --abort --force") == 1 &&
 	      output_has("knows no prepared transaction"));
 	rrt_client_close(&raw);
 	return 0;
@@ -336,7 +336,7 @@ static int drop_until_ok(int slot)
 			return 0;
 		}
 
-		CHECK(rc == 3 && (output_has("busy") || output_has("min_voters") ||
+		CHECK(rc == 1 && (output_has("busy") || output_has("min_voters") ||
 		                  output_has("leader cannot be removed")));
 		rr_clock_sleep_ms(100);
 	}
@@ -365,7 +365,7 @@ static int drop_billing_leader(int victim)
 		rr_clock_sleep_ms(100);
 	}
 
-	CHECK(rc == 3 && output_has("leader cannot be removed") &&
+	CHECK(rc == 1 && output_has("leader cannot be removed") &&
 	      output_has("transfer-leader --group=billing"));
 	CHECK(run_admin("transfer-leader --group=billing") == 0 && output_has("leads group billing"));
 	return drop_until_ok(victim);
@@ -389,8 +389,8 @@ static int floor_phase(void)
 	int other = victim == 0 ? 1 : 0;
 
 	snprintf(args, sizeof(args), "drop-node --node=127.0.0.1:%u", (unsigned) tc_ports[victim]);
-	CHECK(run_admin(args) == 3 && output_has("min_voters = 3") && output_has("add-node"));
-	CHECK(run_admin("set-setting --min-voters=4") == 3 && output_has("add-node first"));
+	CHECK(run_admin(args) == 1 && output_has("min_voters = 3") && output_has("add-node"));
+	CHECK(run_admin("set-setting --min-voters=4") == 1 && output_has("add-node first"));
 	CHECK(run_admin("set-setting --min-voters=2") == 0);
 	CHECK(drop_billing_leader(victim) == 0);
 
@@ -406,7 +406,7 @@ static int floor_phase(void)
 
 	CHECK(!row_has(victim, ""));
 	snprintf(args, sizeof(args), "drop-node --node=127.0.0.1:%u", (unsigned) tc_ports[other]);
-	CHECK(run("admin", tc_ports[other], args) == 3 && output_has("min_voters = 2"));
+	CHECK(run("admin", tc_ports[other], args) == 1 && output_has("min_voters = 2"));
 	return 0;
 }
 
@@ -417,7 +417,7 @@ static int membership(void)
 
 	CHECK(leader >= 0);
 	snprintf(args, sizeof(args), "drop-node --node=127.0.0.1:%u", (unsigned) tc_ports[1]);
-	CHECK(run("user", tc_ports[1], args) == 3 && output_has("denied"));
+	CHECK(run("user", tc_ports[1], args) == 1 && output_has("denied"));
 	CHECK(tc_start_joiner() == 0);
 
 	/* A read-only member stays non-voting, and promote-node makes it a voter. */
@@ -427,14 +427,14 @@ static int membership(void)
 	CHECK(wait_row(3, "read-only"));
 	snprintf(args, sizeof(args), "transfer-leader --group=cluster --node=127.0.0.1:%u",
 	         (unsigned) tc_ports[3]);
-	CHECK(run_admin(args) == 3 && output_has("not a voter"));
+	CHECK(run_admin(args) == 1 && output_has("not a voter"));
 	snprintf(args, sizeof(args), "add-node --read-only --node=127.0.0.1:%u",
 	         (unsigned) tc_ports[3]);
-	CHECK(run_admin(args) == 3 && output_has("already a member"));
+	CHECK(run_admin(args) == 1 && output_has("already a member"));
 	rr_clock_sleep_ms(2000);
 	(void) run_admin("list-nodes");
 	CHECK(row_has(3, "read-only"));
-	CHECK(run_admin("promote-node --node=127.0.0.1:9") == 3 && output_has("not a member"));
+	CHECK(run_admin("promote-node --node=127.0.0.1:9") == 1 && output_has("not a member"));
 
 	snprintf(args, sizeof(args), "promote-node --node=127.0.0.1:%u", (unsigned) tc_ports[3]);
 
@@ -445,7 +445,7 @@ static int membership(void)
 			break;
 		}
 
-		CHECK(rc == 3 && output_has("caught up"));
+		CHECK(rc == 1 && output_has("caught up"));
 		rr_clock_sleep_ms(100);
 	}
 
@@ -463,7 +463,7 @@ static int membership(void)
 
 	snprintf(leader_args, sizeof(leader_args), "drop-node --node=127.0.0.1:%u",
 	         (unsigned) tc_ports[leader]);
-	CHECK(run_admin(leader_args) == 3 && output_has("leader cannot be removed") &&
+	CHECK(run_admin(leader_args) == 1 && output_has("leader cannot be removed") &&
 	      output_has("transfer-leader --group=default"));
 #ifdef RR_TEST_HOOKS
 	/* via hears nothing of the cluster group, so it still lists node 4 after the drop. */
@@ -482,7 +482,7 @@ static int membership(void)
 			break;
 		}
 
-		CHECK(rc == 3 && output_has("busy"));
+		CHECK(rc == 1 && output_has("busy"));
 		rr_clock_sleep_ms(100);
 	}
 
@@ -490,7 +490,7 @@ static int membership(void)
 	/* Node 4 starts again forming: add-node through via says the drop has not applied yet. */
 	CHECK(tc_restart_joiner() == 0);
 	snprintf(args, sizeof(args), "add-node --node=127.0.0.1:%u", (unsigned) tc_ports[3]);
-	CHECK(run("admin", tc_ports[via], args) == 3 && output_has("has not applied yet") &&
+	CHECK(run("admin", tc_ports[via], args) == 1 && output_has("has not applied yet") &&
 	      output_has("Nothing was changed"));
 	rr_server_test_cut_group(tc_srv[via], RR_GROUP_CLUSTER_ID, false);
 #endif
@@ -563,7 +563,7 @@ static int groups_phase(void)
 	CHECK(output_has("group billing: leader 127.0.0.1:") && output_has(", 1 topic, txlog "));
 	CHECK(output_has("  ADDRESS") && output_has("  127.0.0.1:") && !output_has("degraded"));
 	CHECK(run_short("admin", tc_ports[2], "list-groups") == 0 && output_has("group billing"));
-	CHECK(run("user", tc_ports[0], "list-groups") == 3 && output_has("denied"));
+	CHECK(run("user", tc_ports[0], "list-groups") == 1 && output_has("denied"));
 	return 0;
 }
 
@@ -605,7 +605,7 @@ static void print_output(void)
 static int wait_not_open(int node, const char *text, int this_rows, int another_rows, int degraded)
 {
 	for (int t = 0; t < 300; t++) {
-		if (run("admin", tc_ports[node], "list-groups") == 1 && output_has(text) &&
+		if (run("admin", tc_ports[node], "list-groups") == 6 && output_has(text) &&
 		    output_count("this group not open") == this_rows &&
 		    output_count("another group not open") == another_rows &&
 		    output_count(", degraded") == degraded) {
@@ -623,6 +623,65 @@ static int wait_not_open(int node, const char *text, int this_rows, int another_
 	return 1;
 }
 
+/* The slot of the first node row in OUT (list-nodes sorts by id), or -1. */
+static int first_row_slot(void)
+{
+	char buf[4096];
+	FILE *f = fopen(OUT, "r");
+	size_t n;
+
+	if (f == NULL) {
+		return -1;
+	}
+
+	n = fread(buf, 1, sizeof(buf) - 1, f);
+	buf[n] = '\0';
+	fclose(f);
+
+	for (char *line = strtok(buf, "\n"); line != NULL; line = strtok(NULL, "\n")) {
+		static const char host[] = "127.0.0.1:";
+		char *end = NULL;
+
+		if (strncmp(line, host, sizeof(host) - 1) != 0) {
+			continue;
+		}
+
+		unsigned long port = strtoul(line + sizeof(host) - 1, &end, 10);
+
+		if (end == line + sizeof(host) - 1 || *end != ' ') {
+			continue;
+		}
+
+		for (int i = 0; i < TC_NODES; i++) {
+			if (tc_ports[i] == port) {
+				return i;
+			}
+		}
+
+		return -1;
+	}
+
+	return -1;
+}
+
+/* The worst node decides the exit code of list-nodes, not the last row. */
+static int first_row_degraded(void)
+{
+	CHECK(wait_output(0, "list-nodes", 0, "ok") == 0);
+
+	int slot = first_row_slot();
+	int asker = (slot + 1) % TC_NODES;
+
+	CHECK(slot >= 0);
+	rr_server_test_hold_group(tc_srv[slot], 2);
+	rr_server_test_close_group(tc_srv[slot], 2);
+	CHECK(wait_output(asker, "list-nodes", 6, "a group not open") == 0);
+	CHECK(first_row_slot() == slot && row_has(slot, "a group not open"));
+	rr_server_test_hold_group(tc_srv[slot], 0);
+	CHECK(wait_output(asker, "list-nodes", 0, "ok") == 0 && !output_has("not open"));
+	return 0;
+}
+
 /* Group billing (id 2) closed on node 0: the tools name the node, the group and the member. */
 static int not_open_phase(void)
 {
@@ -636,11 +695,12 @@ static int not_open_phase(void)
 	/* The node itself: no members for the group, and the group is degraded. */
 	CHECK(wait_not_open(0, ", not open on this node, degraded", 0, 2, 1) == 0);
 
-	CHECK(wait_output(1, "list-nodes", 1, "a group not open") == 0);
+	CHECK(wait_output(1, "list-nodes", 6, "a group not open") == 0);
 	CHECK(row_has(0, "degraded") && row_has(0, "a group not open") && !row_has(1, "group not"));
 
 	rr_server_test_hold_group(tc_srv[0], 0);
 	CHECK(wait_output(0, "list-nodes", 0, "ok") == 0 && !output_has("not open"));
+	CHECK(first_row_degraded() == 0);
 
 	for (int n = 0; n < 2; n++) {
 		int code = -1;
@@ -674,9 +734,9 @@ static int transfer_phase(void)
 	int to = (from + 1) % TC_NODES;
 
 	CHECK(from >= 0);
-	CHECK(run("user", tc_ports[0], "transfer-leader --group=default") == 3 && output_has("denied"));
-	CHECK(run_admin("transfer-leader --group=nope") == 3 && output_has("there is no group nope"));
-	CHECK(run_admin("transfer-leader --group=billing --node=127.0.0.1:9") == 3 &&
+	CHECK(run("user", tc_ports[0], "transfer-leader --group=default") == 1 && output_has("denied"));
+	CHECK(run_admin("transfer-leader --group=nope") == 1 && output_has("there is no group nope"));
+	CHECK(run_admin("transfer-leader --group=billing --node=127.0.0.1:9") == 1 &&
 	      output_has("not a member"));
 	CHECK(run_admin("transfer-leader --group=billing") == 0 && output_has("leads group billing"));
 	CHECK(run_timeout("admin", tc_ports[1], "transfer-leader --group=billing", "") == 0 &&
@@ -691,7 +751,57 @@ static int transfer_phase(void)
 	return 0;
 }
 
-/* A stopped voter makes every group degraded, and list-groups exits 1. */
+#ifdef RR_TEST_HOOKS
+/* The leader accepts, but the target never hears it and the held clock keeps the transfer open. */
+static int transfer_not_finished(void)
+{
+	char args[160];
+	int leader = 0;
+	int target = 1;
+
+	snprintf(args, sizeof(args), "transfer-leader --group=billing --node=127.0.0.1:%u",
+	         (unsigned) tc_ports[leader]);
+	CHECK(wait_output(leader, args, 0, "leads group billing") == 0);
+	snprintf(args, sizeof(args), "transfer-leader --group=billing --node=127.0.0.1:%u",
+	         (unsigned) tc_ports[target]);
+	int code = -1;
+
+	/* Right after a transfer the leader may lack an ok report of the target: it says ask later. */
+	for (int t = 0; t < 50 && (code == -1 || (code == 1 && output_has("ask again later"))); t++) {
+		if (t > 0) {
+			rr_clock_sleep_ms(200);
+		}
+
+		rr_server_test_clock_hold(true);
+		rr_server_test_cut_group(tc_srv[target], 2, true);
+		code = run_timeout("admin", tc_ports[leader], args, "--timeout=1");
+		rr_server_test_cut_group(tc_srv[target], 2, false);
+		rr_server_test_clock_hold(false);
+	}
+
+	if (code != 4) {
+		fprintf(stderr, "transfer-leader exit %d, leader slot %d, target slot %d\n", code, leader,
+		        target);
+		print_output();
+	}
+
+	CHECK(code == 4 && output_has("no new leader of group billing"));
+	code = -1;
+
+	for (int t = 0; t < 300 && code != 0; t++) {
+		code = run("admin", tc_ports[leader], "list-groups");
+
+		if (code != 0) {
+			rr_clock_sleep_ms(100);
+		}
+	}
+
+	CHECK(code == 0);
+	return 0;
+}
+#endif
+
+/* A stopped voter makes every group degraded, and list-groups exits 6. */
 static int degraded_phase(void)
 {
 	int asker = tc_cluster_leader();
@@ -714,7 +824,7 @@ static int degraded_phase(void)
 
 	for (int t = 0; t < 150; t++) {
 		code = run("admin", tc_ports[asker], "list-groups");
-		CHECK(code == 0 || code == 1);
+		CHECK(code == 0 || code == 6);
 
 		if (output_count("\n  127.0.0.1:") == 3 * members) {
 			break;
@@ -735,7 +845,7 @@ static int degraded_phase(void)
 		}
 	}
 
-	CHECK(code == 1 && output_has("group cluster:") && output_has(", degraded"));
+	CHECK(code == 6 && output_has("group cluster:") && output_has(", degraded"));
 	return 0;
 }
 
@@ -879,7 +989,7 @@ static int set_phase(void)
 	CHECK(run("admin", tc_ports[1], "set-setting --min-voters=3") == 0);
 	CHECK(settle_settings(4, 2097152, 16, 3) == 0);
 
-	CHECK(run("user", tc_ports[0], "set-setting --min-voters=2") == 3 && output_has("denied"));
+	CHECK(run("user", tc_ports[0], "set-setting --min-voters=2") == 1 && output_has("denied"));
 	CHECK(run("admin", tc_ports[0], "set-setting") == 2 && output_has("exactly one"));
 	CHECK(run("admin", tc_ports[0], "set-setting --min-voters=2 --max-inflight-appends=3") == 2);
 	CHECK(run("admin", tc_ports[0], "set-setting --max-inflight-appends=0") == 2);
@@ -901,7 +1011,7 @@ static int set_phase(void)
 		char args[128];
 
 		snprintf(args, sizeof(args), "drop-node --node=127.0.0.1:%u", (unsigned) tc_ports[slot]);
-		CHECK(run("admin", tc_ports[3], args) == 3 &&
+		CHECK(run("admin", tc_ports[3], args) == 1 &&
 		      (output_has("min_voters = 3") || output_has("leader cannot be removed")));
 	}
 
@@ -930,7 +1040,7 @@ static int found_phase(void)
 	      output_has("no node was changed"));
 
 	node_args(args, sizeof(args), three, 3);
-	CHECK(run_start("user", args) == 3 && output_has("denied") && output_has("aborted"));
+	CHECK(run_start("user", args) == 1 && output_has("denied") && output_has("aborted"));
 
 	node_args(args, sizeof(args), four, 4);
 	strncat(args,
@@ -952,15 +1062,36 @@ static int found_phase(void)
 	      output_has("max_frame_bytes = 1048576") && output_has("min_voters = 2") &&
 	      output_has("max_groups = 7"));
 	CHECK(run("admin", tc_ports[3], "show-settings --voters=3") == 2);
-	CHECK(run("user", tc_ports[3], "show-settings") == 3);
+	CHECK(run("user", tc_ports[3], "show-settings") == 1);
 	CHECK(set_phase() == 0);
 
 	node_args(args, sizeof(args), mixed, 3);
-	CHECK(run_start("admin", args) == 3 && output_has("already a member") && output_has("aborted"));
+	CHECK(run_start("admin", args) == 1 && output_has("already a member") && output_has("aborted"));
 	CHECK(holds_nothing(4, mixed, 3) == 0);
 	CHECK(holds_nothing(5, mixed, 3) == 0);
 	return 0;
 }
+
+#ifdef RR_TEST_HOOKS
+/* Three forming nodes commit, but no leader proposes the member list: the wait ends first. */
+static int not_finished_phase(void)
+{
+	static const int three[] = {0, 1, 2};
+	char args[512];
+
+	CHECK(tc_start_forming(3) == 0);
+	rr_server_test_hold_founding(true);
+	node_args(args, sizeof(args), three, 3);
+	strncat(args, " --healthy-wait=1", sizeof(args) - strlen(args) - 1);
+
+	int code = run_start("admin", args);
+
+	rr_server_test_hold_founding(false);
+	CHECK(code == 4 && output_has("not healthy after 1 s") &&
+	      output_has("the nodes keep running as members"));
+	return 0;
+}
+#endif
 
 static int wait_leader(void)
 {
@@ -1027,7 +1158,7 @@ int main(void)
 		CHECK(run_plain("resolve-txn --help") == 0 && output_has("--id=GROUP:INDEX"));
 		CHECK(run_plain("resolve-txn --id=1:5") == 2 && output_has("--abort"));
 		CHECK(run_plain("resolve-txn --abort") == 2);
-		CHECK(run_plain("resolve-txn --id=1:5 --abort") == 3 && output_has("1:5 for good") &&
+		CHECK(run_plain("resolve-txn --id=1:5 --abort") == 5 && output_has("1:5 for good") &&
 		      output_has("nothing was rolled back"));
 		CHECK(run_plain("resolve-txn --id=5 --abort --force") == 2 && output_has("GROUP:INDEX"));
 		CHECK(run_plain("resolve-txn --id=0:5 --abort --force") == 2);
@@ -1058,6 +1189,16 @@ int main(void)
 		CHECK(run_plain(S3) == 2 && output_has("--cert, --key and --ca are required"));
 		rc = found_phase();
 		tc_stop();
+#ifdef RR_TEST_HOOKS
+		if (rc == 0) {
+			rc = tc_setup(ROOT);
+		}
+
+		if (rc == 0) {
+			rc = not_finished_phase();
+			tc_stop();
+		}
+#endif
 
 		if (rc == 0) {
 			rc = tc_setup(ROOT);
@@ -1089,7 +1230,8 @@ int main(void)
 		CHECK(output_has("leader") && output_has("follower") && output_has("ok"));
 		CHECK(!output_has("unknown") && !output_has("unhealthy"));
 		CHECK(run_short("admin", tc_ports[1], "list-nodes") == 0 && output_has("follower"));
-		CHECK(run("user", tc_ports[0], "list-nodes") == 3);
+		CHECK(run("user", tc_ports[0], "list-nodes") == 1);
+		CHECK(run("admin", rrt_port_reserve(), "list-nodes") == 3 && output_has("cannot connect"));
 		rc = groups_phase();
 	}
 
@@ -1102,6 +1244,12 @@ int main(void)
 	if (rc == 0) {
 		rc = transfer_phase();
 	}
+
+#ifdef RR_TEST_HOOKS
+	if (rc == 0) {
+		rc = transfer_not_finished();
+	}
+#endif
 
 	if (rc == 0) {
 		rc = resolve_txn();

@@ -454,9 +454,9 @@ static int test_drop(void)
 	rrc_close(c);
 
 	/* No --force: it prints the impact and drops nothing. */
-	CHECK(run_out("admin", port, "drop-topic payments </dev/null", out, sizeof(out)) == 1);
+	CHECK(run_out("admin", port, "drop-topic payments </dev/null", out, sizeof(out)) == 5);
 	CHECK(strstr(out, "active consumers:") != NULL && strstr(out, "messages:") != NULL);
-	CHECK(run_err("admin", port, "drop-topic payments </dev/null", out, sizeof(out)) == 1);
+	CHECK(run_err("admin", port, "drop-topic payments </dev/null", out, sizeof(out)) == 5);
 	CHECK(strstr(out, "run again with --force") != NULL);
 	CHECK(topic_exists(leader, "payments"));
 
@@ -476,7 +476,7 @@ static int test_drop(void)
 	CHECK(topic_exists(leader, "a1"));
 
 	/* --abort-transactions alone is still a dry run. */
-	CHECK(run_err("admin", port, "drop-topic --abort-transactions a1", out, sizeof(out)) == 1);
+	CHECK(run_err("admin", port, "drop-topic --abort-transactions a1", out, sizeof(out)) == 5);
 	CHECK(strstr(out, "the drop aborts 1 open") != NULL);
 	CHECK(strstr(out, "run again with --force") != NULL);
 	CHECK(topic_exists(leader, "a1"));
@@ -494,7 +494,7 @@ static int test_drop(void)
 
 	/* A terminal changes nothing: no question, a name typed at one is not read. */
 	if (pty_works()) {
-		CHECK(typed_is(port, "payments", "drop-topic payments", 1, "run again with --force"));
+		CHECK(typed_is(port, "payments", "drop-topic payments", 5, "run again with --force"));
 		CHECK(topic_exists(leader, "payments"));
 	} else {
 		fputs("rr_topic: no pseudo terminal here, the run in a terminal is not tested\n", stderr);
@@ -690,9 +690,9 @@ static int test_alter(void)
 
 	/* A reduction without --force prints it and changes nothing. */
 	CHECK(run_err("admin", port, "alter-topic --retention 1d alt </dev/null", out, sizeof(out)) ==
-	      1);
+	      5);
 	CHECK(strstr(out, "run again with --force") != NULL);
-	CHECK(run("admin", port, "alter-topic --max-message-bytes 1MB alt </dev/null") == 1);
+	CHECK(run("admin", port, "alter-topic --max-message-bytes 1MB alt </dev/null") == 5);
 	CHECK(run("admin", port, "alter-topic --segment-bytes 1MB alt </dev/null") == 1);
 	CHECK(topic_info(port, "alt", &t) == 0);
 	CHECK(t.settings_version == 2 && t.retention_ms == 14 * DAY_MS &&
@@ -709,7 +709,7 @@ static int test_alter(void)
 	/* For ever is a raise. A finite value after it is a reduction. */
 	CHECK(run("admin", port, "alter-topic --retention forever alt </dev/null") == 0);
 	CHECK(topic_info(port, "alt", &t) == 0 && t.retention_ms == 0 && t.settings_version == 4);
-	CHECK(run("admin", port, "alter-topic --retention 2d alt </dev/null") == 1);
+	CHECK(run("admin", port, "alter-topic --retention 2d alt </dev/null") == 5);
 	CHECK(topic_info(port, "alt", &t) == 0 && t.retention_ms == 0);
 
 	/* An unknown topic and a principal with no admin right. */
@@ -724,7 +724,7 @@ static int test_alter(void)
 
 	/* A terminal changes nothing: no question, a name typed at one is not read. */
 	if (pty_works()) {
-		CHECK(typed_is(port, "alt", "alter-topic --retention 1d alt", 1, "run again with --force"));
+		CHECK(typed_is(port, "alt", "alter-topic --retention 1d alt", 5, "run again with --force"));
 		CHECK(topic_info(port, "alt", &t) == 0 && t.retention_ms == 3 * DAY_MS);
 	} else {
 		fputs("rr_topic: no pseudo terminal here, the run in a terminal is not tested\n", stderr);

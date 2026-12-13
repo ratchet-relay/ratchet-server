@@ -255,6 +255,20 @@ The tools that call a node take the connection options `--host`, `--port`, `--ce
 `--ca`, `--server-id` and `--timeout`, or read them from a profile (see
 [Profiles](#profiles)). A long option takes its value after `=`: `--host=node1`.
 
+Every tool gives each exit code one meaning, so a script can read any of them the same way:
+
+| Code | Meaning |
+|------|---------|
+| 0 | Done, or the state is ok. |
+| 1 | Failed: the node refused, the input is bad, or a local error (a file that cannot be read). Running it again gives the same answer. |
+| 2 | The command line is wrong. |
+| 3 | No answer: no connection, the TLS handshake failed, or a timeout. A change that was sent may be done: look before you run it again. `rr_ctl status`: `rrd` is not running. |
+| 4 | Committed and it stays, but it did not finish within the wait (`rr_cluster start-cluster --healthy-wait`, `transfer-leader -t`, `rr_ctl stop --stop-timeout`). |
+| 5 | Dry run: nothing changed. Run it again with `--force`. |
+| 6 | Degraded: it works, but not fully (`rr_health`, `rr_cluster list-nodes`, `list-groups`; `rr_bench` over a budget). |
+| 7 | Unhealthy (`rr_health`, `rr_cluster list-nodes`). |
+| 10 | Skipped: nothing was looked at (`ratchetize --register` with no `rrd` or `rr.conf`). |
+
 ### 5. Run a three-node cluster
 
 Every node needs its own data directory and a node certificate whose URI SAN is its address,
@@ -273,8 +287,9 @@ node certificate there.
    	--node=node3.example.com:7443
    ```
 
-   It exits 0 when every node reports healthy. `rr_cluster list-nodes` and `rr_cluster list-groups`
-   show the members and the leader of each group.
+   It exits 0 when every node reports healthy, and 4 when the nodes committed but the health wait
+   ended first. `rr_cluster list-nodes` and `rr_cluster list-groups` show the members and the
+   leader of each group.
 4. Give the admin its rule: `rr_acl create-principal --grant='*:all' ID`.
 
 A write sent to a follower is redirected to the leader, and the tools follow the redirect. To add a

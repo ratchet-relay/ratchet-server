@@ -47,14 +47,16 @@ static int report(const rrc_conn_t *c, rrc_status_t st, const char *id)
 	} else if (srv == RRC_SRV_TXN_UNKNOWN) {
 		fprintf(stderr, "rr_cluster: the cluster knows no prepared transaction %s\n", id);
 	} else {
-		(void) cli_report("rr_cluster", c, st);
+		int code = cli_report("rr_cluster", c, st);
 
 		if (srv != RRC_SRV_DENIED) {
 			fputs("rr_cluster: the outcome is unknown: run the same command again\n", stderr);
 		}
+
+		return code;
 	}
 
-	return CLUSTER_EXIT_FAILED;
+	return CLI_EXIT_FAIL;
 }
 
 int cluster_resolve_txn(int argc, char **argv)
@@ -130,13 +132,13 @@ int cluster_resolve_txn(int argc, char **argv)
 		       "client has committed, its messages are lost.\n",
 		       id);
 		fputs("rr_cluster: dry run: nothing was rolled back: run again with --force\n", stderr);
-		return CLUSTER_EXIT_FAILED;
+		return CLI_EXIT_DRY_RUN;
 	}
 
 	code = cli_connect("rr_cluster", &conn, &c);
 
 	if (code != CLI_EXIT_OK) {
-		return code == CLI_EXIT_USAGE ? CLI_EXIT_USAGE : CLUSTER_EXIT_FAILED;
+		return code;
 	}
 
 	code = report(c, rrc_txn_abort(c, group, index), id);

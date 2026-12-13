@@ -49,8 +49,7 @@ int cluster_list_groups(rrc_conn_t *c)
 	rrc_status_t st = rrc_group_list(c, &groups, &count);
 
 	if (st != RRC_OK) {
-		cli_report("rr_cluster", c, st);
-		return CLUSTER_EXIT_FAILED;
+		return cli_report("rr_cluster", c, st);
 	}
 
 	for (size_t i = 0; i < count; i++) {
@@ -61,7 +60,7 @@ int cluster_list_groups(rrc_conn_t *c)
 		print_group(&groups[i]);
 
 		if (groups[i].degraded) {
-			exit_code = CLUSTER_EXIT_DEGRADED;
+			exit_code = CLI_EXIT_DEGRADED;
 		}
 	}
 

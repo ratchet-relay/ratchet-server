@@ -265,6 +265,7 @@ The server uses POSIX.1-2008 for these. The build defines `_POSIX_C_SOURCE=20080
 - Help text, docs and examples write the `=` form, and show both forms of a flag with a letter: `-H, --host=HOST`. A script passes every value with `=`, since the value is data it does not control.
 - A flag with no value works in both forms: `-v` and `--version`. `--` ends option parsing.
 - Every tool, bash tools and `rrd` included, has `-h`/`--help` and `-v`/`--version` (prints `<tool> <version>`). Both exit 0. A usage error exits 2.
+- Exit codes have one meaning in every tool: 0 done or ok, 1 failed (refused, bad input, local error), 2 usage, 3 no answer, 4 committed but not finished within the wait, 5 dry run (needs `--force`), 6 degraded, 7 unhealthy, 10 skipped. The table is `CLI_EXIT_*` in `src/cli/cli_args.h`; a new code goes there first. Each tool's help lists the codes it gives.
 - Reserved letters: `-h` help, `-v` version, `-H` host, `-p` port, `-t` timeout, `-c` cert, `-k` key, `-A` ca, `-s` server-id. A tool does not reuse them for another meaning. A tool that connects to a node takes all seven connection letters.
 - C tools parse options only with `cli_getopt` (`src/cli/cli_args.c`), never `getopt` or `getopt_long` themselves, and never by walking `argv`. Bash tools parse only with `rr_getopts` (`tools/cli_common.sh`). The `cli_parser` check fails the build otherwise, and every tool has a row in the CLI behavior test.
 - Take each value as the shell gives it. Do not strip or unescape quotes.
