@@ -147,6 +147,7 @@ static int silent_phase(void)
 	         "/user.key --ca=" FAKE "/ca.crt --timeout=1 >" OUT " 2>&1",
 	         RR_HEALTH_PATH, (unsigned) fs.port);
 
+	/* NOLINTNEXTLINE(bugprone-command-processor): a fixed command line, as in the other runs. */
 	int st = system(cmd);
 
 	CHECK(fs_join(&fs) == 0);
