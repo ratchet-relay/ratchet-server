@@ -390,11 +390,17 @@ rrc_status_t rrc_topic_ext(rrc_conn_t *conn, const char *name, const rrc_topic_e
 #define RRC_HEALTH_APPLY_STOPPED 2u /* the apply is stopped for that extension */
 /* A data group that lists the node is not open on it. rrc_group_list shows which group. */
 #define RRC_HEALTH_GROUP_NOT_OPEN 4u
+/*
+ * The node lost its copy of the cluster group and answers every request but health with
+ * RRC_SRV_NO_LEADER. Repair: drop the node, wipe it and add it again.
+ */
+#define RRC_HEALTH_CLUSTER_HELD_OUT 8u
 
 /*
  * The health of the node of this connection, leader or not: it is not redirected. Needs monitor
- * or admin on "*". A node whose Raft thread is stuck answers RRC_ERR_SERVER with RRC_SRV_BUSY:
- * treat that, and a failed request, as unhealthy. Either out pointer may be NULL.
+ * or admin on "*", except on a node with RRC_HEALTH_CLUSTER_HELD_OUT, which has no ACL table to
+ * check and answers any client. A node whose Raft thread is stuck answers RRC_ERR_SERVER with
+ * RRC_SRV_BUSY: treat that, and a failed request, as unhealthy. Either out pointer may be NULL.
  */
 rrc_status_t rrc_health(rrc_conn_t *conn, int *state, uint32_t *reasons);
 

@@ -309,6 +309,8 @@ struct rr_server {
 	uint32_t cl_cap_monitor; /* reserved_monitor_connections at start */
 	uint32_t cl_cap_admin;   /* reserved_admin_connections at start */
 	struct client_req *cl_pending;
+	struct client_req *twait_head; /* requests for a topic not known here, oldest first */
+	struct client_req *twait_tail;
 
 	rr_sub_t *subs; /* open subscriptions. The Raft thread changes the list under sub_mu */
 	rr_mutex_t
@@ -648,6 +650,10 @@ void rr_srvsub_wake(rr_server_group_t *g);
 
 /* Raft thread, each tick: answer the SUBSCRIBE requests whose wait for current state has ended. */
 void rr_srvsub_wait_tick(rr_server_group_t *g);
+
+/* Raft thread: run the requests for an unknown topic whose cluster state is current; refuse the
+ * late ones. */
+void rr_srvtwait_tick(struct rr_server *srv);
 
 /*
  * Read index (server_read.c), Raft thread. rr_srvread_ask makes a token and asks the leader of the
