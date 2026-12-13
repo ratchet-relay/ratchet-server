@@ -10,6 +10,7 @@
 #include "ratchet/client/rr_client.h"
 #include "ratchet/consensus/consensus.h"
 #include "ratchet/core/log.h"
+#include "ratchet/core/macros.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/crypto/crypto.h"
 #include "ratchet/crypto/node_id.h"
@@ -20,6 +21,7 @@
 #include "ratchet/format/setting_payload.h"
 #include "ratchet/format/topic_payload.h"
 #include "ratchet/format/txlog_entry.h"
+#include "ratchet/net/peer_members_frame.h"
 #include "ratchet/net/peers.h"
 #include "ratchet/net/protocol.h"
 #include "ratchet/platform/clock.h"
@@ -832,7 +834,12 @@ static const char *const watch_needles[] = {"group cluster is led by node",
                                             "joins it without a vote (group = 1)",
                                             "joins it without a vote (group = 0)",
                                             "it sent a message that was refused",
-                                            "it is not a peer that dials this node"};
+                                            "it is not a peer that dials this node",
+                                            "it is linked and added without a vote",
+                                            "lists node 91 (",
+                                            "lists node 92 (",
+                                            "lists node 93 (",
+                                            "lists node 94 ("};
 #define WATCH_NEEDLES (sizeof(watch_needles) / sizeof(watch_needles[0]))
 static _Atomic int watch_seen[WATCH_NEEDLES];
 static atomic_bool watching;
@@ -6696,6 +6703,198 @@ static int test_stale_copy_guard(void)
 	return 0;
 }
 
+/* 1 when node i's cluster copy has the member id. */
+static int cluster_knows(int i, int32_t id)
+{
+	static rr_server_test_group_t t;
+
+	if (rr_server_test_group(srv[i], RR_GROUP_CLUSTER_ID, &t) != RR_OK) {
+		return 0;
+	}
+
+	for (size_t j = 0; j < t.member_count; j++) {
+		if (t.members[j].id == id) {
+			return 1;
+		}
+	}
+
+	return 0;
+}
+
+/*
+ * The cluster leader joins while a founder is down. Back, the founder's cluster copy lists neither
+ * the leader nor a link to it, so it asks a member it knows for the member list and catches up.
+ */
+static int test_stale_cluster(void)
+{
+	static rr_server_test_group_t t;
+	static rr_server_test_group_t lead;
+	rr_server_topic_spec_t spec = {
+	    .name = "bills", .partition_count = 1, .group = "billing", .create_group = true};
+	rr_server_topic_spec_t more = {.name = "notes", .partition_count = 1};
+	uint64_t index = 0;
+	uint32_t bills = 0;
+	uint32_t notes = 0;
+	int leader = -1;
+	int g2 = -1;
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+	CHECK(new_topic(&spec, &bills, &index) == 0);
+	CHECK(wait_group(1, NODES, &g2) == 0);
+	CHECK(commit_group(g2, bills, 1) == 0);
+
+	int down = bystander(cluster_leader(), g2);
+
+	rr_server_destroy(srv[down]);
+	srv[down] = NULL;
+	CHECK(wait_leader(&leader) == 0 && make_joiner() == 0 && join_and_promote(leader) == 0);
+	CHECK(wait_group(1, NODES + 1, &g2) == 0);
+	CHECK(transfer_group(RR_GROUP_CLUSTER_ID, "cluster", 3) == 0);
+	CHECK(transfer_group(2, "billing", 3) == 0);
+	CHECK(new_topic(&more, &notes, &index) == 0);
+	CHECK(commit_group(3, bills, 2) == 0);
+	CHECK(rr_server_test_group(srv[3], RR_GROUP_CLUSTER_ID, &lead) == RR_OK && lead.leader);
+
+	hold_clock();
+	watch_start();
+	CHECK(rr_server_create(&cfgs[down], &srv[down]) == RR_OK);
+
+	/* When node 4 has the lower id it dials, after a pause that grew to 30 s while down was down.
+	 */
+	for (uint64_t end = guard_ms() + rrt_ms(90000);
+	     !cluster_knows(down, node_id_of(3)) ||
+	     rr_server_test_group(srv[down], RR_GROUP_CLUSTER_ID, &t) != RR_OK ||
+	     t.applied < lead.applied;) {
+		CHECK(guard_ms() < end && step() == 0);
+	}
+
+	watch_stop();
+	CHECK(atomic_load(&watch_seen[17]) >= 1);
+
+	/* The messages of group 2 from node 4 came before the cluster caught up: they closed no link.
+	 */
+	CHECK(atomic_load(&watch_seen[15]) == 0);
+
+	/* Its copy of group 2 follows and lists node 4. */
+	CHECK(rr_server_test_group(srv[3], 2, &lead) == RR_OK && lead.leader);
+
+	for (uint64_t end = guard_ms() + rrt_ms(30000);
+	     rr_server_test_group(srv[down], 2, &t) != RR_OK || t.member_count != NODES + 1 ||
+	     t.applied < lead.applied;) {
+		CHECK(guard_ms() < end && step() == 0);
+	}
+
+	return own_vote(down) == 1 ? 0 : 1;
+}
+
+/* Keeps the token of a MEMBERS_ASK that reached a stand-in. */
+static rr_status_t catch_ask(void *ctx, uint32_t group_id, int32_t from, uint8_t type,
+                             const uint8_t *body, size_t len)
+{
+	RR_UNUSED(from);
+
+	if (group_id != RR_GROUP_CLUSTER_ID || type != RR_NET_FRAME_MEMBERS_ASK) {
+		return RR_OK;
+	}
+
+	return rr_net_members_ask_decode(body, len, ctx);
+}
+
+static rr_status_t drop_msg(void *ctx, uint32_t group_id, int32_t from, const rr_consensus_msg_t *m)
+{
+	RR_UNUSED(ctx);
+	RR_UNUSED(group_id);
+	RR_UNUSED(from);
+	RR_UNUSED(m);
+	return RR_OK;
+}
+
+/* One step, with both stand-ins drained. */
+static int step_rogues(rr_net_peers_t *const r[2])
+{
+	for (int k = 0; k < 2; k++) {
+		CHECK(rr_net_peers_drain(r[k], 64, drop_msg, NULL) == RR_OK);
+	}
+
+	return step();
+}
+
+/* A MEMBERS answer to node 1 that lists one node id at a free port. */
+static int send_members(rr_net_peers_t *from, uint64_t token, uint64_t applied, int32_t id)
+{
+	static rr_net_members_t m;
+	static uint8_t body[RR_NET_MEMBERS_BODY_MAX];
+	size_t len = 0;
+
+	memset(&m, 0, sizeof(m));
+	m.token = token;
+	m.applied = applied;
+	m.count = 1;
+	m.rows[0].id = id;
+	m.rows[0].port = rrt_port_reserve();
+	snprintf(m.rows[0].host, sizeof(m.rows[0].host), "127.0.0.1");
+	CHECK(rr_net_members_encode(&m, body, &len) == RR_OK);
+	CHECK(rr_net_peers_send_aux(from, RR_GROUP_CLUSTER_ID, node_id_of(0), RR_NET_FRAME_MEMBERS,
+	                            body, len) == RR_OK);
+	return 0;
+}
+
+/*
+ * A node with no cluster leader takes a member list only from the node it asked, with the token of
+ * the ask, and only when that node has applied more. Two stand-ins take the place of nodes 2 and 3.
+ */
+static int test_stale_cluster_guard(void)
+{
+	static rr_server_test_group_t t;
+	rr_net_peers_t *rogue[2] = {NULL, NULL};
+	uint64_t tokens[2] = {0, 0};
+	int leader = -1;
+
+	hold_clock();
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+
+	for (int k = 0; k < 2; k++) {
+		rr_server_destroy(srv[k + 1]);
+		srv[k + 1] = NULL;
+		CHECK(stand_in(k + 1, &rogue[k]) == 0);
+		rr_net_peers_set_aux(rogue[k], catch_ask, &tokens[k]);
+	}
+
+	for (uint64_t end = guard_ms() + rrt_ms(30000); tokens[0] == 0 && tokens[1] == 0;) {
+		CHECK(guard_ms() < end && step_rogues(rogue) == 0);
+	}
+
+	watch_start();
+
+	int asked = tokens[0] != 0 ? 0 : 1;
+	uint64_t token = tokens[asked];
+
+	CHECK(rr_server_test_group(srv[0], RR_GROUP_CLUSTER_ID, &t) == RR_OK);
+	CHECK(send_members(rogue[asked], token ^ 2u, t.applied + 1, 91) == 0);
+	CHECK(send_members(rogue[1 - asked], token, t.applied + 1, 92) == 0);
+	CHECK(send_members(rogue[asked], token, t.applied, 93) == 0);
+
+	for (int n = 0; n < 100; n++) {
+		CHECK(step_rogues(rogue) == 0);
+	}
+
+	CHECK(send_members(rogue[asked], token, t.applied + 1, 94) == 0);
+
+	for (uint64_t end = guard_ms() + rrt_ms(10000); atomic_load(&watch_seen[21]) == 0;) {
+		CHECK(guard_ms() < end && step_rogues(rogue) == 0);
+	}
+
+	watch_stop();
+	CHECK(atomic_load(&watch_seen[18]) == 0 && atomic_load(&watch_seen[19]) == 0);
+	CHECK(atomic_load(&watch_seen[20]) == 0 && atomic_load(&watch_seen[21]) == 1);
+
+	for (int k = 0; k < 2; k++) {
+		rr_net_peers_stop(rogue[k]);
+	}
+
+	return 0;
+}
+
 /* One client request, sent from its own thread while the test thread ticks the nodes. */
 typedef struct ask {
 	char cert[64];
@@ -9125,6 +9324,8 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(stale_copy),
     RRT_HOOK_CASE(stale_copy_learner),
     RRT_HOOK_CASE(stale_copy_guard),
+    RRT_HOOK_CASE(stale_cluster),
+    RRT_HOOK_CASE(stale_cluster_guard),
     RRT_HOOK_CASE(group_elsewhere),
     RRT_HOOK_CASE(founding_window),
     RRT_HOOK_CASE(group_elsewhere_read),

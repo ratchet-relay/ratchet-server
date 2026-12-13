@@ -109,7 +109,24 @@ static rr_status_t net_recv(void *ctx, uint32_t group_id, int32_t from,
 	}
 
 	st = rr_srvadmit_sender(g, from, msg);
-	return st != RR_OK ? st : rr_consensus_recv(g->consensus, from, msg);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	/* A refusal would close the link, which the other groups of the node share. */
+	if (!rr_consensus_member_known(g->consensus, from)) {
+		if (g->stranger_warned != from) {
+			RR_LOG_WARN("messages of group %u from node %d are dropped: its copy here does not "
+			            "list the node",
+			            (unsigned) g->id, (int) from);
+			g->stranger_warned = from;
+		}
+
+		return RR_OK;
+	}
+
+	return rr_consensus_recv(g->consensus, from, msg);
 }
 
 rr_status_t rr_server_net_pump(struct rr_server *srv)
@@ -148,6 +165,10 @@ static rr_status_t aux_frame(void *ctx, uint32_t group_id, int32_t from, uint8_t
 
 	if (type == RR_NET_FRAME_NODE_HEALTH) {
 		return rr_srvhealth_on_frame(srv, group_id, from, body, len);
+	}
+
+	if (type == RR_NET_FRAME_MEMBERS_ASK || type == RR_NET_FRAME_MEMBERS) {
+		return rr_srvmask_on_frame(srv, group_id, from, type, body, len);
 	}
 
 	rr_server_group_t *g = group_of(srv, group_id, from);

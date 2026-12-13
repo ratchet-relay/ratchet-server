@@ -100,23 +100,3 @@ What to do: repair the node as in the entry above.
 
 Fix planned: yes. A copy id in the group's member rows, planned with V5-5.
 
-
-## A node that was down while the cluster leader joined does not catch up
-
-What happens: a node is down while another node joins the cluster and then leads the cluster
-group. Back up, the node's saved member list does not have the new leader, so it refuses the
-leader's links and messages, and the other members refuse its votes because they have a leader.
-Its copy of the cluster group stays where it stopped, and so do its copies of the data groups
-that the new node leads. It stays up. A data group whose new leader is already in the node's
-member list catches up as usual.
-
-Who is affected: an operator who adds a node to the cluster while another node is down, for
-example during a rolling restart, when the new node becomes the leader of the cluster group.
-
-What to do: connect to the node and run `rr_cluster list-nodes`. If the list lacks the node that
-joined, move the leader of the cluster group to a voter that the list has: `rr_cluster
-transfer-leader --group=cluster --node=HOST:PORT`. The node then catches up with the cluster
-group, and its data groups follow.
-
-Fix planned: yes. A node whose cluster group hears no leader asks a member that it knows for the
-current member list (issue 134).

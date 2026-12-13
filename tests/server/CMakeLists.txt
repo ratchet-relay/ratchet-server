@@ -24,6 +24,7 @@ if(RR_TEST_HOOKS)
 		server_cluster.lease_self_fence server_cluster.lease_seek_race
 		server_cluster.lease_leader_owner_death server_cluster.lease_lone_owner_death
 		server_cluster.lease_stall_handoff server_cluster.fragments_hold_election
+		server_cluster.stale_cluster server_cluster.stale_cluster_guard
 		PROPERTIES LABELS "slow;real_clock")
 endif()
 

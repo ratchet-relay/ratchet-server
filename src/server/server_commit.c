@@ -320,6 +320,7 @@ rr_status_t rr_server_tick(rr_server_t *srv)
 		}
 
 		rr_srvfresh_tick(srv);
+		rr_srvmask_tick(srv);
 		rr_srvext_role_tick(srv);
 		rr_srvreload_tick(srv);
 

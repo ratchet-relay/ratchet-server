@@ -61,10 +61,26 @@
  * the answer comes. READ_INDEX_OK: the body is the token (8) and a log index (8). The leader sends
  * it after a quorum confirmed that it still led after the READ_INDEX came in. The asking node has
  * current state once it has applied the index. A node that does not lead sends no answer.
+ * MEMBERS_ASK: the body is a token (8) that the sender made. A node whose cluster group has had no
+ * leader for a while sends it, with group id 0, to a member that it knows, and asks again later.
+ * MEMBERS: the answer, from the applied cluster member list of the node that was asked. The body
+ * is the token (8), the answering node's applied cluster index (8), a count (1, 1 to
+ * RR_NET_MEMBERS_MAX), then per member: node id (4, not negative), port (2, not 0), flags (1,
+ * RR_NET_MEMBERS_VOTER and RR_NET_MEMBERS_READ_ONLY, never both), host length (1, 1 to
+ * RR_NET_HOST_MAX) and host bytes. Ids are unique. The asking node links to and takes in, without a
+ * vote, the members it lacks, so that a leader that joined while it was down reaches it.
  */
 #define RR_NET_AUX_BODY_MAX (64u * 1024u)
 #define RR_NET_READ_INDEX_BYTES 8u
 #define RR_NET_READ_INDEX_OK_BYTES 16u
+#define RR_NET_MEMBERS_ASK_BYTES 8u
+#define RR_NET_MEMBERS_FIXED 17u
+#define RR_NET_MEMBERS_ROW_FIXED 8u
+#define RR_NET_MEMBERS_MAX 16u /* the most nodes of a group (RR_CONSENSUS_MEMBERS_MAX) */
+#define RR_NET_MEMBERS_VOTER 1u
+#define RR_NET_MEMBERS_READ_ONLY 2u
+#define RR_NET_MEMBERS_BODY_MAX \
+	(RR_NET_MEMBERS_FIXED + RR_NET_MEMBERS_MAX * (RR_NET_MEMBERS_ROW_FIXED + RR_NET_HOST_MAX))
 
 /*
  * Body of a HELLO frame: node id (4), reserved (4, zero). Both sides of a node link send one. Bit 31
@@ -566,6 +582,8 @@ typedef enum rr_net_frame_type {
 	RR_NET_FRAME_NODE_HEALTH = 8,   /* a node's health state for its peers */
 	RR_NET_FRAME_READ_INDEX = 9,    /* a node asks the leader for an index to wait for */
 	RR_NET_FRAME_READ_INDEX_OK = 10, /* the leader's index, after a quorum confirmed it */
+	RR_NET_FRAME_MEMBERS_ASK = 11,  /* a node with no cluster leader asks for the member list */
+	RR_NET_FRAME_MEMBERS = 12,      /* a node's applied cluster member list, the answer */
 
 	RR_NET_FRAME_CLIENT_HELLO = 16,    /* the first frame of a client connection */
 	RR_NET_FRAME_SERVER_HELLO = 17,    /* the reply to CLIENT_HELLO */
