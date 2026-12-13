@@ -39,7 +39,7 @@ foreach(variant IN LISTS ext_variants)
 endforeach()
 
 add_executable(test_ext test_ext.c)
-target_link_libraries(test_ext PRIVATE rr_abi)
+target_link_libraries(test_ext PRIVATE rr_abi rr_testcommon)
 target_compile_definitions(test_ext PRIVATE
 	EXT_GOOD="$<TARGET_FILE:ext_test_good>"
 	EXT_BAD_ABI="$<TARGET_FILE:ext_test_bad_abi>"

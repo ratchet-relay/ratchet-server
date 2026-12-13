@@ -1018,6 +1018,42 @@ static unsigned long long first_log_index(int i)
 	return first_group_index(i, 1);
 }
 
+/* Tick until cond(i, arg) holds, failing after ms; a fixed window is too short on a busy runner. */
+static int wait_for(bool (*cond)(int, uint64_t), int i, uint64_t arg, long ms)
+{
+	uint64_t end = guard_ms() + rrt_ms((uint64_t) ms);
+
+	while (!cond(i, arg)) {
+		CHECK(guard_ms() < end);
+		CHECK(step() == 0);
+	}
+
+	return 0;
+}
+
+static bool applied_to(int i, uint64_t index)
+{
+	return rr_server_applied_index(srv[i], RR_GROUP_DEFAULT_ID) >= index;
+}
+
+static bool snapshot_to(int i, uint64_t index)
+{
+	return rr_server_snapshot_index(srv[i], RR_GROUP_DEFAULT_ID) >= index;
+}
+
+/* The default group of node i deleted its first log file. */
+static bool log_cut(int i, uint64_t unused)
+{
+	RR_UNUSED(unused);
+	return first_log_index(i) > 1;
+}
+
+/* Log line watch_needles[i] was seen at least n times. */
+static bool seen(int i, uint64_t n)
+{
+	return (uint64_t) atomic_load(&watch_seen[i]) >= n;
+}
+
 static int start_all(void)
 {
 	for (int i = 0; i < NODES; i++) {
@@ -1076,7 +1112,7 @@ static int test_wiped_voter(void)
 	CHECK(voting_of(leader, gone_id, &count) == 1);
 	CHECK(commit_msg(leader, 1, 9, 9, &last) == 0);
 	CHECK(tick_ms(1000) == 0);
-	CHECK(rr_server_applied_index(srv[leader], RR_GROUP_DEFAULT_ID) >= last);
+	CHECK(wait_for(applied_to, leader, last, 15000) == 0);
 	CHECK(rr_server_applied_index(srv[gone], RR_GROUP_DEFAULT_ID) == 0);
 	return 0;
 }
@@ -1731,8 +1767,7 @@ static int test_join_snapshot(void)
 	}
 
 	CHECK(wait_applied(last, 15000) == 0);
-	CHECK(tick_ms(500) == 0);
-	CHECK(first_log_index(leader) > 1);
+	CHECK(wait_for(log_cut, leader, 0, 15000) == 0);
 
 	CHECK(join_cut_default(true) == 0);
 	CHECK(join_refusals(leader, 3) == 0);
@@ -3738,8 +3773,7 @@ static int compacted_cluster(int *leader, uint32_t *topic_id)
 	}
 
 	CHECK(wait_applied(last, 15000) == 0);
-	CHECK(tick_ms(500) == 0);
-	CHECK(first_log_index(*leader) > 1);
+	CHECK(wait_for(log_cut, *leader, 0, 15000) == 0);
 	return 0;
 }
 
@@ -3866,8 +3900,7 @@ static int test_join_state(void)
 	CHECK(put_file(&fs) == 0);
 	CHECK(blob_exists(leader, topic_id));
 	CHECK(wait_applied(last, 15000) == 0);
-	CHECK(tick_ms(500) == 0);
-	CHECK(first_log_index(leader) > 1);
+	CHECK(wait_for(log_cut, leader, 0, 15000) == 0);
 
 	CHECK(make_joiner() == 0);
 	CHECK(join_and_promote(leader) == 0);
@@ -4983,8 +5016,7 @@ static int test_join_interrupted(void)
 	}
 
 	CHECK(wait_founders(last, 15000) == 0);
-	CHECK(tick_ms(500) == 0);
-	CHECK(rr_server_snapshot_index(srv[leader], RR_GROUP_DEFAULT_ID) >= last);
+	CHECK(wait_for(snapshot_to, leader, last, 15000) == 0);
 	CHECK(leader_stream(leader, b, &len_b, &index_b, &term_b, &seg) == 0);
 	CHECK(index_b > index_a);
 
@@ -5056,8 +5088,7 @@ static int test_join_retention(void)
 	}
 
 	CHECK(wait_applied(last, 15000) == 0);
-	CHECK(tick_ms(500) == 0);
-	CHECK(rr_server_snapshot_index(srv[leader], RR_GROUP_DEFAULT_ID) >= last);
+	CHECK(wait_for(snapshot_to, leader, last, 15000) == 0);
 	CHECK(rr_snapshot_acquire(srv[leader], RR_GROUP_DEFAULT_ID, &s) == RR_OK);
 	CHECK(s->stream_len <= JOIN_STREAM_MAX);
 
@@ -5884,6 +5915,7 @@ static int test_lost_default_no_mark(void)
 	watch_start();
 	CHECK(rr_server_create(&cfgs[l], &srv[l]) == RR_OK);
 	tick_for(2000);
+	CHECK(wait_for(seen, 13, 1, 15000) == 0);
 	CHECK(atomic_load(&watch_seen[13]) == 1 && atomic_load(&watch_seen[8]) == 0);
 	CHECK(atomic_load(&watch_seen[9]) == 0 && atomic_load(&watch_seen[10]) == 0);
 	CHECK(atomic_load(&watch_seen[11]) == 0);

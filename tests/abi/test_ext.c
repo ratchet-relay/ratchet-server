@@ -17,6 +17,7 @@
 #include "ratchet/platform/dl.h"
 #include "ratchet/platform/file.h"
 #include "ratchet/platform/thread.h"
+#include "testtime.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \
@@ -1770,8 +1771,15 @@ static int test_cells(void)
 	CHECK(cell_call(&dl, 0, 0, 0) == 1 && cell_call(&dl, 1, 0, 1) == 0);
 	CHECK(cell_call(&dl, 7, 0, 0) == 0 && cell_call(&dl, 7, 1, 0) == 0);
 
-	for (int i = 2; i < 300; i++) {
+	uint64_t start = 0;
+	uint64_t now = 0;
+
+	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
+
+	/* A busy runner may not have run a reader yet: keep publishing until one has read. */
+	for (int i = 2; i < 300 || cell_call(&dl, 9, 0, 0) == 0; i++) {
 		CHECK(cell_call(&dl, 1, 0, i % 250 + 1) == 0);
+		CHECK(rr_clock_monotonic_us(&now) == RR_OK && now - start < rrt_ms(10000) * 1000u);
 	}
 
 	CHECK(cell_call(&dl, 8, 0, 0) == (1 << 16));

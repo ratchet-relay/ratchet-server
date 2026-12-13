@@ -914,7 +914,7 @@ static int cell_stop_readers(void)
  * cell a into pin slot b and return its first byte (-1 for an empty cell, -2 for a wrong length),
  * 3 last byte of pin slot a, read again, 4 unpin slot a, 5 destroy cell a, 6 misuse is refused
  * (1 when all of it is), 7 start reader a, 8 stop the readers: bit 16 is set when they read, the
- * low bits count the torn reads.
+ * low bits count the torn reads, 9 the reads so far.
  */
 int rr_test_cell(int op, int a, int b)
 {
@@ -948,6 +948,8 @@ int rr_test_cell(int op, int a, int b)
 			return h->thread_start(h->host_ctx, cell_reader, NULL, &g_reader[a]);
 		case 8:
 			return cell_stop_readers();
+		case 9:
+			return atomic_load(&g_reader_reads);
 		default:
 			return -1;
 	}

@@ -1341,14 +1341,30 @@ static int test_reload_limits(void)
 
 	CHECK(write_reload_conf(6) == 0);
 	rr_server_request_reload(srv[0]);
-	sleep_ms(300);
 
-	CHECK(simple(&user, RR_NET_FRAME_BEGIN, 7, &r) == 0);
-	CHECK(publish_two(&user, 8, "orders", 50, 51, &r) == 0);
-	CHECK(publish_two(&user, 9, "orders", 52, 53, &r) == 0);
-	CHECK(is_publish_ok(&r, 9, 2, RR_NET_MSG_OK, RR_NET_MSG_OK));
-	CHECK(simple(&user, RR_NET_FRAME_COMMIT, 10, &r) == 0);
-	CHECK(is_commit_ok(&r, 10));
+	/* The reload runs on the server thread: try again until the four messages fit. */
+	uint64_t start = 0;
+	uint64_t now = 0;
+
+	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
+
+	for (uint32_t rid = 7;; rid += 4) {
+		CHECK(simple(&user, RR_NET_FRAME_BEGIN, rid, &r) == 0);
+		CHECK(publish_two(&user, rid + 1, "orders", 50, 51, &r) == 0);
+		CHECK(publish_two(&user, rid + 2, "orders", 52, 53, &r) == 0);
+
+		if (is_publish_ok(&r, rid + 2, 2, RR_NET_MSG_OK, RR_NET_MSG_OK)) {
+			CHECK(simple(&user, RR_NET_FRAME_COMMIT, rid + 3, &r) == 0);
+			CHECK(is_commit_ok(&r, rid + 3));
+			break;
+		}
+
+		CHECK(is_error(&r, rid + 2, RR_NET_ERR_TXN_TOO_LARGE));
+		CHECK(simple(&user, RR_NET_FRAME_COMMIT, rid + 3, &r) == 0);
+		CHECK(is_error(&r, rid + 3, RR_NET_ERR_TXN_ABORTED));
+		CHECK(rr_clock_monotonic_us(&now) == RR_OK && now - start < rrt_ms(10000) * 1000u);
+		sleep_ms(20);
+	}
 
 	rrt_client_close(&user);
 	rrt_client_close(&admin);
@@ -1561,6 +1577,22 @@ static int hook_count(const rr_dl_t *dl, int which)
 	rr_dl_fn_t fn = NULL;
 
 	return rr_dl_sym(dl, "rr_test_ext_hook_count", &fn) == RR_OK ? ((int1_fn) fn)(which) : -1000;
+}
+
+/* Wait until hook counter which reads want: the server thread runs the hook after the request. */
+static int wait_hook(const rr_dl_t *dl, int which, int want, long ms)
+{
+	uint64_t start = 0;
+	uint64_t now = 0;
+
+	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
+
+	while (hook_count(dl, which) != want) {
+		CHECK(rr_clock_monotonic_us(&now) == RR_OK && now - start < rrt_ms((uint64_t) ms) * 1000u);
+		sleep_ms(5);
+	}
+
+	return 0;
 }
 
 static int load_veto(rr_ext_manager_t **m)
@@ -1795,8 +1827,7 @@ static int test_ext_hooks(void)
 	/* A client that leaves with an open transaction is an abort. */
 	CHECK(begin_on(&user, 20, "hk", &r) == 0 && r.type == RR_NET_FRAME_BEGIN_OK);
 	rrt_client_close(&user);
-	sleep_ms(500);
-	CHECK(hook_count(&dl, 15) == RR_EXT_ABORT_DISCONNECT);
+	CHECK(wait_hook(&dl, 15, RR_EXT_ABORT_DISCONNECT, 10000) == 0);
 
 	rrt_client_close(&admin);
 	stop_nodes(1);
@@ -5566,7 +5597,7 @@ static int wait_cursor_on(uint16_t port, const char *name, uint64_t want, long m
 			CHECK(ok.cursor < want);
 		}
 
-		CHECK(rr_clock_monotonic_us(&now) == RR_OK && (long) ((now - t0) / 1000u) < ms);
+		CHECK(rr_clock_monotonic_us(&now) == RR_OK && (now - t0) / 1000u < rrt_ms((uint64_t) ms));
 		sleep_ms(20);
 	}
 }
