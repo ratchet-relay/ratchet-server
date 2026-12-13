@@ -36,6 +36,19 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-13 · (this commit) · Server behavior: a revoke of consume ends open subscriptions
+
+- An open subscription now ends with one `ERROR` frame `DENIED` when an ACL change takes consume
+  on its topic from its principal. Before, it kept receiving new messages; only its `ACK` and
+  `SEEK` were refused. A standby of the same name and principal ends the same way, and a standby
+  of another principal that still has consume takes the stream over.
+- Each node ends the subscriptions it serves when it applies the change, so a follower stops a
+  little later than the cluster leader. A batch built before that may still arrive.
+- A topic drop still ends its subscriptions with `TOPIC_DELETED`, although it removes the rules of
+  the topic too.
+- Impact: required for an SDK that retries a stream after `DENIED`: treat `DENIED` on a stream as
+  final, as for a refused `SUBSCRIBE`. `librr_client` already does (`RRC_ERR_ENDED`).
+
 ### 2026-12-13 · (this commit) · Tools: one exit-code table for every tool
 
 - Every tool gives each exit code one meaning: 0 done or ok, 1 failed (refused, bad input, a

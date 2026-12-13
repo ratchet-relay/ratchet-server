@@ -49,6 +49,7 @@ typedef struct rr_sub {
 	char topic[RR_TOPIC_NAME_MAX];
 	char name[RR_TOPIC_NAME_MAX];
 	rr_delivery_t *delivery; /* shared with the client thread. One of its references is ours */
+	char *principal;         /* of the session, checked again when the ACL table changes */
 } rr_sub_t;
 
 /* A release that a follower has told the leader about, and tells it again until sends_left is 0. */
@@ -315,6 +316,8 @@ struct rr_server {
 	bool sub_mu_ready;
 	size_t sub_count;
 	uint32_t sub_next_id;
+	/* The ACL table version that the open subscriptions were last checked at. */
+	uint64_t sub_acl_version;
 	bool feed_wake; /* a window opened or a subscription started since the last wake */
 
 	/* Open client transactions, keyed by session. The Raft thread owns them (server_txn.c). */
@@ -668,6 +671,13 @@ void rr_srvread_on_frame(rr_server_group_t *g, int32_t from, uint8_t type, const
 
 /* Raft thread, each tick: start the subscriptions that the lease names, stop the others. */
 void rr_srvsub_reconcile(rr_server_group_t *g);
+
+/*
+ * Raft thread, once per tick: after the ACL table changed, end with DENIED every subscription whose
+ * principal lost consume on its topic. No frame is built for it after this; one built before may
+ * still be sent. Other nodes end theirs when they apply the change.
+ */
+void rr_srvsub_acl_check(struct rr_server *srv);
 
 /* Make the cursor tables and the buffer. Call before the network starts. */
 rr_status_t rr_srvcur_init(rr_server_group_t *g);
