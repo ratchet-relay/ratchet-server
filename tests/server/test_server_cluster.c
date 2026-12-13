@@ -4628,11 +4628,11 @@ static int test_stale_member_backlog(void)
 static int stream_large(int leader, uint32_t topic_id, long ms)
 {
 	static const uint8_t big[2u * RR_NET_MAX_FRAME_BYTES_DEFAULT];
-	uint64_t end = now_ms() + (uint64_t) ms;
+	uint64_t end = guard_ms() + (uint64_t) ms;
 	uint64_t index = 0;
 	uint64_t seq = 0;
 
-	while (now_ms() < end) {
+	while (guard_ms() < end) {
 		/* One entry at a time: no backlog builds up. */
 		if (index == 0 || rr_server_applied_index(srv[leader], RR_GROUP_DEFAULT_ID) >= index) {
 			rr_txn_msg_t m = {.topic_id = topic_id};
@@ -4645,8 +4645,7 @@ static int stream_large(int leader, uint32_t topic_id, long ms)
 			CHECK(rr_server_commit(srv[leader], RR_GROUP_DEFAULT_ID, &p, &index) == RR_OK);
 		}
 
-		CHECK(tick_all() == 0);
-		sleep_ms(1);
+		CHECK(step() == 0);
 	}
 
 	return 0;
@@ -4663,6 +4662,7 @@ static int test_fragments_hold_election(void)
 	uint32_t id = 0;
 	uint64_t index = 0;
 
+	hold_clock();
 	CHECK(start_all() == 0);
 	CHECK(wait_leader(&leader) == 0);
 	CHECK(create_topic("large", &index) == 0);
@@ -4685,11 +4685,10 @@ static int test_fragments_hold_election(void)
 	CHECK(stream_large(leader, id, 5000) == 0);
 	CHECK(rr_server_term(srv[other], RR_GROUP_CLUSTER_ID) == term);
 
-	uint64_t end = now_ms() + rrt_ms(15000);
+	uint64_t end = guard_ms() + rrt_ms(15000);
 
-	while (now_ms() < end && rr_server_term(srv[other], RR_GROUP_CLUSTER_ID) == term) {
-		CHECK(tick_all() == 0);
-		sleep_ms(1);
+	while (guard_ms() < end && rr_server_term(srv[other], RR_GROUP_CLUSTER_ID) == term) {
+		CHECK(step() == 0);
 	}
 
 	CHECK(rr_server_term(srv[other], RR_GROUP_CLUSTER_ID) > term);

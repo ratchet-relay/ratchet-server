@@ -2754,6 +2754,21 @@ static int segments_cut(void)
 	return 1;
 }
 
+/* Print the segment files of each partition, for a cut that did not come. */
+static void print_segments(void)
+{
+	for (uint32_t p = 0; p < 2; p++) {
+		uint64_t *bases = NULL;
+		size_t n = 0;
+
+		if (rr_segment_list(SNAP_DIR, p, &bases, &n) == RR_OK) {
+			fprintf(stderr, "partition %u: %zu files, first base %llu\n", (unsigned) p, n,
+			        n > 0 ? (unsigned long long) bases[0] : 0ull);
+			rr_free(bases);
+		}
+	}
+}
+
 /* Retention does not delete a listed file while the manifest is held, and deletes it after. */
 static int test_snapshot_pin(void)
 {
@@ -2781,8 +2796,23 @@ static int test_snapshot_pin(void)
 	CHECK(read_stream(srv, s, 1000) == 0 && stream_verify(s) == 0);
 	CHECK(!segments_cut());
 	rr_snapshot_release(srv, RR_GROUP_DEFAULT_ID);
-	CHECK(tick_for(srv, 3000) == 0);
-	CHECK(segments_cut());
+
+	/* The cut waits for the next retention check, then for its entry to apply. */
+	uint64_t start = 0;
+	uint64_t now = 0;
+
+	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
+
+	while (!segments_cut()) {
+		CHECK(rr_server_tick(srv) == RR_OK);
+		CHECK(rr_clock_monotonic_us(&now) == RR_OK);
+
+		if (now - start >= rrt_ms(10000) * 1000u) {
+			print_segments();
+			CHECK(segments_cut());
+		}
+	}
+
 	rr_server_destroy(srv);
 	return 0;
 }

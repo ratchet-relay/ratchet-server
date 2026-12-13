@@ -165,6 +165,7 @@ jobs:
             container: {image: "debian:trixie-slim", options: --init}
             cc: gcc
             build_type: Release
+            jobs: 8
           - name: linux-gcc-asan
             os: ubuntu-latest
             container: {image: "debian:trixie-slim", options: --init}
@@ -172,6 +173,7 @@ jobs:
             build_type: Debug
             cmake_args: -DRR_SANITIZE=ON
             time_scale: 3
+            jobs: 6
           - name: linux-gcc-tsan
             os: ubuntu-latest
             # Writing vm.mmap_rnd_bits needs a privileged container.
@@ -181,11 +183,13 @@ jobs:
             cflags: -fsanitize=thread -g
             ldflags: -fsanitize=thread
             time_scale: 3
+            jobs: 4
           - name: linux-clang
             os: ubuntu-latest
             container: {image: "debian:trixie-slim", options: --init}
             cc: clang
             build_type: Release
+            jobs: 8
           # The production configuration: the default build has no test-only switches.
           - name: linux-gcc-no-test-hooks
             os: ubuntu-latest
@@ -193,6 +197,7 @@ jobs:
             cc: gcc
             build_type: Release
             cmake_args: -DRR_TEST_HOOKS=OFF
+            jobs: 8
     steps:
       # The runner kernel uses 32 random mmap bits; GCC 14's TSan aborts with "unexpected memory
       # mapping" above 28. The setting is the host's, so it lasts only for this runner.
@@ -243,13 +248,15 @@ jobs:
 
       # Pull requests skip the tests labeled "slow"; the merge queue and manual runs run them too.
       # RR_TEST_TIME_SCALE lengthens how long tests wait, for the slower sanitizer builds.
+      # Most tests wait on timers more than they compute, so JOBS may exceed the runner's CPUs.
       - name: Run CTest
         if: needs.changes.outputs.code != 'false'
         env:
           LABELS: ${{ github.event_name == 'pull_request' && '-LE slow|quarantine' || '-LE quarantine' }}
           SCALE: ${{ matrix.time_scale || 1 }}
+          JOBS: ${{ matrix.jobs }}
         run: |
-          CTEST="env RR_TEST_TIME_SCALE=$SCALE ctest --test-dir build --output-on-failure --timeout 300"
+          CTEST="env RR_TEST_TIME_SCALE=$SCALE ctest --test-dir build --output-on-failure --timeout 300 -j $JOBS"
           if [ "$(id -u)" = 0 ]; then
             runuser -u rrtest -- $CTEST $LABELS
           else
