@@ -39,15 +39,29 @@ uint64_t rr_server_file_bytes(const char *path)
 	return size;
 }
 
+/* Unlink one file of a partition. A file that is already gone is not an error. */
+static rr_status_t unlink_part(const char *path, bool *removed)
+{
+	rr_status_t st = rr_file_unlink(path);
+
+	*removed = *removed || st == RR_OK;
+	return st == RR_ERR_NOT_FOUND ? RR_OK : st;
+}
+
 static rr_status_t detach_files(rr_server_group_t *g, const rr_topic_def_t *def, uint32_t part,
                                 uint64_t floor_offset, rr_ext_detach_event_t *ev)
 {
 	char dir[TOPIC_PATH_MAX];
+	char pdir[TOPIC_PATH_MAX];
 	char path[TOPIC_PATH_MAX];
 	uint64_t *bases = NULL;
 	size_t count = 0;
 	bool removed = false;
 	rr_status_t st = rr_server_topic_dir(g, def->name, dir, sizeof(dir));
+
+	if (st == RR_OK) {
+		st = rr_segment_part_dir(dir, part, pdir, sizeof(pdir));
+	}
 
 	if (st == RR_OK) {
 		st = rr_segment_list(dir, part, &bases, &count);
@@ -59,20 +73,29 @@ static rr_status_t detach_files(rr_server_group_t *g, const rr_topic_def_t *def,
 			continue;
 		}
 
-		st = rr_segment_file_path(dir, part, bases[i], path, sizeof(path));
+		/* Indexes first: after a crash, a file left without its index gets it made again. */
+		st = rr_seqindex_path(dir, part, bases[i], path, sizeof(path));
+
+		if (st == RR_OK) {
+			st = unlink_part(path, &removed);
+		}
+
+		if (st == RR_OK) {
+			st = rr_idindex_path(dir, part, bases[i], path, sizeof(path));
+		}
+
+		if (st == RR_OK) {
+			st = unlink_part(path, &removed);
+		}
+
+		if (st == RR_OK) {
+			st = rr_segment_file_path(dir, part, bases[i], path, sizeof(path));
+		}
 
 		uint64_t bytes = st == RR_OK && ev->start_us != 0 ? rr_server_file_bytes(path) : 0;
 
 		if (st == RR_OK) {
 			st = rr_file_unlink(path);
-		}
-
-		if (st == RR_OK && rr_idindex_path(dir, part, bases[i], path, sizeof(path)) == RR_OK) {
-			(void) rr_file_unlink(path);
-		}
-
-		if (st == RR_OK && rr_seqindex_path(dir, part, bases[i], path, sizeof(path)) == RR_OK) {
-			(void) rr_file_unlink(path);
 		}
 
 		if (st == RR_OK) {
@@ -87,7 +110,7 @@ static rr_status_t detach_files(rr_server_group_t *g, const rr_topic_def_t *def,
 	rr_free(bases);
 
 	if (removed) {
-		rr_status_t dst = rr_dir_sync(dir);
+		rr_status_t dst = rr_dir_sync(pdir);
 
 		st = st == RR_OK ? dst : st;
 	}
