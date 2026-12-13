@@ -114,3 +114,20 @@ What to do: keep `max_connections` to what the machine runs well as threads.
 
 Fix planned: yes. Client connections move onto `network_threads` event loops, as the node
 connections did.
+
+
+## The resolve-txn dry run does not show the state of the transaction
+
+What happens: `rr_cluster resolve-txn --id=GROUP:INDEX --abort` without `--force` prints the id
+and what the rollback does, then exits 3. It does not say whether the transaction is prepared,
+committed or unknown: no client call reads the state of one prepared transaction.
+
+Who is affected: an operator who decides whether to roll back a prepared transaction.
+
+What to do: read the WARN line of the server log, "prepared transactions pin the log, the oldest
+is GROUP:INDEX and is N s old": it names the oldest prepared transaction and its age. Then check
+the database of the client before you give `--force`. With `--force`, a committed or unknown id
+changes nothing: the tool says so and exits 3.
+
+Fix planned: yes. A client call that reads the state of a prepared transaction, from the client
+library work; the dry run then prints the state.
