@@ -132,6 +132,16 @@ static void put_counts(out_buf_t *o, const bench_report_t *r)
 	    ",\n \"connect\": {\"connections\": %" PRIu64 ", \"attempts\": %" PRIu64
 	    ", \"errors\": %" PRIu64 ", \"held\": %" PRIu64 "}",
 	    c->connections, c->attempts, c->errors, c->held);
+
+	const bench_pub_report_t *u = &r->pub;
+
+	put(o,
+	    ",\n \"publish\": {\"connections\": %" PRIu64 ", \"requests\": %" PRIu64
+	    ", \"errors\": %" PRIu64 ", \"conflicts\": %" PRIu64 ", \"redirects\": %" PRIu64
+	    ", \"window_full\": %" PRIu64 ",\n  \"drain_us\": %" PRIu64 ", \"batch\": %" PRIu64
+	    ", \"txn\": %" PRIu64 ", \"ack_none\": %" PRIu64 ", \"message_size\": %" PRIu64 "}",
+	    u->connections, u->requests, u->errors, u->conflicts, u->redirects, u->window_full,
+	    u->drain_us, u->batch, u->txn, u->ack_none, u->message_size);
 	put_latency(o, &r->latency);
 }
 

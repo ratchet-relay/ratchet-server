@@ -55,6 +55,21 @@ rr_status_t bench_merge_check(const bench_record_t *first, const bench_record_t 
 		return RR_ERR_INVALID;
 	}
 
+	const bench_pub_report_t *pa = &first->report.pub;
+	const bench_pub_report_t *pb = &next->report.pub;
+
+	/* Latencies of requests of another shape do not add up to one. */
+	if (pa->batch != pb->batch || pa->txn != pb->txn || pa->ack_none != pb->ack_none ||
+	    pa->message_size != pb->message_size) {
+		fprintf(err,
+		        "rr_bench: cannot merge publish runs of another batch, txn, ack_none or "
+		        "message_size (%" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 ", %" PRIu64
+		        " %" PRIu64 " %" PRIu64 " %" PRIu64 ")\n",
+		        pa->batch, pa->txn, pa->ack_none, pa->message_size, pb->batch, pb->txn,
+		        pb->ack_none, pb->message_size);
+		return RR_ERR_INVALID;
+	}
+
 	if (next->report.latency.overflow > 0) {
 		fprintf(err,
 		        "rr_bench: cannot merge a run with a latency overflow (%" PRIu64
@@ -95,7 +110,12 @@ rr_status_t bench_merge_add(bench_record_t *acc, const bench_record_t *next)
 	    add_to(&sum.io.sync_calls, b->io.sync_calls) &&
 	    add_to(&sum.conn.connections, b->conn.connections) &&
 	    add_to(&sum.conn.attempts, b->conn.attempts) && add_to(&sum.conn.errors, b->conn.errors) &&
-	    add_to(&sum.conn.held, b->conn.held) && bench_hist_add(&sum.latency, &b->latency) == RR_OK;
+	    add_to(&sum.conn.held, b->conn.held) && add_to(&sum.pub.connections, b->pub.connections) &&
+	    add_to(&sum.pub.requests, b->pub.requests) && add_to(&sum.pub.errors, b->pub.errors) &&
+	    add_to(&sum.pub.conflicts, b->pub.conflicts) &&
+	    add_to(&sum.pub.redirects, b->pub.redirects) &&
+	    add_to(&sum.pub.window_full, b->pub.window_full) &&
+	    bench_hist_add(&sum.latency, &b->latency) == RR_OK;
 
 	if (!fits) {
 		return RR_ERR_LIMIT;
@@ -103,6 +123,7 @@ rr_status_t bench_merge_add(bench_record_t *acc, const bench_record_t *next)
 
 	/* The runs went on at the same time. */
 	sum.elapsed_us = b->elapsed_us > sum.elapsed_us ? b->elapsed_us : sum.elapsed_us;
+	sum.pub.drain_us = b->pub.drain_us > sum.pub.drain_us ? b->pub.drain_us : sum.pub.drain_us;
 	acc->report = sum;
 	acc->merged = merged;
 	return RR_OK;

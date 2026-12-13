@@ -57,6 +57,15 @@ target_link_libraries(test_connect PRIVATE rr_bench_fixture rr_cli_common rr_tes
 add_test(NAME connect COMMAND test_connect)
 set_tests_properties(connect PROPERTIES TIMEOUT 300)
 
+add_executable(test_publish test_publish.c ${PROJECT_SOURCE_DIR}/tests/net/testpki.c
+	${PROJECT_SOURCE_DIR}/src/bench/rr_bench_cli.c)
+target_include_directories(test_publish PRIVATE ${PROJECT_SOURCE_DIR}/src/cli
+	${PROJECT_SOURCE_DIR}/tests/net)
+target_link_libraries(test_publish PRIVATE rr_bench_fixture rr_cli_common rr_testcommon
+	OpenSSL::Crypto)
+add_test(NAME publish COMMAND test_publish)
+set_tests_properties(publish PROPERTIES TIMEOUT 300)
+
 # The script and the tool together. Fixed ports, so it runs alone.
 add_test(NAME bench_replicate_script COMMAND bash
 	${CMAKE_CURRENT_SOURCE_DIR}/bench_replicate_script.sh ${PROJECT_SOURCE_DIR}/tools/bench_certs.sh

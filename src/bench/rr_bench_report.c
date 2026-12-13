@@ -72,7 +72,7 @@ static void latency_lines(FILE *out, const bench_hist_t *h, const char *what)
 	}
 }
 
-/* Every count is of the process: the connections are in librr_client, which counts its own. */
+/* Every count is of the process, librr_client's allocations included. */
 static void connect_print(FILE *out, const char *name, const bench_report_t *r)
 {
 	const bench_conn_report_t *p = &r->conn;
@@ -89,6 +89,8 @@ static void connect_print(FILE *out, const char *name, const bench_report_t *r)
 	time_line(out, "elapsed", r->elapsed_us, n, "conn");
 	time_line(out, "cpu user", r->user_us, n, "conn");
 	time_line(out, "cpu sys", r->sys_us, n, "conn");
+	count_line(out, "allocs", r->allocs, n, "conn");
+	count_line(out, "alloc bytes", r->alloc_bytes, n, "conn");
 
 	if (r->elapsed_us > 0) {
 		fprintf(out, "  %-12s %14.1f connects / s (timing)\n", "rate",
@@ -107,8 +109,18 @@ void bench_report_print(FILE *out, const char *name, const bench_report_t *r)
 		return;
 	}
 
-	fprintf(out, "%s: %" PRIu64 " messages in %" PRIu64 " transactions\n", name, n,
-	        r->transactions);
+	const bench_pub_report_t *pub = &r->pub;
+
+	if (pub->connections > 0) {
+		fprintf(out,
+		        "%s: %" PRIu64 " messages in %" PRIu64 " requests over %" PRIu64
+		        " connections, %" PRIu64 " failed\n",
+		        name, n, pub->requests, pub->connections, pub->errors);
+	} else {
+		fprintf(out, "%s: %" PRIu64 " messages in %" PRIu64 " transactions\n", name, n,
+		        r->transactions);
+	}
+
 	time_line(out, "elapsed", r->elapsed_us, n, "msg");
 	time_line(out, "cpu user", r->user_us, n, "msg");
 	time_line(out, "cpu sys", r->sys_us, n, "msg");
@@ -119,7 +131,23 @@ void bench_report_print(FILE *out, const char *name, const bench_report_t *r)
 	count_line(out, "writes", r->io.write_calls, n, "msg");
 	count_line(out, "write bytes", r->io.write_bytes, n, "msg");
 	count_line(out, "syncs", r->io.sync_calls, n, "msg");
-	latency_lines(out, &r->latency, "transactions");
+	latency_lines(out, &r->latency, pub->connections > 0 ? "requests" : "transactions");
+
+	if (pub->connections > 0) {
+		fprintf(out, "  %-12s %14" PRIu64 " messages whose id the topic already held\n",
+		        "conflicts", pub->conflicts);
+		fprintf(out, "  %-12s %14" PRIu64 " leader moves seen during the run\n", "redirects",
+		        pub->redirects);
+		fprintf(out, "  %-12s %14" PRIu64 " sends that waited for a reply (--inflight)\n",
+		        "window full", pub->window_full);
+
+		if (pub->ack_none) {
+			fprintf(out, "  %-12s %14" PRIu64 " us, the longest closing publish (timing)\n",
+			        "drain", pub->drain_us);
+		}
+
+		return;
+	}
 
 	const bench_repl_report_t *p = &r->repl;
 
