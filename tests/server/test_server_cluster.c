@@ -6495,6 +6495,186 @@ static int test_group_members(void)
 	return 0;
 }
 
+/*
+ * A founder is down while node 4 joins and takes the lead of group 2. Back, its copy does not know
+ * node 4, yet must take its appends and catch up.
+ */
+static int test_stale_copy(void)
+{
+	static rr_server_test_group_t t;
+	rr_server_topic_spec_t spec = {
+	    .name = "bills", .partition_count = 1, .group = "billing", .create_group = true};
+	uint64_t index = 0;
+	uint32_t bills = 0;
+	int leader = -1;
+	int g2 = -1;
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+	CHECK(new_topic(&spec, &bills, &index) == 0);
+	CHECK(wait_group(1, NODES, &g2) == 0);
+	CHECK(commit_group(g2, bills, 1) == 0);
+
+	int down = bystander(cluster_leader(), g2);
+
+	rr_server_destroy(srv[down]);
+	srv[down] = NULL;
+	CHECK(wait_leader(&leader) == 0 && make_joiner() == 0 && join_and_promote(leader) == 0);
+	CHECK(wait_group(1, NODES + 1, &g2) == 0);
+	CHECK(transfer_group(2, "billing", 3) == 0);
+	CHECK(commit_group(3, bills, 2) == 0);
+	CHECK(rr_server_create(&cfgs[down], &srv[down]) == RR_OK);
+
+	/* Every copy, the stale one included, applies a message that node 4 commits. */
+	CHECK(commit_group(3, bills, 3) == 0);
+	CHECK(rr_server_test_group(srv[down], 2, &t) == RR_OK && t.member_count == NODES + 1);
+	return own_vote(down) == 1 ? 0 : 1;
+}
+
+/*
+ * The same for a copy without a vote: node 4 is a read-only member and is down while a founder
+ * is dropped, loses its disk, is added again and takes the lead of group 2.
+ */
+static int test_stale_copy_learner(void)
+{
+	static rr_server_test_group_t t;
+	rr_server_topic_spec_t spec = {
+	    .name = "bills", .partition_count = 1, .group = "billing", .create_group = true};
+	uint64_t index = 0;
+	uint32_t bills = 0;
+	char dir[64];
+	int leader = -1;
+	int g2 = -1;
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+	CHECK(new_topic(&spec, &bills, &index) == 0);
+	CHECK(wait_group(1, NODES, &g2) == 0);
+	CHECK(make_joiner() == 0 && join_forming(3) == 0);
+
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0 &&
+	      rr_server_member_add(srv[cl], node_id_of(3), "127.0.0.1", ports[3], true) == RR_OK);
+	CHECK(wait_group(1, NODES + 1, &g2) == 0);
+	CHECK(commit_group(g2, bills, 1) == 0 && own_vote(3) == 0);
+
+	/* The founder leaves while node 4 is up, so its copy of group 2 no longer lists it. */
+	int gone = bystander(cluster_leader(), g2);
+
+	rr_server_destroy(srv[gone]);
+	srv[gone] = NULL;
+	cl = cluster_leader();
+	CHECK(cl >= 0 && rr_server_member_remove(srv[cl], node_id_of(gone)) == RR_OK);
+	CHECK(wait_group(1, NODES, &g2) == 0);
+
+	for (int i = 0; i < SLOTS; i++) {
+		uint64_t end = now_ms() + rrt_ms(30000);
+
+		while (srv[i] != NULL && (rr_server_test_group(srv[i], RR_GROUP_CLUSTER_ID, &t) != RR_OK ||
+		                          t.member_count != NODES)) {
+			CHECK(now_ms() < end && tick_all() == 0);
+		}
+	}
+
+	stop_joiner();
+	snprintf(dir, sizeof(dir), ROOT "/n%d", gone + 1);
+	rm_tree(dir);
+	CHECK(rr_dir_create(dir) == RR_OK);
+	make_config(gone);
+	CHECK(rr_server_create(&cfgs[gone], &srv[gone]) == RR_OK);
+	CHECK(join_forming(gone) == 0);
+	cl = cluster_leader();
+	CHECK(cl >= 0 && rr_server_member_add(srv[cl], node_id_of(gone), "127.0.0.1", ports[gone],
+	                                      false) == RR_OK);
+	CHECK(wait_group(1, NODES + 1, &g2) == 0);
+	CHECK(transfer_group(2, "billing", gone) == 0);
+	CHECK(commit_group(gone, bills, 2) == 0);
+	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
+	CHECK(commit_group(gone, bills, 3) == 0);
+	CHECK(rr_server_test_group(srv[3], 2, &t) == RR_OK && t.member_count == NODES + 1);
+	return own_vote(3) == 0 ? 0 : 1;
+}
+
+/* Send m from the stand-in to node to, in group, for 1.5 s. */
+static int send_for(rr_net_peers_t *rogue, int to, uint32_t group, const rr_consensus_msg_t *m)
+{
+	uint64_t end = now_ms() + 1500;
+
+	while (now_ms() < end) {
+		CHECK(rr_net_peers_send(rogue, group, node_id_of(to), m) == RR_OK);
+		CHECK(tick_all() == 0);
+		sleep_ms(20);
+	}
+
+	return 0;
+}
+
+/*
+ * A copy takes in a sender it does not know only for an append or a snapshot from a cluster
+ * member. Node 4 is in the cluster, not in group 2: a stand-in sends its frames at a high term.
+ */
+static int test_stale_copy_guard(void)
+{
+	static rr_server_test_group_t t;
+	rr_server_topic_spec_t spec = {
+	    .name = "bills", .partition_count = 1, .group = "billing", .create_group = true};
+	rr_net_peers_t *rogue = NULL;
+	rr_consensus_msg_t m;
+	uint64_t index = 0;
+	uint64_t at = 0;
+	uint32_t bills = 0;
+	int leader = -1;
+	int g2 = -1;
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+	CHECK(new_topic(&spec, &bills, &index) == 0);
+	CHECK(wait_group(1, NODES, &g2) == 0);
+	CHECK(rr_server_test_group(srv[0], 2, &t) == RR_OK);
+	CHECK(set_group2(t.row_changed, "123", "VVV", &at) == 0);
+	CHECK(wait_leader(&leader) == 0 && make_joiner() == 0 && join_and_promote(leader) == 0);
+	CHECK(wait_group2_members(NODES, JOINER_OUT) == 0);
+	stop_joiner();
+	CHECK(stand_in(3, &rogue) == 0);
+
+	uint64_t high = rr_server_term(srv[0], 2) + 1000000;
+
+	/* An append of an older term is refused, so the vote request that follows is refused too. */
+	memset(&m, 0, sizeof(m));
+	m.type = RR_CONSENSUS_APPEND_REQ;
+	m.leader_id = node_id_of(3);
+	CHECK(send_for(rogue, 0, 2, &m) == 0);
+	memset(&m, 0, sizeof(m));
+	m.type = RR_CONSENSUS_VOTE_REQ;
+	m.term = high;
+	m.candidate_id = node_id_of(3);
+	CHECK(send_for(rogue, 0, 2, &m) == 0);
+	CHECK(rr_server_term(srv[0], 2) < high);
+
+	/* An append is taken: the copy moves to its term. */
+	memset(&m, 0, sizeof(m));
+	m.type = RR_CONSENSUS_APPEND_REQ;
+	m.term = high;
+	m.leader_id = node_id_of(3);
+	CHECK(send_for(rogue, 1, 2, &m) == 0);
+	CHECK(rr_server_term(srv[1], 2) >= high);
+
+	/* Out of the cluster, the same append is refused. */
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0 && rr_server_member_remove(srv[cl], node_id_of(3)) == RR_OK);
+
+	for (uint64_t end = now_ms() + rrt_ms(30000);
+	     rr_server_test_group(srv[2], RR_GROUP_CLUSTER_ID, &t) != RR_OK || t.member_count != NODES;
+	     sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	m.term = high * 2;
+	CHECK(send_for(rogue, 2, 2, &m) == 0);
+	CHECK(rr_server_term(srv[2], 2) < high * 2);
+	rr_net_peers_stop(rogue);
+	return 0;
+}
+
 /* One client request, sent from its own thread while the test thread ticks the nodes. */
 typedef struct ask {
 	char cert[64];
@@ -8921,6 +9101,9 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(group_delete),
     RRT_HOOK_CASE(checkpoint_spread),
     RRT_HOOK_CASE(group_members),
+    RRT_HOOK_CASE(stale_copy),
+    RRT_HOOK_CASE(stale_copy_learner),
+    RRT_HOOK_CASE(stale_copy_guard),
     RRT_HOOK_CASE(group_elsewhere),
     RRT_HOOK_CASE(founding_window),
     RRT_HOOK_CASE(group_elsewhere_read),

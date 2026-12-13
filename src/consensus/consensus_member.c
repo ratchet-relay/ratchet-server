@@ -192,6 +192,43 @@ rr_status_t rr_consensus_member_log_vote(rr_consensus_t *c, uint64_t from, uint6
 	return RR_OK;
 }
 
+bool rr_consensus_member_known(const rr_consensus_t *c, int32_t id)
+{
+	return raft_get_node(c->raft, (raft_node_id_t) id) != NULL;
+}
+
+rr_status_t rr_consensus_member_admit(rr_consensus_t *c, int32_t id)
+{
+	if (c->failed) {
+		return RR_ERR_IO;
+	}
+
+	if (id < 0 || raft_get_num_nodes(c->raft) >= (int) RR_CONSENSUS_MEMBERS_MAX) {
+		return RR_ERR_INVALID;
+	}
+
+	if (rr_consensus_member_known(c, id)) {
+		return RR_ERR_EXISTS;
+	}
+
+	rr_status_t st = rr_cons_peer_add(c, id);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	raft_node_t *n = raft_add_non_voting_node(c->raft, NULL, (raft_node_id_t) id, 0);
+
+	if (n == NULL) {
+		rr_cons_peer_remove(c, id);
+		return RR_ERR_NOMEM;
+	}
+
+	raft_node_set_addition_committed(n, 1);
+
+	return RR_OK;
+}
+
 int rr_consensus_member_caught_up(const rr_consensus_t *c, int32_t id)
 {
 	raft_node_t *n = raft_get_node(c->raft, (raft_node_id_t) id);

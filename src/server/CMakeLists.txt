@@ -3,6 +3,7 @@
 add_library(rr_server STATIC
 	server.c
 	server_acl.c
+	server_admit.c
 	server_cursor.c
 	server_deliver.c
 	server_alter.c

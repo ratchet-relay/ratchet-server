@@ -2365,6 +2365,52 @@ static int test_timeout_now_from_follower_dropped(void)
 	return mem_clean();
 }
 
+/*
+ * A follower is down while node 4 joins and takes the lead. Back, it refuses node 4 until node 4
+ * is admitted; then the CONFIG entries make node 4 a voter in its table and it catches up.
+ */
+static int test_admit_unknown_leader(void)
+{
+	sim_t *s = &g_sim;
+	node_t *l = NULL;
+	size_t members = 0;
+
+	CHECK(start_three(s, &l) == 0);
+	CHECK(propose_tag(l, 1) == 0 && sim_run(s, 1000) == 0);
+
+	node_t *lag = &s->nodes[l->id % NODES];
+
+	lag->down = 1;
+	CHECK(node_start_joiner(s, 4) == 0);
+	CHECK(rr_consensus_member_add(l->c, 4, "n4.example", 7443, false, 0) == RR_OK);
+	CHECK(sim_run(s, 4000) == 0);
+	CHECK(rr_consensus_member_promote(l->c, 4, 0) == RR_OK);
+	CHECK(sim_run(s, 2000) == 0);
+	CHECK(rr_consensus_transfer_leader(l->c, 4) == RR_OK && sim_run(s, 500) == 0);
+
+	node_t *j = node_by_id(s, 4);
+
+	CHECK(leader_of(s) == j && propose_tag(j, 2) == 0);
+	lag->down = 0;
+	CHECK(sim_run(s, 3000) == 0);
+	CHECK(!tag_applied(lag, 2) && !rr_consensus_member_known(lag->c, 4));
+
+	CHECK(rr_consensus_member_admit(lag->c, -1) == RR_ERR_INVALID);
+	CHECK(rr_consensus_member_admit(lag->c, l->id) == RR_ERR_EXISTS);
+	CHECK(rr_consensus_member_admit(lag->c, 4) == RR_OK);
+	CHECK(rr_consensus_member_known(lag->c, 4));
+	CHECK(rr_consensus_member_admit(lag->c, 4) == RR_ERR_EXISTS);
+
+	CHECK(sim_run(s, 3000) == 0);
+	CHECK(tag_applied(lag, 2) && voting_in_table(lag, 4, &members) == 1 && members == 4);
+	CHECK(propose_tag(j, 3) == 0 && sim_run(s, 1000) == 0);
+	CHECK(tag_applied(lag, 3) && same_applied(s, j, lag) == 0 && leader_of(s) == j);
+
+	sim_free(s);
+
+	return mem_clean();
+}
+
 int main(void)
 {
 	rr_consensus_init();
@@ -2380,7 +2426,8 @@ int main(void)
 	         test_not_electable() | test_learner_never_leads() | test_apply_disabled() |
 	         test_deleted_entry_is_not_sent() | test_transfer_to_voter() |
 	         test_transfer_refuses_learner() | test_transfer_times_out() |
-	         test_timeout_now_from_follower_dropped() | test_read_confirm();
+	         test_timeout_now_from_follower_dropped() | test_read_confirm() |
+	         test_admit_unknown_leader();
 
 	if (rc == 0) {
 		puts("cluster ok");

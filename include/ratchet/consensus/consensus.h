@@ -324,6 +324,17 @@ size_t rr_consensus_members(const rr_consensus_t *c, rr_consensus_member_t *out,
 rr_status_t rr_consensus_member_log_vote(rr_consensus_t *c, uint64_t from, uint64_t *next,
                                          int *vote);
 
+/* True when id is in the node table, which takes CONFIG entries when they are appended. */
+bool rr_consensus_member_known(const rr_consensus_t *c, int32_t id);
+
+/*
+ * Add id to the node table without a vote, so that its messages are taken: the leader of a copy
+ * that missed the CONFIG entries adding it. The quorum does not change, and those entries correct
+ * the table when they arrive. The caller decides which senders qualify. RR_ERR_EXISTS for a known
+ * id, RR_ERR_INVALID for a negative id or a full table, RR_ERR_IO after a failure.
+ */
+rr_status_t rr_consensus_member_admit(rr_consensus_t *c, int32_t id);
+
 /* True when the node with this id has the log it needs for a promotion. Leader only. */
 int rr_consensus_member_caught_up(const rr_consensus_t *c, int32_t id);
 
