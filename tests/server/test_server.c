@@ -2287,6 +2287,21 @@ static int test_ext_precheck(void)
 	CHECK(rr_server_ext_precheck(three, 3, ab, 2, true, fake_state, NULL, &gap) == RR_OK);
 	CHECK(gap.node == 2 && gap.state == 0);
 
+	/* A node that lacks a name is reported before an earlier one that is not known. */
+	const int32_t late[] = {3, 1, 2};
+
+	memset(&gap, 0, sizeof(gap));
+	CHECK(rr_server_ext_precheck(late, 3, ab, 2, false, fake_state, NULL, &gap) ==
+	      RR_ERR_EXT_MISSING);
+	CHECK(gap.node == 2 && strcmp(gap.name, "b") == 0 && gap.state == 0);
+	memset(&gap, 0, sizeof(gap));
+	CHECK(rr_server_ext_precheck(late, 3, ab, 2, true, fake_state, NULL, &gap) == RR_OK);
+	CHECK(gap.node == 2 && gap.state == 0);
+	memset(&gap, 0, sizeof(gap));
+	CHECK(rr_server_ext_precheck(late, 2, ab, 2, false, fake_state, NULL, &gap) ==
+	      RR_ERR_EXT_MISSING);
+	CHECK(gap.node == 3 && strcmp(gap.name, "a") == 0 && gap.state == -1);
+
 	CHECK(rr_server_ext_precheck(three, 3, NULL, 0, false, fake_state, NULL, NULL) == RR_OK);
 	CHECK(rr_server_ext_precheck(NULL, 0, ab, 2, false, fake_state, NULL, NULL) == RR_OK);
 	CHECK(rr_server_ext_precheck(three, 3, ab, 2, false, NULL, NULL, NULL) == RR_ERR_INVALID);

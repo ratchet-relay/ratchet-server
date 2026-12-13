@@ -481,7 +481,7 @@ rr_status_t rr_server_topic_create(rr_server_t *srv, const rr_server_topic_spec_
 	rr_topic_def_t *def = &c.def;
 	rr_status_t st = resolve(srv, spec, def);
 
-	if (st == RR_ERR_EXT_MISSING) {
+	if (st == RR_ERR_EXT_MISSING || st == RR_ERR_TIMEOUT) {
 		return st;
 	}
 

@@ -275,8 +275,10 @@ typedef struct rr_server_topic_spec {
  * leader. RR_ERR_INVALID for a bad name or setting, or encryption on a server with no key.
  * RR_ERR_EXISTS when the name is in use. RR_ERR_NOT_FOUND for an unknown group, RR_ERR_LIMIT when
  * the cluster has max_groups data groups. RR_ERR_EXT_MISSING when an extension of the spec is not
- * loaded on this node: nothing is created. RR_ERR_TIMEOUT while an earlier create of this node is
- * not applied: try again. RR_ERR_NOMEM when the flusher queue is full.
+ * loaded on this node, or on a member that lacks it or is not known (unless spec->force): nothing
+ * is created. RR_ERR_TIMEOUT while an earlier create of this node is not applied, or when a member
+ * is not known yet in the first 3 seconds after this node became leader: try again. RR_ERR_NOMEM
+ * when the flusher queue is full.
  *
  * On RR_OK, *topic_id is the id and *index the cluster log index of the entry. The topic exists on
  * a node once rr_server_topic_settled says so. If a create from another leader took the id or name
@@ -452,7 +454,7 @@ int rr_server_ext_node_state(rr_server_t *srv, int32_t node, const char *name);
 /* Answers like rr_server_ext_node_state: 1 loaded, 0 not loaded, -1 not known. */
 typedef int (*rr_server_ext_state_fn)(void *ctx, int32_t node, const char *name);
 
-/* The first node and name that are not loaded. state is 0 or -1. */
+/* A node and name not loaded: one that lacks a name comes before one not known. state 0 or -1. */
 typedef struct rr_server_ext_gap {
 	int32_t node;
 	const char *name;
@@ -461,7 +463,8 @@ typedef struct rr_server_ext_gap {
 
 /*
  * Decide an enable: every name must be loaded on every node. Returns RR_ERR_EXT_MISSING when one is
- * not, unless force is set. gap is filled with the first miss, forced or not, and may be NULL.
+ * not, unless force is set. gap is filled with the miss, forced or not, and may be NULL: the first
+ * node that lacks a name, else the first that is not known.
  */
 rr_status_t rr_server_ext_precheck(const int32_t *nodes, size_t node_count,
                                    const char *const *names, size_t name_count, bool force,
@@ -474,8 +477,9 @@ rr_status_t rr_server_ext_precheck(const int32_t *nodes, size_t node_count,
  * extension that is not enabled, RR_ERR_CONFLICT when the topic has another extension version,
  * RR_ERR_LIMIT when the set would pass RR_SERVER_TOPIC_EXTS_MAX, RR_ERR_EXT_MISSING when an enable
  * names an extension that is not loaded on this node, or on a member that lacks it or is not known
- * (unless spec->force), RR_ERR_TIMEOUT while a drop or an extension
- * change of this topic is proposed and not applied. The caller checks the right to alter first.
+ * (unless spec->force), RR_ERR_TIMEOUT while a drop or an extension change of this topic is
+ * proposed and not applied, or when a member is not known yet in the first 3 seconds after this
+ * node became leader (unless spec->force). The caller checks the right to alter first.
  */
 rr_status_t rr_server_topic_ext_impact(rr_server_t *srv, const rr_server_ext_spec_t *spec,
                                        rr_server_ext_impact_t *out);

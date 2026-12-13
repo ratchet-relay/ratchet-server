@@ -110,17 +110,22 @@ void rr_srvextl_tick(struct rr_server *srv)
 	bool leads = rr_consensus_is_leader(cluster);
 	uint64_t now = 0;
 
-	if (srv->net == NULL) {
-		return;
-	}
-
 	if (!leads) {
+		srv->extl_led_us = 0;
 		rr_mutex_lock(&srv->extl_mu);
 		srv->extl_count = 0;
 		rr_mutex_unlock(&srv->extl_mu);
 	}
 
 	if (rr_srvclock_us(&now) != RR_OK) {
+		return;
+	}
+
+	if (leads && srv->extl_led_us == 0) {
+		srv->extl_led_us = now;
+	}
+
+	if (srv->net == NULL) {
 		return;
 	}
 
@@ -191,6 +196,36 @@ rr_extl_state_t rr_srvextl_state(struct rr_server *srv, int32_t node, const char
 	return state;
 }
 
+/* Fill gap with the first node that lacks a name, else with the first that is not known. */
+static bool find_gap(const int32_t *nodes, size_t node_count, const char *const *names,
+                     size_t name_count, rr_server_ext_state_fn state, void *ctx,
+                     rr_server_ext_gap_t *gap)
+{
+	bool miss = false;
+
+	for (size_t n = 0; n < node_count; n++) {
+		for (size_t i = 0; i < name_count; i++) {
+			int s = state(ctx, nodes[n], names[i]);
+
+			if (s == 1 || (miss && s != 0)) {
+				continue;
+			}
+
+			gap->node = nodes[n];
+			gap->name = names[i];
+			gap->state = s == 0 ? 0 : -1;
+
+			if (s == 0) {
+				return true;
+			}
+
+			miss = true;
+		}
+	}
+
+	return miss;
+}
+
 rr_status_t rr_server_ext_precheck(const int32_t *nodes, size_t node_count,
                                    const char *const *names, size_t name_count, bool force,
                                    rr_server_ext_state_fn state, void *ctx,
@@ -200,25 +235,29 @@ rr_status_t rr_server_ext_precheck(const int32_t *nodes, size_t node_count,
 		return RR_ERR_INVALID;
 	}
 
-	for (size_t n = 0; n < node_count; n++) {
-		for (size_t i = 0; i < name_count; i++) {
-			int s = state(ctx, nodes[n], names[i]);
+	rr_server_ext_gap_t found = {0};
 
-			if (s == 1) {
-				continue;
-			}
-
-			if (gap != NULL) {
-				gap->node = nodes[n];
-				gap->name = names[i];
-				gap->state = s == 0 ? 0 : -1;
-			}
-
-			return force ? RR_OK : RR_ERR_EXT_MISSING;
-		}
+	if (!find_gap(nodes, node_count, names, name_count, state, ctx, &found)) {
+		return RR_OK;
 	}
 
-	return RR_OK;
+	if (gap != NULL) {
+		*gap = found;
+	}
+
+	return force ? RR_OK : RR_ERR_EXT_MISSING;
+}
+
+/* Raft thread: a peer may not have reported yet, so its silence is not a lack. */
+static bool new_leader(const struct rr_server *srv)
+{
+	uint64_t now = 0;
+
+	if (srv->extl_led_us == 0) {
+		return true;
+	}
+
+	return rr_srvclock_us(&now) == RR_OK && now - srv->extl_led_us < RR_SRVEXTL_STALE_US;
 }
 
 static int state_of(void *ctx, int32_t node, const char *name)
@@ -244,14 +283,17 @@ rr_status_t rr_srvextl_precheck(struct rr_server *srv, const char *const *names,
 	}
 
 	rr_status_t st = rr_server_ext_precheck(nodes, total, names, count, force, state_of, srv, &gap);
+	bool wait = st == RR_ERR_EXT_MISSING && gap.state != 0 && new_leader(srv);
 
 	if (gap.name != NULL) {
 		RR_LOG_WARN("extension %s: node %d %s%s", gap.name, (int) gap.node,
-		            gap.state == 0 ? "does not have it loaded" : "is not known",
+		            gap.state == 0 ? "does not have it loaded"
+		            : wait         ? "has not reported to this new cluster leader yet: try again"
+		                           : "is not known",
 		            force ? " (forced)" : "");
 	}
 
-	return st;
+	return wait ? RR_ERR_TIMEOUT : st;
 }
 
 int rr_server_ext_node_state(rr_server_t *srv, int32_t node, const char *name)

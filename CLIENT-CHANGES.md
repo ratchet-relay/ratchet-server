@@ -34,17 +34,20 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 ## Changes
 
-### 2026-12-13 · (this commit) · Server behavior: a transfer for a group run elsewhere redirects
-
-- `LEADER_TRANSFER` sent to a node that does not run the named group answered `ERROR NOT_FOUND`,
-  the same as for a name no group has. It now answers `REDIRECT` to the group's leader that the
-  node's health reports name; with no such report, `ERROR NO_LEADER` (retry). A node that is a
-  member of the group but has not opened it yet redirects to that leader, else to another member,
-  else answers `ERROR BUSY`. `NOT_FOUND` now means only that no group has the name.
-- `rrc_leader_transfer` and `rr_cluster transfer-leader` follow the redirect with no change.
-- Impact: None for a client that follows `REDIRECT` and retries `NO_LEADER` and `BUSY`.
-
 Newest first.
+
+### 2026-12-13 · (this commit) · Server behavior: an enable before every node reported is BUSY
+
+- `TOPIC_EXT` with an enable and `TOPIC_CREATE` with extensions answered `ERROR EXT_MISSING` for a
+  node the cluster leader had no report from. A new cluster leader has no report until each node
+  sends one (about once a second), so right after a leader change a request could fail with a
+  code that sounds final. Now, in the first 3 seconds after the leader was elected, such a node
+  answers `ERROR BUSY`: retry. After 3 seconds a node with no report answers `EXT_MISSING` as
+  before, since it may be down. A node known to lack the extension answers `EXT_MISSING` at once,
+  ahead of any node with no report. The force flag still skips the check.
+- A dry run of `TOPIC_EXT` answers the same way.
+- Impact: Optional. An SDK that retries `BUSY` gets the enable through; one that does not sees
+  `BUSY` where it saw `EXT_MISSING`.
 
 ### 2026-12-13 · (this commit) · Server behavior: UNKNOWN_TOPIC only from current cluster state
 
@@ -85,6 +88,16 @@ Newest first.
 - Impact: required for an SDK that ends a subscription or a producer for good on `DENIED`: it now
   gets a retryable `NO_LEADER` from such a node. Optional: show the new reason bit; an SDK that
   does not know it still sees `UNHEALTHY`.
+
+### 2026-12-13 · (this commit) · Server behavior: a transfer for a group run elsewhere redirects
+
+- `LEADER_TRANSFER` sent to a node that does not run the named group answered `ERROR NOT_FOUND`,
+  the same as for a name no group has. It now answers `REDIRECT` to the group's leader that the
+  node's health reports name; with no such report, `ERROR NO_LEADER` (retry). A node that is a
+  member of the group but has not opened it yet redirects to that leader, else to another member,
+  else answers `ERROR BUSY`. `NOT_FOUND` now means only that no group has the name.
+- `rrc_leader_transfer` and `rr_cluster transfer-leader` follow the redirect with no change.
+- Impact: None for a client that follows `REDIRECT` and retries `NO_LEADER` and `BUSY`.
 
 ### 2026-12-13 · (this commit) · Server behavior: a revoke of consume ends open subscriptions
 
