@@ -36,6 +36,17 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-13 · (this commit) · Server behavior: a forming node that restarts is still forming
+
+- Before: a node that was never founded or added saved a member list of itself when it stopped.
+  After a restart on the same address it answered `FOUND_PREPARE` and `FOUND_COMMIT` (sent by
+  `rr_cluster start-cluster` and `add-node`) with `NOT_FORMING`, so it could not join without
+  emptying its data folder. After a restart on a new address it did not start.
+- Now such a node saves nothing of the cluster group. After any restart it is still forming and
+  takes a founding or an add-node as before.
+- Impact: none for an SDK. A tool or script that treated `NOT_FORMING` from a restarted, never
+  founded node as "already a member" now gets the founding answers instead.
+
 ### 2026-12-12 · (this commit) · Server behavior: one limit for the handshake and the hello
 
 - Before: the server gave each read of the TLS handshake and of the first frame 1 s. A client

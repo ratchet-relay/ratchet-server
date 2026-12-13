@@ -572,7 +572,7 @@ rr_status_t rr_server_cluster_install(struct rr_server *srv, const char *staging
                                       uint64_t term, rr_consensus_member_t *members, size_t max,
                                       size_t *count);
 
-/* Save the state of the cluster group at its applied index, and offer it as its snapshot. */
+/* Save the cluster group at its applied index, offer it as snapshot; a forming node saves none. */
 rr_status_t rr_server_cluster_checkpoint(struct rr_server *srv);
 
 /* Stop the flusher and consensus of the cluster group. Call before the request pool goes. */
