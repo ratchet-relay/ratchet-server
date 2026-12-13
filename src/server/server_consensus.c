@@ -265,6 +265,17 @@ void rr_server_capture_members(struct rr_server *srv)
 	rr_server_capture_group(&srv->cluster);
 }
 
+#ifdef RR_TEST_HOOKS
+void rr_server_test_cluster_apply_stop(rr_server_t *srv, uint64_t index)
+{
+	srv->test_cluster_stop = index;
+
+	if (srv->cluster.consensus != NULL) {
+		rr_consensus_test_apply_stop(srv->cluster.consensus, index);
+	}
+}
+#endif
+
 /* Create, load and start the consensus of one group, then start its log flusher. */
 static rr_status_t start_group(rr_server_group_t *g, const rr_consensus_member_t *members,
                                size_t member_count)
@@ -293,6 +304,12 @@ static rr_status_t start_group(rr_server_group_t *g, const rr_consensus_member_t
 		rr_consensus_init();
 		st = rr_consensus_create(&ccfg, &g->consensus);
 	}
+
+#ifdef RR_TEST_HOOKS
+	if (st == RR_OK && g == &srv->cluster) {
+		rr_consensus_test_apply_stop(g->consensus, srv->test_cluster_stop);
+	}
+#endif
 
 	if (st == RR_OK) {
 		st = load_entries(g, applied);

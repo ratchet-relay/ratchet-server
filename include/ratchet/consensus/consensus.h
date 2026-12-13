@@ -388,4 +388,9 @@ uint64_t rr_consensus_snapshot_index(const rr_consensus_t *c);
 /* The term given to rr_consensus_set_snapshot, 0 when none was given. */
 uint64_t rr_consensus_snapshot_term(const rr_consensus_t *c);
 
+#ifdef RR_TEST_HOOKS
+/* Tests only: apply no entry above index; still take in and acknowledge entries. 0: none. */
+void rr_consensus_test_apply_stop(rr_consensus_t *c, uint64_t index);
+#endif
+
 #endif

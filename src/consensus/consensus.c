@@ -392,6 +392,25 @@ bool rr_consensus_apply_enabled(const rr_consensus_t *c)
 	       disabled == 0;
 }
 
+/* The highest index that may be applied: the synced index, or a test's stop below it. */
+static raft_index_t apply_limit(const rr_consensus_t *c, uint64_t synced)
+{
+#ifdef RR_TEST_HOOKS
+	if (c->test_apply_stop != 0 && c->test_apply_stop < synced) {
+		return (raft_index_t) c->test_apply_stop;
+	}
+#endif
+
+	return (raft_index_t) synced;
+}
+
+#ifdef RR_TEST_HOOKS
+void rr_consensus_test_apply_stop(rr_consensus_t *c, uint64_t index)
+{
+	c->test_apply_stop = index;
+}
+#endif
+
 rr_status_t rr_consensus_tick(rr_consensus_t *c)
 {
 	if (c->failed) {
@@ -399,14 +418,14 @@ rr_status_t rr_consensus_tick(rr_consensus_t *c)
 	}
 
 	/* Entries above the durable index may be committed here, but the segments must not get them. */
-	raft_set_apply_limit(c->raft, (raft_index_t) c->ops.synced_index(c->ops.ctx));
+	raft_set_apply_limit(c->raft, apply_limit(c, c->ops.synced_index(c->ops.ctx)));
 
 	int e = raft_periodic(c->raft);
 
 	if (e == 0) {
 		raft_index_t synced = (raft_index_t) c->ops.synced_index(c->ops.ctx);
 
-		raft_set_apply_limit(c->raft, synced);
+		raft_set_apply_limit(c->raft, apply_limit(c, (uint64_t) synced));
 		e = raft_flush(c->raft, synced);
 	}
 
