@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
+#include "ratchet/client/rr_client.h"
 #include "ratchet/config/config.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/core/status.h"
@@ -106,6 +107,14 @@ typedef struct bench_repl_report {
 	uint64_t ctx_involuntary;
 } bench_repl_report_t;
 
+/* What connect adds to a report. Zero for the other commands. */
+typedef struct bench_conn_report {
+	uint64_t connections; /* threads, each with one connection at a time */
+	uint64_t attempts;    /* connects started */
+	uint64_t errors;      /* connects that failed */
+	uint64_t held;        /* with --hold: connections open together until the end */
+} bench_conn_report_t;
+
 /* Below BENCH_HIST_LINEAR us each value has its own bucket; each power of two above has 128. */
 #define BENCH_HIST_SUB_BITS 7u
 #define BENCH_HIST_LINEAR (2u << BENCH_HIST_SUB_BITS)
@@ -148,6 +157,7 @@ typedef struct bench_interval {
 	uint64_t every_us; /* above 0 when out is set */
 	uint64_t start_us;
 	uint64_t due_us;
+	uint64_t errors;   /* of the interval that runs */
 	bench_hist_t hist; /* of the interval that runs */
 } bench_interval_t;
 
@@ -159,8 +169,11 @@ void bench_interval_start(bench_interval_t *iv, FILE *out, uint64_t every_us, ui
 /* One line when an interval ended by now_us. */
 void bench_interval_tick(bench_interval_t *iv, uint64_t now_us);
 
-/* The line of the last interval, when it holds a value. */
+/* The line of the last interval, when it holds a value or an error. */
 void bench_interval_end(bench_interval_t *iv, uint64_t now_us);
+
+/* Count a failed operation in the interval that runs. */
+void bench_interval_error(bench_interval_t *iv);
 
 /* What a measured stage did, summed over every span from one sample to the next. */
 typedef struct bench_report {
@@ -173,7 +186,8 @@ typedef struct bench_report {
 	uint64_t alloc_bytes;
 	rr_io_stats_t io;
 	bench_repl_report_t repl;
-	bench_hist_t latency; /* of each transaction */
+	bench_conn_report_t conn;
+	bench_hist_t latency; /* of each transaction, or of each connect */
 } bench_report_t;
 
 void bench_report_add(bench_report_t *r, const bench_sample_t *before, const bench_sample_t *after);
@@ -287,6 +301,49 @@ typedef struct bench_replicate_end {
  */
 rr_status_t bench_replicate_run(const bench_replicate_t *c, bench_report_t *r,
                                 bench_replicate_end_t *end);
+
+/* A guess: one thread per connection, so more threads than this belong in several processes. */
+#define BENCH_CONNECTIONS_MAX 1024u
+/* A guess: far above the connects per second that one host can make. */
+#define BENCH_RATE_MAX 1000000u
+/* A guess: the longest soak run planned is a day. */
+#define BENCH_DURATION_MAX_MS (24u * 3600u * 1000u)
+
+/*
+ * Connect to one node and close again, or hold the connections. The latency of a connect is the
+ * time of rrc_connect: the client's TLS setup, the handshake and the hello. With a rate it counts
+ * from the planned start, so a connect that starts late shows the delay.
+ */
+typedef struct bench_connect {
+	rrc_options_t conn;   /* the node and the TLS files */
+	uint32_t connections; /* threads, each with one connection at a time */
+	uint64_t rate;        /* connects per second over every thread; 0: each thread at once again */
+	uint64_t count;       /* connects in all; 0 when the run has a duration */
+	uint64_t duration_us; /* 0 when the run has a count */
+	bool hold;            /* each thread opens one connection and keeps it for duration_us */
+	uint64_t interval_us; /* 0: no interval lines */
+	FILE *interval_out;
+} bench_connect_t;
+
+void bench_connect_defaults(bench_connect_t *c);
+
+/* Prints the first bad value to stderr and returns RR_ERR_INVALID. */
+rr_status_t bench_connect_check(const bench_connect_t *c);
+
+typedef struct bench_connect_run bench_connect_run_t;
+
+/*
+ * Start the threads of a run. The caller then calls bench_connect_poll until it returns true, and
+ * may tick servers of this process in between, then bench_connect_finish. RR_ERR_NOMEM, or the
+ * status of a thread that did not start; the threads that started are stopped and joined.
+ */
+rr_status_t bench_connect_start(const bench_connect_t *c, bench_connect_run_t **out);
+
+/* Writes the interval lines that are due. True when every thread ended. */
+bool bench_connect_poll(bench_connect_run_t *run);
+
+/* Join the threads, fill r and free the run. */
+rr_status_t bench_connect_finish(bench_connect_run_t *run, bench_report_t *r);
 
 /* a / b <= c / d, exactly, with no rounding. b and d are above 0. */
 bool bench_frac_le(uint64_t a, uint64_t b, uint64_t c, uint64_t d);
@@ -463,6 +520,13 @@ rr_status_t bench_compare_check(const bench_record_t *old_r, const bench_record_
                                 FILE *err);
 
 /*
+ * RR_ERR_INVALID when a selected metric is a count the command's records do not hold: connect runs
+ * in librr_client, which counts its allocations and I/O itself. Prints the metric to err.
+ */
+rr_status_t bench_compare_metrics_check(const bench_record_t *r, const bool sel[BENCH_METRIC_COUNT],
+                                        FILE *err);
+
+/*
  * One line per selected metric: the values per message and the change. With t, *regressed is set
  * when a metric rose by more than t. RR_ERR_LIMIT as bench_compare_regressed.
  */
@@ -490,6 +554,7 @@ int bench_make_fixture(int argc, char **argv);
 int bench_commit(int argc, char **argv);
 int bench_apply(int argc, char **argv);
 int bench_replicate(int argc, char **argv);
+int bench_connect(int argc, char **argv);
 int bench_compare(int argc, char **argv);
 int bench_merge(int argc, char **argv);
 

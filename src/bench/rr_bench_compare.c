@@ -181,6 +181,26 @@ rr_status_t bench_compare_check(const bench_record_t *old_r, const bench_record_
 	return RR_OK;
 }
 
+rr_status_t bench_compare_metrics_check(const bench_record_t *r, const bool sel[BENCH_METRIC_COUNT],
+                                        FILE *err)
+{
+	if (strcmp(r->command, "connect") != 0) {
+		return RR_OK;
+	}
+
+	for (int m = 0; m < BENCH_BUDGET_KEY_COUNT; m++) {
+		if (sel[m]) {
+			fprintf(err,
+			        "rr_bench: connect records have no %s count: librr_client counts its own; "
+			        "use --metric=elapsed,user,sys,p50,p99,p999,latency-max\n",
+			        bench_metric_name(m));
+			return RR_ERR_INVALID;
+		}
+	}
+
+	return RR_OK;
+}
+
 static void delta_text(char *out, size_t cap, double old_v, double new_v)
 {
 	if (old_v == 0.0) {

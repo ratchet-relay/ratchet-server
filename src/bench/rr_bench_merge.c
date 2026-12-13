@@ -84,16 +84,18 @@ rr_status_t bench_merge_add(bench_record_t *acc, const bench_record_t *next)
 
 	sum = acc->report;
 
-	bool fits = add_to(&merged, next->merged) && add_to(&sum.messages, b->messages) &&
-	            add_to(&sum.transactions, b->transactions) && add_to(&sum.user_us, b->user_us) &&
-	            add_to(&sum.sys_us, b->sys_us) && add_to(&sum.allocs, b->allocs) &&
-	            add_to(&sum.alloc_bytes, b->alloc_bytes) &&
-	            add_to(&sum.io.read_calls, b->io.read_calls) &&
-	            add_to(&sum.io.read_bytes, b->io.read_bytes) &&
-	            add_to(&sum.io.write_calls, b->io.write_calls) &&
-	            add_to(&sum.io.write_bytes, b->io.write_bytes) &&
-	            add_to(&sum.io.sync_calls, b->io.sync_calls) &&
-	            bench_hist_add(&sum.latency, &b->latency) == RR_OK;
+	bool fits =
+	    add_to(&merged, next->merged) && add_to(&sum.messages, b->messages) &&
+	    add_to(&sum.transactions, b->transactions) && add_to(&sum.user_us, b->user_us) &&
+	    add_to(&sum.sys_us, b->sys_us) && add_to(&sum.allocs, b->allocs) &&
+	    add_to(&sum.alloc_bytes, b->alloc_bytes) && add_to(&sum.io.read_calls, b->io.read_calls) &&
+	    add_to(&sum.io.read_bytes, b->io.read_bytes) &&
+	    add_to(&sum.io.write_calls, b->io.write_calls) &&
+	    add_to(&sum.io.write_bytes, b->io.write_bytes) &&
+	    add_to(&sum.io.sync_calls, b->io.sync_calls) &&
+	    add_to(&sum.conn.connections, b->conn.connections) &&
+	    add_to(&sum.conn.attempts, b->conn.attempts) && add_to(&sum.conn.errors, b->conn.errors) &&
+	    add_to(&sum.conn.held, b->conn.held) && bench_hist_add(&sum.latency, &b->latency) == RR_OK;
 
 	if (!fits) {
 		return RR_ERR_LIMIT;

@@ -17,6 +17,7 @@ static void usage(FILE *out)
 	             "  commit         append transactions to a log and sync each one\n"
 	             "  apply          apply the log of a fixture to new segments\n"
 	             "  replicate      found a cluster in this process and replicate messages\n"
+	             "  connect        open client connections to a node, or hold them open\n"
 	             "  compare        compare two run records\n"
 	             "  merge          merge the records of runs that went on at the same time\n"
 	             "\n"
@@ -46,6 +47,10 @@ int main(int argc, char **argv)
 
 	if (argc >= 2 && strcmp(argv[1], "replicate") == 0) {
 		return bench_replicate(argc - 1, argv + 1);
+	}
+
+	if (argc >= 2 && strcmp(argv[1], "connect") == 0) {
+		return bench_connect(argc - 1, argv + 1);
 	}
 
 	if (argc >= 2 && strcmp(argv[1], "compare") == 0) {

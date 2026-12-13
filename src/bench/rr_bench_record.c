@@ -125,6 +125,13 @@ static void put_counts(out_buf_t *o, const bench_report_t *r)
 	    ", \"ctx_voluntary\": %" PRIu64 ", \"ctx_involuntary\": %" PRIu64 "}",
 	    p->frames, p->frame_bytes, p->fragments, p->queue_peak, p->bench_cpu_us, p->commits,
 	    p->commit_total_us, p->commit_max_us, p->threads_max, p->ctx_voluntary, p->ctx_involuntary);
+
+	const bench_conn_report_t *c = &r->conn;
+
+	put(o,
+	    ",\n \"connect\": {\"connections\": %" PRIu64 ", \"attempts\": %" PRIu64
+	    ", \"errors\": %" PRIu64 ", \"held\": %" PRIu64 "}",
+	    c->connections, c->attempts, c->errors, c->held);
 	put_latency(o, &r->latency);
 }
 

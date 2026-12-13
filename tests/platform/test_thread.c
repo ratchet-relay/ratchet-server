@@ -2,6 +2,7 @@
 
 #include <stdio.h>
 
+#include "ratchet/platform/clock.h"
 #include "ratchet/platform/cond.h"
 #include "ratchet/platform/mutex.h"
 #include "ratchet/platform/thread.h"
@@ -107,6 +108,24 @@ static int test_timeout(shared_t *s)
 	return 0;
 }
 
+/* A sleep below a millisecond and one of seconds and microseconds both last at least as asked. */
+static int test_sleep_us(void)
+{
+	static const uint64_t waits[] = {250u, 1250500u};
+
+	for (size_t i = 0; i < sizeof(waits) / sizeof(waits[0]); i++) {
+		uint64_t start = 0;
+		uint64_t end = 0;
+
+		CHECK(rr_clock_monotonic_us(&start) == RR_OK);
+		rr_clock_sleep_us(waits[i]);
+		CHECK(rr_clock_monotonic_us(&end) == RR_OK);
+		CHECK(end - start >= waits[i]);
+	}
+
+	return 0;
+}
+
 int main(void)
 {
 	shared_t s;
@@ -114,7 +133,7 @@ int main(void)
 	CHECK(rr_mutex_init(&s.mu) == RR_OK);
 	CHECK(rr_cond_init(&s.cv) == RR_OK);
 
-	int rc = test_mutex(&s) | test_cond(&s) | test_timeout(&s);
+	int rc = test_mutex(&s) | test_cond(&s) | test_timeout(&s) | test_sleep_us();
 
 	rr_cond_destroy(&s.cv);
 	rr_mutex_destroy(&s.mu);

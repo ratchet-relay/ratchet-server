@@ -22,4 +22,7 @@ rr_status_t rr_clock_thread_cpu_us(uint64_t *out);
 /* Block the calling thread for about ms milliseconds. */
 void rr_clock_sleep_ms(uint32_t ms);
 
+/* Block the calling thread for at least us microseconds; the system may wake it later. */
+void rr_clock_sleep_us(uint64_t us);
+
 #endif
