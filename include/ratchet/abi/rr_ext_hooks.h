@@ -23,6 +23,17 @@
 #define RR_EXT_CONTINUE 0
 #define RR_EXT_REJECT 1
 
+/*
+ * The role of this node in the group of an event (group_role): a request hook sees the group that
+ * took the request, the transaction's group inside a transaction; a log or storage hook sees the
+ * group whose log carries the entry. Every hook runs wherever its event happens, on every role: an
+ * extension that acts on one role tests these bits. One bit is set, none when the event has no
+ * group.
+ */
+#define RR_EXT_ROLE_LEADER 1u   /* this node leads the group */
+#define RR_EXT_ROLE_FOLLOWER 2u /* a voting member that does not lead */
+#define RR_EXT_ROLE_LEARNER 4u  /* a member that does not vote */
+
 /* The result that after_accept sees. */
 #define RR_EXT_ACCEPT_OK 0       /* the connection is served */
 #define RR_EXT_ACCEPT_REJECTED 1 /* a before_accept hook rejected it */
@@ -85,8 +96,10 @@ typedef struct rr_ext_publish_event {
 	uint64_t session_id;
 	uint64_t principal_hash;
 	const char *principal;
-	const char *topic; /* the topic name as sent */
-	uint64_t start_us; /* monotonic, set by the server before before_publish */
+	const char *topic;   /* the topic name as sent */
+	uint64_t start_us;   /* monotonic, set by the server before before_publish */
+	uint32_t group_id;   /* 0 when the event has no group */
+	uint32_t group_role; /* RR_EXT_ROLE_* of this node in that group */
 } rr_ext_publish_event_t;
 
 /*
@@ -104,9 +117,14 @@ typedef struct rr_ext_commit_event {
 	const char *principal;
 	uint64_t start_us;
 	uint64_t log_index;
+	uint32_t group_id;   /* 0 when the event has no group */
+	uint32_t group_role; /* RR_EXT_ROLE_* of this node in that group */
 } rr_ext_commit_event_t;
 
-/* An open transaction began (on_txn_begin) or ended with no commit (on_txn_abort). */
+/*
+ * An open transaction began (on_txn_begin) or ended with no commit (on_txn_abort). An abort after
+ * this node lost the lead (RR_EXT_ABORT_LEADER) still reports LEADER: the role that held it.
+ */
 typedef struct rr_ext_txn_event {
 	uint32_t size;
 	uint32_t reason;   /* RR_EXT_ABORT_*, 0 at begin */
@@ -114,8 +132,10 @@ typedef struct rr_ext_txn_event {
 	uint32_t bytes;
 	uint64_t session_id;
 	uint64_t principal_hash;
-	uint64_t start_us; /* when it began */
-	uint64_t end_us;   /* 0 at begin */
+	uint64_t start_us;   /* when it began */
+	uint64_t end_us;     /* 0 at begin */
+	uint32_t group_id;   /* 0 when the event has no group */
+	uint32_t group_role; /* RR_EXT_ROLE_* of this node in that group */
 } rr_ext_txn_event_t;
 
 /*
@@ -153,6 +173,8 @@ typedef struct rr_ext_flush_event {
 	uint64_t synced_index;   /* the last durable log index after the fsync */
 	uint64_t sync_us;        /* how long the fsync took */
 	uint64_t start_us;       /* when the batch was taken */
+	uint32_t group_id;       /* 0 when the event has no group */
+	uint32_t group_role;     /* RR_EXT_ROLE_* of this node in that group */
 } rr_ext_flush_event_t;
 
 /* One log entry that the apply step applied. A replay after a restart applies entries too. */
@@ -164,6 +186,8 @@ typedef struct rr_ext_apply_event {
 	uint64_t index;         /* log index */
 	uint64_t term;
 	uint64_t start_us;
+	uint32_t group_id;   /* 0 when the event has no group */
+	uint32_t group_role; /* RR_EXT_ROLE_* of this node in that group */
 } rr_ext_apply_event_t;
 
 /* The checkpoint (meta.mta) was saved, or the save failed. */
@@ -172,6 +196,8 @@ typedef struct rr_ext_checkpoint_event {
 	uint32_t reserved;
 	uint64_t applied_index; /* the log index that the checkpoint covers */
 	uint64_t start_us;
+	uint32_t group_id;   /* 0 when the event has no group */
+	uint32_t group_role; /* RR_EXT_ROLE_* of this node in that group */
 } rr_ext_checkpoint_event_t;
 
 /* The old log files were deleted, or the compaction failed. */
@@ -179,8 +205,10 @@ typedef struct rr_ext_compact_event {
 	uint32_t size;
 	uint32_t pinned; /* 1 when a slow node held the floor back */
 	uint64_t floor_index;
-	uint64_t log_bytes; /* bytes of the log on disk after the compaction */
-	uint64_t start_us;  /* when the compaction was queued */
+	uint64_t log_bytes;  /* bytes of the log on disk after the compaction */
+	uint64_t start_us;   /* when the compaction was queued */
+	uint32_t group_id;   /* 0 when the event has no group */
+	uint32_t group_role; /* RR_EXT_ROLE_* of this node in that group */
 } rr_ext_compact_event_t;
 
 /* A partition started a new segment file. The old file is complete and synced. */
@@ -192,6 +220,8 @@ typedef struct rr_ext_roll_event {
 	uint64_t base_offset;  /* the first offset of the new file */
 	uint64_t closed_bytes; /* the size of the file that was closed */
 	uint64_t start_us;
+	uint32_t group_id;   /* 0 when the event has no group */
+	uint32_t group_role; /* RR_EXT_ROLE_* of this node in that group */
 } rr_ext_roll_event_t;
 
 /* Retention deleted old segment files of a partition, or failed to. Runs on every node. */
@@ -203,6 +233,8 @@ typedef struct rr_ext_detach_event {
 	uint64_t floor_offset;
 	uint64_t bytes; /* the size of the files deleted */
 	uint64_t start_us;
+	uint32_t group_id;   /* 0 when the event has no group */
+	uint32_t group_role; /* RR_EXT_ROLE_* of this node in that group */
 } rr_ext_detach_event_t;
 
 /* A topic was dropped: its writers are closed and its files are deleted. Runs on every node. */
@@ -213,6 +245,8 @@ typedef struct rr_ext_drop_event {
 	uint32_t files; /* files deleted */
 	uint64_t bytes; /* the size of the files deleted */
 	uint64_t start_us;
+	uint32_t group_id;   /* 0 when the event has no group */
+	uint32_t group_role; /* RR_EXT_ROLE_* of this node in that group */
 } rr_ext_drop_event_t;
 
 /*
@@ -232,6 +266,8 @@ typedef struct rr_ext_alter_event {
 	uint64_t old_segment_bytes;
 	uint64_t new_segment_bytes;
 	uint64_t start_us;
+	uint32_t group_id;   /* 0 when the event has no group */
+	uint32_t group_role; /* RR_EXT_ROLE_* of this node in that group */
 } rr_ext_alter_event_t;
 
 /*
@@ -248,6 +284,8 @@ typedef struct rr_ext_sample_event {
 	uint32_t reserved;
 	const char *principal;
 	uint64_t start_us;
+	uint32_t group_id;   /* 0 when the event has no group */
+	uint32_t group_role; /* RR_EXT_ROLE_* of this node in that group */
 } rr_ext_sample_event_t;
 
 /*
@@ -270,6 +308,8 @@ typedef struct rr_ext_topic_change_event {
 	const char *topic;
 	const char *ext;
 	uint64_t start_us;
+	uint32_t group_id;   /* 0 when the event has no group */
+	uint32_t group_role; /* RR_EXT_ROLE_* of this node in that group */
 } rr_ext_topic_change_event_t;
 
 /*
@@ -291,6 +331,8 @@ typedef struct rr_ext_file_change_event {
 	const char *ext;
 	const char *name;
 	uint64_t start_us;
+	uint32_t group_id;   /* 0 when the event has no group */
+	uint32_t group_role; /* RR_EXT_ROLE_* of this node in that group */
 } rr_ext_file_change_event_t;
 
 /*
@@ -346,6 +388,8 @@ typedef struct rr_ext_validate_event {
 	uint64_t principal_hash;
 	const char *principal;
 	const char *topic;
+	uint32_t group_id;   /* 0 when the event has no group */
+	uint32_t group_role; /* RR_EXT_ROLE_* of this node in that group */
 } rr_ext_validate_event_t;
 
 #define RR_EXT_VERDICT_NAME_MAX 64u
@@ -432,45 +476,10 @@ typedef int (*rr_ext_on_load_check_fn)(void *ext_ctx, const rr_ext_load_check_ev
  */
 #define RR_EXT_HOOKS_TOPIC_SCOPED 1u
 
-/* The number of each hook, for the bit in rr_ext_hooks_t.leader_only. */
-typedef enum rr_ext_hook {
-	RR_EXT_HOOK_BEFORE_ACCEPT = 0,
-	RR_EXT_HOOK_AFTER_ACCEPT,
-	RR_EXT_HOOK_ON_DISCONNECT,
-	RR_EXT_HOOK_BEFORE_PUBLISH,
-	RR_EXT_HOOK_AFTER_PUBLISH,
-	RR_EXT_HOOK_BEFORE_COMMIT,
-	RR_EXT_HOOK_AFTER_COMMIT,
-	RR_EXT_HOOK_ON_TXN_BEGIN,
-	RR_EXT_HOOK_ON_TXN_ABORT,
-	RR_EXT_HOOK_AFTER_FLUSH,
-	RR_EXT_HOOK_AFTER_APPLY,
-	RR_EXT_HOOK_AFTER_CHECKPOINT,
-	RR_EXT_HOOK_AFTER_COMPACT,
-	RR_EXT_HOOK_AFTER_ROLL,
-	RR_EXT_HOOK_AFTER_DETACH,
-	RR_EXT_HOOK_AFTER_DROP,
-	RR_EXT_HOOK_AFTER_ALTER,
-	RR_EXT_HOOK_VALIDATE_PUBLISH,
-	RR_EXT_HOOK_ON_TOPIC_EXT_CHANGED,
-	RR_EXT_HOOK_ON_FILE_CHANGED,
-	RR_EXT_HOOK_ON_SETTINGS_CHANGED,
-	RR_EXT_HOOK_ON_LOAD_CHECK,
-	RR_EXT_HOOK_AFTER_SAMPLE,
-	RR_EXT_HOOK_COUNT
-} rr_ext_hook_t;
-
-#define RR_EXT_HOOK_BIT(h) (1u << (unsigned) (h))
-
 /*
  * The hooks of one extension. Set size to sizeof of this struct as the extension was built: a
  * server that knows fewer fields ignores the rest, and one that knows more sees NULL. A NULL entry
  * means the extension does not use that hook. New fields go at the end.
- *
- * leader_only has one bit per hook (RR_EXT_HOOK_BIT). A set bit makes the hook a leader hook: the
- * server calls it only while this node is the leader. A clear bit (the default) means the hook runs
- * on every node. The server reads the role at each call, so a node that wins an election starts
- * calling its leader hooks at once.
  */
 typedef struct rr_ext_hooks {
 	uint32_t size;
@@ -493,7 +502,6 @@ typedef struct rr_ext_hooks {
 	rr_ext_after_detach_fn after_detach;
 	rr_ext_after_drop_fn after_drop;
 	rr_ext_after_alter_fn after_alter;
-	uint32_t leader_only;
 	uint32_t flags; /* RR_EXT_HOOKS_* */
 	rr_ext_validate_publish_fn validate_publish;
 	rr_ext_on_topic_ext_changed_fn on_topic_ext_changed;

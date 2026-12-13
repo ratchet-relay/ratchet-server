@@ -97,6 +97,7 @@ int rr_srvext_reload(struct rr_server *srv, const rr_config_t *cand)
 
 	if (added > 0) {
 		for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+			rr_srvext_apply_role(g);
 			rr_apply_ext_restore(g->replay.apply);
 			rr_apply_ext_check(g->replay.apply);
 		}
@@ -109,17 +110,24 @@ int rr_srvext_reload(struct rr_server *srv, const rr_config_t *cand)
 	return added == 0 && kept > 0 ? RR_SRVEXT_RESTART : RR_SRVEXT_APPLIED;
 }
 
-void rr_srvext_role_tick(struct rr_server *srv)
+uint32_t rr_srvext_role(const rr_server_group_t *g)
 {
-	const rr_server_group_t *def = rr_server_group_find_data_const(srv, RR_GROUP_DEFAULT_ID);
-	bool lead = def != NULL && rr_consensus_is_leader(def->consensus) != 0;
-
-	if (lead != srv->hooks_leader) {
-		srv->hooks_leader = lead;
-		rr_hooks_set_leader(lead);
+	if (g == NULL || g->consensus == NULL) {
+		return 0;
 	}
 
-	rr_srvext_state_tick(srv);
+	if (rr_consensus_is_leader(g->consensus)) {
+		return RR_EXT_ROLE_LEADER;
+	}
+
+	return rr_consensus_is_voting(g->consensus) ? RR_EXT_ROLE_FOLLOWER : RR_EXT_ROLE_LEARNER;
+}
+
+void rr_srvext_apply_role(rr_server_group_t *g)
+{
+	if (rr_hooks_active()) {
+		rr_apply_set_ext_role(g->replay.apply, g->id, rr_srvext_role(g));
+	}
 }
 
 void rr_srvext_set_seal(struct rr_server *srv, const rr_ext_seal_t *seal)

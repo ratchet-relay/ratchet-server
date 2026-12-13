@@ -156,6 +156,8 @@ rr_status_t rr_server_drop_files(void *ctx, const rr_topic_def_t *def,
 	ev.topic_id = def->topic_id;
 	ev.partitions = def->partition_count;
 	ev.start_us = rr_hooks_active() ? rr_hooks_now_us() : 0;
+	ev.group_id = g->id;
+	ev.group_role = ev.start_us != 0 ? rr_srvext_role(g) : 0u;
 	purge.count_bytes = ev.start_us != 0;
 
 	size_t ended = rr_srvsub_drop_topic(srv, def->topic_id);

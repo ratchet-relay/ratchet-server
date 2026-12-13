@@ -50,7 +50,4 @@ void rr_srvext_set_seal(struct rr_server *srv, const rr_ext_seal_t *seal);
  */
 int rr_srvext_reload(struct rr_server *srv, const rr_config_t *cand);
 
-/* Raft thread, every tick: tell the hook dispatch whether this node leads. */
-void rr_srvext_role_tick(struct rr_server *srv);
-
 #endif

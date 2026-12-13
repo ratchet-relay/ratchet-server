@@ -297,6 +297,7 @@ static void seal_index(rr_server_group_t *g, const rr_topic_def_t *def, uint32_t
 rr_status_t rr_server_roll_segment(void *ctx, const rr_topic_def_t *def, uint32_t part,
                                    rr_segment_t *old, rr_segment_t **fresh)
 {
+	const rr_server_group_t *g = ctx;
 	rr_ext_roll_event_t ev = {0};
 
 	ev.size = (uint32_t) sizeof(ev);
@@ -305,6 +306,8 @@ rr_status_t rr_server_roll_segment(void *ctx, const rr_topic_def_t *def, uint32_
 	ev.base_offset = rr_segment_next_offset(old);
 	ev.closed_bytes = rr_segment_size_bytes(old);
 	ev.start_us = rr_hooks_active() ? rr_hooks_now_us() : 0;
+	ev.group_id = g->id;
+	ev.group_role = ev.start_us != 0 ? rr_srvext_role(g) : 0u;
 
 	uint64_t old_base = rr_segment_base_offset(old);
 	rr_status_t st = roll_segment(ctx, def, part, old, fresh);

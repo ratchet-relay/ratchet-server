@@ -28,7 +28,7 @@
 #define RR_EXT_EXPORT
 #endif
 
-#define RR_EXT_ABI_VERSION 2u
+#define RR_EXT_ABI_VERSION 1u
 
 /* Levels of a log line, lowest first. */
 #define RR_EXT_LOG_TRACE 0

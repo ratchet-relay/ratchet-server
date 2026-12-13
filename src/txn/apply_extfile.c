@@ -74,6 +74,8 @@ rr_status_t rr_apply_extfile_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 	    .data = removed || c.len == 0 ? NULL : c.data,
 	    .ext = c.ext,
 	    .name = c.name,
+	    .group_id = a->ext_group_id,
+	    .group_role = a->ext_role,
 	};
 	int code = rr_hooks_on_file_changed(&ev);
 

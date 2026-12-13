@@ -121,6 +121,7 @@ static rr_status_t detach_files(rr_server_group_t *g, const rr_topic_def_t *def,
 rr_status_t rr_server_detach_files(void *ctx, const rr_topic_def_t *def, uint32_t part,
                                    uint64_t floor_offset)
 {
+	rr_server_group_t *g = ctx;
 	rr_ext_detach_event_t ev = {0};
 
 	ev.size = (uint32_t) sizeof(ev);
@@ -128,8 +129,10 @@ rr_status_t rr_server_detach_files(void *ctx, const rr_topic_def_t *def, uint32_
 	ev.partition = part;
 	ev.floor_offset = floor_offset;
 	ev.start_us = rr_hooks_active() ? rr_hooks_now_us() : 0;
+	ev.group_id = g->id;
+	ev.group_role = ev.start_us != 0 ? rr_srvext_role(g) : 0u;
 
-	rr_status_t st = detach_files(ctx, def, part, floor_offset, &ev);
+	rr_status_t st = detach_files(g, def, part, floor_offset, &ev);
 
 	if (ev.start_us != 0 && (ev.files > 0 || st != RR_OK)) {
 		rr_hooks_after_detach(&ev, st == RR_OK ? 0 : 1, rr_apply_ext_mask(def));

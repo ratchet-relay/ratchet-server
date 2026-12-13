@@ -229,6 +229,7 @@ static rr_status_t open_group(struct rr_server *srv, uint32_t id)
 	}
 
 	rr_server_group_link(srv, g);
+	rr_srvext_apply_role(g);
 	rr_apply_ext_restore(g->replay.apply);
 	rr_apply_ext_check(g->replay.apply);
 	rr_server_ext_sync(g);

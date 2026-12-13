@@ -307,6 +307,10 @@ rr_status_t rr_replay_open(const rr_replay_config_t *cfg, rr_replay_result_t *ou
 		st = rr_apply_create(out->meta.applied_index, cfg->segment_buf, &out->apply);
 	}
 
+	if (st == RR_OK) {
+		rr_apply_set_ext_role(out->apply, cfg->group_id, 0);
+	}
+
 	if (st == RR_OK && cfg->topic_ops != NULL) {
 		rr_apply_set_topic_ops(out->apply, cfg->topic_ops);
 	}

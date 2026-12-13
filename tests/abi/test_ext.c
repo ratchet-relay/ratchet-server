@@ -712,32 +712,33 @@ static int test_settings_required(void)
 	return 0;
 }
 
-static int test_leader_role(void)
+/* Every hook runs whatever the role of the node, and sees the group and the role it was given. */
+static int test_event_role(void)
 {
 	rr_ext_manager_t *m = NULL;
-	rr_ext_roll_event_t ro = {0};
-	rr_ext_apply_event_t ap = {0};
+	rr_ext_roll_event_t ro = {.group_id = 7, .group_role = RR_EXT_ROLE_FOLLOWER};
+	rr_ext_apply_event_t ap = {.group_id = 7, .group_role = RR_EXT_ROLE_LEARNER};
+	rr_ext_flush_event_t fl = {.group_id = 8, .group_role = RR_EXT_ROLE_LEADER};
 	rr_dl_t dl;
 
 	CHECK(rr_dl_open(EXT_LEADER, &dl) == RR_OK);
 	CHECK(load_path(EXT_LEADER, &m) == RR_OK && m != NULL);
+	CHECK(call_int1(&dl, "rr_test_ext_role_group", 7) == 0);
 
-	/* after_roll is a leader hook, after_apply runs on every node. */
-	rr_hooks_set_leader(false);
 	rr_hooks_after_roll(&ro, 0, RR_EXT_MASK_ALL);
 	rr_hooks_after_apply(&ap, 0);
-	CHECK(call_int1(&dl, "rr_test_ext_hook_count", 26) == 0);
+	rr_hooks_after_flush(&fl, 0);
+	CHECK(call_int1(&dl, "rr_test_ext_hook_count", 26) == 1);
+	CHECK(call_int1(&dl, "rr_test_ext_hook_count", 18) == 1);
 	CHECK(call_int1(&dl, "rr_test_ext_hook_count", 19) == 1);
 
-	rr_hooks_set_leader(true);
-	rr_hooks_after_roll(&ro, 0, RR_EXT_MASK_ALL);
-	rr_hooks_after_apply(&ap, 0);
-	CHECK(call_int1(&dl, "rr_test_ext_hook_count", 26) == 1);
-	CHECK(call_int1(&dl, "rr_test_ext_hook_count", 19) == 2);
+	/* Roll as a follower and apply as a learner of group 7; the flush of group 8 is not counted. */
+	CHECK(call_int1(&dl, "rr_test_ext_role_count", 0 * 4 + 2) == 1);
+	CHECK(call_int1(&dl, "rr_test_ext_role_count", 1 * 4 + 3) == 1);
 
-	rr_hooks_set_leader(false);
-	rr_hooks_after_roll(&ro, 0, RR_EXT_MASK_ALL);
-	CHECK(call_int1(&dl, "rr_test_ext_hook_count", 26) == 1);
+	for (int which = 0; which < 5 * 4; which++) {
+		CHECK(call_int1(&dl, "rr_test_ext_role_count", which) == (which == 2 || which == 7));
+	}
 
 	rr_ext_unload(m);
 	rr_dl_close(&dl);
@@ -1969,7 +1970,7 @@ int main(void)
 	    test_refusals() != 0 || test_file_mode() != 0 || test_hooks() != 0 ||
 	    test_hook_chain() != 0 || test_name_repeated() != 0 || test_log_macros() != 0 ||
 	    test_setting_check() != 0 || test_settings_values() != 0 || test_settings_refused() != 0 ||
-	    test_settings_required() != 0 || test_leader_role() != 0 || test_add_late() != 0 ||
+	    test_settings_required() != 0 || test_event_role() != 0 || test_add_late() != 0 ||
 	    test_add_during_dispatch() != 0 || test_scope() != 0 || test_local_files() != 0 ||
 	    test_sealed_files() != 0 || test_commands() != 0 || test_validate() != 0 ||
 	    test_topic_ext_changed() != 0 || test_groups() != 0 || test_ext_memory() != 0 ||

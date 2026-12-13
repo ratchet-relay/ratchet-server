@@ -385,6 +385,9 @@ bool rr_consensus_apply_enabled(const rr_consensus_t *c);
 
 int rr_consensus_is_leader(const rr_consensus_t *c);
 
+/* 1 while this node is a voting member of the group, the leader included. */
+int rr_consensus_is_voting(const rr_consensus_t *c);
+
 /* The id of the node that this node believes leads the group, or -1 when it knows none. */
 int32_t rr_consensus_leader_id(const rr_consensus_t *c);
 uint64_t rr_consensus_term(const rr_consensus_t *c);

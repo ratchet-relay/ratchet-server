@@ -107,11 +107,56 @@ static void on_disconnect(void *ext_ctx, const rr_ext_disconnect_event_t *ev)
 	g_last_established = ev->end_us >= ev->start_us ? ev->established : 99u;
 }
 
+/* Events of one group by kind (0 roll, 1 apply, 2 flush, 3 publish, 4 commit) and role (0 none). */
+#define ROLE_KINDS 5
+
+static _Atomic int g_role_group = -1;
+static _Atomic int g_role_n[ROLE_KINDS][4];
+
+RR_EXT_EXPORT int rr_test_ext_role_group(int group);
+RR_EXT_EXPORT int rr_test_ext_role_count(int which);
+
+static void count_role(int kind, uint32_t group_id, uint32_t role)
+{
+	if ((int) group_id != g_role_group) {
+		return;
+	}
+
+	int r = role == RR_EXT_ROLE_LEADER     ? 1
+	        : role == RR_EXT_ROLE_FOLLOWER ? 2
+	        : role == RR_EXT_ROLE_LEARNER  ? 3
+	                                       : 0;
+
+	g_role_n[kind][r]++;
+}
+
+/* Count the events of group from now on, from zero. */
+int rr_test_ext_role_group(int group)
+{
+	g_role_group = -1;
+
+	for (int k = 0; k < ROLE_KINDS; k++) {
+		for (int r = 0; r < 4; r++) {
+			g_role_n[k][r] = 0;
+		}
+	}
+
+	g_role_group = group;
+	return 0;
+}
+
+/* which is kind * 4 + role. */
+int rr_test_ext_role_count(int which)
+{
+	return which >= 0 && which < ROLE_KINDS * 4 ? g_role_n[which / 4][which % 4] : -1;
+}
+
 static int before_publish(void *ext_ctx, rr_ext_publish_event_t *ev)
 {
 	(void) ext_ctx;
 
 	g_n[0]++;
+	count_role(3, ev->group_id, ev->group_role);
 #ifdef VARIANT_VETO
 	return strcmp(ev->topic, "vetoed") == 0 ? RR_EXT_REJECT : RR_EXT_CONTINUE;
 #else
@@ -149,6 +194,7 @@ static void after_commit(void *ext_ctx, const rr_ext_commit_event_t *ev, int res
 	(void) ext_ctx;
 
 	g_n[3]++;
+	count_role(4, ev->group_id, ev->group_role);
 	g_last_commit = result;
 	g_last_kind = (int) ev->kind;
 	g_last_index = ev->log_index != 0 ? 1 : 0;
@@ -176,6 +222,7 @@ static void after_flush(void *ext_ctx, const rr_ext_flush_event_t *ev, int resul
 	(void) ext_ctx;
 
 	g_store[0]++;
+	count_role(2, ev->group_id, ev->group_role);
 	g_flush_synced =
 	    result == 0 && ev->appended > 0 && ev->synced_index > 0 && end_us >= ev->start_us;
 }
@@ -185,6 +232,7 @@ static void after_apply(void *ext_ctx, const rr_ext_apply_event_t *ev, int resul
 	(void) ext_ctx;
 
 	g_store[1]++;
+	count_role(1, ev->group_id, ev->group_role);
 	g_apply_kind = result == 0 && end_us >= ev->start_us ? (int) ev->kind : -1;
 	g_apply_messages = (int) ev->messages;
 }
@@ -224,6 +272,7 @@ static void after_roll(void *ext_ctx, const rr_ext_roll_event_t *ev, int result,
 
 	g_roll_base = (int) ev->base_offset;
 	g_roll_count++;
+	count_role(0, ev->group_id, ev->group_role);
 }
 
 static void after_detach(void *ext_ctx, const rr_ext_detach_event_t *ev, int result,
@@ -393,11 +442,8 @@ static const rr_ext_hooks_t g_hooks = {.size = sizeof(rr_ext_hooks_t),
                                        .after_drop = after_drop,
                                        .after_alter = after_alter,
                                        .after_sample = after_sample,
-#ifdef VARIANT_LEADER
-                                       .leader_only = RR_EXT_HOOK_BIT(RR_EXT_HOOK_AFTER_ROLL)
-#endif
 #ifdef VARIANT_SCOPED
-                                                          .flags = RR_EXT_HOOKS_TOPIC_SCOPED
+                                       .flags = RR_EXT_HOOKS_TOPIC_SCOPED
 #endif
 };
 

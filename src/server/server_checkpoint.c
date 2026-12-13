@@ -56,6 +56,8 @@ rr_status_t rr_server_save_checkpoint(rr_server_group_t *g)
 		ev.size = (uint32_t) sizeof(ev);
 		ev.applied_index = g->replay.meta.applied_index;
 		ev.start_us = start_us;
+		ev.group_id = g->id;
+		ev.group_role = rr_srvext_role(g);
 		rr_hooks_after_checkpoint(&ev, st == RR_OK ? 0 : 1);
 	}
 
@@ -94,6 +96,8 @@ static void on_compacted(rr_flush_req_t *req, rr_status_t st)
 		ev.floor_index = req->at_index;
 		ev.log_bytes = req->log_bytes;
 		ev.start_us = g->compact_start_us;
+		ev.group_id = g->id;
+		ev.group_role = g->compact_role;
 		rr_hooks_after_compact(&ev, st == RR_OK ? 0 : 1);
 	}
 
@@ -141,6 +145,7 @@ static void submit_compaction(rr_server_group_t *g)
 	req->done = on_compacted;
 	req->ctx = g;
 	g->compact_start_us = !cluster && rr_hooks_active() ? rr_hooks_now_us() : 0;
+	g->compact_role = rr_srvext_role(g);
 	atomic_store(&g->compact_busy, true);
 
 	rr_status_t st = rr_flusher_submit(g->flusher, req);

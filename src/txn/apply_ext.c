@@ -38,8 +38,9 @@ static bool differs(const rr_topic_def_t *def, const rr_ext_change_t *c)
 	return false;
 }
 
-int rr_apply_ext_notify(const rr_topic_def_t *def, uint32_t old_version, const char *ext, bool was,
-                        bool now, bool blob_changed, const uint8_t *blob, size_t blob_len)
+int rr_apply_ext_notify(const rr_apply_t *a, const rr_topic_def_t *def, uint32_t old_version,
+                        const char *ext, bool was, bool now, bool blob_changed, const uint8_t *blob,
+                        size_t blob_len)
 {
 	if (!rr_hooks_active()) {
 		return 0;
@@ -57,6 +58,8 @@ int rr_apply_ext_notify(const rr_topic_def_t *def, uint32_t old_version, const c
 	ev.blob = blob_len != 0 ? blob : NULL;
 	ev.topic = def->name;
 	ev.ext = ext;
+	ev.group_id = a->ext_group_id;
+	ev.group_role = a->ext_role;
 
 	int code = rr_hooks_on_topic_ext_changed(&ev);
 
@@ -131,9 +134,9 @@ static const rr_topic_ext_t *find_ext(const rr_topic_ext_t *exts, size_t count, 
  * result is the mask of failures of the new set: a bit for each extension whose call failed, and
  * the old bit of each extension that was not called.
  */
-static uint8_t notify_change(const rr_topic_def_t *def, const rr_topic_ext_t *old_exts,
-                             size_t old_count, uint32_t old_version, uint8_t old_mask,
-                             const rr_ext_change_t *c)
+static uint8_t notify_change(const rr_apply_t *a, const rr_topic_def_t *def,
+                             const rr_topic_ext_t *old_exts, size_t old_count, uint32_t old_version,
+                             uint8_t old_mask, const rr_ext_change_t *c)
 {
 	uint8_t told = 0;
 	uint8_t failed = 0;
@@ -146,7 +149,7 @@ static uint8_t notify_change(const rr_topic_def_t *def, const rr_topic_ext_t *ol
 		if (o == NULL || blob_changed || o->flags != (r->ext.flags & RR_TOPIC_EXT_APPLY_HOOKS)) {
 			told |= (uint8_t) (1u << i);
 
-			if (rr_apply_ext_notify(def, old_version, r->ext.name, o != NULL, true, blob_changed,
+			if (rr_apply_ext_notify(a, def, old_version, r->ext.name, o != NULL, true, blob_changed,
 			                        blob_changed ? r->blob : NULL,
 			                        blob_changed ? r->blob_len : 0) != 0) {
 				failed |= (uint8_t) (1u << i);
@@ -156,7 +159,7 @@ static uint8_t notify_change(const rr_topic_def_t *def, const rr_topic_ext_t *ol
 
 	for (size_t i = 0; i < old_count; i++) {
 		if (!in_rows(c, old_exts[i].name)) {
-			rr_apply_ext_notify(def, old_version, old_exts[i].name, true, false, false, NULL, 0);
+			rr_apply_ext_notify(a, def, old_version, old_exts[i].name, true, false, false, NULL, 0);
 		}
 	}
 
@@ -259,7 +262,7 @@ rr_status_t rr_apply_ext_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 	if (follows) {
 		uint8_t failed = atomic_load_explicit(&a->topics[ti].ext_failed, memory_order_relaxed);
 
-		failed = notify_change(def, old_exts, old_count, old_version, failed, &c);
+		failed = notify_change(a, def, old_exts, old_count, old_version, failed, &c);
 		rr_apply_ext_failed_store(a, c.topic_id, failed);
 	}
 

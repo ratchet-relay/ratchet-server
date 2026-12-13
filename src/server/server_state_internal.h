@@ -150,7 +150,8 @@ typedef struct rr_server_group {
 	bool compact_pinned;       /* a peer holds the delete floor below the checkpoint */
 	uint64_t compact_start_us; /* when the compaction was queued, 0 with no extension hooks */
 	int32_t compact_slowest;
-	uint64_t compact_lag; /* entries between that peer and the checkpoint */
+	uint32_t compact_role; /* RR_EXT_ROLE_* of this node when the compaction was queued */
+	uint64_t compact_lag;  /* entries between that peer and the checkpoint */
 
 	struct rr_snapshot *snap; /* the held snapshot manifest, NULL when none. Raft thread */
 	uint64_t snap_retry_us;   /* no snapshot chunk is tried before this time, after a failure */
@@ -346,7 +347,6 @@ struct rr_server {
 	int reload_tls;         /* in one reload: 0 not tried, 1 loaded, 2 failed */
 	rr_ext_manager_t **ext; /* owned by the caller. NULL means a reload cannot load extensions */
 	const rr_ext_seal_t *ext_seal; /* owned by the caller. NULL: plain local files */
-	bool hooks_leader;             /* the role last given to the hook dispatch */
 	rr_hooks_file_ops_t file_ops;  /* what file_*_global of the extensions reaches */
 	_Atomic int ext_health;        /* the worst ext_state of the data groups */
 	uint64_t ext_warn_us;          /* when the unhealthy WARN was last logged */
@@ -903,8 +903,11 @@ void rr_srvreload_tick(struct rr_server *srv);
 void rr_srvextfile_ops_set(struct rr_server *srv);
 void rr_srvextfile_ops_clear(struct rr_server *srv);
 
-/* The role for the extension hooks and the reload of the extension list: server_extload.c. */
-void rr_srvext_role_tick(struct rr_server *srv);
+/* Raft thread. RR_EXT_ROLE_* of this node in group g, 0 when the group is not running. */
+uint32_t rr_srvext_role(const rr_server_group_t *g);
+
+/* Raft thread. Give the apply of g the role that its extension events carry. */
+void rr_srvext_apply_role(rr_server_group_t *g);
 
 /*
  * Extension state of this node (server_extstate.c). The cb is the ext_state op of the apply step.

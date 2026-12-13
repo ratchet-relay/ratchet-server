@@ -56,6 +56,7 @@ rr_status_t rr_srvsnap_restart_writer(rr_server_group_t *g)
 	g->log_floor_set = rr_txlog_first_index(g->log);
 	atomic_store(&g->log_first_index, g->log_floor_set);
 	fcfg.log = g->log;
+	fcfg.group_id = g->id;
 	fcfg.idle_poll_ms = g->srv->cfg.global.flusher_idle_poll_ms;
 
 	return rr_flusher_start(&fcfg, &g->flusher);
@@ -110,6 +111,7 @@ rr_status_t rr_srvsnap_install(rr_server_group_t *g, const char *staging, uint64
 	}
 
 	rr_server_sweep_dead_topics(g);
+	rr_srvext_apply_role(g);
 	rr_apply_ext_restore(g->replay.apply);
 	rr_apply_ext_check(g->replay.apply);
 	rr_server_ext_sync(g);
