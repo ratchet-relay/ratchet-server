@@ -170,6 +170,9 @@ typedef struct rr_apply_topic_ops {
 /* Without ops, a TOPIC_CREATE entry returns RR_ERR_UNIMPL. The apply copies the table. */
 void rr_apply_set_topic_ops(rr_apply_t *a, const rr_apply_topic_ops_t *ops);
 
+/* The group and the RR_EXT_ROLE_* that the extension events of later entries carry. */
+void rr_apply_set_ext_role(rr_apply_t *a, uint32_t group_id, uint32_t role);
+
 /*
  * Look at every extension that a topic has enabled and ask whether this node has loaded it. The
  * apply calls it after an entry adds, drops or changes a topic. The server also calls it after a

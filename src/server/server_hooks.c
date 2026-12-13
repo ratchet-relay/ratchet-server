@@ -26,9 +26,9 @@ static uint32_t topic_mask(struct rr_server *srv, uint32_t topic_id, const char 
 			   : RR_EXT_MASK_ALL;
 }
 
-uint16_t rr_srvhook_publish_before(struct rr_server *srv, const client_req_t *req,
-                                   const rr_net_publish_msg_t *m, bool in_txn,
-                                   rr_ext_publish_event_t *ev)
+uint16_t rr_srvhook_publish_before(struct rr_server *srv, const rr_server_group_t *g,
+                                   const client_req_t *req, const rr_net_publish_msg_t *m,
+                                   bool in_txn, rr_ext_publish_event_t *ev)
 {
 	memset(ev, 0, sizeof(*ev));
 
@@ -43,6 +43,8 @@ uint16_t rr_srvhook_publish_before(struct rr_server *srv, const client_req_t *re
 	ev->principal_hash = rr_hooks_principal_hash(req->principal);
 	ev->principal = req->principal;
 	ev->topic = m->topic;
+	ev->group_id = g != NULL ? g->id : 0u;
+	ev->group_role = rr_srvext_role(g);
 
 	return rr_hooks_before_publish(ev, topic_mask(srv, 0, m->topic)) == RR_EXT_REJECT
 	           ? (uint16_t) RR_NET_ERR_DENIED
@@ -82,7 +84,7 @@ static void warn_reject(const rr_ext_verdict_t *v)
 	g_reject_warn_us = now;
 }
 
-bool rr_srvhook_validate(struct rr_server *srv, const client_req_t *req,
+bool rr_srvhook_validate(struct rr_server *srv, const rr_server_group_t *g, const client_req_t *req,
                          const rr_net_publish_msg_t *m, bool in_txn, uint32_t topic_id,
                          rr_ext_verdict_t *verdict, uint32_t *tag)
 {
@@ -107,6 +109,8 @@ bool rr_srvhook_validate(struct rr_server *srv, const client_req_t *req,
 	ev.principal_hash = rr_hooks_principal_hash(req->principal);
 	ev.principal = req->principal;
 	ev.topic = m->topic;
+	ev.group_id = g != NULL ? g->id : 0u;
+	ev.group_role = rr_srvext_role(g);
 
 	if (rr_hooks_validate_publish(&ev, topic_mask(srv, topic_id, m->topic), verdict) ==
 	    RR_EXT_REJECT) {
@@ -135,7 +139,8 @@ void rr_srvhook_reject_reply(client_req_t *req, uint32_t request_id, const rr_ex
 	req->reply->len = len;
 }
 
-uint16_t rr_srvhook_commit_before(client_req_t *req, uint32_t kind, uint32_t messages, size_t bytes)
+uint16_t rr_srvhook_commit_before(const rr_server_group_t *g, client_req_t *req, uint32_t kind,
+                                  uint32_t messages, size_t bytes)
 {
 	rr_ext_commit_event_t ev;
 
@@ -150,12 +155,16 @@ uint16_t rr_srvhook_commit_before(client_req_t *req, uint32_t kind, uint32_t mes
 	ev.session_id = req->session_id;
 	ev.principal_hash = rr_hooks_principal_hash(req->principal);
 	ev.principal = req->principal;
+	ev.group_id = g != NULL ? g->id : 0u;
+	ev.group_role = rr_srvext_role(g);
 
 	int verdict = rr_hooks_before_commit(&ev);
 
 	req->hook_kind = kind;
 	req->hook_messages = messages;
 	req->hook_bytes = ev.bytes;
+	req->hook_group_id = ev.group_id;
+	req->hook_role = ev.group_role;
 	req->hook_start_us = ev.start_us;
 
 	return verdict == RR_EXT_REJECT ? (uint16_t) RR_NET_ERR_DENIED : 0u;
@@ -179,6 +188,8 @@ void rr_srvhook_commit_after(client_req_t *req, int result)
 	ev.principal = req->principal;
 	ev.start_us = req->hook_start_us;
 	ev.log_index = req->index;
+	ev.group_id = req->hook_group_id;
+	ev.group_role = req->hook_role;
 	req->hook_kind = 0;
 	rr_hooks_after_commit(&ev, result);
 }

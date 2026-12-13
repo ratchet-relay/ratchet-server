@@ -41,7 +41,9 @@ typedef struct rr_srvsample {
 	uint32_t partitions;
 	uint32_t topic_id;
 	uint32_t ext_mask; /* the extensions enabled on the topic, for the after_sample hook */
+	uint32_t group_id; /* for after_sample: the group of the topic, */
 	bool encrypted;
+	uint8_t role;     /* and the RR_EXT_ROLE_* of this node in it */
 	uint64_t first;   /* the first sequence left when the Raft thread looked */
 	uint64_t visible; /* the sequences below it are complete in their files */
 	char topic[RR_TOPIC_NAME_MAX];
@@ -87,6 +89,8 @@ typedef struct client_req {
 	uint32_t hook_kind; /* RR_EXT_COMMIT_*, 0 when no after_commit is owed */
 	uint32_t hook_messages;
 	uint32_t hook_bytes;
+	uint32_t hook_group_id;
+	uint32_t hook_role; /* RR_EXT_ROLE_* at before_commit: after_commit reports the same */
 	uint64_t hook_start_us;
 } client_req_t;
 
@@ -99,9 +103,9 @@ typedef struct client_req {
  * Extension hooks of the publish and commit path. Raft thread. Each does nothing when no extension
  * has hooks. A before function returns the error code of a reject by an extension, or 0.
  */
-uint16_t rr_srvhook_publish_before(struct rr_server *srv, const client_req_t *req,
-                                   const rr_net_publish_msg_t *m, bool in_txn,
-                                   rr_ext_publish_event_t *ev);
+uint16_t rr_srvhook_publish_before(struct rr_server *srv, const rr_server_group_t *g,
+                                   const client_req_t *req, const rr_net_publish_msg_t *m,
+                                   bool in_txn, rr_ext_publish_event_t *ev);
 void rr_srvhook_publish_after(struct rr_server *srv, rr_ext_publish_event_t *ev, uint32_t topic_id,
                               int result);
 
@@ -109,7 +113,7 @@ void rr_srvhook_publish_after(struct rr_server *srv, rr_ext_publish_event_t *ev,
  * Run the validate hooks for one message that passed check_message. Returns true on a reject, with
  * *verdict set and one rate-limited WARN logged. On accept *tag is the tag to stamp (0: none).
  */
-bool rr_srvhook_validate(struct rr_server *srv, const client_req_t *req,
+bool rr_srvhook_validate(struct rr_server *srv, const rr_server_group_t *g, const client_req_t *req,
                          const rr_net_publish_msg_t *m, bool in_txn, uint32_t topic_id,
                          rr_ext_verdict_t *verdict, uint32_t *tag);
 
@@ -117,8 +121,8 @@ bool rr_srvhook_validate(struct rr_server *srv, const client_req_t *req,
 void rr_srvhook_reject_reply(client_req_t *req, uint32_t request_id, const rr_ext_verdict_t *v);
 
 /* Remember the commit in req, then run before_commit. Pair it with one rr_srvhook_commit_after. */
-uint16_t rr_srvhook_commit_before(client_req_t *req, uint32_t kind, uint32_t messages,
-                                  size_t bytes);
+uint16_t rr_srvhook_commit_before(const rr_server_group_t *g, client_req_t *req, uint32_t kind,
+                                  uint32_t messages, size_t bytes);
 
 /* Run after_commit for a commit that rr_srvhook_commit_before saw, once. req->index is the entry.
  */

@@ -387,6 +387,8 @@ rr_status_t rr_apply_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 			ev.index = e->index;
 			ev.term = e->term;
 			ev.start_us = start_us;
+			ev.group_id = a->ext_group_id;
+			ev.group_role = a->ext_role;
 			rr_hooks_after_apply(&ev, st == RR_OK ? 0 : 1);
 		}
 

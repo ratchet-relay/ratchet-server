@@ -12,6 +12,12 @@ void rr_apply_set_topic_ops(rr_apply_t *a, const rr_apply_topic_ops_t *ops)
 	a->topic_ops = *ops;
 }
 
+void rr_apply_set_ext_role(rr_apply_t *a, uint32_t group_id, uint32_t role)
+{
+	a->ext_group_id = group_id;
+	a->ext_role = (uint8_t) role;
+}
+
 rr_status_t rr_apply_find_topic_name(const rr_apply_t *a, const char *name, uint32_t *id)
 {
 	for (size_t i = 0; i < a->topic_count; i++) {
@@ -78,7 +84,8 @@ static rr_status_t add_new(rr_apply_t *a, const rr_topic_def_t *def)
 		uint8_t failed = 0;
 
 		for (uint32_t i = 0; i < def->ext_count; i++) {
-			if (rr_apply_ext_notify(def, 0, def->exts[i].name, false, true, false, NULL, 0) != 0) {
+			if (rr_apply_ext_notify(a, def, 0, def->exts[i].name, false, true, false, NULL, 0) !=
+			    0) {
 				failed |= (uint8_t) (1u << i);
 			}
 		}

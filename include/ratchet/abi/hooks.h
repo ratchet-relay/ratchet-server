@@ -22,13 +22,6 @@
 /* True when at least one extension registered hooks. A caller may skip building an event. */
 bool rr_hooks_active(void);
 
-/*
- * The role of this node. The Raft thread calls it when the role changes. A hook that an extension
- * registered as a leader hook runs only while this is true. Any thread may read it. It starts
- * false.
- */
-void rr_hooks_set_leader(bool leader);
-
 /* Sets ev->start_us. Returns RR_EXT_REJECT when a hook rejected. */
 int rr_hooks_before_accept(rr_ext_accept_event_t *ev);
 

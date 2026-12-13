@@ -68,6 +68,8 @@ void rr_srvsample_check(struct rr_server *srv, client_req_t *req)
 			s->partitions = def.partition_count;
 			s->topic_id = topic_id;
 			s->ext_mask = rr_apply_ext_mask(&def);
+			s->group_id = grp != NULL ? grp->id : 0u;
+			s->role = (uint8_t) rr_srvext_role(grp);
 			s->encrypted = def.encrypted;
 			s->first = atomic_load_explicit(first, memory_order_acquire);
 			s->visible = atomic_load_explicit(visible, memory_order_acquire);
@@ -208,7 +210,9 @@ void rr_srvsample_run(struct rr_server *srv, client_req_t *req)
 	rr_ext_sample_event_t ev = {.size = (uint32_t) sizeof(ev),
 	                            .topic_id = s->topic_id,
 	                            .principal = req->principal,
-	                            .start_us = rr_hooks_now_us()};
+	                            .start_us = rr_hooks_now_us(),
+	                            .group_id = s->group_id,
+	                            .group_role = s->role};
 	rr_status_t st = RR_OK;
 	bool got = false;
 

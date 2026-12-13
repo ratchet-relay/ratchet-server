@@ -495,6 +495,13 @@ int rr_consensus_is_leader(const rr_consensus_t *c)
 	return raft_is_leader(c->raft);
 }
 
+int rr_consensus_is_voting(const rr_consensus_t *c)
+{
+	raft_node_t *n = raft_get_my_node(c->raft);
+
+	return n != NULL && raft_node_is_voting(n);
+}
+
 int32_t rr_consensus_leader_id(const rr_consensus_t *c)
 {
 	raft_node_id_t id = raft_get_leader_id(c->raft);

@@ -24,6 +24,8 @@ typedef struct txn_session {
 	uint64_t session_id;
 	rr_server_group_t *group; /* the group that BEGIN chose. NULL once it is closed */
 	bool aborted;             /* the transaction is gone: the next request on it says so */
+	uint8_t role;             /* RR_EXT_ROLE_* at BEGIN: an abort after a lost lead reports it */
+	uint32_t group_id;
 	uint64_t deadline_us;
 	uint8_t *buf; /* the staged messages: topic id (4) and one record each */
 	size_t len;
@@ -93,6 +95,8 @@ static void hook_txn_abort(const txn_session_t *s, uint32_t reason)
 	ev.session_id = s->session_id;
 	ev.principal_hash = s->principal_hash;
 	ev.start_us = s->begin_us;
+	ev.group_id = s->group_id;
+	ev.group_role = s->role;
 	rr_hooks_on_txn_abort(&ev);
 }
 
@@ -298,8 +302,12 @@ static void handle_begin(struct rr_server *srv, client_req_t *req)
 		memset(&ev, 0, sizeof(ev));
 		ev.session_id = req->session_id;
 		ev.principal_hash = rr_hooks_principal_hash(req->principal);
+		ev.group_id = g->id;
+		ev.group_role = rr_srvext_role(g);
 		rr_hooks_on_txn_begin(&ev);
 		s->begin_us = ev.start_us;
+		s->group_id = ev.group_id;
+		s->role = (uint8_t) ev.group_role;
 		s->principal_hash = ev.principal_hash;
 	}
 
@@ -386,7 +394,7 @@ static void handle_commit(struct rr_server *srv, client_req_t *req)
 	}
 
 	uint64_t index = 0;
-	uint16_t veto = rr_srvhook_commit_before(req, RR_EXT_COMMIT_TXN, s->count, s->len);
+	uint16_t veto = rr_srvhook_commit_before(s->group, req, RR_EXT_COMMIT_TXN, s->count, s->len);
 
 	if (veto != 0) {
 		hook_txn_abort(s, RR_EXT_ABORT_ERROR);
@@ -515,7 +523,8 @@ static void handle_prepare(struct rr_server *srv, client_req_t *req)
 	}
 
 	uint64_t index = 0;
-	uint16_t veto = rr_srvhook_commit_before(req, RR_EXT_COMMIT_PREPARE, s->count, s->len);
+	uint16_t veto =
+	    rr_srvhook_commit_before(s->group, req, RR_EXT_COMMIT_PREPARE, s->count, s->len);
 
 	if (veto != 0) {
 		hook_txn_abort(s, RR_EXT_ABORT_ERROR);
@@ -633,7 +642,7 @@ static void publish_in_txn(struct rr_server *srv, client_req_t *req, const rr_ne
 			break;
 		}
 
-		code = rr_srvhook_publish_before(srv, req, &m, true, &pev);
+		code = rr_srvhook_publish_before(srv, s->group, req, &m, true, &pev);
 
 		if (code == 0) {
 			code =
@@ -651,7 +660,7 @@ static void publish_in_txn(struct rr_server *srv, client_req_t *req, const rr_ne
 		if (code == 0) {
 			uint32_t tag = 0;
 
-			if (rr_srvhook_validate(srv, req, &m, true, topic_id, &verdict, &tag)) {
+			if (rr_srvhook_validate(srv, s->group, req, &m, true, topic_id, &verdict, &tag)) {
 				rejected = true;
 				code = RR_NET_ERR_DENIED;
 			} else {
@@ -736,7 +745,7 @@ static void publish_alone(struct rr_server *srv, client_req_t *req, const rr_net
 	}
 
 	if (code == 0) {
-		code = rr_srvhook_publish_before(srv, req, &m, false, &pev);
+		code = rr_srvhook_publish_before(srv, g, req, &m, false, &pev);
 	}
 
 	if (code == 0) {
@@ -747,7 +756,7 @@ static void publish_alone(struct rr_server *srv, client_req_t *req, const rr_net
 		code = g != NULL ? check_message(g, &m, topic_id) : RR_NET_ERR_INTERNAL;
 	}
 
-	if (code == 0 && rr_srvhook_validate(srv, req, &m, false, topic_id, &verdict, &tag)) {
+	if (code == 0 && rr_srvhook_validate(srv, g, req, &m, false, topic_id, &verdict, &tag)) {
 		rejected = true;
 		code = RR_NET_ERR_DENIED;
 	}
@@ -771,7 +780,7 @@ static void publish_alone(struct rr_server *srv, client_req_t *req, const rr_net
 			rr_put_le32(buf + RR_TXN_MSG_PREFIX_BYTES + RR_RECORD_TAG_OFFSET, tag);
 		}
 
-		code = rr_srvhook_commit_before(req, RR_EXT_COMMIT_ALONE, 1,
+		code = rr_srvhook_commit_before(g, req, RR_EXT_COMMIT_ALONE, 1,
 		                                RR_TXN_MSG_PREFIX_BYTES + m.record_len);
 	}
 

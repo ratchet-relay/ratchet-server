@@ -40,8 +40,9 @@ typedef enum rr_flush_op {
 
 struct rr_flush_req {
 	rr_flush_op_t op;
-	uint8_t kind;  /* APPEND: an rr_txlog_kind_t. READ: set by the flusher */
-	uint64_t term; /* APPEND: the entry term. READ: set by the flusher */
+	uint8_t kind;     /* APPEND: an rr_txlog_kind_t. READ: set by the flusher */
+	uint8_t ext_role; /* APPEND: RR_EXT_ROLE_* of this node in the group, for after_flush */
+	uint64_t term;    /* APPEND: the entry term. READ: set by the flusher */
 	/* APPEND: the bytes stay valid and unchanged until done runs. */
 	const uint8_t *payload;
 	uint32_t payload_len; /* APPEND: the size. READ: set by the flusher */
@@ -75,6 +76,7 @@ struct rr_flush_req {
 
 typedef struct rr_flusher_config {
 	rr_txlog_t *log;
+	uint32_t group_id; /* the group of the log, for after_flush */
 	/* Longest idle sleep. A lost wake-up delays a request by at most this. 0 means the default. */
 	uint32_t idle_poll_ms;
 } rr_flusher_config_t;

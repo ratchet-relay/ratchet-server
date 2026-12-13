@@ -9462,6 +9462,112 @@ static int test_group_held_mark(void)
 	return 0;
 }
 
+/* Wait until every running node has applied group 2 up to index. */
+static int wait_group_applied(uint64_t index)
+{
+	for (uint64_t end = now_ms() + rrt_ms(20000);; tick_for(5)) {
+		static rr_server_test_group_t t;
+		int all = 1;
+
+		CHECK(now_ms() < end);
+
+		for (int i = 0; i < SLOTS; i++) {
+			all = all && (srv[i] == NULL ||
+			              (rr_server_test_group(srv[i], 2, &t) == RR_OK && t.applied >= index));
+		}
+
+		if (all) {
+			return 0;
+		}
+	}
+}
+
+/* The test extension's count of group 2 events of one kind (0 roll to 4 commit) and role. */
+static int role_n(const rr_dl_t *dl, int kind, int role)
+{
+	rr_dl_fn_t fn = NULL;
+
+	if (rr_dl_sym(dl, "rr_test_ext_role_count", &fn) != RR_OK) {
+		return -1000;
+	}
+
+	return ((count_fn) fn)(kind * 4 + role);
+}
+
+/*
+ * An event of group 2 carries this node's role in group 2, not in the default group: node 4 leads
+ * the default group and is a learner of group 2, so each entry of group 2 is seen once by its
+ * leader, twice by its followers and once by the learner.
+ */
+static int test_ext_role(void)
+{
+	static rr_server_test_group_t t;
+	static ask_t a;
+	rr_server_topic_spec_t spec = {.name = "bills",
+	                               .partition_count = 1,
+	                               .group = "billing",
+	                               .create_group = true,
+	                               .segment_bytes = 256};
+	rr_ext_manager_t *ext = NULL;
+	rr_ext_spec_t xs = {.path = EXT_LEADER};
+	rr_dl_t dl;
+	rr_dl_fn_t pick = NULL;
+	uint64_t at = 0;
+	uint64_t row = 0;
+	uint32_t bills = 0;
+	int leader = -1;
+	int g2 = -1;
+
+	CHECK(rr_ext_load(&xs, 1, NULL, &ext) == RR_OK);
+	CHECK(rr_dl_open(EXT_LEADER, &dl) == RR_OK);
+	CHECK(rr_dl_sym(&dl, "rr_test_ext_role_group", &pick) == RR_OK);
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+	CHECK(new_topic(&spec, &bills, &at) == 0);
+	CHECK(wait_group(1, NODES, &g2) == 0);
+	CHECK(allow_admin("bills") == 0 && wait_allowed("bills") == 0);
+	CHECK(rr_server_test_group(srv[0], 2, &t) == RR_OK);
+	CHECK(set_group2(t.row_changed, "123", "VVV", &row) == 0);
+	CHECK(wait_leader(&leader) == 0 && make_joiner() == 0 && join_and_promote(leader) == 0);
+	CHECK(set_group2(row, "1234", "VVV-", &row) == 0);
+	CHECK(wait_group2_members(NODES + 1, JOINER_LEARNER) == 0);
+	CHECK(transfer_default(3) == 0);
+	CHECK(wait_group(1, NODES + 1, &g2) == 0 && g2 != 3);
+	CHECK(((count_fn) pick)(2) == 0);
+
+	for (uint8_t k = 0; k < 12; k++) {
+		CHECK(commit_in(g2, 2, bills, (uint8_t) (10u + k), &at) == 0);
+	}
+
+	/* Last: commit_in stamps a test commit time that must not be older than the last one. */
+	CHECK(ask_publish(&a, 1, "bills", 99) == 0 && ask(g2, "admin", &a) == 0);
+	CHECK(a.reply_type == RR_NET_FRAME_PUBLISH_OK);
+	CHECK(rr_server_test_group(srv[g2], 2, &t) == RR_OK);
+	CHECK(wait_group_applied(t.applied) == 0);
+
+	/* Rolls (kind 0) and applies (kind 1): leader, followers and learner, never no role. */
+	for (int kind = 0; kind < 2; kind++) {
+		int lead = role_n(&dl, kind, 1);
+
+		CHECK(lead >= 1 && role_n(&dl, kind, 0) == 0);
+		CHECK(role_n(&dl, kind, 2) == 2 * lead && role_n(&dl, kind, 3) == lead);
+	}
+
+	/* Every flush has a role; each kind of member flushed. */
+	CHECK(role_n(&dl, 2, 0) == 0 && role_n(&dl, 2, 1) >= 1);
+	CHECK(role_n(&dl, 2, 2) >= 1 && role_n(&dl, 2, 3) >= 1);
+
+	/* A publish and its commit are taken by the leader of group 2 only. */
+	for (int kind = 3; kind < 5; kind++) {
+		CHECK(role_n(&dl, kind, 1) >= 1 && role_n(&dl, kind, 0) == 0);
+		CHECK(role_n(&dl, kind, 2) == 0 && role_n(&dl, kind, 3) == 0);
+	}
+
+	CHECK(((count_fn) pick)(-1) == 0);
+	rr_ext_unload(ext);
+	rr_dl_close(&dl);
+	return 0;
+}
+
 static const rrt_case_t cases[] = {
     RRT_CASE(cluster),
     RRT_HOOK_CASE(second_group),
@@ -9496,6 +9602,7 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(drop_data_leader),
     RRT_HOOK_CASE(group_unlist),
     RRT_HOOK_CASE(group_unlist_start),
+    RRT_HOOK_CASE(ext_role),
     RRT_HOOK_CASE(group_fresh_members),
     RRT_HOOK_CASE(group_held_mark),
     RRT_CASE(pinning),

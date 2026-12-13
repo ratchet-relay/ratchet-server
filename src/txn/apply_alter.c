@@ -30,6 +30,8 @@ rr_status_t rr_apply_settings(rr_apply_t *a, rr_topic_def_t *def, const rr_topic
 		ev.old_segment_bytes = def->segment_bytes;
 		ev.new_segment_bytes = next->segment_bytes;
 		ev.start_us = rr_hooks_now_us();
+		ev.group_id = a->ext_group_id;
+		ev.group_role = a->ext_role;
 		rr_hooks_after_alter(&ev, 0, rr_apply_ext_mask(def));
 	}
 

@@ -36,7 +36,7 @@ static void restore_topic(rr_apply_t *a, const rr_topic_def_t *def)
 		}
 
 		if (loaded &&
-		    rr_apply_ext_notify(def, 0, def->exts[k].name, false, true, true, blob, len) != 0) {
+		    rr_apply_ext_notify(a, def, 0, def->exts[k].name, false, true, true, blob, len) != 0) {
 			failed |= (uint8_t) (1u << k);
 		}
 

@@ -75,6 +75,7 @@ static rr_status_t ops_write(void *ctx, const rr_consensus_entry_t *e)
 
 	req->op = RR_FLUSH_APPEND;
 	req->kind = e->kind;
+	req->ext_role = rr_hooks_active() ? (uint8_t) rr_srvext_role(g) : 0u;
 	req->term = e->term;
 	req->payload = e->payload;
 	req->payload_len = e->payload_len;
@@ -143,6 +144,7 @@ static rr_status_t ops_apply(void *ctx, const rr_consensus_entry_t *e)
 		g->members_index = ch.follows;
 	}
 
+	rr_srvext_apply_role(g);
 	return rr_apply_entry(g->replay.apply, &te);
 }
 
@@ -170,6 +172,7 @@ static rr_status_t ops_apply_cluster(void *ctx, const rr_consensus_entry_t *e)
 
 	size_t groups = rr_apply_group_count(g->replay.apply);
 
+	rr_srvext_apply_role(g);
 	st = rr_apply_entry(g->replay.apply, &te);
 
 	if (st == RR_OK && rr_apply_group_count(g->replay.apply) > groups) {

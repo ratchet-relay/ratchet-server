@@ -74,6 +74,8 @@ struct rr_apply {
 	uint64_t applied_index;
 	uint64_t last_commit_ts_us;
 	bool broken;
+	uint8_t ext_role;      /* RR_EXT_ROLE_* of this node in ext_group_id, for the hooks */
+	uint32_t ext_group_id; /* the group whose log this apply applies */
 	rr_apply_topic_ops_t topic_ops;
 	_Atomic int ext_state; /* rr_apply_ext_state_t. The apply thread writes it */
 	apply_topic_t *topics; /* sorted by id */
@@ -165,8 +167,9 @@ rr_status_t rr_apply_ext_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
 rr_status_t rr_apply_extfile_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
 
 /* Tell the extension ext of a topic that its state changed. def is the topic after the change. */
-int rr_apply_ext_notify(const rr_topic_def_t *def, uint32_t old_version, const char *ext, bool was,
-                        bool now, bool blob_changed, const uint8_t *blob, size_t blob_len);
+int rr_apply_ext_notify(const rr_apply_t *a, const rr_topic_def_t *def, uint32_t old_version,
+                        const char *ext, bool was, bool now, bool blob_changed, const uint8_t *blob,
+                        size_t blob_len);
 
 /* Store the failure mask of a topic (apply_ext.c). A drop to 0 logs that publishes are open. */
 void rr_apply_ext_failed_store(rr_apply_t *a, uint32_t topic_id, uint8_t mask);

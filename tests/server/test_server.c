@@ -1362,7 +1362,7 @@ static int test_reload_extensions(void)
 	CHECK(tick_for(srv, 100) == 0);
 	CHECK(!rr_hooks_active());
 
-	/* Reload 1: the new extension loads, and its leader hook runs because this node leads. */
+	/* Reload 1: the new extension loads, and its hooks run. */
 	snprintf(text, sizeof(text), "%s2\n[logging]\nlevel = info\n[extensions]\nextension = %s\n",
 	         CONF_HEAD, EXT_LEADER);
 	CHECK(write_conf(text) == 0);

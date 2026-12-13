@@ -82,6 +82,7 @@ static void flush_batch(rr_flusher_t *f, rr_flush_req_t *batch)
 	uint64_t appended_bytes = 0;
 	uint64_t start_us = rr_hooks_active() ? rr_hooks_now_us() : 0;
 	uint64_t sync_us = 0;
+	uint8_t role = 0;
 	bool failed = atomic_load(&f->failed);
 
 	for (rr_flush_req_t *r = batch; r != NULL; r = r->next) {
@@ -106,6 +107,7 @@ static void flush_batch(rr_flusher_t *f, rr_flush_req_t *batch)
 		if (r->status == RR_OK && !is_read && r->op != RR_FLUSH_COMPACT) {
 			appended++;
 			appended_bytes += r->op == RR_FLUSH_APPEND ? r->payload_len : 0u;
+			role = r->op == RR_FLUSH_APPEND ? r->ext_role : role;
 		} else if (r->status == RR_ERR_INVALID || r->status == RR_ERR_NOT_FOUND) {
 			RR_LOG_WARN("flush request rejected, status %d", (int) r->status);
 		} else if (r->status != RR_OK && is_read) {
@@ -148,6 +150,8 @@ static void flush_batch(rr_flusher_t *f, rr_flush_req_t *batch)
 		ev.synced_index = synced;
 		ev.sync_us = sync_us;
 		ev.start_us = start_us;
+		ev.group_id = f->group_id;
+		ev.group_role = role;
 		rr_hooks_after_flush(&ev, sync_st == RR_OK && !failed ? 0 : 1);
 	}
 
