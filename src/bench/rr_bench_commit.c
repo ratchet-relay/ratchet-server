@@ -6,6 +6,7 @@
 #include "ratchet/crypto/crypto.h"
 #include "ratchet/format/topic_payload.h"
 #include "ratchet/format/txn_payload.h"
+#include "ratchet/platform/clock.h"
 #include "ratchet/storage/txlog.h"
 #include "rr_bench.h"
 
@@ -48,7 +49,7 @@ static rr_status_t encode(const bench_commit_t *c, uint64_t first, uint32_t n, r
 }
 
 static rr_status_t append_one(rr_txlog_t *log, const bench_commit_t *c, const uint8_t *payload,
-                              size_t len, bench_report_t *r)
+                              size_t len, bench_report_t *r, bench_interval_t *iv)
 {
 	rr_txlog_entry_t e = {.term = TERM,
 	                      .kind = RR_TXLOG_COMMIT,
@@ -74,6 +75,8 @@ static rr_status_t append_one(rr_txlog_t *log, const bench_commit_t *c, const ui
 
 	if (st == RR_OK) {
 		bench_report_add(r, &before, &after);
+		bench_report_latency(r, iv, after.mono_us - before.mono_us);
+		bench_interval_tick(iv, after.mono_us);
 	}
 
 	return st;
@@ -82,6 +85,7 @@ static rr_status_t append_one(rr_txlog_t *log, const bench_commit_t *c, const ui
 rr_status_t bench_commit_run(const bench_commit_t *c, bench_report_t *r)
 {
 	static rr_config_t cfg;
+	static bench_interval_t iv;
 	char path[RR_PATH_MAX];
 	uint8_t kek[RR_KEY_BYTES];
 	rr_txlog_t *log = NULL;
@@ -118,6 +122,13 @@ rr_status_t bench_commit_run(const bench_commit_t *c, bench_report_t *r)
 		st = rr_txlog_open(&lc, &log);
 	}
 
+	uint64_t now = 0;
+
+	if (st == RR_OK) {
+		st = rr_clock_monotonic_us(&now);
+		bench_interval_start(&iv, c->interval_out, c->interval_us, now);
+	}
+
 	for (uint64_t done = 0; st == RR_OK && done < c->count;) {
 		uint32_t n = c->count - done < batch ? (uint32_t) (c->count - done) : batch;
 		size_t len = 0;
@@ -125,12 +136,17 @@ rr_status_t bench_commit_run(const bench_commit_t *c, bench_report_t *r)
 		st = encode(c, done, n, msgs, values, payload, cap, &len);
 
 		if (st == RR_OK) {
-			st = append_one(log, c, payload, len, r);
+			st = append_one(log, c, payload, len, r, &iv);
 		}
 
 		done += n;
 		r->messages += n;
 		r->transactions++;
+	}
+
+	if (st == RR_OK) {
+		st = rr_clock_monotonic_us(&now);
+		bench_interval_end(&iv, now);
 	}
 
 	rr_txlog_close(log);

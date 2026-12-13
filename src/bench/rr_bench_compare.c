@@ -7,9 +7,9 @@
 
 #define THRESHOLD_DECIMALS 2u
 
-static const char *const other_names[] = {"elapsed",     "user",      "sys",      "frames",
-                                          "frame-bytes", "fragments", "rest-cpu", "queue-peak",
-                                          "commit-mean", "commit-max"};
+static const char *const other_names[] = {
+    "elapsed",    "user",        "sys",        "frames", "frame-bytes", "fragments", "rest-cpu",
+    "queue-peak", "commit-mean", "commit-max", "p50",    "p99",         "p999",      "latency-max"};
 
 _Static_assert(sizeof(other_names) / sizeof(other_names[0]) ==
                    BENCH_METRIC_COUNT - BENCH_METRIC_ELAPSED,
@@ -24,7 +24,7 @@ const char *bench_metric_name(int metric)
 bool bench_metric_per_run(int metric)
 {
 	return metric == BENCH_METRIC_QUEUE_PEAK || metric == BENCH_METRIC_COMMIT_MEAN ||
-	       metric == BENCH_METRIC_COMMIT_MAX;
+	       metric == BENCH_METRIC_COMMIT_MAX || metric >= BENCH_METRIC_P50;
 }
 
 uint64_t bench_metric_value(const bench_report_t *r, int metric)
@@ -53,6 +53,14 @@ uint64_t bench_metric_value(const bench_report_t *r, int metric)
 			return p->commits == 0 ? 0 : p->commit_total_us / p->commits;
 		case BENCH_METRIC_COMMIT_MAX:
 			return p->commit_max_us;
+		case BENCH_METRIC_P50:
+			return bench_hist_percentile(&r->latency, 500000u);
+		case BENCH_METRIC_P99:
+			return bench_hist_percentile(&r->latency, 990000u);
+		case BENCH_METRIC_P999:
+			return bench_hist_percentile(&r->latency, 999000u);
+		case BENCH_METRIC_LATENCY_MAX:
+			return r->latency.max;
 		default:
 			return bench_budget_count(r, (bench_budget_key_t) metric);
 	}
@@ -164,6 +172,12 @@ rr_status_t bench_compare_check(const bench_record_t *old_r, const bench_record_
 	warn_if(err, "sanitizers", yes_no(old_r->sanitizers), yes_no(new_r->sanitizers));
 	warn_if(err, "durable", yes_no(old_r->durable), yes_no(new_r->durable));
 	warn_if(err, "git_dirty", yes_no(old_r->git_dirty), yes_no(new_r->git_dirty));
+
+	if (old_r->merged != new_r->merged) {
+		fprintf(err, "rr_bench: warning: the runs differ in merged (%" PRIu64 ", %" PRIu64 ")\n",
+		        old_r->merged, new_r->merged);
+	}
+
 	return RR_OK;
 }
 

@@ -334,6 +334,113 @@ static rr_status_t read_replicate(reader_t *rd, void *ctx)
 	return read_object(rd, f, sizeof(f) / sizeof(f[0]));
 }
 
+/* [[LOWER, COUNT], ...]: each LOWER a bucket bound above the one before, each COUNT above 0. */
+static rr_status_t read_buckets(reader_t *rd, void *ctx)
+{
+	bench_hist_t *h = ctx;
+	bool any = false;
+	uint32_t last = 0;
+
+	if (!take(rd, '[')) {
+		return bad(rd, "an array was expected");
+	}
+
+	if (take(rd, ']')) {
+		return RR_OK;
+	}
+
+	do {
+		uint64_t lower = 0;
+		uint64_t count = 0;
+		rr_status_t st = take(rd, '[') ? read_u64(rd, &lower) : bad(rd, "a bucket was expected");
+
+		if (st == RR_OK) {
+			st = take(rd, ',') ? read_u64(rd, &count) : bad(rd, "a comma was expected");
+		}
+
+		if (st == RR_OK && !take(rd, ']')) {
+			st = bad(rd, "the end of the bucket was expected");
+		}
+
+		if (st != RR_OK) {
+			return st;
+		}
+
+		uint32_t i = lower < BENCH_HIST_TOP ? bench_hist_index(lower) : 0;
+
+		if (lower >= BENCH_HIST_TOP || bench_hist_lower(i) != lower) {
+			return bad(rd, "a bucket starts at no bucket bound");
+		}
+
+		if (any && i <= last) {
+			return bad(rd, "the buckets do not rise");
+		}
+
+		if (count == 0) {
+			return bad(rd, "a bucket holds no value");
+		}
+
+		h->buckets[i] = count;
+		last = i;
+		any = true;
+	} while (take(rd, ','));
+
+	return take(rd, ']') ? RR_OK : bad(rd, "a comma or the end of the array was expected");
+}
+
+/* The buckets and the overflow hold count values; min and max lie where they do. */
+static rr_status_t check_latency(const reader_t *rd, const bench_hist_t *h)
+{
+	uint64_t in_buckets = 0;
+	int low = -1;
+	int high = -1;
+
+	for (uint32_t i = 0; i < BENCH_HIST_BUCKETS; i++) {
+		if (h->buckets[i] == 0) {
+			continue;
+		}
+
+		if (in_buckets > UINT64_MAX - h->buckets[i]) {
+			return bad(rd, "the latency buckets hold too many values");
+		}
+
+		in_buckets += h->buckets[i];
+		low = low < 0 ? (int) i : low;
+		high = (int) i;
+	}
+
+	if (in_buckets > UINT64_MAX - h->overflow || in_buckets + h->overflow != h->count) {
+		return bad(rd, "the latency buckets and overflow do not add up to count");
+	}
+
+	if (h->count == 0) {
+		return h->min == 0 && h->max == 0 && h->sum == 0
+		           ? RR_OK
+				   : bad(rd, "latency values without a count");
+	}
+
+	bool min_ok = low < 0 ? h->min >= BENCH_HIST_TOP
+	                      : h->min < BENCH_HIST_TOP && bench_hist_index(h->min) == (uint32_t) low;
+	bool max_ok = h->overflow > 0
+	                  ? h->max >= BENCH_HIST_TOP
+	                  : h->max < BENCH_HIST_TOP && bench_hist_index(h->max) == (uint32_t) high;
+
+	return min_ok && max_ok && h->min <= h->max
+	           ? RR_OK
+			   : bad(rd, "the latency min or max lies outside its bucket");
+}
+
+static rr_status_t read_latency(reader_t *rd, void *ctx)
+{
+	bench_hist_t *h = ctx;
+	field_t f[] = {u64("count", &h->count),       u64("min", &h->min),
+	               u64("max", &h->max),           u64("sum", &h->sum),
+	               u64("overflow", &h->overflow), sub("buckets", read_buckets, h)};
+	rr_status_t st = read_object(rd, f, sizeof(f) / sizeof(f[0]));
+
+	return st == RR_OK ? check_latency(rd, h) : st;
+}
+
 static rr_status_t read_budget(reader_t *rd)
 {
 	char key[KEY_MAX];
@@ -391,6 +498,7 @@ static rr_status_t read_record(reader_t *rd, bench_record_t *out)
 	               flag("git_dirty", &out->git_dirty),
 	               str("command", out->command, sizeof(out->command)),
 	               str("args", out->args, sizeof(out->args)),
+	               u64("merged", &out->merged),
 	               str("platform", out->platform, sizeof(out->platform)),
 	               str("release", out->release, sizeof(out->release)),
 	               str("machine", out->machine, sizeof(out->machine)),
@@ -402,6 +510,7 @@ static rr_status_t read_record(reader_t *rd, bench_record_t *out)
 	               sub("counts", read_counts, &out->report),
 	               sub("timings_us", read_timings, &out->report),
 	               sub("replicate", read_replicate, &out->report.repl),
+	               sub("latency_us", read_latency, &out->report.latency),
 	               sub("budgets", read_budgets, NULL)};
 
 	/* Another format may have other keys: name the format before they are refused. */
@@ -430,13 +539,17 @@ static rr_status_t read_record(reader_t *rd, bench_record_t *out)
 		return wrong_format(rd, format);
 	}
 
+	if (out->merged == 0) {
+		return bad(rd, "merged is 0");
+	}
+
 	skip_space(rd);
 	return rd->p == rd->end ? RR_OK : bad(rd, "bytes after the record");
 }
 
 rr_status_t bench_record_load(const char *path, bench_record_t *out)
 {
-	char text[BENCH_RECORD_MAX];
+	char *text = NULL;
 	rr_file_t file = {.fd = -1};
 	uint64_t size = 0;
 	size_t got = 0;
@@ -449,10 +562,15 @@ rr_status_t bench_record_load(const char *path, bench_record_t *out)
 
 	st = rr_file_size(&file, &size);
 
-	if (st == RR_OK && size > sizeof(text)) {
+	if (st == RR_OK && size > BENCH_RECORD_MAX) {
 		fprintf(stderr, "rr_bench: the run record has %" PRIu64 " bytes, at most %u (%s)\n", size,
 		        BENCH_RECORD_MAX, path);
 		st = RR_ERR_LIMIT;
+	}
+
+	if (st == RR_OK) {
+		text = rr_alloc(RR_MEM_MISC, size == 0 ? 1u : (size_t) size);
+		st = text == NULL ? RR_ERR_NOMEM : RR_OK;
 	}
 
 	if (st == RR_OK) {
@@ -461,12 +579,13 @@ rr_status_t bench_record_load(const char *path, bench_record_t *out)
 
 	rr_file_close(&file);
 
-	if (st != RR_OK) {
-		return st;
+	if (st == RR_OK) {
+		reader_t rd = {.start = text, .p = text, .end = text + got, .path = path};
+
+		memset(out, 0, sizeof(*out));
+		st = read_record(&rd, out);
 	}
 
-	reader_t rd = {.start = text, .p = text, .end = text + got, .path = path};
-
-	memset(out, 0, sizeof(*out));
-	return read_record(&rd, out);
+	rr_free(text);
+	return st;
 }

@@ -48,6 +48,11 @@ static void report_fill(bench_report_t *r, uint64_t base)
 	r->repl.threads_max = base + 16u;
 	r->repl.ctx_voluntary = base + 17u;
 	r->repl.ctx_involuntary = base + 18u;
+
+	/* Bucket bounds, so the record shows the values themselves. */
+	bench_hist_record(&r->latency, base + 20u);
+	bench_hist_record(&r->latency, base + 296u);
+	bench_hist_record(&r->latency, 4980736u);
 }
 
 static rr_status_t write_record(const char *path, const char *arg, const bench_report_t *r)
@@ -131,14 +136,47 @@ static int test_round_trip(void)
 	CHECK(memcmp(&rec.report, &r, sizeof(r)) == 0);
 	CHECK(strcmp(rec.command, "commit") == 0);
 	CHECK(strcmp(rec.args, "--dir=x q\"uo\\te\x1f") == 0);
-	CHECK(rec.durable);
+	CHECK(rec.durable && rec.merged == 1 && rec.report.latency.count == 3);
 	CHECK(rec.platform[0] != '\0' && rec.machine[0] != '\0');
+	return 0;
+}
+
+/* Every bucket holds a 16-digit count and the args are as long as they may be: it still fits. */
+static int test_largest(void)
+{
+	static bench_report_t r;
+	static char arg[BENCH_ARGS_MAX + 1u];
+	char cmd[] = "commit";
+	char *argv[] = {arg};
+
+	memset(&r, 0, sizeof(r));
+	memset(arg, 'a', sizeof(arg) - 1u);
+	arg[sizeof(arg) - 1u] = '\0';
+
+	for (uint32_t i = 0; i < BENCH_HIST_BUCKETS; i++) {
+		r.latency.buckets[i] = UINT64_C(7000000000000000);
+	}
+
+	r.latency.count = UINT64_C(7000000000000000) * BENCH_HIST_BUCKETS;
+	r.latency.max = BENCH_HIST_TOP - 1u;
+	r.latency.sum = UINT64_MAX;
+	r.messages = UINT64_MAX;
+
+	bench_run_t run = {.command = cmd, .argc = 1, .argv = argv, .durable = true};
+
+	/* The args need room for their end. */
+	CHECK(bench_record_write(OLD, &run, &r) == RR_ERR_INVALID);
+	arg[sizeof(arg) - 2u] = '\0';
+	CHECK(bench_record_write(OLD, &run, &r) == RR_OK);
+	CHECK(bench_record_load(OLD, &rec) == RR_OK);
+	CHECK(memcmp(&rec.report, &r, sizeof(r)) == 0 && rec.merged == 1);
+	CHECK(strlen(rec.args) == BENCH_ARGS_MAX - 1u);
 	return 0;
 }
 
 static int test_refused(void)
 {
-	char big[BENCH_RECORD_MAX + 2u];
+	static char big[BENCH_RECORD_MAX + 2u];
 
 	CHECK(load_edit("\"syncs\": 18446744073709551615", "\"syncs\": 18446744073709551616") ==
 	      RR_ERR_CORRUPT);
@@ -170,6 +208,57 @@ static int test_refused(void)
 	CHECK(load_edit("}\n", "") == RR_ERR_CORRUPT);
 	CHECK(load_edit("\"budgets\": [", "\"budgets\": [{}, ") == RR_ERR_CORRUPT);
 	CHECK(load_edit("\"budgets\": [", "\"budgets\": {") == RR_ERR_CORRUPT);
+
+	/* A record of before the latency histogram. */
+	CHECK(load_edit(", \"merged\": 1", "") == RR_ERR_CORRUPT);
+	CHECK(load_edit(", \"merged\": 1", ", \"merged\": 0") == RR_ERR_CORRUPT);
+	CHECK(load_edit(", \"merged\": 1", ", \"merged\": 7") == RR_OK && rec.merged == 7);
+	CHECK(load_edit("\"latency_us\"", "\"latency\"") == RR_ERR_CORRUPT);
+
+	/* The good buckets are [1020, 1], [1296, 1], [4980736, 1]. */
+	CHECK(load_edit("[1020, 1]", "[1021, 1]") == RR_ERR_CORRUPT);
+	CHECK(load_edit("[1020, 1], [1296, 1]", "[1296, 1], [1020, 1]") == RR_ERR_CORRUPT);
+	CHECK(load_edit("[1020, 1], [1296, 1]", "[1020, 1], [1020, 1]") == RR_ERR_CORRUPT);
+	CHECK(load_edit("[1296, 1]", "[1296, 0]") == RR_ERR_CORRUPT);
+
+	/* Counts that still add up: only the order and the count-0 rules refuse these. */
+	CHECK(load_edit("[[1020, 1]", "[[1020, 5], [1020, 1]") == RR_ERR_CORRUPT);
+	CHECK(load_edit("[1020, 1], [1296, 1]", "[1020, 1], [1104, 0], [1296, 1]") == RR_ERR_CORRUPT);
+	CHECK(load_edit("[1020, 1], [1296, 1]", "[1020, 1], [1104, 0]") == RR_ERR_CORRUPT);
+	CHECK(load_edit("[4980736, 1]", "[67108864, 1]") == RR_ERR_CORRUPT);
+	CHECK(load_edit("[4980736, 1]", "[4980736, 1, 2]") == RR_ERR_CORRUPT);
+	CHECK(load_edit("[1296, 1]", "[1296, 2]") == RR_ERR_CORRUPT);
+	CHECK(load_edit("{\"count\": 3,", "{\"count\": 4,") == RR_ERR_CORRUPT);
+	CHECK(load_edit("\"overflow\": 0", "\"overflow\": 1") == RR_ERR_CORRUPT);
+	CHECK(load_edit("\"min\": 1020", "\"min\": 1024") == RR_ERR_CORRUPT);
+	CHECK(load_edit("\"min\": 1020", "\"min\": 1023") == RR_OK);
+	CHECK(load_edit("\"max\": 4980736", "\"max\": 4980735") == RR_ERR_CORRUPT);
+	CHECK(load_edit("\"max\": 4980736", "\"max\": 5013503") == RR_OK);
+	CHECK(load_edit("\"max\": 4980736", "\"max\": 5013504") == RR_ERR_CORRUPT);
+
+	/* An overflow: the max lies above the buckets. */
+	CHECK(load_edit("{\"count\": 3, \"min\": 1020, \"max\": 4980736",
+	                "{\"count\": 4, \"min\": 1020, \"max\": 67108864") == RR_ERR_CORRUPT);
+	CHECK(load_edit("{\"count\": 3, \"min\": 1020, \"max\": 4980736, \"sum\": 4983052, "
+	                "\"overflow\": 0",
+	                "{\"count\": 4, \"min\": 1020, \"max\": 67108864, \"sum\": 4983052, "
+	                "\"overflow\": 1") == RR_OK);
+	CHECK(rec.report.latency.overflow == 1 && rec.report.latency.count == 4);
+	CHECK(load_edit("{\"count\": 3, \"min\": 1020, \"max\": 4980736, \"sum\": 4983052, "
+	                "\"overflow\": 0",
+	                "{\"count\": 4, \"min\": 1020, \"max\": 67108863, \"sum\": 4983052, "
+	                "\"overflow\": 1") == RR_ERR_CORRUPT);
+
+	/* No value. */
+	const char *full = "{\"count\": 3, \"min\": 1020, \"max\": 4980736, \"sum\": 4983052, "
+	                   "\"overflow\": 0,\n  \"buckets\": [[1020, 1], [1296, 1], [4980736, 1]]}";
+
+	CHECK(load_edit(full, "{\"count\": 0, \"min\": 0, \"max\": 0, \"sum\": 0, \"overflow\": 0, "
+	                      "\"buckets\": []}") == RR_OK);
+	CHECK(load_edit(full, "{\"count\": 0, \"min\": 0, \"max\": 0, \"sum\": 5, \"overflow\": 0, "
+	                      "\"buckets\": []}") == RR_ERR_CORRUPT);
+	CHECK(load_edit(full, "{\"count\": 1, \"min\": 0, \"max\": 0, \"sum\": 0, \"overflow\": 0, "
+	                      "\"buckets\": []}") == RR_ERR_CORRUPT);
 
 	/* The good record has 2 budgets: 14 more is the most, 15 more is one too many. */
 	char more[2048] = "\"budgets\": [";
@@ -265,6 +354,13 @@ static int test_metric(void)
 		                              : bench_metric_value(&r, m) != 0);
 	}
 
+	CHECK(bench_metric_value(&r, BENCH_METRIC_P50) == 296);
+	CHECK(bench_metric_value(&r, BENCH_METRIC_P99) == 4980736);
+	CHECK(bench_metric_value(&r, BENCH_METRIC_P999) == 4980736);
+	CHECK(bench_metric_value(&r, BENCH_METRIC_LATENCY_MAX) == 4980736);
+	CHECK(bench_metric_per_run(BENCH_METRIC_P50) && bench_metric_per_run(BENCH_METRIC_LATENCY_MAX));
+	CHECK(!bench_metric_per_run(BENCH_METRIC_FRAMES));
+
 	return 0;
 }
 
@@ -314,8 +410,8 @@ static int compare(char *a1, char *a2, char *a3, char *a4)
 
 static int test_cli(void)
 {
-	bench_report_t r;
-	char text[BENCH_RECORD_MAX * 2u];
+	static char text[BENCH_RECORD_MAX * 2u];
+	static bench_report_t r;
 
 	report_fill(&r, 1000);
 	r.io.sync_calls = 0;
@@ -332,7 +428,8 @@ static int test_cli(void)
 	CHECK(compare(OLD, NEW, NEW, NULL) == CLI_EXIT_USAGE);
 	CHECK(compare("--threshold=x", OLD, NEW, NULL) == CLI_EXIT_USAGE);
 	CHECK(compare("--metric=bogus", OLD, NEW, NULL) == CLI_EXIT_USAGE);
-	CHECK(compare("--threshold", "0", OLD, NEW) == CLI_EXIT_USAGE);
+	CHECK(compare("--threshold", "0", OLD, NEW) == BENCH_EXIT_BUDGET);
+	CHECK(compare("--threshold", "-1", OLD, NEW) == CLI_EXIT_USAGE);
 	CHECK(compare(OLD, "test_compare_missing.json", NULL, NULL) == CLI_EXIT_FAIL);
 
 	/* Half the messages and the same peak and commit times: a value per run is not divided. */
@@ -343,6 +440,12 @@ static int test_cli(void)
 	CHECK(compare("--threshold=0", "--metric=queue-peak,commit-mean,commit-max", OLD, NEW) ==
 	      CLI_EXIT_OK);
 	CHECK(compare("--threshold=0", "--metric=frames", OLD, NEW) == BENCH_EXIT_BUDGET);
+	CHECK(compare("--threshold=0", "--metric=p50,p99,p999,latency-max", OLD, NEW) == CLI_EXIT_OK);
+	bench_hist_record(&r.latency, 4980736u);
+	bench_hist_record(&r.latency, 4980736u);
+	CHECK(write_record(NEW, "--dir=x", &r) == RR_OK);
+	CHECK(compare("--threshold=0", "--metric=p50", OLD, NEW) == BENCH_EXIT_BUDGET);
+	CHECK(compare("--threshold=0", "--metric=p99,p999,latency-max", OLD, NEW) == CLI_EXIT_OK);
 
 	CHECK(read_text(NEW, text, sizeof(text)) == 0);
 
@@ -360,6 +463,7 @@ int main(void)
 	rr_log_set_level(RR_LOG_ERROR);
 	CHECK(test_round_trip() == 0);
 	CHECK(test_refused() == 0);
+	CHECK(test_largest() == 0);
 	CHECK(test_threshold() == 0);
 	CHECK(test_metric() == 0);
 	CHECK(test_check() == 0);

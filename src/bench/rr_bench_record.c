@@ -55,27 +55,49 @@ static void put_string(out_buf_t *o, const char *s)
 	put(o, "\"");
 }
 
-static void put_args(out_buf_t *o, const bench_run_t *run)
+/* The profile lines, then the flags, separated by spaces. RR_ERR_INVALID when they do not fit. */
+static rr_status_t join_args(const bench_run_t *run, char *args, size_t cap)
 {
-	char args[BENCH_RECORD_MAX / 2u];
 	size_t len = 0;
 
 	args[0] = '\0';
 
 	size_t lines = run->profile != NULL ? run->profile->count : 0;
 
-	for (size_t i = 0; i < (size_t) run->argc + lines && len < sizeof(args); i++) {
+	for (size_t i = 0; i < (size_t) run->argc + lines && len < cap; i++) {
 		const char *arg = i < lines ? run->profile->entries[i].text : run->argv[i - lines];
-		int n = snprintf(args + len, sizeof(args) - len, "%s%s", i == 0 ? "" : " ", arg);
+		int n = snprintf(args + len, cap - len, "%s%s", i == 0 ? "" : " ", arg);
 
-		len = n < 0 ? sizeof(args) : len + (size_t) n;
+		len = n < 0 ? cap : len + (size_t) n;
 	}
 
-	if (len >= sizeof(args)) {
-		o->full = true;
+	return len < cap ? RR_OK : RR_ERR_INVALID;
+}
+
+/* Only the buckets that hold a value, as [lower bound, count], rising. */
+static void put_latency(out_buf_t *o, const bench_hist_t *h)
+{
+	unsigned on_line = 0;
+
+	put(o,
+	    ",\n \"latency_us\": {\"count\": %" PRIu64 ", \"min\": %" PRIu64 ", \"max\": %" PRIu64
+	    ", \"sum\": %" PRIu64 ", \"overflow\": %" PRIu64 ",\n  \"buckets\": [",
+	    h->count, h->min, h->max, h->sum, h->overflow);
+
+	for (uint32_t i = 0; i < BENCH_HIST_BUCKETS; i++) {
+		if (h->buckets[i] == 0) {
+			continue;
+		}
+
+		put(o, "%s[%" PRIu64 ", %" PRIu64 "]",
+		    on_line == 0        ? ""
+		    : on_line % 8u == 0 ? ",\n   "
+		                        : ", ",
+		    bench_hist_lower(i), h->buckets[i]);
+		on_line++;
 	}
 
-	put_string(o, args);
+	put(o, "]}");
 }
 
 static void put_counts(out_buf_t *o, const bench_report_t *r)
@@ -103,14 +125,16 @@ static void put_counts(out_buf_t *o, const bench_report_t *r)
 	    ", \"ctx_voluntary\": %" PRIu64 ", \"ctx_involuntary\": %" PRIu64 "}",
 	    p->frames, p->frame_bytes, p->fragments, p->queue_peak, p->bench_cpu_us, p->commits,
 	    p->commit_total_us, p->commit_max_us, p->threads_max, p->ctx_voluntary, p->ctx_involuntary);
+	put_latency(o, &r->latency);
 }
 
-static void put_budgets(out_buf_t *o, const bench_run_t *run, const bench_report_t *r)
+static void put_budgets(out_buf_t *o, const bench_budget_t *budgets, size_t count,
+                        const bench_report_t *r)
 {
 	put(o, ",\n \"budgets\": [");
 
-	for (size_t i = 0; i < run->budget_count; i++) {
-		const bench_budget_t *b = &run->budgets[i];
+	for (size_t i = 0; i < count; i++) {
+		const bench_budget_t *b = &budgets[i];
 
 		put(o, "%s{\"key\": \"%s-per-msg\", \"limit\": ", i == 0 ? "" : ", ",
 		    bench_budget_name(b->key));
@@ -139,9 +163,52 @@ static rr_status_t write_file(const char *path, const out_buf_t *o)
 	return st;
 }
 
-rr_status_t bench_record_write(const char *path, const bench_run_t *run, const bench_report_t *r)
+rr_status_t bench_record_save(const char *path, const bench_record_t *rec,
+                              const bench_budget_t *budgets, size_t budget_count)
 {
 	static out_buf_t o;
+
+	o.len = 0;
+	o.full = false;
+	put(&o, "{\"format\": %u, \"tool\": ", BENCH_RECORD_FORMAT);
+	put_string(&o, rec->tool);
+	put(&o, ", \"git\": ");
+	put_string(&o, rec->git);
+	put(&o, ", \"git_dirty\": %s,\n \"command\": ", rec->git_dirty ? "true" : "false");
+	put_string(&o, rec->command);
+	put(&o, ", \"args\": ");
+	put_string(&o, rec->args);
+	put(&o, ", \"merged\": %" PRIu64 ",\n \"platform\": ", rec->merged);
+	put_string(&o, rec->platform);
+	put(&o, ", \"release\": ");
+	put_string(&o, rec->release);
+	put(&o, ", \"machine\": ");
+	put_string(&o, rec->machine);
+	put(&o, ", \"compiler\": ");
+	put_string(&o, rec->compiler);
+	put(&o, ", \"build\": ");
+	put_string(&o, rec->build);
+	put(&o, ",\n \"sanitizers\": %s, \"fsync_valid\": %s, \"durable\": %s,\n ",
+	    rec->sanitizers ? "true" : "false", rec->fsync_valid ? "true" : "false",
+	    rec->durable ? "true" : "false");
+	put_counts(&o, &rec->report);
+	put_budgets(&o, budgets, budget_count, &rec->report);
+	put(&o, "}\n");
+
+	return o.full ? RR_ERR_INVALID : write_file(path, &o);
+}
+
+/* Copy s into out; false when it does not fit. */
+static bool copy(char *out, size_t cap, const char *s)
+{
+	int n = snprintf(out, cap, "%s", s);
+
+	return n >= 0 && (size_t) n < cap;
+}
+
+rr_status_t bench_record_write(const char *path, const bench_run_t *run, const bench_report_t *r)
+{
+	static bench_record_t rec;
 	rr_sysinfo_t sys;
 	rr_status_t st = rr_sysinfo_get(&sys);
 
@@ -149,34 +216,25 @@ rr_status_t bench_record_write(const char *path, const bench_run_t *run, const b
 		return st;
 	}
 
+	memset(&rec, 0, sizeof(rec));
+	snprintf(rec.tool, sizeof(rec.tool), "rr_bench %s", RR_BENCH_VERSION);
+
 	/* macOS syncs with F_FULLFSYNC, so its sync latency does not compare with Linux. */
-	bool fsync_valid = strcmp(sys.os, "Darwin") != 0;
+	rec.fsync_valid = strcmp(sys.os, "Darwin") != 0;
+	rec.git_dirty = RR_BENCH_GIT_DIRTY;
+	rec.sanitizers = RR_BENCH_SANITIZERS;
+	rec.durable = run->durable;
+	rec.merged = 1;
+	rec.report = *r;
 
-	o.len = 0;
-	o.full = false;
-	put(&o, "{\"format\": %u, \"tool\": \"rr_bench %s\", \"git\": ", BENCH_RECORD_FORMAT,
-	    RR_BENCH_VERSION);
-	put_string(&o, RR_BENCH_GIT);
-	put(&o, ", \"git_dirty\": %s,\n \"command\": ", RR_BENCH_GIT_DIRTY ? "true" : "false");
-	put_string(&o, run->command);
-	put(&o, ", \"args\": ");
-	put_args(&o, run);
-	put(&o, ",\n \"platform\": ");
-	put_string(&o, sys.os);
-	put(&o, ", \"release\": ");
-	put_string(&o, sys.release);
-	put(&o, ", \"machine\": ");
-	put_string(&o, sys.machine);
-	put(&o, ", \"compiler\": ");
-	put_string(&o, RR_BENCH_COMPILER);
-	put(&o, ", \"build\": ");
-	put_string(&o, RR_BENCH_BUILD_TYPE);
-	put(&o, ",\n \"sanitizers\": %s, \"fsync_valid\": %s, \"durable\": %s,\n ",
-	    RR_BENCH_SANITIZERS ? "true" : "false", fsync_valid ? "true" : "false",
-	    run->durable ? "true" : "false");
-	put_counts(&o, r);
-	put_budgets(&o, run, r);
-	put(&o, "}\n");
+	bool fits = copy(rec.git, sizeof(rec.git), RR_BENCH_GIT) &&
+	            copy(rec.command, sizeof(rec.command), run->command) &&
+	            copy(rec.platform, sizeof(rec.platform), sys.os) &&
+	            copy(rec.release, sizeof(rec.release), sys.release) &&
+	            copy(rec.machine, sizeof(rec.machine), sys.machine) &&
+	            copy(rec.compiler, sizeof(rec.compiler), RR_BENCH_COMPILER) &&
+	            copy(rec.build, sizeof(rec.build), RR_BENCH_BUILD_TYPE) &&
+	            join_args(run, rec.args, sizeof(rec.args)) == RR_OK;
 
-	return o.full ? RR_ERR_INVALID : write_file(path, &o);
+	return fits ? bench_record_save(path, &rec, run->budgets, run->budget_count) : RR_ERR_INVALID;
 }

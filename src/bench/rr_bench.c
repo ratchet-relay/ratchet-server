@@ -18,6 +18,7 @@ static void usage(FILE *out)
 	             "  apply          apply the log of a fixture to new segments\n"
 	             "  replicate      found a cluster in this process and replicate messages\n"
 	             "  compare        compare two run records\n"
+	             "  merge          merge the records of runs that went on at the same time\n"
 	             "\n"
 	             "rr_bench COMMAND --help shows the options of a command.\n"
 	             "\n"
@@ -49,6 +50,10 @@ int main(int argc, char **argv)
 
 	if (argc >= 2 && strcmp(argv[1], "compare") == 0) {
 		return bench_compare(argc - 1, argv + 1);
+	}
+
+	if (argc >= 2 && strcmp(argv[1], "merge") == 0) {
+		return bench_merge(argc - 1, argv + 1);
 	}
 
 	switch (cli_getopt(argc, argv, "", longopts)) {

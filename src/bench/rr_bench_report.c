@@ -41,6 +41,37 @@ static void time_line(FILE *out, const char *label, uint64_t us, uint64_t messag
 	        messages == 0 ? 0.0 : (double) us / (double) messages);
 }
 
+static void latency_lines(FILE *out, const bench_hist_t *h)
+{
+	static const struct {
+		const char *label;
+		uint32_t ppm;
+	} at[] = {{"p50", 500000u},
+	          {"p90", 900000u},
+	          {"p99", 990000u},
+	          {"p99.9", 999000u},
+	          {"p99.99", 999900u}};
+
+	if (h->count == 0) {
+		return;
+	}
+
+	fprintf(out, "  latency of %" PRIu64 " transactions, in us (timing):\n", h->count);
+	fprintf(out, "  %-12s %14" PRIu64 "\n", "min", h->min);
+	fprintf(out, "  %-12s %14.1f\n", "mean", (double) h->sum / (double) h->count);
+
+	for (size_t i = 0; i < sizeof(at) / sizeof(at[0]); i++) {
+		fprintf(out, "  %-12s %14" PRIu64 "\n", at[i].label, bench_hist_percentile(h, at[i].ppm));
+	}
+
+	fprintf(out, "  %-12s %14" PRIu64 "\n", "max", h->max);
+
+	if (h->overflow > 0) {
+		fprintf(out, "  %-12s %14" PRIu64 " at %" PRIu64 " us or more, in no bucket\n", "overflow",
+		        h->overflow, (uint64_t) BENCH_HIST_TOP);
+	}
+}
+
 void bench_report_print(FILE *out, const char *name, const bench_report_t *r)
 {
 	uint64_t n = r->messages;
@@ -57,6 +88,7 @@ void bench_report_print(FILE *out, const char *name, const bench_report_t *r)
 	count_line(out, "writes", r->io.write_calls, n);
 	count_line(out, "write bytes", r->io.write_bytes, n);
 	count_line(out, "syncs", r->io.sync_calls, n);
+	latency_lines(out, &r->latency);
 
 	const bench_repl_report_t *p = &r->repl;
 
@@ -81,4 +113,13 @@ void bench_report_print(FILE *out, const char *name, const bench_report_t *r)
 	fprintf(out, "  %-12s %14" PRIu64 " bytes in one send queue at most (since the start)\n",
 	        "queue peak", p->queue_peak);
 	fprintf(out, "  %-12s %14" PRIu64 " in the process at most\n", "threads", p->threads_max);
+}
+
+void bench_report_latency(bench_report_t *r, bench_interval_t *iv, uint64_t us)
+{
+	bench_hist_record(&r->latency, us);
+
+	if (iv->out != NULL) {
+		bench_hist_record(&iv->hist, us);
+	}
 }
