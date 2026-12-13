@@ -98,7 +98,9 @@ static int test_usage(void)
 	CHECK(run_plain("--help") == 0);
 	CHECK(run_plain("nonsense") == 2);
 	CHECK(run_plain("create-principal --help") == 0);
+	CHECK(output_has("consume, admin, monitor or all (all has no monitor)"));
 	CHECK(run_plain("alter-principal --help") == 0);
+	CHECK(output_has("publish, consume, admin, monitor or all (all has"));
 	CHECK(run_plain("drop-principal --help") == 0);
 
 	CHECK(run_plain("create-principal " SVC) == 2);
