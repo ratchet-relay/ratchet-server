@@ -181,6 +181,11 @@ void rr_net_peers_stop(rr_net_peers_t *p)
 	rr_free(p);
 }
 
+void rr_net_peers_set_handshake_timeout(rr_net_peers_t *p, uint32_t ms)
+{
+	atomic_store(&p->handshake_ms, ms != 0 ? ms : RR_NET_HANDSHAKE_MS_DEFAULT);
+}
+
 uint16_t rr_net_peers_port(const rr_net_peers_t *p)
 {
 	uint16_t port = 0;
@@ -292,6 +297,7 @@ rr_status_t rr_net_peers_start(const rr_net_peers_config_t *cfg, rr_net_peers_t 
 	atomic_init(&p->fresh, cfg->fresh);
 	p->queue_bytes = cfg->queue_bytes != 0 ? cfg->queue_bytes : RR_NET_QUEUE_BYTES_DEFAULT;
 	p->frame_bytes = cfg->frame_bytes != 0 ? cfg->frame_bytes : RR_NET_FRAME_BYTES_DEFAULT;
+	rr_net_peers_set_handshake_timeout(p, cfg->handshake_timeout_ms);
 
 	if (p->frame_bytes > RR_NET_FRAME_CHUNK_MAX) {
 		p->frame_bytes = RR_NET_FRAME_CHUNK_MAX;

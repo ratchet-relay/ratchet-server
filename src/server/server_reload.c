@@ -242,6 +242,18 @@ static reload_result_t apply_keepalive(struct rr_server *srv, const rr_config_t 
 	return RELOAD_APPLIED;
 }
 
+static reload_result_t apply_handshake_timeout(struct rr_server *srv, const rr_config_t *cand)
+{
+	srv->cfg.global.handshake_timeout_ms = cand->global.handshake_timeout_ms;
+
+	if (srv->net != NULL) {
+		rr_net_peers_set_handshake_timeout(srv->net,
+		                                   (uint32_t) srv->cfg.global.handshake_timeout_ms);
+	}
+
+	return RELOAD_APPLIED;
+}
+
 static reload_result_t apply_accept_clients(struct rr_server *srv, const rr_config_t *cand)
 {
 	bool was = srv->cfg.global.accept_clients;
@@ -314,6 +326,7 @@ static const struct {
     {"server", "reserved_monitor_connections", apply_reserved_monitor},
     {"server", "reserved_admin_connections", apply_reserved_admin},
     {"server", "client_keepalive_ms", apply_keepalive},
+    {"server", "handshake_timeout", apply_handshake_timeout},
     {"server", "accept_clients", apply_accept_clients},
     {"transactions", "txn_max_bytes", apply_txn_max_bytes},
     {"transactions", "txn_max_messages", apply_txn_max_messages},

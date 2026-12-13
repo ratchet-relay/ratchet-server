@@ -42,14 +42,21 @@ static void accept_one(rr_net_peers_t *p, rr_socket_t sock)
 		return;
 	}
 
+	uint32_t limit_ms = atomic_load(&p->handshake_ms);
 	rr_status_t st =
 	    rr_net_conn_accept(&tls->tls, sock, (uint32_t) p->node_id, atomic_load(&p->fresh),
-		                   p->clients != NULL, RR_NET_HANDSHAKE_MS, &a);
+		                   p->clients != NULL, limit_ms, &p->stopping, &a);
 
 	rr_net_tls_ref_release(tls);
 
-	if (st != RR_OK) {
+	if (st == RR_ERR_TIMEOUT) {
+		RR_LOG_DEBUG("a connection did not finish the handshake in time (handshake_timeout = %ums)",
+		             (unsigned) limit_ms);
+	} else if (st != RR_OK) {
 		RR_LOG_DEBUG("a connection was refused, status %d", (int) st);
+	}
+
+	if (st != RR_OK) {
 		return;
 	}
 

@@ -145,6 +145,7 @@ static int test_example_file(void)
 	CHECK(cfg.global.peer_queue_bytes == (64ull << 20));
 	CHECK(cfg.global.accept_clients && cfg.global.max_connections == 256);
 	CHECK(cfg.global.client_keepalive_ms == 30000);
+	CHECK(cfg.global.handshake_timeout_ms == 1000);
 	CHECK(cfg.global.admin_principal[0] == '\0');
 	CHECK(strcmp(cfg.global.peer_tls_ca_path, RR_EXAMPLE_ETC "/tls/nodes-ca.pem") == 0);
 
@@ -721,6 +722,21 @@ static int test_client_settings(void)
 	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK &&
 	      cfg.global.client_keepalive_ms == 0);
 
+	static const struct {
+		const char *text;
+		uint64_t ms;
+	} handshake[] = {{"100ms", 100}, {"500ms", 500}, {"5s", 5000}, {"60s", 60000}, {"1m", 60000}};
+
+	for (size_t i = 0; i < sizeof(handshake) / sizeof(handshake[0]); i++) {
+		snprintf(text, sizeof(text), "%s[server]\nhandshake_timeout = %s\n", base,
+		         handshake[i].text);
+		CHECK(load(text, "/d") == RR_OK);
+		CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK &&
+		      cfg.global.handshake_timeout_ms == handshake[i].ms);
+	}
+
+	CHECK(rr_config_reload_class("server", "handshake_timeout") == RR_RELOAD_LIVE);
+
 	const char *bad[] = {"[server]\nmax_connections = 0\n",
 	                     "[server]\nmax_connections = 4097\n",
 	                     "[server]\nmax_connections = 4096\n",
@@ -728,6 +744,9 @@ static int test_client_settings(void)
 	                     "[server]\nmax_connections = 4000\nreserved_monitor_connections = 97\n",
 	                     "[server]\nclient_keepalive_ms = 999\n",
 	                     "[server]\nclient_keepalive_ms = 3600001\n",
+	                     "[server]\nhandshake_timeout = 99ms\n",
+	                     "[server]\nhandshake_timeout = 60001ms\n",
+	                     "[server]\nhandshake_timeout = 0\n",
 	                     "[security]\nadmin_principal = admin\n",
 	                     "[security]\nadmin_principal = spiffe://\n",
 	                     "[security]\nadmin_principal = spiffe://a b\n"};
@@ -738,6 +757,9 @@ static int test_client_settings(void)
 	                       "reserved_monitor_connections = ",
 	                       "client_keepalive_ms = ",
 	                       "client_keepalive_ms = ",
+	                       "handshake_timeout = 99 ms",
+	                       "handshake_timeout = 60001 ms",
+	                       "handshake_timeout = 0 ms",
 	                       "admin_principal = ",
 	                       "admin_principal = ",
 	                       "admin_principal = "};
@@ -1073,6 +1095,7 @@ static int test_reload_classes(void)
 	    {"server", "reserved_admin_connections"},
 	    {"server", "accept_clients"},
 	    {"server", "client_keepalive_ms"},
+	    {"server", "handshake_timeout"},
 	    {"transactions", "txn_max_bytes"},
 	    {"transactions", "txn_max_messages"},
 	    {"transactions", "txn_timeout_ms"},

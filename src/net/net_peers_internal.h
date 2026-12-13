@@ -22,7 +22,7 @@
 #define RR_NET_QUEUE_BYTES_DEFAULT (64ull * 1024 * 1024)
 #define RR_NET_FRAME_BYTES_DEFAULT (256u * 1024u)
 #define RR_NET_CONNECT_MS 2000u
-#define RR_NET_HANDSHAKE_MS 1000u
+#define RR_NET_HANDSHAKE_MS_DEFAULT 1000u
 #define RR_NET_RETRY_MS 500u
 #define RR_NET_REDIAL_MAX_MS 30000u /* a guess: the longest pause before a redial */
 #define RR_NET_IDLE_MS 30000u
@@ -98,8 +98,9 @@ void rr_net_peers_tls_free(rr_net_peers_t *p);
 struct rr_net_peers {
 	int32_t node_id;
 	uint64_t queue_bytes;
-	uint32_t frame_bytes;  /* the largest chunk of a fragment this node sends */
-	rr_net_tls_ref_t *tls; /* replaced by rr_net_peers_reload_tls. Take it with _acquire. */
+	uint32_t frame_bytes;          /* the largest chunk of a fragment this node sends */
+	_Atomic uint32_t handshake_ms; /* time for one handshake in all, read when it starts */
+	rr_net_tls_ref_t *tls;         /* replaced by rr_net_peers_reload_tls. Take it with _acquire. */
 	rr_mutex_t tls_mu;
 	bool tls_mu_ready;
 	_Atomic uint64_t tls_loads; /* TLS contexts built: 1 at start, one more for each reload */

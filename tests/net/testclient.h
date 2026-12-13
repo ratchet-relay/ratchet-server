@@ -4,6 +4,7 @@
 #define RRT_TESTCLIENT_H
 
 #include <openssl/ssl.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -34,5 +35,12 @@ void rrt_client_close(rrt_client_t *c);
 
 /* Change the read timeout of an open client. The default is 5 seconds. */
 int rrt_client_set_timeout(rrt_client_t *c, unsigned seconds);
+
+/*
+ * Hold a raw TCP connection open and drop what the peer sends until the peer closes it. trickle
+ * sends a TLS record header that announces 16 KB, then one byte every 200 ms. Returns the
+ * milliseconds until the close, or -1 when it was still open after limit_ms.
+ */
+long rrt_raw_hold(int fd, bool trickle, long limit_ms);
 
 #endif

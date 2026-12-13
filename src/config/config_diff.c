@@ -36,6 +36,7 @@ static const struct {
     {"server", "reserved_admin_connections"},
     {"server", "accept_clients"},
     {"server", "client_keepalive_ms"},
+    {"server", "handshake_timeout"},
     {"transactions", "txn_max_bytes"},
     {"transactions", "txn_max_messages"},
     {"transactions", "txn_timeout_ms"},

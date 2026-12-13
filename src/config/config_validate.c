@@ -63,6 +63,14 @@ static rr_status_t validate_global(const rr_global_config_t *g, char *err, size_
 		            (unsigned) g->client_keepalive_ms);
 	}
 
+	/* Both ends are a guess: under 100 ms a loaded host may fail a sound handshake. */
+	if (g->handshake_timeout_ms < 100 || g->handshake_timeout_ms > 60000) {
+		return fail(
+		    err, err_len,
+		    "handshake_timeout must be between 100 ms and 60 s (handshake_timeout = %llu ms)",
+		    (unsigned long long) g->handshake_timeout_ms);
+	}
+
 	if (g->max_connections == 0 || g->max_connections > RR_CONNECTIONS_MAX) {
 		return fail(err, err_len, "max_connections must be between 1 and %u (max_connections = %u)",
 		            (unsigned) RR_CONNECTIONS_MAX, (unsigned) g->max_connections);

@@ -50,8 +50,10 @@ static rr_net_conn_t *dial_once(rr_net_link_t *l)
 		return NULL;
 	}
 
-	rr_status_t st = rr_net_conn_dial(&tls->tls, l->host, l->port, l->id, (uint32_t) p->node_id,
-	                                  atomic_load(&p->fresh), RR_NET_CONNECT_MS, &c);
+	uint32_t limit_ms = atomic_load(&p->handshake_ms);
+	rr_status_t st =
+	    rr_net_conn_dial(&tls->tls, l->host, l->port, l->id, (uint32_t) p->node_id,
+		                 atomic_load(&p->fresh), RR_NET_CONNECT_MS, limit_ms, &p->stopping, &c);
 
 	rr_net_tls_ref_release(tls);
 
@@ -59,8 +61,13 @@ static rr_net_conn_t *dial_once(rr_net_link_t *l)
 		return c;
 	}
 
-	RR_LOG_DEBUG("cannot connect to node %d, status %d (host = %s, port = %u)", (int) l->id,
-	             (int) st, l->host, (unsigned) l->port);
+	if (st == RR_ERR_TIMEOUT) {
+		RR_LOG_DEBUG("node %d did not finish the handshake in time (handshake_timeout = %ums)",
+		             (int) l->id, (unsigned) limit_ms);
+	} else {
+		RR_LOG_DEBUG("cannot connect to node %d, status %d (host = %s, port = %u)", (int) l->id,
+		             (int) st, l->host, (unsigned) l->port);
+	}
 	rest(l, RR_NET_RETRY_MS);
 	return NULL;
 }

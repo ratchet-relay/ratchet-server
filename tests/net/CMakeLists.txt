@@ -12,7 +12,7 @@ target_compile_definitions(test_net_client PRIVATE
 add_dependencies(test_net_client ext_test_good ext_test_reject)
 add_test(NAME net_client COMMAND test_net_client)
 
-add_executable(test_net_peers test_net_peers.c testpki.c)
+add_executable(test_net_peers test_net_peers.c testclient.c testpki.c)
 target_link_libraries(test_net_peers PRIVATE rr_net rr_testcommon)
 add_test(NAME net_peers COMMAND test_net_peers)
 
