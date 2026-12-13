@@ -17,6 +17,10 @@ name: CI
 # A run whose changes are all documentation (*.md, docs/, LICENSE*) or under .github/ skips format,
 # tidy and the builds. They still report, as skipped or as passed with no steps, so the required
 # checks are met. If "changes" fails, everything runs. Manual runs always run everything.
+#
+# The tests/bench cases run in "tidy", the only job that builds RR_BENCH, when a run changes
+# rr_bench, its tests or the code they share (BENCH_PATHS), in every manual run, and when
+# "changes" fails.
 on:
   pull_request:
   merge_group:
@@ -41,6 +45,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.diff.outputs.code }}
+      bench: ${{ steps.diff.outputs.bench }}
     steps:
       - name: Checkout code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -51,10 +56,13 @@ jobs:
         id: diff
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          # rr_bench, its tests, the CLI code it links and the certificate script its test runs.
+          BENCH_PATHS: '^(src|tests)/bench/|^src/cli/(cli_|CMakeLists\.txt$)|^tools/(bench_certs\.sh|rr_certgen\.in)$'
         run: |
           if [ -z "$BASE" ]; then
             echo "No base commit (manual run): run everything."
             echo "code=true" >> "$GITHUB_OUTPUT"
+            echo "bench=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -69,6 +77,13 @@ jobs:
           else
             echo "Only documentation and .github changed: the builds and tests are skipped."
             echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          if grep -qE "$BENCH_PATHS" "$RUNNER_TEMP/files"; then
+            echo "rr_bench or the code it shares changed: tidy runs the tests/bench cases."
+            echo "bench=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "bench=false" >> "$GITHUB_OUTPUT"
           fi
 
   format:
@@ -126,6 +141,7 @@ jobs:
           fetch-depth: 0
 
       - name: Configure CMake
+        id: configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DRR_TEST_HOOKS=ON -DRR_BENCH=ON
 
       # Only the lines a change adds or edits are checked; existing warnings elsewhere do not fail.
@@ -146,6 +162,13 @@ jobs:
             echo "::error::clang-tidy found problems on changed lines."
             exit 1
           fi
+
+      # Only this job builds RR_BENCH, so the bench tests run here, after tidy even if it failed.
+      - name: rr_bench tests
+        if: ${{ !cancelled() && steps.configure.outcome == 'success' && needs.changes.outputs.bench != 'false' }}
+        run: |
+          cmake --build build --target src/bench/all tests/bench/all
+          ctest --test-dir build/tests/bench --output-on-failure --timeout 300 -j "$(nproc)"
 
   # A matrix job skipped as a whole reports under its unexpanded name, so each step skips instead.
   build:
