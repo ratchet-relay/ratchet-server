@@ -13,7 +13,7 @@ static void usage(FILE *to)
 	    "Usage: rr_topic drop-topic [options] NAME\n\n"
 	    "Drop a topic and all its data. It cannot be undone. Needs admin on the topic name.\n\n"
 	    "The tool first asks the server what the drop would remove and prints it. Without --force\n"
-	    "it stops there, drops nothing and exits 1.\n\n"
+	    "it stops there, drops nothing and exits 5.\n\n"
 	    "An open or prepared transaction of the topic refuses the drop, also with --force, unless\n"
 	    "you give --abort-transactions. Active consumers never do: they end with the error\n"
 	    "TOPIC_DELETED. The rules whose topic pattern is exactly NAME go with the topic. A prefix\n"
@@ -142,7 +142,7 @@ int topic_drop(int argc, char **argv)
 
 	if (!force) {
 		fputs("rr_topic: dry run: nothing was dropped: run again with --force\n", stderr);
-		rc = CLI_EXIT_FAIL;
+		rc = CLI_EXIT_DRY_RUN;
 		goto out;
 	}
 

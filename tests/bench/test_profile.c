@@ -272,7 +272,7 @@ static int test_commit(void)
 	char *plain[] = {"commit", "--profile=" PROFILE, NULL};
 
 	/* commit of 300 messages with fsync off writes but makes no sync. */
-	CHECK(commit_with(good, plain, 2) == BENCH_EXIT_BUDGET);
+	CHECK(commit_with(good, plain, 2) == CLI_EXIT_DEGRADED);
 	CHECK(record_has("\"messages\": 300, \"transactions\": 3,"));
 	CHECK(record_has("\"durable\": false"));
 	CHECK(record_has("\"args\": \"--dir=" WORK " --count=300 --fsync=off --output=" RECORD
@@ -441,7 +441,7 @@ static int test_compare(void)
 	const char *rise = "[compare]\nmetric = write-bytes\nthreshold = 0\n";
 
 	CHECK(make_records() == 0);
-	CHECK(run_with(bench_compare, rise, plain, 5) == BENCH_EXIT_BUDGET);
+	CHECK(run_with(bench_compare, rise, plain, 5) == CLI_EXIT_DEGRADED);
 
 	/* Flags win over the profile: a wider threshold, or another metric. */
 	char *wide[] = {"compare", "--threshold=500", "-P", PROFILE, OLD_RECORD, NEW_RECORD, NULL};

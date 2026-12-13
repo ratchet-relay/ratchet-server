@@ -327,9 +327,9 @@ expect_exit "profile.conf exists" 1 "profile.conf exists" run --spiffe-id="$ID" 
 [ "$(cat "$WORK/only/profile.conf")" = "host = keep" ] || fail "profile.conf was replaced"
 
 # A client tool reads the bundle: it gets past the files and fails only on the closed port.
-expect_exit "tool reads profile" 1 "cannot connect to 127.0.0.1:9: connection failed" \
+expect_exit "tool reads profile" 3 "cannot connect to 127.0.0.1:9: connection failed" \
 	env XDG_CONFIG_HOME="$XDG" RR_PROFILE= "$TOPIC" list-topics --profile=me --timeout=2
-expect_exit "tool reads RR_PROFILE" 1 "cannot connect to 127.0.0.1:9: connection failed" \
+expect_exit "tool reads RR_PROFILE" 3 "cannot connect to 127.0.0.1:9: connection failed" \
 	env XDG_CONFIG_HOME="$XDG" RR_PROFILE=me "$TOPIC" list-topics --timeout=2
 grep -q "hint: is a node listening on 127.0.0.1:9" "$WORK/out.log" || fail "no hint on a failed connect"
 grep -q "enddate -in $P/api.crt" "$WORK/out.log" || fail "the hint does not name the certificate"

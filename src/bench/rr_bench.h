@@ -295,9 +295,6 @@ bool bench_frac_le(uint64_t a, uint64_t b, uint64_t c, uint64_t d);
 rr_status_t bench_decimal_parse(const char *s, unsigned decimals_max, uint64_t *num,
                                 uint64_t *scale);
 
-/* Exit code of a run that finished but passed a budget. */
-#define BENCH_EXIT_BUDGET 4
-
 #define BENCH_BUDGETS_MAX 16u
 
 typedef enum bench_budget_key {

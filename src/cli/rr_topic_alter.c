@@ -20,7 +20,7 @@ static void usage(FILE *to)
 	      "  --segment-bytes=S       segment file roll size, at least 16MB, e.g. 1GB\n\n"
 	      "A change that raises a value applies at once. A change that reduces a value (a shorter\n"
 	      "retention, a lower largest message, a smaller segment) prints what it does. Without\n"
-	      "--force it stops there, changes nothing and exits 1. Stored messages are never\n"
+	      "--force it stops there, changes nothing and exits 5. Stored messages are never\n"
 	      "rewritten.\n\n"
 	      "Options:\n"
 	      "  --dry-run    print the old and new values and the effect, and change nothing\n"
@@ -296,7 +296,7 @@ int topic_alter(int argc, char **argv)
 
 		if (!force) {
 			fputs("rr_topic: dry run: nothing was changed: run again with --force\n", stderr);
-			rc = CLI_EXIT_FAIL;
+			rc = CLI_EXIT_DRY_RUN;
 			goto out;
 		}
 	}

@@ -140,7 +140,7 @@ static int test_exit_and_record(void)
 	CHECK(
 	    record_has("{\"key\": \"syncs-per-msg\", \"limit\": \"0\", \"count\": 0, \"pass\": true}"));
 
-	CHECK(run_commit("--budget=writes-per-msg=0") == BENCH_EXIT_BUDGET);
+	CHECK(run_commit("--budget=writes-per-msg=0") == CLI_EXIT_DEGRADED);
 	CHECK(record_has("\"key\": \"writes-per-msg\", \"limit\": \"0\""));
 	CHECK(record_has("\"pass\": false"));
 

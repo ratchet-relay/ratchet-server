@@ -4,7 +4,8 @@
 #
 # Every shipped tool follows the command-line rules in CLAUDE.md: -v and --version print
 # "<tool> <version>", -h and --help exit 0, an unknown option exits 2, --opt=VALUE and --opt VALUE
-# do the same, and --opt -x is refused. Each tool has one row below; the cli_parser check fails
+# do the same, and --opt -x is refused. A tool that connects exits 1 when --cert cannot be read and
+# 3 when the node does not answer. Each tool has one row below; the cli_parser check fails
 # when a tool has none. A row of a tool whose path is not given (rr_bench without RR_BENCH) is
 # skipped.
 set -u
@@ -95,9 +96,35 @@ row() {
 	fi
 }
 
+# conn_row <name> <command or -> <args...>: an unreadable --cert exits 1, a closed port exits 3.
+conn_row() {
+	local name=$1 cmd=$2 tool got
+	shift 2
+
+	tool=$(path_of "$name") || return 0
+	local sub=()
+	[ "$cmd" = - ] || sub=("$cmd")
+
+	run "$WORK/out" "$tool" ${sub[@]+"${sub[@]}"} "${CONN[@]}" "$@"
+	got=$?
+	if [ "$got" -ne 1 ] || ! grep -q "cannot read the file (--cert = $WORK/none.crt)" "$WORK/out"; then
+		fail "$name with no --cert file: exit $got, wanted 1: $(head -n 2 "$WORK/out")"
+	fi
+
+	run "$WORK/out" "$tool" ${sub[@]+"${sub[@]}"} "${CLOSED[@]}" "$@"
+	got=$?
+	if [ "$got" -ne 3 ] || ! grep -q "cannot connect" "$WORK/out"; then
+		fail "$name to a closed port: exit $got, wanted 3: $(head -n 2 "$WORK/out")"
+	fi
+}
+
 rm -rf "$WORK"
 mkdir -p "$WORK"
 cd "$WORK" || exit 1
+
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=cli-rules \
+	-days 1 -keyout "$WORK/c.key" -out "$WORK/c.crt" > /dev/null 2>&1 || fail "openssl req"
+CLOSED=(--port=1 --cert="$WORK/c.crt" --key="$WORK/c.key" --ca="$WORK/c.crt" --timeout=1)
 
 RRD_PATH=$(path_of rrd) && export RR_CTL_RRD=$RRD_PATH
 
@@ -113,6 +140,13 @@ row rr_publish - host 127.0.0.1 "${CONN[@]}" --id=00000000-0000-0000-0000-000000
 row rr_health - host 127.0.0.1 "${CONN[@]}"
 row rr_cluster list-groups host 127.0.0.1 "${CONN[@]}"
 row rr_bench compare metric commit_p50 "$WORK/none-a.json" "$WORK/none-b.json"
+
+conn_row rr_topic list-topics
+conn_row rr_acl drop-principal spiffe://rr.test/svc
+conn_row rr_protobuf list-schemas orders
+conn_row rr_publish - --id=00000000-0000-0000-0000-000000000001 --value=x orders
+conn_row rr_health -
+conn_row rr_cluster list-groups
 
 [ "$RUNS" -eq "${#TOOLS[@]}" ] || fail "$RUNS rows ran for ${#TOOLS[@]} tools: a tool has no row"
 

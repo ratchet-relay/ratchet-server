@@ -35,14 +35,14 @@ void cluster_usage(FILE *to)
 	    "wipes nothing: stop the nodes, wipe their data folders and run start-cluster again.\n"
 	    "The settings that every node must share are set here and saved by every node: they are\n"
 	    "not in rr.conf. The tool prints the values that the cluster got.\n"
-	    "The exit code is 0 when the cluster is healthy, 3 on a failure, 2 for a usage error.\n\n"
+	    "The exit code is 0 when the cluster is healthy, 1 when a node refused, 3 when a node\n"
+	    "gave no answer before the commit, 4 when the nodes committed but the wait ended first.\n\n"
 	    "list-nodes lists the members of the cluster and the health of each, as the node that you\n"
 	    "connect to knows it. Any node answers. You need monitor or admin on \"*\".\n"
 	    "A node with no recent report shows as unknown. A node with the reason \"a group not\n"
 	    "open\" serves its other groups: list-groups shows the group. The exit code is 0 when\n"
-	    "every node is ok, 1 when one is degraded or unknown, 3 when one is unhealthy or the node\n"
-	    "gives no answer, 2 for a usage error. The leader role is the leader of the cluster\n"
-	    "group.\n\n"
+	    "every node is ok, 6 when one is degraded or unknown, 7 when one is unhealthy. The leader\n"
+	    "role is the leader of the cluster group.\n\n"
 	    "list-groups lists the groups: the cluster group, the default group, then the others\n"
 	    "in the order they were made. Each group shows its leader, its topics, the size of its\n"
 	    "log on the node that you connect to (an upper bound), and its members. A group is\n"
@@ -50,21 +50,21 @@ void cluster_usage(FILE *to)
 	    "open on it, or no leader is known. A node that does not have the group open shows no\n"
 	    "members for it: ask a node that does.\n"
 	    "Any node answers. You need monitor or admin on \"*\". The exit code is 0 when no group\n"
-	    "is degraded, 1 when one is, 3 when the node gives no answer, 2 for a usage error.\n\n"
+	    "is degraded, 6 when one is.\n\n"
 	    "show-settings prints the cluster-wide settings in use on the node that you connect to.\n"
 	    "You need monitor or admin on \"*\".\n\n"
 	    "set-setting changes one cluster-wide setting: give exactly one of the four options. The\n"
 	    "leader saves the change in its log and every node applies it. You need admin on \"*\". "
 	    "It\n"
-	    "exits 0 when the leader accepted the change (run show-settings to see it), 3 when it\n"
-	    "refused or gave no answer, 2 for a usage error. --max-inflight-appends, --min-voters and\n"
-	    "--max-groups act at once. --max-frame-bytes is saved at once but each node uses it\n"
+	    "exits 0 when the leader accepted the change (run show-settings to see it), 1 when it\n"
+	    "refused. --max-inflight-appends, --min-voters and --max-groups act at once.\n"
+	    "--max-frame-bytes is saved at once but each node uses it\n"
 	    "after its next restart: the tool says so.\n\n",
 	    to);
 	fputs(
 	    "The other commands change the membership. You need admin on \"*\". The leader accepts\n"
 	    "the change and answers at once: run list-nodes to see the result. They exit 0 when the\n"
-	    "leader accepted the change, 3 when it refused or gave no answer, 2 for a usage error.\n"
+	    "leader accepted the change, 1 when it refused.\n"
 	    "A node is named by its address HOST:PORT, as written in its certificate and in the peer\n"
 	    "lines. Write an IPv6 address in brackets: [::1]:7443. The node id is a hash of the\n"
 	    "address: the leader derives it and the command prints it.\n"
@@ -86,18 +86,16 @@ void cluster_usage(FILE *to)
 	    "--node, or without --node to the voter with an ok report and the most log. The voter\n"
 	    "must have an ok health report and every committed entry. The group takes no publish\n"
 	    "until the transfer ends, at most one election timeout. You need admin on \"*\". The\n"
-	    "tool waits for the new leader, at most -t. It exits 0 when the voter leads, 3 when the\n"
-	    "leader refused, the transfer timed out, another voter won or -t passed, 2 for a usage\n"
-	    "error.\n\n",
+	    "tool waits for the new leader, at most -t. It exits 0 when the voter leads, 1 when the\n"
+	    "leader refused, the transfer timed out or another voter won, 4 when -t passed first.\n\n",
 	    to);
-	fputs(
-	    "resolve-txn rolls back a prepared transaction that no client decides. The log of the\n"
-	    "server names the oldest one. If the database of the client has committed, its messages\n"
-	    "are lost. You need admin on \"*\" or the certificate that prepared it. Without --force\n"
-	    "the tool prints what it would do, rolls back nothing and exits 3. It exits 0 when the\n"
-	    "transaction is rolled back (also when it was before), 3 when it is committed or unknown\n"
-	    "or there is no answer, 2 for a usage error.\n\n",
-	    to);
+	fputs("resolve-txn rolls back a prepared transaction that no client decides. The log of the\n"
+	      "server names the oldest one. If the database of the client has committed, its messages\n"
+	      "are lost. You need admin on \"*\" or the certificate that prepared it. Without --force\n"
+	      "the tool prints what it would do, rolls back nothing and exits 5. It exits 0 when the\n"
+	      "transaction is rolled back (also when it was before), 1 when it is committed or\n"
+	      "unknown.\n\n",
+	      to);
 	fputs(
 	    "Options (a value follows = or a space, as in --host=HOST or --host HOST; a short letter\n"
 	    "takes a space or no space, as in -H HOST or -HHOST):\n"
@@ -134,7 +132,9 @@ void cluster_usage(FILE *to)
 	    "  -t, --timeout=SECONDS  limit for connect, read and write (default 10)\n"
 	    "  --profile=NAME         read the options left out from a profile (default: RR_PROFILE,\n"
 	    "                         else \"default\" when it exists and no --cert, --key or --ca\n"
-	    "                         is given), ~/.config/ratchet/profiles/NAME/profile.conf\n",
+	    "                         is given), ~/.config/ratchet/profiles/NAME/profile.conf\n\n"
+	    "Exit codes of every command: 0 done, 1 refused, 2 usage error, 3 no answer from the node\n"
+	    "(a change that was sent may be done: look before you run it again), 4 to 7 as above.\n",
 	    to);
 }
 
@@ -254,8 +254,7 @@ static int show_settings(rrc_conn_t *c)
 	rrc_status_t st = rrc_cluster_settings(c, &s);
 
 	if (st != RRC_OK) {
-		cli_report("rr_cluster", c, st);
-		return CLUSTER_EXIT_FAILED;
+		return cli_report("rr_cluster", c, st);
 	}
 
 	printf("max_frame_bytes = %llu\nmax_inflight_appends = %llu\nmin_voters = %llu\n"
@@ -297,12 +296,11 @@ static int set_setting(rrc_conn_t *c, uint16_t key, const rrc_cluster_settings_t
 		        "rr_cluster: min_voters = %llu is above the voters of the cluster: to raise the "
 		        "voters, run add-node first, then set min_voters\n",
 		        (unsigned long long) value);
-		return CLUSTER_EXIT_FAILED;
+		return CLI_EXIT_FAIL;
 	}
 
 	if (st != RRC_OK) {
-		cli_report("rr_cluster", c, st);
-		return CLUSTER_EXIT_FAILED;
+		return cli_report("rr_cluster", c, st);
 	}
 
 	printf("rr_cluster: the leader accepted %s = %llu\n", name, (unsigned long long) value);
@@ -348,18 +346,16 @@ static int list_nodes(rrc_conn_t *c)
 	rrc_status_t st = rrc_node_list(c, &nodes, &count);
 
 	if (st != RRC_OK) {
-		cli_report("rr_cluster", c, st);
-		return CLUSTER_EXIT_FAILED;
+		return cli_report("rr_cluster", c, st);
 	}
 
 	cluster_print_nodes(nodes, count, false);
 
+	/* The worst node decides: CLI_EXIT_UNHEALTHY is above CLI_EXIT_DEGRADED. */
 	for (size_t i = 0; i < count; i++) {
-		if (nodes[i].state == RRC_HEALTH_UNHEALTHY) {
-			exit_code = CLUSTER_EXIT_FAILED;
-		} else if (nodes[i].state != RRC_HEALTH_OK && exit_code == 0) {
-			exit_code = CLUSTER_EXIT_DEGRADED;
-		}
+		int code = cli_health_exit(nodes[i].state);
+
+		exit_code = code > exit_code ? code : exit_code;
 	}
 
 	rrc_node_free(nodes);
@@ -415,17 +411,17 @@ static int change_node(rrc_conn_t *c, command_t cmd, const char *host, uint16_t 
 		    "rr_cluster: drop-node refused: it would leave fewer voters than min_voters = %llu; "
 		    "run add-node to replace the voter first, or lower min_voters with set-setting\n",
 		    (unsigned long long) s.min_voters);
-		return CLUSTER_EXIT_FAILED;
+		return CLI_EXIT_FAIL;
 	}
 
 	if (st != RRC_OK) {
-		cli_report("rr_cluster", c, st);
+		int code = cli_report("rr_cluster", c, st);
 
 		if (st == RRC_ERR_SERVER && rrc_last_server_error(c) == RRC_SRV_MEMBER_IS_LEADER) {
 			hint_led_groups(c, host, port);
 		}
 
-		return CLUSTER_EXIT_FAILED;
+		return code;
 	}
 
 	printf("rr_cluster: the leader accepted the change for %s:%u (node id %d); run list-nodes "
@@ -484,6 +480,12 @@ static void abort_all(rrc_conn_t *const *conns, size_t from, size_t count,
 	}
 }
 
+/* A refusal outranks no answer: running it again cannot fix a refusal. */
+static int worse(int a, int b)
+{
+	return a == CLI_EXIT_FAIL || b == CLI_EXIT_FAIL ? CLI_EXIT_FAIL : (a != CLI_EXIT_OK ? a : b);
+}
+
 static void close_all(rrc_conn_t **conns, size_t count)
 {
 	for (size_t i = 0; i < count; i++) {
@@ -519,7 +521,7 @@ static int report_wait(const rrc_found_node_t *nodes, size_t count, uint32_t wai
 
 	fprintf(stderr, "  nothing was wiped and the nodes keep running as members: run list-nodes, or "
 	                "wipe every data folder and run start-cluster again\n");
-	return CLUSTER_EXIT_FAILED;
+	return CLI_EXIT_NOT_FINISHED;
 }
 
 /* Gives a forming node the member list of the cluster. A node that is listed already is skipped. */
@@ -545,7 +547,7 @@ static int join_step(const cli_conn_opts_t *conn, rrc_conn_t *c, const char *hos
 		        "rr_cluster: add-node needs a cluster of 2 or more voters (it has %u): nothing was "
 		        "changed\n",
 		        j.voters);
-		return CLUSTER_EXIT_FAILED;
+		return CLI_EXIT_FAIL;
 	}
 
 	if (st == RRC_ERR_SERVER && j.server_error == RRC_SRV_BUSY) {
@@ -554,13 +556,13 @@ static int join_step(const cli_conn_opts_t *conn, rrc_conn_t *c, const char *hos
 		        "drop-node has not applied yet. Nothing was changed: run add-node again in a "
 		        "moment\n",
 		        host, (unsigned) port);
-		return CLUSTER_EXIT_FAILED;
+		return CLI_EXIT_FAIL;
 	}
 
 	if (st != RRC_OK) {
 		print_refusal("the member list", &node, st, j.server_error);
 		fprintf(stderr, "  the node %s:%u was not added\n", host, (unsigned) port);
-		return CLUSTER_EXIT_FAILED;
+		return cli_status_exit(st);
 	}
 
 	return 0;
@@ -574,29 +576,30 @@ static int start_cluster(const cli_conn_opts_t *conn, const rrc_found_node_t *no
 	uint32_t digest = 0;
 	size_t failed = 0;
 	size_t committed = 0;
+	int code = CLI_EXIT_OK;
 	rrc_options_t base = {0};
 	rrc_found_wait_t wait = {0};
 
 	for (size_t i = 0; i < count; i++) {
 		cli_conn_opts_t o = *conn;
-		int code;
+		int one;
 
 		o.host = nodes[i].host;
 		o.port = nodes[i].port;
-		code = cli_connect("rr_cluster", &o, &conns[i]);
+		one = cli_connect("rr_cluster", &o, &conns[i]);
 
-		if (code == CLI_EXIT_USAGE) {
+		if (one == CLI_EXIT_USAGE) {
 			close_all(conns, count);
 			return CLI_EXIT_USAGE;
 		}
 
-		failed += code != CLI_EXIT_OK;
+		code = worse(code, one);
 	}
 
-	if (failed > 0) {
+	if (code != CLI_EXIT_OK) {
 		close_all(conns, count);
 		fprintf(stderr, "rr_cluster: no node was changed: fix the connections and run it again\n");
-		return CLUSTER_EXIT_FAILED;
+		return code;
 	}
 
 	for (size_t i = 0; i < count; i++) {
@@ -604,16 +607,16 @@ static int start_cluster(const cli_conn_opts_t *conn, const rrc_found_node_t *no
 
 		if (st[i] != RRC_OK) {
 			report_refusal("FOUND_PREPARE", &nodes[i], conns[i], st[i]);
-			failed++;
+			code = worse(code, cli_status_exit(st[i]));
 		}
 	}
 
-	if (failed > 0) {
+	if (code != CLI_EXIT_OK) {
 		abort_all(conns, 0, count, nodes);
 		close_all(conns, count);
 		fprintf(stderr, "rr_cluster: the founding was aborted: every node is forming, nothing is "
 		                "saved\n");
-		return CLUSTER_EXIT_FAILED;
+		return code;
 	}
 
 	for (size_t i = 0; i < count; i++) {
@@ -632,7 +635,7 @@ static int start_cluster(const cli_conn_opts_t *conn, const rrc_found_node_t *no
 			close_all(conns, count);
 			fprintf(stderr, "rr_cluster: the founding was aborted: no node committed, nothing is "
 			                "saved\n");
-			return CLUSTER_EXIT_FAILED;
+			return cli_status_exit(st[i]);
 		}
 	}
 
@@ -643,7 +646,7 @@ static int start_cluster(const cli_conn_opts_t *conn, const rrc_found_node_t *no
 		        "rr_cluster: %u of %u nodes committed and keep their member list; nothing "
 		        "was wiped: stop the nodes, wipe their data folders and run it again\n",
 		        (unsigned) committed, (unsigned) count);
-		return CLUSTER_EXIT_FAILED;
+		return CLI_EXIT_FAIL;
 	}
 
 	base.cert_file = conn->cert;
@@ -659,7 +662,7 @@ static int start_cluster(const cli_conn_opts_t *conn, const rrc_found_node_t *no
 
 	if (st[0] != RRC_OK) {
 		fprintf(stderr, "rr_cluster: cannot wait for the cluster: %s\n", rrc_strerror(st[0]));
-		return CLUSTER_EXIT_FAILED;
+		return CLI_EXIT_NOT_FINISHED;
 	}
 
 	printf("rr_cluster: the cluster of %u nodes (%u voters) is healthy\n", (unsigned) count,
@@ -965,7 +968,7 @@ int main(int argc, char **argv)
 	code = cli_connect("rr_cluster", &conn, &c);
 
 	if (code != CLI_EXIT_OK) {
-		return code == CLI_EXIT_USAGE ? CLI_EXIT_USAGE : CLUSTER_EXIT_FAILED;
+		return code;
 	}
 
 	exit_code = cmd == CMD_ADD ? join_step(&conn, c, node_host, node_port) : 0;
