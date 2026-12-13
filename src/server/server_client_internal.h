@@ -71,7 +71,8 @@ typedef struct client_req {
 	uint32_t topic_id;
 	rr_server_group_t *group; /* a commit or SEEK that waits: its group */
 	uint64_t index;
-	bool lost; /* the entry at index left the log of this node: its outcome is unknown */
+	bool lost;         /* the entry at index left the log of this node: its outcome is unknown */
+	bool cluster_read; /* the topic lookup ran on cluster state no older than the request */
 	uint64_t deadline_us;
 	char name[RR_TOPIC_NAME_MAX];
 	rr_server_drop_impact_t impact;        /* a TOPIC_DROP that waits: the counts before the drop */
@@ -323,6 +324,19 @@ void rr_srvprepared_release(const client_req_t *req);
 
 /* Raft thread, every tick: warn about the oldest prepared transaction, abort the too old ones. */
 void rr_srvprepared_tick(rr_server_group_t *g);
+
+/* Raft thread: run a request again, as when it arrived. */
+void rr_srvcl_dispatch(struct rr_server *srv, client_req_t *req);
+
+/*
+ * Raft thread: a request found no topic of its name. Unless it already looked on current cluster
+ * state, it waits for a read index of the cluster group, then runs again: true, the request is
+ * kept. False: answer UNKNOWN_TOPIC, the topic does not exist.
+ */
+bool rr_srvtwait_unknown(struct rr_server *srv, client_req_t *req, uint32_t request_id);
+
+/* Raft thread: answer every waiting request BUSY. */
+void rr_srvtwait_close(struct rr_server *srv);
 
 /*
  * Raft thread: open a subscription (SUBSCRIBE). Needs consume on the topic, checked before the

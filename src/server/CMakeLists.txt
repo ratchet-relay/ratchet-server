@@ -64,6 +64,7 @@ add_library(rr_server STATIC
 	server_snapshot_swap.c
 	server_snapshot_verify.c
 	server_sub.c
+	server_topic_wait.c
 	server_sweep.c
 	server_retention.c
 	server_topic.c

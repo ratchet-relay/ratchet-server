@@ -456,6 +456,10 @@ static bool route(struct rr_server *srv, client_req_t *req, rr_net_subscribe_t *
 		return false;
 	}
 
+	if (*topic_id == 0 && rr_srvtwait_unknown(srv, req, rid)) {
+		return false;
+	}
+
 	if (*topic_id == 0 || rr_server_topic_dropping(g, *topic_id)) {
 		fail(srv, req, rid, RR_NET_ERR_UNKNOWN_TOPIC);
 		return false;

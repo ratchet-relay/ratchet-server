@@ -72,6 +72,9 @@ cluster group out: it gives no vote and takes no log and no snapshot of it. It l
 list. It opens no data group, and with no member list it links to no other node and refuses
 their links. The other nodes still count it as a voter of the cluster group and of each data
 group that lists it, so each has one voter less until the repair. They keep dialing the node, and it logs a WARN for each link it refuses.
+It answers every client request with `NO_LEADER`, which a client retries on another node, except
+health: that answers any client with a certificate of the cluster's CA, unhealthy with the reason
+`cluster group copy lost`, so `rr_health` exits 7. No other node sends a client to it.
 
 Who is affected: an operator whose node lost `<txlog_dir>/0`.
 

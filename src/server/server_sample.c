@@ -48,6 +48,8 @@ void rr_srvsample_check(struct rr_server *srv, client_req_t *req)
 		fail(req, m.request_id, code);
 	} else if (rr_srvcl_consumer_redirect(grp, m.request_id, req->reply)) {
 		RR_LOG_DEBUG("a sample on the leader was redirected to another node");
+	} else if (topic_id == 0 && rr_srvtwait_unknown(srv, req, m.request_id)) {
+		return;
 	} else if (topic_id == 0 || rr_server_topic_dropping(grp, topic_id)) {
 		fail(req, m.request_id, RR_NET_ERR_UNKNOWN_TOPIC);
 	} else {
