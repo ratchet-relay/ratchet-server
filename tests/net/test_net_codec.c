@@ -9,6 +9,7 @@
 #include "ratchet/net/client_frame.h"
 #include "ratchet/net/frame.h"
 #include "ratchet/net/msg.h"
+#include "ratchet/net/peer_members_frame.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \
@@ -659,13 +660,13 @@ static int test_client_frames(void)
 	CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_ERR_CORRUPT);
 	rr_put_le32(hdr + 8, 0);
 
-	for (uint8_t type = RR_NET_FRAME_READ_INDEX_OK + 1; type < 16; type++) {
+	for (uint8_t type = RR_NET_FRAME_MEMBERS + 1; type < 16; type++) {
 		hdr[1] = type;
 		CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_ERR_CORRUPT);
 	}
 
 	/* The auxiliary frames take a body up to RR_NET_AUX_BODY_MAX and no more. */
-	for (uint8_t type = RR_NET_FRAME_CURSOR_UPDATE; type <= (uint8_t) RR_NET_FRAME_READ_INDEX_OK;
+	for (uint8_t type = RR_NET_FRAME_CURSOR_UPDATE; type <= (uint8_t) RR_NET_FRAME_MEMBERS;
 	     type++) {
 		hdr[1] = type;
 		rr_put_le32(hdr + 8, RR_NET_AUX_BODY_MAX);
@@ -677,7 +678,7 @@ static int test_client_frames(void)
 
 	CHECK(!rr_net_frame_is_aux(RR_NET_FRAME_CONSENSUS) && !rr_net_frame_is_aux(RR_NET_FRAME_HELLO));
 	CHECK(!rr_net_frame_is_aux(RR_NET_FRAME_FRAGMENT) &&
-	      !rr_net_frame_is_aux(RR_NET_FRAME_READ_INDEX_OK + 1));
+	      !rr_net_frame_is_aux(RR_NET_FRAME_MEMBERS + 1));
 	rr_put_le32(hdr + 8, 0);
 
 	for (uint8_t type = RR_NET_FRAME_CLIENT_HELLO; type <= RR_NET_FRAME_LEADER_TRANSFER_OK;
@@ -2906,6 +2907,166 @@ static int test_snapshot_rejects(void)
 	return 0;
 }
 
+/* Two rows: a voter and a read-only learner. */
+static void members_two(rr_net_members_t *m)
+{
+	memset(m, 0, sizeof(*m));
+	m->token = 0x0102030405060708u;
+	m->applied = 77;
+	m->count = 2;
+	m->rows[0].id = 7;
+	m->rows[0].port = 7443;
+	m->rows[0].flags = RR_NET_MEMBERS_VOTER;
+	snprintf(m->rows[0].host, sizeof(m->rows[0].host), "n7.example");
+	m->rows[1].id = 9;
+	m->rows[1].port = 9443;
+	m->rows[1].flags = RR_NET_MEMBERS_READ_ONLY;
+	snprintf(m->rows[1].host, sizeof(m->rows[1].host), "[::1]");
+}
+
+/* Decode the first n bytes of body from a buffer of exactly n bytes: want is the status wanted. */
+static int members_exact(const uint8_t *body, size_t n, rr_status_t want)
+{
+	static rr_net_members_t out;
+	uint8_t *exact = rr_alloc(RR_MEM_NET, n > 0 ? n : 1);
+
+	CHECK(exact != NULL);
+	memcpy(exact, body, n);
+
+	rr_status_t st = rr_net_members_decode(exact, n, &out);
+
+	rr_free(exact);
+	CHECK(st == want);
+	return 0;
+}
+
+/* Decode body with byte at changed to v: RR_ERR_CORRUPT is wanted. */
+static int members_poke(const uint8_t *body, size_t len, size_t at, uint8_t v)
+{
+	static uint8_t copy[RR_NET_MEMBERS_BODY_MAX];
+	static rr_net_members_t out;
+
+	memcpy(copy, body, len);
+	copy[at] = v;
+	CHECK(rr_net_members_decode(copy, len, &out) == RR_ERR_CORRUPT);
+	return 0;
+}
+
+static int test_members_frames(void)
+{
+	static rr_net_members_t m;
+	static rr_net_members_t out;
+	static uint8_t body[RR_NET_MEMBERS_BODY_MAX + 1u];
+	uint8_t ask[RR_NET_MEMBERS_ASK_BYTES];
+	uint64_t token = 0;
+	size_t len = 0;
+
+	rr_net_members_ask_encode(42, ask);
+	CHECK(rr_net_members_ask_decode(ask, sizeof(ask), &token) == RR_OK && token == 42);
+	CHECK(rr_net_members_ask_decode(ask, sizeof(ask) - 1u, &token) == RR_ERR_CORRUPT);
+	CHECK(rr_net_members_ask_decode(ask, sizeof(ask) + 1u, &token) == RR_ERR_CORRUPT);
+
+	members_two(&m);
+	CHECK(rr_net_members_encode(&m, body, &len) == RR_OK);
+	CHECK(len == RR_NET_MEMBERS_FIXED + 2u * RR_NET_MEMBERS_ROW_FIXED + 10u + 5u);
+	CHECK(rr_net_members_decode(body, len, &out) == RR_OK);
+	CHECK(out.token == m.token && out.applied == 77 && out.count == 2);
+	CHECK(out.rows[0].id == 7 && out.rows[0].port == 7443 &&
+	      out.rows[0].flags == RR_NET_MEMBERS_VOTER && strcmp(out.rows[0].host, "n7.example") == 0);
+	CHECK(out.rows[1].id == 9 && out.rows[1].port == 9443 &&
+	      out.rows[1].flags == RR_NET_MEMBERS_READ_ONLY && strcmp(out.rows[1].host, "[::1]") == 0);
+
+	/* Every shorter body and one byte more are refused. */
+	for (size_t n = 0; n < len; n++) {
+		CHECK(members_exact(body, n, RR_ERR_CORRUPT) == 0);
+	}
+
+	body[len] = 0;
+	CHECK(rr_net_members_decode(body, len + 1u, &out) == RR_ERR_CORRUPT);
+
+	/* Each field out of its range. Row 0 starts at RR_NET_MEMBERS_FIXED. */
+	const size_t r0 = RR_NET_MEMBERS_FIXED;
+	const size_t r1 = r0 + RR_NET_MEMBERS_ROW_FIXED + 10u;
+
+	CHECK(members_poke(body, len, 16, 0) == 0);
+	CHECK(members_poke(body, len, 16, RR_NET_MEMBERS_MAX + 1u) == 0);
+	CHECK(members_poke(body, len, r0 + 3, 0x80) == 0);
+	CHECK(members_poke(body, len, r1, 7) == 0);
+	CHECK(members_poke(body, len, r0 + 6, RR_NET_MEMBERS_VOTER | RR_NET_MEMBERS_READ_ONLY) == 0);
+	CHECK(members_poke(body, len, r0 + 6, 4) == 0);
+	CHECK(members_poke(body, len, r0 + RR_NET_MEMBERS_ROW_FIXED, '/') == 0);
+	CHECK(members_poke(body, len, r0 + RR_NET_MEMBERS_ROW_FIXED, 0) == 0);
+	CHECK(members_poke(body, len, r0 + 7, 0) == 0);
+	CHECK(members_poke(body, len, r0 + 7, RR_NET_HOST_MAX + 1u) == 0);
+
+	rr_put_le16(body + r0 + 4, 0);
+	CHECK(rr_net_members_decode(body, len, &out) == RR_ERR_CORRUPT);
+
+	/* A count of 0 with nothing after it. */
+	memset(body, 0, RR_NET_MEMBERS_FIXED);
+	CHECK(members_exact(body, RR_NET_MEMBERS_FIXED, RR_ERR_CORRUPT) == 0);
+
+	/* One row with a host of RR_NET_HOST_MAX bytes, then one byte more. */
+	for (size_t hn = RR_NET_HOST_MAX; hn <= RR_NET_HOST_MAX + 2u && hn <= 255u; hn++) {
+		memset(body, 0, sizeof(body));
+		body[16] = 1;
+		rr_put_le32(body + r0, 1);
+		rr_put_le16(body + r0 + 4, 1);
+		body[r0 + 7] = (uint8_t) hn;
+		memset(body + r0 + RR_NET_MEMBERS_ROW_FIXED, 'h', hn);
+		CHECK(members_exact(body, r0 + RR_NET_MEMBERS_ROW_FIXED + hn,
+		                    hn == RR_NET_HOST_MAX ? RR_OK : RR_ERR_CORRUPT) == 0);
+	}
+
+	/* The encoder refuses what the decoder refuses. */
+	m.count = 0;
+	CHECK(rr_net_members_encode(&m, body, &len) == RR_ERR_INVALID);
+	m.count = RR_NET_MEMBERS_MAX + 1u;
+	CHECK(rr_net_members_encode(&m, body, &len) == RR_ERR_INVALID);
+	members_two(&m);
+	m.rows[1].id = 7;
+	CHECK(rr_net_members_encode(&m, body, &len) == RR_ERR_INVALID);
+	members_two(&m);
+	m.rows[0].id = -1;
+	CHECK(rr_net_members_encode(&m, body, &len) == RR_ERR_INVALID);
+	members_two(&m);
+	m.rows[0].port = 0;
+	CHECK(rr_net_members_encode(&m, body, &len) == RR_ERR_INVALID);
+	members_two(&m);
+	m.rows[0].host[0] = '\0';
+	CHECK(rr_net_members_encode(&m, body, &len) == RR_ERR_INVALID);
+	members_two(&m);
+	m.rows[0].flags = RR_NET_MEMBERS_VOTER | RR_NET_MEMBERS_READ_ONLY;
+	CHECK(rr_net_members_encode(&m, body, &len) == RR_ERR_INVALID);
+
+	/* The largest answer: 16 members with the longest host fills RR_NET_MEMBERS_BODY_MAX. */
+	memset(&m, 0, sizeof(m));
+	m.count = RR_NET_MEMBERS_MAX;
+
+	for (uint8_t i = 0; i < RR_NET_MEMBERS_MAX; i++) {
+		m.rows[i].id = i;
+		m.rows[i].port = 1;
+		memset(m.rows[i].host, 'h', RR_NET_HOST_MAX);
+	}
+
+	CHECK(rr_net_members_encode(&m, body, &len) == RR_OK && len == RR_NET_MEMBERS_BODY_MAX);
+	CHECK(rr_net_members_decode(body, len, &out) == RR_OK && out.count == RR_NET_MEMBERS_MAX);
+	CHECK(strlen(out.rows[15].host) == RR_NET_HOST_MAX && out.rows[15].id == 15);
+
+	/* A 17th row is refused: there is room for RR_NET_MEMBERS_MAX only. */
+	static uint8_t over[RR_NET_MEMBERS_BODY_MAX + RR_NET_MEMBERS_ROW_FIXED + 1u];
+
+	memcpy(over, body, len);
+	over[16] = RR_NET_MEMBERS_MAX + 1u;
+	rr_put_le32(over + len, 99);
+	rr_put_le16(over + len + 4, 1);
+	over[len + 6] = 0;
+	over[len + 7] = 1;
+	over[len + RR_NET_MEMBERS_ROW_FIXED] = 'h';
+	CHECK(members_exact(over, sizeof(over), RR_ERR_CORRUPT) == 0);
+	return 0;
+}
+
 int main(void)
 {
 	if (test_settings_frames() != 0 || test_setting_set_frames() != 0 || test_found_frames() != 0 ||
@@ -2920,7 +3081,7 @@ int main(void)
 	    test_snapshot_rejects() != 0 || test_timeout_now() != 0 || test_leader_frames() != 0 ||
 	    test_truncation() != 0 || test_malformed() != 0 || test_entry_length_lies() != 0 ||
 	    test_encode_rejects() != 0 || test_frame() != 0 || test_fragment_frame() != 0 ||
-	    test_hello() != 0 || test_frame_group() != 0) {
+	    test_hello() != 0 || test_frame_group() != 0 || test_members_frames() != 0) {
 		return 1;
 	}
 

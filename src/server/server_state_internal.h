@@ -131,6 +131,7 @@ typedef struct rr_server_group {
 	rr_consensus_t *consensus;
 	uint64_t members_index;   /* cluster log index of the member list. Raft thread */
 	int32_t reconcile_warned; /* the last listed node skipped with a WARN. Raft thread */
+	int32_t stranger_warned;  /* the last sender unknown to the copy, dropped with a WARN */
 	bool unlist_warned;       /* kept while unlisted, with a WARN. Raft thread */
 	bool tail_votes;          /* the log above tail_from makes this node a voter. Raft thread */
 	bool held_mark;           /* the held mark of this copy is on disk. Raft thread */
@@ -352,6 +353,11 @@ struct rr_server {
 	_Atomic uint64_t tick_us;      /* when the Raft thread last ticked, 0 before the first tick */
 	bool wake_ready;
 	bool unlist_held; /* Raft thread: a copy that its row does not list was kept */
+	/* Raft thread: the member list ask of a cluster group with no leader (server_members_ask.c). */
+	uint64_t mask_token;   /* the token of the ask that is not answered yet, 0 for none */
+	uint64_t mask_sent_us; /* the last ask, or when the leader was lost. 0 while there is one */
+	int32_t mask_to;       /* the node asked last */
+	uint32_t mask_next;    /* the next member to ask, round robin */
 };
 
 /* Set the id and the folders of a zeroed data group. Opens nothing. */
@@ -934,6 +940,16 @@ bool rr_srvhealth_group_not_open(struct rr_server *srv, int32_t node, uint32_t g
 rr_status_t rr_srvhealth_init(struct rr_server *srv);
 void rr_srvhealth_destroy(struct rr_server *srv);
 void rr_srvhealth_report_tick(struct rr_server *srv);
+/*
+ * Raft thread. A cluster group that has had no leader for a while asks a member it knows for its
+ * applied member list, and takes in the members it lacks without a vote (MEMBERS_ASK, MEMBERS).
+ * RR_ERR_INVALID, which closes the link, for a frame that breaks a rule or has a group id
+ * other than 0.
+ */
+void rr_srvmask_tick(struct rr_server *srv);
+rr_status_t rr_srvmask_on_frame(struct rr_server *srv, uint32_t group_id, int32_t from,
+                                uint8_t type, const uint8_t *body, size_t len);
+
 /*
  * A NODE_HEALTH frame. A frame that breaks a rule or has a group id other than 0 is dropped with a
  * WARN, once per run of bad frames from that node: the link stays up.

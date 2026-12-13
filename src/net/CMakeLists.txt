@@ -26,6 +26,7 @@ add_library(rr_net STATIC
 	msg_decode.c
 	msg_encode.c
 	node_address.c
+	peer_members_frame.c
 	peers_accept.c
 	peers_io.c
 	peers_link.c

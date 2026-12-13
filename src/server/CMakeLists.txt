@@ -44,6 +44,7 @@ add_library(rr_server STATIC
 	server_member.c
 	server_member_reconcile.c
 	server_member_frame.c
+	server_members_ask.c
 	server_leader_frame.c
 	server_leader_watch.c
 	server_net.c
