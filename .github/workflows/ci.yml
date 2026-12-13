@@ -57,8 +57,9 @@ jobs:
         id: diff
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
-          # rr_bench, its tests, the CLI code it links and the certificate script its test runs.
-          BENCH_PATHS: '^(src|tests)/bench/|^src/cli/(cli_|CMakeLists\.txt$)|^tools/(bench_certs\.sh|rr_certgen\.in)$'
+          # rr_bench, its tests, the client and CLI code it links in and the certificate script
+          # its test runs.
+          BENCH_PATHS: '^(src|tests)/bench/|^src/client/|^include/ratchet/client/|^src/cli/(cli_|CMakeLists\.txt$)|^tools/(bench_certs\.sh|rr_certgen\.in)$'
         run: |
           if [ -z "$BASE" ]; then
             echo "No base commit (manual run): run everything."

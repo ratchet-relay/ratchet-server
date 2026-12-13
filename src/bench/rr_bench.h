@@ -115,6 +115,21 @@ typedef struct bench_conn_report {
 	uint64_t held;        /* with --hold: connections open together until the end */
 } bench_conn_report_t;
 
+/* What publish adds to a report. Zero for the other commands. */
+typedef struct bench_pub_report {
+	uint64_t connections;  /* threads, each with one connection */
+	uint64_t requests;     /* publishes, or transactions with --txn, sent */
+	uint64_t errors;       /* requests that failed or got no reply */
+	uint64_t conflicts;    /* messages whose id the topic already held: none in a sound run */
+	uint64_t redirects;    /* REDIRECT replies after the start: the leader moved */
+	uint64_t window_full;  /* sends that waited because --inflight requests had no reply */
+	uint64_t drain_us;     /* with --ack=none: the longest closing publish, send to reply */
+	uint64_t batch;        /* messages per request */
+	uint64_t txn;          /* 1 with --txn */
+	uint64_t ack_none;     /* 1 with --ack=none */
+	uint64_t message_size; /* bytes of each value */
+} bench_pub_report_t;
+
 /* Below BENCH_HIST_LINEAR us each value has its own bucket; each power of two above has 128. */
 #define BENCH_HIST_SUB_BITS 7u
 #define BENCH_HIST_LINEAR (2u << BENCH_HIST_SUB_BITS)
@@ -187,7 +202,8 @@ typedef struct bench_report {
 	rr_io_stats_t io;
 	bench_repl_report_t repl;
 	bench_conn_report_t conn;
-	bench_hist_t latency; /* of each transaction, or of each connect */
+	bench_pub_report_t pub;
+	bench_hist_t latency; /* of each transaction, of each connect, or of each publish request */
 } bench_report_t;
 
 void bench_report_add(bench_report_t *r, const bench_sample_t *before, const bench_sample_t *after);
@@ -344,6 +360,63 @@ bool bench_connect_poll(bench_connect_run_t *run);
 
 /* Join the threads, fill r and free the run. */
 rr_status_t bench_connect_finish(bench_connect_run_t *run, bench_report_t *r);
+
+/* The value of a publish starts with this header, so that a consumer can check every message. */
+#define BENCH_PUB_MARKER "RRB1"
+#define BENCH_PUB_HEADER_BYTES 32u
+/* RR_NET_PUBLISH_COUNT_MAX: the most messages one PUBLISH frame carries. */
+#define BENCH_PUB_BATCH_MAX 512u
+#define BENCH_PUB_INFLIGHT_MAX 256u
+/* A guess: far above what one host sends. */
+#define BENCH_PUB_RATE_MAX 100000000u
+/* A guess: the send buffers of every connection together, one frame each. */
+#define BENCH_PUB_SEND_MEM_MAX (UINT64_C(1) << 30)
+/* The sequence of a connection takes 6 bytes of the message id. */
+#define BENCH_PUB_SEQ_MAX (UINT64_C(1) << 48)
+
+/*
+ * Publish to one topic over client connections, one thread each, sending without waiting for the
+ * replies. The latency of a request counts from its planned send time to its reply: PUBLISH_OK, or
+ * COMMIT_OK with txn. The server reads the next request of a connection only after it answered the
+ * one before, so a rate above what one connection commits queues and shows as latency.
+ */
+typedef struct bench_publish {
+	rrc_options_t conn;   /* the node and the TLS files */
+	const char *topic;    /* must exist */
+	uint32_t connections; /* threads, each with one connection */
+	uint64_t rate;        /* messages per second over every connection; 0: closed loop */
+	uint32_t inflight;    /* requests of a connection that await a reply */
+	uint64_t count;       /* messages in all, rounded up to whole requests; 0 with a duration */
+	uint64_t duration_us; /* 0 when the run has a count */
+	uint32_t message_bytes;
+	uint32_t batch; /* messages per request; above 1 only with txn */
+	bool txn;       /* BEGIN, PUBLISH, COMMIT for each request */
+	bool ack_none;  /* no reply for each publish; a closing publish with a reply */
+	uint64_t seed;
+	uint64_t run_id;      /* in every message id; 0: random at the start */
+	uint64_t interval_us; /* 0: no interval lines */
+	FILE *interval_out;
+} bench_publish_t;
+
+void bench_publish_defaults(bench_publish_t *c);
+
+/* RR_ERR_INVALID, with the reason on stderr, when the options do not go together. */
+rr_status_t bench_publish_check(const bench_publish_t *c);
+
+typedef struct bench_publish_run bench_publish_run_t;
+
+/*
+ * Connect every thread and find the leader of the topic. The caller then calls bench_publish_poll
+ * until it returns true, and may tick servers of this process in between, then
+ * bench_publish_finish. A connection that fails at the start fails the run.
+ */
+rr_status_t bench_publish_start(const bench_publish_t *c, bench_publish_run_t **out);
+
+/* Writes the interval lines that are due. True when every thread ended. */
+bool bench_publish_poll(bench_publish_run_t *run);
+
+/* Joins the threads, fills r and frees run. */
+rr_status_t bench_publish_finish(bench_publish_run_t *run, bench_report_t *r);
 
 /* a / b <= c / d, exactly, with no rounding. b and d are above 0. */
 bool bench_frac_le(uint64_t a, uint64_t b, uint64_t c, uint64_t d);
@@ -520,13 +593,6 @@ rr_status_t bench_compare_check(const bench_record_t *old_r, const bench_record_
                                 FILE *err);
 
 /*
- * RR_ERR_INVALID when a selected metric is a count the command's records do not hold: connect runs
- * in librr_client, which counts its allocations and I/O itself. Prints the metric to err.
- */
-rr_status_t bench_compare_metrics_check(const bench_record_t *r, const bool sel[BENCH_METRIC_COUNT],
-                                        FILE *err);
-
-/*
  * One line per selected metric: the values per message and the change. With t, *regressed is set
  * when a metric rose by more than t. RR_ERR_LIMIT as bench_compare_regressed.
  */
@@ -555,6 +621,7 @@ int bench_commit(int argc, char **argv);
 int bench_apply(int argc, char **argv);
 int bench_replicate(int argc, char **argv);
 int bench_connect(int argc, char **argv);
+int bench_publish(int argc, char **argv);
 int bench_compare(int argc, char **argv);
 int bench_merge(int argc, char **argv);
 

@@ -392,13 +392,11 @@ static int test_command_and_record(void)
 	CHECK(rec.merged == 2 && rec.report.conn.connections == 4);
 	CHECK(rec.report.conn.attempts == 12 && rec.report.latency.count == 12);
 
-	/* librr_client counts its own allocations: the exact counts are refused, timings are not. */
+	/* librr_client is linked in, so its allocations are in the counts: compare takes them. */
 	char *counts[] = {"compare", RECORD, RECORD2, NULL};
-	char *one_count[] = {"compare", "--metric=elapsed,syncs", RECORD, RECORD2, NULL};
 	char *timings[] = {"compare", "--metric=elapsed,p99", RECORD, RECORD2, NULL};
 
-	CHECK(bench_compare(3, counts) == CLI_EXIT_FAIL);
-	CHECK(bench_compare(4, one_count) == CLI_EXIT_FAIL);
+	CHECK(bench_compare(3, counts) == CLI_EXIT_OK);
 	CHECK(bench_compare(4, timings) == CLI_EXIT_OK);
 
 	/* A failed connect makes the command exit 1, after the record is written. */

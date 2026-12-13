@@ -30,7 +30,10 @@ enum {
 	OPT_CONNECTIONS,
 	OPT_RATE,
 	OPT_DURATION,
-	OPT_HOLD
+	OPT_HOLD,
+	OPT_TOPIC,
+	OPT_TXN,
+	OPT_ACK
 };
 
 /* The options that every measured command takes. */
@@ -62,6 +65,12 @@ typedef struct connect_opts {
 	cli_conn_opts_t conn;
 	run_opts_t run;
 } connect_opts_t;
+
+typedef struct publish_opts {
+	bench_publish_t c;
+	cli_conn_opts_t conn;
+	run_opts_t run;
+} publish_opts_t;
 
 typedef struct merge_opts {
 	const char *output;
@@ -337,12 +346,87 @@ static void connect_usage(FILE *out)
 	             "With --rate a connect counts from its planned start, so a late start shows\n"
 	             "as latency. Any failed connect makes the run exit 1, after the report.\n"
 	             "Client profiles (rr_* --profile=NAME) are not read: give the TLS files.\n"
-	             "librr_client counts its own memory, so the report has no allocation counts.\n"
+	             "The allocation counts include librr_client's, which rr_bench links in.\n"
 	             "With --hold, read the memory of the node to see its cost per connection.\n"
 	             "\n"
 	             "A profile is an INI file with one [connect] section of long option names,\n"
 	             "- written as _ (server_id = spiffe://a/b). Lines of at most 256 bytes, at\n"
 	             "most 16 KB in all.\n");
+}
+
+static void publish_usage(FILE *out)
+{
+	fprintf(out, "usage: rr_bench publish --topic=NAME --cert=FILE --key=FILE --ca=FILE [options]\n"
+	             "\n"
+	             "Publishes to a topic that exists, over client connections, one thread\n"
+	             "each. A thread sends what is due without waiting for the replies, up to\n"
+	             "--inflight requests that await one. Each connection first finds the leader\n"
+	             "of the topic with a BEGIN and a ROLLBACK, which write nothing; the run starts\n"
+	             "when every connection is ready.\n"
+	             "\n"
+	             "  -H, --host=HOST          node to call (default 127.0.0.1)\n"
+	             "  -p, --port=PORT          client port of the node (default 7443)\n"
+	             "  -c, --cert=FILE          client certificate, PEM\n"
+	             "  -k, --key=FILE           key of the client certificate, PEM\n"
+	             "  -A, --ca=FILE            CA that signed the server certificates, PEM\n"
+	             "  -s, --server-id=ID       SPIFFE ID the server must present (default: check\n"
+	             "                           the chain only)\n"
+	             "  -t, --timeout=SECONDS    limit for a connect, and for a reply once the\n"
+	             "                           connection has heard nothing (default 10)\n"
+	             "  -P, --profile=FILE       read options from an INI profile; a flag\n"
+	             "                           overrides a key of it\n"
+	             "      --topic=NAME         topic to publish to\n"
+	             "      --connections=N      threads, 1 to 1024 (default 1)\n"
+	             "      --rate=N             messages per second over every connection, at\n"
+	             "                           most 100000000 (default: each connection sends\n"
+	             "                           as soon as its window has room)\n"
+	             "      --inflight=N         requests of a connection that await a reply, 1\n"
+	             "                           to 256 (default 16)\n"
+	             "  -n, --count=N            messages in all, rounded up to whole requests\n"
+	             "                           (default 10000)\n"
+	             "      --duration=DURATION  run this long instead of a count, at most 24h.\n"
+	             "                           Of --count and --duration the later one counts\n"
+	             "  -z, --message-size=SIZE  value of each message, 32 bytes to 8MB (default\n"
+	             "                           1KB)\n"
+	             "      --txn=on|off         on: each request is BEGIN, PUBLISH, COMMIT\n"
+	             "                           (default off: a publish alone, one message)\n"
+	             "      --batch=N            messages per transaction, 1 to 512, above 1 only\n"
+	             "                           with --txn=on (default 1)\n"
+	             "      --ack=commit|none    none: a publish alone gets no reply; not with\n"
+	             "                           --txn=on (default commit)\n"
+	             "  -S, --seed=N             seed of the message values (default 1)\n"
+	             "      --interval=DURATION  print a JSON latency line for each interval of\n"
+	             "                           DURATION, 100ms to 1h (default: none)\n"
+	             "  -o, --output=FILE        write the run record as JSON to FILE\n"
+	             "      --budget=KEY=LIMIT   fail with exit 6 when a count per message passes\n"
+	             "                           LIMIT. KEY is allocs, alloc-bytes, reads,\n"
+	             "                           read-bytes, writes, write-bytes or syncs, with\n"
+	             "                           -per-msg: --budget=allocs-per-msg=0. Repeatable\n"
+	             "  -h, --help               show this help\n"
+	             "  -v, --version            show the version\n");
+	fputs("\n"
+	      "The latency of a request counts from its planned send time to its reply:\n"
+	      "PUBLISH_OK, or COMMIT_OK with --txn=on. With --ack=none it ends when the\n"
+	      "request is written, and each connection ends with one publish that has a\n"
+	      "reply (drain): a refused message without a reply is not seen by the run.\n"
+	      "\n"
+	      "The node answers the requests of one connection one at a time, each after\n"
+	      "its commit: one connection publishes about 1 / commit time requests per\n"
+	      "second. A higher rate on it queues and shows as latency. Use more\n"
+	      "--connections before reading a growing tail as a slow node.\n"
+	      "\n"
+	      "Any failed request, a REDIRECT during the run (the leader moved) and a\n"
+	      "message id the topic already held make the run exit 1, after the report.\n"
+	      "A message id holds a random run id, the connection and its sequence. Each\n"
+	      "value starts with a 32-byte header: RRB1, the run id, the connection, the\n"
+	      "sequence and the planned send time in us since 1970, little-endian.\n"
+	      "Client profiles (rr_* --profile=NAME) are not read: give the TLS files.\n"
+	      "The allocation counts include librr_client's, which rr_bench links in.\n"
+	      "\n"
+	      "A profile is an INI file with one [publish] section of long option names,\n"
+	      "- written as _ (message_size = 1KB), and an optional [budgets] section\n"
+	      "(allocs_per_msg = 0). Lines of at most 256 bytes, at most 16 KB in all.\n",
+	      out);
 }
 
 static void compare_usage(FILE *out)
@@ -361,8 +445,7 @@ static void compare_usage(FILE *out)
 	             "                           commit-mean, commit-max, p50, p99, p999,\n"
 	             "                           latency-max (default: the exact counts, allocs\n"
 	             "                           to syncs). queue-peak, the commit times and the\n"
-	             "                           latencies are per run, not per message.\n"
-	             "                           connect records take only the timings\n"
+	             "                           latencies are per run, not per message\n"
 	             "      --threshold=PCT      fail with exit 6 when a metric per message rises\n"
 	             "                           by more than PCT percent, up to 2 decimals. Any\n"
 	             "                           rise from 0 fails. Timings vary between runs\n"
@@ -564,6 +647,49 @@ static int take_connect(bench_connect_t *c, cli_conn_opts_t *conn, int code, con
 			return v > 0 && v <= BENCH_DURATION_MAX_MS ? 0 : -1;
 		case OPT_HOLD:
 			return on_off(arg, &c->hold);
+		case OPT_INTERVAL:
+			return take_interval(arg, &c->interval_us);
+		default:
+			return -1;
+	}
+}
+
+static int take_publish(bench_publish_t *c, cli_conn_opts_t *conn, int code, const char *arg)
+{
+	uint64_t v = 0;
+
+	if (code >= CLI_OPT_HOST && code <= CLI_OPT_TIMEOUT) {
+		return cli_conn_opts_take(conn, code, arg) == 1 ? 0 : -1;
+	}
+
+	switch (code) {
+		case OPT_TOPIC:
+			c->topic = arg;
+			return arg[0] == '\0' ? -1 : 0;
+		case OPT_CONNECTIONS:
+			return take_u32(cli_parse_u64, arg, &c->connections);
+		case OPT_RATE:
+			return cli_parse_u64(arg, &c->rate) != 0 || c->rate == 0 ? -1 : 0;
+		case OPT_INFLIGHT:
+			return take_u32(cli_parse_u64, arg, &c->inflight);
+		case 'n':
+			c->duration_us = 0;
+			return cli_parse_u64(arg, &c->count) != 0 || c->count == 0 ? -1 : 0;
+		case OPT_DURATION:
+			c->count = 0;
+			c->duration_us = cli_parse_duration_ms(arg, &v) == 0 ? v * 1000u : 0;
+			return v > 0 && v <= BENCH_DURATION_MAX_MS ? 0 : -1;
+		case 'z':
+			return take_u32(cli_parse_size, arg, &c->message_bytes);
+		case OPT_TXN:
+			return on_off(arg, &c->txn);
+		case OPT_BATCH:
+			return take_u32(cli_parse_u64, arg, &c->batch);
+		case OPT_ACK:
+			c->ack_none = strcmp(arg, "none") == 0;
+			return c->ack_none || strcmp(arg, "commit") == 0 ? 0 : -1;
+		case 'S':
+			return cli_parse_u64(arg, &c->seed);
 		case OPT_INTERVAL:
 			return take_interval(arg, &c->interval_us);
 		default:
@@ -802,6 +928,14 @@ static int take_connect_any(void *opts, int code, const char *arg, bool from_pro
 	int taken = take_run(&o->run, code, arg, from_profile);
 
 	return taken != 0 ? (taken < 0 ? -1 : 0) : take_connect(&o->c, &o->conn, code, arg);
+}
+
+static int take_publish_any(void *opts, int code, const char *arg, bool from_profile)
+{
+	publish_opts_t *o = opts;
+	int taken = take_run(&o->run, code, arg, from_profile);
+
+	return taken != 0 ? (taken < 0 ? -1 : 0) : take_publish(&o->c, &o->conn, code, arg);
 }
 
 static int take_merge(void *opts, int code, const char *arg, bool from_profile)
@@ -1125,6 +1259,93 @@ int bench_connect(int argc, char **argv)
 	return code == CLI_EXIT_OK && r.conn.errors > 0 ? CLI_EXIT_FAIL : code;
 }
 
+int bench_publish(int argc, char **argv)
+{
+	static const struct option longopts[] = {
+	    {"help", no_argument, NULL, 'h'},
+	    {"version", no_argument, NULL, CLI_OPT_VERSION},
+	    {"profile", required_argument, NULL, 'P'},
+	    {"host", required_argument, NULL, CLI_OPT_HOST},
+	    {"port", required_argument, NULL, CLI_OPT_PORT},
+	    {"cert", required_argument, NULL, CLI_OPT_CERT},
+	    {"key", required_argument, NULL, CLI_OPT_KEY},
+	    {"ca", required_argument, NULL, CLI_OPT_CA},
+	    {"server-id", required_argument, NULL, CLI_OPT_SERVER_ID},
+	    {"timeout", required_argument, NULL, CLI_OPT_TIMEOUT},
+	    {"topic", required_argument, NULL, OPT_TOPIC},
+	    {"connections", required_argument, NULL, OPT_CONNECTIONS},
+	    {"rate", required_argument, NULL, OPT_RATE},
+	    {"inflight", required_argument, NULL, OPT_INFLIGHT},
+	    {"count", required_argument, NULL, 'n'},
+	    {"duration", required_argument, NULL, OPT_DURATION},
+	    {"message-size", required_argument, NULL, 'z'},
+	    {"txn", required_argument, NULL, OPT_TXN},
+	    {"batch", required_argument, NULL, OPT_BATCH},
+	    {"ack", required_argument, NULL, OPT_ACK},
+	    {"seed", required_argument, NULL, 'S'},
+	    {"interval", required_argument, NULL, OPT_INTERVAL},
+	    {"output", required_argument, NULL, 'o'},
+	    {"budget", required_argument, NULL, OPT_BUDGET},
+	    {NULL, 0, NULL, 0}};
+	static const command_t cmd = {"publish",        true, "P:n:z:S:o:", longopts, publish_usage,
+	                              take_publish_any, 0,    true};
+	static publish_opts_t o;
+	bench_publish_t *c = &o.c;
+	bench_publish_run_t *run = NULL;
+	bench_report_t r;
+
+	memset(&o, 0, sizeof(o));
+	bench_publish_defaults(c);
+	cli_conn_opts_init(&o.conn);
+
+	int code = parse(&cmd, argc, argv, &o, &o.run.profile);
+
+	if (code >= 0) {
+		return code;
+	}
+
+	c->conn.host = o.conn.host;
+	c->conn.port = o.conn.port;
+	c->conn.cert_file = o.conn.cert;
+	c->conn.key_file = o.conn.key;
+	c->conn.ca_file = o.conn.ca;
+	c->conn.server_id = o.conn.server_id;
+	c->conn.timeout_ms = o.conn.timeout_ms;
+
+	if (bench_publish_check(c) != RR_OK) {
+		publish_usage(stderr);
+		return CLI_EXIT_USAGE;
+	}
+
+	code = cli_tls_files_check("rr_bench", &o.conn);
+
+	if (code != CLI_EXIT_OK) {
+		return code;
+	}
+
+	c->interval_out = stdout;
+	rr_log_set_level(RR_LOG_ERROR);
+
+	rr_status_t st = bench_publish_start(c, &run);
+
+	while (st == RR_OK && !bench_publish_poll(run)) {
+		rr_clock_sleep_ms(10);
+	}
+
+	if (st == RR_OK) {
+		st = bench_publish_finish(run, &r);
+	}
+
+	if (st != RR_OK) {
+		fprintf(stderr, "rr_bench: publish failed, status %d (--topic = %s)\n", (int) st, c->topic);
+		return CLI_EXIT_FAIL;
+	}
+
+	code = finish(c->ack_none ? "publish (ack none)" : "publish", "publish", argc, argv, true,
+	              &o.run, &r);
+	return code == CLI_EXIT_OK && (r.pub.errors > 0 || r.pub.conflicts > 0) ? CLI_EXIT_FAIL : code;
+}
+
 int bench_compare(int argc, char **argv)
 {
 	static const struct option longopts[] = {{"help", no_argument, NULL, 'h'},
@@ -1154,8 +1375,7 @@ int bench_compare(int argc, char **argv)
 
 	if (bench_record_load(argv[optind], &old_r) != RR_OK ||
 	    bench_record_load(argv[optind + 1], &new_r) != RR_OK ||
-	    bench_compare_check(&old_r, &new_r, stderr) != RR_OK ||
-	    bench_compare_metrics_check(&new_r, o.sel, stderr) != RR_OK) {
+	    bench_compare_check(&old_r, &new_r, stderr) != RR_OK) {
 		return CLI_EXIT_FAIL;
 	}
 

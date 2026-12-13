@@ -27,7 +27,7 @@ endif()
 
 add_executable(test_cli_args test_cli_args.c)
 target_include_directories(test_cli_args PRIVATE ${CMAKE_SOURCE_DIR}/src/cli)
-target_link_libraries(test_cli_args PRIVATE rr_cli_common)
+target_link_libraries(test_cli_args PRIVATE rr_cli_common rr_client)
 add_test(NAME cli_args COMMAND test_cli_args)
 
 add_executable(pty_type pty_type.c)
