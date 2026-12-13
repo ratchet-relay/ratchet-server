@@ -8005,10 +8005,38 @@ static int wait_ext_known(int at, const char *name)
  * messages. As the cluster leader it creates a topic in group 2 and alters and extends one, and
  * each answer comes once its cluster entry is applied, not at the deadline.
  */
+static int ask_transfer(ask_t *a, uint32_t rid, const char *group)
+{
+	rr_net_leader_transfer_t m = {.request_id = rid};
+
+	snprintf(m.group, sizeof(m.group), "%s", group);
+	a->type = RR_NET_FRAME_LEADER_TRANSFER;
+	return rr_net_leader_transfer_encode(&m, a->body, &a->len) == RR_OK ? 0 : -1;
+}
+
+/* Node 4 answers a transfer of group 2 with a REDIRECT to the leader that its reports name. */
+static int transfer_elsewhere(uint32_t rid)
+{
+	static ask_t a;
+	uint64_t term = 0;
+	int g2 = -1;
+
+	for (uint64_t end = now_ms() + rrt_ms(20000);; tick_for(20)) {
+		CHECK(now_ms() < end);
+		CHECK(ask_transfer(&a, rid, "billing") == 0 && ask(3, "admin", &a) == 0);
+		CHECK(error_of(&a, rid) != RR_NET_ERR_NOT_FOUND);
+
+		if (g2_reported(&g2, &term) == 0 && redirected_to(&a, rid, g2, term)) {
+			return 0;
+		}
+	}
+}
+
 static int test_group_elsewhere_admin(void)
 {
 	static rr_net_topic_info_t info;
 	static ask_t a;
+	static ask_t tr;
 	rr_ext_spec_t xs = {.path = EXT_LEADER};
 	rr_ext_manager_t *ext = NULL;
 	uint64_t at = 0;
@@ -8113,6 +8141,11 @@ static int test_group_elsewhere_admin(void)
 	CHECK(dok.acl_rules == 1);
 	CHECK(list_at(3, 0, &info) == 0 && info.total == 1 && strcmp(info.name, "bills") == 0);
 
+	/* A transfer of a group not run here goes to its leader; a name no group has is NOT_FOUND. */
+	CHECK(transfer_elsewhere(77) == 0);
+	CHECK(ask_transfer(&tr, 78, "nope") == 0 && ask(3, "admin", &tr) == 0);
+	CHECK(error_of(&tr, 78) == RR_NET_ERR_NOT_FOUND);
+
 	/* Listed but not open yet: its topics are not shown, and a drop waits, until the group opens.
 	 */
 	rr_server_test_hold_group(srv[3], 2);
@@ -8122,6 +8155,7 @@ static int test_group_elsewhere_admin(void)
 	snprintf(dr.name, sizeof(dr.name), "bills");
 	CHECK(rr_net_topic_drop_encode(&dr, a.body, &a.len) == RR_OK && ask(3, "admin", &a) == 0);
 	CHECK(error_of(&a, 76) == RR_NET_ERR_BUSY);
+	CHECK(transfer_elsewhere(79) == 0);
 	rr_server_test_hold_group(srv[3], 0);
 
 	for (int i = 0; i < SLOTS; i++) {

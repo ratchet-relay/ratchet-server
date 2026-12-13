@@ -524,7 +524,8 @@ typedef struct rrc_leader_transfer {
  * transfer started: rrc_group_list shows the new leader, and the group has the transfer flag while
  * it runs. The group takes no publish during the transfer, at most one election timeout. A target
  * that already leads gives RRC_OK with its own id. out may be NULL. Server errors:
- * RRC_SRV_NOT_FOUND (no such group), RRC_SRV_NOT_MEMBER, RRC_SRV_NOT_VOTER, RRC_SRV_NOT_CAUGHT_UP
+ * RRC_SRV_NOT_FOUND (no such group), RRC_SRV_NO_LEADER (the group does not run on the node and no
+ * report names its leader: retry), RRC_SRV_NOT_MEMBER, RRC_SRV_NOT_VOTER, RRC_SRV_NOT_CAUGHT_UP
  * (no report that lets it lead the group, or it lacks committed entries: a target must report ok,
  * or degraded only with RRC_HEALTH_GROUP_NOT_OPEN for another group), RRC_SRV_NO_CANDIDATE,
  * RRC_SRV_BUSY (a transfer runs: retry).
