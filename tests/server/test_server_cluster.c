@@ -7254,13 +7254,11 @@ static int transfer_default(int to)
 	return transfer_group(1, "default", to);
 }
 
-/* Give the admin certificate publish and consume on name, through the cluster leader. */
-static int allow_admin(const char *name)
+/* Add or remove actions of the admin certificate on name, through the cluster leader. */
+static int change_admin(uint8_t op, uint8_t actions, const char *name)
 {
-	rr_acl_change_t acl = {
-	    .count = 1,
-	    .rows = {{.op = RR_ACL_OP_ADD,
-		          .rule = {.principal = ADMIN, .actions = RR_ACL_PUBLISH | RR_ACL_CONSUME}}}};
+	rr_acl_change_t acl = {.count = 1,
+	                       .rows = {{.op = op, .rule = {.principal = ADMIN, .actions = actions}}}};
 	uint64_t end = now_ms() + rrt_ms(20000);
 	uint64_t index = 0;
 	rr_status_t st = RR_ERR_TIMEOUT;
@@ -7282,6 +7280,12 @@ static int allow_admin(const char *name)
 	}
 
 	return 0;
+}
+
+/* Give the admin certificate publish and consume on name, through the cluster leader. */
+static int allow_admin(const char *name)
+{
+	return change_admin(RR_ACL_OP_ADD, RR_ACL_PUBLISH | RR_ACL_CONSUME, name);
 }
 
 /* allow_admin returns once the leader took the change: wait until every node has applied it. */
@@ -7932,6 +7936,122 @@ static int test_subscribe_cut(void)
 	CHECK(ask_subscribe(&a, 7, "orders") == 0 && ask(f, "admin", &a) == 0);
 	CHECK(error_of(&a, 7) == RR_NET_ERR_BUSY);
 	rr_server_test_cut_group(srv[f], 1, false);
+	return 0;
+}
+
+/* A subscription read by its own thread: the last sequence it got and the code that ended it. */
+typedef struct stream {
+	uint16_t port;
+	atomic_int open;
+	atomic_ullong last_seq;
+	atomic_int end_code;
+	atomic_int done;
+	int rc;
+} stream_t;
+
+static void *stream_run(void *arg)
+{
+	stream_t *s = arg;
+	static uint8_t buf[RR_NET_CLIENT_REPLY_MAX];
+	rr_net_client_hello_t h = {RR_NET_CLIENT_VERSION, 0};
+	rr_net_subscribe_t m = {.request_id = 1, .form = RR_NET_SUB_MESSAGE};
+	uint8_t hello[RR_NET_CLIENT_HELLO_BYTES];
+	uint8_t body[RR_NET_SUBSCRIBE_FIXED + 2u * RR_NET_TOPIC_NAME_BYTES];
+	size_t blen = 0;
+	rrt_client_t c;
+	uint8_t type = 0;
+	size_t len = 0;
+
+	s->rc = 1;
+	snprintf(m.name, sizeof(m.name), "s7");
+	snprintf(m.topic, sizeof(m.topic), "orders");
+	rr_net_client_hello_encode(&h, hello);
+
+	if (rr_net_subscribe_encode(&m, body, &blen) != RR_OK ||
+	    rrt_client_open(&c, s->port, ROOT "/admin.crt", ROOT "/admin.key", ROOT "/ca.crt") != 0) {
+		atomic_store(&s->done, 1);
+		return NULL;
+	}
+
+	bool ok = rrt_client_send_frame(&c, RR_NET_FRAME_CLIENT_HELLO, hello, sizeof(hello)) == 0 &&
+	          rrt_client_recv_frame(&c, &type, buf, sizeof(buf), &len) == 0 &&
+	          type == RR_NET_FRAME_SERVER_HELLO &&
+	          rrt_client_send_frame(&c, RR_NET_FRAME_SUBSCRIBE, body, blen) == 0 &&
+	          rrt_client_recv_frame(&c, &type, buf, sizeof(buf), &len) == 0 &&
+	          type == RR_NET_FRAME_SUBSCRIBE_OK;
+
+	atomic_store(&s->open, ok ? 1 : 0);
+
+	while (ok && rrt_client_recv_frame(&c, &type, buf, sizeof(buf), &len) == 0) {
+		rr_net_message_t msg;
+		rr_net_error_t e = {0};
+
+		if (type == RR_NET_FRAME_MESSAGE && rr_net_message_decode(buf, len, &msg) == RR_OK) {
+			atomic_store(&s->last_seq, msg.sequence);
+		} else {
+			s->rc =
+			    type == RR_NET_FRAME_ERROR && rr_net_error_decode(buf, len, &e) == RR_OK ? 0 : 1;
+			atomic_store(&s->end_code, s->rc == 0 ? (int) e.code : -1);
+			break;
+		}
+	}
+
+	rrt_client_close(&c);
+	atomic_store(&s->done, 1);
+	return NULL;
+}
+
+/* Tick until cond holds for the stream, or 20 s pass. */
+static int tick_until(const stream_t *s, int (*cond)(const stream_t *s))
+{
+	for (uint64_t end = now_ms() + rrt_ms(20000); !cond(s); sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	return 0;
+}
+
+static int got_five(const stream_t *s)
+{
+	return atomic_load(&s->last_seq) == 5u;
+}
+
+static int ended(const stream_t *s)
+{
+	return atomic_load(&s->done) != 0;
+}
+
+/*
+ * A follower ends its subscription with DENIED once it applies a revoke of consume: a message
+ * committed after that is never sent.
+ */
+static int test_revoke_on_follower(void)
+{
+	static stream_t s;
+	rr_thread_t t;
+	int leader = -1;
+	uint64_t last = 0;
+
+	CHECK(behind_setup(&leader) == 0);
+
+	int f = (leader + 1) % NODES;
+
+	s.port = ports[f];
+	CHECK(rr_thread_create(&t, stream_run, &s) == RR_OK);
+	CHECK(tick_until(&s, got_five) == 0);
+	CHECK(change_admin(RR_ACL_OP_REMOVE, RR_ACL_CONSUME, "orders") == 0);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000);
+	     rr_server_authorize(srv[f], ADMIN, "orders", RR_ACL_CONSUME) != 0; tick_for(20)) {
+		CHECK(now_ms() < end);
+	}
+
+	CHECK(commit_msg(leader, 1, 6, 6, &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+	CHECK(tick_until(&s, ended) == 0);
+	CHECK(rr_thread_join(&t, NULL) == RR_OK);
+	CHECK(s.rc == 0 && atomic_load(&s.end_code) == RR_NET_ERR_DENIED);
+	CHECK(atomic_load(&s.last_seq) == 5u);
 	return 0;
 }
 
@@ -9593,6 +9713,7 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(subscribe_behind),
     RRT_HOOK_CASE(subscribe_cut),
     RRT_HOOK_CASE(subscribe_alone),
+    RRT_HOOK_CASE(revoke_on_follower),
     RRT_HOOK_CASE(subscribe_after_seek),
     RRT_HOOK_CASE(group_elsewhere_admin),
     RRT_HOOK_CASE(group_elsewhere_dry),

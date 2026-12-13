@@ -296,6 +296,7 @@ rr_status_t rr_server_tick(rr_server_t *srv)
 	}
 
 	if (st == RR_OK) {
+		rr_srvsub_acl_check(srv);
 		rr_server_clients_pump(srv);
 		rr_srvfound_tick(srv);
 

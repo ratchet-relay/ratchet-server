@@ -5034,6 +5034,111 @@ static int test_topic_drop(void)
 	return 0;
 }
 
+/* The next frame is the ERROR frame that closes a subscription, with this code. */
+static int next_is_end(rrt_client_t *c, uint16_t code)
+{
+	uint8_t type = 0;
+	size_t len = 0;
+	rr_net_error_t e;
+
+	CHECK(rrt_client_recv_frame(c, &type, dbuf, sizeof(dbuf), &len) == 0);
+	CHECK(type == RR_NET_FRAME_ERROR);
+	CHECK(rr_net_error_decode(dbuf, len, &e) == RR_OK && e.code == code);
+	return 0;
+}
+
+/*
+ * A change of the ACL table that leaves consume to the principal keeps its subscription open. A
+ * revoke of consume ends it and its standby with DENIED, and a standby of another principal that
+ * keeps consume takes the stream over after the last ack.
+ */
+static int test_revoke_ends_stream(void)
+{
+	rr_net_subscribe_ok_t ok;
+	rrt_client_t admin;
+	rrt_client_t user;
+	rrt_client_t app;
+	rrt_client_t standby;
+	rrt_client_t other;
+	reply_t r;
+	delivered_t d;
+	uint32_t id = 0;
+	uint64_t acked = 0;
+
+	clean_nodes();
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(connect_as(&app, ports[0], "user") == 0);
+	CHECK(connect_as(&standby, ports[0], "user") == 0);
+	CHECK(connect_as(&other, ports[0], "other") == 0);
+	CHECK(create(&admin, 1, "events", 1, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_ok(&r, 1, &id));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
+	                 "events", &r) == 0);
+	CHECK(is_acl_ok(&r, 2, 1));
+	CHECK(subscribe_ok(&app, 3, RR_NET_SUB_BATCH, "app", &ok) == 0);
+	CHECK(publish(&user, 4, RR_NET_PUBLISH_ALONE, "events", 1, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 4, 1, RR_NET_MSG_OK, 0));
+	CHECK(consume_to(&app, &ok, 1, &acked) == 0);
+
+	/* Rules of another principal, and of another topic of the same principal, come and go. */
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 10, 1, RR_NET_ACL_CONSUME, OTHER, "events", &r) ==
+	      0);
+	CHECK(is_acl_ok(&r, 10, 2));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 11, 2, RR_NET_ACL_CONSUME, USER, "keep", &r) == 0);
+	CHECK(is_acl_ok(&r, 11, 3));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_REMOVE, 12, 3, RR_NET_ACL_CONSUME, USER, "keep", &r) ==
+	      0);
+	CHECK(is_acl_ok(&r, 12, 4));
+	CHECK(publish(&user, 14, RR_NET_PUBLISH_ALONE, "events", 2, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 14, 1, RR_NET_MSG_OK, 0));
+	CHECK(recv_delivered(&app, &d) == 0);
+	CHECK(d.count == 1 && d.seq[0] == 2);
+	CHECK(send_ack(&app, ok.subscription_id, ok.generation, 2) == 0);
+
+	/* Two standbys of the same name wait behind app, the older one first. */
+	CHECK(subscribe(&standby, 15, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 0, "app", "events", &r) ==
+	      0);
+	CHECK(r.type == RR_NET_FRAME_SUBSCRIBE_OK);
+	CHECK(subscribe(&other, 16, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 0, "app", "events", &r) ==
+	      0);
+	CHECK(r.type == RR_NET_FRAME_SUBSCRIBE_OK);
+
+	/* The principal keeps publish and loses consume: each of its streams ends with no publish. */
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_REMOVE, 20, 4, RR_NET_ACL_CONSUME, USER, "events", &r) ==
+	      0);
+	CHECK(is_acl_ok(&r, 20, 5));
+	CHECK(next_is_end(&app, RR_NET_ERR_DENIED) == 0);
+	CHECK(next_is_end(&standby, RR_NET_ERR_DENIED) == 0);
+	CHECK(publish(&user, 21, RR_NET_PUBLISH_ALONE, "events", 3, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 21, 1, RR_NET_MSG_OK, 0));
+	CHECK(recv_delivered(&other, &d) == 0);
+	CHECK(d.count == 1 && d.seq[0] == 3 && !d.redelivered);
+
+	/* A revoke that ends only a standby changes no lease, and still ends it. */
+	rrt_client_close(&standby);
+	CHECK(connect_as(&standby, ports[0], "user") == 0);
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 30, 5, RR_NET_ACL_CONSUME, USER, "events", &r) ==
+	      0);
+	CHECK(is_acl_ok(&r, 30, 6));
+	CHECK(subscribe(&standby, 31, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 0, "app", "events", &r) ==
+	      0);
+	CHECK(r.type == RR_NET_FRAME_SUBSCRIBE_OK);
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_REMOVE, 32, 6, RR_NET_ACL_CONSUME, USER, "events", &r) ==
+	      0);
+	CHECK(is_acl_ok(&r, 32, 7));
+	CHECK(next_is_end(&standby, RR_NET_ERR_DENIED) == 0);
+
+	rrt_client_close(&other);
+	rrt_client_close(&standby);
+	rrt_client_close(&app);
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	return 0;
+}
+
 /*
  * A prepared transaction that names the dropped topic is aborted whole, through the frames: the
  * report counts it, a later COMMIT gets TXN_ABORTED and the message for the other topic is not
@@ -7855,6 +7960,7 @@ static const rrt_case_t cases[] = {
     RRT_CASE(retention),
     RRT_CASE(topic_drop),
     RRT_CASE(topic_drop_prepared),
+    RRT_CASE(revoke_ends_stream),
     RRT_CASE(seek),
     RRT_CASE(seek_follower),
     RRT_CASE(seek_leader_change),

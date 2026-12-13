@@ -184,6 +184,7 @@ static void free_sub(struct rr_server *srv, rr_sub_t **link)
 	srv->sub_count--;
 	list_unlock(srv);
 	rr_delivery_release(s->delivery);
+	rr_free(s->principal);
 	rr_free(s);
 }
 
@@ -236,6 +237,53 @@ size_t rr_srvsub_drop_topic(struct rr_server *srv, uint32_t topic_id)
 
 	srv->feed_wake = true;
 	return ended;
+}
+
+/* A topic gone from the catalog is being dropped: the drop ends it with TOPIC_DELETED. */
+static bool keeps_consume(struct rr_server *srv, const rr_sub_t *s)
+{
+	uint32_t id = 0;
+
+	return rr_apply_find_topic_name(srv->cluster.replay.apply, s->topic, &id) != RR_OK ||
+	       id != s->topic_id ||
+	       rr_server_authorize(srv, s->principal, s->topic, RR_ACL_CONSUME) != 0;
+}
+
+void rr_srvsub_acl_check(struct rr_server *srv)
+{
+	uint64_t version = rr_server_acl_version(srv);
+
+	if (version == srv->sub_acl_version) {
+		return;
+	}
+
+	size_t ended = 0;
+	rr_sub_t **link = &srv->subs;
+
+	while (*link != NULL) {
+		const rr_sub_t *s = *link;
+
+		if (keeps_consume(srv, s)) {
+			link = &(*link)->next;
+			continue;
+		}
+
+		RR_LOG_DEBUG("a subscription ended: its client lost consume (session = %llu, "
+		             "subscription = %u, topic_id = %u)",
+		             (unsigned long long) s->session_id, (unsigned) s->id, (unsigned) s->topic_id);
+		rr_delivery_end(s->delivery, RR_NET_ERR_DENIED);
+		unlink_sub(srv, link);
+		ended++;
+	}
+
+	if (ended > 0) {
+		RR_LOG_WARN("an ACL change ended %zu subscriptions: no rule gives their clients consume "
+		            "(acl version = %llu)",
+		            ended, (unsigned long long) version);
+		srv->feed_wake = true;
+	}
+
+	srv->sub_acl_version = version;
 }
 
 static void drop_waits(rr_server_group_t *g)
@@ -456,12 +504,18 @@ static void subscribe_now(struct rr_server *srv, client_req_t *req)
 	                        : clamp(m.batch_max_messages, c->batch_messages, c->batch_max_messages);
 	uint32_t max_bytes = clamp(m.batch_max_bytes, c->batch_bytes, c->batch_max_bytes);
 	rr_sub_t *s = RR_NEW(RR_MEM_DELIVERY, rr_sub_t);
+	size_t principal_len = strlen(req->principal) + 1u;
+	char *principal = rr_alloc(RR_MEM_DELIVERY, principal_len);
 
-	if (s == NULL) {
+	if (s == NULL || principal == NULL) {
+		rr_free(principal);
+		rr_free(s);
 		fail(srv, req, rid, RR_NET_ERR_BUSY);
 		return;
 	}
 
+	memcpy(principal, req->principal, principal_len);
+	s->principal = principal;
 	s->id = srv->sub_next_id + 1u;
 
 	rr_status_t st =
@@ -470,6 +524,7 @@ static void subscribe_now(struct rr_server *srv, client_req_t *req)
 	if (st != RR_OK) {
 		RR_LOG_ERROR("cannot open a delivery, status %d (topic_id = %u)", (int) st,
 		             (unsigned) topic_id);
+		rr_free(s->principal);
 		rr_free(s);
 		fail(srv, req, rid, st == RR_ERR_NOMEM ? RR_NET_ERR_BUSY : RR_NET_ERR_INTERNAL);
 		return;
@@ -490,6 +545,7 @@ static void subscribe_now(struct rr_server *srv, client_req_t *req)
 		RR_LOG_ERROR("cannot ask for a lease, status %d (topic_id = %u)", (int) st,
 		             (unsigned) topic_id);
 		rr_delivery_release(s->delivery);
+		rr_free(s->principal);
 		rr_free(s);
 		fail(srv, req, rid, st == RR_ERR_NOMEM ? RR_NET_ERR_BUSY : RR_NET_ERR_INTERNAL);
 		return;
