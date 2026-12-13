@@ -16,7 +16,8 @@ static void usage(FILE *to)
 	      "Safe to run again: rules that exist are left as they are.\n\n"
 	      "Options:\n"
 	      "  --grant=TOPIC:ACTIONS   a topic name or a prefix that ends in '*', and publish,\n"
-	      "                          consume, admin or all, comma separated; repeat for more\n"
+	      "                          consume, admin, monitor or all (all has no monitor),\n"
+	      "                          comma separated; repeat for more\n"
 	      "  -h, --help              show this text\n"
 	      "  -v, --version           show the version\n\n",
 	      to);
