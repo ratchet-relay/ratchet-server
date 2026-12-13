@@ -3,9 +3,9 @@
 #ifndef RR_PROC_STATS_H
 #define RR_PROC_STATS_H
 
-/* Process counters for rr_bench. Only in a build with RR_BENCH. */
+/* Process counters for rr_bench and the tests. Only in a build with RR_BENCH or RR_TEST_HOOKS. */
 
-#ifdef RR_BENCH
+#if defined(RR_BENCH) || defined(RR_TEST_HOOKS)
 
 #include <stdint.h>
 

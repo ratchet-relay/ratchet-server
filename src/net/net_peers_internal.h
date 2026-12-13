@@ -10,6 +10,8 @@
 
 #include "net_client_internal.h"
 #include "net_conn_internal.h"
+#include "ratchet/core/limits.h"
+#include "ratchet/core/macros.h"
 #include "ratchet/net/frame.h"
 #include "ratchet/net/msg.h"
 #include "ratchet/net/node_address.h"
@@ -27,9 +29,7 @@
 #define RR_NET_RETRY_MS 500u
 #define RR_NET_REDIAL_MAX_MS 30000u /* a guess: the longest pause before a redial */
 #define RR_NET_IDLE_MS 30000u
-#define RR_NET_POLL_MS 100u  /* how often the accept thread looks at the stop flag */
-#define RR_NET_LINKS_MAX 16u /* slots for the links to other nodes */
-#define RR_NET_LOOPS 1u      /* node connection loop threads */
+#define RR_NET_POLL_MS 100u /* how often the accept thread looks at the stop flag */
 
 /*
  * One message waiting to be sent. A whole frame (frag false): data holds the header and the body.
@@ -170,6 +170,7 @@ typedef struct rr_net_loop {
 	rr_net_link_t *ready_tail;
 	rr_net_link_t *links[RR_NET_LINKS_MAX]; /* attached links, loop thread only */
 	size_t link_count;
+	char pad[RR_CACHELINE]; /* keeps the ready list of the next loop off this line */
 } rr_net_loop_t;
 
 /* The current TLS objects, with a reference that the caller gives back with _release. */

@@ -24,7 +24,7 @@ static rr_status_t validate(const rr_net_peers_config_t *cfg)
 {
 	if (cfg->node_id <= 0 || cfg->cert_path == NULL || cfg->key_path == NULL ||
 	    cfg->ca_path == NULL || cfg->listen_addr == NULL || cfg->peer_count > RR_NET_LINKS_MAX ||
-	    (cfg->peer_count > 0 && cfg->peers == NULL)) {
+	    cfg->threads > RR_NET_LINKS_MAX || (cfg->peer_count > 0 && cfg->peers == NULL)) {
 		return RR_ERR_INVALID;
 	}
 
@@ -55,7 +55,7 @@ rr_status_t rr_net_link_init(rr_net_peers_t *p, rr_net_link_t *l, const rr_net_p
 	l->dial = peer->id > p->node_id;
 	snprintf(l->host, sizeof(l->host), "%s", peer->host);
 	atomic_init(&l->kill, false);
-	l->loop = &p->loops[0];
+	l->loop = &p->loops[(size_t) (l - p->links) % p->loop_count];
 	l->dial_sock.fd = -1;
 
 	rr_status_t st = rr_mutex_init(&l->mu);
@@ -209,7 +209,7 @@ static rr_status_t start_threads(rr_net_peers_t *p)
 	return st;
 }
 
-static rr_status_t build_loops(rr_net_peers_t *p)
+static rr_status_t build_loops(rr_net_peers_t *p, size_t count)
 {
 	rr_status_t st = rr_mutex_init(&p->res_mu);
 
@@ -225,13 +225,13 @@ static rr_status_t build_loops(rr_net_peers_t *p)
 	}
 
 	p->res_ready = true;
-	p->loops = rr_zalloc(RR_MEM_NET, RR_NET_LOOPS, sizeof(*p->loops));
+	p->loops = rr_zalloc(RR_MEM_NET, count, sizeof(*p->loops));
 
 	if (p->loops == NULL) {
 		return RR_ERR_NOMEM;
 	}
 
-	for (size_t i = 0; i < RR_NET_LOOPS; i++) {
+	for (size_t i = 0; i < count; i++) {
 		p->loop_count++;
 		st = rr_net_loop_init(p, &p->loops[i]);
 
@@ -267,7 +267,7 @@ static rr_status_t build(rr_net_peers_t *p, const rr_net_peers_config_t *cfg)
 
 	p->links_mu_ready = true;
 
-	st = build_loops(p);
+	st = build_loops(p, cfg->threads != 0 ? cfg->threads : 1u);
 
 	if (st != RR_OK) {
 		return st;

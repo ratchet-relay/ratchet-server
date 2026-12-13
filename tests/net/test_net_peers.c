@@ -15,6 +15,7 @@
 #include "ratchet/platform/clock.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/file.h"
+#include "ratchet/platform/proc_stats.h"
 #include "ratchet/platform/socket.h"
 #include "testclient.h"
 #include "testpki.h"
@@ -62,6 +63,7 @@ static uint64_t last_tag;       /* the tag of the last deliver() call */
 static bool start_fresh;        /* the nodes that start next say they are fresh in the HELLO */
 static uint64_t queue_override; /* queue_bytes of the nodes that start next, 0 for the default */
 static uint32_t handshake_override; /* handshake limit of the nodes that start next, 0: default */
+static uint32_t threads_override;   /* loop threads of the nodes that start next, 0: default */
 
 static uint64_t now_ms(void)
 {
@@ -161,7 +163,7 @@ static int start_node(node_t *n, int32_t id, uint16_t port, const int32_t *peer_
                       const uint16_t *peer_ports, size_t peer_count, const char *cert_name,
                       const char *ca_file)
 {
-	rr_net_peer_t peers[NODES];
+	rr_net_peer_t peers[RR_NET_LINKS_MAX];
 	char cert[128];
 	char key[128];
 	rr_net_peers_config_t cfg;
@@ -196,6 +198,7 @@ static int start_node(node_t *n, int32_t id, uint16_t port, const int32_t *peer_
 	cfg.frame_bytes = 64u * 1024u;
 	cfg.queue_bytes = queue_override;
 	cfg.handshake_timeout_ms = handshake_override;
+	cfg.threads = threads_override;
 	cfg.fresh = start_fresh;
 	n->id = id;
 	n->port = port;
@@ -1193,6 +1196,210 @@ static int test_idle_close(void)
 }
 #endif
 
+#ifdef RR_TEST_HOOKS
+static uint64_t threads_now(void)
+{
+	rr_proc_stats_t st;
+
+	return rr_proc_stats_get(&st) == RR_OK ? st.threads : 0;
+}
+
+/* Wait until the process runs this many threads: a joined thread may leave the count late. */
+static int threads_become(uint64_t want)
+{
+	uint64_t seen = 0;
+
+	for (uint64_t t0 = now_ms(); now_ms() - t0 < rrt_ms(2000u); sleep_ms(10)) {
+		seen = threads_now();
+
+		if (seen == want) {
+			return 0;
+		}
+	}
+
+	fprintf(stderr, "threads: expected %llu, the process runs %llu\n", (unsigned long long) want,
+	        (unsigned long long) seen);
+	return 1;
+}
+
+/* The thread count once threads of earlier cases have left it: the same for 200 ms. */
+static uint64_t threads_settled(void)
+{
+	uint64_t last = threads_now();
+	unsigned same = 0;
+
+	for (uint64_t t0 = now_ms(); same < 20u && now_ms() - t0 < rrt_ms(5000u); sleep_ms(10)) {
+		uint64_t now = threads_now();
+
+		same = now == last ? same + 1u : 0u;
+		last = now;
+	}
+
+	return same >= 20u ? last : 0;
+}
+
+/* Start node 1 with count peers that never answer: every link dials and waits. */
+static int start_lonely(node_t *n, uint32_t threads, int32_t *ids, uint16_t *ports, size_t count)
+{
+	uint16_t own = rrt_port_reserve();
+
+	CHECK(own != 0);
+
+	for (size_t i = 0; i < count; i++) {
+		ids[i] = (int32_t) i + 2;
+		ports[i] = rrt_port_reserve();
+		CHECK(ports[i] != 0);
+	}
+
+	memset(n, 0, sizeof(*n));
+	threads_override = threads;
+	CHECK(start_node(n, 1, own, ids, ports, count, "node1", DIR_NAME "/ca.crt") == 0);
+	threads_override = 0;
+	return 0;
+}
+
+/* Add a peer again once its removed slot was let go. */
+static int add_back(rr_net_peers_t *p, int32_t id, uint16_t port)
+{
+	rr_net_peer_t peer = {.id = id, .host = "127.0.0.1", .port = port};
+
+	for (uint64_t t0 = now_ms(); now_ms() - t0 < rrt_ms(2000u); sleep_ms(10)) {
+		rr_status_t st = rr_net_peers_add(p, &peer);
+
+		if (st != RR_ERR_NOMEM) {
+			return st == RR_OK ? 0 : 1;
+		}
+	}
+
+	return 1;
+}
+
+/* The node layer runs an accept thread, a resolver and its loops, whatever the number of peers. */
+static int test_thread_count(void)
+{
+	const uint32_t loops[] = {0u, 3u}; /* 0 means 1 */
+	int32_t ids[RR_NET_LINKS_MAX];
+	uint16_t ports[RR_NET_LINKS_MAX];
+	size_t count = RR_NET_LINKS_MAX - 1u;
+
+	rrt_port_mark();
+
+	for (size_t k = 0; k < sizeof(loops) / sizeof(loops[0]); k++) {
+		node_t n;
+		uint64_t before = threads_settled();
+
+		CHECK(before != 0);
+		CHECK(start_lonely(&n, loops[k], ids, ports, count) == 0);
+
+		uint64_t want = before + 2u + (loops[k] != 0 ? loops[k] : 1u);
+
+		CHECK(threads_become(want) == 0);
+
+		for (size_t i = 0; i < 5; i++) {
+			CHECK(rr_net_peers_remove(n.p, ids[i]) == RR_OK);
+		}
+
+		for (size_t i = 0; i < 5; i++) {
+			CHECK(add_back(n.p, ids[i], ports[i]) == 0);
+		}
+
+		sleep_ms(200);
+		CHECK(threads_now() == want);
+		rr_net_peers_stop(n.p);
+		CHECK(threads_become(before) == 0);
+		rrt_port_rewind();
+	}
+
+	return 0;
+}
+
+static _Atomic int loop_of[RR_NET_LINKS_MAX + 2u]; /* by node id: 1 + the loop of its link */
+
+static void loop_sink(void *ctx, rr_log_level_t level, const char *line, size_t len)
+{
+	static const char head[] = "connection to node ";
+	static const char mid[] = " on loop ";
+	char buf[RR_LOG_LINE_MAX + 1];
+
+	memcpy(buf, line, len);
+	buf[len] = '\0';
+
+	const char *at = strstr(buf, head);
+	char *end = NULL;
+	long id = at != NULL ? strtol(at + strlen(head), &end, 10) : 0;
+	long loop = -1;
+
+	if (end != NULL && strncmp(end, mid, strlen(mid)) == 0) {
+		loop = strtol(end + strlen(mid), &end, 10);
+	}
+
+	if (loop >= 0 && id > 0 && id < (long) (RR_NET_LINKS_MAX + 2u)) {
+		atomic_store(&loop_of[id], (int) loop + 1);
+	} else if (level >= RR_LOG_ERROR) {
+		rr_log_stderr_sink(ctx, level, line, len);
+	}
+}
+
+static int loop_seen(int32_t id)
+{
+	for (uint64_t t0 = now_ms(); now_ms() - t0 < rrt_ms(2000u); sleep_ms(5)) {
+		int v = atomic_load(&loop_of[id]);
+
+		if (v != 0) {
+			return v - 1;
+		}
+	}
+
+	return -1;
+}
+
+/*
+ * Links go to the loops by slot, in turn. All slots are full, so the peer added back takes the
+ * slot it had, and its loop.
+ */
+static int test_pinning(void)
+{
+	node_t n;
+	int32_t ids[RR_NET_LINKS_MAX];
+	uint16_t ports[RR_NET_LINKS_MAX];
+	size_t count = RR_NET_LINKS_MAX;
+
+	for (size_t i = 0; i < RR_NET_LINKS_MAX + 2u; i++) {
+		atomic_store(&loop_of[i], 0);
+	}
+
+	/* The ports test_thread_count marked and gave back: 17 more would pass the limit. */
+	rr_log_set_sink(loop_sink, NULL);
+	rr_log_set_level(RR_LOG_DEBUG);
+	CHECK(start_lonely(&n, 3, ids, ports, count) == 0);
+
+	for (size_t i = 0; i < count; i++) {
+		CHECK(loop_seen(ids[i]) == (int) (i % 3u));
+	}
+
+	atomic_store(&loop_of[ids[1]], 0);
+	CHECK(rr_net_peers_remove(n.p, ids[1]) == RR_OK);
+	CHECK(add_back(n.p, ids[1], ports[1]) == 0);
+	CHECK(loop_seen(ids[1]) == 1);
+
+	rr_log_set_level(RR_LOG_ERROR);
+	rr_log_set_sink(NULL, NULL);
+	rr_net_peers_stop(n.p);
+	rrt_port_rewind();
+	return 0;
+}
+#else
+static int test_thread_count(void)
+{
+	return 0;
+}
+
+static int test_pinning(void)
+{
+	return 0;
+}
+#endif
+
 static int test_bad_config(void)
 {
 	rr_net_peers_t *p = NULL;
@@ -1223,6 +1430,12 @@ static int test_bad_config(void)
 	cfg.peer_count = 1;
 	CHECK(rr_net_peers_start(&cfg, &p) == RR_ERR_INVALID);
 	longest[RR_NODE_HOST_MAX] = '\0';
+	CHECK(rr_net_peers_start(&cfg, &p) == RR_ERR_CRYPTO);
+
+	/* At most one loop per link: the check comes before the certificate is read. */
+	cfg.threads = RR_NET_LINKS_MAX + 1u;
+	CHECK(rr_net_peers_start(&cfg, &p) == RR_ERR_INVALID);
+	cfg.threads = RR_NET_LINKS_MAX;
 	CHECK(rr_net_peers_start(&cfg, &p) == RR_ERR_CRYPTO);
 	return 0;
 }
@@ -1256,9 +1469,9 @@ int main(void)
 	     test_fresh() != 0 || test_redial_backoff() != 0 || test_wrong_hello_id() != 0 ||
 	     test_dial_deadline() != 0 || test_short_handshake() != 0 ||
 	     test_stop_mid_handshake() != 0 || test_idle_and_wake() != 0 || test_full_inbound() != 0 ||
-	     test_remove_mid_dial() != 0 || test_idle_close() != 0 || test_cluster(nodes) != 0 ||
-	     test_order_and_size(nodes) != 0 || test_remove_and_add(nodes) != 0 ||
-	     test_unknown_peer_and_bad_message(nodes) != 0 ||
+	     test_remove_mid_dial() != 0 || test_idle_close() != 0 || test_thread_count() != 0 ||
+	     test_pinning() != 0 || test_cluster(nodes) != 0 || test_order_and_size(nodes) != 0 ||
+	     test_remove_and_add(nodes) != 0 || test_unknown_peer_and_bad_message(nodes) != 0 ||
 	     test_refused_message_closes_link(nodes) != 0 || test_restart(nodes) != 0 ||
 	     test_tls_reload(nodes) != 0 || test_aux_queue_full(nodes) != 0 || test_impostors() != 0;
 

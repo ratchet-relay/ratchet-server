@@ -176,9 +176,15 @@ Edit `rr.conf`. Every setting has a comment above it. The ones you will usually 
 | `[security]` | `admin_principal` | SPIFFE ID that may create topics and set ACLs while no ACL rule exists. |
 | `[security]` | `file_encryption_enabled` | `true` (default) needs `kek_path`. It cannot be turned off later. |
 | `[logging]` | `level`, `format` | The sample sets `trace`. Use `info`, and `json` for a log collector. |
+| `[resources]` | `node_connection_threads` | Clusters: 1 (default) saves cores; more commit large messages sooner. |
 
 A relative path in `rr.conf` resolves against the data directory, not the config folder. A setting
 marked "Reloads with SIGHUP" changes at run time: edit the file, then run `rr_ctl reload`.
+
+Threads of a node: the connections to the other nodes run on `node_connection_threads` event-loop
+threads, with one accept thread and one thread that resolves node addresses, whatever the size of
+the cluster. Each client connection still has its own thread (see
+[KNOWN-LIMITATIONS.md](KNOWN-LIMITATIONS.md)).
 
 `admin_principal` is a bootstrap identity: it may create topics and set ACLs, but it may not publish
 or consume, and it counts only while no ACL rule exists. Give the admin a rule first:

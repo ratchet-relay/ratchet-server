@@ -54,6 +54,8 @@ typedef struct rr_net_peers_config {
 	uint32_t frame_bytes;
 	/* Time for the TLS handshake and the hello of a link, in all. 0 means 1 s. */
 	uint32_t handshake_timeout_ms;
+	/* Loop threads that run the node connections, at most RR_NET_LINKS_MAX. 0 means 1. */
+	uint32_t threads;
 	/* Called from a network thread after a message was queued. Must not block. May be NULL. */
 	void (*wake)(void *ctx);
 	void *ctx;
