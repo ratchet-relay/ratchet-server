@@ -190,6 +190,25 @@ static int test_handshake_and_request(uint16_t port)
 	return 0;
 }
 
+/* The handshake fails, or the server closes the connection before any request. */
+static int refused(uint16_t port, const char *name)
+{
+	rrt_client_t c;
+	unsigned before = handled;
+
+	if (open_client(&c, port, name) == 0) {
+		/* TLS 1.3 checks the client certificate late, so the hello write can fail. */
+		if (send_hello(&c, RR_NET_CLIENT_VERSION) == 0) {
+			CHECK(expect_closed(&c) == 0);
+		}
+
+		rrt_client_close(&c);
+	}
+
+	CHECK(handled == before);
+	return 0;
+}
+
 static int test_refusals(uint16_t port)
 {
 	rrt_client_t c;
@@ -237,11 +256,7 @@ static int test_refusals(uint16_t port)
 	rrt_client_close(&c);
 
 	/* A certificate from another CA never gets through the handshake. */
-	if (open_client(&c, port, "rogue") == 0) {
-		CHECK(send_hello(&c, RR_NET_CLIENT_VERSION) == 0);
-		CHECK(expect_closed(&c) == 0);
-		rrt_client_close(&c);
-	}
+	CHECK(refused(port, "rogue") == 0);
 
 	/* After the handshake: a second hello, a bad CRC and an unknown type end the connection. */
 	rr_net_server_hello_t h;
@@ -307,25 +322,6 @@ static int connects_as(uint16_t port, const char *name, const char *principal)
 	CHECK(type == RR_NET_FRAME_TOPIC_CREATE_OK);
 	rrt_client_close(&c);
 	CHECK(strcmp(last_principal, principal) == 0);
-	return 0;
-}
-
-/* The handshake fails, or the server closes the connection before any request. */
-static int refused(uint16_t port, const char *name)
-{
-	rrt_client_t c;
-	unsigned before = handled;
-
-	if (open_client(&c, port, name) == 0) {
-		/* TLS 1.3 checks the client certificate late, so the hello write can fail. */
-		if (send_hello(&c, RR_NET_CLIENT_VERSION) == 0) {
-			CHECK(expect_closed(&c) == 0);
-		}
-
-		rrt_client_close(&c);
-	}
-
-	CHECK(handled == before);
 	return 0;
 }
 
