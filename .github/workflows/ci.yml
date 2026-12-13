@@ -20,7 +20,8 @@ name: CI
 #
 # The tests/bench cases run in "tidy", the only job that builds RR_BENCH, when a run changes
 # rr_bench, its tests or the code they share (BENCH_PATHS), in every manual run, and when
-# "changes" fails.
+# "changes" fails. On the same runs linux-gcc-tsan builds them again with TSan, for their
+# threads.
 on:
   pull_request:
   merge_group:
@@ -284,6 +285,30 @@ jobs:
             runuser -u rrtest -- $CTEST $LABELS
           else
             $CTEST $LABELS
+          fi
+
+      # rr_bench starts worker threads; this is the only build with TSan. Its own folder, since
+      # RR_BENCH compiles counters into the server that the other tests must run without.
+      - name: rr_bench tests under TSan
+        if: >-
+          ${{ !cancelled() && needs.changes.outputs.code != 'false' &&
+          needs.changes.outputs.bench != 'false' && matrix.name == 'linux-gcc-tsan' }}
+        env:
+          CC: ${{ matrix.cc }}
+          CFLAGS: ${{ matrix.cflags }}
+          LDFLAGS: ${{ matrix.ldflags }}
+          SCALE: ${{ matrix.time_scale || 1 }}
+          JOBS: ${{ matrix.jobs }}
+        run: |
+          cmake -S . -B build-bench -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            -DRR_TEST_HOOKS=ON -DRR_BENCH=ON
+          cmake --build build-bench --target src/bench/all tests/bench/all
+          CTEST="env RR_TEST_TIME_SCALE=$SCALE ctest --test-dir build-bench/tests/bench --output-on-failure --timeout 300 -j $JOBS"
+          if [ "$(id -u)" = 0 ]; then
+            chown -R rrtest build-bench
+            runuser -u rrtest -- $CTEST
+          else
+            $CTEST
           fi
 
   report:
