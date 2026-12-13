@@ -104,6 +104,8 @@ static void take_ready(rr_net_loop_t *lp, uint64_t now)
 			l->attached = true;
 			lp->links[lp->link_count++] = l;
 			rr_net_link_attach(l, now);
+			RR_LOG_DEBUG("connection to node %d on loop %zu of %zu", (int) l->id,
+			             (size_t) (lp - lp->owner->loops), lp->owner->loop_count);
 		}
 	}
 

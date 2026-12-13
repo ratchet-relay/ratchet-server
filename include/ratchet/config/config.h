@@ -94,6 +94,7 @@ typedef struct rr_global_config {
 	char txlog_dir[RR_PATH_MAX];
 
 	uint32_t network_threads;
+	uint32_t node_connection_threads; /* 1 to RR_NET_LINKS_MAX: loops of the node connections */
 	uint32_t writer_threads;
 	uint32_t indexer_threads;
 	bool pin_threads;

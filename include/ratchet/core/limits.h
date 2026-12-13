@@ -42,4 +42,10 @@
  */
 #define RR_NODE_HOST_MAX 253u
 
+/*
+ * Most links from one node to the other nodes, and so the most node connection threads that can
+ * be busy at once. A guess: it matches the group size of 16, which has no recorded reason.
+ */
+#define RR_NET_LINKS_MAX 16u
+
 #endif

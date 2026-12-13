@@ -121,6 +121,7 @@ static int test_example_file(void)
 	CHECK(strcmp(cfg.global.tls_cert_path, RR_EXAMPLE_ETC "/tls/server.pem") == 0);
 	CHECK(strcmp(cfg.global.kek_path, RR_EXAMPLE_ETC "/keys/kek.bin") == 0);
 	CHECK(cfg.global.listen_port == 7443 && cfg.global.network_threads == 4);
+	CHECK(cfg.global.node_connection_threads == 1);
 	CHECK(cfg.global.fsync_policy == RR_FSYNC_GROUP && cfg.global.group_commit_max_delay_us == 200);
 	CHECK(cfg.global.flusher_idle_poll_ms == 100 && cfg.global.log_level == RR_LOG_TRACE);
 	CHECK(cfg.global.log_format == RR_LOG_FORMAT_TEXT);
@@ -774,6 +775,46 @@ static int test_client_settings(void)
 	return 0;
 }
 
+/* node_connection_threads: 1 by default, up to one loop per link, needs a restart. */
+static int test_node_connection_threads(void)
+{
+	static const char base[] =
+	    "[server]\ntls_cert = c\ntls_key = k\ntls_ca = a\n[security]\nkek_path = kek\n";
+	char text[512];
+
+	rr_config_defaults(&cfg);
+	CHECK(cfg.global.node_connection_threads == 1);
+
+	const unsigned good[] = {1u, 4u, RR_NET_LINKS_MAX};
+
+	for (size_t i = 0; i < sizeof(good) / sizeof(good[0]); i++) {
+		snprintf(text, sizeof(text), "%s[resources]\nnode_connection_threads = %u\n", base,
+		         good[i]);
+		CHECK(load(text, "/d") == RR_OK);
+		CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+		CHECK(cfg.global.node_connection_threads == good[i]);
+	}
+
+	CHECK(rr_config_reload_class("resources", "node_connection_threads") == RR_RELOAD_RESTART);
+
+	const unsigned bad[] = {0u, RR_NET_LINKS_MAX + 1u};
+
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		char named[160];
+
+		snprintf(text, sizeof(text), "%s[resources]\nnode_connection_threads = %u\n", base, bad[i]);
+		snprintf(
+		    named, sizeof(named),
+		    "must be 1 to %u, one loop per link to another node (node_connection_threads = %u)",
+		    (unsigned) RR_NET_LINKS_MAX, bad[i]);
+		CHECK(load(text, "/d") == RR_OK);
+		CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+		CHECK(strstr(err, named) != NULL);
+	}
+
+	return 0;
+}
+
 /* admin_principal takes the longest SPIFFE ID, and the error of a longer one names the limit. */
 static int test_admin_principal_limit(void)
 {
@@ -1226,10 +1267,11 @@ int main(void)
 	    test_unset_defaults_follow_global() != 0 || test_directory_of_file() != 0 ||
 	    test_errors() != 0 || test_error_values() != 0 || test_validate_topic_defaults() != 0 ||
 	    test_role_zone_tags() != 0 || test_cluster() != 0 || test_extensions() != 0 ||
-	    test_client_settings() != 0 || test_admin_principal_limit() != 0 ||
-	    test_listen_addr_limit() != 0 || test_memory_settings() != 0 || test_memory_plan() != 0 ||
-	    test_ext_sections() != 0 || test_pid_file() != 0 || test_log_file() != 0 ||
-	    test_reload_classes() != 0 || test_diff() != 0 || test_load_ext() != 0) {
+	    test_client_settings() != 0 || test_node_connection_threads() != 0 ||
+	    test_admin_principal_limit() != 0 || test_listen_addr_limit() != 0 ||
+	    test_memory_settings() != 0 || test_memory_plan() != 0 || test_ext_sections() != 0 ||
+	    test_pid_file() != 0 || test_log_file() != 0 || test_reload_classes() != 0 ||
+	    test_diff() != 0 || test_load_ext() != 0) {
 		return 1;
 	}
 

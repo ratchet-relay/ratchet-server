@@ -28,7 +28,11 @@ add_library(rr_platform STATIC
 target_link_libraries(rr_platform PUBLIC rr_core Threads::Threads ${CMAKE_DL_LIBS})
 
 if(RR_BENCH)
-	target_sources(rr_platform PRIVATE io_stats.c proc_stats.c)
+	target_sources(rr_platform PRIVATE io_stats.c)
+endif()
+
+if(RR_BENCH OR RR_TEST_HOOKS)
+	target_sources(rr_platform PRIVATE proc_stats.c)
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

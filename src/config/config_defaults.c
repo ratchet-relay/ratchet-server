@@ -28,6 +28,7 @@ void rr_config_defaults(rr_config_t *cfg)
 	snprintf(g->txlog_dir, sizeof(g->txlog_dir), "txlog");
 	snprintf(g->extension_path, sizeof(g->extension_path), "lib/extensions");
 	g->network_threads = 2;
+	g->node_connection_threads = 1;
 	g->writer_threads = 2;
 	g->indexer_threads = 1;
 	g->encryption_enabled = true;
