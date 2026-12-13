@@ -2213,7 +2213,7 @@ static int test_reload_table(void)
 		}
 	}
 
-	CHECK(live == 40);
+	CHECK(live == 41);
 	return 0;
 }
 

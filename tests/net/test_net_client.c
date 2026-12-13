@@ -16,9 +16,11 @@
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/dl.h"
 #include "ratchet/platform/file.h"
+#include "ratchet/platform/socket.h"
 #include "testclient.h"
 #include "testpki.h"
 #include "testport.h"
+#include "testtime.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \
@@ -900,6 +902,49 @@ static int test_accept_reject(void)
 	return 0;
 }
 
+/* A connection that does not finish the handshake within handshake_timeout is closed, and the
+ * accept thread serves the next one. */
+static int test_accept_deadline(void)
+{
+	rr_net_client_hooks_t hooks = {
+	    .handle = handle, .max_connections = 8, .max_message_bytes = 1u << 20};
+	rr_net_peers_config_t cfg;
+	rr_net_peers_t *p = NULL;
+
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.node_id = 1;
+	cfg.listen_addr = "127.0.0.1";
+	cfg.cert_path = DIR_NAME "/server.crt";
+	cfg.key_path = DIR_NAME "/server.key";
+	cfg.ca_path = DIR_NAME "/ca.crt";
+	cfg.clients = &hooks;
+	cfg.handshake_timeout_ms = 2000;
+	CHECK(rr_net_peers_start(&cfg, &p) == RR_OK);
+
+	uint16_t port = rr_net_peers_port(p);
+
+	/* One byte every 200 ms, then silence: the limit counts the whole time. */
+	for (int i = 0; i < 2; i++) {
+		rr_socket_t raw;
+
+		CHECK(rr_socket_connect("127.0.0.1", port, 2000, &raw) == RR_OK);
+
+		long ms = rrt_raw_hold(raw.fd, i == 0, (long) rrt_ms(8000u));
+
+		rr_socket_close(&raw);
+		CHECK(ms >= 1500 && ms < (long) rrt_ms(5000u));
+	}
+
+	rrt_client_t c;
+	rr_net_server_hello_t h;
+
+	CHECK(open_client(&c, port, "client") == 0 && send_hello(&c, RR_NET_CLIENT_VERSION) == 0);
+	CHECK(expect_hello(&c, &h) == 0);
+	rrt_client_close(&c);
+	rr_net_peers_stop(p);
+	return 0;
+}
+
 int main(void)
 {
 	rr_net_client_hooks_t hooks = {
@@ -921,7 +966,8 @@ int main(void)
 	if (rc != 0 || test_connection_limit() != 0 || test_live_limits() != 0 ||
 	    test_reserved_slots() != 0 || test_node_only_listener() != 0 ||
 	    test_stop_with_clients() != 0 || test_separate_cas() != 0 ||
-	    test_separate_cas_dial() != 0 || test_accept_hooks() != 0 || test_accept_reject() != 0) {
+	    test_separate_cas_dial() != 0 || test_accept_hooks() != 0 || test_accept_reject() != 0 ||
+	    test_accept_deadline() != 0) {
 		return 1;
 	}
 

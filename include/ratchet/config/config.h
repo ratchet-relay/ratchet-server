@@ -82,6 +82,7 @@ typedef struct rr_global_config {
 	uint32_t reserved_monitor_connections;  /* 0 to 4096: slots above max for monitor or admin */
 	uint32_t reserved_admin_connections;    /* 0 to 4096: slots above that for admin only */
 	uint32_t client_keepalive_ms;           /* 0, or 1 s to 1 h: ping a silent client connection */
+	uint64_t handshake_timeout_ms;          /* 100 ms to 60 s: TLS handshake and hello in all */
 	char admin_principal[RR_PRINCIPAL_MAX]; /* empty or a SPIFFE ID with admin rights */
 	char pid_file[RR_PATH_MAX];             /* empty means no pid file */
 	uint64_t total_allocated_memory; /* 0 is auto (75% of the machine), else 256 MB or more */

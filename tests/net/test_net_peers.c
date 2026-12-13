@@ -16,6 +16,7 @@
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/file.h"
 #include "ratchet/platform/socket.h"
+#include "testclient.h"
 #include "testpki.h"
 #include "testport.h"
 #include "testtime.h"
@@ -60,6 +61,7 @@ static rrt_ca_t other_ca;
 static uint64_t last_tag;       /* the tag of the last deliver() call */
 static bool start_fresh;        /* the nodes that start next say they are fresh in the HELLO */
 static uint64_t queue_override; /* queue_bytes of the nodes that start next, 0 for the default */
+static uint32_t handshake_override; /* handshake limit of the nodes that start next, 0: default */
 
 static uint64_t now_ms(void)
 {
@@ -193,6 +195,7 @@ static int start_node(node_t *n, int32_t id, uint16_t port, const int32_t *peer_
 	cfg.ca_path = ca_file;
 	cfg.frame_bytes = 64u * 1024u;
 	cfg.queue_bytes = queue_override;
+	cfg.handshake_timeout_ms = handshake_override;
 	cfg.fresh = start_fresh;
 	n->id = id;
 	n->port = port;
@@ -757,6 +760,134 @@ static int test_dial_address(void)
 	return 0;
 }
 
+/* A dialed node must answer with the HELLO of the node that was dialed, whatever its certificate.
+ */
+static int test_wrong_hello_id(void)
+{
+	node_t pair[2];
+	node_t n4;
+	uint16_t p2 = rrt_port_reserve();
+	uint16_t px = rrt_port_reserve();
+	int32_t pid2[1] = {3};
+	uint16_t pport2[1] = {px};
+	int32_t pid_back[1] = {2};
+	uint16_t pport_back[1] = {p2};
+
+	memset(pair, 0, sizeof(pair));
+	memset(&n4, 0, sizeof(n4));
+	CHECK(p2 != 0 && px != 0);
+
+	/* Node 4 listens where node 2 expects node 3, with a certificate that names that address. */
+	CHECK(start_node(&n4, 4, px, pid_back, pport_back, 1, "node4", DIR_NAME "/ca.crt") == 0);
+	CHECK(start_node(&pair[0], 2, p2, pid2, pport2, 1, "node2", DIR_NAME "/ca.crt") == 0);
+
+	for (int i = 0; i < 20; i++) {
+		rr_consensus_msg_t m = vote(80);
+
+		CHECK(rr_net_peers_send(pair[0].p, GROUP, 3, &m) == RR_OK);
+		pump(&n4, 1, 75);
+	}
+
+	CHECK(n4.got == 0);
+	rr_net_peers_stop(n4.p);
+
+	/* The real node 3 at that address gets through. */
+	CHECK(start_node(&pair[1], 3, px, pid_back, pport_back, 1, "node3", DIR_NAME "/ca.crt") == 0);
+	CHECK(deliver(pair, 2, &pair[0], &pair[1], vote(81), 15000) == 0);
+	rr_net_peers_stop(pair[0].p);
+	rr_net_peers_stop(pair[1].p);
+	return 0;
+}
+
+/* A dial gives up on a peer that does not finish the handshake within handshake_timeout. */
+static int test_dial_deadline(void)
+{
+	node_t n2;
+	rr_socket_t lst;
+	uint16_t p2 = rrt_port_reserve();
+	uint16_t px = rrt_port_reserve();
+	int32_t pid2[1] = {3};
+	uint16_t pport2[1] = {px};
+
+	memset(&n2, 0, sizeof(n2));
+	CHECK(p2 != 0 && px != 0);
+	CHECK(rr_socket_listen("127.0.0.1", px, &lst) == RR_OK);
+	handshake_override = 2000;
+	CHECK(start_node(&n2, 2, p2, pid2, pport2, 1, "node2", DIR_NAME "/ca.crt") == 0);
+	handshake_override = 0;
+
+	/* A silent peer, then one that sends a byte every 200 ms: the limit counts the whole time. */
+	for (int i = 0; i < 2; i++) {
+		rr_socket_t a;
+
+		CHECK(rr_socket_accept(&lst, (uint32_t) rrt_ms(5000u), &a) == RR_OK);
+
+		long ms = rrt_raw_hold(a.fd, i == 1, (long) rrt_ms(8000u));
+
+		rr_socket_close(&a);
+		CHECK(ms >= 1500 && ms < (long) rrt_ms(5000u));
+	}
+
+	rr_net_peers_stop(n2.p);
+	rr_socket_close(&lst);
+	return 0;
+}
+
+/* The lowest handshake limit still lets two nodes on one host connect. */
+static int test_short_handshake(void)
+{
+	node_t pair[2];
+	uint16_t p1 = rrt_port_reserve();
+	uint16_t p2 = rrt_port_reserve();
+	int32_t pid1[1] = {2};
+	uint16_t pport1[1] = {p2};
+	int32_t pid2[1] = {1};
+	uint16_t pport2[1] = {p1};
+
+	memset(pair, 0, sizeof(pair));
+	CHECK(p1 != 0 && p2 != 0);
+	handshake_override = 100;
+	CHECK(start_node(&pair[0], 1, p1, pid1, pport1, 1, "node1", DIR_NAME "/ca.crt") == 0);
+	CHECK(start_node(&pair[1], 2, p2, pid2, pport2, 1, "node2", DIR_NAME "/ca.crt") == 0);
+	handshake_override = 0;
+	CHECK(deliver(pair, 2, &pair[0], &pair[1], vote(90), 15000) == 0);
+	rr_net_peers_stop(pair[0].p);
+	rr_net_peers_stop(pair[1].p);
+	return 0;
+}
+
+/* Stop does not wait out a handshake in progress, on the dial side or the accept side. */
+static int test_stop_mid_handshake(void)
+{
+	node_t n2;
+	rr_socket_t lst;
+	rr_socket_t dialed;
+	rr_socket_t raw;
+	uint16_t p2 = rrt_port_reserve();
+	uint16_t px = rrt_port_reserve();
+	int32_t pid2[1] = {3};
+	uint16_t pport2[1] = {px};
+
+	memset(&n2, 0, sizeof(n2));
+	CHECK(p2 != 0 && px != 0);
+	CHECK(rr_socket_listen("127.0.0.1", px, &lst) == RR_OK);
+	handshake_override = 60000;
+	CHECK(start_node(&n2, 2, p2, pid2, pport2, 1, "node2", DIR_NAME "/ca.crt") == 0);
+	handshake_override = 0;
+	CHECK(rr_socket_accept(&lst, (uint32_t) rrt_ms(5000u), &dialed) == RR_OK);
+	CHECK(rr_socket_connect("127.0.0.1", p2, 2000, &raw) == RR_OK);
+	sleep_ms(300);
+
+	uint64_t t0 = now_ms();
+
+	rr_net_peers_stop(n2.p);
+	CHECK(now_ms() - t0 < rrt_ms(2000u));
+	rr_socket_close(&raw);
+	rr_socket_close(&dialed);
+	rr_socket_close(&lst);
+	return 0;
+}
+
 #define REFUSALS_MAX 16
 
 static _Atomic int refusals;
@@ -871,10 +1002,10 @@ static int test_bad_config(void)
 
 static void clean(void)
 {
-	static const char *files[] = {"ca.crt",         "other-ca.crt", "node1.crt",
-	                              "node1.key",      "node2.crt",    "node2.key",
-	                              "node3.crt",      "node3.key",    "rogue-name.crt",
-	                              "rogue-name.key", "rogue-ca.crt", "rogue-ca.key"};
+	static const char *files[] = {
+	    "ca.crt",         "other-ca.crt",   "node1.crt",    "node1.key",   "node2.crt",
+	    "node2.key",      "node3.crt",      "node3.key",    "node4.crt",   "node4.key",
+	    "rogue-name.crt", "rogue-name.key", "rogue-ca.crt", "rogue-ca.key"};
 	char path[128];
 
 	for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
@@ -895,7 +1026,9 @@ int main(void)
 	clean();
 
 	rc = make_pki() != 0 || test_bad_config() != 0 || test_dial_address() != 0 ||
-	     test_fresh() != 0 || test_redial_backoff() != 0 || test_cluster(nodes) != 0 ||
+	     test_fresh() != 0 || test_redial_backoff() != 0 || test_wrong_hello_id() != 0 ||
+	     test_dial_deadline() != 0 || test_short_handshake() != 0 ||
+	     test_stop_mid_handshake() != 0 || test_cluster(nodes) != 0 ||
 	     test_order_and_size(nodes) != 0 || test_remove_and_add(nodes) != 0 ||
 	     test_unknown_peer_and_bad_message(nodes) != 0 ||
 	     test_refused_message_closes_link(nodes) != 0 || test_restart(nodes) != 0 ||

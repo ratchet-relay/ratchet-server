@@ -12,6 +12,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "ratchet/platform/clock.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/file.h"
 #include "ratchet/platform/socket.h"
@@ -34,6 +35,8 @@
 #define FILE_LOG ROOT "/logs/rrd.log"
 #define PIDFILE ROOT "/run/rrd.pid"
 #define GROUP_DIR ROOT "/data/txlog/1"
+
+static uint16_t rrd_port;
 
 static void sleep_ms(long ms)
 {
@@ -80,6 +83,7 @@ static int make_setup(void)
 	FILE *f;
 
 	CHECK(port != 0);
+	rrd_port = port;
 	rm_tree(ROOT);
 	CHECK(getcwd(cwd, sizeof(cwd)) != NULL);
 	CHECK(rr_dir_create("testdata") == RR_OK);
@@ -305,12 +309,26 @@ static int test_reload(void)
 	/* Settings that client threads read are live too. */
 	CHECK(conf_edit(
 	          ROOT "/etc/rr.conf", "listen_addr = 127.0.0.1",
-	          "listen_addr = 127.0.0.1\nmax_connections = 100\nclient_keepalive_ms = 5000",
+	          "listen_addr = 127.0.0.1\nmax_connections = 100\nclient_keepalive_ms = 5000\n"
+	          "handshake_timeout = 3s",
 	          "\n[consume]\nwindow_messages = 50\n\n[transactions]\ntxn_max_messages = 77\n") == 0);
 	CHECK(kill(pid, SIGHUP) == 0);
-	CHECK(wait_log("reload done: 4 setting(s) applied, 1 need a restart", 10000) == 0);
+	CHECK(wait_log("reload done: 5 setting(s) applied, 1 need a restart", 10000) == 0);
 	CHECK(log_has("[server] max_connections changed from '256' to '100'"));
+	CHECK(log_has("[server] handshake_timeout changed from '1000 ms' to '3000 ms'"));
 	CHECK(log_has("[transactions] txn_max_messages changed from '1000' to '77'"));
+
+	/* A silent connection is now kept 3 s, not the 1 s of the start. */
+	rr_socket_t raw;
+	uint64_t t0 = 0;
+	uint64_t t1 = 0;
+
+	CHECK(rr_socket_connect("127.0.0.1", rrd_port, 2000, &raw) == RR_OK);
+	CHECK(rr_clock_monotonic_us(&t0) == RR_OK);
+	CHECK(rr_socket_wait_readable(&raw, (uint32_t) rrt_ms(8000u)) == RR_OK);
+	CHECK(rr_clock_monotonic_us(&t1) == RR_OK);
+	rr_socket_close(&raw);
+	CHECK(t1 - t0 >= 2500000u && t1 - t0 < rrt_ms(8000u) * 1000u);
 
 	/* More connections than the slot table of this run has needs a restart. */
 	CHECK(conf_edit(ROOT "/etc/rr.conf", "max_connections = 100", "max_connections = 512", "") ==

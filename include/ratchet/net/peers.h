@@ -51,6 +51,8 @@ typedef struct rr_net_peers_config {
 	uint64_t queue_bytes;
 	/* Largest chunk of one fragment. A larger message is cut. 0 means 256 KB, at most 8 MB. */
 	uint32_t frame_bytes;
+	/* Time for the TLS handshake and the hello of a link, in all. 0 means 1 s. */
+	uint32_t handshake_timeout_ms;
 	/* Called from a network thread after a message was queued. Must not block. May be NULL. */
 	void (*wake)(void *ctx);
 	void *ctx;
@@ -174,5 +176,8 @@ void rr_net_peers_wake_clients(rr_net_peers_t *p);
 /* Change the client settings that may change at run time. No effect without client hooks. Any
  * thread. */
 void rr_net_peers_set_client_limits(rr_net_peers_t *p, const rr_net_client_limits_t *lim);
+
+/* Change the handshake limit (0 means 1 s). It takes effect for the next handshake. Any thread. */
+void rr_net_peers_set_handshake_timeout(rr_net_peers_t *p, uint32_t ms);
 
 #endif

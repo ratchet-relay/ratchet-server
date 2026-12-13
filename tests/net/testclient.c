@@ -5,6 +5,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <openssl/err.h>
+#include <poll.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -13,6 +14,7 @@
 #include "ratchet/core/mem.h"
 #include "ratchet/net/client_frame.h"
 #include "ratchet/net/frame.h"
+#include "ratchet/platform/clock.h"
 
 static int read_all(rrt_client_t *c, uint8_t *buf, size_t len)
 {
@@ -149,4 +151,54 @@ void rrt_client_close(rrt_client_t *c)
 	SSL_CTX_free(c->ctx);
 	memset(c, 0, sizeof(*c));
 	c->fd = -1;
+}
+
+long rrt_raw_hold(int fd, bool trickle, long limit_ms)
+{
+	static const uint8_t head[5] = {0x16, 0x03, 0x03, 0x40, 0x00};
+	uint64_t start = 0;
+
+	if (rr_clock_monotonic_us(&start) != RR_OK) {
+		return -1;
+	}
+
+	if (trickle && write(fd, head, sizeof(head)) != (ssize_t) sizeof(head)) {
+		return 0;
+	}
+
+	uint64_t next = start;
+
+	for (;;) {
+		uint64_t now = 0;
+
+		if (rr_clock_monotonic_us(&now) != RR_OK) {
+			return -1;
+		}
+
+		long ms = (long) ((now - start) / 1000u);
+
+		if (ms >= limit_ms) {
+			return -1;
+		}
+
+		if (trickle && now >= next) {
+			uint8_t zero = 0;
+
+			if (write(fd, &zero, 1) != 1) {
+				return ms;
+			}
+
+			next += 200000u;
+		}
+
+		struct pollfd p = {fd, POLLIN, 0};
+
+		if (poll(&p, 1, 20) > 0) {
+			uint8_t buf[512];
+
+			if (read(fd, buf, sizeof(buf)) <= 0) {
+				return ms;
+			}
+		}
+	}
 }

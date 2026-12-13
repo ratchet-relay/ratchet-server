@@ -206,6 +206,7 @@ rr_status_t rr_server_net_ensure(struct rr_server *srv)
 	srv->fresh_sent = ncfg.fresh;
 	ncfg.queue_bytes = g->peer_queue_bytes;
 	ncfg.frame_bytes = (uint32_t) g->max_frame_bytes;
+	ncfg.handshake_timeout_ms = (uint32_t) g->handshake_timeout_ms;
 	ncfg.wake = net_wake;
 	ncfg.ctx = srv;
 

@@ -36,6 +36,25 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-12 · (this commit) · Server behavior: one limit for the handshake and the hello
+
+- Before: the server gave each read of the TLS handshake and of the first frame 1 s. A client
+  that sent a byte at least once a second was never cut off, however long it took in all.
+- Now the TLS handshake and the `CLIENT_HELLO` must arrive within `[server] handshake_timeout`
+  in all, counted from the moment the server accepts the TCP connection. The default is 1 s,
+  as before for a silent client; an operator may set 100 ms to 60 s and change it with a
+  reload. A connection that takes longer is closed before any reply: the client sees a failed
+  TLS handshake or a closed connection, as for any other refusal before `SERVER_HELLO`.
+- A client far from the server, or one whose round trip with the TLS signing nears the limit,
+  may now be refused where each single read came in time before. On a fast network the
+  operator may lower the limit (for example to `500ms`).
+- The server accepts one connection at a time, so a client may also wait behind other
+  connections that are still in their handshake, each for at most this limit.
+- librr_client sends `CLIENT_HELLO` right after the TLS handshake, so it needs about one round
+  trip of this time.
+- Impact: required for an SDK that waits between the TLS handshake and `CLIENT_HELLO`: send the
+  hello at once. None for an SDK that sends it right after the handshake.
+
 ### 2026-12-12 · (this commit) · C API: `rrc_consumer_seek`
 
 - New function: `rrc_consumer_seek` moves a consumer to another place in its topic with one `SEEK`
