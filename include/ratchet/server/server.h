@@ -153,6 +153,9 @@ rr_status_t rr_server_test_propose(rr_server_t *srv, uint32_t group_id, uint8_t 
 /* Tests only, every server of the process: no cluster leader proposes FOUNDING_LIST while held. */
 void rr_server_test_hold_founding(bool hold);
 
+/* Tests only: the cluster group applies no entry above index. 0 lifts it. The ticking thread. */
+void rr_server_test_cluster_apply_stop(rr_server_t *srv, uint64_t index);
+
 /* Tests only: the save time of a checkpoint round in one tick. 0 saves one group a tick. */
 void rr_server_test_checkpoint_budget(rr_server_t *srv, uint64_t us);
 

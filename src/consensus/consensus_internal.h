@@ -86,6 +86,9 @@ struct rr_consensus {
 	uint8_t *snap_buf;                 /* RR_CONSENSUS_SNAPSHOT_CHUNK_MAX bytes */
 	rr_consensus_confirm_fn read_done; /* the confirmation that runs, NULL for none */
 	void *read_ctx;
+#ifdef RR_TEST_HOOKS
+	uint64_t test_apply_stop; /* apply no entry above it, 0 for no stop */
+#endif
 };
 
 /* Library callbacks and message handlers of the snapshot transfer (consensus_snapshot.c). */

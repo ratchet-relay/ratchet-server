@@ -5297,9 +5297,10 @@ static int commit_group(int leader, uint32_t topic_id, uint8_t key)
 
 /*
  * A founder of a cluster of four is dropped, loses its disk and is added again. The old cluster
- * entry that made group 2 lists it as a voter, but it must join the group, not found it.
+ * entry that made group 2 lists it as a voter, but it must join the group, not found it. With
+ * stop, its cluster apply halts there for a while first: group 2 must not open on it then.
  */
-static int readd_node(int gone, size_t topics, uint32_t topic_id)
+static int readd_node(int gone, size_t topics, uint32_t topic_id, uint64_t stop)
 {
 	static rr_server_test_group_t t;
 	char dir[64];
@@ -5332,12 +5333,28 @@ static int readd_node(int gone, size_t topics, uint32_t topic_id)
 	make_config(gone);
 	CHECK(rr_server_create(&cfgs[gone], &srv[gone]) == RR_OK);
 	CHECK(join_forming(gone) == 0);
+	rr_server_test_cluster_apply_stop(srv[gone], stop);
 	cl = cluster_leader();
 	CHECK(cl >= 0);
 	CHECK(rr_server_member_add(srv[cl], node_id_of(gone), "127.0.0.1", ports[gone], false) ==
 	      RR_OK);
 
 	uint64_t end = now_ms() + rrt_ms(30000);
+
+	if (stop != 0) {
+		/* Below the join floor the cluster state lacks the joined node, so the copy would too. */
+		while (rr_server_test_group(srv[gone], RR_GROUP_CLUSTER_ID, &t) != RR_OK ||
+		       t.applied < stop) {
+			CHECK(now_ms() < end);
+			CHECK(tick_all() == 0);
+		}
+
+		CHECK(t.applied == stop);
+		tick_for(1000);
+		CHECK(rr_server_test_group(srv[gone], 2, &t) != RR_OK);
+		rr_server_test_cluster_apply_stop(srv[gone], 0);
+		end = now_ms() + rrt_ms(30000);
+	}
 
 	while (rr_server_test_group(srv[gone], 2, &t) != RR_OK) {
 		CHECK(now_ms() < end);
@@ -5359,12 +5376,12 @@ static int readd_node(int gone, size_t topics, uint32_t topic_id)
 	return commit_group(g2, topic_id, 5);
 }
 
-static int readd_founder(uint32_t topic_id)
+static int readd_founder(uint32_t topic_id, uint64_t stop)
 {
 	int cl = cluster_leader();
 
 	CHECK(cl >= 0);
-	return readd_node(bystander(cl, cl), 2, topic_id);
+	return readd_node(bystander(cl, cl), 2, topic_id, stop);
 }
 
 /* A second data group starts on every node, survives a restart, and reaches a node that joins. */
@@ -5375,6 +5392,7 @@ static int test_second_group(void)
 	    .name = "bills", .partition_count = 1, .group = "billing", .create_group = true};
 	rr_server_topic_spec_t more = {.name = "refunds", .partition_count = 1, .group = "billing"};
 	uint64_t index = 0;
+	uint64_t made = 0;
 	uint32_t bills = 0;
 	uint32_t id = 0;
 	int leader = -1;
@@ -5383,6 +5401,8 @@ static int test_second_group(void)
 	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
 	CHECK(new_topic(&spec, &bills, &index) == 0);
 	CHECK(wait_group(1, NODES, &g2) == 0);
+	CHECK(rr_server_test_group(srv[g2], 2, &t) == RR_OK && t.row_changed != 0);
+	made = t.row_changed;
 	CHECK(commit_group(g2, bills, 1) == 0);
 
 	for (int i = 0; i < NODES; i++) {
@@ -5418,7 +5438,7 @@ static int test_second_group(void)
 	CHECK(wait_leader(&leader) == 0 && make_joiner() == 0 && join_and_promote(leader) == 0);
 	CHECK(wait_group(2, NODES + 1, &g2) == 0);
 	CHECK(commit_group(g2, bills, 4) == 0);
-	return readd_founder(bills);
+	return readd_founder(bills, made);
 }
 
 static int copy_file(const char *from, const char *to);
@@ -5805,7 +5825,7 @@ static int test_lost_default_group(void)
 	CHECK(held_out(l));
 
 	/* The repair. */
-	CHECK(readd_node(l, 1, bills) == 0);
+	CHECK(readd_node(l, 1, bills, 0) == 0);
 
 	for (uint64_t end = now_ms() + rrt_ms(30000);
 	     rr_server_test_group(srv[l], 1, &t) != RR_OK || t.member_count != NODES + 1 ||
@@ -6197,7 +6217,7 @@ static int test_lost_group_vote(void)
 	CHECK(wait_not_open(l, lost, 1) == 0);
 
 	/* The repair. */
-	CHECK(readd_node(l, 1, bills) == 0);
+	CHECK(readd_node(l, 1, bills, 0) == 0);
 
 	for (uint64_t end = now_ms() + rrt_ms(30000); own_vote(l) != 1; sleep_ms(1)) {
 		CHECK(now_ms() < end && tick_all() == 0);
