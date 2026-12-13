@@ -227,6 +227,7 @@ static void make_config(int i)
 #define FOUND_RESTART_MS 300
 
 static uint64_t founded_ms[SLOTS];
+static uint64_t found_late_ms[SLOTS]; /* more wait before that slot restarts, as a slow rrd */
 
 /* A founded node is destroyed and created again after a short grace, as rrd does. */
 static int restart_founded(int i)
@@ -235,7 +236,7 @@ static int restart_founded(int i)
 		founded_ms[i] = now_ms();
 	}
 
-	if (now_ms() - founded_ms[i] < FOUND_RESTART_MS) {
+	if (now_ms() - founded_ms[i] < FOUND_RESTART_MS + found_late_ms[i]) {
 		return 0;
 	}
 
@@ -899,14 +900,30 @@ static int test_cluster(void)
 		CHECK(rr_server_create(&cfgs[i], &srv[i]) == RR_OK);
 	}
 
+	int late = 0;
+
+	for (int i = 1; i < NODES; i++) {
+		late = node_id_of(i) > node_id_of(late) ? i : late;
+	}
+
+	/* The others dial the highest id: restarted first, they meet its old instance on the link. */
+	found_late_ms[late] = 1000;
 	watch_start();
 	CHECK(found_cluster(NODES) == 0);
+	found_late_ms[late] = 0;
 	CHECK(wait_leader(&leader) == 0);
 	CHECK(cluster_leader() >= 0);
+
+	for (uint64_t settle = now_ms() + 1000u; now_ms() < settle;) {
+		CHECK(tick_all() == 0);
+		sleep_ms(1);
+	}
+
 	watch_stop();
 
-	/* Every founder names the first leader of each group. */
+	/* Every founder names the first leader of each group. No founder is taken for a lost one. */
 	CHECK(atomic_load(&watch_seen[0]) >= NODES && atomic_load(&watch_seen[1]) >= NODES);
+	CHECK(atomic_load(&watch_seen[11]) == 0);
 	CHECK(commit_n(leader, 1, 25, &last) == 0);
 	CHECK(wait_applied(last, 15000) == 0);
 

@@ -41,7 +41,9 @@ void rr_srvfresh_tick(struct rr_server *srv)
 		return;
 	}
 
-	bool fresh = srv->joiner_mode && rr_consensus_applied_index(srv->cluster.consensus) == 0;
+	/* A founder that saved its committed list has state; it only waits for its restart. */
+	bool fresh = srv->joiner_mode && srv->found_exit_us == 0 &&
+	             rr_consensus_applied_index(srv->cluster.consensus) == 0;
 
 	if (fresh != srv->fresh_sent) {
 		srv->fresh_sent = fresh;
