@@ -298,12 +298,12 @@ static int resolve_txn(void)
 	CHECK(raw_call(&raw, RR_NET_FRAME_COMMIT, body, sizeof(body), RR_NET_FRAME_COMMIT_OK, reply) ==
 	      0);
 
-	/* No terminal and no --force: nothing is changed. A follower redirects to the leader. */
+	/* No --force: a dry run, nothing is changed. A follower redirects to the leader. */
 	uint16_t follower = tc_ports[(leader + 1) % TC_NODES];
 
 	snprintf(args, sizeof(args), "resolve-txn --id=1:%llu --abort </dev/null",
 	         (unsigned long long) stuck);
-	CHECK(run("admin", follower, args) == 3 && output_has("use --force"));
+	CHECK(run("admin", follower, args) == 3 && output_has("run again with --force"));
 	snprintf(args, sizeof(args), "resolve-txn --id=1:%llu --abort --force",
 	         (unsigned long long) stuck);
 	CHECK(run("admin", follower, args) == 0 && output_has("rolled back transaction 1:"));
@@ -1027,6 +1027,8 @@ int main(void)
 		CHECK(run_plain("resolve-txn --help") == 0 && output_has("--id=GROUP:INDEX"));
 		CHECK(run_plain("resolve-txn --id=1:5") == 2 && output_has("--abort"));
 		CHECK(run_plain("resolve-txn --abort") == 2);
+		CHECK(run_plain("resolve-txn --id=1:5 --abort") == 3 && output_has("1:5 for good") &&
+		      output_has("nothing was rolled back"));
 		CHECK(run_plain("resolve-txn --id=5 --abort --force") == 2 && output_has("GROUP:INDEX"));
 		CHECK(run_plain("resolve-txn --id=0:5 --abort --force") == 2);
 		CHECK(run_plain("resolve-txn --id=1:0 --abort --force") == 2);

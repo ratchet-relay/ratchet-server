@@ -2,7 +2,6 @@
 
 #include <stdio.h>
 #include <string.h>
-#include <unistd.h>
 
 #include "cli_common.h"
 #include "rr_topic.h"
@@ -20,14 +19,12 @@ static void usage(FILE *to)
 	      "  --max-message-bytes=S   largest message (key and value), for example 1MB\n"
 	      "  --segment-bytes=S       segment file roll size, at least 16MB, e.g. 1GB\n\n"
 	      "A change that raises a value applies at once. A change that reduces a value (a shorter\n"
-	      "retention, a lower largest message, a smaller segment) first prints what it does. Then "
-	      "you\n"
-	      "type the topic name to confirm. With no terminal on standard input it refuses, unless "
-	      "you\n"
-	      "give --force. Stored messages are never rewritten.\n\n"
+	      "retention, a lower largest message, a smaller segment) prints what it does. Without\n"
+	      "--force it stops there, changes nothing and exits 1. Stored messages are never\n"
+	      "rewritten.\n\n"
 	      "Options:\n"
 	      "  --dry-run    print the old and new values and the effect, and change nothing\n"
-	      "  --force      skip the question for a reduction\n"
+	      "  --force      make a change that reduces a value\n"
 	      "  -h, --help   show this text\n"
 	      "  -v, --version show the version\n\n",
 	      to);
@@ -134,27 +131,6 @@ static void print_warning(uint32_t reductions)
 	fputs("warning: the topic may see higher latency while the work is done (the retention pass\n"
 	      "warning: detaches and deletes segment files, and files roll at the new size)\n",
 	      stderr);
-}
-
-/* Returns 1 when the user typed the topic name. */
-static int confirmed(const char *name)
-{
-	char line[512];
-
-	fputs("Type the topic name to confirm: ", stderr);
-	fflush(stderr);
-
-	if (fgets(line, sizeof(line), stdin) == NULL) {
-		return 0;
-	}
-
-	char *end = strpbrk(line, "\r\n");
-
-	if (end != NULL) {
-		*end = '\0';
-	}
-
-	return strcmp(line, name) == 0;
 }
 
 static int report_alter(const rrc_conn_t *c, rrc_status_t st)
@@ -319,19 +295,9 @@ int topic_alter(int argc, char **argv)
 		print_warning(plan.reductions);
 
 		if (!force) {
-			if (!isatty(STDIN_FILENO)) {
-				fputs("rr_topic: standard input is not a terminal: nothing was changed\n"
-				      "rr_topic: use --force to change without the question\n",
-				      stderr);
-				rc = CLI_EXIT_FAIL;
-				goto out;
-			}
-
-			if (!confirmed(name)) {
-				fputs("rr_topic: the name did not match: nothing was changed\n", stderr);
-				rc = CLI_EXIT_FAIL;
-				goto out;
-			}
+			fputs("rr_topic: dry run: nothing was changed: run again with --force\n", stderr);
+			rc = CLI_EXIT_FAIL;
+			goto out;
 		}
 	}
 

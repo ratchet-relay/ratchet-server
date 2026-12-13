@@ -296,6 +296,7 @@ static int test_drop_usage(void)
 	CHECK(run_plain("drop-topic a b") == 2);
 	CHECK(run_plain("drop-topic --bogus a") == 2);
 	CHECK(run_plain("drop-topic --port 0 a") == 2);
+	CHECK(run_plain("drop-topic --abort-transactions=1 a") == 2);
 	return 0;
 }
 
@@ -452,9 +453,11 @@ static int test_drop(void)
 	CHECK(tc_wait_allowed(TC_USER, "a1", RRC_ACL_PUBLISH) == 0);
 	rrc_close(c);
 
-	/* No terminal and no --force: it prints the impact and refuses. */
+	/* No --force: it prints the impact and drops nothing. */
 	CHECK(run_out("admin", port, "drop-topic payments </dev/null", out, sizeof(out)) == 1);
 	CHECK(strstr(out, "active consumers:") != NULL && strstr(out, "messages:") != NULL);
+	CHECK(run_err("admin", port, "drop-topic payments </dev/null", out, sizeof(out)) == 1);
+	CHECK(strstr(out, "run again with --force") != NULL);
 	CHECK(topic_exists(leader, "payments"));
 
 	/* An unknown topic, and a principal with no admin right, even with --force. */
@@ -462,14 +465,22 @@ static int test_drop(void)
 	CHECK(run("user", port, "drop-topic --force payments") == 1);
 	CHECK(topic_exists(leader, "payments"));
 
-	/* An open transaction of the topic cancels the drop unless --force. */
+	/* An open transaction of the topic refuses the drop, also with --force. */
 	CHECK(stage_message(&raw, port, "a1") == 0);
 	CHECK(run_out("admin", port, "drop-topic a1 </dev/null", out, sizeof(out)) == 1);
 	CHECK(strstr(out, "open transactions:   1") != NULL);
 	CHECK(run_err("admin", port, "drop-topic a1 </dev/null", out, sizeof(out)) == 1);
-	CHECK(strstr(out, "use --force to abort them") != NULL);
+	CHECK(strstr(out, "run again with --abort-transactions --force") != NULL);
+	CHECK(run_err("admin", port, "drop-topic --force a1", out, sizeof(out)) == 1);
+	CHECK(strstr(out, "run again with --abort-transactions --force") != NULL);
 	CHECK(topic_exists(leader, "a1"));
-	CHECK(run("admin", port, "drop-topic --force a1") == 0);
+
+	/* --abort-transactions alone is still a dry run. */
+	CHECK(run_err("admin", port, "drop-topic --abort-transactions a1", out, sizeof(out)) == 1);
+	CHECK(strstr(out, "the drop aborts 1 open") != NULL);
+	CHECK(strstr(out, "run again with --force") != NULL);
+	CHECK(topic_exists(leader, "a1"));
+	CHECK(run("admin", port, "drop-topic --abort-transactions --force a1") == 0);
 	CHECK(!topic_exists(leader, "a1"));
 	CHECK(segment_files(leader, "a1") == -1);
 	rrt_client_close(&raw);
@@ -481,16 +492,15 @@ static int test_drop(void)
 	rrc_acl_free(rules);
 	rrc_close(c);
 
-	/* A wrong name at the question drops nothing, the right name drops. */
+	/* A terminal changes nothing: no question, a name typed at one is not read. */
 	if (pty_works()) {
-		CHECK(typed_is(port, "nope", "drop-topic payments", 1, "did not match"));
+		CHECK(typed_is(port, "payments", "drop-topic payments", 1, "run again with --force"));
 		CHECK(topic_exists(leader, "payments"));
-		CHECK(typed_is(port, "payments", "drop-topic payments", 0, "dropped topic"));
 	} else {
-		fputs("rr_topic: no pseudo terminal here, the typed confirmation is not tested\n", stderr);
-		CHECK(run("admin", port, "drop-topic --force payments") == 0);
+		fputs("rr_topic: no pseudo terminal here, the run in a terminal is not tested\n", stderr);
 	}
 
+	CHECK(run("admin", port, "drop-topic --force payments") == 0);
 	CHECK(!topic_exists(leader, "payments"));
 
 	/* Through a follower the tool follows the redirect. */
@@ -678,10 +688,10 @@ static int test_alter(void)
 	CHECK(strstr(out, "nothing to change") != NULL);
 	CHECK(topic_info(port, "alt", &t) == 0 && t.settings_version == 2);
 
-	/* A reduction with no terminal and no --force refuses and changes nothing. */
+	/* A reduction without --force prints it and changes nothing. */
 	CHECK(run_err("admin", port, "alter-topic --retention 1d alt </dev/null", out, sizeof(out)) ==
 	      1);
-	CHECK(strstr(out, "use --force to change without the question") != NULL);
+	CHECK(strstr(out, "run again with --force") != NULL);
 	CHECK(run("admin", port, "alter-topic --max-message-bytes 1MB alt </dev/null") == 1);
 	CHECK(run("admin", port, "alter-topic --segment-bytes 1MB alt </dev/null") == 1);
 	CHECK(topic_info(port, "alt", &t) == 0);
@@ -712,16 +722,15 @@ static int test_alter(void)
 	          "alter-topic --force --server-id '" TC_NODE_PREFIX "*' --retention 3d alt") == 0);
 	CHECK(topic_info(port, "alt", &t) == 0 && t.retention_ms == 3 * DAY_MS);
 
-	/* A wrong name at the question changes nothing, the right name applies. */
+	/* A terminal changes nothing: no question, a name typed at one is not read. */
 	if (pty_works()) {
-		CHECK(typed_is(port, "nope", "alter-topic --retention 1d alt", 1, "did not match"));
+		CHECK(typed_is(port, "alt", "alter-topic --retention 1d alt", 1, "run again with --force"));
 		CHECK(topic_info(port, "alt", &t) == 0 && t.retention_ms == 3 * DAY_MS);
-		CHECK(typed_is(port, "alt", "alter-topic --retention 1d alt", 0, "changed topic"));
 	} else {
-		fputs("rr_topic: no pseudo terminal here, the typed confirmation is not tested\n", stderr);
-		CHECK(run("admin", port, "alter-topic --force --retention 1d alt") == 0);
+		fputs("rr_topic: no pseudo terminal here, the run in a terminal is not tested\n", stderr);
 	}
 
+	CHECK(run("admin", port, "alter-topic --force --retention 1d alt") == 0);
 	CHECK(topic_info(port, "alt", &t) == 0 && t.retention_ms == DAY_MS);
 	return 0;
 }

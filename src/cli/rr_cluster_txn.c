@@ -3,7 +3,6 @@
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 #include "cli_common.h"
 #include "rr_cluster.h"
@@ -31,29 +30,6 @@ static int parse_id(const char *text, uint32_t *group, uint64_t *index)
 
 	*group = (uint32_t) g;
 	return 0;
-}
-
-static int confirmed(const char *id)
-{
-	char line[128];
-
-	fprintf(stderr,
-	        "This rolls back prepared transaction %s for good. If the database of the client has\n"
-	        "committed, its messages are lost. Type the id to confirm: ",
-	        id);
-	fflush(stderr);
-
-	if (fgets(line, sizeof(line), stdin) == NULL) {
-		return 0;
-	}
-
-	char *end = strpbrk(line, "\r\n");
-
-	if (end != NULL) {
-		*end = '\0';
-	}
-
-	return strcmp(line, id) == 0;
 }
 
 static int report(const rrc_conn_t *c, rrc_status_t st, const char *id)
@@ -150,17 +126,11 @@ int cluster_resolve_txn(int argc, char **argv)
 	snprintf(id, sizeof(id), "%" PRIu32 ":%" PRIu64, group, index);
 
 	if (!force) {
-		if (!isatty(STDIN_FILENO)) {
-			fputs("rr_cluster: standard input is not a terminal: nothing was changed\n"
-			      "rr_cluster: use --force to roll back without the question\n",
-			      stderr);
-			return CLUSTER_EXIT_FAILED;
-		}
-
-		if (!confirmed(id)) {
-			fputs("rr_cluster: the id did not match: nothing was changed\n", stderr);
-			return CLUSTER_EXIT_FAILED;
-		}
+		printf("resolve-txn rolls back prepared transaction %s for good. If the database of the\n"
+		       "client has committed, its messages are lost.\n",
+		       id);
+		fputs("rr_cluster: dry run: nothing was rolled back: run again with --force\n", stderr);
+		return CLUSTER_EXIT_FAILED;
 	}
 
 	code = cli_connect("rr_cluster", &conn, &c);

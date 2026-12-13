@@ -93,10 +93,10 @@ void cluster_usage(FILE *to)
 	fputs(
 	    "resolve-txn rolls back a prepared transaction that no client decides. The log of the\n"
 	    "server names the oldest one. If the database of the client has committed, its messages\n"
-	    "are lost. You need admin on \"*\" or the certificate that prepared it. The tool asks you\n"
-	    "to type the id, and refuses without a terminal unless you give --force. It exits 0 when\n"
-	    "the transaction is rolled back (also when it was before), 3 when it is committed or\n"
-	    "unknown or there is no answer, 2 for a usage error.\n\n",
+	    "are lost. You need admin on \"*\" or the certificate that prepared it. Without --force\n"
+	    "the tool prints what it would do, rolls back nothing and exits 3. It exits 0 when the\n"
+	    "transaction is rolled back (also when it was before), 3 when it is committed or unknown\n"
+	    "or there is no answer, 2 for a usage error.\n\n",
 	    to);
 	fputs(
 	    "Options (a value follows = or a space, as in --host=HOST or --host HOST; a short letter\n"
@@ -123,7 +123,7 @@ void cluster_usage(FILE *to)
 	    "  --read-only            add-node only: keep the node non-voting\n"
 	    "  --id=GROUP:INDEX       resolve-txn only: the transaction, as the server log prints it\n"
 	    "  --abort                resolve-txn only: roll it back\n"
-	    "  --force                resolve-txn only: do not ask\n"
+	    "  --force                resolve-txn only: roll back (without it, a dry run)\n"
 	    "  -H, --host=HOST        node to call (default 127.0.0.1)\n"
 	    "  -p, --port=PORT        client port of the node (default 7443)\n"
 	    "  -c, --cert=FILE        client certificate, PEM (required)\n"

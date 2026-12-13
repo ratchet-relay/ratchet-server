@@ -1,31 +1,29 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 
 #include <stdio.h>
-#include <string.h>
-#include <unistd.h>
 
 #include "cli_common.h"
 #include "rr_topic.h"
 
-enum { OPT_FORCE = CLI_OPT_FIRST_FREE };
+enum { OPT_FORCE = CLI_OPT_FIRST_FREE, OPT_ABORT_TXNS };
 
 static void usage(FILE *to)
 {
 	fputs(
 	    "Usage: rr_topic drop-topic [options] NAME\n\n"
 	    "Drop a topic and all its data. It cannot be undone. Needs admin on the topic name.\n\n"
-	    "The tool first asks the server what the drop would remove and prints it. Then you type\n"
-	    "the topic name to confirm. With no terminal on standard input it refuses, unless you\n"
-	    "give --force.\n\n"
-	    "An open or prepared transaction of the topic cancels the drop. Active consumers never "
-	    "do:\n"
-	    "they end with the error TOPIC_DELETED. The rules whose topic pattern is exactly NAME go\n"
-	    "with the topic. A prefix rule stays.\n\n"
+	    "The tool first asks the server what the drop would remove and prints it. Without --force\n"
+	    "it stops there, drops nothing and exits 1.\n\n"
+	    "An open or prepared transaction of the topic refuses the drop, also with --force, unless\n"
+	    "you give --abort-transactions. Active consumers never do: they end with the error\n"
+	    "TOPIC_DELETED. The rules whose topic pattern is exactly NAME go with the topic. A prefix\n"
+	    "rule stays.\n\n"
 	    "A data group is deleted with its last topic. The default group stays.\n\n"
 	    "Options:\n"
-	    "  --force      skip the question and the transaction check; the server aborts the\n"
-	    "               transactions of the topic (a prepared transaction that names other\n"
-	    "               topics too is aborted whole)\n"
+	    "  --force      drop the topic\n"
+	    "  --abort-transactions\n"
+	    "               let the drop abort the open and prepared transactions of the topic (a\n"
+	    "               prepared transaction that names other topics too is aborted whole)\n"
 	    "  -h, --help   show this text\n"
 	    "  -v, --version show the version\n\n",
 	    to);
@@ -46,39 +44,20 @@ static void print_impact(const char *name, const rrc_topic_drop_info_t *i)
 	printf("  prepared txns:       %u\n", (unsigned) i->prepared_txns);
 }
 
-/* Returns 1 when the user typed the topic name. */
-static int confirmed(const char *name)
-{
-	char line[512];
-
-	fprintf(stderr,
-	        "This drops the topic and all its data for good. Type the topic name to confirm: ");
-	fflush(stderr);
-
-	if (fgets(line, sizeof(line), stdin) == NULL) {
-		return 0;
-	}
-
-	char *end = strpbrk(line, "\r\n");
-
-	if (end != NULL) {
-		*end = '\0';
-	}
-
-	return strcmp(line, name) == 0;
-}
-
 int topic_drop(int argc, char **argv)
 {
-	static const struct option longopts[] = {{"force", no_argument, NULL, OPT_FORCE},
-	                                         {"help", no_argument, NULL, 'h'},
-	                                         CLI_COMMON_LONG_OPTIONS,
-	                                         {NULL, 0, NULL, 0}};
+	static const struct option longopts[] = {
+	    {"force", no_argument, NULL, OPT_FORCE},
+	    {"abort-transactions", no_argument, NULL, OPT_ABORT_TXNS},
+	    {"help", no_argument, NULL, 'h'},
+	    CLI_COMMON_LONG_OPTIONS,
+	    {NULL, 0, NULL, 0}};
 	cli_conn_opts_t conn;
 	rrc_topic_drop_info_t plan = {0};
 	rrc_topic_drop_info_t done = {0};
 	rrc_conn_t *c = NULL;
 	int force = 0;
+	int abort_txns = 0;
 	int code;
 
 	cli_conn_opts_init(&conn);
@@ -104,6 +83,9 @@ int topic_drop(int argc, char **argv)
 		switch (code) {
 			case OPT_FORCE:
 				force = 1;
+				break;
+			case OPT_ABORT_TXNS:
+				abort_txns = 1;
 				break;
 			case 'h':
 				usage(stdout);
@@ -144,33 +126,24 @@ int topic_drop(int argc, char **argv)
 	}
 
 	if (plan.staged_txns + plan.prepared_txns != 0) {
-		if (!force) {
+		if (!abort_txns) {
 			fprintf(stderr,
 			        "rr_topic: %u open and %u prepared transactions use the topic: nothing was "
-			        "dropped\nrr_topic: use --force to abort them and drop the topic\n",
+			        "dropped\nrr_topic: run again with --abort-transactions --force to abort them "
+			        "and drop the topic\n",
 			        (unsigned) plan.staged_txns, (unsigned) plan.prepared_txns);
 			rc = CLI_EXIT_FAIL;
 			goto out;
 		}
 
-		fprintf(stderr, "warning: aborting %u open and %u prepared transactions\n",
+		fprintf(stderr, "warning: the drop aborts %u open and %u prepared transactions\n",
 		        (unsigned) plan.staged_txns, (unsigned) plan.prepared_txns);
 	}
 
 	if (!force) {
-		if (!isatty(STDIN_FILENO)) {
-			fputs("rr_topic: standard input is not a terminal: nothing was dropped\n"
-			      "rr_topic: use --force to drop without the question\n",
-			      stderr);
-			rc = CLI_EXIT_FAIL;
-			goto out;
-		}
-
-		if (!confirmed(name)) {
-			fputs("rr_topic: the name did not match: nothing was dropped\n", stderr);
-			rc = CLI_EXIT_FAIL;
-			goto out;
-		}
+		fputs("rr_topic: dry run: nothing was dropped: run again with --force\n", stderr);
+		rc = CLI_EXIT_FAIL;
+		goto out;
 	}
 
 	st = rrc_topic_drop(c, name, 0, &done);
