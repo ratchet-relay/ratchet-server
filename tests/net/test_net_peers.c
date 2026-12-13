@@ -966,6 +966,233 @@ static int test_redial_backoff(void)
 	return 0;
 }
 
+static uint64_t cpu_us(void)
+{
+	uint64_t user = 0;
+	uint64_t sys = 0;
+
+	rr_clock_cpu_us(&user, &sys);
+	return user + sys;
+}
+
+/* Two nodes on one host, each with the other as its peer, and the link up. */
+static int start_pair(node_t *pair, uint64_t queue2)
+{
+	uint16_t p1 = rrt_port_reserve();
+	uint16_t p2 = rrt_port_reserve();
+	int32_t pid1[1] = {2};
+	uint16_t pport1[1] = {p2};
+	int32_t pid2[1] = {1};
+	uint16_t pport2[1] = {p1};
+
+	memset(pair, 0, 2 * sizeof(*pair));
+	CHECK(p1 != 0 && p2 != 0);
+	CHECK(start_node(&pair[0], 1, p1, pid1, pport1, 1, "node1", DIR_NAME "/ca.crt") == 0);
+	queue_override = queue2;
+	CHECK(start_node(&pair[1], 2, p2, pid2, pport2, 1, "node2", DIR_NAME "/ca.crt") == 0);
+	queue_override = 0;
+	CHECK(deliver(pair, 2, &pair[0], &pair[1], vote(80), 15000) == 0);
+	CHECK(deliver(pair, 2, &pair[1], &pair[0], vote(81), 15000) == 0);
+	return 0;
+}
+
+static void stop_pair(node_t *pair)
+{
+	rr_net_peers_stop(pair[0].p);
+	rr_net_peers_stop(pair[1].p);
+	pair[0].p = NULL;
+	pair[1].p = NULL;
+}
+
+/*
+ * An idle loop sleeps without spinning, a message queued from another thread goes out without
+ * waiting for a timeout, and a burst larger than one pass all arrives.
+ */
+static int test_idle_and_wake(void)
+{
+	node_t pair[2];
+
+	CHECK(start_pair(pair, 0) == 0);
+	pump(pair, 2, 300);
+
+	uint64_t cpu0 = cpu_us();
+
+	sleep_ms(2000);
+	CHECK(cpu_us() - cpu0 < 200000u);
+
+	rr_consensus_msg_t m = vote(82);
+	uint64_t got = pair[1].got;
+	uint64_t t0 = now_ms();
+
+	m.last_log_idx = ++last_tag;
+	CHECK(rr_net_peers_send(pair[0].p, GROUP, 2, &m) == RR_OK);
+
+	while (pair[1].got == got) {
+		CHECK(now_ms() - t0 < rrt_ms(3000u));
+		pump(pair, 2, 2);
+	}
+
+	memset(&m, 0, sizeof(m));
+	m.type = RR_CONSENSUS_APPEND_RESP;
+	m.success = 1;
+	pair[1].last_msg_id = 0;
+	got = pair[1].got;
+
+	for (uint64_t i = 1; i <= 1000; i++) {
+		m.msg_id = i;
+		CHECK(rr_net_peers_send(pair[0].p, GROUP, 2, &m) == RR_OK);
+	}
+
+	for (t0 = now_ms(); pair[1].got < got + 1000;) {
+		CHECK(now_ms() - t0 < rrt_ms(5000u));
+		pump(pair, 2, 2);
+	}
+
+	CHECK(pair[1].got == got + 1000 && pair[1].out_of_order == 0);
+	stop_pair(pair);
+	return 0;
+}
+
+/*
+ * A full queue of received messages stops the reads of the link without spinning, and a drain
+ * starts them again: nothing is lost or reordered.
+ */
+static int test_full_inbound(void)
+{
+	enum { COUNT = 400 };
+	node_t pair[2];
+	static uint8_t payload[16u * 1024u];
+	rr_consensus_entry_t e;
+	rr_consensus_msg_t m;
+
+	CHECK(start_pair(pair, 64u * 1024u) == 0);
+	memset(&e, 0, sizeof(e));
+	e.term = 3;
+	e.kind = 4;
+	e.payload = payload;
+	e.payload_len = sizeof(payload);
+	memset(&m, 0, sizeof(m));
+	m.type = RR_CONSENSUS_APPEND_REQ;
+	m.term = 3;
+	m.leader_id = 1;
+	m.entries = &e;
+	m.entry_count = 1;
+
+	uint64_t got = pair[1].got;
+	uint64_t dups = pair[1].dups;
+
+	for (int i = 0; i < COUNT; i++) {
+		m.msg_id = ++last_tag;
+		CHECK(rr_net_peers_send(pair[0].p, GROUP, 2, &m) == RR_OK);
+	}
+
+	/* Nobody drains node 2: its loop must wait, not poll a readable socket. */
+	sleep_ms(300);
+
+	uint64_t cpu0 = cpu_us();
+
+	sleep_ms(1000);
+	CHECK(cpu_us() - cpu0 < 400000u);
+	CHECK(pair[1].got == got);
+
+	for (uint64_t t0 = now_ms(); pair[1].got < got + COUNT;) {
+		CHECK(now_ms() - t0 < rrt_ms(10000u));
+		rr_net_peers_drain(pair[1].p, 1, on_recv, &pair[1]);
+		rr_net_peers_drain(pair[0].p, 64, on_recv, &pair[0]);
+		sleep_ms(1);
+	}
+
+	CHECK(pair[1].got == got + COUNT && pair[1].dups == dups);
+	stop_pair(pair);
+	return 0;
+}
+
+/* A removed peer lets its dial go at once and the slot can be added again. */
+static int test_remove_mid_dial(void)
+{
+	node_t n2;
+	rr_socket_t lst;
+	rr_socket_t dialed;
+	uint16_t p2 = rrt_port_reserve();
+	uint16_t px = rrt_port_reserve();
+	int32_t pid2[1] = {3};
+	uint16_t pport2[1] = {px};
+
+	memset(&n2, 0, sizeof(n2));
+	CHECK(p2 != 0 && px != 0);
+	CHECK(rr_socket_listen("127.0.0.1", px, &lst) == RR_OK);
+	handshake_override = 60000;
+	CHECK(start_node(&n2, 2, p2, pid2, pport2, 1, "node2", DIR_NAME "/ca.crt") == 0);
+	handshake_override = 0;
+	CHECK(rr_socket_accept(&lst, (uint32_t) rrt_ms(5000u), &dialed) == RR_OK);
+
+	uint64_t t0 = now_ms();
+
+	CHECK(rr_net_peers_remove(n2.p, 3) == RR_OK);
+	CHECK(now_ms() - t0 < 100u);
+
+	long ms = rrt_raw_hold(dialed.fd, false, (long) rrt_ms(5000u));
+
+	rr_socket_close(&dialed);
+	CHECK(ms >= 0 && ms < (long) rrt_ms(1000u));
+
+	rr_net_peer_t again = {.id = 3, .host = "127.0.0.1", .port = px};
+
+	CHECK(rr_net_peers_add(n2.p, &again) == RR_OK);
+	CHECK(rr_socket_accept(&lst, (uint32_t) rrt_ms(5000u), &dialed) == RR_OK);
+	rr_socket_close(&dialed);
+	rr_net_peers_stop(n2.p);
+	rr_socket_close(&lst);
+	return 0;
+}
+
+#ifdef RR_TEST_HOOKS
+static _Atomic int idle_closes;
+
+static void idle_sink(void *ctx, rr_log_level_t level, const char *line, size_t len)
+{
+	char buf[RR_LOG_LINE_MAX + 1];
+
+	memcpy(buf, line, len);
+	buf[len] = '\0';
+
+	if (strstr(buf, "nothing received for 500 ms") != NULL) {
+		atomic_fetch_add(&idle_closes, 1);
+	} else if (level >= RR_LOG_ERROR) {
+		rr_log_stderr_sink(ctx, level, line, len);
+	}
+}
+
+/* A live link that hears nothing within the idle limit is closed. */
+static int test_idle_close(void)
+{
+	node_t pair[2];
+
+	CHECK(start_pair(pair, 0) == 0);
+	atomic_store(&idle_closes, 0);
+	rr_log_set_sink(idle_sink, NULL);
+	rr_log_set_level(RR_LOG_WARN);
+	rr_net_peers_test_set_idle_ms(pair[0].p, 500);
+
+	for (uint64_t t0 = now_ms(); atomic_load(&idle_closes) == 0;) {
+		CHECK(now_ms() - t0 < rrt_ms(3000u));
+		pump(pair, 2, 10);
+	}
+
+	rr_log_set_level(RR_LOG_ERROR);
+	rr_log_set_sink(NULL, NULL);
+	rr_net_peers_test_set_idle_ms(pair[0].p, 0);
+	CHECK(deliver(pair, 2, &pair[0], &pair[1], vote(83), 15000) == 0);
+	stop_pair(pair);
+	return 0;
+}
+#else
+static int test_idle_close(void)
+{
+	return 0;
+}
+#endif
+
 static int test_bad_config(void)
 {
 	rr_net_peers_t *p = NULL;
@@ -1028,7 +1255,8 @@ int main(void)
 	rc = make_pki() != 0 || test_bad_config() != 0 || test_dial_address() != 0 ||
 	     test_fresh() != 0 || test_redial_backoff() != 0 || test_wrong_hello_id() != 0 ||
 	     test_dial_deadline() != 0 || test_short_handshake() != 0 ||
-	     test_stop_mid_handshake() != 0 || test_cluster(nodes) != 0 ||
+	     test_stop_mid_handshake() != 0 || test_idle_and_wake() != 0 || test_full_inbound() != 0 ||
+	     test_remove_mid_dial() != 0 || test_idle_close() != 0 || test_cluster(nodes) != 0 ||
 	     test_order_and_size(nodes) != 0 || test_remove_and_add(nodes) != 0 ||
 	     test_unknown_peer_and_bad_message(nodes) != 0 ||
 	     test_refused_message_closes_link(nodes) != 0 || test_restart(nodes) != 0 ||

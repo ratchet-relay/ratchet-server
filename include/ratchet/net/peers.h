@@ -13,13 +13,14 @@
 /*
  * Links between the nodes of a cluster, shared by all its consensus groups, over mTLS (TLS 1.3,
  * certificates on both sides). A node dials every peer with a higher id and accepts a link from
- * every peer with a lower id, so each pair has one link. A link is one TCP connection served by one
- * thread, which sends and receives with non-blocking I/O. A peer is trusted only when its
+ * every peer with a lower id, so each pair has one link. A link is one TCP connection. One loop
+ * thread serves every link with non-blocking I/O, and one resolver thread looks up the peer
+ * addresses, so the thread count does not grow with the peers. A peer is trusted only when its
  * certificate carries one URI SAN spiffe://<domain>/node/<host>:<port> (see net/node_address.h) and
  * that address is the host and port of the peer, as written (no normalisation): another certificate
  * of the same CA is refused. The domain is not checked.
  *
- * Owner: the Raft thread calls send and drain. Network threads, owned by this module, move the
+ * Owner: the Raft thread calls send and drain. The loop thread, owned by this module, moves the
  * bytes. A message to a peer that is down, or whose queue is full, is dropped: Raft sends it again.
  * The listener also serves clients when the config has client hooks. The first frame decides: a
  * HELLO is a node, which needs the node certificate name, and a CLIENT_HELLO is a client, which
@@ -93,7 +94,7 @@ void rr_net_peers_set_fresh(rr_net_peers_t *p, bool fresh);
  */
 size_t rr_net_peers_take_fresh(rr_net_peers_t *p, int32_t *ids, size_t max);
 
-/* Close the live link to a node. The thread of the link dials or waits again. Raft thread. */
+/* Close the live link to a node. The link dials or waits again. Raft thread. */
 void rr_net_peers_close_link(rr_net_peers_t *p, int32_t id);
 
 /* The port the listener is bound to. */
@@ -121,9 +122,9 @@ uint64_t rr_net_peers_progress(rr_net_peers_t *p, int32_t id);
 rr_status_t rr_net_peers_add(rr_net_peers_t *p, const rr_net_peer_t *peer);
 
 /*
- * Close the link to a node and refuse its connections from now on. It does not wait for the
- * thread of the link: a dial to a dead host may take seconds. The slot is reused after the thread
- * ends. An unknown node is not an error.
+ * Close the link to a node and refuse its connections from now on. It does not wait for the loop
+ * to let the link go: a lookup of a dead host may take seconds. The slot is reused after that. An
+ * unknown node is not an error.
  */
 rr_status_t rr_net_peers_remove(rr_net_peers_t *p, int32_t id);
 
@@ -179,5 +180,10 @@ void rr_net_peers_set_client_limits(rr_net_peers_t *p, const rr_net_client_limit
 
 /* Change the handshake limit (0 means 1 s). It takes effect for the next handshake. Any thread. */
 void rr_net_peers_set_handshake_timeout(rr_net_peers_t *p, uint32_t ms);
+
+#ifdef RR_TEST_HOOKS
+/* Close a live link that received nothing for ms (0 means the default, 30 s). Any thread. */
+void rr_net_peers_test_set_idle_ms(rr_net_peers_t *p, uint32_t ms);
+#endif
 
 #endif

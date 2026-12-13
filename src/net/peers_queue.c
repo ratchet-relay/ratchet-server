@@ -63,7 +63,7 @@ static rr_status_t enqueue(rr_net_peers_t *p, rr_net_link_t *l, rr_net_out_t *o)
 	}
 
 	if (keep) {
-		rr_wakeup_signal(&l->wake);
+		rr_net_loop_post(l);
 	} else {
 		rr_free(o);
 	}
@@ -157,6 +157,8 @@ bool rr_net_inbound_push(rr_net_peers_t *p, rr_net_in_t *item)
 
 	bool ok = p->in_bytes == 0 || p->in_bytes + item->body_len <= p->queue_bytes;
 
+	p->in_blocked = p->in_blocked || !ok;
+
 	if (ok) {
 		if (p->in_tail != NULL) {
 			p->in_tail->next = item;
@@ -188,6 +190,7 @@ int rr_net_peers_has_inbound(rr_net_peers_t *p)
 static rr_net_in_t *inbound_pop(rr_net_peers_t *p)
 {
 	rr_net_in_t *item = NULL;
+	bool unblock = false;
 
 	if (rr_mutex_lock(&p->in_mu) != RR_OK) {
 		return NULL;
@@ -205,11 +208,19 @@ static rr_net_in_t *inbound_pop(rr_net_peers_t *p)
 		p->in_bytes -= item->body_len;
 		atomic_fetch_sub(&p->in_count, 1);
 		item->next = NULL;
+		unblock = p->in_blocked;
+		p->in_blocked = false;
 	}
 
 	rr_status_t st = rr_mutex_unlock(&p->in_mu);
 
 	RR_UNUSED(st);
+
+	/* A link holds a message that did not fit: its loop reads again now that there is room. */
+	if (unblock) {
+		rr_net_loop_wake_all(p);
+	}
+
 	return item;
 }
 
@@ -243,7 +254,7 @@ rr_status_t rr_net_peers_drain(rr_net_peers_t *p, size_t max, rr_net_recv_fn fn,
 
 			if (l != NULL) {
 				atomic_store(&l->kill, true);
-				rr_wakeup_signal(&l->wake);
+				rr_net_loop_post(l);
 			}
 		} else if (st != RR_OK) {
 			return st;

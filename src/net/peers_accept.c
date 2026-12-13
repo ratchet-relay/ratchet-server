@@ -6,7 +6,7 @@
 #include "ratchet/core/log.h"
 #include "ratchet/core/macros.h"
 
-/* Give an accepted link to the thread of its peer. A live link of that peer is closed. */
+/* Give an accepted link to the loop of its peer. A live link of that peer is closed. */
 static void hand_over(rr_net_link_t *l, rr_net_conn_t *c)
 {
 	rr_net_conn_t *old = NULL;
@@ -23,12 +23,10 @@ static void hand_over(rr_net_link_t *l, rr_net_conn_t *c)
 		atomic_store(&l->kill, true);
 	}
 
-	rr_status_t st = rr_cond_signal(&l->cv);
+	rr_status_t st = rr_mutex_unlock(&l->mu);
 
 	RR_UNUSED(st);
-	st = rr_mutex_unlock(&l->mu);
-	RR_UNUSED(st);
-	rr_wakeup_signal(&l->wake);
+	rr_net_loop_post(l);
 	rr_net_conn_free(old);
 }
 

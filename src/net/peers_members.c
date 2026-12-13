@@ -19,7 +19,7 @@ static void unlock_links(rr_net_peers_t *p)
 	RR_UNUSED(st);
 }
 
-/* Join the threads of removed links that have ended and free their slots. Raft thread only. */
+/* Free the slots of removed links that their loop let go. Raft thread only. */
 static void reap(rr_net_peers_t *p)
 {
 	for (size_t i = 0; i < p->link_count; i++) {
@@ -27,14 +27,6 @@ static void reap(rr_net_peers_t *p)
 
 		if (!l->in_use || l->active || !atomic_load(&l->done)) {
 			continue;
-		}
-
-		if (l->thread_started) {
-			rr_status_t st = rr_thread_join(&l->thread, NULL);
-
-			if (st != RR_OK) {
-				RR_LOG_ERROR("cannot join a link thread, status %d", (int) st);
-			}
 		}
 
 		if (lock_links(p) == RR_OK) {
@@ -91,11 +83,6 @@ rr_status_t rr_net_peers_add(rr_net_peers_t *p, const rr_net_peer_t *peer)
 	rr_status_t st = rr_net_link_init(p, l, peer);
 
 	if (st == RR_OK) {
-		st = rr_thread_create(&l->thread, rr_net_link_main, l);
-		l->thread_started = st == RR_OK;
-	}
-
-	if (st == RR_OK) {
 		l->active = true;
 	} else {
 		rr_net_link_destroy(l);
@@ -103,6 +90,10 @@ rr_status_t rr_net_peers_add(rr_net_peers_t *p, const rr_net_peer_t *peer)
 	}
 
 	unlock_links(p);
+
+	if (st == RR_OK) {
+		rr_net_loop_post(l);
+	}
 
 	return st;
 }
@@ -127,19 +118,10 @@ rr_status_t rr_net_peers_remove(rr_net_peers_t *p, int32_t id)
 		return RR_OK;
 	}
 
-	/* The thread ends by itself. A dial that waits for a dead host must not block the caller. */
+	/* The loop lets the link go by itself: a dial to a dead host must not block the caller. */
 	atomic_store(&l->removed, true);
 	atomic_store(&l->kill, true);
-
-	if (rr_mutex_lock(&l->mu) == RR_OK) {
-		rr_status_t st = rr_cond_broadcast(&l->cv);
-
-		RR_UNUSED(st);
-		st = rr_mutex_unlock(&l->mu);
-		RR_UNUSED(st);
-	}
-
-	rr_wakeup_signal(&l->wake);
+	rr_net_loop_post(l);
 	RR_LOG_INFO("link to node %d is removed", (int) id);
 
 	return RR_OK;
@@ -171,7 +153,7 @@ void rr_net_peers_close_link(rr_net_peers_t *p, int32_t id)
 
 	if (l != NULL) {
 		atomic_store(&l->kill, true);
-		rr_wakeup_signal(&l->wake);
+		rr_net_loop_post(l);
 	}
 }
 

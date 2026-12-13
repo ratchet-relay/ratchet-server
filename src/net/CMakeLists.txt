@@ -29,8 +29,10 @@ add_library(rr_net STATIC
 	peers_accept.c
 	peers_io.c
 	peers_link.c
+	peers_loop.c
 	peers_members.c
 	peers_queue.c
+	peers_resolve.c
 	peers_start.c
 	peers_tls.c
 	tls_ctx.c)
