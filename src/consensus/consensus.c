@@ -6,6 +6,7 @@
 #include "raft_private.h"
 #include "ratchet/consensus/consensus.h"
 #include "ratchet/core/log.h"
+#include "ratchet/core/macros.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/format/txlog_entry.h"
 
@@ -399,6 +400,8 @@ static raft_index_t apply_limit(const rr_consensus_t *c, uint64_t synced)
 	if (c->test_apply_stop != 0 && c->test_apply_stop < synced) {
 		return (raft_index_t) c->test_apply_stop;
 	}
+#else
+	RR_UNUSED(c);
 #endif
 
 	return (raft_index_t) synced;
