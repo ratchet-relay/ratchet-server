@@ -334,6 +334,20 @@ static rr_status_t read_replicate(reader_t *rd, void *ctx)
 	return read_object(rd, f, sizeof(f) / sizeof(f[0]));
 }
 
+static rr_status_t read_connect(reader_t *rd, void *ctx)
+{
+	bench_conn_report_t *p = ctx;
+	field_t f[] = {u64("connections", &p->connections), u64("attempts", &p->attempts),
+	               u64("errors", &p->errors), u64("held", &p->held)};
+	rr_status_t st = read_object(rd, f, sizeof(f) / sizeof(f[0]));
+
+	if (st == RR_OK && (p->errors > p->attempts || p->held > p->attempts - p->errors)) {
+		return bad(rd, "the connect counts do not add up");
+	}
+
+	return st;
+}
+
 /* [[LOWER, COUNT], ...]: each LOWER a bucket bound above the one before, each COUNT above 0. */
 static rr_status_t read_buckets(reader_t *rd, void *ctx)
 {
@@ -510,6 +524,7 @@ static rr_status_t read_record(reader_t *rd, bench_record_t *out)
 	               sub("counts", read_counts, &out->report),
 	               sub("timings_us", read_timings, &out->report),
 	               sub("replicate", read_replicate, &out->report.repl),
+	               sub("connect", read_connect, &out->report.conn),
 	               sub("latency_us", read_latency, &out->report.latency),
 	               sub("budgets", read_budgets, NULL)};
 

@@ -7,6 +7,7 @@
 #include "cli_common.h"
 #include "ratchet/core/log.h"
 #include "ratchet/core/macros.h"
+#include "ratchet/platform/clock.h"
 #include "rr_bench.h"
 
 enum {
@@ -25,7 +26,11 @@ enum {
 	OPT_INFLIGHT,
 	OPT_MAX_INFLIGHT_APPENDS,
 	OPT_MAX_FRAME_BYTES,
-	OPT_INTERVAL
+	OPT_INTERVAL,
+	OPT_CONNECTIONS,
+	OPT_RATE,
+	OPT_DURATION,
+	OPT_HOLD
 };
 
 /* The options that every measured command takes. */
@@ -51,6 +56,12 @@ typedef struct replicate_opts {
 	bench_replicate_t c;
 	run_opts_t run;
 } replicate_opts_t;
+
+typedef struct connect_opts {
+	bench_connect_t c;
+	cli_conn_opts_t conn;
+	run_opts_t run;
+} connect_opts_t;
 
 typedef struct merge_opts {
 	const char *output;
@@ -290,6 +301,50 @@ static void replicate_usage(FILE *out)
 	             "(allocs_per_msg = 0). Lines of at most 256 bytes, at most 16 KB in all.\n");
 }
 
+static void connect_usage(FILE *out)
+{
+	fprintf(out, "usage: rr_bench connect --cert=FILE --key=FILE --ca=FILE [options]\n"
+	             "\n"
+	             "Opens client connections to one node and closes them again, or holds them\n"
+	             "open. Each thread has one connection at a time. Measures the time of a\n"
+	             "connect: the client's TLS setup, the TLS handshake and the hello.\n"
+	             "\n"
+	             "  -H, --host=HOST          node to call (default 127.0.0.1)\n"
+	             "  -p, --port=PORT          client port of the node (default 7443)\n"
+	             "  -c, --cert=FILE          client certificate, PEM\n"
+	             "  -k, --key=FILE           key of the client certificate, PEM\n"
+	             "  -A, --ca=FILE            CA that signed the server certificates, PEM\n"
+	             "  -s, --server-id=ID       SPIFFE ID the server must present (default: check\n"
+	             "                           the chain only)\n"
+	             "  -t, --timeout=SECONDS    limit for each connect (default 10)\n"
+	             "  -P, --profile=FILE       read options from an INI profile; a flag\n"
+	             "                           overrides a key of it\n"
+	             "      --connections=N      threads, 1 to 1024 (default 1)\n"
+	             "      --rate=N             connects per second over every thread, at most\n"
+	             "                           1000000 (default: each thread connects again at\n"
+	             "                           once)\n"
+	             "  -n, --count=N            connects in all (default 1000)\n"
+	             "      --duration=DURATION  run this long instead of a count, at most 24h.\n"
+	             "                           Of --count and --duration the later one counts\n"
+	             "      --hold=on|off        on: each thread opens one connection and keeps it\n"
+	             "                           open until --duration ends (default off)\n"
+	             "      --interval=DURATION  print a JSON latency line for each interval of\n"
+	             "                           DURATION, 100ms to 1h (default: none)\n"
+	             "  -o, --output=FILE        write the run record as JSON to FILE\n"
+	             "  -h, --help               show this help\n"
+	             "  -v, --version            show the version\n"
+	             "\n"
+	             "With --rate a connect counts from its planned start, so a late start shows\n"
+	             "as latency. Any failed connect makes the run exit 1, after the report.\n"
+	             "Client profiles (rr_* --profile=NAME) are not read: give the TLS files.\n"
+	             "librr_client counts its own memory, so the report has no allocation counts.\n"
+	             "With --hold, read the memory of the node to see its cost per connection.\n"
+	             "\n"
+	             "A profile is an INI file with one [connect] section of long option names,\n"
+	             "- written as _ (server_id = spiffe://a/b). Lines of at most 256 bytes, at\n"
+	             "most 16 KB in all.\n");
+}
+
 static void compare_usage(FILE *out)
 {
 	fprintf(out, "usage: rr_bench compare [options] OLD.json NEW.json\n"
@@ -306,7 +361,8 @@ static void compare_usage(FILE *out)
 	             "                           commit-mean, commit-max, p50, p99, p999,\n"
 	             "                           latency-max (default: the exact counts, allocs\n"
 	             "                           to syncs). queue-peak, the commit times and the\n"
-	             "                           latencies are per run, not per message\n"
+	             "                           latencies are per run, not per message.\n"
+	             "                           connect records take only the timings\n"
 	             "      --threshold=PCT      fail with exit 6 when a metric per message rises\n"
 	             "                           by more than PCT percent, up to 2 decimals. Any\n"
 	             "                           rise from 0 fails. Timings vary between runs\n"
@@ -486,6 +542,35 @@ static int take_replicate(bench_replicate_t *c, int code, const char *arg)
 	}
 }
 
+static int take_connect(bench_connect_t *c, cli_conn_opts_t *conn, int code, const char *arg)
+{
+	uint64_t v = 0;
+
+	if (code >= CLI_OPT_HOST && code <= CLI_OPT_TIMEOUT) {
+		return cli_conn_opts_take(conn, code, arg) == 1 ? 0 : -1;
+	}
+
+	switch (code) {
+		case OPT_CONNECTIONS:
+			return take_u32(cli_parse_u64, arg, &c->connections);
+		case OPT_RATE:
+			return cli_parse_u64(arg, &c->rate) != 0 || c->rate == 0 ? -1 : 0;
+		case 'n':
+			c->duration_us = 0;
+			return cli_parse_u64(arg, &c->count) != 0 || c->count == 0 ? -1 : 0;
+		case OPT_DURATION:
+			c->count = 0;
+			c->duration_us = cli_parse_duration_ms(arg, &v) == 0 ? v * 1000u : 0;
+			return v > 0 && v <= BENCH_DURATION_MAX_MS ? 0 : -1;
+		case OPT_HOLD:
+			return on_off(arg, &c->hold);
+		case OPT_INTERVAL:
+			return take_interval(arg, &c->interval_us);
+		default:
+			return -1;
+	}
+}
+
 static int take_fixture(void *opts, int code, const char *arg, bool from_profile)
 {
 	bench_fixture_t *f = opts;
@@ -542,6 +627,7 @@ typedef struct command {
 	void (*usage)(FILE *);
 	take_fn take;
 	int positional; /* -1: any number, checked by the command */
+	bool connects;  /* takes the connection options of the other tools, except --profile=NAME */
 } command_t;
 
 /* One profile per process: the options point into it. */
@@ -662,7 +748,7 @@ static int parse(const command_t *cmd, int argc, char **argv, void *opts,
 		}
 
 		/* The connection options of the other tools do not apply here. */
-		if (code == '?' || (code >= CLI_OPT_HOST && code < CLI_OPT_FIRST_FREE)) {
+		if (code == '?' || (code >= CLI_OPT_HOST && code < CLI_OPT_FIRST_FREE && !cmd->connects)) {
 			cmd->usage(stderr);
 			return CLI_EXIT_USAGE;
 		}
@@ -708,6 +794,14 @@ static int take_replicate_any(void *opts, int code, const char *arg, bool from_p
 	int taken = take_run(&o->run, code, arg, from_profile);
 
 	return taken != 0 ? (taken < 0 ? -1 : 0) : take_replicate(&o->c, code, arg);
+}
+
+static int take_connect_any(void *opts, int code, const char *arg, bool from_profile)
+{
+	connect_opts_t *o = opts;
+	int taken = take_run(&o->run, code, arg, from_profile);
+
+	return taken != 0 ? (taken < 0 ? -1 : 0) : take_connect(&o->c, &o->conn, code, arg);
 }
 
 static int take_merge(void *opts, int code, const char *arg, bool from_profile)
@@ -758,7 +852,7 @@ int bench_make_fixture(int argc, char **argv)
 	    {"encryption", required_argument, NULL, OPT_ENCRYPTION},
 	    {NULL, 0, NULL, 0}};
 	static const command_t cmd = {"make_fixture", false,        "P:d:S:z:", longopts,
-	                              fixture_usage,  take_fixture, 0};
+	                              fixture_usage,  take_fixture, 0,          false};
 	const bench_profile_t *unused = NULL;
 	bench_fixture_t f;
 
@@ -814,7 +908,7 @@ int bench_commit(int argc, char **argv)
 	bench_commit_defaults(c);
 
 	static const command_t cmd = {"commit",        true, "P:d:n:S:z:o:", longopts, commit_usage,
-	                              take_commit_any, 0};
+	                              take_commit_any, 0,    false};
 	int code = parse(&cmd, argc, argv, &o, &o.run.profile);
 
 	if (code >= 0) {
@@ -863,7 +957,7 @@ int bench_apply(int argc, char **argv)
 	memset(&o, 0, sizeof(o));
 
 	static const command_t cmd = {"apply",        true, "P:f:d:n:o:", longopts, apply_usage,
-	                              take_apply_any, 0};
+	                              take_apply_any, 0,    false};
 	int code = parse(&cmd, argc, argv, &o, &o.run.profile);
 
 	if (code >= 0) {
@@ -916,7 +1010,7 @@ int bench_replicate(int argc, char **argv)
 	    {NULL, 0, NULL, 0}};
 	static replicate_opts_t o;
 	static const command_t cmd = {
-	    "replicate", true, "P:d:n:S:z:o:", longopts, replicate_usage, take_replicate_any, 0};
+	    "replicate", true, "P:d:n:S:z:o:", longopts, replicate_usage, take_replicate_any, 0, false};
 	bench_replicate_t *c = &o.c;
 	bench_replicate_end_t end;
 	bench_report_t r;
@@ -951,6 +1045,86 @@ int bench_replicate(int argc, char **argv)
 	return finish("replicate", "replicate", argc, argv, true, &o.run, &r);
 }
 
+int bench_connect(int argc, char **argv)
+{
+	static const struct option longopts[] = {
+	    {"help", no_argument, NULL, 'h'},
+	    {"version", no_argument, NULL, CLI_OPT_VERSION},
+	    {"profile", required_argument, NULL, 'P'},
+	    {"host", required_argument, NULL, CLI_OPT_HOST},
+	    {"port", required_argument, NULL, CLI_OPT_PORT},
+	    {"cert", required_argument, NULL, CLI_OPT_CERT},
+	    {"key", required_argument, NULL, CLI_OPT_KEY},
+	    {"ca", required_argument, NULL, CLI_OPT_CA},
+	    {"server-id", required_argument, NULL, CLI_OPT_SERVER_ID},
+	    {"timeout", required_argument, NULL, CLI_OPT_TIMEOUT},
+	    {"connections", required_argument, NULL, OPT_CONNECTIONS},
+	    {"rate", required_argument, NULL, OPT_RATE},
+	    {"count", required_argument, NULL, 'n'},
+	    {"duration", required_argument, NULL, OPT_DURATION},
+	    {"hold", required_argument, NULL, OPT_HOLD},
+	    {"interval", required_argument, NULL, OPT_INTERVAL},
+	    {"output", required_argument, NULL, 'o'},
+	    {NULL, 0, NULL, 0}};
+	static const command_t cmd = {"connect",        false, "P:n:o:", longopts, connect_usage,
+	                              take_connect_any, 0,     true};
+	static connect_opts_t o;
+	bench_connect_t *c = &o.c;
+	bench_connect_run_t *run = NULL;
+	bench_report_t r;
+
+	memset(&o, 0, sizeof(o));
+	bench_connect_defaults(c);
+	cli_conn_opts_init(&o.conn);
+
+	int code = parse(&cmd, argc, argv, &o, &o.run.profile);
+
+	if (code >= 0) {
+		return code;
+	}
+
+	c->conn.host = o.conn.host;
+	c->conn.port = o.conn.port;
+	c->conn.cert_file = o.conn.cert;
+	c->conn.key_file = o.conn.key;
+	c->conn.ca_file = o.conn.ca;
+	c->conn.server_id = o.conn.server_id;
+	c->conn.timeout_ms = o.conn.timeout_ms;
+
+	if (bench_connect_check(c) != RR_OK) {
+		connect_usage(stderr);
+		return CLI_EXIT_USAGE;
+	}
+
+	code = cli_tls_files_check("rr_bench", &o.conn);
+
+	if (code != CLI_EXIT_OK) {
+		return code;
+	}
+
+	c->interval_out = stdout;
+	rr_log_set_level(RR_LOG_ERROR);
+
+	rr_status_t st = bench_connect_start(c, &run);
+
+	while (st == RR_OK && !bench_connect_poll(run)) {
+		rr_clock_sleep_ms(10);
+	}
+
+	if (st == RR_OK) {
+		st = bench_connect_finish(run, &r);
+	}
+
+	if (st != RR_OK) {
+		fprintf(stderr, "rr_bench: connect failed, status %d (--connections = %u)\n", (int) st,
+		        (unsigned) c->connections);
+		return CLI_EXIT_FAIL;
+	}
+
+	code = finish(c->hold ? "connect (hold)" : "connect", "connect", argc, argv, true, &o.run, &r);
+	return code == CLI_EXIT_OK && r.conn.errors > 0 ? CLI_EXIT_FAIL : code;
+}
+
 int bench_compare(int argc, char **argv)
 {
 	static const struct option longopts[] = {{"help", no_argument, NULL, 'h'},
@@ -969,7 +1143,8 @@ int bench_compare(int argc, char **argv)
 		o.sel[m] = true;
 	}
 
-	static const command_t cmd = {"compare", false, "P:", longopts, compare_usage, take_compare, 2};
+	static const command_t cmd = {"compare",     false,        "P:", longopts,
+	                              compare_usage, take_compare, 2,    false};
 	const bench_profile_t *unused = NULL;
 	int code = parse(&cmd, argc, argv, &o, &unused);
 
@@ -979,7 +1154,8 @@ int bench_compare(int argc, char **argv)
 
 	if (bench_record_load(argv[optind], &old_r) != RR_OK ||
 	    bench_record_load(argv[optind + 1], &new_r) != RR_OK ||
-	    bench_compare_check(&old_r, &new_r, stderr) != RR_OK) {
+	    bench_compare_check(&old_r, &new_r, stderr) != RR_OK ||
+	    bench_compare_metrics_check(&new_r, o.sel, stderr) != RR_OK) {
 		return CLI_EXIT_FAIL;
 	}
 
@@ -1000,7 +1176,8 @@ int bench_merge(int argc, char **argv)
 	                                         {"profile", required_argument, NULL, 'P'},
 	                                         {"output", required_argument, NULL, 'o'},
 	                                         {NULL, 0, NULL, 0}};
-	static const command_t cmd = {"merge", false, "P:o:", longopts, merge_usage, take_merge, -1};
+	static const command_t cmd = {"merge",     false,      "P:o:", longopts,
+	                              merge_usage, take_merge, -1,     false};
 	static merge_opts_t o;
 	static bench_record_t acc;
 	static bench_record_t next;

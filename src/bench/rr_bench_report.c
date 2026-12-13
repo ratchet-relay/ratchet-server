@@ -29,19 +29,19 @@ void bench_report_add(bench_report_t *r, const bench_sample_t *before, const ben
 	r->io.sync_calls += after->io.sync_calls - before->io.sync_calls;
 }
 
-static void count_line(FILE *out, const char *label, uint64_t v, uint64_t messages)
+static void count_line(FILE *out, const char *label, uint64_t v, uint64_t n, const char *unit)
 {
-	fprintf(out, "  %-12s %14" PRIu64 "   %12.2f / msg\n", label, v,
-	        messages == 0 ? 0.0 : (double) v / (double) messages);
+	fprintf(out, "  %-12s %14" PRIu64 "   %12.2f / %s\n", label, v,
+	        n == 0 ? 0.0 : (double) v / (double) n, unit);
 }
 
-static void time_line(FILE *out, const char *label, uint64_t us, uint64_t messages)
+static void time_line(FILE *out, const char *label, uint64_t us, uint64_t n, const char *unit)
 {
-	fprintf(out, "  %-12s %12.3f s   %12.3f us / msg   (timing)\n", label, (double) us / 1e6,
-	        messages == 0 ? 0.0 : (double) us / (double) messages);
+	fprintf(out, "  %-12s %12.3f s   %12.3f us / %s   (timing)\n", label, (double) us / 1e6,
+	        n == 0 ? 0.0 : (double) us / (double) n, unit);
 }
 
-static void latency_lines(FILE *out, const bench_hist_t *h)
+static void latency_lines(FILE *out, const bench_hist_t *h, const char *what)
 {
 	static const struct {
 		const char *label;
@@ -56,7 +56,7 @@ static void latency_lines(FILE *out, const bench_hist_t *h)
 		return;
 	}
 
-	fprintf(out, "  latency of %" PRIu64 " transactions, in us (timing):\n", h->count);
+	fprintf(out, "  latency of %" PRIu64 " %s, in us (timing):\n", h->count, what);
 	fprintf(out, "  %-12s %14" PRIu64 "\n", "min", h->min);
 	fprintf(out, "  %-12s %14.1f\n", "mean", (double) h->sum / (double) h->count);
 
@@ -72,23 +72,54 @@ static void latency_lines(FILE *out, const bench_hist_t *h)
 	}
 }
 
+/* Every count is of the process: the connections are in librr_client, which counts its own. */
+static void connect_print(FILE *out, const char *name, const bench_report_t *r)
+{
+	const bench_conn_report_t *p = &r->conn;
+	uint64_t n = r->messages;
+
+	fprintf(out, "%s: %" PRIu64 " connects over %" PRIu64 " threads, %" PRIu64 " failed", name,
+	        p->attempts, p->connections, p->errors);
+
+	if (p->held > 0) {
+		fprintf(out, ", %" PRIu64 " held open together", p->held);
+	}
+
+	fprintf(out, "\n");
+	time_line(out, "elapsed", r->elapsed_us, n, "conn");
+	time_line(out, "cpu user", r->user_us, n, "conn");
+	time_line(out, "cpu sys", r->sys_us, n, "conn");
+
+	if (r->elapsed_us > 0) {
+		fprintf(out, "  %-12s %14.1f connects / s (timing)\n", "rate",
+		        (double) n * 1e6 / (double) r->elapsed_us);
+	}
+
+	latency_lines(out, &r->latency, "connects");
+}
+
 void bench_report_print(FILE *out, const char *name, const bench_report_t *r)
 {
 	uint64_t n = r->messages;
 
+	if (r->conn.connections > 0) {
+		connect_print(out, name, r);
+		return;
+	}
+
 	fprintf(out, "%s: %" PRIu64 " messages in %" PRIu64 " transactions\n", name, n,
 	        r->transactions);
-	time_line(out, "elapsed", r->elapsed_us, n);
-	time_line(out, "cpu user", r->user_us, n);
-	time_line(out, "cpu sys", r->sys_us, n);
-	count_line(out, "allocs", r->allocs, n);
-	count_line(out, "alloc bytes", r->alloc_bytes, n);
-	count_line(out, "reads", r->io.read_calls, n);
-	count_line(out, "read bytes", r->io.read_bytes, n);
-	count_line(out, "writes", r->io.write_calls, n);
-	count_line(out, "write bytes", r->io.write_bytes, n);
-	count_line(out, "syncs", r->io.sync_calls, n);
-	latency_lines(out, &r->latency);
+	time_line(out, "elapsed", r->elapsed_us, n, "msg");
+	time_line(out, "cpu user", r->user_us, n, "msg");
+	time_line(out, "cpu sys", r->sys_us, n, "msg");
+	count_line(out, "allocs", r->allocs, n, "msg");
+	count_line(out, "alloc bytes", r->alloc_bytes, n, "msg");
+	count_line(out, "reads", r->io.read_calls, n, "msg");
+	count_line(out, "read bytes", r->io.read_bytes, n, "msg");
+	count_line(out, "writes", r->io.write_calls, n, "msg");
+	count_line(out, "write bytes", r->io.write_bytes, n, "msg");
+	count_line(out, "syncs", r->io.sync_calls, n, "msg");
+	latency_lines(out, &r->latency, "transactions");
 
 	const bench_repl_report_t *p = &r->repl;
 
@@ -98,13 +129,13 @@ void bench_report_print(FILE *out, const char *name, const bench_report_t *r)
 
 	uint64_t cpu = r->user_us + r->sys_us;
 
-	count_line(out, "frames", p->frames, n);
-	count_line(out, "frame bytes", p->frame_bytes, n);
-	count_line(out, "fragments", p->fragments, n);
-	time_line(out, "cpu ticking", p->bench_cpu_us, n);
-	time_line(out, "cpu rest", cpu > p->bench_cpu_us ? cpu - p->bench_cpu_us : 0, n);
-	count_line(out, "ctx vol", p->ctx_voluntary, n);
-	count_line(out, "ctx invol", p->ctx_involuntary, n);
+	count_line(out, "frames", p->frames, n, "msg");
+	count_line(out, "frame bytes", p->frame_bytes, n, "msg");
+	count_line(out, "fragments", p->fragments, n, "msg");
+	time_line(out, "cpu ticking", p->bench_cpu_us, n, "msg");
+	time_line(out, "cpu rest", cpu > p->bench_cpu_us ? cpu - p->bench_cpu_us : 0, n, "msg");
+	count_line(out, "ctx vol", p->ctx_voluntary, n, "msg");
+	count_line(out, "ctx invol", p->ctx_involuntary, n, "msg");
 	fprintf(out,
 	        "  %-12s %12.3f ms mean, %.3f ms max over %" PRIu64
 	        " transactions, propose to applied on the leader (timing)\n",

@@ -133,11 +133,12 @@ static void line(bench_interval_t *iv, uint64_t now_us)
 	const bench_hist_t *h = &iv->hist;
 
 	fprintf(iv->out,
-	        "{\"t_ms\": %" PRIu64 ", \"count\": %" PRIu64 ", \"errors\": 0, \"p50_us\": %" PRIu64
-	        ", \"p99_us\": %" PRIu64 ", \"max_us\": %" PRIu64 "}\n",
-	        (now_us - iv->start_us) / 1000u, h->count, bench_hist_percentile(h, 500000u),
-	        bench_hist_percentile(h, 990000u), h->max);
+	        "{\"t_ms\": %" PRIu64 ", \"count\": %" PRIu64 ", \"errors\": %" PRIu64
+	        ", \"p50_us\": %" PRIu64 ", \"p99_us\": %" PRIu64 ", \"max_us\": %" PRIu64 "}\n",
+	        (now_us - iv->start_us) / 1000u, h->count, iv->errors,
+	        bench_hist_percentile(h, 500000u), bench_hist_percentile(h, 990000u), h->max);
 	fflush(iv->out);
+	iv->errors = 0;
 	memset(&iv->hist, 0, sizeof(iv->hist));
 }
 
@@ -155,7 +156,14 @@ void bench_interval_tick(bench_interval_t *iv, uint64_t now_us)
 
 void bench_interval_end(bench_interval_t *iv, uint64_t now_us)
 {
-	if (iv->out != NULL && iv->hist.count > 0) {
+	if (iv->out != NULL && (iv->hist.count > 0 || iv->errors > 0)) {
 		line(iv, now_us);
+	}
+}
+
+void bench_interval_error(bench_interval_t *iv)
+{
+	if (iv->out != NULL) {
+		iv->errors++;
 	}
 }

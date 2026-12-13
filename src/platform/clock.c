@@ -28,6 +28,17 @@ void rr_clock_sleep_ms(uint32_t ms)
 	}
 }
 
+void rr_clock_sleep_us(uint64_t us)
+{
+	struct timespec ts;
+
+	ts.tv_sec = (time_t) (us / 1000000u);
+	ts.tv_nsec = (long) (us % 1000000u) * 1000L;
+
+	while (nanosleep(&ts, &ts) != 0) {
+	}
+}
+
 rr_status_t rr_clock_monotonic_us(uint64_t *out)
 {
 	struct timespec ts;
