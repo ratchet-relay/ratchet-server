@@ -415,6 +415,12 @@ rr_publish --profile=orders --id=11111111111111111111111111111111 --value=from-a
 RR_PROFILE=orders rr_topic list-topics
 ```
 
+In a cluster, a new or changed rule reaches each node when that node applies it, a short time after
+`rr_acl` returns. Until then that node still answers with the old rules, so a client that connects
+to it at once can get `DENIED`. Give a new rule a moment before the application starts, or let the
+application try again after a `DENIED` for a short while. A revoke works the same way: each node
+ends the streams it serves when it applies the change.
+
 ### 6. Stop, or start from nothing
 
 ```sh

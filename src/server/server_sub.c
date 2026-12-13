@@ -301,6 +301,8 @@ static void drop_waits(rr_server_group_t *g)
 
 void rr_srvsub_close_all(struct rr_server *srv)
 {
+	drop_waits(&srv->cluster);
+
 	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
 		drop_waits(g);
 	}
@@ -416,9 +418,12 @@ static size_t session_subs(const struct rr_server *srv, uint64_t session_id)
 	return n;
 }
 
-/* True when this node serves the request. Otherwise the request is answered. */
+/*
+ * True when this node serves the request. Otherwise the request is answered, except a topic that
+ * is unknown here before a cluster read index: then *wait is set when wait is not NULL.
+ */
 static bool route(struct rr_server *srv, client_req_t *req, rr_net_subscribe_t *m,
-                  uint32_t *topic_id, rr_server_group_t **group)
+                  uint32_t *topic_id, rr_server_group_t **group, bool *wait)
 {
 	uint32_t rid = rr_srvcl_request_id(req->body, req->len);
 	uint32_t elsewhere = 0;
@@ -456,6 +461,11 @@ static bool route(struct rr_server *srv, client_req_t *req, rr_net_subscribe_t *
 		return false;
 	}
 
+	if (*topic_id == 0 && wait != NULL && !req->topic_checked) {
+		*wait = true;
+		return false;
+	}
+
 	if (*topic_id == 0 || rr_server_topic_dropping(g, *topic_id)) {
 		fail(srv, req, rid, RR_NET_ERR_UNKNOWN_TOPIC);
 		return false;
@@ -472,7 +482,7 @@ static void subscribe_now(struct rr_server *srv, client_req_t *req)
 	uint32_t topic_id = 0;
 	rr_server_group_t *g = NULL;
 
-	if (!route(srv, req, &m, &topic_id, &g)) {
+	if (!route(srv, req, &m, &topic_id, &g, NULL)) {
 		return;
 	}
 
@@ -588,7 +598,9 @@ static void subscribe_now(struct rr_server *srv, client_req_t *req)
 
 /*
  * The cursor and the generation that SUBSCRIBE_OK carries, and the start check, need state that is
- * no older than the request: the request waits until this node has applied a read index.
+ * no older than the request: the request waits until this node has applied a read index. A topic
+ * that this node does not know yet waits for a read index of the cluster group first, so a node
+ * that lags behind a create does not answer UNKNOWN_TOPIC.
  */
 void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req)
 {
@@ -596,9 +608,15 @@ void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req)
 	uint32_t topic_id = 0;
 	rr_server_group_t *g = NULL;
 	uint64_t now = 0;
+	bool wait_cluster = false;
 
-	if (!route(srv, req, &m, &topic_id, &g)) {
-		return;
+	if (!route(srv, req, &m, &topic_id, &g, &wait_cluster)) {
+		if (!wait_cluster) {
+			return;
+		}
+
+		g = &srv->cluster;
+		req->topic_checked = true;
 	}
 
 	if (rr_srvclock_us(&now) != RR_OK || rr_srvread_ask(g, &req->index) != RR_OK) {
@@ -647,7 +665,9 @@ void rr_srvsub_wait_tick(rr_server_group_t *g)
 			g->sub_wait_tail = tail;
 		}
 
-		if (current) {
+		if (current && g == &g->srv->cluster) {
+			rr_srvsub_subscribe(g->srv, req);
+		} else if (current) {
 			subscribe_now(g->srv, req);
 		} else if (rr_srvread_answered(g, req->index)) {
 			RR_LOG_WARN("a subscription was refused: this node did not apply the read index in "

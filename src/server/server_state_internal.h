@@ -271,7 +271,7 @@ struct rr_server {
 	bool joiner_mode;     /* started with no saved member list and bootstrap = false */
 	bool fresh_sent;      /* the HELLO of this node says it has applied nothing */
 #ifdef RR_TEST_HOOKS
-	_Atomic uint32_t test_cut;   /* group id + 1 whose consensus frames are dropped, 0 for none */
+	_Atomic uint32_t test_cut;   /* group id + 1 whose frames are dropped, 0 none, UINT32_MAX all */
 	_Atomic uint32_t test_close; /* the data group to close at the next tick, 0 for none */
 	_Atomic uint32_t test_hold;  /* the data group not to open, 0 for none */
 	_Atomic uint64_t test_checkpoint_budget; /* checkpoint budget in us + 1, 0 for the default */
@@ -1056,6 +1056,9 @@ void rr_server_clients_close(struct rr_server *srv);
 void rr_server_clients_destroy(struct rr_server *srv);
 
 #ifdef RR_TEST_HOOKS
+/* Any thread: true when rr_server_test_cut_group cut the consensus frames of the group. */
+bool rr_srvtest_cut(struct rr_server *srv, uint32_t group_id);
+
 /* Raft thread, at each tick: answer a waiting rr_server_test_probe. */
 void rr_server_test_probe_answer(struct rr_server *srv);
 #endif

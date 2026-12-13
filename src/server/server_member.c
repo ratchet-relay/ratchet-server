@@ -53,7 +53,17 @@ int rr_server_member_caught_up(const rr_server_t *srv, int32_t id)
 #ifdef RR_TEST_HOOKS
 void rr_server_test_cut_group(rr_server_t *srv, uint32_t group_id, bool cut)
 {
-	atomic_store(&srv->test_cut, cut ? group_id + 1u : 0u);
+	/* RR_SERVER_TEST_CUT_ALL + 1 would wrap to 0, which means none. */
+	uint32_t value = group_id == RR_SERVER_TEST_CUT_ALL ? UINT32_MAX : group_id + 1u;
+
+	atomic_store(&srv->test_cut, cut ? value : 0u);
+}
+
+bool rr_srvtest_cut(struct rr_server *srv, uint32_t group_id)
+{
+	uint32_t cut = atomic_load(&srv->test_cut);
+
+	return cut == UINT32_MAX || cut == group_id + 1u;
 }
 
 void rr_server_test_close_group(rr_server_t *srv, uint32_t group_id)

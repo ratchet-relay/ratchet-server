@@ -299,6 +299,8 @@ rr_status_t rr_server_tick(rr_server_t *srv)
 		rr_srvsub_acl_check(srv);
 		rr_server_clients_pump(srv);
 		rr_srvfound_tick(srv);
+		rr_srvread_tick(&srv->cluster, srv->cluster.sub_wait_head != NULL);
+		rr_srvsub_wait_tick(&srv->cluster);
 
 		for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
 			rr_srvlease_fence_check(g);

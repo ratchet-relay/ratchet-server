@@ -95,7 +95,7 @@ static rr_status_t net_recv(void *ctx, uint32_t group_id, int32_t from,
 	}
 
 #ifdef RR_TEST_HOOKS
-	if (atomic_load(&srv->test_cut) == group_id + 1u) {
+	if (rr_srvtest_cut(srv, group_id)) {
 		return RR_OK;
 	}
 #endif
@@ -177,6 +177,11 @@ static rr_status_t aux_frame(void *ctx, uint32_t group_id, int32_t from, uint8_t
 		return RR_OK;
 	}
 
+	if (type == RR_NET_FRAME_READ_INDEX || type == RR_NET_FRAME_READ_INDEX_OK) {
+		rr_srvread_on_frame(g, from, type, body, len);
+		return RR_OK;
+	}
+
 	if (g == &srv->cluster && type == RR_NET_FRAME_EXT_LOADED) {
 		return rr_srvextl_on_frame(ctx, from, type, body, len);
 	}
@@ -191,11 +196,6 @@ static rr_status_t aux_frame(void *ctx, uint32_t group_id, int32_t from, uint8_t
 
 	if (type == RR_NET_FRAME_CURSOR_UPDATE) {
 		return rr_srvcur_on_frame(g, from, type, body, len);
-	}
-
-	if (type == RR_NET_FRAME_READ_INDEX || type == RR_NET_FRAME_READ_INDEX_OK) {
-		rr_srvread_on_frame(g, from, type, body, len);
-		return RR_OK;
 	}
 
 	return rr_srvlease_on_frame(g, from, type, body, len);

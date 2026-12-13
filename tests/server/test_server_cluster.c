@@ -8055,6 +8055,95 @@ static int test_revoke_on_follower(void)
 	return 0;
 }
 
+/* A follower that is neither the default group leader nor the cluster leader. */
+static int quiet_follower(void)
+{
+	int leader = -1;
+	int cl = cluster_leader();
+	int f = 0;
+
+	CHECK(wait_leader(&leader) == 0 && cl >= 0);
+
+	while (f == leader || f == cl) {
+		f++;
+	}
+
+	return f;
+}
+
+/* Create the topic through the cluster leader and tick until that leader has applied it. */
+static int create_on_leader(const char *name)
+{
+	rr_server_topic_spec_t spec = {.name = name, .partition_count = 1};
+	uint32_t id = 0;
+	uint64_t index = 0;
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0);
+
+	for (uint64_t end = now_ms() + rrt_ms(10000);
+	     rr_server_topic_create(srv[cl], &spec, &id, &index) != RR_OK; tick_for(20)) {
+		CHECK(now_ms() < end);
+	}
+
+	for (uint64_t end = now_ms() + rrt_ms(10000); rr_server_topic_find(srv[cl], name, &id) != RR_OK;
+	     tick_for(20)) {
+		CHECK(now_ms() < end);
+	}
+
+	return 0;
+}
+
+/*
+ * A SUBSCRIBE on a node that has not applied the create of its topic waits for current cluster
+ * state, and then subscribes. A node that stays behind answers with a code to retry. A topic that
+ * does not exist is still UNKNOWN_TOPIC.
+ */
+static int test_subscribe_new_topic(void)
+{
+	static ask_t a;
+	rr_thread_t t;
+	int leader = -1;
+
+	CHECK(behind_setup(&leader) == 0);
+
+	int f = quiet_follower();
+
+	CHECK(allow_admin("fresh") == 0 && wait_allowed("fresh") == 0);
+	rr_server_test_cut_group(srv[f], RR_SERVER_TEST_CUT_ALL, true);
+	CHECK(create_on_leader("fresh") == 0);
+	CHECK(ask_subscribe(&a, 7, "fresh") == 0 && ask_start(f, "admin", &a, &t) == 0);
+
+	for (uint64_t end = now_ms() + 100u; now_ms() < end; sleep_ms(1)) {
+		CHECK(tick_all() == 0);
+	}
+
+	CHECK(atomic_load(&a.done) == 0);
+	rr_server_test_cut_group(srv[f], RR_SERVER_TEST_CUT_ALL, false);
+	CHECK(ask_end(&a, &t) == 0);
+
+	/* The data group of f can still lag the cluster group: a code that a client tries again. */
+	for (uint32_t rid = 10; a.reply_type != RR_NET_FRAME_SUBSCRIBE_OK; rid++) {
+		int code = error_of(&a, rid == 10 ? 7 : rid - 1u);
+
+		CHECK(rid < 100 && (code == RR_NET_ERR_BUSY || code == RR_NET_ERR_NO_LEADER));
+		tick_for(20);
+		CHECK(ask_subscribe(&a, rid, "fresh") == 0 && ask(f, "admin", &a) == 0);
+	}
+
+	CHECK(allow_admin("later") == 0 && wait_allowed("later") == 0);
+	rr_server_test_cut_group(srv[f], RR_SERVER_TEST_CUT_ALL, true);
+	CHECK(create_on_leader("later") == 0);
+	CHECK(ask_subscribe(&a, 200, "later") == 0 && ask(f, "admin", &a) == 0);
+	CHECK(error_of(&a, 200) == RR_NET_ERR_BUSY || error_of(&a, 200) == RR_NET_ERR_NO_LEADER);
+	rr_server_test_cut_group(srv[f], RR_SERVER_TEST_CUT_ALL, false);
+
+	CHECK(allow_admin("never") == 0 && wait_allowed("never") == 0);
+	CHECK(ask_subscribe(&a, 8, "never") == 0 && ask(f, "admin", &a) == 0);
+	CHECK(error_of(&a, 8) == RR_NET_ERR_UNKNOWN_TOPIC);
+	return 0;
+}
+
 /* A node whose peers are gone refuses SUBSCRIBE: no leader confirms a read index. */
 static int test_subscribe_alone(void)
 {
@@ -9713,6 +9802,7 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(subscribe_behind),
     RRT_HOOK_CASE(subscribe_cut),
     RRT_HOOK_CASE(subscribe_alone),
+    RRT_HOOK_CASE(subscribe_new_topic),
     RRT_HOOK_CASE(revoke_on_follower),
     RRT_HOOK_CASE(subscribe_after_seek),
     RRT_HOOK_CASE(group_elsewhere_admin),

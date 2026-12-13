@@ -36,6 +36,22 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-13 · (this commit) · Server behavior: SUBSCRIBE to a new topic on a node that lags
+
+- A SUBSCRIBE that names a topic this node does not know yet now waits for current cluster state
+  (a read index of the cluster group) before it answers. Before, a node that had not applied the
+  topic create answered `UNKNOWN_TOPIC` at once, which ends a consumer for good.
+- After the wait, a topic that exists is subscribed as usual. A node whose data group still lags
+  answers `BUSY`, and one that cannot reach current state in time answers `NO_LEADER` or `BUSY`.
+  Both mean "try again". `UNKNOWN_TOPIC` now means that the topic did not exist when the request
+  arrived.
+- A SUBSCRIBE to a topic that does not exist is answered later than before: after one read index
+  round trip to the cluster leader.
+- Not changed: other requests that name a topic (PUBLISH, BEGIN, SAMPLE and the others) still
+  answer `UNKNOWN_TOPIC` on such a node (issue 160). A rule added a moment ago can still give
+  `DENIED` on a node that has not applied it: see the README, "Add an application identity".
+- Impact: none required. An SDK that retries `BUSY` and `NO_LEADER` on SUBSCRIBE gets the topic.
+
 ### 2026-12-13 · (this commit) · Server behavior: a revoke of consume ends open subscriptions
 
 - An open subscription now ends with one `ERROR` frame `DENIED` when an ACL change takes consume

@@ -139,6 +139,8 @@ size_t rr_server_group_members(const rr_server_t *srv, uint32_t group_id,
                                rr_consensus_member_t *out, size_t max);
 
 #ifdef RR_TEST_HOOKS
+/* Tests only: the group id that makes rr_server_test_cut_group cut every group of the node. */
+#define RR_SERVER_TEST_CUT_ALL UINT32_MAX
 /* Tests only: drop the consensus frames of one group, sent and received, on this node. */
 void rr_server_test_cut_group(rr_server_t *srv, uint32_t group_id, bool cut);
 /* Tests only: the next tick closes a data group of this node, then opens it again from its files.

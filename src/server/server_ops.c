@@ -377,7 +377,7 @@ static rr_status_t ops_send(void *ctx, int32_t to, const rr_consensus_msg_t *msg
 	}
 
 #ifdef RR_TEST_HOOKS
-	if (atomic_load(&srv->test_cut) == g->id + 1u) {
+	if (rr_srvtest_cut(srv, g->id)) {
 		return RR_OK;
 	}
 #endif
