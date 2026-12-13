@@ -5538,6 +5538,87 @@ static int test_second_group(void)
 
 static int copy_file(const char *from, const char *to);
 
+/*
+ * Node 4 joins after group 2 was made and gets a copy of it, then crashes before a cluster
+ * checkpoint passes its join floor. Its cluster apply stops below the floor: the copy opens anyway.
+ */
+static int copy_behind_floor(void)
+{
+	static rr_server_test_group_t t;
+	rr_server_topic_spec_t spec = {
+	    .name = "bills", .partition_count = 1, .group = "billing", .create_group = true};
+	rr_server_topic_spec_t more = {.name = "refunds", .partition_count = 1, .group = "billing"};
+	uint64_t index = 0;
+	uint64_t made = 0;
+	uint32_t bills = 0;
+	uint32_t id = 0;
+	int leader = -1;
+	int g2 = -1;
+	rr_meta_t m;
+	rr_path_kind_t kind = RR_PATH_OTHER;
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+	CHECK(new_topic(&spec, &bills, &index) == 0);
+	CHECK(wait_group(1, NODES, &g2) == 0);
+	CHECK(rr_server_test_group(srv[g2], 2, &t) == RR_OK && t.row_changed != 0);
+	made = t.row_changed;
+	CHECK(new_topic(&more, &id, &index) == 0);
+	CHECK(make_joiner() == 0 && join_and_promote(leader) == 0);
+	CHECK(wait_group(2, NODES + 1, &g2) == 0);
+	CHECK(commit_group(g2, bills, 1) == 0);
+
+	/* A crash: the saved states stay as they were, with no final checkpoint. */
+	CHECK(rr_path_kind(ROOT "/n4/txlog/2.held", &kind) == RR_ERR_NOT_FOUND);
+	CHECK(copy_file(ROOT "/n4/txlog/0/meta.mta", ROOT "/n4/cluster.mta") == 0);
+	CHECK(copy_file(ROOT "/n4/txlog/2/meta.mta", ROOT "/n4/g2.mta") == 0);
+	rr_server_destroy(srv[3]);
+	srv[3] = NULL;
+	CHECK(copy_file(ROOT "/n4/cluster.mta", ROOT "/n4/txlog/0/meta.mta") == 0);
+	CHECK(copy_file(ROOT "/n4/g2.mta", ROOT "/n4/txlog/2/meta.mta") == 0);
+	CHECK(rr_file_unlink(ROOT "/n4/txlog/2.held") == RR_OK);
+	CHECK(rr_meta_load(ROOT "/n4/txlog/0", RR_GROUP_CLUSTER_ID, &m) == RR_OK);
+
+	uint64_t floor = m.join_floor;
+	uint64_t saved = m.applied_index;
+
+	rr_meta_free(&m);
+	CHECK(floor > made && floor != UINT64_MAX && saved <= made);
+	CHECK(rr_path_kind(ROOT "/n4/txlog/2", &kind) == RR_OK);
+	CHECK(rr_path_kind(ROOT "/n4/txlog/2.deleting", &kind) == RR_ERR_NOT_FOUND);
+	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
+	rr_server_test_cluster_apply_stop(srv[3], made);
+
+	uint64_t end = now_ms() + rrt_ms(30000);
+
+	while (rr_server_test_group(srv[3], RR_GROUP_CLUSTER_ID, &t) != RR_OK || t.applied < made) {
+		CHECK(now_ms() < end);
+		CHECK(tick_all() == 0);
+	}
+
+	CHECK(t.applied == made);
+
+	/* Below its join floor a node still opens a group it holds a copy of. */
+	while (rr_server_test_group(srv[3], 2, &t) != RR_OK) {
+		CHECK(now_ms() < end);
+		CHECK(tick_all() == 0);
+	}
+
+	CHECK(rr_server_test_group(srv[3], RR_GROUP_CLUSTER_ID, &t) == RR_OK && t.applied == made);
+	rr_server_test_cluster_apply_stop(srv[3], 0);
+	CHECK(wait_group(2, NODES + 1, &g2) == 0);
+	return commit_group(g2, bills, 2);
+}
+
+static int test_group_copy_behind_floor(void)
+{
+	checkpoint_ms = 3600000;
+
+	int rc = copy_behind_floor();
+
+	checkpoint_ms = 0;
+	return rc;
+}
+
 /* How node i lists itself in group 2: 1 voting, 0 not, -1 no row. */
 static int own_vote(int i)
 {
@@ -9384,6 +9465,7 @@ static int test_group_held_mark(void)
 static const rrt_case_t cases[] = {
     RRT_CASE(cluster),
     RRT_HOOK_CASE(second_group),
+    RRT_HOOK_CASE(group_copy_behind_floor),
     RRT_HOOK_CASE(kept_group_vote),
     RRT_HOOK_CASE(lost_group_vote),
     RRT_HOOK_CASE(lost_default_group),
