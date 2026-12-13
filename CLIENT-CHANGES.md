@@ -36,7 +36,7 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
-### 2026-12-13 · (this commit) · Server behavior: a forming node that restarts is still forming
+### 2026-12-13 · 203f805 · Server behavior: a forming node that restarts is still forming
 
 - Before: a node that was never founded or added saved a member list of itself when it stopped.
   After a restart on the same address it answered `FOUND_PREPARE` and `FOUND_COMMIT` (sent by
@@ -47,7 +47,7 @@ Newest first.
 - Impact: none for an SDK. A tool or script that treated `NOT_FORMING` from a restarted, never
   founded node as "already a member" now gets the founding answers instead.
 
-### 2026-12-12 · (this commit) · Server behavior: one limit for the handshake and the hello
+### 2026-12-12 · 96cf3e6 · Server behavior: one limit for the handshake and the hello
 
 - Before: the server gave each read of the TLS handshake and of the first frame 1 s. A client
   that sent a byte at least once a second was never cut off, however long it took in all.
@@ -66,7 +66,7 @@ Newest first.
 - Impact: required for an SDK that waits between the TLS handshake and `CLIENT_HELLO`: send the
   hello at once. None for an SDK that sends it right after the handshake.
 
-### 2026-12-12 · (this commit) · C API: `rrc_consumer_seek`
+### 2026-12-12 · 4e40585 · C API: `rrc_consumer_seek`
 
 - New function: `rrc_consumer_seek` moves a consumer to another place in its topic with one `SEEK`
   frame. New constants for the kind: `RRC_SEEK_SEQUENCE`, `RRC_SEEK_EARLIEST`, `RRC_SEEK_LATEST`,
@@ -90,7 +90,7 @@ Newest first.
 - With this a consumer can start somewhere else than its stored place: open, then seek.
 - Impact: optional.
 
-### 2026-12-11 · (this commit) · Server behavior: PUBLISH refuses headers above the client limits
+### 2026-12-11 · 61ccad9 · Server behavior: PUBLISH refuses headers above the client limits
 
 - The record of a `PUBLISH` message may carry a header block (`include/ratchet/format/hdrblock.h`).
   The server stores it and sends it back in `BATCH`, `MESSAGE` and `SAMPLE_OK`, as before.
@@ -105,7 +105,7 @@ Newest first.
 - Impact: required for an SDK that sends headers: stay within the two rules. None for an SDK that
   sends an empty block, as the Java SDK and `librr_client` do today.
 
-### 2026-12-11 · (this commit) · C API behavior: a close no longer loses the last frame
+### 2026-12-11 · f6c72b1 · C API behavior: a close no longer loses the last frame
 
 - `rrc_close` and `rrc_consumer_close` used to close the socket at once. With data from the server
   still unread, the connection was reset, and the server could end it before it read the last
@@ -115,7 +115,7 @@ Newest first.
 - A close after a failure is immediate, as before.
 - Impact: none for callers. A close can take up to one second when the server does not answer.
 
-### 2026-12-11 · (this commit) · Server behavior: a lost default group is a group not open
+### 2026-12-11 · d8c0d0d · Server behavior: a lost default group is a group not open
 
 - The case: a node lost its copy of the default group: it starts without the group's saved state
   and keeps the held mark. The other data groups already behaved this way.
@@ -136,7 +136,7 @@ Newest first.
 - Impact: none. A client that follows `REDIRECT` and retries on `BUSY` and `NO_LEADER` needs no
   change.
 
-### 2026-12-11 · (this commit) · C API: `rrc_consumer_ack`, `rrc_consumer_ack_to`
+### 2026-12-11 · e1babc8 · C API: `rrc_consumer_ack`, `rrc_consumer_ack_to`
 
 - New functions: `rrc_consumer_ack` acknowledges every message up to the last one of a batch,
   `rrc_consumer_ack_to` up to a sequence inside the batch. Both send one `ACK` frame.
@@ -150,7 +150,7 @@ Newest first.
   starts after the last acknowledged message.
 - Impact: optional.
 
-### 2026-12-11 · (this commit) · C API: a consumer (`rrc_consumer_open`, `rrc_consumer_next`)
+### 2026-12-11 · 7da804b · C API: a consumer (`rrc_consumer_open`, `rrc_consumer_next`)
 
 - New: a consumer, one named subscription to a topic on a connection of its own. The library
   could not consume before.
@@ -175,7 +175,7 @@ Newest first.
   with one call at a time.
 - Impact: optional.
 
-### 2026-12-11 · (this commit) · C API behavior: a signal no longer fails a call
+### 2026-12-11 · 7da804b · C API behavior: a signal no longer fails a call
 
 - Before: a signal that interrupted a read or a write of a connection (with a handler that does
   not restart system calls) failed the call with `RRC_ERR_IO`.
@@ -183,7 +183,7 @@ Newest first.
   connection starts again with it.
 - Impact: none.
 
-### 2026-12-10 · (this commit) · Server behavior: a redirect skips a node with the group not open
+### 2026-12-10 · d06a55c · Server behavior: a redirect skips a node with the group not open
 
 - The case: a node reported a data group as not open on it (reason `GROUP_NOT_OPEN`), and another
   node answers a request for that group with a `REDIRECT` to a member.
@@ -196,7 +196,7 @@ Newest first.
   serves the request itself.
 - Impact: none. A client sees one hop fewer.
 
-### 2026-12-10 · (this commit) · C API and tools: `RRC_HEALTH_GROUP_NOT_OPEN`, `group_not_open`
+### 2026-12-10 · 5c97dfe · C API and tools: `RRC_HEALTH_GROUP_NOT_OPEN`, `group_not_open`
 
 - New constant `RRC_HEALTH_GROUP_NOT_OPEN` (4): a reason bit of `rrc_health` and of the `reasons`
   of an `rrc_node_t`. A data group that lists the node is not open on it.
@@ -215,7 +215,7 @@ Newest first.
 - Impact: optional for code that uses the C API. Required for a script that reads the text of
   `rr_health` or `rr_cluster`, or that treats exit code 1 of `rr_health` as a failure.
 
-### 2026-12-10 · (this commit) · Protocol: reason bit and row flag `GROUP_NOT_OPEN`
+### 2026-12-10 · 5c97dfe · Protocol: reason bit and row flag `GROUP_NOT_OPEN`
 
 - New reason bit `GROUP_NOT_OPEN` (4) in the reasons of `HEALTH_OK` and of a member row: a data
   group that lists the node as a member is not open on it. The state with it is degraded or
@@ -227,7 +227,7 @@ Newest first.
   `GROUP_INFO`, or it refuses that answer from a node that sets the bit. Optional for the reason
   bit: an SDK that keeps unknown reason bits needs no change.
 
-### 2026-12-10 · (this commit) · Server behavior: a node reports the data groups it does not serve
+### 2026-12-10 · 5c97dfe · Server behavior: a node reports the data groups it does not serve
 
 - A node whose copy of a data group is closed, lost or held out, while the group lists the node
   as a member, reported its health as ok. It now reports degraded with the reason
@@ -250,7 +250,7 @@ Newest first.
 - Impact: required for a script or SDK that reads any state other than ok as down: `rr_health`
   and `rrc_health` now can answer degraded for a node that serves its other groups.
 
-### 2026-12-10 · (this commit) · Server behavior: a group that is not open on the node asked
+### 2026-12-10 · 782ca6a · Server behavior: a group that is not open on the node asked
 
 - The case: the group of the topic lists the node that the client asked, and the node does not
   have the group open. It has not opened it yet, the open failed, or its copy is lost.
