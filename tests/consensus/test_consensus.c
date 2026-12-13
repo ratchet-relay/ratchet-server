@@ -460,10 +460,38 @@ static int test_memory_per_peer(void)
 	return 0;
 }
 
+/* Admitted nodes fill the node table; one more is refused. */
+static int test_admit_full_table(void)
+{
+	fake_t f;
+	rr_consensus_config_t cfg;
+	rr_consensus_t *c = NULL;
+
+	fake_config(&f, &cfg);
+	CHECK(rr_consensus_create(&cfg, &c) == RR_OK);
+	CHECK(rr_consensus_member_known(c, 1) && !rr_consensus_member_known(c, 2));
+
+	for (int32_t id = 2; id <= (int32_t) RR_CONSENSUS_MEMBERS_MAX; id++) {
+		CHECK(rr_consensus_member_admit(c, id) == RR_OK);
+	}
+
+	CHECK(rr_consensus_member_admit(c, 1000) == RR_ERR_INVALID);
+	CHECK(!rr_consensus_member_known(c, 1000) && rr_consensus_member_known(c, 2));
+	rr_consensus_destroy(c);
+
+	/* The node table grows by realloc, which counts as an allocation: only the bytes balance. */
+	rr_mem_stats_t s;
+
+	rr_mem_get_stats(RR_MEM_CONSENSUS, &s);
+	CHECK(s.used_bytes == 0);
+	return 0;
+}
+
 int main(void)
 {
 	int rc = test_create_rules() | test_single_voter() | test_group_commit() | test_restart() |
-	         test_write_failure() | test_election_timer() | test_memory_per_peer();
+	         test_write_failure() | test_election_timer() | test_memory_per_peer() |
+	         test_admit_full_table();
 
 	if (rc == 0) {
 		puts("consensus ok");

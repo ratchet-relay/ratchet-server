@@ -2,6 +2,7 @@
 
 #include "ratchet/core/log.h"
 #include "ratchet/server/server.h"
+#include "server_admit_internal.h"
 #include "server_state_internal.h"
 
 /* Messages the Raft thread takes from the network per tick, so timers and commits still run. */
@@ -107,7 +108,8 @@ static rr_status_t net_recv(void *ctx, uint32_t group_id, int32_t from,
 		return st;
 	}
 
-	return rr_consensus_recv(g->consensus, from, msg);
+	st = rr_srvadmit_sender(g, from, msg);
+	return st != RR_OK ? st : rr_consensus_recv(g->consensus, from, msg);
 }
 
 rr_status_t rr_server_net_pump(struct rr_server *srv)
