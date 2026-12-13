@@ -6240,7 +6240,12 @@ static int test_lost_group_vote(void)
 		CHECK(now_ms() < end && tick_all() == 0);
 	}
 
-	CHECK(held(l, 2) && wait_not_open(l, lost, 0) == 0);
+	/* The mark comes with the copy's first checkpoint after it has members, not with the vote. */
+	for (uint64_t end = now_ms() + rrt_ms(20000); !held(l, 2); sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	CHECK(wait_not_open(l, lost, 0) == 0);
 	CHECK(transfer_group(2, "billing", l) == 0);
 	return commit_group(l, bills, 6);
 }
