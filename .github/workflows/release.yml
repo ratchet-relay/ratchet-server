@@ -87,6 +87,10 @@ jobs:
 
   suite:
     needs: check
+    # The summary job of suite.yml reads the jobs of the run.
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/suite.yml
     with:
       mode: release
