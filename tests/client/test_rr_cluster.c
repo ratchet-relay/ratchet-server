@@ -806,6 +806,37 @@ static int transfer_phase(void)
 }
 
 #ifdef RR_TEST_HOOKS
+/* Well under the Raft heartbeat interval, so a leader can reach every follower within each step. */
+#define CATCH_UP_STEP_US 50000u
+
+/* A release in one jump would fire every follower's election timer before a heartbeat arrives. */
+static void release_clock(uint64_t held_at)
+{
+	uint64_t moved = 0;
+	uint64_t last = held_at;
+	uint64_t now = 0;
+
+	/* Each sleep opens a new gap, so stop once one step closes it rather than at zero. */
+	while (rr_clock_monotonic_us(&now) == RR_OK) {
+		uint64_t step = 2 * (now - last);
+		uint64_t gap = now - held_at - moved;
+
+		step = step > CATCH_UP_STEP_US ? CATCH_UP_STEP_US : step;
+
+		if (step >= gap) {
+			rr_server_test_clock_advance(gap);
+			break;
+		}
+
+		rr_server_test_clock_advance(step);
+		moved += step;
+		last = now;
+		rr_clock_sleep_ms(1);
+	}
+
+	rr_server_test_clock_hold(false);
+}
+
 /* The leader accepts, but the target never hears it and the held clock keeps the transfer open. */
 static int transfer_not_finished(void)
 {
@@ -826,11 +857,14 @@ static int transfer_not_finished(void)
 			rr_clock_sleep_ms(200);
 		}
 
+		uint64_t held_at = 0;
+
+		CHECK(rr_clock_monotonic_us(&held_at) == RR_OK);
 		rr_server_test_clock_hold(true);
 		rr_server_test_cut_group(tc_srv[target], 2, true);
 		code = run_timeout("admin", tc_ports[leader], args, "--timeout=1");
 		rr_server_test_cut_group(tc_srv[target], 2, false);
-		rr_server_test_clock_hold(false);
+		release_clock(held_at);
 	}
 
 	if (code != 4) {
