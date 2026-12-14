@@ -258,8 +258,10 @@ rr_status_t rr_consensus_propose(rr_consensus_t *c, uint8_t kind, size_t len,
 
 /*
  * Handle a message from a peer. Call tick afterwards. RR_ERR_INVALID for a message from a node
- * that is not in the group, or for an entry kind that cannot be replicated. A follower waits for
- * the log writer inside this call, because it must not answer before its entries are durable.
+ * that is not in the group, or for an entry kind that cannot be replicated. RR_ERR_CORRUPT when the
+ * sender's log disagrees with an entry this copy holds as committed; the group then stays failed. A
+ * follower waits for the log writer inside this call, because it must not answer before its
+ * entries are durable.
  */
 rr_status_t rr_consensus_recv(rr_consensus_t *c, int32_t from, const rr_consensus_msg_t *msg);
 

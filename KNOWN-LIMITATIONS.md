@@ -150,6 +150,25 @@ What to do: repair the node as in the entry above.
 Fix planned: yes. A copy id in the group's member rows, planned with V5-5.
 
 
+## A cluster node cannot be restored from a copy of its folders
+
+What happens: a cluster node started from an older copy of its folders (a disk or volume
+snapshot, a file copy) votes and acknowledges as if nothing had happened. Entries it had
+acknowledged before the restore may have been committed with its vote, so a leader elected
+without them loses committed data. A node that holds an entry as committed while the cluster
+has another one in its place stops with an ERROR that names the group.
+
+Who is affected: an operator who restores a cluster node from a disk snapshot or backup. A
+standalone node may be restored: it has no other copy to disagree with. Its clients then see the
+offsets and sequences handed out after the copy given out again.
+
+What to do: bring a cluster node back by dropping it, emptying its folders and adding it again
+(`rr_cluster drop-node`, then `rr_cluster add-node`).
+
+Fix planned: yes. A backup and restore tool that takes a consistent copy from a running node and
+founds a new cluster from it.
+
+
 ## Each client connection has its own thread
 
 What happens: the server starts a thread for each client connection, up to `max_connections` plus

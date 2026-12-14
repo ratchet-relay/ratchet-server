@@ -841,7 +841,8 @@ static const char *const watch_needles[] = {"group cluster is led by node",
                                             "lists node 93 (",
                                             "lists node 94 (",
                                             "the cluster has 0 voters",
-                                            "at or below min_voters = 3: it tolerates 1 node"};
+                                            "at or below min_voters = 3: it tolerates 1 node",
+                                            "on a committed log entry"};
 #define WATCH_NEEDLES (sizeof(watch_needles) / sizeof(watch_needles[0]))
 static _Atomic int watch_seen[WATCH_NEEDLES];
 static atomic_bool watching;
@@ -6397,6 +6398,140 @@ static int lost_cluster(bool mark)
 	return 0;
 }
 
+typedef struct {
+	const char *from;
+	const char *to;
+} copy_dir_t;
+
+static rr_status_t copy_visit(const char *name, void *ctx)
+{
+	const copy_dir_t *d = ctx;
+	char from[256];
+	char to[256];
+
+	snprintf(from, sizeof(from), "%s/%s", d->from, name);
+	snprintf(to, sizeof(to), "%s/%s", d->to, name);
+	return copy_file(from, to) == 0 ? RR_OK : RR_ERR_IO;
+}
+
+/* Copy the files of a folder that holds no folder; to is made empty first. */
+static int copy_flat_dir(const char *from, const char *to)
+{
+	copy_dir_t d = {.from = from, .to = to};
+
+	rm_tree(to);
+	CHECK(rr_dir_create_all(to) == RR_OK);
+	CHECK(rr_dir_list(from, copy_visit, &d) == RR_OK);
+	return 0;
+}
+
+/*
+ * A copy that disagrees with the cluster on a committed entry stops with an ERROR that says why.
+ * The unsupported restore makes one: voter x gets an old copy of its cluster group back after it
+ * acked "audit" with the leader y alone. x and l then commit another entry in its place, and y
+ * holds "audit" as committed: restarted from its checkpoint, or live behind a cut.
+ */
+static int committed_conflict(bool live)
+{
+	rr_server_topic_spec_t audit = {.name = "audit", .partition_count = 2};
+	rr_server_topic_spec_t third = {.name = "third", .partition_count = 1};
+	uint64_t last = 0;
+	uint64_t index = 0;
+	uint32_t id = 0;
+	uint32_t third_id = 0;
+	int leader = -1;
+	char dir[96];
+
+	/* Live, y keeps "audit" in its log: no checkpoint moves the log floor past it. */
+	checkpoint_ms = live ? 3600000 : 0;
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+	checkpoint_ms = 0;
+	CHECK(create_topic("orders", &last) == 0);
+
+	int y = cluster_leader();
+
+	CHECK(y >= 0);
+
+	int x = bystander(y, y);
+	int l = bystander(y, x);
+
+	snprintf(dir, sizeof(dir), ROOT "/n%d/txlog/0", x + 1);
+	rr_server_destroy(srv[x]);
+	srv[x] = NULL;
+	CHECK(copy_flat_dir(dir, ROOT "/copy0") == 0);
+	CHECK(rr_server_create(&cfgs[x], &srv[x]) == RR_OK);
+
+	rr_server_destroy(srv[l]);
+	srv[l] = NULL;
+	CHECK(new_topic(&audit, &id, &index) == 0 && id == 2 && cluster_topics(x) == 2);
+
+	rr_server_destroy(srv[x]);
+	srv[x] = NULL;
+	CHECK(copy_flat_dir(ROOT "/copy0", dir) == 0);
+	rm_tree(ROOT "/copy0");
+
+	if (live) {
+		rr_server_test_cut_group(srv[y], RR_GROUP_CLUSTER_ID, true);
+	} else {
+		rr_server_destroy(srv[y]);
+		srv[y] = NULL;
+	}
+
+	CHECK(rr_server_create(&cfgs[x], &srv[x]) == RR_OK && cluster_topics(x) == 1);
+	CHECK(rr_server_create(&cfgs[l], &srv[l]) == RR_OK);
+
+	rr_status_t st = RR_ERR_TIMEOUT;
+
+	for (uint64_t end = now_ms() + rrt_ms(20000);
+	     st == RR_ERR_TIMEOUT || st == RR_ERR_EXT_MISSING || st == RR_ERR_DENIED; sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+
+		int cl = rr_server_is_leader(srv[x], RR_GROUP_CLUSTER_ID)   ? x
+		         : rr_server_is_leader(srv[l], RR_GROUP_CLUSTER_ID) ? l
+		                                                            : -1;
+
+		if (cl >= 0) {
+			st = rr_server_topic_create(srv[cl], &third, &third_id, &index);
+		}
+	}
+
+	CHECK(st == RR_OK && third_id == 2);
+
+	watch_start();
+
+	if (live) {
+		rr_server_test_cut_group(srv[y], RR_GROUP_CLUSTER_ID, false);
+	} else {
+		CHECK(rr_server_create(&cfgs[y], &srv[y]) == RR_OK);
+	}
+
+	CHECK(cluster_topics(y) == 2);
+	st = RR_OK;
+
+	for (uint64_t end = now_ms() + rrt_ms(20000); st == RR_OK; sleep_ms(1)) {
+		CHECK(now_ms() < end);
+		CHECK(rr_server_tick(srv[x]) == RR_OK && rr_server_tick(srv[l]) == RR_OK);
+		st = rr_server_tick(srv[y]);
+	}
+
+	watch_stop();
+	CHECK(st == RR_ERR_CORRUPT && atomic_load(&watch_seen[24]) == 1);
+	CHECK(rr_server_tick(srv[y]) == RR_ERR_IO);
+	rr_server_destroy(srv[y]);
+	srv[y] = NULL;
+	return 0;
+}
+
+static int test_committed_conflict(void)
+{
+	return committed_conflict(false);
+}
+
+static int test_committed_conflict_live(void)
+{
+	return committed_conflict(true);
+}
+
 static int test_lost_cluster_group(void)
 {
 	return lost_cluster(true);
@@ -10260,6 +10395,8 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(lost_default_group),
     RRT_HOOK_CASE(lost_default_no_mark),
     RRT_HOOK_CASE(found_commit_cut),
+    RRT_HOOK_CASE(committed_conflict),
+    RRT_HOOK_CASE(committed_conflict_live),
     RRT_HOOK_CASE(lost_cluster_group),
     RRT_HOOK_CASE(lost_cluster_no_mark),
     RRT_HOOK_CASE(group_delete),

@@ -122,8 +122,12 @@ static rr_status_t recv_append_req(rr_consensus_t *c, raft_node_t *node, int32_t
 		raft_appendentries_resp_t resp = {0};
 
 		c->in_append = true;
-		st = raft_recv_appendentries(c->raft, node, &req, &resp) == 0 ? RR_OK : RR_ERR_IO;
+
+		int e = raft_recv_appendentries(c->raft, node, &req, &resp);
+
 		c->in_append = false;
+		st = e == 0 ? RR_OK : e == RAFT_ERR_COMMIT_CONFLICT ? RR_ERR_CORRUPT : RR_ERR_IO;
+		c->failed = c->failed || st == RR_ERR_CORRUPT;
 
 		if (st == RR_OK) {
 			rr_consensus_msg_t out;

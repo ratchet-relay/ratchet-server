@@ -2246,6 +2246,68 @@ static int start_three(sim_t *s, node_t **leader)
 	return 0;
 }
 
+/*
+ * A message from a leader of a later term that disagrees with follower f on its last entry, which
+ * f holds as committed: at the previous entry (at_prev) or in the entries sent.
+ */
+static int send_conflict(const node_t *l, node_t *f, bool at_prev)
+{
+	rr_consensus_entry_t e;
+	rr_consensus_msg_t m;
+	size_t k = f->log_n;
+
+	CHECK(k >= 2 && rr_consensus_commit_index(f->c) >= k);
+	memset(&e, 0, sizeof(e));
+	memset(&m, 0, sizeof(m));
+	m.type = RR_CONSENSUS_APPEND_REQ;
+	m.term = rr_consensus_term(l->c) + 1;
+	m.leader_id = l->id;
+	m.leader_commit = k;
+
+	if (at_prev) {
+		m.prev_log_idx = k;
+		m.prev_log_term = f->log[k - 1].term + 1;
+	} else {
+		e.term = m.term;
+		e.kind = f->log[k - 1].kind;
+		e.payload = f->log[k - 1].data;
+		e.payload_len = f->log[k - 1].len;
+		m.prev_log_idx = k - 1;
+		m.prev_log_term = f->log[k - 2].term;
+		m.entries = &e;
+		m.entry_count = 1;
+	}
+
+	CHECK(rr_consensus_recv(f->c, l->id, &m) == RR_ERR_CORRUPT);
+	CHECK(rr_consensus_tick(f->c) == RR_ERR_IO);
+	CHECK(rr_consensus_recv(f->c, l->id, &m) == RR_ERR_IO);
+	return 0;
+}
+
+static int test_committed_conflict(void)
+{
+	sim_t *s = &g_sim;
+	node_t *l = NULL;
+
+	CHECK(start_three(s, &l) == 0);
+
+	for (uint8_t t = 1; t <= 3; t++) {
+		CHECK(propose_tag(l, t) == 0);
+	}
+
+	CHECK(sim_run(s, 2000) == 0);
+
+	node_t *a = node_by_id(s, l->id == 1 ? 2 : 1);
+	node_t *b = node_by_id(s, l->id == 3 ? 2 : 3);
+
+	CHECK(send_conflict(l, a, true) == 0);
+	CHECK(send_conflict(l, b, false) == 0);
+
+	sim_free(s);
+
+	return mem_clean();
+}
+
 static int test_transfer_to_voter(void)
 {
 	sim_t *s = &g_sim;
@@ -2420,14 +2482,14 @@ int main(void)
 	         test_snapshot_transfer() | test_snapshot_install() | test_snapshot_load_stops() |
 	         test_readd_replays_removal() | test_readd_reaches_lagging_follower() |
 	         test_seeded_voter_replays_its_add() | test_seed_floor_ends() |
-	         test_genuine_removal_stops() | test_inflight_limit() | test_inflight_limit_changes() |
-	         test_leader_alive_holds_off_election() | test_follower_replies_after_sync() |
-	         test_membership() | test_voter_that_lost_its_log_is_sent_it_again() |
-	         test_not_electable() | test_learner_never_leads() | test_apply_disabled() |
-	         test_deleted_entry_is_not_sent() | test_transfer_to_voter() |
-	         test_transfer_refuses_learner() | test_transfer_times_out() |
-	         test_timeout_now_from_follower_dropped() | test_read_confirm() |
-	         test_admit_unknown_leader();
+	         test_genuine_removal_stops() | test_committed_conflict() | test_inflight_limit() |
+	         test_inflight_limit_changes() | test_leader_alive_holds_off_election() |
+	         test_follower_replies_after_sync() | test_membership() |
+	         test_voter_that_lost_its_log_is_sent_it_again() | test_not_electable() |
+	         test_learner_never_leads() | test_apply_disabled() | test_deleted_entry_is_not_sent() |
+	         test_transfer_to_voter() | test_transfer_refuses_learner() |
+	         test_transfer_times_out() | test_timeout_now_from_follower_dropped() |
+	         test_read_confirm() | test_admit_unknown_leader();
 
 	if (rc == 0) {
 		puts("cluster ok");

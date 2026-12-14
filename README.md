@@ -304,6 +304,11 @@ keeps waiting. A member's id comes from the address in its certificate, so a mem
 new node: drop the old address with `rr_cluster drop-node`, empty its data folder, start it with the
 new certificate and run `rr_cluster add-node` for the new address.
 
+A standalone node may be restored from a copy of its folders, such as a disk snapshot taken while
+it was stopped or with every folder at the same instant. A cluster node may not: an older copy
+does not know what it had acknowledged, so it can elect a leader that lacks committed entries. To
+bring back a cluster node, drop it, empty its folders and add it again as above.
+
 ## Container image
 
 Each release pushes `ghcr.io/ratchet-relay/ratchet-server:<version>` (as `v0.1.0`) for linux/amd64
