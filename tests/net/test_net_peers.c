@@ -1388,6 +1388,110 @@ static int test_pinning(void)
 	rrt_port_rewind();
 	return 0;
 }
+
+static _Atomic int attaches[RR_NET_LINKS_MAX + 2u]; /* by node id: times a loop took the link */
+
+static void attach_sink(void *ctx, rr_log_level_t level, const char *line, size_t len)
+{
+	static const char head[] = "connection to node ";
+	char buf[RR_LOG_LINE_MAX + 1];
+
+	memcpy(buf, line, len);
+	buf[len] = '\0';
+
+	const char *at = strstr(buf, head);
+	long id = at != NULL ? strtol(at + strlen(head), NULL, 10) : -1;
+
+	if (at != NULL && strstr(at, " on loop ") != NULL && id >= 0 &&
+	    id < (long) (RR_NET_LINKS_MAX + 2u)) {
+		atomic_fetch_add(&attaches[id], 1);
+	} else if (level >= RR_LOG_ERROR) {
+		rr_log_stderr_sink(ctx, level, line, len);
+	}
+}
+
+static int attaches_become(int32_t id, int want)
+{
+	for (uint64_t t0 = now_ms(); now_ms() - t0 < rrt_ms(2000u); sleep_ms(5)) {
+		if (atomic_load(&attaches[id]) == want) {
+			return 0;
+		}
+	}
+
+	return 1;
+}
+
+static int parked(rr_net_peers_t *p, uint32_t at)
+{
+	for (uint64_t t0 = now_ms(); now_ms() - t0 < rrt_ms(2000u); sleep_ms(1)) {
+		if (rr_net_peers_test_park(p, at) == 1u) {
+			return 0;
+		}
+	}
+
+	return 1;
+}
+
+/*
+ * A removed link that its loop let go while a post put it back on the ready list keeps its slot
+ * until the loop took it, and the loop does not take it back.
+ */
+static int test_remove_while_posted(void)
+{
+	node_t n;
+	int32_t ids[3] = {2, 3, 4};
+	uint16_t ports[3];
+
+	rrt_port_mark();
+
+	uint16_t own = rrt_port_reserve();
+
+	CHECK(own != 0);
+
+	for (size_t i = 0; i < 3; i++) {
+		ports[i] = rrt_port_reserve();
+		CHECK(ports[i] != 0);
+	}
+
+	for (size_t i = 0; i < RR_NET_LINKS_MAX + 2u; i++) {
+		atomic_store(&attaches[i], 0);
+	}
+
+	rr_log_set_sink(attach_sink, NULL);
+	rr_log_set_level(RR_LOG_DEBUG);
+
+	/* Every peer has a lower id: the links wait for them, so only posts wake the loop. */
+	memset(&n, 0, sizeof(n));
+	threads_override = 1;
+	CHECK(start_node(&n, 5, own, ids, ports, 3, "node1", DIR_NAME "/ca.crt") == 0);
+	threads_override = 0;
+
+	for (size_t i = 0; i < 3; i++) {
+		CHECK(attaches_become(ids[i], 1) == 0);
+	}
+
+	CHECK(rr_net_peers_test_park(n.p, RR_NET_TEST_PARK_TAKEN) == 0u);
+	rr_net_peers_close_link(n.p, 2);
+	CHECK(parked(n.p, RR_NET_TEST_PARK_TAKEN) == 0);
+	CHECK(rr_net_peers_remove(n.p, 2) == RR_OK);
+	CHECK(parked(n.p, RR_NET_TEST_PARK_RAN) == 0);
+	CHECK(rr_net_peers_remove(n.p, 3) == RR_OK);
+	CHECK(rr_net_peers_test_park(n.p, RR_NET_TEST_PARK_OFF) == 0u);
+
+	sleep_ms(200);
+	CHECK(atomic_load(&attaches[0]) == 0);
+	CHECK(atomic_load(&attaches[2]) == 1);
+	CHECK(add_back(n.p, 2, ports[0]) == 0);
+	CHECK(attaches_become(2, 2) == 0);
+	CHECK(atomic_load(&attaches[0]) == 0);
+	CHECK(atomic_load(&attaches[3]) == 1);
+
+	rr_log_set_level(RR_LOG_ERROR);
+	rr_log_set_sink(NULL, NULL);
+	rr_net_peers_stop(n.p);
+	rrt_port_rewind();
+	return 0;
+}
 #else
 static int test_thread_count(void)
 {
@@ -1395,6 +1499,11 @@ static int test_thread_count(void)
 }
 
 static int test_pinning(void)
+{
+	return 0;
+}
+
+static int test_remove_while_posted(void)
 {
 	return 0;
 }
@@ -1470,8 +1579,9 @@ int main(void)
 	     test_dial_deadline() != 0 || test_short_handshake() != 0 ||
 	     test_stop_mid_handshake() != 0 || test_idle_and_wake() != 0 || test_full_inbound() != 0 ||
 	     test_remove_mid_dial() != 0 || test_idle_close() != 0 || test_thread_count() != 0 ||
-	     test_pinning() != 0 || test_cluster(nodes) != 0 || test_order_and_size(nodes) != 0 ||
-	     test_remove_and_add(nodes) != 0 || test_unknown_peer_and_bad_message(nodes) != 0 ||
+	     test_pinning() != 0 || test_remove_while_posted() != 0 || test_cluster(nodes) != 0 ||
+	     test_order_and_size(nodes) != 0 || test_remove_and_add(nodes) != 0 ||
+	     test_unknown_peer_and_bad_message(nodes) != 0 ||
 	     test_refused_message_closes_link(nodes) != 0 || test_restart(nodes) != 0 ||
 	     test_tls_reload(nodes) != 0 || test_aux_queue_full(nodes) != 0 || test_impostors() != 0;
 

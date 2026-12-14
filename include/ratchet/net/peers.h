@@ -186,6 +186,16 @@ void rr_net_peers_set_handshake_timeout(rr_net_peers_t *p, uint32_t ms);
 #ifdef RR_TEST_HOOKS
 /* Close a live link that received nothing for ms (0 means the default, 30 s). Any thread. */
 void rr_net_peers_test_set_idle_ms(rr_net_peers_t *p, uint32_t ms);
+
+#define RR_NET_TEST_PARK_OFF 0u
+#define RR_NET_TEST_PARK_TAKEN 1u /* after a loop took its ready list */
+#define RR_NET_TEST_PARK_RAN 2u   /* after a loop ran its links */
+
+/*
+ * Hold every loop thread at a point of its pass (RR_NET_TEST_PARK_*) until the point changes.
+ * Returns how many loops wait at that point now. Any thread.
+ */
+size_t rr_net_peers_test_park(rr_net_peers_t *p, uint32_t at);
 #endif
 
 #endif
