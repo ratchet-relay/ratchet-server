@@ -33,7 +33,12 @@ enum {
 	OPT_HOLD,
 	OPT_TOPIC,
 	OPT_TXN,
-	OPT_ACK
+	OPT_ACK,
+	OPT_SUBSCRIPTION,
+	OPT_ACK_EVERY,
+	OPT_BATCH_MAX,
+	OPT_BATCH_BYTES,
+	OPT_IDLE
 };
 
 /* The options that every measured command takes. */
@@ -71,6 +76,12 @@ typedef struct publish_opts {
 	cli_conn_opts_t conn;
 	run_opts_t run;
 } publish_opts_t;
+
+typedef struct consume_opts {
+	bench_consume_t c;
+	cli_conn_opts_t conn;
+	run_opts_t run;
+} consume_opts_t;
 
 typedef struct merge_opts {
 	const char *output;
@@ -429,6 +440,75 @@ static void publish_usage(FILE *out)
 	      out);
 }
 
+static void consume_usage(FILE *out)
+{
+	fprintf(out, "usage: rr_bench consume --topic=NAME --cert=FILE --key=FILE --ca=FILE [options]\n"
+	             "\n"
+	             "Consumes a topic that exists, one consumer per thread, each under a\n"
+	             "subscription name of its own, so every consumer reads the whole topic. A new\n"
+	             "name starts at the first message the topic keeps. The run starts when every\n"
+	             "consumer is open.\n"
+	             "\n"
+	             "  -H, --host=HOST          node to call (default 127.0.0.1)\n"
+	             "  -p, --port=PORT          client port of the node (default 7443)\n"
+	             "  -c, --cert=FILE          client certificate, PEM\n"
+	             "  -k, --key=FILE           key of the client certificate, PEM\n"
+	             "  -A, --ca=FILE            CA that signed the server certificates, PEM\n"
+	             "  -s, --server-id=ID       SPIFFE ID the server must present (default: check\n"
+	             "                           the chain only)\n"
+	             "  -t, --timeout=SECONDS    limit for opening a consumer (default 10)\n"
+	             "  -P, --profile=FILE       read options from an INI profile; a flag\n"
+	             "                           overrides a key of it\n"
+	             "      --topic=NAME         topic to consume\n"
+	             "      --subscription=NAME  the names are NAME-0, NAME-1 ..., at most 122\n"
+	             "                           bytes (default: rr_bench-RUNID, new each run). A\n"
+	             "                           name used before resumes after its last ack\n"
+	             "      --connections=N      consumers, 1 to 1024 (default 1)\n"
+	             "  -n, --count=N            messages per consumer (default 10000)\n"
+	             "      --duration=DURATION  run this long instead of a count, at most 24h.\n"
+	             "                           Of --count and --duration the later one counts\n"
+	             "      --ack-every=N        acknowledge at the end of the batch that brings N\n"
+	             "                           or more unacknowledged messages, 1 to 65536\n"
+	             "                           (default 1: every batch). Above the server's\n"
+	             "                           [consume] window_messages the delivery stops\n"
+	             "      --batch-max=N        messages per batch, 0 to 4096 (default 0: the\n"
+	             "                           server's)\n"
+	             "      --batch-bytes=SIZE   bytes per batch, 0 or 4KB to 8MB (default 0: the\n"
+	             "                           server's)\n"
+	             "      --idle=DURATION      with --count, a consumer that gets no message\n"
+	             "                           this long fails the run, 100ms to 1h (default\n"
+	             "                           10s)\n"
+	             "      --interval=DURATION  print a JSON latency line for each interval of\n"
+	             "                           DURATION, 100ms to 1h (default: none)\n"
+	             "  -o, --output=FILE        write the run record as JSON to FILE\n"
+	             "      --budget=KEY=LIMIT   fail with exit 6 when a count per message passes\n"
+	             "                           LIMIT. KEY is allocs, alloc-bytes, reads,\n"
+	             "                           read-bytes, writes, write-bytes or syncs, with\n"
+	             "                           -per-msg: --budget=allocs-per-msg=0. Repeatable\n"
+	             "  -h, --help               show this help\n"
+	             "  -v, --version            show the version\n");
+	fputs("\n"
+	      "A message committed after the start is timed from its commit time to its\n"
+	      "arrival (latency), and from the planned send time in its rr_bench publish\n"
+	      "header (e2e). Both read the wall clock of the node and of rr_bench: they hold\n"
+	      "only when both run on one host. A message committed before the start is\n"
+	      "backlog and is not timed. Interval lines count the timed messages.\n"
+	      "\n"
+	      "Each consumer checks every message: the topic sequence rises by one, commit\n"
+	      "times do not fall, transactions do not overlap, the value starts with the\n"
+	      "header of rr_bench publish and matches the message id, and the sequence of\n"
+	      "each publish connection rises by one. Any break, a subscription the server\n"
+	      "ends, a lost connection and a stall make the run exit 1, after the report.\n"
+	      "Run it on a steady cluster: a leader change ends the consumers.\n"
+	      "Client profiles (rr_* --profile=NAME) are not read: give the TLS files.\n"
+	      "The allocation counts include librr_client's, which rr_bench links in.\n"
+	      "\n"
+	      "A profile is an INI file with one [consume] section of long option names,\n"
+	      "- written as _ (ack_every = 10), and an optional [budgets] section\n"
+	      "(allocs_per_msg = 0). Lines of at most 256 bytes, at most 16 KB in all.\n",
+	      out);
+}
+
 static void compare_usage(FILE *out)
 {
 	fprintf(out, "usage: rr_bench compare [options] OLD.json NEW.json\n"
@@ -697,6 +777,50 @@ static int take_publish(bench_publish_t *c, cli_conn_opts_t *conn, int code, con
 	}
 }
 
+static int take_consume(bench_consume_t *c, cli_conn_opts_t *conn, int code, const char *arg)
+{
+	uint64_t v = 0;
+
+	if (code >= CLI_OPT_HOST && code <= CLI_OPT_TIMEOUT) {
+		return cli_conn_opts_take(conn, code, arg) == 1 ? 0 : -1;
+	}
+
+	switch (code) {
+		case OPT_TOPIC:
+			c->topic = arg;
+			return arg[0] == '\0' ? -1 : 0;
+		case OPT_SUBSCRIPTION:
+			c->prefix = arg;
+			return arg[0] == '\0' ? -1 : 0;
+		case OPT_CONNECTIONS:
+			return take_u32(cli_parse_u64, arg, &c->connections);
+		case 'n':
+			c->duration_us = 0;
+			return cli_parse_u64(arg, &c->count) != 0 || c->count == 0 ? -1 : 0;
+		case OPT_DURATION:
+			c->count = 0;
+			c->duration_us = cli_parse_duration_ms(arg, &v) == 0 ? v * 1000u : 0;
+			return v > 0 && v <= BENCH_DURATION_MAX_MS ? 0 : -1;
+		case OPT_ACK_EVERY:
+			return take_u32(cli_parse_u64, arg, &c->ack_every);
+		case OPT_BATCH_MAX:
+			return take_u32(cli_parse_u64, arg, &c->batch_max);
+		case OPT_BATCH_BYTES:
+			return take_u32(cli_parse_size, arg, &c->batch_bytes);
+		case OPT_IDLE:
+			if (cli_parse_duration_ms(arg, &v) != 0 || v > UINT64_MAX / 1000u) {
+				return -1;
+			}
+
+			c->idle_us = v * 1000u;
+			return 0;
+		case OPT_INTERVAL:
+			return take_interval(arg, &c->interval_us);
+		default:
+			return -1;
+	}
+}
+
 static int take_fixture(void *opts, int code, const char *arg, bool from_profile)
 {
 	bench_fixture_t *f = opts;
@@ -936,6 +1060,14 @@ static int take_publish_any(void *opts, int code, const char *arg, bool from_pro
 	int taken = take_run(&o->run, code, arg, from_profile);
 
 	return taken != 0 ? (taken < 0 ? -1 : 0) : take_publish(&o->c, &o->conn, code, arg);
+}
+
+static int take_consume_any(void *opts, int code, const char *arg, bool from_profile)
+{
+	consume_opts_t *o = opts;
+	int taken = take_run(&o->run, code, arg, from_profile);
+
+	return taken != 0 ? (taken < 0 ? -1 : 0) : take_consume(&o->c, &o->conn, code, arg);
 }
 
 static int take_merge(void *opts, int code, const char *arg, bool from_profile)
@@ -1344,6 +1476,100 @@ int bench_publish(int argc, char **argv)
 	code = finish(c->ack_none ? "publish (ack none)" : "publish", "publish", argc, argv, true,
 	              &o.run, &r);
 	return code == CLI_EXIT_OK && (r.pub.errors > 0 || r.pub.conflicts > 0) ? CLI_EXIT_FAIL : code;
+}
+
+int bench_consume(int argc, char **argv)
+{
+	static const struct option longopts[] = {
+	    {"help", no_argument, NULL, 'h'},
+	    {"version", no_argument, NULL, CLI_OPT_VERSION},
+	    {"profile", required_argument, NULL, 'P'},
+	    {"host", required_argument, NULL, CLI_OPT_HOST},
+	    {"port", required_argument, NULL, CLI_OPT_PORT},
+	    {"cert", required_argument, NULL, CLI_OPT_CERT},
+	    {"key", required_argument, NULL, CLI_OPT_KEY},
+	    {"ca", required_argument, NULL, CLI_OPT_CA},
+	    {"server-id", required_argument, NULL, CLI_OPT_SERVER_ID},
+	    {"timeout", required_argument, NULL, CLI_OPT_TIMEOUT},
+	    {"topic", required_argument, NULL, OPT_TOPIC},
+	    {"subscription", required_argument, NULL, OPT_SUBSCRIPTION},
+	    {"connections", required_argument, NULL, OPT_CONNECTIONS},
+	    {"count", required_argument, NULL, 'n'},
+	    {"duration", required_argument, NULL, OPT_DURATION},
+	    {"ack-every", required_argument, NULL, OPT_ACK_EVERY},
+	    {"batch-max", required_argument, NULL, OPT_BATCH_MAX},
+	    {"batch-bytes", required_argument, NULL, OPT_BATCH_BYTES},
+	    {"idle", required_argument, NULL, OPT_IDLE},
+	    {"interval", required_argument, NULL, OPT_INTERVAL},
+	    {"output", required_argument, NULL, 'o'},
+	    {"budget", required_argument, NULL, OPT_BUDGET},
+	    {NULL, 0, NULL, 0}};
+	static const command_t cmd = {"consume",        true, "P:n:o:", longopts, consume_usage,
+	                              take_consume_any, 0,    true};
+	static consume_opts_t o;
+	bench_consume_t *c = &o.c;
+	bench_consume_run_t *run = NULL;
+	static bench_report_t r;
+
+	memset(&o, 0, sizeof(o));
+	bench_consume_defaults(c);
+	cli_conn_opts_init(&o.conn);
+
+	int code = parse(&cmd, argc, argv, &o, &o.run.profile);
+
+	if (code >= 0) {
+		return code;
+	}
+
+	c->conn.host = o.conn.host;
+	c->conn.port = o.conn.port;
+	c->conn.cert_file = o.conn.cert;
+	c->conn.key_file = o.conn.key;
+	c->conn.ca_file = o.conn.ca;
+	c->conn.server_id = o.conn.server_id;
+	c->conn.timeout_ms = o.conn.timeout_ms;
+
+	if (bench_consume_check(c) != RR_OK) {
+		consume_usage(stderr);
+		return CLI_EXIT_USAGE;
+	}
+
+	code = cli_tls_files_check("rr_bench", &o.conn);
+
+	if (code != CLI_EXIT_OK) {
+		return code;
+	}
+
+	c->interval_out = stdout;
+	rr_log_set_level(RR_LOG_ERROR);
+
+	rr_status_t st = bench_consume_start(c, &run);
+
+	while (st == RR_OK && !bench_consume_poll(run)) {
+		rr_clock_sleep_ms(10);
+	}
+
+	if (st == RR_OK) {
+		st = bench_consume_finish(run, &r);
+	}
+
+	if (st != RR_OK) {
+		fprintf(stderr, "rr_bench: consume failed, status %d (--topic = %s)\n", (int) st, c->topic);
+		return CLI_EXIT_FAIL;
+	}
+
+	code = finish("consume", "consume", argc, argv, true, &o.run, &r);
+
+	if (r.e2e.overflow > 0) {
+		fprintf(stderr,
+		        "rr_bench: %" PRIu64 " messages took %" PRIu64
+		        " us or more from their planned send, beyond the histogram\n",
+		        r.e2e.overflow, (uint64_t) BENCH_HIST_TOP);
+	}
+
+	return code == CLI_EXIT_OK && (bench_cons_failures(&r.cons) > 0 || r.e2e.overflow > 0)
+	           ? CLI_EXIT_FAIL
+			   : code;
 }
 
 int bench_compare(int argc, char **argv)

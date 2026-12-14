@@ -75,14 +75,14 @@ static rr_status_t join_args(const bench_run_t *run, char *args, size_t cap)
 }
 
 /* Only the buckets that hold a value, as [lower bound, count], rising. */
-static void put_latency(out_buf_t *o, const bench_hist_t *h)
+static void put_hist(out_buf_t *o, const char *key, const bench_hist_t *h)
 {
 	unsigned on_line = 0;
 
 	put(o,
-	    ",\n \"latency_us\": {\"count\": %" PRIu64 ", \"min\": %" PRIu64 ", \"max\": %" PRIu64
+	    ",\n \"%s\": {\"count\": %" PRIu64 ", \"min\": %" PRIu64 ", \"max\": %" PRIu64
 	    ", \"sum\": %" PRIu64 ", \"overflow\": %" PRIu64 ",\n  \"buckets\": [",
-	    h->count, h->min, h->max, h->sum, h->overflow);
+	    key, h->count, h->min, h->max, h->sum, h->overflow);
 
 	for (uint32_t i = 0; i < BENCH_HIST_BUCKETS; i++) {
 		if (h->buckets[i] == 0) {
@@ -142,7 +142,25 @@ static void put_counts(out_buf_t *o, const bench_report_t *r)
 	    ", \"txn\": %" PRIu64 ", \"ack_none\": %" PRIu64 ", \"message_size\": %" PRIu64 "}",
 	    u->connections, u->requests, u->errors, u->conflicts, u->redirects, u->window_full,
 	    u->drain_us, u->batch, u->txn, u->ack_none, u->message_size);
-	put_latency(o, &r->latency);
+
+	const bench_cons_report_t *k = &r->cons;
+
+	put(o,
+	    ",\n \"consume\": {\"connections\": %" PRIu64 ", \"ack_every\": %" PRIu64
+	    ", \"batch_max\": %" PRIu64 ", \"batch_bytes\": %" PRIu64 ", \"batches\": %" PRIu64
+	    ", \"acks\": %" PRIu64 ",\n  \"value_bytes\": %" PRIu64 ", \"backlog\": %" PRIu64
+	    ", \"sources\": %" PRIu64 ", \"redelivered\": %" PRIu64 ", \"topic_gaps\": %" PRIu64
+	    ", \"topic_repeats\": %" PRIu64 ",\n  \"time_back\": %" PRIu64 ", \"txn_breaks\": %" PRIu64
+	    ", \"foreign\": %" PRIu64 ", \"source_gaps\": %" PRIu64 ", \"source_back\": %" PRIu64
+	    ", \"sources_full\": %" PRIu64 ",\n  \"ended\": %" PRIu64 ", \"lost\": %" PRIu64
+	    ", \"stalls\": %" PRIu64,
+	    k->connections, k->ack_every, k->batch_max, k->batch_bytes, k->batches, k->acks,
+	    k->value_bytes, k->backlog, k->sources, k->redelivered, k->topic_gaps, k->topic_repeats,
+	    k->time_back, k->txn_breaks, k->foreign, k->source_gaps, k->source_back, k->sources_full,
+	    k->ended, k->lost, k->stalls);
+	put_hist(o, "e2e_us", &r->e2e);
+	put(o, "}");
+	put_hist(o, "latency_us", &r->latency);
 }
 
 static void put_budgets(out_buf_t *o, const bench_budget_t *budgets, size_t count,
