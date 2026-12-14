@@ -28,6 +28,7 @@ typedef enum {
     RAFT_ERR_NOTFOUND                    = -11,
     RAFT_ERR_MISUSE                      = -12,
     RAFT_ERR_TRYAGAIN                    = -13,
+    RAFT_ERR_COMMIT_CONFLICT             = -14,
 } raft_error_e;
 
 typedef enum {
@@ -1035,6 +1036,8 @@ int raft_periodic(raft_server_t *me);
  * @param[out] resp The resulting response
  * @return
  *  0 on success
+ *  RAFT_ERR_COMMIT_CONFLICT the message disagrees with an entry this server
+ *  holds as committed; the server MUST shutdown
  *  */
 int raft_recv_appendentries(raft_server_t *me,
                             raft_node_t *node,

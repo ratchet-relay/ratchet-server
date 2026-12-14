@@ -126,7 +126,19 @@ static rr_status_t net_recv(void *ctx, uint32_t group_id, int32_t from,
 		return RR_OK;
 	}
 
-	return rr_consensus_recv(g->consensus, from, msg);
+	st = rr_consensus_recv(g->consensus, from, msg);
+
+	if (st == RR_ERR_CORRUPT) {
+		RR_LOG_ERROR("the copy of group %u here disagrees with node %d (term %llu) on a committed "
+		             "log entry (applied %llu), so this node stops. A cluster node restored from a "
+		             "disk copy is not supported: drop the node, wipe it and add it again "
+		             "(group = %u, txlog_dir = %s)",
+		             (unsigned) g->id, (int) from, (unsigned long long) msg->term,
+		             (unsigned long long) rr_consensus_applied_index(g->consensus),
+		             (unsigned) g->id, srv->cfg.global.txlog_dir);
+	}
+
+	return st;
 }
 
 rr_status_t rr_server_net_pump(struct rr_server *srv)

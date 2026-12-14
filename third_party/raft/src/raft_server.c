@@ -928,7 +928,7 @@ int raft_recv_appendentries(raft_server_t *me,
             raft_log(me, "AE prev_log_term:%ld and snapshot term:%ld conflict",
                      req->prev_log_term, me->snapshot_last_term);
 
-            e = RAFT_ERR_SHUTDOWN;
+            e = RAFT_ERR_COMMIT_CONFLICT;
             goto out;
         }
     } else {
@@ -949,7 +949,7 @@ int raft_recv_appendentries(raft_server_t *me,
                 raft_log(me, "AE prev_log_idx:%ld is less than commit idx:%ld",
                          req->prev_log_idx, me->commit_idx);
 
-                e = RAFT_ERR_SHUTDOWN;
+                e = RAFT_ERR_COMMIT_CONFLICT;
                 raft_entry_release(ety);
                 goto out;
             }
@@ -996,7 +996,7 @@ int raft_recv_appendentries(raft_server_t *me,
                 /* Should never happen; something is seriously wrong! */
                 raft_log(me, "AE entry index:%ld is less than commit idx:%ld",
                          ety_index, me->commit_idx);
-                e = RAFT_ERR_SHUTDOWN;
+                e = RAFT_ERR_COMMIT_CONFLICT;
                 goto out;
             }
 
