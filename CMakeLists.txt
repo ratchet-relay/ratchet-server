@@ -113,6 +113,7 @@ if(RR_BENCH)
 endif()
 
 add_subdirectory(tools)
+add_subdirectory(man)
 add_subdirectory(src/extension)
 
 if(RR_BUILD_TESTS)

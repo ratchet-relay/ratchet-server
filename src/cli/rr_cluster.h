@@ -9,7 +9,8 @@
 
 #include "ratchet/client/rr_client.h"
 
-void cluster_usage(FILE *to);
+/* The help of command cmd, or with cmd NULL or unknown the list of commands. */
+void cluster_usage(FILE *to, const char *cmd);
 
 /* Sort the nodes by id and print them as a table. in_group: the members of one group, indented. */
 void cluster_print_nodes(rrc_node_t *nodes, size_t count, bool in_group);

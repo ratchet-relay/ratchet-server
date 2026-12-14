@@ -1,0 +1,188 @@
+.\" SPDX-License-Identifier: AGPL-3.0-only
+.Dd December 13, 2026
+.Dt RR_ACL 1
+.Os Ratchet Relay @RR_VERSION@
+.Sh NAME
+.Nm rr_acl
+.Nd grant and revoke access to Ratchet Relay topics
+.Sh SYNOPSIS
+.Nm
+.Cm create-principal
+.Fl -grant Ns = Ns Ar TOPIC:ACTIONS ...
+.Ar PRINCIPAL
+.Nm
+.Cm alter-principal
+.Op Fl -grant Ns = Ns Ar TOPIC:ACTIONS
+.Op Fl -revoke Ns = Ns Ar TOPIC:ACTIONS
+.Op Fl -force
+.Ar PRINCIPAL
+.Nm
+.Cm drop-principal
+.Op Fl -force
+.Ar PRINCIPAL
+.Nm
+.Fl h | v
+.Sh DESCRIPTION
+.Nm
+manages the access rules of a Ratchet Relay cluster.
+A rule gives a principal actions on a topic.
+Every command also takes the connection
+.Sx OPTIONS .
+.Nm Fl -help
+lists the commands, and
+.Nm Ar COMMAND Fl -help
+shows the help of one command.
+.Pp
+.Ar PRINCIPAL
+is a SPIFFE ID, or a prefix that ends in
+.Ql * .
+.Ar TOPIC
+is a topic name, or a prefix that ends in
+.Ql * .
+.Ar ACTIONS
+are publish, consume, admin, monitor or all (all has no monitor), comma separated.
+.Pp
+Each command needs admin on
+.Ql * ,
+or admin on topic patterns that cover each topic that it changes.
+.Sh COMMANDS
+.Ss create-principal
+Give a principal access to topics.
+Safe to run again: rules that exist are left as they are.
+.Bl -tag -width Ds
+.It Fl -grant Ns = Ns Ar TOPIC:ACTIONS
+The actions to give on a topic; repeat for more.
+.El
+.Ss alter-principal
+Add and take away rules of a principal in one change: all of it happens or none of it.
+Give at least one
+.Fl -grant
+or
+.Fl -revoke .
+The options apply in the order given.
+Shows the rules of the principal before and after.
+.Bl -tag -width Ds
+.It Fl -grant Ns = Ns Ar TOPIC:ACTIONS
+Add actions on a topic.
+.It Fl -revoke Ns = Ns Ar TOPIC:ACTIONS
+Take actions away; the rule must exist.
+.It Fl -force
+Allow the change to remove the last rule that gives full admin.
+.El
+.Ss drop-principal
+Remove every rule of a principal in one change.
+.Ar PRINCIPAL
+is the exact pattern of the rules, as
+.Nm
+shows it.
+.Bl -tag -width Ds
+.It Fl -force
+Remove the last full-admin rule too.
+.El
+.Pp
+.Cm alter-principal
+and
+.Cm drop-principal
+refuse to remove the last rule that gives full admin (admin on
+.Ql * )
+unless
+.Fl -force
+is given.
+Then only the
+.Ic [security] admin_principal
+of the servers can administer.
+.Sh OPTIONS
+A value follows
+.Ql =
+or a space, as in
+.Fl -host Ns = Ns Ar HOST
+or
+.Fl -host Ar HOST .
+A short letter takes a space or no space, as in
+.Fl H Ar HOST
+or
+.Fl H Ns Ar HOST .
+A value that starts with
+.Ql -
+must use the
+.Ql =
+form.
+.Bl -tag -width Ds
+.It Fl h , Fl -help
+Show the help: the list of commands, or after a command its options.
+.It Fl v , Fl -version
+Show the version.
+.It Fl H , Fl -host Ns = Ns Ar HOST
+Node to call (default 127.0.0.1).
+.It Fl p , Fl -port Ns = Ns Ar PORT
+Client port of the node (default 7443).
+.It Fl c , Fl -cert Ns = Ns Ar FILE
+Client certificate, PEM (required).
+.It Fl k , Fl -key Ns = Ns Ar FILE
+Key of the client certificate, PEM (required).
+.It Fl A , Fl -ca Ns = Ns Ar FILE
+CA that signed the server certificates, PEM (required).
+.It Fl s , Fl -server-id Ns = Ns Ar ID
+SPIFFE ID the server must present (default: check the chain only).
+.It Fl t , Fl -timeout Ns = Ns Ar SECONDS
+Limit for connect, read and write (default 10).
+.It Fl -profile Ns = Ns Ar NAME
+Read the options left out from a profile (default:
+.Ev RR_PROFILE ,
+else
+.Ar default
+when it exists and no
+.Fl -cert ,
+.Fl -key
+or
+.Fl -ca
+is given).
+.El
+.Sh ENVIRONMENT
+.Bl -tag -width Ds
+.It Ev RR_PROFILE
+The profile to use when
+.Fl -profile
+is not given.
+.It Ev XDG_CONFIG_HOME
+The base of the profiles folder (default
+.Pa ~/.config ) .
+.El
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa ~/.config/ratchet/profiles/NAME/profile.conf
+A profile: lines
+.Ar key No = Ar value
+with the keys host, port, cert, key, ca, server_id and timeout.
+A relative path is read from the profile folder.
+.Xr rr_certgen 1
+writes one with each client certificate.
+.El
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+Done.
+.It 1
+Refused or failed.
+.It 2
+Usage error.
+.It 3
+No answer from the node.
+A change that was sent may be done: look before you run it again.
+.El
+.Sh EXAMPLES
+Let a service publish to every orders topic and read one topic:
+.Bd -literal -offset indent
+rr_acl create-principal --grant='orders.*:publish' \e
+    --grant=payments.settled:consume spiffe://example.com/svc/orders
+.Ed
+.Pp
+Take publish away again:
+.Bd -literal -offset indent
+rr_acl alter-principal --revoke='orders.*:publish' \e
+    spiffe://example.com/svc/orders
+.Ed
+.Sh SEE ALSO
+.Xr rr_certgen 1 ,
+.Xr rr_topic 1 ,
+.Xr rrd 8

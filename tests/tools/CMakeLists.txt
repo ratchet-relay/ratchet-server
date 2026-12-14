@@ -91,6 +91,20 @@ if(RR_TEST_BASH)
 			${CMAKE_CURRENT_BINARY_DIR}/testdata/cli_rules ${PROJECT_SOURCE_DIR}/conf/rr.conf
 			${cli_rules_tools})
 	set_tests_properties(cli_rules PROPERTIES TIMEOUT 120)
+
+	add_test(NAME man_pages
+		COMMAND ${RR_TEST_BASH} ${PROJECT_SOURCE_DIR}/tools/test_man_pages.sh
+			${PROJECT_BINARY_DIR}/man ${CMAKE_CURRENT_BINARY_DIR}/testdata/man_pages
+			rrd.8=$<TARGET_FILE:rrd>
+			rr_ctl.1=${PROJECT_BINARY_DIR}/tools/rr_ctl
+			rr_certgen.1=${PROJECT_BINARY_DIR}/tools/rr_certgen
+			ratchetize.1=${CMAKE_CURRENT_BINARY_DIR}/cli_rules/ratchetize
+			rr_topic.1=$<TARGET_FILE:rr_topic>
+			rr_acl.1=$<TARGET_FILE:rr_acl>
+			rr_protobuf.1=$<TARGET_FILE:rr_protobuf_tool>
+			rr_publish.1=$<TARGET_FILE:rr_publish>
+			rr_health.1=$<TARGET_FILE:rr_health>
+			rr_cluster.1=$<TARGET_FILE:rr_cluster>)
 endif()
 
 rr_apply_quarantine()

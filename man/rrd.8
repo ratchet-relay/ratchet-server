@@ -1,0 +1,98 @@
+.\" SPDX-License-Identifier: AGPL-3.0-only
+.Dd December 13, 2026
+.Dt RRD 8
+.Os Ratchet Relay @RR_VERSION@
+.Sh NAME
+.Nm rrd
+.Nd the Ratchet Relay server
+.Sh SYNOPSIS
+.Nm
+.Op Fl -config Ns = Ns Ar FILE
+.Op Fl D Ar DIR
+.Op Fl -check | Fl -print-pid-file | Fl -print-log-file
+.Nm
+.Fl -extension-info Ns = Ns Ar MODULE
+.Nm
+.Fl -extension-check Ns = Ns Ar MODULE
+.Op Fl -config Ns = Ns Ar FILE
+.Op Fl D Ar DIR
+.Nm
+.Fl h | v
+.Sh DESCRIPTION
+.Nm
+runs the Ratchet Relay server in the foreground.
+.Xr rr_ctl 1
+starts it in the background and stops it.
+.Pp
+A node that has no saved member list starts forming: it waits for
+.Xr rr_cluster 1 Cm start-cluster
+or
+.Cm add-node
+to give it one.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl -config Ns = Ns Ar FILE
+Config file (default:
+.Ar DIR Ns Pa /rr.conf
+with
+.Fl D
+or
+.Ev RRDATA ,
+else
+.Pa @RR_SYSCONFDIR@/rr.conf ) .
+.It Fl D Ar DIR
+Data directory, the base of relative paths in the config (default:
+.Ev RRDATA ,
+else the data directory of the install).
+.It Fl -check
+Read and check the config file, and start nothing.
+.It Fl -print-pid-file
+Print the pid_file of the config.
+.It Fl -print-log-file
+Print the log file of the config.
+.It Fl -extension-info Ns = Ns Ar MODULE
+Print the name and the settings of an extension file.
+.It Fl -extension-check Ns = Ns Ar MODULE
+Check the values in
+.Ic [ext.NAME]
+of the config against the extension.
+A setting that the extension does not declare is not checked.
+.It Fl h , Fl -help
+Show the help.
+.It Fl v , Fl -version
+Show the version.
+.El
+.Sh SIGNALS
+.Bl -tag -width Ds
+.It Dv SIGTERM , Dv SIGINT
+Shut down cleanly: write a checkpoint and exit.
+.It Dv SIGHUP
+Open the log file again and read the config file again.
+The settings that can change at run time apply at once; the log names those that need a
+restart.
+A config file with an error leaves the running settings as they are.
+.El
+.Sh ENVIRONMENT
+.Bl -tag -width Ds
+.It Ev RRDATA
+The data directory when
+.Fl D
+is not given.
+.El
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa @RR_SYSCONFDIR@/rr.conf
+The config file.
+Each setting has a comment in
+.Pa @RR_SYSCONFDIR@/rr.conf.example .
+.It Pa @RR_SYSCONFDIR@/tls/
+Certificates and keys of the node and its CAs; see
+.Xr rr_certgen 1 .
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh SEE ALSO
+.Xr rr_certgen 1 ,
+.Xr rr_cluster 1 ,
+.Xr rr_ctl 1 ,
+.Xr rr_health 1

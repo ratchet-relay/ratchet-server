@@ -1,0 +1,111 @@
+.\" SPDX-License-Identifier: AGPL-3.0-only
+.Dd December 13, 2026
+.Dt RATCHETIZE 1
+.Os Ratchet Relay @RR_VERSION@
+.Sh NAME
+.Nm ratchetize
+.Nd make and maintain a Ratchet Relay extension project
+.Sh SYNOPSIS
+.Nm
+.Op Fl -hooks Ns = Ns Ar LIST
+.Ar name
+.Op Ar path
+.Nm
+.Fl -clean
+.Op Ar path
+.Nm
+.Fl -register
+.Op Fl -check
+.Ar module
+.Nm
+.Fl -list-hooks | Fl h | Fl v
+.Sh DESCRIPTION
+.Nm
+makes an extension skeleton in
+.Ar path
+(default: the current directory):
+.Ar name Ns Pa .c
+with a hook table and a
+.Pa CMakeLists.txt
+that builds the module against the installed development files.
+.Pp
+.Ar name
+is lower case letters, digits and _, starts with a letter, and has at most 63 characters.
+Names that start with rr_ are reserved.
+.Pp
+When
+.Ar name Ns Pa .c
+already exists in
+.Ar path ,
+.Fl -hooks
+adds the missing hook functions and table entries to it and writes
+.Pa CMakeLists.txt
+again from the template.
+It stops with an error and writes nothing when the source has one of the hooks.
+The old source is kept as
+.Ar name Ns Pa .c.bak
+(or
+.Pa .bak. Ns Ar number ) .
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl -hooks Ns = Ns Ar LIST
+Categories or hook names, separated by commas, or all, or none (default).
+.It Fl -list-hooks
+Print every hook with its category, its type and its event.
+A before hook runs first and may reject; an after hook sees the result and the end time; an
+on hook sees the event only; a status hook sees the event only and returns 0 or an error
+code.
+.It Fl -clean
+Remove the cmake build files in
+.Ar path
+and write
+.Pa CMakeLists.txt
+again from the template, so edits to that file are lost.
+It keeps your sources and the installed module.
+.It Fl -register
+Run by the install of an extension.
+It adds the extension and its settings to
+.Pa rr.conf
+.Pf ( Pa rr.conf.example
+when there is no
+.Pa rr.conf )
+when the module is in the extension folder.
+.It Fl -check
+With
+.Fl -register :
+only look, and stop on a setting that does not fit.
+.It Fl h , Fl -help
+Show the help.
+.It Fl v , Fl -version
+Show the version.
+.El
+.Sh ENVIRONMENT
+.Bl -tag -width Ds
+.It Ev RATCHET_CMAKE_DIR
+The folder of the Ratchet Relay development files (default: the one of this install).
+.El
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+Done.
+.It 1
+Failed.
+.It 2
+Usage error.
+.It 10
+.Fl -register :
+skipped; nothing was looked at (no
+.Nm rrd ,
+no
+.Pa rr.conf ,
+or the module is in another folder).
+.El
+.Sh EXAMPLES
+Make an extension that can reject a publish, then build it:
+.Bd -literal -offset indent
+ratchetize --hooks=before_publish audit ~/src/audit
+cd ~/src/audit && cmake -B build && cmake --build build
+.Ed
+.Sh SEE ALSO
+.Xr rr_topic 1 ,
+.Xr rrd 8

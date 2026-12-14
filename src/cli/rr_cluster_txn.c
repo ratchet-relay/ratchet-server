@@ -94,7 +94,7 @@ int cluster_resolve_txn(int argc, char **argv)
 		}
 
 		if (code == 'h') {
-			cluster_usage(stdout);
+			cluster_usage(stdout, "resolve-txn");
 			return CLI_EXIT_OK;
 		}
 
@@ -110,7 +110,7 @@ int cluster_resolve_txn(int argc, char **argv)
 		} else if (code == OPT_FORCE) {
 			force = 1;
 		} else {
-			cluster_usage(stderr);
+			cluster_usage(stderr, "resolve-txn");
 			return CLI_EXIT_USAGE;
 		}
 	}
