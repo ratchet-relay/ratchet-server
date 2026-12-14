@@ -19,6 +19,7 @@
 	do {                                                                                           \
 		if (!(c)) {                                                                                \
 			fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c);                            \
+			show_last_run();                                                                       \
 			return 1;                                                                              \
 		}                                                                                          \
 	} while (0)
@@ -26,6 +27,31 @@
 #define ROOT "testdata/rr_cluster"
 #define OUT ROOT "/out.txt"
 #define S3 "start-cluster --node=127.0.0.1:1 --node=127.0.0.1:2 --node=127.0.0.1:3"
+
+static int last_exit = -2;
+
+/* Exit code of a system() status, kept for show_last_run. */
+static int exit_of(int st)
+{
+	last_exit = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+	return last_exit;
+}
+
+/* After a failed check: the exit code and output of the last rr_cluster run. */
+static void show_last_run(void)
+{
+	char buf[16384];
+	FILE *f = fopen(OUT, "r");
+	size_t n = 0;
+
+	if (f != NULL) {
+		n = fread(buf, 1, sizeof(buf) - 1, f);
+		fclose(f);
+	}
+
+	buf[n] = '\0';
+	fprintf(stderr, "last rr_cluster run: exit %d, output:\n%s\n", last_exit, buf);
+}
 
 /* Run rr_cluster with the arguments and timeout, keep the output in OUT, return the exit or -1. */
 static int run_timeout(const char *who, uint16_t port, const char *args, const char *timeout)
@@ -43,7 +69,7 @@ static int run_timeout(const char *who, uint16_t port, const char *args, const c
 	         "%s %s --host=127.0.0.1 --port=%u --cert=%s --key=%s --ca=%s %s >" OUT " 2>&1",
 	         RR_CLUSTER_PATH, args, (unsigned) port, cert, key, ca, timeout);
 	st = system(cmd);
-	return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+	return exit_of(st);
 }
 
 static int run(const char *who, uint16_t port, const char *args)
@@ -66,7 +92,7 @@ static int run_short(const char *who, uint16_t port, const char *args)
 	snprintf(cmd, sizeof(cmd), "%s %s -H127.0.0.1 -p %u -c %s -k%s -A %s -t 20 >" OUT " 2>&1",
 	         RR_CLUSTER_PATH, args, (unsigned) port, cert, key, ca);
 	st = system(cmd);
-	return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+	return exit_of(st);
 }
 
 /* start-cluster takes its nodes from --node: no --host and no --port. */
@@ -85,7 +111,7 @@ static int run_start(const char *who, const char *args)
 	         "%s start-cluster %s --cert=%s --key=%s --ca=%s --timeout=20 >" OUT " 2>&1",
 	         RR_CLUSTER_PATH, args, cert, key, ca);
 	st = system(cmd);
-	return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+	return exit_of(st);
 }
 
 static void node_args(char *out, size_t cap, const int *slots, int count)
@@ -107,7 +133,7 @@ static int run_plain(const char *args)
 
 	snprintf(cmd, sizeof(cmd), "%s %s >" OUT " 2>&1", RR_CLUSTER_PATH, args);
 	st = system(cmd);
-	return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+	return exit_of(st);
 }
 
 static int output_has(const char *text)
