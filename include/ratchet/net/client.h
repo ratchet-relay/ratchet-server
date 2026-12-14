@@ -35,6 +35,28 @@ typedef struct rr_net_client_reply {
 	uint8_t *big;
 } rr_net_client_reply_t;
 
+/*
+ * One request of a connection. The connection owns it: one per connection, kept from the first
+ * request to the close. The body and the server space stay valid until the request is complete.
+ */
+typedef struct rr_net_client_req {
+	uint8_t type;
+	const uint8_t *body; /* checked only for its frame CRC and length */
+	size_t len;
+	rr_net_client_reply_t reply;
+	void *server; /* hooks.req_bytes bytes for the server, or NULL when it asks for none */
+} rr_net_client_req_t;
+
+/* What handle returns. */
+#define RR_NET_CLIENT_DONE 0    /* the reply is filled */
+#define RR_NET_CLIENT_PENDING 1 /* rr_net_client_complete fills it later, from any thread */
+
+/*
+ * The reply of a request that handle left pending is filled. Call it once per pending request. The
+ * connection owns the request again after it: do not touch it after the call.
+ */
+void rr_net_client_complete(rr_net_client_req_t *req);
+
 /* The class of a client connection, from the classify hook. */
 #define RR_NET_CLASS_NORMAL 0
 #define RR_NET_CLASS_MONITOR 1
@@ -48,11 +70,10 @@ typedef struct rr_net_client_reply {
 typedef struct rr_net_client_hooks {
 	/*
 	 * Called on a client thread for each request frame after the handshake, in the order the client
-	 * sent them. It may block until the answer is known. It must always fill the reply. The body
-	 * is valid only during the call and has not been checked beyond its frame CRC and length.
+	 * sent them, with a zero reply. Returns RR_NET_CLIENT_DONE with the reply filled, or
+	 * RR_NET_CLIENT_PENDING: the next request waits until rr_net_client_complete. It may block.
 	 */
-	void (*handle)(void *ctx, uint64_t session_id, const char *principal, uint8_t type,
-	               const uint8_t *body, size_t len, rr_net_client_reply_t *reply);
+	int (*handle)(void *ctx, uint64_t session_id, const char *principal, rr_net_client_req_t *req);
 	/* Optional. Called on the client thread once, after the last request of the session. */
 	void (*closed)(void *ctx, uint64_t session_id);
 	/*
@@ -84,6 +105,7 @@ typedef struct rr_net_client_hooks {
 	uint32_t txn_max_bytes;
 	uint32_t txn_max_messages;
 	uint32_t txn_timeout_ms;
+	size_t req_bytes; /* the server space of the request of each connection, 0 for none */
 	void *ctx;
 } rr_net_client_hooks_t;
 

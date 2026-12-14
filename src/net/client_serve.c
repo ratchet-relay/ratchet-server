@@ -234,6 +234,8 @@ typedef struct conn_state {
 	rr_wakeup_t wake; /* registered with the clients while wake_on is set */
 	bool wake_on;
 	bool off_checked; /* restricted is set and this connection was checked since */
+	bool req_lost;    /* a pending request was not waited for: req must never be freed */
+	rr_net_conn_req_t *req;
 } conn_state_t;
 
 /* Register a wake-up when the first feed opens. Without one the loop polls the feeds. */
@@ -285,11 +287,38 @@ static bool serve_ping(const client_t *k, conn_state_t *st, const rr_net_frame_h
 	       deadline_after(IDLE_US, &st->idle_deadline);
 }
 
+/*
+ * Let the server answer a request in the slot of the connection, and wait when it is pending. The
+ * reply is in the slot after it. Frees the body. False when the wait failed: the slot is lost.
+ */
+static bool run_request(const client_t *k, const rr_net_client_slot_t *s, conn_state_t *st,
+                        uint8_t type, uint8_t *body, uint32_t len)
+{
+	rr_net_client_req_t *req = &st->req->pub;
+
+	req->type = type;
+	req->body = body;
+	req->len = len;
+	memset(&req->reply, 0, sizeof(req->reply));
+
+	if (k->cl->hooks.handle(k->cl->hooks.ctx, s->session_id, s->principal, req) ==
+	        RR_NET_CLIENT_PENDING &&
+	    !rr_net_conn_req_wait(st->req)) {
+		RR_LOG_ERROR("client session %llu cannot wait for its answer: the lock failed",
+		             (unsigned long long) s->session_id);
+		st->req_lost = true;
+		return false;
+	}
+
+	req->body = NULL;
+	rr_free(body);
+	return true;
+}
+
 /* One request whose header is read: read the body, check it, let the server answer, send it. */
 static bool serve_request(const client_t *k, const rr_net_client_slot_t *s, conn_state_t *st)
 {
 	rr_net_frame_header_t fh;
-	rr_net_client_reply_t reply;
 
 	if (rr_net_frame_header_decode(st->hdr, &fh) == RR_OK &&
 	    (fh.type == RR_NET_FRAME_PING || fh.type == RR_NET_FRAME_PONG)) {
@@ -309,25 +338,27 @@ static bool serve_request(const client_t *k, const rr_net_client_slot_t *s, conn
 		return false;
 	}
 
-	memset(&reply, 0, sizeof(reply));
-	k->cl->hooks.handle(k->cl->hooks.ctx, s->session_id, s->principal, fh.type, body, fh.body_len,
-	                    &reply);
-	rr_free(body);
+	if (!run_request(k, s, st, fh.type, body, fh.body_len)) {
+		return false;
+	}
 
-	if (reply.feed != NULL) {
+	rr_net_client_reply_t *reply = &st->req->pub.reply;
+
+	if (reply->feed != NULL) {
 		if (st->feed_count < RR_NET_CLIENT_FEEDS_MAX && k->cl->hooks.feed_release != NULL) {
-			st->feeds[st->feed_count++] = reply.feed;
+			st->feeds[st->feed_count++] = reply->feed;
 			wake_enable(k, st);
 		} else if (k->cl->hooks.feed_release != NULL) {
-			k->cl->hooks.feed_release(k->cl->hooks.ctx, reply.feed);
+			k->cl->hooks.feed_release(k->cl->hooks.ctx, reply->feed);
 		}
 	}
 
-	bool sent =
-	    reply.type == 0 || (reply.big != NULL ? send_big_frame(k, reply.type, reply.big, reply.len)
-		                                      : send_frame(k, reply.type, reply.body, reply.len));
+	bool sent = reply->type == 0 ||
+	            (reply->big != NULL ? send_big_frame(k, reply->type, reply->big, reply->len)
+	                                : send_frame(k, reply->type, reply->body, reply->len));
 
-	rr_free(reply.big);
+	rr_free(reply->big);
+	reply->big = NULL;
 	return sent;
 }
 
@@ -473,7 +504,6 @@ static void drain_acks(const client_t *k, const rr_net_client_slot_t *s, conn_st
 
 	while (handled < DRAIN_FRAMES_MAX && !atomic_load(k->cl->stopping)) {
 		rr_net_frame_header_t fh;
-		rr_net_client_reply_t reply;
 
 		if (!read_exact(k, st->hdr + st->hdr_got, sizeof(st->hdr) - st->hdr_got, 0) ||
 		    rr_net_frame_header_decode(st->hdr, &fh) != RR_OK || fh.type != RR_NET_FRAME_ACK) {
@@ -488,14 +518,17 @@ static void drain_acks(const client_t *k, const rr_net_client_slot_t *s, conn_st
 			break;
 		}
 
-		memset(&reply, 0, sizeof(reply));
-		k->cl->hooks.handle(k->cl->hooks.ctx, s->session_id, s->principal, fh.type, body,
-		                    fh.body_len, &reply);
-		rr_free(body);
-		rr_free(reply.big);
+		if (!run_request(k, s, st, fh.type, body, fh.body_len)) {
+			break;
+		}
 
-		if (reply.feed != NULL && k->cl->hooks.feed_release != NULL) {
-			k->cl->hooks.feed_release(k->cl->hooks.ctx, reply.feed);
+		rr_net_client_reply_t *reply = &st->req->pub.reply;
+
+		rr_free(reply->big);
+		reply->big = NULL;
+
+		if (reply->feed != NULL && k->cl->hooks.feed_release != NULL) {
+			k->cl->hooks.feed_release(k->cl->hooks.ctx, reply->feed);
 		}
 
 		handled++;
@@ -512,8 +545,16 @@ static void serve_loop(const client_t *k, const rr_net_client_slot_t *s)
 	uint64_t now = 0;
 
 	memset(&st, 0, sizeof(st));
+	st.req = rr_net_conn_req_create(k->cl->hooks.req_bytes);
+
+	if (st.req == NULL) {
+		RR_LOG_WARN("closing client session %llu: no memory for its request",
+		            (unsigned long long) s->session_id);
+		return;
+	}
 
 	if (!deadline_after(IDLE_US, &st.idle_deadline) || !deadline_after(0, &st.last_rx_us)) {
+		rr_net_conn_req_destroy(st.req);
 		return;
 	}
 
@@ -549,12 +590,16 @@ static void serve_loop(const client_t *k, const rr_net_client_slot_t *s)
 		}
 	}
 
-	if (*k->write_failed) {
+	if (*k->write_failed && !st.req_lost) {
 		drain_acks(k, s, &st);
 	}
 
 	wake_disable(k, &st);
 	release_feeds(k, &st);
+
+	if (!st.req_lost) {
+		rr_net_conn_req_destroy(st.req);
+	}
 }
 
 /* Returns true when the session started. */

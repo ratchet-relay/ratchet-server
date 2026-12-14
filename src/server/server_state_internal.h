@@ -299,11 +299,10 @@ struct rr_server {
 	rr_net_peers_t *net; /* NULL for a single voting node. Started after consensus */
 
 	/*
-	 * Client requests. Client threads queue them under cl_mu and wait. The Raft thread answers
+	 * Client requests. Client threads queue them under cl_mu. The Raft thread answers
 	 * them in rr_server_clients_pump and owns cl_pending.
 	 */
 	rr_mutex_t cl_mu;
-	rr_cond_t cl_cv;
 	bool cl_ready;
 	bool cl_closing;
 	struct client_req *cl_head;

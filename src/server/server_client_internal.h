@@ -15,10 +15,6 @@
 #include "ratchet/txn/acl.h"
 #include "server_state_internal.h"
 
-/*
- * A client request lives on the stack of its client thread, which waits until done is set. The Raft
- * thread owns it from the queue until it calls rr_srvcl_complete.
- */
 /* A propose_blob call of an extension handler, queued as a request of type RR_SRVCL_EXT_PROPOSE. */
 typedef struct rr_srvext_propose {
 	const char *ext;
@@ -50,15 +46,25 @@ typedef struct rr_srvsample {
 	char dir[RR_PATH_MAX + RR_TOPIC_NAME_MAX + 48];
 } rr_srvsample_t;
 
+/* A thread that blocks for its request waits on this until done is set. */
+typedef struct rr_srvcl_waiter rr_srvcl_waiter_t;
+
+/*
+ * A client request lives in the request slot of its connection (net set), or on the stack of a
+ * thread that blocks for it (waiter set). The Raft thread owns it from the queue until it calls
+ * rr_srvcl_complete.
+ */
 typedef struct client_req {
 	struct client_req *next;
+	rr_net_client_req_t *net;        /* complete it with rr_net_client_complete */
+	rr_srvcl_waiter_t *waiter;       /* or wake this */
+	uint8_t seek[RR_NET_SEEK_BYTES]; /* the body of a SEEK by TIME turned into a SEQUENCE seek */
 	const char *principal;
 	uint64_t session_id;
 	uint8_t type; /* a frame type, or RR_SRVCL_CLOSE */
 	const uint8_t *body;
 	size_t len;
 	rr_net_client_reply_t *reply;
-	bool done;       /* guarded by cl_mu */
 	bool ext_run;    /* an EXT_COMMAND that passed the checks: the client thread runs it */
 	bool sample_run; /* a SAMPLE that passed the checks: the client thread reads the message */
 	rr_srvsample_t sample;
@@ -162,7 +168,7 @@ uint32_t rr_srvcl_request_id(const uint8_t *body, size_t len);
 
 void rr_srvcl_set_error(rr_net_client_reply_t *r, uint32_t request_id, uint16_t code);
 
-/* The reply is complete: wake the client thread. It owns the request again after this. */
+/* The reply is complete: hand the request back. Its owner may free it at once after this. */
 void rr_srvcl_complete(struct rr_server *srv, client_req_t *req);
 
 /*
@@ -223,7 +229,7 @@ void rr_srvextfile_answer(struct rr_server *srv, client_req_t *req);
 /* Raft thread. blob_get of an extension handler: reads the blob and completes the request. */
 void rr_srvextcmd_blob(struct rr_server *srv, client_req_t *req);
 
-/* Client thread. Queue the request and block until the Raft thread has answered it. */
+/* Any thread but the Raft thread. Queue the request and block until the Raft thread answered it. */
 void rr_srvcl_submit(struct rr_server *srv, client_req_t *req, uint32_t rid);
 
 /* Point the client at the leader of the group, or tell it that no leader is known. */

@@ -32,20 +32,34 @@ void rr_srvcl_set_error(rr_net_client_reply_t *r, uint32_t request_id, uint16_t 
 	r->len = RR_NET_ERROR_BYTES;
 }
 
-/* The reply is rr_srvcl_complete: wake the client thread. It owns the request again after this. */
+struct rr_srvcl_waiter {
+	rr_mutex_t mu;
+	rr_cond_t cv;
+	bool done; /* under mu */
+};
+
 void rr_srvcl_complete(struct rr_server *srv, client_req_t *req)
 {
-	if (rr_mutex_lock(&srv->cl_mu) != RR_OK) {
+	RR_UNUSED(srv);
+
+	if (req->net != NULL) {
+		rr_net_client_complete(req->net);
+		return;
+	}
+
+	rr_srvcl_waiter_t *w = req->waiter;
+
+	if (rr_mutex_lock(&w->mu) != RR_OK) {
 		RR_LOG_ERROR("cannot answer a client request: the lock failed");
 		return;
 	}
 
-	req->done = true;
+	w->done = true;
 
-	rr_status_t st = rr_cond_broadcast(&srv->cl_cv);
+	rr_status_t st = rr_cond_signal(&w->cv);
 
 	RR_UNUSED(st);
-	st = rr_mutex_unlock(&srv->cl_mu);
+	st = rr_mutex_unlock(&w->mu);
 	RR_UNUSED(st);
 }
 
@@ -1409,13 +1423,13 @@ void rr_server_clients_pump(struct rr_server *srv)
 	rr_srvtxn_tick(srv);
 }
 
-/* Client thread. Queue the request and block until the Raft thread has answered, or the server
- * closes. */
-static void submit(struct rr_server *srv, client_req_t *req, uint32_t rid)
+/* Queue the request for the Raft thread. False when it was not queued: the reply holds the error.
+ */
+static bool enqueue(struct rr_server *srv, client_req_t *req, uint32_t rid)
 {
 	if (rr_mutex_lock(&srv->cl_mu) != RR_OK) {
 		rr_srvcl_set_error(req->reply, rid, RR_NET_ERR_INTERNAL);
-		return;
+		return false;
 	}
 
 	if (srv->cl_closing || srv->cl_queued >= atomic_load(&srv->cl_max)) {
@@ -1424,7 +1438,7 @@ static void submit(struct rr_server *srv, client_req_t *req, uint32_t rid)
 		rr_status_t st = rr_mutex_unlock(&srv->cl_mu);
 
 		RR_UNUSED(st);
-		return;
+		return false;
 	}
 
 	if (srv->cl_tail != NULL) {
@@ -1440,27 +1454,60 @@ static void submit(struct rr_server *srv, client_req_t *req, uint32_t rid)
 
 	RR_UNUSED(st);
 	rr_server_wake(srv);
+	return true;
+}
 
-	if (rr_mutex_lock(&srv->cl_mu) != RR_OK) {
-		RR_LOG_ERROR("a client thread cannot wait for its answer: the lock failed");
-		return;
+/*
+ * Queue the request and block until the Raft thread has answered it. True when it was answered;
+ * false with the error in the reply when it was not queued.
+ */
+static bool submit_wait(struct rr_server *srv, client_req_t *req, uint32_t rid)
+{
+	rr_srvcl_waiter_t w = {.done = false};
+
+	if (rr_mutex_init(&w.mu) != RR_OK) {
+		rr_srvcl_set_error(req->reply, rid, RR_NET_ERR_INTERNAL);
+		return false;
 	}
 
-	while (!req->done) {
-		st = rr_cond_wait(&srv->cl_cv, &srv->cl_mu);
+	if (rr_cond_init(&w.cv) != RR_OK) {
+		rr_mutex_destroy(&w.mu);
+		rr_srvcl_set_error(req->reply, rid, RR_NET_ERR_INTERNAL);
+		return false;
+	}
 
-		if (st != RR_OK) {
-			break;
+	req->net = NULL;
+	req->waiter = &w;
+
+	bool queued = enqueue(srv, req, rid);
+	rr_status_t st = queued ? rr_mutex_lock(&w.mu) : RR_OK;
+
+	if (queued && st == RR_OK) {
+		while (!w.done && st == RR_OK) {
+			st = rr_cond_wait(&w.cv, &w.mu);
 		}
+
+		rr_status_t un = rr_mutex_unlock(&w.mu);
+
+		st = st != RR_OK ? st : un;
 	}
 
-	st = rr_mutex_unlock(&srv->cl_mu);
-	RR_UNUSED(st);
+	if (st != RR_OK) {
+		RR_LOG_ERROR("a thread cannot wait for its client request: the lock failed, status %d",
+		             (int) st);
+	}
+
+	req->waiter = NULL;
+	rr_cond_destroy(&w.cv);
+	rr_mutex_destroy(&w.mu);
+	return queued && st == RR_OK;
 }
 
 void rr_srvcl_submit(struct rr_server *srv, client_req_t *req, uint32_t rid)
 {
-	submit(srv, req, rid);
+	bool answered = submit_wait(srv, req, rid);
+
+	RR_UNUSED(answered);
 }
 
 /*
@@ -1504,45 +1551,56 @@ static bool resolve_seek_time(struct rr_server *srv, uint64_t session_id, const 
 	return true;
 }
 
-static void client_handle(void *ctx, uint64_t session_id, const char *principal, uint8_t type,
-                          const uint8_t *body, size_t len, rr_net_client_reply_t *reply)
+static int client_handle(void *ctx, uint64_t session_id, const char *principal,
+                         rr_net_client_req_t *net)
 {
-	client_req_t req = {0};
-	uint8_t seek[RR_NET_SEEK_BYTES];
+	client_req_t *req = net->server;
+	const uint8_t *body = net->body;
+	uint8_t type = net->type;
+	rr_net_client_reply_t *reply = &net->reply;
+
+	memset(req, 0, sizeof(*req));
 
 	/* A stuck Raft thread cannot answer: do not queue behind it. */
 	if (type == RR_NET_FRAME_HEALTH && rr_srvhealth_stale(ctx)) {
-		rr_srvcl_set_error(reply, rr_srvcl_request_id(body, len), RR_NET_ERR_BUSY);
-		return;
+		rr_srvcl_set_error(reply, rr_srvcl_request_id(body, net->len), RR_NET_ERR_BUSY);
+		return RR_NET_CLIENT_DONE;
 	}
 
 	/* A SEEK by time scans the topic: do it here, on the client thread, not on the Raft thread. */
-	if (type == RR_NET_FRAME_SEEK && resolve_seek_time(ctx, session_id, body, len, seek, reply)) {
+	if (type == RR_NET_FRAME_SEEK &&
+	    resolve_seek_time(ctx, session_id, body, net->len, req->seek, reply)) {
 		if (reply->type != 0) {
-			return;
+			return RR_NET_CLIENT_DONE;
 		}
 
-		body = seek;
+		body = req->seek;
 	}
 
-	req.principal = principal;
-	req.session_id = session_id;
-	req.type = type;
-	req.body = body;
-	req.len = len;
-	req.reply = reply;
-	submit(ctx, &req, rr_srvcl_request_id(body, len));
+	req->principal = principal;
+	req->session_id = session_id;
+	req->type = type;
+	req->body = body;
+	req->len = net->len;
+	req->reply = reply;
 
-	/* An extension handler may block: it runs here, on the client thread, not on the Raft thread.
-	 */
-	if (req.ext_run) {
-		rr_srvextcmd_run(ctx, &req);
+	uint32_t rid = rr_srvcl_request_id(body, net->len);
+
+	/* An extension handler or a SAMPLE read may block: they run here, not on the Raft thread. */
+	if (type == RR_NET_FRAME_EXT_COMMAND || type == RR_NET_FRAME_SAMPLE) {
+		if (submit_wait(ctx, req, rid) && req->ext_run) {
+			rr_srvextcmd_run(ctx, req);
+		}
+
+		if (req->sample_run) {
+			rr_srvsample_run(ctx, req);
+		}
+
+		return RR_NET_CLIENT_DONE;
 	}
 
-	/* A SAMPLE reads a segment file: it runs here, on the client thread. */
-	if (req.sample_run) {
-		rr_srvsample_run(ctx, &req);
-	}
+	req->net = net;
+	return enqueue(ctx, req, rid) ? RR_NET_CLIENT_PENDING : RR_NET_CLIENT_DONE;
 }
 
 /* Client thread: the next frame of a subscription, or false when it has none now. */
@@ -1569,8 +1627,7 @@ static bool client_admit(void *ctx, const char *principal)
 	req.principal = principal;
 	req.type = RR_SRVCL_ADMIT;
 	req.reply = &reply;
-	submit(ctx, &req, 0);
-	return req.done && req.admitted;
+	return submit_wait(ctx, &req, 0) && req.admitted;
 }
 
 /* Client thread. The class decides which connection reserve the principal may use. */
@@ -1583,8 +1640,7 @@ static int client_classify(void *ctx, const char *principal)
 	req.principal = principal;
 	req.type = RR_SRVCL_ADMIT;
 	req.reply = &reply;
-	submit(ctx, &req, 0);
-	return req.done ? req.cls : RR_NET_CLASS_NORMAL;
+	return submit_wait(ctx, &req, 0) ? req.cls : RR_NET_CLASS_NORMAL;
 }
 
 /* The session is over: the Raft thread drops its open transaction. */
@@ -1597,7 +1653,10 @@ static void client_closed(void *ctx, uint64_t session_id)
 	req.session_id = session_id;
 	req.type = RR_SRVCL_CLOSE;
 	req.reply = &reply;
-	submit(ctx, &req, 0);
+
+	bool answered = submit_wait(ctx, &req, 0);
+
+	RR_UNUSED(answered);
 }
 
 rr_status_t rr_server_clients_init(struct rr_server *srv)
@@ -1605,13 +1664,6 @@ rr_status_t rr_server_clients_init(struct rr_server *srv)
 	rr_status_t st = rr_mutex_init(&srv->cl_mu);
 
 	if (st != RR_OK) {
-		return st;
-	}
-
-	st = rr_cond_init(&srv->cl_cv);
-
-	if (st != RR_OK) {
-		rr_mutex_destroy(&srv->cl_mu);
 		return st;
 	}
 
@@ -1640,6 +1692,7 @@ void rr_server_clients_hooks(struct rr_server *srv, rr_net_client_hooks_t *out)
 	out->txn_max_bytes = (uint32_t) srv->cfg.global.txn_max_bytes;
 	out->txn_max_messages = srv->cfg.global.txn_max_messages;
 	out->txn_timeout_ms = srv->cfg.global.txn_timeout_ms;
+	out->req_bytes = sizeof(client_req_t);
 	out->ctx = srv;
 }
 
@@ -1686,7 +1739,6 @@ void rr_server_clients_close(struct rr_server *srv)
 void rr_server_clients_destroy(struct rr_server *srv)
 {
 	if (srv->cl_ready) {
-		rr_cond_destroy(&srv->cl_cv);
 		rr_mutex_destroy(&srv->cl_mu);
 		srv->cl_ready = false;
 	}

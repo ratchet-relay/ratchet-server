@@ -492,19 +492,20 @@ void rr_server_make_ops(rr_server_group_t *g, rr_consensus_ops_t *ops)
 
 void rr_server_wake(struct rr_server *srv)
 {
-	if (!atomic_load(&srv->sleeping)) {
-		return;
-	}
-
 	if (rr_mutex_lock(&srv->wake_mu) != RR_OK) {
 		return;
 	}
 
+	/* Set even when awake: a Raft thread between its last look and its sleep must not sleep. */
 	srv->wake_ready = true;
 
-	rr_status_t st = rr_cond_signal(&srv->wake_cv);
+	if (atomic_load(&srv->sleeping)) {
+		rr_status_t st = rr_cond_signal(&srv->wake_cv);
 
-	RR_UNUSED(st);
-	st = rr_mutex_unlock(&srv->wake_mu);
+		RR_UNUSED(st);
+	}
+
+	rr_status_t st = rr_mutex_unlock(&srv->wake_mu);
+
 	RR_UNUSED(st);
 }
