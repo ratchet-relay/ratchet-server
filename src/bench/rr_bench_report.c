@@ -100,12 +100,62 @@ static void connect_print(FILE *out, const char *name, const bench_report_t *r)
 	latency_lines(out, &r->latency, "connects");
 }
 
+static void check_line(FILE *out, const char *label, uint64_t v, const char *what)
+{
+	fprintf(out, "  %-12s %14" PRIu64 " %s\n", label, v, what);
+}
+
+/* Every count is of the process, librr_client's allocations included. */
+static void consume_print(FILE *out, const char *name, const bench_report_t *r)
+{
+	const bench_cons_report_t *p = &r->cons;
+	uint64_t n = r->messages;
+
+	fprintf(out,
+	        "%s: %" PRIu64 " messages in %" PRIu64 " batches over %" PRIu64 " consumers, %" PRIu64
+	        " backlog (not timed)\n",
+	        name, n, p->batches, p->connections, p->backlog);
+	time_line(out, "elapsed", r->elapsed_us, n, "msg");
+	time_line(out, "cpu user", r->user_us, n, "msg");
+	time_line(out, "cpu sys", r->sys_us, n, "msg");
+	count_line(out, "allocs", r->allocs, n, "msg");
+	count_line(out, "alloc bytes", r->alloc_bytes, n, "msg");
+	count_line(out, "value bytes", p->value_bytes, n, "msg");
+	count_line(out, "acks", p->acks, n, "msg");
+
+	if (r->elapsed_us > 0) {
+		fprintf(out, "  %-12s %14.1f messages / s (timing)\n", "rate",
+		        (double) n * 1e6 / (double) r->elapsed_us);
+	}
+
+	latency_lines(out, &r->latency, "messages from commit");
+	latency_lines(out, &r->e2e, "messages from the planned send");
+	check_line(out, "sources", p->sources, "publish connections, the most of one consumer");
+	check_line(out, "redelivered", p->redelivered, "messages flagged as sent before");
+	check_line(out, "topic gaps", p->topic_gaps, "topic sequences skipped");
+	check_line(out, "topic repeat", p->topic_repeats, "messages at or below the sequence before");
+	check_line(out, "time back", p->time_back, "messages committed before the one before");
+	check_line(out, "txn breaks", p->txn_breaks, "transactions that overlap");
+	check_line(out, "foreign", p->foreign, "values without a sound publish header");
+	check_line(out, "source gaps", p->source_gaps, "publish sequences skipped");
+	check_line(out, "source back", p->source_back, "messages at or below their publish sequence");
+	check_line(out, "sources full", p->sources_full, "messages beyond the source table");
+	check_line(out, "ended", p->ended, "subscriptions the server ended");
+	check_line(out, "lost", p->lost, "consumer connections that failed");
+	check_line(out, "stalls", p->stalls, "consumers with no message for --idle");
+}
+
 void bench_report_print(FILE *out, const char *name, const bench_report_t *r)
 {
 	uint64_t n = r->messages;
 
 	if (r->conn.connections > 0) {
 		connect_print(out, name, r);
+		return;
+	}
+
+	if (r->cons.connections > 0) {
+		consume_print(out, name, r);
 		return;
 	}
 

@@ -373,6 +373,59 @@ static rr_status_t read_publish(reader_t *rd, void *ctx)
 	return st;
 }
 
+static rr_status_t read_latency(reader_t *rd, void *ctx);
+
+static rr_status_t read_consume(reader_t *rd, void *ctx)
+{
+	bench_report_t *r = ctx;
+	bench_cons_report_t *p = &r->cons;
+	field_t f[] = {u64("connections", &p->connections),
+	               u64("ack_every", &p->ack_every),
+	               u64("batch_max", &p->batch_max),
+	               u64("batch_bytes", &p->batch_bytes),
+	               u64("batches", &p->batches),
+	               u64("acks", &p->acks),
+	               u64("value_bytes", &p->value_bytes),
+	               u64("backlog", &p->backlog),
+	               u64("sources", &p->sources),
+	               u64("redelivered", &p->redelivered),
+	               u64("topic_gaps", &p->topic_gaps),
+	               u64("topic_repeats", &p->topic_repeats),
+	               u64("time_back", &p->time_back),
+	               u64("txn_breaks", &p->txn_breaks),
+	               u64("foreign", &p->foreign),
+	               u64("source_gaps", &p->source_gaps),
+	               u64("source_back", &p->source_back),
+	               u64("sources_full", &p->sources_full),
+	               u64("ended", &p->ended),
+	               u64("lost", &p->lost),
+	               u64("stalls", &p->stalls),
+	               sub("e2e_us", read_latency, &r->e2e)};
+
+	return read_object(rd, f, sizeof(f) / sizeof(f[0]));
+}
+
+/* Each consumed message is timed or backlog, and only a timed one can have an e2e time. */
+static rr_status_t check_consume(const reader_t *rd, const bench_report_t *r)
+{
+	const bench_cons_report_t *p = &r->cons;
+
+	if (p->connections == 0) {
+		return p->ack_every == 0 && p->batches == 0 && r->e2e.count == 0
+		           ? RR_OK
+				   : bad(rd, "consume counts without consumers");
+	}
+
+	if (p->ack_every == 0 || p->ack_every > BENCH_CONS_ACK_EVERY_MAX ||
+	    p->batch_max > RRC_BATCH_MESSAGES_MAX || p->backlog > r->messages ||
+	    r->messages - p->backlog != r->latency.count || r->e2e.count > r->latency.count ||
+	    p->batches != r->transactions) {
+		return bad(rd, "the consume counts do not add up");
+	}
+
+	return RR_OK;
+}
+
 /* [[LOWER, COUNT], ...]: each LOWER a bucket bound above the one before, each COUNT above 0. */
 static rr_status_t read_buckets(reader_t *rd, void *ctx)
 {
@@ -551,6 +604,7 @@ static rr_status_t read_record(reader_t *rd, bench_record_t *out)
 	               sub("replicate", read_replicate, &out->report.repl),
 	               sub("connect", read_connect, &out->report.conn),
 	               sub("publish", read_publish, &out->report.pub),
+	               sub("consume", read_consume, &out->report),
 	               sub("latency_us", read_latency, &out->report.latency),
 	               sub("budgets", read_budgets, NULL)};
 
@@ -582,6 +636,12 @@ static rr_status_t read_record(reader_t *rd, bench_record_t *out)
 
 	if (out->merged == 0) {
 		return bad(rd, "merged is 0");
+	}
+
+	st = check_consume(rd, &out->report);
+
+	if (st != RR_OK) {
+		return st;
 	}
 
 	skip_space(rd);

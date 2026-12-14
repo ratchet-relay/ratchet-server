@@ -7,6 +7,8 @@ add_library(rr_bench_fixture STATIC
 	rr_bench_commit.c
 	rr_bench_compare.c
 	rr_bench_connect.c
+	rr_bench_consume.c
+	rr_bench_consume_check.c
 	rr_bench_publish.c
 	rr_bench_data.c
 	rr_bench_fixture.c

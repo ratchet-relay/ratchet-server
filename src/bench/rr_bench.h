@@ -130,6 +130,32 @@ typedef struct bench_pub_report {
 	uint64_t message_size; /* bytes of each value */
 } bench_pub_report_t;
 
+/* What consume adds to a report. Zero for the other commands. */
+typedef struct bench_cons_report {
+	uint64_t connections; /* threads, each with one consumer of its own subscription name */
+	uint64_t ack_every;   /* messages received before an acknowledgment, at a batch end */
+	uint64_t batch_max;   /* messages per batch asked of the server; 0: its default */
+	uint64_t batch_bytes; /* bytes per batch asked of the server; 0: its default */
+	uint64_t batches;
+	uint64_t acks;
+	uint64_t value_bytes;
+	uint64_t backlog;     /* messages committed before the run started: not timed */
+	uint64_t sources;     /* publish connections seen, the most of any one consumer */
+	uint64_t redelivered; /* messages the server flagged as sent before */
+	/* Each count below fails the run. */
+	uint64_t topic_gaps;    /* topic sequences skipped */
+	uint64_t topic_repeats; /* messages at or below the topic sequence before them */
+	uint64_t time_back;     /* messages committed before the message before them */
+	uint64_t txn_breaks;    /* a transaction that starts before the one before it ended */
+	uint64_t foreign;       /* values without the publish header, or an id that does not match */
+	uint64_t source_gaps;   /* sequences of a publish connection skipped */
+	uint64_t source_back;   /* messages at or below the sequence of their connection before */
+	uint64_t sources_full;  /* messages of a publish connection the source table had no room for */
+	uint64_t ended;         /* consumers whose subscription the server ended */
+	uint64_t lost;          /* consumers whose connection failed */
+	uint64_t stalls;        /* consumers that got no message for --idle before their count */
+} bench_cons_report_t;
+
 /* Below BENCH_HIST_LINEAR us each value has its own bucket; each power of two above has 128. */
 #define BENCH_HIST_SUB_BITS 7u
 #define BENCH_HIST_LINEAR (2u << BENCH_HIST_SUB_BITS)
@@ -203,7 +229,10 @@ typedef struct bench_report {
 	bench_repl_report_t repl;
 	bench_conn_report_t conn;
 	bench_pub_report_t pub;
-	bench_hist_t latency; /* of each transaction, of each connect, or of each publish request */
+	bench_cons_report_t cons;
+	/* Of each transaction, connect or publish request, or of each consumed message from commit. */
+	bench_hist_t latency;
+	bench_hist_t e2e; /* consume: of each message, from the planned send time of its publish */
 } bench_report_t;
 
 void bench_report_add(bench_report_t *r, const bench_sample_t *before, const bench_sample_t *after);
@@ -418,6 +447,91 @@ bool bench_publish_poll(bench_publish_run_t *run);
 /* Joins the threads, fills r and frees run. */
 rr_status_t bench_publish_finish(bench_publish_run_t *run, bench_report_t *r);
 
+/* A guess: 4 publish processes of BENCH_CONNECTIONS_MAX connections each. */
+#define BENCH_CONS_SOURCES_MAX 4096u
+/* A guess: far above the server's default window of 1000 unacknowledged messages. */
+#define BENCH_CONS_ACK_EVERY_MAX 65536u
+#define BENCH_CONS_IDLE_MIN_MS 100u
+#define BENCH_CONS_IDLE_MAX_MS (3600u * 1000u)
+/* RRC_SUB_NAME_MAX less "-1023", the index of the last consumer. */
+#define BENCH_CONS_PREFIX_MAX 122u
+
+/* One publish connection: the run id and connection of the publish header. */
+typedef struct bench_source {
+	uint64_t run_id;
+	uint64_t next_seq; /* the sequence expected of its next message */
+	uint32_t conn;
+	bool used;
+} bench_source_t;
+
+/* The checks of one consumer, which owns it. */
+typedef struct bench_cons_check {
+	bench_cons_report_t counts; /* the counts of the checks; the rest stays 0 */
+	bench_source_t *sources;    /* BENCH_CONS_SOURCES_MAX slots */
+	uint32_t source_count;
+	uint64_t last_seq;
+	uint64_t last_commit_us;
+	bool any;    /* a message came: last_seq and last_commit_us hold */
+	bool in_txn; /* the message before did not end its transaction */
+} bench_cons_check_t;
+
+/* RR_ERR_NOMEM when the source table cannot be allocated. */
+rr_status_t bench_cons_check_init(bench_cons_check_t *k);
+
+void bench_cons_check_free(bench_cons_check_t *k);
+
+/*
+ * Check one message against the ones before it and count what is wrong. Returns true, with the
+ * planned send time of its publish in *planned_wall_us, when the value holds a sound header.
+ */
+bool bench_cons_check_message(bench_cons_check_t *k, const rrc_message_t *m,
+                              uint64_t *planned_wall_us);
+
+/* The sum of the counts that fail a run. */
+uint64_t bench_cons_failures(const bench_cons_report_t *c);
+
+/*
+ * Consume a topic with one thread per consumer, each under a subscription name of its own, so
+ * every consumer reads the whole topic from the first message the topic keeps. A message committed
+ * after the start is timed from its commit (latency) and from its planned send (e2e); one
+ * committed before is backlog. Each message is checked; bench_cons_failures counts what failed.
+ */
+typedef struct bench_consume {
+	rrc_options_t conn;   /* the node and the TLS files */
+	const char *topic;    /* must exist */
+	const char *prefix;   /* subscription names are prefix-i; NULL: rr_bench-<run id>-i */
+	uint32_t connections; /* threads, each with one consumer */
+	uint64_t count;       /* messages per consumer; 0 with a duration */
+	uint64_t duration_us; /* 0 when the run has a count */
+	uint32_t ack_every;   /* acknowledge at the end of a batch once this many came unacked */
+	uint32_t batch_max;   /* 0: the server default */
+	uint32_t batch_bytes; /* 0: the server default */
+	uint64_t idle_us;     /* with a count, a consumer that gets nothing this long fails */
+	uint64_t run_id;      /* in the default names; 0: random at the start */
+	uint64_t interval_us; /* 0: no interval lines */
+	FILE *interval_out;
+} bench_consume_t;
+
+void bench_consume_defaults(bench_consume_t *c);
+
+/* RR_ERR_INVALID, with the reason on stderr, when the options do not go together. */
+rr_status_t bench_consume_check(const bench_consume_t *c);
+
+typedef struct bench_consume_run bench_consume_run_t;
+
+/*
+ * Open every consumer. The caller then calls bench_consume_poll until it returns true, and may
+ * tick servers of this process in between, then bench_consume_finish. A consumer that cannot
+ * open fails the run.
+ */
+rr_status_t bench_consume_start(const bench_consume_t *c, bench_consume_run_t **out);
+
+/* Writes the interval lines that are due. True when every thread ended. */
+bool bench_consume_poll(bench_consume_run_t *run);
+
+/* Joins the threads, fills r and frees run. */
+rr_status_t bench_consume_finish(bench_consume_run_t *run, bench_report_t *r);
+
 /* a / b <= c / d, exactly, with no rounding. b and d are above 0. */
 bool bench_frac_le(uint64_t a, uint64_t b, uint64_t c, uint64_t d);
 
@@ -503,7 +617,7 @@ typedef struct bench_run {
 } bench_run_t;
 
 #define BENCH_RECORD_FORMAT 1u
-/* A full histogram takes 2,560 bucket pairs of at most 33 bytes: 84.5 KB. */
+/* A full histogram takes 2,560 bucket pairs of at most 33 bytes: 84.5 KB. A record has two. */
 #define BENCH_RECORD_MAX (256u * 1024u)
 #define BENCH_ARGS_MAX (8u * 1024u)
 
@@ -622,6 +736,7 @@ int bench_apply(int argc, char **argv);
 int bench_replicate(int argc, char **argv);
 int bench_connect(int argc, char **argv);
 int bench_publish(int argc, char **argv);
+int bench_consume(int argc, char **argv);
 int bench_compare(int argc, char **argv);
 int bench_merge(int argc, char **argv);
 

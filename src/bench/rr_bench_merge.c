@@ -70,11 +70,27 @@ rr_status_t bench_merge_check(const bench_record_t *first, const bench_record_t 
 		return RR_ERR_INVALID;
 	}
 
-	if (next->report.latency.overflow > 0) {
+	const bench_cons_report_t *ca = &first->report.cons;
+	const bench_cons_report_t *cb = &next->report.cons;
+
+	/* Latencies of consumers that ask for other batches do not add up to one. */
+	if (ca->ack_every != cb->ack_every || ca->batch_max != cb->batch_max ||
+	    ca->batch_bytes != cb->batch_bytes) {
+		fprintf(err,
+		        "rr_bench: cannot merge consume runs of another ack_every, batch_max or "
+		        "batch_bytes (%" PRIu64 " %" PRIu64 " %" PRIu64 ", %" PRIu64 " %" PRIu64 " %" PRIu64
+		        ")\n",
+		        ca->ack_every, ca->batch_max, ca->batch_bytes, cb->ack_every, cb->batch_max,
+		        cb->batch_bytes);
+		return RR_ERR_INVALID;
+	}
+
+	if (next->report.latency.overflow > 0 || next->report.e2e.overflow > 0) {
 		fprintf(err,
 		        "rr_bench: cannot merge a run with a latency overflow (%" PRIu64
-		        " transactions at %" PRIu64 " us or more)\n",
-		        next->report.latency.overflow, (uint64_t) BENCH_HIST_TOP);
+		        " values at %" PRIu64 " us or more)\n",
+		        next->report.latency.overflow + next->report.e2e.overflow,
+		        (uint64_t) BENCH_HIST_TOP);
 		return RR_ERR_INVALID;
 	}
 
@@ -115,7 +131,23 @@ rr_status_t bench_merge_add(bench_record_t *acc, const bench_record_t *next)
 	    add_to(&sum.pub.conflicts, b->pub.conflicts) &&
 	    add_to(&sum.pub.redirects, b->pub.redirects) &&
 	    add_to(&sum.pub.window_full, b->pub.window_full) &&
-	    bench_hist_add(&sum.latency, &b->latency) == RR_OK;
+	    add_to(&sum.cons.connections, b->cons.connections) &&
+	    add_to(&sum.cons.batches, b->cons.batches) && add_to(&sum.cons.acks, b->cons.acks) &&
+	    add_to(&sum.cons.value_bytes, b->cons.value_bytes) &&
+	    add_to(&sum.cons.backlog, b->cons.backlog) &&
+	    add_to(&sum.cons.redelivered, b->cons.redelivered) &&
+	    add_to(&sum.cons.topic_gaps, b->cons.topic_gaps) &&
+	    add_to(&sum.cons.topic_repeats, b->cons.topic_repeats) &&
+	    add_to(&sum.cons.time_back, b->cons.time_back) &&
+	    add_to(&sum.cons.txn_breaks, b->cons.txn_breaks) &&
+	    add_to(&sum.cons.foreign, b->cons.foreign) &&
+	    add_to(&sum.cons.source_gaps, b->cons.source_gaps) &&
+	    add_to(&sum.cons.source_back, b->cons.source_back) &&
+	    add_to(&sum.cons.sources_full, b->cons.sources_full) &&
+	    add_to(&sum.cons.ended, b->cons.ended) && add_to(&sum.cons.lost, b->cons.lost) &&
+	    add_to(&sum.cons.stalls, b->cons.stalls) &&
+	    bench_hist_add(&sum.latency, &b->latency) == RR_OK &&
+	    bench_hist_add(&sum.e2e, &b->e2e) == RR_OK;
 
 	if (!fits) {
 		return RR_ERR_LIMIT;
@@ -124,6 +156,7 @@ rr_status_t bench_merge_add(bench_record_t *acc, const bench_record_t *next)
 	/* The runs went on at the same time. */
 	sum.elapsed_us = b->elapsed_us > sum.elapsed_us ? b->elapsed_us : sum.elapsed_us;
 	sum.pub.drain_us = b->pub.drain_us > sum.pub.drain_us ? b->pub.drain_us : sum.pub.drain_us;
+	sum.cons.sources = b->cons.sources > sum.cons.sources ? b->cons.sources : sum.cons.sources;
 	acc->report = sum;
 	acc->merged = merged;
 	return RR_OK;
