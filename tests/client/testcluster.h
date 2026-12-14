@@ -48,6 +48,12 @@ int tc_start_forming(int nodes);
  */
 int tc_start_joiner(void);
 
+/*
+ * Wait until the joiner, given its member list by add-node, has restarted as a member, within
+ * about 30 s: the restart closes its client connections and refuses new ones. 0 on success.
+ */
+int tc_wait_joiner_member(void);
+
 /* Stop the joiner, wipe its data and start it again on the same port, forming. 0 on success. */
 int tc_restart_joiner(void);
 

@@ -26,6 +26,7 @@ rr_server_t *tc_srv[ALL_NODES];
 static rr_config_t cfgs[ALL_NODES];
 static rr_thread_t threads[ALL_NODES];
 static int slot_index[ALL_NODES];
+static int restarts[ALL_NODES]; /* restarts as a member since start_slot; guarded by state_mu */
 static int active_nodes = TC_NODES;
 static char root[128];
 static rr_mutex_t state_mu;
@@ -187,6 +188,7 @@ static rr_status_t restart_founded(int i, uint64_t *since_us)
 	rr_server_destroy(tc_srv[i]);
 	tc_srv[i] = NULL;
 	*since_us = 0;
+	restarts[i]++;
 	return rr_server_create(&cfgs[i], &tc_srv[i]);
 }
 
@@ -311,6 +313,7 @@ int tc_start_forming(int nodes)
 /* Start the server of slot i with no saved state, on its port. */
 static int start_slot(int i)
 {
+	restarts[i] = 0;
 	make_config(i);
 
 	if (rr_dir_create_all(cfgs[i].global.txlog_dir) != RR_OK ||
@@ -336,6 +339,25 @@ int tc_start_joiner(void)
 	}
 
 	return start_slot(i);
+}
+
+int tc_wait_joiner_member(void)
+{
+	for (int t = 0; t < rrt_tries(600); t++) {
+		rr_mutex_lock(&state_mu);
+
+		bool member = restarts[TC_NODES] > 0 && tc_srv[TC_NODES] != NULL;
+
+		rr_mutex_unlock(&state_mu);
+
+		if (member) {
+			return 0;
+		}
+
+		rr_clock_sleep_ms(50);
+	}
+
+	return 1;
 }
 
 int tc_restart_joiner(void)
