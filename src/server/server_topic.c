@@ -94,12 +94,14 @@ static rr_status_t open_partition(rr_server_group_t *g, const rr_topic_def_t *de
 	}
 
 	rr_segment_t *seg = NULL;
+	bool fresh = false;
 
 	if (st == RR_OK) {
 		st = rr_segment_open(path, 0, kek, synced_next, &seg);
+		fresh = st == RR_ERR_NOT_FOUND;
 	}
 
-	if (st == RR_ERR_NOT_FOUND) {
+	if (fresh) {
 		st = make_segment(g->id, path, def->topic_id, part, base, kek, &seg);
 		*created = *created || st == RR_OK;
 	}
@@ -150,6 +152,12 @@ rr_status_t rr_server_open_topic(void *ctx, const rr_topic_def_t *def, const uin
 	if (st == RR_OK) {
 		st = rr_dir_create_all(dir);
 	}
+
+#ifdef RR_TEST_HOOKS
+	if (st == RR_OK && srv->test_topic_gap != NULL) {
+		srv->test_topic_gap(srv->test_topic_gap_ctx, dir);
+	}
+#endif
 
 	if (st != RR_OK) {
 		RR_LOG_ERROR("cannot create the topic folder, status %d (data_dir = %s)", (int) st,
@@ -259,6 +267,14 @@ static rr_status_t roll_segment(rr_server_group_t *g, const rr_topic_def_t *def,
 	*fresh = seg;
 	return keep_segment(g, seg);
 }
+
+#ifdef RR_TEST_HOOKS
+void rr_server_test_topic_open_gap(rr_server_t *srv, rr_server_test_topic_gap_fn fn, void *ctx)
+{
+	srv->test_topic_gap = fn;
+	srv->test_topic_gap_ctx = ctx;
+}
+#endif
 
 /* The sequence index of a file that was just sealed. It is a speed-up: a failure only logs. */
 static void seal_index(rr_server_group_t *g, const rr_topic_def_t *def, uint32_t part,

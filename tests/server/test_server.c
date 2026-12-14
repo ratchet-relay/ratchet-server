@@ -2412,6 +2412,102 @@ static int group_2_held(const rr_config_t *cfg)
  * A segment from another format version, or with the header of another topic, cannot open while
  * the node runs: its group is held out until a restart, and opens once the file is back.
  */
+#ifdef RR_TEST_HOOKS
+static int g_gap_removes;
+static int g_topic_not_found;
+
+static void gap_remove(void *ctx, const char *topic_dir)
+{
+	RR_UNUSED(ctx);
+
+	if (g_gap_removes > 0) {
+		g_gap_removes--;
+		rm_dir(topic_dir);
+	}
+}
+
+static void gap_sink(void *ctx, rr_log_level_t level, const char *line, size_t len)
+{
+	char buf[RR_LOG_LINE_MAX + 1];
+	char want[64];
+
+	open_failed_sink(ctx, level, line, len);
+	memcpy(buf, line, len);
+	buf[len] = '\0';
+	snprintf(want, sizeof(want), "cannot open a topic segment, status %d ", (int) RR_ERR_NOT_FOUND);
+	g_topic_not_found += level == RR_LOG_ERROR && strstr(buf, want) != NULL;
+}
+#endif
+
+/*
+ * The topic folder is removed between its creation and the partition opens: the open fails with
+ * NOT_FOUND and makes no file. A group open tries again after the wait; an apply stops.
+ */
+static int test_topic_folder_removed(void)
+{
+#ifdef RR_TEST_HOOKS
+	static rr_server_test_group_t tg;
+	static rr_config_t cfg;
+	rr_server_t *srv = NULL;
+	rr_server_topic_spec_t bills = {.name = "bills", .group = "billing", .create_group = true};
+	rr_server_topic_spec_t orders = {.name = "orders", .partition_count = 1};
+	rr_path_kind_t kind = RR_PATH_OTHER;
+	uint32_t id = 0;
+	uint64_t index = 0;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(&cfg, false);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(rr_server_topic_create(srv, &bills, &id, &index) == RR_OK);
+	CHECK(run_topic(srv, index, id) == 0);
+	CHECK(standalone_runs(srv, 2) == 0);
+	rr_server_destroy(srv);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(rr_server_test_group(srv, 2, &tg) == RR_OK && tg.checkpoint_index > 0);
+	g_open_failed = 0;
+	g_open_held = 0;
+	g_topic_not_found = 0;
+	g_gap_removes = 1;
+	rr_log_set_sink(gap_sink, NULL);
+	rr_server_test_topic_open_gap(srv, gap_remove, NULL);
+	rr_server_test_clock_hold(true);
+	rr_server_test_close_group(srv, 2);
+	CHECK(tick_for(srv, 50) == 0);
+	CHECK(rr_server_test_group(srv, 2, &tg) == RR_ERR_NOT_FOUND);
+	CHECK(g_gap_removes == 0 && g_topic_not_found == 1);
+	CHECK(g_open_failed == 1 && g_open_held == 0);
+	rr_server_test_clock_advance(5000001u);
+	CHECK(tick_for(srv, 50) == 0);
+	CHECK(rr_server_test_group(srv, 2, &tg) == RR_OK);
+	CHECK(standalone_runs(srv, 2) == 0);
+	CHECK(rr_path_kind(TOPICS "/2/bills" SEG_FILE, &kind) == RR_OK && kind == RR_PATH_FILE);
+	rr_server_test_clock_hold(false);
+
+	g_gap_removes = 1;
+	CHECK(rr_server_topic_create(srv, &orders, &id, &index) == RR_OK);
+
+	uint64_t start = 0;
+	uint64_t now = 0;
+
+	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
+
+	while (g_topic_not_found < 2 && rr_server_tick(srv) == RR_OK) {
+		CHECK(rr_clock_monotonic_us(&now) == RR_OK && now - start < 5000000u);
+	}
+
+	CHECK(g_gap_removes == 0 && g_topic_not_found == 2);
+	CHECK(!rr_server_topic_settled(srv, index, id));
+	CHECK(rr_path_kind(TOPICS "/1/orders", &kind) == RR_ERR_NOT_FOUND);
+	rr_server_test_topic_open_gap(srv, NULL, NULL);
+	rr_log_set_sink(NULL, NULL);
+	rr_server_destroy(srv);
+#endif
+	return 0;
+}
+
 static int test_group_open_lasting(void)
 {
 #ifdef RR_TEST_HOOKS
@@ -4151,9 +4247,9 @@ int main(void)
 	    test_ext_restore() != 0 || test_ext_missing() != 0 || test_standalone_new_group() != 0 ||
 	    test_unknown_group() != 0 || test_standalone_lost_group() != 0 ||
 	    test_group_open_fails() != 0 || test_group_open_lasting() != 0 ||
-	    test_group_open_applied_read() != 0 || test_group_delete() != 0 || test_ext_file() != 0 ||
-	    test_run_and_stop() != 0 || test_synced_damage(false) != 0 ||
-	    test_synced_damage(true) != 0) {
+	    test_group_open_applied_read() != 0 || test_topic_folder_removed() != 0 ||
+	    test_group_delete() != 0 || test_ext_file() != 0 || test_run_and_stop() != 0 ||
+	    test_synced_damage(false) != 0 || test_synced_damage(true) != 0) {
 		clean();
 		return 1;
 	}
