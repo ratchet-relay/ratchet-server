@@ -20,9 +20,13 @@
 /* Once a frame has started, its body and every reply must finish in this time. */
 #define FRAME_US (10ull * 1000000ull)
 
+/* A guess: caps the ACKs handled after a failed write, so a live client cannot hold the thread. */
+#define DRAIN_FRAMES_MAX 64u
+
 typedef struct client {
 	rr_net_clients_t *cl;
 	rr_net_conn_t *c;
+	bool *write_failed; /* set by the first write that fails */
 } client_t;
 
 static bool deadline_after(uint64_t span_us, uint64_t *deadline)
@@ -89,6 +93,7 @@ static bool write_all(const client_t *k, const uint8_t *buf, size_t len)
 		if (r == RR_NET_IO_DONE) {
 			sent += n;
 		} else if (r == RR_NET_IO_CLOSED || !wait_socket(k, r, deadline)) {
+			*k->write_failed = true;
 			return false;
 		}
 	}
@@ -186,9 +191,9 @@ static bool is_request(uint8_t type)
 }
 
 /* Read the body into a buffer of its own size: most frames are small and a message can be 8 MB. */
-static uint8_t *read_body(const client_t *k, const uint8_t *hdr, uint32_t len)
+static uint8_t *read_body_until(const client_t *k, const uint8_t *hdr, uint32_t len,
+                                uint64_t deadline)
 {
-	uint64_t deadline = 0;
 	uint8_t *body = rr_alloc(RR_MEM_NET, len > 0 ? len : 1u);
 
 	if (body == NULL) {
@@ -196,13 +201,19 @@ static uint8_t *read_body(const client_t *k, const uint8_t *hdr, uint32_t len)
 		return NULL;
 	}
 
-	if (!deadline_after(FRAME_US, &deadline) || !read_exact(k, body, len, deadline) ||
-	    rr_net_frame_check(hdr, body, len) != RR_OK) {
+	if (!read_exact(k, body, len, deadline) || rr_net_frame_check(hdr, body, len) != RR_OK) {
 		rr_free(body);
 		return NULL;
 	}
 
 	return body;
+}
+
+static uint8_t *read_body(const client_t *k, const uint8_t *hdr, uint32_t len)
+{
+	uint64_t deadline = 0;
+
+	return deadline_after(FRAME_US, &deadline) ? read_body_until(k, hdr, len, deadline) : NULL;
 }
 
 /* How often a connection with feeds looks at them when no wake-up comes. A backstop only. */
@@ -455,6 +466,45 @@ static bool still_admitted(const client_t *k, const rr_net_client_slot_t *s, con
 	return false;
 }
 
+/* After a failed write: handle only whole ACKs already received, since no reply can go out. */
+static void drain_acks(const client_t *k, const rr_net_client_slot_t *s, conn_state_t *st)
+{
+	unsigned handled = 0;
+
+	while (handled < DRAIN_FRAMES_MAX && !atomic_load(k->cl->stopping)) {
+		rr_net_frame_header_t fh;
+		rr_net_client_reply_t reply;
+
+		if (!read_exact(k, st->hdr + st->hdr_got, sizeof(st->hdr) - st->hdr_got, 0) ||
+		    rr_net_frame_header_decode(st->hdr, &fh) != RR_OK || fh.type != RR_NET_FRAME_ACK) {
+			break;
+		}
+
+		st->hdr_got = 0;
+
+		uint8_t *body = read_body_until(k, st->hdr, fh.body_len, 0);
+
+		if (body == NULL) {
+			break;
+		}
+
+		memset(&reply, 0, sizeof(reply));
+		k->cl->hooks.handle(k->cl->hooks.ctx, s->session_id, s->principal, fh.type, body,
+		                    fh.body_len, &reply);
+		rr_free(body);
+		rr_free(reply.big);
+
+		if (reply.feed != NULL && k->cl->hooks.feed_release != NULL) {
+			k->cl->hooks.feed_release(k->cl->hooks.ctx, reply.feed);
+		}
+
+		handled++;
+	}
+
+	RR_LOG_DEBUG("client session %llu: a write failed, %u ACKs read after it were handled",
+	             (unsigned long long) s->session_id, handled);
+}
+
 /* One connection. Reads requests, answers them and pushes feed frames until it ends. */
 static void serve_loop(const client_t *k, const rr_net_client_slot_t *s)
 {
@@ -499,6 +549,10 @@ static void serve_loop(const client_t *k, const rr_net_client_slot_t *s)
 		}
 	}
 
+	if (*k->write_failed) {
+		drain_acks(k, s, &st);
+	}
+
 	wake_disable(k, &st);
 	release_feeds(k, &st);
 }
@@ -506,7 +560,8 @@ static void serve_loop(const client_t *k, const rr_net_client_slot_t *s)
 /* Returns true when the session started. */
 static bool serve(rr_net_clients_t *cl, rr_net_client_slot_t *s)
 {
-	client_t k = {cl, s->conn};
+	bool write_failed = false;
+	client_t k = {cl, s->conn, &write_failed};
 	bool established = false;
 
 	if (s->hello.version != RR_NET_CLIENT_VERSION) {
