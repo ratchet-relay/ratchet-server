@@ -29,6 +29,7 @@ void rr_config_defaults(rr_config_t *cfg)
 	snprintf(g->extension_path, sizeof(g->extension_path), "lib/extensions");
 	g->network_threads = 2;
 	g->node_connection_threads = 1;
+	g->client_worker_threads = 2;
 	g->writer_threads = 2;
 	g->indexer_threads = 1;
 	g->encryption_enabled = true;

@@ -205,7 +205,7 @@ static void reply_failure(client_req_t *req, rr_status_t st)
 	}
 }
 
-/* Client thread. It reads files only: it touches no table that the Raft thread owns. */
+/* Worker thread. It reads files only: it touches no table that the Raft thread owns. */
 void rr_srvsample_run(struct rr_server *srv, client_req_t *req)
 {
 	const rr_srvsample_t *s = &req->sample;

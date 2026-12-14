@@ -24,6 +24,9 @@
 /* Most client connections that max_connections allows. One thread serves each. */
 #define RR_CONNECTIONS_MAX 4096u
 
+/* Most client_worker_threads. A guess: a cap on idle threads from a typo, not a measured need. */
+#define RR_CLIENT_WORKER_THREADS_MAX 64u
+
 /* Most messages that batch_max_messages allows. The server checks it equals the protocol limit. */
 #define RR_CONFIG_BATCH_MESSAGES_MAX 4096u
 
@@ -98,6 +101,7 @@ typedef struct rr_global_config {
 
 	uint32_t network_threads;
 	uint32_t node_connection_threads; /* 1 to RR_NET_LINKS_MAX: loops of the node connections */
+	uint32_t client_worker_threads;   /* 1 to RR_CLIENT_WORKER_THREADS_MAX */
 	uint32_t writer_threads;
 	uint32_t indexer_threads;
 	bool pin_threads;

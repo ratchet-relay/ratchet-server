@@ -40,7 +40,10 @@ struct rr_srvcl_waiter {
 
 void rr_srvcl_complete(struct rr_server *srv, client_req_t *req)
 {
-	RR_UNUSED(srv);
+	if (req->net != NULL && (req->ext_run || req->sample_run)) {
+		rr_srvwork_post(srv, req);
+		return;
+	}
 
 	if (req->net != NULL) {
 		rr_net_client_complete(req->net);
@@ -1511,7 +1514,7 @@ void rr_srvcl_submit(struct rr_server *srv, client_req_t *req, uint32_t rid)
 }
 
 /*
- * Client thread. A SEEK with kind TIME becomes a SEEK with kind SEQUENCE (the first message at or
+ * Worker thread. A SEEK with kind TIME becomes a SEEK with kind SEQUENCE (the first message at or
  * after the time) or LATEST (none yet), written to out. True when the body was a TIME seek. A scan
  * that fails fills the reply with an error.
  */
@@ -1567,40 +1570,46 @@ static int client_handle(void *ctx, uint64_t session_id, const char *principal,
 		return RR_NET_CLIENT_DONE;
 	}
 
-	/* A SEEK by time scans the topic: do it here, on the client thread, not on the Raft thread. */
-	if (type == RR_NET_FRAME_SEEK &&
-	    resolve_seek_time(ctx, session_id, body, net->len, req->seek, reply)) {
-		if (reply->type != 0) {
-			return RR_NET_CLIENT_DONE;
-		}
-
-		body = req->seek;
-	}
-
 	req->principal = principal;
 	req->session_id = session_id;
 	req->type = type;
 	req->body = body;
 	req->len = net->len;
 	req->reply = reply;
+	req->net = net;
 
-	uint32_t rid = rr_srvcl_request_id(body, net->len);
+	rr_net_seek_t seek;
 
-	/* An extension handler or a SAMPLE read may block: they run here, not on the Raft thread. */
-	if (type == RR_NET_FRAME_EXT_COMMAND || type == RR_NET_FRAME_SAMPLE) {
-		if (submit_wait(ctx, req, rid) && req->ext_run) {
-			rr_srvextcmd_run(ctx, req);
-		}
-
-		if (req->sample_run) {
-			rr_srvsample_run(ctx, req);
-		}
-
-		return RR_NET_CLIENT_DONE;
+	/* A SEEK by time scans the topic files: a worker does it, then queues the seek it found. */
+	if (type == RR_NET_FRAME_SEEK && rr_net_seek_decode(body, net->len, &seek) == RR_OK &&
+	    seek.kind == RR_NET_SEEK_TIME) {
+		rr_srvwork_post(ctx, req);
+		return RR_NET_CLIENT_PENDING;
 	}
 
-	req->net = net;
-	return enqueue(ctx, req, rid) ? RR_NET_CLIENT_PENDING : RR_NET_CLIENT_DONE;
+	return enqueue(ctx, req, rr_srvcl_request_id(body, net->len)) ? RR_NET_CLIENT_PENDING
+	                                                              : RR_NET_CLIENT_DONE;
+}
+
+void rr_srvcl_work(struct rr_server *srv, client_req_t *req)
+{
+	if (req->ext_run) {
+		rr_srvextcmd_run(srv, req);
+	} else if (req->sample_run) {
+		rr_srvsample_run(srv, req);
+	} else if (resolve_seek_time(srv, req->session_id, req->body, req->len, req->seek,
+	                             req->reply)) {
+		if (req->reply->type == 0) {
+			req->body = req->seek;
+		}
+	}
+
+	if (req->type == RR_NET_FRAME_SEEK && req->reply->type == 0 &&
+	    enqueue(srv, req, rr_srvcl_request_id(req->body, req->len))) {
+		return;
+	}
+
+	rr_net_client_complete(req->net);
 }
 
 /* Client thread: the next frame of a subscription, or false when it has none now. */
@@ -1734,10 +1743,15 @@ void rr_server_clients_close(struct rr_server *srv)
 		rr_srvcl_set_error(req->reply, rr_srvcl_request_id(req->body, req->len), RR_NET_ERR_BUSY);
 		rr_srvcl_complete(srv, req);
 	}
+
+	/* After the queue: a handler that waits for the Raft thread got its answer and can end. */
+	rr_srvwork_stop(srv);
 }
 
 void rr_server_clients_destroy(struct rr_server *srv)
 {
+	rr_srvwork_destroy(srv);
+
 	if (srv->cl_ready) {
 		rr_mutex_destroy(&srv->cl_mu);
 		srv->cl_ready = false;

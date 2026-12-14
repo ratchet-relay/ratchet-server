@@ -56,6 +56,7 @@ typedef struct rr_srvcl_waiter rr_srvcl_waiter_t;
  */
 typedef struct client_req {
 	struct client_req *next;
+	struct client_req *work_next;    /* the worker queue link */
 	rr_net_client_req_t *net;        /* complete it with rr_net_client_complete */
 	rr_srvcl_waiter_t *waiter;       /* or wake this */
 	uint8_t seek[RR_NET_SEEK_BYTES]; /* the body of a SEEK by TIME turned into a SEQUENCE seek */
@@ -65,8 +66,8 @@ typedef struct client_req {
 	const uint8_t *body;
 	size_t len;
 	rr_net_client_reply_t *reply;
-	bool ext_run;    /* an EXT_COMMAND that passed the checks: the client thread runs it */
-	bool sample_run; /* a SAMPLE that passed the checks: the client thread reads the message */
+	bool ext_run;    /* an EXT_COMMAND that passed the checks: a worker runs it */
+	bool sample_run; /* a SAMPLE that passed the checks: a worker reads the message */
 	rr_srvsample_t sample;
 	bool admitted; /* RR_SRVCL_ADMIT: set by the Raft thread when the principal may stay */
 	int cls;       /* RR_SRVCL_ADMIT: the RR_NET_CLASS_* of the principal, set with admitted */
@@ -173,15 +174,15 @@ void rr_srvcl_complete(struct rr_server *srv, client_req_t *req);
 
 /*
  * EXT_COMMAND (server_extcmd.c). check runs on the Raft thread and completes the request: it sets
- * ext_run when the client thread should call the handler, else it fills an error. run is for the
- * client thread, after the request is complete, and fills the reply.
+ * ext_run when a worker should call the handler, else it fills an error. run is for the worker,
+ * after the check, and fills the reply.
  */
 void rr_srvextcmd_check(struct rr_server *srv, client_req_t *req);
 
 /*
  * SAMPLE (server_sample.c). check runs on the Raft thread and completes the request: it sets
- * sample_run when the client thread should read the message, else it fills an error. run is for the
- * client thread, after the request is complete, and fills the reply.
+ * sample_run when a worker should read the message, else it fills an error. run is for the worker,
+ * after the check, and fills the reply.
  */
 void rr_srvsample_check(struct rr_server *srv, client_req_t *req);
 void rr_srvsample_run(struct rr_server *srv, client_req_t *req);
@@ -231,6 +232,22 @@ void rr_srvextcmd_blob(struct rr_server *srv, client_req_t *req);
 
 /* Any thread but the Raft thread. Queue the request and block until the Raft thread answered it. */
 void rr_srvcl_submit(struct rr_server *srv, client_req_t *req, uint32_t rid);
+
+/*
+ * Workers (server_work.c): client_worker_threads threads run the requests that may block, an
+ * extension command, a SAMPLE read or a SEEK by TIME, so the Raft and client threads never do.
+ * post takes a request of a connection from any thread and answers it BUSY once stop began. stop
+ * answers the queued requests BUSY and joins the threads; destroy frees the pool after it.
+ */
+typedef struct rr_srvwork rr_srvwork_t;
+
+rr_status_t rr_srvwork_start(struct rr_server *srv, uint32_t threads);
+void rr_srvwork_post(struct rr_server *srv, client_req_t *req);
+void rr_srvwork_stop(struct rr_server *srv);
+void rr_srvwork_destroy(struct rr_server *srv);
+
+/* Worker thread. Run the request that was posted and complete it. */
+void rr_srvcl_work(struct rr_server *srv, client_req_t *req);
 
 /* Point the client at the leader of the group, or tell it that no leader is known. */
 void rr_srvcl_redirect_group(rr_server_group_t *g, uint32_t request_id,

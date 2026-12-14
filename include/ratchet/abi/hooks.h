@@ -146,7 +146,7 @@ void rr_hooks_after_detach(const rr_ext_detach_event_t *ev, int result, uint32_t
 void rr_hooks_after_drop(const rr_ext_drop_event_t *ev, int result, uint32_t topic_mask);
 void rr_hooks_after_alter(const rr_ext_alter_event_t *ev, int result, uint32_t topic_mask);
 
-/* A SAMPLE was served. The caller sets ev->size and ev->start_us. Client thread. */
+/* A SAMPLE was served. The caller sets ev->size and ev->start_us. Worker thread. */
 void rr_hooks_after_sample(const rr_ext_sample_event_t *ev, int result, uint32_t topic_mask);
 
 /*

@@ -128,6 +128,12 @@ static rr_status_t validate_global(const rr_global_config_t *g, char *err, size_
 		            (unsigned) RR_NET_LINKS_MAX, (unsigned) g->node_connection_threads);
 	}
 
+	if (g->client_worker_threads == 0 || g->client_worker_threads > RR_CLIENT_WORKER_THREADS_MAX) {
+		return fail(err, err_len,
+		            "client_worker_threads must be 1 to %u (client_worker_threads = %u)",
+		            (unsigned) RR_CLIENT_WORKER_THREADS_MAX, (unsigned) g->client_worker_threads);
+	}
+
 	if ((unsigned) g->server_role > (unsigned) RR_ROLE_READ_REPLICA) {
 		return fail(err, err_len,
 		            "server_role must be standalone, clustered or read_replica "

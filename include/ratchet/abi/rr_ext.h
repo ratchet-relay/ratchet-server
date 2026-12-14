@@ -279,7 +279,9 @@ typedef struct rr_ext_host {
 	/*
 	 * Only inside rr_ext_init, or in the init of an extension that is added at run time. Declares
 	 * one op. Returns 0, or -1 for a bad definition, a repeated op or a full table
-	 * (RR_EXT_COMMANDS_MAX). The ctx of the handler is the one that rr_ext_init returned.
+	 * (RR_EXT_COMMANDS_MAX). The ctx of the handler is the one that rr_ext_init returned. Handlers
+	 * run on the worker threads of the node, [resources] client_worker_threads of them, so two
+	 * may run at once: a handler must be thread safe, and while it blocks it holds one worker.
 	 */
 	int (*register_command)(void *host_ctx, const rr_ext_command_def_t *def);
 

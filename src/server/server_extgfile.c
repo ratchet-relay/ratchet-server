@@ -128,7 +128,7 @@ void rr_srvextfile_answer(struct rr_server *srv, client_req_t *req)
 	}
 }
 
-/* Client thread, inside a handler or on a thread of the host: hand the change to the Raft thread.
+/* Worker thread, inside a handler or on a thread of the host: hand the change to the Raft thread.
  */
 static int client_write(void *ctx, const char *ext, const char *name, uint32_t expected_version,
                         const uint8_t *data, size_t len, bool remove, uint32_t *new_version)
