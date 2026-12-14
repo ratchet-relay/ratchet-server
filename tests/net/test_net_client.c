@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 
+#include <stdatomic.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -42,20 +45,27 @@ static rrt_ca_t other_ca;
 static char last_principal[256];
 static unsigned handled;
 
-/* Answers every TOPIC_CREATE with an OK that repeats the request id. */
-static void handle(void *ctx, uint64_t session_id, const char *principal, uint8_t type,
-                   const uint8_t *body, size_t len, rr_net_client_reply_t *reply)
+/* Fill the reply with a TOPIC_CREATE_OK that repeats the request id. */
+static void answer_create(rr_net_client_req_t *req)
 {
 	rr_net_topic_create_ok_t ok = {0, 7, 9};
 
+	ok.request_id =
+	    req->len >= 4 && req->type == RR_NET_FRAME_TOPIC_CREATE ? rr_get_le32(req->body) : 0;
+	rr_net_topic_create_ok_encode(&ok, req->reply.body);
+	req->reply.type = RR_NET_FRAME_TOPIC_CREATE_OK;
+	req->reply.len = RR_NET_TOPIC_CREATE_OK_BYTES;
+}
+
+/* Answers every TOPIC_CREATE with an OK that repeats the request id. */
+static int handle(void *ctx, uint64_t session_id, const char *principal, rr_net_client_req_t *req)
+{
 	(void) ctx;
 	(void) session_id;
 	handled++;
 	snprintf(last_principal, sizeof(last_principal), "%s", principal);
-	ok.request_id = len >= 4 && type == RR_NET_FRAME_TOPIC_CREATE ? rr_get_le32(body) : 0;
-	rr_net_topic_create_ok_encode(&ok, reply->body);
-	reply->type = RR_NET_FRAME_TOPIC_CREATE_OK;
-	reply->len = RR_NET_TOPIC_CREATE_OK_BYTES;
+	answer_create(req);
+	return RR_NET_CLIENT_DONE;
 }
 
 static int make_pki(void)
@@ -941,6 +951,165 @@ static int test_accept_deadline(void)
 	return 0;
 }
 
+#define PENDING_CONNS 4u
+
+/* The pending requests by request id, 1 to PENDING_CONNS: handle_later stores them. */
+static rr_net_client_req_t *_Atomic pending[PENDING_CONNS + 1u];
+static _Atomic unsigned completed;
+static _Atomic unsigned closed_count;
+static _Atomic unsigned closed_early; /* sessions that closed before their request was complete */
+
+/* Leaves every TOPIC_CREATE pending for the test thread to complete. */
+static int handle_later(void *ctx, uint64_t session_id, const char *principal,
+                        rr_net_client_req_t *req)
+{
+	uint32_t rid = req->len >= 4 ? rr_get_le32(req->body) : 0;
+	uintptr_t at = (uintptr_t) req->server;
+
+	(void) ctx;
+	(void) session_id;
+	(void) principal;
+
+	if (rid == 0 || rid > PENDING_CONNS || req->server == NULL || at % _Alignof(max_align_t) != 0) {
+		return RR_NET_CLIENT_DONE;
+	}
+
+	atomic_store(&pending[rid], req);
+	return RR_NET_CLIENT_PENDING;
+}
+
+static void closed_later(void *ctx, uint64_t session_id)
+{
+	(void) ctx;
+	(void) session_id;
+
+	if (atomic_load(&completed) == 0) {
+		atomic_fetch_add(&closed_early, 1u);
+	}
+
+	atomic_fetch_add(&closed_count, 1u);
+}
+
+/* Wait until handle_later holds request rid. */
+static int await_pending(uint32_t rid)
+{
+	struct timespec ts = {0, 5 * 1000000L};
+
+	for (unsigned i = 0; i < rrt_ms(5000u) / 5u && atomic_load(&pending[rid]) == NULL; i++) {
+		nanosleep(&ts, NULL);
+	}
+
+	CHECK(atomic_load(&pending[rid]) != NULL);
+	return 0;
+}
+
+static void complete_pending(uint32_t rid)
+{
+	rr_net_client_req_t *req = atomic_exchange(&pending[rid], NULL);
+
+	answer_create(req);
+	atomic_fetch_add(&completed, 1u);
+	rr_net_client_complete(req);
+}
+
+/*
+ * Requests on several connections wait at once and are completed out of order from another thread:
+ * each connection gets its own answer.
+ */
+static int test_pending_requests(void)
+{
+	rr_net_client_hooks_t hooks = {.handle = handle_later,
+	                               .closed = closed_later,
+	                               .max_connections = PENDING_CONNS,
+	                               .max_message_bytes = 1u << 20,
+	                               .req_bytes = 24};
+	rr_net_peers_t *p = NULL;
+	uint16_t port = 0;
+	rrt_client_t c[PENDING_CONNS];
+	rr_net_server_hello_t h;
+
+	CHECK(start(&hooks, &p, &port) == 0);
+
+	for (uint32_t i = 0; i < PENDING_CONNS; i++) {
+		CHECK(open_client(&c[i], port, "client") == 0);
+		CHECK(send_hello(&c[i], RR_NET_CLIENT_VERSION) == 0 && expect_hello(&c[i], &h) == 0);
+		CHECK(rrt_client_set_timeout(&c[i], 5) == 0);
+		CHECK(send_topic_create(&c[i], i + 1u) == 0);
+	}
+
+	for (uint32_t i = PENDING_CONNS; i > 0; i--) {
+		CHECK(await_pending(i) == 0);
+		complete_pending(i);
+	}
+
+	for (uint32_t i = 0; i < PENDING_CONNS; i++) {
+		uint8_t type = 0;
+		uint8_t body[64];
+		size_t len = 0;
+
+		CHECK(rrt_client_recv_frame(&c[i], &type, body, sizeof(body), &len) == 0);
+		CHECK(type == RR_NET_FRAME_TOPIC_CREATE_OK && len >= 4 && rr_get_le32(body) == i + 1u);
+	}
+
+	/* The connection still serves: a second request waits and is answered too. */
+	CHECK(send_topic_create(&c[0], 1) == 0 && await_pending(1) == 0);
+	complete_pending(1);
+
+	uint8_t type = 0;
+	uint8_t body[64];
+	size_t len = 0;
+
+	CHECK(rrt_client_recv_frame(&c[0], &type, body, sizeof(body), &len) == 0);
+	CHECK(type == RR_NET_FRAME_TOPIC_CREATE_OK && rr_get_le32(body) == 1u);
+
+	for (uint32_t i = 0; i < PENDING_CONNS; i++) {
+		rrt_client_close(&c[i]);
+	}
+
+	rr_net_peers_stop(p);
+	return 0;
+}
+
+/* A client that leaves while its request waits: the session ends only after the completion. */
+static int test_close_while_pending(void)
+{
+	rr_net_client_hooks_t hooks = {.handle = handle_later,
+	                               .closed = closed_later,
+	                               .max_connections = 1,
+	                               .max_message_bytes = 1u << 20,
+	                               .req_bytes = 8};
+	rr_net_peers_t *p = NULL;
+	uint16_t port = 0;
+	rrt_client_t c;
+	rr_net_server_hello_t h;
+	struct timespec ts = {0, 5 * 1000000L};
+
+	atomic_store(&completed, 0u);
+	atomic_store(&closed_count, 0u);
+	atomic_store(&closed_early, 0u);
+	CHECK(start(&hooks, &p, &port) == 0);
+	CHECK(open_client(&c, port, "client") == 0);
+	CHECK(send_hello(&c, RR_NET_CLIENT_VERSION) == 0 && expect_hello(&c, &h) == 0);
+	CHECK(send_topic_create(&c, 2) == 0 && await_pending(2) == 0);
+	rrt_client_close(&c);
+
+	/* Give the connection time to see the close before the completion comes. */
+	for (unsigned i = 0; i < 40u; i++) {
+		nanosleep(&ts, NULL);
+	}
+
+	CHECK(atomic_load(&closed_count) == 0u);
+	complete_pending(2);
+
+	for (unsigned i = 0; i < rrt_ms(5000u) / 5u && atomic_load(&closed_count) == 0u; i++) {
+		nanosleep(&ts, NULL);
+	}
+
+	CHECK(atomic_load(&closed_count) == 1u && atomic_load(&closed_early) == 0u);
+	rr_net_peers_stop(p);
+	return 0;
+}
+
 int main(void)
 {
 	rr_net_client_hooks_t hooks = {
@@ -963,7 +1132,8 @@ int main(void)
 	    test_reserved_slots() != 0 || test_node_only_listener() != 0 ||
 	    test_stop_with_clients() != 0 || test_separate_cas() != 0 ||
 	    test_separate_cas_dial() != 0 || test_accept_hooks() != 0 || test_accept_reject() != 0 ||
-	    test_accept_deadline() != 0) {
+	    test_accept_deadline() != 0 || test_pending_requests() != 0 ||
+	    test_close_while_pending() != 0) {
 		return 1;
 	}
 

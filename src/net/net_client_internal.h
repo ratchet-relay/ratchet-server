@@ -10,6 +10,7 @@
 
 #include "net_conn_internal.h"
 #include "ratchet/net/client.h"
+#include "ratchet/platform/cond.h"
 #include "ratchet/platform/mutex.h"
 #include "ratchet/platform/thread.h"
 #include "ratchet/platform/wakeup.h"
@@ -98,6 +99,26 @@ void rr_net_clients_wake_remove(rr_net_clients_t *cl, const rr_wakeup_t *w);
 
 /* Signal every registered wake-up. Safe from any thread. */
 void rr_net_clients_wake(rr_net_clients_t *cl);
+
+/* The request slot of one connection: the public part, then the wait for its completion. */
+typedef struct rr_net_conn_req {
+	rr_net_client_req_t pub; /* first: rr_net_client_complete finds the slot from it */
+	rr_mutex_t mu;
+	rr_cond_t cv;
+	bool done; /* under mu: set by rr_net_client_complete, cleared by the wait */
+} rr_net_conn_req_t;
+
+/* A slot with req_bytes of server space after it. NULL on no memory. Client thread. */
+rr_net_conn_req_t *rr_net_conn_req_create(size_t req_bytes);
+
+/*
+ * Wait until the pending request is complete. False when the wait failed: the request may still be
+ * completed later, so the slot must never be freed.
+ */
+bool rr_net_conn_req_wait(rr_net_conn_req_t *r);
+
+/* Free a slot whose request is not pending. Takes NULL. */
+void rr_net_conn_req_destroy(rr_net_conn_req_t *r);
 
 /* The thread of one client. Frees the connection when it ends. */
 void *rr_net_client_main(void *arg);
