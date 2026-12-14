@@ -2,7 +2,8 @@ name: Real clock tests
 
 # Every night on main, and by hand on any branch: the test cases that hold the server clock
 # (ctest label "real_clock") run repeat times on every build with RR_TEST_REAL_CLOCK=1, so on the
-# real clock, where a stalled runner can still find a server bug. It never gates a merge.
+# real clock, where a stalled runner can still find a server bug. It never gates a merge. These are
+# the Linux builds; macOS runs the same tests in macos.yml.
 on:
   schedule:
     - cron: "0 7 * * *"
@@ -28,5 +29,6 @@ jobs:
     with:
       mode: real-clock
       ref: ${{ github.sha }}
+      platforms: linux
       # A manual start passes the input as text, and the called workflow takes a number.
       repeat: ${{ fromJSON(inputs.repeat || '10') }}
