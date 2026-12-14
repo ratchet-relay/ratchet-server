@@ -3,6 +3,7 @@
 add_library(rr_platform STATIC
 	clock.c
 	cond.c
+	cpu.c
 	dir.c
 	dl.c
 	fd_limit.c
