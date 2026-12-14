@@ -8,6 +8,8 @@ add_library(rr_format STATIC
 	block_seal.c
 	config_payload.c
 	crc32c.c
+	crc32c_hw.c
+	crc32c_sw.c
 	detach_payload.c
 	drop_payload.c
 	ext_payload.c
@@ -28,4 +30,4 @@ add_library(rr_format STATIC
 	txn_payload_decode.c
 	txn_payload_encode.c)
 
-target_link_libraries(rr_format PUBLIC rr_core rr_crypto)
+target_link_libraries(rr_format PUBLIC rr_core rr_platform rr_crypto)
