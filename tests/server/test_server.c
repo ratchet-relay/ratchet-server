@@ -2473,6 +2473,63 @@ static int test_group_open_lasting(void)
 	return 0;
 }
 
+/* The applied entry cannot be read: a failure that can clear is tried again, a missing one holds.
+ */
+static int test_group_open_applied_read(void)
+{
+#ifdef RR_TEST_HOOKS
+	static rr_server_test_group_t tg;
+	static rr_config_t cfg;
+	static const rr_status_t clears[] = {RR_ERR_IO, RR_ERR_NOMEM, RR_ERR_CRYPTO};
+	rr_server_t *srv = NULL;
+	rr_server_topic_spec_t bills = {.name = "bills", .group = "billing", .create_group = true};
+	uint32_t id = 0;
+	uint64_t index = 0;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(&cfg, false);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(rr_server_topic_create(srv, &bills, &id, &index) == RR_OK);
+	CHECK(run_topic(srv, index, id) == 0);
+	CHECK(standalone_runs(srv, 2) == 0);
+	rr_server_destroy(srv);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(rr_server_test_group(srv, 2, &tg) == RR_OK && tg.checkpoint_index > 0);
+	g_open_failed = 0;
+	g_open_held = 0;
+	rr_log_set_sink(open_failed_sink, NULL);
+	rr_server_test_clock_hold(true);
+
+	for (size_t i = 0; i < sizeof(clears) / sizeof(clears[0]); i++) {
+		rr_server_test_applied_read_fail(srv, clears[i]);
+		rr_server_test_close_group(srv, 2);
+		CHECK(tick_for(srv, 50) == 0);
+		CHECK(rr_server_test_group(srv, 2, &tg) == RR_ERR_NOT_FOUND);
+		CHECK(g_open_failed == (int) i + 1 && g_open_held == 0);
+		rr_server_test_applied_read_fail(srv, RR_OK);
+		rr_server_test_clock_advance(5000001u);
+		CHECK(tick_for(srv, 50) == 0);
+		CHECK(rr_server_test_group(srv, 2, &tg) == RR_OK);
+	}
+
+	rr_server_test_applied_read_fail(srv, RR_ERR_NOT_FOUND);
+	rr_server_test_close_group(srv, 2);
+	CHECK(tick_for(srv, 50) == 0);
+	rr_server_test_applied_read_fail(srv, RR_OK);
+	rr_server_test_clock_advance(5000001u);
+	CHECK(tick_for(srv, 50) == 0);
+	CHECK(rr_server_test_group(srv, 2, &tg) == RR_ERR_NOT_FOUND);
+	CHECK(g_open_failed == 4 && g_open_held == 1);
+	rr_server_test_clock_hold(false);
+	rr_log_set_sink(NULL, NULL);
+	rr_server_destroy(srv);
+#endif
+	return 0;
+}
+
 static int truncate_file(const char *path, uint64_t len)
 {
 	rr_file_t f;
@@ -3913,7 +3970,8 @@ int main(void)
 	    test_ext_restore() != 0 || test_ext_missing() != 0 || test_standalone_new_group() != 0 ||
 	    test_unknown_group() != 0 || test_standalone_lost_group() != 0 ||
 	    test_group_open_fails() != 0 || test_group_open_lasting() != 0 ||
-	    test_group_delete() != 0 || test_ext_file() != 0 || test_run_and_stop() != 0) {
+	    test_group_open_applied_read() != 0 || test_group_delete() != 0 || test_ext_file() != 0 ||
+	    test_run_and_stop() != 0) {
 		clean();
 		return 1;
 	}
