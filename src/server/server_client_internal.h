@@ -73,6 +73,7 @@ typedef struct client_req {
 	uint64_t index;
 	bool lost;         /* the entry at index left the log of this node: its outcome is unknown */
 	bool cluster_read; /* the topic lookup ran on cluster state no older than the request */
+	bool txn_missed;   /* a PUBLISH in a transaction that found no topic named name: aborted */
 	uint64_t deadline_us;
 	char name[RR_TOPIC_NAME_MAX];
 	rr_server_drop_impact_t impact;        /* a TOPIC_DROP that waits: the counts before the drop */

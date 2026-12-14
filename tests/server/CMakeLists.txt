@@ -13,8 +13,9 @@ if(RR_TEST_HOOKS)
 		../net/testclient.c)
 	target_include_directories(test_server_cluster PRIVATE ../net)
 	target_link_libraries(test_server_cluster PRIVATE rr_server rr_client rr_testcommon)
-	target_compile_definitions(test_server_cluster PRIVATE EXT_LEADER="$<TARGET_FILE:ext_test_leader>")
-	add_dependencies(test_server_cluster ext_test_leader)
+	target_compile_definitions(test_server_cluster PRIVATE EXT_LEADER="$<TARGET_FILE:ext_test_leader>"
+		EXT_COMMANDS="$<TARGET_FILE:ext_test_commands>")
+	add_dependencies(test_server_cluster ext_test_leader ext_test_commands)
 	rr_add_case_tests(server_cluster test_server_cluster
 		${CMAKE_CURRENT_SOURCE_DIR}/test_server_cluster.c)
 	# A case waits on cluster timers far more than it computes, so ctest -j counts it as one.
@@ -27,6 +28,7 @@ if(RR_TEST_HOOKS)
 		server_cluster.stale_cluster server_cluster.stale_cluster_guard
 		server_cluster.subscribe_lagging_topic
 		server_cluster.ext_new_leader
+		server_cluster.topic_admin_lagging
 		PROPERTIES LABELS "slow;real_clock")
 endif()
 

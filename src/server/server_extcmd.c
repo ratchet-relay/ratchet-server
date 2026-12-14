@@ -57,6 +57,8 @@ void rr_srvextcmd_check(struct rr_server *srv, client_req_t *req)
 		rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_DENIED);
 	} else if (!rr_consensus_is_leader(srv->cluster.consensus)) {
 		rr_srvcl_redirect_group(&srv->cluster, m.request_id, req->reply);
+	} else if (m.topic[0] != '\0' && !rr_srvtopic_table_ready(srv)) {
+		rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_BUSY);
 	} else if (m.topic[0] != '\0') {
 		bool exists = false;
 		bool enabled = topic_has_ext(srv, m.topic, m.ext, &exists);

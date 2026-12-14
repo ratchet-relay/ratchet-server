@@ -7171,7 +7171,11 @@ typedef struct ask {
 	size_t reply_len;
 	atomic_int done;
 	int rc;
-	unsigned wait_s; /* how long the client waits for each frame; 0 keeps the default */
+	unsigned wait_s;    /* how long the client waits for each frame; 0 keeps the default */
+	uint8_t first_type; /* a frame sent before the request on the same connection, 0 for none */
+	uint8_t first_body[512];
+	size_t first_len;
+	uint8_t first_reply_type;
 } ask_t;
 
 static void *ask_run(void *arg)
@@ -7192,8 +7196,15 @@ static void *ask_run(void *arg)
 		    (a->wait_s == 0 || rrt_client_set_timeout(&c, a->wait_s) == 0) &&
 		    rrt_client_send_frame(&c, RR_NET_FRAME_CLIENT_HELLO, hello, sizeof(hello)) == 0 &&
 		    rrt_client_recv_frame(&c, &type, a->reply, sizeof(a->reply), &len) == 0 &&
-		    type == RR_NET_FRAME_SERVER_HELLO &&
-		    rrt_client_send_frame(&c, a->type, a->body, a->len) == 0;
+		    type == RR_NET_FRAME_SERVER_HELLO;
+
+		if (sent && a->first_type != 0) {
+			sent = rrt_client_send_frame(&c, a->first_type, a->first_body, a->first_len) == 0 &&
+			       rrt_client_recv_frame(&c, &a->first_reply_type, a->reply, sizeof(a->reply),
+			                             &len) == 0;
+		}
+
+		sent = sent && rrt_client_send_frame(&c, a->type, a->body, a->len) == 0;
 
 		if (sent && rrt_client_recv_frame(&c, &type, a->reply, sizeof(a->reply), &len) == 0) {
 			a->reply_type = type;
@@ -8251,9 +8262,9 @@ static int ask_steps(ask_t *a, rr_thread_t *t, int most)
 }
 
 /* Create a topic through the cluster leader while nodes x and y hold their cluster apply. */
-static int lagging_topic(const char *name, int x, int y, uint64_t *index)
+static int lagging_spec(const rr_server_topic_spec_t *spec, int x, int y, uint64_t *index)
 {
-	rr_server_topic_spec_t spec = {.name = name, .partition_count = 1};
+	const char *name = spec->name;
 	uint32_t id = 0;
 	rr_status_t st = RR_ERR_TIMEOUT;
 
@@ -8264,7 +8275,7 @@ static int lagging_topic(const char *name, int x, int y, uint64_t *index)
 		int cl = cluster_leader();
 
 		CHECK(i < 10000 && cl >= 0 && step() == 0);
-		st = rr_server_topic_create(srv[cl], &spec, &id, index);
+		st = rr_server_topic_create(srv[cl], spec, &id, index);
 		CHECK(st == RR_OK || st == RR_ERR_TIMEOUT || st == RR_ERR_EXT_MISSING);
 	}
 
@@ -8275,6 +8286,13 @@ static int lagging_topic(const char *name, int x, int y, uint64_t *index)
 	CHECK(rr_server_topic_find(srv[x], name, &id) == RR_ERR_NOT_FOUND);
 	CHECK(rr_server_topic_find(srv[y], name, &id) == RR_ERR_NOT_FOUND);
 	return 0;
+}
+
+static int lagging_topic(const char *name, int x, int y, uint64_t *index)
+{
+	rr_server_topic_spec_t spec = {.name = name, .partition_count = 1};
+
+	return lagging_spec(&spec, x, y, index);
 }
 
 /*
@@ -8373,6 +8391,186 @@ static int test_subscribe_lagging_topic(void)
 	CHECK(ask_publish(&a, 5, "nosuch", 5) == 0 && ask_start(d, "admin", &a, &t) == 0);
 	CHECK(ask_steps(&a, &t, 20000) == 0);
 	CHECK(error_of(&a, 5) == RR_NET_ERR_UNKNOWN_TOPIC);
+	return 0;
+}
+
+static int ask_drop_dry(ask_t *a, uint32_t rid, const char *topic);
+
+static int ask_drop(ask_t *a, uint32_t rid, const char *topic)
+{
+	rr_net_topic_drop_t m = {.request_id = rid};
+
+	snprintf(m.name, sizeof(m.name), "%s", topic);
+	a->type = RR_NET_FRAME_TOPIC_DROP;
+	CHECK(rr_net_topic_drop_encode(&m, a->body, &a->len) == RR_OK);
+	return 0;
+}
+
+/* A dry run that raises the largest message of a new topic by one byte. */
+static int ask_alter_new(ask_t *a, uint32_t rid, const char *topic)
+{
+	rr_net_topic_alter_t m = {.request_id = rid,
+	                          .flags = RR_NET_ALTER_DRY_RUN,
+	                          .mask = RR_NET_ALTER_MAX_MESSAGE,
+	                          .expected_version = 1,
+	                          .max_message_bytes = 4097};
+
+	snprintf(m.name, sizeof(m.name), "%s", topic);
+	a->type = RR_NET_FRAME_TOPIC_ALTER;
+	CHECK(rr_net_topic_alter_encode(&m, a->body, &a->len) == RR_OK);
+	return 0;
+}
+
+/* BEGIN on open, then a PUBLISH in that transaction to topic, on one connection. */
+static int ask_txn_publish(ask_t *a, uint32_t rid, const char *open, const char *topic)
+{
+	rr_net_begin_t b = {.request_id = rid + 1000u};
+
+	snprintf(b.topic, sizeof(b.topic), "%s", open);
+	a->first_type = RR_NET_FRAME_BEGIN;
+	CHECK(rr_net_begin_encode(&b, a->first_body, &a->first_len) == RR_OK);
+	CHECK(ask_publish(a, rid, topic, (uint8_t) rid) == 0);
+	a->body[4] = RR_NET_PUBLISH_IN_TXN;
+	return 0;
+}
+
+static int ask_ext_cmd(ask_t *a, uint32_t rid, const char *topic)
+{
+	rr_net_ext_command_t m = {.request_id = rid};
+
+	snprintf(m.ext, sizeof(m.ext), "%s", "test_cmds");
+	snprintf(m.op, sizeof(m.op), "%s", "echo");
+	snprintf(m.topic, sizeof(m.topic), "%s", topic);
+	a->type = RR_NET_FRAME_EXT_COMMAND;
+	CHECK(rr_net_ext_command_encode(&m, a->body, sizeof(a->body), &a->len) == RR_OK);
+	return 0;
+}
+
+/* Start each request on node i, step, and check that none is answered yet. */
+static int start_held(ask_t **asks, rr_thread_t *ts, size_t n, int i)
+{
+	for (size_t k = 0; k < n; k++) {
+		CHECK(ask_start(i, "admin", asks[k], &ts[k]) == 0);
+	}
+
+	for (int s = 0; s < 300; s++) {
+		CHECK(step() == 0);
+	}
+
+	for (size_t k = 0; k < n; k++) {
+		CHECK(atomic_load(&asks[k]->done) == 0);
+	}
+
+	return 0;
+}
+
+/*
+ * A drop, an alter and a PUBLISH in a transaction on the leader of the topic's group, and
+ * EXT_COMMAND on a new cluster leader, do not answer UNKNOWN_TOPIC from cluster state that lags a
+ * topic create.
+ */
+static int test_topic_admin_lagging(void)
+{
+	static ask_t a[4];
+	ask_t *all[4] = {&a[0], &a[1], &a[2], &a[3]};
+	rr_thread_t t[4];
+	rr_ext_manager_t *ext = NULL;
+	rr_ext_spec_t xs = {.path = EXT_COMMANDS};
+	uint64_t index = 0;
+	int cl = -1;
+	int leader = -1;
+
+	hold_clock();
+	CHECK(rr_ext_load(&xs, 1, NULL, &ext) == RR_OK);
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+	CHECK(wait_cluster_leader(&cl) == 0);
+	CHECK(allow_admin("*") == 0 && wait_allowed("lag1") == 0);
+
+	/* d leads the default group and f follows both groups; neither leads the cluster group. */
+	int d = leader;
+
+	if (cl == d) {
+		CHECK(transfer_group(RR_GROUP_CLUSTER_ID, RR_GROUP_CLUSTER_NAME, bystander(d, d)) == 0);
+	}
+
+	cl = cluster_leader();
+	CHECK(cl >= 0 && cl != d && rr_server_is_leader(srv[d], RR_GROUP_DEFAULT_ID));
+
+	int f = bystander(cl, d);
+
+	CHECK(create_topic("known", &index) == 0 && wait_applied(index, 15000) == 0);
+
+	for (int k = 0; k < 4; k++) {
+		a[k].wait_s = 60;
+	}
+
+	/* On d, the leader of the group: each waits while d lags, then answers from current state. */
+	CHECK(lagging_topic("lag1", d, f, &index) == 0);
+	CHECK(ask_drop_dry(&a[0], 1, "lag1") == 0 && ask_alter_new(&a[1], 2, "lag1") == 0);
+	CHECK(ask_drop(&a[2], 3, "lag1") == 0 && ask_txn_publish(&a[3], 4, "known", "lag1") == 0);
+	CHECK(start_held(all, t, 4, d) == 0);
+	CHECK(a[3].first_reply_type == RR_NET_FRAME_BEGIN_OK);
+	rr_server_test_cluster_apply_stop(srv[d], 0);
+	rr_server_test_cluster_apply_stop(srv[f], 0);
+
+	for (int k = 0; k < 4; k++) {
+		CHECK(ask_steps(&a[k], &t[k], 20000) == 0);
+	}
+
+	/* The data group of d can still lag: BUSY, which a client retries. */
+	CHECK(a[0].reply_type == RR_NET_FRAME_TOPIC_DROP_OK || error_of(&a[0], 1) == RR_NET_ERR_BUSY);
+	CHECK(a[1].reply_type == RR_NET_FRAME_TOPIC_ALTER_OK || error_of(&a[1], 2) == RR_NET_ERR_BUSY);
+	CHECK(a[2].reply_type == RR_NET_FRAME_REDIRECT || error_of(&a[2], 3) == RR_NET_ERR_BUSY);
+	CHECK(error_of(&a[3], 4) == RR_NET_ERR_BUSY);
+
+	/* Cluster state that stays behind past the wait: BUSY. */
+	CHECK(lagging_topic("lag2", d, f, &index) == 0);
+	CHECK(ask_drop_dry(&a[0], 5, "lag2") == 0 && ask_txn_publish(&a[1], 6, "known", "lag2") == 0);
+	CHECK(ask_start(d, "admin", &a[0], &t[0]) == 0 && ask_start(d, "admin", &a[1], &t[1]) == 0);
+	CHECK(ask_steps(&a[0], &t[0], 20000) == 0 && ask_steps(&a[1], &t[1], 20000) == 0);
+	CHECK(error_of(&a[0], 5) == RR_NET_ERR_BUSY && error_of(&a[1], 6) == RR_NET_ERR_BUSY);
+	rr_server_test_cluster_apply_stop(srv[d], 0);
+	rr_server_test_cluster_apply_stop(srv[f], 0);
+
+	/* A topic that does not exist. */
+	CHECK(ask_drop_dry(&a[0], 7, "nosuch") == 0 && ask_alter_new(&a[1], 8, "nosuch") == 0);
+	CHECK(ask_drop(&a[2], 9, "nosuch") == 0 && ask_txn_publish(&a[3], 10, "known", "nosuch") == 0);
+
+	for (int k = 0; k < 4; k++) {
+		CHECK(ask_start(d, "admin", &a[k], &t[k]) == 0 && ask_steps(&a[k], &t[k], 20000) == 0);
+		CHECK(error_of(&a[k], 7u + (uint32_t) k) == RR_NET_ERR_UNKNOWN_TOPIC);
+	}
+
+	a[3].first_type = 0;
+
+	/* f leads the cluster group before it has applied a create: EXT_COMMAND is BUSY. */
+	rr_server_topic_spec_t spec = {.name = "lag3", .partition_count = 1, .extension_count = 1};
+
+	spec.extensions[0] = "test_cmds";
+	CHECK(lagging_spec(&spec, f, d, &index) == 0);
+	CHECK(transfer_group(RR_GROUP_CLUSTER_ID, RR_GROUP_CLUSTER_NAME, f) == 0);
+	CHECK(ask_ext_cmd(&a[0], 11, "lag3") == 0 && ask_start(f, "admin", &a[0], &t[0]) == 0);
+	CHECK(ask_steps(&a[0], &t[0], 20000) == 0 && error_of(&a[0], 11) == RR_NET_ERR_BUSY);
+	rr_server_test_cluster_apply_stop(srv[f], 0);
+	rr_server_test_cluster_apply_stop(srv[d], 0);
+
+	for (uint32_t rid = 12; a[0].reply_type != RR_NET_FRAME_EXT_COMMAND_OK; rid++) {
+		CHECK(rid < 2000 && step() == 0);
+		CHECK(ask_ext_cmd(&a[0], rid, "lag3") == 0 && ask_start(f, "admin", &a[0], &t[0]) == 0);
+		CHECK(ask_steps(&a[0], &t[0], 20000) == 0);
+		CHECK(a[0].reply_type == RR_NET_FRAME_EXT_COMMAND_OK ||
+		      error_of(&a[0], rid) == RR_NET_ERR_BUSY);
+	}
+
+	CHECK(ask_ext_cmd(&a[0], 2001, "nosuch") == 0 && ask_start(f, "admin", &a[0], &t[0]) == 0);
+	CHECK(ask_steps(&a[0], &t[0], 20000) == 0 && error_of(&a[0], 2001) == RR_NET_ERR_UNKNOWN_TOPIC);
+
+	for (int i = 0; i < SLOTS; i++) {
+		rr_server_destroy(srv[i]);
+		srv[i] = NULL;
+	}
+
+	rr_ext_unload(ext);
 	return 0;
 }
 
@@ -10047,6 +10245,7 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(subscribe_cut),
     RRT_HOOK_CASE(subscribe_alone),
     RRT_HOOK_CASE(subscribe_lagging_topic),
+    RRT_HOOK_CASE(topic_admin_lagging),
     RRT_HOOK_CASE(revoke_on_follower),
     RRT_HOOK_CASE(subscribe_after_seek),
     RRT_HOOK_CASE(group_elsewhere_admin),
