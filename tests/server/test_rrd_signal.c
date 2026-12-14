@@ -353,8 +353,8 @@ static int test_reload(void)
 	CHECK(conf_edit(ROOT "/etc/rr.conf", "etc/node.key", "etc/node2.key", "") == 0);
 	CHECK(kill(pid, SIGHUP) == 0);
 	CHECK(wait_log("the new TLS files are in use", 10000) == 0);
-	CHECK(log_has("[server] tls_cert changed from"));
-	CHECK(log_has("[server] tls_key changed from"));
+	CHECK(wait_log("[server] tls_cert changed from", 10000) == 0);
+	CHECK(wait_log("[server] tls_key changed from", 10000) == 0);
 
 	/* A key that does not load keeps the old files, and the next reload tries again. */
 	CHECK(conf_edit(ROOT "/etc/rr.conf", "etc/node2.key", "etc/missing.key", "") == 0);
