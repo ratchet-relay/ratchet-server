@@ -29,6 +29,10 @@ _Static_assert(RRC_SEEK_SEQUENCE == RR_NET_SEEK_SEQUENCE, "seek kind");
 _Static_assert(RRC_SEEK_EARLIEST == RR_NET_SEEK_EARLIEST, "seek kind");
 _Static_assert(RRC_SEEK_LATEST == RR_NET_SEEK_LATEST, "seek kind");
 _Static_assert(RRC_SEEK_TIME == RR_NET_SEEK_TIME, "seek kind");
+_Static_assert(RRC_START_RESUME == RR_NET_START_RESUME &&
+                   RRC_START_EARLIEST == RR_NET_START_EARLIEST &&
+                   RRC_START_LATEST == RR_NET_START_LATEST,
+               "start");
 
 static int name_valid(const char *s, size_t max)
 {
@@ -58,7 +62,7 @@ static rrc_status_t subscribe(rrc_consumer_t *c, const char *topic, const char *
 
 	memset(&m, 0, sizeof(m));
 	m.form = RR_NET_SUB_BATCH;
-	m.start = RR_NET_START_RESUME;
+	m.start = copts != NULL ? (uint8_t) copts->start : RR_NET_START_RESUME;
 	m.batch_max_messages = copts != NULL ? copts->batch_max_messages : 0;
 	m.batch_max_bytes = copts != NULL ? copts->batch_max_bytes : 0;
 	snprintf(m.name, sizeof(m.name), "%s", name);
@@ -119,7 +123,8 @@ rrc_status_t rrc_consumer_open(const rrc_options_t *opts, const char *topic, con
 
 	if (out == NULL || !name_valid(topic, RR_NET_TOPIC_NAME_BYTES) ||
 	    !name_valid(name, RRC_SUB_NAME_MAX) ||
-	    (copts != NULL && copts->batch_max_messages > RRC_BATCH_MESSAGES_MAX)) {
+	    (copts != NULL &&
+	     (copts->batch_max_messages > RRC_BATCH_MESSAGES_MAX || copts->start > RRC_START_LATEST))) {
 		return RRC_ERR_ARG;
 	}
 

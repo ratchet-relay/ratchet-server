@@ -120,7 +120,8 @@ static void print_warning(uint32_t reductions)
 
 	if ((reductions & RRC_ALTER_RETENTION) != 0) {
 		fputs("warning: messages older than the new retention are deleted for good, and a\n"
-		      "warning: subscription behind the new cut fails with CURSOR_BEHIND_RETENTION\n",
+		      "warning: subscription behind the new cut fails with CURSOR_BEHIND_RETENTION\n"
+		      "warning: until its consumer opens it with the start EARLIEST or LATEST\n",
 		      stderr);
 	}
 

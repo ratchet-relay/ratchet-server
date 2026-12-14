@@ -382,8 +382,8 @@ typedef struct rr_server_alter_spec {
  *
  * When the retention is cut, detach_files, detach_bytes and detach_messages are what the next
  * retention pass would remove with the new value, as seen by this node now. The numbers are a
- * snapshot. A subscription behind the new cut will fail with CURSOR_BEHIND_RETENTION: that is not
- * counted here.
+ * snapshot. A subscription behind the new cut will fail with CURSOR_BEHIND_RETENTION until a
+ * SUBSCRIBE with the start EARLIEST or LATEST moves it: that is not counted here.
  */
 typedef struct rr_server_alter_impact {
 	uint32_t topic_id;

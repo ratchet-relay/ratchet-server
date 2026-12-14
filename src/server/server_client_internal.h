@@ -341,8 +341,10 @@ void rr_srvtwait_close(struct rr_server *srv);
 
 /*
  * Raft thread: open a subscription (SUBSCRIBE). Needs consume on the topic, checked before the
- * topic lookup. A second connection for the same name and topic waits as a standby. A start other
- * than RESUME, or EARLIEST on a cursor at 0, needs SEEK and is refused until that is built.
+ * topic lookup. A second connection for the same name and topic waits as a standby. A usable
+ * cursor opens with any start, and RESUME on a cursor behind retention is refused. EARLIEST or
+ * LATEST on a name with no usable cursor asks for a SET that moves it, as SEEK does, unless a
+ * consumer holds the stream: the request then waits in cl_pending (rr_srvsub_start_answer).
  */
 void rr_srvsub_subscribe(struct rr_server *srv, client_req_t *req);
 
@@ -362,6 +364,12 @@ void rr_srvsub_seek(struct rr_server *srv, client_req_t *req);
 /* Raft thread: answer the waiting SEEK when its SET is applied or it is late. True when answered.
  */
 bool rr_srvsub_seek_answer(struct rr_server *srv, client_req_t *req);
+
+/*
+ * Raft thread: open the waiting SUBSCRIBE once a SET of its stream at or past the generation of
+ * its start is applied, or answer BUSY when none is in time. Leaves it in cl_pending until then.
+ */
+void rr_srvsub_start_answer(struct rr_server *srv, client_req_t *req);
 
 /*
  * Client thread: a reference to the delivery of a subscription of a session, or NULL. The caller

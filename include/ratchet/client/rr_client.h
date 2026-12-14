@@ -780,9 +780,18 @@ typedef struct rrc_consumer rrc_consumer_t;
 #define RRC_SUB_NAME_MAX 127u
 #define RRC_BATCH_MESSAGES_MAX 4096u
 
+/*
+ * Where a name with no usable place starts: one never acknowledged, or one whose next message
+ * retention deleted. A name with a usable place opens there whatever the start.
+ */
+#define RRC_START_RESUME 0u   /* at the first message kept; a place past retention is refused */
+#define RRC_START_EARLIEST 1u /* at the first message kept: the deleted ones are skipped */
+#define RRC_START_LATEST 2u   /* after the last message: only new ones come */
+
 typedef struct rrc_consumer_options {
 	uint32_t batch_max_messages; /* 0: the server default; at most RRC_BATCH_MESSAGES_MAX */
 	uint32_t batch_max_bytes;    /* 0: the server default; the server cuts it to its maximum */
+	uint32_t start;              /* RRC_START_*, 0 is RRC_START_RESUME */
 } rrc_consumer_options_t;
 
 typedef struct rrc_message {
@@ -813,11 +822,13 @@ typedef struct rrc_batch {
  * consume on the topic. The request follows a redirect to the node that serves the consumer, so
  * opts->server_id is a prefix when more than one node can answer. copts may be NULL for the
  * defaults. A second consumer of one name stands by and gets no messages until the first is gone.
- * RRC_ERR_ARG: a NULL or empty name, a name that is too long, or batch_max_messages above
- * RRC_BATCH_MESSAGES_MAX. RRC_ERR_SERVER: the server refused, and *server_error (may be NULL) is
- * the RRC_SRV_* code, for example RRC_SRV_DENIED, RRC_SRV_UNKNOWN_TOPIC,
- * RRC_SRV_CURSOR_BEHIND_RETENTION, RRC_SRV_BUSY (try again later), RRC_SRV_NO_LEADER (after
- * max_redirects retries). Release with rrc_consumer_close.
+ * copts->start applies only when no consumer of the name is open: a standby keeps the place.
+ * RRC_ERR_ARG: a NULL or empty name, a name that is too long, batch_max_messages above
+ * RRC_BATCH_MESSAGES_MAX, or an unknown start. RRC_ERR_SERVER: the server refused, and
+ * *server_error (may be NULL) is the RRC_SRV_* code, for example RRC_SRV_DENIED,
+ * RRC_SRV_UNKNOWN_TOPIC, RRC_SRV_CURSOR_BEHIND_RETENTION (with RRC_START_RESUME: open again with
+ * RRC_START_EARLIEST or RRC_START_LATEST to skip the deleted messages), RRC_SRV_BUSY (try again
+ * later), RRC_SRV_NO_LEADER (after max_redirects retries). Release with rrc_consumer_close.
  */
 rrc_status_t rrc_consumer_open(const rrc_options_t *opts, const char *topic, const char *name,
                                const rrc_consumer_options_t *copts, rrc_consumer_t **out,

@@ -7664,15 +7664,20 @@ static int lost_copy_redirects(int l, int y)
 	return 0;
 }
 
-static int ask_subscribe(ask_t *a, uint32_t rid, const char *topic)
+static int ask_subscribe_start(ask_t *a, uint32_t rid, const char *topic, uint8_t start)
 {
-	rr_net_subscribe_t m = {.request_id = rid, .form = RR_NET_SUB_MESSAGE};
+	rr_net_subscribe_t m = {.request_id = rid, .form = RR_NET_SUB_MESSAGE, .start = start};
 
 	snprintf(m.name, sizeof(m.name), "s%u", (unsigned) rid);
 	snprintf(m.topic, sizeof(m.topic), "%s", topic);
 	a->type = RR_NET_FRAME_SUBSCRIBE;
 	CHECK(rr_net_subscribe_encode(&m, a->body, &a->len) == RR_OK);
 	return 0;
+}
+
+static int ask_subscribe(ask_t *a, uint32_t rid, const char *topic)
+{
+	return ask_subscribe_start(a, rid, topic, RR_NET_START_RESUME);
 }
 
 static int ask_sample(ask_t *a, uint32_t rid, const char *topic)
@@ -8594,6 +8599,27 @@ static int test_subscribe_after_seek(void)
 		CHECK(ok.generation == gen + 1u && ok.cursor == 1u + gen % 4u);
 	}
 
+	return 0;
+}
+
+/* LATEST on an unused name at a follower: the leader writes the move, and the follower opens on it.
+ */
+static int test_subscribe_latest(void)
+{
+	static ask_t a;
+	rr_net_subscribe_ok_t ok;
+	int leader = -1;
+
+	CHECK(behind_setup(&leader) == 0);
+
+	int f = (leader + 1) % NODES;
+
+	CHECK(ask_subscribe_start(&a, 9, "orders", RR_NET_START_LATEST) == 0);
+	CHECK(ask(f, "admin", &a) == 0);
+	CHECK(a.reply_type == RR_NET_FRAME_SUBSCRIBE_OK);
+	CHECK(rr_net_subscribe_ok_decode(a.reply, a.reply_len, &ok) == RR_OK);
+	CHECK(ok.generation == 1 && ok.cursor == 5);
+	CHECK(wait_cursor(1, "s9", 1, 5, 15000) == 0);
 	return 0;
 }
 
@@ -10248,6 +10274,7 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(topic_admin_lagging),
     RRT_HOOK_CASE(revoke_on_follower),
     RRT_HOOK_CASE(subscribe_after_seek),
+    RRT_HOOK_CASE(subscribe_latest),
     RRT_HOOK_CASE(group_elsewhere_admin),
     RRT_HOOK_CASE(group_elsewhere_dry),
     RRT_HOOK_CASE(default_group_closed),
