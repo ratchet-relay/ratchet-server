@@ -143,8 +143,9 @@ static int create_topic(rrc_conn_t *c, const char *name, const rrc_topic_options
 			return 0;
 		}
 
-		if (rc != RRC_ERR_REDIRECTS &&
-		    !(rc == RRC_ERR_SERVER && rrc_last_server_error(c) == RRC_SRV_BUSY)) {
+		int code = rc == RRC_ERR_SERVER ? rrc_last_server_error(c) : RRC_SRV_NONE;
+
+		if (rc != RRC_ERR_REDIRECTS && code != RRC_SRV_BUSY && code != RRC_SRV_NO_LEADER) {
 			return 1;
 		}
 

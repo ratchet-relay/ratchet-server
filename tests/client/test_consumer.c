@@ -1249,6 +1249,9 @@ static int test_fake_open(void)
 	const fs_step_t busy_twice[5] = {
 	    ACCEPT(), EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL), SEND(RR_NET_FRAME_ERROR, e1, sizeof(e1)),
 	    EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL), SEND(RR_NET_FRAME_ERROR, e2, sizeof(e2))};
+	const fs_step_t no_leader[5] = {
+	    ACCEPT(), EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL), SEND(RR_NET_FRAME_ERROR, e1, sizeof(e1)),
+	    EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL), SEND(RR_NET_FRAME_ERROR, e1, sizeof(e1))};
 	const fs_step_t granted[3] = {ACCEPT(), EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL),
 	                              SEND(RR_NET_FRAME_SUBSCRIBE_OK, ok, sizeof(ok))};
 	const fs_step_t loop[10] = {ACCEPT(),
@@ -1277,6 +1280,11 @@ static int test_fake_open(void)
 	CHECK(rr_net_subscribe_decode(second.body, second.len, &sub) == RR_OK && sub.request_id == 2);
 	CHECK(fs_listen(&fs) == 0);
 	CHECK(fake_open_gives(busy_twice, 5, 1, RRC_ERR_SERVER, RRC_SRV_BUSY, &fs) == 0);
+
+	/* NO_LEADER after every retry gives its code: the same request id each time. */
+	error_body(e1, 1, RR_NET_ERR_NO_LEADER);
+	CHECK(fs_listen(&fs) == 0);
+	CHECK(fake_open_gives(no_leader, 5, 1, RRC_ERR_SERVER, RRC_SRV_NO_LEADER, &fs) == 0);
 
 	/* A grant the library cannot hold: no messages per batch, or more than the protocol has. */
 	sub_ok(ok, 1, 5, 0);

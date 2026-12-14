@@ -62,6 +62,12 @@ add_dependencies(test_rr_health rr_health)
 add_test(NAME rr_health COMMAND test_rr_health)
 set_tests_properties(rr_health PROPERTIES TIMEOUT 180)
 
+add_executable(test_request_retry test_request_retry.c fakeserver.c)
+target_link_libraries(test_request_retry PRIVATE rr_testcluster rr_client OpenSSL::SSL
+	OpenSSL::Crypto)
+add_test(NAME request_retry COMMAND test_request_retry)
+set_tests_properties(request_retry PROPERTIES TIMEOUT 60)
+
 add_executable(test_rr_cluster test_rr_cluster.c ../net/testclient.c)
 target_compile_definitions(test_rr_cluster PRIVATE RR_CLUSTER_PATH="$<TARGET_FILE:rr_cluster>")
 target_link_libraries(test_rr_cluster PRIVATE rr_testcluster rr_client)
