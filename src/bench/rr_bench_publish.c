@@ -1002,7 +1002,8 @@ rr_status_t bench_publish_finish(bench_publish_run_t *run, bench_report_t *r)
 		        (unsigned) refused, (unsigned) run->c.connections);
 
 		if (first == RRC_ERR_SERVER) {
-			fprintf(stderr, "server error code %d\n", server_error);
+			fprintf(stderr, "server error code %d (%s)\n", server_error,
+			        rrc_server_strerror(server_error));
 		} else {
 			fprintf(stderr, "%s\n", rrc_strerror(first));
 		}
@@ -1014,8 +1015,8 @@ rr_status_t bench_publish_finish(bench_publish_run_t *run, bench_report_t *r)
 	if (first == RRC_ERR_SERVER) {
 		fprintf(stderr,
 		        "rr_bench: %" PRIu64 " of %" PRIu64
-		        " requests failed, the first with server error code %d\n",
-		        r->pub.errors, r->pub.requests, server_error);
+		        " requests failed, the first with server error code %d (%s)\n",
+		        r->pub.errors, r->pub.requests, server_error, rrc_server_strerror(server_error));
 	} else if (first != RRC_OK) {
 		fprintf(stderr,
 		        "rr_bench: %" PRIu64 " of %" PRIu64 " requests failed, the first with: %s\n",

@@ -11,7 +11,7 @@
 #define CLI_EXIT_OK 0        /* done, or the state is ok */
 #define CLI_EXIT_FAIL 1      /* refused, bad input or a local error: the same call fails again */
 #define CLI_EXIT_USAGE 2     /* the command line is wrong */
-#define CLI_EXIT_NO_ANSWER 3 /* no connection or no reply: a sent change may or may not be done */
+#define CLI_EXIT_NO_ANSWER 3 /* no connection, no reply or no leader: a sent change may be done */
 #define CLI_EXIT_NOT_FINISHED 4 /* committed and stays, but did not finish within the wait */
 #define CLI_EXIT_DRY_RUN 5      /* nothing changed: run it again with --force */
 #define CLI_EXIT_DEGRADED 6     /* works, but not fully: degraded, no report, over a budget */

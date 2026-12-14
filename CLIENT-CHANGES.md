@@ -36,6 +36,29 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-13 · (this commit) · C API and tools: a request that runs out of NO_LEADER retries returns NO_LEADER
+
+- Before, a request that got `NO_LEADER` on each of its `max_redirects` retries returned
+  `RRC_ERR_REDIRECTS`, and `rrc_last_server_error` was `RRC_SRV_NONE`: a group with no leader
+  looked like a redirect loop.
+- Now the last answer decides. A request whose last answer was `NO_LEADER` returns
+  `RRC_ERR_SERVER` with `rrc_last_server_error` = `RRC_SRV_NO_LEADER`, as `rrc_consumer_seek`
+  already did. A request whose last answer was a `REDIRECT` returns `RRC_ERR_REDIRECTS` as
+  before. Both share the one `max_redirects` count. This holds for every call that sends a
+  request, the `SUBSCRIBE` of `rrc_consumer_open` included (its `*server_error` is
+  `RRC_SRV_NO_LEADER`).
+- The call no longer waits after its last retry: with the default 5 retries a leaderless call
+  gives up after about 1.5 s instead of 2.1 s.
+- `rrc_strerror(RRC_ERR_REDIRECTS)` reads "too many redirects between nodes" (was "too many
+  redirects or leader retries").
+- Tools: a request with no leader prints "no leader for the group of this request: a majority of
+  the group's voters must be up (rr_cluster list-nodes shows which nodes answer)" and exits 3
+  (no answer), as before.
+- Impact: required for a caller that treats `RRC_ERR_REDIRECTS` as "no leader yet, try again":
+  also retry `RRC_ERR_SERVER` with `RRC_SRV_NO_LEADER`. The PHP extension maps it to a
+  `ServerException` with error code `NoLeader` (retryable) instead of a `ConnectionException`.
+  None for the Java SDK, which does not use `librr_client`.
+
 ### 2026-12-13 · (this commit) · Server behavior: more topic requests wait on a node that lags
 
 - Before: a node whose copy of the cluster group had not yet applied a topic create answered these

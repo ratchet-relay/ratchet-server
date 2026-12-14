@@ -8,6 +8,7 @@
 #include "fakeserver.h"
 #include "ratchet/core/log.h"
 #include "ratchet/format/topic_payload.h"
+#include "ratchet/net/client_frame.h"
 #include "ratchet/net/protocol.h"
 #include "ratchet/platform/clock.h"
 #include "ratchet/platform/dir.h"
@@ -187,6 +188,43 @@ static int held_out_phase(void)
 	return 0;
 }
 
+/* A node with no leader for the group: the cause and the fix, and exit 3 (a retry may help). */
+static int no_leader_phase(void)
+{
+	static uint8_t err[RR_NET_ERROR_BYTES];
+	rr_net_error_t e = {1, RR_NET_ERR_NO_LEADER};
+	fs_step_t steps[14] = {{.op = FS_ACCEPT}};
+	size_t n = 1;
+	fs_t fs = {0};
+	char cmd[1024];
+
+	/* The tools keep the default of 5 retries: 6 requests. */
+	for (int i = 0; i < 6; i++) {
+		steps[n++] = (fs_step_t) {.op = FS_EXPECT, .type = RR_NET_FRAME_HEALTH};
+		steps[n++] = (fs_step_t) {
+		    .op = FS_SEND, .type = RR_NET_FRAME_ERROR, .data = err, .len = sizeof(err)};
+	}
+
+	steps[n++] = (fs_step_t) {.op = FS_END};
+	rr_net_error_encode(&e, err);
+	CHECK(fs_listen(&fs) == 0);
+	CHECK(fs_start(&fs, FAKE "/server.crt", FAKE "/server.key", FAKE "/ca.crt", steps, n) == 0);
+	snprintf(cmd, sizeof(cmd),
+	         "%s --host=127.0.0.1 --port=%u --cert=" FAKE "/user.crt --key=" FAKE
+	         "/user.key --ca=" FAKE "/ca.crt --timeout=5 >" OUT " 2>&1",
+	         RR_HEALTH_PATH, (unsigned) fs.port);
+
+	/* NOLINTNEXTLINE(bugprone-command-processor): a fixed command line, as in the other runs. */
+	int st = system(cmd);
+
+	CHECK(fs_join(&fs) == 0);
+	CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 3);
+	CHECK(output_has("rr_health: no leader for the group of this request: a majority of the "
+	                 "group's voters must be up"));
+	CHECK(!output_has("redirects"));
+	return 0;
+}
+
 int main(void)
 {
 	int rc;
@@ -204,6 +242,7 @@ int main(void)
 		CHECK(run_plain("--host -p 1") == 2 && output_has("--host takes a value"));
 		CHECK(silent_phase() == 0);
 		CHECK(held_out_phase() == 0);
+		CHECK(no_leader_phase() == 0);
 		CHECK(run_plain("--cert=none.crt --key=none.key --ca=none.crt") == 1 &&
 		      output_has("cannot read the file (--cert = none.crt)"));
 		rc = tc_start();

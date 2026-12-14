@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -39,6 +40,8 @@ rrc_status_t rrci_request(rrc_conn_t *c, uint8_t type, const uint8_t *body, size
 	c->server_error = RRC_SRV_NONE;
 	memset(&c->rejection, 0, sizeof(c->rejection));
 
+	bool no_leader = false;
+
 	for (uint32_t attempt = 0; attempt <= c->max_redirects; attempt++) {
 		uint8_t rtype = 0;
 		size_t rlen = 0;
@@ -53,6 +56,7 @@ rrc_status_t rrci_request(rrc_conn_t *c, uint8_t type, const uint8_t *body, size
 		}
 
 		if (rtype == RR_NET_FRAME_REDIRECT) {
+			no_leader = false;
 			rc = follow(c, reply, rlen);
 
 			if (rc != RRC_OK) {
@@ -69,13 +73,18 @@ rrc_status_t rrci_request(rrc_conn_t *c, uint8_t type, const uint8_t *body, size
 				return RRC_ERR_PROTOCOL;
 			}
 
-			if (e.code == RR_NET_ERR_NO_LEADER) {
-				rr_clock_sleep_ms(RRC_RETRY_WAIT_MS * (attempt + 1));
-				continue;
+			if (e.code != RR_NET_ERR_NO_LEADER) {
+				c->server_error = e.code;
+				return RRC_ERR_SERVER;
 			}
 
-			c->server_error = e.code;
-			return RRC_ERR_SERVER;
+			no_leader = true;
+
+			if (attempt < c->max_redirects) {
+				rr_clock_sleep_ms(RRC_RETRY_WAIT_MS * (attempt + 1));
+			}
+
+			continue;
 		}
 
 		if (rtype == RR_NET_FRAME_EXT_REJECTED) {
@@ -99,5 +108,10 @@ rrc_status_t rrci_request(rrc_conn_t *c, uint8_t type, const uint8_t *body, size
 		return RRC_OK;
 	}
 
-	return RRC_ERR_REDIRECTS;
+	if (!no_leader) {
+		return RRC_ERR_REDIRECTS;
+	}
+
+	c->server_error = RRC_SRV_NO_LEADER;
+	return RRC_ERR_SERVER;
 }

@@ -78,11 +78,19 @@ int cli_tls_files_check(const char *prog, const cli_conn_opts_t *o);
 /* The exit code of a client status: CLI_EXIT_NO_ANSWER when no reply came, else CLI_EXIT_FAIL. */
 int cli_status_exit(rrc_status_t st);
 
+/* As cli_status_exit, but a refusal with RRC_SRV_NO_LEADER is CLI_EXIT_NO_ANSWER: a retry helps. */
+int cli_result_exit(rrc_status_t st, int server_error);
+
+/* The fix for a group with no leader, to print after the error. */
+#define CLI_NO_LEADER_FIX                                                                          \
+	"a majority of the group's voters must be up (rr_cluster list-nodes shows which nodes "        \
+	"answer)"
+
 /* The exit code of a health state: 0 ok, CLI_EXIT_DEGRADED, CLI_EXIT_UNHEALTHY; unknown is
  * degraded. */
 int cli_health_exit(int state);
 
-/* Print the failure of a request to stderr and return its exit code (cli_status_exit). */
+/* Print the failure of a request to stderr and return its exit code (cli_result_exit). */
 int cli_report(const char *prog, const rrc_conn_t *c, rrc_status_t st);
 
 /* Plain decimal. Returns 0 on success, -1 on a bad or too large value. */

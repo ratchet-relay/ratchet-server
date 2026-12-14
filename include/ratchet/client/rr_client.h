@@ -33,7 +33,7 @@ typedef enum rrc_status {
 	RRC_ERR_TLS = -5,       /* the TLS files or the TLS handshake failed */
 	RRC_ERR_PROTOCOL = -6,  /* the server sent a frame that the library does not accept */
 	RRC_ERR_SERVER = -7,    /* the server refused: see rrc_last_server_error */
-	RRC_ERR_REDIRECTS = -8, /* more than max_redirects redirects or leader retries */
+	RRC_ERR_REDIRECTS = -8, /* still redirected after max_redirects retries */
 	RRC_ERR_IDENTITY = -9,  /* the server certificate does not carry the expected server_id */
 	RRC_ERR_REJECTED = -10, /* a validate hook of an extension rejected a publish */
 	RRC_ERR_ENDED = -11     /* the subscription ended for good: see rrc_consumer_server_error */
@@ -102,7 +102,7 @@ typedef struct rrc_options {
 	 */
 	const char *server_id;
 	uint32_t timeout_ms;    /* connect, read and write, 0 means 10,000 */
-	uint32_t max_redirects; /* redirects and leader retries per request, 0 means 5 */
+	uint32_t max_redirects; /* redirect and NO_LEADER retries per request, 0 means 5 */
 } rrc_options_t;
 
 typedef struct rrc_server_info {
@@ -213,7 +213,10 @@ void rrc_close(rrc_conn_t *conn);
 
 const rrc_server_info_t *rrc_server_info(const rrc_conn_t *conn);
 
-/* The code of the last RRC_ERR_SERVER on this connection, else RRC_SRV_NONE. */
+/*
+ * The code of the last RRC_ERR_SERVER on this connection, else RRC_SRV_NONE. A request retries
+ * RRC_SRV_NO_LEADER up to max_redirects times, then returns RRC_ERR_SERVER with that code.
+ */
 int rrc_last_server_error(const rrc_conn_t *conn);
 
 /* The node that the connection is on now. It changes when a request follows a redirect. */
@@ -813,7 +816,8 @@ typedef struct rrc_batch {
  * RRC_ERR_ARG: a NULL or empty name, a name that is too long, or batch_max_messages above
  * RRC_BATCH_MESSAGES_MAX. RRC_ERR_SERVER: the server refused, and *server_error (may be NULL) is
  * the RRC_SRV_* code, for example RRC_SRV_DENIED, RRC_SRV_UNKNOWN_TOPIC,
- * RRC_SRV_CURSOR_BEHIND_RETENTION, RRC_SRV_BUSY (try again later). Release with rrc_consumer_close.
+ * RRC_SRV_CURSOR_BEHIND_RETENTION, RRC_SRV_BUSY (try again later), RRC_SRV_NO_LEADER (after
+ * max_redirects retries). Release with rrc_consumer_close.
  */
 rrc_status_t rrc_consumer_open(const rrc_options_t *opts, const char *topic, const char *name,
                                const rrc_consumer_options_t *copts, rrc_consumer_t **out,

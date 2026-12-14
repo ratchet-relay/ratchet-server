@@ -106,8 +106,9 @@ void cli_conn_opts_usage(FILE *to)
 	    "                         else \"default\" when it exists and no --cert, --key or --ca is\n"
 	    "                         given); a profile is "
 	    "~/.config/ratchet/profiles/NAME/profile.conf\n\n"
-	    "Exit codes: 0 done, 1 failed or refused, 2 usage error, 3 no answer from the node (a\n"
-	    "change that was sent may be done: look before you run it again).\n",
+	    "Exit codes: 0 done, 1 failed or refused, 2 usage error, 3 no answer from the node or no\n"
+	    "leader for the request (a change that was sent may be done: look before you run it\n"
+	    "again).\n",
 	    to);
 }
 
@@ -259,6 +260,15 @@ int cli_status_exit(rrc_status_t st)
 	}
 }
 
+int cli_result_exit(rrc_status_t st, int server_error)
+{
+	if (st == RRC_ERR_SERVER && server_error == RRC_SRV_NO_LEADER) {
+		return CLI_EXIT_NO_ANSWER;
+	}
+
+	return cli_status_exit(st);
+}
+
 int cli_health_exit(int state)
 {
 	switch (state) {
@@ -316,9 +326,14 @@ int cli_connect(const char *prog, const cli_conn_opts_t *in, rrc_conn_t **out)
 
 int cli_report(const char *prog, const rrc_conn_t *c, rrc_status_t st)
 {
-	if (st == RRC_ERR_SERVER) {
+	int server_error = st == RRC_ERR_SERVER ? rrc_last_server_error(c) : RRC_SRV_NONE;
+
+	if (server_error == RRC_SRV_NO_LEADER) {
+		fprintf(stderr, "%s: no leader for the group of this request: " CLI_NO_LEADER_FIX "\n",
+		        prog);
+	} else if (st == RRC_ERR_SERVER) {
 		fprintf(stderr, "%s: the server refused the request: %s\n", prog,
-		        rrc_server_strerror(rrc_last_server_error(c)));
+		        rrc_server_strerror(server_error));
 	} else if (st == RRC_ERR_REJECTED) {
 		const rrc_rejection_t *j = rrc_last_rejection(c);
 
@@ -328,5 +343,5 @@ int cli_report(const char *prog, const rrc_conn_t *c, rrc_status_t st)
 		fprintf(stderr, "%s: %s\n", prog, rrc_strerror(st));
 	}
 
-	return cli_status_exit(st);
+	return cli_result_exit(st, server_error);
 }

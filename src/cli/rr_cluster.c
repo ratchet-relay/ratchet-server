@@ -314,6 +314,8 @@ static const char *refusal_fix(rrc_status_t st, int server_error)
 			return "use a certificate that has admin on \"*\"";
 		case RRC_SRV_BAD_REQUEST:
 			return "the list needs 3 to 16 nodes, 3 or 5 voters and no address twice";
+		case RRC_SRV_NO_LEADER:
+			return CLI_NO_LEADER_FIX;
 		default:
 			return "read the log of the node";
 	}
@@ -431,7 +433,7 @@ static int join_step(const cli_conn_opts_t *conn, rrc_conn_t *c, const char *hos
 	if (st != RRC_OK) {
 		print_refusal("the member list", &node, st, j.server_error);
 		fprintf(stderr, "  the node %s:%u was not added\n", host, (unsigned) port);
-		return cli_status_exit(st);
+		return cli_result_exit(st, j.server_error);
 	}
 
 	return 0;
@@ -476,7 +478,7 @@ static int start_cluster(const cli_conn_opts_t *conn, const rrc_found_node_t *no
 
 		if (st[i] != RRC_OK) {
 			report_refusal("FOUND_PREPARE", &nodes[i], conns[i], st[i]);
-			code = worse(code, cli_status_exit(st[i]));
+			code = worse(code, cli_result_exit(st[i], rrc_last_server_error(conns[i])));
 		}
 	}
 
@@ -504,7 +506,7 @@ static int start_cluster(const cli_conn_opts_t *conn, const rrc_found_node_t *no
 			close_all(conns, count);
 			fprintf(stderr, "rr_cluster: the founding was aborted: no node committed, nothing is "
 			                "saved\n");
-			return cli_status_exit(st[i]);
+			return cli_result_exit(st[i], rrc_last_server_error(conns[i]));
 		}
 	}
 
