@@ -4,7 +4,6 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "ratchet/core/macros.h"
 #include "ratchet/format/txn_payload.h"
 #include "ratchet/platform/clock.h"
 #include "ratchet/platform/cond.h"
@@ -556,67 +555,74 @@ static int test_mark_interval(void)
 	return 0;
 }
 
-typedef struct batch_seen {
+typedef struct gate {
 	rr_txlog_t *log;
-	uint64_t last_synced; /* the synced index at the previous reply */
-	int batches;
-	int unmarked; /* a reply of a new batch saw the batch before it unmarked */
+	atomic_int held;    /* the reply of entry 1 is running and waits */
+	atomic_int release; /* let that reply return */
+	uint64_t seen_mark; /* the mark at the reply of entry 2 */
 	atomic_int done_count;
-} batch_seen_t;
+} gate_t;
 
-static batch_seen_t seen;
+static gate_t gate;
 
-/* With interval 0 the batch before this reply's batch is marked, even when no idle came between. */
-static void on_done_marked(rr_flush_req_t *req, rr_status_t st)
+/* Entry 1's reply holds the flusher, so entry 2 queues behind it and no idle comes between. */
+static void on_done_gated(rr_flush_req_t *req, rr_status_t st)
 {
-	uint64_t synced = rr_txlog_synced_index(seen.log);
+	if (st == RR_OK && req->index == 1) {
+		atomic_store(&gate.held, 1);
 
-	if (st == RR_OK && synced > seen.last_synced) {
-		seen.unmarked += rr_txlog_marked_index(seen.log) < seen.last_synced ? 1 : 0;
-		seen.batches += seen.last_synced != 0 ? 1 : 0;
-		seen.last_synced = synced;
+		while (atomic_load(&gate.release) == 0) {
+			pause_ms(1);
+		}
 	}
 
-	RR_UNUSED(req);
-	atomic_fetch_add(&seen.done_count, 1);
+	if (st == RR_OK && req->index == 2) {
+		gate.seen_mark = rr_txlog_marked_index(gate.log);
+	}
+
+	atomic_fetch_add(&gate.done_count, 1);
 }
 
+/* With interval 0 a batch is marked before the next batch, even when the queue never empties. */
 static int test_mark_every_batch(void)
 {
 	clean();
 
 	rr_txlog_t *log = open_log();
 	tracker_t tr = {0};
+	job_t jobs[2];
 	rr_flusher_t *f = NULL;
 	rr_flusher_config_t cfg = {0};
-	rr_thread_t threads[PRODUCERS];
-	producer_t prods[PRODUCERS];
 
 	CHECK(log != NULL);
-	memset(&seen, 0, sizeof(seen));
-	seen.log = log;
+	memset(&gate, 0, sizeof(gate));
+	gate.log = log;
+	gate.seen_mark = UINT64_MAX;
 	tr.log = log;
 	cfg.log = log;
 	CHECK(rr_flusher_start(&cfg, &f) == RR_OK);
 
-	for (int p = 0; p < PRODUCERS; p++) {
-		for (int i = 0; i < PER_PRODUCER; i++) {
-			CHECK(job_init(&all_jobs[p][i], &tr, (uint64_t) p + 1, (uint64_t) i + 1, 1) == 0);
-			all_jobs[p][i].req.done = on_done_marked;
-		}
-
-		prods[p] = (producer_t) {.f = f, .jobs = all_jobs[p], .ok = 0};
-		CHECK(rr_thread_create(&threads[p], producer_main, &prods[p]) == RR_OK);
+	for (int i = 0; i < 2; i++) {
+		CHECK(job_init(&jobs[i], &tr, 1, (uint64_t) i + 1, 1) == 0);
+		jobs[i].req.done = on_done_gated;
 	}
 
-	for (int p = 0; p < PRODUCERS; p++) {
-		CHECK(rr_thread_join(&threads[p], NULL) == RR_OK && prods[p].ok);
+	CHECK(rr_flusher_submit(f, &jobs[0].req) == RR_OK);
+
+	while (atomic_load(&gate.held) == 0) {
+		pause_ms(1);
+	}
+
+	CHECK(rr_flusher_submit(f, &jobs[1].req) == RR_OK);
+	atomic_store(&gate.release, 1);
+
+	while (atomic_load(&gate.done_count) < 2) {
+		pause_ms(1);
 	}
 
 	rr_flusher_stop(f);
-	CHECK(atomic_load(&seen.done_count) == TOTAL);
-	CHECK(seen.batches > 0 && seen.unmarked == 0);
-	CHECK(rr_txlog_marked_index(log) == TOTAL);
+	CHECK(gate.seen_mark == 1);
+	CHECK(rr_txlog_marked_index(log) == 2);
 	rr_txlog_close(log);
 	return 0;
 }
