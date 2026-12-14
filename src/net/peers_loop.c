@@ -100,7 +100,8 @@ static void take_ready(rr_net_loop_t *lp, uint64_t now)
 			l->resolved = true;
 		}
 
-		if (!l->attached && lp->link_count < RR_NET_LINKS_MAX) {
+		/* A link this loop let go waits only for its slot to be freed. */
+		if (!l->attached && !atomic_load(&l->done) && lp->link_count < RR_NET_LINKS_MAX) {
 			l->attached = true;
 			lp->links[lp->link_count++] = l;
 			rr_net_link_attach(l, now);
@@ -148,7 +149,7 @@ static void run_links(rr_net_loop_t *lp, uint64_t now)
 		if (l->attached) {
 			lp->links[kept++] = l;
 		} else {
-			/* After this store the Raft thread may free the slot: no more use of l. */
+			/* Now only take_ready touches l, to take it off the list; then the slot is freed. */
 			atomic_store(&l->done, true);
 		}
 	}
@@ -174,6 +175,23 @@ static uint32_t wait_ms(const rr_net_loop_t *lp, uint64_t now)
 
 	return next <= now ? 0 : (uint32_t) ((next - now + 999u) / 1000u);
 }
+
+#ifdef RR_TEST_HOOKS
+static void park(rr_net_peers_t *p, uint32_t at)
+{
+	if (atomic_load(&p->test_park_at) != at) {
+		return;
+	}
+
+	atomic_fetch_add(&p->test_parked[at], 1u);
+
+	while (atomic_load(&p->test_park_at) == at && !atomic_load(&p->stopping)) {
+		rr_clock_sleep_ms(1);
+	}
+
+	atomic_fetch_sub(&p->test_parked[at], 1u);
+}
+#endif
 
 static void *loop_main(void *arg)
 {
@@ -202,7 +220,13 @@ static void *loop_main(void *arg)
 		}
 
 		take_ready(lp, now);
+#ifdef RR_TEST_HOOKS
+		park(p, RR_NET_TEST_PARK_TAKEN);
+#endif
 		run_links(lp, now);
+#ifdef RR_TEST_HOOKS
+		park(p, RR_NET_TEST_PARK_RAN);
+#endif
 	}
 
 	for (size_t i = 0; i < lp->link_count; i++) {

@@ -173,6 +173,16 @@ void rr_net_peers_test_set_idle_ms(rr_net_peers_t *p, uint32_t ms)
 
 	RR_UNUSED(st);
 }
+
+size_t rr_net_peers_test_park(rr_net_peers_t *p, uint32_t at)
+{
+	if (at > RR_NET_TEST_PARK_RAN) {
+		at = RR_NET_TEST_PARK_OFF;
+	}
+
+	atomic_store(&p->test_park_at, at);
+	return at == RR_NET_TEST_PARK_OFF ? 0 : atomic_load(&p->test_parked[at]);
+}
 #endif
 
 uint16_t rr_net_peers_port(const rr_net_peers_t *p)
@@ -332,6 +342,11 @@ rr_status_t rr_net_peers_start(const rr_net_peers_config_t *cfg, rr_net_peers_t 
 	rr_net_peers_set_handshake_timeout(p, cfg->handshake_timeout_ms);
 #ifdef RR_TEST_HOOKS
 	atomic_init(&p->test_idle_ms, RR_NET_IDLE_MS);
+	atomic_init(&p->test_park_at, RR_NET_TEST_PARK_OFF);
+
+	for (size_t i = 0; i <= RR_NET_TEST_PARK_RAN; i++) {
+		atomic_init(&p->test_parked[i], 0u);
+	}
 #endif
 
 	if (p->frame_bytes > RR_NET_FRAME_CHUNK_MAX) {

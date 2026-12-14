@@ -19,13 +19,30 @@ static void unlock_links(rr_net_peers_t *p)
 	RR_UNUSED(st);
 }
 
+/* True while the link is on the ready list of its loop: the loop still reads the slot. */
+static bool on_ready_list(rr_net_link_t *l)
+{
+	rr_net_loop_t *lp = l->loop;
+
+	if (rr_mutex_lock(&lp->mu) != RR_OK) {
+		RR_LOG_ERROR("cannot lock the loop of the link to node %d", (int) l->id);
+		return true;
+	}
+
+	bool on = l->on_ready;
+	rr_status_t st = rr_mutex_unlock(&lp->mu);
+
+	RR_UNUSED(st);
+	return on;
+}
+
 /* Free the slots of removed links that their loop let go. Raft thread only. */
 static void reap(rr_net_peers_t *p)
 {
 	for (size_t i = 0; i < p->link_count; i++) {
 		rr_net_link_t *l = &p->links[i];
 
-		if (!l->in_use || l->active || !atomic_load(&l->done)) {
+		if (!l->in_use || l->active || !atomic_load(&l->done) || on_ready_list(l)) {
 			continue;
 		}
 
