@@ -313,6 +313,7 @@ struct rr_server {
 	uint32_t cl_cap_monitor; /* reserved_monitor_connections at start */
 	uint32_t cl_cap_admin;   /* reserved_admin_connections at start */
 	struct client_req *cl_pending;
+	struct rr_srvwork *work;       /* runs the requests that may block (server_work.c) */
 	struct client_req *twait_head; /* requests for a topic not known here, oldest first */
 	struct client_req *twait_tail;
 

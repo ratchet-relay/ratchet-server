@@ -73,10 +73,11 @@ if(RR_TEST_HOOKS)
 	target_link_libraries(test_server_client PRIVATE rr_server rr_client rr_testcommon)
 	target_compile_definitions(test_server_client PRIVATE EXT_VETO="$<TARGET_FILE:ext_test_veto>"
 		EXT_COMMANDS="$<TARGET_FILE:ext_test_commands>"
+		EXT_BLOCK="$<TARGET_FILE:ext_test_block>"
 		EXT_VALIDATE="$<TARGET_FILE:ext_test_validate>"
 		EXT_VALIDATE_B="$<TARGET_FILE:ext_test_validate_b>"
 		EXT_PROTOBUF="$<TARGET_FILE:rr_protobuf>")
-	add_dependencies(test_server_client ext_test_veto ext_test_commands ext_test_validate
+	add_dependencies(test_server_client ext_test_veto ext_test_commands ext_test_block ext_test_validate
 		ext_test_validate_b rr_protobuf)
 	rr_add_case_tests(server_client test_server_client
 		${CMAKE_CURRENT_SOURCE_DIR}/test_server_client.c)

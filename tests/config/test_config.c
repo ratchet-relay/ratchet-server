@@ -798,6 +798,43 @@ static int test_client_settings(void)
 	return 0;
 }
 
+/* client_worker_threads: 2 by default, 1 to RR_CLIENT_WORKER_THREADS_MAX, needs a restart. */
+static int test_client_worker_threads(void)
+{
+	static const char base[] =
+	    "[server]\ntls_cert = c\ntls_key = k\ntls_ca = a\n[security]\nkek_path = kek\n";
+	char text[512];
+
+	rr_config_defaults(&cfg);
+	CHECK(cfg.global.client_worker_threads == 2);
+
+	const unsigned good[] = {1u, 16u, RR_CLIENT_WORKER_THREADS_MAX};
+
+	for (size_t i = 0; i < sizeof(good) / sizeof(good[0]); i++) {
+		snprintf(text, sizeof(text), "%s[resources]\nclient_worker_threads = %u\n", base, good[i]);
+		CHECK(load(text, "/d") == RR_OK);
+		CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+		CHECK(cfg.global.client_worker_threads == good[i]);
+	}
+
+	CHECK(rr_config_reload_class("resources", "client_worker_threads") == RR_RELOAD_RESTART);
+
+	const unsigned bad[] = {0u, RR_CLIENT_WORKER_THREADS_MAX + 1u};
+
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		char named[128];
+
+		snprintf(text, sizeof(text), "%s[resources]\nclient_worker_threads = %u\n", base, bad[i]);
+		snprintf(named, sizeof(named), "must be 1 to %u (client_worker_threads = %u)",
+		         (unsigned) RR_CLIENT_WORKER_THREADS_MAX, bad[i]);
+		CHECK(load(text, "/d") == RR_OK);
+		CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+		CHECK(strstr(err, named) != NULL);
+	}
+
+	return 0;
+}
+
 /* node_connection_threads: 1 by default, up to one loop per link, needs a restart. */
 static int test_node_connection_threads(void)
 {
@@ -1291,10 +1328,10 @@ int main(void)
 	    test_errors() != 0 || test_error_values() != 0 || test_validate_topic_defaults() != 0 ||
 	    test_role_zone_tags() != 0 || test_cluster() != 0 || test_extensions() != 0 ||
 	    test_client_settings() != 0 || test_node_connection_threads() != 0 ||
-	    test_admin_principal_limit() != 0 || test_listen_addr_limit() != 0 ||
-	    test_memory_settings() != 0 || test_memory_plan() != 0 || test_ext_sections() != 0 ||
-	    test_pid_file() != 0 || test_log_file() != 0 || test_reload_classes() != 0 ||
-	    test_diff() != 0 || test_load_ext() != 0) {
+	    test_client_worker_threads() != 0 || test_admin_principal_limit() != 0 ||
+	    test_listen_addr_limit() != 0 || test_memory_settings() != 0 || test_memory_plan() != 0 ||
+	    test_ext_sections() != 0 || test_pid_file() != 0 || test_log_file() != 0 ||
+	    test_reload_classes() != 0 || test_diff() != 0 || test_load_ext() != 0) {
 		return 1;
 	}
 

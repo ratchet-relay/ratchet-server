@@ -36,6 +36,17 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-14 · (this commit) · Server behavior: EXT_COMMAND, SAMPLE and SEEK by TIME share workers
+
+- Before: each connection ran its own extension command handler, `SAMPLE` read and `SEEK` by
+  `TIME` scan on its own thread, so many clients ran them at the same time.
+- Now a node runs them on `[resources] client_worker_threads` worker threads (default 2), in the
+  order they arrive. A slow extension command can delay these requests of other clients until a
+  worker is free. Frames, order on a connection and error codes do not change. A request that waits
+  for a worker when the node stops is answered `BUSY`, as other requests not yet taken are.
+- Impact: none. A client with a short timeout on these requests may see it hit while an
+  extension command runs long.
+
 ### 2026-12-14 · (this commit) · Server behavior: an ACK sent before a connection fails is kept
 
 - Before: when a write to a client failed (the client reset the connection, or did not read for

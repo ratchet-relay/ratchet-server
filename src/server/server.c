@@ -11,6 +11,7 @@
 #include "ratchet/platform/clock.h"
 #include "ratchet/platform/fd_limit.h"
 #include "ratchet/server/shutdown.h"
+#include "server_client_internal.h"
 #include "server_snapshot_internal.h"
 #include "server_state_internal.h"
 
@@ -129,6 +130,10 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 
 	if (st == RR_OK) {
 		st = rr_srvextl_init(srv);
+	}
+
+	if (st == RR_OK) {
+		st = rr_srvwork_start(srv, cfg->global.client_worker_threads);
 	}
 
 	if (st != RR_OK) {

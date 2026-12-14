@@ -192,6 +192,7 @@ static uint64_t limit_prepared_age_ms;
 static uint32_t limit_window;             /* [consume] window_messages */
 static uint32_t limit_batch;              /* [consume] batch_messages and batch_max_messages */
 static uint32_t limit_batch_bytes;        /* [consume] batch_bytes and batch_max_bytes */
+static uint32_t limit_workers;            /* [resources] client_worker_threads */
 static uint64_t limit_flush_ms;           /* [consume] ack_flush_interval */
 static const char *reload_conf;           /* when set, the nodes can reload this file */
 static uint64_t limit_retention_check_ms; /* [storage] retention_check_interval */
@@ -295,6 +296,10 @@ static void make_config(int i, int nodes, const char *admin)
 	if (limit_batch_bytes != 0) {
 		g->batch_bytes = limit_batch_bytes;
 		g->batch_max_bytes = limit_batch_bytes;
+	}
+
+	if (limit_workers != 0) {
+		g->client_worker_threads = limit_workers;
 	}
 }
 
@@ -1974,10 +1979,8 @@ static uint8_t cmd_out[RR_NET_EXT_COMMAND_FIXED + 63 + 31 + RR_NET_TOPIC_NAME_BY
                        RR_NET_EXT_COMMAND_BODY_MAX];
 static uint8_t cmd_in[RR_NET_EXT_COMMAND_OK_FIXED + RR_NET_EXT_COMMAND_BODY_MAX];
 
-/* Sends EXT_COMMAND with a body of len bytes 'x' and reads the reply into cmd_in. */
-static int ext_cmd_body(rrt_client_t *c, uint32_t rid, const char *ext, const char *op,
-                        const char *topic, const uint8_t *data, size_t len, uint8_t *type,
-                        size_t *got)
+static int ext_cmd_send(rrt_client_t *c, uint32_t rid, const char *ext, const char *op,
+                        const char *topic, const uint8_t *data, size_t len)
 {
 	rr_net_ext_command_t m = {.request_id = rid, .body = data, .body_len = len};
 	size_t n = 0;
@@ -1987,6 +1990,15 @@ static int ext_cmd_body(rrt_client_t *c, uint32_t rid, const char *ext, const ch
 	snprintf(m.topic, sizeof(m.topic), "%s", topic);
 	CHECK(rr_net_ext_command_encode(&m, cmd_out, sizeof(cmd_out), &n) == RR_OK);
 	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_EXT_COMMAND, cmd_out, n) == 0);
+	return 0;
+}
+
+/* Sends EXT_COMMAND with a body of len bytes 'x' and reads the reply into cmd_in. */
+static int ext_cmd_body(rrt_client_t *c, uint32_t rid, const char *ext, const char *op,
+                        const char *topic, const uint8_t *data, size_t len, uint8_t *type,
+                        size_t *got)
+{
+	CHECK(ext_cmd_send(c, rid, ext, op, topic, data, len) == 0);
 	CHECK(rrt_client_recv_frame(c, type, cmd_in, sizeof(cmd_in), got) == 0);
 	return 0;
 }
@@ -3621,14 +3633,20 @@ static int subscribe_ok(rrt_client_t *c, uint32_t rid, uint8_t form, const char 
 	return start_ok(c, rid, form, RR_NET_START_RESUME, name, ok);
 }
 
-static int seek(rrt_client_t *c, uint32_t rid, uint32_t sub_id, uint8_t kind, uint64_t value,
-                reply_t *r)
+static int seek_send(rrt_client_t *c, uint32_t rid, uint32_t sub_id, uint8_t kind, uint64_t value)
 {
 	rr_net_seek_t m = {rid, sub_id, kind, value};
 	uint8_t body[RR_NET_SEEK_BYTES];
 
 	rr_net_seek_encode(&m, body);
 	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_SEEK, body, sizeof(body)) == 0);
+	return 0;
+}
+
+static int seek(rrt_client_t *c, uint32_t rid, uint32_t sub_id, uint8_t kind, uint64_t value,
+                reply_t *r)
+{
+	CHECK(seek_send(c, rid, sub_id, kind, value) == 0);
 	return recv_reply(c, r);
 }
 
@@ -7872,7 +7890,7 @@ static int test_health_group_closed(void)
 }
 #endif
 
-static int sample_for(rrt_client_t *c, uint32_t rid, const char *topic, uint32_t budget, reply_t *r)
+static int sample_send(rrt_client_t *c, uint32_t rid, const char *topic, uint32_t budget)
 {
 	rr_net_sample_t m = {.request_id = rid, .budget = budget};
 	uint8_t body[RR_NET_SAMPLE_FIXED + RR_NET_TOPIC_NAME_BYTES];
@@ -7881,6 +7899,12 @@ static int sample_for(rrt_client_t *c, uint32_t rid, const char *topic, uint32_t
 	snprintf(m.name, sizeof(m.name), "%s", topic);
 	CHECK(rr_net_sample_encode(&m, body, &len) == RR_OK);
 	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_SAMPLE, body, len) == 0);
+	return 0;
+}
+
+static int sample_for(rrt_client_t *c, uint32_t rid, const char *topic, uint32_t budget, reply_t *r)
+{
+	CHECK(sample_send(c, rid, topic, budget) == 0);
 	return recv_reply(c, r);
 }
 
@@ -7901,6 +7925,123 @@ static int is_sample(const reply_t *r, uint32_t rid, uint8_t count, uint8_t flag
 	return count == 0 || (ok.sequence == seq && ok.value_size == value_size &&
 	                      ok.rec.value_len == (flags != 0 ? 0u : value_size) &&
 	                      (flags != 0 || memcmp(ok.rec.value, value, value_size) == 0));
+}
+
+typedef int (*int0_fn)(void);
+
+static int ext_call(const rr_dl_t *dl, const char *name)
+{
+	rr_dl_fn_t fn = NULL;
+
+	return rr_dl_sym(dl, name, &fn) == RR_OK ? ((int0_fn) fn)() : -1000;
+}
+
+/* True when nothing arrives on the connection for ms. */
+static bool quiet_for(const rrt_client_t *c, int ms)
+{
+	struct pollfd p = {.fd = c->fd, .events = POLLIN};
+
+	return SSL_pending(c->ssl) == 0 && poll(&p, 1, ms) == 0;
+}
+
+/* Sends the block op, held until released or for limit_ms, and waits until a worker runs it. */
+static int block_start(rrt_client_t *c, const rr_dl_t *dl, uint32_t rid, uint32_t limit_ms)
+{
+	uint8_t body[4];
+	int before = ext_call(dl, "rr_test_ext_block_entered");
+
+	rr_put_le32(body, limit_ms);
+	CHECK(ext_cmd_send(c, rid, "test_block", "block", "", body, limit_ms != 0 ? sizeof(body) : 0) ==
+	      0);
+
+	for (int i = 0; i < 1000 && ext_call(dl, "rr_test_ext_block_entered") == before; i++) {
+		sleep_ms(10);
+	}
+
+	CHECK(ext_call(dl, "rr_test_ext_block_entered") == before + 1);
+	return 0;
+}
+
+static int is_block_ok(rrt_client_t *c, uint32_t rid)
+{
+	rr_net_ext_command_ok_t ok;
+	uint8_t type = 0;
+	size_t got = 0;
+
+	CHECK(rrt_client_recv_frame(c, &type, cmd_in, sizeof(cmd_in), &got) == 0);
+	CHECK(type == RR_NET_FRAME_EXT_COMMAND_OK &&
+	      rr_net_ext_command_ok_decode(cmd_in, got, &ok) == RR_OK);
+	CHECK(ok.request_id == rid && ok.code == 0);
+	return 0;
+}
+
+/* SAMPLE, SEEK by TIME and extension commands run on the client_worker_threads workers. */
+static int test_worker_pool(void)
+{
+	rr_ext_manager_t *m = NULL;
+	rr_ext_spec_t spec = {.path = EXT_BLOCK};
+	rr_dl_t dl;
+	rrt_client_t admin;
+	rrt_client_t user;
+	rrt_client_t other;
+	reply_t r;
+	uint32_t id = 0;
+
+	clean_nodes();
+	CHECK(rr_dl_open(EXT_BLOCK, &dl) == RR_OK);
+	CHECK(rr_ext_load(&spec, 1, NULL, &m) == RR_OK);
+	limit_workers = 1;
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(connect_as(&other, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "pool", 1, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 1, &id));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_CONSUME, USER, "pool", &r) == 0);
+	CHECK(is_acl_ok(&r, 2, 1));
+
+	/* One worker: a SAMPLE and a SEEK by TIME wait behind the held command of another client. */
+	CHECK(ext_call(&dl, "rr_test_ext_block_hold") == 0);
+	CHECK(block_start(&admin, &dl, 10, 0) == 0);
+	CHECK(sample_send(&user, 11, "pool", 0) == 0);
+	CHECK(seek_send(&other, 12, 99, RR_NET_SEEK_TIME, 1) == 0);
+	CHECK(quiet_for(&user, 300) && quiet_for(&other, 0));
+	CHECK(ext_call(&dl, "rr_test_ext_block_release") == 0);
+	CHECK(is_block_ok(&admin, 10) == 0);
+	CHECK(recv_reply(&user, &r) == 0 && is_sample(&r, 11, 0, 0, 0, 0, NULL));
+	CHECK(recv_reply(&other, &r) == 0 && is_error(&r, 12, RR_NET_ERR_UNKNOWN_SUBSCRIPTION));
+	rrt_client_close(&other);
+
+	/* The stop answers a request still queued for the worker BUSY and waits for the handler. */
+	CHECK(ext_call(&dl, "rr_test_ext_block_hold") == 0);
+	CHECK(block_start(&admin, &dl, 13, 1000) == 0);
+	CHECK(sample_send(&user, 14, "pool", 0) == 0);
+	CHECK(quiet_for(&user, 100));
+	stop_nodes(1);
+	CHECK(recv_reply(&user, &r) == 0 && is_error(&r, 14, RR_NET_ERR_BUSY));
+	CHECK(is_block_ok(&admin, 13) == 0);
+	rrt_client_close(&user);
+	rrt_client_close(&admin);
+
+	/* Two workers: a SAMPLE and a SEEK by TIME of another client answer while one is held. */
+	limit_workers = 2;
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(ext_call(&dl, "rr_test_ext_block_hold") == 0);
+	CHECK(block_start(&admin, &dl, 20, 0) == 0);
+	CHECK(sample_for(&user, 21, "pool", 0, &r) == 0 && is_sample(&r, 21, 0, 0, 0, 0, NULL));
+	CHECK(seek(&user, 22, 99, RR_NET_SEEK_TIME, 1, &r) == 0);
+	CHECK(is_error(&r, 22, RR_NET_ERR_UNKNOWN_SUBSCRIPTION));
+	CHECK(ext_call(&dl, "rr_test_ext_block_release") == 0);
+	CHECK(is_block_ok(&admin, 20) == 0);
+
+	rrt_client_close(&user);
+	rrt_client_close(&admin);
+	stop_nodes(1);
+	limit_workers = 0;
+	rr_ext_unload(m);
+	rr_dl_close(&dl);
+	return 0;
 }
 
 static int test_sample(void)
@@ -8191,6 +8332,7 @@ static const rrt_case_t cases[] = {
     RRT_CASE(reload_retain),
     RRT_CASE(reserved_connections),
     RRT_CASE(ext_command),
+    RRT_CASE(worker_pool),
     RRT_CASE(ext_sealed),
     RRT_CASE(validate),
     RRT_CASE(protobuf),

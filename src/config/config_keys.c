@@ -49,6 +49,7 @@ static const rr_config_key_t keys[] = {
     G("security", "admin_principal", RR_CFG_STR, admin_principal),
     G("resources", "network_threads", RR_CFG_U32, network_threads),
     G("resources", "node_connection_threads", RR_CFG_U32, node_connection_threads),
+    G("resources", "client_worker_threads", RR_CFG_U32, client_worker_threads),
     G("resources", "writer_threads", RR_CFG_U32, writer_threads),
     G("resources", "indexer_threads", RR_CFG_U32, indexer_threads),
     G("resources", "pin_threads", RR_CFG_BOOL, pin_threads),

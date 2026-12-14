@@ -248,9 +248,11 @@ static void log_startup(const rr_global_config_t *g, const char *config_path)
 	            rr_server_role_name(g->server_role), g->zone[0] != '\0' ? g->zone : "<host>",
 	            (unsigned) g->tag_count);
 	RR_LOG_INFO("encryption %s", g->encryption_enabled ? "on" : "off");
-	RR_LOG_INFO("threads (network = %u, node_connection = %u, writer = %u, indexer = %u)",
+	RR_LOG_INFO("threads (network = %u, node_connection = %u, client_worker = %u, writer = %u, "
+	            "indexer = %u)",
 	            (unsigned) g->network_threads, (unsigned) g->node_connection_threads,
-	            (unsigned) g->writer_threads, (unsigned) g->indexer_threads);
+	            (unsigned) g->client_worker_threads, (unsigned) g->writer_threads,
+	            (unsigned) g->indexer_threads);
 }
 
 static void log_ready(const rr_global_config_t *g)

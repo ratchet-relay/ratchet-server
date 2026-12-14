@@ -36,7 +36,7 @@ static bool topic_has_ext(struct rr_server *srv, const char *topic, const char *
 
 /*
  * Raft thread. The right is checked before the topic is looked up, so a client cannot find out
- * which topics exist. A request that passes is not run here: the client thread runs the handler,
+ * which topics exist. A request that passes is not run here: a worker runs the handler,
  * which may block, and the Raft thread must not.
  */
 void rr_srvextcmd_check(struct rr_server *srv, client_req_t *req)
@@ -187,7 +187,7 @@ void rr_srvextcmd_blob(struct rr_server *srv, client_req_t *req)
 	rr_srvcl_complete(srv, req);
 }
 
-/* Client thread, inside a handler: read a blob through the Raft thread. */
+/* Worker thread, inside a handler: read a blob through the Raft thread. */
 static int client_blob(void *ctx, const char *ext, const char *topic, uint8_t **blob, size_t *len,
                        uint32_t *version)
 {
@@ -217,7 +217,7 @@ static int client_blob(void *ctx, const char *ext, const char *topic, uint8_t **
 	return p.status;
 }
 
-/* Client thread, inside a handler: hand the call to the Raft thread and wait for it. */
+/* Worker thread, inside a handler: hand the call to the Raft thread and wait for it. */
 static int client_propose(void *ctx, const char *ext, const char *topic, uint32_t expected_version,
                           const uint8_t *blob, size_t len, uint32_t *new_version)
 {
@@ -248,7 +248,7 @@ static int client_propose(void *ctx, const char *ext, const char *topic, uint32_
 	return p.status;
 }
 
-/* Client thread, after the Raft thread passed the request. Fills the reply. */
+/* Worker thread, after the Raft thread passed the request. Fills the reply. */
 void rr_srvextcmd_run(struct rr_server *srv, client_req_t *req)
 {
 	rr_net_ext_command_t m;

@@ -1669,10 +1669,89 @@ static int declare_commands(const rr_ext_host_t *h)
 }
 #endif
 
+#ifdef VARIANT_BLOCK
+RR_EXT_EXPORT int rr_test_ext_block_entered(void);
+RR_EXT_EXPORT int rr_test_ext_block_hold(void);
+RR_EXT_EXPORT int rr_test_ext_block_release(void);
+
+static _Atomic int g_block_entered;
+static _Atomic int g_block_open;
+
+int rr_test_ext_block_entered(void)
+{
+	return atomic_load(&g_block_entered);
+}
+
+int rr_test_ext_block_hold(void)
+{
+	atomic_store(&g_block_open, 0);
+	return 0;
+}
+
+int rr_test_ext_block_release(void)
+{
+	atomic_store(&g_block_open, 1);
+	return 0;
+}
+
+/* Waits until released, at most the milliseconds of a 4-byte little-endian body, else 30 s. */
+static int h_block(void *ctx, const rr_ext_command_t *in, rr_ext_reply_t *out)
+{
+	(void) ctx;
+
+	uint64_t limit_ms = 30000;
+
+	if (in->body_len == 4) {
+		limit_ms = (uint64_t) in->body[0] | (uint64_t) in->body[1] << 8 |
+		           (uint64_t) in->body[2] << 16 | (uint64_t) in->body[3] << 24;
+	}
+
+	rr_ext_mutex_t *m = g_host->mutex_create(g_host->host_ctx);
+	rr_ext_cond_t *c = g_host->cond_create(g_host->host_ctx);
+	int rc = m != NULL && c != NULL ? 0 : 1;
+
+	atomic_fetch_add(&g_block_entered, 1);
+
+	for (uint64_t waited = 0; rc == 0 && waited < limit_ms && atomic_load(&g_block_open) == 0;
+	     waited += 5) {
+		if (g_host->mutex_lock(g_host->host_ctx, m) != 0) {
+			rc = 1;
+		} else {
+			(void) g_host->cond_timedwait(g_host->host_ctx, c, m, 5);
+			rc = g_host->mutex_unlock(g_host->host_ctx, m) != 0;
+		}
+	}
+
+	if (c != NULL) {
+		g_host->cond_destroy(g_host->host_ctx, c);
+	}
+
+	if (m != NULL) {
+		g_host->mutex_destroy(g_host->host_ctx, m);
+	}
+
+	out->len = 0;
+	return rc;
+}
+
+static int declare_block(const rr_ext_host_t *h)
+{
+	rr_ext_command_def_t block = {sizeof(block), "block", RR_EXT_CMD_GLOBAL, RR_EXT_ACTION_ADMIN,
+	                              h_block};
+
+	return h->register_command(h->host_ctx, &block);
+}
+#endif
+
 #ifdef VARIANT_COMMANDS
 const char *rr_ext_name(void)
 {
 	return "test_cmds";
+}
+#elif defined(VARIANT_BLOCK)
+const char *rr_ext_name(void)
+{
+	return "test_block";
 }
 #elif defined(VARIANT_VALIDATE)
 const char *rr_ext_name(void)
@@ -1798,6 +1877,8 @@ int rr_ext_init(const rr_ext_host_t *host, void **ctx)
 	}
 
 	return 0;
+#elif defined(VARIANT_BLOCK)
+	return declare_block(host) != 0 ? 6 : 0;
 #elif defined(VARIANT_VALIDATE) || defined(VARIANT_VALIDATE_B)
 	return host->register_hooks(host->host_ctx, &g_validate_hooks) != 0 ? 2 : 0;
 #else

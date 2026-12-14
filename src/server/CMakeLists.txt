@@ -38,6 +38,7 @@ add_library(rr_server STATIC
 	server_read.c
 	server_checkpoint.c
 	server_client.c
+	server_work.c
 	server_commit.c
 	server_cluster_group.c
 	server_consensus.c
