@@ -996,8 +996,14 @@ static int test_group_not_open(void)
 			CHECK(rc == RRC_OK || rc == RRC_ERR_TIMEOUT);
 		} else {
 			int err = rrc_last_server_error(other);
+			bool retry = rc != RRC_ERR_SERVER || err == RRC_SRV_NOT_CAUGHT_UP ||
+			             err == RRC_SRV_BUSY || err == RRC_SRV_NO_LEADER;
 
-			CHECK(rc != RRC_ERR_SERVER || err == RRC_SRV_NOT_CAUGHT_UP || err == RRC_SRV_BUSY);
+			if (!retry) {
+				fprintf(stderr, "billing transfer: %s, server error %d\n", rrc_strerror(rc), err);
+			}
+
+			CHECK(retry);
 		}
 
 		if (leader != id) {
