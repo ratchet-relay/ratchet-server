@@ -115,3 +115,53 @@ void rr_cons_inflight_drop(rr_consensus_t *c, size_t idx)
 
 	c->inflight[c->peer_count - 1] = gone;
 }
+
+bool rr_cons_log_read_used(rr_consensus_t *c, int32_t peer)
+{
+	const rr_cons_inflight_t *f = slot(c, peer);
+
+	return f != NULL && f->log_read;
+}
+
+void rr_cons_log_read_mark(rr_consensus_t *c, int32_t peer)
+{
+	rr_cons_inflight_t *f = slot(c, peer);
+
+	if (f != NULL) {
+		f->log_read = true;
+	}
+}
+
+void rr_cons_log_reads_reset(rr_consensus_t *c)
+{
+	for (size_t i = 0; i < c->peer_count; i++) {
+		c->inflight[i].log_read = false;
+	}
+}
+
+void rr_cons_sent_note(rr_consensus_t *c, int32_t peer, uint64_t index, uint64_t term,
+                       uint64_t lead_term)
+{
+	rr_cons_inflight_t *f = slot(c, peer);
+
+	if (f != NULL) {
+		f->sent_index = index;
+		f->sent_term = term;
+		f->sent_lead_term = lead_term;
+	}
+}
+
+bool rr_cons_sent_term(rr_consensus_t *c, int32_t peer, uint64_t index, uint64_t lead_term,
+                       uint64_t *term)
+{
+	const rr_cons_inflight_t *f = slot(c, peer);
+
+	if (f == NULL || f->sent_index == 0 || f->sent_index != index ||
+	    f->sent_lead_term != lead_term) {
+		return false;
+	}
+
+	*term = f->sent_term;
+
+	return true;
+}

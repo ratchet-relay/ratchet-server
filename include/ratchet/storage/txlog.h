@@ -117,6 +117,13 @@ rr_status_t rr_txlog_read(rr_txlog_t *log, uint64_t index, rr_txlog_buf_t *buf,
                           rr_txlog_entry_t *out);
 
 /*
+ * A lower bound of the payload bytes of entry index, from its block header alone: one small read,
+ * no decrypt, and the header is not verified. A caller may stop before an entry this large, but
+ * must read the entry to trust anything about it. RR_ERR_NOT_FOUND outside first..last.
+ */
+rr_status_t rr_txlog_payload_at_least(rr_txlog_t *log, uint64_t index, uint64_t *bytes);
+
+/*
  * Remove the entries from from_index on. It is a no-op above the last index. RR_ERR_INVALID below
  * the first index, and when it would empty a log that was compacted (the last term would be lost).
  * The cut zeroes the file from an entry boundary, so no entry is ever rewritten. A synced mark

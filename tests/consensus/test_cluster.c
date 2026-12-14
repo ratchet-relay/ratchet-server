@@ -68,7 +68,8 @@ typedef struct node {
 	size_t truncated_entries;
 	size_t reads;
 	size_t reads_entries;
-	size_t ev_n; /* membership events seen */
+	size_t reads_single; /* reads of one entry with no byte cap: a term or a config lookup */
+	size_t ev_n;         /* membership events seen */
 	struct {
 		int added;
 		int32_t id;
@@ -280,6 +281,7 @@ static rr_status_t op_read(void *ctx, uint64_t first, uint32_t max_entries, uint
 	}
 
 	n->reads++;
+	n->reads_single += max_entries == 1 && max_bytes == UINT32_MAX ? 1u : 0u;
 
 	for (uint32_t i = 0; i < max_entries && first + i <= n->log_n; i++) {
 		const log_entry_t *l = &n->log[first + i - 1];
@@ -1752,6 +1754,68 @@ static int test_genuine_removal_stops(void)
 	return mem_clean();
 }
 
+/* A lagging follower gets at most one read from the log per tick: new entries do not wait. */
+static int test_catch_up_reads_once_per_tick(void)
+{
+	sim_t *s = &g_sim;
+
+	memset(s, 0, sizeof(*s));
+
+	for (int32_t id = 1; id <= NODES; id++) {
+		CHECK(node_start(s, id, 256, 200) == 0);
+	}
+
+	CHECK(sim_run(s, 10000) == 0);
+
+	node_t *l = leader_of(s);
+
+	CHECK(l != NULL);
+
+	node_t *lag = &s->nodes[l->id % NODES];
+
+	lag->down = 1;
+
+	for (int round = 0; round < 10; round++) {
+		for (uint8_t t = 1; t <= 10; t++) {
+			CHECK(propose_tag(l, (uint8_t) (round * 10 + t)) == 0);
+		}
+
+		CHECK(sim_run(s, 200) == 0);
+	}
+
+	CHECK(l->applied_n == 101 && lag->applied_n == 1);
+
+	lag->down = 0;
+
+	size_t most = 0;
+	size_t pending = 0;
+	size_t lookups = 0;
+
+	for (unsigned step = 0; step < 600 && lag->applied_n < l->applied_n; step++) {
+		size_t batches = l->reads - l->reads_single;
+		size_t singles = l->reads_single;
+
+		CHECK(sim_step(s) == 0);
+
+		size_t taken = l->reads - l->reads_single - batches;
+
+		most = taken > most ? taken : most;
+		pending += rr_consensus_pending(l->c) ? 1u : 0u;
+
+		/* Once the follower takes entries, each message starts after the last one read. */
+		lookups += lag->log_n > 10 ? l->reads_single - singles : 0u;
+	}
+
+	CHECK(most == 1);
+	CHECK(pending > 0);
+	CHECK(lookups == 0);
+	CHECK(same_applied(s, l, lag) == 0);
+
+	sim_free(s);
+
+	return mem_clean();
+}
+
 static int test_inflight_limit(void)
 {
 	sim_t *s = &g_sim;
@@ -2478,18 +2542,19 @@ int main(void)
 	rr_consensus_init();
 
 	int rc = test_election_and_replication() | test_failover_truncates_stale_tail() |
-	         test_lagging_follower_reads_the_log() | test_log_floor_needs_snapshot() |
-	         test_snapshot_transfer() | test_snapshot_install() | test_snapshot_load_stops() |
-	         test_readd_replays_removal() | test_readd_reaches_lagging_follower() |
-	         test_seeded_voter_replays_its_add() | test_seed_floor_ends() |
-	         test_genuine_removal_stops() | test_committed_conflict() | test_inflight_limit() |
-	         test_inflight_limit_changes() | test_leader_alive_holds_off_election() |
-	         test_follower_replies_after_sync() | test_membership() |
-	         test_voter_that_lost_its_log_is_sent_it_again() | test_not_electable() |
-	         test_learner_never_leads() | test_apply_disabled() | test_deleted_entry_is_not_sent() |
-	         test_transfer_to_voter() | test_transfer_refuses_learner() |
-	         test_transfer_times_out() | test_timeout_now_from_follower_dropped() |
-	         test_read_confirm() | test_admit_unknown_leader();
+	         test_lagging_follower_reads_the_log() | test_catch_up_reads_once_per_tick() |
+	         test_log_floor_needs_snapshot() | test_snapshot_transfer() | test_snapshot_install() |
+	         test_snapshot_load_stops() | test_readd_replays_removal() |
+	         test_readd_reaches_lagging_follower() | test_seeded_voter_replays_its_add() |
+	         test_seed_floor_ends() | test_genuine_removal_stops() | test_committed_conflict() |
+	         test_inflight_limit() | test_inflight_limit_changes() |
+	         test_leader_alive_holds_off_election() | test_follower_replies_after_sync() |
+	         test_membership() | test_voter_that_lost_its_log_is_sent_it_again() |
+	         test_not_electable() | test_learner_never_leads() | test_apply_disabled() |
+	         test_deleted_entry_is_not_sent() | test_transfer_to_voter() |
+	         test_transfer_refuses_learner() | test_transfer_times_out() |
+	         test_timeout_now_from_follower_dropped() | test_read_confirm() |
+	         test_admit_unknown_leader();
 
 	if (rc == 0) {
 		puts("cluster ok");

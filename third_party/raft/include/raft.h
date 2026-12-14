@@ -680,6 +680,26 @@ typedef raft_index_t (
     raft_entry_t **entries
     );
 
+/** Callback for the term of the entry before the entries of an appendentries
+ *  message, so that a known term needs no read of that entry.
+ *
+ * @param[in] raft The Raft server making this callback.
+ * @param[in] user_data User data that is passed from Raft server.
+ * @param[in] node The node that we are sending this message to.
+ * @param[in] idx Index of the entry whose term is asked.
+ * @param[out] term The term, when known.
+ * @return 1 when term is set, 0 to read the entry instead
+ */
+typedef int (
+*raft_get_previous_term_f
+)   (
+    raft_server_t *raft,
+    void *user_data,
+    raft_node_t *node,
+    raft_index_t idx,
+    raft_term_t *term
+    );
+
 /** Callback to retrieve monotonic timestamp in microseconds .
  *
  * @param[in] raft The Raft server making this callback
@@ -761,6 +781,10 @@ typedef struct
     /** (optional) Callback for preparing entries to send in
      * a raft_appendentries_req. */
     raft_get_entries_to_send_f get_entries_to_send;
+
+    /** (optional) Callback for the term of the entry before the entries of
+     * a raft_appendentries_req. */
+    raft_get_previous_term_f get_previous_term;
 
 } raft_cbs_t;
 

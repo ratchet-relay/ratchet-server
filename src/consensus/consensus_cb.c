@@ -245,11 +245,19 @@ static int cb_backpressure(raft_server_t *raft, void *udata, raft_node_t *node)
 
 	int32_t id = (int32_t) raft_node_get_id(node);
 
-	if (rr_cons_inflight_count(c, id) < c->inflight_cap) {
-		return 0;
+	if (rr_cons_inflight_count(c, id) >= c->inflight_cap &&
+	    !rr_cons_inflight_expire(c, id, c->ops.monotonic_us(c->ops.ctx))) {
+		return 1;
 	}
 
-	return !rr_cons_inflight_expire(c, id, c->ops.monotonic_us(c->ops.ctx));
+	/* A follower that is behind gets one read per tick, so new entries to the others go first. */
+	if ((uint64_t) raft_node_get_next_idx(node) <= c->win.base && rr_cons_log_read_used(c, id)) {
+		c->send_deferred = true;
+
+		return 1;
+	}
+
+	return 0;
 }
 
 /* Fill the message with whole entries up to the byte cap, and at least one entry. */
@@ -259,15 +267,44 @@ static raft_index_t cb_get_entries_to_send(raft_server_t *raft, void *udata, raf
 {
 	rr_consensus_t *c = udata;
 
-	RR_UNUSED(raft);
-	RR_UNUSED(node);
-
 	if (idx <= 0 || entries_n <= 0) {
 		return 0;
 	}
 
-	return (raft_index_t) rr_cons_get_many(c, (uint64_t) idx, (size_t) entries_n, c->append_bytes,
-	                                       entries);
+	if ((uint64_t) idx > c->win.base) {
+		return (raft_index_t) rr_cons_get_many(c, (uint64_t) idx, (size_t) entries_n,
+		                                       c->append_bytes, entries);
+	}
+
+	int32_t id = (int32_t) raft_node_get_id(node);
+	size_t n = rr_cons_get_many(c, (uint64_t) idx, (size_t) entries_n, c->append_bytes, entries);
+
+	rr_cons_log_read_mark(c, id);
+
+	/* Only entries at or below the window base: they are applied, so their terms never change. */
+	if (n > 0 && (uint64_t) idx + n - 1 <= c->win.base) {
+		rr_cons_sent_note(c, id, (uint64_t) idx + n - 1, (uint64_t) entries[n - 1]->term,
+		                  (uint64_t) raft_get_current_term(raft));
+	}
+
+	return (raft_index_t) n;
+}
+
+/* The term of the last entry read for this follower: the next message starts right after it. */
+static int cb_get_previous_term(raft_server_t *raft, void *udata, raft_node_t *node,
+                                raft_index_t idx, raft_term_t *term)
+{
+	rr_consensus_t *c = udata;
+	uint64_t t = 0;
+
+	if (idx <= 0 || !rr_cons_sent_term(c, (int32_t) raft_node_get_id(node), (uint64_t) idx,
+	                                   (uint64_t) raft_get_current_term(raft), &t)) {
+		return 0;
+	}
+
+	*term = (raft_term_t) t;
+
+	return 1;
 }
 
 void rr_cons_callbacks(raft_cbs_t *out, bool with_send)
@@ -284,6 +321,7 @@ void rr_cons_callbacks(raft_cbs_t *out, bool with_send)
 		out->send_requestvote = cb_send_requestvote;
 		out->send_appendentries = cb_send_appendentries;
 		out->get_entries_to_send = cb_get_entries_to_send;
+		out->get_previous_term = cb_get_previous_term;
 		out->backpressure = cb_backpressure;
 		out->get_snapshot_chunk = rr_cons_get_snapshot_chunk;
 		out->send_snapshot = rr_cons_send_snapshot;

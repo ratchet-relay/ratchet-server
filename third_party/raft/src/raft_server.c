@@ -1670,6 +1670,18 @@ raft_term_t raft_get_previous_log_term(raft_server_t *me, raft_index_t idx)
     return term;
 }
 
+static raft_term_t previous_term_for(raft_server_t *me, raft_node_t *node, raft_index_t idx)
+{
+    raft_term_t term = 0;
+
+    if (idx > 1 && me->cb.get_previous_term &&
+        me->cb.get_previous_term(me, me->udata, node, idx - 1, &term)) {
+        return term;
+    }
+
+    return raft_get_previous_log_term(me, idx);
+}
+
 int raft_send_appendentries(raft_server_t *me, raft_node_t *node)
 {
     assert(node != me->node);
@@ -1704,7 +1716,7 @@ int raft_send_appendentries(raft_server_t *me, raft_node_t *node)
             .leader_commit = me->commit_idx,
             .msg_id = ++me->msg_id,
             .prev_log_idx = next_idx - 1,
-            .prev_log_term = raft_get_previous_log_term(me, next_idx),
+            .prev_log_term = previous_term_for(me, node, next_idx),
             .entries = raft_get_entries(me, node, next_idx, &req.n_entries)
         };
 

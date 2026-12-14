@@ -47,6 +47,8 @@ struct rr_flush_req {
 	/* APPEND: the bytes stay valid and unchanged until done runs. */
 	const uint8_t *payload;
 	uint32_t payload_len; /* APPEND: the size. READ: set by the flusher */
+	/* READ_RANGE: entries after the first stop at this many bytes. 0 means read_cap. */
+	uint32_t read_limit;
 	/* APPEND: the index the proposer expects. 0 skips the check. A mismatch is RR_ERR_INVALID. */
 	uint64_t expected_index;
 	/* TRUNCATE: the first index to remove. READ: the index to read. COMPACT: the delete floor. */
@@ -120,14 +122,15 @@ typedef struct rr_flusher_entry {
 
 /*
  * rr_flusher_read_range_sync: one request reads up to max_entries entries from first on, in index
- * order, and stops at the end of the log, at max_entries, or when the next entry does not fit in
- * cap bytes. The first entry always counts: if it does not fit, the result is RR_ERR_INVALID and
- * *needed holds the bytes it takes. RR_ERR_NOT_FOUND when first is outside the log. On RR_OK the
+ * order, and stops at the end of the log, at max_entries, or when the next entry would take the
+ * packed bytes past limit (or cap, when that is lower). The first entry is read when it fits in
+ * cap, whatever the limit: if it does not fit, the result is RR_ERR_INVALID and *needed holds the
+ * bytes it takes. RR_ERR_NOT_FOUND when first is outside the log. On RR_OK the
  * buffer holds *n entries in *used bytes. Walk them with rr_flusher_range_next.
  */
 rr_status_t rr_flusher_read_range_sync(rr_flusher_t *f, uint64_t first, uint32_t max_entries,
-                                       uint8_t *buf, uint32_t cap, uint32_t *n, uint32_t *used,
-                                       uint32_t *needed);
+                                       uint32_t limit, uint8_t *buf, uint32_t cap, uint32_t *n,
+                                       uint32_t *used, uint32_t *needed);
 
 /* The next entry of a packed range. False at the end. The payload points into buf. */
 bool rr_flusher_range_next(const uint8_t *buf, uint32_t used, uint32_t *pos, rr_flusher_entry_t *e,

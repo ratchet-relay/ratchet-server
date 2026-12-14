@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include "ratchet/storage/txlog.h"
 #include "txn_flusher_internal.h"
 
 /* Packed entry: kind (1), term (8), payload length (4), payload. Little-endian. */
@@ -47,11 +48,21 @@ rr_status_t rr_flusher_read_range_one(rr_flusher_t *f, rr_flush_req_t *req)
 {
 	uint32_t used = 0;
 	uint32_t n = 0;
+	uint32_t limit =
+	    req->read_limit != 0 && req->read_limit < req->read_cap ? req->read_limit : req->read_cap;
 
 	req->read_n = 0;
 	req->read_used = 0;
 
 	while (n < req->read_max) {
+		uint64_t at_least = 0;
+
+		/* A later entry that cannot fit is not read: its block header tells the size. */
+		if (n > 0 && rr_txlog_payload_at_least(f->log, req->at_index + n, &at_least) == RR_OK &&
+		    used + RANGE_HDR + at_least > limit) {
+			break;
+		}
+
 		rr_txlog_entry_t e;
 		rr_status_t st = rr_txlog_read(f->log, req->at_index + n, &f->rbuf, &e);
 
@@ -65,11 +76,11 @@ rr_status_t rr_flusher_read_range_one(rr_flusher_t *f, rr_flush_req_t *req)
 
 		uint64_t need = (uint64_t) RANGE_HDR + e.payload_len;
 
-		if (need > (uint64_t) req->read_cap - used) {
-			if (n > 0) {
-				break;
-			}
+		if (n > 0 && used + need > limit) {
+			break;
+		}
 
+		if (need > (uint64_t) req->read_cap - used) {
 			req->payload_len = (uint32_t) need;
 
 			return RR_ERR_INVALID;

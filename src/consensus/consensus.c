@@ -420,6 +420,9 @@ rr_status_t rr_consensus_tick(rr_consensus_t *c)
 		return RR_ERR_IO;
 	}
 
+	c->send_deferred = false;
+	rr_cons_log_reads_reset(c);
+
 	/* Entries above the durable index may be committed here, but the segments must not get them. */
 	raft_set_apply_limit(c->raft, apply_limit(c, c->ops.synced_index(c->ops.ctx)));
 
@@ -450,7 +453,7 @@ rr_status_t rr_consensus_tick(rr_consensus_t *c)
 
 int rr_consensus_pending(const rr_consensus_t *c)
 {
-	return raft_pending_operations(c->raft);
+	return raft_pending_operations(c->raft) || c->send_deferred;
 }
 
 uint64_t rr_consensus_peer_floor(const rr_consensus_t *c, int32_t *slowest)
