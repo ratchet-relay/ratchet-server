@@ -222,6 +222,26 @@ static int run_admin(const char *args)
 	return run("admin", tc_ports[1], args);
 }
 
+/* Name an unexpected raw reply, and the leaders now: the tool output that CHECK shows is older. */
+static void show_reply(uint8_t type, uint8_t got, const uint8_t *reply, size_t rlen)
+{
+	rr_net_error_t e;
+	rr_net_redirect_t r;
+	int leader = tc_leader();
+
+	fprintf(stderr, "raw request type %u got frame type %u", (unsigned) type, (unsigned) got);
+
+	if (got == RR_NET_FRAME_ERROR && rr_net_error_decode(reply, rlen, &e) == RR_OK) {
+		fprintf(stderr, ", error code %u", (unsigned) e.code);
+	} else if (got == RR_NET_FRAME_REDIRECT && rr_net_redirect_decode(reply, rlen, &r) == RR_OK) {
+		fprintf(stderr, ", redirect to %s:%u", r.host, (unsigned) r.port);
+	}
+
+	fprintf(stderr, "; default group leader now %u, cluster leader now %u\n",
+	        leader >= 0 ? (unsigned) tc_ports[leader] : 0u,
+	        tc_cluster_leader() >= 0 ? (unsigned) tc_ports[tc_cluster_leader()] : 0u);
+}
+
 static int raw_call(rrt_client_t *c, uint8_t type, const uint8_t *body, size_t len, uint8_t want,
                     uint8_t *reply)
 {
@@ -230,6 +250,11 @@ static int raw_call(rrt_client_t *c, uint8_t type, const uint8_t *body, size_t l
 
 	CHECK(rrt_client_send_frame(c, type, body, len) == 0);
 	CHECK(rrt_client_recv_frame(c, &got, reply, RR_NET_CLIENT_REPLY_MAX, &rlen) == 0);
+
+	if (got != want) {
+		show_reply(type, got, reply, rlen);
+	}
+
 	CHECK(got == want);
 	return 0;
 }
@@ -314,6 +339,8 @@ static int resolve_txn(void)
 
 	tc_cert_path("user", cert, sizeof(cert));
 	tc_key_path("user", key, sizeof(key));
+	fprintf(stderr, "resolve_txn: raw client to %u, the default group leader at the start\n",
+	        (unsigned) tc_ports[leader]);
 	CHECK(rrt_client_open(&raw, tc_ports[leader], cert, key, ca) == 0);
 	rr_net_client_hello_encode(&h, hello);
 	CHECK(raw_call(&raw, RR_NET_FRAME_CLIENT_HELLO, hello, sizeof(hello), RR_NET_FRAME_SERVER_HELLO,
