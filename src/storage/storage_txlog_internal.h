@@ -21,6 +21,7 @@
 #define TXLOG_WRITE_BATCH_BYTES (1024u * 1024u)
 /* A buffer that grew beyond this for a large entry is freed after the append. */
 #define TXLOG_WRITE_KEEP_BYTES (4u * 1024u * 1024u)
+#define TXLOG_MARK_NAME "synced.mta"
 
 typedef struct txlog_file {
 	uint64_t first_index;
@@ -51,6 +52,9 @@ struct rr_txlog {
 	uint64_t last_index;
 	uint64_t last_term;
 	uint64_t synced_index;
+	rr_file_t mark_file; /* synced.mta, opened at the first mark write */
+	uint64_t mark_seq;
+	uint64_t marked_index;
 	bool dir_dirty;
 	bool broken;
 	uint8_t *wbuf;
@@ -87,6 +91,9 @@ rr_status_t rr_txlog_file_locate(rr_txlog_t *log, size_t file_idx, uint64_t inde
 
 rr_status_t rr_txlog_check_entry(rr_block_scan_t *s, const rr_block_header_t *h,
                                  const uint8_t *records, size_t len);
+
+/* Write the mark down to index, and sync it, when it is above. Call before entries are cut. */
+rr_status_t rr_txlog_mark_lower(rr_txlog_t *log, uint64_t index);
 
 /* Remove files[idx] from disk and from the list. */
 rr_status_t rr_txlog_file_remove(rr_txlog_t *log, size_t idx);

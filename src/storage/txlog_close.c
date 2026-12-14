@@ -13,6 +13,8 @@ void rr_txlog_close(rr_txlog_t *log)
 		rr_txlog_file_free(&log->files[i]);
 	}
 
+	rr_file_close(&log->mark_file);
+
 	rr_crypto_cleanse(log->kek, sizeof(log->kek));
 	rr_free(log->files);
 	rr_free(log->wbuf);

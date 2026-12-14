@@ -6,6 +6,7 @@
 #include "ratchet/crypto/crypto.h"
 #include "ratchet/format/block.h"
 #include "ratchet/format/file_header.h"
+#include "ratchet/format/synced_mark.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/file.h"
 #include "ratchet/storage/storage_test.h"
@@ -843,6 +844,100 @@ static int test_synced_damage(const uint8_t *kek)
 	return 0;
 }
 
+#define MARK_PATH DIR_NAME "/synced.mta"
+
+static int mark_is(uint64_t want)
+{
+	uint64_t seq;
+	uint64_t index;
+
+	CHECK(rr_txlog_mark_load(DIR_NAME, GROUP, &seq, &index) == RR_OK && index == want);
+	return 0;
+}
+
+/* The synced mark makes damage to a synced last entry an error when no checkpoint covers it. */
+static int test_synced_mark(const uint8_t *kek)
+{
+	rr_txlog_t *log;
+	char path[256];
+	size_t len;
+	size_t mark_len;
+
+	clean();
+	CHECK(open_log(kek, 0, &log) == 0 && rr_txlog_marked_index(log) == 0);
+	CHECK(rr_txlog_mark_synced(log) == RR_OK && rr_txlog_marked_index(log) == 0);
+	CHECK(mark_is(0) == 0);
+	CHECK(append_n(log, 9, 1) == 0 && rr_txlog_sync(log) == RR_OK);
+	CHECK(rr_txlog_mark_synced(log) == RR_OK && rr_txlog_marked_index(log) == 9);
+
+	/* An entry past the mark: damage to it is still a torn write. */
+	CHECK(append_n(log, 1, 1) == 0 && rr_txlog_sync(log) == RR_OK);
+
+	uint64_t used = rr_txlog_active_bytes(log);
+
+	rr_txlog_close(log);
+	file_path(path, sizeof(path), 1);
+	CHECK(load_file(path, &len) == 0);
+	memcpy(work, orig, len);
+	orig[used - 3] ^= 0x01;
+	CHECK(store_file(path, orig, len) == 0);
+	CHECK(open_synced(kek, TEST_FILE, 0, &log) == RR_OK && rr_txlog_last_index(log) == 9);
+	CHECK(rr_txlog_marked_index(log) == 9 && check_all(log) == 0);
+
+	/* The entry at the mark: refused with no byte changed. */
+	CHECK(append_n(log, 1, 1) == 0 && rr_txlog_sync(log) == RR_OK);
+	CHECK(rr_txlog_mark_synced(log) == RR_OK && rr_txlog_marked_index(log) == 10);
+	used = rr_txlog_active_bytes(log);
+	rr_txlog_close(log);
+	CHECK(mark_is(10) == 0);
+	CHECK(load_file(path, &len) == 0);
+	memcpy(work, orig, len);
+	orig[used - 3] ^= 0x01;
+	CHECK(store_file(path, orig, len) == 0);
+	memcpy(kept, orig, len);
+	CHECK(open_synced(kek, TEST_FILE, 0, &log) == RR_ERR_CORRUPT);
+	CHECK(load_file(path, &len) == 0 && memcmp(orig, kept, len) == 0);
+	CHECK(store_file(path, work, len) == 0);
+
+	/* A cut below the mark writes it down first. */
+	CHECK(open_synced(kek, TEST_FILE, 0, &log) == RR_OK && rr_txlog_last_index(log) == 10);
+	CHECK(rr_txlog_truncate_suffix(log, 8) == RR_OK && rr_txlog_marked_index(log) == 7);
+	CHECK(mark_is(7) == 0);
+	CHECK(rr_txlog_sync(log) == RR_OK && rr_txlog_mark_synced(log) == RR_OK);
+	CHECK(rr_txlog_marked_index(log) == 7);
+	CHECK(append_n(log, 2, 2) == 0 && rr_txlog_sync(log) == RR_OK);
+	CHECK(rr_txlog_mark_synced(log) == RR_OK && mark_is(9) == 0);
+	rr_txlog_close(log);
+
+	/* A torn newest slot falls back to the older one. */
+	CHECK(load_file(MARK_PATH, &mark_len) == 0 && mark_len == RR_SYNCED_MARK_FILE_BYTES);
+
+	uint64_t seq;
+	uint64_t index;
+
+	CHECK(rr_txlog_mark_load(DIR_NAME, GROUP, &seq, &index) == RR_OK);
+
+	size_t newest = (size_t) (seq % RR_SYNCED_MARK_SLOTS) * RR_SYNCED_MARK_SLOT_BYTES;
+
+	memcpy(work, orig, mark_len);
+	orig[newest + 5] ^= 0x04;
+	CHECK(store_file(MARK_PATH, orig, mark_len) == 0);
+	CHECK(rr_txlog_mark_load(DIR_NAME, GROUP, &seq, &index) == RR_OK && index == 7);
+
+	/* Both slots damaged, or a mark of another group, stop the open. */
+	orig[RR_SYNCED_MARK_SLOT_BYTES - newest + 9] ^= 0x04;
+	CHECK(store_file(MARK_PATH, orig, mark_len) == 0);
+	CHECK(open_synced(kek, TEST_FILE, 0, &log) == RR_ERR_CORRUPT);
+	CHECK(store_file(MARK_PATH, work, mark_len) == 0);
+	CHECK(rr_txlog_mark_load(DIR_NAME, GROUP + 1, &seq, &index) == RR_ERR_CORRUPT);
+
+	/* A log that ends below its mark lost synced entries. */
+	CHECK(rr_file_unlink(path) == RR_OK);
+	CHECK(open_synced(kek, TEST_FILE, 0, &log) == RR_ERR_CORRUPT);
+	clean();
+	return 0;
+}
+
 #ifdef RR_TEST_HOOKS
 static uint8_t before[1 << 16];
 
@@ -1180,8 +1275,8 @@ int main(void)
 		if (test_basic(k) != 0 || test_rolling_and_drop(k) != 0 || test_truncate(k) != 0 ||
 		    test_torn_tail(k) != 0 || test_prealloc(k) != 0 || test_oversize_entry(k) != 0 ||
 		    test_compact(k) != 0 || test_torn_new_file(k) != 0 || test_damage(k) != 0 ||
-		    test_synced_damage(k) != 0 || test_no_plaintext_leak(k) != 0 ||
-		    test_largest_entry(k) != 0 || test_install(k) != 0) {
+		    test_synced_damage(k) != 0 || test_synced_mark(k) != 0 ||
+		    test_no_plaintext_leak(k) != 0 || test_largest_entry(k) != 0 || test_install(k) != 0) {
 			return 1;
 		}
 	}

@@ -205,6 +205,14 @@ static rr_status_t validate_global(const rr_global_config_t *g, char *err, size_
 		            (unsigned long long) g->checkpoint_interval_ms);
 	}
 
+	if (g->synced_mark_interval_ms != RR_CONFIG_DURATION_OFF &&
+	    g->synced_mark_interval_ms > 3600ull * 1000) {
+		return fail(err, err_len,
+		            "synced_mark_interval must be off or between 0 and 1h "
+		            "(synced_mark_interval = %llu ms)",
+		            (unsigned long long) g->synced_mark_interval_ms);
+	}
+
 	if (g->retention_check_interval_ms < 1000 || g->retention_check_interval_ms > 3600ull * 1000) {
 		return fail(
 		    err, err_len,

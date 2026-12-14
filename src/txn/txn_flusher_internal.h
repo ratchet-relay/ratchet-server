@@ -25,6 +25,9 @@ struct rr_flusher {
 	rr_txlog_buf_t rbuf; /* the buffer of READ requests */
 	uint32_t poll_ms;
 	uint32_t group_id;
+	uint64_t mark_interval_us; /* UINT64_MAX: no mark */
+	uint64_t last_mark_us;     /* valid once marked is set */
+	bool marked;
 
 	/* Written by the flusher after each sync. Waiters read synced under sync_mu. */
 	_Atomic uint64_t synced;

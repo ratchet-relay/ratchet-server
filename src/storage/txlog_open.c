@@ -140,6 +140,7 @@ rr_status_t rr_txlog_open(const rr_txlog_config_t *cfg, rr_txlog_t **out)
 	log->group_id = cfg->group_id;
 	log->file_bytes = cfg->file_bytes != 0 ? cfg->file_bytes : RR_TXLOG_FILE_BYTES_DEFAULT;
 	log->synced_through = cfg->synced_through;
+	log->mark_file.fd = -1;
 
 	if (cfg->kek != NULL) {
 		memcpy(log->kek, cfg->kek, RR_KEY_BYTES);
@@ -147,6 +148,14 @@ rr_status_t rr_txlog_open(const rr_txlog_config_t *cfg, rr_txlog_t **out)
 	}
 
 	rr_status_t st = rr_dir_create(log->dir);
+
+	if (st == RR_OK) {
+		st = rr_txlog_mark_load(log->dir, log->group_id, &log->mark_seq, &log->marked_index);
+	}
+
+	if (st == RR_OK && log->marked_index > log->synced_through) {
+		log->synced_through = log->marked_index;
+	}
 
 	if (st == RR_OK) {
 		st = rr_dir_list(log->dir, collect, &names);
@@ -166,6 +175,10 @@ rr_status_t rr_txlog_open(const rr_txlog_config_t *cfg, rr_txlog_t **out)
 
 	if (st == RR_OK) {
 		set_bounds(log);
+		st = log->last_index < log->marked_index ? RR_ERR_CORRUPT : RR_OK;
+	}
+
+	if (st == RR_OK) {
 		log->dir_dirty = true;
 		st = rr_txlog_sync(log);
 	}

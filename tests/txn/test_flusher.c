@@ -486,10 +486,152 @@ static int test_truncate_and_read(void)
 	return 0;
 }
 
+static uint64_t mark_on_disk(void)
+{
+	uint64_t seq = 0;
+	uint64_t index = 0;
+
+	return rr_txlog_mark_load(DIR_NAME, GROUP, &seq, &index) == RR_OK ? index : UINT64_MAX;
+}
+
+/* Submit one entry and wait until it is durable and its reply ran. */
+static int commit_one(rr_flusher_t *f, tracker_t *tr, job_t *j, uint64_t seq)
+{
+	CHECK(job_init(j, tr, 1, seq, 1) == 0);
+	CHECK(flush_sync(f, &j->req) == RR_OK);
+	return 0;
+}
+
+/* The synced mark follows mark_interval_ms: after every sync, at most once per interval, never. */
+static int test_mark_interval(void)
+{
+	/* Longer than any uptime: the monotonic clock starts at boot, so the first mark must not wait.
+	 */
+	static const uint64_t intervals[3] = {0, 1ull << 50, RR_FLUSHER_MARK_OFF};
+
+	for (size_t i = 0; i < 3; i++) {
+		clean();
+
+		rr_txlog_t *log = open_log();
+		tracker_t tr = {0};
+		job_t j;
+		rr_flusher_t *f = NULL;
+		rr_flusher_config_t cfg = {0};
+
+		CHECK(log != NULL);
+		tr.log = log;
+		cfg.log = log;
+		cfg.mark_interval_ms = intervals[i];
+		CHECK(rr_flusher_start(&cfg, &f) == RR_OK);
+		CHECK(commit_one(f, &tr, &j, 1) == 0);
+
+		/* The first sync is marked at once unless the mark is off. */
+		uint64_t want = intervals[i] == RR_FLUSHER_MARK_OFF ? 0 : 1;
+
+		for (int t = 0; t < 1000 && mark_on_disk() != want; t++) {
+			pause_ms(1);
+		}
+
+		CHECK(mark_on_disk() == want);
+		CHECK(commit_one(f, &tr, &j, 2) == 0);
+
+		/* Every sync is marked with 0; a long interval waits. */
+		want = intervals[i] == 0 ? 2 : want;
+
+		for (int t = 0; t < 1000 && mark_on_disk() != want; t++) {
+			pause_ms(1);
+		}
+
+		pause_ms(50);
+		CHECK(mark_on_disk() == want);
+
+		/* A stop marks what is pending. */
+		rr_flusher_stop(f);
+		CHECK(rr_txlog_marked_index(log) == (intervals[i] == RR_FLUSHER_MARK_OFF ? 0u : 2u));
+		CHECK(mark_on_disk() == rr_txlog_marked_index(log));
+		rr_txlog_close(log);
+	}
+
+	return 0;
+}
+
+typedef struct gate {
+	rr_txlog_t *log;
+	atomic_int held;    /* the reply of entry 1 is running and waits */
+	atomic_int release; /* let that reply return */
+	uint64_t seen_mark; /* the mark at the reply of entry 2 */
+	atomic_int done_count;
+} gate_t;
+
+static gate_t gate;
+
+/* Entry 1's reply holds the flusher, so entry 2 queues behind it and no idle comes between. */
+static void on_done_gated(rr_flush_req_t *req, rr_status_t st)
+{
+	if (st == RR_OK && req->index == 1) {
+		atomic_store(&gate.held, 1);
+
+		while (atomic_load(&gate.release) == 0) {
+			pause_ms(1);
+		}
+	}
+
+	if (st == RR_OK && req->index == 2) {
+		gate.seen_mark = rr_txlog_marked_index(gate.log);
+	}
+
+	atomic_fetch_add(&gate.done_count, 1);
+}
+
+/* With interval 0 a batch is marked before the next batch, even when the queue never empties. */
+static int test_mark_every_batch(void)
+{
+	clean();
+
+	rr_txlog_t *log = open_log();
+	tracker_t tr = {0};
+	job_t jobs[2];
+	rr_flusher_t *f = NULL;
+	rr_flusher_config_t cfg = {0};
+
+	CHECK(log != NULL);
+	memset(&gate, 0, sizeof(gate));
+	gate.log = log;
+	gate.seen_mark = UINT64_MAX;
+	tr.log = log;
+	cfg.log = log;
+	CHECK(rr_flusher_start(&cfg, &f) == RR_OK);
+
+	for (int i = 0; i < 2; i++) {
+		CHECK(job_init(&jobs[i], &tr, 1, (uint64_t) i + 1, 1) == 0);
+		jobs[i].req.done = on_done_gated;
+	}
+
+	CHECK(rr_flusher_submit(f, &jobs[0].req) == RR_OK);
+
+	while (atomic_load(&gate.held) == 0) {
+		pause_ms(1);
+	}
+
+	CHECK(rr_flusher_submit(f, &jobs[1].req) == RR_OK);
+	atomic_store(&gate.release, 1);
+
+	while (atomic_load(&gate.done_count) < 2) {
+		pause_ms(1);
+	}
+
+	rr_flusher_stop(f);
+	CHECK(gate.seen_mark == 1);
+	CHECK(rr_txlog_marked_index(log) == 2);
+	rr_txlog_close(log);
+	return 0;
+}
+
 int main(void)
 {
 	int rc = test_basic() | test_concurrent() | test_invalid() | test_start_rejects() |
-	         test_wake_without_poll() | test_truncate_and_read();
+	         test_wake_without_poll() | test_truncate_and_read() | test_mark_interval() |
+	         test_mark_every_batch();
 
 	clean();
 

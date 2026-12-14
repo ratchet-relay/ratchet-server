@@ -6,6 +6,7 @@
 #include "ratchet/abi/hooks.h"
 #include "ratchet/core/log.h"
 #include "ratchet/core/macros.h"
+#include "ratchet/platform/clock.h"
 #include "txn_flusher_internal.h"
 
 /* Take every queued request, oldest first. */
@@ -169,7 +170,43 @@ static void flush_batch(rr_flusher_t *f, rr_flush_req_t *batch)
 	}
 }
 
-static void sleep_until_work(rr_flusher_t *f)
+/*
+ * Write the synced mark when it is behind the synced index and the interval has passed (or force
+ * is set). *wait_ms is how long until it is due, UINT32_MAX when none is pending.
+ */
+static void mark_if_due(rr_flusher_t *f, bool force, uint32_t *wait_ms)
+{
+	*wait_ms = UINT32_MAX;
+
+	if (f->mark_interval_us == UINT64_MAX || atomic_load(&f->failed) ||
+	    rr_txlog_marked_index(f->log) >= rr_txlog_synced_index(f->log)) {
+		return;
+	}
+
+	/* The interval is real time: the mark bounds what a real crash can lose. */
+	uint64_t now = 0;
+	rr_status_t st = rr_clock_monotonic_us(&now);
+
+	if (st == RR_OK && !force && f->marked && now - f->last_mark_us < f->mark_interval_us) {
+		uint64_t left_ms = (f->mark_interval_us - (now - f->last_mark_us) + 999u) / 1000u;
+
+		*wait_ms = left_ms < UINT32_MAX ? (uint32_t) left_ms : UINT32_MAX;
+		return;
+	}
+
+	if (st == RR_OK) {
+		st = rr_txlog_mark_synced(f->log);
+		f->last_mark_us = now;
+		f->marked = true;
+	}
+
+	if (st != RR_OK) {
+		RR_LOG_ERROR("synced mark write failed, status %d, the log is unusable", (int) st);
+		rr_flusher_publish(f, rr_txlog_synced_index(f->log), true);
+	}
+}
+
+static void sleep_until_work(rr_flusher_t *f, uint32_t wait_ms)
 {
 	if (rr_mutex_lock(&f->mu) != RR_OK) {
 		return;
@@ -178,7 +215,8 @@ static void sleep_until_work(rr_flusher_t *f)
 	atomic_store(&f->sleeping, true);
 
 	if (atomic_load(&f->head) == NULL && !atomic_load(&f->stopping)) {
-		rr_status_t st = rr_cond_timedwait(&f->cv, &f->mu, f->poll_ms);
+		rr_status_t st =
+		    rr_cond_timedwait(&f->cv, &f->mu, wait_ms < f->poll_ms ? wait_ms : f->poll_ms);
 
 		RR_UNUSED(st);
 	}
@@ -196,9 +234,11 @@ void *rr_flusher_run(void *arg)
 
 	for (;;) {
 		rr_flush_req_t *batch = take(f);
+		uint32_t wait_ms;
 
 		if (batch != NULL) {
 			flush_batch(f, batch);
+			mark_if_due(f, false, &wait_ms);
 			continue;
 		}
 
@@ -206,14 +246,17 @@ void *rr_flusher_run(void *arg)
 			batch = take(f);
 
 			if (batch == NULL) {
+				mark_if_due(f, true, &wait_ms);
 				break;
 			}
 
 			flush_batch(f, batch);
+			mark_if_due(f, false, &wait_ms);
 			continue;
 		}
 
-		sleep_until_work(f);
+		mark_if_due(f, false, &wait_ms);
+		sleep_until_work(f, wait_ms);
 	}
 
 	return NULL;

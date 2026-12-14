@@ -168,6 +168,16 @@ static void format_value(const rr_config_key_t *key, const rr_config_t *cfg, cha
 			memcpy(&u64, src, sizeof(u64));
 			snprintf(out, cap, "%llu ms", (unsigned long long) u64);
 			break;
+		case RR_CFG_DURATION_OFF:
+			memcpy(&u64, src, sizeof(u64));
+
+			if (u64 == RR_CONFIG_DURATION_OFF) {
+				snprintf(out, cap, "off");
+			} else {
+				snprintf(out, cap, "%llu ms", (unsigned long long) u64);
+			}
+
+			break;
 		case RR_CFG_BOOL:
 			memcpy(&b, src, sizeof(b));
 			snprintf(out, cap, "%s", b ? "true" : "false");

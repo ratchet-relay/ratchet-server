@@ -25,6 +25,8 @@ rr_status_t rr_flusher_start(const rr_flusher_config_t *cfg, rr_flusher_t **out)
 	f->log = cfg->log;
 	f->group_id = cfg->group_id;
 	f->poll_ms = cfg->idle_poll_ms != 0 ? cfg->idle_poll_ms : RR_FLUSHER_POLL_MS_DEFAULT;
+	f->mark_interval_us =
+	    cfg->mark_interval_ms > UINT64_MAX / 1000u ? UINT64_MAX : cfg->mark_interval_ms * 1000u;
 
 	rr_status_t st = rr_mutex_init(&f->mu);
 

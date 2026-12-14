@@ -61,6 +61,7 @@ static const rr_config_key_t keys[] = {
     G("storage", "txlog_file_bytes", RR_CFG_SIZE, txlog_file_bytes),
     G("storage", "cluster_txlog_file_bytes", RR_CFG_SIZE, cluster_txlog_file_bytes),
     G("storage", "checkpoint_interval", RR_CFG_DURATION_MS, checkpoint_interval_ms),
+    G("storage", "synced_mark_interval", RR_CFG_DURATION_OFF, synced_mark_interval_ms),
     G("storage", "retention_check_interval", RR_CFG_DURATION_MS, retention_check_interval_ms),
     G("storage", "txlog_retain_bytes", RR_CFG_SIZE, txlog_retain_bytes),
     G("security", "file_encryption_enabled", RR_CFG_BOOL, encryption_enabled),
@@ -316,6 +317,9 @@ rr_status_t rr_config_set_value(const rr_config_key_t *key, rr_config_t *cfg, co
 		st = rr_config_parse_size(value, &v);
 	} else if (key->kind == RR_CFG_DURATION_MS) {
 		st = rr_config_parse_duration_ms(value, &v);
+	} else if (key->kind == RR_CFG_DURATION_OFF) {
+		v = RR_CONFIG_DURATION_OFF;
+		st = strcmp(value, "off") == 0 ? RR_OK : rr_config_parse_duration_ms(value, &v);
 	} else {
 		st = rr_config_parse_u64(value, &v);
 	}

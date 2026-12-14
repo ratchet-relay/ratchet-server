@@ -4151,8 +4151,11 @@ static int commit_bills(rr_server_t *srv, uint32_t topic_id, uint64_t seq)
 	return 0;
 }
 
-/* Groups 2 (topic bills, three messages) and 3. g2_old_meta gets group 2's state before them. */
-static int synced_setup(rr_config_t *cfg, bool encrypted, size_t *old_meta_len)
+/*
+ * Groups 2 (topic bills, three messages) and 3. g2_old_meta gets group 2's state before them.
+ * mark_ms is [storage] synced_mark_interval.
+ */
+static int synced_setup(rr_config_t *cfg, bool encrypted, size_t *old_meta_len, uint64_t mark_ms)
 {
 	rr_server_t *srv = NULL;
 	rr_server_topic_spec_t bills = {.name = "bills", .group = "billing", .create_group = true};
@@ -4165,6 +4168,7 @@ static int synced_setup(rr_config_t *cfg, bool encrypted, size_t *old_meta_len)
 	CHECK(rr_dir_create(ROOT) == RR_OK);
 	make_config(cfg, encrypted);
 	cfg->global.cluster_txlog_file_bytes = 4ull << 20;
+	cfg->global.synced_mark_interval_ms = mark_ms;
 
 	if (encrypted) {
 		CHECK(rr_crypto_create_kek(KEK) == RR_OK);
@@ -4196,36 +4200,48 @@ static int synced_setup(rr_config_t *cfg, bool encrypted, size_t *old_meta_len)
 
 /*
  * Damage in the last block of a log or segment, below the last checkpoint, holds the group out and
- * keeps every byte for a repair. Past the checkpoint it is still taken for a torn write.
+ * keeps every byte for a repair. Past the checkpoint the synced mark does the same for the log;
+ * with the mark off it is still taken for a torn write.
  */
 static int test_synced_damage(bool encrypted)
 {
 #ifdef RR_TEST_HOOKS
 	static rr_config_t cfg;
 	rr_server_t *srv = NULL;
+	rr_path_kind_t kind = RR_PATH_OTHER;
 	uint64_t off = 0;
 	size_t len = 0;
 
-	CHECK(synced_setup(&cfg, encrypted, NULL) == 0);
+	CHECK(synced_setup(&cfg, encrypted, NULL, 1000) == 0);
 	CHECK(last_nonzero(G2_LOG, &off) == 0 && flip_byte(G2_LOG, off) == 0);
 	CHECK(keep_file(G2_LOG, &len) == 0);
 	CHECK(group_2_held(&cfg) == 0 && file_unchanged(G2_LOG, len) == 0);
 
-	CHECK(synced_setup(&cfg, encrypted, NULL) == 0);
+	CHECK(synced_setup(&cfg, encrypted, NULL, 1000) == 0);
 	CHECK(last_nonzero(G2_SEG, &off) == 0 && flip_byte(G2_SEG, off) == 0);
 	CHECK(keep_file(G2_SEG, &len) == 0);
 	CHECK(group_2_held(&cfg) == 0 && file_unchanged(G2_SEG, len) == 0);
 
 	/* The cluster group's log. */
-	CHECK(synced_setup(&cfg, encrypted, NULL) == 0);
+	CHECK(synced_setup(&cfg, encrypted, NULL, 1000) == 0);
 	CHECK(last_nonzero(G0_LOG, &off) == 0 && flip_byte(G0_LOG, off) == 0);
 	CHECK(keep_file(G0_LOG, &len) == 0);
 	CHECK(rr_server_create(&cfg, &srv) == RR_ERR_CORRUPT && srv == NULL);
 	CHECK(file_unchanged(G0_LOG, len) == 0);
 
-	/* A crash before the checkpoint that covers the last entry: its damage reads as torn. */
-	CHECK(synced_setup(&cfg, encrypted, &len) == 0);
-	CHECK(put_file(TXLOG "/2/meta.mta", g2_old_meta, len) == 0);
+	/* A crash before the checkpoint that covers the last entry: the synced mark covers it. */
+	size_t meta_len = 0;
+
+	CHECK(synced_setup(&cfg, encrypted, &meta_len, 1000) == 0);
+	CHECK(put_file(TXLOG "/2/meta.mta", g2_old_meta, meta_len) == 0);
+	CHECK(last_nonzero(G2_LOG, &off) == 0 && flip_byte(G2_LOG, off) == 0);
+	CHECK(keep_file(G2_LOG, &len) == 0);
+	CHECK(group_2_held(&cfg) == 0 && file_unchanged(G2_LOG, len) == 0);
+
+	/* With the mark off, that damage still reads as a torn write. */
+	CHECK(synced_setup(&cfg, encrypted, &meta_len, RR_CONFIG_DURATION_OFF) == 0);
+	CHECK(rr_path_kind(TXLOG "/2/synced.mta", &kind) == RR_ERR_NOT_FOUND);
+	CHECK(put_file(TXLOG "/2/meta.mta", g2_old_meta, meta_len) == 0);
 	CHECK(last_nonzero(G2_LOG, &off) == 0 && flip_byte(G2_LOG, off) == 0);
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
 	CHECK(tick_for(srv, 100) == 0);

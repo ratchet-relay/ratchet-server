@@ -485,6 +485,12 @@ rr_status_t rr_server_recover(rr_server_group_t *g);
  */
 rr_status_t rr_server_recover_synced_index(const rr_server_group_t *g, uint64_t *index);
 
+/* The index of the synced mark in g->dir, for an error line: 0 when there is none or it is bad. */
+uint64_t rr_server_recover_marked_index(const rr_server_group_t *g);
+
+/* [storage] synced_mark_interval for rr_flusher_config_t. */
+uint64_t rr_server_mark_interval_ms(const struct rr_server *srv);
+
 /*
  * Check server_role against the saved state. Standalone drops every [cluster] value. A clustered
  * node needs a node certificate with the node SAN. Each problem logs one ERROR line. Call after

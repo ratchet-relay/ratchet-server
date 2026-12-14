@@ -36,6 +36,7 @@ typedef enum rr_config_kind {
 	RR_CFG_SIZE_U32,
 	RR_CFG_SIZE_AUTO, /* a size above 0, or "auto" stored as 0 */
 	RR_CFG_DURATION_MS,
+	RR_CFG_DURATION_OFF, /* a duration, or "off" stored as RR_CONFIG_DURATION_OFF */
 	RR_CFG_FSYNC,
 	RR_CFG_LOGLEVEL,
 	RR_CFG_LOGFORMAT,

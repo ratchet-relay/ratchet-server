@@ -48,6 +48,10 @@ add_executable(test_config_payload test_config_payload.c)
 target_link_libraries(test_config_payload PRIVATE rr_format)
 add_test(NAME config_payload COMMAND test_config_payload)
 
+add_executable(test_synced_mark test_synced_mark.c)
+target_link_libraries(test_synced_mark PRIVATE rr_format)
+add_test(NAME synced_mark COMMAND test_synced_mark)
+
 add_executable(test_topic_payload test_topic_payload.c)
 target_link_libraries(test_topic_payload PRIVATE rr_format)
 add_test(NAME topic_payload COMMAND test_topic_payload)
