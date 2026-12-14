@@ -322,7 +322,7 @@ static int test_args(void)
 	opt_t nowhere;
 	rrc_conn_t *admin = NULL;
 	rrc_consumer_t *c = NULL;
-	rrc_consumer_options_t copts = {RRC_BATCH_MESSAGES_MAX + 1u, 0};
+	rrc_consumer_options_t copts = {RRC_BATCH_MESSAGES_MAX + 1u, 0, RRC_START_RESUME};
 	rrc_batch_t b;
 	char long_name[RRC_SUB_NAME_MAX + 2];
 	char long_topic[258];
@@ -348,6 +348,10 @@ static int test_args(void)
 	CHECK(rrc_consumer_open(&u.o, "ct_args", "", NULL, &c, &code) == RRC_ERR_ARG);
 	CHECK(rrc_consumer_open(&u.o, "ct_args", long_name, NULL, &c, &code) == RRC_ERR_ARG);
 	CHECK(rrc_consumer_open(&u.o, "ct_args", "app", &copts, &c, &code) == RRC_ERR_ARG);
+	copts.batch_max_messages = 0;
+	copts.start = RRC_START_LATEST + 1u;
+	CHECK(rrc_consumer_open(&u.o, "ct_args", "app", &copts, &c, &code) == RRC_ERR_ARG);
+	copts.start = RRC_START_RESUME;
 	CHECK(c == NULL);
 
 	/* A bad argument is refused before anything connects: no server listens on this port. */
@@ -483,7 +487,7 @@ static int test_big_message(void)
 	rrc_conn_t *admin = NULL;
 	rrc_conn_t *pub = NULL;
 	rrc_consumer_t *c = NULL;
-	rrc_consumer_options_t copts = {2, 4096};
+	rrc_consumer_options_t copts = {2, 4096, RRC_START_RESUME};
 	uint8_t id[RRC_ID_BYTES];
 	uint64_t want = 1;
 	uint64_t end;
@@ -586,7 +590,7 @@ static int test_topic_drop(void)
 static int reopen_at(const rrc_options_t *o, const char *topic, uint64_t want, rrc_consumer_t **out,
                      rrc_batch_t *first)
 {
-	rrc_consumer_options_t copts = {2, 0};
+	rrc_consumer_options_t copts = {2, 0, RRC_START_RESUME};
 
 	for (int attempt = 0; attempt < 100; attempt++) {
 		uint64_t end = now_ms() + 5000u;
@@ -722,7 +726,7 @@ static int test_seek(void)
 	rrc_conn_t *pub = NULL;
 	rrc_consumer_t *c = NULL;
 	rrc_consumer_t *standby = NULL;
-	rrc_consumer_options_t copts = {2, 0};
+	rrc_consumer_options_t copts = {2, 0, RRC_START_RESUME};
 	rrc_batch_t first;
 	rrc_batch_t b;
 	uint64_t times[SEEK_MESSAGES + 1u] = {0};
@@ -815,7 +819,7 @@ static int test_window(void)
 	rrc_conn_t *admin = NULL;
 	rrc_conn_t *pub = NULL;
 	rrc_consumer_t *c = NULL;
-	rrc_consumer_options_t one = {1, 0};
+	rrc_consumer_options_t one = {1, 0, RRC_START_RESUME};
 	rrc_batch_t b;
 	rrc_batch_t last;
 	int code = 0;
@@ -899,7 +903,7 @@ static int test_threads(void)
 	rr_thread_t threads[WORKERS];
 	worker_t workers[WORKERS];
 	worker_t hand = {0, NULL, 0, 0};
-	rrc_consumer_options_t one = {1, 0};
+	rrc_consumer_options_t one = {1, 0, RRC_START_RESUME};
 	rr_thread_t hand_thread;
 	void *result = NULL;
 	int code = 0;
@@ -1039,7 +1043,7 @@ static int fake_open(fake_t *f, uint32_t generation, uint32_t max_messages, uint
                      const fs_step_t *extra, size_t count)
 {
 	opt_t u;
-	rrc_consumer_options_t copts = {7, 9000};
+	rrc_consumer_options_t copts = {7, 9000, RRC_START_RESUME};
 	const fs_step_t head[3] = {ACCEPT(), EXPECT(RR_NET_FRAME_SUBSCRIBE, &f->subscribe),
 	                           SEND(RR_NET_FRAME_SUBSCRIBE_OK, f->ok, sizeof(f->ok))};
 	int code = -1;
@@ -1278,6 +1282,7 @@ static int test_fake_open(void)
 	CHECK(fs_listen(&fs) == 0);
 	CHECK(fake_open_gives(busy_once, 5, 1, RRC_OK, RRC_SRV_NONE, &fs) == 0);
 	CHECK(rr_net_subscribe_decode(second.body, second.len, &sub) == RR_OK && sub.request_id == 2);
+	CHECK(sub.start == RR_NET_START_RESUME);
 	CHECK(fs_listen(&fs) == 0);
 	CHECK(fake_open_gives(busy_twice, 5, 1, RRC_ERR_SERVER, RRC_SRV_BUSY, &fs) == 0);
 
@@ -1340,6 +1345,39 @@ static int alarm_in(uint32_t ms)
 	it.it_value.tv_usec = (suseconds_t) (ms % 1000u) * 1000;
 	alarms = 0;
 	return sigaction(SIGALRM, &sa, NULL) == 0 && setitimer(ITIMER_REAL, &it, NULL) == 0 ? 0 : 1;
+}
+
+/* The start of the options goes on the wire as it is. */
+static int test_fake_start(void)
+{
+	fs_t fs;
+	fs_capture_t got = {{0}, 0};
+	rr_net_subscribe_t sub;
+	uint8_t ok[RR_NET_SUBSCRIBE_OK_BYTES];
+	const fs_step_t granted[3] = {ACCEPT(), EXPECT(RR_NET_FRAME_SUBSCRIBE, &got),
+	                              SEND(RR_NET_FRAME_SUBSCRIBE_OK, ok, sizeof(ok))};
+	const uint32_t starts[3] = {RRC_START_RESUME, RRC_START_EARLIEST, RRC_START_LATEST};
+
+	sub_ok(ok, 1, 5, 2);
+
+	for (size_t i = 0; i < 3; i++) {
+		opt_t u;
+		rrc_consumer_t *c = NULL;
+		rrc_consumer_options_t copts = {0, 0, starts[i]};
+		int code = -1;
+
+		CHECK(fs_listen(&fs) == 0);
+		CHECK(fs_start(&fs, FAKE_ROOT "/server.crt", FAKE_ROOT "/server.key", FAKE_ROOT "/ca.crt",
+		               granted, 3) == 0);
+		fake_opts(&u, fs.port, 5000);
+		CHECK(rrc_consumer_open(&u.o, "orders", "app", &copts, &c, &code) == RRC_OK);
+		rrc_consumer_close(c);
+		CHECK(fs_join(&fs) == 0);
+		CHECK(rr_net_subscribe_decode(got.body, got.len, &sub) == RR_OK);
+		CHECK(sub.start == starts[i]);
+	}
+
+	return 0;
 }
 
 static int test_fake_timing(void)
@@ -1963,6 +2001,7 @@ static const rrt_case_t cases[] = {
     RRT_CASE(fake_bad_frames),
     RRT_CASE(fake_ends),
     RRT_CASE(fake_open),
+    RRT_CASE(fake_start),
     RRT_CASE(fake_timing),
     RRT_CASE(fake_waits),
     RRT_CASE(fake_ack),

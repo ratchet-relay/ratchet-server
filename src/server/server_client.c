@@ -498,6 +498,11 @@ static void check_pending(struct rr_server *srv)
 		return;
 	}
 
+	if (req->type == RR_NET_FRAME_SUBSCRIBE) {
+		rr_srvsub_start_answer(srv, req);
+		return;
+	}
+
 	if (req->type == RR_NET_FRAME_SEEK) {
 		if (!rr_srvsub_seek_answer(srv, req)) {
 			return;

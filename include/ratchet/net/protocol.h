@@ -528,7 +528,10 @@
 #define RR_NET_SUB_MESSAGE 0u
 #define RR_NET_SUB_BATCH 1u
 
-/* Values of the start byte of SUBSCRIBE. */
+/*
+ * Values of the start byte of SUBSCRIBE. A name with a usable cursor opens on it with any start.
+ * EARLIEST and LATEST move a cursor behind retention, and LATEST the cursor of an unused name.
+ */
 #define RR_NET_START_RESUME 0u
 #define RR_NET_START_EARLIEST 1u
 #define RR_NET_START_LATEST 2u

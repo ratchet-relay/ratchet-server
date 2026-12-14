@@ -345,25 +345,46 @@ static uint64_t first_left(const rr_server_group_t *g, uint32_t topic_id)
 }
 
 /*
- * 0 when the start can be served with the cursor as it is. A start that needs a SEEK is not, and a
- * cursor whose next message was deleted by retention fails closed. A cursor of 0 has taken nothing:
- * it is never behind.
+ * 0 when the subscription opens on the cursor as it is, else the error code; *target is then 0. A
+ * usable cursor opens with any start. EARLIEST or LATEST on a name with no usable cursor (none, or
+ * one behind retention) sets *target to the cursor they move to; on an unused name only when no
+ * consumer holds the stream. A cursor of 0 has taken nothing: it is never behind.
  */
 static uint16_t check_start(const rr_server_group_t *g, const rr_net_subscribe_t *m,
-                            uint32_t topic_id)
+                            uint32_t topic_id, uint64_t *target)
 {
 	uint32_t gen = 0;
 	uint64_t value = 0;
+	uint64_t first = first_left(g, topic_id);
+	uint32_t node = 0;
+	uint64_t session = 0;
 
+	*target = 0;
 	rr_srvcur_get(g, topic_id, m->name, 0, &gen, &value);
 
-	if (m->start == RR_NET_START_RESUME) {
-		return value != 0 && value + 1u < first_left(g, topic_id)
-		           ? RR_NET_ERR_CURSOR_BEHIND_RETENTION
-				   : 0;
+	bool behind = value != 0 && value + 1u < first;
+	uint16_t resume = behind ? RR_NET_ERR_CURSOR_BEHIND_RETENTION : 0;
+
+	/* An owner of a name behind retention has been ended: only an unused name can have a reader. */
+	if (m->start == RR_NET_START_RESUME || (value != 0 && !behind) ||
+	    (value == 0 && rr_srvlease_owner(g, topic_id, m->name, &node, &session) != 0)) {
+		return resume;
 	}
 
-	return m->start == RR_NET_START_EARLIEST && value == 0 ? 0 : RR_NET_ERR_BAD_REQUEST;
+	if (m->start == RR_NET_START_EARLIEST) {
+		*target = behind ? first - 1u : 0;
+		return 0;
+	}
+
+	uint64_t next_seq = 0;
+
+	if (rr_apply_topic_next_seq(g->replay.apply, topic_id, &next_seq) != RR_OK) {
+		return RR_NET_ERR_BAD_REQUEST;
+	}
+
+	/* LATEST: the next message sent is the next one published. */
+	*target = behind || next_seq > first ? next_seq - 1u : 0;
+	return 0;
 }
 
 static void fail(struct rr_server *srv, client_req_t *req, uint32_t rid, uint16_t code)
@@ -469,6 +490,47 @@ static bool route(struct rr_server *srv, client_req_t *req, rr_net_subscribe_t *
 	return true;
 }
 
+/* Ask for the SET that moves the cursor of a start. The request waits in cl_pending for it. */
+static void move_start(struct rr_server *srv, client_req_t *req, rr_server_group_t *g,
+                       uint32_t topic_id, const rr_net_subscribe_t *m, uint64_t target)
+{
+	uint32_t gen = 0;
+	uint64_t unused = 0;
+	uint64_t now = 0;
+
+	if (rr_srvcl_pending_busy(srv, req)) {
+		return;
+	}
+
+	/* The SET needs the generation of the replicated table, which may be behind the local one. */
+	rr_srvcur_get(g, topic_id, m->name, 1, &gen, &unused);
+
+	rr_status_t st = rr_srvcur_seek(g, topic_id, m->name, gen, target);
+
+	if (st != RR_OK || rr_srvclock_us(&now) != RR_OK) {
+		if (st == RR_ERR_DENIED) {
+			fail(srv, req, m->request_id, RR_NET_ERR_NO_LEADER);
+		} else {
+			rr_srvcl_reply_status(srv, st != RR_OK ? st : RR_ERR_IO, m->request_id, req->reply);
+			rr_srvcl_complete(srv, req);
+		}
+
+		return;
+	}
+
+	RR_LOG_INFO("the start of a subscription moves its cursor (topic_id = %u, start = %u, cursor = "
+	            "%llu)",
+	            (unsigned) topic_id, (unsigned) m->start, (unsigned long long) target);
+	req->request_id = m->request_id;
+	req->group = g;
+	req->topic_id = topic_id;
+	req->seek_gen = gen + 1u;
+	req->seek_value = target;
+	req->deadline_us = now + CLIENT_PENDING_US;
+	memcpy(req->name, m->name, strlen(m->name) + 1u);
+	srv->cl_pending = req;
+}
+
 /* The node has current state: check the start, open the subscription and answer. */
 static void subscribe_now(struct rr_server *srv, client_req_t *req)
 {
@@ -481,8 +543,8 @@ static void subscribe_now(struct rr_server *srv, client_req_t *req)
 	}
 
 	uint32_t rid = m.request_id;
-
-	uint16_t start_error = check_start(g, &m, topic_id);
+	uint64_t target = 0;
+	uint16_t start_error = check_start(g, &m, topic_id, &target);
 
 	if (start_error != 0) {
 		fail(srv, req, rid, start_error);
@@ -499,6 +561,11 @@ static void subscribe_now(struct rr_server *srv, client_req_t *req)
 	if (srv->sub_count >= RR_SERVER_SUBS_MAX || srv->sub_next_id == UINT32_MAX ||
 	    session_subs(srv, req->session_id) >= RR_NET_CLIENT_FEEDS_MAX) {
 		fail(srv, req, rid, RR_NET_ERR_LIMIT);
+		return;
+	}
+
+	if (target != 0) {
+		move_start(srv, req, g, topic_id, &m, target);
 		return;
 	}
 
@@ -862,4 +929,26 @@ bool rr_srvsub_seek_answer(struct rr_server *srv, client_req_t *req)
 	req->reply->type = RR_NET_FRAME_SEEK_OK;
 	req->reply->len = RR_NET_SEEK_OK_BYTES;
 	return true;
+}
+
+void rr_srvsub_start_answer(struct rr_server *srv, client_req_t *req)
+{
+	const rr_cursor_t *row =
+	    rr_cursor_table_find(rr_apply_cursors(req->group->replay.apply), req->topic_id, req->name);
+	uint32_t gen = row != NULL ? row->generation : 0;
+	uint64_t now = 0;
+
+	if (gen < req->seek_gen && rr_srvclock_us(&now) == RR_OK && now <= req->deadline_us) {
+		return;
+	}
+
+	srv->cl_pending = NULL;
+
+	if (gen < req->seek_gen) {
+		fail(srv, req, req->request_id, RR_NET_ERR_BUSY);
+		return;
+	}
+
+	/* A move is applied, this one or another of the stream: the checks run again on it. */
+	subscribe_now(srv, req);
 }

@@ -3519,11 +3519,10 @@ static int test_subscribe(void)
 	                &r) == 0);
 	CHECK(is_subscribe_ok(&r, 12, RR_NET_BATCH_COUNT_MAX, &id));
 
-	/* A start that needs a SEEK is refused for now. EARLIEST on a new name is the same as RESUME.
-	 */
+	/* On an empty topic LATEST and EARLIEST on a new name are the same as RESUME. */
 	CHECK(subscribe(&user, 13, RR_NET_SUB_BATCH, RR_NET_START_LATEST, 0, "late", "orders", &r) ==
 	      0);
-	CHECK(is_error(&r, 13, RR_NET_ERR_BAD_REQUEST));
+	CHECK(is_subscribe_ok(&r, 13, 100, &id));
 	CHECK(subscribe(&user, 14, RR_NET_SUB_BATCH, RR_NET_START_EARLIEST, 0, "early", "orders", &r) ==
 	      0);
 	CHECK(is_subscribe_ok(&r, 14, 100, &id));
@@ -3603,15 +3602,21 @@ static int send_ack(rrt_client_t *c, uint32_t sub_id, uint32_t generation, uint6
 	return 0;
 }
 
-static int subscribe_ok(rrt_client_t *c, uint32_t rid, uint8_t form, const char *name,
-                        rr_net_subscribe_ok_t *ok)
+static int start_ok(rrt_client_t *c, uint32_t rid, uint8_t form, uint8_t start, const char *name,
+                    rr_net_subscribe_ok_t *ok)
 {
 	reply_t r;
 
-	CHECK(subscribe(c, rid, form, RR_NET_START_RESUME, 0, name, "events", &r) == 0);
+	CHECK(subscribe(c, rid, form, start, 0, name, "events", &r) == 0);
 	CHECK(r.type == RR_NET_FRAME_SUBSCRIBE_OK);
 	CHECK(rr_net_subscribe_ok_decode(r.body, r.len, ok) == RR_OK && ok->request_id == rid);
 	return 0;
+}
+
+static int subscribe_ok(rrt_client_t *c, uint32_t rid, uint8_t form, const char *name,
+                        rr_net_subscribe_ok_t *ok)
+{
+	return start_ok(c, rid, form, RR_NET_START_RESUME, name, ok);
 }
 
 static int seek(rrt_client_t *c, uint32_t rid, uint32_t sub_id, uint8_t kind, uint64_t value,
@@ -4265,6 +4270,10 @@ static int test_retention(void)
 	rrt_client_t app;
 	rrt_client_t slow;
 	rrt_client_t c;
+	rrt_client_t moved;
+	rrt_client_t standby;
+	rr_net_subscribe_ok_t early;
+	rr_net_subscribe_ok_t held;
 	reply_t r;
 	delivered_t d;
 	uint32_t id = 0;
@@ -4290,13 +4299,17 @@ static int test_retention(void)
 		CHECK(is_publish_ok(&r, 10u + i, 1, RR_NET_MSG_OK, 0));
 	}
 
-	/* One consumer takes 3 messages and leaves. Another subscribes and reads nothing. */
+	/* Two consumers take 3 messages each and leave. Another subscribes and reads nothing. */
 	CHECK(connect_as(&app, ports[0], "user") == 0);
 	CHECK(subscribe_ok(&app, 30, RR_NET_SUB_BATCH, "app", &ok) == 0);
 	CHECK(ok.cursor == 0);
 	CHECK(consume_to(&app, &ok, 3, &acked) == 0);
+	CHECK(connect_as(&moved, ports[0], "user") == 0);
+	CHECK(subscribe_ok(&moved, 32, RR_NET_SUB_BATCH, "late", &ok) == 0);
+	CHECK(consume_to(&moved, &ok, 3, &acked) == 0);
 	sleep_ms(600);
 	rrt_client_close(&app);
+	rrt_client_close(&moved);
 	CHECK(connect_as(&slow, ports[0], "user") == 0);
 	CHECK(subscribe_ok(&slow, 31, RR_NET_SUB_BATCH, "slow", &ok) == 0);
 
@@ -4325,6 +4338,41 @@ static int test_retention(void)
 	CHECK(consume_to(&c, &ok, RET_MESSAGES + 1u, &acked) == 0);
 	CHECK(acked == RET_MESSAGES + 1u);
 
+	/* EARLIEST moves the cursor behind the cut to the first message left, and reads on from there.
+	 */
+	CHECK(connect_as(&moved, ports[0], "user") == 0);
+	CHECK(start_ok(&moved, 50, RR_NET_SUB_BATCH, RR_NET_START_EARLIEST, "app", &early) == 0);
+	CHECK(early.cursor == fresh.cursor);
+	ok = early;
+	CHECK(consume_to(&moved, &ok, RET_MESSAGES + 1u, &acked) == 0);
+	CHECK(acked == RET_MESSAGES + 1u);
+	sleep_ms(600);
+	rrt_client_close(&moved);
+
+	/* A usable cursor opens where it is, with any start. */
+	CHECK(connect_as(&moved, ports[0], "user") == 0);
+	CHECK(start_ok(&moved, 51, RR_NET_SUB_BATCH, RR_NET_START_RESUME, "app", &ok) == 0);
+	CHECK(ok.cursor == RET_MESSAGES + 1u && ok.generation == early.generation);
+	rrt_client_close(&moved);
+	CHECK(connect_as(&moved, ports[0], "user") == 0);
+	CHECK(start_ok(&moved, 52, RR_NET_SUB_BATCH, RR_NET_START_LATEST, "app", &ok) == 0);
+	CHECK(ok.cursor == RET_MESSAGES + 1u && ok.generation == early.generation);
+	rrt_client_close(&moved);
+	CHECK(connect_as(&moved, ports[0], "user") == 0);
+	CHECK(start_ok(&moved, 53, RR_NET_SUB_BATCH, RR_NET_START_EARLIEST, "app", &ok) == 0);
+	CHECK(ok.cursor == RET_MESSAGES + 1u && ok.generation == early.generation);
+	rrt_client_close(&moved);
+
+	/* While a consumer holds the stream, a second one stands by on the cursor as it is. */
+	CHECK(connect_as(&moved, ports[0], "user") == 0);
+	CHECK(subscribe_ok(&moved, 54, RR_NET_SUB_BATCH, "held", &held) == 0);
+	CHECK(recv_delivered(&moved, &d) == 0);
+	CHECK(connect_as(&standby, ports[0], "user") == 0);
+	CHECK(start_ok(&standby, 55, RR_NET_SUB_BATCH, RR_NET_START_LATEST, "held", &ok) == 0);
+	CHECK(ok.cursor == fresh.cursor && ok.generation == held.generation);
+	rrt_client_close(&standby);
+	rrt_client_close(&moved);
+
 	/* A SEEK before the cut is refused. EARLIEST and a time before the cut start at the first left.
 	 */
 	CHECK(seek(&c, 42, fresh.subscription_id, RR_NET_SEEK_SEQUENCE, 1, &r) == 0);
@@ -4335,6 +4383,22 @@ static int test_retention(void)
 	CHECK(d.seq[0] == fresh.cursor + 1u);
 	CHECK(seek(&c, 44, fresh.subscription_id, RR_NET_SEEK_TIME, 1, &r) == 0);
 	CHECK(is_seek_ok(&r, 44, fresh.generation + 2u, fresh.cursor));
+	rrt_client_close(&c);
+
+	/* LATEST moves a cursor behind the cut, and an unused name, to the tail: only new messages. */
+	CHECK(connect_as(&c, ports[0], "user") == 0);
+	CHECK(start_ok(&c, 60, RR_NET_SUB_BATCH, RR_NET_START_LATEST, "late", &ok) == 0);
+	CHECK(ok.cursor == RET_MESSAGES + 1u);
+	CHECK(connect_as(&moved, ports[0], "user") == 0);
+	CHECK(start_ok(&moved, 61, RR_NET_SUB_BATCH, RR_NET_START_LATEST, "newest", &ok) == 0);
+	CHECK(ok.cursor == RET_MESSAGES + 1u);
+	CHECK(publish(&user, 101, RR_NET_PUBLISH_ALONE, "events", 101, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 101, 1, RR_NET_MSG_OK, 0));
+	CHECK(recv_delivered(&c, &d) == 0);
+	CHECK(d.count == 1 && d.seq[0] == RET_MESSAGES + 2u);
+	CHECK(recv_delivered(&moved, &d) == 0);
+	CHECK(d.count == 1 && d.seq[0] == RET_MESSAGES + 2u);
+	rrt_client_close(&moved);
 
 	rrt_client_close(&c);
 	rrt_client_close(&admin);

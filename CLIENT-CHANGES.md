@@ -36,6 +36,31 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-14 · (this commit) · Server behavior and C API: SUBSCRIBE starts EARLIEST and LATEST
+
+- Before, the start byte of `SUBSCRIBE` other than `RESUME` was refused with `BAD_REQUEST`, except
+  `EARLIEST` on a name that had never acknowledged. A name whose next message retention deleted
+  answered `CURSOR_BEHIND_RETENTION` to `RESUME` and `BAD_REQUEST` to the other starts, and could
+  never be opened again: `SEEK` needs an open subscription.
+- Now a name with a usable place opens there with any start (before: `BAD_REQUEST` for `EARLIEST`
+  and `LATEST`), so a client may send the same start each time. On a name with no usable place:
+  - `RESUME` is as before: a new name opens at the first message kept, and a place behind
+    retention answers `CURSOR_BEHIND_RETENTION`.
+  - `EARLIEST` moves a place behind retention to the first message kept: the deleted messages are
+    skipped. A new name opens at the first message kept, as before.
+  - `LATEST` moves the place to the last message: only messages published later come. On a new
+    name this holds only when no consumer of the name is open; a second consumer stands by on the
+    place as it is.
+- A start that moves the place writes it as `SEEK` does: `SUBSCRIBE_OK` carries the new generation
+  and cursor. It can answer `BUSY` when the move is not known to be written in time; the same
+  `SUBSCRIBE` can be sent again.
+- C API: `rrc_consumer_options_t` has a new last field `start`, with `RRC_START_RESUME` (0),
+  `RRC_START_EARLIEST` and `RRC_START_LATEST`. Another value is `RRC_ERR_ARG`. Code that fills the
+  struct by position must add the field.
+- Impact: optional. An SDK can offer the start as an option of its consumer, and open with
+  `EARLIEST` or `LATEST` after `CURSOR_BEHIND_RETENTION` when the application accepts the gap.
+  Required only for an SDK that relied on `BAD_REQUEST` for these starts.
+
 ### 2026-12-13 · (this commit) · C API and tools: a request that runs out of NO_LEADER retries returns NO_LEADER
 
 - Before, a request that got `NO_LEADER` on each of its `max_redirects` retries returned
