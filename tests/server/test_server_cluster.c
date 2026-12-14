@@ -59,6 +59,7 @@
 static rr_config_t cfgs[SLOTS];
 static uint32_t pool_entries;       /* 0 keeps the default flusher queue */
 static uint64_t limit_owner_ms;     /* [consume] owner_timeout, 0 keeps the default */
+static uint64_t limit_hold_ms;      /* [cluster] prepare_hold_timeout, 0 keeps the default */
 static uint64_t retention_check_ms; /* [storage] retention_check_interval, 0 keeps the default */
 static uint64_t checkpoint_ms;      /* [storage] checkpoint_interval, 0 keeps 50 ms */
 static bool use_kek;                /* topics and files are encrypted; node 4 has its own KEK */
@@ -194,6 +195,10 @@ static void make_config(int i)
 
 	if (limit_owner_ms != 0) {
 		g->owner_timeout_ms = limit_owner_ms;
+	}
+
+	if (limit_hold_ms != 0) {
+		g->prepare_hold_timeout_ms = limit_hold_ms;
 	}
 
 	if (pool_entries != 0) {
@@ -842,7 +847,8 @@ static const char *const watch_needles[] = {"group cluster is led by node",
                                             "lists node 94 (",
                                             "the cluster has 0 voters",
                                             "at or below min_voters = 3: it tolerates 1 node",
-                                            "on a committed log entry"};
+                                            "on a committed log entry",
+                                            "is a voting member with no state yet"};
 #define WATCH_NEEDLES (sizeof(watch_needles) / sizeof(watch_needles[0]))
 static _Atomic int watch_seen[WATCH_NEEDLES];
 static atomic_bool watching;
@@ -991,6 +997,67 @@ static int test_cluster(void)
 	return 0;
 }
 
+static int voting_of(int idx, int32_t id, size_t *count);
+
+/* The founding commits the highest id this long after the others, which restart in the meantime. */
+#define LATE_FOUNDER_MS 1500u
+
+/* A founder whose FOUND_COMMIT is late is refused with a WARN, never the lost-voter ERROR. */
+static int test_late_founder(void)
+{
+	uint16_t list[NODES];
+	rrt_found_t *f = NULL;
+	int late = 0;
+	int leader = -1;
+	size_t count = 0;
+
+	hold_clock();
+
+	for (int i = 0; i < NODES; i++) {
+		ports[i] = rrt_port_reserve();
+		CHECK(ports[i] != 0);
+	}
+
+	watch_start();
+
+	for (int i = 0; i < NODES; i++) {
+		char dir[64];
+
+		snprintf(dir, sizeof(dir), ROOT "/n%d", i + 1);
+		CHECK(rr_dir_create(dir) == RR_OK);
+		make_config(i);
+		CHECK(rr_server_create(&cfgs[i], &srv[i]) == RR_OK);
+		late = node_id_of(i) > node_id_of(late) ? i : late;
+	}
+
+	/* The restarted founders dial the highest id, so they meet it while it has no list. */
+	for (int i = 0, n = 0; i < NODES; i++) {
+		if (i != late) {
+			list[n++] = ports[i];
+		}
+	}
+
+	list[NODES - 1] = ports[late];
+	CHECK(rrt_found_start_late(ROOT "/admin.crt", ROOT "/admin.key", ROOT "/ca.crt", list, NODES, 3,
+	                           (uint32_t) rrt_ms(LATE_FOUNDER_MS), &f) == 0);
+	CHECK(finish_found(f) == 0);
+	CHECK(wait_leader(&leader) == 0);
+
+	for (int i = 0; i < 1000; i++) {
+		CHECK(step() == 0);
+	}
+
+	watch_stop();
+	CHECK(atomic_load(&watch_seen[25]) >= 1);
+	CHECK(atomic_load(&watch_seen[11]) == 0);
+
+	for (int i = 0; i < NODES; i++) {
+		CHECK(voting_of(leader, node_id_of(i), &count) == 1 && count == NODES);
+	}
+
+	return 0;
+}
+
 static int tick_ms(uint64_t ms)
 {
 	uint64_t end = now_ms() + ms;
@@ -1085,8 +1152,6 @@ static int start_all(void)
 	return rr_path_kind(ROOT "/n1/txlog/0/meta.mta", &kind) == RR_OK ? 0 : found_cluster(NODES);
 }
 
-static int voting_of(int idx, int32_t id, size_t *count);
-
 /*
  * A voter that lost its state restarts with no saved list: it is forming, applies nothing and takes
  * no part, and the other two voters keep committing.
@@ -1098,6 +1163,7 @@ static int test_wiped_voter(void)
 	size_t count = 0;
 	char dir[64];
 
+	limit_hold_ms = 1000;
 	CHECK(start_all() == 0);
 	CHECK(wait_leader(&leader) == 0);
 	CHECK(create_topic("orders", &last) == 0);
@@ -1108,7 +1174,12 @@ static int test_wiped_voter(void)
 
 	CHECK(wait_applied(last, 15000) == 0);
 
+	/* The higher id of the other two: a node with a lower id dials it and meets its new state. */
 	int gone = (leader + 1) % NODES;
+	int other = (leader + 2) % NODES;
+
+	gone = node_id_of(other) > node_id_of(gone) ? other : gone;
+
 	int32_t gone_id = node_id_of(gone);
 
 	rr_server_destroy(srv[gone]);
@@ -1119,9 +1190,14 @@ static int test_wiped_voter(void)
 
 	/* It comes back with nothing, on its old address. */
 	make_config(gone);
+	watch_start();
 	CHECK(rr_server_create(&cfgs[gone], &srv[gone]) == RR_OK);
 	CHECK(tick_ms(4000) == 0);
+	watch_stop();
+	limit_hold_ms = 0;
 	CHECK(rr_server_applied_index(srv[gone], RR_GROUP_DEFAULT_ID) == 0);
+	/* Refused with a WARN first, as a late founder; the ERROR once past prepare_hold_timeout. */
+	CHECK(atomic_load(&watch_seen[25]) >= 1 && atomic_load(&watch_seen[11]) >= 1);
 	CHECK(wait_leader(&leader) == 0);
 	CHECK(voting_of(leader, gone_id, &count) == 1);
 	CHECK(commit_msg(leader, 1, 9, 9, &last) == 0);
@@ -10388,6 +10464,7 @@ static int test_ext_role(void)
 
 static const rrt_case_t cases[] = {
     RRT_CASE(cluster),
+    RRT_CASE(late_founder),
     RRT_HOOK_CASE(second_group),
     RRT_HOOK_CASE(group_copy_behind_floor),
     RRT_HOOK_CASE(kept_group_vote),

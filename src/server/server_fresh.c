@@ -6,20 +6,23 @@
 
 #define FRESH_WARN_US (30ull * 1000000ull)
 
-/* True when this node logged that node id less than FRESH_WARN_US ago; else it notes the time. */
-static bool warned_recently(struct rr_server *srv, int32_t id, uint64_t now)
+typedef enum { FRESH_QUIET, FRESH_WARN, FRESH_ERROR } fresh_log_t;
+
+/* A WARN at the first refusal, as a late founder looks the same; the ERROR past grace_us. */
+static fresh_log_t refusal_log(struct rr_server *srv, int32_t id, uint64_t now, uint64_t grace_us)
 {
 	size_t free_slot = RR_CONSENSUS_MEMBERS_MAX;
 
 	for (size_t i = 0; i < RR_CONSENSUS_MEMBERS_MAX; i++) {
 		if (srv->fresh_warn[i].id == id) {
-			bool recent = now - srv->fresh_warn[i].us < FRESH_WARN_US;
-
-			if (!recent) {
-				srv->fresh_warn[i].us = now;
+			if (now - srv->fresh_warn[i].first_us < grace_us ||
+			    (srv->fresh_warn[i].erred && now - srv->fresh_warn[i].us < FRESH_WARN_US)) {
+				return FRESH_QUIET;
 			}
 
-			return recent;
+			srv->fresh_warn[i].erred = true;
+			srv->fresh_warn[i].us = now;
+			return FRESH_ERROR;
 		}
 
 		if (srv->fresh_warn[i].id == 0 && free_slot == RR_CONSENSUS_MEMBERS_MAX) {
@@ -27,12 +30,15 @@ static bool warned_recently(struct rr_server *srv, int32_t id, uint64_t now)
 		}
 	}
 
-	if (free_slot < RR_CONSENSUS_MEMBERS_MAX) {
-		srv->fresh_warn[free_slot].id = id;
-		srv->fresh_warn[free_slot].us = now;
+	if (free_slot == RR_CONSENSUS_MEMBERS_MAX) {
+		return FRESH_ERROR;
 	}
 
-	return false;
+	srv->fresh_warn[free_slot].id = id;
+	srv->fresh_warn[free_slot].erred = false;
+	srv->fresh_warn[free_slot].first_us = now;
+	srv->fresh_warn[free_slot].us = now;
+	return FRESH_WARN;
 }
 
 void rr_srvfresh_tick(struct rr_server *srv)
@@ -65,13 +71,25 @@ void rr_srvfresh_tick(struct rr_server *srv)
 		return;
 	}
 
+	/* After prepare_hold_timeout a founder has dropped its list: no FOUND_COMMIT can come. */
+	uint64_t hold_ms = srv->cfg.global.prepare_hold_timeout_ms;
+
 	for (size_t i = 0; i < count; i++) {
 		for (size_t j = 0; j < total && j < RR_CONSENSUS_MEMBERS_MAX; j++) {
 			if (members[j].id != ids[i] || !members[j].voting) {
 				continue;
 			}
 
-			if (!warned_recently(srv, ids[i], now)) {
+			fresh_log_t say = refusal_log(srv, ids[i], now, hold_ms * 1000ull);
+
+			if (say == FRESH_WARN) {
+				RR_LOG_WARN("node %s:%u is a voting member with no state yet, so its link is "
+				            "refused: a founder whose FOUND_COMMIT is late links once it commits; "
+				            "still refused after prepare_hold_timeout, it lost its state "
+				            "(prepare_hold_timeout = %llu ms, node id = %d)",
+				            members[j].host, (unsigned) members[j].port,
+				            (unsigned long long) hold_ms, (int) ids[i]);
+			} else if (say == FRESH_ERROR) {
 				RR_LOG_ERROR(
 				    "node %s:%u has no state but is a voting member, so its link is "
 				    "refused: run rr_cluster drop-node for it, then add it again (node id = %d)",

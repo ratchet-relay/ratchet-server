@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "ratchet/client/rr_client.h"
+#include "ratchet/platform/clock.h"
 #include "ratchet/platform/thread.h"
 
 #define PORTS_MAX 16
@@ -22,6 +23,7 @@ struct rrt_found {
 	uint16_t join_port; /* 0 for a founding */
 	int add;            /* rrc_node_add of join_port in place of rrc_found_joiner */
 	uint32_t wait_ms;   /* rrc_found_wait on ports when not 0 */
+	uint32_t late_ms;   /* the founding commits the last node this much later */
 	rrc_found_wait_t seen;
 	rr_thread_t thread;
 	atomic_int done;
@@ -65,6 +67,10 @@ static int found_all(rrt_found_t *f)
 	}
 
 	for (int i = 0; i < f->count && rc == 0; i++) {
+		if (i == f->count - 1 && f->late_ms > 0) {
+			rr_clock_sleep_ms(f->late_ms);
+		}
+
 		rc = rrc_found_commit(conn[i], digest[i]) != RRC_OK;
 	}
 
@@ -163,8 +169,8 @@ static rrt_found_t *make(const char *cert, const char *key, const char *ca)
 	return f;
 }
 
-int rrt_found_start(const char *cert, const char *key, const char *ca, const uint16_t *ports,
-                    int count, unsigned voters, rrt_found_t **out)
+int rrt_found_start_late(const char *cert, const char *key, const char *ca, const uint16_t *ports,
+                         int count, unsigned voters, uint32_t late_ms, rrt_found_t **out)
 {
 	rrt_found_t *f = count > PORTS_MAX ? NULL : make(cert, key, ca);
 
@@ -175,8 +181,15 @@ int rrt_found_start(const char *cert, const char *key, const char *ca, const uin
 	memcpy(f->ports, ports, (size_t) count * sizeof(ports[0]));
 	f->count = count;
 	f->voters = voters;
+	f->late_ms = late_ms;
 	*out = f;
 	return start(f);
+}
+
+int rrt_found_start(const char *cert, const char *key, const char *ca, const uint16_t *ports,
+                    int count, unsigned voters, rrt_found_t **out)
+{
+	return rrt_found_start_late(cert, key, ca, ports, count, voters, 0, out);
 }
 
 int rrt_join_start(const char *cert, const char *key, const char *ca, uint16_t cluster_port,
