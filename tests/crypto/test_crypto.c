@@ -167,7 +167,21 @@ static int test_aead(void)
 	other[0] ^= 1;
 	CHECK(rr_aead_create(other, &b) == RR_OK);
 	CHECK(rr_aead_open(b, nonce, aad, sizeof(aad), buf, sizeof(buf), tag, out) == RR_ERR_CRYPTO);
+	CHECK(rr_aead_open_auth(b, nonce, aad, sizeof(aad), buf, sizeof(buf), tag, out) ==
+	      RR_ERR_CORRUPT);
 	rr_aead_destroy(b);
+
+	CHECK(rr_aead_open_auth(a, nonce, aad, sizeof(aad), buf, sizeof(buf), bad_tag, out) ==
+	      RR_ERR_CORRUPT);
+	CHECK(rr_aead_open_auth(a, nonce, aad, sizeof(aad), bad_ct, sizeof(bad_ct), tag, out) ==
+	      RR_ERR_CORRUPT);
+	CHECK(rr_aead_open_auth(a, nonce, bad_aad, sizeof(bad_aad), buf, sizeof(buf), tag, out) ==
+	      RR_ERR_CORRUPT);
+	CHECK(rr_aead_open_auth(a, bad_nonce, aad, sizeof(aad), buf, sizeof(buf), tag, out) ==
+	      RR_ERR_CORRUPT);
+	CHECK(rr_aead_open_auth(a, nonce, aad, sizeof(aad), buf, sizeof(buf), tag, out) == RR_OK);
+	CHECK(memcmp(out, pt, sizeof(pt)) == 0);
+
 	rr_aead_destroy(a);
 	return 0;
 }

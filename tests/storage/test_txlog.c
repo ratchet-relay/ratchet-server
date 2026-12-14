@@ -7,6 +7,7 @@
 #include "ratchet/format/file_header.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/file.h"
+#include "ratchet/storage/storage_test.h"
 #include "ratchet/storage/txlog.h"
 
 #define CHECK(c)                                                                                   \
@@ -713,7 +714,7 @@ static int test_damage(const uint8_t *kek)
 	cfg.group_id = GROUP;
 	cfg.file_bytes = 4096;
 	cfg.kek = kek;
-	CHECK(rr_txlog_open(&cfg, &log) == (kek != NULL ? RR_ERR_CRYPTO : RR_ERR_CORRUPT));
+	CHECK(rr_txlog_open(&cfg, &log) == RR_ERR_CORRUPT);
 	orig[len / 2] ^= 0x20;
 	CHECK(store_file(path, orig, len) == 0);
 
@@ -738,6 +739,55 @@ static int test_damage(const uint8_t *kek)
 	clean();
 	return 0;
 }
+
+#ifdef RR_TEST_HOOKS
+static uint8_t before[1 << 16];
+
+/* An OpenSSL failure while a block is opened fails the open and changes no byte of the log. */
+static int test_openssl_failure(const uint8_t *kek)
+{
+	rr_txlog_t *log;
+	rr_txlog_config_t cfg;
+	firsts_t f;
+	char path[256];
+	size_t len;
+	size_t before_len;
+
+	clean();
+	CHECK(open_log(kek, 0, &log) == 0);
+
+	for (int i = 0; i < 3; i++) {
+		CHECK(append_n(log, 1, 1) == 0 && rr_txlog_sync(log) == RR_OK);
+	}
+
+	rr_txlog_close(log);
+	list_firsts(&f);
+	CHECK(f.n == 1);
+	file_path(path, sizeof(path), f.v[0]);
+	CHECK(load_file(path, &before_len) == 0);
+	memcpy(before, orig, before_len);
+
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.dir = DIR_NAME;
+	cfg.group_id = GROUP;
+	cfg.file_bytes = TEST_FILE;
+	cfg.kek = kek;
+
+	for (unsigned nth = 3; nth >= 2; nth--) {
+		rr_storage_test_fail_block_open(nth);
+		CHECK(rr_txlog_open(&cfg, &log) == RR_ERR_CRYPTO);
+		rr_storage_test_fail_block_open(0);
+		CHECK(load_file(path, &len) == 0 && len == before_len);
+		CHECK(memcmp(orig, before, len) == 0);
+	}
+
+	CHECK(open_log(kek, 0, &log) == 0 && rr_txlog_last_index(log) == 3);
+	CHECK(check_all(log) == 0);
+	rr_txlog_close(log);
+	clean();
+	return 0;
+}
+#endif
 
 static int test_stray_files(void)
 {
@@ -1035,6 +1085,12 @@ int main(void)
 	if (test_stray_files() != 0 || test_keys() != 0 || test_invalid_appends() != 0) {
 		return 1;
 	}
+
+#ifdef RR_TEST_HOOKS
+	if (test_openssl_failure(kek_a) != 0) {
+		return 1;
+	}
+#endif
 
 	rr_txlog_buf_free(&rbuf);
 	puts("txlog: ok");

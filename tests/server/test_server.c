@@ -3395,7 +3395,7 @@ static int verify_cases(const rr_snapshot_t *s, const rr_meta_t *meta, const uin
 	}
 
 	CHECK(flip_byte(path, RR_FILE_HEADER_BYTES + RR_BLOCK_HEADER_BYTES + 5) == 0);
-	CHECK(rr_snapshot_verify(RECV, meta, jk) == (jk != NULL ? RR_ERR_CRYPTO : RR_ERR_CORRUPT));
+	CHECK(rr_snapshot_verify(RECV, meta, jk) == RR_ERR_CORRUPT);
 	CHECK(flip_byte(path, RR_FILE_HEADER_BYTES + RR_BLOCK_HEADER_BYTES + 5) == 0);
 	CHECK(rr_snapshot_verify(RECV, meta, jk) == RR_OK);
 

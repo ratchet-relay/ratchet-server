@@ -54,7 +54,7 @@ rr_status_t rr_block_seal(const rr_block_header_t *h, rr_aead_t *aead, uint8_t *
 /*
  * Open a block in place. hdr_bytes is the raw header. body holds stored_len bytes then the tag
  * when aead is set. On success the records are at body, *records_len bytes long.
- * RR_ERR_CRYPTO for a failed tag, RR_ERR_CORRUPT for a failed CRC.
+ * RR_ERR_CORRUPT for a failed tag or CRC. RR_ERR_CRYPTO when OpenSSL fails, which may clear.
  */
 rr_status_t rr_block_open(const rr_block_header_t *h,
                           const uint8_t hdr_bytes[RR_BLOCK_HEADER_BYTES], rr_aead_t *aead,

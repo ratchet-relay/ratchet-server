@@ -61,6 +61,14 @@ rr_status_t rr_aead_open(rr_aead_t *aead, const uint8_t nonce[RR_AEAD_NONCE_BYTE
                          const uint8_t tag[RR_AEAD_TAG_BYTES], void *out);
 
 /*
+ * As rr_aead_open, but RR_ERR_CORRUPT when authentication fails (damaged data or a wrong key), and
+ * RR_ERR_CRYPTO only when OpenSSL itself fails, which may clear on a retry.
+ */
+rr_status_t rr_aead_open_auth(rr_aead_t *aead, const uint8_t nonce[RR_AEAD_NONCE_BYTES],
+                              const void *aad, size_t aad_len, const void *in, size_t len,
+                              const uint8_t tag[RR_AEAD_TAG_BYTES], void *out);
+
+/*
  * A sealed buffer: the wrapped per-buffer key, a random nonce, the ciphertext and the tag, in that
  * order, RR_SEALED_OVERHEAD bytes longer than the plain data. A fresh random key is made for every
  * call, so a random nonce never repeats under one key. aad is authenticated and not stored: the
