@@ -17,6 +17,10 @@ typedef struct rrt_found rrt_found_t;
 int rrt_found_start(const char *cert, const char *key, const char *ca, const uint16_t *ports,
                     int count, unsigned voters, rrt_found_t **out);
 
+/* rrt_found_start that commits the last node late_ms after the others, as a slow link does. */
+int rrt_found_start_late(const char *cert, const char *key, const char *ca, const uint16_t *ports,
+                         int count, unsigned voters, uint32_t late_ms, rrt_found_t **out);
+
 /* Give the forming node at join_port the member list of the cluster that cluster_port serves. */
 int rrt_join_start(const char *cert, const char *key, const char *ca, uint16_t cluster_port,
                    uint16_t join_port, rrt_found_t **out);

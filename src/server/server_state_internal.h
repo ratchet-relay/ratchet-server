@@ -294,6 +294,8 @@ struct rr_server {
 	uint64_t found_exit_us;             /* after FOUND_COMMIT: when rr_server_run returns, else 0 */
 	struct {
 		int32_t id;
+		bool erred;        /* the ERROR was logged at us */
+		uint64_t first_us; /* the first refusal, logged as a WARN */
 		uint64_t us;
 	} fresh_warn[RR_CONSENSUS_MEMBERS_MAX]; /* Raft thread: when each fresh voter was logged */
 	rr_net_peers_t *net; /* NULL for a single voting node. Started after consensus */
