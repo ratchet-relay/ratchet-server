@@ -472,6 +472,7 @@
 #define RR_NET_HEALTH_EXT_MISSING 1u  /* an enabled extension is not loaded */
 #define RR_NET_HEALTH_APPLY_STOPPED 2u /* the apply is stopped for that extension */
 #define RR_NET_HEALTH_GROUP_NOT_OPEN 4u /* a data group that lists the node is not open on it */
+#define RR_NET_HEALTH_CLUSTER_HELD_OUT 8u /* the node lost its cluster group copy */
 
 /* Flag bits of TOPIC_EXT. FORCE is also byte 35 of TOPIC_CREATE. TOPIC_EXT_OK has only DRY_RUN. */
 #define RR_NET_EXT_DRY_RUN 1u
@@ -660,7 +661,7 @@ typedef enum rr_net_error_code {
 	RR_NET_ERR_ACL_VERSION = 8,           /* the ACL table changed: read it and try again */
 	RR_NET_ERR_NOT_FOUND = 9,             /* the rule does not exist */
 	RR_NET_ERR_LIMIT = 10,                /* a fixed capacity is full */
-	RR_NET_ERR_UNKNOWN_TOPIC = 11,        /* the topic does not exist */
+	RR_NET_ERR_UNKNOWN_TOPIC = 11,        /* the topic does not exist, in current cluster state */
 	RR_NET_ERR_MESSAGE_TOO_LARGE = 12,    /* key plus value is above the topic limit */
 	RR_NET_ERR_TXN_TOO_LARGE = 13,        /* the transaction passes a size or count limit */
 	RR_NET_ERR_TXN_ABORTED = 14,          /* the transaction is gone: timeout or leader change */

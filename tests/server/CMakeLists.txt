@@ -25,6 +25,8 @@ if(RR_TEST_HOOKS)
 		server_cluster.lease_leader_owner_death server_cluster.lease_lone_owner_death
 		server_cluster.lease_stall_handoff server_cluster.fragments_hold_election
 		server_cluster.stale_cluster server_cluster.stale_cluster_guard
+		server_cluster.subscribe_lagging_topic
+		server_cluster.ext_new_leader
 		PROPERTIES LABELS "slow;real_clock")
 endif()
 

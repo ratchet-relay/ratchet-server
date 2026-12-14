@@ -300,6 +300,11 @@ rr_status_t rr_server_tick(rr_server_t *srv)
 		rr_server_clients_pump(srv);
 		rr_srvfound_tick(srv);
 
+		if (srv->cluster.consensus != NULL) {
+			rr_srvread_tick(&srv->cluster, srv->twait_head != NULL);
+			rr_srvtwait_tick(srv);
+		}
+
 		for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
 			rr_srvlease_fence_check(g);
 			rr_srvread_tick(g, g->sub_wait_head != NULL);

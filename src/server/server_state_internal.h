@@ -261,6 +261,7 @@ struct rr_server {
 	uint64_t hperiod_us; /* resend time of an unchanged report, 0 for RR_SRVHEALTH_SEND_US */
 	/* The last EXT_LOADED to the leader of the cluster group. */
 	uint64_t extl_sent_us;                      /* monotonic time, 0 for none */
+	uint64_t extl_led_us;                       /* Raft thread: when this node began leading, 0 */
 	int32_t extl_sent_to;                       /* the leader that frame went to */
 	uint8_t extl_sent_n;                        /* the number of names in it */
 	rr_heard_t heard[RR_CONSENSUS_MEMBERS_MAX]; /* last message from each peer */
@@ -309,6 +310,8 @@ struct rr_server {
 	uint32_t cl_cap_monitor; /* reserved_monitor_connections at start */
 	uint32_t cl_cap_admin;   /* reserved_admin_connections at start */
 	struct client_req *cl_pending;
+	struct client_req *twait_head; /* requests for a topic not known here, oldest first */
+	struct client_req *twait_tail;
 
 	rr_sub_t *subs; /* open subscriptions. The Raft thread changes the list under sub_mu */
 	rr_mutex_t
@@ -653,6 +656,10 @@ void rr_srvsub_wake(rr_server_group_t *g);
 /* Raft thread, each tick: answer the SUBSCRIBE requests whose wait for current state has ended. */
 void rr_srvsub_wait_tick(rr_server_group_t *g);
 
+/* Raft thread: run the requests for an unknown topic whose cluster state is current; refuse the
+ * late ones. */
+void rr_srvtwait_tick(struct rr_server *srv);
+
 /*
  * Read index (server_read.c), Raft thread. rr_srvread_ask makes a token and asks the leader of the
  * group, which may be this node, for an index. State that has the index applied is no older than
@@ -797,8 +804,10 @@ rr_status_t rr_srvextl_on_frame(void *ctx, int32_t from, uint8_t type, const uin
 rr_extl_state_t rr_srvextl_state(struct rr_server *srv, int32_t node, const char *name);
 
 /*
- * Leader: every name must be loaded on every member of the group. RR_ERR_EXT_MISSING when a member
- * lacks one or is not known, unless force. Logs one warning for the first miss.
+ * Raft thread, leader: every name must be loaded on every member of the group. RR_ERR_EXT_MISSING
+ * when a member lacks one or is not known, unless force. RR_ERR_TIMEOUT instead when no member
+ * lacks one and this node has led the cluster group for less than RR_SRVEXTL_STALE_US: a member
+ * may not have reported yet. Logs one warning for the miss.
  */
 rr_status_t rr_srvextl_precheck(struct rr_server *srv, const char *const *names, size_t count,
                                 bool force);

@@ -34,6 +34,61 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 ## Changes
 
+Newest first.
+
+### 2026-12-13 · (this commit) · Server behavior: an enable before every node reported is BUSY
+
+- `TOPIC_EXT` with an enable and `TOPIC_CREATE` with extensions answered `ERROR EXT_MISSING` for a
+  node the cluster leader had no report from. A new cluster leader has no report until each node
+  sends one (about once a second), so right after a leader change a request could fail with a
+  code that sounds final. Now, in the first 3 seconds after the leader was elected, such a node
+  answers `ERROR BUSY`: retry. After 3 seconds a node with no report answers `EXT_MISSING` as
+  before, since it may be down. A node known to lack the extension answers `EXT_MISSING` at once,
+  ahead of any node with no report. The force flag still skips the check.
+- A dry run of `TOPIC_EXT` answers the same way.
+- Impact: Optional. An SDK that retries `BUSY` gets the enable through; one that does not sees
+  `BUSY` where it saw `EXT_MISSING`.
+
+### 2026-12-13 · (this commit) · Server behavior: UNKNOWN_TOPIC only from current cluster state
+
+- Before: a node whose copy of the cluster group had not yet applied a topic create answered
+  `SUBSCRIBE`, `SAMPLE`, `BEGIN` and `PUBLISH` (a message alone) for that topic with
+  `UNKNOWN_TOPIC` at once, although `rrc_topic_create` had returned on the cluster leader. A
+  client that treats `UNKNOWN_TOPIC` as final (the Java SDK and the C consumer end the
+  subscription) stopped on a topic that exists.
+- Now such a request asks the cluster leader for a read index and waits until this node has
+  applied it (at most two election timers), then runs again. A topic that exists then goes on as
+  usual. One that does not is `UNKNOWN_TOPIC`, which now means the topic does not exist in cluster
+  state no older than the request. A node that cannot catch up in time answers `BUSY`; with no
+  cluster leader, `NO_LEADER`. A known topic does not wait.
+- Still `BUSY`, as before: the cluster state has the topic but the data group of this node has
+  not applied it yet. Still `UNKNOWN_TOPIC` at once: a message inside an open transaction
+  (`PUBLISH` after `BEGIN`) whose topic this node does not know.
+- Impact: optional, but recommended. An unknown topic is answered after one read index round
+  trip, not at once. Right after a topic create, a node whose data group lags still answers
+  `BUSY` for a short while: an SDK should retry `BUSY` (with a backoff) on `SUBSCRIBE`, `SAMPLE`,
+  `BEGIN` and `PUBLISH` for a topic it has just created. `librr_client` does not retry `BUSY`
+  itself: the caller owns the retry.
+
+### 2026-12-13 · (this commit) · Server behavior and C API: a node that lost its cluster group answers NO_LEADER
+
+- Before: a node that holds its cluster group out (it lost `<txlog_dir>/0` and kept the held mark;
+  see KNOWN-LIMITATIONS.md) answered from an empty topic and ACL table: `SUBSCRIBE`, `PUBLISH`,
+  `BEGIN`, `SAMPLE` and every admin and monitor request got `DENIED`, also for a topic that
+  exists. Only the bootstrap `admin_principal` passed the admin checks. `HEALTH` got `DENIED`
+  unless the principal was that bootstrap admin, and reported the node `OK`.
+- Now such a node answers every client request with `NO_LEADER`, except `HEALTH`, `ACK` (it has
+  no reply) and the hello. `HEALTH` is answered to any client the TLS handshake accepts, since
+  there is no ACL table to check: state `UNHEALTHY` with the new reason bit
+  `RR_NET_HEALTH_CLUSTER_HELD_OUT` (8) in `HEALTH_OK`. Other nodes never send a client to it,
+  as before: it sends them no health report.
+- C API: new reason bit `RRC_HEALTH_CLUSTER_HELD_OUT` (8) of `rrc_health`.
+- `rr_health` prints `unhealthy: cluster group copy lost` and the repair (drop the node, wipe it,
+  add it again), and exits 7, where it exited 1 (refused).
+- Impact: required for an SDK that ends a subscription or a producer for good on `DENIED`: it now
+  gets a retryable `NO_LEADER` from such a node. Optional: show the new reason bit; an SDK that
+  does not know it still sees `UNHEALTHY`.
+
 ### 2026-12-13 · (this commit) · Server behavior: a transfer for a group run elsewhere redirects
 
 - `LEADER_TRANSFER` sent to a node that does not run the named group answered `ERROR NOT_FOUND`,
@@ -43,8 +98,6 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
   else answers `ERROR BUSY`. `NOT_FOUND` now means only that no group has the name.
 - `rrc_leader_transfer` and `rr_cluster transfer-leader` follow the redirect with no change.
 - Impact: None for a client that follows `REDIRECT` and retries `NO_LEADER` and `BUSY`.
-
-Newest first.
 
 ### 2026-12-13 · (this commit) · Server behavior: a revoke of consume ends open subscriptions
 

@@ -3356,6 +3356,7 @@ static int transfer_group(uint32_t id, const char *name, int to);
 static int group_info(int i, const char *name, rr_net_group_info_t *out);
 static int member_flags(const rr_net_group_info_t *g, int x);
 static int transfer_default(int to);
+static int wait_ext_known(int at, const char *name);
 
 /* Nodes report their loaded extensions to the cluster leader. A silent node ages out. */
 static int test_ext_loaded(void)
@@ -3575,6 +3576,107 @@ static int test_ext_precheck(void)
 	/* The member that was silent catches up from the log. */
 	CHECK(rr_server_create(&cfgs[down], &srv[down]) == RR_OK);
 	CHECK(wait_applied(idx, 20000) == 0);
+
+	for (int i = 0; i < NODES; i++) {
+		rr_server_destroy(srv[i]);
+		srv[i] = NULL;
+	}
+
+	rr_ext_unload(ext);
+	return 0;
+}
+
+/* As the stopped node v, report the names to cluster leader at until it holds the report. */
+static int report_as(int v, int at, const char *name, int want)
+{
+	rr_net_peers_t *rogue = NULL;
+	rr_net_ext_names_t names = {.count = name != NULL};
+	uint8_t body[RR_NET_EXT_LOADED_MAX_BYTES];
+	size_t len = 0;
+	uint64_t end = now_ms() + rrt_ms(20000);
+
+	if (name != NULL) {
+		snprintf(names.name[0], sizeof(names.name[0]), "%s", name);
+	}
+
+	CHECK(rr_net_ext_loaded_encode(&names, body, &len) == RR_OK);
+	CHECK(stand_in(v, &rogue) == 0);
+
+	while (rr_server_ext_node_state(srv[at], node_id_of(v), "test_leader") != want) {
+		CHECK(now_ms() < end);
+		CHECK(rr_net_peers_send_aux(rogue, RR_GROUP_CLUSTER_ID, node_id_of(at),
+		                            RR_NET_FRAME_EXT_LOADED, body, len) == RR_OK);
+		tick_for(20);
+	}
+
+	rr_net_peers_stop(rogue);
+	return 0;
+}
+
+/* A new cluster leader answers busy for a node that has not reported yet, for 3 s. */
+static int test_ext_new_leader(void)
+{
+	rr_server_topic_spec_t spec = {.name = "orders", .partition_count = 1};
+	rr_server_ext_spec_t es = {.name = "orders", .expected_version = 1};
+	rr_server_ext_impact_t im;
+	rr_ext_manager_t *ext = NULL;
+	rr_ext_spec_t xs;
+	uint32_t id = 0;
+	uint64_t idx = 0;
+	uint64_t led = 0;
+	uint64_t now = 0;
+	int leader = -1;
+
+	xs.path = EXT_LEADER;
+	CHECK(rr_ext_load(&xs, 1, NULL, &ext) == RR_OK);
+	hold_clock();
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0 && wait_ext_known(cl, "test_leader") == 0);
+	CHECK(new_topic(&spec, &id, &idx) == 0);
+
+	int to = (cl + 1) % NODES;
+	int down = bystander(cl, to);
+
+	rr_server_destroy(srv[down]);
+	srv[down] = NULL;
+	CHECK(transfer_group(RR_GROUP_CLUSTER_ID, RR_GROUP_CLUSTER_NAME, to) == 0);
+	CHECK(rr_server_test_clock_us(&led) == RR_OK);
+
+	/* The stopped node has not reported to the new leader: an enable or a create is busy. */
+	es.enable[0] = "test_leader";
+	es.enable_count = 1;
+	CHECK(rr_server_topic_ext_impact(srv[to], &es, &im) == RR_ERR_TIMEOUT);
+	CHECK(rr_server_topic_ext(srv[to], &es, &idx) == RR_ERR_TIMEOUT && idx == 0);
+	spec.name = "bills";
+	spec.extensions[0] = "test_leader";
+	spec.extension_count = 1;
+	CHECK(rr_server_topic_create(srv[to], &spec, &id, &idx) == RR_ERR_TIMEOUT);
+
+	/* A node known to lack it is missing at once, inside the 3 s. */
+	CHECK(report_as(down, to, NULL, 0) == 0);
+	CHECK(rr_server_test_clock_us(&now) == RR_OK);
+	CHECK(!clock_held || now - led < 2500000);
+	CHECK(rr_server_topic_ext(srv[to], &es, &idx) == RR_ERR_EXT_MISSING);
+
+	/* Past 3 s a node with no report may be down: missing. */
+	tick_for(3500);
+	CHECK(cluster_leader() == to);
+	CHECK(rr_server_ext_node_state(srv[to], node_id_of(down), "test_leader") == -1);
+	CHECK(rr_server_topic_ext(srv[to], &es, &idx) == RR_ERR_EXT_MISSING);
+	CHECK(rr_server_topic_create(srv[to], &spec, &id, &idx) == RR_ERR_EXT_MISSING);
+
+	/* A report that has it lets the enable through. */
+	CHECK(report_as(down, to, "test_leader", 1) == 0);
+	CHECK(rr_server_topic_find(srv[to], "orders", &id) == RR_OK);
+	CHECK(change_ext(&es, id, &idx) == 0);
+
+	/* A node that leads again starts a new window. */
+	CHECK(transfer_group(RR_GROUP_CLUSTER_ID, RR_GROUP_CLUSTER_NAME, cl) == 0);
+	CHECK(rr_server_topic_create(srv[cl], &spec, &id, &idx) == RR_ERR_TIMEOUT);
 
 	for (int i = 0; i < NODES; i++) {
 		rr_server_destroy(srv[i]);
@@ -6156,6 +6258,8 @@ static size_t cluster_topics(int i)
  * entry is still there. With the held mark lost too, the node is not held out: it joins the group
  * again without a vote, and gives none before it has the log.
  */
+static int held_out_answers(int l);
+
 static int lost_cluster(bool mark)
 {
 	rr_server_topic_spec_t audit = {.name = "audit", .partition_count = 2};
@@ -6260,6 +6364,11 @@ static int lost_cluster(bool mark)
 	int cl = cluster_leader();
 
 	CHECK(cl >= 0 && cl != l);
+
+	/* With no topic or ACL table, the held-out node answers what a client retries elsewhere. */
+	if (mark) {
+		CHECK(held_out_answers(l) == 0);
+	}
 
 	for (uint64_t end = now_ms() + rrt_ms(20000);
 	     cluster_topics(x) != 2 || cluster_topics(y) != 2 || (!mark && cluster_topics(l) != 2);
@@ -7062,6 +7171,7 @@ typedef struct ask {
 	size_t reply_len;
 	atomic_int done;
 	int rc;
+	unsigned wait_s; /* how long the client waits for each frame; 0 keeps the default */
 } ask_t;
 
 static void *ask_run(void *arg)
@@ -7079,6 +7189,7 @@ static void *ask_run(void *arg)
 		rr_net_client_hello_encode(&h, hello);
 
 		bool sent =
+		    (a->wait_s == 0 || rrt_client_set_timeout(&c, a->wait_s) == 0) &&
 		    rrt_client_send_frame(&c, RR_NET_FRAME_CLIENT_HELLO, hello, sizeof(hello)) == 0 &&
 		    rrt_client_recv_frame(&c, &type, a->reply, sizeof(a->reply), &len) == 0 &&
 		    type == RR_NET_FRAME_SERVER_HELLO &&
@@ -7560,6 +7671,57 @@ static int ask_sample(ask_t *a, uint32_t rid, const char *topic)
 	snprintf(m.name, sizeof(m.name), "%s", topic);
 	a->type = RR_NET_FRAME_SAMPLE;
 	CHECK(rr_net_sample_encode(&m, a->body, &a->len) == RR_OK);
+	return 0;
+}
+
+/* Node l holds its cluster group out: a topic it has in a data group, and one it never had. */
+static int held_out_answers(int l)
+{
+	static ask_t a;
+	uint32_t rid = 1;
+
+	CHECK(rrt_issue(pki_ca, "spiffe://rr.test/user", ROOT "/user.crt", ROOT "/user.key") == 0);
+
+	for (int k = 0; k < 2; k++) {
+		const char *topic = k == 0 ? "orders" : "nosuch";
+
+		CHECK(ask_subscribe(&a, rid, topic) == 0 && ask(l, "user", &a) == 0);
+		CHECK(error_of(&a, rid++) == RR_NET_ERR_NO_LEADER);
+		CHECK(ask_sample(&a, rid, topic) == 0 && ask(l, "user", &a) == 0);
+		CHECK(error_of(&a, rid++) == RR_NET_ERR_NO_LEADER);
+		CHECK(ask_begin(&a, rid, topic) == 0 && ask(l, "user", &a) == 0);
+		CHECK(error_of(&a, rid++) == RR_NET_ERR_NO_LEADER);
+		CHECK(ask_publish(&a, rid, topic, (uint8_t) rid) == 0 && ask(l, "user", &a) == 0);
+		CHECK(error_of(&a, rid++) == RR_NET_ERR_NO_LEADER);
+	}
+
+	/* Admin requests too, the bootstrap admin included. */
+	rr_net_topic_list_t list = {.request_id = rid, .index = 0};
+
+	a.type = RR_NET_FRAME_TOPIC_LIST;
+	CHECK(rr_net_topic_list_encode(&list, a.body, &a.len) == RR_OK);
+	CHECK(ask(l, "admin", &a) == 0 && error_of(&a, rid++) == RR_NET_ERR_NO_LEADER);
+
+	/* Health answers any client: unhealthy, and why. */
+	rr_net_health_ok_t ok;
+
+	a.type = RR_NET_FRAME_HEALTH;
+	a.len = RR_NET_HEALTH_BYTES;
+	rr_net_health_encode(rid, a.body);
+	CHECK(ask(l, "user", &a) == 0 && a.reply_type == RR_NET_FRAME_HEALTH_OK);
+	CHECK(rr_net_health_ok_decode(a.reply, a.reply_len, &ok) == RR_OK && ok.request_id == rid);
+	CHECK(ok.state == RR_NET_HEALTH_STATE_UNHEALTHY &&
+	      (ok.reasons & RR_NET_HEALTH_CLUSTER_HELD_OUT) != 0);
+
+	/* It refuses node links, so no peer has a report of it and none sends a client there. */
+	uint8_t state = 0;
+	uint32_t reasons = 0;
+
+	for (int i = 0; i < SLOTS; i++) {
+		CHECK(srv[i] == NULL || i == l ||
+		      rr_server_node_health(srv[i], node_id_of(l), &state, &reasons) == 0);
+	}
+
 	return 0;
 }
 
@@ -8077,6 +8239,143 @@ static int test_subscribe_alone(void)
 	return 0;
 }
 
+/* Step the servers until the reply of a started request comes, up to most milliseconds. */
+static int ask_steps(ask_t *a, rr_thread_t *t, int most)
+{
+	for (int i = 0; atomic_load(&a->done) == 0; i++) {
+		CHECK(i < most && step() == 0);
+	}
+
+	CHECK(rr_thread_join(t, NULL) == RR_OK && a->rc == 0);
+	return 0;
+}
+
+/* Create a topic through the cluster leader while nodes x and y hold their cluster apply. */
+static int lagging_topic(const char *name, int x, int y, uint64_t *index)
+{
+	rr_server_topic_spec_t spec = {.name = name, .partition_count = 1};
+	uint32_t id = 0;
+	rr_status_t st = RR_ERR_TIMEOUT;
+
+	rr_server_test_cluster_apply_stop(srv[x], rr_server_applied_index(srv[x], RR_GROUP_CLUSTER_ID));
+	rr_server_test_cluster_apply_stop(srv[y], rr_server_applied_index(srv[y], RR_GROUP_CLUSTER_ID));
+
+	for (int i = 0; st != RR_OK; i++) {
+		int cl = cluster_leader();
+
+		CHECK(i < 10000 && cl >= 0 && step() == 0);
+		st = rr_server_topic_create(srv[cl], &spec, &id, index);
+		CHECK(st == RR_OK || st == RR_ERR_TIMEOUT || st == RR_ERR_EXT_MISSING);
+	}
+
+	for (int i = 0; i < 300; i++) {
+		CHECK(step() == 0);
+	}
+
+	CHECK(rr_server_topic_find(srv[x], name, &id) == RR_ERR_NOT_FOUND);
+	CHECK(rr_server_topic_find(srv[y], name, &id) == RR_ERR_NOT_FOUND);
+	return 0;
+}
+
+/*
+ * A node whose cluster state lags a topic create does not answer UNKNOWN_TOPIC: SUBSCRIBE and
+ * PUBLISH wait for a read index of the cluster group, then run. Past the wait: BUSY. A topic that
+ * does not exist is UNKNOWN_TOPIC once the node's cluster state is current.
+ */
+static int test_subscribe_lagging_topic(void)
+{
+	static ask_t a;
+	rr_thread_t t;
+	uint64_t index = 0;
+	int cl = -1;
+	int leader = -1;
+
+	hold_clock();
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+	CHECK(wait_cluster_leader(&cl) == 0);
+	CHECK(allow_admin("*") == 0 && wait_allowed("lag1") == 0);
+
+	/* d leads the default group and f follows both groups; neither leads the cluster group. */
+	int d = leader;
+
+	if (cl == d) {
+		CHECK(transfer_group(RR_GROUP_CLUSTER_ID, RR_GROUP_CLUSTER_NAME, bystander(d, d)) == 0);
+	}
+
+	cl = cluster_leader();
+	CHECK(cl >= 0 && cl != d && rr_server_is_leader(srv[d], RR_GROUP_DEFAULT_ID));
+
+	int f = bystander(cl, d);
+
+	/* SUBSCRIBE on f waits while f's cluster state lags, and opens once it has the topic. */
+	CHECK(lagging_topic("lag1", d, f, &index) == 0);
+	CHECK(ask_subscribe(&a, 1, "lag1") == 0 && ask_start(f, "admin", &a, &t) == 0);
+
+	for (int i = 0; i < 300; i++) {
+		CHECK(step() == 0);
+	}
+
+	CHECK(atomic_load(&a.done) == 0);
+
+	/* The group's leader proposes the topic once it applies the create: f's group takes it. */
+	uint32_t id = 0;
+
+	rr_server_test_cluster_apply_stop(srv[d], 0);
+
+	for (int i = 0; rr_server_topic_find(srv[f], "lag1", &id) != RR_OK; i++) {
+		CHECK(i < 20000 && step() == 0);
+	}
+
+	CHECK(atomic_load(&a.done) == 0);
+	rr_server_test_cluster_apply_stop(srv[f], 0);
+	CHECK(ask_steps(&a, &t, 20000) == 0);
+	CHECK(a.reply_type == RR_NET_FRAME_SUBSCRIBE_OK);
+
+	/* PUBLISH on the lagging leader of the group waits too, and is never UNKNOWN_TOPIC. */
+	CHECK(lagging_topic("lag2", d, f, &index) == 0);
+	CHECK(ask_publish(&a, 2, "lag2", 2) == 0 && ask_start(d, "admin", &a, &t) == 0);
+
+	for (int i = 0; i < 300; i++) {
+		CHECK(step() == 0);
+	}
+
+	CHECK(atomic_load(&a.done) == 0);
+	rr_server_test_cluster_apply_stop(srv[d], 0);
+	rr_server_test_cluster_apply_stop(srv[f], 0);
+	CHECK(ask_steps(&a, &t, 20000) == 0);
+	CHECK(a.reply_type == RR_NET_FRAME_PUBLISH_OK || error_of(&a, 2) == RR_NET_ERR_BUSY);
+
+	/* Cluster state that stays behind past the wait: BUSY, which a client retries. */
+	static ask_t b;
+	static ask_t c;
+	rr_thread_t tb;
+	rr_thread_t tc;
+
+	/* A held step can take more than a millisecond: the clients wait out the refusal. */
+	a.wait_s = 60;
+	b.wait_s = 60;
+	c.wait_s = 60;
+	CHECK(lagging_topic("lag3", d, f, &index) == 0);
+	CHECK(ask_subscribe(&a, 3, "lag3") == 0 && ask_start(f, "admin", &a, &t) == 0);
+	CHECK(ask_sample(&b, 6, "lag3") == 0 && ask_start(f, "admin", &b, &tb) == 0);
+	CHECK(ask_begin(&c, 7, "lag3") == 0 && ask_start(d, "admin", &c, &tc) == 0);
+	CHECK(ask_steps(&a, &t, 20000) == 0 && ask_steps(&b, &tb, 20000) == 0);
+	CHECK(ask_steps(&c, &tc, 20000) == 0);
+	CHECK(error_of(&a, 3) == RR_NET_ERR_BUSY && error_of(&b, 6) == RR_NET_ERR_BUSY);
+	CHECK(error_of(&c, 7) == RR_NET_ERR_BUSY);
+	rr_server_test_cluster_apply_stop(srv[d], 0);
+	rr_server_test_cluster_apply_stop(srv[f], 0);
+
+	/* A topic that does not exist. */
+	CHECK(ask_subscribe(&a, 4, "nosuch") == 0 && ask_start(f, "admin", &a, &t) == 0);
+	CHECK(ask_steps(&a, &t, 20000) == 0);
+	CHECK(error_of(&a, 4) == RR_NET_ERR_UNKNOWN_TOPIC);
+	CHECK(ask_publish(&a, 5, "nosuch", 5) == 0 && ask_start(d, "admin", &a, &t) == 0);
+	CHECK(ask_steps(&a, &t, 20000) == 0);
+	CHECK(error_of(&a, 5) == RR_NET_ERR_UNKNOWN_TOPIC);
+	return 0;
+}
+
 /* A SUBSCRIBE sent to a follower right after the leader applied a SEEK sees that SEEK. */
 static int test_subscribe_after_seek(void)
 {
@@ -8120,11 +8419,6 @@ static int wait_ext_known(int at, const char *name)
 	}
 }
 
-/*
- * Node 4, which group 2 does not list, lists the group's topics from the cluster table with 0
- * messages. As the cluster leader it creates a topic in group 2 and alters and extends one, and
- * each answer comes once its cluster entry is applied, not at the deadline.
- */
 static int ask_transfer(ask_t *a, uint32_t rid, const char *group)
 {
 	rr_net_leader_transfer_t m = {.request_id = rid};
@@ -8152,6 +8446,11 @@ static int transfer_elsewhere(uint32_t rid)
 	}
 }
 
+/*
+ * Node 4, which group 2 does not list, lists the group's topics from the cluster table with 0
+ * messages. As the cluster leader it creates a topic in group 2 and alters and extends one, and
+ * each answer comes once its cluster entry is applied, not at the deadline.
+ */
 static int test_group_elsewhere_admin(void)
 {
 	static rr_net_topic_info_t info;
@@ -9747,6 +10046,7 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(subscribe_behind),
     RRT_HOOK_CASE(subscribe_cut),
     RRT_HOOK_CASE(subscribe_alone),
+    RRT_HOOK_CASE(subscribe_lagging_topic),
     RRT_HOOK_CASE(revoke_on_follower),
     RRT_HOOK_CASE(subscribe_after_seek),
     RRT_HOOK_CASE(group_elsewhere_admin),
@@ -9798,6 +10098,7 @@ static const rrt_case_t cases[] = {
     RRT_CASE(node_health),
     RRT_CASE(node_reports),
     RRT_CASE(ext_precheck),
+    RRT_CASE(ext_new_leader),
     RRT_CASE(join_state),
     RRT_CASE(join_restart),
     RRT_CASE(join_interrupted),

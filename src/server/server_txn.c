@@ -263,6 +263,10 @@ static void handle_begin(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
+	if (code == 0 && topic_id == 0 && rr_srvtwait_unknown(srv, req, rid)) {
+		return;
+	}
+
 	if (code == 0 && topic_id == 0) {
 		code = RR_NET_ERR_UNKNOWN_TOPIC;
 	}
@@ -741,6 +745,11 @@ static void publish_alone(struct rr_server *srv, client_req_t *req, const rr_net
 	if (g != NULL && !rr_consensus_is_leader(g->consensus)) {
 		rr_srvcl_redirect_group(g, head->request_id, req->reply);
 		rr_srvcl_complete(srv, req);
+		return;
+	}
+
+	if (code == 0 && access == 0 && topic_id == 0 &&
+	    rr_srvtwait_unknown(srv, req, head->request_id)) {
 		return;
 	}
 

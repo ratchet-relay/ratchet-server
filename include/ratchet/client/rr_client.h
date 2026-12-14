@@ -127,7 +127,9 @@ typedef struct rrc_server_info {
 /*
  * A zero field takes the default of the server ([topic_defaults]). extensions lists the names of
  * extensions to enable with the topic, in one entry with the create: it is all or nothing. It may
- * be NULL when extension_count is 0.
+ * be NULL when extension_count is 0. A node that lacks one fails the create with
+ * RRC_SRV_EXT_MISSING. A node that has not reported its extensions yet to a cluster leader elected
+ * less than 3 seconds ago fails it with RRC_SRV_BUSY: retry.
  */
 typedef struct rrc_topic_options {
 	uint32_t partitions;
@@ -374,8 +376,9 @@ typedef struct rrc_topic_ext_info {
 /*
  * Enable or disable extensions on a topic, or with dry_run not 0 only check the change. Needs admin
  * on the name. The request follows a redirect to the leader. An extension that a node has not
- * loaded fails with RRC_SRV_EXT_MISSING. A stale version fails with RRC_SRV_TOPIC_VERSION. A change
- * returns after the leader has applied it. Out may be NULL.
+ * loaded fails with RRC_SRV_EXT_MISSING, and one that a node has not reported yet to a cluster
+ * leader elected less than 3 seconds ago with RRC_SRV_BUSY: retry. A stale version fails with
+ * RRC_SRV_TOPIC_VERSION. A change returns after the leader has applied it. Out may be NULL.
  */
 rrc_status_t rrc_topic_ext(rrc_conn_t *conn, const char *name, const rrc_topic_ext_change_t *change,
                            int dry_run, rrc_topic_ext_info_t *out);
@@ -390,11 +393,17 @@ rrc_status_t rrc_topic_ext(rrc_conn_t *conn, const char *name, const rrc_topic_e
 #define RRC_HEALTH_APPLY_STOPPED 2u /* the apply is stopped for that extension */
 /* A data group that lists the node is not open on it. rrc_group_list shows which group. */
 #define RRC_HEALTH_GROUP_NOT_OPEN 4u
+/*
+ * The node lost its copy of the cluster group and answers every request but health with
+ * RRC_SRV_NO_LEADER. Repair: drop the node, wipe it and add it again.
+ */
+#define RRC_HEALTH_CLUSTER_HELD_OUT 8u
 
 /*
  * The health of the node of this connection, leader or not: it is not redirected. Needs monitor
- * or admin on "*". A node whose Raft thread is stuck answers RRC_ERR_SERVER with RRC_SRV_BUSY:
- * treat that, and a failed request, as unhealthy. Either out pointer may be NULL.
+ * or admin on "*", except on a node with RRC_HEALTH_CLUSTER_HELD_OUT, which has no ACL table to
+ * check and answers any client. A node whose Raft thread is stuck answers RRC_ERR_SERVER with
+ * RRC_SRV_BUSY: treat that, and a failed request, as unhealthy. Either out pointer may be NULL.
  */
 rrc_status_t rrc_health(rrc_conn_t *conn, int *state, uint32_t *reasons);
 

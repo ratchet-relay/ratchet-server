@@ -226,6 +226,8 @@ struct rr_net_peers {
 	bool res_started;
 #ifdef RR_TEST_HOOKS
 	_Atomic uint32_t test_idle_ms;
+	_Atomic uint32_t test_park_at;                           /* RR_NET_TEST_PARK_* */
+	_Atomic uint32_t test_parked[RR_NET_TEST_PARK_RAN + 1u]; /* loops waiting, by point */
 #endif
 
 	void (*wake)(void *ctx);

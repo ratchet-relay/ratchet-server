@@ -181,6 +181,12 @@ static rr_status_t aux_frame(void *ctx, uint32_t group_id, int32_t from, uint8_t
 		return rr_srvextl_on_frame(ctx, from, type, body, len);
 	}
 
+	if ((type == RR_NET_FRAME_READ_INDEX || type == RR_NET_FRAME_READ_INDEX_OK) &&
+	    g->consensus != NULL) {
+		rr_srvread_on_frame(g, from, type, body, len);
+		return RR_OK;
+	}
+
 	if (g == &srv->cluster || type == RR_NET_FRAME_EXT_LOADED) {
 		RR_LOG_WARN("an auxiliary frame of the wrong group is dropped (type = %u, group = %u, "
 		            "from node = %d)",
@@ -191,11 +197,6 @@ static rr_status_t aux_frame(void *ctx, uint32_t group_id, int32_t from, uint8_t
 
 	if (type == RR_NET_FRAME_CURSOR_UPDATE) {
 		return rr_srvcur_on_frame(g, from, type, body, len);
-	}
-
-	if (type == RR_NET_FRAME_READ_INDEX || type == RR_NET_FRAME_READ_INDEX_OK) {
-		rr_srvread_on_frame(g, from, type, body, len);
-		return RR_OK;
 	}
 
 	return rr_srvlease_on_frame(g, from, type, body, len);

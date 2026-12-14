@@ -48,20 +48,26 @@ uint8_t rr_srvhealth_local(const struct rr_server *srv, uint32_t *reasons)
 
 	*reasons = srv->haffected_count != 0 ? RR_NET_HEALTH_GROUP_NOT_OPEN : 0u;
 
-	if (ext == RR_APPLY_EXT_OK) {
-		return *reasons != 0 ? RR_NET_HEALTH_STATE_DEGRADED : RR_NET_HEALTH_STATE_OK;
+	if (srv->cluster.held_out) {
+		*reasons |= RR_NET_HEALTH_CLUSTER_HELD_OUT;
 	}
 
-	*reasons |= RR_NET_HEALTH_EXT_MISSING;
+	if (ext != RR_APPLY_EXT_OK) {
+		*reasons |= RR_NET_HEALTH_EXT_MISSING;
+	}
 
 	if (ext == RR_APPLY_EXT_STOPPED) {
 		*reasons |= RR_NET_HEALTH_APPLY_STOPPED;
 	}
 
-	return RR_NET_HEALTH_STATE_UNHEALTHY;
+	if ((*reasons & ~(uint32_t) RR_NET_HEALTH_GROUP_NOT_OPEN) != 0) {
+		return RR_NET_HEALTH_STATE_UNHEALTHY;
+	}
+
+	return *reasons != 0 ? RR_NET_HEALTH_STATE_DEGRADED : RR_NET_HEALTH_STATE_OK;
 }
 
-/* Raft thread. The principal needs monitor or admin on "*". */
+/* Raft thread. The principal needs monitor or admin on "*", unless there is no ACL table to ask. */
 void rr_srvhealth_handle(struct rr_server *srv, client_req_t *req)
 {
 	uint32_t request_id = 0;
@@ -69,7 +75,8 @@ void rr_srvhealth_handle(struct rr_server *srv, client_req_t *req)
 	if (rr_net_health_decode(req->body, req->len, &request_id) != RR_OK) {
 		rr_srvcl_set_error(req->reply, rr_srvcl_request_id(req->body, req->len),
 		                   RR_NET_ERR_BAD_REQUEST);
-	} else if (!rr_server_authorize(srv, req->principal, "*", RR_ACL_MONITOR) &&
+	} else if (!srv->cluster.held_out &&
+	           !rr_server_authorize(srv, req->principal, "*", RR_ACL_MONITOR) &&
 	           !rr_server_authorize(srv, req->principal, "*", RR_ACL_ADMIN)) {
 		RR_LOG_WARN("a client was denied a health request: it needs monitor or admin");
 		rr_srvcl_set_error(req->reply, request_id, RR_NET_ERR_DENIED);

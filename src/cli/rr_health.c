@@ -37,6 +37,11 @@ static void print_reasons(uint32_t reasons)
 
 	if ((reasons & RRC_HEALTH_GROUP_NOT_OPEN) != 0) {
 		printf("%sgroup not open", sep);
+		sep = ", ";
+	}
+
+	if ((reasons & RRC_HEALTH_CLUSTER_HELD_OUT) != 0) {
+		printf("%scluster group copy lost", sep);
 	}
 }
 
@@ -109,6 +114,11 @@ int main(int argc, char **argv)
 
 	if ((reasons & RRC_HEALTH_GROUP_NOT_OPEN) != 0) {
 		fputs("rr_health: rr_cluster list-groups shows the group that is not open\n", stderr);
+	}
+
+	if ((reasons & RRC_HEALTH_CLUSTER_HELD_OUT) != 0) {
+		fputs("rr_health: drop the node with rr_cluster drop-node, wipe it, then add it again\n",
+		      stderr);
 	}
 
 	return cli_health_exit(state);

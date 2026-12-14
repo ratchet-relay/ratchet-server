@@ -1235,11 +1235,26 @@ static bool forming_allows(uint8_t type)
 	       type == RR_NET_FRAME_FOUND_ABORT || type == RR_SRVCL_ADMIT || type == RR_SRVCL_CLOSE;
 }
 
+/* ACK has no reply; ADMIT, CLOSE and the extension calls are not client frames. */
+static bool held_out_allows(uint8_t type)
+{
+	return type == RR_NET_FRAME_HEALTH || type == RR_NET_FRAME_ACK || type == RR_SRVCL_CLOSE ||
+	       type >= RR_SRVCL_ADMIT;
+}
+
 static void dispatch(struct rr_server *srv, client_req_t *req)
 {
 	if (srv->forming && !forming_allows(req->type)) {
 		rr_srvcl_set_error(req->reply, rr_srvcl_request_id(req->body, req->len),
 		                   srv->found_exit_us != 0 ? RR_NET_ERR_FOUNDED : RR_NET_ERR_FORMING);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
+	/* A held-out cluster copy has no topic or ACL table: any other answer would be a guess. */
+	if (srv->cluster.held_out && !held_out_allows(req->type)) {
+		rr_srvcl_set_error(req->reply, rr_srvcl_request_id(req->body, req->len),
+		                   RR_NET_ERR_NO_LEADER);
 		rr_srvcl_complete(srv, req);
 		return;
 	}
@@ -1342,6 +1357,11 @@ static void dispatch(struct rr_server *srv, client_req_t *req)
 			rr_srvcl_complete(srv, req);
 			break;
 	}
+}
+
+void rr_srvcl_dispatch(struct rr_server *srv, client_req_t *req)
+{
+	dispatch(srv, req);
 }
 
 void rr_server_clients_pump(struct rr_server *srv)
@@ -1638,6 +1658,7 @@ void rr_server_clients_close(struct rr_server *srv)
 
 	rr_srvtxn_close(srv);
 	rr_srvsub_close_all(srv);
+	rr_srvtwait_close(srv);
 
 	while (list != NULL) {
 		client_req_t *req = list;

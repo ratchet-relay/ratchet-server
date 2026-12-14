@@ -155,6 +155,38 @@ static int silent_phase(void)
 	return 0;
 }
 
+/* A node that lost its cluster group copy: unhealthy with the reason and the repair. */
+static int held_out_phase(void)
+{
+	static const uint8_t ok[RR_NET_HEALTH_OK_BYTES] = {
+	    1, 0, 0, 0, RR_NET_HEALTH_STATE_UNHEALTHY, 0, 0, 0, RR_NET_HEALTH_CLUSTER_HELD_OUT};
+	static const fs_step_t steps[] = {
+	    {.op = FS_ACCEPT},
+	    {.op = FS_EXPECT, .type = RR_NET_FRAME_HEALTH},
+	    {.op = FS_SEND, .type = RR_NET_FRAME_HEALTH_OK, .data = ok, .len = sizeof(ok)},
+	    {.op = FS_END},
+	};
+	fs_t fs = {0};
+	char cmd[1024];
+
+	CHECK(fs_listen(&fs) == 0);
+	CHECK(fs_start(&fs, FAKE "/server.crt", FAKE "/server.key", FAKE "/ca.crt", steps,
+	               sizeof(steps) / sizeof(steps[0])) == 0);
+	snprintf(cmd, sizeof(cmd),
+	         "%s --host=127.0.0.1 --port=%u --cert=" FAKE "/user.crt --key=" FAKE
+	         "/user.key --ca=" FAKE "/ca.crt --timeout=5 >" OUT " 2>&1",
+	         RR_HEALTH_PATH, (unsigned) fs.port);
+
+	/* NOLINTNEXTLINE(bugprone-command-processor): a fixed command line, as in the other runs. */
+	int st = system(cmd);
+
+	CHECK(fs_join(&fs) == 0);
+	CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 7);
+	CHECK(output_has("unhealthy: cluster group copy lost\n"));
+	CHECK(output_has("rr_health: drop the node with rr_cluster drop-node, wipe it"));
+	return 0;
+}
+
 int main(void)
 {
 	int rc;
@@ -171,6 +203,7 @@ int main(void)
 		CHECK(run_plain("--host 127.0.0.1") == 2 && !output_has("Usage:"));
 		CHECK(run_plain("--host -p 1") == 2 && output_has("--host takes a value"));
 		CHECK(silent_phase() == 0);
+		CHECK(held_out_phase() == 0);
 		CHECK(run_plain("--cert=none.crt --key=none.key --ca=none.crt") == 1 &&
 		      output_has("cannot read the file (--cert = none.crt)"));
 		rc = tc_start();
