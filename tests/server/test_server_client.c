@@ -2,6 +2,7 @@
 
 #include <poll.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -1289,21 +1290,50 @@ static int is_health(const reply_t *r, uint32_t rid, uint8_t state, uint32_t rea
 static int reload_accept = 1;
 static const char *reload_retain; /* when set, the reload file has this txlog_retain_bytes */
 
+static atomic_int g_reload_errors;
+
+static void reload_error_sink(void *ctx, rr_log_level_t level, const char *line, size_t len)
+{
+	char buf[RR_LOG_LINE_MAX + 1];
+
+	memcpy(buf, line, len);
+	buf[len] = '\0';
+
+	if (level == RR_LOG_ERROR && (strstr(buf, "reload") != NULL || strstr(buf, "TLS") != NULL)) {
+		atomic_fetch_add(&g_reload_errors, 1);
+	}
+
+	rr_log_stderr_sink(ctx, level, line, len);
+}
+
+static void watch_reload_errors(void)
+{
+	atomic_store(&g_reload_errors, 0);
+	rr_log_set_sink(reload_error_sink, NULL);
+}
+
+static int reload_errors_seen(void)
+{
+	rr_log_set_sink(NULL, NULL);
+	return atomic_load(&g_reload_errors);
+}
+
 /* Write a config that matches the running node except for the transaction message limit. */
 static int write_reload_conf(uint32_t txn_messages)
 {
 	FILE *f = fopen(ROOT "/reload.conf", "w");
 
 	CHECK(f != NULL);
+
+	/* Relative paths resolve against the data directory, ROOT: a ROOT prefix would double it. */
 	fprintf(f,
 	        "[server]\n"
 	        "listen_addr = 127.0.0.1\naccept_clients = %s\nlisten_port = %u\nmax_connections = 8\n"
-	        "tls_cert = %s/node1.crt\ntls_key = %s/node1.key\ntls_ca = %s/ca.crt\n\n"
+	        "tls_cert = node1.crt\ntls_key = node1.key\ntls_ca = ca.crt\n\n"
 	        "[security]\nadmin_principal = %s\nfile_encryption_enabled = "
 	        "false\n\n[transactions]\ntxn_timeout_ms = 400\n"
 	        "txn_max_messages = %u\n",
-	        reload_accept ? "true" : "false", (unsigned) ports[0], ROOT, ROOT, ROOT, ADMIN,
-	        (unsigned) txn_messages);
+	        reload_accept ? "true" : "false", (unsigned) ports[0], ADMIN, (unsigned) txn_messages);
 
 	if (reload_retain != NULL) {
 		fprintf(f, "\n[storage]\ntxlog_retain_bytes = %s\n", reload_retain);
@@ -1322,6 +1352,7 @@ static int test_reload_limits(void)
 	uint32_t id = 0;
 
 	clean_nodes();
+	watch_reload_errors();
 	reload_conf = ROOT "/reload.conf";
 	limit_messages = 3;
 	limit_timeout_ms = 400;
@@ -1371,9 +1402,12 @@ static int test_reload_limits(void)
 	rrt_client_close(&user);
 	rrt_client_close(&admin);
 	stop_nodes(1);
+	const int reload_errors = reload_errors_seen();
+
 	reload_conf = NULL;
 	limit_messages = 0;
 	limit_timeout_ms = 0;
+	CHECK(reload_errors == 0);
 	return 0;
 }
 
@@ -1450,6 +1484,7 @@ static int test_reload_retain(void)
 	uint32_t id = 0;
 
 	clean_nodes();
+	watch_reload_errors();
 	reload_conf = ROOT "/reload.conf";
 	CHECK(start_nodes(1, ADMIN) == 0);
 	CHECK(connect_as(&admin, ports[0], "admin") == 0);
@@ -1474,8 +1509,11 @@ static int test_reload_retain(void)
 	rrt_client_close(&user);
 	rrt_client_close(&admin);
 	stop_nodes(1);
+	const int reload_errors = reload_errors_seen();
+
 	reload_conf = NULL;
 	reload_retain = NULL;
+	CHECK(reload_errors == 0);
 	return 0;
 }
 
@@ -1487,6 +1525,7 @@ static int test_accept_clients(void)
 	reply_t r;
 
 	clean_nodes();
+	watch_reload_errors();
 	reload_conf = ROOT "/reload.conf";
 	reload_accept = 1;
 	CHECK(start_nodes(1, ADMIN) == 0);
@@ -1516,8 +1555,11 @@ static int test_accept_clients(void)
 	rrt_client_close(&user);
 	rrt_client_close(&admin);
 	stop_nodes(1);
+	const int reload_errors = reload_errors_seen();
+
 	reload_conf = NULL;
 	reload_accept = 1;
+	CHECK(reload_errors == 0);
 	return 0;
 }
 
