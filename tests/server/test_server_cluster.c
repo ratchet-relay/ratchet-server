@@ -839,7 +839,9 @@ static const char *const watch_needles[] = {"group cluster is led by node",
                                             "lists node 91 (",
                                             "lists node 92 (",
                                             "lists node 93 (",
-                                            "lists node 94 ("};
+                                            "lists node 94 (",
+                                            "the cluster has 0 voters",
+                                            "at or below min_voters = 3: it tolerates 1 node"};
 #define WATCH_NEEDLES (sizeof(watch_needles) / sizeof(watch_needles[0]))
 static _Atomic int watch_seen[WATCH_NEEDLES];
 static atomic_bool watching;
@@ -898,6 +900,8 @@ static int test_cluster(void)
 		CHECK(ports[i] != 0);
 	}
 
+	watch_start();
+
 	for (int i = 0; i < NODES; i++) {
 		char dir[64];
 
@@ -915,7 +919,6 @@ static int test_cluster(void)
 
 	/* The others dial the highest id: restarted first, they meet its old instance on the link. */
 	found_late_ms[late] = 1000;
-	watch_start();
 	CHECK(found_cluster(NODES) == 0);
 	found_late_ms[late] = 0;
 	CHECK(wait_leader(&leader) == 0);
@@ -931,6 +934,9 @@ static int test_cluster(void)
 	/* Every founder names the first leader of each group. No founder is taken for a lost one. */
 	CHECK(atomic_load(&watch_seen[0]) >= NODES && atomic_load(&watch_seen[1]) >= NODES);
 	CHECK(atomic_load(&watch_seen[11]) == 0);
+	/* A forming node has no voters to warn about; the founded cluster sits at the floor. */
+	CHECK(atomic_load(&watch_seen[22]) == 0);
+	CHECK(atomic_load(&watch_seen[23]) >= NODES);
 	CHECK(commit_n(leader, 1, 25, &last) == 0);
 	CHECK(wait_applied(last, 15000) == 0);
 
