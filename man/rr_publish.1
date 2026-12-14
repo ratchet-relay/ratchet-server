@@ -1,0 +1,124 @@
+.\" SPDX-License-Identifier: AGPL-3.0-only
+.Dd December 13, 2026
+.Dt RR_PUBLISH 1
+.Os Ratchet Relay @RR_VERSION@
+.Sh NAME
+.Nm rr_publish
+.Nd publish one message to a Ratchet Relay topic
+.Sh SYNOPSIS
+.Nm
+.Fl -id Ns = Ns Ar UUID
+.Op Fl -message-key Ns = Ns Ar TEXT
+.Op Fl -value Ns = Ns Ar TEXT | Fl -value-file Ns = Ns Ar FILE
+.Op Ar options
+.Ar TOPIC
+.Nm
+.Fl h | v
+.Sh DESCRIPTION
+.Nm
+publishes one message to
+.Ar TOPIC
+and waits until it is committed.
+Needs publish on the topic.
+The value is read from
+.Fl -value ,
+from
+.Fl -value-file ,
+or from standard input.
+It is sent as it is: a trailing newline is part of the value.
+.Sh OPTIONS
+A value follows
+.Ql =
+or a space, as in
+.Fl -host Ns = Ns Ar HOST
+or
+.Fl -host Ar HOST .
+A short letter takes a space or no space, as in
+.Fl H Ar HOST
+or
+.Fl H Ns Ar HOST .
+A value that starts with
+.Ql -
+must use the
+.Ql =
+form.
+.Bl -tag -width Ds
+.It Fl h , Fl -help
+Show the help.
+.It Fl v , Fl -version
+Show the version.
+.It Fl -id Ns = Ns Ar UUID
+Message id, required: 32 hex digits, dashes allowed.
+Publishing the same id again is safe: the first message stays.
+.It Fl -message-key Ns = Ns Ar TEXT
+Key of the message (default: empty).
+.It Fl -value Ns = Ns Ar TEXT
+Value of the message.
+.It Fl -value-file Ns = Ns Ar FILE
+Read the value from this file.
+.It Fl H , Fl -host Ns = Ns Ar HOST
+Node to call (default 127.0.0.1).
+.It Fl p , Fl -port Ns = Ns Ar PORT
+Client port of the node (default 7443).
+.It Fl c , Fl -cert Ns = Ns Ar FILE
+Client certificate, PEM (required).
+.It Fl k , Fl -key Ns = Ns Ar FILE
+Key of the client certificate, PEM (required).
+.It Fl A , Fl -ca Ns = Ns Ar FILE
+CA that signed the server certificates, PEM (required).
+.It Fl s , Fl -server-id Ns = Ns Ar ID
+SPIFFE ID the server must present (default: check the chain only).
+.It Fl t , Fl -timeout Ns = Ns Ar SECONDS
+Limit for connect, read and write (default 10).
+.It Fl -profile Ns = Ns Ar NAME
+Read the options left out from a profile (default:
+.Ev RR_PROFILE ,
+else
+.Ar default
+when it exists and no
+.Fl -cert ,
+.Fl -key
+or
+.Fl -ca
+is given).
+.El
+.Sh ENVIRONMENT
+.Bl -tag -width Ds
+.It Ev RR_PROFILE
+The profile to use when
+.Fl -profile
+is not given.
+.It Ev XDG_CONFIG_HOME
+The base of the profiles folder (default
+.Pa ~/.config ) .
+.El
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa ~/.config/ratchet/profiles/NAME/profile.conf
+A profile: lines
+.Ar key No = Ar value
+with the keys host, port, cert, key, ca, server_id and timeout.
+A relative path is read from the profile folder.
+.Xr rr_certgen 1
+writes one with each client certificate.
+.El
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+Done.
+.It 1
+Refused or failed.
+.It 2
+Usage error.
+.It 3
+No answer from the node.
+A change that was sent may be done: look before you run it again.
+.El
+.Sh EXAMPLES
+.Bd -literal -offset indent
+printf '{"order":42}' | rr_publish \e
+    --id=7c9e6679-7425-40de-944b-e07fc1f90ae7 orders.created
+.Ed
+.Sh SEE ALSO
+.Xr rr_topic 1 ,
+.Xr rrd 8

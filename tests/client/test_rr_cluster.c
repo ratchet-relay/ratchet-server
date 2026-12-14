@@ -1140,18 +1140,26 @@ int main(void)
 	rc = tc_setup(ROOT);
 
 	if (rc == 0) {
-		CHECK(run_plain("--help") == 0 && output_has("--node=HOST:PORT"));
-		CHECK(run_plain("-h") == 0);
+		CHECK(run_plain("--help") == 0 && output_has("start-cluster") &&
+		      output_has("resolve-txn") && !output_has("--node=HOST:PORT"));
+		CHECK(run_plain("-h") == 0 && output_has("COMMAND --help"));
+		CHECK(run_plain("start-cluster --help") == 0 && output_has("--healthy-wait=SECONDS") &&
+		      output_has("--max-groups=N") && !output_has("list-groups lists"));
+		CHECK(run_plain("add-node --help") == 0 && output_has("--read-only") &&
+		      output_has("[::1]:7443") && output_has("answers at once"));
+		CHECK(run_plain("set-setting --help") == 0 && output_has("--min-voters=N") &&
+		      !output_has("--read-only"));
+		CHECK(run_plain("nonsense") == 2 && output_has("unknown command: nonsense"));
 		CHECK(run_plain("--version") == 0 && output_has("rr_cluster "));
 		CHECK(run_plain("-v") == 0 && output_has("rr_cluster "));
 		CHECK(run_plain("list-nodes --help") == 0);
-		CHECK(run_plain("list-groups --help") == 0 && output_has("list-groups lists the groups"));
+		CHECK(run_plain("list-groups --help") == 0 && output_has("List the groups") &&
+		      !output_has("--node=HOST:PORT"));
 		CHECK(run_plain("list-groups extra") == 2);
 		CHECK(run_plain("list-groups --node=127.0.0.1:7") == 2 && output_has("Usage:"));
 		CHECK(run_plain("list-groups --voters=3") == 2);
 		CHECK(run_plain("list-groups --host 127.0.0.1") == 2);
 		CHECK(run_plain("") == 2);
-		CHECK(run_plain("nonsense") == 2);
 		CHECK(run_plain("list-nodes --bogus") == 2);
 		CHECK(run_plain("list-nodes extra") == 2);
 		CHECK(run_plain("list-nodes --node=127.0.0.1:7") == 2 && output_has("Usage:"));
@@ -1173,7 +1181,7 @@ int main(void)
 		CHECK(run_plain("list-nodes --host=127.0.0.1") == 2);
 		CHECK(run_plain("list-nodes --voters=3") == 2);
 		CHECK(run_plain("add-node --node=127.0.0.1:4 --healthy-wait=5") == 2);
-		CHECK(run_plain("transfer-leader --help") == 0 && output_has("transfer-leader moves"));
+		CHECK(run_plain("transfer-leader --help") == 0 && output_has("Move the leader of a group"));
 		CHECK(run_plain("transfer-leader") == 2 && output_has("--group=NAME is required"));
 		CHECK(run_plain("transfer-leader --group=") == 2 && output_has("1 to 255 bytes"));
 		CHECK(run_plain("transfer-leader --group=a --group=b") == 2);

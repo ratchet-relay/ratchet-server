@@ -15,7 +15,8 @@ file(GLOB_RECURSE sources
   "${SRC_DIR}/tests/*CMakeLists.txt"
   "${SRC_DIR}/tools/*.sh" "${SRC_DIR}/tools/*.in" "${SRC_DIR}/tools/*.cmake"
   "${SRC_DIR}/tools/*CMakeLists.txt"
-  "${SRC_DIR}/cmake/*.cmake")
+  "${SRC_DIR}/cmake/*.cmake"
+  "${SRC_DIR}/man/*.1" "${SRC_DIR}/man/*.8" "${SRC_DIR}/man/CMakeLists.txt")
 list(APPEND sources "${SRC_DIR}/CMakeLists.txt")
 set(bad "")
 

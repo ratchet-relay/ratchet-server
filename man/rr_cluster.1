@@ -1,0 +1,398 @@
+.\" SPDX-License-Identifier: AGPL-3.0-only
+.Dd December 13, 2026
+.Dt RR_CLUSTER 1
+.Os Ratchet Relay @RR_VERSION@
+.Sh NAME
+.Nm rr_cluster
+.Nd found and manage a Ratchet Relay cluster
+.Sh SYNOPSIS
+.Nm
+.Cm start-cluster
+.Fl -node Ns = Ns Ar HOST:PORT ...
+.Op Fl -voters Ns = Ns Ar 3|5
+.Op Fl -healthy-wait Ns = Ns Ar SECONDS
+.Op Ar setting-options
+.Op Ar options
+.Nm
+.Cm list-nodes
+.Op Ar options
+.Nm
+.Cm list-groups
+.Op Ar options
+.Nm
+.Cm show-settings
+.Op Ar options
+.Nm
+.Cm set-setting
+.Ar setting-option
+.Op Ar options
+.Nm
+.Cm add-node
+.Op Fl -read-only
+.Fl -node Ns = Ns Ar HOST:PORT
+.Op Ar options
+.Nm
+.Cm promote-node
+.Fl -node Ns = Ns Ar HOST:PORT
+.Op Ar options
+.Nm
+.Cm drop-node
+.Fl -node Ns = Ns Ar HOST:PORT
+.Op Ar options
+.Nm
+.Cm transfer-leader
+.Fl -group Ns = Ns Ar NAME
+.Op Fl -node Ns = Ns Ar HOST:PORT
+.Op Ar options
+.Nm
+.Cm resolve-txn
+.Fl -id Ns = Ns Ar GROUP:INDEX
+.Fl -abort
+.Op Fl -force
+.Op Ar options
+.Nm
+.Fl h | v
+.Sh DESCRIPTION
+.Nm
+founds a cluster of
+.Xr rrd 8
+nodes, shows its members, groups and settings, and changes them.
+.Nm Fl -help
+lists the commands, and
+.Nm Ar COMMAND Fl -help
+shows the help of one command.
+.Pp
+A node is named by its address
+.Ar HOST:PORT ,
+as written in its certificate and in the peer lines.
+Write an IPv6 address in brackets:
+.Li [::1]:7443 .
+The node id is a hash of the address: the leader derives it and the command prints it.
+.Sh COMMANDS
+.Ss start-cluster
+Found a cluster.
+Name every node with
+.Fl -node
+(3 to 16 nodes).
+Each node must be forming: it has no saved member list.
+You need admin on \(dq*\(dq on every node.
+The first
+.Fl -voters
+nodes become voters and the others learners.
+The tool connects to every node itself, so
+.Fl -host
+and
+.Fl -port
+do not apply.
+.Pp
+The tool asks every node to hold the list.
+When every node agrees it tells every node to save the list and start as a member.
+Any refusal before that leaves every node forming, with nothing saved.
+After that the tool waits for the leader to list every node with a health report, up to
+.Fl -healthy-wait
+seconds.
+A founding that fails after the commit wipes nothing: stop the nodes, wipe their data folders
+and run
+.Cm start-cluster
+again.
+.Pp
+The settings that every node must share are set here, with the
+.Sx SETTING OPTIONS ,
+and saved by every node: they are not in
+.Pa rr.conf .
+The tool prints the values that the cluster got.
+.Bl -tag -width Ds
+.It Fl -node Ns = Ns Ar HOST:PORT
+A node of the cluster; repeat it for each node.
+.It Fl -voters Ns = Ns Ar N
+Voters of the cluster, 3 or 5 (default 3).
+.Fl -min-voters
+is at most
+.Fl -voters .
+.It Fl -healthy-wait Ns = Ns Ar SECONDS
+How long to wait after the commit for the leader to list every node with a health report,
+1 to 3600 (default 60).
+.El
+.Pp
+The exit code is 0 when the cluster is healthy, 1 when a node refused, 3 when a node gave no
+answer before the commit, 4 when the nodes committed but the wait ended first.
+.Ss list-nodes
+List the members of the cluster and the health of each, as the node that you connect to knows
+it.
+Any node answers.
+You need monitor or admin on \(dq*\(dq.
+.Pp
+A node with no recent report shows as unknown.
+A node with the reason
+.Dq a group not open
+serves its other groups:
+.Cm list-groups
+shows the group.
+The leader role is the leader of the cluster group.
+.Pp
+The exit code is 0 when every node is ok, 6 when one is degraded or unknown, 7 when one is
+unhealthy.
+.Ss list-groups
+List the groups: the cluster group, the default group, then the others in the order they were
+made.
+Each group shows its leader, its topics, the size of its log on the node that you connect to
+(an upper bound), and its members.
+Any node answers.
+You need monitor or admin on \(dq*\(dq.
+.Pp
+A group is degraded when a voter is unhealthy, has no recent report or reported the group as
+not open on it, or no leader is known.
+A node that does not have the group open shows no members for it: ask a node that does.
+.Pp
+The exit code is 0 when no group is degraded, 6 when one is.
+.Ss show-settings
+Print the cluster-wide settings in use on the node that you connect to.
+You need monitor or admin on \(dq*\(dq.
+.Ss set-setting
+Change one cluster-wide setting: give exactly one of the
+.Sx SETTING OPTIONS .
+The leader saves the change in its log and every node applies it.
+You need admin on \(dq*\(dq.
+.Pp
+.Fl -max-inflight-appends ,
+.Fl -min-voters
+and
+.Fl -max-groups
+act at once.
+.Fl -max-frame-bytes
+is saved at once but each node uses it after its next restart: the tool says so.
+.Fl -min-voters
+above the voters is refused: run
+.Cm add-node
+first.
+A lower
+.Fl -max-groups
+keeps the groups that exist.
+.Pp
+The exit code is 0 when the leader accepted the change (run
+.Cm show-settings
+to see it), 1 when it refused.
+.Ss add-node
+Add the node that listens at
+.Ar HOST:PORT .
+The leader makes it a voter by itself once it has caught up.
+.Pp
+The new node must be forming (no saved member list).
+The tool first gives it the member list of the cluster (2 or more voters), and the node saves
+it and starts as a member.
+If the leader then refuses the node, the node keeps that list: wipe its data folder to use it
+again.
+An even number of voters is less fault tolerant than the odd number below it (4 voters need 3
+up, as 3 voters need 2).
+.Bl -tag -width Ds
+.It Fl -node Ns = Ns Ar HOST:PORT
+The node to add (required).
+.It Fl -read-only
+Keep the node non-voting until
+.Cm promote-node .
+.El
+.Ss promote-node
+Make a caught-up member a voter and clear
+.Fl -read-only .
+It refuses a node that is behind: ask again later.
+.Bl -tag -width Ds
+.It Fl -node Ns = Ns Ar HOST:PORT
+The node to promote (required).
+.El
+.Ss drop-node
+Remove a member.
+It refuses the leader, and a voter when fewer than min_voters would be left
+.Pq Cm set-setting Fl -min-voters :
+to lower the floor, run
+.Cm set-setting
+first.
+To drop the leader, move it first:
+.Cm transfer-leader Fl -group Ns = Ns Ar cluster .
+.Bl -tag -width Ds
+.It Fl -node Ns = Ns Ar HOST:PORT
+The node to drop (required).
+.El
+.Pp
+.Cm add-node ,
+.Cm promote-node
+and
+.Cm drop-node
+need admin on \(dq*\(dq.
+The leader accepts the change and answers at once: run
+.Cm list-nodes
+to see the result.
+The exit code is 0 when the leader accepted the change, 1 when it refused.
+.Ss transfer-leader
+Move the leader of a group to a voter.
+The voter must have an ok health report and every committed entry.
+The group takes no publish until the transfer ends, at most one election timeout.
+You need admin on \(dq*\(dq.
+The tool waits for the new leader, at most
+.Fl t .
+.Bl -tag -width Ds
+.It Fl -group Ns = Ns Ar NAME
+The group,
+.Ar cluster
+for the cluster group (required).
+.It Fl -node Ns = Ns Ar HOST:PORT
+The voter to make leader.
+Without it the leader picks the voter with an ok report and the most log.
+.El
+.Pp
+The exit code is 0 when the voter leads, 1 when the leader refused, the transfer timed out or
+another voter won, 4 when
+.Fl t
+passed first.
+.Ss resolve-txn
+Roll back a prepared transaction that no client decides.
+The log of the server names the oldest one.
+If the database of the client has committed, its messages are lost.
+You need admin on \(dq*\(dq or the certificate that prepared it.
+.Bl -tag -width Ds
+.It Fl -id Ns = Ns Ar GROUP:INDEX
+The transaction, as the server log prints it (required).
+.It Fl -abort
+Roll it back (required).
+.It Fl -force
+Roll back; without it, a dry run.
+.El
+.Pp
+Without
+.Fl -force
+the tool prints what it would do, rolls back nothing and exits 5.
+It exits 0 when the transaction is rolled back (also when it was before), 1 when it is
+committed or unknown.
+.Sh SETTING OPTIONS
+.Cm start-cluster
+takes any of these;
+.Cm set-setting
+takes exactly one.
+Sizes take the units KB, MB and GB, each step 1,024.
+.Bl -tag -width Ds
+.It Fl -max-frame-bytes Ns = Ns Ar SIZE
+Largest piece of a message in one frame on a node link, 64KB to 8MB (default 256KB).
+.It Fl -max-inflight-appends Ns = Ns Ar N
+AppendEntries that one peer may leave unanswered, 1 to 1024 (default 4).
+.It Fl -min-voters Ns = Ns Ar N
+Fewest voters that
+.Cm drop-node
+may leave, 2 to 5 (default 3).
+.It Fl -max-groups Ns = Ns Ar N
+Most data groups, the default one included, 1 to 256 (default 16).
+.El
+.Sh OPTIONS
+A value follows
+.Ql =
+or a space, as in
+.Fl -host Ns = Ns Ar HOST
+or
+.Fl -host Ar HOST .
+A short letter takes a space or no space, as in
+.Fl H Ar HOST
+or
+.Fl H Ns Ar HOST .
+A value that starts with
+.Ql -
+must use the
+.Ql =
+form.
+.Bl -tag -width Ds
+.It Fl h , Fl -help
+Show the help: the list of commands, or after a command its options.
+.It Fl v , Fl -version
+Show the version.
+.It Fl H , Fl -host Ns = Ns Ar HOST
+Node to call (default 127.0.0.1).
+.It Fl p , Fl -port Ns = Ns Ar PORT
+Client port of the node (default 7443).
+.It Fl c , Fl -cert Ns = Ns Ar FILE
+Client certificate, PEM (required).
+.It Fl k , Fl -key Ns = Ns Ar FILE
+Key of the client certificate, PEM (required).
+.It Fl A , Fl -ca Ns = Ns Ar FILE
+CA that signed the server certificates, PEM (required).
+.It Fl s , Fl -server-id Ns = Ns Ar ID
+SPIFFE ID the server must present (default: check the chain only).
+.It Fl t , Fl -timeout Ns = Ns Ar SECONDS
+Limit for connect, read and write (default 10).
+.It Fl -profile Ns = Ns Ar NAME
+Read the options left out from a profile (default:
+.Ev RR_PROFILE ,
+else
+.Ar default
+when it exists and no
+.Fl -cert ,
+.Fl -key
+or
+.Fl -ca
+is given).
+.El
+.Sh ENVIRONMENT
+.Bl -tag -width Ds
+.It Ev RR_PROFILE
+The profile to use when
+.Fl -profile
+is not given.
+.It Ev XDG_CONFIG_HOME
+The base of the profiles folder (default
+.Pa ~/.config ) .
+.El
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa ~/.config/ratchet/profiles/NAME/profile.conf
+A profile: lines
+.Ar key No = Ar value
+with the keys host, port, cert, key, ca, server_id and timeout.
+A relative path is read from the profile folder.
+.Xr rr_certgen 1
+writes one with each client certificate.
+.El
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+Done.
+.It 1
+Refused or failed.
+.It 2
+Usage error.
+.It 3
+No answer from the node.
+A change that was sent may be done: look before you run it again.
+.It 4
+Committed, but not finished within the wait
+.Pq Cm start-cluster , Cm transfer-leader .
+.It 5
+Dry run: run again with
+.Fl -force
+.Pq Cm resolve-txn .
+.It 6
+Degraded
+.Pq Cm list-nodes , Cm list-groups .
+.It 7
+Unhealthy
+.Pq Cm list-nodes .
+.El
+.Sh EXAMPLES
+Found a cluster of three nodes:
+.Bd -literal -offset indent
+rr_cluster start-cluster --node=n1.example.com:7443 \e
+    --node=n2.example.com:7443 --node=n3.example.com:7443
+.Ed
+.Pp
+Add a fourth node that does not vote until it is promoted:
+.Bd -literal -offset indent
+rr_cluster add-node --read-only --node=n4.example.com:7443
+rr_cluster promote-node --node=n4.example.com:7443
+.Ed
+.Pp
+Move the leader of the cluster group away before you drop its node:
+.Bd -literal -offset indent
+rr_cluster transfer-leader --group=cluster
+rr_cluster drop-node --node=n1.example.com:7443
+.Ed
+.Sh SEE ALSO
+.Xr rr_acl 1 ,
+.Xr rr_certgen 1 ,
+.Xr rr_health 1 ,
+.Xr rr_topic 1 ,
+.Xr rrd 8

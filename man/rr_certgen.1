@@ -1,0 +1,227 @@
+.\" SPDX-License-Identifier: AGPL-3.0-only
+.Dd December 13, 2026
+.Dt RR_CERTGEN 1
+.Os Ratchet Relay @RR_VERSION@
+.Sh NAME
+.Nm rr_certgen
+.Nd make client, node and intermediate certificates for Ratchet Relay
+.Sh SYNOPSIS
+.Nm
+.Fl -spiffe-id Ns = Ns Ar ID
+.Op Fl -csr Ns = Ns Ar FILE | Fl -generate-key
+.Op Ar options
+.Nm
+.Cm node
+.Fl -host Ns = Ns Ar HOST
+.Fl -port Ns = Ns Ar PORT
+.Fl -domain Ns = Ns Ar DOMAIN
+.Op Fl -csr Ns = Ns Ar FILE | Fl -generate-key
+.Op Ar options
+.Nm
+.Cm intermediate
+.Fl -csr Ns = Ns Ar FILE
+.Fl -name Ns = Ns Ar NAME
+.Op Fl -domain Ns = Ns Ar DOMAIN
+.Op Ar options
+.Nm
+.Fl h | v
+.Sh DESCRIPTION
+With no command,
+.Nm
+makes a client certificate for a service, signed by the client CA of this install.
+The certificate holds only the identity: the SPIFFE ID is its URI name.
+Access is set with ACL rules
+.Pq Xr rr_acl 1 .
+.Pp
+With no
+.Fl -csr
+and no
+.Fl -generate-key
+the tool prints the command that the service runs to make its own key and CSR, and does
+nothing else.
+The key then never leaves the service.
+Pass the CSR back with
+.Fl -csr
+to get the certificate.
+.Pp
+A client certificate comes with
+.Pa profile.conf ,
+so its folder is a profile that
+.Xr rr_topic 1 ,
+.Xr rr_acl 1
+and the other tools read with
+.Fl -profile Ns = Ns Ar NAME .
+.Sh COMMANDS
+.Ss node
+Make a node certificate, signed by the node CA of this install.
+The identity is the address of the node, the URI name
+.Sm off
+.Li spiffe:// Ar DOMAIN Li /node/ Ar HOST : Ar PORT .
+.Sm on
+The certificate holds server and client use, so that the node can accept and dial peers.
+The default name is node-HOST-PORT, or node-HASH-PORT when that passes 64 bytes, where HASH is
+the first 16 hex digits of the SHA-256 of HOST:PORT.
+.Bl -tag -width Ds
+.It Fl -host Ns = Ns Ar HOST
+Host that peers dial: letters, digits . - _ (at most 253 bytes, the DNS limit), or an IPv6
+address (required; 0.0.0.0 and :: are refused).
+.It Fl -port Ns = Ns Ar PORT
+Node port, 1 to 65535 (required).
+.It Fl -domain Ns = Ns Ar DOMAIN
+Trust domain: letters, digits . - _ (required).
+.El
+.Pp
+.Fl -csr ,
+.Fl -generate-key ,
+.Fl -name ,
+.Fl -out-dir ,
+.Fl -days ,
+.Fl -ca-cert ,
+.Fl -ca-key
+and
+.Fl -force
+work as for a client certificate.
+.Ss intermediate
+Sign a CA certificate under the client CA of this install, for a service that issues client
+certificates itself.
+Its owner makes the key and the request, so
+.Fl -csr
+is required.
+The CN is
+.Fl -name ,
+never the one in the request.
+The CA can sign no further CA (pathlen 0).
+It writes
+.Ar NAME Ns Pa .crt
+and
+.Ar NAME Ns Pa -chain.pem
+(the intermediate, then the client CA) for the service.
+.Fl -days ,
+.Fl -ca-cert ,
+.Fl -ca-key ,
+.Fl -out-dir
+and
+.Fl -force
+work as for a client certificate;
+.Fl -days
+may not pass the expiry of the client CA.
+.Pp
+It refuses a client CA with pathlen:0, which allows no intermediate below it.
+It refuses unless an
+.Pa rr.conf
+sets peer_tls_ca: with one CA for nodes and clients the intermediate could make node
+certificates.
+It reads
+.Fl -config ,
+else
+.Pa @RR_SYSCONFDIR@/rr.conf
+(never the example file); on a host with no node config, pass a copy of the
+.Pa rr.conf
+of a node.
+.Bl -tag -width Ds
+.It Fl -name Ns = Ns Ar NAME
+CN and base name of the files (required).
+.It Fl -domain Ns = Ns Ar DOMAIN
+Limit the CA to client IDs
+.Li spiffe:// Ns Ar DOMAIN Ns Li /...
+(exactly this host, no subdomains); without it the CA can sign IDs in any trust domain.
+.El
+.Pp
+The holder of the intermediate key can make any client ID that the constraint allows, admin
+IDs included.
+It stays valid until it expires: there is no revocation yet, so keep
+.Fl -days
+short and the key in a key store.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl -spiffe-id Ns = Ns Ar ID
+Identity of the service,
+.Li spiffe:// Ns Ar trust-domain Ns Li / Ns Ar path
+(required for a client certificate).
+.It Fl -csr Ns = Ns Ar FILE
+Sign this certificate request.
+.It Fl -generate-key
+Make the key here too.
+The key is then on this host: copy it safely.
+.It Fl -name Ns = Ns Ar NAME
+Base name of the files and the CN of a made request, at most 64 bytes (the X.509 limit of a
+CN; default: the last part of the ID).
+.It Fl -out-dir Ns = Ns Ar DIR
+Where the files go (default: the current folder).
+.It Fl -profile Ns = Ns Ar NAME
+Put the files in the profile folder
+.Ar NAME
+of this user instead: 1 to 64 letters, digits . _ -, starting with a letter or a digit.
+.It Fl -node Ns = Ns Ar HOST:PORT
+Node that the profile calls (an IPv6 address in brackets:
+.Li [::1]:7443 ) .
+.It Fl -days Ns = Ns Ar N
+Validity in days, 1 to 3650 (default 365).
+.It Fl -ca-cert Ns = Ns Ar FILE
+CA certificate (default
+.Pa @RR_SYSCONFDIR@/tls/clients-ca.pem ;
+.Cm node :
+.Pa @RR_SYSCONFDIR@/tls/nodes-ca.pem ) .
+.It Fl -ca-key Ns = Ns Ar FILE
+CA key (default
+.Pa @RR_SYSCONFDIR@/tls/ca/clients-ca.key ;
+.Cm node :
+.Pa @RR_SYSCONFDIR@/tls/ca/nodes-ca.key ) .
+.It Fl -server-ca Ns = Ns Ar FILE
+CA of the server certificates, copied for the service (default
+.Pa @RR_SYSCONFDIR@/tls/nodes-ca.pem ) .
+.It Fl -config Ns = Ns Ar FILE
+.Pa rr.conf
+to read peer_tls_ca from, for a warning (default:
+.Pa rr.conf ,
+then
+.Pa rr.conf.example ,
+in
+.Pa @RR_SYSCONFDIR@ ) .
+.It Fl -force
+Replace files that exist.
+.It Fl h , Fl -help
+Show the help.
+.It Fl v , Fl -version
+Show the version.
+.El
+.Sh ENVIRONMENT
+.Bl -tag -width Ds
+.It Ev XDG_CONFIG_HOME
+The base of the profiles folder (default
+.Pa ~/.config ) .
+.El
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa ~/.config/ratchet/profiles/NAME/
+The profile folder that
+.Fl -profile Ns = Ns Ar NAME
+writes to.
+.El
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+Done.
+.It 1
+Failed: bad input, or a file that cannot be read or written.
+.It 2
+Usage error.
+.El
+.Sh EXAMPLES
+Print the commands that a service runs to make its key and request, then sign the request it
+sends back into a profile:
+.Bd -literal -offset indent
+rr_certgen --spiffe-id=spiffe://example.com/svc/orders
+rr_certgen --spiffe-id=spiffe://example.com/svc/orders \e
+    --csr=orders.csr --profile=orders --node=node1.example.com:7443
+.Ed
+.Pp
+Make the certificate and key of a node:
+.Bd -literal -offset indent
+rr_certgen node --host=node1.example.com --port=7443 \e
+    --domain=example.com --generate-key
+.Ed
+.Sh SEE ALSO
+.Xr rr_acl 1 ,
+.Xr rr_cluster 1 ,
+.Xr rrd 8

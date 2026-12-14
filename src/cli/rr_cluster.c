@@ -7,137 +7,6 @@
 #include "cli_common.h"
 #include "rr_cluster.h"
 
-void cluster_usage(FILE *to)
-{
-	fputs(
-	    "Usage: rr_cluster start-cluster --node=HOST:PORT --node=HOST:PORT --node=HOST:PORT ...\n"
-	    "                              [--voters=3|5] [--healthy-wait=SECONDS]\n"
-	    "                              [--max-frame-bytes=SIZE] [--max-inflight-appends=N]\n"
-	    "                              [--min-voters=N] [--max-groups=N] [options]\n"
-	    "       rr_cluster list-nodes [options]\n"
-	    "       rr_cluster list-groups [options]\n"
-	    "       rr_cluster show-settings [options]\n"
-	    "       rr_cluster set-setting (--max-frame-bytes=SIZE | --max-inflight-appends=N |\n"
-	    "                              --min-voters=N | --max-groups=N) [options]\n"
-	    "       rr_cluster add-node [--read-only] --node=HOST:PORT [options]\n"
-	    "       rr_cluster promote-node --node=HOST:PORT [options]\n"
-	    "       rr_cluster drop-node --node=HOST:PORT [options]\n"
-	    "       rr_cluster transfer-leader --group=NAME [--node=HOST:PORT] [options]\n"
-	    "       rr_cluster resolve-txn --id=GROUP:INDEX --abort [--force] [options]\n\n"
-	    "start-cluster founds a cluster. Name every node with --node (3 to 16 nodes). Each node\n"
-	    "must be forming: it has no saved member list. You need admin on \"*\" on every node. The\n"
-	    "first --voters nodes become voters (3 or 5, default 3) and the others learners. The tool\n"
-	    "connects to every node itself, so --host and --port do not apply. It asks every node to\n"
-	    "hold the list. When every node agrees it tells every node to save the list and start as\n"
-	    "a member. Any refusal before that leaves every node forming, with nothing saved. After\n"
-	    "that the tool waits for the leader to list every node with a health report, up to\n"
-	    "--healthy-wait seconds (1 to 3600, default 60). A founding that fails after the commit\n"
-	    "wipes nothing: stop the nodes, wipe their data folders and run start-cluster again.\n"
-	    "The settings that every node must share are set here and saved by every node: they are\n"
-	    "not in rr.conf. The tool prints the values that the cluster got.\n"
-	    "The exit code is 0 when the cluster is healthy, 1 when a node refused, 3 when a node\n"
-	    "gave no answer before the commit, 4 when the nodes committed but the wait ended first.\n\n"
-	    "list-nodes lists the members of the cluster and the health of each, as the node that you\n"
-	    "connect to knows it. Any node answers. You need monitor or admin on \"*\".\n"
-	    "A node with no recent report shows as unknown. A node with the reason \"a group not\n"
-	    "open\" serves its other groups: list-groups shows the group. The exit code is 0 when\n"
-	    "every node is ok, 6 when one is degraded or unknown, 7 when one is unhealthy. The leader\n"
-	    "role is the leader of the cluster group.\n\n"
-	    "list-groups lists the groups: the cluster group, the default group, then the others\n"
-	    "in the order they were made. Each group shows its leader, its topics, the size of its\n"
-	    "log on the node that you connect to (an upper bound), and its members. A group is\n"
-	    "degraded when a voter is unhealthy, has no recent report or reported the group as not\n"
-	    "open on it, or no leader is known. A node that does not have the group open shows no\n"
-	    "members for it: ask a node that does.\n"
-	    "Any node answers. You need monitor or admin on \"*\". The exit code is 0 when no group\n"
-	    "is degraded, 6 when one is.\n\n"
-	    "show-settings prints the cluster-wide settings in use on the node that you connect to.\n"
-	    "You need monitor or admin on \"*\".\n\n"
-	    "set-setting changes one cluster-wide setting: give exactly one of the four options. The\n"
-	    "leader saves the change in its log and every node applies it. You need admin on \"*\". "
-	    "It\n"
-	    "exits 0 when the leader accepted the change (run show-settings to see it), 1 when it\n"
-	    "refused. --max-inflight-appends, --min-voters and --max-groups act at once.\n"
-	    "--max-frame-bytes is saved at once but each node uses it\n"
-	    "after its next restart: the tool says so.\n\n",
-	    to);
-	fputs(
-	    "The other commands change the membership. You need admin on \"*\". The leader accepts\n"
-	    "the change and answers at once: run list-nodes to see the result. They exit 0 when the\n"
-	    "leader accepted the change, 1 when it refused.\n"
-	    "A node is named by its address HOST:PORT, as written in its certificate and in the peer\n"
-	    "lines. Write an IPv6 address in brackets: [::1]:7443. The node id is a hash of the\n"
-	    "address: the leader derives it and the command prints it.\n"
-	    "add-node adds a node that listens at HOST:PORT. The leader makes it a voter by itself\n"
-	    "once it has caught up. With --read-only it stays non-voting until promote-node. The new\n"
-	    "node must be forming (no saved member list). The tool first gives it the member list of\n"
-	    "the cluster (2 or more voters), and the node saves it and starts as a member. If the\n"
-	    "leader then refuses the node, the node keeps that list: wipe its data folder to use\n"
-	    "it again. An even number of voters is less fault tolerant than the odd number below it\n"
-	    "(4 voters need 3 up, as 3 voters need 2).\n"
-	    "promote-node makes a caught-up member a voter and clears --read-only. It refuses a node\n"
-	    "that is behind: ask again later.\n"
-	    "drop-node removes a member. It refuses the leader and a voter when fewer than min_voters\n"
-	    "would be left (set-setting --min-voters). To lower the floor, run set-setting first.\n"
-	    "To drop the leader, move it first: transfer-leader --group=cluster.\n\n",
-	    to);
-	fputs(
-	    "transfer-leader moves the leader of a group (cluster for the cluster group) to the voter\n"
-	    "--node, or without --node to the voter with an ok report and the most log. The voter\n"
-	    "must have an ok health report and every committed entry. The group takes no publish\n"
-	    "until the transfer ends, at most one election timeout. You need admin on \"*\". The\n"
-	    "tool waits for the new leader, at most -t. It exits 0 when the voter leads, 1 when the\n"
-	    "leader refused, the transfer timed out or another voter won, 4 when -t passed first.\n\n",
-	    to);
-	fputs("resolve-txn rolls back a prepared transaction that no client decides. The log of the\n"
-	      "server names the oldest one. If the database of the client has committed, its messages\n"
-	      "are lost. You need admin on \"*\" or the certificate that prepared it. Without --force\n"
-	      "the tool prints what it would do, rolls back nothing and exits 5. It exits 0 when the\n"
-	      "transaction is rolled back (also when it was before), 1 when it is committed or\n"
-	      "unknown.\n\n",
-	      to);
-	fputs(
-	    "Options (a value follows = or a space, as in --host=HOST or --host HOST; a short letter\n"
-	    "takes a space or no space, as in -H HOST or -HHOST):\n"
-	    "  -h, --help             show this text\n"
-	    "  -v, --version          show the version\n"
-	    "  --node=HOST:PORT       the node to add, promote, drop or make leader; for\n"
-	    "                         start-cluster, a node of the cluster (repeat it)\n"
-	    "  --group=NAME           transfer-leader only: the group, cluster for the cluster group\n"
-	    "  --voters=N             start-cluster only: voters of the cluster, 3 or 5 (default 3)\n"
-	    "  --healthy-wait=SECONDS start-cluster only: how long to wait after the commit for the\n"
-	    "                         leader to list every node with a health report (default 60)\n"
-	    "  --max-frame-bytes=SIZE start-cluster, set-setting: largest piece of a message in one "
-	    "frame\n"
-	    "                         on a node link, 64KB to 8MB (default 256KB)\n"
-	    "  --max-inflight-appends=N  start-cluster, set-setting: AppendEntries that one peer may\n"
-	    "                         leave unanswered, 1 to 1024 (default 4)\n"
-	    "  --min-voters=N         start-cluster, set-setting: fewest voters that drop-node may\n"
-	    "                         leave, 2 to 5, at most --voters (default 3). set-setting\n"
-	    "                         refuses a value above the voters: run add-node first\n"
-	    "  --max-groups=N         start-cluster, set-setting: most data groups, the default\n"
-	    "                         one included, 1 to 256 (default 16). A lower value keeps the\n"
-	    "                         groups that exist\n"
-	    "  --read-only            add-node only: keep the node non-voting\n"
-	    "  --id=GROUP:INDEX       resolve-txn only: the transaction, as the server log prints it\n"
-	    "  --abort                resolve-txn only: roll it back\n"
-	    "  --force                resolve-txn only: roll back (without it, a dry run)\n"
-	    "  -H, --host=HOST        node to call (default 127.0.0.1)\n"
-	    "  -p, --port=PORT        client port of the node (default 7443)\n"
-	    "  -c, --cert=FILE        client certificate, PEM (required)\n"
-	    "  -k, --key=FILE         key of the client certificate, PEM (required)\n"
-	    "  -A, --ca=FILE          CA that signed the server certificates, PEM (required)\n"
-	    "  -s, --server-id=ID     SPIFFE ID the server must present (default: check the chain "
-	    "only)\n"
-	    "  -t, --timeout=SECONDS  limit for connect, read and write (default 10)\n"
-	    "  --profile=NAME         read the options left out from a profile (default: RR_PROFILE,\n"
-	    "                         else \"default\" when it exists and no --cert, --key or --ca\n"
-	    "                         is given), ~/.config/ratchet/profiles/NAME/profile.conf\n\n"
-	    "Exit codes of every command: 0 done, 1 refused, 2 usage error, 3 no answer from the node\n"
-	    "(a change that was sent may be done: look before you run it again), 4 to 7 as above.\n",
-	    to);
-}
-
 static int by_id(const void *a, const void *b)
 {
 	int32_t x = ((const rrc_node_t *) a)->id;
@@ -770,6 +639,7 @@ int main(int argc, char **argv)
 	cli_conn_opts_t conn;
 	rrc_conn_t *c = NULL;
 	command_t cmd;
+	const char *name;
 	char node_host[RRC_NODE_HOST_MAX + 1] = {0};
 	uint16_t node_port = 0;
 	const char *node_texts[RRC_FOUND_NODES_MAX];
@@ -788,7 +658,7 @@ int main(int argc, char **argv)
 	rrc_cluster_settings_default(&settings);
 
 	if (argc == 2 && (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0)) {
-		cluster_usage(stdout);
+		cluster_usage(stdout, NULL);
 		return CLI_EXIT_OK;
 	}
 
@@ -801,10 +671,18 @@ int main(int argc, char **argv)
 		return cluster_resolve_txn(argc - 1, argv + 1);
 	}
 
-	if (argc < 2 || parse_command(argv[1], &cmd) != 0) {
-		cluster_usage(stderr);
+	if (argc < 2) {
+		cluster_usage(stderr, NULL);
 		return CLI_EXIT_USAGE;
 	}
+
+	if (parse_command(argv[1], &cmd) != 0) {
+		fprintf(stderr, "rr_cluster: unknown command: %s\n", argv[1]);
+		cluster_usage(stderr, NULL);
+		return CLI_EXIT_USAGE;
+	}
+
+	name = argv[1];
 
 	argc--;
 	argv++;
@@ -834,7 +712,7 @@ int main(int argc, char **argv)
 		}
 
 		if (code == 'h') {
-			cluster_usage(stdout);
+			cluster_usage(stdout, name);
 			return CLI_EXIT_OK;
 		}
 
@@ -917,7 +795,7 @@ int main(int argc, char **argv)
 				return CLI_EXIT_USAGE;
 			}
 		} else {
-			cluster_usage(stderr);
+			cluster_usage(stderr, name);
 			return CLI_EXIT_USAGE;
 		}
 	}
@@ -929,7 +807,7 @@ int main(int argc, char **argv)
 	}
 
 	if (argc - optind != 0) {
-		cluster_usage(stderr);
+		cluster_usage(stderr, name);
 		return CLI_EXIT_USAGE;
 	}
 

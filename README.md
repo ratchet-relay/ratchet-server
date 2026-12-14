@@ -97,12 +97,12 @@ your build links without it.
 | `-DRR_KEYS_NODE_PORT=<n>` | 7443 | Node port in that certificate. Match `listen_port`. |
 | `-DRR_KEYS_DOMAIN=<domain>` | `example.org` | Trust domain of that certificate: `spiffe://<domain>/node/<host>:<port>`. |
 | `-DRR_KEYS_DAYS=<n>` | 365 | Certificate validity in days. |
-| `-DRR_INSTALL_{BIN,SBIN,SYSCONF,LIB,INCLUDE,DATA,LOG,RUN,EXT,DOC}DIR=<dir>` | see below | Folder inside the prefix. |
+| `-DRR_INSTALL_{BIN,SBIN,SYSCONF,LIB,INCLUDE,DATA,LOG,RUN,EXT,DOC,MAN}DIR=<dir>` | see below | Folder inside the prefix. |
 
 Install layout. With a prefix that you give (other than `/`), the layout is flat: `bin/rrd`,
 `etc/` (`rr.conf.example`, keys, TLS files), `var/data/`, `var/` (log and pid file),
-`lib/extensions/`, `lib/`, `include/` and `share/doc/ratchet/` (`LICENSE`, `LICENSE.Apache-2.0`,
-`LICENSING.md`, `NOTICE` and `LICENSE.raft`). With the default prefix or `/`, it is the system layout: `etc/ratchet/`,
+`lib/extensions/`, `lib/`, `include/`, `share/man/` (the manual pages) and `share/doc/ratchet/`
+(`LICENSE`, `LICENSE.Apache-2.0`, `LICENSING.md`, `NOTICE` and `LICENSE.raft`). With the default prefix or `/`, it is the system layout: `etc/ratchet/`,
 `var/lib/ratchet/`, `var/log/ratchet/` and `var/run/ratchet/`.
 
 The layout and the default paths built into `rrd` come from the prefix at configure time. A
@@ -237,7 +237,9 @@ checkpoint is saved every `checkpoint_interval` with a default of 30 seconds, an
 
 ### 4. Admin tools
 
-Each tool has `--help`, and each command has its own (`rr_topic create-topic --help`).
+Each tool has `--help`, and each command has its own (`rr_topic create-topic --help`). Each tool
+also has a manual page (`man rr_cluster`, `man rrd`); add the `share/man` folder of a prefix
+outside the system to `MANPATH`.
 
 | Tool | What it does |
 |------|--------------|

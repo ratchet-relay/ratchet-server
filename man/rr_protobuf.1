@@ -1,0 +1,184 @@
+.\" SPDX-License-Identifier: AGPL-3.0-only
+.Dd December 13, 2026
+.Dt RR_PROTOBUF 1
+.Os Ratchet Relay @RR_VERSION@
+.Sh NAME
+.Nm rr_protobuf
+.Nd manage the Protobuf schemas of Ratchet Relay topics
+.Sh SYNOPSIS
+.Nm
+.Cm register-schema
+.Fl -root-message Ns = Ns Ar NAME
+.Ar TOPIC FILE ...
+.Nm
+.Cm list-schemas
+.Ar TOPIC
+.Nm
+.Cm show-schema
+.Op Fl -schema-version Ns = Ns Ar N
+.Op Fl -out Ns = Ns Ar DIR
+.Ar TOPIC
+.Nm
+.Cm deprecate-schema
+.Ar TOPIC VERSION
+.Nm
+.Cm retire-schema
+.Ar TOPIC VERSION
+.Nm
+.Cm purge-schema
+.Ar TOPIC VERSION
+.Nm
+.Fl h | v
+.Sh DESCRIPTION
+.Nm
+manages the schemas of the rr_protobuf extension, which checks each message published to a
+topic against a Protobuf schema.
+The extension must be loaded on the nodes and enabled on the topic
+.Pq Xr rr_topic 1 Cm enable-extension .
+Every command also takes the connection
+.Sx OPTIONS .
+.Nm Fl -help
+lists the commands, and
+.Nm Ar COMMAND Fl -help
+shows the help of one command.
+.Sh COMMANDS
+.Ss register-schema
+Register a new version of the schema of
+.Ar TOPIC .
+The first
+.Ar FILE
+is the root file.
+The other files may be imported by it, by their file name.
+Prints the number of the new version.
+Needs admin on
+.Ar TOPIC .
+.Bl -tag -width Ds
+.It Fl -root-message Ns = Ns Ar NAME
+The full name of the root message, for example shop.Order (required).
+.El
+.Ss list-schemas
+List the versions of the schema of
+.Ar TOPIC
+and their states.
+Needs consume on
+.Ar TOPIC .
+.Ss show-schema
+Print a version of the schema of
+.Ar TOPIC .
+Needs consume on
+.Ar TOPIC .
+.Bl -tag -width Ds
+.It Fl -schema-version Ns = Ns Ar N
+The version to show; 0 or no option for the newest accepted one.
+.It Fl -out Ns = Ns Ar DIR
+Write each file to
+.Ar DIR
+instead;
+.Ar DIR
+must exist.
+.El
+.Ss deprecate-schema
+Mark a version as deprecated.
+It still validates messages.
+Needs admin on
+.Ar TOPIC .
+.Ss retire-schema
+Retire a version.
+It no longer validates messages, and it cannot be restored.
+Its text stays, so that a consumer can read the schema of old messages.
+Needs admin on
+.Ar TOPIC .
+.Ss purge-schema
+Delete the text of a retired version.
+The number stays retired.
+A consumer can no longer fetch this schema to decode the old messages that carry the number.
+Needs admin on
+.Ar TOPIC .
+.Sh OPTIONS
+A value follows
+.Ql =
+or a space, as in
+.Fl -host Ns = Ns Ar HOST
+or
+.Fl -host Ar HOST .
+A short letter takes a space or no space, as in
+.Fl H Ar HOST
+or
+.Fl H Ns Ar HOST .
+A value that starts with
+.Ql -
+must use the
+.Ql =
+form.
+.Bl -tag -width Ds
+.It Fl h , Fl -help
+Show the help: the list of commands, or after a command its options.
+.It Fl v , Fl -version
+Show the version.
+.It Fl H , Fl -host Ns = Ns Ar HOST
+Node to call (default 127.0.0.1).
+.It Fl p , Fl -port Ns = Ns Ar PORT
+Client port of the node (default 7443).
+.It Fl c , Fl -cert Ns = Ns Ar FILE
+Client certificate, PEM (required).
+.It Fl k , Fl -key Ns = Ns Ar FILE
+Key of the client certificate, PEM (required).
+.It Fl A , Fl -ca Ns = Ns Ar FILE
+CA that signed the server certificates, PEM (required).
+.It Fl s , Fl -server-id Ns = Ns Ar ID
+SPIFFE ID the server must present (default: check the chain only).
+.It Fl t , Fl -timeout Ns = Ns Ar SECONDS
+Limit for connect, read and write (default 10).
+.It Fl -profile Ns = Ns Ar NAME
+Read the options left out from a profile (default:
+.Ev RR_PROFILE ,
+else
+.Ar default
+when it exists and no
+.Fl -cert ,
+.Fl -key
+or
+.Fl -ca
+is given).
+.El
+.Sh ENVIRONMENT
+.Bl -tag -width Ds
+.It Ev RR_PROFILE
+The profile to use when
+.Fl -profile
+is not given.
+.It Ev XDG_CONFIG_HOME
+The base of the profiles folder (default
+.Pa ~/.config ) .
+.El
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa ~/.config/ratchet/profiles/NAME/profile.conf
+A profile: lines
+.Ar key No = Ar value
+with the keys host, port, cert, key, ca, server_id and timeout.
+A relative path is read from the profile folder.
+.Xr rr_certgen 1
+writes one with each client certificate.
+.El
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+Done.
+.It 1
+Refused or failed.
+.It 2
+Usage error.
+.It 3
+No answer from the node.
+A change that was sent may be done: look before you run it again.
+.El
+.Sh EXAMPLES
+Register a schema whose root file imports a second file:
+.Bd -literal -offset indent
+rr_protobuf register-schema --root-message=shop.Order \e
+    orders.created order.proto money.proto
+.Ed
+.Sh SEE ALSO
+.Xr rr_topic 1 ,
+.Xr rrd 8

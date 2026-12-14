@@ -1,0 +1,295 @@
+.\" SPDX-License-Identifier: AGPL-3.0-only
+.Dd December 13, 2026
+.Dt RR_TOPIC 1
+.Os Ratchet Relay @RR_VERSION@
+.Sh NAME
+.Nm rr_topic
+.Nd create, change and inspect Ratchet Relay topics
+.Sh SYNOPSIS
+.Nm
+.Cm create-topic
+.Op Ar topic-options
+.Ar NAME
+.Nm
+.Cm alter-topic
+.Op Fl -dry-run
+.Op Fl -force
+.Ar setting ...
+.Ar NAME
+.Nm
+.Cm enable-extension
+.Op Fl -dry-run
+.Op Fl -force
+.Ar NAME EXTENSION ...
+.Nm
+.Cm disable-extension
+.Op Fl -dry-run
+.Ar NAME EXTENSION ...
+.Nm
+.Cm drop-topic
+.Op Fl -force
+.Op Fl -abort-transactions
+.Ar NAME
+.Nm
+.Cm list-topics
+.Op Ar PATTERN
+.Nm
+.Cm list-topic
+.Ar NAME
+.Nm
+.Cm sample-topic
+.Op Fl -budget Ns = Ns Ar SIZE
+.Op Fl -raw
+.Ar NAME
+.Nm
+.Fl h | v
+.Sh DESCRIPTION
+.Nm
+manages the topics of a Ratchet Relay cluster.
+Every command also takes the connection
+.Sx OPTIONS .
+.Nm Fl -help
+lists the commands, and
+.Nm Ar COMMAND Fl -help
+shows the help of one command.
+.Pp
+Sizes take the units KB, MB, GB and TB, each step 1,024.
+Durations take a number and one of the units ms, s, m, h and d, as in
+.Ar 12h
+or
+.Ar 7d .
+.Sh COMMANDS
+.Ss create-topic
+Create a topic.
+Needs admin on the topic name.
+A value that is left out comes from
+.Ic [topic_defaults]
+of the server.
+.Bl -tag -width Ds
+.It Fl -partitions Ns = Ns Ar N
+Number of partitions; it cannot be changed later.
+.It Fl -max-message-bytes Ns = Ns Ar SIZE
+Largest message (key and value), for example 1MB.
+.It Fl -segment-bytes Ns = Ns Ar SIZE
+Segment file roll size, at least 16MB.
+.It Fl -retention Ns = Ns Ar DURATION Ns | Ns Ar forever
+How long messages stay; 0 uses the default.
+.It Fl -no-encryption
+Store the topic in plain text; it cannot be turned on later.
+.It Fl -extension Ns = Ns Ar NAME
+Enable an extension with the topic; repeat for more.
+.It Fl -force
+With
+.Fl -extension :
+create it even when a node lacks it.
+.It Fl -group Ns = Ns Ar NAME
+Put the topic in a group that exists (default: the group default).
+.It Fl -create-group Ns = Ns Ar NAME
+Make a group and put the topic in it.
+.El
+.Pp
+A group has its own leader and log.
+The group of a topic cannot be changed later, and a transaction cannot span two groups.
+Each group costs every node a reserved log file (txlog_file_bytes, 256MB by default), open
+files, memory and idle work.
+The cluster setting max_groups limits them
+.Pq Xr rr_cluster 1 Cm set-setting Fl -max-groups .
+.Ss alter-topic
+Change the settings of a topic.
+Needs admin on the topic name.
+Give at least one setting.
+The partition count and the encryption never change.
+.Bl -tag -width Ds
+.It Fl -retention Ns = Ns Ar DURATION Ns | Ns Ar forever
+How long messages stay.
+.It Fl -max-message-bytes Ns = Ns Ar SIZE
+Largest message (key and value).
+.It Fl -segment-bytes Ns = Ns Ar SIZE
+Segment file roll size, at least 16MB.
+.It Fl -dry-run
+Print the old and new values and the effect, and change nothing.
+.It Fl -force
+Make a change that reduces a value.
+.El
+.Pp
+A change that raises a value applies at once.
+A change that reduces a value (a shorter retention, a lower largest message, a smaller
+segment) prints what it does.
+Without
+.Fl -force
+it stops there, changes nothing and exits 5.
+Stored messages are never rewritten.
+.Ss enable-extension
+Enable extensions on a topic.
+Needs admin on the topic name.
+Every node must have loaded the extension.
+Names that are already enabled stay as they are.
+.Bl -tag -width Ds
+.It Fl -dry-run
+Check the change and change nothing.
+.It Fl -force
+Enable it even when a node lacks the extension or is not known.
+.El
+.Ss disable-extension
+Disable extensions on a topic.
+Needs admin on the topic name.
+The data that the extension keeps for the topic is deleted.
+.Bl -tag -width Ds
+.It Fl -dry-run
+Check the change and change nothing.
+.El
+.Ss drop-topic
+Drop a topic and all its data.
+It cannot be undone.
+Needs admin on the topic name.
+.Pp
+The tool first asks the server what the drop would remove and prints it.
+Without
+.Fl -force
+it stops there, drops nothing and exits 5.
+.Pp
+An open or prepared transaction of the topic refuses the drop, also with
+.Fl -force ,
+unless you give
+.Fl -abort-transactions .
+Active consumers never do: they end with the error TOPIC_DELETED.
+The rules whose topic pattern is exactly
+.Ar NAME
+go with the topic.
+A prefix rule stays.
+A data group is deleted with its last topic.
+The default group stays.
+.Bl -tag -width Ds
+.It Fl -force
+Drop the topic.
+.It Fl -abort-transactions
+Let the drop abort the open and prepared transactions of the topic (a prepared transaction
+that names other topics too is aborted whole).
+.El
+.Ss list-topics
+List the topics that you may see: those where you hold publish, consume or admin.
+.Ar PATTERN
+is an exact name or a prefix that ends in
+.Ql * ,
+for example
+.Ql orders.* .
+Without a pattern every topic you may see is listed.
+The message count is a snapshot and is not exact.
+.Ss list-topic
+Show the settings of one topic.
+You need publish, consume or admin on it.
+The message count is a snapshot and is not exact.
+.Ss sample-topic
+Show one committed message of a topic, to preview it.
+The server picks the message.
+The command changes nothing: it has no cursor and no ack.
+Needs consume on the topic name (admin is not enough).
+A topic with no message prints that and exits with 0.
+.Bl -tag -width Ds
+.It Fl -budget Ns = Ns Ar SIZE
+Most bytes of key, headers and value to receive, for example 64KB.
+A larger message is shown without its value.
+Default: the server's.
+.It Fl -raw
+Write only the value to standard output, with no text around it.
+.El
+.Sh OPTIONS
+A value follows
+.Ql =
+or a space, as in
+.Fl -host Ns = Ns Ar HOST
+or
+.Fl -host Ar HOST .
+A short letter takes a space or no space, as in
+.Fl H Ar HOST
+or
+.Fl H Ns Ar HOST .
+A value that starts with
+.Ql -
+must use the
+.Ql =
+form.
+.Bl -tag -width Ds
+.It Fl h , Fl -help
+Show the help: the list of commands, or after a command its options.
+.It Fl v , Fl -version
+Show the version.
+.It Fl H , Fl -host Ns = Ns Ar HOST
+Node to call (default 127.0.0.1).
+.It Fl p , Fl -port Ns = Ns Ar PORT
+Client port of the node (default 7443).
+.It Fl c , Fl -cert Ns = Ns Ar FILE
+Client certificate, PEM (required).
+.It Fl k , Fl -key Ns = Ns Ar FILE
+Key of the client certificate, PEM (required).
+.It Fl A , Fl -ca Ns = Ns Ar FILE
+CA that signed the server certificates, PEM (required).
+.It Fl s , Fl -server-id Ns = Ns Ar ID
+SPIFFE ID the server must present (default: check the chain only).
+.It Fl t , Fl -timeout Ns = Ns Ar SECONDS
+Limit for connect, read and write (default 10).
+.It Fl -profile Ns = Ns Ar NAME
+Read the options left out from a profile (default:
+.Ev RR_PROFILE ,
+else
+.Ar default
+when it exists and no
+.Fl -cert ,
+.Fl -key
+or
+.Fl -ca
+is given).
+.El
+.Sh ENVIRONMENT
+.Bl -tag -width Ds
+.It Ev RR_PROFILE
+The profile to use when
+.Fl -profile
+is not given.
+.It Ev XDG_CONFIG_HOME
+The base of the profiles folder (default
+.Pa ~/.config ) .
+.El
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa ~/.config/ratchet/profiles/NAME/profile.conf
+A profile: lines
+.Ar key No = Ar value
+with the keys host, port, cert, key, ca, server_id and timeout.
+A relative path is read from the profile folder.
+.Xr rr_certgen 1
+writes one with each client certificate.
+.El
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+Done.
+.It 1
+Refused or failed.
+.It 2
+Usage error.
+.It 3
+No answer from the node.
+A change that was sent may be done: look before you run it again.
+.It 5
+Dry run: nothing changed; run it again with
+.Fl -force
+.Pq Cm alter-topic , Cm drop-topic .
+.El
+.Sh EXAMPLES
+Create a topic with 8 partitions in its own group:
+.Bd -literal -offset indent
+rr_topic create-topic --partitions=8 --create-group=orders orders.created
+.Ed
+.Pp
+See what a shorter retention would delete, then apply it:
+.Bd -literal -offset indent
+rr_topic alter-topic --retention=3d orders.created
+rr_topic alter-topic --retention=3d --force orders.created
+.Ed
+.Sh SEE ALSO
+.Xr rr_acl 1 ,
+.Xr rr_cluster 1 ,
+.Xr rr_protobuf 1 ,
+.Xr rr_publish 1 ,
+.Xr rrd 8

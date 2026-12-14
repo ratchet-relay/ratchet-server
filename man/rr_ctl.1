@@ -1,0 +1,116 @@
+.\" SPDX-License-Identifier: AGPL-3.0-only
+.Dd December 13, 2026
+.Dt RR_CTL 1
+.Os Ratchet Relay @RR_VERSION@
+.Sh NAME
+.Nm rr_ctl
+.Nd start, stop and check a local Ratchet Relay server
+.Sh SYNOPSIS
+.Nm
+.Op Fl -config Ns = Ns Ar FILE
+.Op Fl D Ar DIR
+.Op Fl -stop-timeout Ns = Ns Ar SECONDS
+.Op Fl -force
+.Op Fl -allow-root
+.Ar COMMAND
+.Nm
+.Fl h | v
+.Sh DESCRIPTION
+.Nm
+runs
+.Xr rrd 8
+on this host in the background.
+The pid file and the log file come from the config file, so each node needs its own pid_file
+when several nodes run on one host.
+.Sh COMMANDS
+.Bl -tag -width Ds
+.It Cm start
+Start
+.Nm rrd
+in the background and wait until it runs.
+.It Cm stop
+Stop
+.Nm rrd
+with
+.Dv SIGTERM
+and wait for the shutdown to finish.
+.It Cm restart
+Stop, then start.
+.It Cm reload
+Check the config file, then send
+.Dv SIGHUP :
+the log file opens again and the settings are read again.
+.It Cm status
+Print the state.
+Exit 0 when
+.Nm rrd
+runs, 3 when it does not.
+.It Cm check-config
+Read and check the config file, and start nothing.
+.El
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl -config Ns = Ns Ar FILE
+Config file (default
+.Pa @RR_SYSCONFDIR@/rr.conf ) .
+.It Fl D Ar DIR
+Data directory (default: from
+.Nm rrd ) .
+.It Fl -stop-timeout Ns = Ns Ar SECONDS
+How long
+.Cm stop
+and
+.Cm restart
+wait for the shutdown (default 60).
+.It Fl -force
+With
+.Cm stop :
+send
+.Dv SIGKILL
+when
+.Fl -stop-timeout
+passes.
+The next start recovers from the log, but a checkpoint is lost.
+.It Fl -allow-root
+Allow
+.Cm start
+and
+.Cm restart
+as root.
+A server should run as its own user.
+.It Fl h , Fl -help
+Show the help.
+.It Fl v , Fl -version
+Show the version.
+.El
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+Done.
+.It 1
+Failed.
+.It 2
+Usage error.
+.It 3
+.Nm rrd
+is not running
+.Pq Cm status .
+.It 4
+.Cm stop
+or
+.Cm restart
+waited
+.Fl -stop-timeout
+and
+.Nm rrd
+still shuts down.
+.El
+.Sh EXAMPLES
+Run two nodes on one host, each with its own config file:
+.Bd -literal -offset indent
+rr_ctl --config=/srv/node1/rr.conf start
+rr_ctl --config=/srv/node2/rr.conf start
+.Ed
+.Sh SEE ALSO
+.Xr rr_health 1 ,
+.Xr rrd 8
