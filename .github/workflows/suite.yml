@@ -1,9 +1,9 @@
 name: Suite
 
-# The builds of ci.yml plus macos, called by flake-hunt.yml, real-clock.yml and release.yml. Keep
-# the matrix and the setup steps in step with ci.yml; ci.yml keeps its own jobs so that the
-# required check names stay. macOS is for local development: it runs here, never in the checks
-# that gate a merge.
+# The builds of ci.yml plus macos, called by flake-hunt.yml, real-clock.yml, macos.yml and
+# release.yml. The builds are listed in .github/suite-builds.json; keep them and the setup steps in
+# step with ci.yml. ci.yml keeps its own jobs so that the required check names stay. macOS is for
+# local development: it runs here, never in the checks that gate a merge.
 #   flake-hunt: the tests labeled "slow" or "quarantine", repeat times, serial or in parallel,
 #               and in the serial job one run of each large test binary with every case in one
 #               process. A failure turns the run red and never blocks a merge.
@@ -11,9 +11,10 @@ name: Suite
 #               serial or in parallel, with RR_TEST_REAL_CLOCK=1 so they run on the real clock.
 #               A failure turns the run red and never blocks a merge.
 #   release:    the full suite without "quarantine", serial, and the same one-process runs.
-# The summary job gives the verdict. Outside release, a macOS job that GitHub canceled before a
-# runner took it (no hosted macOS runner free) is a warning in the summary, not a failure: macOS
-# is not a supported platform. A macOS job that ran and failed still fails the run.
+# platforms picks the builds: linux, macos or all. The nightly runs keep macOS in its own run
+# (macos.yml): GitHub cancels a job that no runner takes and then marks the whole run failed, and
+# hosted macOS runners are often short. The summary job gives the verdict: it fails on a test job
+# of its call that did not pass, and names a macOS job that never had a runner.
 on:
   workflow_call:
     inputs:
@@ -26,62 +27,55 @@ on:
       repeat:
         type: number
         default: 10
+      platforms:
+        type: string
+        default: all
 
 permissions:
   contents: read
 
 jobs:
+  plan:
+    name: pick the builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      include: ${{ steps.pick.outputs.include }}
+    steps:
+      - name: Checkout the build list
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          sparse-checkout: .github/suite-builds.json
+          sparse-checkout-cone-mode: false
+
+      - name: Pick the builds of the platforms
+        id: pick
+        env:
+          PLATFORMS: ${{ inputs.platforms }}
+          RUNS: ${{ inputs.mode != 'release' && '["serial", "parallel"]' || '["serial"]' }}
+        run: |
+          case "$PLATFORMS" in
+            linux | macos | all) ;;
+            *)
+              echo "::error::platforms must be linux, macos or all, not '$PLATFORMS'"
+              exit 1
+              ;;
+          esac
+          include=$(jq -c --arg p "$PLATFORMS" --argjson runs "$RUNS" \
+            '[.[] | select($p == "all" or (($p == "macos") == (.os | startswith("macos"))))
+              | . as $b | $runs[] | $b + {run: .}]' .github/suite-builds.json)
+          echo "include=$include" >> "$GITHUB_OUTPUT"
+
   test:
     name: ${{ matrix.name }} ${{ matrix.run }}
+    needs: plan
     runs-on: ${{ matrix.os }}
     timeout-minutes: 300
-    # The summary job fails the run for a macOS job that ran and did not pass.
-    continue-on-error: ${{ matrix.name == 'macos' && inputs.mode != 'release' }}
     container: ${{ matrix.container }}
     strategy:
       fail-fast: false
       matrix:
-        name: [linux-gcc, linux-gcc-asan, linux-gcc-tsan, linux-clang, macos]
-        run: ${{ fromJSON(inputs.mode != 'release' && '["serial", "parallel"]' || '["serial"]') }}
-        include:
-          - name: linux-gcc
-            os: ubuntu-latest
-            container: {image: "debian:trixie-slim", options: --init}
-            cc: gcc
-            build_type: Release
-            jobs: 4
-            ci_jobs: 8
-          - name: linux-gcc-asan
-            os: ubuntu-latest
-            container: {image: "debian:trixie-slim", options: --init}
-            cc: gcc
-            build_type: Debug
-            cmake_args: -DRR_SANITIZE=ON
-            time_scale: 3
-            jobs: 2
-            ci_jobs: 6
-          - name: linux-gcc-tsan
-            os: ubuntu-latest
-            container: {image: "debian:trixie-slim", options: --privileged --init}
-            cc: gcc
-            build_type: Debug
-            cflags: -fsanitize=thread -g
-            ldflags: -fsanitize=thread
-            time_scale: 3
-            jobs: 2
-            ci_jobs: 4
-          - name: linux-clang
-            os: ubuntu-latest
-            container: {image: "debian:trixie-slim", options: --init}
-            cc: clang
-            build_type: Release
-            jobs: 4
-            ci_jobs: 8
-          - name: macos
-            os: macos-latest
-            cc: clang
-            build_type: Release
-            jobs: 3
+        include: ${{ fromJSON(needs.plan.outputs.include) }}
     steps:
       - name: Limit address randomization for TSan
         if: matrix.name == 'linux-gcc-tsan'
@@ -202,7 +196,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: report-${{ matrix.name }}-${{ matrix.run }}
+          name: report-${{ inputs.mode }}-${{ matrix.name }}-${{ matrix.run }}
           path: report.tsv
           if-no-files-found: ignore
 
@@ -218,7 +212,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          pattern: report-*
+          pattern: report-${{ inputs.mode }}-*
           merge-multiple: false
           path: reports
 
@@ -237,7 +231,8 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # A job with no steps never had a runner: GitHub cancels a job it cannot place.
+      # A job with no steps never had a runner: GitHub cancels a job it cannot place. A run that
+      # calls this workflow twice names each test job "<caller> / <build> <run>".
       - name: Fail on a test job that did not pass
         shell: bash
         env:
@@ -246,22 +241,31 @@ jobs:
         run: |
           gh api --paginate \
             "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
-            --jq '.jobs[] | select(.name | test(" (serial|parallel)$"))
-              | [.name, (.conclusion // "none"), (.steps | length)] | @tsv' > jobs.tsv
+            --jq '.jobs[] | [.name, (.conclusion // "none"), (.steps | length), .status,
+              (.runner_name // "")] | @tsv' > all-jobs.tsv
+          self=$(awk -F '\t' -v r="$RUNNER_NAME" '$4 == "in_progress" && $5 == r { print $1 }' \
+            all-jobs.tsv | head -n 1)
+          prefix="${self%summary}"
+          if [ -z "$self" ] || [ "$prefix" = "$self" ]; then
+            echo "::error::cannot find this summary job in the run (runner $RUNNER_NAME)"
+            exit 1
+          fi
+          awk -F '\t' -v p="$prefix" 'index($1, p) == 1 && $1 ~ / (serial|parallel)$/' \
+            all-jobs.tsv > jobs.tsv
           if [ ! -s jobs.tsv ]; then
-            echo "::error::no test job found in this run"
+            echo "::error::no test job of ${prefix}found in this run"
             exit 1
           fi
           bad=0
           echo "## Test jobs that did not pass" >> "$GITHUB_STEP_SUMMARY"
-          while IFS="$(printf '\t')" read -r name conclusion steps; do
+          while IFS="$(printf '\t')" read -r name conclusion steps _ _; do
             if [ "$conclusion" = success ]; then
               continue
             fi
             if [ "$MODE" != release ] && [ "${name#*macos }" != "$name" ] \
               && [ "$conclusion" = cancelled ] && [ "$steps" = 0 ]; then
               echo "::warning::$name did not run: no macOS runner was free"
-              echo "- $name: did not run, no macOS runner was free (not a failure)" \
+              echo "- $name: did not run, no macOS runner was free (no test failed)" \
                 >> "$GITHUB_STEP_SUMMARY"
               continue
             fi

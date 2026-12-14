@@ -1,0 +1,50 @@
+[
+  {
+    "name": "linux-gcc",
+    "os": "ubuntu-latest",
+    "container": {"image": "debian:trixie-slim", "options": "--init"},
+    "cc": "gcc",
+    "build_type": "Release",
+    "jobs": 4,
+    "ci_jobs": 8
+  },
+  {
+    "name": "linux-gcc-asan",
+    "os": "ubuntu-latest",
+    "container": {"image": "debian:trixie-slim", "options": "--init"},
+    "cc": "gcc",
+    "build_type": "Debug",
+    "cmake_args": "-DRR_SANITIZE=ON",
+    "time_scale": 3,
+    "jobs": 2,
+    "ci_jobs": 6
+  },
+  {
+    "name": "linux-gcc-tsan",
+    "os": "ubuntu-latest",
+    "container": {"image": "debian:trixie-slim", "options": "--privileged --init"},
+    "cc": "gcc",
+    "build_type": "Debug",
+    "cflags": "-fsanitize=thread -g",
+    "ldflags": "-fsanitize=thread",
+    "time_scale": 3,
+    "jobs": 2,
+    "ci_jobs": 4
+  },
+  {
+    "name": "linux-clang",
+    "os": "ubuntu-latest",
+    "container": {"image": "debian:trixie-slim", "options": "--init"},
+    "cc": "clang",
+    "build_type": "Release",
+    "jobs": 4,
+    "ci_jobs": 8
+  },
+  {
+    "name": "macos",
+    "os": "macos-latest",
+    "cc": "clang",
+    "build_type": "Release",
+    "jobs": 3
+  }
+]

@@ -1,0 +1,42 @@
+name: macOS tests
+
+# Every night on main, and by hand on any branch: the macOS builds of flake-hunt.yml and
+# real-clock.yml, in a run of their own. When no hosted macOS runner is free, GitHub cancels the
+# job and marks the whole run failed: only this run turns red then, and its summary says so. It
+# never gates a merge.
+on:
+  schedule:
+    - cron: "0 8 * * *"
+  workflow_dispatch:
+    inputs:
+      repeat:
+        description: Passes over the tests on each build
+        type: number
+        default: 10
+
+permissions:
+  contents: read
+  # The summary job of suite.yml reads the jobs of the run.
+  actions: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  hunt:
+    uses: ./.github/workflows/suite.yml
+    with:
+      mode: flake-hunt
+      ref: ${{ github.sha }}
+      # A manual start passes the input as text, and the called workflow takes a number.
+      repeat: ${{ fromJSON(inputs.repeat || '10') }}
+      platforms: macos
+
+  real:
+    uses: ./.github/workflows/suite.yml
+    with:
+      mode: real-clock
+      ref: ${{ github.sha }}
+      repeat: ${{ fromJSON(inputs.repeat || '10') }}
+      platforms: macos

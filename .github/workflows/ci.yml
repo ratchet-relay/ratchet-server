@@ -12,7 +12,7 @@ name: CI
 # so a failed comment cannot block a merge.
 #
 # Linux is the supported platform. macOS is for local development only, so it never gates a merge
-# here: flake-hunt.yml builds it every night.
+# here: macos.yml builds it every night.
 #
 # A run whose changes are all documentation (*.md, docs/, LICENSE*) or under .github/ skips format,
 # tidy and the builds. They still report, as skipped or as passed with no steps, so the required
