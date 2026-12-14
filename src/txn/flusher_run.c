@@ -109,6 +109,9 @@ static void flush_batch(rr_flusher_t *f, rr_flush_req_t *batch)
 			appended++;
 			appended_bytes += r->op == RR_FLUSH_APPEND ? r->payload_len : 0u;
 			role = r->op == RR_FLUSH_APPEND ? r->ext_role : role;
+		} else if (r->status == RR_ERR_INVALID && is_read) {
+			/* The read buffer is too small and payload_len holds the size: the caller grows it. */
+			RR_LOG_DEBUG("log read needs %u bytes", (unsigned) r->payload_len);
 		} else if (r->status == RR_ERR_INVALID || r->status == RR_ERR_NOT_FOUND) {
 			RR_LOG_WARN("flush request rejected, status %d", (int) r->status);
 		} else if (r->status != RR_OK && is_read) {

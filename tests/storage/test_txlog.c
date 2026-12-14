@@ -1117,6 +1117,26 @@ static int test_invalid_appends(void)
 	return 0;
 }
 
+/* The size from the block header alone is the payload size, with or without encryption. */
+static int test_payload_at_least(const uint8_t *kek)
+{
+	rr_txlog_t *log;
+	uint64_t bytes = 1;
+
+	clean();
+	CHECK(open_log(kek, 0, &log) == 0 && append_n(log, 6, 1) == 0);
+
+	for (uint64_t i = 1; i <= 6; i++) {
+		CHECK(rr_txlog_payload_at_least(log, i, &bytes) == RR_OK);
+		CHECK(bytes == plen(i, 1));
+	}
+
+	CHECK(rr_txlog_payload_at_least(log, 7, &bytes) == RR_ERR_NOT_FOUND);
+	CHECK(rr_txlog_payload_at_least(log, 0, &bytes) == RR_ERR_NOT_FOUND);
+	rr_txlog_close(log);
+	return 0;
+}
+
 static int test_largest_entry(const uint8_t *kek)
 {
 	rr_txlog_t *log;
@@ -1276,7 +1296,8 @@ int main(void)
 		    test_torn_tail(k) != 0 || test_prealloc(k) != 0 || test_oversize_entry(k) != 0 ||
 		    test_compact(k) != 0 || test_torn_new_file(k) != 0 || test_damage(k) != 0 ||
 		    test_synced_damage(k) != 0 || test_synced_mark(k) != 0 ||
-		    test_no_plaintext_leak(k) != 0 || test_largest_entry(k) != 0 || test_install(k) != 0) {
+		    test_no_plaintext_leak(k) != 0 || test_largest_entry(k) != 0 || test_install(k) != 0 ||
+		    test_payload_at_least(k) != 0) {
 			return 1;
 		}
 	}

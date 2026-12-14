@@ -35,6 +35,11 @@ typedef struct rr_cons_inflight {
 	size_t head;
 	size_t count;
 	uint64_t since_us; /* when the oldest unanswered message was sent, or the last answer came */
+	/* The last entry read from the log for this peer, valid while the leader term is the same. */
+	uint64_t sent_index;
+	uint64_t sent_term;
+	uint64_t sent_lead_term;
+	bool log_read; /* entries were read from the log for this peer in this tick */
 } rr_cons_inflight_t;
 
 #define RR_CONSENSUS_PENDING_REPLIES 256u
@@ -63,6 +68,7 @@ struct rr_consensus {
 	rr_cons_window_t win;
 	bool failed;
 	bool in_append;           /* inside raft_recv_appendentries: the log must not wait for fsync */
+	bool send_deferred;       /* a peer waits for the next tick to have its entries read */
 	rr_cons_reply_t *replies; /* a ring, in the order the messages came */
 	size_t reply_head;
 	size_t reply_count;
@@ -133,6 +139,19 @@ void rr_cons_inflight_push(rr_consensus_t *c, int32_t peer, uint64_t msg_id, uin
 void rr_cons_inflight_ack(rr_consensus_t *c, int32_t peer, uint64_t msg_id, uint64_t now_us);
 /* True when the oldest message went unanswered for the timeout. The ring is then cleared. */
 bool rr_cons_inflight_expire(rr_consensus_t *c, int32_t peer, uint64_t now_us);
+
+/* One log read per peer per tick: whether peer had its read, and the mark that it had it. */
+bool rr_cons_log_read_used(rr_consensus_t *c, int32_t peer);
+void rr_cons_log_read_mark(rr_consensus_t *c, int32_t peer);
+
+/* The last entry read from the log for peer, and the term of index when that is it. */
+void rr_cons_sent_note(rr_consensus_t *c, int32_t peer, uint64_t index, uint64_t term,
+                       uint64_t lead_term);
+bool rr_cons_sent_term(rr_consensus_t *c, int32_t peer, uint64_t index, uint64_t lead_term,
+                       uint64_t *term);
+
+/* A new tick: every peer may read again. */
+void rr_cons_log_reads_reset(rr_consensus_t *c);
 
 /* The error code of the library as a status. */
 rr_status_t rr_cons_map_error(int e);

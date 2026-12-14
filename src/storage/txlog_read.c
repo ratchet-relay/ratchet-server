@@ -39,8 +39,9 @@ static rr_status_t ensure_buf(rr_txlog_buf_t *buf, size_t need)
 	return RR_OK;
 }
 
-rr_status_t rr_txlog_read(rr_txlog_t *log, uint64_t index, rr_txlog_buf_t *buf,
-                          rr_txlog_entry_t *out)
+/* The block header of entry index, not verified: the tag or CRC check comes with the body. */
+static rr_status_t read_header(rr_txlog_t *log, uint64_t index, size_t *fi, uint64_t *off,
+                               uint8_t raw[RR_BLOCK_HEADER_BYTES], rr_block_header_t *h)
 {
 	if (log->broken) {
 		return RR_ERR_IO;
@@ -50,29 +51,61 @@ rr_status_t rr_txlog_read(rr_txlog_t *log, uint64_t index, rr_txlog_buf_t *buf,
 		return RR_ERR_NOT_FOUND;
 	}
 
-	size_t fi = find_file(log, index);
-	txlog_file_t *f = &log->files[fi];
-	uint64_t off;
-	rr_status_t st = rr_txlog_file_locate(log, fi, index, &off);
+	*fi = find_file(log, index);
 
-	if (st != RR_OK) {
-		return st;
-	}
-
-	uint8_t raw[RR_BLOCK_HEADER_BYTES];
-	rr_block_header_t h;
+	rr_status_t st = rr_txlog_file_locate(log, *fi, index, off);
 	size_t n = 0;
 
-	st = rr_file_pread(&f->file, raw, sizeof(raw), off, &n);
+	if (st == RR_OK) {
+		st = rr_file_pread(&log->files[*fi].file, raw, RR_BLOCK_HEADER_BYTES, *off, &n);
+	}
 
 	if (st != RR_OK) {
 		return st;
 	}
 
-	if (n < sizeof(raw) || rr_block_header_decode(raw, &h) != RR_OK || h.base_offset != index) {
+	if (n < RR_BLOCK_HEADER_BYTES || rr_block_header_decode(raw, h) != RR_OK ||
+	    h->base_offset != index) {
 		return RR_ERR_CORRUPT;
 	}
 
+	return RR_OK;
+}
+
+rr_status_t rr_txlog_payload_at_least(rr_txlog_t *log, uint64_t index, uint64_t *bytes)
+{
+	size_t fi = 0;
+	uint64_t off = 0;
+	uint8_t raw[RR_BLOCK_HEADER_BYTES];
+	rr_block_header_t h;
+	rr_status_t st = read_header(log, index, &fi, &off, raw, &h);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	uint64_t overhead = RR_TXLOG_ENTRY_FIXED_BYTES + RR_BLOCK_CRC_BYTES;
+
+	*bytes = h.stored_len > overhead ? h.stored_len - overhead : 0;
+
+	return RR_OK;
+}
+
+rr_status_t rr_txlog_read(rr_txlog_t *log, uint64_t index, rr_txlog_buf_t *buf,
+                          rr_txlog_entry_t *out)
+{
+	size_t fi = 0;
+	uint64_t off = 0;
+	uint8_t raw[RR_BLOCK_HEADER_BYTES];
+	rr_block_header_t h;
+	rr_status_t st = read_header(log, index, &fi, &off, raw, &h);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	txlog_file_t *f = &log->files[fi];
+	size_t n = 0;
 	size_t tail = rr_block_tail_len(&h, f->aead != NULL);
 	size_t rec_len;
 

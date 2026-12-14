@@ -133,8 +133,8 @@ rr_status_t rr_flusher_truncate_sync(rr_flusher_t *f, uint64_t from_index)
 }
 
 rr_status_t rr_flusher_read_range_sync(rr_flusher_t *f, uint64_t first, uint32_t max_entries,
-                                       uint8_t *buf, uint32_t cap, uint32_t *n, uint32_t *used,
-                                       uint32_t *needed)
+                                       uint32_t limit, uint8_t *buf, uint32_t cap, uint32_t *n,
+                                       uint32_t *used, uint32_t *needed)
 {
 	rpc_t r = {0};
 
@@ -143,6 +143,7 @@ rr_status_t rr_flusher_read_range_sync(rr_flusher_t *f, uint64_t first, uint32_t
 	r.req.read_buf = buf;
 	r.req.read_cap = cap;
 	r.req.read_max = max_entries;
+	r.req.read_limit = limit;
 
 	rr_status_t st = rpc_run(f, &r);
 

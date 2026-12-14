@@ -379,6 +379,25 @@ static rr_status_t flush_sync(rr_flusher_t *f, rr_flush_req_t *req)
 	return j->result;
 }
 
+/* Flip a bit in the CRC or tag of the newest entry of the one log file. */
+static int damage_last_entry(rr_txlog_t *log)
+{
+	char path[256];
+	rr_file_t file;
+	uint8_t b = 0;
+	size_t got = 0;
+	uint64_t at = rr_txlog_active_bytes(log) - 3u;
+
+	snprintf(path, sizeof(path), "%s/log-%020llu.bin", DIR_NAME, 1ull);
+	CHECK(rr_file_open(path, RR_FILE_READ | RR_FILE_WRITE, &file) == RR_OK);
+	CHECK(rr_file_pread(&file, &b, 1, at, &got) == RR_OK && got == 1);
+	b ^= 0x01;
+	CHECK(rr_file_pwrite(&file, &b, 1, at) == RR_OK);
+	rr_file_close(&file);
+
+	return 0;
+}
+
 static int test_truncate_and_read(void)
 {
 	clean();
@@ -455,7 +474,7 @@ static int test_truncate_and_read(void)
 	const uint8_t *payload;
 	uint8_t wide[3 * (PAYLOAD_MAX + 13)];
 
-	CHECK(rr_flusher_read_range_sync(f, 2, 10, wide, sizeof(wide), &n, &used, &needed) == RR_OK);
+	CHECK(rr_flusher_read_range_sync(f, 2, 10, 0, wide, sizeof(wide), &n, &used, &needed) == RR_OK);
 	CHECK(n == 3);
 
 	for (uint32_t i = 0; i < 3; i++) {
@@ -470,14 +489,32 @@ static int test_truncate_and_read(void)
 	/* A cap that holds one entry stops the range after it. */
 	uint32_t one = 13u + jobs[1].req.payload_len;
 
-	CHECK(rr_flusher_read_range_sync(f, 2, 10, big, one, &n, &used, &needed) == RR_OK);
+	CHECK(rr_flusher_read_range_sync(f, 2, 10, 0, big, one, &n, &used, &needed) == RR_OK);
 	CHECK(n == 1 && used == one);
-	CHECK(rr_flusher_read_range_sync(f, 2, 10, big, one - 1, &n, &used, &needed) == RR_ERR_INVALID);
+	CHECK(rr_flusher_read_range_sync(f, 2, 10, 0, big, one - 1, &n, &used, &needed) ==
+	      RR_ERR_INVALID);
 	CHECK(needed == one && n == 0);
-	CHECK(rr_flusher_read_range_sync(f, 3, 1, big, sizeof(big), &n, &used, &needed) == RR_OK);
+	CHECK(rr_flusher_read_range_sync(f, 3, 1, 0, big, sizeof(big), &n, &used, &needed) == RR_OK);
 	CHECK(n == 1);
-	CHECK(rr_flusher_read_range_sync(f, 9, 5, big, sizeof(big), &n, &used, &needed) ==
+	CHECK(rr_flusher_read_range_sync(f, 9, 5, 0, big, sizeof(big), &n, &used, &needed) ==
 	      RR_ERR_NOT_FOUND);
+
+	/* A limit stops the range before a later entry; a first entry above it is still read. */
+	CHECK(rr_flusher_read_range_sync(f, 2, 10, one, wide, sizeof(wide), &n, &used, &needed) ==
+	      RR_OK);
+	CHECK(n == 1 && used == one);
+	CHECK(rr_flusher_read_range_sync(f, 2, 10, 1, wide, sizeof(wide), &n, &used, &needed) == RR_OK);
+	CHECK(n == 1 && used == one);
+
+	/* Entry 4 is damaged: a range that its size stops before it never reads it. */
+	uint32_t three = 13u + jobs[2].req.payload_len;
+
+	CHECK(damage_last_entry(log) == 0);
+	CHECK(rr_flusher_read_range_sync(f, 3, 10, 0, wide, sizeof(wide), &n, &used, &needed) ==
+	      RR_ERR_CORRUPT);
+	CHECK(rr_flusher_read_range_sync(f, 3, 10, three, wide, sizeof(wide), &n, &used, &needed) ==
+	      RR_OK);
+	CHECK(n == 1 && used == three);
 	CHECK(rr_flusher_truncate_sync(f, 3) == RR_OK && rr_flusher_synced_index(f) == 2);
 	rr_flusher_stop(f);
 

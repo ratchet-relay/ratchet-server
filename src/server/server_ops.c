@@ -323,24 +323,23 @@ static rr_status_t ops_read(void *ctx, uint64_t first, uint32_t max_entries, uin
 
 	want = want > READ_BUF_MAX ? READ_BUF_MAX : want;
 
-	rr_status_t st = srv->read_cap < want ? grow_read_buf(srv, (uint32_t) want) : RR_OK;
+	/* One entry needs no room ahead: the buffer grows to the entry when it is larger. */
+	rr_status_t st =
+	    max_entries > 1 && srv->read_cap < want ? grow_read_buf(srv, (uint32_t) want) : RR_OK;
 
 	if (st == RR_OK && srv->read_buf == NULL) {
 		st = grow_read_buf(srv, 0);
 	}
 
 	while (st == RR_OK) {
-		uint32_t cap = want < srv->read_cap ? (uint32_t) want : srv->read_cap;
-
-		st = rr_flusher_read_range_sync(g->flusher, first, max_entries, srv->read_buf, cap, &n,
-		                                &used, &needed);
+		st = rr_flusher_read_range_sync(g->flusher, first, max_entries, (uint32_t) want,
+		                                srv->read_buf, srv->read_cap, &n, &used, &needed);
 
 		if (st != RR_ERR_INVALID) {
 			break;
 		}
 
-		/* The first entry is larger than the cap: take a buffer that holds it. */
-		want = needed;
+		/* The first entry is larger than the buffer: take a buffer that holds it. */
 		st = grow_read_buf(srv, needed);
 	}
 
