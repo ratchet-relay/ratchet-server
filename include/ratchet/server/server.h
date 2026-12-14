@@ -164,6 +164,11 @@ void rr_server_test_checkpoint_budget(rr_server_t *srv, uint64_t us);
 /* Tests only: the flusher waits ms before it reports a finished log compaction. 0 for no wait. */
 void rr_server_test_compact_delay(rr_server_t *srv, uint32_t ms);
 
+/* Tests only: called with a topic folder once it is made, before its partitions open. */
+typedef void (*rr_server_test_topic_gap_fn)(void *ctx, const char *topic_dir);
+/* Set it only from the thread that ticks the server. NULL: none. */
+void rr_server_test_topic_open_gap(rr_server_t *srv, rr_server_test_topic_gap_fn fn, void *ctx);
+
 typedef struct rr_server_test_group {
 	bool leader;
 	uint64_t term;
