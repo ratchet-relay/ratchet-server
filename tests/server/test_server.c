@@ -3953,6 +3953,187 @@ static int test_unknown_group(void)
 	return 0;
 }
 
+#ifdef RR_TEST_HOOKS
+#define G2_LOG TXLOG "/2/log-00000000000000000001.bin"
+#define G2_SEG TOPICS "/2/bills" SEG_FILE
+#define G0_LOG TXLOG "/0/log-00000000000000000001.bin"
+
+static uint8_t kept_bytes[4u << 20];
+static uint8_t now_bytes[1u << 16];
+static uint8_t g2_old_meta[1u << 16];
+
+static int last_nonzero(const char *path, uint64_t *off)
+{
+	rr_file_t f;
+	uint64_t size = 0;
+	uint8_t b = 0;
+	size_t n = 0;
+
+	*off = 0;
+	CHECK(rr_file_open(path, RR_FILE_READ, &f) == RR_OK);
+	CHECK(rr_file_size(&f, &size) == RR_OK);
+
+	for (uint64_t i = size; i > 0 && *off == 0; i--) {
+		CHECK(rr_file_pread(&f, &b, 1, i - 1, &n) == RR_OK && n == 1);
+		*off = b != 0 ? i - 1 : 0;
+	}
+
+	rr_file_close(&f);
+	CHECK(*off > RR_FILE_HEADER_BYTES);
+	return 0;
+}
+
+static int read_whole(const char *path, uint8_t *buf, size_t cap, size_t *len)
+{
+	rr_file_t f;
+	uint64_t size = 0;
+
+	CHECK(rr_file_open(path, RR_FILE_READ, &f) == RR_OK);
+	CHECK(rr_file_size(&f, &size) == RR_OK && size <= cap);
+	CHECK(rr_file_pread(&f, buf, (size_t) size, 0, len) == RR_OK && *len == size);
+	rr_file_close(&f);
+	return 0;
+}
+
+static int keep_file(const char *path, size_t *len)
+{
+	return read_whole(path, kept_bytes, sizeof(kept_bytes), len);
+}
+
+static int file_unchanged(const char *path, size_t len)
+{
+	rr_file_t f;
+	uint64_t size = 0;
+	size_t n = 0;
+
+	CHECK(rr_file_open(path, RR_FILE_READ, &f) == RR_OK);
+	CHECK(rr_file_size(&f, &size) == RR_OK && size == len);
+
+	for (size_t at = 0; at < len; at += n) {
+		size_t want = len - at < sizeof(now_bytes) ? len - at : sizeof(now_bytes);
+
+		CHECK(rr_file_pread(&f, now_bytes, want, at, &n) == RR_OK && n == want);
+		CHECK(memcmp(now_bytes, kept_bytes + at, n) == 0);
+	}
+
+	rr_file_close(&f);
+	return 0;
+}
+
+static int commit_bills(rr_server_t *srv, uint32_t topic_id, uint64_t seq)
+{
+	static const uint8_t value[1] = {7};
+	rr_txn_msg_t m = {0};
+	rr_txn_payload_t p = {0};
+	uint64_t index = 0;
+	uint64_t start = 0;
+	uint64_t now = 0;
+
+	m.topic_id = topic_id;
+	memset(m.rec.idem_key, (int) seq, RR_IDEM_KEY_BYTES);
+	m.rec.value = value;
+	m.rec.value_len = 1;
+	p.producer_id = 1;
+	p.txn_seq = seq;
+	p.msgs = &m;
+	p.msg_count = 1;
+	CHECK(rr_server_commit(srv, 2, &p, &index) == RR_OK);
+	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
+
+	while (rr_server_applied_index(srv, 2) < index) {
+		CHECK(rr_server_tick(srv) == RR_OK);
+		CHECK(rr_clock_monotonic_us(&now) == RR_OK && now - start < 5000000u);
+	}
+
+	return 0;
+}
+
+/* Groups 2 (topic bills, three messages) and 3. g2_old_meta gets group 2's state before them. */
+static int synced_setup(rr_config_t *cfg, bool encrypted, size_t *old_meta_len)
+{
+	rr_server_t *srv = NULL;
+	rr_server_topic_spec_t bills = {.name = "bills", .group = "billing", .create_group = true};
+	rr_server_topic_spec_t audit = {.name = "audit", .group = "audit", .create_group = true};
+	uint32_t bills_id = 0;
+	uint32_t id = 0;
+	uint64_t index = 0;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(cfg, encrypted);
+	cfg->global.cluster_txlog_file_bytes = 4ull << 20;
+
+	if (encrypted) {
+		CHECK(rr_crypto_create_kek(KEK) == RR_OK);
+	}
+
+	CHECK(rr_server_create(cfg, &srv) == RR_OK);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(rr_server_topic_create(srv, &bills, &bills_id, &index) == RR_OK);
+	CHECK(run_topic(srv, index, bills_id) == 0);
+	CHECK(rr_server_topic_create(srv, &audit, &id, &index) == RR_OK);
+	CHECK(run_topic(srv, index, id) == 0);
+	CHECK(standalone_runs(srv, 2) == 0 && standalone_runs(srv, 3) == 0);
+
+	if (old_meta_len != NULL) {
+		rr_server_destroy(srv);
+		CHECK(read_whole(TXLOG "/2/meta.mta", g2_old_meta, sizeof(g2_old_meta), old_meta_len) == 0);
+		CHECK(rr_server_create(cfg, &srv) == RR_OK);
+		CHECK(tick_for(srv, 100) == 0 && standalone_runs(srv, 2) == 0);
+	}
+
+	for (uint64_t seq = 1; seq <= 3; seq++) {
+		CHECK(commit_bills(srv, bills_id, seq) == 0);
+	}
+
+	rr_server_destroy(srv);
+	return 0;
+}
+#endif
+
+/*
+ * Damage in the last block of a log or segment, below the last checkpoint, holds the group out and
+ * keeps every byte for a repair. Past the checkpoint it is still taken for a torn write.
+ */
+static int test_synced_damage(bool encrypted)
+{
+#ifdef RR_TEST_HOOKS
+	static rr_config_t cfg;
+	rr_server_t *srv = NULL;
+	uint64_t off = 0;
+	size_t len = 0;
+
+	CHECK(synced_setup(&cfg, encrypted, NULL) == 0);
+	CHECK(last_nonzero(G2_LOG, &off) == 0 && flip_byte(G2_LOG, off) == 0);
+	CHECK(keep_file(G2_LOG, &len) == 0);
+	CHECK(group_2_held(&cfg) == 0 && file_unchanged(G2_LOG, len) == 0);
+
+	CHECK(synced_setup(&cfg, encrypted, NULL) == 0);
+	CHECK(last_nonzero(G2_SEG, &off) == 0 && flip_byte(G2_SEG, off) == 0);
+	CHECK(keep_file(G2_SEG, &len) == 0);
+	CHECK(group_2_held(&cfg) == 0 && file_unchanged(G2_SEG, len) == 0);
+
+	/* The cluster group's log. */
+	CHECK(synced_setup(&cfg, encrypted, NULL) == 0);
+	CHECK(last_nonzero(G0_LOG, &off) == 0 && flip_byte(G0_LOG, off) == 0);
+	CHECK(keep_file(G0_LOG, &len) == 0);
+	CHECK(rr_server_create(&cfg, &srv) == RR_ERR_CORRUPT && srv == NULL);
+	CHECK(file_unchanged(G0_LOG, len) == 0);
+
+	/* A crash before the checkpoint that covers the last entry: its damage reads as torn. */
+	CHECK(synced_setup(&cfg, encrypted, &len) == 0);
+	CHECK(put_file(TXLOG "/2/meta.mta", g2_old_meta, len) == 0);
+	CHECK(last_nonzero(G2_LOG, &off) == 0 && flip_byte(G2_LOG, off) == 0);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(standalone_runs(srv, 2) == 0 && standalone_runs(srv, 3) == 0);
+	rr_server_destroy(srv);
+#else
+	RR_UNUSED(encrypted);
+#endif
+	return 0;
+}
+
 int main(void)
 {
 	if (test_snapshot_recv(false) != 0 || test_snapshot_recv(true) != 0 ||
@@ -3971,7 +4152,8 @@ int main(void)
 	    test_unknown_group() != 0 || test_standalone_lost_group() != 0 ||
 	    test_group_open_fails() != 0 || test_group_open_lasting() != 0 ||
 	    test_group_open_applied_read() != 0 || test_group_delete() != 0 || test_ext_file() != 0 ||
-	    test_run_and_stop() != 0) {
+	    test_run_and_stop() != 0 || test_synced_damage(false) != 0 ||
+	    test_synced_damage(true) != 0) {
 		clean();
 		return 1;
 	}

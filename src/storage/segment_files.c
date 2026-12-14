@@ -216,7 +216,8 @@ static bool all_zero(const uint8_t *p, size_t len)
 	return true;
 }
 
-rr_status_t rr_segment_drop_torn(const char *path, bool *dropped)
+rr_status_t rr_segment_drop_torn(const char *path, uint64_t base, uint64_t synced_next,
+                                 bool *dropped)
 {
 	if (path == NULL || dropped == NULL) {
 		return RR_ERR_INVALID;
@@ -244,6 +245,10 @@ rr_status_t rr_segment_drop_torn(const char *path, bool *dropped)
 
 	if (st != RR_OK || size > sizeof(raw) || (n == sizeof(raw) && !all_zero(raw, n))) {
 		return st;
+	}
+
+	if (base < synced_next) {
+		return RR_ERR_CORRUPT;
 	}
 
 	st = rr_file_unlink(path);

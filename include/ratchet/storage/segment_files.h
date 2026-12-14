@@ -54,9 +54,12 @@ rr_status_t rr_segment_list(const char *dir, uint32_t part, uint64_t **bases, si
 /*
  * Remove the file when it is what a crash leaves while a segment is made: no longer than a file
  * header, and shorter than one or all zero. Such a file holds no message. *dropped tells whether it
- * was removed. The caller makes the folder entry durable.
+ * was removed. The caller makes the folder entry durable. base is the file's first offset: when it
+ * is below synced_next (0 means unknown), the file held synced messages, and such a file returns
+ * RR_ERR_CORRUPT and stays.
  */
-rr_status_t rr_segment_drop_torn(const char *path, bool *dropped);
+rr_status_t rr_segment_drop_torn(const char *path, uint64_t base, uint64_t synced_next,
+                                 bool *dropped);
 
 /*
  * The topic sequence and the commit time of the first message of a file, read from the header of

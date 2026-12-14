@@ -64,11 +64,12 @@ rr_status_t rr_segment_create(const rr_segment_config_t *cfg, rr_segment_t **out
 
 /*
  * Open for append. The kek must be given exactly when the file is encrypted, else RR_ERR_INVALID.
- * A wrong KEK returns RR_ERR_CRYPTO. A torn last block is cut off. Damage before the last block
- * returns RR_ERR_CORRUPT.
+ * A wrong KEK returns RR_ERR_CRYPTO. A torn last block is cut off, unless it starts below
+ * synced_next (every message below it was synced before; 0 means unknown): that returns
+ * RR_ERR_CORRUPT with no byte changed. Damage before the last block returns RR_ERR_CORRUPT.
  */
 rr_status_t rr_segment_open(const char *path, uint32_t block_bytes, const uint8_t *kek,
-                            rr_segment_t **out);
+                            rr_offset_t synced_next, rr_segment_t **out);
 
 /*
  * Append the messages in order. Offsets continue from rr_segment_next_offset. Topic sequences must

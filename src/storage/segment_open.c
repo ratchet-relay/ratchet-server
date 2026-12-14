@@ -3,7 +3,7 @@
 #include "storage_segment_internal.h"
 
 rr_status_t rr_segment_open(const char *path, uint32_t block_bytes, const uint8_t *kek,
-                            rr_segment_t **out)
+                            rr_offset_t synced_next, rr_segment_t **out)
 {
 	if (path == NULL || out == NULL) {
 		return RR_ERR_INVALID;
@@ -40,6 +40,10 @@ rr_status_t rr_segment_open(const char *path, uint32_t block_bytes, const uint8_
 		if (st == RR_OK && res != RR_SCAN_BLOCK) {
 			break;
 		}
+	}
+
+	if (st == RR_OK && res == RR_SCAN_TORN && scan.next_offset < synced_next) {
+		st = RR_ERR_CORRUPT;
 	}
 
 	if (st == RR_OK && res == RR_SCAN_TORN) {

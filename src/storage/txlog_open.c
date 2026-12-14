@@ -139,6 +139,7 @@ rr_status_t rr_txlog_open(const rr_txlog_config_t *cfg, rr_txlog_t **out)
 	memcpy(log->dir, cfg->dir, strlen(cfg->dir) + 1);
 	log->group_id = cfg->group_id;
 	log->file_bytes = cfg->file_bytes != 0 ? cfg->file_bytes : RR_TXLOG_FILE_BYTES_DEFAULT;
+	log->synced_through = cfg->synced_through;
 
 	if (cfg->kek != NULL) {
 		memcpy(log->kek, cfg->kek, RR_KEY_BYTES);

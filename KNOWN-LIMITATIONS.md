@@ -87,6 +87,27 @@ and a disk read error. Alert on degraded health (`rr_health` exit 6), not only o
 Fix planned: yes. The per-group member commands of V5-5 repair one group without a restart.
 
 
+## Damage to the newest writes, after the last checkpoint, is taken for a torn write
+
+What happens: when rrd opens a group, the last block of the log and of each topic segment may
+fail its check. A block at or below the group's last checkpoint was synced, so the damage is
+reported: the group is held out (the cluster group stops the node) and no byte is changed. A
+block written after the last checkpoint cannot be told apart from a write that a crash cut short,
+so it is cut off as a torn write, with no error. That is up to `[storage] checkpoint_interval`
+of writes (30 seconds by default), and on a follower the entries it holds past its applied index.
+
+Who is affected: a node whose disk damages its newest data (a bad sector, a bit flip) and then
+restarts before the next checkpoint. In a cluster the cut entries come back from the other copies;
+on a standalone node they are lost.
+
+What to do: keep `checkpoint_interval` short where the newest writes matter, and use disks that
+report read errors. A damaged block below the checkpoint stays on disk for a repair from a backup
+or from the other copies.
+
+Fix planned: yes, in GitHub issue 178: a mark of the synced end after each sync tells the two
+apart. A command that drops a damaged tail on purpose is GitHub issue 184.
+
+
 ## A node that lost its cluster group serves nothing until it is repaired
 
 What happens: a node that held a copy of the cluster group and starts without its saved state

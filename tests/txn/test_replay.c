@@ -162,7 +162,7 @@ static int open_segments(bool create)
 			cfg.partition_map_version = 1;
 			CHECK(rr_segment_create(&cfg, &segs[p]) == RR_OK);
 		} else {
-			CHECK(rr_segment_open(paths[p], 0, NULL, &segs[p]) == RR_OK);
+			CHECK(rr_segment_open(paths[p], 0, NULL, 0, &segs[p]) == RR_OK);
 		}
 	}
 

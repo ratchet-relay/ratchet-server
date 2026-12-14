@@ -173,8 +173,8 @@ rr_status_t rr_txlog_check_entry(rr_block_scan_t *s, const rr_block_header_t *h,
 	return RR_OK;
 }
 
-static rr_status_t scan_file(txlog_file_t *f, bool is_last, uint64_t *term, bool *has_term,
-                             rr_aead_t *aead)
+static rr_status_t scan_file(txlog_file_t *f, bool is_last, uint64_t synced_through, uint64_t *term,
+                             bool *has_term, rr_aead_t *aead)
 {
 	rr_block_scan_t scan;
 	rr_scan_result_t res = RR_SCAN_END;
@@ -216,6 +216,11 @@ static rr_status_t scan_file(txlog_file_t *f, bool is_last, uint64_t *term, bool
 	}
 
 	if (st == RR_OK && res == RR_SCAN_TORN && !is_last) {
+		st = RR_ERR_CORRUPT;
+	}
+
+	/* The tail of the last file is cut off below, so it must hold no entry that was synced. */
+	if (st == RR_OK && is_last && scan.pos < scan.file_size && scan.next_offset <= synced_through) {
 		st = RR_ERR_CORRUPT;
 	}
 
@@ -263,7 +268,13 @@ rr_status_t rr_txlog_file_load(rr_txlog_t *log, uint64_t first_index, bool is_la
 		st = rr_file_pread(&f.file, raw, sizeof(raw), 0, &n);
 	}
 
-	if (st == RR_OK && is_last && (n < sizeof(raw) || all_zero(raw, sizeof(raw)))) {
+	bool torn_head = st == RR_OK && (n < sizeof(raw) || all_zero(raw, sizeof(raw)));
+
+	if (torn_head && is_last && first_index <= log->synced_through) {
+		st = RR_ERR_CORRUPT;
+	}
+
+	if (st == RR_OK && torn_head && is_last) {
 		/* A crash while the file was made. It holds no entry. */
 		rr_file_close(&f.file);
 		*dropped = true;
@@ -280,7 +291,7 @@ rr_status_t rr_txlog_file_load(rr_txlog_t *log, uint64_t first_index, bool is_la
 	}
 
 	if (st == RR_OK) {
-		st = scan_file(&f, is_last, term, has_term, f.aead);
+		st = scan_file(&f, is_last, log->synced_through, term, has_term, f.aead);
 	}
 
 	if (st == RR_OK) {

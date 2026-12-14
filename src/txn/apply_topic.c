@@ -67,7 +67,7 @@ static rr_status_t add_new(rr_apply_t *a, const rr_topic_def_t *def)
 		return RR_ERR_NOMEM;
 	}
 
-	rr_status_t st = files ? a->topic_ops.open_topic(a->topic_ops.ctx, def, segs) : RR_OK;
+	rr_status_t st = files ? a->topic_ops.open_topic(a->topic_ops.ctx, def, NULL, segs) : RR_OK;
 
 	if (st == RR_OK) {
 		rr_apply_topic_t t = {.topic_id = def->topic_id,

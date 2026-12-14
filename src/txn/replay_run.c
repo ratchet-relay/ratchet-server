@@ -71,7 +71,9 @@ static rr_status_t add_saved_topic(const rr_replay_config_t *cfg, const rr_meta_
 		return RR_ERR_NOMEM;
 	}
 
-	rr_status_t st = files ? cfg->topic_ops->open_topic(cfg->topic_ops->ctx, &def, segs) : RR_OK;
+	rr_status_t st =
+	    files ? cfg->topic_ops->open_topic(cfg->topic_ops->ctx, &def, mt->next_offsets, segs)
+		      : RR_OK;
 
 	if (st == RR_OK && files) {
 		rr_replay_topic_t rt = {

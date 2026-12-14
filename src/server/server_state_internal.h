@@ -479,6 +479,10 @@ const char *rr_server_group_name(const struct rr_server *srv, uint32_t id);
  */
 rr_status_t rr_server_recover(rr_server_group_t *g);
 
+/* The checkpoint's applied index in g->dir, 0 when there is none: every entry up to it is synced.
+ */
+rr_status_t rr_server_recover_synced_index(const rr_server_group_t *g, uint64_t *index);
+
 /*
  * Check server_role against the saved state. Standalone drops every [cluster] value. A clustered
  * node needs a node certificate with the node SAN. Each problem logs one ERROR line. Call after
@@ -497,7 +501,8 @@ void rr_srvfound_drop(struct rr_server *srv);
  * <topics_dir>/<name> and one file per partition when they are missing, opens them when they exist,
  * and keeps every writer in srv->segs. ctx is the server.
  */
-rr_status_t rr_server_open_topic(void *ctx, const rr_topic_def_t *def, rr_segment_t **segments);
+rr_status_t rr_server_open_topic(void *ctx, const rr_topic_def_t *def, const uint64_t *synced_next,
+                                 rr_segment_t **segments);
 
 /*
  * Remove the segment files of dead topics from one topic folder. A file is dead when its header

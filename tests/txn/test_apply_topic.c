@@ -71,9 +71,11 @@ static void clean(void)
 }
 
 /* Open the file of each partition, or create it: the same contract as the server's ops. */
-static rr_status_t fake_open(void *ctx, const rr_topic_def_t *def, rr_segment_t **segments)
+static rr_status_t fake_open(void *ctx, const rr_topic_def_t *def, const uint64_t *synced_next,
+                             rr_segment_t **segments)
 {
 	(void) ctx;
+	RR_UNUSED(synced_next);
 	open_calls++;
 
 	if (fail_open) {
@@ -87,7 +89,7 @@ static rr_status_t fake_open(void *ctx, const rr_topic_def_t *def, rr_segment_t 
 		snprintf(path, sizeof(path), "%s/t%u-p%u.prt", DIR_NAME, (unsigned) def->topic_id,
 		         (unsigned) p);
 
-		rr_status_t st = rr_segment_open(path, 0, NULL, &seg);
+		rr_status_t st = rr_segment_open(path, 0, NULL, 0, &seg);
 
 		if (st == RR_ERR_NOT_FOUND) {
 			rr_segment_config_t cfg = {0};
