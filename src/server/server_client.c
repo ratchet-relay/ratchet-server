@@ -713,7 +713,8 @@ static bool dry_run_routed(struct rr_server *srv, const char *name, uint32_t req
 
 /*
  * Raft thread. A dry run answers at once. A drop waits in cl_pending like a create, and its answer
- * carries the counts that were measured just before the entry was proposed.
+ * carries the counts that were measured just before the entry was proposed. A topic not known here
+ * first waits for current cluster state.
  */
 static void handle_topic_drop(struct rr_server *srv, client_req_t *req)
 {
@@ -748,6 +749,10 @@ static void handle_topic_drop(struct rr_server *srv, client_req_t *req)
 	}
 
 	st = rr_server_topic_drop_impact(srv, m.name, &req->impact);
+
+	if (st == RR_ERR_NOT_FOUND && rr_srvtwait_unknown(srv, req, m.request_id)) {
+		return;
+	}
 
 	if (st == RR_OK && dry) {
 		drop_reply(req->reply, m.request_id, RR_NET_DROP_DRY_RUN, 0, &req->impact);
@@ -832,7 +837,7 @@ static void alter_status(struct rr_server *srv, rr_status_t st, uint32_t request
 
 /*
  * Raft thread. A dry run, and a change that alters nothing, answer at once. A change waits in
- * cl_pending like a create.
+ * cl_pending like a create. A topic not known here first waits for current cluster state.
  */
 static void handle_topic_alter(struct rr_server *srv, client_req_t *req)
 {
@@ -875,6 +880,10 @@ static void handle_topic_alter(struct rr_server *srv, client_req_t *req)
 	spec.confirm_reduction = (m.flags & RR_NET_ALTER_CONFIRM_REDUCTION) != 0;
 
 	rr_status_t st = rr_server_topic_alter_impact(srv, &spec, &req->alter_impact);
+
+	if (st == RR_ERR_NOT_FOUND && rr_srvtwait_unknown(srv, req, m.request_id)) {
+		return;
+	}
 
 	if (st == RR_OK && dry) {
 		alter_reply(req->reply, m.request_id, RR_NET_ALTER_DRY_RUN, 0,

@@ -602,9 +602,27 @@ static uint16_t stage_message(struct rr_server *srv, txn_session_t *s,
 	return 0;
 }
 
+/*
+ * A message whose topic this node did not know aborted its transaction, and the request waited for
+ * current cluster state: UNKNOWN_TOPIC only for a topic that does not exist, else BUSY (retry the
+ * transaction).
+ */
+static void answer_missed(struct rr_server *srv, client_req_t *req, uint32_t rid)
+{
+	uint32_t id = 0;
+	bool exists = rr_apply_find_topic_name(srv->cluster.replay.apply, req->name, &id) == RR_OK;
+
+	reply_error(srv, req, rid, exists ? RR_NET_ERR_BUSY : RR_NET_ERR_UNKNOWN_TOPIC);
+}
+
 static void publish_in_txn(struct rr_server *srv, client_req_t *req, const rr_net_publish_t *head,
                            rr_net_publish_iter_t *it)
 {
+	if (req->txn_missed) {
+		answer_missed(srv, req, head->request_id);
+		return;
+	}
+
 	txn_session_t *s = find(srv, req->session_id);
 	rr_server_group_t *group =
 	    s != NULL ? s->group : rr_server_group_find_data(srv, RR_GROUP_DEFAULT_ID);
@@ -612,6 +630,7 @@ static void publish_in_txn(struct rr_server *srv, client_req_t *req, const rr_ne
 	uint16_t code = 0;
 	rr_ext_verdict_t verdict;
 	bool rejected = false;
+	bool missed = false;
 
 	if (s == NULL && group == NULL) {
 		rr_srvcl_redirect_elsewhere(srv, RR_GROUP_DEFAULT_ID, head->request_id, req->reply);
@@ -653,6 +672,11 @@ static void publish_in_txn(struct rr_server *srv, client_req_t *req, const rr_ne
 			    rr_srvcl_topic_access(srv, req->principal, m.topic, RR_ACL_PUBLISH, &topic_id, &g);
 		}
 
+		if (code == 0 && topic_id == 0) {
+			missed = true;
+			memcpy(req->name, m.topic, strlen(m.topic) + 1u);
+		}
+
 		if (code == 0 && topic_id != 0 && g != s->group) {
 			code = RR_NET_ERR_TXN_GROUPS;
 		}
@@ -689,7 +713,10 @@ static void publish_in_txn(struct rr_server *srv, client_req_t *req, const rr_ne
 		hook_txn_abort(s, RR_EXT_ABORT_ERROR);
 		abort_session(srv, s);
 
-		if (rejected) {
+		if (missed && code == RR_NET_ERR_UNKNOWN_TOPIC &&
+		    rr_srvtwait_unknown(srv, req, head->request_id)) {
+			req->txn_missed = true;
+		} else if (rejected) {
 			rr_srvhook_reject_reply(req, head->request_id, &verdict);
 			rr_srvcl_complete(srv, req);
 		} else {

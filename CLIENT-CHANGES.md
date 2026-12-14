@@ -36,6 +36,27 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-13 · (this commit) · Server behavior: more topic requests wait on a node that lags
+
+- Before: a node whose copy of the cluster group had not yet applied a topic create answered these
+  with `UNKNOWN_TOPIC` at once, for a topic that exists:
+  - `TOPIC_DROP` and `TOPIC_ALTER`, dry run or not, on the leader of the topic's data group (or of
+    the default group) when that node does not lead the cluster group;
+  - `PUBLISH` inside an open transaction (after `BEGIN`);
+  - `EXT_COMMAND` with a topic, on a cluster leader elected a moment ago.
+- Now `TOPIC_DROP` and `TOPIC_ALTER` that find no topic wait for current cluster state, as
+  `SUBSCRIBE`, `SAMPLE`, `BEGIN` and `PUBLISH` (a message alone) do (entry "UNKNOWN_TOPIC only from
+  current cluster state" below), then run again: a real drop or alter of a topic that exists is
+  then redirected to the cluster leader, as for any node that does not lead it.
+- `PUBLISH` in a transaction that names a topic this node does not know still aborts the
+  transaction at once, but the answer waits for current cluster state: `UNKNOWN_TOPIC` if the
+  topic does not exist, else `BUSY`. Retry the whole transaction after `BUSY`. This replaces the
+  "Still `UNKNOWN_TOPIC` at once" note of that entry.
+- `EXT_COMMAND` with a topic, on a cluster leader that has not yet applied the entries of its own
+  term, answers `BUSY`, as topic changes on such a leader already did.
+- Impact: optional. An unknown topic is answered after one read index round trip. An SDK should
+  retry `BUSY` on these requests; `librr_client` leaves the retry to the caller.
+
 ### 2026-12-13 · (this commit) · Server behavior: an enable before every node reported is BUSY
 
 - `TOPIC_EXT` with an enable and `TOPIC_CREATE` with extensions answered `ERROR EXT_MISSING` for a
