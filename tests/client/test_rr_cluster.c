@@ -477,6 +477,7 @@ static int membership(void)
 	snprintf(args, sizeof(args), "add-node --read-only --node=127.0.0.1:%u",
 	         (unsigned) tc_ports[3]);
 	CHECK(run_admin(args) == 0 && output_has("accepted") && output_has("node id"));
+	CHECK(tc_wait_joiner_member() == 0);
 	CHECK(wait_row(3, "read-only"));
 	snprintf(args, sizeof(args), "transfer-leader --group=cluster --node=127.0.0.1:%u",
 	         (unsigned) tc_ports[3]);
