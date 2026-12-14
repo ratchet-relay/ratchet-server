@@ -3232,6 +3232,75 @@ static int test_prepared_pins_log(void)
 	return 0;
 }
 
+static int g_prepare_held;
+
+static void prepare_held_sink(void *ctx, rr_log_level_t level, const char *line, size_t len)
+{
+	char buf[RR_LOG_LINE_MAX + 1];
+
+	RR_UNUSED(ctx);
+	memcpy(buf, line, len);
+	buf[len] = '\0';
+	g_prepare_held += level == RR_LOG_ERROR && strstr(buf, "held out on this node") != NULL &&
+	                  strstr(buf, "(group = 1,") != NULL;
+}
+
+/* Keeps the lowest log file name: the names are of one width. */
+static rr_status_t lowest_log(const char *name, void *ctx)
+{
+	char *low = ctx;
+
+	if (strncmp(name, "log-", 4) == 0 && (low[0] == '\0' || strcmp(name, low) < 0)) {
+		snprintf(low, 64, "%s", name);
+	}
+
+	return RR_OK;
+}
+
+/* A PREPARE entry that the checkpoint names and the log lost is lost data: the group is held out.
+ */
+static int test_prepared_entry_lost(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint32_t topic = 0;
+	uint8_t id[RR_NET_TXN_ID_BYTES];
+	char low[64] = "";
+	char path[256];
+
+	clean_nodes();
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "pt", 1, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 1, &topic));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH, USER, "pt", &r) == 0);
+	CHECK(begin_publish_prepare(&user, 10, 1, &r, id) == 0);
+
+	/* The PREPARE entry pins the first log file while later files roll and the checkpoint moves. */
+	for (uint32_t i = 0; i < 40; i++) {
+		CHECK(publish(&user, 100 + i, RR_NET_PUBLISH_ALONE, "pt", (uint8_t) (10 + i), 100000, &r) ==
+		      0);
+		CHECK(is_publish_ok(&r, 100 + i, 1, RR_NET_MSG_OK, 0));
+	}
+
+	sleep_ms(400);
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+
+	CHECK(rr_dir_list(ROOT "/n1/txlog/1", lowest_log, low) == RR_OK && low[0] != '\0');
+	snprintf(path, sizeof(path), ROOT "/n1/txlog/1/%s", low);
+	CHECK(rr_file_unlink(path) == RR_OK);
+	g_prepare_held = 0;
+	rr_log_set_sink(prepare_held_sink, NULL);
+	CHECK(start_nodes(1, ADMIN) == 0);
+	stop_nodes(1);
+	rr_log_set_sink(NULL, NULL);
+	CHECK(g_prepare_held == 1);
+	return 0;
+}
+
 static int test_no_admin_configured(void)
 {
 	rrt_client_t admin;
@@ -7984,6 +8053,7 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(leader_reports),
     RRT_CASE(prepared_age),
     RRT_CASE(prepared_pins_log),
+    RRT_CASE(prepared_entry_lost),
     RRT_CASE(no_admin_configured),
     RRT_CASE(redirect),
 };

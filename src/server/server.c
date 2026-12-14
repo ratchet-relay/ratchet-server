@@ -182,7 +182,7 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 	}
 
 	if (st == RR_OK) {
-		st = rr_server_group_open_all(srv);
+		rr_server_group_open_all(srv);
 	}
 
 	for (rr_server_group_t *g = srv->groups; g != NULL && st == RR_OK; g = g->next) {

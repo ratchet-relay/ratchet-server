@@ -343,6 +343,9 @@ struct rr_server {
 	uint64_t group_retry_us;     /* Raft thread: no group is opened before this time */
 	uint64_t founding_proposed; /* Raft thread: the FOUNDING_LIST index proposed here, 0 for none */
 	uint64_t unlist_seen; /* Raft thread: the cluster applied index of the last unlisted check */
+	/* Raft thread: data groups whose open failed for good, not tried again until a restart. */
+	uint32_t open_held[RR_META_GROUPS_MAX];
+	uint32_t open_held_count;
 
 	/* The Raft loop sleeps on wake_cv. The flusher done callback and stop signal it. */
 	rr_mutex_t wake_mu;
@@ -442,14 +445,15 @@ rr_status_t rr_server_group_found(struct rr_server *srv, uint32_t id, uint64_t i
 
 /*
  * Open and start every group of the group table that lists this node, or of which it has a copy,
- * and is not open. A group that fails to open stays closed and the others are tried: the next try
- * waits. Only RR_ERR_CORRUPT is returned. A group whose copy is lost (rr_srvheld_lost) is not
- * opened and is not a failure: it is logged, the others open, and the next try waits. Raft thread,
- * or before the server runs.
+ * and is not open. A group that fails to open stays closed and the others are tried. A failure that
+ * can clear is tried again after a wait. A failure that cannot clear while the node runs (damaged
+ * or missing saved data, a setting that does not fit the saved files) holds the group out until a
+ * restart. A group whose copy is lost (rr_srvheld_lost) is not opened: it is logged, the others
+ * open, and the next try waits. Raft thread, or before the server runs.
  */
-rr_status_t rr_server_group_open_all(struct rr_server *srv);
+void rr_server_group_open_all(struct rr_server *srv);
 
-/* The same each tick. Only lost data is an error: another failure is logged and tried again. */
+/* The same each tick, after the deletes of groups this node no longer holds. */
 rr_status_t rr_server_group_tick(struct rr_server *srv);
 
 /* The group of an id, the cluster group included, or NULL. */

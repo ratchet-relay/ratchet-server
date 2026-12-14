@@ -181,7 +181,6 @@ static int test_refuse_to_start(void)
 	clean();
 	CHECK(rr_dir_create(ROOT) == RR_OK);
 
-	/* A damaged metadata file stops the start. */
 	make_config(&cfg, false);
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK && default_ready(srv) == 0);
 	rr_server_destroy(srv);
@@ -190,13 +189,20 @@ static int test_refuse_to_start(void)
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
 	rr_server_destroy(srv);
 
+	/* A damaged metadata file of a data group holds that group out: the node starts. */
 	rr_file_t f;
 
 	CHECK(rr_file_open(META, RR_FILE_WRITE, &f) == RR_OK);
 	CHECK(rr_file_pwrite(&f, "x", 1, 20) == RR_OK);
 	rr_file_close(&f);
 	srv = NULL;
-	CHECK(rr_server_create(&cfg, &srv) == RR_ERR_CORRUPT && srv == NULL);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK && srv != NULL);
+#ifdef RR_TEST_HOOKS
+	static rr_server_test_group_t tg;
+
+	CHECK(rr_server_test_group(srv, 1, &tg) == RR_ERR_NOT_FOUND);
+#endif
+	rr_server_destroy(srv);
 	return 0;
 }
 
@@ -1040,7 +1046,7 @@ static int test_topic_drop_crash(void)
 	return 0;
 }
 
-/* A topic file that the checkpoint says held messages is lost data: the node refuses to start. */
+/* A topic file that the checkpoint says held messages is lost data: its group is held out. */
 static int test_topic_file_lost(void)
 {
 	static rr_config_t cfg;
@@ -1057,7 +1063,13 @@ static int test_topic_file_lost(void)
 
 	CHECK(rr_file_unlink(TOPICS "/1/orders" SEG_FILE) == RR_OK);
 	srv = NULL;
-	CHECK(rr_server_create(&cfg, &srv) == RR_ERR_CORRUPT && srv == NULL);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK && srv != NULL);
+#ifdef RR_TEST_HOOKS
+	static rr_server_test_group_t tg;
+
+	CHECK(rr_server_test_group(srv, 1, &tg) == RR_ERR_NOT_FOUND);
+#endif
+	rr_server_destroy(srv);
 	return 0;
 }
 
@@ -1972,6 +1984,7 @@ static int test_standalone_lost_group(void)
 
 #ifdef RR_TEST_HOOKS
 static int g_open_failed;
+static int g_open_held;
 
 static void open_failed_sink(void *ctx, rr_log_level_t level, const char *line, size_t len)
 {
@@ -1981,6 +1994,7 @@ static void open_failed_sink(void *ctx, rr_log_level_t level, const char *line, 
 	memcpy(buf, line, len);
 	buf[len] = '\0';
 	g_open_failed += level == RR_LOG_ERROR && strstr(buf, "cannot open a group") != NULL;
+	g_open_held += level == RR_LOG_ERROR && strstr(buf, "held out on this node") != NULL;
 }
 #endif
 
@@ -2053,14 +2067,28 @@ static int test_group_open_fails(void)
 	CHECK(standalone_runs(srv, 2) == 0 && standalone_runs(srv, 3) == 0 && g_open_failed == 1);
 	rr_server_destroy(srv);
 
-	/* A damaged copy after a group that cannot open still stops the node. */
+	/* A damaged copy is held out and the node runs: only the group that can open is tried again. */
 	static const uint8_t junk[64];
 
 	CHECK(rr_file_open(TXLOG "/3/meta.mta", RR_FILE_WRITE, &f) == RR_OK);
 	CHECK(rr_file_pwrite(&f, junk, sizeof(junk), 0) == RR_OK);
 	rr_file_close(&f);
 	CHECK(chmod(TXLOG "/2", 0) == 0);
-	CHECK(rr_server_create(&cfg, &srv) == RR_ERR_CORRUPT);
+	g_open_failed = 0;
+	g_open_held = 0;
+	rr_log_set_sink(open_failed_sink, NULL);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(rr_server_test_group(srv, 2, &tg) == RR_ERR_NOT_FOUND);
+	CHECK(rr_server_test_group(srv, 3, &tg) == RR_ERR_NOT_FOUND);
+	CHECK(g_open_failed == 2 && g_open_held == 1);
+	rr_server_test_clock_hold(true);
+	rr_server_test_clock_advance(5000001u);
+	CHECK(tick_for(srv, 50) == 0);
+	rr_server_test_clock_hold(false);
+	rr_log_set_sink(NULL, NULL);
+	CHECK(g_open_failed == 3 && g_open_held == 1);
+	rr_server_destroy(srv);
 	CHECK(chmod(TXLOG "/2", 0755) == 0);
 #endif
 	return 0;
@@ -2347,6 +2375,101 @@ static int write_at(const char *path, const void *buf, size_t len, uint64_t off)
 	CHECK(rr_file_open(path, RR_FILE_READ | RR_FILE_WRITE | RR_FILE_CREATE, &f) == RR_OK);
 	CHECK(rr_file_pwrite(&f, buf, len, off) == RR_OK && rr_file_sync(&f) == RR_OK);
 	rr_file_close(&f);
+	return 0;
+}
+
+#ifdef RR_TEST_HOOKS
+/* Start with group 2 damaged: it is held out, group 3 runs, and group 2 is not tried again. */
+static int group_2_held(const rr_config_t *cfg)
+{
+	static rr_server_test_group_t tg;
+	rr_server_t *srv = NULL;
+
+	g_open_failed = 0;
+	g_open_held = 0;
+	rr_log_set_sink(open_failed_sink, NULL);
+	CHECK(rr_server_create(cfg, &srv) == RR_OK);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(rr_server_test_group(srv, 2, &tg) == RR_ERR_NOT_FOUND && standalone_runs(srv, 3) == 0);
+	CHECK(g_open_failed == 1 && g_open_held == 1);
+	rr_server_test_clock_hold(true);
+
+	for (int i = 0; i < 3; i++) {
+		rr_server_test_clock_advance(5000001u);
+		CHECK(tick_for(srv, 50) == 0);
+	}
+
+	rr_server_test_clock_hold(false);
+	rr_log_set_sink(NULL, NULL);
+	CHECK(rr_server_test_group(srv, 2, &tg) == RR_ERR_NOT_FOUND);
+	CHECK(g_open_failed == 1 && g_open_held == 1);
+	rr_server_destroy(srv);
+	return 0;
+}
+#endif
+
+/*
+ * A segment from another format version, or with the header of another topic, cannot open while
+ * the node runs: its group is held out until a restart, and opens once the file is back.
+ */
+static int test_group_open_lasting(void)
+{
+#ifdef RR_TEST_HOOKS
+	static rr_server_test_group_t tg;
+	static rr_config_t cfg;
+	rr_server_t *srv = NULL;
+	rr_server_topic_spec_t bills = {.name = "bills", .group = "billing", .create_group = true};
+	rr_server_topic_spec_t audit = {.name = "audit", .group = "audit", .create_group = true};
+	uint8_t raw[RR_FILE_HEADER_BYTES];
+	uint8_t bad[RR_FILE_HEADER_BYTES];
+	rr_file_header_t h;
+	uint32_t id = 0;
+	uint64_t index = 0;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(&cfg, false);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(rr_server_topic_create(srv, &bills, &id, &index) == RR_OK);
+	CHECK(run_topic(srv, index, id) == 0);
+	CHECK(rr_server_topic_create(srv, &audit, &id, &index) == RR_OK);
+	CHECK(run_topic(srv, index, id) == 0);
+	CHECK(standalone_runs(srv, 2) == 0 && standalone_runs(srv, 3) == 0);
+	rr_server_destroy(srv);
+	CHECK(read_header(TOPICS "/2/bills" SEG_FILE, raw) == 0);
+
+	/* Another format version: the header CRC is right, so the file is whole. */
+	memcpy(bad, raw, sizeof(bad));
+	rr_put_le16(bad + 4, (uint16_t) (RR_FILE_VERSION + 1u));
+	rr_put_le32(bad + RR_FILE_HEADER_BYTES - 4u, rr_crc32c(bad, RR_FILE_HEADER_BYTES - 4u));
+	CHECK(write_at(TOPICS "/2/bills" SEG_FILE, bad, sizeof(bad), 0) == 0);
+	CHECK(group_2_held(&cfg) == 0);
+
+	/* The header of another topic. */
+	CHECK(rr_file_header_decode(raw, &h) == RR_OK);
+	h.topic_id += 98;
+	rr_file_header_encode(&h, bad);
+	CHECK(write_at(TOPICS "/2/bills" SEG_FILE, bad, sizeof(bad), 0) == 0);
+	CHECK(group_2_held(&cfg) == 0);
+
+	/* With the file back, a restart opens the group. */
+	CHECK(write_at(TOPICS "/2/bills" SEG_FILE, raw, sizeof(raw), 0) == 0);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+
+	uint64_t start = 0;
+	uint64_t now = 0;
+
+	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
+
+	while (rr_server_test_group(srv, 2, &tg) != RR_OK || !tg.leader) {
+		CHECK(tick_for(srv, 10) == 0);
+		CHECK(rr_clock_monotonic_us(&now) == RR_OK && now - start < rrt_ms(20000) * 1000u);
+	}
+
+	CHECK(standalone_runs(srv, 2) == 0 && standalone_runs(srv, 3) == 0);
+	rr_server_destroy(srv);
+#endif
 	return 0;
 }
 
@@ -3789,8 +3912,8 @@ int main(void)
 	    test_reload_extensions() != 0 || test_reload_ext_settings() != 0 || test_topic_ext() != 0 ||
 	    test_ext_restore() != 0 || test_ext_missing() != 0 || test_standalone_new_group() != 0 ||
 	    test_unknown_group() != 0 || test_standalone_lost_group() != 0 ||
-	    test_group_open_fails() != 0 || test_group_delete() != 0 || test_ext_file() != 0 ||
-	    test_run_and_stop() != 0) {
+	    test_group_open_fails() != 0 || test_group_open_lasting() != 0 ||
+	    test_group_delete() != 0 || test_ext_file() != 0 || test_run_and_stop() != 0) {
 		clean();
 		return 1;
 	}
