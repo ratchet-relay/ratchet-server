@@ -104,12 +104,18 @@ rr_status_t rr_server_cluster_open(struct rr_server *srv)
 	lcfg.group_id = g->id;
 	lcfg.file_bytes = srv->cfg.global.cluster_txlog_file_bytes;
 	lcfg.kek = srv->has_kek ? srv->kek : NULL;
+	st = rr_server_recover_synced_index(g, &lcfg.synced_through);
+
+	if (st != RR_OK) {
+		return st;
+	}
 
 	st = rr_txlog_open(&lcfg, &g->log);
 
 	if (st != RR_OK) {
-		RR_LOG_ERROR("cannot open the cluster group log, status %d (txlog_dir = %s)", (int) st,
-		             srv->cfg.global.txlog_dir);
+		RR_LOG_ERROR("cannot open the cluster group log, status %d (synced through entry %llu, "
+		             "txlog_dir = %s)",
+		             (int) st, (unsigned long long) lcfg.synced_through, srv->cfg.global.txlog_dir);
 		return st;
 	}
 

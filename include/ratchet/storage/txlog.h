@@ -28,13 +28,16 @@ typedef struct rr_txlog rr_txlog_t;
 typedef struct rr_txlog_config {
 	const char *dir; /* made if missing; its parent must exist. At most 480 bytes */
 	uint32_t group_id;
-	uint64_t file_bytes; /* reserved per file, 0 means the default */
-	const uint8_t *kek;  /* RR_KEY_BYTES long. NULL means no encryption */
+	uint64_t file_bytes;     /* reserved per file, 0 means the default */
+	uint64_t synced_through; /* every entry up to it was synced before; 0 means unknown */
+	const uint8_t *kek;      /* RR_KEY_BYTES long. NULL means no encryption */
 } rr_txlog_config_t;
 
 /*
  * Open or create. Recovery reads every file: a torn last entry is cut off, a torn new file is
- * removed. Damage anywhere else, a gap between files, or another group id returns an error. All
+ * removed, unless the entry or the file starts at or below synced_through: that is damage to
+ * synced data and returns RR_ERR_CORRUPT with no byte changed. Damage anywhere else, a gap
+ * between files, or another group id returns an error. All
  * entries that survive are synced before open returns. The kek must be given exactly when the
  * files are encrypted, else RR_ERR_INVALID. A wrong KEK returns RR_ERR_CRYPTO.
  */

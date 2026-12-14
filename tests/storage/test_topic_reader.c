@@ -430,13 +430,13 @@ static int test_file_list_and_torn(void)
 
 	/* An empty file and a short file are torn. */
 	CHECK(rr_segment_file_path(DIR, 2, 500, path, sizeof(path)) == RR_OK);
-	CHECK(rr_segment_drop_torn(path, &dropped) == RR_OK && dropped);
+	CHECK(rr_segment_drop_torn(path, 500, 500, &dropped) == RR_OK && dropped);
 	CHECK(rr_segment_list(DIR, 2, &bases, &n) == RR_OK && n == 2);
 	rr_free(bases);
 	CHECK(rr_segment_file_path(DIR, 2, 70, path, sizeof(path)) == RR_OK);
 	f = fopen(path, "wb");
 	CHECK(f != NULL && fwrite("abc", 1, 3, f) == 3 && fclose(f) == 0);
-	CHECK(rr_segment_drop_torn(path, &dropped) == RR_OK && dropped);
+	CHECK(rr_segment_drop_torn(path, 0, 0, &dropped) == RR_OK && dropped);
 
 	/* A header of zeros is torn, a header with content is not. */
 	CHECK(rr_segment_file_path(DIR, 2, 0, path, sizeof(path)) == RR_OK);
@@ -445,14 +445,19 @@ static int test_file_list_and_torn(void)
 	uint8_t zeros[RR_FILE_HEADER_BYTES] = {0};
 
 	CHECK(f != NULL && fwrite(zeros, 1, sizeof(zeros), f) == sizeof(zeros) && fclose(f) == 0);
-	CHECK(rr_segment_drop_torn(path, &dropped) == RR_OK && dropped);
+
+	/* The same file below the synced offset held messages: it stays. */
+	CHECK(rr_segment_drop_torn(path, 0, 1, &dropped) == RR_ERR_CORRUPT && !dropped);
+	CHECK(rr_segment_list(DIR, 2, &bases, &n) == RR_OK && n == 1 && bases[0] == 0);
+	rr_free(bases);
+	CHECK(rr_segment_drop_torn(path, 0, 0, &dropped) == RR_OK && dropped);
 
 	rr_segment_t *seg;
 
 	CHECK(make_segment(2, 0, NULL, &seg) == 0);
 	rr_segment_close(seg);
-	CHECK(rr_segment_drop_torn(path, &dropped) == RR_OK && !dropped);
-	CHECK(rr_segment_drop_torn(DIR "/00002/00000000000000000099.prt", &dropped) ==
+	CHECK(rr_segment_drop_torn(path, 0, 0, &dropped) == RR_OK && !dropped);
+	CHECK(rr_segment_drop_torn(DIR "/00002/00000000000000000099.prt", 0, 0, &dropped) ==
 	          RR_ERR_NOT_FOUND &&
 	      !dropped);
 

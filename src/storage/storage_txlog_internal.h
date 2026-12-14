@@ -40,6 +40,7 @@ struct rr_txlog {
 	char dir[TXLOG_PATH_MAX];
 	uint32_t group_id;
 	uint64_t file_bytes;
+	uint64_t synced_through;
 	uint8_t kek[RR_KEY_BYTES];
 	bool encrypted;
 	txlog_file_t *files; /* ascending by first_index, the last one takes appends */
@@ -70,8 +71,8 @@ rr_status_t rr_txlog_file_create(rr_txlog_t *log, uint64_t first_index, uint64_t
 
 /*
  * Open an existing file, check it and add it. is_last allows a torn tail (cut off) and a torn
- * header (the file is removed, and *dropped is set). *term and *has_term carry the last term over
- * from the file before and are updated.
+ * header (the file is removed, and *dropped is set) above log->synced_through. *term and *has_term
+ * carry the last term over from the file before and are updated.
  */
 rr_status_t rr_txlog_file_load(rr_txlog_t *log, uint64_t first_index, bool is_last, uint64_t *term,
                                bool *has_term, bool *dropped);

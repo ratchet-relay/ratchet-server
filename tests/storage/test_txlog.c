@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "ratchet/crypto/crypto.h"
+#include "ratchet/format/block.h"
 #include "ratchet/format/file_header.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/file.h"
@@ -740,6 +741,108 @@ static int test_damage(const uint8_t *kek)
 	return 0;
 }
 
+static uint8_t kept[1 << 16];
+
+static rr_status_t open_synced(const uint8_t *kek, uint64_t file_bytes, uint64_t synced,
+                               rr_txlog_t **out)
+{
+	rr_txlog_config_t cfg;
+
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.dir = DIR_NAME;
+	cfg.group_id = GROUP;
+	cfg.file_bytes = file_bytes;
+	cfg.synced_through = synced;
+	cfg.kek = kek;
+	return rr_txlog_open(&cfg, out);
+}
+
+/* The open refuses with no byte changed, then opens one entry lower with the bad entry cut. */
+static int refuse_then_cut(const uint8_t *kek, const char *path, uint64_t file_bytes, uint64_t last)
+{
+	rr_txlog_t *log;
+	size_t len;
+	size_t kept_len;
+
+	CHECK(load_file(path, &kept_len) == 0);
+	memcpy(kept, orig, kept_len);
+	CHECK(open_synced(kek, file_bytes, last, &log) == RR_ERR_CORRUPT);
+	CHECK(load_file(path, &len) == 0 && len == kept_len && memcmp(orig, kept, len) == 0);
+	CHECK(open_synced(kek, file_bytes, last - 1, &log) == RR_OK);
+	CHECK(rr_txlog_last_index(log) == last - 1 && check_all(log) == 0);
+	rr_txlog_close(log);
+	return 0;
+}
+
+/* Damage to an entry at or below synced_through is never taken for a torn write. */
+static int test_synced_damage(const uint8_t *kek)
+{
+	rr_txlog_t *log;
+	firsts_t f;
+	char path[256];
+	size_t len;
+
+	clean();
+	CHECK(open_log(kek, 0, &log) == 0 && append_n(log, 9, 1) == 0);
+	CHECK(rr_txlog_sync(log) == RR_OK);
+
+	uint64_t s9 = rr_txlog_active_bytes(log);
+
+	CHECK(append_n(log, 1, 1) == 0 && rr_txlog_sync(log) == RR_OK);
+
+	uint64_t used = rr_txlog_active_bytes(log);
+
+	rr_txlog_close(log);
+	file_path(path, sizeof(path), 1);
+	CHECK(open_synced(kek, TEST_FILE, 10, &log) == RR_OK && rr_txlog_last_index(log) == 10);
+	rr_txlog_close(log);
+	CHECK(load_file(path, &len) == 0);
+	memcpy(work, orig, len);
+
+	/* A bit flip in the CRC or tag of the last entry. */
+	orig[used - 3] ^= 0x01;
+	CHECK(store_file(path, orig, len) == 0);
+	CHECK(refuse_then_cut(kek, path, TEST_FILE, 10) == 0);
+
+	/* The header of the last entry zeroed, its body left. */
+	memcpy(orig, work, len);
+	memset(orig + s9, 0, RR_BLOCK_HEADER_BYTES);
+	CHECK(store_file(path, orig, len) == 0);
+	CHECK(refuse_then_cut(kek, path, TEST_FILE, 10) == 0);
+
+	/* A new last file whose header is zero, while it holds synced entries. */
+	clean();
+	CHECK(open_log(kek, 1024, &log) == 0);
+
+	for (int i = 0; i < 4; i++) {
+		CHECK(append_n(log, 6, 1) == 0);
+	}
+
+	CHECK(rr_txlog_sync(log) == RR_OK);
+
+	uint64_t last = rr_txlog_last_index(log);
+
+	rr_txlog_close(log);
+	list_firsts(&f);
+	CHECK(f.n >= 2);
+
+	uint64_t second = f.v[f.n - 1];
+
+	file_path(path, sizeof(path), second);
+	CHECK(load_file(path, &len) == 0);
+	memset(orig, 0, RR_FILE_HEADER_BYTES);
+	CHECK(store_file(path, orig, len) == 0);
+	memcpy(kept, orig, len);
+	CHECK(open_synced(kek, 1024, last, &log) == RR_ERR_CORRUPT);
+	CHECK(open_synced(kek, 1024, second, &log) == RR_ERR_CORRUPT);
+	CHECK(load_file(path, &len) == 0 && memcmp(orig, kept, len) == 0);
+	CHECK(open_synced(kek, 1024, second - 1, &log) == RR_OK);
+	CHECK(rr_txlog_last_index(log) == second - 1 && file_count() == f.n - 1);
+	rr_txlog_close(log);
+	clean();
+	return 0;
+}
+
 #ifdef RR_TEST_HOOKS
 static uint8_t before[1 << 16];
 
@@ -1077,7 +1180,8 @@ int main(void)
 		if (test_basic(k) != 0 || test_rolling_and_drop(k) != 0 || test_truncate(k) != 0 ||
 		    test_torn_tail(k) != 0 || test_prealloc(k) != 0 || test_oversize_entry(k) != 0 ||
 		    test_compact(k) != 0 || test_torn_new_file(k) != 0 || test_damage(k) != 0 ||
-		    test_no_plaintext_leak(k) != 0 || test_largest_entry(k) != 0 || test_install(k) != 0) {
+		    test_synced_damage(k) != 0 || test_no_plaintext_leak(k) != 0 ||
+		    test_largest_entry(k) != 0 || test_install(k) != 0) {
 			return 1;
 		}
 	}

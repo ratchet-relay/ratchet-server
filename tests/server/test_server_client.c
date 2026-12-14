@@ -1119,7 +1119,7 @@ static int count_messages(int node, const char *topic, uint32_t parts, uint64_t 
 
 		snprintf(path, sizeof(path), ROOT "/n%d/topics/1/%s/%05u/%020llu.prt", node + 1, topic,
 		         (unsigned) p, 0ull);
-		CHECK(rr_segment_open(path, 0, NULL, &seg) == RR_OK);
+		CHECK(rr_segment_open(path, 0, NULL, 0, &seg) == RR_OK);
 		*total += rr_segment_next_offset(seg);
 		rr_segment_close(seg);
 	}

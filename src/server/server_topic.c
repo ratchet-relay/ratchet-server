@@ -61,8 +61,8 @@ static rr_status_t make_segment(uint32_t group_id, const char *path, uint32_t to
 
 /* Open the newest segment of the partition, or make the first one. */
 static rr_status_t open_partition(rr_server_group_t *g, const rr_topic_def_t *def, const char *dir,
-                                  uint32_t part, const uint8_t *kek, rr_segment_t **out,
-                                  bool *created)
+                                  uint32_t part, const uint8_t *kek, uint64_t synced_next,
+                                  rr_segment_t **out, bool *created)
 {
 	struct rr_server *srv = g->srv;
 	char path[TOPIC_PATH_MAX];
@@ -89,14 +89,14 @@ static rr_status_t open_partition(rr_server_group_t *g, const rr_topic_def_t *de
 	if (st == RR_OK && count > 0) {
 		bool dropped = false;
 
-		st = rr_segment_drop_torn(path, &dropped);
+		st = rr_segment_drop_torn(path, base, synced_next, &dropped);
 		*created = *created || dropped;
 	}
 
 	rr_segment_t *seg = NULL;
 
 	if (st == RR_OK) {
-		st = rr_segment_open(path, 0, kek, &seg);
+		st = rr_segment_open(path, 0, kek, synced_next, &seg);
 	}
 
 	if (st == RR_ERR_NOT_FOUND) {
@@ -116,8 +116,9 @@ static rr_status_t open_partition(rr_server_group_t *g, const rr_topic_def_t *de
 
 	if (st != RR_OK) {
 		RR_LOG_ERROR("cannot open a topic segment, status %d (topic_id = %u, partition = %u, "
-		             "data_dir = %s)",
-		             (int) st, (unsigned) def->topic_id, (unsigned) part, srv->cfg.global.data_dir);
+		             "synced below offset %llu, data_dir = %s)",
+		             (int) st, (unsigned) def->topic_id, (unsigned) part,
+		             (unsigned long long) synced_next, srv->cfg.global.data_dir);
 		return st;
 	}
 
@@ -125,7 +126,8 @@ static rr_status_t open_partition(rr_server_group_t *g, const rr_topic_def_t *de
 	return keep_segment(g, seg);
 }
 
-rr_status_t rr_server_open_topic(void *ctx, const rr_topic_def_t *def, rr_segment_t **segments)
+rr_status_t rr_server_open_topic(void *ctx, const rr_topic_def_t *def, const uint64_t *synced_next,
+                                 rr_segment_t **segments)
 {
 	rr_server_group_t *g = ctx;
 	struct rr_server *srv = g->srv;
@@ -159,7 +161,8 @@ rr_status_t rr_server_open_topic(void *ctx, const rr_topic_def_t *def, rr_segmen
 	bool created = false;
 
 	for (uint32_t p = 0; p < def->partition_count && st == RR_OK; p++) {
-		st = open_partition(g, def, dir, p, kek, &segments[p], &created);
+		st = open_partition(g, def, dir, p, kek, synced_next != NULL ? synced_next[p] : 0,
+		                    &segments[p], &created);
 	}
 
 	for (uint32_t p = 0; p < def->partition_count && st == RR_OK; p++) {

@@ -182,7 +182,7 @@ static int test_roundtrip(const uint8_t *kek)
 	rr_segment_close(seg);
 	CHECK(verify(PATH, kek, 32, &blocks) == 0 && blocks >= 3);
 
-	CHECK(rr_segment_open(PATH, SMALL_BLOCK, kek, &seg) == RR_OK);
+	CHECK(rr_segment_open(PATH, SMALL_BLOCK, kek, 0, &seg) == RR_OK);
 	CHECK(rr_segment_next_offset(seg) == BASE + 32 && rr_segment_topic_id(seg) == 9);
 	CHECK(append_range(seg, 32, 10) == 0);
 	CHECK(rr_segment_sync(seg) == RR_OK);
@@ -282,7 +282,7 @@ static int test_torn_tail(const uint8_t *kek)
 		rr_segment_t *seg;
 
 		CHECK(store_file(orig, cut) == 0);
-		CHECK(rr_segment_open(PATH, SMALL_BLOCK, kek, &seg) == RR_OK);
+		CHECK(rr_segment_open(PATH, SMALL_BLOCK, kek, 0, &seg) == RR_OK);
 		CHECK(rr_segment_next_offset(seg) == BASE + 10);
 		CHECK(rr_segment_size_bytes(seg) == sizes[2]);
 		CHECK(append_range(seg, 10, 1) == 0);
@@ -295,7 +295,7 @@ static int test_torn_tail(const uint8_t *kek)
 		rr_segment_t *seg;
 
 		CHECK(store_file(orig, cut) == 0);
-		CHECK(rr_segment_open(PATH, SMALL_BLOCK, kek, &seg) == RR_OK);
+		CHECK(rr_segment_open(PATH, SMALL_BLOCK, kek, 0, &seg) == RR_OK);
 		CHECK(rr_segment_next_offset(seg) == BASE && rr_segment_size_bytes(seg) == sizes[0]);
 		rr_segment_close(seg);
 	}
@@ -316,13 +316,13 @@ static int test_damage(const uint8_t *kek)
 	/* Damage inside the middle block, with a block after it, is not a torn tail. */
 	orig[sizes[0] + 60] ^= 0x10;
 	CHECK(store_file(orig, len) == 0);
-	CHECK(rr_segment_open(PATH, SMALL_BLOCK, kek, &seg) == RR_ERR_CORRUPT);
+	CHECK(rr_segment_open(PATH, SMALL_BLOCK, kek, 0, &seg) == RR_ERR_CORRUPT);
 	orig[sizes[0] + 60] ^= 0x10;
 
 	/* Damage inside the last block is treated as a torn write. */
 	orig[sizes[2] + 60] ^= 0x10;
 	CHECK(store_file(orig, len) == 0);
-	CHECK(rr_segment_open(PATH, SMALL_BLOCK, kek, &seg) == RR_OK);
+	CHECK(rr_segment_open(PATH, SMALL_BLOCK, kek, 0, &seg) == RR_OK);
 	CHECK(rr_segment_next_offset(seg) == BASE + 10 && rr_segment_size_bytes(seg) == sizes[2]);
 	rr_segment_close(seg);
 	orig[sizes[2] + 60] ^= 0x10;
@@ -345,7 +345,46 @@ static int test_damage(const uint8_t *kek)
 	/* Damage in the file header. */
 	orig[20] ^= 0x01;
 	CHECK(store_file(orig, len) == 0);
-	CHECK(rr_segment_open(PATH, SMALL_BLOCK, kek, &seg) == RR_ERR_CORRUPT);
+	CHECK(rr_segment_open(PATH, SMALL_BLOCK, kek, 0, &seg) == RR_ERR_CORRUPT);
+	CHECK(rr_file_unlink(PATH) == RR_OK);
+	return 0;
+}
+
+static uint8_t kept[sizeof(orig)];
+
+/* A damaged or cut last block that starts below synced_next stays as it is. */
+static int test_synced_damage(const uint8_t *kek)
+{
+	size_t sizes[4];
+	size_t len;
+	size_t now;
+	rr_segment_t *seg;
+
+	CHECK(build_three(kek, sizes) == 0);
+	CHECK(load_file(&len) == 0);
+	CHECK(rr_segment_open(PATH, SMALL_BLOCK, kek, BASE + 15, &seg) == RR_OK);
+	CHECK(rr_segment_next_offset(seg) == BASE + 15);
+	rr_segment_close(seg);
+
+	for (int kind = 0; kind < 2; kind++) {
+		size_t flen = kind == 0 ? len : sizes[3] - 1;
+
+		CHECK(load_file(&now) == 0);
+
+		if (kind == 0) {
+			orig[sizes[2] + 60] ^= 0x10;
+		}
+
+		CHECK(store_file(orig, flen) == 0);
+		memcpy(kept, orig, flen);
+		CHECK(rr_segment_open(PATH, SMALL_BLOCK, kek, BASE + 11, &seg) == RR_ERR_CORRUPT);
+		CHECK(load_file(&now) == 0 && now == flen && memcmp(orig, kept, flen) == 0);
+		CHECK(rr_segment_open(PATH, SMALL_BLOCK, kek, BASE + 10, &seg) == RR_OK);
+		CHECK(rr_segment_next_offset(seg) == BASE + 10 && rr_segment_size_bytes(seg) == sizes[2]);
+		CHECK(append_range(seg, 10, 5) == 0 && rr_segment_sync(seg) == RR_OK);
+		rr_segment_close(seg);
+	}
+
 	CHECK(rr_file_unlink(PATH) == RR_OK);
 	return 0;
 }
@@ -367,12 +406,12 @@ static int test_openssl_failure(const uint8_t *kek)
 
 	for (unsigned nth = 3; nth >= 2; nth--) {
 		rr_storage_test_fail_block_open(nth);
-		CHECK(rr_segment_open(PATH, SMALL_BLOCK, kek, &seg) == RR_ERR_CRYPTO);
+		CHECK(rr_segment_open(PATH, SMALL_BLOCK, kek, 0, &seg) == RR_ERR_CRYPTO);
 		rr_storage_test_fail_block_open(0);
 		CHECK(load_file(&len) == 0 && len == before_len && memcmp(orig, before, len) == 0);
 	}
 
-	CHECK(rr_segment_open(PATH, SMALL_BLOCK, kek, &seg) == RR_OK);
+	CHECK(rr_segment_open(PATH, SMALL_BLOCK, kek, 0, &seg) == RR_OK);
 	CHECK(rr_segment_next_offset(seg) == BASE + 15 && rr_segment_size_bytes(seg) == sizes[3]);
 	rr_segment_close(seg);
 	CHECK(rr_file_unlink(PATH) == RR_OK);
@@ -386,12 +425,12 @@ static int test_keys(void)
 	size_t sizes[4];
 
 	CHECK(build_three(kek_a, sizes) == 0);
-	CHECK(rr_segment_open(PATH, SMALL_BLOCK, kek_b, &seg) == RR_ERR_CRYPTO);
-	CHECK(rr_segment_open(PATH, SMALL_BLOCK, NULL, &seg) == RR_ERR_INVALID);
+	CHECK(rr_segment_open(PATH, SMALL_BLOCK, kek_b, 0, &seg) == RR_ERR_CRYPTO);
+	CHECK(rr_segment_open(PATH, SMALL_BLOCK, NULL, 0, &seg) == RR_ERR_INVALID);
 	CHECK(rr_file_unlink(PATH) == RR_OK);
 
 	CHECK(build_three(NULL, sizes) == 0);
-	CHECK(rr_segment_open(PATH, SMALL_BLOCK, kek_a, &seg) == RR_ERR_INVALID);
+	CHECK(rr_segment_open(PATH, SMALL_BLOCK, kek_a, 0, &seg) == RR_ERR_INVALID);
 	CHECK(rr_file_unlink(PATH) == RR_OK);
 	return 0;
 }
@@ -446,7 +485,7 @@ static int test_invalid_appends(void)
 	cfg.path = PATH;
 	CHECK(rr_segment_create(&cfg, &dup) == RR_ERR_IO);
 	rr_segment_close(seg);
-	CHECK(rr_segment_open(PATH, SMALL_BLOCK, NULL, &seg) == RR_OK);
+	CHECK(rr_segment_open(PATH, SMALL_BLOCK, NULL, 0, &seg) == RR_OK);
 	CHECK(rr_segment_next_offset(seg) == BASE + 3);
 	rr_segment_close(seg);
 
@@ -545,7 +584,7 @@ static int test_own_block(const uint8_t *kek)
 	fx.v[1].hdr_block_len = (uint32_t) len;
 	CHECK(rr_segment_append_batch(seg, segment_buf, fx.v, 4, &last) == RR_OK && last == BASE + 3);
 	rr_segment_close(seg);
-	CHECK(rr_segment_open(PATH, SMALL_BLOCK, kek, &seg) == RR_OK);
+	CHECK(rr_segment_open(PATH, SMALL_BLOCK, kek, 0, &seg) == RR_OK);
 	CHECK(rr_segment_next_offset(seg) == BASE + 4);
 	rr_segment_close(seg);
 	CHECK(rr_segment_reader_open(PATH, kek, &r) == RR_OK);
@@ -583,7 +622,8 @@ int main(void)
 	for (int i = 0; i < 2; i++) {
 		if (test_roundtrip(modes[i]) != 0 || test_no_plaintext_leak(modes[i]) != 0 ||
 		    test_torn_tail(modes[i]) != 0 || test_damage(modes[i]) != 0 ||
-		    test_large_message(modes[i]) != 0 || test_own_block(modes[i]) != 0) {
+		    test_synced_damage(modes[i]) != 0 || test_large_message(modes[i]) != 0 ||
+		    test_own_block(modes[i]) != 0) {
 			return 1;
 		}
 	}

@@ -5,6 +5,7 @@
 
 #include "ratchet/core/log.h"
 #include "ratchet/platform/dir.h"
+#include "ratchet/storage/metafile.h"
 #include "server_snapshot_internal.h"
 #include "server_state_internal.h"
 
@@ -61,6 +62,23 @@ static rr_status_t make_folders(const rr_server_group_t *g)
 	return st;
 }
 
+rr_status_t rr_server_recover_synced_index(const rr_server_group_t *g, uint64_t *index)
+{
+	rr_meta_t m;
+	rr_status_t st = rr_meta_load(g->dir, g->id, &m);
+
+	*index = st == RR_OK ? m.applied_index : 0;
+	rr_meta_free(&m);
+
+	if (st != RR_OK && st != RR_ERR_NOT_FOUND) {
+		RR_LOG_ERROR("cannot read the saved state, status %d (txlog_dir = %s)", (int) st,
+		             g->srv->cfg.global.txlog_dir);
+		return st;
+	}
+
+	return RR_OK;
+}
+
 rr_status_t rr_server_recover(rr_server_group_t *g)
 {
 	struct rr_server *srv = g->srv;
@@ -113,12 +131,19 @@ rr_status_t rr_server_recover(rr_server_group_t *g)
 	lcfg.group_id = g->id;
 	lcfg.file_bytes = srv->cfg.global.txlog_file_bytes;
 	lcfg.kek = srv->has_kek ? srv->kek : NULL;
+	st = rr_server_recover_synced_index(g, &lcfg.synced_through);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
 	st = rr_txlog_open(&lcfg, &g->log);
 
 	if (st != RR_OK) {
-		RR_LOG_ERROR("cannot open the transaction log, status %d (txlog_dir = %s, "
-		             "file_encryption_enabled = %s)",
-		             (int) st, srv->cfg.global.txlog_dir,
+		RR_LOG_ERROR("cannot open the transaction log, status %d (group %u, synced through entry "
+		             "%llu, txlog_dir = %s, file_encryption_enabled = %s)",
+		             (int) st, (unsigned) g->id, (unsigned long long) lcfg.synced_through,
+		             srv->cfg.global.txlog_dir,
 		             srv->cfg.global.encryption_enabled ? "true" : "false");
 		return st;
 	}

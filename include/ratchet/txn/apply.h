@@ -65,8 +65,9 @@ typedef struct rr_apply_topic {
 /*
  * How the apply gets the segments of a topic that an entry adds. open_topic fills
  * segments[0 .. partition_count) with one writer per partition. It must open a segment that already
- * exists (replay applies an entry again after a crash) and create it otherwise. The caller keeps
- * the writers and closes them.
+ * exists (replay applies an entry again after a crash) and create it otherwise. synced_next is the
+ * checkpoint's next offset of each partition, or NULL when the checkpoint does not hold the topic:
+ * every message below it was synced. The caller keeps the writers and closes them.
  */
 /* Where scan_ids puts what it finds. */
 typedef struct rr_apply_id_sink {
@@ -83,7 +84,8 @@ typedef enum {
 } rr_apply_ext_state_t;
 
 typedef struct rr_apply_topic_ops {
-	rr_status_t (*open_topic)(void *ctx, const rr_topic_def_t *def, rr_segment_t **segments);
+	rr_status_t (*open_topic)(void *ctx, const rr_topic_def_t *def, const uint64_t *synced_next,
+	                          rr_segment_t **segments);
 	/*
 	 * Start the next segment of a partition. The old writer is full and holds every message below
 	 * rr_segment_next_offset. roll makes the data of the old one durable, makes a writer whose base
