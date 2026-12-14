@@ -20,7 +20,9 @@ static rr_status_t read_prepare(void *ctx, uint64_t index, uint8_t *out, size_t 
 
 		st = rr_txlog_read(g->log, index, &buf, &e);
 
-		if (st == RR_OK && (e.kind != RR_TXLOG_PREPARE || e.payload_len != len)) {
+		/* The checkpoint names this entry, so a log without it has lost data. */
+		if (st == RR_ERR_NOT_FOUND ||
+		    (st == RR_OK && (e.kind != RR_TXLOG_PREPARE || e.payload_len != len))) {
 			st = RR_ERR_CORRUPT;
 		}
 

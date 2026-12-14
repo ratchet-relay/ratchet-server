@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "ratchet/core/assert.h"
 #include "ratchet/core/log.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/format/topic_payload.h"
@@ -223,7 +224,6 @@ static rr_status_t open_group(struct rr_server *srv, uint32_t id)
 	}
 
 	if (st != RR_OK) {
-		RR_LOG_ERROR("cannot open a group, status %d (group = %u)", (int) st, (unsigned) id);
 		discard(g);
 		return st;
 	}
@@ -260,10 +260,67 @@ static void refuse_lost(struct rr_server *srv, uint32_t id)
 	srv->group_retry_us = rr_srvclock_us(&now) == RR_OK ? now + OPEN_RETRY_US : 0;
 }
 
-rr_status_t rr_server_group_open_all(struct rr_server *srv)
+/* The reason of a failure that does not clear while the node runs, or NULL for one that can. */
+static const char *lasting_reason(rr_status_t st)
+{
+	switch (st) {
+		case RR_ERR_CORRUPT:
+			return "a saved file is damaged or data that it names is missing";
+		case RR_ERR_INVALID:
+			return "a setting does not fit the saved files, or a saved file is from another format "
+			       "version";
+		case RR_ERR_EXISTS:
+			return "the folder of a topic holds the files of another topic";
+		default:
+			return NULL;
+	}
+}
+
+static bool open_held(const struct rr_server *srv, uint32_t id)
+{
+	for (uint32_t i = 0; i < srv->open_held_count; i++) {
+		if (srv->open_held[i] == id) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/* Ids are never reused: a held id is dropped once its row has left the group table. */
+static void prune_held(struct rr_server *srv)
 {
 	const rr_apply_t *cl = srv->cluster.replay.apply;
-	rr_status_t failed = RR_OK;
+	uint32_t n = 0;
+
+	for (uint32_t i = 0; i < srv->open_held_count; i++) {
+		if (rr_apply_group_row(cl, srv->open_held[i]) != NULL) {
+			srv->open_held[n++] = srv->open_held[i];
+		}
+	}
+
+	srv->open_held_count = n;
+}
+
+static void hold_out(struct rr_server *srv, uint32_t id, rr_status_t st, const char *reason)
+{
+	const rr_global_config_t *c = &srv->cfg.global;
+
+	/* Every held id has a row and no row is held twice, so the table bounds the count. */
+	RR_ASSERT(srv->open_held_count < RR_META_GROUPS_MAX);
+	srv->open_held[srv->open_held_count++] = id;
+	RR_LOG_ERROR("cannot open a group, status %d, and the failure does not clear while rrd runs: "
+	             "%s. The group is held out on this node until rrd restarts: fix the cause and "
+	             "restart rrd, or repair this copy as a lost copy (group = %u, "
+	             "file_encryption_enabled = %s, txlog_dir = %s, data_dir = %s, datadir = %s)",
+	             (int) st, reason, (unsigned) id, c->encryption_enabled ? "true" : "false",
+	             c->txlog_dir, c->data_dir, c->datadir);
+}
+
+void rr_server_group_open_all(struct rr_server *srv)
+{
+	const rr_apply_t *cl = srv->cluster.replay.apply;
+	bool retry = false;
 	uint64_t now = 0;
 
 	if (srv->cluster.held_out) {
@@ -272,8 +329,10 @@ rr_status_t rr_server_group_open_all(struct rr_server *srv)
 
 	/* Before it, a joiner's member list is its join-time list, so a row can name it wrongly. */
 	if (!rr_srvfounding_applied(srv)) {
-		return RR_OK;
+		return;
 	}
+
+	prune_held(srv);
 
 	bool behind =
 	    rr_consensus_applied_index(srv->cluster.consensus) < srv->cluster.replay.meta.join_floor;
@@ -289,7 +348,7 @@ rr_status_t rr_server_group_open_all(struct rr_server *srv)
 		open = open || id == atomic_load(&srv->test_hold);
 #endif
 
-		if (open) {
+		if (open || open_held(srv, id)) {
 			continue;
 		}
 
@@ -306,17 +365,24 @@ rr_status_t rr_server_group_open_all(struct rr_server *srv)
 		/* A group that does not open stays closed, so it holds back no other group. */
 		rr_status_t st = open_group(srv, id);
 
-		if (st == RR_ERR_CORRUPT || (st != RR_OK && failed == RR_OK)) {
-			failed = st;
+		if (st == RR_OK) {
+			continue;
+		}
+
+		const char *reason = lasting_reason(st);
+
+		if (reason != NULL) {
+			hold_out(srv, id, st, reason);
+		} else {
+			RR_LOG_ERROR("cannot open a group, status %d: tried again in 5 s (group = %u)",
+			             (int) st, (unsigned) id);
+			retry = true;
 		}
 	}
 
-	if (failed != RR_OK && failed != RR_ERR_CORRUPT) {
+	if (retry) {
 		srv->group_retry_us = rr_srvclock_us(&now) == RR_OK ? now + OPEN_RETRY_US : 0;
-		return RR_OK;
 	}
-
-	return failed;
 }
 
 rr_status_t rr_server_group_tick(struct rr_server *srv)
@@ -345,7 +411,7 @@ rr_status_t rr_server_group_tick(struct rr_server *srv)
 	}
 
 	if (st == RR_OK) {
-		st = rr_server_group_open_all(srv);
+		rr_server_group_open_all(srv);
 	}
 
 	if (st == RR_OK || st == RR_ERR_CORRUPT) {

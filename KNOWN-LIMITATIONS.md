@@ -63,6 +63,29 @@ Fix planned: yes. The per-group member commands of V5-5 repair one group, and a 
 cluster repair a lost copy on its own.
 
 
+## A data group whose files cannot open is held out until rrd restarts
+
+What happens: a data group whose open fails in a way that does not clear while rrd runs is held
+out on that node: it is not opened and not tried again, its other groups run, and health reports
+the node degraded with the group named. Such a failure is damaged or missing saved data
+(status -5), a setting that does not fit the saved files, such as `file_encryption_enabled`, or a
+file from another format version (status -1), and a topic folder that holds the files of another
+topic (status -11). The node logs one ERROR that names the group, the reason and the folders.
+Other failures, such as a folder without permission or a full disk, are tried again every 5
+seconds and the group opens once the cause is fixed. The cluster group is not held out this way:
+damaged cluster group data stops the node.
+
+Who is affected: an operator whose node has damaged files in one group, or who changed
+`file_encryption_enabled` on a node that holds data.
+
+What to do: fix the cause (restore the setting or the file) and restart rrd. To repair damaged
+data from the other copies, repair the node as for a lost copy (above). A few failures that do
+not clear are still tried again every 5 seconds: a damaged encrypted block (status -4), a block
+larger than `total_allocated_memory`, and a disk read error.
+
+Fix planned: yes. The per-group member commands of V5-5 repair one group without a restart.
+
+
 ## A node that lost its cluster group serves nothing until it is repaired
 
 What happens: a node that held a copy of the cluster group and starts without its saved state
