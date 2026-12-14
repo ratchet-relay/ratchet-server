@@ -36,6 +36,18 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-14 · (this commit) · Server behavior: an ACK sent before a connection fails is kept
+
+- Before: when a write to a client failed (the client reset the connection, or did not read for
+  10 s), the node closed the connection at once. Requests the client had sent before were never
+  read. A consumer that acked and then closed with unread data (a TCP reset) could lose that ACK,
+  most often while the node was blocked writing deliveries to it: the messages came again.
+- Now the node first handles the whole `ACK` frames already received, at most 64, without
+  waiting for more bytes, then closes. It stops at the first frame that is not a whole `ACK`. A
+  request with a reply (`PUBLISH`, `COMMIT`, `SUBSCRIBE`, ...) is still not read, so it does not
+  take effect.
+- Impact: none. Delivery stays at least once; fewer messages come again after an abrupt close.
+
 ### 2026-12-14 · (this commit) · Server behavior and C API: SUBSCRIBE starts EARLIEST and LATEST
 
 - Before, the start byte of `SUBSCRIBE` other than `RESUME` was refused with `BAD_REQUEST`, except

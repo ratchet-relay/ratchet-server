@@ -4,6 +4,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -5416,6 +5417,88 @@ static int test_keepalive(void)
 	return 0;
 }
 
+/* Read one message, ack it, send a PUBLISH to late if given, then reset without reading on. */
+static int ack_then_reset(const char *topic, const char *late, uint64_t *cursor)
+{
+	rrt_client_t c;
+	delivered_t d;
+	rr_net_subscribe_ok_t ok;
+	reply_t r;
+	struct linger lg = {1, 0};
+
+	CHECK(connect_as(&c, ports[0], "user") == 0);
+	CHECK(subscribe(&c, 30, RR_NET_SUB_MESSAGE, RR_NET_START_RESUME, 0, "app", topic, &r) == 0);
+	CHECK(r.type == RR_NET_FRAME_SUBSCRIBE_OK &&
+	      rr_net_subscribe_ok_decode(r.body, r.len, &ok) == RR_OK);
+	CHECK(recv_delivered(&c, &d) == 0 && d.seq[0] == 1);
+	CHECK(send_ack(&c, ok.subscription_id, ok.generation, 1) == 0);
+
+	if (late != NULL) {
+		CHECK(send_publish(&c, 32, RR_NET_PUBLISH_ALONE, RR_NET_ACK_COMMIT, late, 1, 10) == 0);
+	}
+
+	sleep_ms(300);
+	CHECK(setsockopt(c.fd, SOL_SOCKET, SO_LINGER, &lg, sizeof(lg)) == 0);
+	rrt_client_close(&c);
+	sleep_ms(300);
+	CHECK(connect_as(&c, ports[0], "user") == 0);
+	CHECK(subscribe(&c, 31, RR_NET_SUB_MESSAGE, RR_NET_START_RESUME, 0, "app", topic, &r) == 0);
+	CHECK(r.type == RR_NET_FRAME_SUBSCRIBE_OK &&
+	      rr_net_subscribe_ok_decode(r.body, r.len, &ok) == RR_OK);
+	*cursor = ok.cursor;
+	rrt_client_close(&c);
+	return 0;
+}
+
+/* An ack before a reset is kept when the node is blocked in a write; a PUBLISH after it is not. */
+static int test_ack_before_reset(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint32_t id = 0;
+	uint64_t calm = 0;
+	uint64_t busy = 0;
+
+	clean_nodes();
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "calm", 1, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_ok(&r, 1, &id));
+	CHECK(create(&admin, 2, "busy", 1, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_ok(&r, 2, &id));
+	CHECK(create(&admin, 4, "late", 1, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_ok(&r, 4, &id));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 3, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
+	                 "*", &r) == 0);
+	CHECK(is_acl_ok(&r, 3, 1));
+
+	/* calm: two small messages, all written before the ack comes. busy: 24 MB fill both buffers. */
+	for (uint8_t i = 1; i <= 2; i++) {
+		CHECK(publish(&user, 10u + i, RR_NET_PUBLISH_ALONE, "calm", i, 10, &r) == 0);
+		CHECK(is_publish_ok(&r, 10u + i, 1, RR_NET_MSG_OK, 0));
+	}
+
+	for (uint8_t i = 1; i <= 24; i++) {
+		CHECK(publish(&user, 20u + i, RR_NET_PUBLISH_ALONE, "busy", i, 1000u * 1000u, &r) == 0);
+		CHECK(is_publish_ok(&r, 20u + i, 1, RR_NET_MSG_OK, 0));
+	}
+
+	CHECK(ack_then_reset("calm", NULL, &calm) == 0);
+	CHECK(ack_then_reset("busy", "late", &busy) == 0);
+	CHECK(calm == 1);
+	CHECK(busy == 1);
+
+	/* The PUBLISH after the ack had no answer, so it was not stored: its key is still free. */
+	CHECK(publish(&user, 40, RR_NET_PUBLISH_ALONE, "late", 1, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 40, 1, RR_NET_MSG_OK, 0));
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	return 0;
+}
+
 /* The settings of a subscription: a full window pauses delivery, and the batch limits cap a BATCH.
  */
 static int test_window_and_batch(void)
@@ -8100,6 +8183,7 @@ static const rrt_case_t cases[] = {
     RRT_CASE(flush_on_disconnect),
     RRT_CASE(keepalive),
     RRT_CASE(window_and_batch),
+    RRT_CASE(ack_before_reset),
     RRT_CASE(consumer_moves),
     RRT_CASE(one_consumer),
     RRT_CASE(owner_node_stop),
