@@ -11,6 +11,9 @@ name: Suite
 #               serial or in parallel, with RR_TEST_REAL_CLOCK=1 so they run on the real clock.
 #               A failure turns the run red and never blocks a merge.
 #   release:    the full suite without "quarantine", serial, and the same one-process runs.
+# The summary job gives the verdict. Outside release, a macOS job that GitHub canceled before a
+# runner took it (no hosted macOS runner free) is a warning in the summary, not a failure: macOS
+# is not a supported platform. A macOS job that ran and failed still fails the run.
 on:
   workflow_call:
     inputs:
@@ -32,6 +35,8 @@ jobs:
     name: ${{ matrix.name }} ${{ matrix.run }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 300
+    # The summary job fails the run for a macOS job that ran and did not pass.
+    continue-on-error: ${{ matrix.name == 'macos' && inputs.mode != 'release' }}
     container: ${{ matrix.container }}
     strategy:
       fail-fast: false
@@ -207,6 +212,9 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -228,3 +236,37 @@ jobs:
               echo "No failures in any build."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # A job with no steps never had a runner: GitHub cancels a job it cannot place.
+      - name: Fail on a test job that did not pass
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
+            --jq '.jobs[] | select(.name | test(" (serial|parallel)$"))
+              | [.name, (.conclusion // "none"), (.steps | length)] | @tsv' > jobs.tsv
+          if [ ! -s jobs.tsv ]; then
+            echo "::error::no test job found in this run"
+            exit 1
+          fi
+          bad=0
+          echo "## Test jobs that did not pass" >> "$GITHUB_STEP_SUMMARY"
+          while IFS="$(printf '\t')" read -r name conclusion steps; do
+            if [ "$conclusion" = success ]; then
+              continue
+            fi
+            if [ "$MODE" != release ] && [ "${name#*macos }" != "$name" ] \
+              && [ "$conclusion" = cancelled ] && [ "$steps" = 0 ]; then
+              echo "::warning::$name did not run: no macOS runner was free"
+              echo "- $name: did not run, no macOS runner was free (not a failure)" \
+                >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            echo "::error::$name: $conclusion"
+            echo "- $name: $conclusion" >> "$GITHUB_STEP_SUMMARY"
+            bad=1
+          done < jobs.tsv
+          exit "$bad"
