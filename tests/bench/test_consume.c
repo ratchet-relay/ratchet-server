@@ -443,7 +443,7 @@ static int publish_faults(void *arg)
 		rr_put_le64(id, f->run_id);
 		rr_put_le16(id + 10, (uint16_t) f->seqs[i]);
 		rr_put_le32(id + 12, (uint32_t) (f->seqs[i] >> 16));
-		memcpy(value, BENCH_PUB_MARKER, 4);
+		rr_put_le32(value, rr_get_le32((const uint8_t *) BENCH_PUB_MARKER));
 		rr_put_le64(value + 4, f->run_id);
 		rr_put_le32(value + 12, 0);
 		rr_put_le64(value + 16, f->seqs[i]);
@@ -526,7 +526,7 @@ static void message(rrc_message_t *m, uint8_t *value, uint64_t seq, uint64_t com
 	m->commit_time_us = commit;
 	m->txn_first = first;
 	m->txn_last = last;
-	memcpy(value, BENCH_PUB_MARKER, 4);
+	rr_put_le32(value, rr_get_le32((const uint8_t *) BENCH_PUB_MARKER));
 	rr_put_le64(value + 4, run_id);
 	rr_put_le32(value + 12, conn);
 	rr_put_le64(value + 16, pseq);
