@@ -87,25 +87,26 @@ and a disk read error. Alert on degraded health (`rr_health` exit 6), not only o
 Fix planned: yes. The per-group member commands of V5-5 repair one group without a restart.
 
 
-## Damage to the newest writes, after the last checkpoint, is taken for a torn write
+## Damage to the newest log writes, after the synced mark, is taken for a torn write
 
 What happens: when rrd opens a group, the last block of the log and of each topic segment may
-fail its check. A block at or below the group's last checkpoint was synced, so the damage is
-reported: the group is held out (the cluster group stops the node) and no byte is changed. A
-block written after the last checkpoint cannot be told apart from a write that a crash cut short,
-so it is cut off as a torn write, with no error. That is up to `[storage] checkpoint_interval`
-of writes (30 seconds by default), and on a follower the entries it holds past its applied index.
+fail its check. A block at or below the group's last checkpoint, or a log entry at or below its
+synced mark (`synced.mta`), was synced, so the damage is reported: the group is held out (the
+cluster group stops the node) and no byte is changed. A log entry written after both cannot be told
+apart from a write that a crash cut short, so it is cut off as a torn write, with no error. With
+the default `[storage] synced_mark_interval = 1s` that is up to one second of the newest writes. A
+segment block cut after the checkpoint is written again from the log, so it loses nothing.
 
 Who is affected: a node whose disk damages its newest data (a bad sector, a bit flip) and then
-restarts before the next checkpoint. In a cluster the cut entries come back from the other copies;
-on a standalone node they are lost.
+crashes or is killed within the mark interval. In a cluster the cut entries come back from the
+other copies; on a standalone node they are lost.
 
-What to do: keep `checkpoint_interval` short where the newest writes matter, and use disks that
-report read errors. A damaged block below the checkpoint stays on disk for a repair from a backup
-or from the other copies.
+What to do: set `synced_mark_interval = 0` where no write may be lost this way; each commit batch
+then costs a second fsync. Use disks that report read errors. A damaged block that is reported
+stays on disk for a repair from a backup or from the other copies.
 
-Fix planned: yes, in GitHub issue 178: a mark of the synced end after each sync tells the two
-apart. A command that drops a damaged tail on purpose is GitHub issue 184.
+Fix planned: no, it is the trade-off of `synced_mark_interval`. A command that drops a damaged tail
+on purpose is GitHub issue 184.
 
 
 ## A node that lost its cluster group serves nothing until it is repaired

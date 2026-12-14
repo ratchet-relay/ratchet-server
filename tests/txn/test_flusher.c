@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "ratchet/core/macros.h"
 #include "ratchet/format/txn_payload.h"
 #include "ratchet/platform/clock.h"
 #include "ratchet/platform/cond.h"
@@ -486,10 +487,143 @@ static int test_truncate_and_read(void)
 	return 0;
 }
 
+static uint64_t mark_on_disk(void)
+{
+	uint64_t seq = 0;
+	uint64_t index = 0;
+
+	return rr_txlog_mark_load(DIR_NAME, GROUP, &seq, &index) == RR_OK ? index : UINT64_MAX;
+}
+
+/* Submit one entry and wait until it is durable and its reply ran. */
+static int commit_one(rr_flusher_t *f, tracker_t *tr, job_t *j, uint64_t seq)
+{
+	CHECK(job_init(j, tr, 1, seq, 1) == 0);
+	CHECK(flush_sync(f, &j->req) == RR_OK);
+	return 0;
+}
+
+/* The synced mark follows mark_interval_ms: after every sync, at most once per interval, never. */
+static int test_mark_interval(void)
+{
+	static const uint64_t intervals[3] = {0, 3600u * 1000u, RR_FLUSHER_MARK_OFF};
+
+	for (size_t i = 0; i < 3; i++) {
+		clean();
+
+		rr_txlog_t *log = open_log();
+		tracker_t tr = {0};
+		job_t j;
+		rr_flusher_t *f = NULL;
+		rr_flusher_config_t cfg = {0};
+
+		CHECK(log != NULL);
+		tr.log = log;
+		cfg.log = log;
+		cfg.mark_interval_ms = intervals[i];
+		CHECK(rr_flusher_start(&cfg, &f) == RR_OK);
+		CHECK(commit_one(f, &tr, &j, 1) == 0);
+
+		/* The first sync is marked at once unless the mark is off. */
+		uint64_t want = intervals[i] == RR_FLUSHER_MARK_OFF ? 0 : 1;
+
+		for (int t = 0; t < 1000 && mark_on_disk() != want; t++) {
+			pause_ms(1);
+		}
+
+		CHECK(mark_on_disk() == want);
+		CHECK(commit_one(f, &tr, &j, 2) == 0);
+
+		/* Every sync is marked with 0; a 1 h interval waits. */
+		want = intervals[i] == 0 ? 2 : want;
+
+		for (int t = 0; t < 1000 && mark_on_disk() != want; t++) {
+			pause_ms(1);
+		}
+
+		pause_ms(50);
+		CHECK(mark_on_disk() == want);
+
+		/* A stop marks what is pending. */
+		rr_flusher_stop(f);
+		CHECK(rr_txlog_marked_index(log) == (intervals[i] == RR_FLUSHER_MARK_OFF ? 0u : 2u));
+		CHECK(mark_on_disk() == rr_txlog_marked_index(log));
+		rr_txlog_close(log);
+	}
+
+	return 0;
+}
+
+typedef struct batch_seen {
+	rr_txlog_t *log;
+	uint64_t last_synced; /* the synced index at the previous reply */
+	int batches;
+	int unmarked; /* a reply of a new batch saw the batch before it unmarked */
+	atomic_int done_count;
+} batch_seen_t;
+
+static batch_seen_t seen;
+
+/* With interval 0 the batch before this reply's batch is marked, even when no idle came between. */
+static void on_done_marked(rr_flush_req_t *req, rr_status_t st)
+{
+	uint64_t synced = rr_txlog_synced_index(seen.log);
+
+	if (st == RR_OK && synced > seen.last_synced) {
+		seen.unmarked += rr_txlog_marked_index(seen.log) < seen.last_synced ? 1 : 0;
+		seen.batches += seen.last_synced != 0 ? 1 : 0;
+		seen.last_synced = synced;
+	}
+
+	RR_UNUSED(req);
+	atomic_fetch_add(&seen.done_count, 1);
+}
+
+static int test_mark_every_batch(void)
+{
+	clean();
+
+	rr_txlog_t *log = open_log();
+	tracker_t tr = {0};
+	rr_flusher_t *f = NULL;
+	rr_flusher_config_t cfg = {0};
+	rr_thread_t threads[PRODUCERS];
+	producer_t prods[PRODUCERS];
+
+	CHECK(log != NULL);
+	memset(&seen, 0, sizeof(seen));
+	seen.log = log;
+	tr.log = log;
+	cfg.log = log;
+	CHECK(rr_flusher_start(&cfg, &f) == RR_OK);
+
+	for (int p = 0; p < PRODUCERS; p++) {
+		for (int i = 0; i < PER_PRODUCER; i++) {
+			CHECK(job_init(&all_jobs[p][i], &tr, (uint64_t) p + 1, (uint64_t) i + 1, 1) == 0);
+			all_jobs[p][i].req.done = on_done_marked;
+		}
+
+		prods[p] = (producer_t) {.f = f, .jobs = all_jobs[p], .ok = 0};
+		CHECK(rr_thread_create(&threads[p], producer_main, &prods[p]) == RR_OK);
+	}
+
+	for (int p = 0; p < PRODUCERS; p++) {
+		CHECK(rr_thread_join(&threads[p], NULL) == RR_OK && prods[p].ok);
+	}
+
+	rr_flusher_stop(f);
+	CHECK(atomic_load(&seen.done_count) == TOTAL);
+	CHECK(seen.batches > 0 && seen.unmarked == 0);
+	CHECK(rr_txlog_marked_index(log) == TOTAL);
+	rr_txlog_close(log);
+	return 0;
+}
+
 int main(void)
 {
 	int rc = test_basic() | test_concurrent() | test_invalid() | test_start_rejects() |
-	         test_wake_without_poll() | test_truncate_and_read();
+	         test_wake_without_poll() | test_truncate_and_read() | test_mark_interval() |
+	         test_mark_every_batch();
 
 	clean();
 

@@ -114,8 +114,10 @@ rr_status_t rr_server_cluster_open(struct rr_server *srv)
 
 	if (st != RR_OK) {
 		RR_LOG_ERROR("cannot open the cluster group log, status %d (synced through entry %llu, "
-		             "txlog_dir = %s)",
-		             (int) st, (unsigned long long) lcfg.synced_through, srv->cfg.global.txlog_dir);
+		             "synced mark at entry %llu, txlog_dir = %s)",
+		             (int) st, (unsigned long long) lcfg.synced_through,
+		             (unsigned long long) rr_server_recover_marked_index(g),
+		             srv->cfg.global.txlog_dir);
 		return st;
 	}
 

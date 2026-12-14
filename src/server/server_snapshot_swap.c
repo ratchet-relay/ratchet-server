@@ -58,6 +58,7 @@ rr_status_t rr_srvsnap_restart_writer(rr_server_group_t *g)
 	fcfg.log = g->log;
 	fcfg.group_id = g->id;
 	fcfg.idle_poll_ms = g->srv->cfg.global.flusher_idle_poll_ms;
+	fcfg.mark_interval_ms = rr_server_mark_interval_ms(g->srv);
 
 	return rr_flusher_start(&fcfg, &g->flusher);
 }

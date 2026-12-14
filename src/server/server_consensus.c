@@ -347,6 +347,7 @@ static rr_status_t start_group(rr_server_group_t *g, const rr_consensus_member_t
 	fcfg.log = g->log;
 	fcfg.group_id = g->id;
 	fcfg.idle_poll_ms = srv->cfg.global.flusher_idle_poll_ms;
+	fcfg.mark_interval_ms = rr_server_mark_interval_ms(srv);
 
 	return rr_flusher_start(&fcfg, &g->flusher);
 }

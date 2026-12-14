@@ -79,6 +79,21 @@ rr_status_t rr_server_recover_synced_index(const rr_server_group_t *g, uint64_t 
 	return RR_OK;
 }
 
+uint64_t rr_server_recover_marked_index(const rr_server_group_t *g)
+{
+	uint64_t seq = 0;
+	uint64_t index = 0;
+
+	return rr_txlog_mark_load(g->dir, g->id, &seq, &index) == RR_OK ? index : 0;
+}
+
+uint64_t rr_server_mark_interval_ms(const struct rr_server *srv)
+{
+	uint64_t ms = srv->cfg.global.synced_mark_interval_ms;
+
+	return ms == RR_CONFIG_DURATION_OFF ? RR_FLUSHER_MARK_OFF : ms;
+}
+
 rr_status_t rr_server_recover(rr_server_group_t *g)
 {
 	struct rr_server *srv = g->srv;
@@ -140,11 +155,12 @@ rr_status_t rr_server_recover(rr_server_group_t *g)
 	st = rr_txlog_open(&lcfg, &g->log);
 
 	if (st != RR_OK) {
-		RR_LOG_ERROR("cannot open the transaction log, status %d (group %u, synced through entry "
-		             "%llu, txlog_dir = %s, file_encryption_enabled = %s)",
-		             (int) st, (unsigned) g->id, (unsigned long long) lcfg.synced_through,
-		             srv->cfg.global.txlog_dir,
-		             srv->cfg.global.encryption_enabled ? "true" : "false");
+		RR_LOG_ERROR(
+		    "cannot open the transaction log, status %d (group %u, synced through entry "
+		    "%llu, synced mark at entry %llu, txlog_dir = %s, file_encryption_enabled = %s)",
+		    (int) st, (unsigned) g->id, (unsigned long long) lcfg.synced_through,
+		    (unsigned long long) rr_server_recover_marked_index(g), srv->cfg.global.txlog_dir,
+		    srv->cfg.global.encryption_enabled ? "true" : "false");
 		return st;
 	}
 

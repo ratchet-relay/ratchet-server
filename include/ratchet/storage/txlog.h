@@ -20,6 +20,10 @@
  *
  * Durability: append writes but does not sync. rr_txlog_sync makes every appended entry durable
  * with one fsync per dirty file, which is the group commit.
+ *
+ * The synced mark, <dir>/synced.mta (see format/synced_mark.h), records an index that a sync
+ * reached. Open takes the higher of it and synced_through, so damage to a synced last entry is
+ * found when the checkpoint is older. A cut below the mark writes the mark down first.
  */
 typedef struct rr_txlog rr_txlog_t;
 
@@ -36,10 +40,11 @@ typedef struct rr_txlog_config {
 /*
  * Open or create. Recovery reads every file: a torn last entry is cut off, a torn new file is
  * removed, unless the entry or the file starts at or below synced_through: that is damage to
- * synced data and returns RR_ERR_CORRUPT with no byte changed. Damage anywhere else, a gap
- * between files, or another group id returns an error. All
- * entries that survive are synced before open returns. The kek must be given exactly when the
- * files are encrypted, else RR_ERR_INVALID. A wrong KEK returns RR_ERR_CRYPTO.
+ * synced data and returns RR_ERR_CORRUPT with no byte changed. A log that ends below the synced
+ * mark, or a damaged mark, is RR_ERR_CORRUPT too. Damage anywhere else, a gap between files, or
+ * another group id returns an error. All entries that survive are synced before open returns. The
+ * kek must be given exactly when the files are encrypted, else RR_ERR_INVALID. A wrong KEK returns
+ * RR_ERR_CRYPTO.
  */
 rr_status_t rr_txlog_open(const rr_txlog_config_t *cfg, rr_txlog_t **out);
 void rr_txlog_close(rr_txlog_t *log);
@@ -82,6 +87,20 @@ rr_status_t rr_txlog_append(rr_txlog_t *log, const rr_txlog_entry_t *entries, si
 
 rr_status_t rr_txlog_sync(rr_txlog_t *log);
 
+/*
+ * Record the synced index in the synced mark and sync the mark. A no-op when the mark holds it
+ * already. One small write and one fsync. After an I/O error the log is unusable.
+ */
+rr_status_t rr_txlog_mark_synced(rr_txlog_t *log);
+/* The index the synced mark holds, 0 when there is none. */
+uint64_t rr_txlog_marked_index(const rr_txlog_t *log);
+/*
+ * Read the synced mark of the log in dir without opening the log. *seq and *synced_index are 0
+ * when there is no mark. RR_ERR_CORRUPT for a damaged mark or one of another group.
+ */
+rr_status_t rr_txlog_mark_load(const char *dir, uint32_t group_id, uint64_t *seq,
+                               uint64_t *synced_index);
+
 /* A read buffer that many reads reuse. Start with all zero and free it with the call below. */
 typedef struct rr_txlog_buf {
 	uint8_t *data;
@@ -100,7 +119,8 @@ rr_status_t rr_txlog_read(rr_txlog_t *log, uint64_t index, rr_txlog_buf_t *buf,
 /*
  * Remove the entries from from_index on. It is a no-op above the last index. RR_ERR_INVALID below
  * the first index, and when it would empty a log that was compacted (the last term would be lost).
- * The cut zeroes the file from an entry boundary, so no entry is ever rewritten.
+ * The cut zeroes the file from an entry boundary, so no entry is ever rewritten. A synced mark
+ * at or above from_index is written down to from_index - 1 and synced before the cut.
  */
 rr_status_t rr_txlog_truncate_suffix(rr_txlog_t *log, uint64_t from_index);
 

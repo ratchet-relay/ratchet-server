@@ -14,7 +14,8 @@
  * The flusher is the one thread that writes the transaction log of a group. It takes entries that
  * are already encoded, from any number of threads, appends them in submit order, makes each batch
  * durable with one rr_txlog_sync, publishes the synced index, and only then calls done. That is the
- * group commit. It does not stamp times and does not decide terms: the proposer does (see stamp.h).
+ * group commit. It also writes the synced mark of the log, at most mark_interval_ms after a sync.
+ * It does not stamp times and does not decide terms: the proposer does (see stamp.h).
  *
  * Ownership: after rr_flusher_start the flusher thread owns the log. No other thread may use it
  * until rr_flusher_stop returns. A done callback runs on the flusher thread and may read the log.
@@ -79,9 +80,15 @@ typedef struct rr_flusher_config {
 	uint32_t group_id; /* the group of the log, for after_flush */
 	/* Longest idle sleep. A lost wake-up delays a request by at most this. 0 means the default. */
 	uint32_t idle_poll_ms;
+	/*
+	 * Longest time between a sync and its synced mark (rr_txlog_mark_synced). 0 marks after every
+	 * sync, RR_FLUSHER_MARK_OFF never. A mark is written after the replies of its batch.
+	 */
+	uint64_t mark_interval_ms;
 } rr_flusher_config_t;
 
 #define RR_FLUSHER_POLL_MS_DEFAULT 100u
+#define RR_FLUSHER_MARK_OFF UINT64_MAX
 
 rr_status_t rr_flusher_start(const rr_flusher_config_t *cfg, rr_flusher_t **out);
 

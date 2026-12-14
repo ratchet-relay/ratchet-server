@@ -25,6 +25,7 @@ add_library(rr_format STATIC
 	record_decode.c
 	record_encode.c
 	setting_payload.c
+	synced_mark.c
 	topic_payload.c
 	txlog_entry.c
 	txn_payload_decode.c

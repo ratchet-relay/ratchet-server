@@ -27,6 +27,9 @@
 /* Most messages that batch_max_messages allows. The server checks it equals the protocol limit. */
 #define RR_CONFIG_BATCH_MESSAGES_MAX 4096u
 
+/* A duration setting that is "off". */
+#define RR_CONFIG_DURATION_OFF UINT64_MAX
+
 typedef enum rr_fsync_policy {
 	RR_FSYNC_EVERY_COMMIT = 0,
 	RR_FSYNC_GROUP = 1,
@@ -123,6 +126,7 @@ typedef struct rr_global_config {
 	uint64_t txlog_file_bytes;            /* 128 MB to 1 GB */
 	uint64_t cluster_txlog_file_bytes;    /* 1 MB to 1 GB: the cluster group log */
 	uint64_t checkpoint_interval_ms;      /* 1 s to 1 h */
+	uint64_t synced_mark_interval_ms;     /* 0 to 1 h, or RR_CONFIG_DURATION_OFF */
 	uint64_t retention_check_interval_ms; /* 1 s to 1 h: how often the leader looks for old files */
 	uint64_t txlog_retain_bytes;          /* 0 to 1 TB */
 	rr_fsync_policy_t fsync_policy;

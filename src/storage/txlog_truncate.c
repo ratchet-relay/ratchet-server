@@ -45,7 +45,11 @@ rr_status_t rr_txlog_truncate_suffix(rr_txlog_t *log, uint64_t from_index)
 		return RR_ERR_INVALID;
 	}
 
-	rr_status_t st = RR_OK;
+	rr_status_t st = rr_txlog_mark_lower(log, from_index - 1);
+
+	if (st != RR_OK) {
+		return st;
+	}
 
 	log->cur_valid = false;
 

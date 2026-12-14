@@ -142,6 +142,7 @@ static int test_example_file(void)
 	CHECK(cfg.global.checkpoint_interval_ms == 30000 &&
 	      cfg.global.txlog_retain_bytes == (1ull << 30));
 	CHECK(cfg.global.retention_check_interval_ms == 60000);
+	CHECK(cfg.global.synced_mark_interval_ms == 1000);
 	CHECK(cfg.global.server_role == RR_ROLE_STANDALONE && cfg.global.tag_count == 0);
 	CHECK(cfg.global.peer_queue_bytes == (64ull << 20));
 	CHECK(cfg.global.accept_clients && cfg.global.max_connections == 256);
@@ -310,6 +311,27 @@ static int test_error_values(void)
 	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
 	CHECK(strstr(err, "checkpoint_interval") != NULL);
 
+	snprintf(text, sizeof(text), "%s[storage]\nsynced_mark_interval = off\n", base);
+	CHECK(load(text, "/d") == RR_OK &&
+	      cfg.global.synced_mark_interval_ms == RR_CONFIG_DURATION_OFF);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+
+	snprintf(text, sizeof(text), "%s[storage]\nsynced_mark_interval = 0\n", base);
+	CHECK(load(text, "/d") == RR_OK && cfg.global.synced_mark_interval_ms == 0);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+
+	snprintf(text, sizeof(text), "%s[storage]\nsynced_mark_interval = 1h\n", base);
+	CHECK(load(text, "/d") == RR_OK && cfg.global.synced_mark_interval_ms == 3600000);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+
+	snprintf(text, sizeof(text), "%s[storage]\nsynced_mark_interval = 61m\n", base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+	CHECK(strstr(err, "synced_mark_interval = 3660000 ms") != NULL);
+
+	snprintf(text, sizeof(text), "%s[storage]\nsynced_mark_interval = never\n", base);
+	CHECK(load(text, "/d") != RR_OK);
+
 	snprintf(text, sizeof(text), "%s[storage]\nretention_check_interval = 999ms\n", base);
 	CHECK(load(text, "/d") == RR_OK);
 	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
@@ -436,6 +458,7 @@ static int test_validate_topic_defaults(void)
 	    "[storage]\ncluster_txlog_file_bytes = 1025MB\n",
 	    "[storage]\ncheckpoint_interval = 999ms\n",
 	    "[storage]\ncheckpoint_interval = 2h\n",
+	    "[storage]\nsynced_mark_interval = 2h\n",
 	    "[storage]\nretention_check_interval = 999ms\n",
 	    "[storage]\nretention_check_interval = 2h\n",
 	    "[storage]\ntxlog_retain_bytes = 2TB\n",
