@@ -57,8 +57,8 @@ rr_status_t rr_block_open(const rr_block_header_t *h,
                           uint8_t *body, size_t *records_len)
 {
 	if (aead != NULL) {
-		rr_status_t st = rr_aead_open(aead, h->nonce, hdr_bytes, RR_BLOCK_HEADER_BYTES, body,
-		                              h->stored_len, body + h->stored_len, body);
+		rr_status_t st = rr_aead_open_auth(aead, h->nonce, hdr_bytes, RR_BLOCK_HEADER_BYTES, body,
+		                                   h->stored_len, body + h->stored_len, body);
 
 		if (st != RR_OK) {
 			return st;

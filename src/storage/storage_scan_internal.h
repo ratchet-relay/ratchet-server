@@ -64,7 +64,7 @@ rr_status_t rr_storage_zero_fill(const rr_file_t *file, uint64_t from, uint64_t 
  * RR_SCAN_TORN: the file ends inside a block, or the last block fails its check. The scan position
  * stays at the start of that block. Damage with data after it returns RR_ERR_CORRUPT.
  * With zero_tail set, a zero block header gives RR_SCAN_END, and a damaged block with only zeros
- * after it is torn.
+ * after it is torn. Only a failed CRC or tag is damage: an OpenSSL failure returns as an error.
  * *records is valid until the next call, whatever that call returns.
  */
 rr_status_t rr_block_scan_next(rr_block_scan_t *s, rr_scan_result_t *res, rr_block_header_t *h,

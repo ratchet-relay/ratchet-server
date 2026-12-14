@@ -2,6 +2,12 @@
 
 #include <string.h>
 
+#ifdef RR_TEST_HOOKS
+#include <stdatomic.h>
+
+#include "ratchet/storage/storage_test.h"
+#endif
+
 #include "storage_scan_internal.h"
 
 rr_status_t rr_block_scan_init(rr_block_scan_t *s, const rr_file_t *file,
@@ -36,6 +42,28 @@ void rr_block_scan_free(rr_block_scan_t *s)
 	s->buf = NULL;
 	s->buf_cap = 0;
 }
+
+#ifdef RR_TEST_HOOKS
+static _Atomic unsigned test_fail_open;
+
+void rr_storage_test_fail_block_open(unsigned nth)
+{
+	atomic_store(&test_fail_open, nth);
+}
+
+static bool test_fail_now(void)
+{
+	unsigned n = atomic_load(&test_fail_open);
+
+	while (n != 0) {
+		if (atomic_compare_exchange_weak(&test_fail_open, &n, n - 1)) {
+			return n == 1;
+		}
+	}
+
+	return false;
+}
+#endif
 
 static int all_zero(const uint8_t *p, size_t len)
 {
@@ -130,7 +158,17 @@ rr_status_t rr_block_scan_next(rr_block_scan_t *s, rr_scan_result_t *res, rr_blo
 
 	st = rr_block_open(h, raw, s->aead, s->buf, &rec_len);
 
+#ifdef RR_TEST_HOOKS
+	if (st == RR_OK && test_fail_now()) {
+		st = RR_ERR_CRYPTO;
+	}
+#endif
+
 	if (st != RR_OK) {
+		if (st != RR_ERR_CORRUPT) {
+			return st;
+		}
+
 		if (s->pos + need == s->file_size) {
 			return RR_OK;
 		}

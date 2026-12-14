@@ -7,6 +7,7 @@
 #include "ratchet/format/hdrblock.h"
 #include "ratchet/platform/file.h"
 #include "ratchet/storage/segment.h"
+#include "ratchet/storage/storage_test.h"
 
 static uint8_t segment_buf[RR_SEGMENT_BUF_BYTES];
 
@@ -315,7 +316,7 @@ static int test_damage(const uint8_t *kek)
 	/* Damage inside the middle block, with a block after it, is not a torn tail. */
 	orig[sizes[0] + 60] ^= 0x10;
 	CHECK(store_file(orig, len) == 0);
-	CHECK(rr_segment_open(PATH, SMALL_BLOCK, kek, &seg) == (kek ? RR_ERR_CRYPTO : RR_ERR_CORRUPT));
+	CHECK(rr_segment_open(PATH, SMALL_BLOCK, kek, &seg) == RR_ERR_CORRUPT);
 	orig[sizes[0] + 60] ^= 0x10;
 
 	/* Damage inside the last block is treated as a torn write. */
@@ -348,6 +349,36 @@ static int test_damage(const uint8_t *kek)
 	CHECK(rr_file_unlink(PATH) == RR_OK);
 	return 0;
 }
+
+#ifdef RR_TEST_HOOKS
+static uint8_t before[sizeof(orig)];
+
+/* An OpenSSL failure while a block is opened fails the open and changes no byte of the file. */
+static int test_openssl_failure(const uint8_t *kek)
+{
+	size_t sizes[4];
+	size_t len;
+	size_t before_len;
+	rr_segment_t *seg;
+
+	CHECK(build_three(kek, sizes) == 0);
+	CHECK(load_file(&before_len) == 0);
+	memcpy(before, orig, before_len);
+
+	for (unsigned nth = 3; nth >= 2; nth--) {
+		rr_storage_test_fail_block_open(nth);
+		CHECK(rr_segment_open(PATH, SMALL_BLOCK, kek, &seg) == RR_ERR_CRYPTO);
+		rr_storage_test_fail_block_open(0);
+		CHECK(load_file(&len) == 0 && len == before_len && memcmp(orig, before, len) == 0);
+	}
+
+	CHECK(rr_segment_open(PATH, SMALL_BLOCK, kek, &seg) == RR_OK);
+	CHECK(rr_segment_next_offset(seg) == BASE + 15 && rr_segment_size_bytes(seg) == sizes[3]);
+	rr_segment_close(seg);
+	CHECK(rr_file_unlink(PATH) == RR_OK);
+	return 0;
+}
+#endif
 
 static int test_keys(void)
 {
@@ -560,6 +591,12 @@ int main(void)
 	if (test_keys() != 0 || test_invalid_appends() != 0) {
 		return 1;
 	}
+
+#ifdef RR_TEST_HOOKS
+	if (test_openssl_failure(kek_a) != 0) {
+		return 1;
+	}
+#endif
 
 	puts("segment: ok");
 	return 0;
