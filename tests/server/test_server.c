@@ -2482,16 +2482,23 @@ static int test_topic_folder_removed(void)
 	rr_server_test_clock_advance(5000001u);
 	CHECK(tick_for(srv, 50) == 0);
 	CHECK(rr_server_test_group(srv, 2, &tg) == RR_OK);
+
+	uint64_t start = 0;
+	uint64_t now = 0;
+
+	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
+
+	while (rr_server_test_group(srv, 2, &tg) != RR_OK || !tg.leader) {
+		CHECK(tick_for(srv, 10) == 0);
+		CHECK(rr_clock_monotonic_us(&now) == RR_OK && now - start < rrt_ms(20000) * 1000u);
+	}
+
 	CHECK(standalone_runs(srv, 2) == 0);
 	CHECK(rr_path_kind(TOPICS "/2/bills" SEG_FILE, &kind) == RR_OK && kind == RR_PATH_FILE);
 	rr_server_test_clock_hold(false);
 
 	g_gap_removes = 1;
 	CHECK(rr_server_topic_create(srv, &orders, &id, &index) == RR_OK);
-
-	uint64_t start = 0;
-	uint64_t now = 0;
-
 	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
 
 	while (g_topic_not_found < 2 && rr_server_tick(srv) == RR_OK) {
