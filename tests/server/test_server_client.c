@@ -4,6 +4,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -5417,9 +5418,29 @@ static int test_keepalive(void)
 	return 0;
 }
 
-/* Read one message, ack it, send a PUBLISH to late if given, then reset without reading on. */
+/* Wait until the bytes queued to fd stop growing: the node is then blocked or done. */
+static int queued_settled(int fd, int *queued)
+{
+	int last = -1;
+
+	for (int i = 0; i < 50; i++) {
+		CHECK(ioctl(fd, FIONREAD, queued) == 0);
+
+		if (*queued == last) {
+			return 0;
+		}
+
+		last = *queued;
+		sleep_ms(300);
+	}
+
+	return -1;
+}
+
+/* Read one message, wait for the node, ack, send a PUBLISH to late if given, then reset. */
 static int ack_then_reset(const char *topic, const char *late, uint64_t *cursor)
 {
+	int queued = 0;
 	rrt_client_t c;
 	delivered_t d;
 	rr_net_subscribe_ok_t ok;
@@ -5431,6 +5452,11 @@ static int ack_then_reset(const char *topic, const char *late, uint64_t *cursor)
 	CHECK(r.type == RR_NET_FRAME_SUBSCRIBE_OK &&
 	      rr_net_subscribe_ok_decode(r.body, r.len, &ok) == RR_OK);
 	CHECK(recv_delivered(&c, &d) == 0 && d.seq[0] == 1);
+	CHECK(queued_settled(c.fd, &queued) == 0);
+
+	/* With a PUBLISH, the node must wait in a write (bytes settled, messages unsent) before both.
+	 */
+	CHECK(late == NULL || queued > 0);
 	CHECK(send_ack(&c, ok.subscription_id, ok.generation, 1) == 0);
 
 	if (late != NULL) {
