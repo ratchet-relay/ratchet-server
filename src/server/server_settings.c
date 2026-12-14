@@ -22,7 +22,8 @@ size_t rr_server_voter_count(const rr_consensus_member_t *table, size_t count)
 
 void rr_server_floor_warn(uint32_t min_voters, size_t voters)
 {
-	if (voters <= min_voters) {
+	/* A forming node has no member list yet, so there is no margin to warn about. */
+	if (voters > 0u && voters <= min_voters) {
 		RR_LOG_WARN("the cluster has %u voters, at or below min_voters = %u: it tolerates %u node "
 		            "failures and refuses drop-node of a voter; add-node restores the margin",
 		            (unsigned) voters, (unsigned) min_voters, (unsigned) ((voters - 1u) / 2u));
