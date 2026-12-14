@@ -33,11 +33,21 @@ static rr_status_t applied_term(rr_server_group_t *g, uint64_t applied, uint64_t
 	rr_txlog_entry_t e;
 	rr_status_t st = rr_txlog_read(g->log, applied, &buf, &e);
 
+#ifdef RR_TEST_HOOKS
+	rr_status_t fail = (rr_status_t) atomic_load(&g->srv->test_applied_read);
+
+	st = fail != RR_OK ? fail : st;
+#endif
+
 	if (st == RR_OK) {
 		*term = e.term;
 	} else {
 		RR_LOG_ERROR("the entry at the applied index %llu cannot be read, status %d",
 		             (unsigned long long) applied, (int) st);
+	}
+
+	/* A read, memory or OpenSSL failure can clear, so the open is tried again. */
+	if (st != RR_OK && st != RR_ERR_IO && st != RR_ERR_NOMEM && st != RR_ERR_CRYPTO) {
 		st = RR_ERR_CORRUPT;
 	}
 

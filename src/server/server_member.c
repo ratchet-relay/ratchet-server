@@ -66,6 +66,11 @@ void rr_server_test_hold_group(rr_server_t *srv, uint32_t group_id)
 	atomic_store(&srv->test_hold, group_id);
 }
 
+void rr_server_test_applied_read_fail(rr_server_t *srv, rr_status_t st)
+{
+	atomic_store(&srv->test_applied_read, (int) st);
+}
+
 static rr_status_t fill_copy(void *ctx, uint8_t *out, size_t len)
 {
 	memcpy(out, *(const uint8_t *const *) ctx, len);

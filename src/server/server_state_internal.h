@@ -281,6 +281,8 @@ struct rr_server {
 	_Atomic uint64_t test_probe_seq; /* Raft thread: raised with release once the answer is set */
 	rr_status_t test_probe_st;       /* the answer: written only between a request and its seq */
 	rr_server_test_group_t test_probe_out;
+	/* A status that replaces each applied-index read at a group start, RR_OK for none. */
+	_Atomic int test_applied_read;
 	uint64_t test_cluster_stop; /* Raft thread: the cluster applies no entry above it, 0 for none */
 #endif
 	bool forming; /* Raft thread: clustered with no member list, waits for FOUND_COMMIT */
