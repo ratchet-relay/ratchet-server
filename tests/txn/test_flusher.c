@@ -506,7 +506,9 @@ static int commit_one(rr_flusher_t *f, tracker_t *tr, job_t *j, uint64_t seq)
 /* The synced mark follows mark_interval_ms: after every sync, at most once per interval, never. */
 static int test_mark_interval(void)
 {
-	static const uint64_t intervals[3] = {0, 3600u * 1000u, RR_FLUSHER_MARK_OFF};
+	/* Longer than any uptime: the monotonic clock starts at boot, so the first mark must not wait.
+	 */
+	static const uint64_t intervals[3] = {0, 1ull << 50, RR_FLUSHER_MARK_OFF};
 
 	for (size_t i = 0; i < 3; i++) {
 		clean();
@@ -534,7 +536,7 @@ static int test_mark_interval(void)
 		CHECK(mark_on_disk() == want);
 		CHECK(commit_one(f, &tr, &j, 2) == 0);
 
-		/* Every sync is marked with 0; a 1 h interval waits. */
+		/* Every sync is marked with 0; a long interval waits. */
 		want = intervals[i] == 0 ? 2 : want;
 
 		for (int t = 0; t < 1000 && mark_on_disk() != want; t++) {

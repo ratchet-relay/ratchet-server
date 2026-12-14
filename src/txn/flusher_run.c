@@ -187,7 +187,7 @@ static void mark_if_due(rr_flusher_t *f, bool force, uint32_t *wait_ms)
 	uint64_t now = 0;
 	rr_status_t st = rr_clock_monotonic_us(&now);
 
-	if (st == RR_OK && !force && now - f->last_mark_us < f->mark_interval_us) {
+	if (st == RR_OK && !force && f->marked && now - f->last_mark_us < f->mark_interval_us) {
 		uint64_t left_ms = (f->mark_interval_us - (now - f->last_mark_us) + 999u) / 1000u;
 
 		*wait_ms = left_ms < UINT32_MAX ? (uint32_t) left_ms : UINT32_MAX;
@@ -197,6 +197,7 @@ static void mark_if_due(rr_flusher_t *f, bool force, uint32_t *wait_ms)
 	if (st == RR_OK) {
 		st = rr_txlog_mark_synced(f->log);
 		f->last_mark_us = now;
+		f->marked = true;
 	}
 
 	if (st != RR_OK) {
