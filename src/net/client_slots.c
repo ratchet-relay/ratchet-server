@@ -41,12 +41,14 @@ rr_net_clients_t *rr_net_clients_create(const rr_net_client_hooks_t *hooks,
 	cl->caps[RR_NET_POOL_ADMIN] = hooks->reserved_admin;
 	cl->cap = (size_t) hooks->max_connections + hooks->reserved_monitor + hooks->reserved_admin;
 
-	rr_net_client_limits_t lim = {hooks->keepalive_ms,     hooks->max_connections,
-	                              hooks->txn_max_bytes,    hooks->txn_max_messages,
-	                              hooks->txn_timeout_ms,   hooks->restricted,
-	                              hooks->reserved_monitor, hooks->reserved_admin};
+	rr_net_client_limits_t lim = {
+	    hooks->keepalive_ms,     hooks->max_connections, hooks->txn_max_bytes,
+	    hooks->txn_max_messages, hooks->txn_timeout_ms,  hooks->restricted,
+	    hooks->reserved_monitor, hooks->reserved_admin,  hooks->max_in_flight};
 
 	rr_net_clients_set_limits(cl, &lim);
+	atomic_init(&cl->large_free, hooks->large_memory);
+	atomic_init(&cl->large_waiters, 0u);
 	cl->stopping = stopping;
 	atomic_init(&cl->halt, false);
 	cl->next_session = base | 1u;
@@ -98,6 +100,7 @@ void rr_net_clients_set_limits(rr_net_clients_t *cl, const rr_net_client_limits_
 	atomic_store(&cl->txn_max_messages, lim->txn_max_messages);
 	atomic_store(&cl->txn_timeout_ms, lim->txn_timeout_ms);
 	atomic_store(&cl->restricted, lim->restricted);
+	atomic_store(&cl->max_in_flight, lim->max_in_flight != 0 ? lim->max_in_flight : 1u);
 }
 
 static void reap(rr_net_clients_t *cl)
@@ -221,7 +224,7 @@ void rr_net_clients_adopt(rr_net_clients_t *cl, rr_net_accepted_t *a)
 		rr_hooks_after_accept(&ev, RR_EXT_ACCEPT_OK);
 	}
 
-	rr_net_client_loop_post(slot, false);
+	rr_net_client_loop_post(slot);
 }
 
 void rr_net_clients_destroy(rr_net_clients_t *cl)

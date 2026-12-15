@@ -10,6 +10,7 @@
 
 #include "net_conn_internal.h"
 #include "ratchet/core/macros.h"
+#include "ratchet/core/pool.h"
 #include "ratchet/net/client.h"
 #include "ratchet/platform/evloop.h"
 #include "ratchet/platform/mutex.h"
@@ -18,16 +19,36 @@
 struct rr_net_client_slot;
 struct rr_net_client_loop;
 
-/* The request slot of one connection: the public part, then the server space. */
+/*
+ * A request slot of one connection: the public part, then the server space. Each connection has a
+ * first slot of its own; a request sent while others are in flight takes one from the pool of its
+ * loop. Loop thread, but for done.
+ */
 typedef struct rr_net_conn_req {
 	rr_net_client_req_t pub; /* first: rr_net_client_complete finds the slot from it */
 	struct rr_net_client_slot *slot;
+	struct rr_net_conn_req *next; /* the next request in flight of the connection */
+	uint8_t *body;                /* the frame body of the request, freed once it is answered */
+	bool done;                    /* under the mutex of the loop: the reply is filled */
+	bool fenced;                  /* taken alone: nothing is read or pulled while it is in flight */
+	bool pooled;                  /* from the pool of the loop, not the first slot */
+	bool in_use;                  /* taken for a request and not yet given back */
+	uint64_t reserved;            /* bytes held from large_memory until the slot is given back */
 } rr_net_conn_req_t;
 
-/* A slot with req_bytes of server space after it. NULL on no memory. Loop thread. */
+/* The bytes of a slot with req_bytes of server space after it. */
+size_t rr_net_conn_req_bytes(size_t req_bytes);
+
+/* The first slot of a connection. NULL on no memory. Loop thread. */
 rr_net_conn_req_t *rr_net_conn_req_create(size_t req_bytes, struct rr_net_client_slot *slot);
 
-/* Free a slot whose request is not pending. Takes NULL. */
+/* A slot from the pool of the loop. NULL when the pool or the memory is full. Loop thread. */
+rr_net_conn_req_t *rr_net_conn_req_get(struct rr_net_client_slot *slot);
+
+/* Give back a slot whose request was answered: to the pool, or keep the first one. Loop thread. */
+void rr_net_conn_req_put(rr_net_conn_req_t *r);
+
+/* Free the first slot of a connection. Takes NULL. */
 void rr_net_conn_req_destroy(rr_net_conn_req_t *r);
 
 /* What one entry of the send queue holds. Each area is queued at most once at a time. */
@@ -146,17 +167,23 @@ typedef struct rr_net_client_slot {
 	/* Under the mutex of the loop. */
 	struct rr_net_client_slot *ready_next;
 	bool on_ready;
-	bool completed; /* the pending request was completed */
+	bool completed; /* a request in flight was completed */
 
 	/* Loop thread. */
 	bool attached;       /* in the list of the loop */
-	bool got_completion; /* the completion was taken from the ready list and not yet handled */
+	bool got_completion; /* a completion was taken from the ready list and not yet handled */
 	struct rr_net_client_slot *taken_next; /* the ready list as the loop took it */
 	bool registered;                       /* the socket is in the event loop */
-	bool pending;                          /* handle left the request pending */
-	bool peer_gone;                        /* the peer hung up while a request was pending */
-	bool established;                      /* the hello went out */
-	bool closed_asked;                     /* the CLOSED request was made */
+	bool peer_gone;                        /* the peer hung up while a request was in flight */
+	bool slot_wait;                        /* no slot for the frame at the header: wait */
+	bool at_limit;                         /* the limit in flight was reached and logged */
+	bool budget_wait;     /* the frame at the header waits for large_memory: counted in waiters */
+	bool budget_listed;   /* in the budget list of the loop, maybe no longer waiting */
+	uint64_t budget_need; /* the bytes it waits for */
+	uint64_t budget_prepaid; /* reserved for it by a budget wake, taken at the header */
+	struct rr_net_client_slot *budget_next;
+	bool established;           /* the hello went out */
+	bool closed_asked;          /* the CLOSED request was made */
 	bool off_checked;           /* restricted is set and this connection was checked since */
 	bool restricted;            /* an ADMIT asked while restricted was set: admitted counts */
 	bool again;                 /* stopped early to let others run: run it again soon */
@@ -170,7 +197,7 @@ typedef struct rr_net_client_slot {
 	unsigned drained; /* RR_NET_PH_DRAINING: ACKs handled */
 	uint8_t hdr[RR_NET_FRAME_HEADER_BYTES];
 	size_t hdr_got;
-	uint8_t *body; /* the body being read, then the body of the pending request */
+	uint8_t *body; /* the body being read */
 	uint32_t body_len;
 	size_t body_got;
 	uint64_t frame_deadline; /* a started header or body must finish by then */
@@ -182,10 +209,17 @@ typedef struct rr_net_client_slot {
 	void *feeds[RR_NET_CLIENT_FEEDS_MAX];
 	rr_net_feed_ref_t feed_refs[RR_NET_CLIENT_FEEDS_MAX]; /* the same places as feeds */
 	size_t feed_count;
-	size_t feed_next; /* where the next round of polling starts */
-	bool feeds_due;   /* a feed may have a frame: a wake, an attach, an answer or a write */
-	bool woken;       /* in the woken list of the loop */
-	rr_net_conn_req_t *req;
+	size_t feed_next;        /* where the next round of polling starts */
+	bool feeds_due;          /* a feed may have a frame: a wake, an attach, an answer or a write */
+	bool woken;              /* in the woken list of the loop */
+	rr_net_conn_req_t *req;  /* the first slot */
+	rr_net_conn_req_t *next; /* the slot for the frame being read, taken at its header */
+	rr_net_conn_req_t *head; /* the requests in flight, in the order they were read */
+	rr_net_conn_req_t *tail; /* the last one */
+	rr_net_conn_req_t *sending; /* answered: its reply is in the send queue */
+	uint32_t in_flight;         /* requests from head to tail */
+	uint32_t limit;             /* the max in flight that the hello announced */
+	uint32_t fenced;            /* fenced requests in flight: 0 or 1 */
 	rr_net_send_queue_t out;
 	char principal[RR_NET_PRINCIPAL_MAX];
 } rr_net_client_slot_t;
@@ -202,16 +236,20 @@ typedef struct rr_net_client_loop {
 	size_t key_count;
 	size_t key_cap;
 	bool keys_pending; /* some entry is pending */
+	bool budget_due;   /* large_memory was given back while some connection waited for it */
 	uint32_t index;    /* the place of the loop, for the log */
 	bool ev_ready;
 	bool mu_ready;
 	bool started;
+	rr_pool_t *reqs; /* the slots beyond the first of each connection */
 	/* Loop thread. */
 	uint32_t *taken;              /* key_cap places: the pending keys as the loop took them */
 	rr_net_client_slot_t **conns; /* owner->cap places */
 	rr_net_client_slot_t **woken; /* owner->cap places: the connections a key wake runs */
 	size_t conn_count;
 	uint64_t next_sweep_us;
+	rr_net_client_slot_t *budget_head; /* the connections that wait for large_memory, in order */
+	rr_net_client_slot_t *budget_tail;
 	bool any_again;         /* a connection stopped early: run every connection again at once */
 	bool any_done;          /* a connection ended: let go of it */
 	char pad[RR_CACHELINE]; /* keeps the ready list of the next loop off this line */
@@ -239,7 +277,11 @@ typedef struct rr_net_clients {
 	_Atomic uint32_t txn_max_bytes;
 	_Atomic uint32_t txn_max_messages;
 	_Atomic uint32_t txn_timeout_ms;
+	_Atomic uint32_t max_in_flight; /* announced in the hello: a connection keeps its own */
 	_Atomic bool restricted;
+	/* large_memory left, and the connections that wait for it. Both seq_cst: see client_budget.c */
+	_Atomic uint64_t large_free;
+	_Atomic uint32_t large_waiters;
 	_Atomic bool refusing;        /* the server drains before it stops: a new hello gets STOPPING */
 	const _Atomic bool *stopping; /* the owner of the listener is stopping */
 	_Atomic bool halt;            /* destroy without a stop of the owner: the loops end too */
@@ -279,6 +321,29 @@ void rr_net_clients_destroy(rr_net_clients_t *cl);
 /* Tell the loops that hold a feed with this key that it may have frames. Any thread. */
 void rr_net_clients_wake_key(rr_net_clients_t *cl, uint32_t key);
 
+/* The budget of large requests (client_budget.c). */
+
+/* Take bytes from large_memory. False when they are not there. Any thread. */
+bool rr_net_budget_take(rr_net_clients_t *cl, uint64_t bytes);
+
+/* Give bytes back, and wake the loops when some connection waits. Any thread. */
+void rr_net_budget_give(rr_net_clients_t *cl, uint64_t bytes);
+
+/*
+ * Reserve what a request beyond the first takes before its body is read. False: it waits, and
+ * the connection joins the budget list of its loop. Loop thread.
+ */
+bool rr_net_budget_reserve(rr_net_client_slot_t *s, rr_net_conn_req_t *r, uint32_t body_len);
+
+/* Stop waiting: a request of its own gave its slot back, so the frame tries again. Loop thread. */
+void rr_net_budget_unwait(rr_net_client_slot_t *s);
+
+/* The connection ends: leave the list and give back what a wake reserved for it. Loop thread. */
+void rr_net_budget_leave(rr_net_client_slot_t *s);
+
+/* Hand large_memory to the waiting connections in order, and run them. Loop thread. */
+void rr_net_budget_run(rr_net_client_loop_t *lp, uint64_t now);
+
 /* Loops (client_loop.c). */
 rr_status_t rr_net_client_loops_start(rr_net_clients_t *cl);
 
@@ -286,8 +351,14 @@ rr_status_t rr_net_client_loops_start(rr_net_clients_t *cl);
  */
 void rr_net_client_loops_stop(rr_net_clients_t *cl);
 
-/* Give the slot to its loop: a new connection, or a completion. Any thread. */
-void rr_net_client_loop_post(rr_net_client_slot_t *s, bool completed);
+/* Give a new connection to its loop. Any thread. */
+void rr_net_client_loop_post(rr_net_client_slot_t *s);
+
+/* The reply of a request in flight is filled: tell its loop. Any thread. */
+void rr_net_client_loop_complete(rr_net_conn_req_t *r);
+
+/* Whether the request in flight was completed. Loop thread. */
+bool rr_net_client_loop_done(const rr_net_conn_req_t *r);
 
 /* Put feed place i of the slot in the list of key. False on no memory. Loop thread. */
 bool rr_net_client_loop_link(rr_net_client_slot_t *s, size_t i, uint32_t key);

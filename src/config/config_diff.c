@@ -37,6 +37,7 @@ static const struct {
     {"server", "accept_clients"},
     {"server", "client_keepalive_ms"},
     {"server", "handshake_timeout"},
+    {"server", "client_max_in_flight"},
     {"transactions", "txn_max_bytes"},
     {"transactions", "txn_max_messages"},
     {"transactions", "txn_timeout_ms"},

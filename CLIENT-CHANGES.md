@@ -36,6 +36,32 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-15 · (this commit) · Protocol: pipelining, SERVER_HELLO max in flight
+
+- Protocol (Required): `SERVER_HELLO` grows from 36 to 40 bytes: `max in flight (4)` is
+  appended (`RR_NET_SERVER_HELLO_BYTES` 40). Decoders stay strict: a 36-byte hello is CORRUPT for
+  this commit's decoders, and a 40-byte hello for older ones. An SDK and every fake server that
+  builds a hello by hand must change with the server.
+- Protocol (Optional): a client may send up to `max in flight` requests before it reads a reply
+  (1 to `RR_NET_CLIENT_IN_FLIGHT_MAX` 256; `[server] client_max_in_flight`, default 16). ACK and a
+  PUBLISH with ack mode NONE count; PING and PONG do not. Replies come in request order; feed
+  frames (BATCH, an ERROR of a subscription) may come between replies. The node takes the
+  requests of one connection in send order, and the publishes it takes for one group commit in
+  that order; a refused publish (BUSY, LOG_FULL, a veto) was not taken, and its retry lands after
+  later ones that were. A client that needs strict order across retries keeps one publish per
+  group in flight.
+- Protocol (Optional): only BEGIN, PUBLISH, COMMIT, ROLLBACK, PREPARE, ACK, HEALTH, TOPIC_LIST,
+  ACL_LIST, NODE_LIST, GROUP_LIST and SAMPLE pipeline. Any other request is taken alone: read
+  only when nothing is in flight, nothing read after it until its reply is sent, and no feed
+  frame sent while it is in flight. Two cluster changes sent back to back on one connection no
+  longer meet BUSY from the first one.
+- Server behavior (None): past the limit, or while a large request (body over
+  `client_large_publish_threshold`, default 4 KB) beyond the first of its connection waits for
+  `client_large_publish_memory`, the node stops reading the connection (TCP backpressure). It
+  never refuses a request for that, and no error code is new.
+- C API (Optional): `rrc_server_info_t` gains `uint32_t max_in_flight` at the end. The librr_client
+  API still sends one request at a time.
+
 ### 2026-12-15 · (this commit) · C API: message headers on rrc_publish and consumed messages
 
 - Before: `rrc_publish` always sent an empty header block, and `rrc_consumer_next` dropped the

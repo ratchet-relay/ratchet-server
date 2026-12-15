@@ -148,7 +148,7 @@ static int test_example_file(void)
 	CHECK(cfg.global.accept_clients && cfg.global.max_connections == 256);
 	CHECK(cfg.global.client_keepalive_ms == 30000);
 	CHECK(cfg.global.client_send_buffer_bytes == (1ull << 20) &&
-	      cfg.global.client_send_stall_ms == 10000);
+	      cfg.global.client_send_stall_ms == 10000 && cfg.global.client_max_in_flight == 16);
 	CHECK(cfg.global.handshake_timeout_ms == 1000);
 	CHECK(cfg.global.admin_principal[0] == '\0');
 	CHECK(strcmp(cfg.global.peer_tls_ca_path, RR_EXAMPLE_ETC "/tls/nodes-ca.pem") == 0);
@@ -772,6 +772,38 @@ static int test_client_settings(void)
 	      cfg.global.client_send_stall_ms == 600000);
 	CHECK(rr_config_reload_class("server", "client_send_buffer_bytes") == RR_RELOAD_RESTART);
 	CHECK(rr_config_reload_class("server", "client_send_stall_ms") == RR_RELOAD_RESTART);
+	snprintf(text, sizeof(text), "%s[server]\nclient_max_in_flight = 1\n", base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK &&
+	      cfg.global.client_max_in_flight == 1);
+	snprintf(text, sizeof(text), "%s[server]\nclient_max_in_flight = 256\n", base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK &&
+	      cfg.global.client_max_in_flight == 256);
+	snprintf(text, sizeof(text), "%s[server]\nclient_max_in_flight = 257\n", base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+	CHECK(strstr(err, "client_max_in_flight = 257") != NULL && strstr(err, "256") != NULL);
+	CHECK(cfg.global.client_large_publish_threshold == 4096 &&
+	      cfg.global.client_large_publish_memory == 0);
+	snprintf(text, sizeof(text),
+	         "%s[server]\nclient_large_publish_threshold = 1KB\n"
+	         "client_large_publish_memory = 16MB\n",
+	         base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK &&
+	      cfg.global.client_large_publish_threshold == 1024 &&
+	      cfg.global.client_large_publish_memory == (16ull << 20));
+	snprintf(text, sizeof(text),
+	         "%s[server]\nclient_large_publish_threshold = 64KB\n"
+	         "client_large_publish_memory = auto\n",
+	         base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK &&
+	      cfg.global.client_large_publish_threshold == (64u << 10) &&
+	      cfg.global.client_large_publish_memory == 0);
+	CHECK(rr_config_reload_class("server", "client_large_publish_threshold") == RR_RELOAD_RESTART);
+	CHECK(rr_config_reload_class("server", "client_large_publish_memory") == RR_RELOAD_RESTART);
 
 	static const struct {
 		const char *text;
@@ -796,6 +828,10 @@ static int test_client_settings(void)
 	                     "[server]\nclient_keepalive_ms = 999\n",
 	                     "[server]\nclient_keepalive_ms = 3600001\n",
 	                     "[server]\nshutdown_drain_ms = 600001\n",
+	                     "[server]\nclient_max_in_flight = 0\n",
+	                     "[server]\nclient_large_publish_threshold = 1023\n",
+	                     "[server]\nclient_large_publish_threshold = 65537\n",
+	                     "[server]\nclient_large_publish_memory = 16777215\n",
 	                     "[server]\nclient_send_buffer_bytes = 65535\n",
 	                     "[server]\nclient_send_buffer_bytes = 67108865\n",
 	                     "[server]\nclient_send_stall_ms = 999\n",
@@ -815,6 +851,10 @@ static int test_client_settings(void)
 	                       "client_keepalive_ms = ",
 	                       "client_keepalive_ms = ",
 	                       "shutdown_drain_ms = 600001",
+	                       "client_max_in_flight = 0",
+	                       "client_large_publish_threshold = 1023",
+	                       "client_large_publish_threshold = 65537",
+	                       "client_large_publish_memory = 16777215",
 	                       "client_send_buffer_bytes = 65535",
 	                       "client_send_buffer_bytes = 67108865",
 	                       "client_send_stall_ms = 999",
@@ -1236,6 +1276,7 @@ static int test_reload_classes(void)
 	    {"server", "accept_clients"},
 	    {"server", "client_keepalive_ms"},
 	    {"server", "handshake_timeout"},
+	    {"server", "client_max_in_flight"},
 	    {"transactions", "txn_max_bytes"},
 	    {"transactions", "txn_max_messages"},
 	    {"transactions", "txn_timeout_ms"},

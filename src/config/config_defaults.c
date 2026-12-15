@@ -25,6 +25,9 @@ void rr_config_defaults(rr_config_t *cfg)
 	g->shutdown_drain_ms = 5000;
 	g->client_send_buffer_bytes = 1ull << 20;
 	g->client_send_stall_ms = 10000;
+	g->client_max_in_flight = 16;
+	g->client_large_publish_threshold = 4u << 10;
+	g->client_large_publish_memory = 0;
 	g->handshake_timeout_ms = 1000;
 	snprintf(g->pid_file, sizeof(g->pid_file), "%s", RR_DEFAULT_PID_FILE);
 	snprintf(g->data_dir, sizeof(g->data_dir), "topics");

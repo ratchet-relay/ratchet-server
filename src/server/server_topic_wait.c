@@ -8,6 +8,19 @@
 /* A request for an unknown topic waits this many election timers of the cluster group. */
 #define TWAIT_ELECTIONS 2ull
 
+static void append(struct rr_server *srv, client_req_t *req)
+{
+	req->wait_next = NULL;
+
+	if (srv->twait_tail != NULL) {
+		srv->twait_tail->wait_next = req;
+	} else {
+		srv->twait_head = req;
+	}
+
+	srv->twait_tail = req;
+}
+
 bool rr_srvtwait_unknown(struct rr_server *srv, client_req_t *req, uint32_t request_id)
 {
 	rr_server_group_t *cl = &srv->cluster;
@@ -27,16 +40,38 @@ bool rr_srvtwait_unknown(struct rr_server *srv, client_req_t *req, uint32_t requ
 	req->request_id = request_id;
 	req->deadline_us =
 	    now + TWAIT_ELECTIONS * rr_consensus_election_timer_ms(cl->consensus) * 1000ull;
-	req->wait_next = NULL;
+	append(srv, req);
+	return true;
+}
 
-	if (srv->twait_tail != NULL) {
-		srv->twait_tail->wait_next = req;
-	} else {
-		srv->twait_head = req;
+bool rr_srvtwait_follow(struct rr_server *srv, client_req_t *req)
+{
+	client_req_t *p = srv->twait_head;
+
+	while (p != NULL && p->session_id != req->session_id) {
+		p = p->wait_next;
 	}
 
-	srv->twait_tail = req;
+	if (p == NULL) {
+		return false;
+	}
+
+	req->twait_follow = true;
+	req->request_id = rr_srvcl_request_id(req->body, req->len);
+	append(srv, req);
 	return true;
+}
+
+/* An entry of the list before req that has the session of req: req waits for it. */
+static bool behind_own(const client_req_t *head, const client_req_t *req)
+{
+	for (const client_req_t *p = head; p != req; p = p->wait_next) {
+		if (p->session_id == req->session_id) {
+			return true;
+		}
+	}
+
+	return false;
 }
 
 void rr_srvtwait_tick(struct rr_server *srv)
@@ -54,6 +89,23 @@ void rr_srvtwait_tick(struct rr_server *srv)
 
 	while (*link != NULL) {
 		client_req_t *req = *link;
+
+		/* The entries before link are the ones that stay: an own one keeps req in its place. */
+		if (behind_own(srv->twait_head, req)) {
+			tail = req;
+			link = &req->wait_next;
+			continue;
+		}
+
+		if (req->twait_follow) {
+			*link = req->wait_next;
+			req->wait_next = NULL;
+			req->twait_follow = false;
+			*ready_end = req;
+			ready_end = &req->wait_next;
+			continue;
+		}
+
 		bool current = rr_srvread_current(cl, req->index);
 
 		if (!current && now < req->deadline_us) {

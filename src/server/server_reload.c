@@ -11,6 +11,7 @@
 #include "ratchet/core/mem.h"
 #include "ratchet/platform/logfile.h"
 #include "ratchet/server/server.h"
+#include "server_client_internal.h"
 #include "server_extload_internal.h"
 #include "server_state_internal.h"
 
@@ -193,10 +194,10 @@ static void push_client_limits(struct rr_server *srv)
 	                              g->txn_timeout_ms,
 	                              !g->accept_clients,
 	                              g->reserved_monitor_connections,
-	                              g->reserved_admin_connections};
+	                              g->reserved_admin_connections,
+	                              g->client_max_in_flight};
 
-	atomic_store(&srv->cl_max, g->max_connections + g->reserved_monitor_connections +
-	                               g->reserved_admin_connections);
+	atomic_store(&srv->cl_max, rr_srvcl_queue_max(g));
 	rr_net_peers_set_client_limits(srv->net, &lim);
 }
 
@@ -238,6 +239,21 @@ static reload_result_t apply_reserved_admin(struct rr_server *srv, const rr_conf
 static reload_result_t apply_keepalive(struct rr_server *srv, const rr_config_t *cand)
 {
 	srv->cfg.global.client_keepalive_ms = cand->global.client_keepalive_ms;
+	push_client_limits(srv);
+	return RELOAD_APPLIED;
+}
+
+static reload_result_t apply_max_in_flight(struct rr_server *srv, const rr_config_t *cand)
+{
+	if (!rr_srvcl_memory_fits(&srv->cfg.global, cand->global.client_max_in_flight)) {
+		RR_LOG_WARN("reload: [server] client_max_in_flight = %u does not fit the memory: the "
+		            "running value %u stays",
+		            (unsigned) cand->global.client_max_in_flight,
+		            (unsigned) srv->cfg.global.client_max_in_flight);
+		return RELOAD_FAILED;
+	}
+
+	srv->cfg.global.client_max_in_flight = cand->global.client_max_in_flight;
 	push_client_limits(srv);
 	return RELOAD_APPLIED;
 }
@@ -327,6 +343,7 @@ static const struct {
     {"server", "reserved_admin_connections", apply_reserved_admin},
     {"server", "client_keepalive_ms", apply_keepalive},
     {"server", "handshake_timeout", apply_handshake_timeout},
+    {"server", "client_max_in_flight", apply_max_in_flight},
     {"server", "accept_clients", apply_accept_clients},
     {"transactions", "txn_max_bytes", apply_txn_max_bytes},
     {"transactions", "txn_max_messages", apply_txn_max_messages},

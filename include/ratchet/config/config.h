@@ -35,6 +35,20 @@
 #define RR_CLIENT_SEND_STALL_MS_MIN 1000u
 #define RR_CLIENT_SEND_STALL_MS_MAX 600000u
 
+/* client_max_in_flight range. 256: a guess, a cap on a typo; the default comes from EL9 benches. */
+#define RR_CLIENT_MAX_IN_FLIGHT_MAX 256u
+
+/*
+ * client_large_publish_threshold range: a body over it is large. A guess, EL9 checks it: 1 KB keeps
+ * the count limit the bound of small requests, 64 KB stays far below one 8 MB message.
+ */
+#define RR_CLIENT_LARGE_THRESHOLD_MIN (1ull << 10)
+#define RR_CLIENT_LARGE_THRESHOLD_MAX (64ull << 10)
+
+/* Least client_large_publish_memory, set or auto: room for two 8 MB messages. A guess, EL9 checks.
+ */
+#define RR_CLIENT_LARGE_MEMORY_MIN (16ull << 20)
+
 /* Most client_worker_threads. A guess: a cap on idle threads from a typo, not a measured need. */
 #define RR_CLIENT_WORKER_THREADS_MAX 64u
 
@@ -94,20 +108,24 @@ typedef struct rr_global_config {
 	char tls_cert_path[RR_PATH_MAX];
 	char tls_key_path[RR_PATH_MAX];
 	char tls_ca_path[RR_PATH_MAX];
-	char peer_tls_ca_path[RR_PATH_MAX];     /* CA of node certificates. Empty means tls_ca */
-	uint32_t max_connections;               /* 1 to 4096: client connections */
-	uint32_t reserved_monitor_connections;  /* 0 to 4096: slots above max for monitor or admin */
-	uint32_t reserved_admin_connections;    /* 0 to 4096: slots above that for admin only */
-	uint32_t client_keepalive_ms;           /* 0, or 1 s to 1 h: ping a silent client connection */
-	uint32_t shutdown_drain_ms;             /* 0 to 600 s: a stop answers waiting requests first */
-	uint32_t client_send_stall_ms;          /* 1 s to 600 s: close a client that takes no byte */
-	uint64_t client_send_buffer_bytes;      /* 64 KB to 64 MB: a client past it is not read */
-	uint64_t handshake_timeout_ms;          /* 100 ms to 60 s: TLS handshake and hello in all */
-	char admin_principal[RR_PRINCIPAL_MAX]; /* empty or a SPIFFE ID with admin rights */
-	char pid_file[RR_PATH_MAX];             /* empty means no pid file */
+	char peer_tls_ca_path[RR_PATH_MAX];      /* CA of node certificates. Empty means tls_ca */
+	uint32_t max_connections;                /* 1 to 4096: client connections */
+	uint32_t reserved_monitor_connections;   /* 0 to 4096: slots above max for monitor or admin */
+	uint32_t reserved_admin_connections;     /* 0 to 4096: slots above that for admin only */
+	uint32_t client_keepalive_ms;            /* 0, or 1 s to 1 h: ping a silent client connection */
+	uint32_t shutdown_drain_ms;              /* 0 to 600 s: a stop answers waiting requests first */
+	uint32_t client_send_stall_ms;           /* 1 s to 600 s: close a client that takes no byte */
+	uint64_t client_send_buffer_bytes;       /* 64 KB to 64 MB: a client past it is not read */
+	uint32_t client_max_in_flight;           /* 1 to 256: requests a connection may pipeline */
+	uint32_t client_large_publish_threshold; /* 1 KB to 64 KB: a body over it draws on the memory */
+	uint64_t client_large_publish_memory;    /* 0 is auto (10% of the total, 16 MB or more) */
+	uint64_t handshake_timeout_ms;           /* 100 ms to 60 s: TLS handshake and hello in all */
+	char admin_principal[RR_PRINCIPAL_MAX];  /* empty or a SPIFFE ID with admin rights */
+	char pid_file[RR_PATH_MAX];              /* empty means no pid file */
 	uint64_t total_allocated_memory; /* 0 is auto (75% of the machine), else 256 MB or more */
 	uint64_t total_extension_memory; /* 0 is auto (10% of the total, 32 MB or more), below total */
 	uint64_t extension_pool_bytes;   /* not a setting: rrd sets the resolved pool. 0 means 64 MB */
+	uint64_t memory_total_bytes;     /* not a setting: rrd sets the resolved total. 0: unknown */
 	bool listener; /* not a setting: rrd and tests that serve clients set it. Off: no listener */
 
 	char data_dir[RR_PATH_MAX];

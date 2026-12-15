@@ -424,11 +424,11 @@ static int test_live_limits(void)
 	rrt_client_t c;
 	rrt_client_t d;
 	rr_net_server_hello_t h;
-	rr_net_client_limits_t lim = {0, 1, 0, 7, 0, false, 0, 0};
+	rr_net_client_limits_t lim = {0, 1, 0, 7, 0, false, 0, 0, 5};
 
 	CHECK(start(&hooks, &p, &port) == 0);
 	CHECK(open_client(&a, port, "client") == 0 && send_hello(&a, RR_NET_CLIENT_VERSION) == 0);
-	CHECK(expect_hello(&a, &h) == 0 && h.txn_max_messages == 100);
+	CHECK(expect_hello(&a, &h) == 0 && h.txn_max_messages == 100 && h.max_in_flight == 1);
 
 	/* A lower limit refuses the next connection. The open one stays. */
 	rr_net_peers_set_client_limits(p, &lim);
@@ -440,7 +440,7 @@ static int test_live_limits(void)
 	lim.max_connections = 9;
 	rr_net_peers_set_client_limits(p, &lim);
 	CHECK(open_client(&b, port, "client") == 0 && send_hello(&b, RR_NET_CLIENT_VERSION) == 0);
-	CHECK(expect_hello(&b, &h) == 0 && h.txn_max_messages == 7);
+	CHECK(expect_hello(&b, &h) == 0 && h.txn_max_messages == 7 && h.max_in_flight == 5);
 	CHECK(open_client(&c, port, "client") == 0 && send_hello(&c, RR_NET_CLIENT_VERSION) == 0);
 	CHECK(expect_hello(&c, &h) == 0);
 	CHECK(open_client(&d, port, "client") == 0 && send_hello(&d, RR_NET_CLIENT_VERSION) == 0);

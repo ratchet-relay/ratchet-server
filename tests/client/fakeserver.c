@@ -172,7 +172,7 @@ static int error_all(fs_t *fs, fs_conn_t *k, const fs_step_t *s)
 static int accept_one(fs_t *fs, SSL_CTX *ctx, fs_conn_t *k)
 {
 	rr_net_server_hello_t sh = {
-	    RR_NET_CLIENT_VERSION, 0, 99, 1u << 20, 1u << 20, 1u << 20, 100, 60000};
+	    RR_NET_CLIENT_VERSION, 0, 99, 1u << 20, 1u << 20, 1u << 20, 100, 60000, 16};
 	uint8_t out[RR_NET_SERVER_HELLO_BYTES];
 
 	if (accept_tls(fs, ctx, k, ACCEPT_MS) != 0) {

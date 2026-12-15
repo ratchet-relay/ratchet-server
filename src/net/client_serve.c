@@ -4,6 +4,7 @@
 
 #include "net_client_internal.h"
 #include "ratchet/abi/hooks.h"
+#include "ratchet/core/assert.h"
 #include "ratchet/core/log.h"
 #include "ratchet/core/macros.h"
 #include "ratchet/core/mem.h"
@@ -80,6 +81,7 @@ static void queue_hello(rr_net_client_slot_t *s, uint64_t now)
 {
 	uint8_t body[RR_NET_SERVER_HELLO_BYTES];
 	const rr_net_clients_t *cl = s->owner;
+	uint32_t limit = atomic_load(&cl->max_in_flight);
 	rr_net_server_hello_t h = {RR_NET_CLIENT_VERSION,
 	                           0,
 	                           s->session_id,
@@ -87,20 +89,53 @@ static void queue_hello(rr_net_client_slot_t *s, uint64_t now)
 	                           RR_NET_CLIENT_BODY_MAX,
 	                           atomic_load(&cl->txn_max_bytes),
 	                           atomic_load(&cl->txn_max_messages),
-	                           atomic_load(&cl->txn_timeout_ms)};
+	                           atomic_load(&cl->txn_timeout_ms),
+	                           limit};
 
 	rr_net_server_hello_encode(&h, body);
+	s->limit = limit;
 	queue_own(s, RR_NET_FRAME_SERVER_HELLO, body, sizeof(body));
 	s->phase = RR_NET_PH_SERVING;
 	s->idle_deadline = now + IDLE_US;
 }
 
-/* Ask the server. False when the request is pending: its answer comes with the completion. */
-static bool ask(rr_net_client_slot_t *s, uint8_t kind, uint8_t type, const uint8_t *body,
-                size_t len)
+/* A request frame type that may be in flight with others of the connection. */
+static bool pipelines(const rr_net_client_slot_t *s, uint8_t type)
 {
 	const rr_net_client_hooks_t *hk = hooks_of(s);
-	rr_net_client_req_t *req = &s->req->pub;
+
+	return hk->pipelines != NULL && hk->pipelines(type);
+}
+
+/* A slot for the next request: the first one when it is free, else one from the pool. */
+static rr_net_conn_req_t *take_slot(rr_net_client_slot_t *s)
+{
+	rr_net_conn_req_t *r = !s->req->in_use ? s->req : rr_net_conn_req_get(s);
+
+	if (r != NULL) {
+		r->in_use = true;
+	}
+
+	return r;
+}
+
+/* Give a slot back once its request is answered and its reply sent. A waiting frame may go on. */
+static void recycle(rr_net_client_slot_t *s, rr_net_conn_req_t *r)
+{
+	r->in_use = false;
+	s->slot_wait = false;
+	rr_net_budget_unwait(s);
+	rr_net_budget_give(s->owner, r->reserved);
+	r->reserved = 0;
+	rr_net_conn_req_put(r);
+}
+
+/* Put the request behind the others in flight and ask the server. r owns body from now on. */
+static void ask(rr_net_client_slot_t *s, rr_net_conn_req_t *r, uint8_t kind, uint8_t type,
+                uint8_t *body, size_t len)
+{
+	const rr_net_client_hooks_t *hk = hooks_of(s);
+	rr_net_client_req_t *req = &r->pub;
 
 	req->kind = kind;
 	req->type = type;
@@ -109,23 +144,79 @@ static bool ask(rr_net_client_slot_t *s, uint8_t kind, uint8_t type, const uint8
 	req->admitted = false;
 	req->cls = RR_NET_CLASS_NORMAL;
 	memset(&req->reply, 0, sizeof(req->reply));
+	r->body = body;
+	r->done = false;
+	r->next = NULL;
+	r->fenced = kind != RR_NET_CLIENT_REQ_FRAME || !pipelines(s, type);
+	RR_ASSERT(kind != RR_NET_CLIENT_REQ_FRAME || s->in_flight < s->limit);
 
-	if (hk->handle(hk->ctx, s->session_id, s->principal, req) == RR_NET_CLIENT_PENDING) {
-		s->pending = true;
-		return false;
+	if (s->tail != NULL) {
+		s->tail->next = r;
+	} else {
+		s->head = r;
 	}
 
-	return true;
+	s->tail = r;
+	s->in_flight++;
+	s->fenced += r->fenced ? 1u : 0u;
+
+	/* Only this thread reads done of a request that handle answered: no lock. */
+	if (hk->handle(hk->ctx, s->session_id, s->principal, req) == RR_NET_CLIENT_DONE) {
+		r->done = true;
+	}
 }
 
-static void on_answer(rr_net_client_slot_t *s, uint64_t now);
+static void on_answer(rr_net_client_slot_t *s, rr_net_conn_req_t *r, uint64_t now);
 
-static void ask_now(rr_net_client_slot_t *s, uint8_t kind, uint8_t type, const uint8_t *body,
-                    size_t len, uint64_t now)
+/* Answer the requests in the order they were read, while one reply at a time fits the queue. */
+static void advance(rr_net_client_slot_t *s, uint64_t now, bool *progress)
 {
-	if (ask(s, kind, type, body, len)) {
-		on_answer(s, now);
+	while (s->phase != RR_NET_PH_DONE) {
+		if (s->sending != NULL) {
+			bool sends = s->phase == RR_NET_PH_SERVING || s->phase == RR_NET_PH_FLUSH;
+
+			if (busy(s, REPLY_BUSY) && sends) {
+				return;
+			}
+
+			/* Draining or closing sends nothing more: what waits would hold the next answer. */
+			if (busy(s, REPLY_BUSY)) {
+				rr_net_send_clear(&s->out);
+			}
+
+			recycle(s, s->sending);
+			s->sending = NULL;
+		}
+
+		rr_net_conn_req_t *r = s->head;
+
+		if (r == NULL || !rr_net_client_loop_done(r)) {
+			return;
+		}
+
+		s->head = r->next;
+
+		if (s->head == NULL) {
+			s->tail = NULL;
+		}
+
+		r->next = NULL;
+		s->in_flight--;
+		s->fenced -= r->fenced ? 1u : 0u;
+		*progress = true;
+		on_answer(s, r, now);
 	}
+}
+
+/* An ADMIT on the first slot, which is free: nothing is in flight. */
+static void ask_admit(rr_net_client_slot_t *s, uint64_t now)
+{
+	bool progress = false;
+	rr_net_conn_req_t *r = take_slot(s);
+
+	RR_ASSERT(r == s->req);
+	ask(s, r, RR_NET_CLIENT_REQ_ADMIT, 0, NULL, 0);
+	advance(s, now, &progress);
 }
 
 /* Take a place in a pool, asking for the class of the principal once when it can matter. */
@@ -143,7 +234,7 @@ static void claim(rr_net_client_slot_t *s, bool have_cls, int cls, uint64_t now)
 	    rr_net_clients_has_reserve(cl)) {
 		s->phase = RR_NET_PH_ADMIT;
 		s->restricted = false;
-		ask_now(s, RR_NET_CLIENT_REQ_ADMIT, 0, NULL, 0, now);
+		ask_admit(s, now);
 		return;
 	}
 
@@ -195,7 +286,7 @@ static void start(rr_net_client_slot_t *s, uint64_t now)
 	} else {
 		s->phase = RR_NET_PH_ADMIT;
 		s->restricted = true;
-		ask_now(s, RR_NET_CLIENT_REQ_ADMIT, 0, NULL, 0, now);
+		ask_admit(s, now);
 	}
 }
 
@@ -237,18 +328,22 @@ static bool queue_reply(rr_net_client_slot_t *s, rr_net_client_reply_t *reply)
 	return true;
 }
 
-/* The answer to a request frame. Rule A: a feed starts only after its reply is queued. */
-static void after_frame(rr_net_client_slot_t *s, uint64_t now)
+/*
+ * The answer to a request frame. Rule A: a feed starts only after its reply is queued. The slot
+ * stays put while its reply is in the send queue.
+ */
+static void after_frame(rr_net_client_slot_t *s, rr_net_conn_req_t *r, uint64_t now)
 {
 	const rr_net_client_hooks_t *hk = hooks_of(s);
-	rr_net_client_reply_t *reply = &s->req->pub.reply;
+	rr_net_client_reply_t *reply = &r->pub.reply;
 
-	s->req->pub.body = NULL;
-	rr_free(s->body);
-	s->body = NULL;
+	r->pub.body = NULL;
+	rr_free(r->body);
+	r->body = NULL;
 
 	if (s->phase != RR_NET_PH_SERVING || s->peer_gone) {
 		drop_reply(s, reply);
+		recycle(s, r);
 
 		if (s->phase == RR_NET_PH_SERVING) {
 			s->phase = RR_NET_PH_DRAINING;
@@ -261,11 +356,13 @@ static void after_frame(rr_net_client_slot_t *s, uint64_t now)
 		RR_LOG_DEBUG("closing client session %llu: the outcome of its request is not known here",
 		             (unsigned long long) s->session_id);
 		drop_reply(s, reply);
+		recycle(s, r);
 		begin_close(s);
 		return;
 	}
 
 	void *feed = reply->feed;
+	uint32_t feed_key = reply->feed_key;
 
 	reply->feed = NULL;
 
@@ -274,14 +371,21 @@ static void after_frame(rr_net_client_slot_t *s, uint64_t now)
 			hk->feed_release(hk->ctx, feed);
 		}
 
+		recycle(s, r);
 		begin_close(s);
 		return;
+	}
+
+	if (reply->type != 0) {
+		s->sending = r;
+	} else {
+		recycle(s, r);
 	}
 
 	if (feed != NULL && hk->feed_release != NULL) {
 		if (s->feed_count >= RR_NET_CLIENT_FEEDS_MAX) {
 			hk->feed_release(hk->ctx, feed);
-		} else if (!rr_net_client_loop_link(s, s->feed_count, reply->feed_key)) {
+		} else if (!rr_net_client_loop_link(s, s->feed_count, feed_key)) {
 			/* A feed that no wake can reach would stall: end the connection instead. */
 			RR_LOG_ERROR("closing client session %llu: no memory for the key of a new feed",
 			             (unsigned long long) s->session_id);
@@ -321,6 +425,8 @@ static void finish(rr_net_client_slot_t *s)
 	rr_net_clients_release(s->owner, s);
 	rr_net_conn_free(s->conn);
 	s->conn = NULL;
+	RR_ASSERT(s->head == NULL && s->sending == NULL && s->next == NULL);
+	rr_net_budget_leave(s);
 	rr_net_conn_req_destroy(s->req);
 	s->req = NULL;
 	s->phase = RR_NET_PH_DONE;
@@ -340,14 +446,25 @@ static void release_feeds(rr_net_client_slot_t *s)
 	s->feed_count = 0;
 }
 
-/* Wait for the pending request, drop what waits to go out, tell the server, then end. */
-static void close_step(rr_net_client_slot_t *s)
+/* Wait for every request in flight, drop what waits to go out, tell the server, then end. */
+static void close_step(rr_net_client_slot_t *s, uint64_t now, bool *progress)
 {
-	if (s->pending) {
+	if (s->head != NULL) {
 		return;
 	}
 
 	rr_net_send_clear(&s->out);
+
+	if (s->sending != NULL) {
+		recycle(s, s->sending);
+		s->sending = NULL;
+	}
+
+	if (s->next != NULL) {
+		recycle(s, s->next);
+		s->next = NULL;
+	}
+
 	release_feeds(s);
 	rr_free(s->body);
 	s->body = NULL;
@@ -355,31 +472,36 @@ static void close_step(rr_net_client_slot_t *s)
 	if (s->req != NULL && s->established && !s->closed_asked &&
 	    (hooks_of(s)->asks & RR_NET_CLIENT_ASK_CLOSED) != 0) {
 		s->closed_asked = true;
-
-		if (!ask(s, RR_NET_CLIENT_REQ_CLOSED, 0, NULL, 0)) {
-			return;
-		}
+		ask(s, take_slot(s), RR_NET_CLIENT_REQ_CLOSED, 0, NULL, 0);
+		advance(s, now, progress);
+		return;
 	}
 
 	finish(s);
 }
 
-static void on_answer(rr_net_client_slot_t *s, uint64_t now)
+static void on_answer(rr_net_client_slot_t *s, rr_net_conn_req_t *r, uint64_t now)
 {
-	const rr_net_client_req_t *req = &s->req->pub;
+	uint8_t kind = r->pub.kind;
+	bool admitted = r->pub.admitted;
+	int cls = r->pub.cls;
 
-	switch (req->kind) {
-		case RR_NET_CLIENT_REQ_FRAME:
-			after_frame(s, now);
-			break;
+	if (kind == RR_NET_CLIENT_REQ_FRAME) {
+		after_frame(s, r, now);
+		return;
+	}
+
+	recycle(s, r);
+
+	switch (kind) {
 		case RR_NET_CLIENT_REQ_ADMIT:
 			if (s->phase == RR_NET_PH_ADMIT) {
-				if (s->restricted && !req->admitted) {
+				if (s->restricted && !admitted) {
 					refuse(s, RR_NET_ERR_NOT_ACCEPTING);
 				} else {
-					claim(s, true, req->cls, now);
+					claim(s, true, cls, now);
 				}
-			} else if (s->phase == RR_NET_PH_SERVING && !req->admitted) {
+			} else if (s->phase == RR_NET_PH_SERVING && !admitted) {
 				RR_LOG_DEBUG("closing client session %llu: the node does not accept clients",
 				             (unsigned long long) s->session_id);
 				refuse(s, RR_NET_ERR_NOT_ACCEPTING);
@@ -470,11 +592,31 @@ static bool replyless(uint8_t type)
 	return type == RR_NET_FRAME_ACK || type == RR_NET_FRAME_PING || type == RR_NET_FRAME_PONG;
 }
 
-/* A whole header of a request that waits until the send queue is empty. */
+/* A request taken alone. PING and PONG are no requests: they never wait for one. */
+static bool alone(const rr_net_client_slot_t *s, uint8_t type)
+{
+	return type != RR_NET_FRAME_PING && type != RR_NET_FRAME_PONG && !pipelines(s, type);
+}
+
+/*
+ * A whole header that waits: a request until the send queue is empty, one taken alone until
+ * nothing is in flight, and any until a slot is free again.
+ */
 static bool held(const rr_net_client_slot_t *s)
 {
-	return !s->in_body && s->hdr_got == sizeof(s->hdr) && s->out.count > 0 &&
-	       !replyless(s->body_type);
+	if (s->in_body || s->hdr_got != sizeof(s->hdr)) {
+		return false;
+	}
+
+	if (s->out.count > 0 && !replyless(s->body_type)) {
+		return true;
+	}
+
+	if (s->in_flight > 0 && alone(s, s->body_type)) {
+		return true;
+	}
+
+	return (s->slot_wait || s->budget_wait) && (s->in_flight > 0 || s->sending != NULL);
 }
 
 /*
@@ -504,6 +646,27 @@ static rr_net_io_t read_frame(rr_net_client_slot_t *s, uint64_t now, bool *progr
 
 		if (held(s)) {
 			return RR_NET_IO_WANT_WRITE;
+		}
+
+		if (fh.type != RR_NET_FRAME_PING && fh.type != RR_NET_FRAME_PONG && s->next == NULL) {
+			s->next = take_slot(s);
+
+			if (s->next == NULL) {
+				/* An own request in flight gives its slot back, and then this frame goes on. */
+				RR_LOG_DEBUG("client session %llu: no request slot free, the next frame waits",
+				             (unsigned long long) s->session_id);
+				s->slot_wait = true;
+				return RR_NET_IO_WANT_WRITE;
+			}
+
+			if (!rr_net_budget_reserve(s, s->next, fh.body_len)) {
+				s->next->in_use = false;
+				rr_net_conn_req_put(s->next);
+				s->next = NULL;
+				return RR_NET_IO_WANT_WRITE;
+			}
+
+			rr_net_budget_unwait(s);
 		}
 
 		s->body = rr_alloc(RR_MEM_NET, fh.body_len > 0 ? fh.body_len : 1u);
@@ -559,12 +722,38 @@ static bool serve_ping(rr_net_client_slot_t *s, uint64_t now)
 	return true;
 }
 
-/* Reading waits while a request or its reply is in flight, and while the send queue is full. */
+/* A new frame starts only once the restriction was looked at since it turned on. */
+static bool admit_checked(const rr_net_client_slot_t *s)
+{
+	return s->hdr_got > 0 || s->in_body || s->off_checked || !atomic_load(&s->owner->restricted);
+}
+
+/*
+ * Reading waits at the limit of requests in flight, while one taken alone is in flight, while the
+ * send queue is full, and for the restriction check.
+ */
 static bool may_read(const rr_net_client_slot_t *s)
 {
-	return s->phase == RR_NET_PH_SERVING && s->established && !s->pending && !held(s) &&
-	       !busy(s, REPLY_BUSY | RR_NET_SEND_BIT(RR_NET_SEND_PONG)) &&
+	if (s->phase != RR_NET_PH_SERVING || !s->established || held(s)) {
+		return false;
+	}
+
+	return s->in_flight < s->limit && s->fenced == 0 && admit_checked(s) &&
+	       !busy(s, RR_NET_SEND_BIT(RR_NET_SEND_PONG)) &&
 	       s->out.bytes < s->owner->send_buffer_bytes;
+}
+
+/* Say once per stop that the connection reached its limit: an operator sees it sit there. */
+static void note_limit(rr_net_client_slot_t *s)
+{
+	bool at = s->in_flight >= s->limit;
+
+	if (at && !s->at_limit) {
+		RR_LOG_DEBUG("client session %llu: %u requests in flight, the next waits",
+		             (unsigned long long) s->session_id, (unsigned) s->in_flight);
+	}
+
+	s->at_limit = at;
 }
 
 /* Read and handle one frame when one is whole. False when the connection must close. */
@@ -584,7 +773,13 @@ static bool serve_frame(rr_net_client_slot_t *s, uint64_t now, bool *progress)
 		return serve_ping(s, now);
 	}
 
-	ask_now(s, RR_NET_CLIENT_REQ_FRAME, s->body_type, s->body, s->body_len, now);
+	rr_net_conn_req_t *req = s->next;
+	uint8_t *body = s->body;
+
+	s->next = NULL;
+	s->body = NULL;
+	ask(s, req, RR_NET_CLIENT_REQ_FRAME, s->body_type, body, s->body_len);
+	advance(s, now, progress);
 	return true;
 }
 
@@ -593,8 +788,8 @@ static void pull_feeds(rr_net_client_slot_t *s, bool *progress)
 {
 	const rr_net_client_hooks_t *hk = hooks_of(s);
 
-	/* No pull while a request waits: its reply goes out before any frame it causes (rule A). */
-	if (s->phase != RR_NET_PH_SERVING || s->pending || s->feed_count == 0 || !s->feeds_due) {
+	/* No pull while one taken alone waits: its reply goes before any frame it causes (rule A). */
+	if (s->phase != RR_NET_PH_SERVING || s->fenced > 0 || s->feed_count == 0 || !s->feeds_due) {
 		return;
 	}
 
@@ -627,7 +822,9 @@ static void check_admitted(rr_net_client_slot_t *s, uint64_t now)
 		return;
 	}
 
-	if (s->off_checked || s->pending || busy(s, REPLY_BUSY | RR_NET_SEND_BIT(RR_NET_SEND_OWN))) {
+	/* The ADMIT takes the first slot: nothing in flight, being sent or being read. */
+	if (s->off_checked || s->head != NULL || s->sending != NULL || s->next != NULL ||
+	    busy(s, RR_NET_SEND_BIT(RR_NET_SEND_OWN))) {
 		return;
 	}
 
@@ -640,13 +837,13 @@ static void check_admitted(rr_net_client_slot_t *s, uint64_t now)
 		return;
 	}
 
-	ask_now(s, RR_NET_CLIENT_REQ_ADMIT, 0, NULL, 0, now);
+	ask_admit(s, now);
 }
 
 /* After a failed write: handle only whole ACKs already received, since no reply can go out. */
 static void drain_step(rr_net_client_slot_t *s, uint64_t now, bool *progress)
 {
-	if (s->pending) {
+	if (s->head != NULL) {
 		return;
 	}
 
@@ -654,9 +851,15 @@ static void drain_step(rr_net_client_slot_t *s, uint64_t now, bool *progress)
 		rr_net_io_t r = read_frame(s, now, progress);
 
 		if (r == RR_NET_IO_DONE && s->body_type == RR_NET_FRAME_ACK) {
+			rr_net_conn_req_t *req = s->next;
+			uint8_t *body = s->body;
+
 			s->drained++;
 			*progress = true;
-			ask_now(s, RR_NET_CLIENT_REQ_FRAME, s->body_type, s->body, s->body_len, now);
+			s->next = NULL;
+			s->body = NULL;
+			ask(s, req, RR_NET_CLIENT_REQ_FRAME, s->body_type, body, s->body_len);
+			advance(s, now, progress);
 			return;
 		}
 	}
@@ -748,6 +951,7 @@ static void round_of(rr_net_client_slot_t *s, uint64_t now, bool *progress)
 	rr_net_client_phase_t was = s->phase;
 
 	flush(s, now, progress);
+	advance(s, now, progress);
 
 	switch (s->phase) {
 		case RR_NET_PH_SERVING:
@@ -756,6 +960,8 @@ static void round_of(rr_net_client_slot_t *s, uint64_t now, bool *progress)
 			if (may_read(s) && !serve_frame(s, now, progress)) {
 				begin_close(s);
 			}
+
+			note_limit(s);
 
 			pull_feeds(s, progress);
 			break;
@@ -769,7 +975,7 @@ static void round_of(rr_net_client_slot_t *s, uint64_t now, bool *progress)
 
 			break;
 		case RR_NET_PH_CLOSING:
-			close_step(s);
+			close_step(s, now, progress);
 			break;
 		default:
 			break;
@@ -794,22 +1000,19 @@ void rr_net_client_run(rr_net_client_slot_t *s, uint64_t now)
 	}
 
 	/* Linux reports a hangup with no interest: take the socket out, or the loop spins on it. */
-	if ((events & RR_EVLOOP_HANGUP) != 0 && s->pending) {
+	if ((events & RR_EVLOOP_HANGUP) != 0 && s->head != NULL) {
 		s->peer_gone = true;
 		unwatch(s);
 	}
 
 	/* A write that waits fails now. Before SSL_write fails: after that TLS reads nothing more. */
-	if ((events & RR_EVLOOP_HANGUP) != 0 && !s->pending && s->out.count > 0 &&
+	if ((events & RR_EVLOOP_HANGUP) != 0 && s->head == NULL && s->out.count > 0 &&
 	    s->phase == RR_NET_PH_SERVING) {
 		on_write_failed(s);
 	}
 
-	if (s->got_completion) {
-		s->got_completion = false;
-		s->pending = false;
-		on_answer(s, now);
-	}
+	/* The answers are taken in order by the rounds below. */
+	s->got_completion = false;
 
 	for (unsigned turn = 0; s->phase != RR_NET_PH_DONE; turn++) {
 		bool progress = false;
@@ -877,7 +1080,7 @@ void rr_net_client_sweep(rr_net_client_slot_t *s, uint64_t now)
 {
 	const rr_net_clients_t *cl = s->owner;
 
-	if (s->phase == RR_NET_PH_SERVING && !s->pending) {
+	if (s->phase == RR_NET_PH_SERVING && s->head == NULL) {
 		if ((s->hdr_got > 0 || s->in_body) && !held(s) && now > s->frame_deadline) {
 			RR_LOG_DEBUG("closing client session %llu: a frame did not finish in time",
 			             (unsigned long long) s->session_id);
