@@ -570,7 +570,7 @@ static int test_sample(void)
 
 	o = conn_options(port, "user");
 	CHECK(rrc_connect(&o, &c) == RRC_OK);
-	CHECK(rrc_publish(c, "smp", id, "key1", 4, "hello\n\x01", 7, NULL) == RRC_OK);
+	CHECK(rrc_publish(c, "smp", id, "key1", 4, "hello\n\x01", 7, NULL, 0, NULL) == RRC_OK);
 	rrc_close(c);
 
 	CHECK(sample_until("user", port, "sample-topic smp", out, sizeof(out), "sequence:     1") == 0);

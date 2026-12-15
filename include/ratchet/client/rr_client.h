@@ -321,6 +321,20 @@ rrc_status_t rrc_topic_drop(rrc_conn_t *conn, const char *name, int dry_run,
 
 #define RRC_ID_BYTES 16u
 
+/* The server's header rules: names are 1 to 32 bytes of [A-Za-z0-9._-]. */
+#define RRC_HEADER_NAME_MAX 32u
+#define RRC_HEADER_VALUE_MAX 512u
+#define RRC_HEADERS_MAX 8u             /* the most headers a client may publish on one message */
+#define RRC_HEADER_BROKER_PREFIX "rr." /* in any case of its letters: the broker's names */
+
+/* A message header. In a consumed message the name is not NUL-terminated. */
+typedef struct rrc_header {
+	const char *name;
+	size_t name_len;
+	const uint8_t *value; /* NULL when value_len is 0 */
+	size_t value_len;
+} rrc_header_t;
+
 /* Results of rrc_publish for a message that the server accepted. */
 #define RRC_PUBLISH_OK 0
 #define RRC_PUBLISH_CONFLICT 1 /* the id was published before: the first message stays */
@@ -329,14 +343,20 @@ rrc_status_t rrc_topic_drop(rrc_conn_t *conn, const char *name, int dry_run,
  * Publish one message to a topic outside a transaction and wait until it is committed. Needs
  * publish on the topic. id is the 16-byte message id (idempotency key) that the publisher
  * supplies. It must not be all zero. A repeat of an id is not an error: *result is
- * RRC_PUBLISH_CONFLICT. key and value may be empty (NULL with length 0). A message above the
- * server limits is RRC_ERR_ARG when it cannot fit in a frame, else RRC_ERR_SERVER with
- * RRC_SRV_MESSAGE_TOO_LARGE. RRC_SRV_BUSY, for example while a leader transfer runs, means the
+ * RRC_PUBLISH_CONFLICT. key and value may be empty (NULL with length 0). headers may be NULL with
+ * header_count 0; they are sent in their order, and a name may repeat. A header that breaks a
+ * rule of the server is RRC_ERR_ARG and nothing is sent: more than RRC_HEADERS_MAX headers, a name
+ * that is empty, above RRC_HEADER_NAME_MAX, has a byte outside [A-Za-z0-9._-] or starts with
+ * RRC_HEADER_BROKER_PREFIX in any case, a value above RRC_HEADER_VALUE_MAX, or a NULL name or value
+ * with a length. A message above the server limits is RRC_ERR_ARG when it cannot fit in a frame,
+ * else RRC_ERR_SERVER with RRC_SRV_MESSAGE_TOO_LARGE. Header bytes do not count against the
+ * topic's maximum message size. RRC_SRV_BUSY, for example while a leader transfer runs, means the
  * message was not stored: publish it again with the same id. The request follows a redirect to the
  * leader. result may be NULL.
  */
 rrc_status_t rrc_publish(rrc_conn_t *conn, const char *topic, const uint8_t *id, const void *key,
-                         size_t key_len, const void *value, size_t value_len, int *result);
+                         size_t key_len, const void *value, size_t value_len,
+                         const rrc_header_t *headers, size_t header_count, int *result);
 
 #define RRC_ALTER_RETENTION 1u
 #define RRC_ALTER_MAX_MESSAGE 2u
@@ -859,10 +879,20 @@ typedef struct rrc_message {
 	size_t key_len;
 	const uint8_t *value; /* NULL when value_len is 0 */
 	size_t value_len;
-	int redelivered; /* this node sent the message before: it may have been processed */
-	int txn_first;   /* the first message of its transaction */
-	int txn_last;    /* the last message of its transaction */
+	size_t header_count;     /* read them with rrc_message_header */
+	const uint8_t *headers_; /* private */
+	int redelivered;         /* this node sent the message before: it may have been processed */
+	int txn_first;           /* the first message of its transaction */
+	int txn_last;            /* the last message of its transaction */
+	uint32_t headers_len_;   /* private */
 } rrc_message_t;
+
+/*
+ * Read header number index of a consumed message, from 0 in the order of the publish. Names that
+ * start with RRC_HEADER_BROKER_PREFIX are the broker's. The views live as long as the key and
+ * value. RRC_ERR_ARG for a NULL argument or an index at or above header_count.
+ */
+rrc_status_t rrc_message_header(const rrc_message_t *message, size_t index, rrc_header_t *out);
 
 typedef struct rrc_batch {
 	const rrc_message_t *messages; /* count entries in sequence order, NULL when count is 0 */
@@ -908,8 +938,8 @@ void rrc_consumer_close(rrc_consumer_t *consumer);
 /*
  * Wait up to timeout_ms for the next batch. 0 does not wait. RRC_OK with batch->count 0 and
  * batch->messages NULL when none came: the topic has no new message, another consumer of the name
- * is the active one, or the delivery window is full. The messages, keys and values belong to the
- * consumer and stay valid until the next call of rrc_consumer_next, rrc_consumer_seek or
+ * is the active one, or the delivery window is full. The messages, keys, values and headers belong
+ * to the consumer and stay valid until the next call of rrc_consumer_next, rrc_consumer_seek or
  * rrc_consumer_close on it.
  * RRC_ERR_ENDED: the server ended the subscription for good (RRC_SRV_TOPIC_DELETED,
  * RRC_SRV_UNKNOWN_TOPIC, RRC_SRV_DENIED, RRC_SRV_CURSOR_BEHIND_RETENTION or RRC_SRV_BAD_REQUEST in

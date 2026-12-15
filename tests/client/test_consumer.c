@@ -12,6 +12,7 @@
 #include "ratchet/core/endian.h"
 #include "ratchet/core/log.h"
 #include "ratchet/core/macros.h"
+#include "ratchet/format/hdrblock.h"
 #include "ratchet/format/record.h"
 #include "ratchet/format/topic_payload.h"
 #include "ratchet/net/client_frame.h"
@@ -171,7 +172,8 @@ static int publish_n(rrc_conn_t *c, const char *topic, uint32_t n, uint8_t tag)
 	snprintf(value, sizeof(value), "value-%u", (unsigned) n);
 
 	for (int attempt = 0; attempt < 300; attempt++) {
-		rrc_status_t rc = rrc_publish(c, topic, id, key, strlen(key), value, strlen(value), NULL);
+		rrc_status_t rc =
+		    rrc_publish(c, topic, id, key, strlen(key), value, strlen(value), NULL, 0, NULL);
 
 		if (rc == RRC_OK) {
 			return 0;
@@ -202,7 +204,7 @@ static int is_message_n(const rrc_message_t *m, uint32_t n, uint8_t tag)
 	       memcmp(m->message_id, id, sizeof(id)) == 0 && m->key_len == strlen(key) &&
 	       m->key != NULL && memcmp(m->key, key, m->key_len) == 0 &&
 	       m->value_len == strlen(value) && m->value != NULL &&
-	       memcmp(m->value, value, m->value_len) == 0;
+	       memcmp(m->value, value, m->value_len) == 0 && m->header_count == 0;
 }
 
 /*
@@ -511,7 +513,7 @@ static int test_big_message(void)
 	CHECK(rrc_connect(&u.o, &pub) == RRC_OK);
 	CHECK(publish_n(pub, "ct_big", 1, 0xB1) == 0);
 	message_id(2, 0xB1, id);
-	CHECK(rrc_publish(pub, "ct_big", id, NULL, 0, big, sizeof(big), NULL) == RRC_OK);
+	CHECK(rrc_publish(pub, "ct_big", id, NULL, 0, big, sizeof(big), NULL, 0, NULL) == RRC_OK);
 	CHECK(publish_n(pub, "ct_big", 3, 0xB1) == 0);
 
 	CHECK(open_settled(&u.o, "ct_big", "app", &copts, &c, &code) == RRC_OK);
@@ -969,6 +971,20 @@ static int test_threads(void)
 	return 0;
 }
 
+#define HDR_NAME_LONG "n0123456789abcdefghijklmnopqrstu"
+#define HDR_NAME_33 "n0123456789abcdefghijklmnopqrstuv"
+
+/* Whether header i of m is name and value. */
+static int has_header(const rrc_message_t *m, size_t i, const char *name, const uint8_t *value,
+                      size_t value_len)
+{
+	rrc_header_t h;
+
+	return rrc_message_header(m, i, &h) == RRC_OK && h.name_len == strlen(name) &&
+	       memcmp(h.name, name, h.name_len) == 0 && h.value_len == value_len &&
+	       (value_len == 0 ? h.value == NULL : memcmp(h.value, value, value_len) == 0);
+}
+
 /* The fake server cases. The first request of a connection has request id 1. */
 
 #define SUB 7u
@@ -1207,6 +1223,123 @@ static int test_fake_bad_frames(void)
 	      0);
 	CHECK(fake_refuses(RR_NET_FRAME_ERROR, err, sizeof(err) - 1u, 2, RRC_ERR_PROTOCOL,
 	                   RRC_SRV_NONE) == 0);
+	return 0;
+}
+
+/* A BATCH body from sequence 1, entry i with header block blocks[i] (NULL for an empty one). */
+static size_t header_batch(uint8_t *out, size_t cap, const uint8_t *const *blocks,
+                           const size_t *lens, uint32_t count)
+{
+	rr_net_batch_t b = {SUB, 5, 0, 1, 1, count};
+	size_t pos = RR_NET_BATCH_FIXED;
+
+	rr_net_batch_head_encode(&b, out);
+
+	for (uint32_t i = 0; i < count; i++) {
+		rr_net_batch_entry_t e;
+		size_t used = 0;
+
+		memset(&e, 0, sizeof(e));
+		e.sequence = i + 1u;
+		e.commit_time_us = 1000u;
+		e.rec.idem_key[0] = 1;
+		e.rec.value = (const uint8_t *) "v";
+		e.rec.value_len = 1;
+		e.rec.hdr_block = blocks[i];
+		e.rec.hdr_block_len = (uint32_t) lens[i];
+		rr_net_batch_entry_head_encode(&e, out + pos);
+		pos += RR_NET_BATCH_ENTRY_FIXED;
+
+		if (rr_record_encode(&e.rec, out + pos, cap - pos, &used) != RR_OK) {
+			return 0;
+		}
+
+		pos += used;
+	}
+
+	return pos;
+}
+
+/* Where the header block of the first entry of a header_batch starts. */
+#define FIRST_BLOCK (RR_NET_BATCH_FIXED + RR_NET_BATCH_ENTRY_FIXED + RR_RECORD_FIXED_BYTES)
+
+/* The views of a batch: a broker's header is returned, an empty block has none. */
+static int test_fake_headers(void)
+{
+	fake_t f;
+	rrc_batch_t b;
+	rrc_header_t h;
+	uint8_t big[RR_HDR_VALUE_MAX];
+	uint8_t first[1200];
+	uint8_t third[64];
+	uint8_t body[2048];
+	size_t first_len = 0;
+	size_t third_len = 0;
+	const rr_header_t hdrs[4] = {{"rr.broker", 9, (const uint8_t *) "1", 1},
+	                             {HDR_NAME_LONG, RR_HDR_NAME_MAX, big, RR_HDR_VALUE_MAX},
+	                             {"empty", 5, NULL, 0},
+	                             {"last", 4, (const uint8_t *) "end", 3}};
+	const rr_header_t tail = {"a", 1, (const uint8_t *) "b", 1};
+
+	memset(big, 'v', sizeof(big));
+	CHECK(strcmp(RRC_HEADER_BROKER_PREFIX, RR_HDR_BROKER_PREFIX) == 0);
+	CHECK(rr_hdrblock_encode(hdrs, 4, first, sizeof(first), &first_len) == RR_OK);
+	CHECK(rr_hdrblock_encode(&tail, 1, third, sizeof(third), &third_len) == RR_OK);
+
+	const uint8_t *blocks[3] = {first, NULL, third};
+	const size_t lens[3] = {first_len, 0, third_len};
+	size_t len = header_batch(body, sizeof(body), blocks, lens, 3);
+	const fs_step_t extra[2] = {SEND(RR_NET_FRAME_BATCH, body, len), SLEEP(300)};
+
+	CHECK(len != 0);
+	CHECK(fake_open(&f, 5, 3, 5000, extra, 2) == 0);
+	CHECK(rrc_consumer_next(f.c, 3000, &b) == RRC_OK && b.count == 3);
+	CHECK(b.messages[0].header_count == 4);
+	CHECK(has_header(&b.messages[0], 0, "rr.broker", (const uint8_t *) "1", 1));
+	CHECK(has_header(&b.messages[0], 1, HDR_NAME_LONG, big, sizeof(big)));
+	CHECK(has_header(&b.messages[0], 2, "empty", NULL, 0));
+	CHECK(has_header(&b.messages[0], 3, "last", (const uint8_t *) "end", 3));
+	CHECK(rrc_message_header(&b.messages[0], 4, &h) == RRC_ERR_ARG);
+	CHECK(b.messages[1].header_count == 0);
+	CHECK(rrc_message_header(&b.messages[1], 0, &h) == RRC_ERR_ARG);
+	CHECK(b.messages[2].header_count == 1);
+	CHECK(has_header(&b.messages[2], 0, "a", (const uint8_t *) "b", 1));
+	CHECK(b.messages[2].value_len == 1 && b.messages[2].value[0] == 'v');
+	CHECK(rrc_message_header(NULL, 0, &h) == RRC_ERR_ARG);
+	CHECK(rrc_message_header(&b.messages[2], 0, NULL) == RRC_ERR_ARG);
+	CHECK(fake_close(&f) == 0);
+	return 0;
+}
+
+/* A header block that breaks the format ends the link as any bad frame does. */
+static int test_fake_bad_headers(void)
+{
+	uint8_t block[64];
+	uint8_t body[256];
+	size_t block_len = 0;
+	const rr_header_t one = {"ab", 2, (const uint8_t *) "cd", 2};
+	const uint8_t *blocks[1] = {block};
+	size_t lens[1];
+	size_t len;
+
+	CHECK(rr_hdrblock_encode(&one, 1, block, sizeof(block), &block_len) == RR_OK);
+	lens[0] = block_len;
+
+	/* The count names a second header that is not there. */
+	len = header_batch(body, sizeof(body), blocks, lens, 1);
+	CHECK(len != 0);
+	rr_put_le16(body + FIRST_BLOCK, 2);
+	CHECK(fake_refuses(RR_NET_FRAME_BATCH, body, len, 2, RRC_ERR_PROTOCOL, RRC_SRV_NONE) == 0);
+
+	/* A name byte outside [A-Za-z0-9._-]. */
+	len = header_batch(body, sizeof(body), blocks, lens, 1);
+	body[FIRST_BLOCK + 4u] = ' ';
+	CHECK(fake_refuses(RR_NET_FRAME_BATCH, body, len, 2, RRC_ERR_PROTOCOL, RRC_SRV_NONE) == 0);
+
+	/* A value length past the record. */
+	len = header_batch(body, sizeof(body), blocks, lens, 1);
+	rr_put_le16(body + FIRST_BLOCK + 6u, 200);
+	CHECK(fake_refuses(RR_NET_FRAME_BATCH, body, len, 2, RRC_ERR_PROTOCOL, RRC_SRV_NONE) == 0);
 	return 0;
 }
 
@@ -3095,6 +3228,216 @@ static int test_cluster_ping_keeps_link(void)
 	return 0;
 }
 
+typedef struct hdr_set {
+	rrc_header_t h[RRC_HEADERS_MAX + 1u];
+	uint8_t big[RRC_HEADER_VALUE_MAX + 1u];
+	uint8_t bytes[256];
+} hdr_set_t;
+
+/* Eight headers at the limits: a longest name, a longest value, an empty value, any byte. */
+static void full_headers(hdr_set_t *s)
+{
+	static const char *const names[RRC_HEADERS_MAX] = {
+	    HDR_NAME_LONG, "big", "empty", "bytes", "trace-id", "trace-id", "A.b_c-9", "z"};
+
+	memset(s->big, 'v', sizeof(s->big));
+
+	for (size_t i = 0; i < sizeof(s->bytes); i++) {
+		s->bytes[i] = (uint8_t) i;
+	}
+
+	for (size_t i = 0; i <= RRC_HEADERS_MAX; i++) {
+		const char *name = i < RRC_HEADERS_MAX ? names[i] : "ninth";
+
+		s->h[i] = (rrc_header_t) {name, strlen(name), (const uint8_t *) "x", 1};
+	}
+
+	s->h[1].value = s->big;
+	s->h[1].value_len = RRC_HEADER_VALUE_MAX;
+	s->h[2].value = NULL;
+	s->h[2].value_len = 0;
+	s->h[3].value = s->bytes;
+	s->h[3].value_len = sizeof(s->bytes);
+	s->h[5].value = (const uint8_t *) "second";
+	s->h[5].value_len = 6;
+}
+
+static int is_full_headers(const rrc_message_t *m, const hdr_set_t *s)
+{
+	rrc_header_t h;
+
+	CHECK(m->header_count == RRC_HEADERS_MAX);
+
+	for (size_t i = 0; i < RRC_HEADERS_MAX; i++) {
+		const char *name = s->h[i].name;
+
+		CHECK(has_header(m, i, name, s->h[i].value, s->h[i].value_len));
+	}
+
+	CHECK(rrc_message_header(m, RRC_HEADERS_MAX, &h) == RRC_ERR_ARG);
+	return 0;
+}
+
+static int publish_headers(rrc_conn_t *c, const char *topic, uint32_t n,
+                           const rrc_header_t *headers, size_t count, int *result)
+{
+	uint8_t id[RRC_ID_BYTES];
+
+	message_id(n, 0xD1, id);
+
+	for (int attempt = 0; attempt < 300; attempt++) {
+		rrc_status_t rc = rrc_publish(c, topic, id, "k", 1, "v", 1, headers, count, result);
+
+		if (rc == RRC_OK) {
+			return 0;
+		}
+
+		if (!transient(rc, rrc_last_server_error(c))) {
+			fprintf(stderr, "publish failed: %s (%d)\n", rrc_strerror(rc),
+			        rrc_last_server_error(c));
+			return 1;
+		}
+
+		rr_clock_sleep_ms(50);
+	}
+
+	return 1;
+}
+
+/* Each header that the server would refuse is RRC_ERR_ARG, and nothing is stored. */
+static int publish_refused(rrc_conn_t *c, hdr_set_t *s)
+{
+	uint8_t id[RRC_ID_BYTES];
+	rrc_header_t bad = {"ok", 2, (const uint8_t *) "x", 1};
+	static const char *const names[] = {"",         HDR_NAME_33, "a b", "a:b",
+	                                    "RR.trace", "rr.x",      "Rr.", "rR.y"};
+
+	message_id(4, 0xD1, id);
+	CHECK(rrc_publish(c, "ct_headers", id, NULL, 0, "v", 1, s->h, RRC_HEADERS_MAX + 1u, NULL) ==
+	      RRC_ERR_ARG);
+	CHECK(rrc_publish(c, "ct_headers", id, NULL, 0, "v", 1, NULL, 1, NULL) == RRC_ERR_ARG);
+
+	for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+		bad.name = names[i];
+		bad.name_len = strlen(names[i]);
+		CHECK(rrc_publish(c, "ct_headers", id, NULL, 0, "v", 1, &bad, 1, NULL) == RRC_ERR_ARG);
+	}
+
+	bad = (rrc_header_t) {NULL, 2, (const uint8_t *) "x", 1};
+	CHECK(rrc_publish(c, "ct_headers", id, NULL, 0, "v", 1, &bad, 1, NULL) == RRC_ERR_ARG);
+	bad = (rrc_header_t) {"ok", 2, NULL, 1};
+	CHECK(rrc_publish(c, "ct_headers", id, NULL, 0, "v", 1, &bad, 1, NULL) == RRC_ERR_ARG);
+	bad = (rrc_header_t) {"ok", 2, s->big, RRC_HEADER_VALUE_MAX + 1u};
+	CHECK(rrc_publish(c, "ct_headers", id, NULL, 0, "v", 1, &bad, 1, NULL) == RRC_ERR_ARG);
+
+	/* A length that a 16-bit field would wrap to a valid one. */
+	bad = (rrc_header_t) {"ok", 0x10002u, (const uint8_t *) "x", 1};
+	CHECK(rrc_publish(c, "ct_headers", id, NULL, 0, "v", 1, &bad, 1, NULL) == RRC_ERR_ARG);
+	bad = (rrc_header_t) {"ok", 2, s->big, 0x10001u};
+	CHECK(rrc_publish(c, "ct_headers", id, NULL, 0, "v", 1, &bad, 1, NULL) == RRC_ERR_ARG);
+
+	/* A name of the broker's in the last place is found too. */
+	s->h[RRC_HEADERS_MAX - 1u].name = "rr.last";
+	s->h[RRC_HEADERS_MAX - 1u].name_len = 7;
+	CHECK(rrc_publish(c, "ct_headers", id, NULL, 0, "v", 1, s->h, RRC_HEADERS_MAX, NULL) ==
+	      RRC_ERR_ARG);
+	s->h[RRC_HEADERS_MAX - 1u].name = "z";
+	s->h[RRC_HEADERS_MAX - 1u].name_len = 1;
+	return 0;
+}
+
+/* Headers go through the cluster unchanged, in order, beside messages without any. */
+static int test_cluster_headers(void)
+{
+	opt_t a;
+	opt_t u;
+	rrc_conn_t *admin = NULL;
+	rrc_conn_t *pub = NULL;
+	rrc_consumer_t *c = NULL;
+	hdr_set_t s;
+	rrc_header_t one = {"a", 1, (const uint8_t *) "b", 1};
+	rrc_header_t h;
+	int result = -1;
+	int code = 0;
+	uint32_t want = 1;
+	uint64_t end = now_ms() + 20000u;
+
+	full_headers(&s);
+	CHECK(start_cluster() == 0);
+	cluster_opts(&a, tc_ports[0], "admin");
+	cluster_opts(&u, tc_ports[2], "user");
+	CHECK(rrc_connect(&a.o, &admin) == RRC_OK);
+	CHECK(create_topic(admin, "ct_headers") == 0);
+	CHECK(rrc_connect(&u.o, &pub) == RRC_OK);
+
+	CHECK(publish_headers(pub, "ct_headers", 1, s.h, RRC_HEADERS_MAX, &result) == 0);
+	CHECK(result == RRC_PUBLISH_OK);
+	CHECK(publish_headers(pub, "ct_headers", 2, NULL, 0, &result) == 0);
+	CHECK(publish_headers(pub, "ct_headers", 3, &one, 1, &result) == 0);
+	CHECK(publish_refused(pub, &s) == 0);
+
+	/* The id of a refused publish was never stored. A repeat keeps the first headers. */
+	CHECK(publish_headers(pub, "ct_headers", 4, &one, 1, &result) == 0);
+	CHECK(result == RRC_PUBLISH_OK);
+	CHECK(publish_headers(pub, "ct_headers", 1, &one, 1, &result) == 0);
+	CHECK(result == RRC_PUBLISH_CONFLICT);
+
+	CHECK(open_settled(&u.o, "ct_headers", "app", NULL, &c, &code) == RRC_OK);
+
+	while (want <= 4) {
+		rrc_batch_t b;
+
+		CHECK(now_ms() < end);
+		CHECK(rrc_consumer_next(c, 1000, &b) == RRC_OK);
+
+		for (size_t i = 0; i < b.count; i++, want++) {
+			const rrc_message_t *m = &b.messages[i];
+
+			CHECK(m->sequence == want);
+
+			if (want == 1) {
+				CHECK(is_full_headers(m, &s) == 0);
+			} else if (want == 2) {
+				CHECK(m->header_count == 0 && rrc_message_header(m, 0, &h) == RRC_ERR_ARG);
+			} else {
+				CHECK(m->header_count == 1 && has_header(m, 0, "a", (const uint8_t *) "b", 1));
+			}
+		}
+	}
+
+	rrc_consumer_close(c);
+	rrc_close(pub);
+	rrc_close(admin);
+	return 0;
+}
+
+/* A view whose block does not hold what its count says is refused, never read past. */
+static int test_message_header_bounds(void)
+{
+	rrc_message_t m;
+	rrc_header_t h;
+	uint8_t block[16] = {2, 0, 1, 0, 'a', 1, 0, 'b'};
+
+	memset(&m, 0, sizeof(m));
+	m.header_count = 2;
+	CHECK(rrc_message_header(&m, 0, &h) == RRC_ERR_PROTOCOL);
+
+	/* The second header is missing. */
+	m.headers_ = block;
+	m.headers_len_ = 8;
+	CHECK(rrc_message_header(&m, 0, &h) == RRC_OK && h.name_len == 1 && h.value_len == 1);
+	CHECK(rrc_message_header(&m, 1, &h) == RRC_ERR_PROTOCOL);
+
+	/* A name, then a value, that runs past the block. */
+	m.header_count = 1;
+	block[2] = 9;
+	CHECK(rrc_message_header(&m, 0, &h) == RRC_ERR_PROTOCOL);
+	block[2] = 1;
+	block[5] = 2;
+	CHECK(rrc_message_header(&m, 0, &h) == RRC_ERR_PROTOCOL);
+	return 0;
+}
+
 /* One ctest per entry: rr_add_case_tests reads the names, one entry on a line. */
 /* clang-format off */
 static const rrt_case_t cases[] = {
@@ -3135,6 +3478,10 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(cluster_standby_cut),
     RRT_HOOK_CASE(cluster_leader_transfer),
     RRT_CASE(cluster_ping_keeps_link),
+    RRT_CASE(cluster_headers),
+    RRT_CASE(fake_headers),
+    RRT_CASE(fake_bad_headers),
+    RRT_CASE(message_header_bounds),
 };
 /* clang-format on */
 

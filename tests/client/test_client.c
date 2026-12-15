@@ -486,7 +486,8 @@ static int test_reject(void)
 
 	CHECK(rrc_connect(&o, &u) == RRC_OK);
 	CHECK(rrc_last_rejection(u)->code == 0);
-	CHECK(rrc_publish(u, "vr_orders", id1, NULL, 0, "bad", 3, &result) == RRC_ERR_REJECTED);
+	CHECK(rrc_publish(u, "vr_orders", id1, NULL, 0, "bad", 3, NULL, 0, &result) ==
+	      RRC_ERR_REJECTED);
 	j = rrc_last_rejection(u);
 	CHECK(j->code == 5 && strcmp(j->ext, "test_valid") == 0);
 	CHECK(strcmp(j->text, "no way vr_orders") == 0);
@@ -494,10 +495,11 @@ static int test_reject(void)
 	CHECK(strcmp(rrc_strerror(RRC_ERR_REJECTED), "an extension rejected the message") == 0);
 
 	/* The connection stays usable, and the next request clears the rejection. */
-	CHECK(rrc_publish(u, "vr_orders", id2, NULL, 0, "tag7", 4, &result) == RRC_OK);
+	CHECK(rrc_publish(u, "vr_orders", id2, NULL, 0, "tag7", 4, NULL, 0, &result) == RRC_OK);
 	CHECK(result == RRC_PUBLISH_OK && rrc_last_rejection(u)->code == 0);
-	CHECK(rrc_publish(u, "vr_orders", id3, NULL, 0, "bad", 3, &result) == RRC_ERR_REJECTED);
-	CHECK(rrc_publish(u, "vr_missing", id3, NULL, 0, "bad", 3, &result) == RRC_ERR_SERVER);
+	CHECK(rrc_publish(u, "vr_orders", id3, NULL, 0, "bad", 3, NULL, 0, &result) ==
+	      RRC_ERR_REJECTED);
+	CHECK(rrc_publish(u, "vr_missing", id3, NULL, 0, "bad", 3, NULL, 0, &result) == RRC_ERR_SERVER);
 	CHECK(rrc_last_rejection(u)->code == 0);
 
 	rrc_close(u);
@@ -536,35 +538,35 @@ static int test_publish(void)
 	/* Through a follower: the library follows the redirect to the leader. */
 	o = options(tc_ports[(tc_leader() + 1) % TC_NODES], "user");
 	CHECK(rrc_connect(&o, &u) == RRC_OK);
-	CHECK(rrc_publish(u, "pt_orders", id, "k", 1, "hello", 5, &result) == RRC_OK);
+	CHECK(rrc_publish(u, "pt_orders", id, "k", 1, "hello", 5, NULL, 0, &result) == RRC_OK);
 	CHECK(result == RRC_PUBLISH_OK);
 
-	CHECK(rrc_publish(u, "pt_orders", third, NULL, 0, NULL, 0, NULL) == RRC_OK);
+	CHECK(rrc_publish(u, "pt_orders", third, NULL, 0, NULL, 0, NULL, 0, NULL) == RRC_OK);
 
 	/* The same id again is a conflict, not an error: the first message stays. */
-	CHECK(rrc_publish(u, "pt_orders", id, "k", 1, "other", 5, &result) == RRC_OK);
+	CHECK(rrc_publish(u, "pt_orders", id, "k", 1, "other", 5, NULL, 0, &result) == RRC_OK);
 	CHECK(result == RRC_PUBLISH_CONFLICT);
-	CHECK(rrc_publish(u, "pt_orders", third, NULL, 0, NULL, 0, &result) == RRC_OK);
+	CHECK(rrc_publish(u, "pt_orders", third, NULL, 0, NULL, 0, NULL, 0, &result) == RRC_OK);
 	CHECK(result == RRC_PUBLISH_CONFLICT);
 
 	/* The server refuses: no topic, a message above the topic limit. */
-	CHECK(rrc_publish(u, "pt_missing", other, NULL, 0, "x", 1, &result) == RRC_ERR_SERVER);
+	CHECK(rrc_publish(u, "pt_missing", other, NULL, 0, "x", 1, NULL, 0, &result) == RRC_ERR_SERVER);
 	CHECK(rrc_last_server_error(u) == RRC_SRV_UNKNOWN_TOPIC);
-	CHECK(rrc_publish(u, "pt_tiny", other, "k", 1, "0123456789abcdefghij", 20, &result) ==
+	CHECK(rrc_publish(u, "pt_tiny", other, "k", 1, "0123456789abcdefghij", 20, NULL, 0, &result) ==
 	      RRC_ERR_SERVER);
 	CHECK(rrc_last_server_error(u) == RRC_SRV_MESSAGE_TOO_LARGE);
 
 	/* The admin has no publish right: the bootstrap admin is not a publisher. */
-	CHECK(rrc_publish(a, "pt_orders", other, NULL, 0, "x", 1, &result) == RRC_ERR_SERVER);
+	CHECK(rrc_publish(a, "pt_orders", other, NULL, 0, "x", 1, NULL, 0, &result) == RRC_ERR_SERVER);
 	CHECK(rrc_last_server_error(a) == RRC_SRV_DENIED);
 
 	/* Bad arguments never reach the wire. */
-	CHECK(rrc_publish(u, "pt_orders", zero, NULL, 0, "x", 1, &result) == RRC_ERR_ARG);
-	CHECK(rrc_publish(u, "pt_orders", NULL, NULL, 0, "x", 1, &result) == RRC_ERR_ARG);
-	CHECK(rrc_publish(u, "", other, NULL, 0, "x", 1, &result) == RRC_ERR_ARG);
-	CHECK(rrc_publish(u, "pt_orders", other, NULL, 3, "x", 1, &result) == RRC_ERR_ARG);
-	CHECK(rrc_publish(u, "pt_orders", other, NULL, 0, NULL, 4, &result) == RRC_ERR_ARG);
-	CHECK(rrc_publish(NULL, "pt_orders", other, NULL, 0, "x", 1, &result) == RRC_ERR_ARG);
+	CHECK(rrc_publish(u, "pt_orders", zero, NULL, 0, "x", 1, NULL, 0, &result) == RRC_ERR_ARG);
+	CHECK(rrc_publish(u, "pt_orders", NULL, NULL, 0, "x", 1, NULL, 0, &result) == RRC_ERR_ARG);
+	CHECK(rrc_publish(u, "", other, NULL, 0, "x", 1, NULL, 0, &result) == RRC_ERR_ARG);
+	CHECK(rrc_publish(u, "pt_orders", other, NULL, 3, "x", 1, NULL, 0, &result) == RRC_ERR_ARG);
+	CHECK(rrc_publish(u, "pt_orders", other, NULL, 0, NULL, 4, NULL, 0, &result) == RRC_ERR_ARG);
+	CHECK(rrc_publish(NULL, "pt_orders", other, NULL, 0, "x", 1, NULL, 0, &result) == RRC_ERR_ARG);
 
 	rrc_close(u);
 	rrc_close(a);
