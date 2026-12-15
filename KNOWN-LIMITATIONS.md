@@ -63,7 +63,7 @@ Fix planned: yes. The per-group member commands of V5-5 repair one group, and a 
 cluster repair a lost copy on its own.
 
 
-## A data group whose files cannot open or whose log fails is held out until rrd restarts
+## A data group whose files cannot open or whose consensus fails is held out until rrd restarts
 
 What happens: a data group whose open fails in a way that does not clear while rrd runs is held
 out on that node: it is not opened and not tried again, its other groups run, and health reports
@@ -72,11 +72,13 @@ the node degraded with the group named. Such a failure is damaged or missing sav
 file from another format version (status -1), and a topic folder that holds the files of another
 topic (status -11). The node logs one ERROR that names the group, the reason and the folders.
 Other failures, such as a folder without permission or a full disk, are tried again every 5
-seconds and the group opens once the cause is fixed. A data group whose log fails while it runs
-is held out the same way: a log write or read error (status -2), or a copy that disagrees with the
-leader on a committed entry (status -5, see "A cluster node cannot be restored" below). Its
-clients are sent to the other nodes. The cluster group is not held out this way: damaged cluster
-group data, or a failure of its log while it runs, stops the node.
+seconds and the group opens once the cause is fixed. A data group whose consensus step fails
+while it runs is held out the same way: an I/O error that the step returns (status -2), or a copy
+that disagrees with the leader on a committed entry (status -5, see "A cluster node cannot be
+restored" below). Its clients are sent to the other nodes. A failed write or sync in the log
+writer is not held out yet: the group stops applying and stays stuck, also when disk space comes
+back (issue 213). The cluster group is not held out this way: damaged cluster group data, or a
+failure that its consensus step returns while it runs, stops the node.
 
 Who is affected: an operator whose node has damaged files in one group, or who changed
 `file_encryption_enabled` on a node that holds data.
