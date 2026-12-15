@@ -81,19 +81,21 @@ typedef struct job {
 static void on_done(rr_flush_req_t *req, rr_status_t st)
 {
 	job_t *j = req->ctx;
+	tracker_t *tr = j->tr;
 
 	j->result = st;
 
-	if (st == RR_OK && rr_txlog_synced_index(j->tr->log) < req->index) {
-		atomic_fetch_add(&j->tr->early, 1);
+	if (st == RR_OK && rr_txlog_synced_index(tr->log) < req->index) {
+		atomic_fetch_add(&tr->early, 1);
 	}
 
 	if (st != RR_OK) {
-		atomic_fetch_add(&j->tr->failed, 1);
+		atomic_fetch_add(&tr->failed, 1);
 	}
 
-	atomic_fetch_add(&j->tr->done_count, 1);
+	/* A waiter may reuse the job once either signal is seen: touch only the tracker after. */
 	atomic_store(&j->finished, true);
+	atomic_fetch_add(&tr->done_count, 1);
 }
 
 static int job_init(job_t *j, tracker_t *tr, uint64_t producer, uint64_t seq, uint64_t term)
