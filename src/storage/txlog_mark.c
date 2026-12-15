@@ -58,16 +58,14 @@ static rr_status_t pick_slot(const uint8_t raw[RR_SYNCED_MARK_FILE_BYTES], uint3
 	return RR_OK;
 }
 
-rr_status_t rr_txlog_mark_load(const char *dir, uint32_t group_id, uint64_t *seq,
-                               uint64_t *synced_index)
+rr_status_t rr_txlog_mark_read(const char *dir, uint32_t group_id, rr_synced_mark_t *out)
 {
 	char path[TXLOG_PATH_MAX];
 	uint8_t raw[RR_SYNCED_MARK_FILE_BYTES] = {0};
 	rr_file_t f = {.fd = -1};
 	size_t n = 0;
 
-	*seq = 0;
-	*synced_index = 0;
+	*out = (rr_synced_mark_t) {0};
 
 	rr_status_t st = mark_path(dir, path, sizeof(path));
 
@@ -84,22 +82,22 @@ rr_status_t rr_txlog_mark_load(const char *dir, uint32_t group_id, uint64_t *seq
 		rr_file_close(&f);
 	}
 
-	rr_synced_mark_t m = {0};
+	return st == RR_OK ? pick_slot(raw, group_id, out) : st;
+}
 
-	if (st == RR_OK) {
-		st = pick_slot(raw, group_id, &m);
-	}
+rr_status_t rr_txlog_mark_load(const char *dir, uint32_t group_id, uint64_t *seq,
+                               uint64_t *synced_index)
+{
+	rr_synced_mark_t m;
+	rr_status_t st = rr_txlog_mark_read(dir, group_id, &m);
 
-	if (st == RR_OK) {
-		*seq = m.seq;
-		*synced_index = m.synced_index;
-	}
-
+	*seq = m.seq;
+	*synced_index = m.synced_index;
 	return st;
 }
 
 /* Write the next slot and sync it. The first write after an open also syncs the folder. */
-static rr_status_t write_slot(rr_txlog_t *log, uint64_t index)
+static rr_status_t write_slot(rr_txlog_t *log, uint64_t index, uint64_t committed)
 {
 	rr_status_t st = RR_OK;
 
@@ -115,8 +113,10 @@ static rr_status_t write_slot(rr_txlog_t *log, uint64_t index)
 		log->dir_dirty = true;
 	}
 
-	rr_synced_mark_t m = {
-	    .seq = log->mark_seq + 1u, .synced_index = index, .group_id = log->group_id};
+	rr_synced_mark_t m = {.seq = log->mark_seq + 1u,
+	                      .synced_index = index,
+	                      .committed_index = committed,
+	                      .group_id = log->group_id};
 	uint8_t slot[RR_SYNCED_MARK_SLOT_BYTES];
 
 	rr_synced_mark_encode(&m, slot);
@@ -142,20 +142,34 @@ static rr_status_t write_slot(rr_txlog_t *log, uint64_t index)
 
 	log->mark_seq = m.seq;
 	log->marked_index = index;
+	log->marked_committed = committed;
 	return RR_OK;
 }
 
-rr_status_t rr_txlog_mark_synced(rr_txlog_t *log)
+static uint64_t committed_target(const rr_txlog_t *log, uint64_t committed)
+{
+	uint64_t c = committed < log->synced_index ? committed : log->synced_index;
+
+	return c > log->marked_committed ? c : log->marked_committed;
+}
+
+bool rr_txlog_mark_due(const rr_txlog_t *log, uint64_t committed)
+{
+	return log->synced_index > log->marked_index ||
+	       committed_target(log, committed) > log->marked_committed;
+}
+
+rr_status_t rr_txlog_mark_synced(rr_txlog_t *log, uint64_t committed)
 {
 	if (log->broken) {
 		return RR_ERR_IO;
 	}
 
-	if (log->synced_index <= log->marked_index) {
+	if (!rr_txlog_mark_due(log, committed)) {
 		return RR_OK;
 	}
 
-	return write_slot(log, log->synced_index);
+	return write_slot(log, log->synced_index, committed_target(log, committed));
 }
 
 uint64_t rr_txlog_marked_index(const rr_txlog_t *log)
@@ -163,7 +177,16 @@ uint64_t rr_txlog_marked_index(const rr_txlog_t *log)
 	return log->marked_index;
 }
 
+uint64_t rr_txlog_marked_committed(const rr_txlog_t *log)
+{
+	return log->marked_committed;
+}
+
 rr_status_t rr_txlog_mark_lower(rr_txlog_t *log, uint64_t index)
 {
-	return log->marked_index > index ? write_slot(log, index) : RR_OK;
+	if (log->marked_index <= index) {
+		return RR_OK;
+	}
+
+	return write_slot(log, index, log->marked_committed < index ? log->marked_committed : index);
 }

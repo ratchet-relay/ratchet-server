@@ -106,6 +106,10 @@ struct raft_server {
     int seed_open;
     raft_index_t seed_floor;
 
+    /* Entries up to it were committed before a restart, though commit_idx starts lower: an
+     * AppendEntries that disagrees with one is a commit conflict. */
+    raft_index_t commit_floor;
+
     /* Next index/term values stored during snapshot */
     raft_index_t next_snapshot_last_idx;
     raft_term_t next_snapshot_last_term;

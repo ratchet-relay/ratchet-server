@@ -62,6 +62,7 @@ static uint64_t limit_owner_ms;     /* [consume] owner_timeout, 0 keeps the defa
 static uint64_t limit_hold_ms;      /* [cluster] prepare_hold_timeout, 0 keeps the default */
 static uint64_t retention_check_ms; /* [storage] retention_check_interval, 0 keeps the default */
 static uint64_t checkpoint_ms;      /* [storage] checkpoint_interval, 0 keeps 50 ms */
+static bool mark_every_sync;        /* [storage] synced_mark_interval 0, else the default */
 static bool use_kek;                /* topics and files are encrypted; node 4 has its own KEK */
 static bool place_labels;           /* node i > 0 gets zone-i; node i gets the tag t-i */
 static const uint8_t *count_kek;    /* the KEK that count_visit opens segment files with */
@@ -190,6 +191,11 @@ static void make_config(int i)
 	g->txlog_file_bytes = 4096;
 	g->cluster_txlog_file_bytes = 4096;
 	g->checkpoint_interval_ms = checkpoint_ms != 0 ? checkpoint_ms : 50;
+
+	if (mark_every_sync) {
+		g->synced_mark_interval_ms = 0;
+	}
+
 	g->txlog_retain_bytes = 0;
 	g->ack_flush_interval_ms = 20;
 
@@ -6505,14 +6511,19 @@ static int copy_flat_dir(const char *from, const char *to)
 	return 0;
 }
 
+typedef enum conflict_mode { CONFLICT_RESTART, CONFLICT_LIVE, CONFLICT_CRASH } conflict_mode_t;
+
 /*
  * A copy that disagrees with the cluster on a committed entry stops with an ERROR that says why.
  * The unsupported restore makes one: voter x gets an old copy of its cluster group back after it
  * acked "audit" with the leader y alone. x and l then commit another entry in its place, and y
- * holds "audit" as committed: restarted from its checkpoint, or live behind a cut.
+ * holds "audit" as committed: restarted from its checkpoint, live behind a cut, or restarted after
+ * a crash with "audit" past its checkpoint, where only its synced mark knows it was committed.
  */
-static int committed_conflict(bool live)
+static int committed_conflict(conflict_mode_t mode)
 {
+	bool live = mode == CONFLICT_LIVE;
+
 	rr_server_topic_spec_t audit = {.name = "audit", .partition_count = 2};
 	rr_server_topic_spec_t third = {.name = "third", .partition_count = 1};
 	uint64_t last = 0;
@@ -6522,10 +6533,12 @@ static int committed_conflict(bool live)
 	int leader = -1;
 	char dir[96];
 
-	/* Live, y keeps "audit" in its log: no checkpoint moves the log floor past it. */
-	checkpoint_ms = live ? 3600000 : 0;
+	/* Live or crashed, y keeps "audit" in its log: no checkpoint moves the log floor past it. */
+	checkpoint_ms = mode != CONFLICT_RESTART ? 3600000 : 0;
+	mark_every_sync = mode == CONFLICT_CRASH;
 	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
 	checkpoint_ms = 0;
+	mark_every_sync = false;
 	CHECK(create_topic("orders", &last) == 0);
 
 	int y = cluster_leader();
@@ -6552,6 +6565,10 @@ static int committed_conflict(bool live)
 
 	if (live) {
 		rr_server_test_cut_group(srv[y], RR_GROUP_CLUSTER_ID, true);
+	} else if (mode == CONFLICT_CRASH) {
+		CHECK(rr_server_checkpoint_index(srv[y], RR_GROUP_CLUSTER_ID) < index);
+		rr_server_test_crash_close(srv[y]);
+		srv[y] = NULL;
 	} else {
 		rr_server_destroy(srv[y]);
 		srv[y] = NULL;
@@ -6585,7 +6602,8 @@ static int committed_conflict(bool live)
 		CHECK(rr_server_create(&cfgs[y], &srv[y]) == RR_OK);
 	}
 
-	CHECK(cluster_topics(y) == 2);
+	/* After a crash y applies "audit" only when a leader says it is committed. */
+	CHECK(mode == CONFLICT_CRASH ? cluster_topics(y) < 2 : cluster_topics(y) == 2);
 	st = RR_OK;
 
 	for (uint64_t end = now_ms() + rrt_ms(20000); st == RR_OK; sleep_ms(1)) {
@@ -6604,12 +6622,17 @@ static int committed_conflict(bool live)
 
 static int test_committed_conflict(void)
 {
-	return committed_conflict(false);
+	return committed_conflict(CONFLICT_RESTART);
 }
 
 static int test_committed_conflict_live(void)
 {
-	return committed_conflict(true);
+	return committed_conflict(CONFLICT_LIVE);
+}
+
+static int test_committed_conflict_crash(void)
+{
+	return committed_conflict(CONFLICT_CRASH);
 }
 
 typedef struct {
@@ -6775,6 +6798,89 @@ static int test_data_committed_conflict(void)
 	watch_stop();
 	CHECK(atomic_load(&watch_seen[24]) == 1 && atomic_load(&watch_seen[26]) == 1);
 	CHECK(wait_leader(&leader) == 0 && commit_in(leader, 1, plain_id, 5, &at) == 0);
+	return 0;
+}
+
+/*
+ * data_committed_conflict with a crash: y applied key 2 past its last checkpoint of group 2, so
+ * only its synced mark knows that the entry was committed. After the restart the conflicting
+ * append still holds group 2 out with the ERROR, and y does not replace the entry.
+ */
+static int test_data_committed_conflict_crash(void)
+{
+	rr_server_topic_spec_t spec = {
+	    .name = "bills", .partition_count = 1, .group = "billing", .create_group = true};
+	rr_server_topic_spec_t plain = {.name = "plain", .partition_count = 1};
+	uint64_t index = 0;
+	uint64_t at = 0;
+	uint32_t bills = 0;
+	uint32_t plain_id = 0;
+	int leader = -1;
+	int y = -1;
+	char txlog[96];
+	char topics[96];
+
+	checkpoint_ms = 3600000;
+	mark_every_sync = true;
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+	checkpoint_ms = 0;
+	mark_every_sync = false;
+	CHECK(new_topic(&spec, &bills, &index) == 0);
+	CHECK(new_topic(&plain, &plain_id, &index) == 0);
+	CHECK(wait_group(1, NODES, &y) == 0);
+	CHECK(commit_group(y, bills, 1) == 0);
+
+	int x = bystander(y, y);
+	int l = bystander(y, x);
+
+	snprintf(txlog, sizeof(txlog), ROOT "/n%d/txlog/2", x + 1);
+	snprintf(topics, sizeof(topics), ROOT "/n%d/topics/2", x + 1);
+	rr_server_destroy(srv[x]);
+	srv[x] = NULL;
+	CHECK(copy_tree(txlog, ROOT "/copy_txlog") == 0 && copy_tree(topics, ROOT "/copy_topics") == 0);
+	CHECK(rr_server_create(&cfgs[x], &srv[x]) == RR_OK);
+
+	int g2 = -1;
+
+	CHECK(wait_group(1, NODES, &g2) == 0);
+
+	if (g2 != y) {
+		CHECK(transfer_group(2, "billing", y) == 0 && wait_group(1, NODES, &g2) == 0 && g2 == y);
+	}
+
+	/* y and x commit key 2 while l is down; y saves no checkpoint of it. */
+	rr_server_destroy(srv[l]);
+	srv[l] = NULL;
+	CHECK(commit_in(y, 2, bills, 2, &at) == 0);
+	CHECK(rr_server_checkpoint_index(srv[y], 2) < at);
+
+	/* x gets its old copy back; y is cut from group 2 while x and l commit key 3 in its place. */
+	rr_server_destroy(srv[x]);
+	srv[x] = NULL;
+	CHECK(copy_tree(ROOT "/copy_txlog", txlog) == 0 && copy_tree(ROOT "/copy_topics", topics) == 0);
+	rm_tree(ROOT "/copy_txlog");
+	rm_tree(ROOT "/copy_topics");
+	rr_server_test_cut_group(srv[y], 2, true);
+	CHECK(rr_server_create(&cfgs[x], &srv[x]) == RR_OK);
+	CHECK(rr_server_create(&cfgs[l], &srv[l]) == RR_OK);
+
+	int nl = -1;
+	uint64_t at3 = 0;
+
+	CHECK(wait_data_leader(x, l, &nl) == 0);
+	CHECK(commit_except(nl, 2, bills, 3, y, &at3) == 0);
+
+	/* y crashes and starts again: group 2 replays from before key 2. */
+	rr_server_test_crash_close(srv[y]);
+	srv[y] = NULL;
+	watch_start();
+	CHECK(rr_server_create(&cfgs[y], &srv[y]) == RR_OK);
+	CHECK(wait_held(y, 2, 26) == 0);
+	watch_stop();
+	CHECK(atomic_load(&watch_seen[24]) == 1 && atomic_load(&watch_seen[26]) == 1);
+
+	/* The cluster group and group 1 go on at y. */
+	CHECK(wait_leader(&leader) == 0 && commit_in(leader, 1, plain_id, 4, &at) == 0);
 	return 0;
 }
 
@@ -10861,7 +10967,9 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(found_commit_cut),
     RRT_HOOK_CASE(committed_conflict),
     RRT_HOOK_CASE(committed_conflict_live),
+    RRT_HOOK_CASE(committed_conflict_crash),
     RRT_HOOK_CASE(data_committed_conflict),
+    RRT_HOOK_CASE(data_committed_conflict_crash),
     RRT_HOOK_CASE(data_group_fail),
     RRT_HOOK_CASE(data_log_fail_leader),
     RRT_HOOK_CASE(data_log_fail_follower),

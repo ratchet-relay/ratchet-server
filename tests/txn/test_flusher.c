@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "ratchet/format/synced_mark.h"
 #include "ratchet/format/txn_payload.h"
 #include "ratchet/platform/clock.h"
 #include "ratchet/platform/cond.h"
@@ -592,6 +593,93 @@ static int test_mark_interval(void)
 	return 0;
 }
 
+/* The committed index of the newest mark slot on disk, UINT64_MAX when there is none. */
+static uint64_t committed_on_disk(void)
+{
+	uint8_t raw[RR_SYNCED_MARK_FILE_BYTES] = {0};
+	rr_file_t file = {.fd = -1};
+	size_t n = 0;
+	rr_synced_mark_t best = {0};
+
+	if (rr_file_open(DIR_NAME "/synced.mta", RR_FILE_READ, &file) != RR_OK) {
+		return UINT64_MAX;
+	}
+
+	rr_status_t st = rr_file_pread(&file, raw, sizeof(raw), 0, &n);
+
+	rr_file_close(&file);
+
+	for (size_t i = 0; st == RR_OK && i < RR_SYNCED_MARK_SLOTS; i++) {
+		rr_synced_mark_t m;
+
+		if (rr_synced_mark_decode(raw + i * RR_SYNCED_MARK_SLOT_BYTES, &m) == RR_OK &&
+		    m.seq > best.seq) {
+			best = m;
+		}
+	}
+
+	return best.seq != 0 ? best.committed_index : UINT64_MAX;
+}
+
+static int wait_committed_on_disk(uint64_t want)
+{
+	for (int t = 0; t < 2000 && committed_on_disk() != want; t++) {
+		pause_ms(1);
+	}
+
+	CHECK(committed_on_disk() == want);
+	return 0;
+}
+
+/*
+ * A noted commit is marked without a new write, capped at the synced index, never lowered, and
+ * follows the interval like the synced index.
+ */
+static int test_mark_committed(void)
+{
+	static const uint64_t intervals[3] = {0, 1ull << 50, RR_FLUSHER_MARK_OFF};
+
+	for (size_t i = 0; i < 3; i++) {
+		clean();
+
+		rr_txlog_t *log = open_log();
+		tracker_t tr = {0};
+		job_t j;
+		rr_flusher_t *f = NULL;
+		rr_flusher_config_t cfg = {0};
+
+		CHECK(log != NULL);
+		tr.log = log;
+		cfg.log = log;
+		cfg.mark_interval_ms = intervals[i];
+		cfg.idle_poll_ms = 5;
+		CHECK(rr_flusher_start(&cfg, &f) == RR_OK);
+		CHECK(commit_one(f, &tr, &j, 1) == 0 && commit_one(f, &tr, &j, 2) == 0);
+
+		if (intervals[i] == 0) {
+			CHECK(wait_committed_on_disk(0) == 0);
+			rr_flusher_note_committed(f, 1);
+			CHECK(wait_committed_on_disk(1) == 0);
+			rr_flusher_note_committed(f, 9);
+			CHECK(wait_committed_on_disk(2) == 0);
+			rr_flusher_note_committed(f, 1);
+			pause_ms(50);
+			CHECK(committed_on_disk() == 2);
+		} else {
+			/* A long interval waits for the stop; with the mark off nothing is written. */
+			rr_flusher_note_committed(f, 2);
+			pause_ms(50);
+			CHECK(committed_on_disk() == (intervals[i] == RR_FLUSHER_MARK_OFF ? UINT64_MAX : 0));
+		}
+
+		rr_flusher_stop(f);
+		CHECK(rr_txlog_marked_committed(log) == (intervals[i] == RR_FLUSHER_MARK_OFF ? 0u : 2u));
+		rr_txlog_close(log);
+	}
+
+	return 0;
+}
+
 typedef struct gate {
 	rr_txlog_t *log;
 	atomic_int held;    /* the reply of entry 1 is running and waits */
@@ -668,7 +756,7 @@ int main(void)
 {
 	int rc = test_basic() | test_concurrent() | test_invalid() | test_start_rejects() |
 	         test_wake_without_poll() | test_truncate_and_read() | test_mark_interval() |
-	         test_mark_every_batch();
+	         test_mark_every_batch() | test_mark_committed();
 
 	clean();
 

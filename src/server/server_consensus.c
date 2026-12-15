@@ -305,6 +305,7 @@ static rr_status_t start_group(rr_server_group_t *g, const rr_consensus_member_t
 	ccfg.member_count = member_count;
 	ccfg.max_inflight = srv->cfg.global.max_inflight_appends;
 	ccfg.applied_index = applied;
+	ccfg.committed_floor = rr_txlog_marked_committed(g->log);
 	ccfg.term = g->replay.term;
 	ccfg.vote = g->replay.meta.voted_for == 0 ? -1 : (int32_t) g->replay.meta.voted_for;
 	rr_server_make_ops(g, &ccfg.ops);

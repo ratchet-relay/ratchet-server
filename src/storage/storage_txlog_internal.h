@@ -8,6 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "ratchet/format/synced_mark.h"
 #include "ratchet/storage/txlog.h"
 #include "storage_scan_internal.h"
 
@@ -55,6 +56,7 @@ struct rr_txlog {
 	rr_file_t mark_file; /* synced.mta, opened at the first mark write */
 	uint64_t mark_seq;
 	uint64_t marked_index;
+	uint64_t marked_committed; /* at most marked_index */
 	bool dir_dirty;
 	bool broken;
 	uint8_t *wbuf;
@@ -94,6 +96,8 @@ rr_status_t rr_txlog_check_entry(rr_block_scan_t *s, const rr_block_header_t *h,
 
 /* Write the mark down to index, and sync it, when it is above. Call before entries are cut. */
 rr_status_t rr_txlog_mark_lower(rr_txlog_t *log, uint64_t index);
+/* The current slot of the synced mark in dir, all zero when there is none. */
+rr_status_t rr_txlog_mark_read(const char *dir, uint32_t group_id, rr_synced_mark_t *out);
 
 /* Remove files[idx] from disk and from the list. */
 rr_status_t rr_txlog_file_remove(rr_txlog_t *log, size_t idx);
