@@ -59,8 +59,23 @@ static rr_status_t compact_one(rr_flusher_t *f, rr_flush_req_t *req)
 	return st;
 }
 
+#ifdef RR_TEST_HOOKS
+void rr_flusher_test_fail_append(rr_flusher_t *f, rr_status_t st)
+{
+	atomic_store(&f->test_fail_append, (int) st);
+}
+#endif
+
 static rr_status_t append_one(rr_flusher_t *f, rr_flush_req_t *req)
 {
+#ifdef RR_TEST_HOOKS
+	rr_status_t fail = (rr_status_t) atomic_exchange(&f->test_fail_append, (int) RR_OK);
+
+	if (fail != RR_OK) {
+		return fail;
+	}
+#endif
+
 	if (req->expected_index != 0 && req->expected_index != rr_txlog_last_index(f->log) + 1) {
 		return RR_ERR_INVALID;
 	}
@@ -87,6 +102,9 @@ static void flush_batch(rr_flusher_t *f, rr_flush_req_t *batch)
 	bool failed = atomic_load(&f->failed);
 
 	for (rr_flush_req_t *r = batch; r != NULL; r = r->next) {
+		/* After a failure every request answers RR_ERR_IO, and only the failure itself logs. */
+		bool skipped = failed;
+
 		total++;
 
 		if (r->op == RR_FLUSH_READ) {
@@ -114,10 +132,15 @@ static void flush_batch(rr_flusher_t *f, rr_flush_req_t *batch)
 			RR_LOG_DEBUG("log read needs %u bytes", (unsigned) r->payload_len);
 		} else if (r->status == RR_ERR_INVALID || r->status == RR_ERR_NOT_FOUND) {
 			RR_LOG_WARN("flush request rejected, status %d", (int) r->status);
+		} else if (skipped) {
+			RR_LOG_TRACE("flush request refused: the log failed (group = %u)",
+			             (unsigned) f->group_id);
 		} else if (r->status != RR_OK && is_read) {
-			RR_LOG_ERROR("log read failed, status %d", (int) r->status);
+			RR_LOG_ERROR("log read failed, status %d (group = %u)", (int) r->status,
+			             (unsigned) f->group_id);
 		} else if (r->status != RR_OK) {
-			RR_LOG_ERROR("log write failed, status %d", (int) r->status);
+			RR_LOG_ERROR("log write failed, status %d: the log takes no more writes (group = %u)",
+			             (int) r->status, (unsigned) f->group_id);
 			failed = true;
 		}
 	}
@@ -131,8 +154,9 @@ static void flush_batch(rr_flusher_t *f, rr_flush_req_t *batch)
 		sync_us = start_us != 0 ? rr_hooks_now_us() - sync_start : 0;
 
 		if (sync_st != RR_OK) {
-			RR_LOG_ERROR("log sync failed, status %d, %zu entries not durable", (int) sync_st,
-			             appended);
+			RR_LOG_ERROR("log sync failed, status %d, %zu entries not durable: the log takes no "
+			             "more writes (group = %u)",
+			             (int) sync_st, appended, (unsigned) f->group_id);
 			failed = true;
 		}
 	}

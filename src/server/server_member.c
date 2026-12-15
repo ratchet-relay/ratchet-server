@@ -6,6 +6,7 @@
 #include "ratchet/platform/clock.h"
 #include "ratchet/server/server.h"
 #include "ratchet/txn/apply.h"
+#include "ratchet/txn/flusher.h"
 #include "server_state_internal.h"
 
 rr_status_t rr_server_member_add(rr_server_t *srv, int32_t id, const char *host, uint16_t port,
@@ -69,6 +70,19 @@ void rr_server_test_hold_group(rr_server_t *srv, uint32_t group_id)
 void rr_server_test_fail_group(rr_server_t *srv, uint32_t group_id)
 {
 	atomic_store(&srv->test_fail, group_id);
+}
+
+rr_status_t rr_server_test_log_full(rr_server_t *srv, uint32_t group_id, rr_status_t st)
+{
+	rr_server_group_t *g =
+	    group_id == RR_GROUP_CLUSTER_ID ? &srv->cluster : rr_server_group_find(srv, group_id);
+
+	if (g == NULL || g->flusher == NULL) {
+		return RR_ERR_NOT_FOUND;
+	}
+
+	rr_flusher_test_fail_append(g->flusher, st);
+	return RR_OK;
 }
 
 void rr_server_test_applied_read_fail(rr_server_t *srv, rr_status_t st)

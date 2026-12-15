@@ -34,6 +34,9 @@ struct rr_flusher {
 	_Atomic bool failed;
 	rr_mutex_t sync_mu;
 	rr_cond_t sync_cv;
+#ifdef RR_TEST_HOOKS
+	_Atomic int test_fail_append; /* any thread: the status of the next APPEND, RR_OK for none */
+#endif
 };
 
 void *rr_flusher_run(void *arg);

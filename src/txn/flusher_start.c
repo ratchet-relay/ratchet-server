@@ -22,6 +22,9 @@ rr_status_t rr_flusher_start(const rr_flusher_config_t *cfg, rr_flusher_t **out)
 	atomic_init(&f->stopping, false);
 	atomic_init(&f->synced, rr_txlog_synced_index(cfg->log));
 	atomic_init(&f->failed, false);
+#ifdef RR_TEST_HOOKS
+	atomic_init(&f->test_fail_append, (int) RR_OK);
+#endif
 	f->log = cfg->log;
 	f->group_id = cfg->group_id;
 	f->poll_ms = cfg->idle_poll_ms != 0 ? cfg->idle_poll_ms : RR_FLUSHER_POLL_MS_DEFAULT;
