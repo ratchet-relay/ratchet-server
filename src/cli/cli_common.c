@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 
+#include <errno.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "cli_common.h"
 #include "cli_profile.h"
-#include "ratchet/platform/clock.h"
 
 /* The backoff of a retry: the first wait, doubled after each try up to the last. */
 #define RETRY_FIRST_MS 100u
@@ -325,11 +326,25 @@ int cli_health_exit(int state)
 	}
 }
 
+/* The CLI uses only the public client API (layering), so the clock is POSIX here. */
 static uint64_t now_us(void)
 {
-	uint64_t t = 0;
+	struct timespec ts;
 
-	return rr_clock_monotonic_us(&t) == RR_OK ? t : 0;
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+		return 0;
+	}
+
+	return (uint64_t) ts.tv_sec * 1000000u + (uint64_t) ts.tv_nsec / 1000u;
+}
+
+static void sleep_ms(uint32_t ms)
+{
+	struct timespec ts = {(time_t) (ms / 1000u), (long) (ms % 1000u) * 1000000L};
+
+	/* A signal cuts the sleep short: sleep the rest. */
+	while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {
+	}
 }
 
 /* The time left of the -t limit of the request. A clock that fails leaves none. */
@@ -369,7 +384,7 @@ static bool backoff(cli_retry_t *r)
 		return false;
 	}
 
-	rr_clock_sleep_ms(wait);
+	sleep_ms(wait);
 	r->wait_ms = r->wait_ms >= RETRY_MAX_MS / 2u ? RETRY_MAX_MS : r->wait_ms * 2u;
 	return left_us(r) >= 1000u;
 }
