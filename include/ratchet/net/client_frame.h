@@ -52,6 +52,7 @@ typedef struct rr_net_server_hello {
 	uint32_t txn_max_bytes;
 	uint32_t txn_max_messages;
 	uint32_t txn_timeout_ms;
+	uint32_t max_in_flight; /* requests a client may send before it reads a reply */
 } rr_net_server_hello_t;
 
 typedef struct rr_net_error {

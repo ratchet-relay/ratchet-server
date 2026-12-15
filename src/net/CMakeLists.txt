@@ -2,6 +2,7 @@
 
 add_library(rr_net STATIC
 	client_alter_frame.c
+	client_budget.c
 	client_consume_frame.c
 	client_frame.c
 	client_health_frame.c

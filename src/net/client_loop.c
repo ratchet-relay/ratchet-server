@@ -22,7 +22,8 @@ static uint64_t now_us(uint64_t last)
 	return rr_clock_monotonic_us(&now) == RR_OK && now > last ? now : last;
 }
 
-void rr_net_client_loop_post(rr_net_client_slot_t *s, bool completed)
+/* Post the slot under the mutex. r, when not NULL, is a request of the slot that was completed. */
+static void post(rr_net_client_slot_t *s, rr_net_conn_req_t *r)
 {
 	rr_net_client_loop_t *lp = s->loop;
 
@@ -34,7 +35,10 @@ void rr_net_client_loop_post(rr_net_client_slot_t *s, bool completed)
 
 	bool wake = lp->ready_head == NULL && !lp->keys_pending;
 
-	s->completed = s->completed || completed;
+	if (r != NULL) {
+		r->done = true;
+		s->completed = true;
+	}
 
 	if (!s->on_ready) {
 		s->on_ready = true;
@@ -58,6 +62,33 @@ void rr_net_client_loop_post(rr_net_client_slot_t *s, bool completed)
 	}
 }
 
+void rr_net_client_loop_post(rr_net_client_slot_t *s)
+{
+	post(s, NULL);
+}
+
+void rr_net_client_loop_complete(rr_net_conn_req_t *r)
+{
+	post(r->slot, r);
+}
+
+bool rr_net_client_loop_done(const rr_net_conn_req_t *r)
+{
+	rr_net_client_loop_t *lp = r->slot->loop;
+
+	if (rr_mutex_lock(&lp->mu) != RR_OK) {
+		RR_LOG_ERROR("cannot lock the loop of client session %llu",
+		             (unsigned long long) r->slot->session_id);
+		return false;
+	}
+
+	bool done = r->done;
+	rr_status_t st = rr_mutex_unlock(&lp->mu);
+
+	RR_UNUSED(st);
+	return done;
+}
+
 /* Take the ready list: new connections join the loop, completions are noted. Then run them. */
 static void take_ready(rr_net_client_loop_t *lp, uint64_t now)
 {
@@ -68,6 +99,9 @@ static void take_ready(rr_net_client_loop_t *lp, uint64_t now)
 
 	rr_net_client_slot_t *list = lp->ready_head;
 	size_t taken = 0;
+	bool budget = lp->budget_due;
+
+	lp->budget_due = false;
 
 	if (lp->keys_pending) {
 		for (size_t i = 0; i < lp->key_count; i++) {
@@ -106,6 +140,10 @@ static void take_ready(rr_net_client_loop_t *lp, uint64_t now)
 		}
 
 		rr_net_client_run(s, now);
+	}
+
+	if (budget) {
+		rr_net_budget_run(lp, now);
 	}
 
 	/*
@@ -464,6 +502,8 @@ void rr_net_client_loops_stop(rr_net_clients_t *cl)
 			lp->mu_ready = false;
 		}
 
+		rr_pool_destroy(lp->reqs);
+		lp->reqs = NULL;
 		rr_free(lp->conns);
 		rr_free(lp->woken);
 		rr_free(lp->keys);

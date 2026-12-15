@@ -228,6 +228,7 @@ static bool apply_memory_limits(rr_global_config_t *g, rr_memory_plan_t *plan)
 
 	rr_mem_set_limit(plan->total - plan->pool);
 	g->extension_pool_bytes = plan->pool;
+	g->memory_total_bytes = plan->total;
 	rr_mem_set_tag_limit(RR_MEM_EXT, plan->pool);
 	RR_LOG_INFO(
 	    "memory (total_allocated_memory = %llu MB, total_extension_memory = %llu MB, "

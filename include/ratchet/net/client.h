@@ -100,6 +100,12 @@ typedef struct rr_net_client_hooks {
 	bool (*feed_next)(void *ctx, void *feed, const uint8_t **frame, size_t *len);
 	void (*feed_release)(void *ctx, void *feed);
 	/*
+	 * Optional. True for a request frame type that may be in flight with others of its connection.
+	 * Any other request is taken alone: it is read only when nothing is in flight, nothing is read
+	 * after it and no feed frame is sent until its reply is queued. NULL: every request alone.
+	 */
+	bool (*pipelines)(uint8_t type);
+	/*
 	 * RR_NET_CLIENT_ASK_* bits. ADMIT: handle gets an ADMIT request before the hello while
 	 * restricted is set, again when restricted turns true, and before the hello when
 	 * max_connections is full. Without it no client is allowed while restricted is set and every
@@ -115,6 +121,14 @@ typedef struct rr_net_client_hooks {
 	uint32_t txn_max_bytes;
 	uint32_t txn_max_messages;
 	uint32_t txn_timeout_ms;
+	uint32_t max_in_flight; /* requests a connection may send before it reads a reply, 0 for 1 */
+	/*
+	 * A request beyond the first in flight of its connection whose body is over large_threshold
+	 * reserves its slot and body from large_memory before its body is read, and waits in the socket
+	 * until it can. 0 for large_memory: no bound.
+	 */
+	uint32_t large_threshold;
+	uint64_t large_memory;
 	size_t req_bytes; /* the server space of the request of each connection, 0 for none */
 	/*
 	 * Bytes waiting to be sent past which a connection stops reading requests and pulling feeds;
@@ -125,6 +139,9 @@ typedef struct rr_net_client_hooks {
 	uint32_t threads;       /* event loops for client connections, 0 for 1 */
 	void *ctx;
 } rr_net_client_hooks_t;
+
+/* The bytes of one request slot with req_bytes of server space: what an extra request holds. */
+size_t rr_net_client_slot_bytes(size_t req_bytes);
 
 /* The defaults of send_buffer_bytes and send_stall_ms. */
 #define RR_NET_CLIENT_SEND_BUFFER_DEFAULT (1024u * 1024u)
@@ -142,6 +159,7 @@ typedef struct rr_net_client_limits {
 	bool restricted;
 	uint32_t reserved_monitor;
 	uint32_t reserved_admin;
+	uint32_t max_in_flight;
 } rr_net_client_limits_t;
 
 #endif

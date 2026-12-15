@@ -128,6 +128,7 @@ typedef struct rrc_server_info {
 	uint32_t txn_max_bytes;
 	uint32_t txn_max_messages;
 	uint32_t txn_timeout_ms;
+	uint32_t max_in_flight; /* requests the server reads before the client must read a reply */
 } rrc_server_info_t;
 
 #define RRC_ENC_DEFAULT 0u

@@ -98,7 +98,9 @@
  *   CLIENT_HELLO:    version (2), reserved (2), capabilities (4)
  *   SERVER_HELLO:    version (2), reserved (2), capabilities (4), session id (8), max message (4),
  *                    max frame body (4), transaction max bytes (4), transaction max messages (4),
- *                    transaction timeout ms (4). The session id is also the producer id.
+ *                    transaction timeout ms (4), max in flight (4). The session id is also the
+ *                    producer id. Max in flight is the most requests the client may send before it
+ *                    reads a reply (see Pipelining).
  *   ERROR:           request id (4), code (2), reserved (2)
  *   REDIRECT:        request id (4), term (8), port (2), host length (1), host
  *   TOPIC_CREATE:    request id (4), partitions (4), segment bytes (8), max message bytes (8),
@@ -324,6 +326,19 @@
  * that prepared it or of an admin. A repeat of the same decision gets the same reply. A client that
  * got no PREPARE_OK sends the same message ids in a new transaction and PREPARE again: while the
  * first one is not decided, the reply names it. The values of the first one stay.
+ * Pipelining: a client may send up to max in flight requests (SERVER_HELLO) before it reads a
+ * reply. ACK and a PUBLISH with ack mode NONE count although they have no reply; PING and PONG do
+ * not count. Past the limit, or while the node's client_large_publish_memory is taken, the node
+ * stops reading the connection (TCP backpressure): it never refuses a request for that. Replies
+ * come in request order. Feed frames (BATCH, and an ERROR of a subscription) may come between
+ * replies. The node takes the requests of one connection in send order, and the publishes (PUBLISH,
+ * COMMIT) that it takes for one group commit in that order. A publish that it refuses (BUSY,
+ * LOG_FULL, a veto, ...) was not taken: its retry lands after the later ones that were. A client
+ * that needs strict order across retries sends the next publish to that group only after the reply.
+ * Only BEGIN, PUBLISH, COMMIT, ROLLBACK, PREPARE, ACK, HEALTH, TOPIC_LIST, ACL_LIST, NODE_LIST,
+ * GROUP_LIST and SAMPLE pipeline. Any other request is taken alone: the node reads it only when
+ * the connection has nothing in flight, reads nothing after it until its reply is sent, and sends
+ * no feed frame while it is in flight.
  */
 #define RR_NET_CLIENT_VERSION 1u
 
@@ -334,7 +349,8 @@
 #define RR_NET_CLIENT_BODY_SLACK (64u * 1024u)
 
 #define RR_NET_CLIENT_HELLO_BYTES 8u
-#define RR_NET_SERVER_HELLO_BYTES 36u
+#define RR_NET_SERVER_HELLO_BYTES 40u
+#define RR_NET_CLIENT_IN_FLIGHT_MAX 256u /* the most max in flight that a SERVER_HELLO announces */
 #define RR_NET_ERROR_BYTES 8u
 #define RR_NET_REDIRECT_FIXED 15u
 #define RR_NET_HOST_MAX 253u /* a node host in any frame: the DNS limit, as RR_NODE_HOST_MAX */

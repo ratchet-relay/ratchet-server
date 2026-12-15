@@ -49,6 +49,7 @@ void rr_net_server_hello_encode(const rr_net_server_hello_t *m, uint8_t *out)
 	rr_put_le32(out + 24, m->txn_max_bytes);
 	rr_put_le32(out + 28, m->txn_max_messages);
 	rr_put_le32(out + 32, m->txn_timeout_ms);
+	rr_put_le32(out + 36, m->max_in_flight);
 }
 
 rr_status_t rr_net_server_hello_decode(const uint8_t *body, size_t len, rr_net_server_hello_t *out)
@@ -65,6 +66,7 @@ rr_status_t rr_net_server_hello_decode(const uint8_t *body, size_t len, rr_net_s
 	out->txn_max_bytes = rr_get_le32(body + 24);
 	out->txn_max_messages = rr_get_le32(body + 28);
 	out->txn_timeout_ms = rr_get_le32(body + 32);
+	out->max_in_flight = rr_get_le32(body + 36);
 	return RR_OK;
 }
 

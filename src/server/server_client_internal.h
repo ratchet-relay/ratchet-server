@@ -80,6 +80,7 @@ typedef struct client_req {
 	uint64_t index;
 	bool lost;         /* the entry at index was cut from the log of this node: it was not taken */
 	bool cluster_read; /* the topic lookup ran on cluster state no older than the request */
+	bool twait_follow; /* in the topic wait list behind an earlier request of its session */
 	bool txn_missed;   /* a PUBLISH in a transaction that found no topic named name: aborted */
 	bool settling;     /* a change applied in the cluster group waits for its data group */
 	uint64_t settle_start_us;
@@ -171,6 +172,19 @@ void rr_srvcl_log_cut(rr_server_group_t *g, uint64_t from_index);
 
 /* Raft thread. One request waits in cl_pending: when it is taken, answer this one BUSY. */
 bool rr_srvcl_pending_busy(struct rr_server *srv, client_req_t *req);
+
+/* The bound of the Raft queue: every request that every connection may have in flight. */
+uint32_t rr_srvcl_queue_max(const rr_global_config_t *g);
+
+/* client_large_publish_memory, auto resolved: 10% of the total, at least 16 MB. */
+uint64_t rr_srvcl_large_memory(const rr_global_config_t *g);
+
+/*
+ * Whether the most that requests beyond the first of every connection can hold with in_flight,
+ * plus client_large_publish_memory, fits the total minus the extension pool. Logs the values when
+ * not.
+ */
+bool rr_srvcl_memory_fits(const rr_global_config_t *g, uint32_t in_flight);
 
 /* The request id at the start of a body, or 0 for a short body. */
 uint32_t rr_srvcl_request_id(const uint8_t *body, size_t len);
@@ -372,6 +386,12 @@ void rr_srvcl_dispatch(struct rr_server *srv, client_req_t *req);
  * kept. False: answer UNKNOWN_TOPIC, the topic does not exist.
  */
 bool rr_srvtwait_unknown(struct rr_server *srv, client_req_t *req, uint32_t request_id);
+
+/*
+ * Raft thread: while a request of the session waits for a topic, the later ones of the session
+ * wait behind it, so they are taken in send order. True when req now waits.
+ */
+bool rr_srvtwait_follow(struct rr_server *srv, client_req_t *req);
 
 /* Raft thread: answer every waiting request BUSY. */
 void rr_srvtwait_close(struct rr_server *srv);

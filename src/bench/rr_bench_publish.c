@@ -690,6 +690,18 @@ static rrc_status_t setup(worker_t *w)
 		return RRC_ERR_ARG;
 	}
 
+	if (w->index == 0) {
+		fprintf(stderr, "rr_bench: the node reads up to %u requests of a connection at once\n",
+		        (unsigned) info->max_in_flight);
+
+		if (run->c.inflight > info->max_in_flight) {
+			fprintf(stderr,
+			        "rr_bench: --inflight = %u is above that (client_max_in_flight = %u): the "
+			        "rest of the window waits in the socket\n",
+			        (unsigned) run->c.inflight, (unsigned) info->max_in_flight);
+		}
+	}
+
 	rr_net_begin_t begin = {.request_id = rrcf_next_id(w->conn)};
 	rr_net_txn_ref_t rollback = {0};
 	uint8_t body[RR_NET_BEGIN_MAX];

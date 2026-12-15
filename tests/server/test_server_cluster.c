@@ -9,6 +9,7 @@
 #include "ratchet/abi/ext.h"
 #include "ratchet/client/rr_client.h"
 #include "ratchet/consensus/consensus.h"
+#include "ratchet/core/endian.h"
 #include "ratchet/core/log.h"
 #include "ratchet/core/macros.h"
 #include "ratchet/core/mem.h"
@@ -58,6 +59,8 @@
 
 static rr_config_t cfgs[SLOTS];
 static uint32_t pool_entries;       /* 0 keeps the default flusher queue */
+static uint32_t large_threshold;    /* 0 keeps client_large_publish_threshold */
+static uint64_t large_memory;       /* 0 keeps client_large_publish_memory */
 static uint64_t limit_owner_ms;     /* [consume] owner_timeout, 0 keeps the default */
 static uint64_t limit_hold_ms;      /* [cluster] prepare_hold_timeout, 0 keeps the default */
 static uint64_t retention_check_ms; /* [storage] retention_check_interval, 0 keeps the default */
@@ -209,6 +212,14 @@ static void make_config(int i)
 
 	if (pool_entries != 0) {
 		g->flusher_queue_entries = pool_entries;
+	}
+
+	if (large_threshold != 0) {
+		g->client_large_publish_threshold = large_threshold;
+	}
+
+	if (large_memory != 0) {
+		g->client_large_publish_memory = large_memory;
 	}
 
 	if (retention_check_ms != 0) {
@@ -9308,6 +9319,561 @@ static int test_subscribe_lagging_topic(void)
 	return 0;
 }
 
+/* Requests sent back to back on one connection from a thread, then their replies read in order. */
+#define PIPE_MAX 40
+
+typedef struct pipe {
+	char cert[64];
+	char key[64];
+	uint16_t port;
+	size_t count;
+	uint8_t types[PIPE_MAX];
+	uint8_t *bodies[PIPE_MAX];
+	size_t lens[PIPE_MAX];
+	uint8_t reply_types[PIPE_MAX];
+	uint32_t reply_rids[PIPE_MAX];
+	uint16_t reply_codes[PIPE_MAX]; /* the code of an ERROR reply */
+	bool gated;                     /* after the hello, wait for go before sending */
+	atomic_int hello;
+	atomic_int go;
+	atomic_int sent;
+	atomic_int replies;
+	atomic_int done;
+	int rc;
+} pipe_t;
+
+static void *pipe_run(void *arg)
+{
+	pipe_t *p = arg;
+	rrt_client_t c;
+	uint8_t hello[RR_NET_CLIENT_HELLO_BYTES];
+	rr_net_client_hello_t h = {RR_NET_CLIENT_VERSION, 0};
+	static _Thread_local uint8_t reply[4096];
+	uint8_t type = 0;
+	size_t len = 0;
+
+	p->rc = 1;
+
+	if (rrt_client_open(&c, p->port, p->cert, p->key, ROOT "/ca.crt") == 0) {
+		rr_net_client_hello_encode(&h, hello);
+
+		bool ok = rrt_client_set_timeout(&c, 120) == 0 &&
+		          rrt_client_send_frame(&c, RR_NET_FRAME_CLIENT_HELLO, hello, sizeof(hello)) == 0 &&
+		          rrt_client_recv_frame(&c, &type, reply, sizeof(reply), &len) == 0 &&
+		          type == RR_NET_FRAME_SERVER_HELLO;
+
+		atomic_store(&p->hello, 1);
+
+		while (ok && p->gated && atomic_load(&p->go) == 0) {
+			sleep_ms(1);
+		}
+
+		for (size_t i = 0; ok && i < p->count; i++) {
+			ok = rrt_client_send_frame(&c, p->types[i], p->bodies[i], p->lens[i]) == 0;
+		}
+
+		atomic_store(&p->sent, 1);
+
+		for (size_t i = 0; ok && i < p->count; i++) {
+			ok = rrt_client_recv_frame(&c, &type, reply, sizeof(reply), &len) == 0 && len >= 4;
+			p->reply_types[i] = type;
+			p->reply_rids[i] = ok ? rr_get_le32(reply) : 0;
+			p->reply_codes[i] =
+			    ok && type == RR_NET_FRAME_ERROR && len >= 6 ? rr_get_le16(reply + 4) : 0;
+			atomic_fetch_add(&p->replies, 1);
+		}
+
+		p->rc = ok ? 0 : 1;
+		rrt_client_close(&c);
+	}
+
+	atomic_store(&p->done, 1);
+	return NULL;
+}
+
+/* Add a frame; the pipe owns body (from rr_alloc). */
+static int pipe_add(pipe_t *p, uint8_t type, uint8_t *body, size_t len)
+{
+	CHECK(body != NULL && p->count < PIPE_MAX);
+	p->types[p->count] = type;
+	p->bodies[p->count] = body;
+	p->lens[p->count] = len;
+	p->count++;
+	return 0;
+}
+
+static int pipe_begin(pipe_t *p, uint32_t rid, const char *topic)
+{
+	rr_net_begin_t m = {.request_id = rid};
+	uint8_t *body = rr_alloc(RR_MEM_NET, RR_NET_BEGIN_MAX);
+	size_t len = 0;
+
+	snprintf(m.topic, sizeof(m.topic), "%s", topic);
+	CHECK(body != NULL && rr_net_begin_encode(&m, body, &len) == RR_OK);
+	return pipe_add(p, RR_NET_FRAME_BEGIN, body, len);
+}
+
+/* A PUBLISH of one message of value_len bytes with idem key bytes key. */
+static int pipe_publish(pipe_t *p, uint32_t rid, uint8_t mode, const char *topic, uint8_t key,
+                        size_t value_len)
+{
+	size_t cap = RR_NET_PUBLISH_FIXED + value_len + 1024u;
+	uint8_t *body = rr_alloc(RR_MEM_NET, cap);
+	uint8_t *value = rr_zalloc(RR_MEM_NET, 1, value_len + 1u);
+	rr_net_publish_t head = {rid, mode, RR_NET_ACK_COMMIT, 1};
+	rr_record_t rec = {0};
+	size_t n = 0;
+
+	CHECK(body != NULL && value != NULL);
+	memset(rec.idem_key, key, RR_IDEM_KEY_BYTES);
+	rec.value = value;
+	rec.value_len = (uint32_t) value_len;
+	rr_net_publish_head_encode(&head, body);
+	CHECK(rr_net_publish_msg_encode(topic, &rec, body + RR_NET_PUBLISH_FIXED,
+	                                cap - RR_NET_PUBLISH_FIXED, &n) == RR_OK);
+	rr_free(value);
+	return pipe_add(p, RR_NET_FRAME_PUBLISH, body, RR_NET_PUBLISH_FIXED + n);
+}
+
+static int pipe_commit(pipe_t *p, uint32_t rid)
+{
+	uint8_t *body = rr_zalloc(RR_MEM_NET, 1, RR_NET_COMMIT_BYTES);
+
+	CHECK(body != NULL);
+	rr_put_le32(body, rid);
+	return pipe_add(p, RR_NET_FRAME_COMMIT, body, RR_NET_COMMIT_BYTES);
+}
+
+static int pipe_start(pipe_t *p, int i, rr_thread_t *t)
+{
+	snprintf(p->cert, sizeof(p->cert), ROOT "/admin.crt");
+	snprintf(p->key, sizeof(p->key), ROOT "/admin.key");
+	p->port = ports[i];
+	atomic_store(&p->hello, 0);
+	atomic_store(&p->go, 0);
+	atomic_store(&p->sent, 0);
+	atomic_store(&p->replies, 0);
+	atomic_store(&p->done, 0);
+	CHECK(rr_thread_create(t, pipe_run, p) == RR_OK);
+	return 0;
+}
+
+static void pipe_free(pipe_t *p)
+{
+	for (size_t i = 0; i < p->count; i++) {
+		rr_free(p->bodies[i]);
+	}
+
+	p->count = 0;
+}
+
+/* Once every frame is sent, steps on a real millisecond each so the node takes them in. */
+static int pipe_sent(pipe_t *p)
+{
+	for (int i = 0; atomic_load(&p->sent) == 0 && atomic_load(&p->done) == 0; i++) {
+		CHECK(i < 20000 && step() == 0);
+		sleep_ms(1);
+	}
+
+	for (int i = 0; i < 100; i++) {
+		CHECK(step() == 0);
+		sleep_ms(1);
+	}
+
+	return 0;
+}
+
+static int pipe_steps(pipe_t *p, rr_thread_t *t, int most)
+{
+	for (int i = 0; atomic_load(&p->done) == 0; i++) {
+		CHECK(i < most && step() == 0);
+		sleep_ms(1);
+	}
+
+	CHECK(rr_thread_join(t, NULL) == RR_OK && p->rc == 0);
+	return 0;
+}
+
+/* A PUBLISH alone whose body has exactly body_len bytes. */
+static int pipe_publish_sized(pipe_t *p, uint32_t rid, const char *topic, uint8_t key,
+                              size_t body_len)
+{
+	CHECK(pipe_publish(p, rid, RR_NET_PUBLISH_ALONE, topic, key, 0) == 0);
+	p->count--;
+
+	size_t empty = p->lens[p->count];
+
+	rr_free(p->bodies[p->count]);
+	CHECK(body_len > empty);
+	CHECK(pipe_publish(p, rid, RR_NET_PUBLISH_ALONE, topic, key, body_len - empty) == 0);
+	CHECK(p->lens[p->count - 1] == body_len);
+	return 0;
+}
+
+static atomic_int g_budget_waits;
+static atomic_uint g_budget_wait_len; /* the body length of the last request that waited */
+
+static void budget_sink(void *ctx, rr_log_level_t level, const char *line, size_t len)
+{
+	char buf[RR_LOG_LINE_MAX + 1];
+	const char *at = NULL;
+
+	memcpy(buf, line, len);
+	buf[len] = '\0';
+	at = strstr(buf, ": a request of ");
+
+	if (at != NULL && strstr(at, " waits for ") != NULL) {
+		atomic_store(&g_budget_wait_len, (unsigned) strtoul(at + 15, NULL, 10));
+		atomic_fetch_add(&g_budget_waits, 1);
+	}
+
+	if (level >= RR_LOG_WARN) {
+		rr_log_stderr_sink(ctx, level, line, len);
+	}
+}
+
+/* Wait in real time, nothing ticked, until the count of budget waits reaches want. */
+static int budget_waits_reach(int want)
+{
+	for (uint64_t i = 0; atomic_load(&g_budget_waits) < want; i++) {
+		CHECK(i < rrt_ms(10000));
+		sleep_ms(1);
+	}
+
+	return 0;
+}
+
+#define BIG_BODY 32768u
+
+/*
+ * Large requests past the first slot share client_large_publish_memory; nothing is ticked while
+ * they are read, so all stay in flight. The bound is two large requests (a slot is under 8 KB):
+ * the first slot and bodies at the threshold take none, the third large one waits, and it is read
+ * once a reply gives its bytes back. Another connection's first request never waits.
+ */
+static int test_pipeline_budget(void)
+{
+	static pipe_t a;
+	static pipe_t b;
+	rr_thread_t ta;
+	rr_thread_t tb;
+	uint64_t index = 0;
+	uint32_t id = 0;
+	int d = -1;
+
+	large_threshold = 8192;
+	large_memory = 80u * 1024u;
+	hold_clock();
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&d) == 0);
+	CHECK(allow_admin("*") == 0 && wait_allowed("big") == 0);
+
+	rr_server_topic_spec_t big = {.name = "big", .partition_count = 1};
+
+	CHECK(new_topic(&big, &id, &index) == 0 && wait_applied(index, 20000) == 0);
+	d = -1;
+	CHECK(wait_leader(&d) == 0);
+
+	/* a: L1 (first slot), 4 at the threshold, L2 and L3 (the bound), L4 (waits), L5. */
+	uint32_t rid = 1;
+
+	CHECK(pipe_publish_sized(&a, rid++, "big", 1, BIG_BODY) == 0);
+
+	for (uint8_t k = 0; k < 4; k++) {
+		CHECK(pipe_publish_sized(&a, rid++, "big", (uint8_t) (2u + k), 8192) == 0);
+	}
+
+	for (uint32_t k = 1; k <= 4; k++) {
+		CHECK(pipe_publish_sized(&a, rid++, "big", (uint8_t) (10u + k), BIG_BODY + k) == 0);
+	}
+
+	CHECK(pipe_publish_sized(&b, 1, "big", 20, BIG_BODY + 9) == 0);
+	a.gated = true;
+	b.gated = true;
+	CHECK(pipe_start(&a, d, &ta) == 0 && pipe_start(&b, d, &tb) == 0);
+
+	for (int i = 0; atomic_load(&a.hello) == 0 || atomic_load(&b.hello) == 0; i++) {
+		CHECK(i < 20000 && step() == 0);
+		sleep_ms(1);
+	}
+
+	atomic_store(&g_budget_waits, 0);
+	atomic_store(&g_budget_wait_len, 0);
+	rr_log_set_level(RR_LOG_DEBUG);
+	rr_log_set_sink(budget_sink, NULL);
+	atomic_store(&a.go, 1);
+	CHECK(budget_waits_reach(1) == 0);
+	atomic_store(&b.go, 1);
+	sleep_ms(300);
+
+	int waits = atomic_load(&g_budget_waits);
+	unsigned wait_len = atomic_load(&g_budget_wait_len);
+
+	rr_log_set_sink(NULL, NULL);
+	rr_log_set_level(RR_LOG_ERROR);
+	CHECK(waits == 1 && wait_len == BIG_BODY + 3u);
+	CHECK(pipe_steps(&a, &ta, 20000) == 0 && pipe_steps(&b, &tb, 20000) == 0);
+
+	for (size_t k = 0; k < a.count; k++) {
+		CHECK(a.reply_types[k] == RR_NET_FRAME_PUBLISH_OK && a.reply_rids[k] == k + 1u);
+	}
+
+	CHECK(b.reply_types[0] == RR_NET_FRAME_PUBLISH_OK);
+	pipe_free(&a);
+	pipe_free(&b);
+	a.gated = false;
+	b.gated = false;
+	large_threshold = 0;
+	large_memory = 0;
+	return 0;
+}
+
+/*
+ * PUBLISH, HEALTH, PUBLISH, TOPIC_LIST back to back: HEALTH and TOPIC_LIST are answered before the
+ * publishes commit, and the replies still come in request order.
+ */
+static int test_pipeline_mixed_order(void)
+{
+	static pipe_t p;
+	rr_thread_t t;
+	uint64_t index = 0;
+	uint32_t id = 0;
+	int d = -1;
+
+	hold_clock();
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&d) == 0);
+	CHECK(allow_admin("*") == 0 && wait_allowed("mix") == 0);
+
+	rr_server_topic_spec_t mix = {.name = "mix", .partition_count = 1};
+
+	CHECK(new_topic(&mix, &id, &index) == 0 && wait_applied(index, 20000) == 0);
+	d = -1;
+	CHECK(wait_leader(&d) == 0);
+
+	uint8_t *health = rr_alloc(RR_MEM_NET, RR_NET_HEALTH_BYTES);
+	uint8_t *list = rr_alloc(RR_MEM_NET, RR_NET_TOPIC_LIST_FIXED + RR_NET_ACL_TOPIC_MAX);
+	rr_net_topic_list_t m = {.request_id = 4, .index = 0};
+	size_t list_len = 0;
+
+	CHECK(health != NULL && list != NULL);
+	rr_net_health_encode(2, health);
+	CHECK(rr_net_topic_list_encode(&m, list, &list_len) == RR_OK);
+	CHECK(pipe_publish(&p, 1, RR_NET_PUBLISH_ALONE, "mix", 1, 10) == 0);
+	CHECK(pipe_add(&p, RR_NET_FRAME_HEALTH, health, RR_NET_HEALTH_BYTES) == 0);
+	CHECK(pipe_publish(&p, 3, RR_NET_PUBLISH_ALONE, "mix", 3, 10) == 0);
+	CHECK(pipe_add(&p, RR_NET_FRAME_TOPIC_LIST, list, list_len) == 0);
+	CHECK(pipe_start(&p, d, &t) == 0 && pipe_steps(&p, &t, 20000) == 0);
+
+	static const uint8_t want[4] = {RR_NET_FRAME_PUBLISH_OK, RR_NET_FRAME_HEALTH_OK,
+	                                RR_NET_FRAME_PUBLISH_OK, RR_NET_FRAME_TOPIC_INFO};
+
+	for (uint32_t k = 0; k < 4; k++) {
+		CHECK(p.reply_types[k] == want[k] && p.reply_rids[k] == k + 1u);
+	}
+
+	pipe_free(&p);
+	return 0;
+}
+
+/*
+ * A waiter with a request still in flight is read when another connection gives the bytes back:
+ * c holds the bound, x's first request sits in the topic wait and its second waits for bytes.
+ */
+static int test_pipeline_budget_wake(void)
+{
+	static pipe_t c;
+	static pipe_t x;
+	rr_thread_t tc;
+	rr_thread_t tx;
+	uint64_t index = 0;
+	uint32_t id = 0;
+	int cl = -1;
+	int d = -1;
+
+	large_threshold = 8192;
+	large_memory = 80u * 1024u;
+	hold_clock();
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&d) == 0);
+	CHECK(wait_cluster_leader(&cl) == 0);
+	CHECK(allow_admin("*") == 0 && wait_allowed("big") == 0);
+
+	rr_server_topic_spec_t big = {.name = "big", .partition_count = 1};
+
+	CHECK(new_topic(&big, &id, &index) == 0 && wait_applied(index, 20000) == 0);
+	d = -1;
+	CHECK(wait_leader(&d) == 0);
+
+	if (cl == d) {
+		CHECK(transfer_group(RR_GROUP_CLUSTER_ID, RR_GROUP_CLUSTER_NAME, bystander(d, d)) == 0);
+	}
+
+	cl = cluster_leader();
+	CHECK(cl >= 0 && cl != d && rr_server_is_leader(srv[d], RR_GROUP_DEFAULT_ID));
+
+	int f = bystander(cl, d);
+
+	CHECK(lagging_topic("late", d, f, &index) == 0);
+
+	for (uint32_t k = 0; k < 3; k++) {
+		CHECK(pipe_publish_sized(&c, k + 1u, "big", (uint8_t) (1u + k), BIG_BODY + k) == 0);
+	}
+
+	CHECK(pipe_publish_sized(&x, 1, "late", 10, 1024) == 0);
+	CHECK(pipe_publish_sized(&x, 2, "big", 11, BIG_BODY + 7) == 0);
+	CHECK(pipe_publish_sized(&x, 3, "big", 12, 50000) == 0);
+	c.gated = true;
+	x.gated = true;
+	CHECK(pipe_start(&c, d, &tc) == 0 && pipe_start(&x, d, &tx) == 0);
+
+	for (int i = 0; atomic_load(&c.hello) == 0 || atomic_load(&x.hello) == 0; i++) {
+		CHECK(i < 20000 && step() == 0);
+		sleep_ms(1);
+	}
+
+	/* Nothing is ticked until x waits: c's three are read and hold the bound. */
+	atomic_store(&g_budget_waits, 0);
+	atomic_store(&g_budget_wait_len, 0);
+	rr_log_set_level(RR_LOG_DEBUG);
+	rr_log_set_sink(budget_sink, NULL);
+	atomic_store(&c.go, 1);
+
+	for (uint64_t i = 0; atomic_load(&c.sent) == 0; i++) {
+		CHECK(i < rrt_ms(10000));
+		sleep_ms(1);
+	}
+
+	atomic_store(&x.go, 1);
+	CHECK(budget_waits_reach(1) == 0);
+	CHECK(atomic_load(&g_budget_wait_len) == BIG_BODY + 7u);
+	CHECK(pipe_steps(&c, &tc, 20000) == 0);
+
+	for (size_t k = 0; k < c.count; k++) {
+		CHECK(c.reply_types[k] == RR_NET_FRAME_PUBLISH_OK);
+	}
+
+	/* c gave its bytes back: x's second is read and its third waits, while its first waits. */
+	for (int i = 0; atomic_load(&g_budget_waits) < 2; i++) {
+		CHECK(i < 2000 && step() == 0);
+		sleep_ms(1);
+	}
+
+	rr_log_set_sink(NULL, NULL);
+	rr_log_set_level(RR_LOG_ERROR);
+	CHECK(atomic_load(&g_budget_wait_len) == 50000u && atomic_load(&x.replies) == 0);
+	rr_server_test_cluster_apply_stop(srv[d], 0);
+	rr_server_test_cluster_apply_stop(srv[f], 0);
+	CHECK(pipe_steps(&x, &tx, 20000) == 0);
+	CHECK(x.reply_rids[0] == 1 && x.reply_rids[1] == 2 && x.reply_rids[2] == 3);
+	CHECK(x.reply_types[1] == RR_NET_FRAME_PUBLISH_OK &&
+	      x.reply_types[2] == RR_NET_FRAME_PUBLISH_OK);
+	pipe_free(&c);
+	pipe_free(&x);
+	c.gated = false;
+	x.gated = false;
+	large_threshold = 0;
+	large_memory = 0;
+	return 0;
+}
+
+/* The commit time of the last message of topic, sampled on node i once it has one. */
+static int sample_commit_us(int i, const char *topic, uint64_t *us)
+{
+	static ask_t a;
+	rr_net_sample_ok_t ok;
+
+	for (int k = 0;; k++) {
+		rr_thread_t t;
+
+		CHECK(k < 100 && ask_sample(&a, 90, topic) == 0);
+		CHECK(ask_start(i, "admin", &a, &t) == 0 && ask_steps(&a, &t, 20000) == 0);
+		CHECK(a.reply_type == RR_NET_FRAME_SAMPLE_OK);
+		CHECK(rr_net_sample_ok_decode(a.reply, a.reply_len, &ok) == RR_OK);
+
+		if (ok.count == 1) {
+			*us = ok.commit_time_us;
+			return 0;
+		}
+
+		tick_for(20);
+	}
+}
+
+/*
+ * BEGIN, PUBLISH in the transaction to a topic this node does not know yet, COMMIT, back to back:
+ * the COMMIT waits behind the PUBLISH in the topic wait, so the commit has the message. Never a
+ * refused PUBLISH and a COMMIT_OK.
+ */
+static int test_pipeline_twait_txn(void)
+{
+	static pipe_t p;
+	rr_thread_t t;
+	uint64_t index = 0;
+	int cl = -1;
+	int leader = -1;
+
+	hold_clock();
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+	CHECK(wait_cluster_leader(&cl) == 0);
+	CHECK(allow_admin("*") == 0 && wait_allowed("base") == 0);
+
+	int d = leader;
+
+	if (cl == d) {
+		CHECK(transfer_group(RR_GROUP_CLUSTER_ID, RR_GROUP_CLUSTER_NAME, bystander(d, d)) == 0);
+	}
+
+	cl = cluster_leader();
+	CHECK(cl >= 0 && cl != d && rr_server_is_leader(srv[d], RR_GROUP_DEFAULT_ID));
+
+	int f = bystander(cl, d);
+
+	rr_server_topic_spec_t base = {.name = "base", .partition_count = 1};
+	uint32_t base_id = 0;
+
+	CHECK(new_topic(&base, &base_id, &index) == 0 && wait_applied(index, 20000) == 0);
+	CHECK(lagging_topic("late", d, f, &index) == 0);
+	CHECK(pipe_begin(&p, 1, "base") == 0);
+	CHECK(pipe_publish(&p, 2, RR_NET_PUBLISH_IN_TXN, "late", 9, 10) == 0);
+	CHECK(pipe_commit(&p, 3) == 0);
+	CHECK(pipe_start(&p, d, &t) == 0);
+
+	CHECK(pipe_sent(&p) == 0);
+	CHECK(atomic_load(&p.done) == 0);
+	rr_server_test_cluster_apply_stop(srv[d], 0);
+	rr_server_test_cluster_apply_stop(srv[f], 0);
+	CHECK(pipe_steps(&p, &t, 20000) == 0);
+	CHECK(p.reply_types[0] == RR_NET_FRAME_BEGIN_OK && p.reply_rids[0] == 1);
+	CHECK(p.reply_rids[1] == 2 && p.reply_rids[2] == 3);
+	CHECK(p.reply_types[1] == RR_NET_FRAME_PUBLISH_OK ? p.reply_types[2] == RR_NET_FRAME_COMMIT_OK
+	                                                  : p.reply_types[2] == RR_NET_FRAME_ERROR);
+	pipe_free(&p);
+
+	/*
+	 * A PUBLISH to an older topic, sent after one that waits, is taken only once that one left the
+	 * wait. The waiting one may still be BUSY: the group takes a new topic after the cluster does.
+	 */
+	uint64_t release_us = 0;
+	uint64_t base_us = 0;
+
+	CHECK(lagging_topic("late2", d, f, &index) == 0);
+	CHECK(pipe_publish(&p, 4, RR_NET_PUBLISH_ALONE, "late2", 10, 10) == 0);
+	CHECK(pipe_publish(&p, 5, RR_NET_PUBLISH_ALONE, "base", 11, 10) == 0);
+	CHECK(pipe_start(&p, d, &t) == 0);
+	CHECK(pipe_sent(&p) == 0);
+	CHECK(atomic_load(&p.done) == 0);
+	CHECK(rr_clock_realtime_us(&release_us) == RR_OK);
+	rr_server_test_cluster_apply_stop(srv[d], 0);
+	rr_server_test_cluster_apply_stop(srv[f], 0);
+	CHECK(pipe_steps(&p, &t, 20000) == 0);
+	CHECK(p.reply_rids[0] == 4 && p.reply_rids[1] == 5);
+	CHECK(p.reply_types[0] == RR_NET_FRAME_PUBLISH_OK ||
+	      (p.reply_types[0] == RR_NET_FRAME_ERROR && p.reply_codes[0] == RR_NET_ERR_BUSY));
+	CHECK(p.reply_types[1] == RR_NET_FRAME_PUBLISH_OK);
+	pipe_free(&p);
+	CHECK(sample_commit_us(f, "base", &base_us) == 0);
+	CHECK(base_us >= release_us);
+	return 0;
+}
+
 /* Send a create of name to node i: the reply is in a once ask_steps returns. */
 static int ask_create(ask_t *a, int i, uint32_t rid, const char *name, rr_thread_t *t)
 {
@@ -11307,6 +11873,10 @@ static const rrt_case_t cases[] = {
     RRT_CASE(node_reports),
     RRT_CASE(ext_precheck),
     RRT_CASE(ext_new_leader),
+    RRT_CASE(pipeline_mixed_order),
+    RRT_CASE(pipeline_twait_txn),
+    RRT_CASE(pipeline_budget),
+    RRT_CASE(pipeline_budget_wake),
     RRT_CASE(join_state),
     RRT_CASE(join_restart),
     RRT_CASE(join_interrupted),

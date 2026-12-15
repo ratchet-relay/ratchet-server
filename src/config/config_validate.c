@@ -79,6 +79,28 @@ static rr_status_t validate_global(const rr_global_config_t *g, char *err, size_
 		            (unsigned) g->client_send_stall_ms);
 	}
 
+	if (g->client_max_in_flight < 1u || g->client_max_in_flight > RR_CLIENT_MAX_IN_FLIGHT_MAX) {
+		return fail(err, err_len,
+		            "client_max_in_flight must be between 1 and %u (client_max_in_flight = %u)",
+		            (unsigned) RR_CLIENT_MAX_IN_FLIGHT_MAX, (unsigned) g->client_max_in_flight);
+	}
+
+	if (g->client_large_publish_threshold < RR_CLIENT_LARGE_THRESHOLD_MIN ||
+	    g->client_large_publish_threshold > RR_CLIENT_LARGE_THRESHOLD_MAX) {
+		return fail(err, err_len,
+		            "client_large_publish_threshold must be between 1KB and 64KB "
+		            "(client_large_publish_threshold = %u)",
+		            (unsigned) g->client_large_publish_threshold);
+	}
+
+	if (g->client_large_publish_memory != 0 &&
+	    g->client_large_publish_memory < RR_CLIENT_LARGE_MEMORY_MIN) {
+		return fail(err, err_len,
+		            "client_large_publish_memory must be auto or at least 16MB "
+		            "(client_large_publish_memory = %llu)",
+		            (unsigned long long) g->client_large_publish_memory);
+	}
+
 	if (g->shutdown_drain_ms > 600u * 1000u) {
 		return fail(err, err_len,
 		            "shutdown_drain_ms must be between 0 and 600000 (shutdown_drain_ms = %u)",

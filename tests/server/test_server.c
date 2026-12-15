@@ -2258,7 +2258,7 @@ static int test_reload_table(void)
 		}
 	}
 
-	CHECK(live == 41);
+	CHECK(live == 42);
 	return 0;
 }
 

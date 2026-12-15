@@ -1324,6 +1324,10 @@ static bool held_out_allows(uint8_t type)
 
 static void dispatch(struct rr_server *srv, client_req_t *req)
 {
+	if (srv->twait_head != NULL && rr_srvtwait_follow(srv, req)) {
+		return;
+	}
+
 	if (srv->forming && !forming_allows(req->type)) {
 		rr_srvcl_set_error(req->reply, rr_srvcl_request_id(req->body, req->len),
 		                   srv->found_exit_us != 0 ? RR_NET_ERR_FOUNDED : RR_NET_ERR_FORMING);
@@ -1682,6 +1686,32 @@ void rr_srvcl_work(struct rr_server *srv, client_req_t *req)
 	rr_net_client_complete(req->net);
 }
 
+/*
+ * Loop thread. The requests that pipeline: an allowlist, so a new frame type is taken alone until
+ * someone decides otherwise. A change to the cluster tables, a SEEK and a SUBSCRIBE are taken
+ * alone.
+ */
+static bool pipelines(uint8_t type)
+{
+	switch (type) {
+		case RR_NET_FRAME_BEGIN:
+		case RR_NET_FRAME_PUBLISH:
+		case RR_NET_FRAME_COMMIT:
+		case RR_NET_FRAME_ROLLBACK:
+		case RR_NET_FRAME_PREPARE:
+		case RR_NET_FRAME_ACK:
+		case RR_NET_FRAME_HEALTH:
+		case RR_NET_FRAME_TOPIC_LIST:
+		case RR_NET_FRAME_ACL_LIST:
+		case RR_NET_FRAME_NODE_LIST:
+		case RR_NET_FRAME_GROUP_LIST:
+		case RR_NET_FRAME_SAMPLE:
+			return true;
+		default:
+			return false;
+	}
+}
+
 /* Loop thread: the next frame of a subscription, or false when it has none now. */
 static bool feed_next(void *ctx, void *feed, const uint8_t **frame, size_t *len)
 {
@@ -1695,8 +1725,60 @@ static void feed_release(void *ctx, void *feed)
 	rr_delivery_release(feed);
 }
 
+_Static_assert(RR_CLIENT_MAX_IN_FLIGHT_MAX == RR_NET_CLIENT_IN_FLIGHT_MAX,
+               "client_max_in_flight fits what a SERVER_HELLO announces");
+
+uint32_t rr_srvcl_queue_max(const rr_global_config_t *g)
+{
+	/* The most in flight, not the current value: a connection keeps the value of its hello. */
+	return (g->max_connections + g->reserved_monitor_connections + g->reserved_admin_connections) *
+	       RR_CLIENT_MAX_IN_FLIGHT_MAX;
+}
+
+uint64_t rr_srvcl_large_memory(const rr_global_config_t *g)
+{
+	uint64_t share = g->memory_total_bytes / 10u;
+
+	if (g->client_large_publish_memory != 0) {
+		return g->client_large_publish_memory;
+	}
+
+	return share > RR_CLIENT_LARGE_MEMORY_MIN ? share : RR_CLIENT_LARGE_MEMORY_MIN;
+}
+
+bool rr_srvcl_memory_fits(const rr_global_config_t *g, uint32_t in_flight)
+{
+	uint64_t places = (uint64_t) g->max_connections + g->reserved_monitor_connections +
+	                  g->reserved_admin_connections;
+	uint64_t slot = rr_net_client_slot_bytes(sizeof(client_req_t));
+	uint64_t small = places * (in_flight - 1u) * (slot + g->client_large_publish_threshold);
+	uint64_t large = rr_srvcl_large_memory(g);
+	uint64_t room = g->memory_total_bytes > g->extension_pool_bytes
+	                    ? g->memory_total_bytes - g->extension_pool_bytes
+	                    : 0;
+
+	/* With no resolved total (a node not started by rrd) there is nothing to check against. */
+	if (g->memory_total_bytes == 0 || small + large <= room) {
+		return true;
+	}
+
+	RR_LOG_ERROR("client requests in flight may hold more than the memory: %llu connections x "
+	             "(client_max_in_flight = %u - 1) x (%llu + client_large_publish_threshold = %u) + "
+	             "client_large_publish_memory = %llu bytes is above total_allocated_memory = %llu "
+	             "minus total_extension_memory = %llu bytes",
+	             (unsigned long long) places, (unsigned) in_flight, (unsigned long long) slot,
+	             (unsigned) g->client_large_publish_threshold, (unsigned long long) large,
+	             (unsigned long long) g->memory_total_bytes,
+	             (unsigned long long) g->extension_pool_bytes);
+	return false;
+}
+
 rr_status_t rr_server_clients_init(struct rr_server *srv)
 {
+	if (!rr_srvcl_memory_fits(&srv->cfg.global, srv->cfg.global.client_max_in_flight)) {
+		return RR_ERR_INVALID;
+	}
+
 	rr_status_t st = rr_mutex_init(&srv->cl_mu);
 
 	if (st != RR_OK) {
@@ -1706,7 +1788,7 @@ rr_status_t rr_server_clients_init(struct rr_server *srv)
 	srv->cl_cap = srv->cfg.global.max_connections;
 	srv->cl_cap_monitor = srv->cfg.global.reserved_monitor_connections;
 	srv->cl_cap_admin = srv->cfg.global.reserved_admin_connections;
-	atomic_store(&srv->cl_max, srv->cl_cap + srv->cl_cap_monitor + srv->cl_cap_admin);
+	atomic_store(&srv->cl_max, rr_srvcl_queue_max(&srv->cfg.global));
 	srv->cl_ready = true;
 	return RR_OK;
 }
@@ -1720,12 +1802,16 @@ void rr_server_clients_hooks(struct rr_server *srv, rr_net_client_hooks_t *out)
 	out->restricted = !srv->cfg.global.accept_clients;
 	out->feed_next = feed_next;
 	out->feed_release = feed_release;
+	out->pipelines = pipelines;
 	out->max_connections = srv->cfg.global.max_connections;
 	out->keepalive_ms = srv->cfg.global.client_keepalive_ms;
 	out->max_message_bytes = RR_MESSAGE_HARD_MAX_BYTES;
 	out->txn_max_bytes = (uint32_t) srv->cfg.global.txn_max_bytes;
 	out->txn_max_messages = srv->cfg.global.txn_max_messages;
 	out->txn_timeout_ms = srv->cfg.global.txn_timeout_ms;
+	out->max_in_flight = srv->cfg.global.client_max_in_flight;
+	out->large_threshold = srv->cfg.global.client_large_publish_threshold;
+	out->large_memory = rr_srvcl_large_memory(&srv->cfg.global);
 	out->req_bytes = sizeof(client_req_t);
 	out->threads = srv->cfg.global.network_threads;
 	out->send_buffer_bytes = srv->cfg.global.client_send_buffer_bytes;

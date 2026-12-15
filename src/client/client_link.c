@@ -432,6 +432,7 @@ static rrc_status_t hello(rrc_conn_t *c)
 	c->info.txn_max_bytes = sh.txn_max_bytes;
 	c->info.txn_max_messages = sh.txn_max_messages;
 	c->info.txn_timeout_ms = sh.txn_timeout_ms;
+	c->info.max_in_flight = sh.max_in_flight;
 	return RRC_OK;
 }
 

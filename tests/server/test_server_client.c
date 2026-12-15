@@ -195,6 +195,8 @@ static uint32_t limit_window;             /* [consume] window_messages */
 static uint32_t limit_batch;              /* [consume] batch_messages and batch_max_messages */
 static uint32_t limit_batch_bytes;        /* [consume] batch_bytes and batch_max_bytes */
 static uint32_t limit_workers;            /* [resources] client_worker_threads */
+static uint32_t limit_in_flight;          /* [server] client_max_in_flight */
+static uint64_t limit_memory_total;       /* the memory total rrd resolves, 0: none */
 static uint32_t drain_ms = 300;           /* [server] shutdown_drain_ms: short, as a stop drains */
 static uint64_t limit_flush_ms;           /* [consume] ack_flush_interval */
 static const char *reload_conf;           /* when set, the nodes can reload this file */
@@ -309,6 +311,12 @@ static void make_config(int i, int nodes, const char *admin)
 		g->client_worker_threads = limit_workers;
 	}
 
+	if (limit_in_flight != 0) {
+		g->client_max_in_flight = limit_in_flight;
+	}
+
+	g->memory_total_bytes = limit_memory_total;
+
 	g->shutdown_drain_ms = drain_ms;
 }
 
@@ -382,6 +390,9 @@ static void stop_nodes(int nodes)
 	}
 }
 
+/* The SERVER_HELLO of the last connect_as. */
+static rr_net_server_hello_t last_hello;
+
 static int connect_as(rrt_client_t *c, uint16_t port, const char *who)
 {
 	char cert[128];
@@ -399,6 +410,7 @@ static int connect_as(rrt_client_t *c, uint16_t port, const char *who)
 	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_CLIENT_HELLO, body, sizeof(body)) == 0);
 	CHECK(rrt_client_recv_frame(c, &type, rbody, sizeof(rbody), &len) == 0);
 	CHECK(type == RR_NET_FRAME_SERVER_HELLO);
+	CHECK(rr_net_server_hello_decode(rbody, len, &last_hello) == RR_OK);
 	return 0;
 }
 
@@ -1315,6 +1327,7 @@ static int is_health(const reply_t *r, uint32_t rid, uint8_t state, uint32_t rea
 
 static int reload_accept = 1;
 static const char *reload_retain; /* when set, the reload file has this txlog_retain_bytes */
+static uint32_t reload_in_flight; /* when set, the reload file has this client_max_in_flight */
 
 static atomic_int g_reload_errors;
 
@@ -1355,11 +1368,18 @@ static int write_reload_conf(uint32_t txn_messages)
 	fprintf(f,
 	        "[server]\n"
 	        "listen_addr = 127.0.0.1\naccept_clients = %s\nlisten_port = %u\nmax_connections = 8\n"
-	        "tls_cert = node1.crt\ntls_key = node1.key\ntls_ca = ca.crt\n\n"
-	        "[security]\nadmin_principal = %s\nfile_encryption_enabled = "
+	        "tls_cert = node1.crt\ntls_key = node1.key\ntls_ca = ca.crt\n",
+	        reload_accept ? "true" : "false", (unsigned) ports[0]);
+
+	if (reload_in_flight != 0) {
+		fprintf(f, "client_max_in_flight = %u\n", (unsigned) reload_in_flight);
+	}
+
+	fprintf(f,
+	        "\n[security]\nadmin_principal = %s\nfile_encryption_enabled = "
 	        "false\n\n[transactions]\ntxn_timeout_ms = 400\n"
 	        "txn_max_messages = %u\n",
-	        reload_accept ? "true" : "false", (unsigned) ports[0], ADMIN, (unsigned) txn_messages);
+	        ADMIN, (unsigned) txn_messages);
 
 	if (reload_retain != NULL) {
 		fprintf(f, "\n[storage]\ntxlog_retain_bytes = %s\n", reload_retain);
@@ -8814,6 +8834,408 @@ static int reset_nodes(void)
 }
 
 /* One ctest per entry: rr_add_case_tests in tests/server/CMakeLists.txt reads the names. */
+
+/* The first word of a reply body is its request id. */
+static uint32_t reply_rid(const reply_t *r)
+{
+	return r->len >= 4 ? rr_get_le32(r->body) : 0;
+}
+
+static int begin_send(rrt_client_t *c, uint32_t rid, const char *topic)
+{
+	uint8_t body[RR_NET_BEGIN_MAX];
+	rr_net_begin_t m = {.request_id = rid};
+	size_t len = 0;
+
+	snprintf(m.topic, sizeof(m.topic), "%s", topic);
+	CHECK(rr_net_begin_encode(&m, body, &len) == RR_OK);
+	return rrt_client_send_frame(c, RR_NET_FRAME_BEGIN, body, len);
+}
+
+static int commit_send(rrt_client_t *c, uint32_t rid)
+{
+	uint8_t body[RR_NET_COMMIT_BYTES] = {0};
+
+	rr_put_le32(body, rid);
+	return rrt_client_send_frame(c, RR_NET_FRAME_COMMIT, body, sizeof(body));
+}
+
+/* A user that may publish to and consume "orders*" and "events*", and the two topics. */
+static int pipeline_setup(rrt_client_t *admin, rrt_client_t *user)
+{
+	reply_t r;
+	uint32_t id = 0;
+
+	CHECK(connect_as(admin, ports[0], "admin") == 0);
+	CHECK(connect_as(user, ports[0], "user") == 0);
+	CHECK(create(admin, 1, "orders", 1, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 1, &id));
+	CHECK(create(admin, 2, "events", 1, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 2, &id));
+	CHECK(acl_change(admin, RR_NET_ACL_OP_ADD, 3, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
+	                 "*", &r) == 0);
+	CHECK(is_acl_ok(&r, 3, 1));
+	return 0;
+}
+
+/*
+ * Requests sent back to back: replies in request order, also when a later one is answered first,
+ * and the publishes commit in send order.
+ */
+static int test_pipeline_order(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+
+	clean_nodes();
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(pipeline_setup(&admin, &user) == 0);
+
+	for (uint32_t i = 0; i < 16; i++) {
+		CHECK(send_publish(&user, 100u + i, RR_NET_PUBLISH_ALONE, RR_NET_ACK_COMMIT, "orders",
+		                   (uint8_t) (i + 1u), 10u + i) == 0);
+	}
+
+	for (uint32_t i = 0; i < 16; i++) {
+		CHECK(recv_reply(&user, &r) == 0 && is_publish_ok(&r, 100u + i, 1, RR_NET_MSG_OK, 0));
+	}
+
+	/* Read back: sequence i holds the message sent i-th, whose value has 9 + i bytes. */
+	rrt_client_t c;
+	uint64_t seen = 0;
+
+	CHECK(connect_as(&c, ports[0], "user") == 0);
+	CHECK(subscribe(&c, 120, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 0, "order-check", "orders",
+	                &r) == 0);
+	CHECK(r.type == RR_NET_FRAME_SUBSCRIBE_OK);
+
+	while (seen < 16) {
+		uint8_t type = 0;
+		size_t len = 0;
+		rr_net_batch_t h;
+		rr_net_batch_iter_t it;
+
+		CHECK(rrt_client_recv_frame(&c, &type, dbuf, sizeof(dbuf), &len) == 0);
+		CHECK(type == RR_NET_FRAME_BATCH && rr_net_batch_decode(dbuf, len, &h, &it) == RR_OK);
+
+		for (uint32_t k = 0; k < h.count; k++) {
+			rr_net_batch_entry_t e;
+
+			CHECK(rr_net_batch_next(&it, &e) == RR_OK);
+			CHECK(e.sequence == seen + 1u && e.rec.value_len == 10u + seen);
+			seen++;
+		}
+	}
+
+	rrt_client_close(&c);
+
+	/* HEALTH and TOPIC_LIST answer on the Raft thread at once; a publish waits for its commit. */
+	CHECK(send_publish(&user, 130, RR_NET_PUBLISH_ALONE, RR_NET_ACK_COMMIT, "orders", 40, 10) == 0);
+	CHECK(rrt_client_send_frame(&user, RR_NET_FRAME_HEALTH, (const uint8_t *) "\x83\0\0\0", 4) ==
+	      0);
+	CHECK(send_publish(&user, 132, RR_NET_PUBLISH_ALONE, RR_NET_ACK_COMMIT, "events", 41, 10) == 0);
+	CHECK(topic_list_for(&admin, 0, 0, "", &r) == 0);
+
+	uint32_t want[3] = {130, 131, 132};
+
+	for (int i = 0; i < 3; i++) {
+		CHECK(recv_reply(&user, &r) == 0 && reply_rid(&r) == want[i]);
+	}
+
+	rrt_client_close(&user);
+	rrt_client_close(&admin);
+	stop_nodes(1);
+	return 0;
+}
+
+/* Four transactions back to back: twelve replies in order, the commits in send order. */
+static int test_pipeline_txn(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint64_t last = 0;
+
+	clean_nodes();
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(pipeline_setup(&admin, &user) == 0);
+
+	for (uint32_t t = 0; t < 4; t++) {
+		CHECK(begin_send(&user, 200u + 3u * t, "orders") == 0);
+		CHECK(send_publish(&user, 201u + 3u * t, RR_NET_PUBLISH_IN_TXN, RR_NET_ACK_COMMIT, "orders",
+		                   (uint8_t) (t + 1u), 10) == 0);
+		CHECK(commit_send(&user, 202u + 3u * t) == 0);
+	}
+
+	for (uint32_t t = 0; t < 4; t++) {
+		rr_net_commit_ok_t ok;
+
+		CHECK(recv_reply(&user, &r) == 0 && r.type == RR_NET_FRAME_BEGIN_OK &&
+		      reply_rid(&r) == 200u + 3u * t);
+		CHECK(recv_reply(&user, &r) == 0 && is_publish_ok(&r, 201u + 3u * t, 1, RR_NET_MSG_OK, 0));
+		CHECK(recv_reply(&user, &r) == 0 && is_commit_ok(&r, 202u + 3u * t));
+		CHECK(rr_net_commit_ok_decode(r.body, r.len, &ok) == RR_OK && ok.index > last);
+		last = ok.index;
+	}
+
+	rrt_client_close(&user);
+	rrt_client_close(&admin);
+	stop_nodes(1);
+	return 0;
+}
+
+/*
+ * Requests taken alone: two creates back to back both commit (no BUSY against the first), and two
+ * SEEKs and an ACK back to back get their replies with no frame of a new generation before the
+ * SEEK_OK that made it (rule A).
+ */
+static int test_pipeline_alone(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	rrt_client_t c;
+	reply_t r;
+	uint32_t id = 0;
+	rr_net_subscribe_ok_t ok;
+	uint32_t sub[2];
+	delivered_t d;
+
+	clean_nodes();
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(pipeline_setup(&admin, &user) == 0);
+	CHECK(send_create(&admin, 10, "first") == 0 && send_create(&admin, 11, "second") == 0);
+	CHECK(recv_reply(&admin, &r) == 0 && is_ok(&r, 10, &id));
+	CHECK(recv_reply(&admin, &r) == 0 && is_ok(&r, 11, &id));
+
+	for (uint8_t i = 1; i <= 3; i++) {
+		CHECK(publish(&user, 20u + i, RR_NET_PUBLISH_ALONE, "events", i, 10, &r) == 0);
+		CHECK(is_publish_ok(&r, 20u + i, 1, RR_NET_MSG_OK, 0));
+	}
+
+	CHECK(connect_as(&c, ports[0], "user") == 0);
+
+	for (int k = 0; k < 2; k++) {
+		CHECK(subscribe_ok(&c, 30u + (uint32_t) k, RR_NET_SUB_BATCH, k == 0 ? "a" : "b", &ok) == 0);
+		sub[k] = ok.subscription_id;
+		CHECK(recv_delivered(&c, &d) == 0 && d.count == 3 && d.generation == 0);
+	}
+
+	CHECK(seek_send(&c, 40, sub[0], RR_NET_SEEK_EARLIEST, 0) == 0);
+	CHECK(seek_send(&c, 41, sub[1], RR_NET_SEEK_EARLIEST, 0) == 0);
+	CHECK(send_ack(&c, sub[0], 1, 1) == 0);
+
+	bool seek_ok[2] = {false, false};
+	int batches = 0;
+
+	while (!seek_ok[0] || !seek_ok[1] || batches < 2) {
+		uint8_t type = 0;
+		size_t len = 0;
+
+		CHECK(rrt_client_recv_frame(&c, &type, dbuf, sizeof(dbuf), &len) == 0);
+
+		if (type == RR_NET_FRAME_SEEK_OK) {
+			rr_net_seek_ok_t s;
+
+			CHECK(rr_net_seek_ok_decode(dbuf, len, &s) == RR_OK && s.generation == 1);
+			CHECK(s.request_id == (seek_ok[0] ? 41u : 40u));
+			seek_ok[s.request_id - 40u] = true;
+			continue;
+		}
+
+		rr_net_batch_t h;
+		rr_net_batch_iter_t it;
+
+		CHECK(type == RR_NET_FRAME_BATCH && rr_net_batch_decode(dbuf, len, &h, &it) == RR_OK);
+		CHECK(h.generation == 1 && seek_ok[h.subscription_id == sub[0] ? 0 : 1]);
+		batches++;
+	}
+
+	/* SUBSCRIBE from the latest behind a PUBLISH in flight starts after that message. */
+	rr_net_subscribe_t m = {.request_id = 51, .form = RR_NET_SUB_BATCH};
+	uint8_t body[RR_NET_SUBSCRIBE_FIXED + 2u * RR_NET_TOPIC_NAME_BYTES];
+	size_t len = 0;
+
+	m.start = RR_NET_START_LATEST;
+	snprintf(m.name, sizeof(m.name), "after");
+	snprintf(m.topic, sizeof(m.topic), "events");
+	CHECK(rr_net_subscribe_encode(&m, body, &len) == RR_OK);
+	CHECK(send_publish(&user, 50, RR_NET_PUBLISH_ALONE, RR_NET_ACK_COMMIT, "events", 9, 10) == 0);
+	CHECK(rrt_client_send_frame(&user, RR_NET_FRAME_SUBSCRIBE, body, len) == 0);
+	CHECK(recv_reply(&user, &r) == 0 && is_publish_ok(&r, 50, 1, RR_NET_MSG_OK, 0));
+	CHECK(recv_reply(&user, &r) == 0 && r.type == RR_NET_FRAME_SUBSCRIBE_OK);
+	CHECK(rr_net_subscribe_ok_decode(r.body, r.len, &ok) == RR_OK && ok.request_id == 51);
+	CHECK(ok.cursor == 4 && quiet_for(&user, 300));
+
+	rrt_client_close(&c);
+	rrt_client_close(&user);
+	rrt_client_close(&admin);
+	stop_nodes(1);
+	return 0;
+}
+
+static atomic_int g_limit_lines;
+
+static void limit_sink(void *ctx, rr_log_level_t level, const char *line, size_t len)
+{
+	char buf[RR_LOG_LINE_MAX + 1];
+
+	memcpy(buf, line, len);
+	buf[len] = '\0';
+
+	if (strstr(buf, "requests in flight, the next waits") != NULL) {
+		atomic_fetch_add(&g_limit_lines, 1);
+	}
+
+	rr_log_stderr_sink(ctx, level, line, len);
+}
+
+/*
+ * The limit in flight: with SAMPLEs held behind one blocked worker, a connection with limit 2
+ * reads two and stops; the rest go once a reply is sent. A connection that hangs up with
+ * requests in flight ends once they are answered.
+ */
+static atomic_int g_memory_errors;
+static atomic_int g_memory_warns;
+
+static void memory_sink(void *ctx, rr_log_level_t level, const char *line, size_t len)
+{
+	char buf[RR_LOG_LINE_MAX + 1];
+
+	memcpy(buf, line, len);
+	buf[len] = '\0';
+
+	if (level == RR_LOG_ERROR && strstr(buf, "(client_max_in_flight = 16 - 1)") != NULL &&
+	    strstr(buf, "total_allocated_memory = 16777216") != NULL) {
+		atomic_fetch_add(&g_memory_errors, 1);
+	}
+
+	if (level == RR_LOG_ERROR && strstr(buf, "(client_max_in_flight = 256 - 1)") != NULL) {
+		atomic_fetch_add(&g_memory_warns, 1);
+	}
+
+	rr_log_stderr_sink(ctx, level, line, len);
+}
+
+/* The max in flight a new connection is told, once it is want; 10 s at most. */
+static int hello_reaches(uint32_t want)
+{
+	for (int i = 0;; i++) {
+		rrt_client_t c;
+
+		CHECK(i < 500 && connect_as(&c, ports[0], "admin") == 0);
+		rrt_client_close(&c);
+
+		if (last_hello.max_in_flight == want) {
+			return 0;
+		}
+
+		sleep_ms(20);
+	}
+}
+
+/*
+ * The requests in flight on every connection must fit the memory: a node does not start when they
+ * do not, and a reload that raises client_max_in_flight past it keeps the running value. 13
+ * connection places of about 8.5 KB per request: 16 MB is below the large bound alone, 24 MB fits
+ * 16 and 32 in flight but not 256.
+ */
+static int test_memory_check(void)
+{
+	clean_nodes();
+	atomic_store(&g_memory_errors, 0);
+	atomic_store(&g_memory_warns, 0);
+	rr_log_set_sink(memory_sink, NULL);
+	limit_memory_total = 16ull << 20;
+	ports[0] = rrt_port_reserve();
+	CHECK(ports[0] != 0 && issue_node(0) == 0);
+	make_config(0, 1, ADMIN);
+	CHECK(rr_dir_create_all(cfgs[0].global.txlog_dir) == RR_OK);
+	CHECK(rr_dir_create_all(cfgs[0].global.data_dir) == RR_OK);
+	CHECK(rr_server_create(&cfgs[0], &srv[0]) == RR_ERR_INVALID && srv[0] == NULL);
+	CHECK(atomic_load(&g_memory_errors) == 1);
+
+	keep_ports = 1;
+	limit_memory_total = 24ull << 20;
+	reload_conf = ROOT "/reload.conf";
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(hello_reaches(16) == 0);
+	reload_in_flight = 256;
+	CHECK(write_reload_conf(1000) == 0);
+	rr_server_request_reload(srv[0]);
+
+	for (int i = 0; atomic_load(&g_memory_warns) == 0; i++) {
+		CHECK(i < 500);
+		sleep_ms(20);
+	}
+
+	CHECK(hello_reaches(16) == 0);
+	reload_in_flight = 32;
+	CHECK(write_reload_conf(1000) == 0);
+	rr_server_request_reload(srv[0]);
+	CHECK(hello_reaches(32) == 0);
+	stop_nodes(1);
+	rr_log_set_sink(NULL, NULL);
+	reload_in_flight = 0;
+	reload_conf = NULL;
+	limit_memory_total = 0;
+	return 0;
+}
+
+static int test_pipeline_limit(void)
+{
+	rr_ext_manager_t *m = NULL;
+	rr_ext_spec_t spec = {.path = EXT_BLOCK};
+	rr_dl_t dl;
+	rrt_client_t admin;
+	rrt_client_t user;
+	rrt_client_t gone;
+	reply_t r;
+
+	clean_nodes();
+	CHECK(rr_dl_open(EXT_BLOCK, &dl) == RR_OK);
+	CHECK(rr_ext_load(&spec, 1, NULL, &m) == RR_OK);
+	limit_workers = 1;
+	limit_in_flight = 2;
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(pipeline_setup(&admin, &user) == 0);
+	CHECK(connect_as(&gone, ports[0], "user") == 0 && last_hello.max_in_flight == 2);
+
+	atomic_store(&g_limit_lines, 0);
+	rr_log_set_level(RR_LOG_DEBUG);
+	rr_log_set_sink(limit_sink, NULL);
+	CHECK(ext_call(&dl, "rr_test_ext_block_hold") == 0);
+	CHECK(block_start(&admin, &dl, 10, 0) == 0);
+
+	for (uint32_t i = 0; i < 4; i++) {
+		CHECK(sample_send(&user, 11u + i, "orders", 0) == 0);
+	}
+
+	for (uint32_t i = 0; i < 2; i++) {
+		CHECK(sample_send(&gone, 21u + i, "orders", 0) == 0);
+	}
+
+	CHECK(quiet_for(&user, 300));
+	CHECK(atomic_load(&g_limit_lines) >= 2);
+	rrt_client_close(&gone);
+	CHECK(ext_call(&dl, "rr_test_ext_block_release") == 0);
+	CHECK(is_block_ok(&admin, 10) == 0);
+
+	for (uint32_t i = 0; i < 4; i++) {
+		CHECK(recv_reply(&user, &r) == 0 && is_sample(&r, 11u + i, 0, 0, 0, 0, NULL));
+	}
+
+	rr_log_set_sink(NULL, NULL);
+	rr_log_set_level(RR_LOG_ERROR);
+	CHECK(health_for(&user, 30, &r) == 0 && reply_rid(&r) == 30);
+	rrt_client_close(&user);
+	rrt_client_close(&admin);
+	stop_nodes(1);
+	limit_workers = 0;
+	limit_in_flight = 0;
+	rr_ext_unload(m);
+	rr_dl_close(&dl);
+	return 0;
+}
+
 static const rrt_case_t cases[] = {
     RRT_CASE(single_node),
     RRT_CASE(acl_admin),
@@ -8822,6 +9244,11 @@ static const rrt_case_t cases[] = {
     RRT_CASE(topic_list),
     RRT_CASE(publish),
     RRT_CASE(publish_limit),
+    RRT_CASE(pipeline_order),
+    RRT_CASE(pipeline_txn),
+    RRT_CASE(pipeline_alone),
+    RRT_CASE(pipeline_limit),
+    RRT_CASE(memory_check),
     RRT_CASE(large_publish_plain),
     RRT_CASE(large_publish_encrypted),
     RRT_CASE(reload_limits),

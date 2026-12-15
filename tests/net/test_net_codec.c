@@ -573,16 +573,17 @@ static int test_client_frames(void)
 	b[2] = 1;
 	CHECK(rr_net_client_hello_decode(b, RR_NET_CLIENT_HELLO_BYTES, &ch2) == RR_ERR_CORRUPT);
 
-	rr_net_server_hello_t sh = {1,    2,    0x1122334455667788ull, 1u << 20, 9u << 20, 16u << 20,
-	                            1000, 30000};
+	rr_net_server_hello_t sh = {
+	    1, 2, 0x1122334455667788ull, 1u << 20, 9u << 20, 16u << 20, 1000, 30000, 256};
 	rr_net_server_hello_t sh2;
 
 	rr_net_server_hello_encode(&sh, b);
 	CHECK(rr_net_server_hello_decode(b, RR_NET_SERVER_HELLO_BYTES, &sh2) == RR_OK);
 	CHECK(sh2.session_id == sh.session_id && sh2.max_message_bytes == (1u << 20) && sh2.caps == 2);
 	CHECK(sh2.max_frame_bytes == (9u << 20) && sh2.txn_max_bytes == (16u << 20));
-	CHECK(sh2.txn_max_messages == 1000 && sh2.txn_timeout_ms == 30000);
+	CHECK(sh2.txn_max_messages == 1000 && sh2.txn_timeout_ms == 30000 && sh2.max_in_flight == 256);
 	CHECK(rr_net_server_hello_decode(b, RR_NET_SERVER_HELLO_BYTES + 1, &sh2) == RR_ERR_CORRUPT);
+	CHECK(rr_net_server_hello_decode(b, RR_NET_SERVER_HELLO_BYTES - 4, &sh2) == RR_ERR_CORRUPT);
 
 	rr_net_error_t e = {77, RR_NET_ERR_BUSY};
 	rr_net_error_t e2;
