@@ -34,6 +34,13 @@ const char *rrc_strerror(rrc_status_t status)
 	return "unknown status";
 }
 
+int rrc_not_taken(rrc_status_t status, int server_error)
+{
+	return status == RRC_ERR_SERVER &&
+	       (server_error == RRC_SRV_BUSY || server_error == RRC_SRV_STOPPING ||
+	        server_error == RRC_SRV_NO_LEADER);
+}
+
 const char *rrc_server_strerror(int code)
 {
 	switch (code) {

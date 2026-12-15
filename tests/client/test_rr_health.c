@@ -193,19 +193,16 @@ static int no_leader_phase(void)
 {
 	static uint8_t err[RR_NET_ERROR_BYTES];
 	rr_net_error_t e = {1, RR_NET_ERR_NO_LEADER};
-	fs_step_t steps[14] = {{.op = FS_ACCEPT}};
-	size_t n = 1;
+	/* One request: the probe is not tried again. */
+	const fs_step_t steps[] = {
+	    {.op = FS_ACCEPT},
+	    {.op = FS_EXPECT, .type = RR_NET_FRAME_HEALTH},
+	    {.op = FS_SEND, .type = RR_NET_FRAME_ERROR, .data = err, .len = sizeof(err)},
+	    {.op = FS_END}};
+	size_t n = sizeof(steps) / sizeof(steps[0]);
 	fs_t fs = {0};
 	char cmd[1024];
 
-	/* The tools keep the default of 5 retries: 6 requests. */
-	for (int i = 0; i < 6; i++) {
-		steps[n++] = (fs_step_t) {.op = FS_EXPECT, .type = RR_NET_FRAME_HEALTH};
-		steps[n++] = (fs_step_t) {
-		    .op = FS_SEND, .type = RR_NET_FRAME_ERROR, .data = err, .len = sizeof(err)};
-	}
-
-	steps[n++] = (fs_step_t) {.op = FS_END};
 	rr_net_error_encode(&e, err);
 	CHECK(fs_listen(&fs) == 0);
 	CHECK(fs_start(&fs, FAKE "/server.crt", FAKE "/server.key", FAKE "/ca.crt", steps, n) == 0);

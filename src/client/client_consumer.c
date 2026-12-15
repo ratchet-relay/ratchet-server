@@ -47,7 +47,7 @@ static int ends_for_good(int code)
 	       code == RRC_SRV_BAD_REQUEST;
 }
 
-/* Subscribe on the connection. BUSY is tried again like NO_LEADER, with a growing wait. */
+/* Subscribe on the connection: one SUBSCRIBE, its refusal returned as it is. */
 static rrc_status_t subscribe(rrc_consumer_t *c, const char *topic, const char *name,
                               const rrc_consumer_options_t *copts)
 {
@@ -58,7 +58,6 @@ static rrc_status_t subscribe(rrc_consumer_t *c, const char *topic, const char *
 	uint8_t reply[RRC_REPLY_MAX];
 	size_t len = 0;
 	size_t rlen = 0;
-	rrc_status_t rc = RRC_ERR_SERVER;
 
 	memset(&m, 0, sizeof(m));
 	m.form = RR_NET_SUB_BATCH;
@@ -68,22 +67,14 @@ static rrc_status_t subscribe(rrc_consumer_t *c, const char *topic, const char *
 	snprintf(m.name, sizeof(m.name), "%s", name);
 	snprintf(m.topic, sizeof(m.topic), "%s", topic);
 
-	for (uint32_t attempt = 0; attempt <= conn->max_redirects; attempt++) {
-		m.request_id = conn->next_id++;
+	m.request_id = conn->next_id++;
 
-		if (rr_net_subscribe_encode(&m, body, &len) != RR_OK) {
-			return RRC_ERR_ARG;
-		}
-
-		rc = rrci_request(conn, RR_NET_FRAME_SUBSCRIBE, body, len, RR_NET_FRAME_SUBSCRIBE_OK, reply,
-		                  sizeof(reply), &rlen);
-
-		if (rc != RRC_ERR_SERVER || conn->server_error != RRC_SRV_BUSY) {
-			break;
-		}
-
-		rr_clock_sleep_ms(RRC_RETRY_WAIT_MS * (attempt + 1));
+	if (rr_net_subscribe_encode(&m, body, &len) != RR_OK) {
+		return RRC_ERR_ARG;
 	}
+
+	rrc_status_t rc = rrci_request(conn, RR_NET_FRAME_SUBSCRIBE, body, len,
+	                               RR_NET_FRAME_SUBSCRIBE_OK, reply, sizeof(reply), &rlen);
 
 	if (rc != RRC_OK) {
 		return rc;
@@ -394,11 +385,10 @@ static rrc_status_t seek_done(rrc_consumer_t *c, size_t len, uint32_t request_id
 }
 
 /*
- * Send one SEEK and read to its reply. *refused is set when the server answered with an error for
- * this request: the connection stays. Every other failure closes it.
+ * Send one SEEK and read to its reply. An error for this request keeps the connection. Every other
+ * failure closes it.
  */
-static rrc_status_t seek_once(rrc_consumer_t *c, uint8_t kind, uint64_t value, uint64_t *cursor,
-                              int *refused)
+static rrc_status_t seek_once(rrc_consumer_t *c, uint8_t kind, uint64_t value, uint64_t *cursor)
 {
 	rrc_conn_t *conn = c->conn;
 	rr_net_seek_t m = {conn->next_id++, c->subscription_id, kind, value};
@@ -407,7 +397,6 @@ static rrc_status_t seek_once(rrc_consumer_t *c, uint8_t kind, uint64_t value, u
 	uint64_t now = 0;
 	int done = 0;
 
-	*refused = 0;
 	rr_net_seek_encode(&m, body);
 
 	rrc_status_t rc = rr_clock_monotonic_us(&start) == RR_OK ? RRC_OK : RRC_ERR_IO;
@@ -440,7 +429,6 @@ static rrc_status_t seek_once(rrc_consumer_t *c, uint8_t kind, uint64_t value, u
 			if (rr_net_error_decode(c->buf.data, len, &e) == RR_OK &&
 			    e.request_id == m.request_id) {
 				c->server_error = e.code;
-				*refused = 1;
 				return RRC_ERR_SERVER;
 			}
 
@@ -463,8 +451,6 @@ static rrc_status_t seek_once(rrc_consumer_t *c, uint8_t kind, uint64_t value, u
 
 rrc_status_t rrc_consumer_seek(rrc_consumer_t *c, uint8_t kind, uint64_t value, uint64_t *cursor)
 {
-	rrc_status_t rc = RRC_ERR_SERVER;
-
 	if (c == NULL || kind > RRC_SEEK_TIME ||
 	    ((kind == RRC_SEEK_EARLIEST || kind == RRC_SEEK_LATEST) && value != 0)) {
 		return RRC_ERR_ARG;
@@ -478,21 +464,7 @@ rrc_status_t rrc_consumer_seek(rrc_consumer_t *c, uint8_t kind, uint64_t value, 
 		return RRC_ERR_IO;
 	}
 
-	for (uint32_t attempt = 0; attempt <= c->conn->max_redirects; attempt++) {
-		int refused = 0;
-
-		if (attempt > 0) {
-			rr_clock_sleep_ms(RRC_RETRY_WAIT_MS * attempt);
-		}
-
-		rc = seek_once(c, kind, value, cursor, &refused);
-
-		if (!refused || c->server_error != RRC_SRV_NO_LEADER) {
-			break;
-		}
-	}
-
-	return rc;
+	return seek_once(c, kind, value, cursor);
 }
 
 int rrc_consumer_server_error(const rrc_consumer_t *c)

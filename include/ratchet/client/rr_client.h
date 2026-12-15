@@ -33,7 +33,7 @@ typedef enum rrc_status {
 	RRC_ERR_TLS = -5,       /* the TLS files or the TLS handshake failed */
 	RRC_ERR_PROTOCOL = -6,  /* the server sent a frame that the library does not accept */
 	RRC_ERR_SERVER = -7,    /* the server refused: see rrc_last_server_error */
-	RRC_ERR_REDIRECTS = -8, /* still redirected after max_redirects retries */
+	RRC_ERR_REDIRECTS = -8, /* still redirected after max_redirects redirects */
 	RRC_ERR_IDENTITY = -9,  /* the server certificate does not carry the expected server_id */
 	RRC_ERR_REJECTED = -10, /* a validate hook of an extension rejected a publish */
 	RRC_ERR_ENDED = -11     /* the subscription ended for good: see rrc_consumer_server_error */
@@ -45,7 +45,7 @@ typedef enum rrc_server_error {
 	RRC_SRV_BAD_REQUEST = 1,
 	RRC_SRV_DENIED = 2,
 	RRC_SRV_TOPIC_EXISTS = 3,
-	RRC_SRV_NO_LEADER = 4,
+	RRC_SRV_NO_LEADER = 4, /* retry: no leader is known; the request was not taken */
 	RRC_SRV_TOO_MANY_CONNECTIONS = 5,
 	RRC_SRV_BUSY = 6, /* retry: the request was not taken (never logged, or its entry was cut) */
 	RRC_SRV_INTERNAL = 7,
@@ -108,7 +108,7 @@ typedef struct rrc_options {
 	 * again to the same node.
 	 */
 	uint32_t timeout_ms;
-	uint32_t max_redirects; /* redirect and NO_LEADER retries per request, 0 means 5 */
+	uint32_t max_redirects; /* redirects one request follows, 0 means 5 */
 } rrc_options_t;
 
 typedef struct rrc_server_info {
@@ -235,10 +235,18 @@ void rrc_close(rrc_conn_t *conn);
 const rrc_server_info_t *rrc_server_info(const rrc_conn_t *conn);
 
 /*
- * The code of the last RRC_ERR_SERVER on this connection, else RRC_SRV_NONE. A request retries
- * RRC_SRV_NO_LEADER up to max_redirects times, then returns RRC_ERR_SERVER with that code.
+ * The code of the last RRC_ERR_SERVER on this connection, else RRC_SRV_NONE. A request is sent once
+ * (again only to follow a redirect): every refusal returns at once, and a retry is the caller's.
  */
 int rrc_last_server_error(const rrc_conn_t *conn);
+
+/*
+ * 1 for RRC_ERR_SERVER with RRC_SRV_BUSY, RRC_SRV_STOPPING or RRC_SRV_NO_LEADER, else 0: the
+ * server did not take the request, so sending it again cannot apply it twice (a seek or subscribe
+ * start answered BUSY may have been taken, but it sets an absolute place: repeating it is safe).
+ * Pure: it sleeps and sends nothing. The caller picks the wait; after STOPPING it connects again.
+ */
+int rrc_not_taken(rrc_status_t status, int server_error);
 
 /* The node that the connection is on now. It changes when a request follows a redirect. */
 const char *rrc_peer_host(const rrc_conn_t *conn);
@@ -849,7 +857,8 @@ typedef struct rrc_batch {
  * *server_error (may be NULL) is the RRC_SRV_* code, for example RRC_SRV_DENIED,
  * RRC_SRV_UNKNOWN_TOPIC, RRC_SRV_CURSOR_BEHIND_RETENTION (with RRC_START_RESUME: open again with
  * RRC_START_EARLIEST or RRC_START_LATEST to skip the deleted messages), RRC_SRV_BUSY (try again
- * later), RRC_SRV_NO_LEADER (after max_redirects retries). Release with rrc_consumer_close.
+ * later), RRC_SRV_NO_LEADER (try again later). A refusal closes the connection: open again to
+ * retry. Release with rrc_consumer_close.
  */
 rrc_status_t rrc_consumer_open(const rrc_options_t *opts, const char *topic, const char *name,
                                const rrc_consumer_options_t *copts, rrc_consumer_t **out,
@@ -908,8 +917,8 @@ rrc_status_t rrc_consumer_ack_to(rrc_consumer_t *consumer, const rrc_batch_t *ba
  * RRC_SRV_BAD_REQUEST (a sequence of 0 or past the end, or another consumer of the name is the
  * active one), RRC_SRV_CURSOR_BEHIND_RETENTION (the sequence is no longer kept), RRC_SRV_BUSY (it
  * is not known whether the place moved: the same seek is safe to repeat, as it sets an absolute
- * place; this is the one BUSY that may follow a request that was taken), RRC_SRV_NO_LEADER (after
- * max_redirects retries), RRC_SRV_DENIED. A refusal keeps the subscription and the connection,
+ * place; this is the one BUSY that may follow a request that was taken), RRC_SRV_NO_LEADER (not
+ * taken: seek again later), RRC_SRV_DENIED. A refusal keeps the subscription and the connection,
  * so the seek can be made again. But when batches arrived before the refusal they are lost to this
  * connection: the next rrc_consumer_next then closes it and returns RRC_ERR_IO, unless a seek
  * succeeded first.

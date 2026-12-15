@@ -86,7 +86,7 @@ static int transient(rrc_status_t rc, int code)
 	       (rc == RRC_ERR_SERVER && (code == RRC_SRV_BUSY || code == RRC_SRV_NO_LEADER));
 }
 
-/* The groups need a moment to elect: the test retries what the library gave up on. */
+/* The groups need a moment to elect: the test retries what was not taken. */
 static rrc_status_t open_settled(const rrc_options_t *o, const char *topic, const char *name,
                                  const rrc_consumer_options_t *copts, rrc_consumer_t **out,
                                  int *code)
@@ -1237,25 +1237,13 @@ static int fake_open_gives(const fs_step_t *steps, size_t count, uint32_t max_re
 static int test_fake_open(void)
 {
 	fs_t fs;
-	fs_capture_t second = {{0}, 0};
-	rr_net_subscribe_t sub;
 	rr_net_redirect_t to = {1, 3, 0, "127.0.0.1"};
 	uint8_t ok[RR_NET_SUBSCRIBE_OK_BYTES];
 	uint8_t e1[RR_NET_ERROR_BYTES];
-	uint8_t e2[RR_NET_ERROR_BYTES];
 	uint8_t redirect[RR_NET_REDIRECT_FIXED + RR_NET_HOST_MAX];
 	size_t redirect_len = 0;
 	const fs_step_t refused[3] = {ACCEPT(), EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL),
 	                              SEND(RR_NET_FRAME_ERROR, e1, sizeof(e1))};
-	const fs_step_t busy_once[5] = {
-	    ACCEPT(), EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL), SEND(RR_NET_FRAME_ERROR, e1, sizeof(e1)),
-	    EXPECT(RR_NET_FRAME_SUBSCRIBE, &second), SEND(RR_NET_FRAME_SUBSCRIBE_OK, ok, sizeof(ok))};
-	const fs_step_t busy_twice[5] = {
-	    ACCEPT(), EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL), SEND(RR_NET_FRAME_ERROR, e1, sizeof(e1)),
-	    EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL), SEND(RR_NET_FRAME_ERROR, e2, sizeof(e2))};
-	const fs_step_t no_leader[5] = {
-	    ACCEPT(), EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL), SEND(RR_NET_FRAME_ERROR, e1, sizeof(e1)),
-	    EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL), SEND(RR_NET_FRAME_ERROR, e1, sizeof(e1))};
 	const fs_step_t granted[3] = {ACCEPT(), EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL),
 	                              SEND(RR_NET_FRAME_SUBSCRIBE_OK, ok, sizeof(ok))};
 	const fs_step_t loop[10] = {ACCEPT(),
@@ -1275,21 +1263,13 @@ static int test_fake_open(void)
 	CHECK(fs_listen(&fs) == 0);
 	CHECK(fake_open_gives(refused, 3, 0, RRC_ERR_SERVER, RRC_SRV_DENIED, &fs) == 0);
 
-	/* BUSY is asked again with a new request id, as often as max_redirects allows. */
+	/* BUSY and NO_LEADER come back after one SUBSCRIBE, redirects left or not: open again. */
 	error_body(e1, 1, RR_NET_ERR_BUSY);
-	error_body(e2, 2, RR_NET_ERR_BUSY);
-	sub_ok(ok, 2, 5, 2);
 	CHECK(fs_listen(&fs) == 0);
-	CHECK(fake_open_gives(busy_once, 5, 1, RRC_OK, RRC_SRV_NONE, &fs) == 0);
-	CHECK(rr_net_subscribe_decode(second.body, second.len, &sub) == RR_OK && sub.request_id == 2);
-	CHECK(sub.start == RR_NET_START_RESUME);
-	CHECK(fs_listen(&fs) == 0);
-	CHECK(fake_open_gives(busy_twice, 5, 1, RRC_ERR_SERVER, RRC_SRV_BUSY, &fs) == 0);
-
-	/* NO_LEADER after every retry gives its code: the same request id each time. */
+	CHECK(fake_open_gives(refused, 3, 5, RRC_ERR_SERVER, RRC_SRV_BUSY, &fs) == 0);
 	error_body(e1, 1, RR_NET_ERR_NO_LEADER);
 	CHECK(fs_listen(&fs) == 0);
-	CHECK(fake_open_gives(no_leader, 5, 1, RRC_ERR_SERVER, RRC_SRV_NO_LEADER, &fs) == 0);
+	CHECK(fake_open_gives(refused, 3, 5, RRC_ERR_SERVER, RRC_SRV_NO_LEADER, &fs) == 0);
 
 	/* A grant the library cannot hold: no messages per batch, or more than the protocol has. */
 	sub_ok(ok, 1, 5, 0);
@@ -1862,7 +1842,7 @@ static int test_fake_seek_bad(void)
 	return 0;
 }
 
-/* The waits of a seek: no reply, and a group with no leader. */
+/* The waits of a seek: no reply waits out the timeout; a group with no leader answers at once. */
 static int test_fake_seek_waits(void)
 {
 	fake_t f;
@@ -1870,7 +1850,7 @@ static int test_fake_seek_waits(void)
 	fs_capture_t seek2 = {{0}, 0};
 	uint8_t first[256];
 	uint8_t ok[RR_NET_SEEK_OK_BYTES];
-	uint8_t err[6][RR_NET_ERROR_BYTES];
+	uint8_t err[RR_NET_ERROR_BYTES];
 	const uint64_t two[2] = {1, 2};
 	uint64_t cursor = 99;
 	uint64_t start = 0;
@@ -1888,9 +1868,8 @@ static int test_fake_seek_waits(void)
 	                              SEND(RR_NET_FRAME_BATCH, first, first_len),
 	                              SLEEP(150)};
 	const fs_step_t once[5] = {
-	    EXPECT(RR_NET_FRAME_SEEK, NULL), SEND(RR_NET_FRAME_ERROR, err[0], sizeof(err[0])),
+	    EXPECT(RR_NET_FRAME_SEEK, NULL), SEND(RR_NET_FRAME_ERROR, err, sizeof(err)),
 	    EXPECT(RR_NET_FRAME_SEEK, &seek2), SEND(RR_NET_FRAME_SEEK_OK, ok, sizeof(ok)), SLEEP(100)};
-	fs_step_t always[13];
 
 	CHECK(first_len != 0);
 
@@ -1908,32 +1887,15 @@ static int test_fake_seek_waits(void)
 	rrc_consumer_close(f.c);
 	RR_UNUSED(fs_join(&f.fs));
 
-	/* NO_LEADER is asked again with a new request id. */
-	error_body(err[0], 2, RR_NET_ERR_NO_LEADER);
+	/* NO_LEADER comes back after one SEEK; the connection stays, and the caller seeks again. */
+	error_body(err, 2, RR_NET_ERR_NO_LEADER);
 	seek_ok_body(ok, 3, 6, 4);
 	CHECK(fake_open(&f, 5, 2, 5000, once, 5) == 0);
+	CHECK(rrc_consumer_seek(f.c, RRC_SEEK_EARLIEST, 0, &cursor) == RRC_ERR_SERVER);
+	CHECK(rrc_consumer_server_error(f.c) == RRC_SRV_NO_LEADER && cursor == 99);
 	CHECK(rrc_consumer_seek(f.c, RRC_SEEK_EARLIEST, 0, &cursor) == RRC_OK && cursor == 4);
 	CHECK(fake_close(&f) == 0);
 	CHECK(is_seek(&seek2, 3, RR_NET_SEEK_EARLIEST, 0));
-
-	/* After max_redirects retries the code comes back, and the connection is still there. */
-	for (uint32_t i = 0; i < 6; i++) {
-		const fs_step_t ask = EXPECT(RR_NET_FRAME_SEEK, NULL);
-		const fs_step_t answer = SEND(RR_NET_FRAME_ERROR, err[i], sizeof(err[i]));
-
-		error_body(err[i], 2u + i, RR_NET_ERR_NO_LEADER);
-		always[2u * i] = ask;
-		always[2u * i + 1u] = answer;
-	}
-
-	always[12] = (fs_step_t) SEND(RR_NET_FRAME_BATCH, first, first_len);
-	first_len = batch(first, sizeof(first), SUB, 5, 1, two, 2);
-	always[12].len = first_len;
-	CHECK(fake_open(&f, 5, 2, 5000, always, 13) == 0);
-	CHECK(rrc_consumer_seek(f.c, RRC_SEEK_EARLIEST, 0, &cursor) == RRC_ERR_SERVER);
-	CHECK(rrc_consumer_server_error(f.c) == RRC_SRV_NO_LEADER);
-	CHECK(rrc_consumer_next(f.c, 3000, &b) == RRC_OK && b.first_sequence == 1);
-	CHECK(fake_close(&f) == 0);
 	return 0;
 }
 

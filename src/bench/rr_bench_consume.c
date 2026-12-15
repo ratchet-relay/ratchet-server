@@ -19,6 +19,8 @@ _Static_assert(BENCH_CONS_PREFIX_MAX + 5u == RRC_SUB_NAME_MAX, "prefix, '-' and 
 /* A thread that waits wakes this often to see whether the run was stopped. */
 #define STEP_MS 100u
 #define IDLE_DEFAULT_US (10u * 1000000u)
+#define TIMEOUT_DEFAULT_MS 10000u
+#define OPEN_WAIT_FIRST_MS 50u
 
 typedef struct worker {
 	bench_consume_run_t *run;
@@ -304,6 +306,33 @@ static void work_loop(worker_t *w)
 	}
 }
 
+/* Open the consumer, again after an answer that was not taken, within the connection timeout. */
+static rrc_status_t open_consumer(worker_t *w, const rrc_consumer_options_t *copts,
+                                  int *server_error)
+{
+	bench_consume_run_t *run = w->run;
+	const bench_consume_t *c = &run->c;
+	uint64_t limit_us =
+	    (uint64_t) (c->conn.timeout_ms > 0 ? c->conn.timeout_ms : TIMEOUT_DEFAULT_MS) * 1000u;
+	uint32_t wait = OPEN_WAIT_FIRST_MS;
+	uint64_t start = 0;
+	uint64_t now = 0;
+	rrc_status_t rc = rrc_consumer_open(&c->conn, c->topic, w->name, copts, &w->cons, server_error);
+
+	if (!now_us(run, &start)) {
+		return rc;
+	}
+
+	while (rrc_not_taken(rc, *server_error) && !atomic_load(&run->stop) && now_us(run, &now) &&
+	       now - start + (uint64_t) wait * 1000u < limit_us) {
+		rr_clock_sleep_ms(wait);
+		wait = wait < STEP_MS ? wait * 2u : STEP_MS;
+		rc = rrc_consumer_open(&c->conn, c->topic, w->name, copts, &w->cons, server_error);
+	}
+
+	return rc;
+}
+
 static void *work(void *arg)
 {
 	worker_t *w = arg;
@@ -312,8 +341,7 @@ static void *work(void *arg)
 	rrc_consumer_options_t copts = {.batch_max_messages = c->batch_max,
 	                                .batch_max_bytes = c->batch_bytes};
 	int server_error = 0;
-	rrc_status_t rc =
-	    rrc_consumer_open(&c->conn, c->topic, w->name, &copts, &w->cons, &server_error);
+	rrc_status_t rc = open_consumer(w, &copts, &server_error);
 
 	if (rc != RRC_OK) {
 		w->first_error = rc;

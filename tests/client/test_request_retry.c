@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -8,7 +9,6 @@
 #include "ratchet/core/log.h"
 #include "ratchet/net/client_frame.h"
 #include "ratchet/net/protocol.h"
-#include "ratchet/platform/clock.h"
 #include "ratchet/platform/dir.h"
 #include "testcluster.h"
 #include "testpki.h"
@@ -29,10 +29,10 @@
 #define SLEEP(ms) {FS_SLEEP, 0, NULL, 0, (ms), NULL}
 #define STEPS_MAX 16u
 
-/* The first request of a connection has id 1, and every retry sends it again. */
+/* The first request of a connection has id 1. */
 static uint8_t no_leader[RR_NET_ERROR_BYTES];
-static uint8_t drop_ok[RR_NET_TOPIC_DROP_OK_FIXED + RR_NET_TOPIC_NAME_BYTES];
-static size_t drop_ok_len;
+static uint8_t busy[RR_NET_ERROR_BYTES];
+static uint8_t stopping[RR_NET_ERROR_BYTES];
 static uint8_t drop_ok_2[RR_NET_TOPIC_DROP_OK_FIXED + RR_NET_TOPIC_NAME_BYTES];
 static size_t drop_ok_2_len;
 static uint8_t redirect[RR_NET_REDIRECT_FIXED + RR_NET_HOST_MAX];
@@ -41,18 +41,16 @@ static size_t redirect_len;
 typedef struct run {
 	rrc_status_t st;
 	int server_error;
-	uint64_t elapsed_us;
+	rrc_status_t next_st; /* a second drop on the same connection, when asked for */
 } run_t;
 
-/* One TOPIC_DROP dry run against the script, with max_redirects retries. */
+/* TOPIC_DROP dry runs against the script, with max_redirects redirects: one, or two with next. */
 static int run_drop(fs_t *fs, const fs_step_t *steps, size_t count, uint32_t max_redirects,
-                    run_t *out)
+                    bool next, run_t *out)
 {
 	rrc_options_t o = {0};
 	rrc_conn_t *c = NULL;
 	rrc_topic_drop_info_t info;
-	uint64_t t0 = 0;
-	uint64_t t1 = 0;
 
 	CHECK(fs_start(fs, FAKE "/server.crt", FAKE "/server.key", FAKE "/ca.crt", steps, count) == 0);
 	o.host = "127.0.0.1";
@@ -63,11 +61,9 @@ static int run_drop(fs_t *fs, const fs_step_t *steps, size_t count, uint32_t max
 	o.timeout_ms = 5000;
 	o.max_redirects = max_redirects;
 	CHECK(rrc_connect(&o, &c) == RRC_OK);
-	CHECK(rr_clock_monotonic_us(&t0) == RR_OK);
 	out->st = rrc_topic_drop(c, "orders", 1, &info);
-	CHECK(rr_clock_monotonic_us(&t1) == RR_OK);
 	out->server_error = rrc_last_server_error(c);
-	out->elapsed_us = t1 - t0;
+	out->next_st = next ? rrc_topic_drop(c, "orders", 1, &info) : RRC_OK;
 	rrc_close(c);
 	CHECK(fs_join(fs) == 0);
 	return 0;
@@ -85,26 +81,22 @@ static int listen_here(fs_t *fs)
 	return 0;
 }
 
-/* NO_LEADER on every try: max_redirects + 1 requests, then the code, with no wait after the last.
+/*
+ * Each refusal that means "not taken" comes back after one request, even with redirects left: the
+ * script ends after it, so a second try would find the link closed.
  */
-static int test_no_leader_every_time(void)
+static int test_refusal_once(const uint8_t *error, int code)
 {
-	fs_step_t steps[STEPS_MAX] = {ACCEPT()};
-	size_t n = 1;
 	fs_t fs;
 	run_t r;
 
-	for (uint32_t i = 0; i < 4u; i++) {
-		steps[n++] = (fs_step_t) EXPECT();
-		steps[n++] = (fs_step_t) SEND(RR_NET_FRAME_ERROR, no_leader, sizeof(no_leader));
-	}
-
-	steps[n++] = (fs_step_t) END();
 	CHECK(listen_here(&fs) == 0);
-	CHECK(run_drop(&fs, steps, n, 3, &r) == 0);
-	CHECK(r.st == RRC_ERR_SERVER && r.server_error == RRC_SRV_NO_LEADER);
-	/* Waits of 100, 200 and 300 ms; a wait after the last try would add 400 ms. */
-	CHECK(r.elapsed_us >= 600000u && r.elapsed_us < 900000u);
+
+	const fs_step_t steps[] = {ACCEPT(), EXPECT(),
+	                           SEND(RR_NET_FRAME_ERROR, error, RR_NET_ERROR_BYTES), END()};
+
+	CHECK(run_drop(&fs, steps, sizeof(steps) / sizeof(steps[0]), 5, false, &r) == 0);
+	CHECK(r.st == RRC_ERR_SERVER && r.server_error == code);
 	return 0;
 }
 
@@ -121,28 +113,7 @@ static int test_redirect_loop(void)
 	    ACCEPT(), EXPECT(), SEND(RR_NET_FRAME_REDIRECT, redirect, redirect_len),
 	    ACCEPT(), END()};
 
-	CHECK(run_drop(&fs, steps, sizeof(steps) / sizeof(steps[0]), 1, &r) == 0);
-	CHECK(r.st == RRC_ERR_REDIRECTS && r.server_error == RRC_SRV_NONE);
-	return 0;
-}
-
-/* The last answer decides: NO_LEADER then a redirect is a redirect result. */
-static int test_no_leader_then_redirect(void)
-{
-	fs_t fs;
-	run_t r;
-
-	CHECK(listen_here(&fs) == 0);
-
-	const fs_step_t steps[] = {ACCEPT(),
-	                           EXPECT(),
-	                           SEND(RR_NET_FRAME_ERROR, no_leader, sizeof(no_leader)),
-	                           EXPECT(),
-	                           SEND(RR_NET_FRAME_REDIRECT, redirect, redirect_len),
-	                           ACCEPT(),
-	                           END()};
-
-	CHECK(run_drop(&fs, steps, sizeof(steps) / sizeof(steps[0]), 1, &r) == 0);
+	CHECK(run_drop(&fs, steps, sizeof(steps) / sizeof(steps[0]), 1, false, &r) == 0);
 	CHECK(r.st == RRC_ERR_REDIRECTS && r.server_error == RRC_SRV_NONE);
 	return 0;
 }
@@ -160,12 +131,12 @@ static int test_redirect_then_no_leader(void)
 	    ACCEPT(), EXPECT(), SEND(RR_NET_FRAME_ERROR, no_leader, sizeof(no_leader)),
 	    END()};
 
-	CHECK(run_drop(&fs, steps, sizeof(steps) / sizeof(steps[0]), 1, &r) == 0);
+	CHECK(run_drop(&fs, steps, sizeof(steps) / sizeof(steps[0]), 1, false, &r) == 0);
 	CHECK(r.st == RRC_ERR_SERVER && r.server_error == RRC_SRV_NO_LEADER);
 	return 0;
 }
 
-/* NO_LEADER then an answer: success, and no code is left behind. */
+/* NO_LEADER keeps the connection: the caller's next request, a new id, goes on it. */
 static int test_no_leader_then_ok(void)
 {
 	fs_t fs;
@@ -177,11 +148,27 @@ static int test_no_leader_then_ok(void)
 	                           EXPECT(),
 	                           SEND(RR_NET_FRAME_ERROR, no_leader, sizeof(no_leader)),
 	                           EXPECT(),
-	                           SEND(RR_NET_FRAME_TOPIC_DROP_OK, drop_ok, drop_ok_len),
+	                           SEND(RR_NET_FRAME_TOPIC_DROP_OK, drop_ok_2, drop_ok_2_len),
 	                           END()};
 
-	CHECK(run_drop(&fs, steps, sizeof(steps) / sizeof(steps[0]), 1, &r) == 0);
-	CHECK(r.st == RRC_OK && r.server_error == RRC_SRV_NONE);
+	CHECK(run_drop(&fs, steps, sizeof(steps) / sizeof(steps[0]), 1, true, &r) == 0);
+	CHECK(r.st == RRC_ERR_SERVER && r.server_error == RRC_SRV_NO_LEADER && r.next_st == RRC_OK);
+	return 0;
+}
+
+/* Not taken: BUSY, STOPPING and NO_LEADER on RRC_ERR_SERVER, and nothing else. */
+static int test_not_taken(void)
+{
+	CHECK(rrc_not_taken(RRC_ERR_SERVER, RRC_SRV_BUSY) &&
+	      rrc_not_taken(RRC_ERR_SERVER, RRC_SRV_STOPPING) &&
+	      rrc_not_taken(RRC_ERR_SERVER, RRC_SRV_NO_LEADER));
+	CHECK(!rrc_not_taken(RRC_ERR_SERVER, RRC_SRV_NONE) &&
+	      !rrc_not_taken(RRC_ERR_SERVER, RRC_SRV_DENIED) &&
+	      !rrc_not_taken(RRC_ERR_SERVER, RRC_SRV_INTERNAL) &&
+	      !rrc_not_taken(RRC_ERR_SERVER, RRC_SRV_NOT_CAUGHT_UP) &&
+	      !rrc_not_taken(RRC_ERR_TIMEOUT, RRC_SRV_BUSY) &&
+	      !rrc_not_taken(RRC_ERR_IO, RRC_SRV_NO_LEADER) &&
+	      !rrc_not_taken(RRC_ERR_REDIRECTS, RRC_SRV_NONE) && !rrc_not_taken(RRC_OK, RRC_SRV_NONE));
 	return 0;
 }
 
@@ -222,13 +209,15 @@ static int test_timeout_reopens(void)
 static int setup(void)
 {
 	rr_net_error_t e = {1, RR_NET_ERR_NO_LEADER};
-	rr_net_topic_drop_ok_t ok = {.request_id = 1, .flags = RR_NET_DROP_DRY_RUN};
+	rr_net_error_t b = {1, RR_NET_ERR_BUSY};
+	rr_net_error_t st = {1, RR_NET_ERR_STOPPING};
+	rr_net_topic_drop_ok_t ok = {.request_id = 2, .flags = RR_NET_DROP_DRY_RUN};
 	rrt_ca_t ca;
 	int rc = 1;
 
 	rr_net_error_encode(&e, no_leader);
-	rr_net_topic_drop_ok_encode(&ok, drop_ok, &drop_ok_len);
-	ok.request_id = 2;
+	rr_net_error_encode(&b, busy);
+	rr_net_error_encode(&st, stopping);
 	rr_net_topic_drop_ok_encode(&ok, drop_ok_2, &drop_ok_2_len);
 
 	if (rr_dir_create_all(FAKE) == RR_OK && rrt_ca_create(&ca, "rr request retry test ca") == 0) {
@@ -245,9 +234,11 @@ int main(void)
 {
 	rr_log_set_level(RR_LOG_ERROR);
 	CHECK(setup() == 0);
-	CHECK(test_no_leader_every_time() == 0);
+	CHECK(test_not_taken() == 0);
+	CHECK(test_refusal_once(no_leader, RRC_SRV_NO_LEADER) == 0);
+	CHECK(test_refusal_once(busy, RRC_SRV_BUSY) == 0);
+	CHECK(test_refusal_once(stopping, RRC_SRV_STOPPING) == 0);
 	CHECK(test_redirect_loop() == 0);
-	CHECK(test_no_leader_then_redirect() == 0);
 	CHECK(test_redirect_then_no_leader() == 0);
 	CHECK(test_no_leader_then_ok() == 0);
 	CHECK(test_timeout_reopens() == 0);

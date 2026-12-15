@@ -80,7 +80,7 @@ static int test_library_basics(void)
 	return 0;
 }
 
-/* The group needs a moment to elect: the library retries NO_LEADER, the test retries the rest. */
+/* The group needs a moment to elect: the test retries what was not taken. */
 static int create_until_ok(rrc_conn_t *c, const char *name, const rrc_topic_options_t *t,
                            rrc_topic_created_t *out)
 {
