@@ -14,9 +14,9 @@
 /*
  * The delivery of one subscription: it reads the topic and builds the MESSAGE and BATCH frames
  * that a client connection sends. Two threads share it. The Raft thread opens it, activates it,
- * and handles ACK frames. The client thread of the connection calls rr_delivery_next, which
+ * and handles ACK frames. The loop thread of the connection calls rr_delivery_next, which
  * reads the segments, so the Raft thread never waits for the disk or the socket. The shared fields
- * sit behind one mutex. Everything else belongs to the client thread. A reference count frees it
+ * sit behind one mutex. Everything else belongs to the loop thread. A reference count frees it
  * when both threads have let go.
  *
  * A subscription starts after its cursor. It sends at most window_messages messages that the
@@ -64,11 +64,11 @@ void rr_delivery_pause(rr_delivery_t *d);
 /* Raft thread. True when the active delivery sent a message that the client has not acked. */
 bool rr_delivery_unacked(rr_delivery_t *d);
 
-/* Raft thread. True once the client thread took the ERROR frame of rr_delivery_end to send. */
+/* Raft thread. True once the loop thread took the ERROR frame of rr_delivery_end to send. */
 bool rr_delivery_end_taken(rr_delivery_t *d);
 
 /*
- * Raft thread. End the subscription: the client thread sends one ERROR frame with the code and then
+ * Raft thread. End the subscription: the loop thread sends one ERROR frame with the code and then
  * nothing more. A later activate does not start it again.
  */
 void rr_delivery_end(rr_delivery_t *d, uint16_t code);
@@ -89,7 +89,7 @@ uint64_t rr_delivery_sent(rr_delivery_t *d, uint32_t *generation);
 rr_status_t rr_delivery_find_time(rr_delivery_t *d, uint64_t ts_us, uint64_t *seq);
 
 /*
- * Client thread. The next frame, whole, valid until the next call. False when there is none now:
+ * Loop thread. The next frame, whole, valid until the next call. False when there is none now:
  * the window is full, nothing new is readable, or the delivery is not active. A read error gives
  * one ERROR frame and then nothing more.
  */

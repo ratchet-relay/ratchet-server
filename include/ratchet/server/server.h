@@ -139,6 +139,11 @@ size_t rr_server_group_members(const rr_server_t *srv, uint32_t group_id,
                                rr_consensus_member_t *out, size_t max);
 
 #ifdef RR_TEST_HOOKS
+/*
+ * Tests only: rr_server_destroy without the final checkpoints, so the next start replays the log
+ * of each group from its last saved checkpoint, as after a crash.
+ */
+void rr_server_test_crash_close(rr_server_t *srv);
 /* Tests only: drop the consensus frames of one group, sent and received, on this node. */
 void rr_server_test_cut_group(rr_server_t *srv, uint32_t group_id, bool cut);
 /* Tests only: the next tick closes a data group of this node, then opens it again from its files.

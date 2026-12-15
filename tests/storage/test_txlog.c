@@ -865,10 +865,10 @@ static int test_synced_mark(const uint8_t *kek)
 
 	clean();
 	CHECK(open_log(kek, 0, &log) == 0 && rr_txlog_marked_index(log) == 0);
-	CHECK(rr_txlog_mark_synced(log) == RR_OK && rr_txlog_marked_index(log) == 0);
+	CHECK(rr_txlog_mark_synced(log, 0) == RR_OK && rr_txlog_marked_index(log) == 0);
 	CHECK(mark_is(0) == 0);
 	CHECK(append_n(log, 9, 1) == 0 && rr_txlog_sync(log) == RR_OK);
-	CHECK(rr_txlog_mark_synced(log) == RR_OK && rr_txlog_marked_index(log) == 9);
+	CHECK(rr_txlog_mark_synced(log, 0) == RR_OK && rr_txlog_marked_index(log) == 9);
 
 	/* An entry past the mark: damage to it is still a torn write. */
 	CHECK(append_n(log, 1, 1) == 0 && rr_txlog_sync(log) == RR_OK);
@@ -886,7 +886,7 @@ static int test_synced_mark(const uint8_t *kek)
 
 	/* The entry at the mark: refused with no byte changed. */
 	CHECK(append_n(log, 1, 1) == 0 && rr_txlog_sync(log) == RR_OK);
-	CHECK(rr_txlog_mark_synced(log) == RR_OK && rr_txlog_marked_index(log) == 10);
+	CHECK(rr_txlog_mark_synced(log, 0) == RR_OK && rr_txlog_marked_index(log) == 10);
 	used = rr_txlog_active_bytes(log);
 	rr_txlog_close(log);
 	CHECK(mark_is(10) == 0);
@@ -899,14 +899,31 @@ static int test_synced_mark(const uint8_t *kek)
 	CHECK(load_file(path, &len) == 0 && memcmp(orig, kept, len) == 0);
 	CHECK(store_file(path, work, len) == 0);
 
-	/* A cut below the mark writes it down first. */
+	/* The committed index is capped at the synced index, never goes down, and survives a reopen. */
 	CHECK(open_synced(kek, TEST_FILE, 0, &log) == RR_OK && rr_txlog_last_index(log) == 10);
+	CHECK(rr_txlog_marked_committed(log) == 0 && !rr_txlog_mark_due(log, 0));
+	CHECK(rr_txlog_mark_due(log, 4) && rr_txlog_mark_synced(log, 4) == RR_OK);
+	CHECK(rr_txlog_marked_index(log) == 10 && rr_txlog_marked_committed(log) == 4);
+	CHECK(!rr_txlog_mark_due(log, 3) && rr_txlog_mark_synced(log, 3) == RR_OK);
+	CHECK(rr_txlog_marked_committed(log) == 4);
+	CHECK(rr_txlog_mark_synced(log, 99) == RR_OK && rr_txlog_marked_committed(log) == 10);
+	CHECK(!rr_txlog_mark_due(log, 99));
+	rr_txlog_close(log);
+	CHECK(open_synced(kek, TEST_FILE, 0, &log) == RR_OK && rr_txlog_marked_committed(log) == 10);
+
+	/* After a restart the caller knows less than the mark: a new sync keeps the mark's index. */
+	CHECK(append_n(log, 1, 1) == 0 && rr_txlog_sync(log) == RR_OK);
+	CHECK(rr_txlog_mark_synced(log, 2) == RR_OK && rr_txlog_marked_index(log) == 11);
+	CHECK(rr_txlog_marked_committed(log) == 10);
+
+	/* A cut below the mark writes it down first, its committed index too. */
 	CHECK(rr_txlog_truncate_suffix(log, 8) == RR_OK && rr_txlog_marked_index(log) == 7);
+	CHECK(rr_txlog_marked_committed(log) == 7);
 	CHECK(mark_is(7) == 0);
-	CHECK(rr_txlog_sync(log) == RR_OK && rr_txlog_mark_synced(log) == RR_OK);
+	CHECK(rr_txlog_sync(log) == RR_OK && rr_txlog_mark_synced(log, 0) == RR_OK);
 	CHECK(rr_txlog_marked_index(log) == 7);
 	CHECK(append_n(log, 2, 2) == 0 && rr_txlog_sync(log) == RR_OK);
-	CHECK(rr_txlog_mark_synced(log) == RR_OK && mark_is(9) == 0);
+	CHECK(rr_txlog_mark_synced(log, 0) == RR_OK && mark_is(9) == 0);
 	rr_txlog_close(log);
 
 	/* A torn newest slot falls back to the older one. */

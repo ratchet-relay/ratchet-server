@@ -8,6 +8,11 @@ uint64_t rr_flusher_synced_index(const rr_flusher_t *f)
 	return atomic_load_explicit(&f->synced, memory_order_acquire);
 }
 
+void rr_flusher_note_committed(rr_flusher_t *f, uint64_t index)
+{
+	atomic_store_explicit(&f->committed, index, memory_order_release);
+}
+
 void rr_flusher_publish(rr_flusher_t *f, uint64_t synced, bool failed, bool held)
 {
 	if (rr_mutex_lock(&f->sync_mu) != RR_OK) {

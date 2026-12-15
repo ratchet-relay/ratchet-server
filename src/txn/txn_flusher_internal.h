@@ -36,6 +36,8 @@ struct rr_flusher {
 	uint32_t full_retry_ms;
 	uint64_t full_since_us; /* valid while full is set */
 	uint64_t last_try_us;   /* valid while held is set */
+	/* Written by the noting thread (release), read by the flusher (acquire). */
+	_Atomic uint64_t committed;
 
 	/* Written by the flusher after each sync. Waiters read synced under sync_mu. */
 	_Atomic uint64_t synced;

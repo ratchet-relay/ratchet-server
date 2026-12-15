@@ -164,7 +164,10 @@ acknowledged before the restore may have been committed with its vote, so a lead
 without them loses committed data. A node that holds an entry as committed while the cluster
 has another one in its place logs an ERROR that names the group. A data group is then held out on
 that node, also after a restart, and the node goes on with its other groups; in the cluster group
-the node stops.
+the node stops. A node knows that an entry was committed up to its synced mark, also after a
+crash. Not compared, so replaced without an ERROR: the entries committed in the last
+`[storage] synced_mark_interval` before a crash (with `off`, all of them since the last checkpoint),
+and the entries under a snapshot that the leader sends in place of its log.
 
 Who is affected: an operator who restores a cluster node from a disk snapshot or backup. A
 standalone node may be restored: it has no other copy to disagree with. Its clients then see the

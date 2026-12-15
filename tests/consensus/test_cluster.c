@@ -2311,16 +2311,16 @@ static int start_three(sim_t *s, node_t **leader)
 }
 
 /*
- * A message from a leader of a later term that disagrees with follower f on its last entry, which
- * f holds as committed: at the previous entry (at_prev) or in the entries sent.
+ * A message from a leader of a later term that disagrees with follower f on its last entry: at the
+ * previous entry (at_prev) or in the entries sent. e must live as long as m.
  */
-static int send_conflict(const node_t *l, node_t *f, bool at_prev)
+static void conflict_msg(const node_t *l, const node_t *f, bool at_prev, rr_consensus_msg_t *out,
+                         rr_consensus_entry_t *e_out)
 {
 	rr_consensus_entry_t e;
 	rr_consensus_msg_t m;
 	size_t k = f->log_n;
 
-	CHECK(k >= 2 && rr_consensus_commit_index(f->c) >= k);
 	memset(&e, 0, sizeof(e));
 	memset(&m, 0, sizeof(m));
 	m.type = RR_CONSENSUS_APPEND_REQ;
@@ -2338,10 +2338,22 @@ static int send_conflict(const node_t *l, node_t *f, bool at_prev)
 		e.payload_len = f->log[k - 1].len;
 		m.prev_log_idx = k - 1;
 		m.prev_log_term = f->log[k - 2].term;
-		m.entries = &e;
 		m.entry_count = 1;
 	}
 
+	*e_out = e;
+	*out = m;
+	out->entries = m.entry_count > 0 ? e_out : NULL;
+}
+
+/* conflict_msg on an entry that f holds as committed: the group fails for good. */
+static int send_conflict(const node_t *l, node_t *f, bool at_prev)
+{
+	rr_consensus_entry_t e;
+	rr_consensus_msg_t m;
+
+	CHECK(f->log_n >= 2 && rr_consensus_commit_index(f->c) >= f->log_n);
+	conflict_msg(l, f, at_prev, &m, &e);
 	CHECK(rr_consensus_recv(f->c, l->id, &m) == RR_ERR_CORRUPT);
 	CHECK(rr_consensus_tick(f->c) == RR_ERR_IO);
 	CHECK(rr_consensus_recv(f->c, l->id, &m) == RR_ERR_IO);
@@ -2366,6 +2378,108 @@ static int test_committed_conflict(void)
 
 	CHECK(send_conflict(l, a, true) == 0);
 	CHECK(send_conflict(l, b, false) == 0);
+
+	sim_free(s);
+
+	return mem_clean();
+}
+
+/*
+ * Voter id starts again as after a crash: its log and term are kept, its applied index is 0, so
+ * its commit index starts at 0. floor is the committed floor of its synced mark.
+ */
+static int node_restart_crashed(sim_t *s, int32_t id, uint64_t floor)
+{
+	node_t *n = node_by_id(s, id);
+	int32_t peers[NODES - 1];
+	size_t pc = 0;
+	rr_consensus_config_t cfg = {0};
+
+	rr_consensus_destroy(n->c);
+	n->c = NULL;
+	n->applied_n = 0;
+
+	for (int32_t p = 1; p <= NODES; p++) {
+		if (p != id && pc < NODES - 1) {
+			peers[pc++] = p;
+		}
+	}
+
+	cfg.node_id = id;
+	cfg.term = n->term;
+	cfg.vote = n->vote;
+	cfg.committed_floor = floor;
+	cfg.peers = peers;
+	cfg.peer_count = pc;
+	cfg.ops.write = op_write;
+	cfg.ops.wait_synced = op_wait_synced;
+	cfg.ops.synced_index = op_synced_index;
+	cfg.ops.apply = op_apply;
+	cfg.ops.persist = op_persist;
+	cfg.ops.monotonic_us = op_clock;
+	cfg.ops.truncate = op_truncate;
+	cfg.ops.read = op_read;
+	cfg.ops.send = op_send;
+	cfg.ops.member_event = op_member_event;
+	cfg.ops.ctx = n;
+	CHECK(rr_consensus_create(&cfg, &n->c) == RR_OK);
+
+	for (size_t i = 0; i < n->log_n; i++) {
+		rr_consensus_entry_t e = {.index = i + 1,
+		                          .term = n->log[i].term,
+		                          .kind = n->log[i].kind,
+		                          .payload = n->log[i].data,
+		                          .payload_len = n->log[i].len};
+
+		CHECK(rr_consensus_load(n->c, &e) == RR_OK);
+	}
+
+	CHECK(rr_consensus_start(n->c) == RR_OK);
+	CHECK(rr_consensus_commit_index(n->c) == 0);
+	return 0;
+}
+
+/*
+ * After a crash the commit index starts at the checkpoint (0 here). An entry at or below the
+ * committed floor is still refused as committed; one above it is replaced as before.
+ */
+static int test_committed_floor(void)
+{
+	sim_t *s = &g_sim;
+	node_t *l = NULL;
+	rr_consensus_entry_t e;
+	rr_consensus_msg_t m;
+
+	CHECK(start_three(s, &l) == 0);
+
+	for (uint8_t t = 1; t <= 3; t++) {
+		CHECK(propose_tag(l, t) == 0);
+	}
+
+	CHECK(sim_run(s, 2000) == 0);
+
+	node_t *a = node_by_id(s, l->id == 1 ? 2 : 1);
+	node_t *b = node_by_id(s, l->id == 3 ? 2 : 3);
+	size_t k = a->log_n;
+
+	CHECK(k >= 2 && b->log_n == k);
+
+	/* At the floor: refused, in the entries and at the previous entry. */
+	CHECK(node_restart_crashed(s, a->id, k) == 0);
+	conflict_msg(l, a, false, &m, &e);
+	CHECK(rr_consensus_recv(a->c, l->id, &m) == RR_ERR_CORRUPT && a->log_n == k);
+	CHECK(node_restart_crashed(s, a->id, k) == 0);
+	conflict_msg(l, a, true, &m, &e);
+	CHECK(rr_consensus_recv(a->c, l->id, &m) == RR_ERR_CORRUPT && a->log_n == k);
+
+	/* Below it: the last entry is not known as committed and is replaced. */
+	CHECK(node_restart_crashed(s, b->id, k - 1) == 0);
+	conflict_msg(l, b, false, &m, &e);
+
+	size_t cut = b->truncates;
+
+	CHECK(rr_consensus_recv(b->c, l->id, &m) == RR_OK);
+	CHECK(b->truncates == cut + 1 && b->log_n == k && b->log[k - 1].term == m.term);
 
 	sim_free(s);
 
@@ -2547,7 +2661,7 @@ int main(void)
 	         test_snapshot_load_stops() | test_readd_replays_removal() |
 	         test_readd_reaches_lagging_follower() | test_seeded_voter_replays_its_add() |
 	         test_seed_floor_ends() | test_genuine_removal_stops() | test_committed_conflict() |
-	         test_inflight_limit() | test_inflight_limit_changes() |
+	         test_committed_floor() | test_inflight_limit() | test_inflight_limit_changes() |
 	         test_leader_alive_holds_off_election() | test_follower_replies_after_sync() |
 	         test_membership() | test_voter_that_lost_its_log_is_sent_it_again() |
 	         test_not_electable() | test_learner_never_leads() | test_apply_disabled() |

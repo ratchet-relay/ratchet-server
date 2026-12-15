@@ -24,6 +24,16 @@ extern "C" {
 #define RRC_VERSION_MAJOR 0
 #define RRC_VERSION_MINOR 1
 
+/* The header's version, packed as rrc_version() packs the library's: major << 16 | minor. */
+#define RRC_VERSION (((uint32_t) RRC_VERSION_MAJOR << 16) | (uint32_t) RRC_VERSION_MINOR)
+
+/*
+ * The version the loaded library was built as, packed as RRC_VERSION. It takes no arguments,
+ * allocates nothing and is safe from any thread, so a program that loads the library at runtime
+ * can call it first and refuse a version it was not written for: rrc_version() == RRC_VERSION.
+ */
+uint32_t rrc_version(void);
+
 typedef enum rrc_status {
 	RRC_OK = 0,
 	RRC_ERR_ARG = -1,       /* a bad argument: nothing was sent */

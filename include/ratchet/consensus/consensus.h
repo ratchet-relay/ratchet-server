@@ -191,6 +191,11 @@ typedef struct rr_consensus_config {
 	/* State from the last start. All zero for a new node. */
 	uint64_t applied_index; /* the last entry the apply step has made durable */
 	uint64_t applied_term;  /* the term of that entry */
+	/*
+	 * Every log entry up to it was committed (the synced mark), maybe above applied_index. A
+	 * sender that would replace one is refused as for a committed entry. 0 for none.
+	 */
+	uint64_t committed_floor;
 	uint64_t term;
 	int32_t vote; /* -1 for none */
 	/* The other voting nodes. Empty means a single voting node, which leads at once. */

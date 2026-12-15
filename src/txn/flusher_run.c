@@ -313,15 +313,18 @@ static void flush_batch(rr_flusher_t *f, rr_flush_req_t *batch)
 }
 
 /*
- * Write the synced mark when it is behind the synced index and the interval has passed (or force
- * is set). *wait_ms is how long until it is due, UINT32_MAX when none is pending.
+ * Write the synced mark when it is behind the synced or the noted committed index and the interval
+ * has passed (or force is set). *wait_ms is how long until it is due, UINT32_MAX when none is
+ * pending.
  */
 static void mark_if_due(rr_flusher_t *f, bool force, uint32_t *wait_ms)
 {
 	*wait_ms = UINT32_MAX;
 
+	uint64_t committed = atomic_load_explicit(&f->committed, memory_order_acquire);
+
 	if (f->mark_interval_us == UINT64_MAX || atomic_load(&f->failed) ||
-	    rr_txlog_marked_index(f->log) >= rr_txlog_synced_index(f->log)) {
+	    !rr_txlog_mark_due(f->log, committed)) {
 		return;
 	}
 
@@ -337,7 +340,7 @@ static void mark_if_due(rr_flusher_t *f, bool force, uint32_t *wait_ms)
 	}
 
 	if (st == RR_OK) {
-		st = rr_txlog_mark_synced(f->log);
+		st = rr_txlog_mark_synced(f->log, committed);
 		f->last_mark_us = now;
 		f->marked = true;
 	}

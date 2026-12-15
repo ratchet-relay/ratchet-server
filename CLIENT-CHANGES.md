@@ -36,6 +36,38 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-15 · (this commit) · Server behavior: a client that reads nothing is cut by a stall time
+
+- Before: one thread served each connection and wrote each reply or message with a blocking
+  write of up to 10 s; a client that took no byte for 10 s during one write was closed. While
+  the thread waited in a write it read nothing from the client.
+- Now event loops (`[resources] network_threads`) serve the connections. What waits to go out
+  sits in a send queue of up to `[server] client_send_buffer_bytes` (default 1MB, plus one whole
+  frame). While the queue is full the server takes no new messages from the feeds of that
+  connection and reads no request. A connection that takes no byte for
+  `[server] client_send_stall_ms` (default 10000) while bytes wait is closed, and its
+  unacknowledged messages are delivered again, as before.
+- Order is kept: a reply goes out before any frame that its request caused (a `SEEK_OK` before
+  the first `BATCH` of the new generation). An ACK, PING or PONG is read while earlier frames
+  still wait to go out; any other request is read only once everything queued before it has
+  gone to the socket, as when a write blocked before, so a request is never applied while its
+  answer is stuck behind unsent frames.
+- After a failed write the server still handles the whole ACKs it already received (at most
+  64) and no other request, then closes.
+- Impact: None. No frame, field or error code changed. A consumer may see its ACKs take effect
+  while it is behind on reading, and a stalled client is cut after the configured time instead
+  of a fixed 10 s.
+
+### 2026-12-15 · (this commit) · C API: rrc_version
+
+- C API: new `rrc_version()`: the version the loaded library was built as, packed as
+  `RRC_VERSION_MAJOR << 16 | RRC_VERSION_MINOR`. It takes no arguments, allocates nothing and is
+  safe from any thread. A binding that loads `librr_client` at runtime (Python `ctypes`) can call
+  it first and refuse a library whose structs it was not written for. Impact: Optional.
+- C API: new macro `RRC_VERSION`, the header's version packed the same way, so a C program can
+  check that the library it loaded matches the header it compiled against:
+  `rrc_version() == RRC_VERSION`. Impact: Optional.
+
 ### 2026-12-14 · (this commit) · Server behavior: handshakes run side by side; no reset on a burst
 
 - Before: the server ran one TLS handshake at a time. A client waited behind every connection

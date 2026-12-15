@@ -147,6 +147,8 @@ static int test_example_file(void)
 	CHECK(cfg.global.peer_queue_bytes == (64ull << 20));
 	CHECK(cfg.global.accept_clients && cfg.global.max_connections == 256);
 	CHECK(cfg.global.client_keepalive_ms == 30000);
+	CHECK(cfg.global.client_send_buffer_bytes == (1ull << 20) &&
+	      cfg.global.client_send_stall_ms == 10000);
 	CHECK(cfg.global.handshake_timeout_ms == 1000);
 	CHECK(cfg.global.admin_principal[0] == '\0');
 	CHECK(strcmp(cfg.global.peer_tls_ca_path, RR_EXAMPLE_ETC "/tls/nodes-ca.pem") == 0);
@@ -754,6 +756,22 @@ static int test_client_settings(void)
 	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK &&
 	      cfg.global.shutdown_drain_ms == 600000);
 	CHECK(rr_config_reload_class("server", "shutdown_drain_ms") == RR_RELOAD_RESTART);
+	snprintf(text, sizeof(text),
+	         "%s[server]\nclient_send_buffer_bytes = 64KB\nclient_send_stall_ms = 1000\n"
+	         "[resources]\nnetwork_threads = 64\n",
+	         base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK &&
+	      cfg.global.client_send_buffer_bytes == (64ull << 10) &&
+	      cfg.global.client_send_stall_ms == 1000 && cfg.global.network_threads == 64);
+	snprintf(text, sizeof(text),
+	         "%s[server]\nclient_send_buffer_bytes = 64MB\nclient_send_stall_ms = 600000\n", base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK &&
+	      cfg.global.client_send_buffer_bytes == (64ull << 20) &&
+	      cfg.global.client_send_stall_ms == 600000);
+	CHECK(rr_config_reload_class("server", "client_send_buffer_bytes") == RR_RELOAD_RESTART);
+	CHECK(rr_config_reload_class("server", "client_send_stall_ms") == RR_RELOAD_RESTART);
 
 	static const struct {
 		const char *text;
@@ -778,6 +796,11 @@ static int test_client_settings(void)
 	                     "[server]\nclient_keepalive_ms = 999\n",
 	                     "[server]\nclient_keepalive_ms = 3600001\n",
 	                     "[server]\nshutdown_drain_ms = 600001\n",
+	                     "[server]\nclient_send_buffer_bytes = 65535\n",
+	                     "[server]\nclient_send_buffer_bytes = 67108865\n",
+	                     "[server]\nclient_send_stall_ms = 999\n",
+	                     "[server]\nclient_send_stall_ms = 600001\n",
+	                     "[resources]\nnetwork_threads = 65\n",
 	                     "[server]\nhandshake_timeout = 99ms\n",
 	                     "[server]\nhandshake_timeout = 60001ms\n",
 	                     "[server]\nhandshake_timeout = 0\n",
@@ -792,6 +815,11 @@ static int test_client_settings(void)
 	                       "client_keepalive_ms = ",
 	                       "client_keepalive_ms = ",
 	                       "shutdown_drain_ms = 600001",
+	                       "client_send_buffer_bytes = 65535",
+	                       "client_send_buffer_bytes = 67108865",
+	                       "client_send_stall_ms = 999",
+	                       "client_send_stall_ms = 600001",
+	                       "network_threads = 65",
 	                       "handshake_timeout = 99 ms",
 	                       "handshake_timeout = 60001 ms",
 	                       "handshake_timeout = 0 ms",
