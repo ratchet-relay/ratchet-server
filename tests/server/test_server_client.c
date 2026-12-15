@@ -188,6 +188,7 @@ static int make_pki(rrt_ca_t *ca)
 static uint32_t limit_messages;
 static uint32_t limit_timeout_ms;
 static uint32_t limit_keepalive_ms;
+static uint64_t limit_send_buffer; /* client_send_buffer_bytes, 0 for the default */
 static uint32_t limit_prepared;
 static uint64_t limit_prepared_age_ms;
 static uint32_t limit_window;             /* [consume] window_messages */
@@ -266,6 +267,10 @@ static void make_config(int i, int nodes, const char *admin)
 
 	if (limit_keepalive_ms != 0) {
 		g->client_keepalive_ms = limit_keepalive_ms;
+	}
+
+	if (limit_send_buffer != 0) {
+		g->client_send_buffer_bytes = limit_send_buffer;
 	}
 
 	if (limit_prepared != 0) {
@@ -5802,6 +5807,40 @@ static int test_ack_before_reset(void)
 	return 0;
 }
 
+/* With a full send queue the node reads nothing; an ack read only after the reset still counts. */
+static int test_ack_before_reset_full(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint32_t id = 0;
+	uint64_t busy = 0;
+
+	limit_send_buffer = 64u << 10;
+	clean_nodes();
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "busy", 1, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_ok(&r, 1, &id));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 3, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
+	                 "*", &r) == 0);
+	CHECK(is_acl_ok(&r, 3, 1));
+
+	for (uint8_t i = 1; i <= 24; i++) {
+		CHECK(publish(&user, 20u + i, RR_NET_PUBLISH_ALONE, "busy", i, 1000u * 1000u, &r) == 0);
+		CHECK(is_publish_ok(&r, 20u + i, 1, RR_NET_MSG_OK, 0));
+	}
+
+	CHECK(ack_then_reset("busy", NULL, &busy) == 0);
+	CHECK(busy == 1);
+	limit_send_buffer = 0;
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	return 0;
+}
+
 /* The settings of a subscription: a full window pauses delivery, and the batch limits cap a BATCH.
  */
 static int test_window_and_batch(void)
@@ -8629,6 +8668,7 @@ static const rrt_case_t cases[] = {
     RRT_CASE(keepalive),
     RRT_CASE(window_and_batch),
     RRT_CASE(ack_before_reset),
+    RRT_CASE(ack_before_reset_full),
     RRT_CASE(consumer_moves),
     RRT_CASE(one_consumer),
     RRT_CASE(owner_node_stop),

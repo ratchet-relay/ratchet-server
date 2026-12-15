@@ -36,12 +36,20 @@ typedef struct rr_net_client_reply {
 	uint8_t *big;
 } rr_net_client_reply_t;
 
+/* What a request asks. A frame comes from the client; the other kinds come from the connection. */
+#define RR_NET_CLIENT_REQ_FRAME 0u  /* type, body and len hold a request frame */
+#define RR_NET_CLIENT_REQ_ADMIT 1u  /* may the principal connect: set admitted and cls, no reply */
+#define RR_NET_CLIENT_REQ_CLOSED 2u /* the session ended after its last request: no reply */
+
 /*
- * One request of a connection. The connection owns it: one per connection, kept from the first
- * request to the close. The body and the server space stay valid until the request is complete.
+ * One request of a connection. The connection owns it: one per connection, kept from the hello to
+ * the close. The body and the server space stay valid until the request is complete.
  */
 typedef struct rr_net_client_req {
+	uint8_t kind; /* RR_NET_CLIENT_REQ_* */
 	uint8_t type;
+	bool admitted;       /* RR_NET_CLIENT_REQ_ADMIT: the principal may connect while restricted */
+	int cls;             /* RR_NET_CLIENT_REQ_ADMIT: the RR_NET_CLASS_* of the principal */
 	const uint8_t *body; /* checked only for its frame CRC and length */
 	size_t len;
 	rr_net_client_reply_t reply;
@@ -58,46 +66,45 @@ typedef struct rr_net_client_req {
  */
 void rr_net_client_complete(rr_net_client_req_t *req);
 
-/* The class of a client connection, from the classify hook. */
+/* The class of a client connection, from an ADMIT request. */
 #define RR_NET_CLASS_NORMAL 0
 #define RR_NET_CLASS_MONITOR 1
 #define RR_NET_CLASS_ADMIN 2
 
+/* The kinds of request beyond frames that the server answers, for hooks.asks. */
+#define RR_NET_CLIENT_ASK_ADMIT 1u
+#define RR_NET_CLIENT_ASK_CLOSED 2u
+
 /*
- * What the server gives the network layer to serve clients on the listener. One thread serves each
- * client connection. The principal is the SPIFFE ID of the client certificate: the client never
- * sends it.
+ * What the server gives the network layer to serve clients on the listener. Event loop threads
+ * serve the client connections, each connection on one of them. The principal is the SPIFFE ID of
+ * the client certificate: the client never sends it.
  */
 typedef struct rr_net_client_hooks {
 	/*
-	 * Called on a client thread for each request frame after the handshake, in the order the client
-	 * sent them, with a zero reply. Returns RR_NET_CLIENT_DONE with the reply filled, or
-	 * RR_NET_CLIENT_PENDING: the next request waits until rr_net_client_complete. It may block.
+	 * Called on a loop thread for each request, frames in the order the client sent them, with a
+	 * zero reply. Returns RR_NET_CLIENT_DONE with the reply filled, or RR_NET_CLIENT_PENDING: the
+	 * next request waits until rr_net_client_complete. It must not block: other connections share
+	 * the thread.
 	 */
 	int (*handle)(void *ctx, uint64_t session_id, const char *principal, rr_net_client_req_t *req);
-	/* Optional. Called on the client thread once, after the last request of the session. */
-	void (*closed)(void *ctx, uint64_t session_id);
 	/*
 	 * Optional, both or neither. A feed pushes frames that the client did not ask for, such as
-	 * messages. feed_next runs on the client thread, never blocks, and gives a whole frame (header
+	 * messages. feed_next runs on the loop thread, never blocks, and gives a whole frame (header
 	 * and body) that stays valid until the next call for the same feed, or false when it has none
 	 * now. The connection calls it again soon, and after every frame that the client sends.
-	 * feed_release runs once per feed on the client thread when the connection ends.
+	 * feed_release runs once per feed on the loop thread when the connection ends.
 	 */
 	bool (*feed_next)(void *ctx, void *feed, const uint8_t **frame, size_t *len);
 	void (*feed_release)(void *ctx, void *feed);
 	/*
-	 * Optional. Called on a client thread, once before the hello while restricted is set, and again
-	 * when restricted turns true. True lets the principal stay. It may block. Without it no client
-	 * is allowed while restricted is set.
+	 * RR_NET_CLIENT_ASK_* bits. ADMIT: handle gets an ADMIT request before the hello while
+	 * restricted is set, again when restricted turns true, and before the hello when
+	 * max_connections is full. Without it no client is allowed while restricted is set and every
+	 * client is normal. CLOSED: handle gets a CLOSED request once, after the last request.
 	 */
-	bool (*admit)(void *ctx, const char *principal);
-	/*
-	 * Optional. Called on a client thread, once before the hello and only when max_connections
-	 * is full. Returns an RR_NET_CLASS_* value. It may block. Without it every client is normal.
-	 */
-	int (*classify)(void *ctx, const char *principal);
-	bool restricted;            /* true: only a principal that admit allows may connect or stay */
+	uint32_t asks;
+	bool restricted;            /* true: only a principal that ADMIT allows may connect or stay */
 	uint32_t keepalive_ms;      /* 0 turns pings off. See PING in protocol.h */
 	uint32_t max_connections;   /* at least 1. More connections get TOO_MANY_CONNECTIONS */
 	uint32_t reserved_monitor;  /* extra connections for monitor and admin clients */
@@ -107,8 +114,19 @@ typedef struct rr_net_client_hooks {
 	uint32_t txn_max_messages;
 	uint32_t txn_timeout_ms;
 	size_t req_bytes; /* the server space of the request of each connection, 0 for none */
+	/*
+	 * Bytes waiting to be sent past which a connection stops reading requests and pulling feeds;
+	 * one whole frame always fits on top. 0 for RR_NET_CLIENT_SEND_BUFFER_DEFAULT.
+	 */
+	uint64_t send_buffer_bytes;
+	uint32_t send_stall_ms; /* close when nothing was sent for this long. 0 for the default */
+	uint32_t threads;       /* event loops for client connections, 0 for 1 */
 	void *ctx;
 } rr_net_client_hooks_t;
+
+/* The defaults of send_buffer_bytes and send_stall_ms. */
+#define RR_NET_CLIENT_SEND_BUFFER_DEFAULT (1024u * 1024u)
+#define RR_NET_CLIENT_SEND_STALL_MS_DEFAULT 10000u
 
 /* The hook settings that change while the node runs. The connection counts never exceed the start
  * values.

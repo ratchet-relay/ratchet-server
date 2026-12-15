@@ -48,7 +48,7 @@ typedef struct rr_sub {
 	uint32_t topic_id;
 	char topic[RR_TOPIC_NAME_MAX];
 	char name[RR_TOPIC_NAME_MAX];
-	rr_delivery_t *delivery; /* shared with the client thread. One of its references is ours */
+	rr_delivery_t *delivery; /* shared with the client loop. One of its references is ours */
 	char *principal;         /* of the session, checked again when the ACL table changes */
 } rr_sub_t;
 
@@ -199,7 +199,7 @@ typedef struct rr_server_group {
 	int32_t leader_seen;      /* the leader at the last tick, 0 for none */
 	uint64_t leader_heard_us; /* last message from the leader, 0 until the first tick */
 	uint64_t term_seen;       /* the term at the last tick */
-	uint64_t feed_epoch;      /* visible epoch at the last wake of the client threads */
+	uint64_t feed_epoch;      /* visible epoch at the last wake of the client loops */
 	uint64_t sub_lease_epoch; /* lease epoch at the last reconcile of the subscriptions */
 	bool sub_reconcile;       /* a subscription was added since the last reconcile */
 
@@ -680,7 +680,7 @@ rr_status_t rr_srvsub_init(struct rr_server *srv);
 void rr_srvsub_destroy(struct rr_server *srv);
 
 /*
- * Raft thread, every tick: end the wait of the client threads that have feeds when the apply step
+ * Raft thread, every tick: end the wait of the client loops that have feeds when the apply step
  * has published new messages, an ack has opened a window, or a subscription has started.
  */
 void rr_srvsub_wake(rr_server_group_t *g);
@@ -953,7 +953,7 @@ void rr_srvreload_tick(struct rr_server *srv);
 
 /*
  * Give the abi module the calls that the file_*_global host calls reach (server_extgfile.c), and
- * take them back. clear runs after the client threads are gone.
+ * take them back. clear runs after the client loops are gone.
  */
 void rr_srvextfile_ops_set(struct rr_server *srv);
 void rr_srvextfile_ops_clear(struct rr_server *srv);

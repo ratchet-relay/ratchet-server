@@ -48,14 +48,29 @@ rr_net_clients_t *rr_net_clients_create(const rr_net_client_hooks_t *hooks,
 
 	rr_net_clients_set_limits(cl, &lim);
 	cl->stopping = stopping;
+	atomic_init(&cl->halt, false);
 	cl->next_session = base | 1u;
+	cl->send_buffer_bytes = hooks->send_buffer_bytes != 0 ? hooks->send_buffer_bytes
+	                                                      : RR_NET_CLIENT_SEND_BUFFER_DEFAULT;
+	cl->send_stall_us =
+	    (uint64_t) (hooks->send_stall_ms != 0 ? hooks->send_stall_ms
+		                                      : RR_NET_CLIENT_SEND_STALL_MS_DEFAULT) *
+	    1000u;
 	cl->slots = rr_zalloc(RR_MEM_NET, cl->cap, sizeof(*cl->slots));
-	cl->wakes = rr_zalloc(RR_MEM_NET, cl->cap, sizeof(*cl->wakes));
 
-	if (cl->slots == NULL || cl->wakes == NULL || rr_mutex_init(&cl->wake_mu) != RR_OK) {
-		rr_free(cl->slots);
-		rr_free(cl->wakes);
+	if (cl->slots == NULL) {
 		rr_free(cl);
+		return NULL;
+	}
+
+	RR_LOG_DEBUG("client connections: %zu loops, %zu bytes per connection",
+	             (size_t) (hooks->threads != 0 ? hooks->threads : 1u),
+	             sizeof(rr_net_client_slot_t));
+
+	if (rr_net_client_loops_start(cl) != RR_OK) {
+		RR_LOG_ERROR("cannot start the client connection loops (network_threads = %u)",
+		             (unsigned) hooks->threads);
+		rr_net_clients_destroy(cl);
 		return NULL;
 	}
 
@@ -91,18 +106,12 @@ static void reap(rr_net_clients_t *cl)
 		rr_net_client_slot_t *s = &cl->slots[i];
 
 		if (s->in_use && atomic_load(&s->done)) {
-			rr_status_t st = rr_thread_join(&s->thread, NULL);
-
-			if (st != RR_OK) {
-				RR_LOG_ERROR("cannot join a client thread, status %d", (int) st);
-			}
-
 			s->in_use = false;
 		}
 	}
 }
 
-/* One best-effort write: the accept thread must not wait for a client that is refused. */
+/* One best-effort write: the listener must not wait for a client that is refused. */
 static void send_refusal(rr_net_conn_t *conn, rr_net_error_code_t code)
 {
 	uint8_t body[RR_NET_ERROR_BYTES];
@@ -193,35 +202,26 @@ void rr_net_clients_adopt(rr_net_clients_t *cl, rr_net_accepted_t *a)
 		return;
 	}
 
+	memset(slot, 0, sizeof(*slot));
 	slot->owner = cl;
 	slot->conn = a->conn;
 	slot->hello = a->client;
 	memcpy(slot->principal, a->principal, sizeof(slot->principal));
 	slot->session_id = cl->next_session++;
+	slot->loop = &cl->loops[slot->session_id % cl->loop_count];
 	slot->principal_hash = hooked ? ev.principal_hash : 0;
 	slot->start_us = hooked ? ev.start_us : 0;
 	slot->pool = -1;
+	slot->in_use = true;
 	atomic_store(&slot->done, false);
 	a->conn = NULL;
-
-	if (rr_thread_create(&slot->thread, rr_net_client_main, slot) != RR_OK) {
-		RR_LOG_ERROR("cannot start a client thread, closing the connection");
-		rr_net_conn_free(slot->conn);
-		slot->conn = NULL;
-
-		if (hooked) {
-			rr_hooks_after_accept(&ev, RR_EXT_ACCEPT_FAILED);
-		}
-
-		return;
-	}
-
-	slot->in_use = true;
 
 	if (hooked) {
 		ev.session_id = slot->session_id;
 		rr_hooks_after_accept(&ev, RR_EXT_ACCEPT_OK);
 	}
+
+	rr_net_client_loop_post(slot, false);
 }
 
 void rr_net_clients_destroy(rr_net_clients_t *cl)
@@ -230,18 +230,7 @@ void rr_net_clients_destroy(rr_net_clients_t *cl)
 		return;
 	}
 
-	for (size_t i = 0; i < cl->cap; i++) {
-		if (cl->slots[i].in_use) {
-			rr_status_t st = rr_thread_join(&cl->slots[i].thread, NULL);
-
-			if (st != RR_OK) {
-				RR_LOG_ERROR("cannot join a client thread, status %d", (int) st);
-			}
-		}
-	}
-
-	rr_mutex_destroy(&cl->wake_mu);
-	rr_free(cl->wakes);
+	rr_net_client_loops_stop(cl);
 	rr_free(cl->slots);
 	rr_free(cl);
 }

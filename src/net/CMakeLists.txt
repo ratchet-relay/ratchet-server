@@ -11,11 +11,13 @@ add_library(rr_net STATIC
 	client_member_frame.c
 	client_leader_frame.c
 	client_list_frame.c
+	client_loop.c
 	client_drop_frame.c
 	client_ext_frame.c
 	client_pools.c
 	client_req.c
 	client_sample_frame.c
+	client_send.c
 	client_serve.c
 	client_slots.c
 	client_txn_frame.c

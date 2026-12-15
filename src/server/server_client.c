@@ -53,6 +53,8 @@ void rr_srvcl_complete(struct rr_server *srv, client_req_t *req)
 	}
 
 	if (req->net != NULL) {
+		req->net->admitted = req->admitted;
+		req->net->cls = req->cls;
 		rr_net_client_complete(req->net);
 		return;
 	}
@@ -1477,7 +1479,7 @@ void rr_server_clients_pump(struct rr_server *srv)
 	while (list != NULL) {
 		client_req_t *req = list;
 
-		/* Read the link first: the client thread owns the request again once it is answered. */
+		/* Read the link first: the connection owns the request again once it is answered. */
 		list = req->next;
 		dispatch(srv, req);
 	}
@@ -1626,9 +1628,16 @@ static int client_handle(void *ctx, uint64_t session_id, const char *principal,
 	memset(req, 0, sizeof(*req));
 
 	/* A stuck Raft thread cannot answer: do not queue behind it. */
-	if (type == RR_NET_FRAME_HEALTH && rr_srvhealth_stale(ctx)) {
+	if (net->kind == RR_NET_CLIENT_REQ_FRAME && type == RR_NET_FRAME_HEALTH &&
+	    rr_srvhealth_stale(ctx)) {
 		rr_srvcl_set_error(reply, rr_srvcl_request_id(body, net->len), RR_NET_ERR_BUSY);
 		return RR_NET_CLIENT_DONE;
+	}
+
+	if (net->kind == RR_NET_CLIENT_REQ_ADMIT) {
+		type = RR_SRVCL_ADMIT;
+	} else if (net->kind == RR_NET_CLIENT_REQ_CLOSED) {
+		type = RR_SRVCL_CLOSE;
 	}
 
 	req->principal = principal;
@@ -1673,7 +1682,7 @@ void rr_srvcl_work(struct rr_server *srv, client_req_t *req)
 	rr_net_client_complete(req->net);
 }
 
-/* Client thread: the next frame of a subscription, or false when it has none now. */
+/* Loop thread: the next frame of a subscription, or false when it has none now. */
 static bool feed_next(void *ctx, void *feed, const uint8_t **frame, size_t *len)
 {
 	RR_UNUSED(ctx);
@@ -1684,49 +1693,6 @@ static void feed_release(void *ctx, void *feed)
 {
 	RR_UNUSED(ctx);
 	rr_delivery_release(feed);
-}
-
-/* Client thread. A principal with monitor or admin on "*" may use a node that accepts no clients.
- */
-static bool client_admit(void *ctx, const char *principal)
-{
-	client_req_t req = {0};
-	rr_net_client_reply_t reply;
-
-	memset(&reply, 0, sizeof(reply));
-	req.principal = principal;
-	req.type = RR_SRVCL_ADMIT;
-	req.reply = &reply;
-	return submit_wait(ctx, &req, 0) && req.admitted;
-}
-
-/* Client thread. The class decides which connection reserve the principal may use. */
-static int client_classify(void *ctx, const char *principal)
-{
-	client_req_t req = {0};
-	rr_net_client_reply_t reply;
-
-	memset(&reply, 0, sizeof(reply));
-	req.principal = principal;
-	req.type = RR_SRVCL_ADMIT;
-	req.reply = &reply;
-	return submit_wait(ctx, &req, 0) ? req.cls : RR_NET_CLASS_NORMAL;
-}
-
-/* The session is over: the Raft thread drops its open transaction. */
-static void client_closed(void *ctx, uint64_t session_id)
-{
-	client_req_t req = {0};
-	rr_net_client_reply_t reply;
-
-	memset(&reply, 0, sizeof(reply));
-	req.session_id = session_id;
-	req.type = RR_SRVCL_CLOSE;
-	req.reply = &reply;
-
-	bool answered = submit_wait(ctx, &req, 0);
-
-	RR_UNUSED(answered);
 }
 
 rr_status_t rr_server_clients_init(struct rr_server *srv)
@@ -1748,9 +1714,7 @@ rr_status_t rr_server_clients_init(struct rr_server *srv)
 void rr_server_clients_hooks(struct rr_server *srv, rr_net_client_hooks_t *out)
 {
 	out->handle = client_handle;
-	out->closed = client_closed;
-	out->admit = client_admit;
-	out->classify = client_classify;
+	out->asks = RR_NET_CLIENT_ASK_ADMIT | RR_NET_CLIENT_ASK_CLOSED;
 	out->reserved_monitor = srv->cfg.global.reserved_monitor_connections;
 	out->reserved_admin = srv->cfg.global.reserved_admin_connections;
 	out->restricted = !srv->cfg.global.accept_clients;
@@ -1763,11 +1727,14 @@ void rr_server_clients_hooks(struct rr_server *srv, rr_net_client_hooks_t *out)
 	out->txn_max_messages = srv->cfg.global.txn_max_messages;
 	out->txn_timeout_ms = srv->cfg.global.txn_timeout_ms;
 	out->req_bytes = sizeof(client_req_t);
+	out->threads = srv->cfg.global.network_threads;
+	out->send_buffer_bytes = srv->cfg.global.client_send_buffer_bytes;
+	out->send_stall_ms = srv->cfg.global.client_send_stall_ms;
 	out->ctx = srv;
 }
 
 /*
- * Answer every waiting request, so the client threads can end before the network stops: one not
+ * Answer every waiting request, so the connections can end before the network stops: one not
  * taken gets BUSY, one whose entry may commit ends its connection with no reply.
  */
 void rr_server_clients_close(struct rr_server *srv)
