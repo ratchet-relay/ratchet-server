@@ -20,7 +20,8 @@ add_library(rr_client_objs OBJECT
 	client_request.c
 	client_sample.c
 	client_topic.c
-	client_txn.c)
+	client_txn.c
+	client_version.c)
 set_target_properties(rr_client_objs PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(rr_client_objs PRIVATE rr_core rr_platform rr_crypto rr_format
 	OpenSSL::SSL OpenSSL::Crypto)
