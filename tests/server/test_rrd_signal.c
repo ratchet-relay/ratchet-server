@@ -163,6 +163,42 @@ static int wait_log(const char *text, long ms)
 static rlim_t g_soft_files;
 static rlim_t g_hard_files;
 
+/* Children not reaped yet: a failed check returns at once, and the exit handler stops them. */
+static pid_t g_children[4];
+
+static int child_track(pid_t pid)
+{
+	for (size_t i = 0; i < sizeof(g_children) / sizeof(g_children[0]); i++) {
+		if (g_children[i] == 0) {
+			g_children[i] = pid;
+			return 0;
+		}
+	}
+
+	return 1;
+}
+
+static void child_forget(pid_t pid)
+{
+	for (size_t i = 0; i < sizeof(g_children) / sizeof(g_children[0]); i++) {
+		if (g_children[i] == pid) {
+			g_children[i] = 0;
+		}
+	}
+}
+
+static void stop_children(void)
+{
+	for (size_t i = 0; i < sizeof(g_children) / sizeof(g_children[0]); i++) {
+		if (g_children[i] != 0) {
+			fprintf(stderr, "stopping rrd child %d left by a failed check\n", (int) g_children[i]);
+			kill(g_children[i], SIGKILL);
+			waitpid(g_children[i], NULL, 0);
+			g_children[i] = 0;
+		}
+	}
+}
+
 /* Runs rrd with its output in log. A NULL check flag means a normal start. */
 static pid_t spawn(const char *log, const char *conf, const char *datadir, const char *check)
 {
@@ -186,6 +222,12 @@ static pid_t spawn(const char *log, const char *conf, const char *datadir, const
 
 		execl(RRD_PATH, "rrd", "--config", conf, "-D", datadir, check, (char *) NULL);
 		_exit(91);
+	}
+
+	if (pid > 0 && child_track(pid) != 0) {
+		kill(pid, SIGKILL);
+		waitpid(pid, NULL, 0);
+		return -1;
 	}
 
 	return pid;
@@ -222,6 +264,7 @@ static int wait_exit(pid_t pid, long ms)
 		pid_t r = waitpid(pid, &status, WNOHANG);
 
 		if (r == pid) {
+			child_forget(pid);
 			return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
 		}
 
@@ -558,6 +601,7 @@ static int test_file_limit(void)
 
 int main(void)
 {
+	CHECK(atexit(stop_children) == 0);
 	CHECK(make_setup() == 0);
 	CHECK(run_and_stop(SIGTERM, "SIGTERM") == 0);
 
