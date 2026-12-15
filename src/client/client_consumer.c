@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "client_conn_internal.h"
+#include "ratchet/core/endian.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/net/client_frame.h"
 #include "ratchet/net/frame.h"
@@ -305,6 +306,9 @@ static rrc_status_t fill(rrc_consumer_t *c, const rr_net_batch_t *b, rr_net_batc
 		m->key_len = e.rec.key_len;
 		m->value = e.rec.value_len != 0 ? e.rec.value : NULL;
 		m->value_len = e.rec.value_len;
+		m->headers_ = e.rec.hdr_block;
+		m->headers_len_ = e.rec.hdr_block_len;
+		m->header_count = rr_get_le16(e.rec.hdr_block);
 		m->redelivered = (e.flags & RR_NET_DELIVER_REDELIVERED) != 0 ? 1 : 0;
 		m->txn_first = (e.flags & RR_NET_DELIVER_TXN_FIRST) != 0 ? 1 : 0;
 		m->txn_last = (e.flags & RR_NET_DELIVER_TXN_LAST) != 0 ? 1 : 0;

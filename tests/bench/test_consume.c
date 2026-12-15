@@ -448,13 +448,14 @@ static int publish_faults(void *arg)
 		rr_put_le32(value + 12, 0);
 		rr_put_le64(value + 16, f->seqs[i]);
 		rr_put_le64(value + 24, 1);
-		CHECK(rrc_publish(conn, f->topic, id, NULL, 0, value, sizeof(value), &result) == RRC_OK);
+		CHECK(rrc_publish(conn, f->topic, id, NULL, 0, value, sizeof(value), NULL, 0, &result) ==
+		      RRC_OK);
 		CHECK(result == RRC_PUBLISH_OK);
 	}
 
 	if (f->plain) {
 		memset(id, 0xab, sizeof(id));
-		CHECK(rrc_publish(conn, f->topic, id, NULL, 0, "hello", 5, &result) == RRC_OK);
+		CHECK(rrc_publish(conn, f->topic, id, NULL, 0, "hello", 5, NULL, 0, &result) == RRC_OK);
 	}
 
 	rrc_close(conn);
