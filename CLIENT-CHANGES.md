@@ -36,6 +36,16 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-15 · (this commit) · Server behavior: each BATCH entry carries the redelivered flag
+
+- Before: in a `BATCH` the server set `RR_NET_DELIVER_REDELIVERED` only in the head, from the
+  first entry; the entry flags held only `TXN_FIRST` and `TXN_LAST`. `librr_client` reads the
+  flag from each entry, so `rrc_message_t.redelivered` was 0 for every message of a batch.
+- Now each entry has the flag when this node sent that message to the subscription before. The
+  head flag and delivery count still follow the first entry. `MESSAGE` frames did not change.
+- Impact: Required for an SDK that reads the head flag for the whole batch: read it per entry,
+  since one batch can hold messages sent before and new ones. `librr_client` needs no change.
+
 ### 2026-12-15 · (this commit) · C API: rrc_consumer_open gives a refused hello's code
 
 - Before: when the node refused the hello (for example with `STOPPING` during a restart) and
