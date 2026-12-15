@@ -6,7 +6,11 @@
 
 static uint16_t bit_of(const rr_net_send_entry_t *e)
 {
-	return e->what == RR_NET_SEND_FEED ? RR_NET_SEND_FEED_BIT(e->feed) : RR_NET_SEND_BIT(e->what);
+	if (e->what == RR_NET_SEND_FEED) {
+		return RR_NET_SEND_FEED_BIT(e->feed);
+	}
+
+	return RR_NET_SEND_BIT(e->what);
 }
 
 void rr_net_send_push(rr_net_send_queue_t *q, uint8_t what, uint8_t feed, const uint8_t *data,
