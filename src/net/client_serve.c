@@ -344,6 +344,14 @@ static bool serve_request(const client_t *k, const rr_net_client_slot_t *s, conn
 
 	rr_net_client_reply_t *reply = &st->req->pub.reply;
 
+	if (reply->end) {
+		RR_LOG_DEBUG("closing client session %llu: the outcome of its request is not known here",
+		             (unsigned long long) s->session_id);
+		rr_free(reply->big);
+		reply->big = NULL;
+		return false;
+	}
+
 	if (reply->feed != NULL) {
 		if (st->feed_count < RR_NET_CLIENT_FEEDS_MAX && k->cl->hooks.feed_release != NULL) {
 			st->feeds[st->feed_count++] = reply->feed;
@@ -614,6 +622,13 @@ static bool serve(rr_net_clients_t *cl, rr_net_client_slot_t *s)
 		             (unsigned long long) s->session_id, (unsigned) s->hello.version,
 		             (unsigned) RR_NET_CLIENT_VERSION);
 		bool sent = send_error(&k, RR_NET_ERR_BAD_REQUEST);
+
+		RR_UNUSED(sent);
+	} else if (atomic_load(&cl->refusing)) {
+		RR_LOG_DEBUG("refused client session %llu: the node is stopping",
+		             (unsigned long long) s->session_id);
+
+		bool sent = send_error(&k, RR_NET_ERR_STOPPING);
 
 		RR_UNUSED(sent);
 	} else if (!admitted(&k, s)) {

@@ -221,7 +221,8 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 	return RR_OK;
 }
 
-static void wait_for_work(struct rr_server *srv)
+/* A drain sleeps like the run loop; before it, a stop must not sleep at all. */
+static void wait_for_work(struct rr_server *srv, bool draining)
 {
 	if (rr_mutex_lock(&srv->wake_mu) != RR_OK) {
 		return;
@@ -229,7 +230,7 @@ static void wait_for_work(struct rr_server *srv)
 
 	atomic_store(&srv->sleeping, true);
 
-	if (!srv->wake_ready && !atomic_load(&srv->stopping)) {
+	if (!srv->wake_ready && (draining || !atomic_load(&srv->stopping))) {
 		rr_status_t st = rr_cond_timedwait(&srv->wake_cv, &srv->wake_mu, RR_SERVER_TICK_MAX_MS);
 
 		RR_UNUSED(st);
@@ -268,6 +269,102 @@ static bool work_pending(struct rr_server *srv)
 	return rr_consensus_pending(srv->cluster.consensus) || rr_server_net_pending(srv);
 }
 
+/* The requests that wait for their log entry: cl_pending and the commit waits of each group. */
+static size_t waiting_requests(const struct rr_server *srv)
+{
+	size_t n = srv->cl_pending != NULL ? 1u : 0u;
+
+	for (const rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+		for (const client_req_t *req = g->cl_wait_head; req != NULL; req = req->wait_next) {
+			n++;
+		}
+	}
+
+	return n;
+}
+
+/* Real time: the bound of a drain races the SIGKILL of a supervisor, which is real time too. */
+static bool real_now(uint64_t *us)
+{
+	return rr_clock_monotonic_us(us) == RR_OK;
+}
+
+static bool drain_over(uint64_t start_us, uint64_t bound_us)
+{
+	uint64_t now = 0;
+
+	return !real_now(&now) || now - start_us >= bound_us;
+}
+
+/* Tick until the work of the drain is done or its bound passed. */
+static rr_status_t drain_ticks(struct rr_server *srv, bool (*done)(const struct rr_server *),
+                               uint64_t start_us, uint64_t bound_us)
+{
+	while (!done(srv) && !drain_over(start_us, bound_us)) {
+		rr_status_t st = rr_server_tick(srv);
+
+		if (st != RR_OK) {
+			return st;
+		}
+
+		if (!work_pending(srv)) {
+			wait_for_work(srv, true);
+		}
+	}
+
+	return RR_OK;
+}
+
+static bool drained(const struct rr_server *srv)
+{
+	return waiting_requests(srv) == 0 && !rr_srvsub_waiting(srv);
+}
+
+/* The longest wait for the STOPPING frames of the subscriptions to go out, after the drain. */
+#define DRAIN_END_US (1000ull * 1000ull)
+
+/*
+ * After a stop: new requests and new connections get STOPPING, subscriptions send nothing new.
+ * Tick until every waiting request has its answer and every sent message is acked, or until
+ * shutdown_drain_ms passed. Then each subscription gets STOPPING. A request that still waits gets
+ * no answer when the server is destroyed: its outcome is not known here.
+ */
+static rr_status_t drain(struct rr_server *srv)
+{
+	uint64_t bound_us = (uint64_t) srv->cfg.global.shutdown_drain_ms * 1000u;
+	uint64_t start = 0;
+
+	if (!real_now(&start)) {
+		bound_us = 0;
+	}
+
+	rr_net_peers_refuse_clients(srv->net);
+	rr_srvsub_pause_all(srv);
+	rr_shutdown_step("draining: waiting requests get their answers, consumers ack what they got");
+	RR_LOG_INFO("draining %zu waiting requests (shutdown_drain_ms = %u)", waiting_requests(srv),
+	            (unsigned) srv->cfg.global.shutdown_drain_ms);
+
+	rr_status_t st = drain_ticks(srv, drained, start, bound_us);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	if (!drained(srv)) {
+		RR_LOG_WARN("the drain ended with %zu requests waiting or messages not acked: those "
+		            "connections end with no answer (shutdown_drain_ms = %u)",
+		            waiting_requests(srv), (unsigned) srv->cfg.global.shutdown_drain_ms);
+	}
+
+	rr_srvsub_stop_all(srv);
+
+	if (!real_now(&start)) {
+		return RR_OK;
+	}
+
+	return drain_ticks(srv, rr_srvsub_ends_taken, start, DRAIN_END_US);
+}
+
 rr_status_t rr_server_run(rr_server_t *srv)
 {
 	while (!atomic_load(&srv->stopping)) {
@@ -282,11 +379,11 @@ rr_status_t rr_server_run(rr_server_t *srv)
 		}
 
 		if (!work_pending(srv)) {
-			wait_for_work(srv);
+			wait_for_work(srv, false);
 		}
 	}
 
-	return RR_OK;
+	return drain(srv);
 }
 
 void rr_server_stop(rr_server_t *srv)

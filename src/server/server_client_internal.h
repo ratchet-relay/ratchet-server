@@ -78,9 +78,11 @@ typedef struct client_req {
 	uint32_t topic_id;
 	rr_server_group_t *group; /* a commit or SEEK that waits: its group */
 	uint64_t index;
-	bool lost;         /* the entry at index left the log of this node: its outcome is unknown */
+	bool lost;         /* the entry at index was cut from the log of this node: it was not taken */
 	bool cluster_read; /* the topic lookup ran on cluster state no older than the request */
 	bool txn_missed;   /* a PUBLISH in a transaction that found no topic named name: aborted */
+	bool settling;     /* a change applied in the cluster group waits for its data group */
+	uint64_t settle_start_us;
 	uint64_t deadline_us;
 	char name[RR_TOPIC_NAME_MAX];
 	rr_server_drop_impact_t impact;        /* a TOPIC_DROP that waits: the counts before the drop */
@@ -152,8 +154,14 @@ void rr_srvhook_commit_after(client_req_t *req, int result);
 /* The type of the request that an extension queues to change a replicated file. No frame has it. */
 #define RR_SRVCL_EXT_FILE 252u
 
-/* A request that waits for its log entry is answered BUSY when it is not done by then. */
+/* A SUBSCRIBE start or SEEK, which have no log index here, answer BUSY when not done by then. */
 #define CLIENT_PENDING_US (10ull * 1000000ull)
+
+/*
+ * After its cluster entry is applied, a topic change waits at most this long for the data group of
+ * this node; then it answers anyway, and a publish right after may not find the topic here yet.
+ */
+#define CLIENT_SETTLE_US (10ull * 1000000ull)
 
 /*
  * Raft thread. The log of the group is cut: the entries from from_index on are gone, and another
@@ -168,6 +176,12 @@ bool rr_srvcl_pending_busy(struct rr_server *srv, client_req_t *req);
 uint32_t rr_srvcl_request_id(const uint8_t *body, size_t len);
 
 void rr_srvcl_set_error(rr_net_client_reply_t *r, uint32_t request_id, uint16_t code);
+
+/* The outcome of the request is not known here: end its connection with no reply. */
+void rr_srvcl_set_end(rr_net_client_reply_t *r);
+
+/* Raft thread. The cluster entry at req->index is proposed: wait in cl_pending for its outcome. */
+void rr_srvcl_pending_wait(struct rr_server *srv, client_req_t *req);
 
 /* The reply is complete: hand the request back. Its owner may free it at once after this. */
 void rr_srvcl_complete(struct rr_server *srv, client_req_t *req);
@@ -218,14 +232,14 @@ void rr_srvextcmd_run(struct rr_server *srv, client_req_t *req);
  * when the entry is applied (rr_srvextcmd_propose_answer).
  */
 void rr_srvextcmd_propose(struct rr_server *srv, client_req_t *req);
-void rr_srvextcmd_propose_answer(struct rr_server *srv, client_req_t *req);
+void rr_srvextcmd_propose_answer(struct rr_server *srv, client_req_t *req, rr_status_t st);
 
 /*
  * Replicated files of an extension (server_extgfile.c). Raft thread: propose checks the quota on
  * the leader, proposes the entry and waits in cl_pending, answer runs when it is applied.
  */
 void rr_srvextfile_propose(struct rr_server *srv, client_req_t *req);
-void rr_srvextfile_answer(struct rr_server *srv, client_req_t *req);
+void rr_srvextfile_answer(struct rr_server *srv, client_req_t *req, rr_status_t st);
 
 /* Raft thread. blob_get of an extension handler: reads the blob and completes the request. */
 void rr_srvextcmd_blob(struct rr_server *srv, client_req_t *req);
@@ -405,6 +419,16 @@ void rr_srvsub_close_session(struct rr_server *srv, uint64_t session_id);
 
 /* Raft thread: drop every subscription. */
 void rr_srvsub_close_all(struct rr_server *srv);
+
+/*
+ * Raft thread, at a drain before the node stops. pause_all: no subscription sends anything new,
+ * ACKs are still taken. waiting: a SUBSCRIBE or SEEK waits, or a sent message is not acked.
+ * stop_all: each subscription sends one STOPPING, so its consumer moves on; ends_taken: all went.
+ */
+void rr_srvsub_pause_all(struct rr_server *srv);
+bool rr_srvsub_waiting(const struct rr_server *srv);
+void rr_srvsub_stop_all(struct rr_server *srv);
+bool rr_srvsub_ends_taken(const struct rr_server *srv);
 
 /*
  * Raft thread: end every subscription of a dropped topic. Each client gets one ERROR frame

@@ -18,6 +18,7 @@
 /* The fields that both threads read and write, behind the mutex. */
 typedef struct delivery_ctl {
 	bool active;
+	bool paused;    /* rr_delivery_pause: nothing new is sent, ACKs are still taken */
 	uint32_t epoch; /* changes at each activation: the client thread starts again */
 	uint32_t generation;
 	uint64_t start;    /* the cursor at activation */
@@ -25,6 +26,7 @@ typedef struct delivery_ctl {
 	uint64_t acked;    /* the highest sequence the client acked */
 	uint64_t sent;     /* the highest sequence sent */
 	uint16_t end_code; /* not 0: send one ERROR frame with this code, then stop */
+	bool end_taken;    /* the client thread took that ERROR frame to send */
 } delivery_ctl_t;
 
 struct rr_delivery {
@@ -166,6 +168,40 @@ void rr_delivery_deactivate(rr_delivery_t *d)
 
 	d->ctl.active = false;
 	unlock(d);
+}
+
+void rr_delivery_pause(rr_delivery_t *d)
+{
+	if (!lock(d)) {
+		return;
+	}
+
+	d->ctl.paused = true;
+	unlock(d);
+}
+
+bool rr_delivery_unacked(rr_delivery_t *d)
+{
+	bool unacked = false;
+
+	if (lock(d)) {
+		unacked = d->ctl.active && d->ctl.sent > d->ctl.acked;
+		unlock(d);
+	}
+
+	return unacked;
+}
+
+bool rr_delivery_end_taken(rr_delivery_t *d)
+{
+	bool taken = false;
+
+	if (lock(d)) {
+		taken = d->ctl.end_taken;
+		unlock(d);
+	}
+
+	return taken;
 }
 
 void rr_delivery_end(rr_delivery_t *d, uint16_t code)
@@ -583,6 +619,7 @@ bool rr_delivery_next(rr_delivery_t *d, const uint8_t **frame, size_t *len)
 		return false;
 	}
 
+	d->ctl.end_taken = d->ctl.end_code != 0;
 	c = d->ctl;
 	unlock(d);
 
@@ -590,7 +627,7 @@ bool rr_delivery_next(rr_delivery_t *d, const uint8_t **frame, size_t *len)
 		return fail_frame(d, c.end_code, frame, len);
 	}
 
-	if (!c.active) {
+	if (!c.active || c.paused) {
 		return false;
 	}
 

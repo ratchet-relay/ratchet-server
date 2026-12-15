@@ -68,6 +68,7 @@ typedef struct rr_ext_disconnect_event {
 
 /* The result that an after hook sees: 0 for success, or the error code sent to the client. */
 #define RR_EXT_RESULT_CONFLICT (-1) /* a publish whose message id was repeated: a soft failure */
+#define RR_EXT_RESULT_UNKNOWN (-2)  /* outcome not known here: the client got no answer */
 
 /* The kinds of a commit entry. */
 #define RR_EXT_COMMIT_TXN 1     /* COMMIT of an open transaction */

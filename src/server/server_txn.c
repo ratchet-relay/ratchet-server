@@ -13,9 +13,6 @@
 #include "server_clock_internal.h"
 #include "server_txn_internal.h"
 
-/* A commit that is not applied by then is answered BUSY: the outcome is unknown. */
-#define COMMIT_WAIT_US (10ull * 1000000ull)
-
 /* A flood of refused publishes with no reply logs one line per this many microseconds. */
 #define NONE_WARN_US 1000000ull
 
@@ -330,7 +327,6 @@ static void wait_for_apply(rr_server_group_t *g, client_req_t *req, uint32_t rid
 	req->request_id = rid;
 	req->index = index;
 	req->lost = false;
-	req->deadline_us = now_us() + COMMIT_WAIT_US;
 	req->wait_next = NULL;
 	req->wait_kind = RR_SRVCL_WAIT_COMMIT;
 
@@ -973,10 +969,13 @@ static void answer_commit(struct rr_server *srv, client_req_t *req)
 	rr_srvcl_complete(srv, req);
 }
 
+/*
+ * Raft thread. A wait has no deadline: its entry is applied here or cut from the log (lost). Only a
+ * cut entry answers BUSY: it was not taken.
+ */
 static void answer_waits(rr_server_group_t *g)
 {
 	uint64_t applied = rr_consensus_applied_index(g->consensus);
-	uint64_t now = now_us();
 
 	while (g->cl_wait_head != NULL) {
 		client_req_t *req = g->cl_wait_head;
@@ -984,7 +983,7 @@ static void answer_waits(rr_server_group_t *g)
 		if (!req->lost && applied >= req->index) {
 			g->cl_wait_head = req->wait_next;
 			answer_commit(g->srv, req);
-		} else if (req->lost || now > req->deadline_us) {
+		} else if (req->lost) {
 			g->cl_wait_head = req->wait_next;
 			rr_srvprepared_release(req);
 			rr_srvhook_commit_after(req, RR_NET_ERR_BUSY);
@@ -1082,6 +1081,7 @@ void rr_srvtxn_tick(struct rr_server *srv)
 	}
 }
 
+/* The outcome of each wait is not known here: its connection ends with no reply. */
 static void drop_waits(rr_server_group_t *g)
 {
 	while (g->cl_wait_head != NULL) {
@@ -1089,8 +1089,9 @@ static void drop_waits(rr_server_group_t *g)
 
 		g->cl_wait_head = req->wait_next;
 		rr_srvprepared_release(req);
-		rr_srvhook_commit_after(req, RR_NET_ERR_BUSY);
-		reply_error(g->srv, req, req->request_id, RR_NET_ERR_BUSY);
+		rr_srvhook_commit_after(req, RR_EXT_RESULT_UNKNOWN);
+		rr_srvcl_set_end(req->reply);
+		rr_srvcl_complete(g->srv, req);
 	}
 
 	g->cl_wait_tail = NULL;

@@ -25,6 +25,7 @@
  */
 typedef struct rr_net_client_reply {
 	uint8_t type;
+	bool end; /* the outcome is not known here: the connection closes and sends nothing */
 	uint8_t body[RR_NET_CLIENT_REPLY_MAX];
 	size_t len;
 	void *feed;

@@ -349,6 +349,8 @@ rr_status_t rr_apply_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 		bool hooks = !a->topic_ops.definitions_only;
 		uint64_t start_us = hooks && rr_hooks_active() ? rr_hooks_now_us() : 0;
 
+		a->entry_refused = RR_OK;
+
 		if (e->kind == RR_TXLOG_COMMIT && !is_decision(e)) {
 			st = apply_commit(a, e, &messages);
 		} else if (e->kind == RR_TXLOG_COMMIT || e->kind == RR_TXLOG_ABORT) {
@@ -432,6 +434,24 @@ rr_status_t rr_apply_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 		return RR_ERR_UNIMPL;
 	}
 
+	if (e->index == a->watch_index) {
+		a->watch_result = a->entry_refused;
+		a->watch_done = true;
+	}
+
 	a->applied_index = e->index;
 	return RR_OK;
+}
+
+void rr_apply_watch(rr_apply_t *a, uint64_t index)
+{
+	a->watch_index = index;
+	a->watch_result = RR_OK;
+	a->watch_done = false;
+}
+
+bool rr_apply_watch_result(const rr_apply_t *a, rr_status_t *status)
+{
+	*status = a->watch_result;
+	return a->watch_done;
 }

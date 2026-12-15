@@ -40,7 +40,8 @@ waited --stop-timeout and rrd still shuts down.
 Options:
   --config=FILE           config file (default $SYSCONF_DIR/rr.conf)
   -D DIR                  data directory (default: from rrd)
-  --stop-timeout=SECONDS  how long stop and restart wait for the shutdown (default 60)
+  --stop-timeout=SECONDS  how long stop and restart wait for the shutdown (default 60). The
+                          shutdown includes the drain of waiting requests (shutdown_drain_ms)
   --force                 with stop: send SIGKILL when --stop-timeout passes. The next start
                           recovers from the log, but a checkpoint is lost
   --allow-root            allow start and restart as root. A server should run as its own user
@@ -250,7 +251,7 @@ cmd_stop() {
 	fi
 
 	kill -TERM "$pid" || die "cannot signal rrd (pid $pid)"
-	echo "rrd (pid $pid): stopping, the shutdown saves a checkpoint"
+	echo "rrd (pid $pid): stopping: waiting requests drain first (shutdown_drain_ms), then the shutdown saves a checkpoint"
 
 	if wait_gone "$TIMEOUT" "$pid"; then
 		rm -f -- "$PID_FILE"

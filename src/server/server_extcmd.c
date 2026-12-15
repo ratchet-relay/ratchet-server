@@ -106,7 +106,6 @@ static int propose_code(rr_status_t st)
 void rr_srvextcmd_propose(struct rr_server *srv, client_req_t *req)
 {
 	rr_srvext_propose_t *p = req->propose;
-	uint64_t now = 0;
 
 	if (rr_srvcl_pending_busy(srv, req)) {
 		return;
@@ -115,31 +114,27 @@ void rr_srvextcmd_propose(struct rr_server *srv, client_req_t *req)
 	rr_status_t st = rr_server_topic_ext_blob(srv, p->ext, p->topic, p->expected_version, p->blob,
 	                                          p->len, &req->index, &req->topic_id);
 
-	if (st == RR_OK && rr_srvclock_us(&now) != RR_OK) {
-		st = RR_ERR_IO;
-	}
-
 	if (st != RR_OK) {
 		p->status = propose_code(st);
 		rr_srvcl_complete(srv, req);
 		return;
 	}
 
-	req->deadline_us = now + CLIENT_PENDING_US;
-	srv->cl_pending = req;
+	rr_srvcl_pending_wait(srv, req);
 }
 
-/* Raft thread. The entry is applied: the call succeeded when the version of the topic moved. */
-void rr_srvextcmd_propose_answer(struct rr_server *srv, client_req_t *req)
+/* Raft thread. The entry is applied: st is what the apply did with it. */
+void rr_srvextcmd_propose_answer(struct rr_server *srv, client_req_t *req, rr_status_t st)
 {
 	rr_srvext_propose_t *p = req->propose;
-	rr_topic_def_t def;
 
-	if (rr_apply_topic_def(srv->cluster.replay.apply, req->topic_id, &def) != RR_OK) {
-		p->status = RR_EXT_PROPOSE_NOT_ENABLED;
-	} else if (def.ext_version > p->expected_version) {
-		p->new_version = def.ext_version;
+	RR_UNUSED(srv);
+
+	if (st == RR_OK) {
+		p->new_version = p->expected_version + 1u;
 		p->status = 0;
+	} else if (st == RR_ERR_NOT_FOUND) {
+		p->status = RR_EXT_PROPOSE_NOT_ENABLED;
 	} else {
 		p->status = RR_EXT_PROPOSE_CONFLICT;
 	}

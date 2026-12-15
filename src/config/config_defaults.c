@@ -22,6 +22,7 @@ void rr_config_defaults(rr_config_t *cfg)
 	g->reserved_monitor_connections = 1;
 	g->reserved_admin_connections = 4;
 	g->client_keepalive_ms = 30000;
+	g->shutdown_drain_ms = 5000;
 	g->handshake_timeout_ms = 1000;
 	snprintf(g->pid_file, sizeof(g->pid_file), "%s", RR_DEFAULT_PID_FILE);
 	snprintf(g->data_dir, sizeof(g->data_dir), "topics");

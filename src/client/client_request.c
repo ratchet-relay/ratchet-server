@@ -42,6 +42,16 @@ rrc_status_t rrci_request(rrc_conn_t *c, uint8_t type, const uint8_t *body, size
 
 	bool no_leader = false;
 
+	if (c->ssl == NULL && c->reopen) {
+		rrc_status_t rc = rrci_link_open(c);
+
+		if (rc != RRC_OK) {
+			return rc;
+		}
+
+		c->reopen = false;
+	}
+
 	for (uint32_t attempt = 0; attempt <= c->max_redirects; attempt++) {
 		uint8_t rtype = 0;
 		size_t rlen = 0;
@@ -49,6 +59,12 @@ rrc_status_t rrci_request(rrc_conn_t *c, uint8_t type, const uint8_t *body, size
 
 		if (rc == RRC_OK) {
 			rc = rrci_link_recv(c, &rtype, reply, cap, &rlen);
+		}
+
+		/* The outcome is unknown and a late reply could pass for the next one: drop the link. */
+		if (rc == RRC_ERR_TIMEOUT) {
+			rrci_link_close(c);
+			c->reopen = true;
 		}
 
 		if (rc != RRC_OK) {

@@ -745,6 +745,15 @@ static int test_client_settings(void)
 	CHECK(load(text, "/d") == RR_OK);
 	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK &&
 	      cfg.global.client_keepalive_ms == 0);
+	CHECK(cfg.global.shutdown_drain_ms == 5000);
+	snprintf(text, sizeof(text), "%s[server]\nshutdown_drain_ms = 0\n", base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK && cfg.global.shutdown_drain_ms == 0);
+	snprintf(text, sizeof(text), "%s[server]\nshutdown_drain_ms = 600000\n", base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK &&
+	      cfg.global.shutdown_drain_ms == 600000);
+	CHECK(rr_config_reload_class("server", "shutdown_drain_ms") == RR_RELOAD_RESTART);
 
 	static const struct {
 		const char *text;
@@ -768,6 +777,7 @@ static int test_client_settings(void)
 	                     "[server]\nmax_connections = 4000\nreserved_monitor_connections = 97\n",
 	                     "[server]\nclient_keepalive_ms = 999\n",
 	                     "[server]\nclient_keepalive_ms = 3600001\n",
+	                     "[server]\nshutdown_drain_ms = 600001\n",
 	                     "[server]\nhandshake_timeout = 99ms\n",
 	                     "[server]\nhandshake_timeout = 60001ms\n",
 	                     "[server]\nhandshake_timeout = 0\n",
@@ -781,6 +791,7 @@ static int test_client_settings(void)
 	                       "reserved_monitor_connections = ",
 	                       "client_keepalive_ms = ",
 	                       "client_keepalive_ms = ",
+	                       "shutdown_drain_ms = 600001",
 	                       "handshake_timeout = 99 ms",
 	                       "handshake_timeout = 60001 ms",
 	                       "handshake_timeout = 0 ms",

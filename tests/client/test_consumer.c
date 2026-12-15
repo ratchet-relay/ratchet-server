@@ -1197,8 +1197,8 @@ static int test_fake_ends(void)
 	static const uint16_t final[5] = {RR_NET_ERR_TOPIC_DELETED, RR_NET_ERR_UNKNOWN_TOPIC,
 	                                  RR_NET_ERR_DENIED, RR_NET_ERR_CURSOR_BEHIND_RETENTION,
 	                                  RR_NET_ERR_BAD_REQUEST};
-	static const uint16_t passing[4] = {RR_NET_ERR_INTERNAL, RR_NET_ERR_BUSY, RR_NET_ERR_NO_LEADER,
-	                                    RR_NET_ERR_UNKNOWN_SUBSCRIPTION};
+	static const uint16_t passing[5] = {RR_NET_ERR_INTERNAL, RR_NET_ERR_BUSY, RR_NET_ERR_NO_LEADER,
+	                                    RR_NET_ERR_UNKNOWN_SUBSCRIPTION, RR_NET_ERR_STOPPING};
 	uint8_t err[RR_NET_ERROR_BYTES];
 
 	for (size_t i = 0; i < 5; i++) {
@@ -1206,7 +1206,7 @@ static int test_fake_ends(void)
 		CHECK(fake_refuses(RR_NET_FRAME_ERROR, err, sizeof(err), 2, RRC_ERR_ENDED, final[i]) == 0);
 	}
 
-	for (size_t i = 0; i < 4; i++) {
+	for (size_t i = 0; i < 5; i++) {
 		error_body(err, 0, passing[i]);
 		CHECK(fake_refuses(RR_NET_FRAME_ERROR, err, sizeof(err), 2, RRC_ERR_SERVER, passing[i]) ==
 		      0);

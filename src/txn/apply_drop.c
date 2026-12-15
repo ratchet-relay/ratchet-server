@@ -68,6 +68,7 @@ rr_status_t rr_apply_drop_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 		RR_LOG_WARN("topic drop at log index %llu ignored: unknown topic or another name "
 		            "(topic_id = %u)",
 		            (unsigned long long) e->index, (unsigned) d.topic_id);
+		a->entry_refused = RR_ERR_NOT_FOUND;
 		return RR_OK;
 	}
 

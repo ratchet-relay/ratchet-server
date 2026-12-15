@@ -58,6 +58,7 @@ rr_status_t rr_apply_alter_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 		RR_LOG_WARN("topic alter at log index %llu ignored: unknown topic or another name "
 		            "(topic_id = %u)",
 		            (unsigned long long) e->index, (unsigned) alter.topic_id);
+		a->entry_refused = RR_ERR_NOT_FOUND;
 		return RR_OK;
 	}
 
@@ -68,6 +69,7 @@ rr_status_t rr_apply_alter_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 		            "(topic_id = %u)",
 		            (unsigned long long) e->index, (unsigned) alter.expected_version,
 		            (unsigned) def->settings_version, (unsigned) alter.topic_id);
+		a->entry_refused = RR_ERR_CONFLICT;
 		return RR_OK;
 	}
 

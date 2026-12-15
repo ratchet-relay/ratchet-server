@@ -299,6 +299,50 @@ static void drop_waits(rr_server_group_t *g)
 	g->sub_wait_tail = NULL;
 }
 
+void rr_srvsub_pause_all(struct rr_server *srv)
+{
+	for (const rr_sub_t *s = srv->subs; s != NULL; s = s->next) {
+		rr_delivery_pause(s->delivery);
+	}
+}
+
+bool rr_srvsub_waiting(const struct rr_server *srv)
+{
+	for (const rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+		if (g->sub_wait_head != NULL) {
+			return true;
+		}
+	}
+
+	for (const rr_sub_t *s = srv->subs; s != NULL; s = s->next) {
+		if (rr_delivery_unacked(s->delivery)) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+void rr_srvsub_stop_all(struct rr_server *srv)
+{
+	for (const rr_sub_t *s = srv->subs; s != NULL; s = s->next) {
+		rr_delivery_end(s->delivery, RR_NET_ERR_STOPPING);
+	}
+
+	srv->feed_wake = true;
+}
+
+bool rr_srvsub_ends_taken(const struct rr_server *srv)
+{
+	for (const rr_sub_t *s = srv->subs; s != NULL; s = s->next) {
+		if (!rr_delivery_end_taken(s->delivery)) {
+			return false;
+		}
+	}
+
+	return true;
+}
+
 void rr_srvsub_close_all(struct rr_server *srv)
 {
 	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
