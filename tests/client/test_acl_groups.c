@@ -219,13 +219,71 @@ static int test_stale_rules(void)
 	return 0;
 }
 
+static int acl_add(rrc_conn_t *c, rrc_conn_t *lister, const char *topic, uint8_t actions)
+{
+	rrc_acl_row_t row = {.op = RRC_ACL_ADD};
+	rrc_acl_rule_t *rules = NULL;
+	size_t count = 0;
+	uint64_t version = 0;
+
+	snprintf(row.rule.principal, sizeof(row.rule.principal), "%s", TC_USER);
+	snprintf(row.rule.topic, sizeof(row.rule.topic), "%s", topic);
+	row.rule.actions = actions;
+	CHECK(rrc_acl_list(lister, NULL, &rules, &count, &version) == RRC_OK);
+	rrc_acl_free(rules);
+	return rrc_acl_change(c, version, &row, 1, NULL) == RRC_OK ? 0 : 1;
+}
+
+/*
+ * A topic admin's change reaches a node that does not hear the cluster group and lacks the rule
+ * that makes it a topic admin. The node sends it to the leader instead of denying it.
+ */
+static int test_scoped_change_on_lagging_follower(void)
+{
+	rrc_conn_t *a = NULL;
+	rrc_conn_t *u = NULL;
+
+	for (int t = 0; t < 1200 && tc_cluster_leader() < 0; t++) {
+		rr_clock_sleep_ms(25);
+	}
+
+	int cluster = tc_cluster_leader();
+
+	CHECK(cluster >= 0);
+
+	int lag = (cluster + 1) % TC_NODES;
+
+	CHECK(connect_as("admin", cluster, &a) == 0);
+	rr_server_test_cut_group(tc_srv[lag], CLUSTER, true);
+	CHECK(acl_add(a, a, "orders.*", RRC_ACL_ADMIN) == 0);
+
+	for (int t = 0; t < 1200 && !tc_authorize(cluster, TC_USER, "orders.eu", RRC_ACL_ADMIN); t++) {
+		rr_clock_sleep_ms(25);
+	}
+
+	CHECK(tc_authorize(cluster, TC_USER, "orders.eu", RRC_ACL_ADMIN));
+	CHECK(!tc_authorize(lag, TC_USER, "orders.eu", RRC_ACL_ADMIN));
+
+	CHECK(connect_as("user", lag, &u) == 0);
+	CHECK(acl_add(u, a, "orders.eu", RRC_ACL_PUBLISH) == 0);
+	CHECK(rrc_peer_port(u) == tc_ports[tc_cluster_leader()]);
+	CHECK(!tc_authorize(lag, TC_USER, "orders.eu", RRC_ACL_ADMIN));
+
+	rr_server_test_cut_group(tc_srv[lag], CLUSTER, false);
+	CHECK(tc_wait_allowed(TC_USER, "orders.eu", RRC_ACL_PUBLISH) == 0);
+	rrc_close(a);
+	rrc_close(u);
+	return 0;
+}
+
 int main(void)
 {
 	rr_log_set_level(RR_LOG_ERROR);
 
 	int rc = tc_setup(ROOT) != 0 || tc_start() != 0;
 
-	rc = rc || test_split_leaders() != 0 || test_stale_rules() != 0;
+	rc = rc || test_split_leaders() != 0 || test_stale_rules() != 0 ||
+	     test_scoped_change_on_lagging_follower() != 0;
 	tc_stop();
 	printf(rc == 0 ? "acl_groups: all tests passed\n" : "acl_groups: FAILED\n");
 	return rc;

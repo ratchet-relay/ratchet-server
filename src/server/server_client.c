@@ -610,7 +610,6 @@ static void check_pending(struct rr_server *srv)
 	rr_srvcl_complete(srv, req);
 }
 
-/* Raft thread. An ACL batch: admin on "*" is needed. Waits in cl_pending like a create. */
 /*
  * Raft thread. A caller without full admin changes only rules in the scope of its admin rules, as
  * the leader's table has them. False with the reply set when the change may not go ahead.
@@ -657,6 +656,7 @@ static bool acl_change_scoped(struct rr_server *srv, client_req_t *req,
 	return true;
 }
 
+/* Raft thread. An ACL batch, full or scoped. Waits in cl_pending like a create. */
 static void handle_acl_change(struct rr_server *srv, client_req_t *req)
 {
 	rr_net_acl_change_t m;
