@@ -165,6 +165,6 @@ rr_status_t rr_server_settings_set(struct rr_server *srv, uint16_t key, uint64_t
 	}
 
 	*restart = key == RR_NET_SETTING_MAX_FRAME_BYTES;
-	return rr_consensus_propose(srv->cluster.consensus, RR_TXLOG_SETTING, RR_SETTING_PAYLOAD_BYTES,
-	                            fill_payload, &c, index);
+	return rr_srvfull_propose(&srv->cluster, RR_TXLOG_SETTING, RR_SETTING_PAYLOAD_BYTES,
+	                          fill_payload, &c, index);
 }

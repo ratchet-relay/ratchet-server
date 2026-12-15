@@ -156,12 +156,11 @@ static int silent_phase(void)
 	return 0;
 }
 
-/* A node that lost its cluster group copy: unhealthy with the reason and the repair. */
-static int held_out_phase(void)
+/* A node that answers HEALTH_OK with state and reasons: rr_health exits with code. */
+static int reason_phase(uint8_t state, uint8_t reasons, int code)
 {
-	static const uint8_t ok[RR_NET_HEALTH_OK_BYTES] = {
-	    1, 0, 0, 0, RR_NET_HEALTH_STATE_UNHEALTHY, 0, 0, 0, RR_NET_HEALTH_CLUSTER_HELD_OUT};
-	static const fs_step_t steps[] = {
+	const uint8_t ok[RR_NET_HEALTH_OK_BYTES] = {1, 0, 0, 0, state, 0, 0, 0, reasons};
+	const fs_step_t steps[] = {
 	    {.op = FS_ACCEPT},
 	    {.op = FS_EXPECT, .type = RR_NET_FRAME_HEALTH},
 	    {.op = FS_SEND, .type = RR_NET_FRAME_HEALTH_OK, .data = ok, .len = sizeof(ok)},
@@ -182,9 +181,28 @@ static int held_out_phase(void)
 	int st = system(cmd);
 
 	CHECK(fs_join(&fs) == 0);
-	CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 7);
+	CHECK(WIFEXITED(st) && WEXITSTATUS(st) == code);
+	return 0;
+}
+
+/* A node that lost its cluster group copy: unhealthy with the reason and the repair. */
+static int held_out_phase(void)
+{
+	CHECK(reason_phase(RR_NET_HEALTH_STATE_UNHEALTHY, RR_NET_HEALTH_CLUSTER_HELD_OUT, 7) == 0);
 	CHECK(output_has("unhealthy: cluster group copy lost\n"));
 	CHECK(output_has("rr_health: drop the node with rr_cluster drop-node, wipe it"));
+	return 0;
+}
+
+/* A node whose log found the disk full: degraded with the reason and what frees it. */
+static int log_full_phase(void)
+{
+	CHECK(reason_phase(RR_NET_HEALTH_STATE_DEGRADED, RR_NET_HEALTH_LOG_FULL, 6) == 0);
+	CHECK(output_has("degraded: log disk full\n"));
+	CHECK(output_has("rr_health: free space in txlog_dir; the node resumes the group"));
+	CHECK(reason_phase(RR_NET_HEALTH_STATE_DEGRADED,
+	                   RR_NET_HEALTH_GROUP_NOT_OPEN | RR_NET_HEALTH_LOG_FULL, 6) == 0);
+	CHECK(output_has("degraded: group not open, log disk full\n"));
 	return 0;
 }
 
@@ -239,6 +257,7 @@ int main(void)
 		CHECK(run_plain("--host -p 1") == 2 && output_has("--host takes a value"));
 		CHECK(silent_phase() == 0);
 		CHECK(held_out_phase() == 0);
+		CHECK(log_full_phase() == 0);
 		CHECK(no_leader_phase() == 0);
 		CHECK(run_plain("--cert=none.crt --key=none.key --ca=none.crt") == 1 &&
 		      output_has("cannot read the file (--cert = none.crt)"));

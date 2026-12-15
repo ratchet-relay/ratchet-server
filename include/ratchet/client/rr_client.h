@@ -440,6 +440,11 @@ rrc_status_t rrc_topic_ext(rrc_conn_t *conn, const char *name, const rrc_topic_e
  * RRC_SRV_NO_LEADER. Repair: drop the node, wipe it and add it again.
  */
 #define RRC_HEALTH_CLUSTER_HELD_OUT 8u
+/*
+ * The log of a group on the node found the disk full. The node does not lead that group and takes
+ * no writes for it until space is freed in txlog_dir; it then resumes without a restart.
+ */
+#define RRC_HEALTH_LOG_FULL 16u
 
 /*
  * The health of the node of this connection, leader or not: it is not redirected. Needs monitor

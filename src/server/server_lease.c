@@ -296,8 +296,8 @@ static void e_propose(entry_builder_t *e)
 		return;
 	}
 
-	rr_status_t st = rr_consensus_propose(g->consensus, RR_TXLOG_LEASE, e->len, fill_entry,
-	                                      g->srv->lease_buf, &g->lease_index);
+	rr_status_t st = rr_srvfull_propose(g, RR_TXLOG_LEASE, e->len, fill_entry, g->srv->lease_buf,
+	                                    &g->lease_index);
 
 	if (st != RR_OK) {
 		RR_LOG_WARN("cannot propose the leases, status %d (ack_flush_interval = %llu ms)", (int) st,

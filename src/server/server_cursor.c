@@ -267,8 +267,8 @@ static rr_status_t emit_propose(rr_server_group_t *g, const uint8_t *buf, size_t
 	}
 
 	/* buf is g->srv->cur_buf. It is copied into the entry here, so the next batch may reuse it. */
-	return rr_consensus_propose(g->consensus, RR_TXLOG_CURSOR, len, fill_entry, g->srv->cur_buf,
-	                            &g->cursor_index);
+	return rr_srvfull_propose(g, RR_TXLOG_CURSOR, len, fill_entry, g->srv->cur_buf,
+	                          &g->cursor_index);
 }
 
 static rr_status_t emit_send(rr_server_group_t *g, const uint8_t *buf, size_t len)
@@ -387,8 +387,8 @@ rr_status_t rr_srvcur_seek(rr_server_group_t *g, uint32_t topic_id, const char *
 			return RR_ERR_NOMEM;
 		}
 
-		return rr_consensus_propose(g->consensus, RR_TXLOG_CURSOR, RR_CURSOR_HEAD_BYTES + n,
-		                            fill_entry, buf, &index);
+		return rr_srvfull_propose(g, RR_TXLOG_CURSOR, RR_CURSOR_HEAD_BYTES + n, fill_entry, buf,
+		                          &index);
 	}
 
 	if (g->srv->net == NULL || rr_consensus_leader_id(g->consensus) <= 0) {
@@ -413,8 +413,7 @@ static rr_status_t propose_set(rr_server_group_t *g, const uint8_t *body, size_t
 
 	/* fill_entry copies at once, so the batch buffer is free to hold the payload. */
 	memcpy(g->srv->cur_buf, body, len);
-	return rr_consensus_propose(g->consensus, RR_TXLOG_CURSOR, len, fill_entry, g->srv->cur_buf,
-	                            &index);
+	return rr_srvfull_propose(g, RR_TXLOG_CURSOR, len, fill_entry, g->srv->cur_buf, &index);
 }
 
 rr_status_t rr_srvcur_on_frame(void *ctx, int32_t from, uint8_t type, const uint8_t *body,

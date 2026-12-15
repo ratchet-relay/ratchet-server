@@ -22,6 +22,14 @@ With the reason
 the node serves its other groups: a data group that lists it is not open on it.
 .Xr rr_cluster 1 Cm list-groups
 shows which group.
+.Pp
+With the reason
+.Dq log disk full
+the log of a group on the node found the disk full.
+The node hands that group to another voter and takes no writes for it.
+Free space in
+.Ar txlog_dir :
+the node resumes the group without a restart.
 .Sh OPTIONS
 A value follows
 .Ql =

@@ -60,7 +60,18 @@ uint8_t rr_srvhealth_local(const struct rr_server *srv, uint32_t *reasons)
 		*reasons |= RR_NET_HEALTH_APPLY_STOPPED;
 	}
 
-	if ((*reasons & ~(uint32_t) RR_NET_HEALTH_GROUP_NOT_OPEN) != 0) {
+	bool full = srv->cluster.log_full;
+
+	for (const rr_server_group_t *g = srv->groups; g != NULL && !full; g = g->next) {
+		full = g->log_full;
+	}
+
+	if (full) {
+		*reasons |= RR_NET_HEALTH_LOG_FULL;
+	}
+
+	/* A full log resumes by itself once space is freed, and the other voters lead its group. */
+	if ((*reasons & ~(uint32_t) (RR_NET_HEALTH_GROUP_NOT_OPEN | RR_NET_HEALTH_LOG_FULL)) != 0) {
 		return RR_NET_HEALTH_STATE_UNHEALTHY;
 	}
 

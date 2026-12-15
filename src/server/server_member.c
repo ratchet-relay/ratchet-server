@@ -102,7 +102,7 @@ rr_status_t rr_server_test_propose(rr_server_t *srv, uint32_t group_id, uint8_t 
 	rr_server_group_t *g = rr_server_group_find(srv, group_id);
 
 	return g == NULL ? RR_ERR_NOT_FOUND
-	                 : rr_consensus_propose(g->consensus, kind, len, fill_copy, &payload, index);
+	                 : rr_srvfull_propose(g, kind, len, fill_copy, &payload, index);
 }
 
 bool rr_server_test_admin_ready(const rr_server_t *srv)

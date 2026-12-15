@@ -273,6 +273,13 @@ rr_status_t rr_consensus_propose(rr_consensus_t *c, uint8_t kind, size_t len,
 rr_status_t rr_consensus_recv(rr_consensus_t *c, int32_t from, const rr_consensus_msg_t *msg);
 
 /*
+ * The writer gave back the entries from index on unwritten (ops.write took them, then answered
+ * them RR_ERR_NOSPACE): they are given to ops.write again from the next tick, in order. False, and
+ * nothing changes, when this node holds no entry at index with term: a truncate replaced it.
+ */
+bool rr_consensus_rewrite_from(rr_consensus_t *c, uint64_t index, uint64_t term);
+
+/*
  * Run timers, take the synced index from the ops, commit, and apply. Call it often, and after the
  * writer reports progress. A failure stops the node: every later call returns RR_ERR_IO.
  */
@@ -403,6 +410,8 @@ uint64_t rr_consensus_term(const rr_consensus_t *c);
 /* The election timeout drawn last: from election_timeout_ms up to twice that. */
 uint64_t rr_consensus_election_timer_ms(const rr_consensus_t *c);
 uint64_t rr_consensus_commit_index(const rr_consensus_t *c);
+/* The last entry this node holds: written, or waiting for the log writer. */
+uint64_t rr_consensus_last_index(const rr_consensus_t *c);
 uint64_t rr_consensus_applied_index(const rr_consensus_t *c);
 /* 0 before the first entry */
 uint64_t rr_consensus_applied_term(const rr_consensus_t *c);

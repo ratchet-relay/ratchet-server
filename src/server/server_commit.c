@@ -52,7 +52,7 @@ rr_status_t rr_server_commit(rr_server_t *srv, uint32_t group_id, const rr_txn_p
 
 	fill_ctx_t fc = {.payload = &p};
 
-	return rr_consensus_propose(g->consensus, RR_TXLOG_COMMIT, size, fill_payload, &fc, index);
+	return rr_srvfull_propose(g, RR_TXLOG_COMMIT, size, fill_payload, &fc, index);
 }
 
 typedef struct encoded_ctx {
@@ -108,8 +108,8 @@ rr_status_t rr_srvgroup_commit(rr_server_group_t *g, uint64_t producer_id, uint6
 		return st;
 	}
 
-	return rr_consensus_propose(g->consensus, RR_TXLOG_COMMIT,
-	                            RR_TXN_PAYLOAD_FIXED_BYTES + msgs_len, fill_encoded, &e, index);
+	return rr_srvfull_propose(g, RR_TXLOG_COMMIT, RR_TXN_PAYLOAD_FIXED_BYTES + msgs_len,
+	                          fill_encoded, &e, index);
 }
 
 typedef struct prepare_ctx {
@@ -173,9 +173,9 @@ rr_status_t rr_srvgroup_prepare(rr_server_group_t *g, const char *principal, uin
 		return st;
 	}
 
-	return rr_consensus_propose(g->consensus, RR_TXLOG_PREPARE,
-	                            RR_TXN_PAYLOAD_FIXED_BYTES + RR_PRINCIPAL_HASH_BYTES + msgs_len,
-	                            fill_prepare, &p, index);
+	return rr_srvfull_propose(g, RR_TXLOG_PREPARE,
+	                          RR_TXN_PAYLOAD_FIXED_BYTES + RR_PRINCIPAL_HASH_BYTES + msgs_len,
+	                          fill_prepare, &p, index);
 }
 
 typedef struct decide_ctx {
@@ -216,8 +216,8 @@ rr_status_t rr_srvgroup_decide(rr_server_group_t *g, bool commit, uint64_t prepa
 		return st;
 	}
 
-	return rr_consensus_propose(g->consensus, commit ? RR_TXLOG_COMMIT : RR_TXLOG_ABORT,
-	                            RR_TXN_DECISION_BYTES, fill_decision, &d, index);
+	return rr_srvfull_propose(g, commit ? RR_TXLOG_COMMIT : RR_TXLOG_ABORT, RR_TXN_DECISION_BYTES,
+	                          fill_decision, &d, index);
 }
 
 rr_status_t rr_server_commit_encoded(rr_server_t *srv, uint32_t group_id, uint64_t producer_id,
@@ -264,14 +264,7 @@ rr_status_t rr_server_decide(rr_server_t *srv, uint32_t group_id, bool commit,
 static rr_status_t log_check(const struct rr_server *srv, const rr_server_group_t *g)
 {
 	if (!rr_flusher_failed(g->flusher)) {
-		if (!rr_flusher_full(g->flusher)) {
-			return RR_OK;
-		}
-
-		RR_LOG_ERROR("the transaction log of a group found the disk full and takes no entries on "
-		             "this node (group = %u, txlog_dir = %s)",
-		             (unsigned) g->id, srv->cfg.global.txlog_dir);
-		return RR_ERR_IO;
+		return RR_OK;
 	}
 
 	RR_LOG_ERROR("the transaction log of a group failed a write or sync and takes no more entries "
@@ -304,7 +297,12 @@ static rr_status_t tick_group(struct rr_server *srv, rr_server_group_t *g)
 
 	rr_status_t st = log_check(srv, g);
 
-	return st == RR_OK ? tick_consensus(g) : st;
+	if (st != RR_OK) {
+		return st;
+	}
+
+	rr_srvfull_tick(g);
+	return tick_consensus(g);
 }
 
 rr_status_t rr_server_tick(rr_server_t *srv)
@@ -328,6 +326,7 @@ rr_status_t rr_server_tick(rr_server_t *srv)
 	}
 
 	if (st == RR_OK) {
+		rr_srvfull_tick(&srv->cluster);
 		st = tick_consensus(&srv->cluster);
 	}
 

@@ -62,9 +62,8 @@ static bool ready(struct rr_server *srv, const rr_server_group_t *g, const rr_co
 	                                        rr_consensus_commit_index(g->consensus);
 }
 
-/* The ready voter with the highest log index, ties by the lowest id. NULL when there is none. */
-static const rr_consensus_member_t *pick(struct rr_server *srv, const rr_server_group_t *g,
-                                         const rr_consensus_member_t *table, size_t count)
+const rr_consensus_member_t *rr_srvleader_pick(struct rr_server *srv, const rr_server_group_t *g,
+                                               const rr_consensus_member_t *table, size_t count)
 {
 	const rr_consensus_member_t *best = NULL;
 	uint64_t best_match = 0;
@@ -144,7 +143,7 @@ static void transfer(struct rr_server *srv, rr_server_group_t *g, const rr_net_l
 	}
 
 	if (m->port == 0) {
-		const rr_consensus_member_t *t = pick(srv, g, table, count);
+		const rr_consensus_member_t *t = rr_srvleader_pick(srv, g, table, count);
 
 		if (t == NULL) {
 			RR_LOG_WARN("leader transfer of group %s refused: no other voter is healthy and "

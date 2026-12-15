@@ -137,9 +137,17 @@ typedef struct rr_server_group {
 	bool tail_votes;          /* the log above tail_from makes this node a voter. Raft thread */
 	bool held_mark;           /* the held mark of this copy is on disk. Raft thread */
 	bool held_out;            /* cluster group only: this node lost the copy. Set at start */
+	bool log_full;            /* the log waits for disk space. Raft thread */
 	rr_status_t failed;       /* data group: the failure of its consensus while it ran, or RR_OK */
 	uint64_t tail_from;       /* the applied index + 1 when the log scan started, 0 for none */
 	uint64_t tail_next;       /* the next log index to scan */
+	uint64_t full_since_us;   /* when log_full was set. Raft thread */
+	uint64_t full_warn_us;    /* when the last ERROR about the full log was written */
+	uint64_t writes_sent;     /* appends given to the flusher. Raft thread */
+	/* Written by the flusher thread in on_flushed; writes_answered last, with release. */
+	_Atomic uint64_t give_from;       /* the lowest index given back unwritten, 0 for none */
+	_Atomic uint64_t give_term;       /* the term of the entry at give_from */
+	_Atomic uint64_t writes_answered; /* appends the flusher answered */
 
 	/* The Raft thread sets these. compact_req is the one compaction request, owned by the flusher
 	 * while compact_busy is set. */
@@ -787,6 +795,21 @@ void rr_srvlease_fence_check(rr_server_group_t *g);
 /* Raft thread, each tick after consensus ticked: logs a new leader, a lost one and a new term. */
 void rr_srvleader_watch(rr_server_group_t *g);
 
+/* Raft thread. The ready voter with the highest log index, ties by the lowest id, or NULL. */
+const rr_consensus_member_t *rr_srvleader_pick(struct rr_server *srv, const rr_server_group_t *g,
+                                               const rr_consensus_member_t *table, size_t count);
+
+/*
+ * A log that waits for disk space (server_log_full.c), Raft thread. tick first passes the appends
+ * the flusher gave back to consensus, once every append sent was answered. Then it sets log_full
+ * from the flusher: while set the node is not electable, a leader hands the group to another
+ * voter, and an ERROR repeats each second. propose is rr_consensus_propose, refused with
+ * RR_ERR_TIMEOUT while the log waits, as during a leader transfer.
+ */
+void rr_srvfull_tick(rr_server_group_t *g);
+rr_status_t rr_srvfull_propose(rr_server_group_t *g, uint8_t kind, size_t len,
+                               rr_consensus_fill_fn fill, void *ctx, uint64_t *index);
+
 /* Make the lease lists and the buffer. Call before the network starts. */
 rr_status_t rr_srvlease_init(rr_server_group_t *g);
 
@@ -966,8 +989,9 @@ void rr_srvext_apply_role(rr_server_group_t *g);
 
 /*
  * Extension state of this node (server_extstate.c). The cb is the ext_state op of the apply step.
- * sync gives the consensus module the electable and apply flags that match the state: call it after
- * the consensus module is created. tick repeats the WARN once a second while the node is unhealthy.
+ * sync gives the consensus module the electable and apply flags that match the state and log_full:
+ * call it after the consensus module is created. tick repeats the WARN once a second while the node
+ * is unhealthy.
  */
 void rr_server_ext_state_cb(void *ctx, rr_apply_ext_state_t state, const char *ext,
                             uint32_t topic_id);

@@ -48,6 +48,7 @@ add_library(rr_server STATIC
 	server_members_ask.c
 	server_leader_frame.c
 	server_leader_watch.c
+	server_log_full.c
 	server_net.c
 	server_ops.c
 	server_pidfile.c

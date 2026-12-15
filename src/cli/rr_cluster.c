@@ -45,8 +45,13 @@ static void reasons_text(uint32_t reasons, bool in_group, bool not_open, char *o
 	}
 
 	if (((reasons & RRC_HEALTH_GROUP_NOT_OPEN) != 0 || not_open) && used < cap) {
-		snprintf(out + used, cap - used, "%s%s group not open", used > 0 ? ", " : "",
-		         not_open ? "this" : (in_group ? "another" : "a"));
+		used +=
+		    (size_t) snprintf(out + used, cap - used, "%s%s group not open", used > 0 ? ", " : "",
+			                  not_open ? "this" : (in_group ? "another" : "a"));
+	}
+
+	if ((reasons & RRC_HEALTH_LOG_FULL) != 0 && used < cap) {
+		snprintf(out + used, cap - used, "%slog disk full", used > 0 ? ", " : "");
 	}
 
 	if (out[0] == '\0') {

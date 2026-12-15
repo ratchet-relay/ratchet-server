@@ -36,6 +36,26 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-15 · (this commit) · Protocol, C API and server behavior: a full log disk waits; LOG_FULL
+
+- Before: a node whose log of a data group found the disk full held that group out until rrd
+  restarted: its clients were redirected to the other nodes. A full disk in the cluster group's
+  log stopped the node.
+- Now the node keeps the group and waits for space. It does not stand for election in that group,
+  and a node that leads it hands it to another healthy voter that has every committed entry.
+  While the log waits, a write to the group on that node (`PUBLISH`, a transaction step, and for
+  the cluster group a topic or ACL change) is answered `BUSY` at once, as during a leader transfer;
+  after the hand-off it is redirected to the new leader as usual. Reads of entries already
+  written go on. Once space is freed the node writes what waited and resumes, with no restart.
+- Protocol: new reason bit `RR_NET_HEALTH_LOG_FULL` (16) in `HEALTH_OK` and the rows of
+  `NODE_LIST_OK`. A node with it is `DEGRADED`, not `UNHEALTHY`: other nodes still send
+  it readers.
+- C API: new reason bit `RRC_HEALTH_LOG_FULL` (16) of `rrc_health`.
+- `rr_health` prints `log disk full` and asks to free space in `txlog_dir` (exit 6, degraded);
+  `rr_cluster list-nodes` shows the reason.
+- Impact: optional. Show the new reason bit. An SDK that already retries `BUSY` needs nothing;
+  a single node with a full disk answers `BUSY` until space is freed.
+
 ### 2026-12-15 · (this commit) · C API: pkg-config modules librr_client and librr_protobuf
 
 - C API: `cmake --install` puts `librr_client.pc` and `librr_protobuf.pc` in

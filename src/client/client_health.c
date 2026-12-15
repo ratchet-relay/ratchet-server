@@ -9,7 +9,8 @@ _Static_assert(RRC_HEALTH_OK == (int) RR_NET_HEALTH_STATE_OK &&
                    RRC_HEALTH_EXT_MISSING == RR_NET_HEALTH_EXT_MISSING &&
                    RRC_HEALTH_APPLY_STOPPED == RR_NET_HEALTH_APPLY_STOPPED &&
                    RRC_HEALTH_GROUP_NOT_OPEN == RR_NET_HEALTH_GROUP_NOT_OPEN &&
-                   RRC_HEALTH_CLUSTER_HELD_OUT == RR_NET_HEALTH_CLUSTER_HELD_OUT,
+                   RRC_HEALTH_CLUSTER_HELD_OUT == RR_NET_HEALTH_CLUSTER_HELD_OUT &&
+                   RRC_HEALTH_LOG_FULL == RR_NET_HEALTH_LOG_FULL,
                "the public health values are the wire values");
 
 rrc_status_t rrc_health(rrc_conn_t *c, int *state, uint32_t *reasons)

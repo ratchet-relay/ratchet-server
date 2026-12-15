@@ -4270,6 +4270,82 @@ static int test_synced_damage(bool encrypted)
 	return 0;
 }
 
+#ifdef RR_TEST_HOOKS
+/* Tick until the node's own health has the log-full reason (want) or has none. */
+static int wait_log_full(rr_server_t *srv, bool want)
+{
+	uint8_t state = 0;
+	uint32_t reasons = 0;
+
+	for (int t = 0; t < 5000; t++) {
+		CHECK(rr_server_tick(srv) == RR_OK);
+		CHECK(rr_server_node_health(srv, rr_server_node_id(srv), &state, &reasons) != 0);
+
+		if (((reasons & RR_NET_HEALTH_LOG_FULL) != 0) == want) {
+			CHECK(state == (want ? RR_NET_HEALTH_STATE_DEGRADED : RR_NET_HEALTH_STATE_OK));
+			return 0;
+		}
+
+		rr_clock_sleep_ms(1);
+	}
+
+	return 1;
+}
+
+/* Propose one entry to group: the first goes in, then each is refused while the log is full. */
+static int fill_log(rr_server_t *srv, uint32_t group, uint64_t *held)
+{
+	rr_setting_change_t c = {.key = RR_NET_SETTING_MAX_INFLIGHT_APPENDS, .value = 77};
+	uint8_t setting[RR_SETTING_PAYLOAD_BYTES];
+	uint8_t commit[64];
+	rr_txn_payload_t p = {.producer_id = 1, .txn_seq = 1};
+	bool cluster = group == RR_GROUP_CLUSTER_ID;
+	const uint8_t *payload = cluster ? setting : commit;
+	uint8_t kind = cluster ? RR_TXLOG_SETTING : RR_TXLOG_COMMIT;
+	size_t len = sizeof(setting);
+	uint64_t index = 0;
+
+	CHECK(rr_setting_encode(&c, setting) == RR_OK);
+	CHECK(cluster || rr_txn_payload_encode(&p, commit, sizeof(commit), &len) == RR_OK);
+	CHECK(rr_server_test_log_full(srv, group, RR_ERR_NOSPACE) == RR_OK);
+	CHECK(rr_server_test_propose(srv, group, kind, payload, len, held) == RR_OK);
+	CHECK(wait_log_full(srv, true) == 0);
+	CHECK(rr_server_test_propose(srv, group, kind, payload, len, &index) == RR_ERR_TIMEOUT);
+	CHECK(tick_for(srv, 1500) == 0 && wait_log_full(srv, true) == 0);
+	CHECK(rr_server_is_leader(srv, group) && rr_server_applied_index(srv, group) < *held);
+	CHECK(rr_server_test_log_full(srv, group, RR_OK) == RR_OK);
+	return 0;
+}
+#endif
+
+/*
+ * A single node whose log finds the disk full keeps its groups: it refuses writes at once, stays
+ * the leader and resumes when space is back, without a restart. The cluster group the same.
+ */
+static int test_log_full_alone(void)
+{
+#ifdef RR_TEST_HOOKS
+	static rr_config_t cfg;
+	rr_server_t *srv = NULL;
+	uint64_t held = 0;
+	uint64_t index = 0;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(&cfg, false);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(default_ready(srv) == 0);
+	CHECK(fill_log(srv, RR_GROUP_DEFAULT_ID, &held) == 0);
+	CHECK(run_to(srv, held) == 0 && wait_log_full(srv, false) == 0);
+	CHECK(commit_n(srv, 3, 1, &index) == 0 && run_to(srv, index) == 0);
+	CHECK(fill_log(srv, RR_GROUP_CLUSTER_ID, &held) == 0);
+	CHECK(run_cluster(srv, held) == 0 && wait_log_full(srv, false) == 0);
+	CHECK(set_setting(srv, RR_NET_SETTING_MAX_FRAME_BYTES, 2u << 20) == 0);
+	rr_server_destroy(srv);
+#endif
+	return 0;
+}
+
 int main(void)
 {
 	if (test_snapshot_recv(false) != 0 || test_snapshot_recv(true) != 0 ||
@@ -4289,7 +4365,8 @@ int main(void)
 	    test_group_open_fails() != 0 || test_group_open_lasting() != 0 ||
 	    test_group_open_applied_read() != 0 || test_topic_folder_removed() != 0 ||
 	    test_group_delete() != 0 || test_ext_file() != 0 || test_run_and_stop() != 0 ||
-	    test_synced_damage(false) != 0 || test_synced_damage(true) != 0) {
+	    test_synced_damage(false) != 0 || test_synced_damage(true) != 0 ||
+	    test_log_full_alone() != 0) {
 		clean();
 		return 1;
 	}

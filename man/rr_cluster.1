@@ -128,6 +128,11 @@ A node with the reason
 serves its other groups:
 .Cm list-groups
 shows the group.
+A node with the reason
+.Dq log disk full
+needs space in its
+.Ar txlog_dir ;
+it resumes without a restart.
 The leader role is the leader of the cluster group.
 .Pp
 The exit code is 0 when every node is ok, 6 when one is degraded or unknown, 7 when one is
