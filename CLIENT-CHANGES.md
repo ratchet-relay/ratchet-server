@@ -62,6 +62,28 @@ Newest first.
 - C API (Optional): `rrc_server_info_t` gains `uint32_t max_in_flight` at the end. The librr_client
   API still sends one request at a time.
 
+### 2026-12-15 · (this commit) · C API: message headers on rrc_publish and consumed messages
+
+- Before: `rrc_publish` always sent an empty header block, and `rrc_consumer_next` dropped the
+  header block of each delivered message. No C call could send or read headers.
+- Now `rrc_publish` takes two more parameters after `value_len`: `const rrc_header_t *headers`
+  and `size_t header_count` (NULL and 0 for none). The headers are sent in their order; a name
+  may repeat. New `rrc_header_t` (name, name length, value, value length) and the constants
+  `RRC_HEADER_NAME_MAX` (32), `RRC_HEADER_VALUE_MAX` (512), `RRC_HEADERS_MAX` (8) and
+  `RRC_HEADER_BROKER_PREFIX` (`"rr."`), the same limits as the server's.
+- New `RRC_ERR_ARG` cases of `rrc_publish`, checked before anything is sent: `headers` NULL with
+  a count, more than 8 headers, a NULL name, a name that is empty, longer than 32 bytes, has a
+  byte outside `[A-Za-z0-9._-]` or starts with `rr.` in any case, a value above 512 bytes, a NULL
+  value with a length. The server would answer each of them with `BAD_REQUEST`; it still checks.
+- `rrc_message_t` gains `header_count` and two private fields (`headers_`, `headers_len_`); the
+  struct grows from 88 to 104 bytes on 64-bit platforms. New `rrc_message_header(m, index, &h)`
+  returns header `index` as views into the batch, valid as long as the key and value.
+  `RRC_ERR_ARG` for a NULL argument or an index at or above `header_count`. Names that start
+  with `rr.` are the broker's; the broker adds none today.
+- No protocol or server change: the PUBLISH record and the BATCH entry always carried the block.
+- Impact: Required for every caller of `rrc_publish`: add `NULL, 0` before `result`. Optional
+  otherwise: a consumer may read the headers.
+
 ### 2026-12-15 · (this commit) · C API: a consumer reconnects; rrc_consumer_ping
 
 - Before: after any failure other than an end for good, the connection of an `rrc_consumer_t`

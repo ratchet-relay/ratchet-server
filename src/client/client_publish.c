@@ -6,12 +6,18 @@
 #include "client_conn_internal.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/core/topic_name.h"
+#include "ratchet/format/hdrblock.h"
 #include "ratchet/format/record.h"
 #include "ratchet/net/client_frame.h"
 
 _Static_assert(RRC_ID_BYTES == RR_IDEM_KEY_BYTES, "the public id size is the record id size");
 _Static_assert(RRC_PUBLISH_OK == RR_NET_MSG_OK && RRC_PUBLISH_CONFLICT == RR_NET_MSG_CONFLICT,
                "the public publish results are the wire statuses");
+_Static_assert(RRC_HEADER_NAME_MAX == RR_HDR_NAME_MAX && RRC_HEADER_VALUE_MAX == RR_HDR_VALUE_MAX &&
+                   RRC_HEADERS_MAX == RR_HDR_CLIENT_COUNT_MAX,
+               "the public header limits are the format's");
+_Static_assert(sizeof(RRC_HEADER_BROKER_PREFIX) == sizeof(RR_HDR_BROKER_PREFIX),
+               "the public broker prefix is the format's");
 
 static bool id_is_zero(const uint8_t *id)
 {
@@ -24,17 +30,60 @@ static bool id_is_zero(const uint8_t *id)
 	return any == 0;
 }
 
+/* Encode the headers into out. RRC_ERR_ARG for any header that the server would refuse. */
+static rrc_status_t encode_headers(const rrc_header_t *headers, size_t count, uint8_t *out,
+                                   size_t cap, size_t *len)
+{
+	rr_header_t hdrs[RRC_HEADERS_MAX];
+	size_t checked = 0;
+
+	for (size_t i = 0; i < count; i++) {
+		const rrc_header_t *h = &headers[i];
+
+		if (h->name == NULL || h->name_len > RRC_HEADER_NAME_MAX ||
+		    h->value_len > RRC_HEADER_VALUE_MAX || (h->value == NULL && h->value_len != 0)) {
+			return RRC_ERR_ARG;
+		}
+
+		hdrs[i].name = h->name;
+		hdrs[i].name_len = (uint16_t) h->name_len;
+		hdrs[i].value = h->value;
+		hdrs[i].value_len = (uint16_t) h->value_len;
+	}
+
+	if (rr_hdrblock_encode(hdrs, count, out, cap, len) != RR_OK ||
+	    rr_hdrblock_client_check(out, *len, &checked) != RR_OK) {
+		return RRC_ERR_ARG;
+	}
+
+	return RRC_OK;
+}
+
 rrc_status_t rrc_publish(rrc_conn_t *c, const char *topic, const uint8_t *id, const void *key,
-                         size_t key_len, const void *value, size_t value_len, int *result)
+                         size_t key_len, const void *value, size_t value_len,
+                         const rrc_header_t *headers, size_t header_count, int *result)
 {
 	if (c == NULL || topic == NULL || !rr_topic_name_valid(topic) || id == NULL || id_is_zero(id) ||
 	    (key == NULL && key_len != 0) || (value == NULL && value_len != 0) ||
-	    key_len > UINT32_MAX || value_len > UINT32_MAX) {
+	    key_len > UINT32_MAX || value_len > UINT32_MAX || (headers == NULL && header_count != 0) ||
+	    header_count > RRC_HEADERS_MAX) {
 		return RRC_ERR_ARG;
 	}
 
 	rr_record_t rec = {0};
 	size_t rec_len = 0;
+	uint8_t block[RR_HDRBLOCK_MIN_BYTES + RR_HDR_CLIENT_BYTES_MAX];
+
+	if (header_count > 0) {
+		size_t block_len = 0;
+
+		if (encode_headers(headers, header_count, block, sizeof(block), &block_len) != RRC_OK) {
+			return RRC_ERR_ARG;
+		}
+
+		rec.hdr_block = block;
+		rec.hdr_block_len = (uint32_t) block_len;
+	}
 
 	memcpy(rec.idem_key, id, RRC_ID_BYTES);
 	rec.key = key;

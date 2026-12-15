@@ -133,10 +133,10 @@ static int test_split_leaders(void)
 	CHECK(split_leaders(&data, &cluster) == 0);
 	CHECK(connect_as("admin", data, &a) == 0 && connect_as("user", data, &u) == 0);
 	CHECK(create(a, "split") == 0);
-	CHECK(rrc_publish(u, "split", id, NULL, 0, "x", 1, NULL) == RRC_ERR_SERVER);
+	CHECK(rrc_publish(u, "split", id, NULL, 0, "x", 1, NULL, 0, NULL) == RRC_ERR_SERVER);
 	CHECK(rrc_last_server_error(u) == RRC_SRV_DENIED);
 	CHECK(grant(a, "split") == 0);
-	CHECK(rrc_publish(u, "split", id, NULL, 0, "x", 1, NULL) == RRC_OK);
+	CHECK(rrc_publish(u, "split", id, NULL, 0, "x", 1, NULL, 0, NULL) == RRC_OK);
 	rrc_close(a);
 	rrc_close(u);
 	return 0;
@@ -195,7 +195,7 @@ static int test_stale_rules(void)
 	CHECK(rrc_last_server_error(l) == RRC_SRV_BUSY);
 
 	CHECK(make_data_leader(cut) == 0);
-	CHECK(rrc_publish(u, "reuse", id, NULL, 0, "x", 1, NULL) == RRC_ERR_SERVER);
+	CHECK(rrc_publish(u, "reuse", id, NULL, 0, "x", 1, NULL, 0, NULL) == RRC_ERR_SERVER);
 	CHECK(rrc_last_server_error(u) == RRC_SRV_BUSY);
 
 	/* The node hears from the cluster group again: the rule is gone. */
@@ -205,11 +205,11 @@ static int test_stale_rules(void)
 		rr_clock_sleep_ms(25);
 	}
 
-	rrc_status_t rc = rrc_publish(u, "reuse", id, NULL, 0, "x", 1, NULL);
+	rrc_status_t rc = rrc_publish(u, "reuse", id, NULL, 0, "x", 1, NULL, 0, NULL);
 
 	for (int t = 0; t < 600 && rrc_last_server_error(u) == RRC_SRV_BUSY; t++) {
 		rr_clock_sleep_ms(50);
-		rc = rrc_publish(u, "reuse", id, NULL, 0, "x", 1, NULL);
+		rc = rrc_publish(u, "reuse", id, NULL, 0, "x", 1, NULL, 0, NULL);
 	}
 
 	CHECK(rc == RRC_ERR_SERVER && rrc_last_server_error(u) == RRC_SRV_DENIED);

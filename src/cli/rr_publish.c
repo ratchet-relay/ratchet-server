@@ -224,9 +224,9 @@ int main(int argc, char **argv)
 	int result = RRC_PUBLISH_OK;
 	rrc_status_t st = RRC_OK;
 
-	CLI_RETRY(
-	    st, c,
-	    rrc_publish(c, argv[optind], id, message_key, key_len, value_buf, value_len, &result));
+	CLI_RETRY(st, c,
+	          rrc_publish(c, argv[optind], id, message_key, key_len, value_buf, value_len, NULL, 0,
+	                      &result));
 
 	if (st != RRC_OK) {
 		rc = cli_report("rr_publish", c, st);
