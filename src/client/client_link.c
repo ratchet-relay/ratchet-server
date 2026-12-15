@@ -198,6 +198,15 @@ rrc_status_t rrci_link_send(rrc_conn_t *c, uint8_t type, const uint8_t *body, si
 	return rc;
 }
 
+static void mark_rx(rrc_conn_t *c)
+{
+	uint64_t now = 0;
+
+	if (rr_clock_monotonic_us(&now) == RR_OK) {
+		c->last_rx_us = now;
+	}
+}
+
 static rrc_status_t answer_ping(rrc_conn_t *c, const uint8_t *body, size_t len)
 {
 	uint64_t token = 0;
@@ -235,6 +244,8 @@ rrc_status_t rrci_link_recv(rrc_conn_t *c, uint8_t *type, uint8_t *body, size_t 
 		if (rr_net_frame_check(hdr, body, fh.body_len) != RR_OK) {
 			return RRC_ERR_PROTOCOL;
 		}
+
+		mark_rx(c);
 
 		if (fh.type == RR_NET_FRAME_PING) {
 			rc = answer_ping(c, body, fh.body_len);
@@ -360,6 +371,8 @@ rrc_status_t rrci_link_recv_wait(rrc_conn_t *c, uint32_t wait_ms, rrci_buf_t *bu
 		if (rr_net_frame_check(hdr, buf->data, fh.body_len) != RR_OK) {
 			return RRC_ERR_PROTOCOL;
 		}
+
+		mark_rx(c);
 
 		if (fh.type == RR_NET_FRAME_PING) {
 			rc = answer_ping(c, buf->data, fh.body_len);

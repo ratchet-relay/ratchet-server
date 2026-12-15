@@ -832,10 +832,22 @@ typedef struct rrc_consumer rrc_consumer_t;
 #define RRC_START_EARLIEST 1u /* at the first message kept: the deleted ones are skipped */
 #define RRC_START_LATEST 2u   /* after the last message: only new ones come */
 
+#define RRC_CONSUMER_NODES_MAX 16u /* more nodes to dial: as many as the largest group */
+
+/*
+ * The client keepalive of rrc_consumer_next. The minimum is our choice, so that tests run fast; the
+ * server's own minimum is 1,000. The maximum is the server's.
+ */
+#define RRC_CONSUMER_KEEPALIVE_MIN_MS 100u
+#define RRC_CONSUMER_KEEPALIVE_MAX_MS 3600000u
+
 typedef struct rrc_consumer_options {
-	uint32_t batch_max_messages; /* 0: the server default; at most RRC_BATCH_MESSAGES_MAX */
-	uint32_t batch_max_bytes;    /* 0: the server default; the server cuts it to its maximum */
-	uint32_t start;              /* RRC_START_*, 0 is RRC_START_RESUME */
+	uint32_t batch_max_messages;   /* 0: the server default; at most RRC_BATCH_MESSAGES_MAX */
+	uint32_t batch_max_bytes;      /* 0: the server default; the server cuts it to its maximum */
+	uint32_t start;                /* RRC_START_*, 0 is RRC_START_RESUME; a reconnect resumes */
+	uint32_t keepalive_ms;         /* 0 is 30,000; else RRC_CONSUMER_KEEPALIVE_MIN_MS to _MAX_MS */
+	const rrc_found_node_t *nodes; /* more nodes for a reconnect, copied at open; may be NULL */
+	size_t node_count;             /* at most RRC_CONSUMER_NODES_MAX */
 } rrc_consumer_options_t;
 
 typedef struct rrc_message {
@@ -867,9 +879,12 @@ typedef struct rrc_batch {
  * opts->server_id is a prefix when more than one node can answer. copts may be NULL for the
  * defaults. A second consumer of one name stands by and gets no messages until the first is gone.
  * copts->start applies only when no consumer of the name is open: a standby keeps the place.
- * RRC_ERR_ARG: a NULL or empty name, a name that is too long, batch_max_messages above
- * RRC_BATCH_MESSAGES_MAX, or an unknown start. RRC_ERR_SERVER: the server refused, and
- * *server_error (may be NULL) is the RRC_SRV_* code, for example RRC_SRV_DENIED,
+ * RRC_ERR_ARG: a NULL or empty name, a name that is too long, opts->host longer than
+ * RRC_NODE_HOST_MAX, batch_max_messages above RRC_BATCH_MESSAGES_MAX, an unknown start, a
+ * keepalive_ms other than 0 outside RRC_CONSUMER_KEEPALIVE_MIN_MS (100, our choice; the server
+ * takes 1,000) to RRC_CONSUMER_KEEPALIVE_MAX_MS, node_count above RRC_CONSUMER_NODES_MAX, nodes
+ * NULL with a count, or a node with an empty host or port 0. RRC_ERR_SERVER: the server refused,
+ * and *server_error (may be NULL) is the RRC_SRV_* code, for example RRC_SRV_DENIED,
  * RRC_SRV_UNKNOWN_TOPIC, RRC_SRV_CURSOR_BEHIND_RETENTION (with RRC_START_RESUME: open again with
  * RRC_START_EARLIEST or RRC_START_LATEST to skip the deleted messages), RRC_SRV_BUSY (try again
  * later), RRC_SRV_NO_LEADER (try again later), RRC_SRV_STOPPING (the node refused the hello or
@@ -894,10 +909,23 @@ void rrc_consumer_close(rrc_consumer_t *consumer);
  * rrc_consumer_close on it.
  * RRC_ERR_ENDED: the server ended the subscription for good (RRC_SRV_TOPIC_DELETED,
  * RRC_SRV_UNKNOWN_TOPIC, RRC_SRV_DENIED, RRC_SRV_CURSOR_BEHIND_RETENTION or RRC_SRV_BAD_REQUEST in
- * rrc_consumer_server_error); every later call returns it too. Any other failure closes the
- * connection of the consumer, and later calls return RRC_ERR_IO: close it and open a new one.
- * RRC_ERR_SERVER with RRC_SRV_STOPPING is such a failure, not an end: the node stops, and a new
- * consumer on another node goes on from the last acknowledged batch.
+ * rrc_consumer_server_error); every later call returns it too.
+ *
+ * Reconnect: a call on a closed connection first dials one round, once each in this order: the
+ * node that served last (left out when it sent RRC_SRV_STOPPING), opts->host, then copts->nodes;
+ * an address is tried once. Each try follows redirects and subscribes with RRC_START_RESUME,
+ * whatever copts->start was, so messages that were not acknowledged come again. The first try
+ * always runs; no later one starts after timeout_ms, and each is bounded by opts->timeout_ms. The
+ * round never sleeps. When every try fails the call returns the last one's failure at once, for
+ * example RRC_ERR_SERVER with RRC_SRV_BUSY (see rrc_not_taken): the caller waits and calls again.
+ * A refusal for good ends the consumer with RRC_ERR_ENDED. A connection that drops during the call
+ * (a failed read, a pushed error such as RRC_SRV_STOPPING, a dead keepalive) closes and starts the
+ * round in the same call when time is left, at most one round per call; else the next call dials.
+ * RRC_ERR_PROTOCOL closes the connection without a round in that call.
+ *
+ * Keepalive: after keepalive_ms with no frame from the server the call sends a PING, at most one
+ * per keepalive_ms; after 3 x keepalive_ms with none the connection is dead: RRC_ERR_TIMEOUT, or a
+ * reconnect when time is left. Only this call watches the link: see rrc_consumer_ping.
  */
 rrc_status_t rrc_consumer_next(rrc_consumer_t *consumer, uint32_t timeout_ms, rrc_batch_t *batch);
 
@@ -910,7 +938,8 @@ rrc_status_t rrc_consumer_next(rrc_consumer_t *consumer, uint32_t timeout_ms, rr
  * RRC_OK without sending anything for a batch that the consumer no longer stands at, after the
  * server moved it to another point (its messages come again). RRC_ERR_ARG: a batch with count 0,
  * or a sequence outside the batch. RRC_ERR_ENDED as for rrc_consumer_next. A failed write closes
- * the connection of the consumer, as in rrc_consumer_next.
+ * the connection of the consumer. On a closed connection it returns RRC_ERR_IO and does not dial:
+ * the next rrc_consumer_next reconnects, and the messages come again.
  */
 rrc_status_t rrc_consumer_ack(rrc_consumer_t *consumer, const rrc_batch_t *batch);
 rrc_status_t rrc_consumer_ack_to(rrc_consumer_t *consumer, const rrc_batch_t *batch,
@@ -936,18 +965,32 @@ rrc_status_t rrc_consumer_ack_to(rrc_consumer_t *consumer, const rrc_batch_t *ba
  * place; this is the one BUSY that may follow a request that was taken), RRC_SRV_NO_LEADER (not
  * taken: seek again later), RRC_SRV_DENIED. A refusal keeps the subscription and the connection,
  * so the seek can be made again. But when batches arrived before the refusal they are lost to this
- * connection: the next rrc_consumer_next then closes it and returns RRC_ERR_IO, unless a seek
- * succeeded first.
+ * connection: the next rrc_consumer_next then closes it and reconnects, and they come again, unless
+ * a seek succeeded first.
  * RRC_ERR_TIMEOUT: no reply in timeout_ms; it is not known whether the place moved. That and any
- * other failure close the connection, as in rrc_consumer_next. RRC_ERR_ENDED as there.
+ * other failure close the connection. On a closed connection the seek returns RRC_ERR_IO and does
+ * not dial: rrc_consumer_next reconnects. RRC_ERR_ENDED as there.
  */
 rrc_status_t rrc_consumer_seek(rrc_consumer_t *consumer, uint8_t kind, uint64_t value,
                                uint64_t *cursor);
 
+/*
+ * Write one PING, to keep the connection while the caller works on a batch for longer than the
+ * server's keepalive ([server] client_keepalive_ms, 3 x of it is the cut). It never reads: the
+ * PONG is skipped by the next rrc_consumer_next. It does not help against the server's send stall
+ * ([server] client_send_stall_ms): while frames wait to go out, a client that reads nothing for
+ * that long is cut. RRC_OK: written. RRC_ERR_IO on a closed connection, which it does not dial.
+ * RRC_ERR_ENDED as for rrc_consumer_next. A failed write closes the connection.
+ */
+rrc_status_t rrc_consumer_ping(rrc_consumer_t *consumer);
+
+/* How many times rrc_consumer_next reconnected the consumer. */
+int rrc_consumer_reconnects(const rrc_consumer_t *consumer);
+
 /* The code of the last RRC_ERR_SERVER or RRC_ERR_ENDED on this consumer, else RRC_SRV_NONE. */
 int rrc_consumer_server_error(const rrc_consumer_t *consumer);
 
-/* The node that serves the consumer: the one it followed a redirect to, if any. */
+/* The node of the last connection: the one it followed a redirect to, if any. */
 const char *rrc_consumer_peer_host(const rrc_consumer_t *consumer);
 uint16_t rrc_consumer_peer_port(const rrc_consumer_t *consumer);
 

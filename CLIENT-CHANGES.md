@@ -36,6 +36,48 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-15 · (this commit) · C API: a consumer reconnects; rrc_consumer_ping
+
+- Before: after any failure other than an end for good, the connection of an `rrc_consumer_t`
+  stayed closed, and every later `rrc_consumer_next`, `ack`, `ack_to` and `seek` returned
+  `RRC_ERR_IO`: the caller closed the consumer and opened a new one. A pushed `STOPPING` came
+  back as `RRC_ERR_SERVER` from `next` in the same way. After a refused seek that read past a
+  batch, the next `next` returned `RRC_ERR_IO`. The library sent no PING of its own.
+- Now `rrc_consumer_next` on a closed connection dials one round: the node that served last (left
+  out when it pushed `STOPPING`), `opts->host`, then the new `copts->nodes`, each address once.
+  Each try follows redirects and subscribes with RESUME, whatever `copts->start` was, so
+  messages that were not acknowledged come again (without the redelivered flag when another node
+  sends them). The first try always runs; no later try starts after the call's `timeout_ms`; each
+  is bounded by `rrc_options_t.timeout_ms`. The round never sleeps: when every try fails, `next`
+  returns the last failure at once (classify it with `rrc_not_taken`). A refusal for good during
+  the round ends the consumer with `RRC_ERR_ENDED`. A connection that drops during `next` (a
+  failed read, a pushed error that is not an end, a dead keepalive) starts the round in the same
+  call when time is left, at most one round per call; `RRC_ERR_PROTOCOL` makes no round in that
+  call. The refused-seek case now reconnects and the read-past batches come again. `ack`,
+  `ack_to`, `seek` and the new `rrc_consumer_ping` never dial: on a closed connection they return
+  `RRC_ERR_IO`, and an ack of a batch from before a reconnect returns `RRC_OK` and sends nothing.
+- New fields at the end of `rrc_consumer_options_t`: `keepalive_ms` (0 is 30,000 ms, else
+  `RRC_CONSUMER_KEEPALIVE_MIN_MS` 100 to `RRC_CONSUMER_KEEPALIVE_MAX_MS` 3,600,000; the server's
+  own minimum is 1,000), `nodes` and `node_count` (at most `RRC_CONSUMER_NODES_MAX`, 16, of
+  `rrc_found_node_t`; copied at open). Inside `next` the library sends a PING after
+  `keepalive_ms` with no frame, at most one per `keepalive_ms`, and calls the link dead after
+  3 x `keepalive_ms` with no frame and a PING unanswered for `keepalive_ms`.
+- New functions: `rrc_consumer_ping` writes one PING (for a caller that works on a batch longer
+  than the server's keepalive; it does not help against `client_send_stall_ms`), and
+  `rrc_consumer_reconnects` counts the reconnects of `next`.
+- New `RRC_ERR_ARG` cases at open: `opts->host` longer than `RRC_NODE_HOST_MAX` (253, the DNS
+  limit), a keepalive or node list out of range, `nodes` NULL with a count, a node with an empty
+  or unterminated host or port 0.
+- `rrc_consumer_peer_host` and `rrc_consumer_peer_port` name the node of the last connection,
+  which after a failed round is the last one tried.
+- Impact: Required for code that fills `rrc_consumer_options_t` by position: three fields were
+  added, and `-Wmissing-field-initializers` flags a short positional initializer; use designated
+  initializers or `{0}`. Optional otherwise: a caller that closes and reopens on a lost
+  connection, `NO_LEADER`, `BUSY`, `STOPPING` or `NOT_ACCEPTING` keeps working, and may drop its
+  own loop: pass `nodes`, call `next` again after a failure (with its own backoff for what
+  `rrc_not_taken` marks), and read `rrc_consumer_reconnects` instead of counting opens. A caller
+  that relied on `next` returning `RRC_ERR_IO` forever after a failure now sees it reconnect.
+
 ### 2026-12-15 · (this commit) · Server behavior: each BATCH entry carries the redelivered flag
 
 - Before: in a `BATCH` the server set `RR_NET_DELIVER_REDELIVERED` only in the head, from the
