@@ -360,7 +360,9 @@ void rr_srvsub_close_group(rr_server_group_t *g)
 	client_req_t *req = srv->cl_pending;
 	rr_sub_t **link = &srv->subs;
 
-	if (req != NULL && req->type == RR_NET_FRAME_SEEK && req->group == g) {
+	/* A SEEK, or a SUBSCRIBE that moves its cursor, waits in cl_pending for a SET in the group. */
+	if (req != NULL && (req->type == RR_NET_FRAME_SEEK || req->type == RR_NET_FRAME_SUBSCRIBE) &&
+	    req->group == g) {
 		srv->cl_pending = NULL;
 		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_BUSY);
 		rr_srvcl_complete(srv, req);

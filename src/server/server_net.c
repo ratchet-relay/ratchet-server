@@ -90,7 +90,7 @@ static rr_status_t net_recv(void *ctx, uint32_t group_id, int32_t from,
 	rr_server_group_t *g = group_of(srv, group_id, from);
 
 	/* A refusal would close the link, which the other groups of the node share. */
-	if (g == NULL || g->held_out) {
+	if (g == NULL || g->held_out || g->failed != RR_OK) {
 		return RR_OK;
 	}
 
@@ -105,13 +105,13 @@ static rr_status_t net_recv(void *ctx, uint32_t group_id, int32_t from,
 	rr_status_t st = note_join(g, msg);
 
 	if (st != RR_OK || vote_blocked(g, msg)) {
-		return st;
+		return rr_server_group_fail(g, st, true);
 	}
 
 	st = rr_srvadmit_sender(g, from, msg);
 
 	if (st != RR_OK) {
-		return st;
+		return rr_server_group_fail(g, st, true);
 	}
 
 	/* A refusal would close the link, which the other groups of the node share. */
@@ -130,15 +130,17 @@ static rr_status_t net_recv(void *ctx, uint32_t group_id, int32_t from,
 
 	if (st == RR_ERR_CORRUPT) {
 		RR_LOG_ERROR("the copy of group %u here disagrees with node %d (term %llu) on a committed "
-		             "log entry (applied %llu), so this node stops. A cluster node restored from a "
-		             "disk copy is not supported: drop the node, wipe it and add it again "
-		             "(group = %u, txlog_dir = %s)",
+		             "log entry (applied %llu), so %s. A cluster node restored from a disk copy is "
+		             "not supported: drop the node, wipe it and add it again (group = %u, "
+		             "txlog_dir = %s)",
 		             (unsigned) g->id, (int) from, (unsigned long long) msg->term,
 		             (unsigned long long) rr_consensus_applied_index(g->consensus),
+		             g == &srv->cluster ? "this node stops"
+		                                : "the group is held out on this node until rrd restarts",
 		             (unsigned) g->id, srv->cfg.global.txlog_dir);
 	}
 
-	return st;
+	return rr_server_group_fail(g, st, st != RR_ERR_CORRUPT);
 }
 
 rr_status_t rr_server_net_pump(struct rr_server *srv)
