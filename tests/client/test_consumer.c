@@ -13,6 +13,7 @@
 #include "ratchet/core/log.h"
 #include "ratchet/core/macros.h"
 #include "ratchet/format/record.h"
+#include "ratchet/format/topic_payload.h"
 #include "ratchet/net/client_frame.h"
 #include "ratchet/net/frame.h"
 #include "ratchet/net/protocol.h"
@@ -300,6 +301,7 @@ static int stop_cluster(void)
 	}
 
 	tc_set_window(0);
+	tc_set_client_keepalive(0);
 
 #ifdef RR_TEST_HOOKS
 	uint64_t held = rrc_test_memory_in_use();
@@ -2626,6 +2628,473 @@ static int test_cluster_stop_serving_node(void)
 	return 0;
 }
 
+/* The three nodes of the cluster, for copts->nodes. */
+static void all_nodes(rrc_found_node_t *nodes)
+{
+	memset(nodes, 0, sizeof(*nodes) * TC_NODES);
+
+	for (int i = 0; i < TC_NODES; i++) {
+		nodes[i].port = tc_ports[i];
+		snprintf(nodes[i].host, sizeof(nodes[i].host), "127.0.0.1");
+	}
+}
+
+/* The leader of the data group and the two other nodes. */
+static int leader_and_followers(int *leader, int *f1, int *f2)
+{
+	uint64_t end = now_ms() + 20000u;
+
+	while ((*leader = tc_leader()) < 0) {
+		CHECK(now_ms() < end);
+		rr_clock_sleep_ms(50);
+	}
+
+	*f1 = (*leader + 1) % TC_NODES;
+	*f2 = (*leader + 2) % TC_NODES;
+	return 0;
+}
+
+/* Open a consumer that the given node serves: a node that leads sends it elsewhere. */
+static int open_served_by(int node, const char *topic, const char *name,
+                          const rrc_consumer_options_t *copts, rrc_consumer_t **out)
+{
+	opt_t u;
+	int code = 0;
+
+	cluster_opts(&u, tc_ports[node], "user");
+
+	for (int attempt = 0; attempt < 100; attempt++) {
+		CHECK(open_settled(&u.o, topic, name, copts, out, &code) == RRC_OK);
+
+		if (rrc_consumer_peer_port(*out) == tc_ports[node]) {
+			return 0;
+		}
+
+		rrc_consumer_close(*out);
+		*out = NULL;
+		rr_clock_sleep_ms(100);
+	}
+
+	return 1;
+}
+
+/* Wait for the first batch of a standby that takes over. */
+static int first_batch(rrc_consumer_t *c, uint32_t wait_ms, rrc_batch_t *b)
+{
+	uint64_t end = now_ms() + wait_ms;
+
+	do {
+		CHECK(now_ms() < end);
+		CHECK(rrc_consumer_next(c, 1000, b) == RRC_OK);
+	} while (b->count == 0);
+
+	return 0;
+}
+
+/* A, the active consumer on f1, read 1 to 6 and just acked 4; B of one name stands by on f2. */
+static int standby_setup(const char *topic, uint8_t tag, int *f1, int *f2, rrc_consumer_t **a,
+                         rrc_consumer_t **b)
+{
+	rrc_found_node_t nodes[TC_NODES];
+	rrc_consumer_options_t copts = {
+	    .batch_max_messages = 2, .nodes = nodes, .node_count = TC_NODES};
+	opt_t adm;
+	opt_t u;
+	rrc_conn_t *admin = NULL;
+	rrc_conn_t *pub = NULL;
+	rrc_batch_t keep;
+	rrc_batch_t none;
+	int leader = -1;
+
+	cluster_opts(&adm, tc_ports[0], "admin");
+	CHECK(rrc_connect(&adm.o, &admin) == RRC_OK);
+	CHECK(create_topic(admin, topic) == 0);
+	rrc_close(admin);
+	cluster_opts(&u, tc_ports[0], "user");
+	CHECK(rrc_connect(&u.o, &pub) == RRC_OK);
+
+	for (uint32_t n = 1; n <= 6; n++) {
+		CHECK(publish_n(pub, topic, n, tag) == 0);
+	}
+
+	rrc_close(pub);
+	all_nodes(nodes);
+	CHECK(leader_and_followers(&leader, f1, f2) == 0);
+	CHECK(open_served_by(*f1, topic, "app", &copts, a) == 0);
+	CHECK(read_keep(*a, 1, 4, tag, &keep) == 0);
+	CHECK(open_served_by(*f2, topic, "app", &copts, b) == 0);
+
+	/* The standby gets nothing while A holds the stream. */
+	for (uint64_t end = now_ms() + 500u; now_ms() < end;) {
+		CHECK(rrc_consumer_next(*b, 100, &none) == RRC_OK && none.count == 0);
+	}
+
+	/* The ack comes last, so that no periodic cursor flush has sent it before a close. */
+	CHECK(read_range(*a, 5, 6, tag) == 0);
+	CHECK(rrc_consumer_ack(*a, &keep) == RRC_OK);
+	return 0;
+}
+
+/* B continues where A stood: 5 and 6, which A had but did not ack, then new messages. */
+static int standby_continues(rrc_consumer_t *b, const rrc_batch_t *first, const char *topic,
+                             uint8_t tag)
+{
+	opt_t u;
+	rrc_conn_t *pub = NULL;
+	int leader = -1;
+	int f1 = -1;
+	int f2 = -1;
+
+	CHECK(first->first_sequence == 5 && is_message_n(&first->messages[0], 5, tag));
+
+	for (size_t i = 0; i < first->count; i++) {
+		CHECK(!first->messages[i].redelivered);
+	}
+
+	if (first->last_sequence < 6) {
+		CHECK(read_range(b, 6, 6, tag) == 0);
+	}
+
+	CHECK(leader_and_followers(&leader, &f1, &f2) == 0);
+	cluster_opts(&u, tc_ports[leader], "user");
+	CHECK(rrc_connect(&u.o, &pub) == RRC_OK);
+
+	for (uint32_t n = 7; n <= 8; n++) {
+		CHECK(publish_n(pub, topic, n, tag) == 0);
+	}
+
+	rrc_close(pub);
+	CHECK(read_range(b, 7, 8, tag) == 0);
+	CHECK(rrc_consumer_reconnects(b) == 0);
+	return 0;
+}
+
+/* Two consumers of one name: the standby takes over when the active one closes. */
+static int test_cluster_standby_close(void)
+{
+	rrc_consumer_t *a = NULL;
+	rrc_consumer_t *b = NULL;
+	rrc_batch_t first;
+	int f1 = -1;
+	int f2 = -1;
+
+	CHECK(start_cluster() == 0);
+	CHECK(standby_setup("ct_standby", 0xE2, &f1, &f2, &a, &b) == 0);
+	rrc_consumer_close(a);
+	CHECK(first_batch(b, 15000u, &first) == 0);
+	CHECK(standby_continues(b, &first, "ct_standby", 0xE2) == 0);
+	rrc_consumer_close(b);
+	return 0;
+}
+
+#ifdef RR_TEST_HOOKS
+/* The server defaults of [consume] owner_timeout and ack_flush_interval (conf/rr.conf). */
+#define OWNER_TIMEOUT_MS 5000u
+#define ACK_FLUSH_MS 200u
+
+/* Wait until the leader of the data group stored a cursor at or past value. */
+static int wait_cursor(uint64_t value)
+{
+	uint64_t end = now_ms() + 10000u;
+
+	for (;;) {
+		rr_server_test_group_t t;
+		int leader = tc_leader();
+
+		if (leader >= 0 &&
+		    rr_server_test_probe(tc_srv[leader], RR_GROUP_DEFAULT_ID, &t, 1000) == RR_OK &&
+		    t.leader && t.cursor_max >= value) {
+			return 0;
+		}
+
+		CHECK(now_ms() < end);
+		rr_clock_sleep_ms(20);
+	}
+}
+
+/* Two consumers of one name: the standby takes over after owner_timeout when A's node is cut. */
+static int test_cluster_standby_cut(void)
+{
+	rrc_consumer_t *a = NULL;
+	rrc_consumer_t *b = NULL;
+	rrc_batch_t first;
+	rrc_batch_t late;
+	int f1 = -1;
+	int f2 = -1;
+
+	CHECK(start_cluster() == 0);
+	CHECK(standby_setup("ct_standby", 0xE3, &f1, &f2, &a, &b) == 0);
+	CHECK(wait_cursor(4) == 0);
+	CHECK(tc_leader() != f1);
+	rr_server_test_cut_group(tc_srv[f1], RR_GROUP_DEFAULT_ID, true);
+
+	uint64_t t0 = now_ms();
+	int rc = first_batch(b, 30000u, &first);
+	uint64_t took = now_ms() - t0;
+
+	if (rc == 0 && took < OWNER_TIMEOUT_MS - ACK_FLUSH_MS) {
+		fprintf(stderr, "standby cut: B took over %llu ms after the cut\n",
+		        (unsigned long long) took);
+		rc = 1;
+	}
+
+	rc = rc != 0 ? rc : standby_continues(b, &first, "ct_standby", 0xE3);
+
+	/* The cut node delivers nothing new to A. */
+	if (rc == 0 && rrc_consumer_next(a, 500, &late) == RRC_OK && late.count > 0) {
+		fprintf(stderr, "standby cut: A got %llu to %llu\n",
+		        (unsigned long long) late.first_sequence, (unsigned long long) late.last_sequence);
+		rc = late.last_sequence >= 7 ? 1 : 0;
+	}
+
+	rr_server_test_cut_group(tc_srv[f1], RR_GROUP_DEFAULT_ID, false);
+	rrc_consumer_close(a);
+	rrc_consumer_close(b);
+	return rc;
+}
+
+typedef struct transfer_read {
+	uint64_t highest;      /* the last sequence read */
+	uint64_t acked;        /* the last sequence acked */
+	uint64_t stored;       /* the last sequence the leader is known to store */
+	int reconnects_at_ack; /* rrc_consumer_reconnects when acked was sent */
+} transfer_read_t;
+
+/*
+ * One next. Nothing read is skipped; nothing acked comes again, except, after a reconnect, what
+ * the leader did not store yet. *got is 1 when b holds messages.
+ */
+static int transfer_next(rrc_consumer_t *c, transfer_read_t *r, uint8_t tag, rrc_batch_t *b,
+                         int *got)
+{
+	rrc_status_t rc = rrc_consumer_next(c, 500, b);
+
+	*got = 0;
+
+	if (rc != RRC_OK) {
+		CHECK(rrc_not_taken(rc, rrc_consumer_server_error(c)) || rc == RRC_ERR_IO ||
+		      rc == RRC_ERR_TIMEOUT || rc == RRC_ERR_REDIRECTS);
+		rr_clock_sleep_ms(50);
+		return 0;
+	}
+
+	if (b->count == 0) {
+		return 0;
+	}
+
+	uint64_t floor = rrc_consumer_reconnects(c) == r->reconnects_at_ack ? r->acked : r->stored;
+
+	if (b->first_sequence > r->highest + 1u || b->first_sequence <= floor) {
+		fprintf(stderr, "leader transfer: batch %llu to %llu after %llu read, %llu acked\n",
+		        (unsigned long long) b->first_sequence, (unsigned long long) b->last_sequence,
+		        (unsigned long long) r->highest, (unsigned long long) floor);
+		return 1;
+	}
+
+	for (size_t i = 0; i < b->count; i++) {
+		CHECK(is_message_n(&b->messages[i], (uint32_t) (b->first_sequence + i), tag));
+	}
+
+	r->highest = b->last_sequence > r->highest ? b->last_sequence : r->highest;
+	*got = 1;
+	return 0;
+}
+
+/* Ack a batch read while the consumer had made reconnects reconnects. */
+static int transfer_ack(rrc_consumer_t *c, transfer_read_t *r, const rrc_batch_t *b, int reconnects)
+{
+	rrc_status_t rc = rrc_consumer_ack(c, b);
+
+	CHECK(rc == RRC_OK || rc == RRC_ERR_IO);
+
+	/* After a reconnect an ack of an older batch sends nothing. */
+	if (rc == RRC_OK && rrc_consumer_reconnects(c) == reconnects) {
+		r->acked = b->last_sequence;
+		r->reconnects_at_ack = reconnects;
+	}
+
+	return 0;
+}
+
+static int transfer_step(rrc_consumer_t *c, transfer_read_t *r, uint8_t tag)
+{
+	rrc_batch_t b;
+	int got = 0;
+
+	CHECK(transfer_next(c, r, tag, &b, &got) == 0);
+	return got ? transfer_ack(c, r, &b, rrc_consumer_reconnects(c)) : 0;
+}
+
+static int transfer_read_to(rrc_consumer_t *c, transfer_read_t *r, uint64_t last, uint8_t tag)
+{
+	uint64_t end = now_ms() + 20000u;
+
+	while (r->highest < last) {
+		CHECK(now_ms() < end);
+		CHECK(transfer_step(c, r, tag) == 0);
+	}
+
+	return 0;
+}
+
+/*
+ * Publish first to last, and move the data group leader to node to while the consumer reads them:
+ * a batch read before the transfer starts is acked after it started, and the reads go on while
+ * the group elects.
+ */
+static int transfer_under(rrc_conn_t *admin, rrc_conn_t *pub, int to, rrc_consumer_t *c,
+                          transfer_read_t *r, uint32_t first, uint32_t last, uint8_t tag)
+{
+	uint64_t end = now_ms() + 20000u;
+	rrc_batch_t held;
+	int got = 0;
+	rrc_status_t rc;
+
+	for (uint32_t n = first; n <= last; n++) {
+		CHECK(publish_n(pub, "ct_transfer", n, tag) == 0);
+	}
+
+	CHECK(wait_cursor(r->acked) == 0);
+	r->stored = r->acked;
+
+	while (!got) {
+		CHECK(now_ms() < end);
+		CHECK(transfer_next(c, r, tag, &held, &got) == 0);
+	}
+
+	int reconnects = rrc_consumer_reconnects(c);
+
+	do {
+		CHECK(now_ms() < end);
+		rc = rrc_leader_transfer(admin, RRC_GROUP_DEFAULT_NAME, "127.0.0.1", tc_ports[to], NULL);
+
+		if (rc != RRC_OK) {
+			int code = rrc_last_server_error(admin);
+
+			CHECK(rc == RRC_ERR_SERVER && (code == RRC_SRV_BUSY || code == RRC_SRV_NO_LEADER ||
+			                               code == RRC_SRV_NOT_CAUGHT_UP));
+			rr_clock_sleep_ms(50);
+		}
+	} while (rc != RRC_OK);
+
+	CHECK(transfer_ack(c, r, &held, reconnects) == 0);
+
+	while (tc_leader() != to) {
+		CHECK(now_ms() < end);
+		CHECK(transfer_step(c, r, tag) == 0);
+	}
+
+	return transfer_read_to(c, r, last, tag);
+}
+
+/* The data group leader moves twice under a consumer: nothing is lost, nothing acked repeats. */
+static int test_cluster_leader_transfer(void)
+{
+	opt_t a;
+	opt_t u;
+	rrc_conn_t *admin = NULL;
+	rrc_conn_t *pub = NULL;
+	rrc_consumer_t *c = NULL;
+	rrc_found_node_t nodes[TC_NODES];
+	rrc_consumer_options_t copts = {
+	    .batch_max_messages = 2, .nodes = nodes, .node_count = TC_NODES};
+	transfer_read_t r = {0};
+	int leader = -1;
+	int serve = -1;
+	int third = -1;
+
+	CHECK(start_cluster() == 0);
+	cluster_opts(&a, tc_ports[0], "admin");
+	CHECK(rrc_connect(&a.o, &admin) == RRC_OK);
+	CHECK(create_topic(admin, "ct_transfer") == 0);
+	cluster_opts(&u, tc_ports[0], "user");
+	CHECK(rrc_connect(&u.o, &pub) == RRC_OK);
+
+	for (uint32_t n = 1; n <= 4; n++) {
+		CHECK(publish_n(pub, "ct_transfer", n, 0xE4) == 0);
+	}
+
+	all_nodes(nodes);
+	CHECK(leader_and_followers(&leader, &serve, &third) == 0);
+	CHECK(open_served_by(serve, "ct_transfer", "app", &copts, &c) == 0);
+	CHECK(transfer_read_to(c, &r, 4, 0xE4) == 0);
+
+	/* First to the other follower: the consumer's node stays a follower under a new leader. */
+	CHECK(transfer_under(admin, pub, third, c, &r, 5, 14, 0xE4) == 0);
+
+	/* Then to the consumer's own node: it leads under its consumer. */
+	CHECK(transfer_under(admin, pub, serve, c, &r, 15, 24, 0xE4) == 0);
+
+	/* The new leader takes publishes, and they come. */
+	for (uint32_t n = 25; n <= 30; n++) {
+		CHECK(publish_n(pub, "ct_transfer", n, 0xE4) == 0);
+	}
+
+	CHECK(transfer_read_to(c, &r, 30, 0xE4) == 0);
+	fprintf(stderr, "leader transfer: %d reconnects\n", rrc_consumer_reconnects(c));
+	rrc_consumer_close(c);
+	rrc_close(pub);
+	rrc_close(admin);
+	return 0;
+}
+#endif
+
+/* A caller that only pings keeps its link past the server's keepalive cut; one that is silent not.
+ */
+static int test_cluster_ping_keeps_link(void)
+{
+	opt_t a;
+	opt_t u;
+	rrc_conn_t *admin = NULL;
+	rrc_conn_t *pub = NULL;
+	rrc_consumer_t *pinging = NULL;
+	rrc_consumer_t *silent = NULL;
+	rrc_found_node_t nodes[TC_NODES];
+	rrc_consumer_options_t copts = {.nodes = nodes, .node_count = TC_NODES};
+	rrc_batch_t keep;
+	int leader = -1;
+	int f1 = -1;
+	int f2 = -1;
+
+	/* The server pings a silent client after 1 s and cuts it after 3 s. */
+	tc_set_client_keepalive(1000);
+	CHECK(start_cluster() == 0);
+	cluster_opts(&a, tc_ports[0], "admin");
+	CHECK(rrc_connect(&a.o, &admin) == RRC_OK);
+	CHECK(create_topic(admin, "ct_ping") == 0);
+	rrc_close(admin);
+	all_nodes(nodes);
+	CHECK(leader_and_followers(&leader, &f1, &f2) == 0);
+	cluster_opts(&u, tc_ports[leader], "user");
+	CHECK(rrc_connect(&u.o, &pub) == RRC_OK);
+	CHECK(publish_n(pub, "ct_ping", 1, 0xE5) == 0);
+	rrc_close(pub);
+	CHECK(open_served_by(f1, "ct_ping", "pinging", &copts, &pinging) == 0);
+	CHECK(open_served_by(f1, "ct_ping", "silent", &copts, &silent) == 0);
+	CHECK(read_keep(pinging, 1, 1, 0xE5, &keep) == 0);
+	CHECK(rrc_consumer_ack(pinging, &keep) == RRC_OK);
+	CHECK(read_keep(silent, 1, 1, 0xE5, &keep) == 0);
+	CHECK(rrc_consumer_ack(silent, &keep) == RRC_OK);
+
+	for (uint64_t end = now_ms() + 4000u; now_ms() < end;) {
+		CHECK(rrc_consumer_ping(pinging) == RRC_OK);
+		rr_clock_sleep_ms(250);
+	}
+
+	CHECK(rrc_connect(&u.o, &pub) == RRC_OK);
+	CHECK(publish_n(pub, "ct_ping", 2, 0xE5) == 0);
+	rrc_close(pub);
+	CHECK(read_range(pinging, 2, 2, 0xE5) == 0);
+	CHECK(rrc_consumer_reconnects(pinging) == 0);
+
+	/* The silent one was cut: next reconnects in the same call and resumes after its ack. */
+	CHECK(read_range(silent, 2, 2, 0xE5) == 0);
+	CHECK(rrc_consumer_reconnects(silent) >= 1);
+	rrc_consumer_close(pinging);
+	rrc_consumer_close(silent);
+	return 0;
+}
+
 /* One ctest per entry: rr_add_case_tests reads the names, one entry on a line. */
 /* clang-format off */
 static const rrt_case_t cases[] = {
@@ -2662,6 +3131,10 @@ static const rrt_case_t cases[] = {
     RRT_CASE(fake_ping),
     RRT_CASE(open_args),
     RRT_CASE(cluster_stop_serving_node),
+    RRT_CASE(cluster_standby_close),
+    RRT_HOOK_CASE(cluster_standby_cut),
+    RRT_HOOK_CASE(cluster_leader_transfer),
+    RRT_CASE(cluster_ping_keeps_link),
 };
 /* clang-format on */
 
