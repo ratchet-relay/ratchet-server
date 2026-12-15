@@ -63,6 +63,22 @@ static rr_status_t validate_global(const rr_global_config_t *g, char *err, size_
 		            (unsigned) g->client_keepalive_ms);
 	}
 
+	if (g->client_send_buffer_bytes < RR_CLIENT_SEND_BUFFER_MIN ||
+	    g->client_send_buffer_bytes > RR_CLIENT_SEND_BUFFER_MAX) {
+		return fail(err, err_len,
+		            "client_send_buffer_bytes must be between 64KB and 64MB "
+		            "(client_send_buffer_bytes = %llu)",
+		            (unsigned long long) g->client_send_buffer_bytes);
+	}
+
+	if (g->client_send_stall_ms < RR_CLIENT_SEND_STALL_MS_MIN ||
+	    g->client_send_stall_ms > RR_CLIENT_SEND_STALL_MS_MAX) {
+		return fail(err, err_len,
+		            "client_send_stall_ms must be between %u and %u (client_send_stall_ms = %u)",
+		            (unsigned) RR_CLIENT_SEND_STALL_MS_MIN, (unsigned) RR_CLIENT_SEND_STALL_MS_MAX,
+		            (unsigned) g->client_send_stall_ms);
+	}
+
 	if (g->shutdown_drain_ms > 600u * 1000u) {
 		return fail(err, err_len,
 		            "shutdown_drain_ms must be between 0 and 600000 (shutdown_drain_ms = %u)",
@@ -125,6 +141,11 @@ static rr_status_t validate_global(const rr_global_config_t *g, char *err, size_
 		            "indexer_threads = %u)",
 		            (unsigned) g->network_threads, (unsigned) g->writer_threads,
 		            (unsigned) g->indexer_threads);
+	}
+
+	if (g->network_threads > RR_NETWORK_THREADS_MAX) {
+		return fail(err, err_len, "network_threads must be 1 to %u (network_threads = %u)",
+		            (unsigned) RR_NETWORK_THREADS_MAX, (unsigned) g->network_threads);
 	}
 
 	if (g->node_connection_threads == 0 || g->node_connection_threads > RR_NET_LINKS_MAX) {

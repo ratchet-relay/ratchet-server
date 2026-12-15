@@ -19,14 +19,14 @@
 typedef struct delivery_ctl {
 	bool active;
 	bool paused;    /* rr_delivery_pause: nothing new is sent, ACKs are still taken */
-	uint32_t epoch; /* changes at each activation: the client thread starts again */
+	uint32_t epoch; /* changes at each activation: the client loop starts again */
 	uint32_t generation;
 	uint64_t start;    /* the cursor at activation */
 	uint64_t hw;       /* sequences up to here were sent before: they carry the redelivered flag */
 	uint64_t acked;    /* the highest sequence the client acked */
 	uint64_t sent;     /* the highest sequence sent */
 	uint16_t end_code; /* not 0: send one ERROR frame with this code, then stop */
-	bool end_taken;    /* the client thread took that ERROR frame to send */
+	bool end_taken;    /* the client loop took that ERROR frame to send */
 } delivery_ctl_t;
 
 struct rr_delivery {
@@ -46,7 +46,7 @@ struct rr_delivery {
 	bool encrypted;
 	rr_topic_marks_t *marks;
 
-	/* The client thread only. */
+	/* The client loop only. */
 	uint32_t my_epoch;
 	rr_topic_reader_t *reader;
 	uint64_t position; /* the last sequence sent in this epoch */

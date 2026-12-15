@@ -23,6 +23,7 @@
 #include "ratchet/platform/dl.h"
 #include "ratchet/platform/fd_limit.h"
 #include "ratchet/platform/file.h"
+#include "ratchet/platform/mutex.h"
 #include "ratchet/platform/socket.h"
 #include "ratchet/platform/thread.h"
 #include "testclient.h"
@@ -47,8 +48,9 @@
 static rrt_ca_t ca;
 static rrt_ca_t other_ca;
 
+static rr_mutex_t principal_mu; /* last_principal: loop threads write it */
 static char last_principal[256];
-static unsigned handled;
+static _Atomic unsigned handled;
 
 /* Fill the reply with a TOPIC_CREATE_OK that repeats the request id. */
 static void answer_create(rr_net_client_req_t *req)
@@ -62,15 +64,43 @@ static void answer_create(rr_net_client_req_t *req)
 	req->reply.len = RR_NET_TOPIC_CREATE_OK_BYTES;
 }
 
-/* Answers every TOPIC_CREATE with an OK that repeats the request id. */
+static _Atomic unsigned classified;
+
+static int class_of(const char *principal)
+{
+	if (strcmp(principal, PRINCIPAL_ADM) == 0) {
+		return RR_NET_CLASS_ADMIN;
+	}
+
+	return strcmp(principal, PRINCIPAL_MON) == 0 ? RR_NET_CLASS_MONITOR : RR_NET_CLASS_NORMAL;
+}
+
+/* Answers every TOPIC_CREATE with an OK that repeats the request id, and an ADMIT with a class. */
 static int handle(void *ctx, uint64_t session_id, const char *principal, rr_net_client_req_t *req)
 {
 	(void) ctx;
 	(void) session_id;
-	handled++;
+
+	if (req->kind == RR_NET_CLIENT_REQ_ADMIT) {
+		classified++;
+		req->cls = class_of(principal);
+		return RR_NET_CLIENT_DONE;
+	}
+
+	rr_mutex_lock(&principal_mu);
 	snprintf(last_principal, sizeof(last_principal), "%s", principal);
+	rr_mutex_unlock(&principal_mu);
+	handled++;
 	answer_create(req);
 	return RR_NET_CLIENT_DONE;
+}
+
+static bool last_principal_is(const char *principal)
+{
+	rr_mutex_lock(&principal_mu);
+	bool same = strcmp(last_principal, principal) == 0;
+	rr_mutex_unlock(&principal_mu);
+	return same;
 }
 
 static int make_pki(void)
@@ -195,7 +225,7 @@ static int test_handshake_and_request(uint16_t port)
 	CHECK(ok.request_id == 4242 && ok.topic_id == 7 && ok.index == 9);
 
 	/* The principal is the SPIFFE ID of the certificate. */
-	CHECK(strcmp(last_principal, PRINCIPAL) == 0);
+	CHECK(last_principal_is(PRINCIPAL));
 
 	/* A second request on the same connection works. */
 	CHECK(send_topic_create(&c, 4243) == 0);
@@ -336,7 +366,7 @@ static int connects_as(uint16_t port, const char *name, const char *principal)
 	CHECK(rrt_client_recv_frame(&c, &type, body, sizeof(body), &len) == 0);
 	CHECK(type == RR_NET_FRAME_TOPIC_CREATE_OK);
 	rrt_client_close(&c);
-	CHECK(strcmp(last_principal, principal) == 0);
+	CHECK(last_principal_is(principal));
 	return 0;
 }
 
@@ -468,20 +498,6 @@ static int test_connection_limit(void)
 	return 0;
 }
 
-static unsigned classified;
-
-static int classify(void *ctx, const char *principal)
-{
-	(void) ctx;
-	classified++;
-
-	if (strcmp(principal, PRINCIPAL_ADM) == 0) {
-		return RR_NET_CLASS_ADMIN;
-	}
-
-	return strcmp(principal, PRINCIPAL_MON) == 0 ? RR_NET_CLASS_MONITOR : RR_NET_CLASS_NORMAL;
-}
-
 static int hello_ok(rrt_client_t *c, uint16_t port, const char *name)
 {
 	rr_net_server_hello_t h;
@@ -495,7 +511,7 @@ static int hello_ok(rrt_client_t *c, uint16_t port, const char *name)
 static int test_reserved_slots(void)
 {
 	rr_net_client_hooks_t hooks = {.handle = handle,
-	                               .classify = classify,
+	                               .asks = RR_NET_CLIENT_ASK_ADMIT,
 	                               .max_connections = 1,
 	                               .reserved_monitor = 1,
 	                               .reserved_admin = 1,
@@ -1207,6 +1223,15 @@ static _Atomic unsigned completed;
 static _Atomic unsigned closed_count;
 static _Atomic unsigned closed_early; /* sessions that closed before their request was complete */
 
+static void closed_later(void)
+{
+	if (atomic_load(&completed) == 0) {
+		atomic_fetch_add(&closed_early, 1u);
+	}
+
+	atomic_fetch_add(&closed_count, 1u);
+}
+
 /* Leaves every TOPIC_CREATE pending for the test thread to complete. */
 static int handle_later(void *ctx, uint64_t session_id, const char *principal,
                         rr_net_client_req_t *req)
@@ -1218,24 +1243,17 @@ static int handle_later(void *ctx, uint64_t session_id, const char *principal,
 	(void) session_id;
 	(void) principal;
 
+	if (req->kind == RR_NET_CLIENT_REQ_CLOSED) {
+		closed_later();
+		return RR_NET_CLIENT_DONE;
+	}
+
 	if (rid == 0 || rid > PENDING_CONNS || req->server == NULL || at % _Alignof(max_align_t) != 0) {
 		return RR_NET_CLIENT_DONE;
 	}
 
 	atomic_store(&pending[rid], req);
 	return RR_NET_CLIENT_PENDING;
-}
-
-static void closed_later(void *ctx, uint64_t session_id)
-{
-	(void) ctx;
-	(void) session_id;
-
-	if (atomic_load(&completed) == 0) {
-		atomic_fetch_add(&closed_early, 1u);
-	}
-
-	atomic_fetch_add(&closed_count, 1u);
 }
 
 /* Wait until handle_later holds request rid. */
@@ -1267,7 +1285,7 @@ static void complete_pending(uint32_t rid)
 static int test_pending_requests(void)
 {
 	rr_net_client_hooks_t hooks = {.handle = handle_later,
-	                               .closed = closed_later,
+	                               .asks = RR_NET_CLIENT_ASK_CLOSED,
 	                               .max_connections = PENDING_CONNS,
 	                               .max_message_bytes = 1u << 20,
 	                               .req_bytes = 24};
@@ -1322,7 +1340,7 @@ static int test_pending_requests(void)
 static int test_close_while_pending(void)
 {
 	rr_net_client_hooks_t hooks = {.handle = handle_later,
-	                               .closed = closed_later,
+	                               .asks = RR_NET_CLIENT_ASK_CLOSED,
 	                               .max_connections = 1,
 	                               .max_message_bytes = 1u << 20,
 	                               .req_bytes = 8};
@@ -1358,6 +1376,241 @@ static int test_close_while_pending(void)
 	return 0;
 }
 
+/* Requests 50, 51 and 52 of the feed tests: 50 opens a feed, 51 waits, 52 is answered at once. */
+#define RID_FEED 50u
+#define RID_HELD 51u
+#define RID_NOW 52u
+#define RID_PUSH 777u
+
+static uint8_t push_frame[RR_NET_FRAME_HEADER_BYTES + (64u << 10)];
+static size_t push_len;
+static _Atomic unsigned push_ready; /* frames the feed may still give */
+static _Atomic bool push_forever;   /* the feed always has a frame */
+static _Atomic unsigned feeds_released;
+static rr_net_client_req_t *_Atomic held;
+static int feed_token;
+
+static int handle_feed(void *ctx, uint64_t session_id, const char *principal,
+                       rr_net_client_req_t *req)
+{
+	(void) ctx;
+	(void) session_id;
+	(void) principal;
+
+	if (req->kind == RR_NET_CLIENT_REQ_CLOSED) {
+		atomic_fetch_add(&closed_count, 1u);
+		return RR_NET_CLIENT_DONE;
+	}
+
+	uint32_t rid = req->len >= 4 ? rr_get_le32(req->body) : 0;
+
+	if (rid == RID_HELD) {
+		atomic_store(&held, req);
+		return RR_NET_CLIENT_PENDING;
+	}
+
+	answer_create(req);
+
+	if (rid == RID_FEED) {
+		req->reply.feed = &feed_token;
+	}
+
+	return RR_NET_CLIENT_DONE;
+}
+
+static bool feed_next_test(void *ctx, void *feed, const uint8_t **frame, size_t *len)
+{
+	(void) ctx;
+	(void) feed;
+
+	if (!atomic_load(&push_forever)) {
+		unsigned n = atomic_load(&push_ready);
+
+		if (n == 0 || !atomic_compare_exchange_strong(&push_ready, &n, n - 1u)) {
+			return false;
+		}
+	}
+
+	*frame = push_frame;
+	*len = push_len;
+	return true;
+}
+
+static void feed_release_test(void *ctx, void *feed)
+{
+	(void) ctx;
+	(void) feed;
+	atomic_fetch_add(&feeds_released, 1u);
+}
+
+/* A push frame: a TOPIC_CREATE_OK for RID_PUSH, padded to body bytes. */
+static void make_push(size_t body)
+{
+	uint8_t b[64u << 10];
+
+	memset(b, 0, sizeof(b));
+	rr_put_le32(b, RID_PUSH);
+	push_len = rr_net_client_frame_build(push_frame, RR_NET_FRAME_TOPIC_CREATE_OK, b, body);
+}
+
+static int expect_create_ok(rrt_client_t *c, uint32_t rid)
+{
+	uint8_t type = 0;
+	uint8_t body[256];
+	size_t len = 0;
+
+	CHECK(rrt_client_recv_frame(c, &type, body, sizeof(body), &len) == 0);
+	CHECK(type == RR_NET_FRAME_TOPIC_CREATE_OK && len >= 4 && rr_get_le32(body) == rid);
+	return 0;
+}
+
+static int await_count(_Atomic unsigned *v, unsigned want, unsigned ms)
+{
+	struct timespec ts = {0, 5 * 1000000L};
+
+	for (unsigned i = 0; i < rrt_ms(ms) / 5u && atomic_load(v) < want; i++) {
+		nanosleep(&ts, NULL);
+	}
+
+	CHECK(atomic_load(v) >= want);
+	return 0;
+}
+
+/* More connections than loops: each one is answered, in any order of sending. */
+static int test_more_connections_than_loops(void)
+{
+	enum { CONNS = 16 };
+	rr_net_client_hooks_t hooks = {
+	    .handle = handle, .max_connections = CONNS, .max_message_bytes = 1u << 20, .threads = 2};
+	rr_net_peers_t *p = NULL;
+	uint16_t port = 0;
+	rrt_client_t c[CONNS];
+	rr_net_server_hello_t h;
+
+	CHECK(start(&hooks, &p, &port) == 0);
+
+	for (uint32_t i = 0; i < CONNS; i++) {
+		CHECK(open_client(&c[i], port, "client") == 0);
+		CHECK(send_hello(&c[i], RR_NET_CLIENT_VERSION) == 0 && expect_hello(&c[i], &h) == 0);
+		CHECK(rrt_client_set_timeout(&c[i], 5) == 0);
+	}
+
+	for (uint32_t i = CONNS; i > 0; i--) {
+		CHECK(send_topic_create(&c[i - 1u], i) == 0);
+	}
+
+	for (uint32_t i = 0; i < CONNS; i++) {
+		CHECK(expect_create_ok(&c[i], i + 1u) == 0);
+		rrt_client_close(&c[i]);
+	}
+
+	rr_net_peers_stop(p);
+	return 0;
+}
+
+/*
+ * Rule A: while a request waits, its connection takes no frame from its feeds, so the reply goes
+ * out before any frame that the request may have caused.
+ */
+static int test_reply_before_feed(void)
+{
+	rr_net_client_hooks_t hooks = {.handle = handle_feed,
+	                               .feed_next = feed_next_test,
+	                               .feed_release = feed_release_test,
+	                               .asks = RR_NET_CLIENT_ASK_CLOSED,
+	                               .max_connections = 2,
+	                               .max_message_bytes = 1u << 20};
+	rr_net_peers_t *p = NULL;
+	uint16_t port = 0;
+	rrt_client_t c;
+	rr_net_server_hello_t h;
+	struct timespec ts = {0, 5 * 1000000L};
+
+	make_push(8);
+	atomic_store(&push_ready, 0u);
+	atomic_store(&push_forever, false);
+	atomic_store(&held, NULL);
+	CHECK(start(&hooks, &p, &port) == 0);
+	CHECK(open_client(&c, port, "client") == 0 && rrt_client_set_timeout(&c, 5) == 0);
+	CHECK(send_hello(&c, RR_NET_CLIENT_VERSION) == 0 && expect_hello(&c, &h) == 0);
+	CHECK(send_topic_create(&c, RID_FEED) == 0 && expect_create_ok(&c, RID_FEED) == 0);
+	CHECK(send_topic_create(&c, RID_HELD) == 0);
+
+	for (unsigned i = 0; i < rrt_ms(5000u) / 5u && atomic_load(&held) == NULL; i++) {
+		nanosleep(&ts, NULL);
+	}
+
+	CHECK(atomic_load(&held) != NULL);
+
+	/* The feed has a frame now. Several sweeps pass while the request still waits. */
+	atomic_store(&push_ready, 1u);
+
+	for (unsigned i = 0; i < 60u; i++) {
+		nanosleep(&ts, NULL);
+	}
+
+	CHECK(atomic_load(&push_ready) == 1u);
+
+	rr_net_client_req_t *req = atomic_exchange(&held, NULL);
+
+	answer_create(req);
+	rr_net_client_complete(req);
+	CHECK(expect_create_ok(&c, RID_HELD) == 0);
+	CHECK(expect_create_ok(&c, RID_PUSH) == 0);
+	rrt_client_close(&c);
+	rr_net_peers_stop(p);
+	return 0;
+}
+
+/*
+ * A client that stops reading fills its send queue: the node stops pulling its feed, closes it once
+ * nothing went out for send_stall_ms, and another client on the same loop is answered meanwhile.
+ */
+static int test_slow_reader(void)
+{
+	rr_net_client_hooks_t hooks = {.handle = handle_feed,
+	                               .feed_next = feed_next_test,
+	                               .feed_release = feed_release_test,
+	                               .asks = RR_NET_CLIENT_ASK_CLOSED,
+	                               .max_connections = 2,
+	                               .max_message_bytes = 1u << 20,
+	                               .send_buffer_bytes = 128u << 10,
+	                               .send_stall_ms = 500,
+	                               .threads = 1};
+	rr_net_peers_t *p = NULL;
+	uint16_t port = 0;
+	rrt_client_t slow;
+	rrt_client_t other;
+	rr_net_server_hello_t h;
+
+	make_push(64u << 10);
+	atomic_store(&push_forever, false);
+	atomic_store(&closed_count, 0u);
+	atomic_store(&feeds_released, 0u);
+	CHECK(start(&hooks, &p, &port) == 0);
+	CHECK(open_client(&slow, port, "client") == 0 && rrt_client_set_timeout(&slow, 5) == 0);
+	CHECK(open_client(&other, port, "client") == 0 && rrt_client_set_timeout(&other, 5) == 0);
+	CHECK(send_hello(&slow, RR_NET_CLIENT_VERSION) == 0 && expect_hello(&slow, &h) == 0);
+	CHECK(send_hello(&other, RR_NET_CLIENT_VERSION) == 0 && expect_hello(&other, &h) == 0);
+	CHECK(send_topic_create(&slow, RID_FEED) == 0 && expect_create_ok(&slow, RID_FEED) == 0);
+
+	/* From here the slow client reads nothing while its feed never runs dry. */
+	atomic_store(&push_forever, true);
+
+	for (uint32_t i = 0; i < 5u; i++) {
+		CHECK(send_topic_create(&other, RID_NOW) == 0 && expect_create_ok(&other, RID_NOW) == 0);
+	}
+
+	CHECK(await_count(&closed_count, 1u, 5000u) == 0);
+	CHECK(atomic_load(&feeds_released) == 1u);
+	CHECK(send_topic_create(&other, RID_NOW) == 0 && expect_create_ok(&other, RID_NOW) == 0);
+	atomic_store(&push_forever, false);
+	rrt_client_close(&slow);
+	rrt_client_close(&other);
+	rr_net_peers_stop(p);
+	return 0;
+}
+
 int main(void)
 {
 	rr_net_client_hooks_t hooks = {
@@ -1367,7 +1620,7 @@ int main(void)
 
 	rr_log_set_level(RR_LOG_ERROR);
 
-	if (make_pki() != 0 || start(&hooks, &p, &port) != 0) {
+	if (rr_mutex_init(&principal_mu) != RR_OK || make_pki() != 0 || start(&hooks, &p, &port) != 0) {
 		return 1;
 	}
 
@@ -1382,7 +1635,9 @@ int main(void)
 	    test_separate_cas_dial() != 0 || test_accept_hooks() != 0 || test_accept_reject() != 0 ||
 	    test_accept_deadline() != 0 || test_stalled_handshake() != 0 ||
 	    test_handshakes_full() != 0 || test_handshake_burst() != 0 || test_fresh_waves() != 0 ||
-	    test_pending_requests() != 0 || test_close_while_pending() != 0) {
+	    test_pending_requests() != 0 || test_close_while_pending() != 0 ||
+	    test_more_connections_than_loops() != 0 || test_reply_before_feed() != 0 ||
+	    test_slow_reader() != 0) {
 		return 1;
 	}
 

@@ -21,8 +21,19 @@
  */
 #define RR_PRINCIPAL_MAX (RR_SPIFFE_ID_MAX + 1u)
 
-/* Most client connections that max_connections allows. One thread serves each. */
+/* Most client connections that max_connections allows. The network_threads loops serve them. */
 #define RR_CONNECTIONS_MAX 4096u
+
+/* Most network_threads. A guess: a cap on idle threads from a typo, not a measured need. */
+#define RR_NETWORK_THREADS_MAX 64u
+
+/* client_send_buffer_bytes range. A guess, not a measured need: bounds one slow client. */
+#define RR_CLIENT_SEND_BUFFER_MIN (64ull << 10)
+#define RR_CLIENT_SEND_BUFFER_MAX (64ull << 20)
+
+/* client_send_stall_ms range. A guess: below 1 s a client paused by GC is cut. */
+#define RR_CLIENT_SEND_STALL_MS_MIN 1000u
+#define RR_CLIENT_SEND_STALL_MS_MAX 600000u
 
 /* Most client_worker_threads. A guess: a cap on idle threads from a typo, not a measured need. */
 #define RR_CLIENT_WORKER_THREADS_MAX 64u
@@ -89,6 +100,8 @@ typedef struct rr_global_config {
 	uint32_t reserved_admin_connections;    /* 0 to 4096: slots above that for admin only */
 	uint32_t client_keepalive_ms;           /* 0, or 1 s to 1 h: ping a silent client connection */
 	uint32_t shutdown_drain_ms;             /* 0 to 600 s: a stop answers waiting requests first */
+	uint32_t client_send_stall_ms;          /* 1 s to 600 s: close a client that takes no byte */
+	uint64_t client_send_buffer_bytes;      /* 64 KB to 64 MB: a client past it is not read */
 	uint64_t handshake_timeout_ms;          /* 100 ms to 60 s: TLS handshake and hello in all */
 	char admin_principal[RR_PRINCIPAL_MAX]; /* empty or a SPIFFE ID with admin rights */
 	char pid_file[RR_PATH_MAX];             /* empty means no pid file */
@@ -100,7 +113,7 @@ typedef struct rr_global_config {
 	char data_dir[RR_PATH_MAX];
 	char txlog_dir[RR_PATH_MAX];
 
-	uint32_t network_threads;
+	uint32_t network_threads;         /* 1 to RR_NETWORK_THREADS_MAX: client connection loops */
 	uint32_t node_connection_threads; /* 1 to RR_NET_LINKS_MAX: loops of the node connections */
 	uint32_t client_worker_threads;   /* 1 to RR_CLIENT_WORKER_THREADS_MAX */
 	uint32_t writer_threads;

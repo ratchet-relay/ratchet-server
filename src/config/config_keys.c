@@ -43,6 +43,8 @@ static const rr_config_key_t keys[] = {
     G("server", "reserved_admin_connections", RR_CFG_U32, reserved_admin_connections),
     G("server", "client_keepalive_ms", RR_CFG_U32, client_keepalive_ms),
     G("server", "shutdown_drain_ms", RR_CFG_U32, shutdown_drain_ms),
+    G("server", "client_send_buffer_bytes", RR_CFG_SIZE, client_send_buffer_bytes),
+    G("server", "client_send_stall_ms", RR_CFG_U32, client_send_stall_ms),
     G("server", "handshake_timeout", RR_CFG_DURATION_MS, handshake_timeout_ms),
     G("server", "pid_file", RR_CFG_STR, pid_file),
     G("server", "total_allocated_memory", RR_CFG_SIZE_AUTO, total_allocated_memory),

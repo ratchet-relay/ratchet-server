@@ -8,6 +8,7 @@
 #include "ratchet/core/macros.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/net/frame.h"
+#include "ratchet/platform/wakeup.h"
 
 rr_net_link_t *rr_net_find_link(rr_net_peers_t *p, int32_t id)
 {
