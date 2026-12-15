@@ -68,6 +68,11 @@ target_link_libraries(test_request_retry PRIVATE rr_testcluster rr_client OpenSS
 add_test(NAME request_retry COMMAND test_request_retry)
 set_tests_properties(request_retry PROPERTIES TIMEOUT 60)
 
+add_executable(test_client_version test_client_version.c)
+target_compile_definitions(test_client_version PRIVATE RR_CLIENT_LIB="$<TARGET_FILE:rr_client>")
+target_link_libraries(test_client_version PRIVATE rr_client rr_platform)
+add_test(NAME client_version COMMAND test_client_version)
+
 add_executable(test_cli_retry test_cli_retry.c fakeserver.c)
 target_compile_definitions(test_cli_retry PRIVATE RR_TOPIC_PATH="$<TARGET_FILE:rr_topic>"
 	RR_HEALTH_PATH="$<TARGET_FILE:rr_health>")
