@@ -156,25 +156,19 @@ static int test_busy_until_limit(void)
 	return 0;
 }
 
-/*
- * NO_LEADER past the tries of the client library (6 with max_redirects 5, each with the same
- * request id): the tool goes on with a new request.
- */
+/* NO_LEADER comes back after one request: the tool goes on with a new request. */
 static int test_no_leader_then_ok(void)
 {
-	fs_step_t steps[STEPS_MAX] = {ACCEPT()};
-	size_t n = 1;
+	const fs_step_t steps[] = {ACCEPT(),
+	                           EXPECT(DROP),
+	                           SEND(RR_NET_FRAME_ERROR, no_leader[1], RR_NET_ERROR_BYTES),
+	                           EXPECT(DROP),
+	                           SEND(RR_NET_FRAME_TOPIC_DROP_OK, dry_ok[2], drop_ok_len),
+	                           END()};
 	run_t r;
 
-	for (uint32_t i = 0; i < 6u; i++) {
-		steps[n++] = (fs_step_t) EXPECT(DROP);
-		steps[n++] = (fs_step_t) SEND(RR_NET_FRAME_ERROR, no_leader[1], RR_NET_ERROR_BYTES);
-	}
-
-	steps[n++] = (fs_step_t) EXPECT(DROP);
-	steps[n++] = (fs_step_t) SEND(RR_NET_FRAME_TOPIC_DROP_OK, dry_ok[2], drop_ok_len);
-	steps[n++] = (fs_step_t) END();
-	CHECK(run_tool(RR_TOPIC_PATH, "drop-topic orders", steps, n, &r) == 0);
+	CHECK(run_tool(RR_TOPIC_PATH, "drop-topic orders", steps, sizeof(steps) / sizeof(steps[0]),
+	               &r) == 0);
 	CHECK(r.code == 5);
 	return 0;
 }

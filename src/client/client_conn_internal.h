@@ -15,7 +15,6 @@
 
 #define RRC_TIMEOUT_MS_DEFAULT 10000u
 #define RRC_REDIRECTS_DEFAULT 5u
-#define RRC_RETRY_WAIT_MS 100u
 
 /* The longest reply body that the library reads: it covers every reply it asks for. */
 #define RRC_REPLY_MAX 1024u
@@ -89,8 +88,8 @@ rrc_status_t rrci_link_recv_wait(rrc_conn_t *c, uint32_t wait_ms, rrci_buf_t *bu
 
 /*
  * Send a request and read its reply. A REDIRECT moves the connection to the leader and sends the
- * request again. NO_LEADER waits and tries again. Any other ERROR gives RRC_ERR_SERVER. A reply
- * that is not of reply_type is RRC_ERR_PROTOCOL. The body starts with the request id.
+ * request again. An ERROR gives RRC_ERR_SERVER at once. A reply that is not of reply_type is
+ * RRC_ERR_PROTOCOL. The body starts with the request id.
  */
 rrc_status_t rrci_request(rrc_conn_t *c, uint8_t type, const uint8_t *body, size_t len,
                           uint8_t reply_type, uint8_t *reply, size_t cap, size_t *reply_len);

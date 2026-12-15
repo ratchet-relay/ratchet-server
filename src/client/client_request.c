@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
-#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -8,7 +7,6 @@
 #include "ratchet/core/endian.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/net/client_frame.h"
-#include "ratchet/platform/clock.h"
 
 /* Close the link and open it again on the node that a REDIRECT names. */
 static rrc_status_t follow(rrc_conn_t *c, const uint8_t *body, size_t len)
@@ -40,8 +38,6 @@ rrc_status_t rrci_request(rrc_conn_t *c, uint8_t type, const uint8_t *body, size
 	c->server_error = RRC_SRV_NONE;
 	memset(&c->rejection, 0, sizeof(c->rejection));
 
-	bool no_leader = false;
-
 	if (c->ssl == NULL && c->reopen) {
 		rrc_status_t rc = rrci_link_open(c);
 
@@ -72,7 +68,6 @@ rrc_status_t rrci_request(rrc_conn_t *c, uint8_t type, const uint8_t *body, size
 		}
 
 		if (rtype == RR_NET_FRAME_REDIRECT) {
-			no_leader = false;
 			rc = follow(c, reply, rlen);
 
 			if (rc != RRC_OK) {
@@ -89,18 +84,8 @@ rrc_status_t rrci_request(rrc_conn_t *c, uint8_t type, const uint8_t *body, size
 				return RRC_ERR_PROTOCOL;
 			}
 
-			if (e.code != RR_NET_ERR_NO_LEADER) {
-				c->server_error = e.code;
-				return RRC_ERR_SERVER;
-			}
-
-			no_leader = true;
-
-			if (attempt < c->max_redirects) {
-				rr_clock_sleep_ms(RRC_RETRY_WAIT_MS * (attempt + 1));
-			}
-
-			continue;
+			c->server_error = e.code;
+			return RRC_ERR_SERVER;
 		}
 
 		if (rtype == RR_NET_FRAME_EXT_REJECTED) {
@@ -124,10 +109,5 @@ rrc_status_t rrci_request(rrc_conn_t *c, uint8_t type, const uint8_t *body, size
 		return RRC_OK;
 	}
 
-	if (!no_leader) {
-		return RRC_ERR_REDIRECTS;
-	}
-
-	c->server_error = RRC_SRV_NO_LEADER;
-	return RRC_ERR_SERVER;
+	return RRC_ERR_REDIRECTS;
 }

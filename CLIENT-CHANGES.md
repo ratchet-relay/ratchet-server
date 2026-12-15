@@ -36,6 +36,29 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-14 · (this commit) · C API behavior: a call answers once; rrc_not_taken
+
+- C API behavior: the library no longer waits and retries inside a call. Before, a request that
+  got `NO_LEADER` was sent again up to `max_redirects` (5) times with waits of 100 to 500 ms
+  (1.5 s, on top of `timeout_ms`); `rrc_consumer_open` did the same for `BUSY` (up to 2.1 s) and
+  `rrc_consumer_seek` for `NO_LEADER` (1.5 s). Now every refusal returns at once as
+  `RRC_ERR_SERVER` with its code: `BUSY`, `STOPPING` and `NO_LEADER` after one exchange. A
+  blocking call can no longer sleep for time its caller cannot stop. Redirects are still
+  followed. Impact: Required for C callers that relied on the library to ride out an election:
+  retry `NO_LEADER` (and `BUSY` on a consumer open) yourself, with your own wait and limit.
+- C API: `max_redirects` now bounds only the redirects one request follows (default 5 kept);
+  `RRC_ERR_REDIRECTS` is unchanged. Impact: None.
+- C API: `rrc_consumer_open` refused with `BUSY` or `NO_LEADER` frees the consumer and closes
+  its connection, as for every other failed open: open again to retry. `rrc_consumer_seek`
+  refused with `NO_LEADER` keeps the subscription and the connection: seek again. Impact:
+  Required, as above.
+- C API: new `rrc_not_taken(status, server_error)`: 1 for `RRC_ERR_SERVER` with `RRC_SRV_BUSY`,
+  `RRC_SRV_STOPPING` or `RRC_SRV_NO_LEADER` (the request was not taken: safe to send again),
+  else 0. It sleeps and sends nothing. Impact: Optional.
+- Tool behavior: the tools already retry these codes within `-t`; they now keep to `-t` (the
+  library's `NO_LEADER` tries could pass it by about 1.5 s). `rr_health` on `NO_LEADER` now
+  answers after one request, still with exit 3. Impact: None.
+
 ### 2026-12-14 · (this commit) · C API and tool behavior: rrc_connect_ex, rrc_set_timeout; the tools retry what was not taken
 
 - C API: new `rrc_connect_ex(opts, &conn, &server_error)`: as `rrc_connect`, and when the node

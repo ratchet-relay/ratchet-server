@@ -636,7 +636,7 @@ static int move_leader(void *arg)
 	for (int attempt = 0; attempt < 100; attempt++) {
 		rc = rrc_leader_transfer(conn, "default", NULL, 0, &t);
 
-		if (!(rc == RRC_ERR_SERVER && rrc_last_server_error(conn) == RRC_SRV_BUSY)) {
+		if (!rrc_not_taken(rc, rrc_last_server_error(conn))) {
 			break;
 		}
 

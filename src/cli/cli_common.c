@@ -296,9 +296,7 @@ int cli_status_exit(rrc_status_t st)
 
 bool cli_not_taken(rrc_status_t st, int server_error)
 {
-	return st == RRC_ERR_SERVER &&
-	       (server_error == RRC_SRV_BUSY || server_error == RRC_SRV_STOPPING ||
-	        server_error == RRC_SRV_NO_LEADER);
+	return rrc_not_taken(st, server_error) != 0;
 }
 
 int cli_result_exit(rrc_status_t st, int server_error)
