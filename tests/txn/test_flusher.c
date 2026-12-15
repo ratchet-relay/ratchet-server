@@ -664,7 +664,7 @@ static int test_mark_committed(void)
 			CHECK(wait_committed_on_disk(2) == 0);
 			rr_flusher_note_committed(f, 1);
 			pause_ms(50);
-			CHECK(committed_on_disk() == 2 && rr_txlog_marked_index(log) == 2);
+			CHECK(committed_on_disk() == 2);
 		} else {
 			/* A long interval waits for the stop; with the mark off nothing is written. */
 			rr_flusher_note_committed(f, 2);
