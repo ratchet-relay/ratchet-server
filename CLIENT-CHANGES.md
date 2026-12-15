@@ -36,6 +36,16 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-15 · (this commit) · C API: rrc_consumer_open gives a refused hello's code
+
+- Before: when the node refused the hello (for example with `STOPPING` during a restart) and
+  `server_error` was not NULL, `rrc_consumer_open` read through a NULL connection and crashed
+  the process.
+- Now it returns `RRC_ERR_SERVER` with the hello's code in `*server_error`, as `rrc_connect_ex`
+  does, and no consumer.
+- Impact: Optional. An SDK that opened with `server_error` NULL to avoid the crash, and found
+  the code another way, can pass `server_error` again.
+
 ### 2026-12-15 · (this commit) · Protocol, C API and server behavior: a full log disk waits; LOG_FULL
 
 - Before: a node whose log of a data group found the disk full held that group out until rrd

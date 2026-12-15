@@ -125,14 +125,14 @@ rrc_status_t rrc_consumer_open(const rrc_options_t *opts, const char *topic, con
 		return RRC_ERR_NOMEM;
 	}
 
-	rrc_status_t rc = rrc_connect(opts, &c->conn);
+	rrc_status_t rc = rrc_connect_ex(opts, &c->conn, server_error);
 
 	if (rc == RRC_OK) {
 		rc = subscribe(c, topic, name, copts);
-	}
 
-	if (rc == RRC_ERR_SERVER && server_error != NULL) {
-		*server_error = c->conn->server_error;
+		if (rc == RRC_ERR_SERVER && server_error != NULL) {
+			*server_error = c->conn->server_error;
+		}
 	}
 
 	if (rc == RRC_OK) {

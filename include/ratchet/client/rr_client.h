@@ -872,7 +872,8 @@ typedef struct rrc_batch {
  * *server_error (may be NULL) is the RRC_SRV_* code, for example RRC_SRV_DENIED,
  * RRC_SRV_UNKNOWN_TOPIC, RRC_SRV_CURSOR_BEHIND_RETENTION (with RRC_START_RESUME: open again with
  * RRC_START_EARLIEST or RRC_START_LATEST to skip the deleted messages), RRC_SRV_BUSY (try again
- * later), RRC_SRV_NO_LEADER (try again later). A refusal closes the connection: open again to
+ * later), RRC_SRV_NO_LEADER (try again later), RRC_SRV_STOPPING (the node refused the hello or
+ * the subscribe: open again later or elsewhere). A refusal closes the connection: open again to
  * retry. Release with rrc_consumer_close.
  */
 rrc_status_t rrc_consumer_open(const rrc_options_t *opts, const char *topic, const char *name,
