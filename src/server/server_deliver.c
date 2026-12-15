@@ -383,7 +383,7 @@ static void put_head(const rr_delivery_t *d, uint32_t generation, const entry_re
 
 		h.sequence = e->seq;
 		h.commit_time_us = e->ts;
-		h.flags = e->flags;
+		h.flags = (uint8_t) (e->flags | (e->redelivered ? RR_NET_DELIVER_REDELIVERED : 0u));
 		rr_net_batch_entry_head_encode(&h, out);
 	}
 }

@@ -3630,6 +3630,7 @@ typedef struct delivered {
 	uint64_t ts[8];
 	uint64_t seq[8];
 	uint8_t flags[8]; /* RR_NET_DELIVER_TXN_FIRST and RR_NET_DELIVER_TXN_LAST of each message */
+	uint8_t again[8]; /* RR_NET_DELIVER_REDELIVERED of each message */
 } delivered_t;
 
 /* Read the next MESSAGE or BATCH frame. */
@@ -3650,6 +3651,7 @@ static int recv_delivered(rrt_client_t *c, delivered_t *d)
 		d->seq[0] = m.sequence;
 		d->flags[0] = (uint8_t) (m.flags & (RR_NET_DELIVER_TXN_FIRST | RR_NET_DELIVER_TXN_LAST));
 		d->redelivered = (m.flags & RR_NET_DELIVER_REDELIVERED) != 0;
+		d->again[0] = d->redelivered;
 		return 0;
 	}
 
@@ -3669,7 +3671,8 @@ static int recv_delivered(rrt_client_t *c, delivered_t *d)
 		CHECK(rr_net_batch_next(&it, &e) == RR_OK);
 		d->seq[i] = e.sequence;
 		d->ts[i] = e.commit_time_us;
-		d->flags[i] = e.flags;
+		d->flags[i] = (uint8_t) (e.flags & (RR_NET_DELIVER_TXN_FIRST | RR_NET_DELIVER_TXN_LAST));
+		d->again[i] = (e.flags & RR_NET_DELIVER_REDELIVERED) != 0;
 	}
 
 	return 0;
@@ -3877,6 +3880,7 @@ static int test_consume(void)
 	CHECK(ok.cursor == 0);
 	CHECK(recv_delivered(&c1, &d) == 0);
 	CHECK(d.count == 6 && d.seq[0] == 1 && d.redelivered);
+	CHECK(d.again[0] && d.again[4] && d.again[5]);
 	CHECK(send_ack(&c1, ok.subscription_id, ok.generation, 4) == 0);
 
 	/* After the ack a new connection starts at 5, and what it gets again is flagged. */
@@ -5897,7 +5901,10 @@ static int test_window_and_batch(void)
 	CHECK(connect_as(&c2, ports[0], "user") == 0);
 	CHECK(subscribe_ok(&c2, 31, RR_NET_SUB_BATCH, "batched", &ok) == 0);
 	CHECK(ok.batch_max_messages == 2);
+	uint32_t batched_sub = ok.subscription_id;
+
 	CHECK(recv_delivered(&c2, &d) == 0 && d.count == 2 && d.seq[0] == 1 && d.seq[1] == 2);
+	CHECK(!d.redelivered && !d.again[0] && !d.again[1]);
 	CHECK(recv_delivered(&c2, &d) == 0 && d.count == 1 && d.seq[0] == 3);
 
 	CHECK(connect_as(&c3, ports[0], "user") == 0);
@@ -5906,6 +5913,16 @@ static int test_window_and_batch(void)
 	CHECK(r.type == RR_NET_FRAME_SUBSCRIBE_OK);
 	CHECK(rr_net_subscribe_ok_decode(r.body, r.len, &ok) == RR_OK && ok.batch_max_messages == 2);
 	CHECK(recv_delivered(&c3, &d) == 0 && d.count == 2);
+
+	/* Every entry of a batch that was sent before carries the redelivered flag. */
+	CHECK(send_ack(&c2, batched_sub, 0, 2) == 0);
+	CHECK(recv_delivered(&c2, &d) == 0 && d.count == 2 && d.seq[0] == 4 && d.seq[1] == 5);
+	rrt_client_close(&c2);
+	CHECK(connect_as(&c2, ports[0], "user") == 0);
+	CHECK(subscribe_ok(&c2, 33, RR_NET_SUB_BATCH, "batched", &ok) == 0);
+	CHECK(ok.cursor == 2);
+	CHECK(recv_delivered(&c2, &d) == 0 && d.count == 2 && d.seq[0] == 3 && d.seq[1] == 4);
+	CHECK(d.redelivered && d.again[0] && d.again[1]);
 
 	/* A consumer at the tail is woken when a message is applied: it does not wait for a poll. */
 	for (uint32_t i = 0; i < 12; i++) {
