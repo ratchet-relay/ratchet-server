@@ -58,6 +58,16 @@ Newest first.
   while it is behind on reading, and a stalled client is cut after the configured time instead
   of a fixed 10 s.
 
+### 2026-12-15 · (this commit) · C API: rrc_version
+
+- C API: new `rrc_version()`: the version the loaded library was built as, packed as
+  `RRC_VERSION_MAJOR << 16 | RRC_VERSION_MINOR`. It takes no arguments, allocates nothing and is
+  safe from any thread. A binding that loads `librr_client` at runtime (Python `ctypes`) can call
+  it first and refuse a library whose structs it was not written for. Impact: Optional.
+- C API: new macro `RRC_VERSION`, the header's version packed the same way, so a C program can
+  check that the library it loaded matches the header it compiled against:
+  `rrc_version() == RRC_VERSION`. Impact: Optional.
+
 ### 2026-12-14 · (this commit) · Server behavior: handshakes run side by side; no reset on a burst
 
 - Before: the server ran one TLS handshake at a time. A client waited behind every connection
