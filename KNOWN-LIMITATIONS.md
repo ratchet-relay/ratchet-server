@@ -199,3 +199,24 @@ changes nothing: the tool says so and exits 3.
 
 Fix planned: yes. A client call that reads the state of a prepared transaction, from the client
 library work; the dry run then prints the state.
+
+
+## A request whose outcome is unknown gets no reply
+
+What happens: a request that was taken (its log entry is in the log) gets a definite answer,
+however late. But in a few cases the node cannot learn the outcome, and it closes the connection
+with no reply: the node crashes or is killed, the drain ends (`[server] shutdown_drain_ms`) with
+the entry not yet applied, the group of the request closes on this node, or the connection is
+lost first. The entry may still commit on the other nodes. A client that times out first
+(`RRC_ERR_TIMEOUT`) is in the same place.
+
+Who is affected: a client that sends a change or a publish and loses the node before the answer.
+A retry of a publish can store the message twice, and a retry of `TOPIC_CREATE` can get
+`TOPIC_EXISTS` for a topic it created itself.
+
+What to do: treat `RRC_ERR_IO` and `RRC_ERR_TIMEOUT` on a request as "outcome unknown". Read the
+state before a retry (the topic list, the ACL, the cursor), or give each publish a message id so
+that a repeat is refused as a conflict. `BUSY` and `STOPPING` are always safe to retry.
+
+Fix planned: yes. An idempotency key on each request (issue 75) lets a client send the same
+request again and get the answer of the first one.

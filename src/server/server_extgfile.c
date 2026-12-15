@@ -66,7 +66,6 @@ void rr_srvextfile_propose(struct rr_server *srv, client_req_t *req)
 	                                 .data = p->blob,
 	                                 .len = p->len,
 	                                 .remove = p->remove};
-	uint64_t now = 0;
 
 	if (rr_srvcl_pending_busy(srv, req)) {
 		return;
@@ -82,47 +81,30 @@ void rr_srvextfile_propose(struct rr_server *srv, client_req_t *req)
 		st = rr_server_ext_file_propose(srv, &spec, &req->index);
 	}
 
-	if (st == RR_OK && rr_srvclock_us(&now) != RR_OK) {
-		st = RR_ERR_IO;
-	}
-
 	if (st != RR_OK) {
 		p->status = file_code(st);
 		rr_srvcl_complete(srv, req);
 		return;
 	}
 
-	req->deadline_us = now + CLIENT_PENDING_US;
-	srv->cl_pending = req;
+	rr_srvcl_pending_wait(srv, req);
 }
 
-/* Raft thread. The entry is applied: it worked when the file now has the version that it made. */
-void rr_srvextfile_answer(struct rr_server *srv, client_req_t *req)
+/*
+ * Raft thread. The entry is applied: st is what the apply did with it. A write, or a remove of a
+ * file that is there, moves the version by one; a remove of a file that is not there keeps 0.
+ */
+void rr_srvextfile_answer(struct rr_server *srv, client_req_t *req, rr_status_t st)
 {
 	rr_srvext_propose_t *p = req->propose;
-	uint32_t version = 0;
 
-	rr_status_t st = rr_extfile_version(srv->cluster.files_dir, p->ext, p->file, &version);
-	bool present = false;
+	RR_UNUSED(srv);
 
-	if (st == RR_OK && p->remove) {
-		uint32_t v = 0;
-		uint8_t *data = NULL;
-		size_t len = 0;
-
-		st = rr_extfile_read(srv->cluster.files_dir, p->ext, p->file, &v, rr_server_files_kek(srv),
-		                     &data, &len);
-		present = st == RR_OK;
-		st = st == RR_ERR_NOT_FOUND ? RR_OK : st;
-		rr_free(data);
-	}
-
-	if (st != RR_OK) {
-		p->status = RR_EXT_FILE_IO;
-	} else if (p->remove ? !present && version >= p->expected_version
-	                     : version == p->expected_version + 1u) {
-		p->new_version = version;
+	if (st == RR_OK) {
+		p->new_version = p->remove && p->expected_version == 0 ? 0 : p->expected_version + 1u;
 		p->status = 0;
+	} else if (st == RR_ERR_LIMIT) {
+		p->status = RR_EXT_FILE_QUOTA;
 	} else {
 		p->status = RR_EXT_FILE_CONFLICT;
 	}

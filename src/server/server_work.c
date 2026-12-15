@@ -133,7 +133,7 @@ void rr_srvwork_post(struct rr_server *srv, client_req_t *req)
 		rr_status_t st = rr_mutex_unlock(&w->mu);
 
 		RR_UNUSED(st);
-		refuse(req, RR_NET_ERR_BUSY);
+		refuse(req, RR_NET_ERR_STOPPING);
 		return;
 	}
 
@@ -184,7 +184,7 @@ void rr_srvwork_stop(struct rr_server *srv)
 		client_req_t *req = list;
 
 		list = req->work_next;
-		refuse(req, RR_NET_ERR_BUSY);
+		refuse(req, RR_NET_ERR_STOPPING);
 	}
 
 	for (uint32_t i = 0; i < w->started; i++) {

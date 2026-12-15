@@ -53,6 +53,7 @@ typedef struct rr_net_clients {
 	_Atomic uint32_t txn_max_messages;
 	_Atomic uint32_t txn_timeout_ms;
 	_Atomic bool restricted;
+	_Atomic bool refusing;        /* the server drains before it stops: a new hello gets STOPPING */
 	const _Atomic bool *stopping; /* the owner of the listener is stopping */
 	uint64_t next_session;        /* accept thread */
 	uint64_t refused;             /* accept thread: connections refused since the last warning */

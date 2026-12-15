@@ -50,7 +50,7 @@ const char *rrc_server_strerror(int code)
 		case RRC_SRV_TOO_MANY_CONNECTIONS:
 			return "too many connections";
 		case RRC_SRV_BUSY:
-			return "the node is busy";
+			return "the node did not take the request: try again";
 		case RRC_SRV_INTERNAL:
 			return "internal error, the outcome may be unknown";
 		case RRC_SRV_ACL_VERSION:
@@ -117,6 +117,8 @@ const char *rrc_server_strerror(int code)
 			return "no other voter of the group is healthy and caught up";
 		case RRC_SRV_FOUNDED:
 			return "the node saved its member list and restarts: try again later";
+		case RRC_SRV_STOPPING:
+			return "the node is stopping and did not take the request: try another node";
 		default:
 			return "unknown server error";
 	}

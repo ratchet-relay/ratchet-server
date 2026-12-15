@@ -64,6 +64,13 @@ void rr_net_peers_wake_clients(rr_net_peers_t *p)
 	}
 }
 
+void rr_net_peers_refuse_clients(rr_net_peers_t *p)
+{
+	if (p != NULL && p->clients != NULL) {
+		atomic_store(&p->clients->refusing, true);
+	}
+}
+
 void rr_net_peers_set_client_limits(rr_net_peers_t *p, const rr_net_client_limits_t *lim)
 {
 	if (p != NULL && p->clients != NULL) {

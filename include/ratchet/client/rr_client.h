@@ -47,7 +47,7 @@ typedef enum rrc_server_error {
 	RRC_SRV_TOPIC_EXISTS = 3,
 	RRC_SRV_NO_LEADER = 4,
 	RRC_SRV_TOO_MANY_CONNECTIONS = 5,
-	RRC_SRV_BUSY = 6,
+	RRC_SRV_BUSY = 6, /* retry: the request was not taken (never logged, or its entry was cut) */
 	RRC_SRV_INTERNAL = 7,
 	RRC_SRV_ACL_VERSION = 8,
 	RRC_SRV_NOT_FOUND = 9,
@@ -84,7 +84,8 @@ typedef enum rrc_server_error {
 	RRC_SRV_GROUP_EXISTS = 39,       /* the name of a new group is taken */
 	RRC_SRV_NOT_VOTER = 40,          /* the node is a member of the group without a vote */
 	RRC_SRV_NO_CANDIDATE = 41,       /* no other voter of the group is healthy and caught up */
-	RRC_SRV_FOUNDED = 42             /* retry later: the node saved its member list and restarts */
+	RRC_SRV_FOUNDED = 42,            /* retry later: the node saved its member list and restarts */
+	RRC_SRV_STOPPING = 43 /* retry elsewhere: the node stops; the request was not taken */
 } rrc_server_error_t;
 
 typedef struct rrc_conn rrc_conn_t;
@@ -101,7 +102,12 @@ typedef struct rrc_options {
 	 * answer.
 	 */
 	const char *server_id;
-	uint32_t timeout_ms;    /* connect, read and write, 0 means 10,000 */
+	/*
+	 * Connect, read and write, 0 means 10,000. A request with no reply by then returns
+	 * RRC_ERR_TIMEOUT: its outcome is unknown, the link is closed, and the next call opens it
+	 * again to the same node.
+	 */
+	uint32_t timeout_ms;
 	uint32_t max_redirects; /* redirect and NO_LEADER retries per request, 0 means 5 */
 } rrc_options_t;
 
@@ -589,7 +595,7 @@ rrc_status_t rrc_set_setting(rrc_conn_t *conn, uint16_t key, uint64_t value, int
  * Roll back a prepared transaction, named by its group and log index (both not 0). It needs admin
  * on "*" or the certificate that prepared the transaction. RRC_OK also when it was rolled back
  * before. Server errors: RRC_SRV_TXN_COMMITTED (nothing is changed), RRC_SRV_TXN_UNKNOWN,
- * RRC_SRV_DENIED, RRC_SRV_BUSY (the outcome is unknown: call again).
+ * RRC_SRV_DENIED, RRC_SRV_BUSY (not taken: call again).
  */
 rrc_status_t rrc_txn_abort(rrc_conn_t *conn, uint32_t group, uint64_t index);
 
@@ -850,6 +856,8 @@ void rrc_consumer_close(rrc_consumer_t *consumer);
  * RRC_SRV_UNKNOWN_TOPIC, RRC_SRV_DENIED, RRC_SRV_CURSOR_BEHIND_RETENTION or RRC_SRV_BAD_REQUEST in
  * rrc_consumer_server_error); every later call returns it too. Any other failure closes the
  * connection of the consumer, and later calls return RRC_ERR_IO: close it and open a new one.
+ * RRC_ERR_SERVER with RRC_SRV_STOPPING is such a failure, not an end: the node stops, and a new
+ * consumer on another node goes on from the last acknowledged batch.
  */
 rrc_status_t rrc_consumer_next(rrc_consumer_t *consumer, uint32_t timeout_ms, rrc_batch_t *batch);
 
@@ -884,10 +892,12 @@ rrc_status_t rrc_consumer_ack_to(rrc_consumer_t *consumer, const rrc_batch_t *ba
  * sent. RRC_ERR_SERVER: the server refused, with the code in rrc_consumer_server_error:
  * RRC_SRV_BAD_REQUEST (a sequence of 0 or past the end, or another consumer of the name is the
  * active one), RRC_SRV_CURSOR_BEHIND_RETENTION (the sequence is no longer kept), RRC_SRV_BUSY (it
- * is not known whether the place moved: seek again), RRC_SRV_NO_LEADER (after max_redirects
- * retries), RRC_SRV_DENIED. A refusal keeps the subscription and the connection, so the seek can
- * be made again. But when batches arrived before the refusal they are lost to this connection: the
- * next rrc_consumer_next then closes it and returns RRC_ERR_IO, unless a seek succeeded first.
+ * is not known whether the place moved: the same seek is safe to repeat, as it sets an absolute
+ * place; this is the one BUSY that may follow a request that was taken), RRC_SRV_NO_LEADER (after
+ * max_redirects retries), RRC_SRV_DENIED. A refusal keeps the subscription and the connection,
+ * so the seek can be made again. But when batches arrived before the refusal they are lost to this
+ * connection: the next rrc_consumer_next then closes it and returns RRC_ERR_IO, unless a seek
+ * succeeded first.
  * RRC_ERR_TIMEOUT: no reply in timeout_ms; it is not known whether the place moved. That and any
  * other failure close the connection, as in rrc_consumer_next. RRC_ERR_ENDED as there.
  */

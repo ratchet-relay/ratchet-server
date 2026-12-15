@@ -181,6 +181,7 @@ rr_status_t rr_apply_ext_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 		RR_LOG_WARN("topic extensions at log index %llu ignored: unknown topic or another name "
 		            "(topic_id = %u)",
 		            (unsigned long long) e->index, (unsigned) c.topic_id);
+		a->entry_refused = RR_ERR_NOT_FOUND;
 		return RR_OK;
 	}
 
@@ -193,6 +194,7 @@ rr_status_t rr_apply_ext_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 		            "(topic_id = %u)",
 		            (unsigned long long) e->index, (unsigned) c.expected_version,
 		            (unsigned) def->ext_version, (unsigned) c.topic_id);
+		a->entry_refused = RR_ERR_CONFLICT;
 		return RR_OK;
 	}
 

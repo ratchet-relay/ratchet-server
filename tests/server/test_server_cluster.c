@@ -8616,6 +8616,63 @@ static int test_subscribe_lagging_topic(void)
 	return 0;
 }
 
+/* Send a create of name to node i: the reply is in a once ask_steps returns. */
+static int ask_create(ask_t *a, int i, uint32_t rid, const char *name, rr_thread_t *t)
+{
+	rr_net_topic_create_t m = {.request_id = rid, .partition_count = 1};
+
+	snprintf(m.name, sizeof(m.name), "%s", name);
+	a->type = RR_NET_FRAME_TOPIC_CREATE;
+	a->wait_s = 120;
+	CHECK(rr_net_topic_create_encode(&m, a->body, &a->len) == RR_OK);
+	return ask_start(i, "admin", a, t);
+}
+
+/*
+ * A change whose cluster entry is in the log gets its own answer, never BUSY: late past the old 10
+ * s deadline it waits for the apply. Applied while the data group here cannot follow, it answers
+ * after the settle bound.
+ */
+static int test_change_late(void)
+{
+	static ask_t a;
+	rr_thread_t t;
+	rr_net_topic_create_ok_t ok;
+	int cl = -1;
+	int leader = -1;
+
+	hold_clock();
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+	CHECK(wait_cluster_leader(&cl) == 0);
+	CHECK(allow_admin("*") == 0);
+
+	rr_server_test_cluster_apply_stop(srv[cl],
+	                                  rr_server_applied_index(srv[cl], RR_GROUP_CLUSTER_ID));
+	CHECK(ask_create(&a, cl, 1, "late1", &t) == 0);
+
+	for (int i = 0; i < 11000; i++) {
+		CHECK(step() == 0);
+	}
+
+	CHECK(atomic_load(&a.done) == 0 && cluster_leader() == cl);
+	rr_server_test_cluster_apply_stop(srv[cl], 0);
+	CHECK(ask_steps(&a, &t, 20000) == 0 && a.reply_type == RR_NET_FRAME_TOPIC_CREATE_OK);
+	CHECK(rr_net_topic_create_ok_decode(a.reply, a.reply_len, &ok) == RR_OK && ok.request_id == 1);
+
+	rr_server_test_cut_group(srv[cl], RR_GROUP_DEFAULT_ID, true);
+	CHECK(ask_create(&a, cl, 2, "late2", &t) == 0);
+
+	for (int i = 0; i < 8000; i++) {
+		CHECK(step() == 0);
+	}
+
+	CHECK(atomic_load(&a.done) == 0);
+	CHECK(ask_steps(&a, &t, 20000) == 0 && a.reply_type == RR_NET_FRAME_TOPIC_CREATE_OK);
+	CHECK(rr_net_topic_create_ok_decode(a.reply, a.reply_len, &ok) == RR_OK && ok.request_id == 2);
+	rr_server_test_cut_group(srv[cl], RR_GROUP_DEFAULT_ID, false);
+	return 0;
+}
+
 static int ask_drop_dry(ask_t *a, uint32_t rid, const char *topic);
 
 static int ask_drop(ask_t *a, uint32_t rid, const char *topic)
@@ -10491,6 +10548,7 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(subscribe_cut),
     RRT_HOOK_CASE(subscribe_alone),
     RRT_HOOK_CASE(subscribe_lagging_topic),
+    RRT_HOOK_CASE(change_late),
     RRT_HOOK_CASE(topic_admin_lagging),
     RRT_HOOK_CASE(revoke_on_follower),
     RRT_HOOK_CASE(subscribe_after_seek),

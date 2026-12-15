@@ -194,6 +194,7 @@ static uint32_t limit_window;             /* [consume] window_messages */
 static uint32_t limit_batch;              /* [consume] batch_messages and batch_max_messages */
 static uint32_t limit_batch_bytes;        /* [consume] batch_bytes and batch_max_bytes */
 static uint32_t limit_workers;            /* [resources] client_worker_threads */
+static uint32_t drain_ms = 300;           /* [server] shutdown_drain_ms: short, as a stop drains */
 static uint64_t limit_flush_ms;           /* [consume] ack_flush_interval */
 static const char *reload_conf;           /* when set, the nodes can reload this file */
 static uint64_t limit_retention_check_ms; /* [storage] retention_check_interval */
@@ -302,6 +303,8 @@ static void make_config(int i, int nodes, const char *admin)
 	if (limit_workers != 0) {
 		g->client_worker_threads = limit_workers;
 	}
+
+	g->shutdown_drain_ms = drain_ms;
 }
 
 static void *run_main(void *arg)
@@ -391,6 +394,19 @@ static int connect_as(rrt_client_t *c, uint16_t port, const char *who)
 	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_CLIENT_HELLO, body, sizeof(body)) == 0);
 	CHECK(rrt_client_recv_frame(c, &type, rbody, sizeof(rbody), &len) == 0);
 	CHECK(type == RR_NET_FRAME_SERVER_HELLO);
+	return 0;
+}
+
+static int send_create(rrt_client_t *c, uint32_t rid, const char *name)
+{
+	rr_net_topic_create_t m = {
+	    .request_id = rid, .partition_count = 1, .encryption = RR_NET_ENC_OFF};
+	uint8_t body[RR_NET_TOPIC_CREATE_MAX_BYTES];
+	size_t len = 0;
+
+	snprintf(m.name, sizeof(m.name), "%s", name);
+	CHECK(rr_net_topic_create_encode(&m, body, &len) == RR_OK);
+	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_TOPIC_CREATE, body, len) == 0);
 	return 0;
 }
 
@@ -1417,7 +1433,7 @@ static int test_reload_limits(void)
 }
 
 /* A new connection of this principal gets this error in place of the hello. */
-static int refused_with(const char *who, uint16_t code)
+static int refused_at(uint16_t port, const char *who, uint16_t code)
 {
 	rrt_client_t c;
 	char cert[128];
@@ -1428,13 +1444,18 @@ static int refused_with(const char *who, uint16_t code)
 
 	snprintf(cert, sizeof(cert), ROOT "/%s.crt", who);
 	snprintf(key, sizeof(key), ROOT "/%s.key", who);
-	CHECK(rrt_client_open(&c, ports[0], cert, key, ROOT "/ca.crt") == 0);
+	CHECK(rrt_client_open(&c, port, cert, key, ROOT "/ca.crt") == 0);
 	rr_net_client_hello_encode(&h, body);
 	CHECK(rrt_client_send_frame(&c, RR_NET_FRAME_CLIENT_HELLO, body, sizeof(body)) == 0);
 	CHECK(recv_reply(&c, &r) == 0);
 	CHECK(is_error(&r, 0, code));
 	rrt_client_close(&c);
 	return 0;
+}
+
+static int refused_with(const char *who, uint16_t code)
+{
+	return refused_at(ports[0], who, code);
 }
 
 static int refused_as(const char *who)
@@ -1617,6 +1638,7 @@ static int test_publish_limit(void)
 }
 
 static int prepare(rrt_client_t *c, uint32_t rid, reply_t *r);
+static bool quiet_for(const rrt_client_t *c, int ms);
 static int is_prepare_ok(const reply_t *r, uint32_t rid, uint8_t id[RR_NET_TXN_ID_BYTES]);
 
 typedef int (*int1_fn)(int);
@@ -4546,8 +4568,8 @@ static int grant_events(rrt_client_t *data_leader)
 }
 
 #ifdef RR_TEST_HOOKS
-/* A PREPARE that is answered BUSY no longer counts as in flight. */
-static int test_prepare_timeout(void)
+/* A PREPARE whose entry commits late waits for it: its answer is PREPARE_OK, never BUSY. */
+static int test_prepare_late(void)
 {
 	rrt_client_t user;
 	rrt_client_t admin;
@@ -4583,13 +4605,28 @@ static int test_prepare_timeout(void)
 		rr_server_test_cut_group(srv[i], 1, ports[i] != port);
 	}
 
-	CHECK(prepare(&user, 12, &r) == 0 && is_error(&r, 12, RR_NET_ERR_BUSY));
+	uint8_t body[RR_NET_PREPARE_BYTES];
+
+	/* Past the old 10 s commit deadline of the server clock: still no answer. */
+	rr_server_test_clock_hold(true);
+	rr_net_prepare_encode(12, body);
+	CHECK(rrt_client_send_frame(&user, RR_NET_FRAME_PREPARE, body, sizeof(body)) == 0);
+
+	for (int i = 0; i < 110; i++) {
+		rr_server_test_clock_advance(100000);
+		sleep_ms(2);
+	}
+
+	CHECK(quiet_for(&user, 300));
+	rr_server_test_clock_hold(false);
 
 	/* One follower comes back. It needs the vote of this node, whose log is longer. */
 	for (int i = 0, healed = 0; i < NODES && !healed; i++) {
 		healed = ports[i] != port;
 		rr_server_test_cut_group(srv[i], 1, false);
 	}
+
+	CHECK(recv_reply(&user, &r) == 0 && is_prepare_ok(&r, 12, late));
 
 	/* This publish is applied after the late PREPARE: one of the two places is taken. */
 	r.type = 0;
@@ -4615,8 +4652,8 @@ static int test_prepare_timeout(void)
 	CHECK(begin_on(&user, 40, "events", &r) == 0 && r.type == RR_NET_FRAME_BEGIN_OK);
 	CHECK(publish(&user, 41, RR_NET_PUBLISH_IN_TXN, "events", 1, 10, &r) == 0);
 	CHECK(is_publish_ok(&r, 41, 1, RR_NET_MSG_OK, 0));
-	CHECK(prepare(&user, 42, &r) == 0 && is_prepare_ok(&r, 42, late));
-	CHECK(memcmp(late, txn, sizeof(late)) != 0);
+	CHECK(prepare(&user, 42, &r) == 0 && is_prepare_ok(&r, 42, txn));
+	CHECK(memcmp(late, txn, sizeof(late)) == 0);
 	CHECK(decide(&user, RR_NET_FRAME_COMMIT, 43, late, &r) == 0 && is_commit_ok(&r, 43));
 	rrt_client_close(&user);
 	stop_nodes(NODES);
@@ -5016,7 +5053,8 @@ static int test_close_group(void)
 
 	rr_server_test_close_group(srv[lead], 2);
 	rr_server_test_close_group(srv[other], 2);
-	CHECK(recv_reply(&wait, &r) == 0 && is_error(&r, 30, RR_NET_ERR_BUSY));
+	/* The commit may still be applied elsewhere: no answer, the connection ends. */
+	CHECK(rrt_client_recv_frame(&wait, &r.type, r.body, sizeof(r.body), &r.len) != 0);
 	CHECK(recv_reply(&cons, &r) == 0 && is_error(&r, 60, RR_NET_ERR_BUSY));
 	CHECK(rr_clock_monotonic_us(&end) == RR_OK);
 	CHECK(end - start < 5000000u); /* not the timeout of the requests */
@@ -5120,10 +5158,189 @@ static int test_deposed_cluster_leader(void)
 	}
 
 	CHECK(done);
+
+	/* The deposed node still holds its change: a new one is routed to a leader, not BUSY. */
+	done = 0;
+
+	for (int t = 0; t < 200 && !done; t++) {
+		CHECK(connect_as(&other, port, "admin") == 0 && rrt_client_set_timeout(&other, 20) == 0);
+		CHECK(send_alter_max(&other, 42, "events", 1, 7000, RR_NET_ALTER_CONFIRM_REDUCTION) == 0);
+		CHECK(recv_reply(&other, &r) == 0);
+		done = r.type == RR_NET_FRAME_REDIRECT || is_error(&r, 42, RR_NET_ERR_NO_LEADER);
+		rrt_client_close(&other);
+		sleep_ms(done ? 0 : 20);
+	}
+
+	CHECK(done);
 	rr_server_test_cut_group(srv[old], RR_GROUP_CLUSTER_ID, false);
 	CHECK(recv_reply(&c, &r) == 0 && is_error(&r, 40, RR_NET_ERR_BUSY));
 	rrt_client_close(&c);
 	stop_nodes(NODES);
+	return 0;
+}
+
+/* A node that leads neither the cluster group nor the group of events: it serves a consumer. */
+static int consumer_node(int lead, int *other)
+{
+	uint16_t data = 0;
+
+	CHECK(find_data_leader("events", &data) == 0);
+	*other = 0;
+
+	while (*other < NODES && (*other == lead || ports[*other] == data)) {
+		(*other)++;
+	}
+
+	CHECK(*other < NODES);
+	return 0;
+}
+
+/* Stop one node and wait for its drain to end. */
+static void stop_one(int n)
+{
+	rr_server_stop(srv[n]);
+	rr_thread_join(&threads[n], NULL);
+	rr_server_destroy(srv[n]);
+	srv[n] = NULL;
+}
+
+/* Grant user on events and publish messages 1 to count to it. */
+static int publish_events(uint8_t count)
+{
+	rrt_client_t pub;
+	reply_t r = {0};
+	uint16_t data = 0;
+
+	CHECK(find_data_leader("events", &data) == 0);
+	CHECK(connect_as(&pub, data, "admin") == 0 && grant_events(&pub) == 0);
+	rrt_client_close(&pub);
+	CHECK(connect_as(&pub, data, "user") == 0);
+
+	for (uint8_t id = 1; id <= count; id++) {
+		r.type = 0;
+
+		for (int t = 0; t < 600 && r.type != RR_NET_FRAME_PUBLISH_OK; t++) {
+			CHECK(publish(&pub, 10, RR_NET_PUBLISH_ALONE, "events", id, 10, &r) == 0);
+			sleep_ms(r.type == RR_NET_FRAME_PUBLISH_OK ? 0 : 50);
+		}
+	}
+
+	rrt_client_close(&pub);
+	return 0;
+}
+
+/*
+ * A stop drains: a message not acked holds the drain until its ACK, then the subscription gets
+ * STOPPING. A change that waits for its log entry gets its own answer, while a new request and a
+ * new connection get STOPPING (not taken).
+ */
+static int test_stop_drains(void)
+{
+	rrt_client_t c;
+	rrt_client_t d;
+	rrt_client_t cons;
+	reply_t r;
+	uint16_t port = 0;
+	uint32_t id = 0;
+	uint32_t sub = 0;
+	delivered_t got;
+
+	drain_ms = 20000;
+	limit_window = 1;
+	clean_nodes();
+	CHECK(start_nodes(NODES, ADMIN) == 0);
+	CHECK(create_on_cluster("events", &port) == 0);
+	CHECK(publish_events(2) == 0);
+
+	/* A leader passes a subscription on: the consumer is on a node that leads no group. */
+	int lead = node_of(port);
+	int other = 0;
+
+	CHECK(consumer_node(lead, &other) == 0);
+
+	CHECK(connect_as(&cons, ports[other], "user") == 0);
+	CHECK(consume_group(&cons, "events", &sub, &got) == 0);
+	rr_server_stop(srv[other]);
+	sleep_ms(500);
+	CHECK(refused_at(ports[other], "admin", RR_NET_ERR_STOPPING) == 0);
+
+	/* The drain waits for the ACK: no STOPPING comes before it. */
+	CHECK(quiet_for(&cons, 1000));
+	CHECK(send_ack(&cons, sub, got.generation, 1) == 0);
+	CHECK(recv_reply(&cons, &r) == 0 && is_error(&r, 0, RR_NET_ERR_STOPPING));
+	rrt_client_close(&cons);
+	rr_thread_join(&threads[other], NULL);
+	rr_server_destroy(srv[other]);
+	srv[other] = NULL;
+
+	CHECK(connect_as(&c, port, "admin") == 0 && connect_as(&d, port, "admin") == 0);
+	rr_server_test_cut_group(srv[lead], RR_GROUP_CLUSTER_ID, true);
+	CHECK(send_create(&c, 1, "drained") == 0);
+	sleep_ms(100);
+	rr_server_stop(srv[lead]);
+	sleep_ms(100);
+	CHECK(create(&d, 2, "other", 1, RR_NET_ENC_OFF, &r) == 0 &&
+	      is_error(&r, 2, RR_NET_ERR_STOPPING));
+	CHECK(refused_at(port, "admin", RR_NET_ERR_STOPPING) == 0);
+	rr_server_test_cut_group(srv[lead], RR_GROUP_CLUSTER_ID, false);
+	CHECK(recv_reply(&c, &r) == 0 && is_ok(&r, 1, &id));
+	rrt_client_close(&c);
+	rrt_client_close(&d);
+	rr_thread_join(&threads[lead], NULL);
+	rr_server_destroy(srv[lead]);
+	srv[lead] = NULL;
+	stop_nodes(NODES);
+	drain_ms = 300;
+	limit_window = 0;
+	return 0;
+}
+
+/*
+ * A consumer that does not ack holds the drain to shutdown_drain_ms, then gets STOPPING. A change
+ * still waiting at the end gets no answer: its connection ends.
+ */
+static int test_drain_end(void)
+{
+	rrt_client_t c;
+	rrt_client_t cons;
+	reply_t r;
+	uint16_t port = 0;
+	uint64_t start = 0;
+	uint64_t end = 0;
+	uint32_t sub = 0;
+	delivered_t d;
+
+	drain_ms = 500;
+	clean_nodes();
+	CHECK(start_nodes(NODES, ADMIN) == 0);
+	CHECK(create_on_cluster("events", &port) == 0);
+	CHECK(publish_events(1) == 0);
+
+	int lead = node_of(port);
+	int other = 0;
+
+	CHECK(consumer_node(lead, &other) == 0);
+	CHECK(connect_as(&cons, ports[other], "user") == 0);
+	CHECK(consume_group(&cons, "events", &sub, &d) == 0);
+	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
+	stop_one(other);
+	CHECK(rr_clock_monotonic_us(&end) == RR_OK);
+	CHECK(end - start >= 500000u && end - start < 10000000u);
+	CHECK(recv_reply(&cons, &r) == 0 && is_error(&r, 0, RR_NET_ERR_STOPPING));
+	rrt_client_close(&cons);
+
+	CHECK(connect_as(&c, port, "admin") == 0 && rrt_client_set_timeout(&c, 20) == 0);
+	rr_server_test_cut_group(srv[lead], RR_GROUP_CLUSTER_ID, true);
+	CHECK(send_create(&c, 1, "never") == 0);
+	sleep_ms(100);
+	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
+	stop_one(lead);
+	CHECK(rr_clock_monotonic_us(&end) == RR_OK);
+	CHECK(end - start >= 500000u && end - start < 10000000u);
+	CHECK(rrt_client_recv_frame(&c, &r.type, r.body, sizeof(r.body), &r.len) != 0);
+	rrt_client_close(&c);
+	stop_nodes(NODES);
+	drain_ms = 300;
 	return 0;
 }
 #endif
@@ -8053,13 +8270,13 @@ static int test_worker_pool(void)
 	CHECK(recv_reply(&other, &r) == 0 && is_error(&r, 12, RR_NET_ERR_UNKNOWN_SUBSCRIPTION));
 	rrt_client_close(&other);
 
-	/* The stop answers a request still queued for the worker BUSY and waits for the handler. */
+	/* The stop answers a request still queued for the worker STOPPING and waits for the handler. */
 	CHECK(ext_call(&dl, "rr_test_ext_block_hold") == 0);
 	CHECK(block_start(&admin, &dl, 13, 1000) == 0);
 	CHECK(sample_send(&user, 14, "pool", 0) == 0);
 	CHECK(quiet_for(&user, 100));
 	stop_nodes(1);
-	CHECK(recv_reply(&user, &r) == 0 && is_error(&r, 14, RR_NET_ERR_BUSY));
+	CHECK(recv_reply(&user, &r) == 0 && is_error(&r, 14, RR_NET_ERR_STOPPING));
 	CHECK(is_block_ok(&admin, 13) == 0);
 	rrt_client_close(&user);
 	rrt_client_close(&admin);
@@ -8400,13 +8617,15 @@ static const rrt_case_t cases[] = {
     RRT_CASE(prepare),
     RRT_CASE(duplicate_ids),
     RRT_CASE(duplicate_ids_across_rolls),
-    RRT_HOOK_CASE(prepare_timeout),
+    RRT_HOOK_CASE(prepare_late),
     RRT_HOOK_CASE(second_group),
     RRT_HOOK_CASE(group_list),
     RRT_HOOK_CASE(drop_group_leader),
     RRT_HOOK_CASE(close_group),
     RRT_HOOK_CASE(deposed_leader),
     RRT_HOOK_CASE(deposed_cluster_leader),
+    RRT_HOOK_CASE(stop_drains),
+    RRT_HOOK_CASE(drain_end),
     RRT_HOOK_CASE(transfer_refusal),
     RRT_HOOK_CASE(leader_reports),
     RRT_CASE(prepared_age),

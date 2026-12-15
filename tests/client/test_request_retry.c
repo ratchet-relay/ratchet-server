@@ -26,12 +26,15 @@
 #define EXPECT() {FS_EXPECT, RR_NET_FRAME_TOPIC_DROP, NULL, 0, 0, NULL}
 #define SEND(type, data, len) {FS_SEND, (type), (data), (len), 0, NULL}
 #define END() {FS_END, 0, NULL, 0, 0, NULL}
+#define SLEEP(ms) {FS_SLEEP, 0, NULL, 0, (ms), NULL}
 #define STEPS_MAX 16u
 
 /* The first request of a connection has id 1, and every retry sends it again. */
 static uint8_t no_leader[RR_NET_ERROR_BYTES];
 static uint8_t drop_ok[RR_NET_TOPIC_DROP_OK_FIXED + RR_NET_TOPIC_NAME_BYTES];
 static size_t drop_ok_len;
+static uint8_t drop_ok_2[RR_NET_TOPIC_DROP_OK_FIXED + RR_NET_TOPIC_NAME_BYTES];
+static size_t drop_ok_2_len;
 static uint8_t redirect[RR_NET_REDIRECT_FIXED + RR_NET_HOST_MAX];
 static size_t redirect_len;
 
@@ -182,6 +185,40 @@ static int test_no_leader_then_ok(void)
 	return 0;
 }
 
+/*
+ * A request that times out closes the link: its late reply can never pass for the reply of the
+ * next request, which opens the link again to the same node.
+ */
+static int test_timeout_reopens(void)
+{
+	fs_t fs;
+	rrc_options_t o = {0};
+	rrc_conn_t *c = NULL;
+	rrc_topic_drop_info_t info;
+
+	CHECK(listen_here(&fs) == 0);
+
+	const fs_step_t steps[] = {
+	    ACCEPT(), EXPECT(), SLEEP(1200),
+	    ACCEPT(), EXPECT(), SEND(RR_NET_FRAME_TOPIC_DROP_OK, drop_ok_2, drop_ok_2_len),
+	    END()};
+
+	CHECK(fs_start(&fs, FAKE "/server.crt", FAKE "/server.key", FAKE "/ca.crt", steps,
+	               sizeof(steps) / sizeof(steps[0])) == 0);
+	o.host = "127.0.0.1";
+	o.port = fs.port;
+	o.cert_file = FAKE "/user.crt";
+	o.key_file = FAKE "/user.key";
+	o.ca_file = FAKE "/ca.crt";
+	o.timeout_ms = 1000;
+	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_topic_drop(c, "orders", 1, &info) == RRC_ERR_TIMEOUT);
+	CHECK(rrc_topic_drop(c, "orders", 1, &info) == RRC_OK);
+	rrc_close(c);
+	CHECK(fs_join(&fs) == 0);
+	return 0;
+}
+
 static int setup(void)
 {
 	rr_net_error_t e = {1, RR_NET_ERR_NO_LEADER};
@@ -191,6 +228,8 @@ static int setup(void)
 
 	rr_net_error_encode(&e, no_leader);
 	rr_net_topic_drop_ok_encode(&ok, drop_ok, &drop_ok_len);
+	ok.request_id = 2;
+	rr_net_topic_drop_ok_encode(&ok, drop_ok_2, &drop_ok_2_len);
 
 	if (rr_dir_create_all(FAKE) == RR_OK && rrt_ca_create(&ca, "rr request retry test ca") == 0) {
 		rc = rrt_ca_write(&ca, FAKE "/ca.crt");
@@ -211,6 +250,7 @@ int main(void)
 	CHECK(test_no_leader_then_redirect() == 0);
 	CHECK(test_redirect_then_no_leader() == 0);
 	CHECK(test_no_leader_then_ok() == 0);
+	CHECK(test_timeout_reopens() == 0);
 	puts("request_retry: ok");
 	return 0;
 }

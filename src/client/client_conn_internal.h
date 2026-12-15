@@ -4,6 +4,7 @@
 #define RRC_CLIENT_CONN_INTERNAL_H
 
 #include <openssl/ssl.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -31,6 +32,7 @@ struct rrc_conn {
 	char *server_id;
 	uint32_t timeout_ms;
 	uint32_t max_redirects;
+	bool reopen; /* a request timed out and closed the link: the next request opens it again */
 	uint32_t next_id;
 	int server_error;
 	rrc_rejection_t rejection;

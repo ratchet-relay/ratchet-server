@@ -15,12 +15,6 @@ rr_status_t rr_apply_acl_load(rr_apply_t *a, uint64_t version, const rr_acl_rule
 	return rr_acl_table_load(a->acl, version, rules, count);
 }
 
-uint64_t rr_apply_acl_result(const rr_apply_t *a, rr_status_t *status)
-{
-	*status = a->acl_result;
-	return a->acl_result_index;
-}
-
 rr_status_t rr_apply_acl_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 {
 	rr_acl_change_t c;
@@ -41,7 +35,6 @@ rr_status_t rr_apply_acl_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 		            (unsigned long long) rr_acl_table_version(a->acl));
 	}
 
-	a->acl_result_index = e->index;
-	a->acl_result = st;
+	a->entry_refused = st;
 	return RR_OK;
 }

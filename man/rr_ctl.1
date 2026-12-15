@@ -34,6 +34,11 @@ Stop
 with
 .Dv SIGTERM
 and wait for the shutdown to finish.
+The shutdown first drains the requests that wait for their log entry, for up to
+.Cm shutdown_drain_ms
+in
+.Pa rr.conf ,
+then saves a checkpoint.
 .It Cm restart
 Stop, then start.
 .It Cm reload
@@ -61,7 +66,7 @@ How long
 .Cm stop
 and
 .Cm restart
-wait for the shutdown (default 60).
+wait for the shutdown (default 60), the drain included.
 .It Fl -force
 With
 .Cm stop :

@@ -63,6 +63,12 @@ static rr_status_t validate_global(const rr_global_config_t *g, char *err, size_
 		            (unsigned) g->client_keepalive_ms);
 	}
 
+	if (g->shutdown_drain_ms > 600u * 1000u) {
+		return fail(err, err_len,
+		            "shutdown_drain_ms must be between 0 and 600000 (shutdown_drain_ms = %u)",
+		            (unsigned) g->shutdown_drain_ms);
+	}
+
 	/* Both ends are a guess: under 100 ms a loaded host may fail a sound handshake. */
 	if (g->handshake_timeout_ms < 100 || g->handshake_timeout_ms > 60000) {
 		return fail(

@@ -125,6 +125,7 @@ rr_status_t rr_apply_topic_create(rr_apply_t *a, const rr_txlog_entry_t *e)
 		RR_LOG_WARN("topic create at log index %llu ignored: id used before or name in use "
 		            "(topic_id = %u)",
 		            (unsigned long long) e->index, (unsigned) def.topic_id);
+		a->entry_refused = RR_ERR_EXISTS;
 		return RR_OK;
 	}
 
@@ -133,6 +134,7 @@ rr_status_t rr_apply_topic_create(rr_apply_t *a, const rr_txlog_entry_t *e)
 		            "group is in use (topic_id = %u, group = %u)",
 		            (unsigned long long) e->index, (unsigned) def.topic_id,
 		            (unsigned) def.group_id);
+		a->entry_refused = new_group[0] != '\0' ? RR_ERR_CONFLICT : RR_ERR_NOT_FOUND;
 		return RR_OK;
 	}
 

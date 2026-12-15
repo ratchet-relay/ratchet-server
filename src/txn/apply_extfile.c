@@ -36,6 +36,7 @@ rr_status_t rr_apply_extfile_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 		            "(extension = %s, file = %s)",
 		            (unsigned long long) e->index, (unsigned) version,
 		            (unsigned) c.expected_version, c.ext, c.name);
+		a->entry_refused = RR_ERR_CONFLICT;
 		return RR_OK;
 	}
 
@@ -51,6 +52,7 @@ rr_status_t rr_apply_extfile_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 		RR_LOG_WARN("extension file at log index %llu ignored: no version left (extension = %s, "
 		            "file = %s)",
 		            (unsigned long long) e->index, c.ext, c.name);
+		a->entry_refused = RR_ERR_LIMIT;
 		return RR_OK;
 	} else {
 		st = ops->file_write(ops->ctx, c.ext, c.name, version + 1u, c.data, c.len);

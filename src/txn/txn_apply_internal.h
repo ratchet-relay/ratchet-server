@@ -92,8 +92,10 @@ struct rr_apply {
 	rr_message_view_t *views;
 	size_t scratch_cap; /* messages that slots and views can hold */
 	rr_acl_table_t *acl;
-	uint64_t acl_result_index; /* log index of the last ACL entry applied, 0 for none */
-	rr_status_t acl_result;
+	uint64_t watch_index;      /* rr_apply_watch: the entry whose outcome is kept, 0 for none */
+	rr_status_t watch_result;  /* its outcome once applied */
+	rr_status_t entry_refused; /* why the entry being applied was ignored, RR_OK when it was not */
+	bool watch_done;           /* the watched entry was applied one by one */
 	rr_cursor_table_t *cursors;
 	uint64_t cursor_result_index; /* log index of the last CURSOR SET applied, 0 for none */
 	rr_status_t cursor_result;

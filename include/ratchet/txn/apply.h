@@ -345,8 +345,8 @@ rr_status_t rr_apply_find_topic_name(const rr_apply_t *a, const char *name, uint
 
 /*
  * ACL entries change the ACL table. A change that fails its checks (version, missing rule, full
- * table) is a no-op with a warning, the same on every node: rr_apply_acl_result tells which. A bad
- * payload returns RR_ERR_CORRUPT.
+ * table) is a no-op with a warning, the same on every node: rr_apply_watch_result tells which. A
+ * bad payload returns RR_ERR_CORRUPT.
  */
 const rr_acl_table_t *rr_apply_acl(const rr_apply_t *a);
 
@@ -354,8 +354,20 @@ const rr_acl_table_t *rr_apply_acl(const rr_apply_t *a);
 rr_status_t rr_apply_acl_load(rr_apply_t *a, uint64_t version, const rr_acl_rule_t *rules,
                               size_t count);
 
-/* The status of the last ACL entry applied, and its log index. Index 0 means none yet. */
-uint64_t rr_apply_acl_result(const rr_apply_t *a, rr_status_t *status);
+/*
+ * Keep the outcome of the entry at index, replacing the last watch. The outcome is RR_OK, or why
+ * the apply ignored it, the same on every node: RR_ERR_EXISTS (topic id or name in use),
+ * RR_ERR_CONFLICT (a version is not the expected one, or a new group name is in use),
+ * RR_ERR_NOT_FOUND (unknown topic, or the group of a create is gone), RR_ERR_LIMIT (no file version
+ * left), or the status of an ACL change that failed its checks.
+ */
+void rr_apply_watch(rr_apply_t *a, uint64_t index);
+
+/*
+ * True with *status once the watched entry is applied. False before that, and also after when it
+ * was not applied one by one (a checkpoint covered it): its outcome is then unknown here.
+ */
+bool rr_apply_watch_result(const rr_apply_t *a, rr_status_t *status);
 
 /*
  * CURSOR entries change the cursor table (txn/cursor.h). An UPDATE row merges by generation: a

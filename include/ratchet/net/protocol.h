@@ -659,7 +659,7 @@ typedef enum rr_net_error_code {
 	RR_NET_ERR_TOPIC_EXISTS = 3,          /* the name or id is taken */
 	RR_NET_ERR_NO_LEADER = 4,             /* retry: no leader is known */
 	RR_NET_ERR_TOO_MANY_CONNECTIONS = 5,  /* the node is at max_connections */
-	RR_NET_ERR_BUSY = 6,                  /* retry: the node cannot take the request now */
+	RR_NET_ERR_BUSY = 6,                  /* retry: not taken (never logged, or entry cut) */
 	RR_NET_ERR_INTERNAL = 7,              /* the node failed: the outcome may be unknown */
 	RR_NET_ERR_ACL_VERSION = 8,           /* the ACL table changed: read it and try again */
 	RR_NET_ERR_NOT_FOUND = 9,             /* the rule does not exist */
@@ -695,7 +695,8 @@ typedef enum rr_net_error_code {
 	RR_NET_ERR_GROUP_EXISTS = 39,       /* TOPIC_CREATE with NEW_GROUP: the group name is taken */
 	RR_NET_ERR_NOT_VOTER = 40,          /* the node is a member of the group without a vote */
 	RR_NET_ERR_NO_CANDIDATE = 41,       /* no other voter is healthy and caught up */
-	RR_NET_ERR_FOUNDED = 42             /* retry later: this node saved its list and restarts */
+	RR_NET_ERR_FOUNDED = 42,            /* retry later: this node saved its list and restarts */
+	RR_NET_ERR_STOPPING = 43            /* retry elsewhere: this node stops, request not taken */
 } rr_net_error_code_t;
 
 #endif

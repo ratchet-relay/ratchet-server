@@ -410,7 +410,9 @@ typedef struct rr_ext_host {
 #define RR_EXT_PROPOSE_CONFLICT (-3)    /* the version of the topic moved, read it again */
 #define RR_EXT_PROPOSE_NOT_LEADER (-4)  /* this node lost the lead */
 #define RR_EXT_PROPOSE_NOT_ENABLED (-5) /* the topic does not have the extension enabled */
-#define RR_EXT_PROPOSE_BUSY (-6)        /* another change waits, or the commit was late: retry */
+#define RR_EXT_PROPOSE_BUSY (-6)        /* another change waits: not taken, retry */
+#define RR_EXT_PROPOSE_UNKNOWN (-7)     /* not known here whether the blob changed: read it again */
+#define RR_EXT_PROPOSE_STOPPING (-8)    /* the node stops: not taken */
 #define RR_EXT_BLOB_PROPOSE_MAX (4u * 1024u * 1024u)
 
 #define RR_EXT_FILE_NAME_MAX 64u
@@ -421,10 +423,12 @@ typedef struct rr_ext_host {
 #define RR_EXT_FILE_NOT_LEADER (-5) /* a global write on a node that does not lead */
 #define RR_EXT_FILE_CONFLICT (-6)   /* the version of the file is not the expected one */
 #define RR_EXT_FILE_CONTEXT (-7)    /* a global call outside a command handler or a host thread */
-#define RR_EXT_FILE_BUSY (-8)       /* another change of this file waits, or the commit was late */
+#define RR_EXT_FILE_BUSY (-8)       /* another change of this file waits: not taken, retry */
 #define RR_EXT_FILE_TOO_BIG (-9)    /* a global file is at most RR_EXT_FILE_GLOBAL_MAX bytes */
 #define RR_EXT_FILE_NOMEM (-10)     /* the extension pool has no room for a copy of the file */
 #define RR_EXT_FILE_LIMIT (-11)     /* the extension pins RR_EXT_GFILE_PINS_MAX files already */
+#define RR_EXT_FILE_UNKNOWN (-12)   /* not known here whether the file changed: read it again */
+#define RR_EXT_FILE_STOPPING (-13)  /* a global write while the node stops: not taken */
 #define RR_EXT_FILE_GLOBAL_MAX (4u * 1024u * 1024u)
 #define RR_EXT_GFILE_PINS_MAX 32u
 

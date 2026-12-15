@@ -58,6 +58,15 @@ void rr_delivery_deactivate(rr_delivery_t *d);
 
 bool rr_delivery_is_active(rr_delivery_t *d);
 
+/* Raft thread. Send nothing new from now on, for good, and keep taking ACKs. */
+void rr_delivery_pause(rr_delivery_t *d);
+
+/* Raft thread. True when the active delivery sent a message that the client has not acked. */
+bool rr_delivery_unacked(rr_delivery_t *d);
+
+/* Raft thread. True once the client thread took the ERROR frame of rr_delivery_end to send. */
+bool rr_delivery_end_taken(rr_delivery_t *d);
+
 /*
  * Raft thread. End the subscription: the client thread sends one ERROR frame with the code and then
  * nothing more. A later activate does not start it again.

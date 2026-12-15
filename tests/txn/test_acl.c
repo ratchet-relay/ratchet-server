@@ -322,31 +322,35 @@ static int test_apply(void)
 	rr_status_t st = RR_OK;
 
 	CHECK(rr_apply_create(0, NULL, &a) == RR_OK);
-	CHECK(rr_apply_acl_result(a, &st) == 0);
+	rr_apply_watch(a, 1);
+	CHECK(!rr_apply_watch_result(a, &st));
 
 	rr_acl_change_t c = change(RR_ACL_OP_ADD, 0, "spiffe://org/root", "*", RR_ACL_ADMIN);
 	rr_txlog_entry_t e = acl_entry(1, &c, buf);
 
 	CHECK(rr_apply_entry(a, &e) == RR_OK);
-	CHECK(rr_apply_acl_result(a, &st) == 1 && st == RR_OK);
+	CHECK(rr_apply_watch_result(a, &st) && st == RR_OK);
 	CHECK(rr_acl_table_version(rr_apply_acl(a)) == 1);
 
 	c.expected_version = 0;
 	e = acl_entry(2, &c, buf);
+	rr_apply_watch(a, 2);
 	CHECK(rr_apply_entry(a, &e) == RR_OK);
-	CHECK(rr_apply_acl_result(a, &st) == 2 && st == RR_ERR_CONFLICT);
 	CHECK(rr_acl_table_version(rr_apply_acl(a)) == 1);
 	CHECK(rr_apply_applied_index(a) == 2);
 
+	/* A later entry does not overwrite the outcome of the watched one. */
 	c = change(RR_ACL_OP_REMOVE, 1, "spiffe://org/nobody", "*", RR_ACL_ADMIN);
 	e = acl_entry(3, &c, buf);
 	CHECK(rr_apply_entry(a, &e) == RR_OK);
-	CHECK(rr_apply_acl_result(a, &st) == 3 && st == RR_ERR_NOT_FOUND);
+	CHECK(rr_apply_watch_result(a, &st) && st == RR_ERR_CONFLICT);
 
+	/* An index applied before the watch is never reported. */
+	rr_apply_watch(a, 3);
 	e = acl_entry(3, &c, buf);
 	e.index = 3;
 	CHECK(rr_apply_entry(a, &e) == RR_OK);
-	CHECK(rr_apply_acl_result(a, &st) == 3);
+	CHECK(!rr_apply_watch_result(a, &st));
 
 	e = acl_entry(4, &c, buf);
 	buf[0] = 9;
@@ -371,16 +375,18 @@ static int test_apply_noop(void)
 	CHECK(rr_apply_entry(a, &e) == RR_OK);
 	c.expected_version = 1;
 	e = acl_entry(2, &c, buf);
+	rr_apply_watch(a, 2);
 	CHECK(rr_apply_entry(a, &e) == RR_OK);
-	CHECK(rr_apply_acl_result(a, &st) == 2 && st == RR_OK);
+	CHECK(rr_apply_watch_result(a, &st) && st == RR_OK);
 	CHECK(rr_acl_table_version(rr_apply_acl(a)) == 1);
 
 	c = change(RR_ACL_OP_ADD, 1, "spiffe://org/a", "t", RR_ACL_PUBLISH);
 	push(&c, RR_ACL_OP_ADD, "spiffe://org/b", "t", RR_ACL_PUBLISH);
 	push(&c, RR_ACL_OP_REMOVE, "spiffe://org/nobody", "t", RR_ACL_PUBLISH);
 	e = acl_entry(3, &c, buf);
+	rr_apply_watch(a, 3);
 	CHECK(rr_apply_entry(a, &e) == RR_OK);
-	CHECK(rr_apply_acl_result(a, &st) == 3 && st == RR_ERR_NOT_FOUND);
+	CHECK(rr_apply_watch_result(a, &st) && st == RR_ERR_NOT_FOUND);
 	CHECK(rr_acl_table_version(rr_apply_acl(a)) == 1 && rr_acl_table_count(rr_apply_acl(a)) == 1);
 
 	rr_apply_destroy(a);

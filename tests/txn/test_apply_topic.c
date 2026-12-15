@@ -349,9 +349,12 @@ static int test_duplicates(void)
 	CHECK(rr_apply_entry(a, &e) == RR_OK);
 
 	rr_topic_def_t same_id = make_def(1, 1, "other");
+	rr_status_t st = RR_OK;
 
 	e = topic_entry(2, &same_id);
+	rr_apply_watch(a, 2);
 	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_applied_index(a) == 2);
+	CHECK(rr_apply_watch_result(a, &st) && st == RR_ERR_EXISTS);
 
 	rr_topic_def_t same_name = make_def(2, 1, "orders");
 
@@ -1011,7 +1014,12 @@ static int test_drop(void)
 	e = drop_entry(++index, 1, "payments");
 	CHECK(rr_apply_entry(a, &e) == RR_OK && drop_count == 0 && rr_apply_topic_count(a) == 2);
 	e = drop_entry(++index, 9, "orders");
+	rr_apply_watch(a, index);
 	CHECK(rr_apply_entry(a, &e) == RR_OK && drop_count == 0 && rr_apply_topic_count(a) == 2);
+
+	rr_status_t st = RR_OK;
+
+	CHECK(rr_apply_watch_result(a, &st) && st == RR_ERR_NOT_FOUND);
 
 	uint64_t version = rr_acl_table_version(rr_apply_acl(a));
 	uint64_t epoch = rr_apply_lease_epoch(a);
@@ -1208,9 +1216,13 @@ static int test_alter(void)
 	CHECK(def.segment_bytes == (1ull << 30) && def.partition_count == 2 && def.encrypted == 0);
 
 	/* A stale version, a wrong name and an unknown id change nothing. */
+	rr_status_t st = RR_OK;
+
 	al.retention_ms = 1;
 	e = alter_entry(3, &al);
+	rr_apply_watch(a, 3);
 	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_applied_index(a) == 3);
+	CHECK(rr_apply_watch_result(a, &st) && st == RR_ERR_CONFLICT);
 	CHECK(rr_apply_topic_def(a, 1, &def) == RR_OK && def.settings_version == 2);
 	CHECK(def.retention_ms == 60000);
 
@@ -1224,7 +1236,9 @@ static int test_alter(void)
 	al = make_alter(9, "orders", 2, RR_ALTER_RETENTION);
 	al.retention_ms = 99999;
 	e = alter_entry(5, &al);
+	rr_apply_watch(a, 5);
 	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_applied_index(a) == 5);
+	CHECK(rr_apply_watch_result(a, &st) && st == RR_ERR_NOT_FOUND);
 	CHECK(rr_apply_topic_def(a, 1, &def) == RR_OK && def.retention_ms == 60000);
 
 	/* The same values again change nothing, so the version stays. */
@@ -1598,10 +1612,14 @@ static int test_ext(void)
 	CHECK(blob_writes == 1 && blob_removes == 0);
 
 	/* An older version that comes late is ignored, with its blob. */
+	rr_status_t st = RR_OK;
+
 	c = make_change(1, "orders", 1);
 	add_row(&c, "other", 0, blob, sizeof(blob));
 	e = ext_entry(6, &c);
+	rr_apply_watch(a, 6);
 	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_watch_result(a, &st) && st == RR_ERR_CONFLICT);
 	CHECK(rr_apply_topic_def(a, 1, &def) == RR_OK && def.ext_version == 2 && def.ext_count == 2);
 	CHECK(blob_writes == 1);
 
@@ -1855,8 +1873,12 @@ static int test_ext_file(void)
 	      fake_find("alpha", "schemas", 0)->data[0] == 9);
 
 	/* A stale version, or a create of a file that exists, changes nothing. */
+	rr_status_t st = RR_OK;
+
 	e = file_entry(3, RR_EXTFILE_OP_WRITE, "alpha", "schemas", 1, one, 3);
+	rr_apply_watch(a, 3);
 	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_applied_index(a) == 3 && file_writes == 2);
+	CHECK(rr_apply_watch_result(a, &st) && st == RR_ERR_CONFLICT);
 	e = file_entry(4, RR_EXTFILE_OP_WRITE, "alpha", "schemas", 0, one, 3);
 	CHECK(rr_apply_entry(a, &e) == RR_OK && file_writes == 2);
 	CHECK(fake_find("alpha", "schemas", 0)->version == 2);

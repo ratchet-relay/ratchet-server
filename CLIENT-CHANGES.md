@@ -36,6 +36,45 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-14 · (this commit) · Protocol, server behavior and C API: BUSY means not taken; STOPPING
+
+- Protocol: `BUSY` (6) now has one meaning: the request was not taken (never logged, or its log
+  entry was cut by a new leader). Retrying it is always safe. The one exception is `SEEK` (and the
+  start of `SUBSCRIBE`), which keeps its 10 s bound and `BUSY`: a seek sets an absolute place, so
+  the same seek is safe to repeat.
+- Protocol: new error code `STOPPING` (43): the node is stopping and did not take the request.
+  Retry on another node. It answers a new hello, a request sent during the drain (other than
+  `HEALTH`, `ACK`, `CLOSE`, `ADMIT`, `EXT_BLOB`), a request queued but not yet run, and it is pushed
+  (request id 0) to every subscription at the end of the drain. A consumer is not ended for good
+  by it: subscribe again on another node from the cursor. A request that waited for a worker
+  when the node stops is now answered `STOPPING`, no longer `BUSY`.
+- Server behavior: before, a change (`TOPIC_CREATE`, `TOPIC_DROP`, `TOPIC_ALTER`, ACL changes,
+  `EXT_ENABLE`, `COMMIT` and `PREPARE`, extension blob and file writes) whose log entry was not
+  applied within 10 s was answered `BUSY`, though it might still commit. Now a logged change waits
+  for its entry with no deadline and gets its definite answer (`CREATE_OK`, `TOPIC_EXISTS`, ...),
+  however late. A topic change waits at most 10 s more for this node's data group to follow.
+- Server behavior: when the outcome of a logged request cannot be known on this node (its group
+  closes here, or the drain ends with the entry not applied), the node closes the connection with
+  no reply. The client sees a closed connection (`RRC_ERR_IO`): the outcome is unknown.
+- Server behavior: a node that is not the cluster leader and holds a change it could not finish
+  now routes a new change (`REDIRECT` or `NO_LEADER`) instead of answering `BUSY`.
+- Server behavior: on SIGTERM the node drains for up to `[server] shutdown_drain_ms` (default
+  5000 ms) before it stops: waiting requests get their answers, deliveries pause, and the drain
+  waits for consumers to acknowledge what was sent. Then each subscription gets `STOPPING`.
+- C API: `RRC_SRV_STOPPING` (43) and its `rrc_server_strerror` text. The `RRC_SRV_BUSY` text is now
+  "the node did not take the request: try again".
+- C API: a request that returns `RRC_ERR_TIMEOUT` now closes the link (a late reply could
+  otherwise pass for the reply of the next request). The next call on the connection opens it
+  again to the same node. `RRC_ERR_TIMEOUT` and `RRC_ERR_IO` on a request mean the outcome is
+  unknown.
+- Extension ABI (defines only, ABI version unchanged): `RR_EXT_PROPOSE_UNKNOWN` (-7),
+  `RR_EXT_PROPOSE_STOPPING` (-8), `RR_EXT_FILE_UNKNOWN` (-12), `RR_EXT_FILE_STOPPING` (-13), and
+  `RR_EXT_RESULT_UNKNOWN` (-2) for an after hook whose client got no answer. `PROPOSE_BUSY` and
+  `FILE_BUSY` no longer mean a late commit.
+- Impact: required. An SDK that treats `BUSY` as "outcome unknown" can now retry it safely; an SDK
+  must handle `STOPPING` as retryable on another node, and not as the end of a subscription. An
+  SDK with a request timeout must drop the connection on a timeout, as the C library now does.
+
 ### 2026-12-14 · (this commit) · Server behavior: EXT_COMMAND, SAMPLE and SEEK by TIME share workers
 
 - Before: each connection ran its own extension command handler, `SAMPLE` read and `SEEK` by

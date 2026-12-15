@@ -32,6 +32,13 @@ void rr_srvcl_set_error(rr_net_client_reply_t *r, uint32_t request_id, uint16_t 
 	r->len = RR_NET_ERROR_BYTES;
 }
 
+void rr_srvcl_set_end(rr_net_client_reply_t *r)
+{
+	r->type = 0;
+	r->len = 0;
+	r->end = true;
+}
+
 struct rr_srvcl_waiter {
 	rr_mutex_t mu;
 	rr_cond_t cv;
@@ -341,14 +348,49 @@ bool rr_srvcl_pending_busy(struct rr_server *srv, client_req_t *req)
 	return true;
 }
 
+/*
+ * Raft thread. pending_busy for a change of the cluster table: a node that does not lead redirects
+ * it, so a deposed leader with an old change still waiting does not answer BUSY for all others.
+ */
+static bool change_busy(struct rr_server *srv, client_req_t *req)
+{
+	if (srv->cl_pending == NULL || rr_consensus_is_leader(srv->cluster.consensus)) {
+		return rr_srvcl_pending_busy(srv, req);
+	}
+
+	rr_srvcl_redirect_group(&srv->cluster, rr_srvcl_request_id(req->body, req->len), req->reply);
+	rr_srvcl_complete(srv, req);
+	return true;
+}
+
+/* The outcome of a change in cl_pending is not known here: no reply, and the host call says so. */
+static void pending_unknown(client_req_t *req)
+{
+	rr_srvcl_set_end(req->reply);
+
+	if (req->type == RR_SRVCL_EXT_PROPOSE) {
+		req->propose->status = RR_EXT_PROPOSE_UNKNOWN;
+	} else if (req->type == RR_SRVCL_EXT_FILE) {
+		req->propose->status = RR_EXT_FILE_UNKNOWN;
+	}
+}
+
+/* Raft thread. The cluster entry at req->index is proposed: wait in cl_pending for its outcome. */
+void rr_srvcl_pending_wait(struct rr_server *srv, client_req_t *req)
+{
+	req->lost = false;
+	req->settling = false;
+	rr_apply_watch(srv->cluster.replay.apply, req->index);
+	srv->cl_pending = req;
+}
+
 /* Raft thread. Either answers the request or leaves it in cl_pending. */
 static void handle_topic_create(struct rr_server *srv, client_req_t *req)
 {
 	rr_net_topic_create_t m;
 	rr_server_topic_spec_t spec = {0};
-	uint64_t now = 0;
 
-	if (rr_srvcl_pending_busy(srv, req)) {
+	if (change_busy(srv, req)) {
 		return;
 	}
 
@@ -399,26 +441,21 @@ static void handle_topic_create(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	if (st != RR_OK || rr_srvclock_us(&now) != RR_OK) {
-		rr_srvcl_reply_status(srv, st != RR_OK ? st : RR_ERR_IO, m.request_id, req->reply);
+	if (st != RR_OK) {
+		rr_srvcl_reply_status(srv, st, m.request_id, req->reply);
 		rr_srvcl_complete(srv, req);
 		return;
 	}
 
 	req->request_id = m.request_id;
-	req->deadline_us = now + CLIENT_PENDING_US;
 	memcpy(req->name, m.name, strlen(m.name) + 1u);
-	srv->cl_pending = req;
+	rr_srvcl_pending_wait(srv, req);
 }
 
 /* Raft thread. The ACL change is applied: tell the client what the apply did with it. */
-static void answer_acl(struct rr_server *srv, client_req_t *req)
+static void answer_acl(struct rr_server *srv, client_req_t *req, rr_status_t st)
 {
-	rr_status_t st = RR_OK;
-
-	if (rr_apply_acl_result(srv->cluster.replay.apply, &st) != req->index) {
-		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_BUSY);
-	} else if (st == RR_OK) {
+	if (st == RR_OK) {
 		rr_net_acl_ok_t ok = {req->request_id, rr_server_acl_version(srv), req->index};
 
 		rr_net_acl_ok_encode(&ok, req->reply->body);
@@ -429,7 +466,6 @@ static void answer_acl(struct rr_server *srv, client_req_t *req)
 	}
 }
 
-/* Raft thread. The topic create is applied: tell the client whether its topic exists. */
 /*
  * The definition of a topic: from its group on this node, or from the cluster table when this node
  * does not run the group. *group is the apply of that group, NULL then.
@@ -449,46 +485,81 @@ static bool topic_def(const struct rr_server *srv, uint32_t topic_id, rr_topic_d
 	       rr_srvmember_elsewhere(srv, def->group_id);
 }
 
-static void answer_topic(struct rr_server *srv, client_req_t *req)
+/* Raft thread. The topic create is applied: st is what the apply did with it. */
+static void answer_topic(struct rr_server *srv, client_req_t *req, rr_status_t st)
 {
-	uint32_t found = 0;
-	rr_status_t st = rr_server_topic_find(srv, req->name, &found);
-	const rr_apply_t *group = NULL;
-	rr_topic_def_t def;
-
-	if (st == RR_ERR_NOT_FOUND &&
-	    rr_apply_find_topic_name(srv->cluster.replay.apply, req->name, &found) == RR_OK &&
-	    topic_def(srv, found, &def, &group)) {
-		st = RR_OK;
-	}
-
-	if (st == RR_OK && found == req->topic_id) {
-		rr_net_topic_create_ok_t ok = {req->request_id, found, req->index};
+	if (st == RR_OK) {
+		rr_net_topic_create_ok_t ok = {req->request_id, req->topic_id, req->index};
 
 		rr_net_topic_create_ok_encode(&ok, req->reply->body);
 		req->reply->type = RR_NET_FRAME_TOPIC_CREATE_OK;
 		req->reply->len = RR_NET_TOPIC_CREATE_OK_BYTES;
-	} else if (st == RR_OK) {
+	} else if (st == RR_ERR_EXISTS) {
 		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_TOPIC_EXISTS);
+	} else if (st == RR_ERR_CONFLICT) {
+		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_GROUP_EXISTS);
 	} else {
-		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_BUSY);
+		rr_srvcl_reply_status(srv, st == RR_ERR_NOT_FOUND ? RR_ERR_INVALID : st, req->request_id,
+		                      req->reply);
 	}
 }
 
-static void answer_drop(struct rr_server *srv, client_req_t *req);
-static void answer_alter(struct rr_server *srv, client_req_t *req);
-static void answer_ext(struct rr_server *srv, client_req_t *req);
+static void answer_drop(struct rr_server *srv, client_req_t *req, rr_status_t st);
+static void answer_alter(struct rr_server *srv, client_req_t *req, rr_status_t st);
+static void answer_ext(struct rr_server *srv, client_req_t *req, rr_status_t st);
 
-/* A topic change is done when the data group of this node has followed it. */
-static bool pending_applied(const struct rr_server *srv, const client_req_t *req)
+/*
+ * Raft thread. A topic change waits, after its cluster entry is applied, for the data group of this
+ * node to follow it, so a publish right after the answer finds it here. At most CLIENT_SETTLE_US:
+ * a held-out or lagging data group must not hold an answer that the cluster table already gives.
+ */
+static bool pending_settled(const struct rr_server *srv, client_req_t *req)
 {
-	if (req->type == RR_NET_FRAME_TOPIC_CREATE || req->type == RR_NET_FRAME_TOPIC_DROP ||
-	    req->type == RR_NET_FRAME_TOPIC_ALTER || req->type == RR_NET_FRAME_TOPIC_EXT ||
-	    req->type == RR_SRVCL_EXT_PROPOSE) {
-		return rr_server_topic_settled(srv, req->index, req->topic_id);
+	uint64_t now = 0;
+
+	if ((req->type != RR_NET_FRAME_TOPIC_CREATE && req->type != RR_NET_FRAME_TOPIC_DROP &&
+	     req->type != RR_NET_FRAME_TOPIC_ALTER && req->type != RR_NET_FRAME_TOPIC_EXT &&
+	     req->type != RR_SRVCL_EXT_PROPOSE) ||
+	    rr_server_topic_settled(srv, req->index, req->topic_id) || rr_srvclock_us(&now) != RR_OK) {
+		return true;
 	}
 
-	return rr_consensus_applied_index(srv->cluster.consensus) >= req->index;
+	if (!req->settling) {
+		req->settling = true;
+		req->settle_start_us = now;
+	}
+
+	return now - req->settle_start_us >= CLIENT_SETTLE_US;
+}
+
+/* Raft thread. Answer a cluster change from the outcome that the apply kept for its entry. */
+static void answer_change(struct rr_server *srv, client_req_t *req)
+{
+	rr_status_t st = RR_OK;
+
+	if (!rr_apply_watch_result(srv->cluster.replay.apply, &st)) {
+		RR_LOG_WARN("the outcome of a change at log index %llu is not known here (a checkpoint "
+		            "covered it): the client connection ends with no answer",
+		            (unsigned long long) req->index);
+		pending_unknown(req);
+		return;
+	}
+
+	if (req->type == RR_NET_FRAME_TOPIC_CREATE) {
+		answer_topic(srv, req, st);
+	} else if (req->type == RR_NET_FRAME_TOPIC_DROP) {
+		answer_drop(srv, req, st);
+	} else if (req->type == RR_NET_FRAME_TOPIC_ALTER) {
+		answer_alter(srv, req, st);
+	} else if (req->type == RR_NET_FRAME_TOPIC_EXT) {
+		answer_ext(srv, req, st);
+	} else if (req->type == RR_SRVCL_EXT_PROPOSE) {
+		rr_srvextcmd_propose_answer(srv, req, st);
+	} else if (req->type == RR_SRVCL_EXT_FILE) {
+		rr_srvextfile_answer(srv, req, st);
+	} else {
+		answer_acl(srv, req, st);
+	}
 }
 
 void rr_srvcl_log_cut(rr_server_group_t *g, uint64_t from_index)
@@ -505,11 +576,13 @@ void rr_srvcl_log_cut(rr_server_group_t *g, uint64_t from_index)
 	}
 }
 
-/* Raft thread. Answer the pending request once its entry is applied, or when it times out. */
+/*
+ * Raft thread. Answer the pending request once its entry is applied, with no deadline: an entry in
+ * the log is applied here or cut (lost). Only a cut entry answers BUSY: it was not taken.
+ */
 static void check_pending(struct rr_server *srv)
 {
 	client_req_t *req = srv->cl_pending;
-	uint64_t now = 0;
 
 	if (req == NULL) {
 		return;
@@ -524,26 +597,13 @@ static void check_pending(struct rr_server *srv)
 		if (!rr_srvsub_seek_answer(srv, req)) {
 			return;
 		}
-	} else if (!req->lost && pending_applied(srv, req)) {
-		if (req->type == RR_NET_FRAME_TOPIC_CREATE) {
-			answer_topic(srv, req);
-		} else if (req->type == RR_NET_FRAME_TOPIC_DROP) {
-			answer_drop(srv, req);
-		} else if (req->type == RR_NET_FRAME_TOPIC_ALTER) {
-			answer_alter(srv, req);
-		} else if (req->type == RR_NET_FRAME_TOPIC_EXT) {
-			answer_ext(srv, req);
-		} else if (req->type == RR_SRVCL_EXT_PROPOSE) {
-			rr_srvextcmd_propose_answer(srv, req);
-		} else if (req->type == RR_SRVCL_EXT_FILE) {
-			rr_srvextfile_answer(srv, req);
-		} else {
-			answer_acl(srv, req);
-		}
-	} else if (!req->lost && rr_srvclock_us(&now) == RR_OK && now <= req->deadline_us) {
+	} else if (req->lost) {
+		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_BUSY);
+	} else if (rr_consensus_applied_index(srv->cluster.consensus) < req->index ||
+	           !pending_settled(srv, req)) {
 		return;
 	} else {
-		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_BUSY);
+		answer_change(srv, req);
 	}
 
 	srv->cl_pending = NULL;
@@ -600,9 +660,8 @@ static bool acl_change_scoped(struct rr_server *srv, client_req_t *req,
 static void handle_acl_change(struct rr_server *srv, client_req_t *req)
 {
 	rr_net_acl_change_t m;
-	uint64_t now = 0;
 
-	if (rr_srvcl_pending_busy(srv, req)) {
+	if (change_busy(srv, req)) {
 		return;
 	}
 
@@ -637,15 +696,14 @@ static void handle_acl_change(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	if (st != RR_OK || rr_srvclock_us(&now) != RR_OK) {
-		rr_srvcl_reply_status(srv, st != RR_OK ? st : RR_ERR_IO, m.request_id, req->reply);
+	if (st != RR_OK) {
+		rr_srvcl_reply_status(srv, st, m.request_id, req->reply);
 		rr_srvcl_complete(srv, req);
 		return;
 	}
 
 	req->request_id = m.request_id;
-	req->deadline_us = now + CLIENT_PENDING_US;
-	srv->cl_pending = req;
+	rr_srvcl_pending_wait(srv, req);
 }
 
 static void drop_reply(rr_net_client_reply_t *reply, uint32_t request_id, uint16_t flags,
@@ -741,7 +799,6 @@ static bool dry_run_routed(struct rr_server *srv, const char *name, uint32_t req
 static void handle_topic_drop(struct rr_server *srv, client_req_t *req)
 {
 	rr_net_topic_drop_t m;
-	uint64_t now = 0;
 	rr_status_t st;
 
 	if (rr_net_topic_drop_decode(req->body, req->len, &m) != RR_OK) {
@@ -753,7 +810,7 @@ static void handle_topic_drop(struct rr_server *srv, client_req_t *req)
 
 	bool dry = (m.flags & RR_NET_DROP_DRY_RUN) != 0;
 
-	if (!dry && rr_srvcl_pending_busy(srv, req)) {
+	if (!dry && change_busy(srv, req)) {
 		return;
 	}
 
@@ -786,29 +843,25 @@ static void handle_topic_drop(struct rr_server *srv, client_req_t *req)
 		st = rr_server_topic_drop(srv, m.name, &req->index);
 	}
 
-	if (st != RR_OK || rr_srvclock_us(&now) != RR_OK) {
-		drop_status(srv, st != RR_OK ? st : RR_ERR_IO, m.request_id, req->reply);
+	if (st != RR_OK) {
+		drop_status(srv, st, m.request_id, req->reply);
 		rr_srvcl_complete(srv, req);
 		return;
 	}
 
 	req->request_id = m.request_id;
 	req->topic_id = req->impact.topic_id;
-	req->deadline_us = now + CLIENT_PENDING_US;
 	memcpy(req->name, m.name, strlen(m.name) + 1u);
-	srv->cl_pending = req;
+	rr_srvcl_pending_wait(srv, req);
 }
 
-/* Raft thread. The drop is applied: tell the client whether the topic is gone. */
-static void answer_drop(struct rr_server *srv, client_req_t *req)
+/* Raft thread. The drop is applied: st is what the apply did with it. */
+static void answer_drop(struct rr_server *srv, client_req_t *req, rr_status_t st)
 {
-	uint32_t found = 0;
-	rr_status_t st = rr_server_topic_find(srv, req->name, &found);
-
-	if (st == RR_ERR_NOT_FOUND || (st == RR_OK && found != req->topic_id)) {
+	if (st == RR_OK) {
 		drop_reply(req->reply, req->request_id, 0, req->index, &req->impact);
 	} else {
-		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_BUSY);
+		drop_status(srv, st, req->request_id, req->reply);
 	}
 }
 
@@ -865,7 +918,6 @@ static void handle_topic_alter(struct rr_server *srv, client_req_t *req)
 {
 	rr_net_topic_alter_t m;
 	rr_server_alter_spec_t spec = {0};
-	uint64_t now = 0;
 
 	if (rr_net_topic_alter_decode(req->body, req->len, &m) != RR_OK) {
 		rr_srvcl_set_error(req->reply, rr_srvcl_request_id(req->body, req->len),
@@ -876,7 +928,7 @@ static void handle_topic_alter(struct rr_server *srv, client_req_t *req)
 
 	bool dry = (m.flags & RR_NET_ALTER_DRY_RUN) != 0;
 
-	if (!dry && rr_srvcl_pending_busy(srv, req)) {
+	if (!dry && change_busy(srv, req)) {
 		return;
 	}
 
@@ -931,31 +983,25 @@ static void handle_topic_alter(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	if (st != RR_OK || rr_srvclock_us(&now) != RR_OK) {
-		alter_status(srv, st != RR_OK ? st : RR_ERR_IO, m.request_id, req->reply);
+	if (st != RR_OK) {
+		alter_status(srv, st, m.request_id, req->reply);
 		rr_srvcl_complete(srv, req);
 		return;
 	}
 
 	req->request_id = m.request_id;
 	req->topic_id = req->alter_impact.topic_id;
-	req->deadline_us = now + CLIENT_PENDING_US;
-	srv->cl_pending = req;
+	rr_srvcl_pending_wait(srv, req);
 }
 
-/* Raft thread. The alter is applied: tell the client whether the settings changed. */
-static void answer_alter(struct rr_server *srv, client_req_t *req)
+/* Raft thread. The alter is applied: st is what the apply did with it. */
+static void answer_alter(struct rr_server *srv, client_req_t *req, rr_status_t st)
 {
-	const rr_apply_t *group = NULL;
-	rr_topic_def_t def;
-
-	if (!topic_def(srv, req->topic_id, &def, &group)) {
-		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_UNKNOWN_TOPIC);
-	} else if (def.settings_version > req->alter_impact.settings_version) {
-		alter_reply(req->reply, req->request_id, 0, req->index, def.settings_version,
-		            &req->alter_impact);
+	if (st == RR_OK) {
+		alter_reply(req->reply, req->request_id, 0, req->index,
+		            req->alter_impact.settings_version + 1u, &req->alter_impact);
 	} else {
-		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_TOPIC_VERSION);
+		alter_status(srv, st, req->request_id, req->reply);
 	}
 }
 
@@ -981,7 +1027,6 @@ static void handle_topic_ext(struct rr_server *srv, client_req_t *req)
 {
 	rr_net_topic_ext_t m;
 	rr_server_ext_spec_t spec = {0};
-	uint64_t now = 0;
 
 	if (rr_net_topic_ext_decode(req->body, req->len, &m) != RR_OK) {
 		rr_srvcl_set_error(req->reply, rr_srvcl_request_id(req->body, req->len),
@@ -992,7 +1037,7 @@ static void handle_topic_ext(struct rr_server *srv, client_req_t *req)
 
 	bool dry = (m.flags & RR_NET_EXT_DRY_RUN) != 0;
 
-	if (!dry && rr_srvcl_pending_busy(srv, req)) {
+	if (!dry && change_busy(srv, req)) {
 		return;
 	}
 
@@ -1043,30 +1088,25 @@ static void handle_topic_ext(struct rr_server *srv, client_req_t *req)
 		return;
 	}
 
-	if (st != RR_OK || rr_srvclock_us(&now) != RR_OK) {
-		alter_status(srv, st != RR_OK ? st : RR_ERR_IO, m.request_id, req->reply);
+	if (st != RR_OK) {
+		alter_status(srv, st, m.request_id, req->reply);
 		rr_srvcl_complete(srv, req);
 		return;
 	}
 
 	req->request_id = m.request_id;
 	req->topic_id = req->ext_impact.topic_id;
-	req->deadline_us = now + CLIENT_PENDING_US;
-	srv->cl_pending = req;
+	rr_srvcl_pending_wait(srv, req);
 }
 
-/* Raft thread. The change is applied: tell the client whether the extension version moved. */
-static void answer_ext(struct rr_server *srv, client_req_t *req)
+/* Raft thread. The change is applied: st is what the apply did with it. */
+static void answer_ext(struct rr_server *srv, client_req_t *req, rr_status_t st)
 {
-	const rr_apply_t *group = NULL;
-	rr_topic_def_t def;
-
-	if (!topic_def(srv, req->topic_id, &def, &group)) {
-		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_UNKNOWN_TOPIC);
-	} else if (def.ext_version > req->ext_impact.ext_version) {
-		ext_reply(req->reply, req->request_id, 0, req->index, def.ext_version, &req->ext_impact);
+	if (st == RR_OK) {
+		ext_reply(req->reply, req->request_id, 0, req->index, req->ext_impact.ext_version + 1u,
+		          &req->ext_impact);
 	} else {
-		rr_srvcl_set_error(req->reply, req->request_id, RR_NET_ERR_TOPIC_VERSION);
+		alter_status(srv, st, req->request_id, req->reply);
 	}
 }
 
@@ -1266,6 +1306,13 @@ static bool forming_allows(uint8_t type)
 	       type == RR_NET_FRAME_FOUND_ABORT || type == RR_SRVCL_ADMIT || type == RR_SRVCL_CLOSE;
 }
 
+/* A node that drains before it stops takes what ends work, never new work. */
+static bool draining_allows(uint8_t type)
+{
+	return type == RR_NET_FRAME_HEALTH || type == RR_NET_FRAME_ACK || type == RR_SRVCL_CLOSE ||
+	       type == RR_SRVCL_ADMIT || type == RR_SRVCL_EXT_BLOB;
+}
+
 /* ACK has no reply; ADMIT, CLOSE and the extension calls are not client frames. */
 static bool held_out_allows(uint8_t type)
 {
@@ -1278,6 +1325,19 @@ static void dispatch(struct rr_server *srv, client_req_t *req)
 	if (srv->forming && !forming_allows(req->type)) {
 		rr_srvcl_set_error(req->reply, rr_srvcl_request_id(req->body, req->len),
 		                   srv->found_exit_us != 0 ? RR_NET_ERR_FOUNDED : RR_NET_ERR_FORMING);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
+	if (atomic_load(&srv->stopping) && !draining_allows(req->type)) {
+		if (req->type == RR_SRVCL_EXT_PROPOSE) {
+			req->propose->status = RR_EXT_PROPOSE_STOPPING;
+		} else if (req->type == RR_SRVCL_EXT_FILE) {
+			req->propose->status = RR_EXT_FILE_STOPPING;
+		}
+
+		rr_srvcl_set_error(req->reply, rr_srvcl_request_id(req->body, req->len),
+		                   RR_NET_ERR_STOPPING);
 		rr_srvcl_complete(srv, req);
 		return;
 	}
@@ -1436,7 +1496,8 @@ static bool enqueue(struct rr_server *srv, client_req_t *req, uint32_t rid)
 	}
 
 	if (srv->cl_closing || srv->cl_queued >= atomic_load(&srv->cl_max)) {
-		rr_srvcl_set_error(req->reply, rid, RR_NET_ERR_BUSY);
+		rr_srvcl_set_error(req->reply, rid,
+		                   srv->cl_closing ? RR_NET_ERR_STOPPING : RR_NET_ERR_BUSY);
 
 		rr_status_t st = rr_mutex_unlock(&srv->cl_mu);
 
@@ -1705,7 +1766,10 @@ void rr_server_clients_hooks(struct rr_server *srv, rr_net_client_hooks_t *out)
 	out->ctx = srv;
 }
 
-/* Answer every waiting request BUSY, so the client threads can end before the network stops. */
+/*
+ * Answer every waiting request, so the client threads can end before the network stops: one not
+ * taken gets BUSY, one whose entry may commit ends its connection with no reply.
+ */
 void rr_server_clients_close(struct rr_server *srv)
 {
 	client_req_t *list = NULL;
@@ -1728,7 +1792,14 @@ void rr_server_clients_close(struct rr_server *srv)
 		client_req_t *pending = srv->cl_pending;
 
 		srv->cl_pending = NULL;
-		rr_srvcl_set_error(pending->reply, pending->request_id, RR_NET_ERR_BUSY);
+
+		/* A SUBSCRIBE start or SEEK sets an absolute place: BUSY, a repeat is safe. */
+		if (pending->type == RR_NET_FRAME_SUBSCRIBE || pending->type == RR_NET_FRAME_SEEK) {
+			rr_srvcl_set_error(pending->reply, pending->request_id, RR_NET_ERR_BUSY);
+		} else {
+			pending_unknown(pending);
+		}
+
 		rr_srvcl_complete(srv, pending);
 	}
 
@@ -1740,7 +1811,8 @@ void rr_server_clients_close(struct rr_server *srv)
 		client_req_t *req = list;
 
 		list = req->next;
-		rr_srvcl_set_error(req->reply, rr_srvcl_request_id(req->body, req->len), RR_NET_ERR_BUSY);
+		rr_srvcl_set_error(req->reply, rr_srvcl_request_id(req->body, req->len),
+		                   RR_NET_ERR_STOPPING);
 		rr_srvcl_complete(srv, req);
 	}
 

@@ -71,11 +71,11 @@ static int test_library_basics(void)
 	CHECK(strcmp(rrc_strerror(RRC_ERR_IDENTITY), "unknown status") != 0);
 	CHECK(strcmp(rrc_server_strerror(RRC_SRV_DENIED), "denied") == 0);
 
-	for (int code = RRC_SRV_FORMING; code <= RRC_SRV_FOUNDED; code++) {
+	for (int code = RRC_SRV_FORMING; code <= RRC_SRV_STOPPING; code++) {
 		CHECK(strcmp(rrc_server_strerror(code), "unknown server error") != 0);
 	}
 
-	CHECK(strcmp(rrc_server_strerror(RRC_SRV_FOUNDED + 1), "unknown server error") == 0);
+	CHECK(strcmp(rrc_server_strerror(RRC_SRV_STOPPING + 1), "unknown server error") == 0);
 	rrc_close(NULL);
 	return 0;
 }
