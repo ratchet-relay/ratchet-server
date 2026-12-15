@@ -21,15 +21,12 @@
 #define SLOT_WAIT_MS 2u
 #define SLOT_WAIT_TRIES 2500u /* about 5 s */
 
-/* Runs on the flusher thread, after the synced index is published. */
+/* Runs on the flusher thread, after the synced index is published. The flusher logs a failure. */
 static void on_flushed(rr_flush_req_t *req, rr_status_t st)
 {
 	struct rr_server *srv = req->ctx;
 
-	if (st != RR_OK) {
-		RR_LOG_ERROR("log write failed, status %d", (int) st);
-	}
-
+	RR_UNUSED(st);
 	rr_pool_put_remote(srv->reqs, req);
 	rr_server_wake(srv);
 }

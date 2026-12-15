@@ -6,6 +6,7 @@
 #include "ratchet/core/log.h"
 #include "ratchet/format/txlog_entry.h"
 #include "ratchet/server/server.h"
+#include "ratchet/txn/flusher.h"
 #include "server_state_internal.h"
 
 typedef struct fill_ctx {
@@ -259,6 +260,19 @@ rr_status_t rr_server_decide(rr_server_t *srv, uint32_t group_id, bool commit,
 	return rr_srvgroup_decide(g, commit, prepare_index, producer_id, txn_seq, index);
 }
 
+/* A log that failed a write or sync takes no more entries: the group must not run on it. */
+static rr_status_t log_check(const struct rr_server *srv, const rr_server_group_t *g)
+{
+	if (!rr_flusher_failed(g->flusher)) {
+		return RR_OK;
+	}
+
+	RR_LOG_ERROR("the transaction log of a group failed a write or sync and takes no more entries "
+	             "on this node (group = %u, txlog_dir = %s)",
+	             (unsigned) g->id, srv->cfg.global.txlog_dir);
+	return RR_ERR_IO;
+}
+
 static rr_status_t tick_group(struct rr_server *srv, rr_server_group_t *g)
 {
 #ifdef RR_TEST_HOOKS
@@ -267,11 +281,11 @@ static rr_status_t tick_group(struct rr_server *srv, rr_server_group_t *g)
 	if (atomic_compare_exchange_strong(&srv->test_fail, &id, 0u)) {
 		return RR_ERR_IO;
 	}
-#else
-	RR_UNUSED(srv);
 #endif
 
-	return rr_consensus_tick(g->consensus);
+	rr_status_t st = log_check(srv, g);
+
+	return st == RR_OK ? rr_consensus_tick(g->consensus) : st;
 }
 
 rr_status_t rr_server_tick(rr_server_t *srv)
@@ -288,6 +302,10 @@ rr_status_t rr_server_tick(rr_server_t *srv)
 		if (g->failed == RR_OK) {
 			st = rr_server_group_fail(g, tick_group(srv, g), true);
 		}
+	}
+
+	if (st == RR_OK) {
+		st = log_check(srv, &srv->cluster);
 	}
 
 	if (st == RR_OK) {

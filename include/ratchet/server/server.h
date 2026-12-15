@@ -148,6 +148,11 @@ void rr_server_test_close_group(rr_server_t *srv, uint32_t group_id);
 void rr_server_test_hold_group(rr_server_t *srv, uint32_t group_id);
 /* Tests only: the next consensus tick of a data group of this node fails with RR_ERR_IO. */
 void rr_server_test_fail_group(rr_server_t *srv, uint32_t group_id);
+/*
+ * Tests only: the next log append of the group (0 = cluster) fails with st and writes nothing, as a
+ * failed write. RR_ERR_NOT_FOUND when the group is not open. Call it on the thread that ticks.
+ */
+rr_status_t rr_server_test_log_full(rr_server_t *srv, uint32_t group_id, rr_status_t st);
 /* Tests only: a group start reads its applied entry with this status. RR_OK: a real read. */
 void rr_server_test_applied_read_fail(rr_server_t *srv, rr_status_t st);
 /* Tests only: propose an entry of any kind in a group (0 = cluster). The payload is not checked. */

@@ -106,6 +106,14 @@ uint64_t rr_flusher_synced_index(const rr_flusher_t *f);
  */
 rr_status_t rr_flusher_wait_synced(rr_flusher_t *f, uint64_t index);
 
+/* True once an append or sync failed: the log is unusable until it is opened again. Any thread. */
+bool rr_flusher_failed(const rr_flusher_t *f);
+
+#ifdef RR_TEST_HOOKS
+/* Tests only: the next APPEND fails with st and writes nothing. RR_OK: none. Any thread. */
+void rr_flusher_test_fail_append(rr_flusher_t *f, rr_status_t st);
+#endif
+
 /*
  * Blocking forms of TRUNCATE and READ, for one calling thread at a time per call. Any thread may
  * call them, but not the flusher thread. They wait for the flusher, so a caller that already

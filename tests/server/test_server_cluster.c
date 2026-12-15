@@ -850,7 +850,9 @@ static const char *const watch_needles[] = {"group cluster is led by node",
                                             "on a committed log entry",
                                             "is a voting member with no state yet",
                                             "so the group is held out on this node until rrd",
-                                            "the consensus of a running group failed"};
+                                            "the consensus of a running group failed",
+                                            "failed a write or sync and takes no more entries",
+                                            "log write failed, status"};
 #define WATCH_NEEDLES (sizeof(watch_needles) / sizeof(watch_needles[0]))
 static _Atomic int watch_seen[WATCH_NEEDLES];
 static atomic_bool watching;
@@ -6819,6 +6821,123 @@ static int test_data_group_fail(void)
 	return 0;
 }
 
+/*
+ * A failed log write in the default group on y: y logs it once, holds the group out and its other
+ * nodes go on, with a new leader when y led. A restart opens the group on y again.
+ */
+static int data_log_fail(bool leader)
+{
+	rr_server_topic_spec_t plain = {.name = "plain", .partition_count = 1};
+	static rr_server_test_group_t t;
+	uint64_t index = 0;
+	uint64_t at = 0;
+	uint32_t plain_id = 0;
+	int l = -1;
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&l) == 0);
+	CHECK(new_topic(&plain, &plain_id, &index) == 0);
+	CHECK(commit_in(l, 1, plain_id, 1, &at) == 0);
+
+	int y = leader ? l : (l + 1) % NODES;
+
+	watch_start();
+	CHECK(rr_server_test_log_full(srv[y], RR_GROUP_DEFAULT_ID, RR_ERR_IO) == RR_OK);
+
+	if (leader) {
+		static const uint8_t value[1] = {7};
+		uint8_t buf[256];
+		rr_txn_msg_t m = {.topic_id = plain_id};
+		rr_txn_payload_t p = {1, 2, 2000u, &m, 1};
+		size_t len = 0;
+
+		memset(m.rec.idem_key, 2, RR_IDEM_KEY_BYTES);
+		m.rec.value = value;
+		m.rec.value_len = 1;
+		CHECK(rr_txn_payload_encode(&p, buf, sizeof(buf), &len) == RR_OK);
+		CHECK(rr_server_test_propose(srv[y], RR_GROUP_DEFAULT_ID, RR_TXLOG_COMMIT, buf, len,
+		                             &index) == RR_OK);
+	} else {
+		CHECK(commit_except(l, 1, plain_id, 2, y, &at) == 0);
+	}
+
+	CHECK(wait_held(y, RR_GROUP_DEFAULT_ID, 28) == 0);
+
+	for (int i = 0; i < 2000; i++) {
+		CHECK(tick_all() == 0);
+		sleep_ms(1);
+	}
+
+	watch_stop();
+	CHECK(atomic_load(&watch_seen[28]) == 1 && atomic_load(&watch_seen[29]) == 1 &&
+	      atomic_load(&watch_seen[27]) == 1);
+
+	int nl = -1;
+
+	CHECK(wait_leader(&nl) == 0 && nl != y);
+	CHECK(commit_except(nl, 1, plain_id, 3, y, &at) == 0);
+
+	rr_server_destroy(srv[y]);
+	CHECK(rr_server_create(&cfgs[y], &srv[y]) == RR_OK);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000);
+	     rr_server_test_group(srv[y], RR_GROUP_DEFAULT_ID, &t) != RR_OK || t.applied < at;
+	     sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	return 0;
+}
+
+static int test_data_log_fail_leader(void)
+{
+	return data_log_fail(true);
+}
+
+static int test_data_log_fail_follower(void)
+{
+	return data_log_fail(false);
+}
+
+/* A failed log write in the cluster group stops the node: its tick fails, and it logs it once. */
+static int test_cluster_log_fail(void)
+{
+	rr_server_topic_spec_t spec = {.name = "late", .partition_count = 1};
+	uint64_t index = 0;
+	uint32_t id = 0;
+	int cl = -1;
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_cluster_leader(&cl) == 0);
+
+	int y = (cl + 1) % NODES;
+
+	watch_start();
+	CHECK(rr_server_test_log_full(srv[y], RR_GROUP_CLUSTER_ID, RR_ERR_IO) == RR_OK);
+
+	rr_status_t st = RR_ERR_TIMEOUT;
+
+	for (uint64_t end = now_ms() + rrt_ms(20000); st != RR_OK; sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+		st = rr_server_topic_create(srv[cl], &spec, &id, &index);
+	}
+
+	for (uint64_t end = now_ms() + rrt_ms(20000); st == RR_OK; sleep_ms(1)) {
+		CHECK(now_ms() < end);
+
+		for (int i = 0; i < NODES; i++) {
+			CHECK(i == y || rr_server_tick(srv[i]) == RR_OK);
+		}
+
+		st = rr_server_tick(srv[y]);
+	}
+
+	watch_stop();
+	CHECK(st == RR_ERR_IO && atomic_load(&watch_seen[28]) == 1 &&
+	      atomic_load(&watch_seen[29]) == 1);
+	rr_server_destroy(srv[y]);
+	srv[y] = NULL;
+	return 0;
+}
+
 static int test_lost_cluster_group(void)
 {
 	return lost_cluster(true);
@@ -10744,6 +10863,9 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(committed_conflict_live),
     RRT_HOOK_CASE(data_committed_conflict),
     RRT_HOOK_CASE(data_group_fail),
+    RRT_HOOK_CASE(data_log_fail_leader),
+    RRT_HOOK_CASE(data_log_fail_follower),
+    RRT_HOOK_CASE(cluster_log_fail),
     RRT_HOOK_CASE(lost_cluster_group),
     RRT_HOOK_CASE(lost_cluster_no_mark),
     RRT_HOOK_CASE(group_delete),

@@ -26,6 +26,11 @@ void rr_flusher_publish(rr_flusher_t *f, uint64_t synced, bool failed)
 	RR_UNUSED(st);
 }
 
+bool rr_flusher_failed(const rr_flusher_t *f)
+{
+	return atomic_load(&f->failed);
+}
+
 rr_status_t rr_flusher_wait_synced(rr_flusher_t *f, uint64_t index)
 {
 	rr_status_t st = rr_mutex_lock(&f->sync_mu);
