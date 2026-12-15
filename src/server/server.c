@@ -12,6 +12,7 @@
 #include "ratchet/platform/fd_limit.h"
 #include "ratchet/server/shutdown.h"
 #include "server_client_internal.h"
+#include "server_clock_internal.h"
 #include "server_snapshot_internal.h"
 #include "server_state_internal.h"
 
@@ -254,8 +255,7 @@ static bool found_exit_due(const struct rr_server *srv)
 {
 	uint64_t now = 0;
 
-	return srv->found_exit_us != 0 && rr_clock_monotonic_us(&now) == RR_OK &&
-	       now >= srv->found_exit_us;
+	return srv->found_exit_us != 0 && rr_srvclock_us(&now) == RR_OK && now >= srv->found_exit_us;
 }
 
 static bool work_pending(struct rr_server *srv)
