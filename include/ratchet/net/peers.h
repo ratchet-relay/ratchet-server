@@ -171,10 +171,11 @@ typedef rr_status_t (*rr_net_aux_fn)(void *ctx, uint32_t group_id, int32_t from,
 void rr_net_peers_set_aux(rr_net_peers_t *p, rr_net_aux_fn fn, void *ctx);
 
 /*
- * End the wait of every client connection that has feeds, so that it looks at them now. Safe from
+ * Tell the client connections whose feeds have this feed_key that they may have frames now: only
+ * the loops that hold such a feed are woken, once each, and only those connections look. Safe from
  * any thread, never blocks for long. Does nothing when p is NULL or has no client listener.
  */
-void rr_net_peers_wake_clients(rr_net_peers_t *p);
+void rr_net_peers_wake_clients(rr_net_peers_t *p, uint32_t key);
 
 /* A new client connection gets STOPPING from now on: the server drains before it stops. Any thread.
  */

@@ -4,10 +4,10 @@
 #include "net_peers_internal.h"
 #include "ratchet/net/peers.h"
 
-void rr_net_peers_wake_clients(rr_net_peers_t *p)
+void rr_net_peers_wake_clients(rr_net_peers_t *p, uint32_t key)
 {
 	if (p != NULL && p->clients != NULL) {
-		rr_net_clients_wake(p->clients);
+		rr_net_clients_wake_key(p->clients, key);
 	}
 }
 

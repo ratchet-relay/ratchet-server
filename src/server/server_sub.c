@@ -17,17 +17,22 @@
 _Static_assert(RR_CONFIG_BATCH_MESSAGES_MAX == RR_NET_BATCH_COUNT_MAX,
                "batch_max_messages must match the protocol limit");
 
+/* Wake the connections that read a feed of the group, and only those. */
+static void wake_group(const rr_server_group_t *g)
+{
+	rr_net_peers_wake_clients(g->srv->net, g->id);
+}
+
 void rr_srvsub_wake(rr_server_group_t *g)
 {
 	uint64_t epoch = rr_apply_visible_epoch(g->replay.apply);
 
-	if (!g->srv->feed_wake && epoch == g->feed_epoch) {
+	if (epoch == g->feed_epoch) {
 		return;
 	}
 
 	g->feed_epoch = epoch;
-	g->srv->feed_wake = false;
-	rr_net_peers_wake_clients(g->srv->net);
+	wake_group(g);
 }
 
 static uint32_t clamp(uint32_t asked, uint32_t def, uint32_t max)
@@ -118,9 +123,9 @@ static void activate(const rr_sub_t *s)
 	uint32_t gen = 0;
 	uint64_t cursor = 0;
 
-	g->srv->feed_wake = true;
 	rr_srvcur_get(g, s->topic_id, s->name, 0, &gen, &cursor);
 	rr_delivery_activate(s->delivery, gen, cursor, sent_before(g, s->topic_id, s->name, gen));
+	wake_group(g);
 }
 
 /* Remember what this node sent, so a later owner here flags the messages as redelivered. */
@@ -168,9 +173,9 @@ void rr_srvsub_reconcile(rr_server_group_t *g)
 		if (owner && !active) {
 			activate(s);
 		} else if (!owner && active) {
+			/* No wake: a feed that is not active has nothing to send. Activation wakes it. */
 			remember_sent(s);
 			rr_delivery_deactivate(s->delivery);
-			g->srv->feed_wake = true;
 		}
 	}
 }
@@ -228,6 +233,7 @@ size_t rr_srvsub_drop_topic(struct rr_server *srv, uint32_t topic_id)
 	while (*link != NULL) {
 		if ((*link)->topic_id == topic_id) {
 			rr_delivery_end((*link)->delivery, RR_NET_ERR_TOPIC_DELETED);
+			wake_group((*link)->group);
 			unlink_sub(srv, link);
 			ended++;
 		} else {
@@ -235,7 +241,6 @@ size_t rr_srvsub_drop_topic(struct rr_server *srv, uint32_t topic_id)
 		}
 	}
 
-	srv->feed_wake = true;
 	return ended;
 }
 
@@ -272,6 +277,7 @@ void rr_srvsub_acl_check(struct rr_server *srv)
 		             "subscription = %u, topic_id = %u)",
 		             (unsigned long long) s->session_id, (unsigned) s->id, (unsigned) s->topic_id);
 		rr_delivery_end(s->delivery, RR_NET_ERR_DENIED);
+		wake_group(s->group);
 		unlink_sub(srv, link);
 		ended++;
 	}
@@ -280,7 +286,6 @@ void rr_srvsub_acl_check(struct rr_server *srv)
 		RR_LOG_WARN("an ACL change ended %zu subscriptions: no rule gives their clients consume "
 		            "(acl version = %llu)",
 		            ended, (unsigned long long) version);
-		srv->feed_wake = true;
 	}
 
 	srv->sub_acl_version = version;
@@ -327,9 +332,8 @@ void rr_srvsub_stop_all(struct rr_server *srv)
 {
 	for (const rr_sub_t *s = srv->subs; s != NULL; s = s->next) {
 		rr_delivery_end(s->delivery, RR_NET_ERR_STOPPING);
+		wake_group(s->group);
 	}
-
-	srv->feed_wake = true;
 }
 
 bool rr_srvsub_ends_taken(const struct rr_server *srv)
@@ -379,7 +383,7 @@ void rr_srvsub_close_group(rr_server_group_t *g)
 		}
 	}
 
-	srv->feed_wake = true;
+	wake_group(g);
 }
 
 /* The first sequence that is left in the topic. */
@@ -700,6 +704,7 @@ static void subscribe_now(struct rr_server *srv, client_req_t *req)
 	/* The connection holds its own reference and releases it when it ends. */
 	rr_delivery_retain(s->delivery);
 	req->reply->feed = s->delivery;
+	req->reply->feed_key = s->group->id;
 	rr_srvcl_complete(srv, req);
 }
 
@@ -804,7 +809,7 @@ void rr_srvsub_ack(struct rr_server *srv, client_req_t *req)
 			} else if (code != 0) {
 				RR_LOG_DEBUG("an ack was dropped: the topic is changing");
 			} else if (rr_delivery_ack(s->delivery, m.generation, m.sequence) == RR_OK) {
-				srv->feed_wake = true;
+				/* The window moved: the completion below makes the connection look again. */
 				rr_status_t st =
 				    rr_srvcur_ack(s->group, s->topic_id, s->name, m.generation, m.sequence);
 
@@ -966,8 +971,8 @@ bool rr_srvsub_seek_answer(struct rr_server *srv, client_req_t *req)
 	RR_UNUSED(st);
 
 	/* What was sent before the SEEK and lies after the new cursor is sent again: flag it. */
+	/* The SEEK_OK answers this connection's request: its completion makes it look again. */
 	rr_delivery_activate(s->delivery, gen, row->value, sent);
-	srv->feed_wake = true;
 
 	rr_net_seek_ok_t ok = {req->request_id, gen, row->value};
 

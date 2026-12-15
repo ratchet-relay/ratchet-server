@@ -92,6 +92,29 @@ bool rr_net_send_flush(rr_net_send_queue_t *q, rr_net_conn_t *c, bool *moved, rr
 /* Drop every entry and free the big body. Feed frames stay with their feeds. */
 void rr_net_send_clear(rr_net_send_queue_t *q);
 
+/*
+ * One feed of a connection in the list of its key at its loop. Loop thread only; the count of
+ * the key is kept under the mutex of the loop.
+ */
+typedef struct rr_net_feed_ref {
+	struct rr_net_client_slot *slot;
+	struct rr_net_feed_ref *next;
+	struct rr_net_feed_ref *prev;
+	uint32_t entry; /* the place of its key in the key table of the loop */
+} rr_net_feed_ref_t;
+
+/*
+ * A feed key that some connection of the loop reads from. key, count and pending are under the
+ * mutex of the loop: the waking thread reads them. head is the loop thread's only. An entry stays
+ * when its count falls to 0, so its place never moves.
+ */
+typedef struct rr_net_feed_key {
+	uint32_t key;
+	uint32_t count; /* feeds of the loop with this key */
+	bool pending;   /* woken and not yet taken by the loop */
+	rr_net_feed_ref_t *head;
+} rr_net_feed_key_t;
+
 /* Where a connection is in its life. */
 typedef enum rr_net_client_phase {
 	RR_NET_PH_NEW = 0,  /* handed to the loop, not yet checked */
@@ -157,8 +180,11 @@ typedef struct rr_net_client_slot {
 	uint64_t last_tx_us;     /* the last time a byte went out, or the queue was empty */
 	uint64_t ping_token;
 	void *feeds[RR_NET_CLIENT_FEEDS_MAX];
+	rr_net_feed_ref_t feed_refs[RR_NET_CLIENT_FEEDS_MAX]; /* the same places as feeds */
 	size_t feed_count;
 	size_t feed_next; /* where the next round of polling starts */
+	bool feeds_due;   /* a feed may have a frame: a wake, an attach, an answer or a write */
+	bool woken;       /* in the woken list of the loop */
 	rr_net_conn_req_t *req;
 	rr_net_send_queue_t out;
 	char principal[RR_NET_PRINCIPAL_MAX];
@@ -172,12 +198,18 @@ typedef struct rr_net_client_loop {
 	rr_mutex_t mu; /* the ready list */
 	rr_net_client_slot_t *ready_head;
 	rr_net_client_slot_t *ready_tail;
-	_Atomic bool feed_poke; /* a feed may have frames: look at every feed */
+	rr_net_feed_key_t *keys; /* key_count entries of key_cap places; changed by the loop thread */
+	size_t key_count;
+	size_t key_cap;
+	bool keys_pending; /* some entry is pending */
+	uint32_t index;    /* the place of the loop, for the log */
 	bool ev_ready;
 	bool mu_ready;
 	bool started;
 	/* Loop thread. */
+	uint32_t *taken;              /* key_cap places: the pending keys as the loop took them */
 	rr_net_client_slot_t **conns; /* owner->cap places */
+	rr_net_client_slot_t **woken; /* owner->cap places: the connections a key wake runs */
 	size_t conn_count;
 	uint64_t next_sweep_us;
 	bool any_again;         /* a connection stopped early: run every connection again at once */
@@ -244,8 +276,8 @@ void rr_net_clients_release(rr_net_clients_t *cl, rr_net_client_slot_t *s);
 /* Once the stopping flag is set: let each loop end its connections, then free everything. */
 void rr_net_clients_destroy(rr_net_clients_t *cl);
 
-/* Signal every loop that a feed may have frames. Safe from any thread. */
-void rr_net_clients_wake(rr_net_clients_t *cl);
+/* Tell the loops that hold a feed with this key that it may have frames. Any thread. */
+void rr_net_clients_wake_key(rr_net_clients_t *cl, uint32_t key);
 
 /* Loops (client_loop.c). */
 rr_status_t rr_net_client_loops_start(rr_net_clients_t *cl);
@@ -257,12 +289,18 @@ void rr_net_client_loops_stop(rr_net_clients_t *cl);
 /* Give the slot to its loop: a new connection, or a completion. Any thread. */
 void rr_net_client_loop_post(rr_net_client_slot_t *s, bool completed);
 
+/* Put feed place i of the slot in the list of key. False on no memory. Loop thread. */
+bool rr_net_client_loop_link(rr_net_client_slot_t *s, size_t i, uint32_t key);
+
+/* Take every feed of the slot out of the lists of its loop. Loop thread. */
+void rr_net_client_loop_unlink(rr_net_client_slot_t *s);
+
 /* Connection steps (client_serve.c). Loop thread. */
 
 /* Run the connection: what its events, its completion and its timers allow. */
 void rr_net_client_run(rr_net_client_slot_t *s, uint64_t now);
 
-/* Look at the timers and the feeds of the connection, then run it. */
+/* Look at the timers of the connection, then run it. */
 void rr_net_client_sweep(rr_net_client_slot_t *s, uint64_t now);
 
 /* The loop stops: end the connection without sending what waits. */

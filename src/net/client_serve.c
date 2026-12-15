@@ -279,13 +279,22 @@ static void after_frame(rr_net_client_slot_t *s, uint64_t now)
 	}
 
 	if (feed != NULL && hk->feed_release != NULL) {
-		if (s->feed_count < RR_NET_CLIENT_FEEDS_MAX) {
-			s->feeds[s->feed_count++] = feed;
-		} else {
+		if (s->feed_count >= RR_NET_CLIENT_FEEDS_MAX) {
 			hk->feed_release(hk->ctx, feed);
+		} else if (!rr_net_client_loop_link(s, s->feed_count, reply->feed_key)) {
+			/* A feed that no wake can reach would stall: end the connection instead. */
+			RR_LOG_ERROR("closing client session %llu: no memory for the key of a new feed",
+			             (unsigned long long) s->session_id);
+			hk->feed_release(hk->ctx, feed);
+			begin_close(s);
+			return;
+		} else {
+			s->feeds[s->feed_count++] = feed;
 		}
 	}
 
+	/* An answer can open a feed or its window (ACK, SEEK): look at the feeds again. */
+	s->feeds_due = true;
 	s->idle_deadline = now + IDLE_US;
 }
 
@@ -321,6 +330,8 @@ static void finish(rr_net_client_slot_t *s)
 static void release_feeds(rr_net_client_slot_t *s)
 {
 	const rr_net_client_hooks_t *hk = hooks_of(s);
+
+	rr_net_client_loop_unlink(s);
 
 	for (size_t i = 0; i < s->feed_count; i++) {
 		hk->feed_release(hk->ctx, s->feeds[i]);
@@ -583,9 +594,12 @@ static void pull_feeds(rr_net_client_slot_t *s, bool *progress)
 	const rr_net_client_hooks_t *hk = hooks_of(s);
 
 	/* No pull while a request waits: its reply goes out before any frame it causes (rule A). */
-	if (s->phase != RR_NET_PH_SERVING || s->pending || s->feed_count == 0) {
+	if (s->phase != RR_NET_PH_SERVING || s->pending || s->feed_count == 0 || !s->feeds_due) {
 		return;
 	}
+
+	/* Set again by a wake of a feed key, an answer, or a write that made room. */
+	s->feeds_due = false;
 
 	for (size_t i = 0; i < s->feed_count && s->out.bytes < s->owner->send_buffer_bytes; i++) {
 		size_t at = (s->feed_next + i) % s->feed_count;
@@ -682,6 +696,8 @@ static void flush(rr_net_client_slot_t *s, uint64_t now, bool *progress)
 	s->write_blocked_on_read = want == RR_NET_IO_WANT_READ;
 
 	if (moved) {
+		/* Room in the queue, or a feed frame went out: its feed may give the next one. */
+		s->feeds_due = true;
 		s->last_tx_us = now;
 		*progress = true;
 	}
