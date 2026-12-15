@@ -75,11 +75,11 @@ Other failures, such as a folder without permission or a full disk, are tried ag
 seconds and the group opens once the cause is fixed. A data group whose consensus step fails
 while it runs is held out the same way: an I/O error that the step returns (status -2), or a copy
 that disagrees with the leader on a committed entry (status -5, see "A cluster node cannot be
-restored" below), or a failed write or sync of its log (status -2, or -10 for a full disk). Its
-clients are sent to the other nodes. A full disk is not tried again yet: after space is freed,
-restart rrd to open the group (issue 213). The cluster group is not held out this way: damaged
-cluster group data, a failed write or sync of its log, or a failure that its consensus step returns
-while it runs, stops the node.
+restored" below), or a failed write or sync of its log (status -2; for a full disk an ERROR also
+says that the log found the disk full). Its clients are sent to the other nodes. A full disk is
+not tried again yet: after space is freed, restart rrd to open the group (issue 213). The cluster
+group is not held out this way: damaged cluster group data, a failed write or sync of its log, or a
+failure that its consensus step returns while it runs, stops the node.
 
 Who is affected: an operator whose node has damaged files in one group, or who changed
 `file_encryption_enabled` on a node that holds data.

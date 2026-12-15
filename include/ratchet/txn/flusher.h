@@ -18,6 +18,14 @@
  * after a noted commit.
  * It does not stamp times and does not decide terms: the proposer does (see stamp.h).
  *
+ * A full disk: an APPEND whose new log file finds the disk full (RR_ERR_NOSPACE from
+ * rr_txlog_append, the log unchanged) waits, and every later APPEND waits behind it, in order. The
+ * first one is tried again every full_retry_ms and after each COMPACT; done runs when they are
+ * written. READ, READ_RANGE and COMPACT pass the waiting appends: a READ of an index that waits
+ * answers RR_ERR_NOT_FOUND. A TRUNCATE drops the waiting appends whose index would be from
+ * at_index on (done with RR_ERR_INVALID) before it cuts the log. Any other append or sync failure
+ * is permanent: the log is unusable.
+ *
  * Ownership: after rr_flusher_start the flusher thread owns the log. No other thread may use it
  * until rr_flusher_stop returns. A done callback runs on the flusher thread and may read the log.
  * It must be short and must not block or submit.
@@ -88,9 +96,13 @@ typedef struct rr_flusher_config {
 	 * sync, RR_FLUSHER_MARK_OFF never. A mark is written after the replies of its batch.
 	 */
 	uint64_t mark_interval_ms;
+	/* How often an append that found the disk full is tried again. 0 means the default. */
+	uint32_t full_retry_ms;
 } rr_flusher_config_t;
 
 #define RR_FLUSHER_POLL_MS_DEFAULT 100u
+/* A guess: often enough to resume soon after space is freed, one failed file create per try. */
+#define RR_FLUSHER_FULL_RETRY_MS_DEFAULT 1000u
 #define RR_FLUSHER_MARK_OFF UINT64_MAX
 
 rr_status_t rr_flusher_start(const rr_flusher_config_t *cfg, rr_flusher_t **out);
@@ -109,15 +121,22 @@ void rr_flusher_note_committed(rr_flusher_t *f, uint64_t index);
 
 /*
  * Block until the synced index reaches index. RR_ERR_IO after an append or sync failed: the log is
- * then unusable. Safe from any thread. Do not call it after stop has begun.
+ * then unusable. RR_ERR_NOSPACE at once while appends wait for disk space. Safe from any thread. Do
+ * not call it after stop has begun.
  */
 rr_status_t rr_flusher_wait_synced(rr_flusher_t *f, uint64_t index);
 
 /* True once an append or sync failed: the log is unusable until it is opened again. Any thread. */
 bool rr_flusher_failed(const rr_flusher_t *f);
 
+/* True while appends wait for disk space (see above). Any thread. */
+bool rr_flusher_full(const rr_flusher_t *f);
+
 #ifdef RR_TEST_HOOKS
-/* Tests only: the next APPEND fails with st and writes nothing. RR_OK: none. Any thread. */
+/*
+ * Tests only: the next APPEND fails with st and writes nothing; RR_ERR_NOSPACE stays until it is
+ * set to RR_OK. Any thread.
+ */
 void rr_flusher_test_fail_append(rr_flusher_t *f, rr_status_t st);
 #endif
 
@@ -157,7 +176,8 @@ rr_status_t rr_flusher_read_sync(rr_flusher_t *f, uint64_t index, uint8_t *buf, 
 
 /*
  * Flush every request that was submitted, then join the thread and free f. Stop submitting first.
- * The log is not closed. The caller owns it again.
+ * Appends that wait for disk space get done with RR_ERR_NOSPACE. The log is not closed. The caller
+ * owns it again.
  */
 void rr_flusher_stop(rr_flusher_t *f);
 

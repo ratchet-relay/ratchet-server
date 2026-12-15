@@ -27,6 +27,7 @@ static void log_reset(void *log, raft_index_t first_idx, raft_term_t term)
 
 	RR_UNUSED(term);
 	rr_cons_window_reset(&c->win, (uint64_t) first_idx - 1);
+	c->unwritten_from = 0;
 }
 
 static int log_append(void *log, raft_entry_t *entry)
@@ -45,7 +46,12 @@ static int log_append(void *log, raft_entry_t *entry)
 		return RAFT_ERR_NOMEM;
 	}
 
-	st = c->ops.write(c->ops.ctx, &view);
+	/* An entry behind one the writer refused waits in the window too: the writer keeps order. */
+	if (c->unwritten_from == 0) {
+		st = c->ops.write(c->ops.ctx, &view);
+		c->unwritten_from = st == RR_ERR_NOSPACE ? index : 0;
+		st = st == RR_ERR_NOSPACE ? RR_OK : st;
+	}
 
 	if (st != RR_OK) {
 		rr_cons_window_pop_from(&c->win, index);
@@ -54,6 +60,36 @@ static int log_append(void *log, raft_entry_t *entry)
 	}
 
 	return 0;
+}
+
+rr_status_t rr_cons_log_write_held(rr_consensus_t *c)
+{
+	uint64_t last = rr_cons_window_last(&c->win);
+
+	while (c->unwritten_from != 0 && c->unwritten_from <= last) {
+		rr_consensus_entry_t view;
+		raft_entry_t *e = rr_cons_window_get(&c->win, c->unwritten_from);
+
+		if (e == NULL || !rr_cons_entry_view(e, c->unwritten_from, &view)) {
+			return RR_ERR_CORRUPT;
+		}
+
+		rr_status_t st = c->ops.write(c->ops.ctx, &view);
+
+		if (st == RR_ERR_NOSPACE) {
+			return RR_OK;
+		}
+
+		if (st != RR_OK) {
+			return st;
+		}
+
+		c->unwritten_from++;
+	}
+
+	c->unwritten_from = 0;
+
+	return RR_OK;
 }
 
 static int log_poll(void *log, raft_index_t first_idx)
@@ -79,6 +115,10 @@ static int log_pop(void *log, raft_index_t from_idx)
 	}
 
 	rr_cons_window_pop_from(&c->win, (uint64_t) from_idx);
+
+	if (c->unwritten_from >= (uint64_t) from_idx) {
+		c->unwritten_from = 0;
+	}
 
 	return 0;
 }

@@ -425,6 +425,17 @@ rr_status_t rr_consensus_tick(rr_consensus_t *c)
 	c->send_deferred = false;
 	rr_cons_log_reads_reset(c);
 
+	rr_status_t wst = rr_cons_log_write_held(c);
+
+	if (wst != RR_OK) {
+		RR_LOG_ERROR("the log writer refused an entry that waited for disk space, status %d "
+		             "(index = %llu)",
+		             (int) wst, (unsigned long long) c->unwritten_from);
+		c->failed = true;
+
+		return RR_ERR_IO;
+	}
+
 	/* Entries above the durable index may be committed here, but the segments must not get them. */
 	raft_set_apply_limit(c->raft, apply_limit(c, c->ops.synced_index(c->ops.ctx)));
 

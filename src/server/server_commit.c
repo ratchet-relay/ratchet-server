@@ -264,7 +264,14 @@ rr_status_t rr_server_decide(rr_server_t *srv, uint32_t group_id, bool commit,
 static rr_status_t log_check(const struct rr_server *srv, const rr_server_group_t *g)
 {
 	if (!rr_flusher_failed(g->flusher)) {
-		return RR_OK;
+		if (!rr_flusher_full(g->flusher)) {
+			return RR_OK;
+		}
+
+		RR_LOG_ERROR("the transaction log of a group found the disk full and takes no entries on "
+		             "this node (group = %u, txlog_dir = %s)",
+		             (unsigned) g->id, srv->cfg.global.txlog_dir);
+		return RR_ERR_IO;
 	}
 
 	RR_LOG_ERROR("the transaction log of a group failed a write or sync and takes no more entries "

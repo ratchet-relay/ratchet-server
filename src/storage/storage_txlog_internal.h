@@ -65,6 +65,9 @@ struct rr_txlog {
 	size_t cur_file;
 	uint64_t cur_index;
 	uint64_t cur_off;
+#ifdef RR_TEST_HOOKS
+	_Atomic bool test_full; /* any thread: new files find the disk full */
+#endif
 };
 
 rr_status_t rr_txlog_file_path(const rr_txlog_t *log, uint64_t first_index, char *out, size_t cap);

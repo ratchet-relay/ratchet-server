@@ -81,7 +81,9 @@ size_t rr_txlog_file_count(const rr_txlog_t *log);
 /*
  * Append entries. They get the indexes last + 1 and up. The caller's index and group id are
  * ignored. A term below the last term, a bad kind, or a payload above RR_TXLOG_ENTRY_MAX_BYTES
- * returns RR_ERR_INVALID before anything is written. After an I/O error the log is unusable.
+ * returns RR_ERR_INVALID before anything is written. RR_ERR_NOSPACE when a new file found the disk
+ * full before any entry was written: the log is unchanged and takes the append again. After any
+ * other I/O error the log is unusable.
  */
 rr_status_t rr_txlog_append(rr_txlog_t *log, const rr_txlog_entry_t *entries, size_t count,
                             uint64_t *first_index);

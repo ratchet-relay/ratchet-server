@@ -858,7 +858,9 @@ static const char *const watch_needles[] = {"group cluster is led by node",
                                             "so the group is held out on this node until rrd",
                                             "the consensus of a running group failed",
                                             "failed a write or sync and takes no more entries",
-                                            "log write failed, status"};
+                                            "log write failed, status",
+                                            "found the disk full and takes no entries on this",
+                                            "a new log file found the disk full"};
 #define WATCH_NEEDLES (sizeof(watch_needles) / sizeof(watch_needles[0]))
 static _Atomic int watch_seen[WATCH_NEEDLES];
 static atomic_bool watching;
@@ -7004,6 +7006,32 @@ static int test_data_log_fail_follower(void)
 	return data_log_fail(false);
 }
 
+/* A full disk on a follower holds the default group out there, as a failed write does. */
+static int test_data_log_full(void)
+{
+	rr_server_topic_spec_t plain = {.name = "plain", .partition_count = 1};
+	uint64_t index = 0;
+	uint64_t at = 0;
+	uint32_t plain_id = 0;
+	int l = -1;
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&l) == 0);
+	CHECK(new_topic(&plain, &plain_id, &index) == 0);
+	CHECK(commit_in(l, 1, plain_id, 1, &at) == 0);
+
+	int y = (l + 1) % NODES;
+
+	watch_start();
+	CHECK(rr_server_test_log_full(srv[y], RR_GROUP_DEFAULT_ID, RR_ERR_NOSPACE) == RR_OK);
+	CHECK(commit_except(l, 1, plain_id, 2, y, &at) == 0);
+	CHECK(wait_held(y, RR_GROUP_DEFAULT_ID, 30) == 0);
+	watch_stop();
+	CHECK(atomic_load(&watch_seen[30]) == 1 && atomic_load(&watch_seen[31]) == 1);
+	CHECK(atomic_load(&watch_seen[27]) == 1 && atomic_load(&watch_seen[29]) == 0);
+	CHECK(commit_except(l, 1, plain_id, 3, y, &at) == 0);
+	return 0;
+}
+
 /* A failed log write in the cluster group stops the node: its tick fails, and it logs it once. */
 static int test_cluster_log_fail(void)
 {
@@ -10973,6 +11001,7 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(data_group_fail),
     RRT_HOOK_CASE(data_log_fail_leader),
     RRT_HOOK_CASE(data_log_fail_follower),
+    RRT_HOOK_CASE(data_log_full),
     RRT_HOOK_CASE(cluster_log_fail),
     RRT_HOOK_CASE(lost_cluster_group),
     RRT_HOOK_CASE(lost_cluster_no_mark),

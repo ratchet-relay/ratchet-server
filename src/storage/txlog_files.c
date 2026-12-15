@@ -6,6 +6,15 @@
 #include "ratchet/core/mem.h"
 #include "storage_txlog_internal.h"
 
+#ifdef RR_TEST_HOOKS
+#include "ratchet/storage/storage_test.h"
+
+void rr_storage_test_txlog_full(rr_txlog_t *log, bool full)
+{
+	atomic_store(&log->test_full, full);
+}
+#endif
+
 rr_status_t rr_txlog_file_path(const rr_txlog_t *log, uint64_t first_index, char *out, size_t cap)
 {
 	int n = snprintf(out, cap, "%s/log-%020llu.bin", log->dir, (unsigned long long) first_index);
@@ -110,13 +119,20 @@ rr_status_t rr_txlog_file_create(rr_txlog_t *log, uint64_t first_index, uint64_t
 		created = st == RR_OK;
 	}
 
+	/* Reserve first: a full disk then fails as RR_ERR_NOSPACE, not as a failed write. */
+	if (st == RR_OK) {
+		st = rr_file_prealloc(&f.file, log->file_bytes);
+	}
+
+#ifdef RR_TEST_HOOKS
+	if (st == RR_OK && atomic_load(&log->test_full)) {
+		st = RR_ERR_NOSPACE;
+	}
+#endif
+
 	if (st == RR_OK) {
 		rr_file_header_encode(&f.hdr, raw);
 		st = rr_file_pwrite(&f.file, raw, sizeof(raw), 0);
-	}
-
-	if (st == RR_OK) {
-		st = rr_file_prealloc(&f.file, log->file_bytes);
 	}
 
 	if (st == RR_OK) {

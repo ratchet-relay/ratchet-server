@@ -22,6 +22,7 @@ rr_status_t rr_flusher_start(const rr_flusher_config_t *cfg, rr_flusher_t **out)
 	atomic_init(&f->stopping, false);
 	atomic_init(&f->synced, rr_txlog_synced_index(cfg->log));
 	atomic_init(&f->failed, false);
+	atomic_init(&f->held_now, false);
 	atomic_init(&f->committed, 0);
 #ifdef RR_TEST_HOOKS
 	atomic_init(&f->test_fail_append, (int) RR_OK);
@@ -29,6 +30,9 @@ rr_status_t rr_flusher_start(const rr_flusher_config_t *cfg, rr_flusher_t **out)
 	f->log = cfg->log;
 	f->group_id = cfg->group_id;
 	f->poll_ms = cfg->idle_poll_ms != 0 ? cfg->idle_poll_ms : RR_FLUSHER_POLL_MS_DEFAULT;
+	f->full_retry_ms =
+	    cfg->full_retry_ms != 0 ? cfg->full_retry_ms : RR_FLUSHER_FULL_RETRY_MS_DEFAULT;
+	f->held_tail = &f->held;
 	f->mark_interval_us =
 	    cfg->mark_interval_ms > UINT64_MAX / 1000u ? UINT64_MAX : cfg->mark_interval_ms * 1000u;
 

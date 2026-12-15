@@ -177,11 +177,19 @@ rr_status_t rr_txlog_append(rr_txlog_t *log, const rr_txlog_entry_t *entries, si
 	}
 
 	uint64_t start = log->last_index + 1;
+	size_t nfiles = log->nfiles;
 
 	st = ensure_active(log);
 
 	if (st == RR_OK) {
 		st = append_all(log, entries, count);
+	}
+
+	/* A new file that found the disk full is gone again and nothing else changed. */
+	bool unchanged = log->last_index + 1 == start && log->nfiles == nfiles;
+
+	if (st == RR_ERR_NOSPACE && unchanged) {
+		return st;
 	}
 
 	if (st != RR_OK) {

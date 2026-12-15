@@ -69,6 +69,7 @@ struct rr_consensus {
 	bool failed;
 	bool in_append;           /* inside raft_recv_appendentries: the log must not wait for fsync */
 	bool send_deferred;       /* a peer waits for the next tick to have its entries read */
+	uint64_t unwritten_from;  /* the writer took no entry from here on (disk full); 0: none */
 	rr_cons_reply_t *replies; /* a ring, in the order the messages came */
 	size_t reply_head;
 	size_t reply_count;
@@ -152,6 +153,9 @@ bool rr_cons_sent_term(rr_consensus_t *c, int32_t peer, uint64_t index, uint64_t
 
 /* A new tick: every peer may read again. */
 void rr_cons_log_reads_reset(rr_consensus_t *c);
+
+/* Give the writer the window entries it did not take, in order, until it refuses one again. */
+rr_status_t rr_cons_log_write_held(rr_consensus_t *c);
 
 /* The error code of the library as a status. */
 rr_status_t rr_cons_map_error(int e);

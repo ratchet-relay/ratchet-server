@@ -40,11 +40,19 @@ typedef struct fake {
 	size_t persist_calls;
 	uint64_t clock_us;
 	int fail_write;
+	int full; /* the writer refuses with RR_ERR_NOSPACE, as on a full disk */
+	size_t write_calls;
 } fake_t;
 
 static rr_status_t fake_write(void *ctx, const rr_consensus_entry_t *e)
 {
 	fake_t *f = ctx;
+
+	f->write_calls++;
+
+	if (f->full) {
+		return RR_ERR_NOSPACE;
+	}
 
 	if (f->fail_write || f->written_n == MAX_ENTRIES) {
 		return RR_ERR_IO;
@@ -345,6 +353,48 @@ static int test_write_failure(void)
 	return mem_clean();
 }
 
+/* A writer that refuses for a full disk: the entries wait in the window and go to it in order. */
+static int test_write_full(void)
+{
+	fake_t f;
+	rr_consensus_config_t cfg;
+	rr_consensus_t *c = NULL;
+	uint64_t index = 0;
+	uint8_t b = 0x21;
+
+	fake_config(&f, &cfg);
+	CHECK(rr_consensus_create(&cfg, &c) == RR_OK && rr_consensus_start(c) == RR_OK);
+	CHECK(rr_consensus_tick(c) == RR_OK && f.written_n == 1 && f.synced == 1);
+
+	f.full = 1;
+
+	size_t calls = f.write_calls;
+
+	CHECK(rr_consensus_propose(c, RR_TXLOG_COMMIT, 8, fill_byte, &b, &index) == RR_OK);
+	CHECK(index == 2);
+	b = 0x22;
+	CHECK(rr_consensus_propose(c, RR_TXLOG_COMMIT, 8, fill_byte, &b, &index) == RR_OK);
+	CHECK(index == 3 && f.written_n == 1 && f.write_calls == calls + 1);
+
+	/* Each tick offers the first entry again, and only that one. */
+	CHECK(rr_consensus_tick(c) == RR_OK && f.write_calls == calls + 2 && f.written_n == 1);
+	CHECK(rr_consensus_applied_index(c) == 1);
+
+	f.full = 0;
+	CHECK(rr_consensus_tick(c) == RR_OK && f.written_n == 3);
+	CHECK(f.written[1].index == 2 && f.written[1].first_byte == 0x21);
+	CHECK(f.written[2].index == 3 && f.written[2].first_byte == 0x22);
+	fake_sync(&f);
+	CHECK(rr_consensus_tick(c) == RR_OK && rr_consensus_applied_index(c) == 3);
+
+	/* A new entry goes straight to the writer again. */
+	CHECK(rr_consensus_propose(c, RR_TXLOG_COMMIT, 8, fill_byte, &b, &index) == RR_OK);
+	CHECK(index == 4 && f.written_n == 4 && f.written[3].index == 4);
+
+	rr_consensus_destroy(c);
+	return mem_clean();
+}
+
 static rr_status_t fake_send(void *ctx, int32_t to, const rr_consensus_msg_t *msg)
 {
 	RR_UNUSED(ctx);
@@ -370,6 +420,138 @@ static rr_status_t fake_read(void *ctx, uint64_t first, uint32_t max_entries, ui
 	RR_UNUSED(visit);
 	RR_UNUSED(visit_ctx);
 	return RR_ERR_NOT_FOUND;
+}
+
+static rr_status_t append_from(rr_consensus_t *c, uint64_t term, uint64_t prev_idx,
+                               uint64_t prev_term, const uint8_t *bytes, uint32_t n)
+{
+	rr_consensus_entry_t e[4];
+	rr_consensus_msg_t m;
+
+	memset(e, 0, sizeof(e));
+	memset(&m, 0, sizeof(m));
+
+	for (uint32_t i = 0; i < n; i++) {
+		e[i].term = term;
+		e[i].kind = RR_TXLOG_COMMIT;
+		e[i].payload = &bytes[i];
+		e[i].payload_len = 1;
+	}
+
+	m.type = RR_CONSENSUS_APPEND_REQ;
+	m.term = term;
+	m.leader_id = 2;
+	m.msg_id = term * 100u + prev_idx;
+	m.prev_log_idx = prev_idx;
+	m.prev_log_term = prev_term;
+	m.entries = e;
+	m.entry_count = n;
+
+	return rr_consensus_recv(c, 2, &m);
+}
+
+static rr_status_t fake_snap_store(void *ctx, uint64_t snapshot_index, uint64_t offset,
+                                   const uint8_t *data, size_t len, bool last)
+{
+	RR_UNUSED(ctx);
+	RR_UNUSED(snapshot_index);
+	RR_UNUSED(offset);
+	RR_UNUSED(data);
+	RR_UNUSED(len);
+	RR_UNUSED(last);
+	return RR_OK;
+}
+
+static void fake_snap_clear(void *ctx)
+{
+	RR_UNUSED(ctx);
+}
+
+/* The state at index: the writer's log ends there, and the group is nodes 1 and 2. */
+static rr_status_t fake_snap_load(void *ctx, uint64_t index, uint64_t term,
+                                  rr_consensus_member_t *members, size_t max, size_t *count)
+{
+	fake_t *f = ctx;
+
+	RR_UNUSED(term);
+
+	if (max < 2) {
+		return RR_ERR_INVALID;
+	}
+
+	memset(members, 0, 2 * sizeof(*members));
+	members[0].id = 1;
+	members[0].voting = 1;
+	members[1].id = 2;
+	members[1].voting = 1;
+	*count = 2;
+	f->written_n = 0;
+	f->synced = index;
+	return RR_OK;
+}
+
+/* A new leader's tail replaces entries the writer did not take: the new ones go to it in order. */
+static int test_write_full_cut(void)
+{
+	static const uint8_t old_bytes[4] = {1, 2, 3, 4};
+	static const uint8_t new_bytes[2] = {22, 23};
+	int32_t peers[1] = {2};
+	fake_t f;
+	rr_consensus_config_t cfg;
+	rr_consensus_t *c = NULL;
+
+	fake_config(&f, &cfg);
+	cfg.ops.send = fake_send;
+	cfg.ops.truncate = fake_truncate;
+	cfg.ops.read = fake_read;
+	cfg.ops.snapshot_store = fake_snap_store;
+	cfg.ops.snapshot_clear = fake_snap_clear;
+	cfg.ops.snapshot_load = fake_snap_load;
+	cfg.peers = peers;
+	cfg.peer_count = 1;
+	CHECK(rr_consensus_create(&cfg, &c) == RR_OK && rr_consensus_start(c) == RR_OK);
+
+	CHECK(append_from(c, 1, 0, 0, old_bytes, 2) == RR_OK && f.written_n == 2);
+	f.full = 1;
+	CHECK(append_from(c, 1, 2, 1, old_bytes + 2, 2) == RR_OK && f.written_n == 2);
+
+	/* The writer has 1 and 2. Index 3 waits. The new leader cuts from 2. */
+	CHECK(append_from(c, 2, 1, 1, new_bytes, 2) == RR_OK && f.written_n == 2);
+	f.full = 0;
+	CHECK(rr_consensus_tick(c) == RR_OK && f.written_n == 4);
+	CHECK(f.written[2].index == 2 && f.written[2].term == 2 && f.written[2].first_byte == 22);
+	CHECK(f.written[3].index == 3 && f.written[3].term == 2 && f.written[3].first_byte == 23);
+
+	/* Index 4 waits; a snapshot at 10 replaces it, and the writer next gets index 11. */
+	static const uint8_t one = 0;
+	rr_consensus_msg_t snap;
+
+	f.full = 1;
+	CHECK(append_from(c, 2, 3, 2, new_bytes, 1) == RR_OK && f.written_n == 4);
+	memset(&snap, 0, sizeof(snap));
+	snap.type = RR_CONSENSUS_SNAPSHOT_REQ;
+	snap.term = 2;
+	snap.leader_id = 2;
+	snap.msg_id = 900;
+	snap.snapshot_index = 10;
+	snap.snapshot_term = 2;
+	snap.chunk = &one;
+	snap.chunk_len = 1;
+	snap.last_chunk = 1;
+	CHECK(rr_consensus_recv(c, 2, &snap) == RR_OK && f.written_n == 0);
+	f.full = 0;
+	CHECK(rr_consensus_tick(c) == RR_OK && f.written_n == 0);
+	CHECK(append_from(c, 2, 10, 2, new_bytes, 1) == RR_OK && f.written_n == 1);
+	CHECK(f.written[0].index == 11 && f.written[0].first_byte == 22);
+	rr_consensus_destroy(c);
+
+	/* The message buffers grow by realloc, which counts as an allocation: only the bytes balance.
+	 */
+	rr_mem_stats_t s;
+
+	rr_mem_get_stats(RR_MEM_CONSENSUS, &s);
+	CHECK(s.used_bytes == 0);
+	return 0;
 }
 
 /* The bytes that a new group with this many peers holds, or 0 on a failure. */
@@ -490,8 +672,8 @@ static int test_admit_full_table(void)
 int main(void)
 {
 	int rc = test_create_rules() | test_single_voter() | test_group_commit() | test_restart() |
-	         test_write_failure() | test_election_timer() | test_memory_per_peer() |
-	         test_admit_full_table();
+	         test_write_failure() | test_write_full() | test_election_timer() |
+	         test_memory_per_peer() | test_admit_full_table() | test_write_full_cut();
 
 	if (rc == 0) {
 		puts("consensus ok");

@@ -1299,6 +1299,85 @@ static int test_install(const uint8_t *kek)
 	return 0;
 }
 
+#ifdef RR_TEST_HOOKS
+static rr_status_t append_status(rr_txlog_t *log, int n, uint64_t term)
+{
+	rr_txlog_entry_t e[BATCH_MAX];
+	uint64_t first = 0;
+	uint64_t next = rr_txlog_last_index(log) + 1;
+
+	for (int i = 0; i < n; i++) {
+		uint64_t idx = next + (uint64_t) i;
+
+		memset(&e[i], 0, sizeof(e[i]));
+		e[i].term = term;
+		e[i].kind = kind_of(idx);
+		e[i].payload = store[i];
+		e[i].payload_len = plen(idx, term);
+
+		for (uint32_t j = 0; j < e[i].payload_len; j++) {
+			store[i][j] = pbyte(idx, term, j);
+		}
+	}
+
+	return rr_txlog_append(log, e, (size_t) n, &first);
+}
+
+static int test_disk_full(const uint8_t *kek)
+{
+	rr_txlog_t *log;
+	char path[256];
+
+	/* The first file of an empty log. */
+	clean();
+	CHECK(open_log(kek, SMALL_FILE, &log) == 0);
+	rr_storage_test_txlog_full(log, true);
+	CHECK(append_status(log, 1, 1) == RR_ERR_NOSPACE && file_count() == 0);
+	CHECK(rr_txlog_last_index(log) == 0 && append_status(log, 1, 1) == RR_ERR_NOSPACE);
+	rr_storage_test_txlog_full(log, false);
+	CHECK(append_n(log, 1, 1) == 0 && rr_txlog_sync(log) == RR_OK);
+
+	/* A roll: the append that needs a new file fails and changes nothing, the next one works. */
+	rr_storage_test_txlog_full(log, true);
+
+	rr_status_t st = RR_OK;
+	uint64_t last = 0;
+	size_t files = 0;
+
+	for (int i = 0; i < 20 && st == RR_OK; i++) {
+		last = rr_txlog_last_index(log);
+		files = file_count();
+		st = append_status(log, 1, 2);
+	}
+
+	CHECK(st == RR_ERR_NOSPACE && rr_txlog_last_index(log) == last && file_count() == files);
+	file_path(path, sizeof(path), last + 1);
+
+	rr_file_t gone;
+
+	CHECK(rr_file_open(path, RR_FILE_READ, &gone) != RR_OK);
+	CHECK(append_status(log, 1, 2) == RR_ERR_NOSPACE);
+	CHECK(rr_txlog_sync(log) == RR_OK && rr_txlog_synced_index(log) == last);
+	CHECK(check_all(log) == 0);
+	rr_storage_test_txlog_full(log, false);
+	CHECK(append_n(log, 1, 2) == 0 && rr_txlog_sync(log) == RR_OK);
+	CHECK(rr_txlog_last_index(log) == last + 1 && file_count() == files + 1);
+	rr_txlog_close(log);
+	CHECK(open_log(kek, SMALL_FILE, &log) == 0);
+	CHECK(rr_txlog_last_index(log) == last + 1 && check_all(log) == 0);
+
+	/* Entries written before the roll in the same append: the log is unusable. */
+	rr_storage_test_txlog_full(log, true);
+	last = rr_txlog_last_index(log);
+	st = append_status(log, BATCH_MAX, 3);
+	CHECK(st == RR_ERR_NOSPACE && rr_txlog_last_index(log) > last);
+	CHECK(append_status(log, 1, 3) == RR_ERR_IO);
+	rr_txlog_close(log);
+	clean();
+	return 0;
+}
+#endif
+
 int main(void)
 {
 	CHECK(rr_crypto_random(kek_a, sizeof(kek_a)) == RR_OK);
@@ -1324,7 +1403,8 @@ int main(void)
 	}
 
 #ifdef RR_TEST_HOOKS
-	if (test_openssl_failure(kek_a) != 0) {
+	if (test_openssl_failure(kek_a) != 0 || test_disk_full(NULL) != 0 ||
+	    test_disk_full(kek_a) != 0) {
 		return 1;
 	}
 #endif
