@@ -7359,6 +7359,23 @@ static int start_forming(int n)
 	return 0;
 }
 
+/* Past the 300 ms after FOUND_COMMIT that a founded node keeps answering (server_found.c). */
+#define FOUND_GRACE_PAST_US 1000000u
+
+/* FOUND_COMMIT, its repeat and the requests a founded node refuses; the caller holds the clock. */
+static int found_commit_checks(rrt_client_t *admin, uint32_t digest)
+{
+	rr_net_found_prepare_t m;
+	reply_t r;
+
+	CHECK(found_commit(admin, 21, digest, &r) == 0 && is_found_ok(&r, 21));
+	CHECK(found_commit(admin, 22, digest, &r) == 0 && is_found_ok(&r, 22));
+	CHECK(node_list_for(admin, 24, &r) == 0 && is_error(&r, 24, RR_NET_ERR_FOUNDED));
+	found_list(&m, 23, 3, 3);
+	CHECK(found_prepare(admin, &m, NULL, &r) == 0 && is_error(&r, 23, RR_NET_ERR_NOT_FORMING));
+	return 0;
+}
+
 /* The founding frames on forming nodes: refusals, abort, deadline, then a real founding. */
 static int test_found(void)
 {
@@ -7420,11 +7437,12 @@ static int test_found(void)
 		CHECK(connect_as(&admin, ports[i], "admin") == 0);
 		found_list(&m, 20, 3, N);
 		CHECK(found_prepare(&admin, &m, &digest, &r) == 0 && is_found_ok(&r, 20));
-		CHECK(found_commit(&admin, 21, digest, &r) == 0 && is_found_ok(&r, 21));
-		CHECK(found_commit(&admin, 22, digest, &r) == 0 && is_found_ok(&r, 22));
-		CHECK(node_list_for(&admin, 24, &r) == 0 && is_error(&r, 24, RR_NET_ERR_FOUNDED));
-		found_list(&m, 23, 3, N);
-		CHECK(found_prepare(&admin, &m, NULL, &r) == 0 && is_error(&r, 23, RR_NET_ERR_NOT_FORMING));
+		rr_server_test_clock_hold(true);
+		int rc = found_commit_checks(&admin, digest);
+
+		rr_server_test_clock_advance(FOUND_GRACE_PAST_US);
+		rr_server_test_clock_hold(false);
+		CHECK(rc == 0);
 		rrt_client_close(&admin);
 	}
 

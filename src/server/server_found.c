@@ -7,7 +7,6 @@
 #include "ratchet/crypto/node_id.h"
 #include "ratchet/net/client_frame.h"
 #include "ratchet/net/protocol.h"
-#include "ratchet/platform/clock.h"
 #include "ratchet/server/server.h"
 #include "ratchet/storage/metafile.h"
 #include "server_client_internal.h"
@@ -141,8 +140,7 @@ static void do_commit(struct rr_server *srv, client_req_t *req, uint32_t request
 		return;
 	}
 
-	if (srv->found_hold == NULL || digest != srv->found_digest ||
-	    rr_clock_monotonic_us(&now) != RR_OK) {
+	if (srv->found_hold == NULL || digest != srv->found_digest || rr_srvclock_us(&now) != RR_OK) {
 		rr_srvcl_set_error(req->reply, request_id, RR_NET_ERR_FOUND_MISMATCH);
 		return;
 	}
