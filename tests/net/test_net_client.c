@@ -23,6 +23,7 @@
 #include "ratchet/platform/dl.h"
 #include "ratchet/platform/fd_limit.h"
 #include "ratchet/platform/file.h"
+#include "ratchet/platform/mutex.h"
 #include "ratchet/platform/socket.h"
 #include "ratchet/platform/thread.h"
 #include "testclient.h"
@@ -47,8 +48,9 @@
 static rrt_ca_t ca;
 static rrt_ca_t other_ca;
 
+static rr_mutex_t principal_mu; /* last_principal: loop threads write it */
 static char last_principal[256];
-static unsigned handled;
+static _Atomic unsigned handled;
 
 /* Fill the reply with a TOPIC_CREATE_OK that repeats the request id. */
 static void answer_create(rr_net_client_req_t *req)
@@ -62,7 +64,7 @@ static void answer_create(rr_net_client_req_t *req)
 	req->reply.len = RR_NET_TOPIC_CREATE_OK_BYTES;
 }
 
-static unsigned classified;
+static _Atomic unsigned classified;
 
 static int class_of(const char *principal)
 {
@@ -85,10 +87,20 @@ static int handle(void *ctx, uint64_t session_id, const char *principal, rr_net_
 		return RR_NET_CLIENT_DONE;
 	}
 
-	handled++;
+	rr_mutex_lock(&principal_mu);
 	snprintf(last_principal, sizeof(last_principal), "%s", principal);
+	rr_mutex_unlock(&principal_mu);
+	handled++;
 	answer_create(req);
 	return RR_NET_CLIENT_DONE;
+}
+
+static bool last_principal_is(const char *principal)
+{
+	rr_mutex_lock(&principal_mu);
+	bool same = strcmp(last_principal, principal) == 0;
+	rr_mutex_unlock(&principal_mu);
+	return same;
 }
 
 static int make_pki(void)
@@ -213,7 +225,7 @@ static int test_handshake_and_request(uint16_t port)
 	CHECK(ok.request_id == 4242 && ok.topic_id == 7 && ok.index == 9);
 
 	/* The principal is the SPIFFE ID of the certificate. */
-	CHECK(strcmp(last_principal, PRINCIPAL) == 0);
+	CHECK(last_principal_is(PRINCIPAL));
 
 	/* A second request on the same connection works. */
 	CHECK(send_topic_create(&c, 4243) == 0);
@@ -354,7 +366,7 @@ static int connects_as(uint16_t port, const char *name, const char *principal)
 	CHECK(rrt_client_recv_frame(&c, &type, body, sizeof(body), &len) == 0);
 	CHECK(type == RR_NET_FRAME_TOPIC_CREATE_OK);
 	rrt_client_close(&c);
-	CHECK(strcmp(last_principal, principal) == 0);
+	CHECK(last_principal_is(principal));
 	return 0;
 }
 
@@ -1608,7 +1620,7 @@ int main(void)
 
 	rr_log_set_level(RR_LOG_ERROR);
 
-	if (make_pki() != 0 || start(&hooks, &p, &port) != 0) {
+	if (rr_mutex_init(&principal_mu) != RR_OK || make_pki() != 0 || start(&hooks, &p, &port) != 0) {
 		return 1;
 	}
 

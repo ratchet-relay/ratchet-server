@@ -166,7 +166,7 @@ typedef struct rr_net_client_slot {
 
 /* One event loop thread and the connections it serves. */
 typedef struct rr_net_client_loop {
-	_Alignas(RR_CACHELINE) struct rr_net_clients *owner;
+	struct rr_net_clients *owner;
 	rr_evloop_t ev;
 	rr_thread_t thread;
 	rr_mutex_t mu; /* the ready list */
@@ -180,8 +180,9 @@ typedef struct rr_net_client_loop {
 	rr_net_client_slot_t **conns; /* owner->cap places */
 	size_t conn_count;
 	uint64_t next_sweep_us;
-	bool any_again; /* a connection stopped early: run every connection again at once */
-	bool any_done;  /* a connection ended: let go of it */
+	bool any_again;         /* a connection stopped early: run every connection again at once */
+	bool any_done;          /* a connection ended: let go of it */
+	char pad[RR_CACHELINE]; /* keeps the ready list of the next loop off this line */
 } rr_net_client_loop_t;
 
 /* The pools of connection counts: max_connections, then the two reserves. */
