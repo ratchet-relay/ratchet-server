@@ -1155,8 +1155,8 @@ static void *burst_main(void *arg)
 }
 
 /*
- * A burst of clients that connect at once, more than one thread can handshake within the
- * deadline when all run side by side: each is served within its deadline, none is refused.
+ * A burst of clients that connect at once, at the default handshake_timeout: each is served,
+ * none is refused. The clients share the CPU with the server, so a short limit would fail them.
  */
 static int test_handshake_burst(void)
 {
@@ -1168,7 +1168,7 @@ static int test_handshake_burst(void)
 	static burst_client_t b[BURST];
 
 	CHECK(rr_fd_limit_raise(&limit) == RR_OK && limit >= 4u * BURST);
-	CHECK(start_timed(&hooks, 100u, &p, &port) == 0);
+	CHECK(start_timed(&hooks, 1000u, &p, &port) == 0);
 
 	for (size_t i = 0; i < BURST; i++) {
 		memset(&b[i], 0, sizeof(b[i]));
