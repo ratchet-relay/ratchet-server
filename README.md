@@ -110,6 +110,12 @@ build folder that you configure again with another prefix chooses the layout aga
 you set with `-DRR_INSTALL_...DIR` keeps its value. `cmake --install --prefix` with another prefix
 installs the configured layout under it, and the install warns.
 
+The install puts two pkg-config modules in `lib/pkgconfig/` (the libraries folder):
+`librr_client` for the client library and `librr_protobuf` for the Protobuf schema library. A
+program finds the headers and the library with `pkg-config --cflags --libs librr_client`; add
+`lib/pkgconfig` of the install to `PKG_CONFIG_PATH` when the prefix is not one that pkg-config
+searches. The paths in them come from the configure-time prefix, as above.
+
 ### Test builds
 
 The build above is the production build. It has no test-only code: `RR_TEST_HOOKS` is off by

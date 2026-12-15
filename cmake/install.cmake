@@ -10,7 +10,8 @@ install(CODE "
 	if(NOT _rr_install_prefix STREQUAL \"${RR_LAYOUT_PREFIX}\")
 		message(WARNING \"The install prefix \${_rr_install_prefix} is not the configured prefix \"
 			\"${RR_LAYOUT_PREFIX}: the folders inside it (${RR_INSTALL_SYSCONFDIR}, \"
-			\"${RR_INSTALL_DATADIR}) and the default paths built into rrd come from the configure. \"
+			\"${RR_INSTALL_DATADIR}), the default paths built into rrd and the paths in the \"
+			\"pkg-config files come from the configure. \"
 			\"Configure with -DCMAKE_INSTALL_PREFIX=\${_rr_install_prefix} instead.\")
 	endif()
 ")
@@ -45,6 +46,23 @@ install(FILES ${PROJECT_SOURCE_DIR}/third_party/raft/LICENSE DESTINATION ${RR_IN
 install(TARGETS rr_client LIBRARY DESTINATION ${RR_INSTALL_LIBDIR})
 install(FILES ${PROJECT_SOURCE_DIR}/include/ratchet/client/rr_client.h
 	DESTINATION ${RR_INSTALL_INCLUDEDIR}/ratchet/client COMPONENT devel)
+
+# Only shared libraries are installed, and they link OpenSSL themselves: no Requires.private.
+function(rr_install_pc name lib description)
+	set(RR_PC_PREFIX "${RR_LAYOUT_PREFIX}")
+	rr_join_prefix(RR_PC_LIBDIR "${CMAKE_INSTALL_PREFIX}" "${RR_INSTALL_LIBDIR}")
+	rr_join_prefix(RR_PC_INCLUDEDIR "${CMAKE_INSTALL_PREFIX}" "${RR_INSTALL_INCLUDEDIR}")
+	set(RR_PC_NAME ${name})
+	set(RR_PC_LIB ${lib})
+	set(RR_PC_DESCRIPTION "${description}")
+	configure_file(${PROJECT_SOURCE_DIR}/cmake/rr_lib.pc.in
+		${PROJECT_BINARY_DIR}/pkgconfig/${name}.pc @ONLY)
+	install(FILES ${PROJECT_BINARY_DIR}/pkgconfig/${name}.pc
+		DESTINATION ${RR_INSTALL_LIBDIR}/pkgconfig COMPONENT devel)
+endfunction()
+
+rr_install_pc(librr_client rr_client "Ratchet Relay client library")
+rr_install_pc(librr_protobuf rr_protobuf "Ratchet Relay Protobuf schema library")
 
 install(TARGETS rr_core rr_platform rr_crypto rr_format rr_config rr_storage rr_consensus
 	rr_server raft_vendored
