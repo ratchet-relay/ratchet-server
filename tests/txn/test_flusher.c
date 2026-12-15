@@ -75,6 +75,7 @@ typedef struct job {
 	uint8_t bytes[PAYLOAD_MAX];
 	tracker_t *tr;
 	rr_status_t result;
+	atomic_bool finished; /* set last by done: result and the request are then safe to read */
 } job_t;
 
 static void on_done(rr_flush_req_t *req, rr_status_t st)
@@ -92,6 +93,7 @@ static void on_done(rr_flush_req_t *req, rr_status_t st)
 	}
 
 	atomic_fetch_add(&j->tr->done_count, 1);
+	atomic_store(&j->finished, true);
 }
 
 static int job_init(job_t *j, tracker_t *tr, uint64_t producer, uint64_t seq, uint64_t term)
@@ -683,7 +685,7 @@ static rr_txlog_t *open_small_log(void)
 	return rr_txlog_open(&cfg, &log) == RR_OK ? log : NULL;
 }
 
-/* Submit an append that expects index. Its result stays RR_ERR_TIMEOUT until done runs. */
+/* Submit an append that expects index. finished stays false until done runs. */
 static int submit_at(rr_flusher_t *f, tracker_t *tr, job_t *j, uint64_t index)
 {
 	CHECK(job_init(j, tr, 2, index, 1) == 0);
@@ -693,13 +695,13 @@ static int submit_at(rr_flusher_t *f, tracker_t *tr, job_t *j, uint64_t index)
 	return 0;
 }
 
-static int wait_result(const job_t *j)
+static int wait_result(job_t *j)
 {
-	for (int i = 0; i < FULL_WAIT_MS && j->result == RR_ERR_TIMEOUT; i++) {
+	for (int i = 0; i < FULL_WAIT_MS && !atomic_load(&j->finished); i++) {
 		pause_ms(1);
 	}
 
-	CHECK(j->result != RR_ERR_TIMEOUT);
+	CHECK(atomic_load(&j->finished));
 	return 0;
 }
 
@@ -817,7 +819,7 @@ static int test_disk_full(void)
 	rr_storage_test_txlog_full(log, true);
 	CHECK(submit_at(f, &tr, &a, k + 1) == 0 && submit_at(f, &tr, &b, k + 2) == 0);
 	CHECK(wait_full(f, true) == 0);
-	CHECK(a.result == RR_ERR_TIMEOUT && b.result == RR_ERR_TIMEOUT);
+	CHECK(!atomic_load(&a.finished) && !atomic_load(&b.finished));
 	CHECK(rr_flusher_synced_index(f) == k && !rr_flusher_failed(f));
 	CHECK(rr_flusher_wait_synced(f, k + 1) == RR_ERR_NOSPACE);
 	CHECK(rr_flusher_wait_synced(f, k) == RR_OK);
@@ -828,7 +830,7 @@ static int test_disk_full(void)
 
 	/* A cut above the disk drops only the appends from its index on. */
 	CHECK(rr_flusher_truncate_sync(f, k + 2) == RR_OK);
-	CHECK(b.result == RR_ERR_INVALID && a.result == RR_ERR_TIMEOUT && rr_flusher_full(f));
+	CHECK(b.result == RR_ERR_INVALID && !atomic_load(&a.finished) && rr_flusher_full(f));
 
 	/* Space is back: a new append still waits its turn, and a compaction makes the try come. */
 	job_t cmp;
@@ -836,7 +838,7 @@ static int test_disk_full(void)
 	rr_storage_test_txlog_full(log, false);
 	CHECK(submit_at(f, &tr, &c, k + 2) == 0);
 	pause_ms(20);
-	CHECK(a.result == RR_ERR_TIMEOUT && c.result == RR_ERR_TIMEOUT);
+	CHECK(!atomic_load(&a.finished) && !atomic_load(&c.finished));
 	CHECK(job_init(&cmp, &tr, 1, 0, 1) == 0);
 	cmp.req.op = RR_FLUSH_COMPACT;
 	cmp.req.at_index = 1;
@@ -873,7 +875,7 @@ static int test_disk_full(void)
 	rr_storage_test_txlog_full(log, true);
 	CHECK(submit_at(f, &tr, &a, k + 1) == 0 && wait_full(f, true) == 0);
 	pause_ms(60);
-	CHECK(a.result == RR_ERR_TIMEOUT);
+	CHECK(!atomic_load(&a.finished));
 
 	/* Readers keep the queue busy: the try still comes. */
 	static reader_t rd[PRODUCERS];
