@@ -310,12 +310,20 @@ void rr_net_client_loop_unlink(rr_net_client_slot_t *s)
 /* Let go of the connections that ended. */
 static void reap(rr_net_client_loop_t *lp)
 {
+	if (rr_mutex_lock(&lp->mu) != RR_OK) {
+		RR_LOG_ERROR("cannot lock a client loop");
+		return;
+	}
+
 	size_t kept = 0;
+	bool waiting = false;
 
 	for (size_t i = 0; i < lp->conn_count; i++) {
 		rr_net_client_slot_t *s = lp->conns[i];
 
-		if (s->phase != RR_NET_PH_DONE) {
+		/* A completion read before take_ready leaves the slot on the ready list: keep it. */
+		if (s->phase != RR_NET_PH_DONE || s->on_ready) {
+			waiting = waiting || s->phase == RR_NET_PH_DONE;
 			lp->conns[kept++] = s;
 			continue;
 		}
@@ -326,7 +334,11 @@ static void reap(rr_net_client_loop_t *lp)
 	}
 
 	lp->conn_count = kept;
-	lp->any_done = false;
+	lp->any_done = waiting;
+
+	rr_status_t st = rr_mutex_unlock(&lp->mu);
+
+	RR_UNUSED(st);
 }
 
 static bool ready_empty(rr_net_client_loop_t *lp)
