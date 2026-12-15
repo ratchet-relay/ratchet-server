@@ -9713,7 +9713,7 @@ static int test_pipeline_budget_wake(void)
 
 	CHECK(lagging_topic("late", d, f, &index) == 0);
 
-	for (uint32_t k = 0; k < 3; k++) {
+	for (uint32_t k = 0; k < 4; k++) {
 		CHECK(pipe_publish_sized(&c, k + 1u, "big", (uint8_t) (1u + k), BIG_BODY + k) == 0);
 	}
 
@@ -9729,20 +9729,16 @@ static int test_pipeline_budget_wake(void)
 		sleep_ms(1);
 	}
 
-	/* Nothing is ticked until x waits: c's three are read and hold the bound. */
+	/* Nothing is ticked until x waits: c's second and third hold the bound, its fourth waits. */
 	atomic_store(&g_budget_waits, 0);
 	atomic_store(&g_budget_wait_len, 0);
 	rr_log_set_level(RR_LOG_DEBUG);
 	rr_log_set_sink(budget_sink, NULL);
 	atomic_store(&c.go, 1);
-
-	for (uint64_t i = 0; atomic_load(&c.sent) == 0; i++) {
-		CHECK(i < rrt_ms(10000));
-		sleep_ms(1);
-	}
-
-	atomic_store(&x.go, 1);
 	CHECK(budget_waits_reach(1) == 0);
+	CHECK(atomic_load(&g_budget_wait_len) == BIG_BODY + 3u);
+	atomic_store(&x.go, 1);
+	CHECK(budget_waits_reach(2) == 0);
 	CHECK(atomic_load(&g_budget_wait_len) == BIG_BODY + 7u);
 	CHECK(pipe_steps(&c, &tc, 20000) == 0);
 
@@ -9751,7 +9747,7 @@ static int test_pipeline_budget_wake(void)
 	}
 
 	/* c gave its bytes back: x's second is read and its third waits, while its first waits. */
-	for (int i = 0; atomic_load(&g_budget_waits) < 2; i++) {
+	for (int i = 0; atomic_load(&g_budget_waits) < 3; i++) {
 		CHECK(i < 2000 && step() == 0);
 		sleep_ms(1);
 	}
