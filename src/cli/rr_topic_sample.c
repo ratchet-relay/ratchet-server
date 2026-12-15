@@ -135,7 +135,9 @@ int topic_sample(int argc, char **argv)
 		return rc;
 	}
 
-	rrc_status_t st = rrc_sample(c, name, (uint32_t) budget, &s);
+	rrc_status_t st = RRC_OK;
+
+	CLI_RETRY(st, c, rrc_sample(c, name, (uint32_t) budget, &s));
 
 	if (st != RRC_OK) {
 		rc = cli_report("rr_topic", c, st);

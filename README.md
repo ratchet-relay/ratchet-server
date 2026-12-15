@@ -259,6 +259,11 @@ The tools that call a node take the connection options `--host`, `--port`, `--ce
 `--ca`, `--server-id` and `--timeout`, or read them from a profile (see
 [Profiles](#profiles)). A long option takes its value after `=`: `--host=node1`.
 
+A tool tries a request again, within `--timeout`, when the node did not take it: busy, no leader
+yet, or stopping (then on a new connection to `--host`, so a restart of that node is waited out).
+A request with no answer is never sent again: its outcome is unknown. `rr_health` is a probe and
+asks once.
+
 Every tool gives each exit code one meaning, so a script can read any of them the same way:
 
 | Code | Meaning |
@@ -271,6 +276,7 @@ Every tool gives each exit code one meaning, so a script can read any of them th
 | 5 | Dry run: nothing changed. Run it again with `--force`. |
 | 6 | Degraded: it works, but not fully (`rr_health`, `rr_cluster list-nodes`, `list-groups`; `rr_bench` over a budget). |
 | 7 | Unhealthy (`rr_health`, `rr_cluster list-nodes`). |
+| 8 | Not taken: the node was busy or stopping until `--timeout` ran out. Nothing changed: run it again. |
 | 10 | Skipped: nothing was looked at (`ratchetize --register` with no `rrd` or `rr.conf`). |
 
 ### 5. Run a three-node cluster

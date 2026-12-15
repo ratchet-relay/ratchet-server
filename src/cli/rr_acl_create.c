@@ -91,7 +91,7 @@ int acl_create(int argc, char **argv)
 		return rc;
 	}
 
-	rc = acl_apply("rr_acl", c, principal, acl_plan_grants, &plan, &done, &before, &before_n);
+	rc = acl_apply("rr_acl", &c, principal, acl_plan_grants, &plan, &done, &before, &before_n);
 
 	if (rc == CLI_EXIT_OK && done.log_index == 0) {
 		printf("no change: %s already has these rules (ACL version %llu)\n", principal,

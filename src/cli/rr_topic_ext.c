@@ -157,7 +157,7 @@ static int topic_ext(int argc, char **argv, int enable)
 	for (int attempt = 0; attempt < 2; attempt++) {
 		rrc_topic_free(topics);
 		topics = NULL;
-		st = rrc_topic_list(c, name, &topics, &count);
+		CLI_RETRY(st, c, rrc_topic_list(c, name, &topics, &count));
 
 		if (st != RRC_OK) {
 			rc = cli_report("rr_topic", c, st);
@@ -171,7 +171,7 @@ static int topic_ext(int argc, char **argv, int enable)
 		}
 
 		change.expected_version = topics[0].ext_version;
-		st = rrc_topic_ext(c, name, &change, 1, &plan);
+		CLI_RETRY(st, c, rrc_topic_ext(c, name, &change, 1, &plan));
 
 		if (st != RRC_ERR_SERVER || rrc_last_server_error(c) != RRC_SRV_TOPIC_VERSION) {
 			break;
@@ -201,7 +201,7 @@ static int topic_ext(int argc, char **argv, int enable)
 		fputs("warning: the data that the extensions keep for this topic is deleted\n", stderr);
 	}
 
-	st = rrc_topic_ext(c, name, &change, 0, &done);
+	CLI_RETRY(st, c, rrc_topic_ext(c, name, &change, 0, &done));
 
 	if (st != RRC_OK) {
 		rc = report_ext(c, st);

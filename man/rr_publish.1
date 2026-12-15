@@ -69,7 +69,14 @@ CA that signed the server certificates, PEM (required).
 .It Fl s , Fl -server-id Ns = Ns Ar ID
 SPIFFE ID the server must present (default: check the chain only).
 .It Fl t , Fl -timeout Ns = Ns Ar SECONDS
-Limit for connect, read and write (default 10).
+Limit for connect, read and write, and for trying a request again when the node did not
+take it: busy, no leader, or stopping (then on a new connection to
+.Fl -host ,
+also across a restart of the node).
+No try starts and no wait ends after it; the client library's own tries on no leader can
+pass it by about 1.5 seconds.
+A request with no answer is never sent again: its outcome is unknown
+(default 10).
 .It Fl -profile Ns = Ns Ar NAME
 Read the options left out from a profile (default:
 .Ev RR_PROFILE ,
@@ -113,6 +120,11 @@ Usage error.
 .It 3
 No answer from the node, or no leader for the request.
 A change that was sent may be done: look before you run it again.
+.It 8
+The node did not take the request within
+.Fl t
+.Pq busy or stopping :
+nothing changed; run it again.
 .El
 .Sh EXAMPLES
 .Bd -literal -offset indent

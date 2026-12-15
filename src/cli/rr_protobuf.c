@@ -154,7 +154,9 @@ int pb_call(const cli_conn_opts_t *conn, const char *op, const char *topic, cons
 		return rc;
 	}
 
-	rrc_status_t st = rrc_ext_call(c, PB_EXT, op, topic, body, len, reply, reply_len, &result);
+	rrc_status_t st = RRC_OK;
+
+	CLI_RETRY(st, c, rrc_ext_call(c, PB_EXT, op, topic, body, len, reply, reply_len, &result));
 
 	if (st == RRC_ERR_SERVER && (rrc_last_server_error(c) == RRC_SRV_EXT_UNKNOWN_OP ||
 	                             rrc_last_server_error(c) == RRC_SRV_EXT_MISSING)) {

@@ -254,7 +254,7 @@ int topic_alter(int argc, char **argv)
 	for (int attempt = 0; attempt < 2; attempt++) {
 		rrc_topic_free(topics);
 		topics = NULL;
-		st = rrc_topic_list(c, name, &topics, &count);
+		CLI_RETRY(st, c, rrc_topic_list(c, name, &topics, &count));
 
 		if (st != RRC_OK) {
 			rc = cli_report("rr_topic", c, st);
@@ -268,7 +268,7 @@ int topic_alter(int argc, char **argv)
 		}
 
 		change.expected_version = topics[0].settings_version;
-		st = rrc_topic_alter(c, name, &change, 1, 0, &plan);
+		CLI_RETRY(st, c, rrc_topic_alter(c, name, &change, 1, 0, &plan));
 
 		if (st != RRC_ERR_SERVER || rrc_last_server_error(c) != RRC_SRV_TOPIC_VERSION) {
 			break;
@@ -302,7 +302,7 @@ int topic_alter(int argc, char **argv)
 		}
 	}
 
-	st = rrc_topic_alter(c, name, &change, 0, plan.reductions != 0, &done);
+	CLI_RETRY(st, c, rrc_topic_alter(c, name, &change, 0, plan.reductions != 0, &done));
 
 	if (st != RRC_OK) {
 		rc = report_alter(c, st);

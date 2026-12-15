@@ -22,7 +22,13 @@ typedef enum fs_op {
 	FS_SLEEP,  /* wait ms */
 	FS_CLOSE,  /* close the connection */
 	FS_KEYS,   /* send a TLS key update: a record that carries no frame data */
-	FS_END     /* the client ends the TLS session: nothing else arrives, and no bare close */
+	FS_END,    /* the client ends the TLS session: nothing else arrives, and no bare close */
+	FS_REFUSE, /* as FS_ACCEPT, but answer the hello with an ERROR frame of body data, then close */
+	/* answer every frame of this type with an ERROR (its own request id) whose code is the 2-byte
+	   little-endian data, until the client closes or ends the session; counted in fs->repeats */
+	FS_ERROR_ALL,
+	/* refuse each new connection as FS_REFUSE until none comes for ms: a client that stops */
+	FS_REFUSE_ALL
 } fs_op_t;
 
 #define FS_CAPTURE_BYTES 512u
@@ -50,7 +56,8 @@ typedef struct fs {
 	char cert[160];
 	char key[160];
 	char ca[160];
-	atomic_size_t done; /* steps that ran */
+	atomic_size_t done;    /* steps that ran */
+	atomic_size_t repeats; /* frames answered or connections refused by the *_ALL steps */
 } fs_t;
 
 /* Listen on a port of its own (fs->port). Returns 0 on success. */

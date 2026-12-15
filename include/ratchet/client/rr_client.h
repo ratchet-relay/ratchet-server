@@ -211,6 +211,21 @@ typedef struct rrc_acl_changed {
 rrc_status_t rrc_connect(const rrc_options_t *opts, rrc_conn_t **out);
 
 /*
+ * As rrc_connect, and when the node refuses the hello (RRC_ERR_SERVER) *server_error is its code:
+ * RRC_SRV_STOPPING (the node stops: nothing was taken, connect again later or elsewhere) or
+ * RRC_SRV_NOT_ACCEPTING (it has as many clients as it takes). Else RRC_SRV_NONE. server_error
+ * may be NULL.
+ */
+rrc_status_t rrc_connect_ex(const rrc_options_t *opts, rrc_conn_t **out, int *server_error);
+
+/*
+ * Change the connect, read and write limit of the connection, as timeout_ms of rrc_options_t; 0
+ * means 10,000. It takes effect at once, also on an open link. RRC_ERR_ARG for a NULL conn,
+ * RRC_ERR_IO when the socket refuses the limit.
+ */
+rrc_status_t rrc_set_timeout(rrc_conn_t *conn, uint32_t timeout_ms);
+
+/*
  * Safe with NULL. On a connection that works, the close ends the TLS session and waits until the
  * server has ended the connection too, for at most one second (less when the timeout of the
  * connection is shorter): the server gets every frame that was sent before the close.

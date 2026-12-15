@@ -160,7 +160,7 @@ int acl_plan_grants(void *ctx, const rrc_acl_rule_t *rules, size_t count, rrc_ac
 	return 0;
 }
 
-int acl_apply(const char *prog, rrc_conn_t *c, const char *filter, acl_plan_fn plan, void *ctx,
+int acl_apply(const char *prog, rrc_conn_t **c, const char *filter, acl_plan_fn plan, void *ctx,
               rrc_acl_changed_t *out, rrc_acl_rule_t **before, size_t *before_n)
 {
 	static rrc_acl_row_t rows[RRC_ACL_BATCH_MAX];
@@ -170,10 +170,12 @@ int acl_apply(const char *prog, rrc_conn_t *c, const char *filter, acl_plan_fn p
 		size_t count = 0;
 		size_t rows_n = 0;
 		uint64_t version = 0;
-		rrc_status_t st = rrc_acl_list(c, filter, &rules, &count, &version);
+		rrc_status_t st = RRC_OK;
+
+		CLI_RETRY(st, *c, rrc_acl_list(*c, filter, &rules, &count, &version));
 
 		if (st != RRC_OK) {
-			return cli_report(prog, c, st);
+			return cli_report(prog, *c, st);
 		}
 
 		int rc = plan(ctx, rules, count, rows, &rows_n);
@@ -183,7 +185,7 @@ int acl_apply(const char *prog, rrc_conn_t *c, const char *filter, acl_plan_fn p
 			return rc;
 		}
 
-		st = rrc_acl_change(c, version, rows, rows_n, out);
+		CLI_RETRY(st, *c, rrc_acl_change(*c, version, rows, rows_n, out));
 
 		if (st == RRC_OK) {
 			*before = rules;
@@ -193,8 +195,8 @@ int acl_apply(const char *prog, rrc_conn_t *c, const char *filter, acl_plan_fn p
 
 		rrc_acl_free(rules);
 
-		if (st != RRC_ERR_SERVER || rrc_last_server_error(c) != RRC_SRV_ACL_VERSION) {
-			return cli_report(prog, c, st);
+		if (st != RRC_ERR_SERVER || rrc_last_server_error(*c) != RRC_SRV_ACL_VERSION) {
+			return cli_report(prog, *c, st);
 		}
 	}
 

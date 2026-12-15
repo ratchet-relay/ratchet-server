@@ -389,8 +389,10 @@ static int drop_until_ok(int slot)
 			return 0;
 		}
 
-		CHECK(rc == 1 && (output_has("busy") || output_has("min_voters") ||
-		                  output_has("leader cannot be removed")));
+		/* 8: still not taken when the tool's own retries ran out (-t). */
+		CHECK((rc == 8 && output_has("did not take")) ||
+		      (rc == 1 && (output_has("busy") || output_has("min_voters") ||
+		                   output_has("leader cannot be removed"))));
 		rr_clock_sleep_ms(100);
 	}
 
@@ -553,16 +555,27 @@ static int membership(void)
 			break;
 		}
 
-		CHECK(rc == 1 && output_has("busy"));
+		CHECK((rc == 1 && output_has("busy")) || (rc == 8 && output_has("did not take")));
 		rr_clock_sleep_ms(100);
 	}
 
 #ifdef RR_TEST_HOOKS
-	/* Node 4 starts again forming: add-node through via says the drop has not applied yet. */
+	/*
+	 * Node 4 starts again forming: add-node through via tries again until -t, then says the drop
+	 * has not applied yet: not taken, exit 8.
+	 */
 	CHECK(tc_restart_joiner() == 0);
 	snprintf(args, sizeof(args), "add-node --node=127.0.0.1:%u", (unsigned) tc_ports[3]);
-	CHECK(run("admin", tc_ports[via], args) == 1 && output_has("has not applied yet") &&
-	      output_has("Nothing was changed"));
+
+	uint64_t t0 = 0;
+	uint64_t t1 = 0;
+
+	CHECK(rr_clock_monotonic_us(&t0) == RR_OK);
+	CHECK(run_timeout("admin", tc_ports[via], args, "--timeout=2") == 8 &&
+	      output_has("has not applied within the -t limit") && output_has("Nothing was changed"));
+	CHECK(rr_clock_monotonic_us(&t1) == RR_OK);
+	/* It tried again until the limit: three backoff waits alone are 700 ms. */
+	CHECK(t1 - t0 >= 600000u);
 	rr_server_test_cut_group(tc_srv[via], RR_GROUP_CLUSTER_ID, false);
 #endif
 

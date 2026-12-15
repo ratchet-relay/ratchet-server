@@ -49,7 +49,8 @@ static int report(const rrc_conn_t *c, rrc_status_t st, const char *id)
 	} else {
 		int code = cli_report("rr_cluster", c, st);
 
-		if (srv != RRC_SRV_DENIED) {
+		/* A refusal is definite: only a request with no answer may have been done. */
+		if (st != RRC_ERR_SERVER) {
 			fputs("rr_cluster: the outcome is unknown: run the same command again\n", stderr);
 		}
 
@@ -141,7 +142,10 @@ int cluster_resolve_txn(int argc, char **argv)
 		return code;
 	}
 
-	code = report(c, rrc_txn_abort(c, group, index), id);
+	rrc_status_t st = RRC_OK;
+
+	CLI_RETRY(st, c, rrc_txn_abort(c, group, index));
+	code = report(c, st, id);
 	rrc_close(c);
 	return code;
 }

@@ -108,7 +108,9 @@ int topic_drop(int argc, char **argv)
 		return rc;
 	}
 
-	rrc_status_t st = rrc_topic_drop(c, name, 1, &plan);
+	rrc_status_t st = RRC_OK;
+
+	CLI_RETRY(st, c, rrc_topic_drop(c, name, 1, &plan));
 
 	if (st != RRC_OK) {
 		rc = cli_report("rr_topic", c, st);
@@ -146,7 +148,7 @@ int topic_drop(int argc, char **argv)
 		goto out;
 	}
 
-	st = rrc_topic_drop(c, name, 0, &done);
+	CLI_RETRY(st, c, rrc_topic_drop(c, name, 0, &done));
 
 	if (st != RRC_OK) {
 		rc = cli_report("rr_topic", c, st);

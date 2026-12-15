@@ -67,9 +67,9 @@ int acl_plan_grants(void *ctx, const rrc_acl_rule_t *rules, size_t count, rrc_ac
  * Read the rules (filter NULL reads all of them), plan the change on them, send it with the version
  * that was read, and read again when the table changed in between. On CLI_EXIT_OK, *out says what
  * the server did, and *before holds the rules that were read for the plan (the caller frees it with
- * rrc_acl_free). Prints the reason to stderr on failure.
+ * rrc_acl_free). Prints the reason to stderr on failure. *c may change: see CLI_RETRY.
  */
-int acl_apply(const char *prog, rrc_conn_t *c, const char *filter, acl_plan_fn plan, void *ctx,
+int acl_apply(const char *prog, rrc_conn_t **c, const char *filter, acl_plan_fn plan, void *ctx,
               rrc_acl_changed_t *out, rrc_acl_rule_t **before, size_t *before_n);
 
 #endif

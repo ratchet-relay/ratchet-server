@@ -41,15 +41,17 @@ static void print_group(rrc_group_t *g)
 	}
 }
 
-int cluster_list_groups(rrc_conn_t *c)
+int cluster_list_groups(rrc_conn_t **c)
 {
 	rrc_group_t *groups = NULL;
 	size_t count = 0;
 	int exit_code = 0;
-	rrc_status_t st = rrc_group_list(c, &groups, &count);
+	rrc_status_t st = RRC_OK;
+
+	CLI_RETRY(st, *c, rrc_group_list(*c, &groups, &count));
 
 	if (st != RRC_OK) {
-		return cli_report("rr_cluster", c, st);
+		return cli_report("rr_cluster", *c, st);
 	}
 
 	for (size_t i = 0; i < count; i++) {
