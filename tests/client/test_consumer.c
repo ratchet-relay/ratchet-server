@@ -322,7 +322,9 @@ static int test_args(void)
 	opt_t nowhere;
 	rrc_conn_t *admin = NULL;
 	rrc_consumer_t *c = NULL;
-	rrc_consumer_options_t copts = {RRC_BATCH_MESSAGES_MAX + 1u, 0, RRC_START_RESUME};
+	rrc_consumer_options_t copts = {.batch_max_messages = RRC_BATCH_MESSAGES_MAX + 1u,
+	                                .batch_max_bytes = 0,
+	                                .start = RRC_START_RESUME};
 	rrc_batch_t b;
 	char long_name[RRC_SUB_NAME_MAX + 2];
 	char long_topic[258];
@@ -487,7 +489,8 @@ static int test_big_message(void)
 	rrc_conn_t *admin = NULL;
 	rrc_conn_t *pub = NULL;
 	rrc_consumer_t *c = NULL;
-	rrc_consumer_options_t copts = {2, 4096, RRC_START_RESUME};
+	rrc_consumer_options_t copts = {
+	    .batch_max_messages = 2, .batch_max_bytes = 4096, .start = RRC_START_RESUME};
 	uint8_t id[RRC_ID_BYTES];
 	uint64_t want = 1;
 	uint64_t end;
@@ -590,7 +593,8 @@ static int test_topic_drop(void)
 static int reopen_at(const rrc_options_t *o, const char *topic, uint64_t want, rrc_consumer_t **out,
                      rrc_batch_t *first)
 {
-	rrc_consumer_options_t copts = {2, 0, RRC_START_RESUME};
+	rrc_consumer_options_t copts = {
+	    .batch_max_messages = 2, .batch_max_bytes = 0, .start = RRC_START_RESUME};
 
 	for (int attempt = 0; attempt < 100; attempt++) {
 		uint64_t end = now_ms() + 5000u;
@@ -726,7 +730,8 @@ static int test_seek(void)
 	rrc_conn_t *pub = NULL;
 	rrc_consumer_t *c = NULL;
 	rrc_consumer_t *standby = NULL;
-	rrc_consumer_options_t copts = {2, 0, RRC_START_RESUME};
+	rrc_consumer_options_t copts = {
+	    .batch_max_messages = 2, .batch_max_bytes = 0, .start = RRC_START_RESUME};
 	rrc_batch_t first;
 	rrc_batch_t b;
 	uint64_t times[SEEK_MESSAGES + 1u] = {0};
@@ -819,7 +824,8 @@ static int test_window(void)
 	rrc_conn_t *admin = NULL;
 	rrc_conn_t *pub = NULL;
 	rrc_consumer_t *c = NULL;
-	rrc_consumer_options_t one = {1, 0, RRC_START_RESUME};
+	rrc_consumer_options_t one = {
+	    .batch_max_messages = 1, .batch_max_bytes = 0, .start = RRC_START_RESUME};
 	rrc_batch_t b;
 	rrc_batch_t last;
 	int code = 0;
@@ -903,7 +909,8 @@ static int test_threads(void)
 	rr_thread_t threads[WORKERS];
 	worker_t workers[WORKERS];
 	worker_t hand = {0, NULL, 0, 0};
-	rrc_consumer_options_t one = {1, 0, RRC_START_RESUME};
+	rrc_consumer_options_t one = {
+	    .batch_max_messages = 1, .batch_max_bytes = 0, .start = RRC_START_RESUME};
 	rr_thread_t hand_thread;
 	void *result = NULL;
 	int code = 0;
@@ -971,6 +978,9 @@ static int test_threads(void)
 #define KEYS() {FS_KEYS, 0, NULL, 0, 0, NULL}
 #define END() {FS_END, 0, NULL, 0, 0, NULL}
 #define REFUSE(data, len) {FS_REFUSE, 0, (data), (len), 0, NULL}
+#define REFUSE_ALL(data, len, ms) {FS_REFUSE_ALL, 0, (data), (len), (ms), NULL}
+#define UNLISTEN() {FS_UNLISTEN, 0, NULL, 0, 0, NULL}
+#define CLOSE() {FS_CLOSE, 0, NULL, 0, 0, NULL}
 #define STEPS_MAX 16u
 
 static void sub_ok(uint8_t *out, uint32_t rid, uint32_t generation, uint32_t max_messages)
@@ -1044,7 +1054,8 @@ static int fake_open(fake_t *f, uint32_t generation, uint32_t max_messages, uint
                      const fs_step_t *extra, size_t count)
 {
 	opt_t u;
-	rrc_consumer_options_t copts = {7, 9000, RRC_START_RESUME};
+	rrc_consumer_options_t copts = {
+	    .batch_max_messages = 7, .batch_max_bytes = 9000, .start = RRC_START_RESUME};
 	const fs_step_t head[3] = {ACCEPT(), EXPECT(RR_NET_FRAME_SUBSCRIBE, &f->subscribe),
 	                           SEND(RR_NET_FRAME_SUBSCRIBE_OK, f->ok, sizeof(f->ok))};
 	int code = -1;
@@ -1069,19 +1080,23 @@ static int fake_close(fake_t *f)
 	return fs_join(&f->fs);
 }
 
-/* One frame after the subscribe that the library must refuse: the link is closed after it. */
+/*
+ * One frame after the subscribe that the library must refuse: the link is closed after it. The
+ * server stops listening first, so a reconnect is refused at once with RRC_ERR_IO.
+ */
 static int fake_refuses(uint8_t type, const uint8_t *body, size_t len, uint32_t max_messages,
                         rrc_status_t want, int want_code)
 {
 	fake_t f;
 	rrc_batch_t b;
-	const fs_step_t extra[2] = {SEND(type, body, len), SLEEP(300)};
+	const fs_step_t extra[3] = {UNLISTEN(), SEND(type, body, len), SLEEP(300)};
 
-	CHECK(fake_open(&f, 5, max_messages, 5000, extra, 2) == 0);
+	CHECK(fake_open(&f, 5, max_messages, 5000, extra, 3) == 0);
 	CHECK(rrc_consumer_next(f.c, 3000, &b) == want);
 	CHECK(b.count == 0 && b.messages == NULL);
 	CHECK(rrc_consumer_server_error(f.c) == want_code);
 	CHECK(rrc_consumer_next(f.c, 0, &b) == (want == RRC_ERR_ENDED ? RRC_ERR_ENDED : RRC_ERR_IO));
+	CHECK(rrc_consumer_reconnects(f.c) == 0);
 	CHECK(fake_close(&f) == 0);
 	return 0;
 }
@@ -1207,10 +1222,15 @@ static int test_fake_ends(void)
 		CHECK(fake_refuses(RR_NET_FRAME_ERROR, err, sizeof(err), 2, RRC_ERR_ENDED, final[i]) == 0);
 	}
 
+	/*
+	 * A passing code starts a reconnect in the same call, which this server refuses: RRC_ERR_IO,
+	 * the code kept. STOPPING leaves its node out, and no other is left: the call gives it.
+	 */
 	for (size_t i = 0; i < 5; i++) {
+		rrc_status_t want = passing[i] == RR_NET_ERR_STOPPING ? RRC_ERR_SERVER : RRC_ERR_IO;
+
 		error_body(err, 0, passing[i]);
-		CHECK(fake_refuses(RR_NET_FRAME_ERROR, err, sizeof(err), 2, RRC_ERR_SERVER, passing[i]) ==
-		      0);
+		CHECK(fake_refuses(RR_NET_FRAME_ERROR, err, sizeof(err), 2, want, passing[i]) == 0);
 	}
 
 	return 0;
@@ -1363,7 +1383,8 @@ static int test_fake_start(void)
 	for (size_t i = 0; i < 3; i++) {
 		opt_t u;
 		rrc_consumer_t *c = NULL;
-		rrc_consumer_options_t copts = {0, 0, starts[i]};
+		rrc_consumer_options_t copts = {
+		    .batch_max_messages = 0, .batch_max_bytes = 0, .start = starts[i]};
 		int code = -1;
 
 		CHECK(fs_listen(&fs) == 0);
@@ -1392,8 +1413,8 @@ static int test_fake_timing(void)
 	size_t len = batch(body, sizeof(body), SUB, 5, 1, two, 2);
 	size_t total = rr_net_client_frame_build(frame, RR_NET_FRAME_BATCH, body, len);
 	size_t half = RR_NET_FRAME_HEADER_BYTES + len / 2u;
-	const fs_step_t cut_header[2] = {RAW(frame, 10), SLEEP(1500)};
-	const fs_step_t cut_body[2] = {RAW(frame, half), SLEEP(1500)};
+	const fs_step_t cut_header[3] = {UNLISTEN(), RAW(frame, 10), SLEEP(1500)};
+	const fs_step_t cut_body[3] = {UNLISTEN(), RAW(frame, half), SLEEP(1500)};
 	const fs_step_t split[3] = {RAW(frame, half), SLEEP(700), RAW(frame + half, total - half)};
 	const fs_step_t split_header[3] = {RAW(frame, 10), SLEEP(700), RAW(frame + 10, total - 10)};
 	const fs_step_t quiet[1] = {SLEEP(900)};
@@ -1403,16 +1424,19 @@ static int test_fake_timing(void)
 
 	CHECK(len != 0);
 
-	/* A frame that stops inside its header or its body: the connection timeout ends it. */
-	CHECK(fake_open(&f, 5, 2, 300, cut_header, 2) == 0);
+	/*
+	 * A frame that stops inside its header or its body: the connection timeout ends it, after the
+	 * call's time, so the call makes no reconnect. The next call dials, and is refused.
+	 */
+	CHECK(fake_open(&f, 5, 2, 300, cut_header, 3) == 0);
 	t0 = now_ms();
-	CHECK(rrc_consumer_next(f.c, 5000, &b) == RRC_ERR_TIMEOUT && b.count == 0);
+	CHECK(rrc_consumer_next(f.c, 200, &b) == RRC_ERR_TIMEOUT && b.count == 0);
 	CHECK(now_ms() - t0 >= 250 && now_ms() - t0 < 1400);
 	CHECK(rrc_consumer_next(f.c, 0, &b) == RRC_ERR_IO);
 	CHECK(fake_close(&f) == 0);
-	CHECK(fake_open(&f, 5, 2, 300, cut_body, 2) == 0);
+	CHECK(fake_open(&f, 5, 2, 300, cut_body, 3) == 0);
 	t0 = now_ms();
-	CHECK(rrc_consumer_next(f.c, 5000, &b) == RRC_ERR_TIMEOUT && b.count == 0);
+	CHECK(rrc_consumer_next(f.c, 200, &b) == RRC_ERR_TIMEOUT && b.count == 0);
 	CHECK(now_ms() - t0 >= 250 && now_ms() - t0 < 1400);
 	CHECK(fake_close(&f) == 0);
 
@@ -1643,14 +1667,15 @@ static int seek_gives(const uint8_t *pre, size_t pre_len, uint8_t type, const ui
 	fake_t f;
 	rrc_batch_t b;
 	uint64_t cursor = 99;
-	const fs_step_t with[4] = {EXPECT(RR_NET_FRAME_SEEK, NULL),
+	const fs_step_t with[5] = {UNLISTEN(), EXPECT(RR_NET_FRAME_SEEK, NULL),
 	                           SEND(RR_NET_FRAME_BATCH, pre, pre_len), SEND(type, body, len),
 	                           SLEEP(100)};
-	const fs_step_t without[3] = {EXPECT(RR_NET_FRAME_SEEK, NULL), SEND(type, body, len),
-	                              SLEEP(100)};
+	const fs_step_t without[4] = {UNLISTEN(), EXPECT(RR_NET_FRAME_SEEK, NULL),
+	                              SEND(type, body, len), SLEEP(100)};
 	rrc_status_t after = want == RRC_ERR_ENDED ? RRC_ERR_ENDED : RRC_ERR_IO;
 
-	CHECK(fake_open(&f, 5, 2, 5000, pre != NULL ? with : without, pre != NULL ? 4 : 3) == 0);
+	/* The seek does not dial; next does, and this server refuses it. */
+	CHECK(fake_open(&f, 5, 2, 5000, pre != NULL ? with : without, pre != NULL ? 5 : 4) == 0);
 	CHECK(rrc_consumer_seek(f.c, RRC_SEEK_LATEST, 0, &cursor) == want);
 	CHECK(cursor == 99 && rrc_consumer_server_error(f.c) == want_code);
 	CHECK(rrc_consumer_seek(f.c, RRC_SEEK_LATEST, 0, &cursor) == after);
@@ -1678,11 +1703,15 @@ static int test_fake_seek(void)
 	uint8_t ok6_next[RR_NET_SEEK_OK_BYTES];
 	uint8_t ok7[RR_NET_SEEK_OK_BYTES];
 	uint8_t e2[RR_NET_ERROR_BYTES];
+	uint8_t ok_again[RR_NET_SUBSCRIBE_OK_BYTES];
+	uint8_t again_first[256];
+	fs_capture_t resub = {{0}, 0};
+	rr_net_subscribe_t sub;
 	const uint64_t two[2] = {1, 2};
 	const uint64_t next_two[2] = {3, 4};
 	const uint64_t gap[2] = {10, 14};
 	uint64_t cursor = 99;
-	uint64_t start = 0;
+	size_t again_first_len = batch(again_first, sizeof(again_first), SUB, 8, 1, two, 2);
 	size_t older_len = batch(older, sizeof(older), SUB, 4, 1, two, 2);
 	size_t first_len = batch(first, sizeof(first), SUB, 5, 1, two, 2);
 	size_t second_len = batch(second, sizeof(second), SUB, 5, 3, next_two, 2);
@@ -1708,10 +1737,16 @@ static int test_fake_seek(void)
 	                            SEND(RR_NET_FRAME_SEEK_OK, ok6_next, sizeof(ok6_next)),
 	                            SEND(RR_NET_FRAME_BATCH, moved, moved_len),
 	                            SLEEP(100)};
-	const fs_step_t lost[5] = {EXPECT(RR_NET_FRAME_SEEK, NULL),
-	                           SEND(RR_NET_FRAME_BATCH, first, first_len),
-	                           SEND(RR_NET_FRAME_ERROR, e2, sizeof(e2)),
-	                           SEND(RR_NET_FRAME_BATCH, second, second_len), SLEEP(300)};
+	const fs_step_t lost[10] = {EXPECT(RR_NET_FRAME_SEEK, NULL),
+	                            SEND(RR_NET_FRAME_BATCH, first, first_len),
+	                            SEND(RR_NET_FRAME_ERROR, e2, sizeof(e2)),
+	                            SEND(RR_NET_FRAME_BATCH, second, second_len),
+	                            ACCEPT(),
+	                            UNLISTEN(),
+	                            EXPECT(RR_NET_FRAME_SUBSCRIBE, &resub),
+	                            SEND(RR_NET_FRAME_SUBSCRIBE_OK, ok_again, sizeof(ok_again)),
+	                            SEND(RR_NET_FRAME_BATCH, again_first, again_first_len),
+	                            SLEEP(300)};
 	const fs_step_t between[5] = {EXPECT(RR_NET_FRAME_SEEK, NULL),
 	                              SEND(RR_NET_FRAME_BATCH, moved, moved_len),
 	                              SEND(RR_NET_FRAME_SEEK_OK, ok7, sizeof(ok7)),
@@ -1761,18 +1796,22 @@ static int test_fake_seek(void)
 	      is_seek(&seek2, 3, RR_NET_SEEK_TIME, 1234));
 
 	/*
-	 * Without a second seek that batch is lost: the next read closes the connection at once, and
-	 * does not deliver the batch that follows the lost one.
+	 * Without a second seek that batch is lost to the connection: the next read closes it, does not
+	 * deliver the batch that follows the lost one, and reconnects (the subscribe is request 3), so
+	 * the lost batch comes again.
 	 */
 	error_body(e2, 2, RR_NET_ERR_CURSOR_BEHIND_RETENTION);
-	CHECK(fake_open(&f, 5, 2, 5000, lost, 5) == 0);
+	sub_ok(ok_again, 3, 8, 2);
+	CHECK(again_first_len != 0);
+	CHECK(fake_open(&f, 5, 2, 5000, lost, 10) == 0);
 	CHECK(rrc_consumer_seek(f.c, RRC_SEEK_SEQUENCE, 1, &cursor) == RRC_ERR_SERVER);
 	CHECK(rrc_consumer_server_error(f.c) == RRC_SRV_CURSOR_BEHIND_RETENTION);
-	start = now_ms();
-	CHECK(rrc_consumer_next(f.c, 3000, &b1) == RRC_ERR_IO && b1.count == 0);
-	CHECK(now_ms() - start < 1500u);
-	CHECK(rrc_consumer_seek(f.c, RRC_SEEK_EARLIEST, 0, &cursor) == RRC_ERR_IO);
+	CHECK(rrc_consumer_next(f.c, 3000, &b1) == RRC_OK && b1.first_sequence == 1);
+	CHECK(rrc_consumer_next(f.c, 200, &b2) == RRC_OK && b2.count == 0);
+	CHECK(rrc_consumer_reconnects(f.c) == 1);
 	CHECK(fake_close(&f) == 0);
+	CHECK(rr_net_subscribe_decode(resub.body, resub.len, &sub) == RR_OK);
+	CHECK(sub.request_id == 3 && sub.start == RR_NET_START_RESUME);
 
 	/* A batch of a generation between the old one and the one of the reply is replaced too. */
 	CHECK(fake_open(&f, 5, 2, 5000, between, 5) == 0);
@@ -1789,13 +1828,15 @@ static int seek_after_two(const uint8_t *one, size_t one_len, const uint8_t *two
 	fake_t f;
 	rrc_batch_t b;
 	uint8_t ok[RR_NET_SEEK_OK_BYTES];
-	const fs_step_t steps[5] = {EXPECT(RR_NET_FRAME_SEEK, NULL),
+	const fs_step_t steps[6] = {UNLISTEN(),
+	                            EXPECT(RR_NET_FRAME_SEEK, NULL),
 	                            SEND(RR_NET_FRAME_BATCH, one, one_len),
 	                            SEND(RR_NET_FRAME_BATCH, two, two_len),
-	                            SEND(RR_NET_FRAME_SEEK_OK, ok, sizeof(ok)), SLEEP(100)};
+	                            SEND(RR_NET_FRAME_SEEK_OK, ok, sizeof(ok)),
+	                            SLEEP(100)};
 
 	seek_ok_body(ok, 2, 6, 0);
-	CHECK(fake_open(&f, 5, 2, 5000, steps, 5) == 0);
+	CHECK(fake_open(&f, 5, 2, 5000, steps, 6) == 0);
 	CHECK(rrc_consumer_seek(f.c, RRC_SEEK_LATEST, 0, NULL) == RRC_ERR_PROTOCOL);
 	CHECK(rrc_consumer_next(f.c, 0, &b) == RRC_ERR_IO);
 	CHECK(fake_close(&f) == 0);
@@ -1876,7 +1917,8 @@ static int test_fake_seek_waits(void)
 	uint64_t start = 0;
 	uint64_t spent = 0;
 	size_t first_len = batch(first, sizeof(first), SUB, 4, 1, two, 2);
-	const fs_step_t silent[11] = {EXPECT(RR_NET_FRAME_SEEK, NULL),
+	const fs_step_t silent[12] = {UNLISTEN(),
+	                              EXPECT(RR_NET_FRAME_SEEK, NULL),
 	                              SEND(RR_NET_FRAME_BATCH, first, first_len),
 	                              SLEEP(150),
 	                              SEND(RR_NET_FRAME_BATCH, first, first_len),
@@ -1897,7 +1939,7 @@ static int test_fake_seek_waits(void)
 	 * No reply: the seek gives up after the timeout of the connection, counted from its start.
 	 * Batches that keep coming do not move the end. The script may stop early, on a closed link.
 	 */
-	CHECK(fake_open(&f, 5, 2, 300, silent, 11) == 0);
+	CHECK(fake_open(&f, 5, 2, 300, silent, 12) == 0);
 	start = now_ms();
 	CHECK(rrc_consumer_seek(f.c, RRC_SEEK_LATEST, 0, &cursor) == RRC_ERR_TIMEOUT);
 	spent = now_ms() - start;
@@ -1967,6 +2009,623 @@ static int test_fake_close(void)
 	return 0;
 }
 
+/* The reconnect cases: node A is opts->host, node B is in copts->nodes. */
+
+static int fs_go(fs_t *fs, const fs_step_t *steps, size_t count)
+{
+	return fs_start(fs, FAKE_ROOT "/server.crt", FAKE_ROOT "/server.key", FAKE_ROOT "/ca.crt",
+	                steps, count);
+}
+
+/* Open on a, with b (when not NULL) as the one more node, after both scripts started. */
+static int open_on(const fs_t *a, const fs_t *b, uint32_t timeout_ms, uint32_t start,
+                   uint32_t keepalive_ms, rrc_consumer_t **out)
+{
+	opt_t u;
+	rrc_found_node_t nodes[2];
+	rrc_consumer_options_t copts = {.batch_max_messages = 2,
+	                                .start = start,
+	                                .keepalive_ms = keepalive_ms,
+	                                .nodes = nodes,
+	                                .node_count = 0};
+	int code = -1;
+
+	memset(nodes, 0, sizeof(nodes));
+	nodes[0].port = a->port;
+	snprintf(nodes[0].host, sizeof(nodes[0].host), "127.0.0.1");
+
+	if (b != NULL) {
+		/* A is listed too: the round dials it once. */
+		nodes[1].port = b->port;
+		snprintf(nodes[1].host, sizeof(nodes[1].host), "127.0.0.1");
+		copts.node_count = 2;
+	}
+
+	fake_opts(&u, a->port, timeout_ms);
+	CHECK(rrc_consumer_open(&u.o, "orders", "app", &copts, out, &code) == RRC_OK);
+	return 0;
+}
+
+/* A drops after a batch: the same call dials A (refused), then B, which resumes there. */
+static int test_fake_reconnect_next_node(void)
+{
+	fs_t a;
+	fs_t b;
+	rrc_consumer_t *c = NULL;
+	rrc_batch_t b1;
+	rrc_batch_t b2;
+	fs_capture_t sub_a = {{0}, 0};
+	fs_capture_t sub_b = {{0}, 0};
+	fs_capture_t ack = {{0}, 0};
+	rr_net_subscribe_t sub;
+	uint8_t ok_a[RR_NET_SUBSCRIBE_OK_BYTES];
+	uint8_t ok_b[RR_NET_SUBSCRIBE_OK_BYTES];
+	uint8_t busy[RR_NET_ERROR_BYTES];
+	uint8_t on_a[256];
+	uint8_t on_b[256];
+	const uint64_t two[2] = {1, 2};
+	size_t a_len = batch(on_a, sizeof(on_a), SUB, 5, 1, two, 2);
+	const uint64_t three[3] = {1, 2, 3};
+	size_t b_len = batch(on_b, sizeof(on_b), SUB, 9, 1, three, 3);
+	const fs_step_t steps_a[7] = {ACCEPT(),
+	                              EXPECT(RR_NET_FRAME_SUBSCRIBE, &sub_a),
+	                              SEND(RR_NET_FRAME_SUBSCRIBE_OK, ok_a, sizeof(ok_a)),
+	                              SEND(RR_NET_FRAME_BATCH, on_a, a_len),
+	                              CLOSE(),
+	                              REFUSE(busy, sizeof(busy)),
+	                              REFUSE_ALL(busy, sizeof(busy), 400)};
+	const fs_step_t steps_b[6] = {ACCEPT(),
+	                              EXPECT(RR_NET_FRAME_SUBSCRIBE, &sub_b),
+	                              SEND(RR_NET_FRAME_SUBSCRIBE_OK, ok_b, sizeof(ok_b)),
+	                              SEND(RR_NET_FRAME_BATCH, on_b, b_len),
+	                              EXPECT(RR_NET_FRAME_ACK, &ack),
+	                              SLEEP(100)};
+
+	CHECK(a_len != 0 && b_len != 0);
+	sub_ok(ok_a, 1, 5, 2);
+	sub_ok(ok_b, 2, 9, 4);
+	error_body(busy, 0, RR_NET_ERR_NO_LEADER);
+	CHECK(fs_listen(&a) == 0 && fs_listen(&b) == 0);
+	CHECK(fs_go(&a, steps_a, 7) == 0 && fs_go(&b, steps_b, 6) == 0);
+	CHECK(open_on(&a, &b, 5000, RRC_START_LATEST, 0, &c) == 0);
+	CHECK(rrc_consumer_next(c, 3000, &b1) == RRC_OK && b1.count == 2);
+	CHECK(rrc_consumer_reconnects(c) == 0);
+	/* B grants a larger batch than A did. */
+	CHECK(rrc_consumer_next(c, 3000, &b2) == RRC_OK && b2.count == 3 && b2.first_sequence == 1);
+	CHECK(b2.messages[2].sequence == 3);
+	CHECK(rrc_consumer_reconnects(c) == 1 && rrc_consumer_peer_port(c) == b.port);
+
+	/* The batch of the first connection is not acknowledged: the server sees request 3 only. */
+	CHECK(rrc_consumer_ack(c, &b1) == RRC_OK);
+	CHECK(rrc_consumer_ack(c, &b2) == RRC_OK);
+	rrc_consumer_close(c);
+	CHECK(fs_join(&a) == 0 && fs_join(&b) == 0);
+	CHECK(atomic_load(&a.repeats) == 0);
+	CHECK(is_ack(&ack, 3, 9, 3));
+
+	/* The open had LATEST; the reconnect resumes. */
+	CHECK(rr_net_subscribe_decode(sub_a.body, sub_a.len, &sub) == RR_OK);
+	CHECK(sub.start == RR_NET_START_LATEST);
+	CHECK(rr_net_subscribe_decode(sub_b.body, sub_b.len, &sub) == RR_OK);
+	CHECK(sub.request_id == 2 && sub.start == RR_NET_START_RESUME && sub.batch_max_messages == 2);
+	CHECK(strcmp(sub.name, "app") == 0 && strcmp(sub.topic, "orders") == 0);
+	return 0;
+}
+
+/* A reconnect to the same node resumes, also when the open had EARLIEST. */
+static int test_fake_reconnect_resume(void)
+{
+	fs_t a;
+	rrc_consumer_t *c = NULL;
+	rrc_batch_t b1;
+	fs_capture_t again = {{0}, 0};
+	rr_net_subscribe_t sub;
+	uint8_t ok1[RR_NET_SUBSCRIBE_OK_BYTES];
+	uint8_t ok2[RR_NET_SUBSCRIBE_OK_BYTES];
+	uint8_t body[256];
+	const uint64_t two[2] = {1, 2};
+	size_t len = batch(body, sizeof(body), SUB, 5, 1, two, 2);
+	const fs_step_t steps[9] = {ACCEPT(),
+	                            EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL),
+	                            SEND(RR_NET_FRAME_SUBSCRIBE_OK, ok1, sizeof(ok1)),
+	                            CLOSE(),
+	                            ACCEPT(),
+	                            EXPECT(RR_NET_FRAME_SUBSCRIBE, &again),
+	                            SEND(RR_NET_FRAME_SUBSCRIBE_OK, ok2, sizeof(ok2)),
+	                            SEND(RR_NET_FRAME_BATCH, body, len),
+	                            SLEEP(100)};
+
+	CHECK(len != 0);
+	sub_ok(ok1, 1, 5, 2);
+	sub_ok(ok2, 2, 5, 2);
+	CHECK(fs_listen(&a) == 0 && fs_go(&a, steps, 9) == 0);
+	CHECK(open_on(&a, NULL, 5000, RRC_START_EARLIEST, 0, &c) == 0);
+	CHECK(rrc_consumer_next(c, 3000, &b1) == RRC_OK && b1.count == 2);
+	CHECK(rrc_consumer_reconnects(c) == 1);
+	rrc_consumer_close(c);
+	CHECK(fs_join(&a) == 0);
+	CHECK(rr_net_subscribe_decode(again.body, again.len, &sub) == RR_OK);
+	CHECK(sub.start == RR_NET_START_RESUME);
+	return 0;
+}
+
+/* A pushes STOPPING: the same call moves to B, and A is not dialed, though listed twice. */
+static int test_fake_reconnect_skip_stopping(void)
+{
+	fs_t a;
+	fs_t b;
+	rrc_consumer_t *c = NULL;
+	rrc_batch_t b1;
+	uint8_t ok_a[RR_NET_SUBSCRIBE_OK_BYTES];
+	uint8_t ok_b[RR_NET_SUBSCRIBE_OK_BYTES];
+	uint8_t stopping[RR_NET_ERROR_BYTES];
+	uint8_t body[256];
+	const uint64_t two[2] = {1, 2};
+	size_t len = batch(body, sizeof(body), SUB, 9, 1, two, 2);
+	const fs_step_t steps_a[5] = {ACCEPT(), EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL),
+	                              SEND(RR_NET_FRAME_SUBSCRIBE_OK, ok_a, sizeof(ok_a)),
+	                              SEND(RR_NET_FRAME_ERROR, stopping, sizeof(stopping)),
+	                              REFUSE_ALL(stopping, sizeof(stopping), 600)};
+	const fs_step_t steps_b[5] = {ACCEPT(), EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL),
+	                              SEND(RR_NET_FRAME_SUBSCRIBE_OK, ok_b, sizeof(ok_b)),
+	                              SEND(RR_NET_FRAME_BATCH, body, len), SLEEP(100)};
+
+	CHECK(len != 0);
+	sub_ok(ok_a, 1, 5, 2);
+	sub_ok(ok_b, 2, 9, 2);
+	error_body(stopping, 0, RR_NET_ERR_STOPPING);
+	CHECK(fs_listen(&a) == 0 && fs_listen(&b) == 0);
+	CHECK(fs_go(&a, steps_a, 5) == 0 && fs_go(&b, steps_b, 5) == 0);
+	CHECK(open_on(&a, &b, 5000, RRC_START_RESUME, 0, &c) == 0);
+	CHECK(rrc_consumer_next(c, 3000, &b1) == RRC_OK && b1.count == 2);
+	CHECK(rrc_consumer_peer_port(c) == b.port && rrc_consumer_reconnects(c) == 1);
+	CHECK(rrc_consumer_server_error(c) == RRC_SRV_STOPPING);
+	rrc_consumer_close(c);
+	CHECK(fs_join(&a) == 0 && fs_join(&b) == 0);
+	CHECK(atomic_load(&a.repeats) == 0);
+	return 0;
+}
+
+/* Every node refuses: one round, each node once, no sleep, the last refusal returned. */
+static int test_fake_reconnect_all_refuse(void)
+{
+	fs_t a;
+	fs_t b;
+	rrc_consumer_t *c = NULL;
+	rrc_batch_t b1;
+	uint8_t ok[RR_NET_SUBSCRIBE_OK_BYTES];
+	uint8_t busy[RR_NET_ERROR_BYTES];
+	const fs_step_t steps_a[6] = {ACCEPT(),
+	                              EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL),
+	                              SEND(RR_NET_FRAME_SUBSCRIBE_OK, ok, sizeof(ok)),
+	                              CLOSE(),
+	                              REFUSE(busy, sizeof(busy)),
+	                              REFUSE_ALL(busy, sizeof(busy), 500)};
+	const fs_step_t steps_b[2] = {REFUSE(busy, sizeof(busy)), REFUSE_ALL(busy, sizeof(busy), 500)};
+	uint64_t t0;
+
+	sub_ok(ok, 1, 5, 2);
+	error_body(busy, 0, RR_NET_ERR_BUSY);
+	CHECK(fs_listen(&a) == 0 && fs_listen(&b) == 0);
+	CHECK(fs_go(&a, steps_a, 6) == 0 && fs_go(&b, steps_b, 2) == 0);
+	CHECK(open_on(&a, &b, 5000, RRC_START_RESUME, 0, &c) == 0);
+	t0 = now_ms();
+
+	rrc_status_t rc = rrc_consumer_next(c, 3000, &b1);
+
+	CHECK(rc == RRC_ERR_SERVER && rrc_consumer_server_error(c) == RRC_SRV_BUSY);
+	CHECK(rrc_not_taken(rc, rrc_consumer_server_error(c)) == 1);
+	CHECK(now_ms() - t0 < 1000 && b1.count == 0 && rrc_consumer_reconnects(c) == 0);
+	rrc_consumer_close(c);
+	CHECK(fs_join(&a) == 0 && fs_join(&b) == 0);
+	CHECK(atomic_load(&a.repeats) == 0 && atomic_load(&b.repeats) == 0);
+	return 0;
+}
+
+/* A refuses the subscribe for good: the consumer ends, and B is not dialed. */
+static int test_fake_reconnect_ended(void)
+{
+	fs_t a;
+	fs_t b;
+	rrc_consumer_t *c = NULL;
+	rrc_batch_t b1;
+	uint8_t ok[RR_NET_SUBSCRIBE_OK_BYTES];
+	uint8_t denied[RR_NET_ERROR_BYTES];
+	uint8_t busy[RR_NET_ERROR_BYTES];
+	const fs_step_t steps_a[8] = {ACCEPT(),
+	                              EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL),
+	                              SEND(RR_NET_FRAME_SUBSCRIBE_OK, ok, sizeof(ok)),
+	                              CLOSE(),
+	                              ACCEPT(),
+	                              EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL),
+	                              SEND(RR_NET_FRAME_ERROR, denied, sizeof(denied)),
+	                              SLEEP(100)};
+	const fs_step_t steps_b[1] = {REFUSE_ALL(busy, sizeof(busy), 500)};
+
+	sub_ok(ok, 1, 5, 2);
+	error_body(denied, 2, RR_NET_ERR_DENIED);
+	error_body(busy, 0, RR_NET_ERR_BUSY);
+	CHECK(fs_listen(&a) == 0 && fs_listen(&b) == 0);
+	CHECK(fs_go(&a, steps_a, 8) == 0 && fs_go(&b, steps_b, 1) == 0);
+	CHECK(open_on(&a, &b, 5000, RRC_START_RESUME, 0, &c) == 0);
+	CHECK(rrc_consumer_next(c, 3000, &b1) == RRC_ERR_ENDED);
+	CHECK(rrc_consumer_server_error(c) == RRC_SRV_DENIED);
+	CHECK(rrc_consumer_next(c, 3000, &b1) == RRC_ERR_ENDED);
+	rrc_consumer_close(c);
+	CHECK(fs_join(&a) == 0 && fs_join(&b) == 0);
+	CHECK(atomic_load(&b.repeats) == 0);
+	return 0;
+}
+
+/*
+ * The time bounds. A drop after the call's time returns its failure without a dial. A call of 0 on
+ * a closed link still makes its first try. No later try starts after the call's time.
+ */
+static int test_fake_reconnect_bound(void)
+{
+	fs_t a;
+	fs_t b;
+	rrc_consumer_t *c = NULL;
+	rrc_batch_t b1;
+	uint8_t ok[RR_NET_SUBSCRIBE_OK_BYTES];
+	uint8_t busy[RR_NET_ERROR_BYTES];
+	uint8_t frame[RR_NET_FRAME_HEADER_BYTES + 256];
+	uint8_t body[256];
+	const uint64_t two[2] = {1, 2};
+	size_t len = batch(body, sizeof(body), SUB, 5, 1, two, 2);
+	const fs_step_t steps_a[9] = {ACCEPT(),
+	                              EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL),
+	                              SEND(RR_NET_FRAME_SUBSCRIBE_OK, ok, sizeof(ok)),
+	                              RAW(frame, 10),
+	                              SLEEP(500),
+	                              REFUSE(busy, sizeof(busy)),
+	                              SLEEP(250),
+	                              REFUSE(busy, sizeof(busy)),
+	                              REFUSE_ALL(busy, sizeof(busy), 300)};
+	const fs_step_t steps_b[1] = {REFUSE_ALL(busy, sizeof(busy), 2500)};
+	uint64_t t0;
+
+	CHECK(len != 0);
+	rr_net_client_frame_build(frame, RR_NET_FRAME_BATCH, body, len);
+	sub_ok(ok, 1, 5, 2);
+	error_body(busy, 0, RR_NET_ERR_BUSY);
+	CHECK(fs_listen(&a) == 0 && fs_listen(&b) == 0);
+	CHECK(fs_go(&a, steps_a, 9) == 0 && fs_go(&b, steps_b, 1) == 0);
+	CHECK(open_on(&a, &b, 300, RRC_START_RESUME, 0, &c) == 0);
+
+	/* The frame stops inside its header: the connection timeout cuts it after the call's time. */
+	t0 = now_ms();
+	CHECK(rrc_consumer_next(c, 200, &b1) == RRC_ERR_TIMEOUT);
+	CHECK(now_ms() - t0 < 450);
+
+	/* A wait of 0 makes the first try, on A, and no other. */
+	CHECK(rrc_consumer_next(c, 0, &b1) == RRC_ERR_SERVER);
+	CHECK(rrc_consumer_server_error(c) == RRC_SRV_BUSY);
+
+	/* A takes longer than the call's time to refuse: B is not dialed. */
+	t0 = now_ms();
+	CHECK(rrc_consumer_next(c, 200, &b1) == RRC_ERR_SERVER);
+	CHECK(now_ms() - t0 >= 200);
+	rrc_consumer_close(c);
+	CHECK(fs_join(&a) == 0 && fs_join(&b) == 0);
+	CHECK(atomic_load(&a.repeats) == 0 && atomic_load(&b.repeats) == 0);
+	return 0;
+}
+
+/*
+ * A call that starts on a closed link dials, and B drops right after its subscribe: the call
+ * returns that failure and makes no second round.
+ */
+static int test_fake_reconnect_once_per_call(void)
+{
+	fs_t a;
+	fs_t b;
+	rrc_consumer_t *c = NULL;
+	rrc_batch_t b1;
+	uint8_t ok_a[RR_NET_SUBSCRIBE_OK_BYTES];
+	uint8_t ok_b[RR_NET_SUBSCRIBE_OK_BYTES];
+	uint8_t busy[RR_NET_ERROR_BYTES];
+	const fs_step_t steps_a[5] = {ACCEPT(), EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL),
+	                              SEND(RR_NET_FRAME_SUBSCRIBE_OK, ok_a, sizeof(ok_a)), CLOSE(),
+	                              REFUSE_ALL(busy, sizeof(busy), 800)};
+	const fs_step_t steps_b[6] = {REFUSE(busy, sizeof(busy)),
+	                              ACCEPT(),
+	                              EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL),
+	                              SEND(RR_NET_FRAME_SUBSCRIBE_OK, ok_b, sizeof(ok_b)),
+	                              CLOSE(),
+	                              REFUSE_ALL(busy, sizeof(busy), 800)};
+
+	sub_ok(ok_a, 1, 5, 2);
+	sub_ok(ok_b, 2, 9, 2);
+	error_body(busy, 0, RR_NET_ERR_BUSY);
+	CHECK(fs_listen(&a) == 0 && fs_listen(&b) == 0);
+	CHECK(fs_go(&a, steps_a, 5) == 0 && fs_go(&b, steps_b, 6) == 0);
+	CHECK(open_on(&a, &b, 5000, RRC_START_RESUME, 0, &c) == 0);
+	CHECK(rrc_consumer_next(c, 3000, &b1) == RRC_ERR_SERVER);
+	CHECK(rrc_consumer_next(c, 3000, &b1) == RRC_ERR_IO);
+	CHECK(rrc_consumer_reconnects(c) == 1);
+	rrc_consumer_close(c);
+	CHECK(fs_join(&a) == 0 && fs_join(&b) == 0);
+	CHECK(atomic_load(&a.repeats) == 2 && atomic_load(&b.repeats) == 0);
+	return 0;
+}
+
+/* Wait up to 2 s for the fake server to run at least n steps. */
+static int steps_reach(const fs_t *fs, size_t n)
+{
+	for (int i = 0; i < 200 && atomic_load(&fs->done) < n; i++) {
+		rr_clock_sleep_ms(10);
+	}
+
+	return atomic_load(&fs->done) >= n ? 0 : 1;
+}
+
+/*
+ * A silent server gets a PING after keepalive_ms and not before, also across calls. Its PONG counts
+ * as a frame: the link is not dead 3 x keepalive_ms after the subscribe.
+ */
+static int test_fake_keepalive_ping(void)
+{
+	fs_t a;
+	rrc_consumer_t *c = NULL;
+	rrc_batch_t b1;
+	fs_capture_t ping = {{0}, 0};
+	uint8_t ok[RR_NET_SUBSCRIBE_OK_BYTES];
+	uint8_t pong[RR_NET_PING_BYTES];
+	uint64_t token = 0;
+	const fs_step_t steps[6] = {ACCEPT(),
+	                            EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL),
+	                            SEND(RR_NET_FRAME_SUBSCRIBE_OK, ok, sizeof(ok)),
+	                            EXPECT(RR_NET_FRAME_PING, &ping),
+	                            SEND(RR_NET_FRAME_PONG, pong, sizeof(pong)),
+	                            SLEEP(1400)};
+
+	sub_ok(ok, 1, 5, 2);
+	rr_net_ping_encode(1, pong);
+	CHECK(fs_listen(&a) == 0 && fs_go(&a, steps, 6) == 0);
+	CHECK(open_on(&a, NULL, 1000, RRC_START_RESUME, 400, &c) == 0);
+	CHECK(rrc_consumer_next(c, 200, &b1) == RRC_OK && b1.count == 0);
+	CHECK(rrc_consumer_next(c, 100, &b1) == RRC_OK && b1.count == 0);
+	rr_clock_sleep_ms(30);
+	CHECK(atomic_load(&a.done) == 3);
+	CHECK(rrc_consumer_next(c, 400, &b1) == RRC_OK && b1.count == 0);
+	CHECK(steps_reach(&a, 5) == 0);
+	CHECK(rrc_consumer_next(c, 700, &b1) == RRC_OK && b1.count == 0);
+	CHECK(rrc_consumer_reconnects(c) == 0);
+	rrc_consumer_close(c);
+	CHECK(fs_join(&a) == 0);
+	CHECK(rr_net_ping_decode(ping.body, ping.len, &token) == RR_OK && token == 1);
+	return 0;
+}
+
+/*
+ * A server that reads the PINGs and answers nothing is dead after 3 x keepalive_ms. With time left
+ * the call reconnects: here the dial times out, and next time it works.
+ */
+static int test_fake_keepalive_dead(void)
+{
+	fs_t a;
+	rrc_consumer_t *c = NULL;
+	rrc_batch_t b1;
+	uint8_t ok[RR_NET_SUBSCRIBE_OK_BYTES];
+	uint8_t ok2[RR_NET_SUBSCRIBE_OK_BYTES];
+	uint8_t body[256];
+	const uint64_t two[2] = {1, 2};
+	size_t len = batch(body, sizeof(body), SUB, 5, 1, two, 2);
+	const fs_step_t silent[6] = {ACCEPT(),
+	                             EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL),
+	                             SEND(RR_NET_FRAME_SUBSCRIBE_OK, ok, sizeof(ok)),
+	                             EXPECT(RR_NET_FRAME_PING, NULL),
+	                             EXPECT(RR_NET_FRAME_PING, NULL),
+	                             SLEEP(1200)};
+	const fs_step_t moves[10] = {ACCEPT(),
+	                             EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL),
+	                             SEND(RR_NET_FRAME_SUBSCRIBE_OK, ok, sizeof(ok)),
+	                             EXPECT(RR_NET_FRAME_PING, NULL),
+	                             EXPECT(RR_NET_FRAME_PING, NULL),
+	                             SLEEP(400),
+	                             ACCEPT(),
+	                             EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL),
+	                             SEND(RR_NET_FRAME_SUBSCRIBE_OK, ok2, sizeof(ok2)),
+	                             SEND(RR_NET_FRAME_BATCH, body, len)};
+	uint64_t t0;
+	uint64_t spent;
+
+	CHECK(len != 0);
+	sub_ok(ok, 1, 5, 2);
+	sub_ok(ok2, 2, 5, 2);
+
+	/* Dead at 600 ms; the dial reaches a server that does not answer: the TLS timeout ends it. */
+	CHECK(fs_listen(&a) == 0 && fs_go(&a, silent, 6) == 0);
+	CHECK(open_on(&a, NULL, 300, RRC_START_RESUME, 200, &c) == 0);
+	t0 = now_ms();
+	CHECK(rrc_consumer_next(c, 5000, &b1) == RRC_ERR_TIMEOUT);
+	spent = now_ms() - t0;
+	CHECK(spent >= 550 && spent < 1500);
+	rrc_consumer_close(c);
+	CHECK(fs_join(&a) == 0);
+
+	CHECK(fs_listen(&a) == 0 && fs_go(&a, moves, 10) == 0);
+	CHECK(open_on(&a, NULL, 5000, RRC_START_RESUME, 200, &c) == 0);
+	t0 = now_ms();
+	CHECK(rrc_consumer_next(c, 5000, &b1) == RRC_OK && b1.count == 2);
+	CHECK(now_ms() - t0 >= 550 && rrc_consumer_reconnects(c) == 1);
+	rrc_consumer_close(c);
+	CHECK(fs_join(&a) == 0);
+	return 0;
+}
+
+/* rrc_consumer_ping writes a PING; on a closed link it, ack and seek give RRC_ERR_IO, no dial. */
+static int test_fake_ping(void)
+{
+	fs_t a;
+	rrc_consumer_t *c = NULL;
+	rrc_batch_t b1;
+	rrc_batch_t b2;
+	fs_capture_t ping = {{0}, 0};
+	uint8_t ok[RR_NET_SUBSCRIBE_OK_BYTES];
+	uint8_t busy[RR_NET_ERROR_BYTES];
+	uint8_t body[256];
+	const uint64_t two[2] = {1, 2};
+	size_t len = batch(body, sizeof(body), SUB, 5, 1, two, 2);
+	uint64_t token = 0;
+	const fs_step_t steps[7] = {ACCEPT(),
+	                            EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL),
+	                            SEND(RR_NET_FRAME_SUBSCRIBE_OK, ok, sizeof(ok)),
+	                            EXPECT(RR_NET_FRAME_PING, &ping),
+	                            SEND(RR_NET_FRAME_BATCH, body, len),
+	                            CLOSE(),
+	                            REFUSE_ALL(busy, sizeof(busy), 500)};
+
+	CHECK(len != 0);
+	sub_ok(ok, 1, 5, 2);
+	error_body(busy, 0, RR_NET_ERR_BUSY);
+	CHECK(fs_listen(&a) == 0 && fs_go(&a, steps, 7) == 0);
+	CHECK(open_on(&a, NULL, 5000, RRC_START_RESUME, 0, &c) == 0);
+	CHECK(rrc_consumer_ping(NULL) == RRC_ERR_ARG);
+	CHECK(rrc_consumer_ping(c) == RRC_OK);
+	CHECK(rrc_consumer_next(c, 3000, &b1) == RRC_OK && b1.count == 2);
+	CHECK(rrc_consumer_next(c, 3000, &b2) == RRC_ERR_SERVER);
+	CHECK(rrc_consumer_server_error(c) == RRC_SRV_BUSY);
+	CHECK(rrc_consumer_ping(c) == RRC_ERR_IO);
+	CHECK(rrc_consumer_ack(c, &b1) == RRC_ERR_IO);
+	CHECK(rrc_consumer_seek(c, RRC_SEEK_LATEST, 0, NULL) == RRC_ERR_IO);
+	rrc_consumer_close(c);
+	CHECK(fs_join(&a) == 0);
+	CHECK(atomic_load(&a.repeats) == 1);
+	CHECK(rr_net_ping_decode(ping.body, ping.len, &token) == RR_OK && token == 1);
+	return 0;
+}
+
+/* The options of a reconnect are checked before anything connects: no server listens here. */
+static int test_open_args(void)
+{
+	opt_t u;
+	rrc_consumer_t *c = NULL;
+	rrc_found_node_t nodes[RRC_CONSUMER_NODES_MAX + 1u];
+	rrc_consumer_options_t copts = {.nodes = nodes, .node_count = 1};
+	char long_host[RRC_NODE_HOST_MAX + 2];
+	int code = -1;
+
+	memset(nodes, 0, sizeof(nodes));
+
+	for (size_t i = 0; i < RRC_CONSUMER_NODES_MAX + 1u; i++) {
+		nodes[i].port = (uint16_t) (1000u + i);
+		snprintf(nodes[i].host, sizeof(nodes[i].host), "127.0.0.1");
+	}
+
+	fake_opts(&u, rrt_port_reserve(), 1000);
+	CHECK(rrc_consumer_open(&u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_IO);
+	copts.node_count = RRC_CONSUMER_NODES_MAX;
+	CHECK(rrc_consumer_open(&u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_IO);
+	copts.node_count = RRC_CONSUMER_NODES_MAX + 1u;
+	CHECK(rrc_consumer_open(&u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_ARG);
+	copts.nodes = NULL;
+	copts.node_count = 1;
+	CHECK(rrc_consumer_open(&u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_ARG);
+	copts.node_count = 0;
+	CHECK(rrc_consumer_open(&u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_IO);
+	copts.nodes = nodes;
+	copts.node_count = 2;
+	nodes[1].port = 0;
+	CHECK(rrc_consumer_open(&u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_ARG);
+	nodes[1].port = 1001;
+	nodes[1].host[0] = '\0';
+	CHECK(rrc_consumer_open(&u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_ARG);
+	memset(nodes[1].host, 'h', sizeof(nodes[1].host));
+	CHECK(rrc_consumer_open(&u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_ARG);
+	snprintf(nodes[1].host, sizeof(nodes[1].host), "127.0.0.1");
+
+	/* The keepalive: 0 or 100 ms to one hour. */
+	copts.keepalive_ms = RRC_CONSUMER_KEEPALIVE_MIN_MS - 1u;
+	CHECK(rrc_consumer_open(&u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_ARG);
+	copts.keepalive_ms = RRC_CONSUMER_KEEPALIVE_MAX_MS + 1u;
+	CHECK(rrc_consumer_open(&u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_ARG);
+	copts.keepalive_ms = RRC_CONSUMER_KEEPALIVE_MIN_MS;
+	CHECK(rrc_consumer_open(&u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_IO);
+	copts.keepalive_ms = RRC_CONSUMER_KEEPALIVE_MAX_MS;
+	CHECK(rrc_consumer_open(&u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_IO);
+
+	/* opts->host is kept for a reconnect: up to the DNS limit. */
+	memset(long_host, 'h', sizeof(long_host) - 1u);
+	long_host[sizeof(long_host) - 1u] = '\0';
+	u.o.host = long_host;
+	CHECK(rrc_consumer_open(&u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_ARG);
+	CHECK(c == NULL);
+	return 0;
+}
+
+/* The node that serves a consumer stops: next moves to another node, and what was not acked. */
+static int test_cluster_stop_serving_node(void)
+{
+	opt_t a;
+	opt_t u;
+	rrc_conn_t *admin = NULL;
+	rrc_conn_t *pub = NULL;
+	rrc_consumer_t *c = NULL;
+	rrc_found_node_t nodes[TC_NODES];
+	rrc_consumer_options_t copts = {.nodes = nodes, .node_count = TC_NODES};
+	rrc_batch_t b;
+	int code = 0;
+	int served = -1;
+
+	CHECK(start_cluster() == 0);
+	cluster_opts(&a, tc_ports[0], "admin");
+	CHECK(rrc_connect(&a.o, &admin) == RRC_OK);
+	CHECK(create_topic(admin, "ct_move") == 0);
+	cluster_opts(&u, tc_ports[0], "user");
+	CHECK(rrc_connect(&u.o, &pub) == RRC_OK);
+
+	for (uint32_t n = 1; n <= 4; n++) {
+		CHECK(publish_n(pub, "ct_move", n, 0xD1) == 0);
+	}
+
+	rrc_close(pub);
+	memset(nodes, 0, sizeof(nodes));
+
+	for (int i = 0; i < TC_NODES; i++) {
+		nodes[i].port = tc_ports[i];
+		snprintf(nodes[i].host, sizeof(nodes[i].host), "127.0.0.1");
+	}
+
+	CHECK(open_settled(&u.o, "ct_move", "app", &copts, &c, &code) == RRC_OK);
+	CHECK(read_range(c, 1, 4, 0xD1) == 0);
+
+	for (int i = 0; i < TC_NODES; i++) {
+		served = tc_ports[i] == rrc_consumer_peer_port(c) ? i : served;
+	}
+
+	CHECK(served >= 0);
+	tc_stop_node(served);
+
+	/* The caller owns the backoff: the round returns at once while the group elects. */
+	uint64_t end = now_ms() + 20000u;
+	rrc_status_t rc = RRC_OK;
+
+	do {
+		CHECK(now_ms() < end);
+		rc = rrc_consumer_next(c, 1000, &b);
+
+		if (rc != RRC_OK) {
+			CHECK(rrc_not_taken(rc, rrc_consumer_server_error(c)) || rc == RRC_ERR_IO ||
+			      rc == RRC_ERR_TIMEOUT || rc == RRC_ERR_REDIRECTS);
+			rr_clock_sleep_ms(50);
+		}
+	} while (rc != RRC_OK || b.count == 0);
+
+	CHECK(b.first_sequence == 1 && is_message_n(&b.messages[0], 1, 0xD1));
+	CHECK(rrc_consumer_reconnects(c) >= 1);
+	CHECK(rrc_consumer_peer_port(c) != tc_ports[served]);
+
+	if (b.last_sequence < 4) {
+		CHECK(read_range(c, (uint32_t) b.last_sequence + 1u, 4, 0xD1) == 0);
+	}
+
+	rrc_consumer_close(c);
+	rrc_close(admin);
+	return 0;
+}
+
 /* One ctest per entry: rr_add_case_tests reads the names, one entry on a line. */
 /* clang-format off */
 static const rrt_case_t cases[] = {
@@ -1991,6 +2650,18 @@ static const rrt_case_t cases[] = {
     RRT_CASE(fake_seek_bad),
     RRT_CASE(fake_seek_waits),
     RRT_CASE(fake_close),
+    RRT_CASE(fake_reconnect_next_node),
+    RRT_CASE(fake_reconnect_resume),
+    RRT_CASE(fake_reconnect_skip_stopping),
+    RRT_CASE(fake_reconnect_all_refuse),
+    RRT_CASE(fake_reconnect_ended),
+    RRT_CASE(fake_reconnect_bound),
+    RRT_CASE(fake_reconnect_once_per_call),
+    RRT_CASE(fake_keepalive_ping),
+    RRT_CASE(fake_keepalive_dead),
+    RRT_CASE(fake_ping),
+    RRT_CASE(open_args),
+    RRT_CASE(cluster_stop_serving_node),
 };
 /* clang-format on */
 

@@ -28,7 +28,8 @@ typedef enum fs_op {
 	   little-endian data, until the client closes or ends the session; counted in fs->repeats */
 	FS_ERROR_ALL,
 	/* refuse each new connection as FS_REFUSE until none comes for ms: a client that stops */
-	FS_REFUSE_ALL
+	FS_REFUSE_ALL,
+	FS_UNLISTEN /* stop listening: a new connection is refused at once */
 } fs_op_t;
 
 #define FS_CAPTURE_BYTES 512u

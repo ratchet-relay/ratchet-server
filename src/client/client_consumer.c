@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -9,22 +10,47 @@
 #include "ratchet/net/frame.h"
 #include "ratchet/platform/clock.h"
 
+/* An address the consumer can dial: the node that served last, opts->host or a node of the list. */
+typedef struct addr {
+	uint16_t port;
+	char host[RRC_NODE_HOST_MAX + 1];
+} addr_t;
+
 struct rrc_consumer {
 	rrc_conn_t *conn;
 	rrci_buf_t buf;
 	rrc_message_t *views;
-	uint32_t view_cap; /* the batch size the server granted */
+	uint32_t views_held; /* the entries views has room for */
+	uint32_t view_cap;   /* the batch size the server granted */
 	uint32_t subscription_id;
 	uint32_t generation;
 	uint32_t epoch;              /* counts the connections of this consumer */
 	uint32_t skipped_generation; /* the newest generation of a batch that a seek read past */
-	int skipped;                 /* a seek read past a batch that the server counts as sent */
+	uint32_t batch_max_messages;
+	uint32_t batch_max_bytes;
+	uint32_t keepalive_ms;
+	uint64_t ping_us;       /* when next last sent a PING */
+	uint64_t first_ping_us; /* the first PING since the last frame */
+	uint64_t ping_token;
+	rrc_found_node_t *nodes;
+	size_t node_count;
+	int skipped;  /* a seek read past a batch that the server counts as sent */
+	int stopping; /* the node that served last pushed STOPPING: the next round leaves it out */
 	int server_error;
 	int ended;
+	int reconnects;
+	addr_t served;
+	addr_t home;
+	char topic[RR_NET_TOPIC_NAME_BYTES + 1];
+	char name[RRC_SUB_NAME_MAX + 1];
 };
+
+#define KEEPALIVE_MS_DEFAULT 30000u
+#define DEAD_KEEPALIVES 3u
 
 _Static_assert(RRC_SUB_NAME_MAX == RR_NET_SUB_NAME_BYTES, "subscription name limit");
 _Static_assert(RRC_BATCH_MESSAGES_MAX == RR_NET_BATCH_COUNT_MAX, "batch count limit");
+_Static_assert(RRC_NODE_HOST_MAX == RR_NET_HOST_MAX, "a redirect host fits an address");
 _Static_assert(RRC_SEEK_SEQUENCE == RR_NET_SEEK_SEQUENCE, "seek kind");
 _Static_assert(RRC_SEEK_EARLIEST == RR_NET_SEEK_EARLIEST, "seek kind");
 _Static_assert(RRC_SEEK_LATEST == RR_NET_SEEK_LATEST, "seek kind");
@@ -39,6 +65,34 @@ static int name_valid(const char *s, size_t max)
 	return s != NULL && s[0] != '\0' && strlen(s) <= max;
 }
 
+static int nodes_valid(const rrc_consumer_options_t *copts)
+{
+	if (copts->node_count > RRC_CONSUMER_NODES_MAX ||
+	    (copts->nodes == NULL && copts->node_count != 0)) {
+		return 0;
+	}
+
+	for (size_t i = 0; i < copts->node_count; i++) {
+		const rrc_found_node_t *n = &copts->nodes[i];
+
+		if (n->port == 0 || n->host[0] == '\0' || memchr(n->host, '\0', sizeof(n->host)) == NULL) {
+			return 0;
+		}
+	}
+
+	return 1;
+}
+
+static int copts_valid(const rrc_consumer_options_t *copts)
+{
+	return copts == NULL ||
+	       (copts->batch_max_messages <= RRC_BATCH_MESSAGES_MAX &&
+	        copts->start <= RRC_START_LATEST &&
+	        (copts->keepalive_ms == 0 || (copts->keepalive_ms >= RRC_CONSUMER_KEEPALIVE_MIN_MS &&
+	                                      copts->keepalive_ms <= RRC_CONSUMER_KEEPALIVE_MAX_MS)) &&
+	        nodes_valid(copts));
+}
+
 /* The codes after which the same subscribe can never work again. */
 static int ends_for_good(int code)
 {
@@ -47,9 +101,33 @@ static int ends_for_good(int code)
 	       code == RRC_SRV_BAD_REQUEST;
 }
 
+static void addr_set(addr_t *a, const char *host, uint16_t port)
+{
+	snprintf(a->host, sizeof(a->host), "%s", host);
+	a->port = port;
+}
+
+/* Room for a batch of the granted size. The views of the last batch are not kept. */
+static rrc_status_t views_fit(rrc_consumer_t *c, uint32_t count)
+{
+	if (count <= c->views_held) {
+		return RRC_OK;
+	}
+
+	rrc_message_t *views = rr_alloc(RR_MEM_CLIENT, (size_t) count * sizeof(rrc_message_t));
+
+	if (views == NULL) {
+		return RRC_ERR_NOMEM;
+	}
+
+	rr_free(c->views);
+	c->views = views;
+	c->views_held = count;
+	return RRC_OK;
+}
+
 /* Subscribe on the connection: one SUBSCRIBE, its refusal returned as it is. */
-static rrc_status_t subscribe(rrc_consumer_t *c, const char *topic, const char *name,
-                              const rrc_consumer_options_t *copts)
+static rrc_status_t subscribe(rrc_consumer_t *c, uint8_t start)
 {
 	rrc_conn_t *conn = c->conn;
 	rr_net_subscribe_t m;
@@ -61,11 +139,11 @@ static rrc_status_t subscribe(rrc_consumer_t *c, const char *topic, const char *
 
 	memset(&m, 0, sizeof(m));
 	m.form = RR_NET_SUB_BATCH;
-	m.start = copts != NULL ? (uint8_t) copts->start : RR_NET_START_RESUME;
-	m.batch_max_messages = copts != NULL ? copts->batch_max_messages : 0;
-	m.batch_max_bytes = copts != NULL ? copts->batch_max_bytes : 0;
-	snprintf(m.name, sizeof(m.name), "%s", name);
-	snprintf(m.topic, sizeof(m.topic), "%s", topic);
+	m.start = start;
+	m.batch_max_messages = c->batch_max_messages;
+	m.batch_max_bytes = c->batch_max_bytes;
+	snprintf(m.name, sizeof(m.name), "%s", c->name);
+	snprintf(m.topic, sizeof(m.topic), "%s", c->topic);
 
 	m.request_id = conn->next_id++;
 
@@ -85,10 +163,18 @@ static rrc_status_t subscribe(rrc_consumer_t *c, const char *topic, const char *
 		return RRC_ERR_PROTOCOL;
 	}
 
+	rc = views_fit(c, ok.batch_max_messages);
+
+	if (rc != RRC_OK) {
+		return rc;
+	}
+
 	c->subscription_id = ok.subscription_id;
 	c->generation = ok.generation;
 	c->view_cap = ok.batch_max_messages;
+	c->skipped = 0;
 	c->epoch++;
+	addr_set(&c->served, conn->host, conn->port);
 	return RRC_OK;
 }
 
@@ -101,7 +187,45 @@ void rrc_consumer_close(rrc_consumer_t *c)
 	rrc_close(c->conn);
 	rrci_buf_free(&c->buf);
 	rr_free(c->views);
+	rr_free(c->nodes);
 	rr_free(c);
+}
+
+/* Keep what a reconnect needs: the conn of the consumer forgets opts->host after a redirect. */
+static rrc_status_t keep_options(rrc_consumer_t *c, const rrc_options_t *opts, const char *topic,
+                                 const char *name, const rrc_consumer_options_t *copts)
+{
+	snprintf(c->topic, sizeof(c->topic), "%s", topic);
+	snprintf(c->name, sizeof(c->name), "%s", name);
+	c->keepalive_ms = KEEPALIVE_MS_DEFAULT;
+
+	if (opts != NULL && opts->host != NULL) {
+		addr_set(&c->home, opts->host, opts->port);
+	}
+
+	if (copts == NULL) {
+		return RRC_OK;
+	}
+
+	c->batch_max_messages = copts->batch_max_messages;
+	c->batch_max_bytes = copts->batch_max_bytes;
+
+	if (copts->keepalive_ms != 0) {
+		c->keepalive_ms = copts->keepalive_ms;
+	}
+
+	if (copts->node_count != 0) {
+		c->nodes = rr_alloc(RR_MEM_CLIENT, copts->node_count * sizeof(rrc_found_node_t));
+
+		if (c->nodes == NULL) {
+			return RRC_ERR_NOMEM;
+		}
+
+		memcpy(c->nodes, copts->nodes, copts->node_count * sizeof(rrc_found_node_t));
+		c->node_count = copts->node_count;
+	}
+
+	return RRC_OK;
 }
 
 rrc_status_t rrc_consumer_open(const rrc_options_t *opts, const char *topic, const char *name,
@@ -113,9 +237,8 @@ rrc_status_t rrc_consumer_open(const rrc_options_t *opts, const char *topic, con
 	}
 
 	if (out == NULL || !name_valid(topic, RR_NET_TOPIC_NAME_BYTES) ||
-	    !name_valid(name, RRC_SUB_NAME_MAX) ||
-	    (copts != NULL &&
-	     (copts->batch_max_messages > RRC_BATCH_MESSAGES_MAX || copts->start > RRC_START_LATEST))) {
+	    !name_valid(name, RRC_SUB_NAME_MAX) || !copts_valid(copts) ||
+	    (opts != NULL && opts->host != NULL && strlen(opts->host) > RRC_NODE_HOST_MAX)) {
 		return RRC_ERR_ARG;
 	}
 
@@ -125,19 +248,18 @@ rrc_status_t rrc_consumer_open(const rrc_options_t *opts, const char *topic, con
 		return RRC_ERR_NOMEM;
 	}
 
-	rrc_status_t rc = rrc_connect_ex(opts, &c->conn, server_error);
+	rrc_status_t rc = keep_options(c, opts, topic, name, copts);
 
 	if (rc == RRC_OK) {
-		rc = subscribe(c, topic, name, copts);
+		rc = rrc_connect_ex(opts, &c->conn, server_error);
+	}
+
+	if (rc == RRC_OK) {
+		rc = subscribe(c, copts != NULL ? (uint8_t) copts->start : RR_NET_START_RESUME);
 
 		if (rc == RRC_ERR_SERVER && server_error != NULL) {
 			*server_error = c->conn->server_error;
 		}
-	}
-
-	if (rc == RRC_OK) {
-		c->views = rr_alloc(RR_MEM_CLIENT, (size_t) c->view_cap * sizeof(rrc_message_t));
-		rc = c->views != NULL ? RRC_OK : RRC_ERR_NOMEM;
 	}
 
 	if (rc != RRC_OK) {
@@ -217,6 +339,10 @@ static rrc_status_t pushed_error(rrc_consumer_t *c, size_t len)
 		return RRC_ERR_ENDED;
 	}
 
+	if (e.code == RRC_SRV_STOPPING) {
+		c->stopping = 1;
+	}
+
 	return RRC_ERR_SERVER;
 }
 
@@ -239,10 +365,236 @@ static rrc_status_t take_batch(rrc_consumer_t *c, size_t len, rrc_batch_t *out)
 	return fill(c, &b, &it, out);
 }
 
+static rrc_status_t send_ping(rrc_consumer_t *c)
+{
+	uint8_t body[RR_NET_PING_BYTES];
+
+	rr_net_ping_encode(++c->ping_token, body);
+	return rrci_link_send(c->conn, RR_NET_FRAME_PING, body, sizeof(body));
+}
+
+/* 3 x keepalive_ms after the last frame, and at least keepalive_ms after the first PING since. */
+static uint64_t dead_time(const rrc_consumer_t *c, uint64_t span)
+{
+	uint64_t at = c->conn->last_rx_us + DEAD_KEEPALIVES * span;
+
+	return at < c->first_ping_us + span ? c->first_ping_us + span : at;
+}
+
+/*
+ * Read until a batch comes or the call's time ends, with the keepalive: a PING after keepalive_ms
+ * with no frame, at most one per keepalive_ms. RRC_ERR_TIMEOUT after 3 x keepalive_ms with no
+ * frame and a PING unanswered for keepalive_ms: a caller that was away is pinged first.
+ */
+static rrc_status_t receive(rrc_consumer_t *c, uint64_t until_us, rrc_batch_t *out)
+{
+	rrc_conn_t *conn = c->conn;
+	uint64_t span = (uint64_t) c->keepalive_ms * 1000u;
+	rrc_status_t rc = RRC_OK;
+
+	while (rc == RRC_OK && out->count == 0) {
+		uint64_t now = 0;
+
+		if (rr_clock_monotonic_us(&now) != RR_OK) {
+			rc = RRC_ERR_IO;
+			break;
+		}
+
+		/* A PING sent before the last frame belongs to an earlier quiet time. */
+		int pinged = c->ping_us > conn->last_rx_us;
+		int dead = pinged && now >= dead_time(c, span);
+
+		if (!dead && now - conn->last_rx_us >= span && (!pinged || now - c->ping_us >= span)) {
+			rc = send_ping(c);
+			c->first_ping_us = pinged ? c->first_ping_us : now;
+			c->ping_us = now;
+			pinged = 1;
+
+			if (rc != RRC_OK) {
+				break;
+			}
+		}
+
+		uint64_t dead_at = dead_time(c, span);
+
+		uint64_t ping_at = pinged ? c->ping_us + span : conn->last_rx_us + span;
+		uint64_t event = pinged && dead_at < ping_at ? dead_at : ping_at;
+		uint64_t end = dead || until_us < event ? until_us : event;
+		uint64_t wait_us = !dead && end > now ? end - now : 0;
+		uint8_t type = RRCI_NO_FRAME;
+		size_t len = 0;
+
+		rc = rrci_link_recv_wait(conn, (uint32_t) ((wait_us + 999u) / 1000u), &c->buf, &type, &len);
+
+		if (rc == RRC_OK && type == RRCI_NO_FRAME) {
+			if (dead) {
+				rc = RRC_ERR_TIMEOUT;
+			} else if (end == until_us) {
+				break;
+			}
+
+			continue;
+		}
+
+		if (rc == RRC_OK && type == RR_NET_FRAME_BATCH) {
+			rc = take_batch(c, len, out);
+		} else if (rc == RRC_OK && type == RR_NET_FRAME_ERROR) {
+			rc = pushed_error(c, len);
+		} else if (rc == RRC_OK) {
+			rc = RRC_ERR_PROTOCOL;
+		}
+	}
+
+	if (rc != RRC_OK) {
+		rrci_link_close(conn);
+	}
+
+	return rc;
+}
+
+/* The i-th address of a round: the node that served last, opts->host, then the list. */
+static void round_addr(const rrc_consumer_t *c, size_t i, const char **host, uint16_t *port)
+{
+	if (i == 0) {
+		*host = c->served.host;
+		*port = c->served.port;
+	} else if (i == 1) {
+		*host = c->home.host;
+		*port = c->home.port;
+	} else {
+		*host = c->nodes[i - 2u].host;
+		*port = c->nodes[i - 2u].port;
+	}
+}
+
+/* Whether the i-th address of a round is not dialed: the stopping node, or an earlier address. */
+static int round_skips(const rrc_consumer_t *c, size_t i, int skip_served)
+{
+	const char *host = NULL;
+	uint16_t port = 0;
+
+	if (i == 0) {
+		return skip_served;
+	}
+
+	round_addr(c, i, &host, &port);
+
+	for (size_t j = 0; j < i; j++) {
+		const char *h = NULL;
+		uint16_t p = 0;
+
+		round_addr(c, j, &h, &p);
+
+		if (p == port && strcmp(h, host) == 0) {
+			return 1;
+		}
+	}
+
+	return 0;
+}
+
+/* Open the link to one address and subscribe there with RESUME, following redirects. */
+static rrc_status_t attempt(rrc_consumer_t *c, const char *host, uint16_t port)
+{
+	rrc_conn_t *conn = c->conn;
+	char *copy = rrci_str_copy(host);
+
+	if (copy == NULL) {
+		return RRC_ERR_NOMEM;
+	}
+
+	rrci_link_close(conn);
+	rr_free(conn->host);
+	conn->host = copy;
+	conn->port = port;
+	conn->reopen = false;
+
+	rrc_status_t rc = rrci_link_open(conn);
+
+	if (rc == RRC_ERR_SERVER) {
+		c->server_error = conn->server_error;
+	}
+
+	if (rc == RRC_OK) {
+		rc = subscribe(c, RR_NET_START_RESUME);
+
+		if (rc == RRC_ERR_SERVER) {
+			c->server_error = conn->server_error;
+
+			if (ends_for_good(c->server_error)) {
+				c->ended = 1;
+				rc = RRC_ERR_ENDED;
+			}
+		}
+	}
+
+	if (rc != RRC_OK) {
+		rrci_link_close(conn);
+	}
+
+	return rc;
+}
+
+/*
+ * One dial round, each address once. The first try always runs; no later one starts after
+ * until_us. With nothing to dial (only the stopping node) it gives that node's STOPPING.
+ */
+static rrc_status_t reconnect(rrc_consumer_t *c, uint64_t until_us)
+{
+	int skip_served = c->stopping;
+	int tried = 0;
+	rrc_status_t rc = RRC_OK;
+
+	c->stopping = 0;
+
+	for (size_t i = 0; i < c->node_count + 2u; i++) {
+		const char *host = NULL;
+		uint16_t port = 0;
+		uint64_t now = 0;
+
+		if (round_skips(c, i, skip_served)) {
+			continue;
+		}
+
+		if (tried > 0 && (rr_clock_monotonic_us(&now) != RR_OK || now >= until_us)) {
+			break;
+		}
+
+		round_addr(c, i, &host, &port);
+		tried++;
+		rc = attempt(c, host, port);
+
+		if (rc == RRC_OK) {
+			if (c->reconnects < INT_MAX) {
+				c->reconnects++;
+			}
+
+			return RRC_OK;
+		}
+
+		if (rc == RRC_ERR_ENDED || rc == RRC_ERR_NOMEM) {
+			return rc;
+		}
+	}
+
+	if (tried == 0) {
+		c->server_error = RRC_SRV_STOPPING;
+		return RRC_ERR_SERVER;
+	}
+
+	return rc;
+}
+
+/* A failure inside next after which a new connection may work: a lost link or a pushed code. */
+static int dropped(rrc_status_t rc)
+{
+	return rc == RRC_ERR_IO || rc == RRC_ERR_TIMEOUT || rc == RRC_ERR_SERVER;
+}
+
 rrc_status_t rrc_consumer_next(rrc_consumer_t *c, uint32_t timeout_ms, rrc_batch_t *out)
 {
 	uint64_t start = 0;
-	uint64_t now = 0;
+	int dialed = 0;
 	rrc_status_t rc = RRC_OK;
 
 	if (c == NULL || out == NULL) {
@@ -255,45 +607,34 @@ rrc_status_t rrc_consumer_next(rrc_consumer_t *c, uint32_t timeout_ms, rrc_batch
 		return RRC_ERR_ENDED;
 	}
 
-	/* The batches that a refused seek read past are lost to this connection. */
+	/* The batches that a refused seek read past are lost to this connection, not to the next. */
 	if (c->skipped) {
 		rrci_link_close(c->conn);
 	}
 
-	if (c->conn->ssl == NULL || rr_clock_monotonic_us(&start) != RR_OK) {
+	if (rr_clock_monotonic_us(&start) != RR_OK) {
 		return RRC_ERR_IO;
 	}
 
-	now = start;
+	uint64_t until = start + (uint64_t) timeout_ms * 1000u;
 
-	while (rc == RRC_OK && out->count == 0) {
-		uint64_t spent_ms = (now - start) / 1000u;
-		uint8_t type = RRCI_NO_FRAME;
-		size_t len = 0;
-
-		rc = rrci_link_recv_wait(c->conn,
-		                         spent_ms < timeout_ms ? (uint32_t) (timeout_ms - spent_ms) : 0,
-		                         &c->buf, &type, &len);
-
-		if (rc == RRC_OK && type == RRCI_NO_FRAME) {
-			return RRC_OK;
-		}
-
-		if (rc == RRC_OK && type == RR_NET_FRAME_BATCH) {
-			rc = take_batch(c, len, out);
-		} else if (rc == RRC_OK && type == RR_NET_FRAME_ERROR) {
-			rc = pushed_error(c, len);
-		} else if (rc == RRC_OK) {
-			rc = RRC_ERR_PROTOCOL;
-		}
-
-		if (rc == RRC_OK && rr_clock_monotonic_us(&now) != RR_OK) {
-			rc = RRC_ERR_IO;
-		}
+	if (c->conn->ssl == NULL) {
+		rc = reconnect(c, until);
+		dialed = 1;
 	}
 
-	if (rc != RRC_OK) {
-		rrci_link_close(c->conn);
+	if (rc == RRC_OK) {
+		rc = receive(c, until, out);
+	}
+
+	uint64_t now = 0;
+
+	if (dropped(rc) && !dialed && rr_clock_monotonic_us(&now) == RR_OK && now < until) {
+		rc = reconnect(c, until);
+
+		if (rc == RRC_OK) {
+			rc = receive(c, until, out);
+		}
 	}
 
 	return rc;
@@ -465,6 +806,34 @@ rrc_status_t rrc_consumer_seek(rrc_consumer_t *c, uint8_t kind, uint64_t value, 
 	}
 
 	return seek_once(c, kind, value, cursor);
+}
+
+rrc_status_t rrc_consumer_ping(rrc_consumer_t *c)
+{
+	if (c == NULL) {
+		return RRC_ERR_ARG;
+	}
+
+	if (c->ended) {
+		return RRC_ERR_ENDED;
+	}
+
+	if (c->conn->ssl == NULL) {
+		return RRC_ERR_IO;
+	}
+
+	rrc_status_t rc = send_ping(c);
+
+	if (rc != RRC_OK) {
+		rrci_link_close(c->conn);
+	}
+
+	return rc;
+}
+
+int rrc_consumer_reconnects(const rrc_consumer_t *c)
+{
+	return c->reconnects;
 }
 
 int rrc_consumer_server_error(const rrc_consumer_t *c)

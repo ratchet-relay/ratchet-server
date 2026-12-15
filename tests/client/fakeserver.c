@@ -206,6 +206,9 @@ static int run_step(fs_t *fs, SSL_CTX *ctx, fs_conn_t *k, const fs_step_t *s)
 		case FS_CLOSE:
 			conn_close(k);
 			return 0;
+		case FS_UNLISTEN:
+			rr_socket_close(&fs->listener);
+			return 0;
 		case FS_END:
 			return expect_end(k);
 		case FS_KEYS:

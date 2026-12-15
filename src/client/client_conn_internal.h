@@ -33,6 +33,7 @@ struct rrc_conn {
 	uint32_t max_redirects;
 	bool reopen; /* a request timed out and closed the link: the next request opens it again */
 	uint32_t next_id;
+	uint64_t last_rx_us; /* when the last frame was read, PING and PONG included */
 	int server_error;
 	rrc_rejection_t rejection;
 	rrc_server_info_t info;
