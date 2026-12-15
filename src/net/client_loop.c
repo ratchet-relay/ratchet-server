@@ -8,7 +8,7 @@
 #include "ratchet/core/mem.h"
 #include "ratchet/platform/clock.h"
 
-/* How often a loop looks at the timers and the feeds of its connections. */
+/* How often a loop looks at the timers of its connections. Feeds are pulled only when woken. */
 #define SWEEP_MS 100u
 
 /* The longest wait of a loop with no connection: a post or a stop wakes it sooner. */
@@ -32,7 +32,7 @@ void rr_net_client_loop_post(rr_net_client_slot_t *s, bool completed)
 		return;
 	}
 
-	bool wake = lp->ready_head == NULL;
+	bool wake = lp->ready_head == NULL && !lp->keys_pending;
 
 	s->completed = s->completed || completed;
 
@@ -67,6 +67,18 @@ static void take_ready(rr_net_client_loop_t *lp, uint64_t now)
 	}
 
 	rr_net_client_slot_t *list = lp->ready_head;
+	size_t taken = 0;
+
+	if (lp->keys_pending) {
+		for (size_t i = 0; i < lp->key_count; i++) {
+			if (lp->keys[i].pending) {
+				lp->keys[i].pending = false;
+				lp->taken[taken++] = (uint32_t) i;
+			}
+		}
+
+		lp->keys_pending = false;
+	}
 
 	for (rr_net_client_slot_t *s = list; s != NULL; s = s->ready_next) {
 		s->taken_next = s->ready_next;
@@ -94,6 +106,166 @@ static void take_ready(rr_net_client_loop_t *lp, uint64_t now)
 		}
 
 		rr_net_client_run(s, now);
+	}
+
+	/*
+	 * The connections with a feed of a woken key look now; no other connection is touched. They
+	 * are gathered first: a run may end a connection, which unlinks its feeds, or attach a feed,
+	 * which may move the table.
+	 */
+	size_t woken = 0;
+
+	for (size_t t = 0; t < taken; t++) {
+		const rr_net_feed_key_t *k = &lp->keys[lp->taken[t]];
+		size_t feeds = 0;
+
+		for (rr_net_feed_ref_t *r = k->head; r != NULL; r = r->next) {
+			rr_net_client_slot_t *s = r->slot;
+
+			s->feeds_due = true;
+			feeds++;
+
+			if (!s->woken) {
+				s->woken = true;
+				lp->woken[woken++] = s;
+			}
+		}
+
+		RR_LOG_DEBUG("client loop %u: feed key %u moved, %zu feeds", (unsigned) lp->index,
+		             (unsigned) k->key, feeds);
+	}
+
+	for (size_t i = 0; i < woken; i++) {
+		rr_net_client_slot_t *s = lp->woken[i];
+
+		s->woken = false;
+		rr_net_client_run(s, now);
+	}
+}
+
+/* Room for one more key entry. False on no memory. Loop thread. */
+static bool key_room(rr_net_client_loop_t *lp)
+{
+	if (lp->key_count < lp->key_cap) {
+		return true;
+	}
+
+	size_t cap = lp->key_cap == 0 ? 4u : lp->key_cap * 2u;
+	rr_net_feed_key_t *keys = rr_zalloc(RR_MEM_NET, cap, sizeof(*keys));
+	uint32_t *taken = rr_zalloc(RR_MEM_NET, cap, sizeof(*taken));
+
+	if (keys == NULL || taken == NULL || rr_mutex_lock(&lp->mu) != RR_OK) {
+		rr_free(keys);
+		rr_free(taken);
+		return false;
+	}
+
+	/* The waking thread reads the table under the mutex: swap it there. */
+	if (lp->key_count > 0) {
+		memcpy(keys, lp->keys, lp->key_count * sizeof(*keys));
+	}
+
+	rr_net_feed_key_t *old_keys = lp->keys;
+	uint32_t *old_taken = lp->taken;
+
+	lp->keys = keys;
+	lp->taken = taken;
+	lp->key_cap = cap;
+
+	rr_status_t st = rr_mutex_unlock(&lp->mu);
+
+	RR_UNUSED(st);
+	rr_free(old_keys);
+	rr_free(old_taken);
+	return true;
+}
+
+bool rr_net_client_loop_link(rr_net_client_slot_t *s, size_t i, uint32_t key)
+{
+	rr_net_client_loop_t *lp = s->loop;
+	size_t e = 0;
+
+	/* Only this thread changes the table, so it reads it without the mutex. */
+	while (e < lp->key_count && lp->keys[e].key != key) {
+		e++;
+	}
+
+	if ((e == lp->key_count && !key_room(lp)) || rr_mutex_lock(&lp->mu) != RR_OK) {
+		return false;
+	}
+
+	if (e == lp->key_count) {
+		lp->keys[e] = (rr_net_feed_key_t) {.key = key};
+		lp->key_count++;
+	}
+
+	rr_net_feed_key_t *k = &lp->keys[e];
+
+	/* Counted before the first pull: a wake that misses the count is ordered before that pull. */
+	k->count++;
+
+	rr_status_t st = rr_mutex_unlock(&lp->mu);
+
+	RR_UNUSED(st);
+
+	rr_net_feed_ref_t *r = &s->feed_refs[i];
+
+	r->slot = s;
+	r->entry = (uint32_t) e;
+	r->prev = NULL;
+	r->next = k->head;
+
+	if (k->head != NULL) {
+		k->head->prev = r;
+	}
+
+	k->head = r;
+	return true;
+}
+
+void rr_net_client_loop_unlink(rr_net_client_slot_t *s)
+{
+	rr_net_client_loop_t *lp = s->loop;
+
+	if (s->feed_count == 0) {
+		return;
+	}
+
+	bool locked = rr_mutex_lock(&lp->mu) == RR_OK;
+
+	for (size_t i = 0; i < s->feed_count; i++) {
+		rr_net_feed_ref_t *r = &s->feed_refs[i];
+
+		if (r->slot == NULL) {
+			continue;
+		}
+
+		rr_net_feed_key_t *k = &lp->keys[r->entry];
+
+		if (r->prev != NULL) {
+			r->prev->next = r->next;
+		} else {
+			k->head = r->next;
+		}
+
+		if (r->next != NULL) {
+			r->next->prev = r->prev;
+		}
+
+		if (locked && k->count > 0) {
+			k->count--;
+		}
+
+		*r = (rr_net_feed_ref_t) {0};
+	}
+
+	if (locked) {
+		rr_status_t st = rr_mutex_unlock(&lp->mu);
+
+		RR_UNUSED(st);
+	} else {
+		RR_LOG_ERROR("cannot lock the loop of client session %llu: its feed keys keep their count",
+		             (unsigned long long) s->session_id);
 	}
 }
 
@@ -182,7 +354,6 @@ static void *loop_main(void *arg)
 
 		take_ready(lp, now);
 
-		bool poke = atomic_exchange(&lp->feed_poke, false);
 		bool sweep = now >= lp->next_sweep_us;
 		bool again = lp->any_again;
 
@@ -192,12 +363,12 @@ static void *loop_main(void *arg)
 
 		lp->any_again = false;
 
-		for (size_t i = 0; i < lp->conn_count && (stopping || poke || sweep || again); i++) {
+		for (size_t i = 0; i < lp->conn_count && (stopping || sweep || again); i++) {
 			rr_net_client_slot_t *s = lp->conns[i];
 
 			if (stopping) {
 				rr_net_client_stop(s, now);
-			} else if (poke || sweep) {
+			} else if (sweep) {
 				rr_net_client_sweep(s, now);
 			} else if (s->again) {
 				rr_net_client_run(s, now);
@@ -227,10 +398,11 @@ rr_status_t rr_net_client_loops_start(rr_net_clients_t *cl)
 
 		cl->loop_count++;
 		lp->owner = cl;
-		atomic_init(&lp->feed_poke, false);
+		lp->index = (uint32_t) i;
 		lp->conns = rr_zalloc(RR_MEM_NET, cl->cap, sizeof(*lp->conns));
+		lp->woken = rr_zalloc(RR_MEM_NET, cl->cap, sizeof(*lp->woken));
 
-		if (lp->conns == NULL) {
+		if (lp->conns == NULL || lp->woken == NULL) {
 			return RR_ERR_NOMEM;
 		}
 
@@ -293,6 +465,9 @@ void rr_net_client_loops_stop(rr_net_clients_t *cl)
 		}
 
 		rr_free(lp->conns);
+		rr_free(lp->woken);
+		rr_free(lp->keys);
+		rr_free(lp->taken);
 	}
 
 	rr_free(cl->loops);
@@ -300,12 +475,36 @@ void rr_net_client_loops_stop(rr_net_clients_t *cl)
 	cl->loop_count = 0;
 }
 
-void rr_net_clients_wake(rr_net_clients_t *cl)
+void rr_net_clients_wake_key(rr_net_clients_t *cl, uint32_t key)
 {
 	for (size_t i = 0; i < cl->loop_count; i++) {
 		rr_net_client_loop_t *lp = &cl->loops[i];
 
-		if (!atomic_exchange(&lp->feed_poke, true)) {
+		if (!lp->mu_ready || rr_mutex_lock(&lp->mu) != RR_OK) {
+			continue;
+		}
+
+		bool wake = false;
+
+		for (size_t e = 0; e < lp->key_count; e++) {
+			rr_net_feed_key_t *k = &lp->keys[e];
+
+			if (k->key == key) {
+				if (k->count > 0 && !k->pending) {
+					wake = lp->ready_head == NULL && !lp->keys_pending;
+					k->pending = true;
+					lp->keys_pending = true;
+				}
+
+				break;
+			}
+		}
+
+		rr_status_t st = rr_mutex_unlock(&lp->mu);
+
+		RR_UNUSED(st);
+
+		if (wake) {
 			rr_evloop_wake(&lp->ev);
 		}
 	}

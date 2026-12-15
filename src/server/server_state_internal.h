@@ -207,7 +207,7 @@ typedef struct rr_server_group {
 	int32_t leader_seen;      /* the leader at the last tick, 0 for none */
 	uint64_t leader_heard_us; /* last message from the leader, 0 until the first tick */
 	uint64_t term_seen;       /* the term at the last tick */
-	uint64_t feed_epoch;      /* visible epoch at the last wake of the client loops */
+	uint64_t feed_epoch;      /* visible epoch at the last wake of this group's feeds */
 	uint64_t sub_lease_epoch; /* lease epoch at the last reconcile of the subscriptions */
 	bool sub_reconcile;       /* a subscription was added since the last reconcile */
 
@@ -337,7 +337,6 @@ struct rr_server {
 	uint32_t sub_next_id;
 	/* The ACL table version that the open subscriptions were last checked at. */
 	uint64_t sub_acl_version;
-	bool feed_wake; /* a window opened or a subscription started since the last wake */
 
 	/* Open client transactions, keyed by session. The Raft thread owns them (server_txn.c). */
 	struct txn_session *txn_sessions[RR_SERVER_TXN_BUCKETS];

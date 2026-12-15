@@ -5001,10 +5001,173 @@ static int consume_group(rrt_client_t *c, const char *topic, uint32_t *sub, deli
 	return 0;
 }
 
+/* Lines of the client loops that ran the feeds of a feed key (the group id). */
+static _Atomic unsigned feed_key_lines;
+
+static void feed_key_sink(void *ctx, rr_log_level_t level, const char *line, size_t len)
+{
+	char buf[RR_LOG_LINE_MAX + 1];
+
+	memcpy(buf, line, len);
+	buf[len] = '\0';
+
+	if (strstr(buf, "client loop") != NULL && strstr(buf, "feed key") != NULL) {
+		atomic_fetch_add(&feed_key_lines, 1u);
+	}
+
+	if (level >= RR_LOG_WARN) {
+		rr_log_stderr_sink(ctx, level, line, len);
+	}
+}
+
+/* The applied index of a group on a node, 0 when it is not open there. */
+static uint64_t group_applied(int node, uint32_t group)
+{
+	static rr_server_test_group_t probe;
+
+	return rr_server_test_probe(srv[node], group, &probe, 1000) == RR_OK ? probe.applied : 0;
+}
+
+/*
+ * EL7: commits to one group wake only the connections that read a feed of that group. A consumer
+ * of group 1 is not woken by commits to group 2, then gets the next message of its own group.
+ */
+static int test_feed_wake_group(void)
+{
+	rrt_client_t cons;
+	rrt_client_t pub;
+	rrt_client_t admin;
+	reply_t r;
+	uint16_t p1 = 0;
+	uint16_t p2 = 0;
+	uint32_t sub = 0;
+	delivered_t d;
+
+	clean_nodes();
+	CHECK(start_nodes(NODES, ADMIN) == 0);
+	CHECK(create_on_cluster("events", &p1) == 0);
+	CHECK(create_in_group("events2", "billing", true, &r) == 0 &&
+	      r.type == RR_NET_FRAME_TOPIC_CREATE_OK);
+	CHECK(find_data_leader("events", &p1) == 0);
+	CHECK(connect_as(&admin, p1, "admin") == 0 && grant_events(&admin) == 0);
+	rrt_client_close(&admin);
+	CHECK(find_data_leader("events2", &p2) == 0);
+
+	/* The consumer sits on a node that leads neither group: a leader sends consumers away. */
+	int lead1 = node_of(p1);
+	int lead2 = node_of(p2);
+	int at = 0;
+
+	while (at == lead1 || at == lead2) {
+		at++;
+	}
+
+	CHECK(connect_as(&pub, p1, "user") == 0);
+	CHECK(publish(&pub, 10, RR_NET_PUBLISH_ALONE, "events", 1, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 10, 1, RR_NET_MSG_OK, 0));
+	CHECK(connect_as(&cons, ports[at], "user") == 0 && rrt_client_set_timeout(&cons, 10) == 0);
+	CHECK(consume_group(&cons, "events", &sub, &d) == 0);
+	rrt_client_close(&pub);
+
+	/* Caught up and silent. Group 2 takes commits: no client loop runs a feed for them. */
+	atomic_store(&feed_key_lines, 0u);
+	rr_log_set_sink(feed_key_sink, NULL);
+	rr_log_set_level(RR_LOG_DEBUG);
+	CHECK(connect_as(&pub, p2, "user") == 0);
+
+	for (uint8_t i = 1; i <= 20; i++) {
+		CHECK(publish(&pub, 20u + i, RR_NET_PUBLISH_ALONE, "events2", i, 10, &r) == 0);
+		CHECK(is_publish_ok(&r, 20u + i, 1, RR_NET_MSG_OK, 0));
+	}
+
+	/* The node of the consumer applied them too, so a wake would have come by now. */
+	uint64_t want = group_applied(lead2, 2);
+
+	for (int t = 0; t < 600 && group_applied(at, 2) < want; t++) {
+		sleep_ms(10);
+	}
+
+	CHECK(want > 0 && group_applied(at, 2) >= want);
+	sleep_ms(200);
+	CHECK(atomic_load(&feed_key_lines) == 0u);
+
+	/* A commit to group 1 wakes the consumer: its message comes. */
+	rrt_client_close(&pub);
+	CHECK(connect_as(&pub, p1, "user") == 0);
+	CHECK(publish(&pub, 50, RR_NET_PUBLISH_ALONE, "events", 2, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 50, 1, RR_NET_MSG_OK, 0));
+	CHECK(recv_delivered(&cons, &d) == 0 && d.seq[0] == 2);
+	CHECK(atomic_load(&feed_key_lines) > 0u);
+	rr_log_set_level(RR_LOG_ERROR);
+	rr_log_set_sink(NULL, NULL);
+	rrt_client_close(&pub);
+	rrt_client_close(&cons);
+	stop_nodes(NODES);
+	return 0;
+}
+
+/*
+ * EL7: with no feed poll, a missed wake would stall a consumer for good. A consumer that sends
+ * nothing (no ACK, no request; the keepalive is longer than the wait) gets each of 50 single
+ * commits, then a backlog that overfills its send queue.
+ */
+static int test_feed_no_stall(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	rrt_client_t cons;
+	reply_t r;
+	uint32_t id = 0;
+	uint32_t sub = 0;
+	delivered_t d;
+	uint64_t next = 1;
+
+	limit_send_buffer = 64u << 10;
+	clean_nodes();
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(connect_as(&cons, ports[0], "user") == 0 && rrt_client_set_timeout(&cons, 10) == 0);
+	CHECK(create(&admin, 1, "live", 1, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_ok(&r, 1, &id));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
+	                 "live", &r) == 0);
+	CHECK(is_acl_ok(&r, 2, 1));
+	CHECK(subscribe(&cons, 3, RR_NET_SUB_MESSAGE, RR_NET_START_RESUME, 1, "s", "live", &r) == 0);
+	CHECK(is_subscribe_ok(&r, 3, 1, &sub));
+
+	/* Each commit wakes the consumer on its own. */
+	for (uint8_t i = 1; i <= 50; i++) {
+		CHECK(publish(&user, 10u + i, RR_NET_PUBLISH_ALONE, "live", i, 10, &r) == 0);
+		CHECK(is_publish_ok(&r, 10u + i, 1, RR_NET_MSG_OK, 0));
+		CHECK(recv_delivered(&cons, &d) == 0 && d.seq[0] == next);
+		next++;
+	}
+
+	/* A backlog of 200 x 4 KB, past the 64 KB send queue: the writes bring the rest. */
+	for (uint8_t i = 51; i <= 250; i++) {
+		CHECK(publish(&user, 100u + i, RR_NET_PUBLISH_ALONE, "live", i, 4000, &r) == 0);
+		CHECK(is_publish_ok(&r, 100u + i, 1, RR_NET_MSG_OK, 0));
+	}
+
+	while (next <= 250) {
+		CHECK(recv_delivered(&cons, &d) == 0 && d.seq[0] == next);
+		next++;
+	}
+
+	limit_send_buffer = 0;
+	rrt_client_close(&cons);
+	rrt_client_close(&user);
+	rrt_client_close(&admin);
+	stop_nodes(1);
+	return 0;
+}
+
 /* A running group is closed under a consumer, an open transaction and a waiting commit and SEEK. */
 static int test_close_group(void)
 {
 	rrt_client_t cons;
+	rrt_client_t quiet;
 	rrt_client_t txn;
 	rrt_client_t prep;
 	rrt_client_t wait;
@@ -5042,6 +5205,15 @@ static int test_close_group(void)
 	CHECK(connect_as(&cons, ports[other], "user") == 0);
 	CHECK(consume_group(&cons, "events2", &sub, &d) == 0);
 
+	/* A second consumer of its own name that sends nothing: only a wake tells it of the close. */
+	uint32_t quiet_sub = 0;
+
+	CHECK(connect_as(&quiet, ports[other], "user") == 0 && rrt_client_set_timeout(&quiet, 10) == 0);
+	CHECK(subscribe(&quiet, 51, RR_NET_SUB_MESSAGE, RR_NET_START_RESUME, 1, "q", "events2", &r) ==
+	      0);
+	CHECK(is_subscribe_ok(&r, 51, 1, &quiet_sub));
+	CHECK(recv_delivered(&quiet, &d) == 0 && d.seq[0] == 1);
+
 	CHECK(begin_on(&txn, 20, "events2", &r) == 0 && r.type == RR_NET_FRAME_BEGIN_OK);
 	CHECK(publish(&txn, 21, RR_NET_PUBLISH_IN_TXN, "events2", 2, 10, &r) == 0);
 	CHECK(is_publish_ok(&r, 21, 1, RR_NET_MSG_OK, 0));
@@ -5068,6 +5240,8 @@ static int test_close_group(void)
 	CHECK(rr_clock_monotonic_us(&end) == RR_OK);
 	CHECK(end - start < 5000000u); /* not the timeout of the requests */
 	CHECK(recv_reply(&cons, &r) == 0 && is_error(&r, 0, RR_NET_ERR_TOPIC_DELETED));
+	CHECK(recv_reply(&quiet, &r) == 0 && is_error(&r, 0, RR_NET_ERR_TOPIC_DELETED));
+	rrt_client_close(&quiet);
 
 	CHECK(publish(&txn, 40, RR_NET_PUBLISH_IN_TXN, "events2", 4, 10, &r) == 0);
 	CHECK(is_error(&r, 40, RR_NET_ERR_TXN_ABORTED));
@@ -8684,6 +8858,7 @@ static const rrt_case_t cases[] = {
     RRT_CASE(flush_on_disconnect),
     RRT_CASE(keepalive),
     RRT_CASE(window_and_batch),
+    RRT_CASE(feed_no_stall),
     RRT_CASE(ack_before_reset),
     RRT_CASE(ack_before_reset_full),
     RRT_CASE(consumer_moves),
@@ -8694,6 +8869,7 @@ static const rrt_case_t cases[] = {
     RRT_CASE(duplicate_ids_across_rolls),
     RRT_HOOK_CASE(prepare_late),
     RRT_HOOK_CASE(second_group),
+    RRT_HOOK_CASE(feed_wake_group),
     RRT_HOOK_CASE(group_list),
     RRT_HOOK_CASE(drop_group_leader),
     RRT_HOOK_CASE(close_group),

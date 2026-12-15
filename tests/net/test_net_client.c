@@ -1380,6 +1380,8 @@ static int test_close_while_pending(void)
 #define RID_FEED 50u
 #define RID_HELD 51u
 #define RID_NOW 52u
+#define RID_KEY1 53u /* opens the feed of key 1 */
+#define RID_KEY2 54u /* opens the feed of key 2 */
 #define RID_PUSH 777u
 
 static uint8_t push_frame[RR_NET_FRAME_HEADER_BYTES + (64u << 10)];
@@ -1389,6 +1391,9 @@ static _Atomic bool push_forever;   /* the feed always has a frame */
 static _Atomic unsigned feeds_released;
 static rr_net_client_req_t *_Atomic held;
 static int feed_token;
+static int key_tokens[2];             /* the feeds of keys 1 and 2 */
+static _Atomic unsigned key_ready[2]; /* frames each may still give */
+static _Atomic unsigned key_pulls[2]; /* times each was asked for a frame */
 
 static int handle_feed(void *ctx, uint64_t session_id, const char *principal,
                        rr_net_client_req_t *req)
@@ -1413,6 +1418,9 @@ static int handle_feed(void *ctx, uint64_t session_id, const char *principal,
 
 	if (rid == RID_FEED) {
 		req->reply.feed = &feed_token;
+	} else if (rid == RID_KEY1 || rid == RID_KEY2) {
+		req->reply.feed = &key_tokens[rid - RID_KEY1];
+		req->reply.feed_key = rid - RID_KEY1 + 1u;
 	}
 
 	return RR_NET_CLIENT_DONE;
@@ -1421,7 +1429,21 @@ static int handle_feed(void *ctx, uint64_t session_id, const char *principal,
 static bool feed_next_test(void *ctx, void *feed, const uint8_t **frame, size_t *len)
 {
 	(void) ctx;
-	(void) feed;
+
+	if (feed == &key_tokens[0] || feed == &key_tokens[1]) {
+		size_t k = feed == &key_tokens[0] ? 0u : 1u;
+		unsigned n = atomic_load(&key_ready[k]);
+
+		atomic_fetch_add(&key_pulls[k], 1u);
+
+		if (n == 0 || !atomic_compare_exchange_strong(&key_ready[k], &n, n - 1u)) {
+			return false;
+		}
+
+		*frame = push_frame;
+		*len = push_len;
+		return true;
+	}
 
 	if (!atomic_load(&push_forever)) {
 		unsigned n = atomic_load(&push_ready);
@@ -1596,6 +1618,7 @@ static int test_slow_reader(void)
 
 	/* From here the slow client reads nothing while its feed never runs dry. */
 	atomic_store(&push_forever, true);
+	rr_net_peers_wake_clients(p, 0);
 
 	for (uint32_t i = 0; i < 5u; i++) {
 		CHECK(send_topic_create(&other, RID_NOW) == 0 && expect_create_ok(&other, RID_NOW) == 0);
@@ -1607,6 +1630,63 @@ static int test_slow_reader(void)
 	atomic_store(&push_forever, false);
 	rrt_client_close(&slow);
 	rrt_client_close(&other);
+	rr_net_peers_stop(p);
+	return 0;
+}
+
+/*
+ * A wake names a feed key: only the connections with a feed of that key are asked for frames. A
+ * feed that has a frame but is not woken is not asked: there is no poll.
+ */
+static int test_feed_keys(void)
+{
+	rr_net_client_hooks_t hooks = {.handle = handle_feed,
+	                               .feed_next = feed_next_test,
+	                               .feed_release = feed_release_test,
+	                               .asks = RR_NET_CLIENT_ASK_CLOSED,
+	                               .max_connections = 2,
+	                               .max_message_bytes = 1u << 20,
+	                               .threads = 1};
+	rr_net_peers_t *p = NULL;
+	uint16_t port = 0;
+	rrt_client_t c[2];
+	rr_net_server_hello_t h;
+	struct timespec ts = {0, 300 * 1000000L};
+
+	make_push(8);
+	CHECK(start(&hooks, &p, &port) == 0);
+
+	for (uint32_t i = 0; i < 2u; i++) {
+		atomic_store(&key_ready[i], 0u);
+		CHECK(open_client(&c[i], port, "client") == 0 && rrt_client_set_timeout(&c[i], 5) == 0);
+		CHECK(send_hello(&c[i], RR_NET_CLIENT_VERSION) == 0 && expect_hello(&c[i], &h) == 0);
+		CHECK(send_topic_create(&c[i], RID_KEY1 + i) == 0);
+		CHECK(expect_create_ok(&c[i], RID_KEY1 + i) == 0);
+	}
+
+	/* Each feed was asked once at its attach, and had nothing. */
+	CHECK(await_count(&key_pulls[0], 1u, 5000u) == 0 && await_count(&key_pulls[1], 1u, 5000u) == 0);
+	nanosleep(&ts, NULL);
+
+	unsigned before1 = atomic_load(&key_pulls[0]);
+
+	/* Key 2 moved: its connection gets the frame, the feed of key 1 is not asked. */
+	atomic_store(&key_ready[1], 1u);
+	rr_net_peers_wake_clients(p, 2u);
+	CHECK(expect_create_ok(&c[1], RID_PUSH) == 0);
+	rr_net_peers_wake_clients(p, 3u); /* no feed has key 3 */
+	nanosleep(&ts, NULL);
+	CHECK(atomic_load(&key_pulls[0]) == before1);
+
+	/* Key 1 has a frame but no wake: longer than any sweep, nobody asks for it. */
+	atomic_store(&key_ready[0], 1u);
+	nanosleep(&ts, NULL);
+	CHECK(atomic_load(&key_pulls[0]) == before1 && atomic_load(&key_ready[0]) == 1u);
+	rr_net_peers_wake_clients(p, 1u);
+	CHECK(expect_create_ok(&c[0], RID_PUSH) == 0);
+
+	rrt_client_close(&c[0]);
+	rrt_client_close(&c[1]);
 	rr_net_peers_stop(p);
 	return 0;
 }
@@ -1637,7 +1717,7 @@ int main(void)
 	    test_handshakes_full() != 0 || test_handshake_burst() != 0 || test_fresh_waves() != 0 ||
 	    test_pending_requests() != 0 || test_close_while_pending() != 0 ||
 	    test_more_connections_than_loops() != 0 || test_reply_before_feed() != 0 ||
-	    test_slow_reader() != 0) {
+	    test_slow_reader() != 0 || test_feed_keys() != 0) {
 		return 1;
 	}
 

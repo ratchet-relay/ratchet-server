@@ -20,8 +20,9 @@
 
 /*
  * The reply to one request: a whole frame type and body. Type 0 means no reply is sent. A request
- * that opens a feed sets feed: the connection sends the reply, then polls the feed for frames until
- * the connection ends, and then releases it. The reference it holds belongs to the connection.
+ * that opens a feed sets feed and feed_key: the connection sends the reply, then asks the feed for
+ * frames whenever rr_net_peers_wake_clients names its key, until the connection ends, and then
+ * releases it. The reference it holds belongs to the connection.
  */
 typedef struct rr_net_client_reply {
 	uint8_t type;
@@ -29,6 +30,7 @@ typedef struct rr_net_client_reply {
 	uint8_t body[RR_NET_CLIENT_REPLY_MAX];
 	size_t len;
 	void *feed;
+	uint32_t feed_key; /* the server's: the group of the feed. Wakes name it */
 	/*
 	 * Optional. A body that does not fit the array: from rr_alloc, len bytes. The connection sends
 	 * it instead of body and frees it after the send. Zero when unused.
