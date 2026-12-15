@@ -878,6 +878,10 @@ typedef struct rrc_batch {
  * consume on the topic. The request follows a redirect to the node that serves the consumer, so
  * opts->server_id is a prefix when more than one node can answer. copts may be NULL for the
  * defaults. A second consumer of one name stands by and gets no messages until the first is gone.
+ * The first is gone when it closes: the standby goes on right after its last acknowledgment. It is
+ * also gone when its node hears nothing from the group leader for [consume] owner_timeout: the
+ * standby may get again what was acknowledged within the last [consume] ack_flush_interval, and
+ * the first gets no more messages. A new group leader needs nothing from the caller.
  * copts->start applies only when no consumer of the name is open: a standby keeps the place.
  * RRC_ERR_ARG: a NULL or empty name, a name that is too long, opts->host longer than
  * RRC_NODE_HOST_MAX, batch_max_messages above RRC_BATCH_MESSAGES_MAX, an unknown start, a

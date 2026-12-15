@@ -32,6 +32,12 @@ int tc_setup(const char *root);
  */
 void tc_set_window(uint32_t messages);
 
+/*
+ * The [server] client_keepalive_ms of the servers that start after this call. 0 is the default of
+ * the server again.
+ */
+void tc_set_client_keepalive(uint32_t ms);
+
 /* Start the servers on free ports. Returns 0 on success. */
 int tc_start(void);
 
