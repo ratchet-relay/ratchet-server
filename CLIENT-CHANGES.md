@@ -36,6 +36,14 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-15 · (this commit) · C API: pkg-config modules librr_client and librr_protobuf
+
+- C API: `cmake --install` puts `librr_client.pc` and `librr_protobuf.pc` in
+  `<libdir>/pkgconfig`. `pkg-config --cflags --libs librr_client` gives the include root (for
+  `<ratchet/client/rr_client.h>`) and `-L<libdir> -lrr_client`; `--variable=libdir` gives the
+  library folder, which differs by distribution. `Version` is the project version. Neither
+  module needs OpenSSL flags: the shared libraries link it themselves. Impact: Optional.
+
 ### 2026-12-15 · (this commit) · Server behavior: a client that reads nothing is cut by a stall time
 
 - Before: one thread served each connection and wrote each reply or message with a blocking

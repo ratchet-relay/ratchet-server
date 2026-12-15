@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+prefix=@RR_PC_PREFIX@
+libdir=@RR_PC_LIBDIR@
+includedir=@RR_PC_INCLUDEDIR@
+
+Name: @RR_PC_NAME@
+Description: @RR_PC_DESCRIPTION@
+Version: @PROJECT_VERSION@
+Libs: -L${libdir} -l@RR_PC_LIB@
+Cflags: -I${includedir}

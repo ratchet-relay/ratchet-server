@@ -44,6 +44,23 @@ if(RR_TEST_BASH AND RR_TEST_OPENSSL)
 			${CMAKE_COMMAND} ${PROJECT_BINARY_DIR}
 			${CMAKE_CURRENT_BINARY_DIR}/testdata/install_root_prefix ${RR_INSTALL_SYSCONFDIR}
 			${RR_INSTALL_BINDIR} ${RR_INSTALL_KEYS})
+
+	find_program(RR_TEST_PKG_CONFIG NAMES pkg-config pkgconf)
+
+	if(RR_TEST_PKG_CONFIG)
+		rr_join_prefix(_rr_pc_libdir "${CMAKE_INSTALL_PREFIX}" "${RR_INSTALL_LIBDIR}")
+		rr_join_prefix(_rr_pc_includedir "${CMAKE_INSTALL_PREFIX}" "${RR_INSTALL_INCLUDEDIR}")
+		string(REPLACE ";" " " _rr_pc_san "${RR_SANITIZE_FLAGS}")
+		add_test(NAME install_pkg_config
+			COMMAND ${RR_TEST_BASH} ${PROJECT_SOURCE_DIR}/tools/test_install_pkg_config.sh
+				${CMAKE_COMMAND} ${PROJECT_BINARY_DIR}
+				${CMAKE_CURRENT_BINARY_DIR}/testdata/install_pkg_config ${CMAKE_INSTALL_PREFIX}
+				${_rr_pc_libdir} ${_rr_pc_includedir} ${PROJECT_VERSION} ${RR_TEST_PKG_CONFIG}
+				${CMAKE_C_COMPILER} "${CMAKE_C_FLAGS} ${_rr_pc_san}"
+				"${CMAKE_EXE_LINKER_FLAGS} ${_rr_pc_san}")
+	else()
+		message(STATUS "No pkg-config: the install_pkg_config test is not built")
+	endif()
 endif()
 
 add_executable(fake_rrd fake_rrd.c)

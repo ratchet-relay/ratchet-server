@@ -29,6 +29,8 @@ under any license, the files an extension builds against, and the shipped extens
 - The extension kit: `tools/ratchetize.in`, `tools/RatchetExtConfig.cmake.in`, and
   `tools/cli_common.sh`, the option parser pasted into `ratchetize` and the other bash tools. The
   files that `ratchetize` makes for a new extension belong to whoever runs it.
+- `cmake/rr_lib.pc.in`, the template of the installed pkg-config files of `librr_client` and
+  `librr_protobuf`.
 
 An Apache-2.0 file includes only Apache-2.0 files.
 

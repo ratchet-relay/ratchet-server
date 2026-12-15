@@ -235,7 +235,8 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            build-essential clang cmake ninja-build libssl-dev openssl ca-certificates git perl
+            build-essential clang cmake ninja-build libssl-dev openssl ca-certificates git perl \
+            pkgconf
 
       - name: Checkout code
         if: needs.changes.outputs.code != 'false'
