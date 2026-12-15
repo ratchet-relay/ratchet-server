@@ -43,4 +43,10 @@ int rrt_client_set_timeout(rrt_client_t *c, unsigned seconds);
  */
 long rrt_raw_hold(int fd, bool trickle, long limit_ms);
 
+/*
+ * Open a raw TCP connection to 127.0.0.1:port and send only a TLS record header that announces
+ * 16 KB, so the handshake of the server stalls. Returns the descriptor, or -1.
+ */
+int rrt_raw_stall(uint16_t port);
+
 #endif

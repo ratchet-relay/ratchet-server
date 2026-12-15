@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "ratchet/core/endian.h"
 #include "ratchet/core/limits.h"
@@ -1007,6 +1008,36 @@ static void stop_pair(node_t *pair)
 	pair[1].p = NULL;
 }
 
+/* A connection that stalls in its handshake does not hold up a node that reconnects. */
+static int test_stalled_accept(void)
+{
+	node_t pair[2];
+
+	handshake_override = (uint32_t) rrt_ms(5000u);
+	CHECK(start_pair(pair, 0) == 0);
+
+	int stall = rrt_raw_stall(pair[1].port);
+	int32_t pid1[1] = {2};
+	uint16_t pport1[1] = {pair[1].port};
+
+	CHECK(stall >= 0);
+	sleep_ms(100);
+	rr_net_peers_stop(pair[0].p);
+	pair[0].p = NULL;
+	CHECK(start_node(&pair[0], 1, pair[0].port, pid1, pport1, 1, "node1", DIR_NAME "/ca.crt") == 0);
+	handshake_override = 0;
+
+	uint64_t start = now_ms();
+	int rc = deliver(pair, 2, &pair[0], &pair[1], vote(95), 15000);
+	uint64_t ms = now_ms() - start;
+
+	close(stall);
+	stop_pair(pair);
+	CHECK(rc == 0);
+	CHECK(ms < rrt_ms(1500u));
+	return 0;
+}
+
 /*
  * An idle loop sleeps without spinning, a message queued from another thread goes out without
  * waiting for a timeout, and a burst larger than one pass all arrives.
@@ -1577,9 +1608,10 @@ int main(void)
 	rc = make_pki() != 0 || test_bad_config() != 0 || test_dial_address() != 0 ||
 	     test_fresh() != 0 || test_redial_backoff() != 0 || test_wrong_hello_id() != 0 ||
 	     test_dial_deadline() != 0 || test_short_handshake() != 0 ||
-	     test_stop_mid_handshake() != 0 || test_idle_and_wake() != 0 || test_full_inbound() != 0 ||
-	     test_remove_mid_dial() != 0 || test_idle_close() != 0 || test_thread_count() != 0 ||
-	     test_pinning() != 0 || test_remove_while_posted() != 0 || test_cluster(nodes) != 0 ||
+	     test_stop_mid_handshake() != 0 || test_stalled_accept() != 0 ||
+	     test_idle_and_wake() != 0 || test_full_inbound() != 0 || test_remove_mid_dial() != 0 ||
+	     test_idle_close() != 0 || test_thread_count() != 0 || test_pinning() != 0 ||
+	     test_remove_while_posted() != 0 || test_cluster(nodes) != 0 ||
 	     test_order_and_size(nodes) != 0 || test_remove_and_add(nodes) != 0 ||
 	     test_unknown_peer_and_bad_message(nodes) != 0 ||
 	     test_refused_message_closes_link(nodes) != 0 || test_restart(nodes) != 0 ||

@@ -36,6 +36,20 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-14 · (this commit) · Server behavior: handshakes run side by side; no reset on a burst
+
+- Before: the server ran one TLS handshake at a time. A client waited behind every connection
+  still in its handshake, each for up to `[server] handshake_timeout`, and the listen queue held
+  64 connections: a burst of connects past that was reset.
+- Now handshakes run side by side, at most the client connection limits (`max_connections` plus
+  both reserved values, as at start) plus 16 node links at once, and a new one starts only while
+  fewer than 32 started in the last 100 ms. A slow or silent connection no longer delays others.
+  Past either bound a new connection waits in the listen queue, where its `handshake_timeout` has
+  not started; the queue asks the system for its maximum (Linux `net.core.somaxconn`, 4096 by
+  default; macOS 128). It is not refused and gets no new error code.
+- Impact: None. A client that connects during a burst or next to a slow peer sees a faster
+  handshake and fewer resets.
+
 ### 2026-12-14 · (this commit) · C API behavior: a call answers once; rrc_not_taken
 
 - C API behavior: the library no longer waits and retries inside a call. Before, a request that

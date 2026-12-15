@@ -29,7 +29,7 @@
 #define RR_NET_RETRY_MS 500u
 #define RR_NET_REDIAL_MAX_MS 30000u /* a guess: the longest pause before a redial */
 #define RR_NET_IDLE_MS 30000u
-#define RR_NET_POLL_MS 100u /* how often the accept thread looks at the stop flag */
+#define RR_NET_POLL_MS 100u /* a loop rests this long after a failed wait or accept */
 
 /*
  * One message waiting to be sent. A whole frame (frag false): data holds the header and the body.
@@ -181,6 +181,18 @@ void rr_net_tls_ref_release(rr_net_tls_ref_t *r);
 rr_status_t rr_net_peers_tls_init(rr_net_peers_t *p, const rr_net_peers_config_t *cfg);
 void rr_net_peers_tls_free(rr_net_peers_t *p);
 
+/* A handshake of an accepted connection. Owned by the listener thread. */
+typedef struct rr_net_accept_slot {
+	rr_net_hs_t hs;
+	rr_net_accepted_t accepted;
+	rr_net_tls_ref_t *tls;
+	uint64_t deadline_us;
+	uint64_t fresh_until_us; /* until then it counts as fresh: it may still want CPU */
+	uint32_t limit_ms;       /* handshake_ms when the handshake started */
+	uint32_t events;         /* reported by the loop, not yet handled */
+	bool registered;         /* the socket is in the loop of the listener */
+} rr_net_accept_slot_t;
+
 struct rr_net_peers {
 	int32_t node_id;
 	uint64_t queue_bytes;
@@ -195,12 +207,22 @@ struct rr_net_peers {
 
 	rr_net_link_t *links; /* RR_NET_LINKS_MAX slots */
 	size_t link_count;    /* slots in use or used before */
-	rr_mutex_t links_mu;  /* the accept thread reads the table, the Raft thread changes it */
+	rr_mutex_t links_mu;  /* the listener thread reads the table, the Raft thread changes it */
 	bool links_mu_ready;
 
 	rr_socket_t listener;
 	rr_thread_t accept_thread;
+	rr_evloop_t accept_ev; /* the listener and the handshakes in flight */
+	/* Owned by the listener thread. */
+	rr_net_accept_slot_t **accepting; /* handshakes in flight, accept_cap places */
+	size_t accept_count;
+	size_t accept_fresh;     /* handshakes in flight that started less than FRESH_MS ago */
+	size_t accept_cap;       /* client connection limits at start plus RR_NET_LINKS_MAX */
+	uint64_t accept_rest_us; /* no accept before this time, after an error */
+	uint64_t full_warn_us;   /* the last warning that all handshake places were in use */
+	bool listening;          /* the listener is in accept_ev */
 	bool accept_started;
+	bool accept_ev_ready;
 	rr_net_clients_t *clients; /* NULL when the listener carries node links only */
 
 	_Atomic bool stopping;
@@ -241,10 +263,13 @@ struct rr_net_peers {
 rr_status_t rr_net_link_init(rr_net_peers_t *p, rr_net_link_t *l, const rr_net_peer_t *peer);
 void rr_net_link_destroy(rr_net_link_t *l);
 
-/* An active link. The Raft thread calls it freely: the accept thread holds links_mu. */
+/* An active link. The Raft thread calls it freely: the listener thread holds links_mu. */
 rr_net_link_t *rr_net_find_link(rr_net_peers_t *p, int32_t id);
 
-/* The thread that accepts links from peers with a lower id. */
+/*
+ * The listener thread: accepts connections and runs their handshakes on one loop, at most
+ * accept_cap at once. A node goes to its link, a client to the client slots.
+ */
 void *rr_net_accept_main(void *arg);
 
 /* Start, wake and stop the loop threads, and the resolver thread. */

@@ -1,15 +1,18 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 
+#include <poll.h>
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "ratchet/abi/ext.h"
 #include "ratchet/abi/rr_ext_hooks.h"
 #include "ratchet/core/endian.h"
+#include "ratchet/core/limits.h"
 #include "ratchet/core/log.h"
 #include "ratchet/crypto/crypto.h"
 #include "ratchet/net/client_frame.h"
@@ -18,8 +21,10 @@
 #include "ratchet/platform/clock.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/dl.h"
+#include "ratchet/platform/fd_limit.h"
 #include "ratchet/platform/file.h"
 #include "ratchet/platform/socket.h"
+#include "ratchet/platform/thread.h"
 #include "testclient.h"
 #include "testpki.h"
 #include "testport.h"
@@ -951,6 +956,249 @@ static int test_accept_deadline(void)
 	return 0;
 }
 
+static uint64_t elapsed_ms(uint64_t start_us)
+{
+	uint64_t now = 0;
+
+	return rr_clock_monotonic_us(&now) == RR_OK ? (now - start_us) / 1000u : UINT64_MAX;
+}
+
+static int start_timed(const rr_net_client_hooks_t *hooks, uint32_t handshake_ms,
+                       rr_net_peers_t **p, uint16_t *port)
+{
+	rr_net_peers_config_t cfg;
+
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.node_id = 1;
+	cfg.listen_addr = "127.0.0.1";
+	cfg.cert_path = DIR_NAME "/server.crt";
+	cfg.key_path = DIR_NAME "/server.key";
+	cfg.ca_path = DIR_NAME "/ca.crt";
+	cfg.clients = hooks;
+	cfg.handshake_timeout_ms = handshake_ms;
+	CHECK(rr_net_peers_start(&cfg, p) == RR_OK);
+	*port = rr_net_peers_port(*p);
+	return 0;
+}
+
+#define STALLED 40u /* more than the handshakes that may want CPU at once */
+
+/* Connections that stall in their handshake do not hold up the connect of another client. */
+static int test_stalled_handshake(void)
+{
+	rr_net_client_hooks_t hooks = {
+	    .handle = handle, .max_connections = 64, .max_message_bytes = 1u << 20};
+	rr_net_peers_t *p = NULL;
+	uint16_t port = 0;
+	int stall[STALLED];
+	struct timespec ts = {0, 100 * 1000000L};
+
+	CHECK(start_timed(&hooks, (uint32_t) rrt_ms(4000u), &p, &port) == 0);
+
+	for (size_t i = 0; i < STALLED; i++) {
+		stall[i] = rrt_raw_stall(port);
+		CHECK(stall[i] >= 0);
+	}
+
+	nanosleep(&ts, NULL);
+
+	uint64_t start = 0;
+	rrt_client_t c;
+	rr_net_server_hello_t h;
+
+	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
+	CHECK(open_client(&c, port, "client") == 0 && send_hello(&c, RR_NET_CLIENT_VERSION) == 0);
+	CHECK(expect_hello(&c, &h) == 0);
+
+	uint64_t ms = elapsed_ms(start);
+
+	rrt_client_close(&c);
+
+	for (size_t i = 0; i < STALLED; i++) {
+		close(stall[i]);
+	}
+
+	rr_net_peers_stop(p);
+	CHECK(ms < rrt_ms(1000u));
+	return 0;
+}
+
+/*
+ * When every handshake place is in use, the listener rests without spinning while a connection
+ * waits in the backlog, and the next client waits until a place frees; it is not reset.
+ */
+static int test_handshakes_full(void)
+{
+	rr_net_client_hooks_t hooks = {
+	    .handle = handle, .max_connections = 1, .max_message_bytes = 1u << 20};
+	rr_net_peers_t *p = NULL;
+	uint16_t port = 0;
+	int stall[2u + RR_NET_LINKS_MAX]; /* every place, and one more for the backlog */
+	struct timespec ts = {0, 300 * 1000000L};
+
+	CHECK(start_timed(&hooks, 3000u, &p, &port) == 0);
+
+	for (size_t i = 0; i < sizeof(stall) / sizeof(stall[0]); i++) {
+		stall[i] = rrt_raw_stall(port);
+		CHECK(stall[i] >= 0);
+	}
+
+	nanosleep(&ts, NULL);
+
+	uint64_t user0 = 0;
+	uint64_t sys0 = 0;
+	uint64_t user1 = 0;
+	uint64_t sys1 = 0;
+	struct timespec idle = {1, 0};
+
+	CHECK(rr_clock_cpu_us(&user0, &sys0) == RR_OK);
+	nanosleep(&idle, NULL);
+	CHECK(rr_clock_cpu_us(&user1, &sys1) == RR_OK);
+	CHECK((user1 - user0) + (sys1 - sys0) < 300000u);
+
+	uint64_t start = 0;
+	rrt_client_t c;
+	rr_net_server_hello_t h;
+
+	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
+	CHECK(open_client(&c, port, "client") == 0 && send_hello(&c, RR_NET_CLIENT_VERSION) == 0);
+	CHECK(expect_hello(&c, &h) == 0);
+
+	uint64_t ms = elapsed_ms(start);
+
+	rrt_client_close(&c);
+
+	for (size_t i = 0; i < sizeof(stall) / sizeof(stall[0]); i++) {
+		close(stall[i]);
+	}
+
+	rr_net_peers_stop(p);
+	CHECK(ms >= 500u);
+	return 0;
+}
+
+#define WAVE_STALLS 96u /* three times the handshakes that may want CPU at once */
+
+/*
+ * Stalled connections are taken from the listen queue in waves, not all at once: their
+ * deadlines start, and so end, at different times. All at once would let a burst miss them.
+ */
+static int test_fresh_waves(void)
+{
+	rr_net_client_hooks_t hooks = {
+	    .handle = handle, .max_connections = 2u * WAVE_STALLS, .max_message_bytes = 1u << 20};
+	rr_net_peers_t *p = NULL;
+	uint16_t port = 0;
+	struct pollfd fds[WAVE_STALLS];
+	uint64_t closed_ms[WAVE_STALLS];
+	uint64_t start = 0;
+
+	CHECK(start_timed(&hooks, 500u, &p, &port) == 0);
+	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
+
+	for (size_t i = 0; i < WAVE_STALLS; i++) {
+		fds[i].fd = rrt_raw_stall(port);
+		fds[i].events = POLLIN;
+		closed_ms[i] = 0;
+		CHECK(fds[i].fd >= 0);
+	}
+
+	size_t open = WAVE_STALLS;
+
+	while (open > 0 && elapsed_ms(start) < rrt_ms(10000u)) {
+		CHECK(poll(fds, WAVE_STALLS, 100) >= 0);
+
+		for (size_t i = 0; i < WAVE_STALLS; i++) {
+			if (fds[i].fd >= 0 && fds[i].revents != 0) {
+				closed_ms[i] = elapsed_ms(start);
+				close(fds[i].fd);
+				fds[i].fd = -1;
+				open--;
+			}
+		}
+	}
+
+	rr_net_peers_stop(p);
+	CHECK(open == 0);
+
+	uint64_t first = UINT64_MAX;
+	uint64_t last = 0;
+
+	for (size_t i = 0; i < WAVE_STALLS; i++) {
+		first = closed_ms[i] < first ? closed_ms[i] : first;
+		last = closed_ms[i] > last ? closed_ms[i] : last;
+	}
+
+	CHECK(last - first >= 150u);
+	return 0;
+}
+
+#define BURST 128u
+
+typedef struct burst_client {
+	uint16_t port;
+	bool ok;
+	rrt_client_t c;
+	bool open;
+	rr_thread_t thread;
+} burst_client_t;
+
+static void *burst_main(void *arg)
+{
+	burst_client_t *b = arg;
+	rr_net_server_hello_t h;
+
+	b->open = open_client(&b->c, b->port, "client") == 0;
+	b->ok =
+	    b->open && send_hello(&b->c, RR_NET_CLIENT_VERSION) == 0 && expect_hello(&b->c, &h) == 0;
+	return NULL;
+}
+
+/*
+ * A burst of clients that connect at once, at the default handshake_timeout: each is served,
+ * none is refused. The clients share the CPU with the server, so a short limit would fail them.
+ */
+static int test_handshake_burst(void)
+{
+	rr_net_client_hooks_t hooks = {
+	    .handle = handle, .max_connections = BURST, .max_message_bytes = 1u << 20};
+	rr_net_peers_t *p = NULL;
+	uint16_t port = 0;
+	uint64_t limit = 0;
+	static burst_client_t b[BURST];
+
+	CHECK(rr_fd_limit_raise(&limit) == RR_OK && limit >= 4u * BURST);
+	CHECK(start_timed(&hooks, 1000u, &p, &port) == 0);
+
+	for (size_t i = 0; i < BURST; i++) {
+		memset(&b[i], 0, sizeof(b[i]));
+		b[i].port = port;
+		CHECK(rr_thread_create(&b[i].thread, burst_main, &b[i]) == RR_OK);
+	}
+
+	unsigned ok = 0;
+
+	for (size_t i = 0; i < BURST; i++) {
+		CHECK(rr_thread_join(&b[i].thread, NULL) == RR_OK);
+		ok += b[i].ok ? 1u : 0u;
+	}
+
+	for (size_t i = 0; i < BURST; i++) {
+		if (b[i].open) {
+			rrt_client_close(&b[i].c);
+		}
+	}
+
+	rr_net_peers_stop(p);
+
+	if (ok != BURST) {
+		fprintf(stderr, "burst: %u of %u clients got their hello\n", ok, BURST);
+	}
+
+	CHECK(ok == BURST);
+	return 0;
+}
+
 #define PENDING_CONNS 4u
 
 /* The pending requests by request id, 1 to PENDING_CONNS: handle_later stores them. */
@@ -1132,8 +1380,9 @@ int main(void)
 	    test_reserved_slots() != 0 || test_node_only_listener() != 0 ||
 	    test_stop_with_clients() != 0 || test_separate_cas() != 0 ||
 	    test_separate_cas_dial() != 0 || test_accept_hooks() != 0 || test_accept_reject() != 0 ||
-	    test_accept_deadline() != 0 || test_pending_requests() != 0 ||
-	    test_close_while_pending() != 0) {
+	    test_accept_deadline() != 0 || test_stalled_handshake() != 0 ||
+	    test_handshakes_full() != 0 || test_handshake_burst() != 0 || test_fresh_waves() != 0 ||
+	    test_pending_requests() != 0 || test_close_while_pending() != 0) {
 		return 1;
 	}
 
