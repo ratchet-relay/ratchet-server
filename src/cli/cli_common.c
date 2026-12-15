@@ -3,9 +3,19 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "cli_common.h"
 #include "cli_profile.h"
+#include "ratchet/platform/clock.h"
+
+/* The backoff of a retry: the first wait, doubled after each try up to the last. */
+#define RETRY_FIRST_MS 100u
+#define RETRY_MAX_MS 1000u
+
+/* The options of the connection that cli_connect opened last: a STOPPING retry connects again. */
+static cli_conn_opts_t last_opts;
+static const char *last_prog = "rr";
 
 void cli_conn_opts_init(cli_conn_opts_t *o)
 {
@@ -18,6 +28,7 @@ void cli_conn_opts_init(cli_conn_opts_t *o)
 	o->profile = NULL;
 	o->timeout_ms = 0;
 	o->given = 0;
+	o->no_retry = false;
 	o->resolved = false;
 }
 
@@ -90,26 +101,48 @@ const char *cli_option_name(const struct option *opts, int code)
 	return "option";
 }
 
-void cli_conn_opts_usage(FILE *to)
+static void usage_text(FILE *to, bool retry)
 {
+	fputs("Connection options:\n"
+	      "  -H, --host=HOST        node to call (default 127.0.0.1)\n"
+	      "  -p, --port=PORT        client port of the node (default 7443)\n"
+	      "  -c, --cert=FILE        client certificate, PEM (required)\n"
+	      "  -k, --key=FILE         key of the client certificate, PEM (required)\n"
+	      "  -A, --ca=FILE          CA that signed the server certificates, PEM (required)\n"
+	      "  -s, --server-id=ID     SPIFFE ID the server must present (default: check the chain "
+	      "only)\n",
+	      to);
 	fputs(
-	    "Connection options:\n"
-	    "  -H, --host=HOST        node to call (default 127.0.0.1)\n"
-	    "  -p, --port=PORT        client port of the node (default 7443)\n"
-	    "  -c, --cert=FILE        client certificate, PEM (required)\n"
-	    "  -k, --key=FILE         key of the client certificate, PEM (required)\n"
-	    "  -A, --ca=FILE          CA that signed the server certificates, PEM (required)\n"
-	    "  -s, --server-id=ID     SPIFFE ID the server must present (default: check the chain "
-	    "only)\n"
-	    "  -t, --timeout=SECONDS  limit for connect, read and write (default 10)\n"
+	    retry
+	        ? "  -t, --timeout=SECONDS  limit for connect, read and write, and for trying again a\n"
+	          "                         request that the node did not take (default 10)\n"
+			: "  -t, --timeout=SECONDS  limit for connect, read and write (default 10)\n",
+	    to);
+	fputs(
 	    "      --profile=NAME     read the options left out from a profile (default: RR_PROFILE,\n"
 	    "                         else \"default\" when it exists and no --cert, --key or --ca is\n"
 	    "                         given); a profile is "
-	    "~/.config/ratchet/profiles/NAME/profile.conf\n\n"
-	    "Exit codes: 0 done, 1 failed or refused, 2 usage error, 3 no answer from the node or no\n"
-	    "leader for the request (a change that was sent may be done: look before you run it\n"
-	    "again).\n",
+	    "~/.config/ratchet/profiles/NAME/profile.conf\n\n",
 	    to);
+
+	if (retry) {
+		fputs(
+		    "Exit codes: 0 done, 1 failed or refused, 2 usage error, 3 no answer from the node or "
+		    "no\nleader for the request (a change that was sent may be done: look before you run "
+		    "it\nagain), 8 the node did not take the request within -t (busy or stopping: "
+		    "nothing\nchanged, run it again).\n",
+		    to);
+	}
+}
+
+void cli_conn_opts_usage(FILE *to)
+{
+	usage_text(to, true);
+}
+
+void cli_conn_opts_usage_no_retry(FILE *to)
+{
+	usage_text(to, false);
 }
 
 static void apply(cli_conn_opts_t *o, const cli_profile_t *p)
@@ -260,10 +293,21 @@ int cli_status_exit(rrc_status_t st)
 	}
 }
 
+bool cli_not_taken(rrc_status_t st, int server_error)
+{
+	return st == RRC_ERR_SERVER &&
+	       (server_error == RRC_SRV_BUSY || server_error == RRC_SRV_STOPPING ||
+	        server_error == RRC_SRV_NO_LEADER);
+}
+
 int cli_result_exit(rrc_status_t st, int server_error)
 {
 	if (st == RRC_ERR_SERVER && server_error == RRC_SRV_NO_LEADER) {
 		return CLI_EXIT_NO_ANSWER;
+	}
+
+	if (cli_not_taken(st, server_error)) {
+		return CLI_EXIT_NOT_TAKEN;
 	}
 
 	return cli_status_exit(st);
@@ -281,10 +325,102 @@ int cli_health_exit(int state)
 	}
 }
 
+static uint64_t now_us(void)
+{
+	uint64_t t = 0;
+
+	return rr_clock_monotonic_us(&t) == RR_OK ? t : 0;
+}
+
+/* The time left of the -t limit of the request. A clock that fails leaves none. */
+static uint64_t left_us(const cli_retry_t *r)
+{
+	uint64_t now = now_us();
+	uint64_t used = now >= r->start_us && now != 0 ? now - r->start_us : r->limit_us;
+
+	return used < r->limit_us ? r->limit_us - used : 0;
+}
+
+/* The time left in ms for the limit of one try, at least 1 (0 means the default in the library). */
+static uint32_t left_ms(const cli_retry_t *r)
+{
+	uint64_t ms = left_us(r) / 1000u;
+
+	return ms == 0 ? 1u : (ms > UINT32_MAX ? UINT32_MAX : (uint32_t) ms);
+}
+
+static void retry_begin(cli_retry_t *r, uint32_t limit_ms)
+{
+	r->start_us = now_us();
+	r->limit_us = (uint64_t) limit_ms * 1000u;
+	r->wait_ms = RETRY_FIRST_MS;
+}
+
+/*
+ * Wait before the next try: the backoff and up to a quarter more, so that many tools that met the
+ * same election do not try again at once. False, without a wait, when the wait would end at or
+ * after the limit: the request then gives up.
+ */
+static bool backoff(cli_retry_t *r)
+{
+	uint32_t wait = r->wait_ms + (uint32_t) (now_us() % (r->wait_ms / 4u + 1u));
+
+	if ((uint64_t) wait * 1000u >= left_us(r)) {
+		return false;
+	}
+
+	rr_clock_sleep_ms(wait);
+	r->wait_ms = r->wait_ms >= RETRY_MAX_MS / 2u ? RETRY_MAX_MS : r->wait_ms * 2u;
+	return left_us(r) >= 1000u;
+}
+
+static void fill_options(const cli_conn_opts_t *o, rrc_options_t *opts)
+{
+	memset(opts, 0, sizeof(*opts));
+	opts->host = o->host;
+	opts->port = o->port;
+	opts->cert_file = o->cert;
+	opts->key_file = o->key;
+	opts->ca_file = o->ca;
+	opts->server_id = o->server_id;
+}
+
+/*
+ * Connect within the time left. A node that refuses the hello with STOPPING is tried again, and
+ * once it did, so is a refused or timed out connect (the node restarts): nothing was sent on it.
+ */
+static rrc_status_t open_conn(const cli_conn_opts_t *o, cli_retry_t *r, bool stopping,
+                              rrc_conn_t **out, int *server_error)
+{
+	rrc_options_t opts;
+
+	fill_options(o, &opts);
+
+	for (;;) {
+		opts.timeout_ms = left_ms(r);
+
+		rrc_status_t st = rrc_connect_ex(&opts, out, server_error);
+
+		if (st == RRC_OK) {
+			return st;
+		}
+
+		stopping = stopping || (st == RRC_ERR_SERVER && *server_error == RRC_SRV_STOPPING);
+
+		bool again = (st == RRC_ERR_SERVER && *server_error == RRC_SRV_STOPPING) ||
+		             (stopping && (st == RRC_ERR_IO || st == RRC_ERR_TIMEOUT));
+
+		if (o->no_retry || !again || !backoff(r)) {
+			return st;
+		}
+	}
+}
+
 int cli_connect(const char *prog, const cli_conn_opts_t *in, rrc_conn_t **out)
 {
-	rrc_options_t opts = {0};
 	rrc_status_t st;
+	int server_error = RRC_SRV_NONE;
+	cli_retry_t r;
 	cli_conn_opts_t resolved = *in;
 	const cli_conn_opts_t *o = &resolved;
 	int rc = cli_conn_opts_resolve(prog, &resolved);
@@ -305,23 +441,65 @@ int cli_connect(const char *prog, const cli_conn_opts_t *in, rrc_conn_t **out)
 		return rc;
 	}
 
-	opts.host = o->host;
-	opts.port = o->port;
-	opts.cert_file = o->cert;
-	opts.key_file = o->key;
-	opts.ca_file = o->ca;
-	opts.server_id = o->server_id;
-	opts.timeout_ms = o->timeout_ms;
-	st = rrc_connect(&opts, out);
+	retry_begin(&r, cli_timeout_ms(o));
+	st = open_conn(o, &r, false, out, &server_error);
 
 	if (st != RRC_OK) {
 		fprintf(stderr, "%s: cannot connect to %s:%u: %s\n", prog, o->host, (unsigned) o->port,
-		        rrc_strerror(st));
+		        st == RRC_ERR_SERVER ? rrc_server_strerror(server_error) : rrc_strerror(st));
 		connect_hint(prog, o, st);
-		return cli_status_exit(st);
+		return o->no_retry ? cli_status_exit(st) : cli_result_exit(st, server_error);
 	}
 
+	(void) rrc_set_timeout(*out, o->timeout_ms);
+	last_opts = resolved;
+	last_prog = prog;
 	return CLI_EXIT_OK;
+}
+
+void cli_retry_start(cli_retry_t *r, rrc_conn_t *c)
+{
+	uint32_t limit_ms = cli_timeout_ms(&last_opts);
+
+	retry_begin(r, limit_ms);
+	(void) rrc_set_timeout(c, limit_ms);
+}
+
+uint32_t cli_retry_left_ms(const cli_retry_t *r)
+{
+	return left_ms(r);
+}
+
+bool cli_retry(cli_retry_t *r, rrc_conn_t **c, rrc_status_t st)
+{
+	return cli_retry_on(r, c, st, st == RRC_ERR_SERVER ? rrc_last_server_error(*c) : RRC_SRV_NONE);
+}
+
+bool cli_retry_on(cli_retry_t *r, rrc_conn_t **c, rrc_status_t st, int server_error)
+{
+	if (!cli_not_taken(st, server_error) || !backoff(r)) {
+		return false;
+	}
+
+	if (server_error != RRC_SRV_STOPPING) {
+		return rrc_set_timeout(*c, left_ms(r)) == RRC_OK;
+	}
+
+	/* The node stops: a new connection to --host, which may be another node by then. */
+	rrc_conn_t *fresh = NULL;
+	int hello_error = RRC_SRV_NONE;
+	rrc_status_t cst = open_conn(&last_opts, r, true, &fresh, &hello_error);
+
+	if (cst != RRC_OK) {
+		fprintf(stderr, "%s: cannot connect again to %s:%u: %s\n", last_prog, last_opts.host,
+		        (unsigned) last_opts.port,
+		        cst == RRC_ERR_SERVER ? rrc_server_strerror(hello_error) : rrc_strerror(cst));
+		return false;
+	}
+
+	rrc_close(*c);
+	*c = fresh;
+	return true;
 }
 
 int cli_report(const char *prog, const rrc_conn_t *c, rrc_status_t st)
@@ -331,6 +509,9 @@ int cli_report(const char *prog, const rrc_conn_t *c, rrc_status_t st)
 	if (server_error == RRC_SRV_NO_LEADER) {
 		fprintf(stderr, "%s: no leader for the group of this request: " CLI_NO_LEADER_FIX "\n",
 		        prog);
+	} else if (cli_not_taken(st, server_error) && !last_opts.no_retry) {
+		fprintf(stderr, "%s: %s; nothing was changed (tried again until the -t limit)\n", prog,
+		        rrc_server_strerror(server_error));
 	} else if (st == RRC_ERR_SERVER) {
 		fprintf(stderr, "%s: the server refused the request: %s\n", prog,
 		        rrc_server_strerror(server_error));

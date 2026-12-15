@@ -228,7 +228,9 @@ int topic_create(int argc, char **argv)
 		return rc;
 	}
 
-	rrc_status_t st = rrc_topic_create(c, argv[optind], &topic, &made);
+	rrc_status_t st = RRC_OK;
+
+	CLI_RETRY(st, c, rrc_topic_create(c, argv[optind], &topic, &made));
 
 	if (st == RRC_ERR_SERVER && rrc_last_server_error(c) == RRC_SRV_EXT_MISSING) {
 		fputs("rr_topic: a node has not loaded the extension: no topic was created\n"

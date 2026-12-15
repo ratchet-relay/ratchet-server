@@ -15,7 +15,7 @@
 #
 # Exit codes, the table of CLI_EXIT_* in src/cli/cli_args.h: 0 done, 1 failed, 2 usage, 3 no
 # answer (rr_ctl status: not running), 4 committed but not finished within the wait, 5 dry run, 6
-# degraded, 7 unhealthy, 10 skipped.
+# degraded, 7 unhealthy, 8 not taken (busy or stopping within -t), 10 skipped.
 
 RR_OPERANDS=()
 

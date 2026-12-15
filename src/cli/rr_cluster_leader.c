@@ -20,12 +20,16 @@ static int report_refusal(rrc_conn_t *c, rrc_status_t st, const char *group)
 	return CLI_EXIT_FAIL;
 }
 
-int cluster_transfer_leader(rrc_conn_t *c, const char *group, const char *host, uint16_t port,
+int cluster_transfer_leader(rrc_conn_t **cp, const char *group, const char *host, uint16_t port,
                             uint32_t timeout_ms)
 {
 	rrc_leader_transfer_t t = {0};
 	int32_t leader = 0;
-	rrc_status_t st = rrc_leader_transfer(c, group, host, port, &t);
+	rrc_status_t st = RRC_OK;
+
+	CLI_RETRY(st, *cp, rrc_leader_transfer(*cp, group, host, port, &t));
+
+	rrc_conn_t *c = *cp;
 
 	if (st != RRC_OK) {
 		return report_refusal(c, st, group);

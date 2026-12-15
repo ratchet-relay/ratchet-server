@@ -57,6 +57,7 @@ CA that signed the server certificates, PEM (required).
 SPIFFE ID the server must present (default: check the chain only).
 .It Fl t , Fl -timeout Ns = Ns Ar SECONDS
 Limit for connect, read and write (default 10).
+A probe: rr_health asks once and does not try again.
 .It Fl -profile Ns = Ns Ar NAME
 Read the options left out from a profile (default:
 .Ev RR_PROFILE ,

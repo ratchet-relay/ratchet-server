@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "ratchet/core/endian.h"
 #include "ratchet/net/client_frame.h"
 #include "ratchet/net/frame.h"
 #include "ratchet/net/protocol.h"
@@ -102,23 +103,79 @@ static int expect_end(fs_conn_t *k)
 			   : 1;
 }
 
-static int accept_one(fs_t *fs, SSL_CTX *ctx, fs_conn_t *k)
+/* Accept within wait_ms, run TLS and read the hello. */
+static int accept_tls(fs_t *fs, SSL_CTX *ctx, fs_conn_t *k, uint32_t wait_ms)
 {
-	rr_net_server_hello_t sh = {
-	    RR_NET_CLIENT_VERSION, 0, 99, 1u << 20, 1u << 20, 1u << 20, 100, 60000};
-	uint8_t out[RR_NET_SERVER_HELLO_BYTES];
-
 	conn_close(k);
 
-	if (rr_socket_accept(&fs->listener, ACCEPT_MS, &k->sock) != RR_OK ||
+	if (rr_socket_accept(&fs->listener, wait_ms, &k->sock) != RR_OK ||
 	    rr_socket_set_timeout(&k->sock, IO_MS) != RR_OK) {
 		return 1;
 	}
 
 	k->ssl = SSL_new(ctx);
 
-	if (k->ssl == NULL || SSL_set_fd(k->ssl, k->sock.fd) != 1 || SSL_accept(k->ssl) != 1 ||
-	    expect_frame(k, RR_NET_FRAME_CLIENT_HELLO, NULL) != 0) {
+	return k->ssl == NULL || SSL_set_fd(k->ssl, k->sock.fd) != 1 || SSL_accept(k->ssl) != 1 ||
+	               expect_frame(k, RR_NET_FRAME_CLIENT_HELLO, NULL) != 0
+	           ? 1
+			   : 0;
+}
+
+static int refuse_one(fs_t *fs, SSL_CTX *ctx, fs_conn_t *k, const fs_step_t *s)
+{
+	if (accept_tls(fs, ctx, k, ACCEPT_MS) != 0 ||
+	    send_frame(k, RR_NET_FRAME_ERROR, s->data, s->len) != 0) {
+		return 1;
+	}
+
+	conn_close(k);
+	return 0;
+}
+
+static int refuse_all(fs_t *fs, SSL_CTX *ctx, fs_conn_t *k, const fs_step_t *s)
+{
+	while (accept_tls(fs, ctx, k, s->ms) == 0) {
+		if (send_frame(k, RR_NET_FRAME_ERROR, s->data, s->len) != 0) {
+			return 1;
+		}
+
+		conn_close(k);
+		atomic_fetch_add(&fs->repeats, 1u);
+	}
+
+	conn_close(k);
+	return 0;
+}
+
+static int error_all(fs_t *fs, fs_conn_t *k, const fs_step_t *s)
+{
+	fs_capture_t cap;
+	uint8_t out[RR_NET_ERROR_BYTES];
+
+	while (expect_frame(k, s->type, &cap) == 0) {
+		rr_net_error_t e = {cap.len >= 4u ? rr_get_le32(cap.body) : 0,
+		                    s->len >= 2u ? rr_get_le16(s->data) : 0};
+
+		rr_net_error_encode(&e, out);
+
+		if (send_frame(k, RR_NET_FRAME_ERROR, out, sizeof(out)) != 0) {
+			return 1;
+		}
+
+		atomic_fetch_add(&fs->repeats, 1u);
+	}
+
+	conn_close(k);
+	return 0;
+}
+
+static int accept_one(fs_t *fs, SSL_CTX *ctx, fs_conn_t *k)
+{
+	rr_net_server_hello_t sh = {
+	    RR_NET_CLIENT_VERSION, 0, 99, 1u << 20, 1u << 20, 1u << 20, 100, 60000};
+	uint8_t out[RR_NET_SERVER_HELLO_BYTES];
+
+	if (accept_tls(fs, ctx, k, ACCEPT_MS) != 0) {
 		return 1;
 	}
 
@@ -131,6 +188,12 @@ static int run_step(fs_t *fs, SSL_CTX *ctx, fs_conn_t *k, const fs_step_t *s)
 	switch (s->op) {
 		case FS_ACCEPT:
 			return accept_one(fs, ctx, k);
+		case FS_REFUSE:
+			return refuse_one(fs, ctx, k, s);
+		case FS_REFUSE_ALL:
+			return refuse_all(fs, ctx, k, s);
+		case FS_ERROR_ALL:
+			return error_all(fs, k, s);
 		case FS_EXPECT:
 			return expect_frame(k, s->type, s->capture);
 		case FS_SEND:

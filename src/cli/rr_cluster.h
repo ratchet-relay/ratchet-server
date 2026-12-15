@@ -15,14 +15,16 @@ void cluster_usage(FILE *to, const char *cmd);
 /* Sort the nodes by id and print them as a table. in_group: the members of one group, indented. */
 void cluster_print_nodes(rrc_node_t *nodes, size_t count, bool in_group);
 
-/* list-groups on an open connection. Returns an exit code. */
-int cluster_list_groups(rrc_conn_t *c);
+/* list-groups on an open connection, which a retry may replace (CLI_RETRY). Returns an exit code.
+ */
+int cluster_list_groups(rrc_conn_t **c);
 
 /*
  * transfer-leader on an open connection: start the transfer, then wait at most timeout_ms for the
- * group to have a leader. host NULL and port 0 let the leader pick. Returns an exit code.
+ * group to have a leader. host NULL and port 0 let the leader pick. A retry of the start may
+ * replace the connection (CLI_RETRY). Returns an exit code.
  */
-int cluster_transfer_leader(rrc_conn_t *c, const char *group, const char *host, uint16_t port,
+int cluster_transfer_leader(rrc_conn_t **c, const char *group, const char *host, uint16_t port,
                             uint32_t timeout_ms);
 
 /* argv[0] is the name of the subcommand. Returns an exit code. */

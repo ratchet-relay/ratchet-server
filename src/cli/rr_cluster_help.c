@@ -22,7 +22,7 @@ static const char node_text[] =
 static const char membership_text[] =
     "You need admin on \"*\". The leader accepts the change and answers at once: run\n"
     "list-nodes to see the result. The exit code is 0 when the leader accepted the change, 1\n"
-    "when it refused.\n\n";
+    "when it refused, 8 when it did not take the change within -t (nothing changed).\n\n";
 
 static const char settings_options[] =
     "  --max-frame-bytes=SIZE largest piece of a message in one frame on a node link, 64KB\n"
@@ -92,7 +92,7 @@ static const help_t helps[] = {
 	 "--min-voters above the voters is refused: run add-node first. A lower --max-groups keeps\n"
 	 "the groups that exist.\n\n"
 	 "The exit code is 0 when the leader accepted the change (run show-settings to see it), 1\n"
-	 "when it refused.\n\n",
+	 "when it refused, 8 when it did not take the change within -t (nothing changed).\n\n",
 	 NULL},
     {"add-node", "[--read-only] --node=HOST:PORT [options]", "add a node to the cluster",
 	 "Add the node that listens at HOST:PORT. The leader makes it a voter by itself once it has\n"
@@ -121,7 +121,8 @@ static const help_t helps[] = {
 	 "transfer ends, at most one election timeout. You need admin on \"*\". The tool waits for\n"
 	 "the new leader, at most -t.\n\n"
 	 "The exit code is 0 when the voter leads, 1 when the leader refused, the transfer timed\n"
-	 "out or another voter won, 4 when -t passed first.\n\n",
+	 "out or another voter won, 4 when -t passed first, 8 when the leader did not take the\n"
+	 "transfer within -t (another one ran: nothing changed).\n\n",
 	 "  --group=NAME           the group, cluster for the cluster group (required)\n"
 	 "  --node=HOST:PORT       the voter to make leader (default: the leader picks)\n"},
     {"resolve-txn", "--id=GROUP:INDEX --abort [--force] [options]",

@@ -464,7 +464,18 @@ static int test_exit_codes(void)
 	CHECK(cli_status_exit(RRC_ERR_PROTOCOL) == CLI_EXIT_FAIL);
 	CHECK(cli_status_exit(RRC_ERR_SERVER) == CLI_EXIT_FAIL);
 	CHECK(cli_result_exit(RRC_ERR_SERVER, RRC_SRV_NO_LEADER) == CLI_EXIT_NO_ANSWER);
-	CHECK(cli_result_exit(RRC_ERR_SERVER, RRC_SRV_BUSY) == CLI_EXIT_FAIL);
+	CHECK(cli_result_exit(RRC_ERR_SERVER, RRC_SRV_BUSY) == CLI_EXIT_NOT_TAKEN);
+	CHECK(cli_result_exit(RRC_ERR_SERVER, RRC_SRV_STOPPING) == CLI_EXIT_NOT_TAKEN);
+	CHECK(cli_result_exit(RRC_ERR_SERVER, RRC_SRV_NOT_ACCEPTING) == CLI_EXIT_FAIL);
+	CHECK(cli_result_exit(RRC_ERR_SERVER, RRC_SRV_DENIED) == CLI_EXIT_FAIL);
+	CHECK(cli_not_taken(RRC_ERR_SERVER, RRC_SRV_BUSY) &&
+	      cli_not_taken(RRC_ERR_SERVER, RRC_SRV_STOPPING) &&
+	      cli_not_taken(RRC_ERR_SERVER, RRC_SRV_NO_LEADER));
+	CHECK(!cli_not_taken(RRC_ERR_TIMEOUT, RRC_SRV_NONE) &&
+	      !cli_not_taken(RRC_ERR_IO, RRC_SRV_NONE) &&
+	      !cli_not_taken(RRC_ERR_SERVER, RRC_SRV_DENIED) &&
+	      !cli_not_taken(RRC_ERR_SERVER, RRC_SRV_NOT_ACCEPTING) &&
+	      !cli_not_taken(RRC_ERR_REDIRECTS, RRC_SRV_NONE));
 	CHECK(cli_result_exit(RRC_ERR_REDIRECTS, RRC_SRV_NONE) == CLI_EXIT_NO_ANSWER);
 	CHECK(cli_result_exit(RRC_OK, RRC_SRV_NONE) == CLI_EXIT_OK);
 	CHECK(cli_status_exit(RRC_ERR_IDENTITY) == CLI_EXIT_FAIL);

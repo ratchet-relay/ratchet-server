@@ -117,13 +117,15 @@ static int node_arg(const char *value, char *host, uint16_t *port)
 	return 0;
 }
 
-static int show_settings(rrc_conn_t *c)
+static int show_settings(rrc_conn_t **c)
 {
 	rrc_cluster_settings_t s;
-	rrc_status_t st = rrc_cluster_settings(c, &s);
+	rrc_status_t st = RRC_OK;
+
+	CLI_RETRY(st, *c, rrc_cluster_settings(*c, &s));
 
 	if (st != RRC_OK) {
-		return cli_report("rr_cluster", c, st);
+		return cli_report("rr_cluster", *c, st);
 	}
 
 	printf("max_frame_bytes = %llu\nmax_inflight_appends = %llu\nmin_voters = %llu\n"
@@ -133,7 +135,7 @@ static int show_settings(rrc_conn_t *c)
 	return 0;
 }
 
-static int set_setting(rrc_conn_t *c, uint16_t key, const rrc_cluster_settings_t *s)
+static int set_setting(rrc_conn_t **c, uint16_t key, const rrc_cluster_settings_t *s)
 {
 	const char *name;
 	uint64_t value;
@@ -158,9 +160,11 @@ static int set_setting(rrc_conn_t *c, uint16_t key, const rrc_cluster_settings_t
 	}
 
 	int restart = 0;
-	rrc_status_t st = rrc_set_setting(c, key, value, &restart);
+	rrc_status_t st = RRC_OK;
 
-	if (st == RRC_ERR_SERVER && rrc_last_server_error(c) == RRC_SRV_MIN_VOTERS_ABOVE) {
+	CLI_RETRY(st, *c, rrc_set_setting(*c, key, value, &restart));
+
+	if (st == RRC_ERR_SERVER && rrc_last_server_error(*c) == RRC_SRV_MIN_VOTERS_ABOVE) {
 		fprintf(stderr,
 		        "rr_cluster: min_voters = %llu is above the voters of the cluster: to raise the "
 		        "voters, run add-node first, then set min_voters\n",
@@ -169,7 +173,7 @@ static int set_setting(rrc_conn_t *c, uint16_t key, const rrc_cluster_settings_t
 	}
 
 	if (st != RRC_OK) {
-		return cli_report("rr_cluster", c, st);
+		return cli_report("rr_cluster", *c, st);
 	}
 
 	printf("rr_cluster: the leader accepted %s = %llu\n", name, (unsigned long long) value);
@@ -207,15 +211,17 @@ void cluster_print_nodes(rrc_node_t *nodes, size_t count, bool in_group)
 	}
 }
 
-static int list_nodes(rrc_conn_t *c)
+static int list_nodes(rrc_conn_t **c)
 {
 	rrc_node_t *nodes = NULL;
 	size_t count = 0;
 	int exit_code = 0;
-	rrc_status_t st = rrc_node_list(c, &nodes, &count);
+	rrc_status_t st = RRC_OK;
+
+	CLI_RETRY(st, *c, rrc_node_list(*c, &nodes, &count));
 
 	if (st != RRC_OK) {
-		return cli_report("rr_cluster", c, st);
+		return cli_report("rr_cluster", *c, st);
 	}
 
 	cluster_print_nodes(nodes, count, false);
@@ -258,18 +264,21 @@ static void hint_led_groups(rrc_conn_t *c, const char *host, uint16_t port)
 	}
 }
 
-static int change_node(rrc_conn_t *c, command_t cmd, const char *host, uint16_t port, int read_only)
+static int change_node(rrc_conn_t **cp, command_t cmd, const char *host, uint16_t port,
+                       int read_only)
 {
 	int32_t node_id = 0;
-	rrc_status_t st;
+	rrc_status_t st = RRC_OK;
 
 	if (cmd == CMD_ADD) {
-		st = rrc_node_add(c, host, port, read_only, &node_id);
+		CLI_RETRY(st, *cp, rrc_node_add(*cp, host, port, read_only, &node_id));
 	} else if (cmd == CMD_PROMOTE) {
-		st = rrc_node_promote(c, host, port, &node_id);
+		CLI_RETRY(st, *cp, rrc_node_promote(*cp, host, port, &node_id));
 	} else {
-		st = rrc_node_drop(c, host, port, &node_id);
+		CLI_RETRY(st, *cp, rrc_node_drop(*cp, host, port, &node_id));
 	}
+
+	rrc_conn_t *c = *cp;
 
 	if (st == RRC_ERR_SERVER && rrc_last_server_error(c) == RRC_SRV_MIN_VOTERS_FLOOR) {
 		rrc_cluster_settings_t s = {0};
@@ -395,13 +404,19 @@ static int report_wait(const rrc_found_node_t *nodes, size_t count, uint32_t wai
 	return CLI_EXIT_NOT_FINISHED;
 }
 
-/* Gives a forming node the member list of the cluster. A node that is listed already is skipped. */
-static int join_step(const cli_conn_opts_t *conn, rrc_conn_t *c, const char *host, uint16_t port)
+/*
+ * Gives a forming node the member list of the cluster. A node that is listed already is skipped.
+ * Tried again within -t while the cluster still lists the node (its drop-node has not applied yet)
+ * or the cluster did not take a read: nothing was changed in either case.
+ */
+static int join_step(const cli_conn_opts_t *conn, rrc_conn_t **c, const char *host, uint16_t port)
 {
 	rrc_options_t base = {0};
 	rrc_found_joiner_t j;
 	rrc_found_node_t node = {.port = port};
 	rrc_status_t st;
+	cli_retry_t r;
+	int code = RRC_SRV_NONE;
 
 	base.host = conn->host;
 	base.port = conn->port;
@@ -409,9 +424,22 @@ static int join_step(const cli_conn_opts_t *conn, rrc_conn_t *c, const char *hos
 	base.key_file = conn->key;
 	base.ca_file = conn->ca;
 	base.server_id = conn->server_id;
-	base.timeout_ms = conn->timeout_ms;
 	snprintf(node.host, sizeof(node.host), "%s", host);
-	st = rrc_found_joiner(c, &base, host, port, &j);
+	cli_retry_start(&r, *c);
+
+	for (;;) {
+		base.timeout_ms = cli_retry_left_ms(&r);
+		st = rrc_found_joiner(*c, &base, host, port, &j);
+
+		/* A refusal of the new node is in j; one of the cluster is on the connection. */
+		code = j.server_error != RRC_SRV_NONE || st != RRC_ERR_SERVER ? j.server_error
+		                                                              : rrc_last_server_error(*c);
+		bool listed = st == RRC_ERR_SERVER && j.server_error == RRC_SRV_BUSY;
+
+		if (!(listed || j.server_error == RRC_SRV_NONE) || !cli_retry_on(&r, c, st, code)) {
+			break;
+		}
+	}
 
 	if (st == RRC_ERR_ARG && j.voters < 2) {
 		fprintf(stderr,
@@ -424,16 +452,16 @@ static int join_step(const cli_conn_opts_t *conn, rrc_conn_t *c, const char *hos
 	if (st == RRC_ERR_SERVER && j.server_error == RRC_SRV_BUSY) {
 		fprintf(stderr,
 		        "rr_cluster: the cluster still lists %s:%u while the node is forming: its "
-		        "drop-node has not applied yet. Nothing was changed: run add-node again in a "
-		        "moment\n",
+		        "drop-node has not applied within the -t limit. Nothing was changed: run add-node "
+		        "again in a moment\n",
 		        host, (unsigned) port);
-		return CLI_EXIT_FAIL;
+		return CLI_EXIT_NOT_TAKEN;
 	}
 
 	if (st != RRC_OK) {
-		print_refusal("the member list", &node, st, j.server_error);
+		print_refusal("the member list", &node, st, code);
 		fprintf(stderr, "  the node %s:%u was not added\n", host, (unsigned) port);
-		return cli_result_exit(st, j.server_error);
+		return cli_result_exit(st, code);
 	}
 
 	return 0;
@@ -851,20 +879,20 @@ int main(int argc, char **argv)
 		return code;
 	}
 
-	exit_code = cmd == CMD_ADD ? join_step(&conn, c, node_host, node_port) : 0;
+	exit_code = cmd == CMD_ADD ? join_step(&conn, &c, node_host, node_port) : 0;
 
 	if (exit_code == 0 && cmd == CMD_SHOW) {
-		exit_code = show_settings(c);
+		exit_code = show_settings(&c);
 	} else if (exit_code == 0 && cmd == CMD_GROUPS) {
-		exit_code = cluster_list_groups(c);
+		exit_code = cluster_list_groups(&c);
 	} else if (exit_code == 0 && cmd == CMD_TRANSFER) {
-		exit_code = cluster_transfer_leader(c, group, node_count > 0 ? node_host : NULL, node_port,
+		exit_code = cluster_transfer_leader(&c, group, node_count > 0 ? node_host : NULL, node_port,
 		                                    cli_timeout_ms(&conn));
 	} else if (exit_code == 0 && cmd == CMD_SET) {
-		exit_code = set_setting(c, set_key, &settings);
+		exit_code = set_setting(&c, set_key, &settings);
 	} else if (exit_code == 0) {
-		exit_code =
-		    cmd == CMD_LIST ? list_nodes(c) : change_node(c, cmd, node_host, node_port, read_only);
+		exit_code = cmd == CMD_LIST ? list_nodes(&c)
+		                            : change_node(&c, cmd, node_host, node_port, read_only);
 	}
 
 	rrc_close(c);

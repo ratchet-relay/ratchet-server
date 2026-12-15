@@ -36,6 +36,29 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-14 · (this commit) · C API and tool behavior: rrc_connect_ex, rrc_set_timeout; the tools retry what was not taken
+
+- C API: new `rrc_connect_ex(opts, &conn, &server_error)`: as `rrc_connect`, and when the node
+  refuses the hello (`RRC_ERR_SERVER`) it gives the code, `RRC_SRV_STOPPING` or
+  `RRC_SRV_NOT_ACCEPTING`. Before, the code was lost with the connection. Impact: Optional.
+- C API: new `rrc_set_timeout(conn, ms)`: changes the connect, read and write limit of an open
+  connection (0 means 10,000), at once. Impact: Optional.
+- Tool behavior: `rr_topic`, `rr_acl`, `rr_publish`, `rr_protobuf` and `rr_cluster` try a request
+  again when the node did not take it: `BUSY`, `NO_LEADER` (after the library's own tries) and
+  `STOPPING` (on a new connection to `--host`, also across a restart; a first connect refused with
+  `STOPPING` too). Backoff from 100 ms, doubled to 1 s, plus up to a quarter at random. Each
+  request may use all of `-t`: no try starts and no wait ends after it, and each try gets only the
+  time left. The library's `NO_LEADER` tries can pass `-t` by about 1.5 s until issue 245. A
+  timeout, a lost connection or any other refusal is never retried. `start-cluster` and
+  `rr_health` (a probe) do not retry. Impact: None for SDKs; scripts that ran their own retry
+  loop around a tool can drop it.
+- Tool behavior: new exit code 8: the node did not take the request within `-t` (busy or
+  stopping): nothing changed, run it again. Before, `BUSY` and `STOPPING` gave 1, and a
+  `STOPPING` hello gave 1 as "cannot connect". `NO_LEADER` keeps 3. `rr_health` keeps 1.
+  `rr_cluster add-node` while the cluster still lists the node (its drop has not applied) is now
+  retried and gives 8, no longer 1. `rr_cluster resolve-txn` no longer says "the outcome is
+  unknown" on a refusal. Impact: None for SDKs; scripts that test exit codes.
+
 ### 2026-12-14 · (this commit) · Protocol, server behavior and C API: BUSY means not taken; STOPPING
 
 - Protocol: `BUSY` (6) now has one meaning: the request was not taken (never logged, or its log

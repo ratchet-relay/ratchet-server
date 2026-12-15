@@ -149,7 +149,9 @@ int topic_list(int argc, char **argv)
 		return rc;
 	}
 
-	rrc_status_t st = rrc_topic_list(c, pattern, &topics, &count);
+	rrc_status_t st = RRC_OK;
+
+	CLI_RETRY(st, c, rrc_topic_list(c, pattern, &topics, &count));
 
 	if (st != RRC_OK) {
 		rc = cli_report("rr_topic", c, st);
@@ -199,7 +201,9 @@ int topic_show(int argc, char **argv)
 		return rc;
 	}
 
-	rrc_status_t st = rrc_topic_list(c, name, &topics, &count);
+	rrc_status_t st = RRC_OK;
+
+	CLI_RETRY(st, c, rrc_topic_list(c, name, &topics, &count));
 
 	if (st != RRC_OK) {
 		rc = cli_report("rr_topic", c, st);

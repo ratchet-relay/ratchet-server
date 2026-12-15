@@ -68,6 +68,14 @@ target_link_libraries(test_request_retry PRIVATE rr_testcluster rr_client OpenSS
 add_test(NAME request_retry COMMAND test_request_retry)
 set_tests_properties(request_retry PROPERTIES TIMEOUT 60)
 
+add_executable(test_cli_retry test_cli_retry.c fakeserver.c)
+target_compile_definitions(test_cli_retry PRIVATE RR_TOPIC_PATH="$<TARGET_FILE:rr_topic>"
+	RR_HEALTH_PATH="$<TARGET_FILE:rr_health>")
+target_link_libraries(test_cli_retry PRIVATE rr_testcluster rr_client OpenSSL::SSL OpenSSL::Crypto)
+add_dependencies(test_cli_retry rr_topic rr_health)
+add_test(NAME cli_retry COMMAND test_cli_retry)
+set_tests_properties(cli_retry PROPERTIES TIMEOUT 120)
+
 add_executable(test_rr_cluster test_rr_cluster.c ../net/testclient.c)
 target_compile_definitions(test_rr_cluster PRIVATE RR_CLUSTER_PATH="$<TARGET_FILE:rr_cluster>")
 target_link_libraries(test_rr_cluster PRIVATE rr_testcluster rr_client)
@@ -84,7 +92,7 @@ add_test(NAME rr_protobuf_tool COMMAND test_rr_protobuf)
 set_tests_properties(rr_protobuf_tool PROPERTIES TIMEOUT 180)
 
 # The tools must not read a profile of the user who runs the tests.
-set_tests_properties(rr_topic rr_acl rr_publish rr_health rr_cluster rr_protobuf_tool PROPERTIES
-	ENVIRONMENT "XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/testdata/no-profiles;RR_PROFILE=")
+set_tests_properties(rr_topic rr_acl rr_publish rr_health rr_cluster rr_protobuf_tool cli_retry
+	PROPERTIES ENVIRONMENT "XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/testdata/no-profiles;RR_PROFILE=")
 
 rr_apply_quarantine()

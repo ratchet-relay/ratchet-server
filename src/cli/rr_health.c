@@ -7,18 +7,19 @@
 
 static void usage(FILE *to)
 {
-	fputs("Usage: rr_health [options]\n\n"
-	      "Ask the node that you connect to for its health. You need monitor or admin on \"*\".\n"
-	      "Prints ok, degraded or unhealthy with the reasons. The exit code is 0 for ok, 6 for\n"
-	      "degraded, 7 for unhealthy, 3 when the node gives no answer, 1 when it refuses (or a\n"
-	      "TLS file cannot be read), 2 for a usage error.\n"
-	      "With the reason \"group not open\" the node serves its other groups: a data group that\n"
-	      "lists it is not open on it. rr_cluster list-groups shows which group.\n\n"
-	      "  -h, --help              show this text\n"
-	      "  -v, --version           show the version\n\n",
-	      to);
+	fputs(
+	    "Usage: rr_health [options]\n\n"
+	    "Ask the node that you connect to for its health. You need monitor or admin on \"*\".\n"
+	    "Prints ok, degraded or unhealthy with the reasons. The exit code is 0 for ok, 6 for\n"
+	    "degraded, 7 for unhealthy, 3 when the node gives no answer, 1 when it refuses (or a\n"
+	    "TLS file cannot be read), 2 for a usage error. It asks once: a probe is not tried again.\n"
+	    "With the reason \"group not open\" the node serves its other groups: a data group that\n"
+	    "lists it is not open on it. rr_cluster list-groups shows which group.\n\n"
+	    "  -h, --help              show this text\n"
+	    "  -v, --version           show the version\n\n",
+	    to);
 
-	cli_conn_opts_usage(to);
+	cli_conn_opts_usage_no_retry(to);
 }
 
 static void print_reasons(uint32_t reasons)
@@ -87,6 +88,9 @@ int main(int argc, char **argv)
 		return CLI_EXIT_USAGE;
 	}
 
+	/* A probe: one try, and its caller decides what to do next. */
+	conn.no_retry = true;
+
 	int rc = cli_connect("rr_health", &conn, &c);
 
 	if (rc != CLI_EXIT_OK) {
@@ -97,6 +101,7 @@ int main(int argc, char **argv)
 
 	if (st != RRC_OK) {
 		rc = cli_report("rr_health", c, st);
+		rc = rc == CLI_EXIT_NOT_TAKEN ? CLI_EXIT_FAIL : rc;
 		rrc_close(c);
 		return rc;
 	}

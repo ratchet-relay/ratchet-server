@@ -16,6 +16,7 @@
 #define CLI_EXIT_DRY_RUN 5      /* nothing changed: run it again with --force */
 #define CLI_EXIT_DEGRADED 6     /* works, but not fully: degraded, no report, over a budget */
 #define CLI_EXIT_UNHEALTHY 7    /* unhealthy */
+#define CLI_EXIT_NOT_TAKEN 8    /* not taken (busy, stopping) within -t: nothing changed */
 #define CLI_EXIT_SKIPPED 10     /* nothing was looked at (ratchetize --register) */
 
 /* Option codes above the range of a character. A tool must not use these for its own options. */

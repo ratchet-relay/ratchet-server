@@ -46,6 +46,15 @@ void rrc_close(rrc_conn_t *c)
 
 rrc_status_t rrc_connect(const rrc_options_t *opts, rrc_conn_t **out)
 {
+	return rrc_connect_ex(opts, out, NULL);
+}
+
+rrc_status_t rrc_connect_ex(const rrc_options_t *opts, rrc_conn_t **out, int *server_error)
+{
+	if (server_error != NULL) {
+		*server_error = RRC_SRV_NONE;
+	}
+
 	if (!options_valid(opts) || out == NULL) {
 		return RRC_ERR_ARG;
 	}
@@ -77,11 +86,30 @@ rrc_status_t rrc_connect(const rrc_options_t *opts, rrc_conn_t **out)
 	}
 
 	if (rc != RRC_OK) {
+		if (rc == RRC_ERR_SERVER && server_error != NULL) {
+			*server_error = c->server_error;
+		}
+
 		rrc_close(c);
 		return rc;
 	}
 
 	*out = c;
+	return RRC_OK;
+}
+
+rrc_status_t rrc_set_timeout(rrc_conn_t *c, uint32_t timeout_ms)
+{
+	if (c == NULL) {
+		return RRC_ERR_ARG;
+	}
+
+	c->timeout_ms = timeout_ms != 0 ? timeout_ms : RRC_TIMEOUT_MS_DEFAULT;
+
+	if (c->sock.fd >= 0 && rr_socket_set_timeout(&c->sock, c->timeout_ms) != RR_OK) {
+		return RRC_ERR_IO;
+	}
+
 	return RRC_OK;
 }
 

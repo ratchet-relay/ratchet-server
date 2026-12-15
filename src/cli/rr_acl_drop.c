@@ -131,7 +131,7 @@ int acl_drop(int argc, char **argv)
 		return rc;
 	}
 
-	rc = acl_apply("rr_acl", c, NULL, plan_drop, &d, &done, &before, &before_n);
+	rc = acl_apply("rr_acl", &c, NULL, plan_drop, &d, &done, &before, &before_n);
 
 	if (rc == CLI_EXIT_OK) {
 		printf("removed the rules of %s (ACL version %llu, log index %llu):\n", d.principal,

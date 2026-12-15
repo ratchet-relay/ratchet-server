@@ -196,11 +196,14 @@ int acl_alter(int argc, char **argv)
 		return rc;
 	}
 
-	rc = acl_apply("rr_acl", c, NULL, plan_alter, &plan, &done, &before, &before_n);
+	rc = acl_apply("rr_acl", &c, NULL, plan_alter, &plan, &done, &before, &before_n);
 
 	if (rc == CLI_EXIT_OK) {
-		rrc_status_t st =
-		    done.log_index == 0 ? RRC_OK : rrc_acl_list(c, principal, &after, &after_n, &version);
+		rrc_status_t st = RRC_OK;
+
+		if (done.log_index != 0) {
+			CLI_RETRY(st, c, rrc_acl_list(c, principal, &after, &after_n, &version));
+		}
 
 		if (st == RRC_ERR_SERVER && rrc_last_server_error(c) == RRC_SRV_DENIED) {
 			printf("rules of %s before:\n", principal);
