@@ -397,6 +397,22 @@ static int drop_until_ok(int slot)
 	return 1;
 }
 
+/* transfer-leader through node 1; a new leader lacks its peers' answers, so it says ask later. */
+static int transfer_when_ready(const char *args, const char *timeout)
+{
+	int rc = run_timeout("admin", tc_ports[1], args, timeout);
+
+	for (int t = 0; t < 150 && rc == 1 &&
+	                (output_has("ask again later") ||
+	                 output_has("no other voter of the group is healthy and caught up"));
+	     t++) {
+		rr_clock_sleep_ms(100);
+		rc = run_timeout("admin", tc_ports[1], args, timeout);
+	}
+
+	return rc;
+}
+
 /* The victim leads billing: drop-node is refused and names the group, until another leads it. */
 static int drop_billing_leader(int victim)
 {
@@ -405,7 +421,7 @@ static int drop_billing_leader(int victim)
 
 	snprintf(args, sizeof(args), "transfer-leader --group=billing --node=127.0.0.1:%u",
 	         (unsigned) tc_ports[victim]);
-	CHECK(run_admin(args) == 0 && output_has("leads group billing"));
+	CHECK(transfer_when_ready(args, "--timeout=20") == 0 && output_has("leads group billing"));
 	snprintf(args, sizeof(args), "drop-node --node=127.0.0.1:%u", (unsigned) tc_ports[victim]);
 
 	for (int t = 0; t < 150; t++) {
@@ -420,7 +436,8 @@ static int drop_billing_leader(int victim)
 
 	CHECK(rc == 1 && output_has("leader cannot be removed") &&
 	      output_has("transfer-leader --group=billing"));
-	CHECK(run_admin("transfer-leader --group=billing") == 0 && output_has("leads group billing"));
+	CHECK(transfer_when_ready("transfer-leader --group=billing", "--timeout=20") == 0 &&
+	      output_has("leads group billing"));
 	return drop_until_ok(victim);
 }
 
@@ -793,7 +810,7 @@ static int transfer_phase(void)
 	CHECK(run_admin("transfer-leader --group=billing --node=127.0.0.1:9") == 1 &&
 	      output_has("not a member"));
 	CHECK(run_admin("transfer-leader --group=billing") == 0 && output_has("leads group billing"));
-	CHECK(run_timeout("admin", tc_ports[1], "transfer-leader --group=billing", "") == 0 &&
+	CHECK(transfer_when_ready("transfer-leader --group=billing", "") == 0 &&
 	      output_has("leads group billing"));
 
 	snprintf(args, sizeof(args), "transfer-leader --group=cluster --node=127.0.0.1:%u",
