@@ -970,6 +970,7 @@ static int test_threads(void)
 #define SLEEP(ms) {FS_SLEEP, 0, NULL, 0, (ms), NULL}
 #define KEYS() {FS_KEYS, 0, NULL, 0, 0, NULL}
 #define END() {FS_END, 0, NULL, 0, 0, NULL}
+#define REFUSE(data, len) {FS_REFUSE, 0, (data), (len), 0, NULL}
 #define STEPS_MAX 16u
 
 static void sub_ok(uint8_t *out, uint32_t rid, uint32_t generation, uint32_t max_messages)
@@ -1257,6 +1258,25 @@ static int test_fake_open(void)
 	                            SEND(RR_NET_FRAME_REDIRECT, redirect, redirect_len),
 	                            ACCEPT()};
 	fs_step_t loop_sized[10];
+	uint8_t e0[RR_NET_ERROR_BYTES];
+	const fs_step_t hello_refused[1] = {REFUSE(e0, sizeof(e0))};
+
+	/* A refused hello gives its code, with or without a place for it, and no consumer. */
+	error_body(e0, 0, RR_NET_ERR_STOPPING);
+	CHECK(fs_listen(&fs) == 0);
+	CHECK(fake_open_gives(hello_refused, 1, 0, RRC_ERR_SERVER, RRC_SRV_STOPPING, &fs) == 0);
+	CHECK(fs_listen(&fs) == 0);
+	CHECK(fs_start(&fs, FAKE_ROOT "/server.crt", FAKE_ROOT "/server.key", FAKE_ROOT "/ca.crt",
+	               hello_refused, 1) == 0);
+	{
+		opt_t u;
+		rrc_consumer_t *c = NULL;
+
+		fake_opts(&u, fs.port, 5000);
+		CHECK(rrc_consumer_open(&u.o, "orders", "app", NULL, &c, NULL) == RRC_ERR_SERVER);
+		CHECK(c == NULL);
+	}
+	CHECK(fs_join(&fs) == 0);
 
 	/* A refusal gives its code, and no consumer. */
 	error_body(e1, 1, RR_NET_ERR_DENIED);
