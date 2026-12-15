@@ -24,9 +24,21 @@
 /* Runs on the flusher thread, after the synced index is published. The flusher logs a failure. */
 static void on_flushed(rr_flush_req_t *req, rr_status_t st)
 {
-	struct rr_server *srv = req->ctx;
+	rr_server_group_t *g = req->ctx;
+	struct rr_server *srv = g->srv;
 
-	RR_UNUSED(st);
+	if (st == RR_ERR_NOSPACE) {
+		uint64_t from = atomic_load_explicit(&g->give_from, memory_order_relaxed);
+
+		if (from == 0 || req->expected_index < from) {
+			atomic_store_explicit(&g->give_term, req->term, memory_order_relaxed);
+			atomic_store_explicit(&g->give_from, req->expected_index, memory_order_relaxed);
+		}
+	}
+
+	uint64_t answered = atomic_load_explicit(&g->writes_answered, memory_order_relaxed);
+
+	atomic_store_explicit(&g->writes_answered, answered + 1u, memory_order_release);
 	rr_pool_put_remote(srv->reqs, req);
 	rr_server_wake(srv);
 }
@@ -65,8 +77,9 @@ static rr_status_t ops_write(void *ctx, const rr_consensus_entry_t *e)
 	rr_server_group_t *g = ctx;
 	struct rr_server *srv = g->srv;
 
-	/* The request pool serves every group: a log that waits for disk space must not hold slots. */
-	if (rr_flusher_full(g->flusher)) {
+	/* One pool serves every group; a given-back append must come before any later one. */
+	if (rr_flusher_full(g->flusher) ||
+	    atomic_load_explicit(&g->give_from, memory_order_relaxed) != 0) {
 		return RR_ERR_NOSPACE;
 	}
 
@@ -89,12 +102,14 @@ static rr_status_t ops_write(void *ctx, const rr_consensus_entry_t *e)
 	req->payload_len = e->payload_len;
 	req->expected_index = e->index;
 	req->done = on_flushed;
-	req->ctx = srv;
+	req->ctx = g;
 
 	st = rr_flusher_submit(g->flusher, req);
 
 	if (st != RR_OK) {
 		rr_pool_put(srv->reqs, req);
+	} else {
+		g->writes_sent++;
 	}
 
 	return st;

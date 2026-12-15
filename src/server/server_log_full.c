@@ -47,8 +47,32 @@ static void hand_off(rr_server_group_t *g, char *note, size_t cap)
 	}
 }
 
+/* Until every append sent is answered, one still queued may come after a given-back one. */
+static void pass_back(rr_server_group_t *g)
+{
+	if (atomic_load_explicit(&g->give_from, memory_order_relaxed) == 0 ||
+	    atomic_load_explicit(&g->writes_answered, memory_order_acquire) != g->writes_sent) {
+		return;
+	}
+
+	uint64_t from = atomic_load_explicit(&g->give_from, memory_order_relaxed);
+	uint64_t term = atomic_load_explicit(&g->give_term, memory_order_relaxed);
+
+	atomic_store_explicit(&g->give_from, 0, memory_order_relaxed);
+
+	bool again = rr_consensus_rewrite_from(g->consensus, from, term);
+
+	RR_LOG_DEBUG("the log writer gave back the entries from index %llu, %s (group = %u)",
+	             (unsigned long long) from,
+	             again ? "they are written again" : "a truncate replaced them", (unsigned) g->id);
+}
+
 void rr_srvfull_tick(rr_server_group_t *g)
 {
+	if (g->consensus != NULL) {
+		pass_back(g);
+	}
+
 	bool full = g->flusher != NULL && g->consensus != NULL && rr_flusher_full(g->flusher);
 	const struct rr_server *srv = g->srv;
 	uint64_t now = 0;

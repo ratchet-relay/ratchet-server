@@ -92,6 +92,22 @@ rr_status_t rr_cons_log_write_held(rr_consensus_t *c)
 	return RR_OK;
 }
 
+bool rr_consensus_rewrite_from(rr_consensus_t *c, uint64_t index, uint64_t term)
+{
+	const raft_entry_t *e = rr_cons_window_get(&c->win, index);
+
+	/* Same index and term is the same entry: anything else replaced what was given back. */
+	if (e == NULL || (uint64_t) e->term != term) {
+		return false;
+	}
+
+	if (c->unwritten_from == 0 || index < c->unwritten_from) {
+		c->unwritten_from = index;
+	}
+
+	return true;
+}
+
 static int log_poll(void *log, raft_index_t first_idx)
 {
 	rr_consensus_t *c = log;

@@ -905,46 +905,66 @@ static int test_disk_full(void)
 
 	uint64_t k = rr_flusher_synced_index(f);
 
-	/* The roll finds the disk full: both appends wait, in order, and nothing is answered. */
+	/* The roll finds the disk full: the first append waits, the next one is given back. */
 	rr_storage_test_txlog_full(log, true);
 	CHECK(submit_at(f, &tr, &a, k + 1) == 0 && submit_at(f, &tr, &b, k + 2) == 0);
-	CHECK(wait_full(f, true) == 0);
-	CHECK(!atomic_load(&a.finished) && !atomic_load(&b.finished));
+	CHECK(wait_full(f, true) == 0 && wait_result(&b) == 0);
+	CHECK(b.result == RR_ERR_NOSPACE && !atomic_load(&a.finished));
 	CHECK(rr_flusher_synced_index(f) == k && !rr_flusher_failed(f));
 	CHECK(rr_flusher_wait_synced(f, k + 1) == RR_ERR_NOSPACE);
 	CHECK(rr_flusher_wait_synced(f, k) == RR_OK);
 
-	/* Reads pass the waiting appends. */
+	/* Reads pass the waiting append. */
 	CHECK(rr_flusher_read_sync(f, k, buf, sizeof(buf), &fe) == RR_OK && fe.term == 1);
 	CHECK(rr_flusher_read_sync(f, k + 1, buf, sizeof(buf), &fe) == RR_ERR_NOT_FOUND);
 
-	/* A cut above the disk drops only the appends from its index on. */
+	/* A cut above the waiting append keeps it. */
 	CHECK(rr_flusher_truncate_sync(f, k + 2) == RR_OK);
-	CHECK(b.result == RR_ERR_INVALID && !atomic_load(&a.finished) && rr_flusher_full(f));
+	CHECK(!atomic_load(&a.finished) && rr_flusher_full(f));
 
-	/* Space is back: a new append still waits its turn, and a compaction makes the try come. */
+	/* Space is back: a new append is given back while one waits; a compaction brings a try. */
 	job_t cmp;
 
 	rr_storage_test_txlog_full(log, false);
-	CHECK(submit_at(f, &tr, &c, k + 2) == 0);
-	pause_ms(20);
-	CHECK(!atomic_load(&a.finished) && !atomic_load(&c.finished));
+	CHECK(submit_at(f, &tr, &c, k + 2) == 0 && wait_result(&c) == 0);
+	CHECK(c.result == RR_ERR_NOSPACE && !atomic_load(&a.finished));
 	CHECK(job_init(&cmp, &tr, 1, 0, 1) == 0);
 	cmp.req.op = RR_FLUSH_COMPACT;
 	cmp.req.at_index = 1;
 	CHECK(rr_flusher_submit(f, &cmp.req) == RR_OK);
-	CHECK(wait_result(&a) == 0 && wait_result(&c) == 0);
-	CHECK(a.result == RR_OK && a.req.index == k + 1 && c.result == RR_OK && c.req.index == k + 2);
-	CHECK(rr_flusher_synced_index(f) == k + 2 && !rr_flusher_full(f));
+	CHECK(wait_result(&a) == 0 && a.result == RR_OK && a.req.index == k + 1);
+	CHECK(wait_full(f, false) == 0);
 
-	/* A cut at or below the disk drops every waiting append. */
+	/* One sent before the give-back reached its sender would leave a gap: it is given back too. */
+	CHECK(submit_at(f, &tr, &c, k + 3) == 0 && wait_result(&c) == 0);
+	CHECK(c.result == RR_ERR_NOSPACE);
+
+	/* The lowest given-back one comes again: after it a gap is a misuse again. */
+	CHECK(submit_at(f, &tr, &b, k + 2) == 0 && wait_result(&b) == 0);
+	CHECK(b.result == RR_OK && b.req.index == k + 2);
+	CHECK(submit_at(f, &tr, &c, k + 5) == 0 && wait_result(&c) == 0);
+	CHECK(c.result == RR_ERR_INVALID);
+	CHECK(submit_at(f, &tr, &c, k + 3) == 0 && wait_result(&c) == 0);
+	CHECK(c.result == RR_OK && c.req.index == k + 3 && rr_flusher_synced_index(f) == k + 3);
+
+	/* A cut at the waiting append drops it, and forgets what was given back. */
 	CHECK(fill_file(f, &tr, log) == 0);
 	k = rr_flusher_synced_index(f);
 	rr_storage_test_txlog_full(log, true);
 	CHECK(submit_at(f, &tr, &a, k + 1) == 0 && submit_at(f, &tr, &b, k + 2) == 0);
-	CHECK(wait_full(f, true) == 0);
+	CHECK(wait_full(f, true) == 0 && wait_result(&b) == 0 && b.result == RR_ERR_NOSPACE);
+	CHECK(rr_flusher_truncate_sync(f, k + 1) == RR_OK);
+	CHECK(a.result == RR_ERR_INVALID && !rr_flusher_full(f));
+	CHECK(rr_flusher_synced_index(f) == k);
+	rr_storage_test_txlog_full(log, false);
+	CHECK(submit_at(f, &tr, &c, k + 3) == 0 && wait_result(&c) == 0);
+	CHECK(c.result == RR_ERR_INVALID);
+
+	/* A cut below it drops it too. */
+	rr_storage_test_txlog_full(log, true);
+	CHECK(submit_at(f, &tr, &a, k + 1) == 0 && wait_full(f, true) == 0);
 	CHECK(rr_flusher_truncate_sync(f, k) == RR_OK);
-	CHECK(a.result == RR_ERR_INVALID && b.result == RR_ERR_INVALID && !rr_flusher_full(f));
+	CHECK(a.result == RR_ERR_INVALID && !rr_flusher_full(f));
 	CHECK(rr_flusher_synced_index(f) == k - 1);
 
 	/* Stop answers what still waits. */

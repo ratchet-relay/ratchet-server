@@ -28,11 +28,11 @@ struct rr_flusher {
 	uint64_t mark_interval_us; /* UINT64_MAX: no mark */
 	uint64_t last_mark_us;     /* valid once marked is set */
 	bool marked;
-	bool full;      /* an append found the disk full and no append went through since */
-	bool retry_now; /* a compaction ran while appends wait */
-	/* Appends that wait behind one that found the disk full, in submit order. */
-	rr_flush_req_t *held;
-	rr_flush_req_t **held_tail;
+	bool full;            /* an append found the disk full and no append went through since */
+	bool retry_now;       /* a compaction ran while appends wait */
+	rr_flush_req_t *held; /* the append that found the disk full and waits */
+	/* The lowest index given back since an append wrote there; 0: none. */
+	uint64_t give_from;
 	uint32_t full_retry_ms;
 	uint64_t full_since_us; /* valid while full is set */
 	uint64_t last_try_us;   /* valid while held is set */

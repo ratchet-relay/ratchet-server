@@ -19,12 +19,14 @@
  * It does not stamp times and does not decide terms: the proposer does (see stamp.h).
  *
  * A full disk: an APPEND whose new log file finds the disk full (RR_ERR_NOSPACE from
- * rr_txlog_append, the log unchanged) waits, and every later APPEND waits behind it, in order. The
- * first one is tried again every full_retry_ms and after each COMPACT; done runs when they are
- * written. READ, READ_RANGE and COMPACT pass the waiting appends: a READ of an index that waits
- * answers RR_ERR_NOT_FOUND. A TRUNCATE drops the waiting appends whose index would be from
- * at_index on (done with RR_ERR_INVALID) before it cuts the log. Any other append or sync failure
- * is permanent: the log is unusable.
+ * rr_txlog_append, the log unchanged) waits; it is tried again every full_retry_ms and after each
+ * COMPACT, and done runs when it is written. Every later APPEND is given back while it waits: done
+ * with RR_ERR_NOSPACE, nothing written. So is an APPEND whose expected index would leave a gap
+ * where an earlier one was given back, until an append is written at that index again: the
+ * submitter submits the given-back appends again, in order. READ, READ_RANGE and COMPACT pass the
+ * waiting append: a READ of its index answers RR_ERR_NOT_FOUND. A TRUNCATE at or below its index
+ * drops it (done with RR_ERR_INVALID) before it cuts the log. Any other append or sync failure is
+ * permanent: the log is unusable.
  *
  * Ownership: after rr_flusher_start the flusher thread owns the log. No other thread may use it
  * until rr_flusher_stop returns. A done callback runs on the flusher thread and may read the log.
@@ -176,8 +178,8 @@ rr_status_t rr_flusher_read_sync(rr_flusher_t *f, uint64_t index, uint8_t *buf, 
 
 /*
  * Flush every request that was submitted, then join the thread and free f. Stop submitting first.
- * Appends that wait for disk space get done with RR_ERR_NOSPACE. The log is not closed. The caller
- * owns it again.
+ * An append that waits for disk space gets done with RR_ERR_NOSPACE. The log is not closed. The
+ * caller owns it again.
  */
 void rr_flusher_stop(rr_flusher_t *f);
 

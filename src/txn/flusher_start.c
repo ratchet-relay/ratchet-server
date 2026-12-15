@@ -32,7 +32,6 @@ rr_status_t rr_flusher_start(const rr_flusher_config_t *cfg, rr_flusher_t **out)
 	f->poll_ms = cfg->idle_poll_ms != 0 ? cfg->idle_poll_ms : RR_FLUSHER_POLL_MS_DEFAULT;
 	f->full_retry_ms =
 	    cfg->full_retry_ms != 0 ? cfg->full_retry_ms : RR_FLUSHER_FULL_RETRY_MS_DEFAULT;
-	f->held_tail = &f->held;
 	f->mark_interval_us =
 	    cfg->mark_interval_ms > UINT64_MAX / 1000u ? UINT64_MAX : cfg->mark_interval_ms * 1000u;
 

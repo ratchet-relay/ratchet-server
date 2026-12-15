@@ -95,43 +95,30 @@ static rr_status_t append_one(rr_flusher_t *f, rr_flush_req_t *req)
 	return rr_txlog_append(f->log, &e, 1, &req->index);
 }
 
-/* Queue r behind the append that found the disk full. Only APPEND requests wait there. */
-static void hold(rr_flusher_t *f, rr_flush_req_t *r)
+/* Answer r with st, after the requests of the answer list. */
+static void answer_one(rr_flush_req_t *r, rr_status_t st, rr_flush_req_t ***tail)
 {
+	r->status = st;
 	r->next = NULL;
-	*f->held_tail = r;
-	f->held_tail = &r->next;
+	**tail = r;
+	*tail = &r->next;
 }
 
-/* Take the waiting appends from the one that would get from_index on: they were never written. */
-static rr_flush_req_t *cut_held(rr_flusher_t *f, uint64_t from_index)
+/* An append goes back unwritten while one waits, or when it would leave a gap after one. */
+static bool give_back(rr_flusher_t *f, const rr_flush_req_t *r)
 {
-	uint64_t next = rr_txlog_last_index(f->log) + 1;
-	rr_flush_req_t **p = &f->held;
-
-	while (*p != NULL && next < from_index) {
-		p = &(*p)->next;
-		next++;
+	if (f->held != NULL) {
+		return true;
 	}
 
-	rr_flush_req_t *cut = *p;
-
-	*p = NULL;
-	f->held_tail = p;
-	return cut;
+	return f->give_from != 0 && r->expected_index > rr_txlog_last_index(f->log) + 1;
 }
 
-/* Answer every request of list with st, after the requests of the answer list. */
-static void answer_all(rr_flush_req_t *list, rr_status_t st, rr_flush_req_t ***tail)
+static void note_given_back(rr_flusher_t *f, const rr_flush_req_t *r)
 {
-	for (rr_flush_req_t *r = list; r != NULL; r = r->next) {
-		r->status = st;
-	}
-
-	**tail = list;
-
-	while (**tail != NULL) {
-		*tail = &(**tail)->next;
+	/* The writer takes appends in index order: the first one given back is the lowest. */
+	if (f->give_from == 0) {
+		f->give_from = r->expected_index;
 	}
 }
 
@@ -146,8 +133,8 @@ static void note_full(rr_flusher_t *f)
 	if (!f->full) {
 		f->full = true;
 		f->full_since_us = now;
-		RR_LOG_ERROR("a new log file found the disk full: appends wait and are tried again every "
-		             "%u ms (group = %u)",
+		RR_LOG_ERROR("a new log file found the disk full: the append waits and is tried again "
+		             "every %u ms, later ones are given back unwritten (group = %u)",
 		             (unsigned) f->full_retry_ms, (unsigned) f->group_id);
 	}
 }
@@ -184,7 +171,16 @@ static rr_status_t run_one(rr_flusher_t *f, rr_flush_req_t *r, rr_flush_req_t **
 	}
 
 	if (r->op == RR_FLUSH_TRUNCATE) {
-		answer_all(cut_held(f, r->at_index), RR_ERR_INVALID, answer_tail);
+		/* The waiting append would get the index after the last one. */
+		if (f->held != NULL && r->at_index <= rr_txlog_last_index(f->log) + 1) {
+			answer_one(f->held, RR_ERR_INVALID, answer_tail);
+			f->held = NULL;
+		}
+
+		if (f->give_from != 0 && r->at_index <= f->give_from) {
+			f->give_from = 0;
+		}
+
 		return rr_txlog_truncate_suffix(f->log, r->at_index);
 	}
 
@@ -214,9 +210,10 @@ static void flush_batch(rr_flusher_t *f, rr_flush_req_t *batch)
 		r->next = NULL;
 		total++;
 
-		/* Reads and compactions pass the waiting appends: they reach only entries on disk. */
-		if (!failed && f->held != NULL && r->op == RR_FLUSH_APPEND) {
-			hold(f, r);
+		/* Reads and compactions pass the waiting append: they reach only entries on disk. */
+		if (!failed && r->op == RR_FLUSH_APPEND && give_back(f, r)) {
+			note_given_back(f, r);
+			answer_one(r, RR_ERR_NOSPACE, &answer_tail);
 			continue;
 		}
 
@@ -224,7 +221,7 @@ static void flush_batch(rr_flusher_t *f, rr_flush_req_t *batch)
 
 		if (r->status == RR_ERR_NOSPACE && r->op == RR_FLUSH_APPEND) {
 			note_full(f);
-			hold(f, r);
+			f->held = r;
 			continue;
 		}
 
@@ -239,6 +236,11 @@ static void flush_batch(rr_flusher_t *f, rr_flush_req_t *batch)
 			appended++;
 			appended_bytes += r->op == RR_FLUSH_APPEND ? r->payload_len : 0u;
 			wrote = wrote || r->op == RR_FLUSH_APPEND;
+
+			if (r->op == RR_FLUSH_APPEND && f->give_from != 0 && r->index >= f->give_from) {
+				f->give_from = 0;
+			}
+
 			role = r->op == RR_FLUSH_APPEND ? r->ext_role : role;
 		} else if (r->status == RR_ERR_INVALID && is_read) {
 			/* The read buffer is too small and payload_len holds the size: the caller grows it. */
@@ -373,29 +375,25 @@ static void retry_if_due(rr_flusher_t *f, uint32_t *wait_ms)
 		return;
 	}
 
-	rr_flush_req_t *list = f->held;
+	rr_flush_req_t *r = f->held;
 
 	f->held = NULL;
-	f->held_tail = &f->held;
 	f->retry_now = false;
-	flush_batch(f, list);
+	flush_batch(f, r);
 }
 
-/* At stop the waiting appends get RR_ERR_NOSPACE: they were never written. */
+/* At stop the waiting append gets RR_ERR_NOSPACE: it was never written. */
 static void drop_held(rr_flusher_t *f)
 {
 	rr_flush_req_t *r = f->held;
 
-	f->held = NULL;
-	f->held_tail = &f->held;
-
-	while (r != NULL) {
-		rr_flush_req_t *next = r->next;
-
-		r->status = RR_ERR_NOSPACE;
-		r->done(r, r->status);
-		r = next;
+	if (r == NULL) {
+		return;
 	}
+
+	f->held = NULL;
+	r->status = RR_ERR_NOSPACE;
+	r->done(r, r->status);
 }
 
 static void sleep_until_work(rr_flusher_t *f, uint32_t wait_ms)

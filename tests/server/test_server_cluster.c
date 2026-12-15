@@ -7181,8 +7181,8 @@ static int create_on(int n, const rr_server_topic_spec_t *spec, uint32_t *id, ui
 {
 	rr_status_t st = rr_server_topic_create(srv[n], spec, id, index);
 
-	for (uint64_t end = now_ms() + rrt_ms(20000); st == RR_ERR_TIMEOUT || st == RR_ERR_EXT_MISSING;
-	     sleep_ms(1)) {
+	for (uint64_t end = now_ms() + rrt_ms(20000);
+	     st == RR_ERR_TIMEOUT || st == RR_ERR_EXT_MISSING || st == RR_ERR_NOMEM; sleep_ms(1)) {
 		CHECK(now_ms() < end && tick_all() == 0);
 		st = rr_server_topic_create(srv[n], spec, id, index);
 	}

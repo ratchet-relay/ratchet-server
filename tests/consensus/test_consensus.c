@@ -395,6 +395,61 @@ static int test_write_full(void)
 	return mem_clean();
 }
 
+/* The writer gave back entries it took: they go to it again from the next tick, in order. */
+static int test_rewrite_from(void)
+{
+	fake_t f;
+	rr_consensus_config_t cfg;
+	rr_consensus_t *c = NULL;
+	uint64_t index = 0;
+	uint8_t b = 0x31;
+
+	fake_config(&f, &cfg);
+	CHECK(rr_consensus_create(&cfg, &c) == RR_OK && rr_consensus_start(c) == RR_OK);
+	CHECK(rr_consensus_tick(c) == RR_OK && f.written_n == 1);
+
+	uint64_t term = rr_consensus_term(c);
+
+	for (int i = 0; i < 3; i++, b++) {
+		CHECK(rr_consensus_propose(c, RR_TXLOG_COMMIT, 8, fill_byte, &b, &index) == RR_OK);
+	}
+
+	CHECK(index == 4 && f.written_n == 4);
+
+	/* The writer gave back 3 and 4. Nothing is offered before the next tick. */
+	f.written_n = 2;
+	CHECK(rr_consensus_rewrite_from(c, 3, term) && f.written_n == 2);
+	CHECK(rr_consensus_tick(c) == RR_OK && f.written_n == 4);
+	CHECK(f.written[2].index == 3 && f.written[2].first_byte == 0x32);
+	CHECK(f.written[3].index == 4 && f.written[3].first_byte == 0x33);
+
+	/* Another term or an index this node does not hold: a truncate replaced it. */
+	size_t calls = f.write_calls;
+
+	CHECK(!rr_consensus_rewrite_from(c, 4, term + 1) && !rr_consensus_rewrite_from(c, 5, term));
+	CHECK(rr_consensus_tick(c) == RR_OK && f.write_calls == calls);
+
+	/* Entry 5 waits for disk space and 4 was given back: the writer gets 4 first. */
+	f.full = 1;
+	CHECK(rr_consensus_propose(c, RR_TXLOG_COMMIT, 8, fill_byte, &b, &index) == RR_OK);
+	CHECK(index == 5);
+	f.written_n = 3;
+	CHECK(rr_consensus_rewrite_from(c, 4, term) && rr_consensus_rewrite_from(c, 5, term));
+	f.full = 0;
+	CHECK(rr_consensus_tick(c) == RR_OK && f.written_n == 5);
+	CHECK(f.written[3].index == 4 && f.written[4].index == 5 && f.written[4].first_byte == 0x34);
+	fake_sync(&f);
+	CHECK(rr_consensus_tick(c) == RR_OK && rr_consensus_applied_index(c) == 5);
+	rr_consensus_destroy(c);
+
+	/* The library grows its buffers by realloc, which counts as an allocation. */
+	rr_mem_stats_t s;
+
+	rr_mem_get_stats(RR_MEM_CONSENSUS, &s);
+	CHECK(s.used_bytes == 0);
+	return 0;
+}
+
 static rr_status_t fake_send(void *ctx, int32_t to, const rr_consensus_msg_t *msg)
 {
 	RR_UNUSED(ctx);
@@ -673,7 +728,8 @@ int main(void)
 {
 	int rc = test_create_rules() | test_single_voter() | test_group_commit() | test_restart() |
 	         test_write_failure() | test_write_full() | test_election_timer() |
-	         test_memory_per_peer() | test_admit_full_table() | test_write_full_cut();
+	         test_memory_per_peer() | test_admit_full_table() | test_write_full_cut() |
+	         test_rewrite_from();
 
 	if (rc == 0) {
 		puts("consensus ok");
