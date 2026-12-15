@@ -137,6 +137,7 @@ typedef struct rr_server_group {
 	bool tail_votes;          /* the log above tail_from makes this node a voter. Raft thread */
 	bool held_mark;           /* the held mark of this copy is on disk. Raft thread */
 	bool held_out;            /* cluster group only: this node lost the copy. Set at start */
+	rr_status_t failed;       /* data group: the failure of its consensus while it ran, or RR_OK */
 	uint64_t tail_from;       /* the applied index + 1 when the log scan started, 0 for none */
 	uint64_t tail_next;       /* the next log index to scan */
 
@@ -275,6 +276,7 @@ struct rr_server {
 	_Atomic uint32_t test_cut;   /* group id + 1 whose consensus frames are dropped, 0 for none */
 	_Atomic uint32_t test_close; /* the data group to close at the next tick, 0 for none */
 	_Atomic uint32_t test_hold;  /* the data group not to open, 0 for none */
+	_Atomic uint32_t test_fail;  /* the data group whose next consensus tick fails, 0 for none */
 	_Atomic uint64_t test_checkpoint_budget; /* checkpoint budget in us + 1, 0 for the default */
 	_Atomic uint32_t test_compact_delay_ms; /* the flusher waits this long to report a compaction */
 	rr_server_test_topic_gap_fn test_topic_gap; /* the ticking thread only */
@@ -388,6 +390,19 @@ void rr_server_group_link(struct rr_server *srv, rr_server_group_t *g);
  * consensus or a walk of srv->groups.
  */
 rr_status_t rr_server_group_close(rr_server_group_t *g);
+
+/*
+ * A CORRUPT or IO failure of the consensus of a running data group marks it failed and gives RR_OK:
+ * it is held out, not the node. Any other status, and every status of the cluster group, is given
+ * back. log: write the ERROR here. Raft thread.
+ */
+rr_status_t rr_server_group_fail(rr_server_group_t *g, rr_status_t st, bool log);
+
+/*
+ * Close the failed data groups and hold them out until rrd restarts. A CORRUPT copy saves its
+ * checkpoint first, so the next start finds the same conflict. Raft thread, as for close.
+ */
+void rr_server_group_close_failed(struct rr_server *srv);
 
 /*
  * Delete the open groups that the cluster group has deleted, with their files. The cluster

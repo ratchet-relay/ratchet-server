@@ -259,6 +259,21 @@ rr_status_t rr_server_decide(rr_server_t *srv, uint32_t group_id, bool commit,
 	return rr_srvgroup_decide(g, commit, prepare_index, producer_id, txn_seq, index);
 }
 
+static rr_status_t tick_group(struct rr_server *srv, rr_server_group_t *g)
+{
+#ifdef RR_TEST_HOOKS
+	uint32_t id = g->id;
+
+	if (atomic_compare_exchange_strong(&srv->test_fail, &id, 0u)) {
+		return RR_ERR_IO;
+	}
+#else
+	RR_UNUSED(srv);
+#endif
+
+	return rr_consensus_tick(g->consensus);
+}
+
 rr_status_t rr_server_tick(rr_server_t *srv)
 {
 #ifdef RR_TEST_HOOKS
@@ -269,14 +284,18 @@ rr_status_t rr_server_tick(rr_server_t *srv)
 
 	rr_status_t st = rr_server_net_pump(srv);
 
-	if (st == RR_OK) {
-		for (rr_server_group_t *g = srv->groups; g != NULL && st == RR_OK; g = g->next) {
-			st = rr_consensus_tick(g->consensus);
+	for (rr_server_group_t *g = srv->groups; g != NULL && st == RR_OK; g = g->next) {
+		if (g->failed == RR_OK) {
+			st = rr_server_group_fail(g, tick_group(srv, g), true);
 		}
 	}
 
 	if (st == RR_OK) {
 		st = rr_consensus_tick(srv->cluster.consensus);
+	}
+
+	if (st == RR_OK) {
+		rr_server_group_close_failed(srv);
 	}
 
 	if (st == RR_OK) {

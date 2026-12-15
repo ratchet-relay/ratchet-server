@@ -382,14 +382,19 @@ static rr_topic_def_t orders_def(uint32_t id)
 	return d;
 }
 
-/* The group stops at the valid entry instead of applying it. */
+/*
+ * The group stops at the valid entry instead of applying it. The cluster group stops the node; a
+ * data group is held out and the node goes on.
+ */
 static int refuses(uint32_t group, uint8_t kind, const uint8_t *payload, size_t len)
 {
 	static rr_config_t cfg;
+	static rr_server_test_group_t probe;
 	rr_server_t *srv = NULL;
 	rr_status_t st = RR_OK;
 	uint64_t index = 0;
 	uint64_t applied = 0;
+	bool open = true;
 
 	clean();
 	CHECK(rr_dir_create(ROOT) == RR_OK);
@@ -397,14 +402,26 @@ static int refuses(uint32_t group, uint8_t kind, const uint8_t *payload, size_t 
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK && default_ready(srv) == 0);
 	CHECK(rr_server_test_propose(srv, group, kind, payload, len, &index) == RR_OK);
 
-	for (int t = 0; t < 5000 && st == RR_OK && applied < index; t++) {
+	for (int t = 0; t < 5000 && st == RR_OK && open && applied < index; t++) {
 		st = rr_server_tick(srv);
-		applied = group == RR_GROUP_CLUSTER_ID ? rr_server_applied_index(srv, RR_GROUP_CLUSTER_ID)
-		                                       : rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID);
+		open = rr_server_test_group(srv, group, &probe) == RR_OK;
+		applied = open ? probe.applied : applied;
 		rr_clock_sleep_ms(1);
 	}
 
-	CHECK(st == RR_ERR_IO && applied < index);
+	if (group == RR_GROUP_CLUSTER_ID) {
+		CHECK(st == RR_ERR_IO && applied < index);
+	} else {
+		CHECK(st == RR_OK && !open && applied < index);
+
+		for (int t = 0; t < 100; t++) {
+			CHECK(rr_server_tick(srv) == RR_OK);
+			rr_clock_sleep_ms(1);
+		}
+
+		CHECK(rr_server_test_group(srv, group, &probe) != RR_OK);
+	}
+
 	rr_server_destroy(srv);
 	return 0;
 }

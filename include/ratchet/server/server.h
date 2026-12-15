@@ -146,6 +146,8 @@ void rr_server_test_cut_group(rr_server_t *srv, uint32_t group_id, bool cut);
 void rr_server_test_close_group(rr_server_t *srv, uint32_t group_id);
 /* Tests only: this node neither opens nor unlist-deletes the data group while held. 0: none. */
 void rr_server_test_hold_group(rr_server_t *srv, uint32_t group_id);
+/* Tests only: the next consensus tick of a data group of this node fails with RR_ERR_IO. */
+void rr_server_test_fail_group(rr_server_t *srv, uint32_t group_id);
 /* Tests only: a group start reads its applied entry with this status. RR_OK: a real read. */
 void rr_server_test_applied_read_fail(rr_server_t *srv, rr_status_t st);
 /* Tests only: propose an entry of any kind in a group (0 = cluster). The payload is not checked. */

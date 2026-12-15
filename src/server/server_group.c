@@ -302,19 +302,73 @@ static void prune_held(struct rr_server *srv)
 	srv->open_held_count = n;
 }
 
+static void hold_id(struct rr_server *srv, uint32_t id)
+{
+	/* Every held id has a row and no row is held twice, so the table bounds the count. */
+	RR_ASSERT(srv->open_held_count < RR_META_GROUPS_MAX);
+	srv->open_held[srv->open_held_count++] = id;
+}
+
 static void hold_out(struct rr_server *srv, uint32_t id, rr_status_t st, const char *reason)
 {
 	const rr_global_config_t *c = &srv->cfg.global;
 
-	/* Every held id has a row and no row is held twice, so the table bounds the count. */
-	RR_ASSERT(srv->open_held_count < RR_META_GROUPS_MAX);
-	srv->open_held[srv->open_held_count++] = id;
+	hold_id(srv, id);
 	RR_LOG_ERROR("cannot open a group, status %d, and the failure does not clear while rrd runs: "
 	             "%s. The group is held out on this node until rrd restarts: fix the cause and "
 	             "restart rrd, or repair this copy as a lost copy (group = %u, "
 	             "file_encryption_enabled = %s, txlog_dir = %s, data_dir = %s, datadir = %s)",
 	             (int) st, reason, (unsigned) id, c->encryption_enabled ? "true" : "false",
 	             c->txlog_dir, c->data_dir, c->datadir);
+}
+
+rr_status_t rr_server_group_fail(rr_server_group_t *g, rr_status_t st, bool log)
+{
+	struct rr_server *srv = g->srv;
+	const rr_global_config_t *c = &srv->cfg.global;
+
+	if (g == &srv->cluster || (st != RR_ERR_CORRUPT && st != RR_ERR_IO)) {
+		return st;
+	}
+
+	if (log && g->failed == RR_OK) {
+		RR_LOG_ERROR("the consensus of a running group failed, status %d. The group is held out "
+		             "on this node until rrd restarts: fix the cause and restart rrd, or repair "
+		             "this copy as a lost copy (group = %u, txlog_dir = %s, data_dir = %s)",
+		             (int) st, (unsigned) g->id, c->txlog_dir, c->data_dir);
+	}
+
+	g->failed = st;
+	return RR_OK;
+}
+
+void rr_server_group_close_failed(struct rr_server *srv)
+{
+	rr_server_group_t *g = srv->groups;
+
+	while (g != NULL) {
+		rr_server_group_t *next = g->next;
+
+		if (g->failed != RR_OK) {
+			uint32_t id = g->id;
+			rr_status_t st = g->failed == RR_ERR_CORRUPT ? rr_server_save_checkpoint(g) : RR_OK;
+
+			if (st != RR_OK) {
+				RR_LOG_ERROR(
+				    "the checkpoint of a group that is held out failed with status %d: the "
+				    "next start replays its log since the last checkpoint (group = %u)",
+				    (int) st, (unsigned) id);
+			}
+
+			hold_id(srv, id);
+
+			if (rr_server_group_close(g) != RR_OK) {
+				RR_LOG_WARN("a failed group was not closed (group = %u)", (unsigned) id);
+			}
+		}
+
+		g = next;
+	}
 }
 
 void rr_server_group_open_all(struct rr_server *srv)

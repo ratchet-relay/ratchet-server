@@ -848,7 +848,9 @@ static const char *const watch_needles[] = {"group cluster is led by node",
                                             "the cluster has 0 voters",
                                             "at or below min_voters = 3: it tolerates 1 node",
                                             "on a committed log entry",
-                                            "is a voting member with no state yet"};
+                                            "is a voting member with no state yet",
+                                            "so the group is held out on this node until rrd",
+                                            "the consensus of a running group failed"};
 #define WATCH_NEEDLES (sizeof(watch_needles) / sizeof(watch_needles[0]))
 static _Atomic int watch_seen[WATCH_NEEDLES];
 static atomic_bool watching;
@@ -6608,6 +6610,215 @@ static int test_committed_conflict_live(void)
 	return committed_conflict(true);
 }
 
+typedef struct {
+	const char *from;
+	const char *to;
+	int failed;
+} copy_tree_t;
+
+static int copy_tree(const char *from, const char *to);
+
+static rr_status_t copy_tree_visit(const char *name, void *ctx)
+{
+	copy_tree_t *d = ctx;
+	char from[256];
+	char to[256];
+	rr_path_kind_t kind = RR_PATH_OTHER;
+
+	snprintf(from, sizeof(from), "%s/%s", d->from, name);
+	snprintf(to, sizeof(to), "%s/%s", d->to, name);
+
+	if (rr_path_kind(from, &kind) != RR_OK) {
+		return RR_ERR_IO;
+	}
+
+	return (kind == RR_PATH_DIR ? copy_tree(from, to) : copy_file(from, to)) == 0 ? RR_OK
+	                                                                              : RR_ERR_IO;
+}
+
+/* Copy a folder with its subfolders; to is made empty first. */
+static int copy_tree(const char *from, const char *to)
+{
+	copy_tree_t d = {.from = from, .to = to};
+
+	rm_tree(to);
+	CHECK(rr_dir_create_all(to) == RR_OK);
+	CHECK(rr_dir_list(from, copy_tree_visit, &d) == RR_OK);
+	return 0;
+}
+
+/* Tick until node a or b leads group 2; returns its slot. */
+static int wait_data_leader(int a, int b, int *out)
+{
+	static rr_server_test_group_t t;
+
+	for (uint64_t end = now_ms() + rrt_ms(20000);; sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+
+		if (rr_server_test_group(srv[a], 2, &t) == RR_OK && t.leader) {
+			*out = a;
+			return 0;
+		}
+
+		if (rr_server_test_group(srv[b], 2, &t) == RR_OK && t.leader) {
+			*out = b;
+			return 0;
+		}
+	}
+}
+
+/* Tick until node n has held group out with a log line of needle; group stays closed after. */
+static int wait_held(int n, uint32_t group, size_t needle)
+{
+	static rr_server_test_group_t t;
+	uint64_t end = now_ms() + rrt_ms(20000);
+
+	while (atomic_load(&watch_seen[needle]) == 0 ||
+	       rr_server_test_group(srv[n], group, &t) == RR_OK) {
+		CHECK(now_ms() < end && tick_all() == 0);
+		sleep_ms(1);
+	}
+
+	for (int i = 0; i < 200; i++) {
+		CHECK(tick_all() == 0);
+		sleep_ms(1);
+	}
+
+	CHECK(rr_server_test_group(srv[n], group, &t) != RR_OK);
+	return 0;
+}
+
+/*
+ * The committed_conflict scenario in data group 2: node y holds an entry that the other copies
+ * replaced. y stays up with group 2 held out, and so after a restart; its other groups go on.
+ */
+static int test_data_committed_conflict(void)
+{
+	rr_server_topic_spec_t spec = {
+	    .name = "bills", .partition_count = 1, .group = "billing", .create_group = true};
+	rr_server_topic_spec_t plain = {.name = "plain", .partition_count = 1};
+	uint64_t index = 0;
+	uint64_t at = 0;
+	uint32_t bills = 0;
+	uint32_t plain_id = 0;
+	int leader = -1;
+	int y = -1;
+	char txlog[96];
+	char topics[96];
+
+	checkpoint_ms = 3600000;
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+	checkpoint_ms = 0;
+	CHECK(new_topic(&spec, &bills, &index) == 0);
+	CHECK(wait_group(1, NODES, &y) == 0);
+	CHECK(commit_group(y, bills, 1) == 0);
+
+	int x = bystander(y, y);
+	int l = bystander(y, x);
+
+	snprintf(txlog, sizeof(txlog), ROOT "/n%d/txlog/2", x + 1);
+	snprintf(topics, sizeof(topics), ROOT "/n%d/topics/2", x + 1);
+	rr_server_destroy(srv[x]);
+	srv[x] = NULL;
+	CHECK(copy_tree(txlog, ROOT "/copy_txlog") == 0 && copy_tree(topics, ROOT "/copy_topics") == 0);
+	CHECK(rr_server_create(&cfgs[x], &srv[x]) == RR_OK);
+
+	int g2 = -1;
+
+	CHECK(wait_group(1, NODES, &g2) == 0);
+
+	if (g2 != y) {
+		CHECK(transfer_group(2, "billing", y) == 0 && wait_group(1, NODES, &g2) == 0 && g2 == y);
+	}
+
+	/* y and x commit key 2 while l is down. */
+	rr_server_destroy(srv[l]);
+	srv[l] = NULL;
+	CHECK(commit_in(y, 2, bills, 2, &at) == 0);
+
+	/* x gets its old copy back; y is cut from group 2 while x and l commit key 3 in its place. */
+	rr_server_destroy(srv[x]);
+	srv[x] = NULL;
+	CHECK(copy_tree(ROOT "/copy_txlog", txlog) == 0 && copy_tree(ROOT "/copy_topics", topics) == 0);
+	rm_tree(ROOT "/copy_txlog");
+	rm_tree(ROOT "/copy_topics");
+	rr_server_test_cut_group(srv[y], 2, true);
+	CHECK(rr_server_create(&cfgs[x], &srv[x]) == RR_OK);
+	CHECK(rr_server_create(&cfgs[l], &srv[l]) == RR_OK);
+
+	int nl = -1;
+
+	CHECK(wait_data_leader(x, l, &nl) == 0);
+	CHECK(commit_except(nl, 2, bills, 3, y, &at) == 0);
+
+	watch_start();
+	rr_server_test_cut_group(srv[y], 2, false);
+	CHECK(wait_held(y, 2, 26) == 0);
+	watch_stop();
+	CHECK(atomic_load(&watch_seen[24]) == 1 && atomic_load(&watch_seen[26]) == 1);
+	CHECK(atomic_load(&watch_seen[27]) == 0);
+
+	/* The cluster group and group 1 go on at y. */
+	CHECK(new_topic(&plain, &plain_id, &index) == 0);
+	CHECK(wait_leader(&leader) == 0 && commit_in(leader, 1, plain_id, 4, &at) == 0);
+
+	/* A restart holds the group out again: the copy opens, then the leader sends the same append.
+	 */
+	rr_server_destroy(srv[y]);
+	srv[y] = NULL;
+	CHECK(rr_server_create(&cfgs[y], &srv[y]) == RR_OK);
+	watch_start();
+	CHECK(wait_data_leader(x, l, &nl) == 0 && commit_except(nl, 2, bills, 6, y, &at) == 0);
+	CHECK(wait_held(y, 2, 26) == 0);
+	watch_stop();
+	CHECK(atomic_load(&watch_seen[24]) == 1 && atomic_load(&watch_seen[26]) == 1);
+	CHECK(wait_leader(&leader) == 0 && commit_in(leader, 1, plain_id, 5, &at) == 0);
+	return 0;
+}
+
+/*
+ * The consensus of group 1 fails with IO on its leader y: y stays up with group 1 held out, the
+ * other nodes elect a new leader, and y goes on in the cluster group and group 2.
+ */
+static int test_data_group_fail(void)
+{
+	rr_server_topic_spec_t spec = {
+	    .name = "bills", .partition_count = 1, .group = "billing", .create_group = true};
+	rr_server_topic_spec_t plain = {.name = "plain", .partition_count = 1};
+	rr_server_topic_spec_t later = {.name = "later", .partition_count = 1, .group = "billing"};
+	uint64_t index = 0;
+	uint64_t at = 0;
+	uint32_t bills = 0;
+	uint32_t plain_id = 0;
+	uint32_t later_id = 0;
+	int y = -1;
+	int g2 = -1;
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&y) == 0);
+	CHECK(new_topic(&plain, &plain_id, &index) == 0);
+	CHECK(new_topic(&spec, &bills, &index) == 0);
+	CHECK(wait_group(1, NODES, &g2) == 0);
+	CHECK(commit_in(y, 1, plain_id, 1, &at) == 0);
+
+	watch_start();
+	rr_server_test_fail_group(srv[y], RR_GROUP_DEFAULT_ID);
+	CHECK(wait_held(y, RR_GROUP_DEFAULT_ID, 27) == 0);
+	watch_stop();
+	CHECK(atomic_load(&watch_seen[27]) == 1 && atomic_load(&watch_seen[26]) == 0);
+
+	int leader = -1;
+
+	CHECK(wait_leader(&leader) == 0 && leader != y);
+	CHECK(commit_except(leader, 1, plain_id, 2, y, &at) == 0);
+	CHECK(new_topic(&later, &later_id, &index) == 0);
+	CHECK(wait_group(2, NODES, &g2) == 0 && commit_group(g2, bills, 3) == 0);
+
+	static rr_server_test_group_t t;
+
+	CHECK(rr_server_test_group(srv[y], RR_GROUP_DEFAULT_ID, &t) != RR_OK);
+	return 0;
+}
+
 static int test_lost_cluster_group(void)
 {
 	return lost_cluster(true);
@@ -10531,6 +10742,8 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(found_commit_cut),
     RRT_HOOK_CASE(committed_conflict),
     RRT_HOOK_CASE(committed_conflict_live),
+    RRT_HOOK_CASE(data_committed_conflict),
+    RRT_HOOK_CASE(data_group_fail),
     RRT_HOOK_CASE(lost_cluster_group),
     RRT_HOOK_CASE(lost_cluster_no_mark),
     RRT_HOOK_CASE(group_delete),
