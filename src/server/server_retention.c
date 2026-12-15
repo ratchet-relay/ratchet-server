@@ -325,7 +325,7 @@ static void propose_topic(rr_server_group_t *g, uint32_t topic_id)
 
 	uint64_t index = 0;
 
-	st = rr_consensus_propose(g->consensus, RR_TXLOG_DETACH, size, fill_detach, &d, &index);
+	st = rr_srvfull_propose(g, RR_TXLOG_DETACH, size, fill_detach, &d, &index);
 
 	if (st == RR_OK) {
 		g->detach_index = index;

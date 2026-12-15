@@ -43,6 +43,11 @@ static void print_reasons(uint32_t reasons)
 
 	if ((reasons & RRC_HEALTH_CLUSTER_HELD_OUT) != 0) {
 		printf("%scluster group copy lost", sep);
+		sep = ", ";
+	}
+
+	if ((reasons & RRC_HEALTH_LOG_FULL) != 0) {
+		printf("%slog disk full", sep);
 	}
 }
 
@@ -123,6 +128,11 @@ int main(int argc, char **argv)
 
 	if ((reasons & RRC_HEALTH_CLUSTER_HELD_OUT) != 0) {
 		fputs("rr_health: drop the node with rr_cluster drop-node, wipe it, then add it again\n",
+		      stderr);
+	}
+
+	if ((reasons & RRC_HEALTH_LOG_FULL) != 0) {
+		fputs("rr_health: free space in txlog_dir; the node resumes the group without a restart\n",
 		      stderr);
 	}
 

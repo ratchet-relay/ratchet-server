@@ -403,6 +403,8 @@ uint64_t rr_consensus_term(const rr_consensus_t *c);
 /* The election timeout drawn last: from election_timeout_ms up to twice that. */
 uint64_t rr_consensus_election_timer_ms(const rr_consensus_t *c);
 uint64_t rr_consensus_commit_index(const rr_consensus_t *c);
+/* The last entry this node holds: written, or waiting for the log writer. */
+uint64_t rr_consensus_last_index(const rr_consensus_t *c);
 uint64_t rr_consensus_applied_index(const rr_consensus_t *c);
 /* 0 before the first entry */
 uint64_t rr_consensus_applied_term(const rr_consensus_t *c);

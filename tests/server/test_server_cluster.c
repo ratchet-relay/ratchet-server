@@ -860,7 +860,9 @@ static const char *const watch_needles[] = {"group cluster is led by node",
                                             "failed a write or sync and takes no more entries",
                                             "log write failed, status",
                                             "found the disk full and takes no entries on this",
-                                            "a new log file found the disk full"};
+                                            "a new log file found the disk full",
+                                            "takes entries again after",
+                                            "; it hands the group to node"};
 #define WATCH_NEEDLES (sizeof(watch_needles) / sizeof(watch_needles[0]))
 static _Atomic int watch_seen[WATCH_NEEDLES];
 static atomic_bool watching;
@@ -7006,10 +7008,67 @@ static int test_data_log_fail_follower(void)
 	return data_log_fail(false);
 }
 
-/* A full disk on a follower holds the default group out there, as a failed write does. */
+/* Tick until node n reports the log-full reason (want) or reports ok. */
+static int wait_log_full(int n, bool want)
+{
+	uint64_t end = now_ms() + rrt_ms(20000);
+	uint8_t state = 0;
+	uint32_t reasons = 0;
+
+	for (;;) {
+		CHECK(rr_server_node_health(srv[n], rr_server_node_id(srv[n]), &state, &reasons) != 0);
+
+		if (((reasons & RR_NET_HEALTH_LOG_FULL) != 0) == want) {
+			CHECK(state == (want ? RR_NET_HEALTH_STATE_DEGRADED : RR_NET_HEALTH_STATE_OK));
+			return 0;
+		}
+
+		CHECK(now_ms() < end && tick_all() == 0);
+		sleep_ms(1);
+	}
+}
+
+/* Propose one commit of key to topic_id in the default group on node n, with no wait. */
+static rr_status_t propose_commit(int n, uint32_t topic_id, uint8_t key, uint64_t *index)
+{
+	static const uint8_t value[1] = {7};
+	uint8_t buf[256];
+	rr_txn_msg_t m = {.topic_id = topic_id};
+	rr_txn_payload_t p = {1, key, 1000u * key, &m, 1};
+	size_t len = 0;
+
+	memset(m.rec.idem_key, key, RR_IDEM_KEY_BYTES);
+	m.rec.value = value;
+	m.rec.value_len = 1;
+
+	rr_status_t st = rr_txn_payload_encode(&p, buf, sizeof(buf), &len);
+
+	return st != RR_OK ? st
+	                   : rr_server_test_propose(srv[n], RR_GROUP_DEFAULT_ID, RR_TXLOG_COMMIT, buf,
+	                                            len, index);
+}
+
+/* Tick every node for at least ms of real time. */
+static int tick_real(uint64_t ms)
+{
+	uint64_t end = now_ms() + ms;
+
+	while (now_ms() < end) {
+		CHECK(tick_all() == 0);
+		sleep_ms(1);
+	}
+
+	return 0;
+}
+
+/*
+ * A full disk on a follower: the others commit without it, it keeps the group open, reports the
+ * disk full each second, and catches up once space is back, without a restart.
+ */
 static int test_data_log_full(void)
 {
 	rr_server_topic_spec_t plain = {.name = "plain", .partition_count = 1};
+	static rr_server_test_group_t t;
 	uint64_t index = 0;
 	uint64_t at = 0;
 	uint32_t plain_id = 0;
@@ -7024,11 +7083,146 @@ static int test_data_log_full(void)
 	watch_start();
 	CHECK(rr_server_test_log_full(srv[y], RR_GROUP_DEFAULT_ID, RR_ERR_NOSPACE) == RR_OK);
 	CHECK(commit_except(l, 1, plain_id, 2, y, &at) == 0);
-	CHECK(wait_held(y, RR_GROUP_DEFAULT_ID, 30) == 0);
-	watch_stop();
-	CHECK(atomic_load(&watch_seen[30]) == 1 && atomic_load(&watch_seen[31]) == 1);
-	CHECK(atomic_load(&watch_seen[27]) == 1 && atomic_load(&watch_seen[29]) == 0);
+	CHECK(wait_log_full(y, true) == 0);
 	CHECK(commit_except(l, 1, plain_id, 3, y, &at) == 0);
+	CHECK(tick_real(1500) == 0);
+	CHECK(rr_server_test_group(srv[y], RR_GROUP_DEFAULT_ID, &t) == RR_OK && t.applied < at);
+	CHECK(rr_server_test_log_full(srv[y], RR_GROUP_DEFAULT_ID, RR_OK) == RR_OK);
+	CHECK(commit_in(l, 1, plain_id, 4, &at) == 0 && wait_log_full(y, false) == 0);
+	watch_stop();
+	CHECK(atomic_load(&watch_seen[30]) >= 2 && atomic_load(&watch_seen[32]) == 1);
+	CHECK(atomic_load(&watch_seen[26]) == 0 && atomic_load(&watch_seen[27]) == 0 &&
+	      atomic_load(&watch_seen[33]) == 0);
+	return 0;
+}
+
+/*
+ * A full disk on the leader: it hands the group to another voter, which takes the publishes, and
+ * it takes the group's entries again once space is back.
+ */
+static int test_data_log_full_leader(void)
+{
+	rr_server_topic_spec_t plain = {.name = "plain", .partition_count = 1};
+	uint64_t index = 0;
+	uint64_t at = 0;
+	uint32_t plain_id = 0;
+	int y = -1;
+	int nl = -1;
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&y) == 0);
+	CHECK(new_topic(&plain, &plain_id, &index) == 0);
+	CHECK(commit_in(y, 1, plain_id, 1, &at) == 0);
+
+	watch_start();
+	CHECK(rr_server_test_log_full(srv[y], RR_GROUP_DEFAULT_ID, RR_ERR_NOSPACE) == RR_OK);
+	CHECK(propose_commit(y, plain_id, 2, &index) == RR_OK);
+	CHECK(wait_log_full(y, true) == 0);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000);
+	     leader_count(&nl) != 1 || nl == y || rr_server_is_leader(srv[y], RR_GROUP_DEFAULT_ID);
+	     sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	CHECK(commit_except(nl, 1, plain_id, 3, y, &at) == 0);
+	CHECK(tick_real(1500) == 0 && !rr_server_is_leader(srv[y], RR_GROUP_DEFAULT_ID));
+	CHECK(rr_server_test_log_full(srv[y], RR_GROUP_DEFAULT_ID, RR_OK) == RR_OK);
+	CHECK(commit_in(nl, 1, plain_id, 4, &at) == 0 && wait_log_full(y, false) == 0);
+	watch_stop();
+	CHECK(atomic_load(&watch_seen[33]) >= 1 && atomic_load(&watch_seen[32]) == 1);
+	CHECK(atomic_load(&watch_seen[26]) == 0 && atomic_load(&watch_seen[27]) == 0);
+	return 0;
+}
+
+/*
+ * A full follower does not stand for election. It holds entries that the third voter, stopped
+ * meanwhile, lacks, so with the leader gone the third cannot win and the full one must not: the
+ * group waits. Once space is back the full one is elected.
+ */
+static int test_data_log_full_vote(void)
+{
+	rr_server_topic_spec_t plain = {.name = "plain", .partition_count = 1};
+	uint64_t index = 0;
+	uint64_t at = 0;
+	uint32_t plain_id = 0;
+	int l = -1;
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&l) == 0);
+	CHECK(new_topic(&plain, &plain_id, &index) == 0);
+	CHECK(commit_in(l, 1, plain_id, 1, &at) == 0);
+
+	int y = (l + 1) % NODES;
+	int z = (l + 2) % NODES;
+
+	rr_server_destroy(srv[z]);
+	srv[z] = NULL;
+	CHECK(rr_server_test_log_full(srv[y], RR_GROUP_DEFAULT_ID, RR_ERR_NOSPACE) == RR_OK);
+	CHECK(propose_commit(l, plain_id, 2, &index) == RR_OK);
+	CHECK(wait_log_full(y, true) == 0);
+	CHECK(propose_commit(l, plain_id, 3, &index) == RR_OK && tick_real(200) == 0);
+	rr_server_destroy(srv[l]);
+	srv[l] = NULL;
+	CHECK(rr_server_create(&cfgs[z], &srv[z]) == RR_OK);
+	CHECK(tick_real(rrt_ms(3000)) == 0);
+	CHECK(!rr_server_is_leader(srv[y], RR_GROUP_DEFAULT_ID) &&
+	      !rr_server_is_leader(srv[z], RR_GROUP_DEFAULT_ID));
+	CHECK(rr_server_test_log_full(srv[y], RR_GROUP_DEFAULT_ID, RR_OK) == RR_OK);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000); !rr_server_is_leader(srv[y], RR_GROUP_DEFAULT_ID);
+	     sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	return 0;
+}
+
+/* Create a topic on node n, which leads the cluster group: tick while it asks to wait. */
+static int create_on(int n, const rr_server_topic_spec_t *spec, uint32_t *id, uint64_t *index)
+{
+	rr_status_t st = rr_server_topic_create(srv[n], spec, id, index);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000); st == RR_ERR_TIMEOUT || st == RR_ERR_EXT_MISSING;
+	     sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+		st = rr_server_topic_create(srv[n], spec, id, index);
+	}
+
+	CHECK(st == RR_OK);
+	return 0;
+}
+
+/*
+ * A full disk in the cluster group of a follower: the node stays up, the others change the
+ * cluster without it, and it catches up once space is back.
+ */
+static int test_cluster_log_full(void)
+{
+	rr_server_topic_spec_t spec = {.name = "late", .partition_count = 1};
+	rr_server_topic_spec_t more = {.name = "later", .partition_count = 1};
+	uint64_t index = 0;
+	uint32_t id = 0;
+	int cl = -1;
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_cluster_leader(&cl) == 0);
+
+	int y = (cl + 1) % NODES;
+
+	watch_start();
+	CHECK(rr_server_test_log_full(srv[y], RR_GROUP_CLUSTER_ID, RR_ERR_NOSPACE) == RR_OK);
+	CHECK(create_on(cl, &spec, &id, &index) == 0 && wait_log_full(y, true) == 0);
+	CHECK(create_on(cl, &more, &id, &index) == 0 && tick_real(1500) == 0);
+	CHECK(rr_server_applied_index(srv[y], RR_GROUP_CLUSTER_ID) < index);
+	CHECK(rr_server_test_log_full(srv[y], RR_GROUP_CLUSTER_ID, RR_OK) == RR_OK);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000);
+	     rr_server_applied_index(srv[y], RR_GROUP_CLUSTER_ID) < index; sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	CHECK(wait_log_full(y, false) == 0);
+	watch_stop();
+	CHECK(atomic_load(&watch_seen[30]) >= 2 && atomic_load(&watch_seen[32]) == 1 &&
+	      atomic_load(&watch_seen[28]) == 0);
 	return 0;
 }
 
@@ -7069,6 +7263,40 @@ static int test_cluster_log_fail(void)
 	      atomic_load(&watch_seen[29]) == 1);
 	rr_server_destroy(srv[y]);
 	srv[y] = NULL;
+	return 0;
+}
+
+/*
+ * One request pool serves every group of a node: a full follower takes no slots for the entries
+ * it cannot write, so its cluster group still writes with a small pool.
+ */
+static int test_data_log_full_pool(void)
+{
+	rr_server_topic_spec_t spec = {.name = "late", .partition_count = 1};
+	uint64_t last = 0;
+	uint64_t index = 0;
+	uint32_t id = 0;
+	int l = -1;
+	int cl = -1;
+
+	pool_entries = 64;
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&l) == 0);
+	CHECK(wait_cluster_leader(&cl) == 0);
+
+	int y = bystander(l, cl);
+
+	CHECK(rr_server_test_log_full(srv[y], RR_GROUP_DEFAULT_ID, RR_ERR_NOSPACE) == RR_OK);
+	CHECK(commit_ticking(l, 1, 300, &last) == 0 && wait_log_full(y, true) == 0);
+	CHECK(create_on(cl, &spec, &id, &index) == 0);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000);
+	     rr_server_applied_index(srv[y], RR_GROUP_CLUSTER_ID) < index; sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	CHECK(rr_server_test_log_full(srv[y], RR_GROUP_DEFAULT_ID, RR_OK) == RR_OK);
+	CHECK(wait_applied(last, 30000) == 0 && wait_log_full(y, false) == 0);
+	pool_entries = 0;
 	return 0;
 }
 
@@ -11002,7 +11230,11 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(data_log_fail_leader),
     RRT_HOOK_CASE(data_log_fail_follower),
     RRT_HOOK_CASE(data_log_full),
+    RRT_HOOK_CASE(data_log_full_leader),
+    RRT_HOOK_CASE(data_log_full_vote),
     RRT_HOOK_CASE(cluster_log_fail),
+    RRT_HOOK_CASE(cluster_log_full),
+    RRT_HOOK_CASE(data_log_full_pool),
     RRT_HOOK_CASE(lost_cluster_group),
     RRT_HOOK_CASE(lost_cluster_no_mark),
     RRT_HOOK_CASE(group_delete),

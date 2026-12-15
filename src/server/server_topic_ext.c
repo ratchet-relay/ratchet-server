@@ -217,8 +217,7 @@ rr_status_t rr_server_topic_ext(rr_server_t *srv, const rr_server_ext_spec_t *sp
 		return RR_ERR_INVALID;
 	}
 
-	st = rr_consensus_propose(srv->cluster.consensus, RR_TXLOG_TOPIC_EXT, size, fill_payload,
-	                          &change, index);
+	st = rr_srvfull_propose(&srv->cluster, RR_TXLOG_TOPIC_EXT, size, fill_payload, &change, index);
 
 	if (st != RR_OK) {
 		*index = 0;
@@ -305,8 +304,8 @@ rr_status_t rr_server_topic_ext_blob(struct rr_server *srv, const char *ext, con
 		return RR_ERR_INVALID;
 	}
 
-	rr_status_t st = rr_consensus_propose(srv->cluster.consensus, RR_TXLOG_TOPIC_EXT, size,
-	                                      fill_payload, &change, index);
+	rr_status_t st =
+	    rr_srvfull_propose(&srv->cluster, RR_TXLOG_TOPIC_EXT, size, fill_payload, &change, index);
 
 	if (st != RR_OK) {
 		*index = 0;

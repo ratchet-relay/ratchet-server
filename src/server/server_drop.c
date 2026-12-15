@@ -386,8 +386,7 @@ rr_status_t rr_server_topic_drop(rr_server_t *srv, const char *name, uint64_t *i
 	rr_status_t st = rr_drop_encode(&d, probe, &size);
 
 	if (st == RR_OK) {
-		st = rr_consensus_propose(srv->cluster.consensus, RR_TXLOG_TOPIC_DROP, size, fill_payload,
-		                          &d, index);
+		st = rr_srvfull_propose(&srv->cluster, RR_TXLOG_TOPIC_DROP, size, fill_payload, &d, index);
 	}
 
 	if (st != RR_OK) {

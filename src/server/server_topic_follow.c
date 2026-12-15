@@ -58,8 +58,7 @@ static rr_status_t attach(rr_server_group_t *g, const rr_topic_def_t *want)
 	rr_status_t st = rr_topic_attach_encode(def, probe, &size);
 
 	if (st == RR_OK) {
-		st = rr_consensus_propose(g->consensus, RR_TXLOG_TOPIC_ATTACH, size, fill_attach, def,
-		                          &g->follow_index);
+		st = rr_srvfull_propose(g, RR_TXLOG_TOPIC_ATTACH, size, fill_attach, def, &g->follow_index);
 	}
 
 	return st;
@@ -139,9 +138,9 @@ static rr_status_t follow_ext(rr_server_group_t *g, const rr_topic_def_t *want,
 	size_t size = st == RR_OK ? rr_ext_change_size(&c) : 0;
 
 	if (st == RR_OK) {
-		st = size == 0 ? RR_ERR_INVALID
-		               : rr_consensus_propose(g->consensus, RR_TXLOG_TOPIC_EXT, size, fill_ext, &c,
-		                                      &g->follow_index);
+		st = size == 0
+		         ? RR_ERR_INVALID
+		         : rr_srvfull_propose(g, RR_TXLOG_TOPIC_EXT, size, fill_ext, &c, &g->follow_index);
 	}
 
 	for (size_t i = 0; i < RR_TOPIC_EXTS_MAX; i++) {
@@ -163,8 +162,7 @@ static rr_status_t detach(rr_server_group_t *g, const rr_topic_def_t *def)
 	rr_status_t st = rr_drop_encode(&d, probe, &size);
 
 	if (st == RR_OK) {
-		st = rr_consensus_propose(g->consensus, RR_TXLOG_TOPIC_DETACH, size, fill_detach, &d,
-		                          &g->follow_index);
+		st = rr_srvfull_propose(g, RR_TXLOG_TOPIC_DETACH, size, fill_detach, &d, &g->follow_index);
 	}
 
 	if (st == RR_OK) {

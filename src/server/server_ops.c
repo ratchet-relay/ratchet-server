@@ -31,25 +31,29 @@ static void on_flushed(rr_flush_req_t *req, rr_status_t st)
 	rr_server_wake(srv);
 }
 
-/* The writer is behind: wait for it to hand a request back. An error stops the node. */
-static rr_flush_req_t *get_req_wait(rr_server_group_t *g, uint64_t index)
+/* The writer is behind: wait for it to hand a request back. NULL with *st set when none came. */
+static rr_flush_req_t *get_req_wait(rr_server_group_t *g, uint64_t index, rr_status_t *st)
 {
 	struct rr_server *srv = g->srv;
 	rr_flush_req_t *req = NULL;
 
-	if (index > 1 && rr_flusher_wait_synced(g->flusher, index - 1) != RR_OK) {
+	*st = index > 1 ? rr_flusher_wait_synced(g->flusher, index - 1) : RR_OK;
+
+	if (*st != RR_OK) {
 		return NULL;
 	}
+
+	*st = RR_ERR_NOMEM;
 
 	for (unsigned i = 0; i < SLOT_WAIT_TRIES && req == NULL; i++) {
 		req = rr_pool_get(srv->reqs);
 
 		if (req == NULL && rr_mutex_lock(&srv->wake_mu) == RR_OK) {
-			rr_status_t st = rr_cond_timedwait(&srv->wake_cv, &srv->wake_mu, SLOT_WAIT_MS);
+			rr_status_t ws = rr_cond_timedwait(&srv->wake_cv, &srv->wake_mu, SLOT_WAIT_MS);
 
-			RR_UNUSED(st);
-			st = rr_mutex_unlock(&srv->wake_mu);
-			RR_UNUSED(st);
+			RR_UNUSED(ws);
+			ws = rr_mutex_unlock(&srv->wake_mu);
+			RR_UNUSED(ws);
 		}
 	}
 
@@ -60,14 +64,21 @@ static rr_status_t ops_write(void *ctx, const rr_consensus_entry_t *e)
 {
 	rr_server_group_t *g = ctx;
 	struct rr_server *srv = g->srv;
+
+	/* The request pool serves every group: a log that waits for disk space must not hold slots. */
+	if (rr_flusher_full(g->flusher)) {
+		return RR_ERR_NOSPACE;
+	}
+
+	rr_status_t st = RR_OK;
 	rr_flush_req_t *req = rr_pool_get(srv->reqs);
 
 	if (req == NULL) {
-		req = get_req_wait(g, e->index);
+		req = get_req_wait(g, e->index, &st);
 	}
 
 	if (req == NULL) {
-		return RR_ERR_NOMEM;
+		return st;
 	}
 
 	req->op = RR_FLUSH_APPEND;
@@ -80,7 +91,7 @@ static rr_status_t ops_write(void *ctx, const rr_consensus_entry_t *e)
 	req->done = on_flushed;
 	req->ctx = srv;
 
-	rr_status_t st = rr_flusher_submit(g->flusher, req);
+	st = rr_flusher_submit(g->flusher, req);
 
 	if (st != RR_OK) {
 		rr_pool_put(srv->reqs, req);

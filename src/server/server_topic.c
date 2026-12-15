@@ -541,8 +541,8 @@ rr_status_t rr_server_topic_create(rr_server_t *srv, const rr_server_topic_spec_
 	st = rr_topic_create_encode(def, c.new_group, probe, &size);
 
 	if (st == RR_OK) {
-		st = rr_consensus_propose(srv->cluster.consensus, RR_TXLOG_TOPIC_CREATE, size, fill_payload,
-		                          &c, index);
+		st =
+		    rr_srvfull_propose(&srv->cluster, RR_TXLOG_TOPIC_CREATE, size, fill_payload, &c, index);
 	}
 
 	if (st != RR_OK) {

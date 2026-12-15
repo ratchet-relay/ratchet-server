@@ -55,8 +55,8 @@ void rr_srvfounding_tick(struct rr_server *srv)
 	                   .members = *rr_apply_members(a)};
 	size_t len = RR_FOUNDING_FIXED_BYTES + (size_t) f.members.count * RR_GROUP_MEMBER_BYTES;
 	uint64_t index = 0;
-	rr_status_t st = rr_consensus_propose(srv->cluster.consensus, RR_TXLOG_FOUNDING_LIST, len,
-	                                      fill_payload, &f, &index);
+	rr_status_t st =
+	    rr_srvfull_propose(&srv->cluster, RR_TXLOG_FOUNDING_LIST, len, fill_payload, &f, &index);
 
 	if (st != RR_OK) {
 		RR_LOG_WARN("the founding list was not proposed, status %d (members = %u)", (int) st,
