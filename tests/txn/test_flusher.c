@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "ratchet/core/macros.h"
+#include "ratchet/format/file_header.h"
 #include "ratchet/format/txn_payload.h"
 #include "ratchet/platform/clock.h"
 #include "ratchet/platform/cond.h"
@@ -11,6 +13,7 @@
 #include "ratchet/platform/file.h"
 #include "ratchet/platform/mutex.h"
 #include "ratchet/platform/thread.h"
+#include "ratchet/storage/storage_test.h"
 #include "ratchet/storage/txlog.h"
 #include "ratchet/txn/flusher.h"
 
@@ -664,11 +667,254 @@ static int test_mark_every_batch(void)
 	return 0;
 }
 
+#ifdef RR_TEST_HOOKS
+#define FULL_FILE 1024u
+#define FULL_WAIT_MS 5000
+
+static rr_txlog_t *open_small_log(void)
+{
+	rr_txlog_config_t cfg = {0};
+	rr_txlog_t *log = NULL;
+
+	cfg.dir = DIR_NAME;
+	cfg.group_id = GROUP;
+	cfg.file_bytes = FULL_FILE;
+
+	return rr_txlog_open(&cfg, &log) == RR_OK ? log : NULL;
+}
+
+/* Submit an append that expects index. Its result stays RR_ERR_TIMEOUT until done runs. */
+static int submit_at(rr_flusher_t *f, tracker_t *tr, job_t *j, uint64_t index)
+{
+	CHECK(job_init(j, tr, 2, index, 1) == 0);
+	j->result = RR_ERR_TIMEOUT;
+	j->req.expected_index = index;
+	CHECK(rr_flusher_submit(f, &j->req) == RR_OK);
+	return 0;
+}
+
+static int wait_result(const job_t *j)
+{
+	for (int i = 0; i < FULL_WAIT_MS && j->result == RR_ERR_TIMEOUT; i++) {
+		pause_ms(1);
+	}
+
+	CHECK(j->result != RR_ERR_TIMEOUT);
+	return 0;
+}
+
+static int wait_full(const rr_flusher_t *f, bool full)
+{
+	for (int i = 0; i < FULL_WAIT_MS && rr_flusher_full(f) != full; i++) {
+		pause_ms(1);
+	}
+
+	CHECK(rr_flusher_full(f) == full);
+	return 0;
+}
+
+/* Commit entries until the next one needs a new file. */
+static int fill_file(rr_flusher_t *f, tracker_t *tr, rr_txlog_t *log)
+{
+	job_t j;
+	uint64_t before = rr_txlog_active_bytes(log);
+
+	CHECK(submit_at(f, tr, &j, rr_flusher_synced_index(f) + 1) == 0);
+	CHECK(wait_result(&j) == 0 && j.result == RR_OK);
+
+	/* The entries have one size. A first entry of a new file follows its header. */
+	uint64_t after = rr_txlog_active_bytes(log);
+	uint64_t block = before >= RR_FILE_HEADER_BYTES && after > before
+	                     ? after - before
+	                     : after - RR_FILE_HEADER_BYTES;
+
+	while (rr_txlog_active_bytes(log) + block <= FULL_FILE) {
+		CHECK(submit_at(f, tr, &j, rr_flusher_synced_index(f) + 1) == 0);
+		CHECK(wait_result(&j) == 0 && j.result == RR_OK);
+	}
+
+	return 0;
+}
+
+#define READS_IN_FLIGHT 64
+
+typedef struct reader {
+	rr_flusher_t *f;
+	atomic_bool *stop;
+	uint64_t index;
+	rr_flush_req_t reqs[READS_IN_FLIGHT];
+	uint8_t bufs[READS_IN_FLIGHT][PAYLOAD_MAX];
+	atomic_bool busy[READS_IN_FLIGHT];
+} reader_t;
+
+static void read_done(rr_flush_req_t *req, rr_status_t st)
+{
+	RR_UNUSED(st);
+	atomic_store((atomic_bool *) req->ctx, false);
+}
+
+/* Keep many reads queued, so the flusher seldom finds its queue empty. */
+static void *reader_main(void *arg)
+{
+	reader_t *r = arg;
+
+	while (!atomic_load(r->stop)) {
+		for (int i = 0; i < READS_IN_FLIGHT; i++) {
+			if (atomic_load(&r->busy[i])) {
+				continue;
+			}
+
+			rr_flush_req_t *q = &r->reqs[i];
+
+			memset(q, 0, sizeof(*q));
+			q->op = RR_FLUSH_READ;
+			q->at_index = r->index;
+			q->read_buf = r->bufs[i];
+			q->read_cap = PAYLOAD_MAX;
+			q->done = read_done;
+			q->ctx = &r->busy[i];
+			atomic_store(&r->busy[i], true);
+
+			if (rr_flusher_submit(r->f, q) != RR_OK) {
+				atomic_store(&r->busy[i], false);
+			}
+		}
+	}
+
+	for (int i = 0; i < READS_IN_FLIGHT; i++) {
+		while (atomic_load(&r->busy[i])) {
+			pause_ms(1);
+		}
+	}
+
+	return NULL;
+}
+
+static int test_disk_full(void)
+{
+	clean();
+
+	rr_txlog_t *log = open_small_log();
+	tracker_t tr = {0};
+	rr_flusher_t *f = NULL;
+	rr_flusher_config_t cfg = {0};
+	job_t a;
+	job_t b;
+	job_t c;
+	uint8_t buf[PAYLOAD_MAX];
+	rr_flusher_entry_t fe;
+
+	CHECK(log != NULL);
+	tr.log = log;
+	cfg.log = log;
+	cfg.full_retry_ms = 60000;
+	CHECK(rr_flusher_start(&cfg, &f) == RR_OK);
+	CHECK(fill_file(f, &tr, log) == 0);
+
+	uint64_t k = rr_flusher_synced_index(f);
+
+	/* The roll finds the disk full: both appends wait, in order, and nothing is answered. */
+	rr_storage_test_txlog_full(log, true);
+	CHECK(submit_at(f, &tr, &a, k + 1) == 0 && submit_at(f, &tr, &b, k + 2) == 0);
+	CHECK(wait_full(f, true) == 0);
+	CHECK(a.result == RR_ERR_TIMEOUT && b.result == RR_ERR_TIMEOUT);
+	CHECK(rr_flusher_synced_index(f) == k && !rr_flusher_failed(f));
+	CHECK(rr_flusher_wait_synced(f, k + 1) == RR_ERR_NOSPACE);
+	CHECK(rr_flusher_wait_synced(f, k) == RR_OK);
+
+	/* Reads pass the waiting appends. */
+	CHECK(rr_flusher_read_sync(f, k, buf, sizeof(buf), &fe) == RR_OK && fe.term == 1);
+	CHECK(rr_flusher_read_sync(f, k + 1, buf, sizeof(buf), &fe) == RR_ERR_NOT_FOUND);
+
+	/* A cut above the disk drops only the appends from its index on. */
+	CHECK(rr_flusher_truncate_sync(f, k + 2) == RR_OK);
+	CHECK(b.result == RR_ERR_INVALID && a.result == RR_ERR_TIMEOUT && rr_flusher_full(f));
+
+	/* Space is back: a new append still waits its turn, and a compaction makes the try come. */
+	job_t cmp;
+
+	rr_storage_test_txlog_full(log, false);
+	CHECK(submit_at(f, &tr, &c, k + 2) == 0);
+	pause_ms(20);
+	CHECK(a.result == RR_ERR_TIMEOUT && c.result == RR_ERR_TIMEOUT);
+	CHECK(job_init(&cmp, &tr, 1, 0, 1) == 0);
+	cmp.req.op = RR_FLUSH_COMPACT;
+	cmp.req.at_index = 1;
+	CHECK(rr_flusher_submit(f, &cmp.req) == RR_OK);
+	CHECK(wait_result(&a) == 0 && wait_result(&c) == 0);
+	CHECK(a.result == RR_OK && a.req.index == k + 1 && c.result == RR_OK && c.req.index == k + 2);
+	CHECK(rr_flusher_synced_index(f) == k + 2 && !rr_flusher_full(f));
+
+	/* A cut at or below the disk drops every waiting append. */
+	CHECK(fill_file(f, &tr, log) == 0);
+	k = rr_flusher_synced_index(f);
+	rr_storage_test_txlog_full(log, true);
+	CHECK(submit_at(f, &tr, &a, k + 1) == 0 && submit_at(f, &tr, &b, k + 2) == 0);
+	CHECK(wait_full(f, true) == 0);
+	CHECK(rr_flusher_truncate_sync(f, k) == RR_OK);
+	CHECK(a.result == RR_ERR_INVALID && b.result == RR_ERR_INVALID && !rr_flusher_full(f));
+	CHECK(rr_flusher_synced_index(f) == k - 1);
+
+	/* Stop answers what still waits. */
+	rr_storage_test_txlog_full(log, false);
+	CHECK(fill_file(f, &tr, log) == 0);
+	k = rr_flusher_synced_index(f);
+	rr_storage_test_txlog_full(log, true);
+	CHECK(submit_at(f, &tr, &a, k + 1) == 0 && wait_full(f, true) == 0);
+	rr_flusher_stop(f);
+	CHECK(a.result == RR_ERR_NOSPACE);
+
+	/* The retry interval alone brings the append through. */
+	rr_storage_test_txlog_full(log, false);
+	cfg.full_retry_ms = 20;
+	CHECK(rr_flusher_start(&cfg, &f) == RR_OK);
+	CHECK(fill_file(f, &tr, log) == 0);
+	k = rr_flusher_synced_index(f);
+	rr_storage_test_txlog_full(log, true);
+	CHECK(submit_at(f, &tr, &a, k + 1) == 0 && wait_full(f, true) == 0);
+	pause_ms(60);
+	CHECK(a.result == RR_ERR_TIMEOUT);
+
+	/* Readers keep the queue busy: the try still comes. */
+	static reader_t rd[PRODUCERS];
+	atomic_bool stop = false;
+	rr_thread_t th[PRODUCERS];
+
+	for (int i = 0; i < PRODUCERS; i++) {
+		memset(&rd[i], 0, sizeof(rd[i]));
+		rd[i].f = f;
+		rd[i].stop = &stop;
+		rd[i].index = k;
+		CHECK(rr_thread_create(&th[i], reader_main, &rd[i]) == RR_OK);
+	}
+
+	rr_storage_test_txlog_full(log, false);
+
+	int rc = wait_result(&a);
+
+	atomic_store(&stop, true);
+
+	for (int i = 0; i < PRODUCERS; i++) {
+		CHECK(rr_thread_join(&th[i], NULL) == RR_OK);
+	}
+
+	CHECK(rc == 0 && a.result == RR_OK && a.req.index == k + 1);
+	CHECK(wait_full(f, false) == 0);
+	rr_flusher_stop(f);
+	rr_txlog_close(log);
+	return 0;
+}
+#endif
+
 int main(void)
 {
 	int rc = test_basic() | test_concurrent() | test_invalid() | test_start_rejects() |
 	         test_wake_without_poll() | test_truncate_and_read() | test_mark_interval() |
 	         test_mark_every_batch();
+
+#ifdef RR_TEST_HOOKS
+	rc |= test_disk_full();
+#endif
 
 	clean();
 

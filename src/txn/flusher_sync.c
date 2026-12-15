@@ -8,16 +8,18 @@ uint64_t rr_flusher_synced_index(const rr_flusher_t *f)
 	return atomic_load_explicit(&f->synced, memory_order_acquire);
 }
 
-void rr_flusher_publish(rr_flusher_t *f, uint64_t synced, bool failed)
+void rr_flusher_publish(rr_flusher_t *f, uint64_t synced, bool failed, bool held)
 {
 	if (rr_mutex_lock(&f->sync_mu) != RR_OK) {
 		atomic_store_explicit(&f->synced, synced, memory_order_release);
 		atomic_store(&f->failed, failed);
+		atomic_store(&f->held_now, held);
 		return;
 	}
 
 	atomic_store_explicit(&f->synced, synced, memory_order_release);
 	atomic_store(&f->failed, failed);
+	atomic_store(&f->held_now, held);
 
 	rr_status_t st = rr_cond_broadcast(&f->sync_cv);
 
@@ -31,6 +33,11 @@ bool rr_flusher_failed(const rr_flusher_t *f)
 	return atomic_load(&f->failed);
 }
 
+bool rr_flusher_full(const rr_flusher_t *f)
+{
+	return atomic_load(&f->held_now);
+}
+
 rr_status_t rr_flusher_wait_synced(rr_flusher_t *f, uint64_t index)
 {
 	rr_status_t st = rr_mutex_lock(&f->sync_mu);
@@ -39,7 +46,8 @@ rr_status_t rr_flusher_wait_synced(rr_flusher_t *f, uint64_t index)
 		return st;
 	}
 
-	while (rr_flusher_synced_index(f) < index && !atomic_load(&f->failed)) {
+	while (rr_flusher_synced_index(f) < index && !atomic_load(&f->failed) &&
+	       !atomic_load(&f->held_now)) {
 		st = rr_cond_timedwait(&f->sync_cv, &f->sync_mu, f->poll_ms);
 
 		if (st != RR_OK && st != RR_ERR_TIMEOUT) {
@@ -57,7 +65,11 @@ rr_status_t rr_flusher_wait_synced(rr_flusher_t *f, uint64_t index)
 		return st;
 	}
 
-	return rr_flusher_synced_index(f) >= index ? RR_OK : RR_ERR_IO;
+	if (rr_flusher_synced_index(f) >= index) {
+		return RR_OK;
+	}
+
+	return atomic_load(&f->failed) ? RR_ERR_IO : RR_ERR_NOSPACE;
 }
 
 typedef struct rpc {

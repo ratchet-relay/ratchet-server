@@ -28,10 +28,19 @@ struct rr_flusher {
 	uint64_t mark_interval_us; /* UINT64_MAX: no mark */
 	uint64_t last_mark_us;     /* valid once marked is set */
 	bool marked;
+	bool full;      /* an append found the disk full and no append went through since */
+	bool retry_now; /* a compaction ran while appends wait */
+	/* Appends that wait behind one that found the disk full, in submit order. */
+	rr_flush_req_t *held;
+	rr_flush_req_t **held_tail;
+	uint32_t full_retry_ms;
+	uint64_t full_since_us; /* valid while full is set */
+	uint64_t last_try_us;   /* valid while held is set */
 
 	/* Written by the flusher after each sync. Waiters read synced under sync_mu. */
 	_Atomic uint64_t synced;
 	_Atomic bool failed;
+	_Atomic bool held_now; /* appends wait for disk space */
 	rr_mutex_t sync_mu;
 	rr_cond_t sync_cv;
 #ifdef RR_TEST_HOOKS
@@ -47,7 +56,7 @@ rr_status_t rr_flusher_read_range_one(rr_flusher_t *f, rr_flush_req_t *req);
 /* Wake the flusher if it sleeps. A failed wake only delays it: the flusher polls. */
 void rr_flusher_wake(rr_flusher_t *f);
 
-/* Publish the synced index (or the failure) and wake every waiter. */
-void rr_flusher_publish(rr_flusher_t *f, uint64_t synced, bool failed);
+/* Publish the synced index, the failure and whether appends wait, then wake every waiter. */
+void rr_flusher_publish(rr_flusher_t *f, uint64_t synced, bool failed, bool held);
 
 #endif

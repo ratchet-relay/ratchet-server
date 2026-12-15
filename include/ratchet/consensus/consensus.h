@@ -104,7 +104,9 @@ typedef struct rr_consensus_member {
 typedef struct rr_consensus_ops {
 	/*
 	 * Queue the entry for the log writer. Must not block. The bytes stay valid until synced_index
-	 * has passed e->index. Entries arrive in index order with no gap. A failure stops the node.
+	 * has passed e->index. Entries arrive in index order with no gap. RR_ERR_NOSPACE: not taken
+	 * now, the disk is full; the entry and every later one are given again from the next tick, in
+	 * order, until one is taken. Any other failure stops the node.
 	 */
 	rr_status_t (*write)(void *ctx, const rr_consensus_entry_t *e);
 	/* Block until every entry up to index is durable. Used when a node becomes leader. */

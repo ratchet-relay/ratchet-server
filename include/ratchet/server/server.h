@@ -150,7 +150,8 @@ void rr_server_test_hold_group(rr_server_t *srv, uint32_t group_id);
 void rr_server_test_fail_group(rr_server_t *srv, uint32_t group_id);
 /*
  * Tests only: the next log append of the group (0 = cluster) fails with st and writes nothing, as a
- * failed write. RR_ERR_NOT_FOUND when the group is not open. Call it on the thread that ticks.
+ * failed write. RR_ERR_NOSPACE, a full disk, stays until it is called with RR_OK. RR_ERR_NOT_FOUND
+ * when the group is not open. Call it on the thread that ticks.
  */
 rr_status_t rr_server_test_log_full(rr_server_t *srv, uint32_t group_id, rr_status_t st);
 /* Tests only: a group start reads its applied entry with this status. RR_OK: a real read. */
