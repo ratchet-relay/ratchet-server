@@ -3,6 +3,7 @@
 #ifndef RR_TXLOG_H
 #define RR_TXLOG_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -88,12 +89,18 @@ rr_status_t rr_txlog_append(rr_txlog_t *log, const rr_txlog_entry_t *entries, si
 rr_status_t rr_txlog_sync(rr_txlog_t *log);
 
 /*
- * Record the synced index in the synced mark and sync the mark. A no-op when the mark holds it
- * already. One small write and one fsync. After an I/O error the log is unusable.
+ * Record the synced index in the synced mark, with committed (an index the caller knows was
+ * committed) capped at the synced index, and sync the mark. The committed index of the mark never
+ * goes down here. A no-op when the mark holds both already. One small write and one fsync. After
+ * an I/O error the log is unusable.
  */
-rr_status_t rr_txlog_mark_synced(rr_txlog_t *log);
+rr_status_t rr_txlog_mark_synced(rr_txlog_t *log, uint64_t committed);
+/* rr_txlog_mark_synced(log, committed) would write the mark. */
+bool rr_txlog_mark_due(const rr_txlog_t *log, uint64_t committed);
 /* The index the synced mark holds, 0 when there is none. */
 uint64_t rr_txlog_marked_index(const rr_txlog_t *log);
+/* The committed index the synced mark holds, 0 when there is none. At most the marked index. */
+uint64_t rr_txlog_marked_committed(const rr_txlog_t *log);
 /*
  * Read the synced mark of the log in dir without opening the log. *seq and *synced_index are 0
  * when there is no mark. RR_ERR_CORRUPT for a damaged mark or one of another group.
@@ -127,7 +134,8 @@ rr_status_t rr_txlog_payload_at_least(rr_txlog_t *log, uint64_t index, uint64_t 
  * Remove the entries from from_index on. It is a no-op above the last index. RR_ERR_INVALID below
  * the first index, and when it would empty a log that was compacted (the last term would be lost).
  * The cut zeroes the file from an entry boundary, so no entry is ever rewritten. A synced mark
- * at or above from_index is written down to from_index - 1 and synced before the cut.
+ * at or above from_index is written down to from_index - 1 (its committed index too) and synced
+ * before the cut.
  */
 rr_status_t rr_txlog_truncate_suffix(rr_txlog_t *log, uint64_t from_index);
 

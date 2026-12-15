@@ -403,7 +403,7 @@ void rr_server_stop(rr_server_t *srv)
 	RR_UNUSED(st);
 }
 
-void rr_server_destroy(rr_server_t *srv)
+static void destroy(rr_server_t *srv, bool checkpoint)
 {
 	if (srv == NULL) {
 		return;
@@ -469,7 +469,7 @@ void rr_server_destroy(rr_server_t *srv)
 	rr_shutdown_step("saving the final checkpoint (syncs the topic segments)");
 
 	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
-		if (g->replay.apply == NULL) {
+		if (g->replay.apply == NULL || !checkpoint) {
 			continue;
 		}
 
@@ -491,9 +491,21 @@ void rr_server_destroy(rr_server_t *srv)
 	}
 
 	rr_server_group_free_all(srv);
-	rr_server_cluster_close(srv);
+	rr_server_cluster_close(srv, checkpoint);
 	rr_crypto_cleanse(srv->kek, sizeof(srv->kek));
 	rr_cond_destroy(&srv->wake_cv);
 	rr_mutex_destroy(&srv->wake_mu);
 	rr_free(srv);
 }
+
+void rr_server_destroy(rr_server_t *srv)
+{
+	destroy(srv, true);
+}
+
+#ifdef RR_TEST_HOOKS
+void rr_server_test_crash_close(rr_server_t *srv)
+{
+	destroy(srv, false);
+}
+#endif

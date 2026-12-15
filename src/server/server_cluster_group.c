@@ -277,7 +277,7 @@ void rr_server_cluster_stop(struct rr_server *srv)
 	g->consensus = NULL;
 }
 
-void rr_server_cluster_close(struct rr_server *srv)
+void rr_server_cluster_close(struct rr_server *srv, bool checkpoint)
 {
 	rr_server_group_t *g = &srv->cluster;
 
@@ -285,7 +285,7 @@ void rr_server_cluster_close(struct rr_server *srv)
 		return;
 	}
 
-	rr_status_t st = rr_server_cluster_checkpoint(srv);
+	rr_status_t st = checkpoint ? rr_server_cluster_checkpoint(srv) : RR_OK;
 
 	RR_UNUSED(st);
 	rr_replay_result_free(&g->replay);

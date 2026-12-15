@@ -14,7 +14,8 @@
  * The flusher is the one thread that writes the transaction log of a group. It takes entries that
  * are already encoded, from any number of threads, appends them in submit order, makes each batch
  * durable with one rr_txlog_sync, publishes the synced index, and only then calls done. That is the
- * group commit. It also writes the synced mark of the log, at most mark_interval_ms after a sync.
+ * group commit. It also writes the synced mark of the log, at most mark_interval_ms after a sync or
+ * after a noted commit.
  * It does not stamp times and does not decide terms: the proposer does (see stamp.h).
  *
  * Ownership: after rr_flusher_start the flusher thread owns the log. No other thread may use it
@@ -99,6 +100,12 @@ rr_status_t rr_flusher_submit(rr_flusher_t *f, rr_flush_req_t *req);
 
 /* The last index that is durable. Safe from any thread. */
 uint64_t rr_flusher_synced_index(const rr_flusher_t *f);
+
+/*
+ * Safe from one thread at a time. index was committed and the log is never cut at or below it: the
+ * next synced mark records it, capped at the synced index. The mark never records a lower one.
+ */
+void rr_flusher_note_committed(rr_flusher_t *f, uint64_t index);
 
 /*
  * Block until the synced index reaches index. RR_ERR_IO after an append or sync failed: the log is

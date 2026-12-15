@@ -273,6 +273,18 @@ static rr_status_t log_check(const struct rr_server *srv, const rr_server_group_
 	return RR_ERR_IO;
 }
 
+/* Tick the consensus of g, then let the next synced mark record how far it committed. */
+static rr_status_t tick_consensus(rr_server_group_t *g)
+{
+	rr_status_t st = rr_consensus_tick(g->consensus);
+
+	if (st == RR_OK) {
+		rr_flusher_note_committed(g->flusher, rr_consensus_commit_index(g->consensus));
+	}
+
+	return st;
+}
+
 static rr_status_t tick_group(struct rr_server *srv, rr_server_group_t *g)
 {
 #ifdef RR_TEST_HOOKS
@@ -285,7 +297,7 @@ static rr_status_t tick_group(struct rr_server *srv, rr_server_group_t *g)
 
 	rr_status_t st = log_check(srv, g);
 
-	return st == RR_OK ? rr_consensus_tick(g->consensus) : st;
+	return st == RR_OK ? tick_consensus(g) : st;
 }
 
 rr_status_t rr_server_tick(rr_server_t *srv)
@@ -309,7 +321,7 @@ rr_status_t rr_server_tick(rr_server_t *srv)
 	}
 
 	if (st == RR_OK) {
-		st = rr_consensus_tick(srv->cluster.consensus);
+		st = tick_consensus(&srv->cluster);
 	}
 
 	if (st == RR_OK) {

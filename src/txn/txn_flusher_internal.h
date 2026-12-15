@@ -28,6 +28,8 @@ struct rr_flusher {
 	uint64_t mark_interval_us; /* UINT64_MAX: no mark */
 	uint64_t last_mark_us;     /* valid once marked is set */
 	bool marked;
+	/* Written by the noting thread (release), read by the flusher (acquire). */
+	_Atomic uint64_t committed;
 
 	/* Written by the flusher after each sync. Waiters read synced under sync_mu. */
 	_Atomic uint64_t synced;

@@ -90,6 +90,8 @@ static rr_status_t restore_state(rr_consensus_t *c, const rr_consensus_config_t 
 
 	int e = raft_restore_metadata(c->raft, (raft_term_t) cfg->term, (raft_node_id_t) cfg->vote);
 
+	raft_set_commit_floor(c->raft, (raft_index_t) cfg->committed_floor);
+
 	return e == 0 ? RR_OK : rr_cons_map_error(e);
 }
 

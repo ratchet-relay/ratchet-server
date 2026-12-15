@@ -149,8 +149,13 @@ rr_status_t rr_txlog_open(const rr_txlog_config_t *cfg, rr_txlog_t **out)
 
 	rr_status_t st = rr_dir_create(log->dir);
 
+	rr_synced_mark_t mark = {0};
+
 	if (st == RR_OK) {
-		st = rr_txlog_mark_load(log->dir, log->group_id, &log->mark_seq, &log->marked_index);
+		st = rr_txlog_mark_read(log->dir, log->group_id, &mark);
+		log->mark_seq = mark.seq;
+		log->marked_index = mark.synced_index;
+		log->marked_committed = mark.committed_index;
 	}
 
 	if (st == RR_OK && log->marked_index > log->synced_through) {

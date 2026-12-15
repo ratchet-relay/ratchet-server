@@ -429,9 +429,15 @@ void raft_handle_apply_cfg_change(raft_server_t* me, raft_entry_t* ety, raft_ind
     }
 }
 
+/* The highest index known to be committed: the commit index or the floor from before a restart. */
+static raft_index_t raft_known_committed_idx(raft_server_t *me)
+{
+    return max(me->commit_idx, me->commit_floor);
+}
+
 int raft_delete_entry_from_idx(raft_server_t *me, raft_index_t idx)
 {
-    assert(me->commit_idx < idx);
+    assert(raft_known_committed_idx(me) < idx);
 
     if (me->log_impl->count(me->log) == 0) {
         return 0;
@@ -944,7 +950,7 @@ int raft_recv_appendentries(raft_server_t *me,
             raft_log(me, "AE prev_log_term:%ld doesn't match entry term:%ld",
                      req->prev_log_term, ety->term);
 
-            if (req->prev_log_idx <= me->commit_idx) {
+            if (req->prev_log_idx <= raft_known_committed_idx(me)) {
                 /* Should never happen; something is seriously wrong! */
                 raft_log(me, "AE prev_log_idx:%ld is less than commit idx:%ld",
                          req->prev_log_idx, me->commit_idx);
@@ -992,7 +998,7 @@ int raft_recv_appendentries(raft_server_t *me,
         raft_entry_release(existing_ety);
 
         if (ety->term != existing_term) {
-            if (ety_index <= me->commit_idx) {
+            if (ety_index <= raft_known_committed_idx(me)) {
                 /* Should never happen; something is seriously wrong! */
                 raft_log(me, "AE entry index:%ld is less than commit idx:%ld",
                          ety_index, me->commit_idx);
@@ -2498,6 +2504,11 @@ out:
     me->exec_deadline = LLONG_MAX;
 
     return e;
+}
+
+void raft_set_commit_floor(raft_server_t *me, raft_index_t idx)
+{
+    me->commit_floor = idx;
 }
 
 void raft_open_seed(raft_server_t *me)

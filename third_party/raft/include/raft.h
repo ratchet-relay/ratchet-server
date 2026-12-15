@@ -1722,4 +1722,13 @@ int raft_restore_log(raft_server_t *me);
  */
 void raft_open_seed(raft_server_t *me);
 
+/** Tell the server that every log entry up to idx was committed before a restart, though its
+ * commit index starts lower. An AppendEntries that would replace such an entry is a commit
+ * conflict (RAFT_ERR_COMMIT_CONFLICT), as for an entry at or below the commit index.
+ *
+ *  @param[in] raft The Raft server
+ *  @param[in] idx The last entry known to be committed
+ */
+void raft_set_commit_floor(raft_server_t *me, raft_index_t idx);
+
 #endif /* RAFT_H_ */

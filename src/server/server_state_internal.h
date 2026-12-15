@@ -620,8 +620,8 @@ rr_status_t rr_server_cluster_checkpoint(struct rr_server *srv);
 /* Stop the flusher and consensus of the cluster group. Call before the request pool goes. */
 void rr_server_cluster_stop(struct rr_server *srv);
 
-/* Free the saved state and close the log of the cluster group. */
-void rr_server_cluster_close(struct rr_server *srv);
+/* Save a checkpoint when asked, free the saved state and close the log of the cluster group. */
+void rr_server_cluster_close(struct rr_server *srv, bool checkpoint);
 
 /* How many more commits the flusher queue takes before it rejects them. */
 uint64_t rr_server_queue_room(const struct rr_server *srv);
