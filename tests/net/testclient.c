@@ -153,16 +153,41 @@ void rrt_client_close(rrt_client_t *c)
 	c->fd = -1;
 }
 
+static const uint8_t stall_head[5] = {0x16, 0x03, 0x03, 0x40, 0x00};
+
+int rrt_raw_stall(uint16_t port)
+{
+	struct sockaddr_in sa;
+	int fd = socket(AF_INET, SOCK_STREAM, 0);
+
+	if (fd < 0) {
+		return -1;
+	}
+
+	memset(&sa, 0, sizeof(sa));
+	sa.sin_family = AF_INET;
+	sa.sin_port = htons(port);
+
+	if (inet_pton(AF_INET, "127.0.0.1", &sa.sin_addr) != 1 ||
+	    connect(fd, (struct sockaddr *) &sa, sizeof(sa)) != 0 ||
+	    write(fd, stall_head, sizeof(stall_head)) != (ssize_t) sizeof(stall_head)) {
+		close(fd);
+		return -1;
+	}
+
+	return fd;
+}
+
 long rrt_raw_hold(int fd, bool trickle, long limit_ms)
 {
-	static const uint8_t head[5] = {0x16, 0x03, 0x03, 0x40, 0x00};
+	const uint8_t *head = stall_head;
 	uint64_t start = 0;
 
 	if (rr_clock_monotonic_us(&start) != RR_OK) {
 		return -1;
 	}
 
-	if (trickle && write(fd, head, sizeof(head)) != (ssize_t) sizeof(head)) {
+	if (trickle && write(fd, head, sizeof(stall_head)) != (ssize_t) sizeof(stall_head)) {
 		return 0;
 	}
 

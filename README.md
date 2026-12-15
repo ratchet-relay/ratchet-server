@@ -183,8 +183,8 @@ A relative path in `rr.conf` resolves against the data directory, not the config
 marked "Reloads with SIGHUP" changes at run time: edit the file, then run `rr_ctl reload`.
 
 Threads of a node: the connections to the other nodes run on `node_connection_threads` event-loop
-threads, with one accept thread and one thread that resolves node addresses, whatever the size of
-the cluster. Extension commands, `SAMPLE` reads and `SEEK` by time run on `client_worker_threads`
+threads, with one listener thread that accepts connections and runs their handshakes on an event
+loop, and one thread that resolves node addresses, whatever the size of the cluster. Extension commands, `SAMPLE` reads and `SEEK` by time run on `client_worker_threads`
 threads. Each client connection still has its own thread (see
 [KNOWN-LIMITATIONS.md](KNOWN-LIMITATIONS.md)).
 

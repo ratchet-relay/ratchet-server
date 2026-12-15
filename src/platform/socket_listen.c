@@ -12,7 +12,8 @@
 #include "ratchet/core/macros.h"
 #include "ratchet/platform/socket.h"
 
-#define LISTEN_BACKLOG 64
+/* Asks for the most; the kernel clamps it (Linux net.core.somaxconn 4096, macOS 128 by default). */
+#define LISTEN_BACKLOG SOMAXCONN
 
 rr_status_t rr_socket_listen(const char *addr, uint16_t port, rr_socket_t *out)
 {

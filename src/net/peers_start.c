@@ -84,6 +84,11 @@ void rr_net_peers_stop(rr_net_peers_t *p)
 
 	atomic_store(&p->stopping, true);
 	rr_net_loop_wake_all(p);
+
+	if (p->accept_ev_ready) {
+		rr_evloop_wake(&p->accept_ev);
+	}
+
 	rr_net_resolve_stop(p);
 
 	for (size_t i = 0; i < p->loop_count; i++) {
@@ -103,9 +108,15 @@ void rr_net_peers_stop(rr_net_peers_t *p)
 		rr_status_t st = rr_thread_join(&p->accept_thread, NULL);
 
 		if (st != RR_OK) {
-			RR_LOG_ERROR("cannot join the accept thread, status %d", (int) st);
+			RR_LOG_ERROR("cannot join the listener thread, status %d", (int) st);
 		}
 	}
+
+	if (p->accept_ev_ready) {
+		rr_evloop_destroy(&p->accept_ev);
+	}
+
+	rr_free(p->accepting);
 
 	rr_net_clients_destroy(p->clients);
 
@@ -219,6 +230,33 @@ static rr_status_t start_threads(rr_net_peers_t *p)
 	return st;
 }
 
+/* The loop of the listener and its handshake places: one per connection the limits allow. */
+static rr_status_t build_listener(rr_net_peers_t *p, const rr_net_peers_config_t *cfg)
+{
+	rr_status_t st = rr_socket_set_nonblocking(&p->listener, true);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	st = rr_evloop_create(&p->accept_ev);
+	p->accept_ev_ready = st == RR_OK;
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	p->accept_cap = RR_NET_LINKS_MAX;
+
+	if (cfg->clients != NULL) {
+		p->accept_cap += (size_t) cfg->clients->max_connections + cfg->clients->reserved_monitor +
+		                 cfg->clients->reserved_admin;
+	}
+
+	p->accepting = rr_zalloc(RR_MEM_NET, p->accept_cap, sizeof(*p->accepting));
+	return p->accepting != NULL ? RR_OK : RR_ERR_NOMEM;
+}
+
 static rr_status_t build_loops(rr_net_peers_t *p, size_t count)
 {
 	rr_status_t st = rr_mutex_init(&p->res_mu);
@@ -313,6 +351,12 @@ static rr_status_t build(rr_net_peers_t *p, const rr_net_peers_config_t *cfg)
 	if (st != RR_OK) {
 		RR_LOG_ERROR("cannot listen, status %d (listen_addr = %s, listen_port = %u)", (int) st,
 		             cfg->listen_addr, (unsigned) cfg->listen_port);
+		return st;
+	}
+
+	st = build_listener(p, cfg);
+
+	if (st != RR_OK) {
 		return st;
 	}
 
