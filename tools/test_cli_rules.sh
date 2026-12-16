@@ -17,6 +17,7 @@ shift 3
 TOOLS=("$@")
 FAILS=0
 RUNS=0
+SEEN=" "
 
 fail() {
 	echo "FAIL: $*" >&2
@@ -45,13 +46,16 @@ run() {
 
 CONN=(--port=1 --cert="$WORK/none.crt" --key="$WORK/none.key" --ca="$WORK/none.crt" --timeout=1)
 
-# row <name> <command or -> <long option> <value> <more args...>
+# row <name> <command or -> <long option> <value> <more args...>; a tool may have more rows.
 row() {
 	local name=$1 cmd=$2 opt=$3 value=$4 tool got want
 	shift 4
 
 	tool=$(path_of "$name") || return 0
-	RUNS=$((RUNS + 1))
+	case $SEEN in
+		*" $name "*) ;;
+		*) RUNS=$((RUNS + 1)) SEEN="$SEEN$name " ;;
+	esac
 	local sub=()
 	[ "$cmd" = - ] || sub=("$cmd")
 
@@ -136,6 +140,8 @@ row rr_topic list-topics host 127.0.0.1 "${CONN[@]}"
 row rr_acl drop-principal host 127.0.0.1 "${CONN[@]}" spiffe://rr.test/svc
 row rr_protobuf list-schemas host 127.0.0.1 "${CONN[@]}" orders
 row rr_publish - host 127.0.0.1 "${CONN[@]}" --id=00000000-0000-0000-0000-000000000001 \
+	--value=x orders
+row rr_publish - header trace-id:abc "${CONN[@]}" --id=00000000-0000-0000-0000-000000000001 \
 	--value=x orders
 row rr_health - host 127.0.0.1 "${CONN[@]}"
 row rr_cluster list-groups host 127.0.0.1 "${CONN[@]}"

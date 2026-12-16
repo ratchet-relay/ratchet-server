@@ -14,7 +14,8 @@ static void usage(FILE *to)
 	    "Usage: rr_topic sample-topic [options] NAME\n\n"
 	    "Show one committed message of a topic, to preview it. The server picks the message. The\n"
 	    "command changes nothing: it has no cursor and no ack. Needs consume on the topic name\n"
-	    "(admin is not enough). A topic with no message prints that and exits with 0.\n\n"
+	    "(admin is not enough). A topic with no message prints that and exits with 0. The\n"
+	    "message is shown with its headers, in the order of the publish.\n\n"
 	    "Options:\n"
 	    "  --budget=SIZE  most bytes of key, headers and value to receive (for example 64KB).\n"
 	    "                 A larger message is shown without its value. Default: the server's\n"
@@ -55,7 +56,24 @@ static void print_sample(const char *name, const rrc_sample_t *s)
 	printf("  payload tag:  %u\n", (unsigned) s->payload_tag);
 	fputs("  message id:   ", stdout);
 	print_hex(s->message_id, sizeof(s->message_id));
-	fputs("\n  key:          ", stdout);
+	printf("\n  headers:      %zu\n", s->header_count);
+
+	for (size_t i = 0; i < s->header_count; i++) {
+		rrc_header_t h;
+
+		if (rrc_sample_header(s, i, &h) != RRC_OK) {
+			printf("    (header %zu could not be read)\n", i + 1u);
+			break;
+		}
+
+		fputs("    ", stdout);
+		print_text((const uint8_t *) h.name, h.name_len);
+		fputs(": ", stdout);
+		print_text(h.value, h.value_len);
+		putchar('\n');
+	}
+
+	fputs("  key:          ", stdout);
 	print_text(s->key, s->key_len);
 	printf("\n  value size:   %zu bytes\n", s->value_size);
 

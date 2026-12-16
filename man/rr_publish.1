@@ -1,5 +1,5 @@
 .\" SPDX-License-Identifier: AGPL-3.0-only
-.Dd December 13, 2026
+.Dd December 15, 2026
 .Dt RR_PUBLISH 1
 .Os Ratchet Relay @RR_VERSION@
 .Sh NAME
@@ -10,6 +10,7 @@
 .Fl -id Ns = Ns Ar UUID
 .Op Fl -message-key Ns = Ns Ar TEXT
 .Op Fl -value Ns = Ns Ar TEXT | Fl -value-file Ns = Ns Ar FILE
+.Op Fl -header Ns = Ns Ar NAME : Ns Ar VALUE ...
 .Op Ar options
 .Ar TOPIC
 .Nm
@@ -56,6 +57,21 @@ Key of the message (default: empty).
 Value of the message.
 .It Fl -value-file Ns = Ns Ar FILE
 Read the value from this file.
+.It Fl -header Ns = Ns Ar NAME : Ns Ar VALUE
+A message header; repeat it for more, at most 8.
+.Ar NAME
+is 1 to 32 bytes of
+.Ql [A-Za-z0-9._-]
+and must not start with
+.Ql rr.\&
+in any case: such names are the broker's.
+.Ar VALUE
+is the rest after the first
+.Ql \&: ,
+up to 512 bytes, and may be empty; spaces after the
+.Ql \&:
+are part of the value.
+A header that breaks a rule exits 1 before any request, with an error that names the rule.
 .It Fl H , Fl -host Ns = Ns Ar HOST
 Node to call (default 127.0.0.1).
 .It Fl p , Fl -port Ns = Ns Ar PORT
@@ -130,6 +146,8 @@ nothing changed; run it again.
 .Bd -literal -offset indent
 printf '{"order":42}' | rr_publish \e
     --id=7c9e6679-7425-40de-944b-e07fc1f90ae7 orders.created
+rr_publish --id=7c9e6679-7425-40de-944b-e07fc1f90ae8 \e
+    --header=trace-id:abc123 --value=hello orders.created
 .Ed
 .Sh SEE ALSO
 .Xr rr_topic 1 ,

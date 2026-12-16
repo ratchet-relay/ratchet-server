@@ -36,6 +36,20 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-15 · (this commit) · C API: rrc_sample returns message headers
+
+- Before: `rrc_sample` dropped the header block that SAMPLE_OK carries ("Headers are not
+  returned").
+- Now `rrc_sample_t` gains `header_count` and two private fields (`headers_`, `headers_len_`);
+  the struct grows from 104 to 120 bytes on 64-bit platforms. New `rrc_sample_header(s, index,
+  &h)` returns header `index` in the order of the publish, as views valid until
+  `rrc_sample_free`. `RRC_ERR_ARG` for a NULL argument or an index at or above `header_count`.
+  The headers are there also when `value_omitted` is set: the budget counts the key and the
+  headers before the value. `header_count` is 0 when nothing was found and after
+  `rrc_sample_free`. Each live sample holds up to 5,410 more bytes, a copy of the block.
+- No protocol or server change: SAMPLE_OK always carried the block.
+- Impact: Optional. Code that allocates `rrc_sample_t` needs a rebuild for the new size.
+
 ### 2026-12-15 · (this commit) · Protocol: pipelining, SERVER_HELLO max in flight
 
 - Protocol (Required): `SERVER_HELLO` grows from 36 to 40 bytes: `max in flight (4)` is
