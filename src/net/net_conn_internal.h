@@ -150,7 +150,8 @@ rr_status_t rr_net_hs_start_accept(rr_net_hs_t *h, const rr_net_tls_t *t, rr_soc
 /*
  * Run until the handshake is done or the socket would block. RR_OK with *want RR_NET_IO_DONE: done;
  * with RR_NET_IO_WANT_READ or _WANT_WRITE: call again when the socket is ready for it. Any other
- * status: the handshake failed and the connection is freed.
+ * status: the handshake failed and the connection is freed. A client certificate refused on the
+ * accept side gets its alert, then the step waits (WANT_READ) until the peer closes and fails.
  */
 rr_status_t rr_net_hs_step(rr_net_hs_t *h, rr_net_io_t *want);
 

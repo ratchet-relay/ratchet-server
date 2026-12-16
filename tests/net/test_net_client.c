@@ -1,11 +1,15 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <openssl/err.h>
 #include <poll.h>
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -254,6 +258,80 @@ static int refused(uint16_t port, const char *name)
 	return 0;
 }
 
+/*
+ * A refused certificate (cert NULL: none) with the hello already sent: the client reads the alert
+ * and a close, and the node reads until the client closes, so what the client sends gets no reset.
+ */
+static int refusal_keeps_the_alert(uint16_t port, const char *cert, int alert)
+{
+	rrt_client_t c;
+	uint8_t junk[1024];
+	uint8_t b = 0;
+	size_t n = 0;
+
+	memset(junk, 0, sizeof(junk));
+
+	if (cert != NULL) {
+		CHECK(open_client(&c, port, cert) == 0);
+	} else {
+		CHECK(rrt_client_open(&c, port, NULL, NULL, DIR_NAME "/ca.crt") == 0);
+	}
+
+	CHECK(send_hello(&c, RR_NET_CLIENT_VERSION) == 0);
+	ERR_clear_error();
+	CHECK(SSL_read_ex(c.ssl, &b, 1, &n) != 1);
+	CHECK(ERR_GET_REASON(ERR_peek_error()) == alert);
+	ERR_clear_error();
+	CHECK(recv(c.fd, &b, 1, 0) == 0);
+
+	for (int i = 0; i < 20; i++) {
+		struct timespec ts = {0, 10 * 1000000L};
+
+		CHECK(send(c.fd, junk, sizeof(junk), 0) == (ssize_t) sizeof(junk));
+		nanosleep(&ts, NULL);
+	}
+
+	CHECK(recv(c.fd, &b, 1, 0) == 0);
+	rrt_client_close(&c);
+	return 0;
+}
+
+/* A failed handshake that is not a refused certificate closes at once: more bytes get a reset. */
+static int junk_closes_at_once(uint16_t port)
+{
+	static const char probe[] = "GET / HTTP/1.0\r\n\r\n";
+	struct sockaddr_in sa;
+	int fd = socket(AF_INET, SOCK_STREAM, 0);
+	bool reset = false;
+
+	CHECK(fd >= 0);
+	memset(&sa, 0, sizeof(sa));
+	sa.sin_family = AF_INET;
+	sa.sin_port = htons(port);
+	CHECK(inet_pton(AF_INET, "127.0.0.1", &sa.sin_addr) == 1);
+	CHECK(connect(fd, (struct sockaddr *) &sa, sizeof(sa)) == 0);
+
+	/* Well inside the 1 s handshake deadline, which would end a wait too. */
+	for (int i = 0; i < 50 && !reset; i++) {
+		struct timespec ts = {0, 10 * 1000000L};
+
+		reset = send(fd, probe, sizeof(probe) - 1u, 0) < 0;
+		nanosleep(&ts, NULL);
+	}
+
+	close(fd);
+	CHECK(reset);
+	return 0;
+}
+
+static int test_refusal_keeps_the_alert(uint16_t port)
+{
+	CHECK(refusal_keeps_the_alert(port, "rogue", SSL_R_TLSV1_ALERT_UNKNOWN_CA) == 0);
+	CHECK(refusal_keeps_the_alert(port, NULL, SSL_R_TLSV13_ALERT_CERTIFICATE_REQUIRED) == 0);
+	CHECK(junk_closes_at_once(port) == 0);
+	return 0;
+}
+
 static int test_refusals(uint16_t port)
 {
 	rrt_client_t c;
@@ -302,6 +380,7 @@ static int test_refusals(uint16_t port)
 
 	/* A certificate from another CA never gets through the handshake. */
 	CHECK(refused(port, "rogue") == 0);
+	CHECK(test_refusal_keeps_the_alert(port) == 0);
 
 	/* After the handshake: a second hello, a bad CRC and an unknown type end the connection. */
 	rr_net_server_hello_t h;

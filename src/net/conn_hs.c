@@ -9,6 +9,7 @@
 #include "ratchet/core/mem.h"
 #include "ratchet/net/frame.h"
 #include "ratchet/net/node_address.h"
+#include "ratchet/platform/socket.h"
 #include "ratchet/platform/wakeup.h"
 
 enum {
@@ -18,8 +19,11 @@ enum {
 	HS_HELLO_IN_BODY,
 	HS_FIRST_HEAD,
 	HS_FIRST_BODY,
+	HS_LINGER,
 	HS_DONE
 };
+
+#define LINGER_DROP_MAX 65536u /* bytes dropped per step, so one peer cannot hold the loop */
 
 _Static_assert(RR_NET_HELLO_BYTES == RR_NET_CLIENT_HELLO_BYTES, "one buffer holds either hello");
 _Static_assert(RR_NET_CLIENT_HELLO_BYTES <= RR_NET_CLIENT_PREAUTH_MAX,
@@ -206,6 +210,16 @@ static rr_status_t check_dialed(const rr_net_hs_t *h)
 	return RR_OK;
 }
 
+/* The first queued error says the peer certificate was refused: untrusted, expired or missing. */
+static bool cert_refused(void)
+{
+	unsigned long e = ERR_peek_error();
+	int reason = ERR_GET_REASON(e);
+
+	return ERR_GET_LIB(e) == ERR_LIB_SSL && (reason == SSL_R_CERTIFICATE_VERIFY_FAILED ||
+	                                         reason == SSL_R_PEER_DID_NOT_RETURN_A_CERTIFICATE);
+}
+
 static rr_status_t tls_step(rr_net_hs_t *h, rr_net_io_t *want)
 {
 	ERR_clear_error();
@@ -229,7 +243,16 @@ static rr_status_t tls_step(rr_net_hs_t *h, rr_net_io_t *want)
 			             (unsigned long) ERR_peek_last_error());
 		}
 
+		bool wait_close = !h->dial && cert_refused();
+
 		ERR_clear_error();
+
+		/* A close with unread bytes resets the connection, which can drop the alert just sent. */
+		if (wait_close && rr_socket_shutdown_write(&h->conn->sock) == RR_OK) {
+			h->phase = HS_LINGER;
+			return RR_OK;
+		}
+
 		return RR_ERR_CRYPTO;
 	}
 
@@ -372,6 +395,20 @@ static rr_status_t first_frame(rr_net_hs_t *h)
 	return fh.type == RR_NET_FRAME_HELLO ? accept_node(h) : accept_client(h);
 }
 
+/* A refused certificate: drop what the peer sends until it closes, then fail as the refusal did. */
+static rr_status_t linger(const rr_net_hs_t *h, rr_net_io_t *want)
+{
+	bool eof = false;
+	rr_status_t st = rr_socket_drain(&h->conn->sock, LINGER_DROP_MAX, &eof);
+
+	if (st != RR_OK || eof) {
+		return RR_ERR_CRYPTO;
+	}
+
+	*want = RR_NET_IO_WANT_READ;
+	return RR_OK;
+}
+
 /* Run the phase the handshake is in. Leaves *want DONE when the next phase can run at once. */
 static rr_status_t advance(rr_net_hs_t *h, rr_net_io_t *want)
 {
@@ -410,6 +447,8 @@ static rr_status_t advance(rr_net_hs_t *h, rr_net_io_t *want)
 			}
 
 			break;
+		case HS_LINGER:
+			return linger(h, want);
 		default:
 			return RR_ERR_INVALID;
 	}

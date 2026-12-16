@@ -131,6 +131,43 @@ rr_status_t rr_socket_finish(const rr_socket_t *s, uint32_t timeout_ms)
 	}
 }
 
+rr_status_t rr_socket_shutdown_write(const rr_socket_t *s)
+{
+	if (s->fd < 0 || shutdown(s->fd, SHUT_WR) != 0) {
+		return RR_ERR_IO;
+	}
+
+	return RR_OK;
+}
+
+rr_status_t rr_socket_drain(const rr_socket_t *s, size_t limit, bool *eof)
+{
+	uint8_t dropped[4096];
+	size_t done = 0;
+
+	*eof = false;
+
+	while (done < limit) {
+		size_t want = limit - done < sizeof(dropped) ? limit - done : sizeof(dropped);
+		ssize_t n = recv(s->fd, dropped, want, 0);
+
+		if (n == 0) {
+			*eof = true;
+			return RR_OK;
+		}
+
+		if (n > 0) {
+			done += (size_t) n;
+		} else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+			return RR_OK;
+		} else if (errno != EINTR) {
+			return RR_ERR_IO;
+		}
+	}
+
+	return RR_OK;
+}
+
 void rr_socket_shutdown(const rr_socket_t *s)
 {
 	if (s->fd >= 0) {

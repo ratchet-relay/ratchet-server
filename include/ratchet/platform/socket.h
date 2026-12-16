@@ -90,6 +90,15 @@ rr_socket_fail_t rr_socket_fail_reason(void);
  */
 rr_status_t rr_socket_finish(const rr_socket_t *s, uint32_t timeout_ms);
 
+/* End the sending side: the peer reads a close after what was sent. RR_ERR_IO on a failure. */
+rr_status_t rr_socket_shutdown_write(const rr_socket_t *s);
+
+/*
+ * On a non-blocking socket, read and drop up to limit bytes that are waiting, without waiting.
+ * *eof is set when the peer closed its sending side. RR_ERR_IO on a failure or a reset.
+ */
+rr_status_t rr_socket_drain(const rr_socket_t *s, size_t limit, bool *eof);
+
 /* Close both directions without releasing the descriptor. Safe from another thread. */
 void rr_socket_shutdown(const rr_socket_t *s);
 
