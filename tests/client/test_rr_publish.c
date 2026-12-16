@@ -192,7 +192,8 @@ static int same_header(const rrc_sample_t *s, size_t i, const char *name, const 
 
 	CHECK(rrc_sample_header(s, i, &h) == RRC_OK);
 	CHECK(h.name_len == strlen(name) && memcmp(h.name, name, h.name_len) == 0);
-	CHECK(h.value_len == strlen(value) && memcmp(h.value, value, h.value_len) == 0);
+	CHECK(h.value_len == strlen(value));
+	CHECK(h.value_len == 0 ? h.value == NULL : memcmp(h.value, value, h.value_len) == 0);
 	return 0;
 }
 
