@@ -798,13 +798,43 @@ static int test_denied_and_identity(void)
 	return 0;
 }
 
+/* Connect tries times; print the statuses when any is not RRC_ERR_TLS. A race shows as a mix. */
+static int always_tls(const rrc_options_t *o, int tries)
+{
+	int seen[16] = {0};
+	int other = 0;
+
+	for (int i = 0; i < tries; i++) {
+		rrc_conn_t *c = NULL;
+		rrc_status_t st = rrc_connect(o, &c);
+
+		CHECK(c == NULL || st == RRC_OK);
+		rrc_close(c);
+		seen[(-(int) st) & 15]++;
+		other += st != RRC_ERR_TLS;
+	}
+
+	if (other > 0) {
+		fprintf(stderr, "refused certificate, %d tries:", tries);
+
+		for (int i = 0; i < 16; i++) {
+			if (seen[i] > 0) {
+				fprintf(stderr, " %s x%d", rrc_strerror((rrc_status_t) -i), seen[i]);
+			}
+		}
+
+		fprintf(stderr, "\n");
+	}
+
+	return other;
+}
+
 /* A node that does not trust the client certificate refuses it: a TLS error, never an I/O one. */
 static int test_stranger_certificate(void)
 {
 	rrt_ca_t stranger;
 	rrc_options_t o = options(tc_ports[0], "user");
 	rrc_consumer_options_t copts = {0};
-	rrc_conn_t *c = NULL;
 	rrc_consumer_t *k = NULL;
 	int server_error = -1;
 
@@ -816,13 +846,13 @@ static int test_stranger_certificate(void)
 	CHECK(rc == 0);
 	o.cert_file = ROOT "/stranger.crt";
 	o.key_file = ROOT "/stranger.key";
-	CHECK(rrc_connect(&o, &c) == RRC_ERR_TLS && c == NULL);
+	CHECK(always_tls(&o, 50) == 0);
 	CHECK(rrc_consumer_open(&o, "orders", "app", &copts, &k, &server_error) == RRC_ERR_TLS);
 	CHECK(k == NULL);
 
 	/* An SSL error that the caller left on this thread does not change the answer. */
 	ERR_raise(ERR_LIB_SSL, SSL_R_BAD_LENGTH);
-	CHECK(rrc_connect(&o, &c) == RRC_ERR_TLS && c == NULL);
+	CHECK(always_tls(&o, 1) == 0);
 	return 0;
 }
 
