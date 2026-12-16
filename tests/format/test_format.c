@@ -149,6 +149,7 @@ static int test_hdrblock_client(void)
 
 	for (size_t i = 0; i <= RR_HDR_CLIENT_COUNT_MAX; i++) {
 		memset(names[i], 'n', RR_HDR_NAME_MAX);
+		names[i][RR_HDR_NAME_MAX - 1u] = (char) ('a' + i);
 		names[i][RR_HDR_NAME_MAX] = '\0';
 		many[i].name = names[i];
 		many[i].name_len = RR_HDR_NAME_MAX;
@@ -178,7 +179,7 @@ static int test_hdrblock_client(void)
 	CHECK(count == RR_HDR_CLIENT_COUNT_MAX + 1u);
 
 	for (size_t i = 0; i <= RR_HDR_CLIENT_COUNT_MAX; i++) {
-		many[i].name = "n";
+		names[i][0] = (char) ('a' + i);
 		many[i].name_len = 1;
 		many[i].value_len = 0;
 	}
@@ -216,6 +217,90 @@ static int test_hdrblock_client(void)
 
 	CHECK(rr_hdrblock_encode(&dot, 1, buf, sizeof(buf), &len) == RR_OK && buf[6] == '.');
 	CHECK(rr_hdrblock_client_check(buf, len, &count) == RR_OK);
+	return 0;
+}
+
+static int encode_pair(const char *a, const char *b, uint8_t *buf, size_t cap, size_t *len)
+{
+	rr_header_t h[2] = {{a, (uint16_t) strlen(a), NULL, 0}, {b, (uint16_t) strlen(b), NULL, 0}};
+
+	CHECK(rr_hdrblock_encode(h, 2, buf, cap, len) == RR_OK);
+	return 0;
+}
+
+/* A client may not repeat a name, compared without case. */
+static int test_hdrblock_repeated_name(void)
+{
+	static const char chars[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-";
+	uint8_t buf[RR_HDRBLOCK_MAX_BYTES];
+	size_t len = 0;
+	size_t count = 0;
+
+	CHECK(encode_pair("trace-id", "trace-id", buf, sizeof(buf), &len) == 0);
+	CHECK(rr_hdrblock_client_check(buf, len, &count) == RR_ERR_EXISTS);
+	CHECK(encode_pair("Trace-Id", "trace-id", buf, sizeof(buf), &len) == 0);
+	CHECK(rr_hdrblock_client_check(buf, len, &count) == RR_ERR_EXISTS);
+	CHECK(encode_pair("n_345678901234567890123456789012", "N_345678901234567890123456789012", buf,
+	                  sizeof(buf), &len) == 0);
+	CHECK(rr_hdrblock_client_check(buf, len, &count) == RR_ERR_EXISTS);
+
+	/* A name that only starts with another is no repeat, in the 8-byte words and in the tail. */
+	static const char *const prefixes[][2] = {{"a", "ab"},
+	                                          {"trace-id", "trace-id-"},
+	                                          {"trace-id-x", "trace-id-xy"},
+	                                          {"abcdefg", "abcdefgh"},
+	                                          {"abcdefgh", "abcdefghABCDEFGH"}};
+
+	for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++) {
+		CHECK(encode_pair(prefixes[i][0], prefixes[i][1], buf, sizeof(buf), &len) == 0);
+		CHECK(rr_hdrblock_client_check(buf, len, &count) == RR_OK && count == 2);
+		CHECK(encode_pair(prefixes[i][1], prefixes[i][0], buf, sizeof(buf), &len) == 0);
+		CHECK(rr_hdrblock_client_check(buf, len, &count) == RR_OK && count == 2);
+	}
+
+	/* Two name bytes match when they are one letter in any case: two words and a tail byte. */
+	for (size_t at = 0; at < 17u; at++) {
+		for (size_t x = 0; x < sizeof(chars) - 1u; x++) {
+			for (size_t y = 0; y < sizeof(chars) - 1u; y++) {
+				char a[18];
+				char b[18];
+
+				memset(a, 'k', 17u);
+				memset(b, 'K', 17u);
+				a[at] = chars[x];
+				b[at] = chars[y];
+				a[17] = '\0';
+				b[17] = '\0';
+
+				int same = x == y || (x < 26u && y == x + 26u) || (y < 26u && x == y + 26u);
+
+				CHECK(encode_pair(a, b, buf, sizeof(buf), &len) == 0);
+				CHECK(rr_hdrblock_client_check(buf, len, &count) == (same ? RR_ERR_EXISTS : RR_OK));
+			}
+		}
+	}
+
+	/* Eight distinct names pass; a repeat of any earlier one in eighth place is refused. */
+	static const char *const eight[RR_HDR_CLIENT_COUNT_MAX] = {
+	    "trace-id", "Span-Id", "tenant", "content-type", "a", "b", "abcdefgh", "abcdefgi"};
+	rr_header_t h[RR_HDR_CLIENT_COUNT_MAX];
+
+	for (size_t i = 0; i < RR_HDR_CLIENT_COUNT_MAX; i++) {
+		h[i] = (rr_header_t) {eight[i], (uint16_t) strlen(eight[i]), NULL, 0};
+	}
+
+	CHECK(rr_hdrblock_encode(h, RR_HDR_CLIENT_COUNT_MAX, buf, sizeof(buf), &len) == RR_OK);
+	CHECK(rr_hdrblock_client_check(buf, len, &count) == RR_OK && count == RR_HDR_CLIENT_COUNT_MAX);
+
+	for (size_t i = 0; i + 1u < RR_HDR_CLIENT_COUNT_MAX; i++) {
+		rr_header_t r[RR_HDR_CLIENT_COUNT_MAX];
+
+		memcpy(r, h, sizeof(r));
+		r[RR_HDR_CLIENT_COUNT_MAX - 1u] = h[i];
+		CHECK(rr_hdrblock_encode(r, RR_HDR_CLIENT_COUNT_MAX, buf, sizeof(buf), &len) == RR_OK);
+		CHECK(rr_hdrblock_client_check(buf, len, &count) == RR_ERR_EXISTS);
+	}
+
 	return 0;
 }
 
@@ -399,8 +484,8 @@ static int test_block(int encrypted)
 int main(void)
 {
 	if (test_endian() != 0 || test_file_header() != 0 || test_hdrblock() != 0 ||
-	    test_hdrblock_client() != 0 || test_record() != 0 || test_block(0) != 0 ||
-	    test_block(1) != 0) {
+	    test_hdrblock_client() != 0 || test_hdrblock_repeated_name() != 0 || test_record() != 0 ||
+	    test_block(0) != 0 || test_block(1) != 0) {
 		return 1;
 	}
 

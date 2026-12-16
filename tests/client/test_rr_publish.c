@@ -270,6 +270,12 @@ static int test_headers(rrc_conn_t *a, uint16_t port)
 	              "header 2: the name a/b has a byte outside") == 0);
 	CHECK(refused(port, "--header=rr.x:1", "the name rr.x starts with rr. (any case)") == 0);
 	CHECK(refused(port, "--header=RR.X:1", "the name RR.X starts with rr. (any case)") == 0);
+	CHECK(refused(port, "--header=trace-id:1 --header=b:2 --header=trace-id:3",
+	              "header 3: the name trace-id repeats header 1") == 0);
+	CHECK(refused(port, "--header=a:1 --header=Trace-Id:2 --header=trace-id:3",
+	              "header 3: the name trace-id repeats header 2") == 0);
+	CHECK(refused(port, "--header='a[:1' --header='a{:2'",
+	              "header 1: the name a[ has a byte outside") == 0);
 	snprintf(args, sizeof(args), "--header=%s:v", name33);
 	CHECK(refused(port, args, "header 1: the name is 33 bytes, above the limit of 32") == 0);
 	snprintf(args, sizeof(args), "--header=n:%s", value513);

@@ -139,9 +139,38 @@ static int name_is_brokers(const uint8_t *name, size_t len)
 	return 1;
 }
 
+/* Only for names of [A-Za-z0-9._-]: there OR 0x20 folds A-Z to a-z and keeps every other byte. */
+static int names_equal_nocase(const uint8_t *a, const uint8_t *b, size_t len)
+{
+	const uint64_t fold = 0x2020202020202020u;
+	size_t i = 0;
+
+	for (; i + 8u <= len; i += 8u) {
+		uint64_t x;
+		uint64_t y;
+
+		memcpy(&x, a + i, 8);
+		memcpy(&y, b + i, 8);
+
+		if ((x | fold) != (y | fold)) {
+			return 0;
+		}
+	}
+
+	for (; i < len; i++) {
+		if ((a[i] | 0x20u) != (b[i] | 0x20u)) {
+			return 0;
+		}
+	}
+
+	return 1;
+}
+
 rr_status_t rr_hdrblock_client_check(const uint8_t *block, size_t len, size_t *count)
 {
 	size_t pos = RR_HDRBLOCK_MIN_BYTES;
+	const uint8_t *names[RR_HDR_CLIENT_COUNT_MAX];
+	size_t name_lens[RR_HDR_CLIENT_COUNT_MAX];
 
 	*count = 0;
 
@@ -176,6 +205,14 @@ rr_status_t rr_hdrblock_client_check(const uint8_t *block, size_t len, size_t *c
 			return RR_ERR_DENIED;
 		}
 
+		for (size_t j = 0; j < i; j++) {
+			if (name_lens[j] == name_len && names_equal_nocase(names[j], block + pos, name_len)) {
+				return RR_ERR_EXISTS;
+			}
+		}
+
+		names[i] = block + pos;
+		name_lens[i] = name_len;
 		pos += name_len;
 
 		size_t value_len = rr_get_le16(block + pos);

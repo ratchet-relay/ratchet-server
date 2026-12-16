@@ -11,7 +11,8 @@
 /*
  * A header block is a 2-byte count, then per header: name length (2), name, value length (2),
  * value. Names are 1 to 32 bytes of [A-Za-z0-9._-]. The broker keeps names that start with "rr."
- * in any case of the letters.
+ * in any case of the letters. A client may not repeat a name, compared without case: write names
+ * in lower case.
  */
 
 #define RR_HDR_NAME_MAX 32u
@@ -45,8 +46,9 @@ rr_status_t rr_hdrblock_parse(const uint8_t *in, size_t avail, size_t *len);
 /*
  * The rules for a block that a client sends. *count is its number of headers. RR_ERR_LIMIT above
  * RR_HDR_CLIENT_COUNT_MAX headers, RR_ERR_DENIED for a name that starts with RR_HDR_BROKER_PREFIX
- * in any case of its letters, RR_ERR_CORRUPT for a block that rr_hdrblock_parse refuses. A NULL
- * block has no header.
+ * in any case of its letters, RR_ERR_EXISTS for a name that repeats an earlier one without case,
+ * RR_ERR_CORRUPT for a cut block. A NULL block has no header. The block must have passed
+ * rr_hdrblock_parse first: the compare without case holds only for its name bytes.
  */
 rr_status_t rr_hdrblock_client_check(const uint8_t *block, size_t len, size_t *count);
 
