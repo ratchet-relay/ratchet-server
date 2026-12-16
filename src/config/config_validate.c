@@ -282,6 +282,24 @@ static rr_status_t validate_global(const rr_global_config_t *g, char *err, size_
 		            (unsigned long long) g->txlog_retain_bytes);
 	}
 
+	if (g->segment_writeback_bytes != 0 &&
+	    (g->segment_writeback_bytes < (1ull << 20) || g->segment_writeback_bytes > (1ull << 30))) {
+		return fail(err, err_len,
+		            "segment_writeback_bytes must be 0 (off) or between 1 MB and 1 GB "
+		            "(segment_writeback_bytes = %llu)",
+		            (unsigned long long) g->segment_writeback_bytes);
+	}
+
+	if (g->segment_writeback_ms != 0 &&
+	    (g->segment_writeback_ms < 100 || g->segment_writeback_ms >= g->checkpoint_interval_ms)) {
+		return fail(err, err_len,
+		            "segment_writeback_interval must be 0 (off) or between 100ms and below "
+		            "checkpoint_interval (segment_writeback_interval = %llu ms, "
+		            "checkpoint_interval = %llu ms)",
+		            (unsigned long long) g->segment_writeback_ms,
+		            (unsigned long long) g->checkpoint_interval_ms);
+	}
+
 	if (g->txn_timeout_ms == 0) {
 		return fail(err, err_len, "txn_timeout_ms must be above 0 (txn_timeout_ms = 0)");
 	}

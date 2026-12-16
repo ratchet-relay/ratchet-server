@@ -193,6 +193,33 @@ static int test_roundtrip(const uint8_t *kek)
 	return 0;
 }
 
+/* Writeback covers what was appended; a sync covers it too; neither changes the data. */
+static int test_writeback(void)
+{
+	rr_segment_t *seg;
+
+	CHECK(make_segment(NULL, SMALL_BLOCK, &seg) == 0);
+	CHECK(append_range(seg, 0, 10) == 0);
+	CHECK(rr_segment_writeback_pending(seg) == rr_segment_size_bytes(seg));
+	CHECK(rr_segment_writeback(seg) == RR_OK && rr_segment_writeback_pending(seg) == 0);
+	CHECK(rr_segment_writeback(seg) == RR_OK && rr_segment_writeback_pending(seg) == 0);
+
+	uint64_t before = rr_segment_size_bytes(seg);
+
+	CHECK(append_range(seg, 10, 5) == 0);
+	CHECK(rr_segment_writeback_pending(seg) == rr_segment_size_bytes(seg) - before);
+	CHECK(rr_segment_sync(seg) == RR_OK && rr_segment_writeback_pending(seg) == 0);
+	CHECK(append_range(seg, 15, 5) == 0 && rr_segment_writeback(seg) == RR_OK);
+	rr_segment_close(seg);
+	CHECK(verify(PATH, NULL, 20, NULL) == 0);
+
+	CHECK(rr_segment_open(PATH, SMALL_BLOCK, NULL, 0, &seg) == RR_OK);
+	CHECK(rr_segment_writeback_pending(seg) == 0);
+	rr_segment_close(seg);
+	CHECK(rr_file_unlink(PATH) == RR_OK);
+	return 0;
+}
+
 static int contains(const uint8_t *buf, size_t len, const char *needle, size_t n)
 {
 	for (size_t i = 0; i + n <= len; i++) {
@@ -628,7 +655,7 @@ int main(void)
 		}
 	}
 
-	if (test_keys() != 0 || test_invalid_appends() != 0) {
+	if (test_keys() != 0 || test_invalid_appends() != 0 || test_writeback() != 0) {
 		return 1;
 	}
 

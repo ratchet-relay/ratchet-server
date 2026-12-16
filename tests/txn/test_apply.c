@@ -272,6 +272,49 @@ static int verify_all(void)
 	return 0;
 }
 
+static uint64_t pending_all(void)
+{
+	uint64_t sum = 0;
+
+	for (uint32_t p = 0; p < PARTS_A; p++) {
+		sum += rr_segment_writeback_pending(segs_a[p]);
+	}
+
+	for (uint32_t p = 0; p < PARTS_B; p++) {
+		sum += rr_segment_writeback_pending(segs_b[p]);
+	}
+
+	return sum;
+}
+
+/* The size trigger writes back a segment at the limit; the pass writes back every segment. */
+static int test_writeback(void)
+{
+	rr_apply_t *a = NULL;
+	rr_txlog_entry_t e1 = entry(1, RR_TXLOG_COMMIT);
+	rr_txlog_entry_t e2 = entry(2, RR_TXLOG_COMMIT);
+	rr_txlog_entry_t e3 = entry(3, RR_TXLOG_COMMIT);
+
+	CHECK(open_segments() == 0 && build_entries() == 0);
+
+	for (uint32_t p = 0; p < PARTS_A + PARTS_B; p++) {
+		CHECK(rr_segment_writeback(p < PARTS_A ? segs_a[p] : segs_b[p - PARTS_A]) == RR_OK);
+	}
+
+	CHECK(apply_new(&a, 0) == RR_OK && pending_all() == 0);
+	rr_apply_writeback_set_bytes(a, 1);
+	CHECK(rr_apply_entry(a, &e1) == RR_OK && pending_all() == 0);
+	rr_apply_writeback_set_bytes(a, 0);
+	CHECK(rr_apply_entry(a, &e2) == RR_OK && pending_all() > 0);
+	CHECK(rr_apply_writeback_all(a) == RR_OK && pending_all() == 0);
+	rr_apply_writeback_set_bytes(a, 1u << 20);
+	CHECK(rr_apply_entry(a, &e3) == RR_OK && pending_all() > 0);
+	CHECK(verify_all() == 0);
+	rr_apply_destroy(a);
+	close_segments();
+	return 0;
+}
+
 static int test_apply_and_replay(void)
 {
 	rr_apply_t *a = NULL;
@@ -427,7 +470,7 @@ static int test_add_topic_rules(void)
 int main(void)
 {
 	int rc = test_apply_and_replay() | test_entry_rules() | test_setting_entry() |
-	         test_unknown_topic_breaks() | test_add_topic_rules();
+	         test_unknown_topic_breaks() | test_add_topic_rules() | test_writeback();
 
 	clean();
 

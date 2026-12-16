@@ -22,6 +22,8 @@ static const struct {
     {"storage", "checkpoint_interval"},
     {"storage", "retention_check_interval"},
     {"storage", "txlog_retain_bytes"},
+    {"storage", "segment_writeback_bytes"},
+    {"storage", "segment_writeback_interval"},
     {"transactions", "txn_staging_bytes"},
     {"transactions", "prepared_txn_max_age"},
     {"transactions", "decided_txn_retention"},

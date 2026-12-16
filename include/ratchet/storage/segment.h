@@ -84,6 +84,12 @@ rr_status_t rr_segment_append_batch(rr_segment_t *seg, uint8_t *buf, const rr_me
 /* Flush appended data to stable storage. */
 rr_status_t rr_segment_sync(rr_segment_t *seg);
 
+/* Start writing the appended bytes to the disk without waiting. A failure breaks the segment. */
+rr_status_t rr_segment_writeback(rr_segment_t *seg);
+
+/* Appended bytes that neither rr_segment_writeback nor rr_segment_sync has covered yet. */
+uint64_t rr_segment_writeback_pending(const rr_segment_t *seg);
+
 rr_offset_t rr_segment_base_offset(const rr_segment_t *seg);
 uint32_t rr_segment_topic_id(const rr_segment_t *seg);
 rr_offset_t rr_segment_next_offset(const rr_segment_t *seg);
