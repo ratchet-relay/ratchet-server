@@ -5,6 +5,7 @@
 
 #include "ratchet/core/endian.h"
 #include "ratchet/format/drop_payload.h"
+#include "ratchet/format/partition.h"
 #include "ratchet/format/topic_payload.h"
 #include "ratchet/format/txn_payload.h"
 #include "ratchet/platform/dir.h"
@@ -739,6 +740,58 @@ static int test_reservations_survive_restore(void)
 	return 0;
 }
 
+/* A committed reservation becomes a message of its own partition: a repeat of it is dropped. */
+static int test_settle_in_partition(void)
+{
+	rr_apply_t *a = NULL;
+	rr_segment_t *segs[2] = {NULL, NULL};
+	rr_segment_config_t cfg = {0};
+	rr_apply_log_ops_t ops = {read_prepare, NULL};
+	uint8_t id[RR_IDEM_KEY_BYTES];
+	uint32_t dropped = 0;
+	bool rejected = false;
+	uint8_t v = 1;
+
+	memset(id, v, sizeof(id));
+
+	while (rr_partition_for(id, 2) != 1) {
+		memset(id, ++v, sizeof(id));
+	}
+
+	CHECK(open_segment() == 0);
+	segs[0] = seg;
+	cfg.path = DIR_NAME "/seg1.prt";
+	cfg.group_id = GROUP;
+	cfg.segment_id = 1;
+	cfg.partition_map_version = 1;
+	CHECK(rr_segment_create(&cfg, &segs[1]) == RR_OK);
+
+	rr_apply_topic_t t = {TOPIC, 2, segs, 1, NULL, NULL, 0};
+
+	memset(kinds, 0, sizeof(kinds));
+	CHECK(build_prepare(1, v, 1, 1000) == 0);
+	CHECK(build_decision(2, RR_TXLOG_COMMIT, 1, 2000) == 0);
+	CHECK(build_direct(3, v, 3000) == 0);
+	CHECK(build_prepare(4, v, 1, 4000) == 0);
+	CHECK(rr_apply_create(0, segment_buf, &a) == RR_OK);
+	rr_apply_set_log_ops(a, &ops);
+	CHECK(rr_apply_add_topic(a, &t) == RR_OK);
+
+	CHECK(apply_to(a, 1, 2) == 0);
+	CHECK(rr_apply_prepared_count(a) == 0 && rr_segment_next_offset(segs[1]) == 1);
+	CHECK(apply_to(a, 3, 3) == 0);
+	CHECK(rr_apply_take_result(a, 3, &dropped, &rejected) && dropped == 1 && !rejected);
+	CHECK(apply_to(a, 4, 4) == 0);
+	CHECK(rr_apply_take_result(a, 4, &dropped, &rejected) && rejected);
+	CHECK(rr_segment_next_offset(segs[0]) == 0 && rr_segment_next_offset(segs[1]) == 1);
+
+	rr_apply_destroy(a);
+	rr_segment_close(segs[1]);
+	rr_segment_close(seg);
+	clean();
+	return 0;
+}
+
 int main(void)
 {
 	CHECK(test_drop_aborts_prepared() == 0);
@@ -749,6 +802,7 @@ int main(void)
 	CHECK(test_prepare_reserves_ids() == 0);
 	CHECK(test_prepare_repeat() == 0);
 	CHECK(test_reservations_survive_restore() == 0);
+	CHECK(test_settle_in_partition() == 0);
 	printf("apply_prepare ok\n");
 	return 0;
 }

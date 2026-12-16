@@ -11,7 +11,8 @@
 #include "ratchet/storage/idindex.h"
 
 /*
- * The message ids of one topic that are in the duplicate window, held in memory. Each entry has the
+ * Message ids in the duplicate window, held in memory: the ids of one partition or the reservations
+ * of one topic. Each entry has the
  * id, the topic sequence of the message and an owner. Owner 0 is a committed message. A non-zero
  * owner is a prepared transaction that reserved the id (its PREPARE log index): the id is taken
  * but the message is not visible yet.
@@ -38,22 +39,16 @@ rr_status_t rr_idset_add(rr_idset_t *s, const uint8_t *id, uint64_t seq, uint64_
 /* 1 and the owner when the id is in the window, else 0. owner may be NULL. */
 int rr_idset_find(const rr_idset_t *s, const uint8_t *id, uint64_t *owner);
 
-/* A reserved id of owner becomes a message with this sequence. RR_ERR_NOT_FOUND when it is not. */
-rr_status_t rr_idset_settle(rr_idset_t *s, const uint8_t *id, uint64_t owner, uint64_t seq);
-
 /* Remove the id when it is reserved by owner. Returns 1 when removed. */
 int rr_idset_release(rr_idset_t *s, const uint8_t *id, uint64_t owner);
 
 /*
- * Copy the committed entries (owner 0, in the window) that pick accepts into a new array, for
- * writing an index file. *out is NULL when none. The caller frees it with rr_free.
+ * Copy the committed entries in the window into one new array: those with a sequence below
+ * `below` first (*n_below), then the others (*n_rest). *out is NULL when there are none. The caller
+ * frees it with rr_free.
  */
-rr_status_t rr_idset_collect(const rr_idset_t *s,
-                             int (*pick)(const uint8_t *id, uint64_t seq, void *ctx), void *ctx,
-                             rr_idindex_entry_t **out, size_t *n);
-
-/* Remove the committed entry of the id, if there is one. */
-void rr_idset_forget(rr_idset_t *s, const uint8_t *id);
+rr_status_t rr_idset_split(const rr_idset_t *s, uint64_t below, rr_idindex_entry_t **out,
+                           size_t *n_below, size_t *n_rest);
 
 /* Drop the entries below the floor to give the memory back. */
 rr_status_t rr_idset_prune(rr_idset_t *s);

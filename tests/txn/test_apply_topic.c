@@ -15,11 +15,13 @@
 #include "ratchet/format/file_header.h"
 #include "ratchet/format/founding_payload.h"
 #include "ratchet/format/group_payload.h"
+#include "ratchet/format/partition.h"
 #include "ratchet/format/topic_payload.h"
 #include "ratchet/format/txn_payload.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/dl.h"
 #include "ratchet/platform/file.h"
+#include "ratchet/storage/idindex.h"
 #include "ratchet/storage/metafile.h"
 #include "ratchet/storage/segment.h"
 #include "ratchet/txn/apply.h"
@@ -832,6 +834,176 @@ static int test_roll(void)
 }
 
 /* A checkpoint records the length of each open segment file, and keeps it when the file grows. */
+#define INDEX_CALLS_MAX 64u
+
+static unsigned index_calls;
+static size_t index_ids;   /* ids written over all calls */
+static int index_mixed;    /* 1: an index got an id of another partition */
+static int fail_index;     /* 1: write_id_index returns RR_ERR_IO */
+static uint64_t index_top; /* the highest sequence written */
+
+static rr_status_t fake_write_id_index(void *ctx, const rr_topic_def_t *def, uint32_t part,
+                                       uint64_t base_offset, rr_idindex_entry_t *entries, size_t n,
+                                       rr_idindex_t **out)
+{
+	char path[128];
+	rr_idindex_config_t cfg = {0};
+
+	RR_UNUSED(ctx);
+
+	if (fail_index) {
+		return RR_ERR_IO;
+	}
+
+	for (size_t i = 0; i < n; i++) {
+		index_mixed |= rr_partition_for(entries[i].id, def->partition_count) != part;
+		index_top = entries[i].seq > index_top ? entries[i].seq : index_top;
+	}
+
+	index_calls++;
+	index_ids += n;
+	snprintf(path, sizeof(path), "%s/t%u-p%u-%llu.idx", DIR_NAME, (unsigned) def->topic_id,
+	         (unsigned) part, (unsigned long long) base_offset);
+	cfg.path = path;
+	cfg.group_id = GROUP;
+	cfg.topic_id = def->topic_id;
+	cfg.partition = part;
+	cfg.base_offset = base_offset;
+
+	rr_status_t st = rr_idindex_write(&cfg, entries, n);
+
+	return st == RR_OK ? rr_idindex_open(path, NULL, out) : st;
+}
+
+/* The partition of the message that commit_entry_key makes for key. */
+static uint32_t key_part(uint8_t key, uint32_t parts)
+{
+	uint8_t id[RR_IDEM_KEY_BYTES];
+
+	memset(id, 5, sizeof(id));
+	id[0] = key;
+	return rr_partition_for(id, parts);
+}
+
+/* Every key from first to last at log index from on is dropped as a repeat. */
+static int all_repeats(rr_apply_t *a, uint64_t *index, uint8_t first, uint8_t last)
+{
+	uint32_t dropped = 0;
+	bool rejected = false;
+
+	for (unsigned k = first; k <= last; k++) {
+		rr_txlog_entry_t e = commit_entry_key(*index, 1, (uint8_t) k);
+
+		CHECK(rr_apply_entry(a, &e) == RR_OK);
+		CHECK(rr_apply_take_result(a, *index, &dropped, &rejected) && dropped == 1);
+		(*index)++;
+	}
+
+	return 0;
+}
+
+/*
+ * A roll moves the ids of the sealed file of one partition into an index of that partition. The
+ * message that starts the new file stays in memory, and every id stays taken throughout.
+ */
+static int test_ids_per_partition(void)
+{
+	rr_apply_t *a;
+	rr_apply_topic_ops_t ops = {
+	    .open_topic = fake_open, .roll = fake_roll, .write_id_index = fake_write_id_index};
+	rr_topic_def_t d = make_def(1, 2, "orders");
+	uint64_t index = 2;
+	uint64_t seq = 0;
+	uint32_t used[2] = {0};
+
+	CHECK(new_apply(&a, 0) == 0);
+	rr_apply_set_topic_ops(a, &ops);
+	roll_calls = 0;
+	fail_roll = 0;
+	index_calls = 0;
+	index_ids = 0;
+	index_mixed = 0;
+	index_top = 0;
+	fail_index = 0;
+	d.segment_bytes = 1;
+
+	rr_txlog_entry_t e = topic_entry(1, &d);
+
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+
+	/* Keys 2 to 13: every message after the first of its partition rolls a file of one message. */
+	for (unsigned k = 2; k <= 13; k++, index++) {
+		used[key_part((uint8_t) k, 2)] = 1;
+		e = commit_entry_key(index, 1, (uint8_t) k);
+		CHECK(rr_apply_entry(a, &e) == RR_OK);
+	}
+
+	CHECK(used[0] && used[1]);
+	CHECK(roll_calls == 10 && index_calls == 10 && index_ids == 10 && !index_mixed);
+	CHECK(rr_apply_topic_next_seq(a, 1, &seq) == RR_OK && seq == 13);
+	CHECK(all_repeats(a, &index, 2, 13) == 0);
+
+	/* A failed index keeps the ids in memory. The next index of the partition takes them too. */
+	fail_index = 1;
+
+	for (unsigned k = 14; k <= 17; k++, index++) {
+		e = commit_entry_key(index, 1, (uint8_t) k);
+		CHECK(rr_apply_entry(a, &e) == RR_OK);
+	}
+
+	CHECK(roll_calls == 14 && index_calls == 10);
+	CHECK(all_repeats(a, &index, 2, 17) == 0);
+	fail_index = 0;
+
+	for (unsigned k = 18; k <= 21; k++, index++) {
+		e = commit_entry_key(index, 1, (uint8_t) k);
+		CHECK(rr_apply_entry(a, &e) == RR_OK);
+	}
+
+	CHECK(roll_calls == 18 && index_ids == 18 && !index_mixed && index_top < 20);
+	CHECK(all_repeats(a, &index, 2, 21) == 0);
+	CHECK(rr_apply_topic_next_seq(a, 1, &seq) == RR_OK && seq == 21);
+
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
+/* A partition holds no id memory until its first message. */
+static int test_idle_partitions_cost_nothing(void)
+{
+	rr_apply_t *a;
+	rr_mem_stats_t before;
+	rr_mem_stats_t now;
+	rr_topic_def_t one = make_def(1, 1, "one");
+	rr_topic_def_t many = make_def(2, 8, "many");
+	rr_txlog_entry_t e = topic_entry(1, &one);
+
+	CHECK(new_apply(&a, 1) == 0);
+	rr_mem_get_stats(RR_MEM_INDEX, &before);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	e = topic_entry(2, &many);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	rr_mem_get_stats(RR_MEM_INDEX, &now);
+	CHECK(now.used_bytes == before.used_bytes);
+
+	/* The first message of each topic costs the same, whatever the partition count. */
+	e = commit_entry(3, 1);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	rr_mem_get_stats(RR_MEM_INDEX, &now);
+
+	uint64_t first = now.used_bytes - before.used_bytes;
+
+	e = commit_entry(4, 2);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	rr_mem_get_stats(RR_MEM_INDEX, &now);
+	CHECK(first > 0 && now.used_bytes - before.used_bytes == 2 * first);
+
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
 static int test_checkpoint_active_bytes(void)
 {
 	rr_apply_t *a;
@@ -2780,6 +2952,7 @@ int main(void)
 	    test_duplicates() != 0 || test_duplicate_ids() != 0 || test_window_follows_detach() != 0 ||
 	    test_id_mark() != 0 || test_checkpoint_keeps_config() != 0 ||
 	    test_apply_again_after_crash() != 0 || test_failures() != 0 || test_roll() != 0 ||
+	    test_ids_per_partition() != 0 || test_idle_partitions_cost_nothing() != 0 ||
 	    test_checkpoint_active_bytes() != 0 || test_roll_failure() != 0 || test_detach() != 0 ||
 	    test_drop() != 0 || test_drop_then_commit() != 0 || test_drop_delete_fails() != 0) {
 		clean();

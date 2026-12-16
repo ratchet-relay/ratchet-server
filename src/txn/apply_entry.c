@@ -96,19 +96,20 @@ static rr_status_t assign(rr_apply_t *a, rr_txn_reader_t r, uint64_t owner, uint
 		apply_topic_t *t = &a->topics[rr_apply_find_topic(a, m.topic_id)];
 		uint64_t seq = t->next_seq;
 		uint64_t holder = 0;
+		uint32_t part = rr_partition_for(m.rec.idem_key, t->part_count);
 
 		bool taken = false;
 
-		st = rr_apply_id_probe(t, m.rec.idem_key, &taken, &holder);
+		st = rr_apply_id_probe(t, part, m.rec.idem_key, &taken, &holder);
 
 		if (st != RR_OK) {
 			return st;
 		}
 
 		if (!taken) {
-			st = rr_idset_add(t->ids, m.rec.idem_key, seq, 0);
+			st = rr_apply_id_add(t, part, m.rec.idem_key, seq);
 		} else if (owner != 0 && holder == owner) {
-			st = rr_idset_settle(t->ids, m.rec.idem_key, owner, seq);
+			st = rr_apply_id_settle(t, part, m.rec.idem_key, owner, seq);
 		} else {
 			(*dropped)++;
 			continue;
@@ -119,7 +120,7 @@ static rr_status_t assign(rr_apply_t *a, rr_txn_reader_t r, uint64_t owner, uint
 		}
 
 		a->slots[*kept].topic_idx = (uint32_t) (t - a->topics);
-		a->slots[*kept].part = rr_partition_for(m.rec.idem_key, t->part_count);
+		a->slots[*kept].part = part;
 		a->slots[*kept].seq = t->next_seq++;
 		a->slots[*kept].pos = pos;
 		(*kept)++;

@@ -5,6 +5,7 @@
 
 #include "ratchet/core/limits.h"
 #include "ratchet/core/mem.h"
+#include "ratchet/format/partition.h"
 #include "txn_apply_internal.h"
 
 rr_status_t rr_apply_create(uint64_t applied_index, uint8_t *segment_buf, rr_apply_t **out)
@@ -47,8 +48,8 @@ void rr_apply_destroy(rr_apply_t *a)
 	}
 
 	for (size_t i = 0; i < a->topic_count; i++) {
+		rr_apply_topic_free_ids(&a->topics[i]);
 		rr_free(a->topics[i].parts);
-		rr_idset_destroy(a->topics[i].ids);
 		rr_apply_topic_free_sealed(&a->topics[i]);
 		rr_topic_marks_release(a->topics[i].marks);
 	}
@@ -90,7 +91,7 @@ size_t rr_apply_find_topic(const rr_apply_t *a, uint32_t topic_id)
 static rr_status_t window_message(void *ctx, uint64_t seq, const uint8_t *id)
 {
 	apply_topic_t *w = ctx;
-	rr_status_t st = rr_idset_add(w->ids, id, seq, 0);
+	rr_status_t st = rr_apply_id_add(w, rr_partition_for(id, w->part_count), id, seq);
 
 	return st == RR_ERR_EXISTS ? RR_OK : st;
 }
@@ -107,14 +108,12 @@ static rr_status_t window_sealed(void *ctx, rr_idindex_t *index)
 }
 
 /*
- * Fill the duplicate window from the files: the ids of the open files go to the memory set, the
+ * Fill the duplicate window from the files: the ids of the open files go to the memory sets, the
  * sealed files are opened as indexes. w holds the result until the topic is in the table.
  */
 static rr_status_t fill_window(const rr_apply_t *a, const rr_apply_topic_t *t, apply_topic_t *w)
 {
 	uint64_t first = t->first_seq == 0 ? 1u : t->first_seq;
-
-	rr_idset_set_floor(w->ids, first);
 
 	if (t->def == NULL || a->topic_ops.scan_ids == NULL || t->next_seq <= first) {
 		return RR_OK;
@@ -150,10 +149,10 @@ rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t)
 		return RR_ERR_NOMEM;
 	}
 
-	apply_topic_t window = {0};
-	rr_status_t st = files ? rr_idset_create(&window.ids) : RR_OK;
+	apply_topic_t window = {.part_count = t->partition_count, .marks = marks, .parts = parts};
+	rr_status_t st = RR_OK;
 
-	if (st == RR_OK && files) {
+	if (files) {
 		st = fill_window(a, t, &window);
 	}
 
@@ -162,7 +161,7 @@ rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t)
 		            : NULL;
 
 	if (topics == NULL) {
-		rr_idset_destroy(window.ids);
+		rr_apply_topic_free_ids(&window);
 		rr_apply_topic_free_sealed(&window);
 		rr_free(parts);
 		rr_topic_marks_release(marks);
@@ -186,7 +185,7 @@ rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t)
 	topics[at].next_seq = t->next_seq;
 	topics[at].marks = marks;
 	topics[at].parts = parts;
-	topics[at].ids = window.ids;
+	topics[at].reserved = NULL;
 	topics[at].sealed = window.sealed;
 	topics[at].sealed_count = window.sealed_count;
 	topics[at].sealed_cap = window.sealed_cap;

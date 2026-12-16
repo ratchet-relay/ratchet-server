@@ -29,13 +29,8 @@ rr_status_t rr_apply_detach_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 	/* The first sequence goes up before any file goes: a reader below it is stopped first. */
 	if (d.first_seq > atomic_load_explicit(&t->marks->first, memory_order_relaxed)) {
 		atomic_store_explicit(&t->marks->first, d.first_seq, memory_order_release);
-		rr_idset_set_floor(t->ids, d.first_seq);
-
 		rr_apply_topic_trim_sealed(t, d.first_seq);
-
-		if (rr_idset_prune(t->ids) != RR_OK) {
-			RR_LOG_WARN("cannot shrink the id window (topic_id = %u)", (unsigned) d.topic_id);
-		}
+		rr_apply_topic_floor_ids(t, d.first_seq);
 	}
 
 	for (uint32_t p = 0; p < d.part_count && t->has_def && a->topic_ops.detach != NULL; p++) {
