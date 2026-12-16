@@ -21,6 +21,7 @@ struct rr_segment {
 	rr_aead_t *aead;
 	size_t rec_cap; /* record bytes of a full block */
 	uint64_t write_pos;
+	uint64_t writeback_pos; /* rr_segment_writeback started the bytes before it */
 	uint64_t next_offset;
 	uint64_t last_seq;
 	uint64_t last_ts;

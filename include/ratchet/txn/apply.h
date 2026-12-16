@@ -317,6 +317,12 @@ rr_status_t rr_apply_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
  */
 rr_status_t rr_apply_sync(rr_apply_t *a, uint64_t *synced_index);
 
+/* A segment that holds this many bytes not yet written back starts its writeback. 0 is off. */
+void rr_apply_writeback_set_bytes(rr_apply_t *a, uint64_t bytes);
+
+/* Start writing back every segment's appended bytes, without waiting. */
+rr_status_t rr_apply_writeback_all(rr_apply_t *a);
+
 /*
  * The largest commit time of the COMMIT entries applied so far. After a restart, seed it with the
  * value from the checkpoint before the first rr_apply_entry.

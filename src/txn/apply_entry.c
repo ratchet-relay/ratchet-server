@@ -221,6 +221,15 @@ static rr_status_t write_run(rr_apply_t *a, const uint8_t *payload, size_t paylo
 		if (last != base + len - 1) {
 			return RR_ERR_CORRUPT;
 		}
+
+		if (a->writeback_bytes != 0 &&
+		    rr_segment_writeback_pending(part->seg) >= a->writeback_bytes) {
+			st = rr_segment_writeback(part->seg);
+
+			if (st != RR_OK) {
+				return st;
+			}
+		}
 	}
 
 	part->next_offset = base + len;

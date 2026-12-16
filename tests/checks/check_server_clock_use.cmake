@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.20)
 
 # A server timer reads rr_srvclock_us, which a test can hold. These files read the real clock, this
 # many times each, for real work, thread liveness, real I/O or a wait off the Raft thread.
-set(allowed_server_checkpoint.c 2)
+set(allowed_server_checkpoint.c 4)
 set(allowed_server_health.c 2)
 set(allowed_server_member.c 2)
 set(allowed_server_shutdown.c 1)

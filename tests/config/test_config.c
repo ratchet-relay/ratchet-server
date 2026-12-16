@@ -143,6 +143,8 @@ static int test_example_file(void)
 	      cfg.global.txlog_retain_bytes == (1ull << 30));
 	CHECK(cfg.global.retention_check_interval_ms == 60000);
 	CHECK(cfg.global.synced_mark_interval_ms == 1000);
+	CHECK(cfg.global.segment_writeback_bytes == (8ull << 20) &&
+	      cfg.global.segment_writeback_ms == 1000);
 	CHECK(cfg.global.server_role == RR_ROLE_STANDALONE && cfg.global.tag_count == 0);
 	CHECK(cfg.global.peer_queue_bytes == (64ull << 20));
 	CHECK(cfg.global.accept_clients && cfg.global.max_connections == 256);
@@ -353,6 +355,45 @@ static int test_error_values(void)
 	CHECK(load(text, "/d") == RR_OK);
 	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
 	CHECK(strstr(err, "txlog_retain_bytes") != NULL);
+
+	snprintf(text, sizeof(text),
+	         "%s[storage]\nsegment_writeback_bytes = 0\nsegment_writeback_interval = 0\n", base);
+	CHECK(load(text, "/d") == RR_OK && cfg.global.segment_writeback_bytes == 0);
+	CHECK(cfg.global.segment_writeback_ms == 0);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+
+	snprintf(text, sizeof(text),
+	         "%s[storage]\nsegment_writeback_bytes = 1MB\nsegment_writeback_interval = 100ms\n",
+	         base);
+	CHECK(load(text, "/d") == RR_OK && rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+
+	snprintf(text, sizeof(text), "%s[storage]\nsegment_writeback_bytes = 1GB\n", base);
+	CHECK(load(text, "/d") == RR_OK && rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+
+	snprintf(text, sizeof(text), "%s[storage]\nsegment_writeback_bytes = 1023KB\n", base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+	CHECK(strstr(err, "segment_writeback_bytes = 1047552") != NULL);
+
+	snprintf(text, sizeof(text), "%s[storage]\nsegment_writeback_bytes = 1025MB\n", base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+	CHECK(strstr(err, "segment_writeback_bytes") != NULL);
+
+	snprintf(text, sizeof(text), "%s[storage]\nsegment_writeback_interval = 99ms\n", base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+	CHECK(strstr(err, "segment_writeback_interval = 99 ms") != NULL);
+
+	snprintf(text, sizeof(text),
+	         "%s[storage]\ncheckpoint_interval = 2s\nsegment_writeback_interval = 2s\n", base);
+	CHECK(load(text, "/d") == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+	CHECK(strstr(err, "checkpoint_interval = 2000 ms") != NULL);
+
+	snprintf(text, sizeof(text),
+	         "%s[storage]\ncheckpoint_interval = 2s\nsegment_writeback_interval = 1999ms\n", base);
+	CHECK(load(text, "/d") == RR_OK && rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
 
 	snprintf(text, sizeof(text), "%s[topic_defaults]\nmax_message_bytes = 9MB\n", base);
 	CHECK(load(text, "/d") == RR_OK);
@@ -1252,6 +1293,8 @@ static int test_reload_classes(void)
 	    {"storage", "checkpoint_interval"},
 	    {"storage", "retention_check_interval"},
 	    {"storage", "txlog_retain_bytes"},
+	    {"storage", "segment_writeback_bytes"},
+	    {"storage", "segment_writeback_interval"},
 	    {"transactions", "txn_staging_bytes"},
 	    {"transactions", "prepared_txn_max_age"},
 	    {"transactions", "decided_txn_retention"},

@@ -83,6 +83,23 @@ static reload_result_t apply_retain_bytes(struct rr_server *srv, const rr_config
 	return RELOAD_APPLIED;
 }
 
+static reload_result_t apply_writeback_bytes(struct rr_server *srv, const rr_config_t *cand)
+{
+	srv->cfg.global.segment_writeback_bytes = cand->global.segment_writeback_bytes;
+
+	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+		rr_apply_writeback_set_bytes(g->replay.apply, cand->global.segment_writeback_bytes);
+	}
+
+	return RELOAD_APPLIED;
+}
+
+static reload_result_t apply_writeback_interval(struct rr_server *srv, const rr_config_t *cand)
+{
+	srv->cfg.global.segment_writeback_ms = cand->global.segment_writeback_ms;
+	return RELOAD_APPLIED;
+}
+
 static reload_result_t apply_staging_bytes(struct rr_server *srv, const rr_config_t *cand)
 {
 	srv->cfg.global.txn_staging_bytes = cand->global.txn_staging_bytes;
@@ -333,6 +350,8 @@ static const struct {
     {"storage", "checkpoint_interval", apply_checkpoint_interval},
     {"storage", "retention_check_interval", apply_retention_check},
     {"storage", "txlog_retain_bytes", apply_retain_bytes},
+    {"storage", "segment_writeback_bytes", apply_writeback_bytes},
+    {"storage", "segment_writeback_interval", apply_writeback_interval},
     {"transactions", "txn_staging_bytes", apply_staging_bytes},
     {"transactions", "prepared_txn_max_age", apply_prepared_age},
     {"transactions", "decided_txn_retention", apply_decided_retention},

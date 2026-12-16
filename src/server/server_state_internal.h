@@ -355,6 +355,7 @@ struct rr_server {
 
 	uint64_t last_checkpoint_us; /* Raft thread: start of the last round. 0 until the first tick */
 	uint64_t checkpoint_pos;     /* Raft thread: 0 between rounds, else 1 + the next group id */
+	uint64_t last_writeback_us;  /* Raft thread: the last segment writeback pass */
 	uint64_t group_retry_us;     /* Raft thread: no group is opened before this time */
 	uint64_t founding_proposed; /* Raft thread: the FOUNDING_LIST index proposed here, 0 for none */
 	uint64_t unlist_seen; /* Raft thread: the cluster applied index of the last unlisted check */

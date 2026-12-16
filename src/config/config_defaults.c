@@ -64,6 +64,8 @@ void rr_config_defaults(rr_config_t *cfg)
 	g->synced_mark_interval_ms = 1000;
 	g->retention_check_interval_ms = 60ull * 1000;
 	g->txlog_retain_bytes = 1ull << 30;
+	g->segment_writeback_bytes = 8ull << 20;
+	g->segment_writeback_ms = 1000;
 	g->fsync_policy = RR_FSYNC_GROUP;
 	g->log_level = RR_LOG_INFO;
 	g->log_format = RR_LOG_FORMAT_TEXT;

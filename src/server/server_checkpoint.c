@@ -175,6 +175,31 @@ static void group_tick(rr_server_group_t *g, uint64_t now)
 	}
 }
 
+/* A guess: a save this long stalls clients and Raft heartbeats enough to be seen. */
+#define SLOW_SAVE_US 1000000ull
+
+/* Starts writing back the segment data of every group once per segment_writeback_interval. */
+static void writeback_tick(struct rr_server *srv, uint64_t now)
+{
+	uint64_t interval = srv->cfg.global.segment_writeback_ms * 1000u;
+
+	if (interval == 0 || now - srv->last_writeback_us < interval) {
+		return;
+	}
+
+	srv->last_writeback_us = now;
+
+	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+		rr_status_t st = rr_apply_writeback_all(g->replay.apply);
+
+		if (st != RR_OK) {
+			RR_LOG_ERROR("cannot start writing the topic segments to disk, status %d (group = %u, "
+			             "data_dir = %s)",
+			             (int) st, (unsigned) g->id, srv->cfg.global.data_dir);
+		}
+	}
+}
+
 /* A guess: half of a 20 ms tick, 5% of the default 200 ms Raft request timeout. */
 #define CHECKPOINT_BUDGET_US 10000ull
 
@@ -223,7 +248,21 @@ static bool visit(struct rr_server *srv, rr_server_group_t *g)
 		return false;
 	}
 
+	uint64_t start = 0;
+	uint64_t end = 0;
+
+	/* Real save time: the node answers nothing while it runs. */
+	bool timed = rr_clock_monotonic_us(&start) == RR_OK;
 	rr_status_t st = cluster ? rr_server_cluster_checkpoint(srv) : rr_server_save_checkpoint(g);
+
+	if (timed && rr_clock_monotonic_us(&end) == RR_OK && end - start >= SLOW_SAVE_US) {
+		RR_LOG_WARN("the checkpoint of group %u took %llu ms, and the node answered nothing "
+		            "meanwhile (segment_writeback_bytes = %llu, segment_writeback_interval = "
+		            "%llu ms)",
+		            (unsigned) g->id, (unsigned long long) ((end - start) / 1000u),
+		            (unsigned long long) srv->cfg.global.segment_writeback_bytes,
+		            (unsigned long long) srv->cfg.global.segment_writeback_ms);
+	}
 
 	if (st == RR_OK) {
 		submit_compaction(g);
@@ -274,6 +313,7 @@ rr_status_t rr_server_checkpoint_tick(struct rr_server *srv)
 	}
 
 	group_tick(&srv->cluster, now);
+	writeback_tick(srv, now);
 
 	if (srv->last_checkpoint_us == 0) {
 		srv->last_checkpoint_us = now;

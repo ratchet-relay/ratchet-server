@@ -53,6 +53,7 @@ rr_status_t rr_segment_open(const char *path, uint32_t block_bytes, const uint8_
 
 	if (st == RR_OK) {
 		seg->write_pos = scan.pos;
+		seg->writeback_pos = scan.pos;
 		seg->next_offset = scan.next_offset;
 		seg->last_seq = scan.last_seq;
 		seg->last_ts = scan.last_ts;

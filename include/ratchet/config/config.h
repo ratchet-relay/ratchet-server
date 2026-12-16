@@ -165,6 +165,8 @@ typedef struct rr_global_config {
 	uint64_t synced_mark_interval_ms;     /* 0 to 1 h, or RR_CONFIG_DURATION_OFF */
 	uint64_t retention_check_interval_ms; /* 1 s to 1 h: how often the leader looks for old files */
 	uint64_t txlog_retain_bytes;          /* 0 to 1 TB */
+	uint64_t segment_writeback_bytes;     /* 0 (off) or 1 MB to 1 GB */
+	uint64_t segment_writeback_ms;        /* 0 (off) or 100 ms to below checkpoint_interval_ms */
 	rr_fsync_policy_t fsync_policy;
 	uint64_t segment_bytes_min; /* not a setting: the floor of segment_bytes, set only by tests */
 

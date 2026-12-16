@@ -32,6 +32,10 @@ rr_status_t rr_file_pread(const rr_file_t *f, void *buf, size_t len, uint64_t of
 
 /* Flush data to stable storage. On macOS this uses F_FULLFSYNC. */
 rr_status_t rr_file_sync(const rr_file_t *f);
+
+/* Start writing [off, off + len) to the disk without waiting for it. Linux only: elsewhere RR_OK.
+ */
+rr_status_t rr_file_writeback(const rr_file_t *f, uint64_t off, uint64_t len);
 rr_status_t rr_file_size(const rr_file_t *f, uint64_t *out);
 
 typedef struct rr_file_info {

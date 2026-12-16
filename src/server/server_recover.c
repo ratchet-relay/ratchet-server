@@ -189,6 +189,7 @@ rr_status_t rr_server_recover(rr_server_group_t *g)
 		RR_LOG_ERROR("cannot open the saved state, status %d (txlog_dir = %s)", (int) st,
 		             srv->cfg.global.txlog_dir);
 	} else {
+		rr_apply_writeback_set_bytes(g->replay.apply, srv->cfg.global.segment_writeback_bytes);
 		st = rr_server_prepared_setup(g);
 
 		if (st != RR_OK) {
