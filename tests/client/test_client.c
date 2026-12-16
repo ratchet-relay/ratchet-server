@@ -507,6 +507,48 @@ static int test_reject(void)
 	return 0;
 }
 
+/* Eight headers at the client limits: a longest name and value, an empty value, a repeated name. */
+static size_t sample_headers(rrc_header_t *h, uint8_t *long_value)
+{
+	static const char *const names[RRC_HEADERS_MAX] = {
+	    "trace-id",     "n_345678901234567890123456789012",
+	    "empty",        "dup",
+	    "dup",          "a.b_c-D9",
+	    "content-type", "z"};
+	static const char *const values[RRC_HEADERS_MAX] = {
+	    "abc123", NULL, NULL, "1", "2", "x", "application/json", "last"};
+
+	memset(long_value, 'v', RRC_HEADER_VALUE_MAX);
+
+	for (size_t i = 0; i < RRC_HEADERS_MAX; i++) {
+		h[i].name = names[i];
+		h[i].name_len = strlen(names[i]);
+		h[i].value = (const uint8_t *) values[i];
+		h[i].value_len = values[i] != NULL ? strlen(values[i]) : 0;
+	}
+
+	h[1].value = long_value;
+	h[1].value_len = RRC_HEADER_VALUE_MAX;
+	return RRC_HEADERS_MAX;
+}
+
+static int check_sample_headers(const rrc_sample_t *s, const rrc_header_t *want, size_t count)
+{
+	CHECK(s->header_count == count);
+
+	for (size_t i = 0; i < count; i++) {
+		rrc_header_t h;
+
+		CHECK(rrc_sample_header(s, i, &h) == RRC_OK);
+		CHECK(h.name_len == want[i].name_len && memcmp(h.name, want[i].name, h.name_len) == 0);
+		CHECK(h.value_len == want[i].value_len);
+		CHECK(h.value_len == 0 ? h.value == NULL
+		                       : memcmp(h.value, want[i].value, h.value_len) == 0);
+	}
+
+	return 0;
+}
+
 static int test_publish(void)
 {
 	rrc_options_t o = options(tc_ports[0], "admin");
@@ -526,6 +568,7 @@ static int test_publish(void)
 	CHECK(rrc_connect(&o, &a) == RRC_OK);
 	CHECK(create_until_ok(a, "pt_orders", NULL, NULL) == 0);
 	CHECK(create_until_ok(a, "pt_tiny", &small, NULL) == 0);
+	CHECK(create_until_ok(a, "pt_headers", NULL, NULL) == 0);
 
 	CHECK(rrc_acl_list(a, NULL, &rules, &count, &version) == RRC_OK);
 	rrc_acl_free(rules);
@@ -542,6 +585,12 @@ static int test_publish(void)
 	CHECK(result == RRC_PUBLISH_OK);
 
 	CHECK(rrc_publish(u, "pt_orders", third, NULL, 0, NULL, 0, NULL, 0, NULL) == RRC_OK);
+
+	uint8_t long_value[RRC_HEADER_VALUE_MAX];
+	rrc_header_t hdrs[RRC_HEADERS_MAX];
+	size_t hdr_count = sample_headers(hdrs, long_value);
+
+	CHECK(rrc_publish(u, "pt_headers", id, "k", 1, "hello", 5, hdrs, hdr_count, NULL) == RRC_OK);
 
 	/* The same id again is a conflict, not an error: the first message stays. */
 	CHECK(rrc_publish(u, "pt_orders", id, "k", 1, "other", 5, NULL, 0, &result) == RRC_OK);
@@ -583,6 +632,7 @@ static int test_sample(void)
 	uint64_t version = 0;
 	rrc_acl_row_t row = {.op = RRC_ACL_ADD};
 	rrc_sample_t s;
+	rrc_header_t h;
 	uint8_t id[RRC_ID_BYTES] = {1, 2, 3};
 
 	CHECK(rrc_connect(&o, &a) == RRC_OK);
@@ -643,8 +693,37 @@ static int test_sample(void)
 		CHECK(s.key_len == 1 && memcmp(s.key, "k", 1) == 0);
 		CHECK(s.value_len == 5 && s.value_size == 5 && memcmp(s.value, "hello", 5) == 0);
 		CHECK(!s.value_omitted);
+		CHECK(s.header_count == 0 && rrc_sample_header(&s, 0, &h) == RRC_ERR_ARG);
 		rrc_sample_free(&s);
 	}
+
+	/* Headers come back in the order of the publish; the budget counts them before the value. */
+	uint8_t long_value[RRC_HEADER_VALUE_MAX];
+	rrc_header_t want[RRC_HEADERS_MAX];
+	size_t want_count = sample_headers(want, long_value);
+	uint32_t held = 1u + 2u;
+
+	for (size_t i = 0; i < want_count; i++) {
+		held += (uint32_t) (4u + want[i].name_len + want[i].value_len);
+	}
+
+	CHECK(rrc_sample(u, "pt_headers", 0, &s) == RRC_OK);
+	CHECK(s.found && !s.value_omitted && s.key_len == 1 && memcmp(s.key, "k", 1) == 0);
+	CHECK(s.value_len == 5 && memcmp(s.value, "hello", 5) == 0);
+	CHECK(check_sample_headers(&s, want, want_count) == 0);
+	CHECK(rrc_sample_header(&s, want_count, &h) == RRC_ERR_ARG);
+	CHECK(rrc_sample_header(NULL, 0, &h) == RRC_ERR_ARG);
+	CHECK(rrc_sample_header(&s, 0, NULL) == RRC_ERR_ARG);
+	rrc_sample_free(&s);
+	CHECK(s.header_count == 0 && rrc_sample_header(&s, 0, &h) == RRC_ERR_ARG);
+
+	CHECK(rrc_sample(u, "pt_headers", held + 4u, &s) == RRC_OK);
+	CHECK(s.found && s.value_omitted && s.value == NULL && s.value_size == 5);
+	CHECK(check_sample_headers(&s, want, want_count) == 0);
+	rrc_sample_free(&s);
+
+	CHECK(rrc_sample(u, "pt_headers", held - 1u, &s) == RRC_ERR_SERVER);
+	CHECK(rrc_last_server_error(u) == RRC_SRV_LIMIT);
 
 	/* A message above the budget has no value, and says how large it is. */
 	CHECK(rrc_sample(u, "pt_orders", 3, &s) == RRC_OK);

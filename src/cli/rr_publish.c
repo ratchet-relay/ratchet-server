@@ -6,7 +6,7 @@
 
 #include "cli_common.h"
 
-enum { OPT_ID = CLI_OPT_FIRST_FREE, OPT_MESSAGE_KEY, OPT_VALUE, OPT_VALUE_FILE };
+enum { OPT_ID = CLI_OPT_FIRST_FREE, OPT_MESSAGE_KEY, OPT_VALUE, OPT_VALUE_FILE, OPT_HEADER };
 
 /* The hard maximum of a message on the wire is 8 MB: the server refuses a larger one. */
 #define VALUE_MAX (8u * 1024u * 1024u)
@@ -26,6 +26,10 @@ static void usage(FILE *to)
 	    "  --message-key=TEXT    key of the message (default: empty)\n"
 	    "  --value=TEXT          value of the message\n"
 	    "  --value-file=FILE     read the value from this file\n"
+	    "  --header=NAME:VALUE   a message header; repeat it for more, at most 8. NAME is 1 to 32\n"
+	    "                        bytes of [A-Za-z0-9._-] and must not start with rr. (any case).\n"
+	    "                        VALUE is the rest after the first ':', up to 512 bytes, may be\n"
+	    "                        empty; spaces after the ':' are part of the value\n"
 	    "  -h, --help            show this text\n"
 	    "  -v, --version         show the version\n\n",
 	    to);
@@ -89,6 +93,54 @@ static int parse_id(const char *s, uint8_t *out)
 	return n == 2u * RRC_ID_BYTES && any != 0 ? 0 : -1;
 }
 
+static int name_byte(unsigned char c)
+{
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' ||
+	       c == '_' || c == '-';
+}
+
+/* The server's rules for header number n, so the error names the rule; rrc_publish checks too. */
+static int check_header(size_t n, const rrc_header_t *h)
+{
+	if (h->name_len == 0) {
+		fprintf(stderr, "rr_publish: header %zu: the name is empty\n", n);
+		return -1;
+	}
+
+	if (h->name_len > RRC_HEADER_NAME_MAX) {
+		fprintf(stderr, "rr_publish: header %zu: the name is %zu bytes, above the limit of %u\n", n,
+		        h->name_len, RRC_HEADER_NAME_MAX);
+		return -1;
+	}
+
+	for (size_t i = 0; i < h->name_len; i++) {
+		if (!name_byte((unsigned char) h->name[i])) {
+			fprintf(stderr,
+			        "rr_publish: header %zu: the name %.*s has a byte outside "
+			        "[A-Za-z0-9._-]\n",
+			        n, (int) h->name_len, h->name);
+			return -1;
+		}
+	}
+
+	if (h->name_len >= 3u && tolower((unsigned char) h->name[0]) == 'r' &&
+	    tolower((unsigned char) h->name[1]) == 'r' && h->name[2] == '.') {
+		fprintf(stderr,
+		        "rr_publish: header %zu: the name %.*s starts with " RRC_HEADER_BROKER_PREFIX
+		        " (any case): such names are the broker's\n",
+		        n, (int) h->name_len, h->name);
+		return -1;
+	}
+
+	if (h->value_len > RRC_HEADER_VALUE_MAX) {
+		fprintf(stderr, "rr_publish: header %zu: the value is %zu bytes, above the limit of %u\n",
+		        n, h->value_len, RRC_HEADER_VALUE_MAX);
+		return -1;
+	}
+
+	return 0;
+}
+
 /* Reads up to limit bytes and one more, so the caller sees an overflow. */
 static int read_value(FILE *f, size_t limit, size_t *len)
 {
@@ -109,6 +161,7 @@ int main(int argc, char **argv)
 	    {"message-key", required_argument, NULL, OPT_MESSAGE_KEY},
 	    {"value", required_argument, NULL, OPT_VALUE},
 	    {"value-file", required_argument, NULL, OPT_VALUE_FILE},
+	    {"header", required_argument, NULL, OPT_HEADER},
 	    {"help", no_argument, NULL, 'h'},
 	    CLI_COMMON_LONG_OPTIONS,
 	    {NULL, 0, NULL, 0}};
@@ -118,6 +171,8 @@ int main(int argc, char **argv)
 	const char *message_key = "";
 	const char *value_text = NULL;
 	const char *value_file = NULL;
+	rrc_header_t headers[RRC_HEADERS_MAX];
+	size_t header_args = 0;
 	int code;
 
 	cli_conn_opts_init(&conn);
@@ -151,6 +206,27 @@ int main(int argc, char **argv)
 			case OPT_VALUE_FILE:
 				value_file = optarg;
 				break;
+			case OPT_HEADER: {
+				const char *colon = strchr(optarg, ':');
+
+				if (colon == NULL) {
+					fprintf(stderr, "rr_publish: bad value for --header: %s (wanted NAME:VALUE)\n",
+					        optarg);
+					return CLI_EXIT_USAGE;
+				}
+
+				if (header_args < RRC_HEADERS_MAX) {
+					rrc_header_t *h = &headers[header_args];
+
+					h->name = optarg;
+					h->name_len = (size_t) (colon - optarg);
+					h->value = (const uint8_t *) colon + 1;
+					h->value_len = strlen(colon + 1);
+				}
+
+				header_args++;
+				break;
+			}
 			case 'h':
 				usage(stdout);
 				return CLI_EXIT_OK;
@@ -172,6 +248,18 @@ int main(int argc, char **argv)
 
 	if (parse_id(id_text, id) != 0) {
 		return bad_value("id", id_text);
+	}
+
+	if (header_args > RRC_HEADERS_MAX) {
+		fprintf(stderr, "rr_publish: %zu headers, above the limit of %u\n", header_args,
+		        RRC_HEADERS_MAX);
+		return CLI_EXIT_FAIL;
+	}
+
+	for (size_t i = 0; i < header_args; i++) {
+		if (check_header(i + 1u, &headers[i]) != 0) {
+			return CLI_EXIT_FAIL;
+		}
 	}
 
 	size_t value_len = 0;
@@ -225,8 +313,8 @@ int main(int argc, char **argv)
 	rrc_status_t st = RRC_OK;
 
 	CLI_RETRY(st, c,
-	          rrc_publish(c, argv[optind], id, message_key, key_len, value_buf, value_len, NULL, 0,
-	                      &result));
+	          rrc_publish(c, argv[optind], id, message_key, key_len, value_buf, value_len, headers,
+	                      header_args, &result));
 
 	if (st != RRC_OK) {
 		rc = cli_report("rr_publish", c, st);

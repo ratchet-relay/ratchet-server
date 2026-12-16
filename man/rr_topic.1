@@ -1,5 +1,5 @@
 .\" SPDX-License-Identifier: AGPL-3.0-only
-.Dd December 13, 2026
+.Dd December 15, 2026
 .Dt RR_TOPIC 1
 .Os Ratchet Relay @RR_VERSION@
 .Sh NAME
@@ -185,6 +185,7 @@ The server picks the message.
 The command changes nothing: it has no cursor and no ack.
 Needs consume on the topic name (admin is not enough).
 A topic with no message prints that and exits with 0.
+The message is shown with its headers, in the order of the publish.
 .Bl -tag -width Ds
 .It Fl -budget Ns = Ns Ar SIZE
 Most bytes of key, headers and value to receive, for example 64KB.

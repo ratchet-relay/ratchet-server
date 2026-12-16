@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "client_conn_internal.h"
+#include "ratchet/core/endian.h"
 #include "ratchet/core/limits.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/net/client_frame.h"
@@ -13,7 +14,7 @@
 
 static rrc_status_t fill(const rr_net_sample_ok_t *ok, rrc_sample_t *out)
 {
-	size_t total = (size_t) ok->rec.key_len + ok->rec.value_len;
+	size_t total = (size_t) ok->rec.key_len + ok->rec.value_len + ok->rec.hdr_block_len;
 	uint8_t *data = rr_alloc(RR_MEM_CLIENT, total > 0 ? total : 1u);
 
 	if (data == NULL) {
@@ -22,6 +23,16 @@ static rrc_status_t fill(const rr_net_sample_ok_t *ok, rrc_sample_t *out)
 
 	memcpy(data, ok->rec.key, ok->rec.key_len);
 	memcpy(data + ok->rec.key_len, ok->rec.value, ok->rec.value_len);
+
+	if (ok->rec.hdr_block_len != 0) {
+		uint8_t *block = data + ok->rec.key_len + ok->rec.value_len;
+
+		memcpy(block, ok->rec.hdr_block, ok->rec.hdr_block_len);
+		out->headers_ = block;
+		out->headers_len_ = ok->rec.hdr_block_len;
+		out->header_count = rr_get_le16(block);
+	}
+
 	out->found = 1;
 	out->sequence = ok->sequence;
 	out->commit_time_us = ok->commit_time_us;

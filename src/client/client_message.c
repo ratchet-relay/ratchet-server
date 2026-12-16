@@ -1,17 +1,12 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
+#include "client_header_internal.h"
 #include "ratchet/client/rr_client.h"
 #include "ratchet/core/endian.h"
 #include "ratchet/format/hdrblock.h"
 
-rrc_status_t rrc_message_header(const rrc_message_t *m, size_t index, rrc_header_t *out)
+rrc_status_t rrci_header_at(const uint8_t *block, size_t len, size_t index, rrc_header_t *out)
 {
-	if (m == NULL || out == NULL || index >= m->header_count) {
-		return RRC_ERR_ARG;
-	}
-
-	const uint8_t *block = m->headers_;
-	size_t len = m->headers_len_;
 	size_t pos = RR_HDRBLOCK_MIN_BYTES;
 
 	if (block == NULL || len < pos) {
@@ -48,4 +43,22 @@ rrc_status_t rrc_message_header(const rrc_message_t *m, size_t index, rrc_header
 
 		pos += value_len;
 	}
+}
+
+rrc_status_t rrc_message_header(const rrc_message_t *m, size_t index, rrc_header_t *out)
+{
+	if (m == NULL || out == NULL || index >= m->header_count) {
+		return RRC_ERR_ARG;
+	}
+
+	return rrci_header_at(m->headers_, m->headers_len_, index, out);
+}
+
+rrc_status_t rrc_sample_header(const rrc_sample_t *s, size_t index, rrc_header_t *out)
+{
+	if (s == NULL || out == NULL || index >= s->header_count) {
+		return RRC_ERR_ARG;
+	}
+
+	return rrci_header_at(s->headers_, s->headers_len_, index, out);
 }

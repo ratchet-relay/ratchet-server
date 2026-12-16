@@ -737,7 +737,7 @@ rrc_status_t rrc_found_wait(const rrc_options_t *base, const rrc_found_node_t *n
 
 /*
  * One message of a topic. found is 0 when the topic holds no message: nothing else is set then.
- * The key and the value belong to the struct until rrc_sample_free. Headers are not returned.
+ * The key, the value and the headers belong to the struct until rrc_sample_free.
  */
 typedef struct rrc_sample {
 	int found;
@@ -749,9 +749,12 @@ typedef struct rrc_sample {
 	size_t key_len;
 	const uint8_t *value; /* NULL when value_len is 0, and when the value is omitted */
 	size_t value_len;
-	size_t value_size; /* the real size of the value, also when it is omitted */
-	int value_omitted; /* not 0: the message is above the budget, so the value is not sent */
-	uint8_t *data_;    /* private */
+	size_t value_size;       /* the real size of the value, also when it is omitted */
+	int value_omitted;       /* not 0: the message is above the budget, so the value is not sent */
+	uint32_t headers_len_;   /* private */
+	size_t header_count;     /* read them with rrc_sample_header, also when the value is omitted */
+	const uint8_t *headers_; /* private */
+	uint8_t *data_;          /* private */
 } rrc_sample_t;
 
 /*
@@ -762,6 +765,13 @@ typedef struct rrc_sample {
  * the key and headers alone are above the budget. Release with rrc_sample_free.
  */
 rrc_status_t rrc_sample(rrc_conn_t *conn, const char *topic, uint32_t budget, rrc_sample_t *out);
+
+/*
+ * Read header number index of a sampled message, from 0 in the order of the publish. Names that
+ * start with RRC_HEADER_BROKER_PREFIX are the broker's. The views live until rrc_sample_free.
+ * RRC_ERR_ARG for a NULL argument or an index at or above header_count.
+ */
+rrc_status_t rrc_sample_header(const rrc_sample_t *sample, size_t index, rrc_header_t *out);
 
 /* Safe with NULL. */
 void rrc_sample_free(rrc_sample_t *sample);

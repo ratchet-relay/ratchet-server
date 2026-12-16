@@ -570,7 +570,10 @@ static int test_sample(void)
 
 	o = conn_options(port, "user");
 	CHECK(rrc_connect(&o, &c) == RRC_OK);
-	CHECK(rrc_publish(c, "smp", id, "key1", 4, "hello\n\x01", 7, NULL, 0, NULL) == RRC_OK);
+	rrc_header_t hdrs[] = {{"trace-id", 8, (const uint8_t *) "abc123", 6},
+	                       {"bin", 3, (const uint8_t *) "a\x01", 2}};
+
+	CHECK(rrc_publish(c, "smp", id, "key1", 4, "hello\n\x01", 7, hdrs, 2, NULL) == RRC_OK);
 	rrc_close(c);
 
 	CHECK(sample_until("user", port, "sample-topic smp", out, sizeof(out), "sequence:     1") == 0);
@@ -578,13 +581,17 @@ static int test_sample(void)
 	CHECK(strstr(out, "value size:   7 bytes") != NULL);
 	CHECK(strstr(out, "value:        hello\\n\\x01") != NULL);
 	CHECK(strstr(out, "message id:   05050500000000000000000000000000") != NULL);
+	CHECK(strstr(out, "headers:      2\n    trace-id: abc123\n    bin: a\\x01\n  key:") != NULL);
 
 	CHECK(sample_until("user", port, "sample-topic --raw smp", out, sizeof(out), "hello") == 0);
 	CHECK(strcmp(out, "hello\n\x01") == 0);
-	CHECK(sample_until("user", port, "sample-topic --budget 8 smp", out, sizeof(out), "not sent") ==
-	      0);
+	/* The key and the headers take 33 bytes of the budget. */
+	CHECK(sample_until("user", port, "sample-topic --budget 33 smp", out, sizeof(out),
+	                   "not sent") == 0);
 	CHECK(strstr(out, "not sent") != NULL && strstr(out, "value size:   7 bytes") != NULL);
-	CHECK(run("user", port, "sample-topic --raw --budget 8 smp") == 1);
+	CHECK(strstr(out, "    trace-id: abc123") != NULL);
+	CHECK(run("user", port, "sample-topic --raw --budget 33 smp") == 1);
+	CHECK(run("user", port, "sample-topic --budget 32 smp") == 1);
 
 	CHECK(run("user", port, "sample-topic nosuch") == 1);
 	CHECK(run_plain("sample-topic") == 2);
