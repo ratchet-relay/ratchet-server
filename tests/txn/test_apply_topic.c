@@ -151,7 +151,6 @@ static rr_status_t fake_roll(void *ctx, const rr_topic_def_t *def, uint32_t part
 		}
 	}
 
-	rr_segment_close(old);
 	*fresh = seg;
 	return RR_OK;
 }
@@ -833,23 +832,17 @@ static int test_roll(void)
 	return 0;
 }
 
-/* A checkpoint records the length of each open segment file, and keeps it when the file grows. */
-#define INDEX_CALLS_MAX 64u
-
 static unsigned index_calls;
 static size_t index_ids;   /* ids written over all calls */
 static int index_mixed;    /* 1: an index got an id of another partition */
-static int fail_index;     /* 1: write_id_index returns RR_ERR_IO */
+static int fail_index;     /* 1: writing an index returns RR_ERR_IO */
 static uint64_t index_top; /* the highest sequence written */
 
-static rr_status_t fake_write_id_index(void *ctx, const rr_topic_def_t *def, uint32_t part,
-                                       uint64_t base_offset, rr_idindex_entry_t *entries, size_t n,
-                                       rr_idindex_t **out)
+static rr_status_t write_index(const rr_topic_def_t *def, uint32_t part, uint64_t base_offset,
+                               rr_idindex_entry_t *entries, size_t n, rr_idindex_t **out)
 {
 	char path[128];
 	rr_idindex_config_t cfg = {0};
-
-	RR_UNUSED(ctx);
 
 	if (fail_index) {
 		return RR_ERR_IO;
@@ -873,6 +866,102 @@ static rr_status_t fake_write_id_index(void *ctx, const rr_topic_def_t *def, uin
 	rr_status_t st = rr_idindex_write(&cfg, entries, n);
 
 	return st == RR_OK ? rr_idindex_open(path, NULL, out) : st;
+}
+
+#define JOBS_MAX 8u
+
+/* A start_seal job that the test runs by hand, as the server's index thread does. */
+typedef struct fake_job {
+	rr_topic_def_t def;
+	uint32_t part;
+	rr_segment_t *old;
+	uint64_t below;
+	rr_idset_t *ids;
+} fake_job_t;
+
+static fake_job_t jobs[JOBS_MAX];
+static size_t job_count;
+static int fail_start; /* 1: start_seal returns RR_ERR_NOMEM */
+
+static rr_status_t fake_start_seal(void *ctx, const rr_topic_def_t *def, uint32_t part,
+                                   rr_segment_t *old, uint64_t below, rr_idset_t *ids)
+{
+	RR_UNUSED(ctx);
+
+	if (fail_start || job_count == JOBS_MAX) {
+		rr_segment_close(old);
+		return RR_ERR_NOMEM;
+	}
+
+	jobs[job_count++] = (fake_job_t) {*def, part, old, below, ids};
+	return RR_OK;
+}
+
+static void end_job(size_t i)
+{
+	rr_segment_close(jobs[i].old);
+	rr_idset_destroy(jobs[i].ids);
+	jobs[i] = jobs[--job_count];
+}
+
+/*
+ * Run the job i: write the index of the ids below the cut and hand back the rest. A job that fails
+ * stays queued. Returns the answer of rr_apply_seal_done, or the failure.
+ */
+static rr_status_t run_job(rr_apply_t *a, size_t i)
+{
+	fake_job_t *j = &jobs[i];
+	rr_idindex_entry_t *list = NULL;
+	rr_idindex_t *ix = NULL;
+	size_t n = 0;
+	size_t rest = 0;
+	rr_status_t st = rr_idset_split(j->ids, j->below, &list, &n, &rest);
+
+	if (st == RR_OK && n > 0) {
+		st = write_index(&j->def, j->part, rr_segment_base_offset(j->old), list, n, &ix);
+	}
+
+	if (st == RR_OK) {
+		st = rr_apply_seal_done(a, j->def.topic_id, j->part, j->ids, ix, list + n, rest);
+
+		if (st != RR_OK) {
+			rr_idindex_close(ix);
+		}
+
+		if (st == RR_OK || st == RR_ERR_NOT_FOUND) {
+			end_job(i);
+		}
+	}
+
+	rr_free(list);
+	return st;
+}
+
+/* Run every queued job. Each failure stays queued. Returns the number of jobs that ended. */
+static size_t run_jobs(rr_apply_t *a)
+{
+	size_t ended = 0;
+
+	for (size_t i = 0; i < job_count;) {
+		size_t before = job_count;
+
+		run_job(a, i);
+
+		if (job_count < before) {
+			ended++;
+		} else {
+			i++;
+		}
+	}
+
+	return ended;
+}
+
+static void drop_jobs(void)
+{
+	while (job_count > 0) {
+		end_job(0);
+	}
 }
 
 /* The partition of the message that commit_entry_key makes for key. */
@@ -903,14 +992,14 @@ static int all_repeats(rr_apply_t *a, uint64_t *index, uint8_t first, uint8_t la
 }
 
 /*
- * A roll moves the ids of the sealed file of one partition into an index of that partition. The
- * message that starts the new file stays in memory, and every id stays taken throughout.
+ * A roll hands the ids of the sealed file of one partition to a job, which indexes them. The
+ * message that starts the new file goes back to memory, and every id stays taken throughout.
  */
 static int test_ids_per_partition(void)
 {
 	rr_apply_t *a;
 	rr_apply_topic_ops_t ops = {
-	    .open_topic = fake_open, .roll = fake_roll, .write_id_index = fake_write_id_index};
+	    .open_topic = fake_open, .roll = fake_roll, .start_seal = fake_start_seal};
 	rr_topic_def_t d = make_def(1, 2, "orders");
 	uint64_t index = 2;
 	uint64_t seq = 0;
@@ -925,6 +1014,7 @@ static int test_ids_per_partition(void)
 	index_mixed = 0;
 	index_top = 0;
 	fail_index = 0;
+	fail_start = 0;
 	d.segment_bytes = 1;
 
 	rr_txlog_entry_t e = topic_entry(1, &d);
@@ -932,35 +1022,43 @@ static int test_ids_per_partition(void)
 	CHECK(rr_apply_entry(a, &e) == RR_OK);
 
 	/* Keys 2 to 13: every message after the first of its partition rolls a file of one message. */
-	for (unsigned k = 2; k <= 13; k++, index++) {
+	for (unsigned k = 2; k <= 13; k++) {
 		used[key_part((uint8_t) k, 2)] = 1;
-		e = commit_entry_key(index, 1, (uint8_t) k);
+		e = commit_entry_key(index++, 1, (uint8_t) k);
 		CHECK(rr_apply_entry(a, &e) == RR_OK);
+		CHECK(all_repeats(a, &index, 2, (uint8_t) k) == 0);
+		run_jobs(a);
+		CHECK(job_count == 0 && index_calls == (unsigned) roll_calls);
 	}
 
-	CHECK(used[0] && used[1]);
+	CHECK(used[0] && used[1] && job_count == 0);
 	CHECK(roll_calls == 10 && index_calls == 10 && index_ids == 10 && !index_mixed);
 	CHECK(rr_apply_topic_next_seq(a, 1, &seq) == RR_OK && seq == 13);
 	CHECK(all_repeats(a, &index, 2, 13) == 0);
 
-	/* A failed index keeps the ids in memory. The next index of the partition takes them too. */
+	/* A failed job keeps its ids taken, and its partition does not roll again until it ends. */
 	fail_index = 1;
 
 	for (unsigned k = 14; k <= 17; k++, index++) {
 		e = commit_entry_key(index, 1, (uint8_t) k);
 		CHECK(rr_apply_entry(a, &e) == RR_OK);
+		CHECK(run_jobs(a) == 0);
 	}
 
-	CHECK(roll_calls == 14 && index_calls == 10);
+	CHECK(roll_calls == 12 && index_calls == 10 && job_count == 2);
 	CHECK(all_repeats(a, &index, 2, 17) == 0);
 	fail_index = 0;
+	CHECK(run_jobs(a) == 2 && job_count == 0 && index_calls == 12);
+	CHECK(all_repeats(a, &index, 2, 17) == 0);
 
 	for (unsigned k = 18; k <= 21; k++, index++) {
 		e = commit_entry_key(index, 1, (uint8_t) k);
 		CHECK(rr_apply_entry(a, &e) == RR_OK);
+		run_jobs(a);
 	}
 
-	CHECK(roll_calls == 18 && index_ids == 18 && !index_mixed && index_top < 20);
+	CHECK(roll_calls == 16 && index_calls == 16 && job_count == 0 && !index_mixed);
+	CHECK(index_ids == 18 && index_top < 20);
 	CHECK(all_repeats(a, &index, 2, 21) == 0);
 	CHECK(rr_apply_topic_next_seq(a, 1, &seq) == RR_OK && seq == 21);
 
@@ -1004,6 +1102,7 @@ static int test_idle_partitions_cost_nothing(void)
 	return 0;
 }
 
+/* A checkpoint records the length of each open segment file, and keeps it when the file grows. */
 static int test_checkpoint_active_bytes(void)
 {
 	rr_apply_t *a;
@@ -2940,6 +3039,167 @@ static int test_group_set(void)
 	return 0;
 }
 
+/* A partition of one message per file: each message after the first rolls. Topic 1, "orders". */
+static int new_sealing_apply(rr_apply_t **a, rr_topic_def_t *d)
+{
+	rr_apply_topic_ops_t ops = {.open_topic = fake_open,
+	                            .roll = fake_roll,
+	                            .detach = fake_detach,
+	                            .drop = fake_drop,
+	                            .start_seal = fake_start_seal};
+
+	*d = make_def(1, 1, "orders");
+	d->segment_bytes = 1;
+	CHECK(new_apply(a, 0) == 0);
+	rr_apply_set_topic_ops(*a, &ops);
+	roll_calls = 0;
+	fail_roll = 0;
+	fail_index = 0;
+	fail_start = 0;
+	fail_drop = 0;
+	fail_detach = 0;
+	index_calls = 0;
+
+	rr_txlog_entry_t e = topic_entry(1, d);
+
+	CHECK(rr_apply_entry(*a, &e) == RR_OK);
+	return 0;
+}
+
+/* 1 when a message with this key at this log index is dropped as a repeat, 0 when it is kept. */
+static int repeat(rr_apply_t *a, uint64_t index, uint8_t key)
+{
+	uint32_t dropped = 0;
+	bool rejected = false;
+	rr_txlog_entry_t e = commit_entry_key(index, 1, key);
+
+	if (rr_apply_entry(a, &e) != RR_OK) {
+		return -1;
+	}
+
+	return rr_apply_take_result(a, index, &dropped, &rejected) && dropped == 1;
+}
+
+/*
+ * While a job holds the ids of a sealed file, they stay taken above the first sequence and are free
+ * below it. The index of a file that fell out of the window is not kept at the end of the job.
+ */
+static int test_seal_job_window(void)
+{
+	rr_apply_t *a;
+	rr_topic_def_t d;
+	uint64_t seq = 0;
+
+	CHECK(new_sealing_apply(&a, &d) == 0);
+
+	/* Key 2 is sequence 1 in the first file. Key 3 rolls it: both ids go to the job. */
+	CHECK(repeat(a, 2, 2) == 0 && repeat(a, 3, 3) == 0);
+	CHECK(roll_calls == 1 && job_count == 1);
+	CHECK(repeat(a, 4, 2) == 1 && repeat(a, 5, 3) == 1);
+
+	rr_detach_t cut = {.topic_id = 1, .first_seq = 2, .part_count = 1, .floors = {0}};
+	rr_txlog_entry_t e = detach_entry(6, &cut);
+
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(repeat(a, 7, 2) == 0 && repeat(a, 8, 3) == 1);
+
+	/* The file grows while the job runs. */
+	CHECK(roll_calls == 1 && rr_apply_topic_next_seq(a, 1, &seq) == RR_OK && seq == 4);
+	CHECK(run_jobs(a) == 1 && index_calls == 1);
+
+	/* The index of key 2 at sequence 1 is below the window: only the memory set answers now. */
+	CHECK(repeat(a, 9, 2) == 1 && repeat(a, 10, 3) == 1);
+	CHECK(repeat(a, 11, 4) == 0 && roll_calls == 2 && job_count == 1);
+	CHECK(run_jobs(a) == 1);
+	CHECK(repeat(a, 12, 2) == 1 && repeat(a, 13, 3) == 1 && repeat(a, 14, 4) == 1);
+
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
+/* A message of the new file that fell below the window while the job ran is not kept. */
+static int test_seal_job_straddler_below(void)
+{
+	rr_apply_t *a;
+	rr_topic_def_t d;
+
+	CHECK(new_sealing_apply(&a, &d) == 0);
+
+	/* Key 3 at sequence 2 starts the second file, and the job holds it with key 2. */
+	CHECK(repeat(a, 2, 2) == 0 && repeat(a, 3, 3) == 0 && job_count == 1);
+
+	rr_detach_t cut = {.topic_id = 1, .first_seq = 3, .part_count = 1, .floors = {0}};
+	rr_txlog_entry_t e = detach_entry(4, &cut);
+
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(run_jobs(a) == 1);
+	CHECK(repeat(a, 5, 3) == 0 && repeat(a, 6, 2) == 0);
+
+	rr_apply_destroy(a);
+	drop_jobs();
+	clean();
+	return 0;
+}
+
+/* A failed start keeps the ids in memory, and the next roll hands them over with the new ones. */
+static int test_seal_start_fails(void)
+{
+	rr_apply_t *a;
+	rr_topic_def_t d;
+
+	CHECK(new_sealing_apply(&a, &d) == 0);
+	fail_start = 1;
+	CHECK(repeat(a, 2, 2) == 0 && repeat(a, 3, 3) == 0 && repeat(a, 4, 4) == 0);
+	CHECK(roll_calls == 2 && job_count == 0);
+	CHECK(repeat(a, 5, 2) == 1 && repeat(a, 6, 3) == 1);
+	fail_start = 0;
+	CHECK(repeat(a, 7, 5) == 0 && roll_calls == 3 && job_count == 1);
+	CHECK(run_jobs(a) == 1 && index_ids > 0);
+	CHECK(repeat(a, 8, 2) == 1 && repeat(a, 9, 3) == 1 && repeat(a, 10, 4) == 1);
+	CHECK(repeat(a, 11, 5) == 1);
+
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
+/*
+ * The apply never frees a set that a job holds: not on a drop, not when it is destroyed. A job of a
+ * dropped topic ends with RR_ERR_NOT_FOUND, even when a topic of the same name exists again.
+ */
+static int test_seal_job_outlives_topic(void)
+{
+	rr_apply_t *a;
+	rr_topic_def_t d;
+
+	CHECK(new_sealing_apply(&a, &d) == 0);
+	CHECK(repeat(a, 2, 2) == 0 && repeat(a, 3, 3) == 0 && job_count == 1);
+
+	rr_txlog_entry_t e = drop_entry(4, 1, "orders");
+
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+
+	rr_topic_def_t again = make_def(2, 1, "orders");
+
+	again.segment_bytes = 1;
+	e = topic_entry(5, &again);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_seal_done(a, 1, 0, jobs[0].ids, NULL, NULL, 0) == RR_ERR_NOT_FOUND);
+	CHECK(rr_apply_seal_done(a, 2, 0, jobs[0].ids, NULL, NULL, 0) == RR_ERR_NOT_FOUND);
+	CHECK(run_jobs(a) == 1 && job_count == 0 && index_calls == 1);
+
+	/* A job still held when the apply is destroyed. */
+	e = commit_entry_key(6, 2, 2);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	e = commit_entry_key(7, 2, 3);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && job_count == 1);
+	rr_apply_destroy(a);
+	drop_jobs();
+	clean();
+	return 0;
+}
+
 int main(void)
 {
 	if (test_members_follow_config() != 0 || test_founding_list() != 0 || test_group_set() != 0 ||
@@ -2954,7 +3214,9 @@ int main(void)
 	    test_apply_again_after_crash() != 0 || test_failures() != 0 || test_roll() != 0 ||
 	    test_ids_per_partition() != 0 || test_idle_partitions_cost_nothing() != 0 ||
 	    test_checkpoint_active_bytes() != 0 || test_roll_failure() != 0 || test_detach() != 0 ||
-	    test_drop() != 0 || test_drop_then_commit() != 0 || test_drop_delete_fails() != 0) {
+	    test_drop() != 0 || test_drop_then_commit() != 0 || test_drop_delete_fails() != 0 ||
+	    test_seal_job_window() != 0 || test_seal_start_fails() != 0 ||
+	    test_seal_job_straddler_below() != 0 || test_seal_job_outlives_topic() != 0) {
 		clean();
 		return 1;
 	}

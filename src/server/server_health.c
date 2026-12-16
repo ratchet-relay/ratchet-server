@@ -16,6 +16,7 @@
 #include "ratchet/txn/apply.h"
 #include "server_client_internal.h"
 #include "server_clock_internal.h"
+#include "server_index_internal.h"
 #include "server_state_internal.h"
 
 /* A Raft thread that has not ticked for this long is stuck. */
@@ -70,8 +71,13 @@ uint8_t rr_srvhealth_local(const struct rr_server *srv, uint32_t *reasons)
 		*reasons |= RR_NET_HEALTH_LOG_FULL;
 	}
 
+	if (rr_srvidx_stalled(srv)) {
+		*reasons |= RR_NET_HEALTH_INDEX_STALLED;
+	}
+
 	/* A full log resumes by itself once space is freed, and the other voters lead its group. */
-	if ((*reasons & ~(uint32_t) (RR_NET_HEALTH_GROUP_NOT_OPEN | RR_NET_HEALTH_LOG_FULL)) != 0) {
+	if ((*reasons & ~(uint32_t) (RR_NET_HEALTH_GROUP_NOT_OPEN | RR_NET_HEALTH_LOG_FULL |
+	                             RR_NET_HEALTH_INDEX_STALLED)) != 0) {
 		return RR_NET_HEALTH_STATE_UNHEALTHY;
 	}
 

@@ -11,6 +11,7 @@
 #include "ratchet/txn/apply.h"
 #include "server_client_internal.h"
 #include "server_clock_internal.h"
+#include "server_index_internal.h"
 #include "server_snapshot_internal.h"
 #include "server_state_internal.h"
 
@@ -168,6 +169,7 @@ static void discard(rr_server_group_t *g)
 	}
 
 	rr_consensus_destroy(g->consensus);
+	rr_srvidx_drop_group(g);
 	rr_replay_result_free(&g->replay);
 	rr_server_close_segments(g);
 	rr_txlog_close(g->log);

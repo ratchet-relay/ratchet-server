@@ -36,6 +36,18 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-16 · (this commit) · Protocol and C API: INDEX_STALLED
+
+- The id index of a sealed partition file is now written by a background thread of the node.
+  When one has waited 60 s or more (disk errors, a hung disk), the node's health is `DEGRADED`
+  with the new reason bit until it is written.
+- Protocol: new reason bit `RR_NET_HEALTH_INDEX_STALLED` (32) in `HEALTH_OK` and the rows of
+  `NODE_LIST_OK`. The node keeps serving: duplicate checks stay right.
+- C API: new reason bit `RRC_HEALTH_INDEX_STALLED` (32) of `rrc_health`.
+- `rr_health` prints `index writes stalled` (exit 6, degraded); `rr_cluster list-nodes` shows
+  the reason.
+- Impact: optional. Show the new reason bit.
+
 ### 2026-12-16 · (this commit) · C API and server behavior: RRC_ERR_TLS when a node refuses the client certificate
 
 - Before: a node that refused the client certificate (from a CA it does not trust, revoked,

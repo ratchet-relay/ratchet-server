@@ -15,6 +15,7 @@
 #include "ratchet/storage/segment_files.h"
 #include "ratchet/storage/seqindex.h"
 #include "server_clock_internal.h"
+#include "server_index_internal.h"
 #include "server_snapshot_internal.h"
 #include "server_state_internal.h"
 
@@ -69,7 +70,8 @@ static rr_status_t detach_files(rr_server_group_t *g, const rr_topic_def_t *def,
 
 	/* A file ends where the next one starts. The newest file has no successor and stays. */
 	for (size_t i = 0; st == RR_OK && i + 1 < count && bases[i + 1] <= floor_offset; i++) {
-		if (rr_srvsnap_pinned(g, def->name, part, bases[i])) {
+		if (rr_srvsnap_pinned(g, def->name, part, bases[i]) ||
+		    rr_srvidx_pinned(g, def->topic_id, part, bases[i])) {
 			continue;
 		}
 

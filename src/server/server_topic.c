@@ -10,8 +10,10 @@
 #include "ratchet/format/txlog_entry.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/server/server.h"
+#include "ratchet/storage/idindex.h"
 #include "ratchet/storage/segment_files.h"
 #include "ratchet/storage/seqindex.h"
+#include "server_index_internal.h"
 #include "server_state_internal.h"
 
 #define TOPIC_PATH_MAX (RR_PATH_MAX + RR_TOPIC_NAME_MAX + 48)
@@ -128,6 +130,33 @@ static rr_status_t open_partition(rr_server_group_t *g, const rr_topic_def_t *de
 	return keep_segment(g, seg);
 }
 
+/* A crash between a roll and the install of its job leaves a sealed file with no .idx. */
+static rr_status_t rebuild_missing_idx(rr_server_group_t *g, const rr_topic_def_t *def,
+                                       const char *dir, uint32_t part)
+{
+	uint64_t *bases = NULL;
+	size_t count = 0;
+	rr_status_t st = rr_segment_list(dir, part, &bases, &count);
+
+	for (size_t i = 0; st == RR_OK && i + 1 < count; i++) {
+		char path[TOPIC_PATH_MAX];
+		rr_path_kind_t kind = RR_PATH_OTHER;
+
+		st = rr_idindex_path(dir, part, bases[i], path, sizeof(path));
+
+		if (st == RR_OK) {
+			st = rr_path_kind(path, &kind);
+		}
+
+		if (st == RR_ERR_NOT_FOUND) {
+			st = rr_srvidx_rebuild(g, def, part, bases[i]);
+		}
+	}
+
+	rr_free(bases);
+	return st;
+}
+
 rr_status_t rr_server_open_topic(void *ctx, const rr_topic_def_t *def, const uint64_t *synced_next,
                                  rr_segment_t **segments)
 {
@@ -191,6 +220,16 @@ rr_status_t rr_server_open_topic(void *ctx, const rr_topic_def_t *def, const uin
 		}
 	}
 
+	for (uint32_t p = 0; p < def->partition_count && st == RR_OK; p++) {
+		rr_status_t ist = rebuild_missing_idx(g, def, dir, p);
+
+		if (ist != RR_OK) {
+			RR_LOG_WARN("cannot queue the id index of a sealed file, its ids stay in memory "
+			            "(status %d, topic_id = %u, partition = %u)",
+			            (int) ist, (unsigned) def->topic_id, (unsigned) p);
+		}
+	}
+
 	/* A new file must survive a crash, because the checkpoint can already name the topic. */
 	for (uint32_t p = 0; p < def->partition_count && st == RR_OK && created; p++) {
 		char pdir[TOPIC_PATH_MAX];
@@ -211,41 +250,6 @@ rr_status_t rr_server_open_topic(void *ctx, const rr_topic_def_t *def, const uin
 	}
 
 	return st;
-}
-
-/* The sequence index of a file that was just sealed. It is a speed-up: a failure only logs. */
-static void seal_index(const rr_topic_def_t *def, uint32_t part, const rr_segment_t *old,
-                       const char *dir, const char *pdir)
-{
-	char seg[TOPIC_PATH_MAX];
-	char idx[TOPIC_PATH_MAX];
-	uint64_t base = rr_segment_base_offset(old);
-	rr_status_t st = rr_seqindex_path(dir, part, base, idx, sizeof(idx));
-
-	if (st == RR_OK) {
-		st = rr_segment_seqindex_write(old, idx);
-
-		if (st == RR_ERR_NOT_FOUND) {
-			RR_LOG_WARN("the sequence index entries of a sealed file are incomplete, reading the "
-			            "file to make its index (topic_id = %u, partition = %u)",
-			            (unsigned) def->topic_id, (unsigned) part);
-			st = rr_segment_file_path(dir, part, base, seg, sizeof(seg));
-
-			if (st == RR_OK) {
-				st = rr_seqindex_build(seg, idx);
-			}
-		}
-	}
-
-	if (st == RR_OK) {
-		st = rr_dir_sync(pdir);
-	}
-
-	if (st != RR_OK) {
-		RR_LOG_WARN("cannot make the sequence index of a sealed file, reads scan the file (status "
-		            "%d, topic_id = %u, partition = %u)",
-		            (int) st, (unsigned) def->topic_id, (unsigned) part);
-	}
 }
 
 static rr_status_t roll_segment(rr_server_group_t *g, const rr_topic_def_t *def, uint32_t part,
@@ -290,12 +294,9 @@ static rr_status_t roll_segment(rr_server_group_t *g, const rr_topic_def_t *def,
 		return st;
 	}
 
-	seal_index(def, part, old, dir, pdir);
-
 	for (size_t i = 0; i < g->seg_count; i++) {
 		if (g->segs[i] == old) {
 			g->segs[i] = seg;
-			rr_segment_close(old);
 			*fresh = seg;
 			return RR_OK;
 		}

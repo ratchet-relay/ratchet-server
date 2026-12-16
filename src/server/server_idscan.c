@@ -186,6 +186,23 @@ static rr_status_t sealed_index(rr_server_group_t *g, const rr_topic_def_t *def,
 	return st;
 }
 
+rr_status_t rr_server_collect_ids(const char *path, const uint8_t *kek, rr_idindex_entry_t **list,
+                                  size_t *n)
+{
+	collected_t c = {0};
+	rr_status_t st = scan_file(path, kek, 0, UINT64_MAX, collect_one, &c);
+
+	if (st != RR_OK) {
+		rr_free(c.list);
+		c.list = NULL;
+		c.count = 0;
+	}
+
+	*list = c.list;
+	*n = c.count;
+	return st;
+}
+
 rr_status_t rr_server_scan_ids(void *ctx, const rr_topic_def_t *def, uint64_t first_seq,
                                uint64_t end_seq, const rr_apply_id_sink_t *sink)
 {

@@ -326,6 +326,7 @@ struct rr_server {
 	uint32_t cl_cap_admin;   /* reserved_admin_connections at start */
 	struct client_req *cl_pending;
 	struct rr_srvwork *work;       /* runs the requests that may block (server_work.c) */
+	struct rr_srvidx *idx;         /* writes the indexes of sealed files (server_index.c) */
 	struct client_req *twait_head; /* requests for a topic not known here, oldest first */
 	struct client_req *twait_tail;
 
@@ -671,6 +672,10 @@ rr_status_t rr_server_scan_ids(void *ctx, const rr_topic_def_t *def, uint64_t fi
  * The apply step's way to write the id index of a sealed file and open it (rr_apply_topic_ops_t
  * write_id_index). ctx is the server.
  */
+/* Every id of a segment file, in a new array that the caller frees. *list is NULL for none. */
+rr_status_t rr_server_collect_ids(const char *path, const uint8_t *kek, rr_idindex_entry_t **list,
+                                  size_t *n);
+
 rr_status_t rr_server_write_id_index(void *ctx, const rr_topic_def_t *def, uint32_t part,
                                      uint64_t base_offset, rr_idindex_entry_t *entries, size_t n,
                                      rr_idindex_t **out);

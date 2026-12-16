@@ -171,6 +171,11 @@ void rr_server_test_hold_founding(bool hold);
 /* Tests only: the cluster group applies no entry above index. 0 lifts it. The ticking thread. */
 void rr_server_test_cluster_apply_stop(rr_server_t *srv, uint64_t index);
 
+/* Tests only: while held, the index thread starts no new job of a sealed file. Any thread. */
+void rr_server_test_index_hold(rr_server_t *srv, bool hold);
+/* Tests only: the next jobs of the index thread fail as a write failure. Any thread. */
+void rr_server_test_index_fail(rr_server_t *srv, uint32_t jobs);
+
 /* Tests only: the save time of a checkpoint round in one tick. 0 saves one group a tick. */
 void rr_server_test_checkpoint_budget(rr_server_t *srv, uint64_t us);
 

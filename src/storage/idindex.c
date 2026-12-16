@@ -657,6 +657,21 @@ uint64_t rr_idindex_base_offset(const rr_idindex_t *ix)
 	return ix->base_offset;
 }
 
+rr_status_t rr_idindex_set_path(rr_idindex_t *ix, const char *path)
+{
+	size_t len = strlen(path) + 1u;
+	char *copy = rr_alloc(RR_MEM_INDEX, len);
+
+	if (copy == NULL) {
+		return RR_ERR_NOMEM;
+	}
+
+	memcpy(copy, path, len);
+	rr_free(ix->path);
+	ix->path = copy;
+	return RR_OK;
+}
+
 void rr_idindex_close(rr_idindex_t *ix)
 {
 	if (ix != NULL) {
