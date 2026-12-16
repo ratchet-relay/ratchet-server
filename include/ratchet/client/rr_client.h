@@ -95,7 +95,8 @@ typedef enum rrc_server_error {
 	RRC_SRV_NOT_VOTER = 40,          /* the node is a member of the group without a vote */
 	RRC_SRV_NO_CANDIDATE = 41,       /* no other voter of the group is healthy and caught up */
 	RRC_SRV_FOUNDED = 42,            /* retry later: the node saved its member list and restarts */
-	RRC_SRV_STOPPING = 43 /* retry elsewhere: the node stops; the request was not taken */
+	RRC_SRV_STOPPING = 43, /* retry elsewhere: the node stops; the request was not taken */
+	RRC_SRV_STANDBY = 44 /* seek later: another consumer is active, or this one has no lease yet */
 } rrc_server_error_t;
 
 typedef struct rrc_conn rrc_conn_t;
@@ -1007,14 +1008,15 @@ rrc_status_t rrc_consumer_ack_to(rrc_consumer_t *consumer, const rrc_batch_t *ba
  * acknowledged (rrc_consumer_ack returns RRC_OK and sends nothing).
  * RRC_ERR_ARG: an unknown kind, or a value with RRC_SEEK_EARLIEST or RRC_SEEK_LATEST; nothing is
  * sent. RRC_ERR_SERVER: the server refused, with the code in rrc_consumer_server_error:
- * RRC_SRV_BAD_REQUEST (a sequence of 0 or past the end, or another consumer of the name is the
- * active one), RRC_SRV_CURSOR_BEHIND_RETENTION (the sequence is no longer kept), RRC_SRV_BUSY (it
- * is not known whether the place moved: the same seek is safe to repeat, as it sets an absolute
- * place; this is the one BUSY that may follow a request that was taken), RRC_SRV_NO_LEADER (not
- * taken: seek again later), RRC_SRV_DENIED. A refusal keeps the subscription and the connection,
- * so the seek can be made again. But when batches arrived before the refusal they are lost to this
- * connection: the next rrc_consumer_next then closes it and reconnects, and they come again, unless
- * a seek succeeded first.
+ * RRC_SRV_BAD_REQUEST (a sequence of 0 or past the end), RRC_SRV_STANDBY (this consumer is not the
+ * active one: another consumer of the name is, or the server has not made this one active yet,
+ * which right after the open is normal; seek again later), RRC_SRV_CURSOR_BEHIND_RETENTION (the
+ * sequence is no longer kept), RRC_SRV_BUSY (it is not known whether the place moved: the same seek
+ * is safe to repeat, as it sets an absolute place; this is the one BUSY that may follow a request
+ * that was taken), RRC_SRV_NO_LEADER (not taken: seek again later), RRC_SRV_DENIED. A refusal keeps
+ * the subscription and the connection, so the seek can be made again. But when batches arrived
+ * before the refusal they are lost to this connection: the next rrc_consumer_next then closes it
+ * and reconnects, and they come again, unless a seek succeeded first.
  * RRC_ERR_TIMEOUT: no reply in timeout_ms; it is not known whether the place moved. That and any
  * other failure close the connection. On a closed connection the seek returns RRC_ERR_IO and does
  * not dial: rrc_consumer_next reconnects. RRC_ERR_ENDED as there.

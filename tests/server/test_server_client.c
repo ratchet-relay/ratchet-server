@@ -6303,6 +6303,76 @@ static int test_topic_ext_force(void)
 	return 0;
 }
 
+/*
+ * A seek from a standby gets STANDBY, whatever its kind or value, and the standby stays. The active
+ * consumer still gets BAD_REQUEST for a bad sequence. Once the standby is active, it may seek.
+ */
+static int test_seek_standby(void)
+{
+	static const uint8_t kinds[] = {RR_NET_SEEK_EARLIEST, RR_NET_SEEK_LATEST, RR_NET_SEEK_SEQUENCE,
+	                                RR_NET_SEEK_SEQUENCE, RR_NET_SEEK_TIME};
+	static const uint64_t values[] = {0, 0, 1, 99, 1};
+	rrt_client_t admin;
+	rrt_client_t user;
+	rrt_client_t active;
+	rrt_client_t standby;
+	reply_t r;
+	delivered_t d;
+	rr_net_subscribe_ok_t ok;
+	uint32_t id = 0;
+
+	clean_nodes();
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "events", 2, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_ok(&r, 1, &id));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
+	                 "events*", &r) == 0);
+	CHECK(is_acl_ok(&r, 2, 1));
+
+	for (uint8_t i = 1; i <= 3; i++) {
+		CHECK(publish(&user, 10u + i, RR_NET_PUBLISH_ALONE, "events", i, 10, &r) == 0);
+		CHECK(is_publish_ok(&r, 10u + i, 1, RR_NET_MSG_OK, 0));
+	}
+
+	/* The first consumer is active once it gets a batch; the second waits behind it. */
+	CHECK(connect_as(&active, ports[0], "user") == 0);
+	CHECK(subscribe_ok(&active, 20, RR_NET_SUB_BATCH, "app", &ok) == 0);
+
+	uint32_t sub_a = ok.subscription_id;
+
+	CHECK(recv_delivered(&active, &d) == 0 && d.count == 3 && d.seq[0] == 1);
+	CHECK(connect_as(&standby, ports[0], "user") == 0);
+	CHECK(subscribe_ok(&standby, 21, RR_NET_SUB_BATCH, "app", &ok) == 0);
+
+	uint32_t sub_b = ok.subscription_id;
+
+	for (uint32_t i = 0; i < sizeof(kinds); i++) {
+		CHECK(seek(&standby, 30u + i, sub_b, kinds[i], values[i], &r) == 0);
+		CHECK(is_error(&r, 30u + i, RR_NET_ERR_STANDBY));
+	}
+
+	/* Arguments the active consumer cannot use are still bad requests. */
+	CHECK(seek(&active, 40, sub_a, RR_NET_SEEK_SEQUENCE, 0, &r) == 0);
+	CHECK(is_error(&r, 40, RR_NET_ERR_BAD_REQUEST));
+	CHECK(seek(&active, 41, sub_a, RR_NET_SEEK_SEQUENCE, 99, &r) == 0);
+	CHECK(is_error(&r, 41, RR_NET_ERR_BAD_REQUEST));
+
+	/* The standby kept its subscription: it takes over, unacked messages first, and may seek. */
+	rrt_client_close(&active);
+	CHECK(recv_delivered(&standby, &d) == 0 && d.count == 3 && d.seq[0] == 1);
+	CHECK(seek(&standby, 50, sub_b, RR_NET_SEEK_SEQUENCE, 3, &r) == 0);
+	CHECK(r.type == RR_NET_FRAME_SEEK_OK);
+	CHECK(recv_delivered(&standby, &d) == 0 && d.count == 1 && d.seq[0] == 3);
+
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	rrt_client_close(&standby);
+	stop_nodes(1);
+	return 0;
+}
+
 static int test_seek_follower(void)
 {
 	rrt_client_t admin;
@@ -9291,6 +9361,7 @@ static const rrt_case_t cases[] = {
     RRT_CASE(topic_drop_prepared),
     RRT_CASE(revoke_ends_stream),
     RRT_CASE(seek),
+    RRT_CASE(seek_standby),
     RRT_CASE(seek_follower),
     RRT_CASE(seek_leader_change),
     RRT_CASE(flush_on_disconnect),

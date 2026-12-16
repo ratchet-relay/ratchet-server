@@ -808,7 +808,7 @@ static int test_seek(void)
 	/* A second consumer of the name stands by: it cannot move the place. */
 	CHECK(open_settled(&u.o, "ct_seek", "app", &copts, &standby, &code) == RRC_OK);
 	CHECK(seek_settled(standby, RRC_SEEK_EARLIEST, 0, &cursor) == RRC_ERR_SERVER);
-	CHECK(rrc_consumer_server_error(standby) == RRC_SRV_BAD_REQUEST);
+	CHECK(rrc_consumer_server_error(standby) == RRC_SRV_STANDBY);
 	CHECK(rrc_consumer_next(standby, 300, &b) == RRC_OK && b.count == 0);
 	CHECK(seek_settled(c, RRC_SEEK_EARLIEST, 0, &cursor) == RRC_OK && cursor == 0);
 	CHECK(read_range(c, 1, SEEK_MESSAGES + 2u, 0x5E) == 0);
@@ -2902,7 +2902,7 @@ static int standby_continues(rrc_consumer_t *b, const rrc_batch_t *first, const 
 	return 0;
 }
 
-/* Two consumers of one name: the standby takes over when the active one closes. */
+/* Two consumers of one name: the standby cannot seek, and takes over when the active one closes. */
 static int test_cluster_standby_close(void)
 {
 	rrc_consumer_t *a = NULL;
@@ -2913,6 +2913,11 @@ static int test_cluster_standby_close(void)
 
 	CHECK(start_cluster() == 0);
 	CHECK(standby_setup("ct_standby", 0xE2, &f1, &f2, &a, &b) == 0);
+
+	/* A seek from the standby is refused, moves nothing and keeps its connection. */
+	CHECK(rrc_consumer_seek(b, RRC_SEEK_EARLIEST, 0, NULL) == RRC_ERR_SERVER);
+	CHECK(rrc_consumer_server_error(b) == RRC_SRV_STANDBY);
+	CHECK(!rrc_not_taken(RRC_ERR_SERVER, RRC_SRV_STANDBY));
 	rrc_consumer_close(a);
 	CHECK(first_batch(b, 15000u, &first) == 0);
 	CHECK(standby_continues(b, &first, "ct_standby", 0xE2) == 0);

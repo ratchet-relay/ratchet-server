@@ -126,6 +126,8 @@ const char *rrc_server_strerror(int code)
 			return "the node saved its member list and restarts: try again later";
 		case RRC_SRV_STOPPING:
 			return "the node is stopping and did not take the request: try another node";
+		case RRC_SRV_STANDBY:
+			return "the consumer is a standby, not the active one: seek again later";
 		default:
 			return "unknown server error";
 	}

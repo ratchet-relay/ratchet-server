@@ -36,6 +36,29 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-16 · (this commit) · Protocol, server behavior and C API: STANDBY for a seek from a standby
+
+- Before: a `SEEK` from a consumer that is not the active one of its subscription name was
+  answered `BAD_REQUEST`, the same code as a bad argument.
+- Protocol: new error code `STANDBY` (`RR_NET_ERR_STANDBY` 44). No frame layout changes.
+- Server behavior: a `SEEK` of any kind (`TIME` included) from a consumer that is not active
+  now gets `STANDBY`. That is a second consumer of the name while another one is active, one
+  that lost the role (for example its node lost contact with the group), and also a consumer
+  that has just opened: every new subscription stands by until the server applies its lease,
+  even when it is the only consumer of the name. The subscription and the connection stay; seek
+  again later. The role is checked before the arguments, so a standby gets `STANDBY` also for a
+  sequence that would be a bad request. The place does not move: a standby never moves the
+  active consumer. Every other `BAD_REQUEST` of `SEEK` stays (a sequence of 0 or past the end,
+  an unknown kind, a bad frame).
+- C API: `RRC_SRV_STANDBY` (44). `rrc_consumer_seek` returns `RRC_ERR_SERVER` with
+  `rrc_consumer_server_error` = `RRC_SRV_STANDBY` in these cases. `rrc_not_taken` stays 0 for
+  it: a standby may wait for hours, so it is not a "repeat soon" code. `rrc_server_strerror`
+  has its text.
+- Impact: Required for an SDK that keeps an exhaustive table of error codes, or that treats
+  `BAD_REQUEST` on a seek as "standby" (for example a short retry right after the open: retry
+  `STANDBY` instead). Optional otherwise: the ERROR frame passes any code through, so an older
+  client sees 44 as an unknown server error.
+
 ### 2026-12-15 · (this commit) · Server behavior and C API: a repeated header name is refused
 
 - Before: a PUBLISH could repeat a header name, and `rrc_publish` sent such headers.
