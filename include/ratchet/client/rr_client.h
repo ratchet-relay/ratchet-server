@@ -40,7 +40,7 @@ typedef enum rrc_status {
 	RRC_ERR_NOMEM = -2,     /* an allocation failed */
 	RRC_ERR_IO = -3,        /* connect, read or write failed, or the peer closed */
 	RRC_ERR_TIMEOUT = -4,   /* connect, read or write took longer than timeout_ms */
-	RRC_ERR_TLS = -5,       /* the TLS files or the TLS handshake failed */
+	RRC_ERR_TLS = -5,       /* TLS files or handshake failed, or the node refused the certificate */
 	RRC_ERR_PROTOCOL = -6,  /* the server sent a frame that the library does not accept */
 	RRC_ERR_SERVER = -7,    /* the server refused: see rrc_last_server_error */
 	RRC_ERR_REDIRECTS = -8, /* still redirected after max_redirects redirects */

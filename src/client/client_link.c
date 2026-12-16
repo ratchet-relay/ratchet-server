@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
 #include <openssl/err.h>
+#include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 #include <stdbool.h>
 #include <string.h>
@@ -17,13 +18,43 @@
 
 _Static_assert(RR_NET_CLIENT_BODY_MAX % RRCI_BUF_STEP_BYTES == 0, "the buffer grows in steps");
 
+/* Alerts by which the peer refuses the client certificate: no retry can help. */
+static const int cert_alerts[] = {
+    SSL_R_SSLV3_ALERT_BAD_CERTIFICATE,      SSL_R_SSLV3_ALERT_UNSUPPORTED_CERTIFICATE,
+    SSL_R_SSLV3_ALERT_CERTIFICATE_REVOKED,  SSL_R_SSLV3_ALERT_CERTIFICATE_EXPIRED,
+    SSL_R_SSLV3_ALERT_CERTIFICATE_UNKNOWN,  SSL_R_TLSV1_ALERT_UNKNOWN_CA,
+    SSL_R_TLSV13_ALERT_CERTIFICATE_REQUIRED};
+
+/* True when the first queued OpenSSL error, the one SSL_get_error reads, is a certificate alert. */
+static bool cert_refused(void)
+{
+	unsigned long e = ERR_peek_error();
+
+	if (ERR_GET_LIB(e) != ERR_LIB_SSL) {
+		return false;
+	}
+
+	for (size_t i = 0; i < sizeof(cert_alerts) / sizeof(cert_alerts[0]); i++) {
+		if (ERR_GET_REASON(e) == cert_alerts[i]) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
 /* The status of a failed SSL call. RRC_OK when a signal interrupted it: make the call again. */
 static rrc_status_t ssl_fail(const SSL *ssl, int ret, rrc_status_t other)
 {
 	rr_socket_fail_t why = rr_socket_fail_reason();
 	int err = SSL_get_error(ssl, ret);
+	bool refused = err == SSL_ERROR_SSL && cert_refused();
 
 	ERR_clear_error();
+
+	if (refused) {
+		return RRC_ERR_TLS;
+	}
 
 	if ((err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) &&
 	    why == RR_SOCKET_FAIL_INTERRUPTED) {

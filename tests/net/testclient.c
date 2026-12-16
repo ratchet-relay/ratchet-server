@@ -45,8 +45,8 @@ int rrt_client_open(rrt_client_t *c, uint16_t port, const char *cert, const char
 	c->ctx = SSL_CTX_new(TLS_client_method());
 
 	if (c->ctx == NULL || SSL_CTX_set_min_proto_version(c->ctx, TLS1_3_VERSION) != 1 ||
-	    SSL_CTX_use_certificate_chain_file(c->ctx, cert) != 1 ||
-	    SSL_CTX_use_PrivateKey_file(c->ctx, key, SSL_FILETYPE_PEM) != 1 ||
+	    (cert != NULL && SSL_CTX_use_certificate_chain_file(c->ctx, cert) != 1) ||
+	    (cert != NULL && SSL_CTX_use_PrivateKey_file(c->ctx, key, SSL_FILETYPE_PEM) != 1) ||
 	    SSL_CTX_load_verify_locations(c->ctx, ca, NULL) != 1) {
 		ERR_clear_error();
 		rrt_client_close(c);

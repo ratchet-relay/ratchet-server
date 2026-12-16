@@ -15,7 +15,7 @@ typedef struct rrt_client {
 	SSL *ssl;
 } rrt_client_t;
 
-/* Connect and run the TLS handshake with a client certificate. Returns 0 on success. */
+/* Connect and run the TLS handshake, with no client certificate when cert is NULL. 0 on success. */
 int rrt_client_open(rrt_client_t *c, uint16_t port, const char *cert, const char *key,
                     const char *ca);
 
