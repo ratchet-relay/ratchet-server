@@ -7,6 +7,7 @@
 #include "ratchet/format/txlog_entry.h"
 #include "ratchet/server/server.h"
 #include "ratchet/txn/flusher.h"
+#include "server_index_internal.h"
 #include "server_state_internal.h"
 
 typedef struct fill_ctx {
@@ -331,6 +332,7 @@ rr_status_t rr_server_tick(rr_server_t *srv)
 	}
 
 	if (st == RR_OK) {
+		rr_srvidx_tick(srv);
 		rr_server_group_close_failed(srv);
 	}
 

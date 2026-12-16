@@ -4346,6 +4346,72 @@ static int test_log_full_alone(void)
 	return 0;
 }
 
+#ifdef RR_TEST_HOOKS
+/* Tick until the node's own health has the index-stalled reason (want) or has none. */
+static int wait_index_stalled(rr_server_t *srv, bool want)
+{
+	uint8_t state = 0;
+	uint32_t reasons = 0;
+
+	for (int t = 0; t < 5000; t++) {
+		CHECK(rr_server_tick(srv) == RR_OK);
+		CHECK(rr_server_node_health(srv, rr_server_node_id(srv), &state, &reasons) != 0);
+
+		if (((reasons & RR_NET_HEALTH_INDEX_STALLED) != 0) == want) {
+			CHECK(state == (want ? RR_NET_HEALTH_STATE_DEGRADED : RR_NET_HEALTH_STATE_OK));
+			return 0;
+		}
+
+		rr_clock_sleep_ms(1);
+	}
+
+	return 1;
+}
+#endif
+
+/* A job of the index thread that waits 60 s makes the node DEGRADED until it is written. */
+static int test_index_stalled(void)
+{
+#ifdef RR_TEST_HOOKS
+	static rr_config_t cfg;
+	rr_server_t *srv = NULL;
+	rr_server_topic_spec_t spec = {0};
+	uint32_t id = 0;
+	uint64_t index = 0;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(&cfg, false);
+	cfg.global.segment_bytes_min = 1;
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(default_ready(srv) == 0);
+	spec.name = "stalled";
+	spec.partition_count = 1;
+	spec.segment_bytes = 64;
+	CHECK(rr_server_topic_create(srv, &spec, &id, &index) == RR_OK);
+	CHECK(run_topic(srv, index, id) == 0);
+
+	rr_server_test_index_hold(srv, true);
+	rr_server_test_clock_hold(true);
+
+	for (uint8_t k = 1; k <= 4; k++) {
+		CHECK(commit_to_topic(srv, id, k, k) == 0);
+	}
+
+	CHECK(wait_index_stalled(srv, false) == 0);
+	rr_server_test_clock_advance(59000000u);
+	CHECK(wait_index_stalled(srv, false) == 0);
+	rr_server_test_clock_advance(1000001u);
+	CHECK(wait_index_stalled(srv, true) == 0);
+
+	rr_server_test_index_hold(srv, false);
+	CHECK(wait_index_stalled(srv, false) == 0);
+	rr_server_test_clock_hold(false);
+	rr_server_destroy(srv);
+#endif
+	return 0;
+}
+
 int main(void)
 {
 	if (test_snapshot_recv(false) != 0 || test_snapshot_recv(true) != 0 ||
@@ -4366,7 +4432,7 @@ int main(void)
 	    test_group_open_applied_read() != 0 || test_topic_folder_removed() != 0 ||
 	    test_group_delete() != 0 || test_ext_file() != 0 || test_run_and_stop() != 0 ||
 	    test_synced_damage(false) != 0 || test_synced_damage(true) != 0 ||
-	    test_log_full_alone() != 0) {
+	    test_log_full_alone() != 0 || test_index_stalled() != 0) {
 		clean();
 		return 1;
 	}

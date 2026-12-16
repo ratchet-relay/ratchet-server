@@ -13,6 +13,7 @@
 #include "ratchet/server/shutdown.h"
 #include "server_client_internal.h"
 #include "server_clock_internal.h"
+#include "server_index_internal.h"
 #include "server_snapshot_internal.h"
 #include "server_state_internal.h"
 
@@ -135,6 +136,10 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 
 	if (st == RR_OK) {
 		st = rr_srvwork_start(srv, cfg->global.client_worker_threads);
+	}
+
+	if (st == RR_OK) {
+		st = rr_srvidx_start(srv);
 	}
 
 	if (st != RR_OK) {
@@ -317,7 +322,7 @@ static rr_status_t drain_ticks(struct rr_server *srv, bool (*done)(const struct 
 
 static bool drained(const struct rr_server *srv)
 {
-	return waiting_requests(srv) == 0 && !rr_srvsub_waiting(srv);
+	return waiting_requests(srv) == 0 && !rr_srvsub_waiting(srv) && rr_srvidx_idle(srv);
 }
 
 /* The longest wait for the STOPPING frames of the subscriptions to go out, after the drain. */
@@ -459,6 +464,10 @@ static void destroy(rr_server_t *srv, bool checkpoint)
 		rr_consensus_destroy(g->consensus);
 		g->consensus = NULL;
 	}
+
+	/* After consensus: no entry is applied, so no apply reads a set that a job holds. */
+	rr_shutdown_step("stopping the index thread");
+	rr_srvidx_stop(srv);
 
 	rr_pool_destroy(srv->reqs);
 	rr_free(srv->read_buf);

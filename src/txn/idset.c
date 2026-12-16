@@ -160,6 +160,19 @@ int rr_idset_find(const rr_idset_t *s, const uint8_t *id, uint64_t *owner)
 	return 1;
 }
 
+int rr_idset_find_seq(const rr_idset_t *s, const uint8_t *id, uint64_t *seq, uint64_t *owner)
+{
+	const entry_t *e = probe(s, id);
+
+	if (e->seq == 0 || !live(s, e)) {
+		return 0;
+	}
+
+	*seq = e->seq;
+	*owner = e->owner;
+	return 1;
+}
+
 /* Remove a slot and shift the entries behind it back, so no marker of a deletion is needed. */
 static void erase(rr_idset_t *s, entry_t *e)
 {

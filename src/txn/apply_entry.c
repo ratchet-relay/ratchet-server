@@ -154,13 +154,33 @@ static rr_status_t fill_view(const uint8_t *payload, size_t len, uint64_t commit
 	return RR_OK;
 }
 
-/* Start a new segment when this one has reached segment_bytes. Only a topic with a config rolls. */
+/*
+ * Start a new segment when this one has reached segment_bytes. Only a topic with a config rolls,
+ * and a partition whose last sealed file still has a job waits for it.
+ */
 static rr_status_t roll_if_full(rr_apply_t *a, const apply_topic_t *t, uint32_t part_no,
                                 apply_part_t *part)
 {
 	if (a->topic_ops.roll == NULL || !t->has_def ||
 	    rr_segment_size_bytes(part->seg) < t->def.segment_bytes ||
 	    rr_segment_next_offset(part->seg) == rr_segment_base_offset(part->seg)) {
+		return RR_OK;
+	}
+
+	if (part->pending != NULL && a->topic_ops.seal_wait != NULL) {
+		a->topic_ops.seal_wait(a->topic_ops.ctx, &t->def, part_no);
+	}
+
+	if (part->pending != NULL) {
+		if (!part->grow_warned) {
+			RR_LOG_WARN("a partition file grows past segment_bytes: the index of its last sealed "
+			            "file failed or stalls (topic_id = %u, partition = %u, segment_bytes = "
+			            "%llu)",
+			            (unsigned) t->id, (unsigned) part_no,
+			            (unsigned long long) t->def.segment_bytes);
+			part->grow_warned = true;
+		}
+
 		return RR_OK;
 	}
 
@@ -203,11 +223,10 @@ static rr_status_t write_run(rr_apply_t *a, const uint8_t *payload, size_t paylo
 	if (skip < len) {
 		rr_offset_t last;
 		rr_segment_t *before = part->seg;
-		uint64_t before_base = rr_segment_base_offset(before);
 		rr_status_t st = roll_if_full(a, topic, a->slots[first].part, part);
 
 		if (st == RR_OK && part->seg != before) {
-			rr_apply_seal_ids(a, topic, a->slots[first].part, before_base, a->slots[first].seq);
+			rr_apply_seal_ids(a, topic, a->slots[first].part, before, a->slots[first].seq);
 		}
 
 		if (st == RR_OK) {

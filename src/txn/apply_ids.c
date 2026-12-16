@@ -271,6 +271,16 @@ rr_status_t rr_apply_id_probe(const apply_topic_t *t, uint32_t part, const uint8
 		return RR_OK;
 	}
 
+	const rr_idset_t *pending = t->parts[part].pending;
+	uint64_t pending_seq = 0;
+
+	/* The job's set is never written, so its floor stays where it was at the hand-off. */
+	if (pending != NULL && rr_idset_find_seq(pending, id, &pending_seq, &held) != 0 &&
+	    pending_seq >= floor_seq) {
+		*taken = true;
+		return RR_OK;
+	}
+
 	for (size_t i = t->sealed_count; i > 0; i--) {
 		uint64_t seq = 0;
 		bool found = false;
@@ -408,55 +418,92 @@ void rr_apply_topic_free_sealed(apply_topic_t *t)
 	t->sealed_cap = 0;
 }
 
-void rr_apply_seal_ids(rr_apply_t *a, apply_topic_t *t, uint32_t part, uint64_t base_offset,
+void rr_apply_seal_ids(rr_apply_t *a, apply_topic_t *t, uint32_t part, rr_segment_t *old,
                        uint64_t next_seq)
 {
-	rr_idset_t *sealed = t->parts[part].ids;
-	rr_idindex_entry_t *list = NULL;
-	rr_idindex_t *ix = NULL;
-	size_t n = 0;
-	size_t rest = 0;
+	apply_part_t *p = &t->parts[part];
+	rr_status_t st = RR_OK;
 
-	if (a->topic_ops.write_id_index == NULL || !t->has_def || sealed == NULL) {
+	if (a->topic_ops.start_seal == NULL || !t->has_def) {
+		rr_segment_close(old);
 		return;
 	}
 
-	rr_status_t st = rr_idset_split(sealed, next_seq, &list, &n, &rest);
+	bool made = p->ids == NULL;
 
-	if (st == RR_OK && n > 0) {
-		st =
-		    a->topic_ops.write_id_index(a->topic_ops.ctx, &t->def, part, base_offset, list, n, &ix);
+	if (made) {
+		st = rr_idset_create(&p->ids);
+	}
 
-		if (st == RR_OK && rr_apply_topic_add_sealed(t, ix) != RR_OK) {
-			rr_idindex_close(ix);
-			st = RR_ERR_NOMEM;
+	if (st != RR_OK) {
+		RR_LOG_WARN("cannot start the index of a sealed file, reads scan it (status %d, topic_id = "
+		            "%u, partition = %u)",
+		            (int) st, (unsigned) t->id, (unsigned) part);
+		rr_segment_close(old);
+		return;
+	}
+
+	rr_idset_t *set = p->ids;
+
+	p->pending = set;
+	p->ids = NULL;
+	st = a->topic_ops.start_seal(a->topic_ops.ctx, &t->def, part, old, next_seq, set);
+
+	if (st != RR_OK) {
+		RR_LOG_WARN("cannot start the index of a sealed file, the ids stay in memory (status %d, "
+		            "topic_id = %u, partition = %u)",
+		            (int) st, (unsigned) t->id, (unsigned) part);
+		p->pending = NULL;
+		p->ids = made ? NULL : set;
+
+		if (made) {
+			rr_idset_destroy(set);
+		}
+	}
+}
+
+rr_status_t rr_apply_seal_done(rr_apply_t *a, uint32_t topic_id, uint32_t part,
+                               const rr_idset_t *ids, rr_idindex_t *ix,
+                               const rr_idindex_entry_t *rest, size_t n_rest)
+{
+	size_t ti = rr_apply_find_topic(a, topic_id);
+
+	if (ti == SIZE_MAX || ids == NULL || part >= a->topics[ti].part_count ||
+	    a->topics[ti].parts[part].pending != ids) {
+		return RR_ERR_NOT_FOUND;
+	}
+
+	apply_topic_t *t = &a->topics[ti];
+	apply_part_t *p = &t->parts[part];
+	uint64_t first = atomic_load_explicit(&t->marks->first, memory_order_relaxed);
+	bool keep = ix != NULL && rr_idindex_max_seq(ix) >= first;
+
+	/* Room first, so that nothing below can fail once the index is in. */
+	if (keep && rr_apply_topic_add_sealed(t, ix) != RR_OK) {
+		return RR_ERR_NOMEM;
+	}
+
+	for (size_t i = 0; i < n_rest; i++) {
+		if (rest[i].seq < first) {
+			continue;
+		}
+
+		rr_status_t st = rr_apply_id_add(t, part, rest[i].id, rest[i].seq);
+
+		if (st != RR_OK && st != RR_ERR_EXISTS) {
+			if (keep) {
+				t->sealed_count--;
+			}
+
+			return st;
 		}
 	}
 
-	if (st != RR_OK) {
-		RR_LOG_WARN("cannot make the id index of a sealed file, the ids stay in memory (status %d, "
-		            "topic_id = %u, partition = %u)",
-		            (int) st, (unsigned) t->id, (unsigned) part);
-		rr_free(list);
-		return;
+	if (ix != NULL && !keep) {
+		rr_idindex_close(ix);
 	}
 
-	/* The messages of the current entry that go to the new file stay in memory. */
-	t->parts[part].ids = NULL;
-
-	for (size_t i = n; i < n + rest && st == RR_OK; i++) {
-		st = rr_apply_id_add(t, part, list[i].id, list[i].seq);
-	}
-
-	if (st != RR_OK) {
-		RR_LOG_WARN("cannot free the ids of a sealed file, they stay in memory (status %d, "
-		            "topic_id = %u, partition = %u)",
-		            (int) st, (unsigned) t->id, (unsigned) part);
-		rr_idset_destroy(t->parts[part].ids);
-		t->parts[part].ids = sealed;
-		sealed = NULL;
-	}
-
-	rr_idset_destroy(sealed);
-	rr_free(list);
+	p->pending = NULL;
+	p->grow_warned = false;
+	return RR_OK;
 }

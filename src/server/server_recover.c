@@ -6,6 +6,7 @@
 #include "ratchet/core/log.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/storage/metafile.h"
+#include "server_index_internal.h"
 #include "server_snapshot_internal.h"
 #include "server_state_internal.h"
 
@@ -170,7 +171,8 @@ rr_status_t rr_server_recover(rr_server_group_t *g)
 	                                  .detach = rr_server_detach_files,
 	                                  .drop = rr_server_drop_files,
 	                                  .scan_ids = rr_server_scan_ids,
-	                                  .write_id_index = rr_server_write_id_index,
+	                                  .start_seal = rr_srvidx_seal,
+	                                  .seal_wait = rr_srvidx_wait,
 	                                  .ext_blob_write = rr_server_ext_blob_write,
 	                                  .ext_blob_remove = rr_server_ext_blob_remove,
 	                                  .ext_blob_read = rr_server_ext_blob_read,

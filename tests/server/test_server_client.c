@@ -3063,15 +3063,26 @@ static bool seq_indexes_settled(const char *dir, uint32_t parts)
 	return true;
 }
 
-/* Every sealed segment file has a sequence index and the newest file has none. */
+/*
+ * Every sealed segment file has a sequence index and the newest file has none. The index thread
+ * writes them after the roll, so wait a while for them.
+ */
 static int check_seq_indexes(const char *dir, uint32_t parts)
 {
 	for (uint32_t p = 0; p < parts; p++) {
 		int segs = 0;
 		int idxs = 0;
 
-		CHECK(count_part_files(dir, p, ".prt", &segs) == 0);
-		CHECK(count_part_files(dir, p, ".sqx", &idxs) == 0);
+		for (int round = 0; round < 500; round++) {
+			CHECK(count_part_files(dir, p, ".prt", &segs) == 0);
+			CHECK(count_part_files(dir, p, ".sqx", &idxs) == 0);
+
+			if (segs >= 1 && idxs == segs - 1) {
+				break;
+			}
+
+			sleep_ms(20);
+		}
 
 		if (segs < 1 || idxs != segs - 1) {
 			char pdir[256];
@@ -3262,6 +3273,11 @@ static int test_seq_index_kept_lost(void)
 	 * Below the first allocation of entries (256 of them) but above every other index use here.
 	 * Stop at the first refusal: a new file lost its entries and is sealed after the limit is gone.
 	 */
+#ifdef RR_TEST_HOOKS
+	/* The index thread allocates from the same tag: it waits, so the refusal is the one below. */
+	CHECK(check_seq_indexes(ROOT "/n1/topics/1/events", 2) == 0);
+	rr_server_test_index_hold(srv[0], true);
+#endif
 	rr_mem_get_stats(RR_MEM_INDEX, &ms);
 	rr_mem_set_tag_limit(RR_MEM_INDEX, ms.used_bytes + 4096u);
 
@@ -3275,6 +3291,15 @@ static int test_seq_index_kept_lost(void)
 	}
 
 	rr_mem_set_tag_limit(RR_MEM_INDEX, 0);
+#ifdef RR_TEST_HOOKS
+	rr_server_test_index_hold(srv[0], false);
+#endif
+
+	if (ms.denied_calls != denied + 1u) {
+		fprintf(stderr, "refused %llu allocations\n",
+		        (unsigned long long) (ms.denied_calls - denied));
+	}
+
 	CHECK(ms.denied_calls == denied + 1u);
 
 	for (uint32_t i = 1; i <= 8; i++) {
@@ -3380,6 +3405,315 @@ static int test_duplicate_ids_across_rolls(void)
 	create_segment_bytes = 0;
 	return 0;
 }
+
+#ifdef RR_TEST_HOOKS
+#define EVENTS_DIR ROOT "/n1/topics/1/events"
+#define STAGING_DIR ROOT "/n1/topics/.staging"
+
+static int drop_for(rrt_client_t *c, uint32_t rid, const char *name, uint16_t flags, reply_t *r);
+
+static rr_status_t count_visit(const char *name, void *ctx)
+{
+	RR_UNUSED(name);
+	(*(int *) ctx)++;
+	return RR_OK;
+}
+
+/* Wait until the topic has want id index files at least, and nothing is left staged. */
+static int wait_indexes(const char *dir, int want)
+{
+	for (int round = 0; round < 500; round++) {
+		index_names_t names;
+		int staged = 0;
+
+		CHECK(list_indexes(dir, &names) == 0);
+		CHECK(rr_dir_list(STAGING_DIR, count_visit, &staged) == RR_OK);
+
+		if (names.count >= want && staged == 0) {
+			return 0;
+		}
+
+		sleep_ms(20);
+	}
+
+	return 1;
+}
+
+static int index_count(const char *dir)
+{
+	index_names_t names;
+
+	return list_indexes(dir, &names) == 0 ? names.count : -1;
+}
+
+/* Publish ids from first to last on "events": each is new. */
+static int publish_new(rrt_client_t *c, uint32_t rid, uint32_t first, uint32_t last)
+{
+	reply_t r;
+
+	for (uint32_t i = first; i <= last; i++) {
+		CHECK(publish(c, rid + i, RR_NET_PUBLISH_ALONE, "events", (uint8_t) i, 10, &r) == 0);
+		CHECK(is_publish_ok(&r, rid + i, 1, RR_NET_MSG_OK, 0));
+	}
+
+	return 0;
+}
+
+/* Make the one-partition topic "events" with files of 256 bytes, and let the user publish. */
+static int make_events(rrt_client_t *admin, rrt_client_t *user, uint32_t rid)
+{
+	reply_t r;
+	uint32_t id = 0;
+	int made = 0;
+
+	for (int round = 0; round < 200 && !made; round++) {
+		CHECK(create(admin, rid, "events", 1, RR_NET_ENC_OFF, &r) == 0);
+		made = is_ok(&r, rid, &id);
+
+		if (!made) {
+			sleep_ms(20);
+		}
+	}
+
+	CHECK(made);
+	CHECK(acl_change(admin, RR_NET_ACL_OP_ADD, rid + 1, 0, RR_NET_ACL_PUBLISH, USER, "events*",
+	                 &r) == 0);
+	RR_UNUSED(user);
+	return 0;
+}
+
+/*
+ * The index of a sealed file is written by the index thread. While its job is held the ids stay
+ * taken, no index file is there, and the partition does not roll again. A failed job is retried.
+ */
+static int test_index_job_held(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+
+	clean_nodes();
+	create_segment_bytes = 256;
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(make_events(&admin, &user, 1) == 0);
+	rr_server_test_index_hold(srv[0], true);
+	CHECK(publish_new(&user, 0, 1, ROLL_MESSAGES) == 0);
+
+	/* One roll handed its ids to the held job; the file then grew instead of rolling again. */
+	uint64_t *bases = NULL;
+	size_t nbases = 0;
+
+	CHECK(rr_segment_list(EVENTS_DIR, 0, &bases, &nbases) == RR_OK && nbases == 2);
+	rr_free(bases);
+	CHECK(index_count(EVENTS_DIR) == 0);
+	CHECK(all_conflict(&user, 100, ROLL_MESSAGES) == 0);
+
+	rr_server_test_index_hold(srv[0], false);
+	CHECK(wait_indexes(EVENTS_DIR, 1) == 0);
+	CHECK(all_conflict(&user, 200, ROLL_MESSAGES) == 0);
+
+	/* The next message rolls the grown file. */
+	CHECK(publish_new(&user, 300, ROLL_MESSAGES + 1u, ROLL_MESSAGES + 1u) == 0);
+	CHECK(wait_indexes(EVENTS_DIR, 2) == 0);
+
+	/* Two failures: each is retried a second later, and the ids stay taken meanwhile. */
+	rr_server_test_index_fail(srv[0], 2);
+	CHECK(publish_new(&user, 400, ROLL_MESSAGES + 2u, ROLL_MESSAGES + 3u) == 0);
+	CHECK(all_conflict(&user, 500, ROLL_MESSAGES + 3u) == 0);
+	CHECK(wait_indexes(EVENTS_DIR, 3) == 0);
+	CHECK(all_conflict(&user, 600, ROLL_MESSAGES + 3u) == 0);
+
+	CHECK(publish(&user, 700, RR_NET_PUBLISH_ALONE, "events", 200, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 700, 1, RR_NET_MSG_OK, 0));
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	create_segment_bytes = 0;
+	return 0;
+}
+
+/*
+ * A job held while its topic is dropped and made again under the same name: its files never reach
+ * the new topic's folder, and the new topic takes the old ids as new.
+ */
+static int test_index_job_dropped_topic(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+
+	clean_nodes();
+	create_segment_bytes = 256;
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(make_events(&admin, &user, 1) == 0);
+	rr_server_test_index_hold(srv[0], true);
+	CHECK(publish_new(&user, 0, 1, ROLL_MESSAGES) == 0);
+	CHECK(drop_for(&admin, 10, "events", 0, &r) == 0 && r.type == RR_NET_FRAME_TOPIC_DROP_OK);
+	CHECK(make_events(&admin, &user, 20) == 0);
+	rr_server_test_index_hold(srv[0], false);
+
+	/* The old job ends with nothing installed: the staged files go and no index appears. */
+	CHECK(wait_indexes(ROOT "/n1/topics/1/events", 0) == 0);
+	CHECK(index_count(ROOT "/n1/topics/1/events") <= 0);
+	CHECK(publish_new(&user, 100, 1, 4) == 0);
+
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	create_segment_bytes = 0;
+	return 0;
+}
+
+/*
+ * A stop with a held job drops it: the next start empties the staging folder, makes the missing
+ * index from the sealed file, and every id is still a repeat.
+ */
+static int test_index_job_restart(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+
+	clean_nodes();
+	create_segment_bytes = 256;
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(make_events(&admin, &user, 1) == 0);
+	rr_server_test_index_hold(srv[0], true);
+	CHECK(publish_new(&user, 0, 1, ROLL_MESSAGES) == 0);
+	CHECK(index_count(EVENTS_DIR) == 0);
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(wait_indexes(EVENTS_DIR, 1) == 0);
+	CHECK(all_conflict(&user, 100, ROLL_MESSAGES) == 0);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	create_segment_bytes = 0;
+	return 0;
+}
+
+static uint64_t first_base(void)
+{
+	uint64_t *bases = NULL;
+	size_t n = 0;
+	uint64_t base = UINT64_MAX;
+
+	if (rr_segment_list(EVENTS_DIR, 0, &bases, &n) == RR_OK && n > 0) {
+		base = bases[0];
+	}
+
+	rr_free(bases);
+	return base;
+}
+
+/*
+ * Retention keeps a file whose index job is held, though its messages leave the window: their ids
+ * are free again at once. The file goes at the first check after the job ends.
+ */
+static int test_index_job_pins_file(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	int free_again = 0;
+
+	clean_nodes();
+	create_segment_bytes = 256;
+	create_retention_ms = 1000;
+	limit_retention_check_ms = 200;
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(make_events(&admin, &user, 1) == 0);
+	rr_server_test_index_hold(srv[0], true);
+	CHECK(publish_new(&user, 0, 1, ROLL_MESSAGES) == 0);
+	CHECK(first_base() == 0);
+
+	/* The commit time moves on past retention, and the window moves past the sealed file. */
+	sleep_ms(1500);
+
+	for (int round = 0; round < 100 && !free_again; round++) {
+		CHECK(publish(&user, 100u + (uint32_t) round, RR_NET_PUBLISH_ALONE, "events", 1, 10, &r) ==
+		      0);
+		free_again = is_publish_ok(&r, 100u + (uint32_t) round, 1, RR_NET_MSG_OK, 0);
+		sleep_ms(50);
+	}
+
+	CHECK(free_again);
+	sleep_ms(600);
+	CHECK(first_base() == 0);
+
+	rr_server_test_index_hold(srv[0], false);
+
+	for (int round = 0; round < 100 && first_base() == 0; round++) {
+		sleep_ms(50);
+	}
+
+	CHECK(first_base() != 0 && first_base() != UINT64_MAX);
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	create_segment_bytes = 0;
+	create_retention_ms = 0;
+	limit_retention_check_ms = 0;
+	return 0;
+}
+
+static _Atomic int index_retries;
+
+static void index_retry_sink(void *ctx, rr_log_level_t level, const char *line, size_t len)
+{
+	if (len > 0 && strstr(line, "cannot write the index of a sealed file, retrying") != NULL) {
+		atomic_fetch_add(&index_retries, 1);
+	}
+
+	rr_log_stderr_sink(ctx, level, line, len);
+}
+
+/* A failing job of a dropped topic ends at its next try: it is not retried for good. */
+static int test_index_job_fails_dropped(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+
+	clean_nodes();
+	create_segment_bytes = 256;
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(make_events(&admin, &user, 1) == 0);
+	atomic_store(&index_retries, 0);
+	rr_log_set_sink(index_retry_sink, NULL);
+	rr_server_test_index_fail(srv[0], 1000);
+	CHECK(publish_new(&user, 0, 1, ROLL_MESSAGES) == 0);
+	sleep_ms(1500);
+	CHECK(atomic_load(&index_retries) >= 1);
+	CHECK(drop_for(&admin, 10, "events", 0, &r) == 0 && r.type == RR_NET_FRAME_TOPIC_DROP_OK);
+	sleep_ms(1500);
+	atomic_store(&index_retries, 0);
+	sleep_ms(2500);
+
+	int late = atomic_load(&index_retries);
+
+	rr_log_set_sink(NULL, NULL);
+	rr_server_test_index_fail(srv[0], 0);
+	CHECK(late == 0);
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	create_segment_bytes = 0;
+	return 0;
+}
+#endif
 
 /* The age limit aborts a prepared transaction that nobody decides. */
 static int test_prepared_age(void)
@@ -9493,6 +9827,11 @@ static const rrt_case_t cases[] = {
     RRT_CASE(duplicate_ids),
     RRT_CASE(duplicate_ids_across_rolls),
     RRT_CASE(seq_index_kept_lost),
+    RRT_HOOK_CASE(index_job_held),
+    RRT_HOOK_CASE(index_job_dropped_topic),
+    RRT_HOOK_CASE(index_job_restart),
+    RRT_HOOK_CASE(index_job_pins_file),
+    RRT_HOOK_CASE(index_job_fails_dropped),
     RRT_HOOK_CASE(prepare_late),
     RRT_HOOK_CASE(second_group),
     RRT_HOOK_CASE(feed_wake_group),

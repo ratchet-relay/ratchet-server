@@ -278,6 +278,41 @@ static rr_status_t list_files(const char *name, void *ctx)
 	return RR_OK;
 }
 
+/* The sealed files that have no index file yet. */
+static uint32_t missing_indexes(const list_ctx_t *c)
+{
+	uint32_t missing = 0;
+
+	for (uint32_t i = 0; i < c->count; i++) {
+		char path[256];
+		rr_path_kind_t kind = RR_PATH_OTHER;
+
+		if (c->sealed[i] != c->newest_base &&
+		    (rr_idindex_path(TOPIC_DIR, 0, c->sealed[i], path, sizeof(path)) != RR_OK ||
+		     rr_path_kind(path, &kind) != RR_OK || kind != RR_PATH_FILE)) {
+			missing++;
+		}
+	}
+
+	return missing;
+}
+
+/* Sealed files get their index files from the index thread, at a later tick. */
+static int wait_indexes(rr_server_t *srv, const list_ctx_t *c)
+{
+	uint64_t start = 0;
+	uint64_t now = 0;
+
+	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
+
+	while (missing_indexes(c) != 0) {
+		CHECK(rr_server_tick(srv) == RR_OK);
+		CHECK(rr_clock_monotonic_us(&now) == RR_OK && now - start < 10000000u);
+	}
+
+	return 0;
+}
+
 /* Every file but the newest is sealed after the restart and must have an index file. */
 static int check_indexes(const list_ctx_t *c)
 {
@@ -315,7 +350,7 @@ static int verify(const uint32_t *acked, uint32_t rounds, uint64_t acked_total)
 	CHECK(rr_server_topic_find(srv, TOPIC_NAME, &topic_id) == RR_OK);
 
 	CHECK(rr_dir_list(PART_DIR, list_files, &start) == RR_OK);
-	CHECK(start.bad == 0 && check_indexes(&start) == 0);
+	CHECK(start.bad == 0 && wait_indexes(srv, &start) == 0 && check_indexes(&start) == 0);
 
 	/* A new id waits behind every entry that the killed child had proposed, so they are applied. */
 	barrier_id++;
@@ -343,7 +378,7 @@ static int verify(const uint32_t *acked, uint32_t rounds, uint64_t acked_total)
 	}
 
 	CHECK(after.bad == 0 && after.records == before.records);
-	CHECK(check_indexes(&after) == 0);
+	CHECK(wait_indexes(srv, &after) == 0 && check_indexes(&after) == 0);
 
 	rr_server_destroy(srv);
 	return 0;

@@ -470,6 +470,11 @@ rrc_status_t rrc_topic_ext(rrc_conn_t *conn, const char *name, const rrc_topic_e
  * no writes for it until space is freed in txlog_dir; it then resumes without a restart.
  */
 #define RRC_HEALTH_LOG_FULL 16u
+/*
+ * The index of a sealed partition file has waited 60 s or more to be written. Duplicate checks
+ * stay right, but the ids wait in memory: look for disk errors in the node's log.
+ */
+#define RRC_HEALTH_INDEX_STALLED 32u
 
 /*
  * The health of the node of this connection, leader or not: it is not redirected. Needs monitor

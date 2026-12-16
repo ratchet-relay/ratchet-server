@@ -21,7 +21,8 @@
  * with owner 0 is not in the set, whatever the table still holds: the answer depends only on the
  * log, never on when the memory was freed.
  *
- * Owner: the apply thread. One thread uses a set.
+ * Owner: the apply thread. A set handed to a background job is never written again: then the
+ * apply thread and the job only read it, after a hand-off under a lock.
  */
 typedef struct rr_idset rr_idset_t;
 
@@ -38,6 +39,9 @@ rr_status_t rr_idset_add(rr_idset_t *s, const uint8_t *id, uint64_t seq, uint64_
 
 /* 1 and the owner when the id is in the window, else 0. owner may be NULL. */
 int rr_idset_find(const rr_idset_t *s, const uint8_t *id, uint64_t *owner);
+
+/* 1, the sequence and the owner when the id is in the window, else 0. */
+int rr_idset_find_seq(const rr_idset_t *s, const uint8_t *id, uint64_t *seq, uint64_t *owner);
 
 /* Remove the id when it is reserved by owner. Returns 1 when removed. */
 int rr_idset_release(rr_idset_t *s, const uint8_t *id, uint64_t owner);

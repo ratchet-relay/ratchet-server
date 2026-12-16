@@ -74,6 +74,9 @@ uint64_t rr_idindex_max_seq(const rr_idindex_t *ix);
 uint32_t rr_idindex_partition(const rr_idindex_t *ix);
 uint64_t rr_idindex_base_offset(const rr_idindex_t *ix);
 
+/* The file was renamed to path: later reads open it there. RR_ERR_NOMEM keeps the old path. */
+rr_status_t rr_idindex_set_path(rr_idindex_t *ix, const char *path);
+
 void rr_idindex_close(rr_idindex_t *ix);
 
 #endif

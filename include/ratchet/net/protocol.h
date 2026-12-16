@@ -490,6 +490,7 @@
 #define RR_NET_HEALTH_GROUP_NOT_OPEN 4u /* a data group that lists the node is not open on it */
 #define RR_NET_HEALTH_CLUSTER_HELD_OUT 8u /* the node lost its cluster group copy */
 #define RR_NET_HEALTH_LOG_FULL 16u /* the log of a group on the node waits for disk space */
+#define RR_NET_HEALTH_INDEX_STALLED 32u /* an index of a sealed file is not written for 60 s */
 
 /* Flag bits of TOPIC_EXT. FORCE is also byte 35 of TOPIC_CREATE. TOPIC_EXT_OK has only DRY_RUN. */
 #define RR_NET_EXT_DRY_RUN 1u

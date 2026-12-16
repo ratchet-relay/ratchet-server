@@ -17,7 +17,9 @@
 typedef struct apply_part {
 	rr_segment_t *seg;
 	uint64_t next_offset;
-	rr_idset_t *ids; /* the ids of the messages of the open file, NULL until the first */
+	rr_idset_t *ids;           /* the ids of the messages of the open file, NULL until the first */
+	const rr_idset_t *pending; /* the ids of the sealed file that a start_seal job holds */
+	bool grow_warned;          /* the file grew past segment_bytes while a job runs */
 } apply_part_t;
 
 typedef struct apply_topic {
@@ -209,7 +211,7 @@ rr_status_t rr_apply_ids_reserve(rr_apply_t *a, const uint8_t *payload, size_t l
                                  bool *conflict);
 
 /*
- * Is the id taken in this topic: reserved, in the memory set of its partition part, or in the index
+ * Is the id taken in this topic: reserved, in a memory set of its partition part, or in the index
  * of a sealed file of part with a message in the window that is not newer than the apply. *owner is
  * the reserving PREPARE, 0 for a message. An index that cannot be read is an error: the answer is
  * unknown and the apply must stop.
@@ -239,10 +241,10 @@ void rr_apply_topic_trim_sealed(apply_topic_t *t, uint64_t first_seq);
 void rr_apply_topic_free_sealed(apply_topic_t *t);
 
 /*
- * The partition file of the topic has just been sealed and the next batch starts at next_seq: move
- * the ids of the file out of the memory set of the partition into an index file.
+ * The partition file old of the topic has just been sealed and the next batch starts at next_seq:
+ * give old and the ids of the partition to a start_seal job. Takes over old.
  */
-void rr_apply_seal_ids(rr_apply_t *a, apply_topic_t *t, uint32_t part, uint64_t base_offset,
+void rr_apply_seal_ids(rr_apply_t *a, apply_topic_t *t, uint32_t part, rr_segment_t *old,
                        uint64_t next_seq);
 
 /* Give back the ids that owner reserved with this payload. */
