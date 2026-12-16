@@ -3107,6 +3107,53 @@ static int seq_index_valid(const char *dir, uint32_t part, uint64_t base)
 	return 0;
 }
 
+static uint8_t sqx_written[4096];
+static uint8_t sqx_built[4096];
+
+static int read_small_file(const char *path, uint8_t *buf, size_t cap, uint64_t *len)
+{
+	rr_file_t f;
+	size_t n = 0;
+
+	CHECK(rr_file_open(path, RR_FILE_READ, &f) == RR_OK);
+	CHECK(rr_file_size(&f, len) == RR_OK && *len <= cap);
+	CHECK(rr_file_pread(&f, buf, (size_t) *len, 0, &n) == RR_OK && n == *len);
+	rr_file_close(&f);
+	return 0;
+}
+
+/* Each sealed file's sequence index has the bytes of one built again from the file. */
+static int seq_indexes_same_as_built(const char *dir, uint32_t parts)
+{
+	for (uint32_t p = 0; p < parts; p++) {
+		uint64_t *bases = NULL;
+		size_t n = 0;
+
+		CHECK(rr_segment_list(dir, p, &bases, &n) == RR_OK);
+
+		for (size_t i = 0; i + 1 < n; i++) {
+			char seg[256];
+			char idx[256];
+			char chk[300];
+			uint64_t len = 0;
+			uint64_t chk_len = 0;
+
+			CHECK(rr_segment_file_path(dir, p, bases[i], seg, sizeof(seg)) == RR_OK);
+			CHECK(rr_seqindex_path(dir, p, bases[i], idx, sizeof(idx)) == RR_OK);
+			snprintf(chk, sizeof(chk), "%s.chk", idx);
+			CHECK(rr_seqindex_build(seg, chk) == RR_OK);
+			CHECK(read_small_file(idx, sqx_written, sizeof(sqx_written), &len) == 0);
+			CHECK(read_small_file(chk, sqx_built, sizeof(sqx_built), &chk_len) == 0);
+			CHECK(rr_file_unlink(chk) == RR_OK);
+			CHECK(len == chk_len && memcmp(sqx_written, sqx_built, (size_t) len) == 0);
+		}
+
+		rr_free(bases);
+	}
+
+	return 0;
+}
+
 #define ROLL_MESSAGES 40u
 #define ROLL_TAIL 10u
 
@@ -3186,6 +3233,65 @@ static int all_conflict(rrt_client_t *c, uint32_t rid, uint32_t count)
 
 /* A sealed segment keeps its ids in an index file: a repeat is found there, also after a restart
  * and after the index file was lost or damaged. */
+/* A file whose kept sequence index entries are lost still gets its index at its roll. */
+static int test_seq_index_kept_lost(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint32_t id = 0;
+	rr_mem_stats_t ms;
+
+	clean_nodes();
+	create_segment_bytes = 256;
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "events", 2, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_ok(&r, 1, &id));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH, USER, "events*", &r) ==
+	      0);
+	CHECK(is_acl_ok(&r, 2, 1));
+
+	for (uint32_t i = 1; i <= 8; i++) {
+		CHECK(publish(&user, 10u + i, RR_NET_PUBLISH_ALONE, "events", (uint8_t) i, 10, &r) == 0);
+		CHECK(is_publish_ok(&r, 10u + i, 1, RR_NET_MSG_OK, 0));
+	}
+
+	/*
+	 * Below the first allocation of entries (256 of them) but above every other index use here.
+	 * Stop at the first refusal: a new file lost its entries and is sealed after the limit is gone.
+	 */
+	rr_mem_get_stats(RR_MEM_INDEX, &ms);
+	rr_mem_set_tag_limit(RR_MEM_INDEX, ms.used_bytes + 4096u);
+
+	uint64_t denied = ms.denied_calls;
+
+	for (uint32_t i = 1; i <= 8 && ms.denied_calls == denied; i++) {
+		CHECK(publish(&user, 30u + i, RR_NET_PUBLISH_ALONE, "events", (uint8_t) (40u + i), 10,
+		              &r) == 0);
+		CHECK(is_publish_ok(&r, 30u + i, 1, RR_NET_MSG_OK, 0));
+		rr_mem_get_stats(RR_MEM_INDEX, &ms);
+	}
+
+	rr_mem_set_tag_limit(RR_MEM_INDEX, 0);
+	CHECK(ms.denied_calls == denied + 1u);
+
+	for (uint32_t i = 1; i <= 8; i++) {
+		CHECK(publish(&user, 50u + i, RR_NET_PUBLISH_ALONE, "events", (uint8_t) (60u + i), 10,
+		              &r) == 0);
+		CHECK(is_publish_ok(&r, 50u + i, 1, RR_NET_MSG_OK, 0));
+	}
+
+	CHECK(check_seq_indexes(ROOT "/n1/topics/1/events", 2) == 0);
+	CHECK(seq_indexes_same_as_built(ROOT "/n1/topics/1/events", 2) == 0);
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	create_segment_bytes = 0;
+	return 0;
+}
+
 static int test_duplicate_ids_across_rolls(void)
 {
 	rrt_client_t admin;
@@ -3231,6 +3337,15 @@ static int test_duplicate_ids_across_rolls(void)
 	CHECK(all_conflict(&user, 300, ROLL_MESSAGES) == 0);
 	CHECK(publish(&user, 400, RR_NET_PUBLISH_ALONE, "events", 200, 10, &r) == 0);
 	CHECK(is_publish_ok(&r, 400, 1, RR_NET_MSG_CONFLICT, 0));
+
+	/* New messages roll the files opened at the restart: their indexes come from the open scan. */
+	for (uint32_t i = 0; i < 4; i++) {
+		CHECK(publish(&user, 410u + i, RR_NET_PUBLISH_ALONE, "events", (uint8_t) (210u + i), 10,
+		              &r) == 0);
+		CHECK(is_publish_ok(&r, 410u + i, 1, RR_NET_MSG_OK, 0));
+	}
+
+	CHECK(seq_indexes_same_as_built(ROOT "/n1/topics/1/events", 2) == 0);
 
 	/* One index file is lost and one is damaged: both are made again from the segments. */
 	rrt_client_close(&user);
@@ -4295,6 +4410,7 @@ static int test_consume_across_rolls(void)
 	}
 
 	CHECK(check_seq_indexes(ROOT "/n1/topics/1/events", 2) == 0);
+	CHECK(seq_indexes_same_as_built(ROOT "/n1/topics/1/events", 2) == 0);
 
 	CHECK(connect_as(&c, ports[0], "user") == 0);
 	CHECK(subscribe_ok(&c, 30, RR_NET_SUB_BATCH, "app", &ok) == 0);
@@ -9376,6 +9492,7 @@ static const rrt_case_t cases[] = {
     RRT_CASE(prepare),
     RRT_CASE(duplicate_ids),
     RRT_CASE(duplicate_ids_across_rolls),
+    RRT_CASE(seq_index_kept_lost),
     RRT_HOOK_CASE(prepare_late),
     RRT_HOOK_CASE(second_group),
     RRT_HOOK_CASE(feed_wake_group),

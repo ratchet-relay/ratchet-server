@@ -94,6 +94,14 @@ rr_offset_t rr_segment_base_offset(const rr_segment_t *seg);
 uint32_t rr_segment_topic_id(const rr_segment_t *seg);
 rr_offset_t rr_segment_next_offset(const rr_segment_t *seg);
 uint64_t rr_segment_size_bytes(const rr_segment_t *seg);
+
+/*
+ * Write the sequence index of the segment (seqindex.h) from the entries kept while its blocks were
+ * written or scanned at open, without reading the file. RR_ERR_NOT_FOUND when they are incomplete
+ * (an allocation failed or a write broke the segment): rr_seqindex_build reads the file instead.
+ * The caller stops appending first and syncs the folder after.
+ */
+rr_status_t rr_segment_seqindex_write(const rr_segment_t *seg, const char *idx_path);
 void rr_segment_close(rr_segment_t *seg);
 
 /* Sequential reader. It is strict: a torn tail returns RR_ERR_CORRUPT. */

@@ -43,6 +43,7 @@ static rr_status_t flush_block(rr_segment_t *seg, block_state_t *b)
 		return st;
 	}
 
+	rr_segment_seqindex_push(seg, &h, seg->write_pos);
 	seg->write_pos += total;
 	seg->next_offset += b->count;
 	seg->dirty = true;

@@ -35,10 +35,16 @@ rr_status_t rr_segment_open(const char *path, uint32_t block_bytes, const uint8_
 	}
 
 	while (st == RR_OK) {
+		uint64_t pos = scan.pos;
+
 		st = rr_block_scan_next(&scan, &res, &h, &records, &records_len);
 
 		if (st == RR_OK && res != RR_SCAN_BLOCK) {
 			break;
+		}
+
+		if (st == RR_OK) {
+			rr_segment_seqindex_push(seg, &h, pos);
 		}
 	}
 
