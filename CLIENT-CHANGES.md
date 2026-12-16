@@ -36,6 +36,25 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-16 · (this commit) · C API behavior: RRC_ERR_TLS when a node refuses the client certificate
+
+- Before: a node that refused the client certificate (from a CA it does not trust, revoked,
+  expired, or none) made `rrc_connect`, `rrc_consumer_open` and any later call return
+  `RRC_ERR_IO`, as for a dropped connection. With TLS 1.3 the client finishes its handshake
+  before the node checks the certificate, so the node's alert arrives on the first read.
+- Now the library reads the alert: a certificate alert from the node (bad, unsupported,
+  revoked, expired or unknown certificate, unknown CA, certificate required) is
+  `RRC_ERR_TLS`. Other alerts and failures keep their status. The `RRC_ERR_TLS` comment says
+  "TLS files or handshake failed, or the node refused the certificate".
+- A consumer: `rrc_consumer_open` and a reconnect inside `rrc_consumer_next` return
+  `RRC_ERR_TLS` when the last node they tried refused the certificate. The library still
+  dials again on the next call (it never stops a consumer for this); the caller decides
+  whether to go on. A `RRC_ERR_TLS` on a live link does not start a second dial within the
+  same call, as `RRC_ERR_IO` does.
+- No protocol or server change. The tools exit 3 for both statuses, as before.
+- Impact: Required for an SDK that maps `RRC_ERR_IO` to a retryable connection error and tests
+  a refused certificate (it now gets `RRC_ERR_TLS`). Optional otherwise.
+
 ### 2026-12-16 · (this commit) · Protocol, server behavior and C API: STANDBY for a seek from a standby
 
 - Before: a `SEEK` from a consumer that is not the active one of its subscription name was

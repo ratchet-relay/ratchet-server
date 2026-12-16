@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 
+#include <openssl/err.h>
+#include <openssl/ssl.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -796,6 +798,34 @@ static int test_denied_and_identity(void)
 	return 0;
 }
 
+/* A node that does not trust the client certificate refuses it: a TLS error, never an I/O one. */
+static int test_stranger_certificate(void)
+{
+	rrt_ca_t stranger;
+	rrc_options_t o = options(tc_ports[0], "user");
+	rrc_consumer_options_t copts = {0};
+	rrc_conn_t *c = NULL;
+	rrc_consumer_t *k = NULL;
+	int server_error = -1;
+
+	CHECK(rrt_ca_create(&stranger, "rr stranger test ca") == 0);
+
+	int rc = rrt_issue(&stranger, TC_USER, ROOT "/stranger.crt", ROOT "/stranger.key");
+
+	rrt_ca_free(&stranger);
+	CHECK(rc == 0);
+	o.cert_file = ROOT "/stranger.crt";
+	o.key_file = ROOT "/stranger.key";
+	CHECK(rrc_connect(&o, &c) == RRC_ERR_TLS && c == NULL);
+	CHECK(rrc_consumer_open(&o, "orders", "app", &copts, &k, &server_error) == RRC_ERR_TLS);
+	CHECK(k == NULL);
+
+	/* An SSL error that the caller left on this thread does not change the answer. */
+	ERR_raise(ERR_LIB_SSL, SSL_R_BAD_LENGTH);
+	CHECK(rrc_connect(&o, &c) == RRC_ERR_TLS && c == NULL);
+	return 0;
+}
+
 static int test_health(void)
 {
 	rrc_options_t o = options(tc_ports[0], "admin");
@@ -1263,6 +1293,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_denied_and_identity();
+	}
+
+	if (rc == 0) {
+		rc = test_stranger_certificate();
 	}
 
 	if (rc == 0) {
