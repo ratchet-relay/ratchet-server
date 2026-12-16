@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "ratchet/core/mem.h"
 #include "ratchet/txn/idset.h"
 
 #define CHECK(c)                                                                                   \
@@ -60,23 +61,19 @@ static int test_reserve(void)
 	make_id(id, 1);
 	make_id(other, 2);
 
-	/* A reserved id is taken, with its owner. Only that owner can release or settle it. */
+	/* A reserved id is taken, with its owner. Only that owner can release it. */
 	CHECK(rr_idset_add(s, id, RR_IDSET_SEQ_RESERVED, 17) == RR_OK);
 	CHECK(rr_idset_find(s, id, &owner) == 1 && owner == 17);
 	CHECK(rr_idset_add(s, id, 5, 0) == RR_ERR_EXISTS);
 	CHECK(rr_idset_release(s, id, 18) == 0);
-	CHECK(rr_idset_settle(s, id, 18, 5) == RR_ERR_NOT_FOUND);
 	CHECK(rr_idset_release(s, id, 17) == 1);
 	CHECK(rr_idset_find(s, id, NULL) == 0);
 	CHECK(rr_idset_count(s) == 0);
 
-	CHECK(rr_idset_add(s, id, RR_IDSET_SEQ_RESERVED, 17) == RR_OK);
-	CHECK(rr_idset_settle(s, id, 17, 5) == RR_OK);
-	CHECK(rr_idset_find(s, id, &owner) == 1 && owner == 0);
-	CHECK(rr_idset_release(s, id, 17) == 0);
-
 	/* A committed id cannot be released as a reservation. */
+	CHECK(rr_idset_add(s, other, 5, 0) == RR_OK);
 	CHECK(rr_idset_release(s, other, 17) == 0);
+	CHECK(rr_idset_find(s, other, &owner) == 1 && owner == 0);
 	rr_idset_destroy(s);
 	return 0;
 }
@@ -142,6 +139,57 @@ static int test_floor(void)
 	return 0;
 }
 
+/* Committed ids in the window, those below the bound first. Reservations and stale ids stay out. */
+static int test_split(void)
+{
+	rr_idset_t *s = NULL;
+	rr_idindex_entry_t *list = NULL;
+	uint8_t id[RR_IDEM_KEY_BYTES];
+	size_t below = 9;
+	size_t rest = 9;
+	uint32_t seen[2000] = {0};
+
+	CHECK(rr_idset_create(&s) == RR_OK);
+	CHECK(rr_idset_split(s, 10, &list, &below, &rest) == RR_OK);
+	CHECK(list == NULL && below == 0 && rest == 0);
+
+	for (uint32_t i = 0; i < 1000; i++) {
+		make_id(id, i);
+		CHECK(rr_idset_add(s, id, RR_IDSET_SEQ_RESERVED, 7) == RR_OK);
+	}
+
+	CHECK(rr_idset_split(s, 10, &list, &below, &rest) == RR_OK);
+	CHECK(list == NULL && below == 0 && rest == 0);
+
+	for (uint32_t i = 1000; i < 2000; i++) {
+		make_id(id, i);
+		CHECK(rr_idset_add(s, id, i, 0) == RR_OK);
+	}
+
+	rr_idset_set_floor(s, 1100);
+	CHECK(rr_idset_split(s, 1500, &list, &below, &rest) == RR_OK);
+	CHECK(list != NULL && below == 400 && rest == 500);
+
+	for (size_t i = 0; i < below + rest; i++) {
+		uint32_t n = 0;
+
+		memcpy(&n, list[i].id, sizeof(n));
+		CHECK(n < 2000 && seen[n] == 0 && list[i].seq == n);
+		CHECK(i < below ? list[i].seq >= 1100 && list[i].seq < 1500 : list[i].seq >= 1500);
+		seen[n] = 1;
+	}
+
+	rr_free(list);
+	CHECK(rr_idset_split(s, 1100, &list, &below, &rest) == RR_OK);
+	CHECK(list != NULL && below == 0 && rest == 900);
+	rr_free(list);
+	CHECK(rr_idset_split(s, UINT64_MAX, &list, &below, &rest) == RR_OK);
+	CHECK(list != NULL && below == 900 && rest == 0);
+	rr_free(list);
+	rr_idset_destroy(s);
+	return 0;
+}
+
 int main(void)
 {
 	int rc = test_add_find();
@@ -156,6 +204,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_floor();
+	}
+
+	if (rc == 0) {
+		rc = test_split();
 	}
 
 	printf(rc == 0 ? "idset: all tests passed\n" : "idset: FAILED\n");

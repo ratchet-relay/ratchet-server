@@ -15,11 +15,11 @@ static apply_topic_t *topic_of(const rr_apply_t *a, uint32_t topic_id)
 	return ti == SIZE_MAX ? NULL : &a->topics[ti];
 }
 
-static rr_idset_t *window_of(const rr_apply_t *a, uint32_t topic_id)
+static rr_idset_t *reserved_of(const rr_apply_t *a, uint32_t topic_id)
 {
-	size_t ti = rr_apply_find_topic(a, topic_id);
+	const apply_topic_t *t = topic_of(a, topic_id);
 
-	return ti == SIZE_MAX ? NULL : a->topics[ti].ids;
+	return t == NULL ? NULL : t->reserved;
 }
 
 /* Give back what the first count messages of the payload reserved. */
@@ -33,7 +33,7 @@ static void undo(rr_apply_t *a, rr_txn_reader_t r, uint32_t count, uint64_t owne
 			return;
 		}
 
-		ids = window_of(a, m.topic_id);
+		ids = reserved_of(a, m.topic_id);
 
 		if (ids != NULL) {
 			rr_idset_release(ids, m.rec.idem_key, owner);
@@ -70,10 +70,15 @@ rr_status_t rr_apply_ids_reserve(rr_apply_t *a, const uint8_t *payload, size_t l
 
 		bool taken = false;
 		uint64_t holder = 0;
-		rr_status_t st = rr_apply_id_probe(t, m.rec.idem_key, &taken, &holder);
+		uint32_t part = rr_partition_for(m.rec.idem_key, t->part_count);
+		rr_status_t st = rr_apply_id_probe(t, part, m.rec.idem_key, &taken, &holder);
+
+		if (st == RR_OK && !taken && t->reserved == NULL) {
+			st = rr_idset_create(&t->reserved);
+		}
 
 		if (st == RR_OK && !taken) {
-			st = rr_idset_add(t->ids, m.rec.idem_key, RR_IDSET_SEQ_RESERVED, owner);
+			st = rr_idset_add(t->reserved, m.rec.idem_key, RR_IDSET_SEQ_RESERVED, owner);
 		} else if (st == RR_OK) {
 			*conflict = true;
 			st = RR_ERR_EXISTS;
@@ -215,7 +220,7 @@ bool rr_apply_prepared_match(const rr_apply_t *a, const uint8_t owner[RR_PRINCIP
 			return false;
 		}
 
-		const rr_idset_t *ids = window_of(a, rr_get_le32(msgs + pos));
+		const rr_idset_t *ids = reserved_of(a, rr_get_le32(msgs + pos));
 
 		pos += RR_TXN_MSG_PREFIX_BYTES;
 
@@ -245,18 +250,24 @@ bool rr_apply_prepared_match(const rr_apply_t *a, const uint8_t owner[RR_PRINCIP
 	return true;
 }
 
-rr_status_t rr_apply_id_probe(const apply_topic_t *t, const uint8_t *id, bool *taken,
+rr_status_t rr_apply_id_probe(const apply_topic_t *t, uint32_t part, const uint8_t *id, bool *taken,
                               uint64_t *owner)
 {
 	uint64_t floor_seq = atomic_load_explicit(&t->marks->first, memory_order_relaxed);
+	const rr_idset_t *ids = t->parts[part].ids;
 	uint64_t held = 0;
 
 	*taken = false;
 	*owner = 0;
 
-	if (rr_idset_find(t->ids, id, &held) != 0) {
+	if (t->reserved != NULL && rr_idset_find(t->reserved, id, &held) != 0) {
 		*taken = true;
 		*owner = held;
+		return RR_OK;
+	}
+
+	if (ids != NULL && rr_idset_find(ids, id, NULL) != 0) {
+		*taken = true;
 		return RR_OK;
 	}
 
@@ -264,7 +275,8 @@ rr_status_t rr_apply_id_probe(const apply_topic_t *t, const uint8_t *id, bool *t
 		uint64_t seq = 0;
 		bool found = false;
 
-		if (rr_idindex_max_seq(t->sealed[i - 1]) < floor_seq) {
+		if (rr_idindex_partition(t->sealed[i - 1]) != part ||
+		    rr_idindex_max_seq(t->sealed[i - 1]) < floor_seq) {
 			continue;
 		}
 
@@ -273,8 +285,7 @@ rr_status_t rr_apply_id_probe(const apply_topic_t *t, const uint8_t *id, bool *t
 		if (st != RR_OK) {
 			RR_LOG_ERROR("cannot read an id index, status %d (topic_id = %u, partition = %u, base "
 			             "offset = %llu)",
-			             (int) st, (unsigned) t->id,
-			             (unsigned) rr_idindex_partition(t->sealed[i - 1]),
+			             (int) st, (unsigned) t->id, (unsigned) part,
 			             (unsigned long long) rr_idindex_base_offset(t->sealed[i - 1]));
 			return st;
 		}
@@ -286,6 +297,70 @@ rr_status_t rr_apply_id_probe(const apply_topic_t *t, const uint8_t *id, bool *t
 	}
 
 	return RR_OK;
+}
+
+rr_status_t rr_apply_id_add(apply_topic_t *t, uint32_t part, const uint8_t *id, uint64_t seq)
+{
+	rr_idset_t **ids = &t->parts[part].ids;
+
+	/* No floor needed: every id added has a sequence at or above the first sequence. */
+	if (*ids == NULL) {
+		rr_status_t st = rr_idset_create(ids);
+
+		if (st != RR_OK) {
+			return st;
+		}
+	}
+
+	return rr_idset_add(*ids, id, seq, 0);
+}
+
+rr_status_t rr_apply_id_settle(apply_topic_t *t, uint32_t part, const uint8_t *id, uint64_t owner,
+                               uint64_t seq)
+{
+	uint64_t held = 0;
+
+	if (owner == 0 || t->reserved == NULL || rr_idset_find(t->reserved, id, &held) == 0 ||
+	    held != owner) {
+		return RR_ERR_NOT_FOUND;
+	}
+
+	rr_status_t st = rr_apply_id_add(t, part, id, seq);
+
+	if (st == RR_OK) {
+		rr_idset_release(t->reserved, id, owner);
+	}
+
+	return st;
+}
+
+void rr_apply_topic_floor_ids(apply_topic_t *t, uint64_t first_seq)
+{
+	for (uint32_t p = 0; p < t->part_count; p++) {
+		rr_idset_t *ids = t->parts[p].ids;
+
+		if (ids == NULL) {
+			continue;
+		}
+
+		rr_idset_set_floor(ids, first_seq);
+
+		if (rr_idset_prune(ids) != RR_OK) {
+			RR_LOG_WARN("cannot shrink the id window (topic_id = %u, partition = %u)",
+			            (unsigned) t->id, (unsigned) p);
+		}
+	}
+}
+
+void rr_apply_topic_free_ids(apply_topic_t *t)
+{
+	rr_idset_destroy(t->reserved);
+	t->reserved = NULL;
+
+	for (uint32_t p = 0; p < t->part_count && t->parts != NULL; p++) {
+		rr_idset_destroy(t->parts[p].ids);
+		t->parts[p].ids = NULL;
+	}
 }
 
 rr_status_t rr_apply_topic_add_sealed(apply_topic_t *t, rr_idindex_t *index)
@@ -333,32 +408,20 @@ void rr_apply_topic_free_sealed(apply_topic_t *t)
 	t->sealed_cap = 0;
 }
 
-typedef struct seal_pick {
-	uint32_t part;
-	uint32_t part_count;
-	uint64_t below;
-} seal_pick_t;
-
-static int pick_old_file(const uint8_t *id, uint64_t seq, void *ctx)
-{
-	const seal_pick_t *p = ctx;
-
-	return seq < p->below && rr_partition_for(id, p->part_count) == p->part;
-}
-
 void rr_apply_seal_ids(rr_apply_t *a, apply_topic_t *t, uint32_t part, uint64_t base_offset,
                        uint64_t next_seq)
 {
-	seal_pick_t pick = {part, t->part_count, next_seq};
+	rr_idset_t *sealed = t->parts[part].ids;
 	rr_idindex_entry_t *list = NULL;
 	rr_idindex_t *ix = NULL;
 	size_t n = 0;
+	size_t rest = 0;
 
-	if (a->topic_ops.write_id_index == NULL || !t->has_def) {
+	if (a->topic_ops.write_id_index == NULL || !t->has_def || sealed == NULL) {
 		return;
 	}
 
-	rr_status_t st = rr_idset_collect(t->ids, pick_old_file, &pick, &list, &n);
+	rr_status_t st = rr_idset_split(sealed, next_seq, &list, &n, &rest);
 
 	if (st == RR_OK && n > 0) {
 		st =
@@ -378,9 +441,22 @@ void rr_apply_seal_ids(rr_apply_t *a, apply_topic_t *t, uint32_t part, uint64_t 
 		return;
 	}
 
-	for (size_t i = 0; i < n; i++) {
-		rr_idset_forget(t->ids, list[i].id);
+	/* The messages of the current entry that go to the new file stay in memory. */
+	t->parts[part].ids = NULL;
+
+	for (size_t i = n; i < n + rest && st == RR_OK; i++) {
+		st = rr_apply_id_add(t, part, list[i].id, list[i].seq);
 	}
 
+	if (st != RR_OK) {
+		RR_LOG_WARN("cannot free the ids of a sealed file, they stay in memory (status %d, "
+		            "topic_id = %u, partition = %u)",
+		            (int) st, (unsigned) t->id, (unsigned) part);
+		rr_idset_destroy(t->parts[part].ids);
+		t->parts[part].ids = sealed;
+		sealed = NULL;
+	}
+
+	rr_idset_destroy(sealed);
 	rr_free(list);
 }

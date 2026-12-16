@@ -17,6 +17,7 @@
 typedef struct apply_part {
 	rr_segment_t *seg;
 	uint64_t next_offset;
+	rr_idset_t *ids; /* the ids of the messages of the open file, NULL until the first */
 } apply_part_t;
 
 typedef struct apply_topic {
@@ -25,7 +26,7 @@ typedef struct apply_topic {
 	uint64_t next_seq;
 	rr_topic_marks_t *marks; /* visible is next_seq as of the last finished entry */
 	apply_part_t *parts;
-	rr_idset_t *ids;       /* the ids of the messages of the open files, and the reservations */
+	rr_idset_t *reserved;  /* the ids that prepared transactions hold, NULL until the first */
 	rr_idindex_t **sealed; /* the index of each sealed file in the window, oldest first */
 	size_t sealed_count;
 	size_t sealed_cap;
@@ -208,12 +209,26 @@ rr_status_t rr_apply_ids_reserve(rr_apply_t *a, const uint8_t *payload, size_t l
                                  bool *conflict);
 
 /*
- * Is the id taken in this topic: in the memory set, or in the index of a sealed file with a message
- * in the window that is not newer than the apply. *owner is the reserving PREPARE, 0 for a message.
- * An index that cannot be read is an error: the answer is unknown and the apply must stop.
+ * Is the id taken in this topic: reserved, in the memory set of its partition part, or in the index
+ * of a sealed file of part with a message in the window that is not newer than the apply. *owner is
+ * the reserving PREPARE, 0 for a message. An index that cannot be read is an error: the answer is
+ * unknown and the apply must stop.
  */
-rr_status_t rr_apply_id_probe(const apply_topic_t *t, const uint8_t *id, bool *taken,
+rr_status_t rr_apply_id_probe(const apply_topic_t *t, uint32_t part, const uint8_t *id, bool *taken,
                               uint64_t *owner);
+
+/* Add the id of a message with this sequence to the memory set of its partition part. */
+rr_status_t rr_apply_id_add(apply_topic_t *t, uint32_t part, const uint8_t *id, uint64_t seq);
+
+/* The id that owner reserved becomes a message of partition part with this sequence. */
+rr_status_t rr_apply_id_settle(apply_topic_t *t, uint32_t part, const uint8_t *id, uint64_t owner,
+                               uint64_t seq);
+
+/* Raise the floor of every memory set of the topic and give back what falls below it. */
+void rr_apply_topic_floor_ids(apply_topic_t *t, uint64_t first_seq);
+
+/* Free the memory sets of the topic. */
+void rr_apply_topic_free_ids(apply_topic_t *t);
 
 /* Take over an opened index of a sealed file. It is closed with the topic. */
 rr_status_t rr_apply_topic_add_sealed(apply_topic_t *t, rr_idindex_t *index);
@@ -225,7 +240,7 @@ void rr_apply_topic_free_sealed(apply_topic_t *t);
 
 /*
  * The partition file of the topic has just been sealed and the next batch starts at next_seq: move
- * the ids of the file out of the memory set into an index file.
+ * the ids of the file out of the memory set of the partition into an index file.
  */
 void rr_apply_seal_ids(rr_apply_t *a, apply_topic_t *t, uint32_t part, uint64_t base_offset,
                        uint64_t next_seq);

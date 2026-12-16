@@ -160,19 +160,6 @@ int rr_idset_find(const rr_idset_t *s, const uint8_t *id, uint64_t *owner)
 	return 1;
 }
 
-rr_status_t rr_idset_settle(rr_idset_t *s, const uint8_t *id, uint64_t owner, uint64_t seq)
-{
-	entry_t *e = probe(s, id);
-
-	if (e->seq == 0 || e->owner != owner || owner == 0) {
-		return RR_ERR_NOT_FOUND;
-	}
-
-	e->owner = 0;
-	e->seq = seq;
-	return RR_OK;
-}
-
 /* Remove a slot and shift the entries behind it back, so no marker of a deletion is needed. */
 static void erase(rr_idset_t *s, entry_t *e)
 {
@@ -237,53 +224,49 @@ size_t rr_idset_count(const rr_idset_t *s)
 	return s->used;
 }
 
-rr_status_t rr_idset_collect(const rr_idset_t *s,
-                             int (*pick)(const uint8_t *id, uint64_t seq, void *ctx), void *ctx,
-                             rr_idindex_entry_t **out, size_t *n)
+rr_status_t rr_idset_split(const rr_idset_t *s, uint64_t below, rr_idindex_entry_t **out,
+                           size_t *n_below, size_t *n_rest)
 {
-	size_t count = 0;
-
 	*out = NULL;
-	*n = 0;
+	*n_below = 0;
+	*n_rest = 0;
 
-	for (size_t i = 0; i < s->cap; i++) {
-		const entry_t *e = &s->tab[i];
-
-		count += e->seq != 0 && e->owner == 0 && live(s, e) && pick(e->id, e->seq, ctx) ? 1u : 0u;
-	}
-
-	if (count == 0) {
+	if (s->used == 0) {
 		return RR_OK;
 	}
 
-	rr_idindex_entry_t *list = rr_alloc(RR_MEM_INDEX, count * sizeof(*list));
+	rr_idindex_entry_t *list = rr_alloc(RR_MEM_INDEX, s->used * sizeof(*list));
 
 	if (list == NULL) {
 		return RR_ERR_NOMEM;
 	}
 
-	size_t at = 0;
+	size_t lo = 0;
+	size_t hi = s->used;
 
-	for (size_t i = 0; i < s->cap && at < count; i++) {
+	for (size_t i = 0; i < s->cap; i++) {
 		const entry_t *e = &s->tab[i];
 
-		if (e->seq != 0 && e->owner == 0 && live(s, e) && pick(e->id, e->seq, ctx)) {
-			memcpy(list[at].id, e->id, RR_IDEM_KEY_BYTES);
-			list[at].seq = e->seq;
-			at++;
+		if (e->seq == 0 || e->owner != 0 || !live(s, e)) {
+			continue;
 		}
+
+		rr_idindex_entry_t *to = e->seq < below ? &list[lo++] : &list[--hi];
+
+		memcpy(to->id, e->id, RR_IDEM_KEY_BYTES);
+		to->seq = e->seq;
 	}
 
+	size_t rest = s->used - hi;
+
+	if (lo + rest == 0) {
+		rr_free(list);
+		return RR_OK;
+	}
+
+	memmove(&list[lo], &list[hi], rest * sizeof(*list));
 	*out = list;
-	*n = at;
+	*n_below = lo;
+	*n_rest = rest;
 	return RR_OK;
-}
-
-void rr_idset_forget(rr_idset_t *s, const uint8_t *id)
-{
-	entry_t *e = probe(s, id);
-
-	if (e->seq != 0 && e->owner == 0) {
-		erase(s, e);
-	}
 }
