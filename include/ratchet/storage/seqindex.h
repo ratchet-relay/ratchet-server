@@ -8,6 +8,7 @@
 #include <stdint.h>
 
 #include "ratchet/core/status.h"
+#include "ratchet/format/file_header.h"
 
 /*
  * The sequence index of one sealed segment: a sparse list of blocks. Each entry holds the first
@@ -46,6 +47,14 @@ rr_status_t rr_seqindex_path(const char *dir, uint32_t part, uint64_t base_offse
  * The segment must be sealed: no writer may append to it.
  */
 rr_status_t rr_seqindex_build(const char *seg_path, const char *idx_path);
+
+/*
+ * Write the index of a segment from entries the caller kept by the rule above, in the same way and
+ * with the same bytes as rr_seqindex_build. seg_hdr is the header of the segment and seg_size its
+ * size in bytes. The caller syncs the folder.
+ */
+rr_status_t rr_seqindex_write(const char *idx_path, const rr_file_header_t *seg_hdr,
+                              const rr_seqindex_entry_t *entries, size_t count, uint64_t seg_size);
 
 /*
  * Open an index. part, base_offset and seg_size are what the caller knows of the segment: any

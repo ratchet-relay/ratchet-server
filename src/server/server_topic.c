@@ -213,6 +213,41 @@ rr_status_t rr_server_open_topic(void *ctx, const rr_topic_def_t *def, const uin
 	return st;
 }
 
+/* The sequence index of a file that was just sealed. It is a speed-up: a failure only logs. */
+static void seal_index(const rr_topic_def_t *def, uint32_t part, const rr_segment_t *old,
+                       const char *dir, const char *pdir)
+{
+	char seg[TOPIC_PATH_MAX];
+	char idx[TOPIC_PATH_MAX];
+	uint64_t base = rr_segment_base_offset(old);
+	rr_status_t st = rr_seqindex_path(dir, part, base, idx, sizeof(idx));
+
+	if (st == RR_OK) {
+		st = rr_segment_seqindex_write(old, idx);
+
+		if (st == RR_ERR_NOT_FOUND) {
+			RR_LOG_WARN("the sequence index entries of a sealed file are incomplete, reading the "
+			            "file to make its index (topic_id = %u, partition = %u)",
+			            (unsigned) def->topic_id, (unsigned) part);
+			st = rr_segment_file_path(dir, part, base, seg, sizeof(seg));
+
+			if (st == RR_OK) {
+				st = rr_seqindex_build(seg, idx);
+			}
+		}
+	}
+
+	if (st == RR_OK) {
+		st = rr_dir_sync(pdir);
+	}
+
+	if (st != RR_OK) {
+		RR_LOG_WARN("cannot make the sequence index of a sealed file, reads scan the file (status "
+		            "%d, topic_id = %u, partition = %u)",
+		            (int) st, (unsigned) def->topic_id, (unsigned) part);
+	}
+}
+
 static rr_status_t roll_segment(rr_server_group_t *g, const rr_topic_def_t *def, uint32_t part,
                                 rr_segment_t *old, rr_segment_t **fresh)
 {
@@ -255,6 +290,8 @@ static rr_status_t roll_segment(rr_server_group_t *g, const rr_topic_def_t *def,
 		return st;
 	}
 
+	seal_index(def, part, old, dir, pdir);
+
 	for (size_t i = 0; i < g->seg_count; i++) {
 		if (g->segs[i] == old) {
 			g->segs[i] = seg;
@@ -276,43 +313,6 @@ void rr_server_test_topic_open_gap(rr_server_t *srv, rr_server_test_topic_gap_fn
 }
 #endif
 
-/* The sequence index of a file that was just sealed. It is a speed-up: a failure only logs. */
-static void seal_index(rr_server_group_t *g, const rr_topic_def_t *def, uint32_t part,
-                       uint64_t base)
-{
-	char dir[TOPIC_PATH_MAX];
-	char seg[TOPIC_PATH_MAX];
-	char idx[TOPIC_PATH_MAX];
-	char pdir[TOPIC_PATH_MAX];
-	rr_status_t st = rr_server_topic_dir(g, def->name, dir, sizeof(dir));
-
-	if (st == RR_OK) {
-		st = rr_segment_part_dir(dir, part, pdir, sizeof(pdir));
-	}
-
-	if (st == RR_OK) {
-		st = rr_segment_file_path(dir, part, base, seg, sizeof(seg));
-	}
-
-	if (st == RR_OK) {
-		st = rr_seqindex_path(dir, part, base, idx, sizeof(idx));
-	}
-
-	if (st == RR_OK) {
-		st = rr_seqindex_build(seg, idx);
-	}
-
-	if (st == RR_OK) {
-		st = rr_dir_sync(pdir);
-	}
-
-	if (st != RR_OK) {
-		RR_LOG_WARN("cannot make the sequence index of a sealed file, reads scan the file (status "
-		            "%d, topic_id = %u, partition = %u)",
-		            (int) st, (unsigned) def->topic_id, (unsigned) part);
-	}
-}
-
 rr_status_t rr_server_roll_segment(void *ctx, const rr_topic_def_t *def, uint32_t part,
                                    rr_segment_t *old, rr_segment_t **fresh)
 {
@@ -328,12 +328,7 @@ rr_status_t rr_server_roll_segment(void *ctx, const rr_topic_def_t *def, uint32_
 	ev.group_id = g->id;
 	ev.group_role = ev.start_us != 0 ? rr_srvext_role(g) : 0u;
 
-	uint64_t old_base = rr_segment_base_offset(old);
 	rr_status_t st = roll_segment(ctx, def, part, old, fresh);
-
-	if (st == RR_OK) {
-		seal_index(ctx, def, part, old_base);
-	}
 
 	if (ev.start_us != 0) {
 		rr_hooks_after_roll(&ev, st == RR_OK ? 0 : 1, rr_apply_ext_mask(def));

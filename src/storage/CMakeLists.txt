@@ -19,6 +19,7 @@ add_library(rr_storage STATIC
 	segment_files.c
 	segment_open.c
 	segment_reader.c
+	segment_seqindex.c
 	segment_sync.c
 	txlog_append.c
 	txlog_close.c

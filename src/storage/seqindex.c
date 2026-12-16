@@ -113,25 +113,26 @@ static rr_status_t collect(const rr_file_t *f, uint64_t size, bool encrypted, li
 	return RR_OK;
 }
 
-static void encode(uint8_t *buf, const rr_file_header_t *fh, const list_t *l, uint64_t seg_size)
+static void encode(uint8_t *buf, const rr_file_header_t *fh, const rr_seqindex_entry_t *entries,
+                   size_t count, uint64_t seg_size)
 {
 	uint8_t *meta = buf + RR_FILE_HEADER_BYTES;
 	uint8_t *body = buf + PAYLOAD_OFF;
 
 	rr_file_header_encode(fh, buf);
 
-	for (size_t i = 0; i < l->count; i++) {
-		rr_put_le64(body + i * ENTRY_BYTES, l->items[i].base_seq);
-		rr_put_le64(body + i * ENTRY_BYTES + 8, l->items[i].base_ts_us);
-		rr_put_le64(body + i * ENTRY_BYTES + 16, l->items[i].base_offset);
-		rr_put_le64(body + i * ENTRY_BYTES + 24, l->items[i].pos);
+	for (size_t i = 0; i < count; i++) {
+		rr_put_le64(body + i * ENTRY_BYTES, entries[i].base_seq);
+		rr_put_le64(body + i * ENTRY_BYTES + 8, entries[i].base_ts_us);
+		rr_put_le64(body + i * ENTRY_BYTES + 16, entries[i].base_offset);
+		rr_put_le64(body + i * ENTRY_BYTES + 24, entries[i].pos);
 	}
 
 	memset(meta, 0, META_BYTES);
-	rr_put_le32(meta + M_COUNT, (uint32_t) l->count);
+	rr_put_le32(meta + M_COUNT, (uint32_t) count);
 	rr_put_le32(meta + M_SPACING, RR_SEQINDEX_SPACING_BYTES);
 	rr_put_le64(meta + M_SEG_SIZE, seg_size);
-	rr_put_le32(meta + M_ENTRY_CRC, rr_crc32c(body, l->count * ENTRY_BYTES));
+	rr_put_le32(meta + M_ENTRY_CRC, rr_crc32c(body, count * ENTRY_BYTES));
 	rr_put_le32(meta + M_CRC, rr_crc32c(meta, M_CRC));
 }
 
@@ -180,10 +181,8 @@ rr_status_t rr_seqindex_build(const char *seg_path, const char *idx_path)
 
 	uint8_t raw[RR_FILE_HEADER_BYTES];
 	rr_file_header_t seg_hdr;
-	rr_file_header_t fh = {0};
 	rr_file_t f = {.fd = -1};
 	list_t l = {0};
-	uint8_t *buf = NULL;
 	uint64_t size = 0;
 	size_t n = 0;
 	rr_status_t st = rr_file_open(seg_path, RR_FILE_READ, &f);
@@ -213,24 +212,41 @@ rr_status_t rr_seqindex_build(const char *seg_path, const char *idx_path)
 	}
 
 	if (st == RR_OK) {
-		fh.type = RR_FILE_TYPE_SEQINDEX;
-		fh.group_id = seg_hdr.group_id;
-		fh.file_id = seg_hdr.file_id;
-		fh.base_offset = seg_hdr.base_offset;
-		fh.partition_map_version = seg_hdr.partition_map_version;
-		fh.topic_id = seg_hdr.topic_id;
-		buf = rr_alloc(RR_MEM_INDEX, PAYLOAD_OFF + l.count * ENTRY_BYTES);
-		st = buf == NULL ? RR_ERR_NOMEM : RR_OK;
-	}
-
-	if (st == RR_OK) {
-		encode(buf, &fh, &l, size);
-		st = write_file(idx_path, buf, PAYLOAD_OFF + l.count * ENTRY_BYTES);
+		st = rr_seqindex_write(idx_path, &seg_hdr, l.items, l.count, size);
 	}
 
 	rr_file_close(&f);
-	rr_free(buf);
 	rr_free(l.items);
+	return st;
+}
+
+rr_status_t rr_seqindex_write(const char *idx_path, const rr_file_header_t *seg_hdr,
+                              const rr_seqindex_entry_t *entries, size_t count, uint64_t seg_size)
+{
+	if (idx_path == NULL || seg_hdr == NULL || (count > 0 && entries == NULL) ||
+	    count > UINT32_MAX) {
+		return RR_ERR_INVALID;
+	}
+
+	rr_file_header_t fh = {0};
+	size_t len = PAYLOAD_OFF + count * ENTRY_BYTES;
+	uint8_t *buf = rr_alloc(RR_MEM_INDEX, len);
+
+	if (buf == NULL) {
+		return RR_ERR_NOMEM;
+	}
+
+	fh.type = RR_FILE_TYPE_SEQINDEX;
+	fh.group_id = seg_hdr->group_id;
+	fh.file_id = seg_hdr->file_id;
+	fh.base_offset = seg_hdr->base_offset;
+	fh.partition_map_version = seg_hdr->partition_map_version;
+	fh.topic_id = seg_hdr->topic_id;
+	encode(buf, &fh, entries, count, seg_size);
+
+	rr_status_t st = write_file(idx_path, buf, len);
+
+	rr_free(buf);
 	return st;
 }
 

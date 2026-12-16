@@ -33,6 +33,7 @@ void rr_segment_close(rr_segment_t *seg)
 
 	rr_file_close(&seg->file);
 	rr_aead_destroy(seg->aead);
+	rr_segment_seqindex_free(seg);
 	rr_free(seg);
 }
 
