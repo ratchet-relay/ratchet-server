@@ -322,7 +322,10 @@ rrc_status_t rrc_topic_drop(rrc_conn_t *conn, const char *name, int dry_run,
 
 #define RRC_ID_BYTES 16u
 
-/* The server's header rules: names are 1 to 32 bytes of [A-Za-z0-9._-]. */
+/*
+ * The server's header rules: names are 1 to 32 bytes of [A-Za-z0-9._-], none repeated in any
+ * case. Write names in lower case.
+ */
 #define RRC_HEADER_NAME_MAX 32u
 #define RRC_HEADER_VALUE_MAX 512u
 #define RRC_HEADERS_MAX 8u             /* the most headers a client may publish on one message */
@@ -345,15 +348,15 @@ typedef struct rrc_header {
  * publish on the topic. id is the 16-byte message id (idempotency key) that the publisher
  * supplies. It must not be all zero. A repeat of an id is not an error: *result is
  * RRC_PUBLISH_CONFLICT. key and value may be empty (NULL with length 0). headers may be NULL with
- * header_count 0; they are sent in their order, and a name may repeat. A header that breaks a
- * rule of the server is RRC_ERR_ARG and nothing is sent: more than RRC_HEADERS_MAX headers, a name
- * that is empty, above RRC_HEADER_NAME_MAX, has a byte outside [A-Za-z0-9._-] or starts with
- * RRC_HEADER_BROKER_PREFIX in any case, a value above RRC_HEADER_VALUE_MAX, or a NULL name or value
- * with a length. A message above the server limits is RRC_ERR_ARG when it cannot fit in a frame,
- * else RRC_ERR_SERVER with RRC_SRV_MESSAGE_TOO_LARGE. Header bytes do not count against the
- * topic's maximum message size. RRC_SRV_BUSY, for example while a leader transfer runs, means the
- * message was not stored: publish it again with the same id. The request follows a redirect to the
- * leader. result may be NULL.
+ * header_count 0; they are sent in their order. A header that breaks a rule of the server is
+ * RRC_ERR_ARG and nothing is sent: more than RRC_HEADERS_MAX headers, a name that is empty, above
+ * RRC_HEADER_NAME_MAX, has a byte outside [A-Za-z0-9._-], starts with RRC_HEADER_BROKER_PREFIX in
+ * any case or repeats an earlier name in any case ("Trace-Id" repeats "trace-id"), a value above
+ * RRC_HEADER_VALUE_MAX, or a NULL name or value with a length. A message above the server limits is
+ * RRC_ERR_ARG when it cannot fit in a frame, else RRC_ERR_SERVER with RRC_SRV_MESSAGE_TOO_LARGE.
+ * Header bytes do not count against the topic's maximum message size. RRC_SRV_BUSY, for example
+ * while a leader transfer runs, means the message was not stored: publish it again with the same
+ * id. The request follows a redirect to the leader. result may be NULL.
  */
 rrc_status_t rrc_publish(rrc_conn_t *conn, const char *topic, const uint8_t *id, const void *key,
                          size_t key_len, const void *value, size_t value_len,

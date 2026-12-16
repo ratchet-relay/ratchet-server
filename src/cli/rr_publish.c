@@ -27,9 +27,10 @@ static void usage(FILE *to)
 	    "  --value=TEXT          value of the message\n"
 	    "  --value-file=FILE     read the value from this file\n"
 	    "  --header=NAME:VALUE   a message header; repeat it for more, at most 8. NAME is 1 to 32\n"
-	    "                        bytes of [A-Za-z0-9._-] and must not start with rr. (any case).\n"
-	    "                        VALUE is the rest after the first ':', up to 512 bytes, may be\n"
-	    "                        empty; spaces after the ':' are part of the value\n"
+	    "                        bytes of [A-Za-z0-9._-], must not start with rr. and must not\n"
+	    "                        repeat another NAME, both in any case: write names in lower\n"
+	    "                        case. VALUE is the rest after the first ':', up to 512 bytes,\n"
+	    "                        may be empty; spaces after the ':' are part of the value\n"
 	    "  -h, --help            show this text\n"
 	    "  -v, --version         show the version\n\n",
 	    to);
@@ -136,6 +137,36 @@ static int check_header(size_t n, const rrc_header_t *h)
 		fprintf(stderr, "rr_publish: header %zu: the value is %zu bytes, above the limit of %u\n",
 		        n, h->value_len, RRC_HEADER_VALUE_MAX);
 		return -1;
+	}
+
+	return 0;
+}
+
+/* Names that passed check_header compare without case by OR 0x20 on each byte. */
+static int same_name(const rrc_header_t *a, const rrc_header_t *b)
+{
+	if (a->name_len != b->name_len) {
+		return 0;
+	}
+
+	for (size_t i = 0; i < a->name_len; i++) {
+		if (((unsigned char) a->name[i] | 0x20u) != ((unsigned char) b->name[i] | 0x20u)) {
+			return 0;
+		}
+	}
+
+	return 1;
+}
+
+/* Header n repeats an earlier name: the server compares names without case. */
+static int check_repeat(const rrc_header_t *headers, size_t n)
+{
+	for (size_t j = 0; j < n; j++) {
+		if (same_name(&headers[j], &headers[n])) {
+			fprintf(stderr, "rr_publish: header %zu: the name %.*s repeats header %zu\n", n + 1u,
+			        (int) headers[n].name_len, headers[n].name, j + 1u);
+			return -1;
+		}
 	}
 
 	return 0;
@@ -257,7 +288,7 @@ int main(int argc, char **argv)
 	}
 
 	for (size_t i = 0; i < header_args; i++) {
-		if (check_header(i + 1u, &headers[i]) != 0) {
+		if (check_header(i + 1u, &headers[i]) != 0 || check_repeat(headers, i) != 0) {
 			return CLI_EXIT_FAIL;
 		}
 	}

@@ -8706,9 +8706,9 @@ static int delivered_block(rrt_client_t *c, uint64_t seq, const uint8_t *block, 
 }
 
 /*
- * A client may send 8 headers and no name that starts with "rr." in any case. What it sent comes
- * back as it was, in a batch and in a sample. A message that breaks a rule is refused and stores
- * nothing.
+ * A client may send 8 headers, no name that starts with "rr." in any case and no name twice in any
+ * case. What it sent comes back as it was, in a batch and in a sample. A message that breaks a rule
+ * is refused and stores nothing.
  */
 static int test_publish_headers(void)
 {
@@ -8769,6 +8769,17 @@ static int test_publish_headers(void)
 	                   &bad_len) == 0);
 	CHECK(publish_headers(&user, 22, RR_NET_PUBLISH_ALONE, 6, bad, bad_len, &r) == 0);
 	CHECK(is_error(&r, 22, RR_NET_ERR_BAD_REQUEST));
+
+	/* A name that repeats the first one, compared without case: here in upper case, last. */
+	char repeat[RR_HDR_NAME_MAX + 1u];
+
+	memset(repeat, 'N', RR_HDR_NAME_MAX);
+	repeat[0] = 'A';
+	repeat[RR_HDR_NAME_MAX] = '\0';
+	CHECK(header_block(bad, RR_HDR_CLIENT_COUNT_MAX, RR_HDR_CLIENT_COUNT_MAX - 1u, repeat,
+	                   &bad_len) == 0);
+	CHECK(publish_headers(&user, 18, RR_NET_PUBLISH_ALONE, 6, bad, bad_len, &r) == 0);
+	CHECK(is_error(&r, 18, RR_NET_ERR_BAD_REQUEST));
 
 	/* In a transaction the refusal aborts it: the message before it is not stored either. */
 	CHECK(begin_on(&user, 23, "events", &r) == 0 && r.type == RR_NET_FRAME_BEGIN_OK);

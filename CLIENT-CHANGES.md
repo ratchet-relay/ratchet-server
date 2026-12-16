@@ -36,6 +36,22 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-15 · (this commit) · Server behavior and C API: a repeated header name is refused
+
+- Before: a PUBLISH could repeat a header name, and `rrc_publish` sent such headers.
+- Server behavior: a PUBLISH whose header block repeats a name is refused with `BAD_REQUEST`,
+  alone or in a transaction (which aborts, as for the other header rules). Names compare without
+  case: `Trace-Id` repeats `trace-id`. No new error code and no frame change.
+- C API: `rrc_publish` returns `RRC_ERR_ARG` for a repeated name, compared the same way, and
+  sends nothing. This replaces "a name may repeat" in the entry that added headers to
+  `rrc_publish`.
+- Write header names in lower case: the server keeps and delivers the bytes as published, so a
+  consumer sees the case the publisher chose.
+- Messages already stored, consume and sample are unchanged: a stored message with a repeated
+  name is delivered as it was.
+- Impact: Required for an SDK that lets a caller repeat a name; check it before sending, or map
+  the refusal. None otherwise.
+
 ### 2026-12-15 · (this commit) · C API: rrc_sample returns message headers
 
 - Before: `rrc_sample` dropped the header block that SAMPLE_OK carries ("Headers are not

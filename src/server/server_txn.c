@@ -149,6 +149,9 @@ static bool headers_refused(const rr_record_t *r)
 	} else if (st == RR_ERR_DENIED) {
 		RR_LOG_DEBUG("refused a publish: a header name starts with " RR_HDR_BROKER_PREFIX
 		             ", which is kept for the broker");
+	} else if (st == RR_ERR_EXISTS) {
+		RR_LOG_DEBUG("refused a publish: a header name repeats an earlier one, compared without "
+		             "case");
 	}
 
 	return st != RR_OK;

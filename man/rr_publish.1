@@ -65,6 +65,13 @@ is 1 to 32 bytes of
 and must not start with
 .Ql rr.\&
 in any case: such names are the broker's.
+A
+.Ar NAME
+must not repeat another, compared without case:
+.Ql Trace-Id
+repeats
+.Ql trace-id .
+Write names in lower case.
 .Ar VALUE
 is the rest after the first
 .Ql \&: ,

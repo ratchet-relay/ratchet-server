@@ -507,13 +507,13 @@ static int test_reject(void)
 	return 0;
 }
 
-/* Eight headers at the client limits: a longest name and value, an empty value, a repeated name. */
+/* Eight headers at the client limits: a longest name and value, an empty value. */
 static size_t sample_headers(rrc_header_t *h, uint8_t *long_value)
 {
 	static const char *const names[RRC_HEADERS_MAX] = {
 	    "trace-id",     "n_345678901234567890123456789012",
-	    "empty",        "dup",
-	    "dup",          "a.b_c-D9",
+	    "empty",        "first",
+	    "second",       "a.b_c-D9",
 	    "content-type", "z"};
 	static const char *const values[RRC_HEADERS_MAX] = {
 	    "abc123", NULL, NULL, "1", "2", "x", "application/json", "last"};

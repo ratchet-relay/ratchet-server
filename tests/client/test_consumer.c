@@ -3237,8 +3237,8 @@ typedef struct hdr_set {
 /* Eight headers at the limits: a longest name, a longest value, an empty value, any byte. */
 static void full_headers(hdr_set_t *s)
 {
-	static const char *const names[RRC_HEADERS_MAX] = {
-	    HDR_NAME_LONG, "big", "empty", "bytes", "trace-id", "trace-id", "A.b_c-9", "z"};
+	static const char *const names[RRC_HEADERS_MAX] = {HDR_NAME_LONG, "big",     "empty",   "bytes",
+	                                                   "trace-id",    "span-id", "A.b_c-9", "z"};
 
 	memset(s->big, 'v', sizeof(s->big));
 
@@ -3336,9 +3336,13 @@ static int publish_refused(rrc_conn_t *c, hdr_set_t *s)
 	bad = (rrc_header_t) {"ok", 2, s->big, 0x10001u};
 	CHECK(rrc_publish(c, "ct_headers", id, NULL, 0, "v", 1, &bad, 1, NULL) == RRC_ERR_ARG);
 
-	/* A name of the broker's in the last place is found too. */
+	/* A name of the broker's in the last place is found too, and a repeat in another case. */
 	s->h[RRC_HEADERS_MAX - 1u].name = "rr.last";
 	s->h[RRC_HEADERS_MAX - 1u].name_len = 7;
+	CHECK(rrc_publish(c, "ct_headers", id, NULL, 0, "v", 1, s->h, RRC_HEADERS_MAX, NULL) ==
+	      RRC_ERR_ARG);
+	s->h[RRC_HEADERS_MAX - 1u].name = "Trace-Id";
+	s->h[RRC_HEADERS_MAX - 1u].name_len = 8;
 	CHECK(rrc_publish(c, "ct_headers", id, NULL, 0, "v", 1, s->h, RRC_HEADERS_MAX, NULL) ==
 	      RRC_ERR_ARG);
 	s->h[RRC_HEADERS_MAX - 1u].name = "z";
