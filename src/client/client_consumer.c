@@ -56,6 +56,7 @@ _Static_assert(RRC_SEEK_SEQUENCE == RR_NET_SEEK_SEQUENCE, "seek kind");
 _Static_assert(RRC_SEEK_EARLIEST == RR_NET_SEEK_EARLIEST, "seek kind");
 _Static_assert(RRC_SEEK_LATEST == RR_NET_SEEK_LATEST, "seek kind");
 _Static_assert(RRC_SEEK_TIME == RR_NET_SEEK_TIME, "seek kind");
+_Static_assert((int) RRC_SRV_STANDBY == (int) RR_NET_ERR_STANDBY, "standby code");
 _Static_assert(RRC_START_RESUME == RR_NET_START_RESUME &&
                    RRC_START_EARLIEST == RR_NET_START_EARLIEST &&
                    RRC_START_LATEST == RR_NET_START_LATEST,

@@ -713,7 +713,8 @@ typedef enum rr_net_error_code {
 	RR_NET_ERR_NOT_VOTER = 40,          /* the node is a member of the group without a vote */
 	RR_NET_ERR_NO_CANDIDATE = 41,       /* no other voter is healthy and caught up */
 	RR_NET_ERR_FOUNDED = 42,            /* retry later: this node saved its list and restarts */
-	RR_NET_ERR_STOPPING = 43            /* retry elsewhere: this node stops, request not taken */
+	RR_NET_ERR_STOPPING = 43,           /* retry elsewhere: this node stops, request not taken */
+	RR_NET_ERR_STANDBY = 44             /* seek later: another consumer is active, or no lease yet */
 } rr_net_error_code_t;
 
 #endif

@@ -896,7 +896,7 @@ void rr_srvsub_seek(struct rr_server *srv, client_req_t *req)
 	}
 
 	uint16_t seek_error =
-	    rr_delivery_is_active(s->delivery) ? seek_cursor(s, &m, &cursor) : RR_NET_ERR_BAD_REQUEST;
+	    rr_delivery_is_active(s->delivery) ? seek_cursor(s, &m, &cursor) : RR_NET_ERR_STANDBY;
 
 	if (seek_error != 0) {
 		fail(srv, req, rid, seek_error);
