@@ -34,6 +34,7 @@
 #include "ratchet/server/snapshot_recv.h"
 #include "ratchet/storage/extblob.h"
 #include "ratchet/storage/extfile.h"
+#include "ratchet/storage/idindex.h"
 #include "ratchet/storage/metafile.h"
 #include "ratchet/storage/segment_files.h"
 #include "ratchet/storage/txlog.h"
@@ -4385,6 +4386,34 @@ static size_t stalled_files(void)
 	return n;
 }
 
+/* The sealed files of partition 0 of "stalled" that have their id index. */
+static size_t stalled_indexes(void)
+{
+	uint64_t *bases = NULL;
+	size_t n = 0;
+	size_t have = 0;
+
+	if (rr_segment_list(TOPICS "/1/stalled", 0, &bases, &n) != RR_OK) {
+		n = 0;
+	}
+
+	for (size_t i = 0; i + 1 < n; i++) {
+		char path[256];
+		rr_file_t f;
+
+		f.fd = -1;
+
+		if (rr_idindex_path(TOPICS "/1/stalled", 0, bases[i], path, sizeof(path)) == RR_OK &&
+		    rr_file_open(path, RR_FILE_READ, &f) == RR_OK) {
+			have++;
+			rr_file_close(&f);
+		}
+	}
+
+	rr_free(bases);
+	return have;
+}
+
 static rlim_t open_fds(rlim_t below)
 {
 	rlim_t n = 0;
@@ -4454,9 +4483,22 @@ static int test_index_stalled(void)
 	rr_server_test_clock_advance(1000001u);
 	CHECK(wait_index_stalled(srv, true) == 0);
 
+	/* On the real clock, each job that starts as the one before it ends is not stalled. */
+	rr_server_test_clock_hold(false);
 	rr_server_test_index_hold(srv, false);
 	CHECK(wait_index_stalled(srv, false) == 0);
-	rr_server_test_clock_hold(false);
+
+	uint8_t state = 0;
+	uint32_t reasons = 0;
+
+	for (int t = 0; t < 5000 && stalled_indexes() < 43u; t++) {
+		CHECK(rr_server_tick(srv) == RR_OK);
+		CHECK(rr_server_node_health(srv, rr_server_node_id(srv), &state, &reasons) != 0);
+		CHECK((reasons & RR_NET_HEALTH_INDEX_STALLED) == 0);
+		rr_clock_sleep_ms(1);
+	}
+
+	CHECK(stalled_indexes() == 43u);
 	rr_server_destroy(srv);
 #endif
 	return 0;

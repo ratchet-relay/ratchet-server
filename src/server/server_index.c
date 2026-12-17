@@ -750,7 +750,11 @@ void rr_srvidx_tick(struct rr_server *srv)
 
 	install_done(x, now);
 	retry_due(x, now);
-	hang_check(x, now);
+
+	/* An install can start the job of the next waiting file, stamped after the first read. */
+	if (rr_srvclock_us(&now) == RR_OK) {
+		hang_check(x, now);
+	}
 }
 
 bool rr_srvidx_pinned(const rr_server_group_t *g, uint32_t topic_id, uint32_t part,
