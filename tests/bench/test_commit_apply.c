@@ -7,11 +7,13 @@
 #include <string.h>
 
 #include "ratchet/core/log.h"
+#include "ratchet/core/mem.h"
 #include "ratchet/crypto/crypto.h"
 #include "ratchet/format/topic_payload.h"
 #include "ratchet/format/txn_payload.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/file.h"
+#include "ratchet/storage/segment_files.h"
 #include "ratchet/storage/topic_reader.h"
 #include "ratchet/storage/txlog.h"
 #include "rr_bench.h"
@@ -126,6 +128,58 @@ static int test_apply(bool encryption)
 	a.count = 150;
 	rm_dir(WORK);
 	CHECK(bench_apply_run(&a, &r) == RR_OK && r.messages == 200 && r.transactions == 2);
+	rm_dir(WORK);
+	return 0;
+}
+
+/* Files of one partition: more than one, and each closed one is full. Adds its rolls. */
+static int count_rolls(uint32_t part, uint64_t segment_bytes, uint64_t *rolls)
+{
+	char path[RR_SEGMENT_DIR_BYTES];
+	uint64_t *bases = NULL;
+	size_t files = 0;
+
+	CHECK(rr_segment_list(WORK "/topics/" BENCH_FIXTURE_TOPIC, part, &bases, &files) == RR_OK);
+
+	for (size_t i = 0; i + 1u < files; i++) {
+		rr_file_t f;
+		uint64_t size = 0;
+
+		CHECK(rr_segment_file_path(WORK "/topics/" BENCH_FIXTURE_TOPIC, part, bases[i], path,
+		                           sizeof(path)) == RR_OK);
+		CHECK(rr_file_open(path, RR_FILE_READ, &f) == RR_OK);
+		CHECK(rr_file_size(&f, &size) == RR_OK && size >= segment_bytes);
+		rr_file_close(&f);
+	}
+
+	rr_free(bases);
+	CHECK(files > 1u);
+	*rolls += files - 1u;
+	return 0;
+}
+
+/* The topic has the fixture's segment size: files roll, and each roll syncs a file and a folder. */
+static int test_apply_rolls(bool encryption)
+{
+	bench_apply_t a = {.fixture = FIXTURE, .dir = WORK};
+	bench_manifest_t m;
+	bench_report_t r;
+	uint64_t rolls = 0;
+
+	CHECK(make_fixture(encryption) == 0);
+	CHECK(bench_manifest_load(FIXTURE, &m) == RR_OK);
+	m.f.dir = FIXTURE;
+	m.f.segment_bytes = 64u << 10;
+	CHECK(bench_manifest_write(&m) == RR_OK);
+	rm_dir(WORK);
+	CHECK(bench_apply_run(&a, &r) == RR_OK && r.messages == 1000);
+
+	for (uint32_t p = 0; p < PARTS; p++) {
+		CHECK(count_rolls(p, m.f.segment_bytes, &rolls) == 0);
+	}
+
+	CHECK(r.io.sync_calls == 2u * rolls + PARTS);
+	CHECK(read_back(1000, encryption) == 0);
 	rm_dir(WORK);
 	return 0;
 }
@@ -305,6 +359,8 @@ int main(void)
 	CHECK(test_commit_interval() == 0);
 	CHECK(test_apply(false) == 0);
 	CHECK(test_apply(true) == 0);
+	CHECK(test_apply_rolls(false) == 0);
+	CHECK(test_apply_rolls(true) == 0);
 	CHECK(test_manifest() == 0);
 	return 0;
 }

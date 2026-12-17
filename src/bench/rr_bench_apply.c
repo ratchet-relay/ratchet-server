@@ -18,6 +18,7 @@ typedef struct apply_run {
 	rr_segment_t *segs[RR_TOPIC_PARTITIONS_MAX];
 	uint8_t *segment_buf;
 	rr_apply_t *apply;
+	char topic_dir[RR_PATH_MAX];
 } apply_run_t;
 
 static rr_status_t open_log(apply_run_t *run, const char *fixture)
@@ -48,8 +49,8 @@ static rr_status_t open_log(apply_run_t *run, const char *fixture)
 
 static rr_status_t open_segments(apply_run_t *run, const char *dir)
 {
-	char topic[RR_PATH_MAX];
-	rr_status_t st = bench_join(topic, sizeof(topic), dir, BENCH_FIXTURE_TOPIC);
+	char *topic = run->topic_dir;
+	rr_status_t st = bench_join(topic, sizeof(run->topic_dir), dir, BENCH_FIXTURE_TOPIC);
 
 	for (uint32_t p = 0; st == RR_OK && p < run->m.f.partitions; p++) {
 		char pdir[RR_SEGMENT_DIR_BYTES];
@@ -78,6 +79,63 @@ static rr_status_t open_segments(apply_run_t *run, const char *dir)
 	}
 
 	return st;
+}
+
+static void topic_def(const bench_manifest_t *m, rr_topic_def_t *d)
+{
+	memset(d, 0, sizeof(*d));
+	d->topic_id = m->topic_id;
+	d->group_id = RR_GROUP_DEFAULT_ID;
+	d->partition_count = m->f.partitions;
+	d->encrypted = m->f.encryption ? 1u : 0u;
+	d->max_message_bytes = m->f.message_bytes;
+	d->segment_bytes = m->f.segment_bytes;
+	snprintf(d->name, sizeof(d->name), "%s", BENCH_FIXTURE_TOPIC);
+}
+
+/* As the server rolls, without the index job: the apply closes old. */
+static rr_status_t roll_segment(void *ctx, const rr_topic_def_t *def, uint32_t part,
+                                rr_segment_t *old, rr_segment_t **fresh)
+{
+	apply_run_t *run = ctx;
+	char pdir[RR_SEGMENT_DIR_BYTES];
+	char path[RR_SEGMENT_DIR_BYTES];
+	uint64_t base = rr_segment_next_offset(old);
+	rr_segment_t *seg = NULL;
+	rr_status_t st = rr_segment_part_dir(run->topic_dir, part, pdir, sizeof(pdir));
+
+	if (st == RR_OK) {
+		st = rr_segment_file_path(run->topic_dir, part, base, path, sizeof(path));
+	}
+
+	if (st == RR_OK) {
+		st = rr_segment_sync(old);
+	}
+
+	if (st == RR_OK) {
+		rr_segment_config_t sc = {.path = path,
+		                          .group_id = RR_GROUP_DEFAULT_ID,
+		                          .segment_id = part,
+		                          .base_offset = base,
+		                          .partition_map_version = 1,
+		                          .topic_id = def->topic_id,
+		                          .kek = def->encrypted ? run->kek : NULL};
+
+		st = rr_segment_create(&sc, &seg);
+	}
+
+	if (st == RR_OK) {
+		st = rr_dir_sync(pdir);
+	}
+
+	if (st != RR_OK) {
+		rr_segment_close(seg);
+		return st;
+	}
+
+	run->segs[part] = seg;
+	*fresh = seg;
+	return RR_OK;
 }
 
 /* The first COMMIT entry. The entries before it set up the topic, which the run adds itself. */
@@ -227,10 +285,17 @@ rr_status_t bench_apply_run(const bench_apply_t *a, bench_report_t *r)
 	}
 
 	if (st == RR_OK) {
+		rr_apply_topic_ops_t ops = {.roll = roll_segment, .ctx = run};
+		rr_topic_def_t def;
+
+		topic_def(&run->m, &def);
+		rr_apply_set_topic_ops(run->apply, &ops);
+
 		rr_apply_topic_t t = {.topic_id = run->m.topic_id,
 		                      .partition_count = run->m.f.partitions,
 		                      .segments = run->segs,
-		                      .next_seq = 1};
+		                      .next_seq = 1,
+		                      .def = &def};
 
 		st = rr_apply_add_topic(run->apply, &t);
 	}
