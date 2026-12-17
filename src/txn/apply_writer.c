@@ -54,6 +54,45 @@ static rr_status_t take_report(rr_apply_t *a, const apply_run_t *run, const appl
 	return RR_OK;
 }
 
+/* The apply thread's part of a SYNC: the sizes of w's partitions go into the pending checkpoint. */
+static void take_sync(rr_apply_t *a, const apply_writer_t *w, const apply_wrun_t *r,
+                      const apply_wreport_t *rep)
+{
+	apply_ckpt_t *ck = &a->ckpt;
+
+	if (!ck->pending || r->generation != ck->generation) {
+		return;
+	}
+
+	ck->acks_left--;
+
+	if (rep->status != RR_OK) {
+		if (ck->status == RR_OK) {
+			RR_LOG_ERROR("a writer cannot sync its partitions for the checkpoint, status %d "
+			             "(group = %u, log index = %llu)",
+			             (int) rep->status, (unsigned) w->env.group_id,
+			             (unsigned long long) ck->index);
+			ck->status = rep->status;
+		}
+
+		return;
+	}
+
+	size_t ci = 0;
+
+	for (size_t i = 0; i < w->part_count; i++) {
+		const apply_wpart_t *p = &w->parts[i];
+
+		while (ci < ck->cap.topic_count && ck->cap.topics[ci].topic_id < p->topic_id) {
+			ci++;
+		}
+
+		RR_ASSERT(ci < ck->cap.topic_count && ck->cap.topics[ci].topic_id == p->topic_id &&
+		          p->part < ck->cap.topics[ci].partition_count);
+		ck->cap.topics[ci].active_bytes[p->part] = w->sync_bytes[i];
+	}
+}
+
 /* Take every report that w has published. The first failure is returned. */
 static rr_status_t take_reports(rr_apply_t *a, apply_writer_t *w)
 {
@@ -63,7 +102,13 @@ static rr_status_t take_reports(rr_apply_t *a, apply_writer_t *w)
 	while (w->run_taken < done) {
 		size_t i = (size_t) (w->run_taken & (APPLY_WRITER_RUNS - 1u));
 		const apply_wrun_t *r = &w->runs[i];
-		rr_status_t st = take_report(a, &r->run, &w->reports[i]);
+		rr_status_t st = RR_OK;
+
+		if (r->kind == APPLY_WRUN_RUN) {
+			st = take_report(a, &r->run, &w->reports[i]);
+		} else if (r->kind == APPLY_WRUN_SYNC) {
+			take_sync(a, w, r, &w->reports[i]);
+		}
 
 		if (st != RR_OK && first == RR_OK) {
 			RR_LOG_ERROR("a writer failed to write a partition run, status %d, apply stopped (log "
@@ -80,6 +125,38 @@ static rr_status_t take_reports(rr_apply_t *a, apply_writer_t *w)
 	return first;
 }
 
+/* Sync or write back every partition of w. A failed writeback is logged: the next one retries. */
+static void exec_barrier(apply_writer_t *w, const apply_wrun_t *r, apply_wreport_t *out)
+{
+	memset(out, 0, sizeof(*out));
+
+	for (size_t i = 0; i < w->part_count; i++) {
+		rr_segment_t *seg = w->parts[i].seg;
+
+		if (r->kind == APPLY_WRUN_WRITEBACK) {
+			rr_status_t st = rr_segment_writeback(seg);
+
+			if (st != RR_OK) {
+				RR_LOG_ERROR("cannot start writing a topic segment to disk, status %d (group = %u, "
+				             "topic_id = %u, partition = %u)",
+				             (int) st, (unsigned) w->env.group_id, (unsigned) w->parts[i].topic_id,
+				             (unsigned) w->parts[i].part);
+			}
+
+			continue;
+		}
+
+		rr_status_t st = rr_segment_sync(seg);
+
+		if (st != RR_OK) {
+			out->status = st;
+			return;
+		}
+
+		w->sync_bytes[i] = rr_segment_size_bytes(seg);
+	}
+}
+
 /* Write every queued run of w and publish each report. The writer thread, or manual mode. */
 static void exec_queued(apply_writer_t *w)
 {
@@ -90,7 +167,12 @@ static void exec_queued(apply_writer_t *w)
 		size_t i = (size_t) (n & (APPLY_WRITER_RUNS - 1u));
 		const apply_wrun_t *r = &w->runs[i];
 
-		rr_apply_writer_exec(w, r, &w->slots[r->slot_at % APPLY_WRITER_SLOTS], &w->reports[i]);
+		if (r->kind == APPLY_WRUN_RUN) {
+			rr_apply_writer_exec(w, r, &w->slots[r->slot_at % APPLY_WRITER_SLOTS], &w->reports[i]);
+		} else {
+			exec_barrier(w, r, &w->reports[i]);
+		}
+
 		atomic_store_explicit(&w->run_done, n + 1u, memory_order_release);
 	}
 }
@@ -318,6 +400,45 @@ rr_status_t rr_apply_writer_push(rr_apply_t *a, const apply_run_t *run, const ap
 	return st != RR_OK ? st : un;
 }
 
+rr_status_t rr_apply_writer_post(rr_apply_t *a, apply_wrun_kind_t kind, uint64_t generation)
+{
+	for (uint32_t i = 0; i < a->writer_count; i++) {
+		apply_writer_t *w = &a->writers[i];
+		rr_status_t st = wait_space(a, w, 0);
+
+		if (st != RR_OK) {
+			return st;
+		}
+
+		apply_wrun_t item = {.index = a->applied_index + 1u,
+		                     .generation = generation,
+		                     .slot_at = w->slot_next,
+		                     .kind = (uint8_t) kind};
+
+		w->runs[w->run_next & (APPLY_WRITER_RUNS - 1u)] = item;
+		w->run_next++;
+		atomic_store_explicit(&w->run_head, w->run_next, memory_order_release);
+
+		if (w->manual) {
+			continue;
+		}
+
+		if (rr_mutex_lock(&w->mu) != RR_OK) {
+			return RR_ERR_IO;
+		}
+
+		st = rr_cond_broadcast(&w->cv);
+
+		rr_status_t un = rr_mutex_unlock(&w->mu);
+
+		if (st != RR_OK || un != RR_OK) {
+			return st != RR_OK ? st : un;
+		}
+	}
+
+	return RR_OK;
+}
+
 void rr_apply_writer_exec(apply_writer_t *w, const apply_wrun_t *r, const apply_slot_t *slots,
                           apply_wreport_t *out)
 {
@@ -428,6 +549,17 @@ rr_status_t rr_apply_writer_table_set(rr_apply_t *a, const apply_topic_t *t)
 			w->part_cap = cap;
 		}
 
+		if (w->part_cap > w->sync_cap) {
+			uint64_t *bytes = rr_realloc(RR_MEM_TXN, w->sync_bytes, w->part_cap * sizeof(*bytes));
+
+			if (bytes == NULL) {
+				return RR_ERR_NOMEM;
+			}
+
+			w->sync_bytes = bytes;
+			w->sync_cap = w->part_cap;
+		}
+
 		if (w->def_count == w->def_cap) {
 			size_t cap = w->def_cap == 0 ? 4u : w->def_cap * 2;
 			rr_topic_def_t *defs = rr_realloc(RR_MEM_TXN, w->defs, cap * sizeof(*defs));
@@ -478,6 +610,7 @@ static void writer_free(apply_writer_t *w)
 	rr_free(w->reports);
 	rr_free(w->slots);
 	rr_free(w->parts);
+	rr_free(w->sync_bytes);
 	rr_free(w->defs);
 	rr_free(w->segment_buf);
 	rr_free(w->views);

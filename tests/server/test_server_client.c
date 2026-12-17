@@ -34,6 +34,7 @@
 #include "ratchet/server/server.h"
 #include "ratchet/storage/extblob.h"
 #include "ratchet/storage/extfile.h"
+#include "ratchet/storage/metafile.h"
 #include "ratchet/storage/segment.h"
 #include "ratchet/storage/segment_files.h"
 #include "ratchet/storage/seqindex.h"
@@ -4774,6 +4775,141 @@ static int test_consume_across_rolls(void)
 	return 0;
 }
 
+#ifdef RR_TEST_HOOKS
+#define GROUP1_DIR ROOT "/n1/txlog/1"
+
+/* The applied index of the checkpoint that node 1 saved for the default group. */
+static uint64_t saved_index(void)
+{
+	rr_meta_t m;
+	uint64_t index = 0;
+
+	if (rr_meta_load(GROUP1_DIR, RR_GROUP_DEFAULT_ID, &m) == RR_OK) {
+		index = m.applied_index;
+	}
+
+	rr_meta_free(&m);
+	return index;
+}
+
+static int wait_saved(uint64_t index)
+{
+	for (int i = 0; i < 500 && saved_index() < index; i++) {
+		sleep_ms(10);
+	}
+
+	CHECK(saved_index() >= index);
+	return 0;
+}
+
+/* The checkpoint recorded the size of the newest file of the one partition of "events". */
+static int saved_size_is_last_file(void)
+{
+	rr_meta_t m;
+	uint64_t *bases = NULL;
+	size_t n = 0;
+	char path[256];
+	rr_file_t f;
+	uint64_t size = 0;
+
+	CHECK(rr_meta_load(GROUP1_DIR, RR_GROUP_DEFAULT_ID, &m) == RR_OK);
+	CHECK(m.topic_count == 1 && m.topics[0].partition_count == 1);
+
+	uint64_t active = m.topics[0].active_bytes[0];
+
+	rr_meta_free(&m);
+	CHECK(rr_segment_list(EVENTS_DIR, 0, &bases, &n) == RR_OK && n > 1);
+
+	uint64_t last = bases[n - 1];
+
+	rr_free(bases);
+	CHECK(rr_segment_file_path(EVENTS_DIR, 0, last, path, sizeof(path)) == RR_OK);
+	CHECK(rr_file_open(path, RR_FILE_READ, &f) == RR_OK);
+	CHECK(rr_file_size(&f, &size) == RR_OK);
+	rr_file_close(&f);
+	CHECK(active == size);
+	return 0;
+}
+
+/*
+ * A checkpoint waits for its writers: while they are held the saved index stays and publishes go
+ * on; it moves to the applied index once they write. A stop saves what the held writers queued.
+ */
+static int test_checkpoint_waits_for_writers(void)
+{
+	rr_net_subscribe_ok_t ok;
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint32_t id = 0;
+	uint64_t acked = 0;
+
+	clean_nodes();
+	writer_threads = 3;
+	create_segment_bytes = 256;
+	limit_window = 16;
+	limit_batch = 8;
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "events", 1, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 1, &id));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
+	                 "events*", &r) == 0);
+	CHECK(is_acl_ok(&r, 2, 1));
+	CHECK(publish_new(&user, 0, 1, 20) == 0);
+
+	/* The applied index is the server thread's: the test reads the saved checkpoint only. */
+	uint64_t first = 0;
+
+	for (int i = 0; i < 50 && (first == 0 || saved_index() != first); i++) {
+		first = saved_index();
+		sleep_ms(200);
+	}
+
+	CHECK(first != 0 && saved_index() == first);
+	rr_server_test_writer_hold(srv[0], true);
+	CHECK(publish_new(&user, 0, 21, 40) == 0);
+
+	/* Six checkpoint intervals: each one finds the checkpoint still waiting for the writers. */
+	sleep_ms(300);
+	CHECK(saved_index() == first);
+	rr_server_test_writer_hold(srv[0], false);
+	CHECK(wait_saved(first + 1) == 0);
+
+	uint64_t held = 0;
+
+	for (int i = 0; i < 50 && saved_index() != held; i++) {
+		held = saved_index();
+		sleep_ms(200);
+	}
+
+	CHECK(saved_index() == held);
+	CHECK(saved_size_is_last_file() == 0);
+
+	rr_server_test_writer_hold(srv[0], true);
+	CHECK(publish_new(&user, 0, 41, 60) == 0);
+	sleep_ms(300);
+	CHECK(saved_index() == held);
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	CHECK(saved_index() > held);
+	CHECK(saved_size_is_last_file() == 0);
+
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(subscribe_ok(&user, 100, RR_NET_SUB_BATCH, "app", &ok) == 0);
+	CHECK(consume_to(&user, &ok, 60, &acked) == 0 && acked == 60);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	create_segment_bytes = 0;
+	limit_window = 0;
+	limit_batch = 0;
+	writer_threads = 0;
+	return 0;
+}
+#endif
+
 #define RET_MESSAGES 24u
 
 /* Wait until retention has deleted the oldest file of both partitions and the index files of it. */
@@ -4826,6 +4962,74 @@ static int read_closing_error(rrt_client_t *c, uint16_t code)
 
 /* Retention cuts the old end of a topic. A consumer that has not taken the cut messages starts at
  * the first one left, a cursor behind the cut fails closed, and an open subscription is closed. */
+#ifdef RR_TEST_HOOKS
+/*
+ * Retention deletes files while a checkpoint waits for held writers: the checkpoint is dropped, the
+ * next one is saved, and the node starts again on what retention left.
+ */
+static int test_retention_while_checkpoint_waits(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint32_t id = 0;
+
+	clean_nodes();
+	writer_threads = 3;
+	create_segment_bytes = 256;
+	create_retention_ms = 1000;
+	limit_retention_check_ms = 200;
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "events", 2, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 1, &id));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH, USER, "events*", &r) ==
+	      0);
+	CHECK(is_acl_ok(&r, 2, 1));
+	CHECK(publish_new(&user, 10, 1, RET_MESSAGES) == 0);
+
+	/* The commit time moves on past retention while the writers hold the new message. */
+	sleep_ms(2100);
+	rr_server_test_writer_hold(srv[0], true);
+	CHECK(publish_new(&user, 10, RET_MESSAGES + 1, RET_MESSAGES + 1) == 0);
+
+	uint64_t before = saved_index();
+
+	CHECK(wait_cut() == 0);
+
+	/* The first save after the files went includes the cut: none names a deleted file. */
+	rr_server_test_writer_hold(srv[0], false);
+
+	for (int i = 0; i < 5000 && saved_index() == before; i++) {
+		sleep_ms(1);
+	}
+
+	rr_meta_t m;
+
+	CHECK(rr_meta_load(GROUP1_DIR, RR_GROUP_DEFAULT_ID, &m) == RR_OK);
+
+	const rr_meta_topic_t *t = rr_meta_find_topic(&m, id);
+	bool cut = t != NULL && t->first_seq > 1 && m.applied_index != before;
+
+	rr_meta_free(&m);
+	CHECK(cut);
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(publish_new(&user, 100, 200, 205) == 0);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	create_segment_bytes = 0;
+	create_retention_ms = 0;
+	limit_retention_check_ms = 0;
+	writer_threads = 0;
+	return 0;
+}
+#endif
+
 static int test_retention(void)
 {
 	rr_net_subscribe_ok_t ok;
@@ -9890,6 +10094,8 @@ static const rrt_case_t cases[] = {
     RRT_CASE(retention_writers_3),
     RRT_CASE(topic_drop_writers_3),
     RRT_HOOK_CASE(index_job_restart_writers_1),
+    RRT_HOOK_CASE(checkpoint_waits_for_writers),
+    RRT_HOOK_CASE(retention_while_checkpoint_waits),
     RRT_HOOK_CASE(index_job_held),
     RRT_HOOK_CASE(index_job_dropped_topic),
     RRT_HOOK_CASE(index_job_restart),

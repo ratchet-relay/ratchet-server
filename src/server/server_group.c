@@ -168,8 +168,9 @@ static void discard(rr_server_group_t *g)
 		rr_flusher_stop(g->flusher);
 	}
 
-	rr_consensus_destroy(g->consensus);
+	/* Queued runs read their payload in the consensus window. */
 	rr_apply_writers_stop(g->replay.apply);
+	rr_consensus_destroy(g->consensus);
 	rr_srvidx_drop_group(g);
 	rr_replay_result_free(&g->replay);
 	rr_server_close_segments(g);

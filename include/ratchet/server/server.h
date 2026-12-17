@@ -176,6 +176,12 @@ void rr_server_test_index_hold(rr_server_t *srv, bool hold);
 /* Tests only: the next jobs of the index thread fail as a write failure. Any thread. */
 void rr_server_test_index_fail(rr_server_t *srv, uint32_t jobs);
 
+/*
+ * Tests only: while held, a tick writes no queued run of the writers (manual mode); a drain that a
+ * drop, a shutdown or a waiting checkpoint makes still writes. Any thread.
+ */
+void rr_server_test_writer_hold(rr_server_t *srv, bool hold);
+
 /* Tests only: the save time of a checkpoint round in one tick. 0 saves one group a tick. */
 void rr_server_test_checkpoint_budget(rr_server_t *srv, uint64_t us);
 

@@ -126,6 +126,11 @@ typedef struct rr_server_group {
 	char files_dir[RR_PATH_MAX + 24];
 	char topics_dir[RR_PATH_MAX + 16]; /* <data_dir>/<group id>. Empty for the cluster group */
 	uint64_t stage_index; /* the checkpoint index of the newest staged extension files */
+	/* A checkpoint whose writers have not synced yet. Raft thread. */
+	uint64_t ckpt_index;    /* its applied index */
+	uint64_t ckpt_term;     /* the term of that entry when the snapshot follows it, else 0 */
+	uint64_t ckpt_start_us; /* for the after_checkpoint hook, 0 when no hook runs */
+	bool ckpt_pending;
 	rr_txlog_t *log;
 	rr_replay_result_t replay; /* the apply step and the saved state */
 	rr_flusher_t *flusher;
@@ -286,6 +291,7 @@ struct rr_server {
 	_Atomic uint32_t test_hold;  /* the data group not to open, 0 for none */
 	_Atomic uint32_t test_fail;  /* the data group whose next consensus tick fails, 0 for none */
 	_Atomic uint64_t test_checkpoint_budget; /* checkpoint budget in us + 1, 0 for the default */
+	_Atomic bool test_writer_hold;           /* the tick writes no queued run in manual mode */
 	_Atomic uint32_t test_compact_delay_ms; /* the flusher waits this long to report a compaction */
 	rr_server_test_topic_gap_fn test_topic_gap; /* the ticking thread only */
 	void *test_topic_gap_ctx;
@@ -636,10 +642,14 @@ void rr_server_cluster_close(struct rr_server *srv, bool checkpoint);
 uint64_t rr_server_queue_room(const struct rr_server *srv);
 
 /*
- * Sync the segments and save the checkpoint (meta.mta). Raft thread. Logs a failure and returns it:
- * the node keeps running, and the next start replays more of the log.
+ * Sync the segments and save the checkpoint (meta.mta), waiting for the writers; a pending one is
+ * abandoned. Raft thread. Logs a failure and returns it: the node keeps running, and the next start
+ * replays more of the log.
  */
 rr_status_t rr_server_save_checkpoint(rr_server_group_t *g);
+
+/* Forget the pending checkpoint of g: its state would name files that are about to change. */
+void rr_server_checkpoint_abandon(rr_server_group_t *g);
 
 /*
  * Every checkpoint_interval: save the checkpoint, then ask the flusher to delete the log files that

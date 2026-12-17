@@ -457,6 +457,19 @@ static void destroy(rr_server_t *srv, bool checkpoint)
 		}
 	}
 
+	/* Queued runs read their payload in the consensus window. */
+	rr_shutdown_step("writing the queued segment runs");
+
+	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+		rr_status_t st = g->replay.apply != NULL ? rr_apply_writers_drain(g->replay.apply) : RR_OK;
+
+		if (st != RR_OK) {
+			RR_LOG_ERROR("a writer failed at shutdown, status %d (group = %u): the next start "
+			             "replays the log since the last checkpoint",
+			             (int) st, (unsigned) g->id);
+		}
+	}
+
 	rr_shutdown_step("stopping consensus");
 	rr_server_cluster_stop(srv);
 

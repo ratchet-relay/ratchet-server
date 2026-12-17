@@ -310,6 +310,10 @@ static rr_status_t tick_group(struct rr_server *srv, rr_server_group_t *g)
 	}
 
 #ifdef RR_TEST_HOOKS
+	if (atomic_load(&srv->test_writer_hold)) {
+		return rr_apply_writers_poll(g->replay.apply);
+	}
+
 	return rr_apply_writers_drain(g->replay.apply);
 #else
 	return rr_apply_writers_poll(g->replay.apply);

@@ -3,8 +3,11 @@
 #include <stdatomic.h>
 #include <string.h>
 
+#include "ratchet/core/assert.h"
 #include "ratchet/core/mem.h"
+#include "ratchet/storage/segment.h"
 #include "txn_apply_internal.h"
+#include "txn_writer_internal.h"
 
 void rr_apply_set_last_commit_ts(rr_apply_t *a, uint64_t ts_us)
 {
@@ -18,24 +21,17 @@ uint64_t rr_apply_last_commit_ts(const rr_apply_t *a)
 
 static rr_status_t record_topic(const apply_topic_t *t, rr_meta_t *m)
 {
-	uint64_t *offsets = rr_alloc(RR_MEM_TXN, 2u * (size_t) t->part_count * sizeof(*offsets));
+	uint64_t *offsets = rr_alloc(RR_MEM_TXN, (size_t) t->part_count * sizeof(*offsets));
 
 	if (offsets == NULL) {
 		return RR_ERR_NOMEM;
 	}
 
-	uint64_t *bytes = offsets + t->part_count;
-
 	for (uint32_t p = 0; p < t->part_count; p++) {
 		offsets[p] = t->parts[p].next_offset;
-		bytes[p] = t->parts[p].seg != NULL ? rr_segment_size_bytes(t->parts[p].seg) : 0;
 	}
 
 	rr_status_t st = rr_meta_set_topic(m, t->id, t->next_seq, t->part_count, offsets);
-
-	if (st == RR_OK) {
-		st = rr_meta_set_topic_active_bytes(m, t->id, bytes, t->part_count);
-	}
 
 	rr_free(offsets);
 
@@ -158,75 +154,226 @@ static rr_status_t record_leases(const rr_apply_t *a, rr_meta_t *m)
 	return st;
 }
 
-rr_status_t rr_apply_checkpoint(rr_apply_t *a, rr_meta_t *m)
+/* The state at the applied index into the new m, all but the file sizes. */
+static rr_status_t capture_state(const rr_apply_t *a, rr_meta_t *m)
 {
-	uint64_t synced = 0;
-	rr_status_t st = rr_apply_sync(a, &synced);
-
-	if (st != RR_OK) {
-		return st;
-	}
-
-	m->applied_index = synced;
+	m->applied_index = a->applied_index;
 	m->last_commit_time = a->last_commit_ts_us;
-
-	if (a->topic_id_hwm > m->topic_id_hwm) {
-		m->topic_id_hwm = a->topic_id_hwm;
-	}
-
-	st = rr_meta_set_acl(m, rr_acl_table_version(a->acl), rr_acl_table_rules(a->acl),
-	                     rr_acl_table_count(a->acl));
-
-	if (st != RR_OK) {
-		return st;
-	}
-
-	st = rr_meta_set_groups(m, a->group_id_hwm, a->groups, a->group_count);
-
-	if (st != RR_OK) {
-		return st;
-	}
-
+	m->topic_id_hwm = a->topic_id_hwm;
 	m->applied_members = a->members;
 	m->founded_index = a->founded_index;
 	m->members_changed_index = a->members_changed_index;
 
-	st = record_prepared(a, m);
+	rr_status_t st = rr_meta_set_acl(m, rr_acl_table_version(a->acl), rr_acl_table_rules(a->acl),
+	                                 rr_acl_table_count(a->acl));
 
-	if (st != RR_OK) {
-		return st;
+	if (st == RR_OK) {
+		st = rr_meta_set_groups(m, a->group_id_hwm, a->groups, a->group_count);
 	}
 
-	st = record_cursors(a, m);
-
-	if (st != RR_OK) {
-		return st;
+	if (st == RR_OK) {
+		st = record_prepared(a, m);
 	}
 
-	st = record_leases(a, m);
-
-	if (st != RR_OK) {
-		return st;
+	if (st == RR_OK) {
+		st = record_cursors(a, m);
 	}
 
-	/* A dropped topic must not come back at a restart. */
-	for (size_t i = m->topic_count; i > 0; i--) {
-		if (rr_apply_find_topic(a, m->topics[i - 1].topic_id) == SIZE_MAX) {
-			st = rr_meta_remove_topic(m, m->topics[i - 1].topic_id);
+	if (st == RR_OK) {
+		st = record_leases(a, m);
+	}
+
+	for (size_t i = 0; i < a->topic_count && st == RR_OK; i++) {
+		st = record_topic(&a->topics[i], m);
+	}
+
+	return st;
+}
+
+/* Without writers: sync every partition here and note its size. */
+static rr_status_t capture_sizes(rr_apply_t *a)
+{
+	size_t topics = a->topic_ops.definitions_only ? 0 : a->topic_count;
+
+	for (size_t t = 0; t < topics; t++) {
+		const apply_topic_t *at = &a->topics[t];
+		rr_meta_topic_t *mt = &a->ckpt.cap.topics[t];
+
+		RR_ASSERT(mt->topic_id == at->id);
+
+		for (uint32_t p = 0; p < at->part_count; p++) {
+			rr_status_t st = rr_segment_sync(at->parts[p].seg);
 
 			if (st != RR_OK) {
 				return st;
 			}
-		}
-	}
 
-	for (size_t i = 0; i < a->topic_count; i++) {
-		st = record_topic(&a->topics[i], m);
-
-		if (st != RR_OK) {
-			return st;
+			mt->active_bytes[p] = rr_segment_size_bytes(at->parts[p].seg);
 		}
 	}
 
 	return RR_OK;
+}
+
+/* Write the captured state c into m. Other fields of m are not touched. */
+static rr_status_t fill_meta(const rr_meta_t *c, rr_meta_t *m)
+{
+	m->applied_index = c->applied_index;
+	m->last_commit_time = c->last_commit_time;
+
+	if (c->topic_id_hwm > m->topic_id_hwm) {
+		m->topic_id_hwm = c->topic_id_hwm;
+	}
+
+	m->applied_members = c->applied_members;
+	m->founded_index = c->founded_index;
+	m->members_changed_index = c->members_changed_index;
+
+	rr_status_t st = rr_meta_set_acl(m, c->acl_version, c->acl_rules, c->acl_count);
+
+	if (st == RR_OK) {
+		st = rr_meta_set_groups(m, c->group_id_hwm, c->groups, c->group_count);
+	}
+
+	if (st == RR_OK) {
+		st = rr_meta_set_prepared(m, c->prepared, c->prepared_count);
+	}
+
+	if (st == RR_OK) {
+		st = rr_meta_set_decided(m, c->decided, c->decided_count);
+	}
+
+	if (st == RR_OK) {
+		st = rr_meta_set_cursors(m, c->cursors, c->cursor_count);
+	}
+
+	if (st == RR_OK) {
+		st = rr_meta_set_leases(m, c->leases, c->lease_count);
+	}
+
+	/* A dropped topic must not come back at a restart. */
+	for (size_t i = m->topic_count; i > 0 && st == RR_OK; i--) {
+		if (rr_meta_find_topic(c, m->topics[i - 1].topic_id) == NULL) {
+			st = rr_meta_remove_topic(m, m->topics[i - 1].topic_id);
+		}
+	}
+
+	for (size_t i = 0; i < c->topic_count && st == RR_OK; i++) {
+		const rr_meta_topic_t *t = &c->topics[i];
+		rr_topic_def_t def;
+
+		st = rr_meta_set_topic(m, t->topic_id, t->next_seq, t->partition_count, t->next_offsets);
+
+		if (st == RR_OK) {
+			st =
+			    rr_meta_set_topic_active_bytes(m, t->topic_id, t->active_bytes, t->partition_count);
+		}
+
+		if (st == RR_OK && rr_meta_topic_def(t, &def)) {
+			st = rr_meta_set_topic_def(m, &def);
+		}
+
+		if (st == RR_OK) {
+			st = rr_meta_set_topic_first_seq(m, t->topic_id, t->first_seq);
+		}
+	}
+
+	return st;
+}
+
+void rr_apply_checkpoint_abandon(rr_apply_t *a)
+{
+	if (a->ckpt.pending) {
+		rr_meta_free(&a->ckpt.cap);
+		a->ckpt.pending = false;
+	}
+}
+
+rr_status_t rr_apply_checkpoint_begin(rr_apply_t *a, uint64_t *index)
+{
+	apply_ckpt_t *ck = &a->ckpt;
+
+	rr_apply_checkpoint_abandon(a);
+
+	if (a->broken) {
+		return RR_ERR_IO;
+	}
+
+	rr_meta_init(&ck->cap, a->ext_group_id);
+	ck->index = a->applied_index;
+	ck->generation++;
+	ck->acks_left = a->writer_count;
+	ck->status = RR_OK;
+	ck->pending = true;
+
+	rr_status_t st = capture_state(a, &ck->cap);
+
+	if (st == RR_OK) {
+		st = a->writer_count == 0 ? capture_sizes(a)
+		                          : rr_apply_writer_post(a, APPLY_WRUN_SYNC, ck->generation);
+	}
+
+	if (st != RR_OK) {
+		rr_apply_checkpoint_abandon(a);
+		return st;
+	}
+
+	*index = ck->index;
+	return RR_OK;
+}
+
+rr_status_t rr_apply_checkpoint_poll(rr_apply_t *a, bool *ready)
+{
+	*ready = false;
+
+	if (!a->ckpt.pending) {
+		return RR_ERR_INVALID;
+	}
+
+	rr_status_t st = rr_apply_writers_poll(a);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	if (a->ckpt.status != RR_OK) {
+		return a->ckpt.status;
+	}
+
+	*ready = a->ckpt.acks_left == 0;
+	return RR_OK;
+}
+
+rr_status_t rr_apply_checkpoint_finish(rr_apply_t *a, rr_meta_t *m)
+{
+	bool ready = false;
+	rr_status_t st = rr_apply_checkpoint_poll(a, &ready);
+
+	if (st == RR_OK && !ready) {
+		return RR_ERR_INVALID;
+	}
+
+	if (st == RR_OK) {
+		st = fill_meta(&a->ckpt.cap, m);
+	}
+
+	rr_apply_checkpoint_abandon(a);
+	return st;
+}
+
+rr_status_t rr_apply_checkpoint(rr_apply_t *a, rr_meta_t *m)
+{
+	uint64_t index = 0;
+	rr_status_t st = rr_apply_checkpoint_begin(a, &index);
+
+	if (st == RR_OK) {
+		st = rr_apply_writers_drain(a);
+	}
+
+	if (st == RR_OK) {
+		return rr_apply_checkpoint_finish(a, m);
+	}
+
+	rr_apply_checkpoint_abandon(a);
+	return st;
 }

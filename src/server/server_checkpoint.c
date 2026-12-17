@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "ratchet/abi/hooks.h"
+#include "ratchet/core/assert.h"
 #include "ratchet/core/log.h"
 #include "ratchet/platform/clock.h"
 #include "ratchet/server/server.h"
@@ -12,11 +13,65 @@
 
 #define SNAP_IDLE_US (60ull * 1000000ull)
 
-rr_status_t rr_server_save_checkpoint(rr_server_group_t *g)
+/* Capture the state at the applied index and queue the writers' sync. Stages the snapshot files. */
+static rr_status_t checkpoint_begin(rr_server_group_t *g)
 {
-	uint64_t start_us = rr_hooks_active() ? rr_hooks_now_us() : 0;
-	rr_status_t st = rr_apply_checkpoint(g->replay.apply, &g->replay.meta);
+	uint64_t index = 0;
 
+	g->ckpt_start_us = rr_hooks_active() ? rr_hooks_now_us() : 0;
+	g->ckpt_term = 0;
+
+	rr_status_t st = rr_apply_checkpoint_begin(g->replay.apply, &index);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	g->ckpt_index = index;
+	g->ckpt_pending = true;
+
+	/* The checkpoint is the state that a snapshot carries; extension files are at index now. */
+	if (g->consensus != NULL && index > 0 && index == rr_consensus_applied_index(g->consensus)) {
+		rr_status_t sn = rr_srvsnap_stage(g, index);
+
+		if (sn == RR_OK) {
+			g->ckpt_term = rr_consensus_applied_term(g->consensus);
+		} else {
+			RR_LOG_WARN("cannot stage or set the snapshot index %llu, status %d",
+			            (unsigned long long) index, (int) sn);
+		}
+	}
+
+	return RR_OK;
+}
+
+/*
+ * Save the pending checkpoint once its writers synced; st is a failure from before. *done is false
+ * while the writers still sync: nothing changed then.
+ */
+static rr_status_t checkpoint_finish(rr_server_group_t *g, rr_status_t st, bool *done)
+{
+	bool ready = st != RR_OK;
+
+	*done = false;
+
+	if (st == RR_OK) {
+		st = rr_apply_checkpoint_poll(g->replay.apply, &ready);
+		ready = ready || st != RR_OK;
+	}
+
+	if (!ready) {
+		return RR_OK;
+	}
+
+	*done = true;
+
+	if (st == RR_OK) {
+		st = rr_apply_checkpoint_finish(g->replay.apply, &g->replay.meta);
+	}
+
+	rr_apply_checkpoint_abandon(g->replay.apply);
+	g->ckpt_pending = false;
 	rr_server_capture_group(g);
 	rr_srvcur_capture(g);
 
@@ -29,19 +84,16 @@ rr_status_t rr_server_save_checkpoint(rr_server_group_t *g)
 		rr_srvheld_note(g);
 	}
 
-	/* The checkpoint is the state that a snapshot carries. */
-	if (st == RR_OK && g->consensus != NULL && g->replay.meta.applied_index > 0 &&
-	    g->replay.meta.applied_index == rr_consensus_applied_index(g->consensus)) {
-		rr_status_t sn = rr_srvsnap_stage(g, g->replay.meta.applied_index);
+	if (st == RR_OK && g->ckpt_term != 0) {
+		RR_ASSERT(g->ckpt_index <= rr_apply_written_index(g->replay.apply));
+
+		rr_status_t sn = rr_consensus_set_snapshot(g->consensus, g->ckpt_index, g->ckpt_term);
 
 		if (sn == RR_OK) {
-			sn = rr_consensus_set_snapshot(g->consensus, g->replay.meta.applied_index,
-			                               rr_consensus_applied_term(g->consensus));
-		}
-
-		if (sn != RR_OK) {
+			rr_srvsnap_stage_done(g, g->ckpt_index);
+		} else {
 			RR_LOG_WARN("cannot stage or set the snapshot index %llu, status %d",
-			            (unsigned long long) g->replay.meta.applied_index, (int) sn);
+			            (unsigned long long) g->ckpt_index, (int) sn);
 		}
 	}
 
@@ -50,17 +102,42 @@ rr_status_t rr_server_save_checkpoint(rr_server_group_t *g)
 		             (int) st);
 	}
 
-	if (start_us != 0) {
+	if (g->ckpt_start_us != 0) {
 		rr_ext_checkpoint_event_t ev = {0};
 
 		ev.size = (uint32_t) sizeof(ev);
 		ev.applied_index = g->replay.meta.applied_index;
-		ev.start_us = start_us;
+		ev.start_us = g->ckpt_start_us;
 		ev.group_id = g->id;
 		ev.group_role = rr_srvext_role(g);
 		rr_hooks_after_checkpoint(&ev, st == RR_OK ? 0 : 1);
 	}
 
+	return st;
+}
+
+void rr_server_checkpoint_abandon(rr_server_group_t *g)
+{
+	if (g->ckpt_pending) {
+		rr_apply_checkpoint_abandon(g->replay.apply);
+		g->ckpt_pending = false;
+	}
+}
+
+rr_status_t rr_server_save_checkpoint(rr_server_group_t *g)
+{
+	bool done = false;
+
+	rr_server_checkpoint_abandon(g);
+
+	rr_status_t st = checkpoint_begin(g);
+
+	if (st == RR_OK) {
+		st = rr_apply_writers_drain(g->replay.apply);
+	}
+
+	st = checkpoint_finish(g, st, &done);
+	RR_ASSERT(done);
 	return st;
 }
 
@@ -243,6 +320,10 @@ static bool visit(struct rr_server *srv, rr_server_group_t *g)
 	bool dirty = (!cluster && g->cur_dirty) ||
 	             rr_consensus_applied_index(g->consensus) != g->replay.meta.applied_index;
 
+	if (!cluster && g->ckpt_pending) {
+		return false;
+	}
+
 	if (!dirty) {
 		submit_compaction(g);
 		return false;
@@ -253,7 +334,14 @@ static bool visit(struct rr_server *srv, rr_server_group_t *g)
 
 	/* Real save time: the node answers nothing while it runs. */
 	bool timed = rr_clock_monotonic_us(&start) == RR_OK;
-	rr_status_t st = cluster ? rr_server_cluster_checkpoint(srv) : rr_server_save_checkpoint(g);
+	bool done = true;
+	rr_status_t st = RR_OK;
+
+	if (cluster) {
+		st = rr_server_cluster_checkpoint(srv);
+	} else {
+		st = checkpoint_finish(g, checkpoint_begin(g), &done);
+	}
 
 	if (timed && rr_clock_monotonic_us(&end) == RR_OK && end - start >= SLOW_SAVE_US) {
 		RR_LOG_WARN("the checkpoint of group %u took %llu ms, and the node answered nothing "
@@ -264,7 +352,7 @@ static bool visit(struct rr_server *srv, rr_server_group_t *g)
 		            (unsigned long long) srv->cfg.global.segment_writeback_ms);
 	}
 
-	if (st == RR_OK) {
+	if (st == RR_OK && done) {
 		submit_compaction(g);
 	}
 
@@ -315,6 +403,31 @@ rr_status_t rr_server_checkpoint_tick(struct rr_server *srv)
 	group_tick(&srv->cluster, now);
 	writeback_tick(srv, now);
 
+	/* Save each pending checkpoint whose writers synced. */
+	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+		if (!g->ckpt_pending) {
+			continue;
+		}
+
+		uint64_t start = 0;
+		uint64_t end = 0;
+		bool done = false;
+
+		/* Real save time: the node answers nothing while it runs. */
+		bool timed = rr_clock_monotonic_us(&start) == RR_OK;
+		rr_status_t st = checkpoint_finish(g, RR_OK, &done);
+
+		if (done && timed && rr_clock_monotonic_us(&end) == RR_OK && end - start >= SLOW_SAVE_US) {
+			RR_LOG_WARN("the checkpoint of group %u took %llu ms, and the node answered nothing "
+			            "meanwhile",
+			            (unsigned) g->id, (unsigned long long) ((end - start) / 1000u));
+		}
+
+		if (done && st == RR_OK) {
+			submit_compaction(g);
+		}
+	}
+
 	if (srv->last_checkpoint_us == 0) {
 		srv->last_checkpoint_us = now;
 		return RR_OK;
@@ -334,6 +447,11 @@ rr_status_t rr_server_checkpoint_tick(struct rr_server *srv)
 }
 
 #ifdef RR_TEST_HOOKS
+void rr_server_test_writer_hold(rr_server_t *srv, bool hold)
+{
+	atomic_store(&srv->test_writer_hold, hold);
+}
+
 void rr_server_test_checkpoint_budget(rr_server_t *srv, uint64_t us)
 {
 	atomic_store(&srv->test_checkpoint_budget, us + 1u);

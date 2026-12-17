@@ -15,6 +15,7 @@
 #include "ratchet/format/txn_payload.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/file.h"
+#include "ratchet/storage/metafile.h"
 #include "ratchet/storage/segment.h"
 #include "ratchet/storage/segment_files.h"
 #include "ratchet/storage/topic_reader.h"
@@ -830,6 +831,135 @@ static int test_writer_failure_stops_the_apply(void)
 	return 0;
 }
 
+/* Apply COMMIT entries first to end - 1 to a (and to r when it is not NULL). */
+static int apply_range(rr_apply_t *r, rr_apply_t *a, uint64_t first, uint64_t end)
+{
+	for (uint64_t n = first; n < end; n++) {
+		rr_txlog_entry_t e;
+
+		CHECK(make_commit(n, 300, KB, &e) == 0);
+		CHECK(r == NULL || rr_apply_entry(r, &e) == RR_OK);
+		CHECK(rr_apply_entry(a, &e) == RR_OK);
+	}
+
+	return 0;
+}
+
+/* The saved state of the topic in w matches the reference: offsets, sequence and file sizes. */
+static int same_checkpoint(const rr_meta_t *ref_m, const rr_meta_t *w_m, uint32_t parts)
+{
+	const rr_meta_topic_t *a = rr_meta_find_topic(ref_m, TOPIC);
+	const rr_meta_topic_t *b = rr_meta_find_topic(w_m, TOPIC);
+
+	CHECK(a != NULL && b != NULL && w_m->applied_index == ref_m->applied_index);
+	CHECK(a->next_seq == b->next_seq && b->partition_count == parts);
+
+	for (uint32_t p = 0; p < parts; p++) {
+		CHECK(b->next_offsets[p] == a->next_offsets[p]);
+		CHECK(b->active_bytes[p] == a->active_bytes[p] && b->active_bytes[p] != 0);
+	}
+
+	return 0;
+}
+
+/* A checkpoint begun at X saves the sizes at X while later runs and rolls keep being written. */
+static int test_checkpoint_at_the_barrier(void)
+{
+	static const uint32_t counts[] = {1, 3};
+
+	for (int manual = 1; manual >= 0; manual--) {
+		for (size_t c = 0; c < sizeof(counts) / sizeof(counts[0]); c++) {
+			rr_topic_def_t d = make_def(8, 64u * KB);
+			rr_apply_t *r;
+			rr_apply_t *w;
+			rr_meta_t mr;
+			rr_meta_t mw;
+			uint64_t index = 0;
+			bool ready = false;
+			bool grew = false;
+
+			CHECK(setup(0, 0) == 0);
+			CHECK(new_apply(&ref, ref_buf, 0, false, &d, &r) == 0);
+			CHECK(new_apply(&app, app_buf, counts[c], manual != 0, &d, &w) == 0);
+			CHECK(apply_range(r, w, 2, 6) == 0);
+			rr_meta_init(&mr, GROUP);
+			rr_meta_init(&mw, GROUP);
+			CHECK(rr_apply_checkpoint(r, &mr) == RR_OK && mr.applied_index == 5);
+			CHECK(rr_apply_checkpoint_begin(w, &index) == RR_OK && index == 5);
+			CHECK(rr_apply_checkpoint_poll(w, &ready) == RR_OK && (!ready || manual == 0));
+			CHECK(apply_range(NULL, w, 6, 10) == 0);
+			CHECK(rr_apply_writeback_all(w) == RR_OK);
+			CHECK(rr_apply_writers_drain(w) == RR_OK);
+			CHECK(rr_apply_checkpoint_poll(w, &ready) == RR_OK && ready);
+			CHECK(rr_apply_checkpoint_finish(w, &mw) == RR_OK);
+			CHECK(same_checkpoint(&mr, &mw, 8) == 0);
+
+			const rr_meta_topic_t *t = rr_meta_find_topic(&mw, TOPIC);
+
+			for (uint32_t p = 0; p < 8; p++) {
+				grew = grew || rr_segment_size_bytes(app.seg[p]) != t->active_bytes[p] ||
+				       app.files[p] > 1;
+			}
+
+			CHECK(grew);
+			CHECK(rr_apply_checkpoint_poll(w, &ready) == RR_ERR_INVALID);
+			rr_meta_free(&mr);
+			rr_meta_free(&mw);
+			rr_apply_destroy(r);
+			rr_apply_destroy(w);
+			clean();
+		}
+	}
+
+	return 0;
+}
+
+/* An abandoned checkpoint's late syncs are ignored; a waiting checkpoint replaces a pending one. */
+static int test_checkpoint_abandon(void)
+{
+	for (int manual = 1; manual >= 0; manual--) {
+		rr_topic_def_t d = make_def(8, 64u * KB);
+		rr_apply_t *r;
+		rr_apply_t *w;
+		rr_meta_t mr;
+		rr_meta_t mw;
+		uint64_t index = 0;
+		bool ready = false;
+
+		CHECK(setup(0, 0) == 0);
+		CHECK(new_apply(&ref, ref_buf, 0, false, &d, &r) == 0);
+		CHECK(new_apply(&app, app_buf, 3, manual != 0, &d, &w) == 0);
+		rr_meta_init(&mr, GROUP);
+		rr_meta_init(&mw, GROUP);
+		CHECK(apply_range(r, w, 2, 4) == 0);
+		CHECK(rr_apply_checkpoint_begin(w, &index) == RR_OK && index == 3);
+		rr_apply_checkpoint_abandon(w);
+		CHECK(rr_apply_checkpoint_poll(w, &ready) == RR_ERR_INVALID);
+		CHECK(apply_range(r, w, 4, 6) == 0);
+		CHECK(rr_apply_checkpoint_begin(w, &index) == RR_OK && index == 5);
+		CHECK(rr_apply_checkpoint(r, &mr) == RR_OK);
+		CHECK(apply_range(r, w, 6, 7) == 0);
+		CHECK(rr_apply_writers_drain(w) == RR_OK);
+		CHECK(rr_apply_checkpoint_finish(w, &mw) == RR_OK);
+		CHECK(same_checkpoint(&mr, &mw, 8) == 0);
+
+		CHECK(apply_range(r, w, 7, 9) == 0);
+		CHECK(rr_apply_checkpoint_begin(w, &index) == RR_OK && index == 8);
+		CHECK(apply_range(r, w, 9, 10) == 0);
+		CHECK(rr_apply_checkpoint(w, &mw) == RR_OK && mw.applied_index == 9);
+		CHECK(rr_apply_checkpoint_poll(w, &ready) == RR_ERR_INVALID);
+		CHECK(rr_apply_checkpoint(r, &mr) == RR_OK);
+		CHECK(same_checkpoint(&mr, &mw, 8) == 0);
+		rr_meta_free(&mr);
+		rr_meta_free(&mw);
+		rr_apply_destroy(r);
+		rr_apply_destroy(w);
+		clean();
+	}
+
+	return 0;
+}
+
 int main(void)
 {
 	rr_header_t h = {
@@ -856,6 +986,8 @@ int main(void)
 	failed |= test_decision_runs_copy();
 	failed |= test_sync_and_stop_drain();
 	failed |= test_writer_failure_stops_the_apply();
+	failed |= test_checkpoint_at_the_barrier();
+	failed |= test_checkpoint_abandon();
 
 	rr_free(values);
 	rr_free(scratch);

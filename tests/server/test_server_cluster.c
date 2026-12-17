@@ -3874,6 +3874,7 @@ static rr_status_t file_count_visit(const char *name, void *ctx)
 static int same_topic_files(int a, int b, const char *topic)
 {
 	int total = 0;
+	bool same = true;
 
 	for (uint32_t p = 0; p < 2; p++) {
 		char da[128];
@@ -3884,14 +3885,79 @@ static int same_topic_files(int a, int b, const char *topic)
 
 		snprintf(da, sizeof(da), ROOT "/n%d/topics/1/%s/%05u", a + 1, topic, (unsigned) p);
 		snprintf(db, sizeof(db), ROOT "/n%d/topics/1/%s/%05u", b + 1, topic, (unsigned) p);
-		CHECK(rr_dir_list(da, cmp_visit, &c) == RR_OK && c.bad == 0);
-		CHECK(rr_dir_list(da, file_count_visit, &na) == RR_OK);
-		CHECK(rr_dir_list(db, file_count_visit, &nb) == RR_OK && na == nb);
+		same = same && rr_dir_list(da, cmp_visit, &c) == RR_OK && c.bad == 0;
+		same = same && rr_dir_list(da, file_count_visit, &na) == RR_OK;
+		same = same && rr_dir_list(db, file_count_visit, &nb) == RR_OK && na == nb;
 		total += c.files;
 	}
 
-	CHECK(total > 2);
-	return 0;
+	if (same && total > 2) {
+		return 0;
+	}
+
+	/* Show where the copies part: each node's files and the saved checkpoint they replay from. */
+	for (int k = 0; k < 2; k++) {
+		int n = k == 0 ? a : b;
+		char dir[128];
+		rr_meta_t m;
+		uint32_t id = 0;
+
+		snprintf(dir, sizeof(dir), ROOT "/n%d/txlog/1", n + 1);
+		fprintf(stderr, "node %d: applied %llu, checkpoint %llu, snapshot %llu\n", n + 1,
+		        (unsigned long long) rr_server_applied_index(srv[n], RR_GROUP_DEFAULT_ID),
+		        (unsigned long long) rr_server_checkpoint_index(srv[n], RR_GROUP_DEFAULT_ID),
+		        (unsigned long long) rr_server_snapshot_index(srv[n], RR_GROUP_DEFAULT_ID));
+
+		if (rr_meta_load(dir, RR_GROUP_DEFAULT_ID, &m) == RR_OK &&
+		    rr_server_topic_find(srv[n], topic, &id) == RR_OK) {
+			const rr_meta_topic_t *t = rr_meta_find_topic(&m, id);
+
+			fprintf(stderr, "  meta.mta applied %llu\n", (unsigned long long) m.applied_index);
+
+			for (uint32_t p = 0; t != NULL && p < t->partition_count; p++) {
+				fprintf(stderr, "  partition %u: next offset %llu, recorded bytes %llu\n",
+				        (unsigned) p, (unsigned long long) t->next_offsets[p],
+				        (unsigned long long) t->active_bytes[p]);
+			}
+		}
+
+		rr_meta_free(&m);
+
+		for (uint32_t p = 0; p < 2; p++) {
+			char pdir[128];
+			uint64_t *bases = NULL;
+			size_t count = 0;
+
+			snprintf(pdir, sizeof(pdir), ROOT "/n%d/topics/1/%s", n + 1, topic);
+
+			if (rr_segment_list(pdir, p, &bases, &count) != RR_OK) {
+				continue;
+			}
+
+			for (size_t i = 0; i < count; i++) {
+				char path[256];
+				rr_file_t f;
+				uint64_t size = 0;
+
+				if (rr_segment_file_path(pdir, p, bases[i], path, sizeof(path)) == RR_OK &&
+				    rr_file_open(path, RR_FILE_READ, &f) == RR_OK) {
+					if (rr_file_size(&f, &size) != RR_OK) {
+						size = 0;
+					}
+
+					rr_file_close(&f);
+				}
+
+				fprintf(stderr, "  partition %u file %llu: %llu bytes\n", (unsigned) p,
+				        (unsigned long long) bases[i], (unsigned long long) size);
+			}
+
+			rr_free(bases);
+		}
+	}
+
+	CHECK(same && total > 2);
+	return 1;
 }
 
 static int same_blob(int a, int b, uint32_t topic_id)
@@ -4189,6 +4255,153 @@ static int test_join_state(void)
 	rr_ext_unload(ext);
 	return 0;
 }
+
+#ifdef RR_TEST_HOOKS
+/* Commit messages first to end - 1 on the leader and wait until every node applied them. */
+static int commit_range(int leader, uint32_t topic_id, uint8_t first, uint8_t end, uint64_t *last)
+{
+	for (uint8_t k = first; k < end; k++) {
+		CHECK(commit_msg(leader, topic_id, k, k, last) == 0);
+	}
+
+	return wait_applied(*last, 15000);
+}
+
+/*
+ * A checkpoint waits for the leader's held writers while commits go on. Once they write it is
+ * saved, and the snapshot index is the checkpoint index, not the later applied index.
+ */
+static int test_checkpoint_writers_held(void)
+{
+	int leader = -1;
+	uint64_t last = 0;
+	uint64_t index = 0;
+	uint32_t topic_id = 0;
+
+	writer_threads = 3;
+	hold_clock();
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(create_topic("orders", &index) == 0);
+	CHECK(wait_applied(index, 15000) == 0);
+	CHECK(rr_server_topic_find(srv[leader], "orders", &topic_id) == RR_OK);
+	CHECK(commit_range(leader, topic_id, 1, 61, &last) == 0);
+
+	/* Saved up to the last commit, so no checkpoint is pending when the writers are held. */
+	CHECK(tick_ms(300) == 0);
+
+	uint64_t saved = rr_server_checkpoint_index(srv[leader], RR_GROUP_DEFAULT_ID);
+
+	CHECK(saved == rr_server_applied_index(srv[leader], RR_GROUP_DEFAULT_ID));
+	rr_server_test_writer_hold(srv[leader], true);
+	CHECK(commit_range(leader, topic_id, 61, 81, &last) == 0);
+	CHECK(tick_ms(300) == 0);
+	CHECK(commit_range(leader, topic_id, 81, 91, &last) == 0);
+	CHECK(rr_server_checkpoint_index(srv[leader], RR_GROUP_DEFAULT_ID) == saved);
+	CHECK(rr_server_snapshot_index(srv[leader], RR_GROUP_DEFAULT_ID) <= saved);
+	rr_server_test_writer_hold(srv[leader], false);
+
+	for (uint64_t end = now_ms() + rrt_ms(15000);
+	     rr_server_checkpoint_index(srv[leader], RR_GROUP_DEFAULT_ID) == saved;) {
+		CHECK(now_ms() < end && step() == 0);
+	}
+
+	uint64_t at = rr_server_checkpoint_index(srv[leader], RR_GROUP_DEFAULT_ID);
+
+	CHECK(at > saved && at < last);
+	CHECK(rr_server_snapshot_index(srv[leader], RR_GROUP_DEFAULT_ID) == at);
+	writer_threads = 0;
+	return 0;
+}
+
+/* A term saved while a follower's checkpoint waits for its writers stays in the saved file. */
+static int test_checkpoint_keeps_new_term(void)
+{
+	int leader = -1;
+	int next = -1;
+	uint64_t last = 0;
+	uint64_t index = 0;
+	uint32_t topic_id = 0;
+	rr_meta_t m;
+	char dir[96];
+
+	writer_threads = 3;
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(create_topic("orders", &index) == 0);
+	CHECK(wait_applied(index, 15000) == 0);
+	CHECK(rr_server_topic_find(srv[leader], "orders", &topic_id) == RR_OK);
+	CHECK(commit_range(leader, topic_id, 1, 11, &last) == 0);
+	CHECK(tick_ms(300) == 0);
+
+	int f = (leader + 1) % NODES;
+	uint64_t saved = rr_server_checkpoint_index(srv[f], RR_GROUP_DEFAULT_ID);
+	uint64_t term = rr_server_term(srv[f], RR_GROUP_DEFAULT_ID);
+
+	rr_server_test_writer_hold(srv[f], true);
+	CHECK(commit_range(leader, topic_id, 11, 21, &last) == 0);
+	CHECK(tick_ms(300) == 0);
+	CHECK(rr_server_checkpoint_index(srv[f], RR_GROUP_DEFAULT_ID) == saved);
+	rr_server_destroy(srv[leader]);
+	srv[leader] = NULL;
+	CHECK(wait_leader(&next) == 0 && next != leader);
+	CHECK(rr_server_term(srv[f], RR_GROUP_DEFAULT_ID) > term);
+	rr_server_test_writer_hold(srv[f], false);
+
+	for (uint64_t end = now_ms() + rrt_ms(15000);
+	     rr_server_checkpoint_index(srv[f], RR_GROUP_DEFAULT_ID) == saved; sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	snprintf(dir, sizeof(dir), ROOT "/n%d/txlog/1", f + 1);
+	CHECK(rr_meta_load(dir, RR_GROUP_DEFAULT_ID, &m) == RR_OK);
+	CHECK(m.applied_index > saved && m.term == rr_server_term(srv[f], RR_GROUP_DEFAULT_ID));
+	rr_meta_free(&m);
+	CHECK(rr_server_create(&cfgs[leader], &srv[leader]) == RR_OK);
+	writer_threads = 0;
+	return 0;
+}
+
+/* A node joins by snapshot while the leader's writers are held, and ends with its files. */
+static int test_join_snapshot_writers_held(void)
+{
+	int leader = -1;
+	uint64_t last = 0;
+	uint64_t index = 0;
+	uint32_t topic_id = 0;
+	size_t count = 0;
+
+	writer_threads = 3;
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(create_small_topic("orders", &index) == 0);
+	CHECK(wait_applied(index, 15000) == 0);
+	CHECK(rr_server_topic_find(srv[leader], "orders", &topic_id) == RR_OK);
+	CHECK(commit_range(leader, topic_id, 1, 61, &last) == 0);
+	CHECK(wait_for(log_cut, leader, 0, 15000) == 0);
+	rr_server_test_writer_hold(srv[leader], true);
+	CHECK(commit_range(leader, topic_id, 61, 81, &last) == 0);
+	CHECK(join_cut_default(true) == 0);
+	rr_server_test_cut_group(srv[3], RR_GROUP_DEFAULT_ID, false);
+
+	uint64_t end = now_ms() + rrt_ms(60000);
+	uint32_t id4 = 0;
+
+	while (now_ms() < end && (voting_of(leader, node_id_of(3), &count) != 1 ||
+	                          rr_server_topic_find(srv[3], "orders", &id4) != RR_OK)) {
+		CHECK(tick_all() == 0);
+		sleep_ms(1);
+	}
+
+	CHECK(id4 == topic_id && first_log_index(3) > 1);
+	rr_server_test_writer_hold(srv[leader], false);
+	CHECK(commit_range(leader, topic_id, 120, 121, &last) == 0);
+	CHECK(rr_server_applied_index(srv[3], RR_GROUP_DEFAULT_ID) >= last);
+	CHECK(same_topic_files(leader, 3, "orders") == 0);
+	writer_threads = 0;
+	return 0;
+}
+#endif
 
 /* A snapshot joiner restarts on its port and catches up from the leader, which it must reach. */
 static int test_join_restart(void)
@@ -11886,6 +12099,9 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(founding_held),
     RRT_HOOK_CASE(stale_member_backlog),
     RRT_CASE(join_snapshot),
+    RRT_HOOK_CASE(checkpoint_writers_held),
+    RRT_HOOK_CASE(join_snapshot_writers_held),
+    RRT_HOOK_CASE(checkpoint_keeps_new_term),
     RRT_CASE(cursors),
     RRT_CASE(local_cursor_restart),
     RRT_CASE(cursor_frame_dropped),

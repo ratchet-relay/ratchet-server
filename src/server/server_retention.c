@@ -134,6 +134,9 @@ rr_status_t rr_server_detach_files(void *ctx, const rr_topic_def_t *def, uint32_
 	ev.group_id = g->id;
 	ev.group_role = ev.start_us != 0 ? rr_srvext_role(g) : 0u;
 
+	/* A pending checkpoint names the files this deletes. */
+	rr_server_checkpoint_abandon(g);
+
 	rr_status_t st = detach_files(g, def, part, floor_offset, &ev);
 
 	if (ev.start_us != 0 && (ev.files > 0 || st != RR_OK)) {
