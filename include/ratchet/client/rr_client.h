@@ -46,7 +46,10 @@ typedef enum rrc_status {
 	RRC_ERR_REDIRECTS = -8, /* still redirected after max_redirects redirects */
 	RRC_ERR_IDENTITY = -9,  /* the server certificate does not carry the expected server_id */
 	RRC_ERR_REJECTED = -10, /* a validate hook of an extension rejected a publish */
-	RRC_ERR_ENDED = -11     /* the subscription ended for good: see rrc_consumer_server_error */
+	RRC_ERR_ENDED = -11,    /* the subscription ended for good: see rrc_consumer_server_error */
+	RRC_ERR_FULL = -12,     /* max_in_flight publishes are unanswered: nothing was sent */
+	RRC_ERR_PENDING = -13,  /* sent publishes are unanswered: poll them; nothing was sent */
+	RRC_ERR_REDIRECT = -14  /* a sent publish reached a node that does not lead its topic */
 } rrc_status_t;
 
 /* The codes of an ERROR frame. A code that is not listed here is passed through as a number. */
@@ -362,6 +365,50 @@ typedef struct rrc_header {
 rrc_status_t rrc_publish(rrc_conn_t *conn, const char *topic, const uint8_t *id, const void *key,
                          size_t key_len, const void *value, size_t value_len,
                          const rrc_header_t *headers, size_t header_count, int *result);
+
+/*
+ * Publish without waiting: rrc_publish_send writes one PUBLISH and returns, and rrc_publish_poll
+ * gives the answers later, in send order. Each answer still comes after the commit, as for
+ * rrc_publish. A connection with sent publishes unanswered refuses every other request with
+ * RRC_ERR_PENDING and sends nothing: poll until rrc_publish_pending is 0. rrc_close drops the
+ * answers that were not polled.
+ */
+
+/* The answer to one sent publish. */
+typedef struct rrc_publish_done {
+	uint64_t tag;         /* the tag given to rrc_publish_send */
+	int status;           /* RRC_OK, or why the message may not be stored: see below */
+	int result;           /* RRC_PUBLISH_OK or RRC_PUBLISH_CONFLICT when status is RRC_OK */
+	int server_error;     /* the RRC_SRV_* code when status is RRC_ERR_SERVER */
+	uint32_t reject_code; /* the extension's code when status is RRC_ERR_REJECTED */
+} rrc_publish_done_t;
+
+/*
+ * Send one message as rrc_publish does, with the same checks (RRC_ERR_ARG, nothing sent), and
+ * return once it is written. tag comes back in its answer. RRC_ERR_FULL when max_in_flight of
+ * rrc_server_info are unanswered. A closed link is opened again only when no publish is
+ * unanswered. A write that fails or times out closes the link: this message is not sent, and every
+ * unanswered one is answered with that status.
+ */
+rrc_status_t rrc_publish_send(rrc_conn_t *conn, const char *topic, const uint8_t *id,
+                              const void *key, size_t key_len, const void *value, size_t value_len,
+                              const rrc_header_t *headers, size_t header_count, uint64_t tag);
+
+/*
+ * Give up to cap answers into out, in send order, and their number in *count. Waits up to wait_ms
+ * for the first one only; returns at once when none is unanswered. Statuses of an answer:
+ * RRC_ERR_SERVER (server_error), RRC_ERR_REJECTED (reject_code; the extension and text of the last
+ * one given are rrc_last_rejection), RRC_ERR_REDIRECT (the node of the last one given is
+ * rrc_redirect_target; the link stays open), and RRC_ERR_IO, RRC_ERR_TIMEOUT or RRC_ERR_PROTOCOL
+ * when the link was lost or closed: the outcome is unknown, so publish again with the same id
+ * (RRC_PUBLISH_CONFLICT means it was stored). After a lost link, the next send opens it again.
+ * Returns RRC_ERR_ARG for a NULL argument or cap 0, else RRC_OK.
+ */
+rrc_status_t rrc_publish_poll(rrc_conn_t *conn, uint32_t wait_ms, rrc_publish_done_t *out,
+                              size_t cap, size_t *count);
+
+/* Sent publishes whose answer rrc_publish_poll has not given yet. */
+size_t rrc_publish_pending(const rrc_conn_t *conn);
 
 #define RRC_ALTER_RETENTION 1u
 #define RRC_ALTER_MAX_MESSAGE 2u
@@ -820,6 +867,12 @@ typedef struct rrc_rejection {
 
 /* The last rejection on this connection. code is 0 unless the last request was rejected. */
 const rrc_rejection_t *rrc_last_rejection(const rrc_conn_t *conn);
+
+/*
+ * The node named by the last RRC_ERR_REDIRECT answer that rrc_publish_poll gave. *host stays valid
+ * until the next poll or rrc_close. RRC_ERR_ARG for a NULL argument or when there is none.
+ */
+rrc_status_t rrc_redirect_target(const rrc_conn_t *conn, const char **host, uint16_t *port);
 
 /*
  * Read the ACL rules. A caller without admin on "*" reads the rules whose principal pattern

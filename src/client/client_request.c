@@ -35,6 +35,10 @@ rrc_status_t rrci_request(rrc_conn_t *c, uint8_t type, const uint8_t *body, size
 {
 	uint32_t id = len >= 4 ? rr_get_le32(body) : 0;
 
+	if (c->pub_count != 0) {
+		return RRC_ERR_PENDING;
+	}
+
 	c->server_error = RRC_SRV_NONE;
 	memset(&c->rejection, 0, sizeof(c->rejection));
 

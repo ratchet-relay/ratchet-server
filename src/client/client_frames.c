@@ -21,12 +21,20 @@ uint32_t rrcf_next_id(rrc_conn_t *c)
 
 rrc_status_t rrcf_send(rrc_conn_t *c, uint8_t type, const uint8_t *body, size_t len)
 {
+	if (c->pub_count != 0) {
+		return RRC_ERR_PENDING;
+	}
+
 	return c->ssl == NULL ? RRC_ERR_IO : rrci_link_send(c, type, body, len);
 }
 
 rrc_status_t rrcf_recv_wait(rrc_conn_t *c, uint32_t wait_ms, rrcf_buf_t *buf, uint8_t *type,
                             size_t *len)
 {
+	if (c->pub_count != 0) {
+		return RRC_ERR_PENDING;
+	}
+
 	if (c->ssl == NULL) {
 		return RRC_ERR_IO;
 	}

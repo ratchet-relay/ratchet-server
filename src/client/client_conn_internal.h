@@ -19,6 +19,21 @@
 /* The longest reply body that the library reads: it covers every reply it asks for. */
 #define RRC_REPLY_MAX 1024u
 
+/* A sent publish that has no answer yet. */
+typedef struct rrci_pub_slot {
+	uint64_t tag;
+	uint32_t request_id;
+} rrci_pub_slot_t;
+
+/*
+ * A receive buffer that grows in steps to the largest body read, at most RR_NET_CLIENT_BODY_MAX:
+ * the header of a larger frame does not decode. Zero the struct to start.
+ */
+typedef struct rrci_buf {
+	uint8_t *data;
+	size_t cap;
+} rrci_buf_t;
+
 struct rrc_conn {
 	rr_socket_t sock;
 	SSL_CTX *ctx;
@@ -37,6 +52,15 @@ struct rrc_conn {
 	int server_error;
 	rrc_rejection_t rejection;
 	rrc_server_info_t info;
+	rrci_pub_slot_t *pub_ring; /* pub_cap slots; pub_count from pub_head are unanswered */
+	uint32_t pub_cap;
+	uint32_t pub_head;
+	uint32_t pub_count;
+	uint32_t pub_lost; /* the first pub_lost of them are answered pub_lost_status */
+	rrc_status_t pub_lost_status;
+	rrci_buf_t pub_buf;
+	uint16_t redirect_port;
+	char redirect_host[RR_NET_HOST_MAX + 1]; /* of the last RRC_ERR_REDIRECT given, else empty */
 };
 
 /* Copy a string with rr_alloc. NULL in, NULL out. */
@@ -63,15 +87,6 @@ rrc_status_t rrci_link_send(rrc_conn_t *c, uint8_t type, const uint8_t *body, si
  */
 rrc_status_t rrci_link_recv(rrc_conn_t *c, uint8_t *type, uint8_t *body, size_t cap, size_t *len);
 
-/*
- * A receive buffer that grows in steps to the largest body read, at most RR_NET_CLIENT_BODY_MAX:
- * the header of a larger frame does not decode. Zero the struct to start.
- */
-typedef struct rrci_buf {
-	uint8_t *data;
-	size_t cap;
-} rrci_buf_t;
-
 #define RRCI_BUF_STEP_BYTES (64u * 1024u)
 
 /* The frame type rrci_link_recv_wait gives when no frame started in time. No frame has it. */
@@ -94,6 +109,15 @@ rrc_status_t rrci_link_recv_wait(rrc_conn_t *c, uint32_t wait_ms, rrci_buf_t *bu
  */
 rrc_status_t rrci_request(rrc_conn_t *c, uint8_t type, const uint8_t *body, size_t len,
                           uint8_t reply_type, uint8_t *reply, size_t cap, size_t *reply_len);
+
+/*
+ * Check a publish as rrc_publish does and encode its PUBLISH body with request_id into *body, an
+ * rr_alloc block for rr_free. RRC_ERR_ARG for a bad argument or a frame above max_frame_bytes.
+ */
+rrc_status_t rrci_publish_encode(const rrc_conn_t *c, const char *topic, const uint8_t *id,
+                                 const void *key, size_t key_len, const void *value,
+                                 size_t value_len, const rrc_header_t *headers, size_t header_count,
+                                 uint32_t request_id, uint8_t **body, size_t *len);
 
 /* A NODE_LIST_OK or GROUP_INFO member row as the public node row. */
 void rrci_node_copy(const rr_net_node_row_t *r, rrc_node_t *out);

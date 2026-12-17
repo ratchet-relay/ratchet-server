@@ -18,6 +18,7 @@ add_library(rr_client_objs OBJECT
 	client_link.c
 	client_message.c
 	client_publish.c
+	client_publish_async.c
 	client_request.c
 	client_sample.c
 	client_topic.c

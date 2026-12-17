@@ -3420,6 +3420,133 @@ static int test_cluster_headers(void)
 	return 0;
 }
 
+/* Send message n of publish_n's form without waiting; its tag is n. */
+static rrc_status_t send_n(rrc_conn_t *c, const char *topic, uint32_t n, uint8_t tag)
+{
+	uint8_t id[RRC_ID_BYTES];
+	char key[16];
+	char value[32];
+
+	message_id(n, tag, id);
+	snprintf(key, sizeof(key), "k%u", (unsigned) n);
+	snprintf(value, sizeof(value), "value-%u", (unsigned) n);
+	return rrc_publish_send(c, topic, id, key, strlen(key), value, strlen(value), NULL, 0, n);
+}
+
+/* Poll until want answers are in out, or 20 s pass. */
+static int poll_answers(rrc_conn_t *c, rrc_publish_done_t *out, size_t want)
+{
+	size_t got = 0;
+	uint64_t end = now_ms() + 20000u;
+
+	while (got < want) {
+		size_t n = 0;
+
+		CHECK(now_ms() < end);
+		CHECK(rrc_publish_poll(c, 1000, out + got, want - got, &n) == RRC_OK);
+		got += n;
+	}
+
+	return 0;
+}
+
+/*
+ * Publish message 1 on the node at port without waiting: *leader gets the connection when the node
+ * stored it, *redirected is set when the node named another one.
+ */
+static int probe_node(const rrc_options_t *o, rrc_conn_t **leader, int *redirected)
+{
+	rrc_conn_t *c = NULL;
+	rrc_publish_done_t d;
+	const char *host = NULL;
+	uint16_t port = 0;
+
+	for (int attempt = 0; attempt < 300; attempt++) {
+		CHECK(rrc_connect(o, &c) == RRC_OK);
+		CHECK(send_n(c, "ct_window", 1, 0x77) == RRC_OK);
+		CHECK(poll_answers(c, &d, 1) == 0 && d.tag == 1);
+
+		if (d.status == RRC_ERR_REDIRECT) {
+			CHECK(rrc_redirect_target(c, &host, &port) == RRC_OK && port != o->port);
+			*redirected = 1;
+			rrc_close(c);
+			return 0;
+		}
+
+		if (d.status == RRC_OK) {
+			*leader = c;
+			return 0;
+		}
+
+		CHECK(transient(d.status, d.server_error));
+		rrc_close(c);
+		rr_clock_sleep_ms(50);
+	}
+
+	return 1;
+}
+
+/*
+ * A full window on the leader: every answer comes back in send order, a repeat of each id is a
+ * conflict, and the messages are stored in send order. A follower answers with a redirect.
+ */
+static int test_cluster_publish_window(void)
+{
+	opt_t a;
+	opt_t u[TC_NODES];
+	rrc_conn_t *admin = NULL;
+	rrc_conn_t *leader = NULL;
+	rrc_consumer_t *c = NULL;
+	rrc_publish_done_t d[RR_NET_CLIENT_IN_FLIGHT_MAX];
+	int redirected = 0;
+	int code = 0;
+
+	CHECK(start_cluster() == 0);
+	cluster_opts(&a, tc_ports[0], "admin");
+	CHECK(rrc_connect(&a.o, &admin) == RRC_OK);
+	CHECK(create_topic(admin, "ct_window") == 0);
+
+	for (size_t i = 0; i < TC_NODES; i++) {
+		rrc_conn_t *found = NULL;
+
+		cluster_opts(&u[i], tc_ports[i], "user");
+		CHECK(probe_node(&u[i].o, &found, &redirected) == 0);
+
+		if (found != NULL && leader == NULL) {
+			leader = found;
+		} else {
+			rrc_close(found);
+		}
+	}
+
+	CHECK(leader != NULL && redirected);
+
+	uint32_t window = rrc_server_info(leader)->max_in_flight;
+
+	CHECK(window >= 2 && window <= RR_NET_CLIENT_IN_FLIGHT_MAX);
+
+	for (int round = 0; round < 2; round++) {
+		for (uint32_t n = 2; n < window + 2u; n++) {
+			CHECK(send_n(leader, "ct_window", n, 0x77) == RRC_OK);
+		}
+
+		CHECK(send_n(leader, "ct_window", window + 2u, 0x77) == RRC_ERR_FULL);
+		CHECK(poll_answers(leader, d, window) == 0 && rrc_publish_pending(leader) == 0);
+
+		for (uint32_t i = 0; i < window; i++) {
+			CHECK(d[i].tag == i + 2u && d[i].status == RRC_OK);
+			CHECK(d[i].result == (round == 0 ? RRC_PUBLISH_OK : RRC_PUBLISH_CONFLICT));
+		}
+	}
+
+	CHECK(open_settled(&u[0].o, "ct_window", "app", NULL, &c, &code) == RRC_OK);
+	CHECK(read_range(c, 1, window + 1u, 0x77) == 0);
+	rrc_consumer_close(c);
+	rrc_close(leader);
+	rrc_close(admin);
+	return 0;
+}
+
 /* A view whose block does not hold what its count says is refused, never read past. */
 static int test_message_header_bounds(void)
 {
@@ -3488,6 +3615,7 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(cluster_leader_transfer),
     RRT_CASE(cluster_ping_keeps_link),
     RRT_CASE(cluster_headers),
+    RRT_CASE(cluster_publish_window),
     RRT_CASE(fake_headers),
     RRT_CASE(fake_bad_headers),
     RRT_CASE(message_header_bounds),

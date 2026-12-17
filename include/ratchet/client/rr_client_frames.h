@@ -25,12 +25,13 @@ void rrcf_buf_free(rrcf_buf_t *b);
 /* The request id for the next request of the connection. */
 uint32_t rrcf_next_id(rrc_conn_t *c);
 
-/* Send one frame. Blocks until it is written. */
+/* Send one frame. Blocks until it is written. RRC_ERR_PENDING while publishes are unanswered. */
 rrc_status_t rrcf_send(rrc_conn_t *c, uint8_t type, const uint8_t *body, size_t len);
 
 /*
  * Wait up to wait_ms for a frame to start, then read it whole into buf. RRC_OK with *type 0 when
- * none started. A PING is answered and skipped.
+ * none started. A PING is answered and skipped. RRC_ERR_PENDING while sent publishes are
+ * unanswered: their answers are for rrc_publish_poll.
  */
 rrc_status_t rrcf_recv_wait(rrc_conn_t *c, uint32_t wait_ms, rrcf_buf_t *buf, uint8_t *type,
                             size_t *len);
