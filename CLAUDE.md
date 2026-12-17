@@ -15,7 +15,7 @@ This document provides guidance for generating and reviewing code in the Ratchet
 - Cut work into small slices that fit one short session.
 - For a new API, wire frame, format or design, state the plan and get a yes before you build it. Take the first or recommended option for anything already decided.
 - When a safety check, limit or guard is disabled for a mutation test, say so before and after.
-- A change that a client can see adds an entry to `CLIENT-CHANGES.md` in the same commit: a client frame, error code or limit in `include/ratchet/net/protocol.h`, a function, struct or constant in `include/ratchet/client/rr_client.h`, or the behavior of an existing client request.
+- A change that a client can see adds an entry to `CLIENT-CHANGES.md` in the same commit: a client frame, error code or limit in `include/ratchet/net/protocol.h`, a function, struct or constant in `include/ratchet/client/rr_client.h`, or the behavior of an existing client request. The entry header names the pull request as `PR <n>`, never the commit.
 - Run these gates on every change: `clang-format` on the changed files, `clang-tidy -p build`, a `build-san` run (ASan and UBSan), a `build-tsan` run for threaded code, and a mutation check on each rule that guards something.
 
 ---

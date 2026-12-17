@@ -18,7 +18,9 @@ Frames between nodes are not listed: no client sends or receives them.
 
 ## How to read an entry
 
-Each entry has the date, the commit, and the kind of change. "Impact" is one of:
+Each entry has the date, where the change came in, and the kind of change. An entry names its
+pull request, as `PR 295`: the merge commit does not exist yet when the entry is written.
+Older entries name the merge commit. "Impact" is one of:
 
 - Required: an SDK that does nothing may misbehave.
 - Optional: something new an SDK may support.
@@ -36,7 +38,7 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
-### 2026-12-16 · (this commit) · Protocol and C API: INDEX_STALLED
+### 2026-12-16 · 41ec0d8 · Protocol and C API: INDEX_STALLED
 
 - The id index of a sealed partition file is now written by a background thread of the node.
   When one has waited 60 s or more (disk errors, a hung disk), the node's health is `DEGRADED`
@@ -48,7 +50,7 @@ Newest first.
   the reason.
 - Impact: optional. Show the new reason bit.
 
-### 2026-12-16 · (this commit) · C API and server behavior: RRC_ERR_TLS when a node refuses the client certificate
+### 2026-12-16 · 040b7ad · C API and server behavior: RRC_ERR_TLS when a node refuses the client certificate
 
 - Before: a node that refused the client certificate (from a CA it does not trust, revoked,
   expired, or none) made `rrc_connect`, `rrc_consumer_open` and any later call return
@@ -72,7 +74,7 @@ Newest first.
 - Impact: Required for an SDK that maps `RRC_ERR_IO` to a retryable connection error and tests
   a refused certificate (it now gets `RRC_ERR_TLS`). Optional otherwise.
 
-### 2026-12-16 · (this commit) · Protocol, server behavior and C API: STANDBY for a seek from a standby
+### 2026-12-16 · 13dd4bf · Protocol, server behavior and C API: STANDBY for a seek from a standby
 
 - Before: a `SEEK` from a consumer that is not the active one of its subscription name was
   answered `BAD_REQUEST`, the same code as a bad argument.
@@ -95,7 +97,7 @@ Newest first.
   `STANDBY` instead). Optional otherwise: the ERROR frame passes any code through, so an older
   client sees 44 as an unknown server error.
 
-### 2026-12-15 · (this commit) · Server behavior and C API: a repeated header name is refused
+### 2026-12-15 · 21405ea · Server behavior and C API: a repeated header name is refused
 
 - Before: a PUBLISH could repeat a header name, and `rrc_publish` sent such headers.
 - Server behavior: a PUBLISH whose header block repeats a name is refused with `BAD_REQUEST`,
@@ -111,7 +113,7 @@ Newest first.
 - Impact: Required for an SDK that lets a caller repeat a name; check it before sending, or map
   the refusal. None otherwise.
 
-### 2026-12-15 · (this commit) · C API: rrc_sample returns message headers
+### 2026-12-15 · 6da5263 · C API: rrc_sample returns message headers
 
 - Before: `rrc_sample` dropped the header block that SAMPLE_OK carries ("Headers are not
   returned").
@@ -125,12 +127,12 @@ Newest first.
 - No protocol or server change: SAMPLE_OK always carried the block.
 - Impact: Optional. Code that allocates `rrc_sample_t` needs a rebuild for the new size.
 
-### 2026-12-15 · (this commit) · Protocol: pipelining, SERVER_HELLO max in flight
+### 2026-12-15 · 2459857 · Protocol: pipelining, SERVER_HELLO max in flight
 
 - Protocol (Required): `SERVER_HELLO` grows from 36 to 40 bytes: `max in flight (4)` is
   appended (`RR_NET_SERVER_HELLO_BYTES` 40). Decoders stay strict: a 36-byte hello is CORRUPT for
-  this commit's decoders, and a 40-byte hello for older ones. An SDK and every fake server that
-  builds a hello by hand must change with the server.
+  the decoders from 2459857 on, and a 40-byte hello for older ones. An SDK and every fake server
+  that builds a hello by hand must change with the server.
 - Protocol (Optional): a client may send up to `max in flight` requests before it reads a reply
   (1 to `RR_NET_CLIENT_IN_FLIGHT_MAX` 256; `[server] client_max_in_flight`, default 16). ACK and a
   PUBLISH with ack mode NONE count; PING and PONG do not. Replies come in request order; feed
@@ -151,7 +153,7 @@ Newest first.
 - C API (Optional): `rrc_server_info_t` gains `uint32_t max_in_flight` at the end. The librr_client
   API still sends one request at a time.
 
-### 2026-12-15 · (this commit) · C API: message headers on rrc_publish and consumed messages
+### 2026-12-15 · 72343d1 · C API: message headers on rrc_publish and consumed messages
 
 - Before: `rrc_publish` always sent an empty header block, and `rrc_consumer_next` dropped the
   header block of each delivered message. No C call could send or read headers.
@@ -173,7 +175,7 @@ Newest first.
 - Impact: Required for every caller of `rrc_publish`: add `NULL, 0` before `result`. Optional
   otherwise: a consumer may read the headers.
 
-### 2026-12-15 · (this commit) · C API: a consumer reconnects; rrc_consumer_ping
+### 2026-12-15 · b7d21a5 · C API: a consumer reconnects; rrc_consumer_ping
 
 - Before: after any failure other than an end for good, the connection of an `rrc_consumer_t`
   stayed closed, and every later `rrc_consumer_next`, `ack`, `ack_to` and `seek` returned
@@ -215,7 +217,7 @@ Newest first.
   `rrc_not_taken` marks), and read `rrc_consumer_reconnects` instead of counting opens. A caller
   that relied on `next` returning `RRC_ERR_IO` forever after a failure now sees it reconnect.
 
-### 2026-12-15 · (this commit) · Server behavior: each BATCH entry carries the redelivered flag
+### 2026-12-15 · 9fe9e03 · Server behavior: each BATCH entry carries the redelivered flag
 
 - Before: in a `BATCH` the server set `RR_NET_DELIVER_REDELIVERED` only in the head, from the
   first entry; the entry flags held only `TXN_FIRST` and `TXN_LAST`. `librr_client` reads the
@@ -225,7 +227,7 @@ Newest first.
 - Impact: Required for an SDK that reads the head flag for the whole batch: read it per entry,
   since one batch can hold messages sent before and new ones. `librr_client` needs no change.
 
-### 2026-12-15 · (this commit) · C API: rrc_consumer_open gives a refused hello's code
+### 2026-12-15 · 7f8e24b · C API: rrc_consumer_open gives a refused hello's code
 
 - Before: when the node refused the hello (for example with `STOPPING` during a restart) and
   `server_error` was not NULL, `rrc_consumer_open` read through a NULL connection and crashed
@@ -235,7 +237,7 @@ Newest first.
 - Impact: Optional. An SDK that opened with `server_error` NULL to avoid the crash, and found
   the code another way, can pass `server_error` again.
 
-### 2026-12-15 · (this commit) · Protocol, C API and server behavior: a full log disk waits; LOG_FULL
+### 2026-12-15 · 1897c7c · Protocol, C API and server behavior: a full log disk waits; LOG_FULL
 
 - Before: a node whose log of a data group found the disk full held that group out until rrd
   restarted: its clients were redirected to the other nodes. A full disk in the cluster group's
@@ -255,7 +257,7 @@ Newest first.
 - Impact: optional. Show the new reason bit. An SDK that already retries `BUSY` needs nothing;
   a single node with a full disk answers `BUSY` until space is freed.
 
-### 2026-12-15 · (this commit) · C API: pkg-config modules librr_client and librr_protobuf
+### 2026-12-15 · 982eb26 · C API: pkg-config modules librr_client and librr_protobuf
 
 - C API: `cmake --install` puts `librr_client.pc` and `librr_protobuf.pc` in
   `<libdir>/pkgconfig`. `pkg-config --cflags --libs librr_client` gives the include root (for
@@ -263,7 +265,7 @@ Newest first.
   library folder, which differs by distribution. `Version` is the project version. Neither
   module needs OpenSSL flags: the shared libraries link it themselves. Impact: Optional.
 
-### 2026-12-15 · (this commit) · Server behavior: a client that reads nothing is cut by a stall time
+### 2026-12-15 · 4b594b3 · Server behavior: a client that reads nothing is cut by a stall time
 
 - Before: one thread served each connection and wrote each reply or message with a blocking
   write of up to 10 s; a client that took no byte for 10 s during one write was closed. While
@@ -285,7 +287,7 @@ Newest first.
   while it is behind on reading, and a stalled client is cut after the configured time instead
   of a fixed 10 s.
 
-### 2026-12-15 · (this commit) · C API: rrc_version
+### 2026-12-15 · c426c8a · C API: rrc_version
 
 - C API: new `rrc_version()`: the version the loaded library was built as, packed as
   `RRC_VERSION_MAJOR << 16 | RRC_VERSION_MINOR`. It takes no arguments, allocates nothing and is
@@ -295,7 +297,7 @@ Newest first.
   check that the library it loaded matches the header it compiled against:
   `rrc_version() == RRC_VERSION`. Impact: Optional.
 
-### 2026-12-14 · (this commit) · Server behavior: handshakes run side by side; no reset on a burst
+### 2026-12-14 · f5f4cce · Server behavior: handshakes run side by side; no reset on a burst
 
 - Before: the server ran one TLS handshake at a time. A client waited behind every connection
   still in its handshake, each for up to `[server] handshake_timeout`, and the listen queue held
@@ -309,7 +311,7 @@ Newest first.
 - Impact: None. A client that connects during a burst or next to a slow peer sees a faster
   handshake and fewer resets.
 
-### 2026-12-14 · (this commit) · C API behavior: a call answers once; rrc_not_taken
+### 2026-12-14 · 1c336e6 · C API behavior: a call answers once; rrc_not_taken
 
 - C API behavior: the library no longer waits and retries inside a call. Before, a request that
   got `NO_LEADER` was sent again up to `max_redirects` (5) times with waits of 100 to 500 ms
@@ -332,7 +334,7 @@ Newest first.
   library's `NO_LEADER` tries could pass it by about 1.5 s). `rr_health` on `NO_LEADER` now
   answers after one request, still with exit 3. Impact: None.
 
-### 2026-12-14 · (this commit) · C API and tool behavior: rrc_connect_ex, rrc_set_timeout; the tools retry what was not taken
+### 2026-12-14 · 57d03cc · C API and tool behavior: rrc_connect_ex, rrc_set_timeout; the tools retry what was not taken
 
 - C API: new `rrc_connect_ex(opts, &conn, &server_error)`: as `rrc_connect`, and when the node
   refuses the hello (`RRC_ERR_SERVER`) it gives the code, `RRC_SRV_STOPPING` or
@@ -355,7 +357,7 @@ Newest first.
   retried and gives 8, no longer 1. `rr_cluster resolve-txn` no longer says "the outcome is
   unknown" on a refusal. Impact: None for SDKs; scripts that test exit codes.
 
-### 2026-12-14 · (this commit) · Protocol, server behavior and C API: BUSY means not taken; STOPPING
+### 2026-12-14 · 698efba · Protocol, server behavior and C API: BUSY means not taken; STOPPING
 
 - Protocol: `BUSY` (6) now has one meaning: the request was not taken (never logged, or its log
   entry was cut by a new leader). Retrying it is always safe. The one exception is `SEEK` (and the
@@ -394,7 +396,7 @@ Newest first.
   must handle `STOPPING` as retryable on another node, and not as the end of a subscription. An
   SDK with a request timeout must drop the connection on a timeout, as the C library now does.
 
-### 2026-12-14 · (this commit) · Server behavior: EXT_COMMAND, SAMPLE and SEEK by TIME share workers
+### 2026-12-14 · 7a08324 · Server behavior: EXT_COMMAND, SAMPLE and SEEK by TIME share workers
 
 - Before: each connection ran its own extension command handler, `SAMPLE` read and `SEEK` by
   `TIME` scan on its own thread, so many clients ran them at the same time.
@@ -405,7 +407,7 @@ Newest first.
 - Impact: none. A client with a short timeout on these requests may see it hit while an
   extension command runs long.
 
-### 2026-12-14 · (this commit) · Server behavior: an ACK sent before a connection fails is kept
+### 2026-12-14 · 71611ac · Server behavior: an ACK sent before a connection fails is kept
 
 - Before: when a write to a client failed (the client reset the connection, or did not read for
   10 s), the node closed the connection at once. Requests the client had sent before were never
@@ -417,7 +419,7 @@ Newest first.
   take effect.
 - Impact: none. Delivery stays at least once; fewer messages come again after an abrupt close.
 
-### 2026-12-14 · (this commit) · Server behavior and C API: SUBSCRIBE starts EARLIEST and LATEST
+### 2026-12-14 · ee31242 · Server behavior and C API: SUBSCRIBE starts EARLIEST and LATEST
 
 - Before, the start byte of `SUBSCRIBE` other than `RESUME` was refused with `BAD_REQUEST`, except
   `EARLIEST` on a name that had never acknowledged. A name whose next message retention deleted
@@ -442,7 +444,7 @@ Newest first.
   `EARLIEST` or `LATEST` after `CURSOR_BEHIND_RETENTION` when the application accepts the gap.
   Required only for an SDK that relied on `BAD_REQUEST` for these starts.
 
-### 2026-12-13 · (this commit) · C API and tools: a request that runs out of NO_LEADER retries returns NO_LEADER
+### 2026-12-13 · fba38fe · C API and tools: a request that runs out of NO_LEADER retries returns NO_LEADER
 
 - Before, a request that got `NO_LEADER` on each of its `max_redirects` retries returned
   `RRC_ERR_REDIRECTS`, and `rrc_last_server_error` was `RRC_SRV_NONE`: a group with no leader
@@ -465,7 +467,7 @@ Newest first.
   `ServerException` with error code `NoLeader` (retryable) instead of a `ConnectionException`.
   None for the Java SDK, which does not use `librr_client`.
 
-### 2026-12-13 · (this commit) · Server behavior: more topic requests wait on a node that lags
+### 2026-12-13 · ffd1d5c · Server behavior: more topic requests wait on a node that lags
 
 - Before: a node whose copy of the cluster group had not yet applied a topic create answered these
   with `UNKNOWN_TOPIC` at once, for a topic that exists:
@@ -486,7 +488,7 @@ Newest first.
 - Impact: optional. An unknown topic is answered after one read index round trip. An SDK should
   retry `BUSY` on these requests; `librr_client` leaves the retry to the caller.
 
-### 2026-12-13 · (this commit) · Server behavior: an enable before every node reported is BUSY
+### 2026-12-13 · d0c1835 · Server behavior: an enable before every node reported is BUSY
 
 - `TOPIC_EXT` with an enable and `TOPIC_CREATE` with extensions answered `ERROR EXT_MISSING` for a
   node the cluster leader had no report from. A new cluster leader has no report until each node
@@ -499,7 +501,7 @@ Newest first.
 - Impact: Optional. An SDK that retries `BUSY` gets the enable through; one that does not sees
   `BUSY` where it saw `EXT_MISSING`.
 
-### 2026-12-13 · (this commit) · Server behavior: UNKNOWN_TOPIC only from current cluster state
+### 2026-12-13 · 575833a · Server behavior: UNKNOWN_TOPIC only from current cluster state
 
 - Before: a node whose copy of the cluster group had not yet applied a topic create answered
   `SUBSCRIBE`, `SAMPLE`, `BEGIN` and `PUBLISH` (a message alone) for that topic with
@@ -520,7 +522,7 @@ Newest first.
   `BEGIN` and `PUBLISH` for a topic it has just created. `librr_client` does not retry `BUSY`
   itself: the caller owns the retry.
 
-### 2026-12-13 · (this commit) · Server behavior and C API: a node that lost its cluster group answers NO_LEADER
+### 2026-12-13 · 575833a · Server behavior and C API: a node that lost its cluster group answers NO_LEADER
 
 - Before: a node that holds its cluster group out (it lost `<txlog_dir>/0` and kept the held mark;
   see KNOWN-LIMITATIONS.md) answered from an empty topic and ACL table: `SUBSCRIBE`, `PUBLISH`,
@@ -539,7 +541,7 @@ Newest first.
   gets a retryable `NO_LEADER` from such a node. Optional: show the new reason bit; an SDK that
   does not know it still sees `UNHEALTHY`.
 
-### 2026-12-13 · (this commit) · Server behavior: a transfer for a group run elsewhere redirects
+### 2026-12-13 · d0c1835 · Server behavior: a transfer for a group run elsewhere redirects
 
 - `LEADER_TRANSFER` sent to a node that does not run the named group answered `ERROR NOT_FOUND`,
   the same as for a name no group has. It now answers `REDIRECT` to the group's leader that the
@@ -549,7 +551,7 @@ Newest first.
 - `rrc_leader_transfer` and `rr_cluster transfer-leader` follow the redirect with no change.
 - Impact: None for a client that follows `REDIRECT` and retries `NO_LEADER` and `BUSY`.
 
-### 2026-12-13 · (this commit) · Server behavior: a revoke of consume ends open subscriptions
+### 2026-12-13 · ef339bf · Server behavior: a revoke of consume ends open subscriptions
 
 - An open subscription now ends with one `ERROR` frame `DENIED` when an ACL change takes consume
   on its topic from its principal. Before, it kept receiving new messages; only its `ACK` and
@@ -562,7 +564,7 @@ Newest first.
 - Impact: required for an SDK that retries a stream after `DENIED`: treat `DENIED` on a stream as
   final, as for a refused `SUBSCRIBE`. `librr_client` already does (`RRC_ERR_ENDED`).
 
-### 2026-12-13 · (this commit) · Tools: one exit-code table for every tool
+### 2026-12-13 · 24695a1 · Tools: one exit-code table for every tool
 
 - Every tool gives each exit code one meaning: 0 done or ok, 1 failed (refused, bad input, a
   local error), 2 usage error, 3 no answer (no connection, TLS handshake, timeout; a change that
