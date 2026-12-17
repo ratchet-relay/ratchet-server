@@ -47,7 +47,7 @@ for applications yet. The Linux build has not been verified.
 |------|---------|
 | C compiler | C11 (clang or gcc), with `<stdatomic.h>` |
 | CMake | 3.20 |
-| OpenSSL | 3.5 LTS or newer (headers and libraries) |
+| OpenSSL | 3.5 LTS to 3.x (headers and libraries). Configure refuses 4.x until CI tests it. |
 | POSIX threads | POSIX.1-2008 (`pthread`) |
 | `openssl` command | Any recent version. `cmake --install` uses it to make default keys. |
 
@@ -66,14 +66,14 @@ ctest --test-dir build --output-on-failure
 cmake --install build
 ```
 
-If CMake does not find OpenSSL 3.5, add `-DOPENSSL_ROOT_DIR=/path/to/openssl`.
+If CMake does not find OpenSSL 3.5 to 3.x, add `-DOPENSSL_ROOT_DIR=/path/to/openssl`.
 
 ### macOS
 
 ```sh
-brew install cmake openssl
+brew install cmake openssl@3
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$HOME/ratchet-server" \
-	-DOPENSSL_ROOT_DIR="$(brew --prefix openssl)" \
+	-DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)" \
 	-DCMAKE_OSX_SYSROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX15.sdk
 cmake --build build -j
 ctest --test-dir build --output-on-failure
