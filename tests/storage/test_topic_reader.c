@@ -269,6 +269,37 @@ static int test_partial_tail(const uint8_t *k)
 	return 0;
 }
 
+/* A file whose first block is still being written is not torn: the reader waits for the block. */
+static int test_partial_first_block(const uint8_t *k)
+{
+	rr_segment_t *segs[PARTS];
+	rr_topic_reader_t *r;
+	char path[256];
+
+	cleanup();
+	CHECK(create_all(k, segs) == 0);
+	CHECK(rr_segment_file_path(DIR, 1, 0, path, sizeof(path)) == RR_OK);
+
+	FILE *f = fopen(path, "ab");
+
+	CHECK(f != NULL);
+
+	uint8_t junk[20] = {0x11, 0x22, 0x33};
+
+	CHECK(fwrite(junk, 1, sizeof(junk), f) == sizeof(junk));
+	CHECK(fclose(f) == 0);
+	CHECK(rr_topic_reader_open(DIR, PARTS, k, 1, &r) == RR_OK);
+	CHECK(expect_none(r, 10) == 0);
+	rr_topic_reader_close(r);
+
+	for (uint32_t p = 0; p < PARTS; p++) {
+		rr_segment_close(segs[p]);
+	}
+
+	cleanup();
+	return 0;
+}
+
 static int test_peek(void)
 {
 	rr_segment_t *segs[PARTS];
@@ -791,6 +822,8 @@ int main(void)
 	CHECK(test_limit_and_growth(kek) == 0);
 	CHECK(test_partial_tail(NULL) == 0);
 	CHECK(test_partial_tail(kek) == 0);
+	CHECK(test_partial_first_block(NULL) == 0);
+	CHECK(test_partial_first_block(kek) == 0);
 	CHECK(test_peek() == 0);
 	CHECK(test_errors() == 0);
 	CHECK(test_rolled_files(NULL) == 0);

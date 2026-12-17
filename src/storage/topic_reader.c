@@ -166,7 +166,8 @@ static rr_status_t part_next_block(const rr_topic_reader_t *r, part_t *p, bool *
 	bool exists = false;
 	rr_status_t st = scan_blocks(p, got);
 
-	if (st != RR_OK || *got) {
+	/* With no whole block yet, next_offset names this file itself: it can have no successor. */
+	if (st != RR_OK || *got || p->scan.next_offset == p->hdr.base_offset) {
 		return st;
 	}
 
