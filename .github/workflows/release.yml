@@ -1,37 +1,60 @@
 name: Release
 
-# Started by hand with a version and a commit: the full suite and one run of each large test binary
-# with every case in one process, on every build. The tag is made only when all of them pass, so a
-# version tag always names a tested commit. A commit with quarantined tests is refused unless
-# allow_quarantined is set; then the tag message names the tests that did not run. After the tag,
-# image.yml builds the server image of the commit and pushes it to ghcr.io under the version.
+# Started by hand with a version: one run makes the whole release (RELEASING.md).
+#   vX.Y.0  cuts release/X.Y from a main commit: the cut commit sets VERSION X.Y.0, the stage
+#           patch-dev and the struct baseline tests/client/rr_client.abi, built here.
+#   vX.Y.Z  releases a commit of release/X.Y that has VERSION X.Y.Z.
+# Then the full suite and one run of each large test binary with every case in one process run on
+# that commit, on every build; the tag is made only when all of them pass, so a version tag always
+# names a tested commit. A commit with quarantined tests is refused unless allow_quarantined is
+# set; then the tag message names the tests that did not run. After the tag: the image (image.yml),
+# the source archive (built again from the archive, outside git, to check it says the release),
+# the GitHub release with notes (tools/release_notes.sh), SHA256SUMS and provenance attestations,
+# the wiki pages, the notice to the clients (notify-sdk.yml) and, for a cut, a pull request that
+# starts main after it (VERSION, and CLIENT-CHANGES.md trimmed to the entries after the cut).
 #
-# The ruleset "Release Tags" lets only org admins and the GitHub App ratchet-release make v* tags;
-# GITHUB_TOKEN cannot bypass a ruleset. The tag job makes the tag with a short-lived token of that
-# app: its ID is the repository variable RELEASE_APP_ID and its key the secret
-# RELEASE_APP_PRIVATE_KEY.
+# A rerun after a failed job: "Re-run failed jobs" in the same run; a new run of vX.Y.0 reuses its
+# cut when release/X.Y is that cut. Every step after the tag checks what exists.
+#
+# Pull requests that change the release flow run it dry: the cut commit, the archive and its
+# build, the notes, the wiki pages and the main change are made but nothing is pushed.
+#
+# The ruleset "Release Tags" lets only org admins and the GitHub App ratchet-release make v* tags,
+# and "Release branches: lifecycle" lets it create release/X.Y; GITHUB_TOKEN cannot bypass a
+# ruleset. The cut, tag and main jobs use a short-lived token of that app: its ID is the
+# repository variable RELEASE_APP_ID and its key the secret RELEASE_APP_PRIVATE_KEY.
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: Tag to make, as v0.1.0
+        description: Release to make, as v0.1.0 (vX.Y.0 cuts release/X.Y from main)
         type: string
         required: true
       commit:
-        description: Commit to test and tag (a SHA or a branch)
+        description: Commit to release (a SHA or a branch); main for a cut, release/X.Y for a patch
         type: string
         default: main
       allow_quarantined:
         description: Release even though tests are quarantined (they do not run)
         type: boolean
         default: false
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .github/workflows/notify-sdk.yml
+      - tools/release_*.sh
+      - cmake/rr_version.cmake
+      - cmake/rr_version_string.cmake
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ inputs.version }}
-  cancel-in-progress: false
+  group: release-${{ inputs.version || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DRY: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:
@@ -39,18 +62,62 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      sha: ${{ steps.resolve.outputs.sha }}
+      version: ${{ steps.resolve.outputs.version }}
+      line: ${{ steps.resolve.outputs.line }}
+      minor: ${{ steps.resolve.outputs.minor }}
+      cut: ${{ steps.resolve.outputs.cut }}
+      base: ${{ steps.resolve.outputs.base }}
+      target: ${{ steps.resolve.outputs.target }}
       quarantined: ${{ steps.quarantine.outputs.list }}
     steps:
-      - name: Resolve the commit and refuse a used tag
+      - name: Resolve the commit and the kind of release
         id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
           COMMIT: ${{ inputs.commit }}
+          PR_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          if ! printf '%s' "$VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
-            echo "::error::version must look like v0.1.0 or v0.1.0-rc.1, not '$VERSION'"
+          cmake_lists() {
+            gh api "repos/$GITHUB_REPOSITORY/contents/CMakeLists.txt?ref=$1" \
+              -H 'Accept: application/vnd.github.raw'
+          }
+
+          project_version() {
+            cmake_lists "$1" \
+              | sed -nE 's/^project\(ratchet_relay VERSION ([0-9]+\.[0-9]+\.[0-9]+)[ )].*/\1/p'
+          }
+
+          branch_stage() {
+            cmake_lists "$1" | sed -nE 's/^set\(RR_VERSION_BRANCH_STAGE ([a-z-]+)\)$/\1/p'
+          }
+
+          # Whether commit $1 is commit $2 or one of its ancestors.
+          on_branch() {
+            status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$2...$1" --jq .status) || return 1
+            [ "$status" = identical ] || [ "$status" = behind ]
+          }
+
+          out() {
+            printf '%s=%s\n' "$1" "$2" >> "$GITHUB_OUTPUT"
+          }
+
+          if [ "$DRY" = true ]; then
+            VERSION=v$(project_version "$PR_SHA")
+            nums=${VERSION#v}
+            out version "$VERSION"
+            out line "${nums%.*}"
+            out minor true
+            out cut true
+            out base "$PR_SHA"
+            out target ""
+            echo "Dry run of the cut of $VERSION from $PR_SHA: nothing is pushed" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # No pre-releases: a release build of v0.2.0-rc.1 would report "0.2.0" (RELEASING.md).
+          if ! grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' <<< "$VERSION"; then
+            echo "::error::version must look like v0.1.0, not '$VERSION'"
             exit 1
           fi
           if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$VERSION" > /dev/null 2>&1; then
@@ -58,33 +125,89 @@ jobs:
             exit 1
           fi
           sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$COMMIT" --jq .sha)
-
-          # The commit must have the tag's version; image.yml builds it with the release stage
-          # (RELEASING.md).
-          cmake_lists=$(gh api "repos/$GITHUB_REPOSITORY/contents/CMakeLists.txt?ref=$sha" \
-            -H 'Accept: application/vnd.github.raw')
-          project_version=$(printf '%s\n' "$cmake_lists" \
-            | sed -nE 's/^project\(ratchet_relay VERSION ([0-9]+\.[0-9]+\.[0-9]+)[ )].*/\1/p')
-          tag_version=${VERSION#v}
-          tag_version=${tag_version%%-*}
-          if [ "$project_version" != "$tag_version" ]; then
-            echo "::error::$VERSION needs VERSION $tag_version in CMakeLists.txt at $sha, which has '$project_version'"
-            exit 1
+          nums=${VERSION#v}
+          line=${nums%.*}
+          patch=${nums##*.}
+          branch=release/$line
+          # gh prints the error body on a 404, so only a commit SHA means the branch exists.
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$branch" --jq .object.sha 2> /dev/null) || head=""
+          if ! grep -Eqx '[0-9a-f]{40}' <<< "$head"; then
+            head=""
           fi
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "Testing $sha for $VERSION" >> "$GITHUB_STEP_SUMMARY"
+          base=""
+          target=""
+          cut=false
+
+          if [ "$patch" -eq 0 ]; then
+            main=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+            if ! on_branch "$sha" "$main"; then
+              echo "::error::$VERSION cuts $branch from main, and $COMMIT ($sha) is not on main"
+              exit 1
+            fi
+            base=$sha
+            if [ -z "$head" ]; then
+              cut=true
+            else
+              # A new run after a failed one: reuse the cut, never cut a line twice.
+              parent=$(gh api "repos/$GITHUB_REPOSITORY/commits/$head" --jq '.parents[0].sha')
+              subject=$(gh api "repos/$GITHUB_REPOSITORY/commits/$head" --jq .commit.message | head -n 1)
+              if [ "$parent" != "$sha" ] || [ "$subject" != "Cut release $line" ]; then
+                echo "::error::$branch exists and is not the cut of $sha: a line is cut once; release a patch as v$line.1 or later"
+                exit 1
+              fi
+              target=$head
+              echo "Reusing the cut $head on $branch" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          else
+            if [ -z "$head" ]; then
+              echo "::error::$branch does not exist: cut v$line.0 first"
+              exit 1
+            fi
+            if ! on_branch "$sha" "$head"; then
+              echo "::error::$COMMIT ($sha) is not on $branch"
+              exit 1
+            fi
+            target=$sha
+          fi
+
+          # The commit must have the tag's version and the release branch stage; the builds of the
+          # release pass the release stage (RELEASING.md).
+          if [ -n "$target" ]; then
+            have=$(project_version "$target")
+            if [ "$have" != "$nums" ]; then
+              echo "::error::$VERSION needs VERSION $nums in CMakeLists.txt at $target, which has '$have'"
+              exit 1
+            fi
+            stage=$(branch_stage "$target")
+            if [ "$stage" != patch-dev ]; then
+              echo "::error::$target is not on a release branch: RR_VERSION_BRANCH_STAGE is '$stage', not patch-dev"
+              exit 1
+            fi
+          fi
+
+          out version "$VERSION"
+          out line "$line"
+          if [ "$patch" -eq 0 ]; then
+            out minor true
+          else
+            out minor false
+          fi
+          out cut "$cut"
+          out base "$base"
+          out target "$target"
+          echo "Releasing $VERSION: cut $cut, base ${base:-none}, commit ${target:-the cut}" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Checkout code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ steps.resolve.outputs.sha }}
+          ref: ${{ steps.resolve.outputs.target || steps.resolve.outputs.base }}
           sparse-checkout: tests/quarantine.cmake
           sparse-checkout-cone-mode: false
 
       - name: Refuse quarantined tests unless allowed
         id: quarantine
         env:
-          ALLOW: ${{ inputs.allow_quarantined }}
+          ALLOW: ${{ inputs.allow_quarantined || env.DRY }}
         run: |
           list=$(sed -nE 's/^[[:space:]]*rr_quarantine\(([^ )]+)[[:space:]]+([^ )]+)\).*/\1 (\2)/p' \
             tests/quarantine.cmake | paste -sd ',' - | sed 's/,/, /g')
@@ -98,8 +221,92 @@ jobs:
           fi
           echo "Released without the quarantined tests: $list" >> "$GITHUB_STEP_SUMMARY"
 
-  suite:
+  cut:
+    name: cut the release branch
     needs: check
+    if: needs.check.outputs.cut == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      image: debian:trixie-slim
+    outputs:
+      sha: ${{ steps.push.outputs.sha }}
+    steps:
+      - name: Install packages
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build libssl-dev openssl ca-certificates git
+
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.check.outputs.base }}
+          persist-credentials: false
+
+      - name: Set the version and the release branch stage
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          nums=${VERSION#v}
+          sed -i -E "s/^(project\(ratchet_relay VERSION )[0-9]+\.[0-9]+\.[0-9]+([ )])/\1$nums\2/" CMakeLists.txt
+          sed -i -E 's/^set\(RR_VERSION_BRANCH_STAGE dev\)$/set(RR_VERSION_BRANCH_STAGE patch-dev)/' CMakeLists.txt
+          if ! grep -qE "^project\(ratchet_relay VERSION ${nums}[ )]" CMakeLists.txt \
+              || ! grep -qx 'set(RR_VERSION_BRANCH_STAGE patch-dev)' CMakeLists.txt; then
+            echo "::error::could not set VERSION $nums and the stage patch-dev in CMakeLists.txt"
+            exit 1
+          fi
+
+      - name: Write the struct baseline
+        run: |
+          cmake -B build -G Ninja -DRR_TEST_HOOKS=ON
+          cmake --build build --target client_abi_baseline
+          test -s tests/client/rr_client.abi
+          {
+            echo '```'
+            cat tests/client/rr_client.abi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Get a token of the release app
+        id: app
+        if: env.DRY != 'true'
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+
+      - name: Commit the cut and create the branch
+        id: push
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          LINE: ${{ needs.check.outputs.line }}
+          VERSION: ${{ needs.check.outputs.version }}
+          BASE: ${{ needs.check.outputs.base }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git add CMakeLists.txt tests/client/rr_client.abi
+          git diff --cached --stat
+          if [ "$DRY" = true ]; then
+            echo "Dry run: release/$LINE is not created" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          bot_id=$(gh api "users/$APP_SLUG%5Bbot%5D" --jq .id)
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "$bot_id+${APP_SLUG}[bot]@users.noreply.github.com"
+          git commit -q -m "Cut release $LINE" -m "Release branch of ${VERSION#v} from main at $BASE: VERSION ${VERSION#v},
+          stage patch-dev and the struct baseline tests/client/rr_client.abi (RELEASING.md)."
+          git push "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" \
+            "HEAD:refs/heads/release/$LINE"
+          sha=$(git rev-parse HEAD)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Created release/$LINE at $sha" >> "$GITHUB_STEP_SUMMARY"
+
+  suite:
+    needs: [check, cut]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.check.result == 'success' && needs.cut.result != 'failure' }}
     # The summary job of suite.yml reads the jobs of the run.
     permissions:
       contents: read
@@ -107,11 +314,12 @@ jobs:
     uses: ./.github/workflows/suite.yml
     with:
       mode: release
-      ref: ${{ needs.check.outputs.sha }}
+      ref: ${{ needs.cut.outputs.sha || needs.check.outputs.target }}
 
   tag:
     name: make the tag
-    needs: [check, suite]
+    needs: [check, cut, suite]
+    if: ${{ !cancelled() && needs.suite.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -128,8 +336,8 @@ jobs:
       - name: Make the tag
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
-          VERSION: ${{ inputs.version }}
-          SHA: ${{ needs.check.outputs.sha }}
+          VERSION: ${{ needs.check.outputs.version }}
+          SHA: ${{ needs.cut.outputs.sha || needs.check.outputs.target }}
           QUARANTINED: ${{ needs.check.outputs.quarantined }}
         run: |
           msg="Ratchet Relay Server $VERSION"
@@ -144,11 +352,281 @@ jobs:
           echo "Tagged $SHA as $VERSION" >> "$GITHUB_STEP_SUMMARY"
 
   image:
-    needs: [check, tag]
+    needs: [check, cut, tag]
+    if: ${{ !cancelled() && needs.tag.result == 'success' }}
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
     uses: ./.github/workflows/image.yml
     with:
-      version: ${{ inputs.version }}
-      sha: ${{ needs.check.outputs.sha }}
+      version: ${{ needs.check.outputs.version }}
+      sha: ${{ needs.cut.outputs.sha || needs.check.outputs.target }}
+
+  source:
+    name: source archive
+    needs: [check, cut, tag]
+    if: ${{ !cancelled() && (needs.tag.result == 'success' || (github.event_name == 'pull_request' && needs.check.result == 'success')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      image: debian:trixie-slim
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Install packages
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build libssl-dev openssl ca-certificates git
+
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.cut.outputs.sha || needs.check.outputs.target || needs.check.outputs.base }}
+          persist-credentials: false
+
+      # The archive carries cmake/rr_release_stage, so that plain cmake builds it as the release.
+      - name: Make the archive
+        id: archive
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          name=ratchet-relay-server-${VERSION#v}
+          mkdir -p "$RUNNER_TEMP/dist"
+          git archive --format=tar.gz --prefix="$name/" \
+            --add-virtual-file="$name/cmake/rr_release_stage:release" \
+            -o "$RUNNER_TEMP/dist/$name.tar.gz" HEAD
+          echo "path=$RUNNER_TEMP/dist/$name.tar.gz" >> "$GITHUB_OUTPUT"
+
+      - name: Build the archive outside git and check its version
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          nums=${VERSION#v}
+          mkdir "$RUNNER_TEMP/unpacked"
+          cd "$RUNNER_TEMP/unpacked"
+          tar xzf "$RUNNER_TEMP/dist/ratchet-relay-server-$nums.tar.gz"
+          cmake -S "ratchet-relay-server-$nums" -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DRR_BUILD_TESTS=OFF -DRR_TEST_HOOKS=OFF
+          cmake --build build
+          if ! grep -qx "#define RRC_BUILD_VERSION_STRING \"$nums\"" build/src/client/client_version_string.h \
+              || ! grep -qx '#define RRC_VERSION_DEV 0' build/include/ratchet/client/rr_client_version.h; then
+            echo "::error::the archive does not build as release $nums:"
+            cat build/src/client/client_version_string.h build/include/ratchet/client/rr_client_version.h
+            exit 1
+          fi
+          echo "ratchet-relay-server-$nums.tar.gz builds as release $nums" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Attest the build provenance of the archive
+        if: env.DRY != 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ steps.archive.outputs.path }}
+
+      - name: Upload the archive
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: source
+          path: ${{ steps.archive.outputs.path }}
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: GitHub release
+    needs: [check, cut, image, source]
+    if: ${{ !cancelled() && needs.source.result == 'success' && (needs.image.result == 'success' || github.event_name == 'pull_request') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.cut.outputs.sha || needs.check.outputs.target || needs.check.outputs.base }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Download the archive
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: source
+          path: ${{ runner.temp }}/dist
+
+      - name: Write the notes and the checksums
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          SHA: ${{ needs.cut.outputs.sha || needs.check.outputs.target || needs.check.outputs.base }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -o pipefail
+          previous=$(git tag -l 'v*' | bash tools/release_tags.sh previous "$VERSION")
+          image=""
+          if [ -n "$DIGEST" ]; then
+            image=ghcr.io/$GITHUB_REPOSITORY
+          fi
+          bash tools/release_notes.sh "$VERSION" "$SHA" "$previous" "$REPO_URL" "$image" "$DIGEST" \
+            > "$RUNNER_TEMP/notes.md"
+          # GitHub refuses a release body over 125000 characters.
+          size=$(wc -m < "$RUNNER_TEMP/notes.md")
+          if [ "$size" -gt 125000 ]; then
+            echo "::error::the notes of $VERSION have $size characters; a GitHub release takes 125000"
+            exit 1
+          fi
+          (cd "$RUNNER_TEMP/dist" && sha256sum -- *.tar.gz > SHA256SUMS)
+          cat "$RUNNER_TEMP/notes.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the notes for the wiki
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: notes
+          path: ${{ runner.temp }}/notes.md
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Create or update the release
+        if: env.DRY != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -o pipefail
+          latest=$(git tag -l 'v*' | bash tools/release_tags.sh latest "$VERSION")
+          if gh release view "$VERSION" > /dev/null 2>&1; then
+            gh release edit "$VERSION" --notes-file "$RUNNER_TEMP/notes.md" --latest="$latest"
+            gh release upload "$VERSION" "$RUNNER_TEMP"/dist/* --clobber
+          else
+            gh release create "$VERSION" "$RUNNER_TEMP"/dist/* --verify-tag \
+              --title "Ratchet Relay Server ${VERSION#v}" --notes-file "$RUNNER_TEMP/notes.md" \
+              --latest="$latest"
+          fi
+
+  wiki:
+    name: wiki pages
+    needs: [check, image, release]
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout the wiki script
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          sparse-checkout: tools/release_wiki.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Download the notes
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: notes
+          path: ${{ runner.temp }}
+
+      - name: Write and push the pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          git clone -q "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.wiki.git" \
+            "$RUNNER_TEMP/wiki"
+          bash tools/release_wiki.sh "$RUNNER_TEMP/wiki" "$VERSION" "$(date -u +%F)" "$DIGEST" \
+            "$REPO_URL/releases/tag/$VERSION" "$RUNNER_TEMP/notes.md"
+          cd "$RUNNER_TEMP/wiki"
+          git add -A
+          git status --short
+          if git diff --cached --quiet; then
+            echo "The wiki has the pages of $VERSION already" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ "$DRY" = true ]; then
+            echo "Dry run: the wiki pages are not pushed" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "Release notes of $VERSION"
+          git push -q origin HEAD
+
+  notify:
+    needs: [check, release]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.release.result == 'success' }}
+    permissions: {}
+    uses: ./.github/workflows/notify-sdk.yml
+    with:
+      tag: ${{ needs.check.outputs.version }}
+    secrets:
+      SDK_DISPATCH_TOKEN: ${{ secrets.SDK_DISPATCH_TOKEN }}
+
+  main:
+    name: start main after the cut
+    needs: [check, release]
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.check.outputs.minor == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event_name == 'pull_request' && needs.check.outputs.base || 'main' }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set VERSION and trim CLIENT-CHANGES.md
+        id: change
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          BASE: ${{ needs.check.outputs.base }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          nums=${VERSION#v}
+          sed -i -E "s/^(project\(ratchet_relay VERSION )[0-9]+\.[0-9]+\.[0-9]+([ )])/\1$nums\2/" CMakeLists.txt
+          bash tools/release_trim_changes.sh "$VERSION" "$BASE" "$REPO_URL" CLIENT-CHANGES.md
+          git diff --stat
+          if git diff --quiet; then
+            echo "Main needs no change after the cut" >> "$GITHUB_STEP_SUMMARY"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Get a token of the release app
+        id: app
+        if: env.DRY != 'true' && steps.change.outputs.changed == 'true'
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Open the pull request
+        if: env.DRY != 'true' && steps.change.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          VERSION: ${{ needs.check.outputs.version }}
+          LINE: ${{ needs.check.outputs.line }}
+        run: |
+          branch=fix/start-main-after-the-release-$LINE-cut
+          title="Start main after the release $LINE cut"
+          bot_id=$(gh api "users/$APP_SLUG%5Bbot%5D" --jq .id)
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "$bot_id+${APP_SLUG}[bot]@users.noreply.github.com"
+          git commit -q -a -m "$title" -m "VERSION ${VERSION#v} on main, and CLIENT-CHANGES.md keeps only the entries
+          after the cut of release/$LINE (RELEASING.md)."
+          git push -f "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" "HEAD:refs/heads/$branch"
+          if [ -z "$(gh pr list --head "$branch" --state open --json number --jq '.[].number')" ]; then
+            gh pr create --base main --head "$branch" --title "$title" --body "Made by release.yml after $VERSION.
+
+          - \`VERSION\` ${VERSION#v} in CMakeLists.txt, so main reports $LINE-dev.
+          - \`CLIENT-CHANGES.md\` drops the entries of release $LINE; they are in the release notes."
+          fi
+          echo "Opened or updated $branch" >> "$GITHUB_STEP_SUMMARY"

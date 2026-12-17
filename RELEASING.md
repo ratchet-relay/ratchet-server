@@ -20,8 +20,11 @@ set(RR_VERSION_BRANCH_STAGE dev)
 | `release` | a release build only | `0.1.1` | clear |
 
 No commit says `release`: the release build passes `-DRR_VERSION_STAGE=release` (image.yml does
-for a version tag), and only that value is taken. `release.yml` refuses to tag a commit whose
-`VERSION` is not the tag's.
+for a version tag), and only that value is taken. The source archive of a release carries the file
+`cmake/rr_release_stage`, so plain `cmake` builds it as the release; in a git checkout that file
+stops the configure. `release.yml` refuses to tag a commit whose `VERSION` is not the tag's, and
+refuses pre-release versions (`v0.2.0-rc.1`): their build would report the same string as the
+release.
 
 ## The patch rule for librr_client
 
@@ -37,21 +40,60 @@ names each struct that changed, is new or is gone; without the file (main) it is
 ## Fixes on a release branch
 
 Only major fixes go to a release branch: a cherry-pick of the merged commit from main, in a pull
-request into `release/X.Y`.
+request into `release/X.Y`. Cherry-pick with `git cherry-pick -x`: the line it adds names the main
+commit, and the release notes show the main pull request beside the branch's.
+
+A fix that a client can see brings its `CLIENT-CHANGES.md` entry along; the `client-changes` check
+fails a pull request into a release branch that changes `protocol.h` or `rr_client.h` without one.
+The cherry-pick usually conflicts at the top of the list of changes: keep both sides, the entry of
+the fix first.
 
 ## Cut a minor release X.Y
 
-1. Branch `release/X.Y` from main.
-2. On it, in one pull request: set `VERSION X.Y.0` and `RR_VERSION_BRANCH_STAGE patch-dev`, and
-   write the struct baseline: `cmake --build build --target client_abi_baseline`, then commit
-   `tests/client/rr_client.abi`.
-3. Run `release.yml` with version `vX.Y.0` and commit `release/X.Y`.
-4. On main: `VERSION X.Y.0`, so main reports `X.Y-dev+<commit>`.
+Run `release.yml` with version `vX.Y.0` and commit `main` (or a main commit). One run:
+
+1. Makes the cut commit on top of that commit: `VERSION X.Y.0`, `RR_VERSION_BRANCH_STAGE
+   patch-dev` and the struct baseline `tests/client/rr_client.abi`, built in CI. It creates
+   `release/X.Y` there.
+2. Runs the full suite on the cut commit and tags it `vX.Y.0`.
+3. Publishes everything listed under "What a release publishes".
+4. Opens a pull request on main: `VERSION X.Y.0`, so main reports `X.Y-dev+<commit>`, and
+   `CLIENT-CHANGES.md` without the entries of the cut. Merge it.
+
+A line is cut once. When the run fails after the cut, use "Re-run failed jobs"; a new run of
+`vX.Y.0` reuses `release/X.Y` when it is that cut, and refuses anything else.
 
 ## Release a patch X.Y.Z
 
 1. On `release/X.Y`, in a pull request of its own: `VERSION X.Y.Z`.
 2. Run `release.yml` with version `vX.Y.Z` and commit `release/X.Y` right after it merges.
+
+## What a release publishes
+
+- The tag `vX.Y.Z`, made by the ratchet-release app after the suite passed.
+- The image `ghcr.io/ratchet-relay/ratchet-server:vX.Y.Z` for amd64 and arm64. `latest` moves only
+  when this is the highest release, so a 0.1.5 made after 0.2.0 leaves it on 0.2.0.
+- The source archive `ratchet-relay-server-X.Y.Z.tar.gz`, built once more from the archive, outside
+  git, to check that it reports `X.Y.Z`.
+- The GitHub release with the archive, `SHA256SUMS` and the notes. Build provenance attestations for
+  the archive and the image: `gh attestation verify <file or oci://image> --repo
+  ratchet-relay/ratchet-server`.
+- The page `Release-vX.Y.Z` on the wiki and its row in the wiki page `Releases`.
+- The event `ratchet-server-released` with the tag to each client repository.
+
+## Release notes
+
+`tools/release_notes.sh` writes them from git, so nobody keeps a second list:
+
+- Client changes: the `CLIENT-CHANGES.md` entries added since the previous release of the line (for
+  `X.Y.0`, the highest earlier release), all of them for the first release. An entry whose header was edited
+  is listed again.
+- Pull requests: for a patch, each commit since the previous release, with the main pull request it
+  was cherry-picked from; for a minor, a link to the comparison with the previous release.
+
+At each cut, main's `CLIENT-CHANGES.md` drops the entries of the cut (step 4 above) and names the
+cut as its baseline: they stay in the release notes and on the release branch. Pull requests that
+change the release flow run `release.yml` dry, which writes the notes and pushes nothing.
 
 ## SDKs
 

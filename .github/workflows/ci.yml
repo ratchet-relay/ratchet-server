@@ -342,9 +342,46 @@ jobs:
           fi
           echo "tests/client/rr_client.abi is there: ctest client_abi compares every struct."
 
+  # A pull request into a release branch that changes the client protocol or the C client API
+  # carries its CLIENT-CHANGES.md entry: the release notes are made from those entries. On main the
+  # pull request template asks for it.
+  client-changes:
+    name: client-changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+
+      - name: Require an entry for a client change on a release branch
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref || github.event.merge_group.base_ref }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          case "$BASE_REF" in
+            release/* | refs/heads/release/*) ;;
+            *)
+              echo "Base '$BASE_REF' is not a release branch: nothing to check."
+              exit 0
+              ;;
+          esac
+          files=$(git diff --name-only "$BASE"...HEAD)
+          client=$(grep -xE 'include/ratchet/net/protocol\.h|include/ratchet/client/rr_client\.h' <<< "$files" || true)
+          if [ -z "$client" ]; then
+            echo "No change to protocol.h or rr_client.h: nothing to check."
+            exit 0
+          fi
+          if ! grep -qx 'CLIENT-CHANGES.md' <<< "$files"; then
+            echo "::error::$(paste -sd ' ' - <<< "$client") changed without an entry in CLIENT-CHANGES.md: the release notes are made from it (RELEASING.md)."
+            exit 1
+          fi
+          echo "CLIENT-CHANGES.md changed with $(paste -sd ' ' - <<< "$client")."
+
   report:
     name: report the failure on the pull request
-    needs: [changes, format, tidy, build, client-abi]
+    needs: [changes, format, tidy, build, client-abi, client-changes]
     if: >-
       ${{ always() && github.event_name == 'merge_group'
       && contains(needs.*.result, 'failure') }}
@@ -366,6 +403,7 @@ jobs:
           TIDY: ${{ needs.tidy.result }}
           BUILD: ${{ needs.build.result }}
           CLIENT_ABI: ${{ needs.client-abi.result }}
+          CLIENT_CHANGES: ${{ needs.client-changes.result }}
         run: |
           number=$(printf '%s' "$HEAD_REF" | sed -nE 's#.*/pr-([0-9]+)-[0-9a-f]+$#\1#p')
 
@@ -382,7 +420,7 @@ jobs:
             echo "Failed:"
 
             for job in "changes=$CHANGES" "format=$FORMAT" "tidy=$TIDY" "build=$BUILD" \
-              "client-abi=$CLIENT_ABI"; do
+              "client-abi=$CLIENT_ABI" "client-changes=$CLIENT_CHANGES"; do
               if [ "${job#*=}" = failure ]; then
                 echo "- ${job%=*}"
               fi

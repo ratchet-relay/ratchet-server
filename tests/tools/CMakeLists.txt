@@ -124,4 +124,18 @@ if(RR_TEST_BASH)
 			rr_cluster.1=$<TARGET_FILE:rr_cluster>)
 endif()
 
+if(RR_TEST_BASH)
+	add_test(NAME release_stage
+		COMMAND ${RR_TEST_BASH} ${PROJECT_SOURCE_DIR}/tools/test_release_stage.sh ${CMAKE_COMMAND}
+			${PROJECT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR}/testdata/release_stage)
+endif()
+
+find_program(RR_TEST_GIT git)
+
+if(RR_TEST_BASH AND RR_TEST_GIT)
+	add_test(NAME release_scripts
+		COMMAND ${RR_TEST_BASH} ${PROJECT_SOURCE_DIR}/tools/test_release_scripts.sh
+			${PROJECT_SOURCE_DIR}/tools ${CMAKE_CURRENT_BINARY_DIR}/testdata/release_scripts)
+endif()
+
 rr_apply_quarantine()
