@@ -38,7 +38,7 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
-### 2026-12-17 · PR TBD · C API behavior: the OpenSSL error queue is emptied around TLS calls
+### 2026-12-17 · PR 322 · C API behavior: the OpenSSL error queue is emptied around TLS calls
 
 - The library empties the calling thread's OpenSSL error queue before each TLS read, write and
   handshake, and when it closes a link. An OpenSSL error that the caller left queued no longer
