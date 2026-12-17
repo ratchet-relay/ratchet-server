@@ -262,8 +262,9 @@ rr_status_t bench_commit_run(const bench_commit_t *c, bench_report_t *r);
 
 typedef struct bench_apply {
 	const char *fixture;
-	const char *dir; /* work folder: missing or empty */
-	uint64_t count;  /* messages; 0 means all of the fixture */
+	const char *dir;  /* work folder: missing or empty */
+	uint64_t count;   /* messages; 0 means all of the fixture */
+	uint32_t writers; /* writer threads of the apply; 0 writes on the apply thread */
 } bench_apply_t;
 
 /*

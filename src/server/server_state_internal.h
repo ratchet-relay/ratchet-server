@@ -895,11 +895,14 @@ rr_status_t rr_server_topic_dir(const rr_server_group_t *g, const char *topic, c
 
 /*
  * The apply step's way to start a new segment of a partition (rr_apply_topic_ops_t). Syncs the old
- * writer, makes the file for base_offset, syncs the folder, and replaces the old writer in
- * srv->segs, closing it. ctx is the server.
+ * writer, makes the file for base_offset and syncs the folder. ctx is the group. It runs on the
+ * partition's writer thread: it reads only what stays fixed while the group is open.
  */
 rr_status_t rr_server_roll_segment(void *ctx, const rr_topic_def_t *def, uint32_t part,
                                    rr_segment_t *old, rr_segment_t **fresh);
+
+/* The rolled op: fresh takes the place of old in g->segs. ctx is the group. Raft thread. */
+rr_status_t rr_server_rolled_segment(void *ctx, rr_segment_t *old, rr_segment_t *fresh);
 
 /*
  * The apply step's way to delete the old files of a partition (rr_apply_topic_ops_t). Deletes the

@@ -149,6 +149,9 @@ static void child_main(int fd, uint32_t round)
 
 	make_config(&cfg);
 
+	/* Odd rounds write on writer threads: each start replays what the round before left. */
+	cfg.global.writer_threads = round % 2u == 1u ? 3u : 0u;
+
 	if (rr_server_create(&cfg, &srv) != RR_OK) {
 		_exit(2);
 	}

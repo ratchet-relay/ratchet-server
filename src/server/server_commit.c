@@ -303,7 +303,17 @@ static rr_status_t tick_group(struct rr_server *srv, rr_server_group_t *g)
 	}
 
 	rr_srvfull_tick(g);
-	return tick_consensus(g);
+	st = tick_consensus(g);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+#ifdef RR_TEST_HOOKS
+	return rr_apply_writers_drain(g->replay.apply);
+#else
+	return rr_apply_writers_poll(g->replay.apply);
+#endif
 }
 
 rr_status_t rr_server_tick(rr_server_t *srv)

@@ -100,7 +100,7 @@ static int test_defaults_and_validate(void)
 {
 	rr_config_defaults(&cfg);
 	CHECK(cfg.global.encryption_enabled && cfg.topic_defaults.encryption_enabled);
-	CHECK(cfg.topic_defaults.partitions == cfg.global.writer_threads);
+	CHECK(cfg.topic_defaults.partitions == 2 && cfg.global.writer_threads == 0);
 	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
 
 	strcpy(cfg.global.tls_cert_path, "c.pem");
@@ -216,7 +216,7 @@ static int test_values(void)
 	CHECK(t->retention_ms == 36ull * 3600 * 1000 && t->segment_bytes == (64ull << 20));
 	CHECK(t->retention_bytes == (2ull << 40) && t->max_message_bytes == (8u << 20));
 	CHECK(t->index_interval_bytes == 8192 && t->time_index_interval_ms == 250);
-	CHECK(t->partitions == 5 && !t->encryption_enabled);
+	CHECK(t->partitions == 2 && !t->encryption_enabled);
 	return 0;
 }
 
@@ -224,7 +224,7 @@ static int test_unset_defaults_follow_global(void)
 {
 	CHECK(load("[resources]\nwriter_threads = 7\n[security]\nfile_encryption_enabled = false\n",
 	           "/d") == RR_OK);
-	CHECK(cfg.topic_defaults.partitions == 7 && !cfg.topic_defaults.encryption_enabled);
+	CHECK(cfg.topic_defaults.partitions == 2 && !cfg.topic_defaults.encryption_enabled);
 	CHECK(cfg.topic_defaults.segment_bytes == (1ull << 30));
 
 	CHECK(load("[topic_defaults]\npartitions = 2\nencryption = false\n[resources]\n"
@@ -604,7 +604,11 @@ static int test_validate_topic_defaults(void)
 
 	snprintf(text, sizeof(text), "%s[resources]\nwriter_threads = 64\n", base);
 	CHECK(load(text, "/d") == RR_OK && rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
-	CHECK(cfg.topic_defaults.partitions == 64);
+	CHECK(cfg.topic_defaults.partitions == 2);
+
+	snprintf(text, sizeof(text), "%s[resources]\nwriter_threads = 0\n", base);
+	CHECK(load(text, "/d") == RR_OK && rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+	CHECK(cfg.global.writer_threads == 0);
 	return 0;
 }
 

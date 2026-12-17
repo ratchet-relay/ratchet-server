@@ -2,11 +2,12 @@
 
 #include <string.h>
 
+#include "ratchet/abi/hooks.h"
 #include "ratchet/core/log.h"
 #include "ratchet/format/block.h"
 #include "ratchet/format/file_header.h"
 #include "ratchet/storage/segment.h"
-#include "txn_apply_internal.h"
+#include "txn_writer_internal.h"
 
 /* The bytes that rr_segment_append_batch writes for these records: the same block packing. */
 static uint64_t project_bytes(const apply_slot_t *s, size_t n, bool encrypted)
@@ -65,13 +66,13 @@ void rr_apply_run_make(rr_apply_t *a, const uint8_t *payload, size_t len, uint64
 	memset(run, 0, sizeof(*run));
 	run->payload = payload;
 	run->payload_len = len;
-	run->slots = s;
 	run->count = count;
 	run->commit_ts_us = commit_ts_us;
 	run->base = part->next_offset;
 	run->ticket = ticket;
 	run->topic_idx = s->topic_idx;
 	run->part = s->part;
+	run->group_role = a->ext_role;
 	part->next_offset += count;
 
 	if (!t->has_def) {
@@ -85,9 +86,17 @@ void rr_apply_run_make(rr_apply_t *a, const uint8_t *payload, size_t len, uint64
 		return;
 	}
 
-	if (a->topic_ops.roll != NULL && part->file_bytes >= t->def.segment_bytes &&
-	    part->file_bytes != RR_FILE_HEADER_BYTES && may_roll(a, t, s->part, part)) {
+	bool full = a->topic_ops.roll != NULL && part->file_bytes >= t->def.segment_bytes &&
+	            part->file_bytes != RR_FILE_HEADER_BYTES;
+
+	/* seal_ids takes one sealed file at a time: the roll before this one must be reported. */
+	if (full && part->roll_queued && rr_apply_writer_drain_part(a, t->id, s->part) != RR_OK) {
+		return; /* the apply is broken: rr_apply_messages stops */
+	}
+
+	if (full && may_roll(a, t, s->part, part)) {
 		run->roll = true;
+		part->roll_queued = true;
 		part->file_bytes = RR_FILE_HEADER_BYTES;
 	}
 
@@ -121,23 +130,55 @@ static rr_status_t fill_view(const uint8_t *payload, size_t len, uint64_t commit
 	return RR_OK;
 }
 
-rr_status_t rr_apply_run_exec(rr_apply_t *a, const apply_run_t *run, rr_segment_t **sealed)
+/* Start the next file of the partition. The hook runs here, on the thread that rolls. */
+static rr_status_t roll(const apply_run_t *run, rr_segment_t **seg, const rr_topic_def_t *def,
+                        const apply_wenv_t *env, rr_segment_t **sealed, rr_segment_t **fresh)
 {
-	apply_topic_t *topic = &a->topics[run->topic_idx];
-	apply_part_t *part = &topic->parts[run->part];
+	rr_ext_roll_event_t ev = {0};
 
+	ev.size = (uint32_t) sizeof(ev);
+	ev.topic_id = def->topic_id;
+	ev.partition = run->part;
+	ev.base_offset = rr_segment_next_offset(*seg);
+	ev.closed_bytes = rr_segment_size_bytes(*seg);
+	ev.start_us = rr_hooks_active() ? rr_hooks_now_us() : 0;
+	ev.group_id = env->group_id;
+	ev.group_role = ev.start_us != 0 ? run->group_role : 0u;
+
+	rr_segment_t *next = NULL;
+	rr_status_t st = env->roll(env->ctx, def, run->part, *seg, &next);
+
+	if (ev.start_us != 0) {
+		rr_hooks_after_roll(&ev, st == RR_OK ? 0 : 1, rr_apply_ext_mask(def));
+	}
+
+	if (st == RR_OK) {
+		*sealed = *seg;
+		*seg = next;
+		*fresh = next;
+	}
+
+	return st;
+}
+
+rr_status_t rr_apply_run_exec(const apply_run_t *run, const apply_slot_t *slots, rr_segment_t **seg,
+                              const rr_topic_def_t *def, rr_message_view_t *views,
+                              uint8_t *segment_buf, const apply_wenv_t *env, rr_segment_t **sealed,
+                              rr_segment_t **fresh)
+{
 	*sealed = NULL;
+	*fresh = NULL;
 
 	for (size_t i = 0; i < run->count; i++) {
-		rr_status_t st = fill_view(run->payload, run->payload_len, run->commit_ts_us,
-		                           &run->slots[i], &a->views[i]);
+		rr_status_t st =
+		    fill_view(run->payload, run->payload_len, run->commit_ts_us, &slots[i], &views[i]);
 
 		if (st != RR_OK) {
 			return st;
 		}
 	}
 
-	uint64_t have = rr_segment_next_offset(part->seg);
+	uint64_t have = rr_segment_next_offset(*seg);
 
 	if (have < run->base) {
 		return RR_ERR_CORRUPT;
@@ -149,25 +190,15 @@ rr_status_t rr_apply_run_exec(rr_apply_t *a, const apply_run_t *run, rr_segment_
 		return RR_OK;
 	}
 
-	rr_status_t st = RR_OK;
+	rr_status_t st = run->roll ? roll(run, seg, def, env, sealed, fresh) : RR_OK;
 
-	if (run->roll) {
-		rr_segment_t *fresh = NULL;
-
-		st = a->topic_ops.roll(a->topic_ops.ctx, &topic->def, run->part, part->seg, &fresh);
-
-		if (st != RR_OK) {
-			return st;
-		}
-
-		*sealed = part->seg;
-		part->seg = fresh;
+	if (st != RR_OK) {
+		return st;
 	}
 
 	rr_offset_t last;
 
-	st = rr_segment_append_batch(part->seg, a->segment_buf, a->views + skip, run->count - skip,
-	                             &last);
+	st = rr_segment_append_batch(*seg, segment_buf, views + skip, run->count - skip, &last);
 
 	if (st != RR_OK) {
 		return st;
@@ -177,17 +208,17 @@ rr_status_t rr_apply_run_exec(rr_apply_t *a, const apply_run_t *run, rr_segment_
 		return RR_ERR_CORRUPT;
 	}
 
-	if (run->end_bytes != 0 && rr_segment_size_bytes(part->seg) != run->end_bytes) {
+	if (run->end_bytes != 0 && rr_segment_size_bytes(*seg) != run->end_bytes) {
 		RR_LOG_ERROR("a partition file does not have the size the apply projected (topic_id = %u, "
 		             "partition = %u, bytes = %llu, projected = %llu)",
-		             (unsigned) topic->id, (unsigned) run->part,
-		             (unsigned long long) rr_segment_size_bytes(part->seg),
+		             (unsigned) def->topic_id, (unsigned) run->part,
+		             (unsigned long long) rr_segment_size_bytes(*seg),
 		             (unsigned long long) run->end_bytes);
 		return RR_ERR_CORRUPT;
 	}
 
-	if (a->writeback_bytes != 0 && rr_segment_writeback_pending(part->seg) >= a->writeback_bytes) {
-		st = rr_segment_writeback(part->seg);
+	if (env->writeback_bytes != 0 && rr_segment_writeback_pending(*seg) >= env->writeback_bytes) {
+		st = rr_segment_writeback(*seg);
 	}
 
 	return st;

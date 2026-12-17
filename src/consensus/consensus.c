@@ -346,7 +346,10 @@ static void trim_window(rr_consensus_t *c)
 {
 	uint64_t synced = c->ops.synced_index(c->ops.ctx);
 	uint64_t applied = (uint64_t) raft_get_last_applied_idx(c->raft);
+	uint64_t written = c->ops.written_index != NULL ? c->ops.written_index(c->ops.ctx) : applied;
 	uint64_t floor = synced < applied ? synced : applied;
+
+	floor = written < floor ? written : floor;
 	uint64_t keep = floor;
 
 	if (raft_is_leader(c->raft)) {

@@ -157,12 +157,16 @@ static rr_status_t validate_global(const rr_global_config_t *g, char *err, size_
 		            (unsigned) RR_SPIFFE_ID_MAX, g->admin_principal, strlen(g->admin_principal));
 	}
 
-	if (g->network_threads == 0 || g->writer_threads == 0 || g->indexer_threads == 0) {
+	if (g->network_threads == 0 || g->indexer_threads == 0) {
 		return fail(err, err_len,
-		            "thread counts must be at least 1 (network_threads = %u, writer_threads = %u, "
-		            "indexer_threads = %u)",
-		            (unsigned) g->network_threads, (unsigned) g->writer_threads,
-		            (unsigned) g->indexer_threads);
+		            "thread counts must be at least 1 (network_threads = %u, indexer_threads = %u)",
+		            (unsigned) g->network_threads, (unsigned) g->indexer_threads);
+	}
+
+	/* A guess, measured at W5: today's maximum, when partitions defaulted to writer_threads. */
+	if (g->writer_threads > 64u) {
+		return fail(err, err_len, "writer_threads must be 0 to 64 (writer_threads = %u)",
+		            (unsigned) g->writer_threads);
 	}
 
 	if (g->network_threads > RR_NETWORK_THREADS_MAX) {
@@ -415,10 +419,8 @@ static rr_status_t validate_topic_defaults(const rr_global_config_t *g,
 {
 	if (t->partitions == 0 || t->partitions > RR_TOPIC_PARTITIONS_MAX) {
 		return fail(err, err_len,
-		            "topic_defaults: partitions must be between 1 and %u (partitions = %u, "
-		            "writer_threads = %u)",
-		            (unsigned) RR_TOPIC_PARTITIONS_MAX, (unsigned) t->partitions,
-		            (unsigned) g->writer_threads);
+		            "topic_defaults: partitions must be between 1 and %u (partitions = %u)",
+		            (unsigned) RR_TOPIC_PARTITIONS_MAX, (unsigned) t->partitions);
 	}
 
 	if (t->max_message_bytes > g->txn_max_bytes) {

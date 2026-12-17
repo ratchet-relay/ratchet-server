@@ -487,6 +487,13 @@ static void ops_snapshot_clear(void *ctx)
 	rr_srvsnap_recv_drop(ctx);
 }
 
+static uint64_t ops_written_index(void *ctx)
+{
+	const rr_server_group_t *g = ctx;
+
+	return g->replay.apply != NULL ? rr_apply_written_index(g->replay.apply) : UINT64_MAX;
+}
+
 static rr_status_t ops_snapshot_load(void *ctx, uint64_t index, uint64_t term,
                                      rr_consensus_member_t *members, size_t max, size_t *count)
 {
@@ -498,6 +505,7 @@ void rr_server_make_ops(rr_server_group_t *g, rr_consensus_ops_t *ops)
 	ops->write = ops_write;
 	ops->wait_synced = ops_wait_synced;
 	ops->synced_index = ops_synced_index;
+	ops->written_index = ops_written_index;
 	ops->apply = g->id == RR_GROUP_CLUSTER_ID ? ops_apply_cluster : ops_apply;
 	ops->persist = ops_persist;
 	ops->monotonic_us = ops_monotonic_us;

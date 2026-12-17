@@ -3,7 +3,6 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "ratchet/abi/hooks.h"
 #include "ratchet/core/log.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/core/topic_name.h"
@@ -252,10 +251,11 @@ rr_status_t rr_server_open_topic(void *ctx, const rr_topic_def_t *def, const uin
 	return st;
 }
 
-static rr_status_t roll_segment(rr_server_group_t *g, const rr_topic_def_t *def, uint32_t part,
-                                rr_segment_t *old, rr_segment_t **fresh)
+rr_status_t rr_server_roll_segment(void *ctx, const rr_topic_def_t *def, uint32_t part,
+                                   rr_segment_t *old, rr_segment_t **fresh)
 {
-	struct rr_server *srv = g->srv;
+	const rr_server_group_t *g = ctx;
+	const struct rr_server *srv = g->srv;
 	char dir[TOPIC_PATH_MAX];
 	char path[TOPIC_PATH_MAX];
 	uint64_t base = rr_segment_next_offset(old);
@@ -294,16 +294,22 @@ static rr_status_t roll_segment(rr_server_group_t *g, const rr_topic_def_t *def,
 		return st;
 	}
 
+	*fresh = seg;
+	return RR_OK;
+}
+
+rr_status_t rr_server_rolled_segment(void *ctx, rr_segment_t *old, rr_segment_t *fresh)
+{
+	rr_server_group_t *g = ctx;
+
 	for (size_t i = 0; i < g->seg_count; i++) {
 		if (g->segs[i] == old) {
-			g->segs[i] = seg;
-			*fresh = seg;
+			g->segs[i] = fresh;
 			return RR_OK;
 		}
 	}
 
-	*fresh = seg;
-	return keep_segment(g, seg);
+	return keep_segment(g, fresh);
 }
 
 #ifdef RR_TEST_HOOKS
@@ -313,30 +319,6 @@ void rr_server_test_topic_open_gap(rr_server_t *srv, rr_server_test_topic_gap_fn
 	srv->test_topic_gap_ctx = ctx;
 }
 #endif
-
-rr_status_t rr_server_roll_segment(void *ctx, const rr_topic_def_t *def, uint32_t part,
-                                   rr_segment_t *old, rr_segment_t **fresh)
-{
-	const rr_server_group_t *g = ctx;
-	rr_ext_roll_event_t ev = {0};
-
-	ev.size = (uint32_t) sizeof(ev);
-	ev.topic_id = def->topic_id;
-	ev.partition = part;
-	ev.base_offset = rr_segment_next_offset(old);
-	ev.closed_bytes = rr_segment_size_bytes(old);
-	ev.start_us = rr_hooks_active() ? rr_hooks_now_us() : 0;
-	ev.group_id = g->id;
-	ev.group_role = ev.start_us != 0 ? rr_srvext_role(g) : 0u;
-
-	rr_status_t st = roll_segment(ctx, def, part, old, fresh);
-
-	if (ev.start_us != 0) {
-		rr_hooks_after_roll(&ev, st == RR_OK ? 0 : 1, rr_apply_ext_mask(def));
-	}
-
-	return st;
-}
 
 void rr_server_close_segments(rr_server_group_t *g)
 {

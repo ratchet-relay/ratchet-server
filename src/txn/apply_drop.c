@@ -5,10 +5,17 @@
 #include "ratchet/core/log.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/format/drop_payload.h"
-#include "txn_apply_internal.h"
+#include "txn_writer_internal.h"
 
 static void remove_topic(rr_apply_t *a, size_t ti, uint64_t index, size_t aborted)
 {
+	if (rr_apply_writers_drain(a) != RR_OK) {
+		RR_LOG_WARN("a topic is dropped after a failed run (topic_id = %u)",
+		            (unsigned) a->topics[ti].id);
+	}
+
+	rr_apply_writer_table_remove(a, a->topics[ti].id);
+
 	apply_topic_t gone = a->topics[ti];
 	size_t cursors = rr_cursor_table_drop_topic(a->cursors, gone.id);
 	size_t leases = rr_lease_table_drop_topic(a->leases, gone.id);

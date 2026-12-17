@@ -6,7 +6,7 @@
 #include "ratchet/core/limits.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/format/partition.h"
-#include "txn_apply_internal.h"
+#include "txn_writer_internal.h"
 
 rr_status_t rr_apply_create(uint64_t applied_index, uint8_t *segment_buf, rr_apply_t **out)
 {
@@ -46,6 +46,8 @@ void rr_apply_destroy(rr_apply_t *a)
 	if (a == NULL) {
 		return;
 	}
+
+	rr_apply_writers_stop(a);
 
 	for (size_t i = 0; i < a->topic_count; i++) {
 		rr_apply_topic_free_ids(&a->topics[i]);
@@ -133,6 +135,11 @@ rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t)
 	}
 
 	bool files = !a->topic_ops.definitions_only;
+	rr_status_t st = rr_apply_writers_drain(a);
+
+	if (st != RR_OK) {
+		return st;
+	}
 
 	for (uint32_t p = 0; p < t->partition_count && files; p++) {
 		if (t->segments[p] == NULL) {
@@ -151,7 +158,6 @@ rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t)
 	}
 
 	apply_topic_t window = {.part_count = t->partition_count, .marks = marks, .parts = parts};
-	rr_status_t st = RR_OK;
 
 	if (files) {
 		st = fill_window(a, t, &window);
@@ -214,7 +220,7 @@ rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t)
 		a->topic_id_hwm = t->topic_id;
 	}
 
-	return RR_OK;
+	return rr_apply_writer_table_set(a, &topics[at]);
 }
 
 uint64_t rr_apply_applied_index(const rr_apply_t *a)

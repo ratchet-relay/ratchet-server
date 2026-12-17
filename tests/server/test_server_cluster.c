@@ -59,6 +59,7 @@
 
 static rr_config_t cfgs[SLOTS];
 static uint32_t pool_entries;       /* 0 keeps the default flusher queue */
+static uint32_t writer_threads;     /* [resources] writer_threads */
 static uint32_t large_threshold;    /* 0 keeps client_large_publish_threshold */
 static uint64_t large_memory;       /* 0 keeps client_large_publish_memory */
 static uint64_t limit_owner_ms;     /* [consume] owner_timeout, 0 keeps the default */
@@ -201,6 +202,7 @@ static void make_config(int i)
 
 	g->txlog_retain_bytes = 0;
 	g->ack_flush_interval_ms = 20;
+	g->writer_threads = writer_threads;
 
 	if (limit_owner_ms != 0) {
 		g->owner_timeout_ms = limit_owner_ms;
@@ -11773,6 +11775,37 @@ static int test_ext_role(void)
 	return 0;
 }
 
+/* A case again with writer threads: each partition's runs go to its writer. */
+static int with_writers(uint32_t n, int (*fn)(void))
+{
+	writer_threads = n;
+
+	int st = fn();
+
+	writer_threads = 0;
+	return st;
+}
+
+static int test_cluster_writers_3(void)
+{
+	return with_writers(3, test_cluster);
+}
+
+static int test_checkpoint_spread_writers_3(void)
+{
+	return with_writers(3, test_checkpoint_spread);
+}
+
+static int test_retention_writers_1(void)
+{
+	return with_writers(1, test_retention);
+}
+
+static int test_topic_drop_writers_3(void)
+{
+	return with_writers(3, test_topic_drop);
+}
+
 static const rrt_case_t cases[] = {
     RRT_CASE(cluster),
     RRT_CASE(late_founder),
@@ -11801,6 +11834,10 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(lost_cluster_no_mark),
     RRT_HOOK_CASE(group_delete),
     RRT_HOOK_CASE(checkpoint_spread),
+    RRT_HOOK_CASE(checkpoint_spread_writers_3),
+    RRT_CASE(cluster_writers_3),
+    RRT_CASE(retention_writers_1),
+    RRT_CASE(topic_drop_writers_3),
     RRT_HOOK_CASE(group_members),
     RRT_HOOK_CASE(stale_copy),
     RRT_HOOK_CASE(stale_copy_learner),

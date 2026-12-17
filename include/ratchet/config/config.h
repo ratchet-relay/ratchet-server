@@ -229,8 +229,8 @@ const char *rr_config_default_path(void);
  * Read an INI file. With path NULL and a datadir, the file is <datadir>/rr.conf. With both NULL it
  * is rr_config_default_path(). Relative paths in the file resolve against datadir. When datadir
  * is NULL or empty it is rr_config_default_datadir(). It is stored in global.datadir. Unset topic
- * defaults take the built-in values. Partitions default to writer_threads and encryption to the
- * global setting. Unknown sections and settings are errors. Comments are whole lines that start
+ * defaults take the built-in values. Partitions default to 2 and encryption to the global
+ * setting. Unknown sections and settings are errors. Comments are whole lines that start
  * with # or ;. Sizes take KB, MB, GB or TB. Durations take ms, s, m, h or d. On an error cfg is
  * unspecified. Call rr_config_defaults first, and rr_config_validate after.
  */

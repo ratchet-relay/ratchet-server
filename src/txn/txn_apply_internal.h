@@ -20,6 +20,7 @@ typedef struct apply_part {
 	rr_idset_t *ids;           /* the ids of the messages of the open file, NULL until the first */
 	const rr_idset_t *pending; /* the ids of the sealed file that a start_seal job holds */
 	bool grow_warned;          /* the file grew past segment_bytes while a job runs */
+	bool roll_queued;          /* a run that rolls is queued and not yet reported */
 	uint64_t file_bytes; /* the open file once every run made is written. Topics with a def only */
 	uint64_t file_next;  /* the offset after its last message, the same */
 } apply_part_t;
@@ -65,7 +66,6 @@ _Static_assert(RR_TXN_ENTRY_MAX_BYTES <= UINT32_MAX, "a payload position fits in
 typedef struct apply_run {
 	const uint8_t *payload;
 	size_t payload_len;
-	const apply_slot_t *slots;
 	size_t count;
 	uint64_t commit_ts_us;
 	uint64_t base;      /* the offset of the first message */
@@ -73,8 +73,20 @@ typedef struct apply_run {
 	uint64_t ticket;    /* the entry of the topic that the run makes visible */
 	uint32_t topic_idx;
 	uint32_t part;
-	bool roll; /* start a new file before the append */
+	bool roll;          /* start a new file before the append */
+	uint8_t group_role; /* RR_EXT_ROLE_* for the after_roll hook */
 } apply_run_t;
+
+/* What the append of a run needs besides the run: copied into each writer, so it reads no apply. */
+typedef struct apply_wenv {
+	rr_status_t (*roll)(void *ctx, const rr_topic_def_t *def, uint32_t part, rr_segment_t *old,
+	                    rr_segment_t **fresh);
+	void *ctx;
+	uint64_t writeback_bytes; /* 0 is off */
+	uint32_t group_id;
+} apply_wenv_t;
+
+typedef struct apply_writer apply_writer_t;
 
 typedef struct apply_prepared {
 	uint64_t index;
@@ -154,6 +166,8 @@ struct rr_apply {
 	uint64_t writeback_bytes; /* 0 is off */
 	uint8_t *prepare_buf;     /* reused to read a PREPARE payload */
 	size_t prepare_buf_cap;
+	apply_writer_t *writers; /* NULL: runs are written inline */
+	uint32_t writer_count;
 };
 
 /* RR_ERR_NOMEM when the memory limit is hit. */
@@ -229,10 +243,11 @@ rr_status_t rr_apply_lease_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
 
 /*
  * Write the messages of a payload that the reader r has just opened. The commit time of every
- * message is commit_ts_us. payload is the buffer r reads.
+ * message is commit_ts_us. payload is the buffer r reads. copy: the payload does not outlive the
+ * call, so a queued run takes a copy of its messages.
  */
 rr_status_t rr_apply_messages(rr_apply_t *a, const uint8_t *payload, size_t len, rr_txn_reader_t *r,
-                              uint64_t commit_ts_us, uint64_t owner, uint32_t *dropped);
+                              uint64_t commit_ts_us, uint64_t owner, bool copy, uint32_t *dropped);
 
 /*
  * Make the run of the slots first to end of a->slots, which share a topic and a partition. Decides
@@ -242,11 +257,15 @@ void rr_apply_run_make(rr_apply_t *a, const uint8_t *payload, size_t len, uint64
                        size_t first, size_t end, uint64_t ticket, apply_run_t *run);
 
 /*
- * Append a run to its partition, skipping the messages the file already holds. *sealed is the file
- * that a roll closed, NULL for none, also on an error: the caller hands it to rr_apply_seal_ids.
- * RR_ERR_CORRUPT when the file does not have the projected size.
+ * Append a run to the partition file *seg, skipping the messages the file already holds. A roll
+ * puts the new file in *seg and in *fresh and the old one in *sealed (NULL for none, also on an
+ * error): the caller hands it to rr_apply_seal_ids. views holds run->count messages. RR_ERR_CORRUPT
+ * when the file does not have the projected size.
  */
-rr_status_t rr_apply_run_exec(rr_apply_t *a, const apply_run_t *run, rr_segment_t **sealed);
+rr_status_t rr_apply_run_exec(const apply_run_t *run, const apply_slot_t *slots, rr_segment_t **seg,
+                              const rr_topic_def_t *def, rr_message_view_t *views,
+                              uint8_t *segment_buf, const apply_wenv_t *env, rr_segment_t **sealed,
+                              rr_segment_t **fresh);
 
 /* Add an entry of the topic that becomes visible at end_seq after runs reports. */
 rr_status_t rr_apply_visible_open(apply_topic_t *t, uint64_t end_seq, uint32_t runs,

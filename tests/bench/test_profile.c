@@ -362,6 +362,23 @@ static int test_apply(void)
 	CHECK(record_has("\"messages\": 200,"));
 	CHECK(record_has("{\"key\": \"syncs-per-msg\", \"limit\": \"1\""));
 
+	const char *writers = "[apply]\n"
+	                      "fixture = " FIXTURE "\n"
+	                      "dir = " WORK "\n"
+	                      "writers = 3\n";
+
+	CHECK(write_profile(writers, strlen(writers)) == 0);
+	clean();
+	optind = 1;
+	CHECK(bench_apply(3, argv) == CLI_EXIT_OK);
+
+	const char *too_many = "[apply]\nfixture = " FIXTURE "\ndir = " WORK "\nwriters = 65\n";
+
+	CHECK(write_profile(too_many, strlen(too_many)) == 0);
+	clean();
+	optind = 1;
+	CHECK(bench_apply(3, argv) == CLI_EXIT_USAGE);
+
 	const char *wrong_key = "[apply]\nmessage_size = 1KB\n";
 
 	CHECK(write_profile(wrong_key, strlen(wrong_key)) == 0);

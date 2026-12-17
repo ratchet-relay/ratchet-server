@@ -21,6 +21,7 @@ add_library(rr_txn STATIC
 	apply_members.c
 	apply_prepared.c
 	apply_run.c
+	apply_writer.c
 	apply_sync.c
 	apply_writeback.c
 	apply_topic.c
