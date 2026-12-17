@@ -3874,6 +3874,7 @@ static rr_status_t file_count_visit(const char *name, void *ctx)
 static int same_topic_files(int a, int b, const char *topic)
 {
 	int total = 0;
+	bool same = true;
 
 	for (uint32_t p = 0; p < 2; p++) {
 		char da[128];
@@ -3884,14 +3885,79 @@ static int same_topic_files(int a, int b, const char *topic)
 
 		snprintf(da, sizeof(da), ROOT "/n%d/topics/1/%s/%05u", a + 1, topic, (unsigned) p);
 		snprintf(db, sizeof(db), ROOT "/n%d/topics/1/%s/%05u", b + 1, topic, (unsigned) p);
-		CHECK(rr_dir_list(da, cmp_visit, &c) == RR_OK && c.bad == 0);
-		CHECK(rr_dir_list(da, file_count_visit, &na) == RR_OK);
-		CHECK(rr_dir_list(db, file_count_visit, &nb) == RR_OK && na == nb);
+		same = same && rr_dir_list(da, cmp_visit, &c) == RR_OK && c.bad == 0;
+		same = same && rr_dir_list(da, file_count_visit, &na) == RR_OK;
+		same = same && rr_dir_list(db, file_count_visit, &nb) == RR_OK && na == nb;
 		total += c.files;
 	}
 
-	CHECK(total > 2);
-	return 0;
+	if (same && total > 2) {
+		return 0;
+	}
+
+	/* Show where the copies part: each node's files and the saved checkpoint they replay from. */
+	for (int k = 0; k < 2; k++) {
+		int n = k == 0 ? a : b;
+		char dir[128];
+		rr_meta_t m;
+		uint32_t id = 0;
+
+		snprintf(dir, sizeof(dir), ROOT "/n%d/txlog/1", n + 1);
+		fprintf(stderr, "node %d: applied %llu, checkpoint %llu, snapshot %llu\n", n + 1,
+		        (unsigned long long) rr_server_applied_index(srv[n], RR_GROUP_DEFAULT_ID),
+		        (unsigned long long) rr_server_checkpoint_index(srv[n], RR_GROUP_DEFAULT_ID),
+		        (unsigned long long) rr_server_snapshot_index(srv[n], RR_GROUP_DEFAULT_ID));
+
+		if (rr_meta_load(dir, RR_GROUP_DEFAULT_ID, &m) == RR_OK &&
+		    rr_server_topic_find(srv[n], topic, &id) == RR_OK) {
+			const rr_meta_topic_t *t = rr_meta_find_topic(&m, id);
+
+			fprintf(stderr, "  meta.mta applied %llu\n", (unsigned long long) m.applied_index);
+
+			for (uint32_t p = 0; t != NULL && p < t->partition_count; p++) {
+				fprintf(stderr, "  partition %u: next offset %llu, recorded bytes %llu\n",
+				        (unsigned) p, (unsigned long long) t->next_offsets[p],
+				        (unsigned long long) t->active_bytes[p]);
+			}
+		}
+
+		rr_meta_free(&m);
+
+		for (uint32_t p = 0; p < 2; p++) {
+			char pdir[128];
+			uint64_t *bases = NULL;
+			size_t count = 0;
+
+			snprintf(pdir, sizeof(pdir), ROOT "/n%d/topics/1/%s", n + 1, topic);
+
+			if (rr_segment_list(pdir, p, &bases, &count) != RR_OK) {
+				continue;
+			}
+
+			for (size_t i = 0; i < count; i++) {
+				char path[256];
+				rr_file_t f;
+				uint64_t size = 0;
+
+				if (rr_segment_file_path(pdir, p, bases[i], path, sizeof(path)) == RR_OK &&
+				    rr_file_open(path, RR_FILE_READ, &f) == RR_OK) {
+					if (rr_file_size(&f, &size) != RR_OK) {
+						size = 0;
+					}
+
+					rr_file_close(&f);
+				}
+
+				fprintf(stderr, "  partition %u file %llu: %llu bytes\n", (unsigned) p,
+				        (unsigned long long) bases[i], (unsigned long long) size);
+			}
+
+			rr_free(bases);
+		}
+	}
+
+	CHECK(same && total > 2);
+	return 1;
 }
 
 static int same_blob(int a, int b, uint32_t topic_id)
