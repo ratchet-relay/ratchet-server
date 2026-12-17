@@ -96,6 +96,8 @@ void rrci_link_close(rrc_conn_t *c)
 	}
 
 	rr_socket_close(&c->sock);
+	/* An error the closed link left queued would pass for the caller's own. */
+	ERR_clear_error();
 }
 
 void rrci_link_end(rrc_conn_t *c)
@@ -154,6 +156,10 @@ static rrc_status_t send_all(rrc_conn_t *c, const uint8_t *data, size_t len)
 
 	while (sent < len) {
 		size_t n = 0;
+
+		/* SSL_get_error reads the oldest queued error, so each SSL call starts with none. */
+		ERR_clear_error();
+
 		int ret = SSL_write_ex(c->ssl, data + sent, len - sent, &n);
 
 		if (ret != 1) {
@@ -179,6 +185,9 @@ static rrc_status_t read_some(rrc_conn_t *c, uint8_t *buf, size_t len, size_t *g
 
 	while (*got < len) {
 		size_t n = 0;
+
+		ERR_clear_error();
+
 		int ret = SSL_read_ex(c->ssl, buf + *got, len - *got, &n);
 
 		if (ret != 1) {
@@ -477,6 +486,8 @@ static rrc_status_t handshake(rrc_conn_t *c)
 	}
 
 	for (;;) {
+		ERR_clear_error();
+
 		int ret = SSL_connect(c->ssl);
 
 		if (ret == 1) {

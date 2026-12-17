@@ -19,6 +19,10 @@ extern "C" {
  * consumer, apart from atomic counters of the memory it uses. Different connections and consumers
  * may be used from different threads at the same time. One connection or consumer may move between
  * threads, and the caller makes sure that only one call runs on it at a time.
+ *
+ * OpenSSL errors: the library empties the calling thread's OpenSSL error queue before each TLS
+ * call and when it closes a link. A caller that uses OpenSSL on the same thread reads its own
+ * errors before it calls the library.
  */
 
 /*

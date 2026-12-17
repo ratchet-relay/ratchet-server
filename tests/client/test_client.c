@@ -69,6 +69,7 @@ static int test_library_basics(void)
 	bad = o;
 	bad.server_id = TC_NODE_PREFIX "2";
 	CHECK(rrc_connect(&bad, &c) == RRC_ERR_IDENTITY && c == NULL);
+	CHECK(ERR_peek_error() == 0);
 
 	CHECK(strcmp(rrc_strerror(RRC_ERR_IDENTITY), "unknown status") != 0);
 	CHECK(strcmp(rrc_server_strerror(RRC_SRV_DENIED), "denied") == 0);
