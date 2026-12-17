@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 
+#include <openssl/err.h>
+#include <openssl/ssl.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -2590,6 +2592,69 @@ static int test_fake_keepalive_dead(void)
 	return 0;
 }
 
+/*
+ * An SSL error that the caller left on this thread does not turn the timeout of a reconnect's TLS
+ * handshake, on the context of the first connection, into a TLS error.
+ */
+static int test_fake_stale_error_reconnect(void)
+{
+	fs_t a;
+	rrc_consumer_t *c = NULL;
+	rrc_batch_t b1;
+	uint8_t ok[RR_NET_SUBSCRIBE_OK_BYTES];
+	const fs_step_t silent[6] = {ACCEPT(),
+	                             EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL),
+	                             SEND(RR_NET_FRAME_SUBSCRIBE_OK, ok, sizeof(ok)),
+	                             EXPECT(RR_NET_FRAME_PING, NULL),
+	                             EXPECT(RR_NET_FRAME_PING, NULL),
+	                             SLEEP(2000)};
+
+	sub_ok(ok, 1, 5, 2);
+
+	/* The listener takes each dial, and nobody answers its TLS: the first call ends dead. */
+	CHECK(fs_listen(&a) == 0 && fs_go(&a, silent, 6) == 0);
+	CHECK(open_on(&a, NULL, 300, RRC_START_RESUME, 200, &c) == 0);
+	CHECK(rrc_consumer_next(c, 5000, &b1) == RRC_ERR_TIMEOUT);
+
+	/* The next call starts with the dial. */
+	ERR_raise(ERR_LIB_SSL, SSL_R_BAD_LENGTH);
+
+	rrc_status_t st = rrc_consumer_next(c, 5000, &b1);
+
+	ERR_clear_error();
+	rrc_consumer_close(c);
+	CHECK(fs_join(&a) == 0);
+	CHECK(st == RRC_ERR_TIMEOUT);
+	return 0;
+}
+
+/* A stale SSL error does not turn a read timeout with no write before it into RRC_ERR_IO. */
+static int test_fake_stale_error_cut_frame(void)
+{
+	fake_t f;
+	rrc_batch_t b;
+	uint8_t body[256];
+	uint8_t frame[RR_NET_FRAME_HEADER_BYTES + 256];
+	const uint64_t two[2] = {1, 2};
+	size_t len = batch(body, sizeof(body), SUB, 5, 1, two, 2);
+
+	CHECK(len != 0);
+	rr_net_client_frame_build(frame, RR_NET_FRAME_BATCH, body, len);
+
+	const fs_step_t cut_body[3] = {UNLISTEN(), RAW(frame, RR_NET_FRAME_HEADER_BYTES + len / 2u),
+	                               SLEEP(1500)};
+
+	CHECK(fake_open(&f, 5, 2, 300, cut_body, 3) == 0);
+	ERR_raise(ERR_LIB_SSL, SSL_R_BAD_LENGTH);
+
+	rrc_status_t st = rrc_consumer_next(f.c, 200, &b);
+
+	ERR_clear_error();
+	CHECK(fake_close(&f) == 0);
+	CHECK(st == RRC_ERR_TIMEOUT && b.count == 0);
+	return 0;
+}
+
 /* rrc_consumer_ping writes a PING; on a closed link it, ack and seek give RRC_ERR_IO, no dial. */
 static int test_fake_ping(void)
 {
@@ -3607,6 +3672,8 @@ static const rrt_case_t cases[] = {
     RRT_CASE(fake_reconnect_once_per_call),
     RRT_CASE(fake_keepalive_ping),
     RRT_CASE(fake_keepalive_dead),
+    RRT_CASE(fake_stale_error_reconnect),
+    RRT_CASE(fake_stale_error_cut_frame),
     RRT_CASE(fake_ping),
     RRT_CASE(open_args),
     RRT_CASE(cluster_stop_serving_node),

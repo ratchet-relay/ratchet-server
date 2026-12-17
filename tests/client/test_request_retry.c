@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 
+#include <openssl/err.h>
+#include <openssl/ssl.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
@@ -206,6 +208,38 @@ static int test_timeout_reopens(void)
 	return 0;
 }
 
+/* An SSL error the caller left queued does not turn a read timeout into RRC_ERR_IO. */
+static int test_stale_error_read_timeout(void)
+{
+	fs_t fs;
+	rrc_options_t o = {0};
+	rrc_conn_t *c = NULL;
+	rrc_topic_drop_info_t info;
+
+	CHECK(listen_here(&fs) == 0);
+
+	const fs_step_t steps[] = {ACCEPT(), EXPECT(), SLEEP(600)};
+
+	CHECK(fs_start(&fs, FAKE "/server.crt", FAKE "/server.key", FAKE "/ca.crt", steps,
+	               sizeof(steps) / sizeof(steps[0])) == 0);
+	o.host = "127.0.0.1";
+	o.port = fs.port;
+	o.cert_file = FAKE "/user.crt";
+	o.key_file = FAKE "/user.key";
+	o.ca_file = FAKE "/ca.crt";
+	o.timeout_ms = 300;
+	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	ERR_raise(ERR_LIB_SSL, SSL_R_BAD_LENGTH);
+
+	rrc_status_t st = rrc_topic_drop(c, "orders", 1, &info);
+
+	ERR_clear_error();
+	rrc_close(c);
+	CHECK(fs_join(&fs) == 0);
+	CHECK(st == RRC_ERR_TIMEOUT);
+	return 0;
+}
+
 static int setup(void)
 {
 	rr_net_error_t e = {1, RR_NET_ERR_NO_LEADER};
@@ -242,6 +276,7 @@ int main(void)
 	CHECK(test_redirect_then_no_leader() == 0);
 	CHECK(test_no_leader_then_ok() == 0);
 	CHECK(test_timeout_reopens() == 0);
+	CHECK(test_stale_error_read_timeout() == 0);
 	puts("request_retry: ok");
 	return 0;
 }

@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 
+#include <openssl/err.h>
+#include <openssl/ssl.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
@@ -9,6 +11,7 @@
 #include "ratchet/core/log.h"
 #include "ratchet/net/client_frame.h"
 #include "ratchet/net/protocol.h"
+#include "ratchet/platform/clock.h"
 #include "ratchet/platform/dir.h"
 #include "testcluster.h"
 #include "testpki.h"
@@ -272,6 +275,65 @@ static int test_wait(void)
 	return 0;
 }
 
+/* An SSL error the caller left queued does not turn a write timeout into RRC_ERR_IO. */
+static int test_stale_error_write_timeout(void)
+{
+	static uint8_t big[(1u << 20) - 4096u];
+	fs_t fs = {0};
+	rrc_options_t o = {0};
+	rrc_conn_t *c = NULL;
+	rrc_status_t st = RRC_OK;
+	uint64_t sent = 0;
+
+	CHECK(fs_listen(&fs) == 0);
+
+	/* The server never reads: the window of 1 MB messages is more than the socket buffers take. */
+	const fs_step_t steps[] = {ACCEPT(), SLEEP(1500)};
+
+	CHECK(fs_start(&fs, FAKE "/server.crt", FAKE "/server.key", FAKE "/ca.crt", steps,
+	               COUNT(steps)) == 0);
+	o.host = "127.0.0.1";
+	o.port = fs.port;
+	o.cert_file = FAKE "/user.crt";
+	o.key_file = FAKE "/user.key";
+	o.ca_file = FAKE "/ca.crt";
+	o.timeout_ms = 300;
+	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	ERR_raise(ERR_LIB_SSL, SSL_R_BAD_LENGTH);
+
+	while (st == RRC_OK && sent < WINDOW) {
+		st = rrc_publish_send(c, "orders", msg_id, NULL, 0, big, sizeof(big), NULL, 0, sent);
+		sent++;
+	}
+
+	ERR_clear_error();
+	rrc_close(c);
+	CHECK(fs_join(&fs) == 0);
+	CHECK(st == RRC_ERR_TIMEOUT);
+	return 0;
+}
+
+/* Closing a link that the node reset leaves no OpenSSL error on the caller's thread. */
+static int test_close_after_reset(void)
+{
+	fs_t fs = {0};
+	rrc_conn_t *c = NULL;
+
+	CHECK(fs_listen(&fs) == 0);
+
+	/* The publish is never read, so the close resets the connection. */
+	const fs_step_t steps[] = {ACCEPT(), SLEEP(100), CLOSE()};
+
+	CHECK(start(&fs, steps, COUNT(steps), &c) == 0);
+	CHECK(send_tag(c, 1) == RRC_OK);
+	CHECK(fs_join(&fs) == 0);
+	rr_clock_sleep_ms(200);
+	ERR_clear_error();
+	rrc_close(c);
+	CHECK(ERR_peek_error() == 0);
+	return 0;
+}
+
 /* Bad arguments send nothing and use no request id. */
 static int test_args(void)
 {
@@ -352,6 +414,8 @@ int main(void)
 	CHECK(test_wrong_answer(RR_NET_FRAME_EXT_REJECTED, rejected, rejected_len) == 0);
 	CHECK(test_wrong_answer(RR_NET_FRAME_REDIRECT, redirect, redirect_len) == 0);
 	CHECK(test_wait() == 0);
+	CHECK(test_stale_error_write_timeout() == 0);
+	CHECK(test_close_after_reset() == 0);
 	puts("publish_async: ok");
 	return 0;
 }

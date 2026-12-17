@@ -38,6 +38,15 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-17 · PR 322 · C API behavior: the OpenSSL error queue is emptied around TLS calls
+
+- The library empties the calling thread's OpenSSL error queue before each TLS read, write and
+  handshake, and when it closes a link. An OpenSSL error that the caller left queued no longer
+  turns a timeout into `RRC_ERR_IO` on OpenSSL 3.x, and `rrc_close` of a link that the node reset
+  no longer leaves an error queued for the caller. Impact: none, unless a program keeps its own
+  OpenSSL errors queued across a librr_client call: read them before the call. (A failed call
+  emptied the queue before this change too.)
+
 ### 2026-12-17 · PR 318 · Build: the version text in pkg-config and every tool
 
 - `librr_client.pc` and `librr_protobuf.pc` have a new variable `version_string`, the text of
