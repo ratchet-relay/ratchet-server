@@ -23,10 +23,6 @@
 #define TOPIC_PATH_MAX (RR_PATH_MAX + RR_TOPIC_NAME_MAX + 48)
 #define STAGING_NAME_MAX 80u
 #define RETRY_US (1000ull * 1000ull)
-#define WAIT_SLICE_MS 10u
-
-/* A guess: half the default Raft heartbeat (200 ms), so a wait never costs this node a term. */
-#define WAIT_MAX_MS 100u
 
 /* A guess, not measured: a job of 1 GB takes about 1 s on a laptop disk. */
 #define RR_SRVIDX_HANG_US (60ull * 1000ull * 1000ull)
@@ -64,9 +60,8 @@ typedef struct idx_job {
 struct rr_srvidx {
 	struct rr_server *srv;
 	rr_mutex_t mu;
-	rr_cond_t cv;      /* the thread waits for a job */
-	rr_cond_t done_cv; /* rr_srvidx_wait waits for one to end */
-	idx_job_t *todo;   /* under mu, oldest first */
+	rr_cond_t cv;    /* the thread waits for a job */
+	idx_job_t *todo; /* under mu, oldest first */
 	idx_job_t *todo_tail;
 	idx_job_t *done; /* under mu */
 	bool stopping;   /* under mu */
@@ -107,11 +102,17 @@ static void write_sqx(const rr_srvidx_t *x, idx_job_t *j)
 	char seg[TOPIC_PATH_MAX];
 	rr_status_t st = staged_path(x, j, "sqx", idx, sizeof(idx));
 
-	if (st == RR_OK) {
+	if (st == RR_OK && j->old != NULL) {
 		st = rr_segment_seqindex_write(j->old, idx);
 	}
 
-	if (st == RR_ERR_NOT_FOUND) {
+	if (st == RR_OK && j->old == NULL) {
+		st = rr_segment_file_path(j->dir, j->part, j->base, seg, sizeof(seg));
+
+		if (st == RR_OK) {
+			st = rr_seqindex_build(seg, idx);
+		}
+	} else if (st == RR_ERR_NOT_FOUND) {
 		RR_LOG_WARN("the sequence index entries of a sealed file are incomplete, reading the file "
 		            "to make its index (topic_id = %u, partition = %u)",
 		            (unsigned) j->topic_id, (unsigned) j->part);
@@ -277,10 +278,6 @@ static void give_back(rr_srvidx_t *x, idx_job_t *j)
 	j->where = JOB_DONE;
 	x->done = j;
 	atomic_fetch_add_explicit(&x->done_count, 1u, memory_order_relaxed);
-
-	rr_status_t st = rr_cond_broadcast(&x->done_cv);
-
-	RR_UNUSED(st);
 	unlock(x);
 	rr_server_wake(x->srv);
 }
@@ -337,15 +334,6 @@ rr_status_t rr_srvidx_start(struct rr_server *srv)
 	st = rr_cond_init(&x->cv);
 
 	if (st != RR_OK) {
-		rr_mutex_destroy(&x->mu);
-		rr_free(x);
-		return st;
-	}
-
-	st = rr_cond_init(&x->done_cv);
-
-	if (st != RR_OK) {
-		rr_cond_destroy(&x->cv);
 		rr_mutex_destroy(&x->mu);
 		rr_free(x);
 		return st;
@@ -514,10 +502,10 @@ static rr_status_t queue_new(rr_srvidx_t *x, idx_job_t *j)
 }
 
 rr_status_t rr_srvidx_seal(void *ctx, const rr_topic_def_t *def, uint32_t part, rr_segment_t *old,
-                           uint64_t below, rr_idset_t *ids)
+                           uint64_t base_offset, uint64_t below, rr_idset_t *ids)
 {
 	rr_server_group_t *g = ctx;
-	idx_job_t *j = new_job(g, def, part, rr_segment_base_offset(old));
+	idx_job_t *j = new_job(g, def, part, base_offset);
 
 	if (j == NULL) {
 		rr_segment_close(old);
@@ -762,44 +750,10 @@ void rr_srvidx_tick(struct rr_server *srv)
 
 	install_done(x, now);
 	retry_due(x, now);
-	hang_check(x, now);
-}
 
-void rr_srvidx_wait(void *ctx, const rr_topic_def_t *def, uint32_t part)
-{
-	rr_server_group_t *g = ctx;
-	rr_srvidx_t *x = g->srv->idx;
-	const idx_job_t *j = x != NULL ? x->live : NULL;
-	uint64_t now = 0;
-
-	while (j != NULL &&
-	       (j->g != g || j->rebuild || j->topic_id != def->topic_id || j->part != part)) {
-		j = j->live;
-	}
-
-	if (j == NULL || j->waiting || rr_mutex_lock(&x->mu) != RR_OK) {
-		return;
-	}
-
-	rr_status_t st = RR_OK;
-
-	/* The Raft thread runs every group of the node: it waits no longer than WAIT_MAX_MS. */
-	for (uint32_t slept = 0; (j->where == JOB_TODO || j->where == JOB_RUNNING) && !x->stopping &&
-	                         !(j->where == JOB_TODO && held(x)) && slept < WAIT_MAX_MS;
-	     slept += WAIT_SLICE_MS) {
-		st = rr_cond_timedwait(&x->done_cv, &x->mu, WAIT_SLICE_MS);
-
-		if (st != RR_OK && st != RR_ERR_TIMEOUT) {
-			break;
-		}
-
-		st = RR_OK;
-	}
-
-	unlock(x);
-
-	if (st == RR_OK && rr_srvclock_us(&now) == RR_OK) {
-		install_done(x, now);
+	/* An install can start the job of the next waiting file, stamped after the first read. */
+	if (rr_srvclock_us(&now) == RR_OK) {
+		hang_check(x, now);
 	}
 }
 
@@ -906,8 +860,6 @@ void rr_srvidx_stop(struct rr_server *srv)
 		rr_status_t st = rr_cond_broadcast(&x->cv);
 
 		RR_UNUSED(st);
-		st = rr_cond_broadcast(&x->done_cv);
-		RR_UNUSED(st);
 		unlock(x);
 	}
 
@@ -927,7 +879,6 @@ void rr_srvidx_stop(struct rr_server *srv)
 		discard(x, x->live);
 	}
 
-	rr_cond_destroy(&x->done_cv);
 	rr_cond_destroy(&x->cv);
 	rr_mutex_destroy(&x->mu);
 	srv->idx = NULL;

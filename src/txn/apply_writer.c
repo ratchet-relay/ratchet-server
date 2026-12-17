@@ -18,7 +18,7 @@ static uint32_t writer_of(const rr_apply_t *a, uint32_t topic_id, uint32_t part)
 }
 
 /* The apply thread's part of a written run: the roll, the sealed file, then visible. */
-static rr_status_t take_report(rr_apply_t *a, const apply_run_t *run, const apply_wreport_t *rep)
+static rr_status_t take_report(rr_apply_t *a, const apply_wreport_t *rep)
 {
 	size_t ti = rr_apply_find_topic(a, rep->topic_id);
 
@@ -27,10 +27,6 @@ static rr_status_t take_report(rr_apply_t *a, const apply_run_t *run, const appl
 	apply_topic_t *t = &a->topics[ti];
 	apply_part_t *part = &t->parts[rep->part];
 	rr_status_t st = rep->status;
-
-	if (run->roll) {
-		part->roll_queued = false;
-	}
 
 	if (rep->sealed != NULL) {
 		part->seg = rep->fresh;
@@ -105,7 +101,7 @@ static rr_status_t take_reports(rr_apply_t *a, apply_writer_t *w)
 		rr_status_t st = RR_OK;
 
 		if (r->kind == APPLY_WRUN_RUN) {
-			st = take_report(a, &r->run, &w->reports[i]);
+			st = take_report(a, &w->reports[i]);
 		} else if (r->kind == APPLY_WRUN_SYNC) {
 			take_sync(a, w, r, &w->reports[i]);
 		}
@@ -343,7 +339,7 @@ rr_status_t rr_apply_writer_push(rr_apply_t *a, const apply_run_t *run, const ap
 
 		rep.status = rr_apply_run_exec(run, slots, &t->parts[run->part].seg, &t->def, a->views,
 		                               a->segment_buf, &env, &rep.sealed, &rep.fresh);
-		return take_report(a, run, &rep);
+		return take_report(a, &rep);
 	}
 
 	apply_writer_t *w = &a->writers[writer_of(a, t->id, run->part)];
@@ -358,7 +354,7 @@ rr_status_t rr_apply_writer_push(rr_apply_t *a, const apply_run_t *run, const ap
 		}
 
 		rr_apply_writer_exec(w, &item, slots, &rep);
-		return take_report(a, run, &rep);
+		return take_report(a, &rep);
 	}
 
 	rr_status_t st = wait_space(a, w, run->count);
@@ -698,11 +694,6 @@ rr_status_t rr_apply_writers_start(rr_apply_t *a, const rr_apply_writers_config_
 	RR_LOG_DEBUG("writers started (group = %u, writers = %u%s)", (unsigned) a->ext_group_id,
 	             (unsigned) cfg->count, cfg->manual ? ", manual" : "");
 	return RR_OK;
-}
-
-rr_status_t rr_apply_writer_drain_part(rr_apply_t *a, uint32_t topic_id, uint32_t part)
-{
-	return a->writer_count == 0 ? RR_OK : drain_one(a, &a->writers[writer_of(a, topic_id, part)]);
 }
 
 rr_status_t rr_apply_writers_drain(rr_apply_t *a)

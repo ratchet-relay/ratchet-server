@@ -40,7 +40,7 @@
 #define KB 1024u
 #define MB (1024u * 1024u)
 
-/* A sealed file whose index job never ends: rolls of its partition wait, the file grows. */
+/* A sealed file whose index job never ends: later files of its partition wait behind it. */
 typedef struct job {
 	rr_segment_t *old;
 	rr_idset_t *ids;
@@ -231,12 +231,14 @@ static rr_status_t op_roll(void *ctx, const rr_topic_def_t *def, uint32_t part, 
 }
 
 static rr_status_t op_start_seal(void *ctx, const rr_topic_def_t *def, uint32_t part,
-                                 rr_segment_t *old, uint64_t below, rr_idset_t *ids)
+                                 rr_segment_t *old, uint64_t base_offset, uint64_t below,
+                                 rr_idset_t *ids)
 {
 	side_t *s = ctx;
 
 	RR_UNUSED(def);
 	RR_UNUSED(part);
+	RR_UNUSED(base_offset);
 	RR_UNUSED(below);
 
 	if (s->job_count == JOBS_MAX) {
@@ -245,13 +247,6 @@ static rr_status_t op_start_seal(void *ctx, const rr_topic_def_t *def, uint32_t 
 
 	s->jobs[s->job_count++] = (job_t) {old, ids};
 	return RR_OK;
-}
-
-static void op_seal_wait(void *ctx, const rr_topic_def_t *def, uint32_t part)
-{
-	RR_UNUSED(ctx);
-	RR_UNUSED(def);
-	RR_UNUSED(part);
 }
 
 static rr_status_t read_prepare(void *ctx, uint64_t index, uint8_t *out, size_t len)
@@ -298,9 +293,9 @@ static int new_apply(side_t *s, uint8_t *buf, uint32_t writers, bool manual,
 	rr_apply_writers_config_t wc = {
 	    .count = writers, .manual = manual, .wake = on_wake, .ctx = NULL};
 
-	if (stall_seals) {
+	/* Only the writers' side stalls: the reference makes no index at all. */
+	if (stall_seals && s == &app) {
 		ops.start_seal = op_start_seal;
-		ops.seal_wait = op_seal_wait;
 	}
 
 	CHECK(rr_apply_create(0, buf, a) == RR_OK);
@@ -573,9 +568,8 @@ static int test_same_files(void)
 }
 
 /*
- * The index job of a sealed file never ends: the next roll of its partition waits and the file
- * grows, at the same points as inline. A second roll decided before the first was reported would
- * roll again here.
+ * The index job of a sealed file never ends on the writers' side: its partition still rolls at the
+ * same points as the reference, which makes no index, and the later files wait for their jobs.
  */
 static int test_rolls_wait_for_the_seal(void)
 {

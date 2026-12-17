@@ -177,7 +177,6 @@ rr_status_t rr_server_recover(rr_server_group_t *g)
 	                                  .drop = rr_server_drop_files,
 	                                  .scan_ids = rr_server_scan_ids,
 	                                  .start_seal = rr_srvidx_seal,
-	                                  .seal_wait = rr_srvidx_wait,
 	                                  .ext_blob_write = rr_server_ext_blob_write,
 	                                  .ext_blob_remove = rr_server_ext_blob_remove,
 	                                  .ext_blob_read = rr_server_ext_blob_read,
