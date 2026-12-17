@@ -5,7 +5,7 @@
 # Run it on Linux: TSan on macOS reports none of them.
 set -u
 
-VERSION=4
+VERSION=5
 
 usage() {
 	cat <<'USAGE'
@@ -141,6 +141,19 @@ check src/server/server_member.c test_server_probe tests/server/test_server_prob
 	"probe wait reads the answer relaxed" \
 	"while (atomic_load_explicit(&srv->test_probe_seq, memory_order_acquire) == seq)" \
 	"while (atomic_load_explicit(&srv->test_probe_seq, memory_order_relaxed) == seq)"
+
+check src/txn/apply_writer.c test_apply_writers tests/txn/test_apply_writers \
+	"a run is handed to its writer relaxed" \
+	"atomic_store_explicit(&w->run_head, w->run_next, memory_order_release);" \
+	"atomic_store_explicit(&w->run_head, w->run_next, memory_order_relaxed);" \
+	"a writer publishes its report relaxed" \
+	"atomic_store_explicit(&w->run_done, n + 1u, memory_order_release);" \
+	"atomic_store_explicit(&w->run_done, n + 1u, memory_order_relaxed);" \
+	"the apply takes the reports relaxed" \
+	"uint64_t done = atomic_load_explicit(&w->run_done, memory_order_acquire);
+	rr_status_t first" \
+	"uint64_t done = atomic_load_explicit(&w->run_done, memory_order_relaxed);
+	rr_status_t first"
 
 if [ "$FAILS" -ne 0 ]; then
 	echo "$FAILS checks failed" >&2

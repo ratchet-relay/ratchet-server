@@ -494,6 +494,7 @@ static void destroy(rr_server_t *srv, bool checkpoint)
 	rr_shutdown_step("closing the topic segments and the log");
 
 	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+		rr_apply_writers_stop(g->replay.apply);
 		rr_replay_result_free(&g->replay);
 		rr_server_close_segments(g);
 		rr_txlog_close(g->log);

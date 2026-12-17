@@ -9,15 +9,17 @@ void rr_apply_writeback_set_bytes(rr_apply_t *a, uint64_t bytes)
 
 rr_status_t rr_apply_writeback_all(rr_apply_t *a)
 {
-	if (a->broken) {
-		return RR_ERR_IO;
+	rr_status_t st = rr_apply_writers_drain(a);
+
+	if (st != RR_OK || a->broken) {
+		return st != RR_OK ? st : RR_ERR_IO;
 	}
 
 	size_t topics = a->topic_ops.definitions_only ? 0 : a->topic_count;
 
 	for (size_t t = 0; t < topics; t++) {
 		for (uint32_t p = 0; p < a->topics[t].part_count; p++) {
-			rr_status_t st = rr_segment_writeback(a->topics[t].parts[p].seg);
+			st = rr_segment_writeback(a->topics[t].parts[p].seg);
 
 			if (st != RR_OK) {
 				return st;

@@ -184,6 +184,11 @@ typedef struct rr_consensus_ops {
 	rr_status_t (*snapshot_load)(void *ctx, uint64_t index, uint64_t term,
 	                             rr_consensus_member_t *members, size_t max, size_t *count);
 	void *ctx;
+	/*
+	 * Optional. The last applied index whose entry bytes nothing outside the library still reads:
+	 * no entry above it leaves the memory window. NULL means the applied index.
+	 */
+	uint64_t (*written_index)(void *ctx);
 } rr_consensus_ops_t;
 
 typedef struct rr_consensus_config {

@@ -5,13 +5,19 @@
 #include "ratchet/abi/hooks.h"
 #include "ratchet/core/log.h"
 #include "ratchet/format/alter_payload.h"
-#include "txn_apply_internal.h"
+#include "txn_writer_internal.h"
 
 rr_status_t rr_apply_settings(rr_apply_t *a, rr_topic_def_t *def, const rr_topic_def_t *next,
                               uint64_t index)
 {
 	if (rr_topic_def_check(next) != RR_OK || next->settings_version == 0) {
 		return RR_ERR_CORRUPT;
+	}
+
+	rr_status_t st = rr_apply_writers_drain(a);
+
+	if (st != RR_OK) {
+		return st;
 	}
 
 	if (!a->topic_ops.definitions_only && rr_hooks_active()) {
@@ -37,6 +43,12 @@ rr_status_t rr_apply_settings(rr_apply_t *a, rr_topic_def_t *def, const rr_topic
 
 	*def = *next;
 	a->topics_epoch++;
+	st = rr_apply_writer_table_set(a, &a->topics[rr_apply_find_topic(a, next->topic_id)]);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
 	RR_LOG_INFO("topic altered at log index %llu (topic_id = %u, settings version = %u)",
 	            (unsigned long long) index, (unsigned) next->topic_id,
 	            (unsigned) next->settings_version);

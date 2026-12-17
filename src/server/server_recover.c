@@ -10,6 +10,11 @@
 #include "server_snapshot_internal.h"
 #include "server_state_internal.h"
 
+static void wake_server(void *ctx)
+{
+	rr_server_wake(ctx);
+}
+
 /* Sync every folder from dir up to and including base, so that a new folder survives a crash. */
 static rr_status_t sync_up(const char *dir, const char *base)
 {
@@ -177,7 +182,8 @@ rr_status_t rr_server_recover(rr_server_group_t *g)
 	                                  .ext_blob_remove = rr_server_ext_blob_remove,
 	                                  .ext_blob_read = rr_server_ext_blob_read,
 	                                  .ext_state = rr_server_ext_state_cb,
-	                                  .ctx = g};
+	                                  .ctx = g,
+	                                  .rolled = rr_server_rolled_segment};
 	rr_replay_config_t rcfg = {0};
 
 	rcfg.log = g->log;
@@ -197,6 +203,18 @@ rr_status_t rr_server_recover(rr_server_group_t *g)
 		if (st != RR_OK) {
 			RR_LOG_ERROR("cannot reserve the message ids of the prepared transactions, status %d",
 			             (int) st);
+		}
+
+		if (st == RR_OK) {
+			rr_apply_writers_config_t wcfg = {
+			    .count = srv->cfg.global.writer_threads, .wake = wake_server, .ctx = srv};
+
+#ifdef RR_TEST_HOOKS
+			/* Tests tick the server by hand: the tick writes the queued runs. */
+			wcfg.manual = true;
+#endif
+			rr_apply_set_ext_role(g->replay.apply, g->id, rr_srvext_role(g));
+			st = rr_apply_writers_start(g->replay.apply, &wcfg);
 		}
 
 		if (st != RR_OK) {

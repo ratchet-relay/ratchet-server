@@ -212,7 +212,11 @@ typedef struct rr_ext_compact_event {
 	uint32_t group_role; /* RR_EXT_ROLE_* of this node in that group */
 } rr_ext_compact_event_t;
 
-/* A partition started a new segment file. The old file is complete and synced. */
+/*
+ * A partition started a new segment file. The old file is complete and synced. The hook runs on
+ * the thread that rolled: the partition's writer thread when the group has writers, else the
+ * group's Raft thread.
+ */
 typedef struct rr_ext_roll_event {
 	uint32_t size;
 	uint32_t topic_id;

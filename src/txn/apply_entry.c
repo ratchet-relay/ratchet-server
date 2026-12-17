@@ -9,7 +9,7 @@
 #include "ratchet/format/partition.h"
 #include "ratchet/format/setting_payload.h"
 #include "ratchet/format/txn_payload.h"
-#include "txn_apply_internal.h"
+#include "txn_writer_internal.h"
 
 _Static_assert(RR_EXT_ENTRY_NOOP == RR_TXLOG_NOOP && RR_EXT_ENTRY_CONFIG == RR_TXLOG_CONFIG &&
                    RR_EXT_ENTRY_PREPARE == RR_TXLOG_PREPARE &&
@@ -146,7 +146,7 @@ static uint32_t count_runs(const rr_apply_t *a, size_t first, size_t kept)
 }
 
 rr_status_t rr_apply_messages(rr_apply_t *a, const uint8_t *payload, size_t len, rr_txn_reader_t *r,
-                              uint64_t commit_ts_us, uint64_t owner, uint32_t *dropped)
+                              uint64_t commit_ts_us, uint64_t owner, bool copy, uint32_t *dropped)
 {
 	uint32_t kept = 0;
 
@@ -205,20 +205,14 @@ rr_status_t rr_apply_messages(rr_apply_t *a, const uint8_t *payload, size_t len,
 		}
 
 		apply_run_t run;
-		rr_segment_t *sealed = NULL;
 
 		rr_apply_run_make(a, payload, len, commit_ts_us, first, end, ticket, &run);
-		st = rr_apply_run_exec(a, &run, &sealed);
-
-		if (sealed != NULL) {
-			rr_apply_seal_ids(a, t, run.part, sealed, a->slots[first].seq);
-		}
+		st = a->broken ? RR_ERR_IO : rr_apply_writer_push(a, &run, &a->slots[first], copy);
 
 		if (st != RR_OK) {
 			return st;
 		}
 
-		rr_apply_visible_done(a, t, run.ticket);
 		first = end;
 	}
 
@@ -235,7 +229,7 @@ static rr_status_t apply_commit(rr_apply_t *a, const rr_txlog_entry_t *e, uint32
 
 	uint32_t dropped = 0;
 	rr_status_t st =
-	    rr_apply_messages(a, e->payload, e->payload_len, &r, r.commit_ts_us, 0, &dropped);
+	    rr_apply_messages(a, e->payload, e->payload_len, &r, r.commit_ts_us, 0, false, &dropped);
 
 	*messages = (uint32_t) r.msg_count - dropped;
 

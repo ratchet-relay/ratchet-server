@@ -5,7 +5,7 @@
 #include "ratchet/abi/hooks.h"
 #include "ratchet/core/log.h"
 #include "ratchet/format/ext_payload.h"
-#include "txn_apply_internal.h"
+#include "txn_writer_internal.h"
 
 static bool in_rows(const rr_ext_change_t *c, const char *name)
 {
@@ -258,8 +258,20 @@ rr_status_t rr_apply_ext_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 	const uint32_t old_version = def->ext_version;
 
 	memcpy(old_exts, def->exts, sizeof(old_exts));
+
+	rr_status_t st = rr_apply_writers_drain(a);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
 	*def = next;
 	a->topics_epoch++;
+	st = rr_apply_writer_table_set(a, &a->topics[ti]);
+
+	if (st != RR_OK) {
+		return st;
+	}
 
 	if (follows) {
 		uint8_t failed = atomic_load_explicit(&a->topics[ti].ext_failed, memory_order_relaxed);

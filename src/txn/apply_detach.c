@@ -4,7 +4,7 @@
 
 #include "ratchet/core/log.h"
 #include "ratchet/format/detach_payload.h"
-#include "txn_apply_internal.h"
+#include "txn_writer_internal.h"
 
 rr_status_t rr_apply_detach_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 {
@@ -24,6 +24,12 @@ rr_status_t rr_apply_detach_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 		return RR_OK;
 	}
 
+	rr_status_t st = rr_apply_writers_drain(a);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
 	apply_topic_t *t = &a->topics[ti];
 
 	/* The first sequence goes up before any file goes: a reader below it is stopped first. */
@@ -38,7 +44,7 @@ rr_status_t rr_apply_detach_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 			continue;
 		}
 
-		rr_status_t st = a->topic_ops.detach(a->topic_ops.ctx, &t->def, p, d.floors[p]);
+		st = a->topic_ops.detach(a->topic_ops.ctx, &t->def, p, d.floors[p]);
 
 		if (st != RR_OK) {
 			RR_LOG_WARN("cannot delete old topic segments, status %d (topic_id = %u, partition = "

@@ -17,7 +17,6 @@ typedef struct parser {
 	rr_ext_section_config_t *ext; /* the open [ext.<name>] section, or NULL */
 	const char *only_ext;         /* read only [ext.<only_ext>], or NULL for the whole file */
 	bool skip;                    /* only_ext is set and this line is outside that section */
-	bool partitions_set;
 	bool encryption_set;
 	unsigned line;
 	char *err;
@@ -184,7 +183,6 @@ static rr_status_t apply_setting(parser_t *p, const char *name, const char *valu
 	}
 
 	if (key->target == RR_CFG_TARGET_TOPIC_DEFAULTS) {
-		p->partitions_set = p->partitions_set || strcmp(name, "partitions") == 0;
 		p->encryption_set = p->encryption_set || strcmp(name, "encryption") == 0;
 	}
 
@@ -325,10 +323,6 @@ static rr_status_t parse_text(rr_config_t *cfg, char *text, const char *only_ext
 		}
 
 		line = nl + 1;
-	}
-
-	if (!p.partitions_set) {
-		cfg->topic_defaults.partitions = cfg->global.writer_threads;
 	}
 
 	if (!p.encryption_set) {

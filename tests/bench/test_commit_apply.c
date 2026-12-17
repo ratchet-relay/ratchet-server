@@ -124,6 +124,44 @@ static int test_apply(bool encryption)
 	CHECK(again.messages == r.messages && again.allocs == r.allocs);
 	CHECK(again.alloc_bytes == r.alloc_bytes && memcmp(&again.io, &r.io, sizeof(r.io)) == 0);
 
+	/* Writer threads write the same messages; their reads of the log entry are the bench's own. */
+	for (uint32_t writers = 1; writers <= 3; writers += 2) {
+		bench_report_t wr;
+
+		a.writers = writers;
+		rm_dir(WORK);
+		CHECK(bench_apply_run(&a, &wr) == RR_OK);
+		CHECK(wr.messages == r.messages && wr.transactions == r.transactions);
+		CHECK(memcmp(&wr.io, &r.io, sizeof(r.io)) == 0);
+		CHECK(read_back(1000, encryption) == 0);
+	}
+
+	/* 200 transactions: the 64 read buffers wrap while the writers may still hold them. */
+	bench_fixture_t f;
+	bench_report_t wrap;
+
+	rm_dir(FIXTURE);
+	bench_fixture_defaults(&f);
+	f.dir = FIXTURE;
+	f.seed = SEED;
+	f.data_bytes = 1000u * MESSAGE_BYTES;
+	f.message_bytes = MESSAGE_BYTES;
+	f.partitions = PARTS;
+	f.segment_bytes = 16u << 20;
+	f.encryption = encryption;
+	f.batch = 5;
+	CHECK(bench_fixture_build(&f) == RR_OK);
+	a.writers = 0;
+	rm_dir(WORK);
+	CHECK(bench_apply_run(&a, &r) == RR_OK && r.transactions == 200);
+	a.writers = 3;
+	rm_dir(WORK);
+	CHECK(bench_apply_run(&a, &wrap) == RR_OK && wrap.transactions == 200);
+	CHECK(memcmp(&wrap.io, &r.io, sizeof(r.io)) == 0);
+	CHECK(read_back(1000, encryption) == 0);
+	CHECK(make_fixture(encryption) == 0);
+	a.writers = 0;
+
 	/* A count stops at the end of the transaction that reaches it. */
 	a.count = 150;
 	rm_dir(WORK);
@@ -179,6 +217,15 @@ static int test_apply_rolls(bool encryption)
 	}
 
 	CHECK(r.io.sync_calls == 2u * rolls + PARTS);
+	CHECK(read_back(1000, encryption) == 0);
+
+	/* Rolls on writer threads: the same files, writes and syncs. */
+	bench_report_t wr;
+
+	a.writers = 3;
+	rm_dir(WORK);
+	CHECK(bench_apply_run(&a, &wr) == RR_OK && wr.messages == 1000);
+	CHECK(memcmp(&wr.io, &r.io, sizeof(r.io)) == 0);
 	CHECK(read_back(1000, encryption) == 0);
 	rm_dir(WORK);
 	return 0;

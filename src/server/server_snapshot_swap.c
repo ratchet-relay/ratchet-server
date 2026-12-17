@@ -81,6 +81,7 @@ rr_status_t rr_srvsnap_install(rr_server_group_t *g, const char *staging, uint64
 	/* From here the old state is gone: a failure leaves a node that cannot run. */
 	rr_flusher_stop(g->flusher);
 	g->flusher = NULL;
+	rr_apply_writers_stop(g->replay.apply);
 	rr_replay_result_free(&g->replay);
 	rr_server_close_segments(g);
 	rr_txlog_close(g->log);

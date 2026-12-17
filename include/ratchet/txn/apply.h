@@ -91,7 +91,9 @@ typedef struct rr_apply_topic_ops {
 	 * Start the next segment of a partition. The old writer is full and holds every message below
 	 * rr_segment_next_offset. roll makes the data of the old one durable, makes a writer whose base
 	 * offset is that next offset, and returns it in *fresh. The old writer stays open: the apply
-	 * gives it to start_seal, or closes it. NULL means the topic never rolls.
+	 * gives it to start_seal, or closes it. NULL means the topic never rolls. With writers it runs
+	 * on the writer thread of the partition: it may read only what does not change while the apply
+	 * runs.
 	 */
 	rr_status_t (*roll)(void *ctx, const rr_topic_def_t *def, uint32_t part, rr_segment_t *old,
 	                    rr_segment_t **fresh);
@@ -177,6 +179,11 @@ typedef struct rr_apply_topic_ops {
 	 */
 	bool definitions_only;
 	void *ctx;
+	/*
+	 * Called on the apply thread once a roll of a partition is reported: old was sealed, fresh is
+	 * the writer that roll made. NULL means nothing is done. A failure stops the apply.
+	 */
+	rr_status_t (*rolled)(void *ctx, rr_segment_t *old, rr_segment_t *fresh);
 } rr_apply_topic_ops_t;
 
 /* Without ops, a TOPIC_CREATE entry returns RR_ERR_UNIMPL. The apply copies the table. */
@@ -314,7 +321,45 @@ rr_status_t rr_apply_ids_restore(rr_apply_t *a);
  * log holds no messages.
  */
 rr_status_t rr_apply_create(uint64_t applied_index, uint8_t *segment_buf, rr_apply_t **out);
+
+/* Stops the writers first. */
 void rr_apply_destroy(rr_apply_t *a);
+
+/*
+ * Writers: each partition's runs go to one writer thread, (topic_id * 31 + partition) % count,
+ * fixed for the topic's life. The writer owns the segment handles of its partitions: it appends,
+ * rolls and writes back. The apply thread owns everything else and publishes visible in commit
+ * order once the writers report. A COMMIT run reads its payload in the entry that the caller
+ * keeps until rr_apply_written_index passes it; a decision run gets a copy. Every change of a
+ * topic, the sync, the checkpoint and the writeback drain the writers first.
+ */
+typedef struct rr_apply_writers_config {
+	uint32_t count; /* 0: runs are written inline on the apply thread */
+	bool manual;    /* no thread: rr_apply_writers_drain writes the queued runs on the caller */
+	void (*wake)(void *ctx); /* a writer has reported, from the writer thread. NULL for none */
+	void *ctx;
+} rr_apply_writers_config_t;
+
+/* Start after the replay, before the next entry. Count 0 starts nothing. Apply thread only. */
+rr_status_t rr_apply_writers_start(rr_apply_t *a, const rr_apply_writers_config_t *cfg);
+
+/*
+ * Wait until every queued run is written and reported, and take the reports (manual mode writes
+ * them here). The first failed report is returned: the apply is broken then. Apply thread only.
+ */
+rr_status_t rr_apply_writers_drain(rr_apply_t *a);
+
+/* Take the reports that are in, without waiting. A failed report is returned as drain does. */
+rr_status_t rr_apply_writers_poll(rr_apply_t *a);
+
+/* Drain, stop and join the writers and free them. NULL or no writers is a no-op. */
+void rr_apply_writers_stop(rr_apply_t *a);
+
+/*
+ * The last log index whose payload no queued run reads: the applied index when nothing is queued.
+ * Apply thread only.
+ */
+uint64_t rr_apply_written_index(const rr_apply_t *a);
 
 /* RR_ERR_INVALID for a bad description or a topic id that is already added. */
 rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t);

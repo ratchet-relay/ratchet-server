@@ -12,6 +12,10 @@ add_executable(test_apply_run test_apply_run.c)
 target_link_libraries(test_apply_run PRIVATE rr_txn)
 add_test(NAME apply_run COMMAND test_apply_run)
 
+add_executable(test_apply_writers test_apply_writers.c)
+target_link_libraries(test_apply_writers PRIVATE rr_txn)
+add_test(NAME apply_writers COMMAND test_apply_writers)
+
 add_executable(test_flusher test_flusher.c)
 target_link_libraries(test_flusher PRIVATE rr_txn)
 add_test(NAME flusher COMMAND test_flusher)

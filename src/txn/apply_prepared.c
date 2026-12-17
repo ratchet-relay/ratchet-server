@@ -518,7 +518,7 @@ rr_status_t rr_apply_decision_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 		uint32_t dropped = 0;
 
 		st = rr_apply_messages(a, a->prepare_buf, p->payload_len, &r, d.commit_ts_us, p->index,
-		                       &dropped);
+		                       true, &dropped);
 
 		if (st != RR_OK) {
 			return st;

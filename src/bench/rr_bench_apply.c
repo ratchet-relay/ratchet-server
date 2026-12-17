@@ -11,6 +11,9 @@
 #include "ratchet/txn/apply.h"
 #include "rr_bench.h"
 
+/* Entries a run reads ahead with writers: each buffer stays until the writers pass its entry. */
+#define APPLY_BUFS 64u
+
 typedef struct apply_run {
 	bench_manifest_t m;
 	uint8_t kek[RR_KEY_BYTES];
@@ -19,6 +22,7 @@ typedef struct apply_run {
 	uint8_t *segment_buf;
 	rr_apply_t *apply;
 	char topic_dir[RR_PATH_MAX];
+	rr_txlog_buf_t bufs[APPLY_BUFS];
 } apply_run_t;
 
 static rr_status_t open_log(apply_run_t *run, const char *fixture)
@@ -160,60 +164,51 @@ static rr_status_t first_commit(apply_run_t *run, rr_txlog_buf_t *buf, uint64_t 
 	return RR_ERR_NOT_FOUND;
 }
 
-static rr_status_t measure_entry(apply_run_t *run, const rr_txlog_entry_t *e, bench_report_t *r)
-{
-	bench_sample_t before;
-	bench_sample_t after;
-	rr_status_t st = bench_sample_take(&before);
-
-	if (st == RR_OK) {
-		st = rr_apply_entry(run->apply, e);
-	}
-
-	if (st == RR_OK) {
-		st = bench_sample_take(&after);
-	}
-
-	if (st == RR_OK) {
-		bench_report_add(r, &before, &after);
-	}
-
-	return st;
-}
-
-static rr_status_t measure_sync(apply_run_t *run, bench_report_t *r)
-{
-	bench_sample_t before;
-	bench_sample_t after;
-	uint64_t synced = 0;
-	rr_status_t st = bench_sample_take(&before);
-
-	if (st == RR_OK) {
-		st = rr_apply_sync(run->apply, &synced);
-	}
-
-	if (st == RR_OK) {
-		st = bench_sample_take(&after);
-	}
-
-	if (st == RR_OK) {
-		bench_report_add(r, &before, &after);
-	}
-
-	return st;
-}
-
-/* Apply entries from start on until count messages are in, or the log ends. */
-static rr_status_t apply_all(apply_run_t *run, uint64_t start, uint64_t count, rr_txlog_buf_t *buf,
+/*
+ * Apply entries from start on until count messages are in, or the log ends, then sync. One span
+ * is measured, less the log reads: writer threads write while the log is read.
+ */
+static rr_status_t apply_all(apply_run_t *run, uint64_t start, uint64_t count, uint32_t bufs,
                              bench_report_t *r)
 {
 	uint64_t last = rr_txlog_last_index(run->log);
-	rr_status_t st = RR_OK;
+	bench_report_t reads;
+	bench_sample_t begin;
+	bench_sample_t end;
+	uint64_t messages = 0;
+	uint64_t synced = 0;
 
-	for (uint64_t i = start; st == RR_OK && i <= last && r->messages < count; i++) {
+	memset(&reads, 0, sizeof(reads));
+
+	rr_status_t st = bench_sample_take(&begin);
+
+	for (uint64_t i = start; st == RR_OK && i <= last && messages < count; i++) {
 		rr_txlog_entry_t e;
 
-		st = rr_txlog_read(run->log, i, buf, &e);
+		/* The writers may still read the entry that last used this buffer. */
+		if (i - start >= bufs && rr_apply_written_index(run->apply) < i - bufs) {
+			st = rr_apply_writers_drain(run->apply);
+		}
+
+		/* Its time, CPU, reads and allocs leave the span: only the bench reads the log. */
+		bench_sample_t before;
+		bench_sample_t after;
+
+		if (st == RR_OK) {
+			st = bench_sample_take(&before);
+		}
+
+		if (st == RR_OK) {
+			st = rr_txlog_read(run->log, i, &run->bufs[(i - start) % bufs], &e);
+		}
+
+		if (st == RR_OK) {
+			st = bench_sample_take(&after);
+		}
+
+		if (st == RR_OK) {
+			bench_report_add(&reads, &before, &after);
+		}
 
 		if (st == RR_OK && e.kind != RR_TXLOG_COMMIT && e.kind != RR_TXLOG_NOOP) {
 			fprintf(stderr, "rr_bench: the fixture log has an entry of kind %u at index %llu\n",
@@ -222,7 +217,11 @@ static rr_status_t apply_all(apply_run_t *run, uint64_t start, uint64_t count, r
 		}
 
 		if (st == RR_OK) {
-			st = measure_entry(run, &e, r);
+			st = rr_apply_entry(run->apply, &e);
+		}
+
+		if (st == RR_OK) {
+			st = rr_apply_writers_poll(run->apply);
 		}
 
 		rr_txn_reader_t reader;
@@ -232,18 +231,38 @@ static rr_status_t apply_all(apply_run_t *run, uint64_t start, uint64_t count, r
 		}
 
 		if (st == RR_OK && e.kind == RR_TXLOG_COMMIT) {
-			r->messages += reader.msg_count;
+			messages += reader.msg_count;
 			r->transactions++;
 		}
 	}
 
-	return st == RR_OK ? measure_sync(run, r) : st;
+	if (st == RR_OK) {
+		st = rr_apply_sync(run->apply, &synced);
+	}
+
+	if (st == RR_OK) {
+		st = bench_sample_take(&end);
+	}
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	bench_report_add(r, &begin, &end);
+	r->messages = messages;
+	r->elapsed_us -= reads.elapsed_us;
+	r->user_us -= reads.user_us;
+	r->sys_us -= reads.sys_us;
+	r->allocs -= reads.allocs;
+	r->alloc_bytes -= reads.alloc_bytes;
+	r->io.read_calls -= reads.io.read_calls;
+	r->io.read_bytes -= reads.io.read_bytes;
+	return RR_OK;
 }
 
 rr_status_t bench_apply_run(const bench_apply_t *a, bench_report_t *r)
 {
 	apply_run_t *run = RR_NEW(RR_MEM_MISC, apply_run_t);
-	rr_txlog_buf_t buf = {0};
 	uint64_t start = 0;
 	char topics[RR_PATH_MAX];
 
@@ -272,7 +291,7 @@ rr_status_t bench_apply_run(const bench_apply_t *a, bench_report_t *r)
 	}
 
 	if (st == RR_OK) {
-		st = first_commit(run, &buf, &start);
+		st = first_commit(run, &run->bufs[0], &start);
 	}
 
 	if (st == RR_OK) {
@@ -301,7 +320,14 @@ rr_status_t bench_apply_run(const bench_apply_t *a, bench_report_t *r)
 	}
 
 	if (st == RR_OK) {
-		st = apply_all(run, start, a->count == 0 ? UINT64_MAX : a->count, &buf, r);
+		rr_apply_writers_config_t wc = {.count = a->writers};
+
+		st = rr_apply_writers_start(run->apply, &wc);
+	}
+
+	if (st == RR_OK) {
+		st = apply_all(run, start, a->count == 0 ? UINT64_MAX : a->count,
+		               a->writers == 0 ? 1u : APPLY_BUFS, r);
 	}
 
 	rr_apply_destroy(run->apply);
@@ -310,7 +336,10 @@ rr_status_t bench_apply_run(const bench_apply_t *a, bench_report_t *r)
 		rr_segment_close(run->segs[p]);
 	}
 
-	rr_txlog_buf_free(&buf);
+	for (uint32_t i = 0; i < APPLY_BUFS; i++) {
+		rr_txlog_buf_free(&run->bufs[i]);
+	}
+
 	rr_txlog_close(run->log);
 	rr_free(run->segment_buf);
 	rr_crypto_cleanse(run->kek, sizeof(run->kek));

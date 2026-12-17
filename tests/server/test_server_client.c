@@ -204,6 +204,7 @@ static uint64_t limit_retention_check_ms; /* [storage] retention_check_interval 
 static uint64_t limit_owner_ms;           /* [consume] owner_timeout */
 static uint64_t create_retention_ms;  /* retention_ms that create() asks for. Zero: the default */
 static uint64_t create_segment_bytes; /* segment_bytes that create() asks for. Zero: the default */
+static uint32_t writer_threads;       /* [resources] writer_threads */
 
 /* nodes is 1 for a single node, or NODES for a group. */
 /* Nonzero: the nodes of the test use these connection counts. */
@@ -223,6 +224,7 @@ static void make_config(int i, int nodes, const char *admin)
 	rr_config_defaults(c);
 	c->global.segment_bytes_min = 1;
 	g = &c->global;
+	g->writer_threads = writer_threads;
 	g->node_id = (uint32_t) i + 1;
 	g->encryption_enabled = use_kek;
 	c->topic_defaults.encryption_enabled = false;
@@ -9767,6 +9769,59 @@ static int test_pipeline_limit(void)
 	return 0;
 }
 
+/* A case again with writer threads: each partition's runs go to its writer. */
+static int with_writers(uint32_t n, int (*fn)(void))
+{
+	writer_threads = n;
+
+	int st = fn();
+
+	writer_threads = 0;
+	return st;
+}
+
+static int test_publish_writers_1(void)
+{
+	return with_writers(1, test_publish);
+}
+
+static int test_publish_writers_3(void)
+{
+	return with_writers(3, test_publish);
+}
+
+static int test_consume_across_rolls_writers_3(void)
+{
+	return with_writers(3, test_consume_across_rolls);
+}
+
+static int test_duplicate_ids_across_rolls_writers_3(void)
+{
+	return with_writers(3, test_duplicate_ids_across_rolls);
+}
+
+static int test_prepare_writers_3(void)
+{
+	return with_writers(3, test_prepare);
+}
+
+static int test_retention_writers_3(void)
+{
+	return with_writers(3, test_retention);
+}
+
+static int test_topic_drop_writers_3(void)
+{
+	return with_writers(3, test_topic_drop);
+}
+
+#ifdef RR_TEST_HOOKS
+static int test_index_job_restart_writers_1(void)
+{
+	return with_writers(1, test_index_job_restart);
+}
+#endif
+
 static const rrt_case_t cases[] = {
     RRT_CASE(single_node),
     RRT_CASE(acl_admin),
@@ -9827,6 +9882,14 @@ static const rrt_case_t cases[] = {
     RRT_CASE(duplicate_ids),
     RRT_CASE(duplicate_ids_across_rolls),
     RRT_CASE(seq_index_kept_lost),
+    RRT_CASE(publish_writers_1),
+    RRT_CASE(publish_writers_3),
+    RRT_CASE(consume_across_rolls_writers_3),
+    RRT_CASE(duplicate_ids_across_rolls_writers_3),
+    RRT_CASE(prepare_writers_3),
+    RRT_CASE(retention_writers_3),
+    RRT_CASE(topic_drop_writers_3),
+    RRT_HOOK_CASE(index_job_restart_writers_1),
     RRT_HOOK_CASE(index_job_held),
     RRT_HOOK_CASE(index_job_dropped_topic),
     RRT_HOOK_CASE(index_job_restart),

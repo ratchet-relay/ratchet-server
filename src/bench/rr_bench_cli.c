@@ -38,7 +38,8 @@ enum {
 	OPT_ACK_EVERY,
 	OPT_BATCH_MAX,
 	OPT_BATCH_BYTES,
-	OPT_IDLE
+	OPT_IDLE,
+	OPT_WRITERS
 };
 
 /* The options that every measured command takes. */
@@ -257,6 +258,10 @@ static void apply_usage(FILE *out)
 	             "  -n, --count=N            messages, rounded up to whole transactions\n"
 	             "                           (default all)\n"
 	             "  -o, --output=FILE        write the run record as JSON to FILE\n"
+	             "      --writers=N          writer threads for the segment writes, 0 to 64\n"
+	             "                           (default 0: the apply thread writes them). Time,\n"
+	             "                           CPU and allocs leave out the log reads, and with\n"
+	             "                           them what the writers did during a read\n"
 	             "      --budget=KEY=LIMIT   fail with exit 6 when a count per message passes\n"
 	             "                           LIMIT. KEY is allocs, alloc-bytes, reads,\n"
 	             "                           read-bytes, writes, write-bytes or syncs, with\n"
@@ -863,6 +868,8 @@ static int take_apply(bench_apply_t *a, int code, const char *arg)
 			return arg[0] == '\0' ? -1 : 0;
 		case 'n':
 			return cli_parse_u64(arg, &a->count) != 0 || a->count == 0 ? -1 : 0;
+		case OPT_WRITERS:
+			return take_u32(cli_parse_u64, arg, &a->writers) != 0 || a->writers > 64u ? -1 : 0;
 		default:
 			return -1;
 	}
@@ -1216,6 +1223,7 @@ int bench_apply(int argc, char **argv)
 	                                         {"dir", required_argument, NULL, 'd'},
 	                                         {"count", required_argument, NULL, 'n'},
 	                                         {"output", required_argument, NULL, 'o'},
+	                                         {"writers", required_argument, NULL, OPT_WRITERS},
 	                                         {"budget", required_argument, NULL, OPT_BUDGET},
 	                                         {NULL, 0, NULL, 0}};
 	static apply_opts_t o;
