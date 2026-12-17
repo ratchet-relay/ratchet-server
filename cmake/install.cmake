@@ -45,6 +45,7 @@ install(FILES ${PROJECT_SOURCE_DIR}/third_party/raft/LICENSE DESTINATION ${RR_IN
 
 install(TARGETS rr_client LIBRARY DESTINATION ${RR_INSTALL_LIBDIR})
 install(FILES ${PROJECT_SOURCE_DIR}/include/ratchet/client/rr_client.h
+	${RR_VERSION_INCLUDE_DIR}/ratchet/client/rr_client_version.h
 	DESTINATION ${RR_INSTALL_INCLUDEDIR}/ratchet/client COMPONENT devel)
 
 # Only shared libraries are installed, and they link OpenSSL themselves: no Requires.private.

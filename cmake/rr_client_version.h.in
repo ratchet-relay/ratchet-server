@@ -1,0 +1,18 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/*
+ * Written by CMake from cmake/rr_client_version.h.in: do not edit. rr_client.h includes it; a
+ * program includes rr_client.h.
+ */
+
+#ifndef RRC_CLIENT_VERSION_H
+#define RRC_CLIENT_VERSION_H
+
+#define RRC_VERSION_MAJOR @PROJECT_VERSION_MAJOR@
+#define RRC_VERSION_MINOR @PROJECT_VERSION_MINOR@
+#define RRC_VERSION_PATCH @PROJECT_VERSION_PATCH@
+
+/* 1 for a build of main or of a release branch between releases, 0 for a release. */
+#define RRC_VERSION_DEV @RRC_VERSION_DEV@
+
+#endif

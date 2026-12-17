@@ -3,6 +3,11 @@
 cmake_minimum_required(VERSION 3.20)
 project(ratchet_relay VERSION 0.1.0 LANGUAGES C)
 
+# The build stage, which the versions report (RELEASING.md): dev on main, patch-dev on a release
+# branch between releases, release on the commit a release tag names. release.yml refuses to tag a
+# commit whose stage is not release, or whose VERSION is not the tag.
+set(RR_VERSION_STAGE dev)
+
 option(RR_BUILD_TESTS "Build the unit tests" ON)
 option(RR_WERROR "Treat warnings as errors" ON)
 option(RR_TEST_HOOKS "Compile the test-only switches of the server. Never for production" OFF)
@@ -65,6 +70,7 @@ target_compile_options(raft_vendored PRIVATE ${RR_SANITIZE_FLAGS})
 add_library(rr_flags INTERFACE)
 target_include_directories(rr_flags INTERFACE ${PROJECT_SOURCE_DIR}/include)
 target_compile_definitions(rr_flags INTERFACE _POSIX_C_SOURCE=200809L)
+include(cmake/rr_version.cmake)
 
 if(RR_TEST_HOOKS)
 	target_compile_definitions(rr_flags INTERFACE RR_TEST_HOOKS=1)

@@ -79,6 +79,42 @@ target_compile_definitions(test_client_version PRIVATE RR_CLIENT_LIB="$<TARGET_F
 target_link_libraries(test_client_version PRIVATE rr_client rr_platform)
 add_test(NAME client_version COMMAND test_client_version)
 
+add_test(NAME client_version_string COMMAND ${CMAKE_COMMAND} -DSRC_DIR=${PROJECT_SOURCE_DIR}
+	-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/client_version_string
+	-P ${CMAKE_CURRENT_SOURCE_DIR}/check_version_string.cmake)
+
+# client_abi: on a release branch every public struct of rr_client.h keeps its size and members
+# (RELEASING.md). client_abi_sizes prints each sizeof; the cut writes rr_client.abi beside this file
+# with the client_abi_baseline target. Main has no rr_client.abi, and the test is skipped.
+include(${PROJECT_SOURCE_DIR}/cmake/rr_client_abi.cmake)
+set(rr_client_h ${PROJECT_SOURCE_DIR}/include/ratchet/client/rr_client.h)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${rr_client_h})
+rr_client_abi_read(${rr_client_h} abi_names abi)
+set(abi_src "/* Written by tests/client/CMakeLists.txt from rr_client.h: do not edit. */\n")
+string(APPEND abi_src "#include <stdio.h>\n\n#include \"ratchet/client/rr_client.h\"\n\n")
+string(APPEND abi_src "int main(void)\n{\n\tprintf(\"pointer %zu\\n\", sizeof(void *));\n")
+
+foreach(name IN LISTS abi_names)
+	string(APPEND abi_src "\tprintf(\"${name} %zu\\n\", sizeof(${name}));\n")
+endforeach()
+
+string(APPEND abi_src "\treturn 0;\n}\n")
+file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/client_abi_sizes.c CONTENT "${abi_src}")
+add_executable(client_abi_sizes ${CMAKE_CURRENT_BINARY_DIR}/client_abi_sizes.c)
+target_link_libraries(client_abi_sizes PRIVATE rr_flags)
+set(abi_args -DSRC_DIR=${PROJECT_SOURCE_DIR} -DSIZES=$<TARGET_FILE:client_abi_sizes>
+	-DHEADER=${rr_client_h} -DBASELINE=${CMAKE_CURRENT_SOURCE_DIR}/rr_client.abi
+	-DVERSION=${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR})
+add_test(NAME client_abi COMMAND ${CMAKE_COMMAND} ${abi_args} -DMODE=check
+	-P ${CMAKE_CURRENT_SOURCE_DIR}/check_client_abi.cmake)
+set_tests_properties(client_abi PROPERTIES SKIP_REGULAR_EXPRESSION "client_abi: skipped")
+add_custom_target(client_abi_baseline
+	COMMAND ${CMAKE_COMMAND} ${abi_args} -DMODE=write
+	-P ${CMAKE_CURRENT_SOURCE_DIR}/check_client_abi.cmake
+	DEPENDS client_abi_sizes
+	COMMENT "Writing tests/client/rr_client.abi for the release branch"
+	VERBATIM)
+
 add_executable(test_cli_retry test_cli_retry.c fakeserver.c)
 target_compile_definitions(test_cli_retry PRIVATE RR_TOPIC_PATH="$<TARGET_FILE:rr_topic>"
 	RR_HEALTH_PATH="$<TARGET_FILE:rr_health>")

@@ -25,6 +25,9 @@ add_library(rr_client_objs OBJECT
 	client_txn.c
 	client_version.c)
 set_target_properties(rr_client_objs PROPERTIES POSITION_INDEPENDENT_CODE ON)
+# client_version_string.h, which every build writes again (cmake/rr_version.cmake).
+add_dependencies(rr_client_objs rr_version_string)
+target_include_directories(rr_client_objs PRIVATE ${PROJECT_BINARY_DIR}/src/client)
 target_link_libraries(rr_client_objs PRIVATE rr_core rr_platform rr_crypto rr_format
 	OpenSSL::SSL OpenSSL::Crypto)
 

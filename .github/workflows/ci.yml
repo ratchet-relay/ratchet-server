@@ -313,9 +313,38 @@ jobs:
             $CTEST
           fi
 
+  # A pull request into a release branch must keep every public struct of librr_client
+  # (RELEASING.md). ctest client_abi compares them with tests/client/rr_client.abi in every build
+  # below, and skips when the file is missing; this job makes sure it is there, so the comparison
+  # cannot be skipped on a release branch. On main there is nothing to check.
+  client-abi:
+    name: client-abi
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Require the struct baseline on a release branch
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref || github.event.merge_group.base_ref }}
+        run: |
+          case "$BASE_REF" in
+            release/* | refs/heads/release/*) ;;
+            *)
+              echo "Base '$BASE_REF' is not a release branch: nothing to check."
+              exit 0
+              ;;
+          esac
+          if [ ! -f tests/client/rr_client.abi ]; then
+            echo "::error::$BASE_REF has no tests/client/rr_client.abi: write it at the cut (RELEASING.md)."
+            exit 1
+          fi
+          echo "tests/client/rr_client.abi is there: ctest client_abi compares every struct."
+
   report:
     name: report the failure on the pull request
-    needs: [changes, format, tidy, build]
+    needs: [changes, format, tidy, build, client-abi]
     if: >-
       ${{ always() && github.event_name == 'merge_group'
       && contains(needs.*.result, 'failure') }}
@@ -336,6 +365,7 @@ jobs:
           FORMAT: ${{ needs.format.result }}
           TIDY: ${{ needs.tidy.result }}
           BUILD: ${{ needs.build.result }}
+          CLIENT_ABI: ${{ needs.client-abi.result }}
         run: |
           number=$(printf '%s' "$HEAD_REF" | sed -nE 's#.*/pr-([0-9]+)-[0-9a-f]+$#\1#p')
 
@@ -351,7 +381,8 @@ jobs:
             echo
             echo "Failed:"
 
-            for job in "changes=$CHANGES" "format=$FORMAT" "tidy=$TIDY" "build=$BUILD"; do
+            for job in "changes=$CHANGES" "format=$FORMAT" "tidy=$TIDY" "build=$BUILD" \
+              "client-abi=$CLIENT_ABI"; do
               if [ "${job#*=}" = failure ]; then
                 echo "- ${job%=*}"
               fi
