@@ -122,138 +122,27 @@ static rr_status_t assign(rr_apply_t *a, rr_txn_reader_t r, uint64_t owner, uint
 		a->slots[*kept].topic_idx = (uint32_t) (t - a->topics);
 		a->slots[*kept].part = part;
 		a->slots[*kept].seq = t->next_seq++;
-		a->slots[*kept].pos = pos;
+		a->slots[*kept].pos = (uint32_t) pos;
+		a->slots[*kept].rec_bytes = (uint32_t) (r.pos - pos - RR_TXN_MSG_PREFIX_BYTES);
 		(*kept)++;
 	}
 
 	return RR_OK;
 }
 
-static rr_status_t fill_view(const uint8_t *payload, size_t len, uint64_t commit_ts_us,
-                             const apply_slot_t *s, rr_message_view_t *v)
+/* The runs of the topic of a->slots[first], whose slots are sorted by topic then partition. */
+static uint32_t count_runs(const rr_apply_t *a, size_t first, size_t kept)
 {
-	rr_record_t rec;
-	size_t used;
-	size_t start = s->pos + RR_TXN_MSG_PREFIX_BYTES;
-	rr_status_t st = rr_record_decode(payload + start, len - start, &rec, &used);
+	uint32_t runs = 1;
 
-	if (st != RR_OK) {
-		return st;
-	}
-
-	v->topic_seq = s->seq;
-	v->commit_ts_us = commit_ts_us;
-	v->payload_tag = rec.payload_tag;
-	memcpy(v->idem_key, rec.idem_key, RR_IDEM_KEY_BYTES);
-	v->hdr_block = rec.hdr_block;
-	v->hdr_block_len = rec.hdr_block_len;
-	v->key = rec.key;
-	v->key_len = rec.key_len;
-	v->value = rec.value;
-	v->value_len = rec.value_len;
-	return RR_OK;
-}
-
-/*
- * Start a new segment when this one has reached segment_bytes. Only a topic with a config rolls,
- * and a partition whose last sealed file still has a job waits for it.
- */
-static rr_status_t roll_if_full(rr_apply_t *a, const apply_topic_t *t, uint32_t part_no,
-                                apply_part_t *part)
-{
-	if (a->topic_ops.roll == NULL || !t->has_def ||
-	    rr_segment_size_bytes(part->seg) < t->def.segment_bytes ||
-	    rr_segment_next_offset(part->seg) == rr_segment_base_offset(part->seg)) {
-		return RR_OK;
-	}
-
-	if (part->pending != NULL && a->topic_ops.seal_wait != NULL) {
-		a->topic_ops.seal_wait(a->topic_ops.ctx, &t->def, part_no);
-	}
-
-	if (part->pending != NULL) {
-		if (!part->grow_warned) {
-			RR_LOG_WARN("a partition file grows past segment_bytes: the index of its last sealed "
-			            "file failed or stalls (topic_id = %u, partition = %u, segment_bytes = "
-			            "%llu)",
-			            (unsigned) t->id, (unsigned) part_no,
-			            (unsigned long long) t->def.segment_bytes);
-			part->grow_warned = true;
-		}
-
-		return RR_OK;
-	}
-
-	rr_segment_t *fresh = NULL;
-	rr_status_t st = a->topic_ops.roll(a->topic_ops.ctx, &t->def, part_no, part->seg, &fresh);
-
-	if (st == RR_OK) {
-		part->seg = fresh;
-	}
-
-	return st;
-}
-
-/* Write the messages of one partition. Skip the ones the segment already holds. */
-static rr_status_t write_run(rr_apply_t *a, const uint8_t *payload, size_t payload_len,
-                             uint64_t commit_ts_us, size_t first, size_t end)
-{
-	apply_topic_t *topic = &a->topics[a->slots[first].topic_idx];
-	apply_part_t *part = &topic->parts[a->slots[first].part];
-	size_t len = end - first;
-
-	for (size_t i = 0; i < len; i++) {
-		rr_status_t st =
-		    fill_view(payload, payload_len, commit_ts_us, &a->slots[first + i], &a->views[i]);
-
-		if (st != RR_OK) {
-			return st;
+	for (size_t i = first + 1; i < kept && a->slots[i].topic_idx == a->slots[first].topic_idx;
+	     i++) {
+		if (a->slots[i].part != a->slots[i - 1].part) {
+			runs++;
 		}
 	}
 
-	uint64_t base = part->next_offset;
-	uint64_t have = rr_segment_next_offset(part->seg);
-
-	if (have < base) {
-		return RR_ERR_CORRUPT;
-	}
-
-	size_t skip = have - base < len ? (size_t) (have - base) : len;
-
-	if (skip < len) {
-		rr_offset_t last;
-		rr_segment_t *before = part->seg;
-		rr_status_t st = roll_if_full(a, topic, a->slots[first].part, part);
-
-		if (st == RR_OK && part->seg != before) {
-			rr_apply_seal_ids(a, topic, a->slots[first].part, before, a->slots[first].seq);
-		}
-
-		if (st == RR_OK) {
-			st = rr_segment_append_batch(part->seg, a->segment_buf, a->views + skip, len - skip,
-			                             &last);
-		}
-
-		if (st != RR_OK) {
-			return st;
-		}
-
-		if (last != base + len - 1) {
-			return RR_ERR_CORRUPT;
-		}
-
-		if (a->writeback_bytes != 0 &&
-		    rr_segment_writeback_pending(part->seg) >= a->writeback_bytes) {
-			st = rr_segment_writeback(part->seg);
-
-			if (st != RR_OK) {
-				return st;
-			}
-		}
-	}
-
-	part->next_offset = base + len;
-	return RR_OK;
+	return runs;
 }
 
 rr_status_t rr_apply_messages(rr_apply_t *a, const uint8_t *payload, size_t len, rr_txn_reader_t *r,
@@ -296,32 +185,41 @@ rr_status_t rr_apply_messages(rr_apply_t *a, const uint8_t *payload, size_t len,
 	qsort(a->slots, kept, sizeof(a->slots[0]), slot_cmp);
 
 	size_t first = 0;
+	uint64_t ticket = 0;
 
 	while (first < kept) {
 		size_t end = first + 1;
+		apply_topic_t *t = &a->topics[a->slots[first].topic_idx];
 
 		while (end < kept && a->slots[end].topic_idx == a->slots[first].topic_idx &&
 		       a->slots[end].part == a->slots[first].part) {
 			end++;
 		}
 
-		st = write_run(a, payload, len, commit_ts_us, first, end);
+		if (first == 0 || a->slots[first - 1].topic_idx != a->slots[first].topic_idx) {
+			st = rr_apply_visible_open(t, t->next_seq, count_runs(a, first, kept), &ticket);
+
+			if (st != RR_OK) {
+				return st;
+			}
+		}
+
+		apply_run_t run;
+		rr_segment_t *sealed = NULL;
+
+		rr_apply_run_make(a, payload, len, commit_ts_us, first, end, ticket, &run);
+		st = rr_apply_run_exec(a, &run, &sealed);
+
+		if (sealed != NULL) {
+			rr_apply_seal_ids(a, t, run.part, sealed, a->slots[first].seq);
+		}
 
 		if (st != RR_OK) {
 			return st;
 		}
 
+		rr_apply_visible_done(a, t, run.ticket);
 		first = end;
-	}
-
-	/* The slots are sorted by topic: publish each topic once, after all its writes. */
-	for (size_t i = 0; i < kept; i++) {
-		if (i + 1 == kept || a->slots[i + 1].topic_idx != a->slots[i].topic_idx) {
-			apply_topic_t *t = &a->topics[a->slots[i].topic_idx];
-
-			atomic_store_explicit(&t->marks->visible, t->next_seq, memory_order_release);
-			a->visible_epoch++;
-		}
 	}
 
 	return RR_OK;

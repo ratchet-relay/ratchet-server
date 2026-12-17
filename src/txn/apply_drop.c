@@ -35,6 +35,7 @@ static void remove_topic(rr_apply_t *a, size_t ti, uint64_t index, size_t aborte
 
 	rr_apply_topic_free_ids(&gone);
 	rr_free(gone.parts);
+	rr_free(gone.vis);
 	rr_topic_marks_release(gone.marks);
 	rr_apply_topic_free_sealed(&gone);
 
