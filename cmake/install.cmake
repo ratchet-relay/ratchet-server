@@ -56,8 +56,8 @@ function(rr_install_pc name lib description)
 	set(RR_PC_NAME ${name})
 	set(RR_PC_LIB ${lib})
 	set(RR_PC_DESCRIPTION "${description}")
-	configure_file(${PROJECT_SOURCE_DIR}/cmake/rr_lib.pc.in
-		${PROJECT_BINARY_DIR}/pkgconfig/${name}.pc @ONLY)
+	rr_version_configure(${PROJECT_SOURCE_DIR}/cmake/rr_lib.pc.in
+		${PROJECT_BINARY_DIR}/pkgconfig/${name}.pc)
 	install(FILES ${PROJECT_BINARY_DIR}/pkgconfig/${name}.pc
 		DESTINATION ${RR_INSTALL_LIBDIR}/pkgconfig COMPONENT devel)
 endfunction()

@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Usage: test_install_pkg_config.sh <cmake> <build dir> <work dir> <prefix> <libdir> <includedir>
-#            <version> <pkg-config> <cc> <cflags> <ldflags>
+#            <version> <pkg-config> <cc> <cflags> <ldflags> <version file>
 # Installs the build into a DESTDIR at its configured prefix and checks the pkg-config files of
-# librr_client and librr_protobuf: version, paths, and a program that compiles, links and runs
+# librr_client and librr_protobuf: version (the numbers), version_string (the text of the build's
+# rr_version.txt), paths, and a program that compiles, links and runs
 # with the flags they give. <libdir> and <includedir> are full paths; <cflags> and <ldflags> are
 # the flags the libraries were built with (sanitizers), split on spaces.
 set -u
@@ -19,6 +20,7 @@ PKG_CONFIG=$8
 CC=$9
 CFLAGS=${10}
 LDFLAGS=${11}
+VERSION_STRING=$(cat "${12}") || exit 1
 DEST=$WORK/dest
 unset PKG_CONFIG_SYSROOT_DIR
 FAILS=0
@@ -85,6 +87,7 @@ for module in librr_client librr_protobuf; do
 		fail "$module: version is '$got', want '$VERSION'"
 	fi
 
+	check_var "$module" version_string "$VERSION_STRING"
 	check_var "$module" libdir "$LIBDIR"
 	check_var "$module" includedir "$INCLUDEDIR"
 done

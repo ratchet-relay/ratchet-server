@@ -24,6 +24,9 @@ add_library(rr_bench_fixture STATIC
 	rr_bench_util.c)
 target_include_directories(rr_bench_fixture PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(rr_bench_fixture PUBLIC rr_server rr_client_frames)
+# The record's tool field is "rr_bench" and the version text of rrc_version_string().
+target_include_directories(rr_bench_fixture PRIVATE ${RR_VERSION_STRING_DIR})
+add_dependencies(rr_bench_fixture rr_version_string)
 
 # The facts of this build for the run record. The git hash is read when CMake configures.
 find_package(Git QUIET)
@@ -53,7 +56,7 @@ if(RR_SANITIZE OR CMAKE_C_FLAGS MATCHES "-fsanitize")
 endif()
 
 set_source_files_properties(rr_bench_record.c PROPERTIES COMPILE_DEFINITIONS
-	"RR_BENCH_VERSION=\"${PROJECT_VERSION}\";RR_BENCH_GIT=\"${RR_BENCH_GIT}\";RR_BENCH_GIT_DIRTY=${RR_BENCH_GIT_DIRTY};RR_BENCH_COMPILER=\"${CMAKE_C_COMPILER_ID} ${CMAKE_C_COMPILER_VERSION}\";RR_BENCH_BUILD_TYPE=\"${CMAKE_BUILD_TYPE}\";RR_BENCH_SANITIZERS=${RR_BENCH_SANITIZERS}")
+	"RR_BENCH_GIT=\"${RR_BENCH_GIT}\";RR_BENCH_GIT_DIRTY=${RR_BENCH_GIT_DIRTY};RR_BENCH_COMPILER=\"${CMAKE_C_COMPILER_ID} ${CMAKE_C_COMPILER_VERSION}\";RR_BENCH_BUILD_TYPE=\"${CMAKE_BUILD_TYPE}\";RR_BENCH_SANITIZERS=${RR_BENCH_SANITIZERS}")
 
 add_executable(rr_bench rr_bench.c rr_bench_cli.c)
 target_include_directories(rr_bench PRIVATE ${PROJECT_SOURCE_DIR}/src/cli)

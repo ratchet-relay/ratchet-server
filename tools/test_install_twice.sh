@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Usage: test_install_twice.sh <cmake> <build dir> <work dir> <prefix> <bin dir> <built tool>
+#            <version file>
 # Installs the build twice into one DESTDIR and checks that the second install reports no error
-# and that the installed tool still runs. Between the installs the installed tool gets the time of
-# the built one, as after an install run right after the build: CMake then skips its copy.
+# and that the installed tool still runs. The installed tool and the bash tools, which the install
+# writes, print the version of the build (rr_version.txt). Between the installs the installed tool
+# gets the time of the built one, as after an install run right after the build: CMake then skips
+# its copy.
 set -u
 
 CMAKE=$1
@@ -13,6 +16,7 @@ PREFIX=$4
 BIN_DIR=$5
 BUILT=$6
 TOOL=$(basename "$BUILT")
+VERSION=$(cat "$7") || exit 1
 FAILS=0
 
 fail() {
@@ -44,6 +48,14 @@ install_once "$WORK/second.log"
 
 "$INSTALLED" --help > "$WORK/run.log" 2>&1 \
 	|| fail "the installed $TOOL does not run: $(cat "$WORK/run.log")"
+
+for name in "$TOOL" rr_ctl rr_certgen ratchetize; do
+	got=$("$(dirname "$INSTALLED")/$name" --version 2>&1)
+
+	if [ "$got" != "$name $VERSION" ]; then
+		fail "the installed $name --version: '$got', wanted '$name $VERSION'"
+	fi
+done
 
 if [ "$FAILS" -ne 0 ]; then
 	echo "$FAILS check(s) failed" >&2

@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "cli_common.h"
+#include "client_version_string.h"
 #include "ratchet/core/log.h"
 #include "ratchet/platform/file.h"
 #include "rr_bench.h"
@@ -138,6 +139,7 @@ static int test_round_trip(void)
 	CHECK(strcmp(rec.args, "--dir=x q\"uo\\te\x1f") == 0);
 	CHECK(rec.durable && rec.merged == 1 && rec.report.latency.count == 3);
 	CHECK(rec.platform[0] != '\0' && rec.machine[0] != '\0');
+	CHECK(strcmp(rec.tool, "rr_bench " RRC_BUILD_VERSION_STRING) == 0);
 	return 0;
 }
 
@@ -395,6 +397,55 @@ static int test_check(void)
 	return 0;
 }
 
+/* True when bench_compare_check warns that the runs of these two tool texts differ in tool. */
+static int warns_tool(const char *old_tool, const char *new_tool)
+{
+	static bench_record_t a;
+	static bench_record_t b;
+	char out[512];
+	FILE *err = tmpfile();
+
+	if (err == NULL) {
+		return -1;
+	}
+
+	memset(&a, 0, sizeof(a));
+	strcpy(a.platform, "Linux");
+	strcpy(a.machine, "x86_64");
+	strcpy(a.command, "commit");
+	a.report.messages = 1;
+	b = a;
+	snprintf(a.tool, sizeof(a.tool), "%s", old_tool);
+	snprintf(b.tool, sizeof(b.tool), "%s", new_tool);
+
+	rr_status_t st = bench_compare_check(&a, &b, err);
+	size_t n = 0;
+
+	if (st == RR_OK && fseek(err, 0, SEEK_SET) == 0) {
+		n = fread(out, 1, sizeof(out) - 1u, err);
+	}
+
+	fclose(err);
+
+	if (st != RR_OK) {
+		return -1;
+	}
+
+	out[n] = '\0';
+	return strstr(out, "differ in tool") != NULL;
+}
+
+static int test_tool(void)
+{
+	CHECK(warns_tool("rr_bench 0.1-dev+2881369abcde", "rr_bench 0.1-dev+394e970639e2") == 0);
+	CHECK(warns_tool("rr_bench 0.1-dev", "rr_bench 0.1-dev+394e970639e2") == 0);
+	CHECK(warns_tool("rr_bench 0.1.1", "rr_bench 0.1.1") == 0);
+	CHECK(warns_tool("rr_bench 0.1.1", "rr_bench 0.1-dev+394e970639e2") == 1);
+	CHECK(warns_tool("rr_bench 0.1.0-dev+2881369abcde", "rr_bench 0.1-dev+2881369abcde") == 1);
+	CHECK(warns_tool("rr_bench 0.1", "rr_bench 0.1.0") == 1);
+	return 0;
+}
+
 static int compare(char *a1, char *a2, char *a3, char *a4)
 {
 	char *argv[] = {"compare", a1, a2, a3, a4, NULL};
@@ -467,6 +518,7 @@ int main(void)
 	CHECK(test_threshold() == 0);
 	CHECK(test_metric() == 0);
 	CHECK(test_check() == 0);
+	CHECK(test_tool() == 0);
 	CHECK(test_cli() == 0);
 	rr_file_unlink(OLD);
 	rr_file_unlink(NEW);

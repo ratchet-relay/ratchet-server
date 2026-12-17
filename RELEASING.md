@@ -26,6 +26,13 @@ stops the configure. `release.yml` refuses to tag a commit whose `VERSION` is no
 refuses pre-release versions (`v0.2.0-rc.1`): their build would report the same string as the
 release.
 
+Everything a build ships shows the text of `rrc_version_string()`: `--version` of `rrd`, `rr_bench`
+and every tool (`rrd 0.1-dev+<commit>`), the footer of every man page, and the `version_string`
+variable of `librr_client.pc` and `librr_protobuf.pc`. Each build writes the text again when the
+commit moves, without a new configure. `Version:` in the pkg-config files and the version of the
+RatchetExt CMake package keep the numbers (`0.1.0`): pkg-config and CMake compare them as
+versions, and `0.1-dev+<commit>` would fail a `>= 0.1.0` check on main.
+
 ## The patch rule for librr_client
 
 A patch release never changes the size or the members of a public struct in `rr_client.h`. A

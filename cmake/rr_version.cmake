@@ -63,10 +63,13 @@ configure_file(${PROJECT_SOURCE_DIR}/cmake/rr_client_version.h.in
 	${RR_VERSION_INCLUDE_DIR}/ratchet/client/rr_client_version.h @ONLY)
 target_include_directories(rr_flags INTERFACE ${RR_VERSION_INCLUDE_DIR})
 
-set(RR_VERSION_STRING_FILE ${PROJECT_BINARY_DIR}/src/client/client_version_string.h)
+set(RR_VERSION_STRING_DIR ${PROJECT_BINARY_DIR}/src/client)
+set(RR_VERSION_STRING_FILE ${RR_VERSION_STRING_DIR}/client_version_string.h)
+set(RR_VERSION_TEXT_FILE ${PROJECT_BINARY_DIR}/rr_version.txt)
 set(RR_VERSION_STRING_ARGS
 	-DRR_SRC=${PROJECT_SOURCE_DIR}
 	-DRR_OUT=${RR_VERSION_STRING_FILE}
+	-DRR_TEXT_OUT=${RR_VERSION_TEXT_FILE}
 	-DRR_MAJOR=${PROJECT_VERSION_MAJOR}
 	-DRR_MINOR=${PROJECT_VERSION_MINOR}
 	-DRR_PATCH=${PROJECT_VERSION_PATCH}
@@ -81,6 +84,39 @@ endif()
 
 add_custom_target(rr_version_string
 	COMMAND ${CMAKE_COMMAND} ${RR_VERSION_STRING_ARGS}
-	BYPRODUCTS ${RR_VERSION_STRING_FILE}
+	BYPRODUCTS ${RR_VERSION_STRING_FILE} ${RR_VERSION_TEXT_FILE}
 	COMMENT "Version string of librr_client"
 	VERBATIM)
+
+# The files that show the version but are not compiled: rr_version_configure() stages each one at
+# configure time, and rr_version_files puts the text in on every build.
+include(${PROJECT_SOURCE_DIR}/cmake/rr_version_fill.cmake)
+set(RR_VERSION_FILL_LIST ${PROJECT_BINARY_DIR}/rr_version_fill.txt)
+file(WRITE ${RR_VERSION_FILL_LIST} "")
+
+# rr_version_configure(<input> <output> [EXECUTABLE]): configure_file(@ONLY) with @RR_VERSION@ the
+# version text of the build, which rr_version_files keeps current.
+function(rr_version_configure input output)
+	cmake_parse_arguments(arg "EXECUTABLE" "" "" ${ARGN})
+	string(MD5 key "${output}")
+	set(staged ${PROJECT_BINARY_DIR}/rr_version_fill/${key})
+	set(RR_VERSION "@RR_VERSION@")
+	configure_file(${input} ${staged} @ONLY)
+
+	set(executable 0)
+
+	if(arg_EXECUTABLE)
+		set(executable 1)
+	endif()
+
+	file(APPEND ${RR_VERSION_FILL_LIST} "${staged}|${output}|${executable}\n")
+	rr_version_text(text ${RR_VERSION_TEXT_FILE})
+	rr_version_fill_one(${staged} ${output} ${executable} "${text}")
+endfunction()
+
+add_custom_target(rr_version_files ALL
+	COMMAND ${CMAKE_COMMAND} -DRR_TEXT_FILE=${RR_VERSION_TEXT_FILE}
+		-DRR_LIST=${RR_VERSION_FILL_LIST} -P ${PROJECT_SOURCE_DIR}/cmake/rr_version_fill.cmake
+	COMMENT "Version text in man pages, pkg-config files and bash tools"
+	VERBATIM)
+add_dependencies(rr_version_files rr_version_string)

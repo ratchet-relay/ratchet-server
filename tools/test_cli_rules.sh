@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Usage: test_cli_rules.sh <version> <work dir> <config file> <name>=<path>...
+# Usage: test_cli_rules.sh <version file> <work dir> <config file> <name>=<path>...
 #
 # Every shipped tool follows the command-line rules in CLAUDE.md: -v and --version print
-# "<tool> <version>", -h and --help exit 0, an unknown option exits 2, --opt=VALUE and --opt VALUE
-# do the same, and --opt -x is refused. A tool that connects exits 1 when --cert cannot be read and
-# 3 when the node does not answer. Each tool has one row below; the cli_parser check fails
-# when a tool has none. A row of a tool whose path is not given (rr_bench without RR_BENCH) is
-# skipped.
+# "<tool> <version>" with the text of the build's rr_version.txt, -h and --help exit 0, an unknown
+# option exits 2, --opt=VALUE and --opt VALUE do the same, and --opt -x is refused. A tool that
+# connects exits 1 when --cert cannot be read and 3 when the node does not answer. Each tool has one
+# row below; the cli_parser check fails when a tool has none. A row of a tool whose path is not
+# given (rr_bench without RR_BENCH) is skipped.
 set -u
 
-VERSION=$1
+VERSION=$(cat "$1") || exit 1
 WORK=$2
 CONF=$3
 shift 3

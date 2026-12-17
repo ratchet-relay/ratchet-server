@@ -3,12 +3,13 @@
 add_library(rr_cli_args STATIC cli_args.c)
 target_include_directories(rr_cli_args PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(rr_cli_args PUBLIC rr_flags)
-target_compile_definitions(rr_cli_args PRIVATE RR_CLI_VERSION="${PROJECT_VERSION}")
+# The version text of rrc_version_string(), which every build writes again (cmake/rr_version.cmake).
+target_include_directories(rr_cli_args PRIVATE ${RR_VERSION_STRING_DIR})
+add_dependencies(rr_cli_args rr_version_string)
 
 # Each program names its client: the tools the shared library, rr_bench its static copy.
 add_library(rr_cli_common STATIC cli_common.c cli_parse.c cli_profile.c)
 target_link_libraries(rr_cli_common PUBLIC rr_cli_args rr_flags)
-target_compile_definitions(rr_cli_common PRIVATE RR_CLI_VERSION="${PROJECT_VERSION}")
 
 add_executable(rr_topic rr_topic.c rr_topic_create.c rr_topic_list.c rr_topic_drop.c rr_topic_alter.c rr_topic_ext.c rr_topic_sample.c)
 target_link_libraries(rr_topic PRIVATE rr_cli_common rr_client)

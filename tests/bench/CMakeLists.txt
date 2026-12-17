@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
+# The form of the text; cli_rules checks the text itself, which moves with the commit.
 add_test(NAME rr_bench_version COMMAND rr_bench --version)
-set_tests_properties(rr_bench_version PROPERTIES
-	PASS_REGULAR_EXPRESSION "^rr_bench ${PROJECT_VERSION}\n$")
+set(rr_bench_version_form "${PROJECT_VERSION_MAJOR}\\.${PROJECT_VERSION_MINOR}(\\.[0-9]+)?(-dev)?")
+set_tests_properties(rr_bench_version PROPERTIES PASS_REGULAR_EXPRESSION
+	"^rr_bench ${rr_bench_version_form}(\\+[0-9a-f]+)?\n$")
 
 add_test(NAME rr_bench_usage COMMAND rr_bench)
 set_tests_properties(rr_bench_usage PROPERTIES WILL_FAIL TRUE)
@@ -30,7 +32,8 @@ target_link_libraries(test_budget PRIVATE rr_bench_fixture rr_cli_common)
 add_test(NAME budget COMMAND test_budget)
 
 add_executable(test_compare test_compare.c ${PROJECT_SOURCE_DIR}/src/bench/rr_bench_cli.c)
-target_include_directories(test_compare PRIVATE ${PROJECT_SOURCE_DIR}/src/cli)
+target_include_directories(test_compare PRIVATE ${PROJECT_SOURCE_DIR}/src/cli
+	${RR_VERSION_STRING_DIR})
 target_link_libraries(test_compare PRIVATE rr_bench_fixture rr_cli_common)
 add_test(NAME compare COMMAND test_compare)
 

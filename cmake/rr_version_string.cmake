@@ -5,7 +5,10 @@
 #   patch-dev  "0.1.0-dev+<commit>"  a release branch after 0.1.0, before the next patch
 #   dev        "0.1-dev+<commit>"    main, which grew from the 0.1 line
 # Without git, or outside a git tree (a source archive), a dev build has no "+<commit>".
-# Input: RR_SRC, RR_OUT, RR_MAJOR, RR_MINOR, RR_PATCH, RR_STAGE. Writes only when the text changed.
+# Writes RR_TEXT_OUT with the same text alone on one line, for the files that are not C (man pages,
+# pkg-config, the bash tools: rr_version_fill.cmake).
+# Input: RR_SRC, RR_OUT, RR_TEXT_OUT, RR_MAJOR, RR_MINOR, RR_PATCH, RR_STAGE. Writes only when the
+# text changed.
 
 cmake_minimum_required(VERSION 3.20)
 
@@ -50,12 +53,18 @@ set(content "/* Written by cmake/rr_version_string.cmake on every build: do not 
 	"#define RRC_BUILD_VERSION_STRING \"${text}\"\n")
 string(CONCAT content ${content})
 
-if(EXISTS "${RR_OUT}")
-	file(READ "${RR_OUT}" old)
+# write_on_change(<file> <content>): leaves the file and its time alone when it already holds this.
+function(write_on_change file content)
+	if(EXISTS "${file}")
+		file(READ "${file}" old)
 
-	if(old STREQUAL content)
-		return()
+		if(old STREQUAL content)
+			return()
+		endif()
 	endif()
-endif()
 
-file(WRITE "${RR_OUT}" "${content}")
+	file(WRITE "${file}" "${content}")
+endfunction()
+
+write_on_change("${RR_OUT}" "${content}")
+write_on_change("${RR_TEXT_OUT}" "${text}\n")
