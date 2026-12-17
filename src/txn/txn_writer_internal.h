@@ -119,9 +119,6 @@ void rr_apply_writer_exec(apply_writer_t *w, const apply_wrun_t *r, const apply_
  */
 rr_status_t rr_apply_writer_post(rr_apply_t *a, apply_wrun_kind_t kind, uint64_t generation);
 
-/* Wait until the writer of the partition has written and reported every queued run. */
-rr_status_t rr_apply_writer_drain_part(rr_apply_t *a, uint32_t topic_id, uint32_t part);
-
 /* Put the partitions of a topic in its writers' tables. Apply thread, writers drained. */
 rr_status_t rr_apply_writer_table_set(rr_apply_t *a, const apply_topic_t *t);
 

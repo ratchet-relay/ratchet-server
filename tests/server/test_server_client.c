@@ -3485,9 +3485,37 @@ static int make_events(rrt_client_t *admin, rrt_client_t *user, uint32_t rid)
 	return 0;
 }
 
+/* The sealed files of partition 0 of "events" are below twice the file size of 256 bytes. */
+static int sealed_files_small(size_t *count)
+{
+	uint64_t *bases = NULL;
+	size_t n = 0;
+	int bad = 0;
+
+	CHECK(rr_segment_list(EVENTS_DIR, 0, &bases, &n) == RR_OK);
+
+	for (size_t i = 0; i + 1 < n; i++) {
+		char path[256];
+		rr_file_t f;
+		uint64_t size = 0;
+
+		f.fd = -1;
+		bad |= rr_segment_file_path(EVENTS_DIR, 0, bases[i], path, sizeof(path)) != RR_OK ||
+		       rr_file_open(path, RR_FILE_READ, &f) != RR_OK || rr_file_size(&f, &size) != RR_OK ||
+		       size >= 512u;
+		rr_file_close(&f);
+	}
+
+	rr_free(bases);
+	*count = n;
+	CHECK(!bad);
+	return 0;
+}
+
 /*
  * The index of a sealed file is written by the index thread. While its job is held the ids stay
- * taken, no index file is there, and the partition does not roll again. A failed job is retried.
+ * taken and no index file is there; the partition still rolls at the file size, and the later
+ * sealed files wait for their jobs. A failed job is retried.
  */
 static int test_index_job_held(void)
 {
@@ -3504,29 +3532,29 @@ static int test_index_job_held(void)
 	rr_server_test_index_hold(srv[0], true);
 	CHECK(publish_new(&user, 0, 1, ROLL_MESSAGES) == 0);
 
-	/* One roll handed its ids to the held job; the file then grew instead of rolling again. */
-	uint64_t *bases = NULL;
-	size_t nbases = 0;
+	/* No file grew while the first job is held: every sealed file is near the file size. */
+	size_t nfiles = 0;
 
-	CHECK(rr_segment_list(EVENTS_DIR, 0, &bases, &nbases) == RR_OK && nbases == 2);
-	rr_free(bases);
+	CHECK(sealed_files_small(&nfiles) == 0 && nfiles > 3);
 	CHECK(index_count(EVENTS_DIR) == 0);
 	CHECK(all_conflict(&user, 100, ROLL_MESSAGES) == 0);
 
+	/* Each sealed file gets its index in turn once the thread runs again. */
 	rr_server_test_index_hold(srv[0], false);
-	CHECK(wait_indexes(EVENTS_DIR, 1) == 0);
+	CHECK(wait_indexes(EVENTS_DIR, (int) nfiles - 1) == 0);
 	CHECK(all_conflict(&user, 200, ROLL_MESSAGES) == 0);
-
-	/* The next message rolls the grown file. */
-	CHECK(publish_new(&user, 300, ROLL_MESSAGES + 1u, ROLL_MESSAGES + 1u) == 0);
-	CHECK(wait_indexes(EVENTS_DIR, 2) == 0);
 
 	/* Two failures: each is retried a second later, and the ids stay taken meanwhile. */
 	rr_server_test_index_fail(srv[0], 2);
-	CHECK(publish_new(&user, 400, ROLL_MESSAGES + 2u, ROLL_MESSAGES + 3u) == 0);
-	CHECK(all_conflict(&user, 500, ROLL_MESSAGES + 3u) == 0);
-	CHECK(wait_indexes(EVENTS_DIR, 3) == 0);
-	CHECK(all_conflict(&user, 600, ROLL_MESSAGES + 3u) == 0);
+
+	CHECK(publish_new(&user, 300, ROLL_MESSAGES + 1u, ROLL_MESSAGES + 20u) == 0);
+
+	size_t more = 0;
+
+	CHECK(sealed_files_small(&more) == 0 && more >= nfiles + 2u);
+	CHECK(all_conflict(&user, 500, ROLL_MESSAGES + 20u) == 0);
+	CHECK(wait_indexes(EVENTS_DIR, (int) more - 1) == 0);
+	CHECK(all_conflict(&user, 600, ROLL_MESSAGES + 20u) == 0);
 
 	CHECK(publish(&user, 700, RR_NET_PUBLISH_ALONE, "events", 200, 10, &r) == 0);
 	CHECK(is_publish_ok(&r, 700, 1, RR_NET_MSG_OK, 0));
@@ -3617,9 +3645,25 @@ static uint64_t first_base(void)
 	return base;
 }
 
+/* The base offset of the second file of partition 0, UINT64_MAX when there is none. */
+static uint64_t second_base(void)
+{
+	uint64_t *bases = NULL;
+	size_t n = 0;
+	uint64_t base = UINT64_MAX;
+
+	if (rr_segment_list(EVENTS_DIR, 0, &bases, &n) == RR_OK && n > 1) {
+		base = bases[1];
+	}
+
+	rr_free(bases);
+	return base;
+}
+
 /*
- * Retention keeps a file whose index job is held, though its messages leave the window: their ids
- * are free again at once. The file goes at the first check after the job ends.
+ * Retention keeps a file whose index job is held, and the sealed file that waits behind it, though
+ * their messages leave the window: their ids are free again at once. The files go at the first
+ * check after the jobs end.
  */
 static int test_index_job_pins_file(void)
 {
@@ -3640,7 +3684,12 @@ static int test_index_job_pins_file(void)
 	CHECK(publish_new(&user, 0, 1, ROLL_MESSAGES) == 0);
 	CHECK(first_base() == 0);
 
-	/* The commit time moves on past retention, and the window moves past the sealed file. */
+	uint64_t waiting = second_base();
+	size_t nfiles = 0;
+
+	CHECK(sealed_files_small(&nfiles) == 0 && nfiles > 2 && waiting != UINT64_MAX);
+
+	/* The commit time moves on past retention, and the window moves past the sealed files. */
 	sleep_ms(1500);
 
 	for (int round = 0; round < 100 && !free_again; round++) {
@@ -3652,7 +3701,7 @@ static int test_index_job_pins_file(void)
 
 	CHECK(free_again);
 	sleep_ms(600);
-	CHECK(first_base() == 0);
+	CHECK(first_base() == 0 && second_base() == waiting);
 
 	rr_server_test_index_hold(srv[0], false);
 
