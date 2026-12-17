@@ -38,7 +38,7 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
-### 2026-12-17 · PR TBD · Build: the version text in pkg-config and every tool
+### 2026-12-17 · PR 318 · Build: the version text in pkg-config and every tool
 
 - `librr_client.pc` and `librr_protobuf.pc` have a new variable `version_string`, the text of
   `rrc_version_string()` for that build: `pkg-config --variable=version_string librr_client`.
