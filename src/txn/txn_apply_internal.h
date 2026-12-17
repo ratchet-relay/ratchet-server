@@ -20,7 +20,15 @@ typedef struct apply_part {
 	rr_idset_t *ids;           /* the ids of the messages of the open file, NULL until the first */
 	const rr_idset_t *pending; /* the ids of the sealed file that a start_seal job holds */
 	bool grow_warned;          /* the file grew past segment_bytes while a job runs */
+	uint64_t file_bytes; /* the open file once every run made is written. Topics with a def only */
+	uint64_t file_next;  /* the offset after its last message, the same */
 } apply_part_t;
+
+/* An entry whose messages of one topic become visible once its runs are written. */
+typedef struct apply_visible {
+	uint64_t end_seq;
+	uint32_t runs; /* runs not yet written */
+} apply_visible_t;
 
 typedef struct apply_topic {
 	uint32_t id;
@@ -35,6 +43,11 @@ typedef struct apply_topic {
 	bool has_def;
 	rr_topic_def_t def;         /* valid when has_def */
 	_Atomic uint8_t ext_failed; /* bit i: the extension at def.exts[i] failed its last call */
+	apply_visible_t *vis;       /* entries not yet visible, in commit order, a ring of vis_cap */
+	uint64_t vis_ticket;        /* the ticket of the oldest entry */
+	uint32_t vis_head;
+	uint32_t vis_count;
+	uint32_t vis_cap;
 } apply_topic_t;
 
 /* One message of the entry being applied. Sorted so each partition's messages are contiguous. */
@@ -42,8 +55,26 @@ typedef struct apply_slot {
 	uint32_t topic_idx;
 	uint32_t part;
 	uint64_t seq;
-	size_t pos; /* start of the message in the entry payload */
+	uint32_t pos;       /* start of the message in the entry payload */
+	uint32_t rec_bytes; /* size of its segment record */
 } apply_slot_t;
+
+_Static_assert(RR_TXN_ENTRY_MAX_BYTES <= UINT32_MAX, "a payload position fits in a slot");
+
+/* The messages of one partition of one entry, to append to the open file of the partition. */
+typedef struct apply_run {
+	const uint8_t *payload;
+	size_t payload_len;
+	const apply_slot_t *slots;
+	size_t count;
+	uint64_t commit_ts_us;
+	uint64_t base;      /* the offset of the first message */
+	uint64_t end_bytes; /* the file size after the run, 0 for a topic that never rolls */
+	uint64_t ticket;    /* the entry of the topic that the run makes visible */
+	uint32_t topic_idx;
+	uint32_t part;
+	bool roll; /* start a new file before the append */
+} apply_run_t;
 
 typedef struct apply_prepared {
 	uint64_t index;
@@ -202,6 +233,27 @@ rr_status_t rr_apply_lease_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
  */
 rr_status_t rr_apply_messages(rr_apply_t *a, const uint8_t *payload, size_t len, rr_txn_reader_t *r,
                               uint64_t commit_ts_us, uint64_t owner, uint32_t *dropped);
+
+/*
+ * Make the run of the slots first to end of a->slots, which share a topic and a partition. Decides
+ * the roll from the projected file size. Apply thread only.
+ */
+void rr_apply_run_make(rr_apply_t *a, const uint8_t *payload, size_t len, uint64_t commit_ts_us,
+                       size_t first, size_t end, uint64_t ticket, apply_run_t *run);
+
+/*
+ * Append a run to its partition, skipping the messages the file already holds. *sealed is the file
+ * that a roll closed, NULL for none, also on an error: the caller hands it to rr_apply_seal_ids.
+ * RR_ERR_CORRUPT when the file does not have the projected size.
+ */
+rr_status_t rr_apply_run_exec(rr_apply_t *a, const apply_run_t *run, rr_segment_t **sealed);
+
+/* Add an entry of the topic that becomes visible at end_seq after runs reports. */
+rr_status_t rr_apply_visible_open(apply_topic_t *t, uint64_t end_seq, uint32_t runs,
+                                  uint64_t *ticket);
+
+/* One run of the entry ticket is written: publish every entry at the front whose runs are. */
+void rr_apply_visible_done(rr_apply_t *a, apply_topic_t *t, uint64_t ticket);
 
 /*
  * Reserve the id of every message of a PREPARE payload for owner (the PREPARE log index), all or

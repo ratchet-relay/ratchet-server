@@ -50,6 +50,7 @@ void rr_apply_destroy(rr_apply_t *a)
 	for (size_t i = 0; i < a->topic_count; i++) {
 		rr_apply_topic_free_ids(&a->topics[i]);
 		rr_free(a->topics[i].parts);
+		rr_free(a->topics[i].vis);
 		rr_apply_topic_free_sealed(&a->topics[i]);
 		rr_topic_marks_release(a->topics[i].marks);
 	}
@@ -171,6 +172,11 @@ rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t)
 	for (uint32_t p = 0; p < t->partition_count; p++) {
 		parts[p].seg = t->segments[p];
 		parts[p].next_offset = t->next_offsets != NULL ? t->next_offsets[p] : 0;
+
+		if (files && t->def != NULL) {
+			parts[p].file_bytes = rr_segment_size_bytes(t->segments[p]);
+			parts[p].file_next = rr_segment_next_offset(t->segments[p]);
+		}
 	}
 
 	size_t at = a->topic_count;
@@ -191,6 +197,11 @@ rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t)
 	topics[at].sealed_cap = window.sealed_cap;
 	topics[at].has_def = t->def != NULL;
 	atomic_store_explicit(&topics[at].ext_failed, 0, memory_order_relaxed);
+	topics[at].vis = NULL;
+	topics[at].vis_ticket = 0;
+	topics[at].vis_head = 0;
+	topics[at].vis_count = 0;
+	topics[at].vis_cap = 0;
 
 	if (t->def != NULL) {
 		topics[at].def = *t->def;

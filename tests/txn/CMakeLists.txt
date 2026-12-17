@@ -8,6 +8,10 @@ add_executable(test_apply test_apply.c)
 target_link_libraries(test_apply PRIVATE rr_txn)
 add_test(NAME apply COMMAND test_apply)
 
+add_executable(test_apply_run test_apply_run.c)
+target_link_libraries(test_apply_run PRIVATE rr_txn)
+add_test(NAME apply_run COMMAND test_apply_run)
+
 add_executable(test_flusher test_flusher.c)
 target_link_libraries(test_flusher PRIVATE rr_txn)
 add_test(NAME flusher COMMAND test_flusher)
