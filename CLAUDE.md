@@ -125,7 +125,7 @@ Example: `rr_protobuf` supports a strict subset of Protobuf. It accepts proto3 o
 - `RR_TEST_HOOKS` is off by default, so a production build has no test-only code. Every build that runs tests sets `-DRR_TEST_HOOKS=ON`: without it most server tests are not built. Never install a build that has it on.
 - A test-only switch, function or field of the server goes behind `#ifdef RR_TEST_HOOKS`. A test that needs one is built only when `RR_TEST_HOOKS` is on.
 - On macOS, if the default SDK fails to link, configure with `-DCMAKE_OSX_SYSROOT=<an older SDK>`.
-- OpenSSL 3.5 or newer is required. Use no API that exists only in 4.x or only before 3.5.
+- OpenSSL 3.5 to 3.x is required; configure refuses 4.x until CI tests it. Use no API that exists only before 3.5.
 - Sanitizer build: `cmake -B build-san -DRR_TEST_HOOKS=ON -DRR_SANITIZE=ON`, then build and run the tests. TSan: `cmake -B build-tsan -DRR_TEST_HOOKS=ON -DCMAKE_C_FLAGS="-fsanitize=thread -g" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread"`, then run the threaded tests. Run `cmake -B <dir>` again when a test target is new.
 - After an edit, check that the build finished with no errors before you trust `ctest`: a failed build leaves the old test binary, which still passes. A restored file can keep an old timestamp and skip its rebuild: `touch` it.
 - Tests that use `testdata/` run in their build folder (`ctest` does this). A test that makes throwaway certificates writes them to `testdata/` as `.crt` and `.key`. `RR_TEST_KEEP=1` keeps their files.
@@ -166,7 +166,7 @@ The server uses POSIX.1-2008 for these. The build defines `_POSIX_C_SOURCE=20080
 | Threads, mutexes, condition variables | pthreads | `src/platform/` wrappers |
 | Files, `fsync`, `fallocate`, `pwrite` | POSIX | `src/platform/` wrappers |
 | Event loop | epoll (Linux), kqueue (macOS) | `src/platform/evloop*.c` |
-| TLS, AES-GCM | OpenSSL 3.5 LTS or newer | `src/crypto/`, `src/net/` only |
+| TLS, AES-GCM | OpenSSL 3.5 LTS to 3.x | `src/crypto/`, `src/net/` only |
 
 - Call platform interfaces only from `src/platform/`. Other modules use the `rr_` wrappers.
 - Call OpenSSL only from the crypto and net modules.
@@ -287,7 +287,7 @@ The server uses POSIX.1-2008 for these. The build defines `_POSIX_C_SOURCE=20080
 ### Dependencies
 
 - Add a dependency only with the owner's approval. Record the reason in the commit message.
-- Use the latest stable release of each dependency. Exception: OpenSSL, where the minimum is the 3.5 LTS release.
+- Use the latest stable release of each dependency. Exception: OpenSSL, from the 3.5 LTS release to the newest 3.x; 4.x waits for a CI job.
 
 ---
 

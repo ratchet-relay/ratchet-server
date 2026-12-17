@@ -39,7 +39,31 @@ if(NOT RR_HAVE_ATOMICS)
 endif()
 
 find_package(Threads REQUIRED)
+if(APPLE AND NOT DEFINED OPENSSL_ROOT_DIR AND NOT DEFINED ENV{OPENSSL_ROOT_DIR})
+	# Homebrew's plain "openssl" is 4.x, which the version check below refuses.
+	find_program(RR_BREW brew)
+
+	if(RR_BREW)
+		execute_process(COMMAND "${RR_BREW}" --prefix openssl@3
+			OUTPUT_VARIABLE RR_BREW_OPENSSL3 OUTPUT_STRIP_TRAILING_WHITESPACE
+			RESULT_VARIABLE RR_BREW_RESULT ERROR_QUIET)
+
+		if(RR_BREW_RESULT EQUAL 0 AND EXISTS "${RR_BREW_OPENSSL3}/include/openssl/ssl.h")
+			set(OPENSSL_ROOT_DIR "${RR_BREW_OPENSSL3}")
+		endif()
+	endif()
+endif()
+
 find_package(OpenSSL 3.5 REQUIRED)
+
+# CI tests 3.5 to 3.x only; 4.x is refused until a CI job builds and tests against it.
+if(OPENSSL_VERSION VERSION_GREATER_EQUAL 4.0)
+	message(FATAL_ERROR "OpenSSL ${OPENSSL_VERSION} (${OPENSSL_INCLUDE_DIR}) is not supported: "
+		"the build needs OpenSSL 3.5 to 3.x, the versions CI tests. Set OPENSSL_ROOT_DIR to an "
+		"OpenSSL 3 (on macOS: -DOPENSSL_ROOT_DIR=\"$(brew --prefix openssl@3)\").")
+endif()
+
+message(STATUS "OpenSSL ${OPENSSL_VERSION} (${OPENSSL_INCLUDE_DIR})")
 
 set(RR_WARNINGS
 	-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wstrict-prototypes
