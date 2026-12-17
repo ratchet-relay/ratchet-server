@@ -286,10 +286,13 @@ rr_status_t rr_srvsnap_stage(rr_server_group_t *g, uint64_t index)
 		return st;
 	}
 
+	return RR_OK;
+}
+
+void rr_srvsnap_stage_done(rr_server_group_t *g, uint64_t index)
+{
 	g->stage_index = index;
 	rr_srvsnap_stage_clean(g);
-
-	return RR_OK;
 }
 
 typedef struct add_ctx {

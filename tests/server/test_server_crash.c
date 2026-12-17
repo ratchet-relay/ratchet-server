@@ -152,6 +152,13 @@ static void child_main(int fd, uint32_t round)
 	/* Odd rounds write on writer threads: each start replays what the round before left. */
 	cfg.global.writer_threads = round % 2u == 1u ? 3u : 0u;
 
+#ifdef RR_TEST_HOOKS
+	/* Their writers are held in turns, so a kill meets a checkpoint that waits for them. */
+	if (cfg.global.writer_threads > 0) {
+		cfg.global.checkpoint_interval_ms = 20;
+	}
+#endif
+
 	if (rr_server_create(&cfg, &srv) != RR_OK) {
 		_exit(2);
 	}
@@ -187,6 +194,14 @@ static void child_main(int fd, uint32_t round)
 		if (rr_server_tick(srv) != RR_OK) {
 			_exit(5);
 		}
+
+#ifdef RR_TEST_HOOKS
+		uint64_t now_us = 0;
+
+		if (cfg.global.writer_threads > 0 && rr_clock_monotonic_us(&now_us) == RR_OK) {
+			rr_server_test_writer_hold(srv, (now_us / 25000u) % 2u == 0);
+		}
+#endif
 
 		uint64_t applied = rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID);
 		size_t done = 0;

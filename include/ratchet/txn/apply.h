@@ -386,7 +386,7 @@ rr_status_t rr_apply_sync(rr_apply_t *a, uint64_t *synced_index);
 /* A segment that holds this many bytes not yet written back starts its writeback. 0 is off. */
 void rr_apply_writeback_set_bytes(rr_apply_t *a, uint64_t bytes);
 
-/* Start writing back every segment's appended bytes, without waiting. */
+/* Start writing back every segment's appended bytes, without waiting; writers start it in order. */
 rr_status_t rr_apply_writeback_all(rr_apply_t *a);
 
 /*
@@ -399,9 +399,22 @@ uint64_t rr_apply_last_commit_ts(const rr_apply_t *a);
 /*
  * Sync every segment, then write the applied index, the last commit time and the next sequence and
  * offsets of every topic into m. Other fields of m (group, term, vote) are not touched. The caller
- * then saves m with rr_meta_save. On an error m may be partly updated: do not save it.
+ * then saves m with rr_meta_save. On an error m may be partly updated: do not save it. Waits for
+ * the writers: begin, drain and finish in one call. A pending checkpoint is abandoned first.
  */
 rr_status_t rr_apply_checkpoint(rr_apply_t *a, rr_meta_t *m);
+
+/*
+ * A checkpoint that does not wait for the writers. Begin captures the state at the applied index
+ * (*index) and queues a SYNC behind every run on each writer; without writers it syncs here. Poll
+ * sets *ready once every writer synced its partitions; a failed sync is returned. Finish writes the
+ * captured state and the synced sizes into m, as rr_apply_checkpoint does. Abandon forgets it: a
+ * later ack is ignored. One at a time: begin abandons a pending one. Apply thread only.
+ */
+rr_status_t rr_apply_checkpoint_begin(rr_apply_t *a, uint64_t *index);
+rr_status_t rr_apply_checkpoint_poll(rr_apply_t *a, bool *ready);
+rr_status_t rr_apply_checkpoint_finish(rr_apply_t *a, rr_meta_t *m);
+void rr_apply_checkpoint_abandon(rr_apply_t *a);
 
 uint64_t rr_apply_applied_index(const rr_apply_t *a);
 

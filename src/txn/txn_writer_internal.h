@@ -22,13 +22,21 @@
 
 _Static_assert((APPLY_WRITER_RUNS & (APPLY_WRITER_RUNS - 1u)) == 0, "a power of two");
 
+typedef enum apply_wrun_kind {
+	APPLY_WRUN_RUN,
+	APPLY_WRUN_SYNC,      /* sync every partition of the writer and note its size */
+	APPLY_WRUN_WRITEBACK, /* start the writeback of every partition of the writer */
+} apply_wrun_kind_t;
+
 /* A run queued to a writer. The apply thread writes it, the writer only reads it. */
 typedef struct apply_wrun {
-	apply_run_t run;
-	uint64_t index;   /* the log index of its entry */
-	uint64_t slot_at; /* its first slot, counted from the start; contiguous in the ring */
-	uint8_t *copy;    /* the payload when it is a copy, freed by the apply thread at the report */
+	apply_run_t run;     /* count 0 for a barrier */
+	uint64_t index;      /* the log index of its entry; a barrier: the applied index + 1 */
+	uint64_t generation; /* a SYNC: the checkpoint it belongs to */
+	uint64_t slot_at;    /* its first slot, counted from the start; contiguous in the ring */
+	uint8_t *copy; /* the payload when it is a copy, freed by the apply thread at the report */
 	uint32_t topic_id;
+	uint8_t kind; /* apply_wrun_kind_t */
 } apply_wrun_t;
 
 /* The writer's answer for the run at the same position. */
@@ -72,6 +80,8 @@ struct apply_writer {
 	apply_wreport_t *reports; /* APPLY_WRITER_RUNS, one per run */
 	apply_slot_t *slots;      /* APPLY_WRITER_SLOTS */
 	apply_wpart_t *parts;     /* sorted by topic_id, then part */
+	uint64_t *sync_bytes;     /* a SYNC: the size of each of parts; the writer writes it */
+	size_t sync_cap;
 	size_t part_count;
 	size_t part_cap;
 	rr_topic_def_t *defs;
@@ -102,6 +112,12 @@ rr_status_t rr_apply_writer_push(rr_apply_t *a, const apply_run_t *run, const ap
 /* Write one run on the writer w and fill its report. The writer thread, or the caller drained. */
 void rr_apply_writer_exec(apply_writer_t *w, const apply_wrun_t *r, const apply_slot_t *slots,
                           apply_wreport_t *out);
+
+/*
+ * Queue a SYNC or WRITEBACK behind every queued run of each writer; a SYNC belongs to the
+ * checkpoint generation. Waits while a ring is full. Apply thread only.
+ */
+rr_status_t rr_apply_writer_post(rr_apply_t *a, apply_wrun_kind_t kind, uint64_t generation);
 
 /* Wait until the writer of the partition has written and reported every queued run. */
 rr_status_t rr_apply_writer_drain_part(rr_apply_t *a, uint32_t topic_id, uint32_t part);

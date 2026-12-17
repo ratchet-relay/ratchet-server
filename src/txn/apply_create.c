@@ -48,6 +48,7 @@ void rr_apply_destroy(rr_apply_t *a)
 	}
 
 	rr_apply_writers_stop(a);
+	rr_apply_checkpoint_abandon(a);
 
 	for (size_t i = 0; i < a->topic_count; i++) {
 		rr_apply_topic_free_ids(&a->topics[i]);

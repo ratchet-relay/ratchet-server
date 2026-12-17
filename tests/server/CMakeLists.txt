@@ -34,6 +34,7 @@ if(RR_TEST_HOOKS)
 		server_cluster.ext_new_leader
 		server_cluster.topic_admin_lagging
 		server_cluster.late_founder
+		server_cluster.checkpoint_writers_held
 		PROPERTIES LABELS "slow;real_clock")
 endif()
 

@@ -88,6 +88,16 @@ typedef struct apply_wenv {
 
 typedef struct apply_writer apply_writer_t;
 
+/* A checkpoint whose SYNC barriers are out. Apply thread only. */
+typedef struct apply_ckpt {
+	rr_meta_t cap;       /* the state at index; active bytes come from the acks */
+	uint64_t index;      /* the applied index at the begin */
+	uint64_t generation; /* counts begins: an ack of an earlier one is ignored */
+	uint32_t acks_left;
+	rr_status_t status; /* the first failed sync */
+	bool pending;
+} apply_ckpt_t;
+
 typedef struct apply_prepared {
 	uint64_t index;
 	uint64_t producer_id;
@@ -168,6 +178,7 @@ struct rr_apply {
 	size_t prepare_buf_cap;
 	apply_writer_t *writers; /* NULL: runs are written inline */
 	uint32_t writer_count;
+	apply_ckpt_t ckpt;
 };
 
 /* RR_ERR_NOMEM when the memory limit is hit. */

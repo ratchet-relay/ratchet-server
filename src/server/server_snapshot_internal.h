@@ -70,8 +70,9 @@ rr_status_t rr_srvsnap_add_file(rr_snapshot_t *s, const char *rel, uint64_t leng
  * blob or a global file replaces the file, so a link keeps the bytes of the checkpoint. Raft
  * thread.
  *
- * stage: link the files for index and delete older stages, except the one that the held manifest
- * uses. A failure leaves the previous stage in place. Nothing is created when there are no files.
+ * stage: link the files for index. A failure leaves the previous stage in place. Nothing is created
+ * when there are no files. done: make the stage of index the one that add uses, once the snapshot
+ * index is set, and delete the others, except the one that the held manifest uses.
  * add: list the staged files of the manifest index into the manifest. RR_ERR_CONFLICT when the
  * stage is not the one for the manifest index.
  * wipe: delete every stage (at start, and nothing may hold one then).
@@ -79,6 +80,7 @@ rr_status_t rr_srvsnap_add_file(rr_snapshot_t *s, const char *rel, uint64_t leng
  * path: the folder of the stage of index.
  */
 rr_status_t rr_srvsnap_stage(struct rr_server_group *g, uint64_t index);
+void rr_srvsnap_stage_done(struct rr_server_group *g, uint64_t index);
 /* Delete a file, or a folder with everything in it. Missing is fine. */
 void rr_srvsnap_remove_tree(char *path);
 

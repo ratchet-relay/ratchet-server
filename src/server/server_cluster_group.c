@@ -256,6 +256,10 @@ rr_status_t rr_server_cluster_checkpoint(struct rr_server *srv)
 		    rr_consensus_set_snapshot(g->consensus, index, rr_consensus_applied_term(g->consensus));
 	}
 
+	if (st == RR_OK) {
+		rr_srvsnap_stage_done(g, index);
+	}
+
 	if (st != RR_OK) {
 		RR_LOG_WARN("cannot stage or set the snapshot index %llu of the cluster group, status %d",
 		            (unsigned long long) index, (int) st);
