@@ -4858,32 +4858,42 @@ static int test_checkpoint_waits_for_writers(void)
 	CHECK(is_acl_ok(&r, 2, 1));
 	CHECK(publish_new(&user, 0, 1, 20) == 0);
 
-	uint64_t first = rr_server_applied_index(srv[0], RR_GROUP_DEFAULT_ID);
+	/* The applied index is the server thread's: the test reads the saved checkpoint only. */
+	uint64_t first = 0;
 
-	CHECK(wait_saved(first) == 0);
+	for (int i = 0; i < 50 && (first == 0 || saved_index() != first); i++) {
+		first = saved_index();
+		sleep_ms(200);
+	}
+
+	CHECK(first != 0 && saved_index() == first);
 	rr_server_test_writer_hold(srv[0], true);
 	CHECK(publish_new(&user, 0, 21, 40) == 0);
-
-	uint64_t held = rr_server_applied_index(srv[0], RR_GROUP_DEFAULT_ID);
-
-	CHECK(held > first);
 
 	/* Six checkpoint intervals: each one finds the checkpoint still waiting for the writers. */
 	sleep_ms(300);
 	CHECK(saved_index() == first);
 	rr_server_test_writer_hold(srv[0], false);
-	CHECK(wait_saved(held) == 0);
+	CHECK(wait_saved(first + 1) == 0);
+
+	uint64_t held = 0;
+
+	for (int i = 0; i < 50 && saved_index() != held; i++) {
+		held = saved_index();
+		sleep_ms(200);
+	}
+
+	CHECK(saved_index() == held);
 	CHECK(saved_size_is_last_file() == 0);
 
 	rr_server_test_writer_hold(srv[0], true);
 	CHECK(publish_new(&user, 0, 41, 60) == 0);
-
-	uint64_t last = rr_server_applied_index(srv[0], RR_GROUP_DEFAULT_ID);
-
+	sleep_ms(300);
+	CHECK(saved_index() == held);
 	rrt_client_close(&admin);
 	rrt_client_close(&user);
 	stop_nodes(1);
-	CHECK(saved_index() >= last);
+	CHECK(saved_index() > held);
 	CHECK(saved_size_is_last_file() == 0);
 
 	CHECK(start_nodes(1, ADMIN) == 0);
@@ -4987,16 +4997,22 @@ static int test_retention_while_checkpoint_waits(void)
 
 	CHECK(wait_cut() == 0);
 
-	uint64_t cut = rr_server_applied_index(srv[0], RR_GROUP_DEFAULT_ID);
-
-	/* The first save after the files went is at the cut or later: none names a deleted file. */
+	/* The first save after the files went includes the cut: none names a deleted file. */
 	rr_server_test_writer_hold(srv[0], false);
 
 	for (int i = 0; i < 5000 && saved_index() == before; i++) {
 		sleep_ms(1);
 	}
 
-	CHECK(saved_index() >= cut);
+	rr_meta_t m;
+
+	CHECK(rr_meta_load(GROUP1_DIR, RR_GROUP_DEFAULT_ID, &m) == RR_OK);
+
+	const rr_meta_topic_t *t = rr_meta_find_topic(&m, id);
+	bool cut = t != NULL && t->first_seq > 1 && m.applied_index != before;
+
+	rr_meta_free(&m);
+	CHECK(cut);
 	rrt_client_close(&admin);
 	rrt_client_close(&user);
 	stop_nodes(1);
