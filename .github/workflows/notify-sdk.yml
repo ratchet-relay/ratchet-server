@@ -2,6 +2,9 @@
 # request that builds and tests it against the new commit. The clients are the Java SDK
 # (ratchet-sdk-java) and the PHP extension (ratchet-php-extension).
 #
+# release.yml calls it with the version tag after a release: the clients then get the event
+# ratchet-server-released with the tag, for their release branches, which pin vX.Y.Z tags.
+#
 # One job per client, so that a client that cannot be reached does not stop the other from
 # hearing. A run started by hand sends the commit it was started on.
 name: Notify the clients
@@ -10,6 +13,15 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      tag:
+        description: The release tag, as v0.1.0
+        type: string
+        required: true
+    secrets:
+      SDK_DISPATCH_TOKEN:
+        required: true
 
 permissions: {}
 
@@ -28,7 +40,12 @@ jobs:
           # Contents: read and write on each client repository (what repository_dispatch needs).
           GH_TOKEN: ${{ secrets.SDK_DISPATCH_TOKEN }}
           REPO: ${{ matrix.repo }}
-        run: >-
-          gh api "repos/ratchet-relay/$REPO/dispatches"
-          -f event_type=ratchet-server-pushed
-          -f "client_payload[sha]=$GITHUB_SHA"
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [ -n "$TAG" ]; then
+            gh api "repos/ratchet-relay/$REPO/dispatches" -f event_type=ratchet-server-released \
+              -f "client_payload[tag]=$TAG"
+          else
+            gh api "repos/ratchet-relay/$REPO/dispatches" -f event_type=ratchet-server-pushed \
+              -f "client_payload[sha]=$GITHUB_SHA"
+          fi

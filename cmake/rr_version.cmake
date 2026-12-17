@@ -11,6 +11,23 @@ if(NOT RR_VERSION_BRANCH_STAGE MATCHES "^(dev|patch-dev)$")
 	message(FATAL_ERROR "RR_VERSION_BRANCH_STAGE is '${RR_VERSION_BRANCH_STAGE}': dev or patch-dev")
 endif()
 
+# The release source archive carries cmake/rr_release_stage (release.yml adds it); a git checkout
+# never does, so a commit can still not say release.
+set(rr_release_marker ${PROJECT_SOURCE_DIR}/cmake/rr_release_stage)
+
+if(EXISTS ${rr_release_marker})
+	if(EXISTS ${PROJECT_SOURCE_DIR}/.git)
+		message(FATAL_ERROR "${rr_release_marker} is in a git checkout: only the release source "
+			"archive has it. Delete it.")
+	endif()
+
+	file(STRINGS ${rr_release_marker} rr_release_marker_text LIMIT_COUNT 2)
+
+	if(NOT rr_release_marker_text STREQUAL "release")
+		message(FATAL_ERROR "${rr_release_marker} holds '${rr_release_marker_text}': release")
+	endif()
+endif()
+
 # Only a release build sets RR_VERSION_STAGE, and only to release; any other build takes the stage
 # of its branch.
 if(DEFINED CACHE{RR_VERSION_STAGE} AND NOT "$CACHE{RR_VERSION_STAGE}" STREQUAL "")
@@ -19,6 +36,8 @@ if(DEFINED CACHE{RR_VERSION_STAGE} AND NOT "$CACHE{RR_VERSION_STAGE}" STREQUAL "
 			"given; the branch's stage is RR_VERSION_BRANCH_STAGE in CMakeLists.txt")
 	endif()
 
+	set(RR_VERSION_STAGE release)
+elseif(EXISTS ${rr_release_marker})
 	set(RR_VERSION_STAGE release)
 else()
 	set(RR_VERSION_STAGE ${RR_VERSION_BRANCH_STAGE})

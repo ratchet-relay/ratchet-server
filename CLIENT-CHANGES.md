@@ -54,7 +54,7 @@ Newest first.
   struct (RELEASING.md). A binding written for a release accepts the same major and minor with
   the dev flag clear, and refuses a development build unless it was built from the same commit.
 
-### 2026-12-16 · (this commit) · C API: publish without waiting for each answer
+### 2026-12-16 · PR 298 · C API: publish without waiting for each answer
 
 - New: `rrc_publish_send` writes one PUBLISH and returns, with a caller tag;
   `rrc_publish_poll` gives the answers later in send order as `rrc_publish_done_t` (tag,
