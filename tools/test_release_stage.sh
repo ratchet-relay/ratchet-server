@@ -26,7 +26,8 @@ configure() {
 
 	mkdir -p "$dir/src/cmake"
 	cp "$SRC/cmake/rr_version.cmake" "$SRC/cmake/rr_version_string.cmake" \
-		"$SRC/cmake/rr_client_version.h.in" "$dir/src/cmake/" || exit 1
+		"$SRC/cmake/rr_version_fill.cmake" "$SRC/cmake/rr_client_version.h.in" "$dir/src/cmake/" \
+		|| exit 1
 	cat > "$dir/src/CMakeLists.txt" <<'EOF'
 cmake_minimum_required(VERSION 3.20)
 project(ratchet_relay VERSION 0.1.2 LANGUAGES NONE)

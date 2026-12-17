@@ -45,6 +45,7 @@ on:
       - tools/release_*.sh
       - cmake/rr_version.cmake
       - cmake/rr_version_string.cmake
+      - cmake/rr_version_fill.cmake
 
 permissions:
   contents: read
