@@ -4,9 +4,9 @@ cmake_minimum_required(VERSION 3.20)
 project(ratchet_relay VERSION 0.1.0 LANGUAGES C)
 
 # The build stage, which the versions report (RELEASING.md): dev on main, patch-dev on a release
-# branch between releases, release on the commit a release tag names. release.yml refuses to tag a
-# commit whose stage is not release, or whose VERSION is not the tag.
-set(RR_VERSION_STAGE dev)
+# branch. A release build passes -DRR_VERSION_STAGE=release (image.yml, for a version tag); no
+# commit says release. release.yml refuses to tag a commit whose VERSION is not the tag.
+set(RR_VERSION_BRANCH_STAGE dev)
 
 option(RR_BUILD_TESTS "Build the unit tests" ON)
 option(RR_WERROR "Treat warnings as errors" ON)

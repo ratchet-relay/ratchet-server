@@ -7,9 +7,24 @@
 # version string has the commit, which moves without a reconfigure, so every build writes it again
 # (rr_version_string.cmake writes only when it changed, and nothing recompiles otherwise).
 
-if(NOT RR_VERSION_STAGE MATCHES "^(dev|patch-dev|release)$")
-	message(FATAL_ERROR "RR_VERSION_STAGE is '${RR_VERSION_STAGE}': dev, patch-dev or release")
+if(NOT RR_VERSION_BRANCH_STAGE MATCHES "^(dev|patch-dev)$")
+	message(FATAL_ERROR "RR_VERSION_BRANCH_STAGE is '${RR_VERSION_BRANCH_STAGE}': dev or patch-dev")
 endif()
+
+# Only a release build sets RR_VERSION_STAGE, and only to release; any other build takes the stage
+# of its branch.
+if(DEFINED CACHE{RR_VERSION_STAGE} AND NOT "$CACHE{RR_VERSION_STAGE}" STREQUAL "")
+	if(NOT "$CACHE{RR_VERSION_STAGE}" STREQUAL "release")
+		message(FATAL_ERROR "-DRR_VERSION_STAGE='$CACHE{RR_VERSION_STAGE}': only release may be "
+			"given; the branch's stage is RR_VERSION_BRANCH_STAGE in CMakeLists.txt")
+	endif()
+
+	set(RR_VERSION_STAGE release)
+else()
+	set(RR_VERSION_STAGE ${RR_VERSION_BRANCH_STAGE})
+endif()
+
+message(STATUS "librr_client version ${PROJECT_VERSION}, stage ${RR_VERSION_STAGE}")
 
 # rrc_version() packs major in bits 16-30, minor in 8-15 and patch in 0-7; bit 31 is the dev flag.
 if(PROJECT_VERSION_MAJOR GREATER 32767 OR PROJECT_VERSION_MINOR GREATER 255

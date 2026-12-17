@@ -105,6 +105,7 @@ jobs:
         with:
           context: .
           platforms: linux/${{ matrix.arch }}
+          build-args: RR_VERSION_STAGE=${{ needs.resolve.outputs.push == 'true' && 'release' || '' }}
           load: true
           tags: rr-image:test
           cache-from: type=gha,scope=image-${{ matrix.arch }}
@@ -129,6 +130,7 @@ jobs:
         with:
           context: .
           platforms: linux/${{ matrix.arch }}
+          build-args: RR_VERSION_STAGE=${{ needs.resolve.outputs.push == 'true' && 'release' || '' }}
           cache-from: type=gha,scope=image-${{ matrix.arch }}
           labels: |
             org.opencontainers.image.title=Ratchet Relay Server

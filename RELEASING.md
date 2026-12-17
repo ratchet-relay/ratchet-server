@@ -6,21 +6,22 @@ chosen only at the cut.
 
 ## Versions
 
-`CMakeLists.txt` holds the version and the build stage:
+`CMakeLists.txt` holds the version and the stage of the branch:
 
 ```cmake
 project(ratchet_relay VERSION 0.1.0 LANGUAGES C)
-set(RR_VERSION_STAGE dev)
+set(RR_VERSION_BRANCH_STAGE dev)
 ```
 
 | Stage | Where | `rrc_version_string()` | Dev flag in `rrc_version()` |
 |---|---|---|---|
 | `dev` | main | `0.1-dev+<commit>`: grew from the 0.1 line | set |
-| `patch-dev` | a release branch between releases | `0.1.0-dev+<commit>`: after 0.1.0 | set |
-| `release` | the commit a tag names | `0.1.1` | clear |
+| `patch-dev` | a release branch | `0.1.0-dev+<commit>`: after 0.1.0 | set |
+| `release` | a release build only | `0.1.1` | clear |
 
-`release.yml` refuses to tag a commit whose `VERSION` is not the tag's, or whose stage is not
-`release`.
+No commit says `release`: the release build passes `-DRR_VERSION_STAGE=release` (image.yml does
+for a version tag), and only that value is taken. `release.yml` refuses to tag a commit whose
+`VERSION` is not the tag's.
 
 ## The patch rule for librr_client
 
@@ -41,18 +42,16 @@ request into `release/X.Y`.
 ## Cut a minor release X.Y
 
 1. Branch `release/X.Y` from main.
-2. On it, in one pull request: set `VERSION X.Y.0` and `RR_VERSION_STAGE release`, and write the
-   struct baseline: `cmake --build build --target client_abi_baseline`, then commit
+2. On it, in one pull request: set `VERSION X.Y.0` and `RR_VERSION_BRANCH_STAGE patch-dev`, and
+   write the struct baseline: `cmake --build build --target client_abi_baseline`, then commit
    `tests/client/rr_client.abi`.
 3. Run `release.yml` with version `vX.Y.0` and commit `release/X.Y`.
-4. On the branch: `RR_VERSION_STAGE patch-dev`.
-5. On main: `VERSION X.Y.0`, so main reports `X.Y-dev+<commit>`.
+4. On main: `VERSION X.Y.0`, so main reports `X.Y-dev+<commit>`.
 
 ## Release a patch X.Y.Z
 
-1. On `release/X.Y`: `VERSION X.Y.Z` and `RR_VERSION_STAGE release`.
-2. Run `release.yml` with version `vX.Y.Z` and commit `release/X.Y`.
-3. On the branch: `RR_VERSION_STAGE patch-dev`.
+1. On `release/X.Y`, in a pull request of its own: `VERSION X.Y.Z`.
+2. Run `release.yml` with version `vX.Y.Z` and commit `release/X.Y` right after it merges.
 
 ## SDKs
 
