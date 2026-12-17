@@ -27,13 +27,7 @@ rr_status_t rr_srvidx_start(struct rr_server *srv);
 
 /* The start_seal op of the apply (see rr_apply_topic_ops_t). ctx is the group. */
 rr_status_t rr_srvidx_seal(void *ctx, const rr_topic_def_t *def, uint32_t part, rr_segment_t *old,
-                           uint64_t below, rr_idset_t *ids);
-
-/*
- * The seal_wait op of the apply: wait up to 100 ms for the job of the partition and install it. A
- * failed job, or one still running then, returns without it.
- */
-void rr_srvidx_wait(void *ctx, const rr_topic_def_t *def, uint32_t part);
+                           uint64_t base_offset, uint64_t below, rr_idset_t *ids);
 
 /*
  * Queue a job that makes the .idx of a sealed file that has none, from the file. Its ids are in

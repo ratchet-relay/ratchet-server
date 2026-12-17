@@ -368,8 +368,19 @@ void rr_apply_topic_free_ids(apply_topic_t *t)
 	t->reserved = NULL;
 
 	for (uint32_t p = 0; p < t->part_count && t->parts != NULL; p++) {
-		rr_idset_destroy(t->parts[p].ids);
-		t->parts[p].ids = NULL;
+		apply_part_t *part = &t->parts[p];
+
+		rr_idset_destroy(part->ids);
+		part->ids = NULL;
+
+		while (part->wait_head != NULL) {
+			apply_seal_wait_t *w = part->wait_head;
+
+			part->wait_head = w->next;
+			rr_free(w);
+		}
+
+		part->wait_tail = NULL;
 	}
 }
 
@@ -418,17 +429,12 @@ void rr_apply_topic_free_sealed(apply_topic_t *t)
 	t->sealed_cap = 0;
 }
 
-void rr_apply_seal_ids(rr_apply_t *a, apply_topic_t *t, uint32_t part, rr_segment_t *old,
-                       uint64_t next_seq)
+/* Hand the ids of the partition to a job for the sealed file at base. old may be NULL. */
+static void start_job(rr_apply_t *a, apply_topic_t *t, uint32_t part, rr_segment_t *old,
+                      uint64_t base, uint64_t below)
 {
 	apply_part_t *p = &t->parts[part];
 	rr_status_t st = RR_OK;
-
-	if (a->topic_ops.start_seal == NULL || !t->has_def) {
-		rr_segment_close(old);
-		return;
-	}
-
 	bool made = p->ids == NULL;
 
 	if (made) {
@@ -447,7 +453,7 @@ void rr_apply_seal_ids(rr_apply_t *a, apply_topic_t *t, uint32_t part, rr_segmen
 
 	p->pending = set;
 	p->ids = NULL;
-	st = a->topic_ops.start_seal(a->topic_ops.ctx, &t->def, part, old, next_seq, set);
+	st = a->topic_ops.start_seal(a->topic_ops.ctx, &t->def, part, old, base, below, set);
 
 	if (st != RR_OK) {
 		RR_LOG_WARN("cannot start the index of a sealed file, the ids stay in memory (status %d, "
@@ -460,6 +466,84 @@ void rr_apply_seal_ids(rr_apply_t *a, apply_topic_t *t, uint32_t part, rr_segmen
 			rr_idset_destroy(set);
 		}
 	}
+}
+
+/* Start the job of each waiting file in turn, until one runs. */
+static void start_waiting(rr_apply_t *a, apply_topic_t *t, uint32_t part)
+{
+	apply_part_t *p = &t->parts[part];
+
+	while (p->pending == NULL && p->wait_head != NULL) {
+		apply_seal_wait_t *w = p->wait_head;
+
+		p->wait_head = w->next;
+
+		if (p->wait_head == NULL) {
+			p->wait_tail = NULL;
+		}
+
+		start_job(a, t, part, NULL, w->base, w->below);
+		rr_free(w);
+	}
+}
+
+void rr_apply_seal_ids(rr_apply_t *a, apply_topic_t *t, uint32_t part, rr_segment_t *old,
+                       uint64_t next_seq)
+{
+	apply_part_t *p = &t->parts[part];
+
+	if (a->topic_ops.start_seal == NULL || !t->has_def) {
+		rr_segment_close(old);
+		return;
+	}
+
+	uint64_t base = rr_segment_base_offset(old);
+
+	if (p->pending == NULL && p->wait_head == NULL) {
+		start_job(a, t, part, old, base, next_seq);
+		return;
+	}
+
+	/* Two jobs of one partition never overlap: the rest of the first belongs to the next one. */
+	apply_seal_wait_t *w = RR_NEW(RR_MEM_TXN, apply_seal_wait_t);
+
+	rr_segment_close(old);
+
+	if (w == NULL) {
+		RR_LOG_WARN("cannot queue the index of a sealed file, the ids stay in memory (topic_id = "
+		            "%u, partition = %u, base offset = %llu)",
+		            (unsigned) t->id, (unsigned) part, (unsigned long long) base);
+		return;
+	}
+
+	w->base = base;
+	w->below = next_seq;
+
+	if (p->wait_tail != NULL) {
+		p->wait_tail->next = w;
+	} else {
+		p->wait_head = w;
+	}
+
+	p->wait_tail = w;
+}
+
+bool rr_apply_seal_waits(const rr_apply_t *a, uint32_t topic_id, uint32_t part,
+                         uint64_t base_offset)
+{
+	size_t ti = rr_apply_find_topic(a, topic_id);
+
+	if (ti == SIZE_MAX || part >= a->topics[ti].part_count) {
+		return false;
+	}
+
+	for (const apply_seal_wait_t *w = a->topics[ti].parts[part].wait_head; w != NULL; w = w->next) {
+		if (w->base == base_offset) {
+			return true;
+		}
+	}
+
+	return false;
 }
 
 rr_status_t rr_apply_seal_done(rr_apply_t *a, uint32_t topic_id, uint32_t part,
@@ -504,6 +588,6 @@ rr_status_t rr_apply_seal_done(rr_apply_t *a, uint32_t topic_id, uint32_t part,
 	}
 
 	p->pending = NULL;
-	p->grow_warned = false;
+	start_waiting(a, t, part);
 	return RR_OK;
 }

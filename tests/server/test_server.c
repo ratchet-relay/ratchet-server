@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 
+#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
@@ -4369,7 +4370,37 @@ static int wait_index_stalled(rr_server_t *srv, bool want)
 }
 #endif
 
-/* A job of the index thread that waits 60 s makes the node DEGRADED until it is written. */
+#ifdef RR_TEST_HOOKS
+/* The files of partition 0 of the topic "stalled". */
+static size_t stalled_files(void)
+{
+	uint64_t *bases = NULL;
+	size_t n = 0;
+
+	if (rr_segment_list(TOPICS "/1/stalled", 0, &bases, &n) != RR_OK) {
+		n = 0;
+	}
+
+	rr_free(bases);
+	return n;
+}
+
+static rlim_t open_fds(rlim_t below)
+{
+	rlim_t n = 0;
+
+	for (rlim_t fd = 0; fd < below; fd++) {
+		n += fcntl((int) fd, F_GETFD) != -1 ? 1u : 0u;
+	}
+
+	return n;
+}
+#endif
+
+/*
+ * A job of the index thread that waits 60 s makes the node DEGRADED until it is written. Its
+ * partition rolls at the file size meanwhile, and the files that wait behind it hold no open file.
+ */
 static int test_index_stalled(void)
 {
 #ifdef RR_TEST_HOOKS
@@ -4398,6 +4429,25 @@ static int test_index_stalled(void)
 		CHECK(commit_to_topic(srv, id, k, k) == 0);
 	}
 
+	CHECK(stalled_files() == 4);
+
+	/* 40 more waiting files with 16 free descriptors. */
+	struct rlimit was;
+	struct rlimit low;
+
+	CHECK(getrlimit(RLIMIT_NOFILE, &was) == 0 && was.rlim_cur > 64u);
+	low = was;
+	low.rlim_cur = open_fds(was.rlim_cur > 4096u ? 4096u : was.rlim_cur) + 16u;
+	CHECK(setrlimit(RLIMIT_NOFILE, &low) == 0);
+
+	int failed = 0;
+
+	for (uint8_t k = 5; k <= 44 && !failed; k++) {
+		failed = commit_to_topic(srv, id, k, k);
+	}
+
+	CHECK(setrlimit(RLIMIT_NOFILE, &was) == 0);
+	CHECK(!failed && stalled_files() == 44);
 	CHECK(wait_index_stalled(srv, false) == 0);
 	rr_server_test_clock_advance(59000000u);
 	CHECK(wait_index_stalled(srv, false) == 0);

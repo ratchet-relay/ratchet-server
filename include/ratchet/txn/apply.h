@@ -121,22 +121,18 @@ typedef struct rr_apply_topic_ops {
 	rr_status_t (*scan_ids)(void *ctx, const rr_topic_def_t *def, uint64_t first_seq,
 	                        uint64_t end_seq, const rr_apply_id_sink_t *sink);
 	/*
-	 * Start the background job that writes the indexes of the file old, which the apply has just
-	 * sealed. The job takes over old on every outcome. ids is the id set of the file, which
-	 * nobody writes from now on: its entries below `below` go to the id index, the others are
-	 * messages of the new file. The job hands the result back through rr_apply_seal_done and
-	 * destroys ids when it ends. An error means no job: ids stay with the apply. NULL means no
-	 * index is made.
+	 * Start the background job that writes the indexes of the sealed file of partition part at
+	 * base_offset. old is its handle, which the job takes over on every outcome, or NULL when the
+	 * file waited behind the job before it and the job opens it by path. ids is the id set of the
+	 * file, which nobody writes from now on: its entries below `below` go to the id index, the
+	 * others are messages of later files. The job hands the result back through
+	 * rr_apply_seal_done and destroys ids when it ends. An error means no job: ids stay with the
+	 * apply. The apply starts one job per partition at a time, in roll order. NULL means no index
+	 * is made.
 	 */
 	rr_status_t (*start_seal)(void *ctx, const rr_topic_def_t *def, uint32_t part,
-	                          rr_segment_t *old, uint64_t below, rr_idset_t *ids);
-	/*
-	 * A full partition file cannot roll while the job of the file before it runs. seal_wait
-	 * waits for that job and ends it with rr_apply_seal_done, so files roll at the same sequence
-	 * on every node; if the job failed or still runs, the file grows past segment_bytes. NULL
-	 * means the file grows.
-	 */
-	void (*seal_wait)(void *ctx, const rr_topic_def_t *def, uint32_t part);
+	                          rr_segment_t *old, uint64_t base_offset, uint64_t below,
+	                          rr_idset_t *ids);
 	/*
 	 * Store the blob of an extension on a topic, durable before the call returns, and replace the
 	 * one that is there. A blob of length 0 is stored as an empty blob. encrypted is the flag of
@@ -191,7 +187,7 @@ void rr_apply_set_topic_ops(rr_apply_t *a, const rr_apply_topic_ops_t *ops);
 
 /*
  * The end of a start_seal job of partition part of the topic: ix is the opened id index of the
- * sealed file (NULL when it had no id) and rest the ids of the messages of the new file. On RR_OK
+ * sealed file (NULL when it had no id) and rest the ids of the messages of later files. On RR_OK
  * the apply takes over ix and stops reading ids. RR_ERR_NOT_FOUND when ids is not the set that the
  * partition hands to a job: the topic was dropped, or the apply is not the one that started it.
  * RR_ERR_NOMEM changes nothing that the answers depend on: call again later. Apply thread only.
@@ -199,6 +195,13 @@ void rr_apply_set_topic_ops(rr_apply_t *a, const rr_apply_topic_ops_t *ops);
 rr_status_t rr_apply_seal_done(rr_apply_t *a, uint32_t topic_id, uint32_t part,
                                const rr_idset_t *ids, rr_idindex_t *ix,
                                const rr_idindex_entry_t *rest, size_t n_rest);
+
+/*
+ * True when the sealed file of the partition at base_offset waits for its index job to start: it
+ * must stay on disk. Apply thread only.
+ */
+bool rr_apply_seal_waits(const rr_apply_t *a, uint32_t topic_id, uint32_t part,
+                         uint64_t base_offset);
 
 /* The group and the RR_EXT_ROLE_* that the extension events of later entries carry. */
 void rr_apply_set_ext_role(rr_apply_t *a, uint32_t group_id, uint32_t role);

@@ -30,31 +30,6 @@ static uint64_t project_bytes(const apply_slot_t *s, size_t n, bool encrypted)
 	return used != 0 ? total + frame + used : total;
 }
 
-/*
- * A full file rolls unless the index job of its last sealed file still runs: wait for it a moment,
- * then let the file grow.
- */
-static bool may_roll(rr_apply_t *a, const apply_topic_t *t, uint32_t part_no, apply_part_t *part)
-{
-	if (part->pending != NULL && a->topic_ops.seal_wait != NULL) {
-		a->topic_ops.seal_wait(a->topic_ops.ctx, &t->def, part_no);
-	}
-
-	if (part->pending == NULL) {
-		return true;
-	}
-
-	if (!part->grow_warned) {
-		RR_LOG_WARN("a partition file grows past segment_bytes: the index of its last sealed "
-		            "file failed or stalls (topic_id = %u, partition = %u, segment_bytes = %llu)",
-		            (unsigned) t->id, (unsigned) part_no,
-		            (unsigned long long) t->def.segment_bytes);
-		part->grow_warned = true;
-	}
-
-	return false;
-}
-
 void rr_apply_run_make(rr_apply_t *a, const uint8_t *payload, size_t len, uint64_t commit_ts_us,
                        size_t first, size_t end, uint64_t ticket, apply_run_t *run)
 {
@@ -86,17 +61,10 @@ void rr_apply_run_make(rr_apply_t *a, const uint8_t *payload, size_t len, uint64
 		return;
 	}
 
-	bool full = a->topic_ops.roll != NULL && part->file_bytes >= t->def.segment_bytes &&
-	            part->file_bytes != RR_FILE_HEADER_BYTES;
-
-	/* seal_ids takes one sealed file at a time: the roll before this one must be reported. */
-	if (full && part->roll_queued && rr_apply_writer_drain_part(a, t->id, s->part) != RR_OK) {
-		return; /* the apply is broken: rr_apply_messages stops */
-	}
-
-	if (full && may_roll(a, t, s->part, part)) {
+	/* The roll depends on the bytes alone, so every copy rolls at the same offsets. */
+	if (a->topic_ops.roll != NULL && part->file_bytes >= t->def.segment_bytes &&
+	    part->file_bytes != RR_FILE_HEADER_BYTES) {
 		run->roll = true;
-		part->roll_queued = true;
 		part->file_bytes = RR_FILE_HEADER_BYTES;
 	}
 

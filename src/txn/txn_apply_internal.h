@@ -14,13 +14,21 @@
 #include "ratchet/txn/idset.h"
 #include "ratchet/txn/topic_marks.h"
 
+/* A sealed file whose index job waits for the job before it. Its ids are still in the part's set.
+ */
+typedef struct apply_seal_wait {
+	struct apply_seal_wait *next;
+	uint64_t base;  /* the base offset of the file */
+	uint64_t below; /* the first sequence of the file after it */
+} apply_seal_wait_t;
+
 typedef struct apply_part {
 	rr_segment_t *seg;
 	uint64_t next_offset;
 	rr_idset_t *ids;           /* the ids of the messages of the open file, NULL until the first */
 	const rr_idset_t *pending; /* the ids of the sealed file that a start_seal job holds */
-	bool grow_warned;          /* the file grew past segment_bytes while a job runs */
-	bool roll_queued;          /* a run that rolls is queued and not yet reported */
+	apply_seal_wait_t *wait_head; /* oldest first; the job of the head starts when pending ends */
+	apply_seal_wait_t *wait_tail;
 	uint64_t file_bytes; /* the open file once every run made is written. Topics with a def only */
 	uint64_t file_next;  /* the offset after its last message, the same */
 } apply_part_t;
@@ -311,7 +319,7 @@ rr_status_t rr_apply_id_settle(apply_topic_t *t, uint32_t part, const uint8_t *i
 /* Raise the floor of every memory set of the topic and give back what falls below it. */
 void rr_apply_topic_floor_ids(apply_topic_t *t, uint64_t first_seq);
 
-/* Free the memory sets of the topic. */
+/* Free the memory sets of the topic and the sealed files that wait for their index job. */
 void rr_apply_topic_free_ids(apply_topic_t *t);
 
 /* Take over an opened index of a sealed file. It is closed with the topic. */
@@ -324,7 +332,8 @@ void rr_apply_topic_free_sealed(apply_topic_t *t);
 
 /*
  * The partition file old of the topic has just been sealed and the next batch starts at next_seq:
- * give old and the ids of the partition to a start_seal job. Takes over old.
+ * give old and the ids of the partition to a start_seal job, or queue the file behind the job that
+ * runs (closing old). Takes over old.
  */
 void rr_apply_seal_ids(rr_apply_t *a, apply_topic_t *t, uint32_t part, rr_segment_t *old,
                        uint64_t next_seq);
