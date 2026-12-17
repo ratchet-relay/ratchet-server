@@ -38,6 +38,24 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-16 · (this commit) · C API: publish without waiting for each answer
+
+- New: `rrc_publish_send` writes one PUBLISH and returns, with a caller tag;
+  `rrc_publish_poll` gives the answers later in send order as `rrc_publish_done_t` (tag,
+  status, result, server error, extension code); `rrc_publish_pending` counts the unanswered
+  ones. At most `max_in_flight` of `rrc_server_info` are unanswered on a connection. Each
+  answer still comes after the commit: durability is as for `rrc_publish`.
+- New statuses: `RRC_ERR_FULL` (-12, the window is full, nothing sent), `RRC_ERR_PENDING` (-13,
+  any other request on a connection with unanswered publishes, nothing sent) and
+  `RRC_ERR_REDIRECT` (-14, in an answer: the node does not lead the topic). The async path never
+  follows a redirect: `rrc_redirect_target` names the node, and the link stays open.
+- A lost link answers every unanswered publish with `RRC_ERR_IO`, `RRC_ERR_TIMEOUT` or
+  `RRC_ERR_PROTOCOL`: publish them again with the same ids. The next send opens the link again.
+- `rrc_last_rejection` also holds the last rejection that `rrc_publish_poll` gave.
+- `rrcf_send` and `rrcf_recv_wait` (rr_bench only) return `RRC_ERR_PENDING` the same way.
+- No protocol change: it uses the server's pipelining (`[server] client_max_in_flight`).
+- Impact: optional. An SDK that maps `rrc_status_t` must know the three new values.
+
 ### 2026-12-16 · 41ec0d8 · Protocol and C API: INDEX_STALLED
 
 - The id index of a sealed partition file is now written by a background thread of the node.

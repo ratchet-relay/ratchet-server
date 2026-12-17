@@ -35,6 +35,8 @@ void rrc_close(rrc_conn_t *c)
 	}
 
 	rrci_link_end(c);
+	rr_free(c->pub_ring);
+	rrci_buf_free(&c->pub_buf);
 	SSL_CTX_free(c->ctx);
 	rr_free(c->host);
 	rr_free(c->cert_file);
@@ -126,6 +128,17 @@ int rrc_last_server_error(const rrc_conn_t *c)
 const rrc_rejection_t *rrc_last_rejection(const rrc_conn_t *c)
 {
 	return &c->rejection;
+}
+
+rrc_status_t rrc_redirect_target(const rrc_conn_t *c, const char **host, uint16_t *port)
+{
+	if (c == NULL || host == NULL || port == NULL || c->redirect_host[0] == '\0') {
+		return RRC_ERR_ARG;
+	}
+
+	*host = c->redirect_host;
+	*port = c->redirect_port;
+	return RRC_OK;
 }
 
 const char *rrc_peer_host(const rrc_conn_t *c)

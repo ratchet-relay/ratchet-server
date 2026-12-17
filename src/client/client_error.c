@@ -29,6 +29,12 @@ const char *rrc_strerror(rrc_status_t status)
 			return "an extension rejected the message";
 		case RRC_ERR_ENDED:
 			return "the subscription ended for good";
+		case RRC_ERR_FULL:
+			return "too many sent publishes are unanswered";
+		case RRC_ERR_PENDING:
+			return "sent publishes are unanswered: poll them first";
+		case RRC_ERR_REDIRECT:
+			return "the node does not lead the topic";
 	}
 
 	return "unknown status";

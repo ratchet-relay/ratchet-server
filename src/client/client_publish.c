@@ -59,11 +59,12 @@ static rrc_status_t encode_headers(const rrc_header_t *headers, size_t count, ui
 	return RRC_OK;
 }
 
-rrc_status_t rrc_publish(rrc_conn_t *c, const char *topic, const uint8_t *id, const void *key,
-                         size_t key_len, const void *value, size_t value_len,
-                         const rrc_header_t *headers, size_t header_count, int *result)
+rrc_status_t rrci_publish_encode(const rrc_conn_t *c, const char *topic, const uint8_t *id,
+                                 const void *key, size_t key_len, const void *value,
+                                 size_t value_len, const rrc_header_t *headers, size_t header_count,
+                                 uint32_t request_id, uint8_t **body, size_t *len)
 {
-	if (c == NULL || topic == NULL || !rr_topic_name_valid(topic) || id == NULL || id_is_zero(id) ||
+	if (topic == NULL || !rr_topic_name_valid(topic) || id == NULL || id_is_zero(id) ||
 	    (key == NULL && key_len != 0) || (value == NULL && value_len != 0) ||
 	    key_len > UINT32_MAX || value_len > UINT32_MAX || (headers == NULL && header_count != 0) ||
 	    header_count > RRC_HEADERS_MAX) {
@@ -96,48 +97,69 @@ rrc_status_t rrc_publish(rrc_conn_t *c, const char *topic, const uint8_t *id, co
 	}
 
 	size_t cap = RR_NET_PUBLISH_FIXED + 1u + RR_NET_TOPIC_NAME_BYTES + rec_len;
+	uint8_t *out = rr_alloc(RR_MEM_CLIENT, cap);
 
-	uint8_t *body = rr_alloc(RR_MEM_CLIENT, cap);
-
-	if (body == NULL) {
+	if (out == NULL) {
 		return RRC_ERR_NOMEM;
 	}
 
 	rr_net_publish_t head = {0};
 	size_t msg_len = 0;
-	rrc_status_t rc = RRC_ERR_ARG;
 
-	head.request_id = c->next_id++;
+	head.request_id = request_id;
 	head.mode = RR_NET_PUBLISH_ALONE;
 	head.ack = RR_NET_ACK_COMMIT;
 	head.count = 1;
-	rr_net_publish_head_encode(&head, body);
+	rr_net_publish_head_encode(&head, out);
 
-	if (rr_net_publish_msg_encode(topic, &rec, body + RR_NET_PUBLISH_FIXED,
-	                              cap - RR_NET_PUBLISH_FIXED, &msg_len) != RR_OK) {
-		goto cleanup;
+	if (rr_net_publish_msg_encode(topic, &rec, out + RR_NET_PUBLISH_FIXED,
+	                              cap - RR_NET_PUBLISH_FIXED, &msg_len) != RR_OK ||
+	    RR_NET_PUBLISH_FIXED + msg_len > c->info.max_frame_bytes) {
+		rr_free(out);
+		return RRC_ERR_ARG;
 	}
+
+	*body = out;
+	*len = RR_NET_PUBLISH_FIXED + msg_len;
+	return RRC_OK;
+}
+
+rrc_status_t rrc_publish(rrc_conn_t *c, const char *topic, const uint8_t *id, const void *key,
+                         size_t key_len, const void *value, size_t value_len,
+                         const rrc_header_t *headers, size_t header_count, int *result)
+{
+	if (c == NULL) {
+		return RRC_ERR_ARG;
+	}
+
+	uint32_t request_id = c->next_id;
+	uint8_t *body = NULL;
+	size_t len = 0;
+	rrc_status_t rc = rrci_publish_encode(c, topic, id, key, key_len, value, value_len, headers,
+	                                      header_count, request_id, &body, &len);
+
+	if (rc != RRC_OK) {
+		return rc;
+	}
+
+	c->next_id++;
 
 	uint8_t reply[RRC_REPLY_MAX];
 	size_t rlen = 0;
 
-	if (RR_NET_PUBLISH_FIXED + msg_len > c->info.max_frame_bytes) {
-		goto cleanup;
-	}
-
-	rc = rrci_request(c, RR_NET_FRAME_PUBLISH, body, RR_NET_PUBLISH_FIXED + msg_len,
-	                  RR_NET_FRAME_PUBLISH_OK, reply, sizeof(reply), &rlen);
+	rc = rrci_request(c, RR_NET_FRAME_PUBLISH, body, len, RR_NET_FRAME_PUBLISH_OK, reply,
+	                  sizeof(reply), &rlen);
 
 	if (rc != RRC_OK) {
 		goto cleanup;
 	}
 
 	uint8_t statuses[RR_NET_PUBLISH_COUNT_MAX];
-	uint32_t request_id = 0;
+	uint32_t reply_id = 0;
 	uint16_t count = 0;
 
-	if (rr_net_publish_ok_decode(reply, rlen, &request_id, statuses, &count) != RR_OK ||
-	    count != 1 || request_id != head.request_id) {
+	if (rr_net_publish_ok_decode(reply, rlen, &reply_id, statuses, &count) != RR_OK || count != 1 ||
+	    reply_id != request_id) {
 		rc = RRC_ERR_PROTOCOL;
 		goto cleanup;
 	}
