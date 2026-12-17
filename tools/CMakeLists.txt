@@ -47,7 +47,7 @@ install(CODE "
 	set(RR_TOOLS_PKGDIR \"${RR_EXT_PKG_DIR}\")
 	set(RR_TOOLS_EXTDIR \"${RR_INSTALL_EXTDIR}\")
 	set(RR_TOOLS_SYSCONFDIR \"${RR_INSTALL_SYSCONFDIR}\")
-	set(RR_TOOLS_VERSION \"${PROJECT_VERSION}\")
+	set(RR_TOOLS_VERSION_FILE \"${RR_VERSION_TEXT_FILE}\")
 	set(RR_TOOLS_SOURCE \"${CMAKE_CURRENT_SOURCE_DIR}/ratchetize.in\")
 " COMPONENT devel)
 install(SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/install_ratchetize.cmake COMPONENT devel)
@@ -59,8 +59,6 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_S
 # rr_certgen bakes the config folder of the install. The build copy uses the configure-time prefix.
 set(RR_SYSCONF_DIR "${RR_SYSCONFDIR}")
 
-set(RR_VERSION "${PROJECT_VERSION}")
-
 # The node host limit of the script is the one constant in core/limits.h.
 file(STRINGS ${PROJECT_SOURCE_DIR}/include/ratchet/core/limits.h RR_NODE_HOST_MAX
 	REGEX "^#define RR_NODE_HOST_MAX [0-9]+u$")
@@ -71,15 +69,14 @@ if(NOT RR_NODE_HOST_MAX MATCHES "^[0-9]+$")
 	message(FATAL_ERROR "RR_NODE_HOST_MAX not found in include/ratchet/core/limits.h")
 endif()
 
-configure_file(${CMAKE_CURRENT_SOURCE_DIR}/rr_certgen.in ${CMAKE_CURRENT_BINARY_DIR}/rr_certgen @ONLY
-	FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE
-		WORLD_READ WORLD_EXECUTE)
+rr_version_configure(${CMAKE_CURRENT_SOURCE_DIR}/rr_certgen.in
+	${CMAKE_CURRENT_BINARY_DIR}/rr_certgen EXECUTABLE)
 
 install(CODE "
 	cmake_policy(VERSION 3.20)
 	set(RR_CERTGEN_BINDIR \"${RR_INSTALL_BINDIR}\")
 	set(RR_CERTGEN_SYSCONFDIR \"${RR_INSTALL_SYSCONFDIR}\")
-	set(RR_CERTGEN_VERSION \"${PROJECT_VERSION}\")
+	set(RR_CERTGEN_VERSION_FILE \"${RR_VERSION_TEXT_FILE}\")
 	set(RR_CERTGEN_HOST_MAX \"${RR_NODE_HOST_MAX}\")
 	set(RR_CERTGEN_SOURCE \"${CMAKE_CURRENT_SOURCE_DIR}/rr_certgen.in\")
 ")
@@ -88,15 +85,14 @@ install(SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/install_rr_certgen.cmake)
 # rr_ctl bakes the config folder and the program folder of the install. The build copy uses the
 # configure-time prefix.
 set(RR_BIN_DIR "${RR_BINDIR}")
-configure_file(${CMAKE_CURRENT_SOURCE_DIR}/rr_ctl.in ${CMAKE_CURRENT_BINARY_DIR}/rr_ctl @ONLY
-	FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE
-		WORLD_READ WORLD_EXECUTE)
+rr_version_configure(${CMAKE_CURRENT_SOURCE_DIR}/rr_ctl.in ${CMAKE_CURRENT_BINARY_DIR}/rr_ctl
+	EXECUTABLE)
 
 install(CODE "
 	cmake_policy(VERSION 3.20)
 	set(RR_CTL_BINDIR \"${RR_INSTALL_BINDIR}\")
 	set(RR_CTL_SYSCONFDIR \"${RR_INSTALL_SYSCONFDIR}\")
-	set(RR_CTL_VERSION \"${PROJECT_VERSION}\")
+	set(RR_CTL_VERSION_FILE \"${RR_VERSION_TEXT_FILE}\")
 	set(RR_CTL_SOURCE \"${CMAKE_CURRENT_SOURCE_DIR}/rr_ctl.in\")
 ")
 install(SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/install_rr_ctl.cmake)

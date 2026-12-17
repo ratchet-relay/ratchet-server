@@ -37,7 +37,8 @@ if(RR_TEST_BASH AND RR_TEST_OPENSSL)
 	add_test(NAME install_twice
 		COMMAND ${RR_TEST_BASH} ${PROJECT_SOURCE_DIR}/tools/test_install_twice.sh
 			${CMAKE_COMMAND} ${PROJECT_BINARY_DIR} ${CMAKE_CURRENT_BINARY_DIR}/testdata/install_twice
-			/opt/rr-install-twice ${RR_INSTALL_BINDIR} $<TARGET_FILE:rr_topic>)
+			/opt/rr-install-twice ${RR_INSTALL_BINDIR} $<TARGET_FILE:rr_topic>
+			${RR_VERSION_TEXT_FILE})
 
 	add_test(NAME install_root_prefix
 		COMMAND ${RR_TEST_BASH} ${PROJECT_SOURCE_DIR}/tools/test_install_root_prefix.sh
@@ -57,7 +58,7 @@ if(RR_TEST_BASH AND RR_TEST_OPENSSL)
 				${CMAKE_CURRENT_BINARY_DIR}/testdata/install_pkg_config ${CMAKE_INSTALL_PREFIX}
 				${_rr_pc_libdir} ${_rr_pc_includedir} ${PROJECT_VERSION} ${RR_TEST_PKG_CONFIG}
 				${CMAKE_C_COMPILER} "${CMAKE_C_FLAGS} ${_rr_pc_san}"
-				"${CMAKE_EXE_LINKER_FLAGS} ${_rr_pc_san}")
+				"${CMAKE_EXE_LINKER_FLAGS} ${_rr_pc_san}" ${RR_VERSION_TEXT_FILE})
 	else()
 		message(STATUS "No pkg-config: the install_pkg_config test is not built")
 	endif()
@@ -80,11 +81,10 @@ endif()
 file(READ ${PROJECT_SOURCE_DIR}/tools/cli_common.sh RR_CLI_SH)
 set(RR_EXT_CMAKE_DIR ${CMAKE_CURRENT_BINARY_DIR}/cli_rules/none)
 set(RR_EXT_DIR ${CMAKE_CURRENT_BINARY_DIR}/cli_rules/none)
-set(RR_VERSION ${PROJECT_VERSION})
 set(RR_SYSCONF_DIR ${CMAKE_CURRENT_BINARY_DIR}/cli_rules/none)
 set(RR_BIN_DIR ${CMAKE_CURRENT_BINARY_DIR}/cli_rules/none)
-configure_file(${PROJECT_SOURCE_DIR}/tools/ratchetize.in ${CMAKE_CURRENT_BINARY_DIR}/cli_rules/ratchetize
-	@ONLY FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+rr_version_configure(${PROJECT_SOURCE_DIR}/tools/ratchetize.in
+	${CMAKE_CURRENT_BINARY_DIR}/cli_rules/ratchetize EXECUTABLE)
 
 if(RR_TEST_BASH)
 	set(cli_rules_tools
@@ -104,7 +104,8 @@ if(RR_TEST_BASH)
 	endif()
 
 	add_test(NAME cli_rules
-		COMMAND ${RR_TEST_BASH} ${PROJECT_SOURCE_DIR}/tools/test_cli_rules.sh ${PROJECT_VERSION}
+		COMMAND ${RR_TEST_BASH} ${PROJECT_SOURCE_DIR}/tools/test_cli_rules.sh
+			${RR_VERSION_TEXT_FILE}
 			${CMAKE_CURRENT_BINARY_DIR}/testdata/cli_rules ${PROJECT_SOURCE_DIR}/conf/rr.conf
 			${cli_rules_tools})
 	set_tests_properties(cli_rules PROPERTIES TIMEOUT 120)
@@ -112,6 +113,7 @@ if(RR_TEST_BASH)
 	add_test(NAME man_pages
 		COMMAND ${RR_TEST_BASH} ${PROJECT_SOURCE_DIR}/tools/test_man_pages.sh
 			${PROJECT_BINARY_DIR}/man ${CMAKE_CURRENT_BINARY_DIR}/testdata/man_pages
+			${RR_VERSION_TEXT_FILE}
 			rrd.8=$<TARGET_FILE:rrd>
 			rr_ctl.1=${PROJECT_BINARY_DIR}/tools/rr_ctl
 			rr_certgen.1=${PROJECT_BINARY_DIR}/tools/rr_certgen

@@ -4,6 +4,7 @@
 #include <stdarg.h>
 #include <string.h>
 
+#include "client_version_string.h"
 #include "ratchet/core/macros.h"
 #include "ratchet/platform/file.h"
 #include "ratchet/platform/sysinfo.h"
@@ -252,7 +253,7 @@ rr_status_t bench_record_write(const char *path, const bench_run_t *run, const b
 	}
 
 	memset(&rec, 0, sizeof(rec));
-	snprintf(rec.tool, sizeof(rec.tool), "rr_bench %s", RR_BENCH_VERSION);
+	snprintf(rec.tool, sizeof(rec.tool), "rr_bench %s", RRC_BUILD_VERSION_STRING);
 
 	/* macOS syncs with F_FULLFSYNC, so its sync latency does not compare with Linux. */
 	rec.fsync_valid = strcmp(sys.os, "Darwin") != 0;

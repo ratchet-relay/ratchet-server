@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "cli_args.h"
+#include "client_version_string.h"
 
 static int common_code(int c)
 {
@@ -65,5 +66,5 @@ int cli_getopt(int argc, char *const *argv, const char *extra_short, const struc
 
 void cli_print_version(const char *prog)
 {
-	printf("%s %s\n", prog, RR_CLI_VERSION);
+	printf("%s %s\n", prog, RRC_BUILD_VERSION_STRING);
 }

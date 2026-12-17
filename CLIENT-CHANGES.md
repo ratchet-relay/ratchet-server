@@ -38,6 +38,16 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-17 · PR TBD · Build: the version text in pkg-config and every tool
+
+- `librr_client.pc` and `librr_protobuf.pc` have a new variable `version_string`, the text of
+  `rrc_version_string()` for that build: `pkg-config --variable=version_string librr_client`.
+  `Version:` keeps the numbers (`0.1.0`), so `>= 0.1.0` checks keep working on main. Impact:
+  optional.
+- `--version` of `rrd`, `rr_bench` and every tool, and the footer of every man page, now show the
+  same text as `rrc_version_string()` (`0.1-dev+<commit>` on main) instead of `0.1.0`. Impact:
+  none, unless a script compares that output with the numbers.
+
 ### 2026-12-16 · PR 302 · C API: version with patch and dev flag, rrc_version_string
 
 - `rrc_version()` and `RRC_VERSION` are packed anew: major in bits 16-30, minor in 8-15, patch in

@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Usage: test_man_pages.sh <man dir> <work dir> <page>=<tool> ...
-# Each command and long option that a tool's help names must be in its page. With mandoc on the
+# Usage: test_man_pages.sh <man dir> <work dir> <version file> <page>=<tool> ...
+# Each page names the version of the build (rr_version.txt) in its .Os line. Each command and long
+# option that a tool's help names must be in its page. With mandoc on the
 # PATH every page must also lint clean.
 set -u
 
 MAN=$1
 WORK=$2
-shift 2
+VERSION=$(cat "$3") || exit 1
+shift 3
 FAILS=0
 
 fail() {
@@ -38,6 +40,10 @@ for pair in "$@"; do
 	if [ ! -f "$file" ]; then
 		fail "$page: no such page in $MAN"
 		continue
+	fi
+
+	if ! grep -qxF ".Os Ratchet Relay $VERSION" "$file"; then
+		fail "$page: $(grep -m 1 '^\.Os' "$file"), wanted '.Os Ratchet Relay $VERSION'"
 	fi
 
 	help "$tool" > "$WORK/help.txt"

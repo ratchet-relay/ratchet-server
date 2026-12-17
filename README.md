@@ -222,7 +222,7 @@ rrd -D /var/lib/ratchet                                # reads /var/lib/ratchet/
 RRDATA=/var/lib/ratchet rrd                            # same, from the environment
 rrd --config=/etc/ratchet/rr.conf -D /var/lib/ratchet  # config here, data there
 rrd --check                                            # check the config and start nothing
-rrd --version                                          # print the version
+rrd --version                                          # print the version: 0.1-dev+<commit> on main
 ```
 
 Rules at startup:

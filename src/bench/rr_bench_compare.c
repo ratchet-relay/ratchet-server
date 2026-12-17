@@ -134,6 +134,17 @@ static void warn_if(FILE *err, const char *what, const char *a, const char *b)
 	}
 }
 
+/* The tool text up to "+<commit>": two commits of one line are one tool; "git" names the commit. */
+static void warn_if_other_tool(FILE *err, const char *a, const char *b)
+{
+	size_t a_len = strcspn(a, "+");
+	size_t b_len = strcspn(b, "+");
+
+	if (a_len != b_len || strncmp(a, b, a_len) != 0) {
+		fprintf(err, "rr_bench: warning: the runs differ in tool (%s, %s)\n", a, b);
+	}
+}
+
 static const char *yes_no(bool v)
 {
 	return v ? "true" : "false";
@@ -164,7 +175,7 @@ rr_status_t bench_compare_check(const bench_record_t *old_r, const bench_record_
 		return RR_ERR_INVALID;
 	}
 
-	warn_if(err, "tool", old_r->tool, new_r->tool);
+	warn_if_other_tool(err, old_r->tool, new_r->tool);
 	warn_if(err, "args", old_r->args, new_r->args);
 	warn_if(err, "release", old_r->release, new_r->release);
 	warn_if(err, "compiler", old_r->compiler, new_r->compiler);
