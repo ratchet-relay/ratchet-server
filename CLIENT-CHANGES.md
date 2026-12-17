@@ -38,7 +38,7 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
-### 2026-12-16 · (this commit) · C API: version with patch and dev flag, rrc_version_string
+### 2026-12-16 · PR 302 · C API: version with patch and dev flag, rrc_version_string
 
 - `rrc_version()` and `RRC_VERSION` are packed anew: major in bits 16-30, minor in 8-15, patch in
   0-7, and `RRC_VERSION_DEV_FLAG` (bit 31) for a development build (main, or a release branch
