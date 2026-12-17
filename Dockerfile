@@ -15,6 +15,9 @@ RUN apt-get update \
 WORKDIR /src
 COPY . .
 
+# image.yml sets release for a version tag; any other build has the stage of its branch.
+ARG RR_VERSION_STAGE=
+
 # Programs go under /usr (/bin and /lib are symlinks in Debian); config, data, log and pid folders
 # are absolute, which wins over the prefix.
 RUN cmake -B /build -G Ninja \
@@ -28,6 +31,7 @@ RUN cmake -B /build -G Ninja \
 		-DRR_INSTALL_KEYS=OFF \
 		-DRR_BUILD_TESTS=OFF \
 		-DRR_TEST_HOOKS=OFF \
+		${RR_VERSION_STAGE:+-DRR_VERSION_STAGE=$RR_VERSION_STAGE} \
 	&& cmake --build /build \
 	&& cmake --install /build --strip
 

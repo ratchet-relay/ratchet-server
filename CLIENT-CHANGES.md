@@ -38,6 +38,22 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-16 · PR 302 · C API: version with patch and dev flag, rrc_version_string
+
+- `rrc_version()` and `RRC_VERSION` are packed anew: major in bits 16-30, minor in 8-15, patch in
+  0-7, and `RRC_VERSION_DEV_FLAG` (bit 31) for a development build (main, or a release branch
+  between releases). Impact: required for a binding that compares the packed value: 0.1 was
+  `0x00000001`, a release 0.1.0 is now `0x00000100`, and a build of main `0x80000100`.
+- New macros `RRC_VERSION_PATCH`, `RRC_VERSION_DEV` and `RRC_VERSION_DEV_FLAG`. The version macros
+  now come from `rr_client_version.h`, which the build writes and installs beside `rr_client.h`;
+  `rr_client.h` includes it. Impact: none for a program that includes `rr_client.h`.
+- New `rrc_version_string()`: the version as text for people, "0.1.1" for a release,
+  "0.1.0-dev+<commit>" for a release branch between releases, "0.1-dev+<commit>" for main. Never
+  parse it. Impact: optional.
+- From the first release on, a patch release never changes the size or the members of a public
+  struct (RELEASING.md). A binding written for a release accepts the same major and minor with
+  the dev flag clear, and refuses a development build unless it was built from the same commit.
+
 ### 2026-12-16 · (this commit) · C API: publish without waiting for each answer
 
 - New: `rrc_publish_send` writes one PUBLISH and returns, with a caller tag;

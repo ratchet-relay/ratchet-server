@@ -21,18 +21,40 @@ extern "C" {
  * threads, and the caller makes sure that only one call runs on it at a time.
  */
 
-#define RRC_VERSION_MAJOR 0
-#define RRC_VERSION_MINOR 1
+/*
+ * RRC_VERSION_MAJOR, RRC_VERSION_MINOR, RRC_VERSION_PATCH and RRC_VERSION_DEV, written by the
+ * build. RRC_VERSION_DEV is 1 for a build of main or of a release branch between releases.
+ */
+#include "ratchet/client/rr_client_version.h"
 
-/* The header's version, packed as rrc_version() packs the library's: major << 16 | minor. */
-#define RRC_VERSION (((uint32_t) RRC_VERSION_MAJOR << 16) | (uint32_t) RRC_VERSION_MINOR)
+/* The bit of a packed version that marks a development build, which no release accepts. */
+#define RRC_VERSION_DEV_FLAG 0x80000000u
+
+/*
+ * The header's version, packed as rrc_version() packs the library's: major in bits 16-30, minor in
+ * bits 8-15, patch in bits 0-7, and RRC_VERSION_DEV_FLAG for a development build.
+ */
+#define RRC_VERSION                                                                                \
+	((RRC_VERSION_DEV ? RRC_VERSION_DEV_FLAG : 0u) | ((uint32_t) RRC_VERSION_MAJOR << 16) |        \
+	 ((uint32_t) RRC_VERSION_MINOR << 8) | (uint32_t) RRC_VERSION_PATCH)
 
 /*
  * The version the loaded library was built as, packed as RRC_VERSION. It takes no arguments,
  * allocates nothing and is safe from any thread, so a program that loads the library at runtime
- * can call it first and refuse a version it was not written for: rrc_version() == RRC_VERSION.
+ * can call it first and refuse a library it was not written for. A patch release never changes the
+ * size or the members of a public struct, so a program written for a release accepts the same major
+ * and minor with the dev flag clear. A development build has changing structs: a program accepts
+ * one only when it was built from the same commit (compare rrc_version_string()).
  */
 uint32_t rrc_version(void);
+
+/*
+ * The version as text, for people: "0.1.1" for a release, "0.1.0-dev+<commit>" for a release
+ * branch between releases, "0.1-dev+<commit>" for main (the line it grew from, not the next
+ * release). A build without git has no "+<commit>". Decide compatibility on rrc_version(), never
+ * by parsing this. A constant: nothing to free, safe from any thread.
+ */
+const char *rrc_version_string(void);
 
 typedef enum rrc_status {
 	RRC_OK = 0,
