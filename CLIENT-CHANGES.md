@@ -38,7 +38,7 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
-### 2026-12-17 · PR TBD · C API: admin inputs are objects, admin results are read by pointer
+### 2026-12-17 · PR 341 · C API: admin inputs are objects, admin results are read by pointer
 
 - Inputs that were structs the caller filled are now opaque objects, each with `_new`, `_free`
   (safe with NULL) and one setter per value. A setter returns `RRC_ERR_ARG` for a NULL object or a
