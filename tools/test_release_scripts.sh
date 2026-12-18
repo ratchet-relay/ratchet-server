@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Usage: test_release_scripts.sh <tools dir> <work dir>
-# Checks the release scripts (release_tags, release_notes, release_trim_changes, release_wiki) on a
-# throwaway git repository and wiki folder: a main line, a cut, a cherry-pick with -x on the release
+# Checks the release scripts (release_tags, release_notes, release_sbom, release_trim_changes,
+# release_wiki) on a throwaway git repository and wiki folder: a main line, a cut, a cherry-pick with -x on the release
 # branch and an entry whose header was edited.
 set -u
 
@@ -104,6 +104,12 @@ lacks "first: baseline section" "### not an entry" "$first"
 has "first: image" "- Image for linux/amd64 and linux/arm64: \`ghcr.io/example/server:v0.1.0\` (\`sha256:aa\`)" "$first"
 has "first: pull requests" "The first release." "$first"
 has "first: branch" "Ratchet Relay Server 0.1.0, built from commit ${cut:0:12} on \`release/0.1\`." "$first"
+has "first: SBOM files" "- SBOMs (SPDX 2.3 JSON): \`ratchet-relay-server-0.1.0.spdx.json\` for the source, \`ratchet-relay-server-0.1.0-image-amd64.spdx.json\` and \`ratchet-relay-server-0.1.0-image-arm64.spdx.json\` for the image." "$first"
+has "first: checksums of the files you have" "sha256sum -c --ignore-missing SHA256SUMS" "$first"
+has "first: SBOM of the archive" "gh attestation verify ratchet-relay-server-0.1.0.tar.gz --repo example/server --predicate-type https://spdx.dev/Document/v2.3" "$first"
+has "first: SBOM of the image" "gh attestation verify oci://ghcr.io/example/server:v0.1.0 --repo example/server --predicate-type https://spdx.dev/Document/v2.3" "$first"
+has "first: cosign" "cosign verify ghcr.io/example/server:v0.1.0 --certificate-oidc-issuer https://token.actions.githubusercontent.com \\" "$first"
+has "first: cosign identity" "  --certificate-identity '$URL/.github/workflows/image.yml@refs/heads/main'" "$first"
 
 patch=$(bash "$TOOLS/release_notes.sh" v0.1.1 "$head" v0.1.0 "$URL" "" "")
 expect "patch: exit" $? 0
@@ -111,6 +117,9 @@ has "patch: cherry-picked entry" "### D · PR 5" "$patch"
 has "patch: edited header listed again" "### C · PR 4, edited" "$patch"
 lacks "patch: old entry" "### A · PR 1" "$patch"
 lacks "patch: no image" "gh attestation verify oci://ghcr.io/example/server:v0.1.1 --repo example/server" "$patch"
+has "patch: source SBOM only" "- SBOMs (SPDX 2.3 JSON): \`ratchet-relay-server-0.1.1.spdx.json\` for the source." "$patch"
+has "patch: SBOM of the archive" "gh attestation verify ratchet-relay-server-0.1.1.tar.gz --repo example/server --predicate-type https://spdx.dev/Document/v2.3" "$patch"
+expect "patch: no cosign" "$(grep -c '^cosign ' <<< "$patch")" 0
 has "patch: bug fix picked with its source" \
 	"- Fix the log replay (issue 7) ([PR 9]($URL/pull/9)), from [PR 5]($URL/pull/5)" "$patch"
 has "patch: plain commit" "- Bump to 0.1.1 ([PR 10]($URL/pull/10))" "$patch"
@@ -163,6 +172,36 @@ expect "wiki: Home section before Benchmarks" "$(grep -E '^## ' "$wiki/Home.md" 
 
 bash "$TOOLS/release_notes.sh" v0.1.0 "$cut" "" "$URL" "" > /dev/null 2>&1
 expect "notes: wrong argument count" $? 2
+
+sbom=$(bash "$TOOLS/release_sbom.sh" v0.1.1 "$head" "$URL")
+expect "sbom: exit" $? 0
+has "sbom: version" '      "versionInfo": "0.1.1",' "$sbom"
+has "sbom: commit" "      \"sourceInfo\": \"git commit $head\"," "$sbom"
+has "sbom: namespace" "  \"documentNamespace\": \"$URL/releases/tag/v0.1.1/source-sbom\"," "$sbom"
+has "sbom: purl" '          "referenceLocator": "pkg:github/example/server@v0.1.1"' "$sbom"
+has "sbom: raft license" '      "licenseDeclared": "BSD-2-Clause",' "$sbom"
+has "sbom: server license" '      "licenseDeclared": "AGPL-3.0-only AND Apache-2.0",' "$sbom"
+has "sbom: OpenSSL range" '      "versionInfo": ">=3.5.0 <4.0.0",' "$sbom"
+expect "sbom: same commit, same document" "$(bash "$TOOLS/release_sbom.sh" v0.1.1 "$head" "$URL")" "$sbom"
+created=$(grep -oE '"created": "[^"]+"' <<< "$sbom")
+expect "sbom: commit time in UTC" "$created" \
+	"\"created\": \"$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ "$head")\""
+
+if command -v jq > /dev/null; then
+	jq -e . <<< "$sbom" > /dev/null
+	expect "sbom: JSON" $? 0
+else
+	echo "note: no jq, the SBOM JSON is not parsed here (release.yml parses it)"
+fi
+
+bash "$TOOLS/release_sbom.sh" v0.1.1-rc.1 "$head" "$URL" > /dev/null 2>&1
+expect "sbom: pre-release refused" $? 2
+bash "$TOOLS/release_sbom.sh" v0.1.1 "$head" "https://example.com/a\"b" > /dev/null 2>&1
+expect "sbom: odd repo url refused" $? 2
+bash "$TOOLS/release_sbom.sh" v0.1.1 "$head" > /dev/null 2>&1
+expect "sbom: wrong argument count" $? 2
+bash "$TOOLS/release_sbom.sh" v0.1.1 no-such-commit "$URL" > /dev/null 2>&1
+expect "sbom: unknown commit" $? 1
 
 if [ "$FAILS" -ne 0 ]; then
 	echo "$FAILS check(s) failed"

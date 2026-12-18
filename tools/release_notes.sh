@@ -35,6 +35,14 @@ line=${nums%.*}
 patch=${nums##*.}
 repo=${REPO_URL#https://github.com/}
 archive=ratchet-relay-server-$nums.tar.gz
+SPDX=https://spdx.dev/Document/v2.3
+OIDC_ISSUER=https://token.actions.githubusercontent.com
+sboms=""
+
+if [ -n "$IMAGE" ]; then
+	sboms=", \`ratchet-relay-server-$nums-image-amd64.spdx.json\` and"
+	sboms+=" \`ratchet-relay-server-$nums-image-arm64.spdx.json\` for the image"
+fi
 
 COMMIT=$(git rev-parse --verify "$COMMIT^{commit}") || exit 1
 current=$(git show "$COMMIT:CLIENT-CHANGES.md") || exit 1
@@ -61,15 +69,20 @@ if [ -n "$IMAGE" ]; then
 fi
 
 echo "- Source: \`$archive\`. It builds as release $nums with plain CMake (README.md)."
+echo "- SBOMs (SPDX 2.3 JSON): \`ratchet-relay-server-$nums.spdx.json\` for the source$sboms."
 echo
 echo "## Check what you downloaded"
 echo
 echo '```'
-echo "sha256sum -c SHA256SUMS"
+echo "sha256sum -c --ignore-missing SHA256SUMS"
 echo "gh attestation verify $archive --repo $repo"
+echo "gh attestation verify $archive --repo $repo --predicate-type $SPDX"
 
 if [ -n "$IMAGE" ]; then
 	echo "gh attestation verify oci://$IMAGE:$VERSION --repo $repo"
+	echo "gh attestation verify oci://$IMAGE:$VERSION --repo $repo --predicate-type $SPDX"
+	echo "cosign verify $IMAGE:$VERSION --certificate-oidc-issuer $OIDC_ISSUER \\"
+	echo "  --certificate-identity '$REPO_URL/.github/workflows/image.yml@refs/heads/main'"
 fi
 
 echo '```'

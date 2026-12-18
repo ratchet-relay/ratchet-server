@@ -92,9 +92,17 @@ A line is cut once. When the run fails after the cut, use "Re-run failed jobs"; 
   when this is the highest release, so a 0.1.5 made after 0.2.0 leaves it on 0.2.0.
 - The source archive `ratchet-relay-server-X.Y.Z.tar.gz`, built once more from the archive, outside
   git, to check that it reports `X.Y.Z`.
-- The GitHub release with the archive, `SHA256SUMS` and the notes. Build provenance attestations for
-  the archive and the image: `gh attestation verify <file or oci://image> --repo
-  ratchet-relay/ratchet-server`.
+- SPDX 2.3 JSON SBOMs: one per image platform, made by syft from the pushed image (the Debian
+  packages in it), and one for the archive, written by `tools/release_sbom.sh` (the server, the
+  vendored raft and the OpenSSL range it builds against, which no scanner finds in a C tree).
+- The GitHub release with the archive, the SBOMs, `SHA256SUMS` and the notes. Build provenance
+  and SBOM attestations for the archive and the image: `gh attestation verify <file or
+  oci://image> --repo ratchet-relay/ratchet-server`, with `--predicate-type
+  https://spdx.dev/Document/v2.3` for the SBOM.
+- A keyless cosign signature of the image index and its platform manifests, for admission
+  controllers that check cosign signatures. The signer is `image.yml` on `main`: the notes give the
+  `cosign verify` command. A rerun of a failed `publish` job finds the image of its own run (the
+  same manifests) and attests and signs it; any other image under the version is refused.
 - The page `Release-vX.Y.Z` on the wiki and its row in the wiki page `Releases`.
 - The event `ratchet-server-released` with the tag to each client repository.
 

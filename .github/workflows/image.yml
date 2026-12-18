@@ -3,9 +3,11 @@ name: Image
 # Builds the server image for linux/amd64 and linux/arm64, each on its own runner, and checks each
 # with tools/test_image.sh. release.yml calls it after it makes a version tag: the image is then
 # pushed to ghcr.io as <version> (never moved: a version that exists is refused) and as latest when
-# <version> is the highest release (tools/release_tags.sh), with a build provenance attestation.
-# Run it by hand to publish a version tag that has no image yet, for example after a failed push.
-# Pull requests that change the image build and check it but push nothing.
+# <version> is the highest release (tools/release_tags.sh), with a build provenance attestation, an
+# SPDX SBOM attestation per platform and a keyless cosign signature. A rerun of a failed publish
+# finds its own image and attests and signs it. Run it by hand to publish a version tag that has no
+# image yet, for example after a failed push. Pull requests that change the image build and check
+# it, and make the SBOMs, but push nothing.
 on:
   workflow_call:
     inputs:
@@ -164,6 +166,39 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      # A release scans the pushed image, the one users pull; a pull request the local build.
+      - name: Make the SBOM of the image
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ needs.resolve.outputs.push == 'true' && format('{0}@{1}', env.IMAGE, steps.push.outputs.digest) || 'rr-image:test' }}
+          registry-username: ${{ needs.resolve.outputs.push == 'true' && github.actor || '' }}
+          registry-password: ${{ needs.resolve.outputs.push == 'true' && github.token || '' }}
+          format: spdx-json
+          output-file: ${{ runner.temp }}/sbom/sbom-image-${{ matrix.arch }}.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Check the SBOM
+        env:
+          ARCH: ${{ matrix.arch }}
+          SBOM: ${{ runner.temp }}/sbom/sbom-image-${{ matrix.arch }}.spdx.json
+        run: |
+          count=$(jq '.packages | length' "$SBOM")
+          if ! jq -e '.packages[] | select(.name == "libssl3t64")' "$SBOM" > /dev/null; then
+            echo "::error::the SBOM of linux/$ARCH has $count packages and no libssl3t64"
+            exit 1
+          fi
+          echo "SBOM of linux/$ARCH: $count packages" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the SBOM
+        if: needs.resolve.outputs.push == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sbom-image-${{ matrix.arch }}
+          path: ${{ runner.temp }}/sbom/sbom-image-${{ matrix.arch }}.spdx.json
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
     name: publish
     needs: [resolve, build]
@@ -203,6 +238,13 @@ jobs:
           pattern: digest-*
           merge-multiple: true
 
+      - name: Download the SBOMs
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/sbom
+          pattern: sbom-image-*
+          merge-multiple: true
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
@@ -213,20 +255,46 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
-      - name: Refuse a version that has an image
+      # A rerun of this job after a failed step past the push finds its own image: the same
+      # manifests as the digests of this run. Anything else under the version is refused.
+      - name: Refuse a version that has another image
+        id: exists
         env:
           VERSION: ${{ needs.resolve.outputs.version }}
+        working-directory: ${{ runner.temp }}/digests
         run: |
-          if docker buildx imagetools inspect "$IMAGE:$VERSION" > /dev/null 2>&1; then
-            echo "::error::$IMAGE:$VERSION exists already: a version tag never moves"
+          set -o pipefail
+          if ! docker buildx imagetools inspect "$IMAGE:$VERSION" > /dev/null 2>&1; then
+            echo "reuse=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          want=""
+          for d in *; do
+            raw=$(docker buildx imagetools inspect "$IMAGE@sha256:$d" --raw)
+            if jq -e '.manifests' <<< "$raw" > /dev/null; then
+              want+=$(jq -r '.manifests[].digest' <<< "$raw")$'\n'
+            else
+              want+="sha256:$d"$'\n'
+            fi
+          done
+
+          want=$(printf '%s' "$want" | sort -u)
+          have=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --raw | jq -r '.manifests[].digest' | sort -u)
+          if [ "$want" != "$have" ]; then
+            echo "::error::$IMAGE:$VERSION exists already with other manifests: a version tag never moves"
             exit 1
           fi
+
+          echo "reuse=true" >> "$GITHUB_OUTPUT"
+          echo "$IMAGE:$VERSION is the image of this run: a rerun, not made again" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Make the multi-arch image and its tags
         id: tags
         env:
           VERSION: ${{ needs.resolve.outputs.version }}
           LATEST: ${{ steps.latest.outputs.latest }}
+          REUSE: ${{ steps.exists.outputs.reuse }}
           SOURCE: ${{ github.server_url }}/${{ github.repository }}
         working-directory: ${{ runner.temp }}/digests
         run: |
@@ -245,11 +313,13 @@ jobs:
             exit 1
           fi
 
-          docker buildx imagetools create "${tags[@]}" \
-            --annotation "index:org.opencontainers.image.source=$SOURCE" \
-            --annotation "index:org.opencontainers.image.description=rrd and the Ratchet Relay admin tools" \
-            --annotation "index:org.opencontainers.image.licenses=AGPL-3.0-only" \
-            "${refs[@]}"
+          if [ "$REUSE" != true ]; then
+            docker buildx imagetools create "${tags[@]}" \
+              --annotation "index:org.opencontainers.image.source=$SOURCE" \
+              --annotation "index:org.opencontainers.image.description=rrd and the Ratchet Relay admin tools" \
+              --annotation "index:org.opencontainers.image.licenses=AGPL-3.0-only" \
+              "${refs[@]}"
+          fi
 
           digest=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest.Digest}}' | tr -d '"')
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
@@ -261,3 +331,33 @@ jobs:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.tags.outputs.digest }}
           push-to-registry: true
+
+      - name: Attest the SBOM of the amd64 image
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.tags.outputs.digest }}
+          sbom-path: ${{ runner.temp }}/sbom/sbom-image-amd64.spdx.json
+          push-to-registry: true
+
+      - name: Attest the SBOM of the arm64 image
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.tags.outputs.digest }}
+          sbom-path: ${{ runner.temp }}/sbom/sbom-image-arm64.spdx.json
+          push-to-registry: true
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.7
+
+      # Keyless, by the workflow's OIDC identity; on the digest, never a tag. --recursive also signs
+      # the platform manifests, for policy engines that check the digest of one platform.
+      - name: Sign the image
+        env:
+          DIGEST: ${{ steps.tags.outputs.digest }}
+        run: |
+          cosign sign --yes --recursive "$IMAGE@$DIGEST"
+          echo "Signed $IMAGE@$DIGEST with cosign" >> "$GITHUB_STEP_SUMMARY"
