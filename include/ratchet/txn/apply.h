@@ -100,10 +100,12 @@ typedef struct rr_apply_topic_ops {
 	/*
 	 * Delete the files of a partition that end at or below floor_offset, never the newest. A file
 	 * that is already gone is not an error. A failure is logged and the apply goes on: the files
-	 * stay until a later DETACH. NULL means the topic never deletes.
+	 * stay until a later DETACH. index is the DETACH entry. With writers it runs on the apply
+	 * thread once the writers of the topic's partitions wrote past that entry, so later entries
+	 * may be applied before it. NULL means the topic never deletes.
 	 */
 	rr_status_t (*detach)(void *ctx, const rr_topic_def_t *def, uint32_t part,
-	                      uint64_t floor_offset);
+	                      uint64_t floor_offset, uint64_t index);
 	/*
 	 * Close the writers of the topic and delete its files. The apply does not use the writers
 	 * again. A failure is logged and the apply goes on: the files stay on disk. NULL means nothing
@@ -333,8 +335,10 @@ void rr_apply_destroy(rr_apply_t *a);
  * fixed for the topic's life. The writer owns the segment handles of its partitions: it appends,
  * rolls and writes back. The apply thread owns everything else and publishes visible in commit
  * order once the writers report. A COMMIT run reads its payload in the entry that the caller
- * keeps until rr_apply_written_index passes it; a decision run gets a copy. Every change of a
- * topic, the sync, the checkpoint and the writeback drain the writers first.
+ * keeps until rr_apply_written_index passes it; a decision run gets a copy. A topic add, an
+ * extension change, a topic removal and a DETACH go to the writers in order with the runs, without
+ * a wait: a DETACH deletes its files once the writers passed it. A drop, the sync and the
+ * synchronous checkpoint drain the writers first.
  *
  * A run that finds the disk full or no memory (RR_ERR_NOSPACE, RR_ERR_NOMEM) is not reported: it
  * stays at the head of its writer, which is stalled (rr_apply_writers_stalled) and tries it again
@@ -380,6 +384,9 @@ void rr_apply_writers_stop(rr_apply_t *a);
  * the time on the writers' clock when the first stalled writer stalled. Apply thread only.
  */
 bool rr_apply_writers_stalled(const rr_apply_t *a, rr_status_t *st, uint64_t *since_us);
+
+/* Whether a DETACH waits for its writers before its files are deleted. Apply thread only. */
+bool rr_apply_detach_pending(const rr_apply_t *a);
 
 /*
  * The last log index whose payload no queued run reads: the applied index when nothing is queued.

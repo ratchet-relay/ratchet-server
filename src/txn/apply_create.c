@@ -136,11 +136,7 @@ rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t)
 	}
 
 	bool files = !a->topic_ops.definitions_only;
-	rr_status_t st = rr_apply_writers_drain(a);
-
-	if (st != RR_OK) {
-		return st;
-	}
+	rr_status_t st = RR_OK;
 
 	for (uint32_t p = 0; p < t->partition_count && files; p++) {
 		if (t->segments[p] == NULL) {
@@ -221,7 +217,7 @@ rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t)
 		a->topic_id_hwm = t->topic_id;
 	}
 
-	return rr_apply_writer_table_set(a, &topics[at]);
+	return rr_apply_writer_table_add(a, &topics[at]);
 }
 
 uint64_t rr_apply_applied_index(const rr_apply_t *a)

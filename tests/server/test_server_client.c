@@ -5005,6 +5005,26 @@ static int test_checkpoint_waits_for_writers(void)
 #define RET_MESSAGES 24u
 
 /* Wait until retention has deleted the oldest file of both partitions and the index files of it. */
+/* True when the oldest file of both partitions of "events" is gone. */
+static int cut_now(void)
+{
+	int cut = 1;
+
+	for (uint32_t p = 0; p < 2; p++) {
+		uint64_t *bases = NULL;
+		size_t n = 0;
+
+		if (rr_segment_list(ROOT "/n1/topics/1/events", p, &bases, &n) != RR_OK) {
+			return 0;
+		}
+
+		cut = cut && n > 0 && bases[0] > 0;
+		rr_free(bases);
+	}
+
+	return cut;
+}
+
 static int wait_cut(void)
 {
 	for (int i = 0; i < 100; i++) {
@@ -5087,10 +5107,13 @@ static int test_retention_while_checkpoint_waits(void)
 
 	uint64_t before = saved_index();
 
+	/* The cut waits for the held writers: no file goes before they pass it. */
+	sleep_ms(1000);
+	CHECK(!cut_now());
+	rr_server_test_writer_hold(srv[0], false);
 	CHECK(wait_cut() == 0);
 
 	/* The first save after the files went includes the cut: none names a deleted file. */
-	rr_server_test_writer_hold(srv[0], false);
 
 	for (int i = 0; i < 5000 && saved_index() == before; i++) {
 		sleep_ms(1);

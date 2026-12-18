@@ -933,7 +933,7 @@ rr_status_t rr_server_rolled_segment(void *ctx, rr_segment_t *old, rr_segment_t 
  * It stops at the first file that it cannot delete. ctx is the server.
  */
 rr_status_t rr_server_detach_files(void *ctx, const rr_topic_def_t *def, uint32_t part,
-                                   uint64_t floor_offset);
+                                   uint64_t floor_offset, uint64_t index);
 
 /*
  * The apply step's way to delete a topic (rr_apply_topic_ops_t). Ends the subscriptions of the

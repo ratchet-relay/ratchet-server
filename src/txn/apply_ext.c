@@ -259,15 +259,10 @@ rr_status_t rr_apply_ext_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 
 	memcpy(old_exts, def->exts, sizeof(old_exts));
 
-	rr_status_t st = rr_apply_writers_drain(a);
-
-	if (st != RR_OK) {
-		return st;
-	}
-
 	*def = next;
 	a->topics_epoch++;
-	st = rr_apply_writer_table_set(a, &a->topics[ti]);
+
+	rr_status_t st = rr_apply_writer_table_def(a, &a->topics[ti]);
 
 	if (st != RR_OK) {
 		return st;

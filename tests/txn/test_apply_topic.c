@@ -115,13 +115,19 @@ static rr_status_t fake_open(void *ctx, const rr_topic_def_t *def, const uint64_
 }
 
 static int roll_calls;
-static int fail_roll; /* 1: roll returns RR_ERR_IO */
+static int fail_roll;                /* 1: roll returns RR_ERR_IO */
+static uint32_t roll_ext_version[8]; /* the extension version of the def each roll was given */
 
 /* The server's contract: sync the old writer, make the next file, take over the old writer. */
 static rr_status_t fake_roll(void *ctx, const rr_topic_def_t *def, uint32_t part, rr_segment_t *old,
                              rr_segment_t **fresh)
 {
 	(void) ctx;
+
+	if (roll_calls < 8) {
+		roll_ext_version[roll_calls] = def->ext_version;
+	}
+
 	roll_calls++;
 
 	if (fail_roll || rr_segment_sync(old) != RR_OK) {
@@ -165,11 +171,14 @@ typedef struct detach_call {
 
 static detach_call_t detach_calls[DETACH_CALLS_MAX];
 static unsigned detach_count;
-static int fail_detach; /* 1: detach returns RR_ERR_IO */
+static uint64_t detach_index; /* the entry of the last call */
+static int fail_detach;       /* 1: detach returns RR_ERR_IO */
 
-static rr_status_t fake_detach(void *ctx, const rr_topic_def_t *def, uint32_t part, uint64_t floor)
+static rr_status_t fake_detach(void *ctx, const rr_topic_def_t *def, uint32_t part, uint64_t floor,
+                               uint64_t index)
 {
 	(void) ctx;
+	detach_index = index;
 
 	if (detach_count < DETACH_CALLS_MAX) {
 		detach_calls[detach_count] = (detach_call_t) {def->topic_id, part, floor};
@@ -3283,6 +3292,234 @@ static int test_seal_job_outlives_topic(void)
 	return 0;
 }
 
+/* Payloads that queued runs still read: one buffer per log index. */
+static uint8_t kept_pay[16][256];
+
+static rr_txlog_entry_t kept_commit(uint64_t index, uint32_t topic_id)
+{
+	rr_txlog_entry_t e = commit_entry(index, topic_id);
+
+	if (index < 16 && e.payload_len <= sizeof(kept_pay[0])) {
+		memcpy(kept_pay[index], e.payload, e.payload_len);
+		e.payload = kept_pay[index];
+	} else {
+		e.payload_len = 0;
+	}
+
+	return e;
+}
+
+static _Atomic uint64_t writer_clock_us = 1;
+
+static rr_status_t writer_now(uint64_t *us)
+{
+	*us = atomic_load(&writer_clock_us);
+	return RR_OK;
+}
+
+#ifdef RR_TEST_HOOKS
+static _Atomic uint32_t writer_fails;
+
+/* The next writer_fails runs find the disk full. */
+static rr_status_t writer_fail(void *ctx)
+{
+	uint32_t n = atomic_load(&writer_fails);
+
+	(void) ctx;
+
+	while (n != 0) {
+		if (atomic_compare_exchange_weak(&writer_fails, &n, n - 1u)) {
+			return RR_ERR_NOSPACE;
+		}
+	}
+
+	return RR_OK;
+}
+#endif
+
+/* Two writers in manual mode: queued items run only in a drain. */
+static rr_status_t start_manual(rr_apply_t *a)
+{
+	rr_apply_writers_config_t wc = {.count = 2, .manual = true, .now = writer_now};
+
+#ifdef RR_TEST_HOOKS
+	wc.test_fail = writer_fail;
+#endif
+
+	return rr_apply_writers_start(a, &wc);
+}
+
+/*
+ * A topic added while runs are queued goes to the writers behind them, without a wait, and a sync
+ * that was queued before it reports the table it had: sizes by topic and partition.
+ */
+static int test_writers_add_queued(void)
+{
+	rr_apply_t *a;
+	rr_topic_def_t d1 = make_def(1, 2, "orders");
+	rr_topic_def_t d2 = make_def(2, 2, "refunds");
+	rr_txlog_entry_t e = topic_entry(1, &d1);
+	uint64_t index = 0;
+	bool ready = false;
+	rr_meta_t m;
+
+	CHECK(new_apply(&a, 1) == 0);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(start_manual(a) == RR_OK);
+
+	for (uint64_t i = 2; i <= 3; i++) {
+		e = kept_commit(i, 1);
+		CHECK(rr_apply_entry(a, &e) == RR_OK);
+	}
+
+	CHECK(rr_apply_written_index(a) == 1);
+	CHECK(rr_apply_checkpoint_begin(a, &index) == RR_OK && index == 3);
+
+	e = topic_entry(4, &d2);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_written_index(a) == 1);
+	e = kept_commit(5, 2);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_written_index(a) == 1);
+	CHECK(rr_apply_checkpoint_poll(a, &ready) == RR_OK && !ready);
+
+	CHECK(rr_apply_writers_drain(a) == RR_OK && rr_apply_written_index(a) == 5);
+	rr_meta_init(&m, GROUP);
+	CHECK(rr_apply_checkpoint_finish(a, &m) == RR_OK);
+	CHECK(m.topic_count == 1 && m.topics[0].topic_id == 1);
+
+	/* open_segs: topic 1 partitions 0 and 1, then topic 2. */
+	for (uint32_t p = 0; p < 2; p++) {
+		CHECK(m.topics[0].active_bytes[p] == rr_segment_size_bytes(open_segs[p]));
+	}
+
+	rr_meta_free(&m);
+	rr_meta_init(&m, GROUP);
+	CHECK(rr_apply_checkpoint(a, &m) == RR_OK && m.topic_count == 2);
+
+	uint64_t total = 0;
+
+	for (uint32_t t = 0; t < 2; t++) {
+		for (uint32_t p = 0; p < 2; p++) {
+			CHECK(m.topics[t].active_bytes[p] == rr_segment_size_bytes(open_segs[t * 2 + p]));
+		}
+	}
+
+	total = m.topics[1].active_bytes[0] + m.topics[1].active_bytes[1];
+	CHECK(total > 0);
+	rr_meta_free(&m);
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
+/* An extension change reaches the writers in order: a roll queued before it has the old set. */
+static int test_writers_ext_queued(void)
+{
+	rr_apply_t *a;
+	rr_topic_def_t d;
+
+	CHECK(new_rolling_apply(&a, &d) == 0);
+
+	rr_txlog_entry_t e = topic_entry(1, &d);
+
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(start_manual(a) == RR_OK);
+
+	for (uint64_t i = 2; i <= 3; i++) {
+		e = kept_commit(i, 1);
+		CHECK(rr_apply_entry(a, &e) == RR_OK);
+	}
+
+	rr_ext_change_t c = make_change(1, "orders", 1);
+
+	add_row(&c, "other", 0, NULL, 0);
+	e = ext_entry(4, &c);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && roll_calls == 0);
+	e = kept_commit(5, 1);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && roll_calls == 0);
+
+	CHECK(rr_apply_writers_drain(a) == RR_OK && roll_calls == 2);
+	CHECK(roll_ext_version[0] == 1 && roll_ext_version[1] == 2);
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
+/*
+ * A DETACH deletes its files once every writer of a partition with a floor passed the entry: not
+ * at the apply, not at the first writer. A checkpoint begun after it is ready only after the
+ * delete.
+ */
+static int test_writers_detach_waits(void)
+{
+	rr_apply_t *a;
+	rr_apply_topic_ops_t ops = {.open_topic = fake_open, .detach = fake_detach, .ctx = NULL};
+	rr_topic_def_t d = make_def(1, 2, "orders");
+	rr_txlog_entry_t e = topic_entry(1, &d);
+	uint64_t index = 0;
+	bool ready = false;
+
+	CHECK(new_apply(&a, 0) == 0);
+	rr_apply_set_topic_ops(a, &ops);
+	detach_count = 0;
+	detach_index = 0;
+	fail_detach = 0;
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(start_manual(a) == RR_OK);
+
+	for (uint64_t i = 2; i <= 5; i++) {
+		e = kept_commit(i, 1);
+		CHECK(rr_apply_entry(a, &e) == RR_OK);
+	}
+
+	/* Partition 0 is on writer 1, partition 1 on writer 0. */
+	rr_detach_t cut = {.topic_id = 1, .first_seq = 3, .part_count = 2, .floors = {2, 2}};
+
+	e = detach_entry(6, &cut);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && first_of(a, 1) == 3);
+	CHECK(detach_count == 0 && rr_apply_detach_pending(a));
+	CHECK(rr_apply_checkpoint_begin(a, &index) == RR_OK && index == 6);
+	CHECK(rr_apply_writers_poll(a) == RR_OK && detach_count == 0);
+
+#ifdef RR_TEST_HOOKS
+	/* One writer stalls on its first run; the other passes the entry. */
+	atomic_store(&writer_fails, 1u);
+	CHECK(rr_apply_writers_drain(a) == RR_ERR_NOSPACE);
+	CHECK(detach_count == 0 && rr_apply_detach_pending(a));
+	CHECK(rr_apply_checkpoint_poll(a, &ready) == RR_OK && !ready);
+	atomic_fetch_add(&writer_clock_us, (uint64_t) RR_APPLY_WRITER_RETRY_MS * 1000u);
+#endif
+
+	CHECK(rr_apply_writers_drain(a) == RR_OK);
+	CHECK(detach_count == 2 && detach_index == 6 && !rr_apply_detach_pending(a));
+	CHECK(rr_apply_checkpoint_poll(a, &ready) == RR_OK && ready);
+
+	rr_meta_t m;
+
+	rr_meta_init(&m, GROUP);
+	CHECK(rr_apply_checkpoint_finish(a, &m) == RR_OK && m.topics[0].first_seq == 3);
+	rr_meta_free(&m);
+
+	/* A stop drops a detach that waits: its files stay for the replay or the next cut. */
+	e = kept_commit(7, 1);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	cut.floors[0] = 3;
+	cut.floors[1] = 3;
+	cut.first_seq = 4;
+	e = detach_entry(8, &cut);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_detach_pending(a));
+#ifdef RR_TEST_HOOKS
+	atomic_store(&writer_fails, 1u);
+	rr_apply_writers_stop(a);
+	CHECK(detach_count == 2);
+#else
+	rr_apply_writers_stop(a);
+#endif
+	CHECK(!rr_apply_detach_pending(a));
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
 int main(void)
 {
 	if (test_members_follow_config() != 0 || test_founding_list() != 0 || test_group_set() != 0 ||
@@ -3300,7 +3537,8 @@ int main(void)
 	    test_drop() != 0 || test_drop_then_commit() != 0 || test_drop_delete_fails() != 0 ||
 	    test_seal_job_window() != 0 || test_seal_start_fails() != 0 ||
 	    test_seal_job_straddler_below() != 0 || test_seal_waiting_files() != 0 ||
-	    test_seal_job_outlives_topic() != 0) {
+	    test_seal_job_outlives_topic() != 0 || test_writers_add_queued() != 0 ||
+	    test_writers_ext_queued() != 0 || test_writers_detach_waits() != 0) {
 		clean();
 		return 1;
 	}

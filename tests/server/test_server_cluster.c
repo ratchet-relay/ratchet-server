@@ -3122,6 +3122,104 @@ static int test_retention(void)
 	return 1;
 }
 
+/*
+ * A node whose writers are held applies the DETACH but keeps its files: they go once its writers
+ * wrote past the entry. A leader that holds its own cut proposes no other one meanwhile.
+ */
+static int retention_held(int hold_leader)
+{
+	rr_server_topic_spec_t spec = {
+	    .name = "orders", .partition_count = 2, .segment_bytes = 256, .retention_ms = 1000};
+	uint32_t id = 0;
+	uint64_t last = 0;
+	uint64_t records = 0;
+	int leader = -1;
+
+	retention_check_ms = 1000;
+
+	for (int i = 0; i < NODES; i++) {
+		ports[i] = rrt_port_reserve();
+		CHECK(ports[i] != 0);
+	}
+
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(new_topic(&spec, &id, &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+
+	for (uint8_t k = 0; k < 24; k++) {
+		CHECK(commit_msg(leader, id, k, 100u + k, &last) == 0);
+	}
+
+	/* Written and indexed before the hold: a file whose index job waits is never deleted. */
+	CHECK(wait_applied(last, 15000) == 0);
+	tick_for(500);
+
+	int f = hold_leader ? leader : (leader + 1) % NODES;
+
+	rr_server_test_writer_hold(srv[f], true);
+
+	/* The commit time moves on, so the old files are past retention. */
+	tick_for(2100);
+	CHECK(commit_msg(leader, id, 99, 500, &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+
+	uint64_t cut_at = 0;
+
+	for (int round = 0; round < 150 && cut_at == 0; round++) {
+		tick_for(100);
+
+		int others = 1;
+
+		for (int i = 0; i < NODES; i++) {
+			others = others && (i == f || node_cut(i));
+		}
+
+		uint64_t at = rr_server_applied_index(srv[leader], RR_GROUP_DEFAULT_ID);
+
+		cut_at = (hold_leader ? at > last : others) ? at : 0;
+	}
+
+	CHECK(cut_at != 0);
+
+	for (int round = 0;
+	     round < 150 && rr_server_applied_index(srv[f], RR_GROUP_DEFAULT_ID) < cut_at; round++) {
+		tick_for(100);
+	}
+
+	CHECK(rr_server_applied_index(srv[f], RR_GROUP_DEFAULT_ID) >= cut_at);
+	CHECK(!node_cut(f));
+
+	if (hold_leader) {
+		tick_for(3000);
+		CHECK(rr_server_applied_index(srv[leader], RR_GROUP_DEFAULT_ID) == cut_at);
+	}
+
+	rr_server_test_writer_hold(srv[f], false);
+
+	int cut = 0;
+
+	for (int round = 0; round < 150 && !cut; round++) {
+		tick_for(100);
+		cut = node_cut(f);
+	}
+
+	retention_check_ms = 0;
+	CHECK(cut);
+	CHECK(node_records(f, &records) == 0 && records > 0);
+	return 0;
+}
+
+static int retention_follower_held(void)
+{
+	return retention_held(0);
+}
+
+static int retention_leader_held(void)
+{
+	return retention_held(1);
+}
+
 static rr_status_t nop_visit(const char *name, void *ctx)
 {
 	(void) name;
@@ -12438,6 +12536,16 @@ static int test_retention_writers_1(void)
 	return with_writers(1, test_retention);
 }
 
+static int test_retention_follower_held(void)
+{
+	return with_writers(2, retention_follower_held);
+}
+
+static int test_retention_leader_held(void)
+{
+	return with_writers(2, retention_leader_held);
+}
+
 static int test_topic_drop_writers_3(void)
 {
 	return with_writers(3, test_topic_drop);
@@ -12486,6 +12594,8 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(checkpoint_spread_writers_3),
     RRT_CASE(cluster_writers_3),
     RRT_CASE(retention_writers_1),
+    RRT_HOOK_CASE(retention_follower_held),
+    RRT_HOOK_CASE(retention_leader_held),
     RRT_CASE(topic_drop_writers_3),
     RRT_HOOK_CASE(group_members),
     RRT_HOOK_CASE(stale_copy),

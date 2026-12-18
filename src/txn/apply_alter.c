@@ -14,12 +14,6 @@ rr_status_t rr_apply_settings(rr_apply_t *a, rr_topic_def_t *def, const rr_topic
 		return RR_ERR_CORRUPT;
 	}
 
-	rr_status_t st = rr_apply_writers_drain(a);
-
-	if (st != RR_OK) {
-		return st;
-	}
-
 	if (!a->topic_ops.definitions_only && rr_hooks_active()) {
 		rr_ext_alter_event_t ev = {0};
 
@@ -41,14 +35,9 @@ rr_status_t rr_apply_settings(rr_apply_t *a, rr_topic_def_t *def, const rr_topic
 		rr_hooks_after_alter(&ev, 0, rr_apply_ext_mask(def));
 	}
 
+	/* The writers read none of these settings: their tables keep the old ones. */
 	*def = *next;
 	a->topics_epoch++;
-	st = rr_apply_writer_table_set(a, &a->topics[rr_apply_find_topic(a, next->topic_id)]);
-
-	if (st != RR_OK) {
-		return st;
-	}
-
 	RR_LOG_INFO("topic altered at log index %llu (topic_id = %u, settings version = %u)",
 	            (unsigned long long) index, (unsigned) next->topic_id,
 	            (unsigned) next->settings_version);

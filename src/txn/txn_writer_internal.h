@@ -9,6 +9,7 @@
 #include <stdint.h>
 
 #include "ratchet/core/macros.h"
+#include "ratchet/format/detach_payload.h"
 #include "ratchet/platform/cond.h"
 #include "ratchet/platform/mutex.h"
 #include "ratchet/platform/thread.h"
@@ -24,9 +25,40 @@ _Static_assert((APPLY_WRITER_RUNS & (APPLY_WRITER_RUNS - 1u)) == 0, "a power of 
 
 typedef enum apply_wrun_kind {
 	APPLY_WRUN_RUN,
-	APPLY_WRUN_SYNC,      /* sync every partition of the writer and note its size */
-	APPLY_WRUN_WRITEBACK, /* start the writeback of every partition of the writer */
+	APPLY_WRUN_SYNC,         /* sync every partition of the writer and note its size */
+	APPLY_WRUN_WRITEBACK,    /* start the writeback of every partition of the writer */
+	APPLY_WRUN_TABLE_ADD,    /* put the partitions of a new topic in the table */
+	APPLY_WRUN_TABLE_DEF,    /* give a topic of the table another definition; its handles stay */
+	APPLY_WRUN_TABLE_REMOVE, /* take a topic out of the table; its handles are not touched */
+	APPLY_WRUN_DETACH,       /* no work: its report says the writer passed the entry */
 } apply_wrun_kind_t;
+
+/* A partition of a writer. */
+typedef struct apply_wpart {
+	uint32_t topic_id;
+	uint32_t part;
+	rr_segment_t *seg;
+	uint32_t def_at; /* its topic in defs */
+} apply_wpart_t;
+
+/* A TABLE_ADD or TABLE_DEF: the definition, and for an add the partitions of this writer. */
+typedef struct apply_wtable {
+	rr_topic_def_t def;
+	size_t count;
+	apply_wpart_t parts[];
+} apply_wtable_t;
+
+typedef struct apply_wsize {
+	uint32_t topic_id;
+	uint32_t part;
+	uint64_t bytes;
+} apply_wsize_t;
+
+/* A SYNC: the size of each partition of the writer, in the order of its table. */
+typedef struct apply_wsizes {
+	size_t count;
+	apply_wsize_t at[];
+} apply_wsizes_t;
 
 /* A run queued to a writer. The apply thread writes it, the writer only reads it. */
 typedef struct apply_wrun {
@@ -34,7 +66,11 @@ typedef struct apply_wrun {
 	uint64_t index;      /* the log index of its entry; a barrier: the applied index + 1 */
 	uint64_t generation; /* a SYNC: the checkpoint it belongs to */
 	uint64_t slot_at;    /* its first slot, counted from the start; contiguous in the ring */
-	uint8_t *copy; /* the payload when it is a copy, freed by the apply thread at the report */
+	union {
+		uint8_t *copy;         /* a RUN: the payload when it is a copy */
+		apply_wtable_t *table; /* a TABLE_ADD or TABLE_DEF */
+		apply_wsizes_t *sizes; /* a SYNC: the writer fills it */
+	} own;                     /* freed by the apply thread at the report */
 	uint32_t topic_id;
 	uint8_t kind; /* apply_wrun_kind_t */
 } apply_wrun_t;
@@ -57,18 +93,10 @@ typedef struct apply_wspill {
 	apply_slot_t *slots; /* item.run.count slots, owned */
 } apply_wspill_t;
 
-/* A partition of a writer. */
-typedef struct apply_wpart {
-	uint32_t topic_id;
-	uint32_t part;
-	rr_segment_t *seg;
-	uint32_t def_at; /* its topic in defs */
-} apply_wpart_t;
-
 /*
- * One writer of a group. The writer thread owns the handles in parts and its scratch. The table
- * (parts, defs) changes only on the apply thread while the writer is drained. The apply thread
- * owns the fields marked so; the rings hand runs over with run_head and reports with run_done.
+ * One writer of a group. The writer thread owns its table (parts, defs), the handles in it and its
+ * scratch; table items in the ring change the table. The apply thread owns the fields marked so;
+ * the rings hand runs over with run_head and reports with run_done.
  */
 struct apply_writer {
 	/* rr_alloc gives 16-byte alignment only: padding, not _Alignas, keeps the two lines apart. */
@@ -90,11 +118,9 @@ struct apply_writer {
 	apply_wreport_t *reports; /* APPLY_WRITER_RUNS, one per run */
 	apply_slot_t *slots;      /* APPLY_WRITER_SLOTS */
 	apply_wpart_t *parts;     /* sorted by topic_id, then part */
-	uint64_t *sync_bytes;     /* a SYNC: the size of each of parts; the writer writes it */
-	size_t sync_cap;
 	size_t part_count;
 	size_t part_cap;
-	rr_topic_def_t *defs;
+	rr_topic_def_t *defs; /* the settings that an alter changes are stale here: none is read */
 	size_t def_count;
 	size_t def_cap;
 	uint8_t *segment_buf; /* RR_SEGMENT_BUF_BYTES */
@@ -135,10 +161,22 @@ void rr_apply_writer_exec(apply_writer_t *w, const apply_wrun_t *r, const apply_
  */
 rr_status_t rr_apply_writer_post(rr_apply_t *a, apply_wrun_kind_t kind, uint64_t generation);
 
-/* Put the partitions of a topic in its writers' tables. Apply thread, writers drained. */
-rr_status_t rr_apply_writer_table_set(rr_apply_t *a, const apply_topic_t *t);
+/* Queue a new topic to its writers' tables, behind their queued runs. Apply thread only. */
+rr_status_t rr_apply_writer_table_add(rr_apply_t *a, const apply_topic_t *t);
 
-/* Take a topic out of its writers' tables. Apply thread, writers drained. */
-void rr_apply_writer_table_remove(rr_apply_t *a, uint32_t topic_id);
+/* Queue the definition of a topic to its writers, behind their queued runs. Apply thread only. */
+rr_status_t rr_apply_writer_table_def(rr_apply_t *a, const apply_topic_t *t);
+
+/*
+ * Queue the removal of a topic, still in the apply's table, from its writers' tables. Apply thread
+ * only. A failure breaks the apply: a writer could keep handles that the caller closes.
+ */
+rr_status_t rr_apply_writer_table_remove(rr_apply_t *a, uint32_t topic_id);
+
+/*
+ * Delete the files below the floors of d once every writer of a partition with a floor passed the
+ * entry at index; at once with no writers. Apply thread only.
+ */
+rr_status_t rr_apply_writer_detach(rr_apply_t *a, const rr_detach_t *d, uint64_t index);
 
 #endif
