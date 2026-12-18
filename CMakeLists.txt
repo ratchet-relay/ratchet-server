@@ -13,6 +13,7 @@ option(RR_WERROR "Treat warnings as errors" ON)
 option(RR_TEST_HOOKS "Compile the test-only switches of the server. Never for production" OFF)
 option(RR_BENCH "Build rr_bench and the counters it reads" OFF)
 option(RR_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+option(RR_PACKAGE "Build for a .deb or .rpm (cmake/package.cmake): no rpath in the tools" OFF)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 	set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
@@ -115,6 +116,8 @@ target_compile_options(rr_flags INTERFACE ${RR_WARNINGS} ${RR_SANITIZE_FLAGS})
 target_link_options(rr_flags INTERFACE ${RR_SANITIZE_FLAGS})
 
 include(cmake/layout.cmake)
+# A rule that names no component belongs to the server package (cmake/package.cmake).
+set(CMAKE_INSTALL_DEFAULT_COMPONENT_NAME server)
 
 add_subdirectory(src/core)
 add_subdirectory(src/platform)
@@ -138,6 +141,7 @@ add_executable(rrd src/server/main.c src/server/extinfo.c)
 target_link_libraries(rrd PRIVATE rrcore rr_cli_args)
 
 include(cmake/install.cmake)
+include(cmake/package.cmake)
 add_subdirectory(src/cli)
 
 if(RR_BENCH)

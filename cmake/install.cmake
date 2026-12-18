@@ -43,7 +43,8 @@ install(FILES ${PROJECT_SOURCE_DIR}/LICENSES/Apache-2.0.txt DESTINATION ${RR_INS
 install(FILES ${PROJECT_SOURCE_DIR}/third_party/raft/LICENSE DESTINATION ${RR_INSTALL_DOCDIR}
 	RENAME LICENSE.raft)
 
-install(TARGETS rr_client LIBRARY DESTINATION ${RR_INSTALL_LIBDIR})
+install(TARGETS rr_client LIBRARY DESTINATION ${RR_INSTALL_LIBDIR} COMPONENT client
+	NAMELINK_COMPONENT devel)
 install(FILES ${PROJECT_SOURCE_DIR}/include/ratchet/client/rr_client.h
 	${RR_VERSION_INCLUDE_DIR}/ratchet/client/rr_client_version.h
 	DESTINATION ${RR_INSTALL_INCLUDEDIR}/ratchet/client COMPONENT devel)
@@ -67,12 +68,17 @@ rr_install_pc(librr_protobuf rr_protobuf "Ratchet Relay Protobuf schema library"
 
 install(TARGETS rr_core rr_platform rr_crypto rr_format rr_config rr_storage rr_consensus
 	rr_server raft_vendored
-	ARCHIVE DESTINATION ${RR_INSTALL_LIBDIR})
+	ARCHIVE DESTINATION ${RR_INSTALL_LIBDIR} COMPONENT internal)
 
 install(DIRECTORY ${PROJECT_SOURCE_DIR}/include/ DESTINATION ${RR_INSTALL_INCLUDEDIR}
-	COMPONENT devel FILES_MATCHING PATTERN "*.h" PATTERN "client" EXCLUDE)
+	COMPONENT internal FILES_MATCHING PATTERN "*.h" PATTERN "client" EXCLUDE
+	PATTERN "rr_ext.h" EXCLUDE PATTERN "rr_ext_hooks.h" EXCLUDE)
+# An extension builds against these two only (LICENSING.md, additional permission).
+install(FILES ${PROJECT_SOURCE_DIR}/include/ratchet/abi/rr_ext.h
+	${PROJECT_SOURCE_DIR}/include/ratchet/abi/rr_ext_hooks.h
+	DESTINATION ${RR_INSTALL_INCLUDEDIR}/ratchet/abi COMPONENT devel)
 
-install(DIRECTORY DESTINATION ${RR_INSTALL_EXTDIR})
+install(DIRECTORY DESTINATION ${RR_INSTALL_EXTDIR} COMPONENT layout)
 
 # The source file is conf/rr.conf. The token @RR_SYSCONFDIR@ stands for the config folder of the
 # install, and @RR_EXTDIR@ for its extension folder. The build copy (used by the tests) takes the configure-time prefix. The installed copy
@@ -89,10 +95,10 @@ install(CODE "
 		\"\$ENV{DESTDIR}\${RR_SYSCONFDIR}/rr.conf.example\" @ONLY)
 ")
 
-install(DIRECTORY DESTINATION ${RR_INSTALL_SBINDIR})
-install(DIRECTORY DESTINATION ${RR_INSTALL_DATADIR})
-install(DIRECTORY DESTINATION ${RR_INSTALL_LOGDIR})
-install(DIRECTORY DESTINATION ${RR_INSTALL_RUNDIR})
+install(DIRECTORY DESTINATION ${RR_INSTALL_SBINDIR} COMPONENT layout)
+install(DIRECTORY DESTINATION ${RR_INSTALL_DATADIR} COMPONENT layout)
+install(DIRECTORY DESTINATION ${RR_INSTALL_LOGDIR} COMPONENT layout)
+install(DIRECTORY DESTINATION ${RR_INSTALL_RUNDIR} COMPONENT layout)
 
 option(RR_INSTALL_KEYS "Create a KEK and mTLS files in the config folder on install" ON)
 # The node certificate made on install names the node by its address, as rr_certgen node does:

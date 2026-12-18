@@ -57,7 +57,8 @@ endif()
 set_property(TARGET rr_protobuf_lib APPEND PROPERTY LINK_DEPENDS
 	${CMAKE_CURRENT_SOURCE_DIR}/rr_protobuf.exp ${CMAKE_CURRENT_SOURCE_DIR}/rr_protobuf.map)
 
-install(TARGETS rr_protobuf_lib LIBRARY DESTINATION ${RR_INSTALL_LIBDIR})
+install(TARGETS rr_protobuf_lib LIBRARY DESTINATION ${RR_INSTALL_LIBDIR} COMPONENT protobuf
+	NAMELINK_COMPONENT devel)
 install(FILES
 	rr_protobuf_blob.h
 	rr_protobuf_compile.h

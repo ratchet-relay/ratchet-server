@@ -46,6 +46,15 @@ if(RR_TEST_BASH AND RR_TEST_OPENSSL)
 			${CMAKE_CURRENT_BINARY_DIR}/testdata/install_root_prefix ${RR_INSTALL_SYSCONFDIR}
 			${RR_INSTALL_BINDIR} ${RR_INSTALL_KEYS})
 
+	rr_join_prefix(_rr_comp_bindir "${CMAKE_INSTALL_PREFIX}" "${RR_INSTALL_BINDIR}")
+	rr_join_prefix(_rr_comp_libdir "${CMAKE_INSTALL_PREFIX}" "${RR_INSTALL_LIBDIR}")
+	rr_join_prefix(_rr_comp_includedir "${CMAKE_INSTALL_PREFIX}" "${RR_INSTALL_INCLUDEDIR}")
+	add_test(NAME install_components
+		COMMAND ${RR_TEST_BASH} ${PROJECT_SOURCE_DIR}/tools/test_install_components.sh
+			${CMAKE_COMMAND} ${PROJECT_BINARY_DIR}
+			${CMAKE_CURRENT_BINARY_DIR}/testdata/install_components ${CMAKE_INSTALL_PREFIX}
+			${_rr_comp_bindir} ${_rr_comp_libdir} ${_rr_comp_includedir})
+
 	find_program(RR_TEST_PKG_CONFIG NAMES pkg-config pkgconf)
 
 	if(RR_TEST_PKG_CONFIG)

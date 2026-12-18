@@ -31,13 +31,18 @@ add_executable(rr_protobuf_tool rr_protobuf.c rr_protobuf_change.c rr_protobuf_l
 target_link_libraries(rr_protobuf_tool PRIVATE rr_cli_common rr_client)
 set_target_properties(rr_protobuf_tool PROPERTIES OUTPUT_NAME rr_protobuf)
 
-# An installed tool finds librr_client in the lib folder next to bin.
-foreach(tool rr_topic rr_acl rr_publish rr_health rr_cluster rr_protobuf_tool)
-	if(APPLE)
-		set_target_properties(${tool} PROPERTIES INSTALL_RPATH "@loader_path/../${RR_INSTALL_LIBDIR}")
-	else()
-		set_target_properties(${tool} PROPERTIES INSTALL_RPATH "$ORIGIN/../${RR_INSTALL_LIBDIR}")
-	endif()
-endforeach()
+# An installed tool finds librr_client in the lib folder next to bin. A package puts it on the
+# loader's own path.
+if(NOT RR_PACKAGE)
+	foreach(tool rr_topic rr_acl rr_publish rr_health rr_cluster rr_protobuf_tool)
+		if(APPLE)
+			set_target_properties(${tool} PROPERTIES INSTALL_RPATH
+				"@loader_path/../${RR_INSTALL_LIBDIR}")
+		else()
+			set_target_properties(${tool} PROPERTIES INSTALL_RPATH
+				"$ORIGIN/../${RR_INSTALL_LIBDIR}")
+		endif()
+	endforeach()
+endif()
 
 rr_install_tools(rr_topic rr_acl rr_publish rr_health rr_cluster rr_protobuf_tool)
