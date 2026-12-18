@@ -8152,25 +8152,84 @@ static int find_id_collision(uint32_t *n1, uint32_t *n2)
 	return 1;
 }
 
-/* The node that takes membership changes: it leads the cluster group, not always the data group. */
+static void describe_reply(const reply_t *r, char *out, size_t n)
+{
+	rr_net_error_t e;
+	rr_net_redirect_t rd;
+	uint32_t rid = 0;
+	int32_t node = 0;
+
+	if (r->type == 0) {
+		snprintf(out, n, "no answer");
+	} else if (r->type == RR_NET_FRAME_ERROR && rr_net_error_decode(r->body, r->len, &e) == RR_OK) {
+		snprintf(out, n, "ERROR rid %u code %u", (unsigned) e.request_id, (unsigned) e.code);
+	} else if (r->type == RR_NET_FRAME_REDIRECT &&
+	           rr_net_redirect_decode(r->body, r->len, &rd) == RR_OK) {
+		snprintf(out, n, "REDIRECT rid %u to %s:%u term %llu", (unsigned) rd.request_id, rd.host,
+		         (unsigned) rd.port, (unsigned long long) rd.term);
+	} else if (r->type == RR_NET_FRAME_MEMBER_OK &&
+	           rr_net_member_ok_decode(r->body, r->len, &rid, &node) == RR_OK) {
+		snprintf(out, n, "MEMBER_OK rid %u node %d", (unsigned) rid, (int) node);
+	} else {
+		snprintf(out, n, "type %u, %zu bytes", (unsigned) r->type, r->len);
+	}
+}
+
+/* An add of the node's own address changes nothing: the leader answers MEMBER_EXISTS. */
+static void member_view(int i, reply_t *r)
+{
+	rrt_client_t c;
+
+	r->type = 0;
+	r->len = 0;
+
+	if (srv[i] == NULL || connect_as(&c, ports[i], "admin") != 0) {
+		return;
+	}
+
+	if (member_add_for(&c, 7, "127.0.0.1", ports[i], 0, r) != 0) {
+		r->type = 0;
+	}
+
+	rrt_client_close(&c);
+}
+
+static void print_member_views(const reply_t *r)
+{
+	char text[160];
+
+	describe_reply(r, text, sizeof(text));
+	fprintf(stderr, "reply: %s\n", text);
+
+	for (int i = 0; i < NODES; i++) {
+		reply_t v;
+
+		member_view(i, &v);
+		describe_reply(&v, text, sizeof(text));
+		fprintf(stderr, "node %d (port %u), add of its own address: %s\n", i, (unsigned) ports[i],
+		        text);
+	}
+}
+
+#define CHECK_MEMBER(c, r)                                                                         \
+	do {                                                                                           \
+		if (!(c)) {                                                                                \
+			fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c);                            \
+			print_member_views(r);                                                                 \
+			return 1;                                                                              \
+		}                                                                                          \
+	} while (0)
+
+/* The node that takes membership changes once the founding is applied (BUSY before). */
 static int wait_member_leader(void)
 {
 	for (int t = 0; t < 600; t++) {
 		for (int i = 0; i < NODES; i++) {
-			rrt_client_t c;
 			reply_t r;
 
-			if (connect_as(&c, ports[i], "admin") != 0) {
-				continue;
-			}
+			member_view(i, &r);
 
-			int found =
-			    member_change_for(&c, RR_NET_FRAME_MEMBER_REMOVE, 1, "127.0.0.1", 9, &r) == 0 &&
-			    is_error(&r, 1, RR_NET_ERR_NOT_MEMBER);
-
-			rrt_client_close(&c);
-
-			if (found) {
+			if (is_error(&r, 7, RR_NET_ERR_MEMBER_EXISTS)) {
 				return i;
 			}
 		}
@@ -8192,35 +8251,136 @@ static int set_min_voters(rrt_client_t *c, uint32_t rid, uint64_t value)
 	return 0;
 }
 
-/* A leader answers BUSY to MEMBER_ADD until the founding is applied: wait with its own row. */
-static int wait_add_ready(rrt_client_t *c, uint16_t port)
+/* The port of a request that names the address of the member leader at each send. */
+#define AT_LEADER 0
+
+typedef struct member_ctx {
+	rrt_client_t admin;
+	int leader;
+} member_ctx_t;
+
+static int follow_member_leader(member_ctx_t *m, const reply_t *r, uint32_t rid)
 {
-	reply_t r;
+	char text[160];
 
-	for (int t = 0; t < 600; t++) {
-		CHECK(member_add_for(c, 5, "127.0.0.1", port, 0, &r) == 0);
+	describe_reply(r, text, sizeof(text));
+	fprintf(stderr, "rid %u on node %d: %s, finding the member leader again\n", (unsigned) rid,
+	        m->leader, text);
+	rrt_client_close(&m->admin);
+	m->leader = wait_member_leader();
+	CHECK(m->leader >= 0);
+	CHECK(connect_as(&m->admin, ports[m->leader], "admin") == 0);
+	return 0;
+}
 
-		if (!is_error(&r, 5, RR_NET_ERR_BUSY)) {
-			break;
+/* A REDIRECT or NO_LEADER proposed nothing, so the change is sent again to the new leader. */
+static int leader_send(member_ctx_t *m, uint8_t type, uint32_t rid, const char *host, uint16_t port,
+                       uint8_t flags, reply_t *r)
+{
+	for (int t = 0; t < 20; t++) {
+		uint16_t to = port == AT_LEADER ? ports[m->leader] : port;
+
+		if (type == RR_NET_FRAME_MEMBER_ADD) {
+			CHECK(member_add_for(&m->admin, rid, host, to, flags, r) == 0);
+		} else {
+			CHECK(member_change_for(&m->admin, type, rid, host, to, r) == 0);
+		}
+
+		if (!is_redirect_for(r, rid) && !is_error(r, rid, RR_NET_ERR_NO_LEADER)) {
+			return 0;
+		}
+
+		CHECK(follow_member_leader(m, r, rid) == 0);
+	}
+
+	return 1;
+}
+
+/* A change while an earlier one is not final answers BUSY: ask again. */
+static int leader_send_retry(member_ctx_t *m, uint8_t type, uint32_t rid, const char *host,
+                             uint16_t port, reply_t *r)
+{
+	for (int i = 0; i < 100; i++) {
+		CHECK(leader_send(m, type, rid, host, port, 0, r) == 0);
+
+		if (!is_error(r, rid, RR_NET_ERR_BUSY)) {
+			return 0;
 		}
 
 		sleep_ms(50);
 	}
 
-	CHECK(is_error(&r, 5, RR_NET_ERR_MEMBER_EXISTS));
+	return 1;
+}
+
+/* The leadership check comes before the body is read, so a bad body may be redirected too. */
+static int leader_send_bad_body(member_ctx_t *m, reply_t *r)
+{
+	const uint8_t bad[3] = {1, 2, 3};
+
+	for (int t = 0; t < 20; t++) {
+		CHECK(rrt_client_send_frame(&m->admin, RR_NET_FRAME_MEMBER_ADD, bad, sizeof(bad)) == 0);
+		CHECK(recv_reply(&m->admin, r) == 0);
+
+		if (!is_redirect_for(r, 0) && !is_error(r, 0, RR_NET_ERR_NO_LEADER)) {
+			return 0;
+		}
+
+		CHECK(follow_member_leader(m, r, 0) == 0);
+	}
+
+	return 1;
+}
+
+static int leader_set_min_voters(member_ctx_t *m, uint32_t rid, uint64_t value)
+{
+	uint8_t body[RR_NET_SETTING_SET_BYTES];
+	reply_t r = {.type = 0};
+
+	rr_net_setting_set_encode(rid, RR_NET_SETTING_MIN_VOTERS, value, body);
+
+	for (int t = 0; t < 20; t++) {
+		CHECK(rrt_client_send_frame(&m->admin, RR_NET_FRAME_SETTING_SET, body, sizeof(body)) == 0);
+		CHECK(recv_reply(&m->admin, &r) == 0);
+
+		if (r.type == RR_NET_FRAME_SETTING_OK) {
+			return 0;
+		}
+
+		CHECK_MEMBER(is_redirect_for(&r, rid) || is_error(&r, rid, RR_NET_ERR_NO_LEADER), &r);
+		CHECK(follow_member_leader(m, &r, rid) == 0);
+	}
+
+	return 1;
+}
+
+/* A follower answers NO_LEADER until it hears from the leader. */
+static int wait_redirect(rrt_client_t *fol, uint16_t own_port)
+{
+	reply_t r = {.type = 0};
+
+	for (int t = 0; t < 600; t++) {
+		CHECK(member_add_for(fol, 6, "127.0.0.1", own_port, 0, &r) == 0);
+
+		if (is_redirect_for(&r, 6)) {
+			return 0;
+		}
+
+		sleep_ms(50);
+	}
+
+	CHECK_MEMBER(is_redirect_for(&r, 6), &r);
 	return 0;
 }
 
 /* MEMBER_ADD, MEMBER_PROMOTE and MEMBER_REMOVE: rights, redirect, and each refusal. */
 static int test_members(void)
 {
-	rrt_client_t admin;
+	member_ctx_t m = {.leader = -1};
 	rrt_client_t user;
 	rrt_client_t fol;
-	reply_t r;
-	uint16_t leader_port = 0;
+	reply_t r = {.type = 0};
 	uint16_t fol_port = 0;
-	int leader_idx = -1;
 	uint32_t c1 = 0;
 	uint32_t c2 = 0;
 	char h1[32];
@@ -8231,61 +8391,67 @@ static int test_members(void)
 	snprintf(h2, sizeof(h2), "c%u", (unsigned) c2);
 	clean_nodes();
 	CHECK(start_nodes(NODES, ADMIN) == 0);
-	leader_idx = wait_member_leader();
-	CHECK(leader_idx >= 0);
-	leader_port = ports[leader_idx];
-	fol_port = ports[(leader_idx + 1) % NODES];
+	m.leader = wait_member_leader();
+	CHECK(m.leader >= 0);
+	fol_port = ports[(m.leader + 1) % NODES];
 
-	CHECK(connect_as(&admin, leader_port, "admin") == 0);
-	CHECK(connect_as(&user, leader_port, "user") == 0);
+	CHECK(connect_as(&m.admin, ports[m.leader], "admin") == 0);
+	CHECK(connect_as(&user, ports[m.leader], "user") == 0);
 	CHECK(connect_as(&fol, fol_port, "admin") == 0);
-	CHECK(wait_add_ready(&admin, leader_port) == 0);
+	CHECK(wait_redirect(&fol, fol_port) == 0);
 
 	/* Without admin on "*" the request is denied, and a follower points at the leader. */
-	CHECK(member_add_for(&user, 1, "127.0.0.1", 9, 0, &r) == 0 &&
-	      is_error(&r, 1, RR_NET_ERR_DENIED));
-	CHECK(member_change_for(&user, RR_NET_FRAME_MEMBER_REMOVE, 2, "127.0.0.1", 9, &r) == 0 &&
-	      is_error(&r, 2, RR_NET_ERR_DENIED));
-	CHECK(member_add_for(&fol, 3, "127.0.0.1", 9, 0, &r) == 0 && is_redirect_for(&r, 3));
-	CHECK(member_change_for(&fol, RR_NET_FRAME_MEMBER_PROMOTE, 4, "127.0.0.1", 9, &r) == 0 &&
-	      is_redirect_for(&r, 4));
+	CHECK_MEMBER(member_add_for(&user, 1, "127.0.0.1", 9, 0, &r) == 0 &&
+	                 is_error(&r, 1, RR_NET_ERR_DENIED),
+	             &r);
+	CHECK_MEMBER(member_change_for(&user, RR_NET_FRAME_MEMBER_REMOVE, 2, "127.0.0.1", 9, &r) == 0 &&
+	                 is_error(&r, 2, RR_NET_ERR_DENIED),
+	             &r);
+	CHECK_MEMBER(member_add_for(&fol, 3, "127.0.0.1", 9, 0, &r) == 0 && is_redirect_for(&r, 3), &r);
+	CHECK_MEMBER(member_change_for(&fol, RR_NET_FRAME_MEMBER_PROMOTE, 4, "127.0.0.1", 9, &r) == 0 &&
+	                 is_redirect_for(&r, 4),
+	             &r);
 
 	/* A bad body is refused. */
-	const uint8_t bad[3] = {1, 2, 3};
-
-	CHECK(rrt_client_send_frame(&admin, RR_NET_FRAME_MEMBER_ADD, bad, sizeof(bad)) == 0);
-	CHECK(recv_reply(&admin, &r) == 0 && is_error(&r, 0, RR_NET_ERR_BAD_REQUEST));
+	CHECK_MEMBER(leader_send_bad_body(&m, &r) == 0 && is_error(&r, 0, RR_NET_ERR_BAD_REQUEST), &r);
 
 	/* An add is accepted once and answers the node id; a repeat names the reason. */
-	CHECK(member_add_for(&admin, 10, "127.0.0.1", 9, 0, &r) == 0 &&
-	      is_member_ok(&r, 10, "127.0.0.1", 9));
-	CHECK(member_add_for(&admin, 11, "127.0.0.1", 9, 0, &r) == 0 &&
-	      is_error(&r, 11, RR_NET_ERR_MEMBER_EXISTS));
-	CHECK(member_add_for(&admin, 12, "127.0.0.1", leader_port, 0, &r) == 0 &&
-	      is_error(&r, 12, RR_NET_ERR_MEMBER_EXISTS));
-	CHECK(wait_members(&admin, NODES + 1, "127.0.0.1", 9, 0) == 0);
+	CHECK_MEMBER(leader_send(&m, RR_NET_FRAME_MEMBER_ADD, 10, "127.0.0.1", 9, 0, &r) == 0 &&
+	                 is_member_ok(&r, 10, "127.0.0.1", 9),
+	             &r);
+	CHECK_MEMBER(leader_send(&m, RR_NET_FRAME_MEMBER_ADD, 11, "127.0.0.1", 9, 0, &r) == 0 &&
+	                 is_error(&r, 11, RR_NET_ERR_MEMBER_EXISTS),
+	             &r);
+	CHECK_MEMBER(leader_send(&m, RR_NET_FRAME_MEMBER_ADD, 12, "127.0.0.1", AT_LEADER, 0, &r) == 0 &&
+	                 is_error(&r, 12, RR_NET_ERR_MEMBER_EXISTS),
+	             &r);
+	CHECK(wait_members(&m.admin, NODES + 1, "127.0.0.1", 9, 0) == 0);
 
 	/* The node at port 9 never runs, so it has not caught up. */
-	CHECK(member_change_for(&admin, RR_NET_FRAME_MEMBER_PROMOTE, 13, "127.0.0.1", 9, &r) == 0 &&
-	      is_error(&r, 13, RR_NET_ERR_NOT_CAUGHT_UP));
-	CHECK(member_change_for(&admin, RR_NET_FRAME_MEMBER_PROMOTE, 14, "127.0.0.1", 99, &r) == 0 &&
-	      is_error(&r, 14, RR_NET_ERR_NOT_MEMBER));
-	CHECK(member_change_for(&admin, RR_NET_FRAME_MEMBER_REMOVE, 15, "127.0.0.1", 99, &r) == 0 &&
-	      is_error(&r, 15, RR_NET_ERR_NOT_MEMBER));
+	CHECK_MEMBER(leader_send(&m, RR_NET_FRAME_MEMBER_PROMOTE, 13, "127.0.0.1", 9, 0, &r) == 0 &&
+	                 is_error(&r, 13, RR_NET_ERR_NOT_CAUGHT_UP),
+	             &r);
+	CHECK_MEMBER(leader_send(&m, RR_NET_FRAME_MEMBER_PROMOTE, 14, "127.0.0.1", 99, 0, &r) == 0 &&
+	                 is_error(&r, 14, RR_NET_ERR_NOT_MEMBER),
+	             &r);
+	CHECK_MEMBER(leader_send(&m, RR_NET_FRAME_MEMBER_REMOVE, 15, "127.0.0.1", 99, 0, &r) == 0 &&
+	                 is_error(&r, 15, RR_NET_ERR_NOT_MEMBER),
+	             &r);
 
 	/* A voter needs no promotion. The voter floor is checked before the leader guard. */
-	CHECK(member_change_for(&admin, RR_NET_FRAME_MEMBER_PROMOTE, 16, "127.0.0.1", leader_port,
-	                        &r) == 0 &&
-	      is_member_ok(&r, 16, "127.0.0.1", leader_port));
-	CHECK(member_change_for(&admin, RR_NET_FRAME_MEMBER_REMOVE, 17, "127.0.0.1", leader_port, &r) ==
-	          0 &&
-	      is_error(&r, 17, RR_NET_ERR_MIN_VOTERS_FLOOR));
-	CHECK(set_min_voters(&admin, 26, 2) == 0);
+	CHECK_MEMBER(leader_send(&m, RR_NET_FRAME_MEMBER_PROMOTE, 16, "127.0.0.1", AT_LEADER, 0, &r) ==
+	                     0 &&
+	                 is_member_ok(&r, 16, "127.0.0.1", ports[m.leader]),
+	             &r);
+	CHECK_MEMBER(leader_send(&m, RR_NET_FRAME_MEMBER_REMOVE, 17, "127.0.0.1", AT_LEADER, 0, &r) ==
+	                     0 &&
+	                 is_error(&r, 17, RR_NET_ERR_MIN_VOTERS_FLOOR),
+	             &r);
+	CHECK(leader_set_min_voters(&m, 26, 2) == 0);
 
 	/* The lower floor is live once its entry is applied. */
 	for (int t = 0; t < 200; t++) {
-		CHECK(member_change_for(&admin, RR_NET_FRAME_MEMBER_REMOVE, 27, "127.0.0.1", leader_port,
-		                        &r) == 0);
+		CHECK(leader_send(&m, RR_NET_FRAME_MEMBER_REMOVE, 27, "127.0.0.1", AT_LEADER, 0, &r) == 0);
 
 		if (!is_error(&r, 27, RR_NET_ERR_MIN_VOTERS_FLOOR)) {
 			break;
@@ -8294,56 +8460,71 @@ static int test_members(void)
 		sleep_ms(50);
 	}
 
-	CHECK(is_error(&r, 27, RR_NET_ERR_MEMBER_IS_LEADER));
+	CHECK_MEMBER(is_error(&r, 27, RR_NET_ERR_MEMBER_IS_LEADER), &r);
 
 	/* A read-only add keeps its flag in the table; removes are accepted. */
-	CHECK(member_add_for(&admin, 18, "127.0.0.1", 10, RR_NET_MEMBER_READ_ONLY, &r) == 0 &&
-	      is_member_ok(&r, 18, "127.0.0.1", 10));
-	CHECK(wait_members(&admin, NODES + 2, "127.0.0.1", 10, 1) == 0);
-	CHECK(member_change_retry(&admin, RR_NET_FRAME_MEMBER_REMOVE, 19, "127.0.0.1", 10, &r) == 0 &&
-	      is_member_ok(&r, 19, "127.0.0.1", 10));
-	CHECK(member_change_retry(&admin, RR_NET_FRAME_MEMBER_REMOVE, 20, "127.0.0.1", 9, &r) == 0 &&
-	      is_member_ok(&r, 20, "127.0.0.1", 9));
-	CHECK(wait_members(&admin, NODES, "127.0.0.1", 9, -1) == 0);
+	CHECK_MEMBER(leader_send(&m, RR_NET_FRAME_MEMBER_ADD, 18, "127.0.0.1", 10,
+	                         RR_NET_MEMBER_READ_ONLY, &r) == 0 &&
+	                 is_member_ok(&r, 18, "127.0.0.1", 10),
+	             &r);
+	CHECK(wait_members(&m.admin, NODES + 2, "127.0.0.1", 10, 1) == 0);
+	CHECK_MEMBER(leader_send_retry(&m, RR_NET_FRAME_MEMBER_REMOVE, 19, "127.0.0.1", 10, &r) == 0 &&
+	                 is_member_ok(&r, 19, "127.0.0.1", 10),
+	             &r);
+	CHECK_MEMBER(leader_send_retry(&m, RR_NET_FRAME_MEMBER_REMOVE, 20, "127.0.0.1", 9, &r) == 0 &&
+	                 is_member_ok(&r, 20, "127.0.0.1", 9),
+	             &r);
+	CHECK(wait_members(&m.admin, NODES, "127.0.0.1", 9, -1) == 0);
 
 	/* Two addresses with one node id: the second is refused and is no member. */
-	CHECK(member_add_for(&admin, 21, h1, 7000, 0, &r) == 0 && is_member_ok(&r, 21, h1, 7000));
-	CHECK(wait_members(&admin, NODES + 1, h1, 7000, 0) == 0);
-	CHECK(member_add_for(&admin, 22, h2, 7000, 0, &r) == 0 &&
-	      is_error(&r, 22, RR_NET_ERR_MEMBER_ID_CONFLICT));
-	CHECK(member_change_for(&admin, RR_NET_FRAME_MEMBER_PROMOTE, 23, h2, 7000, &r) == 0 &&
-	      is_error(&r, 23, RR_NET_ERR_NOT_MEMBER));
-	CHECK(member_change_for(&admin, RR_NET_FRAME_MEMBER_REMOVE, 24, h2, 7000, &r) == 0 &&
-	      is_error(&r, 24, RR_NET_ERR_NOT_MEMBER));
-	CHECK(member_change_retry(&admin, RR_NET_FRAME_MEMBER_REMOVE, 25, h1, 7000, &r) == 0 &&
-	      is_member_ok(&r, 25, h1, 7000));
-	CHECK(wait_members(&admin, NODES, h1, 7000, -1) == 0);
+	CHECK_MEMBER(leader_send(&m, RR_NET_FRAME_MEMBER_ADD, 21, h1, 7000, 0, &r) == 0 &&
+	                 is_member_ok(&r, 21, h1, 7000),
+	             &r);
+	CHECK(wait_members(&m.admin, NODES + 1, h1, 7000, 0) == 0);
+	CHECK_MEMBER(leader_send(&m, RR_NET_FRAME_MEMBER_ADD, 22, h2, 7000, 0, &r) == 0 &&
+	                 is_error(&r, 22, RR_NET_ERR_MEMBER_ID_CONFLICT),
+	             &r);
+	CHECK_MEMBER(leader_send(&m, RR_NET_FRAME_MEMBER_PROMOTE, 23, h2, 7000, 0, &r) == 0 &&
+	                 is_error(&r, 23, RR_NET_ERR_NOT_MEMBER),
+	             &r);
+	CHECK_MEMBER(leader_send(&m, RR_NET_FRAME_MEMBER_REMOVE, 24, h2, 7000, 0, &r) == 0 &&
+	                 is_error(&r, 24, RR_NET_ERR_NOT_MEMBER),
+	             &r);
+	CHECK_MEMBER(leader_send_retry(&m, RR_NET_FRAME_MEMBER_REMOVE, 25, h1, 7000, &r) == 0 &&
+	                 is_member_ok(&r, 25, h1, 7000),
+	             &r);
+	CHECK(wait_members(&m.admin, NODES, h1, 7000, -1) == 0);
 
 	/* The longest host, the DNS limit, goes through the frame, the log and the node list. */
 	char longest[RR_NODE_HOST_MAX + 1];
 
 	memset(longest, 'h', RR_NODE_HOST_MAX);
 	longest[RR_NODE_HOST_MAX] = '\0';
-	CHECK(member_add_for(&admin, 40, longest, 7000, 0, &r) == 0 &&
-	      is_member_ok(&r, 40, longest, 7000));
-	CHECK(wait_members(&admin, NODES + 1, longest, 7000, 0) == 0);
-	CHECK(member_change_retry(&admin, RR_NET_FRAME_MEMBER_REMOVE, 41, longest, 7000, &r) == 0 &&
-	      is_member_ok(&r, 41, longest, 7000));
-	CHECK(wait_members(&admin, NODES, longest, 7000, -1) == 0);
+	CHECK_MEMBER(leader_send(&m, RR_NET_FRAME_MEMBER_ADD, 40, longest, 7000, 0, &r) == 0 &&
+	                 is_member_ok(&r, 40, longest, 7000),
+	             &r);
+	CHECK(wait_members(&m.admin, NODES + 1, longest, 7000, 0) == 0);
+	CHECK_MEMBER(leader_send_retry(&m, RR_NET_FRAME_MEMBER_REMOVE, 41, longest, 7000, &r) == 0 &&
+	                 is_member_ok(&r, 41, longest, 7000),
+	             &r);
+	CHECK(wait_members(&m.admin, NODES, longest, 7000, -1) == 0);
 
 	/* A full table is refused with LIMIT. */
 	for (uint16_t n = 30; n < 30 + (uint16_t) (RR_CONSENSUS_MEMBERS_MAX - NODES); n++) {
-		CHECK(member_add_for(&admin, 100u + n, "127.0.0.1", n, 0, &r) == 0 &&
-		      is_member_ok(&r, 100u + n, "127.0.0.1", n));
-		CHECK(wait_members(&admin, NODES + (size_t) (n - 29), "127.0.0.1", n, 0) == 0);
+		CHECK_MEMBER(leader_send(&m, RR_NET_FRAME_MEMBER_ADD, 100u + n, "127.0.0.1", n, 0, &r) ==
+		                     0 &&
+		                 is_member_ok(&r, 100u + n, "127.0.0.1", n),
+		             &r);
+		CHECK(wait_members(&m.admin, NODES + (size_t) (n - 29), "127.0.0.1", n, 0) == 0);
 	}
 
-	CHECK(member_add_for(&admin, 99, "127.0.0.1", 99, 0, &r) == 0 &&
-	      is_error(&r, 99, RR_NET_ERR_LIMIT));
+	CHECK_MEMBER(leader_send(&m, RR_NET_FRAME_MEMBER_ADD, 99, "127.0.0.1", 99, 0, &r) == 0 &&
+	                 is_error(&r, 99, RR_NET_ERR_LIMIT),
+	             &r);
 
 	rrt_client_close(&fol);
 	rrt_client_close(&user);
-	rrt_client_close(&admin);
+	rrt_client_close(&m.admin);
 	stop_nodes(NODES);
 	return 0;
 }
