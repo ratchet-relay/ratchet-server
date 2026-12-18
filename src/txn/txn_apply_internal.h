@@ -111,6 +111,15 @@ typedef struct apply_ckpt {
 	bool pending;
 } apply_ckpt_t;
 
+/* A DETACH whose files wait until each writer of a partition with a floor passed the entry. */
+typedef struct apply_detach {
+	uint64_t index; /* the entry */
+	uint32_t topic_id;
+	uint32_t acks_left;
+	uint32_t part_count;
+	uint64_t floors[]; /* part_count values, 0 deletes nothing */
+} apply_detach_t;
+
 typedef struct apply_prepared {
 	uint64_t index;
 	uint64_t producer_id;
@@ -191,6 +200,9 @@ struct rr_apply {
 	size_t prepare_buf_cap;
 	apply_writer_t *writers; /* NULL: runs are written inline */
 	uint32_t writer_count;
+	apply_detach_t **detaches; /* oldest first */
+	size_t detach_count;
+	size_t detach_cap;
 #ifdef RR_TEST_HOOKS
 	rr_status_t (*test_fail)(void *ctx); /* rr_apply_writers_config_t.test_fail, also inline */
 	void *test_ctx;

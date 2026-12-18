@@ -124,7 +124,7 @@ static rr_status_t detach_files(rr_server_group_t *g, const rr_topic_def_t *def,
 }
 
 rr_status_t rr_server_detach_files(void *ctx, const rr_topic_def_t *def, uint32_t part,
-                                   uint64_t floor_offset)
+                                   uint64_t floor_offset, uint64_t index)
 {
 	rr_server_group_t *g = ctx;
 	rr_ext_detach_event_t ev = {0};
@@ -137,8 +137,11 @@ rr_status_t rr_server_detach_files(void *ctx, const rr_topic_def_t *def, uint32_
 	ev.group_id = g->id;
 	ev.group_role = ev.start_us != 0 ? rr_srvext_role(g) : 0u;
 
-	/* A pending checkpoint names the files this deletes. */
-	rr_server_checkpoint_abandon(g);
+	/* A checkpoint begun before the entry names the files this deletes; a later one waited for it.
+	 */
+	if (g->ckpt_pending && g->ckpt_index < index) {
+		rr_server_checkpoint_abandon(g);
+	}
 
 	rr_status_t st = detach_files(g, def, part, floor_offset, &ev);
 
@@ -359,7 +362,9 @@ void rr_srvret_tick(rr_server_group_t *g)
 
 	g->retention_last_us = now;
 
-	if (g->detach_index > rr_consensus_applied_index(g->consensus)) {
+	/* Files a cut still waits to delete would be planned again. */
+	if (g->detach_index > rr_consensus_applied_index(g->consensus) ||
+	    rr_apply_detach_pending(g->replay.apply)) {
 		return;
 	}
 

@@ -7,10 +7,17 @@
 #include "ratchet/format/drop_payload.h"
 #include "txn_writer_internal.h"
 
-/* The caller drains the writers first. */
-static void remove_topic(rr_apply_t *a, size_t ti, uint64_t index, size_t aborted)
+/* The caller drains the writers first. A failure breaks the apply. */
+static rr_status_t remove_topic(rr_apply_t *a, size_t ti, uint64_t index, size_t aborted)
 {
-	rr_apply_writer_table_remove(a, a->topics[ti].id);
+	rr_status_t st = rr_apply_writer_table_remove(a, a->topics[ti].id);
+
+	if (st != RR_OK) {
+		RR_LOG_ERROR("cannot take a dropped topic from its writers, status %d, apply stopped "
+		             "(topic_id = %u)",
+		             (int) st, (unsigned) a->topics[ti].id);
+		return st;
+	}
 
 	apply_topic_t gone = a->topics[ti];
 	size_t cursors = rr_cursor_table_drop_topic(a->cursors, gone.id);
@@ -28,7 +35,7 @@ static void remove_topic(rr_apply_t *a, size_t ti, uint64_t index, size_t aborte
 			segs[p] = gone.parts[p].seg;
 		}
 
-		rr_status_t st = a->topic_ops.drop(a->topic_ops.ctx, &gone.def, segs);
+		st = a->topic_ops.drop(a->topic_ops.ctx, &gone.def, segs);
 
 		if (st != RR_OK) {
 			RR_LOG_WARN("cannot delete the files of a dropped topic, status %d (topic_id = %u)",
@@ -47,6 +54,7 @@ static void remove_topic(rr_apply_t *a, size_t ti, uint64_t index, size_t aborte
 	            (unsigned long long) index, (unsigned) gone.id, aborted, cursors, leases, rules);
 	a->lease_epoch++;
 	a->visible_epoch++;
+	return RR_OK;
 }
 
 void rr_apply_topic_remove(rr_apply_t *a, uint32_t topic_id)
@@ -62,7 +70,9 @@ void rr_apply_topic_remove(rr_apply_t *a, uint32_t topic_id)
 		RR_LOG_WARN("a topic is removed after a failed run (topic_id = %u)", (unsigned) topic_id);
 	}
 
-	remove_topic(a, ti, a->applied_index, 0);
+	if (remove_topic(a, ti, a->applied_index, 0) != RR_OK) {
+		RR_LOG_WARN("a removed group keeps a topic (topic_id = %u)", (unsigned) topic_id);
+	}
 }
 
 rr_status_t rr_apply_drop_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
@@ -104,7 +114,11 @@ rr_status_t rr_apply_drop_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 
 	const rr_meta_group_t *emptied = rr_apply_group_emptied(a, d.topic_id);
 
-	remove_topic(a, ti, e->index, aborted);
+	st = remove_topic(a, ti, e->index, aborted);
+
+	if (st != RR_OK) {
+		return st;
+	}
 
 	if (emptied != NULL) {
 		rr_apply_group_remove(a, emptied->id);

@@ -350,6 +350,8 @@ static int new_apply(side_t *s, uint8_t *buf, uint32_t writers, bool manual,
 	e.payload = topic_pay;
 	e.payload_len = (uint32_t) len;
 	CHECK(rr_apply_entry(*a, &e) == RR_OK);
+	/* The create's table item holds the written index back until a manual writer runs it. */
+	CHECK(rr_apply_writers_drain(*a) == RR_OK);
 	return 0;
 }
 

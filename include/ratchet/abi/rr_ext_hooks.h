@@ -215,7 +215,9 @@ typedef struct rr_ext_compact_event {
 /*
  * A partition started a new segment file. The old file is complete and synced. The hook runs on
  * the thread that rolled: the partition's writer thread when the group has writers, else the
- * group's Raft thread.
+ * group's Raft thread. It is called for the extensions of the topic as of the entry whose messages
+ * rolled, and with writers it can come after the hooks of later entries (an alter, an extension
+ * change): an extension that is disabled on a topic can still get a roll of an earlier entry.
  */
 typedef struct rr_ext_roll_event {
 	uint32_t size;
@@ -229,7 +231,10 @@ typedef struct rr_ext_roll_event {
 	uint32_t group_role; /* RR_EXT_ROLE_* of this node in that group */
 } rr_ext_roll_event_t;
 
-/* Retention deleted old segment files of a partition, or failed to. Runs on every node. */
+/*
+ * Retention deleted old segment files of a partition, or failed to. Runs on every node, once the
+ * node's writers wrote past the retention entry: later entries may be applied before it.
+ */
 typedef struct rr_ext_detach_event {
 	uint32_t size;
 	uint32_t topic_id;
