@@ -56,6 +56,7 @@ static int exit_of(int st)
 static int run_cmd(const char *cmd)
 {
 	snprintf(last_cmd, sizeof(last_cmd), "%s", cmd);
+	/* NOLINTNEXTLINE(bugprone-command-processor): a fixed command line, as in the other runs. */
 	return exit_of(system(cmd));
 }
 
