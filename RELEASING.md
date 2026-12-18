@@ -112,6 +112,38 @@ At each cut, main's `CLIENT-CHANGES.md` drops the entries of the cut (step 4 abo
 cut as its baseline: they stay in the release notes and on the release branch. Pull requests that
 change the release flow run `release.yml` dry, which writes the notes and pushes nothing.
 
+## Rehearse a release
+
+A change to the release flow, and every cut, is rehearsed first in
+`ratchet-relay/ratchet-server-rehearsal`: a public copy of this repository made for one rehearsal
+and deleted after it. It is public because a private repository on the Free plan has no rulesets,
+attestations or wiki. `release.yml` runs there unchanged; `notify-sdk.yml` only prints what it
+would send, so no client hears of it. The tool is `build/tools/release_rehearsal` (built, never
+installed); it changes nothing but the rehearsal repository, its image package and its entries in
+org settings.
+
+Once: gh needs the scopes to delete what a rehearsal made,
+`gh auth refresh -h github.com -s delete_repo,read:packages,delete:packages`. The app key comes
+from the org secret `RELEASE_APP_PRIVATE_KEY` (selected repositories), or from a file each time:
+`--key-file=FILE`.
+
+1. `release_rehearsal up --commit=<commit>` (default `origin/main`; fetch first). It pushes the
+   commit with a banner commit on top as main, copies the rulesets and `RELEASE_APP_ID`, gives the
+   repository the app key and disables the scheduled workflows.
+2. By hand, as `up` prints: add the repository to the ratchet-release app, create the first wiki
+   page, and link the repository on cla-assistant.io.
+3. `gh workflow run release.yml --repo ratchet-relay/ratchet-server-rehearsal -f version=v0.1.0
+   -f commit=main`, and read the run, the release, the image, the wiki pages and the main pull
+   request.
+4. `release_rehearsal down --force` deletes everything: the attestations of the release files and
+   images, the image package, the repository's entry in the org secret, and the repository with its
+   releases, tags, branches, wiki and runs. It then checks that they are gone. Unlink the
+   repository on cla-assistant.io. `release_rehearsal status` shows what is left.
+
+Keep a rehearsal short: while the repository is up anyone can see its release and pull its image.
+Two things outlive `down`: the entries of the signatures in the public Sigstore log, which is
+append-only, and any fork someone made (`down` names them).
+
 ## SDKs
 
 Every SDK uses the same branches. An SDK's minor version equals the server's: SDK X.Y.z needs

@@ -6,7 +6,8 @@
 # ratchet-server-released with the tag, for their release branches, which pin vX.Y.Z tags.
 #
 # One job per client, so that a client that cannot be reached does not stop the other from
-# hearing. A run started by hand sends the commit it was started on.
+# hearing. A run started by hand sends the commit it was started on. In any repository but
+# ratchet-relay/ratchet-server (a release rehearsal, RELEASING.md) it prints what it would send.
 name: Notify the clients
 
 on:
@@ -21,7 +22,7 @@ on:
         required: true
     secrets:
       SDK_DISPATCH_TOKEN:
-        required: true
+        required: false
 
 permissions: {}
 
@@ -41,7 +42,18 @@ jobs:
           GH_TOKEN: ${{ secrets.SDK_DISPATCH_TOKEN }}
           REPO: ${{ matrix.repo }}
           TAG: ${{ inputs.tag }}
+          SOURCE: ${{ github.repository }}
         run: |
+          if [ "$SOURCE" != ratchet-relay/ratchet-server ]; then
+            echo "Rehearsal in $SOURCE: would send ${TAG:-$GITHUB_SHA} to ratchet-relay/$REPO"
+            exit 0
+          fi
+
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::SDK_DISPATCH_TOKEN is not set"
+            exit 1
+          fi
+
           if [ -n "$TAG" ]; then
             gh api "repos/ratchet-relay/$REPO/dispatches" -f event_type=ratchet-server-released \
               -f "client_payload[tag]=$TAG"

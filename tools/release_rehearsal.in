@@ -1,0 +1,394 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Makes and removes ratchet-relay/ratchet-server-rehearsal, a throwaway public copy of this
+# repository in which release.yml runs unchanged (RELEASING.md, "Rehearse a release"). It changes
+# nothing but that repository, its image package and its entries in org settings.
+set -u
+
+PROG=release_rehearsal
+VERSION='@RR_VERSION@'
+
+@RR_CLI_SH@
+
+ORG=ratchet-relay
+SOURCE=$ORG/ratchet-server
+REPO=$ORG/ratchet-server-rehearsal
+PACKAGE=ratchet-server-rehearsal
+SECRET=RELEASE_APP_PRIVATE_KEY
+BANNER="Release rehearsal of ratchet-server, deleted after each run. Not for use."
+
+usage() {
+	cat <<EOF
+Usage: $PROG [options] COMMAND
+
+Runs the release flow in $REPO, a public copy of $SOURCE made for one
+rehearsal and deleted after it. Run it in a checkout of $SOURCE, logged in with gh.
+
+Commands:
+  up       create $REPO: push the commit (with a banner commit on top) as main,
+           copy the rulesets and RELEASE_APP_ID, give it the app key, disable the scheduled
+           workflows, and print the steps that need a click
+  status   print what exists. Exit 0 when something does, 3 when nothing does
+  down     delete everything the rehearsal published: attestations of its release files and
+           images, the image package $PACKAGE, the org secret entry and the repository
+           (releases, tags, branches, wiki, runs). Without --force it prints what it would
+           delete and exits 5
+
+Exit codes: 0 done, 1 failed, 2 usage error, 3 nothing exists (status), 5 dry run (down).
+
+Options:
+  --commit=REF     with up: the commit to rehearse (default origin/main; fetch first)
+  --key-file=FILE  with up: the ratchet-release app key, set as the repository secret $SECRET.
+                   Without it the org secret $SECRET must exist; the repository is added to it
+  --force          with down: delete
+  -h, --help       show this text
+  -v, --version    show the version
+
+What down cannot delete: the entries of the signatures in the public Sigstore log (append-only),
+and forks or copies others made while the repository was public.
+EOF
+}
+
+die() {
+	echo "$PROG: $*" >&2
+	exit 1
+}
+
+# Every change goes through here: the only paths it lets through belong to the rehearsal.
+api_write() {
+	local method=$1 path=$2
+	shift 2
+
+	case $path in
+	"repos/$REPO" | "repos/$REPO/"* | "orgs/$ORG/repos" | \
+		"orgs/$ORG/packages/container/$PACKAGE" | \
+		"orgs/$ORG/actions/secrets/$SECRET/repositories/"* | \
+		"orgs/$ORG/attestations/delete-request") ;;
+	*) die "refusing to change $path: $PROG changes only $REPO" ;;
+	esac
+
+	gh api -X "$method" "$path" "$@"
+}
+
+# probe <path> [gh args]: 0 found (output on stdout), 1 not found, 2 another error (printed).
+probe() {
+	local path=$1 rc
+	shift
+
+	gh api "$path" "$@" 2> "$TMP/err"
+	rc=$?
+
+	if [ "$rc" -eq 0 ]; then
+		return 0
+	fi
+
+	if grep -q "HTTP 404" "$TMP/err"; then
+		return 1
+	fi
+
+	echo "$PROG: gh api $path: $(head -n 1 "$TMP/err")" >&2
+	return 2
+}
+
+# json <digests, one per line>: the body of the attestation calls.
+json() {
+	printf '{"subject_digests":[%s]}\n' "$(printf '%s\n' "$1" | sed 's/.*/"&"/' | paste -sd , -)"
+}
+
+partly() {
+	die "$* ($REPO is partly made: run '$PROG down --force')"
+}
+
+cmd_up() {
+	local top sha rc app_id banner_sha id
+
+	if [ -n "$KEY_FILE" ] && ! [ -r "$KEY_FILE" ]; then
+		die "cannot read the file (--key-file = $KEY_FILE)"
+	fi
+
+	top=$(git rev-parse --show-toplevel 2> /dev/null) || die "run it in a checkout of $SOURCE"
+	sha=$(git -C "$top" rev-parse --verify --quiet "$COMMIT^{commit}") \
+		|| die "no such commit (--commit = $COMMIT)"
+	git -C "$top" cat-file -e "$sha:.github/workflows/release.yml" 2> /dev/null \
+		|| die "$sha has no .github/workflows/release.yml: not a commit of $SOURCE"
+
+	probe "repos/$REPO" --silent
+	rc=$?
+	[ "$rc" -ne 2 ] || exit 1
+	[ "$rc" -eq 1 ] || die "$REPO exists: run '$PROG down --force' first"
+
+	if [ -z "$KEY_FILE" ]; then
+		probe "orgs/$ORG/actions/secrets/$SECRET" --silent
+		rc=$?
+		[ "$rc" -ne 2 ] || exit 1
+		[ "$rc" -eq 0 ] || die "no --key-file and no org secret $SECRET to add $REPO to"
+	fi
+
+	app_id=$(gh api "repos/$SOURCE/actions/variables/RELEASE_APP_ID" --jq .value) \
+		|| die "cannot read RELEASE_APP_ID of $SOURCE"
+
+	local ids
+	ids=$(gh api "repos/$SOURCE/rulesets" --jq '.[].id') \
+		|| die "cannot read the rulesets of $SOURCE"
+
+	for rid in $ids; do
+		gh api "repos/$SOURCE/rulesets/$rid" \
+			--jq '{name, target, enforcement, conditions, bypass_actors, rules}' \
+			> "$TMP/ruleset-$rid.json" || die "cannot read ruleset $rid of $SOURCE"
+	done
+
+	local scheduled=()
+
+	for f in $(git -C "$top" ls-tree --name-only "$sha" .github/workflows/); do
+		if git -C "$top" show "$sha:$f" | grep -q '^  schedule:'; then
+			scheduled+=("${f##*/}")
+		fi
+	done
+
+	# The banner commit is made with a private index: the checkout and its refs stay as they are.
+	{
+		printf '> **%s** The project is %s.\n\n' "$BANNER" "https://github.com/$SOURCE"
+		git -C "$top" show "$sha:README.md" 2> /dev/null
+	} > "$TMP/README.md"
+	local blob tree
+	export GIT_INDEX_FILE=$TMP/index
+	git -C "$top" read-tree "$sha" || die "cannot read the tree of $sha"
+	blob=$(git -C "$top" hash-object -w "$TMP/README.md") || die "cannot write the banner"
+	git -C "$top" update-index --add --cacheinfo "100644,$blob,README.md" \
+		|| die "cannot stage the banner"
+	tree=$(git -C "$top" write-tree) || die "cannot write the banner tree"
+	unset GIT_INDEX_FILE
+	banner_sha=$(git -C "$top" commit-tree "$tree" -p "$sha" \
+		-m "Mark this copy as a release rehearsal") || die "cannot make the banner commit"
+
+	api_write POST "orgs/$ORG/repos" -f name="${REPO#*/}" -f description="$BANNER" \
+		-f visibility=public -F has_issues=false -F has_projects=false -F has_wiki=true --silent \
+		|| die "cannot create $REPO"
+	echo "created https://github.com/$REPO"
+
+	local url="https://github.com/$REPO.git"
+
+	if [ "$(gh config get git_protocol 2> /dev/null)" = ssh ]; then
+		url="git@github.com:$REPO.git"
+	fi
+
+	git -C "$top" push -q "$url" "$banner_sha:refs/heads/main" || partly "cannot push main"
+	echo "main is $banner_sha (banner on $sha)"
+
+	id=$(gh api "repos/$REPO" --jq .id) || partly "cannot read the id of $REPO"
+	api_write POST "repos/$REPO/actions/variables" --silent -f name=RELEASE_APP_ID \
+		-f value="$app_id" || partly "cannot set RELEASE_APP_ID"
+
+	if [ -n "$KEY_FILE" ]; then
+		gh secret set "$SECRET" --repo "$REPO" < "$KEY_FILE" > /dev/null \
+			|| partly "cannot set $SECRET"
+	else
+		api_write PUT "orgs/$ORG/actions/secrets/$SECRET/repositories/$id" --silent \
+			|| partly "cannot add $REPO to the org secret $SECRET"
+	fi
+
+	echo "$SECRET and RELEASE_APP_ID set"
+
+	# A workflow is known to the API a few seconds after the push.
+	for wf in ${scheduled[@]+"${scheduled[@]}"}; do
+		local tries=0
+
+		until api_write PUT "repos/$REPO/actions/workflows/$wf/disable" --silent 2> /dev/null; do
+			tries=$((tries + 1))
+			[ "$tries" -lt 20 ] || partly "cannot disable the scheduled workflow $wf"
+			sleep 3
+		done
+
+		echo "disabled $wf"
+	done
+
+	for f in "$TMP"/ruleset-*.json; do
+		[ -e "$f" ] || continue
+		api_write POST "repos/$REPO/rulesets" --input "$f" --silent \
+			|| partly "cannot copy the ruleset in $f"
+	done
+
+	echo "rulesets copied: ${ids//$'\n'/ }"
+	cat <<EOF
+
+Before the run, by hand:
+  1. Org settings > GitHub Apps > ratchet-release > Configure: add $REPO to its repositories.
+  2. https://github.com/$REPO/wiki: create the first page (the wiki has no git repository before).
+  3. https://cla-assistant.io: link $REPO, or the main pull request of a cut waits on license/cla.
+Then: gh workflow run release.yml --repo $REPO -f version=v0.1.0 -f commit=main
+After: $PROG down --force, and unlink $REPO on cla-assistant.io.
+EOF
+}
+
+cmd_status() {
+	local rc found=0
+
+	probe "repos/$REPO" --jq .html_url
+	rc=$?
+	[ "$rc" -ne 2 ] || exit 1
+
+	if [ "$rc" -eq 0 ]; then
+		found=1
+		echo "main: $(gh api "repos/$REPO/commits/main" --jq .sha 2> /dev/null || echo none)"
+		echo "releases: $(gh api "repos/$REPO/releases" --jq '[.[].tag_name] | join(" ")')"
+		echo "rulesets: $(gh api "repos/$REPO/rulesets" --jq '[.[].name] | join(", ")')"
+	else
+		echo "$REPO: none"
+	fi
+
+	probe "orgs/$ORG/packages/container/$PACKAGE" --silent
+	rc=$?
+	[ "$rc" -ne 2 ] || exit 1
+
+	if [ "$rc" -eq 0 ]; then
+		found=1
+		echo "package: ghcr.io/$ORG/$PACKAGE"
+	else
+		echo "package $PACKAGE: none"
+	fi
+
+	[ "$found" -eq 1 ] || exit 3
+}
+
+cmd_down() {
+	local repo_rc pkg_rc id="" digests="" forks="" org_secret=1
+
+	probe "repos/$REPO" --jq .id > "$TMP/id"
+	repo_rc=$?
+	[ "$repo_rc" -ne 2 ] || exit 1
+	probe "orgs/$ORG/packages/container/$PACKAGE" --silent
+	pkg_rc=$?
+	[ "$pkg_rc" -ne 2 ] || exit 1
+
+	if [ "$repo_rc" -eq 0 ]; then
+		id=$(cat "$TMP/id")
+		digests=$(gh api --paginate "repos/$REPO/releases" --jq '.[].assets[].digest // empty') \
+			|| die "cannot list the release files of $REPO"
+		forks=$(gh api --paginate "repos/$REPO/forks" --jq '.[].full_name') \
+			|| die "cannot list the forks of $REPO"
+		probe "orgs/$ORG/actions/secrets/$SECRET" --silent
+		org_secret=$?
+		[ "$org_secret" -ne 2 ] || exit 1
+	fi
+
+	if [ "$pkg_rc" -eq 0 ]; then
+		local versions
+		versions=$(gh api --paginate "orgs/$ORG/packages/container/$PACKAGE/versions" \
+			--jq '.[].name') || die "cannot list the versions of $PACKAGE"
+		digests=$(printf '%s\n%s\n' "$digests" "$versions")
+	fi
+
+	digests=$(printf '%s\n' "$digests" | grep -E '^sha256:[0-9a-f]{64}$' | sort -u)
+	local count
+	count=$(printf '%s' "$digests" | grep -c . || true)
+
+	if [ "$repo_rc" -ne 0 ] && [ "$pkg_rc" -ne 0 ]; then
+		echo "nothing to delete: no $REPO and no package $PACKAGE"
+		return 0
+	fi
+
+	echo "attestations of $count digests (release files and image versions)"
+	[ "$pkg_rc" -ne 0 ] || echo "package ghcr.io/$ORG/$PACKAGE"
+	[ "$org_secret" -ne 0 ] || echo "the entry of $REPO in the org secret $SECRET"
+	[ "$repo_rc" -ne 0 ] || echo "repository $REPO (releases, tags, branches, wiki, rulesets, runs)"
+
+	if [ "$FORCE" -eq 0 ]; then
+		echo "dry run: add --force to delete the above"
+		[ -z "$forks" ] || echo "forks, which down cannot delete: ${forks//$'\n'/ }"
+		exit 5
+	fi
+
+	if [ -n "$digests" ]; then
+		json "$digests" > "$TMP/all.json"
+		printf '%s\n' "$digests" | split -l 50 - "$TMP/digests-"
+
+		for f in "$TMP"/digests-*; do
+			json "$(cat "$f")" > "$f.json"
+
+			api_write POST "orgs/$ORG/attestations/delete-request" --input "$f.json" --silent \
+				2> "$TMP/err" || grep -q "HTTP 404" "$TMP/err" \
+				|| die "cannot delete attestations: $(head -n 1 "$TMP/err")"
+		done
+	fi
+
+	if [ "$org_secret" -eq 0 ]; then
+		api_write DELETE "orgs/$ORG/actions/secrets/$SECRET/repositories/$id" --silent \
+			|| die "cannot remove $REPO from the org secret $SECRET"
+	fi
+
+	if [ "$pkg_rc" -eq 0 ]; then
+		api_write DELETE "orgs/$ORG/packages/container/$PACKAGE" --silent \
+			|| die "cannot delete the package $PACKAGE (gh needs the delete:packages scope)"
+	fi
+
+	if [ "$repo_rc" -eq 0 ]; then
+		api_write DELETE "repos/$REPO" --silent \
+			|| die "cannot delete $REPO (gh needs the delete_repo scope)"
+	fi
+
+	local left=0 rc
+
+	probe "repos/$REPO" --silent
+	rc=$?
+	[ "$rc" -eq 1 ] || { echo "$PROG: $REPO is still there" >&2; left=1; }
+	probe "orgs/$ORG/packages/container/$PACKAGE" --silent
+	rc=$?
+	[ "$rc" -eq 1 ] || { echo "$PROG: the package $PACKAGE is still there" >&2; left=1; }
+
+	if [ -n "$digests" ]; then
+		local n
+		n=$(gh api -X POST "orgs/$ORG/attestations/bulk-list" --input "$TMP/all.json" \
+			--jq '[.attestations_subject_digests[]? | select(. != null and length > 0)] | length' \
+			2> /dev/null < /dev/null) || n=unknown
+		[ "$n" = 0 ] || { echo "$PROG: attestations still listed: $n digests" >&2; left=1; }
+	fi
+
+	[ "$left" -eq 0 ] || exit 1
+	echo "deleted. Left, which nobody can delete: the Sigstore log entries of the signatures."
+	[ -z "$forks" ] || echo "Forks others made: ${forks//$'\n'/ }"
+	echo "Unlink $REPO on cla-assistant.io if it was linked."
+}
+
+main() {
+	COMMIT=origin/main
+	KEY_FILE=
+	FORCE=0
+	UP_OPTS=0
+	local opt
+
+	while rr_getopts "hv" "commit: key-file: force help version" opt "$@"; do
+		case $opt in
+		h | help)
+			usage
+			exit 0
+			;;
+		v | version)
+			echo "$PROG $VERSION"
+			exit 0
+			;;
+		commit) COMMIT=$OPTARG UP_OPTS=1 ;;
+		key-file) KEY_FILE=$OPTARG UP_OPTS=1 ;;
+		force) FORCE=1 ;;
+		esac
+	done
+
+	[ "${#RR_OPERANDS[@]}" -eq 1 ] || rr_usage_exit "give one command: up, status or down"
+	[ "${RR_OPERANDS[0]}" = up ] || [ "$UP_OPTS" -eq 0 ] \
+		|| rr_usage_exit "--commit and --key-file go with up only"
+	[ "${RR_OPERANDS[0]}" = down ] || [ "$FORCE" -eq 0 ] \
+		|| rr_usage_exit "--force goes with down only"
+	command -v gh > /dev/null || die "gh is not installed"
+	TMP=$(mktemp -d) || die "cannot make a temporary folder"
+	trap 'rm -rf "$TMP"' EXIT
+
+	case ${RR_OPERANDS[0]} in
+	up) cmd_up ;;
+	status) cmd_status ;;
+	down) cmd_down ;;
+	*) rr_usage_exit "unknown command: ${RR_OPERANDS[0]}" ;;
+	esac
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+	main "$@"
+fi
