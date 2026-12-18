@@ -50,8 +50,18 @@ pathlen_of() {
 	openssl x509 -in "$1" -noout -ext basicConstraints | grep -Eo 'pathlen:[0-9]+'
 }
 
+# one_basic_constraints <CA file>: the CA has exactly one Basic Constraints extension.
+one_basic_constraints() {
+	local n
+	n=$(openssl x509 -in "$1" -noout -text | grep -c 'X509v3 Basic Constraints')
+	[ "$n" = 1 ] || fail "$1 has $n Basic Constraints extensions, not 1"
+}
+
 rm -rf "$WORK"
 mkdir -p "$WORK"
+# Our own config: OpenSSL 1.1.1 would add its default v3_ca Basic Constraints to ours.
+printf '%s\n' '[req]' 'distinguished_name = dn' 'x509_extensions = ca_ext' '[dn]' '[ca_ext]' \
+	'subjectKeyIdentifier = hash' 'authorityKeyIdentifier = keyid:always' > "$WORK/ca.cnf"
 
 # A fresh install: the client CA allows one intermediate, the node CA none.
 A=$WORK/a
@@ -62,6 +72,8 @@ ETC=$(etc_of "$A")
 [ "$(pathlen_of "$ETC/tls/nodes-ca.pem")" = pathlen:0 ] \
 	|| fail "node CA: $(pathlen_of "$ETC/tls/nodes-ca.pem")"
 grep -q "has pathlen:" "$A.log" && fail "a fresh install warned about pathlen"
+one_basic_constraints "$ETC/tls/clients-ca.pem"
+one_basic_constraints "$ETC/tls/nodes-ca.pem"
 
 ID=spiffe://example.org/ui/alice
 PORT=$((20000 + RANDOM % 20000))
@@ -136,8 +148,9 @@ stop_rrd
 B=$WORK/b
 OLD=$(etc_of "$B")
 mkdir -p "$OLD/tls/ca"
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=old client ca" \
-	-keyout "$OLD/tls/ca/clients-ca.key" -out "$OLD/tls/clients-ca.pem" -days 2 \
+openssl req -x509 -config "$WORK/ca.cnf" -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+	-subj "/CN=old client ca" -keyout "$OLD/tls/ca/clients-ca.key" \
+	-out "$OLD/tls/clients-ca.pem" -days 2 \
 	-addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
 	-addext "keyUsage=critical,keyCertSign,cRLSign" 2> /dev/null
 BEFORE=$(openssl x509 -in "$OLD/tls/clients-ca.pem" -noout -fingerprint)

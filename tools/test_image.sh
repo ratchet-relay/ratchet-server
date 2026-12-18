@@ -74,11 +74,15 @@ esac
 in_image "set -e
 	cd /etc/ratchet/tls
 	mkdir -p ca
+	printf '%s\\n' '[req]' 'distinguished_name = dn' 'x509_extensions = ca_ext' '[dn]' '[ca_ext]' \
+		'subjectKeyIdentifier = hash' 'authorityKeyIdentifier = keyid:always' > /tmp/ca.cnf
 	for ca in clients-ca nodes-ca; do
-		openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=\$ca \
-			-keyout ca/\$ca.key -out \$ca.pem -days 2 \
+		openssl req -x509 -config /tmp/ca.cnf -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+			-subj /CN=\$ca -keyout ca/\$ca.key -out \$ca.pem -days 2 \
 			-addext basicConstraints=critical,CA:TRUE,pathlen:0 \
 			-addext keyUsage=critical,keyCertSign,cRLSign 2> /dev/null
+		n=\$(openssl x509 -in \$ca.pem -noout -text | grep -c 'X509v3 Basic Constraints')
+		[ \"\$n\" = 1 ] || { echo \"\$ca has \$n Basic Constraints, not 1\" >&2; exit 1; }
 	done
 	rr_certgen node --host=$RUN_ID --port=7443 --domain=test.example --generate-key --days=2 \
 		--name=server --out-dir=. > /dev/null 2>&1

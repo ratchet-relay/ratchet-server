@@ -528,11 +528,28 @@ their certificates. In a cluster, give every node the same CA files and `tls_ca`
    cd /opt/ratchet-server/etc/tls
    mv clients-ca.pem clients-ca-old.pem
    mv ca/clients-ca.key ca/clients-ca-old.key
-   (umask 077 && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
-     -keyout ca/clients-ca.key -out clients-ca.pem -subj "/CN=rr client ca 2" -days 365 \
+   cat > ca/ca.cnf << 'EOF'
+   [req]
+   distinguished_name = dn
+   x509_extensions = ca_ext
+   [dn]
+   [ca_ext]
+   subjectKeyIdentifier = hash
+   authorityKeyIdentifier = keyid:always
+   EOF
+   (umask 077 && openssl req -x509 -config ca/ca.cnf -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
+     -nodes -keyout ca/clients-ca.key -out clients-ca.pem -subj "/CN=rr client ca 2" -days 365 \
      -addext "basicConstraints=critical,CA:TRUE,pathlen:1" \
      -addext "keyUsage=critical,keyCertSign,cRLSign")
    cat clients-ca.pem clients-ca-old.pem > clients-ca-both.pem
+   ```
+
+   The `-config` file keeps the CA to one Basic Constraints extension: without it, an `openssl`
+   program of version 1.1.1 adds a second one from its own default config, and OpenSSL 3.5 refuses
+   that CA. Check that the command prints one line:
+
+   ```sh
+   openssl x509 -in clients-ca.pem -noout -text | grep 'X509v3 Basic Constraints'
    ```
 
 2. Set `tls_ca = /opt/ratchet-server/etc/tls/clients-ca-both.pem` in `rr.conf` and run

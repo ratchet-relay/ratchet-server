@@ -43,15 +43,29 @@ expect_fail() {
 	fi
 }
 
+# one_basic_constraints <CA file>: the CA has exactly one Basic Constraints extension.
+one_basic_constraints() {
+	local n
+	n=$(openssl x509 -in "$1" -noout -text | grep -c 'X509v3 Basic Constraints')
+	[ "$n" = 1 ] || fail "$1 has $n Basic Constraints extensions, not 1"
+}
+
 rm -rf "$WORK"
 mkdir -p "$WORK/etc/tls/ca" "$WORK/out"
 ETC=$WORK/etc
+# Our own config: OpenSSL 1.1.1 would add its default v3_ca Basic Constraints to ours.
+printf '%s\n' '[req]' 'distinguished_name = dn' 'x509_extensions = ca_ext' '[dn]' '[ca_ext]' \
+	'subjectKeyIdentifier = hash' 'authorityKeyIdentifier = keyid:always' > "$WORK/ca.cnf"
 
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=test clients ca" \
-	-keyout "$ETC/tls/ca/clients-ca.key" -out "$ETC/tls/clients-ca.crt" -days 30 \
+openssl req -x509 -config "$WORK/ca.cnf" -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+	-subj "/CN=test clients ca" -keyout "$ETC/tls/ca/clients-ca.key" \
+	-out "$ETC/tls/clients-ca.crt" -days 30 \
 	-addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign" 2> /dev/null
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=test nodes ca" \
-	-keyout "$WORK/nodes.key" -out "$ETC/tls/nodes-ca.crt" -days 30 2> /dev/null
+openssl req -x509 -config "$WORK/ca.cnf" -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+	-subj "/CN=test nodes ca" -keyout "$WORK/nodes.key" -out "$ETC/tls/nodes-ca.crt" -days 30 \
+	-addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign" 2> /dev/null
+one_basic_constraints "$ETC/tls/clients-ca.crt"
+one_basic_constraints "$ETC/tls/nodes-ca.crt"
 chmod 600 "$ETC/tls/ca/clients-ca.key"
 
 cat > "$ETC/rr.conf" <<EOF
@@ -452,10 +466,11 @@ expect_exit "intermediate missing config" 1 "config file is not found" "$CERTGEN
 
 # A client CA with pathlen:0 allows no intermediate below it; pathlen:10 does.
 for n in 0 10; do
-	openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=len$n ca" \
-		-keyout "$I/len$n.key" -out "$I/len$n.crt" -days 30 \
+	openssl req -x509 -config "$WORK/ca.cnf" -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+		-subj "/CN=len$n ca" -keyout "$I/len$n.key" -out "$I/len$n.crt" -days 30 \
 		-addext "basicConstraints=critical,CA:TRUE,pathlen:$n" \
 		-addext "keyUsage=critical,keyCertSign" 2> /dev/null
+	one_basic_constraints "$I/len$n.crt"
 	chmod 600 "$I/len$n.key"
 done
 expect_exit "intermediate pathlen:0 CA" 1 \
