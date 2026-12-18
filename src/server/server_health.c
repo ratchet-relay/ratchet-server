@@ -71,13 +71,24 @@ uint8_t rr_srvhealth_local(const struct rr_server *srv, uint32_t *reasons)
 		*reasons |= RR_NET_HEALTH_LOG_FULL;
 	}
 
+	bool stalled = false;
+
+	for (const rr_server_group_t *g = srv->groups; g != NULL && !stalled; g = g->next) {
+		stalled = g->seg_full;
+	}
+
+	if (stalled) {
+		*reasons |= RR_NET_HEALTH_SEGMENT_STALLED;
+	}
+
 	if (rr_srvidx_stalled(srv)) {
 		*reasons |= RR_NET_HEALTH_INDEX_STALLED;
 	}
 
-	/* A full log resumes by itself once space is freed, and the other voters lead its group. */
+	/* A full log or segment resumes by itself once space is freed; other voters lead its group. */
 	if ((*reasons & ~(uint32_t) (RR_NET_HEALTH_GROUP_NOT_OPEN | RR_NET_HEALTH_LOG_FULL |
-	                             RR_NET_HEALTH_INDEX_STALLED)) != 0) {
+	                             RR_NET_HEALTH_INDEX_STALLED | RR_NET_HEALTH_SEGMENT_STALLED)) !=
+	    0) {
 		return RR_NET_HEALTH_STATE_UNHEALTHY;
 	}
 

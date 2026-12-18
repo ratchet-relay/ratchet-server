@@ -335,28 +335,51 @@ void rr_apply_destroy(rr_apply_t *a);
  * order once the writers report. A COMMIT run reads its payload in the entry that the caller
  * keeps until rr_apply_written_index passes it; a decision run gets a copy. Every change of a
  * topic, the sync, the checkpoint and the writeback drain the writers first.
+ *
+ * A run that finds the disk full or no memory (RR_ERR_NOSPACE, RR_ERR_NOMEM) is not reported: it
+ * stays at the head of its writer, which is stalled (rr_apply_writers_stalled) and tries it again
+ * every RR_APPLY_WRITER_RETRY_MS; a roll it made is not made again. Runs that do not fit a stalled
+ * writer wait in a list on the apply thread. Any other failure is reported. Inline runs never
+ * stall: a failure is reported at once.
  */
 typedef struct rr_apply_writers_config {
 	uint32_t count; /* 0: runs are written inline on the apply thread */
 	bool manual;    /* no thread: rr_apply_writers_drain writes the queued runs on the caller */
 	void (*wake)(void *ctx); /* a writer has reported, from the writer thread. NULL for none */
 	void *ctx;
+	rr_status_t (*now)(uint64_t *us); /* the clock of the retry, any thread. NULL: monotonic */
+#ifdef RR_TEST_HOOKS
+	/* The status that the next run fails with before it writes, RR_OK for none. Any thread. */
+	rr_status_t (*test_fail)(void *ctx);
+#endif
 } rr_apply_writers_config_t;
+
+#define RR_APPLY_WRITER_RETRY_MS 1000u
 
 /* Start after the replay, before the next entry. Count 0 starts nothing. Apply thread only. */
 rr_status_t rr_apply_writers_start(rr_apply_t *a, const rr_apply_writers_config_t *cfg);
 
 /*
  * Wait until every queued run is written and reported, and take the reports (manual mode writes
- * them here). The first failed report is returned: the apply is broken then. Apply thread only.
+ * them here). The first failed report is returned: the apply is broken then. A stalled writer is
+ * not waited on: its status is returned and the apply is not broken. Apply thread only.
  */
 rr_status_t rr_apply_writers_drain(rr_apply_t *a);
 
 /* Take the reports that are in, without waiting. A failed report is returned as drain does. */
 rr_status_t rr_apply_writers_poll(rr_apply_t *a);
 
-/* Drain, stop and join the writers and free them. NULL or no writers is a no-op. */
+/*
+ * Drain, stop and join the writers and free them. The runs of a stalled writer are dropped: the log
+ * still holds them. NULL or no writers is a no-op.
+ */
 void rr_apply_writers_stop(rr_apply_t *a);
+
+/*
+ * Whether a writer is stalled: *st is its status (RR_ERR_NOSPACE or RR_ERR_NOMEM) and *since_us
+ * the time on the writers' clock when the first stalled writer stalled. Apply thread only.
+ */
+bool rr_apply_writers_stalled(const rr_apply_t *a, rr_status_t *st, uint64_t *since_us);
 
 /*
  * The last log index whose payload no queued run reads: the applied index when nothing is queued.

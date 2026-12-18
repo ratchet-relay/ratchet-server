@@ -491,6 +491,7 @@
 #define RR_NET_HEALTH_CLUSTER_HELD_OUT 8u /* the node lost its cluster group copy */
 #define RR_NET_HEALTH_LOG_FULL 16u /* the log of a group on the node waits for disk space */
 #define RR_NET_HEALTH_INDEX_STALLED 32u /* an index of a sealed file is not written for 60 s */
+#define RR_NET_HEALTH_SEGMENT_STALLED 64u /* a group's segments wait for disk space or memory */
 
 /* Flag bits of TOPIC_EXT. FORCE is also byte 35 of TOPIC_CREATE. TOPIC_EXT_OK has only DRY_RUN. */
 #define RR_NET_EXT_DRY_RUN 1u

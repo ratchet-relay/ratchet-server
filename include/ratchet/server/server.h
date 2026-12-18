@@ -181,6 +181,11 @@ void rr_server_test_index_fail(rr_server_t *srv, uint32_t jobs);
  * drop, a shutdown or a waiting checkpoint makes still writes. Any thread.
  */
 void rr_server_test_writer_hold(rr_server_t *srv, bool hold);
+/*
+ * Tests only: the next runs of the writers of every group of this node fail with st before they
+ * write; with writer_threads 0, the runs written inline. Any thread.
+ */
+void rr_server_test_writer_fail(rr_server_t *srv, uint32_t runs, rr_status_t st);
 
 /* Tests only: the save time of a checkpoint round in one tick. 0 saves one group a tick. */
 void rr_server_test_checkpoint_budget(rr_server_t *srv, uint64_t us);

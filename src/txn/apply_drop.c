@@ -7,13 +7,9 @@
 #include "ratchet/format/drop_payload.h"
 #include "txn_writer_internal.h"
 
+/* The caller drains the writers first. */
 static void remove_topic(rr_apply_t *a, size_t ti, uint64_t index, size_t aborted)
 {
-	if (rr_apply_writers_drain(a) != RR_OK) {
-		RR_LOG_WARN("a topic is dropped after a failed run (topic_id = %u)",
-		            (unsigned) a->topics[ti].id);
-	}
-
 	rr_apply_writer_table_remove(a, a->topics[ti].id);
 
 	apply_topic_t gone = a->topics[ti];
@@ -57,9 +53,16 @@ void rr_apply_topic_remove(rr_apply_t *a, uint32_t topic_id)
 {
 	size_t ti = rr_apply_find_topic(a, topic_id);
 
-	if (ti != SIZE_MAX && a->topics[ti].has_def) {
-		remove_topic(a, ti, a->applied_index, 0);
+	if (ti == SIZE_MAX || !a->topics[ti].has_def) {
+		return;
 	}
+
+	/* The group is deleted with its files, so a failed run does not stop it. */
+	if (rr_apply_writers_drain(a) != RR_OK) {
+		RR_LOG_WARN("a topic is removed after a failed run (topic_id = %u)", (unsigned) topic_id);
+	}
+
+	remove_topic(a, ti, a->applied_index, 0);
 }
 
 rr_status_t rr_apply_drop_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
@@ -80,8 +83,20 @@ rr_status_t rr_apply_drop_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 		return RR_OK;
 	}
 
+	/* Nothing changes before the writers are drained: the entry is applied again after a restart.
+	 */
+	rr_status_t st = rr_apply_writers_drain(a);
+
+	if (st != RR_OK) {
+		RR_LOG_ERROR("a topic drop at log index %llu cannot go on after a failed run, status %d, "
+		             "apply stopped (topic_id = %u)",
+		             (unsigned long long) e->index, (int) st, (unsigned) d.topic_id);
+		return st;
+	}
+
 	size_t aborted = 0;
-	rr_status_t st = rr_apply_prepared_abort_topic(a, d.topic_id, a->last_commit_ts_us, &aborted);
+
+	st = rr_apply_prepared_abort_topic(a, d.topic_id, a->last_commit_ts_us, &aborted);
 
 	if (st != RR_OK) {
 		return st;

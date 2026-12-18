@@ -6,6 +6,7 @@
 #include "ratchet/core/log.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/storage/metafile.h"
+#include "server_clock_internal.h"
 #include "server_index_internal.h"
 #include "server_snapshot_internal.h"
 #include "server_state_internal.h"
@@ -14,6 +15,23 @@ static void wake_server(void *ctx)
 {
 	rr_server_wake(ctx);
 }
+
+#ifdef RR_TEST_HOOKS
+/* Any writer thread: the status of rr_server_test_writer_fail while it has runs left. */
+static rr_status_t test_writer_fail(void *ctx)
+{
+	struct rr_server *srv = ctx;
+	uint32_t n = atomic_load(&srv->test_writer_fail);
+
+	while (n != 0) {
+		if (atomic_compare_exchange_weak(&srv->test_writer_fail, &n, n - 1u)) {
+			return (rr_status_t) atomic_load(&srv->test_writer_st);
+		}
+	}
+
+	return RR_OK;
+}
+#endif
 
 /* Sync every folder from dir up to and including base, so that a new folder survives a crash. */
 static rr_status_t sync_up(const char *dir, const char *base)
@@ -205,12 +223,15 @@ rr_status_t rr_server_recover(rr_server_group_t *g)
 		}
 
 		if (st == RR_OK) {
-			rr_apply_writers_config_t wcfg = {
-			    .count = srv->cfg.global.writer_threads, .wake = wake_server, .ctx = srv};
+			rr_apply_writers_config_t wcfg = {.count = srv->cfg.global.writer_threads,
+			                                  .wake = wake_server,
+			                                  .ctx = srv,
+			                                  .now = rr_srvclock_us};
 
 #ifdef RR_TEST_HOOKS
 			/* Tests tick the server by hand: the tick writes the queued runs. */
 			wcfg.manual = true;
+			wcfg.test_fail = test_writer_fail;
 #endif
 			rr_apply_set_ext_role(g->replay.apply, g->id, rr_srvext_role(g));
 			st = rr_apply_writers_start(g->replay.apply, &wcfg);

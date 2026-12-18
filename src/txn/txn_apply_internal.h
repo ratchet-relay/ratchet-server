@@ -92,6 +92,11 @@ typedef struct apply_wenv {
 	void *ctx;
 	uint64_t writeback_bytes; /* 0 is off */
 	uint32_t group_id;
+	rr_status_t (*now)(uint64_t *us); /* the clock of the retry of a stalled run */
+#ifdef RR_TEST_HOOKS
+	rr_status_t (*test_fail)(void *ctx); /* the status a run fails with before it writes */
+	void *test_ctx;
+#endif
 } apply_wenv_t;
 
 typedef struct apply_writer apply_writer_t;
@@ -186,6 +191,10 @@ struct rr_apply {
 	size_t prepare_buf_cap;
 	apply_writer_t *writers; /* NULL: runs are written inline */
 	uint32_t writer_count;
+#ifdef RR_TEST_HOOKS
+	rr_status_t (*test_fail)(void *ctx); /* rr_apply_writers_config_t.test_fail, also inline */
+	void *test_ctx;
+#endif
 	apply_ckpt_t ckpt;
 };
 

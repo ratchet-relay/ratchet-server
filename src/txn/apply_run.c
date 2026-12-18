@@ -158,6 +158,14 @@ rr_status_t rr_apply_run_exec(const apply_run_t *run, const apply_slot_t *slots,
 		return RR_OK;
 	}
 
+#ifdef RR_TEST_HOOKS
+	rr_status_t fail = env->test_fail != NULL ? env->test_fail(env->test_ctx) : RR_OK;
+
+	if (fail != RR_OK) {
+		return fail;
+	}
+#endif
+
 	rr_status_t st = run->roll ? roll(run, seg, def, env, sealed, fresh) : RR_OK;
 
 	if (st != RR_OK) {
@@ -185,9 +193,11 @@ rr_status_t rr_apply_run_exec(const apply_run_t *run, const apply_slot_t *slots,
 		return RR_ERR_CORRUPT;
 	}
 
-	if (env->writeback_bytes != 0 && rr_segment_writeback_pending(*seg) >= env->writeback_bytes) {
-		st = rr_segment_writeback(*seg);
+	/* Pages whose writeback failed may be dropped, as after a failed fsync: never a retry. */
+	if (env->writeback_bytes != 0 && rr_segment_writeback_pending(*seg) >= env->writeback_bytes &&
+	    rr_segment_writeback(*seg) != RR_OK) {
+		return RR_ERR_IO;
 	}
 
-	return st;
+	return RR_OK;
 }

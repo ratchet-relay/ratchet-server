@@ -75,9 +75,16 @@ Other failures, such as a folder without permission or a full disk, are tried ag
 seconds and the group opens once the cause is fixed. A data group whose consensus step fails
 while it runs is held out the same way: an I/O error that the step returns (status -2), or a copy
 that disagrees with the leader on a committed entry (status -5, see "A cluster node cannot be
-restored" below), or a failed write or sync of its log (status -2). Its clients are sent to the
-other nodes. A log that finds the disk full when it starts a new file is not a failure: the group
-waits for space and resumes without a restart (health reason `log disk full`). The cluster group is
+restored" below), a failed write or sync of its log (status -2), or a write of its topic segments
+that fails other than for a full disk or no memory. Its clients are sent to the other nodes. A log
+that finds the disk full when it starts a new file is not a failure: the group waits for space and
+resumes without a restart (health reason `log disk full`). Nor is a segment write that finds the
+disk full or no memory: the group stops applying entries, tries the write again every second and
+resumes without a restart (health reason `segment writes stalled`). On Linux one full-disk case is
+held out instead: the early writeback of a segment (`segment_writeback_bytes`) that finds the disk
+full, which happens mostly on thin-provisioned, network or copy-on-write storage. After such a
+failure the kernel may have dropped the data, as after a failed fsync, so a retry is not safe.
+The cluster group is
 not held out this way: damaged cluster group data, a failed write or sync of its log, or a failure
 that its consensus step returns while it runs, stops the node.
 
@@ -91,6 +98,24 @@ and a disk read error. Alert on degraded health (`rr_health` exit 6), not only o
 (exit 7): a held-out group shows only there and in one ERROR line.
 
 Fix planned: yes. The per-group member commands of V5-5 repair one group without a restart.
+
+
+## A very large partition write that finds the disk full holds its group out
+
+What happens: a write of the topic segments that finds the disk full or no memory is kept and
+tried again every second, and the group resumes by itself (see above). One case is not: an entry
+with more than 32,768 messages for one partition is written on the Raft thread, not through the
+partition's writer, so it cannot wait there. If that write finds the disk full or no memory, the
+group is held out on the node until rrd restarts, with an ERROR that names the group.
+
+Who is affected: an operator whose clients send many small messages to one partition in one
+transaction or batch (an 8 MB entry of 200-byte messages has about 40,000), on a node whose
+`data_dir` fills up.
+
+What to do: free space in `data_dir` and restart rrd. The entry is in the log and is written at
+the start.
+
+Fix planned: not yet. It needs a way to keep such a write on a writer that is not in its queue.
 
 
 ## Damage to the newest log writes, after the synced mark, is taken for a torn write

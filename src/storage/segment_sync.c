@@ -14,9 +14,16 @@ rr_status_t rr_segment_sync(rr_segment_t *seg)
 
 	rr_status_t st = rr_file_sync(&seg->file);
 
+#ifdef RR_TEST_HOOKS
+	if (st == RR_OK) {
+		st = rr_segment_test_fail_now();
+	}
+#endif
+
+	/* After a failed fsync the kernel may drop the dirty pages, so a later one proves nothing. */
 	if (st != RR_OK) {
 		seg->broken = true;
-		return st;
+		return RR_ERR_IO;
 	}
 
 	seg->dirty = false;

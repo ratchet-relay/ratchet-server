@@ -35,6 +35,10 @@ rr_status_t rr_file_open(const char *path, unsigned flags, rr_file_t *out)
 		fd = open(path, oflags, S_IRUSR | S_IWUSR);
 	} while (fd < 0 && errno == EINTR);
 
+	if (fd < 0 && (oflags & O_CREAT) != 0 && (errno == ENOSPC || errno == EDQUOT)) {
+		return RR_ERR_NOSPACE;
+	}
+
 	if (fd < 0) {
 		return errno == ENOENT ? RR_ERR_NOT_FOUND : RR_ERR_IO;
 	}

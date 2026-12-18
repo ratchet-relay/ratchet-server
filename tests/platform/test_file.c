@@ -100,6 +100,19 @@ static int test_open_errors(void)
 	return 0;
 }
 
+/* A write that finds the device full is RR_ERR_NOSPACE, not a failed write. */
+static int test_full_device(void)
+{
+#ifdef __linux__
+	rr_file_t f;
+
+	CHECK(rr_file_open("/dev/full", RR_FILE_WRITE, &f) == RR_OK);
+	CHECK(rr_file_pwrite(&f, "x", 1, 0) == RR_ERR_NOSPACE);
+	rr_file_close(&f);
+#endif
+	return 0;
+}
+
 static int test_dir_create_all(void)
 {
 	CHECK(rr_dir_create_all("test_dirs.tmp/a/b/c") == RR_OK);
@@ -147,7 +160,7 @@ static int test_lock(void)
 int main(void)
 {
 	if (test_io() != 0 || test_prealloc() != 0 || test_open_errors() != 0 ||
-	    test_dir_create_all() != 0 || test_lock() != 0) {
+	    test_dir_create_all() != 0 || test_lock() != 0 || test_full_device() != 0) {
 		return 1;
 	}
 

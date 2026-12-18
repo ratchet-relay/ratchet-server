@@ -30,6 +30,15 @@ The node hands that group to another voter and takes no writes for it.
 Free space in
 .Ar txlog_dir :
 the node resumes the group without a restart.
+.Pp
+With the reason
+.Dq segment writes stalled
+a writer of the topic files of a group on the node found the disk full, or no memory.
+The node hands that group to another voter and applies none of its entries; its log
+names the cause.
+Free space in
+.Ar data_dir ,
+or memory: the node resumes the group without a restart.
 .Sh OPTIONS
 A value follows
 .Ql =

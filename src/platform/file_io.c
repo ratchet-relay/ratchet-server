@@ -34,6 +34,10 @@ rr_status_t rr_file_pwrite(const rr_file_t *f, const void *buf, size_t len, uint
 			continue;
 		}
 
+		if (n < 0 && (errno == ENOSPC || errno == EDQUOT)) {
+			return RR_ERR_NOSPACE;
+		}
+
 		if (n <= 0) {
 			return RR_ERR_IO;
 		}

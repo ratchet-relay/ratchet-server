@@ -51,6 +51,12 @@ typedef struct apply_wreport {
 	rr_status_t status;
 } apply_wreport_t;
 
+/* A run or barrier that did not fit a stalled writer: it waits on the apply thread, in order. */
+typedef struct apply_wspill {
+	apply_wrun_t item;   /* slot_at is set when it moves into the ring */
+	apply_slot_t *slots; /* item.run.count slots, owned */
+} apply_wspill_t;
+
 /* A partition of a writer. */
 typedef struct apply_wpart {
 	uint32_t topic_id;
@@ -70,12 +76,16 @@ struct apply_writer {
 	uint8_t pad_head[RR_CACHELINE];
 	_Atomic uint64_t run_done; /* runs reported: the writer stores, release */
 	uint8_t pad_done[RR_CACHELINE];
-	uint64_t run_next;        /* apply thread: runs queued */
-	uint64_t run_taken;       /* apply thread: reports taken */
-	uint64_t slot_next;       /* apply thread: slots used */
-	uint64_t slot_free;       /* apply thread: slots below are free */
-	uint64_t full_waits;      /* apply thread: waits on a full ring */
-	uint64_t full_logged_us;  /* apply thread */
+	uint64_t run_next;       /* apply thread: runs queued */
+	uint64_t run_taken;      /* apply thread: reports taken */
+	uint64_t slot_next;      /* apply thread: slots used */
+	uint64_t slot_free;      /* apply thread: slots below are free */
+	uint64_t full_waits;     /* apply thread: waits on a full ring */
+	uint64_t full_logged_us; /* apply thread */
+	apply_wspill_t *spill;   /* apply thread: spill[spill_head .. spill_count) wait for the ring */
+	size_t spill_head;
+	size_t spill_count;
+	size_t spill_cap;
 	apply_wrun_t *runs;       /* APPLY_WRITER_RUNS */
 	apply_wreport_t *reports; /* APPLY_WRITER_RUNS, one per run */
 	apply_slot_t *slots;      /* APPLY_WRITER_SLOTS */
@@ -91,6 +101,12 @@ struct apply_writer {
 	rr_message_view_t *views;
 	size_t view_cap;
 	apply_wenv_t env;
+	/* The writer stores stall_since_us, then stall_st with release; RR_OK when not stalled. */
+	_Atomic int stall_st;
+	_Atomic uint64_t stall_since_us;
+	uint64_t tried_us;         /* the writer: the last try of the stalled run */
+	rr_segment_t *kept_sealed; /* the writer: a roll the stalled run made, NULL for none */
+	rr_segment_t *kept_fresh;
 	void (*wake)(void *ctx);
 	void *wake_ctx;
 	rr_mutex_t mu;
