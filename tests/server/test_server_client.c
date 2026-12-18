@@ -5607,6 +5607,79 @@ static int redirects_to(const reply_t *r, uint32_t rid, uint16_t port)
 	       m.port == port;
 }
 
+static int node_at(uint16_t port)
+{
+	for (int i = 0; i < NODES; i++) {
+		if (ports[i] == port) {
+			return i;
+		}
+	}
+
+	return -1;
+}
+
+/* Print why r from node asked is not a REDIRECT to want: the reply, each node's role, a verdict. */
+static void why_not_redirected(const reply_t *r, int asked, uint16_t want, uint32_t group,
+                               int rounds, bool ran_out, int cut_node)
+{
+	rr_server_test_group_t tg[NODES];
+	bool probed[NODES];
+	int lead = -1;
+
+	for (int i = 0; i < NODES; i++) {
+		rr_status_t st = rr_server_test_probe(srv[i], group, &tg[i], PROBE_MS);
+
+		probed[i] = st == RR_OK;
+
+		if (!probed[i]) {
+			fprintf(stderr, "group %u node %d: probe failed (%d)\n", group, i, (int) st);
+			continue;
+		}
+
+		fprintf(stderr, "group %u node %d%s: leader %d term %llu applied %llu commit %llu\n", group,
+		        i, i == asked ? " (asked)" : "", tg[i].leader, (unsigned long long) tg[i].term,
+		        (unsigned long long) tg[i].applied, (unsigned long long) tg[i].commit);
+
+		if (tg[i].leader && (lead < 0 || tg[i].term > tg[lead].term)) {
+			lead = i;
+		}
+	}
+
+	rr_net_redirect_t m = {0};
+	rr_net_error_t e = {0};
+	bool redirect =
+	    r->type == RR_NET_FRAME_REDIRECT && rr_net_redirect_decode(r->body, r->len, &m) == RR_OK;
+	bool error = r->type == RR_NET_FRAME_ERROR && rr_net_error_decode(r->body, r->len, &e) == RR_OK;
+	int to = redirect ? node_at(m.port) : -1;
+	uint64_t lead_term = lead >= 0 ? tg[lead].term : 0;
+	uint64_t asked_term = probed[asked] ? tg[asked].term : 0;
+	const char *verdict = "unexpected answer: server bug";
+
+	if (ran_out && lead < 0) {
+		verdict = "retry loop ran out, no node leads the group: election stall";
+	} else if (ran_out && asked_term < lead_term) {
+		verdict = "retry loop ran out, the asked node is behind the leader's term: slow";
+	} else if (ran_out) {
+		verdict = "retry loop ran out, a leader is known at the asked node's term: server bug";
+	} else if (redirect && lead < 0) {
+		verdict = "no node leads the group now: leadership moved (test assumption)";
+	} else if ((redirect && to == lead && ports[lead] != want) ||
+	           (r->type == RR_NET_FRAME_PUBLISH_OK && lead == asked)) {
+		verdict = "leadership moved off the expected node, the answer follows it (test assumption)";
+	} else if (redirect && to != lead && (asked_term < lead_term || m.term < lead_term)) {
+		verdict = "the asked node is behind the leader's term: slow";
+	} else if (redirect && to != lead) {
+		verdict = "the asked node names a non-leader at the leader's term: server bug";
+	}
+
+	fprintf(stderr,
+	        "redirect: node %d asked, want node %d; reply type %u error %d (request %u) redirect "
+	        "node %d port %u term %llu; %d rounds%s; cut node %d; leader node %d term %llu: %s\n",
+	        asked, node_at(want), r->type, error ? (int) e.code : -1,
+	        error ? e.request_id : m.request_id, to, m.port, (unsigned long long) m.term, rounds,
+	        ran_out ? ", ran out" : "", cut_node, lead, (unsigned long long) lead_term, verdict);
+}
+
 /* Clients of a topic in a second group, whose leader is another node than the default group's. */
 static int test_second_group(void)
 {
@@ -5633,9 +5706,12 @@ static int test_second_group(void)
 	      is_error(&r, 5, RR_NET_ERR_NOT_FOUND));
 	CHECK(find_data_leader("events", &p1) == 0 && find_data_leader("events2", &p2) == 0);
 
+	int cut_node = -1;
+
 	if (p1 == p2) {
 		int old = node_of(p2);
 
+		cut_node = old;
 		rr_server_test_cut_group(srv[old], 2, true);
 
 		for (int t = 0; t < 400 && p1 == p2; t++) {
@@ -5665,15 +5741,24 @@ static int test_second_group(void)
 	CHECK(connect_as(&a, p1, "user") == 0 && connect_as(&b, p2, "user") == 0);
 
 	/* A publish goes to the leader of the group of its topic. */
-	for (int t = 0; t < 200; t++) {
+	int rounds = 0;
+	bool ran_out = true;
+
+	while (rounds < 200) {
 		CHECK(publish(&a, 10, RR_NET_PUBLISH_ALONE, "events2", 1, 10, &r) == 0);
+		rounds++;
 
 		/* A node that led the group before the cut may not know the new leader yet. */
 		if (!is_error(&r, 10, RR_NET_ERR_BUSY) && !is_error(&r, 10, RR_NET_ERR_NO_LEADER)) {
+			ran_out = false;
 			break;
 		}
 
 		sleep_ms(50);
+	}
+
+	if (!redirects_to(&r, 10, p2)) {
+		why_not_redirected(&r, node_of(p1), p2, 2, rounds, ran_out, cut_node);
 	}
 
 	CHECK(redirects_to(&r, 10, p2));
