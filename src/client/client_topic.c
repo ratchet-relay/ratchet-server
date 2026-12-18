@@ -31,26 +31,12 @@ _Static_assert((int) RRC_SRV_EXT_MISSING == (int) RR_NET_ERR_EXT_MISSING &&
 _Static_assert(RRC_TOPIC_NAME_MAX == RR_NET_TOPIC_NAME_BYTES,
                "the public name limit is the wire limit");
 
-static int fill_names(rr_net_ext_names_t *out, const char *const *in, size_t count)
-{
-	if (count > RR_NET_EXTS_MAX || (count > 0 && in == NULL)) {
-		return 0;
-	}
-
-	for (size_t i = 0; i < count; i++) {
-		if (in[i] == NULL || strlen(in[i]) > RR_NET_EXT_NAME_BYTES) {
-			return 0;
-		}
-
-		snprintf(out->name[i], sizeof(out->name[i]), "%s", in[i]);
-	}
-
-	out->count = (uint8_t) count;
-	return 1;
-}
+_Static_assert(RRC_EXT_TEXT_MAX <= sizeof(((rrci_result_t *) 0)->text) &&
+                   RR_NET_TOPIC_NAME_BYTES < sizeof(((rrci_result_t *) 0)->text),
+               "the result text holds a group name and an extension text");
 
 rrc_status_t rrc_topic_create(rrc_conn_t *c, const char *name, const rrc_topic_options_t *opts,
-                              rrc_topic_created_t *out)
+                              const rrc_topic_created_t **out)
 {
 	rr_net_topic_create_t m = {0};
 	uint8_t body[RR_NET_TOPIC_CREATE_MAX_BYTES];
@@ -58,8 +44,11 @@ rrc_status_t rrc_topic_create(rrc_conn_t *c, const char *name, const rrc_topic_o
 	size_t len = 0;
 	size_t rlen = 0;
 
-	if (c == NULL || name == NULL || !rr_topic_name_valid(name) ||
-	    (opts != NULL && opts->encryption > RRC_ENC_OFF)) {
+	if (out != NULL) {
+		*out = NULL;
+	}
+
+	if (c == NULL || name == NULL || !rr_topic_name_valid(name)) {
 		return RRC_ERR_ARG;
 	}
 
@@ -72,20 +61,10 @@ rrc_status_t rrc_topic_create(rrc_conn_t *c, const char *name, const rrc_topic_o
 		m.max_message_bytes = opts->max_message_bytes;
 		m.retention_ms = opts->retention_ms;
 		m.encryption = opts->encryption;
-		m.force = opts->force != 0;
-		m.new_group = opts->create_group != 0;
-
-		if (opts->group != NULL) {
-			if (!rr_topic_name_valid(opts->group)) {
-				return RRC_ERR_ARG;
-			}
-
-			snprintf(m.group, sizeof(m.group), "%s", opts->group);
-		}
-
-		if (!fill_names(&m.exts, opts->extensions, opts->extension_count)) {
-			return RRC_ERR_ARG;
-		}
+		m.force = opts->force;
+		m.new_group = opts->create_group;
+		m.exts = opts->exts;
+		memcpy(m.group, opts->group, sizeof(m.group));
 	}
 
 	if (rr_net_topic_create_encode(&m, body, &len) != RR_OK) {
@@ -105,9 +84,11 @@ rrc_status_t rrc_topic_create(rrc_conn_t *c, const char *name, const rrc_topic_o
 		return RRC_ERR_PROTOCOL;
 	}
 
+	c->result.u.created.topic_id = ok.topic_id;
+	c->result.u.created.log_index = ok.index;
+
 	if (out != NULL) {
-		out->topic_id = ok.topic_id;
-		out->log_index = ok.index;
+		*out = &c->result.u.created;
 	}
 
 	return RRC_OK;
@@ -237,13 +218,17 @@ void rrc_topic_free(rrc_topic_info_t *topics)
 }
 
 rrc_status_t rrc_topic_drop(rrc_conn_t *c, const char *name, int dry_run,
-                            rrc_topic_drop_info_t *out)
+                            const rrc_topic_drop_info_t **out)
 {
 	rr_net_topic_drop_t m = {0};
 	uint8_t body[RR_NET_TOPIC_DROP_FIXED + RR_NET_TOPIC_NAME_BYTES];
 	uint8_t reply[RRC_REPLY_MAX];
 	size_t len = 0;
 	size_t rlen = 0;
+
+	if (out != NULL) {
+		*out = NULL;
+	}
 
 	if (c == NULL || name == NULL || !rr_topic_name_valid(name)) {
 		return RRC_ERR_ARG;
@@ -271,27 +256,32 @@ rrc_status_t rrc_topic_drop(rrc_conn_t *c, const char *name, int dry_run,
 		return RRC_ERR_PROTOCOL;
 	}
 
+	rrc_topic_drop_info_t *d = &c->result.u.drop;
+
+	snprintf(c->result.text, sizeof(c->result.text), "%s", ok.group);
+	d->topic_id = ok.topic_id;
+	d->partitions = ok.partitions;
+	d->messages = ok.messages;
+	d->bytes = ok.bytes;
+	d->acl_rules = ok.acl_rules;
+	d->consumers = ok.consumers;
+	d->cursors = ok.cursors;
+	d->staged_txns = ok.staged_txns;
+	d->prepared_txns = ok.prepared_txns;
+	d->log_index = ok.index;
+	d->group = c->result.text;
+	d->group_bytes = ok.group_bytes;
+	d->not_hosted = (ok.flags & RR_NET_DROP_NOT_HOSTED) != 0;
+
 	if (out != NULL) {
-		out->topic_id = ok.topic_id;
-		out->partitions = ok.partitions;
-		out->messages = ok.messages;
-		out->bytes = ok.bytes;
-		out->acl_rules = ok.acl_rules;
-		out->consumers = ok.consumers;
-		out->cursors = ok.cursors;
-		out->staged_txns = ok.staged_txns;
-		out->prepared_txns = ok.prepared_txns;
-		out->log_index = ok.index;
-		out->group_bytes = ok.group_bytes;
-		memcpy(out->group, ok.group, sizeof(out->group));
-		out->not_hosted = (ok.flags & RR_NET_DROP_NOT_HOSTED) != 0;
+		*out = d;
 	}
 
 	return RRC_OK;
 }
 
 rrc_status_t rrc_topic_alter(rrc_conn_t *c, const char *name, const rrc_topic_change_t *change,
-                             int dry_run, int confirm_reduction, rrc_topic_alter_info_t *out)
+                             int dry_run, int confirm_reduction, const rrc_topic_alter_info_t **out)
 {
 	rr_net_topic_alter_t m = {0};
 	uint8_t body[RR_NET_TOPIC_ALTER_FIXED + RR_NET_TOPIC_NAME_BYTES];
@@ -299,7 +289,12 @@ rrc_status_t rrc_topic_alter(rrc_conn_t *c, const char *name, const rrc_topic_ch
 	size_t len = 0;
 	size_t rlen = 0;
 
-	if (c == NULL || name == NULL || change == NULL || !rr_topic_name_valid(name)) {
+	if (out != NULL) {
+		*out = NULL;
+	}
+
+	if (c == NULL || name == NULL || change == NULL || !rr_topic_name_valid(name) ||
+	    change->expected_version == 0) {
 		return RRC_ERR_ARG;
 	}
 
@@ -341,29 +336,33 @@ rrc_status_t rrc_topic_alter(rrc_conn_t *c, const char *name, const rrc_topic_ch
 		return RRC_ERR_PROTOCOL;
 	}
 
+	rrc_topic_alter_info_t *a = &c->result.u.alter;
+
+	a->topic_id = ok.topic_id;
+	a->settings_version = ok.settings_version;
+	a->changed = ok.changed;
+	a->reductions = ok.reductions;
+	a->old_retention_ms = ok.old_retention_ms;
+	a->new_retention_ms = ok.new_retention_ms;
+	a->old_max_message_bytes = ok.old_max_message_bytes;
+	a->new_max_message_bytes = ok.new_max_message_bytes;
+	a->old_segment_bytes = ok.old_segment_bytes;
+	a->new_segment_bytes = ok.new_segment_bytes;
+	a->detach_files = ok.detach_files;
+	a->detach_bytes = ok.detach_bytes;
+	a->detach_messages = ok.detach_messages;
+	a->log_index = ok.index;
+	a->not_hosted = (ok.flags & RR_NET_ALTER_NOT_HOSTED) != 0;
+
 	if (out != NULL) {
-		out->topic_id = ok.topic_id;
-		out->settings_version = ok.settings_version;
-		out->changed = ok.changed;
-		out->reductions = ok.reductions;
-		out->old_retention_ms = ok.old_retention_ms;
-		out->new_retention_ms = ok.new_retention_ms;
-		out->old_max_message_bytes = ok.old_max_message_bytes;
-		out->new_max_message_bytes = ok.new_max_message_bytes;
-		out->old_segment_bytes = ok.old_segment_bytes;
-		out->new_segment_bytes = ok.new_segment_bytes;
-		out->detach_files = ok.detach_files;
-		out->detach_bytes = ok.detach_bytes;
-		out->detach_messages = ok.detach_messages;
-		out->log_index = ok.index;
-		out->not_hosted = (ok.flags & RR_NET_ALTER_NOT_HOSTED) != 0;
+		*out = a;
 	}
 
 	return RRC_OK;
 }
 
 rrc_status_t rrc_topic_ext(rrc_conn_t *c, const char *name, const rrc_topic_ext_change_t *change,
-                           int dry_run, rrc_topic_ext_info_t *out)
+                           int dry_run, const rrc_topic_ext_info_t **out)
 {
 	rr_net_topic_ext_t m = {0};
 	uint8_t body[RR_NET_TOPIC_EXT_MAX_BYTES];
@@ -371,12 +370,17 @@ rrc_status_t rrc_topic_ext(rrc_conn_t *c, const char *name, const rrc_topic_ext_
 	size_t len = 0;
 	size_t rlen = 0;
 
+	if (out != NULL) {
+		*out = NULL;
+	}
+
 	if (c == NULL || name == NULL || change == NULL || !rr_topic_name_valid(name) ||
-	    !fill_names(&m.enable, change->enable, change->enable_count) ||
-	    !fill_names(&m.disable, change->disable, change->disable_count)) {
+	    change->expected_version == 0) {
 		return RRC_ERR_ARG;
 	}
 
+	m.enable = change->enable;
+	m.disable = change->disable;
 	m.request_id = c->next_id++;
 	m.flags = (dry_run ? RR_NET_EXT_DRY_RUN : 0u) | (change->force ? RR_NET_EXT_FORCE : 0u);
 	m.expected_version = change->expected_version;
@@ -400,13 +404,17 @@ rrc_status_t rrc_topic_ext(rrc_conn_t *c, const char *name, const rrc_topic_ext_
 		return RRC_ERR_PROTOCOL;
 	}
 
+	rrc_topic_ext_info_t *e = &c->result.u.ext;
+
+	e->topic_id = ok.topic_id;
+	e->ext_version = ok.ext_version;
+	e->added = ok.added;
+	e->removed = ok.removed;
+	e->enabled = ok.enabled;
+	e->log_index = ok.index;
+
 	if (out != NULL) {
-		out->topic_id = ok.topic_id;
-		out->ext_version = ok.ext_version;
-		out->added = ok.added;
-		out->removed = ok.removed;
-		out->enabled = ok.enabled;
-		out->log_index = ok.index;
+		*out = e;
 	}
 
 	return RRC_OK;

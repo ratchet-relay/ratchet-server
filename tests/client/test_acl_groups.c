@@ -96,11 +96,11 @@ static int split_leaders(int *data, int *cluster)
 /* Retries what a new leader answers while it catches up. */
 static int create(rrc_conn_t *c, const char *name)
 {
-	rrc_topic_options_t t = {.encryption = RRC_ENC_OFF};
+	tc_topic_t t = {.encryption = RRC_ENC_OFF};
 	rrc_status_t rc = RRC_ERR_SERVER;
 
 	for (int i = 0; i < 600 && rc != RRC_OK; i++) {
-		rc = rrc_topic_create(c, name, &t, NULL);
+		rc = tc_topic_create(c, name, &t, NULL);
 		rr_clock_sleep_ms(rc == RRC_OK ? 0 : 50);
 	}
 
@@ -109,7 +109,7 @@ static int create(rrc_conn_t *c, const char *name)
 
 static int grant(rrc_conn_t *c, const char *topic)
 {
-	rrc_acl_row_t row = {.op = RRC_ACL_ADD};
+	tc_acl_row_t row = {.op = RRC_ACL_ADD};
 	rrc_acl_rule_t *rules = NULL;
 	size_t count = 0;
 	uint64_t version = 0;
@@ -119,7 +119,7 @@ static int grant(rrc_conn_t *c, const char *topic)
 	row.rule.actions = RRC_ACL_PUBLISH | RRC_ACL_CONSUME;
 	CHECK(rrc_acl_list(c, NULL, &rules, &count, &version) == RRC_OK);
 	rrc_acl_free(rules);
-	CHECK(rrc_acl_change(c, version, &row, 1, NULL) == RRC_OK);
+	CHECK(tc_acl_change(c, version, &row, 1, NULL) == RRC_OK);
 	return tc_wait_allowed(TC_USER, topic, RRC_ACL_PUBLISH);
 }
 
@@ -223,7 +223,7 @@ static int test_stale_rules(void)
 
 static int acl_add(rrc_conn_t *c, rrc_conn_t *lister, const char *topic, uint8_t actions)
 {
-	rrc_acl_row_t row = {.op = RRC_ACL_ADD};
+	tc_acl_row_t row = {.op = RRC_ACL_ADD};
 	rrc_acl_rule_t *rules = NULL;
 	size_t count = 0;
 	uint64_t version = 0;
@@ -233,7 +233,7 @@ static int acl_add(rrc_conn_t *c, rrc_conn_t *lister, const char *topic, uint8_t
 	row.rule.actions = actions;
 	CHECK(rrc_acl_list(lister, NULL, &rules, &count, &version) == RRC_OK);
 	rrc_acl_free(rules);
-	return rrc_acl_change(c, version, &row, 1, NULL) == RRC_OK ? 0 : 1;
+	return tc_acl_change(c, version, &row, 1, NULL) == RRC_OK ? 0 : 1;
 }
 
 /*

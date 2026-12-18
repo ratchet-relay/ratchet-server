@@ -521,3 +521,79 @@ int tc_wait_allowed(const char *principal, const char *topic, uint8_t action)
 
 	return 1;
 }
+
+rrc_status_t tc_acl_change(rrc_conn_t *c, uint64_t version, const tc_acl_row_t *rows, size_t count,
+                           const rrc_acl_changed_t **out)
+{
+	rrc_acl_batch_t *batch = NULL;
+	rrc_status_t st = rrc_acl_batch_new(&batch);
+
+	for (size_t i = 0; st == RRC_OK && i < count; i++) {
+		st = rrc_acl_batch_add(batch, rows[i].op, rows[i].rule.principal, rows[i].rule.topic,
+		                       rows[i].rule.actions);
+	}
+
+	if (st == RRC_OK) {
+		st = rrc_acl_change(c, version, batch, out);
+	}
+
+	rrc_acl_batch_free(batch);
+	return st;
+}
+
+static rrc_status_t topic_options(const tc_topic_t *t, rrc_topic_options_t *o)
+{
+	rrc_status_t st = rrc_topic_options_set_partitions(o, t->partitions);
+
+	if (st == RRC_OK) {
+		st = rrc_topic_options_set_max_message_bytes(o, t->max_message_bytes);
+	}
+
+	if (st == RRC_OK) {
+		st = rrc_topic_options_set_segment_bytes(o, t->segment_bytes);
+	}
+
+	if (st == RRC_OK) {
+		st = rrc_topic_options_set_retention_ms(o, t->retention_ms);
+	}
+
+	if (st == RRC_OK) {
+		st = rrc_topic_options_set_encryption(o, t->encryption);
+	}
+
+	for (size_t i = 0; st == RRC_OK && i < t->extension_count; i++) {
+		st = rrc_topic_options_add_extension(o, t->extensions[i]);
+	}
+
+	if (st == RRC_OK) {
+		st = rrc_topic_options_set_force(o, t->force);
+	}
+
+	if (st == RRC_OK && (t->group != NULL || t->create_group != 0)) {
+		st = rrc_topic_options_set_group(o, t->group, t->create_group);
+	}
+
+	return st;
+}
+
+rrc_status_t tc_topic_create(rrc_conn_t *c, const char *name, const tc_topic_t *t,
+                             const rrc_topic_created_t **out)
+{
+	rrc_topic_options_t *o = NULL;
+	rrc_status_t st = RRC_OK;
+
+	if (t != NULL) {
+		st = rrc_topic_options_new(&o);
+
+		if (st == RRC_OK) {
+			st = topic_options(t, o);
+		}
+	}
+
+	if (st == RRC_OK) {
+		st = rrc_topic_create(c, name, o, out);
+	}
+
+	rrc_topic_options_free(o);
+	return st;
+}

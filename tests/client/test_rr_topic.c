@@ -436,8 +436,8 @@ static int test_drop(void)
 	uint16_t port = tc_ports[leader];
 	rrc_options_t *o = conn_options(port, "admin");
 	rrc_conn_t *c = NULL;
-	rrc_acl_row_t rows[2];
-	rrc_acl_changed_t done;
+	tc_acl_row_t rows[2];
+	const rrc_acl_changed_t *done = NULL;
 	rrc_acl_rule_t *rules = NULL;
 	size_t count = 0;
 	uint64_t version = 0;
@@ -454,7 +454,7 @@ static int test_drop(void)
 	CHECK(rrc_connect(o, &c) == RRC_OK);
 	CHECK(rrc_acl_list(c, NULL, &rules, &count, &version) == RRC_OK);
 	rrc_acl_free(rules);
-	CHECK(rrc_acl_change(c, version, rows, 2, &done) == RRC_OK);
+	CHECK(tc_acl_change(c, version, rows, 2, &done) == RRC_OK);
 	CHECK(tc_wait_allowed(TC_USER, "a1", RRC_ACL_PUBLISH) == 0);
 	rrc_close(c);
 
@@ -537,7 +537,7 @@ static int test_sample(void)
 	uint16_t port = tc_ports[tc_leader()];
 	rrc_options_t *o = conn_options(port, "admin");
 	rrc_conn_t *c = NULL;
-	rrc_acl_row_t row;
+	tc_acl_row_t row;
 	rrc_acl_rule_t *rules = NULL;
 	size_t count = 0;
 	uint64_t version = 0;
@@ -552,7 +552,7 @@ static int test_sample(void)
 	CHECK(rrc_connect(o, &c) == RRC_OK);
 	CHECK(rrc_acl_list(c, NULL, &rules, &count, &version) == RRC_OK);
 	rrc_acl_free(rules);
-	CHECK(rrc_acl_change(c, version, &row, 1, NULL) == RRC_OK);
+	CHECK(tc_acl_change(c, version, &row, 1, NULL) == RRC_OK);
 	CHECK(tc_wait_allowed(TC_USER, "smp", RRC_ACL_PUBLISH) == 0);
 	rrc_close(c);
 
@@ -565,7 +565,7 @@ static int test_sample(void)
 	CHECK(rrc_acl_list(c, NULL, &rules, &count, &version) == RRC_OK);
 	rrc_acl_free(rules);
 	row.rule.actions = RRC_ACL_CONSUME;
-	CHECK(rrc_acl_change(c, version, &row, 1, NULL) == RRC_OK);
+	CHECK(tc_acl_change(c, version, &row, 1, NULL) == RRC_OK);
 	CHECK(tc_wait_allowed(TC_USER, "smp", RRC_ACL_CONSUME) == 0);
 	rrc_close(c);
 
@@ -793,7 +793,7 @@ static int test_ext(void)
 /* 0 when every node uses this max_groups within 20 s. */
 static int set_max_groups(uint64_t value)
 {
-	rrc_cluster_settings_t s = {0};
+	uint64_t seen = 0;
 
 	for (int i = -1; i < TC_NODES; i++) {
 		rrc_options_t *o = conn_options(tc_ports[i < 0 ? 0 : i], "admin");
@@ -805,14 +805,17 @@ static int set_max_groups(uint64_t value)
 			CHECK(rrc_set_setting(c, RRC_SETTING_MAX_GROUPS, value, NULL) == RRC_OK);
 		}
 
-		for (int t = 0; i >= 0 && t < 200 && s.max_groups != value; t++) {
+		for (int t = 0; i >= 0 && t < 200 && seen != value; t++) {
+			const rrc_cluster_settings_t *s = NULL;
+
 			CHECK(rrc_cluster_settings(c, &s) == RRC_OK);
+			seen = s->max_groups;
 			rr_clock_sleep_ms(100);
 		}
 
 		rrc_close(c);
-		CHECK(i < 0 || s.max_groups == value);
-		s.max_groups = 0;
+		CHECK(i < 0 || seen == value);
+		seen = 0;
 	}
 
 	return 0;

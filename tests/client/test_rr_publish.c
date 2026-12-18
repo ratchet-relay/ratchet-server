@@ -139,10 +139,10 @@ static int wait_leader(void)
 	return 1;
 }
 
-static int create_topic(rrc_conn_t *c, const char *name, const rrc_topic_options_t *t)
+static int create_topic(rrc_conn_t *c, const char *name, const tc_topic_t *t)
 {
 	for (int i = 0; i < 300; i++) {
-		rrc_status_t rc = rrc_topic_create(c, name, t, NULL);
+		rrc_status_t rc = tc_topic_create(c, name, t, NULL);
 
 		if (rc == RRC_OK) {
 			return 0;
@@ -228,7 +228,7 @@ static int test_headers(rrc_conn_t *a, uint16_t port)
 	rrc_acl_rule_t *rules = NULL;
 	size_t count = 0;
 	uint64_t version = 0;
-	rrc_acl_row_t row = {.op = RRC_ACL_ADD};
+	tc_acl_row_t row = {.op = RRC_ACL_ADD};
 	rrc_options_t *o = options(port, "user");
 	rrc_conn_t *u = NULL;
 	rrc_sample_t s;
@@ -245,7 +245,7 @@ static int test_headers(rrc_conn_t *a, uint16_t port)
 	snprintf(row.rule.principal, sizeof(row.rule.principal), "%s", TC_USER);
 	snprintf(row.rule.topic, sizeof(row.rule.topic), "pub_hdr*");
 	row.rule.actions = RRC_ACL_PUBLISH | RRC_ACL_CONSUME;
-	CHECK(rrc_acl_change(a, version, &row, 1, NULL) == RRC_OK);
+	CHECK(tc_acl_change(a, version, &row, 1, NULL) == RRC_OK);
 	CHECK(tc_wait_allowed(TC_USER, "pub_hdr", RRC_ACL_CONSUME) == 0);
 
 	/* The longest name and value the server takes: one byte less than name33 and value513. */
@@ -332,11 +332,11 @@ static int test_publish(void)
 {
 	rrc_options_t *o = options(tc_ports[0], "admin");
 	rrc_conn_t *a = NULL;
-	rrc_topic_options_t small = {.max_message_bytes = 16, .encryption = RRC_ENC_OFF};
+	tc_topic_t small = {.max_message_bytes = 16, .encryption = RRC_ENC_OFF};
 	rrc_acl_rule_t *rules = NULL;
 	size_t count = 0;
 	uint64_t version = 0;
-	rrc_acl_row_t row = {.op = RRC_ACL_ADD};
+	tc_acl_row_t row = {.op = RRC_ACL_ADD};
 	int leader;
 	int follower;
 
@@ -352,7 +352,7 @@ static int test_publish(void)
 	snprintf(row.rule.principal, sizeof(row.rule.principal), "%s", TC_USER);
 	snprintf(row.rule.topic, sizeof(row.rule.topic), "pub_*");
 	row.rule.actions = RRC_ACL_PUBLISH;
-	CHECK(rrc_acl_change(a, version, &row, 1, NULL) == RRC_OK);
+	CHECK(tc_acl_change(a, version, &row, 1, NULL) == RRC_OK);
 	CHECK(tc_wait_allowed(TC_USER, "pub_orders", RRC_ACL_PUBLISH) == 0);
 
 	CHECK(run("user", tc_ports[leader], "", "--id " ID1 " --value hello pub_orders") == 0);

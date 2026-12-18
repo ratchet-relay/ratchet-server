@@ -307,8 +307,8 @@ static int resolve_txn(void)
 	rr_net_client_hello_t h = {RR_NET_CLIENT_VERSION, 0};
 	rr_net_txn_ref_t ref = {.request_id = 5};
 	rrc_options_t *o = NULL;
-	rrc_topic_options_t topic = {.partitions = 1};
-	rrc_acl_row_t row = {.op = RRC_ACL_ADD};
+	tc_topic_t topic = {.partitions = 1};
+	tc_acl_row_t row = {.op = RRC_ACL_ADD};
 	rrc_acl_rule_t *rules = NULL;
 	size_t count = 0;
 	uint64_t version = 0;
@@ -328,13 +328,13 @@ static int resolve_txn(void)
 	CHECK(rrc_options_set_timeout_ms(o, 20000) == RRC_OK);
 	CHECK(rrc_connect(o, &c) == RRC_OK);
 	rrc_options_free(o);
-	CHECK(rrc_topic_create(c, "txn", &topic, NULL) == RRC_OK);
+	CHECK(tc_topic_create(c, "txn", &topic, NULL) == RRC_OK);
 	snprintf(row.rule.principal, sizeof(row.rule.principal), "%s", TC_USER);
 	snprintf(row.rule.topic, sizeof(row.rule.topic), "txn");
 	row.rule.actions = RRC_ACL_PUBLISH;
 	CHECK(rrc_acl_list(c, NULL, &rules, &count, &version) == RRC_OK);
 	rrc_acl_free(rules);
-	CHECK(rrc_acl_change(c, version, &row, 1, NULL) == RRC_OK);
+	CHECK(tc_acl_change(c, version, &row, 1, NULL) == RRC_OK);
 	CHECK(tc_wait_allowed(TC_USER, "txn", RRC_ACL_PUBLISH) == 0);
 	CHECK(rrc_txn_abort(c, 1, 0) == RRC_ERR_ARG && rrc_txn_abort(c, 0, 1) == RRC_ERR_ARG);
 	rrc_close(c);
@@ -603,7 +603,7 @@ static int make_group(const char *group, const char *topic)
 	char ca[160];
 	rrc_options_t *o = NULL;
 	rrc_conn_t *c = NULL;
-	rrc_topic_options_t opts = {.group = group, .create_group = 1};
+	tc_topic_t opts = {.group = group, .create_group = 1};
 	rrc_status_t st = RRC_ERR_SERVER;
 
 	tc_cert_path("admin", cert, sizeof(cert));
@@ -616,7 +616,7 @@ static int make_group(const char *group, const char *topic)
 	rrc_options_free(o);
 
 	for (int attempt = 0; attempt < 300 && st != RRC_OK; attempt++) {
-		st = rrc_topic_create(c, topic, &opts, NULL);
+		st = tc_topic_create(c, topic, &opts, NULL);
 
 		if (st != RRC_OK) {
 			rr_clock_sleep_ms(50);
@@ -1014,7 +1014,7 @@ static int settings_are_quiet(int node, uint64_t frame, uint64_t inflight, uint6
 	char ca[160];
 	rrc_options_t *o = NULL;
 	rrc_conn_t *c = NULL;
-	rrc_cluster_settings_t s;
+	const rrc_cluster_settings_t *s = NULL;
 
 	tc_cert_path("admin", cert, sizeof(cert));
 	tc_key_path("admin", key, sizeof(key));
@@ -1032,10 +1032,11 @@ static int settings_are_quiet(int node, uint64_t frame, uint64_t inflight, uint6
 	}
 
 	rrc_status_t st = rrc_cluster_settings(c, &s);
+	int same = st == RRC_OK && s->max_frame_bytes == frame && s->max_inflight_appends == inflight &&
+	           s->min_voters == min_voters;
 
 	rrc_close(c);
-	return st == RRC_OK && s.max_frame_bytes == frame && s.max_inflight_appends == inflight &&
-	       s.min_voters == min_voters;
+	return same;
 }
 
 /* 0 when node answers with exactly these cluster settings. */

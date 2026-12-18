@@ -53,8 +53,8 @@ int topic_drop(int argc, char **argv)
 	    CLI_COMMON_LONG_OPTIONS,
 	    {NULL, 0, NULL, 0}};
 	cli_conn_opts_t conn;
-	rrc_topic_drop_info_t plan = {0};
-	rrc_topic_drop_info_t done = {0};
+	const rrc_topic_drop_info_t *plan = NULL;
+	const rrc_topic_drop_info_t *done = NULL;
 	rrc_conn_t *c = NULL;
 	int force = 0;
 	int abort_txns = 0;
@@ -117,29 +117,31 @@ int topic_drop(int argc, char **argv)
 		goto out;
 	}
 
-	print_impact(name, &plan);
+	print_impact(name, plan);
 
-	if (plan.group[0] != '\0') {
+	uint64_t plan_messages = plan->messages;
+
+	if (plan->group[0] != '\0') {
 		fprintf(stderr,
 		        "warning: this is the last topic of the group %s: the group is deleted too\n"
 		        "warning: its files (%llu bytes on the node that answered) and the saved outcomes "
 		        "of its\nwarning: prepared transactions go with it\n",
-		        plan.group, (unsigned long long) plan.group_bytes);
+		        plan->group, (unsigned long long) plan->group_bytes);
 	}
 
-	if (plan.staged_txns + plan.prepared_txns != 0) {
+	if (plan->staged_txns + plan->prepared_txns != 0) {
 		if (!abort_txns) {
 			fprintf(stderr,
 			        "rr_topic: %u open and %u prepared transactions use the topic: nothing was "
 			        "dropped\nrr_topic: run again with --abort-transactions --force to abort them "
 			        "and drop the topic\n",
-			        (unsigned) plan.staged_txns, (unsigned) plan.prepared_txns);
+			        (unsigned) plan->staged_txns, (unsigned) plan->prepared_txns);
 			rc = CLI_EXIT_FAIL;
 			goto out;
 		}
 
 		fprintf(stderr, "warning: the drop aborts %u open and %u prepared transactions\n",
-		        (unsigned) plan.staged_txns, (unsigned) plan.prepared_txns);
+		        (unsigned) plan->staged_txns, (unsigned) plan->prepared_txns);
 	}
 
 	if (!force) {
@@ -155,15 +157,15 @@ int topic_drop(int argc, char **argv)
 		goto out;
 	}
 
-	printf("dropped topic %s (id %u, log index %llu)\n", name, (unsigned) done.topic_id,
-	       (unsigned long long) done.log_index);
-	if (done.not_hosted) {
+	printf("dropped topic %s (id %u, log index %llu)\n", name, (unsigned) done->topic_id,
+	       (unsigned long long) done->log_index);
+	if (done->not_hosted) {
 		printf("removed %u ACL rules, %llu messages (counted by the dry run: the node that "
 		       "answered does not run the group)\n",
-		       (unsigned) done.acl_rules, (unsigned long long) plan.messages);
+		       (unsigned) done->acl_rules, (unsigned long long) plan_messages);
 	} else {
-		printf("removed %u ACL rules, %llu messages\n", (unsigned) done.acl_rules,
-		       (unsigned long long) done.messages);
+		printf("removed %u ACL rules, %llu messages\n", (unsigned) done->acl_rules,
+		       (unsigned long long) done->messages);
 	}
 
 out:

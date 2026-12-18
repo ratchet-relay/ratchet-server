@@ -140,9 +140,8 @@ static int setup_topic(void)
 	char key[160];
 	char ca[160];
 	rrc_conn_t *c = NULL;
-	rrc_acl_row_t rows[2] = {{.op = RRC_ACL_ADD}, {.op = RRC_ACL_ADD}};
-	rrc_topic_ext_change_t ch = {.expected_version = 1};
-	const char *names[] = {"rr_protobuf"};
+	tc_acl_row_t rows[2] = {{.op = RRC_ACL_ADD}, {.op = RRC_ACL_ADD}};
+	rrc_topic_ext_change_t *ch = NULL;
 	uint64_t version = 0;
 	rrc_acl_rule_t *rules = NULL;
 	size_t count = 0;
@@ -159,10 +158,10 @@ static int setup_topic(void)
 	rrc_options_free(o);
 
 	for (int attempt = 0; attempt < 300 && st != RRC_OK; attempt++) {
-		rrc_topic_options_t t = {0};
+		tc_topic_t t = {0};
 
 		t.encryption = RRC_ENC_OFF;
-		st = rrc_topic_create(c, "orders", &t, NULL);
+		st = tc_topic_create(c, "orders", &t, NULL);
 
 		if (st != RRC_OK) {
 			rr_clock_sleep_ms(50);
@@ -170,7 +169,7 @@ static int setup_topic(void)
 	}
 
 	CHECK(st == RRC_OK);
-	CHECK(rrc_topic_create(c, "plain", NULL, NULL) == RRC_OK);
+	CHECK(tc_topic_create(c, "plain", NULL, NULL) == RRC_OK);
 	CHECK(rrc_acl_list(c, NULL, &rules, &count, &version) == RRC_OK);
 	rrc_acl_free(rules);
 	snprintf(rows[0].rule.principal, sizeof(rows[0].rule.principal), "%s", TC_USER);
@@ -181,12 +180,14 @@ static int setup_topic(void)
 		rows[i].rule.actions = RRC_ACL_CONSUME;
 	}
 
-	CHECK(rrc_acl_change(c, version, rows, 2, NULL) == RRC_OK);
+	CHECK(tc_acl_change(c, version, rows, 2, NULL) == RRC_OK);
 	CHECK(tc_wait_allowed(TC_ADMIN, "orders", RRC_ACL_CONSUME) == 0);
-	ch.enable = names;
-	ch.enable_count = 1;
-	ch.force = 1;
-	CHECK(rrc_topic_ext(c, "orders", &ch, 0, NULL) == RRC_OK);
+	CHECK(rrc_topic_ext_change_new(&ch) == RRC_OK);
+	CHECK(rrc_topic_ext_change_set_expected_version(ch, 1) == RRC_OK);
+	CHECK(rrc_topic_ext_change_enable(ch, "rr_protobuf") == RRC_OK);
+	CHECK(rrc_topic_ext_change_set_force(ch, 1) == RRC_OK);
+	CHECK(rrc_topic_ext(c, "orders", ch, 0, NULL) == RRC_OK);
+	rrc_topic_ext_change_free(ch);
 	rrc_close(c);
 	return 0;
 }

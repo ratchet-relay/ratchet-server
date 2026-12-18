@@ -61,32 +61,40 @@ static rrc_status_t list_request(rrc_conn_t *c, rr_net_node_list_ok_t *ok)
 	return rr_net_node_list_ok_decode(reply, rlen, ok) == RR_OK ? RRC_OK : RRC_ERR_PROTOCOL;
 }
 
-void rrc_cluster_settings_default(rrc_cluster_settings_t *s)
-{
-	rr_net_settings_t d;
+static const rrc_cluster_settings_t SETTINGS_DEFAULTS = {
+    RR_NET_MAX_FRAME_BYTES_DEFAULT, RR_NET_MAX_INFLIGHT_APPENDS_DEFAULT, RR_NET_MIN_VOTERS_DEFAULT,
+    RR_NET_MAX_GROUPS_DEFAULT};
 
-	rr_net_settings_default(&d);
-	s->max_frame_bytes = d.max_frame_bytes;
-	s->max_inflight_appends = d.max_inflight_appends;
-	s->min_voters = d.min_voters;
-	s->max_groups = d.max_groups;
+const rrc_cluster_settings_t *rrc_cluster_settings_defaults(void)
+{
+	return &SETTINGS_DEFAULTS;
 }
 
-rrc_status_t rrc_cluster_settings(rrc_conn_t *c, rrc_cluster_settings_t *s)
+rrc_status_t rrc_cluster_settings(rrc_conn_t *c, const rrc_cluster_settings_t **out)
 {
 	rr_net_node_list_ok_t ok;
 
-	if (c == NULL || s == NULL) {
+	if (out != NULL) {
+		*out = NULL;
+	}
+
+	if (c == NULL) {
 		return RRC_ERR_ARG;
 	}
 
 	rrc_status_t rc = list_request(c, &ok);
 
 	if (rc == RRC_OK) {
+		rrc_cluster_settings_t *s = &c->result.u.settings;
+
 		s->max_frame_bytes = ok.settings.max_frame_bytes;
 		s->max_inflight_appends = ok.settings.max_inflight_appends;
 		s->min_voters = ok.settings.min_voters;
 		s->max_groups = ok.settings.max_groups;
+
+		if (out != NULL) {
+			*out = s;
+		}
 	}
 
 	return rc;

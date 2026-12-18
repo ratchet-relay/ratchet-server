@@ -35,30 +35,37 @@ static rrc_status_t found_reply(rrc_conn_t *c, uint8_t type, const uint8_t *body
 	return RRC_OK;
 }
 
-rrc_status_t rrc_found_prepare(rrc_conn_t *c, unsigned voters,
-                               const rrc_cluster_settings_t *settings,
-                               const rrc_found_node_t *nodes, size_t count, uint32_t *digest)
+rrc_status_t rrc_found_prepare(rrc_conn_t *c, unsigned voters, const rrc_found_settings_t *settings,
+                               const rrc_node_addrs_t *nodes, uint32_t *digest)
+{
+	if (settings != NULL && settings->values.min_voters > voters) {
+		return RRC_ERR_ARG;
+	}
+
+	return rrci_found_prepare(c, voters, settings, nodes, digest);
+}
+
+rrc_status_t rrci_found_prepare(rrc_conn_t *c, unsigned voters,
+                                const rrc_found_settings_t *settings, const rrc_node_addrs_t *nodes,
+                                uint32_t *digest)
 {
 	rr_net_found_prepare_t m = {0};
 	uint8_t body[RR_NET_FOUND_PREPARE_MAX];
 	size_t len = 0;
 
 	if (c == NULL || settings == NULL || nodes == NULL || digest == NULL ||
-	    count < RRC_FOUND_NODES_MIN || count > RRC_FOUND_NODES_MAX || voters > count) {
+	    nodes->count < RRC_FOUND_NODES_MIN || voters > nodes->count) {
 		return RRC_ERR_ARG;
 	}
 
 	m.request_id = c->next_id++;
 	m.voters = (uint8_t) voters;
-	m.count = (uint8_t) count;
-	m.settings.max_frame_bytes = settings->max_frame_bytes;
-	m.settings.max_inflight_appends = settings->max_inflight_appends;
-	m.settings.min_voters = settings->min_voters;
-	m.settings.max_groups = settings->max_groups;
+	m.count = (uint8_t) nodes->count;
+	m.settings = settings->values;
 
-	for (size_t i = 0; i < count; i++) {
-		m.nodes[i].port = nodes[i].port;
-		snprintf(m.nodes[i].host, sizeof(m.nodes[i].host), "%s", nodes[i].host);
+	for (size_t i = 0; i < nodes->count; i++) {
+		m.nodes[i].port = nodes->addr[i].port;
+		snprintf(m.nodes[i].host, sizeof(m.nodes[i].host), "%s", nodes->addr[i].host);
 	}
 
 	if (rr_net_found_prepare_encode(&m, body, &len) != RR_OK) {

@@ -11,13 +11,17 @@ _Static_assert((int) RRC_SRV_NOT_VOTER == (int) RR_NET_ERR_NOT_VOTER &&
                "the public error codes are the wire codes");
 
 rrc_status_t rrc_leader_transfer(rrc_conn_t *c, const char *group, const char *host, uint16_t port,
-                                 rrc_leader_transfer_t *out)
+                                 const rrc_leader_transfer_t **out)
 {
 	rr_net_leader_transfer_t m = {0};
 	uint8_t body[RR_NET_LEADER_TRANSFER_FIXED + RR_NET_HOST_MAX + RR_NET_TOPIC_NAME_BYTES];
 	uint8_t reply[RRC_REPLY_MAX];
 	size_t len = 0;
 	size_t rlen = 0;
+
+	if (out != NULL) {
+		*out = NULL;
+	}
 
 	if (c == NULL || group == NULL || strlen(group) > RR_NET_TOPIC_NAME_BYTES ||
 	    (host != NULL && strlen(host) > RR_NET_HOST_MAX) || (host == NULL) != (port == 0)) {
@@ -47,9 +51,11 @@ rrc_status_t rrc_leader_transfer(rrc_conn_t *c, const char *group, const char *h
 		return RRC_ERR_PROTOCOL;
 	}
 
+	c->result.u.transfer.node_id = ok.node_id;
+	c->result.u.transfer.term = ok.term;
+
 	if (out != NULL) {
-		out->node_id = ok.node_id;
-		out->term = ok.term;
+		*out = &c->result.u.transfer;
 	}
 
 	return RRC_OK;

@@ -3,18 +3,21 @@
 # The client code once, for the shared library and for rr_bench, which links it statically.
 add_library(rr_client_objs OBJECT
 	client_acl.c
+	client_acl_batch.c
 	client_connect.c
 	client_consumer.c
 	client_error.c
 	client_ext.c
 	client_found.c
 	client_found_join.c
+	client_found_settings.c
 	client_found_wait.c
 	client_group.c
 	client_leader.c
 	client_health.c
 	client_member.c
 	client_node.c
+	client_node_addrs.c
 	client_options.c
 	client_link.c
 	client_message.c
@@ -23,6 +26,7 @@ add_library(rr_client_objs OBJECT
 	client_request.c
 	client_sample.c
 	client_topic.c
+	client_topic_options.c
 	client_txn.c
 	client_version.c)
 set_target_properties(rr_client_objs PROPERTIES POSITION_INDEPENDENT_CODE ON)

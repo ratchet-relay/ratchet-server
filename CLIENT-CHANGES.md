@@ -38,6 +38,61 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-17 · PR TBD · C API: admin inputs are objects, admin results are read by pointer
+
+- Inputs that were structs the caller filled are now opaque objects, each with `_new`, `_free`
+  (safe with NULL) and one setter per value. A setter returns `RRC_ERR_ARG` for a NULL object or a
+  bad value and keeps the old value then; strings are copied, so the caller's buffers may go at
+  once. One object may serve many calls. Impact: required: code that declares or fills these
+  structs no longer compiles.
+  - `rrc_topic_options_t` (for `rrc_topic_create`): `rrc_topic_options_set_partitions`,
+    `_set_max_message_bytes`, `_set_segment_bytes`, `_set_retention_ms`, `_set_encryption`
+    (`RRC_ENC_DEFAULT`, `RRC_ENC_ON` or `RRC_ENC_OFF`), `_add_extension` (1 to `RRC_EXT_NAME_MAX`
+    bytes, at most `RRC_EXTS_MAX`), `_set_force` and `_set_group(opts, group, create)` (a valid
+    topic name, or NULL with create 0 for the default group).
+  - `rrc_topic_change_t` (for `rrc_topic_alter`): `rrc_topic_change_set_expected_version` (not 0),
+    `_set_retention_ms`, `_set_max_message_bytes` and `_set_segment_bytes`. Each value setter also
+    marks the value as changed: the `mask` field is gone.
+  - `rrc_topic_ext_change_t` (for `rrc_topic_ext`): `rrc_topic_ext_change_set_expected_version`
+    (not 0), `_enable`, `_disable` (a name already in either list is refused) and `_set_force`.
+  - `rrc_acl_batch_t` replaces the `rrc_acl_row_t` array of `rrc_acl_change`, whose rows and count
+    arguments become one batch: `rrc_acl_batch_new`, `rrc_acl_batch_add(batch, op, principal,
+    topic, actions)` and `rrc_acl_batch_free`. A row is checked when it is added, by the rule the
+    server applies; the row above `RRC_ACL_BATCH_MAX` is refused. `rrc_acl_row_t` is removed.
+  - `rrc_node_addrs_t` replaces the `rrc_found_node_t` array and count of `rrc_found_prepare`,
+    `rrc_found_wait` and `rrc_consumer_options_t.nodes`: `rrc_node_addrs_new`,
+    `rrc_node_addrs_add(addrs, host, port)` and `rrc_node_addrs_free`, at most
+    `RRC_NODE_ADDRS_MAX` (16). `rrc_found_node_t` and `rrc_consumer_options_t.node_count` are
+    removed.
+  - `rrc_found_settings_t` replaces the `rrc_cluster_settings_t` input of `rrc_found_prepare`:
+    `rrc_found_settings_new` fills the defaults, `rrc_found_settings_set_max_frame_bytes`,
+    `_set_max_inflight_appends`, `_set_min_voters` and `_set_max_groups` take the ranges of the
+    `RRC_*_MIN` and `RRC_*_MAX` constants.
+- `rrc_cluster_settings_default(rrc_cluster_settings_t *)` is replaced by
+  `const rrc_cluster_settings_t *rrc_cluster_settings_defaults(void)`: the values a new
+  `rrc_found_settings_t` holds, owned by the library, never NULL. Impact: required.
+- Admin results are read by pointer: the out argument is `const T **` and points at a result that
+  the connection owns. It stays valid until the next request on that connection or `rrc_close`;
+  copy what you keep. `*out` is NULL when the call fails, and out may be NULL. This covers
+  `rrc_topic_create` (`rrc_topic_created_t`), `rrc_topic_drop` (`rrc_topic_drop_info_t`),
+  `rrc_topic_alter` (`rrc_topic_alter_info_t`), `rrc_topic_ext` (`rrc_topic_ext_info_t`),
+  `rrc_ext_call` (`rrc_ext_result_t`), `rrc_leader_transfer` (`rrc_leader_transfer_t`),
+  `rrc_acl_change` (`rrc_acl_changed_t`), `rrc_cluster_settings` (`rrc_cluster_settings_t`) and
+  `rrc_found_joiner` (`rrc_found_joiner_t`, set whatever the status once the member list was
+  read). `rrc_topic_drop_info_t.group` and `rrc_ext_result_t.text` are now `const char *` into
+  the same result. Impact: required.
+- `rrc_found_wait` gives `rrc_found_wait_t **out`, a result the library allocates on `RRC_OK` and
+  `RRC_ERR_TIMEOUT` and `rrc_found_wait_free` releases (safe with NULL). Its per-node fields
+  `answered`, `listed` and `reported` are `uint32_t` masks, bit i for the node added i-th, in
+  place of the `node[]` array of flags. Impact: required.
+- Behavior: `rrc_found_prepare` now returns `RRC_ERR_ARG` for `min_voters` above voters, as it was
+  documented to; before, the request was sent. `rrc_found_joiner` takes a NULL out; before, it
+  returned `RRC_ERR_ARG`. `rrc_topic_alter` and `rrc_topic_ext` return `RRC_ERR_ARG` for a change
+  with no expected version; before, version 0 was sent. A consumer node is checked as a founding
+  node is: a host with a character that no host name or address has, or an address already in the
+  list, is refused by `rrc_node_addrs_add`; before, `rrc_consumer_open` checked only for an empty
+  host and port 0. Impact: none for valid input.
+
 ### 2026-12-17 · PR 333 · C API: the connection options are an opaque object
 
 - `rrc_options_t` is no longer a struct the caller fills: it is an opaque object. Make one with

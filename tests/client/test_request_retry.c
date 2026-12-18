@@ -52,7 +52,7 @@ static int run_drop(fs_t *fs, const fs_step_t *steps, size_t count, uint32_t max
 {
 	rrc_options_t *o = NULL;
 	rrc_conn_t *c = NULL;
-	rrc_topic_drop_info_t info;
+	const rrc_topic_drop_info_t *info = NULL;
 
 	CHECK(fs_start(fs, FAKE "/server.crt", FAKE "/server.key", FAKE "/ca.crt", steps, count) == 0);
 	CHECK(rrc_options_new(&o) == RRC_OK);
@@ -182,7 +182,7 @@ static int test_timeout_reopens(void)
 	fs_t fs;
 	rrc_options_t *o = NULL;
 	rrc_conn_t *c = NULL;
-	rrc_topic_drop_info_t info;
+	const rrc_topic_drop_info_t *info = NULL;
 
 	CHECK(listen_here(&fs) == 0);
 
@@ -212,7 +212,7 @@ static int test_stale_error_read_timeout(void)
 	fs_t fs;
 	rrc_options_t *o = NULL;
 	rrc_conn_t *c = NULL;
-	rrc_topic_drop_info_t info;
+	const rrc_topic_drop_info_t *info = NULL;
 
 	CHECK(listen_here(&fs) == 0);
 

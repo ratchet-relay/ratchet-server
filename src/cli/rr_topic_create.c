@@ -51,10 +51,70 @@ static int bad_value(const char *option, const char *value)
 	return CLI_EXIT_USAGE;
 }
 
-/* Print why the server refused the group. Returns 0 when the error is about something else. */
-static int report_group(rrc_conn_t *c, const rrc_topic_options_t *topic)
+/* The options as given; the library object is built from them just before the create. */
+typedef struct create_args {
+	uint32_t partitions;
+	uint64_t max_message_bytes;
+	uint64_t segment_bytes;
+	uint64_t retention_ms;
+	uint8_t encryption;
+	const char *exts[RRC_EXTS_MAX];
+	size_t extension_count;
+	int force;
+	const char *group;
+	int create_group;
+} create_args_t;
+
+static rrc_status_t build_options(const create_args_t *a, rrc_topic_options_t **out)
 {
-	rrc_cluster_settings_t s;
+	rrc_topic_options_t *o = NULL;
+	rrc_status_t st = rrc_topic_options_new(&o);
+
+	if (st == RRC_OK) {
+		st = rrc_topic_options_set_partitions(o, a->partitions);
+	}
+
+	if (st == RRC_OK) {
+		st = rrc_topic_options_set_max_message_bytes(o, a->max_message_bytes);
+	}
+
+	if (st == RRC_OK) {
+		st = rrc_topic_options_set_segment_bytes(o, a->segment_bytes);
+	}
+
+	if (st == RRC_OK) {
+		st = rrc_topic_options_set_retention_ms(o, a->retention_ms);
+	}
+
+	if (st == RRC_OK) {
+		st = rrc_topic_options_set_encryption(o, a->encryption);
+	}
+
+	for (size_t i = 0; st == RRC_OK && i < a->extension_count; i++) {
+		st = rrc_topic_options_add_extension(o, a->exts[i]);
+	}
+
+	if (st == RRC_OK) {
+		st = rrc_topic_options_set_force(o, a->force);
+	}
+
+	if (st == RRC_OK && a->group != NULL) {
+		st = rrc_topic_options_set_group(o, a->group, a->create_group);
+	}
+
+	if (st != RRC_OK) {
+		rrc_topic_options_free(o);
+		o = NULL;
+	}
+
+	*out = o;
+	return st;
+}
+
+/* Print why the server refused the group. Returns 0 when the error is about something else. */
+static int report_group(rrc_conn_t *c, const create_args_t *topic)
+{
+	const rrc_cluster_settings_t *s = NULL;
 
 	if (topic->group == NULL) {
 		return 0;
@@ -82,7 +142,7 @@ static int report_group(rrc_conn_t *c, const rrc_topic_options_t *topic)
 			if (rrc_cluster_settings(c, &s) == RRC_OK) {
 				fprintf(stderr,
 				        "rr_topic: the cluster has no room for a group (max_groups = %llu)\n",
-				        (unsigned long long) s.max_groups);
+				        (unsigned long long) s->max_groups);
 			} else {
 				fputs("rr_topic: the cluster has no room for a group (see max_groups in rr_cluster "
 				      "show-settings)\n",
@@ -111,10 +171,10 @@ int topic_create(int argc, char **argv)
 	    CLI_COMMON_LONG_OPTIONS,
 	    {NULL, 0, NULL, 0}};
 	cli_conn_opts_t conn;
-	rrc_topic_options_t topic = {0};
-	rrc_topic_created_t made = {0};
+	create_args_t topic = {0};
+	rrc_topic_options_t *opts = NULL;
+	const rrc_topic_created_t *made = NULL;
 	rrc_conn_t *c = NULL;
-	const char *exts[RRC_EXTS_MAX];
 	uint64_t v = 0;
 	int code;
 
@@ -174,8 +234,7 @@ int topic_create(int argc, char **argv)
 					return bad_value("extension", optarg);
 				}
 
-				exts[topic.extension_count++] = optarg;
-				topic.extensions = exts;
+				topic.exts[topic.extension_count++] = optarg;
 				break;
 			case OPT_FORCE:
 				topic.force = 1;
@@ -228,9 +287,13 @@ int topic_create(int argc, char **argv)
 		return rc;
 	}
 
-	rrc_status_t st = RRC_OK;
+	rrc_status_t st = build_options(&topic, &opts);
 
-	CLI_RETRY(st, c, rrc_topic_create(c, argv[optind], &topic, &made));
+	if (st == RRC_OK) {
+		CLI_RETRY(st, c, rrc_topic_create(c, argv[optind], opts, &made));
+	}
+
+	rrc_topic_options_free(opts);
 
 	if (st == RRC_ERR_SERVER && rrc_last_server_error(c) == RRC_SRV_EXT_MISSING) {
 		fputs("rr_topic: a node has not loaded the extension: no topic was created\n"
@@ -243,8 +306,8 @@ int topic_create(int argc, char **argv)
 	} else if (st != RRC_OK) {
 		rc = cli_report("rr_topic", c, st);
 	} else {
-		printf("created topic %s (id %u, log index %llu)\n", argv[optind], (unsigned) made.topic_id,
-		       (unsigned long long) made.log_index);
+		printf("created topic %s (id %u, log index %llu)\n", argv[optind],
+		       (unsigned) made->topic_id, (unsigned long long) made->log_index);
 	}
 
 	rrc_close(c);

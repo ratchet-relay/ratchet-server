@@ -2,7 +2,6 @@
 
 #include <string.h>
 
-#include "net_address_internal.h"
 #include "ratchet/core/endian.h"
 #include "ratchet/net/client_frame.h"
 

@@ -5,6 +5,7 @@
 
 #include <stdint.h>
 
+#include "ratchet/client/rr_client.h"
 #include "ratchet/server/server.h"
 #include "testpki.h"
 
@@ -93,5 +94,34 @@ void tc_node_uri(int i, char *out, size_t cap);
 void tc_cert_path(const char *who, char *out, size_t cap);
 void tc_key_path(const char *who, char *out, size_t cap);
 void tc_ca_path(char *out, size_t cap);
+
+/* The settings of a new topic, set field by field as the tests do; 0 keeps a default. */
+typedef struct tc_topic {
+	uint32_t partitions;
+	uint64_t max_message_bytes;
+	uint64_t segment_bytes;
+	uint64_t retention_ms;
+	uint8_t encryption;
+	const char *const *extensions;
+	size_t extension_count;
+	int force;
+	const char *group;
+	int create_group;
+} tc_topic_t;
+
+/* rrc_topic_create with t (may be NULL) as an options object; a refused setting gives its status.
+ */
+rrc_status_t tc_topic_create(rrc_conn_t *c, const char *name, const tc_topic_t *t,
+                             const rrc_topic_created_t **out);
+
+/* A row of an ACL change, set field by field as the tests do. */
+typedef struct tc_acl_row {
+	uint8_t op; /* RRC_ACL_ADD, RRC_ACL_REMOVE or RRC_ACL_REMOVE_PRINCIPAL */
+	rrc_acl_rule_t rule;
+} tc_acl_row_t;
+
+/* rrc_acl_change with the rows put into a batch; a row the batch refuses gives its status. */
+rrc_status_t tc_acl_change(rrc_conn_t *c, uint64_t version, const tc_acl_row_t *rows, size_t count,
+                           const rrc_acl_changed_t **out);
 
 #endif

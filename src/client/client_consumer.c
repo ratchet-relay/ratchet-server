@@ -34,7 +34,7 @@ struct rrc_consumer {
 	uint64_t first_ping_us; /* the first PING since the last frame */
 	uint64_t ping_token;
 	size_t round_start; /* where the next round starts in the order of round_addr */
-	rrc_found_node_t *nodes;
+	rrci_addr_t *nodes;
 	size_t node_count;
 	int skipped;  /* a seek read past a batch that the server counts as sent */
 	int stopping; /* the node that served last pushed STOPPING: the next round leaves it out */
@@ -68,32 +68,13 @@ static int name_valid(const char *s, size_t max)
 	return s != NULL && s[0] != '\0' && strlen(s) <= max;
 }
 
-static int nodes_valid(const rrc_consumer_options_t *copts)
-{
-	if (copts->node_count > RRC_CONSUMER_NODES_MAX ||
-	    (copts->nodes == NULL && copts->node_count != 0)) {
-		return 0;
-	}
-
-	for (size_t i = 0; i < copts->node_count; i++) {
-		const rrc_found_node_t *n = &copts->nodes[i];
-
-		if (n->port == 0 || n->host[0] == '\0' || memchr(n->host, '\0', sizeof(n->host)) == NULL) {
-			return 0;
-		}
-	}
-
-	return 1;
-}
-
 static int copts_valid(const rrc_consumer_options_t *copts)
 {
 	return copts == NULL ||
 	       (copts->batch_max_messages <= RRC_BATCH_MESSAGES_MAX &&
 	        copts->start <= RRC_START_LATEST &&
 	        (copts->keepalive_ms == 0 || (copts->keepalive_ms >= RRC_CONSUMER_KEEPALIVE_MIN_MS &&
-	                                      copts->keepalive_ms <= RRC_CONSUMER_KEEPALIVE_MAX_MS)) &&
-	        nodes_valid(copts));
+	                                      copts->keepalive_ms <= RRC_CONSUMER_KEEPALIVE_MAX_MS)));
 }
 
 /* The codes after which the same subscribe can never work again. */
@@ -217,15 +198,17 @@ static rrc_status_t keep_options(rrc_consumer_t *c, const rrc_options_t *opts, c
 		c->keepalive_ms = copts->keepalive_ms;
 	}
 
-	if (copts->node_count != 0) {
-		c->nodes = rr_alloc(RR_MEM_CLIENT, copts->node_count * sizeof(rrc_found_node_t));
+	if (copts->nodes != NULL && copts->nodes->count != 0) {
+		size_t n = copts->nodes->count;
+
+		c->nodes = rr_alloc(RR_MEM_CLIENT, n * sizeof(rrci_addr_t));
 
 		if (c->nodes == NULL) {
 			return RRC_ERR_NOMEM;
 		}
 
-		memcpy(c->nodes, copts->nodes, copts->node_count * sizeof(rrc_found_node_t));
-		c->node_count = copts->node_count;
+		memcpy(c->nodes, copts->nodes->addr, n * sizeof(rrci_addr_t));
+		c->node_count = n;
 	}
 
 	return RRC_OK;
