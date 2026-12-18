@@ -7728,6 +7728,9 @@ static int test_owner_node_stop(void)
 	CHECK(read_until(&a, 1, 6, &flagged) == 0);
 	CHECK(send_ack(&a, ok.subscription_id, ok.generation, 4) == 0);
 
+	/* The ack reaches the log before the standby subscribes: the probe must not wait in line. */
+	CHECK(wait_cursor_on(ports_f[1], "app", 4, 10000) == 0);
+
 	/* A second consumer on the other follower waits as a standby. */
 	CHECK(connect_as(&b, ports_f[1], "user") == 0);
 
@@ -7745,14 +7748,20 @@ static int test_owner_node_stop(void)
 	CHECK(r.type == RR_NET_FRAME_SUBSCRIBE_OK);
 	CHECK(rr_net_subscribe_ok_decode(r.body, r.len, &ok_b) == RR_OK);
 
-	/* The ack reaches the log, then the node of the first consumer stops with no release. */
-	sleep_ms(500);
+	/* The node of the first consumer stops with no release. */
 	stop_node(idx_f[0]);
 	rrt_client_close(&a);
 
 	/* After owner_timeout the standby gets the role: it starts at 5, in the next generation. */
 	CHECK(recv_delivered(&b, &d) == 0);
 	CHECK(d.count >= 1);
+
+	if (d.seq[0] != 5) {
+		fprintf(stderr, "standby starts at %llu (%u messages), generation %u after %u\n",
+		        (unsigned long long) d.seq[0], (unsigned) d.count, (unsigned) d.generation,
+		        (unsigned) ok.generation);
+	}
+
 	CHECK(d.seq[0] == 5);
 	CHECK(d.generation == ok.generation + 1u);
 	CHECK(send_ack(&b, ok_b.subscription_id, d.generation, 6) == 0);
