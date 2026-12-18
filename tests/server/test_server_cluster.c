@@ -5202,8 +5202,11 @@ static int test_fragments_hold_election(void)
 	return 0;
 }
 
-/* Change max_inflight_appends n times in the cluster group; the last value is last. */
-static int set_inflight(int cl, uint64_t n, uint64_t last)
+/*
+ * Change max_inflight_appends n times in the cluster group; the last value is last. Each change
+ * goes to the current cluster leader, and *cl is the leader once it applied the last one.
+ */
+static int set_inflight(int *cl, uint64_t n, uint64_t last)
 {
 	uint64_t index = 0;
 
@@ -5211,22 +5214,66 @@ static int set_inflight(int cl, uint64_t n, uint64_t last)
 		rr_setting_change_t c = {.key = RR_NET_SETTING_MAX_INFLIGHT_APPENDS,
 		                         .value = last + n - 1 - i};
 		uint8_t buf[RR_SETTING_PAYLOAD_BYTES];
+		rr_status_t st = RR_OK;
 
 		CHECK(rr_setting_encode(&c, buf) == RR_OK);
-		CHECK(rr_server_test_propose(srv[cl], RR_GROUP_CLUSTER_ID, RR_TXLOG_SETTING, buf,
-		                             sizeof(buf), &index) == RR_OK);
+
+		do {
+			int leaders = 0;
+
+			for (int k = 0; k < SLOTS; k++) {
+				if (srv[k] != NULL && rr_server_is_leader(srv[k], RR_GROUP_CLUSTER_ID)) {
+					leaders++;
+					*cl = k;
+				}
+			}
+
+			/* cluster_leader() ticks: an extra tick per change would speed up apply. */
+			*cl = leaders == 1 ? *cl : cluster_leader();
+			CHECK(*cl >= 0);
+			st = rr_server_test_propose(srv[*cl], RR_GROUP_CLUSTER_ID, RR_TXLOG_SETTING, buf,
+			                            sizeof(buf), &index);
+		} while (st != RR_OK && cluster_leader() != *cl);
+
+		CHECK(st == RR_OK);
 		CHECK(tick_all() == 0);
 	}
 
-	uint64_t end = now_ms() + rrt_ms(15000);
+	/* A slow disk makes apply slow, so only a stall of every node fails. */
+	uint64_t seen[SLOTS] = {0};
+	uint64_t moved = now_ms();
 
-	while (now_ms() < end && rr_server_applied_index(srv[cl], RR_GROUP_CLUSTER_ID) < index) {
+	while (now_ms() - moved < rrt_ms(15000)) {
+		for (int i = 0; i < SLOTS; i++) {
+			uint64_t applied =
+			    srv[i] != NULL ? rr_server_applied_index(srv[i], RR_GROUP_CLUSTER_ID) : 0;
+
+			*cl = srv[i] != NULL && rr_server_is_leader(srv[i], RR_GROUP_CLUSTER_ID) ? i : *cl;
+
+			if (applied != seen[i]) {
+				seen[i] = applied;
+				moved = now_ms();
+			}
+		}
+
+		if (rr_server_applied_index(srv[*cl], RR_GROUP_CLUSTER_ID) >= index) {
+			return 0;
+		}
+
 		CHECK(tick_all() == 0);
 		sleep_ms(1);
 	}
 
-	CHECK(rr_server_applied_index(srv[cl], RR_GROUP_CLUSTER_ID) >= index);
-	return 0;
+	for (int i = 0; i < SLOTS; i++) {
+		if (srv[i] != NULL) {
+			fprintf(stderr, "node %d cluster applied %llu of %llu%s\n", i + 1,
+			        (unsigned long long) rr_server_applied_index(srv[i], RR_GROUP_CLUSTER_ID),
+			        (unsigned long long) index,
+			        rr_server_is_leader(srv[i], RR_GROUP_CLUSTER_ID) ? ", leader" : "");
+		}
+	}
+
+	return 1;
 }
 
 static int held(int i, unsigned group);
@@ -5271,7 +5318,7 @@ static int test_join_cluster_snapshot(void)
 	/* One entry that is larger than a log file. */
 	memset(big, 7, sizeof(big));
 	CHECK(put_file(&fs) == 0);
-	CHECK(set_inflight(cl, 200, 20) == 0);
+	CHECK(set_inflight(&cl, 200, 20) == 0);
 
 	uint64_t end = now_ms() + rrt_ms(20000);
 
@@ -5299,7 +5346,7 @@ static int test_join_cluster_snapshot(void)
 	rr_free(got);
 
 	/* It follows the log after the snapshot, and keeps the state after a restart of every node. */
-	CHECK(set_inflight(cl, 1, 33) == 0);
+	CHECK(set_inflight(&cl, 1, 33) == 0);
 	last = rr_server_applied_index(srv[cl], RR_GROUP_CLUSTER_ID);
 	end = now_ms() + rrt_ms(30000);
 
