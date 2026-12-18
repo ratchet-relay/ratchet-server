@@ -3642,18 +3642,21 @@ static rrc_status_t send_n(rrc_conn_t *c, const char *topic, uint32_t n, uint8_t
 	return rrc_publish_send(c, topic, id, key, strlen(key), value, strlen(value), NULL, 0, n);
 }
 
-/* Poll until want answers are in out, or 20 s pass. */
+/* Poll until want answers are copied into out, or 20 s pass. */
 static int poll_answers(rrc_conn_t *c, rrc_publish_done_t *out, size_t want)
 {
 	size_t got = 0;
 	uint64_t end = now_ms() + 20000u;
 
 	while (got < want) {
-		size_t n = 0;
+		const rrc_publish_done_t *d = NULL;
 
 		CHECK(now_ms() < end);
-		CHECK(rrc_publish_poll(c, 1000, out + got, want - got, &n) == RRC_OK);
-		got += n;
+		CHECK(rrc_publish_poll(c, 1000, &d) == RRC_OK);
+
+		if (d != NULL) {
+			out[got++] = *d;
+		}
 	}
 
 	return 0;

@@ -451,7 +451,10 @@ rrc_status_t rrc_topic_drop(rrc_conn_t *conn, const char *name, int dry_run,
 #define RRC_HEADERS_MAX 8u             /* the most headers a client may publish on one message */
 #define RRC_HEADER_BROKER_PREFIX "rr." /* in any case of its letters: the broker's names */
 
-/* A message header. In a consumed message the name is not NUL-terminated. */
+/*
+ * A message header. In a consumed message the name is not NUL-terminated. This struct never
+ * changes, like struct iovec: callers may build arrays of it.
+ */
 typedef struct rrc_header {
 	const char *name;
 	size_t name_len;
@@ -490,7 +493,7 @@ rrc_status_t rrc_publish(rrc_conn_t *conn, const char *topic, const uint8_t *id,
  * answers that were not polled.
  */
 
-/* The answer to one sent publish. */
+/* The answer to one sent publish. The library owns it: read it by pointer. Members only grow. */
 typedef struct rrc_publish_done {
 	uint64_t tag;         /* the tag given to rrc_publish_send */
 	int status;           /* RRC_OK, or why the message may not be stored: see below */
@@ -511,17 +514,16 @@ rrc_status_t rrc_publish_send(rrc_conn_t *conn, const char *topic, const uint8_t
                               const rrc_header_t *headers, size_t header_count, uint64_t tag);
 
 /*
- * Give up to cap answers into out, in send order, and their number in *count. Waits up to wait_ms
- * for the first one only; returns at once when none is unanswered. Statuses of an answer:
- * RRC_ERR_SERVER (server_error), RRC_ERR_REJECTED (reject_code; the extension and text of the last
- * one given are rrc_last_rejection), RRC_ERR_REDIRECT (the node of the last one given is
- * rrc_redirect_target; the link stays open), and RRC_ERR_IO, RRC_ERR_TIMEOUT or RRC_ERR_PROTOCOL
- * when the link was lost or closed: the outcome is unknown, so publish again with the same id
- * (RRC_PUBLISH_CONFLICT means it was stored). After a lost link, the next send opens it again.
- * Returns RRC_ERR_ARG for a NULL argument or cap 0, else RRC_OK.
+ * Give the next answer, in send order, in *out. Waits up to wait_ms for it; returns at once when
+ * none is unanswered. *out is NULL when no answer came. The answer stays valid until the next
+ * rrc_publish_poll or rrc_close; sends and other calls on the connection leave it. Statuses of an
+ * answer: RRC_ERR_SERVER (server_error), RRC_ERR_REJECTED (reject_code; the extension and text are
+ * rrc_last_rejection), RRC_ERR_REDIRECT (the node is rrc_redirect_target; the link stays open), and
+ * RRC_ERR_IO, RRC_ERR_TIMEOUT or RRC_ERR_PROTOCOL when the link was lost or closed: the outcome is
+ * unknown, so publish again with the same id (RRC_PUBLISH_CONFLICT means it was stored). After a
+ * lost link, the next send opens it again. Returns RRC_ERR_ARG for a NULL conn or out, else RRC_OK.
  */
-rrc_status_t rrc_publish_poll(rrc_conn_t *conn, uint32_t wait_ms, rrc_publish_done_t *out,
-                              size_t cap, size_t *count);
+rrc_status_t rrc_publish_poll(rrc_conn_t *conn, uint32_t wait_ms, const rrc_publish_done_t **out);
 
 /* Sent publishes whose answer rrc_publish_poll has not given yet. */
 size_t rrc_publish_pending(const rrc_conn_t *conn);

@@ -39,7 +39,8 @@ enum {
 	OPT_BATCH_MAX,
 	OPT_BATCH_BYTES,
 	OPT_IDLE,
-	OPT_WRITERS
+	OPT_WRITERS,
+	OPT_CLIENT
 };
 
 /* The options that every measured command takes. */
@@ -412,6 +413,13 @@ static void publish_usage(FILE *out)
 	             "                           with --txn=on (default 1)\n"
 	             "      --ack=commit|none    none: a publish alone gets no reply; not with\n"
 	             "                           --txn=on (default commit)\n"
+	             "      --client=frames|library\n"
+	             "                           library: send through librr_client's\n"
+	             "                           rrc_publish_send and rrc_publish_poll, one\n"
+	             "                           message per request; not with --txn=on or\n"
+	             "                           --ack=none, and --inflight at most the node's\n"
+	             "                           client_max_in_flight (default frames: rr_bench\n"
+	             "                           builds the frames)\n"
 	             "  -S, --seed=N             seed of the message values (default 1)\n"
 	             "      --interval=DURATION  print a JSON latency line for each interval of\n"
 	             "                           DURATION, 100ms to 1h (default: none)\n"
@@ -775,6 +783,9 @@ static int take_publish(bench_publish_t *c, cli_conn_opts_t *conn, int code, con
 		case OPT_ACK:
 			c->ack_none = strcmp(arg, "none") == 0;
 			return c->ack_none || strcmp(arg, "commit") == 0 ? 0 : -1;
+		case OPT_CLIENT:
+			c->library = strcmp(arg, "library") == 0;
+			return c->library || strcmp(arg, "frames") == 0 ? 0 : -1;
 		case 'S':
 			return cli_parse_u64(arg, &c->seed);
 		case OPT_INTERVAL:
@@ -1424,6 +1435,7 @@ int bench_publish(int argc, char **argv)
 	    {"txn", required_argument, NULL, OPT_TXN},
 	    {"batch", required_argument, NULL, OPT_BATCH},
 	    {"ack", required_argument, NULL, OPT_ACK},
+	    {"client", required_argument, NULL, OPT_CLIENT},
 	    {"seed", required_argument, NULL, 'S'},
 	    {"interval", required_argument, NULL, OPT_INTERVAL},
 	    {"output", required_argument, NULL, 'o'},
@@ -1483,8 +1495,10 @@ int bench_publish(int argc, char **argv)
 		return CLI_EXIT_FAIL;
 	}
 
-	code = finish(c->ack_none ? "publish (ack none)" : "publish", "publish", argc, argv, true,
-	              &o.run, &r);
+	const char *label = c->library ? "publish (library)" : "publish";
+
+	code =
+	    finish(c->ack_none ? "publish (ack none)" : label, "publish", argc, argv, true, &o.run, &r);
 	return code == CLI_EXIT_OK && (r.pub.errors > 0 || r.pub.conflicts > 0) ? CLI_EXIT_FAIL : code;
 }
 

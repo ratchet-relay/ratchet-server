@@ -157,18 +157,17 @@ static rrc_status_t answer(rrc_conn_t *c, uint8_t type, size_t len, uint32_t req
 	return RRC_ERR_PROTOCOL;
 }
 
-rrc_status_t rrc_publish_poll(rrc_conn_t *c, uint32_t wait_ms, rrc_publish_done_t *out, size_t cap,
-                              size_t *count)
+rrc_status_t rrc_publish_poll(rrc_conn_t *c, uint32_t wait_ms, const rrc_publish_done_t **out)
 {
-	if (c == NULL || out == NULL || cap == 0 || count == NULL) {
+	if (c == NULL || out == NULL) {
 		return RRC_ERR_ARG;
 	}
 
-	size_t n = 0;
+	*out = NULL;
 
-	while (n < cap && c->pub_count != 0) {
+	while (c->pub_count != 0) {
 		const rrci_pub_slot_t *s = &c->pub_ring[c->pub_head];
-		rrc_publish_done_t *done = &out[n];
+		rrc_publish_done_t *done = &c->pub_done;
 
 		memset(done, 0, sizeof(*done));
 		done->tag = s->tag;
@@ -179,11 +178,10 @@ rrc_status_t rrc_publish_poll(rrc_conn_t *c, uint32_t wait_ms, rrc_publish_done_
 		} else {
 			uint8_t type = RRCI_NO_FRAME;
 			size_t len = 0;
-			rrc_status_t rc =
-			    rrci_link_recv_wait(c, n == 0 ? wait_ms : 0, &c->pub_buf, &type, &len);
+			rrc_status_t rc = rrci_link_recv_wait(c, wait_ms, &c->pub_buf, &type, &len);
 
 			if (rc == RRC_OK && type == RRCI_NO_FRAME) {
-				break;
+				return RRC_OK;
 			}
 
 			if (rc == RRC_OK) {
@@ -198,10 +196,10 @@ rrc_status_t rrc_publish_poll(rrc_conn_t *c, uint32_t wait_ms, rrc_publish_done_
 
 		c->pub_head = (c->pub_head + 1u) % c->pub_cap;
 		c->pub_count--;
-		n++;
+		*out = done;
+		break;
 	}
 
-	*count = n;
 	return RRC_OK;
 }
 

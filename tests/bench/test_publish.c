@@ -33,6 +33,7 @@
 #define RECORD2 "test_publish2.json"
 #define RECORD_TXN "test_publish_txn.json"
 #define MERGED "test_publish_merged.json"
+#define RECORD_LIB "test_publish_lib.json"
 
 static uint16_t ports[BENCH_NODES_MIN];
 static bench_cluster_t cluster;
@@ -492,6 +493,85 @@ static int test_conflict(void)
 	return 0;
 }
 
+/* Through librr_client: every message of 4 connections is published once, in order, as built. */
+static int test_library(void)
+{
+	static bench_report_t r;
+	static readback_t rb;
+	bench_publish_t c;
+
+	publish_defaults(&c, 2001);
+	c.connections = 4;
+	c.count = 40;
+	c.library = true;
+	CHECK(bench_publish_check(&c) == RR_OK);
+	CHECK(run(&c, &r) == RR_OK);
+	CHECK(r.pub.connections == 4 && r.pub.requests == 40 && r.pub.errors == 0);
+	CHECK(r.pub.conflicts == 0 && r.pub.redirects == 0);
+	CHECK(r.messages == 40 && r.transactions == 40 && r.latency.count == 40);
+	CHECK(r.latency.min > 0 && r.latency.overflow == 0);
+	CHECK(read_run(&rb, &c, "library") == 0);
+	CHECK(rb.messages == 40 && rb.bad == 0);
+
+	for (uint32_t i = 0; i < 4; i++) {
+		CHECK(rb.per_conn[i] == 10);
+	}
+
+	return 0;
+}
+
+/* Through librr_client, a full window of the node's client_max_in_flight (16) is kept. */
+static int test_library_window(void)
+{
+	static bench_report_t r;
+	bench_publish_t c;
+
+	publish_defaults(&c, 2101);
+	c.count = 100;
+	c.inflight = 16;
+	c.library = true;
+	CHECK(run(&c, &r) == RR_OK);
+	CHECK(r.pub.errors == 0 && r.messages == 100 && r.latency.count == 100);
+	return 0;
+}
+
+/* Through librr_client, --inflight above the node's client_max_in_flight (16) cannot start. */
+static int test_library_above_window(void)
+{
+	static bench_report_t r;
+	bench_publish_t c;
+
+	publish_defaults(&c, 2151);
+	c.inflight = 17;
+	c.library = true;
+	CHECK(bench_publish_check(&c) == RR_OK);
+	CHECK(run(&c, &r) != RR_OK);
+	return 0;
+}
+
+/* Through librr_client, ERROR answers and conflicts are counted as in the frames mode. */
+static int test_library_answers(void)
+{
+	static bench_report_t r;
+	bench_publish_t c;
+
+	publish_defaults(&c, 2201);
+	c.count = 3;
+	c.message_bytes = 2u << 20;
+	c.library = true;
+	CHECK(run(&c, &r) == RR_OK);
+	CHECK(r.pub.requests == 3 && r.pub.errors == 3 && r.messages == 0 && r.latency.count == 0);
+
+	publish_defaults(&c, 2202);
+	c.count = 4;
+	c.library = true;
+	CHECK(run(&c, &r) == RR_OK);
+	CHECK(r.pub.conflicts == 0 && r.messages == 4);
+	CHECK(run(&c, &r) == RR_OK);
+	CHECK(r.pub.conflicts == 4 && r.pub.errors == 0 && r.messages == 0);
+	return 0;
+}
+
 /* The counts of the interval lines in f, added up, and how many lines count any. */
 static bool interval_totals(FILE *f, uint64_t *count, uint64_t *busy, uint64_t *lines)
 {
@@ -602,14 +682,17 @@ static int test_command_and_record(void)
 	char *argv[] = {"publish", "-P", PROFILE, "-o", RECORD, NULL};
 	char *argv2[] = {"publish", "-P", PROFILE, "-n", "4", "-o", RECORD2, NULL};
 	char *txn[] = {"publish", "-P", PROFILE, "--txn=on", "--batch=2", "-o", RECORD_TXN, NULL};
+	char *lib[] = {"publish", "-P", PROFILE, "--client=library", "-o", RECORD_LIB, NULL};
 
 	CHECK(cli(5, argv) == CLI_EXIT_OK);
 	CHECK(cli(7, argv2) == CLI_EXIT_OK);
 	CHECK(cli(7, txn) == CLI_EXIT_OK);
+	CHECK(cli(6, lib) == CLI_EXIT_OK);
 	CHECK(bench_record_load(RECORD, &rec) == RR_OK);
 	CHECK(strcmp(rec.command, "publish") == 0);
 	CHECK(rec.report.pub.connections == 2 && rec.report.pub.requests == 8);
 	CHECK(rec.report.pub.errors == 0 && rec.report.pub.message_size == 64);
+	CHECK(rec.report.pub.library == 0);
 	CHECK(rec.report.messages == 8 && rec.report.latency.count == 8);
 	CHECK(strstr(rec.args, "--topic=" BENCH_FIXTURE_TOPIC) != NULL);
 
@@ -623,6 +706,16 @@ static int test_command_and_record(void)
 	CHECK(rec.report.pub.requests == 12 && rec.report.latency.count == 12);
 	CHECK(bench_merge(5, other) == CLI_EXIT_FAIL);
 	CHECK(bench_compare(3, compare) == CLI_EXIT_OK);
+
+	char *merge_lib[] = {"merge", "-o", MERGED, RECORD, RECORD_LIB, NULL};
+	char *compare_lib[] = {"compare", RECORD, RECORD_LIB, NULL};
+
+	CHECK(bench_record_load(RECORD_LIB, &rec) == RR_OK);
+	CHECK(strcmp(rec.command, "publish") == 0 && rec.report.pub.library == 1);
+	CHECK(rec.report.pub.requests == 8 && rec.report.messages == 8);
+	CHECK(strstr(rec.args, "--client=library") != NULL);
+	CHECK(bench_merge(5, merge_lib) == CLI_EXIT_FAIL);
+	CHECK(bench_compare(3, compare_lib) == CLI_EXIT_FAIL);
 	return 0;
 }
 
@@ -662,7 +755,7 @@ static int move_leader(void *arg)
 }
 
 /* The leader moves during a run: the REDIRECT is counted and fails the run, which ends early. */
-static int test_leader_moves(void)
+static int test_leader_moves(uint64_t run_id, bool library)
 {
 	static bench_report_t r;
 	bench_publish_t c;
@@ -670,7 +763,8 @@ static int test_leader_moves(void)
 	uint64_t start = 0;
 	uint64_t now = 0;
 
-	publish_defaults(&c, 1901);
+	publish_defaults(&c, run_id);
+	c.library = library;
 	c.count = 0;
 	c.duration_us = 5000000u;
 	c.rate = 100;
@@ -691,6 +785,29 @@ static int test_leader_moves(void)
 	CHECK(bench_publish_finish(pr, &r) == RR_OK);
 	CHECK(r.pub.redirects == 1 && r.pub.errors >= 1 && r.messages > 0);
 	CHECK(r.elapsed_us < c.duration_us);
+	return 0;
+}
+
+/* A record whose client is neither frames nor library is refused. */
+static int test_loader_client(void)
+{
+	static bench_record_t rec;
+	static char text[BENCH_RECORD_MAX];
+	FILE *f = fopen(RECORD_LIB, "r");
+
+	CHECK(f != NULL);
+
+	size_t len = fread(text, 1, sizeof(text) - 1u, f);
+
+	fclose(f);
+	text[len] = '\0';
+
+	char *at = strstr(text, "\"client\": \"library\"");
+
+	CHECK(at != NULL);
+	at[11] = 'L';
+	CHECK(write_file(RECORD_LIB, text) == 0);
+	CHECK(bench_record_load(RECORD_LIB, &rec) == RR_ERR_CORRUPT);
 	return 0;
 }
 
@@ -737,6 +854,10 @@ static int test_usage(void)
 	char *rate_big[] = {BASE, "--rate=100000001", NULL};
 	char *ack_bad[] = {BASE, "--ack=some", NULL};
 	char *conns[] = {BASE, "--connections=1025", NULL};
+	char *lib_txn[] = {BASE, "--client=library", "--txn=on", NULL};
+	char *lib_none[] = {BASE, "--client=library", "--ack=none", NULL};
+	char *lib_batch[] = {BASE, "--client=library", "--batch=2", NULL};
+	char *client_bad[] = {BASE, "--client=lib", NULL};
 
 	CHECK(bench_publish(7, no_topic) == CLI_EXIT_USAGE);
 	CHECK(bench_publish(8, bad_topic) == CLI_EXIT_USAGE);
@@ -750,6 +871,10 @@ static int test_usage(void)
 	CHECK(bench_publish(9, rate_big) == CLI_EXIT_USAGE);
 	CHECK(bench_publish(9, ack_bad) == CLI_EXIT_USAGE);
 	CHECK(bench_publish(9, conns) == CLI_EXIT_USAGE);
+	CHECK(bench_publish(10, lib_txn) == CLI_EXIT_USAGE);
+	CHECK(bench_publish(10, lib_none) == CLI_EXIT_USAGE);
+	CHECK(bench_publish(10, lib_batch) == CLI_EXIT_USAGE);
+	CHECK(bench_publish(9, client_bad) == CLI_EXIT_USAGE);
 	return 0;
 }
 
@@ -786,10 +911,16 @@ int main(void)
 	rc |= test_too_large();
 	rc |= test_request_errors();
 	rc |= test_conflict();
+	rc |= test_library();
+	rc |= test_library_window();
+	rc |= test_library_above_window();
+	rc |= test_library_answers();
 	rc |= test_duration_lines();
 	rc |= test_command_and_record();
 	rc |= rc == 0 ? test_loader() : 0;
-	rc |= test_leader_moves();
+	rc |= rc == 0 ? test_loader_client() : 0;
+	rc |= test_leader_moves(1901, false);
+	rc |= test_leader_moves(2301, true);
 	bench_cluster_stop(&cluster);
 
 	if (rc == 0 && getenv("RR_TEST_KEEP") == NULL) {
@@ -800,6 +931,7 @@ int main(void)
 		remove(RECORD2);
 		remove(RECORD_TXN);
 		remove(MERGED);
+		remove(RECORD_LIB);
 	}
 
 	return rc;

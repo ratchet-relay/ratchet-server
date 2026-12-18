@@ -351,6 +351,7 @@ static rr_status_t read_connect(reader_t *rd, void *ctx)
 static rr_status_t read_publish(reader_t *rd, void *ctx)
 {
 	bench_pub_report_t *p = ctx;
+	char client[16];
 	field_t f[] = {u64("connections", &p->connections),
 	               u64("requests", &p->requests),
 	               u64("errors", &p->errors),
@@ -361,12 +362,22 @@ static rr_status_t read_publish(reader_t *rd, void *ctx)
 	               u64("batch", &p->batch),
 	               u64("txn", &p->txn),
 	               u64("ack_none", &p->ack_none),
-	               u64("message_size", &p->message_size)};
+	               u64("message_size", &p->message_size),
+	               str("client", client, sizeof(client))};
 	rr_status_t st = read_object(rd, f, sizeof(f) / sizeof(f[0]));
+
+	if (st == RR_OK) {
+		p->library = strcmp(client, "library") == 0 ? 1u : 0u;
+
+		if (p->library == 0 && strcmp(client, "frames") != 0) {
+			return bad(rd, "client is frames or library");
+		}
+	}
 
 	if (st == RR_OK && (p->errors > p->requests || p->txn > 1u || p->ack_none > 1u ||
 	                    (p->txn == 1u && p->ack_none == 1u) || p->batch > BENCH_PUB_BATCH_MAX ||
-	                    (p->batch > 1u && p->txn == 0))) {
+	                    (p->batch > 1u && p->txn == 0) ||
+	                    (p->library == 1u && (p->txn == 1u || p->ack_none == 1u)))) {
 		return bad(rd, "the publish counts do not add up");
 	}
 

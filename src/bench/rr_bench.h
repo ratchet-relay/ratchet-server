@@ -128,6 +128,7 @@ typedef struct bench_pub_report {
 	uint64_t txn;          /* 1 with --txn */
 	uint64_t ack_none;     /* 1 with --ack=none */
 	uint64_t message_size; /* bytes of each value */
+	uint64_t library;      /* 1 with --client=library; "client" in the record */
 } bench_pub_report_t;
 
 /* What consume adds to a report. Zero for the other commands. */
@@ -436,6 +437,7 @@ typedef struct bench_publish {
 	uint32_t batch; /* messages per request; above 1 only with txn */
 	bool txn;       /* BEGIN, PUBLISH, COMMIT for each request */
 	bool ack_none;  /* no reply for each publish; a closing publish with a reply */
+	bool library;   /* through rrc_publish_send and rrc_publish_poll, not frames of its own */
 	uint64_t seed;
 	uint64_t run_id;      /* in every message id; 0: random at the start */
 	uint64_t interval_us; /* 0: no interval lines */

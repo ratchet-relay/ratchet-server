@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <string.h>
 
 #include "client_conn_internal.h"
@@ -18,6 +19,14 @@ _Static_assert(RRC_HEADER_NAME_MAX == RR_HDR_NAME_MAX && RRC_HEADER_VALUE_MAX ==
                "the public header limits are the format's");
 _Static_assert(sizeof(RRC_HEADER_BROKER_PREFIX) == sizeof(RR_HDR_BROKER_PREFIX),
                "the public broker prefix is the format's");
+_Static_assert(offsetof(rrc_header_t, name) == 0 &&
+                   offsetof(rrc_header_t, name_len) == sizeof(const char *) &&
+                   offsetof(rrc_header_t, value) == sizeof(const char *) + sizeof(size_t) &&
+                   offsetof(rrc_header_t, value_len) ==
+                       sizeof(const char *) + sizeof(size_t) + sizeof(const uint8_t *) &&
+                   sizeof(rrc_header_t) ==
+                       sizeof(const char *) + 2u * sizeof(size_t) + sizeof(const uint8_t *),
+               "rrc_header_t never changes: callers build arrays of it");
 
 static bool id_is_zero(const uint8_t *id)
 {

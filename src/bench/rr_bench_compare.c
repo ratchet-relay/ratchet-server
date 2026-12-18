@@ -170,6 +170,11 @@ rr_status_t bench_compare_check(const bench_record_t *old_r, const bench_record_
 		return refuse(err, "command", old_r->command, new_r->command);
 	}
 
+	if (old_r->report.pub.library != new_r->report.pub.library) {
+		return refuse(err, "client", old_r->report.pub.library != 0 ? "library" : "frames",
+		              new_r->report.pub.library != 0 ? "library" : "frames");
+	}
+
 	if (old_r->report.messages == 0 || new_r->report.messages == 0) {
 		fprintf(err, "rr_bench: cannot compare a run of 0 messages\n");
 		return RR_ERR_INVALID;
