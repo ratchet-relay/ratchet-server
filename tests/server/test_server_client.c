@@ -7256,37 +7256,130 @@ static int test_seek_follower(void)
 	return 0;
 }
 
-/* Ask node port for the cursor of subscription name until it is want, for at most ms. */
-/* Never scaled by rrt_ms: test_flush_on_disconnect needs the wait below its 30 s flush interval. */
-static int wait_cursor_on(uint16_t port, const char *name, uint64_t want, long ms)
+/* No cursor answer yet. */
+#define CURSOR_NONE UINT64_MAX
+
+/* The longest close-flush wait at any time scale: below the case's 30 s flush interval. */
+#define CLOSE_FLUSH_WAIT_MAX_MS 20000u
+
+/* Ask node port once for the cursor of subscription name. *cursor stays as it was without one. */
+static int cursor_on(uint16_t port, const char *name, uint64_t *cursor)
+{
+	rrt_client_t c;
+	reply_t r;
+	rr_net_subscribe_ok_t ok;
+
+	CHECK(connect_as(&c, port, "user") == 0);
+	CHECK(subscribe(&c, 70, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 0, name, "events", &r) == 0);
+	rrt_client_close(&c);
+
+	if (r.type == RR_NET_FRAME_SUBSCRIBE_OK) {
+		CHECK(rr_net_subscribe_ok_decode(r.body, r.len, &ok) == RR_OK);
+		*cursor = ok.cursor;
+	}
+
+	return 0;
+}
+
+/* Ask node port for the cursor until it is want or ms pass (not scaled); *seen is the last one. */
+static int wait_cursor_for(uint16_t port, const char *name, uint64_t want, uint64_t ms,
+                           uint64_t *seen, bool *reached)
 {
 	uint64_t t0 = 0;
 	uint64_t now = 0;
 
+	*reached = false;
 	CHECK(rr_clock_monotonic_us(&t0) == RR_OK);
 
 	for (;;) {
-		rrt_client_t c;
-		reply_t r;
-		rr_net_subscribe_ok_t ok;
+		CHECK(cursor_on(port, name, seen) == 0);
 
-		CHECK(connect_as(&c, port, "user") == 0);
-		CHECK(subscribe(&c, 70, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 0, name, "events", &r) == 0);
-		rrt_client_close(&c);
-
-		if (r.type == RR_NET_FRAME_SUBSCRIBE_OK) {
-			CHECK(rr_net_subscribe_ok_decode(r.body, r.len, &ok) == RR_OK);
-
-			if (ok.cursor == want) {
-				return 0;
-			}
-
-			CHECK(ok.cursor < want);
+		if (*seen == want) {
+			*reached = true;
+			return 0;
 		}
 
-		CHECK(rr_clock_monotonic_us(&now) == RR_OK && (now - t0) / 1000u < rrt_ms((uint64_t) ms));
+		CHECK(*seen == CURSOR_NONE || *seen < want);
+		CHECK(rr_clock_monotonic_us(&now) == RR_OK);
+
+		if ((now - t0) / 1000u >= ms) {
+			return 0;
+		}
+
 		sleep_ms(20);
 	}
+}
+
+/* Ask node port for the cursor of subscription name until it is want, for at most rrt_ms(ms). */
+static int wait_cursor_on(uint16_t port, const char *name, uint64_t want, long ms)
+{
+	uint64_t seen = CURSOR_NONE;
+	bool reached = false;
+
+	CHECK(wait_cursor_for(port, name, want, rrt_ms((uint64_t) ms), &seen, &reached) == 0);
+	CHECK(reached);
+	return 0;
+}
+
+static const char *cursor_text(uint64_t cursor, char *buf, size_t len)
+{
+	if (cursor == CURSOR_NONE) {
+		return "none";
+	}
+
+	snprintf(buf, len, "%llu", (unsigned long long) cursor);
+	return buf;
+}
+
+/*
+ * Wait for cursor 3 of g on f2 after the close at closed_us. Past the bound, keep asking until
+ * the periodic flush has had its turn, then say when the cursor came and fail. The closing node
+ * flushed last at about flushed_us, so its next periodic flush is due an interval after it.
+ */
+static int wait_close_flush(uint16_t f2_port, uint64_t flushed_us, uint64_t closed_us)
+{
+	uint64_t bound_ms = rrt_ms(3000);
+	uint64_t seen = CURSOR_NONE;
+	uint64_t now = 0;
+	bool reached = false;
+
+	bound_ms = bound_ms < CLOSE_FLUSH_WAIT_MAX_MS ? bound_ms : CLOSE_FLUSH_WAIT_MAX_MS;
+	CHECK(wait_cursor_for(f2_port, "g", 3, bound_ms, &seen, &reached) == 0);
+
+	if (reached) {
+		return 0;
+	}
+
+	uint64_t at_bound = seen;
+
+	CHECK(rr_clock_monotonic_us(&now) == RR_OK);
+
+	uint64_t bound_end_ms = (now - closed_us) / 1000u;
+
+	/* Ask f2 only: a subscribe on another node flushes that node's cursors and could hide a loss.
+	 */
+	CHECK(wait_cursor_for(f2_port, "g", 3, limit_flush_ms + rrt_ms(10000), &seen, &reached) == 0);
+	CHECK(rr_clock_monotonic_us(&now) == RR_OK);
+
+	uint64_t after_ms = (now - closed_us) / 1000u;
+	uint64_t gap_ms = (closed_us - flushed_us) / 1000u;
+	uint64_t due_ms = gap_ms < limit_flush_ms ? limit_flush_ms - gap_ms : 0;
+	char b1[24];
+	char b2[24];
+
+	const char *verdict = !reached            ? "never came: close and periodic flush lost"
+	                      : after_ms < due_ms ? "came before the periodic flush: slow"
+	                                          : "only the periodic flush moved it: close "
+	                                            "flush lost";
+
+	fprintf(stderr,
+	        "close flush: f2 cursor %s at the %llu ms bound (%llu ms after the close, scale %llu); "
+	        "f2 cursor %s %llu ms after the close, periodic flush due at %llu ms: %s\n",
+	        cursor_text(at_bound, b1, sizeof(b1)), (unsigned long long) bound_ms,
+	        (unsigned long long) bound_end_ms, (unsigned long long) rrt_ms(1),
+	        cursor_text(seen, b2, sizeof(b2)), (unsigned long long) after_ms,
+	        (unsigned long long) due_ms, verdict);
+	return 1;
 }
 
 /*
@@ -7352,7 +7445,10 @@ static int test_flush_on_disconnect(void)
 	}
 
 	/* A consumer on a follower acks 3 and closes. The other follower sees the cursor soon. */
+	uint64_t flushed_us = 0;
+
 	CHECK(wait_cursor_on(f1_port, "g", 0, 10000) == 0);
+	CHECK(rr_clock_monotonic_us(&flushed_us) == RR_OK);
 	CHECK(connect_as(&c, f1_port, "user") == 0);
 	CHECK(subscribe_ok(&c, 71, RR_NET_SUB_BATCH, "g", &ok) == 0);
 
@@ -7362,8 +7458,12 @@ static int test_flush_on_disconnect(void)
 	}
 
 	CHECK(send_ack(&c, ok.subscription_id, ok.generation, 3) == 0);
+
+	uint64_t closed_us = 0;
+
+	CHECK(rr_clock_monotonic_us(&closed_us) == RR_OK);
 	rrt_client_close(&c);
-	CHECK(wait_cursor_on(f2_port, "g", 3, 3000) == 0);
+	CHECK(wait_close_flush(f2_port, flushed_us, closed_us) == 0);
 
 	/* Once the leader knows the followers, it sends a new consumer to one of them. */
 	rr_clock_monotonic_us(&now);
