@@ -8,11 +8,27 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Why the last rrt_client_recv_frame failed. */
+typedef enum rrt_recv_why {
+	RRT_RECV_OK = 0,
+	RRT_RECV_TIMEOUT,   /* the read timeout passed */
+	RRT_RECV_CLOSED,    /* the peer sent close_notify */
+	RRT_RECV_EOF,       /* the peer closed TCP without close_notify */
+	RRT_RECV_RESET,     /* the peer reset the connection */
+	RRT_RECV_ERROR,     /* another TLS or socket error */
+	RRT_RECV_BAD_FRAME, /* a bad header, a body above the cap or a bad CRC */
+} rrt_recv_why_t;
+
 /* A blocking TLS 1.3 client for tests. Reads and writes give up after 5 seconds. */
 typedef struct rrt_client {
 	int fd;
 	SSL_CTX *ctx;
 	SSL *ssl;
+	unsigned timeout_ms; /* the read timeout */
+	rrt_recv_why_t recv_why;
+	int recv_errno;   /* errno of an RRT_RECV_ERROR, else 0 */
+	size_t recv_got;  /* bytes of the failed frame read before the failure */
+	uint64_t recv_ms; /* how long the failed read waited */
 } rrt_client_t;
 
 /* Connect and run the TLS handshake, with no client certificate when cert is NULL. 0 on success. */
@@ -27,9 +43,12 @@ int rrt_client_send_frame(rrt_client_t *c, uint8_t type, const uint8_t *body, si
 
 /*
  * Read one frame. Returns 0 on success, -1 when the connection is closed, fails or times out.
- * The frame CRC is checked: a bad one is -1.
+ * The frame CRC is checked: a bad one is -1. On -1, recv_why, recv_got and recv_ms say why.
  */
 int rrt_client_recv_frame(rrt_client_t *c, uint8_t *type, uint8_t *body, size_t cap, size_t *len);
+
+/* The name of c->recv_why, as "timeout" or "closed by the peer (close_notify)". */
+const char *rrt_client_recv_why(const rrt_client_t *c);
 
 void rrt_client_close(rrt_client_t *c);
 
