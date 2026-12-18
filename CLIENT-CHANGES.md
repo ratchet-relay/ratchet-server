@@ -38,7 +38,7 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
-### 2026-12-18 · PR TBD · Protocol, C API and server behavior: protocol version negotiation, VERSION_REFUSED, deprecation in SERVER_HELLO
+### 2026-12-18 · PR 359 · Protocol, C API and server behavior: protocol version negotiation, VERSION_REFUSED, deprecation in SERVER_HELLO
 
 - Protocol: the `CLIENT_HELLO` version is the highest version the client speaks. The `SERVER_HELLO`
   version is the agreed one: the highest the node speaks at or below the client's. It may be lower
