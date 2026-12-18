@@ -11523,6 +11523,85 @@ static int wait_leads(int cl, int node, uint32_t want)
 	return 0;
 }
 
+/* The highest term of the cluster group on a running node: an election raises it. */
+static uint64_t cluster_term(void)
+{
+	uint64_t term = 0;
+
+	for (int i = 0; i < SLOTS; i++) {
+		uint64_t t = srv[i] != NULL ? rr_server_term(srv[i], RR_GROUP_CLUSTER_ID) : 0;
+
+		term = t > term ? t : term;
+	}
+
+	return term;
+}
+
+static const char *remove_status_name(rr_status_t st)
+{
+	switch (st) {
+		case RR_OK:
+			return "OK";
+		case RR_ERR_DENIED:
+			return "DENIED: not the leader";
+		case RR_ERR_NOT_FOUND:
+			return "NOT_FOUND: not a member";
+		case RR_ERR_TIMEOUT:
+			return "TIMEOUT: another voting change in progress";
+		case RR_ERR_IO:
+			return "IO: consensus failed";
+		default:
+			return "other";
+	}
+}
+
+#define DROP_PHASES 6
+
+/* Why cluster leader cl did not remove node x: now is the cluster leader at the check. */
+static void print_drop_remove(int cl, int now, int x, rr_status_t st, uint64_t term0,
+                              const uint64_t *phase_ms)
+{
+	static const char *const names[DROP_PHASES] = {"transfer",   "move off cl", "leads",
+	                                               "move off x", "leads",       "leader check"};
+	static rr_server_test_group_t t;
+	unsigned long long term = (unsigned long long) cluster_term();
+
+	if (now < 0) {
+		fprintf(stderr, "drop: no single ready cluster leader, picked node %d, term %llu -> %llu\n",
+		        cl + 1, (unsigned long long) term0, term);
+	} else if (now != cl) {
+		fprintf(stderr, "drop: cluster leader moved: node %d -> node %d, term %llu -> %llu\n",
+		        cl + 1, now + 1, (unsigned long long) term0, term);
+	} else {
+		fprintf(stderr,
+		        "drop: remove of node %d refused by cluster leader node %d: status %d (%s), "
+		        "term %llu -> %llu\n",
+		        x + 1, cl + 1, (int) st, remove_status_name(st), (unsigned long long) term0, term);
+	}
+
+	for (int i = 0; i < SLOTS; i++) {
+		if (srv[i] == NULL) {
+			continue;
+		}
+
+		bool g2 = rr_server_test_group(srv[i], 2, &t) == RR_OK && t.leader;
+
+		fprintf(
+		    stderr,
+		    "  node %d (id %d): cluster leader %d, term %llu, applied %llu; group 2 leader %d\n",
+		    i + 1, (int) node_id_of(i), rr_server_is_leader(srv[i], RR_GROUP_CLUSTER_ID),
+		    (unsigned long long) rr_server_term(srv[i], RR_GROUP_CLUSTER_ID),
+		    (unsigned long long) rr_server_applied_index(srv[i], RR_GROUP_CLUSTER_ID), (int) g2);
+	}
+
+	fprintf(stderr, "  ms after the pick, at the end of:");
+
+	for (int p = 0; p < DROP_PHASES; p++) {
+		fprintf(stderr, " %s %llu%s", names[p], (unsigned long long) phase_ms[p],
+		        p + 1 < DROP_PHASES ? "," : "\n");
+	}
+}
+
 /*
  * A dropped node never applies its own removal, so it would keep leading a data group: the cluster
  * leader sees the data leader, and it can drop the node once another node leads.
@@ -11542,22 +11621,40 @@ static int test_drop_data_leader(void)
 	CHECK(wait_group(1, NODES, &x) == 0);
 
 	int cl = cluster_leader();
+	uint64_t term0 = cluster_term();
+	uint64_t picked = now_ms();
+	uint64_t phase_ms[DROP_PHASES] = {0};
 
 	/* The cluster leader leads the default group, so the other nodes lead group 2 or nothing. */
 	CHECK(cl >= 0 && transfer_default(cl) == 0);
+	phase_ms[0] = now_ms() - picked;
 
 	if (x == cl) {
 		CHECK(move_group2(cl, &x) == 0);
 	}
 
+	phase_ms[1] = now_ms() - picked;
 	CHECK(wait_leads(cl, x, 2) == 0);
 	CHECK(wait_leads(cl, cl, 1) == 0);
+	phase_ms[2] = now_ms() - picked;
 
 	int y = -1;
 
 	CHECK(move_group2(x, &y) == 0);
+	phase_ms[3] = now_ms() - picked;
 	CHECK(wait_leads(cl, x, 0) == 0 && wait_leads(cl, y, y == cl ? 1 : 2) == 0);
-	CHECK(cluster_leader() == cl && rr_server_member_remove(srv[cl], node_id_of(x)) == RR_OK);
+	phase_ms[4] = now_ms() - picked;
+
+	int now = cluster_leader();
+	rr_status_t st = now == cl ? rr_server_member_remove(srv[cl], node_id_of(x)) : RR_ERR_DENIED;
+
+	phase_ms[5] = now_ms() - picked;
+
+	if (now != cl || st != RR_OK) {
+		print_drop_remove(cl, now, x, st, term0, phase_ms);
+	}
+
+	CHECK(now == cl && st == RR_OK);
 
 	/* The group's leader follows the removal. The dropped node never hears of it. */
 	uint64_t end = now_ms() + rrt_ms(30000);
