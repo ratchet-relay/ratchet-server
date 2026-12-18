@@ -1046,15 +1046,18 @@ void rrc_consumer_close(rrc_consumer_t *consumer);
  *
  * Reconnect: a call on a closed connection first dials one round, once each in this order: the
  * node that served last (left out when it sent RRC_SRV_STOPPING), opts->host, then copts->nodes;
- * an address is tried once. Each try follows redirects and subscribes with RRC_START_RESUME,
- * whatever copts->start was, so messages that were not acknowledged come again. The first try
- * always runs; no later one starts after timeout_ms, and each is bounded by opts->timeout_ms. The
- * round never sleeps. When every try fails the call returns the last one's failure at once, for
- * example RRC_ERR_SERVER with RRC_SRV_BUSY (see rrc_not_taken): the caller waits and calls again.
- * A refusal for good ends the consumer with RRC_ERR_ENDED. A connection that drops during the call
- * (a failed read, a pushed error such as RRC_SRV_STOPPING, a dead keepalive) closes and starts the
- * round in the same call when time is left, at most one round per call; else the next call dials.
- * RRC_ERR_PROTOCOL closes the connection without a round in that call.
+ * an address is tried once. A round after a failed one starts at the address after the last one
+ * tried and goes around, so that calls with a short timeout_ms, or behind a node that hangs, still
+ * reach every address in turn; a round after a connection that worked starts at its node. Each
+ * try follows redirects and subscribes with RRC_START_RESUME, whatever copts->start was, so
+ * messages that were not acknowledged come again. The first try always runs; no later one starts
+ * after timeout_ms, and each is bounded by opts->timeout_ms. The round never sleeps. When every try
+ * fails the call returns the last one's failure at once, for example RRC_ERR_SERVER with
+ * RRC_SRV_BUSY (see rrc_not_taken): the caller waits and calls again. A refusal for good ends the
+ * consumer with RRC_ERR_ENDED. A connection that drops during the call (a failed read, a pushed
+ * error such as RRC_SRV_STOPPING, a dead keepalive) closes and starts the round in the same call
+ * when time is left, at most one round per call; else the next call dials. RRC_ERR_PROTOCOL closes
+ * the connection without a round in that call.
  *
  * Keepalive: after keepalive_ms with no frame from the server the call sends a PING, at most one
  * per keepalive_ms; after 3 x keepalive_ms with none the connection is dead: RRC_ERR_TIMEOUT, or a

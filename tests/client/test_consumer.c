@@ -2323,7 +2323,10 @@ static int test_fake_reconnect_skip_stopping(void)
 	return 0;
 }
 
-/* Every node refuses: one round, each node once, no sleep, the last refusal returned. */
+/*
+ * Every node refuses: one round, each node once, no sleep, the last refusal returned. The next
+ * round starts past the last try.
+ */
 static int test_fake_reconnect_all_refuse(void)
 {
 	fs_t a;
@@ -2353,9 +2356,12 @@ static int test_fake_reconnect_all_refuse(void)
 	CHECK(rc == RRC_ERR_SERVER && rrc_consumer_server_error(c) == RRC_SRV_BUSY);
 	CHECK(rrc_not_taken(rc, rrc_consumer_server_error(c)) == 1);
 	CHECK(now_ms() - t0 < 1000 && b1.count == 0 && rrc_consumer_reconnects(c) == 0);
+
+	/* B was the last try of that round: the next one starts past it, at A. */
+	CHECK(rrc_consumer_next(c, 0, &b1) == RRC_ERR_SERVER && rrc_consumer_peer_port(c) == a.port);
 	rrc_consumer_close(c);
 	CHECK(fs_join(&a) == 0 && fs_join(&b) == 0);
-	CHECK(atomic_load(&a.repeats) == 0 && atomic_load(&b.repeats) == 0);
+	CHECK(atomic_load(&a.repeats) == 1 && atomic_load(&b.repeats) == 0);
 	return 0;
 }
 
@@ -2396,7 +2402,8 @@ static int test_fake_reconnect_ended(void)
 
 /*
  * The time bounds. A drop after the call's time returns its failure without a dial. A call of 0 on
- * a closed link still makes its first try. No later try starts after the call's time.
+ * a closed link still makes its first try. No later try starts after the call's time. The round
+ * after a failed one starts past the address that failed.
  */
 static int test_fake_reconnect_bound(void)
 {
@@ -2410,16 +2417,15 @@ static int test_fake_reconnect_bound(void)
 	uint8_t body[256];
 	const uint64_t two[2] = {1, 2};
 	size_t len = batch(body, sizeof(body), SUB, 5, 1, two, 2);
-	const fs_step_t steps_a[9] = {ACCEPT(),
+	const fs_step_t steps_a[7] = {ACCEPT(),
 	                              EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL),
 	                              SEND(RR_NET_FRAME_SUBSCRIBE_OK, ok, sizeof(ok)),
 	                              RAW(frame, 10),
 	                              SLEEP(500),
 	                              REFUSE(busy, sizeof(busy)),
-	                              SLEEP(250),
-	                              REFUSE(busy, sizeof(busy)),
 	                              REFUSE_ALL(busy, sizeof(busy), 300)};
-	const fs_step_t steps_b[1] = {REFUSE_ALL(busy, sizeof(busy), 2500)};
+	const fs_step_t steps_b[5] = {ACCEPT(), EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL), SLEEP(250),
+	                              CLOSE(), REFUSE_ALL(busy, sizeof(busy), 300)};
 	uint64_t t0;
 
 	CHECK(len != 0);
@@ -2427,7 +2433,7 @@ static int test_fake_reconnect_bound(void)
 	sub_ok(ok, 1, 5, 2);
 	error_body(busy, 0, RR_NET_ERR_BUSY);
 	CHECK(fs_listen(&a) == 0 && fs_listen(&b) == 0);
-	CHECK(fs_go(&a, steps_a, 9) == 0 && fs_go(&b, steps_b, 1) == 0);
+	CHECK(fs_go(&a, steps_a, 7) == 0 && fs_go(&b, steps_b, 5) == 0);
 	CHECK(open_on(&a, &b, 300, RRC_START_RESUME, 0, &c) == 0);
 
 	/* The frame stops inside its header: the connection timeout cuts it after the call's time. */
@@ -2439,10 +2445,10 @@ static int test_fake_reconnect_bound(void)
 	CHECK(rrc_consumer_next(c, 0, &b1) == RRC_ERR_SERVER);
 	CHECK(rrc_consumer_server_error(c) == RRC_SRV_BUSY);
 
-	/* A takes longer than the call's time to refuse: B is not dialed. */
+	/* This round starts at B, which takes longer than the call's time: A is not dialed again. */
 	t0 = now_ms();
-	CHECK(rrc_consumer_next(c, 200, &b1) == RRC_ERR_SERVER);
-	CHECK(now_ms() - t0 >= 200);
+	CHECK(rrc_consumer_next(c, 200, &b1) == RRC_ERR_IO);
+	CHECK(now_ms() - t0 >= 200 && rrc_consumer_peer_port(c) == b.port);
 	rrc_consumer_close(c);
 	CHECK(fs_join(&a) == 0 && fs_join(&b) == 0);
 	CHECK(atomic_load(&a.repeats) == 0 && atomic_load(&b.repeats) == 0);
@@ -2495,6 +2501,94 @@ static int steps_reach(const fs_t *fs, size_t n)
 	}
 
 	return atomic_load(&fs->done) >= n ? 0 : 1;
+}
+
+/*
+ * Calls of 0 make one try each, and each starts past the address that failed: A refuses at once,
+ * the next call reaches B. A round after a connection that worked starts at its node again.
+ */
+static int test_fake_reconnect_moves_on(void)
+{
+	fs_t a;
+	fs_t b;
+	rrc_consumer_t *c = NULL;
+	rrc_batch_t b1;
+	uint8_t ok_a[RR_NET_SUBSCRIBE_OK_BYTES];
+	uint8_t ok_b[RR_NET_SUBSCRIBE_OK_BYTES];
+	uint8_t ok_b2[RR_NET_SUBSCRIBE_OK_BYTES];
+	const fs_step_t steps_a[5] = {ACCEPT(), EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL),
+	                              SEND(RR_NET_FRAME_SUBSCRIBE_OK, ok_a, sizeof(ok_a)), CLOSE(),
+	                              UNLISTEN()};
+	const fs_step_t steps_b[9] = {ACCEPT(),
+	                              EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL),
+	                              SEND(RR_NET_FRAME_SUBSCRIBE_OK, ok_b, sizeof(ok_b)),
+	                              EXPECT(RR_NET_FRAME_PING, NULL),
+	                              CLOSE(),
+	                              ACCEPT(),
+	                              EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL),
+	                              SEND(RR_NET_FRAME_SUBSCRIBE_OK, ok_b2, sizeof(ok_b2)),
+	                              SLEEP(100)};
+
+	sub_ok(ok_a, 1, 5, 2);
+	sub_ok(ok_b, 2, 9, 2);
+	sub_ok(ok_b2, 3, 11, 2);
+	CHECK(fs_listen(&a) == 0 && fs_listen(&b) == 0);
+	CHECK(fs_go(&a, steps_a, 5) == 0 && fs_go(&b, steps_b, 9) == 0);
+	CHECK(open_on(&a, &b, 1000, RRC_START_RESUME, 0, &c) == 0);
+	CHECK(steps_reach(&a, 5) == 0);
+	CHECK(rrc_consumer_next(c, 0, &b1) == RRC_ERR_IO);
+	CHECK(rrc_consumer_next(c, 0, &b1) == RRC_ERR_IO);
+	CHECK(rrc_consumer_peer_port(c) == a.port && rrc_consumer_reconnects(c) == 0);
+	CHECK(rrc_consumer_next(c, 0, &b1) == RRC_OK && b1.count == 0);
+	CHECK(rrc_consumer_peer_port(c) == b.port && rrc_consumer_reconnects(c) == 1);
+
+	/* B drops after the PING: the round starts at B, not past A's failure. */
+	CHECK(rrc_consumer_ping(c) == RRC_OK);
+	CHECK(steps_reach(&b, 5) == 0);
+	CHECK(rrc_consumer_next(c, 0, &b1) == RRC_ERR_IO);
+	CHECK(rrc_consumer_next(c, 0, &b1) == RRC_OK && b1.count == 0);
+	CHECK(rrc_consumer_peer_port(c) == b.port && rrc_consumer_reconnects(c) == 2);
+	rrc_consumer_close(c);
+	CHECK(fs_join(&a) == 0 && fs_join(&b) == 0);
+	return 0;
+}
+
+/*
+ * A hangs (it takes the connection and runs no TLS): the try uses the call's time, and the next
+ * call starts at B instead of waiting on A again.
+ */
+static int test_fake_reconnect_passes_hung_node(void)
+{
+	fs_t a;
+	fs_t b;
+	rrc_consumer_t *c = NULL;
+	rrc_batch_t b1;
+	uint8_t ok_a[RR_NET_SUBSCRIBE_OK_BYTES];
+	uint8_t ok_b[RR_NET_SUBSCRIBE_OK_BYTES];
+	const fs_step_t steps_a[6] = {ACCEPT(),
+	                              EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL),
+	                              SEND(RR_NET_FRAME_SUBSCRIBE_OK, ok_a, sizeof(ok_a)),
+	                              CLOSE(),
+	                              SLEEP(1000),
+	                              UNLISTEN()};
+	const fs_step_t steps_b[4] = {ACCEPT(), EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL),
+	                              SEND(RR_NET_FRAME_SUBSCRIBE_OK, ok_b, sizeof(ok_b)), SLEEP(500)};
+	uint64_t t0;
+
+	sub_ok(ok_a, 1, 5, 2);
+	sub_ok(ok_b, 2, 9, 2);
+	CHECK(fs_listen(&a) == 0 && fs_listen(&b) == 0);
+	CHECK(fs_go(&a, steps_a, 6) == 0 && fs_go(&b, steps_b, 4) == 0);
+	CHECK(open_on(&a, &b, 300, RRC_START_RESUME, 0, &c) == 0);
+	CHECK(steps_reach(&a, 4) == 0);
+	t0 = now_ms();
+	CHECK(rrc_consumer_next(c, 200, &b1) == RRC_ERR_TIMEOUT);
+	CHECK(now_ms() - t0 >= 250 && rrc_consumer_reconnects(c) == 0);
+	CHECK(rrc_consumer_next(c, 200, &b1) == RRC_OK && b1.count == 0);
+	CHECK(rrc_consumer_peer_port(c) == b.port && rrc_consumer_reconnects(c) == 1);
+	rrc_consumer_close(c);
+	CHECK(fs_join(&a) == 0 && fs_join(&b) == 0);
+	return 0;
 }
 
 /*
@@ -3670,6 +3764,8 @@ static const rrt_case_t cases[] = {
     RRT_CASE(fake_reconnect_ended),
     RRT_CASE(fake_reconnect_bound),
     RRT_CASE(fake_reconnect_once_per_call),
+    RRT_CASE(fake_reconnect_moves_on),
+    RRT_CASE(fake_reconnect_passes_hung_node),
     RRT_CASE(fake_keepalive_ping),
     RRT_CASE(fake_keepalive_dead),
     RRT_CASE(fake_stale_error_reconnect),
