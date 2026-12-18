@@ -19,7 +19,7 @@ fail() {
 }
 
 cleanup() {
-	docker rm -f "$RUN_ID" > /dev/null 2>&1
+	docker rm -f -v "$RUN_ID" > /dev/null 2>&1
 	docker volume rm -f "$RUN_ID-tls" "$RUN_ID-keys" "$RUN_ID-conf" "$RUN_ID-data" > /dev/null 2>&1
 	docker network rm "$RUN_ID" > /dev/null 2>&1
 }
