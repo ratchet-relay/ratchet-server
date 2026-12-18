@@ -174,14 +174,14 @@ jobs:
           registry-username: ${{ needs.resolve.outputs.push == 'true' && github.actor || '' }}
           registry-password: ${{ needs.resolve.outputs.push == 'true' && github.token || '' }}
           format: spdx-json
-          output-file: ${{ runner.temp }}/sbom/sbom-image-${{ matrix.arch }}.spdx.json
+          output-file: ${{ runner.temp }}/sbom-image-${{ matrix.arch }}.spdx.json
           upload-artifact: false
           upload-release-assets: false
 
       - name: Check the SBOM
         env:
           ARCH: ${{ matrix.arch }}
-          SBOM: ${{ runner.temp }}/sbom/sbom-image-${{ matrix.arch }}.spdx.json
+          SBOM: ${{ runner.temp }}/sbom-image-${{ matrix.arch }}.spdx.json
         run: |
           count=$(jq '.packages | length' "$SBOM")
           if ! jq -e '.packages[] | select(.name == "libssl3t64")' "$SBOM" > /dev/null; then
@@ -195,7 +195,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: sbom-image-${{ matrix.arch }}
-          path: ${{ runner.temp }}/sbom/sbom-image-${{ matrix.arch }}.spdx.json
+          path: ${{ runner.temp }}/sbom-image-${{ matrix.arch }}.spdx.json
           if-no-files-found: error
           retention-days: 7
 
