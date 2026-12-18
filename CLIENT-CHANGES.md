@@ -38,7 +38,7 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
-### 2026-12-18 · PR TBD · C API: topic, node, group and ACL lists are list objects
+### 2026-12-18 · PR 348 · C API: topic, node, group and ACL lists are list objects
 
 - `rrc_topic_list`, `rrc_node_list`, `rrc_group_list` and `rrc_acl_list` give an opaque list
   instead of an array and a count: `rrc_topic_list(conn, pattern, &list)`,
