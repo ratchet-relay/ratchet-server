@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Usage: test_release_scripts.sh <tools dir> <work dir>
+# Usage: test_release_scripts.sh <tools dir> <work dir> [release_rehearsal]
 # Checks the release scripts (release_tags, release_notes, release_trim_changes, release_wiki) on a
 # throwaway git repository and wiki folder: a main line, a cut, a cherry-pick with -x on the release
-# branch and an entry whose header was edited.
+# branch and an entry whose header was edited. With the built release_rehearsal, checks it against
+# a fake gh and a git that does not push: every change names the rehearsal, never ratchet-server.
 set -u
 
 TOOLS=$1
 WORK=$2
+RH_TOOL=${3:-}
 FAILS=0
 URL=https://github.com/example/server
 
@@ -163,6 +165,167 @@ expect "wiki: Home section before Benchmarks" "$(grep -E '^## ' "$wiki/Home.md" 
 
 bash "$TOOLS/release_notes.sh" v0.1.0 "$cut" "" "$URL" "" > /dev/null 2>&1
 expect "notes: wrong argument count" $? 2
+
+if [ -n "$RH_TOOL" ]; then
+	RH=$WORK/rehearsal
+	mkdir -p "$RH/bin" "$RH/state" "$RH/src/.github/workflows"
+	export RH_LOG=$RH/gh.log RH_STATE=$RH/state REAL_GIT
+	REAL_GIT=$(command -v git)
+	DA=sha256:$(printf 'a%.0s' {1..64})
+	DB=sha256:$(printf 'b%.0s' {1..64})
+	export DA DB
+
+	cat > "$RH/bin/gh" <<'GH'
+#!/usr/bin/env bash
+echo "$*" >> "$RH_LOG"
+nf() { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+[ "$1" = config ] && exit 0
+if [ "$1" = secret ]; then cat > /dev/null; exit 0; fi
+shift
+method=GET
+if [ "$1" = -X ]; then method=$2; shift 2; fi
+[ "$1" = --paginate ] && shift
+path=$1
+prev=
+for a; do [ "$prev" = --input ] && cat "$a" >> "$RH_LOG"; prev=$a; done
+R=repos/ratchet-relay/ratchet-server-rehearsal
+case "$method $path" in
+"GET $R") [ -e "$RH_STATE/repo" ] || nf; echo 42 ;;
+"GET $R/releases") echo "$DA" ;;
+"GET orgs/ratchet-relay/actions/secrets/RELEASE_APP_PRIVATE_KEY") [ -e "$RH_STATE/orgsecret" ] || nf ;;
+"GET orgs/ratchet-relay/packages/container/ratchet-server-rehearsal") [ -e "$RH_STATE/package" ] || nf ;;
+"GET orgs/ratchet-relay/packages/container/ratchet-server-rehearsal/versions") echo "$DB" ;;
+"GET repos/ratchet-relay/ratchet-server/actions/variables/RELEASE_APP_ID") echo 123 ;;
+"GET repos/ratchet-relay/ratchet-server/rulesets") echo 7 ;;
+"GET repos/ratchet-relay/ratchet-server/rulesets/7") echo '{"name":"main"}' ;;
+"POST orgs/ratchet-relay/repos") touch "$RH_STATE/repo" ;;
+"DELETE $R") rm -f "$RH_STATE/repo" ;;
+"DELETE orgs/ratchet-relay/packages/container/ratchet-server-rehearsal") rm -f "$RH_STATE/package" ;;
+"POST orgs/ratchet-relay/attestations/delete-request") [ -e "$RH_STATE/sticky" ] || rm -f "$RH_STATE/attest" ;;
+"POST orgs/ratchet-relay/attestations/bulk-list") [ -e "$RH_STATE/attest" ] && echo 2 || echo 0 ;;
+esac
+exit 0
+GH
+	cat > "$RH/bin/git" <<'GIT'
+#!/usr/bin/env bash
+for a; do
+	if [ "$a" = push ]; then
+		echo "git $*" >> "$RH_LOG"
+		exit 0
+	fi
+done
+exec "$REAL_GIT" "$@"
+GIT
+	chmod +x "$RH/bin/gh" "$RH/bin/git"
+
+	cd "$RH/src" || exit 1
+	git init -q -b main .
+	git config user.name test
+	git config user.email test@example.invalid
+	echo "# Server" > README.md
+	echo "name: Release" > .github/workflows/release.yml
+	printf 'on:\n  schedule:\n    - cron: "0 6 * * *"\n' > .github/workflows/nightly.yml
+	printf 'on:\n  pull_request:\n' > .github/workflows/ci.yml
+	git add -A
+	git commit -qm "Source"
+	src_sha=$(git rev-parse HEAD)
+	echo "app key" > "$RH/app.key"
+
+	rh() {
+		PATH="$RH/bin:$PATH" "$RH_TOOL" "$@" > "$RH/out" 2>&1
+	}
+
+	# The changes in the log: "api -X METHOD PATH ...", "secret set ...", "git ... push ...".
+	writes() {
+		grep -E '^(api -X|secret|git )' "$RH_LOG" || true
+	}
+
+	no_source_writes() {
+		if writes | grep -Eq 'ratchet-relay/ratchet-server([/ .:]|$)'; then
+			fail "$1: changed ratchet-server: $(writes | grep -E 'ratchet-relay/ratchet-server([/ .:]|$)')"
+		fi
+	}
+
+	: > "$RH_LOG"
+	rh up --commit=main --key-file="$RH/app.key"
+	expect "rehearsal up: exit" $? 0
+	log=$(writes)
+	has "up: creates the repository" "api -X POST orgs/ratchet-relay/repos -f name=ratchet-server-rehearsal -f description=Release rehearsal of ratchet-server, deleted after each run. Not for use. -f visibility=public -F has_issues=false -F has_projects=false -F has_wiki=true --silent" "$log"
+	has "up: key as the repository secret" "secret set RELEASE_APP_PRIVATE_KEY --repo ratchet-relay/ratchet-server-rehearsal" "$log"
+	has "up: copies RELEASE_APP_ID" "api -X POST repos/ratchet-relay/ratchet-server-rehearsal/actions/variables --silent -f name=RELEASE_APP_ID -f value=123" "$log"
+	has "up: disables the scheduled workflow" "api -X PUT repos/ratchet-relay/ratchet-server-rehearsal/actions/workflows/nightly.yml/disable --silent" "$log"
+	lacks "up: leaves the others" "api -X PUT repos/ratchet-relay/ratchet-server-rehearsal/actions/workflows/ci.yml/disable --silent" "$log"
+	expect "up: copies the ruleset" "$(grep -c 'rulesets --input' <<< "$log")" 1
+	no_source_writes "up"
+	push=$(grep '^git .*push' <<< "$log")
+	expect "up: pushes once" "$(grep -c . <<< "$push")" 1
+	pushed=$(sed -nE 's#.* https://github.com/ratchet-relay/ratchet-server-rehearsal.git ([0-9a-f]+):refs/heads/main$#\1#p' <<< "$push")
+	expect "up: main is the banner on the commit" "$(git rev-parse "$pushed^" 2> /dev/null)" "$src_sha"
+	has "up: banner" "> **Release rehearsal of ratchet-server, deleted after each run. Not for use.** The project is https://github.com/ratchet-relay/ratchet-server." "$(git show "$pushed:README.md" 2> /dev/null)"
+	expect "up: checkout untouched" "$(git rev-parse HEAD) $(git status --porcelain)" "$src_sha "
+
+	: > "$RH_LOG"
+	rh up --commit=main --key-file="$RH/app.key"
+	expect "up when the repository exists: exit" $? 1
+	expect "up when the repository exists: changes" "$(writes)" ""
+
+	: > "$RH_LOG"
+	rh up --commit=main --key-file="$RH/none.key"
+	expect "up without a key file: exit" $? 1
+	expect "up without a key file: no gh call" "$(cat "$RH_LOG")" ""
+
+	rm -f "$RH/state/repo"
+	: > "$RH_LOG"
+	rh up --commit=main
+	expect "up without key or org secret: exit" $? 1
+	expect "up without key or org secret: changes" "$(writes)" ""
+
+	: > "$RH_LOG"
+	rh status --commit=main
+	expect "status --commit: exit" $? 2
+	rh down
+	expect "down with nothing: exit" $? 0
+	rh status
+	expect "status with nothing: exit" $? 3
+
+	touch "$RH/state/repo" "$RH/state/package" "$RH/state/attest" "$RH/state/orgsecret"
+	: > "$RH_LOG"
+	rh down
+	expect "down dry run: exit" $? 5
+	expect "down dry run: changes" "$(writes)" ""
+	rh status
+	expect "status with a repository: exit" $? 0
+
+	touch "$RH/state/sticky"
+	: > "$RH_LOG"
+	rh down --force
+	expect "down with attestations left: exit" $? 1
+	has "down with attestations left: says so" "release_rehearsal: attestations still listed: 2 digests" "$(cat "$RH/out")"
+	rm -f "$RH/state/sticky"
+	touch "$RH/state/repo" "$RH/state/package" "$RH/state/attest"
+
+	: > "$RH_LOG"
+	rh down --force
+	expect "down: exit" $? 0
+	order=$(writes | grep -v bulk-list | sed -E 's/^api -X ([A-Z]+) ([^ ]+).*/\1 \2/')
+	expect "down: changes in order" "$(xargs <<< "$order")" "POST orgs/ratchet-relay/attestations/delete-request DELETE orgs/ratchet-relay/actions/secrets/RELEASE_APP_PRIVATE_KEY/repositories/42 DELETE orgs/ratchet-relay/packages/container/ratchet-server-rehearsal DELETE repos/ratchet-relay/ratchet-server-rehearsal"
+	has "down: deletes the attestations of both digests" "{\"subject_digests\":[\"$DA\",\"$DB\"]}" "$(cat "$RH_LOG")"
+	no_source_writes "down"
+	rh status
+	expect "status after down: exit" $? 3
+
+	# The guard of every change, called directly on paths the tool never builds.
+	for path in repos/ratchet-relay/ratchet-server/rulesets repos/ratchet-relay/ratchet-server \
+		repos/ratchet-relay/ratchet-server-rehearsalx orgs/ratchet-relay/actions/variables; do
+		: > "$RH_LOG"
+		PATH="$RH/bin:$PATH" bash -c 'source "$1"; api_write DELETE "$2"' _ "$RH_TOOL" "$path" \
+			> /dev/null 2>&1
+		expect "guard refuses $path: exit" $? 1
+		expect "guard refuses $path: no gh call" "$(cat "$RH_LOG")" ""
+	done
+
+	cd "$WORK" || exit 1
+fi
 
 if [ "$FAILS" -ne 0 ]; then
 	echo "$FAILS check(s) failed"

@@ -98,7 +98,8 @@ if(RR_TEST_BASH)
 		rr_protobuf=$<TARGET_FILE:rr_protobuf_tool>
 		rr_publish=$<TARGET_FILE:rr_publish>
 		rr_health=$<TARGET_FILE:rr_health>
-		rr_cluster=$<TARGET_FILE:rr_cluster>)
+		rr_cluster=$<TARGET_FILE:rr_cluster>
+		release_rehearsal=${PROJECT_BINARY_DIR}/tools/release_rehearsal)
 
 	if(RR_BENCH)
 		list(APPEND cli_rules_tools rr_bench=$<TARGET_FILE:rr_bench>)
@@ -138,7 +139,8 @@ find_program(RR_TEST_GIT git)
 if(RR_TEST_BASH AND RR_TEST_GIT)
 	add_test(NAME release_scripts
 		COMMAND ${RR_TEST_BASH} ${PROJECT_SOURCE_DIR}/tools/test_release_scripts.sh
-			${PROJECT_SOURCE_DIR}/tools ${CMAKE_CURRENT_BINARY_DIR}/testdata/release_scripts)
+			${PROJECT_SOURCE_DIR}/tools ${CMAKE_CURRENT_BINARY_DIR}/testdata/release_scripts
+			${PROJECT_BINARY_DIR}/tools/release_rehearsal)
 endif()
 
 rr_apply_quarantine()

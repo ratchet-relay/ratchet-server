@@ -96,3 +96,7 @@ install(CODE "
 	set(RR_CTL_SOURCE \"${CMAKE_CURRENT_SOURCE_DIR}/rr_ctl.in\")
 ")
 install(SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/install_rr_ctl.cmake)
+
+# A maintainer tool for RELEASING.md; it is never installed.
+rr_version_configure(${CMAKE_CURRENT_SOURCE_DIR}/release_rehearsal.in
+	${CMAKE_CURRENT_BINARY_DIR}/release_rehearsal EXECUTABLE)
