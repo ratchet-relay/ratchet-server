@@ -53,7 +53,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Look for changes outside documentation and .github
+      - name: Look for changes outside documentation, .github and the image files
         id: diff
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
@@ -69,15 +69,17 @@ jobs:
           fi
 
           git diff --name-only "$BASE"...HEAD > "$RUNNER_TEMP/files"
-          grep -vE '^(\.github|docs)/|\.md$|^LICENSE' "$RUNNER_TEMP/files" \
+          # image.yml builds and tests the image files; no build or ctest here reads them.
+          grep -vE '^(\.github|docs)/|\.md$|^LICENSE|^(Dockerfile|\.dockerignore|tools/test_image\.sh)$' \
+            "$RUNNER_TEMP/files" \
             > "$RUNNER_TEMP/code" || true
 
           if [ -s "$RUNNER_TEMP/code" ]; then
-            echo "Changes outside documentation and .github:"
+            echo "Changes outside documentation, .github and the image files:"
             cat "$RUNNER_TEMP/code"
             echo "code=true" >> "$GITHUB_OUTPUT"
           else
-            echo "Only documentation and .github changed: the builds and tests are skipped."
+            echo "Only documentation, .github and the image files changed: the builds and tests are skipped."
             echo "code=false" >> "$GITHUB_OUTPUT"
           fi
 
