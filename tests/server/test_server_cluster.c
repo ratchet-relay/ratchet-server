@@ -475,9 +475,104 @@ static int cluster_leader(void)
 	return wait_cluster_leader(&which) == 0 ? which : -1;
 }
 
+/* The default group leader and term, -1 when not exactly one node leads it. */
+static int default_leader(uint64_t *term)
+{
+	int which = -1;
+
+	*term = 0;
+
+	if (leader_count(&which) != 1) {
+		return -1;
+	}
+
+	*term = rr_server_term(srv[which], RR_GROUP_DEFAULT_ID);
+	return which;
+}
+
+/* One node's default group state, for a wait that timed out. */
+static void print_apply_state(int i, uint64_t index, uint64_t still_ms)
+{
+	rr_server_test_group_t t;
+
+	if (rr_server_test_group(srv[i], RR_GROUP_DEFAULT_ID, &t) != RR_OK) {
+		fprintf(stderr, "  node %d (id %d): default group not open\n", i + 1, (int) node_id_of(i));
+		return;
+	}
+
+	size_t voters = 0;
+
+	for (size_t m = 0; m < t.member_count; m++) {
+		if (t.members[m].voting != 0) {
+			voters++;
+		}
+	}
+
+	fprintf(stderr,
+	        "  node %d (id %d): %s term %llu applied %llu commit %llu synced %llu, applied still "
+	        "%llu %s; members %zu, voters %zu%s\n",
+	        i + 1, (int) node_id_of(i), t.leader ? "leader" : "not leader",
+	        (unsigned long long) t.term, (unsigned long long) t.applied,
+	        (unsigned long long) t.commit, (unsigned long long) t.synced,
+	        (unsigned long long) still_ms, clock_held ? "steps" : "ms", t.member_count, voters,
+	        t.applied < index ? " BEHIND" : "");
+}
+
+/*
+ * Why the wait timed out: the leader changed, a node behind stopped applying (its commit tells an
+ * apply stall from a replication stall), or every node behind still moves.
+ */
+static void print_apply_verdict(uint64_t index, int lead0, uint64_t term0, const uint64_t *moved,
+                                uint64_t now)
+{
+	uint64_t term = 0;
+	int lead = default_leader(&term);
+	uint64_t quiet = rrt_ms(5000);
+
+	if (lead0 < 0 || lead != lead0 || term != term0) {
+		fprintf(stderr,
+		        "  verdict: leader changed or no leader (node %d term %llu at the start, "
+		        "node %d term %llu at the end)\n",
+		        lead0 + 1, (unsigned long long) term0, lead + 1, (unsigned long long) term);
+		return;
+	}
+
+	bool stuck = false;
+
+	for (int i = 0; i < SLOTS; i++) {
+		rr_server_test_group_t t;
+
+		if (srv[i] == NULL || rr_server_test_group(srv[i], RR_GROUP_DEFAULT_ID, &t) != RR_OK ||
+		    t.applied >= index || now - moved[i] < quiet) {
+			continue;
+		}
+
+		stuck = true;
+		fprintf(stderr, "  verdict: node %d stuck at applied %llu for %llu %s: %s\n", i + 1,
+		        (unsigned long long) t.applied, (unsigned long long) (now - moved[i]),
+		        clock_held ? "steps" : "ms",
+		        t.commit >= index ? "committed, not applied (apply stall)"
+		                          : "not committed on it (replication stall)");
+	}
+
+	if (!stuck) {
+		fprintf(stderr, "  verdict: every node behind applied within %llu %s: slow\n",
+		        (unsigned long long) quiet, clock_held ? "steps" : "ms");
+	}
+}
+
 static int wait_applied(uint64_t index, long timeout_ms)
 {
-	uint64_t end = guard_ms() + rrt_ms((uint64_t) timeout_ms);
+	uint64_t start = guard_ms();
+	uint64_t end = start + rrt_ms((uint64_t) timeout_ms);
+	uint64_t applied[SLOTS] = {0};
+	uint64_t moved[SLOTS];
+	uint64_t term0 = 0;
+	int lead0 = default_leader(&term0);
+
+	for (int i = 0; i < SLOTS; i++) {
+		moved[i] = start;
+	}
 
 	while (guard_ms() < end) {
 		int all = 1;
@@ -485,7 +580,18 @@ static int wait_applied(uint64_t index, long timeout_ms)
 		CHECK(step() == 0);
 
 		for (int i = 0; i < SLOTS; i++) {
-			if (srv[i] != NULL && rr_server_applied_index(srv[i], RR_GROUP_DEFAULT_ID) < index) {
+			if (srv[i] == NULL) {
+				continue;
+			}
+
+			uint64_t a = rr_server_applied_index(srv[i], RR_GROUP_DEFAULT_ID);
+
+			if (a != applied[i]) {
+				applied[i] = a;
+				moved[i] = guard_ms();
+			}
+
+			if (a < index) {
 				all = 0;
 			}
 		}
@@ -495,6 +601,19 @@ static int wait_applied(uint64_t index, long timeout_ms)
 		}
 	}
 
+	uint64_t now = guard_ms();
+
+	fprintf(stderr, "wait_applied: index %llu not applied on every node within %llu %s\n",
+	        (unsigned long long) index, (unsigned long long) (now - start),
+	        clock_held ? "steps" : "ms");
+
+	for (int i = 0; i < SLOTS; i++) {
+		if (srv[i] != NULL) {
+			print_apply_state(i, index, now - moved[i]);
+		}
+	}
+
+	print_apply_verdict(index, lead0, term0, moved, now);
 	return 1;
 }
 

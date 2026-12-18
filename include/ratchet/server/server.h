@@ -197,6 +197,8 @@ typedef struct rr_server_test_group {
 	bool leader;
 	uint64_t term;
 	uint64_t applied;
+	uint64_t commit;
+	uint64_t synced;           /* the last entry in this node's synced log */
 	uint64_t checkpoint_index; /* the applied index of the saved checkpoint */
 	size_t topics;
 	size_t member_count;
