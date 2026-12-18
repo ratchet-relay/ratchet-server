@@ -1310,6 +1310,31 @@ static int alter_max(rrt_client_t *c, uint32_t rid, const char *name, uint32_t v
 	return 0;
 }
 
+/* Change the retention of a topic and check that the reply is the OK frame. */
+static int alter_retention(rrt_client_t *c, uint32_t rid, const char *name, uint32_t version,
+                           uint64_t retention_ms)
+{
+	rr_net_topic_alter_t m = {0};
+	rr_net_topic_alter_ok_t ok;
+	uint8_t body[RR_NET_TOPIC_ALTER_FIXED + RR_NET_TOPIC_NAME_BYTES];
+	size_t len = 0;
+	reply_t r;
+
+	m.request_id = rid;
+	m.flags = RR_NET_ALTER_CONFIRM_REDUCTION;
+	m.mask = RR_NET_ALTER_RETENTION;
+	m.expected_version = version;
+	m.retention_ms = retention_ms;
+	snprintf(m.name, sizeof(m.name), "%s", name);
+	CHECK(rr_net_topic_alter_encode(&m, body, &len) == RR_OK);
+	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_TOPIC_ALTER, body, len) == 0);
+	CHECK(recv_reply(c, &r) == 0);
+	CHECK(r.type == RR_NET_FRAME_TOPIC_ALTER_OK);
+	CHECK(rr_net_topic_alter_ok_decode(r.body, r.len, &ok) == RR_OK);
+	CHECK(ok.request_id == rid && ok.settings_version == version + 1);
+	return 0;
+}
+
 static int health_for(rrt_client_t *c, uint32_t rid, reply_t *r)
 {
 	uint8_t body[RR_NET_HEALTH_BYTES];
@@ -5099,7 +5124,6 @@ static int test_retention(void)
 
 	clean_nodes();
 	create_segment_bytes = 256;
-	create_retention_ms = 1000;
 	limit_retention_check_ms = 1000;
 	limit_window = 16;
 	limit_batch = 8;
@@ -5112,14 +5136,27 @@ static int test_retention(void)
 	                 "events*", &r) == 0);
 	CHECK(is_acl_ok(&r, 2, 1));
 
+	uint64_t start = 0;
+	uint64_t end = 0;
+
+	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
+
 	for (uint32_t i = 1; i <= RET_MESSAGES; i++) {
 		CHECK(publish(&user, 10u + i, RR_NET_PUBLISH_ALONE, "events", (uint8_t) i, 10, &r) == 0);
 		CHECK(is_publish_ok(&r, 10u + i, 1, RR_NET_MSG_OK, 0));
 	}
 
+	CHECK(rr_clock_monotonic_us(&end) == RR_OK);
+
 	/* Two consumers take 3 messages each and leave. Another subscribes and reads nothing. */
 	CHECK(connect_as(&app, ports[0], "user") == 0);
 	CHECK(subscribe_ok(&app, 30, RR_NET_SUB_BATCH, "app", &ok) == 0);
+
+	if (ok.cursor != 0) {
+		fprintf(stderr, "app cursor %llu, publishes took %llu ms\n", (unsigned long long) ok.cursor,
+		        (unsigned long long) ((end - start) / 1000u));
+	}
+
 	CHECK(ok.cursor == 0);
 	CHECK(consume_to(&app, &ok, 3, &acked) == 0);
 	CHECK(connect_as(&moved, ports[0], "user") == 0);
@@ -5130,6 +5167,7 @@ static int test_retention(void)
 	rrt_client_close(&moved);
 	CHECK(connect_as(&slow, ports[0], "user") == 0);
 	CHECK(subscribe_ok(&slow, 31, RR_NET_SUB_BATCH, "slow", &ok) == 0);
+	CHECK(alter_retention(&admin, 3, "events", 1, 1000) == 0);
 
 	/* The commit time moves on, so the old files are past retention. */
 	sleep_ms(2100);
