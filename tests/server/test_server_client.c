@@ -8152,6 +8152,9 @@ static int find_id_collision(uint32_t *n1, uint32_t *n2)
 	return 1;
 }
 
+/* Room for the longest REDIRECT line: the host is up to RR_NET_HOST_MAX bytes. */
+#define REPLY_TEXT_MAX (RR_NET_HOST_MAX + 96)
+
 static void describe_reply(const reply_t *r, char *out, size_t n)
 {
 	rr_net_error_t e;
@@ -8196,7 +8199,7 @@ static void member_view(int i, reply_t *r)
 
 static void print_member_views(const reply_t *r)
 {
-	char text[160];
+	char text[REPLY_TEXT_MAX];
 
 	describe_reply(r, text, sizeof(text));
 	fprintf(stderr, "reply: %s\n", text);
@@ -8261,7 +8264,7 @@ typedef struct member_ctx {
 
 static int follow_member_leader(member_ctx_t *m, const reply_t *r, uint32_t rid)
 {
-	char text[160];
+	char text[REPLY_TEXT_MAX];
 
 	describe_reply(r, text, sizeof(text));
 	fprintf(stderr, "rid %u on node %d: %s, finding the member leader again\n", (unsigned) rid,
