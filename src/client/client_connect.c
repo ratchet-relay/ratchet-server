@@ -67,6 +67,8 @@ rrc_status_t rrc_connect_ex(const rrc_options_t *opts, rrc_conn_t **out, int *se
 	}
 
 	c->sock.fd = -1;
+	c->rejection.ext = c->rej_ext;
+	c->rejection.text = c->rej_text;
 	c->host = rrci_str_copy(opts->host);
 	c->port = opts->port;
 	c->cert_file = rrci_str_copy(opts->cert_file);

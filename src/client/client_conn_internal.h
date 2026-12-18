@@ -143,7 +143,9 @@ struct rrc_conn {
 	uint32_t next_id;
 	uint64_t last_rx_us; /* when the last frame was read, PING and PONG included */
 	int server_error;
-	rrc_rejection_t rejection;
+	rrc_rejection_t rejection; /* ext and text point at rej_ext and rej_text */
+	char rej_ext[RRC_EXT_NAME_MAX + 1];
+	char rej_text[RRC_EXT_TEXT_MAX];
 	rrc_server_info_t info;
 	rrci_pub_slot_t *pub_ring; /* pub_cap slots; pub_count from pub_head are unanswered */
 	uint32_t pub_cap;

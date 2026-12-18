@@ -95,6 +95,8 @@ add_library(rr_flags INTERFACE)
 target_include_directories(rr_flags INTERFACE ${PROJECT_SOURCE_DIR}/include)
 target_compile_definitions(rr_flags INTERFACE _POSIX_C_SOURCE=200809L)
 include(cmake/rr_version.cmake)
+include(cmake/rr_soversion.cmake)
+rr_soversion(${PROJECT_VERSION} RR_CLIENT_SOVERSION)
 
 if(RR_TEST_HOOKS)
 	target_compile_definitions(rr_flags INTERFACE RR_TEST_HOOKS=1)

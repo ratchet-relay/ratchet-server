@@ -38,6 +38,27 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-18 · PR 355 · C API and build: library file per minor, rejection by pointer, functions in the patch rule
+
+- The library file carries the minor while the major is 0: `librr_client.so.0.1` (soname) and
+  `librr_client.0.1.dylib` (install name `@rpath/librr_client.0.1.dylib`) instead of
+  `librr_client.so.0` and `librr_client.0.dylib`. A program linked against 0.1 loads any 0.1.x
+  release and no other minor. The unversioned `librr_client.so` / `librr_client.dylib` link and
+  pkg-config (`Version: 0.1.0`, `-lrr_client`) are unchanged. Impact: required: relink programs
+  built against the old library; a loader that names `librr_client.so.0` or `librr_client.0.dylib`
+  (the Python SDK does) no longer finds it under that name.
+- `rrc_rejection_t`: `ext` and `text` are `const char *` into the connection instead of
+  `char[RRC_EXT_NAME_MAX + 1]` and `char[RRC_EXT_TEXT_MAX]`, and `code` moved after them (324 to 24
+  bytes on 64-bit). Both are `""` when `code` is 0, also before the first request. They stay valid
+  until `rrc_close`; the next request or rejected publish answer changes them. Impact: required:
+  code that takes `sizeof` of the arrays or copies the struct breaks; code that reads the strings
+  still compiles.
+- The patch rule now covers functions: a patch release never changes or removes a function of
+  `rr_client.h` (it may add one), as it never changes a public struct. `rr_client.h` states this,
+  and how its objects and results are made and read, at the top. Impact: None.
+- `rrc_sample_t.message_id` is declared `[RRC_ID_BYTES]` (16, as before), as in `rrc_message_t`.
+  Impact: None.
+
 ### 2026-12-18 · PR 352 · C API: consumer options object, library-owned batch, ack by sequence
 
 - `rrc_consumer_options_t` is no longer a struct the caller fills: it is an opaque object. Make one

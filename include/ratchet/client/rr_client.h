@@ -13,7 +13,19 @@ extern "C" {
 /*
  * The Ratchet client library (librr_client). A connection is blocking and one thread uses it at a
  * time. The library does not ignore SIGPIPE: a program that writes to a closed connection must do
- * that itself. The API is unstable until the wire format is frozen.
+ * that itself.
+ *
+ * Versions: the library file carries the minor while the major is 0 (librr_client.so.0.1,
+ * librr_client.0.1.dylib) and only the major from 1.0, so a program linked against 0.1 loads only
+ * a 0.1.x library. A patch release never changes the size or the members of a public struct, and
+ * never changes or removes a function; it may add one.
+ *
+ * Structs: a caller never allocates, copies or indexes a struct of this header, except
+ * rrc_header_t. Inputs are opaque objects made by a _new function and filled by setters; results
+ * come from the library by pointer, and each call says how long one stays valid; a list is read
+ * with _count and _at. A minor release may add members at the end of a public struct, so read the
+ * fields you need and never rely on its size. rrc_header_t never changes: callers build arrays of
+ * it and pass one to rrc_message_header and rrc_sample_header.
  *
  * Threads: the library starts no thread and keeps no mutable state outside a connection or a
  * consumer, apart from atomic counters of the memory it uses. Different connections and consumers
@@ -47,7 +59,8 @@ extern "C" {
  * allocates nothing and is safe from any thread, so a program that loads the library at runtime
  * can call it first and refuse a library it was not written for. A patch release never changes the
  * size or the members of a public struct, so a program written for a release accepts the same major
- * and minor with the dev flag clear. A development build has changing structs: a program accepts
+ * and minor with the dev flag clear. A linked program needs no check: the file name carries the
+ * minor. A development build has changing structs: a program accepts
  * one only when it was built from the same commit (compare rrc_version_string()).
  */
 uint32_t rrc_version(void);
@@ -996,7 +1009,7 @@ void rrc_found_wait_free(rrc_found_wait_t *wait);
 typedef struct rrc_sample {
 	uint64_t sequence;
 	uint64_t commit_time_us;
-	uint8_t message_id[16];
+	uint8_t message_id[RRC_ID_BYTES];
 	const uint8_t *key; /* NULL when key_len is 0 */
 	size_t key_len;
 	const uint8_t *value; /* NULL when value_len is 0, and when the value is omitted */
@@ -1056,14 +1069,21 @@ rrc_status_t rrc_ext_call(rrc_conn_t *conn, const char *ext, const char *op, con
 /* Safe with NULL. */
 void rrc_ext_free(uint8_t *reply);
 
-/* The verdict of the last RRC_ERR_REJECTED on a connection. */
+/*
+ * The verdict of the last RRC_ERR_REJECTED on a connection. ext is at most RRC_EXT_NAME_MAX bytes
+ * and text fewer than RRC_EXT_TEXT_MAX; both are "" when code is 0.
+ */
 typedef struct rrc_rejection {
+	const char *ext;
+	const char *text;
 	uint32_t code; /* the code of the extension, at least 1; 0 when there is no rejection */
-	char ext[RRC_EXT_NAME_MAX + 1];
-	char text[RRC_EXT_TEXT_MAX];
 } rrc_rejection_t;
 
-/* The last rejection on this connection. code is 0 unless the last request was rejected. */
+/*
+ * The last rejection on this connection, owned by it. code is 0 unless the last request was
+ * rejected. The struct and its strings stay valid until rrc_close; the next request or rejected
+ * publish answer changes them.
+ */
 const rrc_rejection_t *rrc_last_rejection(const rrc_conn_t *conn);
 
 /*

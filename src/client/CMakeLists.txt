@@ -65,7 +65,8 @@ add_library(rr_client SHARED
 target_link_libraries(rr_client PRIVATE rr_core rr_platform rr_crypto rr_format
 	OpenSSL::SSL OpenSSL::Crypto)
 
-set_target_properties(rr_client PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION 0)
+set_target_properties(rr_client PROPERTIES VERSION ${PROJECT_VERSION}
+	SOVERSION ${RR_CLIENT_SOVERSION})
 
 # Only the rrc_ functions leave the library. The static modules inside it stay private.
 if(APPLE)

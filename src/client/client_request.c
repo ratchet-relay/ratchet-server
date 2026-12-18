@@ -40,7 +40,9 @@ rrc_status_t rrci_request(rrc_conn_t *c, uint8_t type, const uint8_t *body, size
 	}
 
 	c->server_error = RRC_SRV_NONE;
-	memset(&c->rejection, 0, sizeof(c->rejection));
+	c->rejection.code = 0;
+	c->rej_ext[0] = '\0';
+	c->rej_text[0] = '\0';
 
 	if (c->ssl == NULL && c->reopen) {
 		rrc_status_t rc = rrci_link_open(c);
@@ -100,8 +102,8 @@ rrc_status_t rrci_request(rrc_conn_t *c, uint8_t type, const uint8_t *body, size
 			}
 
 			c->rejection.code = j.code;
-			snprintf(c->rejection.ext, sizeof(c->rejection.ext), "%s", j.ext);
-			snprintf(c->rejection.text, sizeof(c->rejection.text), "%s", j.text);
+			snprintf(c->rej_ext, sizeof(c->rej_ext), "%s", j.ext);
+			snprintf(c->rej_text, sizeof(c->rej_text), "%s", j.text);
 			return RRC_ERR_REJECTED;
 		}
 

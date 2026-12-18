@@ -43,6 +43,8 @@ static uint8_t conflict_first[RR_NET_PUBLISH_OK_FIXED + 1u];
 static uint8_t denied[RR_NET_ERROR_BYTES];
 static uint8_t rejected[RR_NET_EXT_REJECTED_FIXED + RR_NET_EXT_NAME_BYTES + RR_NET_EXT_TEXT_BYTES];
 static size_t rejected_len;
+static uint8_t rejected_max[sizeof(rejected)];
+static size_t rejected_max_len;
 static uint8_t redirect[RR_NET_REDIRECT_FIXED + RR_NET_HOST_MAX];
 static size_t redirect_len;
 
@@ -316,6 +318,34 @@ static int test_wrong_answer(uint8_t type, const uint8_t *body, size_t len)
 }
 
 /* Only the first answer is waited for; poll gives nothing when nothing has come yet. */
+/* The rejection strings: "" before any, the longest name and text whole, then kept by the conn. */
+static int test_rejection_strings(void)
+{
+	fs_t fs = {0};
+	rrc_conn_t *c = NULL;
+	const rrc_publish_done_t *d = NULL;
+	const rrc_rejection_t *j = NULL;
+
+	CHECK(fs_listen(&fs) == 0);
+
+	const fs_step_t steps[] = {
+	    ACCEPT(), EXPECT(), SEND(RR_NET_FRAME_EXT_REJECTED, rejected_max, rejected_max_len), END()};
+
+	CHECK(start(&fs, steps, COUNT(steps), &c) == 0);
+	j = rrc_last_rejection(c);
+	CHECK(j->code == 0 && j->ext != NULL && j->ext[0] == '\0' && j->text != NULL &&
+	      j->text[0] == '\0');
+	CHECK(send_tag(c, 1) == RRC_OK);
+	CHECK(rrc_publish_poll(c, 2000, &d) == RRC_OK && d != NULL && d->status == RRC_ERR_REJECTED);
+	CHECK(rrc_last_rejection(c) == j && j->code == 9);
+	CHECK(strlen(j->ext) == RRC_EXT_NAME_MAX && j->ext[0] == 'e' &&
+	      j->ext[RRC_EXT_NAME_MAX - 1] == 'e');
+	CHECK(strlen(j->text) == RRC_EXT_TEXT_MAX - 1u && j->text[RRC_EXT_TEXT_MAX - 2u] == 't');
+	rrc_close(c);
+	CHECK(fs_join(&fs) == 0);
+	return 0;
+}
+
 static int test_wait(void)
 {
 	fs_t fs = {0};
@@ -449,6 +479,12 @@ static int setup(void)
 	rr_net_publish_ok_encode(1, &st_conflict, 1, conflict_first, &len);
 	rr_net_error_encode(&e, denied);
 	CHECK(rr_net_ext_rejected_encode(&j, rejected, &rejected_len) == RR_OK);
+
+	rr_net_ext_rejected_t jmax = {1, 9, "", ""};
+
+	memset(jmax.ext, 'e', RRC_EXT_NAME_MAX);
+	memset(jmax.text, 't', RRC_EXT_TEXT_MAX - 1u);
+	CHECK(rr_net_ext_rejected_encode(&jmax, rejected_max, &rejected_max_len) == RR_OK);
 	CHECK(rr_net_redirect_encode(&r, redirect, &redirect_len) == RR_OK);
 
 	if (rr_dir_create_all(FAKE) == RR_OK && rrt_ca_create(&ca, "rr publish async test ca") == 0) {
@@ -474,6 +510,7 @@ int main(void)
 	CHECK(test_wrong_answer(RR_NET_FRAME_EXT_REJECTED, rejected, rejected_len) == 0);
 	CHECK(test_wrong_answer(RR_NET_FRAME_REDIRECT, redirect, redirect_len) == 0);
 	CHECK(test_wait() == 0);
+	CHECK(test_rejection_strings() == 0);
 	CHECK(test_poll_pointer() == 0);
 	CHECK(test_stale_error_write_timeout() == 0);
 	CHECK(test_close_after_reset() == 0);
