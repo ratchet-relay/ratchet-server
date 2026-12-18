@@ -47,7 +47,8 @@ typedef struct worker {
 
 struct bench_consume_run {
 	bench_consume_t c;
-	rrc_options_t *opts; /* built from c.conn, read by every thread */
+	rrc_options_t *opts;           /* built from c.conn, read by every thread */
+	rrc_consumer_options_t *copts; /* built from c, read by every thread */
 	bench_sample_t before;
 	uint64_t t0_us;
 	uint64_t wall0_us;
@@ -181,13 +182,14 @@ static void interval_add(worker_t *w, uint64_t errors, const uint64_t *latency_u
 static void take_batch(worker_t *w, const rrc_batch_t *b, uint64_t recv_wall_us)
 {
 	const bench_consume_run_t *run = w->run;
+	size_t count = b->count;
 
 	w->batches++;
-	w->messages += b->count;
-	w->unacked += b->count;
+	w->messages += count;
+	w->unacked += count;
 
-	for (size_t i = 0; i < b->count; i++) {
-		const rrc_message_t *m = &b->messages[i];
+	for (size_t i = 0; i < count; i++) {
+		const rrc_message_t *m = rrc_batch_message(b, i);
 		uint64_t planned = 0;
 		bool header = bench_cons_check_message(&w->check, m, &planned);
 
@@ -244,10 +246,10 @@ static void work_loop(worker_t *w)
 	const bench_consume_t *c = &run->c;
 	uint64_t now = 0;
 	uint64_t progress = run->t0_us;
-	rrc_batch_t last = {0};
+	uint64_t last = 0;
 
 	while (!atomic_load(&run->stop) && now_us(run, &now) && !done(w, now)) {
-		rrc_batch_t b;
+		const rrc_batch_t *b = NULL;
 		rrc_status_t rc = rrc_consumer_next(w->cons, wait_ms(w, now), &b);
 
 		if (rc != RRC_OK) {
@@ -255,7 +257,7 @@ static void work_loop(worker_t *w)
 			return;
 		}
 
-		if (b.count == 0) {
+		if (b->count == 0) {
 			if (c->count > 0 && now_us(run, &now) && now - progress >= c->idle_us) {
 				w->check.counts.stalls++;
 				fail(w, RRC_ERR_TIMEOUT);
@@ -273,11 +275,11 @@ static void work_loop(worker_t *w)
 			return;
 		}
 
-		take_batch(w, &b, wall);
-		last = b;
+		take_batch(w, b, wall);
+		last = b->last_sequence;
 
 		if (w->unacked >= c->ack_every) {
-			rc = rrc_consumer_ack(w->cons, &b);
+			rc = rrc_consumer_ack(w->cons, last);
 
 			if (rc != RRC_OK) {
 				ended(w, rc);
@@ -291,7 +293,7 @@ static void work_loop(worker_t *w)
 
 	/* What came is acknowledged, so the name resumes after it. */
 	if (w->unacked > 0 && !atomic_load(&run->stop)) {
-		rrc_status_t rc = rrc_consumer_ack(w->cons, &last);
+		rrc_status_t rc = rrc_consumer_ack(w->cons, last);
 
 		if (rc != RRC_OK) {
 			ended(w, rc);
@@ -339,11 +341,8 @@ static void *work(void *arg)
 {
 	worker_t *w = arg;
 	bench_consume_run_t *run = w->run;
-	const bench_consume_t *c = &run->c;
-	rrc_consumer_options_t copts = {.batch_max_messages = c->batch_max,
-	                                .batch_max_bytes = c->batch_bytes};
 	int server_error = 0;
-	rrc_status_t rc = open_consumer(w, &copts, &server_error);
+	rrc_status_t rc = open_consumer(w, run->copts, &server_error);
 
 	if (rc != RRC_OK) {
 		w->first_error = rc;
@@ -365,6 +364,22 @@ static void *work(void *arg)
 	w->cons = NULL;
 	atomic_fetch_sub(&run->running, 1u);
 	return NULL;
+}
+
+/* The batch limits of the run; the arguments were checked. */
+static rr_status_t consumer_options(const bench_consume_t *c, rrc_consumer_options_t **out)
+{
+	rrc_status_t rc = rrc_consumer_options_new(out);
+
+	if (rc == RRC_OK) {
+		rc = rrc_consumer_options_set_batch_max_messages(*out, c->batch_max);
+	}
+
+	if (rc == RRC_OK) {
+		rc = rrc_consumer_options_set_batch_max_bytes(*out, c->batch_bytes);
+	}
+
+	return rc == RRC_OK ? RR_OK : rc == RRC_ERR_NOMEM ? RR_ERR_NOMEM : RR_ERR_INVALID;
 }
 
 static rr_status_t worker_init(bench_consume_run_t *run, worker_t *w, uint32_t index)
@@ -418,6 +433,7 @@ static void free_run(bench_consume_run_t *run)
 	}
 
 	rrc_options_free(run->opts);
+	rrc_consumer_options_free(run->copts);
 	rr_free(run);
 }
 
@@ -436,6 +452,10 @@ rr_status_t bench_consume_start(const bench_consume_t *c, bench_consume_run_t **
 	run->c = *c;
 	run->end_us = UINT64_MAX;
 	st = bench_node_options(&c->conn, &run->opts);
+
+	if (st == RR_OK) {
+		st = consumer_options(c, &run->copts);
+	}
 
 	while (st == RR_OK && run->c.run_id == 0) {
 		uint8_t raw[8];

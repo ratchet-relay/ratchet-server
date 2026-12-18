@@ -228,3 +228,55 @@ rr_status_t rr_hdrblock_client_check(const uint8_t *block, size_t len, size_t *c
 
 	return RR_OK;
 }
+
+/* Read the entry at *pos and move *pos past it. 0 when the block ends inside it. */
+static int entry_read(const uint8_t *block, size_t len, size_t *pos, rr_header_t *out)
+{
+	if (len - *pos < 2u) {
+		return 0;
+	}
+
+	size_t name_len = rr_get_le16(block + *pos);
+	size_t at = *pos + 2u;
+
+	if (len - at < name_len + 2u) {
+		return 0;
+	}
+
+	const uint8_t *name = block + at;
+	size_t value_len = rr_get_le16(name + name_len);
+
+	at += name_len + 2u;
+
+	if (len - at < value_len) {
+		return 0;
+	}
+
+	out->name = (const char *) name;
+	out->name_len = (uint16_t) name_len;
+	out->value = value_len != 0 ? block + at : NULL;
+	out->value_len = (uint16_t) value_len;
+	*pos = at + value_len;
+	return 1;
+}
+
+rr_status_t rr_hdrblock_entry_at(const uint8_t *block, size_t len, size_t index, rr_header_t *out)
+{
+	if (block == NULL || len < RR_HDRBLOCK_MIN_BYTES) {
+		return RR_ERR_CORRUPT;
+	}
+
+	if (index >= rr_get_le16(block)) {
+		return RR_ERR_INVALID;
+	}
+
+	size_t pos = RR_HDRBLOCK_MIN_BYTES;
+
+	for (size_t i = 0; i <= index; i++) {
+		if (!entry_read(block, len, &pos, out)) {
+			return RR_ERR_CORRUPT;
+		}
+	}
+
+	return RR_OK;
+}

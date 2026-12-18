@@ -4,7 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "client_conn_internal.h"
+#include "client_consumer_internal.h"
+#include "client_header_internal.h"
 #include "ratchet/core/endian.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/net/client_frame.h"
@@ -20,12 +21,15 @@ typedef struct addr {
 struct rrc_consumer {
 	rrc_conn_t *conn;
 	rrci_buf_t buf;
-	rrc_message_t *views;
-	uint32_t views_held; /* the entries views has room for */
-	uint32_t view_cap;   /* the batch size the server granted */
+	rrci_message_t *views;
+	rrci_batch_t batch;     /* the last batch that next gave; its messages are views */
+	uint64_t range_first;   /* first sequence delivered on this subscribe and generation */
+	uint64_t range_last;    /* last one of them; 0 when none was delivered */
+	uint64_t delivered_max; /* the highest sequence ever delivered */
+	uint32_t views_held;    /* the entries views has room for */
+	uint32_t view_cap;      /* the batch size the server granted */
 	uint32_t subscription_id;
 	uint32_t generation;
-	uint32_t epoch;              /* counts the connections of this consumer */
 	uint32_t skipped_generation; /* the newest generation of a batch that a seek read past */
 	uint32_t batch_max_messages;
 	uint32_t batch_max_bytes;
@@ -68,15 +72,6 @@ static int name_valid(const char *s, size_t max)
 	return s != NULL && s[0] != '\0' && strlen(s) <= max;
 }
 
-static int copts_valid(const rrc_consumer_options_t *copts)
-{
-	return copts == NULL ||
-	       (copts->batch_max_messages <= RRC_BATCH_MESSAGES_MAX &&
-	        copts->start <= RRC_START_LATEST &&
-	        (copts->keepalive_ms == 0 || (copts->keepalive_ms >= RRC_CONSUMER_KEEPALIVE_MIN_MS &&
-	                                      copts->keepalive_ms <= RRC_CONSUMER_KEEPALIVE_MAX_MS)));
-}
-
 /* The codes after which the same subscribe can never work again. */
 static int ends_for_good(int code)
 {
@@ -98,7 +93,7 @@ static rrc_status_t views_fit(rrc_consumer_t *c, uint32_t count)
 		return RRC_OK;
 	}
 
-	rrc_message_t *views = rr_alloc(RR_MEM_CLIENT, (size_t) count * sizeof(rrc_message_t));
+	rrci_message_t *views = rr_alloc(RR_MEM_CLIENT, (size_t) count * sizeof(rrci_message_t));
 
 	if (views == NULL) {
 		return RRC_ERR_NOMEM;
@@ -157,7 +152,8 @@ static rrc_status_t subscribe(rrc_consumer_t *c, uint8_t start)
 	c->generation = ok.generation;
 	c->view_cap = ok.batch_max_messages;
 	c->skipped = 0;
-	c->epoch++;
+	c->range_first = 0;
+	c->range_last = 0;
 	addr_set(&c->served, conn->host, conn->port);
 	return RRC_OK;
 }
@@ -198,8 +194,8 @@ static rrc_status_t keep_options(rrc_consumer_t *c, const rrc_options_t *opts, c
 		c->keepalive_ms = copts->keepalive_ms;
 	}
 
-	if (copts->nodes != NULL && copts->nodes->count != 0) {
-		size_t n = copts->nodes->count;
+	if (copts->node_count != 0) {
+		size_t n = copts->node_count;
 
 		c->nodes = rr_alloc(RR_MEM_CLIENT, n * sizeof(rrci_addr_t));
 
@@ -207,7 +203,7 @@ static rrc_status_t keep_options(rrc_consumer_t *c, const rrc_options_t *opts, c
 			return RRC_ERR_NOMEM;
 		}
 
-		memcpy(c->nodes, copts->nodes->addr, n * sizeof(rrci_addr_t));
+		memcpy(c->nodes, copts->nodes, n * sizeof(rrci_addr_t));
 		c->node_count = n;
 	}
 
@@ -223,7 +219,7 @@ rrc_status_t rrc_consumer_open(const rrc_options_t *opts, const char *topic, con
 	}
 
 	if (out == NULL || !name_valid(topic, RR_NET_TOPIC_NAME_BYTES) ||
-	    !name_valid(name, RRC_SUB_NAME_MAX) || !copts_valid(copts)) {
+	    !name_valid(name, RRC_SUB_NAME_MAX)) {
 		return RRC_ERR_ARG;
 	}
 
@@ -262,9 +258,8 @@ static int generation_older(uint32_t a, uint32_t b)
 	return (int32_t) (a - b) < 0;
 }
 
-/* Turn the BATCH in the buffer into message views. */
-static rrc_status_t fill(rrc_consumer_t *c, const rr_net_batch_t *b, rr_net_batch_iter_t *it,
-                         rrc_batch_t *out)
+/* Turn the BATCH in the buffer into message views, the consumer's batch. */
+static rrc_status_t fill(rrc_consumer_t *c, const rr_net_batch_t *b, rr_net_batch_iter_t *it)
 {
 	if (b->count > c->view_cap) {
 		return RRC_ERR_PROTOCOL;
@@ -274,7 +269,8 @@ static rrc_status_t fill(rrc_consumer_t *c, const rr_net_batch_t *b, rr_net_batc
 
 	for (uint32_t i = 0; i < b->count; i++) {
 		rr_net_batch_entry_t e;
-		rrc_message_t *m = &c->views[i];
+		rrci_message_t *v = &c->views[i];
+		rrc_message_t *m = &v->pub;
 
 		if (rr_net_batch_next(it, &e) != RR_OK ||
 		    (i == 0 ? e.sequence != b->first_sequence : e.sequence <= last)) {
@@ -290,8 +286,8 @@ static rrc_status_t fill(rrc_consumer_t *c, const rr_net_batch_t *b, rr_net_batc
 		m->key_len = e.rec.key_len;
 		m->value = e.rec.value_len != 0 ? e.rec.value : NULL;
 		m->value_len = e.rec.value_len;
-		m->headers_ = e.rec.hdr_block;
-		m->headers_len_ = e.rec.hdr_block_len;
+		v->headers = e.rec.hdr_block;
+		v->headers_len = e.rec.hdr_block_len;
 		m->header_count = rr_get_le16(e.rec.hdr_block);
 		m->redelivered = (e.flags & RR_NET_DELIVER_REDELIVERED) != 0 ? 1 : 0;
 		m->txn_first = (e.flags & RR_NET_DELIVER_TXN_FIRST) != 0 ? 1 : 0;
@@ -302,13 +298,26 @@ static rrc_status_t fill(rrc_consumer_t *c, const rr_net_batch_t *b, rr_net_batc
 		return RRC_ERR_PROTOCOL;
 	}
 
-	out->messages = c->views;
-	out->count = b->count;
-	out->first_sequence = b->first_sequence;
-	out->last_sequence = last;
-	out->generation_ = b->generation;
-	out->epoch_ = c->epoch;
+	if (b->count != 0) {
+		c->range_first = c->range_last == 0 ? b->first_sequence : c->range_first;
+		c->range_last = last;
+		c->delivered_max = last > c->delivered_max ? last : c->delivered_max;
+	}
+
+	c->batch.views = c->views;
+	c->batch.pub.count = b->count;
+	c->batch.pub.first_sequence = b->count != 0 ? b->first_sequence : 0;
+	c->batch.pub.last_sequence = last;
 	return RRC_OK;
+}
+
+const rrc_message_t *rrc_batch_message(const rrc_batch_t *batch, size_t i)
+{
+	if (batch == NULL || i >= batch->count) {
+		return NULL;
+	}
+
+	return &((const rrci_batch_t *) batch)->views[i].pub;
 }
 
 /* An ERROR that the server pushed: it carries request id 0 and ends the subscription. */
@@ -334,8 +343,11 @@ static rrc_status_t pushed_error(rrc_consumer_t *c, size_t len)
 	return RRC_ERR_SERVER;
 }
 
-/* RRC_OK with out->count 0 for a batch of a generation that a seek or a takeover replaced. */
-static rrc_status_t take_batch(rrc_consumer_t *c, size_t len, rrc_batch_t *out)
+/*
+ * RRC_OK with a batch of count 0 for a generation that a seek or a takeover replaced. A newer
+ * generation starts a new range of delivered sequences.
+ */
+static rrc_status_t take_batch(rrc_consumer_t *c, size_t len)
 {
 	rr_net_batch_t b;
 	rr_net_batch_iter_t it;
@@ -349,8 +361,13 @@ static rrc_status_t take_batch(rrc_consumer_t *c, size_t len, rrc_batch_t *out)
 		return RRC_OK;
 	}
 
+	if (b.generation != c->generation) {
+		c->range_first = 0;
+		c->range_last = 0;
+	}
+
 	c->generation = b.generation;
-	return fill(c, &b, &it, out);
+	return fill(c, &b, &it);
 }
 
 static rrc_status_t send_ping(rrc_consumer_t *c)
@@ -374,13 +391,13 @@ static uint64_t dead_time(const rrc_consumer_t *c, uint64_t span)
  * with no frame, at most one per keepalive_ms. RRC_ERR_TIMEOUT after 3 x keepalive_ms with no
  * frame and a PING unanswered for keepalive_ms: a caller that was away is pinged first.
  */
-static rrc_status_t receive(rrc_consumer_t *c, uint64_t until_us, rrc_batch_t *out)
+static rrc_status_t receive(rrc_consumer_t *c, uint64_t until_us)
 {
 	rrc_conn_t *conn = c->conn;
 	uint64_t span = (uint64_t) c->keepalive_ms * 1000u;
 	rrc_status_t rc = RRC_OK;
 
-	while (rc == RRC_OK && out->count == 0) {
+	while (rc == RRC_OK && c->batch.pub.count == 0) {
 		uint64_t now = 0;
 
 		if (rr_clock_monotonic_us(&now) != RR_OK) {
@@ -425,7 +442,7 @@ static rrc_status_t receive(rrc_consumer_t *c, uint64_t until_us, rrc_batch_t *o
 		}
 
 		if (rc == RRC_OK && type == RR_NET_FRAME_BATCH) {
-			rc = take_batch(c, len, out);
+			rc = take_batch(c, len);
 		} else if (rc == RRC_OK && type == RR_NET_FRAME_ERROR) {
 			rc = pushed_error(c, len);
 		} else if (rc == RRC_OK) {
@@ -588,17 +605,21 @@ static int dropped(rrc_status_t rc)
 	return rc == RRC_ERR_IO || rc == RRC_ERR_TIMEOUT || rc == RRC_ERR_SERVER;
 }
 
-rrc_status_t rrc_consumer_next(rrc_consumer_t *c, uint32_t timeout_ms, rrc_batch_t *out)
+rrc_status_t rrc_consumer_next(rrc_consumer_t *c, uint32_t timeout_ms, const rrc_batch_t **out)
 {
 	uint64_t start = 0;
 	int dialed = 0;
 	rrc_status_t rc = RRC_OK;
 
+	if (out != NULL) {
+		*out = NULL;
+	}
+
 	if (c == NULL || out == NULL) {
 		return RRC_ERR_ARG;
 	}
 
-	memset(out, 0, sizeof(*out));
+	memset(&c->batch, 0, sizeof(c->batch));
 
 	if (c->ended) {
 		return RRC_ERR_ENDED;
@@ -621,7 +642,7 @@ rrc_status_t rrc_consumer_next(rrc_consumer_t *c, uint32_t timeout_ms, rrc_batch
 	}
 
 	if (rc == RRC_OK) {
-		rc = receive(c, until, out);
+		rc = receive(c, until);
 	}
 
 	uint64_t now = 0;
@@ -630,19 +651,22 @@ rrc_status_t rrc_consumer_next(rrc_consumer_t *c, uint32_t timeout_ms, rrc_batch
 		rc = reconnect(c, until);
 
 		if (rc == RRC_OK) {
-			rc = receive(c, until, out);
+			rc = receive(c, until);
 		}
+	}
+
+	if (rc == RRC_OK) {
+		*out = &c->batch.pub;
 	}
 
 	return rc;
 }
 
-rrc_status_t rrc_consumer_ack_to(rrc_consumer_t *c, const rrc_batch_t *batch, uint64_t sequence)
+rrc_status_t rrc_consumer_ack(rrc_consumer_t *c, uint64_t sequence)
 {
 	uint8_t body[RR_NET_ACK_BYTES];
 
-	if (c == NULL || batch == NULL || batch->count == 0 || sequence < batch->first_sequence ||
-	    sequence > batch->last_sequence) {
+	if (c == NULL || sequence == 0 || sequence > c->delivered_max) {
 		return RRC_ERR_ARG;
 	}
 
@@ -651,7 +675,7 @@ rrc_status_t rrc_consumer_ack_to(rrc_consumer_t *c, const rrc_batch_t *batch, ui
 	}
 
 	/* The server would drop it, or take it for a message of the same number sent later. */
-	if (batch->epoch_ != c->epoch || batch->generation_ != c->generation) {
+	if (sequence < c->range_first || sequence > c->range_last) {
 		return RRC_OK;
 	}
 
@@ -670,11 +694,6 @@ rrc_status_t rrc_consumer_ack_to(rrc_consumer_t *c, const rrc_batch_t *batch, ui
 	}
 
 	return rc;
-}
-
-rrc_status_t rrc_consumer_ack(rrc_consumer_t *c, const rrc_batch_t *batch)
-{
-	return rrc_consumer_ack_to(c, batch, batch != NULL ? batch->last_sequence : 0);
 }
 
 /* A batch that arrives while a seek waits for its reply is not delivered. */
@@ -714,6 +733,8 @@ static rrc_status_t seek_done(rrc_consumer_t *c, size_t len, uint32_t request_id
 
 	c->generation = ok.generation;
 	c->skipped = 0;
+	c->range_first = 0;
+	c->range_last = 0;
 
 	if (cursor != NULL) {
 		*cursor = ok.cursor;

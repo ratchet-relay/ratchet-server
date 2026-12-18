@@ -8,7 +8,25 @@
 
 #include "ratchet/client/rr_client.h"
 
-/* Header number index of an encoded block of len bytes; the caller checks index < count. */
-rrc_status_t rrci_header_at(const uint8_t *block, size_t len, size_t index, rrc_header_t *out);
+/* A consumed message and its header block; rrc_batch_message hands out &pub. */
+typedef struct rrci_message {
+	rrc_message_t pub;
+	const uint8_t *headers;
+	uint32_t headers_len;
+} rrci_message_t;
+
+/* A batch and its messages; rrc_consumer_next hands out &pub. */
+typedef struct rrci_batch {
+	rrc_batch_t pub;
+	const rrci_message_t *views;
+} rrci_batch_t;
+
+/* A sample in one allocation: the struct, then the key, the value and the header block. */
+typedef struct rrci_sample {
+	rrc_sample_t pub;
+	const uint8_t *headers;
+	uint32_t headers_len;
+	uint8_t data[];
+} rrci_sample_t;
 
 #endif

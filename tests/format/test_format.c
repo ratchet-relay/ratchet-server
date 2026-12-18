@@ -136,6 +136,44 @@ static int test_hdrblock(void)
 	return 0;
 }
 
+/* A block that does not hold what its count says is refused, never read past. */
+static int test_hdrblock_entry_at(void)
+{
+	uint8_t buf[64];
+	uint8_t block[16] = {2, 0, 1, 0, 'a', 1, 0, 'b'};
+	rr_header_t two[2] = {{"trace.id", 8, (const uint8_t *) "abc", 3}, {"x", 1, NULL, 0}};
+	rr_header_t h;
+	size_t len;
+
+	CHECK(rr_hdrblock_encode(two, 2, buf, sizeof(buf), &len) == RR_OK);
+	CHECK(rr_hdrblock_entry_at(buf, len, 0, &h) == RR_OK && h.name_len == 8);
+	CHECK(memcmp(h.name, "trace.id", 8) == 0 && h.value_len == 3 && memcmp(h.value, "abc", 3) == 0);
+	CHECK(rr_hdrblock_entry_at(buf, len, 1, &h) == RR_OK && h.name_len == 1 && h.name[0] == 'x');
+	CHECK(h.value == NULL && h.value_len == 0);
+	CHECK(rr_hdrblock_entry_at(buf, len, 2, &h) == RR_ERR_INVALID);
+	CHECK(rr_hdrblock_entry_at(NULL, len, 0, &h) == RR_ERR_CORRUPT);
+
+	/* Every cut of the block refuses the last header; the first is kept once it is whole. */
+	for (size_t i = 0; i < len; i++) {
+		rr_status_t first = i >= 2 + 2 + 8 + 2 + 3 ? RR_OK : RR_ERR_CORRUPT;
+
+		CHECK(rr_hdrblock_entry_at(buf, i, 1, &h) == RR_ERR_CORRUPT);
+		CHECK(rr_hdrblock_entry_at(buf, i, 0, &h) == first);
+	}
+
+	/* The second header is missing. */
+	CHECK(rr_hdrblock_entry_at(block, 8, 0, &h) == RR_OK && h.name_len == 1 && h.value_len == 1);
+	CHECK(rr_hdrblock_entry_at(block, 8, 1, &h) == RR_ERR_CORRUPT);
+
+	/* A name, then a value, that runs past the block. */
+	block[2] = 9;
+	CHECK(rr_hdrblock_entry_at(block, 8, 0, &h) == RR_ERR_CORRUPT);
+	block[2] = 1;
+	block[5] = 2;
+	CHECK(rr_hdrblock_entry_at(block, 8, 0, &h) == RR_ERR_CORRUPT);
+	return 0;
+}
+
 static int test_hdrblock_client(void)
 {
 	uint8_t buf[RR_HDRBLOCK_MAX_BYTES];
@@ -484,8 +522,9 @@ static int test_block(int encrypted)
 int main(void)
 {
 	if (test_endian() != 0 || test_file_header() != 0 || test_hdrblock() != 0 ||
-	    test_hdrblock_client() != 0 || test_hdrblock_repeated_name() != 0 || test_record() != 0 ||
-	    test_block(0) != 0 || test_block(1) != 0) {
+	    test_hdrblock_entry_at() != 0 || test_hdrblock_client() != 0 ||
+	    test_hdrblock_repeated_name() != 0 || test_record() != 0 || test_block(0) != 0 ||
+	    test_block(1) != 0) {
 		return 1;
 	}
 

@@ -6,6 +6,7 @@ add_library(rr_client_objs OBJECT
 	client_acl_batch.c
 	client_connect.c
 	client_consumer.c
+	client_consumer_options.c
 	client_error.c
 	client_ext.c
 	client_found.c

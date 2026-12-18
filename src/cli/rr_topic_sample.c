@@ -96,7 +96,7 @@ int topic_sample(int argc, char **argv)
 	                                         {NULL, 0, NULL, 0}};
 	cli_conn_opts_t conn;
 	rrc_conn_t *c = NULL;
-	rrc_sample_t s;
+	rrc_sample_t *s = NULL;
 	uint64_t budget = 0;
 	int raw = 0;
 	int code;
@@ -159,18 +159,18 @@ int topic_sample(int argc, char **argv)
 
 	if (st != RRC_OK) {
 		rc = cli_report("rr_topic", c, st);
-	} else if (!s.found) {
+	} else if (s == NULL) {
 		fprintf(raw ? stderr : stdout, "topic %s holds no message\n", name);
 	} else if (!raw) {
-		print_sample(name, &s);
-	} else if (s.value_omitted) {
+		print_sample(name, s);
+	} else if (s->value_omitted) {
 		fputs("rr_topic: the message is above the budget: its value was not sent\n", stderr);
 		rc = CLI_EXIT_FAIL;
-	} else if (s.value_len != 0 && fwrite(s.value, 1, s.value_len, stdout) != s.value_len) {
+	} else if (s->value_len != 0 && fwrite(s->value, 1, s->value_len, stdout) != s->value_len) {
 		rc = CLI_EXIT_FAIL;
 	}
 
-	rrc_sample_free(&s);
+	rrc_sample_free(s);
 	rrc_close(c);
 	return rc;
 }

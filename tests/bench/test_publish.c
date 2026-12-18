@@ -279,17 +279,17 @@ static int read_back(void *arg)
 	rrc_options_free(o);
 
 	while (empty < 3u) {
-		rrc_batch_t b;
+		const rrc_batch_t *b = NULL;
 
 		CHECK(rrc_consumer_next(cons, 200, &b) == RRC_OK);
-		empty = b.count == 0 ? empty + 1u : 0;
+		empty = b->count == 0 ? empty + 1u : 0;
 
-		for (size_t i = 0; i < b.count; i++) {
-			check_message(rb, &b.messages[i]);
+		for (size_t i = 0; i < b->count; i++) {
+			check_message(rb, rrc_batch_message(b, i));
 		}
 
-		if (b.count > 0) {
-			CHECK(rrc_consumer_ack(cons, &b) == RRC_OK);
+		if (b->count > 0) {
+			CHECK(rrc_consumer_ack(cons, b->last_sequence) == RRC_OK);
 		}
 	}
 

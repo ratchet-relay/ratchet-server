@@ -38,6 +38,50 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-18 · PR 352 · C API: consumer options object, library-owned batch, ack by sequence
+
+- `rrc_consumer_options_t` is no longer a struct the caller fills: it is an opaque object. Make one
+  with `rrc_consumer_options_new`, set it with `rrc_consumer_options_set_batch_max_messages` (0 to
+  `RRC_BATCH_MESSAGES_MAX`), `_set_batch_max_bytes`, `_set_start` (`RRC_START_*`),
+  `_set_keepalive_ms` (0, or `RRC_CONSUMER_KEEPALIVE_MIN_MS` to `_MAX_MS`) and `_set_nodes` (copies
+  an `rrc_node_addrs_t`, so the caller may free it at once; NULL clears it), and release it with
+  `rrc_consumer_options_free` (safe with NULL). A setter returns `RRC_ERR_ARG` for a NULL object or
+  a bad value and keeps the old value then; `_set_nodes` returns `RRC_ERR_NOMEM` when the copy
+  fails. A new object holds the defaults. `rrc_consumer_open` keeps its signature; an open never
+  changes the object, so one object may serve many opens on several threads. Impact: required:
+  code that declares or fills the struct no longer compiles.
+- `rrc_consumer_next(consumer, timeout_ms, const rrc_batch_t **out)`: the batch belongs to the
+  consumer. On `RRC_OK` `*out` points at it, with `count` 0 when nothing came (never NULL); on any
+  failure `*out` is NULL; a NULL out is `RRC_ERR_ARG`. The batch and its messages stay valid until
+  the next `rrc_consumer_next`, `rrc_consumer_seek` or `rrc_consumer_close`, as the messages did
+  before; `rrc_consumer_ack` and `rrc_consumer_ping` leave them alone. Impact: required.
+- `rrc_batch_t` keeps `count`, `first_sequence` and `last_sequence` and is read by const pointer;
+  `messages`, `generation_` and `epoch_` are gone. Read message i with the new
+  `const rrc_message_t *rrc_batch_message(const rrc_batch_t *batch, size_t i)` (NULL for a NULL
+  batch or i at or past count). Impact: required.
+- `rrc_message_t` loses its private `headers_` and `headers_len_`; `payload_tag` moves after
+  `header_count`, so the struct is 88 bytes on 64-bit systems instead of 104. A message must come
+  from `rrc_batch_message` for `rrc_message_header`. Impact: required: code that copies a message
+  or builds one by hand no longer works.
+- `rrc_consumer_ack(consumer, uint64_t sequence)` acknowledges up to a sequence; acknowledge a
+  batch with its `last_sequence`. `rrc_consumer_ack_to` is removed. `RRC_ERR_ARG` for a NULL
+  consumer, sequence 0, or a sequence above every one the consumer got. Impact: required.
+- Behavior: an ack is sent for a sequence that the consumer got since its last connection, seek
+  or move by the server; any other one is `RRC_OK` and sends nothing, as a stale batch was before.
+  New: a sequence from before a reconnect or a seek is sent once the new connection or generation
+  delivered it again (before, a batch of the old connection or generation was never sent). The
+  ack still says what is true: that message, at that place, was processed. A caller that seeks
+  back to process messages again must not acknowledge sequences from before the seek. Impact:
+  none for a caller that acknowledges batches as it reads them.
+- `rrc_sample(conn, topic, budget, rrc_sample_t **out)`: on `RRC_OK` `*out` is a sample that the
+  caller owns and releases with `rrc_sample_free`, or NULL when the topic holds no message; on any
+  failure `*out` is NULL. The sample stays valid after the next request and after `rrc_close`.
+  `rrc_sample_t` is read by pointer: `found` is gone (NULL means no message), as are the private
+  `headers_`, `headers_len_` and `data_`; fields are reordered against padding.
+  `rrc_sample_header` and `rrc_sample_free` keep their signatures. Impact: required.
+- Behavior: `rrc_consumer_open` no longer checks option values (the setters do), and returns
+  `RRC_ERR_ARG` for a NULL out as before. Impact: none.
+
 ### 2026-12-18 · PR 351 · C API: rrc_publish_poll gives one answer by pointer
 
 - `rrc_publish_poll(conn, wait_ms, &done)` gives the next answer, in send order, as a
