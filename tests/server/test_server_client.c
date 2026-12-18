@@ -1060,9 +1060,27 @@ static int send_publish(rrt_client_t *c, uint32_t rid, uint8_t mode, uint8_t ack
 	return rrt_client_send_frame(c, RR_NET_FRAME_PUBLISH, frame_buf, RR_NET_PUBLISH_FIXED + n);
 }
 
+static void print_recv_failure(const rrt_client_t *c)
+{
+	fprintf(stderr, "no reply: %s after %llu ms (read timeout %u ms, %zu bytes of the frame read",
+	        rrt_client_recv_why(c), (unsigned long long) c->recv_ms, c->timeout_ms, c->recv_got);
+
+	if (c->recv_errno != 0) {
+		fprintf(stderr, ", errno %d", c->recv_errno);
+	}
+
+	fprintf(stderr, ")\n");
+}
+
 static int recv_reply(rrt_client_t *c, reply_t *r)
 {
-	CHECK(rrt_client_recv_frame(c, &r->type, r->body, sizeof(r->body), &r->len) == 0);
+	int rc = rrt_client_recv_frame(c, &r->type, r->body, sizeof(r->body), &r->len);
+
+	if (rc != 0) {
+		print_recv_failure(c);
+	}
+
+	CHECK(rc == 0);
 	return 0;
 }
 
@@ -5567,6 +5585,192 @@ static int test_deposed_leader(void)
 	return 0;
 }
 
+static int32_t self_id(const rr_net_group_info_t *g)
+{
+	for (size_t i = 0; i < g->member_count; i++) {
+		if ((g->members[i].flags & RR_NET_NODE_SELF) != 0) {
+			return g->members[i].id;
+		}
+	}
+
+	return 0;
+}
+
+/* GROUP_INFO of group index on c's node, printing why when there is none. 0 on success. */
+static int group_info_probe(rrt_client_t *c, uint32_t index, rr_net_group_info_t *g)
+{
+	rr_net_group_list_t m = {.request_id = 41 + index, .index = index};
+	uint8_t body[RR_NET_GROUP_LIST_BYTES];
+	reply_t r;
+
+	rr_net_group_list_encode(&m, body);
+
+	if (rrt_client_send_frame(c, RR_NET_FRAME_GROUP_LIST, body, sizeof(body)) != 0) {
+		fprintf(stderr, "no GROUP_LIST sent\n");
+		return 1;
+	}
+
+	if (rrt_client_recv_frame(c, &r.type, r.body, sizeof(r.body), &r.len) != 0) {
+		fprintf(stderr, "no answer to GROUP_LIST: %s after %llu ms\n", rrt_client_recv_why(c),
+		        (unsigned long long) c->recv_ms);
+		return 1;
+	}
+
+	if (r.type != RR_NET_FRAME_GROUP_INFO || rr_net_group_info_decode(r.body, r.len, g) != RR_OK) {
+		fprintf(stderr, "GROUP_LIST answered with frame type %u\n", (unsigned) r.type);
+		return 1;
+	}
+
+	return 0;
+}
+
+/* The cluster leader the node at port names, on a link of its own; 0 when unknown. */
+static int32_t cluster_leader_seen(uint16_t port)
+{
+	static rr_net_group_info_t g;
+	rrt_client_t c;
+	int32_t leader = 0;
+
+	if (connect_as(&c, port, "admin") != 0) {
+		return 0;
+	}
+
+	if (group_info_probe(&c, 0, &g) == 0) {
+		leader = g.leader;
+	}
+
+	rrt_client_close(&c);
+	return leader;
+}
+
+/* Print what each node says of the cluster group and of group; true when one names another leader.
+ */
+static bool print_group_view(const char *group, int32_t leader_before)
+{
+	static rr_net_group_info_t g;
+	bool moved = false;
+
+	for (int k = 0; k < NODES; k++) {
+		rrt_client_t c;
+		bool found = false;
+		bool answered = true;
+
+		if (connect_as(&c, ports[k], "admin") != 0) {
+			fprintf(stderr, "  node port %u: no answer to connect\n", (unsigned) ports[k]);
+			continue;
+		}
+
+		for (uint32_t i = 0; i < 16; i++) {
+			if (group_info_probe(&c, i, &g) != 0) {
+				fprintf(stderr, "  node port %u: group %u not read (line above)\n",
+				        (unsigned) ports[k], i);
+				answered = false;
+				break;
+			}
+
+			if (g.name[0] == '\0') {
+				break;
+			}
+
+			if (i == 0) {
+				moved = moved || (leader_before != 0 && g.leader != leader_before);
+				fprintf(stderr,
+				        "  node port %u (id %d): cluster leader %d (before the create %d), "
+				        "cluster applied %llu, %u groups\n",
+				        (unsigned) ports[k], (int) self_id(&g), (int) g.leader, (int) leader_before,
+				        (unsigned long long) g.cluster_applied, g.count);
+			}
+
+			if (strcmp(g.name, group) == 0) {
+				found = true;
+				fprintf(stderr, "    %s: leader %d, %u topics, %u members, flags 0x%x\n", group,
+				        (int) g.leader, g.topic_count, (unsigned) g.member_count,
+				        (unsigned) g.flags);
+			}
+		}
+
+		if (answered && !found) {
+			fprintf(stderr, "    %s: not listed\n", group);
+		}
+
+		rrt_client_close(&c);
+	}
+
+	return moved;
+}
+
+/* The server's CLIENT_SETTLE_US: a topic change waits at most this long for the node's group. */
+#define SETTLE_MS 10000ull
+
+/*
+ * The create got no reply in time. Wait on the same link until 30 s after the send, print how it
+ * ended and each node's view, and judge it against the server's settle bound. Always 1.
+ */
+static int explain_no_create_reply(rrt_client_t *c, const char *group, uint64_t sent_us,
+                                   int32_t leader_before)
+{
+	const uint64_t wait_ms = 30000;
+	rrt_recv_why_t why = c->recv_why;
+	uint64_t now = 0;
+	uint64_t at_ms = 0;
+	reply_t r;
+	bool late = false;
+
+	print_recv_failure(c);
+
+	while (why == RRT_RECV_TIMEOUT && c->recv_got == 0 && rr_clock_monotonic_us(&now) == RR_OK &&
+	       (now - sent_us) / 1000u < wait_ms) {
+		if (rrt_client_set_timeout(c, 1) != 0) {
+			break;
+		}
+
+		if (rrt_client_recv_frame(c, &r.type, r.body, sizeof(r.body), &r.len) == 0) {
+			if (r.type == RR_NET_FRAME_PING) {
+				continue;
+			}
+
+			late = true;
+			break;
+		}
+
+		why = c->recv_why;
+	}
+
+	if (rr_clock_monotonic_us(&now) == RR_OK) {
+		at_ms = (now - sent_us) / 1000u;
+	}
+
+	if (late) {
+		fprintf(stderr, "the create was answered late: frame type %u at %llu ms after the send\n",
+		        (unsigned) r.type, (unsigned long long) at_ms);
+	} else if (why == RRT_RECV_TIMEOUT) {
+		fprintf(stderr, "no reply by %llu ms after the send\n", (unsigned long long) at_ms);
+	} else {
+		fprintf(stderr, "then %s at %llu ms after the send\n", rrt_client_recv_why(c),
+		        (unsigned long long) at_ms);
+	}
+
+	bool moved = print_group_view(group, leader_before);
+	const char *verdict = NULL;
+
+	if (!late && (why == RRT_RECV_BAD_FRAME || why == RRT_RECV_ERROR || c->recv_got != 0)) {
+		verdict = "client read error or a partial frame: look at the test client first";
+	} else if (late && at_ms < SETTLE_MS) {
+		verdict = "slow: answered after the test's read timeout, before the server's settle bound";
+	} else if (late) {
+		verdict =
+		    "answered past the settle bound from the send: the new group may not have followed";
+	} else if (why == RRT_RECV_TIMEOUT) {
+		verdict = "no answer in 30 s: the server lost the reply";
+	} else {
+		verdict = "the server ended the link with no answer: outcome unknown on the server";
+	}
+
+	fprintf(stderr, "verdict: %s (settle bound %llu ms, cluster leader %s)\n", verdict,
+	        (unsigned long long) SETTLE_MS, moved ? "changed" : "unchanged");
+	return 1;
+}
+
 /* Create a topic with a group on whichever node leads the cluster group. The reply is in r. */
 static int create_in_group(const char *name, const char *group, bool make, reply_t *r)
 {
@@ -5581,10 +5785,24 @@ static int create_in_group(const char *name, const char *group, bool make, reply
 
 	for (int t = 0; t < 600; t++) {
 		rrt_client_t c;
+		uint64_t sent = 0;
+
+		int32_t leader_before = cluster_leader_seen(ports[t % NODES]);
 
 		CHECK(connect_as(&c, ports[t % NODES], "admin") == 0);
+		CHECK(rr_clock_monotonic_us(&sent) == RR_OK);
 		CHECK(rrt_client_send_frame(&c, RR_NET_FRAME_TOPIC_CREATE, body, len) == 0);
-		CHECK(recv_reply(&c, r) == 0);
+
+		if (rrt_client_recv_frame(&c, &r->type, r->body, sizeof(r->body), &r->len) != 0) {
+			fprintf(stderr, "create %s in group %s on port %u:\n", name, group,
+			        (unsigned) ports[t % NODES]);
+
+			int rc = explain_no_create_reply(&c, group, sent, leader_before);
+
+			rrt_client_close(&c);
+			CHECK(rc == 0);
+		}
+
 		rrt_client_close(&c);
 
 		if (r->type != RR_NET_FRAME_REDIRECT && !is_error(r, 5, RR_NET_ERR_BUSY) &&

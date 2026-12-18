@@ -3,6 +3,7 @@
 #include "testclient.h"
 
 #include <arpa/inet.h>
+#include <errno.h>
 #include <netinet/in.h>
 #include <openssl/err.h>
 #include <poll.h>
@@ -16,6 +17,30 @@
 #include "ratchet/net/frame.h"
 #include "ratchet/platform/clock.h"
 
+/* err is SSL_get_error of the failed read, sys the errno right after it. */
+static rrt_recv_why_t read_failure(int err, int sys)
+{
+	if (err == SSL_ERROR_ZERO_RETURN) {
+		return RRT_RECV_CLOSED;
+	}
+
+	if (err == SSL_ERROR_WANT_READ || sys == EAGAIN || sys == EWOULDBLOCK) {
+		return RRT_RECV_TIMEOUT;
+	}
+
+	if (sys == ECONNRESET || sys == EPIPE) {
+		return RRT_RECV_RESET;
+	}
+
+	if ((err == SSL_ERROR_SYSCALL && sys == 0) ||
+	    (err == SSL_ERROR_SSL &&
+	     ERR_GET_REASON(ERR_peek_error()) == SSL_R_UNEXPECTED_EOF_WHILE_READING)) {
+		return RRT_RECV_EOF;
+	}
+
+	return RRT_RECV_ERROR;
+}
+
 static int read_all(rrt_client_t *c, uint8_t *buf, size_t len)
 {
 	size_t got = 0;
@@ -23,12 +48,21 @@ static int read_all(rrt_client_t *c, uint8_t *buf, size_t len)
 	while (got < len) {
 		size_t n = 0;
 
-		if (SSL_read_ex(c->ssl, buf + got, len - got, &n) != 1) {
+		errno = 0;
+
+		int rc = SSL_read_ex(c->ssl, buf + got, len - got, &n);
+
+		if (rc != 1) {
+			int sys = errno;
+
+			c->recv_why = read_failure(SSL_get_error(c->ssl, rc), sys);
+			c->recv_errno = c->recv_why == RRT_RECV_ERROR ? sys : 0;
 			ERR_clear_error();
 			return -1;
 		}
 
 		got += n;
+		c->recv_got += n;
 	}
 
 	return 0;
@@ -67,6 +101,7 @@ int rrt_client_open(rrt_client_t *c, uint16_t port, const char *cert, const char
 		return -1;
 	}
 
+	c->timeout_ms = 5000;
 	c->ssl = SSL_new(c->ctx);
 
 	if (c->ssl == NULL || SSL_set_fd(c->ssl, c->fd) != 1 || SSL_connect(c->ssl) != 1) {
@@ -119,10 +154,29 @@ int rrt_client_recv_frame(rrt_client_t *c, uint8_t *type, uint8_t *body, size_t 
 {
 	uint8_t hdr[RR_NET_FRAME_HEADER_BYTES];
 	rr_net_frame_header_t fh;
+	uint64_t start = 0;
+	uint64_t end = 0;
+
+	c->recv_why = RRT_RECV_OK;
+	c->recv_errno = 0;
+	c->recv_got = 0;
+	c->recv_ms = 0;
+
+	if (rr_clock_monotonic_us(&start) != RR_OK) {
+		return -1;
+	}
 
 	if (read_all(c, hdr, sizeof(hdr)) != 0 || rr_net_frame_header_decode(hdr, &fh) != RR_OK ||
 	    fh.body_len > cap || read_all(c, body, fh.body_len) != 0 ||
 	    rr_net_frame_check(hdr, body, fh.body_len) != RR_OK) {
+		if (c->recv_why == RRT_RECV_OK) {
+			c->recv_why = RRT_RECV_BAD_FRAME;
+		}
+
+		if (rr_clock_monotonic_us(&end) == RR_OK && end > start) {
+			c->recv_ms = (end - start) / 1000u;
+		}
+
 		return -1;
 	}
 
@@ -131,11 +185,38 @@ int rrt_client_recv_frame(rrt_client_t *c, uint8_t *type, uint8_t *body, size_t 
 	return 0;
 }
 
+const char *rrt_client_recv_why(const rrt_client_t *c)
+{
+	switch (c->recv_why) {
+		case RRT_RECV_OK:
+			return "no failure";
+		case RRT_RECV_TIMEOUT:
+			return "timeout";
+		case RRT_RECV_CLOSED:
+			return "closed by the peer (close_notify)";
+		case RRT_RECV_EOF:
+			return "closed by the peer (TCP EOF, no close_notify)";
+		case RRT_RECV_RESET:
+			return "reset by the peer";
+		case RRT_RECV_ERROR:
+			return "TLS or socket error";
+		case RRT_RECV_BAD_FRAME:
+			return "bad frame";
+	}
+
+	return "unknown";
+}
+
 int rrt_client_set_timeout(rrt_client_t *c, unsigned seconds)
 {
 	struct timeval tv = {(time_t) seconds, 0};
 
-	return setsockopt(c->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) == 0 ? 0 : -1;
+	if (setsockopt(c->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) != 0) {
+		return -1;
+	}
+
+	c->timeout_ms = seconds * 1000u;
+	return 0;
 }
 
 void rrt_client_close(rrt_client_t *c)
