@@ -77,21 +77,41 @@ static void refuse(rr_net_client_slot_t *s, uint16_t code)
 	s->phase = RR_NET_PH_FLUSH;
 }
 
+_Static_assert(RR_NET_VERSION_REFUSED_BYTES <= RR_NET_SERVER_HELLO_BYTES,
+               "VERSION_REFUSED fits the frames of the connection itself");
+
+/* Send VERSION_REFUSED with the versions this node speaks, then close. */
+static void refuse_version(rr_net_client_slot_t *s)
+{
+	uint8_t body[RR_NET_VERSION_REFUSED_BYTES];
+	rr_net_version_refused_t v = {RR_NET_CLIENT_VERSION_MIN, RR_NET_CLIENT_VERSION};
+
+	rr_net_version_refused_encode(&v, body);
+	queue_own(s, RR_NET_FRAME_VERSION_REFUSED, body, sizeof(body));
+	s->phase = RR_NET_PH_FLUSH;
+}
+
 static void queue_hello(rr_net_client_slot_t *s, uint64_t now)
 {
 	uint8_t body[RR_NET_SERVER_HELLO_BYTES];
 	const rr_net_clients_t *cl = s->owner;
 	uint32_t limit = atomic_load(&cl->max_in_flight);
-	rr_net_server_hello_t h = {RR_NET_CLIENT_VERSION,
-	                           0,
-	                           s->session_id,
-	                           cl->hooks.max_message_bytes,
-	                           RR_NET_CLIENT_BODY_MAX,
-	                           atomic_load(&cl->txn_max_bytes),
-	                           atomic_load(&cl->txn_max_messages),
-	                           atomic_load(&cl->txn_timeout_ms),
-	                           limit};
+	uint16_t agreed = s->hello.version;
 
+	if (agreed > RR_NET_CLIENT_VERSION) {
+		agreed = RR_NET_CLIENT_VERSION;
+	}
+
+	rr_net_server_hello_t h = {.version = agreed,
+	                           .session_id = s->session_id,
+	                           .max_message_bytes = cl->hooks.max_message_bytes,
+	                           .max_frame_bytes = RR_NET_CLIENT_BODY_MAX,
+	                           .txn_max_bytes = atomic_load(&cl->txn_max_bytes),
+	                           .txn_max_messages = atomic_load(&cl->txn_max_messages),
+	                           .txn_timeout_ms = atomic_load(&cl->txn_timeout_ms),
+	                           .max_in_flight = limit};
+
+	rr_net_server_hello_deprecation(agreed, RR_NET_CLIENT_VERSION, &h.flags, &h.last_version);
 	rr_net_server_hello_encode(&h, body);
 	s->limit = limit;
 	queue_own(s, RR_NET_FRAME_SERVER_HELLO, body, sizeof(body));
@@ -270,12 +290,21 @@ static void start(rr_net_client_slot_t *s, uint64_t now)
 
 	s->registered = true;
 
-	if (s->hello.version != RR_NET_CLIENT_VERSION) {
-		RR_LOG_DEBUG("client session %llu asks for protocol version %u, this node speaks %u",
+	if (s->hello.version < RR_NET_CLIENT_VERSION_MIN) {
+		RR_LOG_WARN("client session %llu speaks protocol versions up to %u, this node %u to %u",
+		            (unsigned long long) s->session_id, (unsigned) s->hello.version,
+		            (unsigned) RR_NET_CLIENT_VERSION_MIN, (unsigned) RR_NET_CLIENT_VERSION);
+		refuse_version(s);
+		return;
+	}
+
+	if (s->hello.version > RR_NET_CLIENT_VERSION) {
+		RR_LOG_DEBUG("client session %llu asks protocol version %u, agreed %u",
 		             (unsigned long long) s->session_id, (unsigned) s->hello.version,
 		             (unsigned) RR_NET_CLIENT_VERSION);
-		refuse(s, RR_NET_ERR_BAD_REQUEST);
-	} else if (atomic_load(&cl->refusing)) {
+	}
+
+	if (atomic_load(&cl->refusing)) {
 		RR_LOG_DEBUG("refused client session %llu: the node is stopping",
 		             (unsigned long long) s->session_id);
 		refuse(s, RR_NET_ERR_STOPPING);

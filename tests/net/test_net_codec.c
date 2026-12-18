@@ -558,6 +558,31 @@ static int test_publish_frames(void)
 	return 0;
 }
 
+static int deprecation_is(uint16_t agreed, uint16_t node, uint16_t flags, uint16_t last)
+{
+	uint16_t f = 0xFFFFu;
+	uint16_t l = 0xFFFFu;
+
+	rr_net_server_hello_deprecation(agreed, node, &f, &l);
+	CHECK(f == flags && l == last);
+	return 0;
+}
+
+/* The rule on made-up versions: an agreed version of an older major than the node's. */
+static int test_hello_deprecation(void)
+{
+	CHECK(deprecation_is(0x0001, 0x0001, 0, 0) == 0);
+	CHECK(deprecation_is(0x0001, 0x0002, RR_NET_SERVER_HELLO_DEPRECATED, 0x0002) == 0);
+	CHECK(deprecation_is(0x0002, 0x0003, RR_NET_SERVER_HELLO_DEPRECATED, 0x0003) == 0);
+	CHECK(deprecation_is(0x0103, 0x0103, 0, 0) == 0);
+	CHECK(deprecation_is(0x0100, 0x0105, 0, 0) == 0);
+	CHECK(deprecation_is(0x0103, 0x0200, RR_NET_SERVER_HELLO_DEPRECATED, 0x0200) == 0);
+	CHECK(deprecation_is(0x01FF, 0x0201, RR_NET_SERVER_HELLO_DEPRECATED, 0x0200) == 0);
+	CHECK(deprecation_is(0x0009, 0x0100, RR_NET_SERVER_HELLO_DEPRECATED, 0x0100) == 0);
+	CHECK(deprecation_is(0x0009, 0x0103, RR_NET_SERVER_HELLO_DEPRECATED, 0x0100) == 0);
+	return 0;
+}
+
 static int test_client_frames(void)
 {
 	uint8_t b[RR_NET_CLIENT_REPLY_MAX];
@@ -574,16 +599,60 @@ static int test_client_frames(void)
 	CHECK(rr_net_client_hello_decode(b, RR_NET_CLIENT_HELLO_BYTES, &ch2) == RR_ERR_CORRUPT);
 
 	rr_net_server_hello_t sh = {
-	    1, 2, 0x1122334455667788ull, 1u << 20, 9u << 20, 16u << 20, 1000, 30000, 256};
+	    1, 2, 0x1122334455667788ull, 1u << 20, 9u << 20, 16u << 20, 1000, 30000, 256, 0, 0};
 	rr_net_server_hello_t sh2;
+	uint16_t version = 0;
 
 	rr_net_server_hello_encode(&sh, b);
 	CHECK(rr_net_server_hello_decode(b, RR_NET_SERVER_HELLO_BYTES, &sh2) == RR_OK);
 	CHECK(sh2.session_id == sh.session_id && sh2.max_message_bytes == (1u << 20) && sh2.caps == 2);
 	CHECK(sh2.max_frame_bytes == (9u << 20) && sh2.txn_max_bytes == (16u << 20));
 	CHECK(sh2.txn_max_messages == 1000 && sh2.txn_timeout_ms == 30000 && sh2.max_in_flight == 256);
+	CHECK(sh2.flags == 0 && sh2.last_version == 0);
 	CHECK(rr_net_server_hello_decode(b, RR_NET_SERVER_HELLO_BYTES + 1, &sh2) == RR_ERR_CORRUPT);
 	CHECK(rr_net_server_hello_decode(b, RR_NET_SERVER_HELLO_BYTES - 4, &sh2) == RR_ERR_CORRUPT);
+	CHECK(rr_net_server_hello_version(b, 2, &version) == RR_OK && version == 1);
+	CHECK(rr_net_server_hello_version(b, 1, &version) == RR_ERR_CORRUPT);
+
+	sh.flags = RR_NET_SERVER_HELLO_DEPRECATED;
+	sh.last_version = 0x0002;
+	rr_net_server_hello_encode(&sh, b);
+	CHECK(rr_net_server_hello_decode(b, RR_NET_SERVER_HELLO_BYTES, &sh2) == RR_OK);
+	CHECK(sh2.flags == RR_NET_SERVER_HELLO_DEPRECATED && sh2.last_version == 0x0002);
+	CHECK(rr_get_le16(b + 2) == RR_NET_SERVER_HELLO_DEPRECATED && rr_get_le16(b + 40) == 2);
+	b[42] = 1;
+	CHECK(rr_net_server_hello_decode(b, RR_NET_SERVER_HELLO_BYTES, &sh2) == RR_ERR_CORRUPT);
+	b[42] = 0;
+	b[43] = 1;
+	CHECK(rr_net_server_hello_decode(b, RR_NET_SERVER_HELLO_BYTES, &sh2) == RR_ERR_CORRUPT);
+	b[43] = 0;
+	rr_put_le16(b + 2, RR_NET_SERVER_HELLO_DEPRECATED | 0x0002u);
+	CHECK(rr_net_server_hello_decode(b, RR_NET_SERVER_HELLO_BYTES, &sh2) == RR_ERR_CORRUPT);
+	rr_put_le16(b + 2, 0x8000u | RR_NET_SERVER_HELLO_DEPRECATED);
+	CHECK(rr_net_server_hello_decode(b, RR_NET_SERVER_HELLO_BYTES, &sh2) == RR_ERR_CORRUPT);
+	rr_put_le16(b + 2, 0);
+	CHECK(rr_net_server_hello_decode(b, RR_NET_SERVER_HELLO_BYTES, &sh2) == RR_ERR_CORRUPT);
+	rr_put_le16(b + 2, RR_NET_SERVER_HELLO_DEPRECATED);
+	rr_put_le16(b + 40, 0);
+	CHECK(rr_net_server_hello_decode(b, RR_NET_SERVER_HELLO_BYTES, &sh2) == RR_ERR_CORRUPT);
+
+	rr_net_version_refused_t vr = {3, 5};
+	rr_net_version_refused_t vr2;
+
+	rr_net_version_refused_encode(&vr, b);
+	CHECK(rr_net_version_refused_decode(b, RR_NET_VERSION_REFUSED_BYTES, &vr2) == RR_OK);
+	CHECK(vr2.min == 3 && vr2.max == 5);
+	CHECK(rr_net_version_refused_decode(b, 3, &vr2) == RR_ERR_CORRUPT);
+	CHECK(rr_net_version_refused_decode(b, 5, &vr2) == RR_ERR_CORRUPT);
+	vr.max = 3;
+	rr_net_version_refused_encode(&vr, b);
+	CHECK(rr_net_version_refused_decode(b, RR_NET_VERSION_REFUSED_BYTES, &vr2) == RR_OK);
+	vr.max = 2;
+	rr_net_version_refused_encode(&vr, b);
+	CHECK(rr_net_version_refused_decode(b, RR_NET_VERSION_REFUSED_BYTES, &vr2) == RR_ERR_CORRUPT);
+	vr = (rr_net_version_refused_t) {0, 5};
+	rr_net_version_refused_encode(&vr, b);
+	CHECK(rr_net_version_refused_decode(b, RR_NET_VERSION_REFUSED_BYTES, &vr2) == RR_ERR_CORRUPT);
 
 	rr_net_error_t e = {77, RR_NET_ERR_BUSY};
 	rr_net_error_t e2;
@@ -682,13 +751,12 @@ static int test_client_frames(void)
 	      !rr_net_frame_is_aux(RR_NET_FRAME_MEMBERS + 1));
 	rr_put_le32(hdr + 8, 0);
 
-	for (uint8_t type = RR_NET_FRAME_CLIENT_HELLO; type <= RR_NET_FRAME_LEADER_TRANSFER_OK;
-	     type++) {
-		hdr[1] = type;
+	for (unsigned type = RR_NET_FRAME_CLIENT_HELLO; type <= RR_NET_FRAME_VERSION_REFUSED; type++) {
+		hdr[1] = (uint8_t) type;
 		CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_OK && fh.type == type);
 	}
 
-	hdr[1] = RR_NET_FRAME_LEADER_TRANSFER_OK + 1;
+	hdr[1] = RR_NET_FRAME_VERSION_REFUSED + 1;
 	CHECK(rr_net_frame_header_decode(hdr, &fh) == RR_ERR_CORRUPT);
 
 	static uint8_t big[RR_NET_ACL_CHANGE_MAX];
@@ -3077,12 +3145,13 @@ int main(void)
 	    test_node_health_decode_rules() != 0 || test_node_health_encode_rules() != 0 ||
 	    test_node_health_affected_encode() != 0 || test_node_health_affected_decode() != 0 ||
 	    test_node_list_frames() != 0 || test_group_frames() != 0 || test_ext_loaded() != 0 ||
-	    test_client_frames() != 0 || test_publish_frames() != 0 || test_consume_frames() != 0 ||
-	    test_vote() != 0 || test_append() != 0 || test_snapshot_msgs() != 0 ||
-	    test_snapshot_rejects() != 0 || test_timeout_now() != 0 || test_leader_frames() != 0 ||
-	    test_truncation() != 0 || test_malformed() != 0 || test_entry_length_lies() != 0 ||
-	    test_encode_rejects() != 0 || test_frame() != 0 || test_fragment_frame() != 0 ||
-	    test_hello() != 0 || test_frame_group() != 0 || test_members_frames() != 0) {
+	    test_client_frames() != 0 || test_hello_deprecation() != 0 || test_publish_frames() != 0 ||
+	    test_consume_frames() != 0 || test_vote() != 0 || test_append() != 0 ||
+	    test_snapshot_msgs() != 0 || test_snapshot_rejects() != 0 || test_timeout_now() != 0 ||
+	    test_leader_frames() != 0 || test_truncation() != 0 || test_malformed() != 0 ||
+	    test_entry_length_lies() != 0 || test_encode_rejects() != 0 || test_frame() != 0 ||
+	    test_fragment_frame() != 0 || test_hello() != 0 || test_frame_group() != 0 ||
+	    test_members_frames() != 0) {
 		return 1;
 	}
 

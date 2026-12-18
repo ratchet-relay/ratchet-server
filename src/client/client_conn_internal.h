@@ -143,7 +143,10 @@ struct rrc_conn {
 	uint32_t next_id;
 	uint64_t last_rx_us; /* when the last frame was read, PING and PONG included */
 	int server_error;
-	rrc_rejection_t rejection; /* ext and text point at rej_ext and rej_text */
+	uint16_t version;             /* the protocol version of the open link */
+	uint16_t last_version;        /* nonzero when version is deprecated: see rrc_conn_deprecated */
+	rrc_versions_t node_versions; /* of the last RRC_ERR_VERSION, else {0, 0} */
+	rrc_rejection_t rejection;    /* ext and text point at rej_ext and rej_text */
 	char rej_ext[RRC_EXT_NAME_MAX + 1];
 	char rej_text[RRC_EXT_TEXT_MAX];
 	rrc_server_info_t info;

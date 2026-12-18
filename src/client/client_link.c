@@ -434,6 +434,19 @@ rrc_status_t rrci_link_recv_wait(rrc_conn_t *c, uint32_t wait_ms, rrci_buf_t *bu
 	}
 }
 
+/* A VERSION_REFUSED is valid only when the node's lowest is above what was sent. */
+static rrc_status_t refused(rrc_conn_t *c, const uint8_t *body, size_t len)
+{
+	rr_net_version_refused_t v;
+
+	if (rr_net_version_refused_decode(body, len, &v) != RR_OK || v.min <= RR_NET_CLIENT_VERSION) {
+		return RRC_ERR_PROTOCOL;
+	}
+
+	c->node_versions = (rrc_versions_t) {v.min, v.max};
+	return RRC_ERR_VERSION;
+}
+
 static rrc_status_t hello(rrc_conn_t *c)
 {
 	uint8_t out[RR_NET_CLIENT_HELLO_BYTES];
@@ -443,7 +456,10 @@ static rrc_status_t hello(rrc_conn_t *c)
 	rr_net_client_hello_t h = {RR_NET_CLIENT_VERSION, 0};
 	rr_net_server_hello_t sh;
 	rr_net_error_t e;
+	uint16_t version = 0;
 
+	c->node_versions = (rrc_versions_t) {0, 0};
+	c->last_version = 0;
 	rr_net_client_hello_encode(&h, out);
 
 	rrc_status_t rc = rrci_link_send(c, RR_NET_FRAME_CLIENT_HELLO, out, sizeof(out));
@@ -461,11 +477,27 @@ static rrc_status_t hello(rrc_conn_t *c)
 		return RRC_ERR_SERVER;
 	}
 
-	if (type != RR_NET_FRAME_SERVER_HELLO || rr_net_server_hello_decode(body, len, &sh) != RR_OK ||
-	    sh.version != RR_NET_CLIENT_VERSION) {
+	if (type == RR_NET_FRAME_VERSION_REFUSED) {
+		return refused(c, body, len);
+	}
+
+	if (type != RR_NET_FRAME_SERVER_HELLO ||
+	    rr_net_server_hello_version(body, len, &version) != RR_OK ||
+	    version > RR_NET_CLIENT_VERSION) {
 		return RRC_ERR_PROTOCOL;
 	}
 
+	if (version < RR_NET_CLIENT_VERSION_MIN) {
+		c->node_versions = (rrc_versions_t) {0, version};
+		return RRC_ERR_VERSION;
+	}
+
+	if (rr_net_server_hello_decode(body, len, &sh) != RR_OK) {
+		return RRC_ERR_PROTOCOL;
+	}
+
+	c->version = sh.version;
+	c->last_version = sh.last_version;
 	c->info.session_id = sh.session_id;
 	c->info.max_message_bytes = sh.max_message_bytes;
 	c->info.max_frame_bytes = sh.max_frame_bytes;

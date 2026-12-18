@@ -88,7 +88,8 @@ typedef enum rrc_status {
 	RRC_ERR_ENDED = -11,    /* the subscription ended for good: see rrc_consumer_server_error */
 	RRC_ERR_FULL = -12,     /* max_in_flight publishes are unanswered: nothing was sent */
 	RRC_ERR_PENDING = -13,  /* sent publishes are unanswered: poll them; nothing was sent */
-	RRC_ERR_REDIRECT = -14  /* a sent publish reached a node that does not lead its topic */
+	RRC_ERR_REDIRECT = -14, /* a sent publish reached a node that does not lead its topic */
+	RRC_ERR_VERSION = -15   /* the node and this library share no client protocol version */
 } rrc_status_t;
 
 /* The codes of an ERROR frame. A code that is not listed here is passed through as a number. */
@@ -342,13 +343,24 @@ typedef struct rrc_acl_changed {
  */
 rrc_status_t rrc_connect(const rrc_options_t *opts, rrc_conn_t **out);
 
+/* A range of client protocol versions, each major << 8 | minor (release 0.1 is 1). 0 is unknown. */
+typedef struct rrc_versions {
+	uint16_t min;
+	uint16_t max;
+} rrc_versions_t;
+
 /*
  * As rrc_connect, and when the node refuses the hello (RRC_ERR_SERVER) *server_error is its code:
  * RRC_SRV_STOPPING (the node stops: nothing was taken, connect again later or elsewhere) or
- * RRC_SRV_NOT_ACCEPTING (it has as many clients as it takes). Else RRC_SRV_NONE. server_error
- * may be NULL.
+ * RRC_SRV_NOT_ACCEPTING (it has as many clients as it takes). Else RRC_SRV_NONE. On
+ * RRC_ERR_VERSION *node_versions is the range the node speaks: {0, max} when it named only its
+ * highest, which is below this library's lowest. Else {0, 0}. Either pointer may be NULL.
  */
-rrc_status_t rrc_connect_ex(const rrc_options_t *opts, rrc_conn_t **out, int *server_error);
+rrc_status_t rrc_connect_ex(const rrc_options_t *opts, rrc_conn_t **out, int *server_error,
+                            rrc_versions_t *node_versions);
+
+/* The client protocol versions this library speaks: those of the loaded library, not the header. */
+void rrc_protocol_versions(rrc_versions_t *out);
 
 /*
  * Change the connect, read and write limit of the connection, as rrc_options_set_timeout_ms; 0
@@ -371,6 +383,19 @@ const rrc_server_info_t *rrc_server_info(const rrc_conn_t *conn);
  * (again only to follow a redirect): every refusal returns at once, and a retry is the caller's.
  */
 int rrc_last_server_error(const rrc_conn_t *conn);
+
+/*
+ * The node range of the last RRC_ERR_VERSION on this connection, given when a request opened the
+ * link again (as rrc_connect_ex gives it), else {0, 0}.
+ */
+void rrc_last_node_versions(const rrc_conn_t *conn, rrc_versions_t *out);
+
+/*
+ * 1 when the protocol version of the open link is deprecated: nodes from a later release refuse
+ * it. *last_version (NULL ok) is then the first release of the last major that still accepts it
+ * (2 is 0.2, 0x0200 every 2.x). Else 0 and *last_version 0. Each open of the link sets it again.
+ */
+int rrc_conn_deprecated(const rrc_conn_t *conn, uint16_t *last_version);
 
 /*
  * 1 for RRC_ERR_SERVER with RRC_SRV_BUSY, RRC_SRV_STOPPING or RRC_SRV_NO_LEADER, else 0: the

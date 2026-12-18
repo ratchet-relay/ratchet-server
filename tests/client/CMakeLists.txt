@@ -68,6 +68,12 @@ target_link_libraries(test_request_retry PRIVATE rr_testcluster rr_client OpenSS
 add_test(NAME request_retry COMMAND test_request_retry)
 set_tests_properties(request_retry PROPERTIES TIMEOUT 60)
 
+add_executable(test_client_hello test_client_hello.c fakeserver.c)
+target_link_libraries(test_client_hello PRIVATE rr_testcluster rr_client OpenSSL::SSL
+	OpenSSL::Crypto)
+add_test(NAME client_hello COMMAND test_client_hello)
+set_tests_properties(client_hello PROPERTIES TIMEOUT 60)
+
 add_executable(test_publish_async test_publish_async.c fakeserver.c)
 target_link_libraries(test_publish_async PRIVATE rr_testcluster rr_client OpenSSL::SSL
 	OpenSSL::Crypto)

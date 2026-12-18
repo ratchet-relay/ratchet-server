@@ -54,7 +54,14 @@ typedef struct rr_net_server_hello {
 	uint32_t txn_max_messages;
 	uint32_t txn_timeout_ms;
 	uint32_t max_in_flight; /* requests a client may send before it reads a reply */
+	uint16_t flags;         /* RR_NET_SERVER_HELLO_DEPRECATED or 0 */
+	uint16_t last_version;  /* nonzero exactly when DEPRECATED is set */
 } rr_net_server_hello_t;
+
+typedef struct rr_net_version_refused {
+	uint16_t min; /* at least 1 */
+	uint16_t max; /* at least min */
+} rr_net_version_refused_t;
 
 typedef struct rr_net_error {
 	uint32_t request_id;
@@ -314,6 +321,21 @@ rr_status_t rr_net_client_hello_decode(const uint8_t *body, size_t len, rr_net_c
 
 void rr_net_server_hello_encode(const rr_net_server_hello_t *m, uint8_t *out);
 rr_status_t rr_net_server_hello_decode(const uint8_t *body, size_t len, rr_net_server_hello_t *out);
+
+/* The version word of a SERVER_HELLO alone: it names the layout of the rest. */
+rr_status_t rr_net_server_hello_version(const uint8_t *body, size_t len, uint16_t *version);
+
+/*
+ * The SERVER_HELLO flags and last version for a connection that agreed on version agreed with a
+ * node of version node: DEPRECATED when agreed is of an older major than node.
+ */
+void rr_net_server_hello_deprecation(uint16_t agreed, uint16_t node, uint16_t *flags,
+                                     uint16_t *last_version);
+
+void rr_net_version_refused_encode(const rr_net_version_refused_t *m,
+                                   uint8_t out[RR_NET_VERSION_REFUSED_BYTES]);
+rr_status_t rr_net_version_refused_decode(const uint8_t *body, size_t len,
+                                          rr_net_version_refused_t *out);
 
 void rr_net_error_encode(const rr_net_error_t *m, uint8_t *out);
 rr_status_t rr_net_error_decode(const uint8_t *body, size_t len, rr_net_error_t *out);

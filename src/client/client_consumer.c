@@ -232,7 +232,7 @@ rrc_status_t rrc_consumer_open(const rrc_options_t *opts, const char *topic, con
 	rrc_status_t rc = keep_options(c, opts, topic, name, copts);
 
 	if (rc == RRC_OK) {
-		rc = rrc_connect_ex(opts, &c->conn, server_error);
+		rc = rrc_connect_ex(opts, &c->conn, server_error, NULL);
 	}
 
 	if (rc == RRC_OK) {

@@ -396,12 +396,13 @@ static void stop_nodes(int nodes)
 /* The SERVER_HELLO of the last connect_as. */
 static rr_net_server_hello_t last_hello;
 
-static int connect_as(rrt_client_t *c, uint16_t port, const char *who)
+/* Connect with a CLIENT_HELLO of this version. */
+static int connect_version(rrt_client_t *c, uint16_t port, const char *who, uint16_t version)
 {
 	char cert[128];
 	char key[128];
 	uint8_t body[RR_NET_CLIENT_HELLO_BYTES];
-	rr_net_client_hello_t h = {RR_NET_CLIENT_VERSION, 0};
+	rr_net_client_hello_t h = {version, 0};
 	uint8_t type = 0;
 	uint8_t rbody[64];
 	size_t len = 0;
@@ -415,6 +416,11 @@ static int connect_as(rrt_client_t *c, uint16_t port, const char *who)
 	CHECK(type == RR_NET_FRAME_SERVER_HELLO);
 	CHECK(rr_net_server_hello_decode(rbody, len, &last_hello) == RR_OK);
 	return 0;
+}
+
+static int connect_as(rrt_client_t *c, uint16_t port, const char *who)
+{
+	return connect_version(c, port, who, RR_NET_CLIENT_VERSION);
 }
 
 static int send_create(rrt_client_t *c, uint32_t rid, const char *name)
@@ -1292,6 +1298,31 @@ static int test_publish(void)
 	/* Committed: 1 alone, 1 with no reply, 1 carrier, and 3 from the transaction. */
 	CHECK(count_messages(0, "orders", 2, &total) == 0);
 	CHECK(total == 6);
+	return 0;
+}
+
+/* A client that speaks a newer version is answered in this node's highest and publishes in it. */
+static int test_newer_client(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint32_t id = 0;
+
+	clean_nodes();
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(create(&admin, 1, "orders", 1, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_ok(&r, 1, &id));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH, USER, "orders", &r) == 0);
+	CHECK(is_acl_ok(&r, 2, 1));
+	CHECK(connect_version(&user, ports[0], "user", RR_NET_CLIENT_VERSION + 1u) == 0);
+	CHECK(last_hello.version == RR_NET_CLIENT_VERSION && last_hello.flags == 0);
+	CHECK(publish(&user, 1, RR_NET_PUBLISH_ALONE, "orders", 1, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 1, 1, RR_NET_MSG_OK, 0));
+	rrt_client_close(&user);
+	rrt_client_close(&admin);
+	stop_nodes(1);
 	return 0;
 }
 
@@ -10736,6 +10767,7 @@ static int test_index_job_restart_writers_1(void)
 
 static const rrt_case_t cases[] = {
     RRT_CASE(single_node),
+    RRT_CASE(newer_client),
     RRT_CASE(acl_admin),
     RRT_CASE(acl_batch),
     RRT_CASE(acl_scoped),

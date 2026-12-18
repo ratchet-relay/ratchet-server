@@ -47,13 +47,18 @@ void rrc_close(rrc_conn_t *c)
 
 rrc_status_t rrc_connect(const rrc_options_t *opts, rrc_conn_t **out)
 {
-	return rrc_connect_ex(opts, out, NULL);
+	return rrc_connect_ex(opts, out, NULL, NULL);
 }
 
-rrc_status_t rrc_connect_ex(const rrc_options_t *opts, rrc_conn_t **out, int *server_error)
+rrc_status_t rrc_connect_ex(const rrc_options_t *opts, rrc_conn_t **out, int *server_error,
+                            rrc_versions_t *node_versions)
 {
 	if (server_error != NULL) {
 		*server_error = RRC_SRV_NONE;
+	}
+
+	if (node_versions != NULL) {
+		*node_versions = (rrc_versions_t) {0, 0};
 	}
 
 	if (!options_valid(opts) || out == NULL) {
@@ -93,6 +98,10 @@ rrc_status_t rrc_connect_ex(const rrc_options_t *opts, rrc_conn_t **out, int *se
 			*server_error = c->server_error;
 		}
 
+		if (rc == RRC_ERR_VERSION && node_versions != NULL) {
+			*node_versions = c->node_versions;
+		}
+
 		rrc_close(c);
 		return rc;
 	}
@@ -124,6 +133,29 @@ const rrc_server_info_t *rrc_server_info(const rrc_conn_t *c)
 int rrc_last_server_error(const rrc_conn_t *c)
 {
 	return c->server_error;
+}
+
+void rrc_last_node_versions(const rrc_conn_t *c, rrc_versions_t *out)
+{
+	if (out != NULL) {
+		*out = c->node_versions;
+	}
+}
+
+int rrc_conn_deprecated(const rrc_conn_t *c, uint16_t *last_version)
+{
+	if (last_version != NULL) {
+		*last_version = c->last_version;
+	}
+
+	return c->last_version != 0 ? 1 : 0;
+}
+
+void rrc_protocol_versions(rrc_versions_t *out)
+{
+	if (out != NULL) {
+		*out = (rrc_versions_t) {RR_NET_CLIENT_VERSION_MIN, RR_NET_CLIENT_VERSION};
+	}
 }
 
 const rrc_rejection_t *rrc_last_rejection(const rrc_conn_t *c)
