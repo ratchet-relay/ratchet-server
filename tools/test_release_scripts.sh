@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Usage: test_release_scripts.sh <tools dir> <work dir>
-# Checks the release scripts (release_tags, release_notes, release_sbom, release_trim_changes,
-# release_wiki) on a throwaway git repository and wiki folder: a main line, a cut, a cherry-pick with -x on the release
+# Checks the release scripts (release_tags, release_notes, release_trim_changes, release_wiki) on a
+# throwaway git repository and wiki folder: a main line, a cut, a cherry-pick with -x on the release
 # branch and an entry whose header was edited.
 set -u
 
@@ -125,6 +125,37 @@ has "patch: bug fix picked with its source" \
 has "patch: plain commit" "- Bump to 0.1.1 ([PR 10]($URL/pull/10))" "$patch"
 lacks "patch: commit before the previous release" "- Add a client frame ([PR 4]($URL/pull/4))" "$patch"
 
+# release_sbom.sh: the SBOM of the source archive.
+sbom=$(bash "$TOOLS/release_sbom.sh" v0.1.1 "$head" "$URL")
+expect "sbom: exit" $? 0
+has "sbom: version" '      "versionInfo": "0.1.1",' "$sbom"
+has "sbom: commit" "      \"sourceInfo\": \"git commit $head\"," "$sbom"
+has "sbom: namespace" "  \"documentNamespace\": \"$URL/releases/tag/v0.1.1/source-sbom\"," "$sbom"
+has "sbom: purl" '          "referenceLocator": "pkg:github/example/server@v0.1.1"' "$sbom"
+has "sbom: raft license" '      "licenseDeclared": "BSD-2-Clause",' "$sbom"
+has "sbom: server license" '      "licenseDeclared": "AGPL-3.0-only AND Apache-2.0",' "$sbom"
+has "sbom: OpenSSL range" '      "versionInfo": ">=3.5.0 <4.0.0",' "$sbom"
+expect "sbom: same commit, same document" "$(bash "$TOOLS/release_sbom.sh" v0.1.1 "$head" "$URL")" "$sbom"
+created=$(grep -oE '"created": "[^"]+"' <<< "$sbom")
+expect "sbom: commit time in UTC" "$created" \
+	"\"created\": \"$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ "$head")\""
+
+if command -v jq > /dev/null; then
+	jq -e . <<< "$sbom" > /dev/null
+	expect "sbom: JSON" $? 0
+else
+	echo "note: no jq, the SBOM JSON is not parsed here (release.yml parses it)"
+fi
+
+bash "$TOOLS/release_sbom.sh" v0.1.1-rc.1 "$head" "$URL" > /dev/null 2>&1
+expect "sbom: pre-release refused" $? 2
+bash "$TOOLS/release_sbom.sh" v0.1.1 "$head" "https://example.com/a\"b" > /dev/null 2>&1
+expect "sbom: odd repo url refused" $? 2
+bash "$TOOLS/release_sbom.sh" v0.1.1 "$head" > /dev/null 2>&1
+expect "sbom: wrong argument count" $? 2
+bash "$TOOLS/release_sbom.sh" v0.1.1 no-such-commit "$URL" > /dev/null 2>&1
+expect "sbom: unknown commit" $? 1
+
 git tag v0.1.1 "$head"
 git checkout -q main
 minor=$(bash "$TOOLS/release_notes.sh" v0.2.0 main v0.1.1 "$URL" "" "")
@@ -172,36 +203,6 @@ expect "wiki: Home section before Benchmarks" "$(grep -E '^## ' "$wiki/Home.md" 
 
 bash "$TOOLS/release_notes.sh" v0.1.0 "$cut" "" "$URL" "" > /dev/null 2>&1
 expect "notes: wrong argument count" $? 2
-
-sbom=$(bash "$TOOLS/release_sbom.sh" v0.1.1 "$head" "$URL")
-expect "sbom: exit" $? 0
-has "sbom: version" '      "versionInfo": "0.1.1",' "$sbom"
-has "sbom: commit" "      \"sourceInfo\": \"git commit $head\"," "$sbom"
-has "sbom: namespace" "  \"documentNamespace\": \"$URL/releases/tag/v0.1.1/source-sbom\"," "$sbom"
-has "sbom: purl" '          "referenceLocator": "pkg:github/example/server@v0.1.1"' "$sbom"
-has "sbom: raft license" '      "licenseDeclared": "BSD-2-Clause",' "$sbom"
-has "sbom: server license" '      "licenseDeclared": "AGPL-3.0-only AND Apache-2.0",' "$sbom"
-has "sbom: OpenSSL range" '      "versionInfo": ">=3.5.0 <4.0.0",' "$sbom"
-expect "sbom: same commit, same document" "$(bash "$TOOLS/release_sbom.sh" v0.1.1 "$head" "$URL")" "$sbom"
-created=$(grep -oE '"created": "[^"]+"' <<< "$sbom")
-expect "sbom: commit time in UTC" "$created" \
-	"\"created\": \"$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ "$head")\""
-
-if command -v jq > /dev/null; then
-	jq -e . <<< "$sbom" > /dev/null
-	expect "sbom: JSON" $? 0
-else
-	echo "note: no jq, the SBOM JSON is not parsed here (release.yml parses it)"
-fi
-
-bash "$TOOLS/release_sbom.sh" v0.1.1-rc.1 "$head" "$URL" > /dev/null 2>&1
-expect "sbom: pre-release refused" $? 2
-bash "$TOOLS/release_sbom.sh" v0.1.1 "$head" "https://example.com/a\"b" > /dev/null 2>&1
-expect "sbom: odd repo url refused" $? 2
-bash "$TOOLS/release_sbom.sh" v0.1.1 "$head" > /dev/null 2>&1
-expect "sbom: wrong argument count" $? 2
-bash "$TOOLS/release_sbom.sh" v0.1.1 no-such-commit "$URL" > /dev/null 2>&1
-expect "sbom: unknown commit" $? 1
 
 if [ "$FAILS" -ne 0 ]; then
 	echo "$FAILS check(s) failed"
