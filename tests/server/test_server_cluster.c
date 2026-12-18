@@ -5816,7 +5816,7 @@ static int commit_except(int leader, uint32_t group, uint32_t topic_id, uint8_t 
 	uint8_t buf[256];
 	rr_txn_msg_t m = {.topic_id = topic_id};
 	rr_txn_payload_t p = {1, key, 1000u * key, &m, 1};
-	uint64_t end = now_ms() + rrt_ms(20000);
+	uint64_t end = guard_ms() + rrt_ms(20000);
 	uint64_t index = 0;
 	size_t len = 0;
 	int all = 0;
@@ -5828,8 +5828,8 @@ static int commit_except(int leader, uint32_t group, uint32_t topic_id, uint8_t 
 	CHECK(rr_server_test_propose(srv[leader], group, RR_TXLOG_COMMIT, buf, len, &index) == RR_OK);
 
 	while (!all) {
-		CHECK(now_ms() < end);
-		CHECK(tick_all() == 0);
+		CHECK(guard_ms() < end);
+		CHECK(step() == 0);
 		all = 1;
 
 		for (int i = 0; i < SLOTS; i++) {
@@ -5840,8 +5840,6 @@ static int commit_except(int leader, uint32_t group, uint32_t topic_id, uint8_t 
 				all = 0;
 			}
 		}
-
-		sleep_ms(1);
 	}
 
 	*at = index;
@@ -7770,7 +7768,7 @@ static uint64_t applied_of(int i, uint32_t group)
 static int commit_on(uint32_t group, uint32_t topic_id, uint8_t key, uint64_t *at)
 {
 	static rr_server_test_group_t t;
-	uint64_t end = now_ms() + rrt_ms(20000);
+	uint64_t end = guard_ms() + rrt_ms(20000);
 
 	for (;;) {
 		for (int i = 0; i < NODES; i++) {
@@ -7779,8 +7777,7 @@ static int commit_on(uint32_t group, uint32_t topic_id, uint8_t key, uint64_t *a
 			}
 		}
 
-		CHECK(now_ms() < end && tick_all() == 0);
-		sleep_ms(1);
+		CHECK(guard_ms() < end && step() == 0);
 	}
 }
 
@@ -7793,7 +7790,7 @@ static int tick_saved(int i, int *saved)
 		before[g] = saved_of(i, g);
 	}
 
-	CHECK(tick_all() == 0);
+	CHECK(step() == 0);
 	*saved = -1;
 
 	for (uint32_t g = 0; g <= SPREAD_LAST; g++) {
@@ -7803,16 +7800,15 @@ static int tick_saved(int i, int *saved)
 		}
 	}
 
-	sleep_ms(1);
 	return 0;
 }
 
 static int next_saved(int i, int *saved)
 {
-	uint64_t end = now_ms() + rrt_ms(10000);
+	uint64_t end = guard_ms() + rrt_ms(10000);
 
 	do {
-		CHECK(now_ms() < end && tick_saved(i, saved) == 0);
+		CHECK(guard_ms() < end && tick_saved(i, saved) == 0);
 	} while (*saved < 0);
 
 	return 0;
@@ -7822,13 +7818,12 @@ static int next_saved(int i, int *saved)
 static int round_started(int i, uint32_t topic_id, uint8_t key)
 {
 	uint64_t at = 0;
-	uint64_t end = now_ms() + rrt_ms(10000);
+	uint64_t end = guard_ms() + rrt_ms(10000);
 
 	CHECK(commit_on(2, topic_id, key, &at) == 0);
 
 	while (saved_of(i, 2) < at) {
-		CHECK(now_ms() < end && tick_all() == 0);
-		sleep_ms(1);
+		CHECK(guard_ms() < end && step() == 0);
 	}
 
 	return 0;
@@ -10953,6 +10948,7 @@ static int test_checkpoint_spread(void)
 	int saved = -1;
 	int x = 0;
 
+	hold_clock();
 	checkpoint_ms = 3000;
 	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
 	checkpoint_ms = 0;
@@ -10995,11 +10991,11 @@ static int test_checkpoint_spread(void)
 	CHECK(next_saved(x, &saved) == 0 && saved == 2);
 
 	/* A group closed at the cursor does not end the round. Opened again, it is clean. */
-	uint64_t start = now_ms();
+	uint64_t start = guard_ms();
 
 	rr_server_test_close_group(srv[x], 3);
 	CHECK(next_saved(x, &saved) == 0 && saved == 4);
-	CHECK(now_ms() - start < 1000 && saved_of(x, 4) >= at[4]);
+	CHECK(guard_ms() - start < 1000 && saved_of(x, 4) >= at[4]);
 	return 0;
 }
 
