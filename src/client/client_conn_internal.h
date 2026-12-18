@@ -16,6 +16,18 @@
 #define RRC_TIMEOUT_MS_DEFAULT 10000u
 #define RRC_REDIRECTS_DEFAULT 5u
 
+/* Each string is the library's own copy; NULL until set. */
+struct rrc_options {
+	char *host;
+	char *cert_file;
+	char *key_file;
+	char *ca_file;
+	char *server_id;
+	uint32_t timeout_ms;    /* 0 means RRC_TIMEOUT_MS_DEFAULT */
+	uint32_t max_redirects; /* 0 means RRC_REDIRECTS_DEFAULT */
+	uint16_t port;
+};
+
 /* The longest reply body that the library reads: it covers every reply it asks for. */
 #define RRC_REPLY_MAX 1024u
 

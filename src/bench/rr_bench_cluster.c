@@ -114,17 +114,20 @@ static void *found_work(void *arg)
 		snprintf(list[i].host, sizeof(list[i].host), "127.0.0.1");
 	}
 
+	rrc_options_t *o = NULL;
+
+	if (rrc_options_new(&o) != RRC_OK ||
+	    rrc_options_set_tls(o, cl->admin_cert, cl->admin_key, cl->node_ca) != RRC_OK) {
+		fprintf(stderr, "rr_bench: founding: cannot set the connection options\n");
+		rc = 1;
+	}
+
 	for (uint32_t i = 0; i < cl->nodes && rc == 0; i++) {
-		rrc_options_t o;
+		rrc_status_t st = rrc_options_set_node(o, "127.0.0.1", list[i].port);
 
-		memset(&o, 0, sizeof(o));
-		o.host = "127.0.0.1";
-		o.port = list[i].port;
-		o.cert_file = cl->admin_cert;
-		o.key_file = cl->admin_key;
-		o.ca_file = cl->node_ca;
-
-		rrc_status_t st = rrc_connect(&o, &conn[i]);
+		if (st == RRC_OK) {
+			st = rrc_connect(o, &conn[i]);
+		}
 
 		if (st == RRC_OK) {
 			st = rrc_found_prepare(conn[i], f->voters, &f->settings, list, cl->nodes, &digest[i]);
@@ -150,6 +153,8 @@ static void *found_work(void *arg)
 	for (uint32_t i = 0; i < cl->nodes; i++) {
 		rrc_close(conn[i]);
 	}
+
+	rrc_options_free(o);
 
 	f->rc = rc;
 	atomic_store(&f->done, 1);

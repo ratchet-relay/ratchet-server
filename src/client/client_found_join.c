@@ -3,7 +3,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "ratchet/client/rr_client.h"
+#include "client_conn_internal.h"
+#include "ratchet/core/mem.h"
 
 /* The own row of the answering node may carry no address: base names that node. */
 static int same_address(const rrc_node_t *r, const rrc_options_t *base, const char *host,
@@ -60,10 +61,16 @@ static rrc_status_t check_listed(const rrc_options_t *base, const char *host, ui
 	rrc_node_t *rows = NULL;
 	size_t n = 0;
 
-	o.host = host;
+	o.host = rrci_str_copy(host);
 	o.port = port;
 
+	if (o.host == NULL) {
+		return RRC_ERR_NOMEM;
+	}
+
 	rrc_status_t st = rrc_connect(&o, &c);
+
+	rr_free(o.host);
 
 	if (st != RRC_OK) {
 		return st;
@@ -130,9 +137,15 @@ rrc_status_t rrc_found_joiner(rrc_conn_t *cluster, const rrc_options_t *base, co
 	}
 
 	o = *base;
-	o.host = host;
+	o.host = rrci_str_copy(host);
 	o.port = port;
+
+	if (o.host == NULL) {
+		return RRC_ERR_NOMEM;
+	}
+
 	st = rrc_connect(&o, &c);
+	rr_free(o.host);
 
 	if (st != RRC_OK) {
 		return st;

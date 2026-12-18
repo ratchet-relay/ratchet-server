@@ -11,7 +11,7 @@
 #include "ratchet/net/frame.h"
 #include "ratchet/platform/clock.h"
 
-/* An address the consumer can dial: the node that served last, opts->host or a node of the list. */
+/* An address the consumer can dial: the node that served last, the node of opts or a listed one. */
 typedef struct addr {
 	uint16_t port;
 	char host[RRC_NODE_HOST_MAX + 1];
@@ -194,7 +194,7 @@ void rrc_consumer_close(rrc_consumer_t *c)
 	rr_free(c);
 }
 
-/* Keep what a reconnect needs: the conn of the consumer forgets opts->host after a redirect. */
+/* Keep what a reconnect needs: the consumer's conn forgets the node of opts after a redirect. */
 static rrc_status_t keep_options(rrc_consumer_t *c, const rrc_options_t *opts, const char *topic,
                                  const char *name, const rrc_consumer_options_t *copts)
 {
@@ -240,8 +240,7 @@ rrc_status_t rrc_consumer_open(const rrc_options_t *opts, const char *topic, con
 	}
 
 	if (out == NULL || !name_valid(topic, RR_NET_TOPIC_NAME_BYTES) ||
-	    !name_valid(name, RRC_SUB_NAME_MAX) || !copts_valid(copts) ||
-	    (opts != NULL && opts->host != NULL && strlen(opts->host) > RRC_NODE_HOST_MAX)) {
+	    !name_valid(name, RRC_SUB_NAME_MAX) || !copts_valid(copts)) {
 		return RRC_ERR_ARG;
 	}
 
@@ -458,7 +457,7 @@ static rrc_status_t receive(rrc_consumer_t *c, uint64_t until_us, rrc_batch_t *o
 	return rc;
 }
 
-/* The i-th address of a round: the node that served last, opts->host, then the list. */
+/* The i-th address of a round: the node that served last, the node of opts, then the list. */
 static void round_addr(const rrc_consumer_t *c, size_t i, const char **host, uint16_t *port)
 {
 	if (i == 0) {

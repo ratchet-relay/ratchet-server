@@ -69,6 +69,7 @@ typedef struct worker {
 
 struct bench_publish_run {
 	bench_publish_t c;
+	rrc_options_t *opts; /* built from c.conn, read by every thread */
 	bench_sample_t before;
 	size_t topic_len;
 	uint64_t requests_max; /* in all, over every connection; UINT64_MAX with a duration */
@@ -673,7 +674,7 @@ static void work_loop(worker_t *w)
 static rrc_status_t setup(worker_t *w)
 {
 	const bench_publish_run_t *run = w->run;
-	rrc_status_t rc = rrc_connect(&run->c.conn, &w->conn);
+	rrc_status_t rc = rrc_connect(run->opts, &w->conn);
 
 	if (rc != RRC_OK) {
 		return rc;
@@ -812,6 +813,7 @@ static void free_run(bench_publish_run_t *run)
 		}
 	}
 
+	rrc_options_free(run->opts);
 	rr_free(run);
 }
 
@@ -833,7 +835,11 @@ rr_status_t bench_publish_start(const bench_publish_t *c, bench_publish_run_t **
 	run->end_us = UINT64_MAX;
 	run->requests_max = c->count > 0 ? (c->count + c->batch - 1u) / c->batch : UINT64_MAX;
 
-	rr_status_t st = message_bytes(c, &msg_len);
+	rr_status_t st = bench_node_options(&c->conn, &run->opts);
+
+	if (st == RR_OK) {
+		st = message_bytes(c, &msg_len);
+	}
 
 	while (st == RR_OK && run->c.run_id == 0) {
 		uint8_t raw[8];

@@ -420,25 +420,40 @@ static int report_wait(const rrc_found_node_t *nodes, size_t count, uint32_t wai
  */
 static int join_step(const cli_conn_opts_t *conn, rrc_conn_t **c, const char *host, uint16_t port)
 {
-	rrc_options_t base = {0};
-	rrc_found_joiner_t j;
+	rrc_options_t *base = NULL;
+	rrc_found_joiner_t j = {0};
 	rrc_found_node_t node = {.port = port};
-	rrc_status_t st;
+	rrc_status_t st = rrc_options_new(&base);
 	cli_retry_t r;
 	int code = RRC_SRV_NONE;
 
-	base.host = conn->host;
-	base.port = conn->port;
-	base.cert_file = conn->cert;
-	base.key_file = conn->key;
-	base.ca_file = conn->ca;
-	base.server_id = conn->server_id;
+	if (st == RRC_OK) {
+		st = rrc_options_set_node(base, conn->host, conn->port);
+	}
+
+	if (st == RRC_OK) {
+		st = rrc_options_set_tls(base, conn->cert, conn->key, conn->ca);
+	}
+
+	if (st == RRC_OK) {
+		st = rrc_options_set_server_id(base, conn->server_id);
+	}
+
+	if (st != RRC_OK) {
+		rrc_options_free(base);
+		fprintf(stderr, "rr_cluster: cannot set the connection options: %s\n", rrc_strerror(st));
+		return cli_status_exit(st);
+	}
+
 	snprintf(node.host, sizeof(node.host), "%s", host);
 	cli_retry_start(&r, *c);
 
 	for (;;) {
-		base.timeout_ms = cli_retry_left_ms(&r);
-		st = rrc_found_joiner(*c, &base, host, port, &j);
+		st = rrc_options_set_timeout_ms(base, cli_retry_left_ms(&r));
+
+		if (st == RRC_OK) {
+			st = rrc_found_joiner(*c, base, host, port, &j);
+		}
 
 		/* A refusal of the new node is in j; one of the cluster is on the connection. */
 		code = j.server_error != RRC_SRV_NONE || st != RRC_ERR_SERVER ? j.server_error
@@ -449,6 +464,8 @@ static int join_step(const cli_conn_opts_t *conn, rrc_conn_t **c, const char *ho
 			break;
 		}
 	}
+
+	rrc_options_free(base);
 
 	if (st == RRC_ERR_ARG && j.voters < 2) {
 		fprintf(stderr,
@@ -485,7 +502,7 @@ static int start_cluster(const cli_conn_opts_t *conn, const rrc_found_node_t *no
 	size_t failed = 0;
 	size_t committed = 0;
 	int code = CLI_EXIT_OK;
-	rrc_options_t base = {0};
+	rrc_options_t *base = NULL;
 	rrc_found_wait_t wait = {0};
 
 	for (size_t i = 0; i < count; i++) {
@@ -557,12 +574,25 @@ static int start_cluster(const cli_conn_opts_t *conn, const rrc_found_node_t *no
 		return CLI_EXIT_FAIL;
 	}
 
-	base.cert_file = conn->cert;
-	base.key_file = conn->key;
-	base.ca_file = conn->ca;
-	base.server_id = conn->server_id;
-	base.timeout_ms = conn->timeout_ms;
-	st[0] = rrc_found_wait(&base, nodes, count, wait_s * 1000u, &wait);
+	st[0] = rrc_options_new(&base);
+
+	if (st[0] == RRC_OK) {
+		st[0] = rrc_options_set_tls(base, conn->cert, conn->key, conn->ca);
+	}
+
+	if (st[0] == RRC_OK) {
+		st[0] = rrc_options_set_server_id(base, conn->server_id);
+	}
+
+	if (st[0] == RRC_OK) {
+		st[0] = rrc_options_set_timeout_ms(base, conn->timeout_ms);
+	}
+
+	if (st[0] == RRC_OK) {
+		st[0] = rrc_found_wait(base, nodes, count, wait_s * 1000u, &wait);
+	}
+
+	rrc_options_free(base);
 
 	if (st[0] == RRC_ERR_TIMEOUT) {
 		return report_wait(nodes, count, wait_s, &wait);

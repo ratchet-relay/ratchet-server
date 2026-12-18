@@ -106,7 +106,7 @@ static int start_cluster(void)
 	return 0;
 }
 
-static void client_defaults(rrc_options_t *o, uint16_t port)
+static void client_defaults(bench_node_t *o, uint16_t port)
 {
 	memset(o, 0, sizeof(*o));
 	o->host = "127.0.0.1";
@@ -173,7 +173,8 @@ static void settle(uint64_t ms)
 /* Publish and consume on every topic for the test principal, which is admin only. */
 static int grant(void *arg)
 {
-	rrc_options_t o;
+	bench_node_t node;
+	rrc_options_t *o = NULL;
 	rrc_conn_t *conn = NULL;
 	rrc_acl_row_t row = {.op = RRC_ACL_ADD};
 	rrc_acl_rule_t *rules = NULL;
@@ -181,8 +182,10 @@ static int grant(void *arg)
 	uint64_t version = 0;
 
 	RR_UNUSED(arg);
-	client_defaults(&o, ports[0]);
-	CHECK(rrc_connect(&o, &conn) == RRC_OK);
+	client_defaults(&node, ports[0]);
+	CHECK(bench_node_options(&node, &o) == RR_OK);
+	CHECK(rrc_connect(o, &conn) == RRC_OK);
+	rrc_options_free(o);
 	snprintf(row.rule.principal, sizeof(row.rule.principal), "%s", BENCH_ADMIN_ID);
 	snprintf(row.rule.topic, sizeof(row.rule.topic), "*");
 	row.rule.actions = RRC_ACL_PUBLISH | RRC_ACL_CONSUME;
@@ -195,11 +198,14 @@ static int grant(void *arg)
 
 static int create_job(void *arg)
 {
-	rrc_options_t o;
+	bench_node_t node;
+	rrc_options_t *o = NULL;
 	rrc_conn_t *conn = NULL;
 
-	client_defaults(&o, ports[0]);
-	CHECK(rrc_connect(&o, &conn) == RRC_OK);
+	client_defaults(&node, ports[0]);
+	CHECK(bench_node_options(&node, &o) == RR_OK);
+	CHECK(rrc_connect(o, &conn) == RRC_OK);
+	rrc_options_free(o);
 	CHECK(rrc_topic_create(conn, arg, NULL, NULL) == RRC_OK);
 	rrc_close(conn);
 	return 0;
@@ -207,11 +213,14 @@ static int create_job(void *arg)
 
 static int drop_job(void *arg)
 {
-	rrc_options_t o;
+	bench_node_t node;
+	rrc_options_t *o = NULL;
 	rrc_conn_t *conn = NULL;
 
-	client_defaults(&o, ports[0]);
-	CHECK(rrc_connect(&o, &conn) == RRC_OK);
+	client_defaults(&node, ports[0]);
+	CHECK(bench_node_options(&node, &o) == RR_OK);
+	CHECK(rrc_connect(o, &conn) == RRC_OK);
+	rrc_options_free(o);
 	CHECK(rrc_topic_drop(conn, arg, 0, NULL) == RRC_OK);
 	rrc_close(conn);
 	return 0;
@@ -429,14 +438,17 @@ typedef struct fault {
 static int publish_faults(void *arg)
 {
 	const fault_t *f = arg;
-	rrc_options_t o;
+	bench_node_t node;
+	rrc_options_t *o = NULL;
 	rrc_conn_t *conn = NULL;
 	uint8_t value[64] = {0};
 	uint8_t id[RRC_ID_BYTES];
 	int result = 0;
 
-	client_defaults(&o, ports[0]);
-	CHECK(rrc_connect(&o, &conn) == RRC_OK);
+	client_defaults(&node, ports[0]);
+	CHECK(bench_node_options(&node, &o) == RR_OK);
+	CHECK(rrc_connect(o, &conn) == RRC_OK);
+	rrc_options_free(o);
 
 	for (size_t i = 0; i < f->count; i++) {
 		memset(id, 0, sizeof(id));

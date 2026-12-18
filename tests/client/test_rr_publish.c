@@ -102,22 +102,27 @@ static int write_file(const char *path, size_t len)
 	return 0;
 }
 
-static rrc_options_t options(uint16_t port, const char *who)
+/* The object of the last call stays alive until the next: no test holds two. NULL on a failure. */
+static rrc_options_t *options(uint16_t port, const char *who)
 {
-	static char cert[160];
-	static char key[160];
-	static char ca[160];
-	rrc_options_t o = {0};
+	static rrc_options_t *o;
+	char cert[160];
+	char key[160];
+	char ca[160];
 
+	rrc_options_free(o);
+	o = NULL;
 	tc_cert_path(who, cert, sizeof(cert));
 	tc_key_path(who, key, sizeof(key));
 	tc_ca_path(ca, sizeof(ca));
-	o.host = "127.0.0.1";
-	o.port = port;
-	o.cert_file = cert;
-	o.key_file = key;
-	o.ca_file = ca;
-	o.timeout_ms = 5000;
+
+	if (rrc_options_new(&o) != RRC_OK || rrc_options_set_node(o, "127.0.0.1", port) != RRC_OK ||
+	    rrc_options_set_tls(o, cert, key, ca) != RRC_OK ||
+	    rrc_options_set_timeout_ms(o, 5000) != RRC_OK) {
+		rrc_options_free(o);
+		o = NULL;
+	}
+
 	return o;
 }
 
@@ -224,7 +229,7 @@ static int test_headers(rrc_conn_t *a, uint16_t port)
 	size_t count = 0;
 	uint64_t version = 0;
 	rrc_acl_row_t row = {.op = RRC_ACL_ADD};
-	rrc_options_t o = options(port, "user");
+	rrc_options_t *o = options(port, "user");
 	rrc_conn_t *u = NULL;
 	rrc_sample_t s;
 
@@ -250,7 +255,7 @@ static int test_headers(rrc_conn_t *a, uint16_t port)
 	         name33, value513);
 	CHECK(run("user", port, "", args) == 0);
 
-	CHECK(rrc_connect(&o, &u) == RRC_OK);
+	CHECK(rrc_connect(o, &u) == RRC_OK);
 	CHECK(sample_found(u, "pub_hdr", &s) == 0);
 	CHECK(s.header_count == 6);
 	CHECK(same_header(&s, 0, "a", "b") == 0);
@@ -325,7 +330,7 @@ static int test_usage(void)
 /* The value comes from a flag, a file or standard input, and the id from either spelling. */
 static int test_publish(void)
 {
-	rrc_options_t o = options(tc_ports[0], "admin");
+	rrc_options_t *o = options(tc_ports[0], "admin");
 	rrc_conn_t *a = NULL;
 	rrc_topic_options_t small = {.max_message_bytes = 16, .encryption = RRC_ENC_OFF};
 	rrc_acl_rule_t *rules = NULL;
@@ -338,7 +343,7 @@ static int test_publish(void)
 	CHECK(wait_leader() == 0);
 	leader = tc_leader();
 	follower = (leader + 1) % TC_NODES;
-	CHECK(rrc_connect(&o, &a) == RRC_OK);
+	CHECK(rrc_connect(o, &a) == RRC_OK);
 	CHECK(create_topic(a, "pub_orders", NULL) == 0);
 	CHECK(create_topic(a, "pub_tiny", &small) == 0);
 

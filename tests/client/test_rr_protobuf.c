@@ -135,7 +135,7 @@ static int wait_leader(void)
 
 static int setup_topic(void)
 {
-	rrc_options_t o = {0};
+	rrc_options_t *o = NULL;
 	char cert[160];
 	char key[160];
 	char ca[160];
@@ -151,13 +151,12 @@ static int setup_topic(void)
 	tc_cert_path("admin", cert, sizeof(cert));
 	tc_key_path("admin", key, sizeof(key));
 	tc_ca_path(ca, sizeof(ca));
-	o.host = "127.0.0.1";
-	o.port = tc_ports[0];
-	o.cert_file = cert;
-	o.key_file = key;
-	o.ca_file = ca;
-	o.timeout_ms = 5000;
-	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_options_new(&o) == RRC_OK);
+	CHECK(rrc_options_set_node(o, "127.0.0.1", tc_ports[0]) == RRC_OK);
+	CHECK(rrc_options_set_tls(o, cert, key, ca) == RRC_OK);
+	CHECK(rrc_options_set_timeout_ms(o, 5000) == RRC_OK);
+	CHECK(rrc_connect(o, &c) == RRC_OK);
+	rrc_options_free(o);
 
 	for (int attempt = 0; attempt < 300 && st != RRC_OK; attempt++) {
 		rrc_topic_options_t t = {0};

@@ -25,18 +25,20 @@ static int connect_as(const char *who, int node, rrc_conn_t **c)
 	static char cert[160];
 	static char key[160];
 	static char ca[160];
-	rrc_options_t o = {0};
+	rrc_options_t *o = NULL;
 
 	tc_cert_path(who, cert, sizeof(cert));
 	tc_key_path(who, key, sizeof(key));
 	tc_ca_path(ca, sizeof(ca));
-	o.host = "127.0.0.1";
-	o.port = tc_ports[node];
-	o.cert_file = cert;
-	o.key_file = key;
-	o.ca_file = ca;
-	o.timeout_ms = 5000;
-	return rrc_connect(&o, c) == RRC_OK ? 0 : 1;
+	CHECK(rrc_options_new(&o) == RRC_OK);
+	CHECK(rrc_options_set_node(o, "127.0.0.1", tc_ports[node]) == RRC_OK);
+	CHECK(rrc_options_set_tls(o, cert, key, ca) == RRC_OK);
+	CHECK(rrc_options_set_timeout_ms(o, 5000) == RRC_OK);
+
+	rrc_status_t st = rrc_connect(o, c);
+
+	rrc_options_free(o);
+	return st == RRC_OK ? 0 : 1;
 }
 
 /* Cut the leader off from its group until another node leads it, then let it back. */

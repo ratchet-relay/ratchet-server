@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -305,7 +306,7 @@ static int resolve_txn(void)
 	uint8_t id[RR_NET_TXN_ID_BYTES];
 	rr_net_client_hello_t h = {RR_NET_CLIENT_VERSION, 0};
 	rr_net_txn_ref_t ref = {.request_id = 5};
-	rrc_options_t o = {.host = "127.0.0.1", .timeout_ms = 20000};
+	rrc_options_t *o = NULL;
 	rrc_topic_options_t topic = {.partitions = 1};
 	rrc_acl_row_t row = {.op = RRC_ACL_ADD};
 	rrc_acl_rule_t *rules = NULL;
@@ -321,11 +322,12 @@ static int resolve_txn(void)
 	tc_cert_path("admin", cert, sizeof(cert));
 	tc_key_path("admin", key, sizeof(key));
 	tc_ca_path(ca, sizeof(ca));
-	o.port = tc_ports[leader];
-	o.cert_file = cert;
-	o.key_file = key;
-	o.ca_file = ca;
-	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_options_new(&o) == RRC_OK);
+	CHECK(rrc_options_set_node(o, "127.0.0.1", tc_ports[leader]) == RRC_OK);
+	CHECK(rrc_options_set_tls(o, cert, key, ca) == RRC_OK);
+	CHECK(rrc_options_set_timeout_ms(o, 20000) == RRC_OK);
+	CHECK(rrc_connect(o, &c) == RRC_OK);
+	rrc_options_free(o);
 	CHECK(rrc_topic_create(c, "txn", &topic, NULL) == RRC_OK);
 	snprintf(row.rule.principal, sizeof(row.rule.principal), "%s", TC_USER);
 	snprintf(row.rule.topic, sizeof(row.rule.topic), "txn");
@@ -599,7 +601,7 @@ static int make_group(const char *group, const char *topic)
 	char cert[160];
 	char key[160];
 	char ca[160];
-	rrc_options_t o = {0};
+	rrc_options_t *o = NULL;
 	rrc_conn_t *c = NULL;
 	rrc_topic_options_t opts = {.group = group, .create_group = 1};
 	rrc_status_t st = RRC_ERR_SERVER;
@@ -607,12 +609,11 @@ static int make_group(const char *group, const char *topic)
 	tc_cert_path("admin", cert, sizeof(cert));
 	tc_key_path("admin", key, sizeof(key));
 	tc_ca_path(ca, sizeof(ca));
-	o.host = "127.0.0.1";
-	o.port = tc_ports[0];
-	o.cert_file = cert;
-	o.key_file = key;
-	o.ca_file = ca;
-	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_options_new(&o) == RRC_OK);
+	CHECK(rrc_options_set_node(o, "127.0.0.1", tc_ports[0]) == RRC_OK);
+	CHECK(rrc_options_set_tls(o, cert, key, ca) == RRC_OK);
+	CHECK(rrc_connect(o, &c) == RRC_OK);
+	rrc_options_free(o);
 
 	for (int attempt = 0; attempt < 300 && st != RRC_OK; attempt++) {
 		st = rrc_topic_create(c, topic, &opts, NULL);
@@ -976,7 +977,7 @@ static int holds_nothing(int node, const int *slots, int count)
 	char cert[160];
 	char key[160];
 	char ca[160];
-	rrc_options_t o = {0};
+	rrc_options_t *o = NULL;
 	rrc_conn_t *c = NULL;
 	rrc_status_t st;
 
@@ -994,12 +995,11 @@ static int holds_nothing(int node, const int *slots, int count)
 	tc_cert_path("admin", cert, sizeof(cert));
 	tc_key_path("admin", key, sizeof(key));
 	tc_ca_path(ca, sizeof(ca));
-	o.host = "127.0.0.1";
-	o.port = tc_ports[node];
-	o.cert_file = cert;
-	o.key_file = key;
-	o.ca_file = ca;
-	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_options_new(&o) == RRC_OK);
+	CHECK(rrc_options_set_node(o, "127.0.0.1", tc_ports[node]) == RRC_OK);
+	CHECK(rrc_options_set_tls(o, cert, key, ca) == RRC_OK);
+	CHECK(rrc_connect(o, &c) == RRC_OK);
+	rrc_options_free(o);
 	st = rrc_found_commit(c, rr_net_found_digest(body, len));
 	CHECK(st == RRC_ERR_SERVER && rrc_last_server_error(c) == RRC_SRV_FOUND_MISMATCH);
 	rrc_close(c);
@@ -1012,20 +1012,22 @@ static int settings_are_quiet(int node, uint64_t frame, uint64_t inflight, uint6
 	char cert[160];
 	char key[160];
 	char ca[160];
-	rrc_options_t o = {0};
+	rrc_options_t *o = NULL;
 	rrc_conn_t *c = NULL;
 	rrc_cluster_settings_t s;
 
 	tc_cert_path("admin", cert, sizeof(cert));
 	tc_key_path("admin", key, sizeof(key));
 	tc_ca_path(ca, sizeof(ca));
-	o.host = "127.0.0.1";
-	o.port = tc_ports[node];
-	o.cert_file = cert;
-	o.key_file = key;
-	o.ca_file = ca;
-	o.timeout_ms = 20000;
-	if (rrc_connect(&o, &c) != RRC_OK) {
+
+	bool ok = rrc_options_new(&o) == RRC_OK &&
+	          rrc_options_set_node(o, "127.0.0.1", tc_ports[node]) == RRC_OK &&
+	          rrc_options_set_tls(o, cert, key, ca) == RRC_OK &&
+	          rrc_options_set_timeout_ms(o, 20000) == RRC_OK && rrc_connect(o, &c) == RRC_OK;
+
+	rrc_options_free(o);
+
+	if (!ok) {
 		return 0;
 	}
 
@@ -1069,20 +1071,21 @@ static rrc_status_t set_raw(int node, const char *who, uint16_t key, uint64_t va
 	char cert[160];
 	char keyf[160];
 	char ca[160];
-	rrc_options_t o = {0};
+	rrc_options_t *o = NULL;
 	rrc_conn_t *c = NULL;
 
 	tc_cert_path(who, cert, sizeof(cert));
 	tc_key_path(who, keyf, sizeof(keyf));
 	tc_ca_path(ca, sizeof(ca));
-	o.host = "127.0.0.1";
-	o.port = tc_ports[node];
-	o.cert_file = cert;
-	o.key_file = keyf;
-	o.ca_file = ca;
-	o.timeout_ms = 20000;
 
-	if (rrc_connect(&o, &c) != RRC_OK) {
+	bool ok = rrc_options_new(&o) == RRC_OK &&
+	          rrc_options_set_node(o, "127.0.0.1", tc_ports[node]) == RRC_OK &&
+	          rrc_options_set_tls(o, cert, keyf, ca) == RRC_OK &&
+	          rrc_options_set_timeout_ms(o, 20000) == RRC_OK && rrc_connect(o, &c) == RRC_OK;
+
+	rrc_options_free(o);
+
+	if (!ok) {
 		return RRC_ERR_IO;
 	}
 

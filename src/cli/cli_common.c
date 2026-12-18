@@ -387,15 +387,30 @@ static bool backoff(cli_retry_t *r)
 	return left_us(r) >= 1000u;
 }
 
-static void fill_options(const cli_conn_opts_t *o, rrc_options_t *opts)
+static rrc_status_t fill_options(const cli_conn_opts_t *o, rrc_options_t **out)
 {
-	memset(opts, 0, sizeof(*opts));
-	opts->host = o->host;
-	opts->port = o->port;
-	opts->cert_file = o->cert;
-	opts->key_file = o->key;
-	opts->ca_file = o->ca;
-	opts->server_id = o->server_id;
+	rrc_options_t *opts = NULL;
+	rrc_status_t st = rrc_options_new(&opts);
+
+	if (st == RRC_OK) {
+		st = rrc_options_set_node(opts, o->host, o->port);
+	}
+
+	if (st == RRC_OK) {
+		st = rrc_options_set_tls(opts, o->cert, o->key, o->ca);
+	}
+
+	if (st == RRC_OK) {
+		st = rrc_options_set_server_id(opts, o->server_id);
+	}
+
+	if (st != RRC_OK) {
+		rrc_options_free(opts);
+		opts = NULL;
+	}
+
+	*out = opts;
+	return st;
 }
 
 /*
@@ -405,28 +420,26 @@ static void fill_options(const cli_conn_opts_t *o, rrc_options_t *opts)
 static rrc_status_t open_conn(const cli_conn_opts_t *o, cli_retry_t *r, bool stopping,
                               rrc_conn_t **out, int *server_error)
 {
-	rrc_options_t opts;
+	rrc_options_t *opts = NULL;
+	rrc_status_t st = fill_options(o, &opts);
 
-	fill_options(o, &opts);
+	*server_error = RRC_SRV_NONE;
 
-	for (;;) {
-		opts.timeout_ms = left_ms(r);
-
-		rrc_status_t st = rrc_connect_ex(&opts, out, server_error);
+	for (bool again = st == RRC_OK; again;) {
+		st = rrc_options_set_timeout_ms(opts, left_ms(r));
 
 		if (st == RRC_OK) {
-			return st;
+			st = rrc_connect_ex(opts, out, server_error);
 		}
 
 		stopping = stopping || (st == RRC_ERR_SERVER && *server_error == RRC_SRV_STOPPING);
-
-		bool again = (st == RRC_ERR_SERVER && *server_error == RRC_SRV_STOPPING) ||
-		             (stopping && (st == RRC_ERR_IO || st == RRC_ERR_TIMEOUT));
-
-		if (o->no_retry || !again || !backoff(r)) {
-			return st;
-		}
+		again = (st == RRC_ERR_SERVER && *server_error == RRC_SRV_STOPPING) ||
+		        (stopping && (st == RRC_ERR_IO || st == RRC_ERR_TIMEOUT));
+		again = again && !o->no_retry && backoff(r);
 	}
+
+	rrc_options_free(opts);
+	return st;
 }
 
 int cli_connect(const char *prog, const cli_conn_opts_t *in, rrc_conn_t **out)

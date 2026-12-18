@@ -46,35 +46,43 @@ typedef struct opt {
 	char cert[160];
 	char key[160];
 	char ca[160];
-	rrc_options_t o;
+	rrc_options_t *o; /* NULL when one did not set */
 } opt_t;
+
+static void opts_make(opt_t *p, uint16_t port, uint32_t timeout_ms)
+{
+	rrc_options_free(p->o);
+	p->o = NULL;
+
+	if (rrc_options_new(&p->o) != RRC_OK ||
+	    rrc_options_set_node(p->o, "127.0.0.1", port) != RRC_OK ||
+	    rrc_options_set_tls(p->o, p->cert, p->key, p->ca) != RRC_OK ||
+	    rrc_options_set_timeout_ms(p->o, timeout_ms) != RRC_OK) {
+		rrc_options_free(p->o);
+		p->o = NULL;
+	}
+}
+
+static void opts_free(opt_t *p)
+{
+	rrc_options_free(p->o);
+	p->o = NULL;
+}
 
 static void cluster_opts(opt_t *p, uint16_t port, const char *who)
 {
-	memset(p, 0, sizeof(*p));
 	tc_cert_path(who, p->cert, sizeof(p->cert));
 	tc_key_path(who, p->key, sizeof(p->key));
 	tc_ca_path(p->ca, sizeof(p->ca));
-	p->o.host = "127.0.0.1";
-	p->o.port = port;
-	p->o.cert_file = p->cert;
-	p->o.key_file = p->key;
-	p->o.ca_file = p->ca;
-	p->o.timeout_ms = 5000;
+	opts_make(p, port, 5000);
 }
 
 static void fake_opts(opt_t *p, uint16_t port, uint32_t timeout_ms)
 {
-	memset(p, 0, sizeof(*p));
 	snprintf(p->cert, sizeof(p->cert), FAKE_ROOT "/user.crt");
 	snprintf(p->key, sizeof(p->key), FAKE_ROOT "/user.key");
 	snprintf(p->ca, sizeof(p->ca), FAKE_ROOT "/ca.crt");
-	p->o.host = "127.0.0.1";
-	p->o.port = port;
-	p->o.cert_file = p->cert;
-	p->o.key_file = p->key;
-	p->o.ca_file = p->ca;
-	p->o.timeout_ms = timeout_ms;
+	opts_make(p, port, timeout_ms);
 }
 
 static uint64_t now_ms(void)
@@ -273,7 +281,7 @@ static int cluster_up;
 /* Each cluster case starts its own servers, so that it leaves the process as it found it. */
 static int start_cluster(void)
 {
-	opt_t a;
+	opt_t a = {0};
 	rrc_conn_t *admin = NULL;
 	int rc;
 
@@ -281,7 +289,7 @@ static int start_cluster(void)
 	cluster_up = 1;
 	CHECK(tc_start() == 0);
 	cluster_opts(&a, tc_ports[0], "admin");
-	CHECK(rrc_connect(&a.o, &admin) == RRC_OK);
+	CHECK(rrc_connect(a.o, &admin) == RRC_OK);
 	rc = create_topic(admin, "ct_first");
 
 	if (rc == 0) {
@@ -289,6 +297,7 @@ static int start_cluster(void)
 	}
 
 	rrc_close(admin);
+	opts_free(&a);
 	return rc;
 }
 
@@ -323,9 +332,9 @@ static int stop_cluster(void)
 
 static int test_args(void)
 {
-	opt_t a;
-	opt_t u;
-	opt_t nowhere;
+	opt_t a = {0};
+	opt_t u = {0};
+	opt_t nowhere = {0};
 	rrc_conn_t *admin = NULL;
 	rrc_consumer_t *c = NULL;
 	rrc_consumer_options_t copts = {.batch_max_messages = RRC_BATCH_MESSAGES_MAX + 1u,
@@ -339,7 +348,7 @@ static int test_args(void)
 	CHECK(start_cluster() == 0);
 	cluster_opts(&a, tc_ports[0], "admin");
 	cluster_opts(&u, tc_ports[0], "user");
-	CHECK(rrc_connect(&a.o, &admin) == RRC_OK);
+	CHECK(rrc_connect(a.o, &admin) == RRC_OK);
 	CHECK(create_topic(admin, "ct_args") == 0);
 	memset(long_name, 'n', sizeof(long_name) - 1);
 	long_name[sizeof(long_name) - 1] = '\0';
@@ -348,30 +357,30 @@ static int test_args(void)
 
 	CHECK(rrc_consumer_open(NULL, "ct_args", "app", NULL, &c, &code) == RRC_ERR_ARG);
 	CHECK(code == RRC_SRV_NONE && c == NULL);
-	CHECK(rrc_consumer_open(&u.o, "ct_args", "app", NULL, NULL, &code) == RRC_ERR_ARG);
-	CHECK(rrc_consumer_open(&u.o, NULL, "app", NULL, &c, &code) == RRC_ERR_ARG);
-	CHECK(rrc_consumer_open(&u.o, "", "app", NULL, &c, &code) == RRC_ERR_ARG);
-	CHECK(rrc_consumer_open(&u.o, long_topic, "app", NULL, &c, &code) == RRC_ERR_ARG);
-	CHECK(rrc_consumer_open(&u.o, "ct_args", NULL, NULL, &c, &code) == RRC_ERR_ARG);
-	CHECK(rrc_consumer_open(&u.o, "ct_args", "", NULL, &c, &code) == RRC_ERR_ARG);
-	CHECK(rrc_consumer_open(&u.o, "ct_args", long_name, NULL, &c, &code) == RRC_ERR_ARG);
-	CHECK(rrc_consumer_open(&u.o, "ct_args", "app", &copts, &c, &code) == RRC_ERR_ARG);
+	CHECK(rrc_consumer_open(u.o, "ct_args", "app", NULL, NULL, &code) == RRC_ERR_ARG);
+	CHECK(rrc_consumer_open(u.o, NULL, "app", NULL, &c, &code) == RRC_ERR_ARG);
+	CHECK(rrc_consumer_open(u.o, "", "app", NULL, &c, &code) == RRC_ERR_ARG);
+	CHECK(rrc_consumer_open(u.o, long_topic, "app", NULL, &c, &code) == RRC_ERR_ARG);
+	CHECK(rrc_consumer_open(u.o, "ct_args", NULL, NULL, &c, &code) == RRC_ERR_ARG);
+	CHECK(rrc_consumer_open(u.o, "ct_args", "", NULL, &c, &code) == RRC_ERR_ARG);
+	CHECK(rrc_consumer_open(u.o, "ct_args", long_name, NULL, &c, &code) == RRC_ERR_ARG);
+	CHECK(rrc_consumer_open(u.o, "ct_args", "app", &copts, &c, &code) == RRC_ERR_ARG);
 	copts.batch_max_messages = 0;
 	copts.start = RRC_START_LATEST + 1u;
-	CHECK(rrc_consumer_open(&u.o, "ct_args", "app", &copts, &c, &code) == RRC_ERR_ARG);
+	CHECK(rrc_consumer_open(u.o, "ct_args", "app", &copts, &c, &code) == RRC_ERR_ARG);
 	copts.start = RRC_START_RESUME;
 	CHECK(c == NULL);
 
 	/* A bad argument is refused before anything connects: no server listens on this port. */
 	cluster_opts(&nowhere, rrt_port_reserve(), "user");
-	CHECK(rrc_consumer_open(&nowhere.o, "ct_args", "app", NULL, &c, &code) == RRC_ERR_IO);
-	CHECK(rrc_consumer_open(&nowhere.o, "", "app", NULL, &c, &code) == RRC_ERR_ARG);
-	CHECK(rrc_consumer_open(&nowhere.o, "ct_args", "", NULL, &c, &code) == RRC_ERR_ARG);
+	CHECK(rrc_consumer_open(nowhere.o, "ct_args", "app", NULL, &c, &code) == RRC_ERR_IO);
+	CHECK(rrc_consumer_open(nowhere.o, "", "app", NULL, &c, &code) == RRC_ERR_ARG);
+	CHECK(rrc_consumer_open(nowhere.o, "ct_args", "", NULL, &c, &code) == RRC_ERR_ARG);
 
 	/* The longest name and the largest batch are accepted. The code pointer may be NULL. */
 	long_name[RRC_SUB_NAME_MAX] = '\0';
 	copts.batch_max_messages = RRC_BATCH_MESSAGES_MAX;
-	CHECK(open_settled(&u.o, "ct_args", long_name, &copts, &c, &code) == RRC_OK);
+	CHECK(open_settled(u.o, "ct_args", long_name, &copts, &c, &code) == RRC_OK);
 	CHECK(c != NULL && code == RRC_SRV_NONE);
 	CHECK(rrc_consumer_server_error(c) == RRC_SRV_NONE);
 	CHECK(rrc_consumer_next(NULL, 0, &b) == RRC_ERR_ARG);
@@ -381,13 +390,16 @@ static int test_args(void)
 	CHECK(strcmp(rrc_strerror(RRC_ERR_ENDED), "unknown status") != 0);
 
 	rrc_close(admin);
+	opts_free(&a);
+	opts_free(&u);
+	opts_free(&nowhere);
 	return 0;
 }
 
 static int test_refused(void)
 {
-	opt_t a;
-	opt_t u;
+	opt_t a = {0};
+	opt_t u = {0};
 	rrc_conn_t *admin = NULL;
 	rrc_consumer_t *c = NULL;
 	int code = -1;
@@ -395,18 +407,20 @@ static int test_refused(void)
 	CHECK(start_cluster() == 0);
 	cluster_opts(&a, tc_ports[0], "admin");
 	cluster_opts(&u, tc_ports[1], "user");
-	CHECK(rrc_connect(&a.o, &admin) == RRC_OK);
+	CHECK(rrc_connect(a.o, &admin) == RRC_OK);
 	CHECK(create_topic(admin, "xt_closed") == 0);
 
-	CHECK(open_settled(&u.o, "xt_closed", "app", NULL, &c, &code) == RRC_ERR_SERVER);
+	CHECK(open_settled(u.o, "xt_closed", "app", NULL, &c, &code) == RRC_ERR_SERVER);
 	CHECK(code == RRC_SRV_DENIED && c == NULL);
-	CHECK(open_settled(&u.o, "ct_missing", "app", NULL, &c, &code) == RRC_ERR_SERVER);
+	CHECK(open_settled(u.o, "ct_missing", "app", NULL, &c, &code) == RRC_ERR_SERVER);
 	CHECK(code == RRC_SRV_UNKNOWN_TOPIC && c == NULL);
 
 	/* No code pointer: the refusal is still told apart from a failure of the connection. */
-	CHECK(rrc_consumer_open(&u.o, "xt_closed", "app", NULL, &c, NULL) == RRC_ERR_SERVER);
+	CHECK(rrc_consumer_open(u.o, "xt_closed", "app", NULL, &c, NULL) == RRC_ERR_SERVER);
 
 	rrc_close(admin);
+	opts_free(&a);
+	opts_free(&u);
 	return 0;
 }
 
@@ -414,16 +428,17 @@ static int test_refused(void)
 static int open_redirected(const char *topic, const char *name, rrc_consumer_t **out)
 {
 	for (int attempt = 0; attempt < 200; attempt++) {
-		opt_t u;
+		opt_t u = {0};
 		int leader = tc_leader();
 		int code = 0;
 
 		if (leader >= 0) {
 			cluster_opts(&u, tc_ports[leader], "user");
-			CHECK(open_settled(&u.o, topic, name, NULL, out, &code) == RRC_OK);
+			CHECK(open_settled(u.o, topic, name, NULL, out, &code) == RRC_OK);
 
 			if (tc_leader() == leader && rrc_consumer_peer_port(*out) != tc_ports[leader]) {
 				CHECK(strcmp(rrc_consumer_peer_host(*out), "127.0.0.1") == 0);
+				opts_free(&u);
 				return 0;
 			}
 
@@ -431,6 +446,7 @@ static int open_redirected(const char *topic, const char *name, rrc_consumer_t *
 			*out = NULL;
 		}
 
+		opts_free(&u);
 		rr_clock_sleep_ms(100);
 	}
 
@@ -439,8 +455,8 @@ static int open_redirected(const char *topic, const char *name, rrc_consumer_t *
 
 static int test_deliver(void)
 {
-	opt_t a;
-	opt_t u;
+	opt_t a = {0};
+	opt_t u = {0};
 	rrc_conn_t *admin = NULL;
 	rrc_conn_t *pub = NULL;
 	rrc_consumer_t *c = NULL;
@@ -451,9 +467,9 @@ static int test_deliver(void)
 	CHECK(start_cluster() == 0);
 	cluster_opts(&a, tc_ports[0], "admin");
 	cluster_opts(&u, tc_ports[2], "user");
-	CHECK(rrc_connect(&a.o, &admin) == RRC_OK);
+	CHECK(rrc_connect(a.o, &admin) == RRC_OK);
 	CHECK(create_topic(admin, "ct_orders") == 0);
-	CHECK(rrc_connect(&u.o, &pub) == RRC_OK);
+	CHECK(rrc_connect(u.o, &pub) == RRC_OK);
 
 	for (uint32_t n = 1; n <= 5; n++) {
 		CHECK(publish_n(pub, "ct_orders", n, 0xC1) == 0);
@@ -477,12 +493,14 @@ static int test_deliver(void)
 	rrc_consumer_close(c);
 
 	/* Nothing was acknowledged: the name starts at the same message again. */
-	CHECK(open_settled(&u.o, "ct_orders", "app", NULL, &c, &code) == RRC_OK);
+	CHECK(open_settled(u.o, "ct_orders", "app", NULL, &c, &code) == RRC_OK);
 	CHECK(read_range(c, 1, 6, 0xC1) == 0);
 	rrc_consumer_close(c);
 
 	rrc_close(pub);
 	rrc_close(admin);
+	opts_free(&a);
+	opts_free(&u);
 	return 0;
 }
 
@@ -490,8 +508,8 @@ static int test_deliver(void)
 static int test_big_message(void)
 {
 	static uint8_t big[BIG_BYTES];
-	opt_t a;
-	opt_t u;
+	opt_t a = {0};
+	opt_t u = {0};
 	rrc_conn_t *admin = NULL;
 	rrc_conn_t *pub = NULL;
 	rrc_consumer_t *c = NULL;
@@ -510,15 +528,15 @@ static int test_big_message(void)
 
 	cluster_opts(&a, tc_ports[0], "admin");
 	cluster_opts(&u, tc_ports[1], "user");
-	CHECK(rrc_connect(&a.o, &admin) == RRC_OK);
+	CHECK(rrc_connect(a.o, &admin) == RRC_OK);
 	CHECK(create_topic(admin, "ct_big") == 0);
-	CHECK(rrc_connect(&u.o, &pub) == RRC_OK);
+	CHECK(rrc_connect(u.o, &pub) == RRC_OK);
 	CHECK(publish_n(pub, "ct_big", 1, 0xB1) == 0);
 	message_id(2, 0xB1, id);
 	CHECK(rrc_publish(pub, "ct_big", id, NULL, 0, big, sizeof(big), NULL, 0, NULL) == RRC_OK);
 	CHECK(publish_n(pub, "ct_big", 3, 0xB1) == 0);
 
-	CHECK(open_settled(&u.o, "ct_big", "app", &copts, &c, &code) == RRC_OK);
+	CHECK(open_settled(u.o, "ct_big", "app", &copts, &c, &code) == RRC_OK);
 	end = now_ms() + 20000u;
 
 	while (want <= 3) {
@@ -547,13 +565,15 @@ static int test_big_message(void)
 	rrc_consumer_close(c);
 	rrc_close(pub);
 	rrc_close(admin);
+	opts_free(&a);
+	opts_free(&u);
 	return 0;
 }
 
 static int test_topic_drop(void)
 {
-	opt_t a;
-	opt_t u;
+	opt_t a = {0};
+	opt_t u = {0};
 	rrc_conn_t *admin = NULL;
 	rrc_conn_t *pub = NULL;
 	rrc_consumer_t *c = NULL;
@@ -565,11 +585,11 @@ static int test_topic_drop(void)
 	CHECK(start_cluster() == 0);
 	cluster_opts(&a, tc_ports[0], "admin");
 	cluster_opts(&u, tc_ports[1], "user");
-	CHECK(rrc_connect(&a.o, &admin) == RRC_OK);
+	CHECK(rrc_connect(a.o, &admin) == RRC_OK);
 	CHECK(create_topic(admin, "ct_gone") == 0);
-	CHECK(rrc_connect(&u.o, &pub) == RRC_OK);
+	CHECK(rrc_connect(u.o, &pub) == RRC_OK);
 	CHECK(publish_n(pub, "ct_gone", 1, 0xD1) == 0);
-	CHECK(open_settled(&u.o, "ct_gone", "app", NULL, &c, &code) == RRC_OK);
+	CHECK(open_settled(u.o, "ct_gone", "app", NULL, &c, &code) == RRC_OK);
 	CHECK(read_range(c, 1, 1, 0xD1) == 0);
 
 	CHECK(rrc_topic_drop(admin, "ct_gone", 0, NULL) == RRC_OK);
@@ -589,6 +609,8 @@ static int test_topic_drop(void)
 
 	rrc_close(pub);
 	rrc_close(admin);
+	opts_free(&a);
+	opts_free(&u);
 	return 0;
 }
 
@@ -628,8 +650,8 @@ static int reopen_at(const rrc_options_t *o, const char *topic, uint64_t want, r
 
 static int test_ack(void)
 {
-	opt_t a;
-	opt_t u;
+	opt_t a = {0};
+	opt_t u = {0};
 	rrc_conn_t *admin = NULL;
 	rrc_conn_t *pub = NULL;
 	rrc_consumer_t *c = NULL;
@@ -639,15 +661,15 @@ static int test_ack(void)
 	CHECK(start_cluster() == 0);
 	cluster_opts(&a, tc_ports[0], "admin");
 	cluster_opts(&u, tc_ports[1], "user");
-	CHECK(rrc_connect(&a.o, &admin) == RRC_OK);
+	CHECK(rrc_connect(a.o, &admin) == RRC_OK);
 	CHECK(create_topic(admin, "ct_ack") == 0);
-	CHECK(rrc_connect(&u.o, &pub) == RRC_OK);
+	CHECK(rrc_connect(u.o, &pub) == RRC_OK);
 
 	for (uint32_t n = 1; n <= 6; n++) {
 		CHECK(publish_n(pub, "ct_ack", n, 0xA1) == 0);
 	}
 
-	CHECK(reopen_at(&u.o, "ct_ack", 1, &c, &b) == 0);
+	CHECK(reopen_at(u.o, "ct_ack", 1, &c, &b) == 0);
 	CHECK(b.count == 2 && b.last_sequence == 2);
 
 	/* Bad arguments send nothing: the place of the name does not move. */
@@ -661,24 +683,26 @@ static int test_ack(void)
 	/* Up to a sequence inside the batch: the rest of the batch comes again. */
 	CHECK(rrc_consumer_ack_to(c, &b, 1) == RRC_OK);
 	rrc_consumer_close(c);
-	CHECK(reopen_at(&u.o, "ct_ack", 2, &c, &b) == 0);
+	CHECK(reopen_at(u.o, "ct_ack", 2, &c, &b) == 0);
 	CHECK(b.count == 2 && b.last_sequence == 3);
 
 	/* A whole batch, with messages that are no longer valid: the struct is enough. */
 	CHECK(read_range(c, 4, 6, 0xA1) == 0);
 	CHECK(rrc_consumer_ack(c, &b) == RRC_OK);
 	rrc_consumer_close(c);
-	CHECK(reopen_at(&u.o, "ct_ack", 4, &c, &b) == 0);
+	CHECK(reopen_at(u.o, "ct_ack", 4, &c, &b) == 0);
 
 	/* The last sequence of a batch through rrc_consumer_ack_to is the whole batch. */
 	CHECK(b.last_sequence == 5);
 	CHECK(rrc_consumer_ack_to(c, &b, 5) == RRC_OK);
 	rrc_consumer_close(c);
-	CHECK(reopen_at(&u.o, "ct_ack", 6, &c, &b) == 0);
+	CHECK(reopen_at(u.o, "ct_ack", 6, &c, &b) == 0);
 	rrc_consumer_close(c);
 
 	rrc_close(pub);
 	rrc_close(admin);
+	opts_free(&a);
+	opts_free(&u);
 	return 0;
 }
 
@@ -730,8 +754,8 @@ static int read_times(rrc_consumer_t *c, uint8_t tag, uint64_t *times, rrc_batch
 
 static int test_seek(void)
 {
-	opt_t a;
-	opt_t u;
+	opt_t a = {0};
+	opt_t u = {0};
 	rrc_conn_t *admin = NULL;
 	rrc_conn_t *pub = NULL;
 	rrc_consumer_t *c = NULL;
@@ -747,9 +771,9 @@ static int test_seek(void)
 	CHECK(start_cluster() == 0);
 	cluster_opts(&a, tc_ports[0], "admin");
 	cluster_opts(&u, tc_ports[1], "user");
-	CHECK(rrc_connect(&a.o, &admin) == RRC_OK);
+	CHECK(rrc_connect(a.o, &admin) == RRC_OK);
 	CHECK(create_topic(admin, "ct_seek") == 0);
-	CHECK(rrc_connect(&u.o, &pub) == RRC_OK);
+	CHECK(rrc_connect(u.o, &pub) == RRC_OK);
 
 	/* The wait keeps the commit times of two messages apart. */
 	for (uint32_t n = 1; n <= SEEK_MESSAGES; n++) {
@@ -757,7 +781,7 @@ static int test_seek(void)
 		rr_clock_sleep_ms(3);
 	}
 
-	CHECK(open_settled(&u.o, "ct_seek", "app", &copts, &c, &code) == RRC_OK);
+	CHECK(open_settled(u.o, "ct_seek", "app", &copts, &c, &code) == RRC_OK);
 
 	/* Bad arguments. */
 	CHECK(rrc_consumer_seek(NULL, RRC_SEEK_LATEST, 0, &cursor) == RRC_ERR_ARG);
@@ -773,7 +797,7 @@ static int test_seek(void)
 	CHECK(read_range(c, 3, SEEK_MESSAGES, 0x5E) == 0);
 	CHECK(rrc_consumer_ack(c, &first) == RRC_OK);
 	rrc_consumer_close(c);
-	CHECK(reopen_at(&u.o, "ct_seek", 3, &c, &b) == 0);
+	CHECK(reopen_at(u.o, "ct_seek", 3, &c, &b) == 0);
 
 	/* To the first message, and past the last one: only a new message comes then. */
 	CHECK(seek_settled(c, RRC_SEEK_EARLIEST, 0, &cursor) == RRC_OK && cursor == 0);
@@ -808,7 +832,7 @@ static int test_seek(void)
 	CHECK(read_range(c, 5, SEEK_MESSAGES + 2u, 0x5E) == 0);
 
 	/* A second consumer of the name stands by: it cannot move the place. */
-	CHECK(open_settled(&u.o, "ct_seek", "app", &copts, &standby, &code) == RRC_OK);
+	CHECK(open_settled(u.o, "ct_seek", "app", &copts, &standby, &code) == RRC_OK);
 	CHECK(seek_settled(standby, RRC_SEEK_EARLIEST, 0, &cursor) == RRC_ERR_SERVER);
 	CHECK(rrc_consumer_server_error(standby) == RRC_SRV_STANDBY);
 	CHECK(rrc_consumer_next(standby, 300, &b) == RRC_OK && b.count == 0);
@@ -819,14 +843,16 @@ static int test_seek(void)
 	rrc_consumer_close(c);
 	rrc_close(pub);
 	rrc_close(admin);
+	opts_free(&a);
+	opts_free(&u);
 	return 0;
 }
 
 /* The server sends no more than its window of messages that are not acknowledged. */
 static int test_window(void)
 {
-	opt_t a;
-	opt_t u;
+	opt_t a = {0};
+	opt_t u = {0};
 	rrc_conn_t *admin = NULL;
 	rrc_conn_t *pub = NULL;
 	rrc_consumer_t *c = NULL;
@@ -840,15 +866,15 @@ static int test_window(void)
 	CHECK(start_cluster() == 0);
 	cluster_opts(&a, tc_ports[0], "admin");
 	cluster_opts(&u, tc_ports[1], "user");
-	CHECK(rrc_connect(&a.o, &admin) == RRC_OK);
+	CHECK(rrc_connect(a.o, &admin) == RRC_OK);
 	CHECK(create_topic(admin, "ct_window") == 0);
-	CHECK(rrc_connect(&u.o, &pub) == RRC_OK);
+	CHECK(rrc_connect(u.o, &pub) == RRC_OK);
 
 	for (uint32_t n = 1; n <= 10; n++) {
 		CHECK(publish_n(pub, "ct_window", n, 0xA2) == 0);
 	}
 
-	CHECK(open_settled(&u.o, "ct_window", "app", &one, &c, &code) == RRC_OK);
+	CHECK(open_settled(u.o, "ct_window", "app", &one, &c, &code) == RRC_OK);
 	CHECK(read_keep(c, 1, 4, 0xA2, &last) == 0);
 	CHECK(rrc_consumer_next(c, 700, &b) == RRC_OK && b.count == 0);
 
@@ -862,6 +888,8 @@ static int test_window(void)
 
 	rrc_close(pub);
 	rrc_close(admin);
+	opts_free(&a);
+	opts_free(&u);
 	return 0;
 }
 
@@ -875,20 +903,21 @@ typedef struct worker {
 /* A publisher and a consumer of its own on each thread, at the same time as the others. */
 static int work(const worker_t *w)
 {
-	opt_t u;
+	opt_t u = {0};
 	rrc_conn_t *pub = NULL;
 	rrc_consumer_t *c = NULL;
 	char topic[32];
 	int code = 0;
 
 	if (w->shared != NULL) {
+		opts_free(&u);
 		return read_range(w->shared, w->shared_first, w->shared_last, 0xE0);
 	}
 
 	snprintf(topic, sizeof(topic), "ct_t%d", w->index);
 	cluster_opts(&u, tc_ports[w->index % TC_NODES], "user");
-	CHECK(rrc_connect(&u.o, &pub) == RRC_OK);
-	CHECK(open_settled(&u.o, topic, "app", NULL, &c, &code) == RRC_OK);
+	CHECK(rrc_connect(u.o, &pub) == RRC_OK);
+	CHECK(open_settled(u.o, topic, "app", NULL, &c, &code) == RRC_OK);
 
 	for (uint32_t n = 1; n <= WORKER_MESSAGES; n++) {
 		CHECK(publish_n(pub, topic, n, (uint8_t) (0xE1 + w->index)) == 0);
@@ -897,6 +926,7 @@ static int work(const worker_t *w)
 	CHECK(read_range(c, 1, WORKER_MESSAGES, (uint8_t) (0xE1 + w->index)) == 0);
 	rrc_consumer_close(c);
 	rrc_close(pub);
+	opts_free(&u);
 	return 0;
 }
 
@@ -907,8 +937,8 @@ static void *work_main(void *arg)
 
 static int test_threads(void)
 {
-	opt_t a;
-	opt_t u;
+	opt_t a = {0};
+	opt_t u = {0};
 	rrc_conn_t *admin = NULL;
 	rrc_conn_t *pub = NULL;
 	rrc_consumer_t *shared = NULL;
@@ -924,7 +954,7 @@ static int test_threads(void)
 	CHECK(start_cluster() == 0);
 	cluster_opts(&a, tc_ports[0], "admin");
 	cluster_opts(&u, tc_ports[0], "user");
-	CHECK(rrc_connect(&a.o, &admin) == RRC_OK);
+	CHECK(rrc_connect(a.o, &admin) == RRC_OK);
 	CHECK(create_topic(admin, "ct_hand") == 0);
 
 	for (int i = 0; i < WORKERS; i++) {
@@ -934,13 +964,13 @@ static int test_threads(void)
 		CHECK(create_topic(admin, topic) == 0);
 	}
 
-	CHECK(rrc_connect(&u.o, &pub) == RRC_OK);
+	CHECK(rrc_connect(u.o, &pub) == RRC_OK);
 
 	for (uint32_t n = 1; n <= 6; n++) {
 		CHECK(publish_n(pub, "ct_hand", n, 0xE0) == 0);
 	}
 
-	CHECK(open_settled(&u.o, "ct_hand", "app", &one, &shared, &code) == RRC_OK);
+	CHECK(open_settled(u.o, "ct_hand", "app", &one, &shared, &code) == RRC_OK);
 
 	for (int i = 0; i < WORKERS; i++) {
 		workers[i] = (worker_t) {i, NULL, 0, 0};
@@ -970,6 +1000,8 @@ static int test_threads(void)
 	rrc_consumer_close(shared);
 	rrc_close(pub);
 	rrc_close(admin);
+	opts_free(&a);
+	opts_free(&u);
 	return 0;
 }
 
@@ -1073,7 +1105,7 @@ typedef struct fake {
 static int fake_open(fake_t *f, uint32_t generation, uint32_t max_messages, uint32_t timeout_ms,
                      const fs_step_t *extra, size_t count)
 {
-	opt_t u;
+	opt_t u = {0};
 	rrc_consumer_options_t copts = {
 	    .batch_max_messages = 7, .batch_max_bytes = 9000, .start = RRC_START_RESUME};
 	const fs_step_t head[3] = {ACCEPT(), EXPECT(RR_NET_FRAME_SUBSCRIBE, &f->subscribe),
@@ -1089,8 +1121,9 @@ static int fake_open(fake_t *f, uint32_t generation, uint32_t max_messages, uint
 	CHECK(fs_start(&f->fs, FAKE_ROOT "/server.crt", FAKE_ROOT "/server.key", FAKE_ROOT "/ca.crt",
 	               f->steps, count + 3u) == 0);
 	fake_opts(&u, f->fs.port, timeout_ms);
-	CHECK(rrc_consumer_open(&u.o, "orders", "app", &copts, &f->c, &code) == RRC_OK);
+	CHECK(rrc_consumer_open(u.o, "orders", "app", &copts, &f->c, &code) == RRC_OK);
 	CHECK(code == RRC_SRV_NONE && rrc_consumer_peer_port(f->c) == f->fs.port);
+	opts_free(&u);
 	return 0;
 }
 
@@ -1377,18 +1410,19 @@ static int test_fake_ends(void)
 static int fake_open_gives(const fs_step_t *steps, size_t count, uint32_t max_redirects,
                            rrc_status_t want, int want_code, fs_t *fs)
 {
-	opt_t u;
+	opt_t u = {0};
 	rrc_consumer_t *c = NULL;
 	int code = -1;
 
 	CHECK(fs_start(fs, FAKE_ROOT "/server.crt", FAKE_ROOT "/server.key", FAKE_ROOT "/ca.crt", steps,
 	               count) == 0);
 	fake_opts(&u, fs->port, 5000);
-	u.o.max_redirects = max_redirects;
-	CHECK(rrc_consumer_open(&u.o, "orders", "app", NULL, &c, &code) == want);
+	CHECK(rrc_options_set_max_redirects(u.o, max_redirects) == RRC_OK);
+	CHECK(rrc_consumer_open(u.o, "orders", "app", NULL, &c, &code) == want);
 	CHECK(code == want_code && (c != NULL) == (want == RRC_OK));
 	rrc_consumer_close(c);
 	CHECK(fs_join(fs) == 0);
+	opts_free(&u);
 	return 0;
 }
 
@@ -1426,12 +1460,13 @@ static int test_fake_open(void)
 	CHECK(fs_start(&fs, FAKE_ROOT "/server.crt", FAKE_ROOT "/server.key", FAKE_ROOT "/ca.crt",
 	               hello_refused, 1) == 0);
 	{
-		opt_t u;
+		opt_t u = {0};
 		rrc_consumer_t *c = NULL;
 
 		fake_opts(&u, fs.port, 5000);
-		CHECK(rrc_consumer_open(&u.o, "orders", "app", NULL, &c, NULL) == RRC_ERR_SERVER);
+		CHECK(rrc_consumer_open(u.o, "orders", "app", NULL, &c, NULL) == RRC_ERR_SERVER);
 		CHECK(c == NULL);
+		opts_free(&u);
 	}
 	CHECK(fs_join(&fs) == 0);
 
@@ -1518,7 +1553,7 @@ static int test_fake_start(void)
 	sub_ok(ok, 1, 5, 2);
 
 	for (size_t i = 0; i < 3; i++) {
-		opt_t u;
+		opt_t u = {0};
 		rrc_consumer_t *c = NULL;
 		rrc_consumer_options_t copts = {
 		    .batch_max_messages = 0, .batch_max_bytes = 0, .start = starts[i]};
@@ -1528,11 +1563,12 @@ static int test_fake_start(void)
 		CHECK(fs_start(&fs, FAKE_ROOT "/server.crt", FAKE_ROOT "/server.key", FAKE_ROOT "/ca.crt",
 		               granted, 3) == 0);
 		fake_opts(&u, fs.port, 5000);
-		CHECK(rrc_consumer_open(&u.o, "orders", "app", &copts, &c, &code) == RRC_OK);
+		CHECK(rrc_consumer_open(u.o, "orders", "app", &copts, &c, &code) == RRC_OK);
 		rrc_consumer_close(c);
 		CHECK(fs_join(&fs) == 0);
 		CHECK(rr_net_subscribe_decode(got.body, got.len, &sub) == RR_OK);
 		CHECK(sub.start == starts[i]);
+		opts_free(&u);
 	}
 
 	return 0;
@@ -1629,7 +1665,7 @@ static int test_fake_waits(void)
 {
 	fake_t f;
 	fs_t fs;
-	opt_t u;
+	opt_t u = {0};
 	rrc_consumer_t *c = NULL;
 	rrc_batch_t b;
 	uint8_t first[256];
@@ -1695,9 +1731,10 @@ static int test_fake_waits(void)
 	CHECK(block_alarm(SIG_UNBLOCK) == 0);
 	fake_opts(&u, fs.port, 5000);
 	CHECK(alarm_in(150) == 0);
-	CHECK(rrc_consumer_open(&u.o, "orders", "app", NULL, &c, &code) == RRC_OK && alarms == 1);
+	CHECK(rrc_consumer_open(u.o, "orders", "app", NULL, &c, &code) == RRC_OK && alarms == 1);
 	rrc_consumer_close(c);
 	CHECK(fs_join(&fs) == 0);
+	opts_free(&u);
 	return 0;
 }
 
@@ -2158,7 +2195,7 @@ static int fs_go(fs_t *fs, const fs_step_t *steps, size_t count)
 static int open_on(const fs_t *a, const fs_t *b, uint32_t timeout_ms, uint32_t start,
                    uint32_t keepalive_ms, rrc_consumer_t **out)
 {
-	opt_t u;
+	opt_t u = {0};
 	rrc_found_node_t nodes[2];
 	rrc_consumer_options_t copts = {.batch_max_messages = 2,
 	                                .start = start,
@@ -2179,7 +2216,8 @@ static int open_on(const fs_t *a, const fs_t *b, uint32_t timeout_ms, uint32_t s
 	}
 
 	fake_opts(&u, a->port, timeout_ms);
-	CHECK(rrc_consumer_open(&u.o, "orders", "app", &copts, out, &code) == RRC_OK);
+	CHECK(rrc_consumer_open(u.o, "orders", "app", &copts, out, &code) == RRC_OK);
+	opts_free(&u);
 	return 0;
 }
 
@@ -2794,7 +2832,7 @@ static int test_fake_ping(void)
 /* The options of a reconnect are checked before anything connects: no server listens here. */
 static int test_open_args(void)
 {
-	opt_t u;
+	opt_t u = {0};
 	rrc_consumer_t *c = NULL;
 	rrc_found_node_t nodes[RRC_CONSUMER_NODES_MAX + 1u];
 	rrc_consumer_options_t copts = {.nodes = nodes, .node_count = 1};
@@ -2809,51 +2847,51 @@ static int test_open_args(void)
 	}
 
 	fake_opts(&u, rrt_port_reserve(), 1000);
-	CHECK(rrc_consumer_open(&u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_IO);
+	CHECK(rrc_consumer_open(u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_IO);
 	copts.node_count = RRC_CONSUMER_NODES_MAX;
-	CHECK(rrc_consumer_open(&u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_IO);
+	CHECK(rrc_consumer_open(u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_IO);
 	copts.node_count = RRC_CONSUMER_NODES_MAX + 1u;
-	CHECK(rrc_consumer_open(&u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_ARG);
+	CHECK(rrc_consumer_open(u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_ARG);
 	copts.nodes = NULL;
 	copts.node_count = 1;
-	CHECK(rrc_consumer_open(&u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_ARG);
+	CHECK(rrc_consumer_open(u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_ARG);
 	copts.node_count = 0;
-	CHECK(rrc_consumer_open(&u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_IO);
+	CHECK(rrc_consumer_open(u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_IO);
 	copts.nodes = nodes;
 	copts.node_count = 2;
 	nodes[1].port = 0;
-	CHECK(rrc_consumer_open(&u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_ARG);
+	CHECK(rrc_consumer_open(u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_ARG);
 	nodes[1].port = 1001;
 	nodes[1].host[0] = '\0';
-	CHECK(rrc_consumer_open(&u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_ARG);
+	CHECK(rrc_consumer_open(u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_ARG);
 	memset(nodes[1].host, 'h', sizeof(nodes[1].host));
-	CHECK(rrc_consumer_open(&u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_ARG);
+	CHECK(rrc_consumer_open(u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_ARG);
 	snprintf(nodes[1].host, sizeof(nodes[1].host), "127.0.0.1");
 
 	/* The keepalive: 0 or 100 ms to one hour. */
 	copts.keepalive_ms = RRC_CONSUMER_KEEPALIVE_MIN_MS - 1u;
-	CHECK(rrc_consumer_open(&u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_ARG);
+	CHECK(rrc_consumer_open(u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_ARG);
 	copts.keepalive_ms = RRC_CONSUMER_KEEPALIVE_MAX_MS + 1u;
-	CHECK(rrc_consumer_open(&u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_ARG);
+	CHECK(rrc_consumer_open(u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_ARG);
 	copts.keepalive_ms = RRC_CONSUMER_KEEPALIVE_MIN_MS;
-	CHECK(rrc_consumer_open(&u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_IO);
+	CHECK(rrc_consumer_open(u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_IO);
 	copts.keepalive_ms = RRC_CONSUMER_KEEPALIVE_MAX_MS;
-	CHECK(rrc_consumer_open(&u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_IO);
+	CHECK(rrc_consumer_open(u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_IO);
 
-	/* opts->host is kept for a reconnect: up to the DNS limit. */
+	/* The node of opts is kept for a reconnect: up to the DNS limit. */
 	memset(long_host, 'h', sizeof(long_host) - 1u);
 	long_host[sizeof(long_host) - 1u] = '\0';
-	u.o.host = long_host;
-	CHECK(rrc_consumer_open(&u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_ARG);
+	CHECK(rrc_options_set_node(u.o, long_host, 1) == RRC_ERR_ARG);
 	CHECK(c == NULL);
+	opts_free(&u);
 	return 0;
 }
 
 /* The node that serves a consumer stops: next moves to another node, and what was not acked. */
 static int test_cluster_stop_serving_node(void)
 {
-	opt_t a;
-	opt_t u;
+	opt_t a = {0};
+	opt_t u = {0};
 	rrc_conn_t *admin = NULL;
 	rrc_conn_t *pub = NULL;
 	rrc_consumer_t *c = NULL;
@@ -2865,10 +2903,10 @@ static int test_cluster_stop_serving_node(void)
 
 	CHECK(start_cluster() == 0);
 	cluster_opts(&a, tc_ports[0], "admin");
-	CHECK(rrc_connect(&a.o, &admin) == RRC_OK);
+	CHECK(rrc_connect(a.o, &admin) == RRC_OK);
 	CHECK(create_topic(admin, "ct_move") == 0);
 	cluster_opts(&u, tc_ports[0], "user");
-	CHECK(rrc_connect(&u.o, &pub) == RRC_OK);
+	CHECK(rrc_connect(u.o, &pub) == RRC_OK);
 
 	for (uint32_t n = 1; n <= 4; n++) {
 		CHECK(publish_n(pub, "ct_move", n, 0xD1) == 0);
@@ -2882,7 +2920,7 @@ static int test_cluster_stop_serving_node(void)
 		snprintf(nodes[i].host, sizeof(nodes[i].host), "127.0.0.1");
 	}
 
-	CHECK(open_settled(&u.o, "ct_move", "app", &copts, &c, &code) == RRC_OK);
+	CHECK(open_settled(u.o, "ct_move", "app", &copts, &c, &code) == RRC_OK);
 	CHECK(read_range(c, 1, 4, 0xD1) == 0);
 
 	for (int i = 0; i < TC_NODES; i++) {
@@ -2917,6 +2955,8 @@ static int test_cluster_stop_serving_node(void)
 
 	rrc_consumer_close(c);
 	rrc_close(admin);
+	opts_free(&a);
+	opts_free(&u);
 	return 0;
 }
 
@@ -2950,15 +2990,16 @@ static int leader_and_followers(int *leader, int *f1, int *f2)
 static int open_served_by(int node, const char *topic, const char *name,
                           const rrc_consumer_options_t *copts, rrc_consumer_t **out)
 {
-	opt_t u;
+	opt_t u = {0};
 	int code = 0;
 
 	cluster_opts(&u, tc_ports[node], "user");
 
 	for (int attempt = 0; attempt < 100; attempt++) {
-		CHECK(open_settled(&u.o, topic, name, copts, out, &code) == RRC_OK);
+		CHECK(open_settled(u.o, topic, name, copts, out, &code) == RRC_OK);
 
 		if (rrc_consumer_peer_port(*out) == tc_ports[node]) {
+			opts_free(&u);
 			return 0;
 		}
 
@@ -2967,6 +3008,7 @@ static int open_served_by(int node, const char *topic, const char *name,
 		rr_clock_sleep_ms(100);
 	}
 
+	opts_free(&u);
 	return 1;
 }
 
@@ -2990,8 +3032,8 @@ static int standby_setup(const char *topic, uint8_t tag, int *f1, int *f2, rrc_c
 	rrc_found_node_t nodes[TC_NODES];
 	rrc_consumer_options_t copts = {
 	    .batch_max_messages = 2, .nodes = nodes, .node_count = TC_NODES};
-	opt_t adm;
-	opt_t u;
+	opt_t adm = {0};
+	opt_t u = {0};
 	rrc_conn_t *admin = NULL;
 	rrc_conn_t *pub = NULL;
 	rrc_batch_t keep;
@@ -2999,11 +3041,11 @@ static int standby_setup(const char *topic, uint8_t tag, int *f1, int *f2, rrc_c
 	int leader = -1;
 
 	cluster_opts(&adm, tc_ports[0], "admin");
-	CHECK(rrc_connect(&adm.o, &admin) == RRC_OK);
+	CHECK(rrc_connect(adm.o, &admin) == RRC_OK);
 	CHECK(create_topic(admin, topic) == 0);
 	rrc_close(admin);
 	cluster_opts(&u, tc_ports[0], "user");
-	CHECK(rrc_connect(&u.o, &pub) == RRC_OK);
+	CHECK(rrc_connect(u.o, &pub) == RRC_OK);
 
 	for (uint32_t n = 1; n <= 6; n++) {
 		CHECK(publish_n(pub, topic, n, tag) == 0);
@@ -3024,6 +3066,8 @@ static int standby_setup(const char *topic, uint8_t tag, int *f1, int *f2, rrc_c
 	/* The ack comes last, so that no periodic cursor flush has sent it before a close. */
 	CHECK(read_range(*a, 5, 6, tag) == 0);
 	CHECK(rrc_consumer_ack(*a, &keep) == RRC_OK);
+	opts_free(&adm);
+	opts_free(&u);
 	return 0;
 }
 
@@ -3031,7 +3075,7 @@ static int standby_setup(const char *topic, uint8_t tag, int *f1, int *f2, rrc_c
 static int standby_continues(rrc_consumer_t *b, const rrc_batch_t *first, const char *topic,
                              uint8_t tag)
 {
-	opt_t u;
+	opt_t u = {0};
 	rrc_conn_t *pub = NULL;
 	int leader = -1;
 	int f1 = -1;
@@ -3049,7 +3093,7 @@ static int standby_continues(rrc_consumer_t *b, const rrc_batch_t *first, const 
 
 	CHECK(leader_and_followers(&leader, &f1, &f2) == 0);
 	cluster_opts(&u, tc_ports[leader], "user");
-	CHECK(rrc_connect(&u.o, &pub) == RRC_OK);
+	CHECK(rrc_connect(u.o, &pub) == RRC_OK);
 
 	for (uint32_t n = 7; n <= 8; n++) {
 		CHECK(publish_n(pub, topic, n, tag) == 0);
@@ -3058,6 +3102,7 @@ static int standby_continues(rrc_consumer_t *b, const rrc_batch_t *first, const 
 	rrc_close(pub);
 	CHECK(read_range(b, 7, 8, tag) == 0);
 	CHECK(rrc_consumer_reconnects(b) == 0);
+	opts_free(&u);
 	return 0;
 }
 
@@ -3287,8 +3332,8 @@ static int transfer_under(rrc_conn_t *admin, rrc_conn_t *pub, int to, rrc_consum
 /* The data group leader moves twice under a consumer: nothing is lost, nothing acked repeats. */
 static int test_cluster_leader_transfer(void)
 {
-	opt_t a;
-	opt_t u;
+	opt_t a = {0};
+	opt_t u = {0};
 	rrc_conn_t *admin = NULL;
 	rrc_conn_t *pub = NULL;
 	rrc_consumer_t *c = NULL;
@@ -3302,10 +3347,10 @@ static int test_cluster_leader_transfer(void)
 
 	CHECK(start_cluster() == 0);
 	cluster_opts(&a, tc_ports[0], "admin");
-	CHECK(rrc_connect(&a.o, &admin) == RRC_OK);
+	CHECK(rrc_connect(a.o, &admin) == RRC_OK);
 	CHECK(create_topic(admin, "ct_transfer") == 0);
 	cluster_opts(&u, tc_ports[0], "user");
-	CHECK(rrc_connect(&u.o, &pub) == RRC_OK);
+	CHECK(rrc_connect(u.o, &pub) == RRC_OK);
 
 	for (uint32_t n = 1; n <= 4; n++) {
 		CHECK(publish_n(pub, "ct_transfer", n, 0xE4) == 0);
@@ -3332,6 +3377,8 @@ static int test_cluster_leader_transfer(void)
 	rrc_consumer_close(c);
 	rrc_close(pub);
 	rrc_close(admin);
+	opts_free(&a);
+	opts_free(&u);
 	return 0;
 }
 #endif
@@ -3340,8 +3387,8 @@ static int test_cluster_leader_transfer(void)
  */
 static int test_cluster_ping_keeps_link(void)
 {
-	opt_t a;
-	opt_t u;
+	opt_t a = {0};
+	opt_t u = {0};
 	rrc_conn_t *admin = NULL;
 	rrc_conn_t *pub = NULL;
 	rrc_consumer_t *pinging = NULL;
@@ -3357,13 +3404,13 @@ static int test_cluster_ping_keeps_link(void)
 	tc_set_client_keepalive(1000);
 	CHECK(start_cluster() == 0);
 	cluster_opts(&a, tc_ports[0], "admin");
-	CHECK(rrc_connect(&a.o, &admin) == RRC_OK);
+	CHECK(rrc_connect(a.o, &admin) == RRC_OK);
 	CHECK(create_topic(admin, "ct_ping") == 0);
 	rrc_close(admin);
 	all_nodes(nodes);
 	CHECK(leader_and_followers(&leader, &f1, &f2) == 0);
 	cluster_opts(&u, tc_ports[leader], "user");
-	CHECK(rrc_connect(&u.o, &pub) == RRC_OK);
+	CHECK(rrc_connect(u.o, &pub) == RRC_OK);
 	CHECK(publish_n(pub, "ct_ping", 1, 0xE5) == 0);
 	rrc_close(pub);
 	CHECK(open_served_by(f1, "ct_ping", "pinging", &copts, &pinging) == 0);
@@ -3378,7 +3425,7 @@ static int test_cluster_ping_keeps_link(void)
 		rr_clock_sleep_ms(250);
 	}
 
-	CHECK(rrc_connect(&u.o, &pub) == RRC_OK);
+	CHECK(rrc_connect(u.o, &pub) == RRC_OK);
 	CHECK(publish_n(pub, "ct_ping", 2, 0xE5) == 0);
 	rrc_close(pub);
 	CHECK(read_range(pinging, 2, 2, 0xE5) == 0);
@@ -3389,6 +3436,8 @@ static int test_cluster_ping_keeps_link(void)
 	CHECK(rrc_consumer_reconnects(silent) >= 1);
 	rrc_consumer_close(pinging);
 	rrc_consumer_close(silent);
+	opts_free(&a);
+	opts_free(&u);
 	return 0;
 }
 
@@ -3517,8 +3566,8 @@ static int publish_refused(rrc_conn_t *c, hdr_set_t *s)
 /* Headers go through the cluster unchanged, in order, beside messages without any. */
 static int test_cluster_headers(void)
 {
-	opt_t a;
-	opt_t u;
+	opt_t a = {0};
+	opt_t u = {0};
 	rrc_conn_t *admin = NULL;
 	rrc_conn_t *pub = NULL;
 	rrc_consumer_t *c = NULL;
@@ -3534,9 +3583,9 @@ static int test_cluster_headers(void)
 	CHECK(start_cluster() == 0);
 	cluster_opts(&a, tc_ports[0], "admin");
 	cluster_opts(&u, tc_ports[2], "user");
-	CHECK(rrc_connect(&a.o, &admin) == RRC_OK);
+	CHECK(rrc_connect(a.o, &admin) == RRC_OK);
 	CHECK(create_topic(admin, "ct_headers") == 0);
-	CHECK(rrc_connect(&u.o, &pub) == RRC_OK);
+	CHECK(rrc_connect(u.o, &pub) == RRC_OK);
 
 	CHECK(publish_headers(pub, "ct_headers", 1, s.h, RRC_HEADERS_MAX, &result) == 0);
 	CHECK(result == RRC_PUBLISH_OK);
@@ -3550,7 +3599,7 @@ static int test_cluster_headers(void)
 	CHECK(publish_headers(pub, "ct_headers", 1, &one, 1, &result) == 0);
 	CHECK(result == RRC_PUBLISH_CONFLICT);
 
-	CHECK(open_settled(&u.o, "ct_headers", "app", NULL, &c, &code) == RRC_OK);
+	CHECK(open_settled(u.o, "ct_headers", "app", NULL, &c, &code) == RRC_OK);
 
 	while (want <= 4) {
 		rrc_batch_t b;
@@ -3576,6 +3625,8 @@ static int test_cluster_headers(void)
 	rrc_consumer_close(c);
 	rrc_close(pub);
 	rrc_close(admin);
+	opts_free(&a);
+	opts_free(&u);
 	return 0;
 }
 
@@ -3613,7 +3664,8 @@ static int poll_answers(rrc_conn_t *c, rrc_publish_done_t *out, size_t want)
  * Publish message 1 on the node at port without waiting: *leader gets the connection when the node
  * stored it, *redirected is set when the node named another one.
  */
-static int probe_node(const rrc_options_t *o, rrc_conn_t **leader, int *redirected)
+static int probe_node(const rrc_options_t *o, uint16_t own_port, rrc_conn_t **leader,
+                      int *redirected)
 {
 	rrc_conn_t *c = NULL;
 	rrc_publish_done_t d;
@@ -3626,7 +3678,7 @@ static int probe_node(const rrc_options_t *o, rrc_conn_t **leader, int *redirect
 		CHECK(poll_answers(c, &d, 1) == 0 && d.tag == 1);
 
 		if (d.status == RRC_ERR_REDIRECT) {
-			CHECK(rrc_redirect_target(c, &host, &port) == RRC_OK && port != o->port);
+			CHECK(rrc_redirect_target(c, &host, &port) == RRC_OK && port != own_port);
 			*redirected = 1;
 			rrc_close(c);
 			return 0;
@@ -3651,7 +3703,7 @@ static int probe_node(const rrc_options_t *o, rrc_conn_t **leader, int *redirect
  */
 static int test_cluster_publish_window(void)
 {
-	opt_t a;
+	opt_t a = {0};
 	opt_t u[TC_NODES];
 	rrc_conn_t *admin = NULL;
 	rrc_conn_t *leader = NULL;
@@ -3660,16 +3712,17 @@ static int test_cluster_publish_window(void)
 	int redirected = 0;
 	int code = 0;
 
+	memset(u, 0, sizeof(u));
 	CHECK(start_cluster() == 0);
 	cluster_opts(&a, tc_ports[0], "admin");
-	CHECK(rrc_connect(&a.o, &admin) == RRC_OK);
+	CHECK(rrc_connect(a.o, &admin) == RRC_OK);
 	CHECK(create_topic(admin, "ct_window") == 0);
 
 	for (size_t i = 0; i < TC_NODES; i++) {
 		rrc_conn_t *found = NULL;
 
 		cluster_opts(&u[i], tc_ports[i], "user");
-		CHECK(probe_node(&u[i].o, &found, &redirected) == 0);
+		CHECK(probe_node(u[i].o, tc_ports[i], &found, &redirected) == 0);
 
 		if (found != NULL && leader == NULL) {
 			leader = found;
@@ -3698,11 +3751,17 @@ static int test_cluster_publish_window(void)
 		}
 	}
 
-	CHECK(open_settled(&u[0].o, "ct_window", "app", NULL, &c, &code) == RRC_OK);
+	CHECK(open_settled(u[0].o, "ct_window", "app", NULL, &c, &code) == RRC_OK);
 	CHECK(read_range(c, 1, window + 1u, 0x77) == 0);
 	rrc_consumer_close(c);
 	rrc_close(leader);
 	rrc_close(admin);
+	opts_free(&a);
+
+	for (size_t i = 0; i < TC_NODES; i++) {
+		opts_free(&u[i]);
+	}
+
 	return 0;
 }
 

@@ -105,7 +105,7 @@ static int start_cluster(void)
 	return 0;
 }
 
-static void client_defaults(rrc_options_t *o, uint16_t port)
+static void client_defaults(bench_node_t *o, uint16_t port)
 {
 	memset(o, 0, sizeof(*o));
 	o->host = "127.0.0.1";
@@ -179,7 +179,8 @@ static int on_thread(int (*fn)(void *arg), void *arg)
 /* Publish and consume on every topic for the test principal, which is admin only. */
 static int grant(void *arg)
 {
-	rrc_options_t o;
+	bench_node_t node;
+	rrc_options_t *o = NULL;
 	rrc_conn_t *conn = NULL;
 	rrc_acl_row_t row = {.op = RRC_ACL_ADD};
 	rrc_acl_rule_t *rules = NULL;
@@ -187,8 +188,10 @@ static int grant(void *arg)
 	uint64_t version = 0;
 
 	RR_UNUSED(arg);
-	client_defaults(&o, ports[0]);
-	CHECK(rrc_connect(&o, &conn) == RRC_OK);
+	client_defaults(&node, ports[0]);
+	CHECK(bench_node_options(&node, &o) == RR_OK);
+	CHECK(rrc_connect(o, &conn) == RRC_OK);
+	rrc_options_free(o);
 	snprintf(row.rule.principal, sizeof(row.rule.principal), "%s", BENCH_ADMIN_ID);
 	snprintf(row.rule.topic, sizeof(row.rule.topic), "*");
 	row.rule.actions = RRC_ACL_PUBLISH | RRC_ACL_CONSUME;
@@ -264,12 +267,15 @@ static void check_message(readback_t *rb, const rrc_message_t *m)
 static int read_back(void *arg)
 {
 	readback_t *rb = arg;
-	rrc_options_t o;
+	bench_node_t node;
+	rrc_options_t *o = NULL;
 	rrc_consumer_t *cons = NULL;
 	uint32_t empty = 0;
 
-	client_defaults(&o, ports[0]);
-	CHECK(rrc_consumer_open(&o, BENCH_FIXTURE_TOPIC, rb->name, NULL, &cons, NULL) == RRC_OK);
+	client_defaults(&node, ports[0]);
+	CHECK(bench_node_options(&node, &o) == RR_OK);
+	CHECK(rrc_consumer_open(o, BENCH_FIXTURE_TOPIC, rb->name, NULL, &cons, NULL) == RRC_OK);
+	rrc_options_free(o);
 
 	while (empty < 3u) {
 		rrc_batch_t b;
@@ -623,15 +629,18 @@ static int test_command_and_record(void)
 /* Move the leader of the default group to another voter, and wait until it leads. */
 static int move_leader(void *arg)
 {
-	rrc_options_t o;
+	bench_node_t node;
+	rrc_options_t *o = NULL;
 	rrc_conn_t *conn = NULL;
 	rrc_leader_transfer_t t = {0};
 	int32_t leader = 0;
 	rrc_status_t rc = RRC_ERR_SERVER;
 
 	RR_UNUSED(arg);
-	client_defaults(&o, ports[0]);
-	CHECK(rrc_connect(&o, &conn) == RRC_OK);
+	client_defaults(&node, ports[0]);
+	CHECK(bench_node_options(&node, &o) == RR_OK);
+	CHECK(rrc_connect(o, &conn) == RRC_OK);
+	rrc_options_free(o);
 
 	for (int attempt = 0; attempt < 100; attempt++) {
 		rc = rrc_leader_transfer(conn, "default", NULL, 0, &t);

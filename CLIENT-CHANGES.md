@@ -38,6 +38,28 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-17 · PR 333 · C API: the connection options are an opaque object
+
+- `rrc_options_t` is no longer a struct the caller fills: it is an opaque object. Make one with
+  `rrc_options_new`, set it with `rrc_options_set_node(opts, host, port)`,
+  `rrc_options_set_tls(opts, cert_file, key_file, ca_file)`, `rrc_options_set_server_id`,
+  `rrc_options_set_timeout_ms` and `rrc_options_set_max_redirects`, and release it with
+  `rrc_options_free` (safe with NULL). `rrc_connect`, `rrc_connect_ex`, `rrc_consumer_open`,
+  `rrc_found_joiner` and `rrc_found_wait` keep their signatures and take the object. Impact:
+  required: code that declares or fills the struct no longer compiles.
+- Each setter copies its strings, so the caller's buffers may go at once. A setter returns
+  `RRC_ERR_ARG` for a NULL object or a bad value (a host that is empty or longer than
+  `RRC_NODE_HOST_MAX`, port 0, a TLS path that is NULL or empty, a server_id that is empty or
+  longer than `RRC_ACL_PRINCIPAL_MAX`) and `RRC_ERR_NOMEM` when a copy fails, and keeps the old
+  value then. `NULL` server_id checks only the chain, as before; timeout 0 and max_redirects 0 still
+  mean 10,000 ms and 5.
+- A connect never changes the object: one object may serve many connects, on several threads,
+  while no thread sets it.
+- Behavior: `rrc_connect` and `rrc_consumer_open` return `RRC_ERR_ARG` for an object with no node
+  or no TLS files set. A host longer than `RRC_NODE_HOST_MAX` (the DNS limit) is now refused by
+  `rrc_options_set_node` for every call; before, only `rrc_consumer_open` refused it, and
+  `rrc_connect` failed later with `RRC_ERR_IO`. Impact: none for valid input.
+
 ### 2026-12-17 · PR 328 · C API behavior: a consumer reconnect round starts past the last failure
 
 - `rrc_consumer_next` on a closed connection still dials one round with no sleep, but a round

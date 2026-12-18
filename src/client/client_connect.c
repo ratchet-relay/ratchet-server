@@ -21,11 +21,10 @@ char *rrci_str_copy(const char *s)
 	return out;
 }
 
+/* The setters check each value: what is left is whether the node and the TLS files were set. */
 static int options_valid(const rrc_options_t *o)
 {
-	return o != NULL && o->host != NULL && o->host[0] != '\0' && o->port != 0 &&
-	       o->cert_file != NULL && o->key_file != NULL && o->ca_file != NULL &&
-	       (o->server_id == NULL || o->server_id[0] != '\0');
+	return o != NULL && o->host != NULL && o->cert_file != NULL;
 }
 
 void rrc_close(rrc_conn_t *c)

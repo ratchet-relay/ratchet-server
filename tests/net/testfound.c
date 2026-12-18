@@ -32,14 +32,18 @@ struct rrt_found {
 	int join_server_error; /* its out->server_error */
 };
 
-static void options(const rrt_found_t *f, uint16_t port, rrc_options_t *o)
+/* The options of a connection to port, NULL when one does not set. */
+static rrc_options_t *options(const rrt_found_t *f, uint16_t port)
 {
-	memset(o, 0, sizeof(*o));
-	o->host = "127.0.0.1";
-	o->port = port;
-	o->cert_file = f->cert;
-	o->key_file = f->key;
-	o->ca_file = f->ca;
+	rrc_options_t *o = NULL;
+
+	if (rrc_options_new(&o) != RRC_OK || rrc_options_set_node(o, "127.0.0.1", port) != RRC_OK ||
+	    rrc_options_set_tls(o, f->cert, f->key, f->ca) != RRC_OK) {
+		rrc_options_free(o);
+		return NULL;
+	}
+
+	return o;
 }
 
 static int found_all(rrt_found_t *f)
@@ -58,12 +62,12 @@ static int found_all(rrt_found_t *f)
 	}
 
 	for (int i = 0; i < f->count && rc == 0; i++) {
-		rrc_options_t o;
+		rrc_options_t *o = options(f, f->ports[i]);
 
-		options(f, f->ports[i], &o);
-		rc = rrc_connect(&o, &conn[i]) != RRC_OK ||
+		rc = rrc_connect(o, &conn[i]) != RRC_OK ||
 		     rrc_found_prepare(conn[i], f->voters, &settings, list, (size_t) f->count,
 		                       &digest[i]) != RRC_OK;
+		rrc_options_free(o);
 	}
 
 	for (int i = 0; i < f->count && rc == 0; i++) {
@@ -83,32 +87,32 @@ static int found_all(rrt_found_t *f)
 
 static int join_one(rrt_found_t *f)
 {
-	rrc_options_t o;
+	rrc_options_t *o = options(f, f->ports[0]);
 	rrc_conn_t *c = NULL;
 	rrc_found_joiner_t j;
 	int rc = 1;
 
-	options(f, f->ports[0], &o);
-	f->join_status = rrc_connect(&o, &c);
+	f->join_status = rrc_connect(o, &c);
 
 	if (f->join_status == RRC_OK) {
-		f->join_status = rrc_found_joiner(c, &o, "127.0.0.1", f->join_port, &j);
+		f->join_status = rrc_found_joiner(c, o, "127.0.0.1", f->join_port, &j);
 		f->join_server_error = j.server_error;
 		rc = f->join_status != RRC_OK;
 		rrc_close(c);
 	}
 
+	rrc_options_free(o);
 	return rc;
 }
 
 static int add_one(rrt_found_t *f)
 {
-	rrc_options_t o;
+	rrc_options_t *o = options(f, f->ports[0]);
 	rrc_conn_t *c = NULL;
 	int32_t id = 0;
 
-	options(f, f->ports[0], &o);
-	f->join_status = rrc_connect(&o, &c);
+	f->join_status = rrc_connect(o, &c);
+	rrc_options_free(o);
 
 	if (f->join_status == RRC_OK) {
 		f->join_status = rrc_node_add(c, "127.0.0.1", f->join_port, 0, &id);
@@ -122,15 +126,16 @@ static int add_one(rrt_found_t *f)
 static int wait_all(rrt_found_t *f)
 {
 	rrc_found_node_t list[PORTS_MAX];
-	rrc_options_t o;
+	rrc_options_t *o = options(f, f->ports[0]);
 
 	for (int i = 0; i < f->count; i++) {
 		list[i].port = f->ports[i];
 		snprintf(list[i].host, sizeof(list[i].host), "127.0.0.1");
 	}
 
-	options(f, f->ports[0], &o);
-	f->join_status = rrc_found_wait(&o, list, (size_t) f->count, f->wait_ms, &f->seen);
+	f->join_status = o != NULL ? rrc_found_wait(o, list, (size_t) f->count, f->wait_ms, &f->seen)
+	                           : RRC_ERR_NOMEM;
+	rrc_options_free(o);
 	return f->join_status != RRC_OK;
 }
 

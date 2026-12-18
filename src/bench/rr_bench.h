@@ -355,13 +355,27 @@ rr_status_t bench_replicate_run(const bench_replicate_t *c, bench_report_t *r,
 /* A guess: the longest soak run planned is a day. */
 #define BENCH_DURATION_MAX_MS (24u * 3600u * 1000u)
 
+/* The node and the TLS files of a client run, from which the run builds its rrc_options_t. */
+typedef struct bench_node {
+	const char *host;
+	const char *cert_file;
+	const char *key_file;
+	const char *ca_file;
+	const char *server_id; /* NULL checks only the chain */
+	uint32_t timeout_ms;   /* 0 means the library's default */
+	uint16_t port;
+} bench_node_t;
+
+/* An options object for n: RR_ERR_NOMEM, or RR_ERR_INVALID for a value the library refuses. */
+rr_status_t bench_node_options(const bench_node_t *n, rrc_options_t **out);
+
 /*
  * Connect to one node and close again, or hold the connections. The latency of a connect is the
  * time of rrc_connect: the client's TLS setup, the handshake and the hello. With a rate it counts
  * from the planned start, so a connect that starts late shows the delay.
  */
 typedef struct bench_connect {
-	rrc_options_t conn;   /* the node and the TLS files */
+	bench_node_t conn;    /* the node and the TLS files */
 	uint32_t connections; /* threads, each with one connection at a time */
 	uint64_t rate;        /* connects per second over every thread; 0: each thread at once again */
 	uint64_t count;       /* connects in all; 0 when the run has a duration */
@@ -411,7 +425,7 @@ rr_status_t bench_connect_finish(bench_connect_run_t *run, bench_report_t *r);
  * one before, so a rate above what one connection commits queues and shows as latency.
  */
 typedef struct bench_publish {
-	rrc_options_t conn;   /* the node and the TLS files */
+	bench_node_t conn;    /* the node and the TLS files */
 	const char *topic;    /* must exist */
 	uint32_t connections; /* threads, each with one connection */
 	uint64_t rate;        /* messages per second over every connection; 0: closed loop */
@@ -498,7 +512,7 @@ uint64_t bench_cons_failures(const bench_cons_report_t *c);
  * committed before is backlog. Each message is checked; bench_cons_failures counts what failed.
  */
 typedef struct bench_consume {
-	rrc_options_t conn;   /* the node and the TLS files */
+	bench_node_t conn;    /* the node and the TLS files */
 	const char *topic;    /* must exist */
 	const char *prefix;   /* subscription names are prefix-i; NULL: rr_bench-<run id>-i */
 	uint32_t connections; /* threads, each with one consumer */

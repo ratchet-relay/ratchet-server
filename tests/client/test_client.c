@@ -24,51 +24,56 @@
 
 #define ROOT "testdata/client"
 
-static rrc_options_t options(uint16_t port, const char *who)
+/* The last 8 objects stay alive: no test holds more at once. NULL when one does not set. */
+static rrc_options_t *options(uint16_t port, const char *who)
 {
-	static char cert[8][160];
-	static char key[8][160];
-	static char ca[160];
+	static rrc_options_t *made[8];
 	static int slot;
-	rrc_options_t o = {0};
+	char cert[160];
+	char key[160];
+	char ca[160];
 	int s = slot++ % 8;
 
-	tc_cert_path(who, cert[s], sizeof(cert[s]));
-	tc_key_path(who, key[s], sizeof(key[s]));
+	rrc_options_free(made[s]);
+	made[s] = NULL;
+	tc_cert_path(who, cert, sizeof(cert));
+	tc_key_path(who, key, sizeof(key));
 	tc_ca_path(ca, sizeof(ca));
-	o.host = "127.0.0.1";
-	o.port = port;
-	o.cert_file = cert[s];
-	o.key_file = key[s];
-	o.ca_file = ca;
-	o.timeout_ms = 5000;
-	return o;
+
+	if (rrc_options_new(&made[s]) != RRC_OK ||
+	    rrc_options_set_node(made[s], "127.0.0.1", port) != RRC_OK ||
+	    rrc_options_set_tls(made[s], cert, key, ca) != RRC_OK ||
+	    rrc_options_set_timeout_ms(made[s], 5000) != RRC_OK) {
+		rrc_options_free(made[s]);
+		made[s] = NULL;
+	}
+
+	return made[s];
 }
 
 static int test_library_basics(void)
 {
-	rrc_options_t o = options(tc_ports[0], "admin");
+	rrc_options_t *o = options(tc_ports[0], "admin");
 	rrc_conn_t *c = NULL;
-	rrc_options_t bad;
+	rrc_options_t *bad = options(tc_ports[0], "admin");
+	char cert[160];
+	char key[160];
 
+	tc_cert_path("admin", cert, sizeof(cert));
+	tc_key_path("admin", key, sizeof(key));
+	CHECK(o != NULL && bad != NULL);
 	CHECK(rrc_connect(NULL, &c) == RRC_ERR_ARG);
-	CHECK(rrc_connect(&o, NULL) == RRC_ERR_ARG);
+	CHECK(rrc_connect(o, NULL) == RRC_ERR_ARG);
 
-	bad = o;
-	bad.ca_file = NULL;
-	CHECK(rrc_connect(&bad, &c) == RRC_ERR_ARG);
+	CHECK(rrc_options_set_tls(bad, cert, key, ROOT "/missing.crt") == RRC_OK);
+	CHECK(rrc_connect(bad, &c) == RRC_ERR_TLS && c == NULL);
 
-	bad = o;
-	bad.ca_file = ROOT "/missing.crt";
-	CHECK(rrc_connect(&bad, &c) == RRC_ERR_TLS && c == NULL);
+	bad = options(rrt_port_reserve(), "admin");
+	CHECK(rrc_connect(bad, &c) == RRC_ERR_IO && c == NULL);
 
-	bad = o;
-	bad.port = rrt_port_reserve();
-	CHECK(rrc_connect(&bad, &c) == RRC_ERR_IO && c == NULL);
-
-	bad = o;
-	bad.server_id = TC_NODE_PREFIX "2";
-	CHECK(rrc_connect(&bad, &c) == RRC_ERR_IDENTITY && c == NULL);
+	bad = options(tc_ports[0], "admin");
+	CHECK(rrc_options_set_server_id(bad, TC_NODE_PREFIX "2") == RRC_OK);
+	CHECK(rrc_connect(bad, &c) == RRC_ERR_IDENTITY && c == NULL);
 	CHECK(ERR_peek_error() == 0);
 
 	CHECK(strcmp(rrc_strerror(RRC_ERR_IDENTITY), "unknown status") != 0);
@@ -80,6 +85,106 @@ static int test_library_basics(void)
 
 	CHECK(strcmp(rrc_server_strerror(RRC_SRV_STANDBY + 1), "unknown server error") == 0);
 	rrc_close(NULL);
+	return 0;
+}
+
+/* A connect to o that works, closed again: 0 when it did. */
+static int connects(const rrc_options_t *o)
+{
+	rrc_conn_t *c = NULL;
+	rrc_status_t st = rrc_connect(o, &c);
+
+	rrc_close(c);
+	return st == RRC_OK ? 0 : 1;
+}
+
+/* Each setter refuses a bad value and keeps the old one; values are copied at once. */
+static int test_options(void)
+{
+	char host[RRC_NODE_HOST_MAX + 2];
+	char id[RRC_ACL_PRINCIPAL_MAX + 2];
+	char cert[160];
+	char key[160];
+	char ca[160];
+	rrc_options_t *o = NULL;
+	rrc_conn_t *c = NULL;
+	rrc_consumer_t *k = NULL;
+
+	tc_cert_path("admin", cert, sizeof(cert));
+	tc_key_path("admin", key, sizeof(key));
+	tc_ca_path(ca, sizeof(ca));
+	rrc_options_free(NULL);
+	CHECK(rrc_options_new(NULL) == RRC_ERR_ARG);
+	CHECK(rrc_options_set_node(NULL, "127.0.0.1", 1) == RRC_ERR_ARG);
+	CHECK(rrc_options_set_tls(NULL, cert, key, ca) == RRC_ERR_ARG);
+	CHECK(rrc_options_set_server_id(NULL, NULL) == RRC_ERR_ARG);
+	CHECK(rrc_options_set_timeout_ms(NULL, 1) == RRC_ERR_ARG);
+	CHECK(rrc_options_set_max_redirects(NULL, 1) == RRC_ERR_ARG);
+	CHECK(rrc_options_new(&o) == RRC_OK && o != NULL);
+
+	/* No node and no TLS files: nothing to connect to. */
+	CHECK(rrc_connect(o, &c) == RRC_ERR_ARG && c == NULL);
+	CHECK(rrc_consumer_open(o, "orders", "app", NULL, &k, NULL) == RRC_ERR_ARG && k == NULL);
+	CHECK(rrc_options_set_node(o, "127.0.0.1", tc_ports[0]) == RRC_OK);
+	CHECK(rrc_connect(o, &c) == RRC_ERR_ARG && c == NULL);
+	rrc_options_free(o);
+	CHECK(rrc_options_new(&o) == RRC_OK);
+	CHECK(rrc_options_set_tls(o, cert, key, ca) == RRC_OK);
+	CHECK(rrc_connect(o, &c) == RRC_ERR_ARG && c == NULL);
+
+	memset(host, 'a', sizeof(host));
+	host[RRC_NODE_HOST_MAX + 1] = '\0';
+	CHECK(rrc_options_set_node(o, NULL, tc_ports[0]) == RRC_ERR_ARG);
+	CHECK(rrc_options_set_node(o, "", tc_ports[0]) == RRC_ERR_ARG);
+	CHECK(rrc_options_set_node(o, host, tc_ports[0]) == RRC_ERR_ARG);
+	CHECK(rrc_options_set_node(o, "127.0.0.1", 0) == RRC_ERR_ARG);
+	CHECK(rrc_connect(o, &c) == RRC_ERR_ARG && c == NULL);
+	host[RRC_NODE_HOST_MAX] = '\0';
+	CHECK(rrc_options_set_node(o, host, tc_ports[0]) == RRC_OK);
+
+	/* The caller's buffers may go at once. */
+	snprintf(host, sizeof(host), "127.0.0.1");
+	CHECK(rrc_options_set_node(o, host, tc_ports[0]) == RRC_OK);
+	CHECK(rrc_options_set_tls(o, cert, key, ca) == RRC_OK);
+	memset(host, 'x', sizeof(host) - 1u);
+	memset(cert, 'x', sizeof(cert) - 1u);
+	memset(key, 'x', sizeof(key) - 1u);
+	memset(ca, 'x', sizeof(ca) - 1u);
+	CHECK(connects(o) == 0);
+	CHECK(connects(o) == 0);
+
+	/* A refused node keeps the old one: an applied name would not resolve. */
+	CHECK(rrc_options_set_node(o, "no-such-node.invalid", 0) == RRC_ERR_ARG);
+	CHECK(connects(o) == 0);
+
+	tc_cert_path("admin", cert, sizeof(cert));
+	tc_key_path("admin", key, sizeof(key));
+	CHECK(rrc_options_set_tls(o, NULL, key, ROOT "/missing.crt") == RRC_ERR_ARG);
+	CHECK(rrc_options_set_tls(o, "", key, ROOT "/missing.crt") == RRC_ERR_ARG);
+	CHECK(rrc_options_set_tls(o, cert, NULL, ROOT "/missing.crt") == RRC_ERR_ARG);
+	CHECK(rrc_options_set_tls(o, cert, "", ROOT "/missing.crt") == RRC_ERR_ARG);
+	CHECK(rrc_options_set_tls(o, ROOT "/missing.crt", key, NULL) == RRC_ERR_ARG);
+	CHECK(rrc_options_set_tls(o, ROOT "/missing.crt", key, "") == RRC_ERR_ARG);
+	CHECK(connects(o) == 0);
+
+	/* A refused server_id keeps the old one, which this node does not present. */
+	memset(id, 's', sizeof(id));
+	id[RRC_ACL_PRINCIPAL_MAX + 1] = '\0';
+	CHECK(rrc_options_set_server_id(o, "spiffe://other.test/*") == RRC_OK);
+	CHECK(rrc_connect(o, &c) == RRC_ERR_IDENTITY && c == NULL);
+	CHECK(rrc_options_set_server_id(o, "") == RRC_ERR_ARG);
+	CHECK(rrc_options_set_server_id(o, id) == RRC_ERR_ARG);
+	CHECK(rrc_connect(o, &c) == RRC_ERR_IDENTITY && c == NULL);
+	id[RRC_ACL_PRINCIPAL_MAX] = '\0';
+	CHECK(rrc_options_set_server_id(o, id) == RRC_OK);
+	CHECK(rrc_connect(o, &c) == RRC_ERR_IDENTITY && c == NULL);
+	CHECK(rrc_options_set_server_id(o, NULL) == RRC_OK);
+	CHECK(connects(o) == 0);
+
+	CHECK(rrc_options_set_timeout_ms(o, 0) == RRC_OK);
+	CHECK(rrc_options_set_max_redirects(o, 0) == RRC_OK);
+	CHECK(connects(o) == 0);
+	rrc_options_free(o);
 	return 0;
 }
 
@@ -109,7 +214,7 @@ static int create_until_ok(rrc_conn_t *c, const char *name, const rrc_topic_opti
 
 static int test_create_and_redirect(void)
 {
-	rrc_options_t o = options(tc_ports[0], "admin");
+	rrc_options_t *o = options(tc_ports[0], "admin");
 	rrc_conn_t *c = NULL;
 	rrc_conn_t *f = NULL;
 	rrc_topic_created_t made = {0};
@@ -119,7 +224,7 @@ static int test_create_and_redirect(void)
 
 	t.partitions = 2;
 	t.encryption = RRC_ENC_OFF;
-	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_connect(o, &c) == RRC_OK);
 	CHECK(rrc_server_info(c)->session_id != 0 && rrc_server_info(c)->max_message_bytes > 0);
 	CHECK(create_until_ok(c, "orders", &t, &made) == 0);
 	CHECK(made.topic_id == 1 && made.log_index > 0);
@@ -131,7 +236,7 @@ static int test_create_and_redirect(void)
 	/* A connection to a follower follows the redirect to the leader. */
 	follower = (leader + 1) % TC_NODES;
 	o = options(tc_ports[follower], "admin");
-	CHECK(rrc_connect(&o, &f) == RRC_OK);
+	CHECK(rrc_connect(o, &f) == RRC_OK);
 	CHECK(rrc_peer_port(f) == tc_ports[follower]);
 	CHECK(create_until_ok(f, "payments", NULL, &made) == 0);
 	CHECK(made.topic_id == 2);
@@ -156,7 +261,7 @@ static int test_create_and_redirect(void)
 /* A dry run reads, a drop deletes. Both follow a redirect from a follower to the leader. */
 static int test_drop(void)
 {
-	rrc_options_t o = options(tc_ports[(tc_leader() + 1) % TC_NODES], "admin");
+	rrc_options_t *o = options(tc_ports[(tc_leader() + 1) % TC_NODES], "admin");
 	rrc_conn_t *f = NULL;
 	rrc_conn_t *u = NULL;
 	rrc_topic_drop_info_t dry = {0};
@@ -165,7 +270,7 @@ static int test_drop(void)
 	rrc_topic_info_t *list = NULL;
 	size_t count = 0;
 
-	CHECK(rrc_connect(&o, &f) == RRC_OK);
+	CHECK(rrc_connect(o, &f) == RRC_OK);
 	CHECK(rrc_topic_drop(f, "payments", 1, &dry) == RRC_OK);
 	CHECK(dry.topic_id == 2 && dry.partitions > 0 && dry.messages == 0 && dry.bytes > 0);
 	CHECK(dry.log_index == 0 && dry.consumers == 0 && dry.staged_txns == 0);
@@ -183,7 +288,7 @@ static int test_drop(void)
 	CHECK(rrc_topic_drop(f, NULL, 0, NULL) == RRC_ERR_ARG);
 
 	o = options(tc_ports[0], "user");
-	CHECK(rrc_connect(&o, &u) == RRC_OK);
+	CHECK(rrc_connect(o, &u) == RRC_OK);
 	CHECK(rrc_topic_drop(u, "payments", 0, NULL) == RRC_ERR_SERVER);
 	CHECK(rrc_last_server_error(u) == RRC_SRV_DENIED);
 	rrc_close(u);
@@ -215,7 +320,7 @@ static int read_topic(rrc_conn_t *c, const char *name, rrc_topic_info_t *out)
 /* A change needs the version it read, and a reduction needs the confirmation. */
 static int test_alter(void)
 {
-	rrc_options_t o = options(tc_ports[(tc_leader() + 1) % TC_NODES], "admin");
+	rrc_options_t *o = options(tc_ports[(tc_leader() + 1) % TC_NODES], "admin");
 	rrc_conn_t *f = NULL;
 	rrc_conn_t *u = NULL;
 	rrc_topic_info_t t;
@@ -223,7 +328,7 @@ static int test_alter(void)
 	rrc_topic_change_t ch = {
 	    .mask = RRC_ALTER_RETENTION, .expected_version = 1, .retention_ms = 3600000};
 
-	CHECK(rrc_connect(&o, &f) == RRC_OK);
+	CHECK(rrc_connect(o, &f) == RRC_OK);
 	CHECK(read_topic(f, "orders", &t) == 0 && t.settings_version == 1 && t.retention_ms == 0);
 
 	/* A dry run, answered by the leader of the topic's group, reports the change and keeps it. */
@@ -281,7 +386,7 @@ static int test_alter(void)
 	CHECK(rrc_last_server_error(f) == RRC_SRV_BAD_REQUEST);
 
 	o = options(tc_ports[0], "user");
-	CHECK(rrc_connect(&o, &u) == RRC_OK);
+	CHECK(rrc_connect(o, &u) == RRC_OK);
 	ch.mask = RRC_ALTER_RETENTION;
 	ch.retention_ms = 1000;
 	ch.expected_version = 4;
@@ -297,7 +402,7 @@ static int test_alter(void)
 /* No node has the extension, so a change is refused and a create leaves no topic. */
 static int test_ext(void)
 {
-	rrc_options_t o = options(tc_ports[(tc_leader() + 1) % TC_NODES], "admin");
+	rrc_options_t *o = options(tc_ports[(tc_leader() + 1) % TC_NODES], "admin");
 	rrc_conn_t *f = NULL;
 	rrc_conn_t *u = NULL;
 	rrc_topic_info_t *list = NULL;
@@ -308,7 +413,7 @@ static int test_ext(void)
 	rrc_topic_ext_change_t ch = {.expected_version = 1, .enable = one, .enable_count = 1};
 	rrc_topic_options_t opts = {.extensions = one, .extension_count = 1};
 
-	CHECK(rrc_connect(&o, &f) == RRC_OK);
+	CHECK(rrc_connect(o, &f) == RRC_OK);
 
 	CHECK(rrc_topic_ext(f, "orders", &ch, 1, NULL) == RRC_ERR_SERVER);
 	CHECK(rrc_last_server_error(f) == RRC_SRV_EXT_MISSING);
@@ -350,7 +455,7 @@ static int test_ext(void)
 	CHECK(rrc_topic_create(f, "withext", &opts, NULL) == RRC_ERR_ARG);
 
 	o = options(tc_ports[0], "user");
-	CHECK(rrc_connect(&o, &u) == RRC_OK);
+	CHECK(rrc_connect(o, &u) == RRC_OK);
 	one[0] = "nothere";
 	ch.enable = one;
 	ch.enable_count = 1;
@@ -366,7 +471,7 @@ static int test_ext(void)
 /* One message, committed. The checks come from the server. */
 static int test_ext_call(void)
 {
-	rrc_options_t o = options(tc_ports[0], "admin");
+	rrc_options_t *o = options(tc_ports[0], "admin");
 	rrc_conn_t *a = NULL;
 	rrc_conn_t *u = NULL;
 	rrc_acl_row_t row = {.op = RRC_ACL_ADD};
@@ -381,7 +486,7 @@ static int test_ext_call(void)
 	static uint8_t big[RRC_EXT_BODY_MAX + 1u];
 
 	memset(big, 'z', sizeof(big));
-	CHECK(rrc_connect(&o, &a) == RRC_OK);
+	CHECK(rrc_connect(o, &a) == RRC_OK);
 	CHECK(create_until_ok(a, "ec_orders", NULL, NULL) == 0);
 	CHECK(rrc_acl_list(a, NULL, &rules, &count, &version) == RRC_OK);
 	rrc_acl_free(rules);
@@ -397,7 +502,7 @@ static int test_ext_call(void)
 
 	/* Through a follower: the library follows the redirect to the leader. */
 	o = options(tc_ports[(tc_leader() + 1) % TC_NODES], "user");
-	CHECK(rrc_connect(&o, &u) == RRC_OK);
+	CHECK(rrc_connect(o, &u) == RRC_OK);
 	CHECK(rrc_ext_call(u, "test_cmds", "echo", "ec_orders", "hello", 5, &reply, &reply_len, &res) ==
 	      RRC_OK);
 	CHECK(rrc_peer_port(u) == tc_ports[tc_cluster_leader()]);
@@ -457,7 +562,7 @@ static int test_ext_call(void)
 /* A validate hook rejects: the status, the extension, the code and the text come back. */
 static int test_reject(void)
 {
-	rrc_options_t o = options(tc_ports[(tc_leader() + 1) % TC_NODES], "user");
+	rrc_options_t *o = options(tc_ports[(tc_leader() + 1) % TC_NODES], "user");
 	rrc_conn_t *a = NULL;
 	rrc_conn_t *u = NULL;
 	rrc_acl_row_t row = {.op = RRC_ACL_ADD};
@@ -472,9 +577,9 @@ static int test_reject(void)
 	uint8_t id3[RRC_ID_BYTES] = {5, 3};
 	int result = -1;
 
-	rrc_options_t ao = options(tc_ports[0], "admin");
+	rrc_options_t *ao = options(tc_ports[0], "admin");
 
-	CHECK(rrc_connect(&ao, &a) == RRC_OK);
+	CHECK(rrc_connect(ao, &a) == RRC_OK);
 	CHECK(create_until_ok(a, "vr_orders", NULL, NULL) == 0);
 	CHECK(rrc_acl_list(a, NULL, &rules, &count, &version) == RRC_OK);
 	rrc_acl_free(rules);
@@ -487,7 +592,7 @@ static int test_reject(void)
 	ch.enable_count = 1;
 	CHECK(rrc_topic_ext(a, "vr_orders", &ch, 0, NULL) == RRC_OK);
 
-	CHECK(rrc_connect(&o, &u) == RRC_OK);
+	CHECK(rrc_connect(o, &u) == RRC_OK);
 	CHECK(rrc_last_rejection(u)->code == 0);
 	CHECK(rrc_publish(u, "vr_orders", id1, NULL, 0, "bad", 3, NULL, 0, &result) ==
 	      RRC_ERR_REJECTED);
@@ -554,7 +659,7 @@ static int check_sample_headers(const rrc_sample_t *s, const rrc_header_t *want,
 
 static int test_publish(void)
 {
-	rrc_options_t o = options(tc_ports[0], "admin");
+	rrc_options_t *o = options(tc_ports[0], "admin");
 	rrc_conn_t *a = NULL;
 	rrc_conn_t *u = NULL;
 	rrc_topic_options_t small = {.max_message_bytes = 16, .encryption = RRC_ENC_OFF};
@@ -568,7 +673,7 @@ static int test_publish(void)
 	uint8_t zero[RRC_ID_BYTES] = {0};
 	int result = -1;
 
-	CHECK(rrc_connect(&o, &a) == RRC_OK);
+	CHECK(rrc_connect(o, &a) == RRC_OK);
 	CHECK(create_until_ok(a, "pt_orders", NULL, NULL) == 0);
 	CHECK(create_until_ok(a, "pt_tiny", &small, NULL) == 0);
 	CHECK(create_until_ok(a, "pt_headers", NULL, NULL) == 0);
@@ -583,7 +688,7 @@ static int test_publish(void)
 
 	/* Through a follower: the library follows the redirect to the leader. */
 	o = options(tc_ports[(tc_leader() + 1) % TC_NODES], "user");
-	CHECK(rrc_connect(&o, &u) == RRC_OK);
+	CHECK(rrc_connect(o, &u) == RRC_OK);
 	CHECK(rrc_publish(u, "pt_orders", id, "k", 1, "hello", 5, NULL, 0, &result) == RRC_OK);
 	CHECK(result == RRC_PUBLISH_OK);
 
@@ -627,7 +732,7 @@ static int test_publish(void)
 
 static int test_sample(void)
 {
-	rrc_options_t o = options(tc_ports[0], "admin");
+	rrc_options_t *o = options(tc_ports[0], "admin");
 	rrc_conn_t *a = NULL;
 	rrc_conn_t *u = NULL;
 	rrc_acl_rule_t *rules = NULL;
@@ -638,7 +743,7 @@ static int test_sample(void)
 	rrc_header_t h;
 	uint8_t id[RRC_ID_BYTES] = {1, 2, 3};
 
-	CHECK(rrc_connect(&o, &a) == RRC_OK);
+	CHECK(rrc_connect(o, &a) == RRC_OK);
 	CHECK(create_until_ok(a, "pt_empty", &(rrc_topic_options_t) {.encryption = RRC_ENC_OFF},
 	                      NULL) == 0);
 	CHECK(rrc_acl_list(a, NULL, &rules, &count, &version) == RRC_OK);
@@ -651,7 +756,7 @@ static int test_sample(void)
 
 	/* Through a follower, and the same message on every call. */
 	o = options(tc_ports[(tc_leader() + 1) % TC_NODES], "user");
-	CHECK(rrc_connect(&o, &u) == RRC_OK);
+	CHECK(rrc_connect(o, &u) == RRC_OK);
 
 	/* A follower applies the new rule a little after the leader. */
 	for (int t = 0; t < 50; t++) {
@@ -668,14 +773,14 @@ static int test_sample(void)
 
 	/* On the leader a sample is redirected to another node: the library follows it. */
 	{
-		rrc_options_t lo = options(tc_ports[tc_leader()], "user");
+		rrc_options_t *lo = options(tc_ports[tc_leader()], "user");
 		rrc_conn_t *l = NULL;
 
 		uint16_t served = 0;
 
 		/* The leader needs a health report of a peer before it names it: ask again. */
 		for (int t = 0; t < 100 && served == 0; t++) {
-			CHECK(rrc_connect(&lo, &l) == RRC_OK);
+			CHECK(rrc_connect(lo, &l) == RRC_OK);
 			CHECK(rrc_sample(l, "pt_orders", 0, &s) == RRC_OK && s.found);
 			served = rrc_peer_port(l) != tc_ports[tc_leader()] ? rrc_peer_port(l) : 0;
 			rrc_sample_free(&s);
@@ -774,10 +879,10 @@ static int test_sample(void)
 
 static int test_denied_and_identity(void)
 {
-	rrc_options_t o = options(tc_ports[0], "user");
+	rrc_options_t *o = options(tc_ports[0], "user");
 	rrc_conn_t *c = NULL;
 
-	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_connect(o, &c) == RRC_OK);
 	CHECK(rrc_topic_create(c, "audit", NULL, NULL) == RRC_ERR_SERVER);
 	CHECK(rrc_last_server_error(c) == RRC_SRV_DENIED);
 	rrc_close(c);
@@ -786,16 +891,16 @@ static int test_denied_and_identity(void)
 	char node_uri[160];
 
 	tc_node_uri(0, node_uri, sizeof(node_uri));
-	o.server_id = node_uri;
-	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_options_set_server_id(o, node_uri) == RRC_OK);
+	CHECK(rrc_connect(o, &c) == RRC_OK);
 	rrc_close(c);
 
-	o.server_id = TC_NODE_PREFIX "*";
-	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_options_set_server_id(o, TC_NODE_PREFIX "*") == RRC_OK);
+	CHECK(rrc_connect(o, &c) == RRC_OK);
 	rrc_close(c);
 
-	o.server_id = "spiffe://other.test/*";
-	CHECK(rrc_connect(&o, &c) == RRC_ERR_IDENTITY);
+	CHECK(rrc_options_set_server_id(o, "spiffe://other.test/*") == RRC_OK);
+	CHECK(rrc_connect(o, &c) == RRC_ERR_IDENTITY);
 	return 0;
 }
 
@@ -834,10 +939,11 @@ static int always_tls(const rrc_options_t *o, int tries)
 static int test_stranger_certificate(void)
 {
 	rrt_ca_t stranger;
-	rrc_options_t o = options(tc_ports[0], "user");
+	rrc_options_t *o = options(tc_ports[0], "user");
 	rrc_consumer_options_t copts = {0};
 	rrc_consumer_t *k = NULL;
 	int server_error = -1;
+	char ca[160];
 
 	CHECK(rrt_ca_create(&stranger, "rr stranger test ca") == 0);
 
@@ -845,28 +951,28 @@ static int test_stranger_certificate(void)
 
 	rrt_ca_free(&stranger);
 	CHECK(rc == 0);
-	o.cert_file = ROOT "/stranger.crt";
-	o.key_file = ROOT "/stranger.key";
-	CHECK(always_tls(&o, 50) == 0);
-	CHECK(rrc_consumer_open(&o, "orders", "app", &copts, &k, &server_error) == RRC_ERR_TLS);
+	tc_ca_path(ca, sizeof(ca));
+	CHECK(rrc_options_set_tls(o, ROOT "/stranger.crt", ROOT "/stranger.key", ca) == RRC_OK);
+	CHECK(always_tls(o, 50) == 0);
+	CHECK(rrc_consumer_open(o, "orders", "app", &copts, &k, &server_error) == RRC_ERR_TLS);
 	CHECK(k == NULL);
 
 	/* An SSL error that the caller left on this thread does not change the answer. */
 	ERR_raise(ERR_LIB_SSL, SSL_R_BAD_LENGTH);
-	CHECK(always_tls(&o, 1) == 0);
+	CHECK(always_tls(o, 1) == 0);
 	return 0;
 }
 
 static int test_health(void)
 {
-	rrc_options_t o = options(tc_ports[0], "admin");
+	rrc_options_t *o = options(tc_ports[0], "admin");
 	rrc_conn_t *c = NULL;
 	int state = -1;
 	uint32_t reasons = 1;
 	rrc_node_t *nodes = NULL;
 	size_t count = 0;
 
-	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_connect(o, &c) == RRC_OK);
 	CHECK(rrc_health(c, &state, &reasons) == RRC_OK);
 	CHECK(state == RRC_HEALTH_OK && reasons == 0);
 	CHECK(rrc_health(c, NULL, NULL) == RRC_OK);
@@ -874,7 +980,7 @@ static int test_health(void)
 	rrc_close(c);
 
 	o = options(tc_ports[0], "user");
-	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_connect(o, &c) == RRC_OK);
 	CHECK(rrc_health(c, &state, &reasons) == RRC_ERR_SERVER);
 	CHECK(rrc_last_server_error(c) == RRC_SRV_DENIED);
 	CHECK(rrc_node_list(c, &nodes, &count) == RRC_ERR_SERVER);
@@ -887,7 +993,7 @@ static int test_health(void)
 	 */
 	for (int n = 0; n < TC_NODES; n++) {
 		o = options(tc_ports[n], "admin");
-		CHECK(rrc_connect(&o, &c) == RRC_OK);
+		CHECK(rrc_connect(o, &c) == RRC_OK);
 
 		for (int t = 0; t < 150; t++) {
 			int ok = 0;
@@ -971,13 +1077,13 @@ static int check_groups(const rrc_group_t *g, size_t count)
 
 static int test_group_list(void)
 {
-	rrc_options_t o = options(tc_ports[0], "admin");
+	rrc_options_t *o = options(tc_ports[0], "admin");
 	rrc_conn_t *c = NULL;
 	rrc_group_t *groups = NULL;
 	size_t count = 0;
 	rrc_topic_options_t topic = {.group = "billing", .create_group = 1};
 
-	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_connect(o, &c) == RRC_OK);
 	CHECK(create_until_ok(c, "invoices", &topic, NULL) == 0);
 	CHECK(rrc_group_list(NULL, &groups, &count) == RRC_ERR_ARG);
 	CHECK(rrc_group_list(c, NULL, &count) == RRC_ERR_ARG);
@@ -986,7 +1092,7 @@ static int test_group_list(void)
 	rrc_close(c);
 
 	o = options(tc_ports[0], "user");
-	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_connect(o, &c) == RRC_OK);
 	CHECK(rrc_group_list(c, &groups, &count) == RRC_ERR_SERVER);
 	CHECK(rrc_last_server_error(c) == RRC_SRV_DENIED && groups == NULL);
 	rrc_close(c);
@@ -996,7 +1102,7 @@ static int test_group_list(void)
 		int healthy = 0;
 
 		o = options(tc_ports[n], "admin");
-		CHECK(rrc_connect(&o, &c) == RRC_OK);
+		CHECK(rrc_connect(o, &c) == RRC_OK);
 
 		for (int t = 0; t < 150 && !healthy; t++) {
 			CHECK(rrc_group_list(c, &groups, &count) == RRC_OK);
@@ -1066,7 +1172,7 @@ static int marked(rrc_conn_t *other, int32_t id, int want)
 /* Billing (group 2) closed on node 0: its health, its group list and the rows on node 1 say so. */
 static int test_group_not_open(void)
 {
-	rrc_options_t o = options(tc_ports[0], "admin");
+	rrc_options_t *o = options(tc_ports[0], "admin");
 	rrc_conn_t *self = NULL;
 	rrc_conn_t *other = NULL;
 	rrc_node_t *nodes = NULL;
@@ -1077,9 +1183,9 @@ static int test_group_not_open(void)
 	int state = -1;
 	int seen = 0;
 
-	CHECK(rrc_connect(&o, &self) == RRC_OK);
+	CHECK(rrc_connect(o, &self) == RRC_OK);
 	o = options(tc_ports[1], "admin");
-	CHECK(rrc_connect(&o, &other) == RRC_OK);
+	CHECK(rrc_connect(o, &other) == RRC_OK);
 	CHECK(rrc_node_list(self, &nodes, &count) == RRC_OK);
 
 	for (size_t i = 0; i < count; i++) {
@@ -1206,19 +1312,19 @@ static int index_of_id(int32_t id)
 
 static int test_leader_transfer(void)
 {
-	rrc_options_t o = options(tc_ports[0], "user");
+	rrc_options_t *o = options(tc_ports[0], "user");
 	rrc_conn_t *c = NULL;
 	rrc_leader_transfer_t t = {0};
 	int32_t node = 0;
 	int32_t leader = 0;
 
-	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_connect(o, &c) == RRC_OK);
 	CHECK(rrc_leader_transfer(c, "default", NULL, 0, NULL) == RRC_ERR_SERVER);
 	CHECK(rrc_last_server_error(c) == RRC_SRV_DENIED);
 	rrc_close(c);
 
 	o = options(tc_ports[0], "admin");
-	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_connect(o, &c) == RRC_OK);
 	CHECK(rrc_leader_transfer(NULL, "default", NULL, 0, NULL) == RRC_ERR_ARG);
 	CHECK(rrc_leader_transfer(c, NULL, NULL, 0, NULL) == RRC_ERR_ARG);
 	CHECK(rrc_leader_transfer(c, "", NULL, 0, NULL) == RRC_ERR_ARG);
@@ -1256,7 +1362,7 @@ static int test_leader_transfer(void)
 	rrc_close(c);
 	tc_stop_node(victim);
 	o = options(tc_ports[to], "admin");
-	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_connect(o, &c) == RRC_OK);
 	CHECK(create_until_ok(c, "after-stop", &topic, NULL) == 0);
 	CHECK(rrc_leader_transfer(c, RRC_GROUP_CLUSTER_NAME, "127.0.0.1", tc_ports[victim], NULL) ==
 	      RRC_ERR_SERVER);
@@ -1288,6 +1394,10 @@ int main(void)
 
 	if (rc == 0) {
 		rc = test_library_basics();
+	}
+
+	if (rc == 0) {
+		rc = test_options();
 	}
 
 	if (rc == 0) {

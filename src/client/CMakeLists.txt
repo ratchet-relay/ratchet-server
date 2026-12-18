@@ -15,6 +15,7 @@ add_library(rr_client_objs OBJECT
 	client_health.c
 	client_member.c
 	client_node.c
+	client_options.c
 	client_link.c
 	client_message.c
 	client_publish.c
