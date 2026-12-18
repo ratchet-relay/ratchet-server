@@ -142,10 +142,10 @@ static int wait_known(const char *name)
 
 static int create_topic(rrc_conn_t *admin, const char *name)
 {
-	rrc_topic_options_t t = {.encryption = RRC_ENC_OFF};
+	tc_topic_t t = {.encryption = RRC_ENC_OFF};
 
 	for (int attempt = 0; attempt < 300; attempt++) {
-		rrc_status_t rc = rrc_topic_create(admin, name, &t, NULL);
+		rrc_status_t rc = tc_topic_create(admin, name, &t, NULL);
 
 		if (rc == RRC_OK) {
 			return wait_known(name);
@@ -263,14 +263,14 @@ static int grant_user(rrc_conn_t *admin)
 	rrc_acl_rule_t *rules = NULL;
 	size_t count = 0;
 	uint64_t version = 0;
-	rrc_acl_row_t row = {.op = RRC_ACL_ADD};
+	tc_acl_row_t row = {.op = RRC_ACL_ADD};
 
 	CHECK(rrc_acl_list(admin, NULL, &rules, &count, &version) == RRC_OK);
 	rrc_acl_free(rules);
 	snprintf(row.rule.principal, sizeof(row.rule.principal), "%s", TC_USER);
 	snprintf(row.rule.topic, sizeof(row.rule.topic), "ct_*");
 	row.rule.actions = RRC_ACL_PUBLISH | RRC_ACL_CONSUME;
-	CHECK(rrc_acl_change(admin, version, &row, 1, NULL) == RRC_OK);
+	CHECK(tc_acl_change(admin, version, &row, 1, NULL) == RRC_OK);
 	CHECK(tc_wait_allowed(TC_USER, "ct_x", RRC_ACL_PUBLISH) == 0);
 	CHECK(tc_wait_allowed(TC_USER, "ct_x", RRC_ACL_CONSUME) == 0);
 	return 0;
@@ -2196,27 +2196,22 @@ static int open_on(const fs_t *a, const fs_t *b, uint32_t timeout_ms, uint32_t s
                    uint32_t keepalive_ms, rrc_consumer_t **out)
 {
 	opt_t u = {0};
-	rrc_found_node_t nodes[2];
-	rrc_consumer_options_t copts = {.batch_max_messages = 2,
-	                                .start = start,
-	                                .keepalive_ms = keepalive_ms,
-	                                .nodes = nodes,
-	                                .node_count = 0};
+	rrc_node_addrs_t *nodes = NULL;
+	rrc_consumer_options_t copts = {
+	    .batch_max_messages = 2, .start = start, .keepalive_ms = keepalive_ms, .nodes = NULL};
 	int code = -1;
-
-	memset(nodes, 0, sizeof(nodes));
-	nodes[0].port = a->port;
-	snprintf(nodes[0].host, sizeof(nodes[0].host), "127.0.0.1");
 
 	if (b != NULL) {
 		/* A is listed too: the round dials it once. */
-		nodes[1].port = b->port;
-		snprintf(nodes[1].host, sizeof(nodes[1].host), "127.0.0.1");
-		copts.node_count = 2;
+		CHECK(rrc_node_addrs_new(&nodes) == RRC_OK);
+		CHECK(rrc_node_addrs_add(nodes, "127.0.0.1", a->port) == RRC_OK);
+		CHECK(rrc_node_addrs_add(nodes, "127.0.0.1", b->port) == RRC_OK);
+		copts.nodes = nodes;
 	}
 
 	fake_opts(&u, a->port, timeout_ms);
 	CHECK(rrc_consumer_open(u.o, "orders", "app", &copts, out, &code) == RRC_OK);
+	rrc_node_addrs_free(nodes);
 	opts_free(&u);
 	return 0;
 }
@@ -2834,39 +2829,27 @@ static int test_open_args(void)
 {
 	opt_t u = {0};
 	rrc_consumer_t *c = NULL;
-	rrc_found_node_t nodes[RRC_CONSUMER_NODES_MAX + 1u];
-	rrc_consumer_options_t copts = {.nodes = nodes, .node_count = 1};
+	rrc_node_addrs_t *nodes = NULL;
+	rrc_node_addrs_t *none = NULL;
+	rrc_consumer_options_t copts = {.nodes = NULL};
 	char long_host[RRC_NODE_HOST_MAX + 2];
 	int code = -1;
 
-	memset(nodes, 0, sizeof(nodes));
+	/* No list, an empty one and a full one; rrc_node_addrs_add keeps a bad node out. */
+	CHECK(rrc_node_addrs_new(&nodes) == RRC_OK);
+	CHECK(rrc_node_addrs_new(&none) == RRC_OK);
 
-	for (size_t i = 0; i < RRC_CONSUMER_NODES_MAX + 1u; i++) {
-		nodes[i].port = (uint16_t) (1000u + i);
-		snprintf(nodes[i].host, sizeof(nodes[i].host), "127.0.0.1");
+	for (size_t i = 0; i < RRC_CONSUMER_NODES_MAX; i++) {
+		CHECK(rrc_node_addrs_add(nodes, "127.0.0.1", (uint16_t) (1000u + i)) == RRC_OK);
 	}
 
 	fake_opts(&u, rrt_port_reserve(), 1000);
 	CHECK(rrc_consumer_open(u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_IO);
-	copts.node_count = RRC_CONSUMER_NODES_MAX;
-	CHECK(rrc_consumer_open(u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_IO);
-	copts.node_count = RRC_CONSUMER_NODES_MAX + 1u;
-	CHECK(rrc_consumer_open(u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_ARG);
-	copts.nodes = NULL;
-	copts.node_count = 1;
-	CHECK(rrc_consumer_open(u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_ARG);
-	copts.node_count = 0;
+	copts.nodes = none;
 	CHECK(rrc_consumer_open(u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_IO);
 	copts.nodes = nodes;
-	copts.node_count = 2;
-	nodes[1].port = 0;
-	CHECK(rrc_consumer_open(u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_ARG);
-	nodes[1].port = 1001;
-	nodes[1].host[0] = '\0';
-	CHECK(rrc_consumer_open(u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_ARG);
-	memset(nodes[1].host, 'h', sizeof(nodes[1].host));
-	CHECK(rrc_consumer_open(u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_ARG);
-	snprintf(nodes[1].host, sizeof(nodes[1].host), "127.0.0.1");
+	CHECK(rrc_consumer_open(u.o, "orders", "app", &copts, &c, &code) == RRC_ERR_IO);
+	rrc_node_addrs_free(none);
 
 	/* The keepalive: 0 or 100 ms to one hour. */
 	copts.keepalive_ms = RRC_CONSUMER_KEEPALIVE_MIN_MS - 1u;
@@ -2883,6 +2866,7 @@ static int test_open_args(void)
 	long_host[sizeof(long_host) - 1u] = '\0';
 	CHECK(rrc_options_set_node(u.o, long_host, 1) == RRC_ERR_ARG);
 	CHECK(c == NULL);
+	rrc_node_addrs_free(nodes);
 	opts_free(&u);
 	return 0;
 }
@@ -2895,8 +2879,8 @@ static int test_cluster_stop_serving_node(void)
 	rrc_conn_t *admin = NULL;
 	rrc_conn_t *pub = NULL;
 	rrc_consumer_t *c = NULL;
-	rrc_found_node_t nodes[TC_NODES];
-	rrc_consumer_options_t copts = {.nodes = nodes, .node_count = TC_NODES};
+	rrc_node_addrs_t *nodes = NULL;
+	rrc_consumer_options_t copts = {.nodes = NULL};
 	rrc_batch_t b;
 	int code = 0;
 	int served = -1;
@@ -2913,14 +2897,15 @@ static int test_cluster_stop_serving_node(void)
 	}
 
 	rrc_close(pub);
-	memset(nodes, 0, sizeof(nodes));
+	CHECK(rrc_node_addrs_new(&nodes) == RRC_OK);
 
 	for (int i = 0; i < TC_NODES; i++) {
-		nodes[i].port = tc_ports[i];
-		snprintf(nodes[i].host, sizeof(nodes[i].host), "127.0.0.1");
+		CHECK(rrc_node_addrs_add(nodes, "127.0.0.1", tc_ports[i]) == RRC_OK);
 	}
 
+	copts.nodes = nodes;
 	CHECK(open_settled(u.o, "ct_move", "app", &copts, &c, &code) == RRC_OK);
+	rrc_node_addrs_free(nodes);
 	CHECK(read_range(c, 1, 4, 0xD1) == 0);
 
 	for (int i = 0; i < TC_NODES; i++) {
@@ -2961,14 +2946,22 @@ static int test_cluster_stop_serving_node(void)
 }
 
 /* The three nodes of the cluster, for copts->nodes. */
-static void all_nodes(rrc_found_node_t *nodes)
+/* Every node of the cluster, NULL when the list does not build. */
+static rrc_node_addrs_t *all_nodes(void)
 {
-	memset(nodes, 0, sizeof(*nodes) * TC_NODES);
+	rrc_node_addrs_t *nodes = NULL;
+	rrc_status_t st = rrc_node_addrs_new(&nodes);
 
-	for (int i = 0; i < TC_NODES; i++) {
-		nodes[i].port = tc_ports[i];
-		snprintf(nodes[i].host, sizeof(nodes[i].host), "127.0.0.1");
+	for (int i = 0; st == RRC_OK && i < TC_NODES; i++) {
+		st = rrc_node_addrs_add(nodes, "127.0.0.1", tc_ports[i]);
 	}
+
+	if (st != RRC_OK) {
+		rrc_node_addrs_free(nodes);
+		return NULL;
+	}
+
+	return nodes;
 }
 
 /* The leader of the data group and the two other nodes. */
@@ -3029,9 +3022,8 @@ static int first_batch(rrc_consumer_t *c, uint32_t wait_ms, rrc_batch_t *b)
 static int standby_setup(const char *topic, uint8_t tag, int *f1, int *f2, rrc_consumer_t **a,
                          rrc_consumer_t **b)
 {
-	rrc_found_node_t nodes[TC_NODES];
-	rrc_consumer_options_t copts = {
-	    .batch_max_messages = 2, .nodes = nodes, .node_count = TC_NODES};
+	rrc_node_addrs_t *nodes = NULL;
+	rrc_consumer_options_t copts = {.batch_max_messages = 2, .nodes = NULL};
 	opt_t adm = {0};
 	opt_t u = {0};
 	rrc_conn_t *admin = NULL;
@@ -3052,11 +3044,14 @@ static int standby_setup(const char *topic, uint8_t tag, int *f1, int *f2, rrc_c
 	}
 
 	rrc_close(pub);
-	all_nodes(nodes);
+	nodes = all_nodes();
+	CHECK(nodes != NULL);
+	copts.nodes = nodes;
 	CHECK(leader_and_followers(&leader, f1, f2) == 0);
 	CHECK(open_served_by(*f1, topic, "app", &copts, a) == 0);
 	CHECK(read_keep(*a, 1, 4, tag, &keep) == 0);
 	CHECK(open_served_by(*f2, topic, "app", &copts, b) == 0);
+	rrc_node_addrs_free(nodes);
 
 	/* The standby gets nothing while A holds the stream. */
 	for (uint64_t end = now_ms() + 500u; now_ms() < end;) {
@@ -3337,9 +3332,8 @@ static int test_cluster_leader_transfer(void)
 	rrc_conn_t *admin = NULL;
 	rrc_conn_t *pub = NULL;
 	rrc_consumer_t *c = NULL;
-	rrc_found_node_t nodes[TC_NODES];
-	rrc_consumer_options_t copts = {
-	    .batch_max_messages = 2, .nodes = nodes, .node_count = TC_NODES};
+	rrc_node_addrs_t *nodes = NULL;
+	rrc_consumer_options_t copts = {.batch_max_messages = 2, .nodes = NULL};
 	transfer_read_t r = {0};
 	int leader = -1;
 	int serve = -1;
@@ -3356,9 +3350,12 @@ static int test_cluster_leader_transfer(void)
 		CHECK(publish_n(pub, "ct_transfer", n, 0xE4) == 0);
 	}
 
-	all_nodes(nodes);
+	nodes = all_nodes();
+	CHECK(nodes != NULL);
+	copts.nodes = nodes;
 	CHECK(leader_and_followers(&leader, &serve, &third) == 0);
 	CHECK(open_served_by(serve, "ct_transfer", "app", &copts, &c) == 0);
+	rrc_node_addrs_free(nodes);
 	CHECK(transfer_read_to(c, &r, 4, 0xE4) == 0);
 
 	/* First to the other follower: the consumer's node stays a follower under a new leader. */
@@ -3393,8 +3390,8 @@ static int test_cluster_ping_keeps_link(void)
 	rrc_conn_t *pub = NULL;
 	rrc_consumer_t *pinging = NULL;
 	rrc_consumer_t *silent = NULL;
-	rrc_found_node_t nodes[TC_NODES];
-	rrc_consumer_options_t copts = {.nodes = nodes, .node_count = TC_NODES};
+	rrc_node_addrs_t *nodes = NULL;
+	rrc_consumer_options_t copts = {.nodes = NULL};
 	rrc_batch_t keep;
 	int leader = -1;
 	int f1 = -1;
@@ -3407,7 +3404,9 @@ static int test_cluster_ping_keeps_link(void)
 	CHECK(rrc_connect(a.o, &admin) == RRC_OK);
 	CHECK(create_topic(admin, "ct_ping") == 0);
 	rrc_close(admin);
-	all_nodes(nodes);
+	nodes = all_nodes();
+	CHECK(nodes != NULL);
+	copts.nodes = nodes;
 	CHECK(leader_and_followers(&leader, &f1, &f2) == 0);
 	cluster_opts(&u, tc_ports[leader], "user");
 	CHECK(rrc_connect(u.o, &pub) == RRC_OK);
@@ -3415,6 +3414,7 @@ static int test_cluster_ping_keeps_link(void)
 	rrc_close(pub);
 	CHECK(open_served_by(f1, "ct_ping", "pinging", &copts, &pinging) == 0);
 	CHECK(open_served_by(f1, "ct_ping", "silent", &copts, &silent) == 0);
+	rrc_node_addrs_free(nodes);
 	CHECK(read_keep(pinging, 1, 1, 0xE5, &keep) == 0);
 	CHECK(rrc_consumer_ack(pinging, &keep) == RRC_OK);
 	CHECK(read_keep(silent, 1, 1, 0xE5, &keep) == 0);

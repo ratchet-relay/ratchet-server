@@ -40,8 +40,8 @@ static void usage(FILE *to)
 }
 
 /* Run the rows on a copy of the rules, to see whether the last full-admin rule would go. */
-static int count_full_admin_after(const rrc_acl_rule_t *rules, size_t count,
-                                  const rrc_acl_row_t *rows, size_t rows_n, size_t *out)
+static int count_full_admin_after(const rrc_acl_rule_t *rules, size_t count, const acl_row_t *rows,
+                                  size_t rows_n, size_t *out)
 {
 	static rrc_acl_rule_t work[WORK_MAX];
 	size_t n = count;
@@ -86,7 +86,7 @@ static int count_full_admin_after(const rrc_acl_rule_t *rules, size_t count,
 	return 0;
 }
 
-static int plan_alter(void *ctx, const rrc_acl_rule_t *rules, size_t count, rrc_acl_row_t *rows,
+static int plan_alter(void *ctx, const rrc_acl_rule_t *rules, size_t count, acl_row_t *rows,
                       size_t *rows_n)
 {
 	alter_ctx_t *a = ctx;
@@ -183,7 +183,7 @@ int acl_alter(int argc, char **argv)
 
 	const char *principal = argv[optind];
 	alter_ctx_t plan = {{principal, grants, n}, force};
-	rrc_acl_changed_t done = {0, 0};
+	acl_done_t done = {0, 0};
 	rrc_acl_rule_t *before = NULL;
 	rrc_acl_rule_t *after = NULL;
 	size_t before_n = 0;

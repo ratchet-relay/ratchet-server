@@ -182,7 +182,7 @@ static int grant(void *arg)
 	bench_node_t node;
 	rrc_options_t *o = NULL;
 	rrc_conn_t *conn = NULL;
-	rrc_acl_row_t row = {.op = RRC_ACL_ADD};
+	rrc_acl_batch_t *row = NULL;
 	rrc_acl_rule_t *rules = NULL;
 	size_t count = 0;
 	uint64_t version = 0;
@@ -192,12 +192,13 @@ static int grant(void *arg)
 	CHECK(bench_node_options(&node, &o) == RR_OK);
 	CHECK(rrc_connect(o, &conn) == RRC_OK);
 	rrc_options_free(o);
-	snprintf(row.rule.principal, sizeof(row.rule.principal), "%s", BENCH_ADMIN_ID);
-	snprintf(row.rule.topic, sizeof(row.rule.topic), "*");
-	row.rule.actions = RRC_ACL_PUBLISH | RRC_ACL_CONSUME;
+	CHECK(rrc_acl_batch_new(&row) == RRC_OK);
+	CHECK(rrc_acl_batch_add(row, RRC_ACL_ADD, BENCH_ADMIN_ID, "*",
+	                        RRC_ACL_PUBLISH | RRC_ACL_CONSUME) == RRC_OK);
 	CHECK(rrc_acl_list(conn, NULL, &rules, &count, &version) == RRC_OK);
 	rrc_acl_free(rules);
-	CHECK(rrc_acl_change(conn, version, &row, 1, NULL) == RRC_OK);
+	CHECK(rrc_acl_change(conn, version, row, NULL) == RRC_OK);
+	rrc_acl_batch_free(row);
 	rrc_close(conn);
 	return 0;
 }
@@ -632,7 +633,7 @@ static int move_leader(void *arg)
 	bench_node_t node;
 	rrc_options_t *o = NULL;
 	rrc_conn_t *conn = NULL;
-	rrc_leader_transfer_t t = {0};
+	const rrc_leader_transfer_t *t = NULL;
 	int32_t leader = 0;
 	rrc_status_t rc = RRC_ERR_SERVER;
 
@@ -652,8 +653,11 @@ static int move_leader(void *arg)
 		rr_clock_sleep_ms(50);
 	}
 
-	CHECK(rc == RRC_OK && t.node_id > 0);
-	CHECK(rrc_group_wait_leader(conn, "default", t.node_id, 5000, &leader) == RRC_OK);
+	CHECK(rc == RRC_OK && t->node_id > 0);
+
+	int32_t target = t->node_id;
+
+	CHECK(rrc_group_wait_leader(conn, "default", target, 5000, &leader) == RRC_OK);
 	rrc_close(conn);
 	return 0;
 }

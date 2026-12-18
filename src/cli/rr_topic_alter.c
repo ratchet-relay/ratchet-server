@@ -78,6 +78,44 @@ static void print_line(const char *label, const char *old_text, const char *new_
 	}
 }
 
+/* The settings as given, with their RRC_ALTER_* bits; the change object is built from them. */
+typedef struct alter_args {
+	uint32_t mask;
+	uint64_t retention_ms;
+	uint32_t max_message_bytes;
+	uint64_t segment_bytes;
+} alter_args_t;
+
+static rrc_status_t build_change(const alter_args_t *a, uint32_t version, rrc_topic_change_t **out)
+{
+	rrc_topic_change_t *ch = NULL;
+	rrc_status_t st = rrc_topic_change_new(&ch);
+
+	if (st == RRC_OK) {
+		st = rrc_topic_change_set_expected_version(ch, version);
+	}
+
+	if (st == RRC_OK && (a->mask & RRC_ALTER_RETENTION) != 0) {
+		st = rrc_topic_change_set_retention_ms(ch, a->retention_ms);
+	}
+
+	if (st == RRC_OK && (a->mask & RRC_ALTER_MAX_MESSAGE) != 0) {
+		st = rrc_topic_change_set_max_message_bytes(ch, a->max_message_bytes);
+	}
+
+	if (st == RRC_OK && (a->mask & RRC_ALTER_SEGMENT) != 0) {
+		st = rrc_topic_change_set_segment_bytes(ch, a->segment_bytes);
+	}
+
+	if (st != RRC_OK) {
+		rrc_topic_change_free(ch);
+		ch = NULL;
+	}
+
+	*out = ch;
+	return st;
+}
+
 static void print_plan(const char *name, uint32_t mask, const rrc_topic_alter_info_t *i)
 {
 	char a[48];
@@ -158,9 +196,10 @@ int topic_alter(int argc, char **argv)
 	    CLI_COMMON_LONG_OPTIONS,
 	    {NULL, 0, NULL, 0}};
 	cli_conn_opts_t conn;
-	rrc_topic_change_t change = {0};
-	rrc_topic_alter_info_t plan = {0};
-	rrc_topic_alter_info_t done = {0};
+	alter_args_t change = {0};
+	rrc_topic_change_t *obj = NULL;
+	const rrc_topic_alter_info_t *plan = NULL;
+	const rrc_topic_alter_info_t *done = NULL;
 	rrc_topic_info_t *topics = NULL;
 	size_t count = 0;
 	rrc_conn_t *c = NULL;
@@ -267,8 +306,12 @@ int topic_alter(int argc, char **argv)
 			goto out;
 		}
 
-		change.expected_version = topics[0].settings_version;
-		CLI_RETRY(st, c, rrc_topic_alter(c, name, &change, 1, 0, &plan));
+		rrc_topic_change_free(obj);
+		st = build_change(&change, topics[0].settings_version, &obj);
+
+		if (st == RRC_OK) {
+			CLI_RETRY(st, c, rrc_topic_alter(c, name, obj, 1, 0, &plan));
+		}
 
 		if (st != RRC_ERR_SERVER || rrc_last_server_error(c) != RRC_SRV_TOPIC_VERSION) {
 			break;
@@ -280,9 +323,11 @@ int topic_alter(int argc, char **argv)
 		goto out;
 	}
 
-	print_plan(name, change.mask, &plan);
+	print_plan(name, change.mask, plan);
 
-	if (plan.changed == 0) {
+	int reduces = plan->reductions != 0;
+
+	if (plan->changed == 0) {
 		puts("nothing to change");
 		goto out;
 	}
@@ -292,8 +337,8 @@ int topic_alter(int argc, char **argv)
 		goto out;
 	}
 
-	if (plan.reductions != 0) {
-		print_warning(plan.reductions);
+	if (reduces) {
+		print_warning(plan->reductions);
 
 		if (!force) {
 			fputs("rr_topic: dry run: nothing was changed: run again with --force\n", stderr);
@@ -302,7 +347,7 @@ int topic_alter(int argc, char **argv)
 		}
 	}
 
-	CLI_RETRY(st, c, rrc_topic_alter(c, name, &change, 0, plan.reductions != 0, &done));
+	CLI_RETRY(st, c, rrc_topic_alter(c, name, obj, 0, reduces, &done));
 
 	if (st != RRC_OK) {
 		rc = report_alter(c, st);
@@ -310,10 +355,11 @@ int topic_alter(int argc, char **argv)
 	}
 
 	printf("changed topic %s (id %u, settings version %u, log index %llu)\n", name,
-	       (unsigned) done.topic_id, (unsigned) done.settings_version,
-	       (unsigned long long) done.log_index);
+	       (unsigned) done->topic_id, (unsigned) done->settings_version,
+	       (unsigned long long) done->log_index);
 
 out:
+	rrc_topic_change_free(obj);
 	rrc_topic_free(topics);
 	rrc_close(c);
 	return rc;

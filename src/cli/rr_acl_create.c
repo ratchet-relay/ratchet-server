@@ -81,7 +81,7 @@ int acl_create(int argc, char **argv)
 
 	const char *principal = argv[optind];
 	acl_grant_plan_t plan = {principal, grants, n};
-	rrc_acl_changed_t done = {0, 0};
+	acl_done_t done = {0, 0};
 	rrc_acl_rule_t *before = NULL;
 	size_t before_n = 0;
 	rrc_conn_t *c = NULL;

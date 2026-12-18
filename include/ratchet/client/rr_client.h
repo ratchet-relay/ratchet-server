@@ -192,24 +192,55 @@ typedef struct rrc_server_info {
 #define RRC_EXTS_MAX 8u
 
 /*
- * A zero field takes the default of the server ([topic_defaults]). extensions lists the names of
- * extensions to enable with the topic, in one entry with the create: it is all or nothing. It may
- * be NULL when extension_count is 0. A node that lacks one fails the create with
- * RRC_SRV_EXT_MISSING. A node that has not reported its extensions yet to a cluster leader elected
- * less than 3 seconds ago fails it with RRC_SRV_BUSY: retry.
+ * The input objects below (topic options, topic change, extension change, ACL batch, node
+ * addresses, founding settings) follow the rules of rrc_options_t: a call reads one and never
+ * changes it, so one object may serve many calls while no thread sets it. Each setter copies its
+ * strings, returns RRC_ERR_ARG for a NULL object or a bad value and keeps the old value then.
+ *
+ * A result that a call gives by pointer (const rrc_<x>_t **out) lives in the connection: it stays
+ * valid until the next request on that connection or rrc_close. *out is NULL when the call fails.
+ * out may be NULL. The library may add fields at the end of these structs, so never copy one by
+ * value into storage of your own size: read the fields you need.
  */
-typedef struct rrc_topic_options {
-	uint32_t partitions;
-	uint64_t max_message_bytes;
-	uint64_t segment_bytes;
-	uint64_t retention_ms; /* RRC_RETENTION_FOREVER keeps for ever */
-	uint8_t encryption;    /* RRC_ENC_* */
-	const char *const *extensions;
-	size_t extension_count; /* at most RRC_EXTS_MAX */
-	int force;              /* not 0: skip the check that every node has the extensions */
-	const char *group;      /* the data group, NULL for the default one; it cannot change later */
-	int create_group;       /* not 0: make the group with the topic. It needs a group name */
-} rrc_topic_options_t;
+
+/*
+ * The settings of a new topic. A new object takes every default of the server ([topic_defaults]),
+ * the default group and no extension, as a NULL object does.
+ */
+typedef struct rrc_topic_options rrc_topic_options_t;
+
+rrc_status_t rrc_topic_options_new(rrc_topic_options_t **out);
+
+/* Safe with NULL. */
+void rrc_topic_options_free(rrc_topic_options_t *opts);
+
+/* 0 takes the default of the server. */
+rrc_status_t rrc_topic_options_set_partitions(rrc_topic_options_t *opts, uint32_t partitions);
+rrc_status_t rrc_topic_options_set_max_message_bytes(rrc_topic_options_t *opts, uint64_t bytes);
+rrc_status_t rrc_topic_options_set_segment_bytes(rrc_topic_options_t *opts, uint64_t bytes);
+
+/* RRC_RETENTION_DEFAULT or RRC_RETENTION_FOREVER, or a time. */
+rrc_status_t rrc_topic_options_set_retention_ms(rrc_topic_options_t *opts, uint64_t retention_ms);
+
+/* RRC_ENC_DEFAULT, RRC_ENC_ON or RRC_ENC_OFF. */
+rrc_status_t rrc_topic_options_set_encryption(rrc_topic_options_t *opts, uint8_t encryption);
+
+/*
+ * Enable an extension with the topic, in one entry with the create: it is all or nothing. A name
+ * of 1 to RRC_EXT_NAME_MAX bytes, at most RRC_EXTS_MAX names. A node that lacks one fails the
+ * create with RRC_SRV_EXT_MISSING. A node that has not reported its extensions yet to a cluster
+ * leader elected less than 3 seconds ago fails it with RRC_SRV_BUSY: retry.
+ */
+rrc_status_t rrc_topic_options_add_extension(rrc_topic_options_t *opts, const char *name);
+
+/* Not 0: skip the check that every node has the extensions. */
+rrc_status_t rrc_topic_options_set_force(rrc_topic_options_t *opts, int force);
+
+/*
+ * The data group of the topic; it cannot change later. NULL is the default group, and then create
+ * must be 0. create not 0 makes the group with the topic.
+ */
+rrc_status_t rrc_topic_options_set_group(rrc_topic_options_t *opts, const char *group, int create);
 
 typedef struct rrc_topic_created {
 	uint32_t topic_id;
@@ -257,11 +288,23 @@ typedef struct rrc_acl_rule {
 	uint8_t actions; /* RRC_ACL_* bits */
 } rrc_acl_rule_t;
 
-/* A REMOVE_PRINCIPAL row uses only rule.principal: topic empty and actions 0. */
-typedef struct rrc_acl_row {
-	uint8_t op; /* RRC_ACL_ADD, RRC_ACL_REMOVE or RRC_ACL_REMOVE_PRINCIPAL */
-	rrc_acl_rule_t rule;
-} rrc_acl_row_t;
+/* A batch of 1 to RRC_ACL_BATCH_MAX rule changes for rrc_acl_change. */
+typedef struct rrc_acl_batch rrc_acl_batch_t;
+
+rrc_status_t rrc_acl_batch_new(rrc_acl_batch_t **out);
+
+/* Safe with NULL. */
+void rrc_acl_batch_free(rrc_acl_batch_t *batch);
+
+/*
+ * Add a row. op is RRC_ACL_ADD, RRC_ACL_REMOVE or RRC_ACL_REMOVE_PRINCIPAL. A principal and a
+ * topic are a value or a prefix that ends in '*', of at most RRC_ACL_PRINCIPAL_MAX and
+ * RRC_ACL_TOPIC_MAX bytes. ADD and REMOVE need a topic and actions (RRC_ACL_* bits); a
+ * REMOVE_PRINCIPAL row takes only the principal: topic NULL or "" and actions 0. RRC_ERR_ARG for
+ * a row that breaks these rules or one above RRC_ACL_BATCH_MAX, RRC_ERR_NOMEM when a copy fails.
+ */
+rrc_status_t rrc_acl_batch_add(rrc_acl_batch_t *batch, uint8_t op, const char *principal,
+                               const char *topic, uint8_t actions);
 
 typedef struct rrc_acl_changed {
 	uint64_t version;   /* the version of the table after the change */
@@ -322,11 +365,11 @@ const char *rrc_server_strerror(int code);
 
 /*
  * Create a topic. Needs admin on the name. opts may be NULL. The request follows a redirect to the
- * leader. Out may be NULL. Server errors for a group: RRC_SRV_NOT_FOUND (no such group),
- * RRC_SRV_GROUP_EXISTS, RRC_SRV_LIMIT (the cluster has max_groups data groups).
+ * leader. Server errors for a group: RRC_SRV_NOT_FOUND (no such group), RRC_SRV_GROUP_EXISTS,
+ * RRC_SRV_LIMIT (the cluster has max_groups data groups).
  */
 rrc_status_t rrc_topic_create(rrc_conn_t *conn, const char *name, const rrc_topic_options_t *opts,
-                              rrc_topic_created_t *out);
+                              const rrc_topic_created_t **out);
 
 /*
  * List the topics that the principal may see: those with at least one of publish, consume or admin
@@ -359,7 +402,7 @@ typedef struct rrc_topic_drop_info {
 	uint32_t staged_txns;
 	uint32_t prepared_txns;
 	uint64_t log_index;   /* the entry of a drop, 0 for a dry run */
-	char group[256];      /* the data group that goes with its last topic, "" when it stays */
+	const char *group;    /* the data group that goes with its last topic, "" when it stays */
 	uint64_t group_bytes; /* all files of that group on the node that answered */
 	int not_hosted;       /* that node does not run the group: the counts above are 0, not read */
 } rrc_topic_drop_info_t;
@@ -368,10 +411,10 @@ typedef struct rrc_topic_drop_info {
  * Drop a topic and all its data, or with dry_run not 0 only read what a drop would remove. Needs
  * admin on the name. The request follows a redirect to the leader. A drop returns after the leader
  * has applied it: open subscriptions of the topic end with the error TOPIC_DELETED. A drop cannot
- * be undone. Out may be NULL.
+ * be undone.
  */
 rrc_status_t rrc_topic_drop(rrc_conn_t *conn, const char *name, int dry_run,
-                            rrc_topic_drop_info_t *out);
+                            const rrc_topic_drop_info_t **out);
 
 #define RRC_ID_BYTES 16u
 
@@ -464,17 +507,23 @@ size_t rrc_publish_pending(const rrc_conn_t *conn);
 #define RRC_ALTER_SEGMENT 4u
 
 /*
- * A change of topic settings. Only the fields with their mask bit are read. retention_ms 0 with its
- * bit keeps for ever. expected_version is the settings version that the caller read with
- * rrc_topic_list (at least 1).
+ * A change of topic settings: an expected version and at least one setting. Only the settings set
+ * on the object change.
  */
-typedef struct rrc_topic_change {
-	uint32_t mask; /* RRC_ALTER_* bits, at least one */
-	uint32_t expected_version;
-	uint64_t retention_ms;
-	uint32_t max_message_bytes;
-	uint64_t segment_bytes;
-} rrc_topic_change_t;
+typedef struct rrc_topic_change rrc_topic_change_t;
+
+rrc_status_t rrc_topic_change_new(rrc_topic_change_t **out);
+
+/* Safe with NULL. */
+void rrc_topic_change_free(rrc_topic_change_t *change);
+
+/* The settings version that the caller read with rrc_topic_list: at least 1. */
+rrc_status_t rrc_topic_change_set_expected_version(rrc_topic_change_t *change, uint32_t version);
+
+/* 0 keeps for ever. */
+rrc_status_t rrc_topic_change_set_retention_ms(rrc_topic_change_t *change, uint64_t retention_ms);
+rrc_status_t rrc_topic_change_set_max_message_bytes(rrc_topic_change_t *change, uint32_t bytes);
+rrc_status_t rrc_topic_change_set_segment_bytes(rrc_topic_change_t *change, uint64_t bytes);
 
 /*
  * What a change does, or did. changed has the fields whose value differs and reductions the changed
@@ -507,25 +556,34 @@ typedef struct rrc_topic_alter_info {
  * fails with the server error CONFIRM_REQUIRED unless confirm_reduction is not 0. A settings
  * version that is not the current one fails with TOPIC_VERSION: read the topic again. A change
  * returns after the leader has applied it. Stored messages and files are never rewritten: a new
- * retention is read by the next retention pass and a new segment size at the next roll. Out may be
- * NULL.
+ * retention is read by the next retention pass and a new segment size at the next roll. RRC_ERR_ARG
+ * when the change has no expected version or no setting.
  */
 rrc_status_t rrc_topic_alter(rrc_conn_t *conn, const char *name, const rrc_topic_change_t *change,
-                             int dry_run, int confirm_reduction, rrc_topic_alter_info_t *out);
+                             int dry_run, int confirm_reduction,
+                             const rrc_topic_alter_info_t **out);
+
+/* A change of the enabled extensions of a topic: an expected version and at least one name. */
+typedef struct rrc_topic_ext_change rrc_topic_ext_change_t;
+
+rrc_status_t rrc_topic_ext_change_new(rrc_topic_ext_change_t **out);
+
+/* Safe with NULL. */
+void rrc_topic_ext_change_free(rrc_topic_ext_change_t *change);
+
+/* The extension version of the topic: 1 when it was created, up by 1 with each change. */
+rrc_status_t rrc_topic_ext_change_set_expected_version(rrc_topic_ext_change_t *change,
+                                                       uint32_t version);
 
 /*
- * A change of the enabled extensions of a topic. expected_version is the extension version of the
- * topic (1 when it was created, up by 1 with each change). At least one name in all, no name in
- * both lists, at most RRC_EXTS_MAX in each list. A list may be NULL when its count is 0.
+ * Add a name to enable or to disable: 1 to RRC_EXT_NAME_MAX bytes, at most RRC_EXTS_MAX in each
+ * list, no name twice in the two lists.
  */
-typedef struct rrc_topic_ext_change {
-	uint32_t expected_version;
-	const char *const *enable;
-	size_t enable_count;
-	const char *const *disable;
-	size_t disable_count;
-	int force; /* not 0: skip the check that every node has the extensions */
-} rrc_topic_ext_change_t;
+rrc_status_t rrc_topic_ext_change_enable(rrc_topic_ext_change_t *change, const char *name);
+rrc_status_t rrc_topic_ext_change_disable(rrc_topic_ext_change_t *change, const char *name);
+
+/* Not 0: skip the check that every node has the extensions. */
+rrc_status_t rrc_topic_ext_change_set_force(rrc_topic_ext_change_t *change, int force);
 
 typedef struct rrc_topic_ext_info {
 	uint32_t topic_id;
@@ -541,10 +599,11 @@ typedef struct rrc_topic_ext_info {
  * on the name. The request follows a redirect to the leader. An extension that a node has not
  * loaded fails with RRC_SRV_EXT_MISSING, and one that a node has not reported yet to a cluster
  * leader elected less than 3 seconds ago with RRC_SRV_BUSY: retry. A stale version fails with
- * RRC_SRV_TOPIC_VERSION. A change returns after the leader has applied it. Out may be NULL.
+ * RRC_SRV_TOPIC_VERSION. A change returns after the leader has applied it. RRC_ERR_ARG when the
+ * change has no expected version or no name.
  */
 rrc_status_t rrc_topic_ext(rrc_conn_t *conn, const char *name, const rrc_topic_ext_change_t *change,
-                           int dry_run, rrc_topic_ext_info_t *out);
+                           int dry_run, const rrc_topic_ext_info_t **out);
 
 /* States of rrc_health. */
 #define RRC_HEALTH_OK 0
@@ -705,7 +764,7 @@ typedef struct rrc_leader_transfer {
  * the lowest id. Needs admin on "*" and is redirected to the leader of the group. RRC_OK means the
  * transfer started: rrc_group_list shows the new leader, and the group has the transfer flag while
  * it runs. The group takes no publish during the transfer, at most one election timeout. A target
- * that already leads gives RRC_OK with its own id. out may be NULL. Server errors:
+ * that already leads gives RRC_OK with its own id. Server errors:
  * RRC_SRV_NOT_FOUND (no such group), RRC_SRV_NO_LEADER (the group does not run on the node and no
  * report names its leader: retry), RRC_SRV_NOT_MEMBER, RRC_SRV_NOT_VOTER, RRC_SRV_NOT_CAUGHT_UP
  * (no report that lets it lead the group, or it lacks committed entries: a target must report ok,
@@ -713,14 +772,15 @@ typedef struct rrc_leader_transfer {
  * RRC_SRV_BUSY (a transfer runs: retry).
  */
 rrc_status_t rrc_leader_transfer(rrc_conn_t *conn, const char *group, const char *host,
-                                 uint16_t port, rrc_leader_transfer_t *out);
+                                 uint16_t port, const rrc_leader_transfer_t **out);
 
 /*
- * The settings that every node of a cluster shares. A cluster takes them at founding and always
- * holds a value for each. rrc_cluster_settings_default fills in the defaults of this library.
- * rrc_cluster_settings reads the values in use from the node that conn is connected to.
- * min_voters is the fewest voters that a node removal may leave. max_groups stops new groups only:
- * a value below the groups that exist removes none.
+ * The settings that every node of a cluster shares. A cluster takes them at founding
+ * (rrc_found_settings_t) and always holds a value for each. rrc_cluster_settings_defaults gives the
+ * defaults of this library, the values a new rrc_found_settings_t holds; never NULL.
+ * rrc_cluster_settings reads the values in use from the node that conn is connected to. min_voters
+ * is the fewest voters that a node removal may leave. max_groups stops new groups only: a value
+ * below the groups that exist removes none.
  */
 #define RRC_MAX_FRAME_BYTES_MIN 65536u
 #define RRC_MAX_FRAME_BYTES_MAX 8388608u
@@ -738,8 +798,8 @@ typedef struct rrc_cluster_settings {
 	uint64_t max_groups;           /* 1 to 256 data groups, the default one included */
 } rrc_cluster_settings_t;
 
-void rrc_cluster_settings_default(rrc_cluster_settings_t *s);
-rrc_status_t rrc_cluster_settings(rrc_conn_t *conn, rrc_cluster_settings_t *s);
+const rrc_cluster_settings_t *rrc_cluster_settings_defaults(void);
+rrc_status_t rrc_cluster_settings(rrc_conn_t *conn, const rrc_cluster_settings_t **out);
 
 /*
  * rrc_set_setting changes one cluster-wide setting in the log of the cluster. It needs admin on
@@ -766,29 +826,64 @@ rrc_status_t rrc_txn_abort(rrc_conn_t *conn, uint32_t group, uint64_t index);
 #define RRC_FOUND_NODES_MIN 3u
 #define RRC_FOUND_NODES_MAX 16u
 
-/* A node of a founding, named by the address in its certificate (as in rrc_node_add). */
-typedef struct rrc_found_node {
-	uint16_t port;
-	char host[RRC_NODE_HOST_MAX + 1];
-} rrc_found_node_t;
+/* The most addresses that an rrc_node_addrs_t holds: the founding and the consumer limit. */
+#define RRC_NODE_ADDRS_MAX 16u
+
+/*
+ * A list of node addresses, in the order added: the members of a founding, or the nodes a consumer
+ * may reconnect to.
+ */
+typedef struct rrc_node_addrs rrc_node_addrs_t;
+
+rrc_status_t rrc_node_addrs_new(rrc_node_addrs_t **out);
+
+/* Safe with NULL. */
+void rrc_node_addrs_free(rrc_node_addrs_t *addrs);
+
+/*
+ * Add a node, named by the address in its certificate (as in rrc_node_add): a host of 1 to
+ * RRC_NODE_HOST_MAX bytes, an IPv6 address without brackets, and a port not 0. RRC_ERR_ARG for a
+ * bad address, an address already in the list, or one above RRC_NODE_ADDRS_MAX.
+ */
+rrc_status_t rrc_node_addrs_add(rrc_node_addrs_t *addrs, const char *host, uint16_t port);
+
+/*
+ * The settings that a founding gives the cluster. A new object holds the defaults of this
+ * library. Each setter takes a value in the range of its RRC_*_MIN and RRC_*_MAX constants, else
+ * RRC_ERR_ARG.
+ */
+typedef struct rrc_found_settings rrc_found_settings_t;
+
+rrc_status_t rrc_found_settings_new(rrc_found_settings_t **out);
+
+/* Safe with NULL. */
+void rrc_found_settings_free(rrc_found_settings_t *settings);
+
+rrc_status_t rrc_found_settings_set_max_frame_bytes(rrc_found_settings_t *settings, uint64_t bytes);
+rrc_status_t rrc_found_settings_set_max_inflight_appends(rrc_found_settings_t *settings,
+                                                         uint64_t appends);
+
+/* At most the voters of the founding: rrc_found_prepare checks it. */
+rrc_status_t rrc_found_settings_set_min_voters(rrc_found_settings_t *settings, uint64_t voters);
+rrc_status_t rrc_found_settings_set_max_groups(rrc_found_settings_t *settings, uint64_t groups);
 
 /*
  * Founding of a cluster. The three calls go to a node that is forming (no saved member list): the
  * connection is to that node and is not redirected. Each needs admin on "*". Server errors:
  * RRC_SRV_NOT_FORMING, RRC_SRV_SELF_NOT_IN_LIST, RRC_SRV_FOUND_MISMATCH, RRC_SRV_DENIED.
  *
- * rrc_found_prepare asks the node to hold a member list of count nodes (RRC_FOUND_NODES_MIN to
- * RRC_FOUND_NODES_MAX) and wait. The first voters nodes are voters (3 or 5, at most count), the
- * rest are learners. settings is required: every node of the cluster saves these values.
- * RRC_ERR_ARG for a NULL settings, a value out of its range, min_voters above voters, or a list
- * that breaks these rules or names an address twice. On success *digest is the value that
+ * rrc_found_prepare asks the node to hold a member list of RRC_FOUND_NODES_MIN to
+ * RRC_FOUND_NODES_MAX nodes and wait. The first voters nodes are voters (3 or 5, at most the
+ * nodes), the rest are learners. settings is required: every node of the cluster saves these
+ * values. RRC_ERR_ARG for a NULL settings or nodes, min_voters above voters, or a list that breaks
+ * these rules. On success *digest is the value that
  * rrc_found_commit needs. rrc_found_commit makes the node save the held list and settings and start
  * as a member: its connection closes soon after the reply. rrc_found_abort drops a held list and
  * always succeeds on a forming node.
  */
 rrc_status_t rrc_found_prepare(rrc_conn_t *conn, unsigned voters,
-                               const rrc_cluster_settings_t *settings,
-                               const rrc_found_node_t *nodes, size_t count, uint32_t *digest);
+                               const rrc_found_settings_t *settings, const rrc_node_addrs_t *nodes,
+                               uint32_t *digest);
 rrc_status_t rrc_found_commit(rrc_conn_t *conn, uint32_t digest);
 rrc_status_t rrc_found_abort(rrc_conn_t *conn);
 
@@ -806,26 +901,25 @@ typedef struct rrc_found_joiner {
  * cluster is a connection to a member, and base gives the files and options for the connection to
  * the new node (the node of base names the node of cluster). Needs admin on "*". When the cluster
  * already lists the address, the call asks that node for its node list and changes nothing: RRC_OK
- * when it is a member or answers RRC_SRV_FOUNDED, RRC_ERR_SERVER with out->server_error
- * RRC_SRV_BUSY when it answers RRC_SRV_FORMING (a removal of the address has not applied yet: call
- * again later), else the error of that connection or request.
- * RRC_ERR_ARG when the cluster has no 3 or 5 voters (see out->voters). After this, call
- * rrc_node_add. A node that saved the list and was then not added keeps the list: wipe its data
- * folder to start it again.
+ * when it is a member or answers RRC_SRV_FOUNDED, RRC_ERR_SERVER with server_error RRC_SRV_BUSY
+ * when it answers RRC_SRV_FORMING (a removal of the address has not applied yet: call again
+ * later), else the error of that connection or request.
+ * RRC_ERR_ARG when the cluster has no 3 or 5 voters (see voters). Unlike other results, *out lives
+ * in cluster and is set whatever the status once the arguments are valid and the member list was
+ * read. After this, call rrc_node_add. A node that saved the list and was then not added keeps the
+ * list: wipe its data folder to start it again.
  */
 rrc_status_t rrc_found_joiner(rrc_conn_t *cluster, const rrc_options_t *base, const char *host,
-                              uint16_t port, rrc_found_joiner_t *out);
+                              uint16_t port, const rrc_found_joiner_t **out);
 
-/* What rrc_found_wait saw on the last pass, one entry per named node in the order given. */
+/* What rrc_found_wait saw on the last pass. In each mask, bit i is the node added i-th. */
 typedef struct rrc_found_wait {
-	int leader_known; /* a node reported a leader */
-	int leader_view;  /* the leader itself answered: founded and the flags below come from it */
-	int founded;      /* the leader applied the founding member list */
-	struct {
-		int answered; /* a connection to the node and a node list succeeded */
-		int listed;   /* the leader lists the node */
-		int reported; /* the leader holds a health report of the node */
-	} node[RRC_FOUND_NODES_MAX];
+	int leader_known;  /* a node reported a leader */
+	int leader_view;   /* the leader itself answered: founded and the masks below come from it */
+	int founded;       /* the leader applied the founding member list */
+	uint32_t answered; /* a connection to the node and a node list succeeded */
+	uint32_t listed;   /* the leader lists the node */
+	uint32_t reported; /* the leader holds a health report of the node */
 } rrc_found_wait_t;
 
 /*
@@ -835,10 +929,14 @@ typedef struct rrc_found_wait {
  * when the leader applied the founding member list, lists every named node and holds a health
  * report of each. Until the list is applied the leader answers MEMBER_ADD with RRC_SRV_BUSY.
  * RRC_ERR_TIMEOUT when wait_ms passed first: *out shows what was missing. RRC_ERR_ARG for a bad
- * list.
+ * list. On RRC_OK and RRC_ERR_TIMEOUT *out is a result that rrc_found_wait_free releases, else
+ * NULL.
  */
-rrc_status_t rrc_found_wait(const rrc_options_t *base, const rrc_found_node_t *nodes, size_t count,
-                            uint32_t wait_ms, rrc_found_wait_t *out);
+rrc_status_t rrc_found_wait(const rrc_options_t *base, const rrc_node_addrs_t *nodes,
+                            uint32_t wait_ms, rrc_found_wait_t **out);
+
+/* Safe with NULL. */
+void rrc_found_wait_free(rrc_found_wait_t *wait);
 
 /*
  * One message of a topic. found is 0 when the topic holds no message: nothing else is set then.
@@ -888,21 +986,21 @@ void rrc_sample_free(rrc_sample_t *sample);
 /* The answer of the handler. code is 0 for success, else the code of the handler. */
 typedef struct rrc_ext_result {
 	uint32_t code;
-	char text[RRC_EXT_TEXT_MAX]; /* set only when code is not 0 */
+	const char *text; /* "" when code is 0 */
 } rrc_ext_result_t;
 
 /*
  * Call an op of an extension. topic is NULL or "" for a global op, else the topic name. The right
  * that the op needs is checked on the topic, or on "*" for a global op. The request follows a
- * redirect to the leader. A handler that fails gives RRC_OK with result->code not 0: only the
+ * redirect to the leader. A handler that fails gives RRC_OK with a result code not 0: only the
  * server refusing the call (no such extension or op, not enabled on the topic, denied) gives
  * RRC_ERR_SERVER. body may be NULL when len is 0, and len is at most RRC_EXT_BODY_MAX. reply and
- * result may be NULL. On success *reply is the reply of the handler that rrc_ext_free releases
- * (NULL when *reply_len is 0).
+ * result may be NULL; result is given by pointer. On success *reply is the reply of the handler
+ * that rrc_ext_free releases (NULL when *reply_len is 0).
  */
 rrc_status_t rrc_ext_call(rrc_conn_t *conn, const char *ext, const char *op, const char *topic,
                           const void *body, size_t len, uint8_t **reply, size_t *reply_len,
-                          rrc_ext_result_t *result);
+                          const rrc_ext_result_t **result);
 
 /* Safe with NULL. */
 void rrc_ext_free(uint8_t *reply);
@@ -941,18 +1039,18 @@ rrc_status_t rrc_acl_list(rrc_conn_t *conn, const char *principal, rrc_acl_rule_
 void rrc_acl_free(rrc_acl_rule_t *rules);
 
 /*
- * Change the ACL rules with a batch of 1 to RRC_ACL_BATCH_MAX rows. The rows apply in order and all
- * or none take effect. expected_version is the version from rrc_acl_list: the server refuses with
- * RRC_SRV_ACL_VERSION when the table has changed since. A missing rule in a REMOVE row fails the
- * batch with RRC_SRV_NOT_FOUND. With admin on "*" any rule may change. Without it, every row needs
- * a topic pattern covered by a topic pattern the caller has admin on (as rrc_acl_list explains),
- * and a REMOVE_PRINCIPAL row needs every rule of that principal covered: else RRC_SRV_DENIED for
- * the whole batch. Such a caller cannot grant monitor (RRC_SRV_BAD_REQUEST). out may be NULL. Each
- * node applies the change a moment apart: right after a grant, a publish can still be
- * RRC_SRV_DENIED.
+ * Change the ACL rules with a batch of 1 to RRC_ACL_BATCH_MAX rows (RRC_ERR_ARG for NULL or none).
+ * The rows apply in order and all or none take effect. expected_version is the version from
+ * rrc_acl_list: the server refuses with RRC_SRV_ACL_VERSION when the table has changed since. A
+ * missing rule in a REMOVE row fails the batch with RRC_SRV_NOT_FOUND. With admin on "*" any rule
+ * may change. Without it, every row needs a topic pattern covered by a topic pattern the caller has
+ * admin on (as rrc_acl_list explains), and a REMOVE_PRINCIPAL row needs every rule of that
+ * principal covered: else RRC_SRV_DENIED for the whole batch. Such a caller cannot grant monitor
+ * (RRC_SRV_BAD_REQUEST). Each node applies the change a moment apart: right after a grant, a
+ * publish can still be RRC_SRV_DENIED.
  */
-rrc_status_t rrc_acl_change(rrc_conn_t *conn, uint64_t expected_version, const rrc_acl_row_t *rows,
-                            size_t count, rrc_acl_changed_t *out);
+rrc_status_t rrc_acl_change(rrc_conn_t *conn, uint64_t expected_version,
+                            const rrc_acl_batch_t *batch, const rrc_acl_changed_t **out);
 
 /*
  * A consumer: one named subscription to a topic on a connection of its own. Messages come in
@@ -988,8 +1086,7 @@ typedef struct rrc_consumer_options {
 	uint32_t batch_max_bytes;      /* 0: the server default; the server cuts it to its maximum */
 	uint32_t start;                /* RRC_START_*, 0 is RRC_START_RESUME; a reconnect resumes */
 	uint32_t keepalive_ms;         /* 0 is 30,000; else RRC_CONSUMER_KEEPALIVE_MIN_MS to _MAX_MS */
-	const rrc_found_node_t *nodes; /* more nodes for a reconnect, copied at open; may be NULL */
-	size_t node_count;             /* at most RRC_CONSUMER_NODES_MAX */
+	const rrc_node_addrs_t *nodes; /* more nodes for a reconnect, copied at open; may be NULL */
 } rrc_consumer_options_t;
 
 typedef struct rrc_message {
@@ -1038,8 +1135,7 @@ typedef struct rrc_batch {
  * RRC_ERR_ARG: opts NULL or with no node or no TLS files, a NULL or empty name, a name that is too
  * long, batch_max_messages above RRC_BATCH_MESSAGES_MAX, an unknown start, a
  * keepalive_ms other than 0 outside RRC_CONSUMER_KEEPALIVE_MIN_MS (100, our choice; the server
- * takes 1,000) to RRC_CONSUMER_KEEPALIVE_MAX_MS, node_count above RRC_CONSUMER_NODES_MAX, nodes
- * NULL with a count, or a node with an empty host or port 0. RRC_ERR_SERVER: the server refused,
+ * takes 1,000) to RRC_CONSUMER_KEEPALIVE_MAX_MS. RRC_ERR_SERVER: the server refused,
  * and *server_error (may be NULL) is the RRC_SRV_* code, for example RRC_SRV_DENIED,
  * RRC_SRV_UNKNOWN_TOPIC, RRC_SRV_CURSOR_BEHIND_RETENTION (with RRC_START_RESUME: open again with
  * RRC_START_EARLIEST or RRC_START_LATEST to skip the deleted messages), RRC_SRV_BUSY (try again

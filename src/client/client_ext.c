@@ -34,8 +34,12 @@ static rrc_status_t send_call(rrc_conn_t *c, const rr_net_ext_command_t *m, uint
 
 rrc_status_t rrc_ext_call(rrc_conn_t *c, const char *ext, const char *op, const char *topic,
                           const void *body, size_t len, uint8_t **reply, size_t *reply_len,
-                          rrc_ext_result_t *result)
+                          const rrc_ext_result_t **result)
 {
+	if (result != NULL) {
+		*result = NULL;
+	}
+
 	if (c == NULL || ext == NULL || op == NULL || len > RR_NET_EXT_COMMAND_BODY_MAX ||
 	    (len != 0 && body == NULL) || strlen(ext) > RR_NET_EXT_NAME_BYTES ||
 	    strlen(op) > RR_NET_EXT_OP_BYTES ||
@@ -94,9 +98,12 @@ rrc_status_t rrc_ext_call(rrc_conn_t *c, const char *ext, const char *op, const 
 		}
 	}
 
+	snprintf(c->result.text, sizeof(c->result.text), "%s", ok.code != 0 ? ok.text : "");
+	c->result.u.ext_call.code = ok.code;
+	c->result.u.ext_call.text = c->result.text;
+
 	if (result != NULL) {
-		result->code = ok.code;
-		snprintf(result->text, sizeof(result->text), "%s", ok.text);
+		*result = &c->result.u.ext_call;
 	}
 
 cleanup:

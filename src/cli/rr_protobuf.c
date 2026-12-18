@@ -147,7 +147,7 @@ int pb_call(const cli_conn_opts_t *conn, const char *op, const char *topic, cons
             size_t len, uint8_t **reply, size_t *reply_len)
 {
 	rrc_conn_t *c = NULL;
-	rrc_ext_result_t result = {0};
+	const rrc_ext_result_t *result = NULL;
 	int rc = cli_connect(PB_PROG, conn, &c);
 
 	if (rc != CLI_EXIT_OK) {
@@ -169,9 +169,9 @@ int pb_call(const cli_conn_opts_t *conn, const char *op, const char *topic, cons
 		rc = CLI_EXIT_FAIL;
 	} else if (st != RRC_OK) {
 		rc = cli_report(PB_PROG, c, st);
-	} else if (result.code != 0) {
-		fprintf(stderr, PB_PROG ": %s%s%s\n", code_text(result.code),
-		        result.text[0] != '\0' ? ": " : "", result.text);
+	} else if (result->code != 0) {
+		fprintf(stderr, PB_PROG ": %s%s%s\n", code_text(result->code),
+		        result->text[0] != '\0' ? ": " : "", result->text);
 		rc = CLI_EXIT_FAIL;
 	}
 

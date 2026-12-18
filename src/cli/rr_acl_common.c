@@ -140,7 +140,7 @@ int acl_full_admin(const rrc_acl_rule_t *rule)
 	return (rule->actions & RRC_ACL_ADMIN) != 0 && strcmp(rule->topic, "*") == 0;
 }
 
-int acl_plan_grants(void *ctx, const rrc_acl_rule_t *rules, size_t count, rrc_acl_row_t *rows,
+int acl_plan_grants(void *ctx, const rrc_acl_rule_t *rules, size_t count, acl_row_t *rows,
                     size_t *rows_n)
 {
 	const acl_grant_plan_t *p = ctx;
@@ -160,10 +160,30 @@ int acl_plan_grants(void *ctx, const rrc_acl_rule_t *rules, size_t count, rrc_ac
 	return 0;
 }
 
-int acl_apply(const char *prog, rrc_conn_t **c, const char *filter, acl_plan_fn plan, void *ctx,
-              rrc_acl_changed_t *out, rrc_acl_rule_t **before, size_t *before_n)
+/* The library batch of the planned rows. */
+static rrc_status_t build_batch(const acl_row_t *rows, size_t rows_n, rrc_acl_batch_t **out)
 {
-	static rrc_acl_row_t rows[RRC_ACL_BATCH_MAX];
+	rrc_acl_batch_t *b = NULL;
+	rrc_status_t st = rrc_acl_batch_new(&b);
+
+	for (size_t i = 0; st == RRC_OK && i < rows_n; i++) {
+		st = rrc_acl_batch_add(b, rows[i].op, rows[i].rule.principal, rows[i].rule.topic,
+		                       rows[i].rule.actions);
+	}
+
+	if (st != RRC_OK) {
+		rrc_acl_batch_free(b);
+		b = NULL;
+	}
+
+	*out = b;
+	return st;
+}
+
+int acl_apply(const char *prog, rrc_conn_t **c, const char *filter, acl_plan_fn plan, void *ctx,
+              acl_done_t *out, rrc_acl_rule_t **before, size_t *before_n)
+{
+	static acl_row_t rows[RRC_ACL_BATCH_MAX];
 
 	for (int attempt = 0; attempt < APPLY_ATTEMPTS; attempt++) {
 		rrc_acl_rule_t *rules = NULL;
@@ -185,9 +205,20 @@ int acl_apply(const char *prog, rrc_conn_t **c, const char *filter, acl_plan_fn 
 			return rc;
 		}
 
-		CLI_RETRY(st, *c, rrc_acl_change(*c, version, rows, rows_n, out));
+		rrc_acl_batch_t *batch = NULL;
+		const rrc_acl_changed_t *done = NULL;
+
+		st = build_batch(rows, rows_n, &batch);
 
 		if (st == RRC_OK) {
+			CLI_RETRY(st, *c, rrc_acl_change(*c, version, batch, &done));
+		}
+
+		rrc_acl_batch_free(batch);
+
+		if (st == RRC_OK) {
+			out->version = done->version;
+			out->log_index = done->log_index;
 			*before = rules;
 			*before_n = count;
 			return CLI_EXIT_OK;

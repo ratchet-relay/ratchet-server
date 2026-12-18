@@ -28,6 +28,87 @@ struct rrc_options {
 	uint16_t port;
 };
 
+struct rrc_topic_options {
+	uint64_t max_message_bytes;
+	uint64_t segment_bytes;
+	uint64_t retention_ms;
+	uint32_t partitions;
+	uint8_t encryption;
+	bool force;
+	bool create_group;
+	rr_net_ext_names_t exts;
+	char group[RRC_TOPIC_NAME_MAX + 1]; /* "" for the default group */
+};
+
+struct rrc_topic_change {
+	uint64_t retention_ms;
+	uint64_t segment_bytes;
+	uint32_t max_message_bytes;
+	uint32_t mask; /* RRC_ALTER_* bits of the settings set */
+	uint32_t expected_version;
+};
+
+struct rrc_topic_ext_change {
+	uint32_t expected_version;
+	bool force;
+	rr_net_ext_names_t enable;
+	rr_net_ext_names_t disable;
+};
+
+/* A row of an ACL batch. The strings are the library's own copies. */
+typedef struct rrci_acl_row {
+	char *principal;
+	char *topic; /* "" for REMOVE_PRINCIPAL */
+	uint8_t op;
+	uint8_t actions;
+} rrci_acl_row_t;
+
+struct rrc_acl_batch {
+	size_t count;
+	rrci_acl_row_t row[RRC_ACL_BATCH_MAX];
+};
+
+typedef struct rrci_addr {
+	uint16_t port;
+	char host[RRC_NODE_HOST_MAX + 1];
+} rrci_addr_t;
+
+struct rrc_node_addrs {
+	size_t count;
+	rrci_addr_t addr[RRC_NODE_ADDRS_MAX];
+};
+
+struct rrc_found_settings {
+	rr_net_settings_t values;
+};
+
+/*
+ * The result that the last call gave by pointer. text holds its string: the group of a drop or the
+ * text of an extension result.
+ */
+typedef struct rrci_result {
+	union {
+		rrc_topic_created_t created;
+		rrc_topic_drop_info_t drop;
+		rrc_topic_alter_info_t alter;
+		rrc_topic_ext_info_t ext;
+		rrc_ext_result_t ext_call;
+		rrc_leader_transfer_t transfer;
+		rrc_acl_changed_t acl;
+		rrc_cluster_settings_t settings;
+		rrc_found_joiner_t joiner;
+	} u;
+	char text[RRC_TOPIC_NAME_MAX + 1];
+} rrci_result_t;
+
+/*
+ * rrc_found_prepare without its check of min_voters against voters: a joiner passes the settings
+ * of a running cluster as they are.
+ */
+rrc_status_t rrci_found_prepare(rrc_conn_t *c, unsigned voters,
+                                const rrc_found_settings_t *settings, const rrc_node_addrs_t *nodes,
+                                uint32_t *digest);
+
 /* The longest reply body that the library reads: it covers every reply it asks for. */
 #define RRC_REPLY_MAX 1024u
 
@@ -73,6 +154,7 @@ struct rrc_conn {
 	rrci_buf_t pub_buf;
 	uint16_t redirect_port;
 	char redirect_host[RR_NET_HOST_MAX + 1]; /* of the last RRC_ERR_REDIRECT given, else empty */
+	rrci_result_t result;
 };
 
 /* Copy a string with rr_alloc. NULL in, NULL out. */

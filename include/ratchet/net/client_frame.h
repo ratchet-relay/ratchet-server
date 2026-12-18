@@ -3,6 +3,7 @@
 #ifndef RR_NET_CLIENT_FRAME_H
 #define RR_NET_CLIENT_FRAME_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -66,6 +67,12 @@ typedef struct rr_net_redirect {
 	uint16_t port;
 	char host[RR_NET_HOST_MAX + 1];
 } rr_net_redirect_t;
+
+/*
+ * A node address in a client frame: port not 0, host 1 to RR_NET_HOST_MAX bytes of letters,
+ * digits and . - : _ (an IPv6 address without brackets). host need not end in a NUL.
+ */
+bool rr_net_member_address_valid(const char *host, size_t host_len, uint16_t port);
 
 /* A list of extension names, at most RR_NET_EXTS_MAX, each a valid extension name and unique. */
 typedef struct rr_net_ext_names {

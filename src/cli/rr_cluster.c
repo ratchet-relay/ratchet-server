@@ -78,6 +78,30 @@ typedef enum {
 #define HEALTHY_WAIT_DEFAULT_S 60u
 #define HEALTHY_WAIT_MAX_S 3600u
 
+/* A node of a founding as given with --node. */
+typedef struct found_node {
+	uint16_t port;
+	char host[RRC_NODE_HOST_MAX + 1];
+} found_node_t;
+
+/* The cluster settings as given, for a founding or set-setting. */
+typedef struct found_values {
+	uint64_t max_frame_bytes;
+	uint64_t max_inflight_appends;
+	uint64_t min_voters;
+	uint64_t max_groups;
+} found_values_t;
+
+static void found_values_default(found_values_t *v)
+{
+	const rrc_cluster_settings_t *d = rrc_cluster_settings_defaults();
+
+	v->max_frame_bytes = d->max_frame_bytes;
+	v->max_inflight_appends = d->max_inflight_appends;
+	v->min_voters = d->min_voters;
+	v->max_groups = d->max_groups;
+}
+
 /*
  * HOST:PORT, or [IPv6]:PORT. The host is copied without brackets into host (RRC_NODE_HOST_MAX + 1
  * bytes). Prints the reason and returns -1 on a bad value.
@@ -128,7 +152,7 @@ static int node_arg(const char *value, char *host, uint16_t *port)
 
 static int show_settings(rrc_conn_t **c)
 {
-	rrc_cluster_settings_t s;
+	const rrc_cluster_settings_t *s = NULL;
 	rrc_status_t st = RRC_OK;
 
 	CLI_RETRY(st, *c, rrc_cluster_settings(*c, &s));
@@ -139,12 +163,12 @@ static int show_settings(rrc_conn_t **c)
 
 	printf("max_frame_bytes = %llu\nmax_inflight_appends = %llu\nmin_voters = %llu\n"
 	       "max_groups = %llu\n",
-	       (unsigned long long) s.max_frame_bytes, (unsigned long long) s.max_inflight_appends,
-	       (unsigned long long) s.min_voters, (unsigned long long) s.max_groups);
+	       (unsigned long long) s->max_frame_bytes, (unsigned long long) s->max_inflight_appends,
+	       (unsigned long long) s->min_voters, (unsigned long long) s->max_groups);
 	return 0;
 }
 
-static int set_setting(rrc_conn_t **c, uint16_t key, const rrc_cluster_settings_t *s)
+static int set_setting(rrc_conn_t **c, uint16_t key, const found_values_t *s)
 {
 	const char *name;
 	uint64_t value;
@@ -290,14 +314,14 @@ static int change_node(rrc_conn_t **cp, command_t cmd, const char *host, uint16_
 	rrc_conn_t *c = *cp;
 
 	if (st == RRC_ERR_SERVER && rrc_last_server_error(c) == RRC_SRV_MIN_VOTERS_FLOOR) {
-		rrc_cluster_settings_t s = {0};
+		const rrc_cluster_settings_t *s = NULL;
+		uint64_t floor = rrc_cluster_settings(c, &s) == RRC_OK ? s->min_voters : 0;
 
-		(void) rrc_cluster_settings(c, &s);
 		fprintf(
 		    stderr,
 		    "rr_cluster: drop-node refused: it would leave fewer voters than min_voters = %llu; "
 		    "run add-node to replace the voter first, or lower min_voters with set-setting\n",
-		    (unsigned long long) s.min_voters);
+		    (unsigned long long) floor);
 		return CLI_EXIT_FAIL;
 	}
 
@@ -339,7 +363,7 @@ static const char *refusal_fix(rrc_status_t st, int server_error)
 	}
 }
 
-static void print_refusal(const char *request, const rrc_found_node_t *n, rrc_status_t st,
+static void print_refusal(const char *request, const found_node_t *n, rrc_status_t st,
                           int server_error)
 {
 	fprintf(stderr, "rr_cluster: node %s:%u failed %s: %s\n  fix: %s\n", n->host,
@@ -348,14 +372,14 @@ static void print_refusal(const char *request, const rrc_found_node_t *n, rrc_st
 	        refusal_fix(st, server_error));
 }
 
-static void report_refusal(const char *request, const rrc_found_node_t *n, const rrc_conn_t *c,
+static void report_refusal(const char *request, const found_node_t *n, const rrc_conn_t *c,
                            rrc_status_t st)
 {
 	print_refusal(request, n, st, st == RRC_ERR_SERVER ? rrc_last_server_error(c) : RRC_SRV_NONE);
 }
 
 static void abort_all(rrc_conn_t *const *conns, size_t from, size_t count,
-                      const rrc_found_node_t *nodes)
+                      const found_node_t *nodes)
 {
 	for (size_t i = from; i < count; i++) {
 		rrc_status_t st = rrc_found_abort(conns[i]);
@@ -383,7 +407,7 @@ static void close_all(rrc_conn_t **conns, size_t count)
 	}
 }
 
-static int report_wait(const rrc_found_node_t *nodes, size_t count, uint32_t wait_s,
+static int report_wait(const found_node_t *nodes, size_t count, uint32_t wait_s,
                        const rrc_found_wait_t *w)
 {
 	fprintf(stderr, "rr_cluster: the cluster is not healthy after %u s (--healthy-wait = %u)\n",
@@ -398,10 +422,11 @@ static int report_wait(const rrc_found_node_t *nodes, size_t count, uint32_t wai
 	}
 
 	for (size_t i = 0; i < count; i++) {
-		const char *why = !w->node[i].answered   ? "did not answer"
-		                  : !w->node[i].listed   ? "is not listed by the leader"
-		                  : !w->node[i].reported ? "has no health report at the leader"
-		                                         : NULL;
+		uint32_t bit = 1u << i;
+		const char *why = (w->answered & bit) == 0   ? "did not answer"
+		                  : (w->listed & bit) == 0   ? "is not listed by the leader"
+		                  : (w->reported & bit) == 0 ? "has no health report at the leader"
+		                                             : NULL;
 
 		if (why != NULL) {
 			fprintf(stderr, "  node %s:%u %s\n", nodes[i].host, (unsigned) nodes[i].port, why);
@@ -421,8 +446,10 @@ static int report_wait(const rrc_found_node_t *nodes, size_t count, uint32_t wai
 static int join_step(const cli_conn_opts_t *conn, rrc_conn_t **c, const char *host, uint16_t port)
 {
 	rrc_options_t *base = NULL;
-	rrc_found_joiner_t j = {0};
-	rrc_found_node_t node = {.port = port};
+	const rrc_found_joiner_t *j = NULL;
+	int joiner_error = RRC_SRV_NONE;
+	unsigned voters = 0;
+	found_node_t node = {.port = port};
 	rrc_status_t st = rrc_options_new(&base);
 	cli_retry_t r;
 	int code = RRC_SRV_NONE;
@@ -455,27 +482,30 @@ static int join_step(const cli_conn_opts_t *conn, rrc_conn_t **c, const char *ho
 			st = rrc_found_joiner(*c, base, host, port, &j);
 		}
 
-		/* A refusal of the new node is in j; one of the cluster is on the connection. */
-		code = j.server_error != RRC_SRV_NONE || st != RRC_ERR_SERVER ? j.server_error
-		                                                              : rrc_last_server_error(*c);
-		bool listed = st == RRC_ERR_SERVER && j.server_error == RRC_SRV_BUSY;
+		joiner_error = j != NULL ? j->server_error : RRC_SRV_NONE;
+		voters = j != NULL ? j->voters : 0;
 
-		if (!(listed || j.server_error == RRC_SRV_NONE) || !cli_retry_on(&r, c, st, code)) {
+		/* A refusal of the new node is in j; one of the cluster is on the connection. */
+		code = joiner_error != RRC_SRV_NONE || st != RRC_ERR_SERVER ? joiner_error
+		                                                            : rrc_last_server_error(*c);
+		bool listed = st == RRC_ERR_SERVER && joiner_error == RRC_SRV_BUSY;
+
+		if (!(listed || joiner_error == RRC_SRV_NONE) || !cli_retry_on(&r, c, st, code)) {
 			break;
 		}
 	}
 
 	rrc_options_free(base);
 
-	if (st == RRC_ERR_ARG && j.voters < 2) {
+	if (st == RRC_ERR_ARG && voters < 2) {
 		fprintf(stderr,
 		        "rr_cluster: add-node needs a cluster of 2 or more voters (it has %u): nothing was "
 		        "changed\n",
-		        j.voters);
+		        voters);
 		return CLI_EXIT_FAIL;
 	}
 
-	if (st == RRC_ERR_SERVER && j.server_error == RRC_SRV_BUSY) {
+	if (st == RRC_ERR_SERVER && joiner_error == RRC_SRV_BUSY) {
 		fprintf(stderr,
 		        "rr_cluster: the cluster still lists %s:%u while the node is forming: its "
 		        "drop-node has not applied within the -t limit. Nothing was changed: run add-node "
@@ -493,8 +523,9 @@ static int join_step(const cli_conn_opts_t *conn, rrc_conn_t **c, const char *ho
 	return 0;
 }
 
-static int start_cluster(const cli_conn_opts_t *conn, const rrc_found_node_t *nodes, size_t count,
-                         unsigned voters, const rrc_cluster_settings_t *settings, uint32_t wait_s)
+static int found_with(const cli_conn_opts_t *conn, const found_node_t *nodes, size_t count,
+                      unsigned voters, const rrc_found_settings_t *settings,
+                      const rrc_node_addrs_t *addrs, const found_values_t *values, uint32_t wait_s)
 {
 	rrc_conn_t *conns[RRC_FOUND_NODES_MAX] = {NULL};
 	rrc_status_t st[RRC_FOUND_NODES_MAX];
@@ -503,7 +534,7 @@ static int start_cluster(const cli_conn_opts_t *conn, const rrc_found_node_t *no
 	size_t committed = 0;
 	int code = CLI_EXIT_OK;
 	rrc_options_t *base = NULL;
-	rrc_found_wait_t wait = {0};
+	rrc_found_wait_t *wait = NULL;
 
 	for (size_t i = 0; i < count; i++) {
 		cli_conn_opts_t o = *conn;
@@ -528,7 +559,7 @@ static int start_cluster(const cli_conn_opts_t *conn, const rrc_found_node_t *no
 	}
 
 	for (size_t i = 0; i < count; i++) {
-		st[i] = rrc_found_prepare(conns[i], voters, settings, nodes, count, &digest);
+		st[i] = rrc_found_prepare(conns[i], voters, settings, addrs, &digest);
 
 		if (st[i] != RRC_OK) {
 			report_refusal("FOUND_PREPARE", &nodes[i], conns[i], st[i]);
@@ -589,14 +620,18 @@ static int start_cluster(const cli_conn_opts_t *conn, const rrc_found_node_t *no
 	}
 
 	if (st[0] == RRC_OK) {
-		st[0] = rrc_found_wait(base, nodes, count, wait_s * 1000u, &wait);
+		st[0] = rrc_found_wait(base, addrs, wait_s * 1000u, &wait);
 	}
 
 	rrc_options_free(base);
 
-	if (st[0] == RRC_ERR_TIMEOUT) {
-		return report_wait(nodes, count, wait_s, &wait);
+	if (st[0] == RRC_ERR_TIMEOUT && wait != NULL) {
+		code = report_wait(nodes, count, wait_s, wait);
+		rrc_found_wait_free(wait);
+		return code;
 	}
+
+	rrc_found_wait_free(wait);
 
 	if (st[0] != RRC_OK) {
 		fprintf(stderr, "rr_cluster: cannot wait for the cluster: %s\n", rrc_strerror(st[0]));
@@ -607,12 +642,65 @@ static int start_cluster(const cli_conn_opts_t *conn, const rrc_found_node_t *no
 	       voters);
 	printf("  max_frame_bytes = %llu\n  max_inflight_appends = %llu\n  min_voters = %llu\n"
 	       "  max_groups = %llu\n",
-	       (unsigned long long) settings->max_frame_bytes,
-	       (unsigned long long) settings->max_inflight_appends,
-	       (unsigned long long) settings->min_voters, (unsigned long long) settings->max_groups);
+	       (unsigned long long) values->max_frame_bytes,
+	       (unsigned long long) values->max_inflight_appends,
+	       (unsigned long long) values->min_voters, (unsigned long long) values->max_groups);
 	return 0;
 }
 
+/* The library objects of a founding: its settings and its node list. */
+static rrc_status_t build_found(const found_node_t *nodes, size_t count,
+                                const found_values_t *values, rrc_found_settings_t **settings,
+                                rrc_node_addrs_t **addrs)
+{
+	rrc_status_t st = rrc_found_settings_new(settings);
+
+	if (st == RRC_OK) {
+		st = rrc_found_settings_set_max_frame_bytes(*settings, values->max_frame_bytes);
+	}
+
+	if (st == RRC_OK) {
+		st = rrc_found_settings_set_max_inflight_appends(*settings, values->max_inflight_appends);
+	}
+
+	if (st == RRC_OK) {
+		st = rrc_found_settings_set_min_voters(*settings, values->min_voters);
+	}
+
+	if (st == RRC_OK) {
+		st = rrc_found_settings_set_max_groups(*settings, values->max_groups);
+	}
+
+	if (st == RRC_OK) {
+		st = rrc_node_addrs_new(addrs);
+	}
+
+	for (size_t i = 0; st == RRC_OK && i < count; i++) {
+		st = rrc_node_addrs_add(*addrs, nodes[i].host, nodes[i].port);
+	}
+
+	return st;
+}
+
+static int start_cluster(const cli_conn_opts_t *conn, const found_node_t *nodes, size_t count,
+                         unsigned voters, const found_values_t *values, uint32_t wait_s)
+{
+	rrc_found_settings_t *settings = NULL;
+	rrc_node_addrs_t *addrs = NULL;
+	rrc_status_t built = build_found(nodes, count, values, &settings, &addrs);
+	int code = CLI_EXIT_OK;
+
+	if (built != RRC_OK) {
+		fprintf(stderr, "rr_cluster: cannot build the founding: %s\n", rrc_strerror(built));
+		code = cli_status_exit(built);
+	} else {
+		code = found_with(conn, nodes, count, voters, settings, addrs, values, wait_s);
+	}
+
+	rrc_found_settings_free(settings);
+	rrc_node_addrs_free(addrs);
+	return code;
+}
 static int parse_command(const char *name, command_t *cmd)
 {
 	if (strcmp(name, "start-cluster") == 0) {
@@ -641,9 +729,9 @@ static int parse_command(const char *name, command_t *cmd)
 }
 
 static int run_start(const cli_conn_opts_t *conn, const char *const *texts, size_t text_count,
-                     unsigned voters, const rrc_cluster_settings_t *settings, uint32_t wait_s)
+                     unsigned voters, const found_values_t *settings, uint32_t wait_s)
 {
-	rrc_found_node_t nodes[RRC_FOUND_NODES_MAX];
+	found_node_t nodes[RRC_FOUND_NODES_MAX];
 
 	if (text_count < RRC_FOUND_NODES_MIN) {
 		fprintf(stderr, "rr_cluster: start-cluster needs at least %u --node options (got %u)\n",
@@ -716,7 +804,7 @@ int main(int argc, char **argv)
 	unsigned voters = 3;
 	uint64_t wait_s = HEALTHY_WAIT_DEFAULT_S;
 	uint64_t v;
-	rrc_cluster_settings_t settings;
+	found_values_t settings;
 	int read_only = 0;
 	const char *group = NULL;
 	unsigned given = 0;
@@ -724,7 +812,7 @@ int main(int argc, char **argv)
 	int code;
 	int exit_code;
 
-	rrc_cluster_settings_default(&settings);
+	found_values_default(&settings);
 
 	if (argc == 2 && (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0)) {
 		cluster_usage(stdout, NULL);

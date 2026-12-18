@@ -23,7 +23,7 @@ static int report_refusal(rrc_conn_t *c, rrc_status_t st, const char *group)
 int cluster_transfer_leader(rrc_conn_t **cp, const char *group, const char *host, uint16_t port,
                             uint32_t timeout_ms)
 {
-	rrc_leader_transfer_t t = {0};
+	const rrc_leader_transfer_t *t = NULL;
 	int32_t leader = 0;
 	rrc_status_t st = RRC_OK;
 
@@ -35,8 +35,10 @@ int cluster_transfer_leader(rrc_conn_t **cp, const char *group, const char *host
 		return report_refusal(c, st, group);
 	}
 
-	printf("rr_cluster: the leader of group %s moves to node id %d\n", group, (int) t.node_id);
-	st = rrc_group_wait_leader(c, group, t.node_id, timeout_ms, &leader);
+	int32_t target = t->node_id;
+
+	printf("rr_cluster: the leader of group %s moves to node id %d\n", group, (int) target);
+	st = rrc_group_wait_leader(c, group, target, timeout_ms, &leader);
 
 	if (st == RRC_ERR_TIMEOUT) {
 		fprintf(stderr,
@@ -50,7 +52,7 @@ int cluster_transfer_leader(rrc_conn_t **cp, const char *group, const char *host
 		return cli_report("rr_cluster", c, st);
 	}
 
-	if (leader != t.node_id) {
+	if (leader != target) {
 		fprintf(stderr,
 		        "rr_cluster: the transfer of group %s did not finish: node id %d leads; ask "
 		        "again\n",

@@ -68,9 +68,10 @@ static int topic_ext(int argc, char **argv, int enable)
 	                                         CLI_COMMON_LONG_OPTIONS,
 	                                         {NULL, 0, NULL, 0}};
 	cli_conn_opts_t conn;
-	rrc_topic_ext_change_t change = {0};
-	rrc_topic_ext_info_t plan = {0};
-	rrc_topic_ext_info_t done = {0};
+	rrc_topic_ext_change_t *change = NULL;
+	const rrc_topic_ext_info_t *plan = NULL;
+	const rrc_topic_ext_info_t *done = NULL;
+	int force = 0;
 	rrc_topic_info_t *topics = NULL;
 	size_t count = 0;
 	rrc_conn_t *c = NULL;
@@ -107,7 +108,7 @@ static int topic_ext(int argc, char **argv, int enable)
 					return CLI_EXIT_USAGE;
 				}
 
-				change.force = 1;
+				force = 1;
 				break;
 			case 'h':
 				usage(stdout, enable);
@@ -126,23 +127,10 @@ static int topic_ext(int argc, char **argv, int enable)
 	}
 
 	const char *name = argv[optind];
-	const char *list[RRC_EXTS_MAX];
 
 	if (strchr(name, '*') != NULL) {
 		fputs("rr_topic: the topic name must not contain '*'\n", stderr);
 		return CLI_EXIT_USAGE;
-	}
-
-	for (size_t i = 0; i < names; i++) {
-		list[i] = argv[optind + 1 + (int) i];
-	}
-
-	if (enable) {
-		change.enable = list;
-		change.enable_count = names;
-	} else {
-		change.disable = list;
-		change.disable_count = names;
 	}
 
 	int rc = cli_connect("rr_topic", &conn, &c);
@@ -151,7 +139,23 @@ static int topic_ext(int argc, char **argv, int enable)
 		return rc;
 	}
 
-	rrc_status_t st = RRC_OK;
+	rrc_status_t st = rrc_topic_ext_change_new(&change);
+
+	if (st == RRC_OK) {
+		st = rrc_topic_ext_change_set_force(change, force);
+	}
+
+	for (size_t i = 0; st == RRC_OK && i < names; i++) {
+		const char *ext = argv[optind + 1 + (int) i];
+
+		st = enable ? rrc_topic_ext_change_enable(change, ext)
+		            : rrc_topic_ext_change_disable(change, ext);
+	}
+
+	if (st != RRC_OK) {
+		rc = report_ext(c, st);
+		goto out;
+	}
 
 	/* A follower may answer the list with an old version: read once more from the leader. */
 	for (int attempt = 0; attempt < 2; attempt++) {
@@ -170,8 +174,11 @@ static int topic_ext(int argc, char **argv, int enable)
 			goto out;
 		}
 
-		change.expected_version = topics[0].ext_version;
-		CLI_RETRY(st, c, rrc_topic_ext(c, name, &change, 1, &plan));
+		st = rrc_topic_ext_change_set_expected_version(change, topics[0].ext_version);
+
+		if (st == RRC_OK) {
+			CLI_RETRY(st, c, rrc_topic_ext(c, name, change, 1, &plan));
+		}
 
 		if (st != RRC_ERR_SERVER || rrc_last_server_error(c) != RRC_SRV_TOPIC_VERSION) {
 			break;
@@ -184,10 +191,10 @@ static int topic_ext(int argc, char **argv, int enable)
 	}
 
 	printf("topic %s (id %u, extension version %u): %u added, %u removed, %u enabled after\n", name,
-	       (unsigned) plan.topic_id, (unsigned) plan.ext_version, (unsigned) plan.added,
-	       (unsigned) plan.removed, (unsigned) plan.enabled);
+	       (unsigned) plan->topic_id, (unsigned) plan->ext_version, (unsigned) plan->added,
+	       (unsigned) plan->removed, (unsigned) plan->enabled);
 
-	if (plan.added == 0 && plan.removed == 0) {
+	if (plan->added == 0 && plan->removed == 0) {
 		puts("nothing to change");
 		goto out;
 	}
@@ -201,7 +208,7 @@ static int topic_ext(int argc, char **argv, int enable)
 		fputs("warning: the data that the extensions keep for this topic is deleted\n", stderr);
 	}
 
-	CLI_RETRY(st, c, rrc_topic_ext(c, name, &change, 0, &done));
+	CLI_RETRY(st, c, rrc_topic_ext(c, name, change, 0, &done));
 
 	if (st != RRC_OK) {
 		rc = report_ext(c, st);
@@ -209,10 +216,11 @@ static int topic_ext(int argc, char **argv, int enable)
 	}
 
 	printf("changed topic %s (id %u, extension version %u, log index %llu)\n", name,
-	       (unsigned) done.topic_id, (unsigned) done.ext_version,
-	       (unsigned long long) done.log_index);
+	       (unsigned) done->topic_id, (unsigned) done->ext_version,
+	       (unsigned long long) done->log_index);
 
 out:
+	rrc_topic_ext_change_free(change);
 	rrc_topic_free(topics);
 	rrc_close(c);
 	return rc;

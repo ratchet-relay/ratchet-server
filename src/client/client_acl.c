@@ -133,14 +133,18 @@ void rrc_acl_free(rrc_acl_rule_t *rules)
 	rr_free(rules);
 }
 
-rrc_status_t rrc_acl_change(rrc_conn_t *c, uint64_t expected_version, const rrc_acl_row_t *rows,
-                            size_t count, rrc_acl_changed_t *out)
+rrc_status_t rrc_acl_change(rrc_conn_t *c, uint64_t expected_version, const rrc_acl_batch_t *batch,
+                            const rrc_acl_changed_t **out)
 {
 	uint8_t reply[RRC_REPLY_MAX];
 	size_t len = 0;
 	size_t rlen = 0;
 
-	if (c == NULL || rows == NULL || count == 0 || count > RRC_ACL_BATCH_MAX) {
+	if (out != NULL) {
+		*out = NULL;
+	}
+
+	if (c == NULL || batch == NULL || batch->count == 0) {
 		return RRC_ERR_ARG;
 	}
 
@@ -154,22 +158,16 @@ rrc_status_t rrc_acl_change(rrc_conn_t *c, uint64_t expected_version, const rrc_
 
 	m->request_id = c->next_id++;
 	m->change.expected_version = expected_version;
-	m->change.count = (uint32_t) count;
+	m->change.count = (uint32_t) batch->count;
 
-	for (size_t i = 0; i < count; i++) {
+	for (size_t i = 0; i < batch->count; i++) {
 		rr_acl_row_t *r = &m->change.rows[i];
+		const rrci_acl_row_t *in = &batch->row[i];
 
-		if (strnlen(rows[i].rule.principal, sizeof(rows[i].rule.principal)) >=
-		        sizeof(r->rule.principal) ||
-		    strnlen(rows[i].rule.topic, sizeof(rows[i].rule.topic)) >= sizeof(r->rule.topic)) {
-			rc = RRC_ERR_ARG;
-			goto cleanup;
-		}
-
-		r->op = rows[i].op;
-		r->rule.actions = rows[i].rule.actions;
-		snprintf(r->rule.principal, sizeof(r->rule.principal), "%s", rows[i].rule.principal);
-		snprintf(r->rule.topic, sizeof(r->rule.topic), "%s", rows[i].rule.topic);
+		r->op = in->op;
+		r->rule.actions = in->actions;
+		snprintf(r->rule.principal, sizeof(r->rule.principal), "%s", in->principal);
+		snprintf(r->rule.topic, sizeof(r->rule.topic), "%s", in->topic);
 	}
 
 	if (rr_net_acl_change_encode(m, body, &len) != RR_OK) {
@@ -185,9 +183,13 @@ rrc_status_t rrc_acl_change(rrc_conn_t *c, uint64_t expected_version, const rrc_
 
 		if (rr_net_acl_ok_decode(reply, rlen, &ok) != RR_OK) {
 			rc = RRC_ERR_PROTOCOL;
-		} else if (out != NULL) {
-			out->version = ok.version;
-			out->log_index = ok.index;
+		} else {
+			c->result.u.acl.version = ok.version;
+			c->result.u.acl.log_index = ok.index;
+
+			if (out != NULL) {
+				*out = &c->result.u.acl;
+			}
 		}
 	}
 

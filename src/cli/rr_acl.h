@@ -45,6 +45,18 @@ void acl_print_principal(FILE *to, const rrc_acl_rule_t *rules, size_t count,
 /* True when the rule gives admin on the topic pattern "*". */
 int acl_full_admin(const rrc_acl_rule_t *rule);
 
+/* A row of a planned change; acl_apply turns the rows into a library batch. */
+typedef struct acl_row {
+	uint8_t op; /* RRC_ACL_ADD, RRC_ACL_REMOVE or RRC_ACL_REMOVE_PRINCIPAL */
+	rrc_acl_rule_t rule;
+} acl_row_t;
+
+/* What the server did with a change, kept past the next request on the connection. */
+typedef struct acl_done {
+	uint64_t version;
+	uint64_t log_index;
+} acl_done_t;
+
 /* The rows of a change that adds or takes away the grants of one principal, in order. */
 typedef struct acl_grant_plan {
 	const char *principal;
@@ -56,11 +68,11 @@ typedef struct acl_grant_plan {
  * Fill the rows of a change from the rules that the server holds now. Returns 0 to send the rows
  * (*rows_n is set), or a CLI_EXIT_* code to stop: the function has printed its own message.
  */
-typedef int (*acl_plan_fn)(void *ctx, const rrc_acl_rule_t *rules, size_t count,
-                           rrc_acl_row_t *rows, size_t *rows_n);
+typedef int (*acl_plan_fn)(void *ctx, const rrc_acl_rule_t *rules, size_t count, acl_row_t *rows,
+                           size_t *rows_n);
 
 /* An acl_plan_fn for an acl_grant_plan_t. */
-int acl_plan_grants(void *ctx, const rrc_acl_rule_t *rules, size_t count, rrc_acl_row_t *rows,
+int acl_plan_grants(void *ctx, const rrc_acl_rule_t *rules, size_t count, acl_row_t *rows,
                     size_t *rows_n);
 
 /*
@@ -70,6 +82,6 @@ int acl_plan_grants(void *ctx, const rrc_acl_rule_t *rules, size_t count, rrc_ac
  * rrc_acl_free). Prints the reason to stderr on failure. *c may change: see CLI_RETRY.
  */
 int acl_apply(const char *prog, rrc_conn_t **c, const char *filter, acl_plan_fn plan, void *ctx,
-              rrc_acl_changed_t *out, rrc_acl_rule_t **before, size_t *before_n);
+              acl_done_t *out, rrc_acl_rule_t **before, size_t *before_n);
 
 #endif

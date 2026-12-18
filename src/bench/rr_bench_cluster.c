@@ -23,7 +23,8 @@ typedef struct founding {
 	rr_thread_t thread;
 	const bench_cluster_t *cl;
 	unsigned voters;
-	rrc_cluster_settings_t settings;
+	uint64_t max_inflight_appends; /* 0 keeps the default */
+	uint64_t max_frame_bytes;      /* 0 keeps the default */
 	int rc;
 	_Atomic int done;
 } founding_t;
@@ -102,40 +103,58 @@ static void *found_work(void *arg)
 {
 	founding_t *f = arg;
 	const bench_cluster_t *cl = f->cl;
-	rrc_found_node_t list[BENCH_NODES_MAX];
 	uint32_t digest[BENCH_NODES_MAX];
 	rrc_conn_t *conn[BENCH_NODES_MAX] = {NULL};
+	rrc_found_settings_t *settings = NULL;
+	rrc_node_addrs_t *list = NULL;
+	rrc_options_t *o = NULL;
 	int rc = 0;
+	rrc_status_t built = rrc_found_settings_new(&settings);
 
-	memset(list, 0, sizeof(list));
-
-	for (uint32_t i = 0; i < cl->nodes; i++) {
-		list[i].port = cl->cfgs[i].global.listen_port;
-		snprintf(list[i].host, sizeof(list[i].host), "127.0.0.1");
+	if (built == RRC_OK && f->max_inflight_appends != 0) {
+		built = rrc_found_settings_set_max_inflight_appends(settings, f->max_inflight_appends);
 	}
 
-	rrc_options_t *o = NULL;
+	if (built == RRC_OK && f->max_frame_bytes != 0) {
+		built = rrc_found_settings_set_max_frame_bytes(settings, f->max_frame_bytes);
+	}
 
-	if (rrc_options_new(&o) != RRC_OK ||
-	    rrc_options_set_tls(o, cl->admin_cert, cl->admin_key, cl->node_ca) != RRC_OK) {
-		fprintf(stderr, "rr_bench: founding: cannot set the connection options\n");
+	if (built == RRC_OK) {
+		built = rrc_node_addrs_new(&list);
+	}
+
+	for (uint32_t i = 0; built == RRC_OK && i < cl->nodes; i++) {
+		built = rrc_node_addrs_add(list, "127.0.0.1", cl->cfgs[i].global.listen_port);
+	}
+
+	if (built == RRC_OK) {
+		built = rrc_options_new(&o);
+	}
+
+	if (built == RRC_OK) {
+		built = rrc_options_set_tls(o, cl->admin_cert, cl->admin_key, cl->node_ca);
+	}
+
+	if (built != RRC_OK) {
+		fprintf(stderr, "rr_bench: founding: cannot build the requests: %s\n", rrc_strerror(built));
 		rc = 1;
 	}
 
 	for (uint32_t i = 0; i < cl->nodes && rc == 0; i++) {
-		rrc_status_t st = rrc_options_set_node(o, "127.0.0.1", list[i].port);
+		uint16_t port = cl->cfgs[i].global.listen_port;
+		rrc_status_t st = rrc_options_set_node(o, "127.0.0.1", port);
 
 		if (st == RRC_OK) {
 			st = rrc_connect(o, &conn[i]);
 		}
 
 		if (st == RRC_OK) {
-			st = rrc_found_prepare(conn[i], f->voters, &f->settings, list, cl->nodes, &digest[i]);
+			st = rrc_found_prepare(conn[i], f->voters, settings, list, &digest[i]);
 		}
 
 		if (st != RRC_OK) {
-			fprintf(stderr, "rr_bench: founding: node 127.0.0.1:%u answered %s\n",
-			        (unsigned) list[i].port, rrc_strerror(st));
+			fprintf(stderr, "rr_bench: founding: node 127.0.0.1:%u answered %s\n", (unsigned) port,
+			        rrc_strerror(st));
 			rc = 1;
 		}
 	}
@@ -145,7 +164,7 @@ static void *found_work(void *arg)
 
 		if (st != RRC_OK) {
 			fprintf(stderr, "rr_bench: founding: the commit on 127.0.0.1:%u answered %s\n",
-			        (unsigned) list[i].port, rrc_strerror(st));
+			        (unsigned) cl->cfgs[i].global.listen_port, rrc_strerror(st));
 			rc = 1;
 		}
 	}
@@ -155,6 +174,8 @@ static void *found_work(void *arg)
 	}
 
 	rrc_options_free(o);
+	rrc_node_addrs_free(list);
+	rrc_found_settings_free(settings);
 
 	f->rc = rc;
 	atomic_store(&f->done, 1);
@@ -265,15 +286,8 @@ static rr_status_t found(bench_cluster_t *cl, const bench_replicate_t *c)
 	memset(&f, 0, sizeof(f));
 	f.cl = cl;
 	f.voters = cl->voters;
-	rrc_cluster_settings_default(&f.settings);
-
-	if (c->max_inflight_appends != 0) {
-		f.settings.max_inflight_appends = c->max_inflight_appends;
-	}
-
-	if (c->max_frame_bytes != 0) {
-		f.settings.max_frame_bytes = c->max_frame_bytes;
-	}
+	f.max_inflight_appends = c->max_inflight_appends;
+	f.max_frame_bytes = c->max_frame_bytes;
 
 	if (rr_thread_create(&f.thread, found_work, &f) != RR_OK) {
 		return RR_ERR_IO;

@@ -29,7 +29,7 @@ static void usage(FILE *to)
 	cli_conn_opts_usage(to);
 }
 
-static int plan_drop(void *ctx, const rrc_acl_rule_t *rules, size_t count, rrc_acl_row_t *rows,
+static int plan_drop(void *ctx, const rrc_acl_rule_t *rules, size_t count, acl_row_t *rows,
                      size_t *rows_n)
 {
 	const drop_ctx_t *d = ctx;
@@ -121,7 +121,7 @@ int acl_drop(int argc, char **argv)
 
 	d.principal = argv[optind];
 
-	rrc_acl_changed_t done = {0, 0};
+	acl_done_t done = {0, 0};
 	rrc_acl_rule_t *before = NULL;
 	size_t before_n = 0;
 	rrc_conn_t *c = NULL;
