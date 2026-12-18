@@ -29,19 +29,20 @@ static void usage(FILE *to)
 	cli_conn_opts_usage(to);
 }
 
-static int plan_drop(void *ctx, const rrc_acl_rule_t *rules, size_t count, acl_row_t *rows,
-                     size_t *rows_n)
+static int plan_drop(void *ctx, const rrc_acl_list_t *rules, acl_row_t *rows, size_t *rows_n)
 {
 	const drop_ctx_t *d = ctx;
 	size_t own = 0;
 	int own_admin = 0;
 	int other_admin = 0;
 
-	for (size_t i = 0; i < count; i++) {
-		if (strcmp(rules[i].principal, d->principal) == 0) {
+	for (size_t i = 0; i < rrc_acl_list_count(rules); i++) {
+		const rrc_acl_rule_t *r = rrc_acl_list_at(rules, i);
+
+		if (strcmp(r->principal, d->principal) == 0) {
 			own++;
-			own_admin |= acl_full_admin(&rules[i]);
-		} else if (acl_full_admin(&rules[i])) {
+			own_admin |= acl_full_admin(r);
+		} else if (acl_full_admin(r)) {
 			other_admin = 1;
 		}
 	}
@@ -64,9 +65,10 @@ static int plan_drop(void *ctx, const rrc_acl_rule_t *rules, size_t count, acl_r
 		fputs("warning: this removes the last rule that gives full admin\n", stderr);
 	}
 
-	memset(&rows[0], 0, sizeof(rows[0]));
 	rows[0].op = RRC_ACL_REMOVE_PRINCIPAL;
-	snprintf(rows[0].rule.principal, sizeof(rows[0].rule.principal), "%s", d->principal);
+	rows[0].rule.principal = d->principal;
+	rows[0].rule.topic = "";
+	rows[0].rule.actions = 0;
 	*rows_n = 1;
 	return 0;
 }
@@ -122,8 +124,7 @@ int acl_drop(int argc, char **argv)
 	d.principal = argv[optind];
 
 	acl_done_t done = {0, 0};
-	rrc_acl_rule_t *before = NULL;
-	size_t before_n = 0;
+	rrc_acl_list_t *before = NULL;
 	rrc_conn_t *c = NULL;
 	int rc = cli_connect("rr_acl", &conn, &c);
 
@@ -131,20 +132,20 @@ int acl_drop(int argc, char **argv)
 		return rc;
 	}
 
-	rc = acl_apply("rr_acl", &c, NULL, plan_drop, &d, &done, &before, &before_n);
+	rc = acl_apply("rr_acl", &c, NULL, plan_drop, &d, &done, &before);
 
 	if (rc == CLI_EXIT_OK) {
 		printf("removed the rules of %s (ACL version %llu, log index %llu):\n", d.principal,
 		       (unsigned long long) done.version, (unsigned long long) done.log_index);
 
-		acl_print_principal(stdout, before, before_n, d.principal);
+		acl_print_principal(stdout, before, d.principal);
 
 		fputs("note: open connections of the principal stay open, and its certificate stays valid "
 		      "until it expires\n",
 		      stderr);
 	}
 
-	rrc_acl_free(before);
+	rrc_acl_list_free(before);
 	rrc_close(c);
 	return rc;
 }

@@ -1,8 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
-#include <string.h>
-
 #include "client_conn_internal.h"
+#include "client_list_internal.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/net/client_frame.h"
 
@@ -40,7 +39,6 @@ void rrci_node_copy(const rr_net_node_row_t *r, rrc_node_t *out)
 	out->reasons = r->reasons;
 	out->report_age_ms = r->age_ms;
 	out->port = r->port;
-	memcpy(out->host, r->host, sizeof(out->host));
 }
 
 static rrc_status_t list_request(rrc_conn_t *c, rr_net_node_list_ok_t *ok)
@@ -100,44 +98,74 @@ rrc_status_t rrc_cluster_settings(rrc_conn_t *c, const rrc_cluster_settings_t **
 	return rc;
 }
 
-rrc_status_t rrc_node_list(rrc_conn_t *c, rrc_node_t **nodes, size_t *count)
+struct rrc_node_list {
+	size_t count;
+	rrc_node_t *items;
+};
+
+rrc_status_t rrc_node_list(rrc_conn_t *c, rrc_node_list_t **out)
 {
 	rr_net_node_list_ok_t ok;
+	rrci_block_t b;
 
-	if (c == NULL || nodes == NULL || count == NULL) {
+	if (out != NULL) {
+		*out = NULL;
+	}
+
+	if (c == NULL || out == NULL) {
 		return RRC_ERR_ARG;
 	}
 
 	rrc_status_t rc = list_request(c, &ok);
 
+	if (rc == RRC_OK) {
+		rc = rrci_list_begin(&b, sizeof(rrc_node_list_t), ok.count, sizeof(rrc_node_t));
+	}
+
 	if (rc != RRC_OK) {
 		return rc;
 	}
 
-	*nodes = NULL;
-	*count = ok.count;
+	size_t items = rrci_list_items_offset(sizeof(rrc_node_list_t));
 
-	if (ok.count == 0) {
-		return RRC_OK;
+	for (uint32_t i = 0; rc == RRC_OK && i < ok.count; i++) {
+		rc = rrci_list_put_str(&b, ok.rows[i].host, RRC_NODE_HOST_MAX);
 	}
 
-	rrc_node_t *out = rr_zalloc(RR_MEM_CLIENT, ok.count, sizeof(*out));
-
-	if (out == NULL) {
-		return RRC_ERR_NOMEM;
+	if (rc != RRC_OK) {
+		rrci_list_drop(&b);
+		return rc;
 	}
+
+	unsigned char *base = rrci_list_end(&b);
+	rrc_node_list_t *list = (rrc_node_list_t *) (void *) base;
+	rrci_walk_t w = {base, items + ok.count * sizeof(rrc_node_t)};
+
+	list->count = ok.count;
+	list->items = (rrc_node_t *) (void *) (base + items);
 
 	for (uint32_t i = 0; i < ok.count; i++) {
-		rrci_node_copy(&ok.rows[i], &out[i]);
+		rrci_node_copy(&ok.rows[i], &list->items[i]);
+		list->items[i].host = rrci_walk_str(&w);
 	}
 
-	*nodes = out;
+	*out = list;
 	return RRC_OK;
 }
 
-void rrc_node_free(rrc_node_t *nodes)
+size_t rrc_node_list_count(const rrc_node_list_t *list)
 {
-	rr_free(nodes);
+	return list != NULL ? list->count : 0;
+}
+
+const rrc_node_t *rrc_node_list_at(const rrc_node_list_t *list, size_t i)
+{
+	return list != NULL && i < list->count ? &list->items[i] : NULL;
+}
+
+void rrc_node_list_free(rrc_node_list_t *list)
+{
+	rr_free(list);
 }
 
 rrc_status_t rrc_set_setting(rrc_conn_t *c, uint16_t key, uint64_t value, int *restart)

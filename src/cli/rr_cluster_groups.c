@@ -5,7 +5,12 @@
 #include "cli_common.h"
 #include "rr_cluster.h"
 
-static void print_group(rrc_group_t *g)
+static const rrc_node_t *member_row(const void *from, size_t i)
+{
+	return rrc_group_member(from, i);
+}
+
+static void print_group(const rrc_group_t *g)
 {
 	char leader[RRC_NODE_HOST_MAX + 16];
 	char topics[32] = "";
@@ -37,35 +42,36 @@ static void print_group(rrc_group_t *g)
 	       g->degraded ? "degraded" : "ok", g->transferring ? ", leader transfer running" : "");
 
 	if (g->member_count > 0) {
-		cluster_print_nodes(g->members, g->member_count, true);
+		cluster_print_nodes(member_row, g, g->member_count, true);
 	}
 }
 
 int cluster_list_groups(rrc_conn_t **c)
 {
-	rrc_group_t *groups = NULL;
-	size_t count = 0;
+	rrc_group_list_t *groups = NULL;
 	int exit_code = 0;
 	rrc_status_t st = RRC_OK;
 
-	CLI_RETRY(st, *c, rrc_group_list(*c, &groups, &count));
+	CLI_RETRY(st, *c, rrc_group_list(*c, &groups));
 
 	if (st != RRC_OK) {
 		return cli_report("rr_cluster", *c, st);
 	}
 
-	for (size_t i = 0; i < count; i++) {
+	for (size_t i = 0; i < rrc_group_list_count(groups); i++) {
+		const rrc_group_t *g = rrc_group_list_at(groups, i);
+
 		if (i > 0) {
 			printf("\n");
 		}
 
-		print_group(&groups[i]);
+		print_group(g);
 
-		if (groups[i].degraded) {
+		if (g->degraded) {
 			exit_code = CLI_EXIT_DEGRADED;
 		}
 	}
 
-	rrc_group_free(groups);
+	rrc_group_list_free(groups);
 	return exit_code;
 }

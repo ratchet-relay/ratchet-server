@@ -162,15 +162,14 @@ static int create_topic(rrc_conn_t *c, const char *name, const tc_topic_t *t)
 
 static uint64_t message_count(rrc_conn_t *c, const char *name)
 {
-	rrc_topic_info_t *t = NULL;
-	size_t n = 0;
+	rrc_topic_list_t *t = NULL;
 	uint64_t count = 0;
 
-	if (rrc_topic_list(c, name, &t, &n) == RRC_OK && n == 1) {
-		count = t[0].messages;
+	if (rrc_topic_list(c, name, &t) == RRC_OK && rrc_topic_list_count(t) == 1) {
+		count = rrc_topic_list_at(t, 0)->messages;
 	}
 
-	rrc_topic_free(t);
+	rrc_topic_list_free(t);
 	return count;
 }
 
@@ -225,8 +224,7 @@ static int test_headers(rrc_conn_t *a, uint16_t port)
 	char name33[RRC_HEADER_NAME_MAX + 2u];
 	char value513[RRC_HEADER_VALUE_MAX + 2u];
 	char args[2048];
-	rrc_acl_rule_t *rules = NULL;
-	size_t count = 0;
+	rrc_acl_list_t *rules = NULL;
 	uint64_t version = 0;
 	tc_acl_row_t row = {.op = RRC_ACL_ADD};
 	rrc_options_t *o = options(port, "user");
@@ -240,8 +238,8 @@ static int test_headers(rrc_conn_t *a, uint16_t port)
 
 	CHECK(create_topic(a, "pub_hdr", NULL) == 0);
 	CHECK(create_topic(a, "pub_hdr_none", NULL) == 0);
-	CHECK(rrc_acl_list(a, NULL, &rules, &count, &version) == RRC_OK);
-	rrc_acl_free(rules);
+	CHECK(rrc_acl_list(a, NULL, &rules, &version) == RRC_OK);
+	rrc_acl_list_free(rules);
 	snprintf(row.rule.principal, sizeof(row.rule.principal), "%s", TC_USER);
 	snprintf(row.rule.topic, sizeof(row.rule.topic), "pub_hdr*");
 	row.rule.actions = RRC_ACL_PUBLISH | RRC_ACL_CONSUME;
@@ -333,8 +331,7 @@ static int test_publish(void)
 	rrc_options_t *o = options(tc_ports[0], "admin");
 	rrc_conn_t *a = NULL;
 	tc_topic_t small = {.max_message_bytes = 16, .encryption = RRC_ENC_OFF};
-	rrc_acl_rule_t *rules = NULL;
-	size_t count = 0;
+	rrc_acl_list_t *rules = NULL;
 	uint64_t version = 0;
 	tc_acl_row_t row = {.op = RRC_ACL_ADD};
 	int leader;
@@ -347,8 +344,8 @@ static int test_publish(void)
 	CHECK(create_topic(a, "pub_orders", NULL) == 0);
 	CHECK(create_topic(a, "pub_tiny", &small) == 0);
 
-	CHECK(rrc_acl_list(a, NULL, &rules, &count, &version) == RRC_OK);
-	rrc_acl_free(rules);
+	CHECK(rrc_acl_list(a, NULL, &rules, &version) == RRC_OK);
+	rrc_acl_list_free(rules);
 	snprintf(row.rule.principal, sizeof(row.rule.principal), "%s", TC_USER);
 	snprintf(row.rule.topic, sizeof(row.rule.topic), "pub_*");
 	row.rule.actions = RRC_ACL_PUBLISH;

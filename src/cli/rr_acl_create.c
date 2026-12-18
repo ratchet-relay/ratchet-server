@@ -82,8 +82,7 @@ int acl_create(int argc, char **argv)
 	const char *principal = argv[optind];
 	acl_grant_plan_t plan = {principal, grants, n};
 	acl_done_t done = {0, 0};
-	rrc_acl_rule_t *before = NULL;
-	size_t before_n = 0;
+	rrc_acl_list_t *before = NULL;
 	rrc_conn_t *c = NULL;
 	int rc = cli_connect("rr_acl", &conn, &c);
 
@@ -91,7 +90,7 @@ int acl_create(int argc, char **argv)
 		return rc;
 	}
 
-	rc = acl_apply("rr_acl", &c, principal, acl_plan_grants, &plan, &done, &before, &before_n);
+	rc = acl_apply("rr_acl", &c, principal, acl_plan_grants, &plan, &done, &before);
 
 	if (rc == CLI_EXIT_OK && done.log_index == 0) {
 		printf("no change: %s already has these rules (ACL version %llu)\n", principal,
@@ -101,7 +100,7 @@ int acl_create(int argc, char **argv)
 		       (unsigned long long) done.version, (unsigned long long) done.log_index);
 	}
 
-	rrc_acl_free(before);
+	rrc_acl_list_free(before);
 	rrc_close(c);
 	return rc;
 }

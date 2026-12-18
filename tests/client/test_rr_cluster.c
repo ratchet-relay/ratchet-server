@@ -309,8 +309,7 @@ static int resolve_txn(void)
 	rrc_options_t *o = NULL;
 	tc_topic_t topic = {.partitions = 1};
 	tc_acl_row_t row = {.op = RRC_ACL_ADD};
-	rrc_acl_rule_t *rules = NULL;
-	size_t count = 0;
+	rrc_acl_list_t *rules = NULL;
 	uint64_t version = 0;
 	uint64_t stuck = 0;
 	uint64_t done = 0;
@@ -332,8 +331,8 @@ static int resolve_txn(void)
 	snprintf(row.rule.principal, sizeof(row.rule.principal), "%s", TC_USER);
 	snprintf(row.rule.topic, sizeof(row.rule.topic), "txn");
 	row.rule.actions = RRC_ACL_PUBLISH;
-	CHECK(rrc_acl_list(c, NULL, &rules, &count, &version) == RRC_OK);
-	rrc_acl_free(rules);
+	CHECK(rrc_acl_list(c, NULL, &rules, &version) == RRC_OK);
+	rrc_acl_list_free(rules);
 	CHECK(tc_acl_change(c, version, &row, 1, NULL) == RRC_OK);
 	CHECK(tc_wait_allowed(TC_USER, "txn", RRC_ACL_PUBLISH) == 0);
 	CHECK(rrc_txn_abort(c, 1, 0) == RRC_ERR_ARG && rrc_txn_abort(c, 0, 1) == RRC_ERR_ARG);
@@ -749,10 +748,56 @@ static int first_row_slot(void)
 	return -1;
 }
 
+/* 1 when the node rows in OUT (address, role, voting, health, id) come in rising id order. */
+static int ids_ascending(void)
+{
+	char buf[4096];
+	FILE *f = fopen(OUT, "r");
+	size_t n;
+	long last = 0;
+	int rows = 0;
+
+	if (f == NULL) {
+		return 0;
+	}
+
+	n = fread(buf, 1, sizeof(buf) - 1, f);
+	buf[n] = '\0';
+	fclose(f);
+
+	for (char *line = strtok(buf, "\n"); line != NULL; line = strtok(NULL, "\n")) {
+		const char *p = line;
+		char *end = NULL;
+
+		if (strncmp(line, "127.0.0.1:", 10) != 0 && strncmp(line, "(this node)", 11) != 0) {
+			continue;
+		}
+
+		/* The id is the fifth column; "(this node)" holds one space. */
+		p += line[0] == '(' ? 11 : strcspn(line, " ");
+
+		for (int col = 1; col < 4; col++) {
+			p += strspn(p, " ");
+			p += strcspn(p, " ");
+		}
+
+		long id = strtol(p, &end, 10);
+
+		if (end == p || id <= last) {
+			return 0;
+		}
+
+		last = id;
+		rows++;
+	}
+
+	return rows == TC_NODES;
+}
+
 /* The worst node decides the exit code of list-nodes, not the last row. */
 static int first_row_degraded(void)
 {
-	CHECK(wait_output(0, "list-nodes", 0, "ok") == 0);
+	CHECK(wait_output(0, "list-nodes", 0, "ok") == 0 && ids_ascending());
 
 	int slot = first_row_slot();
 	int asker = (slot + 1) % TC_NODES;

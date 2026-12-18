@@ -41,7 +41,7 @@ static void rm_tree(const char *path);
 
 static rr_status_t rm_visit(const char *name, void *ctx)
 {
-	char path[256];
+	char path[1024];
 
 	snprintf(path, sizeof(path), "%s/%s", (const char *) ctx, name);
 
@@ -54,7 +54,7 @@ static rr_status_t rm_visit(const char *name, void *ctx)
 
 static void rm_tree(const char *path)
 {
-	char base[256];
+	char base[1024];
 
 	snprintf(base, sizeof(base), "%s", path);
 

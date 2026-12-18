@@ -36,16 +36,16 @@ int acl_pattern_ok(const char *pattern, size_t max);
 /* "publish,consume" for a set of action bits. out has at least 32 bytes. */
 const char *acl_actions_text(uint8_t actions, char *out);
 
-void acl_print_rules(FILE *to, const rrc_acl_rule_t *rules, size_t count);
-
 /* Print the rules whose principal pattern equals principal, or "(no rules)". */
-void acl_print_principal(FILE *to, const rrc_acl_rule_t *rules, size_t count,
-                         const char *principal);
+void acl_print_principal(FILE *to, const rrc_acl_list_t *rules, const char *principal);
 
 /* True when the rule gives admin on the topic pattern "*". */
 int acl_full_admin(const rrc_acl_rule_t *rule);
 
-/* A row of a planned change; acl_apply turns the rows into a library batch. */
+/*
+ * A row of a planned change; acl_apply turns the rows into a library batch. The strings of the
+ * rule belong to the command line or to the list that the plan read.
+ */
 typedef struct acl_row {
 	uint8_t op; /* RRC_ACL_ADD, RRC_ACL_REMOVE or RRC_ACL_REMOVE_PRINCIPAL */
 	rrc_acl_rule_t rule;
@@ -68,20 +68,18 @@ typedef struct acl_grant_plan {
  * Fill the rows of a change from the rules that the server holds now. Returns 0 to send the rows
  * (*rows_n is set), or a CLI_EXIT_* code to stop: the function has printed its own message.
  */
-typedef int (*acl_plan_fn)(void *ctx, const rrc_acl_rule_t *rules, size_t count, acl_row_t *rows,
-                           size_t *rows_n);
+typedef int (*acl_plan_fn)(void *ctx, const rrc_acl_list_t *rules, acl_row_t *rows, size_t *rows_n);
 
 /* An acl_plan_fn for an acl_grant_plan_t. */
-int acl_plan_grants(void *ctx, const rrc_acl_rule_t *rules, size_t count, acl_row_t *rows,
-                    size_t *rows_n);
+int acl_plan_grants(void *ctx, const rrc_acl_list_t *rules, acl_row_t *rows, size_t *rows_n);
 
 /*
  * Read the rules (filter NULL reads all of them), plan the change on them, send it with the version
  * that was read, and read again when the table changed in between. On CLI_EXIT_OK, *out says what
  * the server did, and *before holds the rules that were read for the plan (the caller frees it with
- * rrc_acl_free). Prints the reason to stderr on failure. *c may change: see CLI_RETRY.
+ * rrc_acl_list_free). Prints the reason to stderr on failure. *c may change: see CLI_RETRY.
  */
 int acl_apply(const char *prog, rrc_conn_t **c, const char *filter, acl_plan_fn plan, void *ctx,
-              acl_done_t *out, rrc_acl_rule_t **before, size_t *before_n);
+              acl_done_t *out, rrc_acl_list_t **before);
 
 #endif

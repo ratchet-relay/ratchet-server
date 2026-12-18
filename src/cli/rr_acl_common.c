@@ -104,34 +104,23 @@ const char *acl_actions_text(uint8_t actions, char *out)
 	return out;
 }
 
-void acl_print_rules(FILE *to, const rrc_acl_rule_t *rules, size_t count)
-{
-	if (count == 0) {
-		fputs("  (no rules)\n", to);
-		return;
-	}
-
-	for (size_t i = 0; i < count; i++) {
-		char text[32];
-
-		fprintf(to, "  %s  %s  %s\n", rules[i].principal, rules[i].topic,
-		        acl_actions_text(rules[i].actions, text));
-	}
-}
-
-void acl_print_principal(FILE *to, const rrc_acl_rule_t *rules, size_t count, const char *principal)
+void acl_print_principal(FILE *to, const rrc_acl_list_t *rules, const char *principal)
 {
 	size_t shown = 0;
 
-	for (size_t i = 0; i < count; i++) {
-		if (strcmp(rules[i].principal, principal) == 0) {
-			acl_print_rules(to, &rules[i], 1);
+	for (size_t i = 0; i < rrc_acl_list_count(rules); i++) {
+		const rrc_acl_rule_t *r = rrc_acl_list_at(rules, i);
+		char text[32];
+
+		if (strcmp(r->principal, principal) == 0) {
+			fprintf(to, "  %s  %s  %s\n", r->principal, r->topic,
+			        acl_actions_text(r->actions, text));
 			shown++;
 		}
 	}
 
 	if (shown == 0) {
-		acl_print_rules(to, NULL, 0);
+		fputs("  (no rules)\n", to);
 	}
 }
 
@@ -140,20 +129,17 @@ int acl_full_admin(const rrc_acl_rule_t *rule)
 	return (rule->actions & RRC_ACL_ADMIN) != 0 && strcmp(rule->topic, "*") == 0;
 }
 
-int acl_plan_grants(void *ctx, const rrc_acl_rule_t *rules, size_t count, acl_row_t *rows,
-                    size_t *rows_n)
+int acl_plan_grants(void *ctx, const rrc_acl_list_t *rules, acl_row_t *rows, size_t *rows_n)
 {
 	const acl_grant_plan_t *p = ctx;
 
 	ACL_UNUSED(rules);
-	ACL_UNUSED(count);
 
 	for (size_t i = 0; i < p->count; i++) {
-		memset(&rows[i], 0, sizeof(rows[i]));
 		rows[i].op = p->grants[i].op;
 		rows[i].rule.actions = p->grants[i].actions;
-		snprintf(rows[i].rule.principal, sizeof(rows[i].rule.principal), "%s", p->principal);
-		snprintf(rows[i].rule.topic, sizeof(rows[i].rule.topic), "%s", p->grants[i].topic);
+		rows[i].rule.principal = p->principal;
+		rows[i].rule.topic = p->grants[i].topic;
 	}
 
 	*rows_n = p->count;
@@ -181,27 +167,26 @@ static rrc_status_t build_batch(const acl_row_t *rows, size_t rows_n, rrc_acl_ba
 }
 
 int acl_apply(const char *prog, rrc_conn_t **c, const char *filter, acl_plan_fn plan, void *ctx,
-              acl_done_t *out, rrc_acl_rule_t **before, size_t *before_n)
+              acl_done_t *out, rrc_acl_list_t **before)
 {
 	static acl_row_t rows[RRC_ACL_BATCH_MAX];
 
 	for (int attempt = 0; attempt < APPLY_ATTEMPTS; attempt++) {
-		rrc_acl_rule_t *rules = NULL;
-		size_t count = 0;
+		rrc_acl_list_t *rules = NULL;
 		size_t rows_n = 0;
 		uint64_t version = 0;
 		rrc_status_t st = RRC_OK;
 
-		CLI_RETRY(st, *c, rrc_acl_list(*c, filter, &rules, &count, &version));
+		CLI_RETRY(st, *c, rrc_acl_list(*c, filter, &rules, &version));
 
 		if (st != RRC_OK) {
 			return cli_report(prog, *c, st);
 		}
 
-		int rc = plan(ctx, rules, count, rows, &rows_n);
+		int rc = plan(ctx, rules, rows, &rows_n);
 
 		if (rc != 0) {
-			rrc_acl_free(rules);
+			rrc_acl_list_free(rules);
 			return rc;
 		}
 
@@ -220,11 +205,10 @@ int acl_apply(const char *prog, rrc_conn_t **c, const char *filter, acl_plan_fn 
 			out->version = done->version;
 			out->log_index = done->log_index;
 			*before = rules;
-			*before_n = count;
 			return CLI_EXIT_OK;
 		}
 
-		rrc_acl_free(rules);
+		rrc_acl_list_free(rules);
 
 		if (st != RRC_ERR_SERVER || rrc_last_server_error(*c) != RRC_SRV_ACL_VERSION) {
 			return cli_report(prog, *c, st);

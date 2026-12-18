@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "client_conn_internal.h"
+#include "client_list_internal.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/net/client_frame.h"
 
@@ -27,7 +28,7 @@ static rrc_status_t read_rule(rrc_conn_t *c, const char *principal, uint32_t ind
 {
 	rr_net_acl_list_t m;
 	uint8_t body[RR_NET_ACL_LIST_FIXED + RR_NET_ACL_PRINCIPAL_MAX];
-	uint8_t reply[RRC_REPLY_MAX];
+	uint8_t reply[RR_NET_CLIENT_REPLY_MAX];
 	size_t len = 0;
 	size_t rlen = 0;
 
@@ -50,11 +51,40 @@ static rrc_status_t read_rule(rrc_conn_t *c, const char *principal, uint32_t ind
 	return rr_net_acl_rule_decode(reply, rlen, out) == RR_OK ? RRC_OK : RRC_ERR_PROTOCOL;
 }
 
+struct rrc_acl_list {
+	size_t count;
+	rrc_acl_rule_t *items;
+};
+
+static rrc_acl_rule_t *rule_at(const rrci_block_t *b, size_t i)
+{
+	return (rrc_acl_rule_t *) (void *) (b->base + rrci_list_items_offset(sizeof(rrc_acl_list_t))) +
+	       i;
+}
+
+static rrc_acl_list_t *link_rules(unsigned char *base, size_t total)
+{
+	rrc_acl_list_t *list = (rrc_acl_list_t *) (void *) base;
+	size_t items = rrci_list_items_offset(sizeof(*list));
+	rrci_walk_t w = {base, items + total * sizeof(rrc_acl_rule_t)};
+
+	list->count = total;
+	list->items = (rrc_acl_rule_t *) (void *) (base + items);
+
+	for (size_t i = 0; i < total; i++) {
+		list->items[i].principal = rrci_walk_str(&w);
+		list->items[i].topic = rrci_walk_str(&w);
+	}
+
+	return list;
+}
+
 /* One pass over the table. *stale is set when the version or the total moved during the pass. */
-static rrc_status_t read_pass(rrc_conn_t *c, const char *principal, rrc_acl_rule_t **rules,
-                              size_t *count, uint64_t *version, int *stale)
+static rrc_status_t read_pass(rrc_conn_t *c, const char *principal, rrc_acl_list_t **out,
+                              uint64_t *version, int *stale)
 {
 	rr_net_acl_rule_t r;
+	rrci_block_t b;
 	rrc_status_t rc = read_rule(c, principal, 0, &r);
 
 	if (rc != RRC_OK) {
@@ -63,61 +93,69 @@ static rrc_status_t read_pass(rrc_conn_t *c, const char *principal, rrc_acl_rule
 
 	uint64_t v = r.version;
 	uint32_t total = r.total;
-	rrc_acl_rule_t *list = NULL;
 
-	if (total > 0) {
-		list = rr_zalloc(RR_MEM_CLIENT, total, sizeof(*list));
+	rc = rrci_list_begin(&b, sizeof(rrc_acl_list_t), total, sizeof(rrc_acl_rule_t));
+	*stale = 0;
 
-		if (list == NULL) {
-			return RRC_ERR_NOMEM;
-		}
-	}
-
-	for (uint32_t i = 0; i < total; i++) {
+	for (uint32_t i = 0; rc == RRC_OK && i < total; i++) {
 		if (i > 0) {
 			rc = read_rule(c, principal, i, &r);
 		}
 
 		if (rc != RRC_OK) {
-			rr_free(list);
-			return rc;
+			break;
 		}
 
 		if (r.version != v || r.total != total) {
-			rr_free(list);
 			*stale = 1;
-			return RRC_OK;
+			break;
 		}
 
 		if (r.actions == 0 || r.index != i) {
-			rr_free(list);
-			return RRC_ERR_PROTOCOL;
+			rc = RRC_ERR_PROTOCOL;
+			break;
 		}
 
-		snprintf(list[i].principal, sizeof(list[i].principal), "%s", r.principal);
-		snprintf(list[i].topic, sizeof(list[i].topic), "%s", r.topic);
-		list[i].actions = r.actions;
+		rc = rrci_list_put_str(&b, r.principal, RRC_ACL_PRINCIPAL_MAX);
+
+		if (rc == RRC_OK) {
+			rc = rrci_list_put_str(&b, r.topic, RRC_ACL_TOPIC_MAX);
+		}
+
+		if (rc == RRC_OK) {
+			rule_at(&b, i)->actions = r.actions;
+		}
 	}
 
-	*stale = 0;
-	*rules = list;
-	*count = total;
-	*version = v;
+	if (rc != RRC_OK || *stale) {
+		rrci_list_drop(&b);
+		return rc;
+	}
+
+	*out = link_rules(rrci_list_end(&b), total);
+
+	if (version != NULL) {
+		*version = v;
+	}
+
 	return RRC_OK;
 }
 
-rrc_status_t rrc_acl_list(rrc_conn_t *c, const char *principal, rrc_acl_rule_t **rules,
-                          size_t *count, uint64_t *version)
+rrc_status_t rrc_acl_list(rrc_conn_t *c, const char *principal, rrc_acl_list_t **out,
+                          uint64_t *version)
 {
-	if (c == NULL || rules == NULL || count == NULL || version == NULL ||
+	if (out != NULL) {
+		*out = NULL;
+	}
+
+	if (c == NULL || out == NULL ||
 	    (principal != NULL && principal[0] != '\0' && !rr_acl_principal_valid(principal))) {
 		return RRC_ERR_ARG;
 	}
 
 	for (unsigned attempt = 0; attempt < LIST_ATTEMPTS; attempt++) {
 		int stale = 0;
-		rrc_status_t rc =
-		    read_pass(c, principal == NULL ? "" : principal, rules, count, version, &stale);
+		rrc_status_t rc = read_pass(c, principal == NULL ? "" : principal, out, version, &stale);
 
 		if (rc != RRC_OK || !stale) {
 			return rc;
@@ -128,9 +166,19 @@ rrc_status_t rrc_acl_list(rrc_conn_t *c, const char *principal, rrc_acl_rule_t *
 	return RRC_ERR_SERVER;
 }
 
-void rrc_acl_free(rrc_acl_rule_t *rules)
+size_t rrc_acl_list_count(const rrc_acl_list_t *list)
 {
-	rr_free(rules);
+	return list != NULL ? list->count : 0;
+}
+
+const rrc_acl_rule_t *rrc_acl_list_at(const rrc_acl_list_t *list, size_t i)
+{
+	return list != NULL && i < list->count ? &list->items[i] : NULL;
+}
+
+void rrc_acl_list_free(rrc_acl_list_t *list)
+{
+	rr_free(list);
 }
 
 rrc_status_t rrc_acl_change(rrc_conn_t *c, uint64_t expected_version, const rrc_acl_batch_t *batch,

@@ -72,8 +72,7 @@ static int topic_ext(int argc, char **argv, int enable)
 	const rrc_topic_ext_info_t *plan = NULL;
 	const rrc_topic_ext_info_t *done = NULL;
 	int force = 0;
-	rrc_topic_info_t *topics = NULL;
-	size_t count = 0;
+	rrc_topic_list_t *topics = NULL;
 	rrc_conn_t *c = NULL;
 	int dry_run = 0;
 	int code;
@@ -159,22 +158,24 @@ static int topic_ext(int argc, char **argv, int enable)
 
 	/* A follower may answer the list with an old version: read once more from the leader. */
 	for (int attempt = 0; attempt < 2; attempt++) {
-		rrc_topic_free(topics);
+		rrc_topic_list_free(topics);
 		topics = NULL;
-		CLI_RETRY(st, c, rrc_topic_list(c, name, &topics, &count));
+		CLI_RETRY(st, c, rrc_topic_list(c, name, &topics));
 
 		if (st != RRC_OK) {
 			rc = cli_report("rr_topic", c, st);
 			goto out;
 		}
 
-		if (count != 1 || strcmp(topics[0].name, name) != 0) {
+		if (rrc_topic_list_count(topics) != 1 ||
+		    strcmp(rrc_topic_list_at(topics, 0)->name, name) != 0) {
 			fprintf(stderr, "rr_topic: no topic named %s that you may see\n", name);
 			rc = CLI_EXIT_FAIL;
 			goto out;
 		}
 
-		st = rrc_topic_ext_change_set_expected_version(change, topics[0].ext_version);
+		st = rrc_topic_ext_change_set_expected_version(change,
+		                                               rrc_topic_list_at(topics, 0)->ext_version);
 
 		if (st == RRC_OK) {
 			CLI_RETRY(st, c, rrc_topic_ext(c, name, change, 1, &plan));
@@ -221,7 +222,7 @@ static int topic_ext(int argc, char **argv, int enable)
 
 out:
 	rrc_topic_ext_change_free(change);
-	rrc_topic_free(topics);
+	rrc_topic_list_free(topics);
 	rrc_close(c);
 	return rc;
 }

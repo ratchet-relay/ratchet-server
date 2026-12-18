@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include "cli_common.h"
@@ -27,11 +26,6 @@ static void format_duration(uint64_t ms, char *out, size_t cap)
 	}
 
 	snprintf(out, cap, "%llums", (unsigned long long) ms);
-}
-
-static int by_name(const void *a, const void *b)
-{
-	return strcmp(((const rrc_topic_info_t *) a)->name, ((const rrc_topic_info_t *) b)->name);
 }
 
 static void usage_list(FILE *to)
@@ -135,8 +129,7 @@ int topic_list(int argc, char **argv)
 	cli_conn_opts_t conn;
 	const char *pattern = NULL;
 	rrc_conn_t *c = NULL;
-	rrc_topic_info_t *topics = NULL;
-	size_t count = 0;
+	rrc_topic_list_t *topics = NULL;
 	int rc = parse(argc, argv, usage_list, &conn, 0, &pattern);
 
 	if (rc >= 0) {
@@ -151,28 +144,28 @@ int topic_list(int argc, char **argv)
 
 	rrc_status_t st = RRC_OK;
 
-	CLI_RETRY(st, c, rrc_topic_list(c, pattern, &topics, &count));
+	CLI_RETRY(st, c, rrc_topic_list(c, pattern, &topics));
 
 	if (st != RRC_OK) {
 		rc = cli_report("rr_topic", c, st);
-	} else if (count == 0) {
+	} else if (rrc_topic_list_count(topics) == 0) {
 		fputs("no topics\n", stderr);
 	} else {
-		qsort(topics, count, sizeof(*topics), by_name);
+		rrc_topic_list_sort_by_name(topics);
 		printf("%-40s %10s %14s %9s %12s\n", "NAME", "PARTITIONS", "RETENTION", "ENCRYPTED",
 		       "MESSAGES");
 
-		for (size_t i = 0; i < count; i++) {
+		for (size_t i = 0; i < rrc_topic_list_count(topics); i++) {
+			const rrc_topic_info_t *t = rrc_topic_list_at(topics, i);
 			char ret[32];
 
-			format_duration(topics[i].retention_ms, ret, sizeof(ret));
-			printf("%-40s %10u %14s %9s %12llu\n", topics[i].name, (unsigned) topics[i].partitions,
-			       ret, topics[i].encrypted ? "yes" : "no",
-			       (unsigned long long) topics[i].messages);
+			format_duration(t->retention_ms, ret, sizeof(ret));
+			printf("%-40s %10u %14s %9s %12llu\n", t->name, (unsigned) t->partitions, ret,
+			       t->encrypted ? "yes" : "no", (unsigned long long) t->messages);
 		}
 	}
 
-	rrc_topic_free(topics);
+	rrc_topic_list_free(topics);
 	rrc_close(c);
 	return rc;
 }
@@ -182,8 +175,7 @@ int topic_show(int argc, char **argv)
 	cli_conn_opts_t conn;
 	const char *name = NULL;
 	rrc_conn_t *c = NULL;
-	rrc_topic_info_t *topics = NULL;
-	size_t count = 0;
+	rrc_topic_list_t *topics = NULL;
 	int rc = parse(argc, argv, usage_show, &conn, 1, &name);
 
 	if (rc >= 0) {
@@ -203,15 +195,15 @@ int topic_show(int argc, char **argv)
 
 	rrc_status_t st = RRC_OK;
 
-	CLI_RETRY(st, c, rrc_topic_list(c, name, &topics, &count));
+	CLI_RETRY(st, c, rrc_topic_list(c, name, &topics));
 
 	if (st != RRC_OK) {
 		rc = cli_report("rr_topic", c, st);
-	} else if (count != 1) {
+	} else if (rrc_topic_list_count(topics) != 1) {
 		fprintf(stderr, "rr_topic: no topic %s that you may see\n", name);
 		rc = CLI_EXIT_FAIL;
 	} else {
-		const rrc_topic_info_t *t = &topics[0];
+		const rrc_topic_info_t *t = rrc_topic_list_at(topics, 0);
 		char text[32];
 		char exts[RRC_EXTS_MAX * (RRC_EXT_NAME_MAX + 1u)];
 
@@ -231,7 +223,7 @@ int topic_show(int argc, char **argv)
 		printf("extensions:        %s\n", exts);
 	}
 
-	rrc_topic_free(topics);
+	rrc_topic_list_free(topics);
 	rrc_close(c);
 	return rc;
 }

@@ -214,6 +214,7 @@ rrc_status_t rrci_publish_encode(const rrc_conn_t *c, const char *topic, const u
                                  uint32_t request_id, uint8_t **body, size_t *len);
 
 /* A NODE_LIST_OK or GROUP_INFO member row as the public node row. */
+/* Every field but host, which points into the list that holds the row. */
 void rrci_node_copy(const rr_net_node_row_t *r, rrc_node_t *out);
 
 #endif

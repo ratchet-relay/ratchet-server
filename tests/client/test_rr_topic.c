@@ -438,8 +438,7 @@ static int test_drop(void)
 	rrc_conn_t *c = NULL;
 	tc_acl_row_t rows[2];
 	const rrc_acl_changed_t *done = NULL;
-	rrc_acl_rule_t *rules = NULL;
-	size_t count = 0;
+	rrc_acl_list_t *rules = NULL;
 	uint64_t version = 0;
 	rrt_client_t raw;
 
@@ -452,8 +451,8 @@ static int test_drop(void)
 	rows[1] = rows[0];
 	snprintf(rows[1].rule.topic, sizeof(rows[1].rule.topic), "a*");
 	CHECK(rrc_connect(o, &c) == RRC_OK);
-	CHECK(rrc_acl_list(c, NULL, &rules, &count, &version) == RRC_OK);
-	rrc_acl_free(rules);
+	CHECK(rrc_acl_list(c, NULL, &rules, &version) == RRC_OK);
+	rrc_acl_list_free(rules);
 	CHECK(tc_acl_change(c, version, rows, 2, &done) == RRC_OK);
 	CHECK(tc_wait_allowed(TC_USER, "a1", RRC_ACL_PUBLISH) == 0);
 	rrc_close(c);
@@ -492,9 +491,9 @@ static int test_drop(void)
 
 	/* The exact-name rule went with the topic. The prefix rule stays. */
 	CHECK(rrc_connect(o, &c) == RRC_OK);
-	CHECK(rrc_acl_list(c, TC_USER, &rules, &count, &version) == RRC_OK);
-	CHECK(count == 1 && strcmp(rules[0].topic, "a*") == 0);
-	rrc_acl_free(rules);
+	CHECK(rrc_acl_list(c, TC_USER, &rules, &version) == RRC_OK);
+	CHECK(rrc_acl_list_count(rules) == 1 && strcmp(rrc_acl_list_at(rules, 0)->topic, "a*") == 0);
+	rrc_acl_list_free(rules);
 	rrc_close(c);
 
 	/* A terminal changes nothing: no question, a name typed at one is not read. */
@@ -538,8 +537,7 @@ static int test_sample(void)
 	rrc_options_t *o = conn_options(port, "admin");
 	rrc_conn_t *c = NULL;
 	tc_acl_row_t row;
-	rrc_acl_rule_t *rules = NULL;
-	size_t count = 0;
+	rrc_acl_list_t *rules = NULL;
 	uint64_t version = 0;
 	uint8_t id[RRC_ID_BYTES] = {5, 5, 5};
 
@@ -550,8 +548,8 @@ static int test_sample(void)
 	row.rule.actions = RRC_ACL_PUBLISH;
 	CHECK(run("admin", port, "create-topic --partitions 1 --no-encryption smp") == 0);
 	CHECK(rrc_connect(o, &c) == RRC_OK);
-	CHECK(rrc_acl_list(c, NULL, &rules, &count, &version) == RRC_OK);
-	rrc_acl_free(rules);
+	CHECK(rrc_acl_list(c, NULL, &rules, &version) == RRC_OK);
+	rrc_acl_list_free(rules);
 	CHECK(tc_acl_change(c, version, &row, 1, NULL) == RRC_OK);
 	CHECK(tc_wait_allowed(TC_USER, "smp", RRC_ACL_PUBLISH) == 0);
 	rrc_close(c);
@@ -562,8 +560,8 @@ static int test_sample(void)
 
 	o = conn_options(port, "admin");
 	CHECK(rrc_connect(o, &c) == RRC_OK);
-	CHECK(rrc_acl_list(c, NULL, &rules, &count, &version) == RRC_OK);
-	rrc_acl_free(rules);
+	CHECK(rrc_acl_list(c, NULL, &rules, &version) == RRC_OK);
+	rrc_acl_list_free(rules);
 	row.rule.actions = RRC_ACL_CONSUME;
 	CHECK(tc_acl_change(c, version, &row, 1, NULL) == RRC_OK);
 	CHECK(tc_wait_allowed(TC_USER, "smp", RRC_ACL_CONSUME) == 0);
@@ -649,18 +647,21 @@ static int test_alter_usage(void)
 	return 0;
 }
 
+/* The numbers of the topic; its strings are not kept. */
 static int topic_info(uint16_t port, const char *name, rrc_topic_info_t *out)
 {
 	rrc_options_t *o = conn_options(port, "admin");
 	rrc_conn_t *c = NULL;
-	rrc_topic_info_t *topics = NULL;
-	size_t count = 0;
+	rrc_topic_list_t *topics = NULL;
 
 	CHECK(rrc_connect(o, &c) == RRC_OK);
-	CHECK(rrc_topic_list(c, name, &topics, &count) == RRC_OK);
-	CHECK(count == 1);
-	*out = topics[0];
-	rrc_topic_free(topics);
+	CHECK(rrc_topic_list(c, name, &topics) == RRC_OK);
+	CHECK(rrc_topic_list_count(topics) == 1);
+	*out = *rrc_topic_list_at(topics, 0);
+	out->name = NULL;
+	out->group = NULL;
+	out->extensions = NULL;
+	rrc_topic_list_free(topics);
 	rrc_close(c);
 	return 0;
 }

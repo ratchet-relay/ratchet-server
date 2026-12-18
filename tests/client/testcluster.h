@@ -114,10 +114,17 @@ typedef struct tc_topic {
 rrc_status_t tc_topic_create(rrc_conn_t *c, const char *name, const tc_topic_t *t,
                              const rrc_topic_created_t **out);
 
+/* The rule of an ACL change row, with its own strings. */
+typedef struct tc_acl_rule {
+	char principal[RRC_ACL_PRINCIPAL_MAX + 1];
+	char topic[RRC_ACL_TOPIC_MAX + 1];
+	uint8_t actions; /* RRC_ACL_* bits */
+} tc_acl_rule_t;
+
 /* A row of an ACL change, set field by field as the tests do. */
 typedef struct tc_acl_row {
 	uint8_t op; /* RRC_ACL_ADD, RRC_ACL_REMOVE or RRC_ACL_REMOVE_PRINCIPAL */
-	rrc_acl_rule_t rule;
+	tc_acl_rule_t rule;
 } tc_acl_row_t;
 
 /* rrc_acl_change with the rows put into a batch; a row the batch refuses gives its status. */

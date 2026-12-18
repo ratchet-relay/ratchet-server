@@ -38,6 +38,38 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-18 · PR TBD · C API: topic, node, group and ACL lists are list objects
+
+- `rrc_topic_list`, `rrc_node_list`, `rrc_group_list` and `rrc_acl_list` give an opaque list
+  instead of an array and a count: `rrc_topic_list(conn, pattern, &list)`,
+  `rrc_node_list(conn, &list)`, `rrc_group_list(conn, &list)` and
+  `rrc_acl_list(conn, principal, &list, &version)`. The caller owns the list: it stays valid after
+  the next request and after `rrc_close`, until the caller frees it. On success the list may be
+  empty, never NULL; on failure `*out` is NULL. A NULL `out` is `RRC_ERR_ARG`. Impact: required:
+  calls with the old arguments no longer compile.
+- New types `rrc_topic_list_t`, `rrc_node_list_t`, `rrc_group_list_t` and `rrc_acl_list_t`, each
+  read with `rrc_<x>_list_count(list)` (0 for NULL) and `rrc_<x>_list_at(list, i)` (a const
+  element pointer, NULL for a NULL list or `i` at or past the count), and freed with
+  `rrc_<x>_list_free` (safe with NULL). `rrc_topic_free`, `rrc_node_free`, `rrc_group_free` and
+  `rrc_acl_free` are gone. Impact: required.
+- `rrc_topic_list_sort_by_name(list)` sorts a topic list by name in place; a pointer taken with
+  `_at` before the sort points at another topic after. Impact: optional.
+- `rrc_group_member(group, i)` reads member `i` of a group that `rrc_group_list_at` gave; NULL for
+  a NULL group or `i` at or past `member_count`. The `members` field of `rrc_group_t` is gone.
+  Impact: required.
+- The element structs stay public and are read by const pointer only. Their strings belong to the
+  list: `rrc_topic_info_t` `name` and `group`, `rrc_node_t` `host` (`""` when `port` is 0),
+  `rrc_group_t` `name`, `leader_host` and `zone` (`""` when unknown or not set) and
+  `rrc_acl_rule_t` `principal` and `topic` are `const char *`, never NULL. The fixed arrays
+  `extensions` of a topic and `tags` of a group are `const char *const *`, NULL when their count
+  is 0. Fields are reordered against padding. Impact: required: code that copies an element keeps
+  pointers into the list, and `sizeof` of each struct changed.
+- `rrc_acl_list`: `version` may be NULL. Impact: optional.
+- Fixed: `rrc_acl_list` failed with `RRC_ERR_PROTOCOL` when any rule it read had a principal
+  pattern longer than about 990 bytes (the limit is 2048), and `rrc_topic_list` when a topic
+  answer passed 1024 bytes (a long name and group with long extension names). Both now read
+  answers up to the protocol limits. Impact: none: no change is needed in an SDK.
+
 ### 2026-12-17 · PR 341 · C API: admin inputs are objects, admin results are read by pointer
 
 - Inputs that were structs the caller filled are now opaque objects, each with `_new`, `_free`
