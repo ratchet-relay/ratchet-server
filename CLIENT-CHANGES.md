@@ -38,7 +38,7 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
-### 2026-12-18 · PR TBD · C API: consumer options object, library-owned batch, ack by sequence
+### 2026-12-18 · PR 352 · C API: consumer options object, library-owned batch, ack by sequence
 
 - `rrc_consumer_options_t` is no longer a struct the caller fills: it is an opaque object. Make one
   with `rrc_consumer_options_new`, set it with `rrc_consumer_options_set_batch_max_messages` (0 to
