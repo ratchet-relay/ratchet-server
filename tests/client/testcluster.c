@@ -78,6 +78,21 @@ void tc_ca_path(char *out, size_t cap)
 	snprintf(out, cap, "%s/ca.crt", root);
 }
 
+/* One line on stderr for a failed step of the setup. Returns 1. */
+static int setup_failed(const char *step, const char *path, int status)
+{
+	fprintf(stderr, "testcluster: %s %s failed: status %d\n", step, path, status);
+	return 1;
+}
+
+/* One line on stderr for a failed step of node slot i. Returns 1. */
+static int node_failed(const char *step, int i, int status)
+{
+	fprintf(stderr, "testcluster: %s of node slot %d (127.0.0.1:%u) failed: status %d\n", step, i,
+	        (unsigned) tc_ports[i], status);
+	return 1;
+}
+
 static int make_pki(void)
 {
 	char cert[160];
@@ -89,20 +104,43 @@ static int make_pki(void)
 		pki_ready = false;
 	}
 
-	if (rr_dir_create_all(root) != RR_OK || rrt_ca_create(&pki_ca, "rr cluster test ca") != 0) {
-		return 1;
+	rr_status_t st = rr_dir_create_all(root);
+
+	if (st != RR_OK) {
+		return setup_failed("create the folder", root, st);
+	}
+
+	rc = rrt_ca_create(&pki_ca, "rr cluster test ca");
+
+	if (rc != 0) {
+		return setup_failed("create the test CA for", root, rc);
 	}
 
 	pki_ready = true;
 	tc_ca_path(cert, sizeof(cert));
-	rc |= rrt_ca_write(&pki_ca, cert);
+	rc = rrt_ca_write(&pki_ca, cert);
+
+	if (rc != 0) {
+		return setup_failed("write the CA to", cert, rc);
+	}
+
 	tc_cert_path("admin", cert, sizeof(cert));
 	tc_key_path("admin", key, sizeof(key));
-	rc |= rrt_issue(&pki_ca, TC_ADMIN, cert, key);
+	rc = rrt_issue(&pki_ca, TC_ADMIN, cert, key);
+
+	if (rc != 0) {
+		return setup_failed("issue the admin certificate", cert, rc);
+	}
+
 	tc_cert_path("user", cert, sizeof(cert));
 	tc_key_path("user", key, sizeof(key));
-	rc |= rrt_issue(&pki_ca, TC_USER, cert, key);
-	return rc;
+	rc = rrt_issue(&pki_ca, TC_USER, cert, key);
+
+	if (rc != 0) {
+		return setup_failed("issue the user certificate", cert, rc);
+	}
+
+	return 0;
 }
 
 void tc_node_uri(int i, char *out, size_t cap)
@@ -207,12 +245,15 @@ static void *run_main(void *arg)
 	int i = *(int *) arg;
 	uint64_t found_us = 0;
 	rr_status_t st = RR_OK;
+	const char *step = "tick";
 
 	while (st == RR_OK && !atomic_load(&stopping) && !atomic_load(&node_stopping[i])) {
 		rr_mutex_lock(&state_mu);
+		step = "tick";
 		st = rr_server_tick(tc_srv[i]);
 
 		if (st == RR_OK && rr_server_founded(tc_srv[i])) {
+			step = "restart as a member";
 			st = restart_founded(i, &found_us);
 		}
 
@@ -220,7 +261,37 @@ static void *run_main(void *arg)
 		rr_clock_sleep_ms(1);
 	}
 
+	if (st != RR_OK && !atomic_load(&stopping) && !atomic_load(&node_stopping[i])) {
+		(void) node_failed(step, i, st);
+	}
+
 	return (void *) (long) st;
+}
+
+/* Make the folders and the server of slot i from its config. */
+static int create_node(int i)
+{
+	make_config(i);
+
+	rr_status_t st = rr_dir_create_all(cfgs[i].global.txlog_dir);
+
+	if (st != RR_OK) {
+		return setup_failed("create txlog_dir", cfgs[i].global.txlog_dir, st);
+	}
+
+	st = rr_dir_create_all(cfgs[i].global.data_dir);
+
+	if (st != RR_OK) {
+		return setup_failed("create data_dir", cfgs[i].global.data_dir, st);
+	}
+
+	st = rr_server_create(&cfgs[i], &tc_srv[i]);
+
+	if (st != RR_OK) {
+		return node_failed("rr_server_create", i, st);
+	}
+
+	return 0;
 }
 
 static int start_nodes(int count)
@@ -228,8 +299,10 @@ static int start_nodes(int count)
 	active_nodes = count;
 	atomic_store(&stopping, false);
 
-	if (rr_mutex_init(&state_mu) != RR_OK) {
-		return 1;
+	rr_status_t st = rr_mutex_init(&state_mu);
+
+	if (st != RR_OK) {
+		return setup_failed("init the state mutex for", root, st);
 	}
 
 	for (int i = 0; i < count; i++) {
@@ -237,24 +310,24 @@ static int start_nodes(int count)
 		slot_index[i] = i;
 		atomic_store(&node_stopping[i], false);
 
-		if (issue_node(i) != 0) {
+		int rc = issue_node(i);
+
+		if (rc != 0) {
+			return node_failed("issue the certificate", i, rc);
+		}
+	}
+
+	for (int i = 0; i < count; i++) {
+		if (create_node(i) != 0) {
 			return 1;
 		}
 	}
 
 	for (int i = 0; i < count; i++) {
-		make_config(i);
+		st = rr_thread_create(&threads[i], run_main, &slot_index[i]);
 
-		if (rr_dir_create_all(cfgs[i].global.txlog_dir) != RR_OK ||
-		    rr_dir_create_all(cfgs[i].global.data_dir) != RR_OK ||
-		    rr_server_create(&cfgs[i], &tc_srv[i]) != RR_OK) {
-			return 1;
-		}
-	}
-
-	for (int i = 0; i < count; i++) {
-		if (rr_thread_create(&threads[i], run_main, &slot_index[i]) != RR_OK) {
-			return 1;
+		if (st != RR_OK) {
+			return node_failed("start the thread", i, st);
 		}
 	}
 
@@ -271,6 +344,35 @@ static int found_nodes(int count)
 	tc_key_path("admin", key, sizeof(key));
 	tc_ca_path(ca, sizeof(ca));
 	return rrt_found_run(cert, key, ca, tc_ports, count, (unsigned) count);
+}
+
+/* After a founding that did not settle: what each node and the leaders look like now. */
+static void show_founding(int count)
+{
+	int leader = tc_leader();
+	int cluster_leader = tc_cluster_leader();
+
+	fprintf(stderr,
+	        "testcluster: the founded cluster did not settle: default leader slot %d, "
+	        "cluster leader slot %d\n",
+	        leader, cluster_leader);
+	rr_mutex_lock(&state_mu);
+
+	for (int i = 0; i < count; i++) {
+		bool up = tc_srv[i] != NULL;
+		bool admin = false;
+#ifdef RR_TEST_HOOKS
+		admin = up && rr_server_test_admin_ready(tc_srv[i]);
+#endif
+		fprintf(stderr,
+		        "testcluster:   slot %d (127.0.0.1:%u): server %s, restarted as a member %s, "
+		        "member restarts %d, admin ready %s\n",
+		        i, (unsigned) tc_ports[i], up ? "up" : "gone",
+		        up && !rr_server_founded(tc_srv[i]) ? "yes" : "no", restarts[i],
+		        admin ? "yes" : "no");
+	}
+
+	rr_mutex_unlock(&state_mu);
 }
 
 /*
@@ -303,6 +405,7 @@ static int wait_founded(int count)
 		rr_clock_sleep_ms(50);
 	}
 
+	show_founding(count);
 	return 1;
 }
 
@@ -314,6 +417,7 @@ int tc_start(void)
 int tc_start_forming(int nodes)
 {
 	if (nodes < 1 || nodes > TC_SLOTS) {
+		fprintf(stderr, "testcluster: %d forming nodes, the slots hold 1 to %d\n", nodes, TC_SLOTS);
 		return 1;
 	}
 
@@ -324,13 +428,15 @@ int tc_start_forming(int nodes)
 static int start_slot(int i)
 {
 	restarts[i] = 0;
-	make_config(i);
 
-	if (rr_dir_create_all(cfgs[i].global.txlog_dir) != RR_OK ||
-	    rr_dir_create_all(cfgs[i].global.data_dir) != RR_OK ||
-	    rr_server_create(&cfgs[i], &tc_srv[i]) != RR_OK ||
-	    rr_thread_create(&threads[i], run_main, &slot_index[i]) != RR_OK) {
+	if (create_node(i) != 0) {
 		return 1;
+	}
+
+	rr_status_t st = rr_thread_create(&threads[i], run_main, &slot_index[i]);
+
+	if (st != RR_OK) {
+		return node_failed("start the thread", i, st);
 	}
 
 	return 0;
@@ -344,8 +450,10 @@ int tc_start_joiner(void)
 	atomic_store(&node_stopping[i], false);
 	tc_ports[i] = rrt_port_reserve();
 
-	if (issue_node(i) != 0) {
-		return 1;
+	int rc = issue_node(i);
+
+	if (rc != 0) {
+		return node_failed("issue the certificate", i, rc);
 	}
 
 	return start_slot(i);
@@ -367,6 +475,10 @@ int tc_wait_joiner_member(void)
 		rr_clock_sleep_ms(50);
 	}
 
+	rr_mutex_lock(&state_mu);
+	fprintf(stderr, "testcluster: joiner slot %d (127.0.0.1:%u) not a member: server %s\n",
+	        TC_NODES, (unsigned) tc_ports[TC_NODES], tc_srv[TC_NODES] != NULL ? "up" : "gone");
+	rr_mutex_unlock(&state_mu);
 	return 1;
 }
 
