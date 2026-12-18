@@ -52,4 +52,11 @@ rr_status_t rr_hdrblock_parse(const uint8_t *in, size_t avail, size_t *len);
  */
 rr_status_t rr_hdrblock_client_check(const uint8_t *block, size_t len, size_t *count);
 
+/*
+ * Header index of a block, which need not have passed rr_hdrblock_parse: name and value point into
+ * the block, value NULL when empty. RR_ERR_INVALID for an index at or past the count of the block,
+ * RR_ERR_CORRUPT when the block ends before that header does. It reads no byte past len.
+ */
+rr_status_t rr_hdrblock_entry_at(const uint8_t *block, size_t len, size_t index, rr_header_t *out);
+
 #endif

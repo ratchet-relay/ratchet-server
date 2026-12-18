@@ -154,7 +154,7 @@ static int test_stale_rules(void)
 	rrc_conn_t *u = NULL;
 	rrc_conn_t *l = NULL;
 	rrc_topic_list_t *topics = NULL;
-	rrc_sample_t s;
+	rrc_sample_t *s = NULL;
 	int data = -1;
 	int cluster = -1;
 	uint32_t old = 0;
@@ -188,7 +188,7 @@ static int test_stale_rules(void)
 	CHECK(!tc_authorize(cluster, TC_USER, "reuse", RRC_ACL_PUBLISH));
 
 	CHECK(connect_as("user", cut, &u) == 0);
-	CHECK(rrc_sample(u, "reuse", 0, &s) == RRC_ERR_SERVER);
+	CHECK(rrc_sample(u, "reuse", 0, &s) == RRC_ERR_SERVER && s == NULL);
 	CHECK(rrc_last_server_error(u) == RRC_SRV_BUSY);
 	CHECK(connect_as("admin", cut, &l) == 0);
 	CHECK(rrc_topic_list(l, NULL, &topics) == RRC_ERR_SERVER && topics == NULL);

@@ -174,16 +174,16 @@ static uint64_t message_count(rrc_conn_t *c, const char *name)
 }
 
 /* Sample the one message of a topic; a follower applies a new rule a little after the leader. */
-static int sample_found(rrc_conn_t *c, const char *topic, rrc_sample_t *s)
+static int sample_found(rrc_conn_t *c, const char *topic, rrc_sample_t **s)
 {
 	for (int i = 0; i < 100; i++) {
 		rrc_status_t rc = rrc_sample(c, topic, 0, s);
 
-		if (rc == RRC_OK && s->found) {
+		if (rc == RRC_OK && *s != NULL) {
 			return 0;
 		}
 
-		rrc_sample_free(s);
+		rrc_sample_free(*s);
 		rr_clock_sleep_ms(50);
 	}
 
@@ -229,7 +229,7 @@ static int test_headers(rrc_conn_t *a, uint16_t port)
 	tc_acl_row_t row = {.op = RRC_ACL_ADD};
 	rrc_options_t *o = options(port, "user");
 	rrc_conn_t *u = NULL;
-	rrc_sample_t s;
+	rrc_sample_t *s = NULL;
 
 	memset(name33, 'n', sizeof(name33) - 1u);
 	name33[sizeof(name33) - 1u] = '\0';
@@ -255,16 +255,16 @@ static int test_headers(rrc_conn_t *a, uint16_t port)
 
 	CHECK(rrc_connect(o, &u) == RRC_OK);
 	CHECK(sample_found(u, "pub_hdr", &s) == 0);
-	CHECK(s.header_count == 6);
-	CHECK(same_header(&s, 0, "a", "b") == 0);
-	CHECK(same_header(&s, 1, "c", "d:e") == 0);
-	CHECK(same_header(&s, 2, "empty", "") == 0);
-	CHECK(same_header(&s, 3, "url", "http://x:8080") == 0);
-	CHECK(same_header(&s, 4, "sp", " lead") == 0);
+	CHECK(s->header_count == 6);
+	CHECK(same_header(s, 0, "a", "b") == 0);
+	CHECK(same_header(s, 1, "c", "d:e") == 0);
+	CHECK(same_header(s, 2, "empty", "") == 0);
+	CHECK(same_header(s, 3, "url", "http://x:8080") == 0);
+	CHECK(same_header(s, 4, "sp", " lead") == 0);
 	value513[RRC_HEADER_VALUE_MAX] = '\0';
 	name33[RRC_HEADER_NAME_MAX] = '\0';
-	CHECK(same_header(&s, 5, name33, value513) == 0);
-	rrc_sample_free(&s);
+	CHECK(same_header(s, 5, name33, value513) == 0);
+	rrc_sample_free(s);
 	name33[RRC_HEADER_NAME_MAX] = 'n';
 	value513[RRC_HEADER_VALUE_MAX] = 'v';
 
@@ -293,9 +293,9 @@ static int test_headers(rrc_conn_t *a, uint16_t port)
 	          "--id " ID2 " --value x --header=a:1 --header=b:2 --header=c:3 --header=d:4 "
 	          "--header=e:5 --header=f:6 --header=g:7 --header=h:8 pub_hdr_none") == 0);
 	CHECK(sample_found(u, "pub_hdr_none", &s) == 0);
-	CHECK(s.header_count == 8 && s.sequence == 1);
-	CHECK(same_header(&s, 7, "h", "8") == 0);
-	rrc_sample_free(&s);
+	CHECK(s->header_count == 8 && s->sequence == 1);
+	CHECK(same_header(s, 7, "h", "8") == 0);
+	rrc_sample_free(s);
 
 	for (int i = 0; i < 100 && message_count(a, "pub_hdr_none") != 1; i++) {
 		rr_clock_sleep_ms(50);

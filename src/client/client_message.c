@@ -2,47 +2,22 @@
 
 #include "client_header_internal.h"
 #include "ratchet/client/rr_client.h"
-#include "ratchet/core/endian.h"
 #include "ratchet/format/hdrblock.h"
 
-rrc_status_t rrci_header_at(const uint8_t *block, size_t len, size_t index, rrc_header_t *out)
+/* The library checked the block when it decoded it: a failure here is a broken block. */
+static rrc_status_t header_at(const uint8_t *block, size_t len, size_t index, rrc_header_t *out)
 {
-	size_t pos = RR_HDRBLOCK_MIN_BYTES;
+	rr_header_t h;
 
-	if (block == NULL || len < pos) {
+	if (rr_hdrblock_entry_at(block, len, index, &h) != RR_OK) {
 		return RRC_ERR_PROTOCOL;
 	}
 
-	for (size_t i = 0;; i++) {
-		if (len - pos < 2u) {
-			return RRC_ERR_PROTOCOL;
-		}
-
-		size_t name_len = rr_get_le16(block + pos);
-
-		if (len - pos - 2u < name_len + 2u) {
-			return RRC_ERR_PROTOCOL;
-		}
-
-		const uint8_t *name = block + pos + 2u;
-		size_t value_len = rr_get_le16(name + name_len);
-
-		pos += 2u + name_len + 2u;
-
-		if (len - pos < value_len) {
-			return RRC_ERR_PROTOCOL;
-		}
-
-		if (i == index) {
-			out->name = (const char *) name;
-			out->name_len = name_len;
-			out->value = value_len != 0 ? block + pos : NULL;
-			out->value_len = value_len;
-			return RRC_OK;
-		}
-
-		pos += value_len;
-	}
+	out->name = h.name;
+	out->name_len = h.name_len;
+	out->value = h.value;
+	out->value_len = h.value_len;
+	return RRC_OK;
 }
 
 rrc_status_t rrc_message_header(const rrc_message_t *m, size_t index, rrc_header_t *out)
@@ -51,7 +26,9 @@ rrc_status_t rrc_message_header(const rrc_message_t *m, size_t index, rrc_header
 		return RRC_ERR_ARG;
 	}
 
-	return rrci_header_at(m->headers_, m->headers_len_, index, out);
+	const rrci_message_t *full = (const rrci_message_t *) m;
+
+	return header_at(full->headers, full->headers_len, index, out);
 }
 
 rrc_status_t rrc_sample_header(const rrc_sample_t *s, size_t index, rrc_header_t *out)
@@ -60,5 +37,7 @@ rrc_status_t rrc_sample_header(const rrc_sample_t *s, size_t index, rrc_header_t
 		return RRC_ERR_ARG;
 	}
 
-	return rrci_header_at(s->headers_, s->headers_len_, index, out);
+	const rrci_sample_t *full = (const rrci_sample_t *) s;
+
+	return header_at(full->headers, full->headers_len, index, out);
 }

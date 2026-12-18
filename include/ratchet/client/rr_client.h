@@ -990,40 +990,40 @@ rrc_status_t rrc_found_wait(const rrc_options_t *base, const rrc_node_addrs_t *n
 void rrc_found_wait_free(rrc_found_wait_t *wait);
 
 /*
- * One message of a topic. found is 0 when the topic holds no message: nothing else is set then.
- * The key, the value and the headers belong to the struct until rrc_sample_free.
+ * One message of a topic, from rrc_sample. The key, the value and the headers belong to the
+ * sample until rrc_sample_free. The struct grows only at the end.
  */
 typedef struct rrc_sample {
-	int found;
 	uint64_t sequence;
 	uint64_t commit_time_us;
-	uint32_t payload_tag; /* 0 for no tag */
 	uint8_t message_id[16];
 	const uint8_t *key; /* NULL when key_len is 0 */
 	size_t key_len;
 	const uint8_t *value; /* NULL when value_len is 0, and when the value is omitted */
 	size_t value_len;
-	size_t value_size;       /* the real size of the value, also when it is omitted */
-	int value_omitted;       /* not 0: the message is above the budget, so the value is not sent */
-	uint32_t headers_len_;   /* private */
-	size_t header_count;     /* read them with rrc_sample_header, also when the value is omitted */
-	const uint8_t *headers_; /* private */
-	uint8_t *data_;          /* private */
+	size_t value_size;    /* the real size of the value, also when it is omitted */
+	size_t header_count;  /* read them with rrc_sample_header, also when the value is omitted */
+	uint32_t payload_tag; /* 0 for no tag */
+	int value_omitted;    /* not 0: the message is above the budget, so the value is not sent */
 } rrc_sample_t;
 
 /*
  * Read one committed message of a topic, to preview it. Which message is up to the server. It
  * changes no state: it has no cursor and no ack. Needs consume on the topic (admin is not enough).
  * budget is the most bytes of key, headers and value that the reply may hold, 0 for the server
- * default: a message above it comes back with value_omitted. RRC_ERR_SERVER with RRC_SRV_LIMIT when
- * the key and headers alone are above the budget. Release with rrc_sample_free.
+ * default: a message above it comes back with value_omitted. On RRC_OK *out is the sample, which
+ * the caller owns and releases with rrc_sample_free, or NULL when the topic holds no message. The
+ * sample stays valid after the next request and after rrc_close. On any failure *out is NULL.
+ * RRC_ERR_ARG for a NULL argument. RRC_ERR_SERVER with RRC_SRV_LIMIT when the key and headers
+ * alone are above the budget.
  */
-rrc_status_t rrc_sample(rrc_conn_t *conn, const char *topic, uint32_t budget, rrc_sample_t *out);
+rrc_status_t rrc_sample(rrc_conn_t *conn, const char *topic, uint32_t budget, rrc_sample_t **out);
 
 /*
  * Read header number index of a sampled message, from 0 in the order of the publish. Names that
  * start with RRC_HEADER_BROKER_PREFIX are the broker's. The views live until rrc_sample_free.
- * RRC_ERR_ARG for a NULL argument or an index at or above header_count.
+ * sample must come from rrc_sample. RRC_ERR_ARG for a NULL argument or an index at or above
+ * header_count.
  */
 rrc_status_t rrc_sample_header(const rrc_sample_t *sample, size_t index, rrc_header_t *out);
 
@@ -1139,46 +1139,81 @@ typedef struct rrc_consumer rrc_consumer_t;
 #define RRC_CONSUMER_KEEPALIVE_MIN_MS 100u
 #define RRC_CONSUMER_KEEPALIVE_MAX_MS 3600000u
 
-typedef struct rrc_consumer_options {
-	uint32_t batch_max_messages;   /* 0: the server default; at most RRC_BATCH_MESSAGES_MAX */
-	uint32_t batch_max_bytes;      /* 0: the server default; the server cuts it to its maximum */
-	uint32_t start;                /* RRC_START_*, 0 is RRC_START_RESUME; a reconnect resumes */
-	uint32_t keepalive_ms;         /* 0 is 30,000; else RRC_CONSUMER_KEEPALIVE_MIN_MS to _MAX_MS */
-	const rrc_node_addrs_t *nodes; /* more nodes for a reconnect, copied at open; may be NULL */
-} rrc_consumer_options_t;
+/*
+ * The options of rrc_consumer_open, an opaque object. A new object holds the defaults. Each setter
+ * returns RRC_ERR_ARG for a NULL object or a bad value and keeps the old value then. An open reads
+ * the object and never changes it: one object may serve many opens, on several threads, while no
+ * thread sets it.
+ */
+typedef struct rrc_consumer_options rrc_consumer_options_t;
 
+/* RRC_ERR_ARG for a NULL out, RRC_ERR_NOMEM. Release with rrc_consumer_options_free. */
+rrc_status_t rrc_consumer_options_new(rrc_consumer_options_t **out);
+
+/* Safe with NULL. */
+void rrc_consumer_options_free(rrc_consumer_options_t *copts);
+
+/* Messages per batch: 0 (the default) for the server's, else at most RRC_BATCH_MESSAGES_MAX. */
+rrc_status_t rrc_consumer_options_set_batch_max_messages(rrc_consumer_options_t *copts,
+                                                         uint32_t messages);
+
+/* Bytes per batch: 0 (the default) for the server's; the server cuts it to its maximum. */
+rrc_status_t rrc_consumer_options_set_batch_max_bytes(rrc_consumer_options_t *copts,
+                                                      uint32_t bytes);
+
+/* RRC_START_RESUME (the default), RRC_START_EARLIEST or RRC_START_LATEST; a reconnect resumes. */
+rrc_status_t rrc_consumer_options_set_start(rrc_consumer_options_t *copts, uint32_t start);
+
+/* 0 (the default) is 30,000; else RRC_CONSUMER_KEEPALIVE_MIN_MS to _MAX_MS. */
+rrc_status_t rrc_consumer_options_set_keepalive_ms(rrc_consumer_options_t *copts,
+                                                   uint32_t keepalive_ms);
+
+/*
+ * More nodes for a reconnect, in their order. The list is copied, so the caller may free it at
+ * once; NULL clears it. RRC_ERR_NOMEM when the copy fails.
+ */
+rrc_status_t rrc_consumer_options_set_nodes(rrc_consumer_options_t *copts,
+                                            const rrc_node_addrs_t *nodes);
+
+/*
+ * One consumed message, read by pointer from rrc_batch_message. It belongs to the consumer, with
+ * its key, value and headers. The struct grows only at the end.
+ */
 typedef struct rrc_message {
 	uint64_t sequence; /* the place of the message in the topic, from 1 */
 	uint64_t commit_time_us;
-	uint32_t payload_tag; /* 0 for no tag */
 	uint8_t message_id[RRC_ID_BYTES];
 	const uint8_t *key; /* NULL when key_len is 0 */
 	size_t key_len;
 	const uint8_t *value; /* NULL when value_len is 0 */
 	size_t value_len;
-	size_t header_count;     /* read them with rrc_message_header */
-	const uint8_t *headers_; /* private */
-	int redelivered;         /* this node sent the message before: it may have been processed */
-	int txn_first;           /* the first message of its transaction */
-	int txn_last;            /* the last message of its transaction */
-	uint32_t headers_len_;   /* private */
+	size_t header_count;  /* read them with rrc_message_header */
+	uint32_t payload_tag; /* 0 for no tag */
+	int redelivered;      /* this node sent the message before: it may have been processed */
+	int txn_first;        /* the first message of its transaction */
+	int txn_last;         /* the last message of its transaction */
 } rrc_message_t;
 
 /*
  * Read header number index of a consumed message, from 0 in the order of the publish. Names that
  * start with RRC_HEADER_BROKER_PREFIX are the broker's. The views live as long as the key and
- * value. RRC_ERR_ARG for a NULL argument or an index at or above header_count.
+ * value. message must come from rrc_batch_message. RRC_ERR_ARG for a NULL argument or an index at
+ * or above header_count.
  */
 rrc_status_t rrc_message_header(const rrc_message_t *message, size_t index, rrc_header_t *out);
 
+/*
+ * A batch of consumed messages, read by pointer from rrc_consumer_next. It belongs to the
+ * consumer. The struct grows only at the end.
+ */
 typedef struct rrc_batch {
-	const rrc_message_t *messages; /* count entries in sequence order, NULL when count is 0 */
-	size_t count;
+	size_t count;            /* the messages, in sequence order; read them with rrc_batch_message */
 	uint64_t first_sequence; /* 0 when count is 0 */
 	uint64_t last_sequence;
-	uint32_t generation_; /* private */
-	uint32_t epoch_;      /* private */
 } rrc_batch_t;
+
+/* Message i of a batch from rrc_consumer_next, from 0. NULL for a NULL batch or i >= count. */
+const rrc_message_t *rrc_batch_message(const rrc_batch_t *batch, size_t i);
 
 /*
  * Connect and subscribe to a topic under a subscription name (1 to RRC_SUB_NAME_MAX bytes). Needs
@@ -1189,11 +1224,9 @@ typedef struct rrc_batch {
  * also gone when its node hears nothing from the group leader for [consume] owner_timeout: the
  * standby may get again what was acknowledged within the last [consume] ack_flush_interval, and
  * the first gets no more messages. A new group leader needs nothing from the caller.
- * copts->start applies only when no consumer of the name is open: a standby keeps the place.
- * RRC_ERR_ARG: opts NULL or with no node or no TLS files, a NULL or empty name, a name that is too
- * long, batch_max_messages above RRC_BATCH_MESSAGES_MAX, an unknown start, a
- * keepalive_ms other than 0 outside RRC_CONSUMER_KEEPALIVE_MIN_MS (100, our choice; the server
- * takes 1,000) to RRC_CONSUMER_KEEPALIVE_MAX_MS. RRC_ERR_SERVER: the server refused,
+ * The start of copts applies only when no consumer of the name is open: a standby keeps the place.
+ * RRC_ERR_ARG: opts NULL or with no node or no TLS files, a NULL out, a NULL or empty name, or a
+ * name that is too long. RRC_ERR_SERVER: the server refused,
  * and *server_error (may be NULL) is the RRC_SRV_* code, for example RRC_SRV_DENIED,
  * RRC_SRV_UNKNOWN_TOPIC, RRC_SRV_CURSOR_BEHIND_RETENTION (with RRC_START_RESUME: open again with
  * RRC_START_EARLIEST or RRC_START_LATEST to skip the deleted messages), RRC_SRV_BUSY (try again
@@ -1212,51 +1245,51 @@ rrc_status_t rrc_consumer_open(const rrc_options_t *opts, const char *topic, con
 void rrc_consumer_close(rrc_consumer_t *consumer);
 
 /*
- * Wait up to timeout_ms for the next batch. 0 does not wait. RRC_OK with batch->count 0 and
- * batch->messages NULL when none came: the topic has no new message, another consumer of the name
- * is the active one, or the delivery window is full. The messages, keys, values and headers belong
- * to the consumer and stay valid until the next call of rrc_consumer_next, rrc_consumer_seek or
- * rrc_consumer_close on it.
+ * Wait up to timeout_ms for the next batch. 0 does not wait. On RRC_OK *out points at the batch,
+ * with count 0 when none came: the topic has no new message, another consumer of the name is the
+ * active one, or the delivery window is full. On any failure *out is NULL; RRC_ERR_ARG for a NULL
+ * out. The batch and its messages, keys, values and headers belong to the consumer and stay valid
+ * until the next call of rrc_consumer_next, rrc_consumer_seek or rrc_consumer_close on it.
  * RRC_ERR_ENDED: the server ended the subscription for good (RRC_SRV_TOPIC_DELETED,
  * RRC_SRV_UNKNOWN_TOPIC, RRC_SRV_DENIED, RRC_SRV_CURSOR_BEHIND_RETENTION or RRC_SRV_BAD_REQUEST in
  * rrc_consumer_server_error); every later call returns it too.
  *
  * Reconnect: a call on a closed connection first dials one round, once each in this order: the node
- * that served last (left out when it sent RRC_SRV_STOPPING), the node of opts, then copts->nodes;
- * an address is tried once. A round after a failed one starts at the address after the last one
- * tried and goes around, so that calls with a short timeout_ms, or behind a node that hangs, still
- * reach every address in turn; a round after a connection that worked starts at its node. Each try
- * follows redirects and subscribes with RRC_START_RESUME, whatever copts->start was, so messages
- * that were not acknowledged come again. The first try always runs; no later one starts after
- * timeout_ms, and each is bounded by the timeout of opts. The round never sleeps. When every try
- * fails the call returns the last one's failure at once, for example RRC_ERR_SERVER with
- * RRC_SRV_BUSY (see rrc_not_taken): the caller waits and calls again. A refusal for good ends the
- * consumer with RRC_ERR_ENDED. A connection that drops during the call (a failed read, a pushed
- * error such as RRC_SRV_STOPPING, a dead keepalive) closes and starts the round in the same call
- * when time is left, at most one round per call; else the next call dials. RRC_ERR_PROTOCOL closes
- * the connection without a round in that call.
+ * that served last (left out when it sent RRC_SRV_STOPPING), the node of opts, then the nodes of
+ * copts; an address is tried once. A round after a failed one starts at the address after the last
+ * one tried and goes around, so that calls with a short timeout_ms, or behind a node that hangs,
+ * still reach every address in turn; a round after a connection that worked starts at its node.
+ * Each try follows redirects and subscribes with RRC_START_RESUME, whatever the start of copts was,
+ * so messages that were not acknowledged come again. The first try always runs; no later one
+ * starts after timeout_ms, and each is bounded by the timeout of opts. The round never sleeps.
+ * When every try fails the call returns the last one's failure at once, for example
+ * RRC_ERR_SERVER with RRC_SRV_BUSY (see rrc_not_taken): the caller waits and calls again. A
+ * refusal for good ends the consumer with RRC_ERR_ENDED. A connection that drops during the call
+ * (a failed read, a pushed error such as RRC_SRV_STOPPING, a dead keepalive) closes and starts the
+ * round in the same call when time is left, at most one round per call; else the next call dials.
+ * RRC_ERR_PROTOCOL closes the connection without a round in that call.
  *
  * Keepalive: after keepalive_ms with no frame from the server the call sends a PING, at most one
  * per keepalive_ms; after 3 x keepalive_ms with none the connection is dead: RRC_ERR_TIMEOUT, or a
  * reconnect when time is left. Only this call watches the link: see rrc_consumer_ping.
  */
-rrc_status_t rrc_consumer_next(rrc_consumer_t *consumer, uint32_t timeout_ms, rrc_batch_t *batch);
+rrc_status_t rrc_consumer_next(rrc_consumer_t *consumer, uint32_t timeout_ms,
+                               const rrc_batch_t **out);
 
 /*
- * Acknowledge every message up to the last one of a batch, or with rrc_consumer_ack_to up to a
- * sequence inside the batch (first_sequence to last_sequence). Acknowledging is cumulative: it
- * covers all earlier messages too. The caller keeps the rrc_batch_t struct for this; the messages
- * of the batch need not be valid any more. RRC_OK means the acknowledgment was sent, not that the
- * server stored it: after a failure of the server or the connection, messages can come again.
- * RRC_OK without sending anything for a batch that the consumer no longer stands at, after the
- * server moved it to another point (its messages come again). RRC_ERR_ARG: a batch with count 0,
- * or a sequence outside the batch. RRC_ERR_ENDED as for rrc_consumer_next. A failed write closes
- * the connection of the consumer. On a closed connection it returns RRC_ERR_IO and does not dial:
- * the next rrc_consumer_next reconnects, and the messages come again.
+ * Acknowledge every message up to sequence: acknowledging is cumulative, so it covers all earlier
+ * messages too. Acknowledge a batch with its last_sequence; the batch need not be valid any more.
+ * RRC_OK means the acknowledgment was sent, not that the server stored it: after a failure of the
+ * server or the connection, messages can come again. RRC_OK without sending anything for a
+ * sequence that the consumer did not get since its last connection, seek or move by the server
+ * (its message comes again): once it came again, it is acknowledged. So after a seek back to
+ * process messages again, acknowledge only sequences of batches from after the seek. RRC_ERR_ARG:
+ * a NULL consumer, sequence 0, or a sequence above every one the consumer got. RRC_ERR_ENDED as
+ * for rrc_consumer_next. A failed write closes the connection of the consumer. On a closed
+ * connection it returns RRC_ERR_IO and does not dial: the next rrc_consumer_next reconnects, and
+ * the messages come again.
  */
-rrc_status_t rrc_consumer_ack(rrc_consumer_t *consumer, const rrc_batch_t *batch);
-rrc_status_t rrc_consumer_ack_to(rrc_consumer_t *consumer, const rrc_batch_t *batch,
-                                 uint64_t sequence);
+rrc_status_t rrc_consumer_ack(rrc_consumer_t *consumer, uint64_t sequence);
 
 #define RRC_SEEK_SEQUENCE 0u /* value is the sequence of the next message, at most the last + 1 */
 #define RRC_SEEK_EARLIEST 1u /* the first message that the topic still has; value is 0 */
@@ -1269,7 +1302,7 @@ rrc_status_t rrc_consumer_ack_to(rrc_consumer_t *consumer, const rrc_batch_t *ba
  * rrc_consumer_next delivers from the first message after it. RRC_SEEK_TIME with no message at or
  * after the time is RRC_SEEK_LATEST. Batches that arrive before the reply are not delivered: after
  * RRC_OK the server sends from the new place, and a batch from before the seek is no longer
- * acknowledged (rrc_consumer_ack returns RRC_OK and sends nothing).
+ * acknowledged (rrc_consumer_ack returns RRC_OK and sends nothing until it comes again).
  * RRC_ERR_ARG: an unknown kind, or a value with RRC_SEEK_EARLIEST or RRC_SEEK_LATEST; nothing is
  * sent. RRC_ERR_SERVER: the server refused, with the code in rrc_consumer_server_error:
  * RRC_SRV_BAD_REQUEST (a sequence of 0 or past the end), RRC_SRV_STANDBY (this consumer is not the

@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "client_conn_internal.h"
+#include "client_header_internal.h"
 #include "ratchet/core/endian.h"
 #include "ratchet/core/limits.h"
 #include "ratchet/core/mem.h"
@@ -12,14 +13,19 @@
 /* The largest reply: a message at the hard maximum with its fixed parts and a header block. */
 #define REPLY_MAX (RR_MESSAGE_HARD_MAX_BYTES + RR_NET_CLIENT_BODY_SLACK)
 
-static rrc_status_t fill(const rr_net_sample_ok_t *ok, rrc_sample_t *out)
+static rrc_status_t fill(const rr_net_sample_ok_t *ok, rrc_sample_t **out)
 {
 	size_t total = (size_t) ok->rec.key_len + ok->rec.value_len + ok->rec.hdr_block_len;
-	uint8_t *data = rr_alloc(RR_MEM_CLIENT, total > 0 ? total : 1u);
+	rrci_sample_t *full = rr_alloc(RR_MEM_CLIENT, sizeof(rrci_sample_t) + total);
 
-	if (data == NULL) {
+	if (full == NULL) {
 		return RRC_ERR_NOMEM;
 	}
+
+	memset(full, 0, sizeof(*full));
+
+	uint8_t *data = full->data;
+	rrc_sample_t *s = &full->pub;
 
 	memcpy(data, ok->rec.key, ok->rec.key_len);
 	memcpy(data + ok->rec.key_len, ok->rec.value, ok->rec.value_len);
@@ -28,28 +34,31 @@ static rrc_status_t fill(const rr_net_sample_ok_t *ok, rrc_sample_t *out)
 		uint8_t *block = data + ok->rec.key_len + ok->rec.value_len;
 
 		memcpy(block, ok->rec.hdr_block, ok->rec.hdr_block_len);
-		out->headers_ = block;
-		out->headers_len_ = ok->rec.hdr_block_len;
-		out->header_count = rr_get_le16(block);
+		full->headers = block;
+		full->headers_len = ok->rec.hdr_block_len;
+		s->header_count = rr_get_le16(block);
 	}
 
-	out->found = 1;
-	out->sequence = ok->sequence;
-	out->commit_time_us = ok->commit_time_us;
-	out->payload_tag = ok->rec.payload_tag;
-	memcpy(out->message_id, ok->rec.idem_key, sizeof(out->message_id));
-	out->key = ok->rec.key_len != 0 ? data : NULL;
-	out->key_len = ok->rec.key_len;
-	out->value = ok->rec.value_len != 0 ? data + ok->rec.key_len : NULL;
-	out->value_len = ok->rec.value_len;
-	out->value_size = ok->value_size;
-	out->value_omitted = (ok->flags & RR_NET_SAMPLE_VALUE_OMITTED) != 0 ? 1 : 0;
-	out->data_ = data;
+	s->sequence = ok->sequence;
+	s->commit_time_us = ok->commit_time_us;
+	s->payload_tag = ok->rec.payload_tag;
+	memcpy(s->message_id, ok->rec.idem_key, sizeof(s->message_id));
+	s->key = ok->rec.key_len != 0 ? data : NULL;
+	s->key_len = ok->rec.key_len;
+	s->value = ok->rec.value_len != 0 ? data + ok->rec.key_len : NULL;
+	s->value_len = ok->rec.value_len;
+	s->value_size = ok->value_size;
+	s->value_omitted = (ok->flags & RR_NET_SAMPLE_VALUE_OMITTED) != 0 ? 1 : 0;
+	*out = s;
 	return RRC_OK;
 }
 
-rrc_status_t rrc_sample(rrc_conn_t *c, const char *topic, uint32_t budget, rrc_sample_t *out)
+rrc_status_t rrc_sample(rrc_conn_t *c, const char *topic, uint32_t budget, rrc_sample_t **out)
 {
+	if (out != NULL) {
+		*out = NULL;
+	}
+
 	if (c == NULL || topic == NULL || out == NULL) {
 		return RRC_ERR_ARG;
 	}
@@ -59,7 +68,6 @@ rrc_status_t rrc_sample(rrc_conn_t *c, const char *topic, uint32_t budget, rrc_s
 	size_t len = 0;
 
 	memset(&m, 0, sizeof(m));
-	memset(out, 0, sizeof(*out));
 	m.request_id = c->next_id++;
 	m.budget = budget;
 
@@ -99,8 +107,5 @@ rrc_status_t rrc_sample(rrc_conn_t *c, const char *topic, uint32_t budget, rrc_s
 
 void rrc_sample_free(rrc_sample_t *s)
 {
-	if (s != NULL) {
-		rr_free(s->data_);
-		memset(s, 0, sizeof(*s));
-	}
+	rr_free(s);
 }

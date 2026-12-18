@@ -1308,7 +1308,7 @@ static int test_sample(void)
 	rrc_acl_list_t *rules = NULL;
 	uint64_t version = 0;
 	tc_acl_row_t row = {.op = RRC_ACL_ADD};
-	rrc_sample_t s;
+	rrc_sample_t *s = NULL;
 	rrc_header_t h;
 	uint8_t id[RRC_ID_BYTES] = {1, 2, 3};
 
@@ -1332,7 +1332,7 @@ static int test_sample(void)
 
 		if (rc != RRC_ERR_SERVER || rrc_last_server_error(u) != RRC_SRV_DENIED) {
 			CHECK(rc == RRC_OK);
-			rrc_sample_free(&s);
+			rrc_sample_free(s);
 			break;
 		}
 
@@ -1349,9 +1349,9 @@ static int test_sample(void)
 		/* The leader needs a health report of a peer before it names it: ask again. */
 		for (int t = 0; t < 100 && served == 0; t++) {
 			CHECK(rrc_connect(lo, &l) == RRC_OK);
-			CHECK(rrc_sample(l, "pt_orders", 0, &s) == RRC_OK && s.found);
+			CHECK(rrc_sample(l, "pt_orders", 0, &s) == RRC_OK && s != NULL);
 			served = rrc_peer_port(l) != tc_ports[tc_leader()] ? rrc_peer_port(l) : 0;
-			rrc_sample_free(&s);
+			rrc_sample_free(s);
 			rrc_close(l);
 
 			if (served == 0) {
@@ -1364,13 +1364,13 @@ static int test_sample(void)
 
 	for (int i = 0; i < 2; i++) {
 		CHECK(rrc_sample(u, "pt_orders", 0, &s) == RRC_OK);
-		CHECK(s.found && s.sequence == 1 && s.commit_time_us != 0 && s.payload_tag == 0);
-		CHECK(memcmp(s.message_id, id, sizeof(id)) == 0);
-		CHECK(s.key_len == 1 && memcmp(s.key, "k", 1) == 0);
-		CHECK(s.value_len == 5 && s.value_size == 5 && memcmp(s.value, "hello", 5) == 0);
-		CHECK(!s.value_omitted);
-		CHECK(s.header_count == 0 && rrc_sample_header(&s, 0, &h) == RRC_ERR_ARG);
-		rrc_sample_free(&s);
+		CHECK(s != NULL && s->sequence == 1 && s->commit_time_us != 0 && s->payload_tag == 0);
+		CHECK(memcmp(s->message_id, id, sizeof(id)) == 0);
+		CHECK(s->key_len == 1 && memcmp(s->key, "k", 1) == 0);
+		CHECK(s->value_len == 5 && s->value_size == 5 && memcmp(s->value, "hello", 5) == 0);
+		CHECK(!s->value_omitted);
+		CHECK(s->header_count == 0 && rrc_sample_header(s, 0, &h) == RRC_ERR_ARG);
+		rrc_sample_free(s);
 	}
 
 	/* Headers come back in the order of the publish; the budget counts them before the value. */
@@ -1384,34 +1384,33 @@ static int test_sample(void)
 	}
 
 	CHECK(rrc_sample(u, "pt_headers", 0, &s) == RRC_OK);
-	CHECK(s.found && !s.value_omitted && s.key_len == 1 && memcmp(s.key, "k", 1) == 0);
-	CHECK(s.value_len == 5 && memcmp(s.value, "hello", 5) == 0);
-	CHECK(check_sample_headers(&s, want, want_count) == 0);
-	CHECK(rrc_sample_header(&s, want_count, &h) == RRC_ERR_ARG);
+	CHECK(s != NULL && !s->value_omitted && s->key_len == 1 && memcmp(s->key, "k", 1) == 0);
+	CHECK(s->value_len == 5 && memcmp(s->value, "hello", 5) == 0);
+	CHECK(check_sample_headers(s, want, want_count) == 0);
+	CHECK(rrc_sample_header(s, want_count, &h) == RRC_ERR_ARG);
 	CHECK(rrc_sample_header(NULL, 0, &h) == RRC_ERR_ARG);
-	CHECK(rrc_sample_header(&s, 0, NULL) == RRC_ERR_ARG);
-	rrc_sample_free(&s);
-	CHECK(s.header_count == 0 && rrc_sample_header(&s, 0, &h) == RRC_ERR_ARG);
+	CHECK(rrc_sample_header(s, 0, NULL) == RRC_ERR_ARG);
+	rrc_sample_free(s);
 
 	CHECK(rrc_sample(u, "pt_headers", held + 4u, &s) == RRC_OK);
-	CHECK(s.found && s.value_omitted && s.value == NULL && s.value_size == 5);
-	CHECK(check_sample_headers(&s, want, want_count) == 0);
-	rrc_sample_free(&s);
+	CHECK(s != NULL && s->value_omitted && s->value == NULL && s->value_size == 5);
+	CHECK(check_sample_headers(s, want, want_count) == 0);
+	rrc_sample_free(s);
 
 	CHECK(rrc_sample(u, "pt_headers", held - 1u, &s) == RRC_ERR_SERVER);
 	CHECK(rrc_last_server_error(u) == RRC_SRV_LIMIT);
 
 	/* A message above the budget has no value, and says how large it is. */
 	CHECK(rrc_sample(u, "pt_orders", 3, &s) == RRC_OK);
-	CHECK(s.found && s.value_omitted && s.value == NULL && s.value_len == 0 && s.value_size == 5);
-	CHECK(s.key_len == 1);
-	rrc_sample_free(&s);
+	CHECK(s != NULL && s->value_omitted && s->value == NULL && s->value_len == 0 &&
+	      s->value_size == 5);
+	CHECK(s->key_len == 1);
+	rrc_sample_free(s);
 
 	/* No message is not an error. The follower answers BUSY until its data group has the topic. */
 	rrc_status_t rc = RRC_ERR_SERVER;
 
 	for (int t = 0; t < 50; t++) {
-		memset(&s, 0, sizeof(s));
 		rc = rrc_sample(u, "pt_empty", 0, &s);
 
 		if (rc != RRC_ERR_SERVER || rrc_last_server_error(u) != RRC_SRV_BUSY) {
@@ -1421,24 +1420,36 @@ static int test_sample(void)
 		rr_clock_sleep_ms(100);
 	}
 
-	if (rc != RRC_OK || s.found) {
+	if (rc != RRC_OK || s != NULL) {
 		fprintf(stderr, "sample pt_empty: rc %d, server error %d, found %d\n", (int) rc,
-		        (int) rrc_last_server_error(u), s.found);
+		        (int) rrc_last_server_error(u), s != NULL);
 	}
 
-	CHECK(rc == RRC_OK && !s.found);
-	rrc_sample_free(&s);
+	CHECK(rc == RRC_OK && s == NULL);
+	rrc_sample_free(s);
 
-	CHECK(rrc_sample(u, "pt_missing", 0, &s) == RRC_ERR_SERVER);
+	CHECK(rrc_sample(u, "pt_missing", 0, &s) == RRC_ERR_SERVER && s == NULL);
 	CHECK(rrc_last_server_error(u) == RRC_SRV_UNKNOWN_TOPIC);
 	CHECK(rrc_sample(a, "pt_orders", 0, &s) == RRC_ERR_SERVER);
 	CHECK(rrc_last_server_error(a) == RRC_SRV_DENIED);
 
-	CHECK(rrc_sample(u, "", 0, &s) == RRC_ERR_ARG);
+	CHECK(rrc_sample(u, "", 0, &s) == RRC_ERR_ARG && s == NULL);
 	CHECK(rrc_sample(u, NULL, 0, &s) == RRC_ERR_ARG);
 	CHECK(rrc_sample(u, "pt_orders", 0, NULL) == RRC_ERR_ARG);
 	CHECK(rrc_sample(NULL, "pt_orders", 0, &s) == RRC_ERR_ARG);
 	rrc_sample_free(NULL);
+
+	/* A sample is the caller's: it outlives the next request and the connection. */
+	CHECK(rrc_sample(u, "pt_orders", 0, &s) == RRC_OK && s != NULL);
+	CHECK(rrc_sample(u, "pt_missing", 0, NULL) == RRC_ERR_ARG);
+
+	rrc_sample_t *other = s;
+
+	CHECK(rrc_sample(u, "pt_missing", 0, &other) == RRC_ERR_SERVER && other == NULL);
+	rrc_close(u);
+	u = NULL;
+	CHECK(s->value_len == 5 && memcmp(s->value, "hello", 5) == 0);
+	rrc_sample_free(s);
 
 	rrc_close(u);
 	rrc_close(a);
@@ -1508,7 +1519,7 @@ static int test_stranger_certificate(void)
 {
 	rrt_ca_t stranger;
 	rrc_options_t *o = options(tc_ports[0], "user");
-	rrc_consumer_options_t copts = {0};
+	rrc_consumer_options_t *copts = NULL;
 	rrc_consumer_t *k = NULL;
 	int server_error = -1;
 	char ca[160];
@@ -1522,7 +1533,9 @@ static int test_stranger_certificate(void)
 	tc_ca_path(ca, sizeof(ca));
 	CHECK(rrc_options_set_tls(o, ROOT "/stranger.crt", ROOT "/stranger.key", ca) == RRC_OK);
 	CHECK(always_tls(o, 50) == 0);
-	CHECK(rrc_consumer_open(o, "orders", "app", &copts, &k, &server_error) == RRC_ERR_TLS);
+	CHECK(rrc_consumer_options_new(&copts) == RRC_OK);
+	CHECK(rrc_consumer_open(o, "orders", "app", copts, &k, &server_error) == RRC_ERR_TLS);
+	rrc_consumer_options_free(copts);
 	CHECK(k == NULL);
 
 	/* An SSL error that the caller left on this thread does not change the answer. */
