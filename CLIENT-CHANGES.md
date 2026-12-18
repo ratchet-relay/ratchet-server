@@ -38,6 +38,18 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-17 · PR 328 · C API behavior: a consumer reconnect round starts past the last failure
+
+- `rrc_consumer_next` on a closed connection still dials one round with no sleep, but a round
+  after a failed one now starts at the address after the last one tried and goes around the list,
+  instead of always at the node that served last. Calls with `timeout_ms` 0, or behind a node that
+  hangs until `rrc_options_t.timeout_ms`, now reach `opts->host` and `copts->nodes` in turn. A
+  round after a connection that worked starts at that node, as before. Result codes, the time
+  bounds and `rrc_consumer_reconnects` do not change; `rrc_consumer_peer_host` and
+  `rrc_consumer_peer_port` after a failed round name the address that round tried last. Impact:
+  optional. A wrapper that waits before `rrc_consumer_next` only to give the round time to reach
+  another node can call it with 0.
+
 ### 2026-12-17 · PR 322 · C API behavior: the OpenSSL error queue is emptied around TLS calls
 
 - The library empties the calling thread's OpenSSL error queue before each TLS read, write and

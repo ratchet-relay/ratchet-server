@@ -33,6 +33,7 @@ struct rrc_consumer {
 	uint64_t ping_us;       /* when next last sent a PING */
 	uint64_t first_ping_us; /* the first PING since the last frame */
 	uint64_t ping_token;
+	size_t round_start; /* where the next round starts in the order of round_addr */
 	rrc_found_node_t *nodes;
 	size_t node_count;
 	int skipped;  /* a seek read past a batch that the server counts as sent */
@@ -541,18 +542,23 @@ static rrc_status_t attempt(rrc_consumer_t *c, const char *host, uint16_t port)
 }
 
 /*
- * One dial round, each address once. The first try always runs; no later one starts after
- * until_us. With nothing to dial (only the stopping node) it gives that node's STOPPING.
+ * One dial round, each address once, from round_start on and around. The first try always runs;
+ * no later one starts after until_us. A failed try moves round_start past it, so that calls with
+ * no time for a whole round still reach every address. With nothing to dial (only the stopping
+ * node) it gives that node's STOPPING.
  */
 static rrc_status_t reconnect(rrc_consumer_t *c, uint64_t until_us)
 {
+	size_t count = c->node_count + 2u;
+	size_t start = c->round_start;
 	int skip_served = c->stopping;
 	int tried = 0;
 	rrc_status_t rc = RRC_OK;
 
 	c->stopping = 0;
 
-	for (size_t i = 0; i < c->node_count + 2u; i++) {
+	for (size_t k = 0; k < count; k++) {
+		size_t i = (start + k) % count;
 		const char *host = NULL;
 		uint16_t port = 0;
 		uint64_t now = 0;
@@ -570,12 +576,16 @@ static rrc_status_t reconnect(rrc_consumer_t *c, uint64_t until_us)
 		rc = attempt(c, host, port);
 
 		if (rc == RRC_OK) {
+			c->round_start = 0;
+
 			if (c->reconnects < INT_MAX) {
 				c->reconnects++;
 			}
 
 			return RRC_OK;
 		}
+
+		c->round_start = (i + 1u) % count;
 
 		if (rc == RRC_ERR_ENDED || rc == RRC_ERR_NOMEM) {
 			return rc;
