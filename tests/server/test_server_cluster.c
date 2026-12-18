@@ -66,6 +66,7 @@ static uint64_t limit_owner_ms;     /* [consume] owner_timeout, 0 keeps the defa
 static uint64_t limit_hold_ms;      /* [cluster] prepare_hold_timeout, 0 keeps the default */
 static uint64_t retention_check_ms; /* [storage] retention_check_interval, 0 keeps the default */
 static uint64_t checkpoint_ms;      /* [storage] checkpoint_interval, 0 keeps 50 ms */
+static uint64_t flush_ms;           /* [consume] ack_flush_interval, 0 keeps 20 ms */
 static bool mark_every_sync;        /* [storage] synced_mark_interval 0, else the default */
 static bool use_kek;                /* topics and files are encrypted; node 4 has its own KEK */
 static bool place_labels;           /* node i > 0 gets zone-i; node i gets the tag t-i */
@@ -201,7 +202,7 @@ static void make_config(int i)
 	}
 
 	g->txlog_retain_bytes = 0;
-	g->ack_flush_interval_ms = 20;
+	g->ack_flush_interval_ms = flush_ms != 0 ? flush_ms : 20;
 	g->writer_threads = writer_threads;
 
 	if (limit_owner_ms != 0) {
@@ -2432,6 +2433,65 @@ static int test_lease_owner_death(void)
 	rr_server_cursor_get(srv[f2], RR_GROUP_DEFAULT_ID, 1, "g", 0, &g, &v);
 	CHECK(g == 1 && v == 3);
 	limit_owner_ms = 0;
+	return 0;
+}
+
+/*
+ * A cursor flush that comes due on the leader while its CURSOR entry is in flight stays due. The
+ * leader's consensus frames are cut, so the entry of g1 cannot commit when the rows of g2 arrive.
+ * Once it applies, g2 follows at once, not at the next periodic flush.
+ */
+static int test_cursor_flush_in_flight(void)
+{
+	int leader = -1;
+	uint64_t last = 0;
+	uint32_t g = 0;
+	uint64_t v = 0;
+
+	hold_clock();
+	flush_ms = 30000;
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(create_topic("orders", &last) == 0);
+
+	for (uint8_t k = 1; k <= 5; k++) {
+		CHECK(commit_msg(leader, 1, k, k, &last) == 0);
+	}
+
+	CHECK(wait_applied(last, 15000) == 0);
+
+	int f1 = (leader + 1) % NODES;
+	int f2 = (leader + 2) % NODES;
+
+	CHECK(rr_server_lease_request(srv[f1], RR_GROUP_DEFAULT_ID, 1, "g1", 101) == RR_OK);
+	CHECK(rr_server_lease_request(srv[f2], RR_GROUP_DEFAULT_ID, 1, "g2", 102) == RR_OK);
+	CHECK(wait_owner(1, "g1", (uint32_t) node_id_of(f1), 101, 15000) == 0);
+	CHECK(wait_owner(1, "g2", (uint32_t) node_id_of(f2), 102, 15000) == 0);
+
+	/* 50 ms each is far below the election timeout, so the leader keeps its role. */
+	rr_server_test_cut_group(srv[leader], RR_GROUP_DEFAULT_ID, true);
+	CHECK(rr_server_cursor_ack(srv[f1], RR_GROUP_DEFAULT_ID, 1, "g1", 0, 3) == RR_OK);
+	CHECK(rr_server_lease_release(srv[f1], RR_GROUP_DEFAULT_ID, 1, "g1", 101) == RR_OK);
+	tick_for(50);
+	CHECK(rr_server_cursor_ack(srv[f2], RR_GROUP_DEFAULT_ID, 1, "g2", 0, 3) == RR_OK);
+	CHECK(rr_server_lease_release(srv[f2], RR_GROUP_DEFAULT_ID, 1, "g2", 102) == RR_OK);
+	tick_for(50);
+	rr_server_cursor_get(srv[leader], RR_GROUP_DEFAULT_ID, 1, "g1", 1, &g, &v);
+	CHECK(g == 0 && v == 0);
+	rr_server_test_cut_group(srv[leader], RR_GROUP_DEFAULT_ID, false);
+	CHECK(wait_cursor(1, "g1", 0, 3, 15000) == 0);
+
+	uint64_t start = guard_ms();
+	int rc = wait_cursor(1, "g2", 0, 3, 60000);
+	uint64_t took = guard_ms() - start;
+
+	if (rc != 0 || took >= 5000) {
+		fprintf(stderr, "in-flight flush: g2 came %llu ms after g1 (rc %d, interval %llu ms)\n",
+		        (unsigned long long) took, rc, (unsigned long long) flush_ms);
+		CHECK(0);
+	}
+
+	flush_ms = 0;
 	return 0;
 }
 
@@ -12154,6 +12214,7 @@ static const rrt_case_t cases[] = {
     RRT_CASE(cursor_frame_dropped),
     RRT_CASE(lease_handoff),
     RRT_CASE(lease_owner_death),
+    RRT_CASE(cursor_flush_in_flight),
     RRT_CASE(lease_self_fence),
     RRT_CASE(lease_seek_race),
     RRT_CASE(lease_leader_owner_death),

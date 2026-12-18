@@ -279,11 +279,6 @@ static rr_status_t emit_send(rr_server_group_t *g, const uint8_t *buf, size_t le
 
 static void flush_leader(rr_server_group_t *g)
 {
-	/* One entry in flight: the next flush waits until it is applied. */
-	if (g->cursor_index > rr_consensus_applied_index(g->consensus)) {
-		return;
-	}
-
 	for (size_t i = 0; i < rr_cursor_table_count(g->cur_local); i++) {
 		const rr_cursor_t *c = rr_cursor_table_row(g->cur_local, i);
 
@@ -335,12 +330,18 @@ void rr_srvcur_tick(rr_server_group_t *g)
 		return;
 	}
 
-	g->cur_flush_us = now;
-
 	if (rr_consensus_is_leader(g->consensus)) {
+		/* One entry in flight: the flush stays due until it is applied. */
+		if (g->cursor_index > rr_consensus_applied_index(g->consensus)) {
+			return;
+		}
+
+		g->cur_flush_us = now;
 		flush_leader(g);
 		return;
 	}
+
+	g->cur_flush_us = now;
 
 	/* Cursors that arrived while this node led may be stale: the senders send them again. */
 	rr_cursor_table_clear(g->cur_pending);
