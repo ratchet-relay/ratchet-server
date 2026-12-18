@@ -25,11 +25,25 @@
 		}                                                                                          \
 	} while (0)
 
+/* CHECK of a library call that talks to a node: also prints its status and the server error. */
+#define CHECK_RRC(conn, call)                                                                      \
+	do {                                                                                           \
+		rrc_status_t st_ = (call);                                                                 \
+		if (st_ != RRC_OK) {                                                                       \
+			fprintf(                                                                               \
+			    stderr, "FAIL %s:%d %s: %s, server error %s\n", __FILE__, __LINE__, #call,         \
+			    rrc_strerror(st_),                                                                 \
+			    rrc_server_strerror((conn) != NULL ? rrc_last_server_error(conn) : RRC_SRV_NONE)); \
+			return 1;                                                                              \
+		}                                                                                          \
+	} while (0)
+
 #define ROOT "testdata/rr_cluster"
 #define OUT ROOT "/out.txt"
 #define S3 "start-cluster --node=127.0.0.1:1 --node=127.0.0.1:2 --node=127.0.0.1:3"
 
 static int last_exit = -2;
+static char last_cmd[1024];
 
 /* Exit code of a system() status, kept for show_last_run. */
 static int exit_of(int st)
@@ -38,7 +52,15 @@ static int exit_of(int st)
 	return last_exit;
 }
 
-/* After a failed check: the exit code and output of the last rr_cluster run. */
+/* Run cmd with system() and keep it for show_last_run. Returns the exit code or -1. */
+static int run_cmd(const char *cmd)
+{
+	snprintf(last_cmd, sizeof(last_cmd), "%s", cmd);
+	/* NOLINTNEXTLINE(bugprone-command-processor): a fixed command line, as in the other runs. */
+	return exit_of(system(cmd));
+}
+
+/* After a failed check: the last rr_cluster run, which can be older than the failed step. */
 static void show_last_run(void)
 {
 	char buf[16384];
@@ -51,7 +73,8 @@ static void show_last_run(void)
 	}
 
 	buf[n] = '\0';
-	fprintf(stderr, "last rr_cluster run: exit %d, output:\n%s\n", last_exit, buf);
+	fprintf(stderr, "last rr_cluster run (can be from an earlier step): %s\nexit %d, output:\n%s\n",
+	        last_cmd, last_exit, buf);
 }
 
 /* Run rr_cluster with the arguments and timeout, keep the output in OUT, return the exit or -1. */
@@ -61,7 +84,6 @@ static int run_timeout(const char *who, uint16_t port, const char *args, const c
 	char key[160];
 	char ca[160];
 	char cmd[1024];
-	int st;
 
 	tc_cert_path(who, cert, sizeof(cert));
 	tc_key_path(who, key, sizeof(key));
@@ -69,8 +91,7 @@ static int run_timeout(const char *who, uint16_t port, const char *args, const c
 	snprintf(cmd, sizeof(cmd),
 	         "%s %s --host=127.0.0.1 --port=%u --cert=%s --key=%s --ca=%s %s >" OUT " 2>&1",
 	         RR_CLUSTER_PATH, args, (unsigned) port, cert, key, ca, timeout);
-	st = system(cmd);
-	return exit_of(st);
+	return run_cmd(cmd);
 }
 
 static int run(const char *who, uint16_t port, const char *args)
@@ -85,15 +106,13 @@ static int run_short(const char *who, uint16_t port, const char *args)
 	char key[160];
 	char ca[160];
 	char cmd[1024];
-	int st;
 
 	tc_cert_path(who, cert, sizeof(cert));
 	tc_key_path(who, key, sizeof(key));
 	tc_ca_path(ca, sizeof(ca));
 	snprintf(cmd, sizeof(cmd), "%s %s -H127.0.0.1 -p %u -c %s -k%s -A %s -t 20 >" OUT " 2>&1",
 	         RR_CLUSTER_PATH, args, (unsigned) port, cert, key, ca);
-	st = system(cmd);
-	return exit_of(st);
+	return run_cmd(cmd);
 }
 
 /* start-cluster takes its nodes from --node: no --host and no --port. */
@@ -103,7 +122,6 @@ static int run_start(const char *who, const char *args)
 	char key[160];
 	char ca[160];
 	char cmd[1024];
-	int st;
 
 	tc_cert_path(who, cert, sizeof(cert));
 	tc_key_path(who, key, sizeof(key));
@@ -111,8 +129,7 @@ static int run_start(const char *who, const char *args)
 	snprintf(cmd, sizeof(cmd),
 	         "%s start-cluster %s --cert=%s --key=%s --ca=%s --timeout=20 >" OUT " 2>&1",
 	         RR_CLUSTER_PATH, args, cert, key, ca);
-	st = system(cmd);
-	return exit_of(st);
+	return run_cmd(cmd);
 }
 
 static void node_args(char *out, size_t cap, const int *slots, int count)
@@ -130,11 +147,9 @@ static void node_args(char *out, size_t cap, const int *slots, int count)
 static int run_plain(const char *args)
 {
 	char cmd[512];
-	int st;
 
 	snprintf(cmd, sizeof(cmd), "%s %s >" OUT " 2>&1", RR_CLUSTER_PATH, args);
-	st = system(cmd);
-	return exit_of(st);
+	return run_cmd(cmd);
 }
 
 static int output_has(const char *text)
@@ -325,15 +340,15 @@ static int resolve_txn(void)
 	CHECK(rrc_options_set_node(o, "127.0.0.1", tc_ports[leader]) == RRC_OK);
 	CHECK(rrc_options_set_tls(o, cert, key, ca) == RRC_OK);
 	CHECK(rrc_options_set_timeout_ms(o, 20000) == RRC_OK);
-	CHECK(rrc_connect(o, &c) == RRC_OK);
+	CHECK_RRC(c, rrc_connect(o, &c));
 	rrc_options_free(o);
-	CHECK(tc_topic_create(c, "txn", &topic, NULL) == RRC_OK);
+	CHECK_RRC(c, tc_topic_create(c, "txn", &topic, NULL));
 	snprintf(row.rule.principal, sizeof(row.rule.principal), "%s", TC_USER);
 	snprintf(row.rule.topic, sizeof(row.rule.topic), "txn");
 	row.rule.actions = RRC_ACL_PUBLISH;
-	CHECK(rrc_acl_list(c, NULL, &rules, &version) == RRC_OK);
+	CHECK_RRC(c, rrc_acl_list(c, NULL, &rules, &version));
 	rrc_acl_list_free(rules);
-	CHECK(tc_acl_change(c, version, &row, 1, NULL) == RRC_OK);
+	CHECK_RRC(c, tc_acl_change(c, version, &row, 1, NULL));
 	CHECK(tc_wait_allowed(TC_USER, "txn", RRC_ACL_PUBLISH) == 0);
 	CHECK(rrc_txn_abort(c, 1, 0) == RRC_ERR_ARG && rrc_txn_abort(c, 0, 1) == RRC_ERR_ARG);
 	rrc_close(c);
@@ -611,15 +626,24 @@ static int make_group(const char *group, const char *topic)
 	CHECK(rrc_options_new(&o) == RRC_OK);
 	CHECK(rrc_options_set_node(o, "127.0.0.1", tc_ports[0]) == RRC_OK);
 	CHECK(rrc_options_set_tls(o, cert, key, ca) == RRC_OK);
-	CHECK(rrc_connect(o, &c) == RRC_OK);
+	CHECK_RRC(c, rrc_connect(o, &c));
 	rrc_options_free(o);
 
-	for (int attempt = 0; attempt < 300 && st != RRC_OK; attempt++) {
+	int attempt = 0;
+
+	for (; attempt < 300 && st != RRC_OK; attempt++) {
 		st = tc_topic_create(c, topic, &opts, NULL);
 
 		if (st != RRC_OK) {
 			rr_clock_sleep_ms(50);
 		}
+	}
+
+	if (st != RRC_OK) {
+		fprintf(stderr,
+		        "make_group %s, topic %s, through 127.0.0.1:%u: %s, server error %s, %d tries\n",
+		        group, topic, (unsigned) tc_ports[0], rrc_strerror(st),
+		        rrc_server_strerror(rrc_last_server_error(c)), attempt);
 	}
 
 	rrc_close(c);
@@ -1043,16 +1067,24 @@ static int holds_nothing(int node, const int *slots, int count)
 	CHECK(rrc_options_new(&o) == RRC_OK);
 	CHECK(rrc_options_set_node(o, "127.0.0.1", tc_ports[node]) == RRC_OK);
 	CHECK(rrc_options_set_tls(o, cert, key, ca) == RRC_OK);
-	CHECK(rrc_connect(o, &c) == RRC_OK);
+	CHECK_RRC(c, rrc_connect(o, &c));
 	rrc_options_free(o);
 	st = rrc_found_commit(c, rr_net_found_digest(body, len));
+
+	if (st != RRC_ERR_SERVER || rrc_last_server_error(c) != RRC_SRV_FOUND_MISMATCH) {
+		fprintf(stderr, "found commit on 127.0.0.1:%u: %s, server error %s\n",
+		        (unsigned) tc_ports[node], rrc_strerror(st),
+		        rrc_server_strerror(rrc_last_server_error(c)));
+	}
+
 	CHECK(st == RRC_ERR_SERVER && rrc_last_server_error(c) == RRC_SRV_FOUND_MISMATCH);
 	rrc_close(c);
 	return 0;
 }
 
-/* 1 when node answers with exactly these cluster settings, else 0. */
-static int settings_are_quiet(int node, uint64_t frame, uint64_t inflight, uint64_t min_voters)
+/* 1 when node answers with exactly these cluster settings, else 0; say prints why not. */
+static int settings_match(int node, uint64_t frame, uint64_t inflight, uint64_t min_voters,
+                          bool say)
 {
 	char cert[160];
 	char key[160];
@@ -1073,12 +1105,32 @@ static int settings_are_quiet(int node, uint64_t frame, uint64_t inflight, uint6
 	rrc_options_free(o);
 
 	if (!ok) {
+		if (say) {
+			fprintf(stderr, "settings of 127.0.0.1:%u: cannot connect\n",
+			        (unsigned) tc_ports[node]);
+		}
+
+		rrc_close(c);
 		return 0;
 	}
 
 	rrc_status_t st = rrc_cluster_settings(c, &s);
 	int same = st == RRC_OK && s->max_frame_bytes == frame && s->max_inflight_appends == inflight &&
 	           s->min_voters == min_voters;
+
+	if (!same && say && st != RRC_OK) {
+		fprintf(stderr, "settings of 127.0.0.1:%u: %s, server error %s\n",
+		        (unsigned) tc_ports[node], rrc_strerror(st),
+		        rrc_server_strerror(rrc_last_server_error(c)));
+	} else if (!same && say) {
+		fprintf(stderr,
+		        "settings of 127.0.0.1:%u: max_frame_bytes %llu, max_inflight_appends %llu, "
+		        "min_voters %llu; want %llu, %llu, %llu\n",
+		        (unsigned) tc_ports[node], (unsigned long long) s->max_frame_bytes,
+		        (unsigned long long) s->max_inflight_appends, (unsigned long long) s->min_voters,
+		        (unsigned long long) frame, (unsigned long long) inflight,
+		        (unsigned long long) min_voters);
+	}
 
 	rrc_close(c);
 	return same;
@@ -1087,7 +1139,7 @@ static int settings_are_quiet(int node, uint64_t frame, uint64_t inflight, uint6
 /* 0 when node answers with exactly these cluster settings. */
 static int settings_are(int node, uint64_t frame, uint64_t inflight, uint64_t min_voters)
 {
-	CHECK(settings_are_quiet(node, frame, inflight, min_voters));
+	CHECK(settings_match(node, frame, inflight, min_voters, true));
 	return 0;
 }
 
@@ -1098,7 +1150,7 @@ static int settle_settings(int nodes, uint64_t frame, uint64_t inflight, uint64_
 		int ok = 0;
 
 		for (int t = 0; t < 200 && !ok; t++) {
-			ok = settings_are_quiet(i, frame, inflight, min_voters);
+			ok = settings_match(i, frame, inflight, min_voters, t == 199);
 
 			if (!ok) {
 				rr_clock_sleep_ms(100);
@@ -1275,6 +1327,7 @@ static int wait_leader(void)
 
 int main(void)
 {
+	const char *phase = "tc_setup for the usage checks";
 	int rc;
 
 	rr_log_set_level(RR_LOG_ERROR);
@@ -1362,24 +1415,29 @@ int main(void)
 		CHECK(run_plain(S3 " --node=127.0.0.1:1") == 2 && output_has("given twice"));
 		CHECK(run_plain(S3 " --node=127.0.0.1:x") == 2);
 		CHECK(run_plain(S3) == 2 && output_has("--cert, --key and --ca are required"));
+		phase = "found_phase";
 		rc = found_phase();
 		tc_stop();
 #ifdef RR_TEST_HOOKS
 		if (rc == 0) {
+			phase = "tc_setup for not_finished_phase";
 			rc = tc_setup(ROOT);
 		}
 
 		if (rc == 0) {
+			phase = "not_finished_phase";
 			rc = not_finished_phase();
 			tc_stop();
 		}
 #endif
 
 		if (rc == 0) {
+			phase = "tc_setup for the founded cluster";
 			rc = tc_setup(ROOT);
 		}
 
 		if (rc == 0) {
+			phase = "tc_start of the founded cluster";
 			rc = tc_start();
 		}
 	}
@@ -1407,38 +1465,51 @@ int main(void)
 		CHECK(run_short("admin", tc_ports[1], "list-nodes") == 0 && output_has("follower"));
 		CHECK(run("user", tc_ports[0], "list-nodes") == 1);
 		CHECK(run("admin", rrt_port_reserve(), "list-nodes") == 3 && output_has("cannot connect"));
+		phase = "groups_phase";
 		rc = groups_phase();
 	}
 
 #ifdef RR_TEST_HOOKS
 	if (rc == 0) {
+		phase = "not_open_phase";
 		rc = not_open_phase();
 	}
 #endif
 
 	if (rc == 0) {
+		phase = "transfer_phase";
 		rc = transfer_phase();
 	}
 
 #ifdef RR_TEST_HOOKS
 	if (rc == 0) {
+		phase = "transfer_not_finished";
 		rc = transfer_not_finished();
 	}
 #endif
 
 	if (rc == 0) {
+		phase = "resolve_txn";
 		rc = resolve_txn();
 	}
 
 	if (rc == 0) {
+		phase = "membership";
 		rc = membership();
 	}
 
 	if (rc == 0) {
+		phase = "degraded_phase";
 		rc = degraded_phase();
 	}
 
 	tc_stop();
-	printf(rc == 0 ? "rr_cluster: all tests passed\n" : "rr_cluster: FAILED\n");
+
+	if (rc == 0) {
+		printf("rr_cluster: all tests passed\n");
+	} else {
+		printf("rr_cluster: FAILED in %s\n", phase);
+	}
+
 	return rc;
 }

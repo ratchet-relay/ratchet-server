@@ -31,6 +31,10 @@ struct rrt_found {
 	int rc;
 	int join_status;       /* the rrc_status_t of rrc_found_joiner */
 	int join_server_error; /* its out->server_error */
+	const char *fail_step; /* the first failed step of a founding, NULL when none failed */
+	uint16_t fail_port;
+	int fail_status;
+	int fail_server_error;
 };
 
 /* The options of a connection to port, NULL when one does not set. */
@@ -65,20 +69,45 @@ static rrc_node_addrs_t *addrs(const rrt_found_t *f)
 	return list;
 }
 
+/* Keep the step of a founding that failed, for rrt_found_run to print. Returns 1. */
+static int found_failed(rrt_found_t *f, const char *step, uint16_t port, rrc_status_t st,
+                        const rrc_conn_t *c)
+{
+	f->fail_step = step;
+	f->fail_port = port;
+	f->fail_status = (int) st;
+	f->fail_server_error = c != NULL ? rrc_last_server_error(c) : RRC_SRV_NONE;
+	return 1;
+}
+
 static int found_all(rrt_found_t *f)
 {
 	uint32_t digest[PORTS_MAX];
 	rrc_conn_t *conn[PORTS_MAX] = {NULL};
 	rrc_found_settings_t *settings = NULL;
 	rrc_node_addrs_t *list = addrs(f);
-	int rc = list == NULL || rrc_found_settings_new(&settings) != RRC_OK;
+	int rc = 0;
+
+	if (list == NULL || rrc_found_settings_new(&settings) != RRC_OK) {
+		rc = found_failed(f, "build the request", 0, RRC_ERR_NOMEM, NULL);
+	}
 
 	for (int i = 0; i < f->count && rc == 0; i++) {
 		rrc_options_t *o = options(f, f->ports[i]);
+		rrc_status_t st = rrc_connect(o, &conn[i]);
 
-		rc = rrc_connect(o, &conn[i]) != RRC_OK ||
-		     rrc_found_prepare(conn[i], f->voters, settings, list, &digest[i]) != RRC_OK;
 		rrc_options_free(o);
+
+		if (st != RRC_OK) {
+			rc = found_failed(f, "connect", f->ports[i], st, NULL);
+			break;
+		}
+
+		st = rrc_found_prepare(conn[i], f->voters, settings, list, &digest[i]);
+
+		if (st != RRC_OK) {
+			rc = found_failed(f, "prepare", f->ports[i], st, conn[i]);
+		}
 	}
 
 	rrc_found_settings_free(settings);
@@ -89,7 +118,11 @@ static int found_all(rrt_found_t *f)
 			rr_clock_sleep_ms(f->late_ms);
 		}
 
-		rc = rrc_found_commit(conn[i], digest[i]) != RRC_OK;
+		rrc_status_t st = rrc_found_commit(conn[i], digest[i]);
+
+		if (st != RRC_OK) {
+			rc = found_failed(f, "commit", f->ports[i], st, conn[i]);
+		}
 	}
 
 	for (int i = 0; i < f->count; i++) {
@@ -298,11 +331,19 @@ int rrt_found_run(const char *cert, const char *key, const char *ca, const uint1
 	int rc = 1;
 
 	if (rrt_found_start(cert, key, ca, ports, count, voters, &f) != 0) {
+		fprintf(stderr, "rrt_found_run: the founding thread did not start\n");
 		return 1;
 	}
 
 	rr_thread_join(&f->thread, NULL);
 	rc = f->rc;
+
+	if (rc != 0 && f->fail_step != NULL) {
+		fprintf(stderr, "rrt_found_run: %s on 127.0.0.1:%u failed: %s, server error %s\n",
+		        f->fail_step, (unsigned) f->fail_port, rrc_strerror((rrc_status_t) f->fail_status),
+		        rrc_server_strerror(f->fail_server_error));
+	}
+
 	free(f);
 	return rc;
 }
