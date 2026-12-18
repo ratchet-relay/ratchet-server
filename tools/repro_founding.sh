@@ -126,7 +126,11 @@ run_quiet() {
 }
 
 make_ca() {
-	run_quiet openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+	# Our own config: OpenSSL 1.1.1 would add its default v3_ca Basic Constraints to ours.
+	printf '%s\n' '[req]' 'distinguished_name = dn' 'x509_extensions = ca_ext' '[dn]' '[ca_ext]' \
+		'subjectKeyIdentifier = hash' 'authorityKeyIdentifier = keyid:always' > "$WORK/ca.cnf"
+	run_quiet openssl req -x509 -config "$WORK/ca.cnf" -newkey ec \
+		-pkeyopt ec_paramgen_curve:P-256 -nodes \
 		-keyout "$WORK/ca/$1.key" -out "$WORK/tls/$1.pem" -subj "/CN=$1" -days 2 \
 		-addext basicConstraints=critical,CA:TRUE,pathlen:0 \
 		-addext keyUsage=critical,keyCertSign,cRLSign

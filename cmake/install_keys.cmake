@@ -38,12 +38,37 @@ function(rr_make_ca name cn pathlen)
 		return()
 	endif()
 
-	rr_openssl(req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes
+	# Our own config: OpenSSL 1.1.1 would add its default v3_ca Basic Constraints to ours.
+	set(_cnf "${_ca}/ca.cnf")
+	file(WRITE "${_cnf}"
+		"[req]\ndistinguished_name = dn\nx509_extensions = ca_ext\n[dn]\n"
+		"[ca_ext]\nsubjectKeyIdentifier = hash\nauthorityKeyIdentifier = keyid:always\n")
+	rr_openssl(req -x509 -config "${_cnf}" -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes
 		-keyout "${_ca}/${name}.key" -out "${_tls}/${name}.pem" -subj "/CN=${cn}"
 		-days "${RR_KEYS_DAYS}" -addext "basicConstraints=critical,CA:TRUE,pathlen:${pathlen}"
 		-addext "keyUsage=critical,keyCertSign,cRLSign")
+	file(REMOVE "${_cnf}")
 	file(CHMOD "${_ca}/${name}.key" PERMISSIONS OWNER_READ OWNER_WRITE)
+	rr_check_ca_one_basic_constraints("${name}")
 	message(STATUS "Created CA ${_tls}/${name}.pem")
+endfunction()
+
+# Stops the install when a new CA does not have exactly one Basic Constraints extension.
+function(rr_check_ca_one_basic_constraints name)
+	execute_process(COMMAND "${RR_KEYS_OPENSSL}" x509 -in "${_tls}/${name}.pem" -noout -text
+		RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+
+	if(NOT rc EQUAL 0)
+		message(FATAL_ERROR "openssl x509 -in ${_tls}/${name}.pem failed: ${err}")
+	endif()
+
+	string(REGEX MATCHALL "X509v3 Basic Constraints" _found "${out}")
+	list(LENGTH _found _count)
+
+	if(NOT _count EQUAL 1)
+		message(FATAL_ERROR "The new CA ${_tls}/${name}.pem has ${_count} Basic Constraints "
+			"extensions, not 1: OpenSSL 3.5 refuses it (RR_KEYS_OPENSSL = ${RR_KEYS_OPENSSL})")
+	endif()
 endfunction()
 
 # Warns when a kept CA allows fewer intermediates below it than a new one would.
