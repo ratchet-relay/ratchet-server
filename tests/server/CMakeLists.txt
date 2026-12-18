@@ -22,6 +22,7 @@ if(RR_TEST_HOOKS)
 	set_tests_properties(${server_cluster_CASE_TESTS} PROPERTIES TIMEOUT 300 LABELS slow)
 	# The cases that hold the server clock. The real clock tests (real-clock.yml) run them unheld.
 	set_tests_properties(server_cluster.lease_handoff server_cluster.lease_owner_death
+		server_cluster.cursor_flush_in_flight
 		server_cluster.lease_self_fence server_cluster.lease_seek_race
 		server_cluster.lease_leader_owner_death server_cluster.lease_lone_owner_death
 		server_cluster.lease_stall_handoff server_cluster.fragments_hold_election
